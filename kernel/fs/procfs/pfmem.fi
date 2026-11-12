@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.arch
+import arch.x86_64.guard
+import ipc.perm
+import lib.kstate
+import mm.mmlock
+import sched.proc.procfault
+import sched.proc.procmap
+import sched.proc.procspace
+import sched.sched
+import sched.taskconst
+import sched.taskslot
+
+export {
+    read, write, MODE
+}
+
+const PAGE_BYTES: u64 = 4096
+const MODE: u64 = 384
+const USER_SPACE_TOP: u64 = 0x0000800000000000
+
+fn allowed(state: u64, slot: u64) -> bool {
+    if slot >= kstate.MAX_TASKS || taskslot.tget(state, slot, taskconst.T_KIND) != taskconst.K_USER {
+        return false
+    }
+    let me: u64 = sched.current(state)
+    return me == slot || perm.is_root(state, me) || perm.may_signal(state, me, slot)
+}
+
+fn range_ok(state: u64, slot: u64, addr: u64, len: u64) -> bool {
+    if addr >= USER_SPACE_TOP || len > USER_SPACE_TOP - addr {
+        return false
+    }
+    return procfault.user_ok(state, slot, addr, len)
+}
+
+fn page_room(addr: u64, left: u64) -> u64 {
+    let room: u64 = PAGE_BYTES - (addr & (PAGE_BYTES - 1))
+    if room > left {
+        return left
+    }
+    return room
+}
+
+fn read(state: u64, slot: u64, addr: u64, dst: u64, len: u64) -> u64 {
+    if !allowed(state, slot) || !range_ok(state, slot, addr, len) {
+        return 0
+    }
+    var done: u64 = 0
+    while done < len {
+        let room: u64 = page_room(addr + done, len - done)
+        let lock: u64 = mmlock.mm_lock(state)
+        let phys: u64 = procmap.translate(state, slot, addr + done)
+        if phys == 0 {
+            mmlock.mm_unlock(state, lock)
+            return done
+        }
+        guard.stac(state)
+        arch.copy_octets(dst + done, phys, room)
+        guard.clac(state)
+        mmlock.mm_unlock(state, lock)
+        done = done + room
+    }
+    return done
+}
+
+fn write(state: u64, slot: u64, addr: u64, src: u64, len: u64) -> u64 {
+    if !allowed(state, slot) || !range_ok(state, slot, addr, len) {
+        return 0
+    }
+    var done: u64 = 0
+    while done < len {
+        let room: u64 = page_room(addr + done, len - done)
+        if !procspace.unshare_cached(state, slot, addr + done) {
+            return done
+        }
+        let lock: u64 = mmlock.mm_lock(state)
+        let phys: u64 = procmap.translate(state, slot, addr + done)
+        if phys == 0 {
+            mmlock.mm_unlock(state, lock)
+            return done
+        }
+        guard.stac(state)
+        arch.copy_octets(phys, src + done, room)
+        guard.clac(state)
+        mmlock.mm_unlock(state, lock)
+        done = done + room
+    }
+    return done
+}

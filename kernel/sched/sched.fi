@@ -29,7 +29,7 @@ export {
     sleep_ticks_unless, wake_sleeper, poll_sleep, groups_count, groups_at, groups_has, groups_set, groups_clear,
     groups_inherit, session_identity, fpu_area, fpu_set_area, fpu_inherit, fpu_reset, fsbase_apply, state_cas,
     schedule_locked, kill_requested, stop_sleep, kill_other, group_of, group_live, kill_group,
-    ptrace_park, ptrace_release
+    ptrace_park, ptrace_release, ptrace_listen_wake
 }
 
 const GUARD_PAINT: u64 = 0xC0DEFACEC0DEFACE
@@ -1549,6 +1549,29 @@ fn stop_sleep(state: u64, contbit: u64) {
     irq_restore(flags)
 }
 
+const LISTEN_WAKE_BIT: u64 = 0x20000
+const LISTEN_EVENT_CODE: u64 = 0x8005
+
+fn listen_report_locked(state: u64, task: u64) {
+    ptstate.set(task, ptstate.F_LISTEN, 0)
+    ptstate.set(task, ptstate.F_CODE, LISTEN_EVENT_CODE)
+    ptstate.set(task, ptstate.F_KIND, ptstate.KIND_SIGNAL)
+    ptstate.set(task, ptstate.F_FRESH, 1)
+    wake_pid(state, taskslot.tget(state, task, taskconst.T_PID))
+}
+
+fn ptrace_listen_wake(state: u64, task: u64) -> bool {
+    let flags: u64 = irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    let listening: bool = ptstate.get(task, ptstate.F_LISTEN) != 0
+    if listening {
+        listen_report_locked(state, task)
+    }
+    atomic.lock_give(state, atomic.L_SCHED)
+    irq_restore(flags)
+    return listening
+}
+
 fn ptrace_park(state: u64) {
     var first: bool = true
     while true {
@@ -1562,6 +1585,9 @@ fn ptrace_park(state: u64) {
             first = false
         }
         let killed: bool = (taskslot.tget(state, cur, taskconst.T_SIGPEND) & ptstate.KILL_BIT) != 0
+        if ptstate.get(cur, ptstate.F_LISTEN) != 0 && (taskslot.tget(state, cur, taskconst.T_SIGPEND) & LISTEN_WAKE_BIT) != 0 {
+            listen_report_locked(state, cur)
+        }
         if ptstate.get(cur, ptstate.F_HOLD) == 0 || killed {
             ptstate.set(cur, ptstate.F_HOLD, 0)
             atomic.lock_give(state, atomic.L_SCHED)
@@ -1588,9 +1614,16 @@ fn ptrace_gone(state: u64, task: u64) {
     var i: u64 = 0
     while i < n {
         if ptstate.get(i, ptstate.F_TRACER) == task + 1 {
+            if (ptstate.get(i, ptstate.F_OPTS) & ptstate.OPT_EXITKILL) != 0 {
+                taskslot.tset(state, i, taskconst.T_SIGPEND, taskslot.tget(state, i, taskconst.T_SIGPEND) | ptstate.KILL_BIT)
+                state_cas(state, i, taskconst.S_SLEEP, taskconst.S_READY)
+                state_cas(state, i, taskconst.S_WAIT, taskconst.S_READY)
+                state_cas(state, i, taskconst.S_POLL, taskconst.S_READY)
+            }
             ptstate.set(i, ptstate.F_TRACER, 0)
             ptstate.set(i, ptstate.F_HOLD, 0)
             ptstate.set(i, ptstate.F_MODE, 0)
+            ptstate.set(i, ptstate.F_LISTEN, 0)
             state_cas(state, i, taskconst.S_STOP, taskconst.S_READY)
         }
         i = i + 1

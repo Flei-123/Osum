@@ -10,6 +10,8 @@ import sched.taskconst
 import sched.taskslot
 import sys.sysuser
 import sys.sysnet
+import sys.sysptfp
+import sys.sysptinfo
 import sched.proc.procfault
 import sched.proc.procspace
 import libc.regio
@@ -36,6 +38,8 @@ const PT_KILL: u64 = 8
 const PT_SINGLESTEP: u64 = 9
 const PT_GETREGS: u64 = 12
 const PT_SETREGS: u64 = 13
+const PT_GETFPREGS: u64 = 14
+const PT_SETFPREGS: u64 = 15
 const PT_ATTACH: u64 = 16
 const PT_DETACH: u64 = 17
 const PT_SYSCALL: u64 = 24
@@ -49,6 +53,9 @@ const PT_SEIZE: u64 = 0x4206
 const PT_INTERRUPT: u64 = 0x4207
 const PT_LISTEN: u64 = 0x4208
 const NT_PRSTATUS: u64 = 1
+const NT_PRFPREG: u64 = 2
+const OPTIONS_VALID: u64 = 0x3000FF
+const EVENT_STOP_CODE: u64 = 128
 const SIGCONT_NUM: u64 = 18
 const IOVEC_BYTES: u64 = 16
 
@@ -59,15 +66,10 @@ const SIG_LIMIT: u64 = 65
 const WORD_BYTES: u64 = 8
 const REG_COUNT: u64 = 27
 const REGS_BYTES: u64 = 216
-const SIGINFO_BYTES: u64 = 128
-const SIGINFO_WORDS: u64 = 16
 const USER_SPACE_TOP: u64 = 0x0000800000000000
-const DEBUG_REGS_OFFSET: u64 = 848
-const DEBUG_REGS_END: u64 = 912
 const FLAGS_USER_MASK: u64 = 0x00000CD5
 const FLAGS_FIXED: u64 = 0x202
 const FLAG_TRAP: u64 = 0x100
-const SI_KERNEL: u64 = 0x80
 const USER_CS_VALUE: u64 = 0x33
 const USER_SS_VALUE: u64 = 0x2B
 const NO_OFFSET: u64 = 0xFFFF
@@ -258,13 +260,33 @@ fn read_iovec(state: u64, me: u64, data: u64, iov: u64) -> bool {
     return sysuser.copy_in(state, me, iov, data, IOVEC_BYTES)
 }
 
+fn fp_regset(state: u64, me: u64, tracee: u64, data: u64, base: u64, len: u64, write: bool) -> u64 {
+    var n: u64 = 0
+    if write {
+        n = sysptfp.set_fpregs(state, me, tracee, base, len)
+    } else {
+        n = sysptfp.get_fpregs(state, me, tracee, base, len)
+    }
+    if errno.is_error(n) {
+        return n
+    }
+    var iov: [u64; 2] = [base, n]
+    if !write && !sysuser.copy_out(state, me, data, (&iov[0]) as u64, IOVEC_BYTES) {
+        return fail(errno.E_FAULT)
+    }
+    return 0
+}
+
 fn get_regset(state: u64, me: u64, tracee: u64, nt: u64, data: u64) -> u64 {
     var iov: [u64; 2] = [0 as u64; 2]
-    if nt != NT_PRSTATUS {
+    if nt != NT_PRSTATUS && nt != NT_PRFPREG {
         return fail(errno.E_INVAL)
     }
     if !read_iovec(state, me, data, (&iov[0]) as u64) {
         return fail(errno.E_FAULT)
+    }
+    if nt == NT_PRFPREG {
+        return fp_regset(state, me, tracee, data, iov[0], iov[1], false)
     }
     var words: [u64; 27] = [0 as u64; 27]
     load_words(state, tracee, (&words[0]) as u64)
@@ -284,11 +306,14 @@ fn get_regset(state: u64, me: u64, tracee: u64, nt: u64, data: u64) -> u64 {
 
 fn set_regset(state: u64, me: u64, tracee: u64, nt: u64, data: u64) -> u64 {
     var iov: [u64; 2] = [0 as u64; 2]
-    if nt != NT_PRSTATUS {
+    if nt != NT_PRSTATUS && nt != NT_PRFPREG {
         return fail(errno.E_INVAL)
     }
     if !read_iovec(state, me, data, (&iov[0]) as u64) {
         return fail(errno.E_FAULT)
+    }
+    if nt == NT_PRFPREG {
+        return fp_regset(state, me, tracee, data, iov[0], iov[1], true)
     }
     var words: [u64; 27] = [0 as u64; 27]
     load_words(state, tracee, (&words[0]) as u64)
@@ -302,11 +327,33 @@ fn set_regset(state: u64, me: u64, tracee: u64, nt: u64, data: u64) -> u64 {
     return store_words(tracee, (&words[0]) as u64)
 }
 
+fn fp_whole(state: u64, me: u64, tracee: u64, data: u64, write: bool) -> u64 {
+    var n: u64 = 0
+    if write {
+        n = sysptfp.set_fpregs(state, me, tracee, data, sysptfp.FP_BYTES)
+    } else {
+        n = sysptfp.get_fpregs(state, me, tracee, data, sysptfp.FP_BYTES)
+    }
+    if errno.is_error(n) {
+        return n
+    }
+    return 0
+}
+
+fn listen(tracee: u64) -> u64 {
+    if ptstate.get(tracee, ptstate.F_SEIZED) == 0 || (ptstate.get(tracee, ptstate.F_CODE) >> 8) != EVENT_STOP_CODE {
+        return fail(errno.E_IO)
+    }
+    ptstate.set(tracee, ptstate.F_LISTEN, 1)
+    return 0
+}
+
 fn interrupt(state: u64, tracee: u64) -> u64 {
     if ptstate.get(tracee, ptstate.F_SEIZED) == 0 {
         return fail(errno.E_IO)
     }
     if ptstate.get(tracee, ptstate.F_HOLD) != 0 {
+        sched.ptrace_listen_wake(state, tracee)
         return 0
     }
     ptstate.set(tracee, ptstate.F_INTERRUPT, 1)
@@ -346,13 +393,10 @@ fn poke_word(state: u64, tracee: u64, addr: u64, data: u64) -> u64 {
 
 fn peek_user(state: u64, me: u64, tracee: u64, addr: u64, data: u64) -> u64 {
     var word: u64 = 0
-    if addr < REGS_BYTES && (addr & 7) == 0 {
-        word = read_register(state, tracee, addr >> 3)
-    } else {
-        if addr < DEBUG_REGS_OFFSET || addr >= DEBUG_REGS_END {
-            return fail(errno.E_IO)
-        }
+    if addr >= REGS_BYTES || (addr & 7) != 0 {
+        return fail(errno.E_IO)
     }
+    word = read_register(state, tracee, addr >> 3)
     if !sysuser.copy_out(state, me, data, (&word) as u64, WORD_BYTES) {
         return fail(errno.E_FAULT)
     }
@@ -365,19 +409,6 @@ fn poke_user(tracee: u64, addr: u64, data: u64) -> u64 {
     }
     if !write_register(tracee, addr >> 3, data) {
         return fail(errno.E_IO)
-    }
-    return 0
-}
-
-fn get_siginfo(state: u64, me: u64, tracee: u64, data: u64) -> u64 {
-    var words: [u64; 16] = [0 as u64; 16]
-    let signo: u64 = ptstate.get(tracee, ptstate.F_CODE) & 255
-    words[0] = signo
-    if signo == ptrace.SIGTRAP_NUM {
-        words[1] = SI_KERNEL
-    }
-    if !sysuser.copy_out(state, me, data, (&words[0]) as u64, SIGINFO_BYTES) {
-        return fail(errno.E_FAULT)
     }
     return 0
 }
@@ -435,6 +466,9 @@ fn attach(state: u64, me: u64, pid: u64, seize: bool, options: u64) -> u64 {
     ptstate.set(tracee, ptstate.F_FRESH, 0)
     ptstate.set(tracee, ptstate.F_OPTS, 0)
     ptstate.set(tracee, ptstate.F_SEIZED, 0)
+    if seize && (options & (0xFFFFFFFFFFFFFFFF -% OPTIONS_VALID)) != 0 {
+        return fail(errno.E_INVAL)
+    }
     if seize {
         ptstate.set(tracee, ptstate.F_OPTS, options)
         ptstate.set(tracee, ptstate.F_SEIZED, 1)
@@ -466,10 +500,19 @@ fn stopped_request(state: u64, me: u64, tracee: u64, req: u64, addr: u64, data: 
         return set_regs(state, me, tracee, data)
     }
     if req == PT_GETSIGINFO {
-        return get_siginfo(state, me, tracee, data)
+        return sysptinfo.get_siginfo(state, me, tracee, data)
     }
-    if req == PT_SETSIGINFO || req == PT_LISTEN {
+    if req == PT_SETSIGINFO {
         return 0
+    }
+    if req == PT_LISTEN {
+        return listen(tracee)
+    }
+    if req == PT_GETFPREGS {
+        return fp_whole(state, me, tracee, data, false)
+    }
+    if req == PT_SETFPREGS {
+        return fp_whole(state, me, tracee, data, true)
     }
     if req == PT_GETREGSET {
         return get_regset(state, me, tracee, addr, data)
@@ -594,6 +637,9 @@ fn ptrace_call(state: u64, me: u64, req: u64, pid: u64, addr: u64, data: u64) ->
         return 0
     }
     if req == PT_SETOPTIONS {
+        if (data & (0xFFFFFFFFFFFFFFFF -% OPTIONS_VALID)) != 0 {
+            return fail(errno.E_INVAL)
+        }
         ptstate.set(tracee, ptstate.F_OPTS, data)
         return 0
     }

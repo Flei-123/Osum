@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import sched.ptrace
+import sched.ptstate
+import sys.sysuser
+
+export {
+    get_siginfo
+}
+
+const SIGINFO_BYTES: u64 = 128
+const EVENT_SHIFT: u64 = 8
+const EVENT_MASK: u64 = 255
+const EVENT_STOP: u64 = 128
+const SI_USER_CODE: u64 = 0
+const SI_KERNEL_CODE: u64 = 0x80
+const TRAP_TRACE_CODE: u64 = 2
+const SYSGOOD_FLAG: u64 = 0x80
+const SIGILL_NUM: u64 = 4
+const SIGBUS_NUM: u64 = 7
+const SIGFPE_NUM: u64 = 8
+const SIGSEGV_NUM: u64 = 11
+const SIGNO_MASK: u64 = 255
+const CODE_WORD: u64 = 1
+
+fn is_fault(signo: u64) -> bool {
+    return signo == SIGILL_NUM || signo == SIGBUS_NUM || signo == SIGFPE_NUM || signo == SIGSEGV_NUM
+}
+
+fn trap_code(tracee: u64, event: u64) -> u64 {
+    if event != 0 {
+        return (event << EVENT_SHIFT) | ptrace.SIGTRAP_NUM
+    }
+    let kind: u64 = ptstate.get(tracee, ptstate.F_KIND)
+    if kind != ptstate.KIND_SIGNAL {
+        if (ptstate.get(tracee, ptstate.F_OPTS) & ptrace.OPT_SYSGOOD) != 0 {
+            return ptrace.SIGTRAP_NUM | SYSGOOD_FLAG
+        }
+        return ptrace.SIGTRAP_NUM
+    }
+    if ptstate.get(tracee, ptstate.F_MODE) == ptstate.MODE_STEP {
+        return TRAP_TRACE_CODE
+    }
+    return SI_KERNEL_CODE
+}
+
+fn info_code(tracee: u64, signo: u64, event: u64) -> u64 {
+    if signo == ptrace.SIGTRAP_NUM {
+        return trap_code(tracee, event)
+    }
+    if is_fault(signo) {
+        return SI_KERNEL_CODE
+    }
+    return SI_USER_CODE
+}
+
+fn get_siginfo(state: u64, me: u64, tracee: u64, data: u64) -> u64 {
+    var words: [u64; 16] = [0 as u64; 16]
+    let code: u64 = ptstate.get(tracee, ptstate.F_CODE)
+    let event: u64 = (code >> EVENT_SHIFT) & EVENT_MASK
+    if event == EVENT_STOP {
+        return errno.neg(errno.E_INVAL)
+    }
+    let signo: u64 = code & SIGNO_MASK
+    words[0] = signo
+    words[CODE_WORD as usize] = info_code(tracee, signo, event)
+    if !sysuser.copy_out(state, me, data, (&words[0]) as u64, SIGINFO_BYTES) {
+        return errno.neg(errno.E_FAULT)
+    }
+    return 0
+}

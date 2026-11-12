@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import libc.regio
+import arch.x86_64.fpu
+import sched.sched
+import sys.sysuser
+
+export {
+    get_fpregs, set_fpregs, FP_BYTES
+}
+
+const FP_BYTES: u64 = 512
+const MXCSR_OFFSET: u64 = 24
+const MXCSR_KEEP: u64 = 0xFFFFFFFF0000FFFF
+
+fn tracee_area(state: u64, tracee: u64) -> u64 {
+    if !fpu.enabled(state) || fpu.lazy(state) {
+        return 0
+    }
+    return sched.fpu_area(state, tracee)
+}
+
+fn get_fpregs(state: u64, me: u64, tracee: u64, dst: u64, len: u64) -> u64 {
+    let area: u64 = tracee_area(state, tracee)
+    if area == 0 {
+        return errno.neg(errno.E_IO)
+    }
+    fpu.sync_here(state, area)
+    var n: u64 = len
+    if n > FP_BYTES {
+        n = FP_BYTES
+    }
+    if !sysuser.copy_out(state, me, dst, area, n) {
+        return errno.neg(errno.E_FAULT)
+    }
+    return n
+}
+
+fn set_fpregs(state: u64, me: u64, tracee: u64, src: u64, len: u64) -> u64 {
+    let area: u64 = tracee_area(state, tracee)
+    if area == 0 {
+        return errno.neg(errno.E_IO)
+    }
+    fpu.sync_here(state, area)
+    var n: u64 = len
+    if n > FP_BYTES {
+        n = FP_BYTES
+    }
+    if !sysuser.copy_in(state, me, area, src, n) {
+        return errno.neg(errno.E_FAULT)
+    }
+    regio.write64_at(area, MXCSR_OFFSET, regio.read64_at(area, MXCSR_OFFSET) & MXCSR_KEEP)
+    fpu.drop_owner(state, area)
+    return n
+}
