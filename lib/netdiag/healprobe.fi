@@ -4,26 +4,30 @@ import libc.icmp
 import libc.io
 import libc.net
 
-export { probe, H_UNKNOWN, H_OK, H_NOGW, H_NODNS, H_NOINET }
+export { probe, H_UNKNOWN, H_OK, H_NOGW, H_NODNS, H_NOINET, H_NOSVC }
 
 const H_UNKNOWN: u64 = 0
 const H_OK: u64 = 1
 const H_NOGW: u64 = 2
 const H_NODNS: u64 = 3
 const H_NOINET: u64 = 4
+const H_NOSVC: u64 = 5
 
 const TARGET_A: u64 = 0x01010101
 const TARGET_B: u64 = 0x08080808
 const PING_NET_MS: u64 = 2000
 const PING_GW_MS: u64 = 1500
 const TCP_MS: u64 = 1500
+const SVC_TCP_MS: u64 = 4000
 const TCP_PORT: u64 = 443
 const E_INPROGRESS: u64 = 115
 const E_CONNREFUSED: u64 = 111
 
 static mut PROBE_NAME: [u8; 12] = "example.com\0"
+static mut SVC_BRIDGE: [u8; 19] = "jarvis.fleitec.com\0"
+static mut SVC_STORE: [u8; 18] = "store.fleitec.com\0"
 
-fn tcp_reaches(addr: u64) -> bool {
+fn tcp_reaches(addr: u64, wait_ms: u64) -> bool {
     let fd: u64 = net.socket(net.AF_INET, net.SOCK_STREAM | net.SOCK_NONBLOCK, 0)
     if net.failed(fd) {
         return false
@@ -38,7 +42,7 @@ fn tcp_reaches(addr: u64) -> bool {
         var pfd: [u8; 8] = [0 as u8; 8]
         let p: u64 = (&pfd[0 as usize]) as u64
         io.poll_set(p, 0, fd, io.POLLOUT)
-        let n: u64 = io.poll(p, 1, TCP_MS)
+        let n: u64 = io.poll(p, 1, wait_ms)
         if n == 1 && io.poll_ready(p, 0, io.POLLOUT | io.POLLERR | io.POLLHUP) {
             let e: u64 = net.so_error(fd)
             let open: bool = e == 0 && io.poll_ready(p, 0, io.POLLOUT) && !io.poll_ready(p, 0, io.POLLHUP)
@@ -56,10 +60,25 @@ fn reaches_internet() -> bool {
     if icmp.echo(TARGET_B, PING_NET_MS) == icmp.E_OK {
         return true
     }
-    if tcp_reaches(TARGET_A) {
+    if tcp_reaches(TARGET_A, TCP_MS) {
         return true
     }
-    return tcp_reaches(TARGET_B)
+    return tcp_reaches(TARGET_B, TCP_MS)
+}
+
+fn service_reaches(name: u64) -> bool {
+    let addr: u64 = dns.resolve_a(name)
+    if addr == 0 {
+        return false
+    }
+    return tcp_reaches(addr, SVC_TCP_MS)
+}
+
+fn reaches_service() -> bool {
+    if service_reaches((&SVC_BRIDGE[0 as usize]) as u64) {
+        return true
+    }
+    return service_reaches((&SVC_STORE[0 as usize]) as u64)
 }
 
 fn probe(gw: u64) -> u64 {
@@ -72,6 +91,9 @@ fn probe(gw: u64) -> u64 {
     dns.conf_load()
     if dns.resolve_a((&PROBE_NAME[0 as usize]) as u64) == 0 {
         return H_NODNS
+    }
+    if !reaches_service() {
+        return H_NOSVC
     }
     return H_OK
 }

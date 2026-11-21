@@ -11,7 +11,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 command -v qemu-system-x86_64 >/dev/null || { echo "NETCHECK: skipped, no qemu"; exit 0; }
-CASES="${*:-ok nogw nodns noinet noicmp flap quiet}"
+CASES="${*:-ok nogw nodns noinet noicmp nosvc nosvcrepeat flap quiet}"
 trap 'for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; [ -n "${NETCHECK_WORK:-}" ] || rm -rf "$T"' EXIT
 if [ ! -f "$T/k.img" ] || [ ! -f "$T/bin/sh.elf" ]; then
     bash tools/sync/build.sh "$T/bin" 0 sh sleep echo dhcp cat > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; exit 1; }
@@ -21,11 +21,12 @@ if [ ! -f "$T/k.img" ] || [ ! -f "$T/bin/sh.elf" ]; then
 fi
 printf 'echo ==START==\ndhcp\nnetcheck -c 8 -i 1 -b 1\nnetcheck get\ncat /var/log/net.log\necho ==END==\n' > "$T/s_loop.sh"
 printf 'echo ==START==\ndhcp\nnetcheck -c 1 -i 1 -b 1\nnetcheck get\necho ==END==\n' > "$T/s_once.sh"
+printf 'echo ==START==\ndhcp\nnetcheck -c 11 -i 1 -b 0\nnetcheck get\ncat /var/log/net.log\necho ==END==\n' > "$T/s_fast.sh"
 printf 'echo ==START==\ndhcp\nnetcheck get\necho ==END==\n' > "$T/s_none.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /var/ /var/log/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" \
     /bin/dhcp="$T/bin/dhcp.elf" /bin/netcheck="$T/bin/netcheck.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
-    /t/s_loop.sh="$T/s_loop.sh" /t/s_once.sh="$T/s_once.sh" /t/s_none.sh="$T/s_none.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
+    /t/s_loop.sh="$T/s_loop.sh" /t/s_once.sh="$T/s_once.sh" /t/s_none.sh="$T/s_none.sh" /t/s_fast.sh="$T/s_fast.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
 ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 PORT=$((49000 + ($$ % 500) * 4))
 
@@ -91,6 +92,19 @@ for c in $CASES; do
         nochk noicmp "no heal logged" 'netcheck heal='
         pchk noicmp "TCP probe reached the peer" 'TCP-SYN dst=1.1.1.1 port=443'
         panics noicmp
+        ;;
+    nosvc)
+        run nosvc s_loop.sh "nip=169.254.10.1/16" "--no-svc"
+        chk nosvc "stage service unreachable" 'health 5'
+        chk nosvc "heal ladder ran" 'heals [1-9]'
+        pchk nosvc "service host probed over TCP" 'TCP-SYN dst=203.0.113.80 port=443'
+        panics nosvc
+        ;;
+    nosvcrepeat)
+        run nosvcrepeat s_fast.sh "nip=169.254.10.1/16" "--no-svc"
+        chk nosvcrepeat "ladder keeps healing past the last rung" 'heals [5-9]'
+        chk nosvcrepeat "last rung reached" 'netcheck heal=[0-9]* rung=4'
+        panics nosvcrepeat
         ;;
     flap)
         run flap s_once.sh "nip=169.254.10.1/16" "--no-echo"
