@@ -45,7 +45,7 @@ export OSUM_RTC="base=2026-10-11T11:00:00,clock=vm"
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 SCENE="$ROOT/tools/aacorner/scene.txt"
 GATE_BAD=${AA_GATE_BAD:-6}     # pixels off by more than 12 levels, per surface
-MENU_INSET=${AA_MENU_INSET:-10}
+MENU_INSET=${AA_MENU_INSET:-0}
 GATE_OLD=${AA_GATE_OLD:-12}    # the counter-proof (same pictures, edges hardened to a staircase) must have at least this many (sum over surfaces)
 
 # 1. build once (the four runs share the kernel and the programs)
@@ -83,7 +83,7 @@ measure() {  # run name [--harden]
     w=$(sed -E 's/.* w=([0-9]+).*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+).*/\1/' <<<"$line")
     w=$(( (w + SC - 1) / SC * SC )); h=$(( (h + SC - 1) / SC * SC ))
     TOAST=$(python3 -I tools/aacorner/aacorner.py "$o/03-toast.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tr $H)
-    # context menu: the last window with flags 147 (menu plate) the server listed before the picture; the visible menu sits MENU_INSET points inside its shadow plate
+    # context menu: the last window with flags 147 the server listed before the picture; the window is the menu itself (no shadow plate)
     line=$(grep -a 'wm: fen .* fl=147 ' "$s" | tail -1)
     x=$(sed -E 's/.* x=([0-9]+) .*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+) .*/\1/' <<<"$line")
     w=$(sed -E 's/.* w=([0-9]+) .*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+) .*/\1/' <<<"$line")
