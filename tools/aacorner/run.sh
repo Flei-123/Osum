@@ -84,13 +84,13 @@ measure() {  # run name [--harden]
     w=$(( (w + SC - 1) / SC * SC )); h=$(( (h + SC - 1) / SC * SC ))
     TOAST=$(python3 -I tools/aacorner/aacorner.py "$o/03-toast.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tr $H)
     # context menu: the last window with flags 147 the server listed before the picture; the window is the menu itself (no shadow plate)
-    line=$(grep -a 'wm: fen .* fl=147 ' "$s" | tail -1)
+    line=$(grep -aE 'wm: fen .* fl=(147|403) ' "$s" | tail -1)
     x=$(sed -E 's/.* x=([0-9]+) .*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+) .*/\1/' <<<"$line")
     w=$(sed -E 's/.* w=([0-9]+) .*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+) .*/\1/' <<<"$line")
     local inset=$((MENU_INSET * SC))
     x=$((x + inset)); y=$((y + inset)); w=$((w - 2 * inset)); h=$((h - 2 * inset))
     # a tooltip may overlap the lower corners of the menu: the upper ones are judged
-    MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr --base="$o/00-window.ppm" $H)
+    MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr --base="$o/04-after.ppm" $H)
     echo "$1$H tip   [$TIP]"; echo "$1$H toast [$TOAST]"; echo "$1$H menu  [$MENU]"
 }
 sumbad() { local t=0 v; for v in "$@"; do t=$((t + $(sed -E 's/.*bad=([0-9]+).*/\1/' <<<"$v"))); done; echo $t; }
