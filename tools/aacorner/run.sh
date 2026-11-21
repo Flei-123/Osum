@@ -90,7 +90,7 @@ measure() {  # run name [--harden]
     local inset=$((MENU_INSET * SC))
     x=$((x + inset)); y=$((y + inset)); w=$((w - 2 * inset)); h=$((h - 2 * inset))
     # a tooltip may overlap the lower corners of the menu: the upper ones are judged
-    MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr $H)
+    MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr --base="$o/00-window.ppm" $H)
     echo "$1$H tip   [$TIP]"; echo "$1$H toast [$TOAST]"; echo "$1$H menu  [$MENU]"
 }
 sumbad() { local t=0 v; for v in "$@"; do t=$((t + $(sed -E 's/.*bad=([0-9]+).*/\1/' <<<"$v"))); done; echo $t; }
