@@ -56,7 +56,7 @@ if ok:
 sys.exit(0 if ok else 1)
 PY
 
-for k in explorer.start.quick explorer.start.favorites explorer.start.recent explorer.start.local explorer.start.fav_empty explorer.start.recent_empty explorer.count.items_only explorer.crumb.root; do
+for k in explorer.start.quick explorer.start.favorites explorer.start.recent explorer.start.local explorer.start.fav_empty explorer.start.recent_empty explorer.count.items_only explorer.crumb.root explorer.search.start; do
     grep -qE "^$k =" locale/de/messages && grep -qE "^$k =" locale/en/messages \
         && ok "catalog key $k in de and en" || bad "catalog key $k missing"
 done

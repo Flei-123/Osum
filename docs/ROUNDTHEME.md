@@ -90,9 +90,9 @@ The component layer is a table from component to role,
 | 15 | `accent` | `accent` | #2563EB |
 | 16 | `dialog-bg` | `overlay` | #FFFFFF |
 | 17 | `menu-bg` | `overlay` | #FFFFFF |
-| 18 | `titlebar-bg` | `accent` | #2563EB |
-| 19 | `titlebar-text` | `on-accent` | #FFFFFF |
-| 20 | `titlebar-off-bg` | `surface-raised` | #FFFFFF |
+| 18 | `titlebar-bg` | `surface` | #F8FAFC |
+| 19 | `titlebar-text` | `text-primary` | #0F172A |
+| 20 | `titlebar-off-bg` | `surface` | #F8FAFC |
 | 21 | `titlebar-off-text` | `text-secondary` | #475569 |
 | 22 | `window-frame` | `border-strong` | #64748B |
 | 23 | `taskbar-bg` | `surface-raised` | #FFFFFF |
