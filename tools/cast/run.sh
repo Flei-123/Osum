@@ -15,10 +15,9 @@ QP1=""; QP2=""
 command -v qemu-system-x86_64 >/dev/null || { echo "CAST: skipped, no qemu"; exit 0; }
 . tools/lib/firnenv.sh
 P1=$((47600 + ($$ % 100) * 4)); P2=$((P1 + 1)); P3=$((P1 + 2)); PR=$((P1 + 3))
-PROGS="init sh sleep echo dhcp cat castrecv"
+PROGS="init sh sleep echo dhcp cat castrecv castd"
 
 bash tools/sync/build.sh "$T/bin" 0 $PROGS > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; echo "CAST: build failed"; exit 1; }
-bash tools/cast/buildapp.sh "$T/bin" castd > "$T/ba.txt" 2>&1 || { tail "$T/ba.txt"; echo "CAST: castd build failed"; exit 1; }
 KERNEL=${CAST_KERNEL:-}
 if [ -z "$KERNEL" ]; then
     KERNEL=$T/k.mb
@@ -37,7 +36,7 @@ recv:*:once:/bin/castrecv 10.0.2.2 $PR -i 150000:netz
 TAB
 printf 'konsole\n' > "$T/ziel"
 SPEC=""
-for p in $PROGS castd; do SPEC="$SPEC /bin/$p=$T/bin/$p.elf@755:0:0"; done
+for p in $PROGS; do SPEC="$SPEC /bin/$p=$T/bin/$p.elf@755:0:0"; done
 for role in send recv; do
     bash tools/mkfsfi/mkfs.sh build "$T/$role.img" 20480 --v3 /bin/ /etc/ /run/ /var/ /var/log/@755:0:0 /proc/ /tmp/ \
         $SPEC /etc/inittab="$T/inittab.$role"@644:0:0 /etc/ziel="$T/ziel"@644:0:0 > "$T/mkfs.$role.txt" 2>&1 \
