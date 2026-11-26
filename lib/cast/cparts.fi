@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import cast.ctext
+
+export { Part, next_part, PART_NEED_MORE, PART_READY, PART_BAD, MAX_PART_BYTES }
+
+const PART_NEED_MORE: u64 = 0
+const PART_READY: u64 = 1
+const PART_BAD: u64 = 2
+const MAX_PART_BYTES: u64 = 4194304
+const HEAD_LIMIT: usize = 512
+
+struct Part {
+    start: usize,
+    size: usize,
+    consumed: usize,
+    seq: u64,
+    capture_ms: u64,
+}
+
+fn next_part(p: u64, n: usize, part: *mut Part) -> u64 {
+    let marker: usize = ctext.find_text(p, n, 0, "--orcastframe\r\n")
+    if marker >= n {
+        if n > HEAD_LIMIT * 4 {
+            return PART_BAD
+        }
+        return PART_NEED_MORE
+    }
+    let head_at: usize = marker + 15
+    let blank: usize = ctext.find_text(p, n, head_at, "\r\n\r\n")
+    if blank >= n {
+        if n - head_at > HEAD_LIMIT {
+            return PART_BAD
+        }
+        return PART_NEED_MORE
+    }
+    let length_at: usize = ctext.find_text(p, blank, head_at, "Content-Length: ")
+    if length_at >= blank {
+        return PART_BAD
+    }
+    let size: u64 = ctext.read_number(p, blank, length_at + 16)
+    if size == 0 || size > MAX_PART_BYTES {
+        return PART_BAD
+    }
+    let data: usize = blank + 4
+    if data + size as usize > n {
+        return PART_NEED_MORE
+    }
+    (*part).start = data
+    (*part).size = size as usize
+    (*part).consumed = data + size as usize
+    (*part).seq = 0
+    (*part).capture_ms = 0
+    let seq_at: usize = ctext.find_text(p, blank, head_at, "X-Cast-Frame: ")
+    if seq_at < blank {
+        (*part).seq = ctext.read_number(p, blank, seq_at + 14)
+    }
+    let ms_at: usize = ctext.find_text(p, blank, head_at, "X-Cast-Ms: ")
+    if ms_at < blank {
+        (*part).capture_ms = ctext.read_number(p, blank, ms_at + 11)
+    }
+    return PART_READY
+}

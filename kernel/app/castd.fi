@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import std.rt
+import libc.net
+import libc.io
+import libc.kcall
+import libc.errno
+import jpegenc.jenc
+import imgfit.framehash
+import cast.ctext
+import cast.cwire
+import cast.cdiscover
+import cast.cpattern
+import cast.cscale
+import cast.cclock
+import cast.cscreen
+
+const DEFAULT_QUALITY: u64 = 60
+const DEFAULT_MAX_WIDTH: u64 = 1280
+const DEFAULT_FPS: u64 = 10
+const MAX_FPS: u64 = 30
+const MIN_QUALITY: u64 = 20
+const MAX_QUALITY: u64 = 95
+const REQUEST_CAP: u64 = 2048
+const REQUEST_WAIT_MS: u64 = 3000
+const KEEPALIVE_MS: u64 = 1000
+const ANNOUNCE_MS: u64 = 2000
+const LISTEN_POLL_MS: u64 = 200
+const LOG_EVERY_FRAMES: u64 = 20
+const JPEG_HEADROOM: u64 = 4096
+const BYTES_RGB: u64 = 3
+const BYTES_XRGB: u64 = 4
+const BROADCAST_IP: u64 = 0xFFFFFFFF
+const SYS_RT_SIGPROCMASK: u64 = 14
+const SIGPIPE_BIT: u64 = 4096
+const SIGSET_BYTES: u64 = 8
+const DEFAULT_PATTERN_W: u64 = 320
+const DEFAULT_PATTERN_H: u64 = 200
+
+struct Config {
+    port: u64,
+    quality: u64,
+    max_width: u64,
+    fps: u64,
+    pattern_w: u64,
+    pattern_h: u64,
+    freeze_after: u64,
+    announce_ip: u64,
+    name: u64,
+}
+
+struct Session {
+    raw: rt.Buf,
+    pix: rt.Buf,
+    jpeg: rt.Buf,
+    out_w: u64,
+    out_h: u64,
+    seq: u64,
+    produced: u64,
+    last_hash: u64,
+    last_send_ms: u64,
+    have_jpeg: bool,
+}
+
+static mut sigset: [u64; 1] = [0 as u64; 1]
+static mut request: [u8; 2048] = [0 as u8; 2048]
+static mut poll_fds: [u8; 16] = [0 as u8; 16]
+
+fn log_text(s: str) {
+    var b: rt.Buf = rt.buf_new()
+    ctext.push_text(&b, s)
+    io.write(1, b.ptr as u64, b.len as u64)
+    rt.buf_free(&b)
+}
+
+fn log_line(prefix: str, a: u64, b: u64, c: u64, d: u64, e: u64) {
+    var l: rt.Buf = rt.buf_new()
+    ctext.push_text(&l, prefix)
+    rt.buf_push_dec_u64(&l, a)
+    ctext.push_text(&l, " ")
+    rt.buf_push_dec_u64(&l, b)
+    ctext.push_text(&l, " ")
+    rt.buf_push_dec_u64(&l, c)
+    ctext.push_text(&l, " ")
+    rt.buf_push_dec_u64(&l, d)
+    ctext.push_text(&l, " ")
+    rt.buf_push_dec_u64(&l, e)
+    ctext.push_text(&l, "\n")
+    io.write(1, l.ptr as u64, l.len as u64)
+    rt.buf_free(&l)
+}
+
+fn ignore_sigpipe() {
+    sigset[0 as usize] = SIGPIPE_BIT
+    kcall.sys4(SYS_RT_SIGPROCMASK, 0, (&sigset[0 as usize]) as u64, 0, SIGSET_BYTES)
+}
+
+fn parse_size(p: u64, w: *mut u64, h: *mut u64) {
+    let n: usize = rt.c_length(p)
+    let x: usize = ctext.find_text(p, n, 0, "x")
+    if x >= n {
+        return
+    }
+    *w = ctext.read_number(p, n, 0)
+    *h = ctext.read_number(p, n, x + 1)
+}
+
+fn parse_args(start: u64, cfg: *mut Config) {
+    let argc: usize = rt.arg_count(start)
+    var i: usize = 1
+    while i + 1 < argc {
+        let a: u64 = rt.arg_ptr(start, i)
+        let v: u64 = rt.arg_ptr(start, i + 1)
+        if ctext.c_equals(a, "-p") {
+            (*cfg).port = ctext.read_number(v, rt.c_length(v), 0)
+        } else if ctext.c_equals(a, "-q") {
+            (*cfg).quality = ctext.read_number(v, rt.c_length(v), 0)
+        } else if ctext.c_equals(a, "-w") {
+            (*cfg).max_width = ctext.read_number(v, rt.c_length(v), 0)
+        } else if ctext.c_equals(a, "-f") {
+            (*cfg).fps = ctext.read_number(v, rt.c_length(v), 0)
+        } else if ctext.c_equals(a, "-t") {
+            parse_size(v, &(*cfg).pattern_w, &(*cfg).pattern_h)
+        } else if ctext.c_equals(a, "-F") {
+            (*cfg).freeze_after = ctext.read_number(v, rt.c_length(v), 0)
+        } else if ctext.c_equals(a, "-a") {
+            (*cfg).announce_ip = net.parse_ip(v)
+        } else if ctext.c_equals(a, "-n") {
+            (*cfg).name = v
+        }
+        i = i + 1
+    }
+}
+
+fn clamp(v: u64, lo: u64, hi: u64) -> u64 {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn wait_readable(fd: u64, ms: u64) -> bool {
+    let f: u64 = (&poll_fds[0 as usize]) as u64
+    io.poll_set(f, 0, fd, io.POLLIN)
+    let r: u64 = io.poll(f, 1, ms)
+    return !errno.failed(r) && r > 0 && io.poll_ready(f, 0, io.POLLIN)
+}
+
+fn read_request(fd: u64) -> u64 {
+    if !wait_readable(fd, REQUEST_WAIT_MS) {
+        return 0
+    }
+    let n: u64 = net.recv_some(fd, (&request[0 as usize]) as u64, REQUEST_CAP)
+    if net.failed(n) {
+        return 0
+    }
+    return n
+}
+
+fn session_new() -> Session {
+    return Session {
+        raw: rt.buf_new(), pix: rt.buf_new(), jpeg: rt.buf_new(),
+        out_w: 0, out_h: 0, seq: 0, produced: 0, last_hash: 0, last_send_ms: 0, have_jpeg: false,
+    }
+}
+
+fn session_free(s: *mut Session) {
+    rt.buf_free(&(*s).raw)
+    rt.buf_free(&(*s).pix)
+    rt.buf_free(&(*s).jpeg)
+}
+
+fn capture(cfg: *mut Config, s: *mut Session, w: *mut u64, h: *mut u64) -> bool {
+    if (*cfg).pattern_w != 0 {
+        *w = (*cfg).pattern_w
+        *h = (*cfg).pattern_h
+    } else {
+        var scr: cscreen.Screen = cscreen.Screen { width: 0, height: 0 }
+        if !cscreen.screen_info(&scr) {
+            return false
+        }
+        *w = scr.width
+        *h = scr.height
+    }
+    let need: usize = (*w * *h * BYTES_RGB) as usize
+    if !rt.buf_reserve(&(*s).raw, need) {
+        return false
+    }
+    rt.buf_set_len(&(*s).raw, need)
+    if (*cfg).pattern_w != 0 {
+        cpattern.fill_rgb((*s).raw.ptr as u64, *w, *h, (*s).produced)
+        return true
+    }
+    var scr2: cscreen.Screen = cscreen.Screen { width: *w, height: *h }
+    return cscreen.screen_grab(&scr2, (*s).raw.ptr as u64)
+}
+
+fn encode_current(cfg: *mut Config, s: *mut Session, w: u64, h: u64) -> bool {
+    (*s).out_w = cscale.fit_width(w, (*cfg).max_width)
+    (*s).out_h = cscale.fit_height(w, h, (*s).out_w)
+    let pix_bytes: usize = ((*s).out_w * (*s).out_h * BYTES_XRGB) as usize
+    if !rt.buf_reserve(&(*s).pix, pix_bytes) {
+        return false
+    }
+    rt.buf_set_len(&(*s).pix, pix_bytes)
+    cscale.rgb_to_xrgb((*s).raw.ptr as u64, w, h, (*s).pix.ptr as u64, (*s).out_w, (*s).out_h)
+    let cap: usize = pix_bytes + JPEG_HEADROOM as usize
+    if !rt.buf_reserve(&(*s).jpeg, cap) {
+        return false
+    }
+    let n: u64 = jenc.encode((*s).pix.ptr as u64, (*s).out_w, (*s).out_h, (*cfg).quality, (*s).jpeg.ptr as u64, cap as u64)
+    if n == 0 {
+        return false
+    }
+    rt.buf_set_len(&(*s).jpeg, n as usize)
+    (*s).have_jpeg = true
+    return true
+}
+
+fn produce(cfg: *mut Config, s: *mut Session) -> bool {
+    var w: u64 = 0
+    var h: u64 = 0
+    let t0: u64 = cclock.now_ms()
+    if !capture(cfg, s, &w, &h) {
+        return false
+    }
+    let t1: u64 = cclock.now_ms()
+    let hash: u64 = framehash.fnv64((*s).raw.ptr as u64, (*s).raw.len)
+    if (*s).have_jpeg && hash == (*s).last_hash && t1 - (*s).last_send_ms < KEEPALIVE_MS {
+        return true
+    }
+    (*s).last_hash = hash
+    if !encode_current(cfg, s, w, h) {
+        return false
+    }
+    (*s).produced = (*s).produced + 1
+    let t2: u64 = cclock.now_ms()
+    if (*s).produced % LOG_EVERY_FRAMES == 1 {
+        log_line("castd: frame grab_ms scale_encode_ms bytes size ", t1 - t0, t2 - t1, (*s).jpeg.len as u64, (*s).out_w, (*s).out_h)
+    }
+    return true
+}
+
+fn send_frame(fd: u64, s: *mut Session) -> bool {
+    var head: rt.Buf = rt.buf_new()
+    cwire.push_frame_part(&head, (*s).jpeg.len, (*s).seq, cclock.now_ms())
+    var ok: bool = !net.failed(net.send_all(fd, head.ptr as u64, head.len as u64))
+    rt.buf_free(&head)
+    if ok {
+        ok = !net.failed(net.send_all(fd, (*s).jpeg.ptr as u64, (*s).jpeg.len as u64))
+    }
+    if ok {
+        var tail: [u8; 2] = [13 as u8, 10 as u8]
+        ok = !net.failed(net.send_all(fd, (&tail[0 as usize]) as u64, 2))
+    }
+    (*s).seq = (*s).seq + 1
+    (*s).last_send_ms = cclock.now_ms()
+    return ok
+}
+
+fn send_buf(fd: u64, b: *mut rt.Buf) {
+    net.send_all(fd, (*b).ptr as u64, (*b).len as u64)
+}
+
+fn stream(fd: u64, cfg: *mut Config, req_n: usize) {
+    var s: Session = session_new()
+    let req: u64 = (&request[0 as usize]) as u64
+    (*cfg).quality = clamp(cwire.option_of(req, req_n, "q=", (*cfg).quality), MIN_QUALITY, MAX_QUALITY)
+    let asked_w: u64 = cwire.option_of(req, req_n, "w=", (*cfg).max_width)
+    if asked_w < (*cfg).max_width {
+        (*cfg).max_width = asked_w
+    }
+    let fps: u64 = clamp(cwire.option_of(req, req_n, "fps=", (*cfg).fps), 1, MAX_FPS)
+    var head: rt.Buf = rt.buf_new()
+    cwire.push_stream_head(&head)
+    send_buf(fd, &head)
+    rt.buf_free(&head)
+    var live: bool = true
+    while live {
+        let t0: u64 = cclock.now_ms()
+        if (*cfg).freeze_after != 0 && s.produced >= (*cfg).freeze_after {
+            cclock.pause_ms(LISTEN_POLL_MS)
+            live = !net.failed(net.send_all(fd, (&request[0 as usize]) as u64, 0))
+        } else if !produce(cfg, &s) {
+            live = false
+        } else if s.have_jpeg {
+            live = send_frame(fd, &s)
+        }
+        let spent: u64 = cclock.now_ms() - t0
+        let interval: u64 = 1000 / fps
+        if live && spent < interval {
+            cclock.pause_ms(interval - spent)
+        }
+    }
+    session_free(&s)
+}
+
+fn serve_still(fd: u64, cfg: *mut Config) {
+    var s: Session = session_new()
+    var out: rt.Buf = rt.buf_new()
+    var w: u64 = 0
+    var h: u64 = 0
+    if capture(cfg, &s, &w, &h) && encode_current(cfg, &s, w, h) {
+        cwire.push_still(&out, s.jpeg.len)
+        rt.buf_push_bytes(&out, s.jpeg.ptr as u64, s.jpeg.len)
+    } else {
+        cwire.push_not_found(&out)
+    }
+    send_buf(fd, &out)
+    rt.buf_free(&out)
+    session_free(&s)
+}
+
+fn serve(fd: u64, cfg: *mut Config) {
+    let n: u64 = read_request(fd)
+    var out: rt.Buf = rt.buf_new()
+    let route: u64 = cwire.route_of((&request[0 as usize]) as u64, n as usize)
+    if route == cwire.ROUTE_STREAM {
+        log_text("castd: viewer connected\n")
+        stream(fd, cfg, n as usize)
+        log_text("castd: viewer gone\n")
+    } else if route == cwire.ROUTE_FRAME {
+        serve_still(fd, cfg)
+    } else if route == cwire.ROUTE_PAGE {
+        cwire.push_page(&out)
+        send_buf(fd, &out)
+    } else if route == cwire.ROUTE_STATUS {
+        cwire.push_status(&out, 0, (*cfg).pattern_w, (*cfg).pattern_h)
+        send_buf(fd, &out)
+    } else if n != 0 {
+        cwire.push_not_found(&out)
+        send_buf(fd, &out)
+    }
+    rt.buf_free(&out)
+}
+
+fn announce(sock: u64, cfg: *mut Config) {
+    var w: u64 = (*cfg).pattern_w
+    var h: u64 = (*cfg).pattern_h
+    if w == 0 {
+        var scr: cscreen.Screen = cscreen.Screen { width: 0, height: 0 }
+        if cscreen.screen_info(&scr) {
+            w = scr.width
+            h = scr.height
+        }
+    }
+    var out: rt.Buf = rt.buf_new()
+    cdiscover.encode(&out, (*cfg).name, rt.c_length((*cfg).name), (*cfg).port, w, h)
+    net.sendto_ip(sock, out.ptr as u64, out.len as u64, (*cfg).announce_ip, cwire.DISCOVERY_PORT)
+    rt.buf_free(&out)
+}
+
+fn open_listener(port: u64) -> u64 {
+    let s: u64 = net.tcp_socket()
+    if net.failed(s) {
+        return s
+    }
+    if net.failed(net.bind_port(s, port)) || net.failed(net.listen(s, 4)) {
+        net.close(s)
+        return 0 -% 1
+    }
+    return s
+}
+
+fn main(start: u64) -> i32 {
+    var cfg: Config = Config {
+        port: cwire.DEFAULT_PORT, quality: DEFAULT_QUALITY, max_width: DEFAULT_MAX_WIDTH, fps: DEFAULT_FPS,
+        pattern_w: 0, pattern_h: 0, freeze_after: 0, announce_ip: BROADCAST_IP, name: "orientos".p as u64,
+    }
+    parse_args(start, &cfg)
+    if cfg.pattern_w != 0 && cfg.pattern_h == 0 {
+        cfg.pattern_w = DEFAULT_PATTERN_W
+        cfg.pattern_h = DEFAULT_PATTERN_H
+    }
+    ignore_sigpipe()
+    let listener: u64 = open_listener(cfg.port)
+    if net.failed(listener) {
+        log_text("castd: cannot listen\n")
+        return 1
+    }
+    let beacon: u64 = net.udp_socket()
+    log_line("castd: listening on ", cfg.port, 0, 0, 0, 0)
+    var next_announce: u64 = 0
+    while true {
+        if wait_readable(listener, LISTEN_POLL_MS) {
+            let fd: u64 = net.accept_from(listener, 0)
+            if !net.failed(fd) {
+                serve(fd, &cfg)
+                net.shutdown(fd, net.SHUT_WR)
+                net.close(fd)
+            }
+        }
+        let now: u64 = cclock.now_ms()
+        if !net.failed(beacon) && now >= next_announce {
+            announce(beacon, &cfg)
+            next_announce = now + ANNOUNCE_MS
+        }
+    }
+    return 0
+}
