@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import cast.ctext
+import cast.cwire
+import cast.cdiscover
+import cast.cstall
+import cast.cparts
+import cast.cpattern
+import cast.cscale
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn route(req: str) -> u64 {
+    return cwire.route_of(req.p as u64, req.n)
+}
+
+fn routes(t: *mut T) {
+    check(t, route("GET /stream.mjpg HTTP/1.1\r\n\r\n") == cwire.ROUTE_STREAM, "route stream")
+    check(t, route("GET /stream.mjpg?w=640&q=50 HTTP/1.1\r\n") == cwire.ROUTE_STREAM, "route stream with query")
+    check(t, route("GET /frame.jpg HTTP/1.0\r\n") == cwire.ROUTE_FRAME, "route frame")
+    check(t, route("GET /status HTTP/1.0\r\n") == cwire.ROUTE_STATUS, "route status")
+    check(t, route("GET / HTTP/1.1\r\n") == cwire.ROUTE_PAGE, "route page")
+    check(t, route("GET /stream.mjpgx HTTP/1.1\r\n") == cwire.ROUTE_NONE, "prefix of a longer path is not a route")
+    check(t, route("POST /stream.mjpg HTTP/1.1\r\n") == cwire.ROUTE_NONE, "post refused")
+    check(t, route("GET /etc/passwd HTTP/1.1\r\n") == cwire.ROUTE_NONE, "unknown path")
+    let q: str = "GET /stream.mjpg?w=640&q=50&fps=12 HTTP/1.1\r\n\r\nX: w=9\r\n"
+    check(t, cwire.option_of(q.p as u64, q.n, "w=", 1) == 640, "option w")
+    check(t, cwire.option_of(q.p as u64, q.n, "q=", 1) == 50, "option q")
+    check(t, cwire.option_of(q.p as u64, q.n, "fps=", 1) == 12, "option fps")
+    check(t, cwire.option_of(q.p as u64, q.n, "zz=", 7) == 7, "option fallback")
+}
+
+fn push_all(out: *mut rt.Buf, seq: u64, size: usize) {
+    cwire.push_frame_part(out, size, seq, 1000 + seq)
+    var i: usize = 0
+    while i < size {
+        rt.buf_push(out, ((i + seq as usize) % 251) as u8)
+        i = i + 1
+    }
+    ctext.push_text(out, "\r\n")
+}
+
+fn framing(t: *mut T) {
+    var out: rt.Buf = rt.buf_new()
+    cwire.push_stream_head(&out)
+    push_all(&out, 7, 300)
+    push_all(&out, 8, 5)
+    var part: cparts.Part = cparts.Part { start: 0, size: 0, consumed: 0, seq: 0, capture_ms: 0 }
+    let p: u64 = out.ptr as u64
+    check(t, cparts.next_part(p, out.len, &part) == cparts.PART_READY, "first part found after the HTTP head")
+    check(t, part.size == 300 && part.seq == 7 && part.capture_ms == 1007, "part fields")
+    let tail_want: u64 = (299 + 7) % 251
+    check(t, rt.ld8(p, part.start) == 7 as u8 && (rt.ld8(p, part.start + 299) as u64) == tail_want, "part payload position")
+    let first_end: usize = part.consumed
+    check(t, cparts.next_part(p + first_end as u64, out.len - first_end, &part) == cparts.PART_READY, "second part")
+    check(t, part.size == 5 && part.seq == 8, "second part fields")
+    check(t, cparts.next_part(p, 40, &part) == cparts.PART_NEED_MORE, "truncated head needs more")
+    var cut: usize = out.len - 100
+    check(t, cparts.next_part(p, cut, &part) == cparts.PART_READY, "complete first part inside a truncated buffer")
+    check(t, cparts.next_part(p + 100, 150, &part) == cparts.PART_NEED_MORE, "truncated payload needs more")
+    var junk: rt.Buf = rt.buf_new()
+    cwire.push_frame_part(&junk, 99999999, 1, 1)
+    ctext.push_text(&junk, "\r\n")
+    check(t, cparts.next_part(junk.ptr as u64, junk.len, &part) == cparts.PART_BAD, "absurd length refused")
+    rt.buf_free(&junk)
+    rt.buf_free(&out)
+}
+
+fn discovery(t: *mut T) {
+    var out: rt.Buf = rt.buf_new()
+    let name: str = "living-room"
+    cdiscover.encode(&out, name.p as u64, name.n, 8554, 960, 600)
+    var peer: cdiscover.Peer = cdiscover.Peer { port: 0, width: 0, height: 0, name_len: 0, name: [0; 32] }
+    check(t, cdiscover.decode(out.ptr as u64, out.len, &peer), "announce roundtrip decodes")
+    check(t, peer.port == 8554 && peer.width == 960 && peer.height == 600, "announce numbers")
+    check(t, peer.name_len == 11 && peer.name[0] == 108 as u8 && peer.name[10] == 109 as u8, "announce name")
+    let bad: str = "ORCAST1 99999 10x10 x\n"
+    check(t, !cdiscover.decode(bad.p as u64, bad.n, &peer), "port above 65535 refused")
+    let junk: str = "HELLO 80 1x1 x\n"
+    check(t, !cdiscover.decode(junk.p as u64, junk.n, &peer), "foreign datagram refused")
+    let trunc: str = "ORCAST1 8554 96"
+    check(t, !cdiscover.decode(trunc.p as u64, trunc.n, &peer), "truncated datagram refused")
+    rt.buf_free(&out)
+}
+
+fn freezing(t: *mut T) {
+    var s: cstall.Stall = cstall.stall_new()
+    check(t, !cstall.stall_frozen(&s, 100000, cstall.DEFAULT_FREEZE_MS), "never frozen before the first frame")
+    cstall.stall_feed(&s, 11, 1000)
+    check(t, !cstall.stall_frozen(&s, 2500, cstall.DEFAULT_FREEZE_MS), "fresh stream is live")
+    check(t, cstall.stall_frozen(&s, 3200, cstall.DEFAULT_FREEZE_MS), "stream cut for 2.2 s is frozen")
+    cstall.stall_feed(&s, 11, 3300)
+    check(t, !cstall.stall_frozen(&s, 3400, cstall.DEFAULT_FREEZE_MS) && s.repeats == 1, "frame after the gap clears the freeze, repeat counted")
+}
+
+fn scaling(t: *mut T) {
+    check(t, cscale.fit_width(1280, 640) == 640 && cscale.fit_width(320, 640) == 320, "fit width")
+    check(t, cscale.fit_height(1280, 800, 640) == 400, "fit height keeps the ratio")
+    var src: rt.Buf = rt.buf_new()
+    rt.buf_reserve(&src, 64 * 64 * 3)
+    rt.buf_set_len(&src, 64 * 64 * 3)
+    cpattern.fill_rgb(src.ptr as u64, 64, 64, 3)
+    var dst: rt.Buf = rt.buf_new()
+    rt.buf_reserve(&dst, 32 * 32 * 4)
+    rt.buf_set_len(&dst, 32 * 32 * 4)
+    cscale.rgb_to_xrgb(src.ptr as u64, 64, 64, dst.ptr as u64, 32, 32)
+    let want: u64 = cpattern.expected_rgb(3, 40, 10, 64, 64)
+    let at: usize = (5 * 32 + 20) * 4
+    let r: u64 = rt.ld8(dst.ptr as u64, at + 2) as u64
+    let b: u64 = rt.ld8(dst.ptr as u64, at) as u64
+    check(t, r + 12 > (want >> 16) && r < (want >> 16) + 12, "downscaled red channel near the source")
+    check(t, b == (want & 255) && rt.ld8(dst.ptr as u64, at + 3) == 0 as u8, "blue channel exact, fourth octet zero")
+    rt.buf_free(&src)
+    rt.buf_free(&dst)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    routes(&t)
+    framing(&t)
+    discovery(&t)
+    freezing(&t)
+    scaling(&t)
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}

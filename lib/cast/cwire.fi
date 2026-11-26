@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import cast.ctext
+
+export {
+    push_stream_head, push_frame_part, push_still, push_page, push_status, push_not_found,
+    route_of, option_of,
+    ROUTE_NONE, ROUTE_PAGE, ROUTE_STREAM, ROUTE_FRAME, ROUTE_STATUS,
+    DEFAULT_PORT, DISCOVERY_PORT
+}
+
+const DEFAULT_PORT: u64 = 8554
+const DISCOVERY_PORT: u64 = 5354
+const ROUTE_NONE: u64 = 0
+const ROUTE_PAGE: u64 = 1
+const ROUTE_STREAM: u64 = 2
+const ROUTE_FRAME: u64 = 3
+const ROUTE_STATUS: u64 = 4
+const REQUEST_PREFIX: usize = 4
+
+fn push_stream_head(out: *mut rt.Buf) {
+    ctext.push_text(out, "HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=orcastframe\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+}
+
+fn push_frame_part(out: *mut rt.Buf, jpeg_bytes: usize, seq: u64, capture_ms: u64) {
+    ctext.push_text(out, "--orcastframe\r\nContent-Type: image/jpeg\r\nContent-Length: ")
+    rt.buf_push_dec_u64(out, jpeg_bytes as u64)
+    ctext.push_text(out, "\r\nX-Cast-Frame: ")
+    rt.buf_push_dec_u64(out, seq)
+    ctext.push_text(out, "\r\nX-Cast-Ms: ")
+    rt.buf_push_dec_u64(out, capture_ms)
+    ctext.push_text(out, "\r\n\r\n")
+}
+
+fn push_still(out: *mut rt.Buf, jpeg_bytes: usize) {
+    ctext.push_text(out, "HTTP/1.0 200 OK\r\nContent-Type: image/jpeg\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: ")
+    rt.buf_push_dec_u64(out, jpeg_bytes as u64)
+    ctext.push_text(out, "\r\n\r\n")
+}
+
+fn push_page(out: *mut rt.Buf) {
+    ctext.push_text(out, "HTTP/1.0 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><title>OrientOS cast</title><body style=\"margin:0;background:#000\"><img src=\"/stream.mjpg\" style=\"width:100%\"></body>\n")
+}
+
+fn push_status(out: *mut rt.Buf, frames: u64, width: u64, height: u64) {
+    ctext.push_text(out, "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nframes=")
+    rt.buf_push_dec_u64(out, frames)
+    ctext.push_text(out, "\nwidth=")
+    rt.buf_push_dec_u64(out, width)
+    ctext.push_text(out, "\nheight=")
+    rt.buf_push_dec_u64(out, height)
+    ctext.push_text(out, "\n")
+}
+
+fn push_not_found(out: *mut rt.Buf) {
+    ctext.push_text(out, "HTTP/1.0 404 Not Found\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nnot found\n")
+}
+
+fn path_is(p: u64, n: usize, path: str) -> bool {
+    if n < REQUEST_PREFIX + path.n {
+        return false
+    }
+    if !rt.mem_eq(p + REQUEST_PREFIX as u64, path.p as u64, path.n) {
+        return false
+    }
+    if n == REQUEST_PREFIX + path.n {
+        return true
+    }
+    let next: u8 = rt.ld8(p, REQUEST_PREFIX + path.n)
+    return next == 63 || next == 32
+}
+
+fn page_or_none(p: u64, len: usize) -> u64 {
+    if rt.ld8(p, REQUEST_PREFIX) != 47 {
+        return ROUTE_NONE
+    }
+    if len == REQUEST_PREFIX + 1 {
+        return ROUTE_PAGE
+    }
+    let next: u8 = rt.ld8(p, REQUEST_PREFIX + 1)
+    if next == 32 || next == 63 {
+        return ROUTE_PAGE
+    }
+    return ROUTE_NONE
+}
+
+fn route_of(p: u64, n: usize) -> u64 {
+    let len: usize = ctext.line_end(p, n)
+    if len < REQUEST_PREFIX + 1 || !rt.mem_eq(p, "GET ".p as u64, REQUEST_PREFIX) {
+        return ROUTE_NONE
+    }
+    if path_is(p, len, "/stream.mjpg") {
+        return ROUTE_STREAM
+    }
+    if path_is(p, len, "/frame.jpg") {
+        return ROUTE_FRAME
+    }
+    if path_is(p, len, "/status") {
+        return ROUTE_STATUS
+    }
+    return page_or_none(p, len)
+}
+
+fn option_of(p: u64, n: usize, key: str, fallback: u64) -> u64 {
+    let len: usize = ctext.line_end(p, n)
+    let at: usize = ctext.find_text(p, len, 0, key)
+    if at >= len {
+        return fallback
+    }
+    return ctext.read_number(p, len, at + key.n)
+}

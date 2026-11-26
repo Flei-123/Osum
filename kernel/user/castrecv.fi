@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+export { u_start }
+
+import std.rt
+import ulib
+import libc.net
+import libc.io
+import libc.errno
+import jpeg
+import imgfit.framehash
+import cast.ctext
+import cast.cwire
+import cast.cparts
+import cast.cstall
+import cast.cclock
+
+const PIX_CAP: u64 = 8388608
+const STREAM_CAP: usize = 6291456
+const RECV_CHUNK: u64 = 65536
+const POLL_MS: u64 = 200
+const CONNECT_TRIES: u64 = 60
+const CONNECT_RETRY_MS: u64 = 500
+const GRID_COLS: u64 = 8
+const GRID_ROWS: u64 = 4
+const BYTES_XRGB: u64 = 4
+const REQUEST_LINE: str = "GET /stream.mjpg HTTP/1.0\r\n\r\n"
+
+struct Config {
+    ip: u64,
+    port: u64,
+    want_frames: u64,
+    idle_limit_ms: u64,
+}
+
+static mut poll_fds: [u8; 16] = [0 as u8; 16]
+
+fn log_buf(b: *mut rt.Buf) {
+    io.write(1, (*b).ptr as u64, (*b).len as u64)
+}
+
+fn log_text(s: str) {
+    var b: rt.Buf = rt.buf_new()
+    ctext.push_text(&b, s)
+    log_buf(&b)
+    rt.buf_free(&b)
+}
+
+fn parse_args(start: u64, cfg: *mut Config) -> bool {
+    let argc: u64 = ulib.arg_count(start)
+    if argc < 3 {
+        return false
+    }
+    (*cfg).ip = net.parse_ip(ulib.arg_at(start, 1))
+    (*cfg).port = ctext.read_number(ulib.arg_at(start, 2), rt.c_length(ulib.arg_at(start, 2)), 0)
+    var i: u64 = 3
+    while i + 1 < argc {
+        let a: u64 = ulib.arg_at(start, i)
+        let v: u64 = ulib.arg_at(start, i + 1)
+        if ctext.c_equals(a, "-n") {
+            (*cfg).want_frames = ctext.read_number(v, rt.c_length(v), 0)
+        } else if ctext.c_equals(a, "-i") {
+            (*cfg).idle_limit_ms = ctext.read_number(v, rt.c_length(v), 0)
+        }
+        i = i + 1
+    }
+    return (*cfg).ip != 0 && (*cfg).port != 0
+}
+
+fn wait_readable(fd: u64, ms: u64) -> bool {
+    let f: u64 = (&poll_fds[0 as usize]) as u64
+    io.poll_set(f, 0, fd, io.POLLIN)
+    let r: u64 = io.poll(f, 1, ms)
+    return !errno.failed(r) && r > 0 && io.poll_ready(f, 0, io.POLLIN | io.POLLHUP)
+}
+
+fn hex_digit(v: u64) -> u8 {
+    if v < 10 {
+        return (48 + v) as u8
+    }
+    return (87 + v) as u8
+}
+
+fn push_hex2(out: *mut rt.Buf, v: u64) {
+    rt.buf_push(out, hex_digit((v >> 4) & 15))
+    rt.buf_push(out, hex_digit(v & 15))
+}
+
+fn push_samples(out: *mut rt.Buf, pix: u64, w: u64, h: u64) {
+    var row: u64 = 0
+    while row < GRID_ROWS {
+        var col: u64 = 0
+        while col < GRID_COLS {
+            let x: u64 = (2 * col + 1) * w / (2 * GRID_COLS)
+            let y: u64 = (2 * row + 1) * h / (2 * GRID_ROWS)
+            let at: usize = ((y * w + x) * BYTES_XRGB) as usize
+            ctext.push_text(out, " ")
+            push_hex2(out, rt.ld8(pix, at + 2) as u64)
+            push_hex2(out, rt.ld8(pix, at + 1) as u64)
+            push_hex2(out, rt.ld8(pix, at) as u64)
+            col = col + 1
+        }
+        row = row + 1
+    }
+}
+
+fn report_frame(part: *mut cparts.Part, w: u64, h: u64, decode_ms: u64, pix: u64, now: u64) {
+    var l: rt.Buf = rt.buf_new()
+    ctext.push_text(&l, "castrecv: frame seq=")
+    rt.buf_push_dec_u64(&l, (*part).seq)
+    ctext.push_text(&l, " size=")
+    rt.buf_push_dec_u64(&l, w)
+    ctext.push_text(&l, "x")
+    rt.buf_push_dec_u64(&l, h)
+    ctext.push_text(&l, " bytes=")
+    rt.buf_push_dec_u64(&l, (*part).size as u64)
+    ctext.push_text(&l, " decode_ms=")
+    rt.buf_push_dec_u64(&l, decode_ms)
+    ctext.push_text(&l, " age_ms=")
+    rt.buf_push_dec_u64(&l, now)
+    ctext.push_text(&l, " s=")
+    push_samples(&l, pix, w, h)
+    ctext.push_text(&l, "\n")
+    log_buf(&l)
+    rt.buf_free(&l)
+}
+
+fn decode_part(stream: *mut rt.Buf, part: *mut cparts.Part, pix: u64, st: *mut cstall.Stall) -> bool {
+    let t0: u64 = cclock.now_ms()
+    let data: u64 = (*stream).ptr as u64 + (*part).start as u64
+    if !jpeg.jpeg_read(data, (*part).size as u64, pix, PIX_CAP) {
+        log_text("castrecv: bad jpeg\n")
+        return false
+    }
+    let t1: u64 = cclock.now_ms()
+    let w: u64 = jpeg.width()
+    let h: u64 = jpeg.height()
+    cstall.stall_feed(st, framehash.fnv64(pix, (w * h * BYTES_XRGB) as usize), t1)
+    report_frame(part, w, h, t1 - t0, pix, 0)
+    return true
+}
+
+fn drop_front(b: *mut rt.Buf, n: usize) {
+    let rest: usize = (*b).len - n
+    rt.mem_copy((*b).ptr as u64, (*b).ptr as u64 + n as u64, rest)
+    rt.buf_set_len(b, rest)
+}
+
+fn drain(stream: *mut rt.Buf, pix: u64, st: *mut cstall.Stall, frames: *mut u64) -> bool {
+    var part: cparts.Part = cparts.Part { start: 0, size: 0, consumed: 0, seq: 0, capture_ms: 0 }
+    while true {
+        let r: u64 = cparts.next_part((*stream).ptr as u64, (*stream).len, &part)
+        if r == cparts.PART_BAD {
+            return false
+        }
+        if r != cparts.PART_READY {
+            return true
+        }
+        if decode_part(stream, &part, pix, st) {
+            *frames = *frames + 1
+        }
+        drop_front(stream, part.consumed)
+    }
+    return true
+}
+
+fn connect_once(cfg: *mut Config) -> u64 {
+    let fd: u64 = net.tcp_socket()
+    if net.failed(fd) {
+        return fd
+    }
+    if net.failed(net.connect_to(fd, (*cfg).ip, (*cfg).port)) {
+        net.close(fd)
+        return 0 -% 1
+    }
+    return fd
+}
+
+fn connect_stream(cfg: *mut Config) -> u64 {
+    var tries: u64 = 0
+    while tries < CONNECT_TRIES {
+        let fd: u64 = connect_once(cfg)
+        if !net.failed(fd) {
+            net.send_all(fd, REQUEST_LINE.p as u64, REQUEST_LINE.n as u64)
+            return fd
+        }
+        cclock.pause_ms(CONNECT_RETRY_MS)
+        tries = tries + 1
+    }
+    return 0 -% 1
+}
+
+fn watch_freeze(st: *mut cstall.Stall, limit_ms: u64, frozen: *mut bool) {
+    let now: u64 = cclock.now_ms()
+    let is_frozen: bool = cstall.stall_frozen(st, now, limit_ms)
+    if is_frozen && !*frozen {
+        var l: rt.Buf = rt.buf_new()
+        ctext.push_text(&l, "castrecv: frozen idle_ms=")
+        rt.buf_push_dec_u64(&l, cstall.stall_idle_ms(st, now))
+        ctext.push_text(&l, "\n")
+        log_buf(&l)
+        rt.buf_free(&l)
+    }
+    if !is_frozen && *frozen {
+        log_text("castrecv: live again\n")
+    }
+    *frozen = is_frozen
+}
+
+fn want_more(cfg: *mut Config, frames: u64) -> bool {
+    return (*cfg).want_frames == 0 || frames < (*cfg).want_frames
+}
+
+fn receive_loop(fd: u64, cfg: *mut Config) -> u64 {
+    var stream: rt.Buf = rt.buf_new()
+    var pix_buf: rt.Buf = rt.buf_new()
+    rt.buf_reserve(&stream, STREAM_CAP)
+    rt.buf_reserve(&pix_buf, PIX_CAP as usize)
+    var st: cstall.Stall = cstall.stall_new()
+    var frames: u64 = 0
+    var frozen: bool = false
+    var open: bool = true
+    let began: u64 = cclock.now_ms()
+    while open && want_more(cfg, frames) {
+        if wait_readable(fd, POLL_MS) {
+            let room: u64 = (STREAM_CAP - stream.len) as u64
+            var want: u64 = RECV_CHUNK
+            if want > room {
+                want = room
+            }
+            let n: u64 = net.recv_some(fd, stream.ptr as u64 + stream.len as u64, want)
+            if net.failed(n) || n == 0 {
+                open = false
+            } else {
+                rt.buf_set_len(&stream, stream.len + n as usize)
+                open = drain(&stream, pix_buf.ptr as u64, &st, &frames)
+            }
+        }
+        watch_freeze(&st, cstall.DEFAULT_FREEZE_MS, &frozen)
+        if (*cfg).idle_limit_ms != 0 && cclock.now_ms() - began > (*cfg).idle_limit_ms {
+            open = false
+        }
+    }
+    rt.buf_free(&stream)
+    rt.buf_free(&pix_buf)
+    return frames
+}
+
+fn u_start(start: u64) -> u64 {
+    var cfg: Config = Config { ip: 0, port: 0, want_frames: 0, idle_limit_ms: 0 }
+    if !parse_args(start, &cfg) {
+        log_text("castrecv: usage: castrecv <ipv4> <port> [-n frames] [-i max_ms]\n")
+        return 2
+    }
+    let fd: u64 = connect_stream(&cfg)
+    if net.failed(fd) {
+        log_text("castrecv: cannot connect\n")
+        return 1
+    }
+    log_text("castrecv: connected\n")
+    let frames: u64 = receive_loop(fd, &cfg)
+    net.close(fd)
+    var l: rt.Buf = rt.buf_new()
+    ctext.push_text(&l, "castrecv: closed frames=")
+    rt.buf_push_dec_u64(&l, frames)
+    ctext.push_text(&l, "\n")
+    log_buf(&l)
+    rt.buf_free(&l)
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

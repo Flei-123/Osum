@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import cast.ctext
+
+export { Peer, encode, decode, NAME_CAP }
+
+const NAME_CAP: usize = 32
+const MAGIC_LEN: usize = 8
+const SPACE: u8 = 32
+const NEWLINE: u8 = 10
+const BOX_SEPARATOR: u8 = 120
+
+struct Peer {
+    port: u64,
+    width: u64,
+    height: u64,
+    name_len: usize,
+    name: [u8; 32],
+}
+
+fn encode(out: *mut rt.Buf, name: u64, name_len: usize, port: u64, width: u64, height: u64) {
+    var n: usize = name_len
+    if n > NAME_CAP {
+        n = NAME_CAP
+    }
+    ctext.push_text(out, "ORCAST1 ")
+    rt.buf_push_dec_u64(out, port)
+    rt.buf_push(out, SPACE)
+    rt.buf_push_dec_u64(out, width)
+    rt.buf_push(out, BOX_SEPARATOR)
+    rt.buf_push_dec_u64(out, height)
+    rt.buf_push(out, SPACE)
+    rt.buf_push_bytes(out, name, n)
+    rt.buf_push(out, NEWLINE)
+}
+
+fn skip_digits(p: u64, n: usize, at: usize) -> usize {
+    var i: usize = at
+    while i < n && rt.ld8(p, i) >= 48 && rt.ld8(p, i) <= 57 {
+        i = i + 1
+    }
+    return i
+}
+
+fn decode(p: u64, n: usize, peer: *mut Peer) -> bool {
+    if n < MAGIC_LEN + 6 || !rt.mem_eq(p, "ORCAST1 ".p as u64, MAGIC_LEN) {
+        return false
+    }
+    let port_end: usize = skip_digits(p, n, MAGIC_LEN)
+    if port_end == MAGIC_LEN || port_end >= n || rt.ld8(p, port_end) != SPACE {
+        return false
+    }
+    let w_end: usize = skip_digits(p, n, port_end + 1)
+    if w_end == port_end + 1 || w_end >= n || rt.ld8(p, w_end) != BOX_SEPARATOR {
+        return false
+    }
+    let h_end: usize = skip_digits(p, n, w_end + 1)
+    if h_end == w_end + 1 || h_end >= n || rt.ld8(p, h_end) != SPACE {
+        return false
+    }
+    (*peer).port = ctext.read_number(p, n, MAGIC_LEN)
+    (*peer).width = ctext.read_number(p, n, port_end + 1)
+    (*peer).height = ctext.read_number(p, n, w_end + 1)
+    var i: usize = 0
+    var at: usize = h_end + 1
+    while at < n && i < NAME_CAP && rt.ld8(p, at) != NEWLINE {
+        (*peer).name[i] = rt.ld8(p, at)
+        i = i + 1
+        at = at + 1
+    }
+    (*peer).name_len = i
+    return (*peer).port != 0 && (*peer).port < 65536
+}
