@@ -57,7 +57,6 @@ for a in "$@"; do
         window_alpha=*) window_alpha=${a#*=} ;;
         taskbar_alpha=*) taskbar_alpha=${a#*=} ;;
         clock_lines=*) clock_lines=${a#*=} ;;
-        hide_missing=*) hide_missing=${a#*=} ;;
         pins=*) pins=${a#*=} ;;
         battfake=*) battfake=${a#*=} ;;
         clock_seconds=*) clock_seconds=${a#*=} ;;
@@ -138,8 +137,6 @@ printf '# taskbar.conf\nedge=bottom\nwidth=104\nautohide=0\nontop=1\nalign=left\
     > "$OUT/taskbar.conf"
 printf 'clock_seconds=%s\nclock_date=1\nclock_weekday=0\nclock_lines=%s\n' \
     "${clock_seconds:-0}" "${clock_lines:-2}" >> "$OUT/taskbar.conf"
-[ -n "${hide_missing:-}" ] && \
-    printf 'hide_missing=%s\n' "$hide_missing" >> "$OUT/taskbar.conf"
 printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
     >> "$OUT/taskbar.conf"
 {

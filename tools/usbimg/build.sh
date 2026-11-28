@@ -374,7 +374,7 @@ else
     sagen "konten      2 (root, $KONTO), PBKDF2 $PW_RUNDEN Runden, Salz je Konto zufaellig"
     sagen "            Anfangskennwort $KONTO='$PW_KONTO' root='$PW_ROOT' -- mit passwd aendern"
 fi
-printf '# taskbar.conf\nedge=bottom\nheight=48\nwidth=104\nautohide=0\nontop=1\nalign=center\nlabels=never\nclock_seconds=0\nclock_date=1\nclock_weekday=0\nclock_lines=2\nclock_year4=1\ntray_language=1\ntray_chevron=1\ntray_group=1\nhide_missing=1\n' \
+printf '# taskbar.conf\nedge=bottom\nheight=48\nwidth=104\nautohide=0\nontop=1\nalign=center\nlabels=never\nclock_seconds=0\nclock_date=1\nclock_weekday=0\nclock_lines=2\nclock_year4=1\ntray_language=1\ntray_chevron=1\ntray_group=1\n' \
     > "$OUT/taskbar.conf"
 # ROUND LIVE: on the public stick "Install OrientOS" is pinned first --
 # the one thing a live stick is for, visible without opening a menu.

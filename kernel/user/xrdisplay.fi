@@ -2,26 +2,14 @@
 profile kernel
 
 import ulib
+import shell.hwcaps
 import libc.text
 import xfxio
 import xrpath
 
 export { tick }
 
-const SYS_DISPGET: u64 = 1810
-const SYS_DISPSET: u64 = 1811
 const SYS_CHMOD: u64 = 90
-const DG_READY: u64 = 0
-const DG_COUNT: u64 = 1
-const DG_EDIDOK: u64 = 5
-const DG_NATW: u64 = 7
-const DG_NATH: u64 = 8
-const DG_PANELW: u64 = 10
-const DG_PANELH: u64 = 11
-const DG_PENDING: u64 = 20
-const DG_MODE: u64 = 1000
-const DS_MODE: u64 = 0
-const DS_CONFIRM: u64 = 7
 const FIELD_MASK: u64 = 65535
 const MODES_CAP: u64 = 48
 const REQUEST_CAP: u64 = 32
@@ -57,7 +45,7 @@ static mut want_h: u64 = 0
 static mut published_sig: u64 = 0
 
 fn dget(field: u64) -> u64 {
-    return ulib.sys(SYS_DISPGET, field, 0, 0)
+    return ulib.sys(hwcaps.SYS_DISPGET, field, 0, 0)
 }
 
 fn mode_w(m: u64) -> u64 {
@@ -69,12 +57,12 @@ fn mode_h(m: u64) -> u64 {
 }
 
 fn ready() -> bool {
-    let r: u64 = dget(DG_READY)
+    let r: u64 = dget(hwcaps.DG_READY)
     return !ulib.bad(r) && r == 1
 }
 
 fn mode_count() -> u64 {
-    let n: u64 = dget(DG_COUNT)
+    let n: u64 = dget(hwcaps.DG_COUNT)
     if ulib.bad(n) {
         return 0
     }
@@ -88,7 +76,7 @@ fn has_mode(w: u64, h: u64) -> bool {
     let n: u64 = mode_count()
     var i: u64 = 0
     while i < n {
-        let m: u64 = dget(DG_MODE + i)
+        let m: u64 = dget(hwcaps.DG_MODE + i)
         if !ulib.bad(m) && mode_w(m) == w && mode_h(m) == h {
             return true
         }
@@ -103,7 +91,7 @@ fn largest_mode() -> u64 {
     var best_h: u64 = 0
     var i: u64 = 0
     while i < n {
-        let m: u64 = dget(DG_MODE + i)
+        let m: u64 = dget(hwcaps.DG_MODE + i)
         if !ulib.bad(m) && mode_w(m) * mode_h(m) > best_w * best_h {
             best_w = mode_w(m)
             best_h = mode_h(m)
@@ -114,13 +102,13 @@ fn largest_mode() -> u64 {
 }
 
 fn edid_native() -> bool {
-    let ok: u64 = dget(DG_EDIDOK)
-    return !ulib.bad(ok) && ok == 1 && dget(DG_NATW) > 0 && dget(DG_NATH) > 0
+    let ok: u64 = dget(hwcaps.DG_EDIDOK)
+    return !ulib.bad(ok) && ok == 1 && dget(hwcaps.DG_NATW) > 0 && dget(hwcaps.DG_NATH) > 0
 }
 
 fn native_size() -> u64 {
     if edid_native() {
-        return (dget(DG_NATW) << 16) | dget(DG_NATH)
+        return (dget(hwcaps.DG_NATW) << 16) | dget(hwcaps.DG_NATH)
     }
     return largest_mode()
 }
@@ -141,7 +129,7 @@ fn append_modes(out: u64) {
     let n: u64 = mode_count()
     var i: u64 = 0
     while i < n {
-        let m: u64 = dget(DG_MODE + i)
+        let m: u64 = dget(hwcaps.DG_MODE + i)
         if !ulib.bad(m) {
             if i > 0 {
                 ulib.strcat(out, (&W_COMMA[0 as usize]) as u64)
@@ -166,13 +154,13 @@ fn last_word() -> u64 {
 }
 
 fn signature() -> u64 {
-    return (dget(DG_PANELW) << 32) | (dget(DG_PANELH) << 16) | (last_state << 8) | mode_count()
+    return (dget(hwcaps.DG_PANELW) << 32) | (dget(hwcaps.DG_PANELH) << 16) | (last_state << 8) | mode_count()
 }
 
 fn render(out: u64) {
     let nat: u64 = native_size()
     ulib.strcat(out, (&K_CURRENT[0 as usize]) as u64)
-    append_size(out, dget(DG_PANELW), dget(DG_PANELH))
+    append_size(out, dget(hwcaps.DG_PANELW), dget(hwcaps.DG_PANELH))
     ulib.strcat(out, (&W_NL[0 as usize]) as u64)
     ulib.strcat(out, (&K_NATIVE[0 as usize]) as u64)
     append_size(out, nat >> 16, nat & FIELD_MASK)
@@ -240,11 +228,11 @@ fn apply_request() {
         last_state = LAST_REJECTED
         return
     }
-    if dget(DG_PANELW) == want_w && dget(DG_PANELH) == want_h {
+    if dget(hwcaps.DG_PANELW) == want_w && dget(hwcaps.DG_PANELH) == want_h {
         last_state = LAST_OK
         return
     }
-    let r: u64 = ulib.sys(SYS_DISPSET, DS_MODE, (want_w << 16) | want_h, 0)
+    let r: u64 = ulib.sys(hwcaps.SYS_DISPSET, hwcaps.DS_MODE, (want_w << 16) | want_h, 0)
     if ulib.bad(r) {
         last_state = LAST_REJECTED
         return
@@ -253,11 +241,11 @@ fn apply_request() {
 }
 
 fn reached_target() -> bool {
-    return dget(DG_PANELW) == want_w && dget(DG_PANELH) == want_h
+    return dget(hwcaps.DG_PANELW) == want_w && dget(hwcaps.DG_PANELH) == want_h
 }
 
 fn settle(peer_ok: bool) {
-    if dget(DG_PENDING) == 0 {
+    if dget(hwcaps.DG_PENDING) == 0 {
         if reached_target() {
             last_state = LAST_OK
         } else {
@@ -266,7 +254,7 @@ fn settle(peer_ok: bool) {
         return
     }
     if peer_ok {
-        ulib.sys(SYS_DISPSET, DS_CONFIRM, 0, 0)
+        ulib.sys(hwcaps.SYS_DISPSET, hwcaps.DS_CONFIRM, 0, 0)
         last_state = LAST_OK
     }
 }

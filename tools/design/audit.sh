@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/design/audit.sh -- DESIGN AUDIT (r399): capture.sh with the SHIPPING bar conf (height 40, no labels, hide_missing) and the sea wallpaper, clicks by coordinates.
+# tools/design/audit.sh -- DESIGN AUDIT (r399): capture.sh with the SHIPPING bar conf (height 40, no labels) and the sea wallpaper, clicks by coordinates.
 # (derived from tools/design/capture.sh -- RUNDE OBERFLAECHE: SIEBEN ANSICHTEN, EIN START.
 #
 #   bash tools/design/capture.sh <ausgabeverzeichnis> [key=value ...]
@@ -60,7 +60,6 @@ for a in "$@"; do
         window_alpha=*) window_alpha=${a#*=} ;;
         taskbar_alpha=*) taskbar_alpha=${a#*=} ;;
         clock_lines=*) clock_lines=${a#*=} ;;
-        hide_missing=*) hide_missing=${a#*=} ;;
         pins=*) pins=${a#*=} ;;
         battfake=*) battfake=${a#*=} ;;
         clock_seconds=*) clock_seconds=${a#*=} ;;
@@ -138,7 +137,7 @@ echo "programme $(echo $progs | wc -w)"
 
 # ------------------------------------------------------------ 2. Platte
 python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 || exit 1
-printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\nalign=left\nlabels=never\nhide_missing=1\n' \
+printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\nalign=left\nlabels=never\n' \
     > "$OUT/taskbar.conf"
 # W3: `bar=win11` measures the bar the IMAGE ships (tools/usbimg/build.sh): 48 points,
 # centred, tray with chevron / language / capsule. Opt-in: gates that click the bar by
@@ -146,13 +145,11 @@ printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\n
 if [ "${bar:-}" = win11 ] || [ "${bar:-}" = win11left ]; then
     # win11left: the same bar left-aligned, for drehbuecher that click the start button at 24,780
     BAR_ALIGN=center; [ "$bar" = win11left ] && BAR_ALIGN=left
-    printf '# taskbar.conf\nedge=bottom\nheight=48\nwidth=104\nautohide=0\nontop=1\nalign=%s\nlabels=never\nhide_missing=1\nclock_year4=1\ntray_language=1\ntray_chevron=1\ntray_group=1\n' "$BAR_ALIGN" \
+    printf '# taskbar.conf\nedge=bottom\nheight=48\nwidth=104\nautohide=0\nontop=1\nalign=%s\nlabels=never\nclock_year4=1\ntray_language=1\ntray_chevron=1\ntray_group=1\n' "$BAR_ALIGN" \
         > "$OUT/taskbar.conf"
 fi
 printf 'clock_seconds=%s\nclock_date=1\nclock_weekday=0\nclock_lines=%s\n' \
     "${clock_seconds:-0}" "${clock_lines:-2}" >> "$OUT/taskbar.conf"
-[ -n "${hide_missing:-}" ] && \
-    printf 'hide_missing=%s\n' "$hide_missing" >> "$OUT/taskbar.conf"
 printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
     >> "$OUT/taskbar.conf"
 {

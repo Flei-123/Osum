@@ -96,11 +96,6 @@ uitrace=yes
 shadow=off
 winalpha=100
 blur=0
-# The bar hides a battery / network field the machine does not have
-# (`hide_missing=1`, the system default since round STARTKNOPF). The look
-# measurements want those fields, so the default HERE is 0; a test of the
-# system default passes `hidemissing=1`.
-hidemissing=0
 autohide=0
 accel=tcg
 append=""
@@ -125,7 +120,6 @@ for a in "$@"; do
         shadow=*) shadow=${a#*=} ;;
         winalpha=*) winalpha=${a#*=} ;;
         blur=*) blur=${a#*=} ;;
-        hidemissing=*) hidemissing=${a#*=} ;;
         autohide=*) autohide=${a#*=} ;;
         accel=*) accel=${a#*=} ;;
         append=*) append=${a#*=} ;;
@@ -216,8 +210,8 @@ echo "programs $(echo $progs | wc -w)"
 # ------------------------------------------------------------ 3. disk
 python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 || exit 1
 
-printf '# taskbar.conf -- written by tools/look/shot.sh\nedge=%s\nheight=28\nwidth=104\nautohide=%s\nontop=1\nalign=%s\nhide_missing=%s\n' \
-    "$edge" "$autohide" "$align" "$hidemissing" > "$OUT/taskbar.conf"
+printf '# taskbar.conf -- written by tools/look/shot.sh\nedge=%s\nheight=28\nwidth=104\nautohide=%s\nontop=1\nalign=%s\n' \
+    "$edge" "$autohide" "$align" > "$OUT/taskbar.conf"
 # r402: the runs that measure the start menu's LIST (rows, the Run button, the umlaut of its label)
 # use the list window; the Windows 11 window is measured by tools/startmenu
 echo "style=list" > "$OUT/startmenu.conf"

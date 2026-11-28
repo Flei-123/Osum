@@ -101,7 +101,6 @@ taskview=1
 tray_chevron=1
 tray_group=1
 badges=1
-hide_missing=0
 pins=explorer,calc,settings,zip
 CONF
 printf 'on\n' > "$TMPD/uitrace"

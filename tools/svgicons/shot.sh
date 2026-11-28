@@ -12,7 +12,7 @@ PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo l
 O="$TMPD/o"
 bash tools/design/eh6.sh "$O" res=1280x800 uiscale="$SCALE" accel=kvm ton=ja mode=light progs="$PROGS" lang=en tafel=nein \
     pins=explorer,settings,terminal \
-    tbextra="height=48;align=center;labels=never;hide_missing=1" \
+    tbextra="height=48;align=center;labels=never" \
     drehbuch="$(dirname "$0")/scene.txt" > "$TMPD/o.log" 2>&1 < /dev/null
 mkdir -p "$OUTD"; cp "$O"/*.ppm "$O/serial.txt" "$OUTD/" 2>/dev/null
 ls "$OUTD"; tail -3 "$TMPD/o.log"

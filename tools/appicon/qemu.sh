@@ -33,7 +33,7 @@ run() { # <tree> <name>
     local tree=$1 name=$2
     mkdir -p "$OUTD/$name"
     ( cd "$tree" && DESIGNBUILD="$OUTD/$name-build" bash tools/design/eh6.sh "$OUTD/$name" mode=light \
-        "pins=explorer,snip,zzfb" "tbextra=hide_missing=0" "drehbuch=$OUTD/dreh.txt" accel=kvm ) > "$OUTD/$name.log" 2>&1
+        "pins=explorer,snip,zzfb" "drehbuch=$OUTD/dreh.txt" accel=kvm ) > "$OUTD/$name.log" 2>&1
 }
 
 # prints OK/FAIL lines; <expect> is "fb" (fallback wanted) or "nofb"

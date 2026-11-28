@@ -312,7 +312,7 @@ timeout 5400 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILDD/k0.mb" -m 512 ${EH_
     -device "VGA,edid=on,xres=$XRES,yres=$YRES,vgamem_mb=32" \
     -monitor "unix:$SOCK,server,nowait" \
     -drive "file=$OUT/disk.img,format=raw,if=ide,index=0" \
-    "${TONDEV[@]}" "${NETDEV[@]}" "${USBDEV[@]}" \
+    "${TONDEV[@]}" "${NETDEV[@]}" "${USBDEV[@]}" ${EH_QEMU_EXTRA:-} \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$OUT/qemu.log" 2>&1 &
 PID=$!
 i=0

@@ -149,12 +149,7 @@ python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
     && ok "the directory tree is built" || bad "tools/k15/tree.py failed"
 
 conf() { # edge height width autohide ontop -> file
-    # r389: hide_missing=0 -- the VM has no battery and no audio, and since the bar hides
-    # the fields of missing hardware (default hide_missing=1) the texts 'battery' / 'net'
-    # this runner reads are never painted: 18 of its checks went red on main for that
-    # reason alone. The runner measures the bar's geometry and text, so it asks for the
-    # fields to be there.
-    printf '# taskbar.conf\nedge=%s\nheight=%s\nwidth=%s\nautohide=%s\nontop=%s\nhide_missing=0\n' \
+    printf '# taskbar.conf\nedge=%s\nheight=%s\nwidth=%s\nautohide=%s\nontop=%s\n' \
         "$1" "$2" "$3" "$4" "$5"
 }
 mk_image() { # image conf-file

@@ -8,6 +8,8 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 SCALES=${*:-"1 2"}
+export EH_QEMU_EXTRA="-acpitable file=$PWD/tools/acpibl/asl/backlight.aml"
+export EH_APPEND="${EH_APPEND:-} acpiev"
 
 cat > "$TMPD/script.txt" <<'EOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120

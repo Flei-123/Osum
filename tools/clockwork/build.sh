@@ -31,7 +31,7 @@ echo "  ok  $(echo $PROGS | wc -w) Ring-3-Programme"
 python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 \
     || { echo "NEIN: tree.py"; exit 1; }
 
-printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\nalign=left\nlabels=never\nclock_seconds=1\nclock_date=1\nclock_weekday=0\nclock_lines=1\nhide_missing=1\n' \
+printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=104\nautohide=0\nontop=1\nalign=left\nlabels=never\nclock_seconds=1\nclock_date=1\nclock_weekday=0\nclock_lines=1\n' \
     > "$OUT/tb.conf"
 
 # RUNDE BAUFEHLER (14.09.2026): 16384 -> 32768 Bloecke (8 -> 16 MiB).
