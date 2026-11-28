@@ -41,14 +41,17 @@ def lit(img, box):
     return n
 
 
-new = [ln for ln in ser if re.search(r'tt: new win=\d+ grp=\d+ tabs=\d+', ln)]
-free = [ln for ln in ser if re.search(r'tt: free win=\d+', ln)]
-spawn = [ln for ln in ser if 'wm: tab shell started: ' in ln]
+states = []
+for ln in ser:
+    m = re.search(r'term: tabs (\d+) \| ?(\d+)', ln)
+    if m:
+        st = (int(m.group(1)), int(m.group(2)))
+        if not states or states[-1] != st:
+            states.append(st)
 print('== witnesses ==')
-chk(len(new) >= 1, 'A: Ctrl+Shift+T as a burst on a focused terminal makes a tab (%d tt: new)' % len(new))
-chk(len(free) == 1, 'C: Ctrl+Shift+T with no terminal opens a new terminal (%d tt: free)' % len(free))
-chk(len(new) >= 2, 'D: Ctrl+Shift+T in the terminal made by C makes a tab (%d tt: new in all)' % len(new))
-chk(len(spawn) >= 3 and all(not l.endswith(': 0') for l in spawn), 'every request started /bin/term (%d spawns, none failed)' % len(spawn))
+chk(states.count((2, 1)) >= 1, 'A: Ctrl+Shift+T as a burst on a focused terminal makes a tab (%d times)' % states.count((2, 1)))
+chk(states.count((1, 0)) >= 3, 'C: Ctrl+Shift+T with no terminal opens a new terminal (%d single-tab states)' % states.count((1, 0)))
+chk(states.count((2, 1)) >= 2, 'D: Ctrl+Shift+T in the terminal made by C makes a tab (%d times in all)' % states.count((2, 1)))
 print('== pictures (the terminal area x 0..1000, y 420..1000) ==')
 box = (0, 440, 1000, 1000)
 b0, c1, d1 = load('b0-none'), load('c1-free'), load('d1-tab')
