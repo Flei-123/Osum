@@ -60,6 +60,14 @@ def main():
                 break
     else:
         ok(True, "every page height equals footer bottom plus padding (no empty space, no cut-off)")
+    runs = 0
+    inside = False
+    for s in snaps:
+        has = KEYS["phead"] in s["box"]
+        if has and not inside:
+            runs += 1
+        inside = has
+    ok(runs >= 5, "panels open and collapse again (%d separate openings)" % runs)
     pw = [s for s in snaps if KEYS["pw"] in s["box"] and KEYS["phead"] in s["box"]]
     ok(bool(pw), "an unknown network opens a password panel inside the list")
     if pw:
