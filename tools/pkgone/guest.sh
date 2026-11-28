@@ -96,9 +96,10 @@ echo "== 2b. driver routing =="
 cp -f "$OUT/leer.img" "$OUT/ziel.img"
 rc=$(lauf d1 "opk install /dsrc/$DRV1;ls /lib/drivers/edudemo;drvctl install /dsrc/$DRV2;ls /lib/drivers/edudemo2;ls /lib/drivers/edudemo2/driver.inf.sig;exit")
 hat "$OUT/d1.txt" "opk: installed driver edudemo (active after reboot)" "opk install routes type=driver to /lib/drivers"
-hat "$OUT/d1.txt" "driver.inf" "driver.inf landed in /lib/drivers/edudemo"
+hat "$OUT/d1.txt" "driver.inf driver.inf.sig edudemo.omod" "payload landed in /lib/drivers/edudemo"
 hat "$OUT/d1.txt" "opk: installed driver edudemo2" "drvctl install accepts an .opk"
 hat "$OUT/d1.txt" "/lib/drivers/edudemo2/driver.inf.sig" "signature file copied for the kernel scan"
+hatnicht "$OUT/d1.txt" "refused by drvpkg" "no driver refusal in the good run"
 
 echo
 echo "== 3. show and build =="
