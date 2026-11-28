@@ -12,11 +12,12 @@ as a supervised service whenever a NIC is present (`nic`), unless the boot word
 - Missing file = `dhcp`. Broken file (unknown mode, bad address, static without ip) = `dhcp`, reported as `conf=invalid`.
 - Old keys are still read: `modus`, `maske`, `gw`, `dns`, value `fest`.
 - Unknown keys (lease info written by `/bin/dhcp`) are ignored; in dhcp mode only the mode counts.
-- Parser/writer: `lib/netconf/conf.fi` (gate `tools/netconf`).
+- Parser/writer: `lib/netconf/conf.fi` (gate `tools/netconf`). Every writer (Settings page, settingsd bus keys) goes through `lib/netd/netedit.fi` (`set_dhcp`, `set_wlan`, `set_static`, `mode`, `read_static`); nobody spawns `/bin/dhcp` any more, netd applies a changed file within a second.
+- The lease record of the client lives in `/run/net.lease`, never in `/etc/network.conf`.
 
 ## Behaviour
 
-- `dhcp`/`wlan`: netd keeps `/bin/dhcp dauer` alive (restart gap 5 s). The client handles lease renewal and link changes.
+- `dhcp`/`wlan`: netd keeps `/bin/dhcp daemon` alive (restart gap 5 s). The client handles lease renewal and link changes.
 - `static`: netd stops the client, sets the address, writes `/etc/resolv.conf` (dns1..3) and re-applies it after link-up, uplink change or when the kernel address differs.
 - The file is polled once per second; a change of mode or of static values is applied at once.
 - No NIC in the kernel (Safe Mode, no hardware): state `off`, polled every 5 s.
@@ -27,8 +28,10 @@ as a supervised service whenever a NIC is present (`nic`), unless the boot word
     state=off|nolink|addressing|online|local|failed
     mode= conf=ok|missing|invalid link=0|1 ip= mask= gateway= reason=
 
+`wlan` additionally needs a usable saved network (`/etc/wlan.conf` with an SSID and a password of 8..63 characters): without it and without any other address the state is `failed` with reason `wlan-needs-password`; a uplink generation change (standby, other AP) restarts the client.
+
 `local` = link-local only after 30 s without lease; `failed` reasons: `no-client`, `set-failed`.
 
 ## Modules
 
-`lib/netd/{kernelnet,confile,state,child,resolv}.fi`, program `kernel/user/netd.fi`, boot word group `kernel/lib/modes/words_net.fi`.
+`lib/netd/{kernelnet,confile,state,child,resolv,netedit}.fi`, `lib/netconf/addr.fi` (link-local test shared with the kernel), `kernel/user/netdwlan.fi`, program `kernel/user/netd.fi`, boot word group `kernel/lib/modes/words_net.fi`.

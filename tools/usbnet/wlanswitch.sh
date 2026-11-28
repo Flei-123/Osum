@@ -40,7 +40,7 @@ snaps() { local i=0; while [ "$i" -lt "$1" ]; do echo "sleep $SNAP_SEC"; i=$((i+
 {
     echo 'echo ==START=='
     snaps "$USB_SNAPS"
-    echo 'dhcp dauer &'
+    echo 'dhcp daemon &'
     snaps 1
     echo "ping -c 2 $GW"
     echo "wget -q http://$GW:$PORT/big"
@@ -174,7 +174,7 @@ if [ "${USBWLAN_LATE:-1}" = 1 ]; then
         echo 'echo ==START=='
         echo 'wlanctl connect OrientFake orient-fake-pw1'
         snaps "$WLAN_SNAPS"
-        echo 'dhcp dauer &'
+        echo 'dhcp daemon &'
         snaps 1
         echo 'cat /proc/wlan'
         echo 'echo ==LATE0=='

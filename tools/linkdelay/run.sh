@@ -22,8 +22,8 @@ trap cleanup EXIT
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 sh sleep echo dhcp ping cat > "$D/b.txt" 2>&1 || { tail "$D/b.txt"; exit 1; }
 ./tools/build-kernel.sh "$D/k.img" --stufe 0 > "$D/k.txt" 2>&1 || { tail "$D/k.txt"; exit 1; }
-printf 'echo ==START==\ndhcp dauer t1=12 &\nsleep 900\n' > "$D/s_dauer.sh"
-printf 'echo ==START==\ndhcp einmal\nsleep 900\n' > "$D/s_once.sh"
+printf 'echo ==START==\ndhcp daemon t1=12 &\nsleep 900\n' > "$D/s_dauer.sh"
+printf 'echo ==START==\ndhcp once\nsleep 900\n' > "$D/s_once.sh"
 for s in dauer once; do
     bash tools/mkfsfi/mkfs.sh build "$D/d_$s.img" 8000 /bin/ /t/ /etc/ /proc/ \
         /bin/sh="$D/bin/sh.elf" /bin/sleep="$D/bin/sleep.elf" /bin/echo="$D/bin/echo.elf" \

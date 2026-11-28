@@ -24,7 +24,7 @@ bash tools/sync/build.sh "$D/bin" 0 sh sleep echo dhcp ping cat > "$D/b.txt" 2>&
 ./tools/build-kernel.sh "$D/new.img" --stufe 0 > "$D/kn.txt" 2>&1 || { tail "$D/kn.txt"; exit 1; }
 git archive "${IRQSHARE_BASE:-origin/main}" | tar -x -C "$D/old"
 (cd "$D/old" && ./tools/build-kernel.sh "$D/old.img" --stufe 0 > "$D/ko.txt" 2>&1) || { tail "$D/ko.txt"; exit 1; }
-printf 'echo ==START==\ndhcp dauer t1=12 &\nsleep 900\n' > "$D/s.sh"
+printf 'echo ==START==\ndhcp daemon t1=12 &\nsleep 900\n' > "$D/s.sh"
 bash tools/mkfsfi/mkfs.sh build "$D/d.img" 8000 /bin/ /t/ /etc/ /proc/ \
     /bin/sh="$D/bin/sh.elf" /bin/sleep="$D/bin/sleep.elf" /bin/echo="$D/bin/echo.elf" \
     /bin/dhcp="$D/bin/dhcp.elf" /bin/ping="$D/bin/ping.elf" /bin/cat="$D/bin/cat.elf" \

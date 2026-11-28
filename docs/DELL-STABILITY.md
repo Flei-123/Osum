@@ -85,7 +85,7 @@ there is larger in absolute terms.
 
 * DHCP lease was NEVER renewed (`dhcp.fi` took the address once and left). A
   router with a short lease took the address away from a machine that was still
-  using it. `dhcp dauer` (already started by the kernel) now renews: RENEWING at
+  using it. `dhcp daemon` (already started by the kernel) now renews: RENEWING at
   T1 = lease/2 (unicast), REBINDING at T2 = 7/8 (broadcast), full DISCOVER when
   the lease ends. The address is not touched while renewing (no `osum_netset`),
   so open connections survive. `tools/stab/lease.sh` (T1 shortened to 12 s):

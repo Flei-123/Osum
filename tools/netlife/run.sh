@@ -11,7 +11,7 @@ bash tools/sync/build.sh "$T/bin" 0 sh sleep echo cat dhcp > "$T/b.txt" 2>&1 || 
 ./tools/build-kernel.sh "$T/k.img" --stufe 0 > "$T/k.txt" 2>&1 || { tail "$T/k.txt"; exit 1; }
 cat > "$T/s.sh" <<'SCRIPT'
 echo ==START==
-dhcp dauer t1=12 &
+dhcp daemon t1=12 &
 sleep 22
 echo ==R1==
 cat /etc/resolv.conf

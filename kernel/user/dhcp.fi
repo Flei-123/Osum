@@ -51,7 +51,7 @@ static mut ein: [u8; 1024] = [0 as u8; 1024]
 static mut mac: [u8; 8] = [0 as u8; 8]
 static mut xid: u64 = 0
 static mut o_ip: u64 = 0
-static mut o_maske: u64 = 0
+static mut o_mask: u64 = 0
 static mut o_gw: u64 = 0
 static mut o_server: u64 = 0
 static mut o_lease: u64 = 0
@@ -73,7 +73,7 @@ fn say(p: u64) {
 // ROUND DELL2: WHAT THE BACKGROUND CLIENT IS DOING, ON THE SCREEN.
 //
 // Justin typed `dhcp` on the Dell 9020 and got only "bind 68 failed":
-// the kernel had already started `dhcp dauer`, which holds port 68.
+// the kernel had already started `dhcp daemon`, which holds port 68.
 // The stick has no serial line, no /proc and no /bin/log, and the
 // board line `22 NET` sits below the bottom of a 1024-line screen.
 // So this prints the four DHCP numbers plus link and card counters --
@@ -378,7 +378,7 @@ fn g32(p: u64, at: u64) -> u64 {
         | regio.read8_at(p, at + 3)
 }
 
-fn make(art: u64) -> u64 {
+fn make(kind: u64) -> u64 {
     var i: u64 = 0
     while i < PACKET {
         s8(i, 0)
@@ -390,7 +390,7 @@ fn make(art: u64) -> u64 {
     s32(B_XID, xid)
     s8(B_FLAGS, 0x80)
     s8(B_FLAGS + 1, 0)
-    if art == 3 && renewing != 0 {
+    if kind == 3 && renewing != 0 {
         s8(B_FLAGS, 0)
         s8(12, (o_ip >> 24) & 255) // ciaddr
         s8(13, (o_ip >> 16) & 255)
@@ -410,9 +410,9 @@ fn make(art: u64) -> u64 {
     var at: u64 = B_OPT
     s8(at, 53) // Nachrichtenart
     s8(at + 1, 1)
-    s8(at + 2, art)
+    s8(at + 2, kind)
     at = at + 3
-    if art == 3 && renewing == 0 {
+    if kind == 3 && renewing == 0 {
         s8(at, 50) // gewuenschte Adresse
         s8(at + 1, 4)
         s8(at + 2, (o_ip >> 24) & 255)
@@ -458,7 +458,7 @@ fn read(p: u64, n: u64) -> u64 {
     if regio.read8_at(p, B_OP) != 2 {
         return 0
     }
-    var art: u64 = 0
+    var kind: u64 = 0
     var at: u64 = B_OPT
     var next: bool = true
     while next && at < n {
@@ -476,9 +476,9 @@ fn read(p: u64, n: u64) -> u64 {
                     next = false
                 } else {
                     if t == 53 && l == 1 {
-                        art = regio.read8_at(p, at + 2)
+                        kind = regio.read8_at(p, at + 2)
                     } else if t == 1 && l == 4 {
-                        o_maske = g32(p, at + 2)
+                        o_mask = g32(p, at + 2)
                     } else if t == 3 && l >= 4 {
                         o_gw = g32(p, at + 2)
                     } else if t == 54 && l == 4 {
@@ -499,10 +499,10 @@ fn read(p: u64, n: u64) -> u64 {
             }
         }
     }
-    if art != 0 {
+    if kind != 0 {
         o_ip = g32(p, B_YIADDR)
     }
-    return art
+    return kind
 }
 
 fn text_an(p: u64, at: u64, q: u64) -> u64 {
@@ -661,7 +661,7 @@ fn resolv_write(p_res: u64, k_ns: u64, k_fb: u64, k_nl: u64) -> u64 {
 // ("no renewal of the lease" in the head of this file); a router with a
 // short lease (an hour, or a day) let the lease run out under a machine that was
 // still using the address, and the Dell's internet and bridge dropped for a
-// while ("Internet-Aussetzer"). With `dauer` the client now stays and does what
+// while ("internet dropouts"). With `daemon` the client now stays and does what
 // RFC 2131 4.4.5 says:
 //
 //   T1 = lease / 2        RENEWING: unicast REQUEST (ciaddr set) to the server
@@ -722,7 +722,7 @@ fn renew_once(unicast: bool, give_up_ms: u64) -> u64 {
 static mut link_lost: u64 = 0
 static mut link_cycled: u64 = 0
 
-static mut anlauf: u64 = 0
+static mut attempt: u64 = 0
 static mut link_seen: u64 = 2
 static mut uplink_gen_seen: u64 = 0xFFFFFFFFFFFFFFFF
 static mut keep_secs: u64 = 0
@@ -799,17 +799,17 @@ fn dns_keep(want_fallback: bool) {
     }
 }
 
-fn later(dur: u64) -> u64 {
-    if dur == 0 {
+fn later(daemon: u64) -> u64 {
+    if daemon == 0 {
         return 1
     }
     var wait_s: u64 = 60
-    if anlauf < 4 {
-        wait_s = 5 << anlauf
+    if attempt < 4 {
+        wait_s = 5 << attempt
     }
-    anlauf = anlauf + 1
+    attempt = attempt + 1
     netlog.begin((&LOG_RETRY[0 as usize]) as u64)
-    netlog.num((&K_ATTEMPT[0 as usize]) as u64, anlauf)
+    netlog.num((&K_ATTEMPT[0 as usize]) as u64, attempt)
     netlog.num((&K_WAIT[0 as usize]) as u64, wait_s)
     netlog.end()
     clockapi.sleep_ms(wait_s * 1000)
@@ -861,7 +861,7 @@ fn wlan_adopt() -> bool {
         return false
     }
     o_ip = lip
-    o_maske = wlan_lease(LEASE_MASK)
+    o_mask = wlan_lease(LEASE_MASK)
     o_gw = wlan_lease(LEASE_GW)
     o_server = o_gw
     o_lease = 0
@@ -871,11 +871,11 @@ fn wlan_adopt() -> bool {
     if o_dns1 == 0 {
         o_dns1 = o_gw
     }
-    if o_maske == 0 {
-        o_maske = net.ip4(255, 255, 255, 0)
+    if o_mask == 0 {
+        o_mask = net.ip4(255, 255, 255, 0)
     }
     if ng(NG_IP) != o_ip {
-        let _rc: u64 = ulib.sys(SYS_NETSET, o_ip, o_maske, o_gw)
+        let _rc: u64 = ulib.sys(SYS_NETSET, o_ip, o_mask, o_gw)
     }
     say_ip_2((&s_wl[0 as usize]) as u64, o_ip)
     say_ip_2((&s_dn[0 as usize]) as u64, o_dns1)
@@ -1021,7 +1021,7 @@ fn run_once(args: u64) -> u64 {
     var s_go: [u8; 20] = "dhcp: discover xid=\0"
     var s_mac: [u8; 7] = "  mac=\0"
     var s_of: [u8; 16] = "dhcp: offer ip=\0"
-    var s_mk: [u8; 9] = "  maske=\0"
+    var s_mk: [u8; 8] = "  mask=\0"
     var s_gw: [u8; 11] = "  gateway=\0"
     var s_sv: [u8; 10] = "  server=\0"
     var s_rq: [u8; 18] = "dhcp: request ip=\0"
@@ -1031,12 +1031,11 @@ fn run_once(args: u64) -> u64 {
     var s_se: [u8; 14] = "dhcp: set ip=\0"
     var s_er: [u8; 32] = "dhcp: osum_netset rejected, rc=\0"
     var s_to: [u8; 26] = "dhcp: no reply after \0\0\0\0\0"
-    var s_ve: [u8; 11] = " Versuchen\0"
-    var s_cf: [u8; 46] = "dhcp: /etc/network.conf geschrieben, Oktette \0"
-    var s_cn: [u8; 37] = "dhcp: /etc/network.conf not writable\0"
-    var k_header: [u8; 11] = "modus=dhcp\0"
+    var s_ve: [u8; 10] = " attempts\0"
+    var s_cf: [u8; 37] = "dhcp: /run/net.lease written, bytes \0"
+    var s_cn: [u8; 34] = "dhcp: /run/net.lease not writable\0"
     var k_ip: [u8; 4] = "ip=\0"
-    var k_mk: [u8; 7] = "maske=\0"
+    var k_mk: [u8; 6] = "mask=\0"
     var k_gw: [u8; 9] = "gateway=\0"
     var k_sv: [u8; 8] = "server=\0"
     var k_ls: [u8; 7] = "lease=\0"
@@ -1046,13 +1045,13 @@ fn run_once(args: u64) -> u64 {
     var k_ns: [u8; 12] = "nameserver \0"
     var k_fb: [u8; 9] = "fallback\0"
     var p_res: [u8; 17] = "/etc/resolv.conf\0"
-    var s_rs: [u8; 43] = "dhcp: /etc/resolv.conf geschrieben, dns \0\0\0"
+    var s_rs: [u8; 37] = "dhcp: /etc/resolv.conf written, dns \0"
     var s_rn: [u8; 50] = "dhcp: no nameserver in lease (option 6 missing)\0\0\0"
     var k_nl: [u8; 2] = "\n\0"
-    var p_conf: [u8; 18] = "/etc/network.conf\0"
-    var s_ei: [u8; 7] = "einmal\0"
+    var p_conf: [u8; 15] = "/run/net.lease\0"
+    var s_ei: [u8; 5] = "once\0"
     var s_spaet: [u8; 44] = "dhcp: card was late, waited (x100ms): \0\0\0\0\0\0"
-    var s_da: [u8; 6] = "dauer\0"
+    var s_da: [u8; 7] = "daemon\0"
     var s_t1: [u8; 4] = "t1=\0"
     var t1_test: u64 = 0
     var s_stand: [u8; 7] = "status\0"
@@ -1060,15 +1059,15 @@ fn run_once(args: u64) -> u64 {
     var s_wdh: [u8; 32] = "dhcp: new attempt in seconds: \0\0"
 
     let argc: u64 = ulib.arg_count(args)
-    var versuche: u64 = 6
-    var dur: u64 = 0
+    var attempts: u64 = 6
+    var daemon: u64 = 0
     var a: u64 = 1
     while a < argc {
         if ulib.streq(ulib.arg_at(args, a), (&s_ei[0 as usize]) as u64) {
-            versuche = 1
+            attempts = 1
         }
         if ulib.streq(ulib.arg_at(args, a), (&s_da[0 as usize]) as u64) {
-            dur = 1
+            daemon = 1
         }
         if ulib.strneq(ulib.arg_at(args, a), (&s_t1[0 as usize]) as u64, 3) {
             t1_test = ulib.to_num(ulib.arg_at(args, a) + 3)
@@ -1085,24 +1084,24 @@ fn run_once(args: u64) -> u64 {
     }
     var ready: u64 = ulib.sys(SYS_NETGET, NG_READY, 0, 0)
     if ready != 1 {
-        var gewartet: u64 = 0
-        while ready != 1 && gewartet < 100 {
+        var waited: u64 = 0
+        while ready != 1 && waited < 100 {
             clockapi.sleep_ms(100)
-            gewartet = gewartet + 1
+            waited = waited + 1
             ready = ulib.sys(SYS_NETGET, NG_READY, 0, 0)
         }
         if ready == 1 {
             say((&s_spaet[0 as usize]) as u64)
-            ulib.sayn(gewartet)
+            ulib.sayn(waited)
             ulib.nl()
         }
     }
     if ready != 1 {
         say((&s_no[0 as usize]) as u64)
         ulib.nl()
-        if dur != 0 {
+        if daemon != 0 {
             let wn: u64 = 5
-            anlauf = anlauf + 1
+            attempt = attempt + 1
             say((&s_wdh[0 as usize]) as u64)
             ulib.sayn(wn)
             ulib.nl()
@@ -1121,7 +1120,7 @@ fn run_once(args: u64) -> u64 {
         report(4, o_dns1)
         report(5, 0)
         report(6, 0)
-        if dur != 0 && renew_loop(t1_test) == 0 {
+        if daemon != 0 && renew_loop(t1_test) == 0 {
             return RETRY
         }
         return 0
@@ -1153,7 +1152,7 @@ fn run_once(args: u64) -> u64 {
         say((&s_ns[0 as usize]) as u64)
         ulib.sayn(0 -% fd)
         ulib.nl()
-        return later(dur)
+        return later(daemon)
     }
     let bf: u64 = net.bind_port(fd, PORT_C)
     if net.failed(bf) {
@@ -1165,7 +1164,7 @@ fn run_once(args: u64) -> u64 {
         ulib.nl()
         status()
         net.close(fd)
-        return later(dur)
+        return later(daemon)
     }
     say((&s_go[0 as usize]) as u64)
     ulib.sayn(xid)
@@ -1182,16 +1181,16 @@ fn run_once(args: u64) -> u64 {
     if ulib.bad(tor) {
         tor = 0
     }
-    var art: u64 = 0
+    var kind: u64 = 0
     var von: u64 = 0
-    var runde: u64 = 0
+    var round_no: u64 = 0
     var gone: u64 = 0 // 0 = Rundruf, 1 = Einzelruf ans Gateway
     var tx: u64 = 0
     var rx: u64 = 0
-    while runde < versuche && art != 2 {
+    while round_no < attempts && kind != 2 {
         let n: u64 = make(1)
         var target: u64 = rund
-        if (runde % 2) == 1 && tor != 0 {
+        if (round_no % 2) == 1 && tor != 0 {
             target = tor
         }
         let _s: u64 = net.sendto_ip(fd, (&aus[0 as usize]) as u64, n, target,
@@ -1200,10 +1199,10 @@ fn run_once(args: u64) -> u64 {
             tx = tx + 1
         }
         report(D_TX, tx)
-        report(D_TRY, runde + 1)
+        report(D_TRY, round_no + 1)
         report(D_ST, 1)
         var wait_for: u64 = 0
-        while wait_for < 60 && art != 2 {
+        while wait_for < 60 && kind != 2 {
             let g: u64 = net.recvfrom_ip(fd, (&ein[0 as usize]) as u64, 1024,
                 &von)
             if !net.failed(g) && g > 0 {
@@ -1211,8 +1210,8 @@ fn run_once(args: u64) -> u64 {
                 report(D_RX, rx)
                 let t: u64 = read((&ein[0 as usize]) as u64, g)
                 if t == 2 {
-                    art = 2
-                    gone = runde % 2
+                    kind = 2
+                    gone = round_no % 2
                     report(D_ST, 2)
                 }
             } else {
@@ -1220,23 +1219,23 @@ fn run_once(args: u64) -> u64 {
             }
             wait_for = wait_for + 1
         }
-        runde = runde + 1
+        round_no = round_no + 1
     }
-    if art != 2 {
+    if kind != 2 {
         report(D_ST, 5)
         say((&s_to[0 as usize]) as u64)
-        ulib.sayn(runde)
+        ulib.sayn(round_no)
         say((&s_ve[0 as usize]) as u64)
         ulib.nl()
         net.close(fd)
-        if dur != 0 {
+        if daemon != 0 {
             var w: u64 = 5
-            if anlauf < 4 {
-                w = 5 << anlauf
+            if attempt < 4 {
+                w = 5 << attempt
             } else {
                 w = 60
             }
-            anlauf = anlauf + 1
+            attempt = attempt + 1
             say((&s_wdh[0 as usize]) as u64)
             ulib.sayn(w)
             ulib.nl()
@@ -1246,7 +1245,7 @@ fn run_once(args: u64) -> u64 {
         return 1
     }
     say_ip_2((&s_of[0 as usize]) as u64, o_ip)
-    say_ip_2((&s_mk[0 as usize]) as u64, o_maske)
+    say_ip_2((&s_mk[0 as usize]) as u64, o_mask)
     say_ip_2((&s_gw[0 as usize]) as u64, o_gw)
     say_ip_2((&s_sv[0 as usize]) as u64, o_server)
     ulib.nl()
@@ -1254,9 +1253,9 @@ fn run_once(args: u64) -> u64 {
     // 2. REQUEST und ACK.
     say_ip_2((&s_rq[0 as usize]) as u64, o_ip)
     ulib.nl()
-    art = 0
-    runde = 0
-    while runde < versuche && art != 5 {
+    kind = 0
+    round_no = 0
+    while round_no < attempts && kind != 5 {
         let n2: u64 = make(3)
         var target2: u64 = rund
         if gone == 1 && tor != 0 {
@@ -1270,7 +1269,7 @@ fn run_once(args: u64) -> u64 {
         report(D_TX, tx)
         report(D_ST, 3)
         var wait_for2: u64 = 0
-        while wait_for2 < 60 && art != 5 {
+        while wait_for2 < 60 && kind != 5 {
             let g2: u64 = net.recvfrom_ip(fd, (&ein[0 as usize]) as u64,
                 1024, &von)
             if !net.failed(g2) && g2 > 0 {
@@ -1278,30 +1277,30 @@ fn run_once(args: u64) -> u64 {
                 report(D_RX, rx)
                 let t2: u64 = read((&ein[0 as usize]) as u64, g2)
                 if t2 == 5 {
-                    art = 5
+                    kind = 5
                 } else if t2 == 6 {
                     report(D_ST, 6) // NAK
-                    runde = versuche
+                    round_no = attempts
                 }
             } else {
                 clockapi.sleep_ms(50)
             }
             wait_for2 = wait_for2 + 1
         }
-        runde = runde + 1
+        round_no = round_no + 1
     }
     net.close(fd)
-    if art != 5 {
+    if kind != 5 {
         if ulib.sys(SYS_DHCPST, D_ST, 0, 0) != 6 {
             report(D_ST, 5)
         }
         say((&s_to[0 as usize]) as u64)
-        ulib.sayn(runde)
+        ulib.sayn(round_no)
         say((&s_ve[0 as usize]) as u64)
         ulib.nl()
-        return later(dur)
+        return later(daemon)
     }
-    anlauf = 0
+    attempt = 0
     report(D_ST, 4)
     say_ip_2((&s_ak[0 as usize]) as u64, o_ip)
     say((&s_ls[0 as usize]) as u64)
@@ -1309,28 +1308,26 @@ fn run_once(args: u64) -> u64 {
     say((&s_wg[0 as usize]) as u64)
     ulib.sayn(gone)
     ulib.nl()
-    if o_maske == 0 {
-        o_maske = net.ip4(255, 255, 255, 0)
+    if o_mask == 0 {
+        o_mask = net.ip4(255, 255, 255, 0)
     }
-    let rc: u64 = ulib.sys(SYS_NETSET, o_ip, o_maske, o_gw)
+    let rc: u64 = ulib.sys(SYS_NETSET, o_ip, o_mask, o_gw)
     if ulib.bad(rc) {
         say((&s_er[0 as usize]) as u64)
         ulib.sayn(0 -% rc)
         ulib.nl()
-        return later(dur)
+        return later(daemon)
     }
     say_ip_2((&s_se[0 as usize]) as u64, ulib.sys(SYS_NETGET, NG_IP, 0, 0))
     ulib.nl()
     net_note(ulib.sys(SYS_NETGET, NG_IP, 0, 0))
 
     let c: u64 = (&conf[0 as usize]) as u64
-    var at: u64 = text_an(c, 0, (&k_header[0 as usize]) as u64)
-    at = text_an(c, at, (&k_nl[0 as usize]) as u64)
-    at = text_an(c, at, (&k_ip[0 as usize]) as u64)
+    var at: u64 = text_an(c, 0, (&k_ip[0 as usize]) as u64)
     at = ip_an(c, at, o_ip)
     at = text_an(c, at, (&k_nl[0 as usize]) as u64)
     at = text_an(c, at, (&k_mk[0 as usize]) as u64)
-    at = ip_an(c, at, o_maske)
+    at = ip_an(c, at, o_mask)
     at = text_an(c, at, (&k_nl[0 as usize]) as u64)
     at = text_an(c, at, (&k_gw[0 as usize]) as u64)
     at = ip_an(c, at, o_gw)
@@ -1375,7 +1372,7 @@ fn run_once(args: u64) -> u64 {
         say((&s_rn[0 as usize]) as u64)
         ulib.nl()
         dns_keep(true)
-        if dur != 0 && renew_loop(t1_test) == 0 {
+        if daemon != 0 && renew_loop(t1_test) == 0 {
             return RETRY
         }
         return 0
@@ -1401,7 +1398,7 @@ fn run_once(args: u64) -> u64 {
     ulib.sayn(dz)
     ulib.nl()
     // DELL STABILITY: stay and keep the lease (see `renew_loop`)
-    if dur != 0 && renew_loop(t1_test) == 0 {
+    if daemon != 0 && renew_loop(t1_test) == 0 {
         return RETRY
     }
     return 0

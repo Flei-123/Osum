@@ -192,7 +192,7 @@ echo "== 4. THE RUN: DHCP -> name server -> name -> signed directory =="
 # =====================================================================
 rc=$(lauf s1 "dhcp;cat /etc/resolv.conf;host $NAME;ota search;exit" 420)
 gleich "Beendigungscode" "$rc" "21"
-hat "$OUT/s1.txt" "dhcp: /etc/resolv.conf geschrieben" \
+hat "$OUT/s1.txt" "dhcp: /etc/resolv.conf written" \
     "DHCP-Option 6 gelesen und /etc/resolv.conf geschrieben (Runde BETRIEB)"
 NS=$(grep -aoE '^nameserver [0-9.]+' "$OUT/s1.txt" | head -1 | awk '{print $2}')
 [ -n "${NS:-}" ] && ok "der Nameserver kommt vom DHCP-Server: $NS" \

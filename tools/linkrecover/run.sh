@@ -19,7 +19,7 @@ else
 fi
 source tools/usbredir/common.sh
 trap 'cleanup_pids; rm -rf "$W"' EXIT
-printf 'echo ==START==\ndhcp dauer t1=12 &\nsleep 900\necho ==END==\n' > "$T/s_flap.sh"
+printf 'echo ==START==\ndhcp daemon t1=12 &\nsleep 900\necho ==END==\n' > "$T/s_flap.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /proc/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" \
     /bin/dhcp="$T/bin/dhcp.elf" /bin/ping="$T/bin/ping.elf" /bin/host="$T/bin/host.elf" /bin/cat="$T/bin/cat.elf" \

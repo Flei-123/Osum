@@ -37,7 +37,7 @@ bash tools/sync/build.sh "$T/bin" 0 sh echo cat sleep ping dhcp wget wlanctl net
 snaps() { local i=0; while [ "$i" -lt "$1" ]; do echo "sleep $SNAP_SEC"; i=$((i+1)); done; }
 {
     echo 'echo ==START=='
-    echo 'dhcp dauer &'
+    echo 'dhcp daemon &'
     snaps "$USB_SNAPS"
     echo 'wlanctl connect OrientFake orient-fake-pw1'
     echo 'echo ==T0=='

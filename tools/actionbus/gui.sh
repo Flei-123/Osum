@@ -472,8 +472,7 @@ elif [ "${own_yes_stays:-0}" = 1 ]; then ok "SETBROKER2: the window's own \"Yes,
 else bad "the window's own yes was not refused ($(grep -a 'use_dialog' "$G" | tail -1 | cut -c1-80))"
 fi
 part "$G" G-NETDONE G-CLOSE > "$TMPD/p.txt"
-has "$TMPD/p.txt" "modus=dhcp" "/etc/network.conf says modus=dhcp"
-has "$TMPD/p.txt" "ip=10.0.2.15" "... and keeps the other lines"
+has "$TMPD/p.txt" "mode=dhcp" "/etc/network.conf says mode=dhcp"
 part "$G" G-JOURNAL G-STAT > "$TMPD/p.txt"
 has "$TMPD/p.txt" "key=net.dhcp old=false new=true" "the journal has the DHCP change (so it can be undone)"
 grep -qaE 'settings: protocol rows=([5-9]|[1-9][0-9]+) rc=0' "$G" \

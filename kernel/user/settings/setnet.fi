@@ -10,108 +10,49 @@ import settings.setcore
 import settings.setpages
 import settings.setsystem
 import netdiag.dnsguard
+import netconf.conf
+import netd.netedit
 
 export { apply, mode_init, prefill_live }
 
-const SYS_NETSET: u64 = 1301
-
-static mut t_net: [u8; 18] = "/etc/network.conf\0"
-static mut t_dhcp: [u8; 10] = "/bin/dhcp\0"
 static mut k_ndh: [u8; 9] = "net.dhcp\0"
 static mut k_true: [u8; 5] = "true\0"
 static mut k_m_net: [u8; 28] = "settings.status.net_written\0"
 static mut k_m_netzno: [u8; 24] = "settings.status.net_bad\0"
 static mut k_m_netzr: [u8; 27] = "settings.status.net_denied\0"
-static mut k_m_dhcp: [u8; 29] = "settings.status.dhcp_started\0"
-static mut k_m_dhcpf: [u8; 28] = "settings.status.dhcp_failed\0"
+static mut k_m_dhcp: [u8; 27] = "settings.status.dhcp_saved\0"
 static mut k_m_dhcpw: [u8; 29] = "settings.status.dhcp_unsaved\0"
-static mut k_dh: [u8; 12] = "modus=dhcp\n\0"
-static mut k_fe: [u8; 15] = "modus=fest\nip=\0"
-static mut k_mk: [u8; 8] = "\nmaske=\0"
-static mut k_gw: [u8; 10] = "\ngateway=\0"
-static mut k_nl: [u8; 2] = "\n\0"
 static mut k_trace_a: [u8; 25] = "settings: net fields ip=\0"
 static mut k_trace_b: [u8; 7] = " mask=\0"
 static mut k_trace_c: [u8; 5] = " gw=\0"
-static mut k_key_ip: [u8; 4] = "ip=\0"
-static mut k_key_mask: [u8; 7] = "maske=\0"
-static mut k_key_gw: [u8; 9] = "gateway=\0"
-static mut k_key_dns: [u8; 5] = "dns=\0"
-static mut k_gw_dns: [u8; 6] = "\ndns=\0"
 static mut k_trace_d: [u8; 6] = " dns=\0"
 const MODE_AUTOMATIC: u64 = 0
 const MODE_FIXED: u64 = 1
-const CONF_MAX: u64 = 256
 
 fn mode_read() -> u64 {
-    var buf: [u8; 256] = [0 as u8; 256]
-    let n: u64 = setcore.file_read((&t_net[0 as usize]) as u64, (&buf[0 as usize]) as u64, CONF_MAX)
-    if n == 0 {
-        return MODE_AUTOMATIC
+    if netedit.mode() == conf.MODE_STATIC {
+        return MODE_FIXED
     }
-    if n >= 10 && buf[0 as usize] == 109 as u8 && buf[5 as usize] == 61 as u8 && buf[6 as usize] == 100 as u8 && buf[7 as usize] == 104 as u8 && buf[8 as usize] == 99 as u8 {
-        return MODE_AUTOMATIC
-    }
-    return MODE_FIXED
+    return MODE_AUTOMATIC
 }
 
-fn key_matches(buf: u64, at: u64, key: u64) -> bool {
-    var k: u64 = 0
-    while __mmio_read8((key + k) as *mut u8) as u64 != 0 {
-        if __mmio_read8((buf + at + k) as *mut u8) != __mmio_read8((key + k) as *mut u8) {
-            return false
-        }
-        k = k + 1
+fn field_text(dst: u64, addr: u64) {
+    if addr == 0 {
+        __mmio_write8(dst as *mut u8, 0 as u8)
+        return
     }
-    return true
-}
-
-fn key_length(key: u64) -> u64 {
-    var k: u64 = 0
-    while __mmio_read8((key + k) as *mut u8) as u64 != 0 {
-        k = k + 1
-    }
-    return k
-}
-
-fn conf_fill(buf: u64, n: u64, key: u64, dst: u64) {
-    var at: u64 = 0
-    let klen: u64 = key_length(key)
-    while at < n {
-        if key_matches(buf, at, key) {
-            var j: u64 = 0
-            while j < 20 && at + klen + j < n {
-                let c: u64 = __mmio_read8((buf + at + klen + j) as *mut u8) as u64
-                if c == 10 || c == 13 || c == 0 {
-                    break
-                }
-                __mmio_write8((dst + j) as *mut u8, c as u8)
-                j = j + 1
-            }
-            __mmio_write8((dst + j) as *mut u8, 0 as u8)
-            if setcore.ip_read(dst) == 0 {
-                __mmio_write8(dst as *mut u8, 0 as u8)
-            }
-            return
-        }
-        while at < n && __mmio_read8((buf + at) as *mut u8) as u64 != 10 {
-            at = at + 1
-        }
-        at = at + 1
-    }
+    let _end: u64 = setcore.ip_an(dst, 0, addr)
 }
 
 fn fields_from_conf() {
-    var buf: [u8; 256] = [0 as u8; 256]
-    let b: u64 = (&buf[0 as usize]) as u64
-    let n: u64 = setcore.file_read((&t_net[0 as usize]) as u64, b, CONF_MAX)
-    if n == 0 {
+    var cell: [u64; 8] = [0 as u64; 8]
+    if !netedit.read_static((&cell[0 as usize]) as u64) {
         return
     }
-    conf_fill(b, n, (&k_key_ip[0 as usize]) as u64, (&setbase.e_ip[0 as usize]) as u64)
-    conf_fill(b, n, (&k_key_mask[0 as usize]) as u64, (&setbase.e_maske[0 as usize]) as u64)
-    conf_fill(b, n, (&k_key_gw[0 as usize]) as u64, (&setbase.e_gw[0 as usize]) as u64)
-    conf_fill(b, n, (&k_key_dns[0 as usize]) as u64, (&setbase.e_dns[0 as usize]) as u64)
+    field_text((&setbase.e_ip[0 as usize]) as u64, cell[conf.F_IP as usize])
+    field_text((&setbase.e_maske[0 as usize]) as u64, cell[conf.F_MASK as usize])
+    field_text((&setbase.e_gw[0 as usize]) as u64, cell[conf.F_GATEWAY as usize])
+    field_text((&setbase.e_dns[0 as usize]) as u64, cell[conf.F_DNS1 as usize])
     var line: [u8; 144] = [0 as u8; 144]
     var a: u64 = setcore.text_an((&line[0 as usize]) as u64, 0, (&k_trace_a[0 as usize]) as u64)
     a = setcore.text_an((&line[0 as usize]) as u64, a, (&setbase.e_ip[0 as usize]) as u64)
@@ -150,19 +91,11 @@ fn status_from_bus() {
 }
 
 fn apply_dhcp_file() {
-    var buf: [u8; 24] = [0 as u8; 24]
-    let n: u64 = setcore.text_an((&buf[0 as usize]) as u64, 0, (&k_dh[0 as usize]) as u64)
-    if !setcore.file_write((&t_net[0 as usize]) as u64, (&buf[0 as usize]) as u64, n) {
+    if !netedit.set_dhcp() {
         let _u: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_dhcpw[0 as usize]) as u64))
         return
     }
-    let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&t_dhcp[0 as usize]) as u64, 0, 0)
-    if ulib.bad(pid) {
-        let _f: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_dhcpf[0 as usize]) as u64))
-        return
-    }
-    let a: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_dhcp[0 as usize]) as u64))
-    let _z: u64 = setcore.num_at((&setbase.l_stat[0 as usize]) as u64, a, pid)
+    let _a: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_dhcp[0 as usize]) as u64))
 }
 
 fn apply_fixed() {
@@ -186,26 +119,13 @@ fn apply_fixed() {
         status_from_bus()
         return
     }
-    if ulib.bad(ulib.sys(SYS_NETSET, vip, vmk, vgw)) {
-        let _d: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_netzr[0 as usize]) as u64))
-        return
-    }
-    var buf: [u8; 128] = [0 as u8; 128]
-    var a: u64 = setcore.text_an((&buf[0 as usize]) as u64, 0, (&k_fe[0 as usize]) as u64)
-    a = setcore.ip_an((&buf[0 as usize]) as u64, a, vip)
-    a = setcore.text_an((&buf[0 as usize]) as u64, a, (&k_mk[0 as usize]) as u64)
-    a = setcore.ip_an((&buf[0 as usize]) as u64, a, vmk)
-    a = setcore.text_an((&buf[0 as usize]) as u64, a, (&k_gw[0 as usize]) as u64)
-    a = setcore.ip_an((&buf[0 as usize]) as u64, a, vgw)
-    if vdns != 0 {
-        a = setcore.text_an((&buf[0 as usize]) as u64, a, (&k_gw_dns[0 as usize]) as u64)
-        a = setcore.ip_an((&buf[0 as usize]) as u64, a, vdns)
-    }
-    a = setcore.text_an((&buf[0 as usize]) as u64, a, (&k_nl[0 as usize]) as u64)
     if vdns != 0 {
         let _d: u64 = dnsguard.set_primary(vdns)
     }
-    let _w: bool = setcore.file_write((&t_net[0 as usize]) as u64, (&buf[0 as usize]) as u64, a)
+    if !netedit.set_static(vip, vmk, vgw, vdns) {
+        let _d: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_netzr[0 as usize]) as u64))
+        return
+    }
     let _s: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_m_net[0 as usize]) as u64))
 }
 

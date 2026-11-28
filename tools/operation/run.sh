@@ -267,7 +267,7 @@ fi
 echo
 echo "== 10. on Osum: DHCP writes /etc/resolv.conf, and a real name =="
 frisch
-rc=$(lauf dhcp1 "dhcp einmal;cat /etc/resolv.conf;host -v example.com;host -c;exit")
+rc=$(lauf dhcp1 "dhcp once;cat /etc/resolv.conf;host -v example.com;host -c;exit")
 gleich "die Maschine kommt hoch" "$rc" "21"
 hat "$OUT/dhcp1.txt" "dhcp: ack ip=" "DHCP hat einen Vertrag bekommen"
 hat "$OUT/dhcp1.txt" "/etc/resolv.conf geschrieben" "und /etc/resolv.conf geschrieben"

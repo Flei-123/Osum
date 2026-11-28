@@ -11,6 +11,7 @@ import netd.confile
 import netd.state
 import netd.child
 import netd.resolv
+import netdwlan
 
 export { u_start }
 
@@ -33,6 +34,7 @@ static mut R_NO_NIC: [u8; 7] = "no-nic\0"
 static mut R_SET_FAILED: [u8; 11] = "set-failed\0"
 static mut R_NO_CLIENT: [u8; 10] = "no-client\0"
 static mut R_LINK_LOCAL: [u8; 11] = "link-local\0"
+static mut R_NEEDS_PASSWORD: [u8; 20] = "wlan-needs-password\0"
 static mut ARG_STATUS: [u8; 7] = "status\0"
 static mut STATUS_BUF: [u8; 512] = [0 as u8; 512]
 
@@ -80,6 +82,9 @@ fn apply_static() {
 fn follow_link() {
     let up: bool = kernelnet.link_up()
     let generation: u64 = kernelnet.uplink_generation()
+    if up && seen_link && generation != seen_generation && mode() == conf.MODE_WLAN {
+        child.stop()
+    }
     if up && (!seen_link || generation != seen_generation) {
         static_dirty = true
         addressing_since = clockapi.ticks()
@@ -117,6 +122,10 @@ fn supervise_dhcp() {
 fn dhcp_phase(ip: u64) -> u64 {
     if ip != 0 && !kernelnet.is_link_local(ip) {
         return state.P_ONLINE
+    }
+    if mode() == conf.MODE_WLAN && !netdwlan.has_credentials() {
+        state.set(state.S_REASON, (&R_NEEDS_PASSWORD[0 as usize]) as u64)
+        return state.P_FAILED
     }
     if !child.running() {
         state.set(state.S_REASON, (&R_NO_CLIENT[0 as usize]) as u64)

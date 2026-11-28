@@ -4,7 +4,7 @@
 #
 #   bash tools/stab/lease.sh [seconds]
 #
-# QEMU's user network hands out a lease and answers REQUESTs. `dhcp dauer t1=12`
+# QEMU's user network hands out a lease and answers REQUESTs. `dhcp daemon t1=12`
 # (T1 shortened to 12 s for the test, the real one is lease/2) must
 #   * get the lease                              "dhcp: ack ip="
 #   * renew it again and again, unicast          "dhcp: lease renewed" >= 3 times
@@ -21,7 +21,7 @@ export FIRNLIB="$TREE/lib"
 . tools/lib/firnenv.sh
 bash tools/sync/build.sh "$T/bin" 0 sh sleep echo dhcp > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; exit 1; }
 ./tools/build-kernel.sh "$T/k.img" --stufe 0 > "$T/k.txt" 2>&1 || { tail "$T/k.txt"; exit 1; }
-printf 'echo ==START==\ndhcp dauer t1=12 &\nsleep %s\necho ==END==\n' "$SECS" > "$T/s.sh"
+printf 'echo ==START==\ndhcp daemon t1=12 &\nsleep %s\necho ==END==\n' "$SECS" > "$T/s.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/dhcp="$T/bin/dhcp.elf" \
     /t/s.sh="$T/s.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
