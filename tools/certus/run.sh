@@ -145,14 +145,14 @@ grep -aqE 'import libc\.mem([^a-z]|$)' <(cat kernel/user/uitheme/*.fi kernel/use
 grep -q 'fn gmem' kernel/user/uikit/uiglyph.fi \
     && ok "the glyph memory comes from its own 64 KiB pieces (gmem)" \
     || bad "gmem fehlt"
-grep -q 'apphost.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
+grep -q 'hlayout.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
     && ok "the fourth back wall (lib/window/osum.fi) creates a wlib canvas" \
     || bad "lib/window/osum.fi creates no canvas"
 for f in b_back b_vor b_neu e_adr; do
     grep -q "$f" "$CERTUS_REPO/lib/window/osum.fi" || bad "widget $f is missing from the back wall"
 done
-grep -q 'apphost.button' "$CERTUS_REPO/lib/window/osum.fi" \
-    && grep -q 'apphost.entry' "$CERTUS_REPO/lib/window/osum.fi" \
+grep -q 'hlayout.button' "$CERTUS_REPO/lib/window/osum.fi" \
+    && grep -q 'hlayout.entry' "$CERTUS_REPO/lib/window/osum.fi" \
     && ok "Back/Forward/New are wlib.button, the address is wlib.entry" \
     || bad "the bar is not made of wlib widgets"
 
