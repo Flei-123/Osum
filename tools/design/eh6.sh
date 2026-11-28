@@ -79,7 +79,7 @@ for a in "$@"; do
         *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
-progs="$progs $moreprogs"
+progs=$(printf "%s\n" $progs $moreprogs | awk "!seen[\$0]++" | tr "\n" " ")
 XRES=${res%x*}
 YRES=${res#*x}
 SKAL=""
