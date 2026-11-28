@@ -10,9 +10,10 @@ export DESIGNBUILD="$TMPD/build"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-bash tools/design/eh6.sh "$TMPD/run" accel=kvm drehbuch=tools/term/resize.txt > "$TMPD/run.log" 2>&1
+: > "$TMPD/flag"
+bash tools/design/eh6.sh "$TMPD/run" accel=kvm tafel=nein moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/term/resize.txt > "$TMPD/run.log" 2>&1
 S="$TMPD/run/serial.txt"
-grep -a "kgui: winch\|wm: term win" "$S" | tail -6
+grep -a "term: size" "$S" | tail -6
 python3 tools/term/resize.py "$S" && ok "edit redrew for the bigger window (help line on the last row)" \
     || bad "edit did not follow the resize"
 mkdir -p docs/shots/term
