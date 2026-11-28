@@ -47,6 +47,18 @@ printf 'name=guestdrv\nversion=1.0.0\ntype=driver\ndatei=start h1.elf\n' > "$OUT
 cp "$OUT/h1.elf" "$OUT/rez/h1.elf"
 mkrez typeplain "" && mkrez typeapp app && mkrez typedrv driver && mkrez typesys system \
     && mkrez typebogus bogus && ok "five typed packages built" || bad "mkrez"
+bash tools/module/build.sh "$OUT/edudemo.omod" --quelle module/store/edudemo.fi > "$OUT/mod.log" 2>&1 \
+    && ok "driver module built and signed" || { tail -5 "$OUT/mod.log"; bad "module build"; }
+mkdir -p "$OUT/drvfeed"
+head -c 32 /dev/urandom > "$OUT/throwaway.seed"
+for d in edudemo edudemo2; do
+    python3 tools/drvstore/mkpkg.py build "$OUT/drvsrc" --module "$OUT/edudemo.omod" --name "$d" --match "pci 1234:11e8" --rights mmio > /dev/null
+    python3 tools/pkg/pkg.py convert driver "$OUT/drvsrc/$d" --feed "$OUT/drvfeed" --seed "$OUT/throwaway.seed" --version 1 > /dev/null
+done
+cp "$OUT/drvfeed"/edudemo-*.opk "$OUT/drvfeed"/edudemo2-*.opk "$OUT/dsrc/" 2>/dev/null \
+    && ok "two real driver packages converted" || bad "driver package conversion"
+DRV1=$(basename "$(ls "$OUT"/dsrc/edudemo-*.opk | head -1)")
+DRV2=$(basename "$(ls "$OUT"/dsrc/edudemo2-*.opk | head -1)")
 python3 "$OPK" quelle "$OUT/dsrc" --schluessel "$OUT/geheim.key" > "$OUT/dsrc.log" 2>&1 \
     && python3 tools/update/signpak.py "$OUT/geheim.key" "$OUT/dsrc"/*.opk > /dev/null \
     && ok "source /dsrc signed" || { cat "$OUT/dsrc.log"; bad "source signing"; }
@@ -57,7 +69,7 @@ EX="/dsrc/ /rez/"
 for f in "$OUT/dsrc"/*; do EX="$EX /dsrc/$(basename "$f")=$f"; done
 for f in typebogus guestdrv; do EX="$EX /rez/$f.rezept=$OUT/rez/$f.rezept"; done
 EX="$EX /rez/h1.elf=$OUT/rez/h1.elf"
-EXTRA="$EX" bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
+PROGS="$(sed -n 's/^PROGS=${PROGS:-"\(.*\)"}$/\1/p' tools/install/build.sh) drvctl" EXTRA="$EX" bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "image built" || { tail -20 "$OUT/build.log"; bad "build.sh"; }
 rm -f "$OUT/ziel.img"
 head -c $((256 * 1024 * 1024)) /dev/zero > "$OUT/ziel.img"
@@ -72,11 +84,21 @@ hat "$OUT/t1.txt" "opk: installed typeplain" "package without a type installs as
 hat "$OUT/t1.txt" "opk: installed typeapp" "type=app installs"
 cp -f "$OUT/leer.img" "$OUT/ziel.img"
 rc=$(lauf t2 "opk install /dsrc/typedrv-1.opk;opk install /dsrc/typesys-1.opk;opk install /dsrc/typebogus-1.opk;opk list;exit")
-hat "$OUT/t2.txt" "opk: this system cannot install that package type yet" "driver and system types are refused until routed"
+hat "$OUT/t2.txt" "opk: this system cannot install that package type yet" "system type is refused until routed"
+hat "$OUT/t2.txt" "opk: driver package refused by drvpkg" "a type=driver package without driver.inf is refused"
 hat "$OUT/t2.txt" "opk: unknown package type" "an unknown type is refused"
-hatnicht "$OUT/t2.txt" "opk: installed typedrv" "driver package not installed"
+hatnicht "$OUT/t2.txt" "opk: installed driver typedrv" "broken driver package not installed"
 hatnicht "$OUT/t2.txt" "opk: installed typesys" "system package not installed"
 hatnicht "$OUT/t2.txt" "opk: installed typebogus" "bogus package not installed"
+
+echo
+echo "== 2b. driver routing =="
+cp -f "$OUT/leer.img" "$OUT/ziel.img"
+rc=$(lauf d1 "opk install /dsrc/$DRV1;ls /lib/drivers/edudemo;drvctl install /dsrc/$DRV2;ls /lib/drivers/edudemo2;ls /lib/drivers/edudemo2/driver.inf.sig;exit")
+hat "$OUT/d1.txt" "opk: installed driver edudemo (active after reboot)" "opk install routes type=driver to /lib/drivers"
+hat "$OUT/d1.txt" "driver.inf" "driver.inf landed in /lib/drivers/edudemo"
+hat "$OUT/d1.txt" "opk: installed driver edudemo2" "drvctl install accepts an .opk"
+hat "$OUT/d1.txt" "/lib/drivers/edudemo2/driver.inf.sig" "signature file copied for the kernel scan"
 
 echo
 echo "== 3. show and build =="

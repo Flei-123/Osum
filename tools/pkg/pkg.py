@@ -10,6 +10,7 @@ import feed
 import keys
 import manifest
 import opkfile
+import publish
 
 SOURCES = {
     "bundle": lambda args: convert.from_bundle(args.source),
@@ -38,6 +39,18 @@ def cmd_verify(args):
     for problem in problems:
         print("FAIL " + problem)
     return 1 if problems else 0
+
+
+def cmd_publish(args):
+    added, saved = publish.publish(args.source, args.root, args.channel, keys.read_seed(args.seed), args.apply)
+    for name in added:
+        print(("published " if args.apply else "would publish ") + name)
+    if saved:
+        print("backup " + saved)
+
+
+def cmd_rollback(args):
+    print("restored " + publish.rollback(args.root, args.channel))
 
 
 def cmd_show(args):
@@ -70,6 +83,17 @@ def build_parser():
     verify.add_argument("feed")
     verify.add_argument("--seed", required=True)
     verify.set_defaults(run=cmd_verify)
+    pub = sub.add_parser("publish")
+    pub.add_argument("source")
+    pub.add_argument("--channel", required=True, choices=manifest.CHANNELS)
+    pub.add_argument("--root", required=True)
+    pub.add_argument("--seed", required=True)
+    pub.add_argument("--apply", action="store_true")
+    pub.set_defaults(run=cmd_publish)
+    back = sub.add_parser("rollback")
+    back.add_argument("--channel", required=True, choices=manifest.CHANNELS)
+    back.add_argument("--root", required=True)
+    back.set_defaults(run=cmd_rollback)
     show = sub.add_parser("show")
     show.add_argument("package")
     show.set_defaults(run=cmd_show)
@@ -78,7 +102,11 @@ def build_parser():
 
 def main():
     args = build_parser().parse_args()
-    return args.run(args) or 0
+    try:
+        return args.run(args) or 0
+    except publish.PublishError as error:
+        print("FAIL " + str(error))
+        return 1
 
 
 if __name__ == "__main__":

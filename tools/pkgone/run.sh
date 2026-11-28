@@ -77,5 +77,6 @@ sys.exit(failed)
 PY
 rc=$?
 [ "$rc" = 0 ] && ok "manifest rules: 7 refusals" || bad "manifest rules ($rc refusals missing)"
+bash tools/pkgone/publish.sh > "$D/publish.txt" 2>&1 && ok "publish tool: dry run, additive, backup, rollback" || { bad "publish tool"; tail -8 "$D/publish.txt"; }
 echo "PKGONE: $pass passed, $fail failed"
 [ "$fail" = 0 ]
