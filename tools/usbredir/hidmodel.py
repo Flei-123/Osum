@@ -81,16 +81,7 @@ def wheel_nibble(wheel):
 
 def expected_packets(btn, dx, dy, wheel, has_wheel):
     r = wheel_nibble(wheel) if has_wheel else 0
-    out = []
-    rx, ry = dx, dy
-    while True:
-        cx, cy = clamp_step(rx), clamp_step(ry)
-        out.append((btn, cx & 0xFF, (-cy) & 0xFF, r))
-        rx -= cx
-        ry -= cy
-        r = 0
-        if rx == 0 and ry == 0:
-            return out
+    return [(btn, clamp_step(dx) & 0xFF, (-clamp_step(dy)) & 0xFF, r)]
 
 
 MOUSE_STEPS = [
