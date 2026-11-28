@@ -44,8 +44,9 @@ grep -qa 'PAIRING CODE' "$WORK/ser.txt" && bad "device asked for a pairing code"
 sleep 3
 ENTRY=$(curl -s --max-time 10 -H "X-Bruecke-Verwalter: $(cat "$ADMIN_KEY")" "$BRIDGE_URL/bruecke/geraete" \
     | python3 -I -c "import json,sys
-for e in json.load(sys.stdin):
-    if e.get('kennung') == '$DEVICE_ID': print(e.get('verbunden'), e.get('gekoppelt'))")
+d = json.load(sys.stdin)
+for e in (d.get('geraete', d) if isinstance(d, dict) else d):
+    if isinstance(e, dict) and e.get('kennung') == '$DEVICE_ID': print(e.get('verbunden'), e.get('gekoppelt'))")
 [ "$ENTRY" = "True True" ] && ok "bridge: $DEVICE_ID online and paired" || bad "bridge entry for $DEVICE_ID: '$ENTRY'"
 python3 -I - "$STORE" "$DEVICE_ID" "$DEVICE_NAME" <<'PY' && ok "device store pins $DEVICE_ID as $DEVICE_NAME" || bad "device store has no $DEVICE_ID as $DEVICE_NAME"
 import json, sys
