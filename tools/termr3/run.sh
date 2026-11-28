@@ -9,7 +9,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 export DESIGNBUILD="$TMPD/build"
 : > "$TMPD/flag"
-bash tools/design/eh6.sh "$TMPD/run" accel=kvm moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/termr3/script.txt > "$TMPD/run.log" 2>&1
+bash tools/design/eh6.sh "$TMPD/run" accel=kvm tafel=nein moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/termr3/script.txt > "$TMPD/run.log" 2>&1
 S="$TMPD/run/serial.txt"
 for n in 01-open 02-echo 03-closed; do
     [ -s "$TMPD/run/$n.ppm" ] && ok "picture $n taken" || bad "picture $n missing: $(tail -2 "$TMPD/run.log" | tr '\n' ' ')"
