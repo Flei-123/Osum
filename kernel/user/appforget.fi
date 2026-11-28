@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.io
+import namelist
+
+export { forget }
+
+const LIST_CAP: u64 = 24
+const NAME_STRIDE: u64 = 24
+const NAME_MAX: u64 = 23
+const FILE_CAP: u64 = 1400
+const COLON: u8 = 58
+const COMMA: u8 = 44
+const NEWLINE: u8 = 10
+const PINS_PREFIX_LEN: u64 = 5
+
+static mut path_pins: [u8; 20] = "/etc/startpins.conf\0"
+static mut key_pins: [u8; 5] = "pins\0"
+static mut path_use: [u8; 19] = "/etc/startuse.conf\0"
+static mut key_use: [u8; 4] = "use\0"
+static mut path_bar: [u8; 18] = "/etc/taskbar.conf\0"
+static mut list_names: [u8; 576] = [0 as u8; 576]
+static mut file_in: [u8; 1400] = [0 as u8; 1400]
+static mut file_out: [u8; 1400] = [0 as u8; 1400]
+
+fn byte_at(base: u64, at: u64) -> u8 {
+    return __mmio_read8((base + at) as *mut u8)
+}
+
+fn put_byte(base: u64, at: u64, value: u8) {
+    __mmio_write8((base + at) as *mut u8, value)
+}
+
+fn entry_is(entry: u64, name: u64) -> bool {
+    var n: u64 = 0
+    while n < NAME_MAX {
+        let a: u8 = byte_at(entry, n)
+        let b: u8 = byte_at(name, n)
+        let entry_ended: bool = a == 0 as u8 || a == COLON
+        if entry_ended || b == 0 as u8 {
+            return entry_ended && b == 0 as u8
+        }
+        if a != b {
+            return false
+        }
+        n = n + 1
+    }
+    return true
+}
+
+fn drop_from_list(path: u64, key: u64, name: u64) {
+    let tok: u64 = (&list_names[0 as usize]) as u64
+    let found: u64 = namelist.read(path, key, tok, LIST_CAP)
+    if found == namelist.MISSING {
+        return
+    }
+    let total: u64 = found - 1
+    var kept: u64 = 0
+    var i: u64 = 0
+    while i < total {
+        let entry: u64 = tok + i * NAME_STRIDE
+        if !entry_is(entry, name) {
+            if kept != i {
+                ulib.strcpy(tok + kept * NAME_STRIDE, entry)
+            }
+            kept = kept + 1
+        }
+        i = i + 1
+    }
+    if kept != total {
+        namelist.write(path, key, tok, kept)
+    }
+}
+
+fn pins_line_start(b: u64, n: u64) -> u64 {
+    var i: u64 = 0
+    while i + PINS_PREFIX_LEN <= n {
+        let at_line_start: bool = i == 0 || byte_at(b, i - 1) == NEWLINE
+        if at_line_start && byte_at(b, i) == 112 as u8 && byte_at(b, i + 1) == 105 as u8
+            && byte_at(b, i + 2) == 110 as u8 && byte_at(b, i + 3) == 115 as u8 && byte_at(b, i + 4) == 61 as u8 {
+            return i + PINS_PREFIX_LEN
+        }
+        i = i + 1
+    }
+    return n + 1
+}
+
+fn item_is(b: u64, from: u64, to: u64, name: u64) -> bool {
+    var k: u64 = 0
+    while from + k < to {
+        if byte_at(name, k) != byte_at(b, from + k) {
+            return false
+        }
+        k = k + 1
+    }
+    return byte_at(name, k) == 0 as u8
+}
+
+fn copy_range(dst: u64, at: u64, src: u64, from: u64, to: u64) -> u64 {
+    var o: u64 = at
+    var i: u64 = from
+    while i < to {
+        put_byte(dst, o, byte_at(src, i))
+        o = o + 1
+        i = i + 1
+    }
+    return o
+}
+
+fn store_file(path: u64, data: u64, len: u64) {
+    let fd: u64 = io.create(path)
+    if ulib.bad(fd) {
+        return
+    }
+    let _w: u64 = io.write_all(fd, data, len)
+    io.close(fd)
+}
+
+fn drop_bar_pin(name: u64) {
+    let b: u64 = (&file_in[0 as usize]) as u64
+    let out: u64 = (&file_out[0 as usize]) as u64
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path_bar[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = ulib.sys(ulib.SYS_READ, fd, b, FILE_CAP - 1)
+    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) || n == 0 {
+        return
+    }
+    let ls: u64 = pins_line_start(b, n)
+    if ls > n {
+        return
+    }
+    var le: u64 = ls
+    while le < n && byte_at(b, le) != NEWLINE {
+        le = le + 1
+    }
+    var o: u64 = copy_range(out, 0, b, 0, ls)
+    var q: u64 = ls
+    var first: bool = true
+    var dropped: bool = false
+    while q <= le {
+        var e: u64 = q
+        while e < le && byte_at(b, e) != COMMA {
+            e = e + 1
+        }
+        if e > q {
+            if item_is(b, q, e, name) {
+                dropped = true
+            } else {
+                if !first {
+                    put_byte(out, o, COMMA)
+                    o = o + 1
+                }
+                first = false
+                o = copy_range(out, o, b, q, e)
+            }
+        }
+        q = e + 1
+    }
+    if !dropped {
+        return
+    }
+    o = copy_range(out, o, b, le, n)
+    store_file((&path_bar[0 as usize]) as u64, out, o)
+}
+
+fn forget(name: u64) {
+    drop_from_list((&path_pins[0 as usize]) as u64, (&key_pins[0 as usize]) as u64, name)
+    drop_from_list((&path_use[0 as usize]) as u64, (&key_use[0 as usize]) as u64, name)
+    drop_bar_pin(name)
+}

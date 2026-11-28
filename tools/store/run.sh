@@ -590,6 +590,15 @@ if waitfor "==S-WAIT==" 150; then
     for t in "Updates" "Installiert" "Installieren" "Neue Fassung"; do sawt "$t" && ok "the window shows '$t'" || bad "no '$t'"; done
     [ "$(lastn)" = 4 ] && ok "four tiles (gruss, hallo, Weinprogramm, Feuerfuchs) -- what the signed catalogs deliver, nothing made up" || bad "tiles: '$(lastn)'"
     mark
+    echo "  -- the link goes down: a program that is not installed says 'Netz nötig' instead of offering Installieren"
+    printf 'set_link n0 off\n' > "$TMPD/l.txt"
+    mark; python3 tools/wm/monitor.py "$SOCK" "$TMPD/l.txt" > /dev/null 2>&1
+    waitt "Netz nötig" 25 && ok "link down: the tile of an uninstalled program says 'Netz nötig'" || bad "link down: no 'Netz nötig'"
+    sawt "Installieren" && bad "link down: Installieren is still offered" || ok "link down: no Installieren button"
+    printf 'set_link n0 on\n' > "$TMPD/l.txt"
+    mark; python3 tools/wm/monitor.py "$SOCK" "$TMPD/l.txt" > /dev/null 2>&1
+    waitt "Installieren" 25 && ok "link up again: Installieren is back" || bad "link up again: no Installieren"
+    mark
     echo "  -- keys: Ctrl+F, type, the grid filters"
     key ctrl-f; typetext gru; sleep 2; shot s2-search
     [ "$(lastn)" = 1 ] && ok "search 'gru': one tile" || bad "search 'gru': tiles '$(lastn)'"

@@ -82,6 +82,11 @@ KEY="$TMPD/pk/geheim.key"
 python3 tools/xfx/mkstore.py --pack "$TMPD/pack" --xfx-elf "$TMPD/bin/xfx.elf" --user-js assets/xfx/user.js \
     --key "$KEY" --out "$TMPD/srv/good" --version 1.0.0 > "$TMPD/mk.log" 2>&1 \
     && ok "good source: $(tail -1 "$TMPD/mk.log")" || { bad "mkstore"; tail -5 "$TMPD/mk.log"; }
+python3 tools/k15/bundle.py assets/apps "$TMPD/bl" nur="xfx explorer" > "$TMPD/bl.txt" 2>&1
+grep -q 'firefox.osp' "$TMPD/bl.txt" && bad "the image bundle list holds Firefox" || ok "the image bundle list has no Firefox (STORE_ONLY)"
+grep -q 'explorer.osp' "$TMPD/bl.txt" && ok "the image bundle list keeps normal bundles" || bad "the image bundle list lost explorer"
+BUNDLE_INCLUDE_STORE_APPS=1 python3 tools/k15/bundle.py assets/apps "$TMPD/bl" nur="xfx" 2>&1 | grep -q 'firefox.osp' \
+    && ok "BUNDLE_INCLUDE_STORE_APPS=1 adds the Store-only bundle for test and dev images" || bad "BUNDLE_INCLUDE_STORE_APPS=1 does not add it"
 [ "$(wc -l < "$TMPD/srv/good/INDEX")" = 1 ] && ok "INDEX lists the Firefox package, signed" || bad "INDEX"
 python3 "$OPK" zeigen "$TMPD/srv/good/firefox-1.opk" > "$TMPD/show.txt" 2>&1
 for f in start INFO symbol xfx.manifest user.js store.meta; do
@@ -123,6 +128,9 @@ serve good $P0 && serve unsigned $((P0+1)) && serve foreignsig $((P0+2)) && serv
 echo "== 3. the guest =="
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\n' > "$TMPD/conf.admin"
 printf 'dryfirst jarvis\n' > "$TMPD/policy"
+printf 'pins=explorer,firefox,terminal\n' > "$TMPD/startpins.conf"
+printf 'use=firefox:3,explorer:2\n' > "$TMPD/startuse.conf"
+printf 'hide_missing=1\npins=explorer,firefox,terminal,store\nclock=1\n' > "$TMPD/taskbar.conf"
 for n in 0 1 2 3 4; do
     printf 'quelle=https://10.0.2.2:%s\nname=ota.test\nabstand=3600\nauto=nein\nfrist=15\n' "$((P0+n))" > "$TMPD/ota.conf.$n"
 done
@@ -134,6 +142,9 @@ sleep -m 300
 stored serve 600000 &
 sleep 1
 setsess 1000
+echo ==PRE==
+ls /apps
+echo ==PRE-END==
 EOS
 for step in "1 UNSIGNED FOREIGNSIG 8" "2 FOREIGNSIG FLIPPART 8" "3 FLIPPART MISSINGPART 30" "4 MISSINGPART GOOD-LIST 30"; do
     set -- $step
@@ -174,6 +185,18 @@ ls /usr/lib/firefox
 ls /usr/share/xfx
 ls /apps/firefox.osp
 act call store.list
+echo ==REMOVE==
+act call store.remove name=firefox
+act confirm last
+sleep 20
+echo ==REMOVED==
+act call store.status
+opk list
+ls /apps
+cat /etc/startpins.conf
+cat /etc/startuse.conf
+cat /etc/taskbar.conf
+act call store.list
 echo ==FERTIG==
 EOS
 } > "$TMPD/s.sh"
@@ -188,6 +211,9 @@ BASE+=("/bin/setsess=$TMPD/setsess"
     "/etc/store.conf=$TMPD/conf.admin"
     "/etc/ota.conf=$TMPD/ota.conf.0" "/etc/ssl/roots.pem=$TMPD/certs/ca.pem"
     "/system/schluessel.pub=$TMPD/pk/schluessel.pub"
+    "/etc/startpins.conf=$TMPD/startpins.conf"
+    "/etc/startuse.conf=$TMPD/startuse.conf"
+    "/etc/taskbar.conf=$TMPD/taskbar.conf"
     "/t/s.sh=$TMPD/s.sh")
 for n in 0 1 2 3 4; do BASE+=("/etc/ota.conf.$n=$TMPD/ota.conf.$n"); done
 bash tools/mkfsfi/mkfs.sh "${BASE[@]}" > "$TMPD/mkfs.txt" 2>&1 || { echo "mkfs failed"; tail -3 "$TMPD/mkfs.txt"; }
@@ -250,7 +276,10 @@ PY
 sed 's/^/        samples: /' "$TMPD/prog.txt"
 has "$TMPD/prog.txt" "mono=True" "the progress in the store status never goes backwards"
 has "$TMPD/prog.txt" "mid=True" "the store status shows progress between 0 and 100 while it runs"
-part "$G" GOOD-DONE FERTIG > "$TMPD/p.txt"
+part "$G" PRE PRE-END > "$TMPD/p.txt"
+hasnot "$TMPD/p.txt" "firefox.osp" "fresh image: no Firefox entry in the registry"
+has "$TMPD/p.txt" "explorer.osp" "fresh image: the listing works (control)"
+part "$G" GOOD-DONE REMOVE > "$TMPD/p.txt"
 has "$TMPD/p.txt" "phase=done" "install firefox: done"
 has "$TMPD/p.txt" "msg=installiert" "... and says so"
 has "$TMPD/p.txt" "  firefox -> " "firefox is in the package list"
@@ -262,6 +291,16 @@ has "$TMPD/p.txt" "symbol" "the app icon is installed"
 has "$TMPD/p.txt" "start" "the start program is installed"
 has "$TMPD/p.txt" "|aktuell" "the catalog says aktuell"
 hasnot "$TMPD/p.txt" "firefox.tar.part000" "the parts are gone after the join"
+
+echo "== 6. uninstall: registry entry, pins and recommendations go =="
+part "$G" REMOVED FERTIG > "$TMPD/p.txt"
+has "$TMPD/p.txt" "phase=done" "remove firefox: done"
+hasnot "$TMPD/p.txt" "firefox.osp" "the registry entry /apps/firefox.osp is gone"
+has "$TMPD/p.txt" "pins=explorer,terminal" "the start pins lost firefox"
+has "$TMPD/p.txt" "use=explorer:2" "the recommendations lost firefox"
+has "$TMPD/p.txt" "pins=explorer,terminal,store" "the taskbar pins lost firefox"
+has "$TMPD/p.txt" "hide_missing=1" "other taskbar settings stay"
+hasnot "$TMPD/p.txt" "firefox:3" "no usage count of firefox is left"
 
 echo "STOREXFX: $pass passed, $fail failed"
 [ "$fail" = 0 ]
