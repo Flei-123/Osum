@@ -8,7 +8,7 @@ import wlan.iwl_ops
 import wlan.macsel
 
 export {
-    Join, join_new, join_idle_set, join_ssid_set, join_pmk_set, join_snonce_set,
+    Join, join_new, join_idle_set, join_clock_set, join_scan_waiting, join_ssid_set, join_pmk_set, join_snonce_set,
     join_scan, join_connect, join_run, join_detail, join_net_bssid, join_last_status,
     J_OK, J_SETUP, J_SCAN, J_NO_NET, J_CHOOSE, J_PEER, J_AUTH_TIMEOUT, J_ASSOC_TIMEOUT,
     J_M1_TIMEOUT, J_M3_TIMEOUT, J_BUILD, J_SEND, J_REJECTED, J_AUTH_DENIED, J_ASSOC_DENIED,
@@ -37,6 +37,7 @@ const MAX_WAIT: u64 = 3000
 const AUTH_WAIT: u64 = 3000
 const AUTH_TRIES: u64 = 3
 const SCAN_WAIT: u64 = 2000
+const SCAN_WAIT_MS: u64 = 10000
 const SCAN_ATTEMPTS: u64 = 3
 const SCAN_SETTLE: u64 = 60
 const SCAN_TIMEOUT: i64 = -1101
@@ -49,9 +50,13 @@ const KIND_EAPOL: u64 = 2
 
 fn noop_idle(ctx: u64) -> u64 { return 0 }
 
+fn noop_clock(ctx: u64) -> u64 { return 0 }
+
 struct Join {
     idle: fn(u64) -> u64,
     idle_ctx: u64,
+    clock: fn(u64) -> u64,
+    scan_wait: bool,
     ssid: [u8; 32],
     ssid_len: usize,
     pmk: [u8; 32],
@@ -67,7 +72,7 @@ struct Join {
 
 fn join_new() -> Join {
     var j: Join = Join {
-        idle: noop_idle, idle_ctx: 0,
+        idle: noop_idle, idle_ctx: 0, clock: noop_clock, scan_wait: false,
         ssid: [0; 32], ssid_len: 0, pmk: [0; 32], snonce: [0; 32],
         bssids: [0; 48], setup_done: false, detail: 0, last_status: 0,
         rx: [0; 2400], tx: [0; 2400], key: [0; 256]
@@ -78,6 +83,28 @@ fn join_new() -> Join {
 fn join_idle_set(j: *mut Join, ctx: u64, f: fn(u64) -> u64) {
     (*j).idle = f
     (*j).idle_ctx = ctx
+}
+
+fn join_scan_waiting(j: *mut Join) -> bool { return (*j).scan_wait }
+
+fn join_clock_set(j: *mut Join, f: fn(u64) -> u64) {
+    (*j).clock = f
+}
+
+fn now_ms(j: *mut Join) -> u64 {
+    let f: fn(u64) -> u64 = (*j).clock
+    return f((*j).idle_ctx)
+}
+
+fn scan_deadline(j: *mut Join) -> u64 {
+    let t: u64 = now_ms(j)
+    if t == 0 { return 0 }
+    return t + SCAN_WAIT_MS
+}
+
+fn scan_expired(j: *mut Join, deadline: u64, tries: u64) -> bool {
+    if deadline == 0 { return tries >= SCAN_WAIT }
+    return now_ms(j) >= deadline
 }
 
 fn join_ssid_set(j: *mut Join, ssid: u64, len: usize) -> bool {
@@ -162,8 +189,16 @@ fn scan_once(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *m
     var hint: u64 = 0
     if (*j).ssid_len != 0 { hint = (&(*j).ssid[0]) as u64 }
     if macsel.scan_start(g, o, hint, (*j).ssid_len as u64) < 0 { return J_SCAN }
+    (*j).scan_wait = true
+    let r: i64 = scan_collect(j, s, g, o)
+    (*j).scan_wait = false
+    return r
+}
+
+fn scan_collect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device, o: *mut iwl_ops.Mvm) -> i64 {
     var tries: u64 = 0
-    while tries < SCAN_WAIT {
+    let deadline: u64 = scan_deadline(j)
+    while !scan_expired(j, deadline, tries) {
         let n: i64 = device.receive(g, rx_addr(j), RX_ROOM)
         if n > 0 {
             take_beacon(j, s, rx_addr(j), n as usize, macsel.rssi(g, o))

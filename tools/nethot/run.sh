@@ -22,10 +22,11 @@ fi
 mkscript() { printf 'echo ==START==\ndhcp\nping %s\necho ==PINGDONE==\ncat /proc/net/dev\necho ==ALIVE==\n' "$2" > "$T/$1.sh"; }
 mkscript s_usb 10.0.5.2
 mkscript s_eth 10.0.2.2
+{ printf 'echo ==START==\ndhcp\n'; for _ in 1 2 3 4 5 6 7 8 9 10; do printf 'ping 10.0.5.2\n'; done; printf 'cat /proc/net/dev\necho ==ALIVE==\n'; } > "$T/s_hold.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /proc/ /dev/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" \
     /bin/dhcp="$T/bin/dhcp.elf" /bin/ping="$T/bin/ping.elf" /bin/cat="$T/bin/cat.elf" \
-    /t/s_usb.sh="$T/s_usb.sh" /t/s_eth.sh="$T/s_eth.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
+    /t/s_usb.sh="$T/s_usb.sh" /t/s_eth.sh="$T/s_eth.sh" /t/s_hold.sh="$T/s_hold.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
 ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 ADD="monitor device_add usb-net,id=devu1,bus=x0.0,netdev=n1,mac=52:54:00:12:34:99"
 
@@ -54,6 +55,7 @@ common() {
 printf 'aufzeile k17: hold\n%s\naufzeile nethot: uplink card=1 kind=usbnet\naufzeile k17: free\n' "$ADD" > "$T/p_attach"
 printf 'aufzeile k17: hold\n%s\naufzeile nethot: uplink card=1 kind=usbnet\nmonitor device_del devu1\naufzeile usbnet: detached\naufzeile nethot: uplink card=0 kind=e1000\naufzeile k17: free\n' "$ADD" > "$T/p_fallback"
 printf 'aufzeile k17: hold\n%s\naufzeile nethot: usbnet attached\naufzeile k17: free\n' "$ADD" > "$T/p_usbonly"
+printf 'aufzeile k17: hold\n%s\naufzeile dhcp: ack ip=10.0.5.15\nmonitor device_del devu1\naufzeile nethot: address dropped ip\naufzeile k17: free\n' "$ADD" > "$T/p_unplug"
 
 echo "== attach =="
 run attach "$KNEW" s_usb.sh 1 "$T/p_attach"; H="$T/attach.klar"; plan_ok attach
@@ -75,6 +77,10 @@ run usbonly "$KNEW" s_usb.sh 0 "$T/p_usbonly"; H="$T/usbonly.klar"; plan_ok usbo
 grep -aq 'dhcp: ack ip=10.0.5.15' "$H" && ok "usbonly: USB lease" || bad "usbonly: no lease"
 grep -aq '[1-9][0-9]* received' "$H" && ok "usbonly: ping answered" || bad "usbonly: no ping replies"
 common usbonly
+echo "== unplug: the address of the removed card is dropped =="
+run unplug "$KNEW" s_hold.sh 0 "$T/p_unplug"; H="$T/unplug.klar"; plan_ok unplug
+grep -aq 'dhcp: ack ip=10.0.5.15' "$H" && ok "unplug: USB lease before removal" || bad "unplug: no lease before removal"
+grep -aq 'nethot: address dropped ip' "$H" && ok "unplug: stale address dropped" || bad "unplug: stale address kept"
 if [ "${NETHOT_OLD:-1}" = 1 ]; then
     echo "== control: origin/main =="
     mkdir -p "$T/old"; git archive "${NETHOT_BASE:-97b7e6b71}" | tar -x -C "$T/old"
@@ -82,6 +88,8 @@ if [ "${NETHOT_OLD:-1}" = 1 ]; then
     if (cd "$T/old" && FIRNLIB="$T/old/lib" ./tools/build-kernel.sh "$T/old.img" --stufe 0 > "$T/old.txt" 2>&1); then
         run ctl "$T/old.img" s_usb.sh 1 "$T/p_attach"; H="$T/ctl.klar"
         grep -aq 'dhcp: ack ip=10.0.5.15' "$H" && bad "control: old kernel leased from USB" || ok "control: old kernel gets no USB lease"
+        run ctlun "$T/old.img" s_hold.sh 0 "$T/p_unplug"; H="$T/ctlun.klar"
+        grep -aq 'nethot: address dropped ip' "$H" && bad "control: old kernel drops the address" || ok "control: old kernel keeps the stale address"
     else bad "control: old kernel did not build"; fi
 fi
 echo "NETHOT: $pass ok, $fail fail"
