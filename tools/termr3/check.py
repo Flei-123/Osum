@@ -2,6 +2,7 @@ import re
 import sys
 
 ROW = re.compile(rb"term: row (\d+) \|(.*)")
+TABS = re.compile(rb"term: tabs (\d+) \| ?(\d+)")
 SIZE = re.compile(rb"term: size (\d+)x(\d+)")
 
 
@@ -19,6 +20,20 @@ def last_snapshot(data):
     return snaps
 
 
+def tab_states(data):
+    seq = []
+    for m in TABS.finditer(data):
+        st = (int(m.group(1)), int(m.group(2)))
+        if not seq or seq[-1] != st:
+            seq.append(st)
+    return seq
+
+
+def has_in_order(seq, wanted):
+    it = iter(seq)
+    return all(any(w == x for x in it) for w in wanted)
+
+
 def main():
     data = open(sys.argv[1], "rb").read()
     snaps = last_snapshot(data)
@@ -34,7 +49,15 @@ def main():
     for j in joined[-1:]:
         for r in j.split(b"\n")[:6]:
             print("  " + r.decode("latin1"))
-    return 0 if marker and echoed else 1
+    seq = tab_states(data)
+    print("TABS=%s" % seq)
+    opened = has_in_order(seq, [(1, 0), (2, 1), (2, 0), (3, 2)])
+    closed = has_in_order(seq, [(3, 2), (2, 1)]) and seq[-1][0] == 1
+    two = any(b"TWO-r3" in b"\n".join(s) for s in snaps)
+    print("TABS_OPEN=%d" % opened)
+    print("TABS_CLOSE=%d" % closed)
+    print("SECOND_SESSION_TEXT=%d" % two)
+    return 0 if marker and echoed and opened and closed and two else 1
 
 
 sys.exit(main())

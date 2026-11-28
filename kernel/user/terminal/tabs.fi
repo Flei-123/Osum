@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import fuiapp
+import terminal.cellpaint
+import terminal.launch
+import terminal.ptyback
+import terminal.tabstrip
+import terminal.viewstate
+import term.term
+import term.termback
+
+export { MAX_TABS, count, active, current, open_tab, close_tab, select, step, pump, layout, handle_strip_down }
+
+const MAX_TABS: usize = 8
+const SCROLLBACK: usize = 2000
+const INIT_COLS: usize = 80
+const INIT_ROWS: usize = 24
+
+static mut s_tw: [u64; 8] = [0 as u64; 8]
+static mut s_count: usize = 0
+static mut s_active: usize = 0
+
+fn count() -> usize { return s_count }
+
+fn active() -> usize { return s_active }
+
+fn current() -> *mut viewstate.TermWidget { return s_tw[s_active] as *mut viewstate.TermWidget }
+
+fn at(i: usize) -> *mut viewstate.TermWidget { return s_tw[i] as *mut viewstate.TermWidget }
+
+fn place(tw: *mut viewstate.TermWidget) {
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    (*f).ox = 0.0
+    (*f).oy = tabstrip.STRIP_H
+    (*f).w = fuiapp.width() as f64
+    (*f).h = fuiapp.height() as f64 - tabstrip.STRIP_H
+    viewstate.tw_fit(tw, (*f).w, (*f).h)
+}
+
+fn layout() {
+    var i: usize = 0
+    while i < s_count {
+        place(at(i))
+        i = i + 1
+    }
+}
+
+fn open_tab(l: launch.Launch) -> bool {
+    if s_count >= MAX_TABS { return false }
+    let tw: *mut viewstate.TermWidget = viewstate.tw_new(INIT_COLS, INIT_ROWS, SCROLLBACK)
+    cellpaint.measure_cell(fuiapp.ctx(), &(*tw).fr)
+    place(tw)
+    let b: termback.Backend = ptyback.open(term.term_cols((*tw).term) as u64, term.term_rows((*tw).term) as u64,
+        l.prog, l.argv, l.fallback)
+    viewstate.tw_set_backend(tw, b)
+    if s_count > 0 { viewstate.tw_set_focus(current(), false) }
+    s_tw[s_count] = tw as u64
+    s_active = s_count
+    s_count = s_count + 1
+    return true
+}
+
+fn close_tab(i: usize) {
+    if i >= s_count { return }
+    viewstate.tw_free(at(i))
+    var k: usize = i
+    while k + 1 < s_count {
+        s_tw[k] = s_tw[k + 1]
+        k = k + 1
+    }
+    s_count = s_count - 1
+    if s_active > i || (s_active >= s_count && s_count > 0) { s_active = s_active - 1 }
+    if s_count > 0 { viewstate.tw_set_focus(current(), true) }
+}
+
+fn select(i: usize) {
+    if i >= s_count || i == s_active { return }
+    viewstate.tw_set_focus(current(), false)
+    s_active = i
+    viewstate.tw_set_focus(current(), true)
+}
+
+fn step(delta: i64) {
+    if s_count < 2 { return }
+    select(((s_active as i64 + delta + s_count as i64) % s_count as i64) as usize)
+}
+
+fn pump() -> bool {
+    var dirty: bool = false
+    var i: usize = 0
+    while i < s_count {
+        let got: bool = viewstate.tw_pump(at(i))
+        if got && i == s_active { dirty = true }
+        if viewstate.tw_exited(at(i)) {
+            close_tab(i)
+            dirty = true
+        } else {
+            i = i + 1
+        }
+    }
+    return dirty
+}
+
+fn handle_strip_down(x: f64, y: f64) -> bool {
+    let h: u64 = tabstrip.hit(s_count, fuiapp.width() as f64, x, y)
+    if h == tabstrip.HIT_NONE { return y < tabstrip.STRIP_H }
+    if h == tabstrip.HIT_PLUS {
+        open_tab(launch.shell())
+        return true
+    }
+    if (h & tabstrip.CLOSE_FLAG) != 0 {
+        close_tab((h & 0xFFFF) as usize)
+        return true
+    }
+    select(h as usize)
+    return true
+}

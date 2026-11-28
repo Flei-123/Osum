@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import fuiapp
-import fuiapp.apphost
+import fui.face
 import fui.render
+import fuiapp.apphost
 import msg
 import terminal.dump
+import terminal.hotkeys
+import terminal.tabs
+import terminal.tabstrip
 import terminal.interact
 import terminal.launch
 import terminal.cellpaint
-import terminal.ptyback
 import terminal.viewstate
 import term.term
 import term.termback
@@ -18,34 +21,25 @@ const WIN_X: u64 = 60
 const WIN_Y: u64 = 40
 const WIN_W: u64 = 760
 const WIN_H: u64 = 480
-const SCROLLBACK: usize = 2000
-const INIT_COLS: usize = 80
-const INIT_ROWS: usize = 24
 const BLINK_MS: u64 = 530
 const SHELL_FAILED: u64 = 1
 const DUMP_MS: u64 = 2000
 
 static mut s_rseq: u64 = 0
+static mut s_title: u64 = 0
 static mut s_blink_ms: u64 = 0
 static mut s_dirty: bool = true
 static mut s_dump_on: bool = false
 static mut s_dump_ms: u64 = 0
 
-fn fit(tw: *mut viewstate.TermWidget) {
-    let f: *mut cellpaint.Frame = &(*tw).fr
-    (*f).w = fuiapp.width() as f64
-    (*f).h = fuiapp.height() as f64
-    viewstate.tw_fit(tw, (*f).w, (*f).h)
-    s_dirty = true
-}
-
-fn resize_if_needed(tw: *mut viewstate.TermWidget) {
+fn resize_if_needed() {
     if apphost.resize_seq() == s_rseq {
         return
     }
     s_rseq = apphost.resize_seq()
     if fuiapp.resize() {
-        fit(tw)
+        tabs.layout()
+        s_dirty = true
     }
 }
 
@@ -68,23 +62,29 @@ fn dump_tick(tw: *mut viewstate.TermWidget) {
         return
     }
     s_dump_ms = now
+    dump.tabs(tabs.count(), tabs.active())
     dump.rows(tw)
 }
 
-fn handle_events(tw: *mut viewstate.TermWidget) {
+fn on_pointer(tw: *mut viewstate.TermWidget, ev: *mut fuiapp.Ev) -> bool {
+    if (*ev).kind == fuiapp.EV_DOWN {
+        if (*ev).y as f64 < tabstrip.STRIP_H { return tabs.handle_strip_down((*ev).x as f64, (*ev).y as f64) }
+        return interact.on_down(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn)
+    }
+    if (*ev).kind == fuiapp.EV_UP { return interact.on_up(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
+    if (*ev).kind == fuiapp.EV_MOVE { return interact.on_move(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
+    if (*ev).kind == fuiapp.EV_WHEEL { return interact.on_wheel(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn as i64) }
+    return false
+}
+
+fn handle_events() {
     var ev: fuiapp.Ev = fuiapp.ev_new()
-    while fuiapp.next(&ev) {
+    while fuiapp.next(&ev) && tabs.count() > 0 {
         var used: bool = false
         if ev.kind == fuiapp.EV_KEY {
-            used = interact.on_key(tw, ev.key)
-        } else if ev.kind == fuiapp.EV_DOWN {
-            used = interact.on_down(tw, ev.x as f64, ev.y as f64, ev.btn)
-        } else if ev.kind == fuiapp.EV_UP {
-            used = interact.on_up(tw, ev.x as f64, ev.y as f64, ev.btn)
-        } else if ev.kind == fuiapp.EV_MOVE {
-            used = interact.on_move(tw, ev.x as f64, ev.y as f64, ev.btn)
-        } else if ev.kind == fuiapp.EV_WHEEL {
-            used = interact.on_wheel(tw, ev.x as f64, ev.y as f64, ev.btn as i64)
+            used = hotkeys.on_key(ev.key) || interact.on_key(tabs.current(), ev.key)
+        } else {
+            used = on_pointer(tabs.current(), &ev)
         }
         if used {
             s_dirty = true
@@ -92,15 +92,15 @@ fn handle_events(tw: *mut viewstate.TermWidget) {
     }
 }
 
-fn draw(tw: *mut viewstate.TermWidget) {
+fn draw() {
+    let tw: *mut viewstate.TermWidget = tabs.current()
     let f: *mut cellpaint.Frame = &(*tw).fr
     fuiapp.frame_begin()
-    (*f).ox = 0.0
-    (*f).oy = 0.0
     (*f).cols = term.term_cols((*tw).term)
     (*f).rows = term.term_rows((*tw).term)
     (*f).focused = true
     cellpaint.paint_term(fuiapp.ctx(), f, (*tw).term, &(*tw).sel)
+    tabstrip.paint(fuiapp.ctx(), fuiapp.width() as f64, tabs.count(), tabs.active(), s_title)
     fuiapp.frame_end()
     s_dirty = false
 }
@@ -114,29 +114,33 @@ fn run(title: u64, l: launch.Launch) -> u64 {
         return SHELL_FAILED
     }
     apphost.window_app(fuiapp.win(), title)
-    let tw: *mut viewstate.TermWidget = viewstate.tw_new(INIT_COLS, INIT_ROWS, SCROLLBACK)
-    cellpaint.measure_cell(fuiapp.ctx(), &(*tw).fr)
+    face.install_mono(render.ctx_painter(fuiapp.ctx()))
+    s_title = title
     s_rseq = apphost.resize_seq()
-    fit(tw)
     s_dump_on = dump.wanted()
-    let b: termback.Backend = ptyback.open(term.term_cols((*tw).term) as u64, term.term_rows((*tw).term) as u64,
-        l.prog, l.argv, l.fallback)
-    viewstate.tw_set_backend(tw, b)
-    while apphost.alive() && !viewstate.tw_exited(tw) {
-        resize_if_needed(tw)
-        handle_events(tw)
-        if viewstate.tw_pump(tw) {
+    if !tabs.open_tab(l) {
+        return SHELL_FAILED
+    }
+    while apphost.alive() && tabs.count() > 0 {
+        resize_if_needed()
+        handle_events()
+        if tabs.pump() {
             s_dirty = true
         }
-        blink(tw)
-        dump_tick(tw)
+        if tabs.count() == 0 {
+            break
+        }
+        blink(tabs.current())
+        dump_tick(tabs.current())
         if s_dirty {
-            draw(tw)
+            draw()
         }
     }
     if s_dump_on {
-        dump.exit_reason(apphost.alive(), viewstate.tw_exited(tw))
+        dump.exit_reason(apphost.alive(), tabs.count() == 0)
     }
-    viewstate.tw_free(tw)
+    while tabs.count() > 0 {
+        tabs.close_tab(0)
+    }
     return 0
 }

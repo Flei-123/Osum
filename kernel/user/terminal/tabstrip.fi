@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import fui.painter
+import fui.render
+import fui.style
+import terminal.tint
+
+export { STRIP_H, HIT_NONE, HIT_PLUS, CLOSE_FLAG, hit, paint, tab_width }
+
+const STRIP_H: f64 = 30.0
+const TAB_W: f64 = 150.0
+const TAB_MIN_W: f64 = 56.0
+const PLUS_W: f64 = 30.0
+const GAP: f64 = 2.0
+const LEFT: f64 = 8.0
+const CLOSE_W: f64 = 24.0
+const TEXT_PX: f64 = 13.0
+const TAB_TOP: f64 = 4.0
+const UNDERLINE_H: f64 = 2.0
+const LABEL_PAD: f64 = 10.0
+const HIT_NONE: u64 = 0xFFFFFFFF
+const HIT_PLUS: u64 = 0xFFFFFFFE
+const CLOSE_FLAG: u64 = 0x10000
+const MAX_LABEL: usize = 32
+const GLYPH_X: str = "x"
+const GLYPH_PLUS: str = "+"
+
+static mut s_label: [u8; 32] = [0 as u8; 32]
+
+fn tab_width(n: usize, w: f64) -> f64 {
+    var tw: f64 = TAB_W
+    let room: f64 = w - LEFT - PLUS_W
+    if tw * n as f64 > room { tw = room / n as f64 }
+    if tw < TAB_MIN_W { tw = TAB_MIN_W }
+    return tw
+}
+
+fn hit(n: usize, w: f64, x: f64, y: f64) -> u64 {
+    if y < 0.0 || y >= STRIP_H || x < LEFT { return HIT_NONE }
+    let tw: f64 = tab_width(n, w)
+    let i: usize = ((x - LEFT) / tw) as usize
+    if i < n {
+        let local: f64 = x - LEFT - tw * i as f64
+        if local >= tw - CLOSE_W { return i as u64 | CLOSE_FLAG }
+        return i as u64
+    }
+    if x >= LEFT + tw * n as f64 && x < LEFT + tw * n as f64 + PLUS_W { return HIT_PLUS }
+    return HIT_NONE
+}
+
+fn build_label(title: u64, n: usize) -> usize {
+    var len: usize = 0
+    while len < MAX_LABEL - 3 && *((title + len as u64) as *mut u8) != 0 {
+        s_label[len] = *((title + len as u64) as *mut u8)
+        len = len + 1
+    }
+    s_label[len] = 32 as u8
+    s_label[len + 1] = (48 + n % 10) as u8
+    return len + 2
+}
+
+fn draw_text(z: *mut painter.Painter, x: f64, w: f64, col: u32, p: u64, n: usize, align: u32) {
+    var r: painter.TextRun = painter.run_new(TEXT_PX)
+    let base: f64 = painter.text_baseline_mid(z, 0.0, STRIP_H, TEXT_PX)
+    painter.run_draw(z, &r, x, base, w, col, p, n, align)
+}
+
+fn paint_tab(c: *mut render.Ctx, z: *mut painter.Painter, x: f64, w: f64, active: bool, title: u64, n: usize) {
+    var fill: u32 = tint.tokc(c, style.TOK_SURFACE)
+    if active { fill = tint.tokc(c, style.TOK_FIELD) }
+    painter.surface(z, x, TAB_TOP, w - GAP, STRIP_H - TAB_TOP, fill)
+    if active { painter.surface(z, x, STRIP_H - UNDERLINE_H, w - GAP, UNDERLINE_H, tint.tokc(c, style.TOK_ACCENT)) }
+    let len: usize = build_label(title, n)
+    let txt: u32 = tint.tokc(c, style.TOK_TEXT)
+    draw_text(z, x + LABEL_PAD, w - CLOSE_W - LABEL_PAD, txt, (&s_label[0 as usize]) as u64, len, painter.TEXT_L)
+    draw_text(z, x + w - CLOSE_W - GAP, CLOSE_W, tint.tokc(c, style.TOK_TEXT_MUTED), GLYPH_X.p as u64, 1, painter.TEXT_M)
+}
+
+fn paint(c: *mut render.Ctx, w: f64, n: usize, active: usize, title: u64) {
+    let z: *mut painter.Painter = render.ctx_painter(c)
+    painter.surface(z, 0.0, 0.0, w, STRIP_H, tint.tokc(c, style.TOK_BASE))
+    let tw: f64 = tab_width(n, w)
+    var i: usize = 0
+    while i < n {
+        paint_tab(c, z, LEFT + tw * i as f64, tw, i == active, title, i + 1)
+        i = i + 1
+    }
+    draw_text(z, LEFT + tw * n as f64, PLUS_W, tint.tokc(c, style.TOK_TEXT), GLYPH_PLUS.p as u64, 1, painter.TEXT_M)
+}
