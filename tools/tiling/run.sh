@@ -297,7 +297,6 @@ wsoll=$(grep -aoE 'return [0-9]+' <<< "$(sed -n '/fn selftest_max/,/^}/p' kernel
     | head -1 | grep -oE '[0-9]+')
 num "die Zusagen des Fensterservers ueber sich selbst, unveraendert" "$ws" eq "${wsoll:-17}"
 has "$TMPD/o.txt" "wm: 800x600" "der Server kennt die Flaeche wie vorher"
-has "$TMPD/o.txt" "wm: term win=0" "das Terminalfenster entsteht wie vorher"
 hasnot "$TMPD/o.txt" "tile: win=" "und KEIN Fenster geht in den Baum"
 
 echo "TILING: $pass passed, $fail failed"

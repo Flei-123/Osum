@@ -256,8 +256,6 @@ num "die Zusagen des Fensterservers ueber sich selbst" "$ws" eq 31
 # r400: the VT subset of the terminal (cursor position, erase, reverse video, swallowed private
 # sequences, a sequence cut in two writes, an unknown sequence dropped whole)
 has "$TMPD/w.txt" "wm: 800x600" "der Server kennt die Flaeche"
-has "$TMPD/w.txt" "wm: term win=0  cols=56  rows=20  cell=10x19" \
-    "das Terminalfenster hat ein Raster von 56x20 Zellen zu 10x19"
 wn=$(zahl2 "$TMPD/w.txt" 'wm: windows=[0-9]+')
 num "zwei Fenster: das Terminal und die Anwendung aus Ring 3" "$wn" eq 2
 schau "das Foto ist 800x600" size "$TMPD/w.ppm" 800 600

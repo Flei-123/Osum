@@ -39,7 +39,8 @@ export DESIGNBUILD="$TMPD/build"
 run() { # run <name> <extra kernel words>
     local name=$1; shift
     bash tools/design/eh6.sh "$TMPD/$name" res=1920x1080 accel=kvm \
-        drehbuch=tools/menualive/script.txt extra="$*" > "$TMPD/$name.log" 2>&1
+        moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/menualive/script.txt extra="$*" > "$TMPD/$name.log" 2>&1
+    python3 tools/lib/termlegacy.py "$TMPD/$name/serial.txt"
     grep -a "FEHLGESCHLAGEN\|NICHT DA\|killstarter:" "$TMPD/$name.log" | head -3
 }
 

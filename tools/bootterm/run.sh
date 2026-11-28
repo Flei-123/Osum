@@ -19,9 +19,13 @@ run b ""
 run c "nobootterm" p.txt "pins=terminal,explorer moreprogs=term tafel=nein"
 for n in a b; do [ -s "$T/$n/shot.ppm" ] && ok "$n: screenshot exists" || bad "$n: no screenshot ($(tail -2 "$T/$n.log" | tr '\n' ' '))"; done
 grep -aq 'wm: console sh' "$T/a/serial.txt" && ok "A: the shell still runs without a window" || bad "A: no console shell line"
+<<<<<<< HEAD
 grep -aq 'wm: term win=' "$T/a/serial.txt" && bad "A: a console window exists" || ok "A: no console window"
 grep -aq 'wm: term win=' "$T/b/serial.txt" && bad "B: a kernel console window exists" || ok "B: no kernel console window"
 grep -aq 'taskbar: pin start /apps/terminal.osp' "$T/c/serial.txt" && grep -aq 'taskbar: pin terminal .* running=1' "$T/c/serial.txt" && ok "C: the Terminal pin opens a fresh terminal window" || bad "C: pin click opened no terminal window"
+=======
+grep -aq 'taskbar: pin starte /apps/terminal.osp' "$T/c/serial.txt" && grep -aq 'taskbar: pin terminal .* running=1' "$T/c/serial.txt" && ok "C: the Terminal pin opens a fresh terminal window" || bad "C: pin click opened no terminal window"
+>>>>>>> e05a82aff (gates: move terminal witnesses to the ring 3 dump (termlegacy adapter), ps2hid wheel on term: view, drop gates of the deleted kernel terminal)
 [ -s "$T/c/pin.ppm" ] && ok "C: pin screenshot exists" || bad "C: no pin screenshot"
 tm() { bash tools/toolbench/build.sh "$T/$1" desk=yes "app=/bin/taskmgr,$2takt,200" wait=12 last=300 > "$T/$1.log" 2>&1; }
 tm d ""

@@ -159,7 +159,7 @@ else bad "the pointer stands still: $A -> $B"; fi
 
 echo
 echo "== 5. CONTROL RUN for the report: with usbnoirq the poll carries =="
-lauf poll "$BASE wmdauer usbnoirq" '^wm: term win=' 45
+lauf poll "$BASE wmdauer usbnoirq" 'eingabe: ' 45
 is "der Vektor bleibt maskiert -- irq steht still" \
     "$(feld "$TMPD/poll.txt" irq)" "$(feld1 "$TMPD/poll.txt" irq)"
 gt "und die Maus kommt TROTZDEM an (bew)" "$(feld "$TMPD/poll.txt" bew)" 0
