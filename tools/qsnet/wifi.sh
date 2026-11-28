@@ -36,6 +36,7 @@ python3 -I tools/iwlfh/ref.py gen "$TMPD/blobs" > "$TMPD/blobs.log" 2>&1 || { ba
     echo "klickauf qsnetkey41"; echo "tippe abc"; echo "klickauf qsnetkey42"; echo "warte 2"; echo "foto short2"
     echo "klickauf qsnetkey41"; echo "tippe defgh123"; echo "klickauf qsnetkey42"; echo "warte 3"
     echo "warteauf 'qsnet: link failed' || 90"; echo "warte 3"; echo "foto badpw"
+    echo "klickauf qsnetkey52"; echo "warte 3"; echo "foto again"
 } > "$TMPD/script.txt"
 
 D="$TMPD/out"
@@ -63,6 +64,11 @@ grep -aq 'qsnet: box k=41 ' "$S" && ok "scale $SCALE: a secured network opens th
 grep -aq 'qsnet: password short' "$S" && ok "scale $SCALE: a 3 character password is rejected" || bad "scale $SCALE: short password not rejected"
 grep -aq 'qsnet: connect rc=0' "$S" && ok "scale $SCALE: a valid password saves the network" || bad "scale $SCALE: no connect after a valid password"
 grep -aq 'qsnet: link failed' "$S" && ok "scale $SCALE: no link after the timeout -> the password view returns with an error" || bad "scale $SCALE: no failure report for a wrong password"
+after=$(awk '/qsnet: link failed/{buf=""; next} {buf=buf $0 "\n"} END{printf "%s", buf}' "$S")
+if printf '%s' "$after" | grep -aq 'qsnet: known keep'; then ok "scale $SCALE: picking the saved network again keeps the saved settings"
+else bad "scale $SCALE: picking the saved network again did not report 'known keep'"; fi
+if printf '%s' "$after" | grep -aq 'qsnet: connect rc='; then bad "scale $SCALE: picking the saved network rewrote the saved settings"
+else ok "scale $SCALE: no rewrite of the saved settings after picking the saved network"; fi
 if [ -s "$D/badpw.ppm" ] && ocr "$D/badpw.ppm" | grep -qi "failed"; then ok "scale $SCALE: the picture shows the failure message"; else bad "scale $SCALE: no failure message in the picture"; fi
 r=$(python3 -I tools/qsfui/netcheck.py "$S" "$SCALE" 2>&1)
 nfail=$(printf '%s\n' "$r" | grep -c '^FAIL'); nok=$(printf '%s\n' "$r" | grep -c '^OK')
