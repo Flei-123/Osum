@@ -12,6 +12,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 SCALE=${1:-1}
 RES=1280x800; [ "$SCALE" != 1 ] && RES=1920x1080
+HALT=400; [ "$SCALE" != 1 ] && HALT=800
 FAKE_COUNT=${QSNETLIST_FAKE:-14}
 
 . tools/lib/firnenv.sh
@@ -50,7 +51,7 @@ printf 'P\t1\tFake-01\tsecretpass1\nP\t0\tFake-02\tsecretpass2\n' > "$TMPD/profi
 D="$TMPD/out"
 mkdir -p "$D"
 AUDIT_PROC=1 AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$TMPD/blobs/v7.bin /etc/qsnetfake=$TMPD/fakecount /etc/wlan.profiles=$TMPD/profiles" \
-    bash tools/design/audit.sh "$D" accel=kvm uitrace=yes fs=an extra="iwlfhtest iwlfhbind" uiscale="$SCALE" res="$RES" halt=400 \
+    bash tools/design/audit.sh "$D" accel=kvm uitrace=yes fs=an extra="iwlfhtest iwlfhbind" uiscale="$SCALE" res="$RES" halt=$HALT \
     drehbuch="$TMPD/script.txt" > "$TMPD/audit.log" 2>&1
 S="$D/serial.txt"
 if [ -n "${QSNET_OUT:-}" ]; then mkdir -p "$QSNET_OUT/l$SCALE"; cp "$D"/*.ppm "$S" "$QSNET_OUT/l$SCALE/" 2>/dev/null; fi
