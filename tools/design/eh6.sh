@@ -45,7 +45,7 @@ textsmooth=grey
 progs="desktop taskbar settings launcher explorer netview taskmgr \
 edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc \
 find du chmod id whoami touch true false sleep kill sort uniq rmdir \
-theme locate dhcp host ping netstat"
+theme locate dhcp host ping netstat term"
 
 xfiles=""
 for a in "$@"; do

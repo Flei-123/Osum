@@ -27,7 +27,7 @@ export DESIGNBUILD="$TMPD/build"
 printf 'quelle=https://nonexistent.invalid\nauto=ja\nabstand=30\n' > "$TMPD/ota.conf"
 head -c 32 /dev/zero | tr '\0' 'k' > "$TMPD/key.pub"   # any 32 octets: ota only needs A trusted key to start searching
 export EH_MKFS_EXTRA="/var/ /var/log/ /etc/ota.conf=$TMPD/ota.conf@0644 /system/ /system/schluessel.pub=$TMPD/key.pub@0644"
-printf '%s\n' 'warteauf launcher: ready || 120' 'warte 4' 'klick 300,200' 'warte 1' 'tippe term' 'taste ret' 'warte 60' > "$TMPD/script.txt"
+printf '%s\n' 'warteauf launcher: ready || 120' 'warte 4' 'taste meta_l' 'warte 5' 'tippe terminal' 'warte 3' 'taste ret' 'warte 60' > "$TMPD/script.txt"
 : > "$TMPD/flag"
 PROGS="desktop taskbar settings launcher explorer netview edit sh echo ls cat ps dhcp host ping ota"
 

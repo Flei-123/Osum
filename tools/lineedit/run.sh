@@ -4,10 +4,12 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
 TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
+: > "$TMPD/flag"
 ROOT=$PWD
 run_tree() {
-    (cd "$1" && DESIGNBUILD="$TMPD/build-$2" bash tools/design/eh6.sh "$TMPD/$2" accel=kvm drehbuch="$ROOT/tools/lineedit/script.txt" > "$TMPD/$2.log" 2>&1)
+    (cd "$1" && DESIGNBUILD="$TMPD/build-$2" bash tools/design/eh6.sh "$TMPD/$2" accel=kvm tafel=nein moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch="$ROOT/tools/lineedit/script.txt" > "$TMPD/$2.log" 2>&1)
     tail -2 "$TMPD/$2.log"
+    python3 "$ROOT/tools/lib/termlegacy.py" "$TMPD/$2/serial.txt"
     if [ -n "${LINEEDIT_KEEP:-}" ]; then
         mkdir -p "$LINEEDIT_KEEP/$2"; cp "$TMPD/$2/serial.txt" "$TMPD/$2.log" "$LINEEDIT_KEEP/$2/" 2>/dev/null
         for n in "$TMPD/$2"/*.ppm; do [ -e "$n" ] && python3 tools/design/ppm2png.py "$n" "$LINEEDIT_KEEP/$2/$(basename "$n" .ppm).png" > /dev/null 2>&1; done

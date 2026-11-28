@@ -4,16 +4,22 @@ import re
 import sys
 
 SIZE = re.compile(rb"term: size (\d+)x(\d+)")
+CURSOR = re.compile(rb"term: cursor (\d+) \|(\d+)")
 ROW = re.compile(rb"term: row (\d+) \|(.*)")
 
 
 def convert(raw):
     out = []
+    size = (b"0", b"0")
     for line in raw.splitlines():
         out.append(line)
         match = SIZE.search(line)
         if match:
-            out.append(b"wm: termwin win=0 tty=0 focus=1 cols=%s rows=%s x=0 y=0" % match.groups())
+            size = match.groups()
+            continue
+        match = CURSOR.search(line)
+        if match:
+            out.append(b"wm: termwin win=0 tty=0 focus=1 cols=%s rows=%s x=0 y=0 ccx=%s ccy=%s" % (size + match.groups()))
             continue
         match = ROW.search(line)
         if match:
