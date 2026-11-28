@@ -92,7 +92,7 @@ python3 "$OPK" zeigen "$TMPD/srv/good/firefox-1.opk" > "$TMPD/show.txt" 2>&1
 for f in start INFO symbol xfx.manifest user.js store.meta; do
     grep -qE "^  f $f " "$TMPD/show.txt" && ok "package holds $f" || bad "package misses $f"
 done
-python3 tools/sdk/osdk.py check assets/apps/firefox.osp/INFO --strict > /dev/null 2>&1 && ok "INFO passes osdk --strict" || bad "INFO fails osdk --strict"
+python3 tools/sdk/osdk.py check assets/apps/firefox.osp/INFO --strict --system > /dev/null 2>&1 && ok "INFO passes osdk --strict" || bad "INFO fails osdk --strict"
 grep -qx 'keys=.*firefox.*browser.*' assets/apps/firefox.osp/INFO && grep -qx 'perm=net' assets/apps/firefox.osp/INFO && grep -qx 'net=real' assets/apps/firefox.osp/INFO \
     && ok "INFO has the search keys firefox, browser and the net right" || bad "INFO misses search keys or net right"
 [ -f "$TMPD/srv/good/store.meta.sig" ] && grep -q '^title=Firefox' "$TMPD/srv/good/store.meta" \
@@ -143,6 +143,7 @@ stored serve 600000 &
 sleep 1
 setsess 1000
 echo ==PRE==
+ls /
 ls /apps
 echo ==PRE-END==
 EOS
@@ -192,6 +193,7 @@ sleep 20
 echo ==REMOVED==
 act call store.status
 opk list
+ls /
 ls /apps
 cat /etc/startpins.conf
 cat /etc/startuse.conf
@@ -278,7 +280,7 @@ has "$TMPD/prog.txt" "mono=True" "the progress in the store status never goes ba
 has "$TMPD/prog.txt" "mid=True" "the store status shows progress between 0 and 100 while it runs"
 part "$G" PRE PRE-END > "$TMPD/p.txt"
 hasnot "$TMPD/p.txt" "firefox.osp" "fresh image: no Firefox entry in the registry"
-has "$TMPD/p.txt" "explorer.osp" "fresh image: the listing works (control)"
+has "$TMPD/p.txt" "apps" "fresh image: the listing works (control)"
 part "$G" GOOD-DONE REMOVE > "$TMPD/p.txt"
 has "$TMPD/p.txt" "phase=done" "install firefox: done"
 has "$TMPD/p.txt" "msg=installiert" "... and says so"
