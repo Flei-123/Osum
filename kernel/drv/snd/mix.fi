@@ -9,7 +9,7 @@ import arch.arch
 import libc.regio
 
 export {
-    pid_of, set_muted_pub,
+    pid_of, set_muted_pub, take_stream_peak,
     init, open, close, is_open, streams,
     write, space, mix_into, out_buf, avail_out, ended, mark_end, reap, all_ended,
     set_volume, volume, set_muted, muted, rate_of,
@@ -18,8 +18,8 @@ export {
     MAX_STREAMS, BUF_FRAMES, CHUNK_FRAMES, NONE
 }
 
-const MAX_STREAMS: u64 = 4
-const NONE: u64 = 4
+const MAX_STREAMS: u64 = 8
+const NONE: u64 = 8
 
 const BUF_FRAMES: u64 = 16384
 const BUF_PAGES: u64 = 16
@@ -29,9 +29,9 @@ const BLOCK_NS: u64 = 5000000
 const FRAME_OCTETS: u64 = 4
 
 const ST_SPAN: u64 = 0x80
-const G_OFF: u64 = 0x200
-const ACC_OFF: u64 = 0x400
-const OUT_OFF: u64 = 0x1400
+const G_OFF: u64 = 0x400
+const ACC_OFF: u64 = 0x600
+const OUT_OFF: u64 = 0x1600
 
 const M_USED: u64 = 0x00
 const M_PID: u64 = 0x08
@@ -47,6 +47,7 @@ const M_FRAC: u64 = 0x50
 const M_WRITES: u64 = 0x58
 const M_ENDED: u64 = 0x60
 const M_TFED: u64 = 0x68
+const M_PEAK: u64 = 0x70
 
 const G_OPEN: u64 = 0x00
 const G_MIXED: u64 = 0x08
@@ -148,6 +149,7 @@ fn init(state: u64) {
         ss(state, i, M_WRITES, 0)
         ss(state, i, M_ENDED, 0)
         ss(state, i, M_TFED, 0)
+        ss(state, i, M_PEAK, 0)
         i = i + 1
     }
     gs(state, G_OPEN, 0)
@@ -207,6 +209,7 @@ fn open(state: u64, pid: u64, hz: u64) -> u64 {
     ss(state, free, M_RATE, hz)
     ss(state, free, M_FRAC, 0)
     ss(state, free, M_ENDED, 0)
+    ss(state, free, M_PEAK, 0)
     ss(state, free, M_TFED, time.mono_ns(state))
     gs(state, G_OPEN, gg(state, G_OPEN) + 1)
     return free
@@ -417,6 +420,25 @@ fn lerp(a: u64, b: u64, f: u64) -> u64 {
     return a +% m
 }
 
+fn note_peak(state: u64, j: u64, lm: u64, rm: u64) {
+    var m: u64 = lm
+    if rm > m {
+        m = rm
+    }
+    if m > sc(state, j, M_PEAK) {
+        ss(state, j, M_PEAK, m)
+    }
+}
+
+fn take_stream_peak(state: u64, i: u64) -> u64 {
+    if i >= MAX_STREAMS {
+        return 0
+    }
+    let v: u64 = sc(state, i, M_PEAK)
+    ss(state, i, M_PEAK, 0)
+    return v
+}
+
 fn contribute(state: u64, j: u64, n: u64, dst_hz: u64) {
     let b: u64 = sc(state, j, M_BUF)
     if b == 0 {
@@ -466,6 +488,7 @@ fn contribute(state: u64, j: u64, n: u64, dst_hz: u64) {
             let r1: u64 = sx(regio.read16(b + p1 + 2))
             let lv: u64 = scale(lerp(l0, l1, f), vol)
             let rv: u64 = scale(lerp(r0, r1, f), vol)
+            note_peak(state, j, mag(lv), mag(rv))
             kstate.set(a, k * 16, kstate.get(a, k * 16) +% lv)
             kstate.set(a, k * 16 + 8, kstate.get(a, k * 16 + 8) +% rv)
             pos = pos +% step

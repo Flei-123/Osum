@@ -43,6 +43,16 @@ const AS_CLICKS: u64 = 13
 const AS_SMUTE: u64 = 14
 const AS_WAITSPACE: u64 = 15
 const AS_CAPMUTE: u64 = 16 // W-TRAY6: microphone mute (system wide)
+const SI_BASE: u64 = 0x1000
+const SI_STRIDE: u64 = 16
+const SI_USED: u64 = 0
+const SI_PID: u64 = 1
+const SI_VOLUME: u64 = 2
+const SI_MUTED: u64 = 3
+const SI_RATE: u64 = 4
+const SI_PEAK: u64 = 5
+const SI_FRAMES: u64 = 6
+const SI_UNDER: u64 = 7
 
 const BUS_REG: u64 = 1
 const BUS_FIND: u64 = 2
@@ -552,7 +562,65 @@ fn audread_locked(state: u64, me: u64, dst: u64, frames: u64) -> u64 {
     return got
 }
 
+fn owner_pid(state: u64, task: u64) -> u64 {
+    if task == 0 {
+        return 0
+    }
+    let t: u64 = state + kstate.TASK_OFF + task * kstate.TASK_BYTES
+    let group: u64 = *((t + taskconst.T_TGID) as *mut u64)
+    if group != 0 {
+        return group
+    }
+    return *((t + taskconst.T_PID) as *mut u64)
+}
+
+fn stream_info(state: u64, field: u64) -> u64 {
+    let rel: u64 = field - SI_BASE
+    let id: u64 = rel / SI_STRIDE
+    let kind: u64 = rel % SI_STRIDE
+    if id >= mix.MAX_STREAMS {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if kind == SI_USED {
+        if mix.is_open(state, id) {
+            return 1
+        }
+        return 0
+    }
+    if !mix.is_open(state, id) {
+        return 0
+    }
+    if kind == SI_PID {
+        return owner_pid(state, mix.pid_of(state, id))
+    }
+    if kind == SI_VOLUME {
+        return mix.volume(state, id)
+    }
+    if kind == SI_MUTED {
+        if mix.muted(state, id) {
+            return 1
+        }
+        return 0
+    }
+    if kind == SI_RATE {
+        return mix.rate_of(state, id)
+    }
+    if kind == SI_PEAK {
+        return mix.take_stream_peak(state, id)
+    }
+    if kind == SI_FRAMES {
+        return mix.frames_written(state, id)
+    }
+    if kind == SI_UNDER {
+        return mix.underruns(state, id)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
 fn audget_locked(state: u64, field: u64) -> u64 {
+    if field >= SI_BASE {
+        return stream_info(state, field)
+    }
     if field == audio.A_CAPREADY {
         if mic.ready_for(state) {
             return 1
