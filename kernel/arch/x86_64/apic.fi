@@ -5,6 +5,7 @@ import lib.kstate
 import bus.pci
 import libc.regio
 import arch.x86_64.pdmirror
+import arch.x86_64.irqshare
 
 export {
     present, init, active, hz, id,
@@ -1003,8 +1004,28 @@ fn ioapic_entries(state: u64) -> u64 {
     return ((v >> 16) & 0xFF) + 1
 }
 
+fn note_shared(gsi: u64, first: u64, other: u64) {
+    var s_head: [u8; 23] = "apic: shared line gsi=\0"
+    var s_vec: [u8; 6] = " vec=\0"
+    var s_also: [u8; 7] = " also=\0"
+    serial.puts((&s_head[0]) as u64)
+    serial.dec(gsi)
+    serial.puts((&s_vec[0]) as u64)
+    serial.dec(first)
+    serial.puts((&s_also[0]) as u64)
+    serial.dec(other)
+    serial.nl()
+}
+
 fn route(state: u64, gsi: u64, vector: u64, dest: u64, level: bool, low: bool) {
     let base: u64 = ioapic(state)
+    let held: u64 = ioread(base, 0x10 + gsi * 2)
+    let held_vec: u64 = held & 0xFF
+    if (held & (1 << 16)) == 0 && held_vec != vector && irqshare.device_vector(held_vec) && irqshare.device_vector(vector) {
+        irqshare.join(held_vec, vector)
+        note_shared(gsi, held_vec, vector)
+        return
+    }
     var lo: u64 = vector & 0xFF
     if low {
         lo = lo | (1 << 13)
@@ -1023,6 +1044,9 @@ fn gsi_entry(state: u64, gsi: u64) -> u64 {
 fn mask_gsi(state: u64, gsi: u64) {
     let base: u64 = ioapic(state)
     let lo: u64 = ioread(base, 0x10 + gsi * 2)
+    if irqshare.count(lo & 0xFF) != 0 {
+        return
+    }
     iowrite(base, 0x10 + gsi * 2, lo | (1 << 16))
 }
 

@@ -35,6 +35,7 @@ import sched.sched
 import sched.taskconst
 import sched.taskslot
 import apic
+import arch.x86_64.irqshare
 import drv.blk.nvme
 import drv.blk.ahci
 import drv.blk.ahci_irq
@@ -109,6 +110,31 @@ const VEC_AUDIO: u64 = 42
 const VEC_SPURIOUS: u64 = 47
 const GP_VECTOR: u64 = 13
 const NM_VECTOR: u64 = 7
+
+fn device_irq(state: u64, vector: u64) {
+    if vector == ahci_irq.VECTOR {
+        ahci.irq(state)
+        return
+    }
+    if vector == VEC_NVME {
+        nvme.irq(state)
+        return
+    }
+    if vector == VEC_XHCI {
+        rand.stir(state, time.tsc())
+        usb.irq(state)
+        gfx.wm_poll(state)
+        return
+    }
+    if vector == VEC_AUDIO {
+        audio.irq(state)
+        return
+    }
+    if vector == VEC_NET {
+        netdev.irq(state)
+        inet.wake(state)
+    }
+}
 
 // `KERNEL_TRAP` out of isr.s. rdi = frame, rsi = kernel data area.
 fn entry(frame: u64, state: u64) {
@@ -291,31 +317,14 @@ fn entry(frame: u64, state: u64) {
     if vector >= VEC_AUDIO && vector <= VEC_NET + 1 {
         acpiev.shared(state, vector)
     }
-    if vector == ahci_irq.VECTOR {
-        ahci.irq(state)
-        eoi(state, vector)
-        return
-    }
-    if vector == VEC_NVME {
-        nvme.irq(state)
-        eoi(state, vector)
-        return
-    }
-    if vector == VEC_XHCI {
-        rand.stir(state, time.tsc())
-        usb.irq(state)
-        gfx.wm_poll(state)
-        eoi(state, vector)
-        return
-    }
-    if vector == VEC_AUDIO {
-        audio.irq(state)
-        eoi(state, vector)
-        return
-    }
-    if vector == VEC_NET {
-        netdev.irq(state)
-        inet.wake(state)
+    if irqshare.device_vector(vector) {
+        device_irq(state, vector)
+        let peers: u64 = irqshare.count(vector)
+        var k: u64 = 0
+        while k < peers {
+            device_irq(state, irqshare.at(vector, k))
+            k = k + 1
+        }
         eoi(state, vector)
         return
     }
