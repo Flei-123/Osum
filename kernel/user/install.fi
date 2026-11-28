@@ -25,6 +25,7 @@ static mut S_DRY_RUN: [u8; 37] = "install: dry run, nothing is written\0"
 static mut S_SECTORS: [u8; 11] = "  sectors=\0"
 static mut S_WRITABLE_YES: [u8; 16] = "  writable=yes\0\0"
 static mut S_WRITABLE_NO: [u8; 16] = "  writable=no\0\0\0"
+static mut S_SOURCE_AT: [u8; 13] = " from source\0"
 static mut S_ESP: [u8; 8] = "  esp=\0\0"
 static mut S_ROOT: [u8; 8] = "  root=\0"
 static mut S_AT: [u8; 6] = " at \0\0"
@@ -33,6 +34,17 @@ static mut S_FAT: [u8; 20] = "install: fat32 ok\0\0\0"
 static mut S_COPIED: [u8; 19] = "install: copied=\0\0\0"
 static mut S_GROW: [u8; 18] = "install: grown=\0\0\0"
 static mut S_DONE: [u8; 18] = "install: done\0\0\0\0\0"
+static mut S_STEP: [u8; 15] = "install: step \0"
+static mut S_IN_STEP: [u8; 11] = " in step \0\0"
+static mut S_CODE: [u8; 7] = " code=\0"
+static mut S_ERRNO: [u8; 8] = " errno=\0"
+static mut L_DISK: [u8; 5] = "disk\0"
+static mut L_GPT: [u8; 16] = "partition table\0"
+static mut L_FORMAT: [u8; 11] = "format ESP\0"
+static mut L_COPY: [u8; 12] = "copy system\0"
+static mut L_GROW: [u8; 12] = "grow system\0"
+static mut L_BOOT: [u8; 11] = "bootloader\0"
+static mut cur_step: u64 = 0
 static mut S_ERROR_AT: [u8; 22] = "install: ERROR at \0\0\0\0"
 static mut S_WRITE: [u8; 8] = "write\0\0\0"
 static mut S_READ: [u8; 6] = "read\0\0"
@@ -75,9 +87,36 @@ const BS: u64 = 512
 
 const ESP_DEFAULT: u64 = 70000
 
+fn begin(label: u64) {
+    cur_step = label
+    ulib.say((&S_STEP[0 as usize]) as u64)
+    ulib.say(label)
+    ulib.nl()
+}
+
 fn err(was: u64) -> u64 {
     ulib.say((&S_ERROR_AT[0 as usize]) as u64)
     ulib.say(was)
+    if cur_step != 0 {
+        ulib.say((&S_IN_STEP[0 as usize]) as u64)
+        ulib.say(cur_step)
+    }
+    ulib.say((&S_CODE[0 as usize]) as u64)
+    ulib.sayu(instkern.error_at())
+    ulib.nl()
+    wunlock.relock()
+    return 1
+}
+
+fn err_rc(was: u64, rc: u64) -> u64 {
+    ulib.say((&S_ERROR_AT[0 as usize]) as u64)
+    ulib.say(was)
+    if cur_step != 0 {
+        ulib.say((&S_IN_STEP[0 as usize]) as u64)
+        ulib.say(cur_step)
+    }
+    ulib.say((&S_ERRNO[0 as usize]) as u64)
+    ulib.say(errname.name_of(errname.code_of(rc)))
     ulib.nl()
     wunlock.relock()
     return 1
@@ -225,14 +264,23 @@ fn u_start(args: u64) -> u64 {
     if !wunlock.confirm_unlock(dst_fd, dest_buf, args, argc) {
         return 1
     }
+    begin((&L_DISK[0 as usize]) as u64)
+    ulib.say(dest_buf)
+    ulib.say((&S_SECTORS[0 as usize]) as u64)
+    ulib.sayu(sect_count)
+    ulib.say((&S_SOURCE_AT[0 as usize]) as u64)
+    ulib.say(source)
+    ulib.nl()
     hwp_stage.run(true)
 
+    begin((&L_GPT[0 as usize]) as u64)
     if !instkern.gpt_write(dst_fd, sect_count, esp_sector) {
         return err((&S_WRITE[0 as usize]) as u64)
     }
     ulib.say((&S_GPT[0 as usize]) as u64)
     ulib.nl()
 
+    begin((&L_FORMAT[0 as usize]) as u64)
     if !instkern.fat32_create(dst_fd, esp_start, esp_sector) {
         return err((&S_WRITE[0 as usize]) as u64)
     }
@@ -251,6 +299,7 @@ fn u_start(args: u64) -> u64 {
         ulib.nl()
     }
     let cry_off: u64 = instkern.crypt_off()
+    begin((&L_COPY[0 as usize]) as u64)
     if !instkern.copy_root_from(dst_fd, src_fd, ofs_start + cry_off, src_sect) {
         if instkern.error_at() == instkern.F_READ {
             return err((&S_READ[0 as usize]) as u64)
@@ -259,6 +308,7 @@ fn u_start(args: u64) -> u64 {
     }
     line((&S_COPIED[0 as usize]) as u64, src_sect)
 
+    begin((&L_GROW[0 as usize]) as u64)
     let new_size: u64 = instkern.grow(dst_fd, ofs_start + cry_off, ofs_blocks - cry_off)
     if new_size == 0 {
         return err((&S_WRITE[0 as usize]) as u64)
@@ -268,23 +318,20 @@ fn u_start(args: u64) -> u64 {
     ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
     ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
 
+    begin((&L_BOOT[0 as usize]) as u64)
     ulib.sys(ulib.SYS_MKDIR, (&P_EFI[0 as usize]) as u64, 0, 0)
     let m: u64 = kcall.sys4(ulib.SYS_VMOUNT, espname.of(dest_buf, 1),
         (&P_EFI[0 as usize]) as u64, (&T_VFAT[0 as usize]) as u64, 0)
     if ulib.bad(m) {
-        return err((&S_MNT[0 as usize]) as u64)
+        return err_rc((&S_MNT[0 as usize]) as u64, m)
     }
     let r1: u64 = ulib.sys(ulib.SYS_MKDIR, (&P_EFI_EFI[0 as usize]) as u64, 0, 0)
     if ulib.bad(r1) {
-        ulib.sayn(r1)
-        ulib.nl()
-        return err((&S_MKD[0 as usize]) as u64)
+        return err_rc((&S_MKD[0 as usize]) as u64, r1)
     }
     let r2: u64 = ulib.sys(ulib.SYS_MKDIR, (&P_EFI_BOOT[0 as usize]) as u64, 0, 0)
     if ulib.bad(r2) {
-        ulib.sayn(r2)
-        ulib.nl()
-        return err((&S_MKD[0 as usize]) as u64)
+        return err_rc((&S_MKD[0 as usize]) as u64, r2)
     }
     if !instkern.copy_file((&P_SRC_LDR[0 as usize]) as u64,
         (&P_EFI_LDR[0 as usize]) as u64) {

@@ -25,6 +25,7 @@ import errname
 import libc.errno
 import busy
 import instaccount
+import instaccstash
 import kbdconf
 import keymap.kbdnames
 import dualkern
@@ -1024,6 +1025,18 @@ fn kbd_next() {
     let _rc: u64 = ulib.sys(SYS_KBD, KB_SET, (lay + 1) % kbdnames.COUNT, 0)
 }
 
+fn account_restore() {
+    if !instaccstash.saved() {
+        return
+    }
+    if !instaccstash.restore() {
+        say(ptr((&m_restore_failed[0 as usize]) as u64))
+        lineout.add_unum(instaccstash.failed_index())
+        lineout.end_line()
+    }
+}
+static mut m_restore_failed: [u8; 33] = "installer: stick restore failed  "
+
 fn account_write() -> bool {
     let _kbd_saved: bool = kbdconf.save(kbdconf.current())
     if account_on == 0 {
@@ -1031,9 +1044,16 @@ fn account_write() -> bool {
     }
     say(ptr((&m_account[0 as usize]) as u64))
     lineout.end_line()
-    let succeeded: bool = instaccount.create(acct_name(), acct_name(), acct_pw1())
+    var succeeded: bool = instaccstash.save(acct_name())
+    if succeeded {
+        succeeded = instaccount.create(acct_name(), acct_name(), acct_pw1())
+    } else {
+        instaccount.fail_with(instaccount.F_STASH, 0)
+    }
     if !succeeded {
+        instfail.note(instfail.R_ACCOUNT, 0, instaccount.fail_detail())
         report_at(90 + instaccount.fail_reason())
+        account_restore()
     } else {
         ulib.strcpy(ptr((&done_name[0 as usize]) as u64), acct_name())
     }
@@ -1377,6 +1397,7 @@ fn run_install(dev: u64, wstat: u64, w_step: u64) -> bool {
         return false
     }
     let ok: bool = run_install_raw(dev, wstat, w_step)
+    account_restore()
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
     wunlock.relock()
     return ok
@@ -1471,7 +1492,6 @@ fn run_install_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
     hardware_stage()
     show_account_step()
     if !account_write() {
-        instfail.note(instfail.R_ACCOUNT, 0, instaccount.fail_reason())
         ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
         ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
         return false
@@ -1572,6 +1592,7 @@ fn install_beside(dev: u64, wstat: u64, w_step: u64) -> bool {
         return false
     }
     let ok: bool = install_beside_raw(dev, wstat, w_step)
+    account_restore()
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
     wunlock.relock()
     return ok
@@ -1725,6 +1746,7 @@ fn install_osum(dev: u64, wstat: u64, w_step: u64) -> bool {
     }
     instrun.start_clock()
     let ok: bool = install_osum_raw(dev, wstat, w_step)
+    account_restore()
     instlog.close()
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
     wunlock.relock()
@@ -2430,6 +2452,14 @@ fn u_start(args: u64) -> u64 {
                 b_s(msg.get(ptr((&k_f_cause[0 as usize]) as u64)))
                 b_c(32)
                 b_s(msg.get(instfail.key()))
+                if instfail.reason() == instfail.R_ACCOUNT {
+                    b_c(32)
+                    b_s(msg.get(instfail.account_key()))
+                    if instfail.account_errno() != 0 {
+                        b_c(32)
+                        b_s(errname.name_of(instfail.account_errno()))
+                    }
+                }
                 b_c(32)
                 b_s(msg.get(ptr((&k_f_code[0 as usize]) as u64)))
                 b_c(32)

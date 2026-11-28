@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import ulib
+import pw
+
+export { save, restore, saved, failed_index, FILE_COUNT }
+
+const FILE_COUNT: u64 = 6
+const SLOT: u64 = 1024
+const SYS_CHOWN: u64 = 92
+const SYS_CHMOD: u64 = 90
+const MODE_0700: u64 = 448
+const LIVE_UID: u64 = 1000
+const NONE: u64 = 0xFFFFFFFF
+
+static mut is_saved: u64 = 0
+static mut st_failed: u64 = 0
+static mut home_made: u64 = 0
+static mut live_home: u64 = 0
+static mut st_name: [u8; 64] = [0 as u8; 64]
+static mut st_path: [u8; 160] = [0 as u8; 160]
+static mut file_len: [u64; 6] = [0, 0, 0, 0, 0, 0]
+static mut file_buf: [u8; 6144] = [0 as u8; 6144]
+
+static mut P_PASSWD: [u8; 12] = "/etc/passwd\0"
+static mut P_SHADOW: [u8; 12] = "/etc/shadow\0"
+static mut P_GROUP: [u8; 11] = "/etc/group\0"
+static mut P_WELCOME: [u8; 18] = "/etc/welcome.conf\0"
+static mut P_AUTOLOGIN: [u8; 15] = "/etc/autologin\0"
+static mut P_INSTALLED: [u8; 15] = "/etc/installed\0"
+static mut P_USERS: [u8; 8] = "/users/\0"
+static mut P_LIVE: [u8; 12] = "/users/live\0"
+static mut P_LIVE_CONF: [u8; 19] = "/users/live/config\0"
+static mut P_CONF: [u8; 8] = "/config\0"
+static mut P_EMPTY: [u8; 1] = "\0"
+
+fn saved() -> bool {
+    return is_saved != 0
+}
+
+fn failed_index() -> u64 {
+    return st_failed
+}
+
+fn file_path(i: u64) -> u64 {
+    if i == 0 {
+        return (&P_PASSWD[0]) as u64
+    }
+    if i == 1 {
+        return (&P_SHADOW[0]) as u64
+    }
+    if i == 2 {
+        return (&P_GROUP[0]) as u64
+    }
+    if i == 3 {
+        return (&P_WELCOME[0]) as u64
+    }
+    if i == 4 {
+        return (&P_AUTOLOGIN[0]) as u64
+    }
+    return (&P_INSTALLED[0]) as u64
+}
+
+fn slot(i: u64) -> u64 {
+    return (&file_buf[0]) as u64 + i * SLOT
+}
+
+fn exists(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn user_home(tail: u64) -> u64 {
+    let o: u64 = ulib.strcpy((&st_path[0]) as u64, (&P_USERS[0]) as u64)
+    let n: u64 = o + ulib.strcpy((&st_path[0]) as u64 + o, (&st_name[0]) as u64)
+    ulib.strcpy((&st_path[0]) as u64 + n, tail)
+    return (&st_path[0]) as u64
+}
+
+fn empty_tail() -> u64 {
+    return (&P_EMPTY[0]) as u64
+}
+
+fn save(name: u64) -> bool {
+    is_saved = 0
+    st_failed = NONE
+    ulib.strcpy((&st_name[0]) as u64, name)
+    var i: u64 = 0
+    while i < FILE_COUNT {
+        file_len[i as usize] = NONE
+        let n: u64 = pw.read_all(file_path(i), slot(i), SLOT)
+        if n != ulib.EOF {
+            if n + 2 >= SLOT {
+                st_failed = i
+                return false
+            }
+            file_len[i as usize] = n
+        } else if exists(file_path(i)) {
+            st_failed = i
+            return false
+        }
+        i = i + 1
+    }
+    live_home = 0
+    if exists((&P_LIVE[0]) as u64) {
+        live_home = 1
+    }
+    home_made = 0
+    if !exists(user_home(empty_tail())) {
+        home_made = 1
+    }
+    is_saved = 1
+    return true
+}
+
+fn restore_file(i: u64) -> bool {
+    if file_len[i as usize] == NONE {
+        ulib.sys(ulib.SYS_UNLINK, file_path(i), 0, 0)
+        return true
+    }
+    return pw.write_all(file_path(i), slot(i), file_len[i as usize])
+}
+
+fn restore() -> bool {
+    if is_saved == 0 {
+        return true
+    }
+    is_saved = 0
+    st_failed = NONE
+    var all_ok: bool = true
+    var i: u64 = 0
+    while i < FILE_COUNT {
+        if !restore_file(i) {
+            if st_failed == NONE {
+                st_failed = i
+            }
+            all_ok = false
+        }
+        i = i + 1
+    }
+    if home_made != 0 {
+        ulib.sys(ulib.SYS_RMDIR, user_home((&P_CONF[0]) as u64), 0, 0)
+        ulib.sys(ulib.SYS_RMDIR, user_home(empty_tail()), 0, 0)
+    }
+    if live_home != 0 && !exists((&P_LIVE[0]) as u64) {
+        ulib.sys(ulib.SYS_MKDIR, (&P_LIVE[0]) as u64, MODE_0700, 0)
+        ulib.sys(SYS_CHOWN, (&P_LIVE[0]) as u64, LIVE_UID, LIVE_UID)
+        ulib.sys(SYS_CHMOD, (&P_LIVE[0]) as u64, MODE_0700, 0)
+        ulib.sys(ulib.SYS_MKDIR, (&P_LIVE_CONF[0]) as u64, MODE_0700, 0)
+        ulib.sys(SYS_CHOWN, (&P_LIVE_CONF[0]) as u64, LIVE_UID, LIVE_UID)
+        ulib.sys(SYS_CHMOD, (&P_LIVE_CONF[0]) as u64, MODE_0700, 0)
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return all_ok
+}

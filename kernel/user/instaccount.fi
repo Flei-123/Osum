@@ -40,10 +40,11 @@ profile kernel
 import ulib
 import libc.text
 import pw
+import libc.errno
 
 export {
-    create, clear_all, name_ok, pass_ok, fail_reason,
-    F_NONE, F_NAME, F_PASS, F_NO_RANDOM, F_ROOT, F_WRITE, F_HOME
+    create, clear_all, name_ok, pass_ok, fail_reason, fail_errno, fail_detail, fail_with,
+    F_NONE, F_NAME, F_PASS, F_NO_RANDOM, F_ROOT, F_WRITE, F_HOME, F_STASH
 }
 
 const F_NONE: u64 = 0
@@ -53,6 +54,8 @@ const F_NO_RANDOM: u64 = 3
 const F_ROOT: u64 = 4
 const F_WRITE: u64 = 5
 const F_HOME: u64 = 6
+const F_STASH: u64 = 7
+const DETAIL_RADIX: u64 = 1000
 
 const SYS_GETEUID: u64 = 107
 const SYS_CHMOD: u64 = 90
@@ -61,6 +64,7 @@ const MODE_0700: u64 = 448
 const MODE_0600: u64 = 384
 
 static mut st_reason: u64 = 0
+static mut st_errno: u64 = 0
 static mut bufp: [u8; 512] = [0 as u8; 512]
 static mut bufs: [u8; 512] = [0 as u8; 512]
 static mut bufg: [u8; 256] = [0 as u8; 256]
@@ -68,6 +72,19 @@ static mut path_buf: [u8; 128] = [0 as u8; 128]
 
 fn fail_reason() -> u64 {
     return st_reason
+}
+
+fn fail_errno() -> u64 {
+    return st_errno
+}
+
+fn fail_detail() -> u64 {
+    return st_reason * DETAIL_RADIX + st_errno
+}
+
+fn fail_with(reason: u64, err: u64) {
+    st_reason = reason
+    st_errno = err
 }
 
 fn at(p: u64, i: u64) -> u64 {
@@ -179,6 +196,7 @@ fn aufraeumen() {
 // `fail_reason()` says why not.
 fn create(name: u64, full_name: u64, pass: u64) -> bool {
     st_reason = F_NONE
+    st_errno = 0
     if !name_ok(name) {
         st_reason = F_NAME
         return false
@@ -236,8 +254,10 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
     o = ulib.strcpy((&path_buf[0]) as u64, (&home[0]) as u64)
     ulib.strcpy((&path_buf[0]) as u64 + o, name)
     ulib.sys(ulib.SYS_MKDIR, (&path_buf[0]) as u64, 448, 0)
-    if ulib.bad(ulib.sys(SYS_CHOWN, (&path_buf[0]) as u64, 1000, 1000)) {
+    let chown_rc: u64 = ulib.sys(SYS_CHOWN, (&path_buf[0]) as u64, 1000, 1000)
+    if ulib.bad(chown_rc) {
         st_reason = F_HOME
+        st_errno = errno.negated(chown_rc)
         aufraeumen()
         return false
     }
@@ -246,8 +266,10 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
     o = o + ulib.strcpy((&path_buf[0]) as u64 + o, name)
     ulib.strcpy((&path_buf[0]) as u64 + o, (&conf[0]) as u64)
     ulib.sys(ulib.SYS_MKDIR, (&path_buf[0]) as u64, 448, 0)
-    if ulib.bad(ulib.sys(SYS_CHOWN, (&path_buf[0]) as u64, 1000, 1000)) {
+    let chown_rc2: u64 = ulib.sys(SYS_CHOWN, (&path_buf[0]) as u64, 1000, 1000)
+    if ulib.bad(chown_rc2) {
         st_reason = F_HOME
+        st_errno = errno.negated(chown_rc2)
         aufraeumen()
         return false
     }
@@ -258,6 +280,7 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
     var etc_sh: [u8; 13] = "/etc/shadow\0\0"
     if !pw.write_all(pf((&etc_sh[0]) as u64), (&bufs[0]) as u64, ls) {
         st_reason = F_WRITE
+        st_errno = pw.write_errno()
         aufraeumen()
         return false
     }
@@ -265,12 +288,14 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
     var etc_gr: [u8; 11] = "/etc/group\0"
     if !pw.write_all(pf((&etc_gr[0]) as u64), (&bufg[0]) as u64, lg) {
         st_reason = F_WRITE
+        st_errno = pw.write_errno()
         aufraeumen()
         return false
     }
     var etc_pw: [u8; 12] = "/etc/passwd\0"
     if !pw.write_all(pf((&etc_pw[0]) as u64), (&bufp[0]) as u64, lp) {
         st_reason = F_WRITE
+        st_errno = pw.write_errno()
         aufraeumen()
         return false
     }
@@ -304,6 +329,7 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
 
 fn clear_all() -> bool {
     st_reason = F_NONE
+    st_errno = 0
     if ulib.sys(SYS_GETEUID, 0, 0, 0) != 0 {
         st_reason = F_ROOT
         return false
@@ -317,15 +343,18 @@ fn clear_all() -> bool {
     var etc_al: [u8; 15] = "/etc/autologin\0"
     if !pw.write_all(pf((&etc_sh[0]) as u64), (&shadow_root[0]) as u64, text.length((&shadow_root[0]) as u64)) {
         st_reason = F_WRITE
+        st_errno = pw.write_errno()
         return false
     }
     ulib.sys(SYS_CHMOD, pf((&etc_sh[0]) as u64), MODE_0600, 0)
     if !pw.write_all(pf((&etc_gr[0]) as u64), (&group_root[0]) as u64, text.length((&group_root[0]) as u64)) {
         st_reason = F_WRITE
+        st_errno = pw.write_errno()
         return false
     }
     if !pw.write_all(pf((&etc_pw[0]) as u64), (&passwd_root[0]) as u64, text.length((&passwd_root[0]) as u64)) {
         st_reason = F_WRITE
+        st_errno = pw.write_errno()
         return false
     }
     ulib.sys(ulib.SYS_UNLINK, pf((&etc_al[0]) as u64), 0, 0)
