@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import hwprof.hwp_devs
+import devmgr.dmstr
+
+export { release, bind, store, result_text, R_OK, R_FAIL, R_BUILTIN, R_NODEV, NONE }
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const R_OK: u64 = 0
+const R_FAIL: u64 = 1
+const R_BUILTIN: u64 = 2
+const R_NODEV: u64 = 3
+
+static mut ARGV: [u64; 4] = [0 as u64; 4]
+static mut P_CTL: [u8; 12] = "/bin/drvctl\0"
+static mut P_FEED: [u8; 13] = "/bin/drvfeed\0"
+static mut W_UNLOAD: [u8; 7] = "unload\0"
+static mut W_BIND: [u8; 5] = "bind\0"
+static mut W_AUTO: [u8; 5] = "auto\0"
+static mut W_PCI: [u8; 4] = "pci\0"
+static mut W_USB: [u8; 4] = "usb\0"
+static mut W_ACPI: [u8; 5] = "acpi\0"
+
+fn run(path: u64, a1: u64, a2: u64, a3: u64, argc: u64) -> u64 {
+    ARGV[0 as usize] = path
+    ARGV[1 as usize] = a1
+    ARGV[2 as usize] = a2
+    ARGV[3 as usize] = a3
+    let pid: u64 = ulib.sys(ulib.SYS_EXEC, path, (&ARGV[0 as usize]) as u64, argc)
+    if ulib.bad(pid) {
+        return NONE
+    }
+    return ulib.wait_code(pid)
+}
+
+fn verdict(code: u64) -> u64 {
+    if code == 0 {
+        return R_OK
+    }
+    return R_FAIL
+}
+
+fn kind_word(dev: u64) -> u64 {
+    let kind: u64 = hwp_devs.kind_of(dev)
+    if kind == hwp_devs.KIND_PCI {
+        return (&W_PCI[0 as usize]) as u64
+    }
+    if kind == hwp_devs.KIND_USB {
+        return (&W_USB[0 as usize]) as u64
+    }
+    return (&W_ACPI[0 as usize]) as u64
+}
+
+fn release(dev: u64) -> u64 {
+    if dev == NONE {
+        return R_NODEV
+    }
+    if hwp_devs.src_of(dev) != hwp_devs.SRC_STORE {
+        return R_BUILTIN
+    }
+    return verdict(run((&P_CTL[0 as usize]) as u64, (&W_UNLOAD[0 as usize]) as u64, hwp_devs.drv_of(dev), 0, 3))
+}
+
+fn bind(dev: u64) -> u64 {
+    if dev == NONE {
+        return R_NODEV
+    }
+    if hwp_devs.bind_of(dev) == hwp_devs.BIND_BOUND {
+        return R_OK
+    }
+    return verdict(run((&P_CTL[0 as usize]) as u64, (&W_BIND[0 as usize]) as u64, kind_word(dev), hwp_devs.query_id(dev), 4))
+}
+
+fn store(dev: u64) -> u64 {
+    if dev == NONE {
+        return R_NODEV
+    }
+    if run((&P_FEED[0 as usize]) as u64, (&W_AUTO[0 as usize]) as u64, 0, 0, 2) != 0 {
+        return R_FAIL
+    }
+    return bind(dev)
+}
+
+fn result_text(code: u64) -> u64 {
+    if code == R_OK {
+        return dmstr.t(dmstr.T_R_OK)
+    }
+    if code == R_BUILTIN {
+        return dmstr.t(dmstr.T_R_BUILTIN)
+    }
+    if code == R_NODEV {
+        return dmstr.t(dmstr.T_R_NODEV)
+    }
+    return dmstr.t(dmstr.T_R_FAIL)
+}

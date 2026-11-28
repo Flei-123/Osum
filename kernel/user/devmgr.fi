@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import msg
+import fuiscene
+import devmgr.dmstr
+import devmgr.dmdev
+import devmgr.dmcell
+import devmgr.dmsel
+import devmgr.dmact
+import devmgr.dmsay
+import devmgr.dmrect
+
+export { u_start }
+
+const WIN_X: u64 = 60
+const WIN_Y: u64 = 24
+const WIN_W: u64 = 780
+const WIN_H: u64 = 520
+const PAD: u64 = 16
+const GAP: u64 = 8
+const TABLE_H: u64 = 280
+const COL_NAME_W: u64 = 360
+const COL_DRIVER_W: u64 = 150
+const K_TABLE: u64 = 10
+const K_BIND: u64 = 20
+const K_RELEASE: u64 = 21
+const K_STORE: u64 = 22
+const K_REFRESH: u64 = 23
+const POLL_TICKS: u64 = 50
+
+static mut last_poll: u64 = 0
+static mut last_sel_row: u64 = 0xFFFFFFFFFFFFFFFF
+static mut RESULT: [u8; 160] = [0 as u8; 160]
+static mut N_BIND: [u8; 5] = "bind\0"
+static mut N_RELEASE: [u8; 8] = "release\0"
+static mut N_STORE: [u8; 6] = "store\0"
+static mut seen_builds: u64 = 0
+static mut seen_rows: u64 = 0
+
+fn build() {
+    let col: usize = fuiscene.root()
+    fuiscene.set_gap(col, GAP)
+    let _t: usize = fuiscene.table(col, K_TABLE, WIN_W - PAD, TABLE_H, 3, true, dmdev.rows(), dmcell.cell)
+    fuiscene.table_colw(K_TABLE, 0, COL_NAME_W)
+    fuiscene.table_colw(K_TABLE, 1, COL_DRIVER_W)
+    let _n: usize = fuiscene.label(col, dmsel.name_ptr())
+    let _i: usize = fuiscene.label(col, dmsel.ids_ptr())
+    let _d: usize = fuiscene.label(col, dmsel.driver_ptr())
+    let _s: usize = fuiscene.label(col, dmsel.status_ptr())
+    let _e: usize = fuiscene.label(col, dmsel.error_ptr())
+    let bar: usize = fuiscene.row(col)
+    fuiscene.set_gap(bar, GAP)
+    let _b1: usize = fuiscene.button(bar, dmstr.t(dmstr.T_ACT_BIND), K_BIND)
+    let _b2: usize = fuiscene.button(bar, dmstr.t(dmstr.T_ACT_RELEASE), K_RELEASE)
+    let _b3: usize = fuiscene.button(bar, dmstr.t(dmstr.T_ACT_STORE), K_STORE)
+    let _b4: usize = fuiscene.button(bar, dmstr.t(dmstr.T_ACT_REFRESH), K_REFRESH)
+    let _r: usize = fuiscene.label(col, (&RESULT[0 as usize]) as u64)
+}
+
+fn reload() {
+    let _moved: bool = dmdev.refresh()
+    fuiscene.table_set_rows(K_TABLE, dmdev.rows())
+    let r: u64 = dmsel.reselect()
+    if r != dmsel.NONE {
+        fuiscene.table_set_sel(K_TABLE, r)
+    }
+    fuiscene.refresh()
+}
+
+fn poll(now: u64) {
+    if now - last_poll < POLL_TICKS {
+        return
+    }
+    last_poll = now
+    if dmdev.refresh() {
+        fuiscene.table_set_rows(K_TABLE, dmdev.rows())
+        let r: u64 = dmsel.reselect()
+        if r != dmsel.NONE {
+            fuiscene.table_set_sel(K_TABLE, r)
+        }
+        dmsay.changed()
+        fuiscene.refresh()
+    }
+}
+
+fn say_rects_if_moved() {
+    if fuiscene.builds() == seen_builds && dmdev.rows() == seen_rows {
+        return
+    }
+    seen_builds = fuiscene.builds()
+    seen_rows = dmdev.rows()
+    dmrect.say_all(K_TABLE, K_BIND, K_RELEASE, K_STORE, K_REFRESH)
+}
+
+fn sync_selection() {
+    let row: u64 = fuiscene.table_sel(K_TABLE)
+    if row == last_sel_row {
+        return
+    }
+    last_sel_row = row
+    dmsel.select_row(row)
+    dmsay.selection()
+    fuiscene.refresh()
+}
+
+fn set_result(name: u64, code: u64) {
+    let _a: u64 = ulib.strcpy((&RESULT[0 as usize]) as u64, dmact.result_text(code))
+    dmsay.action(name, code)
+    reload()
+}
+
+fn handle(key: u64) {
+    if key == K_BIND {
+        set_result((&N_BIND[0 as usize]) as u64, dmact.bind(dmsel.selected()))
+    } else if key == K_RELEASE {
+        set_result((&N_RELEASE[0 as usize]) as u64, dmact.release(dmsel.selected()))
+    } else if key == K_STORE {
+        set_result((&N_STORE[0 as usize]) as u64, dmact.store(dmsel.selected()))
+    } else if key == K_REFRESH {
+        reload()
+    }
+}
+
+fn u_start(args: u64) -> u64 {
+    let _m: u64 = msg.init()
+    let _first: bool = dmdev.refresh()
+    dmsel.select_row(dmsel.NONE)
+    if !fuiscene.open(WIN_X, WIN_Y, WIN_W, WIN_H, dmstr.t(dmstr.T_TITLE), build) {
+        dmsay.no_surface()
+        return 1
+    }
+    fuiscene.set_app(dmstr.app())
+    dmsay.listing()
+    dmsay.ready()
+    while fuiscene.alive() {
+        let key: u64 = fuiscene.pump()
+        if key != 0 {
+            handle(key)
+        }
+        sync_selection()
+        say_rects_if_moved()
+        poll(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0))
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

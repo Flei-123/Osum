@@ -13,6 +13,7 @@
     calrect<N>      button N des Kalenders  (calpop: rect name=N ..., Bildschirmpixel)
     trayrect<NAME>  element NAME of the tray flyout (traypop: rect name=, screen pixels)
     oskrect<NAME>   key NAME of the on-screen keyboard (osk: rect name=), osktrect<NAME> element of the witness window
+    dmrect<NAME>    element NAME of the device manager (devmgr: rect name=, screen pixels)
     lrect<N>        Widget N des Starters  (launcher: rect id=N ...)
 """
 import faulthandler
@@ -757,6 +758,11 @@ class Fahrer:
             return (int(m.group(3)), int(m.group(4)), int(m.group(1)), int(m.group(2)))
         if name.startswith("vprect"):
             m = last_2(r"vplay: rect name=%s x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)" % re.escape(name[6:]))
+            if m is None:
+                return None
+            return (int(m.group(3)), int(m.group(4)), int(m.group(1)), int(m.group(2)))
+        if name.startswith("dmrect"):
+            m = last_2(r"devmgr: rect name=%s x=\d+ y=\d+ w=(\d+) h=(\d+) ax=(\d+) ay=(\d+)" % re.escape(name[6:]))
             if m is None:
                 return None
             return (int(m.group(3)), int(m.group(4)), int(m.group(1)), int(m.group(2)))

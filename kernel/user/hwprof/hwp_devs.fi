@@ -6,8 +6,8 @@ import libc.text
 import drvpkg
 
 export {
-    load, count, kind_of, id_of, sub_of, class_of, bdf_of, drv_of, src_of,
-    KIND_PCI, KIND_USB, KIND_ACPI, SRC_NONE, SRC_BUILTIN, SRC_STORE, MAX_DEV, query_id
+    load, count, kind_of, id_of, sub_of, class_of, bdf_of, drv_of, src_of, bind_of,
+    KIND_PCI, KIND_USB, KIND_ACPI, SRC_NONE, SRC_BUILTIN, SRC_STORE, BIND_NONE, BIND_BOUND, BIND_FAILED, BIND_SEEN, MAX_DEV, query_id
 }
 
 const MAX_DEV: u64 = 128
@@ -26,6 +26,10 @@ const KIND_ACPI: u64 = 3
 const SRC_NONE: u64 = 0
 const SRC_BUILTIN: u64 = 1
 const SRC_STORE: u64 = 2
+const BIND_NONE: u64 = 0
+const BIND_BOUND: u64 = 1
+const BIND_FAILED: u64 = 2
+const BIND_SEEN: u64 = 3
 
 static mut RAW: [u8; 49152] = [0 as u8; 49152]
 static mut LINE: [u8; 256] = [0 as u8; 256]
@@ -37,6 +41,7 @@ static mut BDFS: [u8; 1536] = [0 as u8; 1536]
 static mut DRVS: [u8; 3072] = [0 as u8; 3072]
 static mut KINDS: [u8; 128] = [0 as u8; 128]
 static mut SRCS: [u8; 128] = [0 as u8; 128]
+static mut BINDS: [u8; 128] = [0 as u8; 128]
 static mut QUERY: [u8; 40] = [0 as u8; 40]
 static mut total: u64 = 0
 static mut COLON: [u8; 2] = ":\0"
@@ -52,6 +57,10 @@ fn kind_of(i: u64) -> u64 {
 
 fn src_of(i: u64) -> u64 {
     return SRCS[i as usize] as u64
+}
+
+fn bind_of(i: u64) -> u64 {
+    return BINDS[i as usize] as u64
 }
 
 fn id_of(i: u64) -> u64 {
@@ -182,6 +191,22 @@ fn src_code(value: u64) -> u64 {
     return SRC_NONE
 }
 
+fn bind_code(value: u64) -> u64 {
+    var w_bound: [u8; 6] = "bound\0"
+    var w_failed: [u8; 7] = "failed\0"
+    var w_seen: [u8; 5] = "seen\0"
+    if ulib.streq(value, (&w_bound[0 as usize]) as u64) {
+        return BIND_BOUND
+    }
+    if ulib.streq(value, (&w_failed[0 as usize]) as u64) {
+        return BIND_FAILED
+    }
+    if ulib.streq(value, (&w_seen[0 as usize]) as u64) {
+        return BIND_SEEN
+    }
+    return BIND_NONE
+}
+
 fn class_width(slot: u64) -> u64 {
     if kind_of(slot) == KIND_USB {
         return 2
@@ -194,6 +219,7 @@ fn take_options(slot: u64, from: u64) {
     var p_class: [u8; 7] = "class=\0"
     var p_drv: [u8; 5] = "drv=\0"
     var p_src: [u8; 5] = "src=\0"
+    var p_bind: [u8; 6] = "bind=\0"
     var at: u64 = from
     var going: bool = true
     while going {
@@ -209,6 +235,8 @@ fn take_options(slot: u64, from: u64) {
             copy_bounded(drv_of(slot), tok + 4, DRV_W)
         } else if starts_with(tok, (&p_src[0 as usize]) as u64) {
             SRCS[slot as usize] = src_code(tok + 4) as u8
+        } else if starts_with(tok, (&p_bind[0 as usize]) as u64) {
+            BINDS[slot as usize] = bind_code(tok + 5) as u8
         }
     }
 }
@@ -220,6 +248,7 @@ fn clear_slot(slot: u64) {
     ulib.strcpy(bdf_of(slot), (&EMPTY[0 as usize]) as u64)
     ulib.strcpy(drv_of(slot), (&EMPTY[0 as usize]) as u64)
     SRCS[slot as usize] = 0 as u8
+    BINDS[slot as usize] = 0 as u8
 }
 
 fn parse_line() {

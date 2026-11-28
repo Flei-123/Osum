@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.text
+import hwprof.hwp_devs
+import devmgr.dmstr
+import devmgr.dmdev
+import devmgr.dmcell
+import devmgr.dmclass
+
+export {
+    select_row, reselect, selected, has_selection, compose, name_ptr, ids_ptr, driver_ptr, status_ptr, error_ptr, NONE
+}
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut sel_dev: u64 = 0xFFFFFFFFFFFFFFFF
+static mut KEEP_ID: [u8; 24] = [0 as u8; 24]
+static mut KEEP_BDF: [u8; 12] = [0 as u8; 12]
+static mut L_NAME: [u8; 160] = [0 as u8; 160]
+static mut L_IDS: [u8; 160] = [0 as u8; 160]
+static mut L_DRV: [u8; 160] = [0 as u8; 160]
+static mut L_STATUS: [u8; 160] = [0 as u8; 160]
+static mut L_ERROR: [u8; 160] = [0 as u8; 160]
+static mut SEP: [u8; 3] = ": \0"
+static mut SPACE: [u8; 2] = " \0"
+static mut SLASH: [u8; 3] = " (\0"
+static mut CLOSE: [u8; 2] = ")\0"
+static mut SUB: [u8; 6] = " sub \0"
+static mut CLS: [u8; 8] = " class \0"
+static mut AT: [u8; 5] = " at \0"
+static mut EMPTY: [u8; 1] = "\0"
+
+fn name_ptr() -> u64 {
+    return (&L_NAME[0 as usize]) as u64
+}
+
+fn ids_ptr() -> u64 {
+    return (&L_IDS[0 as usize]) as u64
+}
+
+fn driver_ptr() -> u64 {
+    return (&L_DRV[0 as usize]) as u64
+}
+
+fn status_ptr() -> u64 {
+    return (&L_STATUS[0 as usize]) as u64
+}
+
+fn error_ptr() -> u64 {
+    return (&L_ERROR[0 as usize]) as u64
+}
+
+fn selected() -> u64 {
+    return sel_dev
+}
+
+fn has_selection() -> bool {
+    return sel_dev != NONE
+}
+
+fn field(dst: u64, label: u64, value: u64) {
+    let _a: u64 = ulib.strcpy(dst, label)
+    let _b: u64 = ulib.strcat(dst, (&SEP[0 as usize]) as u64)
+    let _c: u64 = ulib.strncpy(dst + text.length(dst), value, 120)
+}
+
+fn build_ids(dev: u64) {
+    let dst: u64 = ids_ptr()
+    field(dst, dmstr.t(dmstr.T_D_IDS), hwp_devs.id_of(dev))
+    if text.length(hwp_devs.sub_of(dev)) != 0 {
+        let _s: u64 = ulib.strcat(dst, (&SUB[0 as usize]) as u64)
+        let _t: u64 = ulib.strcat(dst, hwp_devs.sub_of(dev))
+    }
+    if text.length(hwp_devs.class_of(dev)) != 0 {
+        let _c: u64 = ulib.strcat(dst, (&CLS[0 as usize]) as u64)
+        let _d: u64 = ulib.strcat(dst, hwp_devs.class_of(dev))
+    }
+    if text.length(hwp_devs.bdf_of(dev)) != 0 {
+        let _e: u64 = ulib.strcat(dst, (&AT[0 as usize]) as u64)
+        let _f: u64 = ulib.strcat(dst, hwp_devs.bdf_of(dev))
+    }
+}
+
+fn source_word(dev: u64) -> u64 {
+    let src: u64 = hwp_devs.src_of(dev)
+    if src == hwp_devs.SRC_BUILTIN {
+        return dmstr.t(dmstr.T_SRC_BUILTIN)
+    }
+    if src == hwp_devs.SRC_STORE {
+        return dmstr.t(dmstr.T_SRC_STORE)
+    }
+    return dmstr.t(dmstr.T_SRC_NONE)
+}
+
+fn build_driver(dev: u64) {
+    let dst: u64 = driver_ptr()
+    var shown: u64 = (&EMPTY[0 as usize]) as u64
+    if hwp_devs.src_of(dev) != hwp_devs.SRC_NONE {
+        shown = hwp_devs.drv_of(dev)
+    }
+    field(dst, dmstr.t(dmstr.T_D_DRIVER), shown)
+    let _a: u64 = ulib.strcat(dst, (&SLASH[0 as usize]) as u64)
+    let _b: u64 = ulib.strcat(dst, source_word(dev))
+    let _c: u64 = ulib.strcat(dst, (&CLOSE[0 as usize]) as u64)
+}
+
+fn error_word(dev: u64) -> u64 {
+    let s: u64 = dmcell.status_of(dev)
+    if s == dmcell.STATUS_FAILED {
+        return dmstr.t(dmstr.T_E_FAILED)
+    }
+    if s == dmcell.STATUS_NODRIVER {
+        return dmstr.t(dmstr.T_E_NODRIVER)
+    }
+    return dmstr.t(dmstr.T_E_NONE)
+}
+
+fn compose() {
+    if sel_dev == NONE {
+        field(name_ptr(), dmstr.t(dmstr.T_D_NAME), dmstr.t(dmstr.T_HINT))
+        field(ids_ptr(), dmstr.t(dmstr.T_D_IDS), (&EMPTY[0 as usize]) as u64)
+        field(driver_ptr(), dmstr.t(dmstr.T_D_DRIVER), (&EMPTY[0 as usize]) as u64)
+        field(status_ptr(), dmstr.t(dmstr.T_D_STATUS), (&EMPTY[0 as usize]) as u64)
+        field(error_ptr(), dmstr.t(dmstr.T_D_ERROR), (&EMPTY[0 as usize]) as u64)
+        return
+    }
+    field(name_ptr(), dmstr.t(dmstr.T_D_NAME), dmcell.name_of(sel_dev))
+    build_ids(sel_dev)
+    build_driver(sel_dev)
+    field(status_ptr(), dmstr.t(dmstr.T_D_STATUS), dmcell.status_word(sel_dev))
+    field(error_ptr(), dmstr.t(dmstr.T_D_ERROR), error_word(sel_dev))
+}
+
+fn remember(dev: u64) {
+    let _a: u64 = ulib.strncpy((&KEEP_ID[0 as usize]) as u64, hwp_devs.id_of(dev), 23)
+    let _b: u64 = ulib.strncpy((&KEEP_BDF[0 as usize]) as u64, hwp_devs.bdf_of(dev), 11)
+}
+
+fn select_row(r: u64) {
+    if r >= dmdev.rows() || dmdev.is_header(r) {
+        sel_dev = NONE
+    } else {
+        sel_dev = dmdev.row_dev(r)
+        remember(sel_dev)
+    }
+    compose()
+}
+
+fn reselect() -> u64 {
+    var i: u64 = 0
+    while sel_dev != NONE && i < hwp_devs.count() {
+        if ulib.streq(hwp_devs.id_of(i), (&KEEP_ID[0 as usize]) as u64)
+            && ulib.streq(hwp_devs.bdf_of(i), (&KEEP_BDF[0 as usize]) as u64) {
+            sel_dev = i
+            compose()
+            return dmdev.find_row_of_dev(i)
+        }
+        i = i + 1
+    }
+    sel_dev = NONE
+    compose()
+    return NONE
+}
