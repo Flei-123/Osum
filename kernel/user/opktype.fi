@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import opkio
+import libc.regio
+
+export { check, known, OK, UNKNOWN, NOT_ROUTED }
+
+const OK: u64 = 0
+const UNKNOWN: u64 = 1
+const NOT_ROUTED: u64 = 2
+const KEY_LEN: u64 = 5
+const VALUE_MAX: u64 = 16
+const NEWLINE: u64 = 10
+const ROUTED_COUNT: u64 = 1
+
+static mut key_type: [u8; 6] = "type=\0"
+static mut type_names: [u8; 25] = "app\0driver\0system\0theme\0\0"
+static mut value_buf: [u8; 16] = [0 as u8; 16]
+
+fn read_value(meta: u64, meta_len: u64, out: u64) -> bool {
+    var at: u64 = 0
+    while at < meta_len {
+        let line_start: bool = at == 0 || opkio.g8(meta + at - 1) == NEWLINE
+        if line_start && at + KEY_LEN <= meta_len
+            && ulib.strneq(meta + at, (&key_type[0 as usize]) as u64, KEY_LEN) {
+            var n: u64 = 0
+            var j: u64 = at + KEY_LEN
+            while j < meta_len && opkio.g8(meta + j) != NEWLINE && n + 1 < VALUE_MAX {
+                regio.write8(out + n, opkio.g8(meta + j))
+                n = n + 1
+                j = j + 1
+            }
+            regio.write8(out + n, 0)
+            return true
+        }
+        at = at + 1
+    }
+    return false
+}
+
+fn type_index(value: u64) -> u64 {
+    var index: u64 = 0
+    var at: u64 = 0
+    while opkio.g8((&type_names[0 as usize]) as u64 + at) != 0 {
+        if ulib.streq(value, (&type_names[at as usize]) as u64) {
+            return index
+        }
+        at = at + opkio.str_len((&type_names[at as usize]) as u64) + 1
+        index = index + 1
+    }
+    return 0xFFFFFFFFFFFFFFFF
+}
+
+fn known(value: u64) -> bool {
+    return type_index(value) != 0xFFFFFFFFFFFFFFFF
+}
+
+fn check(meta: u64, meta_len: u64) -> u64 {
+    let value: u64 = (&value_buf[0 as usize]) as u64
+    if !read_value(meta, meta_len, value) {
+        return OK
+    }
+    let index: u64 = type_index(value)
+    if index == 0xFFFFFFFFFFFFFFFF {
+        return UNKNOWN
+    }
+    if index >= ROUTED_COUNT {
+        return NOT_ROUTED
+    }
+    return OK
+}
