@@ -47,7 +47,7 @@ def scan(path_2):
 
 
 RE_MAL_CALL = re.compile(
-    r"\b(?:uitextat|hostdraw)\.(" + "|".join(
+    r"\b(?:uitextat|hdraw)\.(" + "|".join(
         ["px", "rect", "hline", "vline", "frame", "frame3", "rrect",
          "rframe", "rring", "drop_shadow", "shadow_edge", "divider",
          "text_at", "icon_at", "icon_draw", "get",
@@ -104,7 +104,7 @@ def main():
             ergebnis["farben"] += len(f)
         wide.append((name, len(mal), len(f), ist_check))
 
-    print("== direkte Zeichenaufrufe ausserhalb uitextat/hostdraw ==")
+    print("== direkte Zeichenaufrufe ausserhalb uitextat/hdraw ==")
     print("%-18s %6s %7s  %s" % ("Programm", "malt", "farben", "Art"))
     for name, m, f, p in wide:
         print("%-18s %6d %7d  %s" % (name, m, f, "PRUEFSTAND" if p else ""))

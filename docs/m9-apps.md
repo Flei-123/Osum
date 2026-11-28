@@ -6,7 +6,7 @@ Goal (ecosystem roadmap L3 + M9): file manager, settings, notes (and later the t
 
 | app | source | on fuiscene | services used today | notes |
 |---|---|---|---|---|
-| explorer | `explorer.fi` + `explorer/exp{base,menu,nav,work}.fi`, 5.9k lines | yes (`fuiscene`, `fuiapp.apphost`, `uitheme`) | none: raw `libc.io`, own confirm via `fuiscene.dialog_open`, clipboard through xfer directly | also the model behind the `dialogd` picker (`dialogd/dlgdir.fi`) |
+| explorer | `explorer.fi` + `explorer/exp{base,menu,nav,work}.fi`, 5.9k lines | yes (`fuiscene`, `fuiapp.host.*`, `uitheme`) | none: raw `libc.io`, own confirm via `fuiscene.dialog_open`, clipboard through xfer directly | also the model behind the `dialogd` picker (`dialogd/dlgdir.fi`) |
 | settings | `settings.fi` + `settings/*.fi`, 11.9k lines | yes | none: system settings go over the bus (`settingsd`), not app storage; 3 files still use `wlibc` | provider side stays bus, only UI state and confirms can use services |
 | svcedit (editor) | `svcedit.fi` + `svcedit/*.fi` | yes (`fuiscene.editor`, `fuied`) | open, save, confirm, store (recent) | first services app, gate `svcedit` |
 | nedit (old editor) | `nedit.fi`, 1.2k lines, latin-1 binary | yes | none | to be retired in favour of svcedit once Open-with and shortcuts match |

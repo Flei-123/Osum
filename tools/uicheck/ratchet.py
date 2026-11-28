@@ -11,7 +11,7 @@ PRIMITIVE = re.compile(
     rb"|(?:fuiscene|fscore)\.cv_(?:rgb|rect|round|ring|round_rgb|ring_rgb|round_a|ring_a|round_raw|ring_raw)"
     rb"|uidraw\.(?:rect|frame|frame3|hline|vline|plate)"
     rb"|fuib\.(?:rect|rrect|ring|rring|frame|rframe|board|area|hline|dot)"
-    rb"|hostdraw\.draw_(?:board|area|bar|frame|edge3|line|point))\s*\(")
+    rb"|hdraw\.draw_(?:board|area|bar|frame|edge3|line|point))\s*\(")
 COMPONENT_DIRS = ("kernel/user/uikit/", "kernel/user/fuiscene/", "kernel/user/fuiapp/", "kernel/user/uitheme/")
 COMPONENT_FILES = {"kernel/user/fuiscene.fi", "kernel/user/fuib.fi", "kernel/user/fuiapp.fi"}
 

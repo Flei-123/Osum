@@ -1,6 +1,8 @@
 # wlibc migration (delete wlibc / wlib)
 
 Goal: no program imports `wlibc` or `wlib`; both modules are deleted. Spec: `docs/ui-system.md`.
+
+Update 28.11.: `fuiapp/apphost.fi` and `fuiapp/hostui/` are gone (L3 steps 4+5). The host lives in `fuiapp/host/{hbase,hwindow,hlayout,hdraw,hevent,hdrop,htheme,haxtree,hcontrol}.fi`; callers use these modules directly. Older mentions below are historical.
 Companion: `docs/wlib-migration.md` (wlib widget toolkit, finished for apps; host part behind `fuiapp/apphost`).
 Ratchet: `python3 tools/uicheck/wlibuse.py check` (families `wlib` and `wlibc`, baselines
 `tools/uicheck/wlib_baseline.tsv`, `wlibc_baseline.tsv`, score per file = imports + refs + unused imports, may only shrink;

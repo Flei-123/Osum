@@ -2,6 +2,8 @@
 
 Status: closed. `wlib`/`wlibc` are deleted (`docs/wlibc-migration.md` step 12); the module names below are historical and map to `uitheme/th*`, `fuiapp/hostui/host*`, `uikit/*`.
 
+Update 28.11.: `fuiapp/apphost.fi` and `fuiapp/hostui/` are gone (L3 steps 4+5). The host lives in `fuiapp/host/{hbase,hwindow,hlayout,hdraw,hevent,hdrop,htheme,haxtree,hcontrol}.fi`; callers use these modules directly. Older mentions below are historical.
+
 Goal: one UI toolkit. Apps use `fuiscene` + `kernel/user/uikit` only; the old widget toolkit `wlib`
 is deleted; `wlibc` shrinks to the platform layer below fuiscene and then disappears under a new name.
 Spec: `docs/ui-system.md` (wins on conflict).

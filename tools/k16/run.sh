@@ -182,21 +182,21 @@ gleich "GEGENPROBE: mit acht KiB weniger Stapel geht es nicht" \
 echo "== 2b. the silent abort of firnc1 (D-019) =="
 LEER="$TMPD/leerimport"
 rm -rf "$LEER"; mkdir -p "$LEER"
-cp kernel/user/fuiapp/apphost.fi "$LEER/" 2>/dev/null
-FIRNLIB="$PWD/lib" "$FC1" -c -o "$LEER/x.o" "$LEER/apphost.fi" \
+cp kernel/user/fuiapp/host/hcontrol.fi "$LEER/" 2>/dev/null
+FIRNLIB="$PWD/lib" "$FC1" -c -o "$LEER/x.o" "$LEER/hcontrol.fi" \
     > "$LEER/c1.out" 2> "$LEER/c1.err"
 RC1=$?
-FIRNLIB="$PWD/lib" "$FIRNC" -c -o "$LEER/x0.o" "$LEER/apphost.fi" \
+FIRNLIB="$PWD/lib" "$FIRNC" -c -o "$LEER/x0.o" "$LEER/hcontrol.fi" \
     > "$LEER/c0.out" 2> "$LEER/c0.err"
 RC0=$?
 gleich "firnc1 geht bei fehlendem Import mit 2" "$RC1" "2"
-grep -q "hostaxtree.fi" "$LEER/c1.err" \
+grep -q "hostflags.fi" "$LEER/c1.err" \
     && ok "firnc1 NAMES the missing file (D-019 fixed)" \
     || bad "firnc1 aborts without naming the missing file"
 [ "$RC0" -ne 0 ] \
     && ok "firnc0 scheitert an derselben Stelle (rc=$RC0)" \
     || bad "firnc0 haette auch scheitern muessen"
-grep -q "hostaxtree.fi" "$LEER/c0.err" \
+grep -q "hostflags.fi" "$LEER/c0.err" \
     && ok "firnc0 NAMES the missing file -- that is how to get at the cause" \
     || bad "firnc0 no longer names the missing file"
 #

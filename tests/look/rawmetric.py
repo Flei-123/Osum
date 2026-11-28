@@ -16,7 +16,7 @@ ALLOWED_FN = {
         "fn drop_shadow",
         "fn divider",
     ),
-    "kernel/user/fuiapp/hostui/hoststate.fi": (
+    "kernel/user/fuiapp/host/hwindow.fi": (
         "fn ctrl_small",
         "fn ctrl_thin",
         "fn inset",
@@ -26,7 +26,7 @@ ALLOWED_FN = {
 FILES = [
     "kernel/user/uitheme/thengine.fi",
     "kernel/user/uikit/uidraw.fi",
-    "kernel/user/fuiapp/hostui/hoststate.fi",
+    "kernel/user/fuiapp/host/hwindow.fi",
 ]
 
 CALLS = {

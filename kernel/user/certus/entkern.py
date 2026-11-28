@@ -143,7 +143,7 @@ def schlicht(s, name='?'):
     return osum_bus5(op, a1, a2, a3, a4)
 }''', s, count=1, flags=re.S)
         s += '\nextern fn osum_bus5(op: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64;\n'
-    if name == 'hostevent.fi':
+    if name == 'hevent.fi':
         s = s.replace('return asm("rdtsc\\nshl rdx, 32\\nor rax, rdx", out("rax"))', 'return osum_rdtsc()', 1)
         s += '\nextern fn osum_rdtsc() -> u64;\n'
     if name == 'libc/net.fi':
@@ -183,7 +183,7 @@ def main():
     p = os.path.join(bau, 'uisys.fi')
     if os.path.exists(p):
         write_2(p, host_asm(profil_gone(read_2(p), 'uisys.fi')) + EXT)
-    for p in split_files(bau, 'hostui'):
+    for p in split_files(bau, 'host'):
         write_2(p, schlicht(read_2(p), os.path.basename(p)))
     for name in ('ulib.fi', 'icons.fi', 'utf8.fi'):
         p = os.path.join(bau, name)
