@@ -16,8 +16,8 @@ python3 -c 'import secrets; print(secrets.token_hex(32))' > "$TMPD/good.key"
 chmod 600 "$TMPD/good.key"
 
 build_image() {
-    local name=$1 key=$2
-    DESIGNBUILD="$TMPD/build-$name" HP_STICK=1 JARVIS_CONF=assets/jarvis/rechte-hp-dev.conf JARVIS_DEVICE_KEY="$key" \
+    local name=$1 key=$2 extra=${3:-}
+    USBIMG_EXTRA="$extra" DESIGNBUILD="$TMPD/build-$name" HP_STICK=1 JARVIS_CONF=assets/jarvis/rechte-hp-dev.conf JARVIS_DEVICE_KEY="$key" \
         bash tools/usbimg/build.sh "$TMPD/img-$name" > "$TMPD/build-$name.txt" 2>&1
     ls "$TMPD/img-$name"/*usb*.img 2> /dev/null | head -1
 }
@@ -60,6 +60,16 @@ run_image good "$GOOD" 200 'jarvisd: (signed in|PAIRING CODE)'
 sleep 1
 has "$TMPD/ser-good.txt" 'jarvisd: (signed in|PAIRING CODE)' "helper reached the server"
 hasnot "$TMPD/ser-good.txt" 'jarvisd: heal:' "no heal output"
+hasnot "$TMPD/ser-good.txt" 'cannot open the signing output file' "work file opens normally"
+
+echo "== 3. work file cannot be opened (a directory sits in its place): fallback file, signing still works =="
+LOCKED=$(build_image locked "$TMPD/good.key" "/var/jarvis/output.txt/")
+[ -n "$LOCKED" ] || { echo "image build failed"; tail -15 "$TMPD/build-locked.txt"; exit 1; }
+run_image locked "$LOCKED" 200 'jarvisd: (signed in|PAIRING CODE)'
+sleep 1
+has "$TMPD/ser-locked.txt" 'jarvisd: cannot open the signing output file, errno [0-9]+ -- using the fallback file' "open failure reported, fallback used"
+has "$TMPD/ser-locked.txt" 'jarvisd: (signed in|PAIRING CODE)' "helper reached the server through the fallback file"
+hasnot "$TMPD/ser-locked.txt" 'jarvisd: heal:' "no heal output"
 
 echo "== $PASS ok, $FAIL fail =="
 [ "$FAIL" = 0 ]

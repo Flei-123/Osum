@@ -2,6 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$PWD/lib"
+export OSUM_TESTBED=on
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
@@ -36,7 +37,7 @@ python3 -I tools/iwlfh/ref.py gen "$TMPD/blobs" > "$TMPD/blobs.log" 2>&1 || { ba
     echo "klickauf qsnetkey41"; echo "tippe abc"; echo "klickauf qsnetkey42"; echo "warte 2"; echo "foto short2"
     echo "klickauf qsnetkey41"; echo "tippe defgh123"; echo "klickauf qsnetkey42"; echo "warte 3"
     echo "warteauf 'qsnet: link failed' || 90"; echo "warte 3"; echo "foto badpw"
-    echo "klickauf qsnetkey52"; echo "warte 3"; echo "foto again"
+    echo "klickauf qsnetkey45"; echo "warte 3"; echo "klickauf qsnetkey52"; echo "warte 3"; echo "foto again"
 } > "$TMPD/script.txt"
 
 D="$TMPD/out"
