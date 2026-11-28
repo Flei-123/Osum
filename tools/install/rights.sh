@@ -41,6 +41,12 @@ if command -v sgdisk > /dev/null; then
     grep -q 'No problems found' "$OUT/sgdisk.txt" && ok "sgdisk -v: no problems" || bad "sgdisk -v complains"
 fi
 
+fresh_disk
+run_case list "$SETUP;/bin/su justin -c /bin/install;exit" 600
+has "$OUT/list.txt" "/dev/sda  sectors=" "disk list shows the AHCI disk"
+grep -a "/dev/sda  sectors=" "$OUT/list.txt" | grep -aq "writable=yes" && ok "list: /dev/sda writable=yes with setuid" || bad "list: /dev/sda not writable=yes"
+grep -a "/dev/ram0  sectors=" "$OUT/list.txt" | grep -aq "writable=no" && ok "list: boot/ram disk writable=no" || bad "list: /dev/ram0 not writable=no"
+
 echo "== 2. counter-proof: image without setuid"
 NOSUID=1 bash tools/install/build.sh "$OUT" > "$OUT/build2.log" 2>&1 || { echo "RIGHTS: build 2 failed"; tail -20 "$OUT/build2.log"; exit 1; }
 fresh_disk
@@ -48,6 +54,8 @@ run_case denied "$SETUP;/bin/su justin -c /bin/install /dev/sda --yes;exit" 600
 has "$OUT/denied.txt" "install: cannot open /dev/sda: EACCES (errno 13)" "denial names the errno"
 has "$OUT/denied.txt" "install: needs administrator rights (running as uid 1000)" "denial names the reason"
 lacks "$OUT/denied.txt" "install: done" "no install without the right"
+run_case deniedlist "$SETUP;/bin/su justin -c /bin/install;exit" 600
+grep -a "/dev/sda  sectors=" "$OUT/deniedlist.txt" | grep -aq "writable=no" && ok "list: /dev/sda writable=no without setuid" || bad "list: /dev/sda not writable=no without setuid"
 cmp -s "$OUT/ziel.img" "$OUT/empty.img" && ok "disk untouched" || bad "disk written without the right"
 
 echo "RIGHTS: $pass ok, $fail fail"
