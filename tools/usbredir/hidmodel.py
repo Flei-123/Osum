@@ -129,7 +129,7 @@ def build_reports(name):
 def hid_ifaces(name):
     desc = SPEC[name][0]()
     extra = bytes([9, 0x21, 0x11, 0x01, 0, 1, 0x22]) + struct.pack('<H', len(desc))
-    return [dict(n=0, alt=0, cls=3, sub=1, proto=2, extra=extra, eps=[(0x81, 3, 8, 10)])]
+    return [dict(n=0, alt=0, cls=3, sub=1, proto=2, extra=extra, eps=[(0x81, 3, 16 if name == 'composite' else 8, 10)])]
 
 
 class HidModel:

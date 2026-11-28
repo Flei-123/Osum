@@ -10,7 +10,7 @@ cd "$HERE"
 export FIRNLIB="$HERE/lib"
 CASES="${*:-rid16 12bit nowheel boot composite}"
 T=$(mktemp -d)
-trap 'for f in "$T"/*.gpid "$T"/*.qpid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; osum_kill_children $$; [ -n "${HIDPARSE_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$HIDPARSE_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
+trap 'for f in "$T"/*.gpid "$T"/*.qpid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; osum_kill_children $$; [ -n "${HIDPARSE_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$HIDPARSE_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -27,23 +27,37 @@ ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 run_case() {
     local name=$1
     rm -f "$T/$name".*
+    cp "$T/d.img" "$T/$name.img"
     : > "$T/$name.trig"
     python3 -I tools/usbredir/usbdev.py --sock "$T/$name.sock" --profile "hid-$name" --trigger "$T/$name.trig" \
         --log "$T/$name.gadget" --max-secs 120 &
     echo $! > "$T/$name.gpid"
     timeout 150 qemu-system-x86_64 -accel $ACC -kernel "$KERNEL" -m 256 \
-        -append "osum nokbd nosched noring3 usb usbpoll hidgen inputdiag nic nip=169.254.10.1/16 nsvc=0 nwait=0 script=sh /t/s.sh;exit" \
+        -append "osum nokbd nosched vfs noring3 usb usbpoll hidgen inputdiag nic nip=169.254.10.1/16 nsvc=0 nwait=0 script=sh /t/s.sh;exit" \
         -serial "file:$T/$name.txt" -display none -nic none -no-reboot -pidfile "$T/$name.qpid" -S \
         -monitor "unix:$T/$name.mon,server,nowait" \
-        -drive "file=$T/d.img,format=raw,if=ide,index=0" \
+        -drive "file=$T/$name.img,format=raw,if=ide,index=0" \
         -device qemu-xhci,id=x0 \
         -chardev "socket,id=r0,path=$T/$name.sock,server=on,wait=off" -device usb-redir,chardev=r0 \
-        -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>"$T/$name.qerr" &
     local qp=$!
     bash tools/work/waitfor.sh -t 20 -i 1 file "$T/$name.mon" >/dev/null 2>&1
     bash tools/work/waitfor.sh -t 20 -i 1 log "$T/$name.gadget" 'device_connect' >/dev/null 2>&1
     sleep 1
-    python3 -I -c "import socket,sys,time;s=socket.socket(socket.AF_UNIX);s.connect(sys.argv[1]);time.sleep(0.3);s.sendall(b'cont\\n');time.sleep(0.5)" "$T/$name.mon"
+    python3 -I -c "
+import socket, sys, time
+for _ in range(100):
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(sys.argv[1])
+        break
+    except OSError:
+        s.close()
+        time.sleep(0.2)
+time.sleep(0.3)
+s.sendall(b'cont\\n')
+time.sleep(0.5)
+" "$T/$name.mon"
     bash tools/work/waitfor.sh -t 140 -i 2 log "$T/$name.txt" '==END==' >/dev/null 2>&1
     kill "$qp" 2>/dev/null
     kill "$(cat "$T/$name.gpid")" 2>/dev/null

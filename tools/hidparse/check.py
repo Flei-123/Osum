@@ -43,11 +43,12 @@ def main(name, path):
     check('%s: /proc/hiddesc lists the device' % name, head is not None)
     if head:
         check('%s: descriptor bytes read back exactly' % name, descriptor_bytes(text) == desc_fn(), 'len %d' % len(descriptor_bytes(text)))
-        check('%s: parsed ok, vid:pid 10c4:0005' % name, head.group(9) == '1' and head.group(3) == '10c4' and head.group(4) == '5')
+        check('%s: parsed ok, vid:pid 10c4:0005' % name, head.group(9) == '1' and int(head.group(3), 16) == 0x10C4 and int(head.group(4), 16) == 5)
         want_id = '1' if name in ('rid16', 'composite') else '0'
         check('%s: report ID flag' % name, head.group(8) == want_id)
     wheel_steps = sum(1 for s in steps if s[3] != 0) if has_wheel else 0
-    diag = WHEELS.search(text)
+    found = WHEELS.findall(text)
+    diag = WHEELS.match('hid keys=%s moves=%s wheels=%s' % found[-1]) if found else None
     check('%s: wheel events only when the device has a wheel (%d)' % (name, wheel_steps), diag is not None and int(diag.group(3)) == wheel_steps,
           diag.group(0) if diag else 'no inputdiag line')
     if name == 'composite':
