@@ -543,7 +543,10 @@ ARGS+=(/lib/
 ARGS+=(/bin/)
 for p in $gebaut; do
     if [ "$BBSH" = 1 ] && [ "$p" = sh ]; then ARGS+=("/bin/osh=$OUT/sh.elf"); continue; fi
-    ARGS+=("/bin/$p=$OUT/$p.elf")
+    case "$p" in
+        install|installer) [ "${NOSUID:-0}" = 1 ] && ARGS+=("/bin/$p=$OUT/$p.elf") || ARGS+=("/bin/$p=$OUT/$p.elf@4755") ;;
+        *) ARGS+=("/bin/$p=$OUT/$p.elf") ;;
+    esac
 done
 if [ "$BBSH" = 1 ]; then
     # /bin/sh is a second name (hard link) of /bin/busybox: one copy on the stick; applet = basename of argv[0] = "sh" -> ash

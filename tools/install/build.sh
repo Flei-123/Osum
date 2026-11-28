@@ -21,7 +21,7 @@ INODES=${INODES:-512}
 
 mkdir -p "$OUT/bin"
 
-PROGS=${PROGS:-"sh ls cat echo cp mv rm mkdir rmdir touch head tail wc grep sort uniq true false sleep ps kill uname date df mount umount install opk ota dhcp host reboot sync tar find du chmod id whoami wlan sntp wrace wspam"}
+PROGS=${PROGS:-"sh ls cat echo cp mv rm mkdir rmdir touch head tail wc grep sort uniq true false sleep ps kill uname date df mount umount install su opk ota dhcp host reboot sync tar find du chmod id whoami wlan sntp wrace wspam"}
 
 APPS=${APPS:-"fetch wasm prim rootsctl nettest"}
 
@@ -108,7 +108,11 @@ FSVER=${FSVER:-3}
 V3=()
 [ "$FSVER" = 3 ] && V3=(--v3)
 SPEC=(build "$OUT/quelle.img" "$BLOCKS" "${V3[@]}" "--inodes=$INODES" "--karten=$KARTEN" /bin/)
-for p in $gebaut; do SPEC+=("/bin/$p=$OUT/bin/$p"); done
+for p in $gebaut; do
+    mode=""
+    [ "$p" = install ] && [ "${NOSUID:-0}" != 1 ] && mode="@4755"
+    SPEC+=("/bin/$p=$OUT/bin/$p$mode")
+done
 SPEC+=(/boot/ "/boot/osum.mb=$OUT/k.mb" "/boot/BOOTX64.EFI=$LIMINE/BOOTX64.EFI" "/boot/limine.conf=$OUT/limine.conf" /efi/ /etc/ /dev/ /proc/ /mnt/ /store/ /apps/ /system/ /users/ /tmp/)
 # ---------------------------------------------------------- die Quellen
 #
