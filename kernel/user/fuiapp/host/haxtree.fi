@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.clockapi
+import fuiapp.hostax
+import fuiapp.hostwinp
+import fuiapp.svcclip
+import uikit.uiglyph
+import uikit.uisys
+import uitheme
+import ulib
+import xfer
+import fuiapp.host.hbase
+import fuiapp.host.hdraw
+import fuiapp.host.hevent
+import fuiapp.host.hlayout
+import fuiapp.host.htheme
+import fuiapp.host.hwindow
+
+const K_DROP: u64 = 18
+
+const K_DRAG: u64 = 19
+
+const LE_UP: u64 = 2
+
+static mut s_dragwd: u64 = 0
+
+static mut s_ticks: u64 = 0
+
+const AN_HOVER: u64 = 4
+
+static mut ev: [u8; 16] = [0 as u8; 16]
+
+fn on_up(w: u64, x: u64, y: u64) {
+    s_dragwd = 0
+    if hbase.s_zugwin != 0 {
+        hevent.drag_end()
+    }
+    if hbase.s_zugziel != 0 {
+        let zalt: u64 = hbase.s_zugziel - 1
+        hbase.s_zugziel = 0
+        hwindow.dirty_wd(zalt)
+    }
+
+    if hbase.s_dropan != 0 && svcclip.drag_an() {
+        let d: u64 = hlayout.hit_at(w, x, y)
+        if d < hbase.MAXWD {
+            let kd: u64 = hwindow.g(d, hbase.D_KIND)
+            var line: u64 = hbase.MAXWD
+            if kd == hbase.K_LIST || kd == hbase.K_TABLE {
+                line = hevent.row_under(d, y)
+            }
+            hbase.s_drops = hbase.s_drops + 1
+            hbase.s_down = 0
+            hbase.s_dropx = x
+            hbase.s_dropy = y
+            hdraw.fire(d, K_DROP, line, w)
+            return
+        }
+    }
+    if hbase.s_down != 0 {
+        let i: u64 = hbase.s_down - 1
+        hbase.s_down = 0
+        if hwindow.g(i, hbase.D_KIND) == hbase.K_CANVAS {
+            hwindow.lw_push(i, LE_UP, (hwindow.sub(x, hwindow.g(i, hbase.D_X)) << 16) | hwindow.sub(y, hwindow.g(i, hbase.D_Y)),
+                0)
+            return
+        }
+        if hwindow.g(i, hbase.D_KIND) == hbase.K_SLIDER {
+            hwindow.s(i, hbase.D_FLAGS, hwindow.g(i, hbase.D_FLAGS) & ~hbase.F_PRESSED)
+            hwindow.dirty_wd(i)
+            hdraw.fire(i, hbase.K_SLIDER, hwindow.g(i, hbase.D_VAL), w)
+            return
+        }
+        if hwindow.g(i, hbase.D_KIND) == hbase.K_IMAGE {
+            hdraw.fire(i, hbase.K_IMAGE, 0, w)
+            return
+        }
+        if hwindow.g(i, hbase.D_KIND) == hbase.K_BUTTON {
+            hwindow.s(i, hbase.D_FLAGS, hwindow.g(i, hbase.D_FLAGS) & ~hbase.F_PRESSED)
+            hwindow.dirty_wd(i)
+            if hlayout.hit_at(w, x, y) == i {
+                hdraw.fire(i, hbase.K_BUTTON, 0, w)
+            }
+        }
+    }
+}
+
+fn on_move(w: u64, x: u64, y: u64, btn: u64) {
+    if hwindow.ng(w, hbase.N_KIND) == hbase.NK_MENU {
+        let zh: u64 = hwindow.lines_height() + 2
+        var k: u64 = hwindow.ng(w, hbase.N_CNT)
+        if y >= 2 {
+            k = (y - 2) / zh
+        }
+        if k < hwindow.ng(w, hbase.N_CNT) && hwindow.ng(w, hbase.N_VAL) != k + 1 {
+            hwindow.ns(w, hbase.N_VAL, k + 1)
+            hwindow.dirty_all(w)
+        }
+        return
+    }
+
+    if hbase.s_zugwin != 0 {
+        hevent.drag_move(hwindow.ng(w, hbase.N_X) + x, hwindow.ng(w, hbase.N_Y) + y)
+        var zz: u64 = 0
+        if hbase.s_dropan != 0 {
+            let dz: u64 = hlayout.hit_at(w, x, y)
+            if dz < hbase.MAXWD && (hwindow.g(dz, hbase.D_KIND) == hbase.K_LIST
+                || hwindow.g(dz, hbase.D_KIND) == hbase.K_TABLE || hwindow.g(dz, hbase.D_KIND) == hbase.K_TILE) {
+                zz = dz + 1
+            }
+        }
+        if zz != hbase.s_zugziel {
+            if hbase.s_zugziel != 0 {
+                hwindow.dirty_wd(hbase.s_zugziel - 1)
+            }
+            hbase.s_zugziel = zz
+            if hbase.s_zugziel != 0 {
+                hwindow.dirty_wd(hbase.s_zugziel - 1)
+            }
+        }
+    }
+    let i: u64 = hlayout.hit_at(w, x, y)
+    if i < hbase.MAXWD && hwindow.g(i, hbase.D_KIND) == hbase.K_CANVAS {
+        hwindow.lw_push(i, hbase.LE_MOVE, ((x - hwindow.g(i, hbase.D_X)) << 16) | (y - hwindow.g(i, hbase.D_Y)), btn)
+    }
+    if i < hbase.MAXWD && hwindow.g(i, hbase.D_KIND) == hbase.K_ENTRY && hlayout.eye_hit(i, x) {
+        uiglyph.cursor_shape(2)
+    } else if i < hbase.MAXWD && hwindow.g(i, hbase.D_KIND) == hbase.K_ENTRY {
+        uiglyph.cursor_shape(1)
+    } else if i < hbase.MAXWD && hlayout.anklickbar(i) {
+        uiglyph.cursor_shape(2)
+    } else if i < hbase.MAXWD && hwindow.g(i, hbase.D_KIND) == hbase.K_CANVAS && uiglyph.cursor_scene() {
+
+        let _keep: u64 = 0
+    } else {
+        uiglyph.cursor_shape(0)
+    }
+    if hbase.s_down != 0 && (btn & 1) != 0 {
+        let dd: u64 = hbase.s_down - 1
+        if hwindow.g(dd, hbase.D_KIND) == hbase.K_TEXTAREA {
+            let ty: u64 = hwindow.g(dd, hbase.D_VAL)
+            if ty < hbase.TA_MAX {
+                let ay: u64 = hdraw.tag(ty, hbase.TS_AY)
+                let ax: u64 = hdraw.tag(ty, hbase.TS_AX)
+                hdraw.ta_hit(dd, x, y)
+                hdraw.tas(ty, hbase.TS_AY, ay)
+                hdraw.tas(ty, hbase.TS_AX, ax)
+                hwindow.dirty_wd(dd)
+            }
+            return
+        }
+        if hwindow.g(dd, hbase.D_KIND) == hbase.K_SLIDER {
+            hwindow.slider_set(dd, x)
+            hdraw.fire(dd, hbase.K_SLIDER, hwindow.g(dd, hbase.D_VAL), w)
+            return
+        }
+        if hwindow.g(dd, hbase.D_KIND) == hbase.K_IMAGE {
+            if hwindow.g(dd, hbase.D_WZ) == 1 {
+                hbase.s_aus_x1 = hwindow.image_px(dd, x)
+                hbase.s_aus_y1 = hwindow.image_py(dd, y)
+                hwindow.dirty_wd(dd)
+                return
+            }
+            hwindow.image_pan(dd, x -% hbase.s_dragx, y -% hbase.s_dragy)
+            hbase.s_dragx = x
+            hbase.s_dragy = y
+            return
+        }
+
+        let kz: u64 = hwindow.g(dd, hbase.D_KIND)
+        if (kz == hbase.K_LIST || kz == hbase.K_TABLE) && hwindow.g(dd, hbase.D_SELP) != 0 {
+            let r: u64 = hevent.row_under(dd, y)
+            if r < hbase.MAXWD && r != hwindow.g(dd, hbase.D_VAL) {
+
+                if hbase.s_dropan != 0 && s_dragwd == 0 {
+                    s_dragwd = dd + 1
+                    hbase.s_drags = hbase.s_drags + 1
+                    hevent.drag_begin(hlayout.zug_name_von(dd, hlayout.sel_anker_von(dd)),
+                        hwindow.ng(w, hbase.N_X) + x, hwindow.ng(w, hbase.N_Y) + y)
+                    hdraw.fire(dd, K_DRAG, hlayout.sel_anker_von(dd), w)
+                } else {
+                    hlayout.sel_bereich(dd, r)
+                    hwindow.s(dd, hbase.D_VAL, r)
+                    hbase.s_frame = hbase.s_frame + 1
+                    hwindow.dirty_wd(dd)
+                }
+            }
+            return
+        }
+    }
+    if hbase.s_down != 0 && (btn & 1) != 0 {
+        let d: u64 = hbase.s_down - 1
+        if hwindow.g(d, hbase.D_KIND) == hbase.K_ENTRY {
+            let p: u64 = hwindow.g(d, hbase.D_TEXT)
+            let n: u64 = hwindow.tlen(p)
+            var at: u64 = 0
+            var fertig: bool = false
+            while at < n && !fertig {
+                let w2: u64 = at + hdraw.cp_len(p, n, at)
+                if hwindow.entry_x(d, w2) > x {
+                    fertig = true
+                } else {
+                    at = w2
+                }
+            }
+            if at != hwindow.g(d, hbase.D_B) {
+                hwindow.s(d, hbase.D_B, at)
+                hwindow.dirty_wd(d)
+            }
+            return
+        }
+    }
+    var k2: u64 = 0
+    while k2 < hbase.nwd {
+        if hwindow.g(k2, hbase.D_WIN) == w {
+            let alt: bool = (hwindow.g(k2, hbase.D_FLAGS) & hbase.F_HOVER) != 0
+            let created: bool = k2 == i
+            if alt != created {
+                if created {
+                    hwindow.s(k2, hbase.D_FLAGS, hwindow.g(k2, hbase.D_FLAGS) | hbase.F_HOVER)
+                    let _a1: u64 = hlayout.anim_start(AN_HOVER, hwindow.g(k2, hbase.D_WIN),
+                        k2, uitheme.MO_FAST, hbase.EASE_OUT)
+                } else {
+                    hwindow.s(k2, hbase.D_FLAGS, hwindow.g(k2, hbase.D_FLAGS) & ~hbase.F_HOVER)
+                    let _a2: u64 = hlayout.anim_start(AN_HOVER, hwindow.g(k2, hbase.D_WIN),
+                        k2, uitheme.MO_FAST, hbase.EASE_OUT)
+                }
+                if hwindow.g(k2, hbase.D_KIND) == hbase.K_BUTTON {
+                    hwindow.dirty_wd(k2)
+                }
+            }
+        }
+        k2 = k2 + 1
+    }
+}
+
+static mut dl_btn: [u64; 4] = [0 as u64; 4]
+
+static mut dl_choice: u64 = 0xFFFF
+
+const IDLE_SPIN: u64 = 200
+
+const IDLE_DEEP: u64 = 300
+
+static mut s_idle_run: u64 = 0
+
+fn step() -> u64 {
+    let _served: u64 = xfer.pump()
+    hbase.s_fired = 0
+    hbase.s_fkind = 0
+    hbase.s_findex = 0
+    s_ticks = s_ticks + 1
+    var etwas: bool = false
+    var w: u64 = 0
+    while w < hbase.nwn {
+        if hwindow.ng(w, hbase.N_H) != 0 {
+            var n: u64 = 0
+            while n < 64 && uisys.sys3w(hostwinp.WM_EVENT, hwindow.ng(w, hbase.N_H),
+                (&ev[0 as usize]) as u64, 0) == 1 {
+                etwas = true
+                n = n + 1
+                let b: u64 = (&ev[0 as usize]) as u64
+                let typ: u64 = __mmio_read64((b) as *mut u64)
+                let d: u64 = __mmio_read64((b + 8) as *mut u64)
+                let ex: u64 = (d >> 32) & 0xFFFF
+                let ey: u64 = (d >> 16) & 0xFFFF
+                let btn: u64 = d & 0xFFFF
+                if typ == hostwinp.EV_DOWN {
+                    hevent.on_down(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_UP {
+                    on_up(w, ex, ey)
+                } else if typ == hostwinp.EV_MOVE {
+                    on_move(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_KEY {
+                    hevent.on_key(w, ex)
+                } else if typ == hostwinp.EV_WHEEL {
+                    hdraw.on_wheel(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_HWHEEL {
+                    hdraw.on_hwheel(w, ex, ey, btn)
+                } else if typ == hostax.EV_AXPRESS {
+                    ax_on_press(w, ex)
+                } else if typ == hostwinp.EV_CLOSE && w == hbase.mn_win {
+                    hbase.mn_res = 0xFFFF
+                } else if typ == hostwinp.EV_CLOSE {
+                    hwindow.ns(w, hbase.N_H, 0)
+                    if w == hbase.dl_win {
+                        hbase.dl_state = 3
+                    } else if hwindow.ng(w, hbase.N_KIND) == hbase.NK_MAIN {
+                        hbase.s_alive = 0
+                    }
+                } else if typ == hostwinp.EV_RESIZE {
+                    hwindow.ns(w, hbase.N_W, ex)
+                    hwindow.ns(w, hbase.N_HH, ey)
+                    hlayout.relayout()
+                    hwindow.dirty_all(w)
+                    hbase.s_reseq = hbase.s_reseq + 1
+                }
+            }
+            hevent.esc_flush(w)
+        }
+        w = w + 1
+    }
+    if hbase.mn_win != 0xFFFFFFFFFFFFFFFF && hbase.s_fired != 0 {
+        if hbase.s_fwin == hbase.mn_win {
+            hbase.mn_res = hbase.s_findex
+            let besitzer: u64 = hbase.s_fired - 1
+            hevent.menu_close()
+            if hbase.mn_res == 0xFFFF {
+                hbase.s_fired = 0
+            } else {
+                hbase.s_fired = besitzer + 1
+                hbase.s_fkind = hbase.K_MENUBAR
+                hbase.s_findex = hbase.mn_res
+            }
+        }
+    }
+    if hbase.dl_win != 0xFFFFFFFFFFFFFFFF && hbase.s_fired != 0 {
+        let i: u64 = hbase.s_fired - 1
+        var b: u64 = 0
+        while b < hbase.dl_nb {
+            if i == dl_btn[(b) as usize] {
+                dl_choice = b
+                hbase.dl_state = 2
+                hbase.s_fired = 0
+            }
+            b = b + 1
+        }
+        if hbase.dl_nb == 0 {
+            if i == hbase.dl_ok {
+                hbase.dl_state = 2
+                hbase.s_fired = 0
+            } else if i == hbase.dl_no {
+                hbase.dl_state = 3
+                hbase.s_fired = 0
+            } else if i == hbase.dl_ent && hbase.s_fkind == hbase.K_ENTRY {
+                hbase.dl_state = 2
+                hbase.s_fired = 0
+            }
+        }
+    }
+    let gewechselt: bool = htheme.theme_watch()
+    let laufend: u64 = hlayout.anim_tick()
+    hwindow.blink_tick()
+    let gemalt: u64 = hevent.paint_all()
+    if gewechselt {
+        hbase.s_thpx = hbase.s_thpx + gemalt
+    }
+
+    ax_tick(etwas || gemalt != 0)
+    if !etwas && gemalt == 0 && laufend == 0 {
+        s_idle_run = s_idle_run + 1
+        if hbase.s_idle_sleep != 0 && s_idle_run > IDLE_SPIN {
+
+            if s_idle_run > IDLE_SPIN + IDLE_DEEP {
+                let _sd: u64 = clockapi.sleep_ms(40)
+            } else {
+                let _sl: u64 = clockapi.sleep_ms(8)
+            }
+        } else {
+            ulib.sys(ulib.SYS_YIELD, 0, 0, 0)
+        }
+    } else {
+        s_idle_run = 0
+    }
+    if hbase.s_fired == 0 {
+        return hbase.MAXWD
+    }
+    return hbase.s_fired - 1
+}
+
+const AXN_BYTES: u64 = hostax.AXN_BYTES
+
+const AXN_NAME: u64 = hostax.AXN_NAME
+
+const AXN_NAMEMAX: u64 = hostax.AXN_NAMEMAX
+
+const AXN_ACT: u64 = hostax.AXN_ACT
+
+const AXN_ACTMAX: u64 = hostax.AXN_ACTMAX
+
+const AXN_MAX: u64 = hostax.AXN_MAX
+
+const AXR_WINDOW: u64 = hostax.AXR_WINDOW
+
+const AXR_LABEL: u64 = hostax.AXR_LABEL
+
+const AXR_BUTTON: u64 = hostax.AXR_BUTTON
+
+const AXR_CHECK: u64 = hostax.AXR_CHECK
+
+const AXR_ENTRY: u64 = hostax.AXR_ENTRY
+
+const AXR_PASSWORD: u64 = hostax.AXR_PASSWORD
+
+const AXR_LIST: u64 = hostax.AXR_LIST
+
+const AXR_TABLE: u64 = hostax.AXR_TABLE
+
+const AXR_TAB: u64 = hostax.AXR_TAB
+
+const AXR_MENUBAR: u64 = hostax.AXR_MENUBAR
+
+const AXR_CHOICE: u64 = hostax.AXR_CHOICE
+
+const AXR_SEPARATOR: u64 = hostax.AXR_SEPARATOR
+
+const AXR_SCROLLBAR: u64 = hostax.AXR_SCROLLBAR
+
+const AXR_MENU: u64 = hostax.AXR_MENU
+
+const AXR_DIALOG: u64 = hostax.AXR_DIALOG
+
+const AXR_SLIDER: u64 = hostax.AXR_SLIDER
+
+const AXS_ENABLED: u64 = hostax.AXS_ENABLED
+
+const AXS_FOCUSABLE: u64 = hostax.AXS_FOCUSABLE
+
+const AXS_FOCUSED: u64 = hostax.AXS_FOCUSED
+
+const AXS_HIDDEN: u64 = hostax.AXS_HIDDEN
+
+const AXS_CHECKED: u64 = hostax.AXS_CHECKED
+
+const AXS_PROTECTED: u64 = hostax.AXS_PROTECTED
+
+const AX_SIDE: u64 = 32
+
+static mut ax_buf: [u8; 21504] = [0 as u8; 21504]
+
+static mut ax_nm_wd: [u64; 32] = [0 as u64; 32]
+
+static mut ax_nm_p: [u64; 32] = [0 as u64; 32]
+
+static mut ax_ac_wd: [u64; 32] = [0 as u64; 32]
+
+static mut ax_ac_p: [u64; 32] = [0 as u64; 32]
+
+static mut ax_on: u64 = 0
+
+static mut ax_onpoll: u64 = 0
+
+static mut ax_hash: u64 = 0
+
+static mut ax_step: u64 = 0
+
+fn ax_side_get(tw: u64, tp: u64, i: u64) -> u64 {
+    var k: u64 = 0
+    while k < AX_SIDE {
+        if *((tw + k * 8) as *mut u64) == i + 1 {
+            return *((tp + k * 8) as *mut u64)
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+fn ax_role(i: u64) -> u64 {
+    let k: u64 = hwindow.g(i, hbase.D_KIND)
+    if k == hbase.K_LABEL {
+        return AXR_LABEL
+    }
+    if k == hbase.K_BUTTON || k == hbase.K_TILE {
+        return AXR_BUTTON
+    }
+    if k == hbase.K_CHECK {
+        return AXR_CHECK
+    }
+    if k == hbase.K_ENTRY || k == hbase.K_TEXTAREA {
+        if (hwindow.g(i, hbase.D_FLAGS) & (hbase.F_SECRET | hbase.F_PASSWORD)) != 0 {
+            return AXR_PASSWORD
+        }
+        return AXR_ENTRY
+    }
+    if k == hbase.K_LIST {
+        return AXR_LIST
+    }
+    if k == hbase.K_TABLE {
+        return AXR_TABLE
+    }
+    if k == hbase.K_TABS {
+        return AXR_TAB
+    }
+    if k == hbase.K_MENUBAR {
+        return AXR_MENUBAR
+    }
+    if k == hbase.K_CHOICE {
+        return AXR_CHOICE
+    }
+    if k == hbase.K_SEP {
+        return AXR_SEPARATOR
+    }
+    if k == hbase.K_SCROLL {
+        return AXR_SCROLLBAR
+    }
+    if k == hbase.K_SLIDER {
+        return AXR_SLIDER
+    }
+    return 0
+}
+
+fn ax_put(dst: u64, src: u64, max: u64) {
+    var k: u64 = 0
+    var end: bool = src == 0
+    while k < max {
+        var c: u8 = 0 as u8
+        if !end {
+            c = *((src + k) as *mut u8)
+
+            if c == 10 as u8 || c == 9 as u8 {
+                c = 0 as u8
+            }
+            if c == 0 as u8 {
+                end = true
+            }
+        }
+        if k + 1 == max {
+            c = 0 as u8
+        }
+        *((dst + k) as *mut u8) = c
+        k = k + 1
+    }
+}
+
+fn ax_clear(p: u64) {
+    var k: u64 = 0
+    while k < AXN_BYTES {
+        *((p + k) as *mut u64) = 0
+        k = k + 8
+    }
+}
+
+const AXP_BASE: u64 = hostax.AXP_BASE
+
+static mut ax_hooks: [u8; 16] = [0 as u8; 16]
+
+fn ax_hook_build() -> *mut fn(u64, u64, u64) -> u64 {
+    return ((&ax_hooks[0 as usize]) as u64) as *mut fn(u64, u64, u64) -> u64
+}
+
+fn ax_hook_press() -> *mut fn(u64) {
+    return (((&ax_hooks[0 as usize]) as u64) + 8) as *mut fn(u64)
+}
+
+fn ax_set_hooks(b: fn(u64, u64, u64) -> u64, p: fn(u64)) {
+    *ax_hook_build() = b
+    *ax_hook_press() = p
+}
+
+fn ax_build() -> u64 {
+    let b: u64 = (&ax_buf[0 as usize]) as u64
+    var n: u64 = 0
+    var w: u64 = 0
+    while w < hbase.nwn && n < AXN_MAX {
+        if hwindow.ng(w, hbase.N_H) != 0 {
+            let p: u64 = b + n * AXN_BYTES
+            ax_clear(p)
+            var r: u64 = AXR_WINDOW
+            if hwindow.ng(w, hbase.N_KIND) == hbase.NK_DLG {
+                r = AXR_DIALOG
+            } else if hwindow.ng(w, hbase.N_KIND) == hbase.NK_MENU {
+                r = AXR_MENU
+            }
+
+            let id: u64 = uisys.sys3w(hostwinp.WM_INFO, hwindow.ng(w, hbase.N_H),
+                hostwinp.WI_ID, 0)
+            *((p) as *mut u64) = r | (AXS_ENABLED << 8) | (w << 16)
+            *((p + 8) as *mut u64) = (hwindow.ng(w, hbase.N_W) & 0xFFFF) << 32
+                | ((hwindow.ng(w, hbase.N_HH) & 0xFFFF) << 48)
+            *((p + 16) as *mut u64) = id
+            ax_put(p + AXN_NAME, (&hbase.ax_wtitle[0 as usize]) as u64 + w * 40,
+                AXN_NAMEMAX)
+            n = n + 1
+        }
+        w = w + 1
+    }
+    var i: u64 = 0
+    while i < hbase.nwd && n < AXN_MAX {
+        let role: u64 = ax_role(i)
+        let wi: u64 = hwindow.g(i, hbase.D_WIN)
+        if role != 0 && wi < hbase.nwn && hwindow.ng(wi, hbase.N_H) != 0 {
+            let p: u64 = b + n * AXN_BYTES
+            ax_clear(p)
+            let fl: u64 = hwindow.g(i, hbase.D_FLAGS)
+            var st: u64 = 0
+            if (fl & hbase.F_OFF) == 0 {
+                st = st | AXS_ENABLED
+            }
+            if (fl & hbase.F_FOCUSABLE) != 0 {
+                st = st | AXS_FOCUSABLE
+            }
+            if hbase.s_focus == i + 1 {
+                st = st | AXS_FOCUSED
+            }
+            if (fl & hbase.F_HIDE) != 0 {
+                st = st | AXS_HIDDEN
+            }
+            var value: u64 = 0
+            if role == AXR_CHECK {
+                if hwindow.g(i, hbase.D_VAL) != 0 {
+                    st = st | AXS_CHECKED
+                    value = 1
+                }
+            } else if role == AXR_LIST || role == AXR_TABLE
+                || role == AXR_TAB || role == AXR_CHOICE
+                || role == AXR_SLIDER || role == AXR_MENUBAR {
+                value = hwindow.g(i, hbase.D_VAL)
+            }
+            let nm: u64 = ax_side_get((&ax_nm_wd[0 as usize]) as u64,
+                (&ax_nm_p[0 as usize]) as u64, i)
+            if role == AXR_PASSWORD {
+
+                st = st | AXS_PROTECTED
+                value = 0
+                ax_put(p + AXN_NAME, nm, AXN_NAMEMAX)
+            } else if nm != 0 {
+                ax_put(p + AXN_NAME, nm, AXN_NAMEMAX)
+            } else if role != AXR_LIST && role != AXR_TABLE {
+                ax_put(p + AXN_NAME, hwindow.g(i, hbase.D_TEXT), AXN_NAMEMAX)
+            }
+            ax_put(p + AXN_ACT, ax_side_get((&ax_ac_wd[0 as usize]) as u64,
+                (&ax_ac_p[0 as usize]) as u64, i), AXN_ACTMAX)
+            *((p) as *mut u64) = role | (st << 8) | (wi << 16) | (wi << 24)
+                | ((i & 0xFFFF) << 48)
+            *((p + 8) as *mut u64) = (hwindow.g(i, hbase.D_X) & 0xFFFF)
+                | ((hwindow.g(i, hbase.D_Y) & 0xFFFF) << 16)
+                | ((hwindow.g(i, hbase.D_W) & 0xFFFF) << 32)
+                | ((hwindow.g(i, hbase.D_H) & 0xFFFF) << 48)
+            *((p + 16) as *mut u64) = value
+            n = n + 1
+        }
+        i = i + 1
+    }
+    if *((&ax_hooks[0 as usize]) as *mut u64) != 0 && n < AXN_MAX {
+        let hb: fn(u64, u64, u64) -> u64 = *ax_hook_build()
+        n = n + hb(b + n * AXN_BYTES, n, AXN_MAX - n)
+    }
+    return n
+}
+
+fn ax_sum(n: u64) -> u64 {
+    let b: u64 = (&ax_buf[0 as usize]) as u64
+    var h: u64 = 0xCBF29CE484222325
+    var k: u64 = 0
+    while k < n * AXN_BYTES {
+        h = (h ^ *((b + k) as *mut u64)) *% 0x100000001B3
+        k = k + 8
+    }
+    return h ^ n
+}
+
+fn ax_flush() -> u64 {
+    if ax_on == 0 {
+        return 0
+    }
+    let n: u64 = ax_build()
+    let h: u64 = ax_sum(n)
+    if h == ax_hash {
+        return n
+    }
+    if ulib.bad(hostax.ax_begin()) {
+        return 0
+    }
+    let b: u64 = (&ax_buf[0 as usize]) as u64
+    var k: u64 = 0
+    while k < n {
+        var m: u64 = n - k
+        if m > 32 {
+            m = 32
+        }
+        let _t: u64 = hostax.ax_send(b + k * AXN_BYTES, m)
+        k = k + m
+    }
+    let _e: u64 = hostax.ax_end()
+    ax_hash = h
+    hbase.ax_n = n
+    hbase.ax_nflush = hbase.ax_nflush + 1
+    return n
+}
+
+fn ax_tick(changed: bool) {
+    ax_step = ax_step + 1
+    var fresh: bool = false
+    if ax_step >= ax_onpoll {
+
+        ax_onpoll = ax_step + 4
+        var v: u64 = 0
+        if hostax.ax_info(hostax.AXI_ON) == 1 {
+            v = 1
+        }
+        if v != ax_on {
+            ax_on = v
+            ax_hash = 0
+            fresh = v == 1
+        }
+    }
+    if ax_on == 0 {
+        return
+    }
+    if changed || fresh || (ax_step & 15) == 0 {
+        let _n: u64 = ax_flush()
+    }
+}
+
+fn ax_on_press(w: u64, i: u64) {
+    if i >= AXP_BASE {
+        if *(((&ax_hooks[0 as usize]) as u64 + 8) as *mut u64) != 0 {
+            hbase.ax_npress = hbase.ax_npress + 1
+            let hp: fn(u64) = *ax_hook_press()
+            hp(i)
+        }
+        return
+    }
+    if i >= hbase.nwd || hwindow.g(i, hbase.D_WIN) != w {
+        return
+    }
+    let fl: u64 = hwindow.g(i, hbase.D_FLAGS)
+    if (fl & (hbase.F_OFF | hbase.F_HIDE)) != 0 {
+        return
+    }
+    let k: u64 = hwindow.g(i, hbase.D_KIND)
+    if k == hbase.K_BUTTON || k == hbase.K_TILE {
+        hbase.ax_npress = hbase.ax_npress + 1
+        hwindow.dirty_wd(i)
+        hdraw.fire(i, k, 0, w)
+        return
+    }
+    if k == hbase.K_CHECK {
+        hbase.ax_npress = hbase.ax_npress + 1
+        hwindow.s(i, hbase.D_VAL, 1 - hwindow.g(i, hbase.D_VAL))
+        hwindow.dirty_wd(i)
+        hdraw.fire(i, hbase.K_CHECK, hwindow.g(i, hbase.D_VAL), w)
+    }
+}
