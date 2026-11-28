@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import alsa.osum
+import alsa.pcmtab
+
+export {
+    snd_config, snd_config_add, snd_config_copy, snd_config_delete, snd_config_get_id, snd_config_get_string,
+    snd_config_imake_integer, snd_config_search, snd_config_search_definition, snd_lib_error_set_handler,
+    snd_pcm_open, snd_pcm_open_lconf, snd_pcm_close, snd_pcm_nonblock, snd_pcm_set_params, snd_pcm_get_params,
+    snd_pcm_poll_descriptors_count, snd_pcm_poll_descriptors, snd_pcm_poll_descriptors_revents,
+    snd_pcm_avail_update, snd_pcm_delay, snd_pcm_writei, snd_pcm_readi, snd_pcm_start, snd_pcm_pause, snd_pcm_drain,
+    snd_pcm_recover, snd_pcm_state, snd_pcm_frames_to_bytes,
+    snd_pcm_hw_params_sizeof, snd_pcm_hw_params_any, snd_pcm_hw_params_get_channels_max,
+    snd_pcm_hw_params_set_rate_near, snd_pcm_hw_params_get_rate
+}
+
+const E_NODEV: i32 = -19
+const E_NOENT: i32 = -2
+const E_INVAL: i32 = -22
+const E_BUSY: i32 = -16
+const POLLIN: u16 = 1 as u16
+const POLLOUT: u16 = 4 as u16
+const MIN_BUFFER_FRAMES: u64 = 256
+const MIN_PERIOD_FRAMES: u64 = 64
+const MIN_PERIOD_US: u64 = 5000
+const USEC_PER_SEC: u64 = 1000000
+const PERIODS_PER_BUFFER: u64 = 4
+const PARAMS_BYTES: u64 = 64
+const PARAM_CHANNELS: usize = 0
+const PARAM_RATE: usize = 1
+const MAX_CHANNELS: u64 = 2
+const DEFAULT_RATE: u64 = 48000
+const PCM_STREAM_PLAYBACK: i32 = 0
+
+static mut config_stub: [u8; 8] = [0 as u8; 8]
+
+#[export_c]
+fn snd_config() -> u64 {
+    return 0 as u64
+}
+
+#[export_c]
+fn snd_config_add(root: u64, leaf: u64) -> i32 {
+    return 0
+}
+
+#[export_c]
+fn snd_config_copy(dst: u64, src: u64) -> i32 {
+    if dst != 0 as u64 {
+        rt.st64(dst, 0, (&config_stub[0 as usize]) as u64)
+    }
+    return 0
+}
+
+#[export_c]
+fn snd_config_delete(config: u64) -> i32 {
+    return 0
+}
+
+#[export_c]
+fn snd_config_get_id(config: u64, id: u64) -> i32 {
+    return E_NOENT
+}
+
+#[export_c]
+fn snd_config_get_string(config: u64, out: u64) -> i32 {
+    return E_NOENT
+}
+
+#[export_c]
+fn snd_config_imake_integer(config: u64, id: u64, value: i64) -> i32 {
+    return 0
+}
+
+#[export_c]
+fn snd_config_search(config: u64, key: u64, out: u64) -> i32 {
+    return E_NOENT
+}
+
+#[export_c]
+fn snd_config_search_definition(config: u64, base: u64, key: u64, out: u64) -> i32 {
+    return E_NOENT
+}
+
+#[export_c]
+fn snd_lib_error_set_handler(handler: u64) -> i32 {
+    return 0
+}
+
+fn open_pcm(handle_out: u64, stream: i32) -> i32 {
+    if stream != PCM_STREAM_PLAYBACK || !osum.ready() {
+        return E_NODEV
+    }
+    let i: usize = pcmtab.alloc()
+    if i >= pcmtab.MAX_PCM {
+        return E_BUSY
+    }
+    rt.st64(handle_out, 0, (i + 1) as u64)
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_open(handle_out: u64, name: u64, stream: i32, mode: i32) -> i32 {
+    return open_pcm(handle_out, stream)
+}
+
+#[export_c]
+fn snd_pcm_open_lconf(handle_out: u64, name: u64, stream: i32, mode: i32, config: u64) -> i32 {
+    return open_pcm(handle_out, stream)
+}
+
+#[export_c]
+fn snd_pcm_close(handle: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL
+    }
+    pcmtab.release(i)
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_nonblock(handle: u64, nonblock: i32) -> i32 {
+    return 0
+}
+
+fn period_us(i: usize) -> u64 {
+    var us: u64 = pcmtab.p_per[i] * USEC_PER_SEC / pcmtab.p_rate[i]
+    if us < MIN_PERIOD_US {
+        us = MIN_PERIOD_US
+    }
+    return us
+}
+
+fn open_kernel_stream(i: usize) -> i32 {
+    let id: i64 = osum.audopen(pcmtab.p_rate[i])
+    if id < 0 as i64 {
+        return E_BUSY
+    }
+    pcmtab.p_slot[i] = id as u64
+    return 0
+}
+
+fn open_timer(i: usize) -> i32 {
+    let fd: i64 = osum.timer_open()
+    if fd < 0 as i64 {
+        return E_NODEV
+    }
+    pcmtab.p_tfd[i] = fd
+    osum.timer_arm(fd, period_us(i))
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_set_params(handle: u64, format: i32, access: u32, channels: u32, rate: u32, resample: i32, latency_us: u32) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM || channels == 0 as u32 || channels > 8 as u32 {
+        return E_INVAL
+    }
+    if (format as u64) != pcmtab.FMT_S16 && (format as u64) != pcmtab.FMT_F32 {
+        return E_INVAL
+    }
+    if (rate as u64) < pcmtab.KERNEL_RATE_MIN || (rate as u64) > pcmtab.KERNEL_RATE_MAX {
+        return E_INVAL
+    }
+    if pcmtab.p_slot[i] != pcmtab.NOSLOT {
+        return E_BUSY
+    }
+    pcmtab.p_rate[i] = rate as u64
+    pcmtab.p_chan[i] = channels as u64
+    pcmtab.p_fmt[i] = format as u64
+    var buffer: u64 = (rate as u64) * (latency_us as u64) / USEC_PER_SEC
+    if buffer < MIN_BUFFER_FRAMES {
+        buffer = MIN_BUFFER_FRAMES
+    }
+    pcmtab.p_buf[i] = buffer
+    var period: u64 = buffer / PERIODS_PER_BUFFER
+    if period < MIN_PERIOD_FRAMES {
+        period = MIN_PERIOD_FRAMES
+    }
+    pcmtab.p_per[i] = period
+    let rc: i32 = open_kernel_stream(i)
+    if rc != 0 {
+        return rc
+    }
+    let tc: i32 = open_timer(i)
+    if tc != 0 {
+        return tc
+    }
+    pcmtab.p_state[i] = pcmtab.ST_PREPARED
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_get_params(handle: u64, buffer_size: u64, period_size: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL
+    }
+    if buffer_size != 0 as u64 {
+        rt.st64(buffer_size, 0, pcmtab.p_buf[i])
+    }
+    if period_size != 0 as u64 {
+        rt.st64(period_size, 0, pcmtab.p_per[i])
+    }
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_poll_descriptors_count(handle: u64) -> i32 {
+    return 1
+}
+
+#[export_c]
+fn snd_pcm_poll_descriptors(handle: u64, fds: u64, space: u32) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM || space < 1 as u32 || fds == 0 as u64 {
+        return E_INVAL
+    }
+    rt.st32(fds, 0, pcmtab.p_tfd[i] as u32)
+    rt.st16(fds, 2, POLLIN)
+    rt.st16(fds, 3, 0 as u16)
+    return 1
+}
+
+#[export_c]
+fn snd_pcm_poll_descriptors_revents(handle: u64, fds: u64, count: u32, revents: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL
+    }
+    osum.timer_clear(pcmtab.p_tfd[i])
+    if revents != 0 as u64 {
+        rt.st16(revents, 0, POLLOUT)
+    }
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_avail_update(handle: u64) -> i64 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL as i64
+    }
+    return pcmtab.avail(i) as i64
+}
+
+#[export_c]
+fn snd_pcm_delay(handle: u64, delay: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM || delay == 0 as u64 {
+        return E_INVAL
+    }
+    rt.st64(delay, 0, pcmtab.queued(i))
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_writei(handle: u64, buffer: u64, frames: u64) -> i64 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM || pcmtab.p_slot[i] == pcmtab.NOSLOT {
+        return E_INVAL as i64
+    }
+    return pcmtab.write_frames(i, buffer, frames)
+}
+
+#[export_c]
+fn snd_pcm_readi(handle: u64, buffer: u64, frames: u64) -> i64 {
+    return E_NODEV as i64
+}
+
+#[export_c]
+fn snd_pcm_start(handle: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL
+    }
+    pcmtab.p_paused[i] = 0 as u64
+    pcmtab.p_state[i] = pcmtab.ST_RUNNING
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_pause(handle: u64, enable: i32) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL
+    }
+    if enable != 0 {
+        pcmtab.p_paused[i] = 1 as u64
+        pcmtab.p_state[i] = pcmtab.ST_PAUSED
+    } else {
+        pcmtab.p_paused[i] = 0 as u64
+        pcmtab.p_state[i] = pcmtab.ST_RUNNING
+    }
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_drain(handle: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return E_INVAL
+    }
+    if pcmtab.p_slot[i] != pcmtab.NOSLOT {
+        osum.audset(osum.AS_END, pcmtab.p_slot[i])
+        pcmtab.p_slot[i] = pcmtab.NOSLOT
+    }
+    pcmtab.p_state[i] = pcmtab.ST_SETUP
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_recover(handle: u64, err: i32, silent: i32) -> i32 {
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_state(handle: u64) -> i32 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return 0
+    }
+    return pcmtab.p_state[i] as i32
+}
+
+#[export_c]
+fn snd_pcm_frames_to_bytes(handle: u64, frames: i64) -> i64 {
+    let i: usize = pcmtab.index_of(handle)
+    if i >= pcmtab.MAX_PCM {
+        return 0 as i64
+    }
+    return frames * (pcmtab.frame_bytes(i) as i64)
+}
+
+#[export_c]
+fn snd_pcm_hw_params_sizeof() -> u64 {
+    return PARAMS_BYTES
+}
+
+#[export_c]
+fn snd_pcm_hw_params_any(handle: u64, params: u64) -> i32 {
+    if params == 0 as u64 {
+        return E_INVAL
+    }
+    rt.mem_set(params, 0 as u8, PARAMS_BYTES as usize)
+    rt.st64(params, PARAM_CHANNELS, MAX_CHANNELS)
+    rt.st64(params, PARAM_RATE, DEFAULT_RATE)
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_hw_params_get_channels_max(params: u64, out: u64) -> i32 {
+    if params == 0 as u64 || out == 0 as u64 {
+        return E_INVAL
+    }
+    rt.st32(out, 0, rt.ld64(params, PARAM_CHANNELS) as u32)
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_hw_params_set_rate_near(handle: u64, params: u64, value: u64, dir: u64) -> i32 {
+    if params == 0 as u64 || value == 0 as u64 {
+        return E_INVAL
+    }
+    var rate: u64 = rt.ld32(value, 0) as u64
+    if rate < pcmtab.KERNEL_RATE_MIN {
+        rate = pcmtab.KERNEL_RATE_MIN
+    }
+    if rate > pcmtab.KERNEL_RATE_MAX {
+        rate = pcmtab.KERNEL_RATE_MAX
+    }
+    rt.st32(value, 0, rate as u32)
+    rt.st64(params, PARAM_RATE, rate)
+    if dir != 0 as u64 {
+        rt.st32(dir, 0, 0 as u32)
+    }
+    return 0
+}
+
+#[export_c]
+fn snd_pcm_hw_params_get_rate(params: u64, value: u64, dir: u64) -> i32 {
+    if params == 0 as u64 || value == 0 as u64 {
+        return E_INVAL
+    }
+    rt.st32(value, 0, rt.ld64(params, PARAM_RATE) as u32)
+    if dir != 0 as u64 {
+        rt.st32(dir, 0, 0 as u32)
+    }
+    return 0
+}

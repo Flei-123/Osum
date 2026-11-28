@@ -1,0 +1,44 @@
+# Audio for Linux-ABI programs and the per-app mixer
+
+## State before this work
+
+- Kernel: HD-Audio / AC97 driver (`kernel/drv/snd`), one software mixer (`kernel/drv/snd/mix.fi`): streams with own rate, volume, mute and pid, linear resampling, 16 bit stereo mix, clip counter.
+- Syscalls (Osum numbers, reachable from Linux-ABI processes too): `AUDGET 1850`, `AUDSET 1851`, `AUDWRITE 1852` (master stream, gated by `audio.play`), `AUDOPEN 1853` (new mixer stream), `AUDSEND 1854`, `AUDREAD 1855` (microphone).
+- No `/dev/snd`, no ALSA ioctls, no PulseAudio / PipeWire socket. The Alpine Firefox bundle has `libasound.so.2` (cubeb-alsa) and no `libpulse` in the image; cubeb tries pulse first, then alsa.
+- The Firn audio hub (`audio.hub`: devices, default + pin, per-app volume/mute, mic users) only fed the tray texts; nothing registered streams in it.
+
+## Decision
+
+- One mixer in the kernel stays the single place where per-app volume, mute and level live (it already owns the PCM data, so it is the only place that can meter and attenuate per stream without a copy).
+- Linux programs get sound through a `libasound.so.2` replacement written in Firn (`lib/alsa`, built with `firnc --shared`): the 34 symbols cubeb-alsa loads with `dlsym`, mapped to `AUDOPEN` / `AUDSEND`. Smallest working path: no new kernel device node, no ioctl emulation, no daemon.
+- A PulseAudio native-protocol server (for apps that only know libpulse) and `/dev/snd` emulation are NOT built. Revisit when an app that needs them is on the list.
+
+## Per-stream model (kernel)
+
+- 8 streams (was 4). Fields per stream: pid (owner process, 0 = system sounds), volume 0..100, mute, rate, peak since last read, frames written, underruns, free space.
+- Query: `AUDGET` with field `0x1000 + slot * 16 + kind`; kinds: 0 used, 1 pid, 2 volume, 3 muted, 4 rate, 5 peak (post volume, 16 bit magnitude, reading resets it), 6 frames written, 7 underruns, 8 free space (frames), 9 buffer size (frames).
+- Set: `AUDSET AS_SVOL (slot << 8 | pct)`, `AUDSET AS_SMUTE (slot << 8 | 0/1)`. Library: `lib/audio/appmix.fi` (`audio.appmix`).
+- Gate: `tools/audmixer/run.sh` (QEMU, HDA): per-stream gain, mute, peak, pid, eight streams, ninth refused, close frees the slot.
+
+## UI
+
+- Settings -> Sound lists every open stream with name (process name, or the first non-loader word of the command line for musl programs), a volume slider and a mute toggle (`kernel/user/setmixer.fi`, keys 1200..1217). Refresh once per second while the page is open.
+- Not done: the same list inside the tray speaker flyout (the quick-settings panel) and per-app level meters; output device choice (only one device exists today).
+
+## ALSA shim semantics (`lib/alsa`)
+
+- `snd_pcm_open("default")` playback only; capture returns -ENODEV. Opening fails with -ENODEV when the kernel has no audio device.
+- `snd_pcm_set_params`: formats S16_LE and FLOAT_LE, 1..8 channels (first two are played, mono is duplicated), 8..192 kHz; opens one kernel stream at the stream rate (the kernel resamples) and a periodic timerfd (period = buffer / 4, at least 5 ms) used as the poll descriptor.
+- `avail_update` = ALSA buffer size minus frames queued in the kernel stream, so latency stays at the size the client asked for; `delay` = queued frames; `writei` converts to s16 stereo and never queues more than `avail`.
+- `pause` stops feeding (what is already queued still plays, up to the requested latency); `drain` ends the stream (kernel plays the rest); `close` ends it too.
+- `snd_config` is a function symbol, only so that `dlsym` resolves; cubeb reads it as a non-null pointer and the config calls return "not found".
+- Gate: `tools/alsashim/run.sh <prep-firefox workdir>` (QEMU HDA + wav capture): a cubeb-style client plays a float sine, kernel counters and the captured wav are checked, a mutant with a slow period must fail.
+- `tools/linuxapps/prep-firefox.sh` now replaces the Alpine `libasound.so.2.0.0` by the shim in new workdirs. An existing workdir / published Firefox pack has to be rebuilt to carry it.
+
+## YouTube at the HP: what is known
+
+- No sound before: no audio backend for Firefox. Fixed in principle by the shim; not yet proven with the real Firefox on QEMU or the HP.
+- Codecs: no H.264/AAC decoder in the package; YouTube asks `itag=18` (H.264) first and the player stalls. Software VP9/AV1 decode is CPU heavy on the HP (fan).
+- Earlier measurement (report 20261128-190806): wayd about 80 % CPU for 13 s while the page builds (software WebRender), then Firefox idle because no data flows after the first `200`. A CPU profile during real playback is missing because the video never starts.
+- Levers, cheapest first: (1) make YouTube pick VP9/AV1 instead of the missing H.264 (`media.mp4.enabled=false` style prefs, check with a `MediaSource.isTypeSupported` probe page); (2) 720p / 30 fps default via extension-less user.js prefs where they exist; (3) hardware decode needs the Intel GPU work (roadmap r3), not now.
+- How to measure at the HP once a video plays: `/bin/ps` twice, 30 s apart, subtract the TICKS columns; the largest delta is the process that eats the CPU.

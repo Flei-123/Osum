@@ -6,6 +6,9 @@ set -uo pipefail
 WD=${1:?workdir}; HERE=$(cd "$(dirname "$0")" && pwd); mkdir -p "$WD/fx-root" "$WD/fxrun"; cd "$WD"
 tar -xzf /root/fremdquellen/alpine-minirootfs-3.24.2-x86_64.tar.gz -C fx-root && cp /etc/resolv.conf fx-root/etc/resolv.conf
 timeout 900 chroot fx-root /sbin/apk add --no-cache firefox font-dejavu > apk-fx.log 2>&1 || { tail -3 apk-fx.log; exit 1; }
+. "$HERE/../lib/firnenv.sh"
+rm -f fx-root/usr/lib/libasound.so.2.0.0
+FIRNLIB="$HERE/../../lib" "$FIRNC" --shared -o fx-root/usr/lib/libasound.so.2.0.0 "$HERE/../../lib/alsa/libasound.fi" || { echo "prep: libasound shim build failed"; exit 1; }
 if [ -n "${FX_STUB_SCUDO:-}" ]; then
     mkdir -p scudo-stub && echo 'int scudo_stub_marker = 1;' > scudo-stub/s.c
     cp fx-root/usr/lib/libscudo.so scudo-stub/libscudo.so.orig

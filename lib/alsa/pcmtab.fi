@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import alsa.osum
+
+export {
+    MAX_PCM, NOSLOT, ST_OPEN, ST_SETUP, ST_PREPARED, ST_RUNNING, ST_PAUSED,
+    FMT_S16, FMT_F32, KERNEL_RATE_MIN, KERNEL_RATE_MAX,
+    p_used, p_slot, p_rate, p_chan, p_fmt, p_buf, p_per, p_state, p_tfd, p_paused,
+    index_of, alloc, release, frame_bytes, queued, avail, write_frames, reopen
+}
+
+const MAX_PCM: usize = 4
+const NOSLOT: u64 = 99
+const ST_OPEN: u64 = 0
+const ST_SETUP: u64 = 1
+const ST_PREPARED: u64 = 2
+const ST_RUNNING: u64 = 3
+const ST_PAUSED: u64 = 6
+const FMT_S16: u64 = 2
+const FMT_F32: u64 = 14
+const KERNEL_RATE_MIN: u64 = 8000
+const KERNEL_RATE_MAX: u64 = 192000
+const STAGE_FRAMES: usize = 1024
+
+static mut p_used: [u64; 4] = [0 as u64; 4]
+static mut p_slot: [u64; 4] = [99 as u64; 4]
+static mut p_rate: [u64; 4] = [0 as u64; 4]
+static mut p_chan: [u64; 4] = [0 as u64; 4]
+static mut p_fmt: [u64; 4] = [0 as u64; 4]
+static mut p_buf: [u64; 4] = [0 as u64; 4]
+static mut p_per: [u64; 4] = [0 as u64; 4]
+static mut p_state: [u64; 4] = [0 as u64; 4]
+static mut p_tfd: [i64; 4] = [-1 as i64; 4]
+static mut p_paused: [u64; 4] = [0 as u64; 4]
+static mut stage: [u8; 4096] = [0 as u8; 4096]
+
+fn index_of(handle: u64) -> usize {
+    if handle == 0 as u64 || handle > MAX_PCM as u64 {
+        return MAX_PCM
+    }
+    let i: usize = (handle - 1 as u64) as usize
+    if p_used[i] == 0 as u64 {
+        return MAX_PCM
+    }
+    return i
+}
+
+fn alloc() -> usize {
+    var i: usize = 0
+    while i < MAX_PCM {
+        if p_used[i] == 0 as u64 {
+            p_used[i] = 1 as u64
+            p_slot[i] = NOSLOT
+            p_state[i] = ST_OPEN
+            p_paused[i] = 0 as u64
+            p_tfd[i] = -1 as i64
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_PCM
+}
+
+fn release(i: usize) {
+    if p_tfd[i] >= 0 as i64 {
+        osum.fd_close(p_tfd[i])
+        p_tfd[i] = -1 as i64
+    }
+    if p_slot[i] != NOSLOT {
+        osum.audset(osum.AS_END, p_slot[i])
+        p_slot[i] = NOSLOT
+    }
+    p_used[i] = 0 as u64
+}
+
+fn frame_bytes(i: usize) -> u64 {
+    if p_fmt[i] == FMT_F32 {
+        return p_chan[i] * 4 as u64
+    }
+    return p_chan[i] * 2 as u64
+}
+
+fn queued(i: usize) -> u64 {
+    if p_slot[i] == NOSLOT {
+        return 0 as u64
+    }
+    let space: i64 = osum.slot_field(p_slot[i], osum.SI_SPACE)
+    let size: i64 = osum.slot_field(p_slot[i], osum.SI_BUFFER)
+    if space < 0 as i64 || size <= space {
+        return 0 as u64
+    }
+    return (size - space) as u64
+}
+
+fn avail(i: usize) -> u64 {
+    if p_paused[i] != 0 as u64 {
+        return 0 as u64
+    }
+    let q: u64 = queued(i)
+    if q >= p_buf[i] {
+        return 0 as u64
+    }
+    return p_buf[i] - q
+}
+
+fn to_s16(v: f32) -> u32 {
+    var x: f32 = v * 32767.0f
+    if x > 32767.0f { x = 32767.0f }
+    if x < -32768.0f { x = -32768.0f }
+    let s: i32 = x as i32
+    if s < 0 {
+        return (s + 65536) as u32
+    }
+    return s as u32
+}
+
+fn sample_at(i: usize, src: u64, frame: usize, channel: usize) -> u32 {
+    let idx: usize = frame * (p_chan[i] as usize) + channel
+    if p_fmt[i] == FMT_F32 {
+        return to_s16(*((src + (idx as u64) * 4 as u64) as *mut f32))
+    }
+    return rt.ld16(src, idx) as u32
+}
+
+fn convert(i: usize, src: u64, frames: usize) {
+    let out: u64 = (&stage[0 as usize]) as u64
+    var f: usize = 0
+    while f < frames {
+        let left: u32 = sample_at(i, src, f, 0)
+        var right: u32 = left
+        if p_chan[i] >= 2 as u64 {
+            right = sample_at(i, src, f, 1)
+        }
+        rt.st16(out, f * 2, left as u16)
+        rt.st16(out, f * 2 + 1, right as u16)
+        f = f + 1
+    }
+}
+
+fn reopen(i: usize) -> bool {
+    let id: i64 = osum.audopen(p_rate[i])
+    if id < 0 as i64 {
+        return false
+    }
+    p_slot[i] = id as u64
+    return true
+}
+
+fn write_frames(i: usize, src: u64, frames: u64) -> i64 {
+    var room: u64 = avail(i)
+    if room > frames {
+        room = frames
+    }
+    var done: u64 = 0
+    while done < room {
+        var n: u64 = room - done
+        if n > STAGE_FRAMES as u64 {
+            n = STAGE_FRAMES as u64
+        }
+        convert(i, src + done * frame_bytes(i), n as usize)
+        var got: i64 = osum.audsend(p_slot[i], (&stage[0 as usize]) as u64, n)
+        if got < 0 as i64 && reopen(i) {
+            got = osum.audsend(p_slot[i], (&stage[0 as usize]) as u64, n)
+        }
+        if got < 0 as i64 {
+            if done == 0 as u64 {
+                return got
+            }
+            return done as i64
+        }
+        done = done + got as u64
+        if (got as u64) < n {
+            room = done
+        }
+    }
+    if done == 0 as u64 {
+        return -11 as i64
+    }
+    p_state[i] = ST_RUNNING
+    return done as i64
+}
