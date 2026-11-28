@@ -84,8 +84,8 @@ rc=$(lauf s1 "opk show /dsrc/typedrv-1.opk;opk build /rez/typebogus.rezept -o /r
 hat "$OUT/s1.txt" "type driver" "show prints the type"
 hat "$OUT/s1.txt" "opk: unknown package type in the recipe: bogus" "guest build refuses an unknown type"
 tr -d '\r' < "$OUT/s1.txt" > "$OUT/s1.clean"
-grep -qax "/rez/knownout.opk" "$OUT/s1.clean" && ok "guest build accepts a known type" || bad "guest build accepts a known type"
-grep -qax "/rez/bogusout.opk" "$OUT/s1.clean" && bad "refused build leaves no file" || ok "refused build leaves no file"
+grep -qaE "^/rez/knownout.opk *$" "$OUT/s1.clean" && ok "guest build accepts a known type" || bad "guest build accepts a known type"
+grep -qaE "^/rez/bogusout.opk *$" "$OUT/s1.clean" && bad "refused build leaves no file" || ok "refused build leaves no file"
 
 echo
 echo "=================================================================="
