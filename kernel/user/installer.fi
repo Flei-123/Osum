@@ -64,6 +64,9 @@ static mut k_a_pw2: [u8; 19] = "installer.acct.pw2\0"
 static mut k_a_hname: [u8; 25] = "installer.acct.hint.name\0"
 static mut k_a_hpw: [u8; 23] = "installer.acct.hint.pw\0"
 static mut k_a_hsame: [u8; 25] = "installer.acct.hint.same\0"
+static mut k_a_hbad: [u8; 24] = "installer.acct.hint.bad\0"
+static mut k_a_hres: [u8; 29] = "installer.acct.hint.reserved\0"
+static mut k_a_hnopw: [u8; 25] = "installer.acct.hint.nopw\0"
 static mut k_a_hok: [u8; 23] = "installer.acct.hint.ok\0"
 static mut k_a_hroot: [u8; 25] = "installer.acct.hint.root\0"
 static mut a_acct_name: [u8; 9] = "account=\0"
@@ -154,6 +157,12 @@ static mut k_s_account: [u8; 24] = "installer.step.account\0\0"
 static mut k_f_cause: [u8; 21] = "installer.fail.cause\0"
 static mut k_f_code: [u8; 21] = "installer.fail.code\0\0"
 static mut k_f_step: [u8; 21] = "installer.fail.step\0\0"
+static mut k_f_src: [u8; 19] = "installer.fail.src\0"
+static mut k_f_dst: [u8; 19] = "installer.fail.dst\0"
+static mut k_f_sector: [u8; 23] = "installer.fail.sector\0\0"
+static mut k_f_tries: [u8; 21] = "installer.fail.tries\0"
+static mut k_f_log: [u8; 19] = "installer.fail.log\0"
+static mut failed_dev: [u8; 40] = [0 as u8; 40]
 static mut k_s_check: [u8; 22] = "installer.step.check\0\0"
 const ST_ACCOUNT: u64 = 10
 const DISK_ATTEMPTS: u64 = 3
@@ -955,8 +964,26 @@ fn build_dual_rows() {
     }
 }
 
+const NAME_COPY_MAX: u64 = 39
+
+static mut a_lname: [u8; 40] = [0 as u8; 40]
+
 fn acct_name() -> u64 {
-    return fuiscene.entry_text(K_ACCT_NAME)
+    let raw: u64 = fuiscene.entry_text(K_ACCT_NAME)
+    if raw == 0 {
+        return 0
+    }
+    var i: u64 = 0
+    while i < NAME_COPY_MAX && *((raw + i) as *mut u8) != 0 as u8 {
+        var c: u8 = *((raw + i) as *mut u8)
+        if c >= 65 as u8 && c <= 90 as u8 {
+            c = c + 32 as u8
+        }
+        a_lname[i as usize] = c
+        i = i + 1
+    }
+    a_lname[i as usize] = 0 as u8
+    return (&a_lname[0 as usize]) as u64
 }
 
 fn acct_pw1() -> u64 {
@@ -967,44 +994,121 @@ fn acct_pw2() -> u64 {
     return fuiscene.entry_text(K_ACCT_PW2)
 }
 
+const STAGE_NAME_EMPTY: u64 = 0
+const STAGE_PASSWORD_SHORT: u64 = 1
+const STAGE_MISMATCH: u64 = 2
+const STAGE_OK: u64 = 3
+const STAGE_NO_PASSWORD: u64 = 4
+const STAGE_NAME_BAD: u64 = 5
+const STAGE_NAME_RESERVED: u64 = 6
+
 fn account_stage() -> u64 {
-    if acct_name() == 0 || acct_pw1() == 0 || acct_pw2() == 0 {
-        return 0
+    if acct_name() == 0 {
+        return STAGE_NAME_EMPTY
+    }
+    if instaccount.name_reserved(acct_name()) {
+        return STAGE_NAME_RESERVED
     }
     if !instaccount.name_ok(acct_name()) {
-        return 0
+        return STAGE_NAME_BAD
+    }
+    if acct_pw1() == 0 && acct_pw2() == 0 {
+        return STAGE_NO_PASSWORD
+    }
+    if acct_pw1() == 0 || acct_pw2() == 0 {
+        return STAGE_MISMATCH
     }
     if !instaccount.pass_ok(acct_pw1()) {
-        return 1
+        return STAGE_PASSWORD_SHORT
     }
     if !ulib.streq(acct_pw1(), acct_pw2()) {
-        return 2
+        return STAGE_MISMATCH
     }
-    return 3
+    return STAGE_OK
 }
 
 fn account_valid() -> bool {
     if account_on == 0 {
         return true
     }
-    return account_stage() == 3
+    let st: u64 = account_stage()
+    return st == STAGE_OK || st == STAGE_NO_PASSWORD
+}
+
+fn append_io_detail() {
+    let side: u64 = instkern.error_side()
+    if side == 0 || instfail.reason() == instfail.R_ACCOUNT {
+        return
+    }
+    b_c(32)
+    b_c(40)
+    if side == instkern.SIDE_SOURCE {
+        b_s(msg.get(ptr((&k_f_src[0 as usize]) as u64)))
+        b_c(32)
+        b_s(ptr((&d_source[0 as usize]) as u64))
+    } else {
+        b_s(msg.get(ptr((&k_f_dst[0 as usize]) as u64)))
+        b_c(32)
+        b_s(ptr((&failed_dev[0 as usize]) as u64))
+    }
+    b_c(44)
+    b_c(32)
+    b_s(msg.get(ptr((&k_f_sector[0 as usize]) as u64)))
+    b_c(32)
+    b_n(instkern.error_lba())
+    if instkern.error_errno() != 0 {
+        b_c(44)
+        b_c(32)
+        b_s(errname.name_of(instkern.error_errno()))
+    }
+    b_c(44)
+    b_c(32)
+    b_n(instkern.error_retries())
+    b_c(32)
+    b_s(msg.get(ptr((&k_f_tries[0 as usize]) as u64)))
+    b_c(41)
+}
+
+fn account_hint_key(st: u64) -> u64 {
+    if account_noroot != 0 {
+        return ptr((&k_a_hroot[0 as usize]) as u64)
+    }
+    if st == STAGE_NAME_EMPTY {
+        return ptr((&k_a_hname[0 as usize]) as u64)
+    }
+    if st == STAGE_NAME_BAD {
+        return ptr((&k_a_hbad[0 as usize]) as u64)
+    }
+    if st == STAGE_NAME_RESERVED {
+        return ptr((&k_a_hres[0 as usize]) as u64)
+    }
+    if st == STAGE_PASSWORD_SHORT {
+        return ptr((&k_a_hpw[0 as usize]) as u64)
+    }
+    if st == STAGE_MISMATCH {
+        return ptr((&k_a_hsame[0 as usize]) as u64)
+    }
+    if st == STAGE_NO_PASSWORD {
+        return ptr((&k_a_hnopw[0 as usize]) as u64)
+    }
+    return ptr((&k_a_hok[0 as usize]) as u64)
 }
 
 fn build_account_line() {
     b_start((&a_line[0 as usize]) as u64, 200)
-    let st: u64 = account_stage()
-    if account_noroot != 0 {
-        b_s(msg.get(ptr((&k_a_hroot[0 as usize]) as u64)))
-    } else if st == 0 {
-        b_s(msg.get(ptr((&k_a_hname[0 as usize]) as u64)))
-    } else if st == 1 {
-        b_s(msg.get(ptr((&k_a_hpw[0 as usize]) as u64)))
-    } else if st == 2 {
-        b_s(msg.get(ptr((&k_a_hsame[0 as usize]) as u64)))
-    } else {
-        b_s(msg.get(ptr((&k_a_hok[0 as usize]) as u64)))
-    }
+    b_s(msg.get(account_hint_key(account_stage())))
     b_end()
+}
+
+fn account_hint_label(parent: usize) -> usize {
+    let st: u64 = account_stage()
+    if account_noroot == 0 && st == STAGE_OK {
+        return fuiscene.label(parent, (&a_line[0 as usize]) as u64)
+    }
+    if st == STAGE_NO_PASSWORD {
+        return fuiscene.label_warning(parent, (&a_line[0 as usize]) as u64)
+    }
+    return fuiscene.label_error(parent, (&a_line[0 as usize]) as u64)
 }
 
 fn kbd_text() {
@@ -1388,6 +1492,7 @@ fn open_reason(result: u64, default_reason: u64) -> u64 {
 
 fn run_install(dev: u64, wstat: u64, w_step: u64) -> bool {
     instfail.note(instfail.R_NONE, 0, 0)
+    ulib.strncpy((&failed_dev[0 as usize]) as u64, dev, 39)
     if wunlock.protected(dev) {
         instfail.note(instfail.R_PROTECTED, 0, 0)
         return false
@@ -2117,7 +2222,11 @@ fn build() {
         }
         let _e: usize = fuiscene.label(col, (&esp_row[0 as usize]) as u64)
     }
-    let _s: usize = fuiscene.label(col, (&line_buf[0 as usize]) as u64)
+    if finished == 2 {
+        let _s: usize = fuiscene.label_wrap(col, (&line_buf[0 as usize]) as u64, 5)
+    } else {
+        let _s: usize = fuiscene.label(col, (&line_buf[0 as usize]) as u64)
+    }
     if d_shrink_run != 0 {
         let _sp: usize = fuiscene.progress(col, BW - 16, d_shrink_pct)
     }
@@ -2175,7 +2284,7 @@ fn build() {
             let _ch: usize = fuiscene.label(col, (&crypt_line[0 as usize]) as u64)
         }
     }
-    let _kh: usize = fuiscene.label(col, (&a_line[0 as usize]) as u64)
+    let _kh: usize = account_hint_label(col)
 
     let t_search: u64 = msg.get(ptr((&k_refresh[0 as usize]) as u64))
     let t_go: u64 = way_button_text()
@@ -2468,6 +2577,10 @@ fn u_start(args: u64) -> u64 {
                 b_n(instkern.error_at())
                 b_c(47)
                 b_n(instfail.detail())
+                append_io_detail()
+                b_c(46)
+                b_c(32)
+                b_s(msg.get(ptr((&k_f_log[0 as usize]) as u64)))
                 b_end()
             } else {
                 build_status()

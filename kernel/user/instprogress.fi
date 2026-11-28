@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import instkern
+
+export { copy_reporting }
+
+const CLOCK_MONOTONIC: u64 = 1
+const SYS_CLOCK_GETTIME: u64 = 228
+const REPORT_INTERVAL_MS: u64 = 10000
+const CHUNKS_PER_TURN: u64 = 64
+const SECTORS_PER_MIB: u64 = 2048
+
+static mut S_PROGRESS: [u8; 18] = "install: copying \0"
+static mut S_PERCENT: [u8; 4] = "% (\0"
+static mut S_SLASH: [u8; 8] = " MiB / \0"
+static mut S_TAIL: [u8; 10] = " MiB), t=\0"
+static mut S_SECONDS: [u8; 4] = "s, \0"
+static mut S_RETRIES: [u8; 21] = "install: io retries=\0"
+static mut S_RATE: [u8; 7] = " MiB/s\0"
+
+fn now_ms() -> u64 {
+    var ts: [u64; 2] = [0 as u64; 2]
+    if ulib.bad(ulib.sys(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC, (&ts[0 as usize]) as u64, 0)) {
+        return 0
+    }
+    return ts[0 as usize] * 1000 + ts[1 as usize] / 1000000
+}
+
+fn report(done_sectors: u64, total_sectors: u64, elapsed_ms: u64) {
+    ulib.say((&S_PROGRESS[0 as usize]) as u64)
+    ulib.sayu(instkern.progress_permille() / 10)
+    ulib.say((&S_PERCENT[0 as usize]) as u64)
+    ulib.sayu(done_sectors / SECTORS_PER_MIB)
+    ulib.say((&S_SLASH[0 as usize]) as u64)
+    ulib.sayu(total_sectors / SECTORS_PER_MIB)
+    ulib.say((&S_TAIL[0 as usize]) as u64)
+    ulib.sayu(elapsed_ms / 1000)
+    ulib.say((&S_SECONDS[0 as usize]) as u64)
+    var rate: u64 = 0
+    if elapsed_ms != 0 {
+        rate = done_sectors / SECTORS_PER_MIB * 1000 / elapsed_ms
+    }
+    ulib.sayu(rate)
+    ulib.say((&S_RATE[0 as usize]) as u64)
+    ulib.nl()
+}
+
+fn copy_reporting(dst_fd: u64, src_fd: u64, ofs_start: u64, src_sect: u64) -> bool {
+    let t0: u64 = now_ms()
+    report(0, src_sect, 0)
+    var last: u64 = t0
+    instkern.copy_begin(dst_fd, src_fd, ofs_start, src_sect)
+    while true {
+        let r: u64 = instkern.copy_step(CHUNKS_PER_TURN)
+        if r == instkern.COPY_ERROR {
+            return false
+        }
+        if r == instkern.COPY_DONE {
+            break
+        }
+        let now: u64 = now_ms()
+        if now - last >= REPORT_INTERVAL_MS {
+            last = now
+            report(instkern.copy_position(), src_sect, now - t0)
+        }
+    }
+    if instkern.total_retries() != 0 {
+        ulib.say((&S_RETRIES[0 as usize]) as u64)
+        ulib.sayu(instkern.total_retries())
+        ulib.nl()
+    }
+    return true
+}

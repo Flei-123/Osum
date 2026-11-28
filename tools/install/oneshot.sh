@@ -61,9 +61,9 @@ rm -f "$OUT/$NAME.txt"
 : > "$OUT/$NAME.txt"
 
 if [ "$WIE" = roh ]; then
-    ROHDISK=(-drive "file=$OUT/ziel.img,format=raw,if=ide,index=0")
+    ROHDISK=(-drive "file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw,if=ide,index=0")
     if [ "${OTA_DRIVE:-ide}" = ahci ]; then
-        ROHDISK=(-device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$OUT/ziel.img,format=raw"
+        ROHDISK=(-device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw${OTA_DRIVE_OPTS:-}"
                  -device ide-hd,drive=hd0,bus=ahci0.0)
     fi
     ZEILE="$BASIS"
@@ -77,9 +77,9 @@ if [ "$WIE" = roh ]; then
         -device isa-debug-exit,iobase=0xf4,iosize=0x04
     rc=$?
 elif [ "$WIE" = iso ]; then
-    ISODISK=(-drive "file=$OUT/ziel.img,format=raw,if=ide,index=0")
+    ISODISK=(-drive "file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw,if=ide,index=0${OTA_DRIVE_OPTS:-}")
     if [ "${OTA_DRIVE:-ide}" = ahci ]; then
-        ISODISK=(-device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$OUT/ziel.img,format=raw"
+        ISODISK=(-device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw${OTA_DRIVE_OPTS:-}"
                  -device ide-hd,drive=hd0,bus=ahci0.0)
     fi
     ZEILE="$BASIS modfs modcrc=$CRC"
@@ -125,10 +125,10 @@ else
     VARS="$OUT/$NAME.vars.fd"
     cp -f /usr/share/OVMF/OVMF_VARS.fd "$VARS" 2>/dev/null || true
     if [ "${OTA_DRIVE:-ide}" = ahci ]; then
-        DISKARGS=(-device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$OUT/ziel.img,format=raw"
+        DISKARGS=(-device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw"
                   -device ide-hd,drive=hd0,bus=ahci0.0)
     else
-        DISKARGS=(-drive "file=$OUT/ziel.img,format=raw,if=ide,index=0")
+        DISKARGS=(-drive "file=${OTA_DRIVE_PREFIX:-}$OUT/ziel.img,format=raw,if=ide,index=0")
     fi
     ARGS=(-machine pc -cpu "$CPU" -m "$MEM" -display none -no-reboot "${RTCARGS[@]}"
           -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF"

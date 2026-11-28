@@ -12,6 +12,7 @@ implementation of the format) and fails unless
   * /users/ holds nothing but root/ and the live user's home,
   * /etc/autologin names the live user,
   * /etc/jarvis/permissions.conf carries no server= and switches everything off,
+  * no /etc/jarvis/device.key and no /etc/wlan.conf (bridge pairing and Wi-Fi secrets)
   * the name "justin" appears in none of those files.
 
 Given a whole USB image (.img) it takes the root.img from the EFI partition
@@ -129,6 +130,9 @@ def main(argv):
         al = (read(fs, '/etc/autologin') or '').split()
         if al[:1] != [live]:
             bad.append('/etc/autologin says %r, want %r' % (al[:1], live))
+        for secret in ('/etc/jarvis/device.key', '/etc/wlan.conf'):
+            if read(fs, secret) is not None:
+                bad.append('%s is in the public image' % secret)
         rc = read(fs, '/etc/jarvis/permissions.conf')
         if rc is None:
             bad.append('/etc/jarvis/permissions.conf missing')

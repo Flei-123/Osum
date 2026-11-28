@@ -9,6 +9,7 @@ import libc.io
 import dcrypt
 import instbios
 import libc.regio
+import libc.clockapi
 import power.standbylayout
 
 export {
@@ -20,6 +21,7 @@ export {
     plan_esp_start, plan_esp_end, plan_ofs_start, plan_ofs_end,
     plan_fits, check_source,
     step_nr, step_count, progress_permille, error_at, rewritten,
+    error_errno, error_lba, error_retries, error_side, total_retries, SIDE_SOURCE, SIDE_TARGET,
     F_NONE, F_OPEN, F_READ, F_WRITE, F_NO_OFS, F_SMALL, F_MAP, F_NO_KERNEL, kernel_ready,
     S_GPT, S_ESP, S_COPY, S_GROW, S_BOOT, S_DONE
 }
@@ -156,40 +158,96 @@ fn crc_of(p: u64, len: u64) -> u64 {
     return crc_end(crc_feed(crc_start(), p, len))
 }
 
-fn raw_read(fd: u64, lba: u64, at: u64, n: u64) -> bool {
-    let w: u64 = ulib.sys(ulib.SYS_SEEK, fd, lba * BS, ulib.SEEK_SET)
-    if ulib.bad(w) {
-        st_error = F_READ
-        return false
+const IO_ATTEMPTS: u64 = 6
+const IO_RETRY_PAUSE_MS: u64 = 250
+const SIDE_NONE: u64 = 0
+const SIDE_SOURCE: u64 = 1
+const SIDE_TARGET: u64 = 2
+
+static mut st_errno: u64 = 0
+static mut st_fail_lba: u64 = 0
+static mut st_retries: u64 = 0
+static mut st_total_retries: u64 = 0
+static mut st_side: u64 = 0
+
+fn note_io_failure(rc: u64, lba: u64) {
+    st_errno = 0
+    if ulib.bad(rc) {
+        st_errno = 0 -% rc
     }
+    st_fail_lba = lba
+}
+
+fn raw_read(fd: u64, lba: u64, at: u64, n: u64) -> bool {
     var got: u64 = 0
+    var attempt: u64 = 0
     while got < n {
-        let r: u64 = ulib.sys(ulib.SYS_READ, fd, at + got, n - got)
-        if ulib.bad(r) || r == 0 {
+        let w: u64 = ulib.sys(ulib.SYS_SEEK, fd, lba * BS + got, ulib.SEEK_SET)
+        var r: u64 = w
+        if !ulib.bad(w) {
+            r = ulib.sys(ulib.SYS_READ, fd, at + got, n - got)
+        }
+        if !ulib.bad(r) && r != 0 {
+            got = got + r
+            continue
+        }
+        note_io_failure(r, lba + got / BS)
+        attempt = attempt + 1
+        if r == 0 || attempt >= IO_ATTEMPTS {
+            st_retries = attempt
             st_error = F_READ
             return false
         }
-        got = got + r
+        st_total_retries = st_total_retries + 1
+        clockapi.sleep_ms(IO_RETRY_PAUSE_MS * attempt)
     }
     return true
 }
 
 fn raw_write(fd: u64, lba: u64, at: u64, n: u64) -> bool {
-    let w: u64 = ulib.sys(ulib.SYS_SEEK, fd, lba * BS, ulib.SEEK_SET)
-    if ulib.bad(w) {
-        st_error = F_WRITE
-        return false
-    }
     var done: u64 = 0
+    var attempt: u64 = 0
     while done < n {
-        let r: u64 = ulib.sys(ulib.SYS_WRITE, fd, at + done, n - done)
-        if ulib.bad(r) || r == 0 {
+        let w: u64 = ulib.sys(ulib.SYS_SEEK, fd, lba * BS + done, ulib.SEEK_SET)
+        var r: u64 = w
+        if !ulib.bad(w) {
+            r = ulib.sys(ulib.SYS_WRITE, fd, at + done, n - done)
+        }
+        if !ulib.bad(r) && r != 0 {
+            done = done + r
+            continue
+        }
+        note_io_failure(r, lba + done / BS)
+        attempt = attempt + 1
+        if attempt >= IO_ATTEMPTS {
+            st_retries = attempt
             st_error = F_WRITE
             return false
         }
-        done = done + r
+        st_total_retries = st_total_retries + 1
+        clockapi.sleep_ms(IO_RETRY_PAUSE_MS * attempt)
     }
     return true
+}
+
+fn error_errno() -> u64 {
+    return st_errno
+}
+
+fn error_lba() -> u64 {
+    return st_fail_lba
+}
+
+fn error_retries() -> u64 {
+    return st_retries
+}
+
+fn error_side() -> u64 {
+    return st_side
+}
+
+fn total_retries() -> u64 {
+    return st_total_retries
 }
 
 static mut cry_on: u64 = 0
@@ -1062,6 +1120,10 @@ static mut cp_pos: u64 = 0
 fn copy_begin(dst_fd: u64, src_fd: u64, ofs_start: u64, src_sect: u64) {
     st_step = S_COPY
     st_permille = 0
+    st_errno = 0
+    st_retries = 0
+    st_total_retries = 0
+    st_side = SIDE_NONE
     cp_zfd = dst_fd
     cp_qfd = src_fd
     cp_start = ofs_start
@@ -1079,9 +1141,11 @@ fn copy_step(max_chunks: u64) -> u64 {
             n = cp_total - cp_pos
         }
         if !read_at(cp_qfd, cp_pos, buffer, n * BS) {
+            st_side = SIDE_SOURCE
             return COPY_ERROR
         }
         if !write_checked(cp_zfd, cp_start + cp_pos, buffer, n * BS) {
+            st_side = SIDE_TARGET
             return COPY_ERROR
         }
         cp_pos = cp_pos + n
