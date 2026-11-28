@@ -32,6 +32,10 @@ as a supervised service whenever a NIC is present (`nic`), unless the boot word
 
 `local` = link-local only after 30 s without lease; `failed` reasons: `no-client`, `set-failed`.
 
+## Readers: `lib/netd/netstatus.fi`
+
+`netstatus.load()` parses `/run/net.state` (`phase`, `address`, `mask`, `gateway`, `link`, `mode_is`, `needs_password`, `raw_text`). `netstatus.ui_state(kernel_state)` returns the kernel link state (0 no carrier, 1 no address, 2 no route, 3 online) corrected by netd: `nolink` is 0, and while netd is `addressing` or `failed` without a real (non link-local) address the UI shows 1 instead of 2. Without a state file the kernel value is returned unchanged. Consumers: `qsnet` (control center), `jarvisd` diagnose; taskbar `tbstatus` and `glogin` still read the kernel value.
+
 ## Modules
 
-`lib/netd/{kernelnet,confile,state,child,resolv,netedit}.fi`, `lib/netconf/addr.fi` (link-local test shared with the kernel), `kernel/user/netdwlan.fi`, program `kernel/user/netd.fi`, boot word group `kernel/lib/modes/words_net.fi`.
+`lib/netd/{kernelnet,confile,state,netphase,netstatus,child,resolv,netedit}.fi`, `lib/netconf/addr.fi` (link-local test shared with the kernel), `kernel/user/netdwlan.fi`, program `kernel/user/netd.fi`, boot word group `kernel/lib/modes/words_net.fi`.

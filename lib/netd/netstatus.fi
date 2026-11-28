@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.kcall
+import libc.text
+import netconf.addr
+import netd.netphase
+
+export {
+    load, load_path, phase, link, address, mask, gateway, mode_is, reason_is,
+    needs_password, raw_text, raw_length, ui_state, settle,
+}
+
+const BUF_MAX: u64 = 400
+const ERRNO_FLOOR: u64 = 0xFFFFFFFFFFFFF000
+const NEWLINE: u64 = 10
+const DOT: u64 = 46
+const ZERO_CHAR: u64 = 48
+const NINE_CHAR: u64 = 57
+const UI_NO_CARRIER: u64 = 0
+const UI_NO_ADDRESS: u64 = 1
+const PHASE_UNKNOWN: u64 = 99
+
+static mut K_STATE: [u8; 7] = "state=\0"
+static mut K_MODE: [u8; 6] = "mode=\0"
+static mut K_LINK: [u8; 6] = "link=\0"
+static mut K_IP: [u8; 4] = "ip=\0"
+static mut K_MASK: [u8; 6] = "mask=\0"
+static mut K_GATEWAY: [u8; 9] = "gateway=\0"
+static mut K_REASON: [u8; 8] = "reason=\0"
+static mut V_NEEDS_PASSWORD: [u8; 20] = "wlan-needs-password\0"
+
+static mut buf: [u8; 400] = [0 as u8; 400]
+static mut buf_len: u64 = 0
+static mut loaded_phase: u64 = 99
+
+fn byte_at(p: u64) -> u64 {
+    return (*(p as *mut u8)) as u64
+}
+
+fn buf_base() -> u64 {
+    return (&buf[0 as usize]) as u64
+}
+
+fn raw_text() -> u64 {
+    return buf_base()
+}
+
+fn raw_length() -> u64 {
+    return buf_len
+}
+
+fn line_value(key: u64) -> u64 {
+    let key_len: u64 = text.length(key)
+    var at: u64 = 0
+    while at < buf_len {
+        let line: u64 = buf_base() + at
+        if text.equal_n(line, key, key_len) && at + key_len <= buf_len {
+            return line + key_len
+        }
+        while at < buf_len && byte_at(buf_base() + at) != NEWLINE {
+            at = at + 1
+        }
+        at = at + 1
+    }
+    return 0
+}
+
+fn value_is(key: u64, word: u64) -> bool {
+    let value: u64 = line_value(key)
+    if value == 0 {
+        return false
+    }
+    let n: u64 = text.length(word)
+    if !text.equal_n(value, word, n) {
+        return false
+    }
+    let after: u64 = byte_at(value + n)
+    return after == NEWLINE || after == 0
+}
+
+fn value_address(key: u64) -> u64 {
+    var at: u64 = line_value(key)
+    if at == 0 {
+        return 0
+    }
+    var addr: u64 = 0
+    var part: u64 = 0
+    while part < 4 {
+        var octet: u64 = 0
+        var digits: u64 = 0
+        while byte_at(at) >= ZERO_CHAR && byte_at(at) <= NINE_CHAR && digits < 3 {
+            octet = octet * 10 + (byte_at(at) - ZERO_CHAR)
+            at = at + 1
+            digits = digits + 1
+        }
+        if digits == 0 || octet > 255 {
+            return 0
+        }
+        addr = (addr << 8) | octet
+        part = part + 1
+        if part < 4 {
+            if byte_at(at) != DOT {
+                return 0
+            }
+            at = at + 1
+        }
+    }
+    return addr
+}
+
+fn parse_phase() -> u64 {
+    var p: u64 = netphase.P_OFF
+    while p <= netphase.P_FAILED {
+        if value_is((&K_STATE[0 as usize]) as u64, netphase.phase_name(p)) {
+            return p
+        }
+        p = p + 1
+    }
+    return PHASE_UNKNOWN
+}
+
+fn load() -> bool {
+    return load_path((&netphase.STATE_PATH[0 as usize]) as u64)
+}
+
+fn failed(r: u64) -> bool {
+    return r >= ERRNO_FLOOR
+}
+
+fn read_all(fd: u64) -> u64 {
+    var n: u64 = 0
+    while n < BUF_MAX - 1 {
+        let r: u64 = kcall.sys3(kcall.SYS_READ, fd, buf_base() + n, BUF_MAX - 1 - n)
+        if failed(r) || r == 0 {
+            break
+        }
+        n = n + r
+    }
+    return n
+}
+
+fn load_path(path: u64) -> bool {
+    loaded_phase = PHASE_UNKNOWN
+    buf_len = 0
+    let fd: u64 = kcall.sys3(kcall.SYS_OPEN, path, 0, 0)
+    if failed(fd) {
+        return false
+    }
+    let n: u64 = read_all(fd)
+    kcall.sys1(kcall.SYS_CLOSE, fd)
+    if n == 0 {
+        return false
+    }
+    buf[n as usize] = 0 as u8
+    buf_len = n
+    loaded_phase = parse_phase()
+    return loaded_phase != PHASE_UNKNOWN
+}
+
+fn phase() -> u64 {
+    return loaded_phase
+}
+
+fn link() -> bool {
+    let value: u64 = line_value((&K_LINK[0 as usize]) as u64)
+    return value != 0 && byte_at(value) == ZERO_CHAR + 1
+}
+
+fn address() -> u64 {
+    return value_address((&K_IP[0 as usize]) as u64)
+}
+
+fn mask() -> u64 {
+    return value_address((&K_MASK[0 as usize]) as u64)
+}
+
+fn gateway() -> u64 {
+    return value_address((&K_GATEWAY[0 as usize]) as u64)
+}
+
+fn mode_is(name: u64) -> bool {
+    return value_is((&K_MODE[0 as usize]) as u64, name)
+}
+
+fn reason_is(word: u64) -> bool {
+    return value_is((&K_REASON[0 as usize]) as u64, word)
+}
+
+fn needs_password() -> bool {
+    return loaded_phase == netphase.P_FAILED && reason_is((&V_NEEDS_PASSWORD[0 as usize]) as u64)
+}
+
+fn has_real_address() -> bool {
+    let ip: u64 = address()
+    return ip != 0 && !addr.is_link_local(ip)
+}
+
+fn ui_state(kernel_state: u64) -> u64 {
+    if !load() {
+        return kernel_state
+    }
+    return settle(kernel_state)
+}
+
+fn settle(kernel_state: u64) -> u64 {
+    if loaded_phase == netphase.P_NOLINK {
+        return UI_NO_CARRIER
+    }
+    let unsettled: bool = loaded_phase == netphase.P_ADDRESSING || loaded_phase == netphase.P_FAILED
+    if unsettled && !has_real_address() && kernel_state > UI_NO_ADDRESS {
+        return UI_NO_ADDRESS
+    }
+    return kernel_state
+}

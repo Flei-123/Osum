@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
-CASES="${*:-flow static invalid wlan control}"
+CASES="${*:-flow static invalid wlan wlanpw wlansaved wlanweak control}"
 LEASE=10.0.2.15
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -26,6 +26,8 @@ printf 'mode=dhcp\n' > "$D/dhcp.conf"
 printf 'modus=fest\nip=10.0.2.77\nmaske=255.255.255.0\ngateway=10.0.2.2\n' > "$D/legacy.conf"
 printf 'mode=banana\nip=zzz\n' > "$D/broken.conf"
 printf 'mode=wlan\n' > "$D/wlan.conf"
+printf 'ssid=HoloG\npsk=hunter2hunter2\n' > "$D/saved.wlan"
+printf 'ssid=HoloG\npsk=short\n' > "$D/weak.wlan"
 
 snap() { printf 'echo ==SNAP%s==\ncat /run/net.state\necho ==END==\n' "$1"; }
 {
@@ -86,12 +88,15 @@ snap() { printf 'echo ==SNAP%s==\ncat /run/net.state\necho ==END==\n' "$1"; }
 } > "$D/s_none.sh"
 
 build_image() {
-    local name=$1 script=$2 conf=${3:-}
+    local name=$1 script=$2 conf=${3:-} wlan=${4:-} dhcp=yes
     local extra=()
     [ -n "$conf" ] && extra+=("/etc/network.conf=$conf")
+    [ -n "$wlan" ] && extra+=("/etc/wlan.conf=$wlan")
+    [ "${NO_DHCP:-}" = 1 ] && dhcp=no
+    [ "$dhcp" = yes ] && extra+=("/bin/dhcp=$D/bin/dhcp.elf")
     bash tools/mkfsfi/mkfs.sh build "$D/d_$name.img" 8000 /bin/ /t/ /etc/ /proc/ /run/ \
         /bin/sh="$D/bin/sh.elf" /bin/sleep="$D/bin/sleep.elf" /bin/echo="$D/bin/echo.elf" \
-        /bin/dhcp="$D/bin/dhcp.elf" /bin/ping="$D/bin/ping.elf" /bin/cat="$D/bin/cat.elf" \
+        /bin/ping="$D/bin/ping.elf" /bin/cat="$D/bin/cat.elf" \
         /bin/netd="$D/bin/netd.elf" "/t/s.sh=$script" "/t/static.conf=$D/static.conf" \
         "/t/dhcp.conf=$D/dhcp.conf" "${extra[@]}" > "$D/mkfs_$name.txt" 2>&1 || { tail "$D/mkfs_$name.txt"; exit 1; }
 }
@@ -99,6 +104,9 @@ build_image flow "$D/s_flow.sh"
 build_image static "$D/s_boot.sh" "$D/legacy.conf"
 build_image invalid "$D/s_boot.sh" "$D/broken.conf"
 build_image wlan "$D/s_wlan.sh" "$D/wlan.conf"
+NO_DHCP=1 build_image wlanpw "$D/s_wlan.sh" "$D/wlan.conf"
+NO_DHCP=1 build_image wlansaved "$D/s_wlan.sh" "$D/wlan.conf" "$D/saved.wlan"
+NO_DHCP=1 build_image wlanweak "$D/s_wlan.sh" "$D/wlan.conf" "$D/weak.wlan"
 build_image control "$D/s_none.sh"
 
 monitor() { printf '%s\n' "$2" | socat - "UNIX-CONNECT:$D/$1.mon" >/dev/null 2>&1; }
@@ -180,6 +188,20 @@ for c in $CASES; do
         snapshot wlan 2 | grep -aq '^mode=wlan' && ok "client leaves the mode in /etc/network.conf alone" || bad "client rewrote /etc/network.conf"
         snapshot wlan 2 | grep -aq '^ip=' && bad "lease keys leaked into /etc/network.conf" || ok "no lease keys in /etc/network.conf"
         snapshot wlan 3 | grep -aq "^ip=$LEASE" && ok "lease record in /run/net.lease" || bad "no lease record in /run/net.lease"
+        ;;
+    wlanpw)
+        run_case wlanpw 60 0
+        expect wlanpw 1 state failed "wlan mode without a saved network and without an address fails"
+        expect wlanpw 1 reason wlan-needs-password "failure says the password is missing"
+        ;;
+    wlansaved)
+        run_case wlansaved 60 0
+        expect wlansaved 1 mode wlan "saved network: wlan mode read"
+        [ "$(field wlansaved 1 reason)" != wlan-needs-password ] && ok "saved network is used without asking for a password" || bad "saved network still asks for a password"
+        ;;
+    wlanweak)
+        run_case wlanweak 60 0
+        expect wlanweak 1 reason wlan-needs-password "saved network with an unusable password asks again"
         ;;
     control)
         run_case control 60 0
