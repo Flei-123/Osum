@@ -9,10 +9,11 @@ import bus.pci
 import acpi.acpibl
 import gfx.gfx
 import libc.regio
+import sched.time
 
 export {
     stage, set_percent, percent, step, on_notify, on_ext_key, on_key, hw_present, available, source, src_name,
-    k_of, set_k, render, selftest, service, deferred, SRC_NONE, SRC_ACPI, SRC_PWM, SRC_EC, SRC_SOFT
+    k_of, set_k, render, selftest, service, deferred, ac_event, fw_force, fail_hw, SRC_NONE, SRC_ACPI, SRC_PWM, SRC_EC, SRC_SOFT
 }
 
 const SRC_NONE: u64 = 0
@@ -35,8 +36,19 @@ const MIN_PERIOD: u64 = 16
 const MAX_FAILS: u64 = 3
 const SOFT_FLOOR: u64 = 25
 const GB_BYTES: u64 = 0x40000000
+const NOTIFY_ZERO: u64 = 0x88
+const RESTORE_WINDOW_NS: u64 = 3000000000
+const RESTORE_TOLERANCE: u64 = 3
+const RESTORE_MAX: u64 = 8
 
 static mut c_stage: u64 = 0
+static mut c_user_pct: u64 = 0
+static mut c_user_set: u64 = 0
+static mut c_hw_latched: u64 = 0
+static mut c_restore_until: u64 = 0
+static mut c_restore_left: u64 = 0
+static mut c_restores: u64 = 0
+static mut c_zero_ignored: u64 = 0
 static mut c_pwm_base: u64 = 0
 static mut c_pwm_lay: u64 = LAY_NONE
 static mut c_pwm_ok: u64 = 0
@@ -271,7 +283,10 @@ fn soft_set(state: u64, pct: u64) -> bool {
 }
 
 fn hw_present() -> bool {
-    return (acpibl.ready() && c_acpi_dead == 0) || c_pwm_ok == 1
+    if (acpibl.ready() && c_acpi_dead == 0) || c_pwm_ok == 1 {
+        c_hw_latched = 1
+    }
+    return c_hw_latched == 1
 }
 
 fn available(state: u64) -> bool {
@@ -291,7 +306,11 @@ fn percent(state: u64) -> u64 {
         return pwm_pct()
     }
     if c_src == SRC_ACPI && acpibl.ready() {
-        return acpibl.percent(state)
+        let q: u64 = acpibl.percent(state)
+        if q < MIN_PCT && c_pct >= MIN_PCT {
+            return c_pct
+        }
+        return q
     }
     return c_pct
 }
@@ -300,8 +319,47 @@ fn set_percent(state: u64, pct: u64) -> u64 {
     let src: u64 = apply_percent(state, pct)
     if src != SRC_NONE {
         c_changes = c_changes + 1
+        c_user_pct = c_pct
+        c_user_set = 1
     }
     return src
+}
+
+fn fw_force(state: u64, pct: u64) {
+    let _src: u64 = apply_percent(state, pct)
+}
+
+fn fail_hw() {
+    c_acpi_dead = 1
+    c_pwm_ok = 0
+}
+
+fn ac_event(state: u64) {
+    c_restore_until = time.mono_ns(state) + RESTORE_WINDOW_NS
+    c_restore_left = RESTORE_MAX
+}
+
+fn pct_gap(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}
+
+fn restore_user_level(state: u64) {
+    if c_restore_until == 0 || c_user_set == 0 {
+        return
+    }
+    if time.mono_ns(state) > c_restore_until || c_restore_left == 0 {
+        c_restore_until = 0
+        return
+    }
+    if pct_gap(percent(state), c_user_pct) <= RESTORE_TOLERANCE {
+        return
+    }
+    c_restore_left = c_restore_left - 1
+    c_restores = c_restores + 1
+    let _src: u64 = apply_percent(state, c_user_pct)
 }
 
 fn apply_percent(state: u64, pct: u64) -> u64 {
@@ -409,6 +467,12 @@ fn apply_action(state: u64, act: u64) -> bool {
 }
 
 fn on_notify(state: u64, code: u64) -> bool {
+    if code == NOTIFY_ZERO {
+        c_zero_ignored = c_zero_ignored + 1
+        c_last_notify = code
+        ac_event(state)
+        return true
+    }
     let act: u64 = hotkeys.notify_action(state, code)
     if act == hotkeys.ACT_NONE {
         return false
@@ -440,6 +504,7 @@ fn service(state: u64) {
         pend_get = pend_get + 1
         let _done: bool = apply_action(state, act)
     }
+    restore_user_level(state)
 }
 
 fn on_key(state: u64, ext: bool, code: u64) -> bool {
@@ -492,6 +557,9 @@ fn stage(state: u64) {
     serial.puts((&s_e[0]) as u64)
     serial.dec(c_pwm_lay)
     serial.nl()
+    c_user_pct = percent(state)
+    c_user_set = 1
+    let _hw: bool = hw_present()
 }
 
 fn render(state: u64, out: u64, cap: u64) -> u64 {
@@ -525,6 +593,8 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var k_e4: [u8; 10] = "ext.last3\0"
     var k_chg: [u8; 8] = "changes\0"
     var k_sd: [u8; 12] = "acpi.seeded\0"
+    var k_rs: [u8; 9] = "restores\0"
+    var k_zi: [u8; 13] = "zero.ignored\0"
     procw.begin(out, cap)
     procw.line_num((&k_src[0]) as u64, c_src)
     procw.line_num((&k_pct[0]) as u64, percent(state))
@@ -566,6 +636,8 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     procw.line_hex((&k_e4[0]) as u64, hotkeys.unknown_last(3), 2)
     procw.line_num((&k_chg[0]) as u64, c_changes)
     procw.line_num((&k_sd[0]) as u64, c_seeded)
+    procw.line_num((&k_rs[0]) as u64, c_restores)
+    procw.line_num((&k_zi[0]) as u64, c_zero_ignored)
     return procw.used()
 }
 
