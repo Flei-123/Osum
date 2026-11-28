@@ -6,9 +6,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
-OUT=${1:-/tmp/guistick}
-mkdir -p "$OUT"
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image (raw, not xz)}
+if [ -n "${1:-}" ]; then OUT=$1; mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
+STICK_SRC=$STICK_IMG
+STICK_IMG="$OUT/stick.img"
+cp --reflink=auto "$STICK_SRC" "$STICK_IMG"
 DISK_MIB=${DISK_MIB:-2048}
 GUI_NAME=${GUI_NAME:-admin}
 GUI_PW=${GUI_PW:-abcde}
@@ -19,8 +21,17 @@ ESP_OFFSET=1048576
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+part_extract() {
+    local start size
+    start=$(sgdisk -i "$2" "$1" | awk '/First sector/ { print $3 }')
+    size=$(sgdisk -i "$2" "$1" | awk '/Partition size/ { print $3 }')
+    dd if="$1" of="$3" bs=512 skip="$start" count="$size" 2> /dev/null
+}
+ofs_cat() { python3 tools/osum/mkfs.py cat "$1" "$2" 2> /dev/null; }
+ofs_has() { python3 tools/osum/mkfs.py list "$1" 2> /dev/null | grep -q "^$2\( \|/\)"; }
 KERNEL="$OUT/stick-osum.mb"
 MTOOLS_SKIP_CHECK=1 mcopy -n -i "$STICK_IMG@@$ESP_OFFSET" ::osum.mb "$KERNEL" || { echo "no kernel on the stick ESP"; exit 1; }
+part_extract "$STICK_IMG" 2 "$OUT/stick-before.img"
 DISK="$OUT/target.img"
 rm -f "$DISK"
 dd if=/dev/null of="$DISK" bs=1M seek="$DISK_MIB" 2> /dev/null
@@ -31,11 +42,11 @@ timeout 3300 $QEMU_X86 -m 1024 -kernel "$KERNEL" -append "$APPEND" \
     -serial "file:$SER" -display none -no-reboot \
     -device VGA,edid=on,xres=1280,yres=800,vgamem_mb=32 \
     -monitor "unix:$SOCK,server,nowait" \
-    -device qemu-xhci -drive "if=none,id=stick,file=$STICK_IMG,format=raw,snapshot=on" -device usb-storage,drive=stick \
+    -device qemu-xhci -drive "if=none,id=stick,file=$STICK_IMG,format=raw,snapshot=off" -device usb-storage,drive=stick \
     -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$DISK,format=raw" \
     -device ide-hd,drive=hd0,bus=ahci0.0 > "$OUT/qemu.log" 2>&1 &
 QP=$!
-trap 'kill $QP 2>/dev/null' EXIT
+trap 'kill $QP 2>/dev/null; [ -n "${1:-}" ] || rm -rf "$OUT"' EXIT
 i=0
 while [ $i -lt 600 ]; do
     grep -qa 'installer: ready' "$SER" 2>/dev/null && break
@@ -92,7 +103,27 @@ else
     sgdisk -v "$DISK" 2>&1 | grep -q 'No problems found' && ok "sgdisk -v: no problems" || bad "sgdisk -v complains"
 fi
 kill $QP 2>/dev/null; wait $QP 2>/dev/null
+part_extract "$STICK_IMG" 2 "$OUT/stick-after.img"
+for f in /etc/passwd /etc/shadow /etc/group /etc/autologin; do
+    if [ "$(ofs_cat "$OUT/stick-before.img" $f | sha256sum)" = "$(ofs_cat "$OUT/stick-after.img" $f | sha256sum)" ]; then
+        ok "stick root: $f unchanged"
+    else
+        bad "stick root: $f was changed by the installer"
+    fi
+done
+ofs_has "$OUT/stick-after.img" /etc/installed && bad "stick root: /etc/installed written (stick would hide the install entry)" || ok "stick root: no /etc/installed marker"
+ofs_has "$OUT/stick-after.img" "/users/$GUI_NAME" && bad "stick root: home of '$GUI_NAME' created on the stick" || ok "stick root: no new home folder"
+ofs_has "$OUT/stick-after.img" /etc/welcome.conf && ! ofs_has "$OUT/stick-before.img" /etc/welcome.conf && bad "stick root: /etc/welcome.conf added" || ok "stick root: no welcome marker"
+if [ -z "$EXPECT_REASON" ]; then
+    part_extract "$DISK" 2 "$OUT/target-root.img"
+    ofs_cat "$OUT/target-root.img" /etc/passwd | grep -q "^$GUI_NAME:x:1000:1000:" && ok "target root: account '$GUI_NAME' in /etc/passwd" || bad "target root: account '$GUI_NAME' missing"
+    ofs_cat "$OUT/target-root.img" /etc/passwd | grep -q "^root:" && ofs_cat "$OUT/target-root.img" /etc/shadow | grep -q "^root:!:" && ok "target root: root locked" || bad "target root: root not locked"
+    ofs_has "$OUT/target-root.img" /etc/installed && ok "target root: /etc/installed marker" || bad "target root: /etc/installed missing"
+    ofs_has "$OUT/target-root.img" /etc/autologin && bad "target root: autologin still present" || ok "target root: no autologin"
+    ofs_has "$OUT/target-root.img" "/users/$GUI_NAME" && ok "target root: home of '$GUI_NAME'" || bad "target root: home of '$GUI_NAME' missing"
+fi
 trap - EXIT
+[ -n "${1:-}" ] || rm -rf "$OUT"
 echo
 echo "GUISTICK: $pass passed, $fail failed"
 [ "$fail" = 0 ] || exit 1
