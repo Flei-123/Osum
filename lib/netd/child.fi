@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.kcall
+import libc.errno
+import libc.clockapi
+
+export { PATH, ARG0, ARG1, argv_ptr, track, alive, stop, spawn_due, running }
+
+const SYS_WAIT4: u64 = 61
+const SYS_KILL: u64 = 1004
+const WNOHANG: u64 = 1
+const KILL_CODE: u64 = 137
+const RESTART_GAP_TICKS: u64 = 500
+
+static mut PATH: [u8; 10] = "/bin/dhcp\0"
+static mut ARG0: [u8; 5] = "dhcp\0"
+static mut ARG1: [u8; 6] = "dauer\0"
+static mut argv: [u64; 2] = [0 as u64; 2]
+static mut pid: u64 = 0
+static mut last_spawn: u64 = 0
+static mut spawned_once: bool = false
+
+fn running() -> bool {
+    return pid != 0
+}
+
+fn argv_ptr() -> u64 {
+    argv[0 as usize] = (&ARG0[0 as usize]) as u64
+    argv[1 as usize] = (&ARG1[0 as usize]) as u64
+    return (&argv[0 as usize]) as u64
+}
+
+fn spawn_due() -> bool {
+    if pid != 0 {
+        return false
+    }
+    if !spawned_once {
+        return true
+    }
+    return clockapi.ticks() >= last_spawn + RESTART_GAP_TICKS
+}
+
+fn track(spawned: u64) {
+    last_spawn = clockapi.ticks()
+    spawned_once = true
+    if errno.failed(spawned) {
+        pid = 0
+        return
+    }
+    pid = spawned
+}
+
+fn alive() -> bool {
+    if pid == 0 {
+        return false
+    }
+    var status: [u64; 1] = [0 as u64; 1]
+    let r: u64 = kcall.sys4(SYS_WAIT4, pid, (&status[0 as usize]) as u64, WNOHANG, 0)
+    if r == 0 {
+        return true
+    }
+    pid = 0
+    return false
+}
+
+fn stop() {
+    if pid == 0 {
+        return
+    }
+    let _k: u64 = kcall.sys3(SYS_KILL, pid, KILL_CODE, 0)
+    var status: [u64; 1] = [0 as u64; 1]
+    let _w: u64 = kcall.sys4(SYS_WAIT4, pid, (&status[0 as usize]) as u64, 0, 0)
+    pid = 0
+    spawned_once = false
+}

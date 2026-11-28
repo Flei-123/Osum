@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+export {
+    FIELDS, F_MODE, F_IP, F_MASK, F_GATEWAY, F_DNS1, F_DNS2, F_DNS3,
+    MODE_DHCP, MODE_STATIC, MODE_WLAN, ST_OK, ST_MISSING, ST_INVALID,
+    defaults, parse, render, get, put, mode_name, same_address, put_text, put_number, put_address,
+}
+
+const FIELDS: u64 = 8
+const F_MODE: u64 = 0
+const F_IP: u64 = 1
+const F_MASK: u64 = 2
+const F_GATEWAY: u64 = 3
+const F_DNS1: u64 = 4
+const F_DNS2: u64 = 5
+const F_DNS3: u64 = 6
+
+const MODE_DHCP: u64 = 1
+const MODE_STATIC: u64 = 2
+const MODE_WLAN: u64 = 3
+
+const ST_OK: u64 = 0
+const ST_MISSING: u64 = 1
+const ST_INVALID: u64 = 2
+
+const NEWLINE: u64 = 10
+const CARRIAGE: u64 = 13
+const SPACE: u64 = 32
+const DOT: u64 = 46
+const EQUALS: u64 = 61
+const OCTET_MAX: u64 = 255
+const DEFAULT_MASK: u64 = 0xFFFFFF00
+
+static mut K_MODE: [u8; 5] = "mode\0"
+static mut K_MODUS: [u8; 6] = "modus\0"
+static mut K_IP: [u8; 3] = "ip\0"
+static mut K_MASK: [u8; 5] = "mask\0"
+static mut K_MASKE: [u8; 6] = "maske\0"
+static mut K_GATEWAY: [u8; 8] = "gateway\0"
+static mut K_GW: [u8; 3] = "gw\0"
+static mut K_DNS: [u8; 4] = "dns\0"
+static mut K_DNS1: [u8; 5] = "dns1\0"
+static mut K_DNS2: [u8; 5] = "dns2\0"
+static mut K_DNS3: [u8; 5] = "dns3\0"
+static mut V_DHCP: [u8; 5] = "dhcp\0"
+static mut V_STATIC: [u8; 7] = "static\0"
+static mut V_FEST: [u8; 5] = "fest\0"
+static mut V_WLAN: [u8; 5] = "wlan\0"
+static mut T_MODE: [u8; 6] = "mode=\0"
+static mut T_IP: [u8; 4] = "ip=\0"
+static mut T_MASK: [u8; 6] = "mask=\0"
+static mut T_GATEWAY: [u8; 9] = "gateway=\0"
+static mut T_DNS1: [u8; 6] = "dns1=\0"
+static mut T_DNS2: [u8; 6] = "dns2=\0"
+static mut T_DNS3: [u8; 6] = "dns3=\0"
+static mut T_DOT: [u8; 2] = ".\0"
+static mut T_NL: [u8; 2] = "\n\0"
+
+fn byte(p: u64) -> u64 {
+    return __mmio_read8((p) as *mut u8) as u64
+}
+
+fn set_byte(p: u64, v: u64) {
+    __mmio_write8((p) as *mut u8, v as u8)
+}
+
+fn get(conf: u64, field: u64) -> u64 {
+    return __mmio_read64((conf + field * 8) as *mut u64)
+}
+
+fn put(conf: u64, field: u64, v: u64) {
+    __mmio_write64((conf + field * 8) as *mut u64, v)
+}
+
+fn defaults(conf: u64) {
+    var i: u64 = 0
+    while i < FIELDS {
+        put(conf, i, 0)
+        i = i + 1
+    }
+    put(conf, F_MODE, MODE_DHCP)
+}
+
+fn same_address(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while i < FIELDS {
+        if get(a, i) != get(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn mode_name(mode: u64) -> u64 {
+    if mode == MODE_STATIC {
+        return (&V_STATIC[0 as usize]) as u64
+    }
+    if mode == MODE_WLAN {
+        return (&V_WLAN[0 as usize]) as u64
+    }
+    return (&V_DHCP[0 as usize]) as u64
+}
+
+fn spans(text: u64, at: u64, end: u64, word: u64) -> bool {
+    var i: u64 = 0
+    while byte(word + i) != 0 {
+        if at + i >= end || byte(text + at + i) != byte(word + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return at + i == end
+}
+
+fn trim_end(text: u64, at: u64, end: u64) -> u64 {
+    var e: u64 = end
+    while e > at && (byte(text + e - 1) == CARRIAGE || byte(text + e - 1) == SPACE) {
+        e = e - 1
+    }
+    return e
+}
+
+fn parse_octet(text: u64, at: u64, end: u64, out: u64) -> u64 {
+    var i: u64 = at
+    var v: u64 = 0
+    while i < end && byte(text + i) >= 48 && byte(text + i) <= 57 {
+        v = v * 10 + (byte(text + i) - 48)
+        if v > OCTET_MAX {
+            return 0
+        }
+        i = i + 1
+    }
+    if i == at {
+        return 0
+    }
+    put(out, 0, v)
+    return i
+}
+
+fn parse_ip(text: u64, at: u64, end: u64, out: u64) -> bool {
+    var cell: [u64; 1] = [0 as u64; 1]
+    var addr: u64 = 0
+    var i: u64 = at
+    var part: u64 = 0
+    while part < 4 {
+        let next: u64 = parse_octet(text, i, end, (&cell[0 as usize]) as u64)
+        if next == 0 {
+            return false
+        }
+        addr = (addr << 8) | cell[0 as usize]
+        i = next
+        part = part + 1
+        if part < 4 {
+            if i >= end || byte(text + i) != DOT {
+                return false
+            }
+            i = i + 1
+        }
+    }
+    if i != end {
+        return false
+    }
+    put(out, 0, addr)
+    return true
+}
+
+fn parse_mode(text: u64, at: u64, end: u64) -> u64 {
+    if spans(text, at, end, (&V_DHCP[0 as usize]) as u64) {
+        return MODE_DHCP
+    }
+    if spans(text, at, end, (&V_STATIC[0 as usize]) as u64) || spans(text, at, end, (&V_FEST[0 as usize]) as u64) {
+        return MODE_STATIC
+    }
+    if spans(text, at, end, (&V_WLAN[0 as usize]) as u64) {
+        return MODE_WLAN
+    }
+    return 0
+}
+
+fn field_of(text: u64, at: u64, eq: u64) -> u64 {
+    if spans(text, at, eq, (&K_MODE[0 as usize]) as u64) || spans(text, at, eq, (&K_MODUS[0 as usize]) as u64) {
+        return F_MODE + 1
+    }
+    if spans(text, at, eq, (&K_IP[0 as usize]) as u64) {
+        return F_IP + 1
+    }
+    if spans(text, at, eq, (&K_MASK[0 as usize]) as u64) || spans(text, at, eq, (&K_MASKE[0 as usize]) as u64) {
+        return F_MASK + 1
+    }
+    if spans(text, at, eq, (&K_GATEWAY[0 as usize]) as u64) || spans(text, at, eq, (&K_GW[0 as usize]) as u64) {
+        return F_GATEWAY + 1
+    }
+    if spans(text, at, eq, (&K_DNS[0 as usize]) as u64) || spans(text, at, eq, (&K_DNS1[0 as usize]) as u64) {
+        return F_DNS1 + 1
+    }
+    if spans(text, at, eq, (&K_DNS2[0 as usize]) as u64) {
+        return F_DNS2 + 1
+    }
+    if spans(text, at, eq, (&K_DNS3[0 as usize]) as u64) {
+        return F_DNS3 + 1
+    }
+    return 0
+}
+
+fn apply_line(text: u64, at: u64, end: u64, conf: u64) -> bool {
+    var eq: u64 = at
+    while eq < end && byte(text + eq) != EQUALS {
+        eq = eq + 1
+    }
+    if eq >= end {
+        return true
+    }
+    let field: u64 = field_of(text, at, eq)
+    if field == 0 {
+        return true
+    }
+    let vend: u64 = trim_end(text, eq + 1, end)
+    if field - 1 == F_MODE {
+        let m: u64 = parse_mode(text, eq + 1, vend)
+        if m == 0 {
+            return false
+        }
+        put(conf, F_MODE, m)
+        return true
+    }
+    if vend == eq + 1 {
+        return true
+    }
+    var cell: [u64; 1] = [0 as u64; 1]
+    if !parse_ip(text, eq + 1, vend, (&cell[0 as usize]) as u64) {
+        return false
+    }
+    put(conf, field - 1, cell[0 as usize])
+    return true
+}
+
+fn complete(conf: u64) -> bool {
+    if get(conf, F_MODE) != MODE_STATIC {
+        return true
+    }
+    if get(conf, F_IP) == 0 {
+        return false
+    }
+    if get(conf, F_MASK) == 0 {
+        put(conf, F_MASK, DEFAULT_MASK)
+    }
+    return true
+}
+
+fn parse(text: u64, n: u64, conf: u64) -> u64 {
+    defaults(conf)
+    if n == 0 {
+        return ST_MISSING
+    }
+    var at: u64 = 0
+    while at < n {
+        var end: u64 = at
+        while end < n && byte(text + end) != NEWLINE {
+            end = end + 1
+        }
+        if !apply_line(text, at, end, conf) {
+            defaults(conf)
+            return ST_INVALID
+        }
+        at = end + 1
+    }
+    if !complete(conf) {
+        defaults(conf)
+        return ST_INVALID
+    }
+    return ST_OK
+}
+
+fn put_text(dst: u64, at: u64, max: u64, src: u64) -> u64 {
+    var i: u64 = 0
+    while byte(src + i) != 0 && at + i + 1 < max {
+        set_byte(dst + at + i, byte(src + i))
+        i = i + 1
+    }
+    set_byte(dst + at + i, 0)
+    return at + i
+}
+
+fn put_number(dst: u64, at: u64, max: u64, v: u64) -> u64 {
+    var digits: [u8; 4] = [0 as u8; 4]
+    var count: u64 = 0
+    var rest: u64 = v
+    if rest == 0 {
+        digits[0 as usize] = 48 as u8
+        count = 1
+    }
+    while rest > 0 && count < 4 {
+        digits[count as usize] = (48 + rest % 10) as u8
+        rest = rest / 10
+        count = count + 1
+    }
+    var out: u64 = at
+    while count > 0 && out + 1 < max {
+        count = count - 1
+        set_byte(dst + out, digits[count as usize] as u64)
+        out = out + 1
+    }
+    set_byte(dst + out, 0)
+    return out
+}
+
+fn put_address(dst: u64, at: u64, max: u64, addr: u64) -> u64 {
+    var out: u64 = at
+    var part: u64 = 0
+    while part < 4 {
+        out = put_number(dst, out, max, (addr >> ((3 - part) * 8)) & OCTET_MAX)
+        if part < 3 {
+            out = put_text(dst, out, max, (&T_DOT[0 as usize]) as u64)
+        }
+        part = part + 1
+    }
+    return out
+}
+
+fn put_entry(dst: u64, at: u64, max: u64, key: u64, addr: u64) -> u64 {
+    if addr == 0 {
+        return at
+    }
+    var out: u64 = put_text(dst, at, max, key)
+    out = put_address(dst, out, max, addr)
+    return put_text(dst, out, max, (&T_NL[0 as usize]) as u64)
+}
+
+fn render(conf: u64, dst: u64, max: u64) -> u64 {
+    var out: u64 = put_text(dst, 0, max, (&T_MODE[0 as usize]) as u64)
+    out = put_text(dst, out, max, mode_name(get(conf, F_MODE)))
+    out = put_text(dst, out, max, (&T_NL[0 as usize]) as u64)
+    if get(conf, F_MODE) != MODE_STATIC {
+        return out
+    }
+    out = put_entry(dst, out, max, (&T_IP[0 as usize]) as u64, get(conf, F_IP))
+    out = put_entry(dst, out, max, (&T_MASK[0 as usize]) as u64, get(conf, F_MASK))
+    out = put_entry(dst, out, max, (&T_GATEWAY[0 as usize]) as u64, get(conf, F_GATEWAY))
+    out = put_entry(dst, out, max, (&T_DNS1[0 as usize]) as u64, get(conf, F_DNS1))
+    out = put_entry(dst, out, max, (&T_DNS2[0 as usize]) as u64, get(conf, F_DNS2))
+    return put_entry(dst, out, max, (&T_DNS3[0 as usize]) as u64, get(conf, F_DNS3))
+}

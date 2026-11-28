@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.io
+import libc.errno
+import libc.kcall
+import netconf.conf
+
+export {
+    P_OFF, P_NOLINK, P_ADDRESSING, P_ONLINE, P_LOCAL, P_FAILED,
+    S_PHASE, S_CONF, S_MODE, S_LINK, S_IP, S_MASK, S_GATEWAY, S_REASON,
+    set, publish, phase_name, STATE_PATH,
+}
+
+const P_OFF: u64 = 0
+const P_NOLINK: u64 = 1
+const P_ADDRESSING: u64 = 2
+const P_ONLINE: u64 = 3
+const P_LOCAL: u64 = 4
+const P_FAILED: u64 = 5
+
+const S_PHASE: u64 = 0
+const S_CONF: u64 = 1
+const S_MODE: u64 = 2
+const S_LINK: u64 = 3
+const S_IP: u64 = 4
+const S_MASK: u64 = 5
+const S_GATEWAY: u64 = 6
+const S_REASON: u64 = 7
+const SLOTS: u64 = 8
+const TEXT_MAX: u64 = 400
+
+static mut STATE_PATH: [u8; 15] = "/run/net.state\0"
+static mut N_OFF: [u8; 4] = "off\0"
+static mut N_NOLINK: [u8; 7] = "nolink\0"
+static mut N_ADDRESSING: [u8; 11] = "addressing\0"
+static mut N_ONLINE: [u8; 7] = "online\0"
+static mut N_LOCAL: [u8; 6] = "local\0"
+static mut N_FAILED: [u8; 7] = "failed\0"
+static mut N_CONF_OK: [u8; 3] = "ok\0"
+static mut N_CONF_MISSING: [u8; 8] = "missing\0"
+static mut N_CONF_INVALID: [u8; 8] = "invalid\0"
+static mut K_STATE: [u8; 7] = "state=\0"
+static mut K_MODE: [u8; 6] = "mode=\0"
+static mut K_CONF: [u8; 6] = "conf=\0"
+static mut K_LINK: [u8; 6] = "link=\0"
+static mut K_IP: [u8; 4] = "ip=\0"
+static mut K_MASK: [u8; 6] = "mask=\0"
+static mut K_GATEWAY: [u8; 9] = "gateway=\0"
+static mut K_REASON: [u8; 8] = "reason=\0"
+static mut NEWLINE: [u8; 2] = "\n\0"
+static mut EMPTY: [u8; 1] = "\0"
+
+static mut report: [u64; 8] = [0 as u64; 8]
+static mut text: [u8; 400] = [0 as u8; 400]
+static mut last: [u8; 400] = [0 as u8; 400]
+static mut last_len: u64 = 0
+
+fn set(slot: u64, v: u64) {
+    report[slot as usize] = v
+}
+
+fn phase_name(phase: u64) -> u64 {
+    if phase == P_NOLINK {
+        return (&N_NOLINK[0 as usize]) as u64
+    }
+    if phase == P_ADDRESSING {
+        return (&N_ADDRESSING[0 as usize]) as u64
+    }
+    if phase == P_ONLINE {
+        return (&N_ONLINE[0 as usize]) as u64
+    }
+    if phase == P_LOCAL {
+        return (&N_LOCAL[0 as usize]) as u64
+    }
+    if phase == P_FAILED {
+        return (&N_FAILED[0 as usize]) as u64
+    }
+    return (&N_OFF[0 as usize]) as u64
+}
+
+fn conf_name(status: u64) -> u64 {
+    if status == conf.ST_MISSING {
+        return (&N_CONF_MISSING[0 as usize]) as u64
+    }
+    if status == conf.ST_INVALID {
+        return (&N_CONF_INVALID[0 as usize]) as u64
+    }
+    return (&N_CONF_OK[0 as usize]) as u64
+}
+
+fn line_text(at: u64, key: u64, value: u64) -> u64 {
+    let base: u64 = (&text[0 as usize]) as u64
+    var out: u64 = conf.put_text(base, at, TEXT_MAX, key)
+    out = conf.put_text(base, out, TEXT_MAX, value)
+    return conf.put_text(base, out, TEXT_MAX, (&NEWLINE[0 as usize]) as u64)
+}
+
+fn line_address(at: u64, key: u64, addr: u64) -> u64 {
+    let base: u64 = (&text[0 as usize]) as u64
+    var out: u64 = conf.put_text(base, at, TEXT_MAX, key)
+    out = conf.put_address(base, out, TEXT_MAX, addr)
+    return conf.put_text(base, out, TEXT_MAX, (&NEWLINE[0 as usize]) as u64)
+}
+
+fn line_number(at: u64, key: u64, v: u64) -> u64 {
+    let base: u64 = (&text[0 as usize]) as u64
+    var out: u64 = conf.put_text(base, at, TEXT_MAX, key)
+    out = conf.put_number(base, out, TEXT_MAX, v)
+    return conf.put_text(base, out, TEXT_MAX, (&NEWLINE[0 as usize]) as u64)
+}
+
+fn reason_text() -> u64 {
+    if report[S_REASON as usize] == 0 {
+        return (&EMPTY[0 as usize]) as u64
+    }
+    return report[S_REASON as usize]
+}
+
+fn render() -> u64 {
+    var out: u64 = line_text(0, (&K_STATE[0 as usize]) as u64, phase_name(report[S_PHASE as usize]))
+    out = line_text(out, (&K_MODE[0 as usize]) as u64, conf.mode_name(report[S_MODE as usize]))
+    out = line_text(out, (&K_CONF[0 as usize]) as u64, conf_name(report[S_CONF as usize]))
+    out = line_number(out, (&K_LINK[0 as usize]) as u64, report[S_LINK as usize])
+    out = line_address(out, (&K_IP[0 as usize]) as u64, report[S_IP as usize])
+    out = line_address(out, (&K_MASK[0 as usize]) as u64, report[S_MASK as usize])
+    out = line_address(out, (&K_GATEWAY[0 as usize]) as u64, report[S_GATEWAY as usize])
+    return line_text(out, (&K_REASON[0 as usize]) as u64, reason_text())
+}
+
+fn unchanged(n: u64) -> bool {
+    if n != last_len {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        if text[i as usize] != last[i as usize] {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn publish() -> bool {
+    let n: u64 = render()
+    if unchanged(n) {
+        return true
+    }
+    let fd: u64 = io.create((&STATE_PATH[0 as usize]) as u64)
+    if errno.failed(fd) {
+        return false
+    }
+    let written: u64 = io.write_all(fd, (&text[0 as usize]) as u64, n)
+    io.close(fd)
+    if errno.failed(written) {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        last[i as usize] = text[i as usize]
+        i = i + 1
+    }
+    last_len = n
+    return true
+}

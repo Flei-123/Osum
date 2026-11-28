@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import netconf.conf
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+static mut cbuf: [u8; 4096] = [0 as u8; 4096]
+static mut cslot: usize = 0
+static mut conf: [u64; 8] = [0 as u64; 8]
+static mut other: [u64; 8] = [0 as u64; 8]
+static mut outbuf: [u8; 512] = [0 as u8; 512]
+
+fn c(s: str) -> u64 {
+    let base: usize = (cslot % 16) * 256
+    cslot = cslot + 1
+    var i: usize = 0
+    while i < s.length() && i < 255 {
+        cbuf[base + i] = *((s.p as u64 + i as u64) as *mut u8)
+        i = i + 1
+    }
+    cbuf[base + i] = 0 as u8
+    return ((&cbuf[0 as usize]) as u64) + base as u64
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn run(text: str) -> u64 {
+    let p: u64 = c(text)
+    return conf.parse(p, text.length() as u64, (&conf[0 as usize]) as u64)
+}
+
+fn field(f: u64) -> u64 {
+    return conf.get((&conf[0 as usize]) as u64, f)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    check(&t, run("") == conf.ST_MISSING && field(conf.F_MODE) == conf.MODE_DHCP, "empty file means dhcp")
+    check(&t, run("mode=dhcp\n") == conf.ST_OK && field(conf.F_MODE) == conf.MODE_DHCP, "mode=dhcp")
+    check(&t, run("modus=dhcp\nip=10.0.2.15\nmaske=255.255.255.0\ngateway=10.0.2.2\nserver=10.0.2.2\nlease=86400\n") == conf.ST_OK && field(conf.F_MODE) == conf.MODE_DHCP, "legacy dhcp lease file")
+    check(&t, run("mode=static\nip=10.0.2.15\nmask=255.255.255.0\ngateway=10.0.2.2\ndns1=10.0.2.3\n") == conf.ST_OK && field(conf.F_MODE) == conf.MODE_STATIC, "static english keys")
+    check(&t, field(conf.F_IP) == 0x0A00020F && field(conf.F_MASK) == 0xFFFFFF00 && field(conf.F_GATEWAY) == 0x0A000202 && field(conf.F_DNS1) == 0x0A000203, "static values")
+    check(&t, run("modus=fest\nip=192.168.7.42\nmaske=255.255.255.0\ngateway=192.168.7.1\ndns=192.168.7.53\n") == conf.ST_OK && field(conf.F_MODE) == conf.MODE_STATIC && field(conf.F_DNS1) == 0xC0A80735, "legacy fest file")
+    check(&t, run("mode=static\nip=10.1.2.3\n") == conf.ST_OK && field(conf.F_MASK) == 0xFFFFFF00, "missing mask defaults to /24")
+    check(&t, run("mode=static\nmask=255.255.255.0\n") == conf.ST_INVALID && field(conf.F_MODE) == conf.MODE_DHCP, "static without ip is invalid")
+    check(&t, run("mode=banana\n") == conf.ST_INVALID && field(conf.F_MODE) == conf.MODE_DHCP, "unknown mode is invalid")
+    check(&t, run("mode=static\nip=10.0.2.300\n") == conf.ST_INVALID, "octet over 255 is invalid")
+    check(&t, run("mode=static\nip=10.0.2\n") == conf.ST_INVALID, "short address is invalid")
+    check(&t, run("mode=static\nip=10.0.2.15.7\n") == conf.ST_INVALID, "long address is invalid")
+    check(&t, run("mode=static\r\nip=10.0.2.15\r\n") == conf.ST_OK && field(conf.F_IP) == 0x0A00020F, "crlf lines")
+    check(&t, run("# note\nfoo=bar\nmode=wlan\n") == conf.ST_OK && field(conf.F_MODE) == conf.MODE_WLAN, "unknown keys and comments ignored")
+    check(&t, run("mode=static\nip=10.0.2.15\nmask=255.255.255.0\ngateway=10.0.2.2\ndns1=10.0.2.3\ndns2=1.1.1.1\n") == conf.ST_OK, "round trip input")
+    let n: u64 = conf.render((&conf[0 as usize]) as u64, (&outbuf[0 as usize]) as u64, 512)
+    let st: u64 = conf.parse((&outbuf[0 as usize]) as u64, n, (&other[0 as usize]) as u64)
+    check(&t, st == conf.ST_OK && conf.same_address((&conf[0 as usize]) as u64, (&other[0 as usize]) as u64), "render then parse is identical")
+    check(&t, n > 0 && outbuf[0 as usize] == 109 as u8 && outbuf[5 as usize] == 115 as u8, "render starts with mode=static")
+    conf.defaults((&conf[0 as usize]) as u64)
+    let n2: u64 = conf.render((&conf[0 as usize]) as u64, (&outbuf[0 as usize]) as u64, 512)
+    check(&t, n2 == 10, "dhcp renders one line")
+    check(&t, run("mode=static\nip=10.0.2.15\n") == conf.ST_OK && conf.render((&conf[0 as usize]) as u64, (&outbuf[0 as usize]) as u64, 20) < 20, "render respects the buffer limit")
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}

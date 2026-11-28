@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.clockapi
+import libc.io
+import libc.errno
+import netconf.conf
+import netd.kernelnet
+import netd.confile
+import netd.state
+import netd.child
+import netd.resolv
+
+export { u_start }
+
+const POLL_MS: u64 = 1000
+const OFF_POLL_MS: u64 = 5000
+const LOCAL_AFTER_TICKS: u64 = 3000
+const STATUS_MAX: u64 = 512
+
+static mut current: [u64; 8] = [0 as u64; 8]
+static mut fresh: [u64; 8] = [0 as u64; 8]
+static mut conf_status: u64 = 0
+static mut configured: bool = false
+static mut static_dirty: bool = false
+static mut static_failed: bool = false
+static mut seen_generation: u64 = 0
+static mut seen_link: bool = false
+static mut addressing_since: u64 = 0
+
+static mut R_NO_NIC: [u8; 7] = "no-nic\0"
+static mut R_SET_FAILED: [u8; 11] = "set-failed\0"
+static mut R_NO_CLIENT: [u8; 10] = "no-client\0"
+static mut R_LINK_LOCAL: [u8; 11] = "link-local\0"
+static mut ARG_STATUS: [u8; 7] = "status\0"
+static mut STATUS_BUF: [u8; 512] = [0 as u8; 512]
+
+fn current_ptr() -> u64 {
+    return (&current[0 as usize]) as u64
+}
+
+fn fresh_ptr() -> u64 {
+    return (&fresh[0 as usize]) as u64
+}
+
+fn mode() -> u64 {
+    return conf.get(current_ptr(), conf.F_MODE)
+}
+
+fn adopt_config() {
+    conf_status = confile.load(fresh_ptr())
+    if configured && !confile.effective_change(current_ptr(), fresh_ptr()) {
+        return
+    }
+    let first: bool = !configured
+    let was_static: bool = !first && mode() == conf.MODE_STATIC
+    var i: u64 = 0
+    while i < conf.FIELDS {
+        conf.put(current_ptr(), i, conf.get(fresh_ptr(), i))
+        i = i + 1
+    }
+    configured = true
+    if mode() == conf.MODE_STATIC {
+        child.stop()
+        static_dirty = true
+        return
+    }
+    if was_static {
+        addressing_since = clockapi.ticks()
+    }
+}
+
+fn apply_static() {
+    static_dirty = false
+    static_failed = !kernelnet.set_address(conf.get(current_ptr(), conf.F_IP), conf.get(current_ptr(), conf.F_MASK), conf.get(current_ptr(), conf.F_GATEWAY))
+    let _r: bool = resolv.write_static(current_ptr())
+}
+
+fn follow_link() {
+    let up: bool = kernelnet.link_up()
+    let generation: u64 = kernelnet.uplink_generation()
+    if up && (!seen_link || generation != seen_generation) {
+        static_dirty = true
+        addressing_since = clockapi.ticks()
+    }
+    seen_link = up
+    seen_generation = generation
+}
+
+fn supervise_static() {
+    if kernelnet.address() != conf.get(current_ptr(), conf.F_IP) {
+        static_dirty = true
+    }
+    if static_dirty && kernelnet.link_up() {
+        apply_static()
+    }
+}
+
+fn spawn_client() {
+    var pid: u64 = ulib.spawn_priv((&child.PATH[0 as usize]) as u64, child.argv_ptr(), 2)
+    if errno.failed(pid) {
+        pid = ulib.spawn_user((&child.PATH[0 as usize]) as u64, child.argv_ptr(), 2)
+    }
+    child.track(pid)
+}
+
+fn supervise_dhcp() {
+    if child.alive() {
+        return
+    }
+    if child.spawn_due() {
+        spawn_client()
+    }
+}
+
+fn dhcp_phase(ip: u64) -> u64 {
+    if ip != 0 && !kernelnet.is_link_local(ip) {
+        return state.P_ONLINE
+    }
+    if !child.running() {
+        state.set(state.S_REASON, (&R_NO_CLIENT[0 as usize]) as u64)
+        return state.P_FAILED
+    }
+    if clockapi.ticks() >= addressing_since + LOCAL_AFTER_TICKS {
+        state.set(state.S_REASON, (&R_LINK_LOCAL[0 as usize]) as u64)
+        return state.P_LOCAL
+    }
+    return state.P_ADDRESSING
+}
+
+fn static_phase(ip: u64) -> u64 {
+    if static_failed {
+        state.set(state.S_REASON, (&R_SET_FAILED[0 as usize]) as u64)
+        return state.P_FAILED
+    }
+    if ip == conf.get(current_ptr(), conf.F_IP) {
+        return state.P_ONLINE
+    }
+    return state.P_ADDRESSING
+}
+
+fn report_online() {
+    let ip: u64 = kernelnet.address()
+    state.set(state.S_REASON, 0)
+    state.set(state.S_IP, ip)
+    state.set(state.S_MASK, kernelnet.mask())
+    state.set(state.S_GATEWAY, kernelnet.gateway())
+    state.set(state.S_LINK, 1)
+    if !kernelnet.link_up() {
+        state.set(state.S_LINK, 0)
+        state.set(state.S_PHASE, state.P_NOLINK)
+        return
+    }
+    if mode() == conf.MODE_STATIC {
+        state.set(state.S_PHASE, static_phase(ip))
+        return
+    }
+    state.set(state.S_PHASE, dhcp_phase(ip))
+}
+
+fn report_off() {
+    state.set(state.S_PHASE, state.P_OFF)
+    state.set(state.S_REASON, (&R_NO_NIC[0 as usize]) as u64)
+    state.set(state.S_LINK, 0)
+    state.set(state.S_IP, 0)
+    state.set(state.S_MASK, 0)
+    state.set(state.S_GATEWAY, 0)
+}
+
+fn tick() -> u64 {
+    if !kernelnet.stack_ready() {
+        report_off()
+        state.set(state.S_CONF, conf_status)
+        state.set(state.S_MODE, mode())
+        let _p: bool = state.publish()
+        return OFF_POLL_MS
+    }
+    adopt_config()
+    follow_link()
+    if mode() == conf.MODE_STATIC {
+        supervise_static()
+    } else {
+        supervise_dhcp()
+    }
+    state.set(state.S_CONF, conf_status)
+    state.set(state.S_MODE, mode())
+    report_online()
+    let _p: bool = state.publish()
+    return POLL_MS
+}
+
+fn print_status() -> u64 {
+    let fd: u64 = io.open((&state.STATE_PATH[0 as usize]) as u64, 0)
+    if errno.failed(fd) {
+        return 1
+    }
+    let n: u64 = io.read_full(fd, (&STATUS_BUF[0 as usize]) as u64, STATUS_MAX - 1)
+    io.close(fd)
+    if errno.failed(n) {
+        return 1
+    }
+    let _w: u64 = ulib.put((&STATUS_BUF[0 as usize]) as u64, n)
+    return 0
+}
+
+fn u_start(args: u64) -> u64 {
+    if ulib.arg_count(args) > 1 && ulib.streq(ulib.arg_at(args, 1), (&ARG_STATUS[0 as usize]) as u64) {
+        return print_status()
+    }
+    conf.defaults(current_ptr())
+    addressing_since = clockapi.ticks()
+    while true {
+        let wait: u64 = tick()
+        clockapi.sleep_ms(wait)
+    }
+    return 0
+}
