@@ -559,7 +559,7 @@ PY
 num "und die Kacheln haben verschiedene Flaechenfarben (nicht die des laufenden Satzes)" \
     "$TDIFF" ge 4
 #
-KACHR=$(grep -aoE 'wlib: radius rolle=[0-9]+ r=[0-9]+ typ=(kachel|tile)' \
+KACHR=$(grep -aoE 'wlib: radius role=[0-9]+ r=[0-9]+ typ=(kachel|tile)' \
         "$TMPD/setv/serial.txt" | tail -1 | grep -oE 'r=[0-9]+' | cut -d= -f2)
 KACHELN=$(python3 - "$TMPD/setv/serial.txt" <<'PY'
 import re, sys
@@ -783,16 +783,16 @@ for r in 0 12 24; do
             | grep -oE 'radius=[0-9]+' | cut -d= -f2)
     fi
     same "Radius $r kommt in der laufenden Darstellung an" "$r" "${g:-}"
-    MAXR=$(grep -aoE 'wlib: radius rolle=[0-3] r=[0-9]+' "$f" \
+    MAXR=$(grep -aoE 'wlib: radius role=[0-3] r=[0-9]+' "$f" \
         | grep -oE 'r=[0-9]+$' | cut -d= -f2 | sort -n | tail -1)
     TYPEN=$(grep -aoE 'wlib: radius .*typ=[a-z]+' "$f" \
         | grep -oE 'typ=[a-z]+' | sort -u | wc -l)
     num "und $TYPEN Widgetarten melden, mit welchem Radius sie gemalt haben" \
         "$TYPEN" ge 8
     #
-    MINR=$(grep -aoE 'wlib: radius rolle=[0-3] r=[0-9]+' "$f" \
+    MINR=$(grep -aoE 'wlib: radius role=[0-3] r=[0-9]+' "$f" \
         | grep -oE 'r=[0-9]+$' | cut -d= -f2 | sort -n | head -1)
-    ECKIG=$(grep -aoE 'wlib: radius rolle=[0-3] r=0 typ=[a-z]+' "$f" \
+    ECKIG=$(grep -aoE 'wlib: radius role=[0-3] r=0 typ=[a-z]+' "$f" \
         | grep -oE 'typ=[a-z]+' | sort -u | wc -l)
     if [ "$r" = 0 ]; then
         num "bei Radius 0 malt KEIN Widget eine Rundung" "${MAXR:-99}" eq 0
@@ -808,11 +808,11 @@ for r in 0 12 24; do
     fi
     cp "$TMPD/rad$r/desktop.png" "$SHOTS/glas-radius-$r.png" 2>/dev/null
 done
-R12MAX=$(grep -aoE 'wlib: radius rolle=[0-3] r=[0-9]+' "$TMPD/rad12/serial.txt" \
+R12MAX=$(grep -aoE 'wlib: radius role=[0-3] r=[0-9]+' "$TMPD/rad12/serial.txt" \
     | grep -oE 'r=[0-9]+$' | cut -d= -f2 | sort -n | tail -1)
-R24MAX=$(grep -aoE 'wlib: radius rolle=[0-3] r=[0-9]+' "$TMPD/rad24/serial.txt" \
+R24MAX=$(grep -aoE 'wlib: radius role=[0-3] r=[0-9]+' "$TMPD/rad24/serial.txt" \
     | grep -oE 'r=[0-9]+$' | cut -d= -f2 | sort -n | tail -1)
-GRIFF=$(grep -aoE 'wlib: radius rolle=4 r=[0-9]+' "$TMPD/rad0/serial.txt" \
+GRIFF=$(grep -aoE 'wlib: radius role=4 r=[0-9]+' "$TMPD/rad0/serial.txt" \
     | grep -oE 'r=[0-9]+$' | cut -d= -f2 | sort -n | tail -1)
 num "der Griff des Reglers bleibt auch bei Radius 0 ein Kreis" "${GRIFF:-0}" gt 0
 num "und 24 rundet staerker als 12 (Bildpunkte)" "${R24MAX:-0}" gt "${R12MAX:-0}"
