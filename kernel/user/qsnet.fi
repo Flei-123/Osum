@@ -8,6 +8,9 @@ import fuiscene
 import lineout
 import welcome_net
 import wlanconf
+import wlanprofstore
+import qsnetplan
+import qsnetfake
 import netui.netui
 import libc.text
 import uitheme
@@ -20,7 +23,8 @@ import netd.netstatus
 
 export {
     is_page, open_page, back, build, act, owns_key, poll, title, status_text, glyph, is_online, short_status, trace_boxes,
-    K_BACK, K_SETTINGS, MAX_ROWS, has_wifi, page_hp, K_CUR, K_DISCONNECT, K_REFRESH, K_SWITCH
+    K_BACK, K_SETTINGS, MAX_ROWS, has_wifi, page_hp, K_CUR, K_DISCONNECT, K_REFRESH, K_SWITCH, K_AUTO, K_GO, K_FORGET, K_SBAR,
+    K_PHEAD, K_PW, K_CONNECT, K_CANCEL, K_NET0
 }
 
 const SYS_NETGET: u64 = 1300
@@ -56,11 +60,22 @@ const K_DISCONNECT: u64 = 48
 const K_REFRESH: u64 = 49
 const K_SWITCH: u64 = 55
 const K_NOTE: u64 = 56
+const K_AUTO: u64 = 57
+const K_GO: u64 = 58
+const K_FORGET: u64 = 59
+const K_SBAR: u64 = 68
+const K_PHEAD: u64 = 69
+const NOTE_UD: u64 = 0xFC
 const CUR_UD: u64 = 0xFE
 const SWITCH_UD: u64 = 0xFD
 const ETH_UD: u64 = 0xFF
-const K_NET0: u64 = 50
-const MAX_ROWS: u64 = 4
+const K_NET0: u64 = 60
+const MAX_ROWS: u64 = 8
+const EXP_NONE: u64 = 0
+const EXP_PW: u64 = 1
+const EXP_SAVED: u64 = 2
+const CHECK_H0: u64 = 28
+const EYE_W0: u64 = 32
 const ROW_H0: u64 = 48
 const ROW_PAD0: u64 = 12
 const HEAD_H0: u64 = 32
@@ -76,7 +91,6 @@ const SEP_H0: u64 = 1
 const CARD_PAD0: u64 = 16
 const LABEL_H0: u64 = 20
 const ENTRY_H0: u64 = 32
-const PW_SLACK0: u64 = 16
 const SWITCH_CELL_W0: u64 = 48
 const INFO_SIZE0: u64 = 18
 const LINE_GAP0: u64 = 2
@@ -96,9 +110,16 @@ const MSG_SHORT: u64 = 2
 const MSG_FAIL: u64 = 3
 const MSG_BAD_PW: u64 = 4
 const MSG_NO_LINK: u64 = 5
+const MSG_NO_SIGNAL: u64 = 6
 
 static mut page: u64 = 0
-static mut picked: u64 = NONE_PICK
+static mut exp_kind: u64 = 0
+static mut auto_sync: bool = false
+static mut auto_init: bool = true
+static mut conn_new: bool = false
+static mut wheel_seen: u64 = 0
+static mut last_inner_w: u64 = 0
+static mut unit_ud: [u64; 80] = [0 as u64; 80]
 static mut msg_kind: u64 = 0
 static mut sig_last: u64 = 0
 static mut poll_next: u64 = 0
@@ -109,10 +130,10 @@ static mut conn_ssid: [u8; 40] = [0 as u8; 40]
 static mut pw_title: [u8; 96] = [0 as u8; 96]
 static mut ssid_now: [u8; 40] = [0 as u8; 40]
 static mut title_buf: [u8; 72] = [0 as u8; 72]
-static mut rows_buf: [u8; 360] = [0 as u8; 360]
+static mut rows_buf: [u8; 2304] = [0 as u8; 2304]
 static mut ip_buf: [u8; 24] = [0 as u8; 24]
 static mut note_ptr: u64 = 0
-static mut net_rank: [u64; 4] = [0 as u64; 4]
+static mut net_rank: [u64; 8] = [0 as u64; 8]
 static mut empty: [u8; 2] = "\0\0"
 static mut sp: [u8; 3] = "  \0"
 static mut dot: [u8; 2] = ".\0"
@@ -176,6 +197,20 @@ static mut s_line_short: [u8; 22] = "qsnet: password short\0"
 static mut s_line_known: [u8; 19] = "qsnet: known keep\0\0"
 static mut s_line_rc: [u8; 5] = " rc=\0"
 static mut s_line_size: [u8; 15] = "qsnet: page h=\0"
+static mut k_enter: [u8; 13] = "qs.net.enter\0"
+static mut k_auto: [u8; 12] = "qs.net.auto\0"
+static mut k_next: [u8; 12] = "qs.net.next\0"
+static mut k_forget: [u8; 14] = "qs.net.forget\0"
+static mut k_sec: [u8; 11] = "qs.net.sec\0"
+static mut k_m_nosig: [u8; 18] = "qs.net.m.nosignal\0"
+static mut s_line_scroll: [u8; 21] = "qsnet: scroll first=\0"
+static mut s_line_units: [u8; 8] = " units=\0"
+static mut s_line_forget: [u8; 14] = "qsnet: forget\0"
+static mut s_line_act: [u8; 20] = "qsnet: activate rc=\0"
+static mut s_line_auto: [u8; 13] = "qsnet: auto=\0"
+static mut s_line_disc: [u8; 18] = "qsnet: disconnect\0"
+static mut s_line_gone: [u8; 17] = "qsnet: no signal\0"
+static mut s_line_dropped: [u8; 27] = "qsnet: new profile dropped\0"
 static mut s_line_badpw: [u8; 19] = "qsnet: link failed\0"
 
 fn text_of(key: u64) -> u64 {
@@ -317,16 +352,70 @@ fn signature() -> u64 {
     h = (h ^ netui.list_count()) *% 1099511628211
     h = (h ^ page) *% 1099511628211
     h = (h ^ msg_kind) *% 1099511628211
-    h = (h ^ picked) *% 1099511628211
+    h = (h ^ exp_kind) *% 1099511628211
+    h = (h ^ qsnetplan.top_unit()) *% 1099511628211
     return h
 }
 
 fn refresh_list() {
     welcome_net.refresh((&k_w_open[0 as usize]) as u64, (&k_w_secured[0 as usize]) as u64,
         (&k_w_saved[0 as usize]) as u64)
+    qsnetfake.append()
+    drop_vanished_target()
+}
+
+fn drop_vanished_target() {
+    if exp_kind == EXP_NONE || rank_of_target() != NONE_PICK {
+        return
+    }
+    exp_kind = EXP_NONE
+    msg_kind = MSG_NO_SIGNAL
+    report_line((&s_line_gone[0 as usize]) as u64)
+}
+
+fn wheel_poll() -> bool {
+    let sq: u64 = fuiscene.wheel_seq()
+    if sq == wheel_seen || !qsnetplan.scrollable() {
+        return false
+    }
+    let bar: usize = fuiscene.node_of_key(K_SBAR)
+    let back_btn: usize = fuiscene.node_of_key(K_BACK)
+    if bar == fuiscene.NONE || back_btn == fuiscene.NONE {
+        return false
+    }
+    let x: u64 = fuiscene.wheel_x()
+    let y: u64 = fuiscene.wheel_y()
+    let right: u64 = fuiscene.node_x(bar) + fuiscene.node_w(bar)
+    if x < fuiscene.node_x(back_btn) || x >= right || y < fuiscene.node_y(bar) || y >= fuiscene.node_y(bar) + fuiscene.node_h(bar) {
+        return false
+    }
+    wheel_seen = sq
+    let d: i64 = fuiscene.wheel_n()
+    if d == 0 {
+        return false
+    }
+    if d > 0 {
+        qsnetplan.scroll_rows(true, (d as u64) * qsnetplan.WHEEL_ROWS)
+    } else {
+        qsnetplan.scroll_rows(false, ((0 - d) as u64) * qsnetplan.WHEEL_ROWS)
+    }
+    report_scroll()
+    return true
+}
+
+fn report_scroll() {
+    let _a: u64 = lineout.add_text((&s_line_scroll[0 as usize]) as u64)
+    lineout.add_num(qsnetplan.top_unit())
+    let _b: u64 = lineout.add_text((&s_line_units[0 as usize]) as u64)
+    lineout.add_num(qsnetplan.units())
+    lineout.end_line()
 }
 
 fn poll(now: u64) -> bool {
+    if page != 0 && wheel_poll() {
+        sig_last = signature()
+        return true
+    }
     if now < poll_next {
         return false
     }
@@ -373,19 +462,34 @@ fn watch_connect(now: u64) {
     if linked_to_target() {
         conn_deadline = 0
         msg_kind = MSG_NONE
+        exp_kind = EXP_NONE
         return
     }
     if now < conn_deadline {
         return
     }
     conn_deadline = 0
-    if conn_secured {
-        msg_kind = MSG_BAD_PW
-        picked = rank_of_target()
-        report_line((&s_line_badpw[0 as usize]) as u64)
+    if !conn_secured {
+        msg_kind = MSG_NO_LINK
         return
     }
-    msg_kind = MSG_NO_LINK
+    msg_kind = MSG_BAD_PW
+    report_line((&s_line_badpw[0 as usize]) as u64)
+    if conn_new {
+        let _f: bool = wlanprofstore.forget((&conn_ssid[0 as usize]) as u64)
+        report_line((&s_line_dropped[0 as usize]) as u64)
+    }
+    if rank_of_target() != NONE_PICK {
+        open_password_panel()
+    }
+}
+
+fn open_password_panel() {
+    exp_kind = EXP_PW
+    auto_sync = true
+    auto_init = true
+    fuiscene.entry_set(K_PW, (&empty[0 as usize]) as u64)
+    reveal_target()
 }
 
 fn report_state() {
@@ -409,9 +513,11 @@ fn is_page() -> bool {
 
 fn open_page() {
     page = 1
-    picked = NONE_PICK
+    exp_kind = EXP_NONE
     msg_kind = MSG_NONE
     show_pw = false
+    wheel_seen = fuiscene.wheel_seq()
+    qsnetplan.begin()
     refresh_list()
     sig_last = signature()
     report_line((&s_line_page[0 as usize]) as u64)
@@ -420,14 +526,14 @@ fn open_page() {
 
 fn back() {
     page = 0
-    picked = NONE_PICK
+    exp_kind = EXP_NONE
     msg_kind = MSG_NONE
     sig_last = signature()
     report_line((&s_line_back[0 as usize]) as u64)
 }
 
 fn owns_key(key: u64) -> bool {
-    return key >= K_BACK && key <= K_NOTE
+    return key >= K_BACK && key <= K_PHEAD
 }
 
 fn is_current(rank: u64) -> bool {
@@ -492,6 +598,9 @@ fn message_text() -> u64 {
     if msg_kind == MSG_NO_LINK {
         return text_of((&k_m_nolink[0 as usize]) as u64)
     }
+    if msg_kind == MSG_NO_SIGNAL {
+        return text_of((&k_m_nosig[0 as usize]) as u64)
+    }
     return 0
 }
 
@@ -534,16 +643,6 @@ fn cur_rank() -> u64 {
     }
     return NONE_PICK
 }
-fn n_other_rows() -> u64 {
-    var n: u64 = netui.list_count()
-    if cur_rank() != NONE_PICK {
-        n = n - 1
-    }
-    if n > MAX_ROWS {
-        n = MAX_ROWS
-    }
-    return n
-}
 fn list_note() -> u64 {
     if !has_wifi() {
         return text_of((&k_nowifi[0 as usize]) as u64)
@@ -555,57 +654,6 @@ fn list_note() -> u64 {
 }
 fn cur_block_hp() -> u64 {
     return 2 * CUR_PAD0 + CUR_TILE_H0 + CUR_GAP0 + CUR_BTN_H0
-}
-fn list_children() -> u64 {
-    var n: u64 = n_other_rows()
-    if has_wired() {
-        n = n + 1
-    }
-    if cur_rank() != NONE_PICK {
-        n = n + 1
-    }
-    if list_note() != 0 {
-        n = n + 1
-    }
-    return n
-}
-fn list_hp() -> u64 {
-    var h: u64 = n_other_rows() * ROW_H0
-    if has_wired() {
-        h = h + ROW_H0
-    }
-    if cur_rank() != NONE_PICK {
-        h = h + cur_block_hp()
-    }
-    if list_note() != 0 {
-        h = h + NOTE_H0
-    }
-    let k: u64 = list_children()
-    if k > 1 {
-        h = h + (k - 1) * LIST_GAP0
-    }
-    return h
-}
-fn password_hp() -> u64 {
-    var h: u64 = LABEL_H0 + ENTRY_H0 + CUR_BTN_H0 + 2 * NET_GAP0 + PW_SLACK0
-    if message_text() != 0 {
-        h = h + LABEL_H0 + NET_GAP0
-    }
-    return h
-}
-fn footer_note_hp() -> u64 {
-    if message_text() != 0 {
-        return NOTE_H0 + NET_GAP0
-    }
-    return 0
-}
-fn page_hp() -> u64 {
-    var h: u64 = 2 * CARD_PAD0 + HEAD_H0 + NET_GAP0 + SEP_H0 + NET_GAP0
-    if picked != NONE_PICK {
-        return h + password_hp()
-    }
-    h = h + list_hp() + footer_note_hp() + NET_GAP0 + SEP_H0 + NET_GAP0 + FOOT_H0
-    return h
 }
 fn paint_text(x: u64, y: u64, h: u64, w: u64, p: u64, rgb: u64) {
     let px: u64 = uiscale.px_ui()
@@ -657,32 +705,6 @@ fn cur_status() -> u64 {
     }
     return text_of((&k_open[0 as usize]) as u64)
 }
-fn cur_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
-    let fg: u64 = uitheme.theme(uitheme.T_FG)
-    let dim: u64 = uitheme.theme(uitheme.T_DIM)
-    let r: u64 = cur_rank()
-    if r == NONE_PICK {
-        return
-    }
-    let pad: u64 = uiscale.sp(ROW_PAD0)
-    qsnetdraw.paint_accent_bar(x, y, h)
-    qsnetdraw.paint_signal(x + pad, y, h, netui.list_bars(r), welcome_net.needs_password(r), fg, dim)
-    let isz: u64 = uiscale.sp(INFO_SIZE0)
-    fuiscene.cv_glyph(icons.INFO, x + w - isz - pad / 2, y + (h - isz) / 2, isz, dim)
-    let px: u64 = uiscale.px_ui()
-    let lh: u64 = uitext.text_h(px)
-    let top: u64 = y + (h - 2 * lh - uiscale.sp(LINE_GAP0)) / 2
-    let asc: u64 = uitext.ascent_of(uitext.F_UI, px)
-    let tx: u64 = x + pad + uiscale.sp(qsnetdraw.SIGNAL_AREA0)
-    let avail: u64 = x + w - isz - pad - tx
-    let name: u64 = welcome_net.ssid_at(r)
-    let nn: u64 = text_fit(name, avail)
-    fuiscene.cv_text_rgb(tx, top + asc, uitext.text_w(uitext.F_UI, px, name, nn) + 2, name, px, false, fg)
-    let stt: u64 = cur_status()
-    let sn: u64 = text_fit(stt, avail)
-    fuiscene.cv_text_rgb(tx, top + lh + uiscale.sp(LINE_GAP0) + asc, uitext.text_w(uitext.F_UI, px, stt, sn) + 2, stt, px,
-        false, dim)
-}
 fn net_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
     if ud == SWITCH_UD {
         qsnetdraw.paint_switch(x, y, w, h, (st & fuiscene.TS_ON) != 0, (st & fuiscene.TS_HOT) != 0)
@@ -728,6 +750,143 @@ fn build_header(card: usize, inner_w: u64) {
             HEAD_H0, wifi_enabled(), SWITCH_UD, net_paint)
     }
 }
+fn build_footer(card: usize, inner_w: u64) {
+    let ft: usize = fuiscene.row(card)
+    fuiscene.set_gap(ft, 8)
+    fuiscene.set_size(ft, inner_w, FOOT_H0)
+    let left: usize = fuiscene.row(ft)
+    fuiscene.set_size(left, inner_w - FOOT_H0 - 8, FOOT_H0)
+    let _l: usize = fuiscene.link(left, text_of((&k_more[0 as usize]) as u64), K_SETTINGS, FOOT_H0)
+    let rb: usize = fuiscene.icon_button(ft, icons.NAV_REFRESH, text_of((&k_refresh[0 as usize]) as u64), K_REFRESH)
+    fuiscene.set_size(rb, FOOT_H0, FOOT_H0)
+}
+fn is_target(rank: u64) -> bool {
+    return exp_kind != EXP_NONE && ulib.streq(welcome_net.ssid_at(rank), (&conn_ssid[0 as usize]) as u64)
+}
+
+fn panel_msg_hp() -> u64 {
+    if message_text() != 0 {
+        return NET_GAP0 + LABEL_H0
+    }
+    return 0
+}
+
+fn panel_hp() -> u64 {
+    var h: u64 = 2 * CUR_PAD0 + CUR_TILE_H0 + CUR_GAP0 + CHECK_H0 + CUR_GAP0 + CUR_BTN_H0 + panel_msg_hp()
+    if exp_kind == EXP_PW {
+        h = h + CUR_GAP0 + LABEL_H0 + CUR_GAP0 + ENTRY_H0
+    }
+    return h
+}
+
+fn unit_hp(rank: u64) -> u64 {
+    if is_target(rank) {
+        return panel_hp()
+    }
+    return ROW_H0
+}
+
+fn push_unit(ud: u64, hp: u64) {
+    if qsnetplan.add(hp) {
+        unit_ud[(qsnetplan.units() - 1) as usize] = ud
+    }
+}
+
+fn build_units() {
+    qsnetplan.begin()
+    if has_wired() {
+        push_unit(ETH_UD, ROW_H0)
+    }
+    let cur: u64 = cur_rank()
+    if cur != NONE_PICK {
+        push_unit(CUR_UD, cur_block_hp())
+    }
+    if list_note() != 0 {
+        push_unit(NOTE_UD, NOTE_H0)
+        return
+    }
+    var r: u64 = 0
+    while r < netui.list_count() {
+        if r != cur {
+            push_unit(r, unit_hp(r))
+        }
+        r = r + 1
+    }
+}
+
+fn reveal_target() {
+    build_units()
+    var u: u64 = 0
+    while u < qsnetplan.units() {
+        if unit_ud[u as usize] < netui.MAXN && is_target(unit_ud[u as usize]) {
+            qsnetplan.reveal(u)
+            return
+        }
+        u = u + 1
+    }
+}
+
+fn footer_note_hp() -> u64 {
+    if message_text() != 0 && exp_kind == EXP_NONE {
+        return NOTE_H0 + NET_GAP0
+    }
+    return 0
+}
+
+fn page_hp() -> u64 {
+    build_units()
+    return 2 * CARD_PAD0 + HEAD_H0 + NET_GAP0 + SEP_H0 + NET_GAP0 + qsnetplan.view_hp() + footer_note_hp() + NET_GAP0 + SEP_H0
+        + NET_GAP0 + FOOT_H0
+}
+
+fn two_line_paint(x: u64, y: u64, w: u64, h: u64, r: u64, stt: u64, info: bool) {
+    let fg: u64 = uitheme.theme(uitheme.T_FG)
+    let dim: u64 = uitheme.theme(uitheme.T_DIM)
+    if r == NONE_PICK {
+        return
+    }
+    let pad: u64 = uiscale.sp(ROW_PAD0)
+    qsnetdraw.paint_accent_bar(x, y, h)
+    qsnetdraw.paint_signal(x + pad, y, h, netui.list_bars(r), welcome_net.needs_password(r), fg, dim)
+    var isz: u64 = 0
+    if info {
+        isz = uiscale.sp(INFO_SIZE0)
+        fuiscene.cv_glyph(icons.INFO, x + w - isz - pad / 2, y + (h - isz) / 2, isz, dim)
+    }
+    let px: u64 = uiscale.px_ui()
+    let lh: u64 = uitext.text_h(px)
+    let top: u64 = y + (h - 2 * lh - uiscale.sp(LINE_GAP0)) / 2
+    let asc: u64 = uitext.ascent_of(uitext.F_UI, px)
+    let tx: u64 = x + pad + uiscale.sp(qsnetdraw.SIGNAL_AREA0)
+    let avail: u64 = x + w - isz - pad - tx
+    let name: u64 = welcome_net.ssid_at(r)
+    let nn: u64 = text_fit(name, avail)
+    fuiscene.cv_text_rgb(tx, top + asc, uitext.text_w(uitext.F_UI, px, name, nn) + 2, name, px, false, fg)
+    let sn: u64 = text_fit(stt, avail)
+    fuiscene.cv_text_rgb(tx, top + lh + uiscale.sp(LINE_GAP0) + asc, uitext.text_w(uitext.F_UI, px, stt, sn) + 2, stt, px,
+        false, dim)
+}
+
+fn cur_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    two_line_paint(x, y, w, h, cur_rank(), cur_status(), true)
+}
+
+fn panel_head_paint(x: u64, y: u64, w: u64, h: u64) {
+    let r: u64 = rank_of_target()
+    if r == NONE_PICK {
+        return
+    }
+    var word: u64 = text_of((&k_w_open[0 as usize]) as u64)
+    if welcome_net.needs_password(r) {
+        word = text_of((&k_sec[0 as usize]) as u64)
+    }
+    two_line_paint(x, y, w, h, r, word, false)
+}
+
+fn scroll_paint(x: u64, y: u64, w: u64, h: u64) {
+    qsnetdraw.paint_scrollbar(x, y, w, h, qsnetplan.first(), qsnetplan.shown(), qsnetplan.units(), qsnetplan.max_top())
+}
+
 fn build_current(list: usize, inner_w: u64) {
     let blk: usize = fuiscene.card_soft(list)
     fuiscene.set_pad(blk, CUR_PAD0)
@@ -739,118 +898,180 @@ fn build_current(list: usize, inner_w: u64) {
     let btn: usize = fuiscene.button(r2, text_of((&k_disconnect[0 as usize]) as u64), K_DISCONNECT)
     fuiscene.set_size(btn, w, CUR_BTN_H0)
 }
-fn build_list(card: usize, inner_w: u64) {
-    let list: usize = fuiscene.column(card)
-    fuiscene.set_gap(list, LIST_GAP0)
-    if has_wired() {
-        add_row(list, K_ETH, text_of((&k_eth[0 as usize]) as u64), ETH_UD, !is_wifi_up() && state_code() != ST_OFF, inner_w)
+
+fn build_auto_check(blk: usize, w: u64) {
+    let chk: usize = fuiscene.check(blk, text_of((&k_auto[0 as usize]) as u64), K_AUTO, auto_init)
+    fuiscene.set_size(chk, w, CHECK_H0)
+    if auto_sync {
+        fuiscene.set_value(K_AUTO, auto_value())
+        auto_sync = false
     }
-    let cur: u64 = cur_rank()
-    if cur != NONE_PICK {
-        build_current(list, inner_w)
-    }
-    let note: u64 = list_note()
-    if note != 0 {
-        add_note(list, note, inner_w)
-        return
-    }
-    var r: u64 = 0
-    var shown: u64 = 0
-    while r < netui.list_count() && shown < MAX_ROWS {
-        if r != cur {
-            add_row(list, K_NET0 + shown, row_text(r), r, false, inner_w)
-            net_rank[shown as usize] = r
-            shown = shown + 1
-        }
-        r = r + 1
-    }
-}
-fn build_footer(card: usize, inner_w: u64) {
-    let ft: usize = fuiscene.row(card)
-    fuiscene.set_gap(ft, 8)
-    fuiscene.set_size(ft, inner_w, FOOT_H0)
-    let left: usize = fuiscene.row(ft)
-    fuiscene.set_size(left, inner_w - FOOT_H0 - 8, FOOT_H0)
-    let _l: usize = fuiscene.link(left, text_of((&k_more[0 as usize]) as u64), K_SETTINGS, FOOT_H0)
-    let rb: usize = fuiscene.icon_button(ft, icons.NAV_REFRESH, text_of((&k_refresh[0 as usize]) as u64), K_REFRESH)
-    fuiscene.set_size(rb, FOOT_H0, FOOT_H0)
-}
-fn build(card: usize, inner_w: u64) {
-    fuiscene.set_gap(card, NET_GAP0)
-    build_header(card, inner_w)
-    let _s1: usize = fuiscene.separator(card)
-    if picked != NONE_PICK {
-        build_password(card, inner_w)
-        return
-    }
-    build_list(card, inner_w)
-    let m: u64 = message_text()
-    if m != 0 {
-        let _m: usize = fuiscene.label_muted(card, m)
-    }
-    let _s2: usize = fuiscene.separator(card)
-    build_footer(card, inner_w)
-}
-fn pw_title_text() -> u64 {
-    let dst: u64 = (&pw_title[0 as usize]) as u64
-    var at: u64 = ulib.strcpy(dst, text_of((&k_pw_for[0 as usize]) as u64))
-    at = at + ulib.strcpy(dst + at, (&sp[0 as usize]) as u64)
-    let _s: u64 = ulib.strncpy(dst + at, (&conn_ssid[0 as usize]) as u64, 40)
-    return dst
 }
 
-fn build_password(card: usize, inner_w: u64) {
-    let _t: usize = fuiscene.label(card, pw_title_text())
-    let pr: usize = fuiscene.row(card)
-    fuiscene.set_gap(pr, 8)
-    let _e: usize = fuiscene.entry(pr, K_PW, inner_w - uiscale.sp(56), (&empty[0 as usize]) as u64)
+fn auto_value() -> i64 {
+    if auto_init {
+        return 1
+    }
+    return 0
+}
+
+fn build_message(blk: usize, w: u64) {
+    let m: u64 = message_text()
+    if m == 0 {
+        return
+    }
+    let lbl: usize = fuiscene.label_muted(blk, m)
+    fuiscene.set_size(lbl, w, LABEL_H0)
+}
+
+fn build_password_body(blk: usize, w: u64) {
+    let lbl: usize = fuiscene.label(blk, text_of((&k_enter[0 as usize]) as u64))
+    fuiscene.set_size(lbl, w, LABEL_H0)
+    let pr: usize = fuiscene.row(blk)
+    fuiscene.set_gap(pr, CUR_GAP0)
+    fuiscene.set_size(pr, w, ENTRY_H0)
+    let _e: usize = fuiscene.entry(pr, K_PW, w - EYE_W0 - CUR_GAP0, (&empty[0 as usize]) as u64)
     fuiscene.entry_secret(K_PW, !show_pw)
     fuiscene.entry_hint(K_PW, text_of((&k_pw[0 as usize]) as u64))
     var eye: u64 = icons.EYE
     if show_pw {
         eye = icons.EYE_OFF
     }
-    let _v: usize = fuiscene.icon_button(pr, eye, text_of((&k_show[0 as usize]) as u64), K_SHOW)
+    let ev: usize = fuiscene.icon_button(pr, eye, text_of((&k_show[0 as usize]) as u64), K_SHOW)
+    fuiscene.set_size(ev, EYE_W0, ENTRY_H0)
+    build_message(blk, w)
+    build_auto_check(blk, w)
+    let br: usize = fuiscene.row(blk)
+    fuiscene.set_gap(br, CUR_GAP0)
+    let half: u64 = (w - CUR_GAP0) / 2
+    let nx: usize = fuiscene.button_main(br, text_of((&k_next[0 as usize]) as u64), K_CONNECT)
+    fuiscene.set_size(nx, half, CUR_BTN_H0)
+    let cn: usize = fuiscene.button(br, text_of((&k_cancel[0 as usize]) as u64), K_CANCEL)
+    fuiscene.set_size(cn, w - half - CUR_GAP0, CUR_BTN_H0)
+}
+
+fn build_saved_body(blk: usize, w: u64) {
+    build_message(blk, w)
+    build_auto_check(blk, w)
+    let br: usize = fuiscene.row(blk)
+    fuiscene.set_gap(br, CUR_GAP0)
+    let half: u64 = (w - CUR_GAP0) / 2
+    let fg: usize = fuiscene.button(br, text_of((&k_forget[0 as usize]) as u64), K_FORGET)
+    fuiscene.set_size(fg, half, CUR_BTN_H0)
+    let go: usize = fuiscene.button_main(br, text_of((&k_connect[0 as usize]) as u64), K_GO)
+    fuiscene.set_size(go, w - half - CUR_GAP0, CUR_BTN_H0)
+}
+
+fn build_panel(list: usize, inner_w: u64) {
+    let blk: usize = fuiscene.card_soft(list)
+    fuiscene.set_pad(blk, CUR_PAD0)
+    fuiscene.set_gap(blk, CUR_GAP0)
+    let w: u64 = inner_w - 2 * CUR_PAD0
+    let hr: usize = fuiscene.row(blk)
+    let _h: usize = fuiscene.canvas(hr, K_PHEAD, w, CUR_TILE_H0, panel_head_paint)
+    if exp_kind == EXP_PW {
+        build_password_body(blk, w)
+        return
+    }
+    build_saved_body(blk, w)
+}
+
+fn build_unit(list: usize, ud: u64, list_w: u64, slot: u64) {
+    if ud == ETH_UD {
+        add_row(list, K_ETH, text_of((&k_eth[0 as usize]) as u64), ETH_UD, !is_wifi_up() && state_code() != ST_OFF, list_w)
+        return
+    }
+    if ud == CUR_UD {
+        build_current(list, list_w)
+        return
+    }
+    if ud == NOTE_UD {
+        add_note(list, list_note(), list_w)
+        return
+    }
+    if is_target(ud) {
+        build_panel(list, list_w)
+        return
+    }
+    add_row(list, K_NET0 + slot, row_text(ud), ud, false, list_w)
+}
+
+fn build_list(card: usize, inner_w: u64) {
+    build_units()
+    let view: u64 = qsnetplan.view_hp()
+    var list_w: u64 = inner_w
+    let scroll: bool = qsnetplan.scrollable()
+    if scroll {
+        list_w = inner_w - qsnetdraw.SCROLL_W0 - qsnetdraw.SCROLL_GAP0
+    }
+    let box: usize = fuiscene.row(card)
+    fuiscene.set_gap(box, qsnetdraw.SCROLL_GAP0)
+    fuiscene.set_size(box, inner_w, view)
+    let list: usize = fuiscene.column(box)
+    fuiscene.set_gap(list, LIST_GAP0)
+    fuiscene.set_size(list, list_w, view)
+    var u: u64 = qsnetplan.first()
+    let end: u64 = u + qsnetplan.shown()
+    var slot: u64 = 0
+    while u < end {
+        let ud: u64 = unit_ud[u as usize]
+        build_unit(list, ud, list_w, slot)
+        if ud < netui.MAXN && slot < MAX_ROWS {
+            net_rank[slot as usize] = ud
+            slot = slot + 1
+        }
+        u = u + 1
+    }
+    if scroll {
+        let _s: usize = fuiscene.canvas(box, K_SBAR, qsnetdraw.SCROLL_W0, view, scroll_paint)
+    }
+}
+
+fn build(card: usize, inner_w: u64) {
+    last_inner_w = inner_w
+    fuiscene.set_gap(card, NET_GAP0)
+    build_header(card, inner_w)
+    let _s1: usize = fuiscene.separator(card)
+    build_list(card, inner_w)
     let m: u64 = message_text()
-    if m != 0 {
+    if m != 0 && exp_kind == EXP_NONE {
         let _m: usize = fuiscene.label_muted(card, m)
     }
-    let br: usize = fuiscene.row(card)
-    fuiscene.set_gap(br, 8)
-    let _c: usize = fuiscene.button(br, text_of((&k_cancel[0 as usize]) as u64), K_CANCEL)
-    let _k: usize = fuiscene.button_main(br, text_of((&k_connect[0 as usize]) as u64), K_CONNECT)
+    let _s2: usize = fuiscene.separator(card)
+    build_footer(card, inner_w)
 }
 
 fn remember(rank: u64) {
     let _c: u64 = ulib.strncpy((&conn_ssid[0 as usize]) as u64, welcome_net.ssid_at(rank), 33)
+    conn_secured = welcome_net.needs_password(rank)
 }
 
-fn arm_watch(rank: u64) {
-    remember(rank)
-    conn_secured = welcome_net.needs_password(rank)
+fn arm_watch() {
     conn_deadline = CONN_ARMED
 }
 
-fn save_and_go(rank: u64, psk: u64) -> bool {
-    let ok: bool = wlanconf.save(welcome_net.ssid_at(rank), psk)
+fn collapse() {
+    exp_kind = EXP_NONE
+    msg_kind = MSG_NONE
+    conn_deadline = 0
+    fuiscene.entry_set(K_PW, (&empty[0 as usize]) as u64)
+}
+
+fn save_and_go(psk: u64, auto: bool) -> bool {
+    conn_new = !wlanprofstore.known((&conn_ssid[0 as usize]) as u64)
+    let ok: bool = wlanprofstore.connect_new((&conn_ssid[0 as usize]) as u64, psk, auto)
     let _a: u64 = lineout.add_text((&s_line_conn[0 as usize]) as u64)
     let _b: u64 = lineout.add_text((&s_line_rc[0 as usize]) as u64)
     if ok {
         lineout.add_num(0)
         msg_kind = MSG_GOING
-        arm_watch(rank)
+        arm_watch()
     } else {
         lineout.add_num(1)
         msg_kind = MSG_FAIL
     }
     lineout.end_line()
     return ok
-}
-
-fn keep_known(rank: u64) {
-    report_line((&s_line_known[0 as usize]) as u64)
-    msg_kind = MSG_GOING
-    arm_watch(rank)
 }
 
 fn pick_row(rank: u64) -> u64 {
@@ -860,23 +1081,100 @@ fn pick_row(rank: u64) -> u64 {
     if rank >= netui.list_count() || is_current(rank) {
         return 1
     }
+    if is_target(rank) {
+        collapse()
+        return 1
+    }
     msg_kind = MSG_NONE
-    if welcome_net.needs_password(rank) && !netui.list_known(rank) {
-        picked = rank
-        remember(rank)
+    remember(rank)
+    let name: u64 = (&conn_ssid[0 as usize]) as u64
+    auto_sync = true
+    if wlanprofstore.known(name) {
+        exp_kind = EXP_SAVED
+        auto_init = wlanprofstore.auto_of(name)
+    } else if welcome_net.needs_password(rank) {
+        exp_kind = EXP_PW
+        auto_init = true
+        fuiscene.entry_set(K_PW, (&empty[0 as usize]) as u64)
+    } else {
+        exp_kind = EXP_NONE
+        let _ok: bool = save_and_go((&empty[0 as usize]) as u64, true)
         return 1
     }
-    picked = NONE_PICK
-    if netui.list_known(rank) {
-        keep_known(rank)
+    reveal_target()
+    return 1
+}
+
+fn auto_checked() -> bool {
+    return fuiscene.value_of(K_AUTO) != 0
+}
+
+fn apply_auto() -> u64 {
+    if exp_kind == EXP_NONE {
+        return 0
+    }
+    let on: bool = auto_checked()
+    let _a: u64 = lineout.add_text((&s_line_auto[0 as usize]) as u64)
+    if on {
+        lineout.add_num(1)
+    } else {
+        lineout.add_num(0)
+    }
+    lineout.end_line()
+    let _s: bool = wlanprofstore.set_auto((&conn_ssid[0 as usize]) as u64, on)
+    return 1
+}
+
+fn connect_saved() -> u64 {
+    if exp_kind != EXP_SAVED {
+        return 0
+    }
+    let _s: bool = wlanprofstore.set_auto((&conn_ssid[0 as usize]) as u64, auto_checked())
+    if rank_of_target() == NONE_PICK {
+        drop_vanished_target()
         return 1
     }
-    let _ok: bool = save_and_go(rank, (&empty[0 as usize]) as u64)
+    msg_kind = MSG_GOING
+    conn_new = false
+    if wlanprofstore.is_active((&conn_ssid[0 as usize]) as u64) {
+        report_line((&s_line_known[0 as usize]) as u64)
+        arm_watch()
+        return 1
+    }
+    let ok: bool = wlanprofstore.activate((&conn_ssid[0 as usize]) as u64)
+    let _a: u64 = lineout.add_text((&s_line_act[0 as usize]) as u64)
+    if ok {
+        lineout.add_num(0)
+        arm_watch()
+    } else {
+        lineout.add_num(1)
+        msg_kind = MSG_FAIL
+    }
+    lineout.end_line()
+    return 1
+}
+
+fn forget_target() -> u64 {
+    if exp_kind == EXP_NONE {
+        return 0
+    }
+    let _f: bool = wlanprofstore.forget((&conn_ssid[0 as usize]) as u64)
+    report_line((&s_line_forget[0 as usize]) as u64)
+    collapse()
+    refresh_list()
+    return 1
+}
+
+fn disconnect_now() -> u64 {
+    let _d: bool = wlanprofstore.disconnect()
+    report_line((&s_line_disc[0 as usize]) as u64)
+    collapse()
+    refresh_list()
     return 1
 }
 
 fn submit_password() -> u64 {
-    if picked == NONE_PICK {
+    if exp_kind != EXP_PW {
         return 0
     }
     let psk: u64 = fuiscene.entry_text(K_PW)
@@ -890,14 +1188,16 @@ fn submit_password() -> u64 {
         report_line((&s_line_short[0 as usize]) as u64)
         return 1
     }
-    var target: u64 = rank_of_target()
-    if target == NONE_PICK {
-        target = picked
+    if rank_of_target() == NONE_PICK {
+        drop_vanished_target()
+        return 1
     }
-    let ok: bool = save_and_go(target, psk)
+    let ok: bool = save_and_go(psk, auto_checked())
     fuiscene.entry_set(K_PW, (&empty[0 as usize]) as u64)
     if ok {
-        picked = NONE_PICK
+        exp_kind = EXP_SAVED
+        auto_sync = true
+        auto_init = auto_checked()
     }
     return 1
 }
@@ -910,23 +1210,30 @@ fn act(key: u64) -> u64 {
     if key == K_CONNECT {
         return submit_password()
     }
+    if key == K_GO {
+        return connect_saved()
+    }
+    if key == K_FORGET {
+        return forget_target()
+    }
+    if key == K_AUTO {
+        return apply_auto()
+    }
     if key == K_SHOW {
         show_pw = !show_pw
         return 1
     }
     if key == K_CANCEL {
-        picked = NONE_PICK
-        msg_kind = MSG_NONE
-        fuiscene.entry_set(K_PW, (&empty[0 as usize]) as u64)
+        collapse()
         return 1
     }
-    if key == K_ETH {
+    if key == K_ETH || key == K_CUR || key == K_PHEAD || key == K_SBAR {
         return 1
     }
-    if key == K_CUR {
-        return 1
+    if key == K_DISCONNECT {
+        return disconnect_now()
     }
-    if key == K_DISCONNECT || key == K_SWITCH {
+    if key == K_SWITCH {
         let _rc: u64 = qsmodes.click(qsmodes.T_AIRPLANE)
         refresh_list()
         return 1
@@ -971,6 +1278,11 @@ fn trace_boxes() {
     trace_box(K_ETH)
     trace_box(K_SHOW)
     trace_box(K_CANCEL)
+    trace_box(K_AUTO)
+    trace_box(K_GO)
+    trace_box(K_FORGET)
+    trace_box(K_SBAR)
+    trace_box(K_PHEAD)
     var r: u64 = 0
     while r < MAX_ROWS {
         trace_box(K_NET0 + r)

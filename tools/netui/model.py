@@ -78,7 +78,7 @@ class Model:
                     if known:
                         it["known"] = 1
                     return True
-        if len(self.items) >= 16:
+        if len(self.items) >= 32:
             return False
         self.items.append({"ssid": ssid, "rssi": rssi, "cls": cls, "known": 1 if known else 0, "src": len(self.items)})
         return True
@@ -189,10 +189,10 @@ def main():
           names.index(hx(b"known")) < names.index(hx(b"far")))
     check("list: 'no measurement' is the weakest visible entry", rows[len(vis) - 1]["ssid"] == hx(b"nosig"))
 
-    script = ["L"] + [A(b"net%02d" % i, -50 - i, 3, 0) for i in range(17)] + [A(b"x" * 33, -50, 3, 0)]
+    script = ["L"] + [A(b"net%02d" % i, -50 - i, 3, 0) for i in range(33)] + [A(b"x" * 33, -50, 3, 0)]
     out = run(binpath, script)
-    check("list: the 17th network is refused (full), a 33-octet name is refused",
-          out[1:17] == ["A ok"] * 16 and out[17] == "A full" and out[18] in ("A full", "A bad"))
+    check("list: the 33rd network is refused (full), a 33-octet name is refused",
+          out[1:33] == ["A ok"] * 32 and out[33] == "A full" and out[34] in ("A full", "A bad"))
 
     bad = 0
     for run_no in range(40):
