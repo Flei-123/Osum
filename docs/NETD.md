@@ -2,7 +2,7 @@
 
 `/bin/netd` is the only owner of the address of the NIC. The desktop boot starts it
 as a supervised service whenever a NIC is present (`nic`), unless the boot word
-`net=off` is given or Safe Mode is on.
+`nonet` is given or Safe Mode is on.
 
 ## Config: `/etc/network.conf`
 
