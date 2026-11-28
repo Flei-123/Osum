@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import lib.procw
+import drv.hid.hidrep
+import usb.usb
+
+export { render }
+
+const DESC_LINE_BYTES: u64 = 16
+
+static mut s_dev: [u8; 9] = "hiddesc \0"
+static mut s_slot: [u8; 7] = " slot=\0"
+static mut s_vid: [u8; 6] = " vid=\0"
+static mut s_pid: [u8; 6] = " pid=\0"
+static mut s_kind: [u8; 7] = " kind=\0"
+static mut s_len: [u8; 6] = " len=\0"
+static mut s_fields: [u8; 9] = " fields=\0"
+static mut s_hasid: [u8; 8] = " hasid=\0"
+static mut s_ok: [u8; 5] = " ok=\0"
+static mut s_err: [u8; 6] = " err=\0"
+static mut s_reps: [u8; 7] = " reps=\0"
+static mut s_last: [u8; 7] = "last: \0"
+static mut s_lastn: [u8; 7] = " seen=\0"
+static mut s_desc: [u8; 7] = "desc: \0"
+static mut s_field: [u8; 8] = "field: \0"
+static mut s_rid: [u8; 5] = "rid=\0"
+static mut s_flags: [u8; 8] = " flags=\0"
+static mut s_bit: [u8; 6] = " bit=\0"
+static mut s_size: [u8; 7] = " size=\0"
+static mut s_count: [u8; 8] = " count=\0"
+static mut s_page: [u8; 7] = " page=\0"
+static mut s_use: [u8; 8] = " usage=\0"
+static mut s_umax: [u8; 7] = " umax=\0"
+static mut s_lmin: [u8; 7] = " lmin=\0"
+static mut s_lmax: [u8; 7] = " lmax=\0"
+
+fn key(k: u64, v: u64) {
+    procw.put_s(k)
+    procw.put_dec(v)
+}
+
+fn khex(k: u64, v: u64, digits: u64) {
+    procw.put_s(k)
+    procw.put_hex(v, digits)
+}
+
+fn render_raw(state: u64, slot: u64) {
+    let raw: u64 = hidrep.raw_of(state, slot)
+    let n: u64 = hidrep.dlen(state, slot)
+    var at: u64 = 0
+    while at < n {
+        procw.put_s((&s_desc[0]) as u64)
+        var i: u64 = 0
+        while i < DESC_LINE_BYTES && at + i < n {
+            if i > 0 {
+                procw.put_c(32)
+            }
+            procw.put_hex(kstate.get8(raw + at + i), 2)
+            i = i + 1
+        }
+        procw.put_c(10)
+        at = at + DESC_LINE_BYTES
+    }
+}
+
+fn render_fields(state: u64, slot: u64) {
+    let n: u64 = hidrep.fields(state, slot)
+    var i: u64 = 0
+    while i < n {
+        procw.put_s((&s_field[0]) as u64)
+        procw.put_s((&s_rid[0]) as u64)
+        procw.put_dec(hidrep.f_rid(state, slot, i))
+        khex((&s_flags[0]) as u64, (hidrep.f_kind(state, slot, i) << 16) | hidrep.f_flags(state, slot, i), 6)
+        key((&s_bit[0]) as u64, hidrep.f_bitoff(state, slot, i))
+        key((&s_size[0]) as u64, hidrep.f_bitsz(state, slot, i))
+        key((&s_count[0]) as u64, hidrep.f_count(state, slot, i))
+        khex((&s_page[0]) as u64, hidrep.f_page(state, slot, i), 4)
+        khex((&s_use[0]) as u64, hidrep.f_usage(state, slot, i), 4)
+        khex((&s_umax[0]) as u64, hidrep.f_umax(state, slot, i), 4)
+        khex((&s_lmin[0]) as u64, hidrep.f_lmin(state, slot, i) & 0xFFFFFFFF, 8)
+        khex((&s_lmax[0]) as u64, hidrep.f_lmax(state, slot, i) & 0xFFFFFFFF, 8)
+        procw.put_c(10)
+        i = i + 1
+    }
+}
+
+fn render_last(state: u64, d: u64) {
+    let w: u64 = usb.dev_rohw(state, d)
+    procw.put_s((&s_last[0]) as u64)
+    var i: u64 = 0
+    while i < 8 {
+        if i > 0 {
+            procw.put_c(32)
+        }
+        procw.put_hex((w >> (i * 8)) & 0xFF, 2)
+        i = i + 1
+    }
+    key((&s_lastn[0]) as u64, usb.dev_rohn(state, d))
+    procw.put_c(10)
+}
+
+fn render_dev(state: u64, d: u64) {
+    let slot: u64 = hidrep.usb_slot(d)
+    procw.put_s((&s_dev[0]) as u64)
+    procw.put_dec(d)
+    key((&s_slot[0]) as u64, slot)
+    khex((&s_vid[0]) as u64, usb.dev_vid(state, d), 4)
+    khex((&s_pid[0]) as u64, usb.dev_pid(state, d), 4)
+    key((&s_kind[0]) as u64, hidrep.kind(state, slot))
+    key((&s_len[0]) as u64, hidrep.dlen(state, slot))
+    key((&s_fields[0]) as u64, hidrep.fields(state, slot))
+    var has: u64 = 0
+    if hidrep.hasid(state, slot) {
+        has = 1
+    }
+    key((&s_hasid[0]) as u64, has)
+    var ok: u64 = 0
+    if hidrep.ok(state, slot) {
+        ok = 1
+    }
+    key((&s_ok[0]) as u64, ok)
+    key((&s_err[0]) as u64, hidrep.err(state, slot))
+    key((&s_reps[0]) as u64, usb.dev_reps(state, d))
+    procw.put_c(10)
+    render_raw(state, slot)
+    render_fields(state, slot)
+    render_last(state, d)
+}
+
+fn render(state: u64, out: u64, cap: u64) -> u64 {
+    procw.begin(out, cap)
+    var d: u64 = 0
+    while d < hidrep.USB_DEV_MAX {
+        if usb.dev_generic(state, d) == 1 {
+            render_dev(state, d)
+        }
+        d = d + 1
+    }
+    return procw.used()
+}

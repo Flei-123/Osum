@@ -174,6 +174,10 @@ PROFILES['rtl8152'] = dict(kind='rtl', vid=0x0BDA, pid=0x8152, dcls=0, multi=1, 
 PROFILES['ax88179-ecmfirst'] = dict(kind='ax179', vid=0x0B95, pid=0x1790, dcls=0, multi=1, cfgs=[ecm_ifaces(0), nic_ifaces()])
 PROFILES['ax-unknown'] = dict(kind='ax179', vid=0x0B95, pid=0x9999, dcls=0, multi=1, cfgs=[nic_ifaces(), ecm_ifaces(0)])
 PROFILES['rtl-unknown'] = dict(kind='rtl', vid=0x0BDA, pid=0x8199, dcls=0, multi=1, cfgs=[nic_ifaces(), ecm_ifaces(0)])
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hidmodel
+for _name in hidmodel.SPEC:
+    PROFILES['hid-' + _name] = dict(kind='hid', vid=0x10C4, pid=0x0005, dcls=0, multi=1, cfgs=[hidmodel.hid_ifaces(_name)])
 PROF = PROFILES[A.profile]
 KIND = PROF['kind']
 CFGS = [build_cfg(i + 1, c) for i, c in enumerate(PROF['cfgs'])]
@@ -223,6 +227,7 @@ from rtl8153model import Rtl8153Model
 from btmodel import BtModel
 CH = Ch336Model(MAC, A.phy_boot, lambda s: log(s), not A.phy_deaf, A.phy_stuck) if PROF['kind'] == 'ch336' else None
 BT = BtModel(lambda s: log(s), A.bt) if PROF['kind'] == 'bt' else None
+HID = hidmodel.HidModel(A.profile[4:], log) if PROF['kind'] == 'hid' else None
 VN = None
 if PROF['kind'] == 'ax179':
     VN = Ax179Model(MAC, lambda s: log(s), A.link, A.usb, PROF['multi'])
@@ -412,6 +417,10 @@ class Dev:
             out = CH.control(rt, req, val, idx, data, ln)
             if out is not None:
                 return self.ctl_reply(rid, h, 0, out)
+        if HID is not None:
+            out = HID.control(rt, req, val, idx, data, ln)
+            if out is not None:
+                return self.ctl_reply(rid, h, 0, out)
         if BT is not None:
             out = BT.control(rt, req, val, idx, data, ln)
             if out is not None:
@@ -521,7 +530,14 @@ class Dev:
         for chunk in BT.packets(16):
             self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(chunk)) + chunk)
 
+    def serve_hid_intr(self):
+        pkt = HID.next_report(INT_IN in self.int_rx)
+        if pkt is not None:
+            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(pkt)) + pkt)
+
     def serve_intr(self):
+        if HID is not None:
+            return self.serve_hid_intr()
         if BT is not None:
             return self.serve_bt_intr()
         if KIND != 'ch336' or INT_IN not in self.int_rx:

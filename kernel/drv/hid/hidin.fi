@@ -40,8 +40,8 @@ export {
 
 const IN_OFF: u64 = 0xA6000
 const DEV_BYTES: u64 = 256
-const MAX_DEV: u64 = 8
-const CNT_BASIS: u64 = 0x800
+const MAX_DEV: u64 = 11
+const CNT_BASIS: u64 = 0xB00
 
 // Je Geraet.
 const D_MAP: u64 = 0x00 // Tastenkarte jetzt, 256 Bit
@@ -106,6 +106,8 @@ const GEST_PALM: u64 = 0x10000
 const MAX_CONTACTS: u64 = 5
 
 const SCROLL_STEP: u64 = 120
+const MOUSE_STEP_MAX: u64 = 127
+const MOUSE_MAX_PACKETS: u64 = 64
 
 fn base(state: u64, dev: u64) -> u64 {
     return state + IN_OFF + dev * DEV_BYTES
@@ -190,6 +192,9 @@ fn stage(state: u64) {
         d = d + 1
     }
     cs(state, C_GEST, 0)
+    if kstate.mode_on(state, kstate.M_INPUTDIAG) {
+        cs(state, C_TRACE, 1)
+    }
     if kstate.mode_on(state, kstate.M_HIDGEST) {
         cs(state, C_GEST, 1)
     }
@@ -1103,8 +1108,33 @@ fn touch_say(state: u64) {
 
 fn mouse_report(state: u64, dev: u64, btn: u64, dx: u64, dy: u64, rad: u64,
     four: bool) {
-    let ax: u64 = klemme8(dx)
-    let ay: u64 = klemme8(wheel_delta(dy))
+    var rx: u64 = dx
+    var ry: u64 = dy
+    var r: u64 = wheel_nibble(rad)
+    var packets: u64 = 0
+    var more: bool = true
+    while more {
+        let cx: u64 = step_clamp(rx)
+        let cy: u64 = step_clamp(ry)
+        mouse_packet(state, btn, cx, cy, r, four)
+        rx = rx -% cx
+        ry = ry -% cy
+        r = 0
+        packets = packets + 1
+        more = (rx != 0 || ry != 0) && packets < MOUSE_MAX_PACKETS
+    }
+    if dx != 0 || dy != 0 {
+        cadd(state, C_MOVES, 1)
+    }
+    if wheel_nibble(rad) != 0 {
+        cadd(state, C_WHEEL, 1)
+    }
+    ds(state, dev, D_BTN, btn)
+}
+
+fn mouse_packet(state: u64, btn: u64, cx: u64, cy: u64, r: u64, four: bool) {
+    let ax: u64 = cx & 0xFF
+    let ay: u64 = wheel_delta(cy) & 0xFF
     var b0: u64 = 8 | (btn & 7)
     if (ax & 0x80) != 0 {
         b0 = b0 | 0x10
@@ -1112,29 +1142,36 @@ fn mouse_report(state: u64, dev: u64, btn: u64, dx: u64, dy: u64, rad: u64,
     if (ay & 0x80) != 0 {
         b0 = b0 | 0x20
     }
-    var r: u64 = 0
-    if rad != 0 {
-        // W1 (input): the notch COUNT survives (1..7); it used to be reduced to one step, so a fast scroll crawled
-        var nn: u64 = betrag(rad)
-        if nn > 7 {
-            nn = 7
-        }
-        if ist_neg(rad) {
-            r = nn
-        } else {
-            r = 16 - nn
-        }
-    }
     gfx.mouse_packet(state, b0, ax, ay, r, four)
     gfx.mouse_now(state)
     trace_mouse(state, btn, ax, ay, r)
-    if dx != 0 || dy != 0 {
-        cadd(state, C_MOVES, 1)
+}
+
+fn wheel_nibble(rad: u64) -> u64 {
+    if rad == 0 {
+        return 0
     }
-    if r != 0 {
-        cadd(state, C_WHEEL, 1)
+    var nn: u64 = betrag(rad)
+    if nn > 7 {
+        nn = 7
     }
-    ds(state, dev, D_BTN, btn)
+    if ist_neg(rad) {
+        return nn
+    }
+    return 16 - nn
+}
+
+fn step_clamp(v: u64) -> u64 {
+    if ist_neg(v) {
+        if betrag(v) > MOUSE_STEP_MAX {
+            return 0 -% MOUSE_STEP_MAX
+        }
+        return v
+    }
+    if v > MOUSE_STEP_MAX {
+        return MOUSE_STEP_MAX
+    }
+    return v
 }
 
 // Vorzeichen umdrehen, im Zweierkomplement.

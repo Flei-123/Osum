@@ -23,7 +23,8 @@ import usb.usb.usbbase
 import libc.numeric
 import libc.regio
 
-const REPORT_OFF: u64 = 0x56200
+const REPORT_OFF: u64 = 0x54A00
+const REPORT_BYTES: u64 = 64
 
 const MSC_POINTS: u64 = 16
 const S_PKT: u64 = 0xD0
@@ -1792,7 +1793,8 @@ fn hid_descriptor(state: u64, d: u64, slot: u64, iface: u64) -> bool {
         s(state, usbbase.S_RDFAIL, g(state, usbbase.S_RDFAIL) + 1)
         return false
     }
-    let dst: u64 = hidrep.raw_of(state, d)
+    let h: u64 = hidrep.usb_slot(d)
+    let dst: u64 = hidrep.raw_of(state, h)
     regio.zero64(dst, n)
     if xhci.control(state, slot, 0x81, usbbase.REQ_GET_DESCRIPTOR,
         (0x22 << 8), iface, n, dst, true) < (n as i64) {
@@ -1800,27 +1802,28 @@ fn hid_descriptor(state: u64, d: u64, slot: u64, iface: u64) -> bool {
         return false
     }
     s(state, usbbase.S_RDLEN, n)
-    if hidrep.parse(state, d, dst, n) != hidrep.E_OK {
+    if hidrep.parse(state, h, dst, n) != hidrep.E_OK {
         s(state, usbbase.S_RDFAIL, g(state, usbbase.S_RDFAIL) + 1)
         return false
     }
-    hidrep.say(state, d)
-    let _q: u64 = inreg.register(d, quirk.B_USB, dg(state, d, usbbase.D_VID), dg(state, d, usbbase.D_PID))
+    hidrep.say(state, h)
+    let _q: u64 = inreg.register(h, quirk.B_USB, dg(state, d, usbbase.D_VID), dg(state, d, usbbase.D_PID))
     hid_set_modes(state, d, slot, iface)
     return true
 }
 
 fn hid_set_modes(state: u64, d: u64, slot: u64, iface: u64) {
-    if (hidrep.kind(state, d) & (hidrep.K_PAD | hidrep.K_TOUCH)) == 0 {
+    let h: u64 = hidrep.usb_slot(d)
+    if (hidrep.kind(state, h) & (hidrep.K_PAD | hidrep.K_TOUCH)) == 0 {
         return
     }
-    let n: u64 = hidmode.plan(state, d)
+    let n: u64 = hidmode.plan(state, h)
     let p: u64 = state + usbbase.HUB_OFF + 0x60
     var i: u64 = 0
     while i < n {
         let rid: u64 = hidmode.rid_at(i)
         kstate.set8(p, rid as u8)
-        let plen: u64 = hidmode.build(state, d, i, p + 1)
+        let plen: u64 = hidmode.build(state, h, i, p + 1)
         if plen > 0 {
             let _r: i64 = xhci.control(state, slot, 0x21, usbbase.REQ_SET_REPORT, inmode.usb_wvalue(rid), iface, plen + 1, p, false)
         }
@@ -1829,7 +1832,7 @@ fn hid_set_modes(state: u64, d: u64, slot: u64, iface: u64) {
 }
 
 fn hid_claim(state: u64, d: u64) {
-    let art: u64 = hidrep.kind(state, d)
+    let art: u64 = hidrep.kind(state, hidrep.usb_slot(d))
     if (art & hidrep.K_KBD) != 0 {
         ds(state, d, usbbase.D_DRIVER, usbbase.DRV_KBD)
         if g(state, usbbase.S_KBD) == 0 {
@@ -1855,6 +1858,7 @@ fn arm(state: u64, d: u64) {
             ring_peak = ring_out[d as usize]
         }
     }
+    regio.zero64(report_buf(state, d), REPORT_BYTES)
     xhci.int_queue(state, dg(state, d, usbbase.D_SLOT), dg(state, d, usbbase.D_INTDCI),
         report_buf(state, d), dg(state, d, D_INTLEN))
 }
@@ -1888,7 +1892,7 @@ fn dev_rohn(state: u64, d: u64) -> u64 {
 }
 
 fn report_buf(state: u64, d: u64) -> u64 {
-    return state + REPORT_OFF + d * 64
+    return state + REPORT_OFF + d * REPORT_BYTES
 }
 
 fn seq_jump_say(state: u64, d: u64, i: u64, seq: u64) {
@@ -1919,7 +1923,7 @@ fn seq_jump_say(state: u64, d: u64, i: u64, seq: u64) {
     serial.nl()
 }
 
-static mut ring_out: [u64; 4] = [0 as u64; 4]
+static mut ring_out: [u64; 6] = [0 as u64; 6]
 
 static mut ring_peak: u64 = 0
 
@@ -1958,7 +1962,7 @@ fn service_seq_jumps() -> u64 {
 
 fn deliver(state: u64, d: u64) {
     if dg(state, d, usbbase.D_GENERIC) == 1 {
-        hidin.report(state, d, report_buf(state, d), dg(state, d, D_INTLEN))
+        hidin.report(state, hidrep.usb_slot(d), report_buf(state, d), dg(state, d, D_INTLEN))
         return
     }
     if dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_KBD {
@@ -1972,7 +1976,7 @@ fn deliver(state: u64, d: u64) {
 
 fn kbd_report(state: u64, d: u64) {
     let before: u64 = hidin.keys(state)
-    hidin.kbd_report_boot(state, d, report_buf(state, d))
+    hidin.kbd_report_boot(state, hidrep.usb_slot(d), report_buf(state, d))
     s(state, usbbase.S_KEYS, g(state, usbbase.S_KEYS) + (hidin.keys(state) - before))
 }
 
@@ -1994,7 +1998,7 @@ fn press(state: u64, u: u64) {
 }
 
 fn mouse_report(state: u64, d: u64) {
-    hidin.mouse_report_boot(state, d, report_buf(state, d),
+    hidin.mouse_report_boot(state, hidrep.usb_slot(d), report_buf(state, d),
         dg(state, d, D_INTLEN))
     s(state, usbbase.S_MOVES, g(state, usbbase.S_MOVES) + 1)
 }
