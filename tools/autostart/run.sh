@@ -51,5 +51,32 @@ mutate default-off-ignored "        return POLICY_OFF
     }=>        return POLICY_ON
     }"
 mutate duplicates-allowed "|| find(p, n) != MAX_ENTRIES {=>{"
+no_window_autostart() {
+    local root="$1" bad=0 d
+    for d in "$root"/pakete/*/; do
+        grep -q '^autostart=default-on' "$d/INFO" 2>/dev/null || continue
+        [ -f "$d/start" ] && head -1 "$d/start" | grep -q '/bin/settings' && bad=1
+    done
+    return $bad
+}
+
+if no_window_autostart "$PWD"; then
+    echo "OK    no default-on package starts a Settings window"
+    pass=$((pass + 1))
+else
+    echo "FAIL  a default-on package starts a Settings window"
+    fail=$((fail + 1))
+fi
+OLD=$(mktemp -d "$T/old.XXXX")
+mkdir -p "$OLD/pakete/xremote"
+git show HEAD:pakete/xremote/INFO | sed 's/^autostart=.*/autostart=default-on/' > "$OLD/pakete/xremote/INFO"
+cp pakete/xremote/start "$OLD/pakete/xremote/start"
+if no_window_autostart "$OLD"; then
+    echo "FAIL  counter-probe: old xremote state not caught"
+    fail=$((fail + 1))
+else
+    echo "OK    counter-probe: old xremote state caught"
+    pass=$((pass + 1))
+fi
 echo "AUTOSTART: $pass passed, $fail failed"
 [ "$fail" = 0 ]
