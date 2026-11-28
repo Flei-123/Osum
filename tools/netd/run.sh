@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
-CASES="${*:-flow static invalid control}"
+CASES="${*:-flow static invalid wlan control}"
 LEASE=10.0.2.15
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -25,6 +25,7 @@ printf 'mode=static\nip=10.0.2.99\nmask=255.255.255.0\ngateway=10.0.2.2\ndns1=10
 printf 'mode=dhcp\n' > "$D/dhcp.conf"
 printf 'modus=fest\nip=10.0.2.77\nmaske=255.255.255.0\ngateway=10.0.2.2\n' > "$D/legacy.conf"
 printf 'mode=banana\nip=zzz\n' > "$D/broken.conf"
+printf 'mode=wlan\n' > "$D/wlan.conf"
 
 snap() { printf 'echo ==SNAP%s==\ncat /run/net.state\necho ==END==\n' "$1"; }
 {
@@ -62,6 +63,20 @@ snap() { printf 'echo ==SNAP%s==\ncat /run/net.state\necho ==END==\n' "$1"; }
 } > "$D/s_boot.sh"
 {
     echo 'echo ==START=='
+    echo 'netd &'
+    echo 'sleep 14'
+    snap 1
+    echo 'echo ==SNAP2=='
+    echo 'cat /etc/network.conf'
+    echo 'echo ==END=='
+    echo 'echo ==SNAP3=='
+    echo 'cat /run/net.lease'
+    echo 'echo ==END=='
+    echo 'echo ==DONE=='
+    echo 'sleep 900'
+} > "$D/s_wlan.sh"
+{
+    echo 'echo ==START=='
     echo 'sleep 14'
     echo 'echo ==SNAP1=='
     echo 'cat /run/net.state'
@@ -83,6 +98,7 @@ build_image() {
 build_image flow "$D/s_flow.sh"
 build_image static "$D/s_boot.sh" "$D/legacy.conf"
 build_image invalid "$D/s_boot.sh" "$D/broken.conf"
+build_image wlan "$D/s_wlan.sh" "$D/wlan.conf"
 build_image control "$D/s_none.sh"
 
 monitor() { printf '%s\n' "$2" | socat - "UNIX-CONNECT:$D/$1.mon" >/dev/null 2>&1; }
@@ -155,6 +171,15 @@ for c in $CASES; do
         expect invalid 0 conf invalid "broken file reported"
         expect invalid 1 state online "broken file falls back to dhcp"
         expect invalid 1 ip "$LEASE" "fallback lease address"
+        ;;
+    wlan)
+        run_case wlan 90 0
+        expect wlan 1 mode wlan "wlan mode read"
+        expect wlan 1 state online "wlan mode keeps the client running"
+        expect wlan 1 ip "$LEASE" "wlan mode lease address"
+        snapshot wlan 2 | grep -aq '^mode=wlan' && ok "client leaves the mode in /etc/network.conf alone" || bad "client rewrote /etc/network.conf"
+        snapshot wlan 2 | grep -aq '^ip=' && bad "lease keys leaked into /etc/network.conf" || ok "no lease keys in /etc/network.conf"
+        snapshot wlan 3 | grep -aq "^ip=$LEASE" && ok "lease record in /run/net.lease" || bad "no lease record in /run/net.lease"
         ;;
     control)
         run_case control 60 0
