@@ -94,15 +94,13 @@ nth_entry() {
 }
 F1=$(nth_entry 1); F2=$(nth_entry 2); F3=$(nth_entry 3)
 click "$F1"; keys shift-k l o
+[ "$(last)" = "ks=4 go=1" ] && ok "name Klo only: empty password allowed with warning (ks=4)" || bad "state: '$(last)'"
 click "$F2"; keys a b c
 click "$F3"; keys a b c
-[ "$(last)" = "ks=1 go=0" ] && ok "name Klo + 3-char password: blocked with password reason (ks=1)" || bad "state: '$(last)'"
+[ "$(last)" = "ks=1 go=0" ] && ok "3-char password: blocked with password reason (ks=1)" || bad "state: '$(last)'"
 click "$F2"; keys d
 click "$F3"; keys d
 [ "$(last)" = "ks=3 go=1" ] && ok "upper case name accepted (lowered), password long enough: button on" || bad "state: '$(last)'"
-click "$F2"; keys backspace backspace backspace backspace
-click "$F3"; keys backspace backspace backspace backspace
-[ "$(last)" = "ks=4 go=1" ] && ok "empty password allowed with warning (ks=4)" || bad "state: '$(last)'"
 click "$F1"; keys backspace backspace backspace r o o t
 [ "$(last)" = "ks=6 go=0" ] && ok "reserved name root blocked with own reason (ks=6)" || bad "state: '$(last)'"
 bot=$(grep -aoE "installer: rect id=[0-9]+ kind=2 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | tail -1 \
