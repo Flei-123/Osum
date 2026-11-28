@@ -42,6 +42,9 @@ run_case inst "install /dev/sda --yes;exit" 900
 has "$OUT/inst.txt" "install: gpt ok" "GPT written"
 has "$OUT/inst.txt" "install: fat32 ok" "FAT32 created"
 has "$OUT/inst.txt" "install: done" "install finished"
+for step in "disk /dev/sda" "partition table" "format ESP" "copy system" "grow system" "bootloader"; do
+    has "$OUT/inst.txt" "install: step $step" "CLI announces step '$step'"
+done
 if command -v sgdisk > /dev/null; then
     sgdisk -v "$OUT/ziel.img" > "$OUT/sgdisk.txt" 2>&1
     grep -q 'No problems found' "$OUT/sgdisk.txt" && ok "sgdisk -v: no problems" || bad "sgdisk -v complains"
