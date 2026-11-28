@@ -15,6 +15,12 @@ sys.path.insert(0, HIER)
 
 INFO_LIMIT = 1023
 USER_BUNDLES = set(os.environ.get("BUNDLE_USER_APPS", "").split())
+STORE_MARKER = "STORE_ONLY"
+INCLUDE_STORE_APPS = bool(os.environ.get("BUNDLE_INCLUDE_STORE_APPS"))
+
+
+def is_store_only(bundle_path):
+    return os.path.isfile(os.path.join(bundle_path, STORE_MARKER))
 
 
 def angaben_stehen_vorn(file_path):
@@ -93,6 +99,8 @@ def main(argv):
             continue
         file_path = os.path.join(source_dir, name)
         if only is not None and start_von(file_path) not in only:
+            continue
+        if is_store_only(file_path) and not INCLUDE_STORE_APPS:
             continue
         ende, limit = angaben_stehen_vorn(os.path.join(file_path, "INFO"))
         if ende >= limit:

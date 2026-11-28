@@ -23,6 +23,7 @@ import startcat
 import libc.ascii
 import storetabs
 import store.registry
+import netup
 
 export { u_start }
 
@@ -104,6 +105,7 @@ static mut T_CHIP_UPD: [u8; 18] = "store.nav.updates\0"
 static mut T_CHIP_INST: [u8; 16] = "store.installed\0"
 static mut T_CHIP_WORKS: [u8; 17] = "store.chip.works\0"
 static mut T_NOPKG: [u8; 12] = "store.nopkg\0"
+static mut T_NEEDNET: [u8; 14] = "store.neednet\0"
 static mut T_VERS: [u8; 10] = "Version: \0"
 static mut T_SIZEL: [u8; 12] = "store.sizel\0"
 static mut T_SRCL: [u8; 13] = "store.source\0"
@@ -246,6 +248,9 @@ static mut s_can_r: bool = false
 static mut s_busy: bool = false
 static mut s_bus: bool = true
 static mut s_local: bool = false
+static mut s_online: bool = true
+static mut s_net_polled: u64 = 0
+const NET_POLL_MS: u64 = 1000
 static mut s_phase: [u8; 16] = [0 as u8; 16]
 static mut s_verb: [u8; 16] = [0 as u8; 16]
 static mut s_job: [u8; 64] = [0 as u8; 64]
@@ -1637,8 +1642,16 @@ fn plan_step_run() -> bool {
     return true
 }
 
+fn needs_net(i: u64) -> bool {
+    let st: u64 = s_state[i as usize] as u64
+    return !s_online && (st == 0 || st == 2)
+}
+
 fn button_text(i: u64) -> u64 {
     let st: u64 = s_state[i as usize] as u64
+    if needs_net(i) {
+        return msg.get((&T_NEEDNET[0 as usize]) as u64)
+    }
     if st == 2 {
         return msg.get((&T_UPDATE[0 as usize]) as u64)
     } else if st == 1 {
@@ -1651,6 +1664,9 @@ fn button_text(i: u64) -> u64 {
 
 fn can_act(i: u64) -> bool {
     let st: u64 = s_state[i as usize] as u64
+    if needs_net(i) {
+        return false
+    }
     if st == 1 {
         return true
     }
@@ -1899,7 +1915,9 @@ fn build_detail_actions(col: usize, i: u64) {
         }
     } else {
         let st: u64 = s_state[i as usize] as u64
-        if st == 2 {
+        if needs_net(i) {
+            let _nn: usize = fuiscene.label(ar, msg.get((&T_NEEDNET[0 as usize]) as u64))
+        } else if st == 2 {
             let pb: usize = fuiscene.button_main(ar, msg.get((&T_UPDATE[0 as usize]) as u64), K_PRIMARY)
             fuiscene.set_size(pb, 150, 36)
             fuiscene.set_enabled(pb, can_act(i))
@@ -2019,7 +2037,7 @@ fn build() {
         if s_cat == 4 && s_vis_n > 0 {
             let ua: usize = fuiscene.button_main(tr, msg.get((&T_ALLUP[0 as usize]) as u64), K_ALLUP)
             fuiscene.set_size(ua, 170, 34)
-            fuiscene.set_enabled(ua, !s_busy && s_bus && s_can_i)
+            fuiscene.set_enabled(ua, !s_busy && s_bus && s_can_i && s_online)
         }
         if s_cat != 4 {
             build_chips(col)
@@ -2542,6 +2560,15 @@ fn u_start(args: u64) -> u64 {
             s_page = 0
             refilter()
             changed = true
+        }
+        let net_now: u64 = fuiapp.now_ms()
+        if net_now - s_net_polled > NET_POLL_MS {
+            s_net_polled = net_now
+            let up: bool = netup.online()
+            if up != s_online {
+                s_online = up
+                changed = true
+            }
         }
         if s_busy {
             let now: u64 = fuiapp.now_ms()
