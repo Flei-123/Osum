@@ -56,8 +56,8 @@ PY
 kill $QP 2>/dev/null; wait $QP 2>/dev/null; QP=
 
 echo "== 2. counter-check: the public image has no pairing and no Wi-Fi secret"
-PUB="$WORK/public"
-IMAGE_PROFILE=public PARTTAB=mbr bash tools/usbimg/build.sh "$PUB" > "$WORK/public.log" 2>&1 || { echo "public build failed"; tail -5 "$WORK/public.log"; exit 1; }
+PUB=${PUBLIC_BAU:-$WORK/public}
+[ -d "$PUB" ] || { IMAGE_PROFILE=public PARTTAB=mbr bash tools/usbimg/build.sh "$PUB" > "$WORK/public.log" 2>&1 || { echo "public build failed"; tail -5 "$WORK/public.log"; exit 1; }; }
 python3 -I tools/usbimg/pubcheck.py "$(ls "$PUB"/*usb*.img | head -1)" > "$WORK/pubcheck.txt" 2>&1 && ok "pubcheck: public image clean (no device.key, no wlan.conf)" || { bad "pubcheck failed"; head -5 "$WORK/pubcheck.txt"; }
 grep -c "$(cut -c1-32 "$DEVICE_KEY")" "$(ls "$PUB"/*usb*.img | head -1)" | grep -qx 0 && ok "device key seed not found in the public image bytes" || bad "device key seed present in the public image"
 echo
