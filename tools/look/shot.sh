@@ -210,7 +210,7 @@ echo "programs $(echo $progs | wc -w)"
 # ------------------------------------------------------------ 3. disk
 python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 || exit 1
 
-printf '# taskbar.conf -- written by tools/look/shot.sh\nedge=%s\nheight=28\nwidth=104\nautohide=%s\nontop=1\nalign=%s\n' \
+printf '# taskbar.conf -- written by tools/look/shot.sh\nedge=%s\nheight=28\nwidth=104\nautohide=%s\nontop=1\nalign=%s\ntray_demo=51\n' \
     "$edge" "$autohide" "$align" > "$OUT/taskbar.conf"
 # r402: the runs that measure the start menu's LIST (rows, the Run button, the umlaut of its label)
 # use the list window; the Windows 11 window is measured by tools/startmenu

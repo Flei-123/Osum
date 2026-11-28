@@ -149,7 +149,7 @@ python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
     && ok "the directory tree is built" || bad "tools/k15/tree.py failed"
 
 conf() { # edge height width autohide ontop -> file
-    printf '# taskbar.conf\nedge=%s\nheight=%s\nwidth=%s\nautohide=%s\nontop=%s\n' \
+    printf '# taskbar.conf\nedge=%s\nheight=%s\nwidth=%s\nautohide=%s\nontop=%s\ntray_demo=51\n' \
         "$1" "$2" "$3" "$4" "$5"
 }
 mk_image() { # image conf-file

@@ -193,12 +193,11 @@ if shot B2 lang=de icons=no nvicons=no keep=yes; then
     # The network field carries a symbol and never text (round ECHTHARDWARE-6:
     # "like Windows"); its German words live in the catalogue and in the
     # tooltip. What the bar writes in words without an icon font is the
-    # battery field when the machine has none (`hide_missing=0`, set by
-    # shot.sh): the German 'kein Akku' and not 'no battery'.
+    # battery field (a demo battery set by shot.sh): the German 'Akku 50%' and not 'Battery 50%'.
     grep -qa 'taskbar.no_network = kein Netz' locale/de/messages \
         && ok "the German catalogue says 'kein Netz' for the network field" \
         || bad "locale/de has no 'kein Netz' for taskbar.no_network"
-    grep -qa 't=kein Akku' "$S" && ok "the bar says 'kein Akku' and not 'no battery'" \
+    grep -qa 't=Akku 50%' "$S" && ok "the bar says 'Akku 50%' and not 'Battery 50%'" \
         || bad "the taskbar is still English"
     NW2=$(val "$S" 'taskbar: field net x=[0-9]+ y=[0-9]+ w=[0-9]+')
     if [ -n "${NW1:-}" ] && [ -n "${NW2:-}" ]; then
@@ -208,7 +207,7 @@ if shot B2 lang=de icons=no nvicons=no keep=yes; then
         is "the network field is narrower by exactly the reserved room (on the grid)" \
            "$((NW1 - NW2))" "20"
     fi
-    L=$(grep -aoE 'taskbar: text battery x=[0-9]+ base=[0-9]+ fg=[0-9]+ bg=[0-9]+ tw=[0-9]+ t=kein Akku' "$S" | tail -1)
+    L=$(grep -aoE 'taskbar: text battery x=[0-9]+ base=[0-9]+ fg=[0-9]+ bg=[0-9]+ tw=[0-9]+ t=Akku 50%' "$S" | tail -1)
     BX=$(echo "$L" | grep -oE ' x=[0-9]+' | grep -oE '[0-9]+')
     BB=$(echo "$L" | grep -oE ' base=[0-9]+' | grep -oE '[0-9]+')
     BF=$(echo "$L" | grep -oE ' fg=[0-9]+' | grep -oE '[0-9]+')
@@ -222,12 +221,12 @@ if shot B2 lang=de icons=no nvicons=no keep=yes; then
         # has its ink, and no ink is left that no glyph explains.
         R=""
         TOK=0
-        for CX in $(grep -aoE 'taskbar: text battery x=[0-9]+ base=[0-9]+ fg=[0-9]+ bg=[0-9]+ tw=[0-9]+ t=kein Akku' "$S" \
+        for CX in $(grep -aoE 'taskbar: text battery x=[0-9]+ base=[0-9]+ fg=[0-9]+ bg=[0-9]+ tw=[0-9]+ t=Akku 50%' "$S" \
                 | grep -oE ' x=[0-9]+' | grep -oE '[0-9]+' | awk '!seen[$0]++' | tac); do
             RC1=$(python3 tools/gfx/checkshot.py tink "$TMPD/B2/desktop.ppm" \
                 fui:assets/osum-sans.ttf 15 "$CX" $(( ${BARY:-772} + BB )) \
                 $(( (BF >> 16) & 255 )) $(( (BF >> 8) & 255 )) $(( BF & 255 )) \
-                -1 -1 -1 "kein Akku" 2>&1) && TOK=1
+                -1 -1 -1 "Akku 50%" 2>&1) && TOK=1
             [ -z "$R" ] && R="$RC1"
             [ "$TOK" = 1 ] && { R="$RC1"; break; }
         done
@@ -235,7 +234,7 @@ if shot B2 lang=de icons=no nvicons=no keep=yes; then
             && ok "and the text alone is still on the screen, glyph for glyph: $R" \
             || bad "the fallback text is wrong: $R"
     else
-        bad "the bar did not report its fallback text 'kein Akku'"
+        bad "the bar did not report the German battery text 'Akku 50%'"
     fi
 else
     bad "B2 did not boot to the desktop (part B2 did not run)"
