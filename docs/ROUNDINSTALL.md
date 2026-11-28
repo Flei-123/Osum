@@ -65,7 +65,7 @@ sein eigenes Betriebssystem glaubt, glaubt hier niemand.
 | Kern | 1 713 708 Oktette |
 | Programme im Userland | 34 |
 | Quellabbild | 5 242 880 Oktette |
-| Probelauf ohne `--ja` | Platte **Oktett fuer Oktett unberuehrt** |
+| Probelauf ohne `--yes` | Platte **Oktett fuer Oktett unberuehrt** |
 | Kopierte Sektoren | **10 240** |
 | Wurzeldateisystem gewachsen auf | **452 207** Bloecke |
 | `IDENTIFY` meldet | **524 288** Sektoren |

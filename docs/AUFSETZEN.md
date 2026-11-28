@@ -153,7 +153,7 @@ Sekunden** Bedenkzeit:
 | **4 — Vektoreinheit prüfen (bleibt stehen)** | Derselbe Bericht wie 1, danach die **Vektorprobe**: vier Prozesse schreiben ein nur zu ihnen passendes Muster in *alle* Vektorregister, geben den Prozessor ab und sehen nach, ob sie ihre eigenen Werte wiederfinden. Dann bleibt der Bildschirm stehen. **Das ist der Eintrag für Abschnitt 5.1** |
 
 **Es wird nichts geschrieben und nichts installiert**, solange man nicht
-selbst `install --ja` eintippt. Der Stick verändert die Festplatte des
+selbst `install --yes` eintippt. Der Stick verändert die Festplatte des
 Rechners von sich aus nicht.
 
 ### Was der Bericht sagt
@@ -273,15 +273,15 @@ Erst wenn die Diagnose eine Platte gefunden hat (`disk NVMe` oder
 ```sh
 install                     # zeigt die gefundenen Platten, schreibt NICHTS
 install /dev/hda            # PROBELAUF: zeigt, was geschrieben würde
-install /dev/hda --ja       # jetzt wirklich
+install /dev/hda --yes       # jetzt wirklich
 ```
 
-**Ohne `--ja` wird nichts geschrieben.** Der Probelauf ist kein
+**Ohne `--yes` wird nichts geschrieben.** Der Probelauf ist kein
 Höflichkeitsschritt: er zeigt die Partitionsgrenzen, die geschrieben
 würden, und die Platte bleibt dabei Oktett für Oktett unberührt (das ist
 gemessen, `tools/install/run.sh`).
 
-Was `install --ja` tut, in dieser Reihenfolge: Schutz-MBR, GPT-Tafel mit
+Was `install --yes` tut, in dieser Reihenfolge: Schutz-MBR, GPT-Tafel mit
 beiden CRC32-Summen und Sicherungskopie am Plattenende, EFI-Partition
 mit FAT32, Wurzelpartition mit dem Dateisystem, das gerade läuft, und
 zum Schluss wächst das Dateisystem auf die Größe der Partition.

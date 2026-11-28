@@ -714,7 +714,7 @@ für Apps keinen Zweig (`tools/install/build.sh` schon). Der Stick kann
 also alles, was diese Runde für das Blech nachweist — **außer dem, was
 Teil 3.2 gemessen hat**. Für die Update-Kette auf echtem Blech braucht
 es entweder die Programme im Stick oder eine Installation auf Platte
-(`install --ja`, `docs/AUFSETZEN.md` Abschnitt 6). Das gehört in eine
+(`install --yes`, `docs/AUFSETZEN.md` Abschnitt 6). Das gehört in eine
 eigene, kleine Runde: PROGS erweitern, den App-Bauweg aus
 `tools/install/build.sh` übernehmen, und die 43 werden 46.
 

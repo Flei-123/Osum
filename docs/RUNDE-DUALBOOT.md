@@ -275,7 +275,7 @@ es eine fremde Tafel versteht.
 | Tafel lesen | `dual: part 1 2048 71679 1`, `part 2 71680 92159 2` — Lage **und** Art richtig |
 | Lücke | `dual: frei 92160 163806` |
 | fremde ESP | `dual: esp=1` |
-| **Probelauf** | ohne `--ja`: **die Platte ist Oktett für Oktett unverändert** |
+| **Probelauf** | ohne `--yes`: **die Platte ist Oktett für Oktett unverändert** |
 | Eintrag | `dual: neu p3 92160 163806` |
 | **fremde Daten** | Prüfsumme vorher = nachher: `4377737cc738c7cf…` |
 | **fremder Bootlader** | `bootmgfw.efi` (6678) und `BCD` (78) sind noch da |

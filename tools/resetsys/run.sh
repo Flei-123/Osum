@@ -36,9 +36,9 @@ SETUP="mkdir /etc;mkdir /users;mkdir /users/root;mkdir /users/alice;mkdir /users
 
 echo
 echo "== 2. nothing happens without confirmation =="
-lauf noconf iso "$SETUP;shasum /bin/sh;resetsys system --name bob --confirm WRONG --ja < /pw;resetsys system --name bob --confirm RESET < /pw;resetsys system --confirm RESET --ja < /pw;resetsys settings;ls /users;cat /etc/mouse.conf;ls /var/log;shasum /bin/sh;exit" 300
+lauf noconf iso "$SETUP;shasum /bin/sh;resetsys system --name bob --confirm WRONG --yes < /pw;resetsys system --name bob --confirm RESET < /pw;resetsys system --confirm RESET --yes < /pw;resetsys settings;ls /users;cat /etc/mouse.conf;ls /var/log;shasum /bin/sh;exit" 300
 hat "$OUT/noconf.txt" "resetsys: not confirmed, nothing changed" "wrong confirmation word is refused"
-hat "$OUT/noconf.txt" "resetsys: dry run, nothing was changed" "missing --ja is a dry run"
+hat "$OUT/noconf.txt" "resetsys: dry run, nothing was changed" "missing --yes is a dry run"
 nicht "$OUT/noconf.txt" "resetsys: step" "no step ran"
 hat "$OUT/noconf.txt" "alice" "alice still exists"
 hat "$OUT/noconf.txt" "carol" "carol still exists"
@@ -47,7 +47,7 @@ hat "$OUT/noconf.txt" "a.log" "logs untouched"
 
 echo
 echo "== 3. settings reset keeps data =="
-lauf sett iso "$SETUP;resetsys settings --ja;cat /etc/mouse.conf;echo DB-AFTER;ls /etc;ls /users/alice;ls /users/alice/config;cat /users/alice/doc.txt;exit" 300
+lauf sett iso "$SETUP;resetsys settings --yes;cat /etc/mouse.conf;echo DB-AFTER;ls /etc;ls /users/alice;ls /users/alice/config;cat /users/alice/doc.txt;exit" 300
 after_marker "$OUT/sett.txt" "DB-AFTER" "$OUT/sett-after.txt"
 hat "$OUT/sett.txt" "resetsys: step 1/1 settings" "settings step reported"
 hat "$OUT/sett.txt" "speed=100" "factory mouse.conf restored"
@@ -59,7 +59,7 @@ hat "$OUT/sett.txt" "resetsys: ok" "settings reset ok"
 
 echo
 echo "== 4. system reset: accounts and data gone, system intact =="
-lauf sys iso "$SETUP;shasum /bin/sh;resetsys system --name bob --confirm RESET --ja < /pw;echo PASSWD-AFTER;cat /etc/passwd;echo USERS-AFTER;ls /users;echo LOG-AFTER;ls /var/log;shasum /bin/sh;ls /bin/ls;cat /etc/welcome.conf;cat /etc/mouse.conf;exit" 300
+lauf sys iso "$SETUP;shasum /bin/sh;resetsys system --name bob --confirm RESET --yes < /pw;echo PASSWD-AFTER;cat /etc/passwd;echo USERS-AFTER;ls /users;echo LOG-AFTER;ls /var/log;shasum /bin/sh;ls /bin/ls;cat /etc/welcome.conf;cat /etc/mouse.conf;exit" 300
 hat "$OUT/sys.txt" "resetsys: step 5/5 sync" "all five steps reported"
 hat "$OUT/sys.txt" "resetsys: ok" "system reset ok"
 nicht "$OUT/sys.txt" "resetsys: error" "no error"
@@ -84,14 +84,14 @@ hat "$OUT/sys.txt" "speed=100" "factory settings restored"
 
 echo
 echo "== 5. bad new account writes nothing =="
-lauf badacct iso "$SETUP;echo x > /pw2;resetsys system --name bob --confirm RESET --ja < /pw2;ls /users;exit" 300
+lauf badacct iso "$SETUP;echo x > /pw2;resetsys system --name bob --confirm RESET --yes < /pw2;ls /users;exit" 300
 hat "$OUT/badacct.txt" "resetsys: error" "weak password is refused"
 hat "$OUT/badacct.txt" "alice" "alice still exists after the refused reset"
 nicht "$OUT/badacct.txt" "resetsys: step" "no step ran"
 
 echo
 echo "== 6. password from a file (the settings page): file used and wiped =="
-lauf pfile iso "$SETUP;resetsys system --name bob --confirm RESET --ja --pass-file /pw;echo PASSWD-AFTER;cat /etc/passwd;echo FILE-AFTER;ls /pw;exit" 300
+lauf pfile iso "$SETUP;resetsys system --name bob --confirm RESET --yes --pass-file /pw;echo PASSWD-AFTER;cat /etc/passwd;echo FILE-AFTER;ls /pw;exit" 300
 hat "$OUT/pfile.txt" "resetsys: ok" "reset with --pass-file ok"
 python3 -I - "$OUT/pfile.txt" <<'PY' && ok "owner bob exists from the file password and the file is gone" || bad "pass-file result"
 import sys
@@ -100,13 +100,13 @@ passwd, rest = t.rsplit("PASSWD-AFTER", 1)[1].split("FILE-AFTER", 1)
 assert "bob:x:1000" in passwd and "alice" not in passwd
 assert "/pw" not in rest.split("exit")[0].replace("ls /pw", "") or "not" in rest.lower() or "error" in rest.lower() or "no such" in rest.lower()
 PY
-lauf nofile iso "$SETUP;resetsys system --name bob --confirm RESET --ja --pass-file /missing;ls /users;exit" 300
+lauf nofile iso "$SETUP;resetsys system --name bob --confirm RESET --yes --pass-file /missing;ls /users;exit" 300
 nicht "$OUT/nofile.txt" "resetsys: step" "missing pass file runs no step"
 hat "$OUT/nofile.txt" "alice" "alice survives a missing pass file"
 
 echo
 echo "== 7. empty system: no account left (setup assistant case) =="
-lauf empty iso "$SETUP;resetsys system --empty --confirm RESET --ja;echo PASSWD-AFTER;cat /etc/passwd;echo END-AFTER;exit" 300
+lauf empty iso "$SETUP;resetsys system --empty --confirm RESET --yes;echo PASSWD-AFTER;cat /etc/passwd;echo END-AFTER;exit" 300
 hat "$OUT/empty.txt" "resetsys: ok" "empty reset ok"
 python3 -I - "$OUT/empty.txt" <<'PY' && ok "only root remains in /etc/passwd" || bad "passwd after empty reset"
 import sys
@@ -115,7 +115,7 @@ after = t.rsplit("PASSWD-AFTER", 1)[1].split("END-AFTER", 1)[0]
 assert "root:x:0" in after and "alice" not in after and ":1000:" not in after
 PY
 lauf emptynoja iso "$SETUP;resetsys system --empty --confirm RESET;ls /users;exit" 300
-hat "$OUT/emptynoja.txt" "alice" "--empty without --ja changes nothing"
+hat "$OUT/emptynoja.txt" "alice" "--empty without --yes changes nothing"
 
 echo
 echo "$pass green, $fail red"

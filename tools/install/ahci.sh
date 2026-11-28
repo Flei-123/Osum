@@ -35,10 +35,10 @@ has "$OUT/list.txt" "/dev/sda  sectors=524288" "install lists /dev/sda with its 
 echo "== 2. dry run changes nothing"
 run_case dry "install /dev/sda;exit" 300
 has "$OUT/dry.txt" "install: dry run" "dry run reported"
-cmp -s "$OUT/ziel.img" "$OUT/empty.img" && ok "disk untouched without --ja" || bad "disk written without --ja"
+cmp -s "$OUT/ziel.img" "$OUT/empty.img" && ok "disk untouched without --yes" || bad "disk written without --yes"
 
 echo "== 3. install onto /dev/sda"
-run_case inst "install /dev/sda --ja;exit" 900
+run_case inst "install /dev/sda --yes;exit" 900
 has "$OUT/inst.txt" "install: gpt ok" "GPT written"
 has "$OUT/inst.txt" "install: fat32 ok" "FAT32 created"
 has "$OUT/inst.txt" "install: done" "install finished"

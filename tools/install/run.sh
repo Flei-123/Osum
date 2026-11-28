@@ -86,12 +86,12 @@ rc=$(lauf trocken iso "install /dev/hda;exit" 600)
 gleich "Probelauf: Beendigungscode" "$rc" "21"
 hat "$OUT/trocken.txt" "install: dry run" "der Probelauf sagt, dass er nichts schreibt"
 if cmp -s "$OUT/ziel.img" "$OUT/leer.img"; then
-    ok "CONTROL RUN: without --ja the disk is untouched octet for octet"
+    ok "CONTROL RUN: without --yes the disk is untouched octet for octet"
 else
-    bad "without --ja something was written"
+    bad "without --yes something was written"
 fi
 
-rc=$(lauf inst iso "install /dev/hda --ja;exit" 900)
+rc=$(lauf inst iso "install /dev/hda --yes;exit" 900)
 gleich "Installation: Beendigungscode" "$rc" "21"
 hat "$OUT/inst.txt" "install: gpt ok" "GPT geschrieben"
 hat "$OUT/inst.txt" "install: fat32 ok" "FAT32 angelegt"
@@ -304,7 +304,7 @@ KAPUTT="$OUT/kaputt.opk" FALSCH="$OUT/falsch.opk" \
     EXTRA="/quelle1/kaputt.opk=$OUT/kaputt.opk /quelle1/kaputt.opk.sig=$OUT/kaputt.opk.sig /quelle1/falsch.opk=$OUT/falsch.opk" \
     bash tools/install/build.sh "$OUT" > "$OUT/bauen2.log" 2>&1
 neue_platte
-rc=$(lauf ginst iso "install /dev/hda --ja;exit" 900)
+rc=$(lauf ginst iso "install /dev/hda --yes;exit" 900)
 rc=$(lauf gpak platte "opk install /quelle1/kaputt.opk;opk install /quelle1/hallo-1.opk;opk update hallo --source /quelle1;exit" 600)
 hat "$OUT/gpak.txt" "opk: checksum wrong" "GEGENPROBE: ein gekipptes Oktett im Paket wird abgelehnt"
 hat "$OUT/gpak.txt" "opk: installed hallo" "GEGENPROBE zur Gegenprobe: das UNVERSEHRTE Paket wird angenommen"

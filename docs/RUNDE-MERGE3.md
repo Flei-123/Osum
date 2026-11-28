@@ -378,7 +378,7 @@ begründet, `bs=4M conv=fsync oflag=direct`, und warum `/dev/sdX` und
 nicht `/dev/sdX1`) · was in der Firmware stehen muss (**Secure Boot
 aus**, CSM, **SATA Mode = AHCI und nicht RAID**, Fast Boot aus) · was
 beim ersten Start passiert (drei Menüeinträge, 10 s) · wie `install
---ja` auf die Platte schreibt — samt der Warnung, dass die installierte
+--yes` auf die Platte schreibt — samt der Warnung, dass die installierte
 Platte **nur über UEFI** startet, weil `install.fi` keinen
 BIOS-Startsektor schreibt · und ein Stufenplan für den Fall, dass der
 Bildschirm schwarz bleibt.

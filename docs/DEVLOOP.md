@@ -30,7 +30,7 @@ Legende: **Dell** = läuft am echten Dell (gemessen), **VM** = nur in QEMU gemes
 | **Terminal / Editor** | **VM**, teils Dell | Terminal-Abnahme 6/0 + vttest 32/32, Resize am echten Dell bestätigt. Editor im eigenen Terminalfenster (r543, editwin 11/0). Am Dell offen: erster Terminalstart ohne Fenster (r555). |
 | **Abbild-Bau** (`tools/usbimg/build.sh`, Dell-Profil) | **Dell** | Abbild 08d38d8 liegt bereit (`/root/abbilder/…08d38d8-personal-dell.img.xz`, 8,7 MiB gepackt / 148 MiB). Bauzeit ≈ 7 min (Dateizeiten 05de680: Log 12:31 → .xz 12:38; grobe Ableitung, nicht gestoppt). |
 | **Stick-Betrieb** (Wurzel = RAM) | **Dell** | `docs/LIVE-STICK.md`: Wurzel ist ein Boot-Modul (`modfs`) im RAM, **nichts, was du schreibst, bleibt nach Neustart**. Das ist der heutige Dell-Zustand (`df`: 102400 Blöcke = RAM-Abbild). |
-| **Installer** (Platte, GPT+ESP, UEFI) | **VM** | P-001 70/0. `install /dev/hda --ja` 7 min (vorher 9:42), ESP-Schreiben ~25 KB/s (r556). Am Dell **nie ausgeführt**: Dell-Platte war nicht sichtbar (RAID-Modus), Fix r558 in main, am Dell **ungemessen**. |
+| **Installer** (Platte, GPT+ESP, UEFI) | **VM** | P-001 70/0. `install /dev/hda --yes` 7 min (vorher 9:42), ESP-Schreiben ~25 KB/s (r556). Am Dell **nie ausgeführt**: Dell-Platte war nicht sichtbar (RAID-Modus), Fix r558 in main, am Dell **ungemessen**. |
 | **Dell-AHCI-Fix** (r558) | **VM**, Dell **ungemessen** | `grep ahci /proc/klog` heute am Dell (alter Kern): `AHCI controller in RAID mode … used as AHCI` → 0,49 s später `AHCI init failed, why=8`. Neuer Kern (05de680/08d38d8) steht noch nicht auf dem Dell. |
 
 **Kurz:** Befehle + Fotos gehen am Dell **heute** (3,3 s / 1,6 s). Klicks/Tippen, Bus, A11y-Baum und OTA sind in der VM belegt,

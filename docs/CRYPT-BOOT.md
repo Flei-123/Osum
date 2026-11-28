@@ -2,7 +2,7 @@
 
 Install
 - GUI: installer window, whole-disk tab: tick "Encrypt the disk", type the passphrase twice (8-100 printable ASCII characters). The install button stays off until both match.
-- CLI: `install /dev/hda --ja --crypt <passphrase>`.
+- CLI: `install /dev/hda --yes --crypt <passphrase>`.
 - Layout on the root partition: 8 header sectors (OSUMCRYPT, Argon2id t=2 m=32MiB p=4, one key slot) + XTS-AES-256 data. Tweak = sector number relative to the data start.
 - "Install beside" (dual boot) does NOT encrypt (box is hidden on that tab).
 
