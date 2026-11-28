@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import ulib
+import fuiapp
+import fuiapp.svcclip
+import terminal.keymap
+import terminal.cellpaint
+import terminal.viewstate
+import term.term
+import term.terminput
+import term.termgrid
+import term.termsel
+import term.termstate
+
+export { on_key, on_down, on_up, on_move, on_wheel, copy_selection, paste_clip }
+
+const DOUBLE_CLICK_MS: u64 = 400
+const WHEEL_LINES: f64 = 3.0
+const SCROLL_STEP: i64 = 1
+const BTN_LEFT_BIT: u64 = 1
+const BTN_RIGHT_BIT: u64 = 2
+const BTN_MIDDLE_BIT: u64 = 4
+const CLIP_MAX: u64 = 65536
+const WHEEL_NOTCH: f64 = 1.0
+
+static mut s_clip: [u8; 65536] = [0 as u8; 65536]
+static mut s_last_ms: u64 = 0
+
+fn inside(tw: *mut viewstate.TermWidget, x: f64, y: f64) -> bool {
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    return x >= (*f).ox && y >= (*f).oy && x < (*f).ox + (*f).w && y < (*f).oy + (*f).h
+}
+
+fn cell_col(tw: *mut viewstate.TermWidget, x: f64) -> usize {
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    let v: f64 = (x - (*f).ox - cellpaint.PAD) / (*f).cw
+    if v < 0.0 { return 0 }
+    var c: usize = v as usize
+    if c >= term.term_cols((*tw).term) { c = term.term_cols((*tw).term) - 1 }
+    return c
+}
+
+fn cell_row(tw: *mut viewstate.TermWidget, y: f64) -> usize {
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    let v: f64 = (y - (*f).oy - cellpaint.PAD) / (*f).ch
+    if v < 0.0 { return 0 }
+    var r: usize = v as usize
+    if r >= term.term_rows((*tw).term) { r = term.term_rows((*tw).term) - 1 }
+    return r
+}
+
+fn abs_line(tw: *mut viewstate.TermWidget, row: usize) -> usize {
+    let g: *mut termgrid.Grid = term.term_grid((*tw).term)
+    return (*g).sb_len - (*tw).fr.view_off + row
+}
+
+fn copy_selection(tw: *mut viewstate.TermWidget) -> bool {
+    if !termsel.sel_active(&(*tw).sel) { return false }
+    var b: rt.Buf = rt.buf_new()
+    termsel.sel_text(&(*tw).sel, term.term_grid((*tw).term), &b)
+    var n: usize = rt.buf_len(&b)
+    if n > CLIP_MAX as usize { n = CLIP_MAX as usize }
+    var ok: bool = false
+    if n > 0 {
+        ok = !ulib.bad(svcclip.clip_put(rt.buf_ptr(&b), n as u64))
+    }
+    rt.buf_free(&b)
+    return ok
+}
+
+fn paste_clip(tw: *mut viewstate.TermWidget) -> bool {
+    let p: u64 = (&s_clip[0 as usize]) as u64
+    let n: u64 = svcclip.clip_take(p, CLIP_MAX)
+    if n == 0 || ulib.bad(n) { return false }
+    terminput.encode_paste(term.term_bracketed((*tw).term), p, n as usize, &(*tw).out)
+    viewstate.tw_send(tw)
+    viewstate.tw_snap_bottom(tw)
+    return true
+}
+
+fn on_key(tw: *mut viewstate.TermWidget, key: u64) -> bool {
+    if !keymap.encode(key, term.term_app_cursor((*tw).term), &(*tw).out) { return false }
+    viewstate.tw_send(tw)
+    viewstate.tw_snap_bottom(tw)
+    return true
+}
+
+fn report_mouse(tw: *mut viewstate.TermWidget, kind: u32, button: u32, x: f64, y: f64) -> bool {
+    let t: *mut termstate.Term = (*tw).term
+    if !terminput.encode_mouse(term.term_mouse_mode(t), term.term_mouse_sgr(t), kind, button, cell_col(tw, x) as u32,
+        cell_row(tw, y) as u32, 0 as u32, &(*tw).out) {
+        return false
+    }
+    viewstate.tw_send(tw)
+    return true
+}
+
+fn press_count(tw: *mut viewstate.TermWidget, line: usize, col: usize) -> u32 {
+    let now: u64 = fuiapp.now_ms()
+    var n: u32 = 1
+    if (*tw).clicks > 0 as u32 && now - s_last_ms < DOUBLE_CLICK_MS && line == (*tw).click_line && col == (*tw).click_col {
+        n = (*tw).clicks + 1 as u32
+        if n > 3 as u32 { n = 1 }
+    }
+    (*tw).clicks = n
+    s_last_ms = now
+    (*tw).click_line = line
+    (*tw).click_col = col
+    return n
+}
+
+fn select_mode(clicks: u32) -> u32 {
+    if clicks == 2 as u32 { return termsel.SEL_WORD }
+    if clicks == 3 as u32 { return termsel.SEL_LINE }
+    return termsel.SEL_CHAR
+}
+
+fn mouse_grabbed(tw: *mut viewstate.TermWidget) -> bool {
+    return term.term_mouse_mode((*tw).term) != term.MOUSE_OFF
+}
+
+fn on_down(tw: *mut viewstate.TermWidget, x: f64, y: f64, btn: u64) -> bool {
+    if !inside(tw, x, y) { return false }
+    if (btn & BTN_MIDDLE_BIT) != 0 { return paste_clip(tw) }
+    if (btn & BTN_RIGHT_BIT) != 0 { return paste_clip(tw) }
+    (*tw).button_down = true
+    if mouse_grabbed(tw) {
+        return report_mouse(tw, terminput.MK_PRESS, terminput.BTN_LEFT, x, y)
+    }
+    let line: usize = abs_line(tw, cell_row(tw, y))
+    let col: usize = cell_col(tw, x)
+    let clicks: u32 = press_count(tw, line, col)
+    termsel.sel_begin(&(*tw).sel, term.term_grid((*tw).term), line, col, select_mode(clicks))
+    (*tw).dragging = true
+    (*tw).moved = false
+    return true
+}
+
+fn edge_scroll(tw: *mut viewstate.TermWidget, y: f64) {
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    if y < (*f).oy { viewstate.tw_scroll(tw, SCROLL_STEP) }
+    if y > (*f).oy + (*f).h { viewstate.tw_scroll(tw, 0 - SCROLL_STEP) }
+}
+
+fn on_move(tw: *mut viewstate.TermWidget, x: f64, y: f64, btn: u64) -> bool {
+    if (*tw).dragging {
+        edge_scroll(tw, y)
+        (*tw).moved = true
+        termsel.sel_drag(&(*tw).sel, term.term_grid((*tw).term), abs_line(tw, cell_row(tw, y)), cell_col(tw, x))
+        return true
+    }
+    if !mouse_grabbed(tw) || !inside(tw, x, y) { return false }
+    var button: u32 = terminput.BTN_NONE
+    if (*tw).button_down { button = terminput.BTN_LEFT }
+    return report_mouse(tw, terminput.MK_MOVE, button, x, y)
+}
+
+fn on_up(tw: *mut viewstate.TermWidget, x: f64, y: f64, btn: u64) -> bool {
+    let was: bool = (*tw).button_down
+    (*tw).button_down = false
+    if !was { return false }
+    if (*tw).dragging {
+        (*tw).dragging = false
+        if !(*tw).moved && (*tw).clicks == 1 as u32 {
+            termsel.sel_clear(&(*tw).sel)
+        } else {
+            copy_selection(tw)
+        }
+        return true
+    }
+    return report_mouse(tw, terminput.MK_RELEASE, terminput.BTN_LEFT, x, y)
+}
+
+fn wheel_reports(tw: *mut viewstate.TermWidget, x: f64, y: f64, notches: i64) -> bool {
+    var button: u32 = terminput.BTN_WHEEL_UP
+    var n: i64 = notches
+    if notches < 0 {
+        button = terminput.BTN_WHEEL_DOWN
+        n = 0 - notches
+    }
+    var sent: bool = false
+    var i: i64 = 0
+    while i < n {
+        if report_mouse(tw, terminput.MK_PRESS, button, x, y) { sent = true }
+        i = i + 1
+    }
+    return sent
+}
+
+fn wheel_arrows(tw: *mut viewstate.TermWidget, notches: i64) -> bool {
+    var key: u32 = terminput.TK_UP
+    var n: i64 = notches
+    if notches < 0 {
+        key = terminput.TK_DOWN
+        n = 0 - notches
+    }
+    var i: i64 = 0
+    while i < n * WHEEL_LINES as i64 {
+        terminput.encode_key(term.term_app_cursor((*tw).term), key, 0 as u32, &(*tw).out)
+        i = i + 1
+    }
+    viewstate.tw_send(tw)
+    return true
+}
+
+fn on_wheel(tw: *mut viewstate.TermWidget, x: f64, y: f64, notches: i64) -> bool {
+    if !inside(tw, x, y) || notches == 0 { return false }
+    if mouse_grabbed(tw) { return wheel_reports(tw, x, y, notches) }
+    if term.term_is_alt((*tw).term) { return wheel_arrows(tw, notches) }
+    viewstate.tw_scroll(tw, notches * WHEEL_LINES as i64)
+    return true
+}

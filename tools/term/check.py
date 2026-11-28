@@ -1,35 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+import os
 import re
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "termr3"))
+from rows import dumps, grid_size
+
 REMNANT = re.compile(r"\[[0-9;?]*[A-Za-z]")
-
-
-def dumps(path):
-    cur = []
-    out = []
-    for z in open(path, "rb").read().decode("latin1").splitlines():
-        m = re.match(r"wm: termzeile (\d+) \[(.*)\]\s*$", z)
-        if m:
-            if cur and int(m.group(1)) <= cur[-1][0]:
-                out.append(cur)
-                cur = []
-            cur.append((int(m.group(1)), m.group(2)))
-        elif cur and not z.startswith("wm: termzeile"):
-            pass
-    if cur:
-        out.append(cur)
-    return out
-
-
-def grid_size(path):
-    cols = rows = 0
-    for z in open(path, "rb").read().decode("latin1").splitlines():
-        m = re.search(r"wm: term win=\d+\s+cols=(\d+)\s+rows=(\d+)", z)
-        if m:
-            cols, rows = int(m.group(1)), int(m.group(2))
-    return cols, rows
 
 
 def main(path):

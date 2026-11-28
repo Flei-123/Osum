@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import ulib
+import libc.io
+import libc.regio
+import term.termback
+
+export { open, MAX_SESSIONS }
+
+const MAX_SESSIONS: u64 = 16
+const SYS_OPENPTY: u64 = 1100
+const SYS_IOCTL: u64 = 16
+const SYS_SETSID: u64 = 112
+const SYS_WAIT4: u64 = 61
+const SYS_EXECVE: u64 = 59
+const SYS_EXIT: u64 = 60
+const WNOHANG: u64 = 1
+const TIOCSCTTY: u64 = 0x540E
+const TIOCSWINSZ: u64 = 0x5414
+const EXEC_FAILED: u64 = 127
+const SIGHUP: u64 = 1
+const POLL_WAIT_NONE: u64 = 0
+const SLOT_FREE: u64 = 0
+const SLOT_LIVE: u64 = 1
+const SLOT_DEAD: u64 = 2
+
+static mut s_master: [u64; 16] = [0 as u64; 16]
+static mut s_pid: [u64; 16] = [0 as u64; 16]
+static mut s_state: [u64; 16] = [0 as u64; 16]
+static mut s_pfd: [u8; 8] = [0 as u8; 8]
+static mut s_ws: [u8; 8] = [0 as u8; 8]
+static mut s_status: [u64; 1] = [0 as u64; 1]
+
+fn put16(p: u64, off: u64, v: u64) {
+    regio.write8(p + off, v & 255)
+    regio.write8(p + off + 1, (v >> 8) & 255)
+}
+
+fn set_size(master: u64, cols: u64, rows: u64) -> bool {
+    let w: u64 = (&s_ws[0 as usize]) as u64
+    put16(w, 0, rows)
+    put16(w, 2, cols)
+    put16(w, 4, 0)
+    put16(w, 6, 0)
+    return !ulib.bad(ulib.sys(SYS_IOCTL, master, TIOCSWINSZ, w))
+}
+
+fn free_slot() -> u64 {
+    var i: u64 = 0
+    while i < MAX_SESSIONS {
+        if s_state[i as usize] != SLOT_LIVE {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_SESSIONS
+}
+
+fn child_exec(master: u64, slave: u64, prog: u64, argv: u64, fallback: u64) {
+    ulib.sys(SYS_SETSID, 0, 0, 0)
+    ulib.sys(SYS_IOCTL, slave, TIOCSCTTY, 0)
+    io.dup2(slave, 0)
+    io.dup2(slave, 1)
+    io.dup2(slave, 2)
+    io.close(slave)
+    io.close(master)
+    ulib.sys(SYS_EXECVE, prog, argv, 0)
+    ulib.sys(SYS_EXECVE, fallback, argv, 0)
+    ulib.sys(SYS_EXIT, EXEC_FAILED, 0, 0)
+}
+
+fn slot_read(ud: u64, buf: u64, cap: usize) -> i64 {
+    let m: u64 = s_master[ud as usize]
+    let f: u64 = (&s_pfd[0 as usize]) as u64
+    io.poll_set(f, 0, m, io.POLLIN)
+    io.poll(f, 1, POLL_WAIT_NONE)
+    if !io.poll_ready(f, 0, io.POLLIN | io.POLLHUP | io.POLLERR) {
+        return 0 as i64
+    }
+    let n: u64 = io.read(m, buf, cap as u64)
+    if ulib.bad(n) || n == 0 {
+        return 0 as i64 - 1 as i64
+    }
+    return n as i64
+}
+
+fn slot_write(ud: u64, buf: u64, n: usize) -> bool {
+    return !ulib.bad(io.write_all(s_master[ud as usize], buf, n as u64))
+}
+
+fn slot_resize(ud: u64, cols: usize, rows: usize) -> bool {
+    return set_size(s_master[ud as usize], cols as u64, rows as u64)
+}
+
+fn slot_alive(ud: u64) -> bool {
+    if s_state[ud as usize] != SLOT_LIVE {
+        return false
+    }
+    let w: u64 = ulib.sys(SYS_WAIT4, s_pid[ud as usize], (&s_status[0 as usize]) as u64, WNOHANG)
+    if w == s_pid[ud as usize] {
+        s_state[ud as usize] = SLOT_DEAD
+        return false
+    }
+    return true
+}
+
+fn slot_fd(ud: u64) -> i32 {
+    return s_master[ud as usize] as i32
+}
+
+fn slot_close(ud: u64) {
+    let i: usize = ud as usize
+    if s_state[i] == SLOT_FREE {
+        return
+    }
+    io.close(s_master[i])
+    if s_state[i] == SLOT_LIVE {
+        ulib.sys(ulib.SYS_KILL, s_pid[i], SIGHUP, 0)
+        ulib.sys(SYS_WAIT4, s_pid[i], (&s_status[0 as usize]) as u64, WNOHANG)
+    }
+    s_state[i] = SLOT_FREE
+}
+
+fn open(cols: u64, rows: u64, prog: u64, argv: u64, fallback: u64) -> termback.Backend {
+    let slot: u64 = free_slot()
+    if slot >= MAX_SESSIONS {
+        return termback.backend_none()
+    }
+    let pf: u64 = (&s_pfd[0 as usize]) as u64
+    if ulib.bad(ulib.sys(SYS_OPENPTY, pf, 0, 0)) {
+        return termback.backend_none()
+    }
+    let master: u64 = regio.read8(pf + 0) | (regio.read8(pf + 1) << 8) | (regio.read8(pf + 2) << 16) | (regio.read8(pf + 3) << 24)
+    let slave: u64 = regio.read8(pf + 4) | (regio.read8(pf + 5) << 8) | (regio.read8(pf + 6) << 16) | (regio.read8(pf + 7) << 24)
+    set_size(master, cols, rows)
+    let kid: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
+    if ulib.bad(kid) {
+        io.close(master)
+        io.close(slave)
+        return termback.backend_none()
+    }
+    if kid == 0 {
+        child_exec(master, slave, prog, argv, fallback)
+    }
+    io.close(slave)
+    s_master[slot as usize] = master
+    s_pid[slot as usize] = kid
+    s_state[slot as usize] = SLOT_LIVE
+    return termback.Backend { ud: slot, read: slot_read, write: slot_write, resize: slot_resize,
+        alive: slot_alive, fd: slot_fd, close: slot_close }
+}

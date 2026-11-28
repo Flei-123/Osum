@@ -12,7 +12,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 printf 'warte 25\nfoto shot\nwarte 2\n' > "$T/s.txt"
-printf 'warte 25\nklickauf pinterminal\nwarte 6\nfoto pin\nwarte 2\n' > "$T/p.txt"
+printf 'warte 25\nklickauf pinterminal\nwarte 25\nfoto pin\nwarte 2\n' > "$T/p.txt"
 run() { bash tools/design/eh6.sh "$T/$1" accel=kvm res=1280x800 "extra=$2" ${4:-} drehbuch="$T/${3:-s.txt}" > "$T/$1.log" 2>&1; }
 run a "nobootterm"
 run b ""

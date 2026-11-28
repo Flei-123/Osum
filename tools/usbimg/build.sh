@@ -136,7 +136,7 @@ PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
 widgetdemo taskmgr installer dualcli locate edit nedit trashbin sh echo ls cat ps uname date df mkdir rm cp mv \
 grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
-dhcp ping log dmesg klog klogd host ota fsck jsig jarvisctl pollbr reboot shutdown power fas \
+dhcp netd ping log dmesg klog klogd host ota fsck jsig jarvisctl pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term termfull shasum noise \
 orientbus act settingsd axd sntp accountcli pdfview open certus store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap vplay osk apprights wmplug hotkeyd jarvismini social soclocal melder freunde partyrun bench wlanpersist drvctl lspci pcicfg regdump prphread wlanctl dbgsrv backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
 # ODB=1 (debug build): the debug agent is one more program in /bin
@@ -982,7 +982,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /etc/theme.conf /etc/shapes/osum /etc/shapes/classic \
 /etc/schemas/day /etc/schemas/night /etc/themes/tageslicht \
 /bin/desktop /bin/taskbar /bin/netview /bin/explorer /boot/osum.mb \
-/bin/ota /bin/fetch /bin/host /bin/dhcp /bin/log /bin/jarvisd /bin/jsig /bin/ipprint /bin/printd \
+/bin/ota /bin/fetch /bin/host /bin/dhcp /bin/netd /bin/log /bin/jarvisd /bin/jsig /bin/ipprint /bin/printd \
 /bin/jarvisctl /bin/pollbr /etc/ota.conf /etc/jarvis/permissions.conf \
 /system/FASSUNG /system/SCHLUESSELGEN \
 /apps/explorer.osp/start /apps/editor.osp/start /apps/terminal.osp/start \
@@ -1073,13 +1073,13 @@ interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum fastboot gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum fastboot gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
 
 /@MARKE_PRODUKT@ (safe graphics)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx fbflush wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx fbflush wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
 
 /@MARKE_PRODUKT@ (no network)
     protocol: multiboot1
@@ -1097,7 +1097,7 @@ interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum vfs usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 console=ttyS0 nosched noproc nofs initsh
+    cmdline: modfs osum vfs usb hidgen nic console=ttyS0 nosched noproc nofs initsh
 
 /Hardware diagnostics
     protocol: multiboot1
@@ -1111,55 +1111,55 @@ interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 dhcp jarvis nosched noproc nofs lang=en anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs lang=en anmeldung
 
 //@MARKE_PRODUKT@ (measuring board)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nip=169.254.10.1/16 nsvc=0 nwait=0 dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic jarvis nosched noproc nofs anmeldung
 
 //@MARKE_PRODUKT@ (network: interrupt pin)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nip=169.254.10.1/16 nsvc=0 nwait=0 nicintx dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicintx dhcp jarvis nosched noproc nofs anmeldung
 
 //@MARKE_PRODUKT@ (network: polled)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nip=169.254.10.1/16 nsvc=0 nwait=0 nicnoirq dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicnoirq dhcp jarvis nosched noproc nofs anmeldung
 
 //@MARKE_PRODUKT@ (framebuffer uncached)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx fbuc wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 nosched noproc nofs
+    cmdline: modfs osum gfx fbuc wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
 //@MARKE_PRODUKT@ (framebuffer write-back)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx fbwb wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 nosched noproc nofs
+    cmdline: modfs osum gfx fbwb wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
 //@MARKE_PRODUKT@ (status lamp, blink fields)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer tafel herz pulsled crashhalt tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 nosched noproc nofs
+    cmdline: modfs osum gfx wm wig desk wmshell wmdauer tafel herz pulsled crashhalt tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
 //@MARKE_PRODUKT@ (apps on core 0 only)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum r3eins gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 dhcp jarvis nosched noproc nofs
+    cmdline: modfs osum r3eins gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs
 
 //@MARKE_PRODUKT@ (check: wrong GS base)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum r3alle gsluege gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 nosched noproc nofs
+    cmdline: modfs osum r3alle gsluege gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
 //@MARKE_PRODUKT@ (2560x1440)
     protocol: multiboot1
@@ -1191,7 +1191,7 @@ interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum vfs netlauf usb hidgen nic nip=169.254.10.1/16 nsvc=0 nwait=0 console=ttyS0 nosched noproc nofs initsh
+    cmdline: modfs osum vfs netlauf usb hidgen nic console=ttyS0 nosched noproc nofs initsh
 
 //Vector unit check
     protocol: multiboot1

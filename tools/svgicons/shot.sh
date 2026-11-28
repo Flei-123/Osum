@@ -10,7 +10,7 @@ TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 O="$TMPD/o"
-bash tools/design/eh6.sh "$O" res=1280x800 uiscale="$SCALE" accel=kvm ton=ja mode=light progs="$PROGS" lang=en tafel=nein \
+bash tools/design/eh6.sh "$O" res=${RES:-1280x800} uiscale="$SCALE" accel=kvm ton=ja mode=light progs="$PROGS" lang=en tafel=nein \
     pins=explorer,settings,terminal \
     tbextra="height=48;align=center;labels=never" \
     drehbuch="$(dirname "$0")/scene.txt" > "$TMPD/o.log" 2>&1 < /dev/null

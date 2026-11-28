@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import libc.io
+import ulib
+import lineout
+import terminal.viewstate
+import term.term
+import term.termgrid
+import term.termtext
+import term.termsel
+
+export { rows, tabs, wanted, exit_reason, view, selection }
+
+const O_RDONLY: u64 = 0
+const NEWLINE: u8 = 10
+const ROW_LIMIT: usize = 200
+
+static mut s_head: [u8; 16] = "term: row \0\0\0\0\0\0"
+static mut s_sep: [u8; 3] = " |\0"
+static mut s_size: [u8; 16] = "term: size \0\0\0\0\0"
+static mut s_flag: [u8; 14] = "/etc/termdump\0"
+static mut s_exit: [u8; 17] = "term: exit host=\0"
+static mut s_exit_sh: [u8; 8] = " shell=\0"
+static mut s_tabs: [u8; 12] = "term: tabs \0"
+static mut s_by: [u8; 3] = "x\0\0"
+static mut s_view: [u8; 12] = "term: view \0"
+static mut s_sel: [u8; 12] = "term: sel |\0"
+
+fn wanted() -> bool {
+    let fd: u64 = io.open((&s_flag[0 as usize]) as u64, O_RDONLY)
+    if ulib.bad(fd) {
+        return false
+    }
+    io.close(fd)
+    return true
+}
+
+fn emit_row(n: usize, line: u64, len: usize) {
+    lineout.add_text((&s_head[0 as usize]) as u64)
+    lineout.add_num(n as u64)
+    lineout.add_text((&s_sep[0 as usize]) as u64)
+    lineout.add_bytes(line, len as u64)
+    lineout.end_line()
+}
+
+fn rows(tw: *mut viewstate.TermWidget) {
+    var b: rt.Buf = rt.buf_new()
+    termtext.screen_text(term.term_grid((*tw).term), &b)
+    lineout.add_text((&s_size[0 as usize]) as u64)
+    lineout.add_num(term.term_cols((*tw).term) as u64)
+    lineout.add_text((&s_by[0 as usize]) as u64)
+    lineout.add_num(term.term_rows((*tw).term) as u64)
+    lineout.end_line()
+    let base: u64 = rt.buf_ptr(&b)
+    let total: usize = rt.buf_len(&b)
+    var start: usize = 0
+    var i: usize = 0
+    var n: usize = 0
+    while i <= total && n < ROW_LIMIT {
+        if i == total || rt.ld8(base, i) == NEWLINE {
+            emit_row(n, base + start as u64, i - start)
+            n = n + 1
+            start = i + 1
+        }
+        i = i + 1
+    }
+    rt.buf_free(&b)
+}
+
+fn exit_reason(host_alive: bool, shell_exited: bool) {
+    lineout.add_text((&s_exit[0 as usize]) as u64)
+    lineout.add_num(host_alive as u64)
+    lineout.add_text((&s_exit_sh[0 as usize]) as u64)
+    lineout.add_num(shell_exited as u64)
+    lineout.end_line()
+}
+
+fn tabs(count: usize, active: usize) {
+    lineout.add_text((&s_tabs[0 as usize]) as u64)
+    lineout.add_num(count as u64)
+    lineout.add_text((&s_sep[0 as usize]) as u64)
+    lineout.add_num(active as u64)
+    lineout.end_line()
+}
+
+fn view(tw: *mut viewstate.TermWidget) {
+    let g: *mut termgrid.Grid = term.term_grid((*tw).term)
+    lineout.add_text((&s_view[0 as usize]) as u64)
+    lineout.add_num((*tw).fr.view_off as u64)
+    lineout.add_text((&s_sep[0 as usize]) as u64)
+    lineout.add_num((*g).sb_len as u64)
+    lineout.end_line()
+}
+
+fn selection(tw: *mut viewstate.TermWidget) {
+    if !termsel.sel_active(&(*tw).sel) {
+        return
+    }
+    lineout.add_text((&s_sel[0 as usize]) as u64)
+    lineout.add_num(1)
+    lineout.end_line()
+}

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import fuiapp
+import fuiapp.apphost
+import msg
+import terminal.dump
+import terminal.hotkeys
+import terminal.tabs
+import terminal.tabstrip
+import terminal.interact
+import terminal.launch
+import terminal.cellpaint
+import terminal.viewstate
+import term.term
+import term.termback
+
+export { run }
+
+const WIN_X: u64 = 60
+const WIN_Y: u64 = 40
+const WIN_W: u64 = 760
+const WIN_H: u64 = 480
+const BLINK_MS: u64 = 530
+const SHELL_FAILED: u64 = 1
+const DUMP_MS: u64 = 2000
+
+static mut s_rseq: u64 = 0
+static mut s_title: u64 = 0
+static mut s_blink_ms: u64 = 0
+static mut s_dirty: bool = true
+static mut s_dump_on: bool = false
+static mut s_dump_ms: u64 = 0
+
+fn resize_if_needed() {
+    if apphost.resize_seq() == s_rseq {
+        return
+    }
+    s_rseq = apphost.resize_seq()
+    if fuiapp.resize() {
+        tabs.layout()
+        s_dirty = true
+    }
+}
+
+fn blink(tw: *mut viewstate.TermWidget) {
+    let now: u64 = fuiapp.now_ms()
+    if now - s_blink_ms < BLINK_MS {
+        return
+    }
+    s_blink_ms = now
+    (*tw).fr.cursor_on = !(*tw).fr.cursor_on
+    s_dirty = true
+}
+
+fn dump_tick(tw: *mut viewstate.TermWidget) {
+    if !s_dump_on {
+        return
+    }
+    let now: u64 = fuiapp.now_ms()
+    if now - s_dump_ms < DUMP_MS {
+        return
+    }
+    s_dump_ms = now
+    dump.tabs(tabs.count(), tabs.active())
+    dump.view(tw)
+    dump.selection(tw)
+    dump.rows(tw)
+}
+
+fn on_pointer(tw: *mut viewstate.TermWidget, ev: *mut fuiapp.Ev) -> bool {
+    if (*ev).kind == fuiapp.EV_DOWN {
+        if (*ev).y as f64 < tabstrip.STRIP_H { return tabs.handle_strip_down((*ev).x as f64, (*ev).y as f64) }
+        return interact.on_down(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn)
+    }
+    if (*ev).kind == fuiapp.EV_UP { return interact.on_up(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
+    if (*ev).kind == fuiapp.EV_MOVE { return interact.on_move(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
+    if (*ev).kind == fuiapp.EV_WHEEL { return interact.on_wheel(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn as i64) }
+    return false
+}
+
+fn handle_events() {
+    var ev: fuiapp.Ev = fuiapp.ev_new()
+    while fuiapp.next(&ev) && tabs.count() > 0 {
+        var used: bool = false
+        if ev.kind == fuiapp.EV_KEY {
+            used = hotkeys.on_key(ev.key) || interact.on_key(tabs.current(), ev.key)
+        } else {
+            used = on_pointer(tabs.current(), &ev)
+        }
+        if used {
+            s_dirty = true
+        }
+    }
+}
+
+fn draw() {
+    let tw: *mut viewstate.TermWidget = tabs.current()
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    fuiapp.frame_begin()
+    (*f).cols = term.term_cols((*tw).term)
+    (*f).rows = term.term_rows((*tw).term)
+    (*f).focused = true
+    cellpaint.paint_term(fuiapp.ctx(), f, (*tw).term, &(*tw).sel)
+    tabstrip.paint(fuiapp.ctx(), fuiapp.width() as f64, tabs.count(), tabs.active(), s_title)
+    fuiapp.frame_end()
+    s_dirty = false
+}
+
+fn run(title: u64, l: launch.Launch) -> u64 {
+    let _m: u64 = msg.init()
+    if !apphost.begin(false, false) {
+        return SHELL_FAILED
+    }
+    if !fuiapp.open_window(WIN_X, WIN_Y, WIN_W, WIN_H, title) {
+        return SHELL_FAILED
+    }
+    apphost.window_app(fuiapp.win(), (&k_app[0 as usize]) as u64)
+    s_title = title
+    s_rseq = apphost.resize_seq()
+    s_dump_on = dump.wanted()
+    if !tabs.open_tab(l) {
+        return SHELL_FAILED
+    }
+    while apphost.alive() && tabs.count() > 0 {
+        resize_if_needed()
+        handle_events()
+        if tabs.pump() {
+            s_dirty = true
+        }
+        if tabs.count() == 0 {
+            break
+        }
+        blink(tabs.current())
+        dump_tick(tabs.current())
+        if s_dirty {
+            draw()
+        }
+    }
+    if s_dump_on {
+        dump.exit_reason(apphost.alive(), tabs.count() == 0)
+    }
+    while tabs.count() > 0 {
+        tabs.close_tab(0)
+    }
+    return 0
+}
+
+static mut k_app: [u8; 9] = "terminal\0"

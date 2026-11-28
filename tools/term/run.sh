@@ -7,7 +7,7 @@
 #
 # Boots the desktop (the machine of the stick: tools/design/eh6.sh), clicks into the terminal window, starts `edit /etc/passwd`
 # (the editor of this system: cursor addressing `ESC[r;cH`, erase `ESC[K`, reverse video `ESC[7m` ... `ESC[m`, cursor `ESC[?25h/l`)
-# and reads what stands in the CELLS of the window (`wm: termzeile N [text]`, one line per row every five seconds), then the
+# and reads what stands in the CELLS of the window (`term: row N |text`, dumped by /bin/term every two seconds), then the
 # pictures. The check: no octet of any control sequence is a visible character in any row.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -19,7 +19,8 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 export DESIGNBUILD="$TMPD/build"
 
 echo "== 1. boot, open the editor in the terminal window =="
-bash tools/design/eh6.sh "$TMPD/run" accel=kvm drehbuch=tools/term/script.txt > "$TMPD/run.log" 2>&1
+: > "$TMPD/flag"
+bash tools/design/eh6.sh "$TMPD/run" accel=kvm tafel=nein moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch=tools/term/script.txt > "$TMPD/run.log" 2>&1
 S="$TMPD/run/serial.txt"
 for n in 01-edit-open 02-edit-typed 03-edit-write 04-edit-closed; do
     [ -s "$TMPD/run/$n.ppm" ] && ok "picture $n taken" || bad "picture $n missing: $(tail -2 "$TMPD/run.log" | tr '\n' ' ')"

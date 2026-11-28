@@ -14,7 +14,8 @@ ROOT=$(pwd)
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"; [ -n "${OLDWT:-}" ] && git worktree remove --force "$OLDWT" 2>/dev/null' EXIT
 export DESIGNBUILD="$TMPD/build"
-bash tools/design/eh6.sh "$TMPD/new" accel=kvm moreprogs=term drehbuch="$ROOT/tools/hotkey/script.txt" > "$TMPD/run.log" 2>&1
+: > "$TMPD/flag"
+bash tools/design/eh6.sh "$TMPD/new" accel=kvm moreprogs=term "xfile=/etc/termdump=$TMPD/flag" drehbuch="$ROOT/tools/hotkey/script.txt" > "$TMPD/run.log" 2>&1
 grep -a "FEHLGESCHLAGEN\|NICHT DA\|KEIN RECHTECK" "$TMPD/run.log" | head -5
 python3 tools/hotkey/check.py "$TMPD/new" | tee "$TMPD/new.txt"
 f1=$(grep -c '^  FAIL' "$TMPD/new.txt"); o1=$(grep -c '^  OK' "$TMPD/new.txt")
