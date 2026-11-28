@@ -135,7 +135,7 @@ grep -q 'fpu.switch' kernel/sched/sched.fi \
 echo
 echo "== 3. the canvas and the single-core rule =="
 grep -q 'const K_CANVAS' kernel/user/fuiapp/host/hbase.fi \
-    && ok "kernel/user/fuiapp/host/hbase.fi has the widget K_CANVAS" || bad "K_CANVAS fehlt"
+    && ok "kernel/user/fuiapp/host/hbase.fi has the widget K_CANVAS" || bad "K_CANVAS is missing"
 grep -q 'fn canvas_event' kernel/user/fuiapp/host/hwindow.fi \
     && ok "the canvas has an event ring (canvas_event)" \
     || bad "canvas_event fehlt"
