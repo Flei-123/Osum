@@ -3,6 +3,7 @@ profile kernel
 
 import serial
 import lib.kstate
+import sched.time
 import mm.mmframe
 import gfx.fb
 import gpu.intel.ggtt
@@ -16,10 +17,12 @@ import drv.gpu.intel.probe
 import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
 import drv.gpu.intel.igprobe
+import drv.gpu.intel.igppgtt
+import drv.gpu.intel.igstat
 
 export {
     stage, status, ready, verified, engine_status, submits, fills, copies, rejects, errors, hangs, resets, fill_rect, copy_rect,
-    S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK
+    S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK, S_PPGTT
 }
 
 const S_OFF: u64 = 0
@@ -30,6 +33,7 @@ const S_ENGINE: u64 = 4
 const S_BLIT: u64 = 5
 const S_VERIFY: u64 = 6
 const S_OK: u64 = 7
+const S_PPGTT: u64 = 8
 const PAGE: u64 = 0x1000
 const MARK_ROWS: u64 = 48
 const MARK_COLOR: u64 = 0xff00ff
@@ -119,14 +123,20 @@ fn fill_rect(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
     if !ready() {
         return engine.S_DEAD
     }
-    return blit.fill_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, x1, y1, x2, y2, color)
+    let began: u64 = time.tsc()
+    let r: u64 = blit.fill_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, x1, y1, x2, y2, color)
+    igstat.note_busy(time.since(began))
+    return r
 }
 
 fn copy_rect(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
     if !ready() {
         return engine.S_DEAD
     }
-    return blit.copy_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, dx, dy, sx, sy, w, h)
+    let began: u64 = time.tsc()
+    let r: u64 = blit.copy_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, dx, dy, sx, sy, w, h)
+    igstat.note_busy(time.since(began))
+    return r
 }
 
 fn fail(code: u64) {
@@ -193,11 +203,17 @@ fn stage(ks: u64) {
     g_engine = engine.engine_new(blitpool.layout(g_pool_cpu, ggtt_off))
     g_blit = blit.blit_new(blit.surface_new(igflip.back_ggtt_offset(), pitch, pitch * fb.height(ks)), blitpool.scratch_ggtt(ggtt_off), blitpool.cmd_cpu(g_pool_cpu))
     igflush.settle(g_pool_cpu, blitpool.POOL_BYTES, true)
+    if !igppgtt.build(ks, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages()) {
+        fail(S_PPGTT)
+        return
+    }
     if engine.setup(mmio.rd, engine_wr, engine_us, &g_engine) != engine.S_OK {
         fail(S_ENGINE)
         return
     }
+    igppgtt.attach_context(engine.state_page(&g_engine))
     g_status = S_OK
+    igstat.arm()
     if !igprobe.run(g_width, g_pitch, fill_rect) {
         fail(S_VERIFY)
         return

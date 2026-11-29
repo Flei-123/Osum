@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import mm.mmframe
+import gpu.intel.ppgtt
+import drv.gpu.intel.igflush
+
+export {
+    build, attach_context, status, pool_pages, mapped, audit_bad, pdp0,
+    S_OFF, S_NO_MEM, S_CREATE, S_MAP, S_OK
+}
+
+const S_OFF: u64 = 0
+const S_NO_MEM: u64 = 1
+const S_CREATE: u64 = 2
+const S_MAP: u64 = 3
+const S_OK: u64 = 4
+const PAGE: u64 = 0x1000
+const POOL_PAGES: u64 = 16
+const IDENTITY_LIMIT: u64 = 0x40000000
+
+static mut g_state: [u64; 12] = [0 as u64; 12]
+static mut g_status: u64 = 0
+static mut g_pool_phys: u64 = 0
+static mut g_back_phys: u64 = 0
+static mut g_back_pages: u64 = 0
+
+static mut s_say: [u8; 20] = "intelgpublit: ppgtt\0"
+static mut s_fail: [u8; 28] = "intelgpublit: ppgtt failed \0"
+
+fn state() -> u64 {
+    return (&g_state[0]) as u64
+}
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn pool_pages() -> u64 {
+    return ppgtt.pool_used(state())
+}
+
+fn mapped() -> u64 {
+    return ppgtt.mapped_pages(state())
+}
+
+fn pdp0() -> u64 {
+    return ppgtt.pdp_phys(state(), 0)
+}
+
+fn allowed_page(phys: u64) -> u64 {
+    if phys >= g_back_phys && phys < g_back_phys + g_back_pages * PAGE {
+        return 1
+    }
+    return 0
+}
+
+fn audit_bad() -> u64 {
+    if g_status != S_OK {
+        return 0
+    }
+    return ppgtt.audit(state(), allowed_page)
+}
+
+fn fail(code: u64) -> bool {
+    g_status = code
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(code)
+    serial.nl()
+    return false
+}
+
+fn map_back(va: u64, phys: u64, pages: u64) -> bool {
+    var i: u64 = 0
+    while i < pages {
+        if ppgtt.map(state(), va + i * PAGE, phys + i * PAGE, ppgtt.CACHE_UNCACHED, false) != ppgtt.P_OK {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn build(ks: u64, va: u64, phys: u64, pages: u64) -> bool {
+    let pool: u64 = mmframe.frame_run(ks, POOL_PAGES)
+    if pool == 0 {
+        return fail(S_NO_MEM)
+    }
+    if pool + POOL_PAGES * PAGE > IDENTITY_LIMIT {
+        mmframe.frame_free_run(ks, pool, POOL_PAGES)
+        return fail(S_NO_MEM)
+    }
+    g_pool_phys = pool
+    g_back_phys = phys
+    g_back_pages = pages
+    if ppgtt.create(state(), mmframe.kva(pool), POOL_PAGES) != ppgtt.P_OK {
+        return fail(S_CREATE)
+    }
+    if !map_back(va, phys, pages) {
+        return fail(S_MAP)
+    }
+    igflush.settle(mmframe.kva(pool), POOL_PAGES * PAGE, true)
+    g_status = S_OK
+    serial.puts((&s_say[0]) as u64)
+    serial.nl()
+    return true
+}
+
+fn attach_context(ctx_state_page: u64) {
+    if g_status != S_OK {
+        return
+    }
+    ppgtt.ctx_set_pdps(ctx_state_page, state())
+    igflush.settle(ctx_state_page, PAGE, true)
+}
