@@ -63,7 +63,9 @@ def window_rows():
                      notes=("Startet nicht.", "Does not start."), **tested),
              app("org.test.lfox", "Feuerfuchs", "Fire fox", "internet"),
              variant("org.test.lfox", "system", "osum-linux-x86_64", "partial", gate="tools/linux",
-                     notes=("Teilweise nutzbar.", "Partly usable."), limits=(LIMIT_DE, LIMIT_EN), **tested)]
+                     notes=("Teilweise nutzbar.", "Partly usable."), limits=(LIMIT_DE, LIMIT_EN), **tested),
+             app("com.fleitec.cliphist", "Zwischenablage", "Clipboard", kind="system"),
+             variant("com.fleitec.cliphist", "system", "osum-any", "works", gate="tools/test", **tested)]
     return rows
 
 

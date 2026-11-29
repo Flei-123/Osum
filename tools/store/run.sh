@@ -604,6 +604,9 @@ if waitfor "==S-WAIT==" 150; then
     [ "$(lastn)" = 1 ] && ok "search 'gru': one tile" || bad "search 'gru': tiles '$(lastn)'"
     key esc; sleep 2
     [ "$(lastn)" = 4 ] && ok "Esc clears the search: four tiles again" || bad "Esc: tiles '$(lastn)'"
+    key ctrl-f; typetext zwisch; sleep 2; shot s2-syssearch
+    [ "$(lastn)" = 0 ] && ok "search 'zwisch': no tile for the system part (clipboard history)" || bad "search 'zwisch': tiles '$(lastn)'"
+    key esc; sleep 2
     echo "  -- catalog 2 in the list: badges, the filter 'Nur einwandfreie', entries without a package"
     MARK=1
     sawt "Einwandfrei" && ok "a card carries the badge 'Einwandfrei'" || bad "no badge 'Einwandfrei'"
