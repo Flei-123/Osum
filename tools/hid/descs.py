@@ -427,6 +427,22 @@ BERICHTE = [
     (3, ptp([(1, 1700, 1000), (2, 2100, 1000), (3, 2500, 1000)]), "mf: aus wisch links"),
     (3, ptp([]), "mf: aus wisch ende"),
     (3, ptp([]), "mf: ende"),
+    (3, ptp([]), "mf: lock on"),
+    (3, ptp([(1, 1500, 1000)]), "mf: lock tap down"),
+    (3, ptp([(1, 1500, 1000)]), "mf: lock tap hold"),
+    (3, ptp([]), "mf: lock tap end"),
+    (3, ptp([(1, 1500, 1000)]), "mf: lock down"),
+    (3, ptp([(1, 1800, 1000)]), "mf: lock drag"),
+    (3, ptp([(1, 2100, 1000)]), "mf: lock more"),
+    (3, ptp([]), "mf: lock lift"),
+    (3, ptp([(1, 2100, 1000)]), "mf: lock again down"),
+    (3, ptp([(1, 2400, 1000)]), "mf: lock again drag"),
+    (3, ptp([(1, 2700, 1000)]), "mf: lock again more"),
+    (3, ptp([]), "mf: lock again lift"),
+    (3, ptp([(1, 1500, 1000)]), "mf: lock release down"),
+    (3, ptp([(1, 1500, 1000)]), "mf: lock release hold"),
+    (3, ptp([]), "mf: lock release end"),
+    (3, ptp([]), "mf: lock end"),
 ]
 
 
@@ -715,7 +731,7 @@ def firn():
     a("import lib.kstate")
     a("")
     a("export { count, len_of, name_of, load, GUTE,")
-    a("    bcount, bdesc, blen, bload, alen, aload, gbase, obase }")
+    a("    bcount, bdesc, blen, bload, alen, aload, gbase, obase, lbase }")
     a("")
     a("const N: u64 = %d" % len(ALL))
     a("// Die ersten GUTE Beschreibungen muessen durchgehen, die uebrigen")
@@ -817,6 +833,10 @@ def firn():
     a("// W-TPSET4: the report where the replay switches corner / pinch / swipe3 off.")
     a("fn obase() -> u64 {")
     a("    return %d" % nr_von("mf: optionen aus"))
+    a("}")
+    a("")
+    a("fn lbase() -> u64 {")
+    a("    return %d" % nr_von("mf: lock on"))
     a("}")
     a("")
     a("// Zu welcher Beschreibung dieser Bericht gehoert.")

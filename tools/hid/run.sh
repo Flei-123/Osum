@@ -214,7 +214,7 @@ gleich "Handballen + Finger: der Finger tippt, der Ballen zaehlt nicht" \
     "hidev: mouse 0x1 x=0x0 y=0x0 r=0x0|$CL0" \
     "$(seg "gest: ballen+finger aufsetzen" "gest: ende" | tr '\n' '|' | sed 's/|$//')"
 GL=$(grep -a '^hidin: geste an=1' "$G")
-gleich "Zaehler: 5 Tipps (4 + der Tipp vor dem Ziehen)" "5" "$(echo "$GL" | sed 's/.* tipp=\([0-9]*\).*/\1/')"
+gleich "Counter: 6 taps (4 + the tap before dragging + the drag lock tap)" "6" "$(echo "$GL" | sed 's/.* tipp=\([0-9]*\).*/\1/')"
 gleich "Zaehler: 2 Rollen" "2" "$(echo "$GL" | sed 's/.* rollen=\([0-9]*\).*/\1/')"
 gleich "Zaehler: 1 Seitwaerts-Rollen, 1 waagrechte Rastung" "1/1" \
     "$(echo "$GL" | sed 's/.* seit=\([0-9]*\).*/\1/')/$(echo "$GL" | sed 's/.* hrad=\([0-9]*\).*/\1/')"
@@ -260,6 +260,31 @@ gleich "Optionswechsel (Wisch-Aktion aus): der Wisch wird gezaehlt, die Aktion i
 MO=$(python3 tools/hid/descs.py nr "mf: optionen aus")
 gleich "Strg wird nach dem Optionswechsel nie mehr gedrueckt" "0" \
     "$(sed -n "/^hidb: nr=$((MO-1)) /,\$p" "$G" | grep -ac '^hidev: strg 1')"
+echo
+echo "== 4d. drag lock (touchpad.draglock): the drag survives a lift, a tap ends it"
+gleich "Drag lock: tap = left click" "hidev: mouse 0x1 x=0x0 y=0x0 r=0x0|$CL0" \
+    "$(mseg "mf: lock tap down" "mf: lock down")"
+gleich "Drag lock: lifting keeps the button, touching down again continues the drag" \
+    "hidev: mouse 0x1 x=0x0 y=0x0 r=0x0|hidev: mouse 0x1 x=0x64 y=0x0 r=0x0|hidev: mouse 0x1 x=0x64 y=0x0 r=0x0" \
+    "$(mseg "mf: lock down" "mf: lock release down")"
+gleich "Drag lock: a tap ends the drag (button released, no extra click)" "$CL0" \
+    "$(mseg "mf: lock release down" "mf: lock end")"
+LOCKLIB="$TMPD/lib-nolock"
+mkdir -p "$LOCKLIB/touchgest"
+for d in lib/*; do
+    [ "$(basename "$d")" = touchgest ] || ln -s "$ROOT/$d" "$LOCKLIB/$(basename "$d")"
+done
+cp lib/touchgest/*.fi "$LOCKLIB/touchgest/"
+sed -i 's/get_opt(dev, O_DRAG_LOCK) != 0 \&\& /false \&\& /' "$LOCKLIB/touchgest/gest.fi"
+KERNEL_FIRNLIB="$LOCKLIB" ./tools/build-kernel.sh "$TMPD/nolock.mb" > /dev/null || { echo "Bau fehlgeschlagen"; exit 1; }
+IMG_KEEP="$IMG"; IMG="$TMPD/nolock.mb"
+RC=$(lauf gestennolock "hidpad hidgest nokbd noring3 nofs")
+IMG="$IMG_KEEP"
+G_KEEP="$G"; G="$TMPD/gestennolock.txt"
+gleich "Control without drag lock (old behaviour): lifting releases the button" "1" \
+    "$(mseg "mf: lock down" "mf: lock again down" | tr '|' '\n' | grep -c "^$CL0\$")"
+G="$G_KEEP"
+
 # legacy path (no hidgest): the corner box also works without the gesture machine
 LC=$(python3 tools/hid/descs.py nr "pad: ecke aufsetzen"); LE=$(python3 tools/hid/descs.py nr "pad: ecke abheben")
 gleich "Altpfad (ohne hidgest): Druck in der Ecke = rechte Taste, Loslassen gibt sie frei" \

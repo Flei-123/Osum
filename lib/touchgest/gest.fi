@@ -48,7 +48,7 @@ import libc.numeric
 export {
     MAX_DEV, MAX_CONTACT, MAX_EV,
     EV_MOVE, EV_CLICK, EV_SCROLL, EV_SWIPE, EV_ZOOM, EV_DRAG,
-    O_TAP, O_TAP2, O_DRAG, O_CORNER, O_NATURAL, O_SCROLL_PCT, O_MOMENTUM, O_PINCH, O_SCROLL, O_DRAG_MS, O_TYPING, O_ENABLED,
+    O_TAP, O_TAP2, O_DRAG, O_CORNER, O_NATURAL, O_SCROLL_PCT, O_MOMENTUM, O_PINCH, O_SCROLL, O_DRAG_MS, O_TYPING, O_ENABLED, O_EDGE, O_DRAG_LOCK,
     A_NONE, A_NEXT_WIN, A_PREV_WIN, A_TASKVIEW, A_SHOW_DESKTOP, A_RESTORE_DESKTOP, A_DESK_PREV, A_DESK_NEXT,
     M_OFF, M_APPS, M_DESKTOPS,
     reset, configure, set_edge, set_palm_size, set_tap_ms, note_key,
@@ -81,7 +81,9 @@ const O_SCROLL: u64 = 9
 const O_DRAG_MS: u64 = 10
 const O_TYPING: u64 = 13
 const O_ENABLED: u64 = 14
-const OPT_N: u64 = 16
+const O_EDGE: u64 = 15
+const O_DRAG_LOCK: u64 = 16
+const OPT_N: u64 = 18
 
 const A_NONE: u64 = 0
 const A_NEXT_WIN: u64 = 1
@@ -104,6 +106,7 @@ const TYPING_MS: u64 = 300
 
 const EDGE_RIM_PCT: i64 = 4
 const EDGE_CROSS_MS: i64 = 1500
+const DRAG_LOCK_MS: u64 = 1200
 
 // ---- per device configuration
 static mut d_w: [i64; 4] = [1000; 4]
@@ -111,11 +114,12 @@ static mut d_h: [i64; 4] = [700; 4]
 static mut d_edge: [i64; 4] = [10; 4]       // strip width in percent, 0 = off
 static mut d_palm: [u64; 4] = [0; 4]        // size threshold, 0 = off
 static mut d_tapms: [u64; 4] = [250; 4]
-static mut d_opt: [u64; 64] = [0; 64]       // value + 1, 0 = default
+static mut d_opt: [u64; 72] = [0; 72]       // value + 1, 0 = default
 static mut d_lastclick: [u64; 4] = [0; 4]
 static mut d_haveclick: [u64; 4] = [0; 4]
 static mut d_cand: [u64; 4] = [0; 4]        // this touch may become a tap-and-drag
 static mut d_drag: [u64; 4] = [0; 4]
+static mut d_dlk: [u64; 4] = [0; 4]         // drag lock: the held drag is released at this time (0 = not pending)
 static mut d_pbtn: [u64; 4] = [0; 4]
 static mut d_bmap: [u64; 4] = [0; 4]        // the running press is mapped to the right button
 static mut d_rem_x: [i64; 4] = [0; 4]
@@ -199,6 +203,7 @@ fn reset(dev: u64) {
     d_haveclick[d] = 0
     d_cand[d] = 0
     d_drag[d] = 0
+    d_dlk[d] = 0
     d_pbtn[d] = 0
     d_bmap[d] = 0
     d_rem_x[d] = 0
@@ -241,7 +246,7 @@ fn set_tap_ms(dev: u64, ms: u64) {
 }
 
 fn opt_def(opt: u64) -> u64 {
-    if opt == O_TAP || opt == O_TAP2 || opt == O_PINCH || opt == O_SCROLL || opt == O_TYPING || opt == O_ENABLED { return 1 }
+    if opt == O_TAP || opt == O_TAP2 || opt == O_PINCH || opt == O_SCROLL || opt == O_TYPING || opt == O_ENABLED || opt == O_EDGE { return 1 }
     if opt == O_SCROLL_PCT { return 100 }
     if opt == O_DRAG_MS { return 300 }
     return 0
@@ -428,6 +433,12 @@ fn tick(dev: u64, now: u64) -> u64 {
     if dev >= MAX_DEV { return 0 }
     let d: usize = dev as usize
     if d_em[d] != 0 { return edge_tick(dev, now) }
+    if d_dlk[d] != 0 && now >= d_dlk[d] {
+        d_dlk[d] = 0
+        d_drag[d] = 0
+        emit(EV_DRAG, 0, 0)
+        return e_n
+    }
     if d_mom[d] == 0 { return 0 }
     if now <= d_mom_t[d] { return 0 }
     var dt: i64 = (now - d_mom_t[d]) as i64
@@ -671,14 +682,20 @@ fn end(dev: u64, pressed: u64) {
 
     // 3. nothing on the pad: the touch is over; was it a tap?
     if n == 0 {
-        if d_drag[d] != 0 {
-            d_drag[d] = 0
-            emit(EV_DRAG, 0, 0)
+        let held: u64 = d_drag[d]
+        if held != 0 {
+            if get_opt(dev, O_DRAG_LOCK) != 0 && d_dlk[d] == 0 && d_moved[d] != 0 {
+                d_dlk[d] = now + DRAG_LOCK_MS
+            } else {
+                d_dlk[d] = 0
+                d_drag[d] = 0
+                emit(EV_DRAG, 0, 0)
+            }
         }
         if d_sess[d] != 0 {
             d_sess[d] = 0
             let dur: u64 = now - d_t0[d]
-            if d_moved[d] == 0 && d_btn[d] == 0 && dur <= d_tapms[d]
+            if held == 0 && d_moved[d] == 0 && d_btn[d] == 0 && dur <= d_tapms[d]
                 && d_maxn[d] >= 1 && d_maxn[d] <= 3 {
                 if d_maxn[d] == 1 {
                     if get_opt(dev, O_TAP) != 0 {
@@ -706,6 +723,7 @@ fn end(dev: u64, pressed: u64) {
         return
     }
     if d_drag[d] != 0 && n != 1 {
+        d_dlk[d] = 0
         d_drag[d] = 0
         emit(EV_DRAG, 0, 0)
     }
@@ -725,6 +743,7 @@ fn end(dev: u64, pressed: u64) {
         d_em[d] = 0
         d_scrolling[d] = 0
         d_cand[d] = 0
+        d_dlk[d] = 0
         if get_opt(dev, O_DRAG) != 0 && d_haveclick[d] != 0 && now >= d_lastclick[d]
             && now - d_lastclick[d] <= get_opt(dev, O_DRAG_MS) {
             d_cand[d] = 1
@@ -767,7 +786,7 @@ fn end(dev: u64, pressed: u64) {
         let dy: i64 = y - c_ly[k]
         c_lx[k] = x
         c_ly[k] = y
-        if c_edge[k] == 0 && ((d_pbtn[d] & 1) != 0 || d_drag[d] != 0) {
+        if c_edge[k] == 0 && get_opt(dev, O_EDGE) != 0 && ((d_pbtn[d] & 1) != 0 || d_drag[d] != 0) {
             edge_set(d, edge_dir(x, d_w[d], dx, sl2), edge_dir(y, d_h[d], dy, sl2), now)
         } else {
             d_em[d] = 0

@@ -112,7 +112,7 @@ mutate noedge      's/if c_edge\[k\] == 1 {/if false {/'
 mutate rightclick  's/emit(EV_CLICK, 2, 0)/emit(EV_CLICK, 1, 0)/'
 mutate nobutton    's/d_btn\[d\] == 0 \&\&//'
 mutate noedgemotion 's/if qx != 0 || qy != 0 { emit(EV_MOVE, qx, qy) }//'
-mutate edgeheld    's/if c_edge\[k\] == 0 \&\& ((d_pbtn\[d\] \& 1) != 0 || d_drag\[d\] != 0) {/if c_edge[k] == 0 {/'
+mutate edgeheld    's/if c_edge\[k\] == 0 \&\& get_opt(dev, O_EDGE) != 0 \&\& ((d_pbtn\[d\] \& 1) != 0 || d_drag\[d\] != 0) {/if c_edge[k] == 0 {/'
 mutate edgeinward  's/dir \* move_d < 0 \&\& numeric.iabs(move_d) > slop_v \/ 4/false/'
 mutate edgeliftoff 's/if n != 1 { d_em\[d\] = 0 }//'
 mutate onedev      's/let d: usize = dev as usize/let d: usize = 0/g'
@@ -132,6 +132,10 @@ mutate noscrollopt 's/if get_opt(dev, O_SCROLL) == 0 { return }//' $O2
 mutate noactions  's/if dir == 3 { return A_TASKVIEW }/if dir == 3 { return A_NONE }/' $O2
 mutate nolatch    's/^        d_bmap\[d\] = 0$/        d_bmap[d] = d_bmap[d]/' $O2
 mutate noclamp    's/if v > 500 { v = 500 }//' $O2
+mutate noedgeopt  's/get_opt(dev, O_EDGE) != 0 \&\& //' $O2
+mutate nodraglock 's/if get_opt(dev, O_DRAG_LOCK) != 0 \&\& d_dlk\[d\] == 0 \&\& d_moved\[d\] != 0 {/if false {/' $O2
+mutate nolockwindow 's/if d_dlk\[d\] != 0 \&\& now >= d_dlk\[d\] {/if false {/' $O2
+mutate locktapclick 's/if held == 0 \&\& d_moved\[d\] == 0/if d_moved[d] == 0/' $O2
 
 OD=tools/touchgest/oracle_direct.fi
 LD=direct.fi
