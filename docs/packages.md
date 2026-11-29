@@ -190,3 +190,10 @@ A bundle in `/apps/<name>.osp` (or `.prog`) may carry an `INITTAB` file. `init` 
 - Base image updates go through OTA (liveswap of `/bin/explorer`); the bundle INFO version follows the package version.
 - Gate: `bash tools/explorerpkg/run.sh` (install, update 2.0.0 -> 2.0.1, remove, system bundle survives, counter-proof without SYSTEM).
 - Open: a higher package version cannot overlay the SYSTEM bundle (needs a signed-by-OTA-key rule in `opk.fi`, Boss decision); `handlers.conf` has no folder kind, folders open in the explorer through the launcher path only.
+
+## Store classes (lib/store/sysclass.fi)
+
+- system-essential: taskmgr, settings, explorer, terminal, store, calc, lock, trashbin, installer, glogin, desktop, taskbar, launcher. Listed under System, never removable.
+- system-optional: zip, viewer, snip, charmap, cliphist, massren, storage, widgets, edit, editor, nedit, welcome, pdfview, vplay. Listed under System, removable.
+- dev: top, netview, netmon, themetest, widgetdemo, firnc. Hidden from every Store page (dev profile only).
+- Any other name is a normal app. Change the lists only in `lib/store/sysclass.fi`; `bash tools/storetabs/run.sh` checks them with mutants.
