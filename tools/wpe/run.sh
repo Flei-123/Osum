@@ -55,7 +55,7 @@ EOT
 run_arm() { # <name>
     mkdir -p "$TMPD/$1"
     EH_ETC_EXTRA="/etc/wpe.conf=$TMPD/$1.conf@0644 /etc/wpe.mov=$TMPD/wpe.mov@0644" \
-    DESIGNBUILD="$TMPD/$1/build" bash tools/design/eh6.sh "$TMPD/$1/o" res=1280x800 accel=kvm tafel=nein \
+    DESIGNBUILD="$TMPD/$1/build" bash tools/design/eh6.sh "$TMPD/$1/o" res=1280x800 accel=kvm \
         progs="$PROGS" drehbuch="$TMPD/dreh.txt" > "$TMPD/$1/o.log" 2>&1
 }
 for a in base stars covered battery waves video; do run_arm "$a" & done
