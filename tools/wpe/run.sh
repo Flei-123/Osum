@@ -10,7 +10,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
-REGION=${WPE_REGION:-"0 0 640 500"}
+REGION=${WPE_REGION:-"800 120 280 620"}
 
 python3 -I - "$TMPD/wpe.mov" <<'PY'
 import struct, sys
