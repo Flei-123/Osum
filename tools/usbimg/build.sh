@@ -484,8 +484,10 @@ SYS_COMMIT=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 printf '%08d\n' "$SYS_BUILD" > "$OUT/SYSVERSION"
 printf '%s build %s (%s) %s\n' "$MARKE_PRODUKT" "$SYS_BUILD" "$SYS_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$OUT/osversion"
 
-if [ "${HP_STICK:-0}" = 1 ] && [ "$IMAGE_PROFILE" = personal ]; then
+if [ "$IMAGE_PROFILE" = personal ]; then
     JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/rechte-hp.conf}
+fi
+if [ "${HP_STICK:-0}" = 1 ] && [ "$IMAGE_PROFILE" = personal ]; then
     JARVIS_DEVICE_KEY=${JARVIS_DEVICE_KEY:-${JARVIS_ABB:-/root/abbilder}/hp-device.key}
 fi
 if [ -n "${JARVIS_CONF:-}" ] && [ -s "${JARVIS_CONF}" ]; then
@@ -681,6 +683,7 @@ sh:konsole:ctrl:/bin/sh
 hwinv:grafik:once:/bin/hwinv -d /var/jarvis/hwinv.txt
 vaultd:grafik:respawn:/bin/vaultd
 EOFTAB
+[ "$IMAGE_PROFILE" = personal ] && printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
 [ "$BBSH" = 1 ] && sed -i 's|^sh:konsole:ctrl:/bin/sh$|sh:konsole:ctrl:/bin/osh|' "$OUT/inittab"
 printf 'grafik
 ' > "$OUT/ziel"
