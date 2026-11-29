@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import wpe.wpemath
+import wpe.wpeview
+
+export { init, prepare, paint }
+
+const PAIRS_MAX: u64 = 2048
+const ROWS_MAX: u64 = 2160
+const SKY_TOP: u64 = 0x02040C
+const SKY_BOTTOM: u64 = 0x0C1A30
+const GREEN: u64 = 0x38E08C
+const VIOLET: u64 = 0x9A5AE0
+const RAMP_LEN: u64 = 256
+
+static mut a_top: [u64; 2048] = [0 as u64; 2048]
+static mut a_end: [u64; 2048] = [0 as u64; 2048]
+static mut a_inv: [u64; 2048] = [0 as u64; 2048]
+static mut a_int: [u64; 2048] = [0 as u64; 2048]
+static mut a_col: [u64; 2048] = [0 as u64; 2048]
+static mut a_ramp: [u64; 256] = [0 as u64; 256]
+static mut a_row: [u64; 2160] = [0 as u64; 2160]
+static mut a_w: u64 = 0
+static mut a_h: u64 = 0
+
+fn init(w: u64, h: u64) {
+    a_w = w
+    a_h = h
+    var y: u64 = 0
+    while y < h && y < ROWS_MAX {
+        a_row[y as usize] = wpemath.mix(SKY_TOP, SKY_BOTTOM, y * 256 / h)
+        y = y + 1
+    }
+    var i: u64 = 0
+    while i < RAMP_LEN {
+        let rest: u64 = 255 - i
+        a_ramp[i as usize] = (rest * rest) >> 8
+        i = i + 1
+    }
+    prepare(0)
+}
+
+fn prepare(t_ms: u64) {
+    let len_base: u64 = a_h * 45 / 100
+    var c: u64 = 0
+    while c < (a_w + 1) / 2 && c < PAIRS_MAX {
+        let x: u64 = c * 2
+        let s1: u64 = wpemath.sin512((x * 3) / 8 + t_ms / 40)
+        let s2: u64 = wpemath.sin512((x * 5) / 7 + 90 + 256 - (t_ms / 55) % 256)
+        let intensity: u64 = (s1 + s2) / 4
+        let swing: u64 = wpemath.sin512(x / 5 + t_ms / 70)
+        let top: u64 = a_h * 12 / 100 + swing * a_h / 16 / 512
+        var len: u64 = len_base * (120 + intensity) / 375
+        if len < 8 {
+            len = 8
+        }
+        a_top[c as usize] = top
+        a_end[c as usize] = top + len
+        a_inv[c as usize] = 255 * 65536 / len
+        a_int[c as usize] = intensity
+        let hue: u64 = wpemath.sin512(x / 9 + t_ms / 120 + 40) >> 1
+        a_col[c as usize] = wpemath.mix(GREEN, VIOLET, hue)
+        c = c + 1
+    }
+}
+
+fn paint(x0: u64, y0: u64, x1: u64, y1: u64) {
+    var y: u64 = y0
+    while y < y1 && y < a_h {
+        let ptr: u64 = wpeview.row_ptr(y)
+        let sky: u64 = a_row[y as usize]
+        var x: u64 = x0 & 0xFFFFFFFE
+        while x < x1 && x + 1 < a_w {
+            let c: u64 = x / 2
+            var col: u64 = sky
+            if y >= a_top[c as usize] && y < a_end[c as usize] {
+                let idx: u64 = ((y - a_top[c as usize]) * a_inv[c as usize]) >> 16
+                let alpha: u64 = (a_ramp[idx as usize] * a_int[c as usize]) >> 8
+                col = wpemath.mix(sky, a_col[c as usize], alpha)
+            }
+            __mmio_write64((ptr + x * 4) as *mut u64, col | (col << 32))
+            x = x + 2
+        }
+        y = y + 1
+    }
+}

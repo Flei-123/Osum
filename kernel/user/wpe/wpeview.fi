@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+export { bind, width, height, fill_row, put, row_ptr, damage, dirty_count, dirty_x0, dirty_y0, dirty_x1, dirty_y1, dirty_clear, DIRTY_MAX }
+
+const DIRTY_MAX: u64 = 48
+
+static mut v_p: u64 = 0
+static mut v_w: u64 = 0
+static mut v_h: u64 = 0
+static mut d_n: u64 = 0
+static mut d_r: [u64; 192] = [0 as u64; 192]
+
+fn bind(p: u64, w: u64, h: u64) {
+    v_p = p
+    v_w = w
+    v_h = h
+    d_n = 0
+}
+
+fn width() -> u64 {
+    return v_w
+}
+
+fn height() -> u64 {
+    return v_h
+}
+
+fn row_ptr(y: u64) -> u64 {
+    return v_p + y * v_w * 4
+}
+
+fn put(x: u64, y: u64, c: u64) {
+    if x >= v_w || y >= v_h {
+        return
+    }
+    __mmio_write32((v_p + (y * v_w + x) * 4) as *mut u32, c as u32)
+}
+
+fn fill_row(y: u64, x0: u64, x1: u64, c: u64) {
+    if y >= v_h || x0 >= v_w || x0 >= x1 {
+        return
+    }
+    var xe: u64 = x1
+    if xe > v_w {
+        xe = v_w
+    }
+    var p: u64 = v_p + (y * v_w + x0) * 4
+    let c2: u64 = c | (c << 32)
+    var n: u64 = xe - x0
+    while n >= 2 {
+        __mmio_write64(p as *mut u64, c2)
+        p = p + 8
+        n = n - 2
+    }
+    if n == 1 {
+        __mmio_write32(p as *mut u32, c as u32)
+    }
+}
+
+fn merge_all(x0: u64, y0: u64, x1: u64, y1: u64) {
+    var bx0: u64 = x0
+    var by0: u64 = y0
+    var bx1: u64 = x1
+    var by1: u64 = y1
+    var i: u64 = 0
+    while i < d_n {
+        if d_r[(i * 4) as usize] < bx0 {
+            bx0 = d_r[(i * 4) as usize]
+        }
+        if d_r[(i * 4 + 1) as usize] < by0 {
+            by0 = d_r[(i * 4 + 1) as usize]
+        }
+        if d_r[(i * 4 + 2) as usize] > bx1 {
+            bx1 = d_r[(i * 4 + 2) as usize]
+        }
+        if d_r[(i * 4 + 3) as usize] > by1 {
+            by1 = d_r[(i * 4 + 3) as usize]
+        }
+        i = i + 1
+    }
+    d_r[0 as usize] = bx0
+    d_r[1 as usize] = by0
+    d_r[2 as usize] = bx1
+    d_r[3 as usize] = by1
+    d_n = 1
+}
+
+fn damage(x0: u64, y0: u64, x1: u64, y1: u64) {
+    var ex: u64 = x1
+    var ey: u64 = y1
+    if ex > v_w {
+        ex = v_w
+    }
+    if ey > v_h {
+        ey = v_h
+    }
+    if x0 >= ex || y0 >= ey {
+        return
+    }
+    if d_n >= DIRTY_MAX {
+        merge_all(x0, y0, ex, ey)
+        return
+    }
+    d_r[(d_n * 4) as usize] = x0
+    d_r[(d_n * 4 + 1) as usize] = y0
+    d_r[(d_n * 4 + 2) as usize] = ex
+    d_r[(d_n * 4 + 3) as usize] = ey
+    d_n = d_n + 1
+}
+
+fn dirty_count() -> u64 {
+    return d_n
+}
+
+fn dirty_x0(i: u64) -> u64 {
+    return d_r[(i * 4) as usize]
+}
+
+fn dirty_y0(i: u64) -> u64 {
+    return d_r[(i * 4 + 1) as usize]
+}
+
+fn dirty_x1(i: u64) -> u64 {
+    return d_r[(i * 4 + 2) as usize]
+}
+
+fn dirty_y1(i: u64) -> u64 {
+    return d_r[(i * 4 + 3) as usize]
+}
+
+fn dirty_clear() {
+    d_n = 0
+}

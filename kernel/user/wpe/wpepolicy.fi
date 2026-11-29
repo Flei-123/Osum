@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import fuiapp.hostwinp
+import wpe.wpeconf
+
+export { reason, REASON_NONE, REASON_COVERED, REASON_BATTERY, REASON_SAVER }
+
+const REASON_NONE: u64 = 0
+const REASON_COVERED: u64 = 1
+const REASON_BATTERY: u64 = 2
+const REASON_SAVER: u64 = 3
+
+const SYS_PWRGET: u64 = 1750
+const PG_PROFILE: u64 = 1
+const PG_BATPRESENT: u64 = 24
+const PG_AC: u64 = 34
+const PROFILE_SAVER: u64 = 0
+const SLOTS: u64 = 32
+const COVER_PERCENT: u64 = 90
+
+static mut rec: [u8; 160] = [0 as u8; 160]
+
+fn on_battery() -> bool {
+    let have: u64 = ulib.sys(SYS_PWRGET, PG_BATPRESENT, 0, 0)
+    if ulib.bad(have) || have == 0 {
+        return false
+    }
+    let ac: u64 = ulib.sys(SYS_PWRGET, PG_AC, 0, 0)
+    return !ulib.bad(ac) && ac != 1
+}
+
+fn saver_profile() -> bool {
+    let p: u64 = ulib.sys(SYS_PWRGET, PG_PROFILE, 0, 0)
+    return !ulib.bad(p) && p == PROFILE_SAVER
+}
+
+fn field(at: u64) -> u64 {
+    return __mmio_read64(((&rec[0 as usize]) as u64 + at) as *mut u64)
+}
+
+fn covered(sw: u64, sh: u64) -> bool {
+    var slot: u64 = 0
+    while slot < SLOTS {
+        let r: u64 = ulib.sys(hostwinp.WM_LIST, slot, (&rec[0 as usize]) as u64, hostwinp.WL_OWNER_BYTES)
+        if !ulib.bad(r) && r == 1 && (field(hostwinp.WL_FLAGS) & hostwinp.F_HIDDEN) == 0 {
+            let layer: u64 = field(hostwinp.WL_LAYER)
+            if layer == hostwinp.L_FULL {
+                return true
+            }
+            if layer == hostwinp.L_NORMAL && field(hostwinp.WL_X) < sw && field(hostwinp.WL_W) * 100 >= sw * COVER_PERCENT && field(hostwinp.WL_H) * 100 >= sh * COVER_PERCENT {
+                return true
+            }
+        }
+        slot = slot + 1
+    }
+    return false
+}
+
+fn reason(sw: u64, sh: u64) -> u64 {
+    let sim: u64 = wpeconf.sim()
+    if sim == wpeconf.SIM_COVERED {
+        return REASON_COVERED
+    }
+    if sim == wpeconf.SIM_BATTERY {
+        return REASON_BATTERY
+    }
+    if covered(sw, sh) {
+        return REASON_COVERED
+    }
+    if saver_profile() {
+        return REASON_SAVER
+    }
+    if wpeconf.battery_pause() && on_battery() {
+        return REASON_BATTERY
+    }
+    return REASON_NONE
+}

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import wpe.wpemath
+import wpe.wpeview
+
+export { init, paint, step }
+
+const COUNT: u64 = 48
+const SKY_TOP: u64 = 0x0A1124
+const SKY_BOTTOM: u64 = 0x1B2C52
+const SUB: u64 = 256
+const SPEED_MIN: u64 = 12
+const SPEED_SPAN: u64 = 40
+const FADE_ALPHA: u64 = 170
+
+static mut p_x: [u64; 48] = [0 as u64; 48]
+static mut p_y: [u64; 48] = [0 as u64; 48]
+static mut p_vx: [u64; 48] = [0 as u64; 48]
+static mut p_vy: [u64; 48] = [0 as u64; 48]
+static mut p_neg: [u64; 48] = [0 as u64; 48]
+static mut p_r: [u64; 48] = [0 as u64; 48]
+static mut p_col: [u64; 48] = [0 as u64; 48]
+static mut p_w: u64 = 0
+static mut p_h: u64 = 0
+
+fn pick_color(k: u64) -> u64 {
+    if k == 0 {
+        return 0x6FD6FF
+    }
+    if k == 1 {
+        return 0xB48CFF
+    }
+    if k == 2 {
+        return 0x7FFFD0
+    }
+    return 0xFFB0E0
+}
+
+fn init(w: u64, h: u64) {
+    p_w = w
+    p_h = h
+    var i: u64 = 0
+    while i < COUNT {
+        p_x[i as usize] = (wpemath.hash(i * 7 + 1) % w) * SUB
+        p_y[i as usize] = (wpemath.hash(i * 7 + 2) % h) * SUB
+        p_vx[i as usize] = SPEED_MIN + wpemath.hash(i * 7 + 3) % SPEED_SPAN
+        p_vy[i as usize] = SPEED_MIN + wpemath.hash(i * 7 + 4) % SPEED_SPAN
+        p_neg[i as usize] = wpemath.hash(i * 7 + 5) & 1
+        p_r[i as usize] = 2 + wpemath.hash(i * 7 + 6) % 4
+        p_col[i as usize] = pick_color(wpemath.hash(i * 7 + 7) & 3)
+        i = i + 1
+    }
+}
+
+fn bg(y: u64) -> u64 {
+    return wpemath.mix(SKY_TOP, SKY_BOTTOM, y * 256 / p_h)
+}
+
+fn draw_one(i: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let cx: u64 = p_x[i as usize] / SUB
+    let cy: u64 = p_y[i as usize] / SUB
+    let r: u64 = p_r[i as usize]
+    if cx + r < x0 || cx >= x1 + r || cy + r < y0 || cy >= y1 + r {
+        return
+    }
+    var yy: u64 = wpemath.sub_sat(cy, r)
+    while yy <= cy + r {
+        if yy >= y0 && yy < y1 {
+            var xx: u64 = wpemath.sub_sat(cx, r)
+            while xx <= cx + r {
+                if xx >= x0 && xx < x1 {
+                    let dx: u64 = wpemath.max_u(xx, cx) - wpemath.min_u(xx, cx)
+                    let dy: u64 = wpemath.max_u(yy, cy) - wpemath.min_u(yy, cy)
+                    let d2: u64 = dx * dx + dy * dy
+                    if d2 <= r * r {
+                        let fall: u64 = FADE_ALPHA - (FADE_ALPHA * d2) / (r * r + 1) / 2
+                        wpeview.put(xx, yy, wpemath.mix(bg(yy), p_col[i as usize], fall))
+                    }
+                }
+                xx = xx + 1
+            }
+        }
+        yy = yy + 1
+    }
+}
+
+fn paint(x0: u64, y0: u64, x1: u64, y1: u64) {
+    var y: u64 = y0
+    while y < y1 {
+        wpeview.fill_row(y, x0, x1, bg(y))
+        y = y + 1
+    }
+    var i: u64 = 0
+    while i < COUNT {
+        draw_one(i, x0, y0, x1, y1)
+        i = i + 1
+    }
+}
+
+fn advance(pos: u64, speed: u64, dt_ms: u64, neg: u64, span: u64) -> u64 {
+    let amount: u64 = (speed * SUB * dt_ms / 1000) % span
+    if neg == 1 {
+        return (pos + span - amount) % span
+    }
+    return (pos + amount) % span
+}
+
+fn step(dt_ms: u64) {
+    var i: u64 = 0
+    while i < COUNT {
+        let r: u64 = p_r[i as usize]
+        let ox: u64 = p_x[i as usize] / SUB
+        let oy: u64 = p_y[i as usize] / SUB
+        p_x[i as usize] = advance(p_x[i as usize], p_vx[i as usize], dt_ms, p_neg[i as usize], p_w * SUB)
+        p_y[i as usize] = advance(p_y[i as usize], p_vy[i as usize], dt_ms, 1, p_h * SUB)
+        let nx: u64 = p_x[i as usize] / SUB
+        let ny: u64 = p_y[i as usize] / SUB
+        if nx != ox || ny != oy {
+            let bx0: u64 = wpemath.sub_sat(wpemath.min_u(ox, nx), r + 1)
+            let by0: u64 = wpemath.sub_sat(wpemath.min_u(oy, ny), r + 1)
+            let bx1: u64 = wpemath.max_u(ox, nx) + r + 2
+            let by1: u64 = wpemath.max_u(oy, ny) + r + 2
+            paint(bx0, by0, bx1, by1)
+            wpeview.damage(bx0, by0, bx1, by1)
+        }
+        i = i + 1
+    }
+}

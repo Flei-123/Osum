@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import wpe.wpemath
+import wpe.wpeview
+
+export { init, paint, step }
+
+const STARS: u64 = 110
+const SKY_TOP: u64 = 0x04061A
+const SKY_BOTTOM: u64 = 0x1C1240
+const STAR_COLOR: u64 = 0xF4F6FF
+const LEVEL_SHIFT: u64 = 6
+const ALPHA_BASE: u64 = 60
+const ALPHA_STEP: u64 = 24
+
+static mut s_x: [u64; 110] = [0 as u64; 110]
+static mut s_y: [u64; 110] = [0 as u64; 110]
+static mut s_ph: [u64; 110] = [0 as u64; 110]
+static mut s_rate: [u64; 110] = [0 as u64; 110]
+static mut s_sz: [u64; 110] = [0 as u64; 110]
+static mut s_q: [u64; 110] = [0 as u64; 110]
+static mut s_w: u64 = 0
+static mut s_h: u64 = 0
+
+fn level(i: u64, t_ms: u64) -> u64 {
+    let phase: u64 = s_ph[i as usize] + t_ms * s_rate[i as usize] / 64
+    return wpemath.sin512(phase) >> LEVEL_SHIFT
+}
+
+fn init(w: u64, h: u64) {
+    s_w = w
+    s_h = h
+    var i: u64 = 0
+    while i < STARS {
+        s_x[i as usize] = wpemath.hash(i * 5 + 1) % w
+        s_y[i as usize] = wpemath.hash(i * 5 + 2) % h
+        s_ph[i as usize] = wpemath.hash(i * 5 + 3) & 255
+        s_rate[i as usize] = 2 + wpemath.hash(i * 5 + 4) % 6
+        s_sz[i as usize] = 2 + (wpemath.hash(i * 5 + 5) % 4) / 3
+        s_q[i as usize] = level(i, 0)
+        i = i + 1
+    }
+}
+
+fn bg(y: u64) -> u64 {
+    return wpemath.mix(SKY_TOP, SKY_BOTTOM, y * 256 / s_h)
+}
+
+fn draw_star(i: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let sx: u64 = s_x[i as usize]
+    let sy: u64 = s_y[i as usize]
+    let sz: u64 = s_sz[i as usize]
+    if sx + sz <= x0 || sx >= x1 || sy + sz <= y0 || sy >= y1 {
+        return
+    }
+    let alpha: u64 = ALPHA_BASE + s_q[i as usize] * ALPHA_STEP
+    var dy: u64 = 0
+    while dy < sz {
+        let yy: u64 = sy + dy
+        if yy >= y0 && yy < y1 {
+            let c: u64 = wpemath.mix(bg(yy), STAR_COLOR, alpha)
+            var dx: u64 = 0
+            while dx < sz {
+                let xx: u64 = sx + dx
+                if xx >= x0 && xx < x1 {
+                    wpeview.put(xx, yy, c)
+                }
+                dx = dx + 1
+            }
+        }
+        dy = dy + 1
+    }
+}
+
+fn paint(x0: u64, y0: u64, x1: u64, y1: u64) {
+    var y: u64 = y0
+    while y < y1 {
+        wpeview.fill_row(y, x0, x1, bg(y))
+        y = y + 1
+    }
+    var i: u64 = 0
+    while i < STARS {
+        draw_star(i, x0, y0, x1, y1)
+        i = i + 1
+    }
+}
+
+fn step(t_ms: u64) {
+    var i: u64 = 0
+    while i < STARS {
+        let q: u64 = level(i, t_ms)
+        if q != s_q[i as usize] {
+            s_q[i as usize] = q
+            let sx: u64 = s_x[i as usize]
+            let sy: u64 = s_y[i as usize]
+            let sz: u64 = s_sz[i as usize]
+            paint(sx, sy, sx + sz, sy + sz)
+            wpeview.damage(sx, sy, sx + sz, sy + sz)
+        }
+        i = i + 1
+    }
+}

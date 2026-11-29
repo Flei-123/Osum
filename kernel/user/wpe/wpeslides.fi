@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.io
+import fuiapp.hosthead
+import uikit.uiwallpaper
+
+export { next }
+
+const IMAGE_MAX_W: u64 = 480
+const IMAGE_MAX_H: u64 = 300
+const DENT_BYTES: u64 = 1024
+const NAME_MAX: u64 = 100
+
+static mut sl_buf: u64 = 0
+static mut sl_index: u64 = 0
+static mut sl_head: [u8; 12] = [0 as u8; 12]
+static mut sl_dent: [u8; 1024] = [0 as u8; 1024]
+static mut sl_path: [u8; 240] = [0 as u8; 240]
+
+fn u32_at(p: u64) -> u64 {
+    return (__mmio_read8(p as *mut u8) as u64) | ((__mmio_read8((p + 1) as *mut u8) as u64) << 8) | ((__mmio_read8((p + 2) as *mut u8) as u64) << 16) | ((__mmio_read8((p + 3) as *mut u8) as u64) << 24)
+}
+
+fn b8(p: u64, i: u64) -> u64 {
+    return __mmio_read8((p + i) as *mut u8) as u64
+}
+
+fn entry_count(folder: u64) -> u64 {
+    let fd: u64 = io.dir_open(folder)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let base: u64 = (&sl_dent[0 as usize]) as u64
+    var count: u64 = 0
+    var n: u64 = io.dir_read(fd, base, DENT_BYTES)
+    while !ulib.bad(n) && n > 0 {
+        var at: u64 = 0
+        while at < n {
+            if b8(io.dir_name(base + at), 0) != 46 {
+                count = count + 1
+            }
+            at = at + io.dir_reclen(base + at)
+        }
+        n = io.dir_read(fd, base, DENT_BYTES)
+    }
+    io.close(fd)
+    return count
+}
+
+fn path_of(folder: u64, want: u64) -> bool {
+    let fd: u64 = io.dir_open(folder)
+    if ulib.bad(fd) {
+        return false
+    }
+    let base: u64 = (&sl_dent[0 as usize]) as u64
+    var seen: u64 = 0
+    var n: u64 = io.dir_read(fd, base, DENT_BYTES)
+    while !ulib.bad(n) && n > 0 {
+        var at: u64 = 0
+        while at < n {
+            let name: u64 = io.dir_name(base + at)
+            if b8(name, 0) != 46 {
+                if seen == want {
+                    io.close(fd)
+                    join(folder, name)
+                    return true
+                }
+                seen = seen + 1
+            }
+            at = at + io.dir_reclen(base + at)
+        }
+        n = io.dir_read(fd, base, DENT_BYTES)
+    }
+    io.close(fd)
+    return false
+}
+
+fn join(folder: u64, name: u64) {
+    let out: u64 = (&sl_path[0 as usize]) as u64
+    var i: u64 = 0
+    while b8(folder, i) != 0 && i < NAME_MAX {
+        __mmio_write8((out + i) as *mut u8, b8(folder, i) as u8)
+        i = i + 1
+    }
+    __mmio_write8((out + i) as *mut u8, 47 as u8)
+    i = i + 1
+    var k: u64 = 0
+    while b8(name, k) != 0 && k < NAME_MAX {
+        __mmio_write8((out + i + k) as *mut u8, b8(name, k) as u8)
+        k = k + 1
+    }
+    __mmio_write8((out + i + k) as *mut u8, 0 as u8)
+}
+
+fn load_file() -> bool {
+    let fd: u64 = io.open((&sl_path[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let head: u64 = (&sl_head[0 as usize]) as u64
+    let n: u64 = io.read_full(fd, head, 12)
+    if ulib.bad(n) || n < 12 || sl_head[0 as usize] != 79 as u8 || sl_head[1 as usize] != 83 as u8 || sl_head[2 as usize] != 89 as u8 || sl_head[3 as usize] != 77 as u8 {
+        io.close(fd)
+        return false
+    }
+    let w: u64 = u32_at(head + 4)
+    let h: u64 = u32_at(head + 8)
+    if w == 0 || h == 0 || w > IMAGE_MAX_W || h > IMAGE_MAX_H {
+        io.close(fd)
+        return false
+    }
+    if sl_buf == 0 {
+        sl_buf = hosthead.map_surface(IMAGE_MAX_W * IMAGE_MAX_H * 4)
+    }
+    if sl_buf == 0 || ulib.bad(sl_buf) {
+        sl_buf = 0
+        io.close(fd)
+        return false
+    }
+    let bytes: u64 = w * h * 4
+    let got: u64 = io.read_full(fd, sl_buf, bytes)
+    io.close(fd)
+    if ulib.bad(got) || got < bytes {
+        return false
+    }
+    uiwallpaper.set_image(sl_buf, w, h)
+    return true
+}
+
+fn next(folder: u64) -> bool {
+    let count: u64 = entry_count(folder)
+    if count == 0 {
+        return false
+    }
+    var tries: u64 = 0
+    while tries < count {
+        let want: u64 = sl_index % count
+        sl_index = sl_index + 1
+        tries = tries + 1
+        if path_of(folder, want) && load_file() {
+            return true
+        }
+    }
+    return false
+}

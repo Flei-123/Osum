@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.io
+import fuiapp.hosthead
+import wpe.wpeview
+
+export { open, is_open, fps, next_frame, prepare, paint }
+
+const HEAD_BYTES: u64 = 20
+const VIDEO_MAX_PIXELS: u64 = 230400
+const COLUMNS_MAX: u64 = 4096
+
+static mut vd_fd: u64 = 0
+static mut vd_open: u64 = 0
+static mut vd_w: u64 = 0
+static mut vd_h: u64 = 0
+static mut vd_fps: u64 = 10
+static mut vd_buf: u64 = 0
+static mut vd_cap: u64 = 0
+static mut vd_scale: u64 = 0
+static mut vd_ox: u64 = 0
+static mut vd_oy: u64 = 0
+static mut vd_head: [u8; 20] = [0 as u8; 20]
+static mut vd_col: [u64; 4096] = [0 as u64; 4096]
+
+fn u32_at(p: u64) -> u64 {
+    return (__mmio_read8(p as *mut u8) as u64) | ((__mmio_read8((p + 1) as *mut u8) as u64) << 8) | ((__mmio_read8((p + 2) as *mut u8) as u64) << 16) | ((__mmio_read8((p + 3) as *mut u8) as u64) << 24)
+}
+
+fn is_open() -> bool {
+    return vd_open == 1
+}
+
+fn fps() -> u64 {
+    return vd_fps
+}
+
+fn close_current() {
+    if vd_open == 1 {
+        io.close(vd_fd)
+    }
+    vd_open = 0
+}
+
+fn open(path: u64) -> bool {
+    close_current()
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let head: u64 = (&vd_head[0 as usize]) as u64
+    let n: u64 = io.read_full(fd, head, HEAD_BYTES)
+    if ulib.bad(n) || n < HEAD_BYTES {
+        io.close(fd)
+        return false
+    }
+    if vd_head[0 as usize] != 79 as u8 || vd_head[1 as usize] != 86 as u8 || vd_head[2 as usize] != 73 as u8 || vd_head[3 as usize] != 68 as u8 {
+        io.close(fd)
+        return false
+    }
+    let w: u64 = u32_at(head + 4)
+    let h: u64 = u32_at(head + 8)
+    if w == 0 || h == 0 || w * h > VIDEO_MAX_PIXELS {
+        io.close(fd)
+        return false
+    }
+    let bytes: u64 = w * h * 4
+    if vd_buf == 0 || bytes > vd_cap {
+        vd_buf = hosthead.map_surface(VIDEO_MAX_PIXELS * 4)
+        vd_cap = VIDEO_MAX_PIXELS * 4
+    }
+    if vd_buf == 0 || ulib.bad(vd_buf) {
+        vd_buf = 0
+        io.close(fd)
+        return false
+    }
+    vd_fd = fd
+    vd_w = w
+    vd_h = h
+    vd_fps = u32_at(head + 12)
+    if vd_fps < 1 {
+        vd_fps = 1
+    }
+    if vd_fps > 60 {
+        vd_fps = 60
+    }
+    vd_open = 1
+    prepare()
+    return next_frame()
+}
+
+fn prepare() {
+    if vd_open == 0 {
+        return
+    }
+    let sw: u64 = wpeview.width()
+    let sh: u64 = wpeview.height()
+    let sx: u64 = (vd_w << 16) / sw
+    let sy: u64 = (vd_h << 16) / sh
+    var step: u64 = sx
+    if sy < step {
+        step = sy
+    }
+    vd_scale = step
+    vd_ox = ((vd_w << 16) - sw * step) / 2
+    vd_oy = ((vd_h << 16) - sh * step) / 2
+    var x: u64 = 0
+    while x < sw && x < COLUMNS_MAX {
+        var c: u64 = (vd_ox + x * step) >> 16
+        if c >= vd_w {
+            c = vd_w - 1
+        }
+        vd_col[x as usize] = c * 4
+        x = x + 1
+    }
+}
+
+fn next_frame() -> bool {
+    if vd_open == 0 {
+        return false
+    }
+    let bytes: u64 = vd_w * vd_h * 4
+    var n: u64 = io.read_full(vd_fd, vd_buf, bytes)
+    if ulib.bad(n) || n < bytes {
+        io.seek(vd_fd, HEAD_BYTES, 0)
+        n = io.read_full(vd_fd, vd_buf, bytes)
+        if ulib.bad(n) || n < bytes {
+            return false
+        }
+    }
+    return true
+}
+
+fn paint(x0: u64, y0: u64, x1: u64, y1: u64) {
+    if vd_open == 0 {
+        return
+    }
+    let sw: u64 = wpeview.width()
+    var y: u64 = y0
+    while y < y1 {
+        var r: u64 = (vd_oy + y * vd_scale) >> 16
+        if r >= vd_h {
+            r = vd_h - 1
+        }
+        let src: u64 = vd_buf + r * vd_w * 4
+        let dst: u64 = wpeview.row_ptr(y)
+        var x: u64 = x0
+        while x < x1 && x < sw && x < COLUMNS_MAX {
+            __mmio_write32((dst + x * 4) as *mut u32, __mmio_read32((src + vd_col[x as usize]) as *mut u32))
+            x = x + 1
+        }
+        y = y + 1
+    }
+}

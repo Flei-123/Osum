@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import lineout
+import libc.clockapi
+import fuiapp.hostwin
+import wpe.wpeconf
+import wpe.wpeview
+import wpe.wpescene
+import wpe.wpepolicy
+import wpe.wpeslides
+import wpe.wpevideo
+
+export { init, rebind, step, flush, touches, live, paint, RES_DIRTY, RES_REPAINT }
+
+const RES_DIRTY: u64 = 1
+const RES_REPAINT: u64 = 2
+const CONF_POLL_MS: u64 = 2000
+const POLICY_POLL_MS: u64 = 500
+const STAT_MS: u64 = 5000
+const WINDOW_MS: u64 = 1000
+const MIN_FPS: u64 = 4
+const DT_CAP_MS: u64 = 100
+const PERMILLE: u64 = 1000
+
+static mut e_win: u64 = 0
+static mut e_w: u64 = 0
+static mut e_h: u64 = 0
+static mut e_ready: u64 = 0
+static mut e_live: u64 = 0
+static mut e_reason: u64 = 0
+static mut e_eff_fps: u64 = 30
+static mut e_t_virt: u64 = 0
+static mut e_last_frame: u64 = 0
+static mut e_conf_at: u64 = 0
+static mut e_policy_at: u64 = 0
+static mut e_stat_at: u64 = 0
+static mut e_slide_at: u64 = 0
+static mut e_win_at: u64 = 0
+static mut e_win_tsc: u64 = 0
+static mut e_busy: u64 = 0
+static mut e_pm: u64 = 0
+static mut e_frames: u64 = 0
+static mut t_conf: [u8; 11] = "wpe: conf \0"
+static mut t_reason: [u8; 13] = "wpe: reason \0"
+static mut t_stat: [u8; 11] = "wpe: stat \0"
+static mut t_fail: [u8; 16] = "wpe: video fail\0"
+static mut t_sp: [u8; 2] = " \0"
+
+fn tsc() -> u64 {
+    return asm("rdtsc\nshl rdx, 32\nor rax, rdx", out("rax"))
+}
+
+fn now_ms() -> u64 {
+    return clockapi.ticks() * clockapi.TICK_MS
+}
+
+fn say4(label: u64, a: u64, b: u64, c: u64, d: u64) {
+    lineout.add_text(label)
+    lineout.add_unum(a)
+    lineout.add_text((&t_sp[0 as usize]) as u64)
+    lineout.add_unum(b)
+    lineout.add_text((&t_sp[0 as usize]) as u64)
+    lineout.add_unum(c)
+    lineout.add_text((&t_sp[0 as usize]) as u64)
+    lineout.add_unum(d)
+    lineout.end_line()
+}
+
+fn apply() -> u64 {
+    let kind: u64 = wpeconf.kind()
+    e_live = 0
+    e_eff_fps = wpeconf.fps()
+    e_t_virt = 0
+    e_last_frame = now_ms()
+    if kind == wpeconf.KIND_ANIM {
+        wpescene.init(kind, wpeconf.scene(), e_w, e_h)
+        e_live = 1
+    } else if kind == wpeconf.KIND_VIDEO {
+        if wpevideo.open(wpeconf.file()) {
+            wpescene.init(kind, 0, e_w, e_h)
+            e_live = 1
+        } else {
+            lineout.add_text((&t_fail[0 as usize]) as u64)
+            lineout.end_line()
+        }
+    } else if kind == wpeconf.KIND_SLIDES {
+        let _ok: bool = wpeslides.next(wpeconf.folder())
+        e_slide_at = now_ms()
+    }
+    say4((&t_conf[0 as usize]) as u64, kind, wpeconf.scene(), wpeconf.fps(), wpeconf.speed())
+    return RES_REPAINT
+}
+
+fn init(p: u64, w: u64, h: u64, win: u64) {
+    wpeview.bind(p, w, h)
+    e_win = win
+    e_w = w
+    e_h = h
+    e_ready = 1
+    let _c: bool = wpeconf.load()
+    let _r: u64 = apply()
+    e_win_at = now_ms()
+    e_win_tsc = tsc()
+}
+
+fn rebind(p: u64, w: u64, h: u64, win: u64) {
+    wpeview.bind(p, w, h)
+    e_win = win
+    e_w = w
+    e_h = h
+    if e_live == 1 {
+        wpescene.init(wpeconf.kind(), wpeconf.scene(), w, h)
+    }
+}
+
+fn live() -> bool {
+    return e_ready == 1 && e_live == 1
+}
+
+fn paint(x0: u64, y0: u64, x1: u64, y1: u64) {
+    wpescene.paint(wpeconf.kind(), wpeconf.scene(), x0, y0, x1, y1)
+}
+
+fn touches(x: u64, y: u64, w: u64, h: u64) -> bool {
+    var i: u64 = 0
+    while i < wpeview.dirty_count() {
+        if wpeview.dirty_x0(i) < x + w && wpeview.dirty_x1(i) > x && wpeview.dirty_y0(i) < y + h && wpeview.dirty_y1(i) > y {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn flush() {
+    var i: u64 = 0
+    while i < wpeview.dirty_count() {
+        let x0: u64 = wpeview.dirty_x0(i)
+        let y0: u64 = wpeview.dirty_y0(i)
+        let _d: u64 = hostwin.win_damage(e_win, x0, y0, wpeview.dirty_x1(i) - x0, wpeview.dirty_y1(i) - y0)
+        i = i + 1
+    }
+    wpeview.dirty_clear()
+}
+
+fn govern(now: u64) {
+    if now - e_win_at < WINDOW_MS {
+        return
+    }
+    let t: u64 = tsc()
+    let span: u64 = t - e_win_tsc
+    e_pm = 0
+    if span > 0 {
+        e_pm = e_busy * PERMILLE / span
+    }
+    let limit: u64 = wpeconf.budget() * 10
+    if e_pm > limit && e_eff_fps > MIN_FPS {
+        e_eff_fps = e_eff_fps * 3 / 4
+        if e_eff_fps < MIN_FPS {
+            e_eff_fps = MIN_FPS
+        }
+    } else if e_pm * 10 < limit * 6 && e_eff_fps < wpeconf.fps() {
+        e_eff_fps = e_eff_fps * 5 / 4 + 1
+        if e_eff_fps > wpeconf.fps() {
+            e_eff_fps = wpeconf.fps()
+        }
+    }
+    e_busy = 0
+    e_win_at = now
+    e_win_tsc = t
+}
+
+fn log_stat(now: u64) {
+    if now - e_stat_at < STAT_MS {
+        return
+    }
+    e_stat_at = now
+    say4((&t_stat[0 as usize]) as u64, e_frames, e_eff_fps, e_pm, e_reason)
+}
+
+fn frame_interval() -> u64 {
+    var f: u64 = e_eff_fps
+    if wpeconf.kind() == wpeconf.KIND_VIDEO && wpevideo.fps() < f {
+        f = wpevideo.fps()
+    }
+    return 1000 / f
+}
+
+fn render(now: u64) -> u64 {
+    var dt: u64 = now - e_last_frame
+    if dt > DT_CAP_MS {
+        dt = DT_CAP_MS
+    }
+    e_last_frame = now
+    let scaled: u64 = dt * wpeconf.speed() / 100
+    e_t_virt = e_t_virt + scaled
+    let kind: u64 = wpeconf.kind()
+    let scene: u64 = wpeconf.scene()
+    let t0: u64 = tsc()
+    wpescene.advance(kind, scene, e_t_virt, scaled)
+    if !wpescene.sparse(kind, scene) {
+        wpescene.paint(kind, scene, 0, 0, e_w, e_h)
+        wpeview.damage(0, 0, e_w, e_h)
+    }
+    e_busy = e_busy + (tsc() - t0)
+    e_frames = e_frames + 1
+    if wpeview.dirty_count() > 0 {
+        return RES_DIRTY
+    }
+    return 0
+}
+
+fn step() -> u64 {
+    if e_ready == 0 {
+        return 0
+    }
+    let now: u64 = now_ms()
+    var res: u64 = 0
+    if now - e_conf_at >= CONF_POLL_MS {
+        e_conf_at = now
+        if wpeconf.load() {
+            res = res | apply()
+        }
+    }
+    if now - e_policy_at >= POLICY_POLL_MS {
+        e_policy_at = now
+        let r: u64 = wpepolicy.reason(e_w, e_h)
+        if r != e_reason {
+            e_reason = r
+            e_last_frame = now
+            lineout.add_text((&t_reason[0 as usize]) as u64)
+            lineout.add_unum(r)
+            lineout.end_line()
+        }
+    }
+    govern(now)
+    log_stat(now)
+    if e_reason != 0 {
+        return res
+    }
+    if wpeconf.kind() == wpeconf.KIND_SLIDES {
+        if now - e_slide_at >= wpeconf.interval() * 1000 {
+            e_slide_at = now
+            if wpeslides.next(wpeconf.folder()) {
+                res = res | RES_REPAINT
+            }
+        }
+        return res
+    }
+    if e_live == 0 || now - e_last_frame < frame_interval() {
+        return res
+    }
+    return res | render(now)
+}
