@@ -609,16 +609,6 @@ class Fahrer:
                 return None
             return (tb[0] + int(m.group(1)), tb[1] + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
-        if name.startswith("traymenu") and name[8:].isdigit():
-            n = int(name[8:])
-            m = last_2(r"traypop: menu id=\d+ n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
-            if m is None or n >= int(m.group(1)):
-                return None
-            rr = row_rect(n, int(m.group(2)), int(m.group(3)), int(m.group(4)))
-            if rr:
-                return rr
-            zh = (int(m.group(5)) - 4) // int(m.group(1))
-            return (int(m.group(2)) + 6, int(m.group(3)) + 2 + n * zh, max(8, int(m.group(4)) - 12), zh)
         if name.startswith("traytile") and name[8:].isdigit():
             o = last_2(r"traypop: open n=\d+ x=(\d+) y=(\d+)")
             m = last_2(r"traypop: tile i=%s x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % name[8:])
@@ -685,6 +675,16 @@ class Fahrer:
             if n >= len(ys):
                 return None
             return (x + 6, y + ys[n], max(8, w - 12), int(r.group(1)))
+        if name.startswith("traymenu") and name[8:].isdigit():
+            n = int(name[8:])
+            m = last_2(r"traypop: menu id=\d+ n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+            if m is None or n >= int(m.group(1)):
+                return None
+            rr = row_rect(n, int(m.group(2)), int(m.group(3)), int(m.group(4)))
+            if rr:
+                return rr
+            zh = (int(m.group(5)) - 4) // int(m.group(1))
+            return (int(m.group(2)) + 6, int(m.group(3)) + 2 + n * zh, max(8, int(m.group(4)) - 12), zh)
         if name.startswith("dmenue"):
             n = int(name[6:])
             m = last_2(r"desktop: context open x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
