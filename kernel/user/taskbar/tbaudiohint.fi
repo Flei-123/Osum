@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import msg
+import ulib
+import libc.kcall
+import libc.text
+import shell.hwcaps
+import fuiapp.svcnoti
+
+export { step }
+
+const URGENCY_TOAST: u64 = 1
+const MAX_PERCENT: u64 = 100
+const LINE_MAX: u64 = 64
+const LABEL_MAX: u64 = 40
+const SPACE: u8 = 32
+
+static mut s_seen: bool = false
+static mut s_muted: u64 = 0
+static mut s_volume: u64 = 0
+static mut s_line: [u8; 64] = [0 as u8; 64]
+static mut k_mute_on: [u8; 15] = "audio.mute.on\0\0"
+static mut k_mute_off: [u8; 16] = "audio.mute.off\0\0"
+static mut k_volume: [u8; 13] = "audio.volume\0"
+static mut s_pct: [u8; 3] = " %\0"
+
+fn audio_get(field: u64) -> u64 {
+    return kcall.sys3(hwcaps.SYS_AUDGET, field, 0, 0)
+}
+
+fn post(p: u64, n: u64) {
+    let _r: u64 = svcnoti.noti_post(URGENCY_TOAST, p, n)
+}
+
+fn announce_mute(muted: u64) {
+    var key: u64 = (&k_mute_off[0]) as u64
+    if muted != 0 {
+        key = (&k_mute_on[0]) as u64
+    }
+    let t: u64 = msg.get(key)
+    post(t, text.length(t))
+}
+
+fn announce_volume(volume: u64) {
+    let base: u64 = (&s_line[0]) as u64
+    var n: u64 = text.copy_text(base, msg.get((&k_volume[0]) as u64), LABEL_MAX)
+    s_line[n as usize] = SPACE
+    n = n + 1
+    n = n + text.digits(volume, base + n, false)
+    n = n + text.copy_text(base + n, (&s_pct[0]) as u64, LINE_MAX - n)
+    post(base, n)
+}
+
+fn step() {
+    if audio_get(hwcaps.A_READY) != 1 {
+        return
+    }
+    var volume: u64 = audio_get(hwcaps.A_VOLUME)
+    if volume > MAX_PERCENT {
+        volume = MAX_PERCENT
+    }
+    let muted: u64 = audio_get(hwcaps.A_MUTED) & 1
+    if s_seen {
+        if muted != s_muted {
+            announce_mute(muted)
+        } else if volume != s_volume {
+            announce_volume(volume)
+        }
+    }
+    s_muted = muted
+    s_volume = volume
+    s_seen = true
+}
