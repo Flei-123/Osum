@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.io
+import libc.text
+import deskicons.distate
+import deskicons.dipos
+import deskicons.dilayout
+import deskicons.dimsg
+
+export { reload, sort_items, settle, dir_stamp, join_desktop, exists, unique_name, is_dir_path }
+
+static mut s_slash: [u8; 2] = "/\0"
+static mut s_open: [u8; 3] = " (\0"
+static mut s_close: [u8; 2] = ")\0"
+static mut tmp_names: [u8; 6144] = [0 as u8; 6144]
+static mut tmp_dir: [u8; 96] = [0 as u8; 96]
+static mut tmp_n: u64 = 0
+static mut st_buf: [u8; 256] = [0 as u8; 256]
+
+fn tmp_ptr(i: u64) -> u64 {
+    return (&tmp_names[0 as usize]) as u64 + i * distate.NAME_LEN
+}
+
+fn join_desktop(name: u64, out: u64) {
+    ulib.strcpy(out, dipos.desktop_dir())
+    ulib.strcat(out, (&s_slash[0 as usize]) as u64)
+    ulib.strcat(out, name)
+}
+
+fn is_dir_path(path: u64) -> bool {
+    let mode: u64 = io.stat_mode(path)
+    if ulib.bad(mode) {
+        return false
+    }
+    return io.is_dir_mode(mode)
+}
+
+fn exists(path: u64) -> bool {
+    return !ulib.bad(io.stat_mode(path))
+}
+
+fn dir_stamp() -> u64 {
+    if ulib.bad(io.stat_into(dipos.desktop_dir(), (&st_buf[0 as usize]) as u64)) {
+        return 0
+    }
+    return io.stat_mtime((&st_buf[0 as usize]) as u64)
+}
+
+fn name_less(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while true {
+        var x: u64 = (*((a + i) as *mut u8)) as u64
+        var y: u64 = (*((b + i) as *mut u8)) as u64
+        if x >= 65 && x <= 90 {
+            x = x + 32
+        }
+        if y >= 65 && y <= 90 {
+            y = y + 32
+        }
+        if x != y {
+            return x < y
+        }
+        if x == 0 {
+            return false
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn read_dir() {
+    var buffer: [u8; 1024] = [0 as u8; 1024]
+    tmp_n = 0
+    let fd: u64 = io.dir_open(dipos.desktop_dir())
+    if ulib.bad(fd) {
+        return
+    }
+    var more: bool = true
+    while more {
+        let n: u64 = io.dir_read(fd, (&buffer[0 as usize]) as u64, 1024)
+        if ulib.bad(n) || n == 0 {
+            more = false
+        } else {
+            var at: u64 = 0
+            while at < n {
+                let rec: u64 = (&buffer[0 as usize]) as u64 + at
+                let rl: u64 = io.dir_reclen(rec)
+                if rl == 0 {
+                    at = n
+                } else {
+                    let name: u64 = io.dir_name(rec)
+                    if *(name as *mut u8) != 46 as u8 && tmp_n < distate.MAXI - 2 {
+                        ulib.strncpy(tmp_ptr(tmp_n), name, distate.NAME_LEN)
+                        tmp_n = tmp_n + 1
+                    }
+                    at = at + rl
+                }
+            }
+        }
+    }
+    io.close(fd)
+}
+
+fn tmp_is_dir(i: u64) -> bool {
+    var full: [u8; 200] = [0 as u8; 200]
+    join_desktop(tmp_ptr(i), (&full[0 as usize]) as u64)
+    return is_dir_path((&full[0 as usize]) as u64)
+}
+
+fn add_sorted(want_dirs: bool) {
+    var done: [u8; 96] = [0 as u8; 96]
+    var n: u64 = 0
+    while n < tmp_n {
+        var best: u64 = distate.NONE
+        var i: u64 = 0
+        while i < tmp_n {
+            if done[(i) as usize] == 0 as u8 && tmp_is_dir(i) == want_dirs {
+                if best == distate.NONE || name_less(tmp_ptr(i), tmp_ptr(best)) {
+                    best = i
+                }
+            }
+            i = i + 1
+        }
+        if best == distate.NONE {
+            return
+        }
+        done[(best) as usize] = 1 as u8
+        var k: u64 = distate.K_FILE
+        if want_dirs {
+            k = distate.K_DIR
+        }
+        let _a: u64 = distate.add_item(tmp_ptr(best), k)
+        n = n + 1
+    }
+}
+
+fn reload() {
+    dipos.remember_items()
+    var sel_names: [u8; 6144] = [0 as u8; 6144]
+    var i: u64 = 0
+    while i < distate.count {
+        if distate.sel[(i) as usize] != 0 as u8 {
+            ulib.strncpy((&sel_names[0 as usize]) as u64 + i * distate.NAME_LEN, distate.name_ptr(i), distate.NAME_LEN)
+        }
+        i = i + 1
+    }
+    let old: u64 = distate.count
+    distate.clear_items()
+    let _p: u64 = distate.add_item(dimsg.text(dimsg.T_PC), distate.K_PC)
+    let _t: u64 = distate.add_item(dimsg.text(dimsg.T_TRASH), distate.K_TRASH)
+    read_dir()
+    add_sorted(true)
+    add_sorted(false)
+    dipos.apply_saved()
+    i = 0
+    while i < old {
+        let at: u64 = distate.find_name((&sel_names[0 as usize]) as u64 + i * distate.NAME_LEN)
+        if at != distate.NONE && *(((&sel_names[0 as usize]) as u64 + i * distate.NAME_LEN) as *mut u8) != 0 as u8 {
+            distate.sel[(at) as usize] = 1 as u8
+        }
+        i = i + 1
+    }
+    settle()
+}
+
+fn settle() {
+    var i: u64 = 0
+    while i < distate.count {
+        if distate.gcol[(i) as usize] != distate.NONE {
+            if distate.gcol[(i) as usize] >= dilayout.cols() || distate.grow[(i) as usize] >= dilayout.rows() {
+                distate.gcol[(i) as usize] = distate.NONE
+                distate.grow[(i) as usize] = distate.NONE
+            }
+        }
+        i = i + 1
+    }
+    var j: u64 = 0
+    while j < distate.count {
+        var k: u64 = 0
+        while k < j {
+            if distate.gcol[(k) as usize] == distate.gcol[(j) as usize] && distate.grow[(k) as usize] == distate.grow[(j) as usize] {
+                distate.gcol[(j) as usize] = distate.NONE
+                distate.grow[(j) as usize] = distate.NONE
+            }
+            k = k + 1
+        }
+        j = j + 1
+    }
+    dilayout.place_unplaced()
+}
+
+fn sort_items() {
+    var i: u64 = 0
+    while i < distate.count {
+        distate.gcol[(i) as usize] = distate.NONE
+        distate.grow[(i) as usize] = distate.NONE
+        i = i + 1
+    }
+    settle()
+}
+
+fn unique_name(base: u64, ext: u64, out: u64) {
+    var full: [u8; 200] = [0 as u8; 200]
+    var num: [u8; 12] = [0 as u8; 12]
+    var n: u64 = 1
+    var trying: bool = true
+    while trying {
+        ulib.strcpy(out, base)
+        if n > 1 {
+            ulib.strcat(out, (&s_open[0 as usize]) as u64)
+            let len: u64 = text.digits(n, (&num[0 as usize]) as u64, true)
+            num[(len) as usize] = 0 as u8
+            ulib.strcat(out, (&num[0 as usize]) as u64)
+            ulib.strcat(out, (&s_close[0 as usize]) as u64)
+        }
+        ulib.strcat(out, ext)
+        join_desktop(out, (&full[0 as usize]) as u64)
+        if !exists((&full[0 as usize]) as u64) || n > 99 {
+            trying = false
+        }
+        n = n + 1
+    }
+}

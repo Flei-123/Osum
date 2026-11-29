@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiapp
+import fuiscene
+import libc.numeric
+import fuiapp.hostkey
+import deskicons.distate
+import deskicons.dilayout
+import deskicons.diui
+import deskicons.diact
+import deskicons.dimenu
+import deskicons.dipos
+import deskicons.dipaint
+import deskicons.dilog
+
+export { raw, EV_KEY, EV_DOWN, EV_UP, EV_MOVE }
+
+const EV_KEY: u64 = 1
+const EV_DOWN: u64 = 2
+const EV_UP: u64 = 3
+const EV_MOVE: u64 = 4
+const BTN_LEFT: u64 = 1
+const BTN_RIGHT: u64 = 2
+const KEY_CTRL_A: u64 = 1
+
+fn near(a: u64, b: u64) -> u64 {
+    return numeric.umax(a, b) - numeric.umin(a, b)
+}
+
+fn select_in_band() {
+    let x0: u64 = numeric.umin(diui.band_x0, diui.band_x1)
+    let x1: u64 = numeric.umax(diui.band_x0, diui.band_x1)
+    let y0: u64 = numeric.umin(diui.band_y0, diui.band_y1)
+    let y1: u64 = numeric.umax(diui.band_y0, diui.band_y1)
+    var i: u64 = 0
+    while i < distate.count {
+        let cx: u64 = dilayout.cell_x(distate.gcol[(i) as usize])
+        let cy: u64 = dilayout.cell_y(distate.grow[(i) as usize])
+        var hit: bool = cx < x1 && cx + dilayout.cell_w() > x0 && cy < y1 && cy + dilayout.cell_h() > y0
+        distate.sel[(i) as usize] = 0 as u8
+        if hit {
+            distate.sel[(i) as usize] = 1 as u8
+        }
+        i = i + 1
+    }
+}
+
+fn drop_selected() {
+    var i: u64 = 0
+    var tc: [u64; 96] = [0 as u64; 96]
+    var tr: [u64; 96] = [0 as u64; 96]
+    while i < distate.count {
+        if distate.sel[(i) as usize] != 0 as u8 {
+            tc[(i) as usize] = dilayout.col_at(dipaint.item_origin_x(i) + dilayout.cell_w() / 2)
+            tr[(i) as usize] = dilayout.row_at(dipaint.item_origin_y(i) + dilayout.cell_h() / 2)
+            distate.gcol[(i) as usize] = distate.NONE
+            distate.grow[(i) as usize] = distate.NONE
+        }
+        i = i + 1
+    }
+    diui.drag_on = 0
+    i = 0
+    while i < distate.count {
+        if distate.sel[(i) as usize] != 0 as u8 {
+            var c: u64 = tc[(i) as usize]
+            var r: u64 = tr[(i) as usize]
+            if dilayout.occupied(c, r, false) {
+                let p: u64 = dilayout.free_from(c, r, false)
+                c = dilayout.pack_col(p)
+                r = dilayout.pack_row(p)
+            }
+            distate.gcol[(i) as usize] = c
+            distate.grow[(i) as usize] = r
+            dilog.dropped(i)
+        }
+        i = i + 1
+    }
+    dipos.save()
+}
+
+fn mouse_down(x: u64, y: u64, btn: u64) {
+    let it: u64 = dilayout.hit_item(x, y)
+    distate.kbd_focus = 0
+    if (btn & BTN_RIGHT) != 0 && (btn & BTN_LEFT) == 0 {
+        if it != distate.NONE && distate.sel[(it) as usize] == 0 as u8 {
+            distate.select_none()
+            distate.sel[(it) as usize] = 1 as u8
+        }
+        if it == distate.NONE {
+            distate.select_none()
+        }
+        diui.dirty = 1
+        dimenu.open_at(x, y, it)
+        return
+    }
+    let ctrl: bool = hostkey.key_ctrl()
+    diui.press_x = x
+    diui.press_y = y
+    diui.press_item = it
+    if it == distate.NONE {
+        if !ctrl {
+            distate.select_none()
+        }
+        diui.band_on = 1
+        diui.band_x0 = x
+        diui.band_y0 = y
+        diui.band_x1 = x
+        diui.band_y1 = y
+        diui.dirty = 1
+        return
+    }
+    let now: u64 = fuiapp.now_ms()
+    if ctrl {
+        if distate.sel[(it) as usize] != 0 as u8 {
+            distate.sel[(it) as usize] = 0 as u8
+        } else {
+            distate.sel[(it) as usize] = 1 as u8
+        }
+        diui.press_item = distate.NONE
+    } else if distate.sel[(it) as usize] == 0 as u8 {
+        distate.select_none()
+        distate.sel[(it) as usize] = 1 as u8
+    }
+    distate.cursor = it
+    if !ctrl && diui.click_item == it && now - diui.click_ms < diui.DBL_MS {
+        diui.click_item = distate.NONE
+        diui.press_item = distate.NONE
+        diact.open_selected()
+    } else {
+        diui.click_item = it
+        diui.click_ms = now
+    }
+    diui.dirty = 1
+}
+
+fn mouse_move(x: u64, y: u64, btn: u64) {
+    let it: u64 = dilayout.hit_item(x, y)
+    if it != diui.hover {
+        diui.hover = it
+        diui.dirty = 1
+    }
+    if (btn & BTN_LEFT) == 0 {
+        return
+    }
+    if diui.band_on != 0 {
+        diui.band_x1 = x
+        diui.band_y1 = y
+        select_in_band()
+        diui.dirty = 1
+        return
+    }
+    if diui.press_item == distate.NONE {
+        return
+    }
+    if diui.drag_on == 0 {
+        if near(x, diui.press_x) < diui.PX_DRAG_MIN && near(y, diui.press_y) < diui.PX_DRAG_MIN {
+            return
+        }
+        diui.drag_on = 1
+        diui.click_item = distate.NONE
+    }
+    diui.drag_dx = (x as i64) - (diui.press_x as i64)
+    diui.drag_dy = (y as i64) - (diui.press_y as i64)
+    diui.dirty = 1
+}
+
+fn mouse_up(x: u64, y: u64) {
+    if diui.drag_on != 0 {
+        drop_selected()
+    } else if diui.press_item != distate.NONE && distate.select_count() > 1 && !hostkey.key_ctrl() {
+        distate.select_none()
+        distate.sel[(diui.press_item) as usize] = 1 as u8
+    }
+    diui.band_on = 0
+    diui.press_item = distate.NONE
+    diui.dirty = 1
+    dilog.selection()
+}
+
+fn move_cursor(dc: i64, dr: i64) {
+    if distate.count == 0 {
+        return
+    }
+    var cur: u64 = distate.cursor
+    if cur >= distate.count {
+        cur = 0
+    }
+    var c: i64 = (distate.gcol[(cur) as usize] as i64) + dc
+    var r: i64 = (distate.grow[(cur) as usize] as i64) + dr
+    if c < 0 || r < 0 {
+        return
+    }
+    var step: u64 = 0
+    while step < 40 {
+        let at: u64 = dilayout.hit_item(dilayout.cell_x(c as u64) + 2, dilayout.cell_y(r as u64) + 2)
+        if at != distate.NONE {
+            distate.select_none()
+            distate.sel[(at) as usize] = 1 as u8
+            distate.cursor = at
+            return
+        }
+        c = c + dc
+        r = r + dr
+        if c < 0 || r < 0 || c as u64 >= dilayout.cols() || r as u64 >= dilayout.rows() {
+            return
+        }
+        step = step + 1
+    }
+}
+
+fn key_down(key: u64) -> bool {
+    distate.kbd_focus = 1
+    if distate.cursor >= distate.count {
+        distate.cursor = 0
+    }
+    if key == hostkey.KEY_ESC {
+        distate.select_none()
+    } else if key == hostkey.KEY_LEFT {
+        move_cursor(-1, 0)
+    } else if key == hostkey.KEY_RIGHT {
+        move_cursor(1, 0)
+    } else if key == hostkey.KEY_UP {
+        move_cursor(0, -1)
+    } else if key == hostkey.KEY_DOWN {
+        move_cursor(0, 1)
+    } else if key == hostkey.KEY_ENTER {
+        diact.open_selected()
+    } else if key == hostkey.KEY_F2 {
+        diact.begin_rename(distate.first_selected())
+    } else if key == hostkey.KEY_DEL {
+        diact.delete_selected()
+    } else if key == hostkey.KEY_F5 {
+        diact.refresh()
+    } else if key == KEY_CTRL_A {
+        var i: u64 = 0
+        while i < distate.count {
+            distate.sel[(i) as usize] = 1 as u8
+            i = i + 1
+        }
+    } else {
+        return false
+    }
+    diui.dirty = 1
+    dilog.selection()
+    return true
+}
+
+fn raw(kind: u64, x: u64, y: u64, btn: u64, key: u64) {
+    if fuiscene.menu_is_open() || fuiscene.dialog_is_open() {
+        return
+    }
+    if kind == EV_KEY {
+        if key_down(key) {
+            fuiscene.raw_take()
+        }
+        return
+    }
+    if kind == EV_DOWN {
+        mouse_down(x, y, btn)
+        fuiscene.raw_take()
+    } else if kind == EV_MOVE {
+        mouse_move(x, y, btn)
+        fuiscene.raw_take()
+    } else if kind == EV_UP {
+        mouse_up(x, y)
+        fuiscene.raw_take()
+    }
+}
