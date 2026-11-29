@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<usb stick image> [GUI_USER=justin] [EXPECT_REASON=<n>] [DISK_MIB=2048] bash tools/install/guistick.sh [outdir]
+#   STICK_IMG=<usb stick image> [GUI_USER=justin] [EXPECT_REASON=<n>] [DISK_MIB=2048] [DISK_OPTS=,throttling.iops-total=200] bash tools/install/guistick.sh [outdir]
 #   The real stick (GPT, ESP + root partition, root on USB) as an xHCI mass-storage device, the internal disk on AHCI,
 #   the GUI installer started as a normal user through su (setuid /bin/installer), then the button click.
 set -uo pipefail
@@ -23,8 +23,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 part_extract() {
     local start size
-    start=$(sgdisk -i "$2" "$1" | awk '/First sector/ { print $3 }')
-    size=$(sgdisk -i "$2" "$1" | awk '/Partition size/ { print $3 }')
+    start=$(sfdisk -J "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][int(sys.argv[1])-1]["start"])' "$2")
+    size=$(sfdisk -J "$1" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][int(sys.argv[1])-1]["size"])' "$2")
     dd if="$1" of="$3" bs=512 skip="$start" count="$size" 2> /dev/null
 }
 ofs_cat() { python3 tools/osum/mkfs.py cat "$1" "$2" 2> /dev/null; }
@@ -43,7 +43,7 @@ timeout 3300 $QEMU_X86 -m 1024 -kernel "$KERNEL" -append "$APPEND" \
     -device VGA,edid=on,xres=1280,yres=800,vgamem_mb=32 \
     -monitor "unix:$SOCK,server,nowait" \
     -device qemu-xhci -drive "if=none,id=stick,file=$STICK_IMG,format=raw,snapshot=off" -device usb-storage,drive=stick \
-    -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$DISK,format=raw" \
+    -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$DISK,format=raw${DISK_OPTS:-}" \
     -device ide-hd,drive=hd0,bus=ahci0.0 > "$OUT/qemu.log" 2>&1 &
 QP=$!
 trap 'kill $QP 2>/dev/null; [ -n "${1:-}" ] || rm -rf "$OUT"' EXIT

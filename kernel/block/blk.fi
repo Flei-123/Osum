@@ -2602,6 +2602,58 @@ fn write_on_held(state: u64, dev: u64, lba: u64, src: u64) -> bool {
     return ok
 }
 
+const RAW_RUN_MAX: u64 = 128
+
+fn write_run_on(state: u64, dev: u64, lba: u64, src: u64, n: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = write_run_on_held(state, dev, lba, src, n)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn write_run_on_held(state: u64, dev: u64, lba: u64, src: u64, n: u64) -> bool {
+    if !run_dev(state, dev) {
+        var k: u64 = 0
+        while k < n {
+            if !write_on_held(state, dev, lba + k, src + k * BLOCK_SIZE) {
+                return false
+            }
+            k = k + 1
+        }
+        return true
+    }
+    lazy_touch_abs(state, dev, lba, n)
+    if !wlock.allowed(dev) || lba + n > blocks_on(state, dev) {
+        return false
+    }
+    if wb_dev(dev, state) {
+        wb_flush(state)
+    }
+    var done: u64 = 0
+    while done < n {
+        var c: u64 = n - done
+        if c > RAW_RUN_MAX {
+            c = RAW_RUN_MAX
+        }
+        stat_writes = stat_writes + c
+        if !wb_dev_run(state, dev, lba + done, src + done * BLOCK_SIZE, c) {
+            var j: u64 = 0
+            while j < c {
+                cache_drop(state, dev, lba + done + j)
+                j = j + 1
+            }
+            return false
+        }
+        blkstat.note_write(dev, c)
+        cache_put_span(state, dev, lba + done, src + done * BLOCK_SIZE, c)
+        done = done + c
+    }
+    return true
+}
+
 fn write_on_store(state: u64, dev: u64, lba: u64, src: u64) -> bool {
     if wb_dev(dev, state) {
         wb_flush(state)
