@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.io
+import libc.text
+import fuiscene
+import handler
+import trash
+import deskicons.distate
+import deskicons.dipos
+import deskicons.dimodel
+import deskicons.dilabel
+import deskicons.dimsg
+import deskicons.diui
+import deskicons.dilog
+
+export {
+    open_item, open_selected, delete_selected, begin_rename, finish_rename, new_entry,
+    show_props, refresh, set_view, open_settings, dialog_done
+}
+
+static mut p_explorer: [u8; 14] = "/bin/explorer\0"
+static mut a_explorer: [u8; 9] = "explorer\0"
+static mut p_trashbin: [u8; 14] = "/bin/trashbin\0"
+static mut a_trashbin: [u8; 9] = "trashbin\0"
+static mut p_settings: [u8; 14] = "/bin/settings\0"
+static mut a_settings: [u8; 9] = "settings\0"
+static mut a_page0: [u8; 7] = "page=0\0"
+static mut a_page1: [u8; 7] = "page=1\0"
+static mut s_ext_txt: [u8; 5] = ".txt\0"
+static mut s_none: [u8; 1] = "\0"
+static mut s_sep: [u8; 6] = "  -  \0"
+static mut full_buf: [u8; 200] = [0 as u8; 200]
+static mut full_buf2: [u8; 200] = [0 as u8; 200]
+static mut name_buf: [u8; 80] = [0 as u8; 80]
+static mut props_buf: [u8; 200] = [0 as u8; 200]
+static mut rename_idx: u64 = 0xFFFFFFFF
+
+fn spawn(path: u64, arg0: u64, arg1: u64) {
+    var argv: [u64; 3] = [0 as u64; 3]
+    argv[0 as usize] = arg0
+    var argc: u64 = 1
+    if arg1 != 0 {
+        argv[1 as usize] = arg1
+        argc = 2
+    }
+    let _pid: u64 = ulib.sys(ulib.SYS_EXEC, path, (&argv[0 as usize]) as u64, argc)
+}
+
+fn open_item(i: u64) {
+    dilog.opened(i)
+    let k: u64 = distate.kind[(i) as usize] as u64
+    if k == distate.K_PC {
+        spawn((&p_explorer[0 as usize]) as u64, (&a_explorer[0 as usize]) as u64, 0)
+        return
+    }
+    if k == distate.K_TRASH {
+        spawn((&p_trashbin[0 as usize]) as u64, (&a_trashbin[0 as usize]) as u64, 0)
+        return
+    }
+    dimodel.join_desktop(distate.name_ptr(i), (&full_buf[0 as usize]) as u64)
+    if k == distate.K_DIR {
+        spawn((&p_explorer[0 as usize]) as u64, (&a_explorer[0 as usize]) as u64, (&full_buf[0 as usize]) as u64)
+        return
+    }
+    let _p: u64 = handler.open_target((&full_buf[0 as usize]) as u64)
+}
+
+fn open_selected() {
+    var i: u64 = 0
+    while i < distate.count {
+        if distate.sel[(i) as usize] != 0 as u8 {
+            open_item(i)
+        }
+        i = i + 1
+    }
+}
+
+fn refresh() {
+    dimodel.reload()
+    dilabel.invalidate()
+    dilog.items()
+    diui.dirty = 1
+}
+
+fn delete_selected() {
+    var i: u64 = 0
+    var any: bool = false
+    while i < distate.count {
+        let k: u64 = distate.kind[(i) as usize] as u64
+        if distate.sel[(i) as usize] != 0 as u8 && (k == distate.K_FILE || k == distate.K_DIR) {
+            dimodel.join_desktop(distate.name_ptr(i), (&full_buf[0 as usize]) as u64)
+            dilog.deleted(distate.name_ptr(i))
+            let _t: u64 = trash.hinein((&full_buf[0 as usize]) as u64)
+            any = true
+        }
+        i = i + 1
+    }
+    if any {
+        refresh()
+    }
+}
+
+fn begin_rename(i: u64) {
+    let k: u64 = distate.kind[(i) as usize] as u64
+    if k != distate.K_FILE && k != distate.K_DIR {
+        return
+    }
+    rename_idx = i
+    diui.pending = diui.P_RENAME
+    fuiscene.dialog_entry(dimsg.text(dimsg.T_RENAME_TITLE), dimsg.text(dimsg.T_RENAME_LABEL),
+        distate.name_ptr(i), dimsg.text(dimsg.T_OK), dimsg.text(dimsg.T_CANCEL))
+}
+
+fn valid_name(p: u64) -> bool {
+    if *(p as *mut u8) == 0 as u8 || *(p as *mut u8) == 46 as u8 {
+        return false
+    }
+    var i: u64 = 0
+    while *((p + i) as *mut u8) != 0 as u8 {
+        if *((p + i) as *mut u8) == 47 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn finish_rename(newname: u64) {
+    if rename_idx == distate.NONE || !valid_name(newname) {
+        rename_idx = distate.NONE
+        return
+    }
+    dimodel.join_desktop(distate.name_ptr(rename_idx), (&full_buf[0 as usize]) as u64)
+    dimodel.join_desktop(newname, (&full_buf2[0 as usize]) as u64)
+    var key_old: [u8; 64] = [0 as u8; 64]
+    dipos.key_of(rename_idx, (&key_old[0 as usize]) as u64)
+    ulib.strncpy((&name_buf[0 as usize]) as u64, newname, 64)
+    if !dimodel.exists((&full_buf2[0 as usize]) as u64) {
+        if !ulib.bad(io.rename((&full_buf[0 as usize]) as u64, (&full_buf2[0 as usize]) as u64)) {
+            ulib.strncpy(distate.name_ptr(rename_idx), (&name_buf[0 as usize]) as u64, distate.NAME_LEN)
+            dipos.remember_items()
+        }
+    }
+    rename_idx = distate.NONE
+    dipos.save()
+    refresh()
+    let at: u64 = distate.find_name((&name_buf[0 as usize]) as u64)
+    if at != distate.NONE {
+        distate.select_none()
+        distate.sel[(at) as usize] = 1 as u8
+        distate.cursor = at
+    }
+}
+
+fn new_entry(is_dir: bool) {
+    var base: u64 = dimsg.text(dimsg.T_DEFAULT_TEXT)
+    var ext: u64 = (&s_ext_txt[0 as usize]) as u64
+    if is_dir {
+        base = dimsg.text(dimsg.T_DEFAULT_FOLDER)
+        ext = (&s_none[0 as usize]) as u64
+    }
+    dimodel.unique_name(base, ext, (&name_buf[0 as usize]) as u64)
+    dimodel.join_desktop((&name_buf[0 as usize]) as u64, (&full_buf[0 as usize]) as u64)
+    if is_dir {
+        let _m: u64 = io.make_dir((&full_buf[0 as usize]) as u64)
+    } else {
+        let fd: u64 = io.create((&full_buf[0 as usize]) as u64)
+        if !ulib.bad(fd) {
+            io.close(fd)
+        }
+    }
+    dilog.created((&name_buf[0 as usize]) as u64)
+    refresh()
+    let at: u64 = distate.find_name((&name_buf[0 as usize]) as u64)
+    if at != distate.NONE {
+        distate.select_none()
+        distate.sel[(at) as usize] = 1 as u8
+        distate.cursor = at
+        begin_rename(at)
+    }
+}
+
+fn show_props(i: u64) {
+    let k: u64 = distate.kind[(i) as usize] as u64
+    ulib.strcpy((&props_buf[0 as usize]) as u64, distate.name_ptr(i))
+    ulib.strcat((&props_buf[0 as usize]) as u64, (&s_sep[0 as usize]) as u64)
+    if k == distate.K_FILE {
+        ulib.strcat((&props_buf[0 as usize]) as u64, dimsg.text(dimsg.T_KIND_FILE))
+        dimodel.join_desktop(distate.name_ptr(i), (&full_buf[0 as usize]) as u64)
+        var z: [u8; 24] = [0 as u8; 24]
+        let n: u64 = text.digits(io.size_of((&full_buf[0 as usize]) as u64), (&z[0 as usize]) as u64, true)
+        z[(n) as usize] = 0 as u8
+        ulib.strcat((&props_buf[0 as usize]) as u64, (&s_sep[0 as usize]) as u64)
+        ulib.strcat((&props_buf[0 as usize]) as u64, (&z[0 as usize]) as u64)
+    } else {
+        ulib.strcat((&props_buf[0 as usize]) as u64, dimsg.text(dimsg.T_KIND_FOLDER))
+    }
+    diui.pending = diui.P_PROPS
+    fuiscene.dialog_open(dimsg.text(dimsg.T_PROPS_TITLE), (&props_buf[0 as usize]) as u64,
+        dimsg.text(dimsg.T_OK), 0)
+}
+
+fn set_view(v: u64) {
+    if distate.view == v {
+        return
+    }
+    distate.view = v
+    dimodel.sort_items()
+    dilabel.invalidate()
+    dipos.save()
+    dilog.items()
+    diui.dirty = 1
+}
+
+fn open_settings(page: u64) {
+    if page == 0 {
+        spawn((&p_settings[0 as usize]) as u64, (&a_settings[0 as usize]) as u64, (&a_page0[0 as usize]) as u64)
+        return
+    }
+    spawn((&p_settings[0 as usize]) as u64, (&a_settings[0 as usize]) as u64, (&a_page1[0 as usize]) as u64)
+}
+
+fn dialog_done(result: u64) {
+    let what: u64 = diui.pending
+    diui.pending = diui.P_NONE
+    if what == diui.P_RENAME && result == 1 {
+        finish_rename(fuiscene.dialog_entry_text())
+    }
+}

@@ -159,7 +159,7 @@ grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term termfull shasum noise \
-orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd wlanpersist drvctl lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
+orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr deskicons vplay osk apprights wmplug hotkeyd wlanpersist drvctl lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
 PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$([ "$UNIVERSAL" = 1 ] && echo universal || echo "$IMAGE_PROFILE")")}
 for preset_ in $PRESET_PACKAGES; do
     case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac

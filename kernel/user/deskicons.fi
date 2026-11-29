@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import msg
+import libc.io
+import lineout
+import fuiapp
+import fuiapp.hosthead
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiscene
+import backdrop
+import uitheme
+import deskicons.distate
+import deskicons.dipos
+import deskicons.dilayout
+import deskicons.dimodel
+import deskicons.dilabel
+import deskicons.dipaint
+import deskicons.dimenu
+import deskicons.diact
+import deskicons.diinput
+import deskicons.diui
+import deskicons.dilog
+
+export { u_start }
+
+const POLL_MS: u64 = 1000
+
+static mut t_title: [u8; 10] = "deskicons\0"
+static mut p_wall: [u8; 15] = "/etc/wallpaper\0"
+static mut s_ready: [u8; 18] = "deskicons: ready \0"
+static mut s_items: [u8; 8] = " items=\0"
+static mut s_w: [u8; 4] = "w=\0\0"
+static mut s_h: [u8; 4] = " h=\0"
+static mut s_bad: [u8; 21] = "deskicons: no window\0"
+static mut s_resize: [u8; 20] = "deskicons: resized\0\0"
+static mut screen_w: u64 = 0
+static mut screen_h: u64 = 0
+static mut stamp: u64 = 0
+static mut next_poll: u64 = 0
+
+fn build() {
+    let root: usize = fuiscene.root()
+    fuiscene.set_pad(root, 0)
+    fuiscene.set_gap(root, 0)
+    let _c: usize = fuiscene.canvas(root, 0, fuiscene.width(), fuiscene.height(), dipaint.draw)
+}
+
+fn say_ready() {
+    lineout.add_text((&s_ready[0 as usize]) as u64)
+    lineout.add_text((&s_w[0 as usize]) as u64)
+    lineout.add_num(screen_w)
+    lineout.add_text((&s_h[0 as usize]) as u64)
+    lineout.add_num(screen_h)
+    lineout.add_text((&s_items[0 as usize]) as u64)
+    lineout.add_num(distate.count)
+    lineout.end_line()
+}
+
+fn wallpaper() {
+    if !backdrop.load((&p_wall[0 as usize]) as u64, 0, 256) {
+        backdrop.flat(uitheme.theme(uitheme.C_DESKTOP_TOP), uitheme.theme(uitheme.C_DESKTOP_BOTTOM))
+    }
+}
+
+fn poll() {
+    let now: u64 = fuiapp.now_ms()
+    if now < next_poll {
+        return
+    }
+    next_poll = now + POLL_MS
+    let sw: u64 = ulib.sys(hosthead.WIG_SCREEN, 0, 0, 0)
+    let sh: u64 = ulib.sys(hosthead.WIG_SCREEN, 1, 0, 0)
+    if sw != screen_w || sh != screen_h {
+        lineout.add_text((&s_resize[0 as usize]) as u64)
+        lineout.end_line()
+        fuiscene.quit()
+        return
+    }
+    if diui.drag_on != 0 || diui.band_on != 0 || fuiscene.dialog_is_open() || fuiscene.menu_is_open() {
+        return
+    }
+    let st: u64 = dimodel.dir_stamp()
+    if st != stamp {
+        stamp = st
+        diact.refresh()
+    }
+}
+
+fn u_start(args: u64) -> u64 {
+    let _mk: u64 = msg.init()
+    screen_w = ulib.sys(hosthead.WIG_SCREEN, 0, 0, 0)
+    screen_h = ulib.sys(hosthead.WIG_SCREEN, 1, 0, 0)
+    if ulib.bad(screen_w) || screen_w == 0 || ulib.bad(screen_h) || screen_h == 0 {
+        return 1
+    }
+    dilayout.set_screen(screen_w, screen_h)
+    if !dipos.path_ready() {
+        return 1
+    }
+    let _d: u64 = io.make_dir(dipos.desktop_dir())
+    dipos.load()
+    if !fuiscene.open_plain(0, 0, screen_w, screen_h, (&t_title[0 as usize]) as u64, hostwinp.L_DESK, build) {
+        lineout.add_text((&s_bad[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    fuiscene.set_app((&t_title[0 as usize]) as u64)
+    let _keys: u64 = hostwin.win_state(fuiscene.handle(), hostwinp.WS_KEYS, 1)
+    fuiscene.set_raw(diinput.raw)
+    wallpaper()
+    dimodel.reload()
+    stamp = dimodel.dir_stamp()
+    say_ready()
+    dilog.items()
+    while fuiscene.alive() {
+        let key: u64 = fuiscene.pump()
+        if key == fuiscene.KEY_POPUP {
+            dimenu.picked(fuiscene.menu_pick())
+        }
+        if key == fuiscene.KEY_DIALOG {
+            diact.dialog_done(fuiscene.dialog_result())
+        }
+        poll()
+        if diui.dirty != 0 {
+            diui.dirty = 0
+            fuiscene.refresh()
+        }
+    }
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}
