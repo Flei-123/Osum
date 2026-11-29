@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.kcall
+import audio.appmix
+
+export { u_start }
+
+const SYS_CLOCK_GETTIME: u64 = 228
+const CLOCK_MONOTONIC: u64 = 1
+const AS_PUMP: u64 = 11
+const AS_WAITSPACE: u64 = 15
+const WAIT_UNITS: u64 = 16
+const DC_LEVEL: u64 = 16000
+const CHUNK_FRAMES: u64 = 1024
+const RATE: u64 = 48000
+const HOLD_US: u64 = 150000000
+const VOLUME_A: u64 = 100
+const VOLUME_B: u64 = 40
+
+static mut chunk: [u8; 4096] = [0 as u8; 4096]
+
+fn now_us() -> u64 {
+    var ts: [u64; 2] = [0 as u64; 2]
+    if ulib.bad(ulib.sys(SYS_CLOCK_GETTIME, CLOCK_MONOTONIC, (&ts[0]) as u64, 0)) {
+        return 0
+    }
+    return ts[0 as usize] *% 1000000 +% (ts[1 as usize] / 1000)
+}
+
+fn fill_chunk() {
+    var i: u64 = 0
+    while i < CHUNK_FRAMES * 2 {
+        chunk[(i * 2) as usize] = (DC_LEVEL & 0xFF) as u8
+        chunk[(i * 2 + 1) as usize] = (DC_LEVEL >> 8) as u8
+        i = i + 1
+    }
+}
+
+fn push_chunk(slot: u64) {
+    let got: u64 = appmix.send(slot, (&chunk[0 as usize]) as u64, CHUNK_FRAMES)
+    if !ulib.bad(got) && got == 0 {
+        ulib.sys(kcall.SYS_OSUM_AUDSET, AS_WAITSPACE, ((slot + 1) << 8) | WAIT_UNITS, 0)
+    }
+}
+
+fn u_start(args: u64) -> u64 {
+    var s_open: [u8; 16] = "mixhold: slots=\0"
+    fill_chunk()
+    let a: u64 = appmix.open_stream(RATE)
+    let b: u64 = appmix.open_stream(RATE)
+    if ulib.bad(a) || ulib.bad(b) {
+        return 1
+    }
+    appmix.set_slot_volume(a, VOLUME_A)
+    appmix.set_slot_volume(b, VOLUME_B)
+    ulib.say_line((&s_open[0 as usize]) as u64, a * 10 + b)
+    let t0: u64 = now_us()
+    while now_us() -% t0 < HOLD_US {
+        push_chunk(a)
+        push_chunk(b)
+        kcall.sys3(kcall.SYS_OSUM_AUDSET, AS_PUMP, 0, 0)
+    }
+    appmix.close_stream(a)
+    appmix.close_stream(b)
+    return 0
+}

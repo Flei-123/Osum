@@ -1,191 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import ulib
 import msg
 import fuiscene
 import audio.appmix
 import settings.setbase
+import mixrows
 
 export { owns, load, tick, page, click }
 
-const SLOTS: u64 = 512
-const NAME_CAP: u64 = 24
-const CMD_CAP: u64 = 256
-const SYS_PMON: u64 = 1830
 const POLL_TICKS: u64 = 100
-const LOADER_LEN: u64 = 7
 
 static mut k_title: [u8; 20] = "settings.sound.apps\0"
 static mut k_none: [u8; 25] = "settings.sound.apps.none\0"
 static mut k_mute: [u8; 25] = "settings.sound.apps.mute\0"
-static mut k_system: [u8; 27] = "settings.sound.apps.system\0"
-static mut w_loader: [u8; 8] = "ld-musl\0"
-static mut w_app: [u8; 4] = "App\0"
-
-static mut row_slot: [u64; 8] = [0 as u64; 8]
-static mut row_pid: [u64; 8] = [0 as u64; 8]
-static mut row_vol: [u64; 8] = [0 as u64; 8]
-static mut row_muted: [u64; 8] = [0 as u64; 8]
-static mut row_name: [u8; 192] = [0 as u8; 192]
-static mut cmd_buf: [u8; 264] = [0 as u8; 264]
-static mut rows: u64 = 0
 static mut last_tick: u64 = 0
-static mut last_sig: u64 = 0
 
 fn owns(id: u64) -> bool {
     return (id >= setbase.K_MIX_SLIDER0 && id < setbase.K_MIX_SLIDER0 + appmix.SLOTS)
         || (id >= setbase.K_MIX_MUTE0 && id < setbase.K_MIX_MUTE0 + appmix.SLOTS)
 }
 
-fn name_ptr(i: u64) -> u64 {
-    return (&row_name[0 as usize]) as u64 + i * NAME_CAP
-}
-
-fn has_prefix(p: u64, lit: u64, n: u64) -> bool {
-    var i: u64 = 0
-    while i < n {
-        if __mmio_read8((p + i) as *mut u8) != __mmio_read8((lit + i) as *mut u8) {
-            return false
-        }
-        i = i + 1
-    }
-    return true
-}
-
-fn slot_of_pid(pid: u64) -> u64 {
-    var s: u64 = 0
-    while s < SLOTS {
-        let st: u64 = ulib.sys(ulib.SYS_PSTAT, s, ulib.P_STATE, 0)
-        if !ulib.bad(st) && st != 0 && ulib.sys(ulib.SYS_PSTAT, s, ulib.P_PID, 0) == pid {
-            return s
-        }
-        s = s + 1
-    }
-    return SLOTS
-}
-
-fn read_proc_name(slot: u64, dst: u64) {
-    var i: u64 = 0
-    while i < NAME_CAP - 1 {
-        var c: u64 = ulib.sys(SYS_PMON, 2, slot, i)
-        if ulib.bad(c) {
-            c = 0
-        }
-        __mmio_write8((dst + i) as *mut u8, c as u8)
-        i = i + 1
-    }
-    __mmio_write8((dst + NAME_CAP - 1) as *mut u8, 0 as u8)
-}
-
-fn read_cmd(slot: u64) -> u64 {
-    var w: u64 = 0
-    var more: bool = true
-    while more && w < ulib.P_CMD_WORDS {
-        let v: u64 = ulib.sys(ulib.SYS_PSTAT, slot, ulib.P_CMD0 + w, 0)
-        if ulib.bad(v) {
-            more = false
-        } else {
-            var k: u64 = 0
-            while k < 8 {
-                __mmio_write8(((&cmd_buf[0 as usize]) as u64 + w * 8 + k) as *mut u8, ((v >> (k * 8)) & 0xFF) as u8)
-                k = k + 1
-            }
-            w = w + 1
-        }
-    }
-    __mmio_write8(((&cmd_buf[0 as usize]) as u64 + CMD_CAP) as *mut u8, 0 as u8)
-    return w * 8
-}
-
-fn base_start(p: u64, end: u64) -> u64 {
-    var at: u64 = end
-    while at > 0 && __mmio_read8((p + at - 1) as *mut u8) != 47 as u8 {
-        at = at - 1
-    }
-    return at
-}
-
-fn name_from_cmd(slot: u64, dst: u64) -> bool {
-    let n: u64 = read_cmd(slot)
-    let buf: u64 = (&cmd_buf[0 as usize]) as u64
-    var at: u64 = 0
-    while at < n {
-        while at < n && (__mmio_read8((buf + at) as *mut u8) == 32 as u8 || __mmio_read8((buf + at) as *mut u8) == 0 as u8) {
-            at = at + 1
-        }
-        var e: u64 = at
-        while e < n && __mmio_read8((buf + e) as *mut u8) != 32 as u8 && __mmio_read8((buf + e) as *mut u8) != 0 as u8 {
-            e = e + 1
-        }
-        let b: u64 = base_start(buf + at, e - at) + at
-        if e > b && !has_prefix(buf + b, (&w_loader[0 as usize]) as u64, LOADER_LEN) && __mmio_read8((buf + b) as *mut u8) != 45 as u8 {
-            var k: u64 = 0
-            while b + k < e && k < NAME_CAP - 1 {
-                __mmio_write8((dst + k) as *mut u8, __mmio_read8((buf + b + k) as *mut u8))
-                k = k + 1
-            }
-            __mmio_write8((dst + k) as *mut u8, 0 as u8)
-            return true
-        }
-        at = e
-    }
-    return false
-}
-
-fn copy_text(dst: u64, src: u64) {
-    var k: u64 = 0
-    while __mmio_read8((src + k) as *mut u8) != 0 as u8 && k < NAME_CAP - 1 {
-        __mmio_write8((dst + k) as *mut u8, __mmio_read8((src + k) as *mut u8))
-        k = k + 1
-    }
-    __mmio_write8((dst + k) as *mut u8, 0 as u8)
-}
-
-fn resolve_name(i: u64, pid: u64) {
-    let dst: u64 = name_ptr(i)
-    if pid == 0 {
-        copy_text(dst, msg.get((&k_system[0 as usize]) as u64))
-        return
-    }
-    let slot: u64 = slot_of_pid(pid)
-    if slot < SLOTS {
-        read_proc_name(slot, dst)
-        if __mmio_read8(dst as *mut u8) == 0 as u8 || has_prefix(dst, (&w_loader[0 as usize]) as u64, LOADER_LEN) {
-            if !name_from_cmd(slot, dst) && __mmio_read8(dst as *mut u8) == 0 as u8 {
-                copy_text(dst, (&w_app[0 as usize]) as u64)
-            }
-        }
-        return
-    }
-    copy_text(dst, (&w_app[0 as usize]) as u64)
-}
-
 fn load() -> bool {
-    var n: u64 = 0
-    var sig: u64 = 7
-    var s: u64 = 0
-    while s < appmix.SLOTS {
-        if appmix.slot_open(s) {
-            let pid: u64 = appmix.slot_pid(s)
-            let known: bool = n < rows && row_slot[(n) as usize] == s && row_pid[(n) as usize] == pid
-            row_slot[(n) as usize] = s
-            row_pid[(n) as usize] = pid
-            row_vol[(n) as usize] = appmix.slot_volume(s)
-            row_muted[(n) as usize] = 0
-            if appmix.slot_muted(s) {
-                row_muted[(n) as usize] = 1
-            }
-            if !known {
-                resolve_name(n, pid)
-            }
-            sig = (sig * 31 + s * 1009 + pid) % 1000000007
-            n = n + 1
-        }
-        s = s + 1
-    }
-    rows = n
-    let changed: bool = sig != last_sig
-    last_sig = sig
-    return changed
+    return mixrows.load()
 }
 
 fn tick(now: u64) -> bool {
@@ -193,11 +28,12 @@ fn tick(now: u64) -> bool {
         return false
     }
     last_tick = now
-    return load()
+    return mixrows.load()
 }
 
 fn page(left: usize) {
     let _t: usize = fuiscene.label(left, msg.get((&k_title[0 as usize]) as u64))
+    let rows: u64 = mixrows.count()
     if rows == 0 {
         let _n: usize = fuiscene.label_muted(left, msg.get((&k_none[0 as usize]) as u64))
         return
@@ -205,12 +41,12 @@ fn page(left: usize) {
     var i: u64 = 0
     while i < rows {
         let r: usize = fuiscene.row(left)
-        let l: usize = fuiscene.label(r, name_ptr(i))
+        let l: usize = fuiscene.label(r, mixrows.name_at(i))
         fuiscene.set_size(l, 150, 0)
-        let key: u64 = setbase.K_MIX_SLIDER0 + row_slot[(i) as usize]
-        let _s: usize = fuiscene.slider(r, key, 200, ((row_vol[(i) as usize] * 1000) / 100) as i64)
+        let key: u64 = setbase.K_MIX_SLIDER0 + mixrows.slot_at(i)
+        let _s: usize = fuiscene.slider(r, key, 200, ((mixrows.volume_at(i) * 1000) / 100) as i64)
         fuiscene.slider_readout(key, 0, 100, true)
-        let _m: usize = fuiscene.toggle(r, msg.get((&k_mute[0 as usize]) as u64), setbase.K_MIX_MUTE0 + row_slot[(i) as usize], row_muted[(i) as usize] != 0)
+        let _m: usize = fuiscene.toggle(r, msg.get((&k_mute[0 as usize]) as u64), setbase.K_MIX_MUTE0 + mixrows.slot_at(i), mixrows.muted_at(i))
         i = i + 1
     }
 }

@@ -10,6 +10,10 @@ export FIRNLIB="$(pwd)/lib"
 pass=0; fail=0
 ck() { if [ "$2" = ok ]; then pass=$((pass+1)); echo "  ok   $1"; else fail=$((fail+1)); echo "  FAIL $1"; fi; }
 $FIRNC --shared -o "$D/libasound.so.2" lib/alsa/libasound.fi > "$D/build.log" 2>&1 && ck "shim builds" ok || { ck "shim builds" no; head -10 "$D/build.log"; exit 1; }
+nm -D --undefined-only "$WD/fx-root/usr/lib/firefox/libxul.so" | awk '{print $2}' | grep -E '^snd_' | sort > "$D/need.txt"
+nm -D --defined-only "$D/libasound.so.2" | awk '{print $3}' | sort > "$D/have.txt"
+missing=$(comm -23 "$D/need.txt" "$D/have.txt" | tr '\n' ' ')
+[ -z "$missing" ] && ck "shim exports every snd_* symbol libxul imports ($(wc -l < "$D/need.txt"))" ok || ck "shim misses libxul symbols: $missing" no
 musl-gcc -O1 -Wall -o "$D/mixwatch" tools/fxaudio/mixwatch.c && ck "mixwatch builds" ok || { ck "mixwatch builds" no; exit 1; }
 if [ -z "${KERNEL:-}" ]; then
     bash tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/kernel.log" 2>&1 && ck "kernel builds" ok || { ck "kernel builds" no; tail -5 "$D/kernel.log"; exit 1; }

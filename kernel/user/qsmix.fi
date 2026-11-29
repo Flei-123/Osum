@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+profile kernel
+
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+import icons
+import fuiscene
+import audio.appmix
+import mixrows
+
+export { K_SLIDER0, K_MUTE0, K_NAME0, R_NONE, R_CONTENT, R_LAYOUT, is_key, extra, refresh, build, paint, click, poll_ns, read_back, row_count, slot_of_row }
+
+const K_SLIDER0: u64 = 200
+const K_MUTE0: u64 = 210
+const K_NAME0: u64 = 220
+const K_END: u64 = 228
+
+const ROW_H: u64 = 28
+const ROW_GAP: u64 = 12
+const GLYPH: u64 = 16
+const READOUT_RESERVE: u64 = 56
+const NAME_DIV: u64 = 3
+const METER_H: u64 = 3
+const METER_INSET: u64 = 2
+const PERMILLE: u64 = 1000
+const POLL_FAST_NS: u64 = 200000000
+const POLL_IDLE_NS: u64 = 1000000000
+
+const R_NONE: u64 = 0
+const R_CONTENT: u64 = 1
+const R_LAYOUT: u64 = 2
+
+fn is_key(key: u64) -> bool {
+    return key >= K_SLIDER0 && key < K_END
+}
+
+fn extra() -> u64 {
+    return mixrows.count() * (ROW_H + ROW_GAP)
+}
+
+fn poll_ns() -> u64 {
+    if mixrows.count() > 0 {
+        return POLL_FAST_NS
+    }
+    return POLL_IDLE_NS
+}
+
+fn refresh() -> u64 {
+    if mixrows.load() {
+        return R_LAYOUT
+    }
+    if mixrows.poll_peaks() {
+        return R_CONTENT
+    }
+    return R_NONE
+}
+
+fn name_w(inner: u64) -> u64 {
+    return inner / NAME_DIV
+}
+
+fn slider_w(inner: u64, icon_w: u64) -> u64 {
+    return inner - icon_w - name_w(inner) - 2 * ROW_GAP - READOUT_RESERVE
+}
+
+fn build(card: usize, inner: u64, icon_w: u64, draw: fn(u64, u64, u64, u64, u64)) {
+    var i: u64 = 0
+    while i < mixrows.count() {
+        let slot: u64 = mixrows.slot_at(i)
+        let r: usize = fuiscene.row(card)
+        fuiscene.set_gap(r, ROW_GAP)
+        let _m: usize = fuiscene.canvas2(r, K_MUTE0 + slot, icon_w, ROW_H, draw)
+        let _n: usize = fuiscene.canvas2(r, K_NAME0 + slot, name_w(inner), ROW_H, draw)
+        let key: u64 = K_SLIDER0 + slot
+        let _s: usize = fuiscene.slider(r, key, slider_w(inner, icon_w), (mixrows.volume_at(i) * PERMILLE / 100) as i64)
+        fuiscene.slider_readout(key, 0, 100, true)
+        i = i + 1
+    }
+}
+
+fn index_of(slot: u64) -> u64 {
+    var i: u64 = 0
+    while i < mixrows.count() {
+        if mixrows.slot_at(i) == slot {
+            return i
+        }
+        i = i + 1
+    }
+    return mixrows.count()
+}
+
+fn paint_mute(i: u64, x: u64, y: u64, w: u64, h: u64) {
+    var cp: u64 = icons.VOLUME_HIGH
+    var col: u64 = uitheme.theme(uitheme.T_FG)
+    if mixrows.muted_at(i) {
+        cp = icons.VOLUME_MUTED
+        col = uitheme.theme(uitheme.T_DIM)
+    }
+    let g: u64 = uiscale.sp(GLYPH)
+    fuiscene.cv_glyph(cp, x + (w - g) / 2, y + (h - g) / 2, g, col)
+}
+
+fn paint_name(i: u64, x: u64, y: u64, w: u64, h: u64) {
+    let px: u64 = uiscale.px_ui()
+    let th: u64 = uitext.text_h(px)
+    let asc: u64 = uitext.ascent_of(uitext.F_UI, px)
+    let meter_h: u64 = uiscale.sp(METER_H)
+    let inset: u64 = uiscale.sp(METER_INSET)
+    var top: u64 = y
+    if h > th + meter_h + inset {
+        top = y + (h - th - meter_h - inset) / 2
+    }
+    fuiscene.cv_text_rgb(x, top + asc, w, mixrows.name_at(i), px, false, uitheme.theme(uitheme.T_FG))
+    let my: u64 = top + th + inset
+    fuiscene.cv_rgb(x, my, w, meter_h, uitheme.theme(uitheme.T_BTN))
+    var on: u64 = 0
+    if !mixrows.muted_at(i) {
+        on = w * mixrows.peak_at(i) / 100
+    }
+    fuiscene.cv_rgb(x, my, on, meter_h, uitheme.theme(uitheme.T_ACCENT))
+}
+
+fn paint(key: u64, x: u64, y: u64, w: u64, h: u64) {
+    if key >= K_NAME0 {
+        let i: u64 = index_of(key - K_NAME0)
+        if i < mixrows.count() {
+            paint_name(i, x, y, w, h)
+        }
+        return
+    }
+    if key >= K_MUTE0 {
+        let i: u64 = index_of(key - K_MUTE0)
+        if i < mixrows.count() {
+            paint_mute(i, x, y, w, h)
+        }
+    }
+}
+
+fn click(key: u64) -> bool {
+    if key >= K_MUTE0 && key < K_NAME0 {
+        let slot: u64 = key - K_MUTE0
+        appmix.set_slot_muted(slot, !appmix.slot_muted(slot))
+        let _l: bool = mixrows.load()
+        return true
+    }
+    if key >= K_SLIDER0 && key < K_MUTE0 {
+        let pct: u64 = ((fuiscene.value_of(key) as u64) * 100 + PERMILLE / 2) / PERMILLE
+        appmix.set_slot_volume(key - K_SLIDER0, pct)
+        return true
+    }
+    return false
+}
+
+fn read_back(key: u64) -> u64 {
+    if key >= K_MUTE0 && key < K_NAME0 {
+        if appmix.slot_muted(key - K_MUTE0) {
+            return 1
+        }
+        return 0
+    }
+    if key >= K_SLIDER0 && key < K_MUTE0 {
+        return appmix.slot_volume(key - K_SLIDER0)
+    }
+    return 0
+}
+
+fn row_count() -> u64 {
+    return mixrows.count()
+}
+
+fn slot_of_row(i: u64) -> u64 {
+    return mixrows.slot_at(i)
+}

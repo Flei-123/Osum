@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import ulib
+import msg
+import audio.appmix
+
+export { load, count, slot_at, volume_at, muted_at, pid_at, name_at, peak_at, poll_peaks }
+
+const SLOTS: u64 = 512
+const NAME_CAP: u64 = 24
+const CMD_CAP: u64 = 256
+const SYS_PMON: u64 = 1830
+const LOADER_LEN: u64 = 7
+
+static mut k_system: [u8; 27] = "settings.sound.apps.system\0"
+static mut w_loader: [u8; 8] = "ld-musl\0"
+static mut w_app: [u8; 4] = "App\0"
+
+static mut row_slot: [u64; 8] = [0 as u64; 8]
+static mut row_pid: [u64; 8] = [0 as u64; 8]
+static mut row_vol: [u64; 8] = [0 as u64; 8]
+static mut row_muted: [u64; 8] = [0 as u64; 8]
+static mut row_peak: [u64; 8] = [0 as u64; 8]
+static mut row_name: [u8; 192] = [0 as u8; 192]
+static mut cmd_buf: [u8; 264] = [0 as u8; 264]
+static mut rows: u64 = 0
+static mut last_sig: u64 = 0
+
+fn name_ptr(i: u64) -> u64 {
+    return (&row_name[0 as usize]) as u64 + i * NAME_CAP
+}
+
+fn has_prefix(p: u64, lit: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if __mmio_read8((p + i) as *mut u8) != __mmio_read8((lit + i) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn slot_of_pid(pid: u64) -> u64 {
+    var s: u64 = 0
+    while s < SLOTS {
+        let st: u64 = ulib.sys(ulib.SYS_PSTAT, s, ulib.P_STATE, 0)
+        if !ulib.bad(st) && st != 0 && ulib.sys(ulib.SYS_PSTAT, s, ulib.P_PID, 0) == pid {
+            return s
+        }
+        s = s + 1
+    }
+    return SLOTS
+}
+
+fn read_proc_name(slot: u64, dst: u64) {
+    var i: u64 = 0
+    while i < NAME_CAP - 1 {
+        var c: u64 = ulib.sys(SYS_PMON, 2, slot, i)
+        if ulib.bad(c) {
+            c = 0
+        }
+        __mmio_write8((dst + i) as *mut u8, c as u8)
+        i = i + 1
+    }
+    __mmio_write8((dst + NAME_CAP - 1) as *mut u8, 0 as u8)
+}
+
+fn read_cmd(slot: u64) -> u64 {
+    var w: u64 = 0
+    var more: bool = true
+    while more && w < ulib.P_CMD_WORDS {
+        let v: u64 = ulib.sys(ulib.SYS_PSTAT, slot, ulib.P_CMD0 + w, 0)
+        if ulib.bad(v) {
+            more = false
+        } else {
+            var k: u64 = 0
+            while k < 8 {
+                __mmio_write8(((&cmd_buf[0 as usize]) as u64 + w * 8 + k) as *mut u8, ((v >> (k * 8)) & 0xFF) as u8)
+                k = k + 1
+            }
+            w = w + 1
+        }
+    }
+    __mmio_write8(((&cmd_buf[0 as usize]) as u64 + CMD_CAP) as *mut u8, 0 as u8)
+    return w * 8
+}
+
+fn base_start(p: u64, end: u64) -> u64 {
+    var at: u64 = end
+    while at > 0 && __mmio_read8((p + at - 1) as *mut u8) != 47 as u8 {
+        at = at - 1
+    }
+    return at
+}
+
+fn name_from_cmd(slot: u64, dst: u64) -> bool {
+    let n: u64 = read_cmd(slot)
+    let buf: u64 = (&cmd_buf[0 as usize]) as u64
+    var at: u64 = 0
+    while at < n {
+        while at < n && (__mmio_read8((buf + at) as *mut u8) == 32 as u8 || __mmio_read8((buf + at) as *mut u8) == 0 as u8) {
+            at = at + 1
+        }
+        var e: u64 = at
+        while e < n && __mmio_read8((buf + e) as *mut u8) != 32 as u8 && __mmio_read8((buf + e) as *mut u8) != 0 as u8 {
+            e = e + 1
+        }
+        let b: u64 = base_start(buf + at, e - at) + at
+        if e > b && !has_prefix(buf + b, (&w_loader[0 as usize]) as u64, LOADER_LEN) && __mmio_read8((buf + b) as *mut u8) != 45 as u8 {
+            var k: u64 = 0
+            while b + k < e && k < NAME_CAP - 1 {
+                __mmio_write8((dst + k) as *mut u8, __mmio_read8((buf + b + k) as *mut u8))
+                k = k + 1
+            }
+            __mmio_write8((dst + k) as *mut u8, 0 as u8)
+            return true
+        }
+        at = e
+    }
+    return false
+}
+
+fn copy_text(dst: u64, src: u64) {
+    var k: u64 = 0
+    while __mmio_read8((src + k) as *mut u8) != 0 as u8 && k < NAME_CAP - 1 {
+        __mmio_write8((dst + k) as *mut u8, __mmio_read8((src + k) as *mut u8))
+        k = k + 1
+    }
+    __mmio_write8((dst + k) as *mut u8, 0 as u8)
+}
+
+fn resolve_name(i: u64, pid: u64) {
+    let dst: u64 = name_ptr(i)
+    if pid == 0 {
+        copy_text(dst, msg.get((&k_system[0 as usize]) as u64))
+        return
+    }
+    let slot: u64 = slot_of_pid(pid)
+    if slot < SLOTS {
+        read_proc_name(slot, dst)
+        if __mmio_read8(dst as *mut u8) == 0 as u8 || has_prefix(dst, (&w_loader[0 as usize]) as u64, LOADER_LEN) {
+            if !name_from_cmd(slot, dst) && __mmio_read8(dst as *mut u8) == 0 as u8 {
+                copy_text(dst, (&w_app[0 as usize]) as u64)
+            }
+        }
+        return
+    }
+    copy_text(dst, (&w_app[0 as usize]) as u64)
+}
+
+fn load() -> bool {
+    var n: u64 = 0
+    var sig: u64 = 7
+    var s: u64 = 0
+    while s < appmix.SLOTS {
+        if appmix.slot_open(s) {
+            let pid: u64 = appmix.slot_pid(s)
+            let known: bool = n < rows && row_slot[(n) as usize] == s && row_pid[(n) as usize] == pid
+            row_slot[(n) as usize] = s
+            row_pid[(n) as usize] = pid
+            row_vol[(n) as usize] = appmix.slot_volume(s)
+            row_muted[(n) as usize] = 0
+            if appmix.slot_muted(s) {
+                row_muted[(n) as usize] = 1
+            }
+            if !known {
+                resolve_name(n, pid)
+            }
+            sig = (sig * 31 + s * 1009 + pid) % 1000000007
+            n = n + 1
+        }
+        s = s + 1
+    }
+    rows = n
+    let changed: bool = sig != last_sig
+    last_sig = sig
+    return changed
+}
+
+fn count() -> u64 {
+    return rows
+}
+
+fn slot_at(i: u64) -> u64 {
+    return row_slot[(i) as usize]
+}
+
+fn volume_at(i: u64) -> u64 {
+    return row_vol[(i) as usize]
+}
+
+fn muted_at(i: u64) -> bool {
+    return row_muted[(i) as usize] != 0
+}
+
+fn pid_at(i: u64) -> u64 {
+    return row_pid[(i) as usize]
+}
+
+fn name_at(i: u64) -> u64 {
+    return name_ptr(i)
+}
+
+fn peak_at(i: u64) -> u64 {
+    return row_peak[(i) as usize]
+}
+
+fn poll_peaks() -> bool {
+    var any: bool = false
+    var i: u64 = 0
+    while i < rows {
+        let p: u64 = appmix.peak_pct(appmix.slot_peak(row_slot[(i) as usize]))
+        if p != row_peak[(i) as usize] {
+            any = true
+        }
+        row_peak[(i) as usize] = p
+        i = i + 1
+    }
+    return any
+}

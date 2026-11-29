@@ -13,8 +13,12 @@ count() { grep -ac -- "$2" "$1"; }
 part() { awk -v a="==$2==" -v b="==$3==" 'index($0,a){f=1;next} index($0,b){f=0} f' "$1"; }
 mkdir -p "$D/bin" "$D/bd"
 bash tools/sync/build.sh "$D/bin" 0 sh cat echo apprights > "$D/b.txt" 2>&1 && ok "apprights builds" || { no "apprights builds"; head -20 "$D/b.txt"; exit 1; }
-bash tools/build-kernel.sh "${KERNEL_OUT:-$D/k0.img}" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { no "kernel builds"; tail -15 "$D/k.txt"; exit 1; }
-K=${KERNEL_OUT:-$D/k0.img}
+if [ -n "${KERNEL:-}" ]; then
+    K=$KERNEL
+else
+    K=$D/k0.img
+    bash tools/build-kernel.sh "$K" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { no "kernel builds"; tail -15 "$D/k.txt"; exit 1; }
+fi
 printf 'name=Player\ninfo=may play\nperm=audio.play\n' > "$D/bd/player.info"
 printf 'name=Mute\ninfo=declares nothing\nperm=notify\n' > "$D/bd/mute.info"
 cat > "$D/s1.sh" <<'EOS'
