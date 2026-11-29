@@ -358,11 +358,12 @@ printf '# /etc/login.conf -- die Anmeldung.\n# verzoegerung_ms: die erste Wartez
     "$PW_RUNDEN" > "$OUT/login.conf"
 
 printf '# /etc/sperre.conf -- der Sperrbildschirm.\n# leerlauf: Sekunden ohne Eingabe, nach denen von selbst gesperrt\n#   wird. 0 schaltet den Waechter ab.\nleerlauf=%s\n' \
-    "${SPERRE_LEERLAUF:-$([ "$IMAGE_PROFILE" = public ] && echo 0 || echo 600)}" > "$OUT/sperre.conf"
+    "${SPERRE_LEERLAUF:-$([ "$IMAGE_PROFILE" = public ] || [ "${AUTOLOGIN:-0}" = 1 ] && echo 0 || echo 600)}" > "$OUT/sperre.conf"
 # ROUND LIVE: /etc/autologin -- ONLY on the public image. glogin signs
 # the user named there in once per boot (kernel/user/glogin.fi,
 # auto_anmelden).
-if [ "$IMAGE_PROFILE" = public ]; then
+rm -f "$OUT/autologin"
+if [ "$IMAGE_PROFILE" = public ] || [ "${AUTOLOGIN:-0}" = 1 ]; then
     printf '%s\n' "$KONTO" > "$OUT/autologin"
 fi
 
@@ -631,7 +632,7 @@ ARGS+=(/users/ /users/root/ /users/root/config/
        "/users/root/config/locale=$OUT/locale-de"
        "/users/$KONTO/@0700:1000:1000"
        "/users/$KONTO/config/@0700:1000:1000")
-if [ "$IMAGE_PROFILE" = public ]; then
+if [ -f "$OUT/autologin" ]; then
     ARGS+=("/etc/autologin=$OUT/autologin")
 fi
 # r309: Limine's BIOS stages for the INSTALLER (kernel/user/instkern.fi embeds
@@ -1009,7 +1010,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /apps/store.osp/start /apps/store.osp/INFO /usr/share/appreg/store/symbol \
 /bin/social /bin/soclocal /bin/melder /bin/freunde /bin/partyrun /bin/socfleitec /apps/social.prog/ACTIONS /apps/social.prog/SETTINGS /etc/social/providers /etc/social/fleitec.conf /etc/social/games.tsv /bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol \
 /users/$KONTO/ /users/$KONTO/config/"
-[ "$IMAGE_PROFILE" = public ] && PFLICHT="$PFLICHT /etc/autologin"
+[ -f "$OUT/autologin" ] && PFLICHT="$PFLICHT /etc/autologin"
 PFLICHT="$PFLICHT ${PFLICHT_XREMOTE:-} /bin/dialogd /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
 [ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
 [ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/jarvismini /apps/jarvismini.osp/start /apps/jarvismini.osp/INFO /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
