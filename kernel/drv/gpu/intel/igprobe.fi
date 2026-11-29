@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import mm.mmframe
+import gpu.intel.ggtt
+import gpu.intel.ppat
+import gpu.intel.blitprobe
+import gpu.intel.engregs
+import gpu.intel.engine
+import gpu.intel.fwake
+import drv.gpu.intel.mmio
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igflush
+
+export {
+    run, px_off, view, attr, count, rec_attr, rec_mask_a, rec_mask_b, rec_raw_a, rec_raw_b,
+    pat_lo_before, pat_hi_before, pat_lo_after, pat_hi_after, pat_programmed,
+    fault_reg, fault_tlb0, fault_tlb1, ring_acthd, ring_ipehr, ring_eir,
+    MAX_PROBES, FINAL_TAG
+}
+
+const MAX_PROBES: u64 = 8
+const FINAL_TAG: u64 = 8
+const FIELDS: u64 = 5
+const QWORD: u64 = 8
+const F_ATTR: u64 = 0
+const F_MASK_A: u64 = 1
+const F_MASK_B: u64 = 2
+const F_RAW_A: u64 = 3
+const F_RAW_B: u64 = 4
+const ROW_WORD_PIXELS: u64 = 2
+const PIXEL_BYTES: u64 = 4
+const READ_SPAN: u64 = 4
+const FAULT_REG: u64 = 0x4094
+const FAULT_TLB0: u64 = 0x4b10
+const FAULT_TLB1: u64 = 0x4b14
+const RING_IPEHR: u64 = 0x68
+const RING_EIR: u64 = 0xb0
+
+static mut g_rec: [u64; 40] = [0 as u64; 40]
+static mut g_count: u64 = 0
+static mut g_view: u64 = 0
+static mut g_attr: u64 = 0
+static mut g_pitch: u64 = 0
+static mut g_width: u64 = 0
+static mut g_pat_lo0: u64 = 0
+static mut g_pat_hi0: u64 = 0
+static mut g_pat_lo1: u64 = 0
+static mut g_pat_hi1: u64 = 0
+static mut g_pat_done: u64 = 0
+static mut g_fault: u64 = 0
+static mut g_tlb0: u64 = 0
+static mut g_tlb1: u64 = 0
+static mut g_acthd: u64 = 0
+static mut g_ipehr: u64 = 0
+static mut g_eir: u64 = 0
+
+static mut s_probe: [u8; 21] = "intelgpublit: probe \0"
+static mut s_attr: [u8; 7] = " attr=\0"
+static mut s_a: [u8; 4] = " a=\0"
+static mut s_b: [u8; 4] = " b=\0"
+static mut s_pat: [u8; 29] = "intelgpublit: pat programmed\0"
+
+fn view() -> u64 {
+    return g_view
+}
+
+fn attr() -> u64 {
+    return g_attr
+}
+
+fn count() -> u64 {
+    return g_count
+}
+
+fn pat_lo_before() -> u64 {
+    return g_pat_lo0
+}
+
+fn pat_hi_before() -> u64 {
+    return g_pat_hi0
+}
+
+fn pat_lo_after() -> u64 {
+    return g_pat_lo1
+}
+
+fn pat_hi_after() -> u64 {
+    return g_pat_hi1
+}
+
+fn pat_programmed() -> u64 {
+    return g_pat_done
+}
+
+fn fault_reg() -> u64 {
+    return g_fault
+}
+
+fn fault_tlb0() -> u64 {
+    return g_tlb0
+}
+
+fn fault_tlb1() -> u64 {
+    return g_tlb1
+}
+
+fn ring_acthd() -> u64 {
+    return g_acthd
+}
+
+fn ring_ipehr() -> u64 {
+    return g_ipehr
+}
+
+fn ring_eir() -> u64 {
+    return g_eir
+}
+
+fn slot(index: u64, field: u64) -> u64 {
+    return (&g_rec[0]) as u64 + (index * FIELDS + field) * QWORD
+}
+
+fn rec_get(index: u64, field: u64) -> u64 {
+    return __mmio_read64(slot(index, field) as *mut u64)
+}
+
+fn rec_set(index: u64, field: u64, v: u64) {
+    __mmio_write64(slot(index, field) as *mut u64, v)
+}
+
+fn rec_attr(index: u64) -> u64 {
+    return rec_get(index, F_ATTR)
+}
+
+fn rec_mask_a(index: u64) -> u64 {
+    return rec_get(index, F_MASK_A)
+}
+
+fn rec_mask_b(index: u64) -> u64 {
+    return rec_get(index, F_MASK_B)
+}
+
+fn rec_raw_a(index: u64) -> u64 {
+    return rec_get(index, F_RAW_A)
+}
+
+fn rec_raw_b(index: u64) -> u64 {
+    return rec_get(index, F_RAW_B)
+}
+
+fn read_a(off: u64) -> u64 {
+    return __mmio_read32((igflip.back_addr() + off) as *mut u32) as u64
+}
+
+fn read_b(off: u64) -> u64 {
+    let p: u64 = mmframe.kva(igflip.back_phys()) + off
+    igflush.settle(p, READ_SPAN, true)
+    return __mmio_read32(p as *mut u32) as u64
+}
+
+fn px_off(off: u64) -> u64 {
+    if g_view == blitprobe.VIEW_B {
+        return read_b(off)
+    }
+    return read_a(off)
+}
+
+fn poison_tile(tag: u64) {
+    let word: u64 = blitprobe.poison(tag) | (blitprobe.poison(tag) << 32)
+    let base: u64 = igflip.back_addr()
+    var y: u64 = 0
+    while y < blitprobe.MARK_ROWS {
+        var x: u64 = 0
+        while x < blitprobe.TILE_WIDTH {
+            __mmio_write64((base + y * g_pitch + x * PIXEL_BYTES) as *mut u64, word)
+            x = x + ROW_WORD_PIXELS
+        }
+        y = y + 1
+    }
+    igflush.settle(base, blitprobe.MARK_ROWS * g_pitch, !igflip.back_wc())
+}
+
+fn remap(attr_bits: u64) -> bool {
+    let r: u64 = ggtt.map_linear_attr(mmio.rd64, mmio.wr64, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages(), attr_bits)
+    if r != ggtt.G_OK {
+        return false
+    }
+    ggtt.invalidate(mmio.wr)
+    return true
+}
+
+fn say(index: u64) {
+    serial.puts((&s_probe[0]) as u64)
+    serial.dec(index)
+    serial.puts((&s_attr[0]) as u64)
+    serial.hex(rec_attr(index))
+    serial.puts((&s_a[0]) as u64)
+    serial.hex(rec_mask_a(index))
+    serial.puts((&s_b[0]) as u64)
+    serial.hex(rec_mask_b(index))
+    serial.nl()
+}
+
+fn record(index: u64, attr_bits: u64, mask_a: u64, mask_b: u64, raw_a: u64, raw_b: u64) {
+    rec_set(index, F_ATTR, attr_bits)
+    rec_set(index, F_MASK_A, mask_a)
+    rec_set(index, F_MASK_B, mask_b)
+    rec_set(index, F_RAW_A, raw_a)
+    rec_set(index, F_RAW_B, raw_b)
+    g_count = index + 1
+    say(index)
+}
+
+fn probe_one(index: u64, variant: u64, fill: fn(u64, u64, u64, u64, u64) -> u64) -> u64 {
+    let attr_bits: u64 = blitprobe.attr_of(variant)
+    if !remap(attr_bits) {
+        record(index, attr_bits, 0, 0, 0, 0)
+        return blitprobe.VIEW_NONE
+    }
+    poison_tile(index)
+    if fill(0, 0, blitprobe.TILE_WIDTH, blitprobe.MARK_ROWS, blitprobe.tile_color(index)) != engine.S_OK {
+        record(index, attr_bits, 0, 0, 0, 0)
+        return blitprobe.VIEW_NONE
+    }
+    let mask_a: u64 = blitprobe.fill_mask(read_a, g_pitch, index)
+    let mask_b: u64 = blitprobe.fill_mask(read_b, g_pitch, index)
+    record(index, attr_bits, mask_a, mask_b, read_a(0), read_b(0))
+    return blitprobe.choose_view(mask_a, mask_b, blitprobe.RECT_FULL)
+}
+
+fn program_pat() -> bool {
+    mmio.permit_pat()
+    if fwake.get(mmio.rd, mmio.wr, mmio.us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {
+        return false
+    }
+    let _lo: u64 = mmio.wr(ppat.LO, ppat.BDW_LO)
+    let _hi: u64 = mmio.wr(ppat.HI, ppat.BDW_HI)
+    let _put: u64 = fwake.put(mmio.rd, mmio.wr, mmio.us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)
+    g_pat_lo1 = mmio.rd(ppat.LO)
+    g_pat_hi1 = mmio.rd(ppat.HI)
+    g_pat_done = 1
+    serial.puts((&s_pat[0]) as u64)
+    serial.nl()
+    return g_pat_lo1 == ppat.BDW_LO && g_pat_hi1 == ppat.BDW_HI
+}
+
+fn capture_faults() {
+    g_fault = mmio.rd(FAULT_REG)
+    g_tlb0 = mmio.rd(FAULT_TLB0)
+    g_tlb1 = mmio.rd(FAULT_TLB1)
+    g_acthd = mmio.rd(engregs.BCS_BASE + engregs.RING_ACTHD)
+    g_ipehr = mmio.rd(engregs.BCS_BASE + RING_IPEHR)
+    g_eir = mmio.rd(engregs.BCS_BASE + RING_EIR)
+}
+
+fn adopt(attr_bits: u64, chosen: u64) -> bool {
+    if !remap(attr_bits) {
+        return false
+    }
+    g_attr = attr_bits
+    g_view = chosen
+    return true
+}
+
+fn run(width: u64, pitch: u64, fill: fn(u64, u64, u64, u64, u64) -> u64) -> bool {
+    g_width = width
+    g_pitch = pitch
+    g_pat_lo0 = mmio.rd(ppat.LO)
+    g_pat_hi0 = mmio.rd(ppat.HI)
+    var fallback_attr: u64 = 0
+    var fallback_view: u64 = blitprobe.VIEW_NONE
+    var round: u64 = 0
+    while round < blitprobe.ROUNDS {
+        var variant: u64 = 0
+        while variant < blitprobe.VARIANTS {
+            let chosen: u64 = probe_one(round * blitprobe.VARIANTS + variant, variant, fill)
+            if chosen == blitprobe.VIEW_A {
+                return adopt(blitprobe.attr_of(variant), chosen)
+            }
+            if chosen == blitprobe.VIEW_B && fallback_view == blitprobe.VIEW_NONE {
+                fallback_attr = blitprobe.attr_of(variant)
+                fallback_view = chosen
+            }
+            variant = variant + 1
+        }
+        if fallback_view != blitprobe.VIEW_NONE {
+            return adopt(fallback_attr, fallback_view)
+        }
+        if round == 0 && !program_pat() {
+            capture_faults()
+            return false
+        }
+        round = round + 1
+    }
+    capture_faults()
+    return false
+}

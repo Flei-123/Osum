@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.io
+import gpu.intel.ggtt
+import gpu.intel.ppat
+import gpu.intel.blitprobe
+
+const WIDTH: u64 = 512
+const PITCH: u64 = 2048
+const SURF_BYTES: u64 = 98304
+const FAKE_PTES: u64 = 512
+const TAGS: u64 = 8
+const GGTT_OFF: u64 = 0x100000
+const PHYS: u64 = 0x2000000
+const PAGES: u64 = 4
+const PATTERN_SKIP_COPY: u64 = 0x27
+const RECT_NARROW: u64 = 0x15
+
+static mut surf: [u8; 98304] = [0; 98304]
+static mut fake: [u64; 512] = [0; 512]
+static mut flush_reg: u64 = 0
+static mut flush_val: u64 = 0
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn put32(off: u64, v: u64) {
+    var k: u64 = 0
+    while k < 4 {
+        surf[(off + k) as usize] = ((v >> (k * 8)) & 0xff) as u8
+        k = k + 1
+    }
+}
+
+fn get32(off: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = 0
+    while k < 4 {
+        v = v | ((surf[(off + k) as usize] as u64) << (k * 8))
+        k = k + 1
+    }
+    return v
+}
+
+fn clear_surface(v: u64) {
+    var off: u64 = 0
+    while off < SURF_BYTES {
+        put32(off, v)
+        off = off + 4
+    }
+}
+
+fn fill_surface(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) {
+    var y: u64 = y1
+    while y < y2 {
+        var x: u64 = x1
+        while x < x2 {
+            put32(y * PITCH + x * 4, color)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn copy_tile(dx: u64) {
+    var y: u64 = 0
+    while y < blitprobe.MARK_ROWS {
+        var x: u64 = 0
+        while x < blitprobe.TILE_WIDTH {
+            put32(y * PITCH + (dx + x) * 4, get32(y * PITCH + x * 4))
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn model_paint(tag: u64, with_copy: bool) {
+    fill_surface(0, 0, WIDTH, blitprobe.MARK_ROWS, blitprobe.mark_color(tag))
+    fill_surface(0, 0, blitprobe.TILE_WIDTH, blitprobe.MARK_ROWS, blitprobe.tile_color(tag))
+    if with_copy {
+        copy_tile(WIDTH / 2)
+    }
+}
+
+fn reader(off: u64) -> u64 {
+    return get32(off)
+}
+
+fn fake_rd(off: u64) -> u64 {
+    let i: u64 = (off - ggtt.GGTT_BASE_OFFSET) / ggtt.PTE_BYTES
+    if i >= FAKE_PTES {
+        return 0
+    }
+    return fake[i as usize]
+}
+
+fn fake_wr(off: u64, v: u64) -> u64 {
+    let i: u64 = (off - ggtt.GGTT_BASE_OFFSET) / ggtt.PTE_BYTES
+    if i < FAKE_PTES {
+        fake[i as usize] = v
+    }
+    return 0
+}
+
+fn reg_wr(off: u64, v: u64) -> u64 {
+    flush_reg = off
+    flush_val = v
+    return 0
+}
+
+fn clear_fake() {
+    var i: u64 = 0
+    while i < FAKE_PTES {
+        fake[i as usize] = 0
+        i = i + 1
+    }
+}
+
+fn pte_at(page: u64) -> u64 {
+    return fake_rd(ggtt.pte_offset(GGTT_OFF + page * ggtt.PAGE_SIZE))
+}
+
+fn all_distinct() -> bool {
+    var vals: [u64; 24] = [0 as u64; 24]
+    var t: u64 = 0
+    while t < TAGS {
+        vals[(t * 3) as usize] = blitprobe.tile_color(t)
+        vals[(t * 3 + 1) as usize] = blitprobe.mark_color(t)
+        vals[(t * 3 + 2) as usize] = blitprobe.poison(t)
+        t = t + 1
+    }
+    var i: u64 = 0
+    while i < 24 {
+        var j: u64 = i + 1
+        while j < 24 {
+            if vals[i as usize] == vals[j as usize] {
+                return false
+            }
+            j = j + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn ppat_checks() {
+    let lo: u64 = ppat.BDW_LO
+    let hi: u64 = ppat.BDW_HI
+    chk("ppat entry 0 is WB+LLC", ppat.entry(lo, hi, 0) == 0x07)
+    chk("ppat entry 1 is WC", ppat.entry(lo, hi, 1) == 0x0d)
+    chk("ppat entry 2 is WT", ppat.entry(lo, hi, 2) == 0x0e)
+    chk("ppat entry 3 is UC", ppat.entry(lo, hi, 3) == 0x00)
+    chk("ppat entry 4 is WB age0", ppat.entry(lo, hi, 4) == 0x0f)
+    chk("ppat entry 5 is WB age1", ppat.entry(lo, hi, 5) == 0x1f)
+    chk("ppat entry 6 is WB age2", ppat.entry(lo, hi, 6) == 0x2f)
+    chk("ppat entry 7 is WB age3", ppat.entry(lo, hi, 7) == 0x3f)
+    chk("ppat entry 8 is out of range", ppat.entry(lo, hi, 8) == 0 && ppat.entry(lo, 0xffffffffffffffff, 8) == 0)
+    chk("ppat type of entry 0 is WB", ppat.memory_type(ppat.entry(lo, hi, 0)) == ppat.TYPE_WB)
+    chk("ppat type of entry 1 is WC", ppat.memory_type(ppat.entry(lo, hi, 1)) == ppat.TYPE_WC)
+    chk("ppat type of entry 2 is WT", ppat.memory_type(ppat.entry(lo, hi, 2)) == ppat.TYPE_WT)
+    chk("ppat type of entry 3 is UC", ppat.memory_type(ppat.entry(lo, hi, 3)) == ppat.TYPE_UC)
+    chk("ppat index 3 is uncached", ppat.is_uncached(lo, hi, 3))
+    chk("ppat index 0 is cached", !ppat.is_uncached(lo, hi, 0))
+    chk("ppat reset state is all uncached", ppat.is_uncached(0, 0, 0) && ppat.is_uncached(0, 0, 7))
+    chk("ppat write LO value accepted", ppat.write_ok(ppat.LO, lo))
+    chk("ppat write HI value accepted", ppat.write_ok(ppat.HI, hi))
+    chk("ppat write LO wrong value refused", !ppat.write_ok(ppat.LO, lo + 1))
+    chk("ppat write HI wrong value refused", !ppat.write_ok(ppat.HI, hi + 1))
+    chk("ppat write LO with HI value refused", !ppat.write_ok(ppat.LO, hi))
+    chk("ppat write HI with LO value refused", !ppat.write_ok(ppat.HI, lo))
+    chk("ppat write other register refused", !ppat.write_ok(ppat.LO + 8, lo))
+    chk("ppat register offsets", ppat.LO == 0x40e0 && ppat.HI == 0x40e4)
+}
+
+fn ggtt_checks() {
+    let page: u64 = 0x12345000
+    chk("pte default equals attr 0", ggtt.pte_encode(page) == ggtt.pte_encode_attr(page, ggtt.ATTR_DEFAULT))
+    chk("pte default value", ggtt.pte_encode(page) == 0x12345001)
+    chk("pte uncached value", ggtt.pte_encode_attr(page, ggtt.ATTR_UNCACHED) == 0x12345019)
+    chk("pte write-through value", ggtt.pte_encode_attr(page, ggtt.ATTR_WRITE_THROUGH) == 0x12345011)
+    chk("pte write-back value", ggtt.pte_encode_attr(page, ggtt.ATTR_WRITE_BACK) == 0x12345081)
+    chk("pte attr outside the mask is dropped", ggtt.pte_encode_attr(page, 0x67) == 0x12345001)
+    chk("pte attr does not leak into the address", ggtt.pte_phys(ggtt.pte_encode_attr(page, ggtt.ATTR_UNCACHED)) == page)
+    chk("pte attr keeps valid bit", ggtt.pte_valid(ggtt.pte_encode_attr(page, ggtt.ATTR_WRITE_BACK)))
+    chk("attr constants are distinct", ggtt.ATTR_UNCACHED != ggtt.ATTR_WRITE_THROUGH && ggtt.ATTR_WRITE_THROUGH != ggtt.ATTR_WRITE_BACK && ggtt.ATTR_WRITE_BACK != ggtt.ATTR_DEFAULT)
+    clear_fake()
+    chk("map with uncached attr succeeds", ggtt.map_linear_attr(fake_rd, fake_wr, GGTT_OFF, PHYS, PAGES, ggtt.ATTR_UNCACHED) == ggtt.G_OK)
+    chk("map writes the attr into every pte", pte_at(0) == PHYS + 0x19 && pte_at(3) == PHYS + 3 * ggtt.PAGE_SIZE + 0x19)
+    chk("mapped_linear_attr sees its own attr", ggtt.mapped_linear_attr(fake_rd, GGTT_OFF, PHYS, PAGES, ggtt.ATTR_UNCACHED))
+    chk("mapped_linear_attr refuses another attr", !ggtt.mapped_linear_attr(fake_rd, GGTT_OFF, PHYS, PAGES, ggtt.ATTR_WRITE_THROUGH))
+    chk("mapped_linear (default) refuses an uncached map", !ggtt.mapped_linear(fake_rd, GGTT_OFF, PHYS, PAGES))
+    chk("remap with write-back attr succeeds", ggtt.map_linear_attr(fake_rd, fake_wr, GGTT_OFF, PHYS, PAGES, ggtt.ATTR_WRITE_BACK) == ggtt.G_OK)
+    chk("remap replaces the old attr", pte_at(1) == PHYS + ggtt.PAGE_SIZE + 0x81)
+    chk("default map still works", ggtt.map_linear(fake_rd, fake_wr, GGTT_OFF, PHYS, PAGES) == ggtt.G_OK && ggtt.mapped_linear(fake_rd, GGTT_OFF, PHYS, PAGES))
+    chk("map_linear_attr refuses unaligned offset", ggtt.map_linear_attr(fake_rd, fake_wr, GGTT_OFF + 1, PHYS, PAGES, ggtt.ATTR_UNCACHED) == ggtt.G_ARG)
+    chk("map_linear_attr refuses zero pages", ggtt.map_linear_attr(fake_rd, fake_wr, GGTT_OFF, PHYS, 0, ggtt.ATTR_UNCACHED) == ggtt.G_ARG)
+    ggtt.invalidate(reg_wr)
+    chk("invalidate writes the flush register", flush_reg == ggtt.FLUSH_CNTL && flush_val == 1)
+    chk("flush register offset", ggtt.FLUSH_CNTL == 0x101008)
+}
+
+fn variant_checks() {
+    chk("variant 0 is default", blitprobe.attr_of(0) == ggtt.ATTR_DEFAULT)
+    chk("variant 1 is uncached", blitprobe.attr_of(1) == ggtt.ATTR_UNCACHED)
+    chk("variant 2 is write-through", blitprobe.attr_of(2) == ggtt.ATTR_WRITE_THROUGH)
+    chk("variant 3 is write-back", blitprobe.attr_of(3) == ggtt.ATTR_WRITE_BACK)
+    chk("variant beyond the table is default", blitprobe.attr_of(blitprobe.VARIANTS) == ggtt.ATTR_DEFAULT)
+    chk("probe colors are distinct per tag and kind", all_distinct())
+    chk("tile color carries the tag", blitprobe.tile_color(3) == 0x0400ffff)
+    chk("mark color carries the tag", blitprobe.mark_color(3) == 0x04ff00ff)
+    chk("poison carries the tag", blitprobe.poison(3) == 0xdead0003)
+    chk("probe rounds times variants fit the record table", blitprobe.ROUNDS * blitprobe.VARIANTS == TAGS)
+}
+
+fn sample_checks() {
+    chk("sample 0 is the tile origin", blitprobe.sample_x(0, WIDTH) == 0 && blitprobe.sample_y(0) == 0)
+    chk("sample 1 is the tile far corner", blitprobe.sample_x(1, WIDTH) == 95 && blitprobe.sample_y(1) == 47)
+    chk("sample 2 is just right of the tile", blitprobe.sample_x(2, WIDTH) == 96 && blitprobe.sample_y(2) == 0)
+    chk("sample 3 is the copy origin", blitprobe.sample_x(3, WIDTH) == 256 && blitprobe.sample_y(3) == 0)
+    chk("sample 4 is the copy far corner", blitprobe.sample_x(4, WIDTH) == 351 && blitprobe.sample_y(4) == 47)
+    chk("sample 5 is just right of the copy", blitprobe.sample_x(5, WIDTH) == 352 && blitprobe.sample_y(5) == 0)
+    chk("sample colors alternate tile and mark", blitprobe.sample_color(0, 2) == blitprobe.tile_color(2) && blitprobe.sample_color(2, 2) == blitprobe.mark_color(2) && blitprobe.sample_color(5, 2) == blitprobe.mark_color(2))
+}
+
+fn pattern_checks() {
+    clear_surface(0)
+    model_paint(3, true)
+    chk("pattern: full paint matches all samples", blitprobe.pattern_mask(reader, PITCH, WIDTH, 3) == blitprobe.PATTERN_FULL)
+    chk("pattern: wrong tag matches nothing", blitprobe.pattern_mask(reader, PITCH, WIDTH, 4) == 0)
+    clear_surface(0)
+    model_paint(3, false)
+    chk("pattern: missing copy is visible in the mask", blitprobe.pattern_mask(reader, PITCH, WIDTH, 3) == PATTERN_SKIP_COPY)
+    clear_surface(blitprobe.poison(3))
+    chk("pattern: poison matches nothing", blitprobe.pattern_mask(reader, PITCH, WIDTH, 3) == 0)
+    clear_surface(0)
+    chk("pattern: zero surface matches nothing", blitprobe.pattern_mask(reader, PITCH, WIDTH, 3) == 0)
+    clear_surface(0)
+    fill_surface(0, 0, blitprobe.TILE_WIDTH, blitprobe.MARK_ROWS, blitprobe.tile_color(5))
+    chk("fill: full tile matches all five points", blitprobe.fill_mask(reader, PITCH, 5) == blitprobe.RECT_FULL)
+    chk("fill: wrong tag matches nothing", blitprobe.fill_mask(reader, PITCH, 6) == 0)
+    clear_surface(0)
+    fill_surface(0, 0, blitprobe.TILE_WIDTH - 1, blitprobe.MARK_ROWS, blitprobe.tile_color(5))
+    chk("fill: narrow tile loses the right corners", blitprobe.fill_mask(reader, PITCH, 5) == RECT_NARROW)
+    clear_surface(0)
+    chk("rect: custom rectangle matches", blitprobe.rect_mask(reader, PITCH, 10, 4, 20, 8, 0) == blitprobe.RECT_FULL)
+    chk("rect: untouched point is checked per bit", blitprobe.rect_mask(reader, PITCH, 0, 0, 4, 4, 1) == 0)
+}
+
+fn view_checks() {
+    let full: u64 = blitprobe.RECT_FULL
+    chk("view A wins when complete", blitprobe.choose_view(full, 0, full) == blitprobe.VIEW_A)
+    chk("view B is chosen when only B is complete", blitprobe.choose_view(0x0f, full, full) == blitprobe.VIEW_B)
+    chk("view A is preferred when both are complete", blitprobe.choose_view(full, full, full) == blitprobe.VIEW_A)
+    chk("no view when neither is complete", blitprobe.choose_view(0x0f, 0x07, full) == blitprobe.VIEW_NONE)
+    chk("view ids are distinct", blitprobe.VIEW_NONE != blitprobe.VIEW_A && blitprobe.VIEW_A != blitprobe.VIEW_B)
+}
+
+fn main() -> i32 {
+    ppat_checks()
+    ggtt_checks()
+    variant_checks()
+    sample_checks()
+    pattern_checks()
+    view_checks()
+    return 0
+}

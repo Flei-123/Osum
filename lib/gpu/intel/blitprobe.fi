@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import gpu.intel.ggtt
+
+export {
+    attr_of, tile_color, mark_color, poison, sample_x, sample_y, sample_color, pattern_mask, rect_mask, fill_mask, choose_view,
+    VARIANTS, ROUNDS, PATTERN_FULL, RECT_FULL, TILE_WIDTH, MARK_ROWS, VIEW_NONE, VIEW_A, VIEW_B
+}
+
+const VARIANTS: u64 = 4
+const ROUNDS: u64 = 2
+const SAMPLES: u64 = 6
+const PATTERN_FULL: u64 = 0x3f
+const RECT_FULL: u64 = 0x1f
+const TILE_WIDTH: u64 = 96
+const MARK_ROWS: u64 = 48
+const PIXEL_BYTES: u64 = 4
+const TAG_SHIFT: u64 = 24
+const TILE_RGB: u64 = 0x00ffff
+const MARK_RGB: u64 = 0xff00ff
+const POISON_BASE: u64 = 0xdead0000
+const PIXEL_MASK: u64 = 0xffffffff
+const VIEW_NONE: u64 = 0
+const VIEW_A: u64 = 1
+const VIEW_B: u64 = 2
+
+fn attr_of(variant: u64) -> u64 {
+    if variant == 1 {
+        return ggtt.ATTR_UNCACHED
+    }
+    if variant == 2 {
+        return ggtt.ATTR_WRITE_THROUGH
+    }
+    if variant == 3 {
+        return ggtt.ATTR_WRITE_BACK
+    }
+    return ggtt.ATTR_DEFAULT
+}
+
+fn tile_color(tag: u64) -> u64 {
+    return ((tag + 1) << TAG_SHIFT) | TILE_RGB
+}
+
+fn mark_color(tag: u64) -> u64 {
+    return ((tag + 1) << TAG_SHIFT) | MARK_RGB
+}
+
+fn poison(tag: u64) -> u64 {
+    return POISON_BASE | tag
+}
+
+fn is_tile_sample(k: u64) -> bool {
+    return k != 2 && k != 5
+}
+
+fn sample_x(k: u64, width: u64) -> u64 {
+    let half: u64 = width / 2
+    if k == 1 {
+        return TILE_WIDTH - 1
+    }
+    if k == 2 {
+        return TILE_WIDTH
+    }
+    if k == 3 {
+        return half
+    }
+    if k == 4 {
+        return half + TILE_WIDTH - 1
+    }
+    if k == 5 {
+        return half + TILE_WIDTH
+    }
+    return 0
+}
+
+fn sample_y(k: u64) -> u64 {
+    if k == 1 || k == 4 {
+        return MARK_ROWS - 1
+    }
+    return 0
+}
+
+fn sample_color(k: u64, tag: u64) -> u64 {
+    if is_tile_sample(k) {
+        return tile_color(tag)
+    }
+    return mark_color(tag)
+}
+
+fn matches(reader: fn(u64) -> u64, off: u64, color: u64) -> bool {
+    return (reader(off) & PIXEL_MASK) == color
+}
+
+fn pattern_mask(reader: fn(u64) -> u64, pitch: u64, width: u64, tag: u64) -> u64 {
+    var mask: u64 = 0
+    var k: u64 = 0
+    while k < SAMPLES {
+        let off: u64 = sample_y(k) * pitch + sample_x(k, width) * PIXEL_BYTES
+        if matches(reader, off, sample_color(k, tag)) {
+            mask = mask | (1 << k)
+        }
+        k = k + 1
+    }
+    return mask
+}
+
+fn rect_mask(reader: fn(u64) -> u64, pitch: u64, x: u64, y: u64, w: u64, h: u64, color: u64) -> u64 {
+    var mask: u64 = 0
+    if matches(reader, y * pitch + x * PIXEL_BYTES, color) {
+        mask = mask | 1
+    }
+    if matches(reader, y * pitch + (x + w - 1) * PIXEL_BYTES, color) {
+        mask = mask | 2
+    }
+    if matches(reader, (y + h - 1) * pitch + x * PIXEL_BYTES, color) {
+        mask = mask | 4
+    }
+    if matches(reader, (y + h - 1) * pitch + (x + w - 1) * PIXEL_BYTES, color) {
+        mask = mask | 8
+    }
+    if matches(reader, (y + h / 2) * pitch + (x + w / 2) * PIXEL_BYTES, color) {
+        mask = mask | 16
+    }
+    return mask
+}
+
+fn fill_mask(reader: fn(u64) -> u64, pitch: u64, tag: u64) -> u64 {
+    return rect_mask(reader, pitch, 0, 0, TILE_WIDTH, MARK_ROWS, tile_color(tag))
+}
+
+fn choose_view(mask_a: u64, mask_b: u64, full: u64) -> u64 {
+    if mask_a == full {
+        return VIEW_A
+    }
+    if mask_b == full {
+        return VIEW_B
+    }
+    return VIEW_NONE
+}

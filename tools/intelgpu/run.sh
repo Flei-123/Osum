@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank ppgtt flipdone pace modelist outputs rcsbatch rcsrun; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank ppgtt flipdone pace modelist outputs rcsbatch rcsrun; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -100,6 +100,7 @@ run_oracle vblank tools/intelgpu/vblank.fi 33
 run_oracle ppgtt tools/intelgpu/ppgtt.fi 91
 run_oracle display tools/intelgpu/display.fi 140
 run_oracle rcsrun tools/intelgpu/rcsrun.fi 68
+run_oracle probe tools/intelgpu/probe.fi 77
 
 ORACLE=tools/intelgpu/oracle.fi
 
@@ -190,8 +191,8 @@ mutate pte_base      ggtt   's/GGTT_BASE_OFFSET: u64 = 0x800000/GGTT_BASE_OFFSET
 mutate pte_stride    ggtt   's/PTE_BYTES: u64 = 8$/PTE_BYTES: u64 = 4/'
 mutate ggtt_noalign  ggtt   's/if (ggtt_off \& PAGE_MASK) != 0 || (phys \& PAGE_MASK) != 0 {/if false {/'
 mutate ggtt_nolimit  ggtt   's/pages > MAX_PAGES {/false {/'
-mutate ggtt_noverify ggtt   's/if !mapped_linear(rd64, ggtt_off, phys, pages) {/if false {/'
-mutate ggtt_phys_adv ggtt   's/pte_encode(phys + i \* PAGE_SIZE))$/pte_encode(phys))/'
+mutate ggtt_noverify ggtt   's/if !mapped_linear_attr(rd64, ggtt_off, phys, pages, attr) {/if false {/'
+mutate ggtt_phys_adv ggtt   's/pte_encode_attr(phys + i \* PAGE_SIZE, attr))$/pte_encode_attr(phys, attr))/'
 mutate ggtt_zero     ggtt   's/if pages == 0 || pages > MAX_PAGES {/if pages > MAX_PAGES {/'
 mutate dbuf_nofront  dbuf   's/if !ggtt.mapped_linear(rd64, front_off, front_phys, pages) {/if false {/'
 mutate dbuf_overlap  dbuf   's/if back_off < front_off + pages \* ggtt.PAGE_SIZE \&\& front_off < back_off + pages \* ggtt.PAGE_SIZE {/if false {/'
@@ -432,7 +433,60 @@ mutate rr_op        rcsrun   's/OP_BATCH_BUFFER_START: u64 = 0x31/OP_BATCH_BUFFE
 mutate rr_fw        rcsrun   's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_RENDER, engregs.FORCEWAKE_ACK_RENDER)$//'
 mutate rr_hi        rcsrun   's/octets.st32(out, 8, ggtt >> ADDR_HIGH_SHIFT)/octets.st32(out, 8, 0)/'
 mutate rr_rcs_base  engregs  's/RCS_BASE: u64 = 0x2000/RCS_BASE: u64 = 0x2400/'
+ORACLE=tools/intelgpu/probe.fi
+mutate pat_lo ppat 's/BDW_LO: u64 = 0x000e0d07/BDW_LO: u64 = 0x000e0d06/'
+mutate pat_hi ppat 's/BDW_HI: u64 = 0x3f2f1f0f/BDW_HI: u64 = 0x3f2f1f0e/'
+mutate pat_split ppat 's/ENTRIES_PER_REG: u64 = 4/ENTRIES_PER_REG: u64 = 3/'
+mutate pat_type ppat 's/TYPE_MASK: u64 = 3/TYPE_MASK: u64 = 7/'
+mutate pat_range ppat 's/if index >= ENTRIES {/if false {/'
+mutate pat_write_hi ppat 's/return off == HI \&\& value == BDW_HI/return off == HI/'
+mutate pat_write_lo ppat 's/        return value == BDW_LO/        return true/'
+mutate pat_uc ppat 's/TYPE_UC: u64 = 0/TYPE_UC: u64 = 1/'
+mutate pat_off ppat 's/LO: u64 = 0x40e0/LO: u64 = 0x40e8/'
+mutate gtattr_attr_mask ggtt 's/PTE_ATTR_MASK: u64 = 0x98/PTE_ATTR_MASK: u64 = 0x18/'
+mutate gtattr_attr_uc ggtt 's/ATTR_UNCACHED: u64 = 0x18/ATTR_UNCACHED: u64 = 0x08/'
+mutate gtattr_attr_wb ggtt 's/ATTR_WRITE_BACK: u64 = 0x80/ATTR_WRITE_BACK: u64 = 0x20/'
+mutate gtattr_flush_reg ggtt 's/FLUSH_CNTL: u64 = 0x101008/FLUSH_CNTL: u64 = 0x101004/'
+mutate gtattr_flush_en ggtt 's/FLUSH_EN: u64 = 1/FLUSH_EN: u64 = 0/'
+mutate gtattr_default ggtt 's/    return pte_encode_attr(phys, ATTR_DEFAULT)/    return pte_encode_attr(phys, ATTR_UNCACHED)/'
+mutate bprobe_attr_uc blitprobe 's/        return ggtt.ATTR_UNCACHED/        return ggtt.ATTR_WRITE_THROUGH/'
+mutate bprobe_tile_rgb blitprobe 's/TILE_RGB: u64 = 0x00ffff/TILE_RGB: u64 = 0x00fffe/'
+mutate bprobe_mark_rgb blitprobe 's/MARK_RGB: u64 = 0xff00ff/MARK_RGB: u64 = 0xff00fe/'
+mutate bprobe_poison blitprobe 's/POISON_BASE: u64 = 0xdead0000/POISON_BASE: u64 = 0xdead0100/'
+mutate bprobe_tag blitprobe 's/TAG_SHIFT: u64 = 24/TAG_SHIFT: u64 = 23/'
+mutate bprobe_sample_x blitprobe 's/        return TILE_WIDTH - 1/        return TILE_WIDTH/'
+mutate bprobe_sample_y blitprobe 's/return MARK_ROWS - 1$/return MARK_ROWS/'
+mutate bprobe_tile_kind blitprobe 's/return k != 2 \&\& k != 5/return k != 2/'
+mutate bprobe_pat_bit blitprobe 's/mask = mask | (1 << k)/mask = mask | 1/'
+mutate bprobe_rect_mid blitprobe 's/mask = mask | 16/mask = mask | 8/'
+mutate bprobe_pick_a blitprobe 's/    if mask_a == full {/    if mask_b == full {/'
+mutate bprobe_pick_pref blitprobe 's/    if mask_a == full {/    if mask_a == full \&\& mask_b != full {/'
+mutate bprobe_variants blitprobe 's/VARIANTS: u64 = 4/VARIANTS: u64 = 3/'
+mutate bprobe_tile_w blitprobe 's/TILE_WIDTH: u64 = 96/TILE_WIDTH: u64 = 95/'
+mutate bprobe_rows blitprobe 's/MARK_ROWS: u64 = 48/MARK_ROWS: u64 = 47/'
 ORACLE=tools/intelgpu/oracle.fi
+
+GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}
+if [ -x "$GPUEU_BIN/i965_asm" ] && [ -x "$GPUEU_BIN/i965_disasm" ]; then
+    for src in tools/gpueu/kernels/*.asm; do
+        name=$(basename "$src" .asm)
+        if bash tools/gpueu/asm.sh "$src" > "$T/eu-$name.hex" 2> "$T/eu-$name.err"; then
+            ok "eu kernel $name assembles and disassembles without invalid instructions"
+        else
+            bad "eu kernel $name does not assemble"; head -3 "$T/eu-$name.err"
+        fi
+        cmp -s "$T/eu-$name.hex" "tools/gpueu/kernels/$name.hex" \
+            && ok "eu kernel $name matches the frozen words" || bad "eu kernel $name differs from the frozen words"
+    done
+    printf 'bogus(8) g1<1>F\n' > "$T/eu-bad.asm"
+    bash tools/gpueu/asm.sh "$T/eu-bad.asm" > /dev/null 2>&1 \
+        && bad "control eu_bad: a broken kernel was accepted" || ok "control eu_bad: a broken kernel is refused"
+    sed 's/0x3f800000F/0x3f800001F/' tools/gpueu/kernels/ps_solid.asm > "$T/eu-mut.asm"
+    bash tools/gpueu/asm.sh "$T/eu-mut.asm" 2>/dev/null | cmp -s - tools/gpueu/kernels/ps_solid.hex \
+        && bad "control eu_mut: a changed immediate keeps the frozen words" || ok "control eu_mut: a changed immediate changes the words"
+else
+    printf '  SKIP  eu toolchain not found in %s\n' "$GPUEU_BIN"
+fi
 
 echo "INTELGPU: $pass passed, $fail failed"
 [ "$fail" = 0 ]

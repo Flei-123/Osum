@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 export {
-    pte_encode, pte_offset, pte_phys, pte_valid, map_linear, unmap_range, mapped_linear,
-    G_OK, G_ARG, G_VERIFY, GGTT_BASE_OFFSET, PAGE_SIZE, PTE_BYTES, PTE_VALID, MAX_PAGES
+    pte_encode, pte_encode_attr, pte_offset, pte_phys, pte_valid, map_linear, map_linear_attr, unmap_range, mapped_linear, mapped_linear_attr, invalidate,
+    G_OK, G_ARG, G_VERIFY, GGTT_BASE_OFFSET, PAGE_SIZE, PTE_BYTES, PTE_VALID, MAX_PAGES,
+    ATTR_DEFAULT, ATTR_UNCACHED, ATTR_WRITE_THROUGH, ATTR_WRITE_BACK, FLUSH_CNTL, FLUSH_EN
 }
 
 const G_OK: u64 = 0
@@ -15,9 +16,20 @@ const PTE_VALID: u64 = 1
 const PTE_PHYS_MASK: u64 = 0x7ffffff000
 const MAX_PAGES: u64 = 4096
 const MAX_GGTT_BYTES: u64 = 0x100000000
+const PTE_ATTR_MASK: u64 = 0x98
+const ATTR_DEFAULT: u64 = 0
+const ATTR_UNCACHED: u64 = 0x18
+const ATTR_WRITE_THROUGH: u64 = 0x10
+const ATTR_WRITE_BACK: u64 = 0x80
+const FLUSH_CNTL: u64 = 0x101008
+const FLUSH_EN: u64 = 1
+
+fn pte_encode_attr(phys: u64, attr: u64) -> u64 {
+    return (phys & PTE_PHYS_MASK) | PTE_VALID | (attr & PTE_ATTR_MASK)
+}
 
 fn pte_encode(phys: u64) -> u64 {
-    return (phys & PTE_PHYS_MASK) | PTE_VALID
+    return pte_encode_attr(phys, ATTR_DEFAULT)
 }
 
 fn pte_valid(pte: u64) -> bool {
@@ -45,13 +57,13 @@ fn range_ok(ggtt_off: u64, phys: u64, pages: u64) -> bool {
     return true
 }
 
-fn mapped_linear(rd64: fn(u64) -> u64, ggtt_off: u64, phys: u64, pages: u64) -> bool {
+fn mapped_linear_attr(rd64: fn(u64) -> u64, ggtt_off: u64, phys: u64, pages: u64, attr: u64) -> bool {
     if !range_ok(ggtt_off, phys, pages) {
         return false
     }
     var i: u64 = 0
     while i < pages {
-        if rd64(pte_offset(ggtt_off + i * PAGE_SIZE)) != pte_encode(phys + i * PAGE_SIZE) {
+        if rd64(pte_offset(ggtt_off + i * PAGE_SIZE)) != pte_encode_attr(phys + i * PAGE_SIZE, attr) {
             return false
         }
         i = i + 1
@@ -59,19 +71,31 @@ fn mapped_linear(rd64: fn(u64) -> u64, ggtt_off: u64, phys: u64, pages: u64) -> 
     return true
 }
 
-fn map_linear(rd64: fn(u64) -> u64, wr64: fn(u64, u64) -> u64, ggtt_off: u64, phys: u64, pages: u64) -> u64 {
+fn mapped_linear(rd64: fn(u64) -> u64, ggtt_off: u64, phys: u64, pages: u64) -> bool {
+    return mapped_linear_attr(rd64, ggtt_off, phys, pages, ATTR_DEFAULT)
+}
+
+fn map_linear_attr(rd64: fn(u64) -> u64, wr64: fn(u64, u64) -> u64, ggtt_off: u64, phys: u64, pages: u64, attr: u64) -> u64 {
     if !range_ok(ggtt_off, phys, pages) {
         return G_ARG
     }
     var i: u64 = 0
     while i < pages {
-        wr64(pte_offset(ggtt_off + i * PAGE_SIZE), pte_encode(phys + i * PAGE_SIZE))
+        wr64(pte_offset(ggtt_off + i * PAGE_SIZE), pte_encode_attr(phys + i * PAGE_SIZE, attr))
         i = i + 1
     }
-    if !mapped_linear(rd64, ggtt_off, phys, pages) {
+    if !mapped_linear_attr(rd64, ggtt_off, phys, pages, attr) {
         return G_VERIFY
     }
     return G_OK
+}
+
+fn map_linear(rd64: fn(u64) -> u64, wr64: fn(u64, u64) -> u64, ggtt_off: u64, phys: u64, pages: u64) -> u64 {
+    return map_linear_attr(rd64, wr64, ggtt_off, phys, pages, ATTR_DEFAULT)
+}
+
+fn invalidate(wr: fn(u64, u64) -> u64) {
+    let _r: u64 = wr(FLUSH_CNTL, FLUSH_EN)
 }
 
 fn unmap_range(wr64: fn(u64, u64) -> u64, scratch_phys: u64, ggtt_off: u64, pages: u64) -> u64 {
