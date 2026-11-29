@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import lib.kstate
+import drv.net.iwl
+import net.wlan_auto
+import net.wlan_reload
+
+export { step, recoveries, attempts_made }
+
+const BACKOFF_BASE_TICKS: u64 = 300
+const BACKOFF_MAX_SHIFT: u64 = 5
+const STABLE_TICKS: u64 = 3000
+
+static mut rc_recovering: u64 = 0
+static mut rc_attempts: u64 = 0
+static mut rc_total: u64 = 0
+static mut rc_next_at: u64 = 0
+static mut rc_ready_since: u64 = 0
+
+fn recoveries() -> u64 { return rc_total }
+
+fn attempts_made() -> u64 { return rc_attempts }
+
+fn schedule_next(ticks: u64) {
+    var shift: u64 = rc_attempts
+    if shift > BACKOFF_MAX_SHIFT {
+        shift = BACKOFF_MAX_SHIFT
+    }
+    rc_next_at = ticks + (BACKOFF_BASE_TICKS << shift)
+    rc_attempts = rc_attempts + 1
+}
+
+fn say_line(text: u64, n: u64) {
+    serial.puts(text)
+    serial.dec(n)
+    serial.nl()
+}
+
+fn restart_card(state: u64, ticks: u64) -> bool {
+    var s_go: [u8; 27] = "wlan: recover reload try \0\0"
+    say_line((&s_go[0]) as u64, rc_attempts + 1)
+    schedule_next(ticks)
+    return wlan_reload.retry(state) == 0
+}
+
+fn note_stable(ticks: u64) {
+    if rc_ready_since == 0 {
+        rc_ready_since = ticks
+    }
+    if rc_attempts != 0 && ticks >= rc_ready_since + STABLE_TICKS {
+        rc_attempts = 0
+    }
+}
+
+fn step(state: u64) -> bool {
+    var s_dead: [u8; 27] = "wlan: fw dead, recover n=\0\0"
+    let ticks: u64 = kstate.get(state, kstate.TICKS)
+    if wlan_auto.driver_ready() {
+        rc_recovering = 0
+        if !wlan_auto.fw_dead() {
+            note_stable(ticks)
+            return false
+        }
+        rc_ready_since = 0
+        if ticks < rc_next_at {
+            return false
+        }
+        say_line((&s_dead[0]) as u64, rc_total + 1)
+        rc_total = rc_total + 1
+        rc_recovering = 1
+        wlan_auto.recover_begin()
+        let _r: bool = restart_card(state, ticks)
+        return true
+    }
+    if rc_recovering == 0 || wlan_auto.driver_bound() || iwl.held_ready() {
+        return false
+    }
+    if (wlan_reload.state_word() & 0xFF) != 0 || ticks < rc_next_at {
+        return false
+    }
+    let _r2: bool = restart_card(state, ticks)
+    return true
+}

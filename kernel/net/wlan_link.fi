@@ -9,6 +9,7 @@ import net.wlan_rfkill
 import net.wlan_net
 import net.wlan_port
 import net.wlan_first
+import net.wlan_recover
 import net.netdev
 import net.netsvc
 import net.inet
@@ -84,6 +85,16 @@ fn wire(state: u64) {
     }
 }
 
+fn holds_wlan_address(state: u64) -> bool {
+    return wl_last_ip != 0 && inet.ip(state) == wl_last_ip
+}
+
+fn drop_stack_address(state: u64) {
+    if inet.ready(state) {
+        let _r: bool = inet.readdr(state, 0, 0, 0, 0, 0, 0)
+    }
+}
+
 fn unwire(state: u64) {
     let was_uplink: bool = wlan_is_uplink(state)
     wlan_port.set_link(state, false)
@@ -91,8 +102,9 @@ fn unwire(state: u64) {
     if netdev.uplink_kind() == netdev.KIND_WLAN {
         netdev.uplink_prefer(state, netdev.KIND_NONE)
     }
-    if was_uplink {
+    if was_uplink || holds_wlan_address(state) {
         hw.net_set(state, 0, 0, 0)
+        drop_stack_address(state)
     }
     wl_wired = 0
 }
@@ -103,7 +115,12 @@ fn task_body(state: u64, index: u64) {
         wlan_reload.service(state)
         wlan_rfkill.watch(state)
         wlan_first.step(state)
-        if wlan_auto.task_step(state) {
+        if wlan_recover.step(state) {
+            if wl_wired != 0 {
+                unwire(state)
+            }
+            sched.sleep_ticks(state, 1)
+        } else if wlan_auto.task_step(state) {
             if wl_wired == 0 { wire(state) }
             let w: u64 = wlan_auto.pump(state)
             if w != 0 {
