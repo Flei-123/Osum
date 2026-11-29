@@ -12,7 +12,7 @@
 #   * hot plug AFTER boot (usbhold window), unplug and replug in the same window
 # NEGATIVE CONTROLS: no gadget -> no driver line, no lease; unpatched wiring would show up as missing driver lines.
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-ncm ncm-multi android-rndis android-ncm hotplug replug none ch336 ch336-late ch336-nokick ch336-ecmfirst ch336-proc ch336-intr ch336-intr-only ch336-nochintr ch336-mute ch336-deaf-span ch336-alt1 ch336-alt1-nochalt ch336-alt1-nosetif ch336-hub ch336-2hc ch336-lasthc usbsum usbsum-none hubhot hubhot-norescan ch336-hub-replug ch336-hub-fast ch336-slowwake ch336-hub-cycles12 ch336-hub-cycles24 hubhot-nohubint ch336-hub-int ch336-hub-noint}"
+CASES="${*:-ncm ncm-multi android-rndis android-ncm hotplug replug none ch336 ch336-late ch336-nokick ch336-ecmfirst ch336-proc ch336-intr ch336-intr-only ch336-nochintr ch336-mute ch336-ctl-dead attach-fail-storm ch336-deaf-span ch336-alt1 ch336-alt1-nochalt ch336-alt1-nosetif ch336-hub ch336-2hc ch336-lasthc usbsum usbsum-none hubhot hubhot-norescan ch336-hub-replug ch336-hub-fast ch336-slowwake ch336-hub-cycles12 ch336-hub-cycles24 hubhot-nohubint ch336-hub-int ch336-hub-noint}"
 source "$HERE/tools/usbredir/common.sh"
 for c in $CASES; do
     case "$c" in
@@ -139,6 +139,25 @@ for c in $CASES; do
         chk chm "no link without a PHY" 'usb: ch336 link=down'
         grep -aq 'phy reads dropped=1$' "$T/chm.gadget" && ok "chm: driver stopped after one unanswered PHY read (blocked one 400 ms wait)" || bad "chm: driver kept sending PHY reads to a silent PHY"
         panics chm
+        ;;
+    ch336-ctl-dead)
+        GARGS="--phy-boot down --ctl-dead" BASEW="nokbd nosched vfs" QWAIT=60 run chz ch336 boot s_sum.sh
+        grep -aq 'vendor control dropped (dead)' "$T/chz.gadget" && ok "chz: gadget stopped answering vendor controls after the MAC config read" || bad "chz: gadget never went dead"
+        chk chz "bound to driver ch336" 'driver=ch336'
+        chk chz "bring-up reached the link wait with a dead chip" 'usb: ch336 link=down'
+        ms=$(grep -aoE 'usb: ch336 bringup ms=[0-9]+' "$T/chz.klar" | head -1 | grep -oE '[0-9]+$')
+        [ -n "$ms" ] && [ "$ms" -le "${CH336_DEAD_MAX_MS:-2500}" ] && ok "chz: attach blocked the driver $ms ms (limit ${CH336_DEAD_MAX_MS:-2500})" || bad "chz: attach blocked ${ms:-?} ms (limit ${CH336_DEAD_MAX_MS:-2500})"
+        panics chz
+        ;;
+    attach-fail-storm)
+        XWORDS="usbholdticks=3000" GARGS="--phy-boot down --mute-all --cycles 5 --gap-ms 700 --up-secs 3" BASEW="nokbd nosched vfs" run afs ch336 hot s_hubhot.sh
+        grep -aq 'all controls dropped=[1-9]' "$T/afs.gadget" && ok "afs: gadget never answered an enumeration request" || bad "afs: gadget answered"
+        n=$(grep -ac 'ATTACH-FAIL' "$T/afs.klar")
+        echo "        afs: $n attach failures in the window"
+        echo "$n" > "$T/afs.fails"
+        chk afs "a port that keeps failing is parked" 'port parked after repeated attach fail'
+        [ "$n" -le "${AFS_FAILS_MAX:-40}" ] && ok "afs: attach failures bounded ($n, limit ${AFS_FAILS_MAX:-40})" || bad "afs: attach failures unbounded ($n, limit ${AFS_FAILS_MAX:-40})"
+        panics afs
         ;;
     ch336-deaf-span)
         GARGS="--phy-boot down --phy-deaf" BASEW="nokbd nosched vfs" QWAIT=60 run chd ch336 boot s_sum.sh

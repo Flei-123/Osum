@@ -25,6 +25,8 @@ ap.add_argument('--phy-boot', default='down')
 ap.add_argument('--phy-deaf', action='store_true')
 ap.add_argument('--phy-mute', action='store_true')
 ap.add_argument('--phy-stuck', action='store_true')
+ap.add_argument('--ctl-dead', action='store_true')
+ap.add_argument('--mute-all', action='store_true')
 ap.add_argument('--wire-ctl', default='')
 ap.add_argument('--intr', default='off')
 ap.add_argument('--bt', default='normal')
@@ -376,6 +378,13 @@ class Dev:
         if getattr(self, 'mute_t0', None) is not None:
             log('mute gap=%.3f' % (time.time() - self.mute_t0))
             self.mute_t0 = None
+        if A.mute_all:
+            self.mute_all_dropped = getattr(self, 'mute_all_dropped', 0) + 1
+            return
+        if A.ctl_dead and KIND == 'ch336' and getattr(self, 'mac_served', False) and rt in (0x40, 0xC0):
+            self.dead_dropped = getattr(self, 'dead_dropped', 0) + 1
+            log('vendor control dropped (dead) rt=%02x req=%02x n=%d' % (rt, req, self.dead_dropped))
+            return
         if A.phy_mute and KIND == 'ch336' and rt == 0xC0 and req == 0x15:
             self.mute_dropped = getattr(self, 'mute_dropped', 0) + 1
             if self.mute_dropped == 1:
@@ -416,6 +425,8 @@ class Dev:
         if KIND == 'ch336':
             out = CH.control(rt, req, val, idx, data, ln)
             if out is not None:
+                if rt == 0xC0 and req == 0x11 and (val | (idx << 16)) == 0x40000700:
+                    self.mac_served = True
                 return self.ctl_reply(rid, h, 0, out)
         if HID is not None:
             out = HID.control(rt, req, val, idx, data, ln)
@@ -714,6 +725,10 @@ def main():
     log('stats tx=%d rx=%d ctrl=%d' % (STAT['tx'], STAT['rx'], d.n_ctrl))
     if A.phy_mute:
         log('phy reads dropped=%d' % getattr(d, 'mute_dropped', 0))
+    if A.mute_all:
+        log('all controls dropped=%d' % getattr(d, 'mute_all_dropped', 0))
+    if A.ctl_dead:
+        log('vendor controls dropped=%d' % getattr(d, 'dead_dropped', 0))
     if BT is not None:
         log('bt violations=%d commands=%d scanning=%d lescanning=%d leenables=%s links=%d' % (BT.violations, len(BT.cmds), int(BT.scanning), int(BT.le_scanning), ','.join(str(v) for v in BT.le_enables), len(BT.links)))
     if VN is not None:
