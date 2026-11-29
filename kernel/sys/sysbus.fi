@@ -443,9 +443,37 @@ fn do_audget(state: u64, field: u64) -> u64 {
     return r
 }
 
-fn do_audset(state: u64, field: u64, value: u64) -> u64 {
+fn slot_of_field(field: u64, value: u64) -> u64 {
+    if field == AS_SVOL || field == AS_SMUTE {
+        return value >> 8
+    }
+    return value
+}
+
+fn slot_field(field: u64) -> bool {
+    return field == AS_SVOL || field == AS_SMUTE || field == AS_CLOSE || field == AS_END
+}
+
+fn is_app_task(state: u64, me: u64) -> bool {
+    return policy.label_app(origin.at(state, me)) != 0
+}
+
+fn may_touch_slot(state: u64, me: u64, id: u64) -> bool {
+    if !is_app_task(state, me) {
+        return true
+    }
+    if id >= mix.MAX_STREAMS || !mix.is_open(state, id) {
+        return true
+    }
+    return owner_pid(state, mix.pid_of(state, id)) == owner_pid(state, me)
+}
+
+fn do_audset(state: u64, me: u64, field: u64, value: u64) -> u64 {
     if field == AS_WAITSPACE {
         return do_audwait(state, value)
+    }
+    if slot_field(field) && !may_touch_slot(state, me, slot_of_field(field, value)) {
+        return sysuser.neg(errno.E_ACCES)
     }
     let f: u64 = audio.hold(state)
     let r: u64 = audset_locked(state, field, value)
@@ -513,6 +541,9 @@ fn do_audwrite(state: u64, me: u64, src: u64, frames: u64) -> u64 {
 }
 
 fn do_audopen(state: u64, me: u64, hz: u64) -> u64 {
+    if !policy.label_allows(origin.at(state, me), policy.P_AUDIO_PLAY) {
+        return sysuser.neg(errno.E_ACCES)
+    }
     let f: u64 = audio.hold(state)
     let r: u64 = audopen_locked(state, me, hz)
     audio.drop(state, f)
@@ -520,6 +551,9 @@ fn do_audopen(state: u64, me: u64, hz: u64) -> u64 {
 }
 
 fn do_audsend(state: u64, me: u64, id: u64, src: u64, frames: u64) -> u64 {
+    if !policy.label_allows(origin.at(state, me), policy.P_AUDIO_PLAY) || !may_touch_slot(state, me, id) {
+        return sysuser.neg(errno.E_ACCES)
+    }
     let f: u64 = audio.hold(state)
     let t: u64 = audio.mark_write(state)
     let r: u64 = audsend_locked(state, me, id, src, frames)

@@ -32,6 +32,17 @@ import apprights.conf
 export { u_start }
 
 static mut mic_buf: [u8; 256] = [0 as u8; 256]
+static mut foreign_slot: u64 = 0
+
+const AUD_RATE_HZ: u64 = 48000
+const AUD_AS_CLOSE: u64 = 8
+const AUD_AS_SVOL: u64 = 10
+const AUD_SI_BASE: u64 = 4096
+const AUD_SI_VOLUME: u64 = 2
+const AUD_TEST_VOLUME: u64 = 20
+const TRY_AUDOPEN: u64 = 8
+const TRY_SLOT_OWN: u64 = 9
+const TRY_SLOT_FOREIGN: u64 = 10
 
 fn code_of(r: u64) -> u64 {
     return 0 -% r
@@ -517,6 +528,34 @@ fn child_trygrant(app: u64) -> u64 {
     return 0
 }
 
+fn try_audio_own(which: u64) -> u64 {
+    let id: u64 = ulib.sys(kcall.SYS_OSUM_AUDOPEN, AUD_RATE_HZ, 0, 0)
+    if errno.is_error(id) {
+        return id
+    }
+    var r: u64 = 0
+    if which == TRY_SLOT_OWN {
+        r = ulib.sys(kcall.SYS_OSUM_AUDSET, AUD_AS_SVOL, (id << 8) | AUD_TEST_VOLUME, 0)
+    }
+    let _c: u64 = ulib.sys(kcall.SYS_OSUM_AUDSET, AUD_AS_CLOSE, id, 0)
+    return r
+}
+
+fn try_slot_foreign(tapp: u64) -> u64 {
+    var s_vol: [u8; 18] = "try: foreign vol=\0"
+    let id: u64 = ulib.sys(kcall.SYS_OSUM_AUDOPEN, AUD_RATE_HZ, 0, 0)
+    if errno.is_error(id) {
+        return 1
+    }
+    foreign_slot = id
+    let rc: u64 = run_child(tapp, TRY_SLOT_FOREIGN)
+    ulib.say((&s_vol[0]) as u64)
+    ulib.sayu(ulib.sys(kcall.SYS_OSUM_AUDGET, AUD_SI_BASE + id * 16 + AUD_SI_VOLUME, 0, 0))
+    ulib.nl()
+    let _c: u64 = ulib.sys(kcall.SYS_OSUM_AUDSET, AUD_AS_CLOSE, id, 0)
+    return rc
+}
+
 // which: 2 clipboard.read, 3 clipboard.write, 4 notify, 5 audio.play, 6 net (prints the network view of the child)
 fn child_try(app: u64, which: u64) -> u64 {
     var s_lab: [u8; 11] = "try: label\0"
@@ -554,6 +593,12 @@ fn child_try(app: u64, which: u64) -> u64 {
     }
     if which == 5 {
         r = ulib.sys(kcall.SYS_OSUM_AUDWRITE, (&mic_buf[0]) as u64, 1, 0)
+    }
+    if which == TRY_AUDOPEN || which == TRY_SLOT_OWN {
+        r = try_audio_own(which)
+    }
+    if which == TRY_SLOT_FOREIGN {
+        r = ulib.sys(kcall.SYS_OSUM_AUDSET, AUD_AS_SVOL, (foreign_slot << 8) | AUD_TEST_VOLUME, 0)
     }
     if errno.is_error(r) && code_of(r) == 13 {
         ulib.say((&s_den[0]) as u64)
@@ -940,6 +985,18 @@ fn u_start(args: u64) -> u64 {
         var w_notify: [u8; 7] = "notify\0"
         var w_audio: [u8; 6] = "audio\0"
         var w_net: [u8; 4] = "net\0"
+        var w_audopen: [u8; 8] = "audopen\0"
+        var w_slotown: [u8; 8] = "slotown\0"
+        var w_slotfor: [u8; 12] = "slotforeign\0"
+        if ulib.streq(what, (&w_audopen[0]) as u64) {
+            return run_child(tapp, TRY_AUDOPEN)
+        }
+        if ulib.streq(what, (&w_slotown[0]) as u64) {
+            return run_child(tapp, TRY_SLOT_OWN)
+        }
+        if ulib.streq(what, (&w_slotfor[0]) as u64) {
+            return try_slot_foreign(tapp)
+        }
         if ulib.streq(what, (&w_clipr[0]) as u64) {
             return run_child(tapp, 2)
         }
