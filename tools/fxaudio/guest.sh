@@ -8,7 +8,7 @@ echo 'user_pref("browser.dom.window.dump.enabled", true);' >> /tmp/p/user.js
 echo 'user_pref("media.autoplay.blocking_policy", 0);' >> /tmp/p/user.js
 echo 'user_pref("media.block-autoplay-until-in-foreground", false);' >> /tmp/p/user.js
 echo "FXA begin firefox --headless WebAudio page"
-/usr/bin/firefox --headless --profile /tmp/p 'data:text/html,<script>var c=new AudioContext();dump("FXA ctx "+c.state+"\\n");c.onstatechange=function(){dump("FXA state "+c.state+"\\n")};var o=c.createOscillator();var g=c.createGain();g.gain.value=0.5;o.connect(g);g.connect(c.destination);o.start();setInterval(function(){dump("FXA tick "+c.state+" "+c.currentTime+"\\n")},5000)</script>' &
+/usr/bin/firefox --headless --profile /tmp/p 'data:text/html,<script>var c=new AudioContext();dump("FXA ctx "+c.state+"\n");c.onstatechange=function(){dump("FXA state "+c.state+"\n")};var o=c.createOscillator();var g=c.createGain();g.gain.value=0.5;o.connect(g);g.connect(c.destination);o.start();setInterval(function(){dump("FXA tick "+c.state+" "+c.currentTime+"\n")},5000)</script>' &
 FXPID=$!
 echo "FXA firefox pid=$FXPID"
 /alsa/mixwatch ${FXA_WATCH_S:-150}
