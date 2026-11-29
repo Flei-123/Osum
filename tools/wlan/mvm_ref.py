@@ -39,7 +39,7 @@ preq = struct.pack('<HHHHHHHH', 0, 24, 24, 6, 30, 4, 34, 6) + buf
 sched = struct.pack('<HBBHBB', 0, 1, 0, 0, 0, 0)
 tail = sched + struct.pack('<HH', 0, 0) + preq + (bytes([0, 4]) + b'HPAP').ljust(34, b'\0') + bytes(34 * 19)
 out['srq'] = hdr(0x0d, 0, 13) + head + chcfg + tail
-head7 = struct.pack('<IIIHBB', 2, 5, 0, 0x20 | 0x40, 0, 0) + struct.pack('<BBBBBB', 10, 110, 44, 2, 10, 0) + struct.pack('<HIIIII', 300, 50, 50, 120, 120, 6) + struct.pack('<BBH', 1, 3, 0)
+head7 = struct.pack('<IIIHBB', 2, 5, 6, 0x20 | 0x40, 0, 0) + struct.pack('<BBBBBB', 10, 110, 44, 2, 10, 0) + struct.pack('<HIIIII', 300, 50, 50, 120, 120, 6) + struct.pack('<BBH', 1, 3, 0)
 assert len(head7) == 48
 out['sr7'] = hdr(0x0d, 0, 16) + head7 + chcfg + tail
 out['sab'] = hdr(0x0e, 0, 14) + struct.pack('<II', 5, 0)

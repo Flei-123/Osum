@@ -72,7 +72,6 @@ Total: 683
 | `deskrot180` | vmode.fi |  |  |
 | `deskrot270` | vmode.fi |  |  |
 | `deskrot90` | vmode.fi | rotinput | W-K input follows the output rotation (tablet/touch + relative mouse at deskrot90/180/270, click on the rotated Start button); counter-probe = tree with only th |
-| `dhcp` | bootargs.fi | usbreplug, netlife |  |
 | `dirindexaudit` | bootwords_store.fi |  |  |
 | `disp` | vmode.fi |  |  |
 | `dispback` | vmode.fi |  |  |
@@ -241,6 +240,7 @@ Total: 683
 | `iwloldtxq` | bootwords_net.fi |  |  |
 | `iwloldtype` | bootwords_store.fi |  |  |
 | `iwlrt=` | bootwords_store.fi |  |  |
+| `iwlscanassert` | bootwords_net.fi |  |  |
 | `jarvis` | bootargs.fi | jsigheal |  |
 | `jrnlfmt` | bootargs.fi |  |  |
 | `k13run` | bootargs.fi |  |  |
@@ -303,7 +303,7 @@ Total: 683
 | `nicnoirq` | hw.fi |  |  |
 | `nicself` | hw.fi |  |  |
 | `nictab` | hw.fi |  |  |
-| `nip=` | hw.fi |  |  |
+| `nip=` | hw.fi | netd | network manager (saved wlan network joins without a password, missing or unusable one reports wlan-needs-password): boots without nip= and gets a lease from /et |
 | `noac97` | bootwords_store.fi |  |  |
 | `noacpi` | bootargs.fi |  |  |
 | `noacpiev` | bootargs.fi |  |  |
@@ -349,7 +349,6 @@ Total: 683
 | `nodeferfree` | bootwords_store.fi |  |  |
 | `nodemand` | bootargs.fi |  |  |
 | `nodevfs` | bootargs.fi |  |  |
-| `nodhcp` | bootargs.fi |  |  |
 | `nodhcpd` | netmon.fi |  |  |
 | `nodiff` | fbpanel.fi | vboxlag |  |
 | `nodirty` | bootargs.fi |  |  |
@@ -415,6 +414,7 @@ Total: 683
 | `nomsc` | bootargs.fi |  |  |
 | `nomsix` | hw.fi |  |  |
 | `nonat` | netmon.fi |  |  |
+| `nonet` | words_net.fi |  |  |
 | `nonetmon` | netmon.fi |  |  |
 | `nonpt` | hv.fi |  |  |
 | `nonvmemany` | bootwords_store.fi | nvmemany | NVMe reads go through the read-ahead cache and stream with up to 8 sectors per command by default; counter-proof = same kernel with word nonvmemany (one command |
@@ -555,7 +555,7 @@ Total: 683
 | `serholdsti` | bootwords_store.fi |  |  |
 | `serpoll` | sercon.fi |  |  |
 | `serwiden` | bootwords_store.fi |  |  |
-| `settings` | bootargs.fi | deskctx, palette, popesc, textfit |  |
+| `settings` | bootargs.fi | deskctx, palette, popesc, qsnetwifi | control center network page against the fake 8265 test bed (kernel built with testbed on): pick, password rules, bad password, picking the saved network keeps i |
 | `shabench` | bootargs.fi |  |  |
 | `share` | netmon.fi | smb, licenses, idlepower | counter-proofs |
 | `shatest` | bootargs.fi |  |  |

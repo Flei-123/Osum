@@ -11,6 +11,7 @@ MOUSE_LINE = re.compile(r'hidev: mouse 0x([0-9a-f]+) x=0x([0-9a-f]+) y=0x([0-9a-
 DESC_LINE = re.compile(r'^desc: (.*)$', re.M)
 HEX_BYTE = re.compile(r'0x([0-9a-f]{2})')
 HIDDESC_HEAD = re.compile(r'^hiddesc (\d+) slot=(\d+) vid=0x([0-9a-f]+) pid=0x([0-9a-f]+) kind=(\d+) len=(\d+) fields=(\d+) hasid=(\d) ok=(\d)', re.M)
+UEVENT = re.compile(r'^uevent: (\d+) add class=input bus=usb ids=10c4:0005 path=([0-9a-f]{8}) arg=(\d+)', re.M)
 WHEELS = re.compile(r'hid keys=(\d+) moves=(\d+) wheels=(\d+)')
 
 results = []
@@ -32,8 +33,28 @@ def descriptor_bytes(text):
     return bytes(out)
 
 
-def main(name, path):
+def check_uevent(label, text, want_hub):
+    events = UEVENT.findall(text)
+    check('%s: input add uevent for 10c4:0005 (%d)' % (label, len(events)), len(events) >= 1)
+    if not events:
+        return
+    route = int(events[0][1], 16) & 0xFFFFF
+    port = int(events[0][1], 16) >> 20
+    check('%s: uevent path %s' % (label, 'goes through a hub' if want_hub else 'is the root port'),
+          (route != 0) == want_hub and port >= 1, 'port=%d route=0x%x' % (port, route))
+
+
+def main_nousb(label, text):
+    check('%s: no input uevent without the USB driver' % label, UEVENT.search(text) is None)
+    check('%s: no hid device listed' % label, HIDDESC_HEAD.search(text) is None)
+
+
+def main(name, path, label):
     text = open(path, errors='replace').read()
+    if label.endswith('_nousb'):
+        main_nousb(label, text)
+        return
+    check_uevent(label, text, '_hub' in label)
     desc_fn, _, has_wheel, steps = hidmodel.SPEC[name]
     reports, expect = hidmodel.build_reports(name)
     got = mouse_packets(text)
@@ -59,6 +80,6 @@ def main(name, path):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else sys.argv[1])
     failed = results.count(False)
     sys.exit(1 if failed else 0)
