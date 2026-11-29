@@ -41,6 +41,7 @@ r=$(grep -oE 'rms=[0-9]+' "$D/wav.chk" | grep -oE '[0-9]+$'); t=$(grep -oE 'tone
 cat "$D/wav.chk"
 [ -n "$r" ] && [ "$r" -gt 1000 ] && ck "HDA capture holds sound (rms=$r)" ok || ck "HDA capture holds sound (rms=${r:-none})" no
 [ -n "$t" ] && [ -n "$r" ] && [ "$t" -gt $((r * 6 / 10)) ] && ck "capture is the 440 Hz tone (tone=$t of rms=$r)" ok || ck "capture is the 440 Hz tone (tone=${t:-none})" no
+if [ -z "${FXA_NO_COUNTER:-}" ]; then
 guest_run alpine /root/fxhp/fx-root/usr/lib/libasound.so.2.0.0
 S2="$D/alpine/ser.clean"
 grep -a '^MIX DONE' "$S2"
@@ -48,5 +49,6 @@ grep -aq '^MIX DONE streams=0' "$S2" && ck "counter-proof: Alpine libasound open
 python3 -I tools/fxaudio/wavtone.py "$D/alpine.wav" > "$D/wav2.chk" 2>&1
 r2=$(grep -oE 'rms=[0-9]+' "$D/wav2.chk" | grep -oE '[0-9]+$')
 [ -n "$r2" ] && [ "$r2" -lt 50 ] && ck "counter-proof: Alpine libasound leaves the capture silent (rms=$r2)" ok || ck "counter-proof: Alpine libasound leaves the capture silent (rms=${r2:-none})" no
+fi
 echo "FXAUDIO: $pass ok, $fail failed"
 [ "$fail" -eq 0 ]
