@@ -140,6 +140,8 @@ warte 2
 taste delete
 warte 4
 foto 07-deleted
+klick 48,58
+warte 2
 doppel 48,58
 warte 6
 EOT
