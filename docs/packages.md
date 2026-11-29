@@ -193,7 +193,9 @@ A bundle in `/apps/<name>.osp` (or `.prog`) may carry an `INITTAB` file. `init` 
 
 ## Store classes (lib/store/sysclass.fi)
 
-- system-essential: taskmgr, settings, explorer, terminal, store, calc, lock, trashbin, installer, glogin, desktop, taskbar, launcher. Listed under System, never removable.
-- system-optional: zip, viewer, snip, charmap, cliphist, massren, storage, widgets, edit, editor, nedit, welcome, pdfview, vplay. Listed under System, removable.
-- dev: top, netview, netmon, themetest, widgetdemo, firnc. Hidden from every Store page (dev profile only).
-- Any other name is a normal app. Change the lists only in `lib/store/sysclass.fi`; `bash tools/storetabs/run.sh` checks them with mutants.
+- system-essential: taskmgr, settings, explorer, terminal, store, calc, lock, trashbin, installer, glogin, desktop, taskbar, launcher, run, osk, welcome, widgets, disks, social. Listed only under System, never removable, never in search, All or Programs.
+- system-optional: snip, charmap, cliphist, viewer, pdfview, vplay, vault, editor, nedit, xremote, storage. Listed only under System, removable, never in search, All or Programs.
+- dev (hidden from every Store page): top, netview, netmon, themetest, widgetdemo, firnc, zip, edit, massren, linuxrt (runtime, only pulled in as a dependency).
+- featured (ranked first): certus, firefox.
+- Real apps (everything else): certus, firefox, mousepad, galculator, zathura, foot, ArtCraft, games, office.
+- Search skips system parts unless the System or Updates page is open. Change the lists only in `lib/store/sysclass.fi`; `bash tools/storetabs/run.sh` checks them with mutants.
