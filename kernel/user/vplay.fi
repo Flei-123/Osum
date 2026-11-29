@@ -13,6 +13,7 @@ import libc.clockapi
 import vplay.vpmedia
 import vplay.vpaudio
 import vplay.vpclock
+import vplay.vpbar
 import fuiapp.host.hwindow
 
 const K_IMG: u64 = 9001
@@ -21,7 +22,14 @@ const K_BACK: u64 = 9003
 const K_FWD: u64 = 9004
 const K_SEEK: u64 = 9005
 
-const SEEK_STEP_MS: u64 = 1000
+const SEEK_STEP_MS: u64 = 10000
+const VIDEO_BACKDROP: u64 = 0x000000
+const SKIP_SIZE: u64 = 44
+const PLAY_SIZE: u64 = 52
+const MIN_VIDEO_W: u64 = 160
+const MIN_VIDEO_H: u64 = 120
+const CHROME_W: u64 = 24
+const CHROME_H: u64 = 120
 const UI_TICK_MS: u64 = 200
 const WALLCHECK_MS: u64 = 500
 const WAIT_SLEEP_MS: u64 = 1
@@ -48,6 +56,7 @@ static mut arg_gap: [u8; 3] = "-g\0"
 static mut arg_stall: [u8; 3] = "-w\0"
 
 static mut s_time: [u8; 40] = [0 as u8; 40]
+static mut s_total: [u8; 20] = [0 as u8; 20]
 static mut s_status: [u8; 96] = [0 as u8; 96]
 
 static mut s_state: u64 = 0
@@ -103,11 +112,10 @@ fn put_clock(ms: u64, at: u64) -> u64 {
 }
 
 fn time_text(pos_ms: u64, dur_ms: u64) {
-    var p: u64 = put_clock(pos_ms, 0)
-    p = put_char(32 as u8, p)
-    p = put_char(47 as u8, p)
-    p = put_char(32 as u8, p)
-    p = put_clock(dur_ms, p)
+    let q: u64 = put_clock(dur_ms, 0)
+    s_time[q as usize] = 0 as u8
+    let _c: u64 = ulib.strncpy((&s_total[0 as usize]) as u64, (&s_time[0 as usize]) as u64, 19)
+    let p: u64 = put_clock(pos_ms, 0)
     s_time[p as usize] = 0 as u8
 }
 
@@ -131,27 +139,41 @@ fn state_text() -> u64 {
 
 fn build() {
     let col: usize = fuiscene.root()
-    var w: u64 = fuiscene.width()
-    var h: u64 = fuiscene.height()
-    if w > 24 { w = w - 24 } else { w = 160 }
-    if h > 110 { h = h - 110 } else { h = 120 }
+    fuiscene.set_gap(col, 6)
+    var w: u64 = MIN_VIDEO_W
+    var h: u64 = MIN_VIDEO_H
+    if fuiscene.width() > w + CHROME_W { w = fuiscene.width() - CHROME_W }
+    if fuiscene.height() > h + CHROME_H { h = fuiscene.height() - CHROME_H }
     let im: usize = fuiscene.image(col, K_IMG, w, h)
+    fuiscene.image_backdrop(K_IMG, VIDEO_BACKDROP)
     fuiscene.set_grow(im, 1)
-    let bar: usize = fuiscene.row(col)
-    fuiscene.set_gap(bar, 8)
-    let b0: usize = fuiscene.button(bar, msg.get(state_text()), K_PLAY)
-    fuiscene.set_noshrink(b0)
-    fuiscene.set_size(b0, 96, 36)
-    let b1: usize = fuiscene.button(bar, msg.get((&k_back[0 as usize]) as u64), K_BACK)
-    fuiscene.set_noshrink(b1)
-    fuiscene.set_size(b1, 72, 36)
-    let b2: usize = fuiscene.button(bar, msg.get((&k_fwd[0 as usize]) as u64), K_FWD)
-    fuiscene.set_noshrink(b2)
-    fuiscene.set_size(b2, 72, 36)
-    let sl: usize = fuiscene.slider(bar, K_SEEK, 240, s_slider_set)
+    build_seek_row(col)
+    build_control_row(col)
+    if !s_loaded || s_failed {
+        let _s: usize = fuiscene.label_muted(col, (&s_status[0 as usize]) as u64)
+    }
+}
+
+fn build_seek_row(col: usize) {
+    let row: usize = fuiscene.row(col)
+    fuiscene.set_gap(row, 10)
+    let _a: usize = fuiscene.label(row, (&s_time[0 as usize]) as u64)
+    let sl: usize = fuiscene.slider(row, K_SEEK, 240, s_slider_set)
     fuiscene.set_grow(sl, 1)
-    let _t: usize = fuiscene.label(bar, (&s_time[0 as usize]) as u64)
-    let _s: usize = fuiscene.label(col, (&s_status[0 as usize]) as u64)
+    let _b: usize = fuiscene.label(row, (&s_total[0 as usize]) as u64)
+}
+
+fn build_control_row(col: usize) {
+    let row: usize = fuiscene.row(col)
+    fuiscene.set_gap(row, 12)
+    let left: usize = fuiscene.space(row, 1, 1)
+    fuiscene.set_grow(left, 1)
+    vpbar.set_playing(s_state == ST_PLAYING)
+    let _b: usize = fuiscene.tile(row, K_BACK, msg.get((&k_back[0 as usize]) as u64), SKIP_SIZE, SKIP_SIZE, false, vpbar.UD_BACK, vpbar.draw)
+    let _p: usize = fuiscene.tile(row, K_PLAY, msg.get(state_text()), PLAY_SIZE, PLAY_SIZE, false, vpbar.UD_PLAY, vpbar.draw)
+    let _f: usize = fuiscene.tile(row, K_FWD, msg.get((&k_fwd[0 as usize]) as u64), SKIP_SIZE, SKIP_SIZE, false, vpbar.UD_FWD, vpbar.draw)
+    let right: usize = fuiscene.space(row, 1, 1)
+    fuiscene.set_grow(right, 1)
 }
 
 fn say_rect(name: u64, key: u64) {
