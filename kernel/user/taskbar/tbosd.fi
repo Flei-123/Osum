@@ -1,0 +1,238 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import barpop
+import capshint
+import icons
+import libc.clockapi
+import libc.kcall
+import msg
+import osdcard
+import qsmodes
+import shell.hwcaps
+import taskbar.tbbase
+import taskbar.tbmetrics
+import traymic
+import uikit.uiscale
+
+export { step }
+
+const POLL_TICKS: u64 = 20
+const HOLD_TICKS: u64 = 150
+const EDGE_GAP_PT: u64 = 24
+const PERCENT_MAX: u64 = 100
+const HALF_PERCENT: u64 = 50
+const LOW_PERCENT: u64 = 35
+
+static mut s_seen: bool = false
+static mut s_up: bool = false
+static mut s_shown_at: u64 = 0
+static mut s_next_poll: u64 = 0
+static mut s_bright: u64 = 0
+static mut s_volume: u64 = 0
+static mut s_muted: u64 = 0
+static mut s_mic: u64 = 0
+static mut s_air: u64 = 0
+static mut s_locks: u64 = 0
+static mut m_osd: [u8; 16] = "taskbar: osd x=\0"
+static mut m_osd_y: [u8; 4] = " y=\0"
+static mut m_osd_rc: [u8; 5] = " rc=\0"
+static mut k_caps_on: [u8; 12] = "kbd.caps.on\0"
+static mut k_caps_off: [u8; 13] = "kbd.caps.off\0"
+static mut k_num_on: [u8; 11] = "kbd.num.on\0"
+static mut k_num_off: [u8; 12] = "kbd.num.off\0"
+static mut k_scroll_on: [u8; 14] = "kbd.scroll.on\0"
+static mut k_scroll_off: [u8; 15] = "kbd.scroll.off\0"
+static mut k_mute_on: [u8; 15] = "audio.mute.on\0\0"
+static mut k_mute_off: [u8; 16] = "audio.mute.off\0\0"
+static mut k_mic_on: [u8; 11] = "osd.mic.on\0"
+static mut k_mic_off: [u8; 12] = "osd.mic.off\0"
+static mut k_air_on: [u8; 11] = "osd.air.on\0"
+static mut k_air_off: [u8; 12] = "osd.air.off\0"
+
+fn audio_get(field: u64) -> u64 {
+    return kcall.sys3(hwcaps.SYS_AUDGET, field, 0, 0)
+}
+
+fn present() {
+    let w: u64 = uiscale.sp(osdcard.WIDTH_PT)
+    let h: u64 = uiscale.sp(osdcard.HEIGHT_PT)
+    var x: u64 = tbbase.hx
+    if tbbase.sw > w {
+        x = tbbase.hx + (tbbase.sw - w) / 2
+    }
+    var bottom: u64 = tbbase.hy + tbbase.sh
+    if tbbase.bar_y > tbbase.hy + tbbase.sh / 2 {
+        bottom = tbbase.bar_y
+    }
+    var y: u64 = tbbase.hy
+    let room: u64 = h + uiscale.sp(EDGE_GAP_PT)
+    if bottom > tbbase.hy + room {
+        y = bottom - room
+    }
+    let rc: u64 = barpop.osd_show(x, y, w, h)
+    tbmetrics.say((&m_osd[0]) as u64)
+    tbmetrics.sayn(x)
+    tbmetrics.say((&m_osd_y[0]) as u64)
+    tbmetrics.sayn(y)
+    tbmetrics.say((&m_osd_rc[0]) as u64)
+    tbmetrics.sayn(rc)
+    tbmetrics.nl()
+    if rc != 0 {
+        return
+    }
+    s_up = true
+    s_shown_at = clockapi.ticks()
+}
+
+fn show_level(glyph: u64, percent: u64) {
+    osdcard.set_level(glyph, percent)
+    present()
+}
+
+fn show_text(glyph: u64, key: u64) {
+    osdcard.set_text(glyph, msg.get(key))
+    present()
+}
+
+fn pick(on: bool, on_key: u64, off_key: u64) -> u64 {
+    if on {
+        return on_key
+    }
+    return off_key
+}
+
+fn volume_glyph(percent: u64) -> u64 {
+    if percent == 0 {
+        return icons.VOLUME_ZERO
+    }
+    if percent < HALF_PERCENT {
+        return icons.VOLUME_LOW
+    }
+    return icons.VOLUME_HIGH
+}
+
+fn bright_glyph(percent: u64) -> u64 {
+    if percent < LOW_PERCENT {
+        return icons.BRIGHTNESS_LOW
+    }
+    return icons.BRIGHTNESS
+}
+
+fn watch_brightness() -> bool {
+    var now: u64 = kcall.sys3(hwcaps.SYS_PWRGET, hwcaps.PG_BRIGHT, 0, 0)
+    if now > PERCENT_MAX {
+        return false
+    }
+    let changed: bool = now != s_bright && s_seen
+    s_bright = now
+    if changed {
+        show_level(bright_glyph(now), now)
+    }
+    return changed
+}
+
+fn watch_audio() -> bool {
+    if audio_get(hwcaps.A_READY) != 1 {
+        return false
+    }
+    var volume: u64 = audio_get(hwcaps.A_VOLUME)
+    if volume > PERCENT_MAX {
+        volume = PERCENT_MAX
+    }
+    let muted: u64 = audio_get(hwcaps.A_MUTED) & 1
+    var shown: bool = false
+    if s_seen && muted != s_muted {
+        show_text(pick(muted != 0, icons.VOLUME_MUTED, volume_glyph(volume)), pick(muted != 0, (&k_mute_on[0]) as u64, (&k_mute_off[0]) as u64))
+        shown = true
+    } else if s_seen && volume != s_volume {
+        show_level(volume_glyph(volume), volume)
+        shown = true
+    }
+    s_muted = muted
+    s_volume = volume
+    return shown
+}
+
+fn watch_mic() -> bool {
+    traymic.refresh()
+    if !traymic.available() {
+        return false
+    }
+    var muted: u64 = 0
+    if traymic.muted() {
+        muted = 1
+    }
+    let changed: bool = s_seen && muted != s_mic
+    s_mic = muted
+    if changed {
+        show_text(pick(muted != 0, icons.TRAY_MIC_OFF, icons.TRAY_MIC), pick(muted != 0, (&k_mic_on[0]) as u64, (&k_mic_off[0]) as u64))
+    }
+    return changed
+}
+
+fn watch_airplane() -> bool {
+    var air: u64 = 0
+    if qsmodes.on(qsmodes.T_AIRPLANE) {
+        air = 1
+    }
+    let changed: bool = s_seen && air != s_air
+    s_air = air
+    if changed {
+        show_text(icons.QS_AIRPLANE, pick(air != 0, (&k_air_on[0]) as u64, (&k_air_off[0]) as u64))
+    }
+    return changed
+}
+
+fn lock_change(before: u64, flag: u64, now: u64, on_key: u64, off_key: u64) -> bool {
+    if (before & flag) == (now & flag) {
+        return false
+    }
+    show_text(icons.TRAY_KEYBOARD, pick((now & flag) != 0, on_key, off_key))
+    return true
+}
+
+fn watch_locks() -> bool {
+    if !capshint.poll(POLL_TICKS * 10) {
+        return false
+    }
+    let now: u64 = capshint.bits()
+    let before: u64 = s_locks
+    s_locks = now
+    if !s_seen {
+        return false
+    }
+    if lock_change(before, capshint.BIT_CAPS, now, (&k_caps_on[0]) as u64, (&k_caps_off[0]) as u64) {
+        return true
+    }
+    if lock_change(before, capshint.BIT_NUM, now, (&k_num_on[0]) as u64, (&k_num_off[0]) as u64) {
+        return true
+    }
+    return lock_change(before, capshint.BIT_SCROLL, now, (&k_scroll_on[0]) as u64, (&k_scroll_off[0]) as u64)
+}
+
+fn expire() {
+    if !s_up {
+        return
+    }
+    let now: u64 = clockapi.ticks()
+    if now < s_shown_at || now - s_shown_at >= HOLD_TICKS {
+        s_up = false
+        barpop.osd_hide()
+    }
+}
+
+fn step() {
+    expire()
+    let now: u64 = clockapi.ticks()
+    if now < s_next_poll {
+        return
+    }
+    s_next_poll = now + POLL_TICKS
+    let _l: bool = watch_locks()
+    let _a: bool = watch_audio()
+    let _b: bool = watch_brightness()
+    let _m: bool = watch_mic()
+    let _p: bool = watch_airplane()
+    s_seen = true
+}

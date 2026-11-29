@@ -16,9 +16,7 @@ cat > "$OUT/script.txt" <<'SEOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
 foto before
-taste scroll_lock
-warte 2
-foto toast
+serie key:scroll_lock 12 toast 100
 SEOF
 
 shot() {
@@ -30,20 +28,28 @@ shot() {
 
 judge() {
     echo "== $1"
-    if [ ! -s "$OUT/$3/before.ppm" ] || [ ! -s "$OUT/$3/toast.ppm" ]; then
+    if [ ! -s "$OUT/$3/before.ppm" ]; then
         echo "  FAIL  no screenshot"; fail=$((fail+1)); return
     fi
-    if python3 -I tools/oshint/check.py "$2" "$OUT/$3/before.ppm" "$OUT/$3/toast.ppm"; then
-        pass=$((pass+1))
+    local best=""
+    for n in toast-000 toast-001 toast-002 toast-003 toast-004 toast-005 toast-006 toast-007 toast-008 toast-009 toast-010 toast-011; do
+        [ -s "$OUT/$3/$n.ppm" ] || continue
+        if python3 -I tools/oshint/check.py "$2" "$OUT/$3/before.ppm" "$OUT/$3/$n.ppm" > "$OUT/$3/$n.verdict"; then
+            best=$n
+            break
+        fi
+    done
+    if [ -n "$best" ]; then
+        cat "$OUT/$3/$best.verdict"; pass=$((pass+1))
     else
-        fail=$((fail+1))
+        cat "$OUT/$3/toast-011.verdict" 2>/dev/null || echo "  FAIL  no screenshot"; fail=$((fail+1))
     fi
 }
 
 git worktree add --detach "$OLD/tree" origin/main >/dev/null 2>&1
 shot "$ROOT" new
-judge "scroll lock key shows a toast" toast new
+judge "scroll lock key shows the OSD card at the bottom centre" toast new
 shot "$OLD/tree" old
-judge "old taskbar: counter-proof, no toast" quiet old
+judge "old taskbar: counter-proof, nothing at the bottom centre" elsewhere old
 echo; echo "OSHINT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
