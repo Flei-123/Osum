@@ -161,11 +161,11 @@ sleep 40
 echo ==G-UPDPAGE==
 sleep 40
 echo ==G-UPD2==
-cp /t/stand-applying /system/sys.stand
-sleep 14
+cat /t/stand-applying > /system/sys.stand
+sleep 40
 echo ==G-UPD3==
-cp /t/stand-staged /system/sys.stand
-sleep 24
+cat /t/stand-staged > /system/sys.stand
+sleep 60
 echo ==G-NETDONE==
 cat /etc/network.conf
 echo ==G-TRUST==
@@ -542,7 +542,7 @@ has "$G" "wm: trusted dialog answer=2" "'n' on the real keyboard rejects"
 part "$G" G-TRUST G-TRUST2 > "$TMPD/p.txt"
 has "$TMPD/p.txt" "value=300" "... and the lock time stayed 300"
 part "$G" G-TRUST2 G-TRUST3 > "$TMPD/p.txt"
-has "$TMPD/p.txt" "trusted_dialogs=3" "a program typing 'jjj' into a window did not answer the dialog (still three answers: two yes from the window's critical changes, one no)"
+has "$TMPD/p.txt" "trusted_dialogs=4" "a program typing 'jjj' into a window did not answer the dialog (still four answers: two yes from the window's critical changes, the update restart, one no)"
 has "$G" "wlkeys: key=36 state=1" "... although the program's 'j' did reach its window"
 has "$G" "wm: trusted dialog answer=1" "'j' on the real keyboard says yes"
 part "$G" G-TRUST3 G-TRUSTEND > "$TMPD/p.txt"
