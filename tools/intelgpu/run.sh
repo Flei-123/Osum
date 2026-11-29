@@ -274,7 +274,7 @@ mutate en_reset_keep  ereset  's/wr(ctl, engregs.masked_off(engregs.RESET_REQUES
 mutate en_stuck_ok    ereset  's/return R_STUCK/return R_OK/'
 mutate bl_fill_op     blt     's/CMD_XY_COLOR_BLT: u64 = 0x54300005/CMD_XY_COLOR_BLT: u64 = 0x54200005/'
 mutate bl_copy_len    blt     's/CMD_XY_SRC_COPY_BLT: u64 = 0x54f00008/CMD_XY_SRC_COPY_BLT: u64 = 0x54f00007/'
-mutate bl_flush_cmd   blt     's/CMD_MI_FLUSH_DW: u64 = 0x13204001/CMD_MI_FLUSH_DW: u64 = 0x13200001/'
+mutate bl_flush_cmd   blt     's/CMD_MI_FLUSH_DW: u64 = 0x13204002/CMD_MI_FLUSH_DW: u64 = 0x13200002/'
 mutate bl_flush_gtt   blt     's/FLUSH_USE_GTT: u64 = 0x4/FLUSH_USE_GTT: u64 = 0x0/'
 mutate bl_rop_fill    blt     's/ROP_COLOR_COPY: u64 = 0xf00000/ROP_COLOR_COPY: u64 = 0xcc0000/'
 mutate bl_rop_copy    blt     's/ROP_SRC_COPY: u64 = 0xcc0000/ROP_SRC_COPY: u64 = 0xf00000/'
