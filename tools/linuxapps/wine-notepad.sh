@@ -6,6 +6,10 @@ OUT=${2:-$(mktemp -d)}
 . tools/lib/tmpdir.sh
 osum_tmp_guard "${2:-}" "$OUT"
 mkdir -p "$OUT"
+if [ -z "${KERNEL:-}" ]; then
+    ./tools/build-kernel.sh "$OUT/k0.img" --stufe 0 --base "${WIDE_KERNEL_BASE:-0x4000000}" > "$OUT/kernel.log" 2>&1 || { echo "  FAIL  wide kernel build"; tail -5 "$OUT/kernel.log"; exit 1; }
+    export KERNEL=$OUT/k0.img
+fi
 echo "  start $(date +%T) TMO=${TMO:-1500}"
 RUN=$OUT/run
 mkdir -p "$RUN"
@@ -32,20 +36,31 @@ poll_white() {
     sleep "${NP_SETTLE:-10}"
     poll_white
     sleep 5
-    for k in h e l l o spc w o r l d shift-1; do mon "sendkey $k"; sleep 1; done
+    if [ "${NP_TYPE:-1}" -eq 1 ]; then
+        for k in h e l l o spc w o r l d shift-1; do mon "sendkey $k"; sleep 1; done
+    fi
     sleep "${NP_TYPEWAIT:-8}"
     mon "screendump $RUN/typed.ppm"; sleep 3
-    mon "sendkey alt-f4"; sleep 4
-    mon "sendkey n"; sleep 4
-    mon "sendkey ret"
+    if [ "${NP_SAVE:-1}" -eq 1 ]; then
+        mon "sendkey ctrl-s"; sleep "${NP_DIALOGWAIT:-30}"
+        mon "screendump $RUN/dialog.ppm"; sleep 3
+        for k in c shift-semicolon backslash s a v e d dot t x t; do mon "sendkey $k"; sleep 1; done
+        mon "sendkey ret"; sleep "${NP_SAVEWAIT:-15}"
+        mon "screendump $RUN/saved.ppm"; sleep 3
+        mon "sendkey alt-f4"
+    else
+        mon "sendkey alt-f4"; sleep 4
+        mon "sendkey n"; sleep 4
+        mon "sendkey ret"
+    fi
 ) &
 DP=$!
 trap 'kill $DP 2>/dev/null' EXIT
 for name in $(compgen -v NP_); do printf '%s=%q\n' "$name" "${!name}"; done > "$OUT/np-guest.sh"
 cat tools/linuxapps/guest-wine-notepad.sh >> "$OUT/np-guest.sh"
-SPEC=${SPEC:-$WD/run/spec.txt} GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-2400000} INODES=${INODES:-20000} TMO=${TMO:-1500} MEM=${MEM:-3072} \
+DRIVE=${DRIVE:-ahci} SPEC=${SPEC:-$WD/run/spec.txt} GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-2400000} INODES=${INODES:-20000} TMO=${TMO:-1500} MEM=${MEM:-3072} \
     EXTRA="/etc/wine-notepad.sh=$OUT/np-guest.sh@755" \
-    KARGS="gfx disp wm wmdauer wmshell osum vfs bus fremdtrace script=sh /etc/fx.sh;exit" \
+    KARGS="${NP_KARGS:-gfx disp wm wmdauer wmshell osum vfs bus} script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" tools/linuxapps/guest-wine-notepad-boot.sh "$RUN" > "$OUT/run.log" 2>&1
 kill $DP 2>/dev/null; wait $DP 2>/dev/null
 ok=1
@@ -53,7 +68,18 @@ for f in baseline window typed; do [ -s "$RUN/$f.ppm" ] || { echo "  FAIL  no sc
 result=$(python3 -I tools/linuxapps/notepad_pix.py "$RUN/baseline.ppm" "$RUN/window.ppm" "$RUN/typed.ppm" 2>&1)
 echo "  end $(date +%T)"
 echo "  pixel: $result"
-if [ "$ok" -eq 1 ] && [ "${result%% *}" = green ]; then echo "LINUXAPPS-WINE-NOTEPAD: green"; exit 0; fi
+saved=skipped
+if [ "${NP_SAVE:-1}" -eq 1 ]; then
+    saved=$(grep -a '^WINE-NP saved: ' "$RUN/ser.clean" 2>/dev/null | tail -1 | cut -d' ' -f3-)
+    echo "  saved file content: '$saved'"
+    [ "$saved" = "hello world!" ] || { echo "  FAIL  saved file does not hold the typed text"; ok=0; }
+fi
+if [ "$ok" -eq 1 ] && [ "${result%% *}" = green ]; then
+    [ "${NP_TYPE:-1}" -eq 1 ] || { echo "LINUXAPPS-WINE-NOTEPAD-COUNTER: green without typing, the checks are blind"; exit 1; }
+    echo "LINUXAPPS-WINE-NOTEPAD: green"
+    exit 0
+fi
+if [ "${NP_TYPE:-1}" -eq 0 ]; then echo "LINUXAPPS-WINE-NOTEPAD-COUNTER: red without typing, as expected"; exit 0; fi
 echo "LINUXAPPS-WINE-NOTEPAD: red"
 grep -a '^WINE' "$RUN/ser.clean" 2>/dev/null | tail -10
 exit 1

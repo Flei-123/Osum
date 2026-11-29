@@ -20,6 +20,10 @@ GUI_WD=${GUIAPPS_WD:-/root/abbilder/lapps}
 if [[ ! -e $GUI_WD ]]; then
     /root/jarvis/bin/heavy bash tools/linuxapps/guiapps-prep.sh "$GUI_WD" > /dev/null 2>&1 || echo "guiapps prep failed: $GUI_WD missing, linuxapps-gui will be skipped"
 fi
+WINE_WD=${WINE_WD:-/root/abbilder/wine}
+if [[ ! -e $WINE_WD ]]; then
+    /root/jarvis/bin/heavy bash tools/linuxapps/prep-wine.sh "$WINE_WD" > /dev/null 2>&1 || echo "wine prep failed: $WINE_WD missing, wine gates will be skipped"
+fi
 RESULTS=$(mktemp)
 LOG=$(mktemp)
 GATES_RESULTS=$RESULTS bash tools/qa/gates.sh --changed --only "$GATES" --run --jobs "$JOBS" --base HEAD > "$LOG" 2>&1

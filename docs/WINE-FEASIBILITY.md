@@ -2,21 +2,29 @@
 
 Method: Wine 11.0 (Alpine 3.24 package, musl, new-WoW64 build: `x86_64-unix`, `x86_64-windows`, `i386-windows`) was read at source level (gitlab.winehq.org master), traced with `strace -f` on Linux (`wine cmd /c echo`) and started inside Osum under QEMU (`tools/linuxapps/wine-gate.sh`, prep: `tools/linuxapps/prep-wine.sh`).
 
-## Result in Osum today (QEMU KVM, main 651a0115f, 20.11.2026)
+## Result in Osum today (QEMU KVM AHCI, main d741c6ba9, 29.11.2026)
 
 | step | result |
 |---|---|
 | `wine --version`, `wineserver --version` | ok |
-| prefix (`wineboot --init`, ~800 DLL copies) | ok, ~6.5 min in the guest |
-| `wine64 cmd /c echo`, mingw `hello.exe` | ok (E1 green, `tools/linuxapps/wine-gate.sh` 5/5) |
-| `wine64 notepad` on wayd (winewayland) | red: `waylanddrv` starts and talks to wayd (optional protocols missing only), but clients get `nodrv_CreateWindow: The explorer process failed to start.` (no `GraphicsDriver`/`DriverError` registry value found, win32u driver.c `load_desktop_driver`); no window ever created (`tools/linuxapps/wine-notepad.sh`, expected red) |
+| fresh prefix in the guest (`wineboot --init`, ~800 DLL copies, full `wine.inf` update) | ok, 40 s (20.11.: ~390 s) |
+| `wine64 cmd /c echo` with the prebuilt prefix (`mkprefix.sh`, timestamp synced) | 9.8 s (20.11.: 144-339 s) |
+| mingw `hello.exe` | ok, 0.25 s (`tools/linuxapps/wine-gate.sh` 5/5 green) |
+| `wine64 notepad` on wayd (winewayland) | green (E2): real 760x570 window, typed text, Ctrl+S Save As dialog, `C:\saved.txt` holds `hello world!` (`tools/linuxapps/wine-notepad.sh`); guest boot to visible window ~40 s, whole gate run 3 min |
 
-Measurements (this run):
-- Prefix prebuilt on the host (`tools/linuxapps/mkprefix.sh`, bwrap, 25 s; 425 MB, 72 MB when 1435 DLLs are symlinks to /usr/lib/wine): does NOT remove the startup cost. `wine64 cmd /c echo` with the prebuilt prefix still needs 217 s (symlinked prefix, console kernel) to 339 s (real files, GUI kernel).
-- Profile (`tools/linuxapps/wine-prof.sh`, RIP sampling during that warm start): 69 % of samples are guest idle (`tasks__idle`), 15 % port I/O of which most is the serial trace (`fremdtrace`, `sys: ERR` lines; 14995 failing mmap probes, 6393 readlink EINVAL, 1064 getxattr, 408 ENOENT opens in one start). Startup is wait-bound, not CPU-bound: next step is finding which wait (futex/poll/nanosleep timeouts between wineserver, wineboot, services.exe, explorer) and running without `fremdtrace`.
-- A symlinked prefix leaves orphans after a timeout kill that exhaust the 1024-entry open file table (`can't create pipe: Too many open files in system`).
+What changed since the 20.11. red state (measured, not guessed):
+- Kernel: pipe table, descriptors of killed tasks, exec/fork/futex/socket work of the last days. `wine64 cmd /c echo` with the same prefix went 217-339 s -> 39.6 s (1 and 4 cores equal).
+- Prefix stamp: `.update-timestamp` stores the host mtime of `wine.inf`; mkfs stamps every inode with the build time, so the guest never matched and the first start re-ran the whole `wine.inf` update (rundll32, 19 s of 40 s; the update also starts a 32-bit helper that dies, see below). The launcher writes `busybox stat -c %Y /usr/share/wine/wine.inf` into the stamp: 39.6 s -> 9.8 s.
+- Serial `fremdtrace` + IDE PIO made the same start 4-8x slower and let `services.exe` time out (`Winedevice1`/`PlugPlay`/`RpcSs` failed to start, notepad waited for the boot event). The gates now boot without `fremdtrace` on AHCI.
+- Explorer: `get_desktop_window` starts `explorer /desktop` and waits 10 s for input idle (win32u/winstation.c), a cold guest needs ~10 s for the driver and ~12 s more for the display devices. The gate starts explorer first, polls its log for the `winewayland` load and settles 12 s before launching the app.
 
-Copy-on-write (r3903, main 4b469aad4): private file mappings that follow a shared object now carry `PAGE_COW` (+`PAGE_COWW` when the mmap asked for write); `mprotect(PROT_WRITE)` and a write fault copy the page (`procspace.cow_write`, `procfault.cow_fault`), read-only private pages still fault. `tools/unterbau/t_cowprivate.c` 17/17 (old main: 3 pass, `mprotect_write` EACCES, then crash).
+Timeline of `wine64 cmd /c echo` with `+timestamp,+process,+loaddll` (d-run, before the stamp fix): loader + wineserver 5.5 s, wineboot to services 5 s, services/winedevice/plugplay/svchost/rpcss 3 s, `wine.inf` update 19 s, control.exe 5 s, cmd 0.3 s.
+
+Open:
+- 32-bit Windows (WoW64): the update spawns a 32-bit helper whose `alloc_fs_sel` runs `int $0x80` (`set_thread_area` = 243); Osum has no gate on vector 0x80 and kills it with #GP (`user fault: vector=13 err=0x402`). Harmless for 64-bit programs, blocker for E3.
+- The Notepad window has two title bars: wayd's server-side bar and Wine's own caption (winewayland does not use xdg-decoration). Dragging works through the wayd bar.
+- Missing optional protocols (logged as `err:waylanddrv`): `zwp_pointer_constraints_v1`, `zwp_relative_pointer_manager_v1` (games), `zwp_text_input_manager_v3`, `zwlr_data_control_manager_v1`, `xdg_toplevel_icon_manager_v1`. `libvulkan.so.1` is missing in the guest (Vulkan clients only).
+- Store package: needs a launcher (prefix stamp sync, explorer first, driver poll, then the app) and a prefix per user; not built yet.
 
 ## What Wine needs (source-verified unless marked)
 
@@ -37,10 +45,10 @@ Copy-on-write (r3903, main 4b469aad4): private file mappings that follow a share
 
 | # | blocker | effort | note |
 |---|---|---|---|
-| 1 | Arbitrary fixed mappings below 2 GiB and at the top of the 47-bit space; fixed file `MAP_SHARED` | L (VM layout: per-process VMA table) | every Windows program, even a console `.exe`, needs 0x7ffe0000 (user_shared_data is part of the Windows ABI) |
-| 2 | Stable multi-process Wine (wineserver + clients, SMP) | M | scmrace shows 1 flake in 6 runs |
+| 1 | Arbitrary fixed mappings below 2 GiB and at the top of the 47-bit space; fixed file `MAP_SHARED` | done for the 64-bit console and Notepad path (t_sessionmap green); a full per-process VMA table is open | every Windows program, even a console `.exe`, needs 0x7ffe0000 (user_shared_data is part of the Windows ABI) |
+| 2 | Stable multi-process Wine (wineserver + clients, SMP) | M | startup runs equal on 1 and 4 cores (39.6 s vs 41 s); longer soak not run |
 | 3 | 32-bit Windows apps: compat mode, LDT | L | skip for 64-bit-only first |
-| 4 | Display: winewayland on wayd (+ EGL or null-GL path) | M | |
+| 4 | Display: winewayland on wayd (+ EGL or null-GL path) | M | done for Notepad (software path, no EGL) |
 | 5 | Vulkan with real GPU for DXVK/VKD3D | L (G-012) | software Vulkan is too slow for games |
 | 6 | Steam/Proton: glibc runtime, pressure-vessel (bwrap: user+mount namespaces, `pivot_root`), `futex_waitv` | L | Proton fsync needs `futex_waitv`; ntsync alternative |
 
@@ -62,7 +70,7 @@ All run as separate user-space programs: no conflict with the GPL-2.0-only kerne
 |---|---|---|---|
 | E0 | Wine loader starts | ELF/musl/libwine | done: `wine --version`, `wineserver --version` green in `wine-gate.sh` |
 | E1 | 64-bit console PE (`cmd /c echo`, mingw hello.exe) | blocker 1, prefix creation (wineboot) | done: gate 5/5 green |
-| E2 | Notepad (user32/gdi32) | E1, winewayland on wayd, fonts | red: explorer cannot publish the graphics driver (see above); gate `wine-notepad.sh` ready |
+| E2 | Notepad (user32/gdi32) | E1, winewayland on wayd, fonts | done: gate `wine-notepad.sh` green (window, typing, Save As, file content, counter-proof) |
 | E3 | 32-bit apps + Vulkan/DXVK hello triangle | blockers 3, 5 | assessed, see E3 section |
 | E4 | Steam/Proton game | blocker 6 + E3 | open |
 
@@ -74,4 +82,4 @@ ArtCraft: no source in the repo. Web search (20.11.2026) says: Rust + Tauri desk
 
 Vulkan: DXVK README lists no minimum Vulkan version and no required extensions (needs a recent driver; `VK_EXT_graphics_pipeline_library` optional). vkd3d-proton needs Vulkan 1.3, full descriptor indexing (>= 1,000,000 UpdateAfterBind descriptors), `samplerMirrorClampToEdge`, `shaderDrawParameters`, `VK_EXT_robustness2`, `VK_KHR_push_descriptor`. Our ICD is exercised with API 1.1 (tools/vulkan/client.c) and a 1.3 draw client (tools/vulkan/draw.c, 7 draws against lavapipe); descriptor indexing, robustness2 and push descriptors are not verified. Wine's `winevulkan` also needs `libvulkan.so.1` in the guest (`err:vulkan:vulkan_init_once Failed to load libvulkan.so.1` in the Notepad run) and a WSI surface through winewayland, which does not load yet.
 
-Blockers in order: (1) winewayland driver publish (E2), (2) Wine startup latency (wait-bound, 200-340 s), (3) 32-bit kernel support, (4) libvulkan loader + ICD feature set for vkd3d-proton, (5) real GPU for playable speed.
+Blockers in order: (1) 32-bit kernel support (`int $0x80`, `set_thread_area`, `modify_ldt`), (2) libvulkan loader + ICD feature set for vkd3d-proton, (3) real GPU for playable speed.
