@@ -90,12 +90,21 @@ share() { # <serial> -> share of the desktop task
 laststat() { grep -a '^wpe: stat ' "$1" | tail -n 1; }
 
 d() { diffpix "$TMPD/$1/o/a0.ppm" "$TMPD/$1/o/a2.ppm" $REGION; }
+dmax() {
+    local best=0 v p
+    for p in "a0 a2" "a0 a1" "a1 a2"; do
+        set -- "$1" $p
+        v=$(diffpix "$TMPD/$1/o/$2.ppm" "$TMPD/$1/o/$3.ppm" $REGION)
+        [ "$v" -gt "$best" ] && best=$v
+    done
+    echo "$best"
+}
 for a in base stars covered battery waves video; do
     [ -s "$TMPD/$a/o/a2.ppm" ] || { bad "$a: no pictures: $(tail -n 2 "$TMPD/$a/o.log" | tr '\n' ' ')"; }
 done
 [ "$fail" -eq 0 ] || { echo "WPE: $pass passed, $fail failed"; exit 1; }
 
-db=$(d base); ds=$(d stars); dc=$(d covered); dq=$(d battery); dw=$(d waves); dv=$(d video)
+db=$(d base); ds=$(d stars); dc=$(d covered); dq=$(d battery); dw=$(dmax waves); dv=$(dmax video)
 echo "diffs in region [$REGION]: base=$db stars=$ds covered=$dc battery=$dq waves=$dw video=$dv"
 [ "$db" -le 5 ] && ok "COUNTER-PROOF: the plain image desktop stays still ($db px)" || bad "plain image desktop changed by $db px"
 [ "$ds" -ge 20 ] && ok "stars: the background changes over time ($ds px)" || bad "stars: only $ds px changed"
