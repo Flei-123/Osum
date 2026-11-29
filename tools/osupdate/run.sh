@@ -821,7 +821,8 @@ fresh_disk
 esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/limine-installed.efi"
 LDR_LIMINE=$(sha256sum "$OUT/limine-installed.efi" | cut -d' ' -f1)
 LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
-mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos > /dev/null 2>&1
+mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
+esp_put "$OUT/limine-installed.efi" EFI/limine/BOOTX64.EFI
 esp_put "$OUT/limine-installed.efi" EFI/xoffi/BOOTX64.EFI
 esp_put "$OUT/limine-installed.efi" EFI/orientos/BOOTX64.EFI
 esp_put "$OUT/osboot-stand-in.cfg" osboot.cfg
