@@ -118,17 +118,18 @@ for c in $CASES; do
         panics pingnoinet
         ;;
     dying)
-        run dying "" "--die-after 35" "" s_dying.sh
+        run dying "" "" "--die-after 35" s_dying.sh
         chk dying "script finished" '==END=='
         chk dying "USB network attached" 'nethot: usbnet attached'
-        nochk dying "dead LAN is not the default" 'eth0 [a-z-]* default'
-        chk dying "USB takes over after the LAN dies" 'usb0 online default'
+        nochk dying "dead USB is not the default" 'usb0 [a-z-]* default'
+        chk dying "LAN takes over after the USB path dies" 'eth0 online default'
         panics dying
         ;;
     dyingold)
-        run dyingold "nouphealth" "--die-after 35" "" s_dying.sh
-        chk dyingold "script finished" '==END=='
-        nochk dyingold "old logic never leaves the dead LAN" 'usb0 [a-z-]* default'
+        run dyingold "nouphealth" "" "--die-after 35" s_dying.sh
+        nochk dyingold "old logic cannot recover before the deadline" '==END=='
+        chk dyingold "old logic keeps retrying on the dead USB uplink" 'dhcp: no reply after'
+        nochk dyingold "old logic never takes the LAN" 'eth0 online default'
         panics dyingold
         ;;
     flood)
