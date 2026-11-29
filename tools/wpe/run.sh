@@ -14,7 +14,7 @@ REGION=${WPE_REGION:-"800 120 280 620"}
 
 python3 -I - "$TMPD/wpe.mov" <<'PY'
 import struct, sys
-w, h, n = 64, 36, 12
+w, h, n = 64, 36, 13
 out = bytearray(b"OVID" + struct.pack("<IIII", w, h, 10, n))
 for f in range(n):
     for y in range(h):
