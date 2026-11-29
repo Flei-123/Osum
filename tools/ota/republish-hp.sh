@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/ota/republish-hp.sh ["<notes>"] [--dry]
 #   One command: fetch origin/main, build the HP image of it, select every /bin program that differs from the
-#   baseline the HP was installed with (HP_BASE, default hp-stick33), publish kernel + overlay to the dev feed
+#   baseline the HP was installed with (HP_BASE, default first line of tools/ota/device-bases.txt), publish kernel + overlay to the dev feed
 #   (tools/ota/publish-hp.sh) and clean up. Afterwards the HP only needs `/bin/ota system apply restart`.
 #   Env: HP_BASE=<image dir(s) of the installed baselines, space separated: a file ships when it differs from ANY of them>  HP_REF=<git ref, default origin/main>
 #        HP_ONLY="a b c" limits the overlay to the listed programs (small first step for a slow bridge)
@@ -18,8 +18,10 @@
 #        HP_KEEP_IMAGE=1 keeps the built image dir.  Run directly (not via heavy) when the heavy queue hangs.
 set -euo pipefail
 REPO=${OSUM_MAIN_CHECKOUT:-/root/jarvis/projects/u_DiS4in7esMF1/osum}
-HP_BASE=${HP_BASE:-/root/abbilder/hp-stick33}
+HP_BASE=${HP_BASE:-$(head -1 "$(dirname "$0")/device-bases.txt")}
 HP_REF=${HP_REF:-origin/main}
+ABB=${JARVIS_ABB:-/root/abbilder}
+[ -s "$ABB/hp-device.key" ] || export JARVIS_DEVICE_KEY=${JARVIS_DEVICE_KEY:-$ABB/vm-device.key}
 NOTES=${1:-"HP update from $HP_REF"}
 DRY=""
 for a in "$@"; do [ "$a" = "--dry" ] && DRY=--dry; done
