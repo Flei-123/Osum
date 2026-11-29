@@ -10,9 +10,23 @@ const R_NOOP: u64 = 0
 const R_DONE: u64 = 1
 const R_FAIL: u64 = 2
 
-static mut P_LDR: [u8; 29] = "/sysesp/EFI/BOOT/BOOTX64.EFI\0"
+const LOADER_DIRS: u64 = 3
 
-static mut P_LDR_NEW: [u8; 28] = "/sysesp/EFI/BOOT/BOOTX64.NW\0"
+static mut P_EFI_ROOT: [u8; 13] = "/sysesp/EFI/\0"
+
+static mut D_BOOT: [u8; 5] = "BOOT\0"
+
+static mut D_BRAND: [u8; 6] = "xoffi\0"
+
+static mut D_LEGACY: [u8; 9] = "orientos\0"
+
+static mut L_LDR: [u8; 14] = "/BOOTX64.EFI\0\0"
+
+static mut L_NEW: [u8; 12] = "/BOOTX64.NW\0"
+
+static mut P_LDR: [u8; 96] = [0 as u8; 96]
+
+static mut P_LDR_NEW: [u8; 96] = [0 as u8; 96]
 
 static mut P_LIM_DIR: [u8; 19] = "/sysesp/EFI/limine\0"
 
@@ -96,9 +110,39 @@ fn copy_checked(src: u64, dst: u64) -> bool {
     return otacmd.size(dst) == want
 }
 
-fn replace_loader(src: u64) -> bool {
+fn loader_dir(i: u64) -> u64 {
+    if i == 0 {
+        return (&D_BOOT[0 as usize]) as u64
+    }
+    if i == 1 {
+        return (&D_BRAND[0 as usize]) as u64
+    }
+    return (&D_LEGACY[0 as usize]) as u64
+}
+
+fn build_path(out: u64, dir: u64, leaf: u64) {
+    var w: u64 = ulib.strcpy(out, (&P_EFI_ROOT[0 as usize]) as u64)
+    w = w + ulib.strcpy(out + w, dir)
+    ulib.strcpy(out + w, leaf)
+}
+
+fn loader_present(i: u64) -> bool {
+    build_path((&P_LDR[0 as usize]) as u64, loader_dir(i), (&L_LDR[0 as usize]) as u64)
+    return otacmd.size((&P_LDR[0 as usize]) as u64) > 0
+}
+
+fn keep_source() -> u64 {
+    if !loader_present(1) {
+        loader_present(0)
+    }
+    return (&P_LDR[0 as usize]) as u64
+}
+
+fn replace_loader_at(i: u64, src: u64) -> bool {
     let nw: u64 = (&P_LDR_NEW[0 as usize]) as u64
     let ldr: u64 = (&P_LDR[0 as usize]) as u64
+    build_path(ldr, loader_dir(i), (&L_LDR[0 as usize]) as u64)
+    build_path(nw, loader_dir(i), (&L_NEW[0 as usize]) as u64)
     otacmd.remove(nw)
     if !copy_checked(src, nw) {
         otacmd.remove(nw)
@@ -116,13 +160,35 @@ fn replace_loader(src: u64) -> bool {
     return true
 }
 
+fn replace_loader(src: u64) -> bool {
+    var i: u64 = 0
+    while i < LOADER_DIRS {
+        if (i == 0 || loader_present(i)) && !replace_loader_at(i, src) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
 fn say_line(s: u64) {
     ulib.say(s)
     ulib.nl()
 }
 
 fn is_osboot() -> bool {
-    return otacmd.size((&P_CFG[0 as usize]) as u64) > 0
+    if otacmd.size((&P_CFG[0 as usize]) as u64) == 0 {
+        return false
+    }
+    let limine: u64 = otacmd.size((&P_LIM_LDR[0 as usize]) as u64)
+    var i: u64 = 0
+    while i < LOADER_DIRS {
+        if loader_present(i) && otacmd.size((&P_LDR[0 as usize]) as u64) == limine {
+            return false
+        }
+        i = i + 1
+    }
+    return true
 }
 
 fn switch_to_osboot() -> u64 {
@@ -137,7 +203,7 @@ fn switch_to_osboot() -> u64 {
     ulib.sys(ulib.SYS_MKDIR, (&P_LIM_DIR[0 as usize]) as u64, 0, 0)
     let keep: u64 = (&P_LIM_LDR[0 as usize]) as u64
     if otacmd.size(keep) == 0 {
-        if !copy_checked((&P_LDR[0 as usize]) as u64, keep) {
+        if !copy_checked(keep_source(), keep) {
             otacmd.remove(keep)
             say_line((&S_FAILED[0 as usize]) as u64)
             return R_FAIL
