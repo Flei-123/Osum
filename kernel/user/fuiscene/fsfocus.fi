@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fui.control
+import fui.scene
+import fui.widget
+import plat.fuiwirt
+import fuiapp.hostax
+import fuiapp.hostkey
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsctl
+import fuiscene.fsdraw
+import fuiscene.fstoggle
+
+static mut keyboard_mode: bool = false
+
+fn note_keyboard() {
+    keyboard_mode = true
+}
+
+fn note_pointer() {
+    keyboard_mode = false
+}
+
+fn is_navigation_key(key: u64) -> bool {
+    return key == hostkey.KEY_TAB || key == hostkey.KEY_BTAB
+        || key == hostkey.KEY_UP || key == hostkey.KEY_DOWN
+        || key == hostkey.KEY_LEFT || key == hostkey.KEY_RIGHT
+}
+
+fn keyboard_active() -> bool {
+    return keyboard_mode
+}
+
+fn ax_role_of(i: usize) -> u64 {
+    if scene.node_kind(fscore.sc(), i) == scene.N_TEXT {
+        return hostax.AXR_LABEL
+    }
+    if scene.node_kind(fscore.sc(), i) != scene.N_WIDGET {
+        return 0
+    }
+    let k: u32 = widget.w_kind(scene.node_widget(fscore.sc(), i))
+    if fstoggle.is_toggle(i) {
+        return hostax.AXR_CHECK
+    }
+    if k == widget.KIND_BUTTON {
+        return hostax.AXR_BUTTON
+    }
+    if k == widget.KIND_TAB {
+        if scene.node_id(fscore.sc(), i) == 0 as u32 {
+            return 0
+        }
+        return hostax.AXR_TAB
+    }
+    if k == widget.KIND_CHECKBOX {
+        return hostax.AXR_CHECK
+    }
+    if k == widget.KIND_TEXTBOX {
+
+        let sl: u64 = fscore.slot_of_node(i)
+        if sl != fsbase.NO_SLOT && fsbase.S.s_esecret[(sl) as usize] {
+            return hostax.AXR_PASSWORD
+        }
+        return hostax.AXR_ENTRY
+    }
+    if k == widget.KIND_SLIDER {
+        return hostax.AXR_SLIDER
+    }
+    if k == widget.KIND_DROPDOWN {
+        return hostax.AXR_CHOICE
+    }
+    if k == widget.KIND_SEPARATOR {
+        return hostax.AXR_SEPARATOR
+    }
+    if k == widget.KIND_LIST {
+        let c: u64 = fsdraw.ct_slot_of_node(i)
+        if c != fsbase.NO_SLOT && (fsbase.S.s_ct_head[(c) as usize] || fsbase.S.s_ct_cols[(c) as usize] > 1) {
+            return hostax.AXR_TABLE
+        }
+        return hostax.AXR_LIST
+    }
+    return 0
+}
+
+fn is_text_input(i: usize) -> bool {
+    let role: u64 = ax_role_of(i)
+    return role == hostax.AXR_ENTRY || role == hostax.AXR_PASSWORD
+        || fscore.slot_of_node(i) != fsbase.NO_SLOT
+        || fsctl.ed_slot_of_node(i) != fsbase.NO_SLOT
+        || i == fsbase.S.s_mnode
+}
+
+fn is_interactive(i: usize) -> bool {
+    if is_text_input(i) {
+        return true
+    }
+    let role: u64 = ax_role_of(i)
+    return role != 0 && role != hostax.AXR_LABEL && role != hostax.AXR_SEPARATOR
+}
+
+fn ring_visible(i: usize) -> bool {
+    if !is_interactive(i) {
+        return false
+    }
+    return keyboard_mode || is_text_input(i)
+}
+
+fn focused_node() -> usize {
+    let fk: usize = fuiwirt.host_focus(fscore.wirt())
+    if fk == fuiwirt.KEINER || fk >= scene.scene_count(fscore.sc()) {
+        return fuiwirt.KEINER
+    }
+    return fk
+}
+
+fn sync_ring() {
+    let fk: usize = focused_node()
+    if fk == fuiwirt.KEINER {
+        return
+    }
+    widget.w_set_focus(scene.node_widget(fscore.sc(), fk), ring_visible(fk))
+}
+
+fn focus_on_dead_node() -> bool {
+    let fk: usize = focused_node()
+    return fk != fuiwirt.KEINER && !is_interactive(fk)
+}
+
+fn skip_dead_focus(backwards: bool) {
+    var mods: u32 = 0 as u32
+    if backwards {
+        mods = fuiwirt.MOD_SHIFT
+    }
+    var steps: usize = 0
+    while steps < scene.scene_count(fscore.sc()) && focus_on_dead_node() {
+        let _k: u32 = fuiwirt.host_key(fscore.wirt(), fuiwirt.KEY_TAB, mods)
+        steps = steps + 1
+    }
+}
+
+fn drop_dead_focus(restore: usize) {
+    if !focus_on_dead_node() {
+        return
+    }
+    var target: usize = control.NOBODY
+    if fsbase.s_keep_focus && restore != fuiwirt.KEINER {
+        target = restore
+    }
+    control.panel_set_focus(fuiwirt.host_panel(fscore.wirt()), target)
+}

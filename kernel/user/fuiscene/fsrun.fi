@@ -32,6 +32,7 @@ import fuiscene.fscore
 import fuiscene.fspop
 import fuiscene.fsctl
 import fuiscene.fsdraw
+import fuiscene.fsfocus
 import fuiscene.fstoggle
 import uikit.uimotion
 import uikit.uisys
@@ -242,6 +243,39 @@ fn repress_apply() {
 
 static mut tiny_key: u64 = 0
 
+fn open_root_scroll(r: usize) {
+    if !fsbase.root_scroll {
+        return
+    }
+    var parent: usize = r
+    if fsbase.st_on && fsbase.st_body != fsbase.NONE {
+        parent = fsbase.st_body
+    }
+    let cn: usize = fsctl.pane_open(parent, fsctl.ROOT_PANE_SLOT, 0, 0)
+    if cn != fsbase.NONE {
+        fsbase.scroll_body = cn
+    }
+}
+
+fn root_scroll_key(key: u64, typing: bool) -> bool {
+    if !fsbase.root_scroll || typing {
+        return false
+    }
+    if key == hostkey.KEY_PGDN {
+        return fsctl.root_pane_page(true)
+    }
+    if key == hostkey.KEY_PGUP {
+        return fsctl.root_pane_page(false)
+    }
+    if key == hostkey.KEY_HOME {
+        return fsctl.root_pane_edge(false)
+    }
+    if key == hostkey.KEY_END {
+        return fsctl.root_pane_edge(true)
+    }
+    return false
+}
+
 fn rebuild() {
     if fscore.too_small() {
         return
@@ -257,6 +291,8 @@ fn rebuild() {
     uimotion.enter_reset(fsbase.S.s_builds + 1)
     fsbase.pane_cn[0 as usize] = fsbase.NONE
     fsbase.pane_cn[1 as usize] = fsbase.NONE
+    fsbase.pane_cn[2 as usize] = fsbase.NONE
+    fsbase.scroll_body = fsbase.NONE
     (*fscore.sh()).n = 0
     fsbase.S.s_nhaupt = 0
     fsbase.S.s_cv_n = 0
@@ -312,6 +348,7 @@ fn rebuild() {
         scene.node_set_padding(fscore.sc(), r, 8, 8, 8, 8)
         scene.node_set_gap(fscore.sc(), r, 8, 8)
     }
+    open_root_scroll(r)
     let f: fn() = *fscore.buildf_slot()
     f()
     fuiwirt.host_bind(fscore.wirt())
@@ -622,6 +659,7 @@ fn paint() {
     anim.transreg_bind(fscore.transreg(), fuiapp.ctx())
     anim.transreg_new_frame(fscore.transreg())
     fuiapp.frame_begin()
+    fsfocus.sync_ring()
     if uimotion.enter_apply(fscore.sc()) {
         fscore.touch()
     }
@@ -882,6 +920,7 @@ fn pump() -> u64 {
             let _skip: u64 = 0
         } else if ev.kind == fuiapp.EV_DOWN {
             tip_hide()
+            fsfocus.note_pointer()
 
             if svcclip.drag_an() {
                 let _dd: u64 = svcclip.drag_drop()
@@ -897,6 +936,7 @@ fn pump() -> u64 {
 
                 control.panel_set_focus(fuiwirt.host_panel(w), fk_pre)
             }
+            fsfocus.drop_dead_focus(fk_pre)
             entry_click(ev.x, ev.y)
             fsdraw.memo_click(ev.x, ev.y)
             let ik: u64 = fsctl.im_press(ev.x, ev.y)
@@ -963,6 +1003,9 @@ fn pump() -> u64 {
 
             fsbase.S.s_kseq = fsbase.S.s_kseq + 1
             fsbase.S.s_kany = ev.key
+            if fsfocus.is_navigation_key(ev.key) {
+                fsfocus.note_keyboard()
+            }
             let fk: usize = fuiwirt.host_focus(w)
             var fslot: u64 = fsbase.NO_SLOT
             if fk != fuiwirt.KEINER {
@@ -976,9 +1019,14 @@ fn pump() -> u64 {
             if fk != fuiwirt.KEINER {
                 eslot = fsctl.ed_slot_of_node(fk)
             }
-            if ev.key == hostkey.KEY_BTAB {
+            let typing: bool = fslot != fsbase.NO_SLOT || cslot != fsbase.NO_SLOT || eslot != fsbase.NO_SLOT
+                || (fk != fuiwirt.KEINER && fk == fsbase.S.s_mnode)
+            if root_scroll_key(ev.key, typing) {
+                fsbase.S.s_caret_t = fuiapp.now_ms()
+            } else if ev.key == hostkey.KEY_BTAB {
 
                 let _bt: u32 = fuiwirt.host_key(w, fuiwirt.KEY_TAB, fuiwirt.MOD_SHIFT)
+                fsfocus.skip_dead_focus(true)
                 fsbase.S.s_caret_on = true
                 fsbase.S.s_caret_t = fuiapp.now_ms()
                 fscore.touch()
@@ -1031,6 +1079,9 @@ fn pump() -> u64 {
                 let k: u32 = fscore.key_num(ev.key)
                 if k != 0 as u32 {
                     let _c: u32 = fuiwirt.host_key(w, k, 0 as u32)
+                    if ev.key == hostkey.KEY_TAB {
+                        fsfocus.skip_dead_focus(false)
+                    }
                 } else if ev.key >= 32 && ev.key < 127 {
                     let _c: u32 = fuiwirt.host_char(w, ev.key as u32,
                         0 as u32)
@@ -1511,56 +1562,6 @@ fn ax_action_of(key: u64) -> u64 {
     return 0
 }
 
-fn ax_role_of(i: usize) -> u64 {
-    if scene.node_kind(fscore.sc(), i) == scene.N_TEXT {
-        return hostax.AXR_LABEL
-    }
-    if scene.node_kind(fscore.sc(), i) != scene.N_WIDGET {
-        return 0
-    }
-    let k: u32 = widget.w_kind(scene.node_widget(fscore.sc(), i))
-    if fstoggle.is_toggle(i) {
-        return hostax.AXR_CHECK
-    }
-    if k == widget.KIND_BUTTON {
-        return hostax.AXR_BUTTON
-    }
-    if k == widget.KIND_TAB {
-        if scene.node_id(fscore.sc(), i) == 0 as u32 {
-            return 0
-        }
-        return hostax.AXR_TAB
-    }
-    if k == widget.KIND_CHECKBOX {
-        return hostax.AXR_CHECK
-    }
-    if k == widget.KIND_TEXTBOX {
-
-        let sl: u64 = fscore.slot_of_node(i)
-        if sl != fsbase.NO_SLOT && fsbase.S.s_esecret[(sl) as usize] {
-            return hostax.AXR_PASSWORD
-        }
-        return hostax.AXR_ENTRY
-    }
-    if k == widget.KIND_SLIDER {
-        return hostax.AXR_SLIDER
-    }
-    if k == widget.KIND_DROPDOWN {
-        return hostax.AXR_CHOICE
-    }
-    if k == widget.KIND_SEPARATOR {
-        return hostax.AXR_SEPARATOR
-    }
-    if k == widget.KIND_LIST {
-        let c: u64 = fsdraw.ct_slot_of_node(i)
-        if c != fsbase.NO_SLOT && (fsbase.S.s_ct_head[(c) as usize] || fsbase.S.s_ct_cols[(c) as usize] > 1) {
-            return hostax.AXR_TABLE
-        }
-        return hostax.AXR_LIST
-    }
-    return 0
-}
-
 fn ax_copy(dst: u64, src: u64, n: u64, max: u64) {
     var k: u64 = 0
     while k + 1 < max && k < n {
@@ -1596,7 +1597,7 @@ fn ax_nodes_one(buf: u64, have: u64, room: u64, widx: u64) -> u64 {
     let fk: usize = fuiwirt.host_focus(fscore.wirt())
     var i: usize = 0
     while i < scene.scene_count(fscore.sc()) && n < room {
-        let role: u64 = ax_role_of(i)
+        let role: u64 = fsfocus.ax_role_of(i)
         if role != 0 {
             let p: u64 = buf + n * hostax.AXN_BYTES
             var z: u64 = 0
@@ -1689,7 +1690,7 @@ fn ax_press_one(id: u64) {
     if i >= scene.scene_count(fscore.sc()) {
         return
     }
-    let role: u64 = ax_role_of(i)
+    let role: u64 = fsfocus.ax_role_of(i)
     let key: u64 = scene.node_id(fscore.sc(), i) as u64
     if key == 0 {
         return
