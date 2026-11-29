@@ -2,8 +2,8 @@
 
 | file | licence | what is cut from it |
 |---|---|---|
-| `OsumSans-Regular.ttf` (firnfont `fonts/osum-sans/`) | SIL Open Font License 1.1 (`../LICENSE-OFL-osum-sans.txt`) | `../osum-sans.ttf` copied as is |
-| `OsumSans-Semibold.ttf` (firnfont `fonts/osum-sans/`) | SIL Open Font License 1.1 | `../osum-sans-bold.ttf` copied as is |
+| `Inter-Regular.ttf`  | SIL Open Font License 1.1 (`../LICENSE-OFL-inter.txt`) | `../osum-sans.ttf`      by `tools/design/mkfont.py` |
+| `Inter-SemiBold.ttf` | SIL Open Font License 1.1 | `../osum-sans-bold.ttf` by `tools/design/mkfont.py` |
 
 Inter 4.0, https://rsms.me/inter, `extras/ttf` of the release archive. The cut keeps the
 characters of the old DejaVu cut, drops hinting and layout tables, and turns the GPOS pair
