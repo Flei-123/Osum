@@ -47,8 +47,8 @@ build_kernel() { # srcroot out.mb
     w=$(mktemp -d "$TMPD/bk.XXXXXX")
     ( cd "$src" || exit 1
       for f in boot isr switch smp hv; do as --64 -o "$w/$f.o" "kernel/arch/x86_64/$f.s" 2>/dev/null || exit 1; done
-      FIRNLIB="$src/lib" "$ROOT/$FIRNC" kernel/kmain.fi -o "$w/k.o" >"$w/e" 2>&1 \
-          && FIRNLIB="$src/lib" "$ROOT/$FIRNC" kernel/uprog.fi -o "$w/u.o" >>"$w/e" 2>&1 || { head -8 "$w/e"; exit 1; }
+      FIRNLIB="$src/lib" "$FIRNC" kernel/kmain.fi -o "$w/k.o" >"$w/e" 2>&1 \
+          && FIRNLIB="$src/lib" "$FIRNC" kernel/uprog.fi -o "$w/u.o" >>"$w/e" 2>&1 || { head -8 "$w/e"; exit 1; }
       ld -n -T kernel/kernel.ld --defsym=KERNEL_MAIN="_F0.kernel_main" --defsym=KERNEL_TRAP="_F0.trap__entry" \
           --defsym=KERNEL_SYSCALL="_F0.sys__entry" --defsym=KERNEL_TASK_MAIN="_F0.tasks__main" \
           --defsym=KERNEL_USER_START="_F0.proccopy__user_start" --defsym=KERNEL_AP_MAIN="_F0.smp__ap_main" \
