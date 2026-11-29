@@ -1142,15 +1142,22 @@ static mut N_RUNTIME: [u8; 8] = "linuxrt\0"
 static mut P_RT_MARK: [u8; 32] = "/usr/share/lx/linuxrt.installed\0"
 static mut S_APPS_DIR: [u8; 7] = "/apps/\0"
 static mut S_LX_MANIFEST: [u8; 17] = ".osp/lx.manifest\0"
+static mut S_OSP: [u8; 5] = ".osp\0"
 static mut T_LX_LOAD: [u8; 23] = "Programm wird geladen\0\0"
 static mut T_LX_UNPACK: [u8; 24] = "Programm wird entpackt\0\0"
-static mut T_LX_FAIL: [u8; 54] = "Linux app parts could not be fetched or were rejected\0"
+static mut T_NOSPACE: [u8; 18] = "stored.err.space\0\0"
+const SPACE_FACTOR: u64 = 2
+const MANIFEST_HEAD: u64 = 64
+const TAR_FIELD_AT: u64 = 4
+static mut S_XFX_MANIFEST: [u8; 14] = "/xfx.manifest\0"
+static mut S_LX_MANIFEST_NAME: [u8; 13] = "/lx.manifest\0"
+static mut T_LX_FAIL: [u8; 62] = "Linux app download failed (network, missing part or checksum)\0"
 static mut W_DONE: [u8; 5] = "done\0"
 static mut W_FAILED: [u8; 7] = "failed\0"
 static mut W_RUNNING: [u8; 8] = "running\0"
 static mut T_XFX_LOAD: [u8; 22] = "Firefox wird geladen\0\0"
 static mut T_XFX_UNPACK: [u8; 23] = "Firefox wird entpackt\0\0"
-static mut T_XFX_FAIL: [u8; 52] = "Firefox parts could not be fetched or were rejected\0"
+static mut T_XFX_FAIL: [u8; 60] = "Firefox download failed (network, missing part or checksum)\0"
 const XFX_POLL_MS: u64 = 500
 const XFX_MAX_POLLS: u64 = 21600
 const XFX_IDLE_POLLS: u64 = 60
@@ -1247,6 +1254,30 @@ fn stage_pack(verb: u64, name: u64, arg1: u64, arg2: u64, argc: u64, load_text: 
     return ok
 }
 
+fn manifest_tar_size(name: u64) -> u64 {
+    var path: [u8; 96] = [0 as u8; 96]
+    var head: [u8; 64] = [0 as u8; 64]
+    ulib.strcpy((&path[0 as usize]) as u64, (&S_APPS_DIR[0 as usize]) as u64)
+    ulib.strcat((&path[0 as usize]) as u64, name)
+    ulib.strcat((&path[0 as usize]) as u64, (&S_OSP[0 as usize]) as u64)
+    if actwire.str_eq(name, (&N_FIREFOX[0 as usize]) as u64) {
+        ulib.strcat((&path[0 as usize]) as u64, (&S_XFX_MANIFEST[0 as usize]) as u64)
+    } else {
+        ulib.strcat((&path[0 as usize]) as u64, (&S_LX_MANIFEST_NAME[0 as usize]) as u64)
+    }
+    let n: u64 = xfxio.read_text((&path[0 as usize]) as u64, (&head[0 as usize]) as u64, MANIFEST_HEAD - 1)
+    if n == ulib.EOF || n <= TAR_FIELD_AT {
+        return 0
+    }
+    return ulib.to_num((&head[0 as usize]) as u64 + TAR_FIELD_AT)
+}
+
+fn space_ok(name: u64) -> bool {
+    let need: u64 = manifest_tar_size(name) * SPACE_FACTOR
+    let free: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_BFREE, 0, 0) * ulib.sys(ulib.SYS_SYSINFO, ulib.I_BSIZE, 0, 0)
+    return free >= need
+}
+
 fn install_one(verb: u64, name: u64) -> u64 {
     if kat_read() == 0 {
         return fail(verb, name, msg.get((&T_NOKAT[0 as usize]) as u64))
@@ -1298,6 +1329,12 @@ fn install_one(verb: u64, name: u64) -> u64 {
     }
     if rc != 0 {
         return fail(verb, name, why)
+    }
+    if (has_lx(name) || has_xfx(name)) && !space_ok(name) {
+        run((&P_OPK[0 as usize]) as u64, (&A_ENT[0 as usize]) as u64, name, 0, 0, 3)
+        run((&P_OPK[0 as usize]) as u64, (&A_KAT[0 as usize]) as u64, (&P_TMP[0 as usize]) as u64,
+            (&P_KAT[0 as usize]) as u64, 0, 4)
+        return fail(verb, name, msg.get((&T_NOSPACE[0 as usize]) as u64))
     }
     if has_lx(name) && !stage_lx_with_runtime(verb, name) {
         run((&P_OPK[0 as usize]) as u64, (&A_ENT[0 as usize]) as u64, name, 0, 0, 3)

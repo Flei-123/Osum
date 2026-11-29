@@ -10,6 +10,9 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/stand"
 cp "$LIVE_ROOT"/aktuell/*.opk "$T/stand/"
 cp "$PKGS"/*.opk "$T/stand/"
+for part in "$LIVE_ROOT"/aktuell/*.tar.part[0-9][0-9][0-9] "$PKGS"/*.tar.part[0-9][0-9][0-9]; do
+    [ -f "$part" ] && cp "$part" "$T/stand/"
+done
 if [ "${2:-}" = "--live" ]; then OUT=$LIVE_ROOT; else OUT=$T/out; mkdir -p "$OUT"; cp "$LIVE_ROOT/register.json" "$OUT/"; fi
 export OSUM_SIGN_PASS="$(head -1 "$PASS_FILE")" OSUM_ERSATZ_PASS="$(tail -1 "$PASS_FILE")"
 python3 -I tools/ota/publish.py "$OUT" --stand "$T/stand" --bund "$BUND" --notiz "${STAGE_NOTE:-Linux apps}" < /dev/null

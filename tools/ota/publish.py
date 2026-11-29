@@ -15,6 +15,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -134,6 +135,19 @@ def verknuepfen(source, target):
 
 
 CATALOG_VIEW_FILES = ("apps.tsv", "apps.tsv.sig")
+PART_PATTERN = re.compile(r"[a-z0-9_-]+\.tar\.part[0-9]{3}")
+
+
+def link_parts(aus, stand, zv):
+    pool = os.path.join(aus, "teile")
+    os.makedirs(pool, exist_ok=True)
+    names = sorted(f for f in os.listdir(stand) if PART_PATTERN.fullmatch(f))
+    for name in names:
+        stored = os.path.join(pool, name)
+        if not os.path.isfile(stored) or sha256d(stored) != sha256d(os.path.join(stand, name)):
+            shutil.copy2(os.path.join(stand, name), stored)
+        verknuepfen(stored, os.path.join(zv, name))
+    return len(names)
 
 
 def link_catalog_view(aus, ak):
@@ -207,6 +221,7 @@ def build(aus, stand, bund, notiz, lock_down, feste_version=None,
         pakete.append((name, pf, h, os.path.getsize(p), d, plattform))
         print("   paket    %-14s %-8s %s" % (name, pf, plattform))
 
+    print("   teile    %d" % link_parts(aus, stand, zv))
     r = subprocess.run([sys.executable, OPK, "quelle", zv],
                        capture_output=True, text=True)
     if r.returncode != 0:

@@ -49,6 +49,7 @@ def package_problems(root, tab):
 NOT_STORE_APPS = {"nedit": "internal twin of the editor", "linuxrt": "runtime dependency of the Linux apps"}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
 LINUX_RUNTIME = "linuxrt"
+LAUNCHER_PACKAGES = {"firefox"}
 STORE_CATEGORIES = {"System", "Productivity", "Media", "Internet", "Tools", "Development"}
 
 
@@ -68,7 +69,7 @@ def linux_app_names(root):
     path = os.path.join(root, LINUX_APPS)
     if not os.path.isfile(path):
         return set()
-    return {r[0] for r in rows(path, "\t")} | {LINUX_RUNTIME}
+    return {r[0] for r in rows(path, "\t")} | {LINUX_RUNTIME} | LAUNCHER_PACKAGES
 
 
 def linux_app_problems(root):

@@ -250,14 +250,14 @@ for sec in UNSIGNED:FOREIGNSIG FOREIGNSIG:FLIPPART FLIPPART:MISSINGPART MISSINGP
     has "$TMPD/p.txt" "phase=failed" "$a: the store reports the failure"
 done
 part "$G" FLIPPART MISSINGPART > "$TMPD/p.txt"
-has "$TMPD/p.txt" "Firefox parts could not be fetched or were rejected" "flipped part: refused at the part hash, package rolled back"
+has "$TMPD/p.txt" "Firefox download failed (network, missing part or checksum)" "flipped part: refused at the part hash, package rolled back"
 hasnot "$TMPD/p.txt" "firefox.tar.part002" "flipped part: the bad part is not kept"
 part "$G" MISSINGPART GOOD-LIST > "$TMPD/p.txt"
-has "$TMPD/p.txt" "Firefox parts could not be fetched or were rejected" "missing part: refused, package rolled back"
+has "$TMPD/p.txt" "Firefox download failed (network, missing part or checksum)" "missing part: refused, package rolled back"
 part "$G" UNSIGNED FOREIGNSIG > "$TMPD/p.txt"
-has "$TMPD/p.txt" "msg=Paket" "unsigned package: refused"
+has "$TMPD/p.txt" "msg=package could not be fetched" "unsigned package: refused"
 part "$G" FOREIGNSIG FLIPPART > "$TMPD/p.txt"
-has "$TMPD/p.txt" "msg=Paket" "package signed with a foreign key: refused"
+has "$TMPD/p.txt" "msg=package rejected (signature or hash)" "package signed with a foreign key: refused"
 
 echo "== 5. the good way: signed, installed, progress in the store =="
 part "$G" GOOD-LIST GOOD-P1 > "$TMPD/p.txt"
