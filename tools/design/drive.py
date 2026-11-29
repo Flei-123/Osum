@@ -250,9 +250,10 @@ class Fahrer:
         time.sleep(0.35)
         for i in range(mal):
             self.cmd("mouse_button %d" % key_2)
-            if mal == 1:
-                time.sleep(0.05)
+            time.sleep(0.05)
             self.cmd("mouse_button 0")
+            if mal > 1:
+                time.sleep(0.05)
         time.sleep(1.2)
 
     def ziehe(self, x0, y0, x1, y1, schritte=8):
