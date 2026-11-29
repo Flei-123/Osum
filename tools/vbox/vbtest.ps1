@@ -314,11 +314,11 @@ function CmdMkvm {
     Vb @('unregistervm', $VM, '--delete') -Soft | Out-Null
   }
   if (Test-Path $VMDIR) { Remove-Item $VMDIR -Recurse -Force -ErrorAction SilentlyContinue }
-  Vb @('createvm', '--name', $VM, '--ostype', 'Other', '--register') | Out-Null
+  Vb @('createvm', '--name', $VM, '--ostype', 'Other_64', '--basefolder', (Split-Path $VMDIR), '--register') | Out-Null
   $i = Guard
   if ($i['UUID'] -eq $BOSS_UUID) { throw 'REFUSED: boss VM' }
   Vb @('modifyvm', $VM, '--memory', "$mem", '--vram', '128', '--cpus', "$cpus", '--graphicscontroller', 'vmsvga', '--chipset', 'piix3',
-       '--ioapic', 'on', '--hpet', 'off', '--pae', 'off', '--boot1', 'disk', '--boot2', 'none', '--boot3', 'none', '--boot4', 'none',
+       '--ioapic', 'on', '--hpet', 'off', '--pae', 'on', '--long-mode', 'on', '--boot1', 'disk', '--boot2', 'none', '--boot3', 'none', '--boot4', 'none',
        '--rtcuseutc', 'off', '--nic1', 'nat', '--nic-type1', '82540EM', '--cable-connected1', 'on', '--mouse', 'ps2', '--keyboard', 'ps2',
        '--audio-driver', 'none', '--clipboard-mode', 'disabled', '--usb-ohci', 'off') | Out-Null
   Vb @('modifyvm', $VM, '--usb-ehci', 'off', '--usb-xhci', 'on') -Soft | Out-Null     # xHCI like the boss VM; non-fatal if unsupported
