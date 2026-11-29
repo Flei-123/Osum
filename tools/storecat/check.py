@@ -46,7 +46,25 @@ def package_problems(root, tab):
     return
 
 
-NOT_STORE_APPS = {"nedit": "internal twin of the editor", "linuxrt": "runtime dependency of the Linux apps"}
+NOT_STORE_APPS = {
+    "nedit": "internal twin of the editor",
+    "linuxrt": "runtime dependency of the Linux apps",
+    "zip": "command line tool",
+    "edit": "command line tool",
+    "massren": "command line tool",
+    "top": "command line tool",
+    "netview": "command line tool",
+    "netmon": "command line tool",
+    "themetest": "test tool",
+    "widgetdemo": "demo tool",
+    "run": "system part",
+    "osk": "system part",
+    "launcher": "system part",
+    "welcome": "system part",
+    "lock": "system part",
+    "widgets": "system part",
+    "installer": "system part",
+}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
 LINUX_RUNTIME = "linuxrt"
 LAUNCHER_PACKAGES = {"firefox"}

@@ -34,6 +34,8 @@ if [ -f "$FEED/INDEX" ]; then
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/lx.txt" && ok "linux app package foot in INDEX is accepted" || { bad "linux app package foot rejected"; cat "$T/lx.txt"; }
     printf 'A\tcom.fleitec.linuxrt\tLinux runtime\tLinux runtime\tsystem\n' >> "$T/feed2/apps.tsv"
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/rt.txt" && bad "mutant: linuxrt in catalog not caught" || { grep -q 'catalog shows linuxrt' "$T/rt.txt" && ok "mutant: linuxrt in catalog is caught" || bad "mutant: wrong message"; }
+    printf 'A\tcom.fleitec.zip\tZip\tZip\ttools\n' >> "$T/feed2/apps.tsv"
+    $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/zip.txt" && bad "mutant: zip in catalog not caught" || { grep -q 'catalog shows zip' "$T/zip.txt" && ok "mutant: zip in catalog is caught" || bad "mutant: wrong message"; }
 else
     echo "  SKIP  live feed not present ($FEED)"
 fi
