@@ -25,7 +25,7 @@ guest_run() {
     grep -v -E '^/etc/inittab|^/usr/lib/libasound.so.2.0.0=' "$WD/fxrun/spec.txt" > "$D/$name.spec"
     printf '/usr/lib/libasound.so.2.0.0=%s@755\n/alsa/@755\n/alsa/mixwatch=%s@755\n' "$lib" "$D/mixwatch" >> "$D/$name.spec"
     QEMU_EXTRA="-audiodev wav,id=snd0,path=$D/$name.wav,out.frequency=48000,out.channels=2,out.format=s16 -device intel-hda -device hda-duplex,audiodev=snd0" \
-        SPEC="$D/$name.spec" BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} FXA_WATCH_S=${FXA_WATCH_S:-150} bash tools/linuxapps/run.sh "$WD" tools/fxaudio/guest.sh "$D/$name" > "$D/$name.log" 2>&1
+        SPEC="$D/$name.spec" BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} FXA_WATCH_S=${FXA_WATCH_S:-150} bash tools/linuxapps/run.sh "$WD" "${FXA_GUEST:-tools/fxaudio/guest.sh}" "$D/$name" > "$D/$name.log" 2>&1
 }
 guest_run shim "$D/libasound.so.2"
 S="$D/shim/ser.clean"
