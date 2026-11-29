@@ -9,7 +9,7 @@ if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
-HALT_SECONDS=240
+HALT_SECONDS=480
 RES=1920x1080
 EDID150=$(python3 -I tools/fracscale/edid.py 293 165)
 PAGES="personalization display wi-fi mouse accounts time apps privacy update about"
@@ -57,7 +57,7 @@ run_case() {
 run_case s1 1 "" "$DESIGNBUILD"
 cp -a "$DESIGNBUILD" "$OUT/build-s150"
 cp -a "$DESIGNBUILD" "$OUT/build-s2"
-run_case s150 1 "edid=$EDID150" "$OUT/build-s150" &
+run_case s150 "" "edid=$EDID150" "$OUT/build-s150" &
 run_case s2 2 "" "$OUT/build-s2" &
 wait
 
