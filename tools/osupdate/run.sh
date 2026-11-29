@@ -165,12 +165,12 @@ LIMINE_EFI=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/li
 { cat "$LIMINE_EFI"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
 printf 'timeout: 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
-OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
+OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=192 \
     EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "image built (kernel $(stat -c%s "$OUT/k.mb") octets)" || { tail -20 "$OUT/build.log"; bad "install/build.sh"; }
 rm -f "$OUT/ziel.img"
-head -c $((96 * 1024 * 1024)) /dev/zero > "$OUT/ziel.img"
+head -c $((192 * 1024 * 1024)) /dev/zero > "$OUT/ziel.img"
 OUT="$OUT" bash tools/install/oneshot.sh inst iso "install /dev/hda --yes;exit" 900 > /dev/null 2>&1
 gleich "install onto an empty GPT disk" "$(cat "$OUT/inst.rc" 2>/dev/null)" "21"
 mdir -i "$ESP" ::/ > /dev/null 2>&1 && ok "ESP (partition 1) is a readable FAT" || bad "ESP unreadable"
@@ -209,7 +209,7 @@ pubt() { # <imgdir> <feed> <channel> [args] -- signed with the test key the imag
 printf 'Gate build: new kernel, patched commit %s\n' "$NEW" > "$OUT/notes.txt"
 # the running /bin/ota itself is part of the overlay (byte-identical copy): rename of a running program
 cp "$OUT/bin/ota" "$OUT/ovl/ota" && H_OTA=$(h "$OUT/ovl/ota") || bad "no built ota to put into the overlay"
-# free-space fixture: claims 200 MB (zeros, gz is tiny) on a 96 MiB disk
+# free-space fixture: claims 200 MB (zeros, gz is tiny) on a 192 MiB disk
 mkdir -p "$OUT/ovl-big"; head -c $((200 * 1024 * 1024)) /dev/zero > "$OUT/ovl-big/gate-huge.bin"
 pubt "$OUT/img-new" "$OUT/feed-good" dev --count 200 --notes "$OUT/notes.txt" --overlay "$OUT/ovl" --gz && ok "good feed: build 200 (gzip + 5 overlay files)" || { cat "$OUT/pub.log"; bad "publish good"; }
 pubt "$OUT/img-new" "$OUT/feed-raw" dev --count 200 --notes "$OUT/notes.txt" --overlay "$OUT/ovl" && ok "raw feed: build 200 (no gzip, 5 overlay files)" || { cat "$OUT/pub.log"; bad "publish raw"; }
@@ -421,7 +421,7 @@ hat "$OUT/c1.txt" "OVERLAY-OLD-CONTENT" "the old file is back in /bin"
 fi
 
 if want 12; then
-echo "== 12. stage 2 free-space precheck: overlay claims 200 MB on a 96 MiB disk -> refused before any download =="
+echo "== 12. stage 2 free-space precheck: overlay claims 200 MB on a 192 MiB disk -> refused before any download =="
 fresh_disk
 dienst "$OUT/feed-huge" || bad "feed does not start"
 rc=$(lauf f1 "ota system apply;cat /bin/gate-ovl.txt;ota system status;exit")
