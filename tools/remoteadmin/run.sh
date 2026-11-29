@@ -76,6 +76,8 @@ sleep -m 300
 settingsd serve 0 &
 sleep 1
 radmin nonroot 1000
+echo ==D0==
+act call settings.get key=remote.admin
 echo ==C0==
 act call settings.set key=lock.idle value=700 --as helper
 sleep 3
@@ -135,13 +137,14 @@ tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" > "$TMPD/ser.klar"; G="$TMPD/ser.kl
 
 echo "== checks${MUTANT:+ (mutant $MUTANT)} =="
 has "$G" "==FERTIG==" "script ran to the end"
-for c in C0:C1 C1:C2 C2:C3 C3:C4 C4:C5; do part "$G" "${c%%:*}" "${c##*:}" > "$TMPD/p_${c%%:*}.txt"; done
+for c in D0:C0 C0:C1 C1:C2 C2:C3 C3:C4 C4:C5; do part "$G" "${c%%:*}" "${c##*:}" > "$TMPD/p_${c%%:*}.txt"; done
 grep -a '^RA-NONROOT' "$G" | head -1 | sed 's/^/        /'
 if grep -aq 'RA-NONROOT uid=1000 setuid=0' "$G"; then
     grep -aqE 'RA-NONROOT .* set=-' "$G" && ok "non-root cannot set the remote session" || bad "non-root set the remote session"
 else
     bad "setuid(1000) unusable: non-root check not possible"
 fi
+has "$TMPD/p_D0.txt" "true" "remote.admin defaults to on for an authenticated session"
 has "$TMPD/p_C0.txt" "RA-SELF mode=0 set=0 arm=0 scan=0" "no remote session: injection reaches the dialog"
 has "$TMPD/p_C0.txt" "refused injected input" "no remote session (switch off): Yes from injection refused"
 has "$TMPD/p_C0.txt" "value=300" "no remote session: value unchanged"
