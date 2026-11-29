@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import wallgen.shade
+import wallgen.noise
+import wallgen.registry
+
+export { WIDTH, HEIGHT, HEADER_BYTES, is_recipe, render }
+
+const WIDTH: u64 = 480
+const HEIGHT: u64 = 270
+const HEADER_BYTES: u64 = 12
+const REF_W: f64 = 480.0
+const REF_H: f64 = 270.0
+const DITHER_SEED: u64 = 7
+const OPAQUE: u8 = 255
+
+fn byte_at(p: u64, i: u64) -> u64 {
+    return (*((p + i) as *mut u8)) as u64
+}
+
+fn u32_at(p: u64, i: u64) -> u64 {
+    return byte_at(p, i) | (byte_at(p, i + 1) << 8) | (byte_at(p, i + 2) << 16) | (byte_at(p, i + 3) << 24)
+}
+
+fn is_recipe(hdr: u64) -> bool {
+    return byte_at(hdr, 0) == 79 && byte_at(hdr, 1) == 83 && byte_at(hdr, 2) == 87 && byte_at(hdr, 3) == 71
+        && registry.known(u32_at(hdr, 4))
+}
+
+#[allow_fp]
+fn channel(v: f64, dither: f64) -> u8 {
+    let q: f64 = v + dither
+    if q <= 0.0 {
+        return 0 as u8
+    }
+    if q >= 255.0 {
+        return 255 as u8
+    }
+    return (q as u64) as u8
+}
+
+#[allow_fp]
+fn put(at: u64, col: shade.Rgb, dither: f64) {
+    *((at) as *mut u8) = channel(col.b, dither)
+    *((at + 1) as *mut u8) = channel(col.g, dither)
+    *((at + 2) as *mut u8) = channel(col.r, dither)
+    *((at + 3) as *mut u8) = OPAQUE
+}
+
+#[allow_fp]
+fn render(hdr: u64, px: u64, w: u64, h: u64) -> bool {
+    if !is_recipe(hdr) || px == 0 || w == 0 || h == 0 {
+        return false
+    }
+    let style: u64 = u32_at(hdr, 4)
+    let seed: u64 = u32_at(hdr, 8)
+    var x: u64 = 0
+    while x < w {
+        let u: f64 = (x as f64) / (w as f64)
+        var y: u64 = 0
+        while y < h {
+            let v: f64 = (y as f64) / (h as f64)
+            let c: shade.Ctx = shade.Ctx { u: u, v: v, x: u * REF_W, y: v * REF_H, seed: seed }
+            let dither: f64 = noise.hash2(x as i64, y as i64, DITHER_SEED)
+            put(px + (y * w + x) * 4, registry.shade_at(style, c), dither)
+            y = y + 1
+        }
+        x = x + 1
+    }
+    return true
+}

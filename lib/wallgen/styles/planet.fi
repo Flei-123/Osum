@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.math
+import wallgen.shade
+import wallgen.noise
+import wallgen.stars
+
+export { planet }
+
+const CENTER_X: f64 = 0.62
+const CENTER_Y: f64 = 0.56
+const RADIUS: f64 = 0.3
+const TILT: f64 = -0.35
+const RING_FLAT: f64 = 0.22
+const RING_IN: f64 = 1.35
+const RING_OUT: f64 = 2.1
+
+#[allow_fp]
+fn space(c: shade.Ctx) -> shade.Rgb {
+    var sb: [u64; 2] = [0x020309 as u64, (1000 << 24) | 0x07051a]
+    var sn: [u64; 3] = [0 as u64, (600 << 24) | 0x1a0f3a, (1000 << 24) | 0x3a1f6a]
+    let n: f64 = noise.fbm(c.u * 2.0, c.v * 2.0, c.seed + 40, 5)
+    var img: shade.Rgb = shade.grad(&sb[0 as usize], 2, c.v)
+    img = shade.add_scaled(img, shade.grad(&sn[0 as usize], 3, (n - 0.4) * 2.0), 0.7)
+    let star: f64 = stars.stars(c.x, c.y, c.seed, 0.01) * 255.0
+    return shade.add(img, shade.rgb(star, star, star))
+}
+
+#[allow_fp]
+fn ring_color(rt: f64) -> shade.Rgb {
+    var s: [u64; 5] = [0xc9a27a as u64, (300 << 24) | 0xf0d9b0, (500 << 24) | 0x8a6a50,
+        (700 << 24) | 0xe8cfa8, (1000 << 24) | 0x6a5040]
+    return shade.grad(&s[0 as usize], 5, rt)
+}
+
+#[allow_fp]
+fn surface(c: shade.Ctx, dx: f64, dy: f64, ry: f64) -> shade.Rgb {
+    let d: f64 = math.hypot(dx, dy)
+    let z: f64 = math.sqrt(math.fmax(RADIUS * RADIUS - d * d, 0.0)) / RADIUS
+    let warp: f64 = 0.15 * noise.fbm(dx * 8.0, dy * 8.0, c.seed + 3, 4)
+    let band: f64 = noise.fbm((c.seed as f64) * 0.1, ry / RADIUS * 6.0 + warp, c.seed + 11, 4)
+    var s: [u64; 5] = [0x6a3a2a as u64, (350 << 24) | 0xd08a5a, (550 << 24) | 0xf2d2a2,
+        (750 << 24) | 0xb06040, (1000 << 24) | 0x5a2a20]
+    let lam: f64 = shade.clamp01(dx / RADIUS * -0.6 + dy / RADIUS * -0.5 + z * 0.62)
+    let col: shade.Rgb = shade.scale(shade.grad(&s[0 as usize], 5, band), 0.08 + 0.92 * lam)
+    let edge: f64 = math.powf(shade.clamp01(d / RADIUS), 6.0) * 0.5
+    return shade.add_scaled(col, shade.rgb(120.0, 160.0, 255.0), edge)
+}
+
+#[allow_fp]
+fn planet(c: shade.Ctx) -> shade.Rgb {
+    var img: shade.Rgb = space(c)
+    let dx: f64 = (c.u - CENTER_X) * shade.ASPECT
+    let dy: f64 = c.v - CENTER_Y
+    let rx: f64 = dx * math.cos(TILT) - dy * math.sin(TILT)
+    let ry: f64 = dx * math.sin(TILT) + dy * math.cos(TILT)
+    let ringr: f64 = math.hypot(rx, ry / RING_FLAT)
+    let in_ring: bool = ringr > RADIUS * RING_IN && ringr < RADIUS * RING_OUT
+    let rt: f64 = (ringr - RADIUS * RING_IN) / (RADIUS * (RING_OUT - RING_IN))
+    var alpha: f64 = 0.0
+    if in_ring {
+        alpha = 0.85 * (0.6 + 0.4 * math.sin(rt * 60.0 + (c.seed as f64)))
+    }
+    let front: bool = ry > 0.0
+    if in_ring && !front {
+        img = shade.over(img, ring_color(rt), alpha)
+    }
+    let d: f64 = math.hypot(dx, dy)
+    if d < RADIUS {
+        img = surface(c, dx, dy, ry)
+    } else {
+        img = shade.add_scaled(img, shade.rgb(90.0, 120.0, 255.0), shade.glow(d - RADIUS, 0.025) * 0.5)
+    }
+    if in_ring && front {
+        img = shade.add_scaled(shade.scale(img, 1.0 - alpha), ring_color(rt), alpha * 0.95)
+    }
+    return img
+}

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.math
+import wallgen.shade
+import wallgen.noise
+
+export { dunes }
+
+const DUNE_COUNT: u64 = 4
+
+static mut col_u: f64 = -1.0
+static mut col_seed: u64 = 0
+static mut tops: [f64; 4] = [0.0; 4]
+static mut slopes: [f64; 4] = [0.0; 4]
+
+#[allow_fp]
+fn sky(c: shade.Ctx) -> shade.Rgb {
+    var s: [u64; 4] = [0x2b1055 as u64, (350 << 24) | 0xd5426b, (600 << 24) | 0xff9a56,
+        (750 << 24) | 0xffd08a]
+    var img: shade.Rgb = shade.grad(&s[0 as usize], 4, c.v)
+    let d: f64 = shade.aspect_dist(c, 0.68, 0.52)
+    img = shade.add_scaled(img, shade.rgb(255.0, 200.0, 140.0), shade.glow(d, 0.25) * 0.5)
+    if d < 0.06 {
+        img = shade.mix(shade.hex(0xfff2d0), shade.hex(0xffd890), d / 0.06)
+    }
+    return img
+}
+
+#[allow_fp]
+fn column(c: shade.Ctx) {
+    if c.u == col_u && c.seed == col_seed {
+        return
+    }
+    col_u = c.u
+    col_seed = c.seed
+    var bases: [u64; 4] = [580 as u64, 660, 760, 880]
+    var i: u64 = 0
+    while i < DUNE_COUNT {
+        let fi: f64 = i as f64
+        let ph: f64 = (c.seed as f64) * 0.7 + fi * 1.9
+        let f1: f64 = 4.0 + fi
+        let f2: f64 = 9.0 + fi * 2.0
+        tops[i as usize] = (bases[i as usize] as f64) / 1000.0 + 0.035 * math.sin(c.u * f1 + ph)
+            + 0.02 * math.sin(c.u * f2 + ph * 1.7) + 0.012 * (noise.fbm(c.u * 8.0, fi, c.seed + i, 5) - 0.5)
+        slopes[i as usize] = math.cos(c.u * f1 + ph) * f1 * 0.035 + math.cos(c.u * f2 + ph * 1.7) * f2 * 0.02
+        i = i + 1
+    }
+}
+
+#[allow_fp]
+fn dune(c: shade.Ctx, i: u64, img: shade.Rgb) -> shade.Rgb {
+    var lights: [u64; 4] = [0xd9784e as u64, 0xc25a3e, 0x9a3f34, 0x6b2830]
+    var darks: [u64; 4] = [0xa04a3a as u64, 0x7d3030, 0x5a2028, 0x2e1020]
+    let top: f64 = tops[i as usize]
+    if c.v <= top {
+        return img
+    }
+    let slope: f64 = slopes[i as usize]
+    let lit: f64 = shade.clamp01(0.5 - slope * 1.2)
+    let depth: f64 = math.fmin((c.v - top) * 3.0, 0.3)
+    let col: shade.Rgb = shade.mix(shade.hex(lights[i as usize]), shade.hex(darks[i as usize]), lit * 0.9 + depth)
+    let rim: f64 = shade.clamp01(math.exp(0.0 - (c.v - top) / 0.004) * shade.clamp01(0.0 - slope))
+    return shade.add_scaled(col, shade.rgb(255.0, 190.0, 120.0), rim * 0.35)
+}
+
+#[allow_fp]
+fn dunes(c: shade.Ctx) -> shade.Rgb {
+    column(c)
+    var img: shade.Rgb = sky(c)
+    var i: u64 = 0
+    while i < DUNE_COUNT {
+        img = dune(c, i, img)
+        i = i + 1
+    }
+    return img
+}

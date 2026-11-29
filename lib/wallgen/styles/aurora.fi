@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.math
+import wallgen.shade
+import wallgen.noise
+import wallgen.stars
+
+export { aurora }
+
+const CURTAIN_COUNT: u64 = 2
+const HILL_COUNT: u64 = 2
+
+static mut col_u: f64 = -1.0
+static mut col_seed: u64 = 0
+static mut centers: [f64; 2] = [0.0; 2]
+static mut streaks: [f64; 2] = [0.0; 2]
+static mut hill_tops: [f64; 2] = [0.0; 2]
+
+#[allow_fp]
+fn column(c: shade.Ctx) {
+    if c.u == col_u && c.seed == col_seed {
+        return
+    }
+    col_u = c.u
+    col_seed = c.seed
+    var bases: [u64; 2] = [520 as u64, 380]
+    var amps: [u64; 2] = [100 as u64, 70]
+    var phases: [u64; 2] = [0 as u64, 2100]
+    let sf: f64 = c.seed as f64
+    let pulse: f64 = 0.6 + 0.4 * math.sin(c.u * 3.0 + sf)
+    var k: u64 = 0
+    while k < CURTAIN_COUNT {
+        let kf: f64 = k as f64
+        let ph: f64 = (phases[k as usize] as f64) / 1000.0
+        centers[k as usize] = (bases[k as usize] as f64) / 1000.0
+            + (amps[k as usize] as f64) / 1000.0 * math.sin(c.u * 5.0 + ph + sf * 0.37)
+            + 0.04 * math.sin(c.u * 13.0 + ph * 2.0)
+            + 0.05 * (noise.fbm(c.u * 3.0, kf, c.seed + k, 5) - 0.5)
+        let st: f64 = noise.fbm(c.u * 60.0, kf * 3.0, c.seed + 31 + k, 3)
+        streaks[k as usize] = (0.35 + 0.65 * st * st * 2.2) * pulse * 1.35
+        let r: f64 = noise.fbm(c.u * (3.0 + kf * 3.0), kf, c.seed + 77 + k, 5)
+        hill_tops[k as usize] = 0.84 + kf * 0.08 - (0.12 - kf * 0.06) * noise.ridge(r)
+        k = k + 1
+    }
+}
+
+#[allow_fp]
+fn sky(c: shade.Ctx) -> shade.Rgb {
+    var s: [u64; 3] = [0x02040c as u64, (550 << 24) | 0x061430, (1000 << 24) | 0x0b2a4a]
+    let base: shade.Rgb = shade.grad(&s[0 as usize], 3, c.v)
+    let star: f64 = stars.stars(c.x, c.y, c.seed, 0.012) * (1.0 - c.v * 0.8)
+    return shade.add_scaled(base, shade.rgb(230.0, 235.0, 255.0), star)
+}
+
+#[allow_fp]
+fn curtain(c: shade.Ctx, k: u64) -> shade.Rgb {
+    var lows: [u64; 2] = [0x22ffa8 as u64, 0x3cf0ff]
+    var highs: [u64; 2] = [0x7a3cff as u64, 0xb04cff]
+    let dy: f64 = c.v - centers[k as usize]
+    var fall: f64 = math.exp(dy / 0.22)
+    if dy >= 0.0 {
+        fall = math.exp(0.0 - dy / 0.018)
+    }
+    let col: shade.Rgb = shade.mix(shade.hex(lows[k as usize]), shade.hex(highs[k as usize]), (0.0 - dy) / 0.25)
+    return shade.scale(col, fall * streaks[k as usize])
+}
+
+#[allow_fp]
+fn hills(c: shade.Ctx, img: shade.Rgb) -> shade.Rgb {
+    var cols: [u64; 2] = [0x0a1426 as u64, 0x03060d]
+    var out: shade.Rgb = img
+    var k: u64 = 0
+    while k < HILL_COUNT {
+        let top: f64 = hill_tops[k as usize]
+        if c.v > top {
+            out = shade.scale(shade.hex(cols[k as usize]), 1.0 - 0.4 * shade.clamp01((c.v - top) * 4.0))
+        }
+        k = k + 1
+    }
+    return out
+}
+
+#[allow_fp]
+fn aurora(c: shade.Ctx) -> shade.Rgb {
+    column(c)
+    var img: shade.Rgb = sky(c)
+    var k: u64 = 0
+    while k < CURTAIN_COUNT {
+        img = shade.add(img, curtain(c, k))
+        k = k + 1
+    }
+    return hills(c, img)
+}

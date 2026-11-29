@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.math
+import wallgen.shade
+import wallgen.noise
+import wallgen.stars
+
+export { synth }
+
+const HORIZON: f64 = 0.62
+const SUN_X: f64 = 0.5
+const SUN_Y: f64 = 0.43
+const SUN_R: f64 = 0.2
+
+static mut col_u: f64 = -1.0
+static mut col_seed: u64 = 0
+static mut peaks: f64 = 0.0
+
+#[allow_fp]
+fn sun_sky(c: shade.Ctx) -> shade.Rgb {
+    var s: [u64; 3] = [0x0b0221 as u64, (400 << 24) | 0x3a0a5c, (620 << 24) | 0xff2a8a]
+    var sky: shade.Rgb = shade.grad(&s[0 as usize], 3, c.v)
+    let star: f64 = stars.stars(c.x, c.y, c.seed, 0.008) * 255.0 * (1.0 - c.v / HORIZON)
+    sky = shade.add(sky, shade.rgb(star, star, star))
+    let d: f64 = shade.aspect_dist(c, SUN_X, SUN_Y)
+    let st: f64 = (c.v - SUN_Y) / SUN_R
+    let stripe: bool = math.sin(st * 40.0) > 0.2 - shade.clamp01(st) * 1.6 || st < 0.1
+    sky = shade.add_scaled(sky, shade.rgb(255.0, 60.0, 160.0), shade.glow(d, 0.32) * 0.45)
+    if d < SUN_R && stripe {
+        var sc: [u64; 2] = [0xfff36a as u64, (1000 << 24) | 0xff2e88]
+        return shade.grad(&sc[0 as usize], 2, (c.v - (SUN_Y - SUN_R)) / (2.0 * SUN_R))
+    }
+    return sky
+}
+
+#[allow_fp]
+fn grid_floor(c: shade.Ctx) -> shade.Rgb {
+    let fy: f64 = math.fmax(c.v - HORIZON, 0.0001)
+    let z: f64 = 0.08 / fy
+    let xw: f64 = (c.u - 0.5) / fy * 0.08
+    let gx: f64 = math.fabs(xw * 6.0 - math.floor(xw * 6.0 + 0.5))
+    let gz: f64 = math.fabs(z * 3.0 - math.floor(z * 3.0 + 0.5))
+    let line: f64 = shade.glow(math.fmin(gx, gz), 0.02 + 0.6 * fy) * shade.clamp01(fy * 12.0)
+    var s: [u64; 2] = [0x2a0640 as u64, (1000 << 24) | 0x08010f]
+    var img: shade.Rgb = shade.grad(&s[0 as usize], 2, (c.v - HORIZON) / (1.0 - HORIZON))
+    img = shade.add_scaled(img, shade.rgb(255.0, 60.0, 200.0), line)
+    return shade.add_scaled(img, shade.rgb(255.0, 40.0, 140.0), math.exp(0.0 - (c.v - HORIZON) / 0.03) * 0.6)
+}
+
+#[allow_fp]
+fn column(c: shade.Ctx) {
+    if c.u == col_u && c.seed == col_seed {
+        return
+    }
+    col_u = c.u
+    col_seed = c.seed
+    peaks = HORIZON - 0.08 * noise.fbm(c.u * 5.0, 0.0, c.seed, 5)
+        - 0.06 * math.fabs(math.sin(c.u * 7.0 + (c.seed as f64))) * noise.fbm(c.u * 13.0, 3.0, c.seed, 3)
+}
+
+#[allow_fp]
+fn synth(c: shade.Ctx) -> shade.Rgb {
+    if c.v >= HORIZON {
+        return grid_floor(c)
+    }
+    column(c)
+    if c.v > peaks {
+        return shade.mix(shade.hex(0x2a0848), shade.hex(0x120320), (c.v - peaks) * 20.0)
+    }
+    return sun_sky(c)
+}

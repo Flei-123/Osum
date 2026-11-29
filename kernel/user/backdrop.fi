@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // ================================================ r383: THE BACKDROP
 // kernel/user/backdrop.fi -- a wallpaper behind a whole-screen window (lock screen, sign-in screen):
-// `/etc/wallpaper` (the same file the desktop paints, magic OSYM, B G R A),
+// `/etc/wallpaper` (the same file the desktop paints, magic OSYM, B G R A, or an OSWG recipe of lib/wallgen),
 // blurred once at load, dimmed a little, and scaled to the window "to cover"
 // with a bilinear filter on every frame. The source is small (480 x 270), so
 // a frame is one pass over the window's pixels and no second full-size buffer
@@ -18,6 +18,7 @@ import std.rt
 import libc.io
 import fuiapp
 import fuiapp.host.hcontrol
+import wallgen.wallgen
 
 export { load, flat, off, glass_slab, glass_bump }
 
@@ -185,6 +186,33 @@ fn bd_shade(dim: u64) {
     }
 }
 
+fn bd_read_image(fd: u64, h: u64) -> u64 {
+    if bd_hdr[0 as usize] != 79 as u8 || bd_hdr[1 as usize] != 83 as u8
+        || bd_hdr[2 as usize] != 89 as u8 || bd_hdr[3 as usize] != 77 as u8 {
+        io.close(fd)
+        return 0
+    }
+    let iw: u64 = bd_u32(h + 4)
+    let ih: u64 = bd_u32(h + 8)
+    if iw < 8 || ih < 8 || iw > 640 || ih > 480 {
+        io.close(fd)
+        return 0
+    }
+    let bytes: u64 = iw * ih * 4
+    let p: u64 = rt.heap_alloc(bytes as usize) as u64
+    if p == 0 {
+        io.close(fd)
+        return 0
+    }
+    let g: u64 = io.read_full(fd, p, bytes)
+    io.close(fd)
+    if ulib.bad(g) || g < bytes {
+        rt.heap_free(p, bytes as usize)
+        return 0
+    }
+    return p
+}
+
 fn load(path: u64, blur_r: u64, dim: u64) -> bool {
     s_w = fuiapp.width()
     s_h = fuiapp.height()
@@ -198,28 +226,29 @@ fn load(path: u64, blur_r: u64, dim: u64) -> bool {
     }
     let h: u64 = (&bd_hdr[0 as usize]) as u64
     let n: u64 = io.read_full(fd, h, 12)
-    if ulib.bad(n) || n < 12 || bd_hdr[0 as usize] != 79 as u8 || bd_hdr[1 as usize] != 83 as u8
-        || bd_hdr[2 as usize] != 89 as u8 || bd_hdr[3 as usize] != 77 as u8 {
+    if ulib.bad(n) || n < 12 {
         io.close(fd)
         return false
     }
-    let iw: u64 = bd_u32(h + 4)
-    let ih: u64 = bd_u32(h + 8)
-    if iw < 8 || ih < 8 || iw > 640 || ih > 480 {
+    var p: u64 = 0
+    var iw: u64 = wallgen.WIDTH
+    var ih: u64 = wallgen.HEIGHT
+    if wallgen.is_recipe(h) {
         io.close(fd)
-        return false
+        p = rt.heap_alloc((iw * ih * 4) as usize) as u64
+        if p == 0 || !wallgen.render(h, p, iw, ih) {
+            return false
+        }
+    } else {
+        p = bd_read_image(fd, h)
+        iw = bd_u32(h + 4)
+        ih = bd_u32(h + 8)
+        if p == 0 {
+            return false
+        }
     }
-    let bytes: u64 = iw * ih * 4
-    let p: u64 = rt.heap_alloc(bytes as usize) as u64
     let line: u64 = rt.heap_alloc(1024) as u64
-    if p == 0 || line == 0 {
-        io.close(fd)
-        return false
-    }
-    let g: u64 = io.read_full(fd, p, bytes)
-    io.close(fd)
-    if ulib.bad(g) || g < bytes {
-        rt.heap_free(p, bytes as usize)
+    if line == 0 {
         return false
     }
     bd_px = p

@@ -1,0 +1,94 @@
+// expect_exit: 0
+import std.rt
+import wallgen.wallgen
+
+const STYLE_FIRST: u64 = 1
+const STYLE_LAST: u64 = 8
+const MIN_DISTINCT_SAMPLES: u64 = 8
+const SAMPLE_STEP: u64 = 4099
+
+static mut failures: i32 = 0
+
+fn check(name: str, ok: bool) {
+    if !ok {
+        failures += 1
+        rt.write_everything(1, "  FAIL  ".p as u64, 8)
+        rt.write_everything(1, name.p as u64, name.n)
+        rt.write_everything(1, "\n".p as u64, 1)
+    }
+}
+
+fn put_u32(p: u64, v: u64) {
+    var i: u64 = 0
+    while i < 4 {
+        *((p + i) as *mut u8) = ((v >> (i * 8)) & 255) as u8
+        i = i + 1
+    }
+}
+
+fn recipe(h: u64, style: u64, seed: u64) {
+    *((h) as *mut u8) = 79 as u8
+    *((h + 1) as *mut u8) = 83 as u8
+    *((h + 2) as *mut u8) = 87 as u8
+    *((h + 3) as *mut u8) = 71 as u8
+    put_u32(h + 4, style)
+    put_u32(h + 8, seed)
+}
+
+fn pixel(px: u64, i: u64) -> u64 {
+    return (*((px + i * 4) as *mut u32)) as u64
+}
+
+fn varied(px: u64, n: u64) -> bool {
+    var distinct: u64 = 0
+    var i: u64 = SAMPLE_STEP
+    while i < n {
+        if pixel(px, i) != pixel(px, i - SAMPLE_STEP) {
+            distinct = distinct + 1
+        }
+        i = i + SAMPLE_STEP
+    }
+    return distinct >= MIN_DISTINCT_SAMPLES
+}
+
+fn opaque(px: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if (*((px + i * 4 + 3) as *mut u8)) != 255 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn main() -> i32 {
+    var hdr: [u8; 12] = [0 as u8; 12]
+    let h: u64 = (&hdr[0 as usize]) as u64
+    let n: u64 = wallgen.WIDTH * wallgen.HEIGHT
+    let px: u64 = rt.heap_alloc((n * 4) as usize) as u64
+    check("buffer", px != 0)
+    if px == 0 {
+        return 1
+    }
+    recipe(h, STYLE_LAST + 1, 3)
+    check("unknown style rejected", !wallgen.is_recipe(h) && !wallgen.render(h, px, wallgen.WIDTH, wallgen.HEIGHT))
+    recipe(h, 0, 3)
+    check("style zero rejected", !wallgen.is_recipe(h))
+    recipe(h, STYLE_FIRST, 3)
+    hdr[3 as usize] = 77 as u8
+    check("osym head is not a recipe", !wallgen.is_recipe(h))
+    var style: u64 = STYLE_FIRST
+    while style <= STYLE_LAST {
+        recipe(h, style, 3)
+        check("render", wallgen.render(h, px, wallgen.WIDTH, wallgen.HEIGHT))
+        check("varied", varied(px, n))
+        check("opaque", opaque(px, n))
+        style = style + 1
+    }
+    if failures == 0 {
+        rt.write_everything(1, "wallgen: 8 styles PASS\n".p as u64, 23)
+        return 0
+    }
+    return 1
+}

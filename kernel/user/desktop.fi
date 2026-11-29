@@ -23,6 +23,7 @@ import fuiglyph
 import fuiscene
 import uikit.uipopmenu
 import uikit.uiwallpaper
+import wallgen.wallgen
 import msg
 import kbdconf
 import ctxreg
@@ -100,6 +101,27 @@ fn u32_at(p: u64) -> u64 {
         | ((__mmio_read8((p + 3) as *mut u8) as u64) << 24)
 }
 
+fn image_map(bytes: u64) -> u64 {
+    // reload (desktop context menu): a picture that fits into the old mapping reuses it -- a process has no unmap for these
+    if uiwallpaper.image_ptr() != 0 && bytes <= image_bytes {
+        return uiwallpaper.image_ptr()
+    }
+    let p: u64 = hosthead.map_surface(bytes)
+    if p != 0 {
+        image_bytes = bytes
+    }
+    return p
+}
+
+fn recipe_load(k: u64) -> bool {
+    let p: u64 = image_map(wallgen.WIDTH * wallgen.HEIGHT * 4)
+    if p == 0 || !wallgen.render(k, p, wallgen.WIDTH, wallgen.HEIGHT) {
+        return false
+    }
+    uiwallpaper.set_image(p, wallgen.WIDTH, wallgen.HEIGHT)
+    return true
+}
+
 fn image_load(path: u64) -> bool {
     let fd: u64 = io.open(path, 0)
     if ulib.bad(fd) {
@@ -110,6 +132,10 @@ fn image_load(path: u64) -> bool {
     if ulib.bad(n) || n < 12 {
         io.close(fd)
         return false
+    }
+    if wallgen.is_recipe(k) {
+        io.close(fd)
+        return recipe_load(k)
     }
     if head[(0) as usize] != 79 as u8 || head[(1) as usize] != 83 as u8 {
         io.close(fd)
@@ -126,14 +152,7 @@ fn image_load(path: u64) -> bool {
         return false
     }
     let bytes: u64 = iw * ih * 4
-    // reload (desktop context menu): a picture that fits into the old mapping reuses it -- a process has no unmap for these
-    var p: u64 = 0
-    if uiwallpaper.image_ptr() != 0 && bytes <= image_bytes {
-        p = uiwallpaper.image_ptr()
-    } else {
-        p = hosthead.map_surface(bytes)
-        image_bytes = bytes
-    }
+    let p: u64 = image_map(bytes)
     if p == 0 {
         io.close(fd)
         return false
