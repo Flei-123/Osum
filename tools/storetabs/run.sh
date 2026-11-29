@@ -28,13 +28,14 @@ fails=$(sed -n 's/^checks=.* fails=\([0-9]*\)/\1/p' "$T/out-real.txt")
 [ "$(cat "$T/rc-real")" = 0 ] || rc=1
 
 mutate() {
-    local name=$1 expr=$2
+    local name=$1 expr=$2 file=${3:-registry}
     local lib="$T/lib-$name"
     mkdir -p "$lib"
     for e in lib/*; do [ "$(basename "$e")" = store ] || ln -s "$PWD/$e" "$lib/$(basename "$e")"; done
     mkdir -p "$lib/store"
-    sed "$expr" lib/store/registry.fi > "$lib/store/registry.fi"
-    cmp -s lib/store/registry.fi "$lib/store/registry.fi" && { echo "FAIL  mutant $name changed nothing"; rc=1; return; }
+    cp lib/store/*.fi "$lib/store/"
+    sed "$expr" "lib/store/$file.fi" > "$lib/store/$file.fi"
+    cmp -s "lib/store/$file.fi" "$lib/store/$file.fi" && { echo "FAIL  mutant $name changed nothing"; rc=1; return; }
     build_and_run "$lib" "$name" || { rc=1; return; }
     local mf
     mf=$(sed -n 's/^checks=.* fails=\([0-9]*\)/\1/p' "$T/out-$name.txt")
@@ -46,6 +47,9 @@ mutate noskip 's/return b(have, 0) != 0 \&\& ver_at_least(have, min)/return fals
 mutate nover 's/return b(have, 0) != 0 \&\& ver_at_least(have, min)/return b(have, 0) != 0/'
 mutate hideinst 's/if view_tab == TAB_APPS \&\& installed \&\& !show_installed {/if false {/'
 mutate order 's/    p_state\[i as usize\] = ST_DONE/    p_state[i as usize] = ST_DONE\n    if i != 0 { p_n = p_n }/;s/visit(j, depth + 1)/p_n = p_n/'
+mutate essremovable 's/return class_of(name) != CLASS_ESSENTIAL/return true/' sysclass
+mutate nohide 's/return class_of(name) == CLASS_DEV/return false/' sysclass
+mutate prefix 's/return byte(name, i) == 0 \&\& byte(table, at + i) == NEWLINE/return byte(name, i) == 0/' sysclass
 
 echo "STORETABS: ${checks:-0} passed, ${fails:-1} failed"
 exit $rc
