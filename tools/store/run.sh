@@ -652,6 +652,9 @@ if waitfor "==S-WAIT==" 150; then
     mark; tapt "Updates" || bad "no 'Updates' in the navigation"
     sleep 2; shot s7-updates
     sawt "Alle aktualisieren" && ok "the updates page offers 'Alle aktualisieren'" || bad "no 'Alle aktualisieren'"
+    key ctrl-f; typetext gru; sleep 2
+    [ "$(lastn)" = 0 ] && ok "search 'gru' on the updates page: no tile (the search stays inside the updates)" || bad "search on the updates page leaks other tiles: '$(lastn)'"
+    key esc; sleep 1
     mark; D0=$(dlgn); tapt "Alle aktualisieren"; sleep 1.5; shot s7b-askall
     differs s7-updates s7b-askall && ok "one question for all opens (picture differs)" || bad "no question for all"
     key ret; dlgyes "$D0"
