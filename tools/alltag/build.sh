@@ -265,7 +265,9 @@ for d in $xdirs; do
 done
 # Loose files into the root, for the import test: `xfile=/name=hostpath`
 for f in $xfiles; do
-    ARGS+=("${f%%=*}=${f#*=}@0644")
+    xspec="${f#*=}"; xmode=0644
+    case "$xspec" in *@[0-7][0-7][0-7][0-7]) xmode="${xspec##*@}"; xspec="${xspec%@*}" ;; esac
+    ARGS+=("${f%%=*}=$xspec@$xmode")
 done
 if [ "$mager" = no ]; then
 ARGS+=(/etc/shapes/)

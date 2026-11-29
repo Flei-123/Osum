@@ -33,8 +33,20 @@ PORT=$(python3 -I -c "import socket;s=socket.socket();s.bind(('0.0.0.0',0));prin
 SRVPID=$!
 sleep 1
 
+if [ "$REAL" = 1 ]; then
+    CERTUS_ELF=$(bash tools/certus/ensure.sh)
+else
+    . tools/lib/firnenv.sh
+    mkdir -p "$TMPD/placeholder"
+    bash tools/sync/build.sh "$TMPD/placeholder" 0 certus > "$TMPD/placeholder.log" 2>&1
+    CERTUS_ELF=$TMPD/placeholder/certus.elf
+fi
+[ -s "$CERTUS_ELF" ] || { echo "BROWSERDEF: no Certus ELF"; exit 1; }
+
 URL="http://10.0.2.2:$PORT/i.htm"
 cat > "$TMPD/vuihost.script" <<EOS
+/bin/apprights load
+/bin/apprights set certus net
 /bin/open /data/archive.xyz
 /bin/open noextension
 /bin/open $URL
@@ -48,8 +60,9 @@ live() {
     env "${ENVV[@]}" bash tools/alltag/build.sh "$TMPD/$nm" kbd=yes uitrace=yes lang=en \
         "accel=${OSUM_QEMU_ACCEL}" "waitfor=$wait_re" "bloecke=$BLOCKS" \
         "extra=osum vfs bus nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 wighalt=120 wigapp=/bin/vuihost" \
-        "progs=open certus vuihost sh echo theme" \
-        xdir=/proc xdir=/dev xdir=/etc \
+        "progs=open vuihost sh echo theme apprights" \
+        xdir=/proc xdir=/dev xdir=/etc xdir=/apps xdir=/apps/certus.osp \
+        "xfile=/apps/certus.osp/start=$CERTUS_ELF@0755" "xfile=/apps/certus.osp/INFO=pakete/certus/INFO" \
         "xfile=/etc/vuihost.script=$TMPD/vuihost.script" \
         "xfile=/etc/wallpaper=assets/wallpaper-sea.osym" \
         "xfile=/etc/handlers.conf=${HC:-etc/handlers.conf}" \
