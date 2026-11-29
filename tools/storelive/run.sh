@@ -62,6 +62,7 @@ poll() { local n=$1 i; for i in $(seq 1 "$n"); do echo "sleep 30"; echo "act cal
             echo "act call store.install name=$SCEN"
             echo "act confirm last"
             poll "$POLLS"
+            echo "sleep 20"
             echo "echo ==I1=="
             echo "act call store.status"
             echo "act call store.list"
