@@ -10,7 +10,7 @@ Method: Wine 11.0 (Alpine 3.24 package, musl, new-WoW64 build: `x86_64-unix`, `x
 | fresh prefix in the guest (`wineboot --init`, ~800 DLL copies, full `wine.inf` update) | ok, 40 s (20.11.: ~390 s) |
 | `wine64 cmd /c echo` with the prebuilt prefix (`mkprefix.sh`, timestamp synced) | 9.8 s (20.11.: 144-339 s) |
 | mingw `hello.exe` | ok, 0.25 s (`tools/linuxapps/wine-gate.sh` 5/5 green) |
-| `wine64 notepad` on wayd (winewayland) | green (E2): real 760x570 window, typed text, Ctrl+S Save As dialog, `C:\saved.txt` holds `hello world!` (`tools/linuxapps/wine-notepad.sh`); guest boot to visible window ~40 s, whole gate run 3 min |
+| `wine64 notepad` on wayd (winewayland) | green (E2) but flaky, see Open: real 760x570 window, typed text, Ctrl+S Save As dialog, `C:\saved.txt` holds `hello world!`, Notepad exits with rc 0 after Alt+F4 (`tools/linuxapps/wine-notepad.sh`, launcher `tools/linuxapps/winerun.sh`); guest boot to visible window ~40-60 s, whole run 3 min |
 
 What changed since the 20.11. red state (measured, not guessed):
 - Kernel: pipe table, descriptors of killed tasks, exec/fork/futex/socket work of the last days. `wine64 cmd /c echo` with the same prefix went 217-339 s -> 39.6 s (1 and 4 cores equal).
@@ -21,10 +21,11 @@ What changed since the 20.11. red state (measured, not guessed):
 Timeline of `wine64 cmd /c echo` with `+timestamp,+process,+loaddll` (d-run, before the stamp fix): loader + wineserver 5.5 s, wineboot to services 5 s, services/winedevice/plugplay/svchost/rpcss 3 s, `wine.inf` update 19 s, control.exe 5 s, cmd 0.3 s.
 
 Open:
+- Flake (measured 29.11., same on main d741c6ba9 and 304d7fe11): in about 3 of 7 runs the wineserver aborts right after the Notepad window appears with `Assertion failed: (__seq & 1) != 0 (server/queue.c: set_queue_bits: 744)`; Notepad then hangs, no typing arrives. The assert is the `SHARED_WRITE_BEGIN` check of Wine 11.0 (`server/file.h`): the shared-object sequence counter of a queue is odd although the single-threaded server never leaves a write section open (all 8 sites in queue.c are plain stores). So the session mapping memory (`mmap(MAP_SHARED)` of an unlinked temp file, grown by `grow_session_mapping`) changed under the server: a kernel-side rollback or a stale page, not a Wine bug. Exactly one wineserver runs (`servers=1`), so it is not a second server. Failing runs had a fast explorer start (driver loaded after 10 s, host load < 40), passing runs a slow one (12-18 s, host load > 40). The gate retries the run up to `NP_ATTEMPTS=3` times on this assertion and prints `attempts=` / `wineserver_assertions=`; the NP_TYPE=0 counter-proof stays strict. Next step: a user-space probe (`tools/unterbau`, server pattern: unlinked temp file, MAP_SHARED writer with a seqlock, readers that fork and exit) on SMP1/SMP4.
 - 32-bit Windows (WoW64): the update spawns a 32-bit helper whose `alloc_fs_sel` runs `int $0x80` (`set_thread_area` = 243); Osum has no gate on vector 0x80 and kills it with #GP (`user fault: vector=13 err=0x402`). Harmless for 64-bit programs, blocker for E3.
 - The Notepad window has two title bars: wayd's server-side bar and Wine's own caption (winewayland does not use xdg-decoration). Dragging works through the wayd bar.
 - Missing optional protocols (logged as `err:waylanddrv`): `zwp_pointer_constraints_v1`, `zwp_relative_pointer_manager_v1` (games), `zwp_text_input_manager_v3`, `zwlr_data_control_manager_v1`, `xdg_toplevel_icon_manager_v1`. `libvulkan.so.1` is missing in the guest (Vulkan clients only).
-- Store package: needs a launcher (prefix stamp sync, explorer first, driver poll, then the app) and a prefix per user; not built yet.
+- Store package: the launcher exists (`tools/linuxapps/winerun.sh`: copies a prefix template when the prefix is missing, syncs the `wine.inf` stamp, starts `explorer /desktop` once, polls its log for `winewayland`, settles, then execs `wine64 <program>`; the Notepad gate runs through it). Not built yet: the package itself (Alpine `wine` closure is ~700 MB), the prefix template (`mkprefix.sh` output) and a registry row.
 
 ## What Wine needs (source-verified unless marked)
 
