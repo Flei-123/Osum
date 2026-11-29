@@ -11,13 +11,13 @@ from PIL import Image
 OCR_ZOOM = 3
 MODE = r"\d{3,4}\s*[x×]\s*\d{3,4}"
 PAGE_WORDS = (
-    r"System\s*>\s*Display",
+    r"Settings[\s\S]*>\s*Display",
     r"Brightness",
     r"Night\s+light",
     r"Scale\s*&\s*layout",
     r"Display\s+resolution",
     r"Display\s+orientation",
-    r"Multiple\s+displays",
+    r"Look\s+and\s+colo",
 )
 
 
