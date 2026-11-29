@@ -329,6 +329,7 @@ function CmdMkvm {
   Vb @('storagectl', $VM, '--name', 'IDE', '--add', 'ide', '--controller', 'PIIX4') | Out-Null
   $vdi = Join-Path $VMDIR 'os.vdi'
   Vb @('convertfromraw', $img, $vdi, '--format', 'VDI') | Out-Null
+  if ($env:VBL_DISK_MB) { Vb @('modifymedium', 'disk', $vdi, '--resize', $env:VBL_DISK_MB) | Out-Null; Say ('INFO: disk resized to ' + $env:VBL_DISK_MB + ' MB') }
   Vb @('storageattach', $VM, '--storagectl', 'IDE', '--port', '0', '--device', '0', '--type', 'hdd', '--medium', $vdi) | Out-Null
   Vb @('setextradata', $VM, 'GUI/ScaleFactor', '1') | Out-Null
   if ($env:VBL_EXTRA) { Vb (@('modifyvm', $VM) + ($env:VBL_EXTRA -split '\s+' | Where-Object { $_ })) | Out-Null; Say ('INFO: VBL_EXTRA ' + $env:VBL_EXTRA) }   # e.g. '--paravirt-provider none --hpet on'
@@ -343,6 +344,7 @@ function CmdSwapDisk { # replace the disk of an existing test VM by stage\o.img 
   Vb @('storageattach', $VM, '--storagectl', 'IDE', '--port', '0', '--device', '0', '--type', 'hdd', '--medium', 'none') | Out-Null
   Vb @('closemedium', 'disk', $vdi, '--delete') -Soft | Out-Null
   Vb @('convertfromraw', $img, $vdi, '--format', 'VDI') | Out-Null
+  if ($env:VBL_DISK_MB) { Vb @('modifymedium', 'disk', $vdi, '--resize', $env:VBL_DISK_MB) | Out-Null; Say ('INFO: disk resized to ' + $env:VBL_DISK_MB + ' MB') }
   Vb @('storageattach', $VM, '--storagectl', 'IDE', '--port', '0', '--device', '0', '--type', 'hdd', '--medium', $vdi) | Out-Null
   Remove-Item $SERIAL -ErrorAction SilentlyContinue
   OdbProxyStop; Remove-Item $ODBUP -ErrorAction SilentlyContinue
