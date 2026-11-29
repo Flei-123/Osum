@@ -96,6 +96,7 @@ def main():
     ap.add_argument("--no-inet", action="store_true")
     ap.add_argument("--no-icmp", action="store_true")
     ap.add_argument("--no-arp", action="store_true")
+    ap.add_argument("--die-after", type=int, default=0)
     ap.add_argument("--tls-cert")
     ap.add_argument("--tls-key")
     a = ap.parse_args()
@@ -105,7 +106,8 @@ def main():
     sock.settimeout(0.5)
     out = ("127.0.0.1", a.remote)
     log = open(a.log, "w", buffering=1)
-    end = time.time() + a.secs
+    start = time.time()
+    end = start + a.secs
     tls = None
     if a.tls_cert:
         from tlsserve import TlsServer
@@ -117,6 +119,8 @@ def main():
         except socket.timeout:
             continue
         if len(frame) < 34:
+            continue
+        if a.die_after and time.time() - start > a.die_after:
             continue
         kind = struct.unpack("!H", frame[12:14])[0]
         src_mac = frame[6:12]
