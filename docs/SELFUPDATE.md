@@ -133,3 +133,20 @@ when free < 2 x sum + 512 KiB; nothing is downloaded or touched (gate section 12
 ## Trust-root delivery (r25)
 
 `publish_system.py --roots FILE [--bad-roots-hash]` adds `sysfile roots <sha256> <octets> <file>` (and a `sysgz roots` line with `--gz`). `ota system apply` fetches and hash-checks it into `/system/new/roots.pem`, then runs `/bin/rootsctl apply` (parses every block, keeps only valid roots, atomic replace of `/etc/ssl/roots.pem`, `.prev` stays). A failure prints `ota: trust roots not updated` and never blocks the kernel/overlay update. Gate: `OSU_SECS=13 bash tools/osupdate/run.sh` (wrong hash and unparsable block are the counter-proofs).
+
+## 9. Update UX: background download, one click, restart (UPD-UX)
+Settings > Updates, system block: build, channel, phase text with download size and progress, changelog,
+*Check for updates*, *Update now*, *Restart now* (only while a staged update waits).
+- Phases in `/system/sys.stand` (`phase=`): current, available, **downloaded** (files already on the device),
+  **applying** (`size=` octets of the offered build, `done=` verified octets), staged (trial armed, waits for the restart), failed.
+- `ota system fetch`: check + download kernel (ESP slot B file, NOT armed) and overlay files (`/system/new`), phase downloaded.
+  The service does this by itself after it finds a newer build (`auto=` on, `sysdl=0` in /etc/ota.conf switches only the download off),
+  then posts the notification once per build. `auto=nein` stops the service completely.
+- `ota system apply [bg]` re-uses every file whose length + SHA-256 already match (no second download), writes `applying` with
+  progress after each file, and ends at `staged` (no restart). `ota system restart` reboots into the trial (only while staged).
+  A running fetch holds `/system/sys.fetching` (pid); apply waits for it (ESP mount is shared).
+- settingsd actions: `settings.update.sysinstall` (critical, `apply bg`), `settings.update.sysrestart` (critical, `ota system restart`);
+  `sysstatus` returns `size=` and `done=`. The page polls every 2 s and rebuilds when the state changes.
+- Safety is unchanged: trial boot, 3 attempts, rollback to slot A, `confirm` promotes.
+- Gates: `tools/osupdate/run.sh` sections 7 + 22 (fetch, cache, restart, rollback counter-proof, auto=nein counter-proof),
+  `tools/actionbus/gui.sh` (page states by pixels, restart button only when staged, trusted dialog).

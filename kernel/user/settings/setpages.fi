@@ -512,6 +512,8 @@ fn bus_rects() {
         var u8: [u8; 6] = "sinst\0"
         setcore.rect_say((&u7[0 as usize]) as u64, setbase.su_bchk)
         setcore.rect_say((&u8[0 as usize]) as u64, setbase.su_binst)
+        var u10: [u8; 6] = "srest\0"
+        setcore.rect_say((&u10[0 as usize]) as u64, setbase.su_brest)
     }
     if setbase.active_tab == setbase.R_RECHTE {
         var m1: [u8; 5] = "rtab\0"
@@ -737,6 +739,66 @@ fn upd_load() {
     setcore.nl()
 }
 
+const MB_BYTES: u64 = 1048576
+
+const PHASE_STAGED: u64 = 115
+
+const PHASE_FAILED: u64 = 102
+
+const PHASE_APPLYING: u64 = 97
+
+static mut k_su_size: [u8; 22] = "settings.upd.sys.size\0"
+
+static mut k_su_prog: [u8; 22] = "settings.upd.sys.prog\0"
+
+fn sysupd_size_progress(buf: u64, at: u64, p0: u64, p1: u64, total: u64, done_n: u64) -> u64 {
+    var s_sp: [u8; 4] = " | \0"
+    var s_mb: [u8; 4] = " MB\0"
+    var s_pct: [u8; 3] = " %\0"
+    var nb: [u8; 16] = [0 as u8; 16]
+    var o: u64 = at
+    if total == 0 || p0 == PHASE_STAGED || p0 == PHASE_FAILED {
+        return o
+    }
+    var mb: u64 = (total + MB_BYTES / 2) / MB_BYTES
+    if mb == 0 {
+        mb = 1
+    }
+    o = setaccount.bx_put(buf, o, 200, (&s_sp[0 as usize]) as u64)
+    o = setaccount.bx_put(buf, o, 200, msg.get((&k_su_size[0 as usize]) as u64))
+    let _n: u64 = setcore.num_at((&nb[0 as usize]) as u64, 0, mb)
+    o = setaccount.bx_put(buf, o, 200, (&nb[0 as usize]) as u64)
+    o = setaccount.bx_put(buf, o, 200, (&s_mb[0 as usize]) as u64)
+    if p0 == PHASE_APPLYING && p1 == 112 {
+        var pct: u64 = done_n * 100 / total
+        if pct > 100 {
+            pct = 100
+        }
+        o = setaccount.bx_put(buf, o, 200, (&s_sp[0 as usize]) as u64)
+        o = setaccount.bx_put(buf, o, 200, msg.get((&k_su_prog[0 as usize]) as u64))
+        let _p: u64 = setcore.num_at((&nb[0 as usize]) as u64, 0, pct)
+        o = setaccount.bx_put(buf, o, 200, (&nb[0 as usize]) as u64)
+        o = setaccount.bx_put(buf, o, 200, (&s_pct[0 as usize]) as u64)
+    }
+    return o
+}
+
+const SYSUPD_POLL_TICKS: u64 = 200
+
+static mut sysupd_last_poll: u64 = 0
+
+static mut sysupd_sig: u64 = 0
+
+fn sysupd_tick(now: u64) -> bool {
+    if now < sysupd_last_poll + SYSUPD_POLL_TICKS {
+        return false
+    }
+    sysupd_last_poll = now
+    let before: u64 = sysupd_sig
+    sysupd_load()
+    return sysupd_sig != before
+}
+
 fn sysupd_load() {
     var k_ver: [u8; 5] = "ver=\0"
     var k_here: [u8; 6] = "here=\0"
@@ -746,6 +808,10 @@ fn sysupd_load() {
     var k_chan: [u8; 9] = "channel=\0"
     var k_note: [u8; 6] = "note=\0"
     var k_reason: [u8; 8] = "reason=\0"
+    var k_size: [u8; 6] = "size=\0"
+    var k_done: [u8; 6] = "done=\0"
+    var szv: [u8; 24] = [0 as u8; 24]
+    var dnv: [u8; 24] = [0 as u8; 24]
     var reason: [u8; 64] = [0 as u8; 64]
     var s_sst: [u8; 31] = "call settings.update.sysstatus\0"
     var ver: [u8; 100] = [0 as u8; 100]
@@ -775,6 +841,8 @@ fn sysupd_load() {
                 let _e: bool = upd_val(lp, (&k_phase[0 as usize]) as u64, (&ph[0 as usize]) as u64, 24)
                 let _f: bool = upd_val(lp, (&k_chan[0 as usize]) as u64, (&chan[0 as usize]) as u64, 24)
                 let _r: bool = upd_val(lp, (&k_reason[0 as usize]) as u64, (&reason[0 as usize]) as u64, 64)
+                let _z: bool = upd_val(lp, (&k_size[0 as usize]) as u64, (&szv[0 as usize]) as u64, 24)
+                let _y: bool = upd_val(lp, (&k_done[0 as usize]) as u64, (&dnv[0 as usize]) as u64, 24)
                 if upd_val(lp, (&k_note[0 as usize]) as u64, (&note[0 as usize]) as u64, 100) {
                     nat = setaccount.bx_put(nbuf, nat, 1000, (&note[0 as usize]) as u64)
                     nat = setaccount.bx_put(nbuf, nat, 1000, (&s_sp[0 as usize]) as u64)
@@ -785,6 +853,8 @@ fn sysupd_load() {
     }
     let p1: u64 = (&setbase.l_suver[0 as usize]) as u64
     let p2: u64 = (&setbase.l_suphase[0 as usize]) as u64
+    setbase.su_staged = 0
+    sysupd_sig = 0
     if !got {
         var o0: u64 = setaccount.bx_put(p1, 0, 200, msg.get((&setbase.k_sy_nobus[0 as usize]) as u64))
         __mmio_write8((p2) as *mut u8, 0 as u8)
@@ -818,7 +888,7 @@ fn sysupd_load() {
         o = setaccount.bx_put(p2, o, 200, (&s_sp[0 as usize]) as u64)
         o = setaccount.bx_put(p2, o, 200, (&reason[0 as usize]) as u64)
     }
-    if ph[0 as usize] == 97 as u8 && ph[1 as usize] == 118 as u8 {
+    if (ph[0 as usize] == 97 as u8 && ph[1 as usize] == 118 as u8) || ph[0 as usize] == 100 as u8 {
 
         o = setaccount.bx_put(p2, o, 200, (&s_sp[0 as usize]) as u64)
         o = setaccount.bx_put(p2, o, 200, msg.get((&k_su_build[0 as usize]) as u64))
@@ -826,6 +896,13 @@ fn sysupd_load() {
         o = setaccount.bx_put(p2, o, 200, (&s_sp[0 as usize]) as u64)
         o = setaccount.bx_put(p2, o, 200, (&commit[0 as usize]) as u64)
     }
+    if ph[0 as usize] == 115 as u8 && ph[1 as usize] == 116 as u8 {
+        setbase.su_staged = 1
+    }
+    let size_n: u64 = ulib.to_num((&szv[0 as usize]) as u64)
+    let done_n: u64 = ulib.to_num((&dnv[0 as usize]) as u64)
+    sysupd_sig = (ph[0 as usize] as u64) * 256 + (ph[1 as usize] as u64) + (size_n / 1024) * 65536 + (done_n / 1024) * 4294967296
+    o = sysupd_size_progress(p2, o, ph[0 as usize] as u64, ph[1 as usize] as u64, size_n, done_n)
     var s1: [u8; 30] = "settings: system update here=\0"
     setcore.say((&s1[0 as usize]) as u64)
     setcore.say((&here[0 as usize]) as u64)

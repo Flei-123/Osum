@@ -113,6 +113,10 @@ printf 'root:x:0:0:root:/:/bin/sh\n' > "$TMPD/passwd"
 printf 'lang=de\n' > "$TMPD/locale.conf"
 printf 'modus=fest\nip=10.0.2.15\nmaske=255.255.255.0\ngateway=10.0.2.2\n' > "$TMPD/network.conf"
 
+printf 'here=100\nthere=200\ncommit=abc1234\nphase=available\nsize=12582912\n' > "$TMPD/stand-avail"
+printf 'here=100\nthere=200\ncommit=abc1234\nphase=applying\nsize=12582912\ndone=6291456\n' > "$TMPD/stand-applying"
+printf 'here=100\nthere=200\ncommit=abc1234\nphase=staged\nsize=12582912\ndone=12582912\n' > "$TMPD/stand-staged"
+
 cat > "$TMPD/g.sh" <<'EOS'
 orientbus serve 0 &
 sleep -m 300
@@ -156,6 +160,12 @@ echo ==G-LOGPAGE==
 sleep 40
 echo ==G-UPDPAGE==
 sleep 40
+echo ==G-UPD2==
+cp /t/stand-applying /system/sys.stand
+sleep 14
+echo ==G-UPD3==
+cp /t/stand-staged /system/sys.stand
+sleep 24
 echo ==G-NETDONE==
 cat /etc/network.conf
 echo ==G-TRUST==
@@ -204,6 +214,8 @@ A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
    /usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/
    "/usr/share/locale/de/messages=locale/de/messages"
    "/usr/share/locale/en/messages=locale/en/messages"
+   /system/ "/system/sys.stand=$TMPD/stand-avail"
+   "/t/stand-applying=$TMPD/stand-applying" "/t/stand-staged=$TMPD/stand-staged"
    "/bin/wlkeys=$TMPD/wlkeys" "/t/g.sh=$TMPD/g.sh")
 [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && A+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
@@ -370,6 +382,51 @@ if waitfor "==G-UPDPAGE==" 60; then
         bad "the page Updates did not report its controls"
     fi
 fi
+pixdiff() { # a.ppm b.ppm -> number of differing pixels
+    python3 -I - "$1" "$2" <<'PYEOF'
+import sys
+def read(p):
+    d = open(p, "rb").read()
+    parts = d.split(None, 4)
+    w, h = int(parts[1]), int(parts[2])
+    return w, h, d[len(d) - w * h * 3:]
+wa, ha, a = read(sys.argv[1])
+wb, hb, b = read(sys.argv[2])
+if (wa, ha) != (wb, hb):
+    print(wa * ha)
+else:
+    print(sum(1 for i in range(0, len(a), 3) if a[i:i + 3] != b[i:i + 3]))
+PYEOF
+}
+# UPD-UX: the system block follows what the update service wrote (sys.stand): size, progress, restart button
+if waitfor "==G-UPD2==" 120; then
+    [ -s "$TMPD/9a-update.ppm" ] || bad "no photo of the available state"
+    mid srest > /dev/null && bad "restart button visible while only an update is available" || ok "no restart button while nothing is staged (counter-proof)"
+    sleep 6
+    shot "$TMPD/9c-update.ppm"
+    sleep 1
+    shot "$TMPD/9c2-update.ppm"
+    d_still=$(pixdiff "$TMPD/9c-update.ppm" "$TMPD/9c2-update.ppm")
+    [ "${d_still:-99999}" -lt 50 ] && ok "page is stable between two photos of the same state ($d_still px)" || bad "page flickers between two photos of the same state ($d_still px)"
+    d_prog=$(pixdiff "$TMPD/9a-update.ppm" "$TMPD/9c-update.ppm")
+    [ "${d_prog:-0}" -ge 150 ] && ok "page shows the progress state (differs from available by $d_prog px)" || bad "page did not change for the applying state ($d_prog px)"
+    mid srest > /dev/null && bad "restart button visible while applying" || ok "no restart button while applying"
+fi
+if waitfor "==G-UPD3==" 60; then
+    sleep 7
+    shot "$TMPD/9d-update.ppm"
+    d_stage=$(pixdiff "$TMPD/9c-update.ppm" "$TMPD/9d-update.ppm")
+    [ "${d_stage:-0}" -ge 150 ] && ok "page shows the staged state (differs from applying by $d_stage px)" || bad "page did not change for the staged state ($d_stage px)"
+    if R=$(mid srest); then
+        ok "restart button appears once the update is staged"
+        D0=$(dlg_n)
+        klick $R
+        dlg_yes "$D0"
+        [ "$(dlg_n)" -gt "$D0" ] && ok "restart is a critical action: the trusted dialog asked" || bad "no trusted dialog for the restart"
+    else
+        bad "no restart button after the update was staged"
+    fi
+fi
 # AB-004: the trusted dialog. Helper (an agent) asks to change the lock
 # time; the window server shows the question over everything. "n" on the
 # REAL keyboard rejects it; the second time a program types "jjj" into a
@@ -499,6 +556,7 @@ grep -qaE 'settings: update page here=[0-9]+ phase=[a-z]* channel=[a-z]+ busy=[0
 grep -qaE 'settings: system update here=[0-9]+ phase=[a-z]* there=[0-9]+ notes=[0-9]+' "$G" \
     && ok "page Updates SYSTEM block: $(grep -a 'settings: system update' "$G" | tail -1 | cut -c1-90)" \
     || bad "page Updates SYSTEM block: no status over settings.update.sysstatus ($(grep -a 'settings: system update' "$G" | tail -1))"
+has "$TMPD/ser.txt" "settings.update.sysrestart" "the restart was audited through the action bus"
 for f in 1-system 2-ask 3-done 4-rights 5-granted 5b-screen 6-netask 7-netdone 8-log 9-update 9-trust 10-trust-still 11-trust-done; do
     [ -s "$TMPD/$f.png" ] && ok "photo: $TMPD/$f.png" || bad "no photo $f"
 done

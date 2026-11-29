@@ -31,6 +31,7 @@
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
 #  21. loader switch: ota system loader osboot|limine|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
+#  22. update UX: `ota system fetch` pre-downloads (phase downloaded, size/done in sys.stand), apply uses the cache, `ota system restart` reboots into the trial; service pre-download; broken pre-downloaded kernel rolls back
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -434,16 +435,19 @@ dienst_aus
 fi
 
 if want 7; then
-echo "== 7. periodic system check of the service (ota service 1 system): finds, notes, notifies once, installs nothing =="
+echo "== 7. periodic system check of the service (ota service 1 system): finds, notes, notifies once, pre-downloads, installs nothing =="
 fresh_disk
 dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf p1 "ota set auto ja;ota service 1 system;cat /system/sys.stand;cat /system/sys.notified;cat /system/sys.notes;exit")
-hat "$OUT/p1.txt" "phase=available" "service check: sys.stand says available"
+hat "$OUT/p1.txt" "phase=downloaded" "service check: the build was pre-downloaded (phase downloaded)"
+hat "$OUT/p1.txt" "size=" "service check: sys.stand carries the download size"
 hat "$OUT/p1.txt" "there=200" "service check: the offered build is 200"
 hat "$OUT/p1.txt" "00000200" "service check: build 200 is marked as notified"
 hat "$OUT/p1.txt" "Gate build: new kernel" "service check: the changelog was fetched (sys.notes)"
 hatnicht "$OUT/p1.txt" "system: update available" "service check is quiet (no console chatter)"
-esp_has osum-b.mb && bad "periodic check wrote slot B" || ok "periodic check installs nothing (no slot B)"
+esp_has osum-b.mb && ok "periodic check pre-downloaded the kernel as slot B (not armed)" || bad "periodic check did not pre-download slot B"
+gleich "pre-download slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
+gleich "pre-download left slot A alone" "$(esp_sha osum.mb)" "$OLDSHA"
 [ "$(conf_default)" = "2" ] && bad "periodic check armed slot B (default_entry 2)" || ok "periodic check leaves default_entry alone (not 2: '$(conf_default)')"
 dienst_aus
 # the same service against a feed with an old build: stays current, no notification marker
@@ -865,6 +869,78 @@ hatnicht "$OUT/ld4.after" "system: staged in slot B" "nothing staged"
 esp_has osum-b.mb && bad "slot B left on the ESP" || ok "slot B removed again"
 gleich "limine default_entry unchanged" "$(conf_default)" ""
 dienst_aus
+fi
+
+if want 22; then
+echo "== 22. update UX: background download (fetch), size + progress, apply from the cache, separate restart; broken kernel rolls back =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+rc=$(lauf u1 "ota system fetch;cat /system/sys.stand;ota system status;exit")
+hat "$OUT/u1.txt" "phase=downloaded" "fetch: phase downloaded"
+hat "$OUT/u1.txt" "size=" "fetch: sys.stand carries the download size"
+hatnicht "$OUT/u1.txt" "system: staged in slot B" "fetch stages nothing"
+hat "$OUT/u1.txt" "system: no update pending" "fetch leaves no pending trial"
+gleich "fetch: slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
+gleich "fetch: slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+[ "$(conf_default)" = "2" ] && bad "fetch armed slot B" || ok "fetch leaves default_entry alone ('$(conf_default)')"
+KREQ1=$(grep -aE "^20[06] " "$OUT/srv.log" | grep -ac "kernel-200")
+[ "$KREQ1" -ge 1 ] && ok "fetch downloaded the kernel ($KREQ1 requests)" || bad "fetch never requested the kernel"
+rc=$(lauf u2 "ota system apply;cat /system/sys.stand;ota system status;ota system restart;cat /gate-seed;exit" keep)
+hat "$OUT/u2.txt" "system: staged in slot B" "apply stages from the pre-downloaded files"
+hat "$OUT/u2.txt" "phase=staged" "sys.stand says staged (waits for the restart)"
+SZ=$(tr -d '\r' < "$OUT/u2.txt" | sed -n 's/^size=//p' | tail -1)
+DN=$(tr -d '\r' < "$OUT/u2.txt" | sed -n 's/^done=//p' | tail -1)
+[ -n "$SZ" ] && [ "$SZ" = "$DN" ] && ok "progress: done == size ($DN of $SZ octets)" || bad "progress: done '$DN' size '$SZ'"
+KREQ2=$(grep -aE "^20[06] " "$OUT/srv.log" | grep -ac "kernel-200")
+gleich "apply did not download the kernel again" "$KREQ2" "$KREQ1"
+hatnicht "$OUT/u2.txt" "$SEED" "ota system restart rebooted the machine (the line after it never ran)"
+gleich "limine default_entry is 2 after the staged apply" "$(conf_default)" "2"
+rc=$(lauf u3 "ota system status;exit" keep)
+gleich "after the restart the NEW kernel runs" "$(commit_of "$OUT/u3.txt")" "$NEW"
+hat "$OUT/u3.txt" "system: pending trial of build" "trial boot is pending"
+rc=$(lauf u4 "ota system confirm;cat /system/SYSVERSION;exit" keep)
+hat "$OUT/u4.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes the new kernel"
+hat "$OUT/u4.txt" "00000200" "SYSVERSION is 200"
+dienst_aus
+echo "-- 22b. counter-proof: service switched off downloads nothing"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf u5 "ota set auto nein;ota service 1 system;cat /system/sys.stand;exit")
+esp_has osum-b.mb && bad "auto=nein still downloaded slot B" || ok "auto=nein: nothing downloaded"
+dienst_aus
+echo "-- 22c. counter-proof: pre-downloaded but broken kernel -> 3 failed trials -> back on the old kernel"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf q1 "cp /gate-seed /users/gate2.txt;ota system fetch;ota system apply;exit")
+hat "$OUT/q1.txt" "system: staged in slot B" "staged from the cache"
+dienst_aus
+esp_get limine.conf > "$OUT/q.conf0"
+python3 - "$OUT/q.conf0" "$OUT/q.conf" <<'EOF2'
+import sys
+lines = open(sys.argv[1], encoding="latin1").read().split("\n")
+out, inb = [], False
+for l in lines:
+    if l.startswith("/"):
+        inb = "(update)" in l
+    if inb and l.strip().startswith("cmdline:"):
+        l = l.replace(" initsh", " abpanic initsh", 1)
+    out.append(l)
+open(sys.argv[2], "w", encoding="latin1").write("\n".join(out))
+EOF2
+grep -qa abpanic "$OUT/q.conf" && ok "abpanic word on entry B" || bad "could not inject the fault"
+esp_put "$OUT/q.conf" limine.conf
+for b in 2 3 4; do
+    ESP_KEEP=1 OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh "q$b" platte "exit" 300 > /dev/null 2>&1
+    sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/q$b.txt" 2>/dev/null
+done
+hat "$OUT/q4.txt" "ab: TRIAL failed" "third attempt: trial declared failed"
+gleich "ESP reads default_entry 1 again" "$(conf_default)" "1"
+rc=$(lauf q5 "cat /users/gate2.txt;ota system confirm;ota system status;cat /system/SYSVERSION;exit" keep)
+gleich "after the rollback the OLD kernel runs" "$(commit_of "$OUT/q5.txt")" "$OLD"
+hat "$OUT/q5.txt" "system: trial kernel was rolled back, update dropped" "update dropped"
+hat "$OUT/q5.txt" "$SEED" "user file survived"
+hat "$OUT/q5.txt" "00000100" "SYSVERSION unchanged (100)"
+gleich "slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
 fi
 
 echo
