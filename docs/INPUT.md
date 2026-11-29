@@ -114,3 +114,9 @@ HP (Kaby Lake-U, measured on the device 20.11.2026, build 6518):
 `bin/heavy bash tools/input/run.sh` runs: touchgest, touchev, corpus checks, touchsim, corpus replay in the kernel, ring checks, registry lines, end-to-end demo. Regression gates touched by the move: `tools/hid`, `tools/i2csim`, `tools/touchsim`, `tools/usbhid`, `tools/hidweg`, `tools/hidpunkte`, `tools/hidwheel`, `tools/ptrcfg`.
 
 Capture script for a new machine: `tools/input/capture/hid-caps.ps1` (PowerShell, no admin) writes `%TEMP%\hid-caps.txt`; `tools/input/caps2desc.py` turns a `.caps` file into a descriptor.
+
+## 9. HP touch screen path in QEMU (tools/touchhp)
+
+- `tools/touchhp/run.sh` boots the real HP DSDT/SSDTs (`tools/acpi/real/hp-827d`) with the BIOS NVS regions (GNVS, PNVA, HPCF) loaded through `-device loader` at their real addresses (`-machine pc,max-ram-below-4g=3G` backs 0xB1F6xxxx with RAM); `tools/touchhp/nvs.py` derives field offsets from the disassembled DSDT.
+- Word `touchhp` (with `touchsim`) makes the two simulated controllers answer as LPSS 00:15.1 / 00:15.0, so `I2C0`/`I2C1` resolve by name (the DSDT `_ADR` sits under `If (SMD0 == 2)` and is never loaded) and `TPL0._INI` stores `TPSA`/`THHA` into the `_CRS` template.
+- Counter-checks: TPSA=0 (no panel) and no `touchhp` word (controllers do not resolve).

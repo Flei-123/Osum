@@ -580,6 +580,7 @@ Total: 683
 | `tileshot` | bootargs.fi |  |  |
 | `tiletabs` | bootargs.fi |  |  |
 | `touchsim` | bootwords_hw.fi | touchsim |  |
+| `touchhp` | bootwords_hw.fi | touchhp |  |
 | `trap=` | bootargs.fi |  |  |
 | `ttfdump` | bootargs.fi |  |  |
 | `tz=` | bootargs.fi | tz |  |
