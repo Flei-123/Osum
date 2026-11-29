@@ -5,9 +5,10 @@ import gpu.intel.fwake
 import gpu.intel.ring
 import gpu.intel.lrc
 import gpu.intel.elsp
+import gpu.intel.ppgtt
 
 export {
-    Engine, Layout, layout_new, engine_new, setup, enable_execlists, state_page, descriptor, seqno_seen,
+    Engine, Layout, layout_new, engine_new, use_ppgtt, setup, enable_execlists, state_page, descriptor, seqno_seen,
     E_OFF, E_READY, E_DEAD, S_OK, S_ARG, S_NO_WAKE, S_MODE, S_DEAD, S_FULL, S_HUNG, S_DEAD_RESET,
     SEQNO_OFFSET, CTX_ID
 }
@@ -49,7 +50,8 @@ struct Engine {
     seqno: u64,
     submits: u64,
     hangs: u64,
-    resets: u64
+    resets: u64,
+    ppgtt_state: u64
 }
 
 fn layout_new(base: u64, domain: u64, ring_cpu: u64, ring_ggtt: u64, ring_bytes: u64, ctx_cpu: u64, ctx_ggtt: u64, hws_cpu: u64, hws_ggtt: u64) -> Layout {
@@ -65,9 +67,13 @@ fn engine_new(l: Layout) -> Engine {
         lay: l,
         ring: ring.ring_new(l.ring_cpu, l.ring_ggtt, l.ring_bytes),
         csb: elsp.csb_new(),
-        status: E_OFF, seqno: 0, submits: 0, hangs: 0, resets: 0
+        status: E_OFF, seqno: 0, submits: 0, hangs: 0, resets: 0, ppgtt_state: 0
     }
     return e
+}
+
+fn use_ppgtt(e: *mut Engine, st: u64) {
+    (*e).ppgtt_state = st
 }
 
 fn aligned(l: *mut Layout) -> bool {
@@ -109,6 +115,9 @@ fn setup(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, e: *mu
     }
     octets.st32((*e).lay.hws_cpu, SEQNO_OFFSET, 0)
     lrc.init_xcs(state_page(e), (*e).lay.base, (*e).lay.ring_ggtt, (*e).lay.ring_bytes)
+    if (*e).ppgtt_state != 0 {
+        ppgtt.ctx_set_pdps(state_page(e), (*e).ppgtt_state)
+    }
     var r: u64 = S_OK
     if enable_execlists(rd, wr, e) {
         (*e).status = E_READY

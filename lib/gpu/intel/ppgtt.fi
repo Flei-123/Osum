@@ -2,7 +2,7 @@
 import libc.octets
 
 export {
-    create, map, unmap, pte_of, lookup, pdp_phys, ctx_set_pdps, audit, pool_used, mapped_pages,
+    create, map, map_linear, pages_needed, unmap, pte_of, lookup, pdp_phys, ctx_set_pdps, audit, pool_used, mapped_pages,
     pte_encode, pde_encode, scratch_pte, va_split_pdp, va_split_pd, va_split_pt,
     P_OK, P_ARG, P_NOMEM, P_EXISTS, P_UNMAPPED,
     CACHE_UNCACHED, CACHE_WT, CACHE_WB,
@@ -30,6 +30,7 @@ const PDP_MASK: u64 = 3
 const PDP_SHIFT: u64 = 30
 const PD_SHIFT: u64 = 21
 const PT_SHIFT: u64 = 12
+const PT_SPAN_SHIFT: u64 = 21
 const VA_LIMIT: u64 = 0x100000000
 
 const PRESENT: u64 = 1
@@ -217,6 +218,42 @@ fn map(st: u64, va: u64, phys: u64, cache: u64, readonly: bool) -> u64 {
     octets.st64(at, 0, pte_encode(phys, cache, readonly))
     octets.st64(st, S_MAPPED, slot(st, S_MAPPED) + 1)
     return P_OK
+}
+
+fn rewrite(st: u64, va: u64, phys: u64, cache: u64) -> u64 {
+    if !va_ok(va, phys) || cache > CACHE_WB {
+        return P_ARG
+    }
+    let pt: u64 = ensure_pt(st, va)
+    if pt == 0 {
+        return P_NOMEM
+    }
+    let at: u64 = entry_at(pt, va_split_pt(va))
+    if octets.ld64(at, 0) == scratch_pte(st) {
+        octets.st64(st, S_MAPPED, slot(st, S_MAPPED) + 1)
+    }
+    octets.st64(at, 0, pte_encode(phys, cache, false))
+    return P_OK
+}
+
+fn map_linear(st: u64, va: u64, phys: u64, pages: u64, cache: u64) -> u64 {
+    var i: u64 = 0
+    while i < pages {
+        let r: u64 = rewrite(st, va + i * PAGE_SIZE, phys + i * PAGE_SIZE, cache)
+        if r != P_OK {
+            return r
+        }
+        i = i + 1
+    }
+    return P_OK
+}
+
+fn pages_needed(va: u64, bytes: u64) -> u64 {
+    if bytes == 0 {
+        return FIXED_PAGES
+    }
+    let tables: u64 = ((va + bytes - 1) >> PT_SPAN_SHIFT) - (va >> PT_SPAN_SHIFT) + 1
+    return FIXED_PAGES + tables
 }
 
 fn pte_of(st: u64, va: u64) -> u64 {

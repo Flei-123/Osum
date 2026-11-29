@@ -11,15 +11,17 @@ import gpu.intel.ring
 import gpu.intel.elsp
 import gpu.intel.blit
 import gpu.intel.blitpool
+import gpu.intel.blitprobe
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
 import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
 import drv.gpu.intel.igprobe
+import drv.gpu.intel.igppgtt
 
 export {
     stage, status, ready, verified, engine_status, submits, fills, copies, rejects, errors, hangs, resets, fill_rect, copy_rect,
-    S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK
+    S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK, S_PPGTT
 }
 
 const S_OFF: u64 = 0
@@ -30,6 +32,7 @@ const S_ENGINE: u64 = 4
 const S_BLIT: u64 = 5
 const S_VERIFY: u64 = 6
 const S_OK: u64 = 7
+const S_PPGTT: u64 = 8
 const PAGE: u64 = 0x1000
 const MARK_ROWS: u64 = 48
 const MARK_COLOR: u64 = 0xff00ff
@@ -49,7 +52,7 @@ static mut g_engine: engine.Engine = engine.Engine {
     lay: engine.Layout { base: 0, domain: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
     ring: ring.Ring { cpu: 0, ggtt: 0, bytes: 0, tail: 0 },
     csb: elsp.Csb { read: 0, completes: 0, events: 0 },
-    status: 0, seqno: 0, submits: 0, hangs: 0, resets: 0
+    status: 0, seqno: 0, submits: 0, hangs: 0, resets: 0, ppgtt_state: 0
 }
 static mut g_blit: blit.Blit = blit.Blit {
     dst: blit.Surface { ggtt: 0, pitch: 0, bytes: 0 },
@@ -192,6 +195,11 @@ fn stage(ks: u64) {
     let pitch: u64 = g_pitch
     g_engine = engine.engine_new(blitpool.layout(g_pool_cpu, ggtt_off))
     g_blit = blit.blit_new(blit.surface_new(igflip.back_ggtt_offset(), pitch, pitch * fb.height(ks)), blitpool.scratch_ggtt(ggtt_off), blitpool.cmd_cpu(g_pool_cpu))
+    if !igppgtt.setup(ks, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages(), blitprobe.cache_of(0)) {
+        fail(S_PPGTT)
+        return
+    }
+    engine.use_ppgtt(&g_engine, igppgtt.state())
     igflush.settle(g_pool_cpu, blitpool.POOL_BYTES, true)
     if engine.setup(mmio.rd, engine_wr, engine_us, &g_engine) != engine.S_OK {
         fail(S_ENGINE)

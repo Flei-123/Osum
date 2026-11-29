@@ -14,6 +14,7 @@ import gpu.intel.submit
 import gpu.intel.blt
 import gpu.intel.blit
 import gpu.intel.blitpool
+import gpu.intel.ppgtt
 
 const PAGE: u64 = 0x1000
 const RING_BYTES: u64 = 0x1000
@@ -35,9 +36,20 @@ const STEP_CAP: u64 = 4096
 const BAD_DWORD: u64 = 0x7fffffff
 const LOW32: u64 = 0xffffffff
 const HANG_BUDGET_US: u64 = 15000
+const PP_POOL_PAGES: u64 = 8
+const PP_PHYS_MASK: u64 = 0x7ffffff000
+const PP_ENTRY_MASK: u64 = 0x1ff
+const PP_PDP_STEP: u64 = 4
+const PP_CTX_PDP0_UDW: u64 = 49
+const PP_LDW_AFTER_UDW: u64 = 2
+const SURF_PAGES: u64 = 4
 
 static mut pool: [u32; 12288] = [0; 12288]
 static mut base_cpu: u64 = 0
+static mut ctx_cur: u64 = 0
+static mut ppgtt_faults: u64 = 0
+static mut pp_state: [u64; 12] = [0; 12]
+static mut pp_raw: [u8; 40960] = [0 as u8; 40960]
 static mut reg_off: [u64; 64] = [0; 64]
 static mut reg_val: [u64; 64] = [0; 64]
 static mut reg_n: u64 = 0
@@ -134,6 +146,66 @@ fn mem_st(ggtt: u64, v: u64) {
     octets.st32(cpu_of(ggtt), 0, v)
 }
 
+fn pp_st() -> u64 {
+    return (&pp_state[0]) as u64
+}
+
+fn pp_base() -> u64 {
+    return (((&pp_raw[0]) as u64) + PAGE - 1) & (~(PAGE - 1))
+}
+
+fn pdp_in(state: u64, n: u64) -> u64 {
+    let udw: u64 = PP_CTX_PDP0_UDW - n * PP_PDP_STEP
+    return (octets.ld32(state, udw * 4) << 32) | octets.ld32(state, (udw + PP_LDW_AFTER_UDW) * 4)
+}
+
+fn pdp_of(n: u64) -> u64 {
+    return pdp_in(ctx_cur, n)
+}
+
+fn walk(va: u64) -> u64 {
+    let pd: u64 = pdp_of((va >> 30) & 3)
+    if pd == 0 {
+        return 0
+    }
+    let pde: u64 = octets.ld64(pd + ((va >> 21) & PP_ENTRY_MASK) * 8, 0)
+    if (pde & 1) == 0 {
+        return 0
+    }
+    let pte: u64 = octets.ld64((pde & PP_PHYS_MASK) + ((va >> 12) & PP_ENTRY_MASK) * 8, 0)
+    if (pte & 1) == 0 {
+        return 0
+    }
+    return (pte & PP_PHYS_MASK) + (va & (PAGE - 1))
+}
+
+fn vst(va: u64, v: u64) {
+    let p: u64 = walk(va)
+    if p == 0 {
+        ppgtt_faults = ppgtt_faults + 1
+        return
+    }
+    octets.st32(p, 0, v)
+}
+
+fn vld(va: u64) -> u64 {
+    let p: u64 = walk(va)
+    if p == 0 {
+        ppgtt_faults = ppgtt_faults + 1
+        return 0
+    }
+    return octets.ld32(p, 0)
+}
+
+fn build_ppgtt(pages: u64) -> u64 {
+    octets.zero(pp_base(), PP_POOL_PAGES * PAGE)
+    let r: u64 = ppgtt.create(pp_st(), pp_base(), PP_POOL_PAGES)
+    if r != ppgtt.P_OK {
+        return r
+    }
+    return ppgtt.map_linear(pp_st(), GGTT_BASE + SURF_AT, base_cpu + SURF_AT, pages, ppgtt.CACHE_UNCACHED)
+}
+
 fn ring_dw(start: u64, head: u64) -> u64 {
     return octets.ld32(cpu_of(start), head)
 }
@@ -169,7 +241,7 @@ fn blt_fill(start: u64, head: u64, size: u64) -> u64 {
         while y < y2 {
             var x: u64 = x1
             while x < x2 {
-                mem_st(addr + y * pitch + x * 4, color)
+                vst(addr + y * pitch + x * 4, color)
                 x = x + 1
             }
             y = y + 1
@@ -205,7 +277,7 @@ fn blt_copy(start: u64, head: u64, size: u64) -> u64 {
         while y < y2 - y1 {
             var x: u64 = 0
             while x < x2 - x1 {
-                mem_st(dst + (y1 + y) * dpitch + (x1 + x) * 4, octets.ld32(cpu_of(src + (sy + y) * spitch + (sx + x) * 4), 0))
+                vst(dst + (y1 + y) * dpitch + (x1 + x) * 4, vld(src + (sy + y) * spitch + (sx + x) * 4))
                 x = x + 1
             }
             y = y + 1
@@ -251,6 +323,7 @@ fn exec_one(start: u64, head: u64, size: u64) -> u64 {
 }
 
 fn run_ring(state: u64) {
+    ctx_cur = state
     let start: u64 = octets.ld32(state, lrc.CTX_RING_START * 4)
     let ctl: u64 = octets.ld32(state, lrc.CTX_RING_CTL * 4)
     let size: u64 = (ctl & 0x1ff000) + PAGE
@@ -405,6 +478,8 @@ fn model_reset() {
     blt_fills = 0
     blt_copies = 0
     blt_flushes = 0
+    ppgtt_faults = 0
+    ctx_cur = 0
     var i: u64 = 0
     while i < POOL_BYTES {
         octets.st32(base_cpu, i, 0xdeadbeef)
@@ -438,6 +513,14 @@ fn hws_seqno() -> u64 {
 }
 
 fn ready() -> engine.Engine {
+    var e: engine.Engine = fresh()
+    build_ppgtt(SURF_PAGES)
+    engine.use_ppgtt(&e, pp_st())
+    engine.setup(mrd, mwr, mus, &e)
+    return e
+}
+
+fn bare() -> engine.Engine {
     var e: engine.Engine = fresh()
     engine.setup(mrd, mwr, mus, &e)
     return e
@@ -650,7 +733,7 @@ fn cdw(i: u64) -> u64 {
 fn test_blt_encoders() {
     chk("xy color blt cmd = 2<<29|0x50<<22|rgba|5", blt.CMD_XY_COLOR_BLT == ((2 << 29) | (0x50 << 22) | (3 << 20) | 5))
     chk("xy src copy cmd = 2<<29|0x53<<22|rgba|8", blt.CMD_XY_SRC_COPY_BLT == ((2 << 29) | (0x53 << 22) | (3 << 20) | 8))
-    chk("mi flush dw = 0x26<<23|2|store index|store dw (gen8 four dwords)", blt.CMD_MI_FLUSH_DW == ((0x26 << 23) | 2 | (1 << 21) | (1 << 14)))
+    chk("mi flush dw = 0x26<<23|2|invalidate tlb|store index|store dw (gen8 four dwords)", blt.CMD_MI_FLUSH_DW == ((0x26 << 23) | 2 | (1 << 18) | (1 << 21) | (1 << 14)))
     let buf: u64 = (&cmd_buf[0]) as u64
     chk("fill: 7 dwords", blt.fill(buf, 0x100001000, 7680, 3, 2, 11, 6, 0xff0000ff) == 7)
     chk("fill: dw0 cmd", cdw(0) == 0x54300005)
@@ -669,7 +752,7 @@ fn test_blt_encoders() {
     chk("copy: dw7 src pitch", cdw(7) == 128)
     chk("copy: dw8/dw9 src addr", cdw(8) == 0x3000 && cdw(9) == 0)
     chk("flush: 4 dwords", blt.flush(buf, 0x3440) == 4)
-    chk("flush: dw0..3", cdw(0) == 0x13204002 && cdw(1) == 0x3444 && cdw(2) == 0 && cdw(3) == 0)
+    chk("flush: dw0..3", cdw(0) == 0x13244002 && cdw(1) == 0x3444 && cdw(2) == 0 && cdw(3) == 0)
     chk("rect ok: normal", blt.rect_ok(256, 0x4000, 0, 0, 64, 64))
     chk("rect ok: x past pitch", !blt.rect_ok(256, 0x4000, 0, 0, 65, 64))
     chk("rect ok: y past bytes", !blt.rect_ok(256, 0x4000, 0, 0, 64, 65))
@@ -783,6 +866,48 @@ fn test_blit_hang() {
     inj_drop_blt = false
 }
 
+fn test_ppgtt_blit() {
+    var e: engine.Engine = ready()
+    var b: blit.Blit = new_blit()
+    let state: u64 = engine.state_page(&e)
+    var n: u64 = 0
+    var same: u64 = 0
+    while n < 4 {
+        if pdp_in(state, n) == ppgtt.pdp_phys(pp_st(), n) && pdp_in(state, n) != 0 {
+            same = same + 1
+        }
+        n = n + 1
+    }
+    chk("ppgtt: context image carries the four page directory addresses", same == 4)
+    chk("ppgtt: engine remembers the page tables", e.ppgtt_state == pp_st())
+    chk("ppgtt: fill S_OK", blit.fill_rect(mrd, mwr, mus, &e, &b, 3, 2, 11, 6, 0xff0000ff) == engine.S_OK)
+    chk("ppgtt: fill lands through the page tables", px(3, 2) == 0xff0000ff && px(10, 5) == 0xff0000ff && count_px(0xff0000ff) == 32)
+    chk("ppgtt: no translation fault", ppgtt_faults == 0)
+    blit.fill_rect(mrd, mwr, mus, &e, &b, 0, 0, 8, 8, 0xaa55aa55)
+    chk("ppgtt: copy S_OK", blit.copy_rect(mrd, mwr, mus, &e, &b, 16, 16, 0, 0, 8, 8) == engine.S_OK)
+    chk("ppgtt: copy reads and writes through the page tables", px(16, 16) == 0xaa55aa55 && px(23, 23) == 0xaa55aa55 && count_px(0xaa55aa55) == 128)
+    chk("ppgtt: copy without fault", ppgtt_faults == 0)
+    engine.setup(mrd, mwr, mus, &e)
+    chk("ppgtt: a second setup restores the directory addresses", pdp_in(state, 0) == ppgtt.pdp_phys(pp_st(), 0) && pdp_in(state, 3) == ppgtt.pdp_phys(pp_st(), 3))
+    var f: engine.Engine = bare()
+    var b2: blit.Blit = new_blit()
+    chk("no ppgtt: engine completes the fill without a hang", blit.fill_rect(mrd, mwr, mus, &f, &b2, 3, 2, 11, 6, 0xff0000ff) == engine.S_OK && f.hangs == 0)
+    chk("no ppgtt: the command ran", blt_fills == 1 && blt_flushes == 1)
+    chk("no ppgtt: no pixel reached the surface", count_px(0xff0000ff) == 0 && count_px(BG_PIXEL) == 4096)
+    chk("no ppgtt: every pixel faulted", ppgtt_faults == 32)
+    var g: engine.Engine = fresh()
+    chk("partial map: two of four pages", build_ppgtt(2) == ppgtt.P_OK)
+    engine.use_ppgtt(&g, pp_st())
+    engine.setup(mrd, mwr, mus, &g)
+    var b3: blit.Blit = new_blit()
+    chk("partial map: fill S_OK", blit.fill_rect(mrd, mwr, mus, &g, &b3, 0, 30, 8, 34, 0x01020304) == engine.S_OK)
+    chk("partial map: mapped rows painted", px(0, 30) == 0x01020304 && px(7, 31) == 0x01020304)
+    chk("partial map: unmapped rows keep the surface", px(0, 32) == BG_PIXEL && px(7, 33) == BG_PIXEL)
+    let scratch: u64 = octets.ld64(pp_st(), 24)
+    chk("partial map: unmapped rows land in the scratch page", octets.ld32(scratch, 0) == 0x01020304 && octets.ld32(scratch, 256) == 0x01020304)
+    chk("partial map: scratch is not a fault", ppgtt_faults == 0)
+}
+
 fn test_pool_policy() {
     let base: u64 = engregs.BCS_BASE
     chk("pool: five pages", blitpool.POOL_PAGES == 5 && blitpool.POOL_BYTES == 0x5000)
@@ -822,6 +947,7 @@ fn main() -> i32 {
     test_blit_copy()
     test_blit_reject()
     test_blit_hang()
+    test_ppgtt_blit()
     test_pool_policy()
     return 0
 }

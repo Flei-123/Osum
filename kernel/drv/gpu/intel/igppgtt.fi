@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import mm.mmframe
+import gpu.intel.ppgtt
+import drv.gpu.intel.igflush
+
+export { setup, remap, state, ready, status, pool_pages, mapped, S_OFF, S_NO_MEM, S_CREATE, S_MAP, S_OK }
+
+const S_OFF: u64 = 0
+const S_NO_MEM: u64 = 1
+const S_CREATE: u64 = 2
+const S_MAP: u64 = 3
+const S_OK: u64 = 4
+const PAGE: u64 = 0x1000
+
+static mut g_state: [u64; 12] = [0 as u64; 12]
+static mut g_pool_cpu: u64 = 0
+static mut g_pool_pages: u64 = 0
+static mut g_status: u64 = 0
+static mut g_va: u64 = 0
+static mut g_phys: u64 = 0
+static mut g_pages: u64 = 0
+
+fn state() -> u64 {
+    return (&g_state[0]) as u64
+}
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn ready() -> bool {
+    return g_status == S_OK
+}
+
+fn pool_pages() -> u64 {
+    return g_pool_pages
+}
+
+fn mapped() -> u64 {
+    return ppgtt.mapped_pages(state())
+}
+
+fn flush_tables() {
+    igflush.settle(g_pool_cpu, g_pool_pages * PAGE, true)
+}
+
+fn remap(cache: u64) -> bool {
+    if g_status != S_OK && g_status != S_MAP {
+        return false
+    }
+    if ppgtt.map_linear(state(), g_va, g_phys, g_pages, cache) != ppgtt.P_OK {
+        g_status = S_MAP
+        return false
+    }
+    flush_tables()
+    g_status = S_OK
+    return true
+}
+
+fn setup(ks: u64, va: u64, phys: u64, pages: u64, cache: u64) -> bool {
+    g_va = va
+    g_phys = phys
+    g_pages = pages
+    g_pool_pages = ppgtt.pages_needed(va, pages * PAGE)
+    let pool_phys: u64 = mmframe.frame_run(ks, g_pool_pages)
+    if pool_phys == 0 || mmframe.kva(pool_phys) != pool_phys {
+        g_status = S_NO_MEM
+        return false
+    }
+    g_pool_cpu = pool_phys
+    if ppgtt.create(state(), g_pool_cpu, g_pool_pages) != ppgtt.P_OK {
+        g_status = S_CREATE
+        return false
+    }
+    g_status = S_OK
+    return remap(cache)
+}

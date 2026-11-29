@@ -238,7 +238,38 @@ fn test_context() {
     chk("ring start untouched", octets.ld32(ctx, lrc.CTX_RING_START * 4) == RING_GGTT)
 }
 
+fn test_linear() {
+    fresh()
+    chk("map_linear four pages", ppgtt.map_linear(st(), VA_A, WINDOW_LO, 4, ppgtt.CACHE_UNCACHED) == ppgtt.P_OK)
+    chk("map_linear counts the pages", ppgtt.mapped_pages(st()) == 4)
+    chk("map_linear first page", ppgtt.lookup(st(), VA_A) == WINDOW_LO)
+    chk("map_linear last page", ppgtt.lookup(st(), VA_A + 3 * PAGE) == WINDOW_LO + 3 * PAGE)
+    chk("map_linear stops at the end", ppgtt.lookup(st(), VA_A + 4 * PAGE) == 0)
+    chk("map_linear pte uses the cache mode", ppgtt.pte_of(st(), VA_A + PAGE) == ppgtt.pte_encode(WINDOW_LO + PAGE, ppgtt.CACHE_UNCACHED, false))
+    chk("map_linear again with another cache mode", ppgtt.map_linear(st(), VA_A, WINDOW_LO, 4, ppgtt.CACHE_WB) == ppgtt.P_OK)
+    chk("remap rewrites the pte", ppgtt.pte_of(st(), VA_A + 2 * PAGE) == ppgtt.pte_encode(WINDOW_LO + 2 * PAGE, ppgtt.CACHE_WB, false))
+    chk("remap keeps the page count", ppgtt.mapped_pages(st()) == 4)
+    chk("remap keeps the pool use", ppgtt.pool_used(st()) == 8)
+    chk("map_linear across a 2 MiB border takes a second pt", ppgtt.map_linear(st(), 0x1ff000, WINDOW_LO, 3, ppgtt.CACHE_WT) == ppgtt.P_OK && ppgtt.pool_used(st()) == 10)
+    chk("map_linear rejects an unknown cache mode", ppgtt.map_linear(st(), VA_C, WINDOW_LO, 1, 3) == ppgtt.P_ARG)
+    chk("map_linear rejects the 4 GiB limit", ppgtt.map_linear(st(), 0xfffff000, WINDOW_LO, 2, ppgtt.CACHE_UNCACHED) == ppgtt.P_ARG)
+    chk("map_linear zero pages is a no-op", ppgtt.map_linear(st(), VA_C, WINDOW_LO, 0, ppgtt.CACHE_UNCACHED) == ppgtt.P_OK && ppgtt.lookup(st(), VA_C) == 0)
+    fresh()
+    chk("map_linear reports an exhausted pool", ppgtt.map_linear(st(), 0, WINDOW_LO, 16 * 512, ppgtt.CACHE_UNCACHED) == ppgtt.P_NOMEM)
+}
+
+fn test_pages_needed() {
+    chk("pages_needed: one table", ppgtt.pages_needed(0x104000, 0x4000) == 8)
+    chk("pages_needed: two tables across the border", ppgtt.pages_needed(0x1ff000, 0x2000) == 9)
+    chk("pages_needed: 1080p back buffer at 16 MiB", ppgtt.pages_needed(0x1000000, 8294400) == 11)
+    chk("pages_needed: exact 2 MiB", ppgtt.pages_needed(0x200000, 0x200000) == 8)
+    chk("pages_needed: empty range needs the fixed pages", ppgtt.pages_needed(0x300000, 0) == 7)
+    chk("pages_needed covers what map_linear takes", ppgtt.map_linear(st(), 0x1ff000, WINDOW_LO, 3, ppgtt.CACHE_UNCACHED) == ppgtt.P_OK)
+}
+
 fn main() -> i32 {
+    test_linear()
+    test_pages_needed()
     test_encoders()
     test_create()
     test_map()

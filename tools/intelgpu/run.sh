@@ -76,7 +76,7 @@ if [ -x "$T/engine" ]; then
     sed -n 's/^FAIL /  FAIL  engine: /p' "$T/out4.txt"
     [ "$rc" = 0 ] && ok "engine oracle exits 0" || bad "engine oracle exit code $rc"
     [ "$nbad" = 0 ] && ok "engine oracle: no FAIL line" || bad "engine oracle: $nbad FAIL lines"
-    [ "$nok" -ge 205 ] && ok "engine oracle: $nok promises OK (>= 205)" || bad "engine oracle: only $nok OK (< 205)"
+    [ "$nok" -ge 230 ] && ok "engine oracle: $nok promises OK (>= 230)" || bad "engine oracle: only $nok OK (< 230)"
     pass=$((pass+nok))
 fi
 
@@ -97,10 +97,10 @@ run_oracle() {
 
 run_oracle rcs tools/intelgpu/rcs.fi 36
 run_oracle vblank tools/intelgpu/vblank.fi 33
-run_oracle ppgtt tools/intelgpu/ppgtt.fi 91
+run_oracle ppgtt tools/intelgpu/ppgtt.fi 112
 run_oracle display tools/intelgpu/display.fi 140
 run_oracle rcsrun tools/intelgpu/rcsrun.fi 68
-run_oracle probe tools/intelgpu/probe.fi 77
+run_oracle probe tools/intelgpu/probe.fi 82
 
 ORACLE=tools/intelgpu/oracle.fi
 
@@ -274,7 +274,7 @@ mutate en_reset_keep  ereset  's/wr(ctl, engregs.masked_off(engregs.RESET_REQUES
 mutate en_stuck_ok    ereset  's/return R_STUCK/return R_OK/'
 mutate bl_fill_op     blt     's/CMD_XY_COLOR_BLT: u64 = 0x54300005/CMD_XY_COLOR_BLT: u64 = 0x54200005/'
 mutate bl_copy_len    blt     's/CMD_XY_SRC_COPY_BLT: u64 = 0x54f00008/CMD_XY_SRC_COPY_BLT: u64 = 0x54f00007/'
-mutate bl_flush_cmd   blt     's/CMD_MI_FLUSH_DW: u64 = 0x13204002/CMD_MI_FLUSH_DW: u64 = 0x13200002/'
+mutate bl_flush_cmd   blt     's/CMD_MI_FLUSH_DW: u64 = 0x13244002/CMD_MI_FLUSH_DW: u64 = 0x13200002/'
 mutate bl_flush_gtt   blt     's/FLUSH_USE_GTT: u64 = 0x4/FLUSH_USE_GTT: u64 = 0x0/'
 mutate bl_rop_fill    blt     's/ROP_COLOR_COPY: u64 = 0xf00000/ROP_COLOR_COPY: u64 = 0xcc0000/'
 mutate bl_rop_copy    blt     's/ROP_SRC_COPY: u64 = 0xcc0000/ROP_SRC_COPY: u64 = 0xf00000/'
@@ -311,6 +311,10 @@ mutate en_fw_put      submit  's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_GT
 mutate en_wait_long   submit  's/WAIT_POLLS: u64 = 100/WAIT_POLLS: u64 = 1000000/'
 mutate en_fits        submit  's/if !ring.fits(/if false \&\& !ring.fits(/'
 mutate en_size_cap    submit  's/if n > MAX_USER_DWORDS {/if false {/'
+mutate en_pp_apply    engine  's/    if (\*e).ppgtt_state != 0 {/    if false {/'
+mutate en_pp_use      engine  's/    (\*e).ppgtt_state = st/    (\*e).ppgtt_state = 0/'
+mutate en_pp_slot     ppgtt   's/CTX_PDP0_UDW: u64 = 49/CTX_PDP0_UDW: u64 = 48/'
+mutate en_pp_flush_tlb blt    's/CMD_MI_FLUSH_DW: u64 = 0x13244002/CMD_MI_FLUSH_DW: u64 = 0x13204002/'
 ORACLE=tools/intelgpu/rcs.fi
 mutate rp_arb_op      rcsparse 's/MI_ARB_ON_OFF: u64 = 0x08/MI_ARB_ON_OFF: u64 = 0x09/'
 mutate rp_bbe_op      rcsparse 's/MI_BATCH_BUFFER_END: u64 = 0x0a/MI_BATCH_BUFFER_END: u64 = 0x0b/'
@@ -378,6 +382,13 @@ mutate pp_phys_limit  ppgtt 's/ \&\& phys <= PTE_PHYS_MASK$//'
 mutate pp_min_pool    ppgtt 's/ || pool_pages < MIN_POOL_PAGES//'
 mutate pp_pool_align  ppgtt 's/ || (pool \& PAGE_MASK) != 0//'
 mutate pp_pdp_range   ppgtt 's/    if n >= PDP_COUNT {/    if false {/'
+mutate pp_lin_last    ppgtt 's/    while i < pages {/    while i + 1 < pages {/'
+mutate pp_lin_stride  ppgtt 's/rewrite(st, va + i \* PAGE_SIZE, phys + i \* PAGE_SIZE, cache)/rewrite(st, va + i * PAGE_SIZE, phys, cache)/'
+mutate pp_rewrite_cnt ppgtt '/^fn rewrite/,/^}/ s/    if octets.ld64(at, 0) == scratch_pte(st) {/    if true {/'
+mutate pp_rewrite_pte ppgtt '/^fn rewrite/,/^}/ s/pte_encode(phys, cache, false)/pte_encode(phys, 0, false)/'
+mutate pp_need_tables ppgtt 's/ - (va >> PT_SPAN_SHIFT) + 1/ - (va >> PT_SPAN_SHIFT)/'
+mutate pp_need_empty  ppgtt 's/    if bytes == 0 {/    if false {/'
+mutate pp_need_span   ppgtt 's/PT_SPAN_SHIFT: u64 = 21/PT_SPAN_SHIFT: u64 = 22/'
 ORACLE=tools/intelgpu/display.fi
 mutate fd_bit       flipdone 's/FLIP_DONE_BIT: u64 = 8/FLIP_DONE_BIT: u64 = 16/'
 mutate fd_cnt_off   flipdone 's/FLIPCOUNT_A: u64 = 0x70044/FLIPCOUNT_A: u64 = 0x70048/'
@@ -434,6 +445,9 @@ mutate rr_fw        rcsrun   's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_REN
 mutate rr_hi        rcsrun   's/octets.st32(out, 8, ggtt >> ADDR_HIGH_SHIFT)/octets.st32(out, 8, 0)/'
 mutate rr_rcs_base  engregs  's/RCS_BASE: u64 = 0x2000/RCS_BASE: u64 = 0x2400/'
 ORACLE=tools/intelgpu/probe.fi
+mutate bprobe_cache_wt blitprobe 's/        return ppgtt.CACHE_WT/        return ppgtt.CACHE_UNCACHED/'
+mutate bprobe_cache_wb blitprobe 's/        return ppgtt.CACHE_WB/        return ppgtt.CACHE_WT/'
+mutate bprobe_cache_def blitprobe 's/    return ppgtt.CACHE_UNCACHED/    return ppgtt.CACHE_WB/'
 mutate pat_lo ppat 's/BDW_LO: u64 = 0x000e0d07/BDW_LO: u64 = 0x000e0d06/'
 mutate pat_hi ppat 's/BDW_HI: u64 = 0x3f2f1f0f/BDW_HI: u64 = 0x3f2f1f0e/'
 mutate pat_split ppat 's/ENTRIES_PER_REG: u64 = 4/ENTRIES_PER_REG: u64 = 3/'

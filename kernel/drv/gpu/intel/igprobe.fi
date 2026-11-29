@@ -12,6 +12,7 @@ import gpu.intel.fwake
 import drv.gpu.intel.mmio
 import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
+import drv.gpu.intel.igppgtt
 
 export {
     run, px_off, view, attr, count, rec_attr, rec_mask_a, rec_mask_b, rec_raw_a, rec_raw_b,
@@ -183,13 +184,13 @@ fn poison_tile(tag: u64) {
     igflush.settle(base, blitprobe.MARK_ROWS * g_pitch, !igflip.back_wc())
 }
 
-fn remap(attr_bits: u64) -> bool {
+fn remap(attr_bits: u64, cache: u64) -> bool {
     let r: u64 = ggtt.map_linear_attr(mmio.rd64, mmio.wr64, igflip.back_ggtt_offset(), igflip.back_phys(), igflip.pages(), attr_bits)
     if r != ggtt.G_OK {
         return false
     }
     ggtt.invalidate(mmio.wr)
-    return true
+    return igppgtt.remap(cache)
 }
 
 fn say(index: u64) {
@@ -216,7 +217,7 @@ fn record(index: u64, attr_bits: u64, mask_a: u64, mask_b: u64, raw_a: u64, raw_
 
 fn probe_one(index: u64, variant: u64, fill: fn(u64, u64, u64, u64, u64) -> u64) -> u64 {
     let attr_bits: u64 = blitprobe.attr_of(variant)
-    if !remap(attr_bits) {
+    if !remap(attr_bits, blitprobe.cache_of(variant)) {
         record(index, attr_bits, 0, 0, 0, 0)
         return blitprobe.VIEW_NONE
     }
@@ -256,8 +257,8 @@ fn capture_faults() {
     g_eir = mmio.rd(engregs.BCS_BASE + RING_EIR)
 }
 
-fn adopt(attr_bits: u64, chosen: u64) -> bool {
-    if !remap(attr_bits) {
+fn adopt(attr_bits: u64, cache: u64, chosen: u64) -> bool {
+    if !remap(attr_bits, cache) {
         return false
     }
     g_attr = attr_bits
@@ -272,6 +273,7 @@ fn run(width: u64, pitch: u64, fill: fn(u64, u64, u64, u64, u64) -> u64) -> bool
     g_pat_lo0 = mmio.rd(ppat.LO)
     g_pat_hi0 = mmio.rd(ppat.HI)
     var fallback_attr: u64 = 0
+    var fallback_cache: u64 = 0
     var fallback_view: u64 = blitprobe.VIEW_NONE
     var round: u64 = 0
     while round < blitprobe.ROUNDS {
@@ -279,16 +281,17 @@ fn run(width: u64, pitch: u64, fill: fn(u64, u64, u64, u64, u64) -> u64) -> bool
         while variant < blitprobe.VARIANTS {
             let chosen: u64 = probe_one(round * blitprobe.VARIANTS + variant, variant, fill)
             if chosen == blitprobe.VIEW_A {
-                return adopt(blitprobe.attr_of(variant), chosen)
+                return adopt(blitprobe.attr_of(variant), blitprobe.cache_of(variant), chosen)
             }
             if chosen == blitprobe.VIEW_B && fallback_view == blitprobe.VIEW_NONE {
                 fallback_attr = blitprobe.attr_of(variant)
+                fallback_cache = blitprobe.cache_of(variant)
                 fallback_view = chosen
             }
             variant = variant + 1
         }
         if fallback_view != blitprobe.VIEW_NONE {
-            return adopt(fallback_attr, fallback_view)
+            return adopt(fallback_attr, fallback_cache, fallback_view)
         }
         if round == 0 && !program_pat() {
             capture_faults()
