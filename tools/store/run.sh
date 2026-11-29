@@ -587,7 +587,7 @@ if waitfor "==S-WAIT==" 150; then
         echo "STORE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit
     fi
     MARK=1
-    for t in "Updates" "Installiert" "Installieren" "Neue Fassung"; do sawt "$t" && ok "the window shows '$t'" || bad "no '$t'"; done
+    for t in "Updates" "Installiert" "Installieren" "Aktualisieren"; do sawt "$t" && ok "the window shows '$t'" || bad "no '$t'"; done
     [ "$(lastn)" = 4 ] && ok "four tiles (gruss, hallo, Weinprogramm, Feuerfuchs) -- what the signed catalogs deliver, nothing made up" || bad "tiles: '$(lastn)'"
     mark
     echo "  -- the link goes down: a program that is not installed says 'Netz nötig' instead of offering Installieren"
