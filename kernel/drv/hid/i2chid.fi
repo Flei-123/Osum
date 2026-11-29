@@ -14,6 +14,9 @@ import drv.hid.inreg
 import drv.hid.amldiag
 import drv.hid.hidmode
 import touchev.inmode
+import touchev.alps
+import drv.hid.hidalps
+import drv.hid.simalps
 import drv.hid.evring
 import drv.hid.corpusrun
 import touchev.quirk
@@ -678,7 +681,76 @@ fn versuche(state: u64, c: u64, adr: u64, reg: u64) -> bool {
     return true
 }
 
+const ALPS_FAIL: u64 = 0x100
+const ALPS_READ_TRIES: u64 = 3
+const ALPS_REPLY_LEN: u64 = 10
+
+fn alps_read(state: u64, slot: u64, addr: u64) -> u64 {
+    var pay: [u8; 8] = [0 as u8; 8]
+    var frame: [u8; 24] = [0 as u8; 24]
+    var reply: [u8; 16] = [0 as u8; 16]
+    let plen: u64 = alps.read_payload((&pay[0]) as u64, addr)
+    let flen: u64 = inmode.i2c_set_report(g(state, H_CMDREG), g(state, H_DATAREG), alps.RID_FEATURE,
+        (&pay[0]) as u64, plen, (&frame[0]) as u64)
+    let glen: u64 = inmode.i2c_get_report(g(state, H_CMDREG), g(state, H_DATAREG), alps.RID_FEATURE, (&frame[0]) as u64 + flen)
+    var t: u64 = 0
+    while t < ALPS_READ_TRIES {
+        let aborts: u64 = g(state, S_ABORTS)
+        let _w: u64 = dw_xfer(state, (&frame[0]) as u64, flen, 0, 0)
+        if g(state, S_ABORTS) == aborts
+            && dw_xfer(state, (&frame[0]) as u64 + flen, glen, (&reply[0]) as u64, ALPS_REPLY_LEN) == ALPS_REPLY_LEN {
+            return alps.reply_value((&reply[0]) as u64)
+        }
+        t = t + 1
+    }
+    return ALPS_FAIL
+}
+
+fn alps_write(state: u64, slot: u64, addr: u64, val: u64) -> bool {
+    var pay: [u8; 8] = [0 as u8; 8]
+    var frame: [u8; 24] = [0 as u8; 24]
+    let plen: u64 = alps.write_payload((&pay[0]) as u64, addr, val)
+    let flen: u64 = inmode.i2c_set_report(g(state, H_CMDREG), g(state, H_DATAREG), alps.RID_FEATURE,
+        (&pay[0]) as u64, plen, (&frame[0]) as u64)
+    let aborts: u64 = g(state, S_ABORTS)
+    let _w: u64 = dw_xfer(state, (&frame[0]) as u64, flen, 0, 0)
+    return g(state, S_ABORTS) == aborts
+}
+
+fn alps_enable(state: u64, slot: u64) {
+    var s_fail: [u8; 28] = "i2chid: alps u1 init failed\0"
+    var s_ok: [u8; 17] = "i2chid: alps u1 \0"
+    let nx: u64 = alps_read(state, slot, alps.ADDR_SENS_X)
+    let ny: u64 = alps_read(state, slot, alps.ADDR_SENS_Y)
+    let res: u64 = alps_read(state, slot, alps.ADDR_RESOLUTION)
+    let ctrl: u64 = alps_read(state, slot, alps.ADDR_DEV_CTRL)
+    if nx == ALPS_FAIL || ny == ALPS_FAIL || res == ALPS_FAIL || ctrl == ALPS_FAIL {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    let xmax: u64 = alps.max_for(res, nx)
+    let ymax: u64 = alps.max_for(res, ny)
+    let mode: u64 = (ctrl & (255 - alps.CTRL_DISABLE)) | alps.CTRL_TP_ABS
+    if !alps_write(state, slot, alps.ADDR_DEV_CTRL, mode)
+        || (alps_read(state, slot, alps.ADDR_DEV_CTRL) & alps.CTRL_TP_ABS) == 0
+        || !hidalps.enable(slot, xmax, ymax) {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_ok[0]) as u64)
+    serial.dec(xmax)
+    serial.put(120 as u8)
+    serial.dec(ymax)
+    serial.nl()
+}
+
 fn set_modes(state: u64, slot: u64) {
+    if inreg.quirk_of(slot, quirk.Q_ALPS_U1) {
+        alps_enable(state, slot)
+        return
+    }
     if (hidrep.kind(state, slot) & (hidrep.K_PAD | hidrep.K_TOUCH)) == 0 {
         return
     }
@@ -1598,6 +1670,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var k_hs: [u8; 4] = "hid\0"
     var k_bs: [u8; 5] = "bus=\0"
     var k_qk: [u8; 3] = "q=\0"
+    var k_al: [u8; 6] = "alps=\0"
     var k_sv: [u8; 8] = "slaves=\0"
     var k_cd: [u8; 5] = "cand\0"
     var k_b0: [u8; 6] = "bar0=\0"
@@ -1728,6 +1801,12 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
             r_dec(inreg.bus(sl))
             r_key((&k_qk[0]) as u64)
             r_hex(inreg.flags(sl), 2)
+            if hidalps.enabled(sl) {
+                r_key((&k_al[0]) as u64)
+                r_dec(hidalps.x_max(sl))
+                r_c(120)
+                r_dec(hidalps.y_max(sl))
+            }
             r_c(10)
         }
         sl = sl + 1
@@ -2162,6 +2241,8 @@ fn sim_add_dev(i: u64, mm: u64, adr: u64, kind: u64, hdreg: u64, vid: u64, pid: 
         rl = hidtest.load(3, rd)
     } else if kind == 1 {
         rl = sim_desc_touch(rd)
+    } else if kind == 3 {
+        rl = hidtest.load(1, rd)
     } else {
         rl = sim_desc_pen(rd)
     }
@@ -2239,11 +2320,34 @@ fn sim_load_input(mm: u64, d: u64) -> bool {
     return true
 }
 
+const ALPS_GET_LEN: u64 = 6
+const ALPS_SET_LEN: u64 = 16
+const ALPS_SET_PAYLOAD: u64 = 9
+const ALPS_GET_TYPE: u64 = 0x35
+const ALPS_OP_GET: u64 = 2
+const ALPS_OP_SET: u64 = 3
+const SIM_CMD_REG: u64 = 5
+
+fn sim_alps_reply(mm: u64) -> bool {
+    let w: u64 = cb(mm) + CS_W
+    let reg: u64 = kstate.get8(w) | (kstate.get8(w + 1) << 8)
+    if reg != SIM_CMD_REG || kstate.get8(w + 2) != ALPS_GET_TYPE || kstate.get8(w + 3) != ALPS_OP_GET {
+        return false
+    }
+    simalps.reply_into(cb(mm) + CS_CUR)
+    scs(mm, CS_SRC, 3)
+    scs(mm, CS_LEN, simalps.REPLY_LEN)
+    return true
+}
+
 fn sim_select(mm: u64, d: u64) -> bool {
     let w: u64 = cb(mm) + CS_W
     let wn: u64 = scg(mm, CS_WN)
     if wn == 0 {
         return sim_load_input(mm, d)
+    }
+    if wn == ALPS_GET_LEN && sdg(d, DS_KIND) == 3 {
+        return sim_alps_reply(mm)
     }
     if wn != 2 {
         return false
@@ -2293,6 +2397,9 @@ fn sim_command(mm: u64, d: u64) {
     }
     let b0: u64 = kstate.get8(w + 2)
     let op: u64 = kstate.get8(w + 3) & 0x0F
+    if op == ALPS_OP_SET && sdg(d, DS_KIND) == 3 && scg(mm, CS_WN) == ALPS_SET_LEN {
+        simalps.write_frame(w + ALPS_SET_PAYLOAD)
+    }
     if op == 8 {
         sds(d, DS_NPOW, sdg(d, DS_NPOW) + 1)
         if (b0 & 3) == 0 {
@@ -2406,7 +2513,7 @@ fn sim_wr(state: u64, mm: u64, off: u64, v: u64) {
         scs(mm, CS_WN, 0)
     }
     let wn: u64 = scg(mm, CS_WN)
-    if wn < 8 {
+    if wn < 32 {
         kstate.set8(cb(mm) + CS_W + wn, (v & 0xFF) as u8)
     }
     scs(mm, CS_WN, wn + 1)
@@ -2643,23 +2750,144 @@ fn simrun2(state: u64) {
     serial.dec(jp)
     serial.nl()
     var s_p: [u8; 12] = "inputdevs: \0"
+    sim_say_render(state, (&s_p[0]) as u64, 0)
+    simrun_alps(state, false)
+    simrun_alps(state, true)
+}
+
+fn sim_say_render(state: u64, prefix: u64, first: u64) {
     let rn: u64 = render(state, buf(state), 3000)
     var ri: u64 = 0
     var fresh: bool = true
+    var skip: bool = false
     while ri < rn {
+        let ch: u64 = kstate.get8(buf(state) + ri)
         if fresh {
-            serial.puts((&s_p[0]) as u64)
+            skip = first != 0 && ch != first
+            if !skip {
+                serial.puts(prefix)
+            }
             fresh = false
         }
-        let ch: u64 = kstate.get8(buf(state) + ri)
         if ch == 10 {
-            serial.nl()
+            if !skip {
+                serial.nl()
+            }
             fresh = true
-        } else {
+        } else if !skip {
             serial.put(ch as u8)
         }
         ri = ri + 1
     }
+}
+
+const ALPS_SIM_REPORT: u64 = 28
+const ALPS_SIM_SCRATCH: u64 = 0x200
+const ALPS_SIM_ADDR: u64 = 0x2C
+
+fn alps_sim_report(d: u64, buttons: u64, n: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let p: u64 = cb(SIM_MM) + CS_SCRATCH + ALPS_SIM_SCRATCH
+    var i: u64 = 0
+    while i < ALPS_SIM_REPORT {
+        kstate.set8(p + i, 0 as u8)
+        i = i + 1
+    }
+    kstate.set8(p, alps.RID_ABS as u8)
+    kstate.set8(p + 1, buttons as u8)
+    var f: u64 = 0
+    while f < n {
+        var x: u64 = x0
+        var y: u64 = y0
+        if f == 1 {
+            x = x1
+            y = y1
+        }
+        let o: u64 = p + 3 + f * 5
+        kstate.set8(o, (x & 0xFF) as u8)
+        kstate.set8(o + 1, ((x >> 8) & 0xFF) as u8)
+        kstate.set8(o + 2, (y & 0xFF) as u8)
+        kstate.set8(o + 3, ((y >> 8) & 0xFF) as u8)
+        kstate.set8(o + 4, (0x80 | 0x40) as u8)
+        f = f + 1
+    }
+    sim_push(d, p, ALPS_SIM_REPORT)
+}
+
+fn simrun_alps(state: u64, deaf: bool) {
+    var s_a: [u8; 14] = "alpssim: abs=\0"
+    var s_b: [u8; 8] = " reads=\0"
+    var s_c: [u8; 9] = " writes=\0"
+    var s_d: [u8; 6] = " bad=\0"
+    var s_e: [u8; 7] = " xmax=\0"
+    var s_f: [u8; 7] = " ymax=\0"
+    var s_g: [u8; 18] = "alpssim: touches=\0"
+    var s_h: [u8; 8] = " moves=\0"
+    var s_i: [u8; 9] = " clicks=\0"
+    hidin.stage(state)
+    sim_clear()
+    simalps.reset()
+    simalps.set_deaf(deaf)
+    hidalps.disable(hidrep.I2C_DEV_FIRST)
+    sim_add_dev(0, SIM_MM, ALPS_SIM_ADDR, 3, 1, 0x044E, 0x1215, 0)
+    tables_reset()
+    add_ctrl(state, 0x0A00, 0x80869d60, SIM_MM)
+    s(state, S_NSLAVE, 1)
+    s(state, S_SLAVES, ALPS_SIM_ADDR)
+    probe_all(state)
+    let slot: u64 = hidrep.I2C_DEV_FIRST
+    var abs: u64 = 0
+    if simalps.abs_mode() {
+        abs = 1
+    }
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(abs)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(simalps.reads())
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(simalps.writes())
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(simalps.bad_frames())
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(hidalps.x_max(slot))
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(hidalps.y_max(slot))
+    serial.nl()
+    let t0: u64 = hidin.touches(state)
+    let m0: u64 = hidin.moves(state)
+    let c0: u64 = hidin.pad_clicks(state)
+    hidin.set_trace(state, true)
+    alps_sim_report(0, 0, 1, 500, 300, 0, 0)
+    sim_step(state, 7000)
+    alps_sim_report(0, 0, 1, 560, 300, 0, 0)
+    sim_step(state, 7020)
+    alps_sim_report(0, 0, 1, 640, 360, 0, 0)
+    sim_step(state, 7040)
+    alps_sim_report(0, 0, 0, 0, 0, 0, 0)
+    sim_step(state, 7060)
+    alps_sim_report(0, 0, 2, 400, 300, 600, 300)
+    sim_step(state, 7500)
+    alps_sim_report(0, 0, 2, 400, 380, 600, 380)
+    sim_step(state, 7510)
+    alps_sim_report(0, 0, 2, 400, 460, 600, 460)
+    sim_step(state, 7520)
+    alps_sim_report(0, 0, 0, 0, 0, 0, 0)
+    sim_step(state, 7540)
+    alps_sim_report(0, 1, 1, 300, 300, 0, 0)
+    sim_step(state, 8000)
+    alps_sim_report(0, 0, 1, 300, 300, 0, 0)
+    sim_step(state, 8020)
+    alps_sim_report(0, 0, 0, 0, 0, 0, 0)
+    sim_step(state, 8040)
+    hidin.set_trace(state, false)
+    serial.puts((&s_g[0]) as u64)
+    serial.dec(hidin.touches(state) - t0)
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(hidin.moves(state) - m0)
+    serial.puts((&s_i[0]) as u64)
+    serial.dec(hidin.pad_clicks(state) - c0)
+    serial.nl()
+    var s_p: [u8; 10] = "alpsdev: \0"
+    sim_say_render(state, (&s_p[0]) as u64, 104)
 }
 
 fn ops() -> inputclass.InputOps {

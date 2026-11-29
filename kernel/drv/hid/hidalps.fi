@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+profile kernel
+
+import drv.hid.hidrep
+import drv.hid.hidcontact
+import touchev.alps
+
+export { enable, disable, enabled, x_max, y_max, accepts, extract }
+
+const MIN_AXIS_MAX: u64 = 16
+const MAX_AXIS_MAX: u64 = 65535
+const PRESSURE_HI: u64 = 64
+const AXIS_MIN: u64 = 1
+
+static mut g_on: [u64; 11] = [0; 11]
+static mut g_xmax: [u64; 11] = [0; 11]
+static mut g_ymax: [u64; 11] = [0; 11]
+
+fn sane(v: u64) -> bool {
+    return v >= MIN_AXIS_MAX && v <= MAX_AXIS_MAX
+}
+
+fn enable(dev: u64, xmax: u64, ymax: u64) -> bool {
+    if dev >= hidrep.MAX_DEV || !sane(xmax) || !sane(ymax) {
+        return false
+    }
+    g_on[dev as usize] = 1
+    g_xmax[dev as usize] = xmax
+    g_ymax[dev as usize] = ymax
+    return true
+}
+
+fn disable(dev: u64) {
+    if dev < hidrep.MAX_DEV {
+        g_on[dev as usize] = 0
+        g_xmax[dev as usize] = 0
+        g_ymax[dev as usize] = 0
+    }
+}
+
+fn enabled(dev: u64) -> bool {
+    if dev >= hidrep.MAX_DEV {
+        return false
+    }
+    return g_on[dev as usize] != 0
+}
+
+fn x_max(dev: u64) -> u64 {
+    if dev >= hidrep.MAX_DEV { return 0 }
+    return g_xmax[dev as usize]
+}
+
+fn y_max(dev: u64) -> u64 {
+    if dev >= hidrep.MAX_DEV { return 0 }
+    return g_ymax[dev as usize]
+}
+
+fn accepts(dev: u64, rid: u64) -> bool {
+    return enabled(dev) && alps.is_abs_rid(rid)
+}
+
+fn extract(dev: u64, buf: u64, len: u64) -> u64 {
+    hidcontact.raw_begin()
+    var i: u64 = 0
+    while i < alps.MAX_FINGERS {
+        var z: u64 = 0
+        if len >= alps.report_len_for(i + 1) {
+            z = alps.finger_z(buf, i)
+        }
+        if z != 0 {
+            hidcontact.raw_put(i, 1, i, alps.finger_x(buf, i), alps.finger_y(buf, i), z)
+        } else {
+            hidcontact.raw_put(i, 0, i, 0, 0, 0)
+        }
+        i = i + 1
+    }
+    hidcontact.raw_range(AXIS_MIN, g_xmax[dev as usize], AXIS_MIN, g_ymax[dev as usize], PRESSURE_HI)
+    hidcontact.raw_buttons(alps.buttons_of(buf))
+    hidcontact.raw_end(alps.MAX_FINGERS)
+    return alps.MAX_FINGERS
+}

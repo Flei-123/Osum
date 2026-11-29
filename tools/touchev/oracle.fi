@@ -6,6 +6,7 @@ import touchev.quirk
 import touchev.track
 import touchev.api
 import touchev.inmode
+import touchev.alps
 
 static mut sb: [u8; 2048] = [0; 2048]
 static mut sc: [u8; 2048] = [0; 2048]
@@ -384,6 +385,10 @@ fn test_quirk() {
     chk("quirk: 045e:0c32 gives SINGLE_TOUCH on any bus", quirk.lookup(quirk.B_USB, 0x045e, 0x0c32) == quirk.Q_SINGLE_TOUCH && quirk.lookup(quirk.B_VIRTUAL, 0x045e, 0x0c32) == quirk.Q_SINGLE_TOUCH && quirk.lookup(quirk.B_I2C, 0x045e, 0x0c32) == quirk.Q_SINGLE_TOUCH)
     chk("quirk: 045e:09af has a row", quirk.lookup_row(quirk.B_I2C, 0x045e, 0x09af) != quirk.NO_ROW)
     chk("quirk: 045e:09af has no flags", quirk.lookup(quirk.B_I2C, 0x045e, 0x09af) == 0)
+    chk("quirk: alps 044e:1215 on I2C is ALPS_U1", quirk.lookup(quirk.B_I2C, 0x044e, 0x1215) == quirk.Q_ALPS_U1)
+    chk("quirk: alps 044e:120b on I2C is ALPS_U1", quirk.lookup(quirk.B_I2C, 0x044e, 0x120b) == quirk.Q_ALPS_U1)
+    chk("quirk: alps 044e:121e on I2C is ALPS_U1", quirk.lookup(quirk.B_I2C, 0x044e, 0x121e) == quirk.Q_ALPS_U1)
+    chk("quirk: alps on USB gets no ALPS_U1", quirk.lookup(quirk.B_USB, 0x044e, 0x1215) == 0)
     chk("quirk: 045e:0c32 row is found", quirk.lookup_row(quirk.B_USB, 0x045e, 0x0c32) != quirk.NO_ROW)
     chk("quirk: unknown device gives 0 flags", quirk.lookup(quirk.B_USB, 0x1234, 0x5678) == 0)
     chk("quirk: unknown device gives no row", quirk.lookup_row(quirk.B_USB, 0x1234, 0x5678) == quirk.NO_ROW)
@@ -564,6 +569,82 @@ fn test_inmode() {
     chk("inmode: constants", inmode.MODE_PTP == 3 && inmode.SWITCH_ON == 1 && inmode.REPORT_FEATURE == 3)
 }
 
+fn rd(i: u64) -> u64 { return rb(i as usize) }
+
+fn test_alps() {
+    var pay: [u8; 8] = [0; 8]
+    let pp: u64 = (&pay[0]) as u64
+    chk("alps: payload is 7 bytes", alps.write_payload(pp, alps.ADDR_DEV_CTRL, 2) == 7)
+    chk("alps: write command byte 0xD2", (pay[0] as u64) == 0xD2)
+    chk("alps: write address little endian", (pay[1] as u64) == 0x40 && (pay[2] as u64) == 0 && (pay[3] as u64) == 0x80 && (pay[4] as u64) == 0)
+    chk("alps: write value", (pay[5] as u64) == 2)
+    chk("alps: write checksum matches the Linux sum", (pay[6] as u64) == 0xA3)
+    let rl: u64 = alps.read_payload(pp, alps.ADDR_SENS_X)
+    chk("alps: read payload is 7 bytes", rl == 7)
+    chk("alps: read command byte 0xD1", (pay[0] as u64) == 0xD1)
+    chk("alps: read value byte is zero", (pay[5] as u64) == 0)
+    chk("alps: read checksum matches the Linux sum", (pay[6] as u64) == 0xA7)
+    chk("alps: checksum helper agrees with the payload", alps.checksum(0xD1, alps.ADDR_SENS_X, 0) == 0xA7)
+
+    var frame: [u8; 16] = [0; 16]
+    let fp: u64 = (&frame[0]) as u64
+    let gl: u64 = inmode.i2c_get_report(5, 6, alps.RID_FEATURE, fp)
+    chk("alps: get_report frame length", gl == 6)
+    chk("alps: get_report command register", (frame[0] as u64) == 5 && (frame[1] as u64) == 0)
+    chk("alps: get_report type and report id", (frame[2] as u64) == 0x35)
+    chk("alps: get_report opcode 2", (frame[3] as u64) == 2)
+    chk("alps: get_report data register", (frame[4] as u64) == 6 && (frame[5] as u64) == 0)
+    let gl2: u64 = inmode.i2c_get_report(5, 6, 20, fp)
+    chk("alps: get_report long report id", gl2 == 7 && (frame[2] as u64) == 0x3F && (frame[4] as u64) == 20)
+
+    zero_buf()
+    sb[8] = 0x5A
+    chk("alps: reply value sits behind length, id and five bytes", alps.reply_value(pb()) == 0x5A)
+
+    chk("alps: 044e:1215 is U1", alps.is_u1(0x044e, 0x1215))
+    chk("alps: 044e:120b is U1", alps.is_u1(0x044e, 0x120b))
+    chk("alps: 044e:121e is U1", alps.is_u1(0x044e, 0x121e))
+    chk("alps: other product is not U1", !alps.is_u1(0x044e, 0x1209))
+    chk("alps: other vendor is not U1", !alps.is_u1(0x045e, 0x1215))
+    chk("alps: report ids 2 and 3 are absolute", alps.is_abs_rid(2) && alps.is_abs_rid(3))
+    chk("alps: report id 1 is the mouse", !alps.is_abs_rid(1) && !alps.is_abs_rid(5))
+
+    chk("alps: x max from resolution and sensor lines", alps.max_for(16, 17) == 1024)
+    chk("alps: a single sensor line gives no range", alps.max_for(16, 1) == 0)
+    chk("alps: extent in mm from pitch", alps.extent_mm(35, 17) == 56)
+
+    zero_buf()
+    sb[0] = 3
+    sb[1] = 5
+    sb[3] = 0x23
+    sb[4] = 0x01
+    sb[5] = 0x56
+    sb[6] = 0x04
+    sb[7] = 0xC5
+    sb[8] = 0x00
+    sb[9] = 0x02
+    sb[10] = 0x00
+    sb[11] = 0x03
+    sb[12] = 0
+    sb[23] = 0x34
+    sb[24] = 0x12
+    sb[25] = 0x78
+    sb[26] = 0x56
+    sb[27] = 0x7F
+    chk("alps: finger 0 x", alps.finger_x(pb(), 0) == 0x0123)
+    chk("alps: finger 0 y", alps.finger_y(pb(), 0) == 0x0456)
+    chk("alps: finger 0 pressure masks the top bit", alps.finger_z(pb(), 0) == 0x45)
+    chk("alps: finger 1 x", alps.finger_x(pb(), 1) == 0x0200)
+    chk("alps: finger 1 y", alps.finger_y(pb(), 1) == 0x0300)
+    chk("alps: finger 1 lifted", alps.finger_z(pb(), 1) == 0)
+    chk("alps: finger 4 x", alps.finger_x(pb(), 4) == 0x1234)
+    chk("alps: finger 4 y", alps.finger_y(pb(), 4) == 0x5678)
+    chk("alps: finger 4 pressure", alps.finger_z(pb(), 4) == 0x7F)
+    chk("alps: left and middle buttons", alps.buttons_of(pb()) == 5)
+    chk("alps: report length for 1 finger", alps.report_len_for(1) == 8)
+    chk("alps: report length for 5 fingers", alps.report_len_for(5) == 28)
+}
+
 fn main() -> i32 {
     test_record()
     test_tracker_basic()
@@ -576,5 +657,6 @@ fn main() -> i32 {
     test_api()
     test_slots()
     test_inmode()
+    test_alps()
     return 0
 }

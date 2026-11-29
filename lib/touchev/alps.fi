@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+
+export {
+    RID_MOUSE, RID_ABS, RID_ABS_SECOND, RID_FEATURE, FRAME_PAYLOAD, MAX_FINGERS, PRESSURE_MASK,
+    ADDR_DEV_CTRL, ADDR_DEV_TYPE, ADDR_SENS_X, ADDR_SENS_Y, ADDR_PITCH_X, ADDR_PITCH_Y, ADDR_RESOLUTION, ADDR_PAD_BTN,
+    CTRL_DISABLE, CTRL_TP_ABS, CTRL_SP_ABS,
+    is_u1, is_abs_rid, checksum, read_payload, write_payload, reply_value,
+    max_for, extent_mm, finger_x, finger_y, finger_z, buttons_of, report_len_for
+}
+
+const VID_ALPS_JP: u64 = 0x044E
+const PID_U1_DUAL: u64 = 0x120B
+const PID_U1: u64 = 0x1215
+const PID_U1_UNICORN: u64 = 0x121E
+
+const RID_MOUSE: u64 = 1
+const RID_ABS_SECOND: u64 = 2
+const RID_ABS: u64 = 3
+const RID_FEATURE: u64 = 5
+
+const CMD_READ: u64 = 0xD1
+const CMD_WRITE: u64 = 0xD2
+const FRAME_PAYLOAD: u64 = 7
+const CHECKSUM_SEED: u64 = 0x0A
+
+const ADDR_DEV_CTRL: u64 = 0x00800040
+const ADDR_DEV_TYPE: u64 = 0x00800043
+const ADDR_SENS_X: u64 = 0x00800047
+const ADDR_SENS_Y: u64 = 0x00800048
+const ADDR_PITCH_X: u64 = 0x00800049
+const ADDR_PITCH_Y: u64 = 0x0080004A
+const ADDR_RESOLUTION: u64 = 0x0080004E
+const ADDR_PAD_BTN: u64 = 0x00800052
+
+const CTRL_DISABLE: u64 = 0x01
+const CTRL_TP_ABS: u64 = 0x02
+const CTRL_SP_ABS: u64 = 0x80
+
+const MAX_FINGERS: u64 = 5
+const FINGER_STRIDE: u64 = 5
+const X_AT: u64 = 3
+const Y_AT: u64 = 5
+const Z_AT: u64 = 7
+const PRESSURE_MASK: u64 = 0x7F
+const REPLY_VALUE_AT: u64 = 8
+
+fn is_u1(vid: u64, pid: u64) -> bool {
+    if vid != VID_ALPS_JP {
+        return false
+    }
+    return pid == PID_U1 || pid == PID_U1_DUAL || pid == PID_U1_UNICORN
+}
+
+fn is_abs_rid(rid: u64) -> bool {
+    return rid == RID_ABS || rid == RID_ABS_SECOND
+}
+
+fn checksum(cmd: u64, addr: u64, val: u64) -> u64 {
+    var sum: u64 = CHECKSUM_SEED + RID_FEATURE + cmd + val
+    var i: u64 = 0
+    while i < 4 {
+        sum = sum + ((addr >> (i * 8)) & 0xFF)
+        i = i + 1
+    }
+    return sum & 0xFF
+}
+
+fn fill(out: u64, cmd: u64, addr: u64, val: u64) -> u64 {
+    octets.st8(out, 0, cmd)
+    var i: u64 = 0
+    while i < 4 {
+        octets.st8(out, 1 + i, (addr >> (i * 8)) & 0xFF)
+        i = i + 1
+    }
+    octets.st8(out, 5, val)
+    octets.st8(out, 6, checksum(cmd, addr, val))
+    return FRAME_PAYLOAD
+}
+
+fn read_payload(out: u64, addr: u64) -> u64 {
+    return fill(out, CMD_READ, addr, 0)
+}
+
+fn write_payload(out: u64, addr: u64, val: u64) -> u64 {
+    return fill(out, CMD_WRITE, addr, val)
+}
+
+fn reply_value(reply: u64) -> u64 {
+    return octets.ld8(reply, REPLY_VALUE_AT)
+}
+
+fn max_for(resolution: u64, sensors: u64) -> u64 {
+    if sensors < 2 {
+        return 0
+    }
+    return (resolution << 2) * (sensors - 1)
+}
+
+fn extent_mm(pitch: u64, sensors: u64) -> u64 {
+    if sensors < 2 {
+        return 0
+    }
+    return (pitch * (sensors - 1)) / 10
+}
+
+fn report_len_for(fingers: u64) -> u64 {
+    return Z_AT + 1 + FINGER_STRIDE * (fingers - 1)
+}
+
+fn finger_x(buf: u64, i: u64) -> u64 {
+    return octets.ld8(buf, X_AT + i * FINGER_STRIDE) | (octets.ld8(buf, X_AT + 1 + i * FINGER_STRIDE) << 8)
+}
+
+fn finger_y(buf: u64, i: u64) -> u64 {
+    return octets.ld8(buf, Y_AT + i * FINGER_STRIDE) | (octets.ld8(buf, Y_AT + 1 + i * FINGER_STRIDE) << 8)
+}
+
+fn finger_z(buf: u64, i: u64) -> u64 {
+    return octets.ld8(buf, Z_AT + i * FINGER_STRIDE) & PRESSURE_MASK
+}
+
+fn buttons_of(buf: u64) -> u64 {
+    return octets.ld8(buf, 1) & 7
+}

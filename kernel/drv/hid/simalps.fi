@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+profile kernel
+
+import lib.kstate
+import touchev.alps
+
+export { reset, set_deaf, write_frame, reply_into, abs_mode, bad_frames, reads, writes, REPLY_LEN }
+
+const REPLY_LEN: u64 = 10
+const REG_CAP: u64 = 8
+const FRAME_CMD: u64 = 0
+const FRAME_VALUE: u64 = 5
+const FRAME_SUM: u64 = 6
+const REPLY_RID: u64 = 2
+const REPLY_CMD: u64 = 3
+const REPLY_ADDR: u64 = 4
+const REPLY_VALUE: u64 = 8
+const REPLY_SUM: u64 = 9
+const CMD_READ: u64 = 0xD1
+const CMD_WRITE: u64 = 0xD2
+
+static mut r_addr: [u64; 8] = [0; 8]
+static mut r_val: [u64; 8] = [0; 8]
+static mut r_n: u64 = 0
+static mut s_pending: u64 = 0
+static mut s_deaf: bool = false
+static mut s_bad: u64 = 0
+static mut s_reads: u64 = 0
+static mut s_writes: u64 = 0
+
+fn put(addr: u64, val: u64) {
+    var i: u64 = 0
+    while i < r_n {
+        if r_addr[i as usize] == addr {
+            r_val[i as usize] = val
+            return
+        }
+        i = i + 1
+    }
+    if r_n < REG_CAP {
+        r_addr[r_n as usize] = addr
+        r_val[r_n as usize] = val
+        r_n = r_n + 1
+    }
+}
+
+fn get(addr: u64) -> u64 {
+    var i: u64 = 0
+    while i < r_n {
+        if r_addr[i as usize] == addr {
+            return r_val[i as usize]
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn set_deaf(on: bool) {
+    s_deaf = on
+}
+
+fn reset() {
+    r_n = 0
+    s_deaf = false
+    s_pending = 0
+    s_bad = 0
+    s_reads = 0
+    s_writes = 0
+    put(alps.ADDR_DEV_CTRL, 0)
+    put(alps.ADDR_SENS_X, 17)
+    put(alps.ADDR_SENS_Y, 11)
+    put(alps.ADDR_RESOLUTION, 16)
+}
+
+fn addr_at(p: u64) -> u64 {
+    var a: u64 = 0
+    var i: u64 = 0
+    while i < 4 {
+        a = a | (kstate.get8(p + 1 + i) << (i * 8))
+        i = i + 1
+    }
+    return a
+}
+
+fn write_frame(p: u64) {
+    let cmd: u64 = kstate.get8(p + FRAME_CMD)
+    let addr: u64 = addr_at(p)
+    let val: u64 = kstate.get8(p + FRAME_VALUE)
+    if kstate.get8(p + FRAME_SUM) != alps.checksum(cmd, addr, val) {
+        s_bad = s_bad + 1
+        return
+    }
+    if cmd == CMD_WRITE {
+        s_writes = s_writes + 1
+        if !s_deaf {
+            put(addr, val)
+        }
+    } else if cmd == CMD_READ {
+        s_pending = addr
+        s_reads = s_reads + 1
+    } else {
+        s_bad = s_bad + 1
+    }
+}
+
+fn reply_into(out: u64) {
+    var i: u64 = 0
+    while i < REPLY_LEN {
+        kstate.set8(out + i, 0 as u8)
+        i = i + 1
+    }
+    let val: u64 = get(s_pending)
+    kstate.set8(out, REPLY_LEN as u8)
+    kstate.set8(out + REPLY_RID, alps.RID_FEATURE as u8)
+    kstate.set8(out + REPLY_CMD, CMD_READ as u8)
+    i = 0
+    while i < 4 {
+        kstate.set8(out + REPLY_ADDR + i, ((s_pending >> (i * 8)) & 0xFF) as u8)
+        i = i + 1
+    }
+    kstate.set8(out + REPLY_VALUE, val as u8)
+    kstate.set8(out + REPLY_SUM, alps.checksum(CMD_READ, s_pending, val) as u8)
+}
+
+fn abs_mode() -> bool {
+    return (get(alps.ADDR_DEV_CTRL) & alps.CTRL_TP_ABS) != 0
+}
+
+fn bad_frames() -> u64 { return s_bad }
+fn reads() -> u64 { return s_reads }
+fn writes() -> u64 { return s_writes }

@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-MODULES="record quirk track api inmode"
+MODULES="record quirk track api inmode alps"
 for m in $MODULES; do
     [ -f "lib/touchev/$m.fi" ] && ok "lib/touchev/$m.fi exists" || bad "lib/touchev/$m.fi missing"
     printf 'import touchev.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k-$m.fi"
@@ -99,13 +99,25 @@ mutate imopcode    inmode 's/const OP_SET_REPORT: u64 = 3/const OP_SET_REPORT: u
 mutate imlong      inmode 's/if rid >= RID_LONG {$/if rid > 100 {/'
 mutate imsize      inmode 's/var size: u64 = 2 + n/var size: u64 = 1 + n/'
 mutate imsizeid    inmode 's/        size = size + 1/        size = size/'
-mutate imbits      inmode 's/st8(buf, at \/ 8, ld8(buf, at \/ 8) | (1 << (at % 8)))/st8(buf, at \/ 8, 1 << (at % 8))/'
+mutate imbits      inmode 's/octets.st8(buf, at \/ 8, octets.ld8(buf, at \/ 8) | (1 << (at % 8)))/octets.st8(buf, at \/ 8, 1 << (at % 8))/'
+mutate alcksum     alps 's/var sum: u64 = CHECKSUM_SEED + RID_FEATURE + cmd + val/var sum: u64 = CHECKSUM_SEED + cmd + val/'
+mutate alwrite     alps 's/const CMD_WRITE: u64 = 0xD2/const CMD_WRITE: u64 = 0xD1/'
+mutate alread      alps 's/const CMD_READ: u64 = 0xD1/const CMD_READ: u64 = 0xD2/'
+mutate alxoff      alps 's/const X_AT: u64 = 3/const X_AT: u64 = 4/'
+mutate alyoff      alps 's/const Y_AT: u64 = 5/const Y_AT: u64 = 6/'
+mutate alzmask     alps 's/const PRESSURE_MASK: u64 = 0x7F/const PRESSURE_MASK: u64 = 0xFF/'
+mutate alstride    alps 's/const FINGER_STRIDE: u64 = 5/const FINGER_STRIDE: u64 = 6/'
+mutate alreply     alps 's/const REPLY_VALUE_AT: u64 = 8/const REPLY_VALUE_AT: u64 = 7/'
+mutate alshift     alps 's/return (resolution << 2) \* (sensors - 1)/return (resolution << 1) * (sensors - 1)/'
+mutate alpid       alps 's/return pid == PID_U1 || pid == PID_U1_DUAL || pid == PID_U1_UNICORN/return pid == PID_U1/'
+mutate algetop     inmode 's/const OP_GET_REPORT: u64 = 2/const OP_GET_REPORT: u64 = 3/'
+mutate alrows      quirk  's/2, 0x044e, 0x1215, 128,/2, 0x044e, 0x1215, 0,/'
 mutate imusb       inmode 's/return (REPORT_FEATURE << 8) | rid/return (2 << 8) | rid/'
 mutate rectyoff    record 's/const O_YN: u64 = 6/const O_YN: u64 = 4/'
 mutate nosignext   record 's/if v >= 0x8000 { return (v as i64) - 0x10000 }//'
 mutate badmagic    record 's/const MAGIC: u64 = 0x31564554/const MAGIC: u64 = 0x31564555/'
 mutate timeoff     record 's/const O_TIME: u64 = 16/const O_TIME: u64 = 18/'
-mutate lostbyte    record 's/st8(p, o + 1, v >> 8)/st8(p, o + 1, v)/'
+mutate lostbyte    record 's/octets.st16(r, O_XN, xn)/octets.st16(r, O_XN, xn \& 255)/'
 mutate nopidwild   quirk  's/if word(row, 2) != ID_ANY && word(row, 2) != pid { return false }/if word(row, 2) != pid { return false }/'
 mutate orlost      quirk  's/flags = flags | word(i, 3)/flags = word(i, 3)/'
 mutate novidwild   quirk  's/if word(row, 1) != ID_ANY && word(row, 1) != vid { return false }/if word(row, 1) != vid { return false }/'
