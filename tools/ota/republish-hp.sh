@@ -63,6 +63,7 @@ for f in "$IMG"/*.elf; do
     n=$(basename "$f" .elf)
     [ "$n" = "osum.mb" ] && continue
     [ -s "$f" ] || continue
+    grep -qx "$n" tools/ota/sysapp-managed.txt && continue
     if [ -n "${HP_ONLY:-}" ]; then case " $HP_ONLY " in *" $n "*) ;; *) continue ;; esac; fi
     if differs_from_any_base "$n.elf" "$f"; then PROGS+=("$n"); fi
 done

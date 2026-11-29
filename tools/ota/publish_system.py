@@ -55,6 +55,7 @@ import gzip, hashlib, io, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import sysapp_rows  # noqa: E402
 import listdoc  # noqa: E402
 import publish as vf  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
@@ -247,6 +248,7 @@ def main():
     if want_gz:
         gz_make("kernel", kname, data, bad_gz and not ovl_files)
     lines.extend(gz_lines)
+    lines.extend(sysapp_rows.carried_rows(out))
     rimg = os.path.join(img, "root.img")
     if os.path.isfile(rimg):
         lines.append("sysfile\troot\t%s\t%d\t%s" % (vf.sha256d(rimg),
