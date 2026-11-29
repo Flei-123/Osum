@@ -584,6 +584,7 @@ if [ "${IMAGE_NO_WALLPAPER:-0}" != "1" ] && [ -f assets/wallpaper-sea.osym ]; th
     ARGS+=("/etc/wallpaper=assets/wallpaper-sea.osym@0644")
     echo "   wallpaper  assets/wallpaper-sea.osym (the sea)"
 fi
+ARGS+=(/etc/wallpapers/)
 for w_ in assets/wallpapers/*.wall; do
     [ -f "$w_" ] && ARGS+=("/etc/wallpapers/$(basename "$w_")=$w_@0644")
 done
