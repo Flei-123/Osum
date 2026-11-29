@@ -23,7 +23,8 @@
 ## UI
 
 - Settings -> Sound lists every open stream with name (process name, or the first non-loader word of the command line for musl programs), a volume slider and a mute toggle (`kernel/user/setmixer.fi`, keys 1200..1217). Refresh once per second while the page is open.
-- Not done: the same list inside the tray speaker flyout (the quick-settings panel) and per-app level meters; output device choice (only one device exists today).
+- Quick settings panel (`kernel/user/qsmix.fi`, model `kernel/user/mixrows.fi` shared with the Settings page): one row per open stream under the volume slider with mute glyph, name, peak meter (`SI_PEAK`, polled every 200 ms while rows exist) and a volume slider; no stream, no row. Gate `tools/qsmix/run.sh`.
+- Not done: output device choice (only one device exists today).
 
 ## ALSA shim semantics (`lib/alsa`)
 
@@ -42,3 +43,15 @@
 - Earlier measurement (report 20261128-190806): wayd about 80 % CPU for 13 s while the page builds (software WebRender), then Firefox idle because no data flows after the first `200`. A CPU profile during real playback is missing because the video never starts.
 - Levers, cheapest first: (1) make YouTube pick VP9/AV1 instead of the missing H.264 (`media.mp4.enabled=false` style prefs, check with a `MediaSource.isTypeSupported` probe page); (2) 720p / 30 fps default via extension-less user.js prefs where they exist; (3) hardware decode needs the Intel GPU work (roadmap r3), not now.
 - How to measure at the HP once a video plays: `/bin/ps` twice, 30 s apart, subtract the TICKS columns; the largest delta is the process that eats the CPU.
+
+## Rights (r792)
+
+- `AUDOPEN` and `AUDSEND` need `audio.play` for a labelled app (like `AUDWRITE`); the person's own tools (no `app:` label) are never gated.
+- `AUDSET` on a mixer slot (`AS_SVOL`, `AS_SMUTE`, `AS_CLOSE`, `AS_END`) and `AUDSEND` into a slot are refused with `EACCES` for a labelled app unless the slot belongs to the same process (owner pid). Settings and the quick settings panel run unlabelled and keep control of every slot.
+- Firefox declares `perm=net,audio.play` in `assets/apps/firefox.osp/INFO` (`audio.play` is auto-granted from a signed source).
+- Gate: `tools/audrights/run.sh` (QEMU HDA, labelled probe child, counter-proof run on the old kernel).
+
+## libxul links the whole snd_seq/snd_midi API
+
+- The Alpine `libxul.so` imports 65 `snd_seq_*` / `snd_midi_*` symbols directly (WebMIDI). Without them the dynamic loader refuses `libxul.so` ("snd_seq_poll_descriptors: symbol not found") and Firefox does not start at all. `lib/alsa/seqstub.fi` exports them as stubs (open fails with `-ENODEV`, so Firefox sees no MIDI). `tools/fxaudio/run.sh` checks that every `snd_*` symbol of the packaged `libxul.so` is exported by the shim.
+- Gate: `tools/fxaudio/run.sh <workdir>`: real Firefox plays a WebAudio sine from a `data:` page; kernel mixer stream with a firefox pid, peak > 0, 8 s of frames, 440 Hz tone in the QEMU HDA capture; counter-proof with the Alpine libasound (no stream, silent capture).
