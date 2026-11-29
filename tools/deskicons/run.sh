@@ -140,7 +140,7 @@ warte 2
 taste delete
 warte 4
 foto 07-deleted
-doppel 48,258
+doppel 48,58
 warte 6
 EOT
 BUILD_DIR="$TMPD/shared" run_boot a "$TMPD/a.txt"
@@ -187,7 +187,7 @@ grep -aq '^deskicons: item name=New folder ' "$S" && ok "the new folder shows up
 grep -aq '^deskicons: delete name=readme.txt' "$S" && ok "Delete key moved readme.txt to the bin" || bad "no 'delete name=readme.txt'"
 last=$(grep -a '^deskicons: item name=' "$S" | tail -n 8 | grep -c 'readme.txt')
 [ "$last" = 0 ] && ok "readme.txt gone from the icon list after delete" || bad "readme.txt still listed"
-grep -aq '^deskicons: open name=Projects' "$S" && ok "double click opens Projects" || bad "no 'open name=Projects'"
+grep -aq '^deskicons: open name=This PC' "$S" && ok "double click opens This PC" || bad "no 'open name=This PC'"
 
 l=$(item "notes.md" "$SC")
 echo "$l" | grep -q " col=1 row=0 x=176 y=16 w=160 h=200" && ok "scale 2: notes.md in cell 1,0 at 176,16 (160x200)" || bad "scale 2 geometry: [$l]"
