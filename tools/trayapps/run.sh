@@ -20,7 +20,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 PIX=tools/trayapps/pixels.py
-PIN_BUTTON=${TRAYAPPS_PIN_BUTTON:-4}
+PIN_BUTTON=${TRAYAPPS_PIN_BUTTON:-3}
 MARK_BUTTON=1
 
 printf 'alpha|57514|Alpha ready|/bin/notify ran-alpha-open|||Mark|/bin/notify ran-alpha-mark||\nbeta|57505|Beta ready|/bin/notify ran-beta-open|||Mark|/bin/notify ran-beta-mark||\ngamma|57586|Gamma ready|/bin/notify ran-gamma-open|||Mark|/bin/notify ran-gamma-mark||\n' > "$TMPD/tray.items"
