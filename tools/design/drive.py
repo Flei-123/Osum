@@ -538,8 +538,8 @@ class Fahrer:
                 return None
             return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
-        if name in ("qsmprev", "qsmplay", "qsmnext"):
-            word = {"qsmprev": "mprev", "qsmplay": "mplay", "qsmnext": "mnext"}[name]
+        if name in ("qsmprev", "qsmplay", "qsmnext", "qsmixmute", "qsmixslider"):
+            word = {"qsmprev": "mprev", "qsmplay": "mplay", "qsmnext": "mnext", "qsmixmute": "mixmute", "qsmixslider": "mixslider"}[name]
             m = last_2(r"qs: %s +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % word)
             g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
             if m is None or g is None:
