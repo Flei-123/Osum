@@ -87,7 +87,7 @@ case " $PARTS " in *" mut "*)
         name_e1000_from_database name_vga_from_database
     mutant nobuiltin main main.txt "$EDU" kernel/user/devmgr/dmsel.fi 's/src_of(sel_dev) == hwp_devs.SRC_STORE/src_of(sel_dev) != hwp_devs.SRC_NONE/' \
         builtin_buttons_disabled
-    mutant nocollapse main main.txt "$EDU" kernel/user/devmgr.fi 's/^        toggle_header(row)$/        last_sel_row = row/' \
+    mutant nocollapse main main.txt "$EDU" kernel/user/devmgr.fi 's/^        toggle_header(row, false)$/        last_sel_row = row/' \
         collapse_hides_children
     ;;
 esac
