@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import wlproto
+import wl_damage
+import wl_subvis
+import wl_blit
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_xdgnav
+import wayd.wd_subtree
+import wayd.wd_paint
+
+export { sub_paint_all, sub_commit, on_subcompositor, on_subsurface }
+
+fn sub_fast_paint(c: u64, child: u64, bid: u64, win: u64, ox: i64, oy: i64, use_damage: bool) -> bool {
+    let src: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
+    let w: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let h: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let stride: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
+    let cw: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 0, 0)
+    let ch: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 1, 0)
+    if ox < 0 || oy < 0 || (ox as u64) + w > cw || (oy as u64) + h > ch {
+        return false
+    }
+    var region: u64 = wl_damage.pack_all(w, h)
+    if use_damage {
+        region = wl_damage.take_region(wd_subtree.surface_slot(c, child), 0, 0, w, h, false)
+    }
+    if region == 0 {
+        return true
+    }
+    let x0: u64 = region >> 48
+    let y0: u64 = (region >> 32) & 0xFFFF
+    let x1: u64 = (region >> 16) & 0xFFFF
+    let y1: u64 = region & 0xFFFF
+    if wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888 && !wl_subvis.rect_opaque(src, stride, x0, y0, x1, y1) {
+        return false
+    }
+    let shifted: u64 = src - ((oy as u64) * stride + (ox as u64) * 4)
+    wl_blit.blit(win, (ox as u64) + x0, (oy as u64) + y0, x1 - x0, y1 - y0, shifted, stride)
+    return true
+}
+
+fn sub_paint(c: u64, child: u64, win: u64, use_damage: bool) {
+    let bid: u64 = wd_objtab.obj_get(c, child, wd_state.O_F)
+    if bid == 0 || win == 0 || win > 0xFFFFFFFFFFFF0000 || !wd_subtree.sub_visible(c, child) {
+        return
+    }
+    let src: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
+    let w: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let h: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let stride: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
+    if src == 0 || w == 0 || h == 0 {
+        return
+    }
+    let root: u64 = wd_subtree.root_surface(c, child)
+    let ox: i64 = wd_subtree.sub_abs(c, child, 0) - (wd_xdgnav.geom_origin(c, root, 0) as i64)
+    let oy: i64 = wd_subtree.sub_abs(c, child, 1) - (wd_xdgnav.geom_origin(c, root, 1) as i64)
+    if sub_fast_paint(c, child, bid, win, ox, oy, use_damage) {
+        return
+    }
+    let cw: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 0, 0)
+    let ch: u64 = ulib.sys(wd_wmcall.WM_INFO, win, 1, 0)
+    wd_paint.paint_begin(c, win, child, wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888)
+    wd_paint.blit_sub(win, src, w, h, stride, ox, oy, cw, ch)
+}
+
+fn sub_paint_all(c: u64, par: u64, win: u64) {
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
+            && wd_state.objs[(b + wd_state.O_B) as usize] == par {
+            let ch: u64 = wd_state.objs[(b + wd_state.O_A) as usize]
+            sub_paint(c, ch, win, false)
+            sub_paint_all(c, ch, win)
+        }
+        i = i + 1
+    }
+}
+
+fn sub_repaint_above(c: u64, sid: u64, win: u64) {
+    var top: u64 = sid
+    var root: u64 = wd_objtab.obj_get(c, top, wd_state.O_E)
+    var hops: u64 = 0
+    while hops < 8 && root != 0 && wd_objtab.obj_get(c, root, wd_state.O_E) != 0 {
+        top = root
+        root = wd_objtab.obj_get(c, top, wd_state.O_E)
+        hops = hops + 1
+    }
+    let own: u64 = wd_subtree.sub_obj_of(c, top)
+    if own == 0 || root == 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, i)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] > own && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
+            && wd_state.objs[(b + wd_state.O_B) as usize] == root {
+            let above: u64 = wd_state.objs[(b + wd_state.O_A) as usize]
+            sub_paint(c, above, win, false)
+            sub_paint_all(c, above, win)
+        }
+        i = i + 1
+    }
+}
+
+fn sub_commit(c: u64, sid: u64) {
+    let bid: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    if bid == 0 {
+        return
+    }
+    let old: u64 = wd_objtab.obj_get(c, sid, wd_state.O_F)
+    if old != 0 && old != bid {
+        let p: u64 = wd_wire.ev_begin(c, old, 0)
+        wd_wire.ev_end(c, p, 0)
+    }
+    wd_objtab.obj_set(c, sid, wd_state.O_F, bid)
+    wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
+    wd_objtab.obj_set(c, sid, wd_state.O_D, 1)
+    wd_subtree.sub_note_pixels(c, sid, bid)
+    let win: u64 = wd_subtree.root_window(c, sid)
+    if win != 0 && wd_subtree.sub_visible(c, sid) {
+        sub_paint(c, sid, win, true)
+        sub_paint_all(c, sid, win)
+        sub_repaint_above(c, sid, win)
+        ulib.sys(wd_wmcall.WM_FLUSH, win, 0, 0)
+        wd_state.n_commits = wd_state.n_commits + 1
+    }
+}
+
+fn on_subcompositor(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WL_SUBCOMPOSITOR_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_WL_SUBCOMPOSITOR_GET_SUBSURFACE {
+        let nid: u64 = wd_wire.rd32(argp)
+        let child: u64 = wd_wire.rd32(argp + 4)
+        let par: u64 = wd_wire.rd32(argp + 8)
+        if wd_objtab.obj_iface(c, child) != wlproto.IF_WL_SURFACE || wd_objtab.obj_iface(c, par) != wlproto.IF_WL_SURFACE
+            || child == par || wd_objtab.obj_get(c, child, wd_state.O_E) != 0 || wd_objtab.obj_get(c, child, wd_state.O_A) != 0
+            || wd_objtab.obj_get(c, child, wd_state.O_C) != 0 {
+            wd_errors.send_error(c, id, wlproto.ERR_WL_SUBCOMPOSITOR_BAD_SURFACE)
+            return
+        }
+        if wd_objtab.obj_new(c, nid, wlproto.IF_WL_SUBSURFACE) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_objtab.obj_set(c, nid, wd_state.O_A, child)
+        wd_objtab.obj_set(c, nid, wd_state.O_B, par)
+        wd_objtab.obj_set(c, child, wd_state.O_E, par)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_subsurface(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WL_SUBSURFACE_SET_POSITION {
+        wd_objtab.obj_set(c, id, wd_state.O_C, wd_wire.rd32(argp))
+        wd_objtab.obj_set(c, id, wd_state.O_D, wd_wire.rd32(argp + 4))
+        return
+    }
+    if op == wlproto.RQ_WL_SUBSURFACE_DESTROY {
+        let child: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+        if wd_objtab.obj_iface(c, child) == wlproto.IF_WL_SURFACE {
+            wd_objtab.obj_set(c, child, wd_state.O_E, 0)
+        }
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+}

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import lineout
+import wlproto
+import wl_input
+import wl_data
+import wl_frame
+import wayd.wd_sysno
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_trace
+
+export { fdq_fill, fdq_pop, client_cleanup, recv_into, flush_out, send_fd_msg, send_keymap }
+
+static mut mh: [u64; 8] = [0 as u64; 8]
+
+static mut iov: [u64; 2] = [0 as u64; 2]
+
+static mut cmsg: [u64; 16] = [0 as u64; 16]
+
+static mut fdq_v: [u64; 512] = [0 as u64; 512]
+
+fn fdq_fill(c: u64) {
+    if mh[5 as usize] < 20 {
+        return
+    }
+    let lvl: u64 = cmsg[1 as usize] & 0xFFFFFFFF
+    let typ: u64 = (cmsg[1 as usize] >> 32) & 0xFFFFFFFF
+    if lvl != 1 || typ != 1 {
+        return
+    }
+    let nfd: u64 = (mh[5 as usize] - 16) / 4
+    var k: u64 = 0
+    while k < nfd && k < wd_state.FDQ_RECV_MAX {
+        let w: u64 = cmsg[(2 + k / 2) as usize]
+        var fd: u64 = w & 0xFFFFFFFF
+        if (k & 1) != 0 {
+            fd = (w >> 32) & 0xFFFFFFFF
+        }
+        if wd_state.fdq_n[c as usize] < wd_state.FDQ_CAP {
+            fdq_v[(c * wd_state.FDQ_CAP + wd_state.fdq_n[c as usize]) as usize] = fd
+            wd_state.fdq_n[c as usize] = wd_state.fdq_n[c as usize] + 1
+        } else {
+            ulib.sys(wd_sysno.SYS_CLOSE, fd, 0, 0)
+        }
+        k = k + 1
+    }
+}
+
+fn fdq_pop(c: u64) -> u64 {
+    if wd_state.fdq_n[c as usize] == 0 {
+        return 0
+    }
+    let v: u64 = fdq_v[(c * wd_state.FDQ_CAP) as usize]
+    var k: u64 = 1
+    while k < wd_state.fdq_n[c as usize] {
+        fdq_v[(c * wd_state.FDQ_CAP + k - 1) as usize] = fdq_v[(c * wd_state.FDQ_CAP + k) as usize]
+        k = k + 1
+    }
+    wd_state.fdq_n[c as usize] = wd_state.fdq_n[c as usize] - 1
+    return v
+}
+
+fn fdq_drop(c: u64) {
+    while wd_state.fdq_n[c as usize] != 0 {
+        ulib.sys(wd_sysno.SYS_CLOSE, fdq_pop(c), 0, 0)
+    }
+}
+
+fn windows_release(c: u64) {
+    var s_closed: [u8; 34] = "wayd: closed windows of client n=\0"
+    var closed: u64 = 0
+    var o: u64 = 0
+    while o < wd_state.MAX_OBJ {
+        let b: u64 = wd_objtab.obj_base(c, o)
+        if wd_state.objs[(b + wd_state.O_ID) as usize] != 0 && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SURFACE
+            && wd_state.objs[(b + wd_state.O_A) as usize] != 0 {
+            ulib.sys(wd_wmcall.WM_CLOSE, wd_state.objs[(b + wd_state.O_A) as usize], 0, 0)
+            wd_state.objs[(b + wd_state.O_A) as usize] = 0
+            closed = closed + 1
+        }
+        o = o + 1
+    }
+    if closed != 0 {
+        lineout.add_text((&s_closed[0 as usize]) as u64)
+        lineout.add_unum(closed)
+        lineout.end_line()
+    }
+}
+
+fn client_cleanup(c: u64) {
+    windows_release(c)
+    wl_frame.client_init(c)
+    wd_objtab.objs_release(c)
+    wl_data.client_gone(c)
+    wl_input.client_init(c)
+    fdq_drop(c)
+}
+
+fn recv_into(c: u64) -> u64 {
+    let base: u64 = c * wd_state.IN_CAP
+    let have: u64 = wd_state.c_inlen[c as usize]
+    if have >= wd_state.IN_CAP - 256 {
+        return 0
+    }
+    if wd_state.c_outlen[c as usize] + 2048 > wd_state.OUT_CAP {
+        return 0
+    }
+    iov[0 as usize] = (&wd_state.inbuf[(base + have) as usize]) as u64
+    iov[1 as usize] = wd_state.IN_CAP - have
+    cmsg[0 as usize] = 0
+    cmsg[1 as usize] = 0
+    cmsg[2 as usize] = 0
+    cmsg[3 as usize] = 0
+    mh[0 as usize] = 0
+    mh[1 as usize] = 0
+    mh[2 as usize] = (&iov[0 as usize]) as u64
+    mh[3 as usize] = 1
+    mh[4 as usize] = (&cmsg[0 as usize]) as u64
+    mh[5 as usize] = 128
+    mh[6 as usize] = 0
+    let n: u64 = ulib.sys(wd_sysno.SYS_RECVMSG, wd_state.c_fd[c as usize],
+        (&mh[0 as usize]) as u64, wd_sysno.MSG_DONTWAIT)
+    if n > 0xFFFFFFFFFFFF0000 {
+        return 0
+    }
+    if n == 0 {
+        wd_state.c_used[c as usize] = 0
+        ulib.sys(wd_sysno.SYS_CLOSE, wd_state.c_fd[c as usize], 0, 0)
+        client_cleanup(c)
+        var t_bye: [u8; 4] = "eof\0"
+        wd_trace.trace_line((&t_bye[0 as usize]) as u64, c, 0, 0, 0)
+        var s_bye: [u8; 22] = "wayd: Client gegangen\0"
+        lineout.add_text((&s_bye[0 as usize]) as u64)
+        lineout.end_line()
+        return 0
+    }
+    wd_state.c_inlen[c as usize] = have + n
+    return n
+}
+
+fn flush_out(c: u64) {
+    let n: u64 = wd_state.c_outlen[c as usize]
+    if n == 0 {
+        return
+    }
+    iov[0 as usize] = (&wd_state.outbuf[(c * wd_state.OUT_CAP) as usize]) as u64
+    iov[1 as usize] = n
+    mh[0 as usize] = 0
+    mh[1 as usize] = 0
+    mh[2 as usize] = (&iov[0 as usize]) as u64
+    mh[3 as usize] = 1
+    mh[4 as usize] = 0
+    mh[5 as usize] = 0
+    mh[6 as usize] = 0
+    let sr: u64 = ulib.sys(wd_sysno.SYS_SENDMSG, wd_state.c_fd[c as usize],
+        (&mh[0 as usize]) as u64, wd_sysno.SEND_FLAGS)
+    var t_tx: [u8; 3] = "tx\0"
+    wd_trace.trace_line((&t_tx[0 as usize]) as u64, c, n, sr, 0)
+    if sr > 0xFFFFFFFFFFFF0000 {
+        if sr != 0 -% 11 {
+            wd_state.c_outlen[c as usize] = 0
+        }
+        return
+    }
+    if sr >= n {
+        wd_state.c_outlen[c as usize] = 0
+        return
+    }
+    var k: u64 = 0
+    while k < n - sr {
+        wd_state.outbuf[(c * wd_state.OUT_CAP + k) as usize] = wd_state.outbuf[(c * wd_state.OUT_CAP + sr + k) as usize]
+        k = k + 1
+    }
+    wd_state.c_outlen[c as usize] = n - sr
+}
+
+fn send_fd_msg(c: u64, ptr: u64, len: u64, fd: u64) {
+    if c >= wd_state.MAX_CLIENTS || wd_state.c_used[c as usize] == 0 || fd == 0 {
+        return
+    }
+    flush_out(c)
+    if wd_state.c_outlen[c as usize] != 0 {
+        return
+    }
+    iov[0 as usize] = ptr
+    iov[1 as usize] = len
+    cmsg[0 as usize] = 20
+    cmsg[1 as usize] = 1 | (1 << 32)
+    cmsg[2 as usize] = fd
+    mh[0 as usize] = 0
+    mh[1 as usize] = 0
+    mh[2 as usize] = (&iov[0 as usize]) as u64
+    mh[3 as usize] = 1
+    mh[4 as usize] = (&cmsg[0 as usize]) as u64
+    mh[5 as usize] = 24
+    mh[6 as usize] = 0
+    ulib.sys(wd_sysno.SYS_SENDMSG, wd_state.c_fd[c as usize], (&mh[0 as usize]) as u64, wd_sysno.SEND_FLAGS)
+}
+
+fn send_keymap(c: u64, kid: u64) {
+    let len: u64 = wl_input.keymap_msg(kid)
+    let fd: u64 = wl_input.keymap_fd()
+    send_fd_msg(c, wl_input.keymap_ptr(), len, fd)
+}
