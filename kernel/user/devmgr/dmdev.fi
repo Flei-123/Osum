@@ -4,9 +4,12 @@ profile app
 import libc.octets
 import hwprof.hwp_devs
 import devmgr.dmclass
+import devmgr.dmicon
+import devmgr.dmstatus
 
 export {
-    refresh, rows, is_header, row_class, row_dev, class_size, signature, device_count, find_row_of_dev
+    refresh, rows, is_header, row_class, row_dev, class_size, signature, device_count, find_row_of_dev,
+    toggle_class, collapsed, icons_ptr, levels_ptr, row_of_class
 }
 
 const HEADER_FLAG: u64 = 0x100000000
@@ -15,15 +18,27 @@ const FNV_BASIS: u64 = 0xcbf29ce484222325
 const FNV_PRIME: u64 = 0x100000001b3
 
 static mut ROW: [u64; 160] = [0 as u64; 160]
-static mut SIZES: [u64; 9] = [0 as u64; 9]
+static mut SIZES: [u64; 10] = [0 as u64; 10]
+static mut FOLDED: [u8; 10] = [0 as u8; 10]
+static mut ICONS: [u64; 160] = [0 as u64; 160]
+static mut LEVELS: [u8; 160] = [0 as u8; 160]
 static mut total_rows: u64 = 0
 static mut last_signature: u64 = 0
 
-fn push(v: u64) {
+fn push(v: u64, icon: u64, level: u64) {
     if total_rows < MAX_ROWS {
         ROW[total_rows as usize] = v
+        ICONS[total_rows as usize] = icon
+        LEVELS[total_rows as usize] = level as u8
         total_rows = total_rows + 1
     }
+}
+
+fn device_icon(i: u64) -> u64 {
+    if dmstatus.has_problem(i) {
+        return dmicon.problem_word()
+    }
+    return dmicon.class_word(dmclass.class_of(i))
 }
 
 fn count_class(cl: u64) -> u64 {
@@ -43,11 +58,14 @@ fn push_class(cl: u64) {
     if SIZES[cl as usize] == 0 {
         return
     }
-    push(HEADER_FLAG | cl)
+    push(HEADER_FLAG | cl, dmicon.header_word(collapsed(cl)), 0)
+    if collapsed(cl) {
+        return
+    }
     var i: u64 = 0
     while i < hwp_devs.count() {
         if dmclass.visible(i) && dmclass.class_of(i) == cl {
-            push(i)
+            push(i, device_icon(i), 1)
         }
         i = i + 1
     }
@@ -129,4 +147,35 @@ fn signature() -> u64 {
         i = i + 1
     }
     return h
+}
+
+fn collapsed(cl: u64) -> bool {
+    return FOLDED[cl as usize] != 0
+}
+
+fn toggle_class(cl: u64) {
+    if collapsed(cl) {
+        FOLDED[cl as usize] = 0 as u8
+    } else {
+        FOLDED[cl as usize] = 1 as u8
+    }
+}
+
+fn icons_ptr() -> u64 {
+    return (&ICONS[0 as usize]) as u64
+}
+
+fn levels_ptr() -> u64 {
+    return (&LEVELS[0 as usize]) as u64
+}
+
+fn row_of_class(cl: u64) -> u64 {
+    var r: u64 = 0
+    while r < total_rows {
+        if is_header(r) && row_class(r) == cl {
+            return r
+        }
+        r = r + 1
+    }
+    return 0xFFFFFFFFFFFFFFFF
 }

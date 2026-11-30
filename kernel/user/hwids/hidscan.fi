@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drvpkg
+import libc.text
+import hwids.hidfile
+
+export { find_top, find_child, copy_name, at, next_line, NONE, TAB, NEWLINE }
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const TAB: u64 = 9
+const NEWLINE: u64 = 10
+const SPACE: u64 = 32
+
+fn at(db: u64, i: u64) -> u64 {
+    if i >= hidfile.size(db) {
+        return 0
+    }
+    return drvpkg.byte_at(hidfile.base(db) + i)
+}
+
+fn next_line(db: u64, i: u64) -> u64 {
+    var k: u64 = i
+    while k < hidfile.size(db) && at(db, k) != NEWLINE {
+        k = k + 1
+    }
+    return k + 1
+}
+
+fn key_matches(db: u64, line: u64, key: u64, len: u64) -> bool {
+    var k: u64 = 0
+    while k < len {
+        if text.lower(at(db, line + k)) != text.lower(drvpkg.byte_at(key + k)) {
+            return false
+        }
+        k = k + 1
+    }
+    return at(db, line + len) == SPACE
+}
+
+fn tabs_at(db: u64, line: u64) -> u64 {
+    var n: u64 = 0
+    while at(db, line + n) == TAB {
+        n = n + 1
+    }
+    return n
+}
+
+fn find_top(db: u64, prefix: u64, key: u64, len: u64) -> u64 {
+    if !hidfile.load(db) {
+        return NONE
+    }
+    var line: u64 = 0
+    while line < hidfile.size(db) {
+        let first: u64 = at(db, line)
+        if first != TAB && first != 35 && first != NEWLINE && key_matches(db, line + prefix, key, len) {
+            if prefix == 0 || at(db, line) == 67 {
+                return line
+            }
+        }
+        line = next_line(db, line)
+    }
+    return NONE
+}
+
+fn find_child(db: u64, parent: u64, depth: u64, key: u64, len: u64) -> u64 {
+    var line: u64 = next_line(db, parent)
+    while line < hidfile.size(db) && tabs_at(db, line) >= depth {
+        if tabs_at(db, line) == depth && key_matches(db, line + depth, key, len) {
+            return line
+        }
+        line = next_line(db, line)
+    }
+    return NONE
+}
+
+fn copy_name(db: u64, line: u64, skip: u64, out: u64, cap: u64) -> u64 {
+    var from: u64 = line + skip
+    while at(db, from) == SPACE {
+        from = from + 1
+    }
+    var n: u64 = 0
+    while n + 1 < cap && at(db, from + n) != NEWLINE && at(db, from + n) != 0 {
+        *((out + n) as *mut u8) = at(db, from + n) as u8
+        n = n + 1
+    }
+    *((out + n) as *mut u8) = 0 as u8
+    return out
+}

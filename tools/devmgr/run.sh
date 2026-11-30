@@ -75,15 +75,19 @@ mutant() {
 }
 
 EDU="-device edu"
-case " $PARTS " in *" main "*) scene main main.txt en "$EDU" 11 ;; esac
+case " $PARTS " in *" main "*) scene main main.txt en "$EDU" 21 ;; esac
 case " $PARTS " in *" hot "*) scene hot hot.txt en "" 7 ;; esac
-case " $PARTS " in *" de "*) scene de de.txt de "" 7 ;; esac
+case " $PARTS " in *" de "*) scene de de.txt de "$EDU" 12 ;; esac
 case " $PARTS " in *" mut "*)
     echo "== COUNTER-PROBES =="
     mutant nopoll hot hot.txt "" kernel/user/devmgr.fi 's/const POLL_TICKS: u64 = 50/const POLL_TICKS: u64 = 500000000/' \
         hot_plug_row_added hot_unplug_reported
-    mutant nobuiltin main main.txt "$EDU" kernel/user/devmgr/dmact.fi 's/!= hwp_devs.SRC_STORE/== hwp_devs.SRC_STORE/' \
-        release_builtin_refused
+    mutant nodatabase main main.txt "$EDU" kernel/user/hwids/hidfile.fi 's/hwdata\/pci\.ids/hwdata\/pci.idz/' \
+        name_e1000_from_database name_vga_from_database
+    mutant nobuiltin main main.txt "$EDU" kernel/user/devmgr/dmsel.fi 's/src_of(sel_dev) == hwp_devs.SRC_STORE/src_of(sel_dev) != hwp_devs.SRC_NONE/' \
+        builtin_buttons_disabled
+    mutant nocollapse main main.txt "$EDU" kernel/user/devmgr.fi 's/^        toggle_header(row)$/        last_sel_row = row/' \
+        collapse_hides_children
     ;;
 esac
 

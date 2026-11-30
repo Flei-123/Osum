@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drvpkg
+import libc.text
+import hwids.hidfile
+import hwids.hidscan
+
+export { name, category }
+
+const STAR: u64 = 42
+const COMMENT: u64 = 35
+const NAME_CAP: u64 = 120
+const CAT_CAP: u64 = 16
+
+static mut NAME_BUF: [u8; 120] = [0 as u8; 120]
+static mut CAT_BUF: [u8; 16] = [0 as u8; 16]
+
+fn field_len(line: u64) -> u64 {
+    var n: u64 = 0
+    while hidscan.at(hidfile.DB_ACPI, line + n) != hidscan.TAB && hidscan.at(hidfile.DB_ACPI, line + n) != hidscan.NEWLINE
+        && hidscan.at(hidfile.DB_ACPI, line + n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn same(line: u64, len: u64, hid: u64) -> bool {
+    var k: u64 = 0
+    while k < len {
+        if hidscan.at(hidfile.DB_ACPI, line + k) != drvpkg.byte_at(hid + k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn exact_hit(line: u64, hid: u64) -> bool {
+    let len: u64 = field_len(line)
+    return len == text.length(hid) && same(line, len, hid)
+}
+
+fn prefix_hit(line: u64, hid: u64) -> bool {
+    let len: u64 = field_len(line)
+    if len < 2 || hidscan.at(hidfile.DB_ACPI, line + len - 1) != STAR {
+        return false
+    }
+    return text.length(hid) >= len - 1 && same(line, len - 1, hid)
+}
+
+fn is_entry(line: u64) -> bool {
+    let first: u64 = hidscan.at(hidfile.DB_ACPI, line)
+    return first != COMMENT && first != hidscan.NEWLINE && first != 0
+}
+
+fn find(hid: u64) -> u64 {
+    if !hidfile.load(hidfile.DB_ACPI) {
+        return hidscan.NONE
+    }
+    var line: u64 = 0
+    while line < hidfile.size(hidfile.DB_ACPI) {
+        if is_entry(line) && exact_hit(line, hid) {
+            return line
+        }
+        line = hidscan.next_line(hidfile.DB_ACPI, line)
+    }
+    line = 0
+    while line < hidfile.size(hidfile.DB_ACPI) {
+        if is_entry(line) && prefix_hit(line, hid) {
+            return line
+        }
+        line = hidscan.next_line(hidfile.DB_ACPI, line)
+    }
+    return hidscan.NONE
+}
+
+fn cat_len(line: u64, from: u64) -> u64 {
+    var n: u64 = 0
+    while hidscan.at(hidfile.DB_ACPI, line + from + n) != hidscan.TAB
+        && hidscan.at(hidfile.DB_ACPI, line + from + n) != hidscan.NEWLINE {
+        n = n + 1
+    }
+    return n
+}
+
+fn name(hid: u64) -> u64 {
+    let line: u64 = find(hid)
+    if line == hidscan.NONE {
+        return 0
+    }
+    let skip: u64 = field_len(line) + 1
+    return hidscan.copy_name(hidfile.DB_ACPI, line, skip + cat_len(line, skip) + 1, (&NAME_BUF[0 as usize]) as u64, NAME_CAP)
+}
+
+fn category(hid: u64) -> u64 {
+    let line: u64 = find(hid)
+    if line == hidscan.NONE {
+        return 0
+    }
+    let skip: u64 = field_len(line) + 1
+    let n: u64 = cat_len(line, skip)
+    if n + 1 > CAT_CAP {
+        return 0
+    }
+    var k: u64 = 0
+    while k < n {
+        *(((&CAT_BUF[0 as usize]) as u64 + k) as *mut u8) = hidscan.at(hidfile.DB_ACPI, line + skip + k) as u8
+        k = k + 1
+    }
+    *(((&CAT_BUF[0 as usize]) as u64 + n) as *mut u8) = 0 as u8
+    return (&CAT_BUF[0 as usize]) as u64
+}

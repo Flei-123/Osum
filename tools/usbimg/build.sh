@@ -633,6 +633,8 @@ for q in $SYMBOLE; do ARGS+=("/etc/netview/$q=$OUT/icons/$q"); done
 ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/en/ "/usr/share/locale/en/messages=$RENDERED/locale/en/messages"
        /usr/share/locale/de/ "/usr/share/locale/de/messages=$RENDERED/locale/de/messages")
+ARGS+=(/usr/share/hwdata/)
+for hw_ in pci.ids usb.ids acpi.ids COPYING SOURCES; do ARGS+=("/usr/share/hwdata/$hw_=assets/hwdata/$hw_"); done
 rm -rf "$OUT/appreg"
 python3 -I tools/appreg/build.py "$PWD" "$OUT/appreg" > "$OUT/appreg.log" 2>&1 || { echo "appreg registry failed"; tail -5 "$OUT/appreg.log"; exit 1; }
 while read -r reg_spec_; do ARGS+=("$reg_spec_"); done < <(bash tools/appreg/specs.sh "$OUT/appreg")
