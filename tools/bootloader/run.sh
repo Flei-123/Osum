@@ -50,7 +50,11 @@ login_case envme q35 nvme "OVMF q35 + NVMe disk"
 
 echo "== gz only: root.img deleted from the EFI partition =="
 cp "$D/stick.img" "$D/gzonly.base"
-mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img
+mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img 2>/dev/null
+mcopy -i "$D/gzonly.base@@$OSB_OFF" ::limine.conf "$D/gzonly.conf"
+awk '/^\// { keep = ($0 ~ /\(RAM root\)/) } !/^\// && !seen { print } /^\// { seen = 1 } keep' "$D/gzonly.conf" > "$D/gzonly.ram.conf"
+mv "$D/gzonly.ram.conf" "$D/gzonly.conf"
+mcopy -i "$D/gzonly.base@@$OSB_OFF" -o "$D/gzonly.conf" ::limine.conf
 osb_boot "$D" gzonly "$D/gzonly.base" q35 ehci 120 "$LOGIN"
 grep -aq "osboot: gunzip" "$D/gzonly.txt" && ok "gz only: root.img.gz unpacked by osboot" || bad "gz only: no gunzip line"
 grep -aq "$LOGIN" "$D/gzonly.txt" && ok "gz only: login screen reached" || bad "gz only: login screen not reached"

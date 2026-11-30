@@ -29,7 +29,7 @@ def mbr_partitions(handle):
     table = handle.read(64)
     found = []
     for index in range(4):
-        _, _, _, _, kind, _, _, _, first, count = struct.unpack_from("<B3sB3sII", table, index * 16)
+        _, _, kind, _, first, count = struct.unpack_from("<B3sB3sII", table, index * 16)
         if kind != 0 and count != 0:
             found.append((first, count))
     return found
