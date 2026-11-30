@@ -23,7 +23,6 @@ d["apps"].pop("com.fleitec.certus", None)
 json.dump(d, open(p, "w"), indent=2, ensure_ascii=False)
 q = os.environ["TOOLS"] + "/compat.json"
 c = json.load(open(q))
-old = c["apps"]["com.fleitec.certus"]["system"]
 c["apps"]["com.fleitec.certus"] = {"opk": {
     "gate": "tools/certuspkg/run.sh",
     "level": "works",
@@ -32,8 +31,8 @@ c["apps"]["com.fleitec.certus"] = {"opk": {
         "de": "Gate grün (17/0): Store-Paket installiert Certus, Netzrecht ohne Rückfrage, Standardbrowser startet es (browserdef 13/0).",
         "en": "Gate green (17/0): Store package installs Certus, network right without a prompt, default browser starts it (browserdef 13/0).",
     },
-    "tested_at": "2026-11-29",
-    "tested_on": {"build": "main 1d1ba23fc + certus package", "device": "QEMU"},
+    "tested_at": "2026-11-30",
+    "tested_on": {"build": "certus 0.80.0 package", "device": "QEMU"},
 }}
 json.dump(c, open(q, "w"), indent=2, ensure_ascii=False)
 E

@@ -148,13 +148,12 @@ grep -q 'fn gmem' kernel/user/uikit/uiglyph.fi \
 grep -q 'hlayout.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
     && ok "the fourth back wall (lib/window/osum.fi) creates a wlib canvas" \
     || bad "lib/window/osum.fi creates no canvas"
-for f in b_back b_vor b_neu e_adr; do
-    grep -q "$f" "$CERTUS_REPO/lib/window/osum.fi" || bad "widget $f is missing from the back wall"
+for f in b_back b_vor b_neu e_adr hlayout.button hlayout.entry; do
+    grep -q "$f" "$CERTUS_REPO/lib/window/osum.fi" && bad "the back wall still holds the widget $f (own tab strip and bar must show)"
 done
-grep -q 'hlayout.button' "$CERTUS_REPO/lib/window/osum.fi" \
-    && grep -q 'hlayout.entry' "$CERTUS_REPO/lib/window/osum.fi" \
-    && ok "Back/Forward/New are wlib.button, the address is wlib.entry" \
-    || bad "the bar is not made of wlib widgets"
+grep -q 'idle_sleep_on' "$CERTUS_REPO/lib/window/osum.fi" \
+    && ok "the back wall lets the host loop sleep when idle" \
+    || bad "the back wall never calls idle_sleep_on (busy loop)"
 
 echo
 echo "== 4. the disk, the packages and the store =="

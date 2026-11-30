@@ -24,19 +24,19 @@ bash tools/sync/build.sh "$T/bin" 0 $PROGS > "$T/b.txt" 2>&1 && ok "programs bui
 
 ELF=${CERTUS:-$(bash tools/certus/ensure.sh)}
 [ -s "$ELF" ] || { bad "no Certus ELF"; finish; }
-bash tools/certus/package.sh "$T/src/certus-0.79.0.opk" "$ELF" > "$T/pk.txt" 2>&1 && ok "certus-0.79.0.opk builds" || { bad "package builds"; cat "$T/pk.txt"; finish; }
-python3 -I tools/pkg/pkg.py show "$T/src/certus-0.79.0.opk" > "$T/show.txt" 2>&1
+bash tools/certus/package.sh "$T/src/certus-0.80.0.opk" "$ELF" > "$T/pk.txt" 2>&1 && ok "certus-0.80.0.opk builds" || { bad "package builds"; cat "$T/pk.txt"; finish; }
+python3 -I tools/pkg/pkg.py show "$T/src/certus-0.80.0.opk" > "$T/show.txt" 2>&1
 has "$T/show.txt" "type app" "package type is app"
 has "$T/show.txt" "target /apps/certus.osp" "install target is /apps/certus.osp"
 python3 "$OPK" schluessel "$T/keys" > /dev/null 2>&1
 python3 "$OPK" quelle "$T/src" --schluessel "$T/keys/geheim.key" > /dev/null 2>&1
-python3 tools/update/signpak.py "$T/keys/geheim.key" "$T/src/certus-0.79.0.opk" > /dev/null 2>&1
+python3 tools/update/signpak.py "$T/keys/geheim.key" "$T/src/certus-0.80.0.opk" > /dev/null 2>&1
 
 cat > "$T/s.sh" <<'EOS'
 echo ==A==
 ls /apps
 echo ==B==
-opk install /t/certus-0.79.0.opk
+opk install /t/certus-0.80.0.opk
 opk trial ok
 opk rebuild
 ls /apps
@@ -55,7 +55,7 @@ EOS
 bash tools/mkfsfi/mkfs.sh build "$T/g.img" 200000 /bin/ /t/ /system/ /apps/ /store/ /tmp/ /proc/ /dev/ /etc/ /var/ \
     $(for p in $PROGS; do echo "/bin/$p=$T/bin/$p.elf"; done) \
     "/system/schluessel.pub=$T/src/oeffentlich.key" \
-    "/t/certus-0.79.0.opk=$T/src/certus-0.79.0.opk" "/t/certus-0.79.0.opk.sig=$T/src/certus-0.79.0.opk.sig" \
+    "/t/certus-0.80.0.opk=$T/src/certus-0.80.0.opk" "/t/certus-0.80.0.opk.sig=$T/src/certus-0.80.0.opk.sig" \
     "/t/s.sh=$T/s.sh" > "$T/mkfs.txt" 2>&1 || tail -3 "$T/mkfs.txt"
 acc=tcg; [ -e /dev/kvm ] && acc=kvm
 timeout 900 qemu-system-x86_64 -accel "$acc" -smp 1 -kernel "$T/k0.img" -m 512 \
