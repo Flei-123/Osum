@@ -81,4 +81,5 @@ Reading: the GPU path removes almost all **guest CPU** work, which is what matte
 Pitfalls found (for the next worker): virgl resources are sampled in memory row order (no Y flip) when created without the Y_0_TOP flag; the kernel has no float support, so quad coordinates are built as IEEE bits from dyadic fractions (power-of-two layer and target sizes: `vgpu3dquad.f32_bits`); the cmd buffer holds 1016 dwords per SUBMIT_3D; a second virgl context needs its own handles (`vgpu3dcomp` uses ctx 2, `vgpu3d` ctx 1).
 
 ## 6. Roadmap mapping (group GPU/Grafik)
-r3 (M3 Grafik) = umbrella; r27/r433/r612/r805 = S1c prerequisite; r28/r119/r608/r808 = S1d; r29/r609 = S1e; r806 = S1c; r611 = present via flip (S1c/S1d); r31 = DRM rest (S1a, prime/sync); r32 = S3a/S3b/S4; r33 = S2 (ICD parity); r34 = virgl in QEMU; r35 = compositor leftovers; r713 = decided in section 2.
+New items: r920 S0 (done), r921 S1a, r922 S1b, r923 S2, r924 S3a, r925 S3b, r926 S4, r927 V0 (VirtualBox probe), r928 Dell HD 4600 port.
+Existing items reused, not duplicated: r3 umbrella; r27/r433/r612/r805 = prerequisite of S1c; r806 = S1c; r28/r119/r608/r808 = S1d; r29/r609 = S1e; r611 = present through flip; r31 = DRM rest (needed by S1a); r32 = S3a/S3b/S4 (corrected: no i915 via linuxkpi); r33 = S2 ICD parity; r34 = virgl in QEMU; r35 = compositor leftovers; r713 = decided in section 2 (done).
