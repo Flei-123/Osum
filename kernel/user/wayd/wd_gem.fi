@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.errno
+import wayd.wd_sysno
+import wayd.wd_state
+
+export { import_fd, pull, bind_slot, handle_of, release_slot, client_gone }
+
+const NODE_FLAGS: u64 = 0x80002
+const IOCTL_PRIME_FD_TO_HANDLE: u64 = 0xC00C642E
+const IOCTL_GEM_CLOSE: u64 = 0x40086409
+const IOCTL_TRANSFER_FROM_HOST: u64 = 0xC02C6446
+const BOX_DEPTH: u64 = 1
+const NO_HANDLE: u64 = 0
+const LOW32: u64 = 0xFFFFFFFF
+
+static mut node_path: [u8; 20] = "/dev/dri/renderD128\0"
+static mut node_fd: u64 = 0
+static mut node_tried: bool = false
+static mut ioc: [u64; 8] = [0 as u64; 8]
+static mut slot_handle: [u64; 2048] = [0 as u64; 2048]
+
+fn node() -> u64 {
+    if node_fd == 0 && !node_tried {
+        node_tried = true
+        let fd: u64 = ulib.sys(wd_sysno.SYS_OPEN, (&node_path[0 as usize]) as u64, NODE_FLAGS, 0)
+        if !errno.is_error(fd) {
+            node_fd = fd
+        }
+    }
+    return node_fd
+}
+
+fn ioctl(request: u64) -> u64 {
+    return ulib.sys(wd_sysno.SYS_IOCTL, node(), request, (&ioc[0 as usize]) as u64)
+}
+
+fn import_fd(fd: u64) -> u64 {
+    if node() == 0 {
+        return NO_HANDLE
+    }
+    ioc[0 as usize] = 0
+    ioc[1 as usize] = fd & LOW32
+    if errno.is_error(ioctl(IOCTL_PRIME_FD_TO_HANDLE)) {
+        return NO_HANDLE
+    }
+    return ioc[0 as usize] & LOW32
+}
+
+fn pull(handle: u64, w: u64, h: u64, stride: u64) -> bool {
+    ioc[0 as usize] = handle
+    ioc[1 as usize] = 0
+    ioc[2 as usize] = w | (h << 32)
+    ioc[3 as usize] = BOX_DEPTH
+    ioc[4 as usize] = stride << 32
+    ioc[5 as usize] = 0
+    return !errno.is_error(ioctl(IOCTL_TRANSFER_FROM_HOST))
+}
+
+fn slot_index(c: u64, slot: u64) -> u64 {
+    return c * wd_state.MAX_OBJ + slot
+}
+
+fn bind_slot(c: u64, slot: u64, handle: u64) {
+    if slot < wd_state.MAX_OBJ {
+        slot_handle[slot_index(c, slot) as usize] = handle
+    }
+}
+
+fn handle_of(c: u64, slot: u64) -> u64 {
+    if slot >= wd_state.MAX_OBJ {
+        return NO_HANDLE
+    }
+    return slot_handle[slot_index(c, slot) as usize]
+}
+
+fn release_slot(c: u64, slot: u64) {
+    let handle: u64 = handle_of(c, slot)
+    if handle == NO_HANDLE {
+        return
+    }
+    slot_handle[slot_index(c, slot) as usize] = NO_HANDLE
+    ioc[0 as usize] = handle
+    ioc[1 as usize] = 0
+    ioctl(IOCTL_GEM_CLOSE)
+}
+
+fn client_gone(c: u64) {
+    var slot: u64 = 0
+    while slot < wd_state.MAX_OBJ {
+        release_slot(c, slot)
+        slot = slot + 1
+    }
+}
