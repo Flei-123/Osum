@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import pw
+import libc.text
+import devname.devid
+
+export { read_name, write_name, suggest_name, name_valid, F_NONE, F_INVALID, F_WRITE, NAME_BUF }
+
+const F_NONE: u64 = 0
+const F_INVALID: u64 = 1
+const F_WRITE: u64 = 2
+const NAME_BUF: u64 = 64
+const FILE_BUF: u64 = 128
+const HWID_BUF: u64 = 2048
+const NEWLINE: u64 = 10
+
+static mut P_HOSTNAME: [u8; 14] = "/etc/hostname\0"
+static mut P_INSTALLED: [u8; 15] = "/etc/installed\0"
+static mut P_HWID: [u8; 11] = "/proc/hwid\0"
+static mut file_buf: [u8; 128] = [0 as u8; 128]
+static mut hw_buf: [u8; 2048] = [0 as u8; 2048]
+static mut out_buf: [u8; 64] = [0 as u8; 64]
+
+fn name_valid(name: u64) -> bool {
+    return devid.name_ok(name, text.length(name))
+}
+
+fn exists(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return true
+}
+
+fn slurp(path: u64, buf: u64, cap: u64) -> u64 {
+    let n: u64 = pw.read_all(path, buf, cap)
+    if n == ulib.EOF {
+        return 0
+    }
+    return n
+}
+
+fn read_name() -> u64 {
+    let file_n: u64 = slurp((&P_HOSTNAME[0]) as u64, (&file_buf[0]) as u64, FILE_BUF)
+    let hw_n: u64 = slurp((&P_HWID[0]) as u64, (&hw_buf[0]) as u64, HWID_BUF)
+    devid.effective((&file_buf[0]) as u64, file_n, exists((&P_INSTALLED[0]) as u64),
+        (&hw_buf[0]) as u64, hw_n, (&out_buf[0]) as u64)
+    return (&out_buf[0]) as u64
+}
+
+fn suggest_name() -> u64 {
+    let hw_n: u64 = slurp((&P_HWID[0]) as u64, (&hw_buf[0]) as u64, HWID_BUF)
+    devid.suggested((&hw_buf[0]) as u64, hw_n, (&out_buf[0]) as u64)
+    return (&out_buf[0]) as u64
+}
+
+fn write_name(name: u64) -> u64 {
+    if !name_valid(name) {
+        return F_INVALID
+    }
+    let n: u64 = ulib.strcpy((&file_buf[0]) as u64, name)
+    file_buf[n as usize] = NEWLINE as u8
+    if !pw.write_all((&P_HOSTNAME[0]) as u64, (&file_buf[0]) as u64, n + 1) {
+        return F_WRITE
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return F_NONE
+}

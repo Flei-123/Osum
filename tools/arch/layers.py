@@ -47,12 +47,12 @@ def _s(x):
 TABLE = {
     'base': _s("""ulib msg nv pw grp sha tools nidx actwire actcli act image gif jpeg pngenc flate inflate media
         unix kbund bstore jenc jsig key vault pin trash chacha dcrypt bsec aiot setschema wl_data wl_frame wl_popup wl_backdrop wl_input wl_cursor
-        wl_keytab wl_msg wlproto h264 h264tab mp3tab sync serline instaccount diskscan drvpkg drvmatch drvbundle drvcat drvdevs instkern dualkern
+        wl_keytab wl_msg wlproto h264 h264tab mp3tab sync serline instaccount devnameio diskscan drvpkg drvmatch drvbundle drvcat drvdevs instkern dualkern
         brand_start hwid dbgio"""),
     'cmd': _s("""cat chmod chown cp cut date df diff dirname du echo env false find grep gunzip gzip head id kill ln
         locate ls mkdir mount mv passwd patch ps rm rmdir sed seq shasum shutdown reboot sleep sort su
         tail tar tee top touch tr true umount uname uniq wc wget which whoami xargs zip host ping netstat
-        sh edit sysinfo eject accountcli pinctl jarvisctl fsck log privacy notify apprights backup dualcli
+        sh edit sysinfo eject accountcli devname pinctl jarvisctl fsck log privacy notify apprights backup dualcli
         firun basename lspci pcicfg regdump prphread wlanctl"""),
     'toolkit': _s("""appdir fuib fuiglyph fuiapp fuiscene fuied winopts winfloat backdrop template"""),
     'services': _s("""orientbus odbd settingsd stored social sshd wayd powerd hotkeyd wmplug dhcp sntp svc rpc rpcc

@@ -379,6 +379,12 @@ SERVER_START = time.time()
 _unknown = {}
 _limiter = pairing.WrongCodeLimiter()
 
+def device_name_clean(raw):
+    name = str(raw).strip()
+    if not name or len(name) > 31 or name[0] == '-' or name[-1] == '-':
+        return ''
+    return name if all(c.isascii() and (c.isalnum() or c == '-') for c in name) else ''
+
 def get_device(device_id, create=True):
     with _lock:
         g = _devices.get(device_id)
@@ -1078,6 +1084,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     pass
                 if kv.get('commit'):
                     g.info['commit'] = kv['commit'][:40]
+                name = device_name_clean(kv.get('hostname', ''))
+                if name and g.info.get('hostname') != name:
+                    g.info['hostname'] = name
+                    book_write()
             return b''
         if word == 'poll':
             poll_seen(g)

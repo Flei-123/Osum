@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+
+export { MAX_NAME, name_ok, hw_hash, hex8, trim_len, effective, suggested }
+
+const MAX_NAME: u64 = 31
+const FNV_OFFSET: u64 = 2166136261
+const FNV_PRIME: u64 = 16777619
+const MASK32: u64 = 4294967295
+const CH_DASH: u64 = 45
+const CH_COLON: u64 = 58
+const CH_SPACE: u64 = 32
+const CH_NEWLINE: u64 = 10
+const CH_ZERO: u64 = 48
+
+static mut KEYS_IDENTITY: [u8; 80] = "system_manufacturer\0system_product\0system_serial\0board_serial\0uuid\0nvme_serial\0\0"
+static mut KEYS_FALLBACK: [u8; 5] = "mac\0\0"
+static mut PREFIX_USB: [u8; 5] = "USB-\0"
+static mut PREFIX_INSTALLED: [u8; 10] = "OrientOS-\0"
+
+fn ch(p: u64, i: u64) -> u64 {
+    return (*((p + i) as *mut u8)) as u64
+}
+
+fn put(p: u64, i: u64, c: u64) {
+    *((p + i) as *mut u8) = c as u8
+}
+
+fn name_char_ok(c: u64) -> bool {
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    return c == CH_DASH
+}
+
+fn name_ok(p: u64, n: u64) -> bool {
+    if n == 0 || n > MAX_NAME {
+        return false
+    }
+    if ch(p, 0) == CH_DASH || ch(p, n - 1) == CH_DASH {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        if !name_char_ok(ch(p, i)) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn key_matches(buf: u64, start: u64, klen: u64, entry: u64) -> bool {
+    var i: u64 = 0
+    while i < klen {
+        if ch(entry, i) == 0 || ch(entry, i) != ch(buf, start + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return ch(entry, klen) == 0
+}
+
+fn key_listed(buf: u64, start: u64, klen: u64, list: u64) -> bool {
+    var at: u64 = 0
+    while ch(list, at) != 0 {
+        if key_matches(buf, start, klen, list + at) {
+            return true
+        }
+        while ch(list, at) != 0 {
+            at = at + 1
+        }
+        at = at + 1
+    }
+    return false
+}
+
+fn value_blank(buf: u64, start: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        let c: u64 = ch(buf, start + i)
+        if c != CH_ZERO && c != CH_DASH && c != CH_SPACE {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn line_end(buf: u64, n: u64, at: u64) -> u64 {
+    var e: u64 = at
+    while e < n && ch(buf, e) != CH_NEWLINE {
+        e = e + 1
+    }
+    return e
+}
+
+fn hash_value(h: u64, buf: u64, start: u64, n: u64) -> u64 {
+    var acc: u64 = h
+    var i: u64 = 0
+    while i < n {
+        acc = ((acc ^ ch(buf, start + i)) * FNV_PRIME) & MASK32
+        i = i + 1
+    }
+    return ((acc ^ CH_NEWLINE) * FNV_PRIME) & MASK32
+}
+
+fn hash_keys(buf: u64, n: u64, list: u64, state: u64) -> u64 {
+    var h: u64 = state
+    var at: u64 = 0
+    while at < n {
+        let e: u64 = line_end(buf, n, at)
+        var colon: u64 = at
+        while colon < e && ch(buf, colon) != CH_COLON {
+            colon = colon + 1
+        }
+        var v: u64 = colon + 1
+        while v < e && ch(buf, v) == CH_SPACE {
+            v = v + 1
+        }
+        if colon < e && v < e && key_listed(buf, at, colon - at, list) && !value_blank(buf, v, e - v) {
+            h = hash_value(h, buf, v, e - v)
+        }
+        at = e + 1
+    }
+    return h
+}
+
+fn hw_hash(buf: u64, n: u64) -> u64 {
+    let h: u64 = hash_keys(buf, n, (&KEYS_IDENTITY[0]) as u64, FNV_OFFSET)
+    if h != FNV_OFFSET {
+        return h
+    }
+    return hash_keys(buf, n, (&KEYS_FALLBACK[0]) as u64, FNV_OFFSET)
+}
+
+fn hex_digit(v: u64) -> u64 {
+    if v < 10 {
+        return 48 + v
+    }
+    return 87 + v
+}
+
+fn hex8(v: u64, out: u64) {
+    var i: u64 = 0
+    while i < 8 {
+        put(out, i, hex_digit((v >> ((7 - i) * 4)) & 15))
+        i = i + 1
+    }
+}
+
+fn trim_len(buf: u64, n: u64) -> u64 {
+    var len: u64 = n
+    while len > 0 && ch(buf, len - 1) <= CH_SPACE {
+        len = len - 1
+    }
+    return len
+}
+
+fn copy_in(out: u64, at: u64, src: u64, n: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        put(out, at + i, ch(src, i))
+        i = i + 1
+    }
+    return at + n
+}
+
+fn prefixed(prefix: u64, plen: u64, hash: u64, out: u64) -> u64 {
+    let at: u64 = copy_in(out, 0, prefix, plen)
+    hex8(hash, out + at)
+    put(out, at + 8, 0)
+    return at + 8
+}
+
+fn suggested(hw: u64, hw_n: u64, out: u64) -> u64 {
+    return prefixed((&PREFIX_INSTALLED[0]) as u64, 9, hw_hash(hw, hw_n), out)
+}
+
+fn effective(file: u64, file_n: u64, installed: bool, hw: u64, hw_n: u64, out: u64) -> u64 {
+    let n: u64 = trim_len(file, file_n)
+    if name_ok(file, n) {
+        let end: u64 = copy_in(out, 0, file, n)
+        put(out, end, 0)
+        return end
+    }
+    if installed {
+        return suggested(hw, hw_n, out)
+    }
+    return prefixed((&PREFIX_USB[0]) as u64, 4, hw_hash(hw, hw_n), out)
+}
