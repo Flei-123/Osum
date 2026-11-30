@@ -104,6 +104,11 @@ if [ "$IMAGE_PROFILE" = public ]; then
         || fehler "PW_JUSTIN gehoert nicht in das oeffentliche Abbild"
     KONTO=${LIVE_USER:-live}
     KONTO_NAME="Live user"
+elif [ "${LIVE_ROOT:-0}" = 1 ]; then
+    KONTO=root
+    KONTO_NAME=root
+    AUTOLOGIN=1
+    PW_ROOT=''
 else
     KONTO=justin
     KONTO_NAME=Justin
@@ -311,8 +316,12 @@ sagen "symbole     $(echo $SYMBOLE | wc -w) Stueck nach /etc/netview/"
 python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 \
     || fehler "tools/k15/tree.py fehlgeschlagen"
 
-printf 'root:x:0:0:root:/:%s\n%s:x:1000:1000:%s:/users/%s:%s\n' \
-    "$LOGIN_SHELL" "$KONTO" "$KONTO_NAME" "$KONTO" "$LOGIN_SHELL" > "$OUT/passwd"
+if [ "$KONTO" = root ]; then
+    printf 'root:x:0:0:root:/:%s\n' "$LOGIN_SHELL" > "$OUT/passwd"
+else
+    printf 'root:x:0:0:root:/:%s\n%s:x:1000:1000:%s:/users/%s:%s\n' \
+        "$LOGIN_SHELL" "$KONTO" "$KONTO_NAME" "$KONTO" "$LOGIN_SHELL" > "$OUT/passwd"
+fi
 
 # ============================================== LOGIN ROUND
 # /etc/shadow, /etc/group, /etc/login.conf, /etc/sperre.conf
@@ -329,7 +338,7 @@ if [ "$IMAGE_PROFILE" = public ]; then
     PW_ROOT='!'
     PW_KONTO=${LIVE_PW:-live}
 else
-    PW_ROOT=${PW_ROOT:-osumroot}
+    PW_ROOT=${PW_ROOT-osumroot}
     PW_KONTO=${PW_JUSTIN:-startkennwort}
 fi
 python3 - "$OUT" "$PW_RUNDEN" "$PW_ROOT" "$PW_KONTO" "$KONTO" <<'PYEOF'
@@ -339,6 +348,8 @@ d, it, pr, pj, konto = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], 
 def rec(pw):
     if pw == '!':
         return '!'
+    if pw == '':
+        return ''
     salt = os.urandom(8)
     dk = hashlib.pbkdf2_hmac('sha256', pw.encode(), salt, it, 32)
     return "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(),
@@ -346,11 +357,13 @@ def rec(pw):
 
 with open(d + "/shadow", "w") as f:
     f.write("root:%s:0:0:99999:7:::\n" % rec(pr))
-    f.write("%s:%s:0:0:99999:7:::\n" % (konto, rec(pj)))
+    if konto != "root":
+        f.write("%s:%s:0:0:99999:7:::\n" % (konto, rec(pj)))
 
 with open(d + "/group", "w") as f:
     f.write("root:x:0:\n")
-    f.write("%s:x:1000:\n" % konto)
+    if konto != "root":
+        f.write("%s:x:1000:\n" % konto)
 PYEOF
 chmod 600 "$OUT/shadow"
 
@@ -372,8 +385,12 @@ if [ "$IMAGE_PROFILE" = public ]; then
     sagen "konten      2 (root gesperrt, $KONTO), PBKDF2 $PW_RUNDEN Runden, automatisch angemeldet: $KONTO"
     sagen "            Kennwort $KONTO='$PW_KONTO' (Live-System, steht auf der Downloadseite)"
 else
-    sagen "konten      2 (root, $KONTO), PBKDF2 $PW_RUNDEN Runden, Salz je Konto zufaellig"
-    sagen "            Anfangskennwort $KONTO='$PW_KONTO' root='$PW_ROOT' -- mit passwd aendern"
+    if [ "$KONTO" = root ]; then
+        sagen "konten      1 (root, no password), automatisch angemeldet: root"
+    else
+        sagen "konten      2 (root, $KONTO), PBKDF2 $PW_RUNDEN Runden, Salz je Konto zufaellig"
+        sagen "            Anfangskennwort $KONTO='$PW_KONTO' root='$PW_ROOT' -- mit passwd aendern"
+    fi
 fi
 printf '# taskbar.conf\nedge=bottom\nheight=48\nwidth=104\nautohide=0\nontop=1\nalign=center\nlabels=never\nclock_seconds=0\nclock_date=1\nclock_weekday=0\nclock_lines=2\nclock_year4=1\ntray_language=1\ntray_chevron=1\ntray_group=1\n' \
     > "$OUT/taskbar.conf"
@@ -650,8 +667,10 @@ fi
 #
 ARGS+=(/users/ /users/root/ /users/root/config/
        "/users/root/config/locale=$OUT/locale-de"
-       "/users/$KONTO/@0700:1000:1000"
-       "/users/$KONTO/config/@0700:1000:1000")
+       )
+if [ "$KONTO" != root ]; then
+    ARGS+=("/users/$KONTO/@0700:1000:1000" "/users/$KONTO/config/@0700:1000:1000")
+fi
 if [ -f "$OUT/autologin" ]; then
     ARGS+=("/etc/autologin=$OUT/autologin")
 fi
@@ -1231,6 +1250,9 @@ interface_branding: @BRAND_PRODUCT@ - Secure Boot must be OFF
     cmdline: hwdiag hwdiagstop grafik gfx nokbd nosched noproc nofs noring3
 EOF
 
+if [ "${LIVE_ROOT:-0}" = 1 ]; then
+    sed -i '0,/cmdline: modfs osum fastboot/ s/ nofs anmeldung$/ nofs anmeldung nowdt/' "$OUT/limine.conf"
+fi
 sed -i "s|@BRAND_PRODUCT@|$BRAND_PRODUCT|g" "$OUT/limine.conf" \
     || fehler "der Produktname liess sich nicht in limine.conf einsetzen"
 if grep -q '@BRAND_PRODUCT@' "$OUT/limine.conf"; then
