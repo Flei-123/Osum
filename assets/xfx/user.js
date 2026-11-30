@@ -8,3 +8,4 @@ user_pref("browser.tabs.remote.separatedMozillaDomains", "");
 user_pref("browser.tabs.inTitlebar", 0);
 user_pref("network.http.http3.enable", false);
 user_pref("network.dns.disableIPv6", true);
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);

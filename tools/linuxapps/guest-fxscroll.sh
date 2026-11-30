@@ -2,6 +2,8 @@ export HOME=/root XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=/tmp/wayland-0 MOZ_ENABLE
 mkdir -p /tmp/p
 cat /usr/share/xfx/user.js > /tmp/p/user.js
 echo 'user_pref("browser.dom.window.dump.enabled", true);' >> /tmp/p/user.js
+mkdir -p /tmp/p/chrome
+echo 'notification-message[value="sandbox-content-disabled"] { display: none !important; }' > /tmp/p/chrome/userChrome.css
 echo 'user_pref("browser.startup.homepage_override.mstone", "ignore");' >> /tmp/p/user.js
 [ -n "${FXS_WLDEBUG:-}" ] && export WAYLAND_DEBUG=1
 echo "FXS launch"
