@@ -22,6 +22,7 @@ printf '#apps\t2\t2\nA\tcom.fleitec.certus\tCertus\tCertus\tinternet\tFleitec\tG
 for keep in explorer settings taskmgr; do cp -a assets/apps/$keep.osp "$TMPD/apps/"; done
 for n in $(seq -w 1 30); do make_bundle "a-gorp$n" "Gorp $n" "Filler" "gorpfill" /bin/edit; done
 cp -a assets/apps/certus.osp "$TMPD/apps/"
+rm -f "$TMPD/apps/certus.osp/STORE_ONLY"
 printf '/bin/echo\n' > "$TMPD/apps/certus.osp/start.txt"
 make_bundle aa-reader "Aa Reader" "Reads certus files" "reader" /bin/edit
 make_bundle ab-certus "Abcertus" "Tool" "tool" /bin/edit
@@ -105,7 +106,7 @@ run_tree "$TMPD/noi" noi &
 P4=$!
 wait $P1 $P2 $P3 $P4
 
-if [ -n "${SEARCHRANKUI_SHOTS:-}" ]; then mkdir -p "$SEARCHRANKUI_SHOTS"; cp "$TMPD"/new/1*.ppm "$TMPD"/new/2*.ppm "$SEARCHRANKUI_SHOTS/" 2>/dev/null; cp "$TMPD/new/serial.txt" "$SEARCHRANKUI_SHOTS/serial.txt" 2>/dev/null; fi
+if [ -n "${SEARCHRANKUI_SHOTS:-}" ]; then mkdir -p "$SEARCHRANKUI_SHOTS"; cp "$TMPD"/new/*.ppm "$SEARCHRANKUI_SHOTS/" 2>/dev/null; cp "$TMPD/new/serial.txt" "$SEARCHRANKUI_SHOTS/serial.txt" 2>/dev/null; cp "$TMPD/old/serial.txt" "$SEARCHRANKUI_SHOTS/serial-old.txt" 2>/dev/null; fi
 val() { sed -n "s/^$2=//p" "$1" | head -1; }
 for n in new old nol noi; do
     S="$TMPD/$n/serial.txt"
@@ -129,7 +130,7 @@ D="$TMPD/new"
     || bad "certus: file hit missing or apps wrong: $(val $D.certus head)"
 grep -q 'apps=0 .*dateien=1' "$D.zzqq" && ok "no app named zzqq: only the file is listed" \
     || bad "zzqq: unexpected hits: $(val $D.zzqq head)"
-grep -aq 'launcher: oeffne datei' "$D/serial.txt" && bad "Enter opened a file without any app hit" \
+grep -aq 'launcher: open file \[' "$D/serial.txt" && bad "Enter opened a file without any app hit" \
     || ok "Enter with no app hit opens nothing"
 [ "$(val $D.notes first_app)" = "Notes Two" ] && ok "notes: the used app comes first at equal rank" \
     || bad "notes: first row is '$(val $D.notes first_app)'"
@@ -176,12 +177,12 @@ python3 -I tools/searchrank/check.py "$D/serial.txt" zebra > "$D.q_zebra" 2>&1
 [ "$(val $D.q_zebra stores)" = "zebranotes" ] && ok "'zebra': the catalog app is listed as a store hit" || bad "'zebra': store hits are '$(val $D.q_zebra stores)'"
 grep -q 'apps=0 ' "$D.q_zebra" && ok "'zebra': no installed app hit" || bad "'zebra': unexpected installed hit"
 grep -aq 'launcher: store open \[zebranotes\] pid=' "$D/serial.txt" && ok "Enter on a store hit opens the Store page for it" || bad "Enter on the store hit did nothing"
-zebra_from=$(grep -an 'launcher: suche \[zebra\]' "$D/serial.txt" | tail -1 | cut -d: -f1)
+zebra_from=$(grep -an 'launcher: search \[zebra\]' "$D/serial.txt" | tail -1 | cut -d: -f1)
 tail -n +"${zebra_from:-1}" "$D/serial.txt" > "$D/zebra_tail.txt"
 for id in 7 8 9; do
     grep -aq "launcher: rect id=$id " "$D/zebra_tail.txt" && ok "'zebra': detail card element id=$id is reported" || bad "'zebra': no detail card element id=$id"
 done
-maxus=$(grep -a '^launcher: suche \[' "$D/serial.txt" | sed -n 's/.* us=\([0-9]*\).*/\1/p' | sort -n | tail -1)
+maxus=$(grep -a '^launcher: search \[' "$D/serial.txt" | sed -n 's/.* us=\([0-9]*\).*/\1/p' | sort -n | tail -1)
 [ "${maxus:-999999}" -le 16000 ] && ok "slowest search took ${maxus} us (<= 16 ms)" || bad "slowest search took ${maxus:-?} us"
 echo "SEARCH_MAX_US=${maxus:-0}"
 
@@ -221,14 +222,14 @@ echo "== counter-proof: old ranking =="
 O="$TMPD/old"
 [ "$(val $O.certus first_app)" != "Certus" ] && ok "old ranking: first row is '$(val $O.certus first_app)' not Certus" \
     || bad "old ranking still put Certus first -- the test is blind"
-grep -aq 'launcher: oeffne datei' "$O/serial.txt" && ok "old behaviour: Enter opened a file" \
+grep -aq 'launcher: open file \[' "$O/serial.txt" && ok "old behaviour: Enter opened a file" \
     || bad "old behaviour did not open a file -- the test is blind"
 
 for q in xremote X_Remote firfox; do
     [ "$(val $O.q_$q first_app)" != "$(val $D.q_$q first_app)" ] \
         && ok "old ranking: '$q' gives '$(val $O.q_$q first_app)'" || bad "old ranking answered '$q' as well -- the test is blind"
 done
-grep -q '\.osp' <<< "$(val $O.q_xremote files)" && ok "old ranking: .osp bundle listed as file" || bad "old ranking listed no .osp file -- the test is blind"
+grep -q '\.osp' <<< "$(val $O.certus files)" && ok "old ranking: .osp bundle listed as file" || bad "old ranking listed no .osp file -- the test is blind"
 N="$TMPD/nol"
 [ "$(val $N.q_te best)" = "Teamlist" ] && ok "learning off: 'te' stays on Teamlist" || bad "learning off: 'te' best is '$(val $N.q_te best)' -- the test is blind"
 [ "$(grep -a 'launcher: rec k=0 ' "$N/serial.txt" | tail -1 | sed -n 's/.*name=\[\(.*\)\].*/\1/p')" = "Terminal" ] \

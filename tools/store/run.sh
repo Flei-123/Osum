@@ -573,8 +573,8 @@ if waitfor "==S-WAIT==" 150; then
     MARK=1; i=0; while [ $i -lt 60 ]; do sawt "Alle" && break; sleep 1; i=$((i + 1)); done
     sawt "Alle" && ok "the window opened" || bad "no window"
     MARK=1
-    i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 4 ]; do sleep 1; i=$((i + 1)); done
-    { [ "$(lastn)" = 4 ] || { [ -n "${STORE_FIT:-}" ] && [ "$(lastn)" -ge 1 ]; }; } && ok "the window fetched the signed catalog by itself (first start): four tiles (two packages, two entries without a package)" || bad "no catalog tiles after the first start"
+    i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 2 ]; do sleep 1; i=$((i + 1)); done
+    { [ "$(lastn)" = 2 ] || { [ -n "${STORE_FIT:-}" ] && [ "$(lastn)" -ge 1 ]; }; } && ok "the window fetched the signed catalog by itself (first start): two tiles (the two packages; entries without a package stay hidden)" || bad "no catalog tiles after the first start"
     sawt "store." && bad "raw locale keys painted" || ok "no raw locale keys"
     sleep 3; shot s1-grid
     if [ -n "${STORE_FIT:-}" ]; then
@@ -588,7 +588,8 @@ if waitfor "==S-WAIT==" 150; then
     fi
     MARK=1
     for t in "Updates" "Installiert" "Installieren" "Aktualisieren"; do sawt "$t" && ok "the window shows '$t'" || bad "no '$t'"; done
-    [ "$(lastn)" = 4 ] && ok "four tiles (gruss, hallo, Weinprogramm, Feuerfuchs) -- what the signed catalogs deliver, nothing made up" || bad "tiles: '$(lastn)'"
+    [ "$(lastn)" = 2 ] && ok "two tiles (gruss, hallo): the entries without a package (Weinprogramm, Feuerfuchs) are not shown" || bad "tiles: '$(lastn)'"
+    sawt "Weinprogramm" && bad "the entry without a package is shown as a card" || ok "no card for an entry without a package"
     mark
     echo "  -- the link goes down: a program that is not installed says 'Netz nötig' instead of offering Installieren"
     printf 'set_link n0 off\n' > "$TMPD/l.txt"
@@ -603,30 +604,26 @@ if waitfor "==S-WAIT==" 150; then
     key ctrl-f; typetext gru; sleep 2; shot s2-search
     [ "$(lastn)" = 1 ] && ok "search 'gru': one tile" || bad "search 'gru': tiles '$(lastn)'"
     key esc; sleep 2
-    [ "$(lastn)" = 4 ] && ok "Esc clears the search: four tiles again" || bad "Esc: tiles '$(lastn)'"
+    [ "$(lastn)" = 2 ] && ok "Esc clears the search: two tiles again" || bad "Esc: tiles '$(lastn)'"
     key ctrl-f; typetext zwisch; sleep 2; shot s2-syssearch
     [ "$(lastn)" = 0 ] && ok "search 'zwisch': no tile for the system part (clipboard history)" || bad "search 'zwisch': tiles '$(lastn)'"
     key esc; sleep 2
     echo "  -- catalog 2 in the list: badges, the filter 'Nur einwandfreie', entries without a package"
     MARK=1
     sawt "Einwandfrei" && ok "a card carries the badge 'Einwandfrei'" || bad "no badge 'Einwandfrei'"
-    sawt "Teilweise" && ok "a card carries the badge 'Teilweise'" || bad "no badge 'Teilweise'"
-    sawt "Startet nicht" && ok "a card carries the badge 'Startet nicht'" || bad "no badge 'Startet nicht'"
+    sawt "Teilweise" && bad "a card for an entry without a package carries the badge 'Teilweise'" || ok "no 'Teilweise' badge: the entry without a package is hidden"
+    sawt "Startet nicht" && bad "a card carries the badge 'Startet nicht'" || ok "no 'Startet nicht' badge: the entry without a package is hidden"
     sawt "Nur einwandfreie" && ok "the filter chip 'Nur einwandfreie' is there" || bad "no filter chip"
     sawt "Internet" && ok "the category chips come from the catalog ('Internet')" || bad "no category chip from the catalog"
     mark; tapt "Nur einwandfreie" || bad "filter chip not found"; sleep 2
     [ "$(lastn)" = 2 ] && ok "'Nur einwandfreie': two tiles (hallo, gruss), nothing broken or partial" || bad "filter: tiles '$(lastn)'"
     shot s2b-works
     mark; tapt "Nur einwandfreie"; sleep 2
-    [ "$(lastn)" = 4 ] && ok "the chip again: four tiles" || bad "chip off: tiles '$(lastn)'"
+    [ "$(lastn)" = 2 ] && ok "the chip again: two tiles" || bad "chip off: tiles '$(lastn)'"
     mark; key ctrl-f; typetext wine; sleep 2
-    [ "$(lastn)" = 1 ] && ok "search 'wine': the entry without a package" || bad "search 'wine': tiles '$(lastn)'"
-    mark; key down ret; sleep 2; shot s2c-nopkg
-    sawt "Kein Paket verfügbar" && ok "its detail page says there is no package" || bad "no 'Kein Paket verfügbar'"
-    sawt "Installieren" && bad "an entry without a package offers Installieren" || ok "no Installieren button for an entry without a package"
-    sawt "Startet nicht." && ok "the detail page shows the notes of the catalog" || bad "no notes on the detail page"
-    key esc; sleep 1; key esc; sleep 2
-    [ "$(lastn)" = 4 ] && ok "back to the list: four tiles" || bad "back: tiles '$(lastn)'"
+    [ "$(lastn)" = 0 ] && ok "search 'wine': the entry without a package is not listed" || bad "search 'wine': tiles '$(lastn)'"
+    key esc; sleep 2
+    [ "$(lastn)" = 2 ] && ok "back to the list: two tiles" || bad "back: tiles '$(lastn)'"
     mark
     echo "  -- detail page of the first tile, by keys"
     mark; key ctrl-f down ret; sleep 2; shot s3-detail
@@ -650,6 +647,7 @@ if waitfor "==S-WAIT==" 150; then
     echo "$PCTS" | awk '{ n=NF; ok=(n>=2); for (i=2;i<=n;i++) if ($i<$(i-1)) ok=0; exit ok?0:1 }' \
         && ok "the progress of stored climbs and never goes back ($PCTS)" || bad "pct not rising: '$PCTS'"
     shot s6-installed
+    key esc; sleep 2; shot s6b-grid-installed
     echo "  -- the updates page: one row, 'Alle aktualisieren', one question"
     key esc; sleep 1
     mark; tapt "Updates" || bad "no 'Updates' in the navigation"
