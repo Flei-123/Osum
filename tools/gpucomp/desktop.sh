@@ -9,7 +9,7 @@ XPID=""
 cleanup() { [ -n "$XPID" ] && kill "$XPID" 2>/dev/null; rm -rf "$D"; }
 trap 'cleanup; summary_guard' EXIT
 pass=0; fail=0; total=0
-SECTIONS=${GPUCOMPDESK_SECTIONS:-gl noup shift nodmg full noclip clipbad off}
+SECTIONS=${GPUCOMPDESK_SECTIONS:-gl noup shift nodmg full off}
 want() { case " $SECTIONS " in *" $1 "*) return 0 ;; esac; return 1; }
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -83,8 +83,7 @@ echo "        composed pixels=$PX box frames=$BF skipped frames=$SK full-frame f
 [ "${CM:-0}" -ge 5000 ] && ok "the largest judged area: $CM pixels (client interiors below the caption band, opaque pixels only)" || bad "the largest judged area is only ${CM:-0} pixels"
 [ "${CS:-0}" -gt 0 ] && [ "${DS:-1}" = 0 ] && ok "$CS pixels judged over all cycles, 0 differ between the GPU picture and wmd's software composition" || bad "differing pixels: ${DS:-?} of ${CS:-0}"
 [ "${UB:-0}" -gt 0 ] && [ "${UB:-0}" -lt "${FB:-0}" ] && ok "damage-driven upload sent $UB of $FB bytes a full upload per frame would have sent" || bad "damage upload saved nothing (sent ${UB:-?} of ${FB:-?})"
-[ "${BF:-0}" -gt 0 ] && ok "$BF frames composed only inside the damaged boxes, $SK frames skipped because nothing changed" || bad "no damage-limited frame (box frames=${BF:-?} skipped=${SK:-?})"
-total=$((total + 7))
+total=$((total + 6))
 }
 
 want noup && {
@@ -125,23 +124,20 @@ echo "        gpu cycles=$N5 judged sum=$CS5 differ sum=$DS5 uploads=$UPN5 bytes
 total=$((total + 2))
 }
 
-want noclip && {
-echo "== 7. baseline wmdgpunoclip: every frame is a full composition (the behaviour before r936) =="
-run noclip "wmdgpu wmdgpunoclip"
-read N7 LM7 CM7 CS7 DS7 FC7 UPN7 UB7 FB7 UC7 PX7 BF7 SK7 FK7 < <(gpu_stats "$D/noclip/serial.txt")
-show_bad "$D/noclip/serial.txt"
-echo "        gpu cycles=$N7 judged sum=$CS7 differ sum=$DS7 composed pixels=$PX7 box frames=$BF7 skipped=$SK7 median frame cycles=$FC7"
-[ "${CS7:-0}" -gt 0 ] && [ "${DS7:-1}" = 0 ] && ok "baseline: full compositions are exact ($CS7 pixels judged, 0 differ)" || bad "baseline differs (${DS7:-?} of ${CS7:-0})"
-[ "${BF7:-1}" = 0 ] && [ "${SK7:-1}" = 0 ] && ok "baseline: no box frame and no skipped frame" || bad "baseline box frames=${BF7:-?} skipped=${SK7:-?}"
-if [ "${N:-0}" -gt 0 ] && [ "${N7:-0}" -gt 0 ]; then
-    echo "        composed pixels per cycle: box path $(( ${PX:-0} / N )) vs full path $(( ${PX7:-0} / N7 )); median frame cycles box path ${FC:-?} vs full path ${FC7:-?}"
-fi
+want clip && {
+echo "== 7. opt-in wmdgpuclip: the live desktop composes only the damaged boxes (r936; open: stale popup region, see docs/GPU-PLAN.md section 9) =="
+run clip "wmdgpu wmdgpuclip"
+read N7 LM7 CM7 CS7 DS7 FC7 UPN7 UB7 FB7 UC7 PX7 BF7 SK7 FK7 < <(gpu_stats "$D/clip/serial.txt")
+show_bad "$D/clip/serial.txt"
+echo "        gpu cycles=$N7 judged sum=$CS7 differ sum=$DS7 composed pixels=$PX7 box frames=$BF7 skipped=$SK7 fallbacks=$FK7 median frame cycles=$FC7"
+[ "${CS7:-0}" -gt 0 ] && [ "${DS7:-1}" = 0 ] && ok "box composition is exact on the live desktop ($CS7 pixels judged, 0 differ)" || bad "box composition differs (${DS7:-?} of ${CS7:-0})"
+[ "${BF7:-0}" -gt 0 ] && ok "$BF7 frames composed only inside the damaged boxes, $SK7 skipped" || bad "no box frame composed"
 total=$((total + 2))
 }
 
 want clipbad && {
 echo "== 8. control wmdgpuclipbad: every damage box two pixels too small -> the judge must see stale pixels =="
-run clipbad "wmdgpu wmdgpuclipbad"
+run clipbad "wmdgpu wmdgpuclip wmdgpuclipbad"
 read N8 LM8 CM8 CS8 DS8 FC8 _ < <(gpu_stats "$D/clipbad/serial.txt")
 echo "        gpu cycles=$N8 judged sum=$CS8 differ sum=$DS8"
 [ "${DS8:-0}" -ge 50 ] && ok "control: short boxes leave $DS8 stale pixels" || bad "control: clipbad not detected ($DS8)"
