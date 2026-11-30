@@ -49,8 +49,9 @@ def common(evs):
 def scene_main(evs):
     common(evs)
     verdict("select_edu", "sel 1234:11e8" in evs)
-    actions = [e for e in evs if e.startswith("action")]
-    verdict("bind_acted", any(e.startswith("action bind result=") for e in evs), str(actions))
+    verdict("bind_ok", "action bind result=0" in evs, str([e for e in evs if e.startswith("action")]))
+    edu = last_rows(evs, "1234:11e8")
+    verdict("edu_bound_from_store", edu is not None and edu["src"] == 2 and edu["drv"] != "none", str(edu))
     verdict("select_builtin", "sel 8086:100e" in evs)
     verdict("release_builtin_refused", "action release result=2" in evs, str([e for e in evs if e.startswith("action")]))
     e1000 = last_rows(evs, "8086:100e")

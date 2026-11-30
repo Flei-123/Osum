@@ -75,7 +75,7 @@ mutant() {
 }
 
 EDU="-device edu"
-case " $PARTS " in *" main "*) scene main main.txt en "$EDU" 10 ;; esac
+case " $PARTS " in *" main "*) scene main main.txt en "$EDU" 11 ;; esac
 case " $PARTS " in *" hot "*) scene hot hot.txt en "" 7 ;; esac
 case " $PARTS " in *" de "*) scene de de.txt de "" 7 ;; esac
 case " $PARTS " in *" mut "*)
