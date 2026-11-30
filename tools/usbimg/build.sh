@@ -139,7 +139,6 @@ touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig jarvisctl pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term termfull shasum noise \
 orientbus act settingsd axd sntp accountcli pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd jarvismini social soclocal melder freunde partyrun bench wlanpersist drvctl lspci pcicfg regdump prphread wlanctl dbgsrv backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
->>>>>>> b9f405223 (devmgr: device manager fUi app (classes, detail pane, drvctl actions, hotplug poll), drvctl bind verb, hwp_devs bind state, en+de locale, app bundle)
 # ODB=1 (debug build): the debug agent is one more program in /bin
 [ "${ODB:-0}" = 1 ] && PROGS="$PROGS odbd"
 # the public image has no chat server to reach: no JARVIS Mini binary there
