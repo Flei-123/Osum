@@ -9,7 +9,7 @@ ACCENT=${4:-}
 IMG=$5
 
 PROGS=$(cat "$OUT/progs.txt" 2>/dev/null)
-[ -n "$PROGS" ] || { echo "image.sh: $OUT/progs.txt fehlt -- erst build.sh"; exit 1; }
+[ -n "$PROGS" ] || { echo "image.sh: $OUT/progs.txt missing -- first build.sh"; exit 1; }
 
 cat > "$OUT/theme.conf" <<EOF
 # /etc/theme.conf -- welches Schema, welcher Modus, welche Akzentfarbe.
@@ -39,7 +39,7 @@ while read -r zeile; do ARGS+=("$zeile"); done \
     < <(python3 tools/k15/bundle.py "$OUT/apps" "$OUT/buendel" "nur=$PROGS")
 while read -r pfad; do ARGS+=("$pfad"); done < "$OUT/baum/liste"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs-$SCHEME-$MODE.log" 2>&1 || {
-    echo "== mkfs.py fehlgeschlagen"; tail -20 "$OUT/mkfs-$SCHEME-$MODE.log"
+    echo "== mkfs.py failed"; tail -20 "$OUT/mkfs-$SCHEME-$MODE.log"
     exit 1; }
 echo "   $IMG  scheme=$SCHEME mode=$MODE accent=${ACCENT:-<schema>}"
 exit 0

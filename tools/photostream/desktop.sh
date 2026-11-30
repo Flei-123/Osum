@@ -35,7 +35,7 @@ for _ in $(seq 1 60); do
 done
 sleep 8
 "${ODBC[@]}" exec ps 2>/dev/null | grep -q taskbar && ok "desktop up" || { bad "desktop not up"; exit 1; }
-"${ODBC[@]}" push "$ROOT/assets/jarvis/rechte-hp.conf" /etc/jarvis/permissions.conf > /dev/null 2>&1 && ok "permissions with screenshot = yes pushed" || bad "permissions push failed"
+"${ODBC[@]}" push "$ROOT/assets/jarvis/permissions-hp.conf" /etc/jarvis/permissions.conf > /dev/null 2>&1 && ok "permissions with screenshot = yes pushed" || bad "permissions push failed"
 ctl() { "${ODBC[@]}" exec "/bin/jarvisctl screenshot 600" 2>&1 | sed "s/^/ctl: /" >&2; }
 photo() { ctl; "${ODBC[@]}" exec "/bin/jarvisd -j /tmp/p$1.jpg $2" 2>&1; }
 logline() { grep -a 'photo' <<< "$1" | head -1; }

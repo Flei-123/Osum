@@ -54,7 +54,7 @@ def lauf_glaeubig(nr, sha256=False):
 
     # --- Osum rechnet PMK und PTK -------------------------------------
     # (HMAC-SHA1), 6 = PSK-SHA256 (AES-CMAC). Welche davon
-    # SHA-256 bedeutet, sagt `ist_sha256_akm` in lib/wlan/wpa.fi:
+    # SHA-256 means, says `ist_sha256_akm` in lib/wlan/wpa.fi:
     akm = '6' if sha256 else '2'
     snonce = os.urandom(32)
     ant = orakel([

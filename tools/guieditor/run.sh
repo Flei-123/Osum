@@ -26,7 +26,7 @@ if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "GUI-EDITOR: skipped, qemu-system-x86_64 is not there"; exit 0
 fi
 python3 -c "import PIL" 2>/dev/null || {
-    echo "GUI-EDITOR: uebersprungen, Pillow fehlt"; exit 0; }
+    echo "GUI-EDITOR: skipped, Pillow missing"; exit 0; }
 
 KLEIN="$OUT/probe.fi"
 GROSS="$OUT/gross.fi"

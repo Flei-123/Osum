@@ -8,7 +8,7 @@
 # Die Abschnitte:
 #
 #
-# Verwendung:  bash tools/tiling/run.sh
+# Usage:  bash tools/tiling/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -141,7 +141,7 @@ done
     || bad "the programs for the terminal window cannot be built"
 CONF=assets/tiling.conf
 [ -f "$CONF" ] && ok "$CONF is in the tree ($(grep -c '^bind' $CONF) Zeilen mit bind)" \
-    || bad "$CONF fehlt"
+    || bad "$CONF missing"
 DISK="$TMPD/disk.img"
 bash tools/mkfsfi/mkfs.sh build "$DISK" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
@@ -150,7 +150,7 @@ bash tools/mkfsfi/mkfs.sh build "$DISK" 4096 /lib/ \
     /users/ /users/osum/ /users/osum/config/ \
     /users/osum/config/tiling.conf="$CONF" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py builds an image with the fonts and the key bindings" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 DISK2="$TMPD/disk-ohne.img"
 bash tools/mkfsfi/mkfs.sh build "$DISK2" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
@@ -287,7 +287,7 @@ ub=$(grep -aoE '^[0-9]+ tiling: Einträge' "$U" | head -1 | grep -oE '^[0-9]+')
 if [ -n "$ub" ] && [ "$ub" = "$soll" ]; then
     ok "kernel and ring 3 count the same entries ($ub)"
 else
-    bad "Kern sagt $soll, /bin/tiling sagt '$ub'"
+    bad "kernel says $soll, /bin/tiling says '$ub'"
 fi
 
 echo "== 10. the control for the whole round: without 'tile' wie vorher =="

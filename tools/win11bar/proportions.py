@@ -34,7 +34,7 @@ def pins(path):
 
 
 def check(path, scale):
-    pills = last_by_index(path, "taskbar: pille ")
+    pills = last_by_index(path, "taskbar: pill ")
     syms = last_by_index(path, "taskbar: sym btn=")
     results = []
     if not pills:

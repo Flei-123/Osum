@@ -175,7 +175,7 @@ def main(argv):
         text = argv[3]
         chars = "".join(sorted(set(c for c in text if c in "äöüÄÖÜß")))
         if not chars:
-            print("umlaut: %r traegt gar keinen Umlaut" % text)
+            print("umlaut: %r carries gar no Umlaut" % text)
             return 2
         line, column = (int(v) for v in argv[2].split("=", 1)[1].split(","))
         return term_check(argv[0], argv[1], text, line, column,
@@ -184,7 +184,7 @@ def main(argv):
     tol = argv[4] if len(argv) > 4 else "0"
     chars = "".join(sorted(set(c for c in text if c in "äöüÄÖÜß")))
     if not chars:
-        print("umlaut: %r traegt gar keinen Umlaut" % text)
+        print("umlaut: %r carries gar no Umlaut" % text)
         return 2
     roh = open(serial, "rb").read()
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/k16/run.sh
+# Usage:  bash tools/k16/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -32,16 +32,16 @@ hat() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 hatnicht() { grep -qaF "$2" "$1" && bad "$3 -- '$2' sollte nicht dastehen" || ok "$3"; }
 wert() { grep -a -m1 -oE "$2" "$1" 2>/dev/null | head -1; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt"; exit 1; }
-[ -x "$FC1" ]   || { echo "firnc1 fehlt"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing"; exit 1; }
+[ -x "$FC1" ]   || { echo "firnc1 missing"; exit 1; }
 
 # ===================================================================
 echo "== 1. the assembler: from firnc's .s straight to a program =="
 
 as --64 -o "$TMPD/hostcrt.o" tools/k11/hostcrt.s 2>/dev/null \
-    || { echo "as auf hostcrt.s fehlgeschlagen"; exit 1; }
+    || { echo "as on hostcrt.s failed"; exit 1; }
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null \
-    || { echo "as auf crt.s fehlgeschlagen"; exit 1; }
+    || { echo "as on crt.s failed"; exit 1; }
 
 if "$FIRNC" -c -o "$TMPD/fas.o" kernel/user/fas.fi > "$TMPD/fas.err" 2>&1 \
    && ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start -o "$TMPD/fas" \
@@ -222,7 +222,7 @@ else
 fi
 grep -q 'K16_OFF' tools/kernel/memmap.py \
     && ok "the range K16 is in tools/kernel/memmap.py and is counted" \
-    || bad "K16 fehlt in tools/kernel/memmap.py"
+    || bad "K16 missing in tools/kernel/memmap.py"
 mkdir -p "$TMPD/kern"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kern/" \; )
 sed -i 's/^const K16_OFF: u64 = 0x49000$/const K16_OFF: u64 = 0x3F000/' "$TMPD/kern/lib/kstate.fi"
@@ -421,7 +421,7 @@ lauf "$TMPD/t.img" "osum nokbd nosched noproc nofs noring3 script=k16;exit" \
      "$TMPD/tab.txt" 300
 rc=$?
 num "QEMU-Beendigungscode des Tabellenlaufs" "$rc" eq 21
-hat "$TMPD/tab.txt" "k16: fertig" "das Programm in Ring 3 ist durchgelaufen"
+hat "$TMPD/tab.txt" "k16: done" "das Programm in Ring 3 ist durchgelaufen"
 
 k16w() { grep -a -m1 -oE "k16: $1 = .*" "$TMPD/tab.txt" 2>/dev/null | sed "s/k16: $1 = //"; }
 K() { gleich "$3" "$(k16w "$1")" "$2"; }

@@ -152,7 +152,7 @@ def main():
         elif cmd == "monitor":
             m.tu(z.split(None, 1)[1])
         else:
-            print("   unbekannter Befehl: %s" % z)
+            print("   unknown command: %s" % z)
             n_bad += 1
     print("monitor: %d expected lines seen, %d not" % (n_ok, n_bad))
     return 1 if n_bad else 0

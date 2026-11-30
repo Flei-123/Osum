@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/i18n/run.sh
+# Usage:  bash tools/i18n/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -27,7 +27,7 @@ schau_nicht() { local was=$1; shift
     if [ $? = 0 ]; then bad "$was -- it is there after all"; else ok "$was"; fi; }
 
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "I18N: uebersprungen, qemu-system-x86_64 fehlt"; exit 0; }
+    echo "I18N: skipped, qemu-system-x86_64 missing"; exit 0; }
 
 SANS=assets/osum-sans.ttf
 # ROUND FUI-TEXT: Ring 3 text is drawn by fUi (kernel/user/fuiglyph.fi),
@@ -91,7 +91,7 @@ else
     echo "        (DejaVu is not under $DEJAVU -- cut not recomputed)"
 fi
 
-# ============================================== 2. kein deutscher Text
+# ============================================== 2. no German text
 
 echo "== 2. no German UI text left in the source =="
 
@@ -116,7 +116,7 @@ echo "== 3. die Sprachdateien =="
 
 for l in en de; do
     [ -f "locale/$l/messages" ] && ok "locale/$l/messages is in the tree" \
-        || bad "locale/$l/messages fehlt"
+        || bad "locale/$l/messages missing"
 done
 python3 tools/i18n/quota.py > "$TMPD/quota.txt" 2>&1 \
     && ok "$(head -1 "$TMPD/quota.txt")" \
@@ -131,7 +131,7 @@ if [ "$TRC" = 0 ]; then
 elif [ "$TRC" = 2 ]; then
     bad "a text no longer fits its buffer (see ZU ENG)"
 else
-    bad "Umschrift gefunden, wo ein Umlaut hingehoert"
+    bad "transliteration found where an umlaut belongs"
 fi
 TU=$(grep -oE 'umlaute=[0-9]+' "$TMPD/translit.txt" | tail -1 | cut -d= -f2)
 if [ "${TU:-0}" -ge 50 ]; then
@@ -182,7 +182,7 @@ is "Zusagen in Ring 3, gescheitert" "${f:-?}" "0"
 ok "Zusagen in Ring 3, erfuellt: ${p:-0}"
 grep -a '^i18n: bad' "$TMPD/i18nt.txt" | sed 's/^/        /'
 
-# ================================================ 6. der Bildschirm
+# ================================================ 6. the screen
 
 echo "== 6. the same screen in English and in German =="
 
@@ -213,9 +213,9 @@ lauf() { # verzeichnis name [monitordatei]
 lauf "$TMPD/en" en
 lauf "$TMPD/de" de
 [ -s "$TMPD/en/en.ppm" ] && ok "the English screenshot is ready ($(stat -c%s "$TMPD/en/en.ppm") Oktette)" \
-    || { bad "kein englisches Bildschirmfoto"; }
+    || { bad "no English screenshot"; }
 [ -s "$TMPD/de/de.ppm" ] && ok "the German screenshot is ready" \
-    || bad "kein deutsches Bildschirmfoto"
+    || bad "no German screenshot"
 
 SCENE="python3 tools/i18n/scene.py"
 

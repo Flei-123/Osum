@@ -44,7 +44,7 @@ num() { # text wert op soll
 }
 
 for t in qemu-system-x86_64 ip gcc python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "NETZUI-DURCHSATZ: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "NETZUI-DURCHSATZ: skipped, $t missing"; exit 0; }
 done
 ip netns del "$NS" 2>/dev/null
 if ! ip netns add "$NS" 2>/dev/null; then
@@ -56,7 +56,7 @@ ip netns del "$NS" 2>/dev/null
 echo "== 1. bauen =="
 for f in boot isr switch smp hv; do
     as --64 -o "$TMPD/$f.o" "kernel/arch/x86_64/$f.s" 2>/dev/null \
-        || bad "$f.s assembliert nicht"
+        || bad "$f.s assembles not"
 done
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s"
 
@@ -77,19 +77,19 @@ ld -n -T "$LDSCRIPT" \
     || { bad "ld scheitert am Kern"; sed 's/^/        /' "$TMPD/ld.err" | head -5; }
 objcopy -O elf32-i386 "$TMPD/k0.elf" "$TMPD/k0.mb" 2>/dev/null
 [ -s "$TMPD/k0.mb" ] && ok "the kernel is built ($(stat -c%s "$TMPD/k0.mb") Oktette)" \
-    || { bad "kein Kernabbild"; echo "NETZUI-DURCHSATZ: $pass passed, $fail failed"; exit 1; }
+    || { bad "no kernel image"; echo "NETZUI-DURCHSATZ: $pass passed, $fail failed"; exit 1; }
 
 for p in $PROGS; do
     UPROF=""; UCRT="$TMPD/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 \
-        || { bad "$p.fi uebersetzt nicht"; sed 's/^/        /' "$TMPD/e$p" | head -6; continue; }
+        || { bad "$p.fi does not compile"; sed 's/^/        /' "$TMPD/e$p" | head -6; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F0.u_start" \
         -o "$TMPD/$p.elf" $UCRT "$TMPD/$p.o" 2>/dev/null \
         || { bad "ld scheitert an $p"; continue; }
     strip --strip-all "$TMPD/$p.elf"
 done
-[ -s "$TMPD/netmeter.elf" ] && ok "/bin/netmeter ist gebaut" || bad "/bin/netmeter fehlt"
+[ -s "$TMPD/netmeter.elf" ] && ok "/bin/netmeter ist gebaut" || bad "/bin/netmeter missing"
 
 SPEC="/bin/"
 for p in $PROGS; do SPEC="$SPEC /bin/$p=$TMPD/$p.elf"; done
@@ -100,7 +100,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" $BLOCKS $SPEC \
 
 gcc -O2 -o "$TMPD/bruecke" tools/net/bridge.c 2>"$TMPD/gcc.err" \
     && ok "the bridge to the wire is built" \
-    || bad "tools/net/bridge.c uebersetzt nicht"
+    || bad "tools/net/bridge.c does not compile"
 
 # --------------------------------------------------------------- Draht
 wire_up() {

@@ -24,7 +24,7 @@ def header_read(f, lba, b: Befund, name):
     f.seek(lba * BS)
     h = f.read(BS)
     if len(h) < 92:
-        b.bad(f"{name}: Sektor {lba} nicht lesbar")
+        b.bad(f"{name}: sector {lba} not readable")
         return None
     if h[0:8] != b"EFI PART":
         b.bad(f"{name}: no signature 'EFI PART' in Sektor {lba}")

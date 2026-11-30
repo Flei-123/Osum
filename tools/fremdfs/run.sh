@@ -41,7 +41,7 @@ wert() { # datei name
 sagt() { # datei name soll beschreibung
     local got
     got=$(wert "$1" "$2")
-    if [ -z "$got" ]; then bad "$4 -- keine Zeile 'ff: $2 ='"; return; fi
+    if [ -z "$got" ]; then bad "$4 -- no line 'ff: $2 ='"; return; fi
     if [ "$got" = "$3" ]; then ok "$4 ($2 = $got)"
     else bad "$4 -- $2 = $got, erwartet $3"; fi
 }
@@ -52,10 +52,10 @@ shawert() { # datei pfad
 
 echo "== 0. die Vorbedingungen =="
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "FREMDFS: uebersprungen, qemu-system-x86_64 fehlt"; exit 0; }
+    echo "FREMDFS: skipped, qemu-system-x86_64 missing"; exit 0; }
 for w in mkfs.ext4 debugfs e2fsck mkntfs sha256sum gcc python3; do
     command -v "$w" >/dev/null 2>&1 || {
-        echo "FREMDFS: uebersprungen, $w fehlt"; exit 0; }
+        echo "FREMDFS: skipped, $w missing"; exit 0; }
 done
 ok "host tools are present (e2fsprogs, ntfs-3g, qemu, gcc)"
 
@@ -109,7 +109,7 @@ for f in ext4 ntfs; do
     if grep -qaE '^\s*mask: vfsops\.OP_READONLY,' "kernel/fs/$f.fi"; then
         ok "kernel/$f.fi promises OP_READONLY (and nothing beyond)"
     else
-        bad "kernel/$f.fi traegt nicht OP_READONLY"
+        bad "kernel/$f.fi carries not OP_READONLY"
     fi
 done
 
@@ -130,7 +130,7 @@ baue_stufe() { # 0 | 1
     }
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" > "$TMPD/e$p$s" 2>&1 || {
-            bad "firnc$s uebersetzt $p.fi nicht"
+            bad "firnc$s does not compile $p.fi"
             sed 's/^/        /' "$TMPD/e$p$s" | head -8
             rc=1
             continue

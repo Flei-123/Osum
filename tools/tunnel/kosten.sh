@@ -13,12 +13,12 @@ ok()  { printf '  OK    %s\n' "$*"; PASS=$((PASS+1)); }
 bad() { printf '  FAIL  %s\n' "$*"; FAIL=$((FAIL+1)); }
 note(){ printf '  --    %s\n' "$*"; }
 
-command -v qemu-system-x86_64 >/dev/null || { echo "qemu fehlt"; exit 0; }
+command -v qemu-system-x86_64 >/dev/null || { echo "qemu missing"; exit 0; }
 
 echo "== what the tunnel costs when none is running =="
 
 export TMPDIR="$TMPD"
-./tools/build-kernel.sh "$TMPD/mit.mb"  >/dev/null 2>&1 || { echo "Bau mit fehlgeschlagen"; exit 1; }
+./tools/build-kernel.sh "$TMPD/mit.mb"  >/dev/null 2>&1 || { echo "Bau with failed"; exit 1; }
 ./tools/build-kernel.sh "$TMPD/ohne.mb" --ohne-tunnel >/dev/null 2>&1 || { echo "build without failed"; exit 1; }
 S_MIT=$(stat -c%s "$TMPD/mit.mb"); S_OHNE=$(stat -c%s "$TMPD/ohne.mb")
 DIFF=$((S_MIT - S_OHNE))
@@ -85,11 +85,11 @@ PY
     note "Abweichung mit gegen ohne: $REL %"
     ok "the hook is a comparison against zero per frame -- measured $REL %"
 else
-    bad "kein Durchlaufwert gemessen"
+    bad "no run-through value measured"
 fi
 
 rm -rf "$TMPD"
 echo
-echo "  $PASS bestanden, $FAIL fehlgeschlagen"
+echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

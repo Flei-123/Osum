@@ -109,7 +109,7 @@ for s in 0 1; do
         [ -z "$undef" ] && ok "firnc$s: the linked image has no open symbol" \
                         || { bad "firnc$s: open symbols in the image"; echo "$undef" | sed 's/^/        /'; }
     else
-        bad "firnc$s: ld schlug fehl"; sed 's/^/        /' "$TMPD/ld$s.err" | head -5
+        bad "firnc$s: ld failed"; sed 's/^/        /' "$TMPD/ld$s.err" | head -5
     fi
 done
 

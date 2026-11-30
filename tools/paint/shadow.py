@@ -194,7 +194,7 @@ def main():
         return corner(rest)
     if was == "vergleich":
         return vergleich(rest)
-    print("unbekannt: %s" % was)
+    print("unknown: %s" % was)
     return 2
 
 

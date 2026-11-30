@@ -54,7 +54,7 @@ num() {
 
 echo "== 0. Werkzeuge =="
 for w in qemu-system-x86_64 gcc python3; do
-    command -v "$w" >/dev/null 2>&1 || { echo "EBPF: uebersprungen, $w fehlt"; exit 0; }
+    command -v "$w" >/dev/null 2>&1 || { echo "EBPF: skipped, $w missing"; exit 0; }
 done
 ok "the tools are there (accel=$OSUM_QEMU_ACCEL)"
 
@@ -72,7 +72,7 @@ KERN="$TMPD/k.mb"
 MM=$(python3 tools/kernel/memmap.py 2>&1 | tail -1)
 note "$MM"
 case "$MM" in
-    *" 0 collisions") ok "tools/kernel/memmap.py: keine Ueberschneidung in kdata" ;;
+    *" 0 collisions") ok "tools/kernel/memmap.py: no overlap in kdata" ;;
     *) bad "memmap.py meldet Kollisionen" ;;
 esac
 #
@@ -372,7 +372,7 @@ echo "== 6. stage 5: the path from ring 3 =="
     RC3="$TMPD/ctl.txt"
     has "$RC3" "ebpfctl: ABGEWIESEN" \
         "6 ein kaputtes Programm wird abgewiesen, und Ring 3 erfaehrt es"
-    BEF=$(grep -aoE 'ABGEWIESEN, Befund = [0-9]+' "$RC3" | tail -1 \
+    BEF=$(grep -aoE 'REJECTED, finding = [0-9]+' "$RC3" | tail -1 \
           | grep -oE '[0-9]+$')
     num "6 der Befund ist V_BACKJUMP (1), also der Rueckwaertssprung" \
         "${BEF:-0}" eq 1

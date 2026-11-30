@@ -84,7 +84,7 @@ abschnitt_ausgeben() { # index
     if [ "$rc" -eq 0 ]; then
         ok
     else
-        bad "$skript ist fehlgeschlagen (siehe .test-work/$name.log)"
+        bad "$skript is failed (see .test-work/$name.log)"
         grep -aE '^  FAIL' "$WORK/$name.log" | head -12 | sed 's/^/     /'
     fi
     if [ "$ZEIT" = "1" ]; then
@@ -542,7 +542,7 @@ if [ "$FAIL" -eq 0 ]; then
     echo "ALL $PASS SECTIONS PASSED, $ZUSAGEN commitments, 0 failures"
     exit 0
 else
-    echo "$PASS Abschnitte bestanden, $FAIL FEHLGESCHLAGEN ($ZUSAGEN Zusagen)"
+    echo "$PASS sections passed, $FAIL FAILED ($ZUSAGEN assertions)"
     printf '%b\n' "$FAILED"
     exit 1
 fi

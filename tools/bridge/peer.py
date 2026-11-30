@@ -135,7 +135,7 @@ def eine_verbindung(a, ctx, lauscher, say, auftraege, runde):
     try:
         roh, adr = lauscher.accept()
     except socket.timeout:
-        say("KEINE-VERBINDUNG")
+        say("NO-CONNECTION")
         return 1
     say("VERBUNDEN", adr[0])
     roh.settimeout(a.wartezeit)
@@ -172,16 +172,16 @@ def eine_verbindung(a, ctx, lauscher, say, auftraege, runde):
                     Ed25519PublicKey.from_public_bytes(pub).verify(sig, nonce)
                     say("BEWEIS gut")
                 except InvalidSignature:
-                    say("BEWEIS FALSCH")
+                    say("PROOF WRONG")
                     return 1
                 try:
                     Ed25519PublicKey.from_public_bytes(pub).verify(
                         sig, os.urandom(32))
-                    say("GEGENPROBE FALSCH-ANGENOMMEN")
+                    say("COUNTER-PROOF WRONG-ANGENOMMEN")
                 except InvalidSignature:
                     say("GEGENPROBE gut")
             else:
-                say("BEWEIS ungeprueft (python3-cryptography fehlt)")
+                say("PROOF unchecked (python3-cryptography missing)")
 
         if a.kopplung and a.kopplung_web:
             wire_code = hex_von(a.kopplung) if a.kopplung_hex else a.kopplung
@@ -190,7 +190,7 @@ def eine_verbindung(a, ctx, lauscher, say, auftraege, runde):
                 f, _ = d.nachricht()
                 say("KOPPLUNG-WEB", n + 1, " ".join(f[:1]))
                 if f[0] != "hello":
-                    say("KOPPLUNG-WEB-FALSCH", f[0])
+                    say("KOPPLUNG-WEB-WRONG", f[0])
                     return 1
             if a.kopplung_web < 0:
                 say("PAIRING-WEB-END without approval")
@@ -201,10 +201,10 @@ def eine_verbindung(a, ctx, lauscher, say, auftraege, runde):
             f, _ = d.nachricht()
             say("KOPPLUNG", " ".join(f))
             if f[0] == "pair-rejected":
-                say("KOPPLUNG-ABGELEHNT")
+                say("PAIRING-REJECTED")
                 return 0
             if f[0] != "pair" or f[1] != wire_code:
-                say("KOPPLUNG-FALSCH")
+                say("KOPPLUNG-WRONG")
                 return 1
         d.sende(["welcome"])
         say("ANGEMELDET")

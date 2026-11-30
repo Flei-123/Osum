@@ -60,7 +60,7 @@ if bash tools/toolbench/build.sh "$TMPD/b1" desk=yes \
     ok "Kern und Programme gebaut ($(grep -a '^kern ' "$TMPD/b1.log" | head -1))"
     ok "the disk is ready ($(grep -a '^platte ' "$TMPD/b1.log" | head -1))"
 else
-    bad "tools/toolbench/build.sh fehlgeschlagen"
+    bad "tools/toolbench/build.sh failed"
     tail -20 "$TMPD/b1.log"
     exit 1
 fi
@@ -153,7 +153,7 @@ txt = open(sys.argv[1], "rb").read().decode("latin1").splitlines()
 n = max((i for i, z in enumerate(txt)
          if z.startswith("taskmgr: sorted column=0")), default=-1)
 if n < 0:
-    print("keine Sortiermeldung"); raise SystemExit(1)
+    print("no sort message"); raise SystemExit(1)
 groups, r = {}, -1
 for z in txt[n:]:
     m = re.search(r"taskmgr: row r=(\d+) .* grp=(\d+) .* name=(.*)$", z)
@@ -173,7 +173,7 @@ PY
 if [ $? -eq 0 ]; then ok "and the rows are then really in name order ($(cat "$TMPD/sortcheck.txt"))"
 else bad "the order after sorting is wrong: $(cat "$TMPD/sortcheck.txt")"; fi
 
-# ============================================== 6. Beenden beendet wirklich
+# ============================================== 6. quitting really quits
 echo
 echo "== 6. the button really ends a process =="
 has "$S1" "taskmgr: ask pid=" "der Knopf fragt nach, statt sofort zu toeten"
@@ -289,6 +289,6 @@ if [ "$fail" -eq 0 ]; then
     echo "WERKZEUGE: $pass Zusagen, 0 Fehler"
     exit 0
 else
-    echo "WERKZEUGE: $pass bestanden, $fail FEHLGESCHLAGEN"
+    echo "TOOLS: $pass passed, $fail FAILED"
     exit 1
 fi

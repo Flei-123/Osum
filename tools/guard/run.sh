@@ -3,7 +3,7 @@
 #   `arch/x86_64/user.rs`   -> `kernel/arch/x86_64/guard.fi`    SMEP/SMAP in CR4
 #   `kcore/initramfs.rs`    -> `kernel/bootmod.fi`  Boot-Modul + CRC32
 #
-# Verwendung:  bash tools/guard/run.sh
+# Usage:  bash tools/guard/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -73,7 +73,7 @@ for p in $PROGS; do SPEC="$SPEC /bin/$p=$TMPD/$p.elf"; done
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" 4096 $SPEC \
         /d/ "/d/d.txt=$TMPD/d.txt" > "$TMPD/mkfs.log" 2>&1 \
     && ok "mkfs.py built an OFS image of 4096 blocks" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.log" | head -5; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.log" | head -5; }
 CRC=$(python3 -c "import zlib,sys;print('%08x'%zlib.crc32(open(sys.argv[1],'rb').read()))" \
         "$TMPD/disk.img")
 CRCK=$(printf '%x' "0x$CRC")
@@ -84,7 +84,7 @@ ok "the CRC32 of the image on the host: 0x$CRC (the kernel writes 0x$CRCK)"
 cr4bits() { # <logdatei> <maske hex> <erwartet hex> <name>
     local v
     v=$(grep -ao 'guard: cr4=0x[0-9a-f]*' "$1" | head -1 | cut -d= -f2)
-    if [ -z "$v" ]; then bad "$4 -- keine Zeile 'guard: cr4='"; return; fi
+    if [ -z "$v" ]; then bad "$4 -- no line 'guard: cr4='"; return; fi
     if [ $(( v & $2 )) -eq $(( $3 )) ]; then
         ok "$4 (cr4=$v)"
     else
@@ -231,7 +231,7 @@ if [ -f "$TMPD/k1.mb" ]; then
     has "$TMPD/mod1.log" "crc=0x$CRCK  want=0x$CRCK  ok=1" "firnc1: dieselbe Pruefsumme"
     has "$TMPD/mod1.log" "sh: ready, osum" "firnc1: /bin/sh laeuft aus dem Modul"
 else
-    bad "firnc1 hat keinen Kern gebaut"
+    bad "firnc1 built no kernel"
 fi
 
 echo

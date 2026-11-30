@@ -47,8 +47,8 @@ num() { # name wert op erwartet
 between() { # name wert unten oben
     local name=$1 v=$2 lo=$3 hi=$4
     if [ -z "$v" ]; then bad "$name: no number found"; return; fi
-    if [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ]; then ok "$name: $v (erlaubt $lo..$hi)"
-    else bad "$name: $v, erlaubt $lo..$hi"; fi
+    if [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ]; then ok "$name: $v (allowed $lo..$hi)"
+    else bad "$name: $v, allowed $lo..$hi"; fi
 }
 
 value_of()  { grep -a -m1 "^sockt: $2 = " "$1" 2>/dev/null | sed 's/.* = //'; }
@@ -67,9 +67,9 @@ number_in() { # datei name
         | sed -E 's/^const [A-Za-z0-9_]+: u64 = ([0-9]+).*/\1/'
 }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "SOCKOPT: skipped, qemu-system-x86_64 fehlt"
+    echo "SOCKOPT: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -95,7 +95,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     "$cc" kernel/kmain.fi -o "$TMPD/k$s.o" >"$TMPD/e$s" 2>&1 \
         || { bad "firnc$s does not compile the kernel"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/u$s.o" >>"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt uprog.fi nicht"; return 1; }
+        || { bad "firnc$s does not compile uprog.fi"; return 1; }
     ld -n -T "$LDSCRIPT" \
         --defsym=KERNEL_MAIN="_F$s.kernel_main" \
         --defsym=KERNEL_TRAP="_F$s.trap__entry" \
@@ -110,7 +110,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     objcopy -O elf32-i386 "$TMPD/k$s.elf" "$TMPD/k$s.mb" 2>/dev/null
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 \
-            || { bad "firnc$s uebersetzt $p.fi nicht"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
+            || { bad "firnc$s does not compile $p.fi"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>/dev/null \
             || { bad "firnc$s: ld ist an $p gescheitert"; return 1; }
@@ -133,7 +133,7 @@ SPEC="/bin/"
 for p in $PROGS; do SPEC="$SPEC /bin/$p=$TMPD/${p}0.elf"; done
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" $BLOCKS $SPEC > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py built an OFS image with the userland of this round" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 
 run_disk() { # abbild anhang ausgabe
     local copy="$TMPD/live.img"

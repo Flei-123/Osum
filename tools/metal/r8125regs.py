@@ -116,7 +116,7 @@ def main():
             continue
         if l is None:
             error.append("%s (%s) nicht in Linux gefunden" % (unser, lname))
-            print("   %-16s 0x%-6x  %-22s NICHT IN LINUX GEFUNDEN"
+            print("   %-16s 0x%-6x  %-22s NOT FOUND IN LINUX"
                   % (unser, u, lname))
             continue
         gut = (u == l)
@@ -161,7 +161,7 @@ def main():
         for f in error:
             print("   " + f)
         return 1
-    print("ERGEBNIS: nichts widerlegt.")
+    print("RESULT: nothing widerlegt.")
     print("  Six addresses, three access widths and one value agree")
     print("  with the driver that runs on real hardware.")
     print("  This is NOT a measurement -- it is the best substitute there is")

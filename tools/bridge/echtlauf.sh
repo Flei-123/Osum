@@ -7,4 +7,4 @@ rm -f /tmp/echt.log
 rm -f /tmp/bridge2-echt/seriell.txt /tmp/bridge2-echt/server.log
 setsid bash tools/bridge/echtserver.sh > /tmp/echt.log 2>&1 < /dev/null &
 echo $! > /tmp/echt.pid
-echo "gestartet: $!"
+echo "started: $!"

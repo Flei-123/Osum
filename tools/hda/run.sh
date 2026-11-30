@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/hda/run.sh
+# Usage:  bash tools/hda/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -46,17 +46,17 @@ bash tools/build-kernel.sh "$TMPD/ks.mb" --gui off > "$TMPD/builds.txt" 2>&1 \
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
 for p in $PROGS; do
     "$FIRNC" -o "$TMPD/$p.o" "kernel/user/$p.fi" > "$TMPD/$p.log" 2>&1 || {
-        bad "$p uebersetzt nicht"; sed 's/^/        /' "$TMPD/$p.log"; continue; }
+        bad "$p does not compile"; sed 's/^/        /' "$TMPD/$p.log"; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2> >(grep -vE \
-        'GNU-stack|deprecated|RWX' >&2) || bad "$p bindet nicht"
+        'GNU-stack|deprecated|RWX' >&2) || bad "$p does not link"
 done
 [ -f "$TMPD/play.elf" ] && ok "/bin/play gebaut ($(stat -c%s "$TMPD/play.elf") Oktette)" \
-                        || bad "/bin/play fehlt"
+                        || bad "/bin/play missing"
 
 bash tools/hda/mkmedia.sh "$TMPD/m" > "$TMPD/media.txt" 2>&1
 [ -s "$TMPD/m/ton.wav" ] && ok "Testdateien gebaut (ton.wav $(stat -c%s "$TMPD/m/ton.wav") Oktette)" \
-                        || bad "Testdateien fehlen"
+                        || bad "test files missing"
 MP3DA=0
 [ -s "$TMPD/m/ton.mp3" ] && MP3DA=1
 
@@ -247,7 +247,7 @@ num "ZUSAGE (e): die Buchfuehrung faengt bei null an (geschrieben)" \
     "$(val "$TMPD/close.txt" cls_written)" eq 0
 num "ZUSAGE (e): und die Position auch" "$(val "$TMPD/close.txt" cls_npos)" eq 0
 
-echo "== 8. GEGENPROBEN: Lautstaerke, Vektor, der andere Treiber =="
+echo "== 8. COUNTER-PROOFS: volume, vector, the other driver =="
 rc=$(lauf nomix "osum nokbd nosched noproc nofs audio audnomix audsine audsay" "$HDADEV")
 same "GEGENPROBE audnomix endet sauber" 21 "$rc"
 num "geschrieben wurde trotzdem" "$(val "$TMPD/nomix.txt" written)" eq "$WANT48"

@@ -66,7 +66,7 @@ def run_dir(out, tag):
 
 def selftest():
     good = "wlib: text win=3 kind=2 x=10 base=20 fg=1 bg=2 tw=50 ax=0 ay=0 t=Apply\n" * 50
-    bad = good + "wlib: text win=3 kind=2 x=10 base=20 fg=1 bg=2 tw=50 ax=0 ay=0 ow=90 bw=50 t=Uebernehmen\n"
+    bad = good + "wlib: text win=3 kind=2 x=10 base=20 fg=1 bg=2 tw=50 ax=0 ay=0 ow=90 bw=50 t=Apply\n"
     data = good + "wlib: text win=3 kind=1 x=10 base=20 fg=1 bg=2 tw=50 ax=0 ay=0 ow=300 bw=50 t=/home/user/a/very/long/path.txt\n"
     s, c = scan(good)
     check(s == 50 and not c, "selftest: a clean log has no shortened text")

@@ -11,7 +11,7 @@ from collections import Counter
 try:
     from PIL import Image
 except ImportError:
-    print("PIL fehlt: pip3 install pillow", file=sys.stderr)
+    print("PIL missing: pip3 install pillow", file=sys.stderr)
     sys.exit(2)
 
 
@@ -105,7 +105,7 @@ def main():
     bilder = sys.argv[3:]
     ramp = read_schema(scheme)
     if not ramp:
-        print(f"kein Schema gelesen: {scheme}")
+        print(f"no scheme read: {scheme}")
         return 2
 
     print(f"== FARBTON GEGEN {scheme}.scheme ({mode}) ==")
@@ -151,7 +151,7 @@ def main():
     print("== DER AKZENT ==")
     soll = ramp.get("accent")
     if soll:
-        print(f"  Schema sagt: RGB{soll}")
+        print(f"  scheme says: RGB{soll}")
         for b in bilder:
             im = Image.open(b).convert("RGB")
             px = im.load()
@@ -193,7 +193,7 @@ def main():
     vertauscht += BEFUND["vertauscht"]
     print()
     if vertauscht:
-        print(f"FARBTON FEHLGESCHLAGEN: {vertauscht}x R und B vertauscht.")
+        print(f"HUE FAILED: {vertauscht}x R and B swapped.")
         print("That is the bug from round 31: paint/canvas.fi stores R,G,B,A")
         print("in that order, wlibc.px writes a u32 (so B,G,R,A on x86). Both")
         print("paint into the same area. The conversion happens in")

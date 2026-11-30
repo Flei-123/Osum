@@ -26,7 +26,7 @@ PROGS="sh ls cat echo sleep presence freunde desktop taskbar"
 
 echo "== 1. bauen =="
 . tools/lib/firnenv.sh
-[ -x "$FIRNC" ] || { echo "PRAESENZ: firnc0 fehlt"; exit 1; }
+[ -x "$FIRNC" ] || { echo "PRESENCE: firnc0 missing"; exit 1; }
 
 mkdir -p "$TMPD/bin"
 if bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1; then
@@ -34,8 +34,8 @@ if bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1; then
 else
     bad "firnc0 does not build the programs"; sed 's/^/        /' "$TMPD/b.txt" | head -12
 fi
-[ -f "$TMPD/bin/presence.elf" ] && ok "/bin/presence ist da" || bad "/bin/presence fehlt"
-[ -f "$TMPD/bin/freunde.elf" ] && ok "/bin/freunde ist da" || bad "/bin/freunde fehlt"
+[ -f "$TMPD/bin/presence.elf" ] && ok "/bin/presence ist da" || bad "/bin/presence missing"
+[ -f "$TMPD/bin/freunde.elf" ] && ok "/bin/freunde ist da" || bad "/bin/freunde missing"
 note "/bin/presence: $(stat -c%s "$TMPD/bin/presence.elf" 2>/dev/null) Oktette, /bin/freunde: $(stat -c%s "$TMPD/bin/freunde.elf" 2>/dev/null)"
 
 if ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1; then
@@ -46,7 +46,7 @@ fi
 
 # ---------------------------------------------------------------- QEMU
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "PRAESENZ: uebersprungen, qemu fehlt"; echo "PRAESENZ: $pass passed, $fail failed"; exit 0; }
+    echo "PRESENCE: skipped, qemu missing"; echo "PRAESENZ: $pass passed, $fail failed"; exit 0; }
 
 geraet() { # <abbild> <skript> [etcverz]
     local img=$1 skript=$2 ed=${3:-}
@@ -98,7 +98,7 @@ hasnot "$TMPD/o2.klar" "presence: the bus says no" "kein abgelehnter Ruf"
 hasnot "$TMPD/o2.klar" "PANIK" "keine Panik im Gast"
 
 # =====================================================================
-echo "== 3. UNSICHTBAR: es geht wirklich nichts hinaus =="
+echo "== 3. INVISIBLE: nothing really goes out =="
 cat > "$TMPD/s3.sh" <<'EOS'
 presence service 8000 &
 presence set certus GEHEIMTEXT4711

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/caps/run.sh
+# Usage:  bash tools/caps/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -81,9 +81,9 @@ for stage in 0 1; do
         klartext=${ZUSAGEN[$((i+1))]}
         i=$((i+2))
         if grep -qaF "[ ok ] $schluessel" "$OUT"; then
-            ok "firnc$stage: $klartext ($schluessel)"
+            ok "firnc$stage: $klartext ($key)"
         else
-            bad "firnc$stage: $klartext ($schluessel)"
+            bad "firnc$stage: $klartext ($key)"
             grep -aF "$schluessel" "$OUT" | sed 's/^/        /' | head -2
         fi
     done

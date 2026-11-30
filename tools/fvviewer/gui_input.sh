@@ -12,7 +12,7 @@
 #   3. keyboard  letters, shift, AltGr (@ { [ ] } \ | euro), umlauts, Ctrl+C/V/A, Alt+Tab, named keys, key repeat
 #   4. clipboard guest -> host and host -> guest: ASCII, unicode, text over the size limit (cut at a character)
 #   5. reconnect host killed -> 1, 2 s ... back live; 6 tries (1 2 4 8 16 30 s) -> give up + "Wiederholen";
-#                "Abbrechen" during the countdown; wrong password after "Trennen" never reconnects
+#                "Cancel" during the countdown; wrong password after "Disconnect" never reconnects
 # Env: GUI_BUILD=<dir> keeps the build cache, GUI_RES (default 1280x800), GUI_KEEP=<dir> keeps the artefacts.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -139,7 +139,7 @@ warte 3
 klickauf fvrectretry
 warteauf 'fvviewer: state live' || 120
 warte 4
-# ---- R3: "Abbrechen" in the countdown, then "Wiederholen"
+# ---- R3: "Cancel" in the countdown, then "Retry"
 marke 'fvviewer: reconnect cancelled'
 extern $TH host-kill
 # the 16 s wait of try 5 leaves time for the (slow, loaded) click; the 8 s wait of try 4 was too short

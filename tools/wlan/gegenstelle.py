@@ -225,7 +225,7 @@ def header_len(hdr):
             l += 6
         if qos:
             l += 2
-    # "streng geordnet" und fuegt nichts hinzu.
+    # "strictly ordered" and adds nothing.
     if fc & 0x8000:
         if typ == 0 or (typ == 2 and qos):
             l += 4
@@ -466,7 +466,7 @@ def selbsttest(file_path):
 # =====================================================================
 #
 #
-# keine teilt.
+# nobody shares.
 
 
 def ip2i(s):
@@ -567,7 +567,7 @@ def datenkopf(bssid, target, source, fromds=True, seq=0,
     # GESENDET WIRD.
     #
     #
-    # nicht gibt.
+    # does not exist.
     fc = 0x0208 if fromds else 0x0108
     if geschuetzt:
         fc |= 0x4000

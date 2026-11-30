@@ -11,7 +11,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
 for t in qemu-system-x86_64 python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "VERGLEICH: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "COMPARE: skipped, $t missing"; exit 0; }
 done
 
 if [ ! -f "$W/k.mb" ] || [ -n "${VERGLEICH_BAU:-}" ]; then
@@ -20,7 +20,7 @@ if [ ! -f "$W/k.mb" ] || [ -n "${VERGLEICH_BAU:-}" ]; then
 fi
 K="$W/k.mb"
 
-cat > "$W/rechte.conf" <<'CONF'
+cat > "$W/permissions.conf" <<'CONF'
 server         = 10.9.0.1:8443
 servername     = jarvis.test
 roots        = /etc/ssl/roots.pem
@@ -41,7 +41,7 @@ CONF
 SPEC="/bin/ /etc/ /etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/"
 for p in sh ls cat echo chmod sleep jsig jarvisctl; do SPEC="$SPEC /bin/$p=$W/$p.elf"; done
 SPEC="$SPEC /bin/jarvisd=$W/jarvisd.elf"
-SPEC="$SPEC /etc/jarvis/permissions.conf=$W/rechte.conf /etc/ssl/roots.pem=$W/leer.pem"
+SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf /etc/ssl/roots.pem=$W/leer.pem"
 bash tools/mkfsfi/mkfs.sh build "$W/probe.img" 131072 $SPEC --v3 >"$W/mkfs.txt" 2>&1 || {
     echo "VERGLEICH: mkfs gescheitert"; tail -4 "$W/mkfs.txt"; exit 1; }
 cp "$W/probe.img" "$W/live.img"
@@ -111,7 +111,7 @@ if [ -s "$W/eins.ppm" ] && [ -s "$W/zwei.ppm" ]; then
     python3 tools/bridge/findbrand.py "$W/eins.ppm" "$W/zwei.ppm" \
         > "$W/marke.txt" 2>&1
     cat "$W/marke.txt" | sed 's/^/        /'
-    grep -qa "^MARKE-GEFUNDEN" "$W/marke.txt" \
+    grep -qa "^BRAND-FOUND" "$W/marke.txt" \
         && ok "the new text line is in the SECOND image and missing in the first" \
         || bad "the new text line cannot be found in the second image"
 fi

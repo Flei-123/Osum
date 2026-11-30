@@ -5,8 +5,8 @@
 #   redcheck.sh GATE LOGFILE EXITCODE        GATE = e.g. pci/run  (tools/pci/run.sh)
 #   redcheck.sh --list                        print the baseline as a table
 #
-# Reads the log of a gate run, finds the failure lines (FAIL / NEIN / FEHL /
-# FEHLGESCHLAGEN / ROT / FEHLER, with or without colour codes), matches each one
+# Reads the log of a gate run, finds the failure lines (FAIL / FAILED / NEIN / FAIL /
+# FAILED / ROT / FEHLER, with or without colour codes), matches each one
 # against tools/qa/expected-red.txt and prints:
 #   expected red : <line>   (reason)
 #   NEW red      : <line>
@@ -37,8 +37,8 @@ new=0; exp=0
 declare -A FIRED=()
 # strip colour codes, then take the failure lines
 mapfile -t FAILS < <(sed -E 's/\x1b\[[0-9;]*m//g' "$LOG" | \
-    grep -aE '^[[:space:]]*(FAIL|NEIN|FEHL|FEHLGESCHLAGEN|ROT|FEHLER)([[:space:]:]|$)' | \
-    sed -E 's/^[[:space:]]*(FAIL|NEIN|FEHLGESCHLAGEN|FEHLER|FEHL|ROT):?[[:space:]]*//')
+    grep -aE '^[[:space:]]*(FAIL|FAILED|NEIN|FEHL|FEHLGESCHLAGEN|ROT|FEHLER)([[:space:]:]|$)' | \
+    sed -E 's/^[[:space:]]*(FAILED|FAIL|NEIN|FEHLGESCHLAGEN|FEHLER|FEHL|ROT):?[[:space:]]*//')
 mapfile -t ENT < <(baseline | awk -F'\t' -v g="$GATE" '$1==g')
 
 has_star=""; star_reason=""

@@ -29,7 +29,7 @@ for fn in rate_aus rate_an append_amount zehntel_an; do
     a=$(rumpf <(bash tools/structure/catprog.sh kernel/user/settings.fi) "$fn")
     b=$(rumpf tools/netzui/logik.fi "$fn")
     if [ -z "$a" ]; then
-        bad "$fn: in kernel/user/settings.fi nicht gefunden"
+        bad "$fn: in kernel/user/settings.fi not found"
     elif [ "$a" = "$b" ]; then
         ok "$fn is the same character for character in both files"
     else
@@ -42,7 +42,7 @@ for fn in glatt_ein glatt_tx glatt_rx; do
     a=$(rumpf <(bash tools/structure/catprog.sh kernel/user/settings.fi) "$fn")
     b=$(rumpf tools/netzui/logik.fi "$fn")
     if [ "$a" = "$b" ] && [ -n "$a" ]; then
-        ok "$fn ist in beiden Dateien dieselbe"
+        ok "$fn is the same in both files"
     else
         bad "$fn ist auseinandergelaufen"
     fi
@@ -83,7 +83,7 @@ if "$FIRNC" -c --profile=app kernel/user/settings.fi -o "$TMPD/settings.o" \
         > "$TMPD/set.log" 2>&1; then
     ok "kernel/user/settings.fi uebersetzt"
 else
-    bad "kernel/user/settings.fi uebersetzt NICHT"
+    bad "kernel/user/settings.fi does not compile"
     sed 's/^/        /' "$TMPD/set.log" | head -15
 fi
 

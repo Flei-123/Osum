@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/oom/run.sh [--shots <verzeichnis>]
+# Usage:  bash tools/oom/run.sh [--shots <directory>]
 set -u
 
 . tools/lib/qemu.sh
@@ -178,7 +178,7 @@ for p in $PROGS; do
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$TMPD/$p.o" \
         > "$TMPD/e$p" 2>&1 || {
-        bad "firnc uebersetzt $p.fi nicht"; sed 's/^/        /' "$TMPD/e$p" | head -5
+        bad "firnc does not compile $p.fi"; sed 's/^/        /' "$TMPD/e$p" | head -5
         BUILT=0; continue; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
         -o "$TMPD/$p.elf" $UCRT "$TMPD/$p.o" 2>"$TMPD/ld.err" || {

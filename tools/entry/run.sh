@@ -27,7 +27,7 @@ has() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 hasnot() { grep -qaF "$2" "$1" && bad "$3 -- '$2' steht da und darf nicht" || ok "$3"; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "EINSPRUNG: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "ENTRY: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 . tools/lib/firnenv.sh
@@ -48,17 +48,17 @@ SYSRET_ADDR=$(objdump -d "$TMPD/k0.mb.elf" 2>/dev/null \
 if [ -n "$SYSRET_ADDR" ]; then
     ok "enter_user_task ends in sysretq at $SYSRET_ADDR (Justin's RIP was 0x10049c)"
 else
-    bad "kein sysretq in enter_user_task gefunden"
+    bad "no sysretq in enter_user_task found"
 fi
 
 PROGS="desktop taskbar settings launcher dhcp explorer widgetdemo locate sh echo ls cat edit"
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s uebersetzt nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s does not compile"
 rc=0
 for p in $PROGS; do
     UPROF=""; UCRT="$TMPD/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$TMPD/$p.o" > "$TMPD/e$p" 2>&1 || {
-        bad "firnc uebersetzt $p.fi nicht"; sed 's/^/        /' "$TMPD/e$p" | head -6; rc=1; continue; }
+        bad "firnc does not compile $p.fi"; sed 's/^/        /' "$TMPD/e$p" | head -6; rc=1; continue; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
         -o "$TMPD/$p.elf" $UCRT "$TMPD/$p.o" 2>"$TMPD/ld.err" \
         || { bad "ld scheitert an $p"; rc=1; continue; }
@@ -67,7 +67,7 @@ done
 [ $rc = 0 ] && ok "$(echo $PROGS | wc -w) Programme gebaut"
 
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
-    && ok "Verzeichnisbaum gebaut" || bad "tools/k15/tree.py fehlgeschlagen"
+    && ok "Verzeichnisbaum gebaut" || bad "tools/k15/tree.py failed"
 
 printf '# taskbar.conf\nedge=bottom\nheight=40\nwidth=100\nautohide=0\nontop=1\n' > "$TMPD/tb.conf"
 ARGS=(build "$TMPD/disk.img" 32768 /lib/
@@ -80,7 +80,7 @@ while read -r z; do ARGS+=("$z"); done < "$TMPD/baum/liste"
 if bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$TMPD/mkfs.txt" 2>&1; then
     ok "Abbild gebaut"
 else
-    bad "mkfs.py fehlgeschlagen"
+    bad "mkfs.py failed"
     sed 's/^/        /' "$TMPD/mkfs.txt" | head -5
     echo
     echo "ENTRY: $pass passed, $fail failed (aborted without image)"

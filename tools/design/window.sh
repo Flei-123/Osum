@@ -21,20 +21,20 @@ echo "== bauen =="
     || { echo "FAIL: the kernel does not build"; tail -25 "$BUILDD/k.log"; exit 1; }
 echo "kernel $(stat -c%s "$BUILDD/k0.mb") Oktette"
 
-WURZEL=${WURZEL:-}
-if [ -z "$WURZEL" ]; then
-    WURZEL=$(ls -t /tmp/*/disk.img 2>/dev/null | head -1 || true)
+ROOT_IMG=${ROOT_IMG:-}
+if [ -z "$ROOT_IMG" ]; then
+    ROOT_IMG=$(ls -t /tmp/*/disk.img 2>/dev/null | head -1 || true)
 fi
-if [ ! -s "$WURZEL" ]; then
-    echo "FEHLGESCHLAGEN: keine Wurzelplatte gefunden"
+if [ ! -s "$ROOT_IMG" ]; then
+    echo "FAILED: no root disk found"
     echo "  einmal 'bash tools/design/capture.sh' laufen lassen,"
-    echo "  or set WURZEL=/path/to/disk.img"
+    echo "  or set ROOT_IMG=/path/to/disk.img"
     exit 1
 fi
-echo "platte $WURZEL ($(stat -c%s "$WURZEL") Oktette)"
+echo "platte $ROOT_IMG ($(stat -c%s "$ROOT_IMG") Oktette)"
 
 rm -rf "$W"; mkdir -p "$W"
-cp "$WURZEL" "$W/disk.img"
+cp "$ROOT_IMG" "$W/disk.img"
 
 # ------------------------------------------------------ 2. Drehbuch
 cp tools/design/window.txt "$W/drehbuch.txt"

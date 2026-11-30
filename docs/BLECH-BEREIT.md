@@ -286,7 +286,7 @@ aus `tools/install/build.sh`.
 | `/etc/ota.conf` | `quelle=https://store.fleitec.com/osum/aktuell`, **`auto=true`** (seit 02.10.2026, Entscheidung des Boss; abschaltbar in Einstellungen → Updates) |
 | `/system/schluessel.pub` | der Schlüssel der Auslieferung, 32 Oktette |
 | `/system/FASSUNG`, `/system/SCHLUESSELGEN` | je neun Oktette fester Breite |
-| `/etc/jarvis/rechte.conf` | die Rechteliste — **ab Werk ist alles aus** |
+| `/etc/jarvis/permissions.conf` | die Rechteliste — **ab Werk ist alles aus** |
 
 Zwei Vorgaben sind ausdrücklich so gewählt und stehen so im Bauskript:
 **`auto=true`** (seit 02.10.2026 — Entscheidung des Boss: das Abbild sucht,

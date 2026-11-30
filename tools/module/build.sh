@@ -28,7 +28,7 @@ if [[ $STUFE == 0 ]]; then
 else
     FIRNC=$FIRNC1
 fi
-[[ -x $FIRNC ]] || { echo "Uebersetzer fehlt: $FIRNC" >&2; exit 1; }
+[[ -x $FIRNC ]] || { echo "compiler missing: $FIRNC" >&2; exit 1; }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

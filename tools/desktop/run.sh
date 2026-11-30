@@ -38,7 +38,7 @@
 #
 #   4. THE SETTINGS ARE REALLY CLICKED. The drop-down on the page
 #      "Darstellung" is opened with a click, the row "right" is taken
-#      with a click, "Uebernehmen" is pressed -- and then the taskbar,
+#      with a click, "Apply" is pressed -- and then the taskbar,
 #      a different process, moves. Nothing is passed between them but
 #      /etc/taskbar.conf.
 #

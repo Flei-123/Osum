@@ -9,7 +9,7 @@ TMPD=$(mktemp -d); trap 'rm -rf "$TMPD"' EXIT
 as --64 -o "$TMPD/hostcrt.o" tools/k11/hostcrt.s 2>/dev/null || { echo "as hostcrt FAIL"; exit 1; }
 "$FIRNC" -c -o "$TMPD/fas.o" kernel/user/fas.fi >"$TMPD/fas.err" 2>&1 \
  && ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start -o "$TMPD/fas" "$TMPD/hostcrt.o" "$TMPD/fas.o" 2>/dev/null \
- || { echo "fas baut nicht:"; head -5 "$TMPD/fas.err"; exit 1; }
+ || { echo "fas does not build:"; head -5 "$TMPD/fas.err"; exit 1; }
 FAS="$TMPD/fas"
 mkdir -p "$TMPD/s"
 PROGS=""
@@ -40,4 +40,4 @@ done
 echo "PROGRAMME_GESAMT=$ANZ"
 echo "PROFILE_APP=$appzahl"
 echo "GEBUNDEN=$gebaut"
-echo "NICHT:$nichtgebaut"
+echo "NOT:$nichtgebaut"

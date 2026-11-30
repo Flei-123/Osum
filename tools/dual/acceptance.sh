@@ -12,11 +12,11 @@ mkdir -p "$OUT"
 
 ok=0; bad=0
 ok()  { printf '  [ ok ] %s\n' "$*"; ok=$((ok+1)); }
-bad() { printf '  [FEHL] %s\n' "$*"; bad=$((bad+1)); }
+bad() { printf '  [FAIL] %s\n' "$*"; bad=$((bad+1)); }
 titel() { printf '\n=== %s\n' "$*"; }
 
-[ -f "$BAU/osum.mb" ]  || { echo "== $BAU/osum.mb fehlt"  >&2; exit 1; }
-[ -f "$BAU/root.img" ] || { echo "== $BAU/root.img fehlt" >&2; exit 1; }
+[ -f "$BAU/osum.mb" ]  || { echo "== $BAU/osum.mb missing"  >&2; exit 1; }
+[ -f "$BAU/root.img" ] || { echo "== $BAU/root.img missing" >&2; exit 1; }
 
 read_layout() {
     local img=$1 end
@@ -133,7 +133,7 @@ sgdisk -v "$OUT/platte.img" > "$OUT/gpt-pruef.txt" 2>&1
 sgdisk -p "$OUT/platte.img" > "$OUT/gpt-nachher.txt" 2>&1
 sed 's/^/        /' "$OUT/gpt-nachher.txt" | tail -8
 if grep -qi 'No problems found' "$OUT/gpt-pruef.txt"; then
-    ok "sgdisk sagt: No problems found (beide Koepfe, beide CRC32)"
+    ok "sgdisk says: No problems found (both headers, both CRC32)"
 else
     bad "sgdisk complains about the table:"
     sed 's/^/          /' "$OUT/gpt-pruef.txt" | head -8
@@ -143,7 +143,7 @@ n=$(grep -cE '^ +[0-9]+ +[0-9]+' "$OUT/gpt-nachher.txt" || true)
     || bad "the table has only ${n:-0} partitions"
 grep -qi 'OSUM' "$OUT/gpt-nachher.txt" \
     && ok "the new partition is named OSUM" \
-    || bad "keine Partition namens OSUM"
+    || bad "no partition named OSUM"
 
 python3 tools/dual/tafelpruef.py "$OUT/platte.img" > "$OUT/tafelpruef.txt" 2>&1
 TPRC=$?

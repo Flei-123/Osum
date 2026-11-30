@@ -12,9 +12,9 @@ export FIRNLIB="$ROOT/lib"
 OUT=${1:?"Aufruf: cputab.sh <OUT eines ota/run.sh-Laufes>"}
 [ -d "$OUT" ] || { echo "$OUT does not exist"; exit 1; }
 [ -f "$OUT/basis.img" ] || {
-    echo "$OUT/basis.img fehlt -- erst tools/ota/run.sh laufen lassen"; exit 1; }
-[ -f "$OUT/certs/srv.pem" ] || { echo "$OUT/certs fehlt"; exit 1; }
-[ -d "$OUT/netz2" ] || { echo "$OUT/netz2 fehlt"; exit 1; }
+    echo "$OUT/basis.img missing -- first tools/ota/run.sh run"; exit 1; }
+[ -f "$OUT/certs/srv.pem" ] || { echo "$OUT/certs missing"; exit 1; }
+[ -d "$OUT/netz2" ] || { echo "$OUT/netz2 missing"; exit 1; }
 [ -f tools/ota/server.py ] || {
     echo "tools/ota/ missing -- this script needs the branch 'ota'"; exit 1; }
 
@@ -53,7 +53,7 @@ printf '%s\n' "-----------------------------------------------------------------
 
 start() { # <name> <skript>
     cp -f "$OUT/basis.img" "$OUT/ziel.img"
-    dienst || { echo "Gegenstelle startet nicht"; exit 1; }
+    dienst || { echo "peer does not start"; exit 1; }
     OSUM_CPU="$M" OTA_NETZ="$NETZ" OUT="$OUT" \
         bash tools/install/oneshot.sh "$1" platte "$2" 600 > /dev/null 2>&1
     sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/$1.txt" 2>/dev/null

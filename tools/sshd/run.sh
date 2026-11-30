@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/sshd/run.sh
+# Usage:  bash tools/sshd/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/pidkill.sh
@@ -43,9 +43,9 @@ num() { # name wert op erwartet
     else bad "$name: $value, erwartet $op $want"; fi
 }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 for t in qemu-system-x86_64 ssh ssh-keygen ssh-keyscan python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "SSHD: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "SSHD: skipped, $t missing"; exit 0; }
 done
 
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
@@ -90,7 +90,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
         || { bad "firnc$s does not compile the kernel"
              sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/u$s.o" >>"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt uprog.fi nicht"; return 1; }
+        || { bad "firnc$s does not compile uprog.fi"; return 1; }
     ld -n -T "$LDSCRIPT" \
         --defsym=KERNEL_MAIN="_F$s.kernel_main" \
         --defsym=KERNEL_TRAP="_F$s.trap__entry" \
@@ -106,7 +106,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     objcopy -O elf32-i386 "$TMPD/k$s.elf" "$TMPD/k$s.mb" 2>/dev/null
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 \
-            || { bad "firnc$s uebersetzt $p.fi nicht"
+            || { bad "firnc$s does not compile $p.fi"
                  sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>/dev/null \
@@ -174,7 +174,7 @@ DATA="/d/data.txt=$TMPD/data.txt@644:0:0 /d/blob.bin=$TMPD/blob.bin@644:0:0"
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" $BLOCKS \
     $DIRS $SPEC $ETC $AK $DATA > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py builds the image WITH ~/.ssh/authorized_keys" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 bash tools/mkfsfi/mkfs.sh build "$TMPD/nokeys.img" $BLOCKS \
     $DIRS $SPEC $ETC $DATA >/dev/null 2>&1 \
     && ok "and a second one WITHOUT it (the control for section 4)" \
@@ -260,7 +260,7 @@ if [ -s "$TMPD/scan.txt" ]; then
        "$(ssh-keygen -lf "$TMPD/scan.txt" 2>/dev/null | awk '{print $NF}' | tr -d '()')" \
        "ED25519"
 else
-    bad "ssh-keyscan hat nichts bekommen"
+    bad "ssh-keyscan got nothing"
     head -3 "$TMPD/scan.err" | sed 's/^/        /'
 fi
 

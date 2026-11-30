@@ -32,7 +32,7 @@ def main():
 
     s = verbinden(sock)
     if s is None:
-        print("kein Monitor an %s" % sock)
+        print("no Monitor an %s" % sock)
         return 1
     time.sleep(0.2)
     try:

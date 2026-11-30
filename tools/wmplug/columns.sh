@@ -33,18 +33,18 @@ bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/k.log" 2>&1 \
     && ok "Kernel gebaut ($(stat -c%s "$TMPD/k.mb") Oktette)" \
     || { bad "the kernel does not build"; tail -12 "$TMPD/k.log" | sed 's/^/        /'
          echo; echo "SPALTEN: $pass bestanden, $fail gescheitert"; exit 1; }
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s assembliert nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s assembles not"
 PROGS="desktop taskbar launcher calc sh pluguhr plugregel plugpaar wmplug"
 for p in $PROGS; do
     up_build "$FIRNC" "$p" "$TMPD/$p.o" "$TMPD/$p.elf" \
         "$TMPD/crt.o" kernel/user/user.ld 0 "$TMPD/$p.err" || {
-        bad "firnc uebersetzt $p.fi nicht"; head -6 "$TMPD/$p.err" | sed 's/^/        /'
+        bad "firnc does not compile $p.fi"; head -6 "$TMPD/$p.err" | sed 's/^/        /'
         echo; echo "SPALTEN: $pass bestanden, $fail gescheitert"; exit 1; }
 done
 ok "$(echo $PROGS | wc -w) Programme gebaut"
 
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
-    && ok "the directory tree is ready" || bad "tools/k15/tree.py fehlgeschlagen"
+    && ok "the directory tree is ready" || bad "tools/k15/tree.py failed"
 ARGS=(build "$TMPD/disk.img" 32768 /lib/
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" /bin/)
 for p in $PROGS; do
@@ -56,7 +56,7 @@ ARGS+=(/etc/ "/etc/theme=$TMPD/baum/theme"
 while read -r z; do ARGS+=("$z"); done < "$TMPD/baum/liste"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "the image is built" \
-    || { bad "mkfs.py fehlgeschlagen"; head -5 "$TMPD/mkfs.txt" | sed 's/^/        /'; }
+    || { bad "mkfs.py failed"; head -5 "$TMPD/mkfs.txt" | sed 's/^/        /'; }
 
 # ------------------------------------------------------------ 2. laufen
 BASE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs wmplug"

@@ -2,7 +2,7 @@
 #
 # WAS GEMESSEN WIRD:
 #
-# Verwendung:  bash tools/async/run.sh
+# Usage:  bash tools/async/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -44,7 +44,7 @@ zusage() { # datei name
     else
         local z
         z=$(grep -a "\] $2" "$1" | head -1 | sed 's/^ *//')
-        bad "Zusage $2 -- ${z:-fehlt ganz}"
+        bad "assertion $2 -- ${z:-missing entirely}"
     fi
 }
 gefallen() { # datei name gegenprobe -- sie MUSS fallen
@@ -53,7 +53,7 @@ gefallen() { # datei name gegenprobe -- sie MUSS fallen
 }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "ASYNC: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "ASYNC: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -71,7 +71,7 @@ for f in kernel/sys/sys.fi lib/libc/kcall.fi; do
         rest=$(printf '%s\n' "$namen" | grep -vc '_BASE$\|_MAXNR$\|^SYS_MARK$\|^SYS_LEAVE$')
         [ "$rest" -gt 1 ] && echt="$echt $n"
     done
-    [ -z "$echt" ] && ok "$f: keine Aufrufnummer doppelt vergeben" \
+    [ -z "$echt" ] && ok "$f: no call number assigned twice" \
                    || bad "$f: doppelte Aufrufnummern:$echt"
 done
 
@@ -111,7 +111,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     "$cc" kernel/kmain.fi -o "$TMPD/k$s.o" >"$TMPD/e$s" 2>&1 \
         || { bad "firnc$s does not compile the kernel"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/uprog$s.o" >>"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt uprog.fi nicht"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
+        || { bad "firnc$s does not compile uprog.fi"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     ld -n -T "$LDSCRIPT" \
         --defsym=KERNEL_MAIN="_F$s.kernel_main" \
         --defsym=KERNEL_TRAP="_F$s.trap__entry" \
@@ -126,7 +126,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     objcopy -O elf32-i386 "$TMPD/k$s.elf" "$TMPD/k$s.mb" 2>/dev/null
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 \
-            || { bad "firnc$s uebersetzt $p.fi nicht"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
+            || { bad "firnc$s does not compile $p.fi"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>/dev/null \
             || { bad "firnc$s: ld ist an $p gescheitert"; return 1; }
@@ -150,7 +150,7 @@ SPEC="/bin/"
 for p in $PROGS; do SPEC="$SPEC /bin/$p=$TMPD/${p}0.elf"; done
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" $BLOCKS $SPEC > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py built an OFS image with /bin/aiot" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 
 run_kernel() { # abbild anhang ausgabe [weitere qemu-argumente]
     local image=$1 append=$2 out=$3

@@ -730,7 +730,7 @@ def main():
     if A.ctl_dead:
         log('vendor controls dropped=%d' % getattr(d, 'dead_dropped', 0))
     if BT is not None:
-        log('bt violations=%d commands=%d scanning=%d lescanning=%d leenables=%s links=%d' % (BT.violations, len(BT.cmds), int(BT.scanning), int(BT.le_scanning), ','.join(str(v) for v in BT.le_enables), len(BT.links)))
+        log('bt violations=%d commands=%d scanning=%d lescanning=%d leenables=%s conns=%d' % (BT.violations, len(BT.cmds), int(BT.scanning), int(BT.le_scanning), ','.join(str(v) for v in BT.le_enables), len(BT.conns)))
     if VN is not None:
         log('model violations=%d bad_tx=%d' % (VN.violations, VN.bad_tx))
 

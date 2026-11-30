@@ -23,7 +23,7 @@ hat_nicht() { # datei muster beschreibung
 
 echo "== 0. preconditions =="
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "SUSPEND: uebersprungen, qemu-system-x86_64 fehlt"; exit 0; }
+    echo "SUSPEND: skipped, qemu-system-x86_64 missing"; exit 0; }
 ok "qemu is present ($OSUM_QEMU_ACCEL)"
 IASL=0
 if command -v iasl >/dev/null 2>&1; then
@@ -50,7 +50,7 @@ m=$(grep -aE "^const SUSP_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
 if [ -n "$v" ] && [ "$((v))" -eq $((0x110000)) ]; then
     ok "SUSP_OFF = $v -- exactly the allocated start"
 else
-    bad "SUSP_OFF = ${v:-fehlt}, allocated was 0x110000"
+    bad "SUSP_OFF = ${v:-missing}, allocated was 0x110000"
 fi
 if [ -n "$v" ] && [ -n "$m" ] && [ "$((v + m))" -le $((0x113000)) ]; then
     ok "SUSP_OFF+SUSP_MAX = $(printf '0x%X' $((v + m))) stays within 0x113000"
@@ -136,7 +136,7 @@ try:
          {"val":0x1ff00000,"size":0x100000,"filename":out}})
     cmd({"execute":"quit"})
 except Exception as e:
-    print("dump fehlgeschlagen:", e)
+    print("dump failed:", e)
 try: p.wait(timeout=30)
 except Exception: p.kill()
 PY
@@ -294,7 +294,7 @@ if bash tools/usbimg/build.sh "$TMPD/usb" > "$TMPD/usb.txt" 2>&1 \
         bad "the image is only $USZ octets -- that is not a bootable stick"
     fi
 else
-    bad "tools/usbimg/build.sh baut NICHT"
+    bad "tools/usbimg/build.sh does NOT build"
     tail -8 "$TMPD/usb.txt" | sed 's/^/        /'
 fi
 
@@ -327,7 +327,7 @@ sm=$(grep -aE "^const SCHLAF_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
 if [ -n "$sv" ] && [ "$((sv))" -eq $((0x121000)) ]; then
     ok "SCHLAF_OFF = $sv -- exactly the allocated start"
 else
-    bad "SCHLAF_OFF = ${sv:-fehlt}, allocated was 0x121000"
+    bad "SCHLAF_OFF = ${sv:-missing}, allocated was 0x121000"
 fi
 if [ -n "$sv" ] && [ -n "$sm" ] && [ "$((sv + sm))" -le $((0x126000)) ]; then
     ok "SCHLAF_OFF+SCHLAF_MAX = $(printf '0x%X' $((sv + sm))) stays within 0x126000"
@@ -693,7 +693,7 @@ wm=$(grep -aE "^const WACH_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
 if [ -n "$wv" ] && [ "$((wv))" -eq $((0x127000)) ]; then
     ok "WACH_OFF = $wv -- exactly the allocated start"
 else
-    bad "WACH_OFF = ${wv:-fehlt}, allocated was 0x127000"
+    bad "WACH_OFF = ${wv:-missing}, allocated was 0x127000"
 fi
 if [ -n "$wv" ] && [ -n "$wm" ] && [ "$((wv + wm))" -le $((0x12C000)) ]; then
     ok "WACH_OFF+WACH_MAX = $(printf '0x%X' $((wv + wm))) stays within 0x12C000"

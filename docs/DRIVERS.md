@@ -33,10 +33,10 @@ Order of work: ABI 2 symbols, then a thin shim (register/DMA/IRQ access), then p
 - With the switch: a package with a wrong or missing `driver.inf.sig` is accepted and marked `unsigned` (`drvstore: pkg <n> ok unsigned`); the loader accepts an unsigned `.omod` (`module: unsigned accepted (testmode)`); the store prints `drvstore: testmode=on` and `/proc/drivers` carries ` testmode=on` on the store line.
 - Revocation list and the compiled-in floor still apply to modules; ABI, manifest syntax and the file checks stay enforced.
 - Warning display: `kernel/user/testmark.fi` (hosted by the taskbar) shows a small window `Test mode: unsigned drivers on` at the top right while the file says `testmode=1`.
-- Only developers set this: there is no Bridge right for it (`rechte-hp.conf` allows no `install`, `ban`, `remove`, and the file is not in the write list).
+- Only developers set this: there is no Bridge right for it (`permissions-hp.conf` allows no `install`, `ban`, `remove`, and the file is not in the write list).
 - Gates: `tools/drvtest/run.sh` (rejected without switch, accepted with switch, counter-proofs `off` and `testmode=0`), `tools/testmark/run.sh` (watermark with and without the switch).
 
-## 4. Bridge rights HP (`assets/jarvis/rechte-hp.conf`)
+## 4. Bridge rights HP (`assets/jarvis/permissions-hp.conf`)
 
 `/bin/drvctl`: only `list match slots load unload reload`. `/bin/wlanctl`: only `status dump reload`. No `install`, `remove`, `ban`, `aux`. Checked by `tools/hpconf/run.sh`.
 

@@ -21,7 +21,7 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-hat() { grep -qaE "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- fehlt: $2"; }
+hat() { grep -qaE "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- missing: $2"; }
 hatnicht() { grep -qaE "$2" "$1" 2>/dev/null && bad "$3 -- '$2' sollte NICHT da sein" || ok "$3"; }
 letzte() { grep -aoE "$2" "$1" 2>/dev/null | tail -1 | grep -oE '[0-9]+$'; }
 groesste() { grep -aoE "$2" "$1" 2>/dev/null | grep -oE '[0-9]+$' | sort -n | tail -1; }
@@ -34,9 +34,9 @@ fi
 #
 echo "== 1. Quelltext =="
 grep -qE '^const K_DROP: u64 = [0-9]+' kernel/user/fuiapp/host/haxtree.fi \
-    && ok "wlib kennt K_DROP" || bad "wlib kennt kein K_DROP"
+    && ok "wlib kennt K_DROP" || bad "wlib knows no K_DROP"
 grep -qE 'fire\(d, K_DROP, line, w\)' kernel/user/fuiapp/host/haxtree.fi \
-    && ok "on_up feuert K_DROP" || bad "on_up feuert kein K_DROP"
+    && ok "on_up feuert K_DROP" || bad "on_up does not fire K_DROP"
 grep -qE 'fn drop_an\(' kernel/user/fuiapp/host/hlayout.fi \
     && ok "wlib has drop_an (a window registers as a target)" \
     || bad "wlib has no drop_an"
@@ -48,9 +48,9 @@ grep -qE 'fn ablegen\(' <(bash tools/structure/srcview.sh kernel/user/explorer.f
     || bad "the file manager has no drop function"
 grep -qE 'expakt\.paste' <(bash tools/structure/srcview.sh kernel/user/explorer.fi) \
     && ok "dropping goes through expakt.einfuegen (so io.rename)" \
-    || bad "das Ablegen geht an expakt vorbei"
+    || bad "the drop bypasses expakt"
 if grep -qE 'io\.(create|write_all|unlink)\(' <(bash tools/structure/srcview.sh kernel/user/explorer.fi); then
-    bad "explorer.fi fasst Dateien selbst an"
+    bad "explorer.fi touches files itself"
 else
     ok "explorer.fi does not touch any file itself"
 fi
@@ -65,7 +65,7 @@ echo "== 2. bauen =="
 export DESIGNBUILD=${DESIGNBUILD:-$OUT/designbuild}
 bash tools/design/capture.sh "$OUT/bau" nurbau=ja res="$RES" \
     > "$OUT/bau.log" 2>&1 \
-    || { echo "FEHLGESCHLAGEN: der Bau"; tail -20 "$OUT/bau.log"; exit 1; }
+    || { echo "FAILED: the Bau"; tail -20 "$OUT/bau.log"; exit 1; }
 ok "Kern und Programme uebersetzen"
 
 # ======================================================== 3. der Lauf
@@ -106,7 +106,7 @@ dn=$(groesste "$S" 'explorer: drops [0-9]+')
     && ok "Punkt 1: $dn Ablegungen gemeldet" \
     || bad "point 1: only ${dn:-0} drops reported -- expected >= 2"
 
-# ------------------------------------- Punkt 2/5: was die Leitung sagt
+# ------------------------------------- point 2/5: what the wire says
 echo "== 5. points 2 and 5: the deed and the idle time =="
 hat "$S" 'expl: drop /data/alpha\.txt q=/data/bilder' \
     "Punkt 2: alpha.txt wurde auf /data/bilder abgelegt"
@@ -150,7 +150,7 @@ else
             || bad "point 2: alpha.txt is still in /data -- copied instead of moved?"
         # Punkt 3: dieselbe Inode, derselbe Inhalt.
         grep -qE '^inode gleich' "$OUT/platte.txt" \
-            && ok "Punkt 3: dieselbe Inodenummer -- umgehaengt, nicht kopiert" \
+            && ok "point 3: the same inode number -- relinked, not copied" \
             || bad "point 3: the inode number changed"
         grep -qE '^inhalt ok' "$OUT/platte.txt" \
             && ok "point 3: the content is unchanged ('eins')" \
@@ -174,7 +174,7 @@ tar -C "$ROOT" --exclude=./.git --exclude=./docs --exclude=./pruef \
     --exclude=./.gauntlet-shots --exclude=./.clip2-shots -cf - . \
     | tar -C "$GBAUM" -xf -
 if ! grep -qE '^\s*fuiscene\.drop_accept\(true\)' "$GBAUM"/kernel/user/explorer/*.fi; then
-    bad "GEGENPROBE GREIFT NICHT: 'fuiscene.drop_accept(true)' steht gar nicht da"
+    bad "COUNTER-PROOF DOES NOT BITE: 'fuiscene.drop_accept(true)' steht gar nicht da"
 else
     ok "negative test holds: the line 'fuiscene.drop_accept(true)' ist da"
     sed -i 's/^\(\s*\)fuiscene\.drop_accept(true)/\1fuiscene.drop_accept(false)/' \

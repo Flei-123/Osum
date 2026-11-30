@@ -48,5 +48,5 @@ done < <(find kernel -path kernel/user -prune -o -path kernel/app -prune -o \
 if [[ $TROCKEN == 1 ]]; then
     echo "dry run: $ZEILEN lines in $GEAENDERT files would need fixing"
 else
-    echo "gerichtet: $ZEILEN import-Zeilen in $GEAENDERT Dateien"
+    echo "directed: $ZEILEN import lines in $GEAENDERT files"
 fi

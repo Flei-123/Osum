@@ -40,8 +40,8 @@ if bad: print("unknown keys:", ",".join(bad)); sys.exit(1)
 if inp != sys.argv[2]: print("input =", inp); sys.exit(2)
 PY
 }
-chk assets/jarvis/rechte-justin.conf yes && ok "rechte-justin.conf: all keys parsed by jarvisd, input = yes" || bad "rechte-justin.conf (keys or input)"
-chk assets/jarvis/rechte.conf no && ok "rechte.conf (shipped default): all keys parsed, input = no" || bad "rechte.conf (keys or input)"
+chk assets/jarvis/permissions-justin.conf yes && ok "permissions-justin.conf: all keys parsed by jarvisd, input = yes" || bad "permissions-justin.conf (keys or input)"
+chk assets/jarvis/permissions.conf no && ok "permissions.conf (shipped default): all keys parsed, input = no" || bad "permissions.conf (keys or input)"
 grep -q 'IMAGE_PROFILE" = public \] && grep -Eq' tools/usbimg/build.sh && ok "build.sh refuses input = yes in the public profile" || bad "no public guard in build.sh"
 grep -q '^input      = no' tools/usbimg/build.sh && ok "build.sh default permissions: input = no" || bad "build.sh default lacks input = no"
 
@@ -70,8 +70,8 @@ exit
 G
 SPEC="/bin/ /etc/ /etc/jarvis/ /var/ /var/jarvis/ /t/"
 for p in sh ls cat echo jarvisctl; do SPEC="$SPEC /bin/$p=$W/b/$p.elf"; done
-cp assets/jarvis/rechte-justin.conf "$W/rechte.conf"
-SPEC="$SPEC /etc/jarvis/permissions.conf=$W/rechte.conf /t/g.sh=$W/g.sh"
+cp assets/jarvis/permissions-justin.conf "$W/permissions.conf"
+SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf /t/g.sh=$W/g.sh"
 bash tools/mkfsfi/mkfs.sh build "$W/v.img" 16384 $SPEC > "$W/mkfs.txt" 2>&1 || { bad "mkfs"; tail -3 "$W/mkfs.txt"; }
 timeout 150 qemu-system-x86_64 "${ACC[@]}" -kernel "$W/b/k.mb" -m 256 \
     -append "osum nokbd nosched noproc nofs noring3 gfx fbres=1280x800 script=sh /t/g.sh;exit" \

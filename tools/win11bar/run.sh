@@ -143,7 +143,7 @@ mach "$T/b2" tbconf="$T/win11b.conf" accel=$ACC uitrace=yes mode=dark scheme=nig
 P2=$!
 wait $P1 $P2
 B1="$T/b1/serial.txt"; B2="$T/b2/serial.txt"
-grep -aq 'taskbar: pin starte /apps/explorer.osp/start' "$B1" && ok "a click on the pin starts the program" || bad "the pin did not start the program"
+grep -aq 'taskbar: pin start /apps/explorer.osp/start' "$B1" && ok "a click on the pin starts the program" || bad "the pin did not start the program"
 grep -aqE 'taskbar: badge txt=1 n=1 ' "$B1" && ok "the running pinned program carries a count (badges=1: one window is enough)" || bad "no count on the pin"
 grep -aq 'taskbar: badge' "$B0" && bad "a count before anything runs" || ok "no count while nothing of it runs"
 grep -aq 'taskbar: click .* hits=chevron' "$B2" && grep -aqE 'taskbar: chevron .* open=1' "$B2" && ok "a click on the chevron opens the tray (open=0 -> open=1)" || bad "the chevron did not open"
@@ -197,10 +197,10 @@ PG3=$!
 wait $PG1 $PG2 $PG3
 G3="$T/g3/serial.txt"
 G1="$T/g1/serial.txt"; G2="$T/g2/serial.txt"
-grep -aE '^taskbar: (pille|sym btn=|pin starte|click )' "$G1" | tail -8 | sed 's/^/        g1 /'
+grep -aE '^taskbar: (pill|sym btn=|pin start|click )' "$G1" | tail -8 | sed 's/^/        g1 /'
 python3 -I "$PROP" "$G1" 1 28 > "$T/g1.res" 2>&1 && ok "48 px bar: every proportion matches Windows 11" || { bad "48 px bar proportions"; sed 's/^/        /' "$T/g1.res"; }
 python3 -I "$PROP" "$G2" 1 0 > "$T/g2.res" 2>&1 && ok "40 px bar: icon ratio, pill and gap keep the Windows 11 proportions" || { bad "40 px bar proportions"; sed 's/^/        /' "$T/g2.res"; }
-python3 -I "$PROP" "$G3" 2 0 > "$T/g3.res" 2>&1 && ok "scale 2, light: icon ratio, pill and gap scale with the bar" || { bad "scale 2 proportions"; sed 's/^/        /' "$T/g3.res"; grep -aE '^taskbar: (pille|sym btn=|geom)' "$G3" | tail -3 | sed 's/^/        g3 /'; }
+python3 -I "$PROP" "$G3" 2 0 > "$T/g3.res" 2>&1 && ok "scale 2, light: icon ratio, pill and gap scale with the bar" || { bad "scale 2 proportions"; sed 's/^/        /' "$T/g3.res"; grep -aE '^taskbar: (pill|sym btn=|geom)' "$G3" | tail -3 | sed 's/^/        g3 /'; }
 nres=$(grep -ac '^OK' "$T/g1.res")
 [ "$nres" -ge 5 ] && ok "the 48 px run was measured ($nres checks)" || bad "too few proportion checks ($nres)"
 if [ -n "${OLDROOT:-}" ]; then

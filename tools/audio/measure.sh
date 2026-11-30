@@ -23,10 +23,10 @@ bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/build.txt" 2>&1 \
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
 for p in $PROGS; do
     "$FIRNC" -o "$TMPD/$p.o" "kernel/user/$p.fi" > "$TMPD/$p.log" 2>&1 || {
-        echo "$p uebersetzt nicht"; tail -20 "$TMPD/$p.log"; exit 1; }
+        echo "$p does not compile"; tail -20 "$TMPD/$p.log"; exit 1; }
     ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2> >(grep -vE \
-        'GNU-stack|deprecated|RWX' >&2) || { echo "$p bindet nicht"; exit 1; }
+        'GNU-stack|deprecated|RWX' >&2) || { echo "$p does not link"; exit 1; }
 done
 bash tools/hda/mkmedia.sh "$TMPD/m" > "$TMPD/media.txt" 2>&1
 SPEC="/bin/"
@@ -52,7 +52,7 @@ timeout 600 $QEMU_X86 -kernel "$TMPD/k.mb" -m 512 -smp "$SMP" \
     $DISKARG \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 echo "  Rueckgabe: $?"
-echo "-- was /bin/play sagt ------------------------------------------"
+echo "-- was /bin/play says ------------------------------------------"
 sed -n '/art:/,$p' "$TMPD/out.txt" | sed 's/^/  /' | head -40
 echo "-- what came out of the device --------------------------------------"
 if [ -s "$TMPD/out.wav" ]; then

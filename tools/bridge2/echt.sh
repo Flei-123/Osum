@@ -3,7 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 W=${BRUECKE_W:-/tmp/bruecke-echt}
 ZIEL=${BRUECKE_ZIEL:-https://store.fleitec.com}
-SCHLUESSEL=${BRUECKE_KEY:-/srv/bruecke/verwalter.key}
+KEY_FILE=${BRUECKE_KEY:-/srv/bruecke/verwalter.key}
 rm -rf "$W"; mkdir -p "$W"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -14,12 +14,12 @@ try: print(json.load(sys.stdin).get('$1',''))
 except Exception: print('')"; }
 
 for t in curl python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "BRUECKE: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "BRIDGE: skipped, $t missing"; exit 0; }
 done
 python3 -c 'import cryptography' 2>/dev/null || {
-    echo "BRUECKE: uebersprungen, python-cryptography fehlt"; exit 0; }
-[ -r "$SCHLUESSEL" ] || { echo "BRIDGE: skipped, $SCHLUESSEL not readable"; exit 0; }
-VK=$(cat "$SCHLUESSEL")
+    echo "BRIDGE: skipped, python-cryptography missing"; exit 0; }
+[ -r "$KEY_FILE" ] || { echo "BRIDGE: skipped, $KEY_FILE not readable"; exit 0; }
+VK=$(cat "$KEY_FILE")
 
 KENN="pruefstand-$$"
 
@@ -115,7 +115,7 @@ FORD=$(echo "$A" | jget forderung)
 if [ -n "$FORD" ]; then
     ok "the paired device gets a RANDOM CHALLENGE"
 else
-    bad "keine Forderung -- $A"
+    bad "no challenge -- $A"
 fi
 
 FALSCH=$(python3 -c 'print("aa"*64)')

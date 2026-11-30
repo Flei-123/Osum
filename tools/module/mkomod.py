@@ -213,7 +213,7 @@ def show(argv):
             pk.verify(d[HDR + n:HDR + n + SIGLEN], d[0:HDR + n])
             print("signatur  gueltig")
         except Exception:
-            print("signatur  UNGUELTIG")
+            print("signature  INVALID")
     return 0
 
 

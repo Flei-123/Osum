@@ -209,7 +209,7 @@ am Anfang von `abschnitt_ausfuehren`.
     /root/abbilder/orientos-usb-20260908-<hash>.img   118 MiB
     (+ .sha256)
 
-Gebaut mit `JARVIS_CONF=assets/jarvis/rechte-justin.conf`, also mit
+Gebaut mit `JARVIS_CONF=assets/jarvis/permissions-justin.conf`, also mit
 Justins ECHTEM Server vorbelegt (`server = 192.168.1.54:8443`,
 `servername = jarvis.fleitec.com`) — im rohen `.img` nachgewiesen.
 

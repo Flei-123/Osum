@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/vault/run.sh
+# Usage:  bash tools/vault/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -22,9 +22,9 @@ hat() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 nicht() { grep -qaF "$2" "$1" && bad "$3 -- '$2' steht da und sollte nicht" || ok "$3"; }
 wert() { grep -a "^$2: " "$1" | tail -1 | sed "s/^$2: //"; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "TRESOR: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "VAULT: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -59,7 +59,7 @@ else
 fi
 grep -q '"HWID_OFF"' tools/kernel/memmap.py \
     && ok "the range of this round (0x5A000..0x5C000) is in the map" \
-    || bad "HWID_OFF fehlt in tools/kernel/memmap.py"
+    || bad "HWID_OFF missing in tools/kernel/memmap.py"
 
 mkdir -p "$TMPD/kbad"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kbad/" \; )
@@ -106,7 +106,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dsha.img" $BLOCKS /bin/ /t/ /proc/ /dev/ 
     /bin/echo="$TMPD/bin/echo.elf" /bin/shat="$TMPD/bin/shat.elf" \
     /t/sha.sh="$TMPD/t_sha.sh" > "$TMPD/mkfs-sha.txt" 2>&1 \
     && ok "mkfs.py builds the image for the hash measurement" \
-    || bad "mkfs.py fehlgeschlagen"
+    || bad "mkfs.py failed"
 rc=$(lauf sha "$TMPD/dsha.img" "osum vfs nokbd script=sh /t/sha.sh;exit")
 is "der Hashlauf endet ordentlich" "$rc" "21"
 
@@ -264,7 +264,7 @@ mkimg_hwid() { # ziel
         > /dev/null 2>&1
 }
 mkimg_hwid "$TMPD/dh1.img" && ok "mkfs.py builds the image for /proc/hwid" \
-    || bad "mkfs.py fehlgeschlagen"
+    || bad "mkfs.py failed"
 mkimg_hwid "$TMPD/dh2.img"
 
 rc=$(lauf hwp1 "$TMPD/dh1.img" "osum vfs nokbd script=sh /t/hwid.sh;exit" "${SMB1[@]}")
@@ -352,7 +352,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dbackup.img" $BLOCKS \
     /d/sub/copy.txt="$TMPD/baum/sub/copy.txt" \
     /d/sub/deep/small.txt="$TMPD/baum/sub/deep/small.txt" \
     /t/backup.sh="$TMPD/t_backup.sh" > "$TMPD/mkfs-backup.txt" 2>&1 \
-    && ok "mkfs.py baut den Quellbaum" || bad "mkfs.py fehlgeschlagen"
+    && ok "mkfs.py baut den Quellbaum" || bad "mkfs.py failed"
 
 rc=$(lauf backup "$TMPD/dbackup.img" "osum vfs nokbd script=sh /t/backup.sh;exit")
 is "der Sicherungslauf endet ordentlich" "$rc" "21"
@@ -383,8 +383,8 @@ is "und nichts Fehlendes" "$(feld VERIFY missing)" "0"
 is "wiederhergestellt: 3 Verzeichnisse" "$(feld RESTORE 'restored dirs')" "3"
 is "wiederhergestellt: 5 Dateien" "$(feld RESTORE 'restored files')" "5"
 is "wiederhergestellt: 25491 Oktette" "$(feld RESTORE 'restored bytes')" "25491"
-abschnitt LIST | grep -qa '^s1$' && ok "backup list nennt s1" || bad "backup list nennt s1 nicht"
-abschnitt LIST | grep -qa '^s2$' && ok "backup list nennt s2" || bad "backup list nennt s2 nicht"
+abschnitt LIST | grep -qa '^s1$' && ok "backup list nennt s1" || bad "backup list names s1 not"
+abschnitt LIST | grep -qa '^s2$' && ok "backup list nennt s2" || bad "backup list names s2 not"
 abschnitt GETBAD | grep -qa 'no such path' \
     && ok "backup get on a path that does not exist is an ERROR" \
     || bad "backup get on an unknown path reports no error"
@@ -451,7 +451,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dshift.img" $BLOCKS \
     /one/a.bin="$TMPD/base.bin" /oneapp/a.bin="$TMPD/app.bin" \
     /onepre/a.bin="$TMPD/pre.bin" /t/shift.sh="$TMPD/t_shift.sh" \
     > /dev/null 2>&1 && ok "mkfs.py builds the three versions of the same file" \
-    || bad "mkfs.py fehlgeschlagen"
+    || bad "mkfs.py failed"
 
 rc=$(lauf shift "$TMPD/dshift.img" "osum vfs nokbd script=sh /t/shift.sh;exit")
 is "der Verschiebungslauf endet ordentlich" "$rc" "21"
@@ -470,7 +470,7 @@ echo "== 9. a flipped octet in the pack file, from outside =="
 
 cp "$TMPD/live-shift.img" "$TMPD/kaputt.img"
 python3 tools/vault/corrupt.py "$TMPD/kaputt.img" /sa/PACK 100 > "$TMPD/kaputt.txt" 2>&1 \
-    && ok "$(cat "$TMPD/kaputt.txt")" || { bad "corrupt.py fehlgeschlagen"; cat "$TMPD/kaputt.txt"; }
+    && ok "$(cat "$TMPD/kaputt.txt")" || { bad "corrupt.py failed"; cat "$TMPD/kaputt.txt"; }
 n=$(cmp -l "$TMPD/live-shift.img" "$TMPD/kaputt.img" 2>/dev/null | wc -l)
 is "genau EIN Oktett im Abbild ist anders" "$n" "1"
 
@@ -528,7 +528,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dkey.img" $BLOCKS /bin/ /t/ /proc/ /dev/ 
     /bin/sh="$TMPD/bin/sh.elf" /bin/cat="$TMPD/bin/cat.elf" \
     /bin/echo="$TMPD/bin/echo.elf" /bin/key="$TMPD/bin/key.elf" \
     /t/key.sh="$TMPD/t_key.sh" > /dev/null 2>&1 \
-    && ok "mkfs.py builds the image for the key measurement" || bad "mkfs.py fehlgeschlagen"
+    && ok "mkfs.py builds the image for the key measurement" || bad "mkfs.py failed"
 
 rc=$(lauf key "$TMPD/dkey.img" "osum vfs nokbd script=sh /t/key.sh;exit")
 is "der Schluessellauf endet ordentlich" "$rc" "21"
@@ -556,7 +556,7 @@ done
 FP_INIT=$(sed -n '/^==INIT==/,/^==OPEN==/p' "$K" | grep -a '^key sha256: ' | tail -1 | sed 's/^key sha256: //')
 FP_OPEN=$(sed -n '/^==OPEN==/,/^==WRONG==/p' "$K" | grep -a '^key sha256: ' | tail -1 | sed 's/^key sha256: //')
 [ ${#FP_INIT} -eq 64 ] && ok "init creates a key and names its fingerprint" \
-                       || bad "init nennt keinen Fingerabdruck"
+                       || bad "init names no fingerprint"
 is "open mit dem richtigen Passwort gibt DENSELBEN Schluessel zurueck" "$FP_OPEN" "$FP_INIT"
 sed -n '/^==WRONG==/,/^==ERASE==/p' "$K" | grep -qa 'wrong passphrase' \
     && ok "a wrong password is rejected (the mark is checked BEFORE unwrapping)" \
@@ -643,7 +643,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dorph.img" $BLOCKS \
     /t/BADSHAPE="$TMPD/BADSHAPE" /t/MISSING="$TMPD/MISSING" \
     /t/orph.sh="$TMPD/t_orph.sh" > "$TMPD/mkfs-orph.txt" 2>&1 \
     && ok "mkfs.py builds the tree with an orphaned and a reachable package" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs-orph.txt" | head -6; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs-orph.txt" | head -6; }
 
 rc=$(lauf orph "$TMPD/dorph.img" "osum vfs nokbd script=sh /t/orph.sh;exit")
 is "der Verwaisten-Lauf endet ordentlich" "$rc" "21"
@@ -814,7 +814,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dmess.img" $BLOCKS \
     /BADLIST="$TMPD/BADLIST" /t/mess.sh="$TMPD/t_mess.sh" \
     > "$TMPD/mkfs-mess.txt" 2>&1 \
     && ok "mkfs.py baut den Messbaum" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs-mess.txt" | head -6; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs-mess.txt" | head -6; }
 
 rc=$(lauf mess "$TMPD/dmess.img" "osum vfs nokbd script=sh /t/mess.sh;exit")
 is "der Messlauf endet ordentlich" "$rc" "21"
@@ -827,7 +827,7 @@ is "gelesen wurden alle 24576 Oktette" "$(mfeld DEDUP 'read bytes')" "24576"
 is "GESCHRIEBEN nur 8192 -- die Datei liegt EINMAL im Speicher" \
    "$(mfeld DEDUP 'written bytes')" "8192"
 
-# ---- 2. ZWEITER LAUF, NICHTS GEAENDERT -----------------------------------
+# ---- 2. SECOND RUN, NOTHING CHANGED -----------------------------------
 W1=$(mfeld RUN1 'written bytes'); W2=$(mfeld RUN2 'written bytes')
 T1=$(mfeld RUN1 'ms');            T2=$(mfeld RUN2 'ms')
 R1=$(mfeld RUN1 'read bytes');    R2=$(mfeld RUN2 'read bytes')
@@ -856,7 +856,7 @@ is "der ganze Baum kommt zurueck: die Wurzel und sub" "$(mfeld REST 'restored di
 is "und 3 Dateien" "$(mfeld REST 'restored files')" "3"
 is "und 44384 Oktette" "$(mfeld REST 'restored bytes')" "44384"
 sed -n '/^==LIST==/,/^==ABBRUCH==/p' "$M" | grep -qa '^r1$' \
-    && ok "backup list names the three backups" || bad "backup list nennt r1 nicht"
+    && ok "backup list names the three backups" || bad "backup list names r1 not"
 
 python3 - "$TMPD/live-mess.img" "$TMPD" > "$TMPD/messcmp.txt" 2>&1 <<'PY2'
 import subprocess, sys
@@ -880,10 +880,10 @@ sed 's/^/        /' "$TMPD/messcmp.txt" | grep -v 'verglichen=' | head -4
 is "aus dem Abbild geprueft: jede Datei OKTETT FUER OKTETT (3 Dateien + 1 einzeln)" \
    "$(grep -a '^verglichen=' "$TMPD/messcmp.txt")" "verglichen=4 gleich=4"
 
-# ---- 5. EIN ABGEBROCHENER LAUF HINTERLAESST NICHTS -----------------------
+# ---- 5. AN ABORTED RUN LEAVES NOTHING BEHIND -----------------------
 sed -n '/^==ABBRUCH==/,/^==NACHABBRUCH==/p' "$M" | grep -qa 'could not be completed' \
     && ok "a run that fails says so" \
-    || bad "der gescheiterte Lauf meldet nichts"
+    || bad "the failed run reports nothing"
 sed -n '/^==NACHABBRUCH==/,/^==RESTABBRUCH==/p' "$M" | grep -qa '^k1$' \
     && bad "the aborted backup k1 is listed -- it looks like a finished one" \
     || ok "afterwards NO backup is in the store -- no half backup"
@@ -903,7 +903,7 @@ echo "== 13a. ChaCha20 and the derivation against RFC 8439 and hashlib =="
 
 python3 tools/vault/vectors.py > "$TMPD/vec.txt" 2>&1 \
     && ok "the host recomputes the vectors (cryptography + hashlib)" \
-    || { bad "vectors.py laeuft nicht"; sed 's/^/        /' "$TMPD/vec.txt" | head -6; }
+    || { bad "vectors.py is not running"; sed 's/^/        /' "$TMPD/vec.txt" | head -6; }
 
 cat > "$TMPD/t_sec1.sh" <<'EOS'
 bsect
@@ -913,7 +913,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dsec1.img" $BLOCKS /bin/ /t/ /proc/ /dev/
     /bin/bsect="$TMPD/bin/bsect.elf" /t/s.sh="$TMPD/t_sec1.sh" \
     > "$TMPD/mkfs-sec1.txt" 2>&1 \
     && ok "mkfs.py builds the image for the vectors" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs-sec1.txt" | head -6; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs-sec1.txt" | head -6; }
 
 rc=$(lauf sec1 "$TMPD/dsec1.img" "osum vfs nokbd script=sh /t/s.sh;exit")
 is "der Vektorlauf endet ordentlich" "$rc" "21"
@@ -1044,7 +1044,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/dsec2.img" $BLOCKS \
     /dup/z/gleich.bin="$TMPD/dup/z/gleich.bin" \
     /t/s.sh="$TMPD/t_sec2.sh" > "$TMPD/mkfs-sec2.txt" 2>&1 \
     && ok "mkfs.py builds the backup set with all three classes" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs-sec2.txt" | head -8; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs-sec2.txt" | head -8; }
 
 rc=$(lauf sec2 "$TMPD/dsec2.img" "osum vfs nokbd script=sh /t/s.sh;exit")
 is "der Geheimnislauf endet ordentlich" "$rc" "21"
@@ -1211,7 +1211,7 @@ for p in ("/outC/device/key", "/outC/etc/machine-id", "/outC/state/session/token
     if cat(p) is None:
         weg += 1
     else:
-        print("DA OBWOHL VERBOTEN %s" % p)
+        print("PRESENT DESPITE FORBIDDEN %s" % p)
 print("verglichen=%d gleich=%d weg=%d" % (len(paare), gleich, weg))
 PY2
 sed 's/^/        /' "$TMPD/seccmp.txt" | grep -v 'verglichen=' | head -8

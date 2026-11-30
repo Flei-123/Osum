@@ -10,7 +10,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "DURCHKLICK: uebersprungen, qemu fehlt"; exit 0; }
+    echo "WALKTHROUGH: skipped, qemu missing"; exit 0; }
 
 echo "== 1. bauen =="
 if [ ! -f "$W/k.mb" ] || [ -n "${DURCHKLICK_BAU:-}" ]; then
@@ -30,14 +30,14 @@ note "mit Bruecke $A Oktette, ohne $B -- Unterschied $((A-B))"
 lauf() {
     # lauf <name> <kern> <rechte-datei> <skript>
     local name=$1 kern=$2 rechte=$3 skript=$4
-    cp "$rechte" "$W/rechte.conf"
+    cp "$rechte" "$W/permissions.conf"
     : > "$W/leer.pem"
     local SPEC="/bin/ /etc/ /etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/"
     for p in sh ls cat echo chmod jsig jarvisctl; do
         SPEC="$SPEC /bin/$p=$W/$p.elf"
     done
     SPEC="$SPEC /bin/jarvisd=$W/jarvisd.elf"
-    SPEC="$SPEC /etc/jarvis/permissions.conf=$W/rechte.conf"
+    SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf"
     SPEC="$SPEC /etc/ssl/roots.pem=$W/leer.pem"
     bash tools/mkfsfi/mkfs.sh build "$W/$name.img" 16384 $SPEC \
         > "$W/mkfs-$name.txt" 2>&1 || return 1
@@ -50,7 +50,7 @@ lauf() {
     return 0
 }
 
-cat > "$W/rechte-aus.conf" <<'CONF'
+cat > "$W/permissions-aus.conf" <<'CONF'
 server         = 10.9.0.1:8443
 servername     = jarvis.test
 roots        = /etc/ssl/roots.pem
@@ -68,10 +68,10 @@ work_file    = /var/jarvis/output.txt
 permit_file = /var/jarvis/screenshot-permit
 CONF
 sed 's/^eingabe        = nein/eingabe        = ja/' \
-    "$W/rechte-aus.conf" > "$W/rechte-an.conf"
+    "$W/permissions-aus.conf" > "$W/permissions-an.conf"
 
 echo "== 2. without permission it is rejected =="
-lauf aus "$W/k.mb" "$W/rechte-aus.conf" \
+lauf aus "$W/k.mb" "$W/permissions-aus.conf" \
     "jarvisd -n;exit" || { echo "mkfs gescheitert"; exit 1; }
 if grep -qa 'eingabe' "$W/aus.txt"; then
     ok "the helper reads the new permission from the permission list"
@@ -81,9 +81,9 @@ else
 fi
 
 echo "== 3. the call exists / does not exist =="
-lauf hat "$W/k.mb" "$W/rechte-an.conf" \
+lauf hat "$W/k.mb" "$W/permissions-an.conf" \
     "jarvisctl tippprobe;exit" || true
-lauf hatnicht "$W/k-ohne.mb" "$W/rechte-an.conf" \
+lauf hatnicht "$W/k-ohne.mb" "$W/permissions-an.conf" \
     "jarvisctl tippprobe;exit" || true
 note "(die Probe braucht jarvisctl tippprobe -- siehe unten)"
 

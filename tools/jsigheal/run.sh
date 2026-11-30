@@ -17,7 +17,7 @@ chmod 600 "$TMPD/good.key"
 
 build_image() {
     local name=$1 key=$2 extra=${3:-}
-    USBIMG_EXTRA="$extra" DESIGNBUILD="$TMPD/build-$name" HP_STICK=1 JARVIS_CONF=assets/jarvis/rechte-hp-dev.conf JARVIS_DEVICE_KEY="$key" \
+    USBIMG_EXTRA="$extra" DESIGNBUILD="$TMPD/build-$name" HP_STICK=1 JARVIS_CONF=assets/jarvis/permissions-hp-dev.conf JARVIS_DEVICE_KEY="$key" \
         bash tools/usbimg/build.sh "$TMPD/img-$name" > "$TMPD/build-$name.txt" 2>&1
     ls "$TMPD/img-$name"/*usb*.img 2> /dev/null | head -1
 }

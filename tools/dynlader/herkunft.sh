@@ -70,7 +70,7 @@ if [ -n "$BASE" ]; then
 fi
 echo "   Not one line of foreign code in the kernel. No adopted ld.so,"
 echo "   no copied relocation code -- the foreign loader is"
-echo "   BENUTZT, nicht nachgebaut."
+echo "   USED, not rebuilt."
 echo
 echo "4. WHAT IS IN THE BASE IMAGE"
 . "$(dirname "${BASH_SOURCE[0]}")/baseimage.sh"

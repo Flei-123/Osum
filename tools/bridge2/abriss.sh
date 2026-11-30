@@ -10,7 +10,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
 for t in qemu-system-x86_64 ip python3 gcc; do
-    command -v "$t" >/dev/null 2>&1 || { echo "ABRISS: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "TEARDOWN: skipped, $t missing"; exit 0; }
 done
 
 NS=abriss-$$
@@ -48,12 +48,12 @@ fi
 mkdir -p "$W/certs"
 if [ ! -f "$W/certs/good.pem" ]; then
     python3 tools/hwnet/mkcerts.py "$W/certs" jarvis.test >"$W/certs.txt" 2>&1 || {
-        echo "mkcerts fehlgeschlagen"; exit 1; }
+        echo "mkcerts failed"; exit 1; }
 fi
 cp "$W/certs/ca.pem" "$W/roots.pem"
 ok "Kern, Programme und Zertifikate stehen"
 
-cat > "$W/rechte.conf" <<CONF
+cat > "$W/permissions.conf" <<CONF
 server         = $HOST_IP:$TLSPORT
 servername     = jarvis.test
 roots        = /etc/ssl/roots.pem
@@ -76,7 +76,7 @@ for p in sh ls cat echo chmod jsig jarvisctl; do
     SPEC="$SPEC /bin/$p=$W/$p.elf"
 done
 SPEC="$SPEC /bin/jarvisd=$W/jarvisd.elf"
-SPEC="$SPEC /etc/jarvis/permissions.conf=$W/rechte.conf"
+SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf"
 SPEC="$SPEC /etc/ssl/roots.pem=$W/roots.pem"
 bash tools/mkfsfi/mkfs.sh build "$W/probe.img" 16384 $SPEC >"$W/mkfs.txt" 2>&1 || {
     echo "mkfs gescheitert"; tail -4 "$W/mkfs.txt"; exit 1; }
@@ -84,8 +84,8 @@ cp "$W/probe.img" "$W/live.img"
 
 echo "== 2. der Draht =="
 gcc -O2 -o "$W/bridge" tools/net/bridge.c 2>"$W/gcc.txt" || {
-    echo "bridge.c baut nicht"; exit 1; }
-ip netns add "$NS" 2>/dev/null || { echo "ABRISS: uebersprungen, keine Netzraeume"; exit 0; }
+    echo "bridge.c does not build"; exit 1; }
+ip netns add "$NS" 2>/dev/null || { echo "TEARDOWN: skipped, no network namespaces"; exit 0; }
 ip link add "$V0" type veth peer name "$V1"
 ip link set "$V1" netns "$NS"
 ip netns exec "$NS" ip addr add $HOST_IP/24 dev "$V1"

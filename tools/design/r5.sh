@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-#   bash tools/design/r5.sh [kern.mb] [wurzel.img] [ausgabe]
+#   bash tools/design/r5.sh [kern.mb] [root.img] [output]
 #
 #
 #

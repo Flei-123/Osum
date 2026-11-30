@@ -114,7 +114,7 @@ def main(argv):
             print("      %s" % MITWISSEN[(k, f)])
         print()
     dat_open = sorted(set(k for k, _, _ in open_2))
-    print("einkern gesperrt=%d offen=%d mitwissen=%d dateien=%s"
+    print("single core locked=%d open=%d cowitness=%d files=%s"
           % (len(locked), len(open_2), len(mitwissen),
              ",".join(dat_open) or "-"))
     return 0

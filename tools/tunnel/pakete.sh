@@ -18,17 +18,17 @@ note(){ printf '  --    %s\n' "$*"; }
 
 echo "== the two packages =="
 
-[ -f "$OPK" ] || { echo "  opk.py fehlt ($OPK) -- uebersprungen"; exit 0; }
+[ -f "$OPK" ] || { echo "  opk.py missing ($OPK) -- skipped"; exit 0; }
 
 # ------------------------------------------------------------ 1. bauen
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || { bad "crt.s"; exit 1; }
 for prog in vpn proxy; do
     if ! $CC "kernel/user/$prog.fi" -o "$TMPD/$prog.o" > "$TMPD/$prog.err" 2>&1; then
-        bad "kernel/user/$prog.fi uebersetzt nicht"; head -5 "$TMPD/$prog.err"; continue
+        bad "kernel/user/$prog.fi does not compile"; head -5 "$TMPD/$prog.err"; continue
     fi
     ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
         -o "$TMPD/$prog.elf" "$TMPD/crt.o" "$TMPD/$prog.o" 2>/dev/null || {
-        bad "$prog bindet nicht"; continue; }
+        bad "$prog does not link"; continue; }
     strip --strip-all "$TMPD/$prog.elf"
     ok "kernel/user/$prog.fi -> $(stat -c%s "$TMPD/$prog.elf") Oktette Ring 3"
 done
@@ -179,6 +179,6 @@ else
 fi
 
 echo
-echo "  $PASS bestanden, $FAIL fehlgeschlagen"
+echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ] || exit 1
 exit 0

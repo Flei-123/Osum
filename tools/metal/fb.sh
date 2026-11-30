@@ -12,7 +12,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 hin() { printf '  --    %s\n' "$1"; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "FB: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "FB: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 

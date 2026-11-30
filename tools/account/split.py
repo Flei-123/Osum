@@ -4,7 +4,7 @@ import os
 import re
 import sys
 
-ALLGEMEIN = [
+COMMON = [
     "kernel/app/provider.fi",
     "kernel/app/knetz.fi",
     "kernel/app/kspeicher.fi",
@@ -45,18 +45,18 @@ def kommentarfrei(line):
 
 
 def check(root):
-    verstoesse = []
-    geprueft = 0
-    for rel in ALLGEMEIN:
+    violations = []
+    checked_count = 0
+    for rel in COMMON:
         path_2 = os.path.join(root, rel)
         if not os.path.exists(path_2):
-            verstoesse.append((rel, 0, "die Datei fehlt"))
+            violations.append((rel, 0, "die Datei fehlt"))
             continue
         text = open(path_2, encoding="utf-8").read()
         erlaubt = login_lines(text) if rel.endswith(("konto.fi", "account.fi")) \
             else set()
         for nr, line in enumerate(text.split("\n"), 1):
-            geprueft += 1
+            checked_count += 1
             if nr in erlaubt:
                 continue
             code = kommentarfrei(line).lower()
@@ -64,8 +64,8 @@ def check(root):
                 continue
             for w in WOERTER:
                 if w in code:
-                    verstoesse.append((rel, nr, w))
-    return verstoesse, geprueft
+                    violations.append((rel, nr, w))
+    return violations, checked_count
 
 
 def push_nums(root):
@@ -88,19 +88,19 @@ def push_nums(root):
 
 def main():
     if len(sys.argv) < 2:
-        print("split.py <wurzel> [--numbers]")
+        print("split.py <root> [--numbers]")
         return 2
     root = sys.argv[1]
     numbers = "--numbers" in sys.argv
-    verstoesse, geprueft = check(root)
+    violations, checked_count = check(root)
     if numbers:
-        print("geprueft=%d dateien=%d verstoesse=%d"
-              % (geprueft, len(ALLGEMEIN), len(verstoesse)))
+        print("checked=%d files=%d violations=%d"
+              % (checked_count, len(COMMON), len(violations)))
         for rel, n, k in push_nums(root):
             print("ruecken %s zeilen=%d anbieterzeilen=%d" % (rel, n, k))
-    for rel, nr, w in verstoesse:
+    for rel, nr, w in violations:
         print("VERSTOSS %s:%d -- '%s' im allgemeinen Teil" % (rel, nr, w))
-    return 1 if verstoesse else 0
+    return 1 if violations else 0
 
 
 if __name__ == "__main__":

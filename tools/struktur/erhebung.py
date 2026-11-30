@@ -163,7 +163,7 @@ def main():
 
     if modus == "--pruefen":
         if not zuord:
-            print("KEINE Schichtzuordnung (tools/struktur/schichten.txt) -- nichts geprueft")
+            print("NO layer assignment (tools/struktur/schichten.txt) -- nothing checked")
             return 1
         print("Schichtregel: %d Kanten halten, %d brechen" % (hold, len(brueche)))
         for v, vs, z, zs in brueche:
@@ -172,19 +172,19 @@ def main():
 
     gesamt = sum(m["zeilen"] for m in module.values())
     print("== ERHEBUNG kernel/ ==")
-    print("Dateien: %d, Zeilen: %d, Kanten: %d"
+    print("files: %d, lines: %d, edges: %d"
           % (len(module), gesamt, sum(len(v) for v in edges.values())))
     if kollisionen:
         print("NAMENSKOLLISIONEN: %s" % kollisionen)
     print()
-    print("-- die 15 groessten Dateien --")
+    print("-- the 15 largest files --")
     for n, m in sorted(module.items(), key=lambda kv: -kv[1]["zeilen"])[:15]:
         print("  %-14s %6d lines  in:%3d out:%3d  %s"
               % (n, m["zeilen"], ein[n], len(m["importe"]), m["pfad"]))
     print()
     print("-- die 15 meistgerufenen Module --")
     for n, c in sorted(ein.items(), key=lambda kv: -kv[1])[:15]:
-        print("  %-14s von %3d Dateien gerufen" % (n, c))
+        print("  %-14s called from %3d files" % (n, c))
     print()
     print("-- Zyklen (starke Zusammenhangskomponenten > 1) --")
     if not zyklen:

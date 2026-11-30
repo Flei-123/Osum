@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/customres/run.sh
+# Usage:  bash tools/customres/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand.sh
@@ -108,7 +108,7 @@ bash tools/build-kernel.sh "$TMPD/k0.mb" > "$TMPD/k0.log" 2>&1 || {
     bad "the kernel cannot be built"; tail -8 "$TMPD/k0.log" | sed 's/^/        /'; rc=1; }
 for p in $PROGS; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" > "$TMPD/$p.err" 2>&1 || {
-        bad "firnc uebersetzt $p.fi nicht"; head -6 "$TMPD/$p.err"; rc=1; continue; }
+        bad "firnc does not compile $p.fi"; head -6 "$TMPD/$p.err"; rc=1; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start -o "$TMPD/$p.elf" \
         "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null || { bad "ld scheitert an $p"; rc=1; continue; }
     strip --strip-all "$TMPD/$p.elf"
@@ -441,7 +441,7 @@ gleich "mit 16 MiB war es noch die Karte, die ablehnte" "1" \
     "$(grep -a '^disp: out   3840x2160' "$K16" | grep -ao 'reason=[0-9]*' | sed 's/reason=//')"
 ok "the same kernel, the same line, two reasons -- the limits are measured independently"
 ka=$(grep -a -m1 '^disp: tiles' "$K16")
-[ -n "$ka" ] && ok "the allocation of the window slots: $ka" || bad "keine Belegung gemeldet"
+[ -n "$ka" ] && ok "the allocation of the window slots: $ka" || bad "no assignment reported"
 gleich "sechzehn Plaetze zu 2 MiB sind 32 MiB Fenster" "16" \
     "$(echo "$ka" | grep -ao 'all=[0-9]*' | sed 's/.*=//')"
 num "und davon traegt der laengste zusammenhaengende Bereich weniger" \

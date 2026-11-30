@@ -6,7 +6,7 @@ cat > hello.c <<'C'
 #include <stdio.h>
 int main(void){ printf("hallo dynamisch\n"); return 0; }
 C
-musl-gcc -O2 -o hello_dyn hello.c || { echo "musl-gcc fehlt"; exit 1; }
+musl-gcc -O2 -o hello_dyn hello.c || { echo "musl-gcc missing"; exit 1; }
 echo "== Typ =="
 file hello_dyn
 echo "== PT_INTERP =="

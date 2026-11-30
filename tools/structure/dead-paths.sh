@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.."
 ALLE=0
 [[ ${1:-} == --alle ]] && ALLE=1
 
-GEFUNDEN=0
+FOUND=0
 KOMMENTARE=0
 
 while IFS= read -r treffer; do
@@ -27,13 +27,13 @@ while IFS= read -r treffer; do
     fi
     echo "TOT  $datei:$zeile"
     echo "     names $pfad, but it is ${neu:-nowhere anymore}"
-    GEFUNDEN=$((GEFUNDEN + 1))
+    FOUND=$((FOUND + 1))
 done < <(grep -rnE 'kernel/[a-z0-9_]+\.fi' tools/ test.sh 2>/dev/null |
          grep -E '^(test\.sh|tools/[^:]*\.(sh|py))' |
          grep -vE '^tools/struktur/')
 
 echo
-echo "tote Pfade in ausfuehrbarem Code: $GEFUNDEN"
+echo "dead paths in executable code: $FOUND"
 echo "in Kommentaren (unkritisch):      $KOMMENTARE"
-[[ $GEFUNDEN -gt 0 ]] && exit 1
+[[ $FOUND -gt 0 ]] && exit 1
 exit 0

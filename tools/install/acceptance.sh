@@ -16,7 +16,7 @@ mkdir -p "$SHOTS"
 
 ok=0; bad=0
 ok()  { printf '  [ ok ] %s\n' "$*"; ok=$((ok+1)); }
-bad() { printf '  [FEHL] %s\n' "$*"; bad=$((bad+1)); }
+bad() { printf '  [FAIL] %s\n' "$*"; bad=$((bad+1)); }
 titel() { printf '\n== %s\n' "$*"; }
 
 schuss() { # <sockel> <ziel.png>
@@ -58,14 +58,14 @@ else
         tail -20 "$OUT/bau.log"; echo "== the build failed"; exit 1; }
 fi
 [ -f "$BAU/osum.mb" ] && ok "Kern gebaut ($(stat -c%s "$BAU/osum.mb") Oktette)" \
-    || bad "kein Kern"
+    || bad "no kernel"
 [ -f "$BAU/root.img" ] && ok "Wurzelabbild gebaut ($(stat -c%s "$BAU/root.img") Oktette)" \
-    || bad "kein Wurzelabbild"
+    || bad "no root image"
 bash tools/mkfsfi/mkfs.sh list "$BAU/root.img" 2>/dev/null > "$OUT/liste.txt"
 grep -q '^/bin/installer ' "$OUT/liste.txt" \
     && ok "/bin/installer is in the image" || bad "/bin/installer is missing from the image"
 grep -q '^/apps/installer.osp/start' "$OUT/liste.txt" \
-    && ok "the bundle is in the image (listed in the menu)" || bad "Buendel fehlt"
+    && ok "the bundle is in the image (listed in the menu)" || bad "bundle missing"
 
 rm -f "$ZIEL"
 truncate -s "${ZIEL_MIB}M" "$ZIEL"
@@ -139,7 +139,7 @@ esp=$(grep -aoE 'installer: esp=/dev/[a-z0-9]+' "$SER" | head -1 | sed 's/.*esp=
 if [ "$esp" = "/dev/hda1" ]; then
     ok "the EFI partition was built from the target: $esp"
 else
-    bad "falsche oder fehlende EFI-Partition: '${esp:-keine}'"
+    bad "wrong or missing EFI partition: '${esp:-keine}'"
 fi
 st=$(grep -aoE 'installer: step=[0-9]+' "$SER" | sed 's/.*=//' | sort -un | tr '\n' ' ')
 echo "        steps on the wire: $st"
@@ -157,17 +157,17 @@ pgrep -f "file=$ZIEL" > /dev/null && bad "a machine is still running on the disk
 titel "4b. was der Wirt auf der Platte findet"
 sgdisk -p "$ZIEL" > "$OUT/gpt.txt" 2>&1
 grep -q 'EF00' "$OUT/gpt.txt" && ok "an EFI partition is in the table" \
-    || bad "keine EFI-Partition"
+    || bad "no EFI-Partition"
 grep -qE 'OSUM' "$OUT/gpt.txt" && ok "the root partition is in the table" \
-    || bad "keine Wurzelpartition"
+    || bad "no root partition"
 mdir -i "$ZIEL@@1048576" ::/EFI/BOOT > "$OUT/esp.txt" 2>&1
 grep -qi 'BOOTX64' "$OUT/esp.txt" && ok "the bootloader is on the EFI partition" \
-    || bad "kein BOOTX64.EFI"
+    || bad "no BOOTX64.EFI"
 mdir -i "$ZIEL@@1048576" :: > "$OUT/esp2.txt" 2>&1
 grep -qi 'osum' "$OUT/esp2.txt" && ok "the kernel is on the EFI partition" \
     || bad "no kernel on the EFI partition"
 grep -qi 'limine' "$OUT/esp2.txt" && ok "the startup file is next to it" \
-    || bad "keine limine.conf"
+    || bad "no limine.conf"
 
 # ==================================================================
 titel "5. VON DER PLATTE starten -- ohne Stick, ohne Modul"
@@ -234,7 +234,7 @@ platte_lauf() { # <name> <skript> <limit>
         fi
     } > "$OUT/$name.conf"
     mcopy -o -i "$ZIEL@@1048576" "$OUT/$name.conf" ::/limine.conf 2>/dev/null \
-        || { echo "mcopy fehlgeschlagen"; return 9; }
+        || { echo "mcopy failed"; return 9; }
     disk_boot_args
     local args=(-machine pc -cpu max -m 512 -display none -no-reboot
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF"
@@ -378,13 +378,13 @@ print("ok7" if 'abnahme' in ut and 'live' not in ut else "bad7 users %r" % users
 print("ok8" if 'autologin' not in auto.split() and 'passwd' in auto.split() else "bad8 autologin still there or no listing: %r" % auto[:200])
 PYEOF2
 cat "$OUT/konto-py.txt" | sed 's/^/        /'
-grep -q '^ok1' "$OUT/konto-py.txt" && ok "/etc/passwd: exactly root and abnahme (the stick accounts are gone)" || bad "/etc/passwd stimmt nicht"
-grep -q '^ok2' "$OUT/konto-py.txt" && ok "abnahme has uid/gid 1000 and home folder /users/abnahme" || bad "uid/gid/Heimordner falsch"
+grep -q '^ok1' "$OUT/konto-py.txt" && ok "/etc/passwd: exactly root and abnahme (the stick accounts are gone)" || bad "/etc/passwd does not match"
+grep -q '^ok2' "$OUT/konto-py.txt" && ok "abnahme has uid/gid 1000 and home folder /users/abnahme" || bad "uid/gid/Heimordner wrong"
 grep -q '^ok3' "$OUT/konto-py.txt" && ok "root is locked (!)" || bad "root not locked"
 grep -q '^ok4' "$OUT/konto-py.txt" && ok "the hash belongs to the chosen password (PBKDF2, recomputed by Python)" || bad "hash does not match the password"
 grep -q '^ok5' "$OUT/konto-py.txt" && ok "CONTROL: a wrong password and the default passwords live/startkennwort do NOT match" || bad "a wrong password matches"
 grep -q '^ok6' "$OUT/konto-py.txt" && ok "/etc/group kennt abnahme" || bad "/etc/group without abnahme"
-grep -q '^ok7' "$OUT/konto-py.txt" && ok "/users/abnahme is there, /users/live is not" || bad "Heimordner falsch"
+grep -q '^ok7' "$OUT/konto-py.txt" && ok "/users/abnahme is there, /users/live is not" || bad "home folder wrong"
 grep -q '^ok8' "$OUT/konto-py.txt" && ok "no /etc/autologin on the installed disk" || bad "/etc/autologin is still there"
 
 # ==================================================================
@@ -438,14 +438,14 @@ login_lauf() { # name keys...
 }
 if command -v socat >/dev/null 2>&1; then
     login_lauf login-ok g e h e i m 1 2 3 ret
-    grep -aq 'glogin: ready' "$OUT/login-ok.txt" && ok "the login screen appears (no autologin on the installed disk)" || bad "kein Anmeldeschirm"
+    grep -aq 'glogin: ready' "$OUT/login-ok.txt" && ok "the login screen appears (no autologin on the installed disk)" || bad "no login screen"
     grep -aq 'glogin: signed in as abnahme' "$OUT/login-ok.txt" && ok "login with the new account and the chosen password works" || bad "login with the new account: $(grep -a 'glogin:' "$OUT/login-ok.txt" | tail -3 | tr '\n' '|')"
-    grep -aq 'glogin: uid=1000' "$OUT/login-ok.txt" && ok "the session runs as uid 1000" || bad "uid 1000 fehlt"
+    grep -aq 'glogin: uid=1000' "$OUT/login-ok.txt" && ok "the session runs as uid 1000" || bad "uid 1000 missing"
     login_lauf login-bad f a l s c h 9 9 9 ret
     grep -aq 'glogin: rejected' "$OUT/login-bad.txt" && ok "CONTROL: a wrong password is rejected" || bad "wrong password not rejected"
     grep -aq 'glogin: signed in as' "$OUT/login-bad.txt" && bad "COUNTER-PROOF: signed in anyway" || ok "COUNTER-PROOF: nobody signed in"
 else
-    echo "   (socat fehlt: 7c uebersprungen)"
+    echo "   (socat missing: 7c skipped)"
 fi
 
 titel "7b. O-009: DER GERAETESCHLUESSEL UEBERLEBT DEN NEUSTART"
@@ -491,7 +491,7 @@ try:
 except InvalidSignature:
     print("FALSCH")
 try:
-    k.verify(sig, msg + b"\x01"); print("GEGENPROBE-FALSCH")
+    k.verify(sig, msg + b"\x01"); print("COUNTER-PROOF-WRONG")
 except InvalidSignature:
     print("GEGENPROBE-GUT")
 PYFREMD

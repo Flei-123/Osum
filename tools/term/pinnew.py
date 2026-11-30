@@ -17,7 +17,7 @@ def main(path):
         print(("  OK    " if ok else "  FAIL  ") + msg)
         if not ok:
             bad += 1
-    starts = re.findall(r"taskbar: pin starte /apps/terminal\.osp/start", txt)
+    starts = re.findall(r"taskbar: pin start /apps/terminal\.osp/start", txt)
     check(len(starts) == 3,
           "pin starts: three times the menu item = 3 starts, the left click none (saw %d)" % len(starts))
     sw = re.findall(r"taskbar: pin schalte terminal", txt)

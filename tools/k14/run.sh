@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/k14/run.sh
+# Usage:  bash tools/k14/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -50,7 +50,7 @@ wert() { # datei name
 sagt() { # datei name soll beschreibung
     local got
     got=$(wert "$1" "$2")
-    if [ -z "$got" ]; then bad "$4 -- keine Zeile 'k14: $2 ='"; return; fi
+    if [ -z "$got" ]; then bad "$4 -- no line 'k14: $2 ='"; return; fi
     if [ "$got" = "$3" ]; then ok "$4 ($2 = $got)"
     else bad "$4 -- $2 = $got, erwartet $3"; fi
 }
@@ -60,12 +60,12 @@ number_in() { # datei name
 }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "K14: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "K14: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 for w in mkfs.vfat mcopy mdir mmd mtype sfdisk; do
     command -v "$w" >/dev/null 2>&1 || {
-        echo "K14: uebersprungen, $w fehlt (dosfstools/mtools/util-linux)"
+        echo "K14: skipped, $w missing (dosfstools/mtools/util-linux)"
         exit 0
     }
 done
@@ -77,7 +77,7 @@ check() { # name soll grund
     local got
     got=$(number_in kernel/sys/sys.fi "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 ($3)"
-    else bad "SYS_$1 = ${got:-fehlt}, erwartet $2"; fi
+    else bad "SYS_$1 = ${got:-missing}, expected $2"; fi
 }
 check MOUNT 165 "Linux' Nummer"
 check UMOUNT2 166 "Linux' Nummer"
@@ -134,7 +134,7 @@ baue_stufe() { # 0 | 1
     }
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" > "$TMPD/e$p$s" 2>&1 || {
-            bad "firnc$s uebersetzt $p.fi nicht"
+            bad "firnc$s does not compile $p.fi"
             sed 's/^/        /' "$TMPD/e$p$s" | head -8
             rc=1
             continue
@@ -165,7 +165,7 @@ for f in lookup_cached v_readdir v_attr v_read v_write v_create v_unlink v_renam
     n=$(objdump -d "$TMPD/k0.mb.elf" --disassemble="_F0.vfs__$f" 2>/dev/null \
         | grep -cE 'call.*\*')
     if [ "${n:-0}" -ge 1 ]; then ok "vfs.$f calls through a pointer ($n)"
-    else bad "vfs.$f enthaelt keinen indirekten Aufruf"; fi
+    else bad "vfs.$f contains no indirect call"; fi
 done
 aussen=$(grep -acE '(^|[^a-z_])fs\.[a-z_]+\(' kernel/fs/vfs.fi)
 num "Aufrufe von fs.* (OFS) in kernel/fs/vfs.fi" "$aussen" eq 0
@@ -261,7 +261,7 @@ sagt "$H" opens_after 0 "nach dem Schliessen: wieder null"
 sagt "$H" opens_dup 1 "zwei Deskriptoren, eine offene Datei: die Einhaengung ist EINMAL offen"
 sagt "$H" opens_dup1 1 "der erste von beiden geschlossen: immer noch einmal"
 sagt "$H" opens_dup0 0 "der zweite auch: jetzt null"
-sagt "$H" umount_ok 0 "dann geht umount"
+sagt "$H" umount_ok 0 "then umount works"
 sagt "$H" gone_is_err 2 "und danach ist die Datei wirklich weg"
 sagt "$H" mount_ok 0 "mount /dev/hdb1 /mnt vfat bringt sie zurueck"
 sagt "$H" back_is_err 0 "und sie ist wieder da"

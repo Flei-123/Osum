@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/unix/run.sh -- WAS JEDES UNIX-PROGRAMM STILLSCHWEIGEND VORAUSSETZT.
 #
-# Aufruf:  bash tools/unix/run.sh
+# Usage:  bash tools/unix/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -37,7 +37,7 @@ value_of() { # file name
 say() { # file name expected description
     local got
     got=$(value_of "$1" "$2")
-    if [ -z "$got" ]; then bad "$4 -- keine Zeile 'unix: $2 ='"; return; fi
+    if [ -z "$got" ]; then bad "$4 -- no line 'unix: $2 ='"; return; fi
     if [ "$got" = "$3" ]; then ok "$4 ($2 = $got)"
     else bad "$4 -- $2 = $got, erwartet $3"; fi
 }
@@ -45,7 +45,7 @@ say() { # file name expected description
 between() { # file name lo hi description
     local got
     got=$(value_of "$1" "$2")
-    if [ -z "$got" ]; then bad "$5 -- keine Zeile 'unix: $2 ='"; return; fi
+    if [ -z "$got" ]; then bad "$5 -- no line 'unix: $2 ='"; return; fi
     if [ "$got" -ge "$3" ] && [ "$got" -le "$4" ]; then ok "$5 ($2 = $got)"
     else bad "$5 -- $2 = $got, erwartet $3..$4"; fi
 }
@@ -55,7 +55,7 @@ number_in() { # file name
         | sed -E 's/^const [A-Za-z0-9_]+: u64 = ([0-9]+).*/\1/'
 }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "UNIX: skipped, qemu-system-x86_64 is not there"
     exit 0
@@ -68,7 +68,7 @@ check() { # name expected
     local got
     got=$(number_in kernel/sys/sys.fi "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 (Linux' Nummer)"
-    else bad "SYS_$1 = ${got:-fehlt}, Linux sagt $2"; fi
+    else bad "SYS_$1 = ${got:-missing}, Linux says $2"; fi
 }
 check RT_SIGACTION 13
 check RT_SIGPROCMASK 14
@@ -111,7 +111,7 @@ as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>"$TMPD/ascrt.err" \
     || { bad "crt.s"; sed 's/^/        /' "$TMPD/ascrt.err" | head -5; }
 nm "$TMPD/crt.o" | grep -q 'T osum_sighandler' \
     && ok "crt.s provides osum_sighandler -- the address Firn cannot name" \
-    || bad "osum_sighandler fehlt in crt.o"
+    || bad "osum_sighandler missing in crt.o"
 
 build_stage() { # 0 = firnc0, 1 = firnc1
     local s=$1 cc
@@ -120,7 +120,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     "$cc" kernel/kmain.fi -o "$TMPD/k$s.o" >"$TMPD/e$s" 2>&1 \
         || { bad "firnc$s does not compile the kernel"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/u$s.o" >>"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt uprog.fi nicht"; return 1; }
+        || { bad "firnc$s does not compile uprog.fi"; return 1; }
     ld -n -T kernel/kernel.ld \
         --defsym=KERNEL_MAIN="_F$s.kernel_main" \
         --defsym=KERNEL_TRAP="_F$s.trap__entry" \
@@ -137,13 +137,13 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     local p
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 \
-            || { bad "firnc$s uebersetzt $p.fi nicht"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
+            || { bad "firnc$s does not compile $p.fi"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>"$TMPD/ldu.err" \
             || { bad "firnc$s: ld an $p gescheitert"; grep -v 'GNU-stack\|RWX' "$TMPD/ldu.err" | sed 's/^/        /' | head -5; return 1; }
         strip --strip-all "$TMPD/$p$s.elf"
     done
-    ok "firnc$s: $(echo $PROGS | wc -w) Programme als eigenstaendige ELF64-Dateien"
+    ok "firnc$s: $(echo $PROGS | wc -w) programs as standalone ELF64 files"
     return 0
 }
 build_stage 0 || { echo "UNIX: $pass passed, $fail failed"; exit 1; }

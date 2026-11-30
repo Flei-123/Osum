@@ -674,7 +674,7 @@ def main(argv):
         print("Abdeckung:                 %d%%"
               % (100 * len(da & koennen) // max(1, len(da))))
         for op in missing:
-            print("  FEHLT %-34s %6d mal" % (op_text(op), count[op]))
+            print("  MISSING %-34s %6d times" % (op_text(op), count[op]))
     if errors:
         print("FEHLER beim Lesen:", file=sys.stderr)
         for e in errors:

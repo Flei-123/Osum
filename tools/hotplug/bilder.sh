@@ -25,7 +25,7 @@ for p in $PROGS; do
     UPROF=""; UCRT="$ARB/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$ARB/$p.o" > "$ARB/$p.log" 2>&1 || {
-        echo "  $p uebersetzt nicht:"; grep -E '^error' "$ARB/$p.log" | head -3; exit 1; }
+        echo "  $p does not compile:"; grep -E '^error' "$ARB/$p.log" | head -3; exit 1; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
         -o "$ARB/$p.elf" $UCRT "$ARB/$p.o" 2>/dev/null || {
         echo "  ld scheitert an $p"; exit 1; }

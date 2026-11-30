@@ -23,7 +23,7 @@ def main():
             schritte.append((args[i], args[i + 1]))
             i += 2
         else:
-            print("unbekannt: %s" % args[i])
+            print("unknown: %s" % args[i])
             return 2
 
     s = None

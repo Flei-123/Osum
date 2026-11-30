@@ -76,7 +76,7 @@ def build_row(beacon, pmk, m1, m3, ein, dhcp, http):
 def lauf(pw=PW, beacon=None, broken=None, tk_wrong=False,
          without_m3=False, pn_wiederholt=False, http_broken=False,
          dhcp_foreign=False):
-    # Passwort gebaut.
+    # password built.
     pmk_echt, m1, m3, ptk = aufbau(pw=PW, broken=broken)
     pmk = pmk_aus_psk(pw, SSID)
     tk = ptk[32:48]
@@ -168,7 +168,7 @@ def main():
         ok("SCHRITT 8b -- DHCP: Maske 255.255.255.0 und Tor 192.168.0.1 "
            "kommen mit")
     else:
-        bad("Maske oder Tor fehlen: %s" % a)
+        bad("Maske or Tor missing: %s" % a)
 
     if a.get('http') == '200' and int(a.get('body', '-1')) > 0:
         ok("STEP 9 -- HTTP: a request is answered with 200, the "
@@ -205,7 +205,7 @@ def main():
     else:
         bad("a damaged handshake leaves something behind: %s" % a)
 
-    # --- 3. Gar keine Nachricht 3.
+    # --- 3. No message 3 at all.
     a = lauf(without_m3=True)
     if a.get('m1') == '1' and a.get('m3') == '0' \
             and a.get('skeys') == '0' and a.get('dhcp') == '0':
@@ -311,7 +311,7 @@ def main():
     # `lib/wlan/llc.fi` geschickt.
     mitschnitt = os.path.join(HIER, 'mitschnitt.txt')
     if not os.path.exists(mitschnitt):
-        bad("tools/wlan/mitschnitt.txt fehlt")
+        bad("tools/wlan/mitschnitt.txt missing")
     else:
         from gegenstelle import ccmp_open
         payload = []
@@ -365,7 +365,7 @@ def main():
         else:
             bad("the checksums of the real ack do not match: %s" % b)
 
-        #     brechen. Sonst prueft sie nichts.
+        #     break. Otherwise it checks nothing.
         broken = bytearray(pt)
         broken[20] ^= 0x01
         b2 = felder(orakel("ipdhcp %s" % h(bytes(broken))))

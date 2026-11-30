@@ -186,7 +186,7 @@ def main():
                     rest += check(p, False)
     for path_2, nr, word_2, text in surface:
         print("%s:%d: '%s' in \"%s\"" % (path_2, nr, word_2, text[:70]))
-    print("gefunden: %d" % len(surface))
+    print("found: %d" % len(surface))
     print("not in the catalog, but counted (own windows and"
           " uebersetzt): %d" % len(rest))
     for path_2, nr, word_2, text in rest:

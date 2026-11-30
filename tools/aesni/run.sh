@@ -33,7 +33,7 @@ fi
 
 grep -q 'AESNI_OFF' tools/kernel/memmap.py \
     && ok "AESNI steht in tools/kernel/memmap.py" \
-    || bad "AESNI fehlt in tools/kernel/memmap.py"
+    || bad "AESNI missing in tools/kernel/memmap.py"
 
 grep -q 'const AESNI_OFF: u64 = 0x120000' kernel/lib/kstate.fi \
     && ok "the kdata range is at 0x120000 as assigned" \
@@ -98,7 +98,7 @@ tmp = sys.argv[1]
 try:
     from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 except ImportError:
-    print("SKIP cryptography fehlt"); raise SystemExit
+    print("SKIP cryptography missing"); raise SystemExit
 
 random.seed(20260915)
 n = 60 if os.environ.get("OSUM_AESNI_SCHNELL") == "1" else 300
@@ -227,7 +227,7 @@ if [[ -f "$TMPD/k0.mb" ]]; then
     info "${zo:-no aesni line}"
     [[ $zo == *"used=0"* ]] \
         && ok "CONTROL: noaesni really takes the fast path out" \
-        || bad "noaesni wirkt nicht: $zo"
+        || bad "noaesni has effect not: $zo"
     grep -q '^kernel: done' "$TMPD/ohne.txt" 2>/dev/null \
         && ok "and the kernel runs through on the table likewise" \
         || bad "the kernel dies on the table path"

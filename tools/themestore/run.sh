@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/themestore/run.sh
+# Usage:  bash tools/themestore/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -42,7 +42,7 @@ if bash tools/themestore/build.sh "$TMPD/b0" script='theme where;exit' \
     ok "Kern und Programme gebaut ($(grep -a '^kernel ' "$TMPD/build.log" | head -1))"
     ok "the disk is ready ($(grep -a '^disk ' "$TMPD/build.log" | head -1))"
 else
-    bad "tools/themestore/build.sh fehlgeschlagen"
+    bad "tools/themestore/build.sh failed"
     tail -20 "$TMPD/build.log"
     exit 1
 fi
@@ -60,7 +60,7 @@ for p in $PRESETS; do
             name|scheme|mode|shape|accent|edge|align) ;;
             radius|taskbar_alpha|window_alpha|taskbar_blur) ;;
             dark_scheme) ;;
-            *) echo "        $p: unbekannter Schluessel '$k'"; KEYS_BAD=$((KEYS_BAD+1));;
+            *) echo "        $p: unknown key '$k'"; KEYS_BAD=$((KEYS_BAD+1));;
         esac
     done < <(grep -aoE '^[a-z_]+=' "$f" | sed 's/=$//')
     for k in name scheme mode shape accent edge align radius \
@@ -370,7 +370,7 @@ SEV="$TMPD/setv/serial.txt"
 NR=$({ grep -ac 'settings: rect name=w[a-z][a-z] ' "$SE" "$SEV" || true; } \
      | cut -d: -f2 | awk '{n=n+$1} END {print n+0}')
 num "gemeldete Rechtecke beider Seiten (vor dieser Runde waren es fuenf)" "${NR:-0}" ge 25
-# ------------------------------- RUNDE GLAS (fix-r3-2): KEIN STILLER FILTER
+# ------------------------------- GLASS ROUND (fix-r3-2): NO SILENT FILTER
 #
 GEPRUEFT=$(python3 - "$SE" "$SEV" <<'PYX'
 import re, sys
@@ -478,7 +478,7 @@ for raw in open(sys.argv[2], 'rb').read().decode('utf-8').splitlines():
     elif re.match(r'settings\.page\.[^=]*\.title\s*=', raw):
         soll.append(raw.split('=', 1)[1].strip())
 if not soll:
-    print('KEINE SPRACHDATEI'); raise SystemExit
+    print('NO LANGUAGE FILE'); raise SystemExit
 ist = {}
 for m in re.finditer(r'wlib: tab i=(\d+) .* nq=(\d+) nv=(\d+) t=(.*)', txt):
     ist[int(m.group(1))] = (m.group(4).encode('latin1').decode('utf-8',
@@ -864,7 +864,7 @@ if [ -z "${RH:-}" ]; then
     RH=$(grep -ao 'wm: border x=[0-9]* y=[0-9]* w=[0-9]* h=[0-9]* r=[0-9]*' \
          "$TMPD/rad24/serial.txt" | awk -F'[= ]' '$8 >= 400' | tail -1)
 fi
-echo "        ${RH:-KEINE Rahmenzeile}"
+echo "        ${RH:-NO frame line}"
 RHX=$(printf '%s' "$RH" | grep -oE ' x=[0-9]+' | cut -d= -f2)
 RHY=$(printf '%s' "$RH" | grep -oE ' y=[0-9]+' | cut -d= -f2)
 RHW=$(printf '%s' "$RH" | grep -oE ' w=[0-9]+' | cut -d= -f2)
@@ -1610,7 +1610,7 @@ cp "$TMPD/zug2/desktop.png" \
     || bad "the capture of the end position under the bar is missing"
 for z in zug1 zug2; do
     GA=$(grep -a 'wm: abgelegt ' "$TMPD/$z/serial.txt" | tail -1)
-    echo "        $z: ${GA:-KEINE Endlage gemeldet}"
+    echo "        $z: ${GA:-NO end position reported}"
     KY=$(printf '%s' "$GA" | grep -oE ' y=[0-9]+' | grep -oE '[0-9]+')
     LY=$(grep -a 'taskbar: STEHT ' "$TMPD/$z/serial.txt" | tail -1 \
          | grep -oE 'y=[0-9]+' | cut -d= -f2)
@@ -1800,7 +1800,7 @@ import re
 import sys
 txt = open(sys.argv[1], 'rb').read().decode('latin1')
 pil = {}
-for m in re.finditer(r'taskbar: pille i=(\d+) x=(\d+) w=(\d+)'
+for m in re.finditer(r'taskbar: pill i=(\d+) x=(\d+) w=(\d+)'
                      r' tx=(\d+) tw=(\d+)', txt):
     if int(m.group(1)) < 100:
         pil[int(m.group(1))] = tuple(int(g) for g in m.groups()[1:])

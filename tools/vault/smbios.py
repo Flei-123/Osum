@@ -74,7 +74,7 @@ def main(argv):
 
     treffer = einstiegspunkte(d)
     if not treffer:
-        print("kein gueltiger Einstiegspunkt")
+        print("no valid entry point")
         return 1
     treffer.sort(key=lambda x: 3 if x[0] == "_SM3_" else 2)
     art, at, _ = treffer[-1]

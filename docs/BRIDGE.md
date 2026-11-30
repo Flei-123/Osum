@@ -15,7 +15,7 @@ Gegenstück für Osum.
 | `kernel/app/jarvisd.fi` | `--profile=app` | der Helfer: TLS 1.3 hinaus, Anmeldung, Aufträge, Rechteprüfung, Protokoll |
 | `kernel/user/jsig.fi` | `profile kernel` | der Schlüsselhalter: Ed25519, hält den privaten Schlüssel |
 | `kernel/user/jarvisctl.fi` | `profile kernel` | was der Mensch am Gerät sieht und entscheidet |
-| `assets/jarvis/rechte.conf` | — | die mitgelieferte Rechteliste mit Begründungen |
+| `assets/jarvis/permissions.conf` | — | die mitgelieferte Rechteliste mit Begründungen |
 | `tools/bridge/build.sh` | — | Kern + Userland + Helfer, zwei Profile in einem Abbild |
 | `tools/bridge/peer.py` | — | die Gegenstelle für den Prüfstand (TLS 1.3, Python) |
 | `tools/bridge/run.sh` | — | die Abnahme, dreizehn Abschnitte |
@@ -54,7 +54,7 @@ error: module 'sha512' has no element 'sha384'
 
 ## Wie die Rechteprüfung wirklich funktioniert
 
-`/etc/jarvis/rechte.conf` ist eine lesbare Textdatei, die dem Menschen
+`/etc/jarvis/permissions.conf` ist eine lesbare Textdatei, die dem Menschen
 gehört. Sie enthält alles: die Adresse des Servers, den Namen, den sein
 Zertifikat tragen muss, den Wurzelspeicher, und die Rechte.
 
@@ -581,7 +581,7 @@ der 25 Sekunden wartet.
    selbst.
 
 Solange Punkt 1 der Einschränkungen offen ist, muss in
-`/etc/jarvis/rechte.conf` die Zeile `server = <adresse>:<port>` auf den
+`/etc/jarvis/permissions.conf` die Zeile `server = <adresse>:<port>` auf den
 Anschluss zeigen. Sobald `jarvisd` selbst HTTPS spricht, steht dort
 store.fleitec.com und es ist wirklich nur noch booten.
 
@@ -610,13 +610,13 @@ store.fleitec.com und es ist wirklich nur noch booten.
 
 **Befund (belegt).**
 * `jarvisd` liest NUR die englischen Schlüssel (`commands`, `input`, `transport`, `path` …,
-  `kernel/app/jarvisd.fi`, Umbenennung E-001, 02e3ffd1). `assets/jarvis/rechte-justin.conf` und
-  `rechte.conf` trugen noch die deutschen (`befehle`, `eingabe`, `weg` …): ein damit gebautes Abbild
+  `kernel/app/jarvisd.fi`, Umbenennung E-001, 02e3ffd1). `assets/jarvis/permissions-justin.conf` und
+  `permissions.conf` trugen noch die deutschen (`befehle`, `eingabe`, `weg` …): ein damit gebautes Abbild
   hätte `transport = https` NICHT gelesen und der Dienst wäre mit „no `server =`“ beendet.
   Beide Dateien sind jetzt englisch (Werte `yes`/`no`).
 * Welche Datei im Abbild liegt: `tools/usbimg/build.sh` kopiert `$JARVIS_CONF` nach
   `/etc/jarvis/permissions.conf`, sonst die eingebaute Vorgabe (alles `no`, jetzt auch `input = no`
-  ausdrücklich). Justins Stick: `IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/rechte-justin.conf`.
+  ausdrücklich). Justins Stick: `IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/permissions-justin.conf`.
   `IMAGE_PROFILE=public` lehnt `JARVIS_CONF` ab und bricht zusätzlich ab, falls `input = yes` drinsteht.
 * **Was das für den schon installierten Dell heißt.** Die Datei entsteht nur beim Abbild-Bau/Installieren.
   OTA (`/bin/ota`, Pakete) tauscht Programme und Kern, nicht `/etc/jarvis/permissions.conf` (OTA.md kennt

@@ -9,7 +9,7 @@
 # Die Abschnitte:
 #
 #
-# Verwendung:  bash tools/wm/run.sh
+# Usage:  bash tools/wm/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand.sh
@@ -135,7 +135,7 @@ else bad "the memory map of kdata collides"; echo "$kart" | sed 's/^/        /';
 #
 kartv=$(python3 tools/kernel/memmap.py kernel -v 2>/dev/null)
 if [ $? -ne 0 ]; then
-    bad "memmap.py -v ist fehlgeschlagen"
+    bad "memmap.py -v is failed"
 fi
 for b in MOUSE WM TTF; do
     if grep -q " $b  *kstate.fi:" <<< "$kartv"; then
@@ -173,7 +173,7 @@ echo "== 3. the fonts: reproducibly cut from DejaVu =="
 DEJAVU=${DEJAVU:-/usr/share/fonts/truetype/dejavu}
 for f in mono sans; do
     [ -f "assets/osum-$f.ttf" ] && ok "assets/osum-$f.ttf is in the tree ($(stat -c%s assets/osum-$f.ttf) octets)" \
-        || bad "assets/osum-$f.ttf fehlt"
+        || bad "assets/osum-$f.ttf missing"
 done
 if [ -f "$DEJAVU/DejaVuSansMono.ttf" ]; then
     python3 tools/ttf/subset.py "$DEJAVU/DejaVuSansMono.ttf" "$TMPD/mono.ttf" >/dev/null 2>&1
@@ -217,7 +217,7 @@ bash tools/mkfsfi/mkfs.sh build "$DISK" 4096 /lib/ \
     /bin/ /bin/sh="$TMPD/sh.elf" /bin/echo="$TMPD/echo.elf" \
     /bin/uname="$TMPD/uname.elf" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py builds an image with both fonts and the shell" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 
 echo "== 4. the rasteriser: kernel against host, octet by octet =="
 lauf "$K0" "gfx wm ttfdump $GRUND" "$TMPD/dump.txt"
@@ -497,7 +497,7 @@ if grep -qa 'hallo-fenster' "$TMPD/sh.txt"; then
         fi
     done
     if [ -n "$gefunden" ]; then
-        ok "the output of the shell is pixel-exact in row $gefunden of the window ($aus)"
+        ok "the output of the shell is pixel-exact in row $found of the window ($from)"
     else
         bad "the output of the shell is in no row of the window"
     fi
@@ -540,7 +540,7 @@ for z in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
     fi
 done
 if [ -n "$gefunden" ]; then
-    ok "the typed line stands in the window before Enter (row $gefunden)"
+    ok "the typed line stands in the window before Enter (row $found)"
 else
     bad "the typed line 'xyzq' is not in the window before Enter"
     [ -n "${WM_KEEP:-}" ] && cp "$TMPD/le.ppm" "$TMPD/le.txt" "$WM_KEEP/" 2>/dev/null

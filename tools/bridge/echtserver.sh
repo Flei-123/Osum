@@ -14,9 +14,9 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
 for t in qemu-system-x86_64 ip node python3 gcc openssl; do
-    command -v "$t" >/dev/null 2>&1 || { echo "ECHT: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "REAL: skipped, $t missing"; exit 0; }
 done
-[ -f "$JARVIS/server.js" ] || { echo "ECHT: uebersprungen, $JARVIS/server.js fehlt"; exit 0; }
+[ -f "$JARVIS/server.js" ] || { echo "REAL: skipped, $JARVIS/server.js missing"; exit 0; }
 [ -f "$JARVIS/lib/osumbridge.js" ] || { echo "REAL: skipped, the adapter is missing"; exit 0; }
 
 NS=echt-$$
@@ -40,7 +40,7 @@ cleanup() {
 trap cleanup EXIT
 
 ip netns del "$NS" 2>/dev/null
-ip netns add "$NS" 2>/dev/null || { echo "ECHT: uebersprungen, keine Netzraeume"; exit 0; }
+ip netns add "$NS" 2>/dev/null || { echo "REAL: skipped, no network namespaces"; exit 0; }
 ip netns del "$NS" 2>/dev/null
 
 # ------------------------------------------------- 1. das Zertifikat
@@ -48,7 +48,7 @@ ip netns del "$NS" 2>/dev/null
 mkdir -p "$W/certs"
 if [ ! -f "$W/certs/good.pem" ]; then
     python3 tools/hwnet/mkcerts.py "$W/certs" jarvis.test >"$W/certs.txt" 2>&1 || {
-        echo "ECHT: mkcerts.py fehlgeschlagen"; cat "$W/certs.txt"; exit 1; }
+        echo "REAL: mkcerts.py failed"; cat "$W/certs.txt"; exit 1; }
 fi
 cp "$W/certs/good.pem" "$W/certs/srv.pem"
 cp "$W/certs/good.key" "$W/certs/srv.key"
@@ -63,7 +63,7 @@ fi
 K="$W/k.mb"
 ok "$(tail -1 "$W/bau.txt")"
 
-cat > "$W/rechte.conf" <<CONF
+cat > "$W/permissions.conf" <<CONF
 server         = $HOST_IP:$TLSPORT
 servername     = jarvis.test
 roots        = /etc/ssl/roots.pem
@@ -89,7 +89,7 @@ echo "hallo aus osum" > "$W/gruss.txt"
 SPEC="/bin/ /etc/ /etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/"
 for p in sh ls cat echo chmod sleep jsig jarvisctl; do SPEC="$SPEC /bin/$p=$W/$p.elf"; done
 SPEC="$SPEC /bin/jarvisd=$W/jarvisd.elf"
-SPEC="$SPEC /etc/jarvis/permissions.conf=$W/rechte.conf"
+SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf"
 SPEC="$SPEC /etc/ssl/roots.pem=$W/certs/ca.pem"
 SPEC="$SPEC /var/jarvis/gruss.txt=$W/gruss.txt"
 bash tools/mkfsfi/mkfs.sh build "$W/osum.img" 131072 $SPEC --v3 >"$W/mkfs.txt" 2>&1 || {
@@ -98,7 +98,7 @@ cp "$W/osum.img" "$W/live.img"
 
 # ------------------------------------------------- 3. der Draht
 gcc -O2 -o "$W/bridge" tools/net/bridge.c 2>"$W/gcc.txt" || {
-    echo "ECHT: tools/net/bridge.c baut nicht"; head -4 "$W/gcc.txt"; exit 1; }
+    echo "REAL: tools/net/bridge.c does not build"; head -4 "$W/gcc.txt"; exit 1; }
 ip netns add "$NS"
 ip link add "$V0" type veth peer name "$V1"
 ip link set "$V1" netns "$NS"
@@ -155,7 +155,7 @@ CODE=$(ip netns exec "$NS" curl -s -X POST "http://127.0.0.1:$HTTPPORT/api/osum/
 if [ -n "$CODE" ]; then
     ok "the cockpit hands out a pairing code: $CODE"
 else
-    bad "kein Kopplungscode"
+    bad "no pairing code"
     echo "ECHT: $pass bestanden, $fail durchgefallen"; exit 1
 fi
 

@@ -82,7 +82,7 @@ for a in "$@"; do
         vorherbild=*) vorherbild=${a#*=} ;;
         ton=*) ton=${a#*=} ;;
         kbd=*) kbd=${a#*=} ;;
-        *) echo "unbekannt: $a" >&2; exit 2 ;;
+        *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
 [ -z "$drehbuch" ] && uitrace=yes
@@ -112,7 +112,7 @@ echo "kernel $(stat -c%s "$BUILDD/k0.mb") Oktette"
 
 if [ ! -s "$BUILDD/crt.o" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FEHLGESCHLAGEN: crt.s"; cat "$BUILDD/as.err"; exit 1; }
+        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
 fi
 USERNEW=$(bash tools/design/newest-source.sh)
 for p in $progs; do
@@ -123,14 +123,14 @@ for p in $progs; do
     fi
     "$FIRNC" -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
         > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FEHLGESCHLAGEN beim Uebersetzen von $p"; head -30 "$BUILDD/e-$p"; exit 1; }
+        || { echo "FAILED compiling $p"; head -30 "$BUILDD/e-$p"; exit 1; }
     CRT="$BUILDD/crt.o"
     if grep -qa '^profile app' "kernel/user/$p.fi"; then
         CRT=""
     fi
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
         -o "$BUILDD/$p.elf" $CRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FEHLGESCHLAGEN beim Binden von $p"; cat "$BUILDD/ld.err"; exit 1; }
+        || { echo "FAILED linking $p"; cat "$BUILDD/ld.err"; exit 1; }
     strip --strip-all "$BUILDD/$p.elf"
 done
 echo "programme $(echo $progs | wc -w)"
@@ -267,7 +267,7 @@ for ex in ${AUDIT_MKFS_EXTRA:-}; do
     ARGS=("${keep[@]}" "$ex")
 done
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs.log" 2>&1 \
-    || { echo "FEHLGESCHLAGEN: mkfs"; tail -25 "$OUT/mkfs.log"; exit 1; }
+    || { echo "FAILED: mkfs"; tail -25 "$OUT/mkfs.log"; exit 1; }
 echo "platte $(stat -c%s "$OUT/disk.img") Oktette"
 # ======================================================= RUNDE CLIP-2
 #

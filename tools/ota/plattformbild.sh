@@ -10,7 +10,7 @@ PORT=${OTA_PORT:-}
 NAME=bild
 
 for d in "$OUT/k.mb" "$OUT/quelle.img" "$OUT/quelle.crc" "$OUT/ziel.img"; do
-    [ -e "$d" ] || { echo "BILD: $d fehlt -- erst plattformprobe.sh laufen lassen"; exit 1; }
+    [ -e "$d" ] || { echo "IMAGE: $d missing -- run plattformprobe.sh first"; exit 1; }
 done
 
 if [ -z "$PORT" ]; then

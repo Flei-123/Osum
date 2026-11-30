@@ -39,7 +39,7 @@ ip netns del "$NS" 2>/dev/null
 [ -w /dev/kvm ] && ACC=(-accel kvm -cpu host) || ACC=()
 
 echo "== 1. config files =="
-python3 - assets/jarvis/rechte-hp-dev.conf assets/jarvis/rechte-hp.conf assets/jarvis/rechte.conf <<'PY' && ok "every key of the three files is parsed by jarvisd" || bad "unknown keys (see above)"
+python3 - assets/jarvis/permissions-hp-dev.conf assets/jarvis/permissions-hp.conf assets/jarvis/permissions.conf <<'PY' && ok "every key of the three files is parsed by jarvisd" || bad "unknown keys (see above)"
 import re, subprocess, sys
 src = subprocess.check_output(["bash", "tools/structure/srcview.sh", "kernel/app/jarvisd.fi"]).decode("latin-1")
 keys = set(re.findall(r'var s_\w+: \[u8; \d+\] = "(\w+)\\0', src))
@@ -52,11 +52,11 @@ for f in sys.argv[1:]:
 if bad:
     print("unknown keys:", ",".join(bad)); sys.exit(1)
 PY
-grep -Eq '^devmode[[:space:]]*=[[:space:]]*yes' assets/jarvis/rechte-hp-dev.conf && ok "dev config has devmode = yes" || bad "dev config lacks devmode = yes"
-grep -Eq '^screenshot[[:space:]]*=[[:space:]]*always' assets/jarvis/rechte-hp-dev.conf && ok "dev config has screenshot = always" || bad "dev config lacks screenshot = always"
-grep -Eq '^[[:space:]]*devmode' assets/jarvis/rechte-hp.conf assets/jarvis/rechte.conf && bad "COUNTER-PROOF: devmode in a normal config" || ok "normal configs (HP, default) carry no devmode"
+grep -Eq '^devmode[[:space:]]*=[[:space:]]*yes' assets/jarvis/permissions-hp-dev.conf && ok "dev config has devmode = yes" || bad "dev config lacks devmode = yes"
+grep -Eq '^screenshot[[:space:]]*=[[:space:]]*always' assets/jarvis/permissions-hp-dev.conf && ok "dev config has screenshot = always" || bad "dev config lacks screenshot = always"
+grep -Eq '^[[:space:]]*devmode' assets/jarvis/permissions-hp.conf assets/jarvis/permissions.conf && bad "COUNTER-PROOF: devmode in a normal config" || ok "normal configs (HP, default) carry no devmode"
 grep -q 'IMAGE_PROFILE" = public \] && grep -Eq .*devmode' tools/usbimg/build.sh && ok "build.sh refuses devmode / screenshot=always in the public profile" || bad "no public guard for devmode in build.sh"
-grep -q 'HP_DEV' tools/ota/republish-hp.sh && grep -q 'rechte-hp-dev.conf' tools/ota/republish-hp.sh && ok "republish-hp.sh switches to the dev config only with HP_DEV" || bad "republish-hp.sh lacks HP_DEV"
+grep -q 'HP_DEV' tools/ota/republish-hp.sh && grep -q 'permissions-hp-dev.conf' tools/ota/republish-hp.sh && ok "republish-hp.sh switches to the dev config only with HP_DEV" || bad "republish-hp.sh lacks HP_DEV"
 [ -f docs/DEVMODE.md ] && ok "docs/DEVMODE.md exists" || bad "docs/DEVMODE.md missing"
 
 echo "== 2. build =="

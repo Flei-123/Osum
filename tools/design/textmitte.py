@@ -58,7 +58,7 @@ def messen(px, w, h, bx, by, bw, bh, name):
     print("  %-14s Knopf %dx%d   links %3d rechts %3d (Diff %d)   "
           "oben %3d unten %3d (Diff %d)   %s"
           % (name, bw, bh, left, right, dx, top_2, bottom, dy,
-             "MITTIG" if ok else "NICHT MITTIG"))
+             "MITTIG" if ok else "NOT MITTIG"))
     return ok
 
 
@@ -69,4 +69,4 @@ if __name__ == '__main__':
         bx, by, bw, bh = (int(v) for v in sys.argv[2:6])
         name = sys.argv[6] if len(sys.argv) > 6 else "Knopf"
         sys.exit(0 if messen(px, w, h, bx, by, bw, bh, name) else 1)
-    print("Aufruf: textmitte.py <ppm> <x> <y> <w> <h> [name]")
+    print("Usage: textmitte.py <ppm> <x> <y> <w> <h> [name]")

@@ -23,7 +23,7 @@ mkdir -p "$BUILDD"
 export FIRNLIB="$(pwd)/lib"
 
 sagen() { printf '%-12s %s\n' "$1" "$2"; }
-fehler() { echo "FEHLGESCHLAGEN: $*" >&2; exit 1; }
+fehler() { echo "FAILED: $*" >&2; exit 1; }
 
 # ------------------------------------------------------------ 1. bauen
 if [ ! -s "$BUILDD/k0.mb" ]; then

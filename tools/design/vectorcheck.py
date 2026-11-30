@@ -391,7 +391,7 @@ def main():
     print("=" * 78)
     n = len(LINES)
     if ERROR:
-        print("ERGEBNIS: %d von %d Pruefungen FEHLGESCHLAGEN" % (len(ERROR), n))
+        print("RESULT: %d of %d checks FAILED" % (len(ERROR), n))
         for f in ERROR:
             print("   - " + f)
         return 1

@@ -252,13 +252,13 @@ def main():
                              ("igb", miss_igb, IGB_IDS)):
         if miss:
             bad = True
-            print("%s: %d Nummern aus %s fehlen in chipname.fi:"
+            print("%s: %d numbers from %s missing in chipname.fi:"
                   % (label, len(miss), LINUX_SOURCES[label]))
             print("   " + "  ".join("%04x=%s" % (d, tab[d]) for d in sorted(miss)))
             print()
     if miss_219:
         bad = True
-        print("I219: %d Nummern aus %s fehlen:"
+        print("I219: %d numbers from %s missing:"
               % (len(miss_219), LINUX_SOURCES["e1000e"]))
         print("   " + "  ".join("%04x" % d for d in sorted(miss_219)))
         print()
@@ -272,7 +272,7 @@ def main():
         for (v, d), why in KNOWN_CONFLICT.items():
             print("   %04x:%04x  %s" % (v, d, why))
         print()
-    print("ERGEBNIS: nichts widerlegt.")
+    print("RESULT: nothing widerlegt.")
     print("  Every number is in pci.ids or carries a Linux source,")
     print("  and the three Intel families are fully named.")
     return 0

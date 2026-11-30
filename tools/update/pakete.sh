@@ -9,14 +9,14 @@ OUT=${1:-/tmp/upd}
 . "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/tools/lib/lock.sh" && osum_sperre "$OUT"   # A-024
 OPK=${OPK:-$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/opkpfad.py")}   # A-025: der alte Ordner war ein Arbeitsbaum
 
-[ -f "$OUT/geheim.key" ] || { echo "== $OUT/geheim.key fehlt -- erst tools/install/pakete.sh"; exit 1; }
+[ -f "$OUT/geheim.key" ] || { echo "== $OUT/geheim.key missing -- first tools/install/pakete.sh"; exit 1; }
 
 mkdir -p "$OUT/quelle3" "$OUT/boese"
 as --64 -o "$OUT/crt.o" kernel/user/crt.s || exit 1
 
 # ---------------------------------------------------------- Fassung 3
 "$CC" kernel/user/hallo3.fi -o "$OUT/h3.o" > "$OUT/h3.err" 2>&1 || {
-    echo "== h3: der Uebersetzer sagt nein"; head -10 "$OUT/h3.err"; exit 1; }
+    echo "== h3: the compiler says no"; head -10 "$OUT/h3.err"; exit 1; }
 ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
    -o "$OUT/h3.elf" "$OUT/crt.o" "$OUT/h3.o" || exit 1
 strip --strip-all "$OUT/h3.elf"
@@ -53,7 +53,7 @@ f[2] = "0" * 64
 open(sys.argv[2], "w").write("\t".join(f))
 EOF
 
-# ---------------------------------------------------------- fremder Schluessel
+# ---------------------------------------------------------- foreign key
 mkdir -p "$OUT/fremd"
 python3 "$OPK" schluessel "$OUT/fremd" > "$OUT/fremd.log" 2>&1 || {
     cat "$OUT/fremd.log"; exit 1; }

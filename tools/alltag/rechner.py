@@ -110,7 +110,7 @@ def verify(serial: str) -> int:
         try:
             ist = float(reply)
         except ValueError:
-            print("  FAIL  %-22s Gast sagt '%s' (soll %.12g)"
+            print("  FAIL  %-22s guest says '%s' (soll %.12g)"
                   % (a, reply, soll))
             bad += 1
             continue

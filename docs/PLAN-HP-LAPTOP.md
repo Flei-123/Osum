@@ -48,7 +48,7 @@ Prioritäten: **(1) Boot+Inventur, (2) Storage ehrlich melden, (3) Tastatur/Touc
 Gebaut (dieser Lauf):
 - `lib/hwinv/` (buf, scan, names, report): macht aus `/proc/pci`, `/proc/usb`, `/proc/firmware` einen Bericht `hwinv: key=value` (Firmware UEFI/BIOS, Storage-Arten + Urteil, GPU, WLAN mit Chipname + Treiberstand, Ethernet, Audio, Serial-IO-I2C-Controller, Zeigegerät-Weg, xHCI, ME, USB: Tastatur/Kamera/BT) plus Rohkopie.
 - `/bin/hwinv [-d] [DATEI]` (kernel/user/hwinv.fi): ohne Argument stdout; mit Datei schreibt sie; `-d` wartet 15 s (USB-Enumeration) und schreibt nach weiteren 30 s noch einmal.
-- Stick-inittab startet `hwinv -d /var/jarvis/hwinv.txt` beim Boot (tools/usbimg/build.sh). `/var/jarvis/` ist in `rechte.conf` lesbar, also holt die JARVIS-Brücke die Datei mit `read` — der Boss muss nur den Stick stecken.
+- Stick-inittab startet `hwinv -d /var/jarvis/hwinv.txt` beim Boot (tools/usbimg/build.sh). `/var/jarvis/` ist in `permissions.conf` lesbar, also holt die JARVIS-Brücke die Datei mit `read` — der Boss muss nur den Stick stecken.
 - Nicht enthalten: Seriennummern/UUID/MAC (nur PCI/USB-IDs).
 - Offen (HP-3): ACPI-Geräteliste (_HID, z. B. ELAN/SYNA/PNP0C50 für I2C-HID) und ACPI-Tabellen-Signaturen in den Bericht; Brücken-Zugang auf dem Laptop (WLAN fehlt → USB-Ethernet-Dongle oder Tethering nötig!). Ohne Netz bleibt die Datei auf dem Stick (`/var/jarvis/hwinv.txt`), Boss kann sie am Stick-Partitionsblatt oder per Foto vom Terminal (`hwinv`) liefern.
 

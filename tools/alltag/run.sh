@@ -116,9 +116,9 @@ PY
 then ok "the guest's archive: Python's zipfile reads it ($(stat -c%s "$OUT/eigen.zip") Oktette)"
 else bad "the guest's archive is broken for Python"; fi
 
-# ------------------------------------------------------- 4. Papierkorb
+# ------------------------------------------------------- 4. trash
 echo
-echo "== 4. der Papierkorb =="
+echo "== 4. the trash =="
 cat > "$OUT/pt.sh" <<'EOF'
 mkdir /w
 cp /etc/theme.conf /w/wichtig.txt

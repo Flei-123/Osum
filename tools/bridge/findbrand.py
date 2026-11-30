@@ -66,7 +66,7 @@ def main():
     print("bright pixels in these bands: one=%d two=%d" % (ha, hb))
 
     if up <= 40 and hb > ha:
-        print("MARKE-GEFUNDEN")
+        print("BRAND-FOUND")
         return 0
     print("BRAND-NOT-FOUND")
     return 1

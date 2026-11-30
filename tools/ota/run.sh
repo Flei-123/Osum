@@ -93,10 +93,10 @@ delta_test() {
 }
 
 for t in qemu-system-x86_64 python3 curl mcopy; do
-    command -v "$t" >/dev/null 2>&1 || { echo "OTA: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "OTA: skipped, $t missing"; exit 0; }
 done
 python3 -c 'import cryptography' 2>/dev/null || {
-    echo "OTA: uebersprungen, python3-cryptography fehlt"; exit 0; }
+    echo "OTA: skipped, python3-cryptography missing"; exit 0; }
 
 # =====================================================================
 echo "== 1. the build: /bin/ota, /bin/fetch and an image in which both live =="
@@ -109,7 +109,7 @@ echo "== 1. the build: /bin/ota, /bin/fetch and an image in which both live =="
 "$FIRNC" kernel/user/ota.fi -o "$OUT/ota-probe.o" \
     2> "$OUT/ota-cc.log" \
     && ok "kernel/user/ota.fi builds ($(bash tools/structure/srcview.sh kernel/user/ota.fi | grep -c .) lines, profile kernel, no heap)" \
-    || { bad "ota.fi baut nicht"; head -20 "$OUT/ota-cc.log"; }
+    || { bad "ota.fi does not build"; head -20 "$OUT/ota-cc.log"; }
 
 #   error: cannot read 'kernel/app/libc/dns.fi': No such file or directory
 #      --> kernel/app/fetch.fi:88:1  |  import libc.dns
@@ -117,7 +117,7 @@ echo "== 1. the build: /bin/ota, /bin/fetch and an image in which both live =="
 FIRNLIB="$ROOT/lib" "$FIRNC" -c --profile=app \
     -o "$OUT/fetch-probe.o" kernel/app/fetch.fi 2> "$OUT/fetch-cc.log" \
     && ok "kernel/app/fetch.fi builds with range/resume ($(grep -c . kernel/app/fetch.fi) lines)" \
-    || { bad "fetch.fi baut nicht"; head -20 "$OUT/fetch-cc.log"; }
+    || { bad "fetch.fi does not build"; head -20 "$OUT/fetch-cc.log"; }
 
 bash tools/install/pakete.sh "$OUT" > "$OUT/pak1.log" 2>&1 \
     && ok "two signed sources (version 1 and 2)" \

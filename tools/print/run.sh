@@ -47,7 +47,7 @@ kv() { grep -aoE "^ipprint: $2 = .*" "$1" 2>/dev/null | tail -1 | sed 's/^ipprin
 pk() { grep -aoE "^$2=[^ ]*" "$1" 2>/dev/null | head -1 | cut -d= -f2; }
 
 for t in qemu-system-x86_64 python3 ip ippeveprinter ipptool tesseract; do
-    command -v "$t" >/dev/null 2>&1 || { echo "IPPRINT: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "IPPRINT: skipped, $t missing"; exit 0; }
 done
 tesseract --list-langs 2>/dev/null | grep -qx deu || {
     echo "IPPRINT: skipped, tesseract without deu"; exit 0; }
@@ -80,13 +80,13 @@ if FIRNLIB="$ROOT/lib" "$FIRNC" -c --profile=app \
         -o "$TMPD/ipprint.o" kernel/app/ipprint.fi > "$TMPD/cc.log" 2>&1; then
     ok "firnc --profile=app: ipprint.fi mit font.ttf, font.raster, knetz"
 else
-    bad "ipprint.fi uebersetzt nicht"; head -20 "$TMPD/cc.log" | sed 's/^/        /'
+    bad "ipprint.fi does not compile"; head -20 "$TMPD/cc.log" | sed 's/^/        /'
     echo "IPPRINT: $pass passed, $fail failed"; exit 1
 fi
 undef=$(nm -u "$TMPD/ipprint.o" 2>/dev/null | awk '{print $NF}' | sed '/^$/d')
 [ -z "$undef" ] && ok "no undefined mark" || bad "undefiniert: $undef"
 ld -T kernel/user/user.ld -o "$TMPD/ipprint.elf" "$TMPD/ipprint.o" 2>"$TMPD/ld.err" \
-    && ok "ld mit kernel/user/user.ld" || { bad "ld schlaegt fehl"; head -3 "$TMPD/ld.err"; }
+    && ok "ld mit kernel/user/user.ld" || { bad "ld fails"; head -3 "$TMPD/ld.err"; }
 strip --strip-all "$TMPD/ipprint.elf" 2>/dev/null
 num "das Programm auf der Platte, in Oktetten" "$(stat -c%s "$TMPD/ipprint.elf" 2>/dev/null)" le 1500000
 
@@ -157,7 +157,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/d.img" 16384 \
 
 # ---------------------------------------------------------- network + printers
 ip netns del "$NS" 2>/dev/null
-ip netns add "$NS" 2>/dev/null || { echo "IPPRINT: uebersprungen, keine Netzraeume"; exit 0; }
+ip netns add "$NS" 2>/dev/null || { echo "IPPRINT: skipped, no network namespaces"; exit 0; }
 ip link add "$V0" type veth peer name "$V1"
 ip link set "$V1" netns "$NS"
 ip netns exec "$NS" ip addr add 10.9.0.1/24 dev "$V1"
@@ -262,12 +262,12 @@ is "Seiten in der Datei" "$(pk "$TMPD/chk.txt" pages)" "2"
 grep -q '^page1=2480x3508 dpi=300x300 bpc=8 bpp=8 bpl=2480 cs=18 ncol=1 pagesize=595x842 total=2 ' "$TMPD/chk.txt" \
     && ok "Page 1: A4 = 2480x3508 at 300 dpi, sgray 8 bit, TotalPageCount 2" \
     || bad "page 1 does not have the expected header values"
-grep -q 'size=iso_a4_210x297mm' "$TMPD/chk.txt" && ok "PageSizeName iso_a4_210x297mm" || bad "PageSizeName fehlt"
+grep -q 'size=iso_a4_210x297mm' "$TMPD/chk.txt" && ok "PageSizeName iso_a4_210x297mm" || bad "PageSizeName missing"
 BOX=$(grep -oE '^page1_ink=[0-9]+ box=[0-9,-]+' "$TMPD/chk.txt" | sed 's/.*box=//')
 IFS=, read -r BL BT BR BB <<< "$BOX"
 M=177   # 15 mm at 300 dpi
 if [ -n "$BOX" ] && [ "$BL" -ge "$M" ] && [ "$BT" -ge "$M" ] && [ "$BR" -le $((2480-M)) ] && [ "$BB" -le $((3508-M)) ]; then
-    ok "nichts im 15-mm-Rand: Tinte in $BOX"
+    ok "nothing im 15-mm-Rand: Tinte in $BOX"
 else
     bad "Tinte im Rand: $BOX"
 fi
@@ -345,7 +345,7 @@ is "stand" "$(kv "$TMPD/o_f.txt" state)" "ok"
 is "zwei Zeilen, dazwischen \\f: seiten" "$(kv "$TMPD/o_f.txt" pages)" "2"
 
 # ======================================================================
-echo "== 7. ein PDF geht unveraendert hinaus =="
+echo "== 7. a PDF goes out unchanged =="
 # ======================================================================
 lauf "ipprint $U /doc/probe.pdf" "$TMPD/o_pdf.txt"
 is "stand" "$(kv "$TMPD/o_pdf.txt" state)" "ok"
@@ -359,7 +359,7 @@ else
 fi
 
 # ======================================================================
-echo "== 8. Absagen: kein passendes Format =="
+echo "== 8. refusals: no matching format =="
 # ======================================================================
 N1=$(ls "$TMPD/sp1" | wc -l)
 lauf "ipprint $U /doc/probe.jpg;echo rc=\$?" "$TMPD/o_j.txt"

@@ -9,12 +9,12 @@ trap 'rm -rf "$TMPD"' EXIT
 K=${VGPU_KERNEL:-$TMPD/k.mb}
 if [ -z "${VGPU_KERNEL:-}" ]; then
     bash tools/build-kernel.sh "$K" >"$TMPD/build.log" 2>&1 \
-        || { echo "Bau fehlgeschlagen"; tail -20 "$TMPD/build.log"; exit 1; }
+        || { echo "Bau failed"; tail -20 "$TMPD/build.log"; exit 1; }
 fi
 
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
-    > "$TMPD/mkfs.txt" 2>&1 || { echo "mkfs fehlgeschlagen"; cat "$TMPD/mkfs.txt"; exit 1; }
+    > "$TMPD/mkfs.txt" 2>&1 || { echo "mkfs failed"; cat "$TMPD/mkfs.txt"; exit 1; }
 
 GRUND="nokbd noproc nofs"
 APP="gfx wm wig desk wmhold wiglong vsync mausflut=60 wighalt=$SEK $GRUND"

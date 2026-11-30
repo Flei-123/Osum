@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/sync/run.sh
+# Usage:  bash tools/sync/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -29,9 +29,9 @@ nicht() { grep -qaF "$2" "$1" && bad "$3 -- '$2' steht da und sollte nicht" || o
 feld() { tr -cd '\11\12\15\40-\176' < "$1" | grep -a "^$2: " | tail -1 | sed "s/^$2: //"; }
 feld_n() { tr -cd '\11\12\15\40-\176' < "$1" | grep -a "^$2: " | sed -n "$3p" | sed "s/^$2: //"; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
-command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "SYNC: uebersprungen, qemu fehlt"; exit 0; }
-command -v python3 >/dev/null 2>&1 || { echo "SYNC: uebersprungen, python3 fehlt"; exit 0; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
+command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "SYNC: skipped, qemu missing"; exit 0; }
+command -v python3 >/dev/null 2>&1 || { echo "SYNC: skipped, python3 missing"; exit 0; }
 
 # =====================================================================
 echo "== 1. bauen =="
@@ -154,7 +154,7 @@ sync merge /konto /daten $PASS
 echo ==END==
 EOS
 geraet "$TMPD/A.img" "$TMPD/sA.sh" - - "$TMPD/daten" - \
-    && ok "mkfs.py baut Geraet A" || bad "mkfs.py fehlgeschlagen"
+    && ok "mkfs.py baut Geraet A" || bad "mkfs.py failed"
 rc=$(lauf "$TMPD/A.img" A)
 is "Geraet A endet ordentlich" "$rc" "21"
 klar A > "$TMPD/A.log"
@@ -193,7 +193,7 @@ echo ==END==
 EOS
 geraet "$TMPD/B.img" "$TMPD/sB.sh" "$TMPD/kontoB" "$TMPD/store1" "$TMPD/leer" - \
     && ok "mkfs.py builds device B (only HEAD and store, no COUNTER)" \
-    || bad "mkfs.py fehlgeschlagen"
+    || bad "mkfs.py failed"
 rc=$(lauf "$TMPD/B.img" B)
 is "Geraet B endet ordentlich" "$rc" "21"
 klar B > "$TMPD/B.log"
@@ -587,7 +587,7 @@ if [ -f "$TMPD/datenG/a.txt" ] && [ -f "$TMPD/datenG/a.txt.konflikt" ]; then
 fi
 sed -n '/^==KONF==/,/^==A==/p' "$TMPD/G2.log" | grep -qa '/a.txt' \
     && ok "(g) sync konflikte names the path" \
-    || bad "(g) sync konflikte names the path nicht"
+    || bad "(g) sync conflicts names the path not"
 
 # =====================================================================
 echo "== 10. (h) the vault =="
@@ -647,7 +647,7 @@ for f in "$TMPD/tresorH"/*; do
 done
 is "(h) der Klartext steht in KEINER Datei des Tresors" "$found" "0"
 [ -f "$TMPD/tresorH/G-bank" ] && ok "(h) the secret lies there as G-bank (sealed)" \
-                             || bad "(h) G-bank fehlt"
+                             || bad "(h) G-bank missing"
 
 hol "$TMPD/H.img" /tresor "$TMPD/tresorH2"
 cat > "$TMPD/sH2.sh" <<'EOS'
@@ -860,7 +860,7 @@ EOS
         if grep -qa '^done' "$TMPD/J4a.log" && [ "$j4dat" = "4" ]; then
             ok "(j4) CONTROL: with the old 700-octet field gross.bin silently drops out of the sync -- $j4dat instead of 5 files, and the run still reports done"
         else
-            bad "(j4) the old version does not behave as expected: dateien=$j4dat, fertig=$(grep -ca '^done' "$TMPD/J4a.log")"
+            bad "(j4) the old version does not behave as expected: files=$j4dat, done=$(grep -ca '^done' "$TMPD/J4a.log")"
         fi
         cp "$TMPD/bin/sync.elf.sicher" "$TMPD/bin/sync.elf"
     else

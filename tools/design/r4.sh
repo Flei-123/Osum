@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-#   bash tools/design/r4.sh [kern.mb] [wurzel.img] [ausgabe]
+#   bash tools/design/r4.sh [kern.mb] [root.img] [output]
 #
 #
 #
@@ -64,16 +64,16 @@ pass=0; fail=0
 ok(){ pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad(){ fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 echo
-grep -qa 'launcher: ready' "$W/serial.txt" && ok "Starter laeuft" || bad "Starter fehlt"
+grep -qa 'launcher: ready' "$W/serial.txt" && ok "Starter laeuft" || bad "Starter missing"
 grep -qa 'mouse: id=.*packets=[1-9]' "$W/serial.txt" \
     && ok "the mouse delivers packets ($(grep -ao 'packets=[0-9]*' "$W/serial.txt" | tail -1))" \
     || bad "mouse packets=0 -- the driver does not reach the mouse"
 grep -qa 'launcher: suche \[edit\]' "$W/serial.txt" \
     && ok "typing filters the list ($(grep -a 'launcher: suche \[edit\]' "$W/serial.txt" | tail -1 | grep -o 'treffer=[0-9]*'))" \
-    || bad "Tippen filtert nicht"
+    || bad "typing does not filter"
 grep -qa 'launcher: start' "$W/serial.txt" \
     && ok "MAUSKLICK startet: $(grep -a 'launcher: start' "$W/serial.txt" | tail -1)" \
-    || bad "Mausklick startet nichts"
+    || bad "mouse click starts nothing"
 echo
 echo "R4: $pass bestanden, $fail durchgefallen"
 [ "$fail" -eq 0 ]

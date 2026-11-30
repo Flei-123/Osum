@@ -4,7 +4,7 @@
 #
 # WAS TROTZDEM WIRKLICH GEMESSEN WIRD:
 #
-# Aufruf:  bash tools/k18/run.sh
+# Usage:  bash tools/k18/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -67,7 +67,7 @@ number_in() { # datei name
 punkt() { python3 tools/gfx/checkshot.py pixel "$@" 2>/dev/null; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "K18: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "K18: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -76,7 +76,7 @@ echo "== 1. the number pool, the kdata map and the registers =="
 check() { # name soll grund
     local got; got=$(number_in kernel/sys/sys.fi "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 ($3)"
-    else bad "SYS_$1 = ${got:-fehlt}, erwartet $2"; fi
+    else bad "SYS_$1 = ${got:-missing}, expected $2"; fi
 }
 check OSUM_PWRGET 1750 "der Block dieser Runde"
 check OSUM_PWRSET 1751 "der Block dieser Runde"
@@ -155,7 +155,7 @@ bash tools/build-kernel.sh "$TMPD/k0.mb" > "$TMPD/k0.log" 2>&1 || {
     bad "the kernel cannot be built"; sed 's/^/        /' "$TMPD/k0.log" | tail -8; rc=1; }
 for p in $PROGS; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" > "$TMPD/$p.err" 2>&1 || {
-        bad "firnc uebersetzt $p.fi nicht"; head -6 "$TMPD/$p.err"; rc=1; continue; }
+        bad "firnc does not compile $p.fi"; head -6 "$TMPD/$p.err"; rc=1; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start -o "$TMPD/$p.elf" \
         "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null || { bad "ld scheitert an $p"; rc=1; continue; }
     strip --strip-all "$TMPD/$p.elf"
@@ -420,7 +420,7 @@ gleich "und CPUID meldet auch keinen digitalen Temperatursensor" "0" "$dts"
 echo "== 8. the screen, measured in the PICTURE and at a computed spot =="
 
 if ! command -v python3 >/dev/null 2>&1; then
-    echo "  (uebersprungen, python3 fehlt)"
+    echo "  (skipped, python3 missing)"
 else
     lauf_bild hell   "$GRUND nosched gfx pwr noblank"
     lauf_bild dunkel "$GRUND nosched gfx pwr pwrdim noblank"

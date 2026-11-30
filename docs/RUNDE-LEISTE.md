@@ -250,7 +250,7 @@ eigenem Zertifikat, der die Aufträge aus einer Datei liest.
 Rückfrage an):
 
 1. Ein TLS-Anschluss auf dem Server mit einem Zertifikat, dessen Name in
-   `/etc/jarvis/rechte.conf` als `servername` steht.
+   `/etc/jarvis/permissions.conf` als `servername` steht.
 2. Der Anmelde-Handschlag: Zufallsforderung hinaus, Ed25519-Unterschrift
    herein, Gerätekennung gegen eine Liste öffentlicher Schlüssel.
 3. Die Erstkopplung: `kopplung-noetig <code>` hinaus, Code im Cockpit
@@ -275,9 +275,9 @@ Punkt (a): ohne Netz auf dem Blech nützt der beste Endpunkt nichts.
     jarvisd -f /var/jarvis/schirm.ppm
 
     # 5. Die Rechteliste (sie steht ab Werk auf "nein"):
-    edit /etc/jarvis/rechte.conf
+    edit /etc/jarvis/permissions.conf
 
-`/etc/jarvis/rechte.conf`, die drei Zeilen, die zählen:
+`/etc/jarvis/permissions.conf`, die drei Zeilen, die zählen:
 
     server         = <adresse des jarvis-servers>:8443
     servername     = <name im zertifikat>

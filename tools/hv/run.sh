@@ -3,9 +3,9 @@
 #   qemu-system-x86_64 -accel tcg -cpu qemu64,+vmx
 #     -> "warning: TCG doesn't support requested feature: CPUID.01H:ECX.vmx"
 #   qemu-system-x86_64 -accel tcg -cpu qemu64,+svm
-#     -> keine Warnung
+#     -> no warning
 #
-# Verwendung:  bash tools/hv/run.sh
+# Usage:  bash tools/hv/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -82,7 +82,7 @@ fi
 KB=$(grep -oE 'KDATA_SIZE, 0x[0-9A-Fa-f]+' kernel/arch/x86_64/boot.s | grep -oE '0x[0-9A-Fa-f]+')
 KS=$(grep -oE 'KDATA_SIZE: u64 = 0x[0-9A-Fa-f]+' kernel/lib/kstate.fi | grep -oE '0x[0-9A-Fa-f]+$')
 [ "$KB" = "$KS" ] && ok "kdata is the same number in boot.s and kstate.fi ($KB)" \
-    || bad "kdata: boot.s sagt $KB, kstate.fi sagt $KS"
+    || bad "kdata: boot.s says $KB, kstate.fi says $KS"
 
 python3 tools/kernel/memmap.py kernel > "$TMPD/karte.txt" 2>&1 \
     && ok "the map of kdata is overlap-free ($(tail -1 "$TMPD/karte.txt"))" \

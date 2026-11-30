@@ -38,12 +38,12 @@ for p in $PROGS; do
     UPROF=""; UCRT="$OUT/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     if ! "$CC" $UPROF $OPTL -c "kernel/user/$p.fi" -o "$OUT/$p.o" > "$OUT/$p.err" 2>&1; then
-        echo "== $p: der Uebersetzer sagt nein"; head -25 "$OUT/$p.err"
+        echo "== $p: the compiler says no"; head -25 "$OUT/$p.err"
         rc=1; continue
     fi
     if ! ld $GCS -T kernel/user/user.ld --defsym=USER_ENTRY="_F$STUFE.u_start" \
             -o "$OUT/$p.elf" $UCRT "$OUT/$p.o" 2> "$OUT/$p.lderr"; then
-        echo "== $p: der Binder sagt nein"; head -12 "$OUT/$p.lderr"
+        echo "== $p: the linker says no"; head -12 "$OUT/$p.lderr"
         rc=1; continue
     fi
     strip --strip-all "$OUT/$p.elf"
@@ -106,6 +106,6 @@ ARGS+=(/usr/ /usr/share/ /usr/share/locale/
 ARGS+=(/users/ /users/root/ /users/root/config/
        "/users/root/config/locale=$OUT/locale-${LANG_SET:-en}")
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs.log" 2>&1 || {
-    echo "== mkfs.py fehlgeschlagen"; tail -20 "$OUT/mkfs.log"; exit 1; }
+    echo "== mkfs.py failed"; tail -20 "$OUT/mkfs.log"; exit 1; }
 echo "   abbild    $(stat -c%s "$OUT/disk.img") Oktette (Sprache: ${LANG_SET:-en})"
 exit 0

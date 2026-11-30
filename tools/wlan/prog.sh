@@ -21,7 +21,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 if $FIRNC kernel/user/wlan.fi -o "$W/wlan" > "$W/bau.txt" 2>&1; then
     ok "kernel/user/wlan.fi uebersetzt (und bindet lib/wlan/usbchip.fi)"
 else
-    bad "kernel/user/wlan.fi uebersetzt nicht"
+    bad "kernel/user/wlan.fi does not compile"
     head -20 "$W/bau.txt"
     echo "WLANPROG: $pass Zusagen, $fail Fehler"
     exit 1

@@ -124,7 +124,7 @@ baue_stufe() { # 0 | 1
     for p in $PROGS; do
         up_build "$cc" "$p" "$TMPD/$p$s.o" "$TMPD/$p$s.elf" "$TMPD/crt.o" \
             "$ULD" "$s" "$TMPD/e$p$s" || {
-            bad "firnc$s baut $p nicht"
+            bad "firnc$s does not build $p"
             grep -viE 'GNU-stack|RWX' "$TMPD/e$p$s" | head -8 | sed 's/^/        /'
             rc=1
         }
@@ -413,7 +413,7 @@ echo "== 8. die Oberflaechenregel =="
 if bash tools/check-ui.sh > "$TMPD/ui.txt" 2>&1; then
     ok "check-ui: $(tail -1 "$TMPD/ui.txt")"
 else
-    bad "check-ui schlaegt fehl"
+    bad "check-ui fails"
     tail -10 "$TMPD/ui.txt" | sed 's/^/        /'
 fi
 

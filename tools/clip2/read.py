@@ -13,11 +13,11 @@ import mkfs   # noqa: E402
 
 def main(argv):
     if len(argv) < 2:
-        print("Aufruf: read.py <abbild>", file=sys.stderr)
+        print("Usage: read.py <image>", file=sys.stderr)
         return 2
     b = check.Image_2(argv[1])
     if not b.magic:
-        print("kein OFS-Abbild", file=sys.stderr)
+        print("no OFS-image", file=sys.stderr)
         return 1
 
     def show(path_2):
@@ -50,7 +50,7 @@ def main(argv):
         if txt == "eins":
             print("inhalt ok %s" % txt)
         else:
-            print("inhalt falsch %r" % txt)
+            print("content wrong %r" % txt)
     return 0
 
 

@@ -245,7 +245,7 @@ Neu im Abbild:
 | `/etc/ota.conf` | `quelle=https://store.fleitec.com/osum/aktuell`, **`auto=nein`** | Vorgabe, `$OTA_CONF` überschreibt |
 | `/system/schluessel.pub` | 32 Oktette, der Schlüssel der Auslieferung | `/srv/store/osum/aktuell/schluessel.pub`, `$OTA_KEY` überschreibt |
 | `/system/FASSUNG`, `/system/SCHLUESSELGEN` | je neun Oktette fester Breite | `$OTA_FASSUNG`, `$OTA_KGEN` |
-| `/etc/jarvis/rechte.conf` | die Rechteliste — **ab Werk alles aus** | Vorgabe, `$JARVIS_CONF` überschreibt |
+| `/etc/jarvis/permissions.conf` | die Rechteliste — **ab Werk alles aus** | Vorgabe, `$JARVIS_CONF` überschreibt |
 | `/etc/jarvis/`, `/var/`, `/var/log/`, `/var/jarvis/`, `/etc/ssl/` | die Verzeichnisse | — |
 
 Zwei Entscheidungen stehen ausdrücklich so da und nicht anders:
@@ -418,16 +418,16 @@ Python — **nicht** gegen den echten JARVIS-Server; der läuft anderswo.
 
 **Das Abbild wird dafür nicht angefasst.** Die Rechteliste des
 Prüfstands und seine Wurzel kommen auf einer **zweiten Platte** herein
-(FAT32 auf einer MBR-Partition), und `jarvisd -c /mnt/rechte.conf` nimmt
+(FAT32 auf einer MBR-Partition), und `jarvisd -c /mnt/permissions.conf` nimmt
 sie. Das Abbild, das ausgeliefert wird, ist Oktett für Oktett das hier
 gemessene.
 
 ```
 osum$ mount
       … /mnt type vfat …
-osum$ cat /mnt/rechte.conf      -> 0
+osum$ cat /mnt/permissions.conf      -> 0
 osum$ dhcp                      -> 0
-osum$ jarvisd -c /mnt/rechte.conf -1 -t 90000
+osum$ jarvisd -c /mnt/permissions.conf -1 -t 90000
       jarvisd: rechte lesen 1 schreiben 1 auflisten 1 befehle 1 foto nein system ja
       jarvisd: bereit
       jarvisd: verbunden, Verfahren 4867, Zertifikate 1

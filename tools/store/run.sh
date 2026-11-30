@@ -634,7 +634,7 @@ if waitfor "==S-WAIT==" 150; then
     sleep 1.5; shot s4-ask
     differs s3-detail s4-ask && ok "Installieren asks first: a question window opens (picture differs)" || bad "no question window"
     key esc; sleep 3
-    sawjob && bad "Abbrechen started a job" || ok "the question answered with Abbrechen: no job"
+    sawjob && bad "Cancel started a job" || ok "the question answered with Cancel: no job"
     if [ -z "${STORE_ASK_ONLY:-}" ]; then
     echo "  -- install gruss"
     mark; D0=$(dlgn); tapt "Installieren"; sleep 1; key ret; dlgyes "$D0"

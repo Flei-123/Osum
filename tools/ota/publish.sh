@@ -5,7 +5,7 @@
 #   temp copy (tools/ota/publish-dev.sh --dry), verifies and lists packages, hashes and the target path.
 #   --apply   publishes for real (tools/ota/publish-dev.sh) after a successful dry run. Never implicit.
 #   --stand DIR  skip the build and only verify + list the signed stand directory DIR (system/<channel> content).
-#   --pub FILE   public key for --stand (default: the live feed key aktuell/schluessel.pub).
+no processor exception
 #   Env: FEED_DIR (default /srv/store/osum)  FEED_URL (default https://store.fleitec.com/osum)  HP_BASE  HP_REF
 #        OSUM_BUND / OSUM_SIGN_PASS_FILE (default /root/.secrets/osum-ota-{bund.json,pass.txt})
 set -euo pipefail

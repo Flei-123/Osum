@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/hid/run.sh
+# Usage:  bash tools/hid/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -33,7 +33,7 @@ python3 tools/hid/worte.py kernel
 zusage "die Moduswoerter des ganzen Baums sind eindeutig" $?
 
 echo "== 0. the kernel is built"
-./tools/build-kernel.sh "$TMPD/osum.mb" > /dev/null || { echo "Bau fehlgeschlagen"; exit 1; }
+./tools/build-kernel.sh "$TMPD/osum.mb" > /dev/null || { echo "Bau failed"; exit 1; }
 IMG="$TMPD/osum.mb"
 
 lauf() { # name kommandozeile [qemu-args...]
@@ -100,7 +100,7 @@ B="$TMPD/berichte.txt"
 ACHT=$(sed -n '/^hidb: nr=0 /q;p' "$B" | grep -ac '^hidev: press ')
 gleich "acht Tasten aus EINEM Bericht" "8" "$ACHT"
 for u in 0x4 0x5 0x6 0x7 0x8 0x9 0xa 0xb; do
-    grep -aq "^hidev: press $u " "$B" || { FAIL=$((FAIL+1)); echo "  FALL  Taste $u fehlt"; }
+    grep -aq "^hidev: press $u " "$B" || { FAIL=$((FAIL+1)); echo "  CASE  key $u missing"; }
 done
 OK=$((OK+1)); echo "  ok    all eight usages 0x4..0xb are present individually"
 grep -aq '^hidev: press 0xe1 code=0x2a' "$B"
@@ -276,7 +276,7 @@ for d in lib/*; do
 done
 cp lib/touchgest/*.fi "$LOCKLIB/touchgest/"
 sed -i 's/get_opt(dev, O_DRAG_LOCK) != 0 \&\& /false \&\& /' "$LOCKLIB/touchgest/gest.fi"
-KERNEL_FIRNLIB="$LOCKLIB" ./tools/build-kernel.sh "$TMPD/nolock.mb" > /dev/null || { echo "Bau fehlgeschlagen"; exit 1; }
+KERNEL_FIRNLIB="$LOCKLIB" ./tools/build-kernel.sh "$TMPD/nolock.mb" > /dev/null || { echo "Bau failed"; exit 1; }
 IMG_KEEP="$IMG"; IMG="$TMPD/nolock.mb"
 RC=$(lauf gestennolock "hidpad hidgest nokbd noring3 nofs")
 IMG="$IMG_KEEP"

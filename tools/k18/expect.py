@@ -93,7 +93,7 @@ def main():
         p, m = akku(a[0], a[1], a[2], a[3])
         print("%d %d" % (p, m))
     else:
-        print("unbekannt: %s" % b, file=sys.stderr)
+        print("unknown: %s" % b, file=sys.stderr)
         return 2
     return 0
 

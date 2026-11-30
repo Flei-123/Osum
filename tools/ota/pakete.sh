@@ -10,7 +10,7 @@ OPK=${OPK:-$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/opkpfad.py")}   # A-
 export OPK
 
 [ -f "$OUT/geheim.key" ] || {
-    echo "== $OUT/geheim.key fehlt -- erst tools/install/pakete.sh"; exit 1; }
+    echo "== $OUT/geheim.key missing -- first tools/install/pakete.sh"; exit 1; }
 for q in quelle1 quelle2 quelle3; do
     [ -d "$OUT/$q" ] || {
         echo "== $OUT/$q is missing -- first tools/install/pakete.sh and tools/update/pakete.sh"
@@ -51,7 +51,7 @@ rm -f "$OUT/netzman/VERZEICHNIS" "$OUT/netzman/VERZEICHNIS.sig"
 python3 tools/ota/listing.py "$OUT/netzman" --revision 2 \
     --key "$OUT/geheim.key" --broken hallo-2.opk || exit 1
 
-# --- richtiges VERZEICHNIS, falsche Paketsignatur
+# --- correct DIRECTORY, wrong package signature
 rm -rf "$OUT/netzbadsig"
 mkdir -p "$OUT/netzbadsig"
 cp "$OUT/quelle2"/* "$OUT/netzbadsig/" 2>/dev/null
@@ -70,7 +70,7 @@ cat > "$OUT/gross.rezept" <<EOF
 name=gross
 version=1.0.0
 titel=Gross
-info=Ein Paket, das nicht auf die Platte passt -- fuer den Fall "kein Platz"
+info=Ein Paket, das nicht auf die Platte passt -- fuer den Fall "no space"
 keys=gross,test
 handle=konsole
 datei=nutzlast $OUT/gross.bin

@@ -73,7 +73,7 @@ def main():
     for run_2 in ("vorher-run", "nachher-run"):
         p = os.path.join(SHOTS, run_2, "bilder", view_2 + ".ppm")
         if not os.path.exists(p):
-            print("fehlt: %s" % p)
+            print("missing: %s" % p)
             return 1
         w, h, roh = read_ppm_2(p)
         parts.append(schnitt(w, h, roh, x0, y0, bw, bh, zoom))

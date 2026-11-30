@@ -20,7 +20,7 @@ echo "== $N Laeufe, -smp $SMP, mit Bewegungen =="
 
 bash tools/design/capture.sh "$OUT/bau" nurbau=ja shape=osum \
     res=1920x1080 > "$OUT/bau.log" 2>&1 || {
-    echo "FEHLGESCHLAGEN: bauen"; tail -20 "$OUT/bau.log"; exit 1; }
+    echo "FAILED: build"; tail -20 "$OUT/bau.log"; exit 1; }
 
 BUILDD=${DESIGNBUILD:-/tmp/osum-designbuild-$(pwd | md5sum | cut -c1-12)}
 

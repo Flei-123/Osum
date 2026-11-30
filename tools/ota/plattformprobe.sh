@@ -20,10 +20,10 @@ hat() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 hatnicht() { grep -qaF "$2" "$1" && bad "$3 -- '$2' steht da und sollte nicht" || ok "$3"; }
 
 for t in qemu-system-x86_64 python3 curl; do
-    command -v "$t" >/dev/null 2>&1 || { echo "PLATTFORM: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "PLATFORM: skipped, $t missing"; exit 0; }
 done
 python3 -c 'import cryptography' 2>/dev/null || {
-    echo "PLATTFORM: uebersprungen, python3-cryptography fehlt"; exit 0; }
+    echo "PLATFORM: skipped, python3-cryptography missing"; exit 0; }
 
 SRVPID=""
 dienst_aus() { [ -n "$SRVPID" ] && { kill "$SRVPID" 2>/dev/null; wait "$SRVPID" 2>/dev/null; }; SRVPID=""; }
@@ -95,10 +95,10 @@ python3 tools/ota/listing.py "$OUT/netzmix" --revision 2 \
     && ok "$(grep -a VERZEICHNIS "$OUT/vz.log" | tr -s ' ')" \
     || { cat "$OUT/vz.log"; bad "listing.py"; exit 1; }
 V="$OUT/netzmix/VERZEICHNIS"
-grep -qa "^paket	hallo	.*	osum-x86_64$"    "$V" && ok "hallo carries osum-x86_64 (from the ELF header)"    || bad "hallo: falsche Spalte -- $(grep -a '^paket	hallo	' "$V")"
-grep -qa "^paket	hallo-arm	.*	osum-aarch64$" "$V" && ok "hallo-arm traegt osum-aarch64"                  || bad "hallo-arm: falsche Spalte"
-grep -qa "^paket	daten	.*	osum-any$"        "$V" && ok "daten carries osum-any (no ELF)"                 || bad "daten: falsche Spalte"
-[ "$(head -1 "$V")" = OTA2 ] && ok "the tag stays OTA2 -- an old device keeps reading" || bad "Kennung nicht OTA2"
+grep -qa "^paket	hallo	.*	osum-x86_64$"    "$V" && ok "hallo carries osum-x86_64 (from the ELF header)"    || bad "hello: wrong column -- $(grep -a '^paket	hallo	' "$V")"
+grep -qa "^paket	hallo-arm	.*	osum-aarch64$" "$V" && ok "hallo-arm traegt osum-aarch64"                  || bad "hallo-arm: wrong column"
+grep -qa "^paket	daten	.*	osum-any$"        "$V" && ok "daten carries osum-any (no ELF)"                 || bad "data: wrong column"
+[ "$(head -1 "$V")" = OTA2 ] && ok "the tag stays OTA2 -- an old device keeps reading" || bad "id not OTA2"
 
 rm -rf "$OUT/netzalt"; cp -a "$OUT/netzmix" "$OUT/netzalt"
 python3 - "$OUT" "$OPK" <<'PY' || exit 1

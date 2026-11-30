@@ -184,7 +184,7 @@ def main(argv):
             n = m.photo(os.path.join(out, parts[1] + ".ppm"))
             print("plan: foto %s (%d Oktette)" % (parts[1], n))
         else:
-            print("plan: unbekannter Schritt '%s'" % was)
+            print("plan: unknown step '%s'" % was)
         sys.stdout.flush()
     return 0
 

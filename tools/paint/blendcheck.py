@@ -109,7 +109,7 @@ def main():
           % (gesamt, "  [--fast: jedes 7. a]" if fast else ""))
     for name, _ in FASSUNGEN:
         mx, sum_2, wrong, n = erg[name]
-        print("   %s  max=%d  mittel=%.6f  falsch=%d (%.3f%%)"
+        print("   %s  max=%d  mittel=%.6f  wrong=%d (%.3f%%)"
               % (name, mx, sum_2 / float(n), wrong, 100.0 * wrong / n))
 
     mx, sum_2, wrong, n = erg[FASSUNGEN[0][0]]
@@ -128,7 +128,7 @@ def main():
             print("  OK    %s is exact on all %d triples" % (name, n))
             zusagen += 1
         else:
-            print("  FAIL  %s: max=%d, %d falsch" % (name, mx, wrong))
+            print("  FAIL  %s: max=%d, %d wrong" % (name, mx, wrong))
             error += 1
 
     ungleich = 0

@@ -126,7 +126,7 @@ Alt+Tab wirkt: `wm: fokus 13 -> 15 -> 7`, vier umschaltbare Fenster.
     orientos-usb-20260909-014f659.img   136 314 880 Oktette (130 MiB)
     sha256 46c77d36237ee094d10bb04f1957fda11418f7a29178a38837f4d1f8af025854
 
-Gebaut mit `JARVIS_CONF=assets/jarvis/rechte-justin.conf`, dazu
+Gebaut mit `JARVIS_CONF=assets/jarvis/permissions-justin.conf`, dazu
 CERTUS/BUSYBOX/LUA. Liegt in `/root/abbilder/` und
 `/srv/store/abbilder/`, beide mit `.sha256`; die Kopie ist mit
 `sha256sum -c` geprueft.

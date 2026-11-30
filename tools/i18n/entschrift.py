@@ -172,7 +172,7 @@ def main(argv):
                 print("   %5d - %s" % (nr, a[:96]))
                 print("         + %s" % b[:96])
     print()
-    print("entschrift: %d Zeilen in %d Dateien%s"
+    print("entschrift: %d lines in %d files%s"
           % (ges, len([d for d in card]),
              "" if schreibe else "  (PROBELAUF -- nichts geschrieben)"))
     return 0

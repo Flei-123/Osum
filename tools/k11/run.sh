@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/k11/run.sh
+# Usage:  bash tools/k11/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -47,7 +47,7 @@ hat() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 hat_nicht() { grep -qaF "$2" "$1" && bad "$3 -- '$2' steht da und sollte nicht" || ok "$3"; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "K11: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "K11: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -66,7 +66,7 @@ baue_stufe() { # 0 | 1
     }
     for p in $K11 $BASIS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" > "$TMPD/e$p$s" 2>&1 || {
-            bad "firnc$s uebersetzt $p.fi nicht"
+            bad "firnc$s does not compile $p.fi"
             sed 's/^/        /' "$TMPD/e$p$s" | head -8
             rc=1
             continue
@@ -318,7 +318,7 @@ CASES="/t/find.sh=$TMPD/t_find.sh /t/text.sh=$TMPD/t_text.sh
 bash tools/mkfsfi/mkfs.sh build "$TMPD/d0.img" $BLOCKS $DIRS $SPEC $DATA $CASES \
     > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py built an image of $BLOCKS blocks with the toolbox" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
 n=$(bash tools/mkfsfi/mkfs.sh list "$TMPD/d0.img" | grep -c '^/bin/[a-z]')
 num "Programme auf der Platte" "$n" ge 30
 
@@ -432,7 +432,7 @@ grep -qaE '^  blocks [0-9]+  free [0-9]+  inodes [0-9]+$' "$TMPD/werk.txt" \
     || bad "mount: the number line is missing"
 grep -qaE '^up +[0-9]+  tasks [0-9]+  calls [0-9]+  frames [0-9]+/[0-9]+$' "$TMPD/werk.txt" \
     && ok "top: the header line comes from SYS_OSUM_SYSINFO" \
-    || { bad "top: keine Kopfzeile"; grep -a '^up ' "$TMPD/werk.txt" | head -2 | sed 's/^/        /'; }
+    || { bad "top: no header line"; grep -a '^up ' "$TMPD/werk.txt" | head -2 | sed 's/^/        /'; }
 
 # ------------------------------------------------------- 4. die Fehler
 
@@ -824,7 +824,7 @@ python3 tools/kernel/memmap.py kernel > "$TMPD/karte.txt" 2>&1 \
     || { bad "the memory map of kdata has collisions"; tail -6 "$TMPD/karte.txt" | sed 's/^/        /'; }
 grep -qa 'K11' tools/kernel/memmap.py \
     && ok "and the range of this round is in the map" \
-    || bad "K11_OFF fehlt in tools/kernel/memmap.py"
+    || bad "K11_OFF missing in tools/kernel/memmap.py"
 
 n=$(grep -aoE '^const SYS_OSUM_(SETENV|MOUNT): u64 = 14[0-9][0-9]' kernel/sys/sys.fi | wc -l)
 num "eigene Aufrufnummern im Block 1400..1499" "$n" eq 2
@@ -858,9 +858,9 @@ printf 'B=zwei\n--\nzwei\ncode=0\ncode=1\n' > "$TMPD/env.soll"
 dateien_gleich "GEGENPROBE: nur was exportiert ist, kommt beim Kind an" \
     "$TMPD/env.soll" "$TMPD/env.ist"
 
-# ------------------------------------------------- 10. nichts geht verloren
+# ------------------------------------------------- 10. nothing gets lost
 
-echo "== 10. nichts leckt: Rahmen vorher = Rahmen nachher =="
+echo "== 10. nothing leaks: frames before = frames after =="
 cat > "$TMPD/t_leck.sh" <<'SCRIPT'
 echo ==BEGIN==
 df

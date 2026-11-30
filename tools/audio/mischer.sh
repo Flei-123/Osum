@@ -14,7 +14,7 @@ OUT=${1:-/root/ton2-mischer}
 mkdir -p "$OUT"
 ok=0; bad=0
 gruen() { ok=$((ok+1)); echo "  OK   $1"; }
-rot()   { bad=$((bad+1)); echo "  FEHL $1"; }
+rot()   { bad=$((bad+1)); echo "  FAIL $1"; }
 num() { local n=$1 v=$2 op=$3 s=$4
   case "$op" in
     ge) [ "${v:-0}" -ge "$s" ] && gruen "$n ($v >= $s)" || rot "$n ($v, erwartet >= $s)";;
@@ -30,9 +30,9 @@ bash tools/build-kernel.sh "$OUT/k.mb" > "$OUT/build.txt" 2>&1 \
 as --64 -o "$OUT/crt.o" kernel/user/crt.s 2>/dev/null
 for p in $PROGS; do
     "$FIRNC" -o "$OUT/$p.o" "kernel/user/$p.fi" > "$OUT/$p.log" 2>&1 \
-        || { echo "$p uebersetzt nicht"; tail -20 "$OUT/$p.log"; exit 1; }
+        || { echo "$p does not compile"; tail -20 "$OUT/$p.log"; exit 1; }
     ld -T "$ULD" --defsym=USER_ENTRY=_F0.u_start -o "$OUT/$p.elf" \
-        "$OUT/crt.o" "$OUT/$p.o" 2>/dev/null || { echo "$p bindet nicht"; exit 1; }
+        "$OUT/crt.o" "$OUT/$p.o" 2>/dev/null || { echo "$p does not link"; exit 1; }
 done
 bash tools/hda/mkmedia.sh "$OUT/m" > "$OUT/media.txt" 2>&1
 SPEC="/bin/"; for p in $PROGS; do SPEC="$SPEC /bin/$p=$OUT/$p.elf"; done

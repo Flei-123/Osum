@@ -20,7 +20,7 @@ has() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 hasnot() { grep -qaF "$2" "$1" && bad "$3 -- '$2' sollte nicht dastehen" || ok "$3"; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "MODUL: uebersprungen, qemu-system-x86_64 fehlt"; exit 0
+    echo "MODULE: skipped, qemu-system-x86_64 missing"; exit 0
 fi
 
 # ---------------------------------------------------------------- 1. bauen
@@ -228,7 +228,7 @@ else
 fi
 grep -qa 'EXCEPTION' "$TMPD/l-text.txt" \
     && ok "the kernel says WHAT it died of ($(grep -ao 'EXCEPTION [0-9]* #[A-Z]*' "$TMPD/l-text.txt" | head -1))" \
-    || bad "kein Ausnahmebericht"
+    || bad "no exception report"
 
 # ---------------------------------------------------------- 8. was es kostet
 echo "== 8. was es kostet =="

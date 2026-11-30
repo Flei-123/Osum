@@ -236,7 +236,7 @@ def main():
     d = sys.argv[1]
     serial = os.path.join(d, "serial.txt")
     if not os.path.exists(serial):
-        print("kein serial.txt in %s" % d)
+        print("no serial.txt in %s" % d)
         return 1
     rechtecke, texte, font, zh, geom, shape = sammle(serial)
 

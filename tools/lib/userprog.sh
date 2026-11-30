@@ -16,7 +16,7 @@ up_build() {
     local src="kernel/user/$prog.fi"
     local prof="" usecrt="$crt"
 
-    [ -f "$src" ] || { echo "up_build: $src fehlt" > "$err"; return 1; }
+    [ -f "$src" ] || { echo "up_build: $src missing" > "$err"; return 1; }
 
     if [ "$(up_profile "$src")" = app ]; then
         prof="--profile=app"

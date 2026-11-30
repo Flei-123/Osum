@@ -11,8 +11,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
-command -v qemu-system-x86_64 >/dev/null || { echo "kein qemu"; exit 0; }
-[ -s "$BUILDD/k0.mb" ] || { echo "kein Kern in $BUILDD"; exit 1; }
+command -v qemu-system-x86_64 >/dev/null || { echo "no qemu"; exit 0; }
+[ -s "$BUILDD/k0.mb" ] || { echo "no kernel in $BUILDD"; exit 1; }
 
 ./tools/build-kernel.sh "$W/k0.mb" > "$W/k.log" 2>&1 || {
     echo "the kernel does not build"; tail -20 "$W/k.log"; exit 1; }
@@ -58,7 +58,7 @@ grep -qa 'jarvisd: der Name laesst sich nicht aufloesen' "$W/serial.txt" \
     || ok "store.fleitec.com loest auf"
 grep -qa 'PAIRING CODE' "$W/serial.txt" \
     && ok "the device shows a PAIRING CODE" \
-    || bad "kein Kopplungscode"
+    || bad "no pairing code"
 
 HEX=$(grep -a 'PAIRING CODE' "$W/serial.txt" | tail -1 | awk '{print $NF}')
 if [ -n "$HEX" ]; then

@@ -7,7 +7,7 @@ OUT=${1:-/tmp/laden}
 OPK=${OPK:-$(python3 "$(dirname "${BASH_SOURCE[0]}")/../lib/opkpfad.py")}   # A-025: der alte Ordner war ein Arbeitsbaum
 TAB=tools/loader/apps.tab
 
-[ -d "$OUT/bin" ] || { echo "== $OUT/bin fehlt -- erst tools/loader/build.sh"; exit 1; }
+[ -d "$OUT/bin" ] || { echo "== $OUT/bin missing -- first tools/loader/build.sh"; exit 1; }
 rm -rf "$OUT/stand" "$OUT/info" "$OUT/symbole" "$OUT/rezepte"
 mkdir -p "$OUT/stand" "$OUT/info" "$OUT/symbole" "$OUT/rezepte"
 rm -rf "$OUT/registry"
@@ -18,7 +18,7 @@ while IFS='|' read -r paket programm fassung titel info keys art menu; do
     case "${paket:-}" in ""|\#*) continue ;; esac
     prog="$OUT/bin/$programm"
     if [ ! -x "$prog" ] && [ "$paket" = certus ]; then
-        echo "   certus    uebersprungen (kein /bin/certus gebaut)"
+        echo "   certus    skipped (no /bin/certus built)"
         continue
     fi
     [ -x "$prog" ] || { echo "== $prog is missing -- tools/loader/build.sh builds it"; exit 1; }

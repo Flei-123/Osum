@@ -6,7 +6,7 @@ PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo l
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 mkdir -p "$OUT"
-DESIGNBUILD="$TMPD/build" bash tools/design/eh6.sh "$TMPD/o" res=1280x800 accel=kvm progs="$PROGS" drehbuch="$PWD/tools/menulook/dreh.txt" > "$OUT/log.txt" 2>&1
+DESIGNBUILD="$TMPD/build" bash tools/design/eh6.sh "$TMPD/o" res=1280x800 accel=kvm progs="$PROGS" drehbuch="$PWD/tools/menulook/shoot-script.txt" > "$OUT/log.txt" 2>&1
 cp "$TMPD"/o/*.ppm "$OUT/" 2>/dev/null
 cp "$TMPD/o/serial.txt" "$OUT/serial.txt" 2>/dev/null
 ls "$OUT"

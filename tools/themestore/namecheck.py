@@ -107,7 +107,7 @@ def main(argv):
     print("names painted=%d expected=%d missing=%d shortened=%d noink=%d"
           % (len(gemalt), len(soll), len(missing), len(brief), len(empty_2)))
     for z in missing[:5]:
-        print("    fehlt: %s" % z)
+        print("    missing: %s" % z)
     for z in brief[:5]:
         print("    gekuerzt: %s" % z)
     for z in empty_2[:5]:

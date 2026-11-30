@@ -142,7 +142,7 @@ def main():
     else:
         bad("a wrong password still leads to a key: %s" % a)
 
-    # --- 4. Gar keine Nachricht 3.
+    # --- 4. No message 3 at all.
     a = felder(orakel("path %s %s %s %s %s %s -"
                       % (h(bk), h(pmk), h(spa), h(aa), h(m1), h(snonce))))
     if a.get('m1') == '1' and a.get('m3') == '0' \

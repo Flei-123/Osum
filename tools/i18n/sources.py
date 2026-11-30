@@ -217,7 +217,7 @@ def main(argv):
         print('marks: %d typed marks with transliteration, %d without '
               'Umlautform' % (n, len(klagen)))
         for k in klagen:
-            print('    FEHLT  ' + k)
+            print('    MISSING  ' + k)
         return 1 if klagen else 0
     f = funde(root)
     n = {'SICHTBAR': 0, 'MITSCHNITT': 0, 'MARKE': 0}

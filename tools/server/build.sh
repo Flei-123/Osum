@@ -38,14 +38,14 @@ for p in $PROGS; do
     UPROF=""; UCRT="$OUT/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     if ! "$CC" $UPROF -c "kernel/user/$p.fi" -o "$OUT/$p.o" > "$OUT/$p.err" 2>&1; then
-        echo "== $p: der Uebersetzer sagt nein"
+        echo "== $p: the compiler says no"
         head -12 "$OUT/$p.err"
         rc=1
         continue
     fi
     if ! ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
             -o "$OUT/bin/$p" $UCRT "$OUT/$p.o" 2> "$OUT/$p.lderr"; then
-        echo "== $p: der Binder sagt nein"
+        echo "== $p: the linker says no"
         grep -v 'GNU-stack\|RWX\|deprecated' "$OUT/$p.lderr" | head -5
         rc=1
         continue
@@ -61,7 +61,7 @@ for p in schreibtisch leiste einstellungen explorer launcher widgetdemo \
     [ -f "$OUT/bin/$p" ] && verboten="$verboten $p"
 done
 if [ -n "$verboten" ]; then
-    echo "== UI programs are on the server disk:$verboten"
+    echo "== UI programs are on the server disk:$forbidden"
     exit 1
 fi
 

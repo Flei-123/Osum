@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/init/run.sh
+# Usage:  bash tools/init/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/pidkill.sh
@@ -45,9 +45,9 @@ spmax() {
         | awk -v c="$col" '{print $c}' | sort -n | tail -1
 }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "INIT: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "INIT: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -64,7 +64,7 @@ echo "== 0. die Maschine =="
 if [ "$ACC" = kvm ]; then
     ok "Beschleunigung: kvm (/dev/kvm, die echte CPU)"
 else
-    ok "Beschleunigung: tcg (kein benutzbares /dev/kvm)"
+    ok "acceleration: tcg (no usable /dev/kvm)"
 fi
 
 # ------------------------------------------------------------- 1. bauen
@@ -76,14 +76,14 @@ bash tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/b0.txt" 2>&1 \
     || { bad "firnc0 does not build the kernel"; sed 's/^/        /' "$TMPD/b0.txt" | head -8; }
 [ -f "$TMPD/k0.img" ] || { echo "INIT: $pass passed, $((fail+1)) failed"; exit 1; }
 
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s uebersetzt nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s does not compile"
 
 build_progs() { # stufe
     local s=$1 cc p rc=0
     if [ "$s" = 0 ]; then cc="$FIRNC"; else cc="$FC1"; fi
     for p in $NEU $BASIS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 || {
-            bad "firnc$s uebersetzt $p.fi nicht"
+            bad "firnc$s does not compile $p.fi"
             sed 's/^/        /' "$TMPD/e$p$s" | head -6; rc=1; continue; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>/dev/null || {
@@ -175,10 +175,10 @@ bau() { # abbild ziel-datei
 
 bau "$TMPD/d0.img" "$TMPD/ziel" \
     && ok "mkfs.py builds an image with /bin/init, /etc/inittab (9 services) and /etc/ziel" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
 bau "$TMPD/dg.img" "$TMPD/ziel-g" \
     && ok "and a second one that differs ONLY in /etc/ziel (graphics)" \
-    || bad "mkfs.py fehlgeschlagen (grafik)"
+    || bad "mkfs.py failed (graphics)"
 bash tools/mkfsfi/mkfs.sh build "$TMPD/dn.img" $BLOCKS $DIRS $SPEC $DATA \
     >/dev/null 2>&1 \
     && ok "and a third one WITHOUT /etc/inittab" \

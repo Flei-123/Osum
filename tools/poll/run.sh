@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/poll/run.sh
+# Usage:  bash tools/poll/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -40,8 +40,8 @@ num() { # name wert op erwartet
 between() { # name wert unten oben
     local name=$1 v=$2 lo=$3 hi=$4
     if [ -z "$v" ]; then bad "$name: no number found"; return; fi
-    if [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ]; then ok "$name: $v (erlaubt $lo..$hi)"
-    else bad "$name: $v, erlaubt $lo..$hi"; fi
+    if [ "$v" -ge "$lo" ] && [ "$v" -le "$hi" ]; then ok "$name: $v (allowed $lo..$hi)"
+    else bad "$name: $v, allowed $lo..$hi"; fi
 }
 
 value_of()  { grep -a -m1 "^pollt: $2 = " "$1" 2>/dev/null | sed 's/.* = //'; }
@@ -50,7 +50,7 @@ jvalue_of() { grep -a -m1 "^pollbr: $2 = " "$1" 2>/dev/null | sed 's/.* = //'; }
 say() { # datei name erwartet beschreibung
     local got
     got=$(value_of "$1" "$2")
-    if [ -z "$got" ]; then bad "$4 -- keine Zeile 'pollt: $2 ='"; return; fi
+    if [ -z "$got" ]; then bad "$4 -- no line 'pollt: $2 ='"; return; fi
     if [ "$got" = "$3" ]; then ok "$4 ($2 = $got)"
     else bad "$4 -- $2 = $got, erwartet $3"; fi
 }
@@ -60,9 +60,9 @@ number_in() { # datei name
         | sed -E 's/^const [A-Za-z0-9_]+: u64 = ([0-9]+).*/\1/'
 }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "POLL: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "POLL: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -78,9 +78,9 @@ echo "== 1. the number: 7, once, in both tables =="
 kn=$(number_in kernel/sys/sys.fi SYS_POLL)
 ln=$(number_in lib/libc/kcall.fi SYS_POLL)
 [ "$kn" = 7 ] && ok "kernel/sys/sys.fi: SYS_POLL = 7 (Linux' Nummer)" \
-              || bad "kernel/sys/sys.fi: SYS_POLL = ${kn:-fehlt}, Linux sagt 7"
+              || bad "kernel/sys/sys.fi: SYS_POLL = ${kn:-missing}, Linux says 7"
 [ "$ln" = 7 ] && ok "lib/libc/kcall.fi: SYS_POLL = 7" \
-              || bad "lib/libc/kcall.fi: SYS_POLL = ${ln:-fehlt}"
+              || bad "lib/libc/kcall.fi: SYS_POLL = ${ln:-missing}"
 
 dup_in() { # datei
     grep -aoE "^const SYS_[A-Z0-9_]+: u64 = [0-9]+" "$1" \
@@ -110,7 +110,7 @@ for pair in "POLLIN 1" "POLLPRI 2" "POLLOUT 4" "POLLERR 8" "POLLHUP 16" "POLLNVA
     set -- $pair
     k=$(number_in kernel/sys/sys.fi "$1"); l=$(number_in lib/libc/io.fi "$1")
     if [ "$k" = "$2" ] && [ "$l" = "$2" ]; then ok "$1 = $2 in Kernel und libc"
-    else bad "$1: kernel ${k:-fehlt}, libc ${l:-fehlt}, erwartet $2"; fi
+    else bad "$1: kernel ${k:-missing}, libc ${l:-missing}, expected $2"; fi
 done
 
 if grep -aqE "^const SYS_(SELECT|EPOLL)" kernel/sys/sys.fi; then
@@ -135,7 +135,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     "$cc" kernel/kmain.fi -o "$TMPD/k$s.o" >"$TMPD/e$s" 2>&1 \
         || { bad "firnc$s does not compile the kernel"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/u$s.o" >>"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt uprog.fi nicht"; return 1; }
+        || { bad "firnc$s does not compile uprog.fi"; return 1; }
     ld -n -T "$LDSCRIPT" \
         --defsym=KERNEL_MAIN="_F$s.kernel_main" \
         --defsym=KERNEL_TRAP="_F$s.trap__entry" \
@@ -150,7 +150,7 @@ build_stage() { # 0 = firnc0, 1 = firnc1
     objcopy -O elf32-i386 "$TMPD/k$s.elf" "$TMPD/k$s.mb" 2>/dev/null
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 \
-            || { bad "firnc$s uebersetzt $p.fi nicht"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
+            || { bad "firnc$s does not compile $p.fi"; sed 's/^/        /' "$TMPD/e$p$s" | head -6; return 1; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>/dev/null \
             || { bad "firnc$s: ld ist an $p gescheitert"; return 1; }
@@ -176,7 +176,7 @@ SPEC="/bin/"
 for p in $PROGS; do SPEC="$SPEC /bin/$p=$TMPD/${p}0.elf"; done
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" $BLOCKS $SPEC > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py built an OFS image with the userland of this round" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 
 run_disk() { # abbild anhang ausgabe
     local copy="$TMPD/live.img"
@@ -300,7 +300,7 @@ else
         wait "$QPID" 2>/dev/null; QPID=""
         jrc=$(cat "$JF.rc" 2>/dev/null)
         [ "$jrc" = 21 ] && ok "the kernel ended this run itself too (21)" \
-                        || bad "QEMU-Beendigungscode ${jrc:-keiner}, erwartet 21"
+                        || bad "== 9. no leak =="
         num "nc kam durch (Beendigungscode)" "$ncrc" eq 0
         if grep -aq 'osum: hallo welt' "$TMPD/nc.out"; then
             ok "the answer of the helper arrived at the host: 'osum: hallo welt'"

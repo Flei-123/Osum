@@ -130,7 +130,7 @@ bash tools/build-kernel.sh "$OUT/osum.mb" --stufe "$STUFE" --product > "$OUT/k.l
     || { tail -20 "$OUT/k.log" >&2; fehler "the kernel cannot be built"; }
 sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 
-#     bash tools/mkfsfi/mkfs.sh list <wurzel.img>
+#     bash tools/mkfsfi/mkfs.sh list <root.img>
 #
 PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
 widgetdemo taskmgr installer dualcli locate edit nedit trashbin sh echo ls cat ps uname date df mkdir rm cp mv \
@@ -257,9 +257,9 @@ wait "${JOB_PIDS[@]}"
 for p in $built_list; do
     if [ -f "$OUT/$p.fail" ]; then
         if [ "$(cat "$OUT/$p.fail")" = compile ]; then
-            echo "== $p: der Uebersetzer sagt nein" >&2; head -20 "$OUT/$p.err" >&2
+            echo "== $p: the compiler says no" >&2; head -20 "$OUT/$p.err" >&2
         else
-            echo "== $p: der Binder sagt nein" >&2; head -12 "$OUT/$p.lderr" >&2
+            echo "== $p: the linker says no" >&2; head -12 "$OUT/$p.lderr" >&2
         fi
         rc=1; continue
     fi
@@ -271,10 +271,10 @@ sagen "programme   $(echo $gebaut | wc -w) Stueck"
 for p in ${apps_list:-}; do
     if [ -f "$OUT/app-$p.fail" ]; then
         if [ "$(cat "$OUT/app-$p.fail")" = compile ]; then
-            echo "== $p (app): der Uebersetzer sagt nein" >&2; head -20 "$OUT/app-$p.err" >&2
+            echo "== $p (app): the compiler says no" >&2; head -20 "$OUT/app-$p.err" >&2
             fehler "die Apps lassen sich nicht bauen"
         else
-            echo "== $p (app): der Binder sagt nein" >&2; head -12 "$OUT/app-$p.lderr" >&2
+            echo "== $p (app): the linker says no" >&2; head -12 "$OUT/app-$p.lderr" >&2
             fehler "die Apps lassen sich nicht binden"
         fi
     fi
@@ -314,10 +314,10 @@ python3 tools/k15/tree.py "$OUT/baum" > "$OUT/baum.log" 2>&1 \
 printf 'root:x:0:0:root:/:%s\n%s:x:1000:1000:%s:/users/%s:%s\n' \
     "$LOGIN_SHELL" "$KONTO" "$KONTO_NAME" "$KONTO" "$LOGIN_SHELL" > "$OUT/passwd"
 
-# ============================================== RUNDE ANMELDUNG
+# ============================================== LOGIN ROUND
 # /etc/shadow, /etc/group, /etc/login.conf, /etc/sperre.conf
 #
-#     bash tools/mkfsfi/mkfs.sh list root.img | grep shadow   ->  nichts
+#     bash tools/mkfsfi/mkfs.sh list root.img | grep shadow   ->  nothing
 #
 PW_RUNDEN=$(sed -n 's/^const KOSTEN: u64 = \([0-9]*\).*/\1/p' kernel/user/pw.fi | head -1)
 [ -n "$PW_RUNDEN" ] || fehler "die Rundenzahl steht nicht in kernel/user/pw.fi"
@@ -491,15 +491,15 @@ printf '%08d\n' "$SYS_BUILD" > "$OUT/SYSVERSION"
 printf '%s build %s (%s) %s\n' "$MARKE_PRODUKT" "$SYS_BUILD" "$SYS_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$OUT/osversion"
 
 if [ "$IMAGE_PROFILE" = personal ]; then
-    JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/rechte-hp.conf}
+    JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-hp.conf}
 fi
 if [ "${HP_STICK:-0}" = 1 ] && [ "$IMAGE_PROFILE" = personal ]; then
     JARVIS_DEVICE_KEY=${JARVIS_DEVICE_KEY:-${JARVIS_ABB:-/root/abbilder}/hp-device.key}
 fi
 if [ -n "${JARVIS_CONF:-}" ] && [ -s "${JARVIS_CONF}" ]; then
-    cp -f "$JARVIS_CONF" "$OUT/rechte.conf"
+    cp -f "$JARVIS_CONF" "$OUT/permissions.conf"
 else
-    cat > "$OUT/rechte.conf" <<'EOFJ'
+    cat > "$OUT/permissions.conf" <<'EOFJ'
 # /etc/jarvis/permissions.conf -- what the JARVIS helper may do on THIS device.
 #
 # Re-read before EVERY request. Anything not listed is not allowed.
@@ -527,7 +527,7 @@ roots      = /etc/ssl/roots.pem
 EOFJ
 fi
 
-# ================================================== 4. das Dateisystem
+# ================================================== 4. the file system
 # W-E (17.10.2026): THE "Date modified" COLUMN SHOWED "--" FOR EVERY SHIPPED FILE. mkfs.py stamps all three times of every file with
 # NULL unless `--time=<seconds>` is given (a build must be reproducible, so never "now"), and expmodell prints 0 as "--". The stamp is
 # the commit time of the checkout: the same commit gives the same bytes, and the column shows a real date. FS_TIME overrides it.
@@ -638,7 +638,7 @@ fi
 #
 #     bash tools/mkfsfi/mkfs.sh list root.img | grep /users/
 #         /users/ /users/root/ /users/root/config/ ...
-#         (kein /users/justin)
+#         (no /users/justin)
 #
 ARGS+=(/users/ /users/root/ /users/root/config/
        "/users/root/config/locale=$OUT/locale-de"
@@ -867,14 +867,14 @@ printf '# /etc/power.conf -- written by settingsd (keys power.*), read by powerd
 ARGS+=("/etc/mouse.conf=$OUT/mouse.conf" "/etc/touchpad.conf=$OUT/touchpad.conf" "/etc/power.conf=$OUT/power.conf")
 # REMOTE INPUT (click/type through the bridge) MUST NEVER BE ON IN A PUBLIC
 # IMAGE: refuse the build if the permissions file says `input = yes` there.
-if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/rechte.conf"; then
+if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/permissions.conf"; then
     fehler "input = yes gehoert nicht in das oeffentliche Abbild"
 fi
-if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*(devmode[[:space:]]*=[[:space:]]*yes|screenshot[[:space:]]*=[[:space:]]*always)' "$OUT/rechte.conf"; then
+if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*(devmode[[:space:]]*=[[:space:]]*yes|screenshot[[:space:]]*=[[:space:]]*always)' "$OUT/permissions.conf"; then
     fehler "devmode = yes / screenshot = always does not belong in the public image"
 fi
-sagen "fernsteuerung (input) $(grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/rechte.conf" && echo ja || echo nein)"
-ARGS+=("/etc/jarvis/permissions.conf=$OUT/rechte.conf")
+sagen "fernsteuerung (input) $(grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/permissions.conf" && echo ja || echo nein)"
+ARGS+=("/etc/jarvis/permissions.conf=$OUT/permissions.conf")
 # PRE-PAIRED DEVICE KEY (personal image only). The seed was generated on
 # the JARVIS server and its public key is already registered there
 # (bruecke /bruecke/koppeln was=vorab), so the helper signs in right
@@ -986,7 +986,7 @@ while :; do
 done
 sagen "wurzel      $(stat -c%s "$OUT/root.img") Oktette OFS v3"
 
-# ============================================ 5. NACHZAEHLEN, NICHT HOFFEN
+# ============================================== 5. COUNT, DO NOT HOPE
 PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/licenses/THIRD-PARTY-NOTICES \
 /lib/sans.ttf /lib/mono.ttf /lib/icons.ttf /lib/bold.ttf /users/root/config/locale \
 /etc/netview/state-online /etc/netview/state-nocarrier \

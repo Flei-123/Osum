@@ -122,7 +122,7 @@ def main(argv):
     for s in SCHRIFTEN:
         p = os.path.join(root, s)
         if not os.path.exists(p):
-            print('schriftprobe: %s fehlt' % s)
+            print('fontprobe: %s missing' % s)
             return 1
         decken[s] = cmap(p)
     text = sichtbarer_text(root)
@@ -145,7 +145,7 @@ def main(argv):
     print('schriftprobe: benutzt werden %s'
           % ' '.join(sorted(gebraucht)))
     for z in missing:
-        print('    FEHLT  ' + z)
+        print('    MISSING  ' + z)
     return 1 if missing else 0
 
 

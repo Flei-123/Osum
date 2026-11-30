@@ -2,7 +2,7 @@
 #
 # WAS GEPRUEFT WIRD:
 #
-# Verwendung:  bash tools/vault/gui.sh
+# Usage:  bash tools/vault/gui.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -24,10 +24,10 @@ feld() { python3 tools/k15/value.py "$1" "$2" "$3" 2>/dev/null; }
 rect() { grep -aoE "^explorer: rect id=$2 .*" "$1" | tail -1 | grep -oE "$3=[0-9]+" | sed 's/.*=//'; }
 
 . tools/lib/firnenv.sh
-command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "TRESOR-GUI: uebersprungen, qemu fehlt"; exit 0; }
+command -v qemu-system-x86_64 >/dev/null 2>&1 || { echo "TRESOR-GUI: skipped, qemu missing"; exit 0; }
 MONO=assets/osum-mono.ttf
 SANS=assets/osum-sans.ttf
-[ -f "$MONO" ] && [ -f "$SANS" ] || { echo "TRESOR-GUI: uebersprungen, Schriften fehlen"; exit 0; }
+[ -f "$MONO" ] && [ -f "$SANS" ] || { echo "VAULT-GUI: skipped, fonts missing"; exit 0; }
 GRUND="nokbd nosched noproc nofs"
 
 echo "== 1. bauen =="
@@ -42,7 +42,7 @@ bash tools/vault/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/bp.log" 2>&1 \
     || { bad "the programs cannot be built"; sed 's/^/        /' "$TMPD/bp.log" | head -12; exit 1; }
 
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
-    && ok "the directory tree is built" || bad "tools/k15/tree.py fehlgeschlagen"
+    && ok "the directory tree is built" || bad "tools/k15/tree.py failed"
 
 ARGS=(build "$TMPD/disk.img" 4096 /lib/ "/lib/mono.ttf=$MONO" "/lib/sans.ttf=$SANS" /bin/)
 for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/bin/${p}.elf"); done
@@ -51,7 +51,7 @@ while read -r z; do ARGS+=("$z"); done < <(python3 tools/k15/bundle.py assets/ap
 while read -r z; do ARGS+=("$z"); done < "$TMPD/baum/liste"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py builds the image with /data (source) and /sicherung (the stick)" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -8; exit 1; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -8; exit 1; }
 
 RC=0
 foto() { # name kommandozeile [monitordatei] [abbild]
@@ -90,7 +90,7 @@ zeiger() { local f=$1 x=$2 y=$3 i
 echo "== 2. the file manager comes up =="
 foto grund "gfx wm wigfiles wmhold wiglong $GRUND"
 grep -qa 'explorer: ready' "$TMPD/grund.txt" \
-    && ok "/bin/explorer painted its window" || bad "explorer meldet kein ready"
+    && ok "/bin/explorer painted its window" || bad "explorer reports no ready"
 grep -qa 'explorer: cd /data' "$TMPD/grund.txt" \
     && ok "and is in /data -- the source" || bad "explorer is not in /data"
 

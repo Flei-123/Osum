@@ -30,7 +30,7 @@ echo "== 1. at the source: who fetches the stage, and from where =="
 ROH=$(grep 'base(state) + STAGE_OFF' kernel/ui/wig.fi | grep -vc '^[[:space:]]*//')
 zahl "Stellen im CODE, die die geteilte Buehne noch direkt nehmen" "$ROH" eq 1
 grep -q 'fn stage_of' kernel/ui/wig.fi \
-    && ok "wig.stage_of exists" || bad "wig.stage_of fehlt"
+    && ok "wig.stage_of exists" || bad "wig.stage_of missing"
 for f in blit glyph_into; do
     n=$(awk "/^fn $f\(/,/^}/" kernel/ui/wig.fi | grep -c 'stage_of(state)')
     if [ "$n" -ge 1 ]; then ok "wig.$f fetches the stage via stage_of"
@@ -38,7 +38,7 @@ for f in blit glyph_into; do
 done
 grep -q 'kstate.WIGST_OFF + k \* STAGE_MAX' kernel/ui/wig.fi \
     && ok "stage_of computes with the core number (WIGST_OFF + k * STAGE_MAX)" \
-    || bad "stage_of rechnet nicht je Kern"
+    || bad "stage_of does not compute per core"
 if awk '/^fn glyph\(/,/^}/' kernel/gfx/ttf.fi | grep -q 'table_on('; then
     ok "ttf.glyph nimmt die Tafelsperre"
 else bad "ttf.glyph does not take the table lock"; fi

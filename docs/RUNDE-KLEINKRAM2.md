@@ -100,7 +100,7 @@ je Platz waeren ungeprueft geblieben.
 
 `jarvisd` weist das Geraet mit einem Ed25519-Paar aus; der private Teil
 liegt in `/etc/jarvis/geraet.key`. Das USB-Abbild legt `/etc/jarvis/` an
-und bringt `rechte.conf` mit, aber **keinen** Schluessel -- der entsteht
+und bringt `permissions.conf` mit, aber **keinen** Schluessel -- der entsteht
 erst beim Koppeln, und zwar in der **RAM-Wurzel**. Nach jedem Neustart
 musste neu gekoppelt werden. In `OFFEN.md` steht dazu "haengt an P-001".
 

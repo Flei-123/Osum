@@ -33,7 +33,7 @@ def check(path):
                          "noaddr", "noroute", "rttnone", "rttwait", "note")
              if "settings.net." + n not in k]
     if missing:
-        print("  FEHLENDE SCHLUESSEL: %s" % ", ".join(missing))
+        print("  MISSING KEYS: %s" % ", ".join(missing))
         return 1
 
     def g(n):

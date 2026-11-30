@@ -38,7 +38,7 @@ num() {
 }
 
 for w in mkfs.vfat mcopy mdir mtype sfdisk qemu-system-x86_64; do
-    command -v "$w" >/dev/null 2>&1 || { echo "HOTPLUG: uebersprungen, $w fehlt"; exit 0; }
+    command -v "$w" >/dev/null 2>&1 || { echo "HOTPLUG: skipped, $w missing"; exit 0; }
 done
 qemu-system-x86_64 -device help 2>&1 | grep -q 'qemu-xhci' || {
     echo "HOTPLUG: skipped, this QEMU does not know qemu-xhci"; exit 0; }
@@ -95,7 +95,7 @@ stick_bauen "$ARB/stick1.img" STICK1 "von linux auf den ersten stick"
 stick_bauen "$ARB/stick2.img" STICK2 "und dies ist der zweite"
 [ -s "$ARB/stick1.img" ] && [ -s "$ARB/stick2.img" ] \
     && ok "two FAT32 sticks with MBR table and one host file each" \
-    || bad "die Stickabbilder fehlen"
+    || bad "the stick images are missing"
 
 rm -f "$ARB/fremd.img" "$ARB/fremd.part"
 dd if=/dev/zero of="$ARB/fremd.img" bs=1M count=32 status=none
@@ -281,7 +281,7 @@ if command -v fsck.fat >/dev/null 2>&1; then
     for nr in 1 2; do
         if fsck.fat -n "$ARB/stick$nr.img@@$OFF" > "$ARB/fsck-z$nr.txt" 2>&1 \
            || ! grep -qai 'dirty\|corrupt\|error' "$ARB/fsck-z$nr.txt"; then
-            ok "fsck.fat findet auf stick$nr keinen Schaden"
+            ok "fsck.fat finds no damage on stick$nr"
         else
             bad "fsck.fat meldet Schaden auf stick$nr"
             sed 's/^/        /' "$ARB/fsck-z$nr.txt" | head -5
@@ -289,7 +289,7 @@ if command -v fsck.fat >/dev/null 2>&1; then
     done
 fi
 
-# ============================================== 6. fremdes Dateisystem
+# ============================================== 6. foreign filesystem
 
 echo
 echo "== 6. CONTROL RUN: a file system this kernel cannot handle =="

@@ -59,10 +59,10 @@ for p in $APPS; do
     [ -f "kernel/app/$p.fi" ] || continue
     "$CC" $OPTL -c --profile=app -o "$OUT/app-$p.o" "kernel/app/$p.fi" \
         > "$OUT/app-$p.err" 2>&1 || {
-        echo "== $p (app): der Uebersetzer sagt nein"; head -20 "$OUT/app-$p.err"; exit 1; }
+        echo "== $p (app): the compiler says no"; head -20 "$OUT/app-$p.err"; exit 1; }
     ld $GCS -T kernel/user/user.ld -o "$OUT/bin/$p" "$OUT/app-$p.o" \
         2> "$OUT/app-$p.lderr" || {
-        echo "== $p (app): der Binder sagt nein"; head -12 "$OUT/app-$p.lderr"; exit 1; }
+        echo "== $p (app): the linker says no"; head -12 "$OUT/app-$p.lderr"; exit 1; }
     strip --strip-all "$OUT/bin/$p"
     echo "   app       $p ($(stat -c%s "$OUT/bin/$p") Oktette)"
 done

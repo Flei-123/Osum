@@ -109,4 +109,4 @@ for _ in range(60000):
         bad+=1
         if bad<=3:
             print("UNEQUAL nC=%d maxc=%d\n  expected %s\n  actual   %s"%(nC,maxc,co,got))
-print("geprueft %d Bloecke (%d uebersprungen), %d falsch"%(n,skipped,bad))
+print("checked %d blocks (%d skipped), %d wrong"%(n,skipped,bad))

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/account/run.sh -- RUNDE KONTO, GEMESSEN.
 #
-# Aufruf:  bash tools/account/run.sh
+# Usage:  bash tools/account/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -23,10 +23,10 @@ kv1() { grep -aoE "^konto: $2 = .*" "$1" 2>/dev/null | head -1 | sed 's/^konto: 
 kvn() { grep -acE "^konto: $2 = " "$1" 2>/dev/null; }
 
 for t in qemu-system-x86_64 python3 openssl ip; do
-    command -v "$t" >/dev/null 2>&1 || { echo "KONTO: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "ACCOUNT: skipped, $t missing"; exit 0; }
 done
 python3 -c 'import cryptography' 2>/dev/null || {
-    echo "KONTO: uebersprungen, python3-cryptography fehlt"; exit 0; }
+    echo "ACCOUNT: skipped, python3-cryptography missing"; exit 0; }
 
 TMPD=$(mktemp -d)
 NS=konto-$$
@@ -60,7 +60,7 @@ python3 tools/account/split.py . --numbers > "$TMPD/tr.txt" 2>&1
 TRRC=$?
 cat "$TMPD/tr.txt" | sed 's/^/        /'
 is "die Trennungswache" "$TRRC" "0"
-VER=$(grep -oE 'verstoesse=[0-9]+' "$TMPD/tr.txt" | cut -d= -f2)
+VER=$(grep -oE 'violations=[0-9]+' "$TMPD/tr.txt" | cut -d= -f2)
 is "Verstoesse im allgemeinen Teil" "$VER" "0"
 
 cp -a kernel/app "$TMPD/appsicherung"
@@ -96,7 +96,7 @@ undef=$(nm -u "$TMPD/konto.o" 2>/dev/null | awk '{print $NF}' | sed '/^$/d')
                 || bad "undefiniert: $undef"
 ld -T kernel/user/user.ld -o "$TMPD/konto.elf" "$TMPD/konto.o" 2>"$TMPD/ld.err" \
     && ok "ld mit kernel/user/user.ld" \
-    || { bad "ld schlaegt fehl"; head -3 "$TMPD/ld.err"; }
+    || { bad "ld fails"; head -3 "$TMPD/ld.err"; }
 strip --strip-all "$TMPD/konto.elf" 2>/dev/null
 SZ=$(stat -c%s "$TMPD/konto.elf" 2>/dev/null)
 num "das Programm auf der Platte, in Oktetten" "$SZ" le 2500000
@@ -131,20 +131,20 @@ def katalog(p):
     return d
 en = katalog(os.path.join(root, "locale/en/messages"))
 de = katalog(os.path.join(root, "locale/de/messages"))
-fehlen_en = sorted(k for k in keys if k not in en)
-fehlen_de = sorted(k for k in keys if k not in de)
+missing_en = sorted(k for k in keys if k not in en)
+missing_de = sorted(k for k in keys if k not in de)
 gleich = sorted(k for k in keys if k in en and k in de and en[k] == de[k])
-print("keys=%d fehlen_en=%d fehlen_de=%d untuebersetzt=%d"
-      % (len(keys), len(fehlen_en), len(fehlen_de), len(gleich)))
-for k in fehlen_en:
-    print("FEHLT_EN %s" % k)
-for k in fehlen_de:
-    print("FEHLT_DE %s" % k)
+print("keys=%d missing_en=%d missing_de=%d untranslated=%d"
+      % (len(keys), len(missing_en), len(missing_de), len(gleich)))
+for k in missing_en:
+    print("$PASS sections passed, $FAIL FAILED ($ZUSAGEN assertions)" % k)
+for k in missing_de:
+    print("MISSING_DE %s" % k)
 PY
 cat "$TMPD/keys.txt" | head -20 | sed 's/^/        /'
 KN=$(grep -oE 'keys=[0-9]+' "$TMPD/keys.txt" | cut -d= -f2)
-FE=$(grep -oE 'fehlen_en=[0-9]+' "$TMPD/keys.txt" | cut -d= -f2)
-FD=$(grep -oE 'fehlen_de=[0-9]+' "$TMPD/keys.txt" | cut -d= -f2)
+FE=$(grep -oE 'missing_en=[0-9]+' "$TMPD/keys.txt" | cut -d= -f2)
+FD=$(grep -oE 'missing_de=[0-9]+' "$TMPD/keys.txt" | cut -d= -f2)
 num "Schluessel dieser Runde im Quelltext" "$KN" ge 20
 is "davon in locale/en/messages nicht vorhanden" "$FE" "0"
 is "davon in locale/de/messages nicht vorhanden" "$FD" "0"
@@ -171,7 +171,7 @@ ok "kernel and userland built (with /bin/settings, the ninth tab)"
 K="$TMPD/s0/k.mb"
 python3 tools/hwnet/mkcerts.py "$TMPD/certs" konto.test > "$TMPD/certs.txt" 2>&1 \
     && ok "the test certificates come from Python cryptography, not from this tree" \
-    || bad "mkcerts.py schlug fehl"
+    || bad "mkcerts.py failed"
 gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c 2>/dev/null || bad "bridge.c"
 
 printf 'richtig\n'    > "$TMPD/pw_gut"
@@ -295,7 +295,7 @@ lauf "$TMPD/d1.img" "konto anmelden --anbieter=xoffi --kennung=mfa@example.test 
 is "xoffi ohne zweiten Faktor" "$(kv "$TMPD/o_x0.txt" state)" "mfa"
 TEMP=$(kv "$TMPD/o_x0.txt" continue)
 [ -n "$TEMP" ] && ok "a temp_token came back (${#TEMP} characters)" \
-                || bad "kein temp_token"
+                || bad "no temp_token"
 lauf "$TMPD/d1.img" "konto anmelden --anbieter=xoffi --kennung=mfa@example.test --bereich=alpha --zwischen=$TEMP --code=123456 < /leer" "$TMPD/o_x1.txt"
 is "xoffi mit dem zweiten Faktor" "$(kv "$TMPD/o_x1.txt" state)" "ok"
 lauf "$TMPD/d1.img" "konto anmelden --anbieter=xoffi --kennung=mfa@example.test --bereich=alpha --zwischen=$TEMP --code=123456 < /leer" "$TMPD/o_x2.txt"
@@ -502,7 +502,7 @@ num "Gegenprobe keks: jetzt geht einer hinaus" "$(grep -oE 'keks=[0-9]+' "$TMPD/
 ok "  (so section 7 really measures the header lines)"
 
 # ======================================================================
-echo "== 8. falsches Kennwort, und zwanzig davon =="
+echo "== 8. wrong password, and twenty of them =="
 # ======================================================================
 abbild "$TMPD/d8.img" || true
 lauf "$TMPD/d8.img" "konto anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=alpha < /pw_schlecht" "$TMPD/o_f1.txt"
@@ -674,7 +674,7 @@ else
 fi
 grep -qa "^jarvis ziel=" "$TMPD/konten.conf" \
     && ok "/etc/konten.conf carries the address, no secret" \
-    || bad "/etc/konten.conf fehlt"
+    || bad "/etc/konten.conf missing"
 hasnot "$TMPD/konten.conf" "richtig" "in /etc/konten.conf steht kein Kennwort"
 
 # ======================================================================
@@ -707,7 +707,7 @@ if grep -qai 'admin\|nexus\|root' "$TMPD/konten.txt"; then
         bad "/etc/konten carries a foreign claim: $(cat "$TMPD/konten.txt")"
     fi
 else
-    ok "/etc/konten traegt keinen fremden Anspruch"
+    ok "/etc/konten carries no foreign claim"
 fi
 FELDER=$(head -1 "$TMPD/konten.txt" | awk -F'\t' '{print NF}')
 is "eine Kontozeile hat genau sieben Felder" "$FELDER" "7"
@@ -749,7 +749,7 @@ grep -qa "no such path" "$TMPD/wo9.txt" \
     || hin "der Siegelschluessel entstand ohne Anmeldung: $(cat "$TMPD/wo9.txt")"
 
 # ======================================================================
-echo "== 15. Einstellungen -> Konten: 'Adressbuch verbinden' (r125) =="
+echo "== 15. Settings -> accounts: 'Adressbuch verbinden' (r125) =="
 SF="$TMPD/settings.all"
 bash tools/structure/catprog.sh kernel/user/settings.fi > "$SF"
 # r136: the page comes from the SETTINGS manifest (kernel/user/settings.d/builtin.settings); the button is an action `book`
@@ -786,7 +786,7 @@ else
     ok "the new messages name no provider (address book, not service)"
 fi
 SEG=$(sed -n '/^fn book_same/,/^fn accounts_read/p' $SF | sed 's#/bin/socfleitec##')
-if printf '%s' "$SEG" | grep -qi 'fleitec\|xoffi\|jarvis'; then bad "Anbietername in book_key/book_state"; else ok "book_key/book_state kennen keinen Anbieter"; fi
+if printf '%s' "$SEG" | grep -qi 'fleitec\|xoffi\|jarvis'; then bad "Anbietername in book_key/book_state"; else ok "book_key/book_state know no provider"; fi
 num "der Status liest nie die Konfiguration (nur 'hello')" "$(printf '%s' "$SEG" | grep -c 'fleitec.conf\|token=')" eq 0
 
 server_zu

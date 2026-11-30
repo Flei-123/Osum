@@ -63,7 +63,7 @@ if [ -f tools/wlan/mitschnitt.txt ]; then
     D=$(grep -c '^daten ' tools/wlan/mitschnitt.txt)
     ok "the capture is included: $N beacons, $E handshake messages, $D encrypted frames from a real WPA2 network"
 else
-    bad "tools/wlan/mitschnitt.txt fehlt"
+    bad "tools/wlan/mitschnitt.txt missing"
 fi
 
 # =====================================================================

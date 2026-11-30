@@ -38,7 +38,7 @@ cat /var/jarvis/e.jpg
 echo ==G==
 exit
 G
-cat > "$W/rechte.conf" <<'CONF'
+cat > "$W/permissions.conf" <<'CONF'
 server         = 10.9.0.1:8443
 servername     = jarvis.test
 roots          = /etc/ssl/roots.pem
@@ -55,7 +55,7 @@ work_file      = /var/jarvis/output.txt
 permit_file    = /var/jarvis/screenshot-permit
 CONF
 : > "$W/empty.pem"
-SPEC="$(cat "$BUILD/spec.txt") /etc/jarvis/permissions.conf=$W/rechte.conf /etc/ssl/roots.pem=$W/empty.pem /t/ /t/g.sh=$W/g.sh"
+SPEC="$(cat "$BUILD/spec.txt") /etc/jarvis/permissions.conf=$W/permissions.conf /etc/ssl/roots.pem=$W/empty.pem /t/ /t/g.sh=$W/g.sh"
 bash tools/mkfsfi/mkfs.sh build "$W/v.img" 16384 $SPEC > "$W/mkfs.txt" 2>&1 || { bad "mkfs"; tail -3 "$W/mkfs.txt"; }
 timeout 240 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILD/k.mb" -m 256 \
     -append "osum nokbd nosched noproc nofs noring3 gfx fbres=1280x800 script=sh /t/g.sh;exit" \

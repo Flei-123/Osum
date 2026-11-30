@@ -29,7 +29,7 @@ def main():
             s = None
             time.sleep(0.1)
     if s is None:
-        print("kein Monitor an %s" % sock)
+        print("no Monitor an %s" % sock)
         return 1
     n = 0
     try:

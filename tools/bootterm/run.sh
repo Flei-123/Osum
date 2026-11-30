@@ -23,7 +23,7 @@ grep -aq 'wm: no console window' "$T/a/serial.txt" && ok "A: no console window c
 grep -aq 'wm: term win=' "$T/a/serial.txt" && bad "A: a console window exists" || ok "A: no console window"
 grep -aq 'wm: no console window' "$T/b/serial.txt" && bad "B: window skipped without the word (counter-proof broken)" || ok "B (counter-proof): without the word the window is created"
 grep -aq 'wm: term win=' "$T/b/serial.txt" && ok "B (counter-proof): console window exists" || bad "B: no console window"
-grep -aq 'taskbar: pin starte /apps/terminal.osp' "$T/c/serial.txt" && grep -aq 'taskbar: pin terminal .* running=1' "$T/c/serial.txt" && ok "C: the Terminal pin opens a fresh terminal window" || bad "C: pin click opened no terminal window"
+grep -aq 'taskbar: pin start /apps/terminal.osp' "$T/c/serial.txt" && grep -aq 'taskbar: pin terminal .* running=1' "$T/c/serial.txt" && ok "C: the Terminal pin opens a fresh terminal window" || bad "C: pin click opened no terminal window"
 [ -s "$T/c/pin.ppm" ] && ok "C: pin screenshot exists" || bad "C: no pin screenshot"
 tm() { bash tools/toolbench/build.sh "$T/$1" desk=yes "app=/bin/taskmgr,$2takt,200" wait=12 last=300 > "$T/$1.log" 2>&1; }
 tm d ""

@@ -22,7 +22,7 @@ case "$ART" in
     ntfs) QUELLE="$BILD/ntfs.img"; TYP=7 ;;
     *) echo "usage: image-explorer.sh [ext4|ntfs] [bildverzeichnis]"; exit 2 ;;
 esac
-[ -f "$QUELLE" ] || { echo "$QUELLE fehlt"; exit 1; }
+[ -f "$QUELLE" ] || { echo "$QUELLE missing"; exit 1; }
 
 groesse=$(stat -c %s "$QUELLE")
 python3 - "$W/zweite.img" $(( groesse / 1048576 + 2 )) <<'PYEOF'

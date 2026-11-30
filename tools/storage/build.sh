@@ -22,14 +22,14 @@ for p in $PROGS; do
     UPROF=""; UCRT="$OUT/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     if ! "$CC" $UPROF -c "kernel/user/$p.fi" -o "$OUT/$p.o" > "$OUT/$p.err" 2>&1; then
-        echo "== $p: der Uebersetzer sagt nein"
+        echo "== $p: the compiler says no"
         head -30 "$OUT/$p.err"
         rc=1
         continue
     fi
     if ! ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
             -o "$OUT/$p.elf" $UCRT "$OUT/$p.o" 2> "$OUT/$p.lderr"; then
-        echo "== $p: der Binder sagt nein"
+        echo "== $p: the linker says no"
         head -12 "$OUT/$p.lderr"
         rc=1
         continue
@@ -48,7 +48,7 @@ for p in $PROGS; do
 done
 while read -r zeile; do ARGS+=("$zeile"); done < "$OUT/gross/angaben"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs-gross.log" 2>&1 || {
-    echo "== mkfs.py (gross) fehlgeschlagen"; tail -5 "$OUT/mkfs-gross.log"
+    echo "== mkfs.py (large) failed"; tail -5 "$OUT/mkfs-gross.log"
     exit 1; }
 echo "   gross.img $(stat -c%s "$OUT/gross.img") Oktette  ($(tail -1 "$OUT/gross.log"))"
 
@@ -70,7 +70,7 @@ for p in $PROGS; do ARGS+=("/bin/$(binname $p)=$OUT/$p.elf"); done
 ARGS+=(/etc/ "/etc/theme=$OUT/baum/theme")
 while read -r zeile; do ARGS+=("$zeile"); done < "$OUT/baum/angaben"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs-inhalt.log" 2>&1 || {
-    echo "== mkfs.py (inhalt) fehlgeschlagen"; tail -5 "$OUT/mkfs-inhalt.log"
+    echo "== mkfs.py (content) failed"; tail -5 "$OUT/mkfs-inhalt.log"
     echo "   -> BUDGET kleiner setzen (jetzt $BUDGET)"; exit 1; }
 echo "   inhalt.img $(stat -c%s "$OUT/inhalt.img") Oktette  ($(tail -1 "$OUT/baum.log"))"
 echo "   inhalt.img: $(bash tools/mkfsfi/mkfs.sh list "$OUT/inhalt.img" | wc -l) Namen"

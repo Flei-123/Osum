@@ -76,7 +76,7 @@ for a in "$@"; do
         themeextra=*) themeextra=${a#*=} ;;
         textsmooth=*) textsmooth=${a#*=} ;;
         xfile=*) xfiles="$xfiles ${a#*=}" ;;
-        *) echo "unbekannt: $a" >&2; exit 2 ;;
+        *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
 progs="$progs $moreprogs"
@@ -99,7 +99,7 @@ echo "kernel $(stat -c%s "$BUILDD/k0.mb") Oktette"
 
 if [ ! -s "$BUILDD/crt.o" ] || [ -n "${DESIGNREBUILD:-}" ]; then
     as --64 -o "$BUILDD/crt.o" kernel/user/crt.s 2>"$BUILDD/as.err" \
-        || { echo "FEHLGESCHLAGEN: crt.s"; cat "$BUILDD/as.err"; exit 1; }
+        || { echo "FAILED: crt.s"; cat "$BUILDD/as.err"; exit 1; }
 fi
 USERNEW=$(bash tools/design/newest-source.sh)
 GEBAUT=""
@@ -117,10 +117,10 @@ for p in $progs; do
     case " ${EH_APP_PROGS:-} " in *" $p "*) UPROF=--profile=app; UCRT=""; UENTRY="" ;; esac
     "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$BUILDD/$p.o" \
         > "$BUILDD/e-$p" 2>&1 \
-        || { echo "FEHLGESCHLAGEN beim Uebersetzen von $p"; head -30 "$BUILDD/e-$p"; exit 1; }
+        || { echo "FAILED compiling $p"; head -30 "$BUILDD/e-$p"; exit 1; }
     ld -T kernel/user/user.ld $UENTRY \
         -o "$BUILDD/$p.elf" $UCRT "$BUILDD/$p.o" 2>"$BUILDD/ld.err" \
-        || { echo "FEHLGESCHLAGEN beim Binden von $p"; cat "$BUILDD/ld.err"; exit 1; }
+        || { echo "FAILED linking $p"; cat "$BUILDD/ld.err"; exit 1; }
     strip --strip-all "$BUILDD/$p.elf"
     GEBAUT="$GEBAUT $p"
 done
@@ -137,7 +137,7 @@ for p in ${APPS:-fetch}; do
         strip --strip-all "$BUILDD/$p.elf"
         GEBAUT_APP="$GEBAUT_APP $p"
     else
-        echo "   (app $p baut nicht -- $(head -1 "$BUILDD/app-$p.err" 2>/dev/null))"
+        echo "   (app $p does not build -- $(head -1 "$BUILDD/app-$p.err" 2>/dev/null))"
     fi
 done
 [ -n "$GEBAUT_APP" ] && echo "apps       $(echo $GEBAUT_APP | wc -w)"
@@ -260,7 +260,7 @@ done < <(python3 tools/k15/bundle.py "$OUT/apps" "$OUT/buendel" "nur=$GEBAUT" 2>
 [ -n "${EH_APPS_EXTRA:-}" ] && ARGS+=(${EH_APPS_EXTRA})
 while read -r z; do ARGS+=("$z"); done < "$OUT/baum/liste"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs.log" 2>&1 \
-    || { echo "FEHLGESCHLAGEN: mkfs"; tail -25 "$OUT/mkfs.log"; exit 1; }
+    || { echo "FAILED: mkfs"; tail -25 "$OUT/mkfs.log"; exit 1; }
 echo "platte $(stat -c%s "$OUT/disk.img") Oktette"
 [ "$nurbau" = ja ] && exit 0
 

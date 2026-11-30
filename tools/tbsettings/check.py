@@ -74,8 +74,8 @@ def main():
     check("Unten" in texts, "edge dropdown shows the localized word")
     check("bottom" not in texts, "edge dropdown does not show the raw config word")
 
-    konten = {(x, base) for (kind, x, base, _, _, _, t) in lines if kind == 1 and t == "Konten"}
-    check(len(konten) == 1, "navigation lists Konten once (rows: %d)" % len(konten))
+    accounts = {(x, base) for (kind, x, base, _, _, _, t) in lines if kind == 1 and t == "Konten"}
+    check(len(accounts) == 1, "navigation lists Konten once (rows: %d)" % len(accounts))
 
     head = [(x, base, ax, ay) for (kind, x, base, _, ax, ay, t) in lines
             if kind == 1 and t == "Datenschutz & Sicherheit"]

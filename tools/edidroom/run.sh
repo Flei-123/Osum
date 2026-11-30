@@ -8,11 +8,11 @@
 #   2. EDID 1920x1080 / 2560x1440 on a card with 4 MiB VRAM: the boot ladder (vmode.boot_step, 15/16 steps, aspect kept) ends in a mode that
 #      FITS the VRAM, is >= 640x480, same aspect, screendump == fb size, not black.
 #   3. EDID 2048x1152 on 16 MiB (the QEMU EDID maximum): no retry at all (the ladder only runs when something is refused).
-#   4. Nothing can fit (1 MiB VRAM): ends in ONE clean "kein Rahmenpuffer" line, the kernel lives on (`fb: hold`), the ladder is bounded.
+#   4. Nothing can fit (1 MiB VRAM): ends in ONE clean "no framebuffer" line, the kernel lives on (`fb: hold`), the ladder is bounded.
 #   5. In-kernel promises `fb: room N / 12` (fb.selftest5): run_room / tile_room on synthetic tile masks -- a device tile splitting the window
 #      (tile_room says 13, no run of 13 exists), the framebuffer's own tiles count as free, a full window has no room, n=0 / n>16 are false.
 #   6. COUNTER-PROOFS (must be RED, otherwise the checks above prove nothing): word `nobootretry` (no ladder) -> 1366x768 and 4 MiB end in
-#      "kein Rahmenpuffer"; word `roomold` (run_room only counts tiles, the pre-W-L2 rule) -> `room` < 12.
+#      "no framebuffer"; word `roomold` (run_room only counts tiles, the pre-W-L2 rule) -> `room` < 12.
 #   7. r1183 VRAM-aware boot size (vmode.boot_fit): a card names its video memory (VBE index 0x0A), so the boot goes STRAIGHT to a size that
 #      fits: `fb: fit WxH vram=K` and ZERO refused hardware attempts (retry lines) in cases 1+2; the same cases with `nobootfit` (the old
 #      step-by-step climb) show the retries it saves (counter-proof: attempts must be > 0, and with `nobootfit nobootretry` it ends black).

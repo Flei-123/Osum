@@ -73,7 +73,7 @@ u=$(grep -cP '[äöüßÄÖÜ]' locale/de/messages)
 if [ "${u:-0}" -gt 0 ]; then
     ok "locale/de/messages: $u lines with real UTF-8 umlauts"
 else
-    bad "locale/de/messages enthaelt keinen einzigen echten Umlaut"
+    bad "locale/de/messages contains not a single real umlaut"
 fi
 umschrift=$(awk -F' = ' '/^[a-z][a-z0-9._]* = /{print $2}' locale/de/messages \
     | grep -ocP '\b(aendern|Groesse|groesse|fuer|schliessen|Uebernehmen|Aufloesung|laesst|liess|Oeffnen|Loeschen)\b' || true)
@@ -418,7 +418,7 @@ from PIL import Image
 Image.open('$TMPD/desk.ppm').save('$TMPD/desk.png')
 " 2>/dev/null && ok "and is at $TMPD/desk.png"
 else
-    bad "kein Bildschirmfoto"
+    bad "no screenshot"
     tail -10 "$TMPD/shot.txt" | sed 's/^/       /'
 fi
 

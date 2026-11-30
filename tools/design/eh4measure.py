@@ -9,7 +9,7 @@ import sys
 try:
     from PIL import Image
 except ImportError:
-    print("PIL fehlt", file=sys.stderr)
+    print("PIL missing", file=sys.stderr)
     sys.exit(2)
 
 HIER = os.path.dirname(os.path.abspath(__file__))
@@ -191,7 +191,7 @@ def part_menu(out):
     pfade = [os.path.join(bd, f + ".png") for f in seq]
     for p in pfade:
         if not os.path.exists(p):
-            print("  fehlt: %s" % os.path.basename(p))
+            print("  missing: %s" % os.path.basename(p))
             return
     reason = pfade[0]
     for i, p in enumerate(pfade):
@@ -220,7 +220,7 @@ def part_cursor(out):
         bd = os.path.join(out, "bilder", name)
         p = os.path.join(bd, "01-zeiger-schreibtisch.png")
         if not os.path.exists(p):
-            print("  %s: fehlt" % name)
+            print("  %s: missing" % name)
             continue
         im = Image.open(p).convert("RGB")
         k, bg, n = kasten_der_tinte(im, wo[0], wo[1], 70)

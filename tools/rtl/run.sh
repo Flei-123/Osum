@@ -46,7 +46,7 @@ loss() { grep -oE '[0-9]+% packet loss' "$1" | grep -oE '^[0-9]+'; }
 
 . tools/lib/firnenv.sh
 for t in qemu-system-x86_64 ip gcc nc python3 busybox; do
-    command -v "$t" >/dev/null 2>&1 || { echo "RTL: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "RTL: skipped, $t missing"; exit 0; }
 done
 ip netns del "$NS" 2>/dev/null
 if ! ip netns add "$NS" 2>/dev/null; then
@@ -104,7 +104,7 @@ num "r8169.fi und die Tabelle stecken wirklich im Abbild (Symbole)" "$n" ge 2
 
 gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c 2>"$TMPD/gcc.err" \
     && ok "tools/net/bridge.c: the UDP/AF_PACKET wire is built" \
-    || { bad "bridge.c uebersetzt nicht"; head -5 "$TMPD/gcc.err"; }
+    || { bad "bridge.c does not compile"; head -5 "$TMPD/gcc.err"; }
 
 # =====================================================================
 echo "== 2. die Treibertabelle, ausgefuehrt statt gelesen =="
@@ -229,7 +229,7 @@ num "rtl8139: ping -c 20 aus dem Linux-Kern, Antworten" "${got:-0}" ge 19
 rtt=$(grep -oE 'min/avg/max/mdev = [0-9.]+/[0-9.]+' "$TMPD/pingout.txt" \
       | awk -F'= ' '{print $2}' | cut -d/ -f2)
 [ -n "$rtt" ] && ok "rtl8139: round trip time, mean $rtt ms (QEMU/TCG, without KVM)" \
-              || bad "rtl8139: keine Umlaufzeit"
+              || bad "rtl8139: no round-trip time"
 num "rtl8139: Unterbrechungen, die der Chip wirklich ausgeloest hat" \
     "$(val "$TMPD/ping-rtl.txt" irqs)" ge 5
 num "rtl8139: ICMP-Nachrichten, die der Stapel gezaehlt hat" \
@@ -282,9 +282,9 @@ bridge_down; wire_down
 H="$TMPD/dhcp-rtl.txt"
 grep -qaE 'dhcp: offer ip=10\.9\.0\.(5[0-9]|60)' "$H" \
     && ok "rtl8139: an OFFER from busybox udhcpd -- a server this directory did not write" \
-    || bad "rtl8139: kein DHCP-Angebot ($(grep -a 'dhcp:' "$H" | head -2 | tr '\n' ' '))"
+    || bad "rtl8139: no DHCP-Angebot ($(grep -a 'dhcp:' "$H" | head -2 | tr '\n' ' '))"
 grep -qaE 'dhcp: ack ip=10\.9\.0\.(5[0-9]|60)' "$H" && ok "rtl8139: and an ACK for it" \
-    || bad "rtl8139: kein DHCP-ACK"
+    || bad "rtl8139: no DHCP-ACK"
 grep -qaE '^2 (transmitted|packets transmitted), 2 received' "$H" \
     && ok "rtl8139: and with this address it reaches the gateway (ICMP)" \
     || bad "rtl8139: it does not reach the gateway with the obtained address"

@@ -16,7 +16,7 @@ while [ $# -gt 0 ]; do
         --sek) SEK=$2; shift 2 ;;
         --hz) HZ=$2; shift 2 ;;
         --aus) AUS=$2; shift 2 ;;
-        *) echo "unbekannt: $1"; exit 2 ;;
+        *) echo "unknown: $1"; exit 2 ;;
     esac
 done
 TMPD=${AUS:-$(mktemp -d)}
@@ -42,7 +42,7 @@ zahl() {
 }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "BLECH2: uebersprungen, qemu-system-x86_64 fehlt"; exit 0
+    echo "BLECH2: skipped, qemu-system-x86_64 missing"; exit 0
 fi
 
 echo "== 1. bauen =="

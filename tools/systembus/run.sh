@@ -21,18 +21,18 @@ echo "== 1. the map of kdata =="
 kol=$(python3 tools/kernel/memmap.py kernel 2>&1 | tail -1)
 echo "        $kol"
 case "$kol" in
-    *" 0 collisions") ok "der Busbereich ueberschneidet nichts" ;;
+    *" 0 collisions") ok "the bus range overlaps nothing" ;;
     *) bad "the map has collisions" ;;
 esac
 grep -q 'BUS_OFF' tools/kernel/memmap.py \
     && ok "the range is in the checker's map" \
-    || bad "BUS_OFF fehlt in tools/kernel/memmap.py"
+    || bad "BUS_OFF missing in tools/kernel/memmap.py"
 
 echo
 echo "== 2. the single-core rule, at the source =="
 n_static=$(grep -c '^static mut' kernel/bus/bus.fi || true)
 if [ "$n_static" = 0 ]; then
-    ok "kernel/bus/bus.fi hat keinen 'static mut'"
+    ok "kernel/bus/bus.fi has no 'static mut'"
 else
     bad "kernel/bus/bus.fi hat $n_static globale Variablen"
 fi
@@ -150,7 +150,7 @@ got=$(wert "$A" 'busb: got=')
 leer=$(wert "$A" 'busb: empty=')
 echo "        busa run=$run abw=$abw   busb got=$got empty=$leer"
 [ "${run:-0}" = 100 ] && ok "hundert Durchlaeufe gefahren" \
-                      || bad "nicht hundert Durchlaeufe, sondern '${run:-nichts}'"
+                      || bad "not a hundred runs, but '${run:-nichts}'"
 [ "${abw:-1}" = 0 ] && ok "ZERO deviations -- what A put down, B read octet for octet" \
                     || bad "$abw deviations between writer and reader"
 [ "${leer:-1}" = 0 ] && ok "no round without a message at the reader" \
@@ -295,7 +295,7 @@ print("        bild %dx%d farben=%d"
 PY
         ok "the picture $1.png is there"
     else
-        bad "kein Bild $1"
+        bad "no image $1"
     fi
 }
 

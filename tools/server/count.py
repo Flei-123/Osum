@@ -80,7 +80,7 @@ def main():
     if "--je-datei" in sys.argv:
         for k, v in je_file.most_common():
             print("  %-26s %d" % (k, v))
-        print("  SUMME %d Stellen, %d verschiedene Funktionen, in %d Dateien"
+        print("  TOTAL %d sites, %d different functions, in %d files"
               % (sum(je_file.values()), len(names), len(je_file)))
     else:
         print(sum(je_file.values()))

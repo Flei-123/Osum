@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/geraetekey/run.sh
+# Usage:  bash tools/geraetekey/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -31,9 +31,9 @@ else
 fi
 K="$TMPD/w0/k.mb"
 [ -f "$TMPD/w0/jsig.elf" ] && ok "/bin/jsig is present ($(stat -c%s "$TMPD/w0/jsig.elf") Oktette)" \
-    || bad "jsig.elf fehlt"
+    || bad "jsig.elf missing"
 
-cat > "$TMPD/rechte.conf" <<'CONF'
+cat > "$TMPD/permissions.conf" <<'CONF'
 commands        = no
 screenshot = no
 sysinfo     = no
@@ -48,7 +48,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/platte.img" 16384 \
     "/bin/chmod=$TMPD/w0/chmod.elf" \
     "/bin/jsig=$TMPD/w0/jsig.elf" \
     "/bin/jarvisctl=$TMPD/w0/jarvisctl.elf" \
-    "/etc/jarvis/permissions.conf=$TMPD/rechte.conf" \
+    "/etc/jarvis/permissions.conf=$TMPD/permissions.conf" \
     > "$TMPD/mkfs.txt" 2>&1 \
     && ok "the root is on the disk ($(stat -c%s "$TMPD/platte.img") Oktette)" \
     || { bad "mkfs"; tail -6 "$TMPD/mkfs.txt" | sed 's/^/        /'; }
@@ -79,7 +79,7 @@ fi
 if [ -n "$SIG1" ]; then
     ok "and a signature on it (${#SIG1} hex digits)"
 else
-    bad "keine Unterschrift"
+    bad "no signature"
     tail -8 "$TMPD/lauf1.txt" | sed 's/^/        /'
 fi
 
@@ -113,7 +113,7 @@ try:
 except InvalidSignature:
     print("FALSCH")
 try:
-    k.verify(sig, msg + b"\x01"); print("GEGENPROBE-FALSCH")
+    k.verify(sig, msg + b"\x01"); print("COUNTER-PROOF-WRONG")
 except InvalidSignature:
     print("GEGENPROBE-GUT")
 PYFREMD

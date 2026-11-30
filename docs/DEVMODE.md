@@ -16,7 +16,7 @@ Dev mode lets JARVIS work on a device through the bridge without the per-path / 
 - Limit: with `/bin/sh` on the device the command check is best effort (scripts are not inspected). The real boundary is TLS + pairing + emergency stop + audit log.
 
 ## Turn on
-- Ship the dev config: `HP_DEV=1 tools/ota/republish-hp.sh "<notes>"` (copies `assets/jarvis/rechte-hp-dev.conf` = HP config + `devmode = yes`, `screenshot = always`, `input = yes`).
+- Ship the dev config: `HP_DEV=1 tools/ota/republish-hp.sh "<notes>"` (copies `assets/jarvis/permissions-hp-dev.conf` = HP config + `devmode = yes`, `screenshot = always`, `input = yes`).
 - Update the device: `/bin/ota system apply restart`, then `jarvisctl dev` (must say `Dev mode: ACTIVE` after the next job).
 - Public images refuse `devmode = yes` / `screenshot = always` (`tools/usbimg/build.sh`).
 

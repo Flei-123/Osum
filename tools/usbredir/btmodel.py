@@ -54,7 +54,7 @@ class BtModel:
         self.le_scanning = False
         self.le_params = []
         self.le_enables = []
-        self.links = []
+        self.conns = []
         self.handle = 0x0041
 
     def complete(self, op, ret):
@@ -157,18 +157,18 @@ class BtModel:
                     status = 0x3E
                 else:
                     status = 0
-                    self.links.append((self.handle, peer.hex()))
+                    self.conns.append((self.handle, peer.hex()))
                 body = bytes([1, status]) + struct.pack('<H', self.handle) + bytes([0, params[5]]) + peer + struct.pack('<HHH', 0x18, 0, 0x48) + bytes([0])
                 self.events.append(event(EV_LE_META, body))
         elif op == OP_LE_CREATE_CONN_CANCEL:
             self.complete(op, bytes([0]))
         elif op == OP_DISCONNECT:
-            if len(params) != 3 or not self.links or struct.unpack_from('<H', params)[0] != self.links[-1][0]:
+            if len(params) != 3 or not self.conns or struct.unpack_from('<H', params)[0] != self.conns[-1][0]:
                 self.violations += 1
                 self.status(op, 0x02)
             else:
                 self.status(op, 0)
-                self.links.pop()
+                self.conns.pop()
                 self.events.append(event(EV_DISCONNECT_COMPLETE, bytes([0]) + struct.pack('<H', self.handle) + bytes([0x16])))
         elif op == OP_INQUIRY_MODE:
             self.inquiry_modes.append(params[0] if params else 0xFF)

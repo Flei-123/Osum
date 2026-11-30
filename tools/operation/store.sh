@@ -30,7 +30,7 @@ hatnicht() { grep -qaF "$2" "$1" 2>/dev/null && bad "$3 -- '$2' steht da" || ok 
 gleich() { if [ "$2" = "$3" ]; then ok "$1: $2"; else bad "$1: '$2', erwartet '$3'"; fi; }
 
 for t in qemu-system-x86_64 python3 curl dig; do
-    command -v "$t" >/dev/null 2>&1 || { echo "STORE: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "STORE: skipped, $t missing"; exit 0; }
 done
 curl -sS -o /dev/null --max-time 20 "https://$NAME/index.json" 2>/dev/null \
     || { echo "STORE: skipped, https://$NAME is not reachable"; exit 0; }
@@ -69,7 +69,7 @@ for f in 1 2; do
 done
 [ -s "$OUT/aus/aktuell/VERZEICHNIS" ] \
     && ok "the delivery is ready: $(head -1 "$OUT/aus/aktuell/VERZEICHNIS"), Fassung $(sed -n 2p "$OUT/aus/aktuell/VERZEICHNIS" | cut -f2)" \
-    || { bad "kein VERZEICHNIS"; exit 1; }
+    || { bad "no DIRECTORY"; exit 1; }
 
 # =====================================================================
 echo "== 2. onto the real server, without removing anything there =="
@@ -124,7 +124,7 @@ if [ -d "$STORE_REPO/bau/repo" ]; then
 import json, sys, os
 neu = json.load(open(sys.argv[1]))
 if not os.path.exists(sys.argv[2]):
-    print("KEINE VORHER-AUFNAHME"); raise SystemExit(0)
+    print("NO VORHER-AUFNAHME"); raise SystemExit(0)
 alt = json.load(open(sys.argv[2]))
 fehlt = [k for k in alt["pakete"] if k not in neu["pakete"]]
 kleiner = [k for k in alt["pakete"] if k in neu["pakete"]

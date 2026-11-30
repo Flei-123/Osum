@@ -19,7 +19,7 @@ mkdir -p "$OUT"
 . "$ROOT/tools/lib/firnenv.sh"
 firnenv_need_firnc1
 if [ "$STUFE" = 0 ]; then CC="$FIRNC"; else CC="$FIRNC1"; fi
-[ -x "$CC" ] || { echo "Uebersetzer fehlt: $CC" >&2; exit 1; }
+[ -x "$CC" ] || { echo "compiler missing: $CC" >&2; exit 1; }
 
 as --64 -o "$OUT/crt.o" kernel/user/crt.s || exit 1
 

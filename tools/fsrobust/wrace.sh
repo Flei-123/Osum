@@ -46,7 +46,7 @@ sys.exit(1 if bad else 0)
 PY
 
 for t in qemu-system-x86_64 python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "WRACE: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "WRACE: skipped, $t missing"; exit 0; }
 done
 
 echo "== 1. build: kernel, /bin/wrace, an image that carries it, an empty data disk =="

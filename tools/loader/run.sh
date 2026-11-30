@@ -21,7 +21,7 @@ hat() { grep -qaF "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- '$2' fehlt"; }
 gleich() { if [ "$2" = "$3" ]; then ok "$1: $2"; else bad "$1: '$2', erwartet '$3'"; fi; }
 
 for t in qemu-system-x86_64 python3 curl; do
-    command -v "$t" >/dev/null 2>&1 || { echo "LADEN: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "LOAD: skipped, $t missing"; exit 0; }
 done
 curl -sS -o /dev/null --max-time 20 "$BASIS/VERZEICHNIS" \
     || { echo "LOADER: skipped, $BASIS is not reachable"; exit 0; }
@@ -80,7 +80,7 @@ gleich "$N Pakete installiert" \
        "$(grep -ac '^opk: installed ' "$OUT/a2.txt")" "$N"
 for p in $NAMEN; do
     grep -qa "  $p -> " "$OUT/a2.txt" && ok "opk list kennt $p" \
-        || bad "opk list kennt $p nicht"
+        || bad "opk list knows $p not"
 done
 
 echo "== 5. the desktop, and a program from the store runs =="

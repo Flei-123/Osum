@@ -13,7 +13,7 @@ mkdir -p "$OUT/pak" "$OUT/quelle1" "$OUT/quelle2"
 as --64 -o "$OUT/crt.o" kernel/user/crt.s || exit 1
 for v in 1 2; do
     "$CC" "kernel/user/hallo$v.fi" -o "$OUT/h$v.o" > "$OUT/h$v.err" 2>&1 || {
-        echo "== h$v: der Uebersetzer sagt nein"; head -10 "$OUT/h$v.err"; exit 1; }
+        echo "== h$v: the compiler says no"; head -10 "$OUT/h$v.err"; exit 1; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
        -o "$OUT/h$v.elf" "$OUT/crt.o" "$OUT/h$v.o" || exit 1
     strip --strip-all "$OUT/h$v.elf"
@@ -43,6 +43,6 @@ for q in quelle1 quelle2; do
         || exit 1
 done
 cp "$OUT/oeffentlich.key" "$OUT/schluessel.pub"
-echo "   schluessel $OUT/schluessel.pub ($(stat -c%s "$OUT/schluessel.pub") Oktette)"
+echo "   key $OUT/key.pub ($(stat -c%s "$OUT/schluessel.pub") Oktette)"
 echo "   pakete    $(ls "$OUT"/pak/*.opk | wc -l), zwei signierte Quellen"
 exit 0

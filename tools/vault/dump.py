@@ -50,7 +50,7 @@ def main(argv):
         p.wait()
 
     if not os.path.exists(out) or os.path.getsize(out) == 0:
-        print("dump: kein Speicherabzug entstanden")
+        print("dump: no memory dump was produced")
         return 1
     print("dump: %d Oktette in %s" % (os.path.getsize(out), out))
     return 0

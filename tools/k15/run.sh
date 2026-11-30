@@ -736,7 +736,7 @@ else
 fi
 grep -q '^name=File Explorer' assets/apps/explorer.osp/INFO \
     && ok "sondern in assets/apps/explorer.osp/INFO" \
-    || bad "assets/apps/explorer.osp/INFO fuehrt keinen Anzeigenamen"
+    || bad "assets/apps/explorer.osp/INFO carries no display name"
 has "$TMPD/files.txt" "explorer: name [File Explorer] from [explorer.osp]" \
     "and the program fetches it from the bundle"
 if [ -z "$STRIP" ]; then
@@ -958,7 +958,7 @@ echo "== 15. the name index: the WHOLE file system, and at once =="
 
 python3 tools/k15/bigfs.py "$TMPD/gross" 4000 > "$TMPD/gross.log" 2>&1 \
     && ok "tools/k15/bigfs.py: $(cat "$TMPD/gross.log")" \
-    || bad "bigfs.py fehlgeschlagen"
+    || bad "bigfs.py failed"
 GARGS=(build "$TMPD/gross.img" 4096 /bin/
        "/bin/sh=$TMPD/sh0.elf" "/bin/locate=$TMPD/locate0.elf"
        "/bin/ls=$TMPD/ls0.elf")

@@ -52,8 +52,8 @@ echo ==G==
 exit
 G
 printf 'input = no\n' > "$W/no.conf"
-cp assets/jarvis/rechte-justin.conf "$W/rechte.conf"
-SPEC="$(cat "$BUILD/spec.txt") /etc/jarvis/permissions.conf=$W/rechte.conf /t/ /t/g.sh=$W/g.sh /t/no.conf=$W/no.conf"
+cp assets/jarvis/permissions-justin.conf "$W/permissions.conf"
+SPEC="$(cat "$BUILD/spec.txt") /etc/jarvis/permissions.conf=$W/permissions.conf /t/ /t/g.sh=$W/g.sh /t/no.conf=$W/no.conf"
 bash tools/mkfsfi/mkfs.sh build "$W/v.img" 16384 $SPEC > "$W/mkfs.txt" 2>&1 || { bad "mkfs"; tail -3 "$W/mkfs.txt"; }
 timeout 200 qemu-system-x86_64 "${ACC[@]}" -kernel "$BUILD/k.mb" -m 256 \
     -append "osum nokbd nosched noproc nofs noring3 gfx fbres=1280x800 script=sh /t/g.sh;exit" \

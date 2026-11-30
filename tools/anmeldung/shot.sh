@@ -6,8 +6,8 @@ BUILD=${1:?bauverzeichnis fehlt}
 OUT=${2:?ausgabe.png fehlt}
 shift 2
 
-[ -f "$BUILD/osum.mb" ] || { echo "== $BUILD/osum.mb fehlt" >&2; exit 1; }
-[ -f "$BUILD/root.img" ] || { echo "== $BUILD/root.img fehlt" >&2; exit 1; }
+[ -f "$BUILD/osum.mb" ] || { echo "== $BUILD/osum.mb missing" >&2; exit 1; }
+[ -f "$BUILD/root.img" ] || { echo "== $BUILD/root.img missing" >&2; exit 1; }
 
 SEKUNDEN=${SEKUNDEN:-45}
 VORLAUF=${VORLAUF:-12}

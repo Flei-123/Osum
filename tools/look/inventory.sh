@@ -12,8 +12,8 @@ cd "$(dirname "$0")/../.."
 ABBILD=tools/usbimg/build.sh
 STAND=tools/look/shot.sh
 
-[ -f "$ABBILD" ] || { echo "fehlt: $ABBILD" >&2; exit 2; }
-[ -f "$STAND" ]  || { echo "fehlt: $STAND" >&2; exit 2; }
+[ -f "$ABBILD" ] || { echo "missing: $ABBILD" >&2; exit 2; }
+[ -f "$STAND" ]  || { echo "missing: $STAND" >&2; exit 2; }
 
 # ------------------------------------------------------------------
 # DIE BEGRUENDETEN UNTERSCHIEDE.
@@ -106,10 +106,10 @@ echo
 echo "== THE BRAND: IS THE GENERATED IMAGE CURRENT? =="
 GEN=kernel/user/brand_start.fi
 if [ ! -f "$GEN" ]; then
-    echo "  $GEN fehlt"
+    echo "  $GEN missing"
     fehler=$((fehler + 1))
 elif [ ! -d assets/marke ]; then
-    echo "  assets/marke fehlt"
+    echo "  assets/marke missing"
     fehler=$((fehler + 1))
 else
     neuer=""
@@ -123,17 +123,17 @@ else
         fehler=$((fehler + 1))
     else
         groessen=$(grep -oP '^\s+if wunsch >= \K[0-9]+' "$GEN" | tr '\n' ' ')
-        dateien=$(ls assets/marke/start-*.png 2>/dev/null \
+        nfiles=$(ls assets/marke/start-*.png 2>/dev/null \
             | grep -oP 'start-\K[0-9]+' | sort -n | tr '\n' ' ')
         echo "  eingebackene Groessen: $groessen"
-        echo "  Dateien in assets/marke: $dateien"
+        echo "  files in assets/marke: $nfiles"
         echo "  marke_start.fi is current"
     fi
 fi
 
 echo
 if [ $fehler -gt 0 ]; then
-    echo "BESTUECKUNG FEHLGESCHLAGEN ($fehler Befund(e))."
+    echo "ASSEMBLY CHECK FAILED ($fehler finding(s))."
     echo
     echo "The test bench then measures something other than what the user boots --"
     echo "and a screenshot does not say that a file is missing. It"

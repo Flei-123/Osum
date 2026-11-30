@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/certus/run.sh [--schnell] [arbeitsverzeichnis]
+# Usage:  bash tools/certus/run.sh [--quick] [workdir]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -31,7 +31,7 @@ num() { local n=$1 v=$2 op=$3 w=$4
 hat() { grep -qaF "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- '$2' fehlt"; }
 
 for t in qemu-system-x86_64 python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "CERTUS: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "CERTUS: skipped, $t missing"; exit 0; }
 done
 [ -d "$CERTUS_REPO/lib/browser" ] || {
     echo "CERTUS: skipped, no Certus tree in $CERTUS_REPO"; exit 0; }
@@ -118,10 +118,10 @@ grep -qE '^const BIG_FLOOR: u64 = 0x44400000' kernel/sched/proc/procbase.fi \
     && ok "kernel/sched/proc/procbase.fi: BIG_FLOOR = 0x44400000 (the arena starts above)" \
     || bad "BIG_FLOOR does not match IMAGE_END"
 grep -qE '^const BIG_TOP: u64 = 0x52C00000' kernel/sched/proc/procbase.fi \
-    && ok "kernel/sched/proc/procbase.fi: BIG_TOP = 0x52C00000" || bad "BIG_TOP fehlt"
+    && ok "kernel/sched/proc/procbase.fi: BIG_TOP = 0x52C00000" || bad "BIG_TOP missing"
 grep -q 'w_self' kernel/fs/procfs/pfnode.fi \
     && ok "kernel/fs/procfs.fi kennt /proc/self (der Sammler fragt danach)" \
-    || bad "/proc/self fehlt"
+    || bad "/proc/self missing"
 grep -q 'CR4_OSFXSR' kernel/arch/x86_64/fpu.fi \
     && ok "kernel/arch/x86_64/fpu.fi enables SSE for ring 3 (CR4.OSFXSR)" \
     || bad "SSE is not enabled"
@@ -138,13 +138,13 @@ grep -q 'const K_CANVAS' kernel/user/fuiapp/host/hbase.fi \
     && ok "kernel/user/fuiapp/host/hbase.fi has the widget K_CANVAS" || bad "K_CANVAS is missing"
 grep -q 'fn canvas_event' kernel/user/fuiapp/host/hwindow.fi \
     && ok "the canvas has an event ring (canvas_event)" \
-    || bad "canvas_event fehlt"
+    || bad "canvas_event missing"
 grep -aqE 'import libc\.mem([^a-z]|$)' <(cat kernel/user/uitheme/*.fi kernel/user/fuiapp/host/*.fi) \
     && bad 'wlibc binds libc.mem -- two modules mem in one program (single-core rule)' \
     || ok 'wlibc gets by without libc.mem (no second module mem next to html.mem)'
 grep -q 'fn gmem' kernel/user/uikit/uiglyph.fi \
     && ok "the glyph memory comes from its own 64 KiB pieces (gmem)" \
-    || bad "gmem fehlt"
+    || bad "gmem missing"
 grep -q 'hlayout.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
     && ok "the fourth back wall (lib/window/osum.fi) creates a wlib canvas" \
     || bad "lib/window/osum.fi creates no canvas"
@@ -164,12 +164,12 @@ bash tools/loader/pakete.sh "$OUT" > "$OUT/pakete.log" 2>&1 \
     || { bad "pakete.sh"; tail -12 "$OUT/pakete.log"; }
 [ -s "$OUT/stand/certus-1.opk" ] \
     && ok "certus-1.opk is in the stand ($(stat -c%s "$OUT/stand/certus-1.opk") Oktette)" \
-    || bad "certus-1.opk fehlt"
+    || bad "certus-1.opk missing"
 python3 tools/update/signpak.py "$OUT/geheim.key" "$OUT"/stand/*.opk > /dev/null 2>&1 \
     && ok "every package is signed" || bad "signpak.py"
 grep -q '^certus|' tools/loader/apps.tab \
     && ok "the browser is in the store catalog (tools/loader/apps.tab)" \
-    || bad "certus fehlt in apps.tab"
+    || bad "certus missing in apps.tab"
 LADEN_STAND="$OUT/stand" bash tools/loader/abbild.sh "$OUT" > "$OUT/abbild.log" 2>&1 \
     && ok "Abbild gebaut" || { bad "abbild.sh"; tail -10 "$OUT/abbild.log"; exit 1; }
 

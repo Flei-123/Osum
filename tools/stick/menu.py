@@ -18,7 +18,7 @@ for _ in range(600):
         s = None
         time.sleep(0.05)
 if s is None:
-    print("keine Monitor-Steckdose: %s" % path)
+    print("no Monitor-Steckdose: %s" % path)
     raise SystemExit(1)
 s.settimeout(0.3)
 

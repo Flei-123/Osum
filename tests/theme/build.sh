@@ -22,14 +22,14 @@ for p in $PROGS; do
     UPROF=""; UCRT="$OUT/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     if ! "$CC" $UPROF -c "kernel/user/$p.fi" -o "$OUT/$p.o" > "$OUT/$p.err" 2>&1; then
-        echo "== $p: der Uebersetzer sagt nein"
+        echo "== $p: the compiler says no"
         head -25 "$OUT/$p.err"
         rc=1
         continue
     fi
     if ! ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
             -o "$OUT/$p.elf" $UCRT "$OUT/$p.o" 2> "$OUT/$p.lderr"; then
-        echo "== $p: der Binder sagt nein"
+        echo "== $p: the linker says no"
         head -12 "$OUT/$p.lderr"
         rc=1
         continue
@@ -78,6 +78,6 @@ while read -r zeile; do ARGS+=("$zeile"); done \
     < <(python3 tools/k15/bundle.py "$OUT/apps" "$OUT/buendel" "nur=$PROGS")
 while read -r pfad; do ARGS+=("$pfad"); done < "$OUT/baum/liste"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$OUT/mkfs.log" 2>&1 || {
-    echo "== mkfs.py fehlgeschlagen"; tail -20 "$OUT/mkfs.log"; exit 1; }
+    echo "== mkfs.py failed"; tail -20 "$OUT/mkfs.log"; exit 1; }
 echo "   abbild    $(stat -c%s "$OUT/disk.img") Oktette"
 exit 0

@@ -137,5 +137,5 @@ if [ "$FEHLER" -eq 0 ]; then
     echo "SCHED: alles gruen"
     exit 0
 fi
-echo "SCHED: $FEHLER Pruefung(en) fehlgeschlagen"
+echo "SCHED: $FEHLER check(en) failed"
 exit 1

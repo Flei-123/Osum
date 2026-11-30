@@ -38,7 +38,7 @@ for paar in "CPU_SYSRSP:C_SYSRSP" "CPU_KSTACK:C_KSTACK" "CPU_SYSCALLS:C_SYSCALLS
 done
 grep -qa 'incq %gs:CPU_SYSCALLS' kernel/arch/x86_64/isr.s \
     && ok "syscall_entry counts via the GS base (the proof per core)" \
-    || bad "in syscall_entry fehlt 'incq %gs:CPU_SYSCALLS'"
+    || bad "in syscall_entry missing 'incq %gs:CPU_SYSCALLS'"
 
 echo
 echo "== 2. the latch is in the CODE and not in a comment =="

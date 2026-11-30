@@ -10,14 +10,14 @@ mkdir -p "$OUT"
 rc=0
 for p in "$@"; do
     if ! "$CC" "kernel/user/$p.fi" -o "$OUT/$p.o" > "$OUT/$p.err" 2>&1; then
-        echo "== $p: der Uebersetzer sagt nein"
+        echo "== $p: the compiler says no"
         head -25 "$OUT/$p.err"
         rc=1
         continue
     fi
     if ! ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
             -o "$OUT/$p.elf" "$OUT/crt.o" "$OUT/$p.o" 2> "$OUT/$p.lderr"; then
-        echo "== $p: der Binder sagt nein"
+        echo "== $p: the linker says no"
         head -12 "$OUT/$p.lderr"
         rc=1
         continue

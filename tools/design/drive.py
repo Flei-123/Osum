@@ -353,7 +353,7 @@ class Fahrer:
                     return True
             else:
                 ruhig, last_2 = 0, now
-        print("foto %s FEHLGESCHLAGEN" % name)
+        print("foto %s FAILED" % name)
         return False
 
     def serie(self, mode, n, name, deadline=60.0, pace_ms=0):
@@ -993,14 +993,14 @@ def main():
             muster = st[0].strip().strip("'\"")
             t0 = time.time()
             ok = f.warteneu(muster, float(st[1]) if len(st) > 1 else 25.0)
-            print("warteneu %s -> %s (%.2f s)" % (muster, "da" if ok else "NICHT DA", time.time() - t0))
+            print("warteneu %s -> %s (%.2f s)" % (muster, "da" if ok else "NOT THERE", time.time() - t0))
             if not ok:
                 error += 1
         elif b in ("warteauf", "warteaufmuss"):
             st = arg.split("||")
             muster = st[0].strip().strip("'\"")
             ok = f.warteauf(muster, float(st[1]) if len(st) > 1 else 25.0)
-            print("warteauf %s -> %s" % (muster, "da" if ok else "NICHT DA"))
+            print("warteauf %s -> %s" % (muster, "da" if ok else "NOT THERE"))
             if not ok:
                 error += 1
                 if b == "warteaufmuss":
@@ -1015,7 +1015,7 @@ def main():
         elif b == "halteauf":
             r = f.rechteck(arg)
             if r is None:
-                print("halteauf %s: kein Rechteck gemeldet" % arg)
+                print("halteauf %s: no rectangle reported" % arg)
                 error += 1
             else:
                 f.fahre_nahe(r[0] + r[2] // 2, r[1] + r[3] // 2)
@@ -1055,7 +1055,7 @@ def main():
         elif b == "fahreauf":
             r = f.rechteck(arg)
             if r is None:
-                print("fahreauf %s -> KEIN RECHTECK GEMELDET" % arg)
+                print("fahreauf %s -> NO RECTANGLE REPORTED" % arg)
                 error += 1
                 continue
             x, y = r[0] + r[2] // 2, r[1] + r[3] // 2
@@ -1081,7 +1081,7 @@ def main():
                 r = f.rechteck(name)
                 tries += 1
             if r is None:
-                print("klicksuche %s -> KEIN RECHTECK GEMELDET" % name)
+                print("klicksuche %s -> NO RECTANGLE REPORTED" % name)
                 error += 1
                 continue
             same = 0
@@ -1108,7 +1108,7 @@ def main():
                 time.sleep(0.25)
                 r = f.rechteck(arg)
             if r is None:
-                print("klickauf %s -> KEIN RECHTECK GEMELDET" % arg)
+                print("klickauf %s -> NO RECTANGLE REPORTED" % arg)
                 error += 1
                 continue
             x, y = r[0] + r[2] // 2, r[1] + r[3] // 2
@@ -1132,7 +1132,7 @@ def main():
             t = arg.split()
             ra, rb = f.rechteck(t[0]), f.rechteck(t[1])
             if ra is None or rb is None:
-                print("ziehauf %s -> KEIN RECHTECK GEMELDET" % arg)
+                print("ziehauf %s -> NO RECTANGLE REPORTED" % arg)
                 error += 1
                 continue
             xa, ya = ra[0] + ra[2] // 2, ra[1] + ra[3] // 2
@@ -1143,7 +1143,7 @@ def main():
             t = arg.split()
             ra = f.rechteck(t[0])
             if ra is None:
-                print("ziehnach %s -> KEIN RECHTECK GEMELDET" % arg)
+                print("ziehnach %s -> NO RECTANGLE REPORTED" % arg)
                 error += 1
                 continue
             dx, dy = (int(v) for v in t[1].split(","))
@@ -1161,7 +1161,7 @@ def main():
             dx, dy = (int(v) for v in t[2].split(","))
             g = f.fenstergeom(wid)
             if g is None:
-                print("ziehkante %d -> KEINE GEOMETRIE gemeldet" % wid)
+                print("ziehkante %d -> NO GEOMETRY reported" % wid)
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1189,7 +1189,7 @@ def main():
             edge = t[1]
             g = f.fenstergeom(wid)
             if g is None:
-                print("fahrekante %d -> KEINE GEOMETRIE gemeldet" % wid)
+                print("fahrekante %d -> NO GEOMETRY reported" % wid)
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1212,14 +1212,14 @@ def main():
             if t[0] == "fokus":
                 wid = f.fokus_id()
                 if wid is None:
-                    print("kappe fokus -> KEIN FOKUS gemeldet")
+                    print("kappe fokus -> NO FOCUS reported")
                     error += 1
                     continue
             else:
                 wid = int(t[0])
             g = f.fenstergeom(wid)
             if g is None:
-                print("kappe %d -> KEINE GEOMETRIE gemeldet" % wid)
+                print("kappe %d -> NO GEOMETRY reported" % wid)
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1243,7 +1243,7 @@ def main():
             if t[0] == "fokus":
                 wid = f.fokus_id()
                 if wid is None:
-                    print("ziehtitel fokus -> KEIN FOKUS gemeldet")
+                    print("ziehtitel fokus -> NO FOCUS reported")
                     error += 1
                     continue
             else:
@@ -1251,7 +1251,7 @@ def main():
             dx, dy = (int(v) for v in t[1].split(","))
             g = f.fenstergeom(wid)
             if g is None:
-                print("ziehtitel %d -> KEINE GEOMETRIE gemeldet" % wid)
+                print("ziehtitel %d -> NO GEOMETRY reported" % wid)
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1267,7 +1267,7 @@ def main():
             else:
                 r = f.rechteck(arg)
                 if r is None:
-                    print("klicknah %s -> KEIN RECHTECK GEMELDET" % arg)
+                    print("klicknah %s -> NO RECTANGLE REPORTED" % arg)
                     error += 1
                     continue
                 x, y = r[0] + r[2] // 2, r[1] + r[3] // 2
@@ -1277,7 +1277,7 @@ def main():
             t = arg.split()
             r = f.rechteck(t[0])
             if r is None:
-                print("ziehemitte %s -> KEIN RECHTECK GEMELDET" % t[0])
+                print("ziehemitte %s -> NO RECTANGLE REPORTED" % t[0])
                 error += 1
                 continue
             dx, dy = (int(v) for v in t[1].split(","))
@@ -1289,7 +1289,7 @@ def main():
             t = arg.split()
             r = f.rechteck(t[0])
             if r is None:
-                print("zieheauf %s -> KEIN RECHTECK GEMELDET" % t[0])
+                print("zieheauf %s -> NO RECTANGLE REPORTED" % t[0])
                 error += 1
                 continue
             dx, dy = (int(v) for v in t[1].split(","))
@@ -1353,7 +1353,7 @@ def main():
             t = arg.split()
             r = f.rechteck(t[0])
             if r is None:
-                print("ziehfoto %s -> KEIN RECHTECK GEMELDET" % t[0])
+                print("ziehfoto %s -> NO RECTANGLE REPORTED" % t[0])
                 error += 1
                 continue
             dx = int(t[1])
@@ -1366,7 +1366,7 @@ def main():
             t = arg.split()
             r = f.rechteck(t[0])
             if r is None:
-                print("ziehspurnah %s -> KEIN RECHTECK GEMELDET" % t[0])
+                print("ziehspurnah %s -> NO RECTANGLE REPORTED" % t[0])
                 error += 1
                 continue
             p0, p1 = (int(v) for v in t[1].split(","))
@@ -1380,7 +1380,7 @@ def main():
             r0 = f.rechteck(t[0])
             r1 = f.rechteck(t[1])
             if r0 is None or r1 is None:
-                print("ziehvon %s -> KEIN RECHTECK GEMELDET (%s=%s %s=%s)"
+                print("ziehvon %s -> NO RECTANGLE REPORTED (%s=%s %s=%s)"
                       % (arg, t[0], r0, t[1], r1))
                 error += 1
                 continue
@@ -1396,7 +1396,7 @@ def main():
             else:
                 r0 = f.rechteck(t[0])
                 if r0 is None:
-                    print("ziehhalt %s -> KEIN RECHTECK GEMELDET" % t[0])
+                    print("ziehhalt %s -> NO RECTANGLE REPORTED" % t[0])
                     error += 1
                     continue
                 x0, y0 = r0[0] + r0[2] // 2, r0[1] + r0[3] // 2
@@ -1411,7 +1411,7 @@ def main():
             t = arg.split()
             r = f.rechteck(t[0])
             if r is None:
-                print("ziehespur %s -> KEIN RECHTECK GEMELDET" % t[0])
+                print("ziehespur %s -> NO RECTANGLE REPORTED" % t[0])
                 error += 1
                 continue
             p0, p1 = (int(v) for v in t[1].split(","))
@@ -1456,7 +1456,7 @@ def main():
             if not f.serie(sm, int(sn), snm, pace_ms=int(sp[3]) if len(sp) > 3 else 0):
                 error += 1
         else:
-            print("unbekannter Befehl: %s" % z)
+            print("unknown command: %s" % z)
             error += 1
     print("drehbuch fertig, fehler=%d" % error)
     return 0

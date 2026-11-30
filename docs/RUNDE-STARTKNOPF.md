@@ -282,7 +282,7 @@ ausgefallen. Die Grenze ist jetzt die halbe Höhe.
 ### (a) Was fehlt, damit `jarvisd` auf Justins Brett läuft
 
 Im Abbild ist alles: `/bin/jarvisd` (aus `APPS="fetch jarvisd"`),
-`/bin/jsig`, `/bin/jarvisctl`, `/etc/jarvis/rechte.conf`,
+`/bin/jsig`, `/bin/jarvisctl`, `/etc/jarvis/permissions.conf`,
 `/etc/ssl/roots.pem`. Es fehlen **drei** Dinge, und keines davon ist
 Programmcode:
 
@@ -299,7 +299,7 @@ Programmcode:
    Kopf von `r8169.fi` ausdrücklich als **nicht gemessen** vermerkt.
    Der erste Schritt ist also nicht Code, sondern eine Zahl:
    `netdev: tab <vid>:<did>` aus Justins Lauf.
-2. **Die Rechteliste.** `/etc/jarvis/rechte.conf` liegt im Abbild, aber
+2. **Die Rechteliste.** `/etc/jarvis/permissions.conf` liegt im Abbild, aber
    **ab Werk steht alles auf `nein`** (`befehle`, `bildschirmfoto`,
    `systeminfo`). Ohne Rechteliste startet der Dienst gar nicht; mit
    der ausgelieferten darf er nichts. Justin muss die drei Zeilen auf

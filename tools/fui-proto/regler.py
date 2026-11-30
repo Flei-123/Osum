@@ -44,7 +44,7 @@ def main():
             print("  OK  the pointer position determines the value -- the slider")
             print("      really computes, it is not a painted handle")
         else:
-            print("  FEHLT: immer derselbe Wert")
+            print("  MISSING: always the same value")
             error += 1
         if rcs == [-19]:
             print("  NOTE: the kernel does NOT accept it (-19 = ENODEV).")
@@ -64,14 +64,14 @@ def main():
             seq.append(w)
     print(f"  gemeldete Werte in Reihenfolge: {seq}")
     if len(seq) < 2:
-        print("  unveraendert -- erwartbar, solange der Kern ENODEV sagt:")
+        print("  unchanged -- expected as long as the kernel says ENODEV:")
         print("  the panel reads the value from the kernel when painting, and it")
         print("  did not take it over. What the UI does is shown")
         print("  im Abschnitt darueber.")
     else:
         print(f"  verschiedene Werte: {len(set(seq))}")
         if len(set(seq)) < 2:
-            print("  FEHLT: immer derselbe Wert")
+            print("  MISSING: always the same value")
             error += 1
         else:
             print("  OK  the value follows the mouse -- no painted handle")
@@ -82,7 +82,7 @@ def main():
     if vol:
         print(f"  gemeldet: {sorted(set(vol))}  (letzter {vol[-1]})")
     else:
-        print("  nicht gemeldet")
+        print("  not reported")
 
     print()
     print("== DID fUi PAINT? (taskbar report) ==")
@@ -104,9 +104,9 @@ def main():
 
     print()
     if error:
-        print(f"REGLER-PRUEFUNG FEHLGESCHLAGEN ({error})")
+        print(f"== 6. counter-proof: no AHCI, IDE instead (machine pc) ==")
         return 1
-    print("REGLER-PRUEFUNG PASSED.")
+    print("  FAIL  %-22s guest says ")
     return 0
 
 

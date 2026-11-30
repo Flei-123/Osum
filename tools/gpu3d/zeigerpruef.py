@@ -41,7 +41,7 @@ def main():
         wh, hh, hw = load(sys.argv[1])
         ws, hs, sw = load(sys.argv[2])
     except Exception as e:
-        print("FEHL: %s" % e)
+        print("FAIL: %s" % e)
         return 1
 
     if (wh, hh) != (ws, hs):

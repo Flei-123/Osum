@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/k13/run.sh
+# Usage:  bash tools/k13/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -37,9 +37,9 @@ val() { grep -aoE "$2" "$1" | tail -1 | grep -oE '\-?[0-9]+$'; }
 k13val() { grep -aoE "^k13: .*" "$1" | tail -1 \
     | grep -oE "(^| )$2=[0-9]+" | tail -1 | grep -oE '[0-9]+$'; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "K13: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "K13: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -52,14 +52,14 @@ bash tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/b0.txt" 2>&1 \
     || { bad "firnc0 does not build the kernel"; sed 's/^/        /' "$TMPD/b0.txt" | head -8; }
 [ -f "$TMPD/k0.img" ] || { echo "K13: $pass passed, $((fail+1)) failed"; exit 1; }
 
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s uebersetzt nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s does not compile"
 
 build_progs() { # stufe
     local s=$1 cc p rc=0
     if [ "$s" = 0 ]; then cc="$FIRNC"; else cc="$FC1"; fi
     for p in $K13 $BASIS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" >"$TMPD/e$p$s" 2>&1 || {
-            bad "firnc$s uebersetzt $p.fi nicht"
+            bad "firnc$s does not compile $p.fi"
             sed 's/^/        /' "$TMPD/e$p$s" | head -6; rc=1; continue; }
         ld -T "$ULD" --defsym=USER_ENTRY="_F$s.u_start" \
             -o "$TMPD/$p$s.elf" "$TMPD/crt.o" "$TMPD/$p$s.o" 2>/dev/null || {
@@ -86,7 +86,7 @@ else
 fi
 grep -q '"K13_OFF"' tools/kernel/memmap.py \
     && ok "the range of this round (0x41000..0x43000) is in the map" \
-    || bad "K13_OFF fehlt in tools/kernel/memmap.py"
+    || bad "K13_OFF missing in tools/kernel/memmap.py"
 mkdir -p "$TMPD/kbad"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kbad/" \; )
 sed -i 's/^const K13_OFF: u64 = 0x41000/const K13_OFF: u64 = 0x40000/' "$TMPD/kbad/lib/kstate.fi"
@@ -177,13 +177,13 @@ DATA="/t/pw.txt=$TMPD/pw.txt@644:0:0 /t/bad.txt=$TMPD/bad.txt@644:0:0
 bash tools/mkfsfi/mkfs.sh build "$TMPD/d0.img" $BLOCKS $DIRS $SPEC $ETC $DATA \
     "/etc/inittab=$TMPD/inittab@644:0:0" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py builds a version 2 image with permissions and owners" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
 bash tools/mkfsfi/mkfs.sh build "$TMPD/dl.img" $BLOCKS $DIRS $SPEC $ETC $DATA \
     "/etc/inittab=$TMPD/inittab-login@644:0:0" >/dev/null 2>&1
 bash tools/mkfsfi/mkfs.sh build "$TMPD/dv1.img" $BLOCKS --v1 $DIRS $SPEC $ETC $DATA \
     "/etc/inittab=$TMPD/inittab@644:0:0" >/dev/null 2>&1 \
     && ok "mkfs.py also builds a version 1 image (--v1)" \
-    || bad "mkfs.py --v1 fehlgeschlagen"
+    || bad "mkfs.py --v1 failed"
 
 m=$(bash tools/mkfsfi/mkfs.sh meta "$TMPD/d0.img" /bin/passwd)
 is "die Rechte von /bin/passwd im Abbild" "$m" "/bin/passwd 4755 0 0"
@@ -303,7 +303,7 @@ kc=$(k13val "$F" checks)
 kd=$(k13val "$F" denied)
 if [ "${kc:-0}" -gt 100 ]; then ok "the kernel answered $kc permission questions"
 else bad "only ${kc:-0} permission questions -- nobody is asking"; fi
-if [ "${kd:-0}" -gt 0 ]; then ok "davon $kd abgelehnt"
+if [ "${kd:-0}" -gt 0 ]; then ok "of which $kd rejected"
 else bad "not a single denial -- the check always says yes"; fi
 sx=$(val "$F" 'suidexec=[0-9]+')
 if [ "${sx:-0}" -gt 0 ]; then ok "the setuid bit took effect $sx times"

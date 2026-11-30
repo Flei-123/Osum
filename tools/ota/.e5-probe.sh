@@ -64,10 +64,10 @@ lauf() { # name skript [limit]
 }
 
 for t in qemu-system-x86_64 python3 curl mcopy; do
-    command -v "$t" >/dev/null 2>&1 || { echo "OTA: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "OTA: skipped, $t missing"; exit 0; }
 done
 python3 -c 'import cryptography' 2>/dev/null || {
-    echo "OTA: uebersprungen, python3-cryptography fehlt"; exit 0; }
+    echo "OTA: skipped, python3-cryptography missing"; exit 0; }
 
 # =====================================================================
 echo

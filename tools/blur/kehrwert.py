@@ -22,7 +22,7 @@ def main():
     if schlimm == 0:
         print("  OK    every case EXACTLY like the division")
         return 0
-    print(f"  FEHL  groesster Fehler {schlimm}")
+    print(f"  FAIL  largest error {schlimm}")
     return 1
 
 raise SystemExit(main())

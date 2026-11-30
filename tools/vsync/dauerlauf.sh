@@ -23,7 +23,7 @@ if ! bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/b.log" 2>&1; then
 fi
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
-    > "$TMPD/mkfs.txt" 2>&1 || { echo "mkfs fehlgeschlagen"; exit 1; }
+    > "$TMPD/mkfs.txt" 2>&1 || { echo "mkfs failed"; exit 1; }
 
 fertig=0
 panik=0

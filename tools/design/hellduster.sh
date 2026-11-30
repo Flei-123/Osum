@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-#   bash tools/design/hellduster.sh [kern.mb] [wurzel.img] [ausgabe]
+#   bash tools/design/hellduster.sh [kern.mb] [root.img] [output]
 #
 #
 set -uo pipefail
@@ -20,7 +20,7 @@ lauf() {
         > "$W/theme.conf" 2>/dev/null || true
     sed -i "s/^mode=.*/mode=$modus/" "$W/theme.conf"
     bash tools/mkfsfi/mkfs.sh put "$W/disk.img" /etc/theme.conf \
-        "$W/theme.conf" >/dev/null 2>&1 || echo "   (theme.conf nicht ersetzt)"
+        "$W/theme.conf" >/dev/null 2>&1 || echo "   (theme.conf not replaced)"
 
     cat > "$W/drehbuch.txt" <<'DREH'
 warteauf launcher: ready || 120

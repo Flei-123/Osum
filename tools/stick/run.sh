@@ -23,7 +23,7 @@ bad() { fail=$((fail + 1)); printf '  \033[31mNEIN\033[0m %s\n' "$*"; }
 hat() { grep -qaF "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- '$2' fehlt"; }
 
 for t in qemu-system-x86_64 python3 sgdisk mcopy mkfs.vfat sfdisk; do
-    command -v "$t" >/dev/null 2>&1 || { echo "STICK: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "STICK: skipped, $t missing"; exit 0; }
 done
 
 KVM=()
@@ -81,7 +81,7 @@ else
     bad "mkcerts.py"; tail -5 "$TMPD/certs.log" | sed 's/^/       /'
 fi
 
-cat > "$TMPD/rechte.conf" <<EOFC
+cat > "$TMPD/permissions.conf" <<EOFC
 server         = 10.0.2.2:$SRVPORT
 servername     = jarvis.test
 roots        = /mnt/ca.pem
@@ -98,13 +98,13 @@ EOFC
 FAT="$TMPD/fat.img"
 dd if=/dev/zero of="$FAT" bs=1M count=64 status=none
 if mkfs.vfat -F 32 -s 1 -n OSUMPROBE "$FAT" > "$TMPD/probefs.txt" 2>&1 \
-   && mcopy -i "$FAT" "$TMPD/rechte.conf" ::/rechte.conf 2>>"$TMPD/probefs.txt" \
+   && mcopy -i "$FAT" "$TMPD/permissions.conf" ::/permissions.conf 2>>"$TMPD/probefs.txt" \
    && mcopy -i "$FAT" "$TMPD/certs/ca.pem" ::/ca.pem 2>>"$TMPD/probefs.txt"; then
     dd if=/dev/zero of="$TMPD/probe.img" bs=1M count=68 status=none
     printf 'label: dos\nstart=2048, type=c\n' | sfdisk "$TMPD/probe.img" \
         >> "$TMPD/probefs.txt" 2>&1
     dd if="$FAT" of="$TMPD/probe.img" bs=512 seek=2048 conv=notrunc status=none
-    ok "the second disk carries /rechte.conf and /ca.pem (FAT32 on an MBR partition)"
+    ok "the second disk carries /permissions.conf and /ca.pem (FAT32 on an MBR partition)"
 else
     bad "the second disk cannot be built"
     tail -5 "$TMPD/probefs.txt" | sed 's/^/       /'
@@ -246,9 +246,9 @@ echo "== 6. the bridge: jarvisd answers a job =="
 stick_lauf sbr bios 1 \
     --deadline 150 --erwarte 'sh: ready' \
     --sende 'mount\n'                    --deadline 60  --erwarte 'mount -> 0' \
-    --sende 'cat /mnt/rechte.conf\n'     --deadline 40  --erwarte 'servername' \
+    --sende 'cat /mnt/permissions.conf\n'     --deadline 40  --erwarte 'servername' \
     --sende 'dhcp\n'                     --deadline 90  --erwarte 'dhcp: set ip=' \
-    --sende 'jarvisd -c /mnt/rechte.conf -1 -t 90000\n' \
+    --sende 'jarvisd -c /mnt/permissions.conf -1 -t 90000\n' \
                                          --deadline 240 --erwarte 'jarvisd -> ' \
     --sende 'jarvisctl log 20\n'   --deadline 60  --erwarte 'jarvisctl -> '
 R="$TMPD/sbr/con.log"
@@ -263,12 +263,12 @@ hat "$G" 'ANGEMELDET' "die Gegenstelle hat die Anmeldung angenommen"
 if [ "$(grep -a '^ANTWORT 1 ' "$G" 2>/dev/null | awk '{print $4}')" = ok ]; then
     ok "Auftrag 1 (system) beantwortet: $(grep -a '^ANTWORT 1 ' "$G")"
 else
-    bad "Auftrag 1: $(grep -a '^ANTWORT 1 ' "$G" 2>/dev/null || echo 'keine Antwort')"
+    bad "Auftrag 1: $(grep -a '^ANTWORT 1 ' "$G" 2>/dev/null || echo 'no answer')"
 fi
 if [ "$(grep -a '^ANTWORT 2 ' "$G" 2>/dev/null | awk '{print $4}')" = ok ]; then
     ok "Auftrag 2 (befehl /bin/echo) beantwortet"
 else
-    bad "Auftrag 2: $(grep -a '^ANTWORT 2 ' "$G" 2>/dev/null || echo 'keine Antwort')"
+    bad "Auftrag 2: $(grep -a '^ANTWORT 2 ' "$G" 2>/dev/null || echo 'no answer')"
 fi
 if grep -qa 'hallo-vom-stick' "$G.2.bin" 2>/dev/null; then
     ok "and the output of the command really came from the stick: $(tr -d '\n' < "$G.2.bin")"

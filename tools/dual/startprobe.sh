@@ -9,7 +9,7 @@ mkdir -p "$OUT"
 
 ok=0; bad=0
 ok()  { printf '  [ ok ] %s\n' "$*"; ok=$((ok+1)); }
-bad() { printf '  [FEHL] %s\n' "$*"; bad=$((bad+1)); }
+bad() { printf '  [FAIL] %s\n' "$*"; bad=$((bad+1)); }
 
 CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 VARS=/usr/share/OVMF/OVMF_VARS_4M.fd

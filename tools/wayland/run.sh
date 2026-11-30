@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../.." || exit 1
 ROOT=$PWD
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  ok   $1"; }
-bad() { fail=$((fail+1)); echo "  FEHL $1"; }
+bad() { fail=$((fail+1)); echo "  FAIL $1"; }
 
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
@@ -39,12 +39,12 @@ WLB=${WLBUILD:-/root/wl-build}
 if [ -d "$WLB/musl-root/lib" ] && [ -f "$WLB/musl-root/lib/libwayland-client.a" ]; then
     ok "libwayland-client.a (musl, static) is present"
 else
-    bad "libwayland-client.a fehlt -- siehe docs/RUNDE-WAYLAND.md, Abschnitt Bauen"
+    bad "libwayland-client.a missing -- see docs/RUNDE-WAYLAND.md, section Building"
 fi
 if [ -f "$WLB/out/simple-shm-memfd" ]; then
     ok "weston-simple-shm gebaut ($(stat -c%s "$WLB/out/simple-shm-memfd") Oktette)"
 else
-    bad "weston-simple-shm nicht gebaut"
+    bad "weston-simple-shm not built"
 fi
 
 echo
@@ -56,7 +56,7 @@ if musl-gcc -static -O2 -nostartfiles -T tools/foreign/osum.ld \
         tools/wayland/wltest.c 2>"$TMPD/cc.txt"; then
     ok "wltest gebaut (musl, statisch, ab 0x40100000)"
 else
-    bad "wltest baut nicht"; grep -v 'GNU-stack\|deprecated' "$TMPD/cc.txt" | head -5 | sed 's/^/        /'
+    bad "wltest does not build"; grep -v 'GNU-stack\|deprecated' "$TMPD/cc.txt" | head -5 | sed 's/^/        /'
 fi
 
 . "$ROOT/tools/lib/firnenv.sh"
@@ -68,7 +68,7 @@ if "$FIRNC" kernel/user/sh.fi -o "$TMPD/sh.o" > "$TMPD/sh.txt" 2>&1 \
     strip --strip-all "$TMPD/sh.elf"
     ok "/bin/sh gebaut"
 else
-    bad "/bin/sh baut nicht"; grep -v 'GNU-stack\|RWX' "$TMPD/sh.txt" | head -5 | sed 's/^/        /'
+    bad "/bin/sh does not build"; grep -v 'GNU-stack\|RWX' "$TMPD/sh.txt" | head -5 | sed 's/^/        /'
 fi
 
 if [ -f "$TMPD/wltest" ]; then
@@ -92,7 +92,7 @@ if [ -f "$TMPD/wltest" ]; then
         ok "wltest ran in the kernel"
         sed -n '/== wltest/,/wltest fertig/p' "$TMPD/clean.txt" | sed 's/^/     /'
         n_ok=$(grep -c '^  ok   ' "$TMPD/clean.txt" 2>/dev/null | tr -dc '0-9')
-        n_bad=$(grep -c '^  FEHL ' "$TMPD/clean.txt" 2>/dev/null | tr -dc '0-9')
+        n_bad=$(grep -c '^  FAIL ' "$TMPD/clean.txt" 2>/dev/null | tr -dc '0-9')
         [ -n "$n_ok" ] || n_ok=0
         [ -n "$n_bad" ] || n_bad=0
         pass=$((pass + n_ok)); fail=$((fail + n_bad))
@@ -118,7 +118,7 @@ fi
 for x in /usr/share/wayland/wayland.xml \
          /usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml; do
     [ -r "$x" ] && ok "Protokollquelle da: $x" \
-                || bad "Protokollquelle fehlt: $x"
+                || bad "protocol source missing: $x"
 done
 
 if [ -f "$WLB/out/simple-shm-memfd" ]; then
@@ -134,17 +134,17 @@ echo
 echo "== 5. the images of the round =="
 for b in docs/shots/wayland/stufe1-muster.png; do
     [ -s "$b" ] && ok "Bild da: $b ($(stat -c%s "$b") Oktett)" \
-                || bad "Bild fehlt: $b"
+                || bad "image missing: $b"
 done
 
 echo
 echo "== 6. Modularitaet: eigener Prozess, Dienst, Paket =="
 grep -q 'wayd:grafik:off:/bin/wayd' etc/inittab.wayland 2>/dev/null \
     && ok "service line is in etc/inittab.wayland (on 'off')" \
-    || bad "keine Dienstzeile"
+    || bad "no service line"
 [ -s pkg/rezepte/wayland.rezept ] \
     && ok "Paketrezept da: pkg/rezepte/wayland.rezept" \
-    || bad "kein Paketrezept"
+    || bad "no package recipe"
 [ -s kernel/user/wayd.fi ] \
     && ok "the server is a ring-3 program (kernel/user/wayd.fi)" \
     || bad "wayd.fi missing"

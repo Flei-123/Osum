@@ -104,7 +104,7 @@ def main(argv):
     print("TOGETHER over all tables: %d different opcodes, %d pieces"
           % (len(gesamt), sum(gesamt.values())))
     if schlimm:
-        print("NICHT ABGEDECKT (%d):" % len(schlimm))
+        print("NOT COVERED (%d):" % len(schlimm))
         for op in sorted(schlimm):
             print("  %-34s %6d mal" % (disasm.op_text(op), gesamt.get(op, 0)))
         return 2

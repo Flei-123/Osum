@@ -15,9 +15,9 @@ mkdir -p "$ARB"
 PROGS="explorer sh echo ls cat edit launcher locate eject"
 
 for w in mkfs.vfat mcopy sfdisk qemu-system-x86_64 python3; do
-    command -v "$w" >/dev/null 2>&1 || { echo "KNOPF: uebersprungen, $w fehlt"; exit 0; }
+    command -v "$w" >/dev/null 2>&1 || { echo "BUTTON: skipped, $w missing"; exit 0; }
 done
-python3 -c "import PIL" 2>/dev/null || { echo "KNOPF: uebersprungen, PIL fehlt"; exit 0; }
+python3 -c "import PIL" 2>/dev/null || { echo "BUTTON: skipped, PIL missing"; exit 0; }
 
 echo "== bauen =="
 ./tools/build-kernel.sh "$ARB/k.mb" > "$ARB/build.log" 2>&1 \
@@ -30,7 +30,7 @@ for p in $PROGS; do
     UPROF=""; UCRT="$ARB/crt.o"
     grep -qa '^profile app' "kernel/user/$p.fi" && { UPROF=--profile=app; UCRT=""; }
     "$FIRNC" $UPROF -c "kernel/user/$p.fi" -o "$ARB/$p.o" > "$ARB/$p.log" 2>&1 || {
-        echo "  $p uebersetzt nicht:"; grep -E '^error' "$ARB/$p.log" | head -3; exit 1; }
+        echo "  $p does not compile:"; grep -E '^error' "$ARB/$p.log" | head -3; exit 1; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
         -o "$ARB/$p.elf" $UCRT "$ARB/$p.o" 2>/dev/null || {
         echo "  ld scheitert an $p"; exit 1; }

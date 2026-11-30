@@ -37,7 +37,7 @@ num() {
 }
 
 for t in qemu-system-x86_64 ip tc gcc nc python3 ethtool; do
-    command -v "$t" >/dev/null || { echo "NETZPLUS: $t fehlt"; exit 1; }
+    command -v "$t" >/dev/null || { echo "NETPLUS: $t missing"; exit 1; }
 done
 
 # =====================================================================

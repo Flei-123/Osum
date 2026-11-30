@@ -19,7 +19,7 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-hat() { grep -qaE "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- fehlt: $2"; }
+hat() { grep -qaE "$2" "$1" 2>/dev/null && ok "$3" || bad "$3 -- missing: $2"; }
 letzte() { grep -aoE "$2" "$1" 2>/dev/null | tail -1 | grep -oE '[0-9]+$'; }
 groesste() { grep -aoE "$2" "$1" 2>/dev/null | grep -oE '[0-9]+$' | sort -n | tail -1; }
 
@@ -27,14 +27,14 @@ if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "EXPLORER-2: skipped, qemu-system-x86_64 is missing"; exit 0
 fi
 python3 -c "import PIL" 2>/dev/null || {
-    echo "EXPLORER-2: uebersprungen, Pillow fehlt"; exit 0; }
+    echo "EXPLORER-2: skipped, Pillow missing"; exit 0; }
 
 # ------------------------------------------------------------ 1. bauen
 echo "== 1. bauen =="
 export DESIGNBUILD=${DESIGNBUILD:-$OUT/build}
 bash tools/design/capture.sh "$OUT/bau" nurbau=ja res="$RES" \
     > "$OUT/bau.log" 2>&1 \
-    || { echo "FEHLGESCHLAGEN: der Bau"; tail -20 "$OUT/bau.log"; exit 1; }
+    || { echo "FAILED: the Bau"; tail -20 "$OUT/bau.log"; exit 1; }
 ok "Kern und Programme uebersetzen"
 
 for m in expmodell exporte expakt expdlg fileop; do
@@ -63,14 +63,14 @@ open(os.path.join(out, "katalog.txt"), "w").write(
     % (len(de), len(en), sorted(de - en), sorted(en - de)))
 PY
 kde=$(grep -oE '^de [0-9]+' "$OUT/katalog.txt" | grep -oE '[0-9]+')
-[ "${kde:-0}" -ge 60 ] && ok "Katalog: $kde Schluessel explorer.*" \
+[ "${kde:-0}" -ge 60 ] && ok "catalog: $kde keys explorer.*" \
     || bad "catalog: only ${kde:-0} keys"
 grep -q 'nur_de \[\]' "$OUT/katalog.txt" \
     && ok "every German key has an English one" \
-    || { bad "Schluessel fehlen in en"; grep nur_de "$OUT/katalog.txt"; }
+    || { bad "key missing in en"; grep nur_de "$OUT/katalog.txt"; }
 grep -q 'nur_en \[\]' "$OUT/katalog.txt" \
     && ok "every English key has a German one" \
-    || { bad "Schluessel fehlen in de"; grep nur_en "$OUT/katalog.txt"; }
+    || { bad "key missing in de"; grep nur_en "$OUT/katalog.txt"; }
 
 echo "== 3. Quelltext: Punkte 2, 11, 12 =="
 if grep -qE '^\s*static mut t_(zur|vor|auf):' <(bash tools/structure/srcview.sh kernel/user/explorer.fi); then
@@ -146,7 +146,7 @@ warte 5
 foto 14-eigenschaften
 taste esc
 warte 3
-# --- VERSTECKTE DATEIEN, Strg+H (Punkt 7)
+# --- HIDDEN FILES, Ctrl+H (point 7)
 taste ctrl-h
 warte 4
 foto 15-versteckt
@@ -277,7 +277,7 @@ for f in "$OUT/lauf"/*.png; do
     cut=$(echo "$r" | grep -oE 'cut [0-9]+' | grep -oE '[0-9]+')
     #
     if [ "${cut:-9}" = "0" ]; then
-        ok "Bild $b: nichts abgeschnitten"
+        ok "image $b: nothing cut off"
     else
         bad "Bild $b: cut=${cut:-?}"
     fi

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/kvm/run.sh
+# Usage:  bash tools/kvm/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -15,7 +15,7 @@ hin() { printf '  --    %s\n' "$1"; }
 # ---------------------------------------------------- ueberspringen?
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "KVM: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "KVM: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 if [ ! -c /dev/kvm ] || [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
@@ -80,7 +80,7 @@ gruen() { # name beschreibung
     if grep -qa 'EXCEPTION' "$log"; then
         bad "$was: an exception in the run -- $(grep -a -m1 'EXCEPTION' "$log")"
     else
-        ok "$was: keine einzige Ausnahme"
+        ok "$was: not a single exception"
     fi
 }
 
@@ -105,7 +105,7 @@ kerne=$(grep -a -m1 '^smp: online=' "$TMPD/k5.txt" | sed 's/^smp: online=\([0-9]
 if [ "${kerne:-0}" -eq 4 ]; then
     ok "1.5 and all four really started (online=$kerne)"
 else
-    bad "1.5 online=${kerne:-fehlt} statt 4"
+    bad "1.5 online=${kerne:-missing} instead of 4"
 fi
 
 echo

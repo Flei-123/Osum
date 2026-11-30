@@ -22,8 +22,8 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 has() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
-hasre() { grep -qaE "$2" "$1" && ok "$3" || bad "$3 -- /$2/ trifft nicht"; }
-hasnotre() { grep -qaE "$2" "$1" && bad "$3 -- /$2/ sollte nicht zutreffen" || ok "$3"; }
+hasre() { grep -qaE "$2" "$1" && ok "$3" || bad "$3 -- /$2/ does not match"; }
+hasnotre() { grep -qaE "$2" "$1" && bad "$3 -- /$2/ should not match" || ok "$3"; }
 zahl() { grep -aE "$2" "$1" | tail -1 | grep -oE "$3=-?[0-9]+" | head -1 | sed 's/.*=//'; }
 
 #
@@ -48,7 +48,7 @@ bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/k.log" 2>&1 \
     || { bad "the kernel does not build"; tail -12 "$TMPD/k.log" | sed 's/^/        /'; }
 [ -f "$TMPD/k.mb" ] || { echo; echo "WMPLUG: $pass bestanden, $((fail+1)) gescheitert"; exit 1; }
 
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s assembliert nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s assembles not"
 PROGS="desktop taskbar launcher calc sh
        plugboese plugprobe plugregel pluguhr wmplug
        plugtempo plugspaet"
@@ -56,7 +56,7 @@ gebaut=1
 for p in $PROGS; do
     up_build "$FIRNC" "$p" "$TMPD/$p.o" "$TMPD/$p.elf" \
         "$TMPD/crt.o" kernel/user/user.ld 0 "$TMPD/$p.err" || {
-        bad "firnc uebersetzt $p.fi nicht"
+        bad "firnc does not compile $p.fi"
         sed 's/^/        /' "$TMPD/$p.err" | head -6; gebaut=0; }
 done
 [ "$gebaut" = 1 ] && ok "$(echo $PROGS | wc -w) Programme gebaut" \
@@ -80,9 +80,9 @@ grep -qF 'wmplug__reg' "$TMPD/sym.txt" \
 # ====================================================== 3. das Abbild
 echo "== 3. das Abbild =="
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
-    && ok "the directory tree is ready" || bad "tools/k15/tree.py fehlgeschlagen"
+    && ok "the directory tree is ready" || bad "tools/k15/tree.py failed"
 for f in etc/wmplug.conf etc/wmregeln.conf; do
-    [ -f "$f" ] && ok "$f is in the tree" || bad "$f fehlt"
+    [ -f "$f" ] && ok "$f is in the tree" || bad "$f missing"
 done
 grep -qE '^boese[[:space:]]+rights=0x0*1([[:space:]]|$)' etc/wmplug.conf \
     && ok "/etc/wmplug.conf gibt 'boese' genau R_EV_WIN (0x001)" \
@@ -95,7 +95,7 @@ grep -qE '^regel[[:space:]].*timeout=500([[:space:]]|$)' etc/wmplug.conf \
     || bad "'regel ... timeout=500' steht nicht in /etc/wmplug.conf"
 [ -f etc/wmplug.autostart ] \
     && ok "etc/wmplug.autostart is in the tree (the autostart list)" \
-    || bad "etc/wmplug.autostart fehlt"
+    || bad "etc/wmplug.autostart missing"
 
 #
 printf 'on\n' > "$TMPD/uitrace"
@@ -122,7 +122,7 @@ abbild() { # name  [autostart-zeile ...]
 
 abbild basis \
     && ok "the image is built" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs-basis.txt" | head -5; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs-basis.txt" | head -5; }
 cp -f "$TMPD/disk-basis.img" "$TMPD/disk.img" 2>/dev/null
 
 # ====================================================== der Laufhelfer
@@ -199,7 +199,7 @@ fr_tot=$(zahl "$S" '^wm: vsync=' 'comp')
 if [ -n "${fr_tot:-}" ] && [ "$fr_tot" -gt 0 ] 2>/dev/null; then
     ok "the compositor ran $fr_tot rounds despite the crash (wm: comp=)"
 else
-    bad "keine Zahl 'comp=' -- ohne sie ist 'laeuft weiter' nur Meinung"
+    bad "no number 'comp=' -- ohne sie ist 'laeuft weiter' nur Meinung"
 fi
 has "$S" "wmplug: bilanz" "und der Kern zieht am Ende seine Bilanz"
 n_tot=$(grep -ca 'wmplug: tot slot=' "$S")
@@ -276,7 +276,7 @@ fr_hang=$(zahl "$H" '^wm: vsync=' 'comp')
 if [ -n "${fr_hang:-}" ] && [ "$fr_hang" -gt 0 ] 2>/dev/null; then
     ok "even with the hanger the compositor ran $fr_hang rounds"
 else
-    bad "keine Zahl 'comp=' im Haengerlauf"
+    bad "no number 'comp=' im Haengerlauf"
 fi
 if [ -n "${fr_hang:-}" ] && [ -n "${fr_tot:-}" ]; then
     if [ "$fr_hang" -ge $((fr_tot / 2)) ]; then
@@ -591,7 +591,7 @@ for b in regel-mit-recht regel-ohne-recht widget-an widget-aus-laufzeit after-cr
         if [ "${WMPLUG_SCHNELL:-0}" = 1 ]; then
             printf '  ....  %s -- nicht geprueft (WMPLUG_SCHNELL=1)\n' "$b"
         else
-            bad "docs/shots/wmplug/$b fehlt"
+            bad "docs/shots/wmplug/$b missing"
         fi
     fi
 done

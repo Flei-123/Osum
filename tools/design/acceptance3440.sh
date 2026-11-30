@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-#   bash tools/design/acceptance3440.sh [kern.mb] [wurzel.img] [ausgabe]
+#   bash tools/design/acceptance3440.sh [kern.mb] [root.img] [output]
 #
 #
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 KERN=${1:-/tmp/r3-k.mb}
-WURZEL=${2:-/tmp/final-img/root.img}
+ROOT_IMG=${2:-/tmp/final-img/root.img}
 W=${3:-/tmp/abnahme3440}
 rm -rf "$W"; mkdir -p "$W"
-[ -s "$KERN" ] || { echo "kein Kern: $KERN"; exit 1; }
-[ -s "$WURZEL" ] || { echo "no root: $WURZEL"; exit 1; }
-cp "$WURZEL" "$W/disk.img"
+[ -s "$KERN" ] || { echo "no kernel: $KERN"; exit 1; }
+[ -s "$ROOT_IMG" ] || { echo "no root: $ROOT_IMG"; exit 1; }
+cp "$ROOT_IMG" "$W/disk.img"
 
 pass=0; fail=0
 ok(){ pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -58,10 +58,10 @@ grep -qa 'huge=10' "$W/serial.txt" \
     || bad "the framebuffer is not hanging on one piece"
 for p in desktop taskbar launcher; do
     grep -qa "desk: start /bin/$p" "$W/serial.txt" \
-        && ok "$p laeuft" || bad "$p laeuft NICHT"
+        && ok "$p laeuft" || bad "$p is NOT running"
 done
 grep -qa 'desk: start /bin/jarvisd' "$W/serial.txt" \
-    && ok "jarvisd starts BY ITSELF" || bad "jarvisd startet nicht"
+    && ok "jarvisd starts BY ITSELF" || bad "jarvisd does not start"
 HEX=$(grep -a 'PAIRING CODE' "$W/serial.txt" | tail -1 | awk '{print $NF}')
 if [ -n "$HEX" ]; then
     CODE=$(python3 -c "import sys;print(bytes.fromhex(sys.argv[1]).decode())" "$HEX" 2>/dev/null)
@@ -71,10 +71,10 @@ if [ -n "$HEX" ]; then
         bad "code has ${#CODE} digits: $CODE"
     fi
 else
-    bad "kein Kopplungscode"
+    bad "no pairing code"
 fi
 [ -s "$W/schirm.ppm" ] && ok "Bildschirmabzug abgelegt ($W/schirm.ppm)" \
-    || bad "kein Abzug"
+    || bad "no capture"
 
 echo
 echo "ABNAHME 3440x1440: $pass bestanden, $fail durchgefallen"

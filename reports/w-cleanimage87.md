@@ -13,7 +13,7 @@ Profiles: `IMAGE_PROFILE=release` (= `public`, the download/installed system) an
 | `odbd` ODB agent (COM2 polling), `/etc/odb.conf`, `/etc/odb.token` | only with ODB=1 | already opt-in; release check forbids files and boot word `odb` |
 | Developer overlay Ctrl+Shift+F / `debug.mon` | kernel/user/settings/setpages.fi, /etc/debug.mon | stays (runtime switch, off by default, file not shipped); release check forbids `/etc/debug.mon` |
 | `uitrace` / `/etc/uitrace`, `/etc/uiblink` | build.sh UITRACE=1 / UIBLINK=1 | already opt-in; release check forbids files |
-| jarvisd devmode (`run ok-dev`, `screenshot = always`, `input = yes`) | assets/jarvis/rechte-hp-dev.conf, republish-hp.sh HP_DEV=1 | dev feed only; build.sh already refuses these in public; stays |
+| jarvisd devmode (`run ok-dev`, `screenshot = always`, `input = yes`) | assets/jarvis/permissions-hp-dev.conf, republish-hp.sh HP_DEV=1 | dev feed only; build.sh already refuses these in public; stays |
 | `jarvisctl dev on/off`, one-shot permit `jarvisctl screenshot` | kernel/user/ctldev.fi | stays (inert without `devmode = yes` in permissions.conf; no server in release) |
 | JARVIS Mini, `jmlink`, `snip`, `snipt`, `hotkeyd` Ctrl+Alt+J | personal-only already | already out of public; added to release file check |
 | OTA channel `dev` | tools/ota/publish_system.py (stable/dev/test) | stays (feed side, signed); release image defaults to stable |

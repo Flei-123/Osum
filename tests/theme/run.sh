@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tests/theme/run.sh
+# Usage:  bash tests/theme/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -34,7 +34,7 @@ echo "== 1. build"
 if bash tests/theme/build.sh "$TMPD" > "$TMPD/build.log" 2>&1; then
     ok "Kernel und Programme gebaut ($(grep -c Oktette "$TMPD/build.log") Stueck)"
 else
-    bad "tests/theme/build.sh fehlgeschlagen"
+    bad "tests/theme/build.sh failed"
     tail -20 "$TMPD/build.log"
     exit 1
 fi
@@ -348,7 +348,7 @@ shot() { # name schema modus akzent
     sunk=$(marke_von "$sch" "$mod" surface-sunken "$akz")
     top3=$(python3 tests/theme/pixel.py "$TMPD/shot-$name.ppm" --top 3 2>/dev/null)
     if [ -z "$top3" ]; then
-        bad "$name: kein Bildschirmfoto"
+        bad "$name: no screenshot"
         return
     fi
     anteil=$(python3 tests/theme/pixel.py "$TMPD/shot-$name.ppm" \

@@ -222,7 +222,7 @@ Netz (`10.0.2.15`) und `sh: ready`.
     /root/abbilder/orientos-usb-20260906-db3e942.img   118 MiB
     sha256 bc9648058e4d5c34fd2811c93d4539253e70ab286b1bcfd50bf990f22e52753b
 
-Gebaut mit `JARVIS_CONF=assets/jarvis/rechte-justin.conf`, also mit Justins
+Gebaut mit `JARVIS_CONF=assets/jarvis/permissions-justin.conf`, also mit Justins
 ECHTEM Server vorbelegt (`server = 192.168.1.54:8443`,
 `servername = jarvis.fleitec.com`) — im rohen `.img` nachgewiesen. Der
 allgemeine Stick bleibt bei "nichts erlaubt".

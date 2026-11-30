@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/install/build.sh [ausgabeverzeichnis]
+# Usage:  bash tools/install/build.sh [outputdir]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand-env.sh
@@ -36,14 +36,14 @@ gebaut=""
 for p in $PROGS; do
     [ -f "kernel/user/$p.fi" ] || continue
     if ! "$CC" $OPTL "kernel/user/$p.fi" -o "$OUT/$p.o" > "$OUT/$p.err" 2>&1; then
-        echo "== $p: der Uebersetzer sagt nein"
+        echo "== $p: the compiler says no"
         head -20 "$OUT/$p.err"
         rc=1
         continue
     fi
     if ! ld $GCS -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
             -o "$OUT/bin/$p" "$OUT/crt.o" "$OUT/$p.o" 2> "$OUT/$p.lderr"; then
-        echo "== $p: der Binder sagt nein"
+        echo "== $p: the linker says no"
         head -12 "$OUT/$p.lderr"
         rc=1
         continue
@@ -65,13 +65,13 @@ for p in $APPS; do
     esac
     if ! FIRNLIB="$ROOT/lib" "$CC" $OPTL -c --profile=app $APPFLAGS \
             -o "$OUT/app-$p.o" "kernel/app/$p.fi" > "$OUT/app-$p.err" 2>&1; then
-        echo "== $p (app): der Uebersetzer sagt nein"
+        echo "== $p (app): the compiler says no"
         head -20 "$OUT/app-$p.err"
         exit 1
     fi
     if ! ld $GCS -T kernel/user/user.ld -o "$OUT/bin/$p" "$OUT/app-$p.o" \
             2> "$OUT/app-$p.lderr"; then
-        echo "== $p (app): der Binder sagt nein"
+        echo "== $p (app): the linker says no"
         head -12 "$OUT/app-$p.lderr"
         exit 1
     fi
@@ -162,7 +162,7 @@ for q in 1 2; do
 done
 for e in ${EXTRA:-}; do SPEC+=("$e"); done
 bash tools/mkfsfi/mkfs.sh "${SPEC[@]}" > "$OUT/mkfs.log" 2>&1 || {
-    echo "== mkfs.py fehlgeschlagen"; tail -20 "$OUT/mkfs.log"; exit 1; }
+    echo "== mkfs.py failed"; tail -20 "$OUT/mkfs.log"; exit 1; }
 CRC=$(python3 -c 'import zlib,sys;print("%08x"%zlib.crc32(open(sys.argv[1],"rb").read()))' "$OUT/quelle.img")
 echo "$CRC" > "$OUT/quelle.crc"
 echo "   quelle    $(stat -c%s "$OUT/quelle.img") Oktette, CRC32 0x$CRC"

@@ -18,13 +18,13 @@ if [ -z "${LADEN_PUB:-}" ] && [ ! -s "$PUB" ] \
     PUB="${STORE_DIR:-/srv/store}/osum/aktuell/schluessel.pub"
 fi
 
-[ -d "$OUT/bin" ] || { echo "== $OUT/bin fehlt -- erst tools/loader/build.sh"; exit 1; }
+[ -d "$OUT/bin" ] || { echo "== $OUT/bin missing -- first tools/loader/build.sh"; exit 1; }
 [ -s "$PUB" ] || { echo "== $PUB is missing (the public key of the delivery)"; exit 1; }
 
 mkdir -p "$OUT/platte"
 P="$OUT/platte"
 
-# ------------------------------------------------------------ Dateien
+# ------------------------------------------------------------ files
 python3 tools/k15/tree.py "$P/baum" > "$P/baum.log" 2>&1 || exit 1
 
 cat > "$P/passwd" <<'EOF'
@@ -113,6 +113,6 @@ fi
 while read -r z; do ARGS+=("$z"); done < "$P/baum/liste"
 
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$P/mkfs.log" 2>&1 || {
-    echo "== mkfs.py fehlgeschlagen"; tail -20 "$P/mkfs.log"; exit 1; }
+    echo "== mkfs.py failed"; tail -20 "$P/mkfs.log"; exit 1; }
 echo "   abbild    $(stat -c%s "$P/disk.img") Oktette, $(ls "$OUT/bin" | wc -l) Programme"
 exit 0

@@ -115,7 +115,7 @@ for c in $CASES; do
         chk btc "link up with address and handle" 'link connected C0:11:22:33:44:55 0x0041'
         chk btc "one link counted" 'linkups 1'
         chk btc "link gone after disconnect" 'link none'
-        grep -aq 'lescanning=0 leenables=1,0 links=0' "$T/btc.gadget" && ok "btc: scan stopped before connect, link closed" || bad "btc: model state after connect/disconnect"
+        grep -aq 'lescanning=0 leenables=1,0 conns=0' "$T/btc.gadget" && ok "btc: scan stopped before connect, link closed" || bad "btc: model state after connect/disconnect"
         grep -aq 'bt violations=0' "$T/btc.gadget" && ok "btc: model saw no malformed command" || bad "btc: model violations"
         panics btc
         ;;

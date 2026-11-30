@@ -20,7 +20,7 @@ for cfg in $CFGS; do
   {
     echo "warte 14"
     echo "klick 24,1060"; echo "warte 3"
-    echo "klickauf start_Einstellungen"; echo "warte 12"
+    echo "clickon start_Settings"; echo "warte 12"
     echo "klickauf srecttabu"; echo "warte 25"
     echo "foto page"
   } > "$SCRIPT"

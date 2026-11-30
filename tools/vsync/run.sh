@@ -11,7 +11,7 @@ trap 'rm -rf "$TMPD"' EXIT
 pass=0
 fail=0
 ok() { echo "    ok  -- $1"; pass=$((pass + 1)); }
-bad() { echo "    NICHT -- $1"; fail=$((fail + 1)); }
+bad() { echo "    NOT -- $1"; fail=$((fail + 1)); }
 zahl() { grep -aoE "$2" "$1" 2>/dev/null | tail -1 | grep -oE '[0-9]+' | tail -1; }
 
 . tools/lib/firnenv.sh
@@ -34,7 +34,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
     > "$TMPD/mkfs.txt" 2>&1 \
     && ok "Abbild mit beiden Schriften gebaut" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt"; }
 
 GRUND="nokbd noproc nofs"
 
@@ -136,7 +136,7 @@ echo "        without (noanim) anim=${A0:-?} frames=${FR0:-?}"
     && ok "$FR1 intermediate frames -- the movement really has steps" \
     || bad "only ${FR1:-0} intermediate frames -- that is a jump"
 [ "${FR0:-1}" -eq 0 ] 2>/dev/null \
-    && ok "GEGENPROBE noanim: kein einziges Zwischenbild" \
+    && ok "COUNTER-PROOF noanim: not a single intermediate frame" \
     || bad "with noanim there were intermediate frames anyway: $FR0"
 echo "$W0" | grep -q 'n=1' \
     && ok "GEGENPROBE noanim: derselbe Endzustand ($W0)" \

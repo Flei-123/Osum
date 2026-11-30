@@ -75,7 +75,7 @@ osum_accel_waehlen() {
             fi
             ;;
         *)
-            echo "tools/lib/qemu.sh: OSUM_ACCEL=$wunsch kenne ich nicht" >&2
+            echo "tools/lib/qemu.sh: OSUM_ACCEL=$wunsch is not known" >&2
             OSUM_QEMU_ACCEL=tcg
             OSUM_ACCEL_GRUND="unbekannter Wert, tcg als Rueckfall"
             ;;

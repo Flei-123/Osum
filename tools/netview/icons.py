@@ -273,7 +273,7 @@ def main(argv):
         except OSError:
             ist = None
         if ist is None:
-            print("== %s fehlt ==" % kdatei)
+            print("== %s missing ==" % kdatei)
             error += 1
         elif ist != soll:
             print("== %s deviates from the drawing ==" % kdatei)

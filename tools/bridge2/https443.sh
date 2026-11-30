@@ -10,7 +10,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
-command -v qemu-system-x86_64 >/dev/null || { echo "kein qemu"; exit 0; }
+command -v qemu-system-x86_64 >/dev/null || { echo "no qemu"; exit 0; }
 
 echo "== 1. bauen =="
 . tools/lib/firnenv.sh
@@ -22,21 +22,21 @@ as --64 -o "$W/crt.o" kernel/user/crt.s 2>"$W/as.err" || {
     echo "crt.s"; cat "$W/as.err"; exit 1; }
 for p in sh ls cat echo jsig jarvisctl dhcp host ping; do
     "$FIRNC" "kernel/user/$p.fi" -o "$W/$p.o" \
-        > "$W/e-$p" 2>&1 || { echo "$p baut nicht"; head -20 "$W/e-$p"; exit 1; }
+        > "$W/e-$p" 2>&1 || { echo "$p does not build"; head -20 "$W/e-$p"; exit 1; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" \
         -o "$W/$p.elf" "$W/crt.o" "$W/$p.o" 2>"$W/ld-$p" || {
-        echo "$p bindet nicht"; cat "$W/ld-$p"; exit 1; }
+        echo "$p does not link"; cat "$W/ld-$p"; exit 1; }
     strip --strip-all "$W/$p.elf"
 done
 FIRNLIB="$ROOT/lib" "$FIRNC" -c --profile=app \
     -o "$W/jarvisd.o" kernel/app/jarvisd.fi > "$W/e-jarvisd" 2>&1 || {
-    echo "jarvisd baut nicht"; head -30 "$W/e-jarvisd"; exit 1; }
+    echo "jarvisd does not build"; head -30 "$W/e-jarvisd"; exit 1; }
 ld -T kernel/user/user.ld -o "$W/jarvisd.elf" "$W/jarvisd.o" \
-    2>"$W/ld-jarvisd" || { echo "jarvisd bindet nicht"; cat "$W/ld-jarvisd"; exit 1; }
+    2>"$W/ld-jarvisd" || { echo "jarvisd does not link"; cat "$W/ld-jarvisd"; exit 1; }
 strip --strip-all "$W/jarvisd.elf"
 ok "jarvisd gebaut ($(stat -c%s "$W/jarvisd.elf") Oktette)"
 
-cat > "$W/rechte.conf" <<'CONF'
+cat > "$W/permissions.conf" <<'CONF'
 transport            = https
 servername     = store.fleitec.com
 path           = /bruecke/draht
@@ -65,7 +65,7 @@ SPEC="/bin/ /etc/ /etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/"
 for p in sh ls cat echo jsig jarvisctl dhcp host ping jarvisd; do
     SPEC="$SPEC /bin/$p=$W/$p.elf"
 done
-SPEC="$SPEC /etc/jarvis/permissions.conf=$W/rechte.conf"
+SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf"
 SPEC="$SPEC /etc/ssl/roots.pem=$W/roots.pem"
 SPEC="$SPEC /etc/resolv.conf=$W/resolv.conf"
 bash tools/mkfsfi/mkfs.sh build "$W/probe.img" 32768 $SPEC \
@@ -100,7 +100,7 @@ grep -qa 'Handschlag ist gescheitert' "$W/serial.txt" \
     || ok "the handshake with the REAL certificate is up"
 grep -qa 'der Server antwortet' "$W/serial.txt" \
     && bad "the server did not answer 200" \
-    || ok "der Server antwortet 200"
+    || ok "the Server answers 200"
 grep -qa 'PAIRING CODE' "$W/serial.txt" \
     && ok "the device arrived at the service and shows a code" \
     || bad "the device did NOT arrive"

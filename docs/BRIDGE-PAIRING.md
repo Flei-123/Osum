@@ -132,7 +132,7 @@ Not offered (clear error text already in `BridgeDevice.fs()`): mkdir, delete, de
 - The code only chooses WHICH pending device. It carries no secret to the device. The device keeps its Ed25519 key; the account binding lives on the Jarvis side. A leaked code is worth nothing after pairing.
 - The dangerous direction: someone else claims the boss' pending device. Guards: only logged-in accounts, 6 digits + 10 min TTL + global 5-wrong limiter + re-roll on limiter hit, pending cap. Expected guess chance per window below 5 / 10^6 per pending device.
 - The wrong direction (an attacker's device appears in the boss' list) needs the boss to type a code he did not read from his own screen. The `confirm:false` step shows IP and machine name so he sees what he pairs.
-- Device rights stay on the device: `/etc/jarvis/permissions.conf` (source `assets/jarvis/rechte.conf`) is read before every job, default is no. Pairing grants reachability, not rights.
+- Device rights stay on the device: `/etc/jarvis/permissions.conf` (source `assets/jarvis/permissions.conf`) is read before every job, default is no. Pairing grants reachability, not rights.
 - Local confirm on the device becomes a switch in `permissions.conf`: `pairing = web` (default: the code seen on the screen and typed in the web is the proof of presence) or `pairing = device` (old behaviour, `jarvisctl pair <code>` required, for unattended or shared machines). Do not drop the old mode.
 - The admin key stays in a root-only file, never in a response, never logged. `GET /bridge/pending` never returns codes.
 - Unpair: web button -> `/api/bridge/forget` -> bridge `forget` -> device must show a new code. Device shows "Not paired" within one poll.
@@ -182,7 +182,7 @@ Each stage is mergeable alone and does not break the old flow.
 
 ### Stage 4: device
 
-- `kernel/app/jarvisd.fi` (pairing mode, 3 s re-ask, status lines), `kernel/user/jarvisctl.fi` (big digits), `kernel/user/traypop.fi` + tray model (Pairing row), `kernel/user/jarvismini.fi` (full screen code), `assets/jarvis/rechte.conf`, `rechte-justin.conf`, `rechte-hp.conf` (`pairing = web`).
+- `kernel/app/jarvisd.fi` (pairing mode, 3 s re-ask, status lines), `kernel/user/jarvisctl.fi` (big digits), `kernel/user/traypop.fi` + tray model (Pairing row), `kernel/user/jarvismini.fi` (full screen code), `assets/jarvis/permissions.conf`, `permissions-justin.conf`, `permissions-hp.conf` (`pairing = web`).
 - `tools/bridge/peer.py`, `tools/bridge/run.sh`: new section "pairing by web" with the Python peer playing the bridge: no local confirm needed, re-ask works, expiry works, `pairing = device` still demands the confirm (counter-test).
 - Gates: `heavy bash tools/bridge/run.sh`, `tools/classes/run.sh`.
 

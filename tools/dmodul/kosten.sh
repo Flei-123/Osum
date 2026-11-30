@@ -30,7 +30,7 @@ for p in $PROGS; do
     fi
     "$FIRNC" -c "$WURZEL/kernel/user/$p.fi" \
         -o "$BUILDD/$p.o" > "$BUILDD/e-$p" 2>&1 \
-        || { head -20 "$BUILDD/e-$p"; echo "$p uebersetzt nicht"; exit 1; }
+        || { head -20 "$BUILDD/e-$p"; echo "$p does not compile"; exit 1; }
     CRT="$BUILDD/crt.o"
     if grep -qa '^profile app' "$WURZEL/kernel/user/$p.fi"; then
         CRT=""
@@ -39,7 +39,7 @@ for p in $PROGS; do
     fi
     ld -T "$WURZEL/kernel/user/user.ld" --defsym=USER_ENTRY="_F0.u_start" \
         -o "$BUILDD/$p.elf" $CRT "$BUILDD/$p.o" > "$BUILDD/l-$p" 2>&1 \
-        || { head -20 "$BUILDD/l-$p"; echo "$p bindet nicht"; exit 1; }
+        || { head -20 "$BUILDD/l-$p"; echo "$p does not link"; exit 1; }
 done
 
 # ---------------------------------------------------------- ein Lauf

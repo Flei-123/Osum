@@ -6,8 +6,8 @@ IMGDIR=${1:?bauverzeichnis fehlt}
 PREFIX=${2:?ausgabe-praefix fehlt}
 LANG_=${3:-de}
 
-[ -f "$IMGDIR/osum.mb" ] || { echo "== $IMGDIR/osum.mb fehlt" >&2; exit 1; }
-[ -f "$IMGDIR/root.img" ] || { echo "== $IMGDIR/root.img fehlt" >&2; exit 1; }
+[ -f "$IMGDIR/osum.mb" ] || { echo "== $IMGDIR/osum.mb missing" >&2; exit 1; }
+[ -f "$IMGDIR/root.img" ] || { echo "== $IMGDIR/root.img missing" >&2; exit 1; }
 
 W=$(mktemp -d)
 trap 'kill $QP 2>/dev/null; rm -rf "$W"' EXIT

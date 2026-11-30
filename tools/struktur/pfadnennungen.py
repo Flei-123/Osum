@@ -57,7 +57,7 @@ def main():
 
     print("== Pfadnennungen der %d Kernmodule ==" % len(kern))
     print()
-    print("FREI verschiebbar (keine ausfuehrbare Nennung): %d" % len(frei))
+    print("FREELY movable (no executable mention): %d" % len(frei))
     print("  " + " ".join(m for m, _, _ in frei))
     print()
     print("TEUER (ausfuehrbare Nennung): %d" % len(teuer))

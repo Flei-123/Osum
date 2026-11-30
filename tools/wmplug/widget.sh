@@ -38,14 +38,14 @@ bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/k.log" 2>&1 \
     || { bad "the kernel does not build"; tail -12 "$TMPD/k.log" | sed 's/^/        /'; }
 [ -f "$TMPD/k.mb" ] || { echo "WIDGET: $pass bestanden, $((fail+1)) gescheitert"; exit 1; }
 
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s assembliert nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s assembles not"
 PROGS="desktop taskbar launcher pluguhr sh echo ls cat"
 [ -f kernel/user/wmplug.fi ] && PROGS="$PROGS wmplug"
 gebaut=1
 for p in $PROGS; do
     up_build "$FIRNC" "$p" "$TMPD/$p.o" "$TMPD/$p.elf" \
         "$TMPD/crt.o" kernel/user/user.ld 0 "$TMPD/$p.err" || {
-        bad "firnc0 uebersetzt $p.fi nicht"
+        bad "firnc0 does not compile $p.fi"
         sed 's/^/        /' "$TMPD/$p.err" | head -6; gebaut=0; }
 done
 [ "$gebaut" = 1 ] && ok "$(echo $PROGS | wc -w) Programme gebaut, /bin/pluguhr ist $(stat -c%s "$TMPD/pluguhr.elf") Oktette"
@@ -59,7 +59,7 @@ for sym in pluguhr__bauen pluguhr__u_start; do
 done
 
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
-    && ok "the directory tree is ready" || bad "tools/k15/tree.py fehlgeschlagen"
+    && ok "the directory tree is ready" || bad "tools/k15/tree.py failed"
 
 echo "== 2. das Abbild =="
 ARGS=(build "$TMPD/disk.img" 32768 /lib/
@@ -73,7 +73,7 @@ ARGS+=(/etc/ "/etc/theme=$TMPD/baum/theme" "/etc/uitrace=$TMPD/uitrace")
 while read -r z; do ARGS+=("$z"); done < "$TMPD/baum/liste"
 bash tools/mkfsfi/mkfs.sh "${ARGS[@]}" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "the image is built" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -5; }
 
 BASE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs wmplug"
 OHNE="gfx wm wig desk wmhold wiglong nokbd nosched noproc nofs plugaus"

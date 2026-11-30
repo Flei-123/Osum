@@ -4,7 +4,7 @@
 #
 #   bash tools/container/run.sh
 #
-#     cat /etc/wirt-geheim      -> zeigt nichts
+#     cat /etc/host-secret      -> shows nothing
 #
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -37,7 +37,7 @@ num() {
 zahl() { grep -oaE "$2[0-9]+" "$1" 2>/dev/null | tail -1 | grep -oE '[0-9]+$'; }
 
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "CONTAINER: uebersprungen, qemu fehlt"; exit 0; }
+    echo "CONTAINER: skipped, qemu missing"; exit 0; }
 
 
 # ============================================== 1. bauen

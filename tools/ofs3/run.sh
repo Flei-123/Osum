@@ -29,9 +29,9 @@ has() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' fehlt"; }
 hasnot() { grep -qaF "$2" "$1" && bad "$3 -- '$2' sollte nicht da sein" || ok "$3"; }
 val3() { tr -d '\000' < "$1" | grep -a "^ofs3: $2 = " | head -1 | sed 's/.* = //'; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "OFS3: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "OFS3: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -80,7 +80,7 @@ objcopy -O elf32-i386 "$TMPD/k.elf" "$TMPD/k.mb" 2>/dev/null
 ok "kernel built and turned into a Multiboot image ($(stat -c%s "$TMPD/k.mb") Oktette)"
 for p in $PROGS; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 \
-        || { bad "$p.fi uebersetzt nicht"; sed 's/^/        /' "$TMPD/e$p" | head -6; }
+        || { bad "$p.fi does not compile"; sed 's/^/        /' "$TMPD/e$p" | head -6; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F0.u_start" \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null
     strip --strip-all "$TMPD/$p.elf" 2>/dev/null
@@ -161,7 +161,7 @@ else
     bad "rename: Inode vorher $i1, nachher $i2"
 fi
 
-# --- viele Dateien
+# --- many files
 num "Dateien in einem Verzeichnis mit 255-Zeichen-Eintraegen" "$(val3 "$O" viele)" eq 120
 num "das Pruefprogramm ist bis zum Ende gekommen" "$(val3 "$O" ende)" eq 1
 has "$O" "kernel: done" "und der Kern auch"
@@ -321,7 +321,7 @@ has "$A2" "k13: ofsver=2" "der Kern sagt: Fassung 2"
 has "$A2" "sh: ready, osum" "und ihre Shell startet"
 
 echo
-echo "== 11. nichts geht verloren =="
+echo "== 11. nothing gets lost =="
 for f in "$TMPD/o3.txt" "$TMPD/o4g.txt" "$TMPD/l1.txt"; do
     line=$(tr -d '\000' < "$f" | grep -a -m1 '^osum: frames_free=')
     now=$(echo "$line" | grep -oa 'frames_free=[0-9]*' | cut -d= -f2)

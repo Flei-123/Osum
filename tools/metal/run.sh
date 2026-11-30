@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/metal/run.sh -- OSUM AUF FREMDEM BLECH.
 #
-# Aufruf:  bash tools/metal/run.sh
+# Usage:  bash tools/metal/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -17,7 +17,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 hin() { printf '  --    %s\n' "$1"; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "BLECH: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "METAL: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -67,7 +67,7 @@ fi
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
 for p in sh ls cat echo; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 \
-        || { bad "$p.fi uebersetzt nicht"; continue; }
+        || { bad "$p.fi does not compile"; continue; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY=_F0.u_start \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null \
         || bad "$p could not be linked"
@@ -351,7 +351,7 @@ if python3 tools/metal/chipnames.py >"$TMPD/chipnames.txt" 2>&1; then
     for fam in igc igb I219; do
         grep -qaE "^$fam-Nummern fehlend +: +0 von" "$TMPD/chipnames.txt" \
             && ok "$fam: all numbers from the Linux source are named" \
-            || bad "$fam: es fehlen Nummern in chipname.fi"
+            || bad "$fam: es missing numbers in chipname.fi"
     done
 elif grep -qa 'hole https' "$TMPD/chipnames.txt"; then
     echo "  ----  chipnames.py skipped (pci.ids not there, no network)"

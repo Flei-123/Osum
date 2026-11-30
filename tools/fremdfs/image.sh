@@ -11,7 +11,7 @@ mkdir -p "$AUS"
 AUS=$(cd "$AUS" && pwd)
 
 for w in mkfs.ext4 debugfs mkntfs sha256sum gcc; do
-    command -v "$w" >/dev/null 2>&1 || { echo "image.sh: $w fehlt"; exit 2; }
+    command -v "$w" >/dev/null 2>&1 || { echo "image.sh: $w missing"; exit 2; }
 done
 
 leer_anlegen() { # datei mebioktette
@@ -141,7 +141,7 @@ ext4_bauen() { # datei blockgroesse mibs journal(0/1)
 }
 
 echo "bild: ext4 (1024er Bloecke) ..."
-ext4_bauen "$AUS/ext4.img" 1024 48 0 || { echo "bild: mkfs.ext4 fehlgeschlagen"; exit 3; }
+ext4_bauen "$AUS/ext4.img" 1024 48 0 || { echo "image: mkfs.ext4 failed"; exit 3; }
 
 echo "bild: ext4 (4096er Bloecke) ..."
 ext4_bauen "$AUS/ext4-4k.img" 4096 48 0 || exit 3
@@ -191,18 +191,18 @@ PYEOF
 echo "bild: NTFS ..."
 leer_anlegen "$AUS/ntfs.img" 80
 if ! mkntfs -F -Q -c 4096 -L OSUMTEST "$AUS/ntfs.img" >/dev/null 2>&1; then
-    echo "bild: mkntfs fehlgeschlagen"
+    echo "image: mkntfs failed"
     exit 3
 fi
 if ! "$HILF/ntfsbaum" "$AUS/ntfs.img" "$BAUM" >"$HILF/ntfs.log" 2>&1; then
-    echo "bild: ntfsbaum fehlgeschlagen"
+    echo "image: ntfsbaum failed"
     sed 's/^/    /' "$HILF/ntfs.log" | head -10
     exit 3
 fi
 
 if command -v ntfsfix >/dev/null 2>&1; then
     if ntfsfix -n "$AUS/ntfs.img" >"$HILF/fix.log" 2>&1; then
-        echo "bild: ntfsfix -n sagt: in Ordnung"
+        echo "image: ntfsfix -n says: fine"
     else
         echo "bild: WARNUNG -- ntfsfix -n meldet etwas:"
         sed 's/^/    /' "$HILF/fix.log" | tail -5

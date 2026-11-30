@@ -6,7 +6,7 @@
 # WARUM -accel kvm
 # ==================================================================
 #
-# Aufruf:  bash tools/multiuser/run.sh
+# Usage:  bash tools/multiuser/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -34,9 +34,9 @@ mlast() { grep -aoE "mut: $2=-?[0-9]+" "$1" | tail -1 | grep -oE '\-?[0-9]+$'; }
 muval() { grep -aoE "^mu: .*" "$1" | tail -1 \
     | grep -oE "(^| )$2=[0-9]+" | tail -1 | grep -oE '[0-9]+$'; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "MULTIUSER: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "MULTIUSER: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -56,11 +56,11 @@ bash tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/b0.txt" 2>&1 \
     || { bad "firnc0 does not build the kernel"; sed 's/^/        /' "$TMPD/b0.txt" | head -12; }
 [ -f "$TMPD/k0.img" ] || { echo "MULTIUSER: $pass passed, $((fail+1)) failed"; exit 1; }
 
-as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s uebersetzt nicht"
+as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s does not compile"
 rc=0
 for p in $PROGS; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 || {
-        bad "firnc0 uebersetzt $p.fi nicht"
+        bad "firnc0 does not compile $p.fi"
         sed 's/^/        /' "$TMPD/e$p" | head -6; rc=1; continue; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F0.u_start" \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null || {
@@ -85,7 +85,7 @@ else
 fi
 grep -q '"MU"' tools/kernel/memmap.py \
     && ok "the range of this round (MU_OFF) is in the memory map" \
-    || bad "MU_OFF fehlt in tools/kernel/memmap.py"
+    || bad "MU_OFF missing in tools/kernel/memmap.py"
 
 if python3 tools/kernel/syscalls.py > "$TMPD/sys.txt" 2>&1; then
     ok "$(tail -1 "$TMPD/sys.txt")"
@@ -126,7 +126,7 @@ ITERS=$(grep -oE '^const KOSTEN: u64 = [0-9]+' kernel/user/pw.fi | grep -oE '[0-
 if [ -n "$ITERS" ]; then
     ok "the cost factor is a number in the source (pw.fi KOSTEN = $ITERS)"
 else
-    bad "KOSTEN fehlt in kernel/user/pw.fi"; ITERS=8192
+    bad "COST missing in kernel/user/pw.fi"; ITERS=8192
 fi
 
 python3 - "$TMPD" "$ITERS" <<'PY'
@@ -249,7 +249,7 @@ DATA="/t/pw.txt=$TMPD/pw.txt@644:0:0 /t/neu.txt=$TMPD/neu.txt@644:0:0
 bash tools/mkfsfi/mkfs.sh build "$TMPD/d0.img" $BLOCKS $DIRS $SPEC $ETC $DATA \
     "/etc/inittab=$TMPD/inittab@644:0:0" > "$TMPD/mkfs.txt" 2>&1 \
     && ok "mkfs.py builds the image of this round" \
-    || { bad "mkfs.py fehlgeschlagen"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -6; }
+    || { bad "mkfs.py failed"; sed 's/^/        /' "$TMPD/mkfs.txt" | head -6; }
 bash tools/mkfsfi/mkfs.sh build "$TMPD/dl.img" $BLOCKS $DIRS $SPEC $ETC $DATA \
     "/etc/inittab=$TMPD/inittab-login@644:0:0" \
     "/etc/login.conf=$TMPD/login.conf.langsam@644:0:0" >/dev/null 2>&1
@@ -258,7 +258,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/df.img" $BLOCKS $DIRS $SPEC $ETC $DATA \
     "/etc/login.conf=$TMPD/login.conf.schnell@644:0:0" >/dev/null 2>&1
 { [ -f "$TMPD/dl.img" ] && [ -f "$TMPD/df.img" ]; } \
     && ok "and two login images that differ ONLY in /etc/login.conf" \
-    || bad "die Anmeldeabbilder fehlen"
+    || bad "the login images are missing"
 
 m=$(bash tools/mkfsfi/mkfs.sh meta "$TMPD/d0.img" /etc/group)
 is "/etc/group liegt im Abbild und darf jeder lesen" "$m" "/etc/group 644 0 0"
@@ -395,7 +395,7 @@ w=$(muval "$J" walks)
 wd=$(muval "$J" walkdeny)
 if [ "${w:-0}" -gt 10 ]; then ok "the kernel checked $w paths for traverse permission"
 else bad "only ${w:-0} path checks -- nobody is running there"; fi
-if [ "${wd:-0}" -gt 0 ]; then ok "und $wd davon abgelehnt"
+if [ "${wd:-0}" -gt 0 ]; then ok "and $wd of them rejected"
 else bad "not a single rejection -- the path check always says yes"; fi
 
 run_case nowalk "$TMPD/d0.img" "osum $BASIS murun nowalk script=sh /t/alsjustin.sh"

@@ -29,30 +29,30 @@ dd if=/dev/zero of="$IMG" bs=1M count=0 seek="$MIB" status=none
 
 # ---------------------------------------------------------- die Tafel
 #
-sgdisk -o "$IMG" > /dev/null 2>&1 || { echo "sgdisk -o fehlgeschlagen" >&2; exit 1; }
+sgdisk -o "$IMG" > /dev/null 2>&1 || { echo "sgdisk -o failed" >&2; exit 1; }
 sgdisk -n "1:$ESP_START:$ESP_ENDE" -t 1:EF00 -c 1:"EFI System Partition" "$IMG" > /dev/null 2>&1 \
-    || { echo "sgdisk ESP fehlgeschlagen" >&2; exit 1; }
+    || { echo "sgdisk ESP failed" >&2; exit 1; }
 sgdisk -n "2:$DATEN_START:$DATEN_ENDE" -t 2:0700 -c 2:"Basic data partition" "$IMG" > /dev/null 2>&1 \
-    || { echo "sgdisk Daten fehlgeschlagen" >&2; exit 1; }
+    || { echo "sgdisk data failed" >&2; exit 1; }
 
 # ------------------------------------------------------- die ESP fuellen
 ESPTMP=$(mktemp /tmp/fremd-esp-XXXXXX.img)
 dd if=/dev/zero of="$ESPTMP" bs=1M count="$ESP_MIB" status=none
 mkfs.vfat -F 32 -n "SYSTEM" "$ESPTMP" > /dev/null 2>&1 \
-    || { echo "mkfs.vfat ESP fehlgeschlagen" >&2; exit 1; }
+    || { echo "mkfs.vfat ESP failed" >&2; exit 1; }
 
 mmd -i "$ESPTMP" ::/EFI ::/EFI/Microsoft ::/EFI/Microsoft/Boot > /dev/null 2>&1
 
 BEWEIS="tools/dual/beweis.efi"
 if [ -f "$BEWEIS" ]; then
     mcopy -o -i "$ESPTMP" "$BEWEIS" ::/EFI/Microsoft/Boot/bootmgfw.efi \
-        || { echo "mcopy bootmgfw fehlgeschlagen" >&2; exit 1; }
+        || { echo "mcopy bootmgfw failed" >&2; exit 1; }
     echo "   bootmgfw.efi  echte UEFI-Anwendung ($(stat -c%s "$BEWEIS") Oktette)"
 else
     printf 'FREMDER BOOTMANAGER -- PLATZHALTER\n' > /tmp/fremd-bm.bin
     mcopy -o -i "$ESPTMP" /tmp/fremd-bm.bin ::/EFI/Microsoft/Boot/bootmgfw.efi
     rm -f /tmp/fremd-bm.bin
-    echo "   bootmgfw.efi  Platzhalter (beweis.efi fehlt)"
+    echo "   bootmgfw.efi  placeholder (proof.efi missing)"
 fi
 
 printf 'Diese Datei gehoert dem fremden System. Sie muss die Installation ueberleben.\n' \
@@ -67,7 +67,7 @@ rm -f "$ESPTMP"
 DATTMP=$(mktemp /tmp/fremd-dat-XXXXXX.img)
 dd if=/dev/zero of="$DATTMP" bs=1M count="$DATEN_MIB" status=none
 mkfs.vfat -F 16 -n "DATEN" "$DATTMP" > /dev/null 2>&1 \
-    || { echo "mkfs.vfat Daten fehlgeschlagen" >&2; exit 1; }
+    || { echo "mkfs.vfat data failed" >&2; exit 1; }
 printf 'Die Daten des fremden Systems. Kein Oktett darf sich aendern.\n' > /tmp/fremd-daten.txt
 mcopy -o -i "$DATTMP" /tmp/fremd-daten.txt ::/WICHTIG.TXT
 rm -f /tmp/fremd-daten.txt

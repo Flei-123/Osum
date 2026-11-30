@@ -27,9 +27,9 @@ num() { # name wert op erwartet
 }
 val() { tr -d '\000' < "$1" 2>/dev/null | grep -a "^$2: $3 = " | head -1 | sed 's/.* = //'; }
 
-[ -x "$FIRNC" ] || { echo "firnc0 fehlt: $FIRNC"; exit 1; }
+[ -x "$FIRNC" ] || { echo "firnc0 missing: $FIRNC"; exit 1; }
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "FSROBUST: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "FSROBUST: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -43,7 +43,7 @@ export FSR_KERNEL="$TMPD/k.mb"
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null || bad "crt.s"
 for p in $PROGS; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" >"$TMPD/e$p" 2>&1 \
-        || { bad "$p.fi uebersetzt nicht"; sed 's/^/        /' "$TMPD/e$p" | head -6; }
+        || { bad "$p.fi does not compile"; sed 's/^/        /' "$TMPD/e$p" | head -6; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F0.u_start" \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>/dev/null
     strip --strip-all "$TMPD/$p.elf" 2>/dev/null
@@ -162,7 +162,7 @@ echo "        plain image leaked blocks (deferred free, known and repairable by 
 
 echo "== 4. the control run: the same kills with 'nojournal' =="
 echo "        (hier MUESSEN Schaeden auftreten -- sonst misst"
-echo "         Abschnitt 3 nichts)"
+echo "         section 3 nothing)"
 seq 101 $((100 + LAEUFE)) | xargs -P "$PAR" -I{} sh -c \
     "bash tools/fsrobust/crash.sh $TMPD/j.img $TMPD/runs {} 'nojournal' 2>&1" \
     > "$TMPD/gegen.log" 2>&1
@@ -264,7 +264,7 @@ num "fsck -r hat behoben" "$b1" gt 0
 num "nach der Reparatur: Fehler" "$v2" eq 0
 
 echo
-echo "== 7. rueckwaerts: was vorher ging, geht weiter =="
+echo "== 7. backwards: what worked before still works =="
 lauf "$TMPD/nj.img" "script=fsck /dev/hda;exit" "$TMPD/nj.txt" 600
 num "eine Platte OHNE Journal haengt sich ein" \
     "$(tr -d '\000' < "$TMPD/nj.txt" | grep -ca 'osum: mount=1')" ge 1

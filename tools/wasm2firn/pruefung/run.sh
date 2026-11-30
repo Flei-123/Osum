@@ -17,7 +17,7 @@ fi
 gut=0; schlecht=0
 for wat in tools/wasm2firn/pruefung/*.wat; do
     name=$(basename "$wat" .wat)
-    wat2wasm "$wat" -o "$OUT/$name.wasm" || { echo "  wat2wasm $name fehlgeschlagen"; continue; }
+    wat2wasm "$wat" -o "$OUT/$name.wasm" || { echo "  wat2wasm $name failed"; continue; }
     a=$(timeout 30 "$DEUTER" "$OUT/$name.wasm" 2>&1)
     python3 tools/wasm2firn/wasm2firn.py "$OUT/$name.wasm" -o "$OUT/$name.fi" \
         --wasm-fi kernel/app/wasm.fi --laufzeit tools/wasm2firn/laufzeit.fi.in 2>/dev/null
@@ -35,5 +35,5 @@ for wat in tools/wasm2firn/pruefung/*.wat; do
     fi
 done
 echo
-echo "PRUEFUNG: $gut bestanden, $schlecht fehlgeschlagen"
+echo "CHECK: $gut passed, $schlecht failed"
 [ "$schlecht" -eq 0 ]

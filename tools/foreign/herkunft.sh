@@ -20,7 +20,7 @@ for pair in \
   "busybox-1.36.1:$W/busybox"
 do
   o="${pair%%:*}"; b="${pair##*:}"
-  if [ ! -d "$b" ]; then echo "$o: BAUBAUM FEHLT ($b)"; continue; fi
+  if [ ! -d "$b" ]; then echo "$o: BUILD TREE MISSING ($b)"; continue; fi
   d=$(diff -r -x '*.o' -x '*.a' -x '.config*' -x 'busybox' -x 'busybox_unstripped*' \
         -x 'include' -x 'applets' -x '.kernelrelease' -x 'Makefile.flags' \
         -x '*.d' -x '.*.cmd' -x 'scripts' -x 'docs' -x '_*' \

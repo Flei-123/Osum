@@ -116,7 +116,7 @@ run g8 10 tab tab shift-tab
 F=$(foc "$OUT/g8/serial.txt" | tr -s ' ' | sed 's/^0 //')
 echo "        focus order: $F"
 case "$F" in
-    "7 7 16 8 16 "|"7 16 8 16 ") ok "Tab, Tab, Shift+Tab: Kennwort, Auge, Anmelden, back to Auge";;
+    "7 7 16 8 16 "|"7 16 8 16 ") ok "Tab, Tab, Shift+Tab: password, eye, sign in, back to eye";;
     *) bad "Shift+Tab chain: '$F'";;
 esac
 

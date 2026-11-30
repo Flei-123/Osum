@@ -89,7 +89,7 @@ def main():
             s = None
             time.sleep(0.2)
     if s is None:
-        print("keys.py: kein Monitor an %s" % sock)
+        print("keys.py: no Monitor an %s" % sock)
         return 1
     time.sleep(0.3)
     try:

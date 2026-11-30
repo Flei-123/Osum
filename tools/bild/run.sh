@@ -58,12 +58,12 @@ b = bytearray(roh)
 b[6] = 160; b[7] = 15; b[8] = 160; b[9] = 15
 open(os.path.join(d, "k-luege.gif"), "wb").write(bytes(b))
 open(os.path.join(d, "k-kein.gif"), "wb").write(b"das ist kein GIF\n" * 4)
-print("kaputte Dateien: 3")
+print("broken files: 3")
 PYEOF
 for f in k-kurz.gif k-luege.gif k-kein.gif; do
     XF="$XF xfile=/b/$f=$BILDER/$f"
 done
-ok "drei kaputte Dateien dazugelegt"
+ok "three broken files added"
 
 echo
 echo "== 2. read GIF, PNG, BMP and JPEG -- against Pillow =="

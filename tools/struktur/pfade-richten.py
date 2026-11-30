@@ -80,7 +80,7 @@ def main():
                 with open(p, "w", encoding="utf-8") as f:
                     f.write("\n".join(lines))
     word = "waeren zu richten" if trocken else "gerichtet"
-    print("%d Zeilen in %d Dateien %s" % (n_lines, n_dateien, word))
+    print("%d lines in %d files %s" % (n_lines, n_dateien, word))
     return 0
 
 

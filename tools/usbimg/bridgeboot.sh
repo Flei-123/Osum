@@ -23,7 +23,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 BAU=${BAU:-}
 if [ -z "$BAU" ]; then
     BAU="$WORK/personal"
-    IMAGE_PROFILE=personal PARTTAB=mbr JARVIS_DEVICE_KEY="$DEVICE_KEY" JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/rechte-justin.conf} \
+    IMAGE_PROFILE=personal PARTTAB=mbr JARVIS_DEVICE_KEY="$DEVICE_KEY" JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-justin.conf} \
         bash tools/usbimg/build.sh "$BAU" > "$WORK/personal.log" 2>&1 || { echo "personal build failed"; tail -5 "$WORK/personal.log"; exit 1; }
 fi
 IMG=$(ls "$BAU"/*usb*.img | head -1)

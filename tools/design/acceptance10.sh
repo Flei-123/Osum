@@ -42,7 +42,7 @@ for res in 1280x800 2560x1440; do
   for mode in light dark; do
     echo "-- $res $mode --"
     # 1. der Durchklick-Lauf: Schreibtisch, Startmenue, Explorer,
-    #    Dialog, Kontrollzentrum, Einstellungen
+    #    Dialog, Control Center, Settings
     lauf durchklick "$res" "$mode"
     # 2. je Programm eine eigene Maschine
     for p in $EIGEN; do

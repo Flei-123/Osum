@@ -9,8 +9,8 @@ OUT=${2:?ausgabe.png fehlt}
 ARGS=${3:-}
 ZIEL=${4:-}
 
-[ -f "$IMGDIR/osum.mb" ] || { echo "== $IMGDIR/osum.mb fehlt" >&2; exit 1; }
-[ -f "$IMGDIR/root.img" ] || { echo "== $IMGDIR/root.img fehlt" >&2; exit 1; }
+[ -f "$IMGDIR/osum.mb" ] || { echo "== $IMGDIR/osum.mb missing" >&2; exit 1; }
+[ -f "$IMGDIR/root.img" ] || { echo "== $IMGDIR/root.img missing" >&2; exit 1; }
 
 W=$(mktemp -d)
 QP=""

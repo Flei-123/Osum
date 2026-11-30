@@ -256,7 +256,7 @@ num "caret phase changes in 3 s (500 ms period)" "$((C1 - C0))" ge 4
 FALSCH=$(carets | awk '{ v=$2; n=$3; sub(/vis=/,"",v); sub(/n=/,"",n); if (v != 1 - n % 2) print }' | wc -l)
 V=$(carets | tail -6 | grep -oE 'vis=[01]' | cut -d= -f2 | tr -d '\n')
 [ "$FALSCH" -eq 0 ] && ok "and it alternates, on and off by its count: $V" \
-    || bad "the caret phase disagrees with its count in $FALSCH lines"
+    || bad "the caret phase disagrees with its count in $WRONG lines"
 
 # 2. ONE KEY, ONE CHARACTER (counted below through the eye: len=)
 mon "sendkey a" "sleep 0.3" "sendkey b" "sleep 0.3" "sendkey c" "sleep 1"

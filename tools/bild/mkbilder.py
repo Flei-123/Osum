@@ -120,7 +120,7 @@ def main():
 
     with open(p("liste.txt"), "w") as f:
         f.write("\n".join(gemacht) + "\n")
-    print("mkbilder: %d Dateien" % len(gemacht))
+    print("mkbilder: %d files" % len(gemacht))
     return 0
 
 

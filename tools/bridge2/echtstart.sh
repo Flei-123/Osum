@@ -13,15 +13,15 @@ hm(){ offen=$((offen+1)); printf '  OFFEN %s\n' "$1"; }
 
 echo "== 0. kernel and root =="
 KERN=${KERN:-/tmp/usbimg/osum.mb}
-WURZEL=${WURZEL:-/tmp/usbimg/root.img}
-[ -s "$KERN" ]   || { echo "FEHLT: $KERN (tools/usbimg/build.sh laufen lassen)"; exit 1; }
-[ -s "$WURZEL" ] || { echo "FEHLT: $WURZEL"; exit 1; }
+ROOT_IMG=${ROOT_IMG:-/tmp/usbimg/root.img}
+[ -s "$KERN" ]   || { echo "MISSING: $KERN (tools/usbimg/build.sh run)"; exit 1; }
+[ -s "$ROOT_IMG" ] || { echo "MISSING: $ROOT_IMG"; exit 1; }
 echo "   Kern   $KERN ($(stat -c%s "$KERN") Oktette)"
-echo "   Wurzel $WURZEL ($(stat -c%s "$WURZEL") Oktette)"
+echo "   root $ROOT_IMG ($(stat -c%s "$ROOT_IMG") Oktette)"
 echo
 
 echo "== A. NO DHCP SERVER ON THE NETWORK =="
-cp "$WURZEL" "$W/a.img"
+cp "$ROOT_IMG" "$W/a.img"
 timeout 120 qemu-system-x86_64 -kernel "$KERN" -m 1024 \
     -append "osum nokbd nosched noproc nofs gfx nocursor nic dhcp nsvc=0 nwait=0 script=jarvisd --diagnose;exit" \
     -serial "file:$W/a.txt" -display none -no-reboot \
@@ -29,7 +29,7 @@ timeout 120 qemu-system-x86_64 -kernel "$KERN" -m 1024 \
     -netdev "socket,id=n0,udp=127.0.0.1:18999,localaddr=127.0.0.1:18998" \
     -device "e1000,netdev=n0,mac=52:54:00:cc:dd:01" -vga std \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$W/a.qemu" 2>&1
-echo "   --- was jarvisd sagt ---"
+echo "   --- was jarvisd says ---"
 grep -a 'jarvisd:' "$W/a.txt" 2>/dev/null | sed 's/^/   /'
 if grep -qa 'jarvisd:' "$W/a.txt"; then
     ok "jarvisd starts and runs, even without a DHCP server"
@@ -47,7 +47,7 @@ fi
 echo
 
 echo "== A2. WITH server address, still NO DHCP =="
-cat > "$W/rechte.conf" <<CONF
+cat > "$W/permissions.conf" <<CONF
 server         = 10.0.2.99:8090
 servername     = store.fleitec.com
 roots        = /etc/ssl/roots.pem
@@ -55,9 +55,9 @@ commands        = no
 screenshot = no
 sysinfo     = yes
 CONF
-cp "$WURZEL" "$W/a2.img"
-bash tools/mkfsfi/mkfs.sh put "$W/a2.img" "/etc/jarvis/permissions.conf=$W/rechte.conf" \
-    > "$W/put.txt" 2>&1 || echo "   (put nicht moeglich: $(tail -1 "$W/put.txt"))"
+cp "$ROOT_IMG" "$W/a2.img"
+bash tools/mkfsfi/mkfs.sh put "$W/a2.img" "/etc/jarvis/permissions.conf=$W/permissions.conf" \
+    > "$W/put.txt" 2>&1 || echo "   (put not possible: $(tail -1 "$W/put.txt"))"
 timeout 120 qemu-system-x86_64 -kernel "$KERN" -m 1024 \
     -append "osum nokbd nosched noproc nofs gfx nocursor nic dhcp nsvc=0 nwait=0 script=jarvisd -v -t 20000;exit" \
     -serial "file:$W/a2.txt" -display none -no-reboot \

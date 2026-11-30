@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/update/run.sh  [--schnell]
+# Usage:  bash tools/update/run.sh  [--schnell]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -110,7 +110,7 @@ rc=$(lauf sig4 "opk install /quelle1/hallo-1.opk;opk update hallo --source /boes
 hat "$OUT/sig4.txt" "SIGNATURE OF THE INDEX WRONG" "GEGENPROBE: ein veraenderter INDEX bricht die Quelle"
 hat "$OUT/sig4.txt" "${h1:0:12}" "und die installierte Fassung bleibt die alte"
 
-# --- fremder Schluessel
+# --- foreign key
 cp -f "$OUT/leer.img" "$OUT/ziel.img"
 rc=$(lauf sig5 "cp /fremd.pub /system/schluessel.pub;opk install /quelle1/hallo-1.opk;opk list;exit")
 hat "$OUT/sig5.txt" "SIGNATURE WRONG" "GEGENPROBE: richtig signiert, aber mit dem falschen Schluessel geprueft -> abgelehnt"

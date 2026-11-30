@@ -92,7 +92,7 @@ lauf() { # name zone-words script [limit]
 sect() { case " ${TIME_SECTIONS:-2 3 4 5 6 7 8} " in *" $1 "*) return 0 ;; esac; return 1; }
 
 for t in qemu-system-x86_64 python3; do
-    command -v "$t" >/dev/null 2>&1 || { echo "TIME: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "TIME: skipped, $t missing"; exit 0; }
 done
 
 # =====================================================================

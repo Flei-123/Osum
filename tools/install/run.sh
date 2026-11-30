@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/install/run.sh
+# Usage:  bash tools/install/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/pidkill.sh
@@ -77,7 +77,7 @@ echo
 echo "== 2. the installation, and what the HOST finds on the disk =="
 
 bash tools/install/build.sh "$OUT" > "$OUT/bauen.log" 2>&1 || {
-    echo "== bauen.sh fehlgeschlagen"; tail -20 "$OUT/bauen.log"; exit 1; }
+    echo "== bauen.sh failed"; tail -20 "$OUT/bauen.log"; exit 1; }
 grep -aE '^   (kern|programme|quelle|pakete)' "$OUT/bauen.log" | sed 's/^/        /'
 
 neue_platte
@@ -347,7 +347,7 @@ for ms in 300 700 1200 1800 2600 3600; do
         heil=$((heil + 1))
         ok "power failure after ${ms} ms: starts, list=$hh, runs: ${ver:-(nothing)}"
     else
-        bad "power failure after ${ms} ms: started=$gestartet list='${hh:-keiner}'"
+        bad "power failure after ${ms} ms: started=$started list='${hh:-keiner}'"
     fi
 done
 num "Stromausfaelle, die das System ueberlebt hat" "$heil" eq "$ausfaelle"

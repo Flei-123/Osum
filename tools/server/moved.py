@@ -139,7 +139,7 @@ def main():
         for name, warum in abweichend:
             reason = SEITHER_WEITERENTWICKELT.get(name)
             if reason:
-                print("      %s: %s -- ERLAUBT: %s" % (name, warum, reason))
+                print("      %s: %s -- ALLOWED: %s" % (name, warum, reason))
                 continue
             print("      %s: %s" % (name, warum))
             bad += 1

@@ -77,7 +77,7 @@ for smp in 1 4; do
     [ "$pan" -eq 0 ] && ok "-smp $smp: 0 Panics in $LAEUFE Laeufen" \
                      || bad "-smp $smp: $pan Panics"
     [ "$nullsum" -eq 0 ] && ok "-smp $smp: not a single push was lost (null=0)" \
-                         || bad "-smp $smp: $nullsum Pushs brachten nichts hinueber"
+                         || bad "-smp $smp: $nullsum pushes brought nothing across"
     [ "$okpx" -eq "$LAEUFE" ] && ok "-smp $smp: px == soll in allen $LAEUFE Laeufen" \
                               || bad "-smp $smp: px == soll only in $okpx of $LAEUFE"
 done
@@ -88,7 +88,7 @@ f="$ERG/s4-eing.txt"
 kl=$(pfl "$f" kl); bew=$(pfl "$f" bew); ta=$(pfl "$f" ta)
 echo "   Eingabepuls: kl=${kl:-?} bew=${bew:-?} ta=${ta:-?}"
 [ "${bew:-0}" -gt 0 ] 2>/dev/null && ok "the mouse still moves something (bew=$bew)" \
-                                  || bad "keine Mausbewegung angekommen (bew=${bew:-?})"
+                                  || bad "no mouse movement arrived (mov=${bew:-?})"
 nl=$(fld "$f" null)
 [ "${nl:-99}" -eq 0 ] 2>/dev/null && ok "even WITH input no push is lost" \
                                   || bad "WITH input $nl pushes were lost"

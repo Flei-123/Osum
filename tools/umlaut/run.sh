@@ -2,7 +2,7 @@
 #
 # WAS GEMESSEN WIRD
 #
-# Verwendung:  bash tools/umlaut/run.sh
+# Usage:  bash tools/umlaut/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
@@ -257,7 +257,7 @@ foto() {
     return 0
 }
 
-# glyphen <name> <fenstertitel> <text> [erlaubt]
+# glyphs <name> <window title> <text> [allowed]
 #
 glyphen() {
     local name=$1 titel=$2 text=$3 erlaubt=${4:-0}
@@ -274,7 +274,7 @@ glyphen() {
     n=$(printf '%s' "$kopf" | sed -n 's/.* \([0-9]*\) wrong.*/\1/p')
     if [ -n "$n" ] && [ "$n" -le "$erlaubt" ] \
        && ! printf '%s' "$aus" | grep -q 'EMPTY'; then
-        ok "$kopf (allowed are $erlaubt)"
+        ok "$kopf (allowed are $allowed)"
     else
         bad "$name: '$text' -- $(printf '%s' "$aus" | head -2 | tr '\n' ' ')"
     fi
@@ -292,7 +292,7 @@ if foto starter "append=gfx wm wig wigstart wmhold wiglong nokbd nosched noproc 
 fi
 
 echo
-echo "-- 9. die Einstellungen"
+echo "-- 9. the Settings"
 if foto einstellungen "extra=einst nostart"; then
     glyphen einstellungen "Einstellungen" "Designs übertragen"
     glyphen einstellungen "Einstellungen" "Für Auswahl, Schalter, Hervorhebung."

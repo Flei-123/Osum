@@ -23,9 +23,9 @@ done
 as --64 -o "$W/crt.o" kernel/user/crt.s || exit 1
 
 "$CC" kernel/kmain.fi -o "$W/k.o" > "$W/build.log" 2>&1 || {
-    echo "kmain.fi uebersetzt nicht"; tail -20 "$W/build.log"; exit 1; }
+    echo "kmain.fi does not compile"; tail -20 "$W/build.log"; exit 1; }
 "$CC" kernel/uprog.fi -o "$W/u.o" >> "$W/build.log" 2>&1 || {
-    echo "uprog.fi uebersetzt nicht"; tail -20 "$W/build.log"; exit 1; }
+    echo "uprog.fi does not compile"; tail -20 "$W/build.log"; exit 1; }
 ld -n -T "$LDSCRIPT" \
     --defsym=KERNEL_MAIN="_F$S.kernel_main" \
     --defsym=KERNEL_TRAP="_F$S.trap__entry" \
@@ -42,7 +42,7 @@ objcopy -O elf32-i386 "$W/k.elf" "$W/k.mb" || exit 1
 SPEC="/bin/ /etc/ /etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/"
 for p in $PROGS; do
     "$CC" "kernel/user/$p.fi" -o "$W/$p.o" >> "$W/build.log" 2>&1 || {
-        echo "$p.fi uebersetzt nicht"; tail -10 "$W/build.log"; exit 1; }
+        echo "$p.fi does not compile"; tail -10 "$W/build.log"; exit 1; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F$S.u_start" \
         -o "$W/$p.elf" "$W/crt.o" "$W/$p.o" 2>/dev/null || {
         echo "ld ist an $p gescheitert"; exit 1; }
@@ -52,7 +52,7 @@ done
 
 FIRNLIB="$ROOT/lib" "$CC" -c --profile=app \
     -o "$W/jarvisd.o" kernel/app/jarvisd.fi >> "$W/build.log" 2>&1 || {
-    echo "jarvisd.fi uebersetzt nicht"; tail -20 "$W/build.log"; exit 1; }
+    echo "jarvisd.fi does not compile"; tail -20 "$W/build.log"; exit 1; }
 ld -T "$ULD" -o "$W/jarvisd.elf" "$W/jarvisd.o" 2>"$W/ldj.err" || {
     echo "ld ist an jarvisd gescheitert"; head -5 "$W/ldj.err"; exit 1; }
 strip --strip-all "$W/jarvisd.elf"

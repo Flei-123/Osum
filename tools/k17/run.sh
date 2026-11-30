@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/k17/run.sh
+# Usage:  bash tools/k17/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -63,7 +63,7 @@ wert() { grep -a -m1 "^k17: $2 = " "$1" 2>/dev/null | sed 's/.* = //' | tr -d '\
 sagt() { # datei name soll beschreibung
     local got
     got=$(wert "$1" "$2")
-    if [ -z "$got" ]; then bad "$4 -- keine Zeile 'k17: $2 ='"; return; fi
+    if [ -z "$got" ]; then bad "$4 -- no line 'k17: $2 ='"; return; fi
     if [ "$got" = "$3" ]; then ok "$4 ($2 = $got)"
     else bad "$4 -- $2 = $got, erwartet $3"; fi
 }
@@ -75,7 +75,7 @@ number_in() { grep -aE "^const $2: u64 = [0-9]+" "$1" | head -1 \
         | sed -E 's/^const [A-Za-z0-9_]+: u64 = ([0-9]+).*/\1/'; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "K17: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "K17: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'qemu-xhci'; then
@@ -84,7 +84,7 @@ if ! qemu-system-x86_64 -device help 2>&1 | grep -q 'qemu-xhci'; then
 fi
 for w in mkfs.vfat mcopy mdir mtype sfdisk; do
     command -v "$w" >/dev/null 2>&1 || {
-        echo "K17: uebersprungen, $w fehlt (dosfstools/mtools/util-linux)"
+        echo "K17: skipped, $w missing (dosfstools/mtools/util-linux)"
         exit 0
     }
 done
@@ -208,7 +208,7 @@ baue() { # stufe
     }
     for p in $PROGS; do
         "$cc" "kernel/user/$p.fi" -o "$TMPD/$p$s.o" > "$TMPD/e$p$s" 2>&1 || {
-            bad "firnc$s uebersetzt $p.fi nicht"
+            bad "firnc$s does not compile $p.fi"
             sed 's/^/        /' "$TMPD/e$p$s" | head -8
             rc=1
             continue
@@ -556,7 +556,7 @@ if command -v fsck.fat >/dev/null 2>&1; then
         bad "fsck.fat meckert"; head -6 "$TMPD/fsck.txt" | sed 's/^/        /'
     fi
 else
-    ok "(fsck.fat fehlt -- uebersprungen)"
+    ok "(fsck.fat missing -- skipped)"
 fi
 
 rc=$(lauf_stick shellmount "$TMPD/k0.mb" \
@@ -575,7 +575,7 @@ devzeile() { sed -n '/sh: ready/,$p' "$1" | tr -d '\000' \
     | grep -a '^\./ \.\./ null' | tail -1; }
 devA=$(devzeile "$TMPD/ohnestick.txt")
 if [ -z "$devA" ]; then
-    bad "GEGENPROBE: `ls /dev` hat gar nichts ausgegeben"
+    bad "COUNTER-PROOF: `ls /dev` printed nothing at all"
 elif printf '%s' "$devA" | grep -qE '(^| )usb( |$)'; then
     bad "CONTROL: /dev/usb is in the directory although no stick is there"
 else
@@ -630,7 +630,7 @@ if [ -f "$TMPD/k1.mb" ]; then
     for f in ready msc bsize blocks hostok wrote reread afterread afteropen done; do
         a=$(wert "$S" "$f"); b=$(wert "$TMPD/stick1.txt" "$f")
         if [ -n "$a" ] && [ "$a" = "$b" ]; then ok "firnc1 misst dasselbe: $f = $a"
-        else bad "firnc1: $f = ${b:-fehlt}, firnc0 sagte ${a:-fehlt}"; fi
+        else bad "firnc1: $f = ${b:-missing}, firnc0 said ${a:-missing}"; fi
     done
 else
     bad "firnc1 built no kernel -- eleven promises fall away"

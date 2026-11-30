@@ -347,7 +347,7 @@ def main():
     t_plain()
     t_list()
     if fails:
-        print("\n%d von %d Vergleichen FEHLGESCHLAGEN:" % (len(fails), count))
+        print("\n%d of %d comparisons FAILED:" % (len(fails), count))
         for f in fails[:25]:
             print("   " + f)
         return 1

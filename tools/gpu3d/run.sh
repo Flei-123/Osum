@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.." || exit 1
 . tools/lib/qemu.sh >/dev/null 2>&1
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  ok   $1"; }
-bad() { fail=$((fail+1)); echo "  FEHL $1"; }
+bad() { fail=$((fail+1)); echo "  FAIL $1"; }
 
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
@@ -24,7 +24,7 @@ if python3 tools/kernel/memmap.py kernel > "$TMPD/map.txt" 2>&1; then
         bad "Speicherkarte meldet Kollisionen"; tail -3 "$TMPD/map.txt"
     fi
 else
-    bad "memmap.py lief nicht"
+    bad "memmap.py lief not"
 fi
 
 K=${GPU3D_KERNEL:-$TMPD/k.mb}
@@ -32,7 +32,7 @@ if [ -z "${GPU3D_KERNEL:-}" ]; then
     if bash tools/build-kernel.sh "$K" >"$TMPD/build.log" 2>&1; then
         ok "der Kern baut ($(stat -c%s "$K") Oktette)"
     else
-        bad "Bau fehlgeschlagen"; tail -20 "$TMPD/build.log"; exit 1
+        bad "Bau failed"; tail -20 "$TMPD/build.log"; exit 1
     fi
 else
     ok "Kern vorgegeben: $K"
@@ -54,13 +54,13 @@ if [ -e /dev/dri ]; then
 else
     ok "/dev/dri missing -- no render node, so no VIRGL"
 fi
-ok "Behaelter: $(systemd-detect-virt 2>/dev/null || echo unbekannt)"
+ok "container: $(systemd-detect-virt 2>/dev/null || echo unknown)"
 
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
     > "$TMPD/mkfs.txt" 2>&1 \
     && ok "image with the fonts built" \
-    || { bad "mkfs fehlgeschlagen"; cat "$TMPD/mkfs.txt"; }
+    || { bad "mkfs failed"; cat "$TMPD/mkfs.txt"; }
 
 GRUND="nokbd noproc nofs"
 
@@ -134,7 +134,7 @@ if [ -n "${HW_O:-}" ] && [ -n "${SW_O:-}" ] && [ "${HW_O:-0}" -gt 0 ]; then
     if [ "$SW_O" -gt "$HW_O" ]; then
         ok "Bytes: $SW_O without -> $HW_O with"
     else
-        bad "Oktette nicht gesunken ($SW_O -> $HW_O)"
+        bad "bytes did not drop ($SW_O -> $HW_O)"
     fi
 fi
 if [ -n "${HW_US:-}" ] && [ -n "${SW_US:-}" ] && [ "${HW_US:-0}" -gt 0 ]; then
@@ -216,5 +216,5 @@ if [ $fail -eq 0 ]; then
     echo "  GPU3D-ABNAHME PASSED."
     exit 0
 fi
-echo "  GPU3D-ABNAHME FEHLGESCHLAGEN."
+echo "  GPU3D-ABNAHME FAILED."
 exit 1

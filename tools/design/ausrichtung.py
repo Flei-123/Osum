@@ -6,7 +6,7 @@ import sys
 try:
     from PIL import Image
 except ImportError:
-    print("PIL fehlt: pip3 install pillow", file=sys.stderr)
+    print("PIL missing: pip3 install pillow", file=sys.stderr)
     sys.exit(2)
 
 

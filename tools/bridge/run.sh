@@ -42,12 +42,12 @@ zahl() { local n=$1 v=$2 o=$3 w=$4
 }
 
 for t in qemu-system-x86_64 ip openssl python3 gcc; do
-    command -v "$t" >/dev/null 2>&1 || { echo "BRIDGE: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "BRIDGE: skipped, $t missing"; exit 0; }
 done
 python3 -c 'import cryptography' 2>/dev/null || {
-    echo "BRIDGE: uebersprungen, python3-cryptography fehlt"; exit 0; }
+    echo "BRIDGE: skipped, python3-cryptography missing"; exit 0; }
 ip netns del "$NS" 2>/dev/null
-ip netns add "$NS" 2>/dev/null || { echo "BRIDGE: uebersprungen, keine Netzraeume"; exit 0; }
+ip netns add "$NS" 2>/dev/null || { echo "BRIDGE: skipped, no network namespaces"; exit 0; }
 ip netns del "$NS" 2>/dev/null
 
 . tools/lib/firnenv.sh
@@ -59,7 +59,7 @@ if "$FIRNC" -c --profile=app -o "$TMPD/jd.o" \
         kernel/app/jarvisd.fi > "$TMPD/cc.log" 2>&1; then
     ok "firnc --profile=app: jarvisd.fi mit std.rt, std.net, std.deflate, tls.tls"
 else
-    bad "jarvisd.fi uebersetzt nicht"; head -12 "$TMPD/cc.log" | sed 's/^/        /'
+    bad "jarvisd.fi does not compile"; head -12 "$TMPD/cc.log" | sed 's/^/        /'
     echo "BRIDGE: $pass bestanden, $fail durchgefallen"; exit 1
 fi
 undef=$(nm -u "$TMPD/jd.o" 2>/dev/null | awk '{print $NF}' | sed '/^$/d')
@@ -71,7 +71,7 @@ for p in jsig jarvisctl; do
             > "$TMPD/cc-$p.log" 2>&1; then
         ok "firnc profile kernel: $p.fi against lib/ (Ed25519 from round UPDATE)"
     else
-        bad "$p.fi uebersetzt nicht"; head -8 "$TMPD/cc-$p.log" | sed 's/^/        /'
+        bad "$p.fi does not compile"; head -8 "$TMPD/cc-$p.log" | sed 's/^/        /'
     fi
 done
 
@@ -119,8 +119,8 @@ echo "== 2. the permission list, without any network =="
 # =====================================================================
 python3 tools/hwnet/mkcerts.py "$TMPD/certs" jarvis.test > "$TMPD/certs.txt" 2>&1 \
     && ok "the test certificates come from Python's cryptography, not from this repo" \
-    || { bad "mkcerts.py fehlgeschlagen"; cat "$TMPD/certs.txt"; }
-gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c 2>/dev/null || bad "bridge.c uebersetzt nicht"
+    || { bad "mkcerts.py failed"; cat "$TMPD/certs.txt"; }
+gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c 2>/dev/null || bad "bridge.c does not compile"
 
 mach_conf() { # <datei> <befehle> <foto> <system> <extra...>
     local f=$1; shift
@@ -289,7 +289,7 @@ else
     bad "lies: '$(cat "$G.3.bin" 2>/dev/null)' statt 'Hallo, JUSTITIN'"
 fi
 [ "$(status_von 4)" = ok ] && ok "read: also the permission list itself (it is in there)" \
-                           || bad "lies rechte.conf: $(antwort 4)"
+                           || bad "lies permissions.conf: $(antwort 4)"
 [ "$(status_von 5)" = ok ] && ok "list: the directory" || bad "liste: $(antwort 5)"
 hat "$G.5.bin" "neu.txt" "liste: die eben geschriebene Datei steht darin"
 [ "$(status_von 6)" = ok ] && ok "befehl: /bin/echo lief" || bad "befehl: $(antwort 6)"
@@ -310,7 +310,7 @@ VERB_MS=$(( (T1-T0)/1000000 ))
 note "vom QEMU-Start bis zum Ende dieses Laufs: $VERB_MS ms (mit Bau des Abbilds ausserhalb)"
 
 # =====================================================================
-echo "== 5. ZUSAGE (a): jede Auftragsart einzeln abgelehnt =="
+echo "== 5. ASSERTION (a): every job kind rejected one by one =="
 mach_conf "$TMPD/nix.conf" no no no
 abbild "$TMPD/nix.img" "$TMPD/nix.conf" "/var/jarvis/gruss.txt=$TMPD/gruss.txt"
 cat > "$TMPD/auf-nix.txt" <<'AUF'
@@ -340,7 +340,7 @@ pruefe_nein() { # <nr> <art> <stichwort>
             bad "$2: rejected, but without '$3': $(reason_of "$1")"
         fi
     else
-        bad "$2: NICHT abgelehnt (Status '$(status_von "$1")')"
+        bad "$2: NOT rejected (status '$(status_von "$1")')"
     fi
 }
 pruefe_nein 1 system     "sysinfo"
@@ -361,7 +361,7 @@ done
 hat "$F" "jarvisd: rejected 8" "acht Ablehnungen gezaehlt"
 
 # =====================================================================
-echo "== 6. ZUSAGE (b): falsche Zertifikate =="
+echo "== 6. ASSERTION (b): wrong certificates =="
 : > "$TMPD/leerspeicher.pem"
 for fall in expired wrong rogue; do
     draht_auf
@@ -405,7 +405,7 @@ gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g3.log" --kopplung "$CODE" --kop
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 30000;jarvisctl log 10;exit" "$TMPD/r3.txt" 150
 gegenstelle_aus
 draht_zu
-hat "$TMPD/g3.log" "KOPPLUNG-ABGELEHNT" "ohne Bestaetigung: der Helfer lehnt die Kopplung ab"
+hat "$TMPD/g3.log" "PAIRING-REJECTED" "ohne Bestaetigung: der Helfer lehnt die Kopplung ab"
 hat "$TMPD/r3.txt" "PAIRING CODE $CODE" "der Code wird dem Menschen am Geraet gezeigt"
 hat "$TMPD/r3.txt" "pairing REJECTED" "und die Ablehnung steht auf der Konsole"
 hat "$TMPD/r3.txt" "pairing rejected" "sie steht auch im Protokoll"
@@ -441,21 +441,21 @@ gegenstelle_aus
 draht_zu
 hat "$TMPD/r6.txt" "Pairing confirmed" "jarvisctl pair mit dem Hex-Text wird auch angenommen"
 hat "$TMPD/g6.log" "ANGEMELDET" "und die Kopplung ist durch"
-echo "   -- GEGENPROBE: falsche Ziffern werden abgelehnt"
+echo "   -- COUNTER-PROOF: wrong digits are rejected"
 draht_auf
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g7.log" --kopplung "$CODE" --kopplung-hex
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 20000;jarvisctl pair 000000;jarvisctl log 10;exit" "$TMPD/r7.txt" 150
 gegenstelle_aus
 draht_zu
 hat "$TMPD/r7.txt" "does not match" "falsche Ziffern: jarvisctl lehnt ab"
-hat "$TMPD/g7.log" "KOPPLUNG-ABGELEHNT" "und der Server sieht eine Ablehnung"
+hat "$TMPD/g7.log" "PAIRING-REJECTED" "und der Server sieht eine Ablehnung"
 hat_nicht "$TMPD/g7.log" "ANGEMELDET" "es gibt keine Sitzung"
 
 echo "   -- CONTROL: a code nobody requested"
 lauf_ohne_netz "$TMPD/nonet.img" "jarvisctl pair 424242;exit" "$TMPD/r4b.txt"
 hat "$TMPD/r4b.txt" "No pairing request" "jarvisctl weigert sich, eine Kopplung zu bestaetigen, die es nicht gibt"
 
-echo "== 7b. Kopplung per Web: kein lokales Bestaetigen, Wiederanfrage, Anzeige =="
+echo "== 7b. Pairing via web: no local confirm, re-request, display =="
 # =====================================================================
 cp "$TMPD/voll.conf" "$TMPD/web.conf"
 printf '\npairing = web\n' >> "$TMPD/web.conf"
@@ -519,7 +519,7 @@ open('$TMPD/auf-gross.txt','w').write(
 abbild "$TMPD/gross.img" "$TMPD/voll.conf" \
     "/var/jarvis/gruss.txt=$TMPD/gruss.txt" \
     "/var/jarvis/gross.bin=$TMPD/gross.bin"
-# /bin/cat muss dafuer erlaubt sein.
+# /bin/cat must be allowed for this.
 sed 's|command_allowed = /bin/echo|command_allowed = /bin/echo\ncommand_allowed = /bin/cat|' \
     "$TMPD/voll.conf" > "$TMPD/gross.conf"
 abbild "$TMPD/gross.img" "$TMPD/gross.conf" \
@@ -708,7 +708,7 @@ if [ -n "${WMS:-}" ] && [ "${WMS:-0}" -ge 1000 ] && [ -n "${WAUF:-}" ]; then
     zahl "Systemaufrufe je Sekunde Wartezeit" \
         $(( WAUF * 1000 / WMS )) le 50
 else
-    bad "die Wartezahlen fehlen (wartezeit=${WMS:-} aufrufe=${WAUF:-})"
+    bad "the wait numbers are missing (waittime=${WMS:-} calls=${WAUF:-})"
 fi
 HZ=$(getconf CLK_TCK 2>/dev/null || echo 100)
 CPU_MS=$(( CPU_TICKS * 1000 / HZ ))
@@ -741,7 +741,7 @@ try:
 except InvalidSignature:
     print("FALSCH")
 try:
-    k.verify(sig, b"\x00\x11\x22\x34"); print("GEGENPROBE-FALSCH")
+    k.verify(sig, b"\x00\x11\x22\x34"); print("COUNTER-PROOF-WRONG")
 except InvalidSignature:
     print("GEGENPROBE-GUT")
 PYEOF

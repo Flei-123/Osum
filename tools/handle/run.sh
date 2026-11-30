@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Verwendung:  bash tools/handle/run.sh
+# Usage:  bash tools/handle/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -35,7 +35,7 @@ num() { # name wert op erwartet
 zahl() { sed -n "s/^handle: $2=\([0-9]*\).*/\1/p" "$1" | head -1; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "HANDLE: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "HANDLE: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -64,11 +64,11 @@ as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>/dev/null
 build_stage() { # 0 = firnc0, 1 = firnc1
     local s=$1 cc
     if [ "$s" = 0 ]; then cc="$FIRNC"; else cc="$FC1"; fi
-    [ -x "$cc" ] || { bad "Uebersetzer fehlt: $cc"; return 1; }
+    [ -x "$cc" ] || { bad "compiler missing: $cc"; return 1; }
     "$cc" kernel/kmain.fi -o "$TMPD/k$s.o" >"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt kernel/kmain.fi nicht"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
+        || { bad "firnc$s does not compile kernel/kmain.fi"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     "$cc" kernel/uprog.fi -o "$TMPD/uprog$s.o" >>"$TMPD/e$s" 2>&1 \
-        || { bad "firnc$s uebersetzt kernel/uprog.fi nicht"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
+        || { bad "firnc$s does not compile kernel/uprog.fi"; sed 's/^/        /' "$TMPD/e$s" | head -8; return 1; }
     ld -n -T "$LDSCRIPT" \
         --defsym=KERNEL_MAIN="_F$s.kernel_main" \
         --defsym=KERNEL_TRAP="_F$s.trap__entry" \
@@ -254,7 +254,7 @@ if build_stage 1; then
     has "$TMPD/s1.txt" "handle: 35/35 Zusagen" "firnc1 sagt dasselbe wie firnc0"
     hasnot "$TMPD/s1.txt" "[FAIL]" "firnc1: keine gefallene Zusage"
 else
-    echo "  (firnc1 nicht verfuegbar -- uebersprungen)"
+    echo "  (firnc1 not available -- skipped)"
 fi
 
 echo "HANDLE: $pass bestanden, $fail gefallen"

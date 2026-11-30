@@ -18,13 +18,13 @@ TMPD=$(mktemp -d /tmp/wmplug-shots-XXXXXX)
 
 echo "== bauen =="
 bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/k.log" 2>&1 \
-    || { tail -12 "$TMPD/k.log"; echo "Kernel baut nicht"; exit 1; }
+    || { tail -12 "$TMPD/k.log"; echo "Kernel does not build"; exit 1; }
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s || exit 1
 PROGS="desktop taskbar launcher calc sh pluguhr plugregel wmplug"
 for p in $PROGS; do
     up_build "$FIRNC" "$p" "$TMPD/$p.o" "$TMPD/$p.elf" \
         "$TMPD/crt.o" kernel/user/user.ld 0 "$TMPD/$p.err" \
-        || { head -6 "$TMPD/$p.err"; echo "$p baut nicht"; exit 1; }
+        || { head -6 "$TMPD/$p.err"; echo "$p does not build"; exit 1; }
 done
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1
 
@@ -95,7 +95,7 @@ foto sehr-eng       "$BASE fbres=640x480 wmplug wigapp=/bin/wmplug,enable,uhr,ro
 
 echo "== wandeln =="
 wandel() { # ppm ziel
-    [ -s "$1" ] || { echo "  FEHLT $1"; return 1; }
+    [ -s "$1" ] || { echo "  MISSING $1"; return 1; }
     python3 tools/gfx/ppm2png.py "$1" "$2" 2>/dev/null \
         || python3 - "$1" "$2" <<'PY'
 import sys, zlib, struct

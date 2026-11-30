@@ -46,10 +46,10 @@ trap 'rm -rf "$TMPD"' EXIT
 . tools/s3/checks.sh
 
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy socat readelf; do
-    command -v "$w" >/dev/null 2>&1 || { echo "S3: uebersprungen, $w fehlt"; exit 0; }
+    command -v "$w" >/dev/null 2>&1 || { echo "S3: skipped, $w missing"; exit 0; }
 done
 [ -x "$LIMINE/limine" ] && [ -f "$LIMINE/limine-bios.sys" ] \
-    || { echo "S3: uebersprungen, Limine fehlt ($LIMINE)"; exit 0; }
+    || { echo "S3: skipped, Limine missing ($LIMINE)"; exit 0; }
 
 # ------------------------------------------------------------ helpers
 mkimg() { # kernel img cmdline
@@ -175,7 +175,7 @@ echo "== 5. control run: poisoned wake code -- the machine must NOT come back ==
 L="$TMPD/l-kaputt.txt"
 lauf "$TMPD/kaputt.img" "$L" 1 0
 case $STATUS1 in *suspended*) ok "sie schlaeft genauso ($STATUS1)";;
-    *) bad "Gegenprobe schlief nicht: '$STATUS1'";; esac
+    *) bad "counter-proof did not sleep: '$STATUS1'";; esac
 hasnot "$L" "s3: wach" "und kommt NICHT zurueck -- der Rueckweg ist dieser Code und kein anderer"
 case $AFTER in *running*) ok "the firmware woke it, the kernel stands ($AFTER)";;
     *) bad "after waking: '$AFTER'";; esac

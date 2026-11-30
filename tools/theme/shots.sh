@@ -13,7 +13,7 @@ mkdir -p "$TMPD"
 if [ ! -f "$TMPD/k.mb" ]; then
     echo "== bauen (einmalig, dauert)"
     bash tests/theme/build.sh "$TMPD" > "$TMPD/build.log" 2>&1 || {
-        echo "build.sh fehlgeschlagen"; tail -20 "$TMPD/build.log"; exit 1; }
+        echo "build.sh failed"; tail -20 "$TMPD/build.log"; exit 1; }
 fi
 
 foto() { # name abbild kommandozeile [marke]
@@ -41,7 +41,7 @@ shot() { # name schema modus akzent
     local name=$1 sch=$2 mod=$3 akz=$4
     bash tests/theme/image.sh "$TMPD" "$sch" "$mod" "$akz" \
         "$TMPD/img-$name.img" > /dev/null 2>&1 || {
-        echo "$name: Abbild fehlgeschlagen"; return; }
+        echo "$name: image failed"; return; }
     foto "shot-$name" "$TMPD/img-$name.img" \
         "gfx wm wmhold desk einst themeshot nokbd nosched noproc nofs" \
         "themetest: gui ready"

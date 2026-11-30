@@ -14,7 +14,7 @@
 # OVL_EXTRA_DIR     optional dir copied into the overlay as is: top-level files are /bin names, subdirectories
 #                   are absolute destinations (apps/x.osp/start -> /apps/x.osp/start, etc/..., usr/share/...).
 # OVL_LINKS         optional file of "<dest> /bin/<name>" lines: <dest> becomes a second name of the new /bin file.
-# FEED_ROOT         optional: feed root other than /srv/store/osum (own device feed, needs aktuell/schluessel.pub, v, pakete, register.json)
+# FEED_ROOT         optional: feed root other than /srv/store/osum (own device feed, needs aktuell/key.pub, v, pakete, register.json)
 # FEED_KERNEL      optional: publish this osum.mb instead of building one (a kernel byte-identical to the
 #                   installed slot A makes the device apply the overlay live, without a trial boot).
 # DRY_OUT           optional dir: with --dry the signed stand (system/<channel> content) is copied there.
@@ -23,7 +23,7 @@
 # Steps: kernel via build-kernel.sh (--stufe 0) into a dir that holds ONLY osum.mb (a root.img there adds a
 # `sysfile root` line that is never served); overlay dir = <prog>.elf copies; publish-system.sh with
 # --count $(git rev-list --count HEAD) --gz; then Ed25519 check of VERZEICHNIS against
-# system/dev/schluessel.pub, all sysfile/sysgz hashes, and aktuell/ v/ pakete/ register.json unchanged.
+# system/dev/key.pub, all sysfile/sysgz hashes, and aktuell/ v/ pakete/ register.json unchanged.
 # NEVER rsync --delete against /srv/store/osum.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

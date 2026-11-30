@@ -102,7 +102,7 @@ A=(build "$TMPD/disk.img" 32768 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf"
    "/t/g.sh=$TMPD/g.sh" "/bin/radmin=$TMPD/bin/radmin")
 [ -f assets/osum-icons.ttf ] && A+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && A+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
-cp assets/jarvis/rechte-justin.conf "$TMPD/permissions.conf"
+cp assets/jarvis/permissions-justin.conf "$TMPD/permissions.conf"
 A+=(/etc/jarvis/ /var/jarvis/ "/etc/jarvis/permissions.conf=$TMPD/permissions.conf")
 A+=(/etc/schemas/)
 for s in assets/schemes/*.scheme; do A+=("/etc/schemas/$(basename "$s" .scheme)=$s"); done

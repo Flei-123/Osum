@@ -2,7 +2,7 @@
 #
 # WAS GEMESSEN WIRD
 #
-# Verwendung:  bash tools/avx/run.sh
+# Usage:  bash tools/avx/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
@@ -54,7 +54,7 @@ cr4bits() { # <logdatei> <maske hex> <erwartet hex> <name>
     local v
     v=$(grep -aoE 'fpu: mode=[0-9]+  cr4=0x[0-9a-f]+' "$1" | head -1 \
         | grep -oE '0x[0-9a-f]+$')
-    if [ -z "$v" ]; then bad "$4 -- keine Zeile 'fpu: ... cr4='"; return; fi
+    if [ -z "$v" ]; then bad "$4 -- no line 'fpu: ... cr4='"; return; fi
     if [ $(( v & $2 )) -eq $(( $3 )) ]; then
         ok "$4 (cr4=$v)"
     else
@@ -118,7 +118,7 @@ else
 fi
 case "${XCR0:-}" in
     0x?*) ok "XCR0 is set and read back: $XCR0" ;;
-    *)    bad "keine Zeile 'xcr0=' im Bericht" ;;
+    *)    bad "no line 'xcr0=' im Bericht" ;;
 esac
 if [ -n "${SIZE:-}" ] && [ "$SIZE" -ge 512 ] 2>/dev/null \
    && [ "${SIZE:-0}" = "${NEED:-x}" ]; then
@@ -215,7 +215,7 @@ if [ -n "${SUP:-}" ] && [ -n "${XCR0:-}" ]; then
         ok "this machine has no AVX-512 (sup=$SUP) -- see docs/AUFSETZEN.md, section 5"
     fi
 else
-    bad "keine Zeile 'sup=' oder 'xcr0=' im Bericht"
+    bad "no line 'sup=' oder 'xcr0=' im Bericht"
 fi
 
 echo

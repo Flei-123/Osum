@@ -10,11 +10,11 @@ mkdir -p "$OUT"
 
 ok=0; bad=0
 ok()  { printf '  [ ok ] %s\n' "$*"; ok=$((ok+1)); }
-bad() { printf '  [FEHL] %s\n' "$*"; bad=$((bad+1)); }
+bad() { printf '  [FAIL] %s\n' "$*"; bad=$((bad+1)); }
 titel() { printf '\n=== %s\n' "$*"; }
 
-[ -f "$BAU/osum.mb" ]  || { echo "== $BAU/osum.mb fehlt"  >&2; exit 1; }
-[ -f "$BAU/root.img" ] || { echo "== $BAU/root.img fehlt" >&2; exit 1; }
+[ -f "$BAU/osum.mb" ]  || { echo "== $BAU/osum.mb missing"  >&2; exit 1; }
+[ -f "$BAU/root.img" ] || { echo "== $BAU/root.img missing" >&2; exit 1; }
 
 lies_lage() {
     local img=$1
@@ -56,10 +56,10 @@ grep -qa 'dual: table=2' "$OUT/ser-probe.txt" \
     && ok "it reads the foreign table: 2 partitions" \
     || bad "the foreign table was not read"
 grep -qa "dual: part 1 $ESP_START $((ESP_START+ESP_SEK-1)) 1" "$OUT/ser-probe.txt" \
-    && ok "Partition 1 richtig erkannt: Sektor $ESP_START..$((ESP_START+ESP_SEK-1)), Art EFI" \
+    && ok "partition 1 recognized correctly: sector $ESP_START..$((ESP_START+ESP_SEK-1)), type EFI" \
     || bad "partition 1 was not read correctly"
 grep -qa "dual: part 2 $DAT_START $((DAT_START+DAT_SEK-1)) 2" "$OUT/ser-probe.txt" \
-    && ok "Partition 2 richtig erkannt: Sektor $DAT_START..$((DAT_START+DAT_SEK-1)), Art Daten" \
+    && ok "partition 2 recognized correctly: sector $DAT_START..$((DAT_START+DAT_SEK-1)), type data" \
     || bad "partition 2 was not read correctly"
 grep -qa "dual: free $((DAT_START+DAT_SEK))" "$OUT/ser-probe.txt" \
     && ok "the free area was found (from sector $((DAT_START+DAT_SEK)))" \
@@ -135,14 +135,14 @@ sgdisk -v "$OUT/platte.img" > "$OUT/gpt-pruef.txt" 2>&1
 sgdisk -p "$OUT/platte.img" > "$OUT/gpt-nachher.txt" 2>&1
 sed 's/^/        /' "$OUT/gpt-nachher.txt" | tail -7
 grep -qi 'No problems found' "$OUT/gpt-pruef.txt" \
-    && ok "sgdisk sagt: No problems found (beide Koepfe, beide CRC32)" \
+    && ok "sgdisk says: No problems found (both headers, both CRC32)" \
     || { bad "sgdisk complains about the table:"; sed 's/^/          /' "$OUT/gpt-pruef.txt" | head -6; }
 n=$(grep -cE '^ +[0-9]+ +[0-9]+' "$OUT/gpt-nachher.txt" || true)
 [ "${n:-0}" -ge 3 ] && ok "the table now has $n partitions (before: 2)" \
     || bad "the table has only ${n:-0} partitions"
 grep -qi 'OSUM' "$OUT/gpt-nachher.txt" \
     && ok "the new partition is named OSUM" \
-    || bad "keine Partition namens OSUM"
+    || bad "no partition named OSUM"
 
 python3 tools/dual/tafelpruef.py "$OUT/platte.img" > "$OUT/tafelpruef.txt" 2>&1
 TPRC=$?

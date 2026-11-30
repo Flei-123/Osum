@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #
-#   bash tools/design/suchabnahme.sh [kern.mb] [wurzel.img] [ausgabe]
+#   bash tools/design/suchabnahme.sh [kern.mb] [root.img] [output]
 #
 #
 #
@@ -9,12 +9,12 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 KERN=${1:-/tmp/r3-k.mb}
-WURZEL=${2:-/tmp/final-img/root.img}
+ROOT_IMG=${2:-/tmp/final-img/root.img}
 W=${3:-/tmp/suchabnahme}
 rm -rf "$W"; mkdir -p "$W"
-[ -s "$KERN" ] || { echo "kein Kern: $KERN"; exit 1; }
-[ -s "$WURZEL" ] || { echo "no root: $WURZEL"; exit 1; }
-cp "$WURZEL" "$W/disk.img"
+[ -s "$KERN" ] || { echo "no kernel: $KERN"; exit 1; }
+[ -s "$ROOT_IMG" ] || { echo "# field NAME LINEPATTERN KEY -- extracts "key=VALUE"."; exit 1; }
+cp "$ROOT_IMG" "$W/disk.img"
 
 pass=0; fail=0
 ok(){ pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -78,28 +78,28 @@ schuss 07-ende
 kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null
 
 echo
-echo "== was die serielle Leitung sagt =="
+echo "== what the serial line says =="
 grep -aE 'launcher:|taskbar: (state|btn)|desk: start|editor|edit:' "$W/serial.txt" \
     | tail -24 | sed 's/^/   /'
 echo
 
 n=$(grep -acE "CRASH|EXCEPTION" "$W/serial.txt" 2>/dev/null | head -1); n=${n:-0}
-[ "$n" -eq 0 ] && ok "kein Absturz" || bad "$n Absturzzeilen"
+[ "$n" -eq 0 ] && ok "no crash" || bad "$n Absturzzeilen"
 grep -qa 'desk: start /bin/launcher' "$W/serial.txt" \
-    && ok "der Starter laeuft ueberhaupt" || bad "kein Starter"
+    && ok "der Starter laeuft ueberhaupt" || bad "no Starter"
 grep -qa 'launcher: apps=' "$W/serial.txt" \
     && ok "the launcher found programs ($(grep -ao 'apps=[0-9]*' "$W/serial.txt" | tail -1))" \
     || bad "the launcher knows no programs"
 # Getippt?
 grep -qa 'launcher: suche\|launcher: filter\|launcher: name' "$W/serial.txt" \
     && ok "the launcher reacted to input" || bad "no reaction to input"
-# Gestartet?
+# Started?
 if grep -qa 'launcher: starten\|launcher: exec\|SYS_EXEC' "$W/serial.txt"; then
     ok "a hit was EXECUTED"
 else
     bad "no hit was executed"
 fi
-ls "$W"/*.ppm >/dev/null 2>&1 && ok "$(ls "$W"/*.ppm | wc -l) Abzuege abgelegt" || bad "keine Abzuege"
+ls "$W"/*.ppm >/dev/null 2>&1 && ok "$(ls "$W"/*.ppm | wc -l) Abzuege abgelegt" || bad "no captures"
 
 echo
 echo "SUCHABNAHME: $pass bestanden, $fail durchgefallen"

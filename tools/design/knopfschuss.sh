@@ -10,7 +10,7 @@ KERN=${1:-/tmp/r2-k.mb}
 W=${2:-/tmp/knopfschuss}
 PLATTE=${PLATTE:-/tmp/aufn-3440/disk.img}
 rm -rf "$W"; mkdir -p "$W"
-[ -s "$KERN" ] || { echo "kein Kern: $KERN"; exit 1; }
+[ -s "$KERN" ] || { echo "no kernel: $KERN"; exit 1; }
 [ -s "$PLATTE" ] || { echo "no disk: $PLATTE"; exit 1; }
 cp "$PLATTE" "$W/disk.img"
 
@@ -40,4 +40,4 @@ grep -a 'desk: start' "$W/serial.txt" | sed 's/^/   /'
 echo "== Abstuerze =="
 n=$(grep -acE 'CRASH|EXCEPTION' "$W/serial.txt" 2>/dev/null || echo 0)
 echo "   $n"
-ls -la "$W"/*.ppm 2>/dev/null || echo "   KEIN Abzug"
+ls -la "$W"/*.ppm 2>/dev/null || echo "   NO capture"

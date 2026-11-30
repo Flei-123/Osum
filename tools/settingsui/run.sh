@@ -9,7 +9,7 @@
 # (Ctrl+F), and takes a picture each time. Checks (serial log):
 #   1. the sidebar tiles are reported (20 `tab?` rects);
 #   2. the search field is reported and the window is up;
-#   3. a search that matches nothing leaves the sidebar empty ("Keine Treffer");
+#   3. a search that matches nothing leaves the sidebar empty ("No results");
 #   4. no crash lines.
 set -uo pipefail
 cd "$(dirname "$0")/../.."

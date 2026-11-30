@@ -334,7 +334,7 @@ if waitfor "==G-SCREEN==" 60; then
     if A2=$(mid dapply); then
         klick $A2; sleep 2
     else
-        bad "the page Bildschirm did not report its controls"
+        bad "the page screen did not report its controls"
     fi
 fi
 if waitfor "==G-NET==" 60; then
@@ -517,7 +517,7 @@ part "$G" G-STAT FERTIG > "$TMPD/p.txt"
 grep -qaE 'rule [0-9]+ allow jarvis settings.display.\* write left=3[0-9]{3}' "$TMPD/p.txt" \
     && ok "... it is a timed rule with about an hour left" || bad "no timed Jarvis rule in 'act rights'"
 echo "== 5. the other pages through the bus (AB-005c) =="
-grep -qa 'settings: page set key=display.brightness' "$G" && ok "page Bildschirm: 'Übernehmen' sends display.brightness over the bus" || bad "the page Bildschirm did not use the bus"
+grep -qa 'settings: page set key=display.brightness' "$G" && ok "page screen: 'Übernehmen' sends display.brightness over the bus" || bad "the page screen did not use the bus"
 n_k=$(grep -ac 'settingsd: display brightness k=' "$G")
 [ "$n_k" -ge 2 ] && ok "... and settingsd set the kernel ($(grep -a 'settingsd: display brightness k=' "$G" | tail -1 | cut -c1-60))" || bad "settingsd did not set the brightness from the page ($n_k)"
 grep -qa 'settings: page set key=net.dhcp' "$G" && ok "page Netz: DHCP goes over the bus (net.dhcp)" || bad "the page Netz did not use the bus"

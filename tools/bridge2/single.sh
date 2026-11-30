@@ -44,7 +44,7 @@ git show "${BASE_REF:-f30c2b78}:kernel/app/jarvisd.fi" > "$BASE_TREE/kernel/app/
 trap '[ -n "${CLEAN:-}" ] && rm -rf "$W"' EXIT
 BUILD_ROOT=$BASE_TREE buildj kernel/app/jarvisd_base.fi "$W/jarvisd-base.elf"
 
-cat > "$W/rechte.conf" <<'CONF'
+cat > "$W/permissions.conf" <<'CONF'
 transport            = https
 servername     = store.fleitec.com
 path           = /bruecke/draht
@@ -74,7 +74,7 @@ run() { # <label> <jarvisd elf>
     local nm=$1 elf=$2
     local SPEC="/bin/ /etc/ /etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/ /t/"
     for p in sh ls cat echo sleep ps; do SPEC="$SPEC /bin/$p=$W/$p.elf"; done
-    SPEC="$SPEC /bin/jarvisd=$elf /etc/jarvis/permissions.conf=$W/rechte.conf /etc/ssl/roots.pem=$W/roots.pem /etc/resolv.conf=$W/resolv.conf /t/g.sh=$W/g.sh"
+    SPEC="$SPEC /bin/jarvisd=$elf /etc/jarvis/permissions.conf=$W/permissions.conf /etc/ssl/roots.pem=$W/roots.pem /etc/resolv.conf=$W/resolv.conf /t/g.sh=$W/g.sh"
     bash tools/mkfsfi/mkfs.sh build "$W/$nm.img" 32768 $SPEC > "$W/mkfs-$nm.txt" 2>&1 || { echo "mkfs"; tail -5 "$W/mkfs-$nm.txt"; exit 1; }
     timeout 120 qemu-system-x86_64 "${ACC[@]}" -kernel "$W/k0.mb" -m 512 \
         -append "osum nokbd nosched noproc nofs modfs script=sh /t/g.sh;exit" \

@@ -7,7 +7,7 @@ OUT=${2:?ausgabe.png fehlt}
 WAS=${3:?was fehlt (leiste|deckel|taste)}
 SEK=${4:-45}
 
-[ -f "$BUILD/osum.mb" ] || { echo "== $BUILD/osum.mb fehlt" >&2; exit 1; }
+[ -f "$BUILD/osum.mb" ] || { echo "== $BUILD/osum.mb missing" >&2; exit 1; }
 
 TAB=tools/acpiev/asl/laptop.aml
 if [ ! -f "$TAB" ]; then

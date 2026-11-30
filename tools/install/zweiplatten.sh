@@ -11,14 +11,14 @@ mkdir -p "$OUT"
 
 ok=0; bad=0
 ok()  { printf '  [ ok ] %s\n' "$*"; ok=$((ok+1)); }
-bad() { printf '  [FEHL] %s\n' "$*"; bad=$((bad+1)); }
+bad() { printf '  [FAIL] %s\n' "$*"; bad=$((bad+1)); }
 
-[ -f "$BAU/osum.mb" ] || { echo "== $BAU/osum.mb fehlt -- erst tools/install/acceptance.sh laufen lassen" >&2; exit 1; }
-[ -f "$BAU/root.img" ] || { echo "== $BAU/root.img fehlt" >&2; exit 1; }
+[ -f "$BAU/osum.mb" ] || { echo "== $BAU/osum.mb missing -- first tools/install/acceptance.sh run" >&2; exit 1; }
+[ -f "$BAU/root.img" ] || { echo "== $BAU/root.img missing" >&2; exit 1; }
 
 QUELLE=${QUELLE:-/tmp/abnahme/platte.img}
 if [ ! -f "$QUELLE" ]; then
-    echo "== $QUELLE fehlt -- erst tools/install/acceptance.sh laufen lassen" >&2
+    echo "== $QUELLE missing -- first tools/install/acceptance.sh run" >&2
     exit 1
 fi
 cp -f "$QUELLE" "$OUT/hda.img"

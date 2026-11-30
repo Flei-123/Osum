@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Aufruf:  bash tools/ahci/run.sh
+# Usage:  bash tools/ahci/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -13,7 +13,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 hin() { printf '  --    %s\n' "$1"; }
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "AHCI: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "AHCI: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -92,11 +92,11 @@ gruen() { # NAME BESCHREIBUNG
     if grep -qa 'EXCEPTION' "$log"; then
         bad "$what: an exception in the run -- $(grep -a -m1 'EXCEPTION' "$log")"
     else
-        ok "$what: keine einzige Ausnahme"
+        ok "$what: not a single exception"
     fi
 }
 
-# feld NAME ZEILENMUSTER SCHLUESSEL -- holt "schluessel=WERT" heraus.
+# field NAME LINEPATTERN KEY -- extracts "key=VALUE".
 feld() {
     grep -a -m1 "$2" "$TMPD/$1.txt" \
         | sed -n "s/.*$3=\([0-9a-fA-Fx]*\).*/\1/p"
@@ -105,7 +105,7 @@ feld() {
 zahl() { # BESCHREIBUNG IST OP SOLL
     local what=$1 actual=${2:-} op=$3 expected=$4
     if [ -z "$actual" ]; then
-        bad "$what: nichts gemessen (erwartet $op $expected)"
+        bad "$what: nothing measured (expected $op $expected)"
         return
     fi
     if [ "$actual" "-$op" "$expected" ] 2>/dev/null; then
@@ -193,7 +193,7 @@ else
     bad "4.1 the text is not in the image -- nothing was written"
 fi
 
-# Sektor 4096: 512 mal 0x5A und nichts anderes.
+# sector 4096: 512 times 0x5A and nothing else.
 n5a=$(dd if="$TMPD/a.img" bs=512 skip=4096 count=1 2>/dev/null \
       | od -An -v -t x1 | tr -s ' ' '\n' | grep -c '^5a$')
 zahl "4.2 Sektor 4096 traegt 512 mal das Muster 0x5A" "$n5a" eq 512
@@ -230,7 +230,7 @@ else
 fi
 
 echo
-echo "== 6. Gegenprobe: kein AHCI, sondern IDE (Maschine pc) =="
+echo "== 6. counter-proof: no AHCI, IDE instead (machine pc) =="
 
 bild e
 lauf e pc "ahci" -drive "file=$TMPD/e.img,format=raw,if=ide,index=0"

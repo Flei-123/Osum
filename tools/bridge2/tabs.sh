@@ -10,7 +10,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 note(){ printf '        %s\n' "$1"; }
 
 command -v qemu-system-x86_64 >/dev/null 2>&1 || {
-    echo "REITER: uebersprungen, qemu fehlt"; exit 0; }
+    echo "TABS: skipped, qemu missing"; exit 0; }
 
 SOCK="$OUT/mon.sock"
 QPID=""
@@ -23,10 +23,10 @@ if [ ! -f "$OUT/disk.img" ]; then
     bash tools/look/shot.sh "$OUT" keep=yes >"$OUT/bau.log" 2>&1 || {
         echo "the build failed"; tail -6 "$OUT/bau.log"; exit 1; }
 fi
-[ -f "$OUT/disk.img" ] || { echo "kein disk.img"; exit 1; }
+[ -f "$OUT/disk.img" ] || { echo "no disk.img"; exit 1; }
 . tools/lib/treekey.sh
 BUILDD=${LOOKBUILD:-$(osum_keyed_builddir /tmp/osum-lookbuild .)}
-[ -f "$BUILDD/k0.mb" ] || { echo "kein Kern in $BUILDD"; exit 1; }
+[ -f "$BUILDD/k0.mb" ] || { echo "no kernel in $BUILDD"; exit 1; }
 ok "Abbild und Kern stehen"
 
 echo "== 2. start Osum and open settings =="
@@ -159,7 +159,7 @@ print("%dx%d, %d Oktette" % (w, h, len(png)))
 PYEOF
     ok "Bild gemacht: $OUT/reiter.png"
 else
-    bad "kein Bild"
+    bad "no image"
 fi
 
 echo

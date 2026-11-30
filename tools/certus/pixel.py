@@ -81,7 +81,7 @@ def main():
     args = sys.argv[2:]
     p = read_ppm(image)
     if p is None:
-        print("kein P6-PPM: %s" % image)
+        print("no P6-PPM: %s" % image)
         return 1
     w, h, px = p
     if "--png" in args:

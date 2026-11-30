@@ -81,7 +81,7 @@ def main():
             print("  FAIL  %s: %s (0x%X, %d octets, line %d) and "
                   "%s (0x%X, %d Oktette, Zeile %d) ueberschneiden sich"
                   % (rel, an, aw, al, az, bn, bw, bl, bz))
-    print("PAINT-SKALARE: %d Skalare in %d Dateien, %d Ueberschneidungen"
+    print("PAINT-SCALARS: %d scalars in %d files, %d overlaps"
           % (gesamt, len(dateien), bad_2))
     if bad_2 == 0:
         print("  OK    no two scalars of a file lie on top of each other")

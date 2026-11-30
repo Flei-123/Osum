@@ -3,10 +3,10 @@
 # tools/aml/run.sh -- DER AML-INTERPRETER, GEMESSEN.
 #
 # ==================================================================
-# WORUM ES GEHT
+# WHAT THIS IS ABOUT
 # ==================================================================
 #
-# Aufruf:  bash tools/aml/run.sh
+# Usage:  bash tools/aml/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -60,7 +60,7 @@ sagt() { # datei name soll beschreibung
 
 . tools/lib/firnenv.sh
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
-    echo "AML: uebersprungen, qemu-system-x86_64 fehlt"
+    echo "AML: skipped, qemu-system-x86_64 missing"
     exit 0
 fi
 
@@ -87,7 +87,7 @@ else
 fi
 grep -q 'AML_OFF' tools/kernel/memmap.py \
     && ok "the range AML_OFF is in the memory map" \
-    || bad "AML_OFF fehlt in tools/kernel/memmap.py"
+    || bad "AML_OFF missing in tools/kernel/memmap.py"
 
 fremd=$(grep -rn --include='*.fi' -E '^const M_[A-Z0-9_]+: u64 = 7(7[2-9]|80)' kernel/ \
         | grep -vE 'M_(AML|AMLDUMP|NOAML|AMLBAD|AMLLOOP|AMLDEEP|AMLLEAK|AMLPRT|AMLWRONG)' || true)
@@ -339,7 +339,7 @@ grep -qa 'aml: gsi 00:03.0 pin=1 aml=999 line=11' "$TMPD/bad.txt" \
     || bad "the fallback does not take hold"
 grep -qa 'EXCEPTION' "$TMPD/bad.txt" \
     && bad "there was a processor exception" \
-    || ok "keine Prozessorausnahme"
+    || ok "no processor exception"
 
 lauf "osum noaml nopwr" "$TMPD/no.txt"
 gleich "ohne Interpreter (noaml) laeuft die Maschine wie vorher" "21" "$(cat "$TMPD/no.txt.rc")"
@@ -367,7 +367,7 @@ grep -qa 'EXCEPTION' "$TMPD/deep.txt" \
     || ok "no stack overflow, no exception"
 
 echo
-echo "== 9. kein Leck =="
+echo "== 9. no leak =="
 
 lauf "osum aml amlleak nopwr" "$TMPD/leak.txt"
 v=$(grep -a -o -m1 'vorher=[0-9]*' "$TMPD/leak.txt" | sed 's/.*=//')

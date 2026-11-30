@@ -74,7 +74,7 @@ lauf() { # name skript [limit]
 frisch() { cp -f "$OUT/basis.img" "$OUT/ziel.img"; }
 
 for t in qemu-system-x86_64 python3 curl dig mcopy; do
-    command -v "$t" >/dev/null 2>&1 || { echo "BETRIEB: uebersprungen, $t fehlt"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "OPERATION: skipped, $t missing"; exit 0; }
 done
 
 # =====================================================================
@@ -88,12 +88,12 @@ done
 for p in host dnswt ota opk dhcp; do
     $CC "kernel/user/$p.fi" -o "$W/$p.o" 2> "$W/$p.err" \
         && ok "kernel/user/$p.fi baut ($(grep -c . "kernel/user/$p.fi") Zeilen)" \
-        || { bad "$p baut nicht"; head -8 "$W/$p.err"; }
+        || { bad "$p does not build"; head -8 "$W/$p.err"; }
 done
 FIRNLIB="$ROOT/lib" $CC -c --profile=app -o "$W/fetch.o" kernel/app/fetch.fi \
     2> "$W/fetch.err" \
     && ok "kernel/app/fetch.fi builds WITH the resolver (FIRNLIB=<repo>/lib)" \
-    || { bad "fetch.fi baut nicht"; head -8 "$W/fetch.err"; }
+    || { bad "fetch.fi does not build"; head -8 "$W/fetch.err"; }
 ok "the resolver is ONE implementation for both build kinds: $(grep -c . lib/libc/dnswire.fi) + $(grep -c . lib/libc/dns.fi) lines"
 for p in host dnswt; do
     bash tools/operation/wirt.sh "$p" "$W" > /dev/null 2>&1 \
@@ -138,7 +138,7 @@ for a in '8\.8\.8\.8' '1\.1\.1\.1' '9\.9\.9\.9' '8\.8\.4\.4'; do
 done
 grep -q 'fallback' lib/libc/dns.fi \
     && ok "the fallback is a LINE IN /etc/resolv.conf (visible, switchable)" \
-    || bad "kein sichtbarer Rueckfall"
+    || bad "no visible fallback"
 grep -q 'k_fb' kernel/user/dhcp.fi \
     && ok "and /bin/dhcp leaves it in place when it rewrites the file" \
     || bad "dhcp ueberschreibt den Rueckfall"
@@ -147,7 +147,7 @@ grep -q 'k_fb' kernel/user/dhcp.fi \
 echo
 echo "== 5. the id and the source port are really randomized =="
 # =====================================================================
-nsd || bad "dnsdienst startet nicht"
+nsd || bad "dns service does not start"
 : > "$W/rnd.txt"
 for i in $(seq 1 20); do
     "$W/host" -v -s 127.0.0.1 "$NAME" >> "$W/rnd.txt" 2>&1
@@ -238,7 +238,7 @@ echo
 echo "== 8. der Schluesselbund =="
 # =====================================================================
 grep -q 'geheim' "$OUT/bund.json" && ok "the bundle is a file and can be backed up" \
-    || bad "kein Bund"
+    || bad "no Bund"
 python3 -c "
 import json,base64,sys
 d=json.load(open('$OUT/bund.json'))
@@ -251,17 +251,17 @@ OSUM_SIGN_PASS=falsch python3 tools/ota/keyring.py "$OUT/bund.json" \
     signieren /etc/hostname -o "$W/x.sig" > "$W/pass.txt" 2>&1
 gleich "mit falscher Passphrase wird nicht signiert" \
     "$([ -s "$W/x.sig" ] && echo signiert || echo nein)" "nein"
-grep -q 'InvalidTag\|schluesselbund' "$W/pass.txt" && ok "and a reason is given" || bad "kein Grund"
+grep -q 'InvalidTag\|schluesselbund' "$W/pass.txt" && ok "and a reason is given" || bad "no reason"
 HP=$(python3 -c "import json;print(json.load(open('$OUT/bund.json'))['haupt']['pub'])")
 EP=$(python3 -c "import json;print(json.load(open('$OUT/bund.json'))['ersatz']['pub'])")
-[ "$HP" != "$EP" ] && ok "the main and spare keys are different" || bad "gleicher Schluessel"
+[ "$HP" != "$EP" ] && ok "the main and spare keys are different" || bad "same key"
 gleich "der Ersatzschluessel liegt im Abbild" \
     "$(python3 -c "print(open('$OUT/ersatz.pub','rb').read().hex())")" "$EP"
 
 if [ "$OHNEQEMU" = 1 ]; then
     echo; echo "== OPERATION (without QEMU): $pass green, $fail red"; exit $((fail>0))
 fi
-[ -s "$OUT/basis.img" ] || { echo "== $OUT/basis.img fehlt -- erst vorbereiten.sh"; exit 1; }
+[ -s "$OUT/basis.img" ] || { echo "== $OUT/basis.img missing -- first vorbereiten.sh"; exit 1; }
 
 # =====================================================================
 echo
@@ -362,7 +362,7 @@ gpruef() { # <name> <erwarteter Text> <datei>
     else bad "GEGENPROBE $gp: $1 -- '$2' fehlt"; fi
 }
 
-# (1) falsch signiertes Update
+# (1) wrongly signed update
 dienst "$OUT/fremdaus" || bad "Gegenstelle"
 frisch
 rc=$(lauf gp1 "ota set quelle https://$NAME:$PORT/aktuell;ota apply;opk list;exit")

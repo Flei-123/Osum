@@ -19,7 +19,7 @@
 set -u
 cd "$(dirname "$0")/.."
 
-ERLAUBT_ROH="kernel/user/fuiapp/host/hdraw.fi kernel/user/icont.fi kernel/user/fuib.fi"
+ALLOWED_RAW="kernel/user/fuiapp/host/hdraw.fi kernel/user/icont.fi kernel/user/fuib.fi"
 
 ERLAUBT_FUI="kernel/user/fuib.fi kernel/user/fuiapp.fi kernel/user/fuiscene.fi kernel/user/fuied.fi kernel/user/lock.fi kernel/user/fuiapp/host/hdraw.fi kernel/user/signin.fi kernel/user/traypop.fi kernel/user/calpop.fi kernel/user/wmd.fi kernel/user/compdiff.fi"
 
@@ -31,7 +31,7 @@ treffer=""
 # ---------------------------------------------------------------- 1.
 for f in kernel/user/*.fi; do
     ok=0
-    for e in $ERLAUBT_ROH; do
+    for e in $ALLOWED_RAW; do
         [[ $f == "$e" ]] && ok=1
     done
     [[ $ok == 1 ]] && continue
@@ -75,14 +75,14 @@ END      { if (name != "" && roh > 0 && br == 0) print "  " name }
 #
 #
 #
-AUSNAHMEN_LIB="paint_bg paint_canvas paint_curve paint_graph draw_line paint_image image_paint draw_point draw_separator paint_sep draw_icon draw_edge3 draw_frame say_rects"
+EXCEPTIONS_LIB="paint_bg paint_canvas paint_curve paint_graph draw_line paint_image image_paint draw_point draw_separator paint_sep draw_icon draw_edge3 draw_frame say_rects"
 
 uebrig=""
 while read -r fn; do
     [[ -z ${fn// /} ]] && continue
     nm=${fn// /}
     ist_ausnahme=0
-    for a in $AUSNAHMEN_LIB; do
+    for a in $EXCEPTIONS_LIB; do
         [[ $nm == "$a" ]] && ist_ausnahme=1
     done
     [[ $ist_ausnahme == 1 ]] && continue
@@ -144,7 +144,7 @@ echo "== CONTROLS COME FROM THE LIBRARY THAT DRAWS WITH fUi =="
 echo "   (and the window server in the kernel draws its glyphs with the same file)"
 if [[ $fehler -gt 0 ]]; then
     echo
-    echo "FEHLGESCHLAGEN: $fehler Befund(e):"
+    echo "FAILED: $fehler finding(e):"
     echo
     printf '%s' "$treffer"
     echo
@@ -167,12 +167,12 @@ if [[ $fehler -gt 0 ]]; then
     echo
     echo "If a file or function is rightly raw (test bench, the"
     echo "background of a window, a diagram), its name belongs with"
-    echo "BEGRUENDUNG in ERLAUBT_ROH bzw. AUSNAHMEN_LIB in diesem Skript."
+    echo "REASON in ALLOWED_RAW or EXCEPTIONS_LIB in this script."
     exit 1
 fi
 
 geprueft=$(ls kernel/user/*.fi | wc -l)
-echo "  $geprueft Dateien geprueft"
+echo "  $checked files checked"
 echo "  0 programs draw a control themselves"
 echo "  0 programs bypass the library and reach into fUi"
 echo "  0 Funktionen in hdraw.fi malen an fUi vorbei"
@@ -180,6 +180,6 @@ if [[ -f kernel/ui/wm.fi ]]; then
     echo "  kernel/ui/wm.fi bindet fui.core -- der Kern malt dieselben Formen"
     echo "  0 drawing functions in the kernel draw around fUi"
 fi
-echo "  Exceptions: $(echo $ERLAUBT_ROH | wc -w) files, $(echo $AUSNAHMEN_LIB | wc -w) functions -- all justified"
+echo "  Exceptions: $(echo $ALLOWED_RAW | wc -w) files, $(echo $EXCEPTIONS_LIB | wc -w) functions -- all justified"
 echo
 echo "CHECK-UI PASSED."

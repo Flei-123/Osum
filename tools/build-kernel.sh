@@ -79,7 +79,7 @@ if [[ $STUFE == 0 ]]; then
 else
     FIRNC=$FIRNC1
 fi
-[[ -x $FIRNC ]] || { echo "Uebersetzer fehlt: $FIRNC" >&2; exit 1; }
+[[ -x $FIRNC ]] || { echo "compiler missing: $FIRNC" >&2; exit 1; }
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -115,13 +115,13 @@ python3 "$(dirname "$0")/brand-apply.py" "$TMP" \
     exit 1; }
 VERSIONDATEI=$(find "$TMP/kernel" -path "$TMP/kernel/user" -prune -o \
     -path "$TMP/kernel/app" -prune -o -name version.fi -type f -print | head -1)
-[[ -n $VERSIONDATEI ]] || { echo "version.fi nicht gefunden" >&2; exit 1; }
+[[ -n $VERSIONDATEI ]] || { echo "version.fi not found" >&2; exit 1; }
 grep -q " $FASSUNG_HASH" "$VERSIONDATEI" || {
     echo "the version number was NOT inserted -- build aborted" >&2
     exit 1; }
 BRANDDATEI=$(find "$TMP/kernel" -path "$TMP/kernel/user" -prune -o \
     -path "$TMP/kernel/app" -prune -o -name brand.fi -type f -print | head -1)
-[[ -n $BRANDDATEI ]] || { echo "brand.fi nicht gefunden" >&2; exit 1; }
+[[ -n $BRANDDATEI ]] || { echo "brand.fi not found" >&2; exit 1; }
 if grep -qE 'static mut s_[a-z]+: \[u8; [0-9]+\] = "[^"]*\?' \
         "$BRANDDATEI"; then
     echo "in brand.fi a placeholder is still left -- aborted" >&2
@@ -132,8 +132,8 @@ ersetze() { # $1 = Stummel ohne .fi, $2 = Ziel ohne .fi
     local stummel ziel
     stummel=$(find "$TMP/kernel" -name "$1.fi" -type f | head -1)
     ziel=$(find "$TMP/kernel" -name "$2.fi" -type f | head -1)
-    [[ -n $stummel ]] || { echo "Bau: $1.fi nicht gefunden" >&2; return 1; }
-    [[ -n $ziel    ]] || { echo "Bau: $2.fi nicht gefunden" >&2; return 1; }
+    [[ -n $stummel ]] || { echo "Bau: $1.fi not found" >&2; return 1; }
+    [[ -n $ziel    ]] || { echo "Bau: $2.fi not found" >&2; return 1; }
     cp -f "$stummel" "$ziel" || return 1
 }
 weg() { # $1 = Name ohne .fi
@@ -184,7 +184,7 @@ if [[ $GUI == off ]]; then
         rm -f $TREFFER
     done
     GFXZIEL=$(find "$TMP/kernel" -name "gfx.fi" -type f | head -1)
-    [[ -n $GFXZIEL ]] || { echo "SERVERBUILD: gfx.fi nicht gefunden" >&2; exit 1; }
+    [[ -n $GFXZIEL ]] || { echo "SERVERBUILD: gfx.fi not found" >&2; exit 1; }
     ersetze gfx-aus gfx || exit 1
     ersetze fb-aus fb || exit 1
     ersetze slotattach-aus slotattach || exit 1
@@ -218,8 +218,8 @@ fi
 
 KMAIN=$(find "$KDIR" -name kmain.fi -type f | head -1)
 UPROG=$(find "$KDIR" -name uprog.fi -type f | head -1)
-[[ -n $KMAIN ]] || { echo "kmain.fi nicht gefunden" >&2; exit 1; }
-[[ -n $UPROG ]] || { echo "uprog.fi nicht gefunden" >&2; exit 1; }
+[[ -n $KMAIN ]] || { echo "kmain.fi not found" >&2; exit 1; }
+[[ -n $UPROG ]] || { echo "uprog.fi not found" >&2; exit 1; }
 # ACCEL phase 1 (B-01/B-02): the two compiles go through a content-addressed cache and run in
 # parallel (they are independent; before: 2 x serial).  Compile with cwd = the kernel copy and
 # relative root paths, so the objects do not contain the random mktemp name (reproducible).
@@ -268,7 +268,7 @@ binde "" "$TMP/osum.elf" || exit 1
 if [[ $SYMBOLE == on ]]; then
     nm -n "$TMP/osum.elf" | awk '$2=="T"||$2=="t"' > "$TMP/sym1.txt"
     python3 "$(dirname "$0")/kernel/symtab.py" "$TMP/osum.elf" \
-        "$TMP/osym2.s" || { echo "symtab.py fehlgeschlagen" >&2; exit 1; }
+        "$TMP/osym2.s" || { echo "symtab.py failed" >&2; exit 1; }
     as --64 -o "$TMP/osym2.o" "$TMP/osym2.s" || exit 1
     binde "$TMP/osym2.o" "$TMP/osum2.elf" || exit 1
     nm -n "$TMP/osum2.elf" | awk '$2=="T"||$2=="t"' > "$TMP/sym2.txt"

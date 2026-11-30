@@ -24,7 +24,7 @@ if [ -w /dev/kvm ]; then KVM=(-accel kvm -cpu host); fi
 
 echo "== 0. das Werkzeug =="
 for t in musl-gcc "$QEMU_X86" readelf; do
-    command -v "$t" >/dev/null 2>&1 || { echo "DYNLADER: $t fehlt, uebersprungen"; exit 0; }
+    command -v "$t" >/dev/null 2>&1 || { echo "DYNLOADER: $t missing, skipped"; exit 0; }
 done
 ok "musl-gcc, qemu and readelf are there"
 [ ${#KVM[@]} -gt 0 ] && ok "KVM wird benutzt (-accel kvm -cpu host)" \
@@ -40,9 +40,9 @@ for m in re.finditer(r'var (\w+): \[u8; (\d+)\] = "((?:[^"\\]|\\.)*)"', s):
     real = m.group(3).replace('\\0', '\0').replace('\\n', '\n').replace('\\\\', '\\')
     n += 1
     if int(m.group(2)) != len(real):
-        print("FALSCH %s: Feld %s, Inhalt %d" % (m.group(1), m.group(2), len(real)))
+        print("WRONG %s: field %s, content %d" % (m.group(1), m.group(2), len(real)))
         bad += 1
-print("GEPRUEFT %d FALSCH %d" % (n, bad))
+print("CHECKED %d WRONG %d" % (n, bad))
 PY
 if grep -q 'FALSCH 0$' "$TMPD/texte.txt"; then
     ok "$(grep -o 'GEPRUEFT [0-9]*' "$TMPD/texte.txt") Textkonstanten, alle so lang wie ihr Feld"
@@ -127,18 +127,18 @@ firnenv_need_firnc1
 FIRNC=$FIRNC1
 ULD=kernel/user/user.ld
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s 2>"$TMPD/ascrt.err" \
-    || bad "crt.s assembliert nicht"
+    || bad "crt.s assembles not"
 ubad=0
 for p in $PROGS; do
     "$FIRNC" "kernel/user/$p.fi" -o "$TMPD/$p.o" > "$TMPD/e$p.log" 2>&1 || {
-        bad "firnc1 uebersetzt $p.fi nicht"; ubad=$((ubad+1)); continue; }
+        bad "firnc1 does not compile $p.fi"; ubad=$((ubad+1)); continue; }
     ld -T "$ULD" --defsym=USER_ENTRY="_F1.u_start" \
         -o "$TMPD/$p.elf" "$TMPD/crt.o" "$TMPD/$p.o" 2>"$TMPD/ld$p.err" || {
         bad "ld an $p gescheitert"; ubad=$((ubad+1)); continue; }
     strip --strip-all "$TMPD/$p.elf" 2>/dev/null
 done
 [ $ubad = 0 ] && ok "$(echo $PROGS | wc -w) Programme gebaut ($PROGS)" \
-              || bad "$ubad Programme fehlen -- das Abbild waere unbrauchbar"
+              || bad "$ubad programs missing -- the image would be unusable"
 
 echo "== 4. das Abbild =="
 BLOCKS=${BLOCKS:-65536}
@@ -371,7 +371,7 @@ if [ -r "$OPKPY" ]; then
         ok "linux-abi laesst sich installieren (Generation, Store, Pruefsumme)"
         python3 "$OPKPY" pruefen --wurzel "$TMPD/wurzel" 2>&1 \
             | grep -q '0 kaputt' \
-            && ok "und opk verify findet nichts Kaputtes" \
+            && ok "and opk verify finds nothing broken" \
             || bad "opk verify complains about the tree"
     else
         bad "linux-abi cannot be installed"

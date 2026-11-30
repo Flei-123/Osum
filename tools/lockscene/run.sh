@@ -8,7 +8,7 @@
 #   tree      the program reports "fUi scene tree" and its rectangles come
 #             from the host's tree (entry, eye, main button = 3 widgets)
 #   raster    the 4-pixel grid of the layout (tools/design/messen.py) >= 92 %
-#   wrong     a wrong password: "falsches Kennwort", the lock stays
+#   wrong     a wrong password: "wrong password", the lock stays
 #   right     the right one: "aufgesperrt", the window is gone
 #   eye       Tab, Enter on the eye toggles the field without unlocking
 #   crash     a crash leaves the lock standing (kernel restarts the locker)

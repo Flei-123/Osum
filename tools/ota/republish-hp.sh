@@ -12,8 +12,8 @@
 #        HP_FX_PACK=<dir from tools/linuxapps/hppack.py> adds usr/share/xfx/{firefox.tar.partNNN (gz <= 3.9 MB each, from HP_FX_PACK/parts or packsplit.py),firefox.manifest,user.js} to the overlay (HP_ONLY must then list wayd tar xfx);
 #                   the HP needs a root of >= 1 GiB (HP_STICK=1 images since ba9f4ee5), the apply refuses cleanly below 2x the size
 #        HP_LX_PARTS=<dir with NAME.tar.partNNN> adds the Linux app parts as usr/share/lx/ overlay files (each gz <= 3.9 MB, checked)
-#        HP_DEV=1 ships assets/jarvis/rechte-hp-dev.conf (devmode = yes, screenshot = always, input = yes) as /etc/jarvis/permissions.conf;
-#                 without it the HP gets rechte-hp.conf back = dev mode OFF (see docs/DEVMODE.md)
+#        HP_DEV=1 ships assets/jarvis/permissions-hp-dev.conf (devmode = yes, screenshot = always, input = yes) as /etc/jarvis/permissions.conf;
+#                 without it the HP gets permissions-hp.conf back = dev mode OFF (see docs/DEVMODE.md)
 #        HP_SKIP_EXTRAS="/etc/x /usr/share/y/*" removes these staged absolute-path files again (device keeps its own, e.g. personal /etc/jarvis/permissions.conf)
 #        HP_KEEP_IMAGE=1 keeps the built image dir.  Run directly (not via heavy) when the heavy queue hangs.
 set -euo pipefail
@@ -55,7 +55,7 @@ firnenv_prepare_old_tree "$WT"
 cd "$WT"
 COUNT=$(git rev-list --count HEAD)
 echo "republish-hp: $(git rev-parse --short HEAD) count $COUNT"
-[ -n "${HP_DEV:-}" ] && export JARVIS_CONF=assets/jarvis/rechte-hp-dev.conf && echo "republish-hp: DEV MODE config shipped"
+[ -n "${HP_DEV:-}" ] && export JARVIS_CONF=assets/jarvis/permissions-hp-dev.conf && echo "republish-hp: DEV MODE config shipped"
 IMAGE_ID=hp-feed HP_STICK=1 bash tools/usbimg/build.sh "$IMG" > "$IMG.log" 2>&1 || { tail -20 "$IMG.log"; exit 1; }
 PROGS=()
 EXTRA=$(mktemp -d)
