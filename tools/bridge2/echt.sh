@@ -3,7 +3,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 W=${BRUECKE_W:-/tmp/bruecke-echt}
 ZIEL=${BRUECKE_ZIEL:-https://store.fleitec.com}
-KEY_FILE=${BRUECKE_KEY:-/srv/bruecke/verwalter.key}
+KEY_FILE=${BRUECKE_KEY:-/srv/bruecke/admin.key}
 rm -rf "$W"; mkdir -p "$W"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }

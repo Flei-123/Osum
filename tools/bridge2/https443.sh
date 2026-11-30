@@ -121,7 +121,7 @@ echo "== 5. pair, then jobs over 443 (puls loop) =="
 CODE=""
 [ -n "$HEX" ] && CODE=$(python3 -c "import sys;print(bytes.fromhex(sys.argv[1]).decode())" "$HEX" 2>/dev/null)
 KENN=$(journalctl -u bruecke --since '-5 min' --no-pager 2>/dev/null | grep "Code $CODE" | tail -1 | grep -o 'osum-[0-9a-f]*')
-VKEY=$(cat /srv/bruecke/verwalter.key 2>/dev/null)
+VKEY=$(cat /srv/bruecke/admin.key 2>/dev/null)
 if [ -n "$CODE" ] && [ -n "$KENN" ] && [ -n "$VKEY" ]; then
     VH="X-Bruecke-Verwalter: $VKEY"
     curl -s -H "$VH" -H 'Content-Type: application/json' \
