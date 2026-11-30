@@ -20,12 +20,27 @@ static mut free_clusters: u64 = 0
 static mut total_clusters: u64 = 0
 static mut cluster_bytes: u64 = 0
 static mut fail_code: u64 = 0
+static mut cursor: u64 = 0
+static mut DISK: [u8; 24] = [0 as u8; 24]
 
 const FAIL_OPEN: u64 = 1
 const FAIL_BPB: u64 = 2
 const FAIL_GEOMETRY: u64 = 3
-const FAIL_SKIP: u64 = 4
+const FAIL_SEEK: u64 = 4
 const FAIL_FAT: u64 = 5
+const FAIL_GPT: u64 = 6
+
+const SECTOR: u64 = 512
+const GPT_SIGNATURE: u64 = 0x5452415020494645
+const GPT_HEADER_LBA: u64 = 1
+const GPT_ENTRIES_OFFSET: u64 = 72
+const GPT_ENTRY_COUNT_OFFSET: u64 = 80
+const GPT_ENTRY_SIZE_OFFSET: u64 = 84
+const GPT_ENTRY_START_OFFSET: u64 = 32
+const GPT_MAX_ENTRIES: u64 = 32
+const GPT_ENTRY_MAX_BYTES: u64 = 512
+const ESP_GUID_LO: u64 = 0x11D2F81FC12A7328
+const ESP_GUID_HI: u64 = 0x3BC93EC9A0004BBA
 
 static mut E_FULL_HEAD: [u8; 27] = "ota: boot partition full: \0"
 static mut E_FULL_MID: [u8; 11] = " MB free, \0"
@@ -40,6 +55,7 @@ fn read_full(fd: u64, buf: u64, want: u64) -> bool {
         }
         got = got + r
     }
+    cursor = cursor + want
     return true
 }
 
@@ -57,6 +73,48 @@ fn skip_bytes(fd: u64, count: u64) -> bool {
         left = left - take
     }
     return true
+}
+
+fn seek_to(fd: u64, pos: u64) -> bool {
+    if pos == cursor {
+        return true
+    }
+    if !ulib.bad(ulib.sys(ulib.SYS_SEEK, fd, pos, ulib.SEEK_SET)) {
+        cursor = pos
+        return true
+    }
+    return pos > cursor && skip_bytes(fd, pos - cursor)
+}
+
+fn read_at(fd: u64, pos: u64, buf: u64, want: u64) -> bool {
+    return seek_to(fd, pos) && read_full(fd, buf, want)
+}
+
+fn esp_start(fd: u64) -> u64 {
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    if !read_at(fd, GPT_HEADER_LBA * SECTOR, buf, SECTOR) || regio.read64(buf) != GPT_SIGNATURE {
+        return UNKNOWN
+    }
+    let table: u64 = regio.read64(buf + GPT_ENTRIES_OFFSET) * SECTOR
+    var count: u64 = regio.read32(buf + GPT_ENTRY_COUNT_OFFSET)
+    let size: u64 = regio.read32(buf + GPT_ENTRY_SIZE_OFFSET)
+    if size < 128 || size > GPT_ENTRY_MAX_BYTES || count == 0 {
+        return UNKNOWN
+    }
+    if count > GPT_MAX_ENTRIES {
+        count = GPT_MAX_ENTRIES
+    }
+    var i: u64 = 0
+    while i < count {
+        if !read_at(fd, table + i * size, buf, size) {
+            return UNKNOWN
+        }
+        if regio.read64(buf) == ESP_GUID_LO && regio.read64(buf + 8) == ESP_GUID_HI {
+            return regio.read64(buf + GPT_ENTRY_START_OFFSET) * SECTOR
+        }
+        i = i + 1
+    }
+    return UNKNOWN
 }
 
 fn count_free(fd: u64, fat_bytes: u64) -> u64 {
@@ -108,22 +166,35 @@ fn parse_geometry(buf: u64) -> u64 {
     return reserved * sector
 }
 
+fn disk_of(dev: u64) -> u64 {
+    let out: u64 = (&DISK[0 as usize]) as u64
+    let n: u64 = ulib.strcpy(out, dev)
+    if n > 0 {
+        regio.write8(out + n - 1, 0)
+    }
+    return out
+}
+
 fn scan(dev: u64) -> bool {
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, 0, 0)
+    cursor = 0
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, disk_of(dev), 0, 0)
     if ulib.bad(fd) {
         fail_code = FAIL_OPEN
         return false
     }
     let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
     var free: u64 = UNKNOWN
-    if !read_full(fd, buf, 512) {
+    let base: u64 = esp_start(fd)
+    if base == UNKNOWN {
+        fail_code = FAIL_GPT
+    } else if !read_at(fd, base, buf, SECTOR) {
         fail_code = FAIL_BPB
     } else {
         let fat_at: u64 = parse_geometry(buf)
         if fat_at == UNKNOWN {
             fail_code = FAIL_GEOMETRY
-        } else if !skip_bytes(fd, fat_at - 512) {
-            fail_code = FAIL_SKIP
+        } else if !seek_to(fd, base + fat_at) {
+            fail_code = FAIL_SEEK
         } else {
             free = count_free(fd, (total_clusters + FIRST_DATA_CLUSTER) * 4)
             if free == UNKNOWN {
