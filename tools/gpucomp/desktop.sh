@@ -52,7 +52,7 @@ cpu_us() {
     grep -a '^wmd: cycle ' "$1" | tr ' ' '\n' | awk -F= '$1 == "compose_us" { v[++n] = $2 } END { if (n == 0) { print 0; exit } for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (v[j] < v[i]) { t = v[i]; v[i] = v[j]; v[j] = t } print v[int((n + 1) / 2)] }'
 }
 
-echo "== 1. the desktop with wmd composing the client areas on the virgl GPU and judging them against the kernel's picture =="
+echo "== 1. the desktop with wmd composing the client areas on the virgl GPU and judging them against wmd's own software composition =="
 run gl "wmdgpu"
 S="$D/gl/serial.txt"
 grep -a '^wmd: gpu open\|^wmd: ready' "$S" | head -3 | sed 's/^/        /'
@@ -64,7 +64,7 @@ echo "        gpu cycles=$N max layers=$LM largest judged area=$CM judged sum=$C
 [ "${N:-0}" -ge 5 ] && ok "$N stable cycles composed on the GPU" || bad "only ${N:-0} GPU cycles"
 [ "${LM:-0}" -ge 2 ] && ok "up to $LM window layers drawn as textured quads from the clients' shared buffers" || bad "only ${LM:-0} layers"
 [ "${CM:-0}" -ge 5000 ] && ok "the largest judged area: $CM pixels (client interiors below the caption band, opaque pixels only)" || bad "the largest judged area is only ${CM:-0} pixels"
-[ "${CS:-0}" -gt 0 ] && [ "${DS:-1}" = 0 ] && ok "$CS pixels judged over all cycles, 0 differ between the GPU picture and the kernel's picture" || bad "differing pixels: ${DS:-?} of ${CS:-0}"
+[ "${CS:-0}" -gt 0 ] && [ "${DS:-1}" = 0 ] && ok "$CS pixels judged over all cycles, 0 differ between the GPU picture and wmd's software composition" || bad "differing pixels: ${DS:-?} of ${CS:-0}"
 
 echo "== 2. control wmdgpunoup: the first layer is never uploaded -> the judge must see it =="
 run noup "wmdgpu wmdgpunoup"
