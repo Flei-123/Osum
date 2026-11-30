@@ -4,7 +4,7 @@ Osum is an operating system kernel for x86-64, written from scratch in
 [Firn](https://github.com/Flei-123/Firn), with no Rust, C or external
 library in the kernel itself. The repository also contains the userland, the
 desktop and the tools that build a bootable system from it. That system is
-called **XoffiOS**; the kernel is called `osum` in every edition.
+called **OrientOS**; the kernel is called `osum` in every edition.
 
 The product name is not hard-coded: it is set through the brand files
 (`marke.conf`, overridable at build time), so a differently named edition
