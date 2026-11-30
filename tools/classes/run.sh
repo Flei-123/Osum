@@ -58,11 +58,11 @@ for fn in tx_frame_on rx_take_on poll_on present_on ready_on init_dispatch link_
     num "netdev.$fn calls the table through a pointer (indirect call)" \
         "$(objdump -d --no-show-raw-insn --disassemble=_F0.netdev__$fn "$D/k0.img.elf" 2>/dev/null | grep -c 'call.*\*')" ge 1
 done
-for chip in r8169 e1000 virtio usbnet wlan_net; do
+for chip in r8169 e1000 virtio usbnet wlan_net pcnet; do
     num "netdev.fi has no direct $chip operation call left" \
         "$(grep -cE "\b$chip\.[a-z_0-9]+_on\(" kernel/net/netdev.fi)" eq 0
 done
-for cls in r8169 e1000 virtio usbnet wlan; do
+for cls in r8169 e1000 virtio usbnet wlan pcnet; do
     num "ethreg registers the ${cls}_class table" "$(grep -c "${cls}_class.ops()" kernel/drv/net/ethreg.fi)" eq 1
 done
 num "netdev.fi has no per-kind chain on KIND_E1000 / KIND_VIRTIO left in the operation set" \
@@ -86,6 +86,10 @@ runvm e1k "nic" "${NETDEV[@]}" -device e1000,netdev=n0,mac=52:54:00:aa:bb:cc
 runvm e1knc "nic noclass" "${NETDEV[@]}" -device e1000,netdev=n0,mac=52:54:00:aa:bb:cc
 runvm vio "nic" "${NETDEV[@]}" -device virtio-net-pci,netdev=n0,mac=52:54:00:aa:bb:cc
 runvm vionc "nic noclass" "${NETDEV[@]}" -device virtio-net-pci,netdev=n0,mac=52:54:00:aa:bb:cc
+runvm e1ke "nic" "${NETDEV[@]}" -device e1000e,netdev=n0,mac=52:54:00:aa:bb:cc
+runvm e1kenc "nic noclass" "${NETDEV[@]}" -device e1000e,netdev=n0,mac=52:54:00:aa:bb:cc
+runvm pcn "nic" "${NETDEV[@]}" -device pcnet,netdev=n0,mac=52:54:00:aa:bb:cc
+runvm pcnnc "nic noclass" "${NETDEV[@]}" -device pcnet,netdev=n0,mac=52:54:00:aa:bb:cc
 runvm usbn "nic usbpoll" "${NETDEV[@]}" -device usb-net,netdev=n0,mac=52:54:00:aa:bb:cc
 runvm usbnc "nic usbpoll noclass" "${NETDEV[@]}" -device usb-net,netdev=n0,mac=52:54:00:aa:bb:cc
 runvm nonic "nic" -nic none
@@ -114,6 +118,15 @@ has "$D/e1k.klar" "netdev: c0=e1000" "e1000 NIC: netdev picked e1000"
 has "$D/e1k.klar" "r8169 pci 10ec:*/0200 found=0 state=absent" "e1000 NIC: r8169 row absent"
 has "$D/e1knc.klar" "e1000 pci 8086:*/0200 found=1 state=failed err=init failed class=net-eth" "e1000 noclass: row failed with its reason"
 hasnot "$D/e1knc.klar" "# class-calls net-eth" "e1000 noclass: no dispatch counted"
+has "$D/e1ke.klar" "e1000 pci 8086:*/0200 found=1 state=bound err=- class=net-eth" "e1000e NIC (82574): e1000 row bound, class=net-eth"
+num "e1000e NIC: class-calls net-eth counted" "$(grep -aoE '^# class-calls net-eth=[0-9]+' "$D/e1ke.klar" | tail -1 | cut -d= -f2)" ge 5
+has "$D/e1kenc.klar" "e1000 pci 8086:*/0200 found=1 state=failed err=init failed class=net-eth" "e1000e noclass: row failed with its reason"
+hasnot "$D/e1kenc.klar" "# class-calls net-eth" "e1000e noclass: no dispatch counted"
+has "$D/pcn.klar" "pcnet pci 1022:2000/0200 found=1 state=bound err=- class=net-eth" "pcnet NIC: row bound, class=net-eth"
+has "$D/pcn.klar" "netdev: c0=pcnet" "pcnet NIC: netdev picked pcnet"
+num "pcnet NIC: class-calls net-eth counted" "$(grep -aoE '^# class-calls net-eth=[0-9]+' "$D/pcn.klar" | tail -1 | cut -d= -f2)" ge 5
+has "$D/pcnnc.klar" "pcnet pci 1022:2000/0200 found=1 state=failed err=init failed class=net-eth" "pcnet noclass: row failed with its reason"
+hasnot "$D/pcnnc.klar" "# class-calls net-eth" "pcnet noclass: no dispatch counted"
 has "$D/vio.klar" "virtio-net pci 1af4:*/0200 found=1 state=bound err=- class=net-eth" "virtio NIC: row bound, class=net-eth"
 has "$D/vio.klar" "netdev: c0=virtio-net" "virtio NIC: netdev picked virtio-net"
 num "virtio NIC: class-calls net-eth counted" "$(grep -aoE '^# class-calls net-eth=[0-9]+' "$D/vio.klar" | tail -1 | cut -d= -f2)" ge 5
@@ -189,7 +202,7 @@ num "badclass: replies with the transmit hook swapped" "$got" eq 0
 has "$D/ping-bad.txt" "netdev: c0=r8169" "badclass: the card was still found"
 got=$(ping_run none "noclass")
 num "noclass: replies without a table" "$got" eq 0
-for pair in e1000:e1000 virtio-net-pci:virtio-net; do
+for pair in e1000:e1000 e1000e:e1000 virtio-net-pci:virtio-net pcnet:pcnet; do
     model=${pair%%:*}; kname=${pair##*:}
     got=$(ping_run "g-$kname" "" "$model")
     num "$kname: ping -c 20 replies through the table" "$got" ge 19
@@ -212,7 +225,7 @@ if [ -s "$D/k1.img" ]; then
     runvm usbmut "nic usbpoll" "${NETDEV[@]}" -device usb-net,netdev=n0,mac=52:54:00:aa:bb:cc
     num "mutated kernel: tray link state is down (counter-proof)" "$(grep -a '^netmeter: start' "$D/usbmut.klar" | grep -aoE 'link=[0-9]+' | tail -1 | cut -d= -f2)" eq 0
 fi
-for sub in block devices; do
+for sub in block devices throughput; do
     echo "== sub-gate classes/$sub =="
     bash "tools/classes/$sub.sh" || bad "classes/$sub.sh failed"
 done

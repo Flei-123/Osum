@@ -49,6 +49,7 @@ import lib.chipname
 import drv.net.virtio
 import drv.net.e1000
 import drv.net.r8169
+import drv.net.pcnet
 import drv.net.netclass
 import drv.net.ethreg
 import drv.net.usbnet
@@ -57,7 +58,7 @@ import net.upstat
 
 export {
     resume_cards, kill_cards, probe, late_usb, kind_on, print_kind, MAX_CARDS,
-    KIND_NONE, KIND_VIRTIO, KIND_E1000, KIND_R8169, KIND_I219, KIND_USBNET, KIND_WLAN, wlan_late, uplink, uplink_prefer, uplink_kind, uplink_refresh, uplink_gen, card_of_kind, alt_alive, alive,
+    KIND_NONE, KIND_VIRTIO, KIND_E1000, KIND_R8169, KIND_I219, KIND_USBNET, KIND_WLAN, KIND_PCNET, wlan_late, uplink, uplink_prefer, uplink_kind, uplink_refresh, uplink_gen, card_of_kind, alt_alive, alive,
     sync_cards, usb_rearm, house_idle, probed, SYNC_NONE, SYNC_ADDED, SYNC_REMOVED,
     MAX_CARDS, IRQ_CARDS, polled_on,
     driver_for, reason_for, print_table, selftest, print_inventory,
@@ -104,6 +105,7 @@ const KIND_E1000: u64 = ethreg.KIND_E1000
 const KIND_R8169: u64 = ethreg.KIND_R8169
 const KIND_WLAN: u64 = ethreg.KIND_WLAN // W-WLAN11: Intel WLAN wlan0 (kernel/net/wlan_net.fi, ring buffers pumped by the K_WLAN task)
 const KIND_USBNET: u64 = ethreg.KIND_USBNET // L-015: USB CDC-ECM function (kernel/drv/net/usbnet.fi)
+const KIND_PCNET: u64 = ethreg.KIND_PCNET
 const KIND_I219: u64 = ethreg.KIND_I219 // Runde RTL: kernel/e1000.fi, PCH-Zweig
 
 const WHY_UNKNOWN: u64 = 0
@@ -187,7 +189,7 @@ fn watch_edges(state: u64) {
 }
 
 fn is_pci_kind(k: u64) -> bool {
-    return k == KIND_VIRTIO || k == KIND_E1000 || k == KIND_I219 || k == KIND_R8169
+    return k == KIND_VIRTIO || k == KIND_E1000 || k == KIND_I219 || k == KIND_R8169 || k == KIND_PCNET
 }
 
 fn first_alive(state: u64, tier: u64, strict: bool) -> u64 {
@@ -347,6 +349,11 @@ fn print_kind(k: u64) {
     var s_none: [u8; 5] = "none\0"
     var s_usb: [u8; 7] = "usbnet\0"
     var s_wlan: [u8; 5] = "wlan\0"
+    var s_pcnet: [u8; 6] = "pcnet\0"
+    if k == KIND_PCNET {
+        serial.puts((&s_pcnet[0]) as u64)
+        return
+    }
     if k == KIND_USBNET {
         serial.puts((&s_usb[0]) as u64)
         return
@@ -401,6 +408,7 @@ fn probe(state: u64) {
     var virtio_units: u64 = 0
     var e1000_units: u64 = 0
     var r8169_units: u64 = 0
+    var pcnet_units: u64 = 0
     while i < n {
         if pci.get(state, i, pci.E_CLASS) == CLASS_NET {
             if pci.get(state, i, pci.E_SUBCLASS) == SUB_ETHERNET {
@@ -418,6 +426,9 @@ fn probe(state: u64) {
                 if k == KIND_R8169 {
                     unit = r8169_units
                 }
+                if k == KIND_PCNET {
+                    unit = pcnet_units
+                }
                 if k == KIND_NONE {
                     note_unsupported(state, ven, dev, reason_for(ven, dev, rev))
                 } else {
@@ -433,6 +444,9 @@ fn probe(state: u64) {
                         if k == KIND_R8169 && unit >= r8169.MAX_UNITS {
                             room = false
                         }
+                        if k == KIND_PCNET && unit >= pcnet.MAX_UNITS {
+                            room = false
+                        }
                         if room {
                             kstate.set(state, sc(cards, S_KIND), k)
                             kstate.set(state, sc(cards, S_UNIT), unit)
@@ -446,6 +460,9 @@ fn probe(state: u64) {
                             }
                             if k == KIND_R8169 {
                                 r8169_units = r8169_units + 1
+                            }
+                            if k == KIND_PCNET {
+                                pcnet_units = pcnet_units + 1
                             }
                         }
                     }
@@ -518,6 +535,12 @@ fn driver_for(ven: u64, dev: u64, rev: u64) -> u64 {
                 return KIND_NONE
             }
             return KIND_R8169
+        }
+        return KIND_NONE
+    }
+    if ven == pcnet.VENDOR_AMD {
+        if pcnet.supports(dev) {
+            return KIND_PCNET
         }
         return KIND_NONE
     }
@@ -671,6 +694,7 @@ fn print_table(state: u64) {
     tab_line(0x8086, 0x15B7, 0x00) // I219-LM
     tab_line(0x8086, 0x15B8, 0x00) // I219-V
     tab_line(0x8086, 0x0D4E, 0x00) // I219-LM, Tiger Lake
+    tab_line(0x1022, 0x2000, 0x10) // PCnet-PCI II -- QEMU -device pcnet, VirtualBox
     tab_line(0x10EC, 0x8139, 0x20) // RTL8139C+ -- mit C+-Modus
     tab_line(0x10EC, 0x8139, 0x10)
     tab_line(0x10EC, 0x8168, 0x00) // RTL8168/8111
@@ -923,6 +947,9 @@ fn registry_row(k: u64) -> u64 {
     }
     if k == KIND_R8169 {
         return drvreg.D_R8169
+    }
+    if k == KIND_PCNET {
+        return drvreg.D_PCNET
     }
     if k == KIND_USBNET {
         return drvreg.D_USB_NET
