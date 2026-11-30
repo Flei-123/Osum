@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 SCAN="python3 -I $ROOT/tools/brandcheck/scan.py"
-PATTERN='orientos|xoffi|orient os'
+PATTERN='orientos|xoffi|orient os|store.fleitec.com/osum|osum.fleitec.com'
 MODE=${1:-all}
 PASS=0
 FAIL=0

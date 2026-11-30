@@ -59,7 +59,7 @@ desk() {
     local img="${NMI_IMG:-}"
     if [ -z "$img" ]; then
         IMAGE_ID=nmigate bash tools/usbimg/build.sh "$D/img" > "$D/img.txt" 2>&1
-        img="$D/img/xoffios-usb.img"
+        img="$D/img/$(python3 -I tools/lib/brand.py DATEI)-usb.img"
     fi
     [ -f "$img" ] && NMI_SMP=4 bash tools/nmi/desktop.sh "$img" "$D/desk.klar" "${NMI_DESK_S:-60}"
 }

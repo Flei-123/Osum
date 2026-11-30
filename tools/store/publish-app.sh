@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/brand-env.sh
 ROOT=$(pwd)
 
 usage() {
     echo "usage: bash tools/store/publish-app.sh <app> [--rev N] [--abi N] [--probe] [--dry]"
     echo "  builds /bin/<app>, adds it as a signed sysapp revision to the live system feed (kernel line untouched)"
-    echo "  env: FEED_DIR (default /srv/store/osum) FEED_URL (default https://store.fleitec.com/osum) CHANNEL (default dev)"
+    echo "  env: FEED_DIR (default /srv/store/osum) FEED_URL (default: FEED of marke.conf) CHANNEL (default dev)"
     exit 2
 }
 
@@ -25,7 +26,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 FEED_DIR=${FEED_DIR:-/srv/store/osum}
-FEED_URL=${FEED_URL:-https://store.fleitec.com/osum}
+FEED_URL=${FEED_URL:-$MARKE_FEED}
 CHANNEL=${CHANNEL:-dev}
 BUNDLE=${BUNDLE:-/root/.secrets/osum-ota-bund.json}
 PASS_FILE=${PASS_FILE:-/root/.secrets/osum-ota-pass.txt}

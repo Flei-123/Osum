@@ -7,6 +7,7 @@
 #        FEED_URL (default https://store.fleitec.com/osum)  HEAVY_TIMELIMIT (default 90)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/brand-env.sh
 DRY=""
 NOTES=""
 for a in "$@"; do
@@ -21,7 +22,7 @@ export HP_REF=${HP_REF:-origin/main}
 export HP_SKIP_EXTRAS="/etc/jarvis/permissions.conf ${HP_SKIP_EXTRAS:-}"
 unset FEED_ROOT HP_DEV
 export HEAVY_TIMELIMIT=${HEAVY_TIMELIMIT:-90}
-FEED_URL=${FEED_URL:-https://store.fleitec.com/osum}
+FEED_URL=${FEED_URL:-$MARKE_FEED}
 MIN_BASE_PROGRAMS=100
 fail() { echo "publish-dev: $*" >&2; exit 1; }
 read -r -a BASES <<< "$HP_BASE"

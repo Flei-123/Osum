@@ -4,13 +4,14 @@
 #
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/brand-env.sh
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 OUT=${1:-/tmp/laden}
 . "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/tools/lib/lock.sh" && osum_sperre "$OUT"   # A-024
 BLOCKS=${LADEN_BLOCKS:-262144}          # 512-Oktett-Bloecke -> 128 MiB
 BOESE=${BOESE:-/root/ota-avx-nach/boese}
-QUELLE=${LADEN_QUELLE:-https://store.fleitec.com/osum/aktuell}
+QUELLE=${LADEN_QUELLE:-$MARKE_FEED/aktuell}
 PUB=${LADEN_PUB:-$OUT/schluessel.pub}
 if [ -z "${LADEN_PUB:-}" ] && [ ! -s "$PUB" ] \
    && [ -s "${STORE_DIR:-/srv/store}/osum/aktuell/schluessel.pub" ]; then

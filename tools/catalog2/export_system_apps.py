@@ -5,6 +5,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import brand  # noqa: E402
+
 ICON_SIZES = (72, 44, 64)
 UNLISTED = {"installer", "welcome", "launcher", "run", "osk", "widgets"}
 CATEGORIES = {
@@ -47,7 +50,7 @@ def export(root, out):
         app_id = info.get("id") or "com.fleitec." + short
         apps[app_id] = {
             "short": short,
-            "name": info.get("name", short).replace("{{PRODUCT}}", "OrientOS"),
+            "name": info.get("name", short).replace("{{PRODUCT}}", brand.PRODUKT),
             "summary": info.get("info", ""),
             "developer": info.get("author", "Fleitec"),
             "license": info.get("license", ""),

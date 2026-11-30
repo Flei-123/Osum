@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-PATTERN = re.compile(r"orientos|xoffi|orient\s?os", re.IGNORECASE)
+PATTERN = re.compile(r"orientos|xoffi|orient\s?os|store\.fleitec\.com/osum|osum\.fleitec\.com", re.IGNORECASE)
 SCAN_TOP = ["kernel", "lib", "locale", "assets", "etc", "pakete", "pkg", "sdk", "module",
             "wasm-module", "bench", "tests", "tools", "pruef", "test.sh", "marke.conf"]
 SKIP_SUFFIX = (".md", ".png", ".ppm", ".img", ".xz", ".gz", ".bin", ".ttf", ".otf", ".woff", ".woff2", ".ico", ".jpg", ".pdf", ".osp")
