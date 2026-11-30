@@ -61,7 +61,7 @@ def after(evs, marker, wanted):
 def listing_blocks(evs):
     blocks = []
     for i, e in enumerate(evs):
-        if e == "sel none":
+        if e == "sel none" and i + 1 < len(evs) and evs[i + 1].startswith("class "):
             block = []
             for x in evs[i + 1 :]:
                 if x.startswith("title="):
@@ -88,8 +88,12 @@ def scene_main(evs):
     verdict("detail_class", "detail Class: Ethernet controller" in evs, str([e for e in evs if e.startswith("detail Class")]))
     verdict("detail_location", any(e.startswith("detail Location: PCI slot ") for e in evs))
     verdict("builtin_buttons_disabled", after(evs, "sel 8086:100e", "buttons bind=0 release=0 store=0"))
+    verdict("select_unknown_acpi", "sel QEMU0002" in evs)
+    verdict("unbound_buttons_enabled", after(evs, "sel QEMU0002", "buttons bind=1 release=0 store=1"))
     verdict("select_edu", "sel 1234:11e8" in evs)
-    verdict("unbound_buttons_enabled", after(evs, "sel 1234:11e8", "buttons bind=1 release=0 store=1"))
+    verdict("store_buttons_release", after(evs, "sel 1234:11e8", "buttons bind=0 release=1 store=0"))
+    verdict("release_ok", "action release result=0" in evs, str([e for e in evs if e.startswith("action")]))
+    verdict("released_buttons_bind", after(evs, "action release result=0", "buttons bind=1 release=0 store=1"))
     verdict("bind_ok", "action bind result=0" in evs, str([e for e in evs if e.startswith("action")]))
     edu = last_rows(evs, "1234:11e8")
     verdict("edu_bound_from_store", edu is not None and edu["src"] == 2 and edu["drv"] != "none", str(edu))
