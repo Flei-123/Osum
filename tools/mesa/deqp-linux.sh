@@ -17,7 +17,8 @@ cp -al "$FXROOT" "$T/root" && cp -a --remove-destination "$PKG/root/." "$T/root/
 cp "$GROUPS_FILE" "$T/root/etc/deqp-groups.txt"
 cp "${GUEST_SCRIPT:-tools/mesa/guest-deqp.sh}" "$T/root/etc/fx-deqp.sh"
 mke2fs -q -t ext4 -d "$T/root" -L fxroot "$T/fx.ext4" ${DEQP_LINUX_IMAGE_MB:-1400}M || { echo "DEQPLINUX: mke2fs failed"; exit 1; }
-if ! debugfs -R "stat /usr/bin/linit-gpu" "$LIN/debroot.ext4" > /dev/null 2>&1; then
+if ! debugfs -R "cat /usr/bin/linit-gpu" "$LIN/debroot.ext4" 2>/dev/null | cmp -s - tools/mesa/linit-gpu.sh; then
+    printf "rm /usr/bin/linit-gpu\n" | debugfs -w -f - "$LIN/debroot.ext4" > /dev/null 2>&1
     printf 'write %s /usr/bin/linit-gpu\nset_inode_field /usr/bin/linit-gpu mode 0100755\n' "$PWD/tools/mesa/linit-gpu.sh" | debugfs -w -f - "$LIN/debroot.ext4" > "$OUT/debugfs.log" 2>&1
 fi
 Xvfb -displayfd 3 -screen 0 1280x1024x24 -nolisten tcp 3>"$T/xdisplay" > /dev/null 2>&1 &

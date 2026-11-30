@@ -4,7 +4,8 @@ import sys
 
 GROUP = re.compile(r"^DEQPG (\S+) rc=(-?\d+) (.*)$")
 FAIL = re.compile(r"^DEQPF (\S+) (\S+)")
-KEYS = ("started", "pass", "fail", "notsupported", "qualitywarning", "compatwarning", "crash", "internalerror", "timeout", "resourceerror")
+TIMEOUT_RC = 143
+KEYS = ("started", "pass", "fail", "notsupported", "qualitywarning", "compatwarning", "crash", "cut", "internalerror", "timeout", "resourceerror")
 
 
 def parse(path):
@@ -18,6 +19,9 @@ def parse(path):
                 values = dict(item.split("=") for item in match.group(3).split())
                 groups[match.group(1)] = {key: int(values.get(key, 0) or 0) for key in KEYS}
                 groups[match.group(1)]["rc"] = int(match.group(2))
+                if groups[match.group(1)]["rc"] == TIMEOUT_RC and groups[match.group(1)]["crash"]:
+                    groups[match.group(1)]["cut"] += groups[match.group(1)]["crash"]
+                    groups[match.group(1)]["crash"] = 0
                 continue
             match = FAIL.match(line)
             if match:

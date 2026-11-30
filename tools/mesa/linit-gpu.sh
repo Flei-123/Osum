@@ -9,6 +9,7 @@ mkdir -p /mnt
 FXL=$(sed "s/.*fxl=\([a-z]*\).*/\1/" /proc/cmdline); mount -L $FXL /mnt
 mount --bind /proc /mnt/proc
 mount --bind /dev /mnt/dev
+mount --bind /sys /mnt/sys
 mount -t tmpfs tmp /mnt/tmp
 mkdir -p /mnt/dev/shm
 mount -t tmpfs shm /mnt/dev/shm

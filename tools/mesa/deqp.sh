@@ -33,7 +33,7 @@ env DISPLAY="$DISPLAY" KERNEL="$KERNEL" EXTRA="$EXTRA" \
     KARGS="osum vfs gfx nokbd nosched noproc nofs fremdtrace" \
     QEMU_EXTRA="-vga none -device virtio-vga-gl -display gtk,gl=on" \
     TMO=${DEQP_TMO:-3300} BLOCKS=${DEQP_BLOCKS:-1000000} INODES=${DEQP_INODES:-8192} \
-    /root/jarvis/bin/heavy bash tools/linuxapps/run.sh "$WD" tools/mesa/guest-deqp.sh "$OUT" > "$OUT/run.log" 2>&1
+    /root/jarvis/bin/heavy bash tools/linuxapps/run.sh "$WD" "${GUEST_SCRIPT:-tools/mesa/guest-deqp.sh}" "$OUT" > "$OUT/run.log" 2>&1
 S=$OUT/ser.clean
 python3 -I tools/mesa/deqpcheck.py "$S" "$BASELINE" > "$T/verdict.txt" 2>&1
 cat "$T/verdict.txt"
