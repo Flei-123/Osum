@@ -188,9 +188,9 @@ def eine_verbindung(a, ctx, lauscher, say, auftraege, runde):
             for n in range(abs(a.kopplung_web)):
                 d.sende(["pairing-needed", wire_code])
                 f, _ = d.nachricht()
-                say("KOPPLUNG-WEB", n + 1, " ".join(f[:1]))
+                say("PAIRING-WEB", n + 1, " ".join(f[:1]))
                 if f[0] != "hello":
-                    say("KOPPLUNG-WEB-WRONG", f[0])
+                    say("PAIRING-WEB-WRONG", f[0])
                     return 1
             if a.kopplung_web < 0:
                 say("PAIRING-WEB-END without approval")
@@ -204,7 +204,7 @@ def eine_verbindung(a, ctx, lauscher, say, auftraege, runde):
                 say("PAIRING-REJECTED")
                 return 0
             if f[0] != "pair" or f[1] != wire_code:
-                say("KOPPLUNG-WRONG")
+                say("PAIRING-WRONG")
                 return 1
         d.sende(["welcome"])
         say("ANGEMELDET")

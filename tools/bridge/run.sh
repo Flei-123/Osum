@@ -468,7 +468,7 @@ wire_down
 hat "$TMPD/rw1.txt" "PAIRING CODE $CODE" "web: der Code wird am Geraet gezeigt"
 hat "$TMPD/rw1.txt" "web UI" "web: mit dem Hinweis auf die Weboberflaeche"
 hat_nicht "$TMPD/rw1.txt" "jarvisctl pair $CODE" "web: kein lokales Bestaetigen verlangt"
-hat "$TMPD/gw1.log" "KOPPLUNG-WEB 3 hello" "web: das Geraet fragt alle paar Sekunden neu (3 Anfragen)"
+hat "$TMPD/gw1.log" "PAIRING-WEB 3 hello" "web: das Geraet fragt alle paar Sekunden neu (3 Anfragen)"
 hat "$TMPD/gw1.log" "ANGEMELDET" "web: nach der Freigabe im Web ist es angemeldet"
 hat "$TMPD/rw1.txt" "pairing: ok" "web: /var/jarvis/state sagt ok"
 echo "   -- display while the device waits"
@@ -487,7 +487,7 @@ gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/gw3.log" --kopplung "$CODE" --ko
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 30000;exit" "$TMPD/rw3.txt" 150
 gegenstelle_aus
 wire_down
-hat "$TMPD/gw3.log" "KOPPLUNG-WEB-FALSCH" "device: das Geraet wartet nicht auf das Web, es lehnt ab"
+hat "$TMPD/gw3.log" "PAIRING-WEB-WRONG" "device: das Geraet wartet nicht auf das Web, es lehnt ab"
 hat_nicht "$TMPD/gw3.log" "ANGEMELDET" "device: keine Sitzung ohne lokale Bestaetigung"
 
 # =====================================================================

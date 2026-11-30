@@ -111,9 +111,9 @@ fi
 
 echo "== 4. and what the service says about it =="
 journalctl -u bruecke --since '-3 min' --no-pager 2>/dev/null \
-    | grep -iE 'KOPPLUNG NOETIG|ANGEMELDET|ABGELEHNT' | tail -5 | sed 's/^/        /'
+    | grep -iE 'PAIRING NEEDED|LOGGED IN|REJECTED' | tail -5 | sed 's/^/        /'
 journalctl -u bruecke --since '-3 min' --no-pager 2>/dev/null \
-    | grep -qi 'KOPPLUNG NOETIG' \
+    | grep -qi 'PAIRING NEEDED' \
     && ok "the service issued a PAIRING CODE" \
     || bad "nothing in the log of the service"
 
