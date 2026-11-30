@@ -37,7 +37,7 @@ Decision for roadmap r713 (own driver vs Mesa): **both, in order.** Own native d
 
 | Stage | What | Gate (new unless noted) and metric | Effort |
 |---|---|---|---|
-| **S0** done | virgl composition in the kernel behind word `vgpu3dcomp`: 4 layers (2 opaque, 2 alpha), 24 frames of a moving window, textured quads + blend state, readback == CPU reference | `tools/vgpu3d/comp.sh` **17/0** incl. 3 counter-proofs; A/B in section 5 | done |
+| **S0** done | virgl composition in the kernel behind word `vgpu3dcomp`: 4 layers (2 opaque, 2 alpha), 24 frames of a moving window, textured quads + blend state, readback == CPU reference | `tools/vgpu3d/comp.sh` **19/0** incl. 3 counter-proofs; A/B in section 5 | done |
 | **S1a** | virtio-gpu uAPI in our DRM render node: RESOURCE_CREATE, TRANSFER_*, EXECBUFFER (virgl command stream from ring 3), WAIT, fences; backing = shm pages (scatter list) | `tools/drm/virtgpu.sh`: ioctl-level test in musl C; draw list == `vgpu3dcomp` result; counter-proof: bad resource id refused, closed fd reaps resources | 4-6 pw |
 | **S1b** | `wmd` composes through the render node (word `wmdgpu`, default off): window buffers = virgl resources, per frame one EXECBUFFER, scan-out = 3D resource | `tools/comp/gpucomp.sh`: desktop scene screenshot == CPU path (<= 2/channel, no blur), A/B guest cycles per frame while dragging a window **<= 1/10** of the CPU path, counter-proof `nogpucomp` | 3-4 pw |
 | **S1c** | Intel BCS opaque-blit offload for window interiors (BCS has no alpha blend **[memory]**; translucent chrome stays CPU). Needs r27/r433: one pixel proven on the HP first | `tools/intelgpu/hpselftest.sh` `blit_status 7`; HP A/B: CPU % while dragging (r806) | 3-4 pw + HP time |
@@ -66,15 +66,17 @@ Order: S1a -> S1b -> S2 -> S3a -> S4(virgl) on QEMU; in parallel the HP line S1c
 
 Scene: 512x256 target, 4 layers (opaque background, opaque window, translucent window alpha 160, window with alpha ramp), one window moves 4 px per frame for 24 frames, damage = old + new rectangle. QEMU 7.2.22 `virtio-gpu-gl-pci`, host GL = Mesa llvmpipe under Xvfb (CPU), KVM, 1 vCPU. Cycles are TSC cycles per frame.
 
-| Quantity | Value |
+| Quantity (TSC cycles per frame) | Value |
 |---|---|
 | GPU result vs CPU reference after 24 frames | 131072 pixels, **0 above tolerance 2**, max channel diff 2 (host blend rounding) |
-| CPU path: compose damage rectangle in the guest | ~6.3-7.6 M cycles |
-| GPU path: guest CPU builds the draw list | ~16 k cycles (**~390x less**) |
-| GPU path: unfenced submit, round trip to QEMU | ~340 k cycles |
-| GPU path: fenced frame (waits for the host to finish) | ~22-29 M cycles |
+| CPU path: compose the damage rectangle in the guest | ~6.3-7.6 M |
+| GPU path: guest CPU builds the draw list | ~16-20 k (**~350-440x less guest CPU**) |
+| GPU path: unfenced submit, round trip to QEMU | ~340-440 k |
+| GPU path: synced frame (submit + 1x1 readback, the host has really finished) | **~1.1 M** (about 6x faster than the CPU path, although the host GL is software llvmpipe) |
+| GPU path: fenced frame | ~22 M (constant: QEMU retires non-empty fences from a ~10 ms timer) |
+| Empty fenced submit | ~85-105 k (so the 22 M is polling, not rendering) |
 
-Reading: the GPU path removes almost all **guest CPU** work, which is what matters when the guest shares cores with Firefox. Wall time per fenced frame is **worse** here: the host GL is llvmpipe (software) and QEMU completes fences from a timer **[memory: 10 ms poll]**, so these numbers say nothing about a real GPU host. The CPU baseline is a straightforward scalar Firn loop plus `rep movs` for opaque rows, not the tuned `wm.fi` row routines; the real gain against `wm.fi` will be smaller. Real-GPU wall time must be measured on a dev machine with a GPU (S1b gate runs on any host with GL).
+Reading: the GPU path removes almost all **guest CPU** work and is also faster in wall time to completion (synced), even with a CPU-based host GL; real GPU hosts must be measured on a dev machine (S1b gate runs on any host with GL). A client must not wait on a fence per frame in QEMU (10 ms quantum): S1b needs asynchronous fences or a poll-free completion (readback sync or fence callback). The CPU baseline is a straightforward scalar Firn loop plus `rep movs` for opaque rows, not the tuned `wm.fi` row routines, so the gain against `wm.fi` will be smaller.
 
 **Finding:** virglrenderer 0.10.4 **ignores the `alpha_blend` flag of `VIRGL_CCMD_BLIT`**: layers blitted with the flag came out as plain copies (pixel = source, alpha 0xA0 kept) with and without scissor. Alpha composition therefore uses draw calls (textured quad, blend state SRC_ALPHA/INV_SRC_ALPHA), which is also what Mesa-virgl will emit in S3a. Opaque layers could use blits.
 

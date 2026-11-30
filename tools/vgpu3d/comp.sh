@@ -64,9 +64,12 @@ for p in "x=10 y=10" "x=60 y=60" "x=270 y=100" "x=350 y=180" "x=440 y=200"; do
     G=$(echo "$L" | sed -n 's/.*gpu=\(0x[0-9a-f]*\).*/\1/p'); C=$(echo "$L" | sed -n 's/.*cpu=\(0x[0-9a-f]*\).*/\1/p')
     [ -n "$G" ] && [ "${G:0:4}" = "${C:0:4}" ] && ok "sample ($p) gpu=$G cpu=$C" || bad "sample ($p) missing or alpha channel differs (gpu=${G:-none} cpu=${C:-none})"
 done
-CPU=$(field gl "cpu cyc="); BLD=$(field gl "build cyc="); SUB=$(field gl "submit cyc="); FEN=$(field gl "fenced cyc=")
-echo "   cycles per frame: cpu compose=${CPU:-?}  gpu build=${BLD:-?}  gpu submit=${SUB:-?}  gpu fenced=${FEN:-?}"
+CPU=$(field gl "cpu cyc="); BLD=$(field gl "build cyc="); SUB=$(field gl "submit cyc="); FEN=$(field gl "fenced cyc="); EMP=$(field gl "empty cyc="); SYN=$(field gl "synced cyc=")
+echo "   cycles per frame: cpu compose=${CPU:-?}  gpu build=${BLD:-?}  gpu submit=${SUB:-?}  gpu fenced=${FEN:-?}  gpu synced=${SYN:-?}  empty fence=${EMP:-?}"
 [ "${CPU:-0}" -gt 0 ] && [ "${BLD:-0}" -gt 0 ] && [ $(( ${BLD:-1} * 20 )) -lt "${CPU:-0}" ] && ok "guest CPU cost of a GPU frame is below 1/20 of the CPU composition (offload)" || bad "no guest CPU offload (cpu=${CPU:-?} build=${BLD:-?})"
+
+[ "${EMP:-0}" -gt 0 ] 2>/dev/null && ok "an empty fenced submit round trip costs ${EMP} cycles (the ~10 ms of a fenced frame is host fence polling, not rendering)" || bad "empty fenced submit not measured"
+[ "${SYN:-0}" -gt 0 ] && [ "${SYN:-0}" -lt "${CPU:-0}" ] 2>/dev/null && ok "wall time of a GPU frame incl. host completion (synced) ${SYN} < CPU composition ${CPU} cycles" || bad "synced GPU frame not cheaper than the CPU composition (synced=${SYN:-?} cpu=${CPU:-?})"
 
 echo "== control vgpu3dnoblend: alpha layers drawn with the opaque blend state -> must differ from the reference"
 run_case noblend "vgpu3dcomp vgpu3dnoblend" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
@@ -92,4 +95,4 @@ if ! grep -aq "^vgpu: bdf" "$T/off.txt"; then bad "control: virtio-gpu did not c
 elif grep -aq "^vgpu3d: comp" "$T/off.txt"; then bad "control: comp lines without the word"
 else ok "control: word absent -> no vgpu3d comp output"; fi
 
-summary_emit "$pass" "$fail" 17
+summary_emit "$pass" "$fail" 19
