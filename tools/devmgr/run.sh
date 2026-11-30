@@ -56,6 +56,7 @@ scene() {
 }
 
 mutant() {
+    case " ${DEVMGR_MUT:-nopoll nodatabase nobuiltin nocollapse} " in *" $1 "*) ;; *) return ;; esac
     local name=$1 scene=$2 script=$3 qemu=$4 file=$5 expr=$6
     shift 6
     local T="$OUT/mut-$name"
