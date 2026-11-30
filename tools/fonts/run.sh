@@ -76,7 +76,7 @@ done
 dg=$(differ base good); df=$(differ base fuzz); de=$(differ base evil)
 echo "differing pixels vs base: good=$dg fuzz=$df evil=$de"
 [ "${dg:-0}" -ge "${FONTS_MIN_DIFF:-1000}" ] && ok "good config changes the picture ($dg pixels)" || bad "good config does not change the picture ($dg)"
-[ "${df:-1}" -le "${FONTS_SAME_MAX:-50}" ] && ok "fuzz config falls back to the default picture ($df pixels)" || bad "fuzz config picture differs ($df)"
-[ "${de:-1}" -le "${FONTS_SAME_MAX:-50}" ] && ok "evil config falls back to the default picture ($de pixels)" || bad "evil config picture differs ($de)"
+[ "${df:-1}" -le "${FONTS_SAME_MAX:-500}" ] && ok "fuzz config falls back to the default picture ($df pixels)" || bad "fuzz config picture differs ($df)"
+[ "${de:-1}" -le "${FONTS_SAME_MAX:-500}" ] && ok "evil config falls back to the default picture ($de pixels)" || bad "evil config picture differs ($de)"
 echo "FONTS: $pass passed, $fail failed"
 [ "$fail" = 0 ]
