@@ -1,0 +1,84 @@
+import mem
+import ctx
+import efi
+import fsys
+
+export { has_boot_files, find_boot_volume }
+
+const SEARCH_ALL_HANDLES: u64 = 0
+const SEARCH_BY_PROTOCOL: u64 = 2
+const CONNECT_CONTROLLER_OFF: u64 = 264
+const LOCATE_HANDLE_BUFFER_OFF: u64 = 312
+const HANDLE_PROTOCOL_OFF: u64 = 152
+const SLOT_COUNT: u64 = 2
+const SLOT_HANDLES: u64 = 3
+const VOLUME_GUID_LO: u64 = 0x11d26459964e5b22
+const VOLUME_GUID_HI: u64 = 0x3b7269c9a000398e
+
+fn has_boot_files(c: u64) -> bool {
+    var p_kernel: [u8; 9] = "/osum.mb\0"
+    var p_cfg: [u8; 12] = "/osboot.cfg\0"
+    var p_limine: [u8; 13] = "/limine.conf\0"
+    if !fsys.stat(c, (&p_kernel[0]) as u64) {
+        return false
+    }
+    if fsys.stat(c, (&p_cfg[0]) as u64) {
+        return true
+    }
+    return fsys.stat(c, (&p_limine[0]) as u64)
+}
+
+fn open_handle(c: u64, handle: u64) -> bool {
+    if efi.call3(efi.bs_fn(c, HANDLE_PROTOCOL_OFF), handle, efi.guid(c, VOLUME_GUID_LO, VOLUME_GUID_HI), efi.out_addr(c, 0)) != 0 {
+        return false
+    }
+    let sfs: u64 = efi.out(c, 0)
+    if efi.call2(mem.get64(sfs + 8), sfs, efi.out_addr(c, 0)) != 0 {
+        return false
+    }
+    mem.set64(c + ctx.C_ROOT, efi.out(c, 0))
+    return true
+}
+
+fn connect_all(c: u64) {
+    let r: u64 = efi.call5(efi.bs_fn(c, LOCATE_HANDLE_BUFFER_OFF), SEARCH_ALL_HANDLES, 0, 0, efi.out_addr(c, SLOT_COUNT), efi.out_addr(c, SLOT_HANDLES))
+    if r != 0 {
+        return
+    }
+    let count: u64 = efi.out(c, SLOT_COUNT)
+    let handles: u64 = efi.out(c, SLOT_HANDLES)
+    var i: u64 = 0
+    while i < count {
+        efi.call4(efi.bs_fn(c, CONNECT_CONTROLLER_OFF), mem.get64(handles + i * 8), 0, 0, 1)
+        i = i + 1
+    }
+}
+
+fn scan_volumes(c: u64) -> bool {
+    let r: u64 = efi.call5(efi.bs_fn(c, LOCATE_HANDLE_BUFFER_OFF), SEARCH_BY_PROTOCOL, efi.guid(c, VOLUME_GUID_LO, VOLUME_GUID_HI), 0, efi.out_addr(c, SLOT_COUNT), efi.out_addr(c, SLOT_HANDLES))
+    if r != 0 {
+        return false
+    }
+    let count: u64 = efi.out(c, SLOT_COUNT)
+    let handles: u64 = efi.out(c, SLOT_HANDLES)
+    var i: u64 = 0
+    while i < count {
+        if open_handle(c, mem.get64(handles + i * 8)) && has_boot_files(c) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn find_boot_volume(c: u64) -> bool {
+    if scan_volumes(c) {
+        return true
+    }
+    connect_all(c)
+    if scan_volumes(c) {
+        return true
+    }
+    mem.set64(c + ctx.C_ROOT, mem.get64(c + ctx.C_PRIMARY_ROOT))
+    return false
+}

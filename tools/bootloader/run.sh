@@ -41,9 +41,9 @@ error_case() {
 }
 
 login_case eq35 q35 ehci "OVMF q35 + EHCI stick"
-grep -aq "rootsel: usb -- WURZEL" "$D/eq35.txt" && ok "EHCI stick: root taken from the USB partition" || bad "EHCI stick: root not on USB"
+grep -aq "rootsel: usb -- \(WURZEL\|ROOT\)" "$D/eq35.txt" && ok "EHCI stick: root taken from the USB partition" || bad "EHCI stick: root not on USB"
 login_case ex35 q35 xhci "OVMF q35 + xHCI-only stick"
-grep -aq "rootsel: usb -- WURZEL" "$D/ex35.txt" && ok "xHCI stick: root taken from the USB partition" || bad "xHCI stick: root not on USB"
+grep -aq "rootsel: usb -- \(WURZEL\|ROOT\)" "$D/ex35.txt" && ok "xHCI stick: root taken from the USB partition" || bad "xHCI stick: root not on USB"
 grep -aq "usb: port=[0-9]* .*driver=msc" "$D/ex35.txt" && ok "xHCI stick: mass storage bound by xHCI" || bad "xHCI stick: xHCI did not bind the stick"
 login_case eide pc ide "OVMF i440fx + IDE disk"
 login_case envme q35 nvme "OVMF q35 + NVMe disk"
@@ -66,9 +66,10 @@ echo "== counter-proof: no osboot.cfg and no limine.conf =="
 cp "$D/stick.img" "$D/cnocfg.base"
 mdel -i "$D/cnocfg.base@@$OSB_OFF" ::osboot.cfg
 osb_without_limine "$D" cnocfg
-OSB_TAIL=8 osb_boot "$D" cnocfg "$D/cnocfg.base" q35 ehci 40 "config not found: /osboot.cfg"
+OSB_TAIL=8 osb_boot "$D" cnocfg "$D/cnocfg.base" q35 ehci 40 "cannot read /limine.conf"
 rm -f "$D/cnocfg.base"
-grep -aq "config not found: /osboot.cfg" "$D/cnocfg.txt" && ok "no config: message" || bad "no config: message missing"
+grep -aq "cannot read /osboot.cfg at open NOT_FOUND" "$D/cnocfg.txt" && ok "no config: names osboot.cfg and the EFI status" || bad "no config: osboot.cfg message missing"
+grep -aq "cannot read /limine.conf at open NOT_FOUND" "$D/cnocfg.txt" && ok "no config: names limine.conf and the EFI status" || bad "no config: limine.conf message missing"
 grep -aq "returning to firmware" "$D/cnocfg.txt" && ok "no config: returns to firmware" || bad "no config: no return to firmware"
 
 echo "== osboot.cfg missing: entries come from limine.conf =="

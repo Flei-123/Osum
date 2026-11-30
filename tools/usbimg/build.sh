@@ -1385,6 +1385,7 @@ for esp_file in "$BOOT_LOADER_EFI" "$LIMINE/BOOTX64.EFI" "$LIMINE/limine-bios.sy
                 "$OUT/root.img.gz" "$OUT/limine.conf" "$OUT/osboot.logo" "$OUT/osboot.cfg" "${BOOTREG_EFI:-}"; do
     [ -f "$esp_file" ] && ESP_BYTES=$(( ESP_BYTES + $(stat -c%s "$esp_file") ))
 done
+ESP_MIN_CLUSTERS=66000
 ESP_NEED=$(( (ESP_BYTES * 105 / 100 + 1048575) / 1048576 + 4 ))
 [ "$ESP_NEED" -gt "$ESP_MIB" ] && ESP_MIB=$ESP_NEED
 FS_MIB=$(( ( $(stat -c%s "$OUT/root.img") + 1048575 ) / 1048576 ))
@@ -1444,7 +1445,11 @@ else
 fi
 
 dd if=/dev/zero of="$OUT/esp.img" bs=1M count="$ESP_MIB" status=none
-mkfs.vfat -F 32 -h "$P1_ANF" -n OSUMEFI "$OUT/esp.img" > "$OUT/vfat.log" 2>&1 \
+ESP_SPC=1
+for spc in 8 4 2; do
+    [ $(( ESP_MIB * 2048 / spc )) -ge "$ESP_MIN_CLUSTERS" ] && { ESP_SPC=$spc; break; }
+done
+mkfs.vfat -F 32 -s "$ESP_SPC" -h "$P1_ANF" -n OSUMEFI "$OUT/esp.img" > "$OUT/vfat.log" 2>&1 \
     || { cat "$OUT/vfat.log" >&2; fehler "mkfs.vfat fehlgeschlagen"; }
 
 mmd -i "$OUT/esp.img" ::/EFI ::/EFI/BOOT ::/boot 2>/dev/null
@@ -1452,7 +1457,9 @@ mcopy -i "$OUT/esp.img" "$BOOT_LOADER_EFI" ::/EFI/BOOT/BOOTX64.EFI || fehler "mc
 if [ "${OSBOOT:-1}" = 1 ]; then
     mmd -i "$OUT/esp.img" ::/EFI/limine
     mcopy -i "$OUT/esp.img" "$LIMINE/BOOTX64.EFI" ::/EFI/limine/BOOTX64.EFI || fehler "mcopy limine fallback"
-    mcopy -i "$OUT/esp.img" "$OUT/osboot.cfg" ::/osboot.cfg || fehler "mcopy osboot.cfg"
+    python3 tools/bootloader/mkcfg.py "$OUT/limine.conf" "$OUT/osboot-esp.cfg" --menu hidden --keywait 300 --logo /osboot.logo --limine-first > /dev/null \
+        || fehler "osboot.cfg with boot entries could not be written"
+    mcopy -i "$OUT/esp.img" "$OUT/osboot-esp.cfg" ::/osboot.cfg || fehler "mcopy osboot.cfg"
     mcopy -i "$OUT/esp.img" "$OUT/osboot.logo" ::/osboot.logo || fehler "mcopy osboot.logo"
 fi
 mcopy -i "$OUT/esp.img" "$LIMINE/limine-bios.sys" ::/limine-bios.sys || fehler "mcopy bios.sys"
