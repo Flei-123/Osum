@@ -5,12 +5,15 @@ import mm.mmframe
 import serial
 import libc.regio
 import arch.x86_64.apic
-import drv.gpu.vgpu
+import lib.tscdelta
 import drv.gpu.vgpu3dscene
 import drv.gpu.vgpu3dwm
 import fui.comp
 
-export { probe }
+export {
+    emit, emit_text, frames_for, define_layers, alloc_layers, geo_of, buffer_of, layer_pixel, fill_items, ref_layer, ref_layers, ref_fill, compare, run_scene,
+    LAYERS, FRAMES, PIXEL_BYTES, TARGET_PIXELS, SCREEN_W, SCREEN_H, SKIPPED_LAYER
+}
 
 const SCREEN_W: u64 = 800
 const SCREEN_H: u64 = 600
@@ -27,7 +30,6 @@ const GEO_STRIDE: u64 = 4
 const PIXEL_BYTES: u64 = 4
 const FRAME_SIZE: u64 = 4096
 const TARGET_PIXELS: u64 = 480000
-
 static mut geo: [u64; 20] = [0; 20]
 static mut bufs: [u64; 5] = [0; 5]
 
@@ -59,6 +61,10 @@ fn define_layers() {
     define(2, 200, 150, 400, 300)
     define(3, 600, 450, 333, 211)
     define(4, 0, 300, 257, 129)
+}
+
+fn buffer_of(slot: u64) -> u64 {
+    return bufs[slot as usize]
 }
 
 fn geo_of(slot: u64, field: u64) -> u64 {
@@ -195,14 +201,14 @@ fn setup_layers(state: u64) -> u64 {
     return uploads
 }
 
-fn compare(state: u64, reference: u64, bad_label: u64, max_label: u64) -> bool {
+fn compare(state: u64, reference: u64, tolerance: u64, bad_label: u64, max_label: u64) -> bool {
     var l_read: [u8; 17] = "vgpu3d: wm read=\0"
     if !vgpu3dwm.read_target(state) {
         emit((&l_read[0]) as u64, 0)
         return false
     }
     let got: u64 = vgpu3dwm.target_buffer()
-    emit(bad_label, vgpu3dscene.count_bad(got, reference, TARGET_PIXELS, 0))
+    emit(bad_label, vgpu3dscene.count_bad(got, reference, TARGET_PIXELS, tolerance))
     if max_label != 0 {
         emit(max_label, vgpu3dscene.max_diff(got, reference, TARGET_PIXELS))
     }
@@ -216,7 +222,7 @@ fn cpu_frames(target: u64) -> u64 {
         ref_layers(target, f + 1)
         f = f + 1
     }
-    return (apic.tsc() - t0) / FRAMES
+    return tscdelta.between(t0, apic.tsc()) / FRAMES
 }
 
 fn gpu_frames(state: u64, items: u64) -> u64 {
@@ -270,38 +276,16 @@ fn run_scene(state: u64, items: u64, reference: u64) {
     if !vgpu3dwm.compose(state, items, LAYERS) || !vgpu3dwm.sync(state) {
         return
     }
-    let _first: bool = compare(state, reference, (&l_first[0]) as u64, 0)
+    let _first: bool = compare(state, reference, 0, (&l_first[0]) as u64, 0)
     let build0: u64 = vgpu3dwm.stat(vgpu3dwm.ST_BUILD)
     let submit0: u64 = vgpu3dwm.stat(vgpu3dwm.ST_SUBMIT)
     let t0: u64 = apic.tsc()
     let done: u64 = gpu_frames(state, items)
-    let synced: u64 = apic.tsc() - t0
+    let synced: u64 = tscdelta.between(t0, apic.tsc())
     let build: u64 = vgpu3dwm.stat(vgpu3dwm.ST_BUILD) - build0
     let submit: u64 = vgpu3dwm.stat(vgpu3dwm.ST_SUBMIT) - submit0
     ref_fill(reference)
     ref_layers(reference, FRAMES)
-    let _last: bool = compare(state, reference, (&l_lbad[0]) as u64, (&l_lmax[0]) as u64)
+    let _last: bool = compare(state, reference, 0, (&l_lbad[0]) as u64, (&l_lmax[0]) as u64)
     report(done, cpu_frames(reference), synced, build, submit)
-}
-
-fn probe(state: u64) {
-    var l_nogl: [u8; 17] = "vgpu3d: wm no gl\0"
-    var l_nomem: [u8; 18] = "vgpu3d: wm no mem\0"
-    var l_end: [u8; 15] = "vgpu3d: wm end\0"
-    if !kstate.mode_on(state, kstate.M_WMDGPUPROBE) || !kstate.mode_on(state, kstate.M_WMDGPU) || !vgpu.usable(state) {
-        return
-    }
-    if !vgpu3dwm.usable(state) {
-        emit_text((&l_nogl[0]) as u64)
-        return
-    }
-    let items: u64 = mmframe.frame_run(state, 1)
-    let reference: u64 = mmframe.frame_run(state, frames_for(TARGET_PIXELS * PIXEL_BYTES))
-    define_layers()
-    if items == 0 || reference == 0 || !alloc_layers(state) {
-        emit_text((&l_nomem[0]) as u64)
-        return
-    }
-    run_scene(state, items, reference)
-    emit_text((&l_end[0]) as u64)
 }

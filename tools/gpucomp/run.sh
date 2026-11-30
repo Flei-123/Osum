@@ -66,12 +66,27 @@ CPU=$(field gl "cpu cyc="); BLD=$(field gl "build cyc="); SUB=$(field gl "submit
 echo "   cycles per frame: cpu compose=${CPU:-?}  gpu build=${BLD:-?}  gpu submit=${SUB:-?}  gpu synced=${SYN:-?}"
 [ "${CPU:-0}" -gt 0 ] && [ "${BLD:-0}" -gt 0 ] && [ $(( ${BLD:-1} * 10 )) -lt "${CPU:-0}" ] && ok "guest CPU cost of building a GPU frame is below 1/10 of the CPU composition (offload)" || bad "no guest CPU offload (cpu=${CPU:-?} build=${BLD:-?})"
 [ "${SYN:-0}" -gt 0 ] && [ "${SYN:-0}" -lt $(( ${CPU:-0} * 20 )) ] 2>/dev/null && ok "wall time of a synced GPU frame ${SYN} cycles (host GL is software llvmpipe here, CPU composition ${CPU}) is sane" || bad "synced GPU frame implausible (synced=${SYN:-?} cpu=${CPU:-?})"
+DB=$(field gl "dmg bad="); RB=$(field gl "dmg rect bytes="); FBY=$(field gl "dmg full bytes="); RC=$(field gl "dmg rect cyc="); FC=$(field gl "dmg full cyc=")
+echo "   damage upload: bad=${DB:-?} bytes rect=${RB:-?} full=${FBY:-?} cycles rect=${RC:-?} full=${FC:-?}"
+[ "${DB:-x}" = "0" ] && ok "two repainted odd-sized rectangles uploaded as boxes (offset + stride) equal the CPU reference exactly" || bad "partial upload differs (bad=${DB:-none})"
+[ "${RB:-0}" -gt 0 ] && [ $(( ${RB:-0} * 10 )) -lt "${FBY:-0}" ] && ok "only ${RB} of ${FBY} bytes were uploaded (below 1/10 of the two full layers)" || bad "uploaded bytes not below 1/10 (${RB:-?} of ${FBY:-?})"
+[ "${RC:-0}" -gt 0 ] && [ "${RC:-0}" -lt "${FC:-0}" ] && ok "the two box uploads cost ${RC} cycles, the two full layer uploads ${FC}" || bad "box upload not cheaper (${RC:-?} vs ${FC:-?})"
+AB=$(field gl "alpha bad="); AM=$(field gl "alpha max="); AO=$(field gl "alpha off bad=")
+echo "   alpha layer (ramp 0..254 over 120000 pixels): bad=${AB:-?} max channel diff=${AM:-?} copy-blend control bad=${AO:-?}"
+[ "${AB:-x}" = "0" ] && [ "${AM:-9}" -le 2 ] && ok "a layer with per-pixel alpha drawn with the alpha blend state equals the CPU blend within 2 per channel" || bad "alpha blend differs (bad=${AB:-none} max=${AM:-none})"
+[ "${AO:-0}" -ge 50000 ] 2>/dev/null && ok "control: the same layer drawn with the copy state leaves ${AO} pixels wrong" || bad "control: alpha flag not needed? (${AO:-none})"
 
 echo "== control wmdgpunoup: layer 2 never uploaded -> the equality check must FAIL"
 run_case noup "wmdgpu wmdgpuprobe wmdgpunoup" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
 NF=$(field noup "first bad="); NL=$(field noup "last bad=")
 echo "   first bad=${NF:-?} last bad=${NL:-?}"
 [ "${NF:-0}" -ge 50000 ] 2>/dev/null && [ "${NL:-0}" -ge 50000 ] 2>/dev/null && ok "control: a missing upload leaves ${NF} / ${NL} pixels wrong" || bad "control: noup not detected (${NF:-none} / ${NL:-none})"
+
+echo "== control wmdgpunodmg: the repainted rectangles are never uploaded -> the equality check must FAIL"
+run_case nodmg "wmdgpu wmdgpuprobe wmdgpunodmg" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+ND=$(field nodmg "dmg bad=")
+echo "   dmg bad=${ND:-?}"
+[ "${ND:-0}" -ge 4000 ] 2>/dev/null && ok "control: dropped damage leaves ${ND} pixels stale" || bad "control: nodmg not detected (${ND:-none})"
 
 echo "== control wmdgpushift: every quad drawn one pixel to the right -> the equality check must FAIL"
 run_case shift "wmdgpu wmdgpuprobe wmdgpushift" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
@@ -91,4 +106,4 @@ if ! grep -aq "^vgpu: bdf" "$T/off.txt"; then bad "control: virtio-gpu did not c
 elif grep -aq "^vgpu3d: wm" "$T/off.txt"; then bad "control: wm lines without the word"
 else ok "control: word absent -> no vgpu3d wm output"; fi
 
-summary_emit "$pass" "$fail" 14
+summary_emit "$pass" "$fail" 20

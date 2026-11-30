@@ -4,6 +4,7 @@ import lib.kstate
 import mm.mmframe
 import libc.regio
 import arch.x86_64.apic
+import lib.tscdelta
 import drv.gpu.vgpu
 import drv.gpu.vgpu3dcmd
 import drv.gpu.vgpu3dquad
@@ -12,8 +13,9 @@ import drv.gpu.vgpu3dwmres
 import fs.unixsock
 
 export {
-    usable, open, is_open, target_size, layer_contig, layer_shm, layer_drop, upload, compose, sync, read_target, target_buffer, stat,
-    MAX_LAYERS, ITEM_BYTES, ST_FRAMES, ST_BUILD, ST_SUBMIT, ST_RUNS, ST_LAYERS, ST_FAILS
+    usable, open, is_open, target_size, layer_contig, layer_shm, layer_drop, upload, upload_rect, account_full, compose, sync, read_target, target_buffer, stat,
+    MAX_LAYERS, ITEM_BYTES, ITEM_ALPHA, ST_FRAMES, ST_BUILD, ST_SUBMIT, ST_RUNS, ST_LAYERS, ST_FAILS,
+    ST_UPLOADS, ST_UP_BYTES, ST_FULL_BYTES, ST_UP_CYCLES
 }
 
 const CTX_WM: u64 = 3
@@ -21,6 +23,8 @@ const TARGET_RES: u64 = 80
 const LAYER_RES_BASE: u64 = 81
 const MAX_LAYERS: u64 = 24
 const ITEM_BYTES: u64 = 24
+const ITEM_ALPHA: u64 = 0x100000000
+const ITEM_SLOT_MASK: u64 = 0xFFFFFFFF
 const MAX_DIM: u64 = 8192
 const SHIFT_PX: u64 = 1
 
@@ -30,7 +34,12 @@ const ST_SUBMIT: u64 = 2
 const ST_RUNS: u64 = 3
 const ST_LAYERS: u64 = 4
 const ST_FAILS: u64 = 5
-const ST_COUNT: u64 = 6
+const ST_UPLOADS: u64 = 6
+const ST_UP_BYTES: u64 = 7
+const ST_FULL_BYTES: u64 = 8
+const ST_UP_CYCLES: u64 = 9
+const ST_COUNT: u64 = 10
+const PIXEL_BYTES: u64 = 4
 
 const STAGE_CONTEXT: u64 = 1
 const STAGE_TARGET: u64 = 2
@@ -52,7 +61,7 @@ static mut slot_view: [u64; 24] = [0; 24]
 static mut slot_w: [u64; 24] = [0; 24]
 static mut slot_h: [u64; 24] = [0; 24]
 static mut rect: [u64; 10] = [0; 10]
-static mut counters: [u64; 6] = [0; 6]
+static mut counters: [u64; 10] = [0; 10]
 
 fn stat(i: u64) -> u64 {
     if i >= ST_COUNT {
@@ -266,11 +275,44 @@ fn upload(state: u64, slot: u64) -> bool {
     if slot >= MAX_LAYERS || slot_res[slot as usize] == 0 {
         return false
     }
-    return vgpu3dwmres.transfer(state, CTX_WM, vgpu3dwmres.TO_HOST, slot_res[slot as usize], slot_w[slot as usize], slot_h[slot as usize])
+    return upload_rect(state, slot, 0, 0, slot_w[slot as usize], slot_h[slot as usize])
+}
+
+fn account_full(slot: u64) {
+    if slot >= MAX_LAYERS {
+        return
+    }
+    count(ST_FULL_BYTES, slot_w[slot as usize] * slot_h[slot as usize] * PIXEL_BYTES)
+}
+
+fn upload_rect(state: u64, slot: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    if slot >= MAX_LAYERS || slot_res[slot as usize] == 0 {
+        return false
+    }
+    let lw: u64 = slot_w[slot as usize]
+    let lh: u64 = slot_h[slot as usize]
+    if x >= lw || y >= lh || w == 0 || h == 0 {
+        return true
+    }
+    var bw: u64 = w
+    var bh: u64 = h
+    if x + bw > lw {
+        bw = lw - x
+    }
+    if y + bh > lh {
+        bh = lh - y
+    }
+    let t0: u64 = apic.tsc()
+    let sent: bool = vgpu3dwmres.transfer_box(state, CTX_WM, vgpu3dwmres.TO_HOST, slot_res[slot as usize], lw, x, y, bw, bh)
+    count(ST_UP_CYCLES, tscdelta.between(t0, apic.tsc()))
+    count(ST_UPLOADS, 1)
+    count(ST_UP_BYTES, bw * bh * PIXEL_BYTES)
+    return sent
 }
 
 fn put_item(state: u64, cmd: u64, at: u64, draw: u64, item: u64, shift: i64) -> u64 {
-    let slot: u64 = regio.read64_at(item, 0)
+    let head: u64 = regio.read64_at(item, 0)
+    let slot: u64 = head & ITEM_SLOT_MASK
     if slot >= MAX_LAYERS || slot_res[slot as usize] == 0 {
         return at
     }
@@ -297,7 +339,11 @@ fn put_item(state: u64, cmd: u64, at: u64, draw: u64, item: u64, shift: i64) -> 
     regio.write64_at(r, vgpu3dwmquad.R_TW, lw as u64)
     regio.write64_at(r, vgpu3dwmquad.R_TH, lh as u64)
     var n: u64 = vgpu3dwmquad.put_quad_write(cmd, at, draw * vgpu3dwmquad.DRAW_VBO_BYTES, r, target_w, target_h)
-    n = vgpu3dwmquad.put_draw_state(cmd, n, draw, vgpu3dquad.VIEW_BASE + slot_view[slot as usize])
+    var blend: u64 = vgpu3dquad.BLEND_COPY
+    if (head & ITEM_ALPHA) != 0 {
+        blend = vgpu3dquad.BLEND_ALPHA
+    }
+    n = vgpu3dwmquad.put_draw_state(cmd, n, draw, vgpu3dquad.VIEW_BASE + slot_view[slot as usize], blend)
     return vgpu3dquad.put_draw(cmd, n)
 }
 

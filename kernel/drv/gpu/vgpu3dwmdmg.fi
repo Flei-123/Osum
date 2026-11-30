@@ -1,0 +1,84 @@
+profile kernel
+
+import lib.kstate
+import libc.regio
+
+export { note_rect, note_full, take, KIND_NONE, KIND_FULL }
+
+const MAX_WIN: u64 = 32
+const KIND_NONE: u64 = 0
+const KIND_RECT: u64 = 1
+const KIND_FULL: u64 = 2
+const OUT_X0: u64 = 0
+const OUT_Y0: u64 = 8
+const OUT_X1: u64 = 16
+const OUT_Y1: u64 = 24
+
+static mut kind: [u64; 32] = [0; 32]
+static mut left: [u64; 32] = [0; 32]
+static mut top: [u64; 32] = [0; 32]
+static mut right: [u64; 32] = [0; 32]
+static mut bottom: [u64; 32] = [0; 32]
+
+fn tracking(state: u64) -> bool {
+    return kstate.mode_on(state, kstate.M_WMDGPU) && !kstate.mode_on(state, kstate.M_WMDGPUNODMG)
+}
+
+fn note_full(state: u64, i: u64) {
+    if i >= MAX_WIN || !tracking(state) {
+        return
+    }
+    kind[i as usize] = KIND_FULL
+}
+
+fn first_rect(i: u64, x: u64, y: u64, w: u64, h: u64) {
+    kind[i as usize] = KIND_RECT
+    left[i as usize] = x
+    top[i as usize] = y
+    right[i as usize] = x + w
+    bottom[i as usize] = y + h
+}
+
+fn widen(i: u64, x: u64, y: u64, w: u64, h: u64) {
+    if x < left[i as usize] {
+        left[i as usize] = x
+    }
+    if y < top[i as usize] {
+        top[i as usize] = y
+    }
+    if x + w > right[i as usize] {
+        right[i as usize] = x + w
+    }
+    if y + h > bottom[i as usize] {
+        bottom[i as usize] = y + h
+    }
+}
+
+fn note_rect(state: u64, i: u64, x: u64, y: u64, w: u64, h: u64) {
+    if i >= MAX_WIN || w == 0 || h == 0 || !tracking(state) {
+        return
+    }
+    if kind[i as usize] == KIND_FULL {
+        return
+    }
+    if kind[i as usize] == KIND_NONE {
+        first_rect(i, x, y, w, h)
+        return
+    }
+    widen(i, x, y, w, h)
+}
+
+fn take(i: u64, out: u64) -> u64 {
+    if i >= MAX_WIN {
+        return KIND_NONE
+    }
+    let k: u64 = kind[i as usize]
+    kind[i as usize] = KIND_NONE
+    if k == KIND_RECT {
+        regio.write64_at(out, OUT_X0, left[i as usize])
+        regio.write64_at(out, OUT_Y0, top[i as usize])
+        regio.write64_at(out, OUT_X1, right[i as usize])
+        regio.write64_at(out, OUT_Y1, bottom[i as usize])
+    }
+    return k
+}
