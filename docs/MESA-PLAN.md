@@ -36,9 +36,9 @@ Honest limit: route 1 proves the chain on the build server with a CPU-based host
 
 | Run | Result |
 |---|---|
-| default loader | libEGL, libgallium (44 MB) and libLLVM (191 MB) load and map under the Linux ABI without a kernel fault; EGL walks the GBM formats (`No DRI config supports native format ...`). Mesa prints **`MESA-LOADER: failed to retrieve device information`** on every probe of the node |
-| `MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu` (virgl forced) | the winsys reaches our render node and issues **`ioctl(fd, 0xC0186449)` = `DRM_IOCTL_VIRTGPU_GET_CAPS` (nr 0x49)**, answer **ENOTTY** (twice), then `virtio_gpu: driver missing` |
-| `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` (software over KMS) | `eglInitialize` fails: **`EGL_NOT_INITIALIZED ... DRI2: failed to get compatible render device`**, again preceded by the device-information message |
+| default loader | libEGL, libgallium (44 MB) and libLLVM (191 MB) load and map under the Linux ABI without a kernel fault; EGL walks the GBM formats (`No DRI config supports native format ...`). Mesa prints **`MESA-LOADER: failed to retrieve device information`** on every probe of the node (14 times in the three runs); `kmscube` then keeps running until the 200 s timeout (rc 143, no crash, no picture check possible without a screen dump) |
+| `MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu` (virgl forced) | the winsys reaches our render node and issues **`ioctl(fd, 0xC0186449)` = `DRM_IOCTL_VIRTGPU_GET_CAPS` (nr 0x49)**, answer **ENOTTY** (twice), then `virtio_gpu: driver missing` (twice); Mesa falls back and `kmscube` runs until the timeout (rc 143) |
+| `MESA_LOADER_DRIVER_OVERRIDE=kms_swrast` (software over KMS) | `eglInitialize` fails: **`EGL_NOT_INITIALIZED ... DRI2: failed to get compatible render device`**, again preceded by the device-information message; `kmscube` exits with rc 255 |
 | syscall trace (`fremdtrace`) | `readlink` returns EINVAL 5 times in the virgl run (the trace does not show the path; consistent with sysfs symlinks [memory]); `open` ENOENT 143 (default run) and 86 (`kms_swrast` run), mostly config files |
 
 Reading: two kernel gaps show up before any rendering. (a) libdrm/Mesa cannot identify the device: `drmGetDevice2` and Mesa's loader read sysfs (`/sys/dev/char/226:N` symlink, `device/{vendor,device,uevent}`, `subsystem`) [memory]; our sysfs does not provide it. It blocks **all three** routes and even software over KMS. Effort S-M, 1-2 pw. (b) The virtio-gpu driver-private ioctl range is empty; the first call Mesa makes is `GET_CAPS`.
