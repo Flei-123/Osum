@@ -406,12 +406,12 @@ fi
 
 echo "== 7c. wmplug enable an einem LAUFENDEN Plugin =="
 lauf spaet "wigapp=/bin/uhrspaet,uhrspaet,wartems=3000,rounds=40" \
-    'uhrspaet: before enable' 'taskbar: text plug '
+    'clocklate: before enable' 'taskbar: text plug '
 SP=$TMPD/spaet.clean
 sauber spaet
 has "$SP" "pluguhr: KEIN recht R_ACT_BAR" \
     "das Widget startet OHNE R_ACT_BAR -- der Text wird abgewiesen"
-hasre "$SP" 'uhrspaet: (grant|enable) r=' \
+hasre "$SP" 'clocklate: (grant|enable) r=' \
     "danach wird gewaehrt (WM_PLUG_GRANT -- derselbe Ruf wie 'wmplug enable uhr')"
 has "$SP" "taskbar: text plug " "und die Leiste malt den Widget-Text"
 n_reg=$(grep -ca 'wmplug: reg uhr' "$SP")

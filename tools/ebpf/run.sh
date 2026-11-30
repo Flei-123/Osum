@@ -370,7 +370,7 @@ echo "== 6. stage 5: the path from ring 3 =="
 
     lauf "" "$TMPD/ctl.txt" "ebpfctl bad;ebpfctl drop-icmp;ebpfctl;exit"
     RC3="$TMPD/ctl.txt"
-    has "$RC3" "ebpfctl: ABGEWIESEN" \
+    has "$RC3" "ebpfctl: REJECTED" \
         "6 ein kaputtes Programm wird abgewiesen, und Ring 3 erfaehrt es"
     BEF=$(grep -aoE 'REJECTED, finding = [0-9]+' "$RC3" | tail -1 \
           | grep -oE '[0-9]+$')
