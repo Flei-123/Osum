@@ -4,6 +4,7 @@ profile app
 import ulib
 import msg
 import fuiscene
+import fuiapp.hostkey
 import devmgr.dmstr
 import devmgr.dmdev
 import devmgr.dmcell
@@ -20,7 +21,8 @@ const WIN_W: u64 = 780
 const WIN_H: u64 = 640
 const PAD: u64 = 16
 const GAP: u64 = 8
-const TABLE_H: u64 = 280
+const DETAIL_GAP: u64 = 24
+const TABLE_H: u64 = 296
 const COL_NAME_W: u64 = 360
 const COL_DRIVER_W: u64 = 150
 const K_TABLE: u64 = 10
@@ -31,6 +33,7 @@ const K_REFRESH: u64 = 23
 const POLL_TICKS: u64 = 50
 
 static mut last_poll: u64 = 0
+static mut seen_keys: u64 = 0
 static mut last_sel_row: u64 = 0xFFFFFFFFFFFFFFFF
 static mut RESULT: [u8; 160] = [0 as u8; 160]
 static mut N_BIND: [u8; 5] = "bind\0"
@@ -38,6 +41,15 @@ static mut N_RELEASE: [u8; 8] = "release\0"
 static mut N_STORE: [u8; 6] = "store\0"
 static mut seen_builds: u64 = 0
 static mut seen_rows: u64 = 0
+
+fn detail_row(col: usize, first: u64, second: u64) {
+    let r: usize = fuiscene.row(col)
+    fuiscene.set_gap(r, DETAIL_GAP)
+    let _a: usize = fuiscene.label(r, dmsel.line_ptr(first))
+    if second != dmsel.NONE {
+        let _b: usize = fuiscene.label(r, dmsel.line_ptr(second))
+    }
+}
 
 fn build() {
     let col: usize = fuiscene.root()
@@ -47,11 +59,12 @@ fn build() {
     fuiscene.table_colw(K_TABLE, 1, COL_DRIVER_W)
     fuiscene.table_icons(K_TABLE, dmdev.icons_ptr())
     fuiscene.table_indent(K_TABLE, dmdev.levels_ptr())
-    var n: u64 = 0
-    while n < dmsel.LINE_COUNT {
-        let _l: usize = fuiscene.label(col, dmsel.line_ptr(n))
-        n = n + 1
-    }
+    detail_row(col, dmsel.L_NAME, dmsel.NONE)
+    detail_row(col, dmsel.L_VENDOR, dmsel.L_CLASS)
+    detail_row(col, dmsel.L_LOCATION, dmsel.L_RESOURCES)
+    detail_row(col, dmsel.L_IDS, dmsel.NONE)
+    detail_row(col, dmsel.L_DRIVER, dmsel.L_STATUS)
+    detail_row(col, dmsel.L_PROBLEM, dmsel.NONE)
     let bar: usize = fuiscene.row(col)
     fuiscene.set_gap(bar, GAP)
     let b1: usize = fuiscene.button(bar, dmstr.t(dmstr.T_ACT_BIND), K_BIND)
@@ -74,12 +87,16 @@ fn reload() {
     fuiscene.refresh()
 }
 
-fn toggle_header(row: u64) {
+fn toggle_header(row: u64, keep: bool) {
     dmdev.toggle_class(dmdev.row_class(row))
     let _moved: bool = dmdev.refresh()
     fuiscene.table_set_rows(K_TABLE, dmdev.rows())
-    fuiscene.table_set_sel(K_TABLE, fuiscene.HEAD_ROW)
-    last_sel_row = fuiscene.HEAD_ROW
+    var park: u64 = fuiscene.HEAD_ROW
+    if keep {
+        park = row
+    }
+    fuiscene.table_set_sel(K_TABLE, park)
+    last_sel_row = park
     dmsel.select_row(dmsel.NONE)
     dmsay.selection()
     dmsay.listing()
@@ -111,13 +128,27 @@ fn say_rects_if_moved() {
     dmrect.say_all(K_TABLE, K_BIND, K_RELEASE, K_STORE, K_REFRESH)
 }
 
+fn header_key(row: u64) {
+    let key: u64 = fuiscene.key_any()
+    let folded: bool = dmdev.collapsed(dmdev.row_class(row))
+    if key == hostkey.KEY_ENTER || (key == hostkey.KEY_RIGHT && folded) || (key == hostkey.KEY_LEFT && !folded) {
+        toggle_header(row, true)
+    }
+}
+
 fn sync_selection() {
     let row: u64 = fuiscene.table_sel(K_TABLE)
+    let typed: bool = fuiscene.key_seq() != seen_keys
+    seen_keys = fuiscene.key_seq()
+    let on_header: bool = row != fuiscene.HEAD_ROW && dmdev.is_header(row)
     if row == last_sel_row {
+        if typed && on_header {
+            header_key(row)
+        }
         return
     }
-    if row != fuiscene.HEAD_ROW && dmdev.is_header(row) {
-        toggle_header(row)
+    if on_header && !typed {
+        toggle_header(row, false)
         return
     }
     last_sel_row = row
@@ -154,6 +185,8 @@ fn u_start(args: u64) -> u64 {
         return 1
     }
     fuiscene.set_app(dmstr.app())
+    fuiscene.table_set_sel(K_TABLE, fuiscene.HEAD_ROW)
+    last_sel_row = fuiscene.HEAD_ROW
     dmsay.listing()
     dmsay.ready()
     while fuiscene.alive() {

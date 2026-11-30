@@ -97,10 +97,8 @@ def scene_main(evs):
     e1000 = last_rows(evs, "8086:100e")
     verdict("builtin_unchanged", e1000 is not None and e1000["src"] == 1 and e1000["drv"] == "e1000", str(e1000))
     blocks = listing_blocks(evs)
-    folded = [b for b in blocks if "8086:100e" not in b]
-    shown = [b for b in blocks if "8086:100e" in b]
-    verdict("collapse_hides_children", len(folded) >= 1, str([len(b) for b in blocks]))
-    verdict("expand_shows_children", len(folded) >= 1 and len(shown) >= 1 and blocks.index(shown[-1]) > blocks.index(folded[0]), str([len(b) for b in blocks]))
+    verdict("collapse_hides_children", len(blocks) >= 2 and len(blocks[0]) < len(blocks[-1]), str([len(b) for b in blocks]))
+    verdict("expand_shows_children", len(blocks) >= 2 and set(blocks[0]) < set(blocks[-1]), str([len(b) for b in blocks]))
 
 
 def scene_hot(evs):
