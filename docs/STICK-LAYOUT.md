@@ -12,3 +12,13 @@ Sizes (personal profile): see the report `abbild-verschlanken-wurzel-nur-einma`.
 
 ESP size is `content * 1.05 + 4 MiB + ESP_HEADROOM_MIB (24, one staged kernel for OTA)`; `ESP_MIB` is only a minimum.
 FAT32 stays: a volume below 65525 clusters would be FAT16 for every spec-conform driver, so the build picks the largest cluster size with at least 66000 clusters. FAT16 would be legal on removable media but is read worse by real firmware; it is not used.
+
+## Dev tools
+
+| Item | Size | In the default personal image | Where it goes |
+|---|---|---|---|
+| python3 + stdlib zip + extensions | ~25 MB | no | `DEVTOOLS=1` (implied by `HP_STICK=1`) |
+| git + `/libexec/git-core` helpers, curl, make, tcc, strace | ~25 MB | no | `DEVTOOLS=1` |
+| iwlwifi 8265 ucode | 2.4 MB | yes (private stick only) | unchanged |
+
+`IMAGE_PROFILE=public` defaults to `ROOT_FROM_PART=0`: the live session runs from the RAM root and never writes to the stick.

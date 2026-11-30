@@ -74,7 +74,9 @@ esac
 . tools/usbimg/devparts.sh
 . tools/unterbau/devstones.sh
 DEVSTONES_DEFAULT=${DEVSTONES_DEFAULT:-/root/stones}
-if [ -z "${STONES+set}" ] && [ "$IMAGE_PROFILE" = personal ] && [ -r "$DEVSTONES_DEFAULT/python3" ]; then STONES=$DEVSTONES_DEFAULT; fi
+DEVTOOLS=${DEVTOOLS:-${HP_STICK:-0}}
+if [ -z "${STONES+set}" ] && [ "$IMAGE_PROFILE" = personal ] && [ "$DEVTOOLS" = 1 ] && [ -r "$DEVSTONES_DEFAULT/python3" ]; then STONES=$DEVSTONES_DEFAULT; fi
+if [ "$IMAGE_PROFILE" = public ]; then ROOT_FROM_PART=${ROOT_FROM_PART:-0}; fi
 # LCSH (LC-006): busybox as /bin/sh. musl's system() and popen() run "/bin/sh -c ..." and Osum's own shell has no -c, so a
 # Linux program that starts a command (Firefox helpers, git, make, scripts with #!/bin/sh) needs a POSIX sh at that path.
 #   BBSH=1     /bin/sh = busybox (dynamic musl, hard link of /bin/busybox) + /lib/ld-musl-x86_64.so.1; the Osum shell moves to /bin/osh
