@@ -22,6 +22,7 @@ mkdir -p "$T/x" && tar -xzf "$T/kmscube.apk" -C "$T/x" 2>/dev/null
 [ -x "$T/x/usr/bin/kmscube" ] || { echo "MESAPROBE: kmscube missing in the apk"; exit 1; }
 EXTRA="/usr/lib/libgbm.so.1=$LIB/libgbm.so.1.0.0@755 /usr/lib/libGLESv2.so.2=$LIB/libGLESv2.so.2.0.0@755 /usr/lib/libEGL.so.1=$LIB/libEGL.so.1.0.0@755"
 EXTRA="$EXTRA /usr/lib/libgallium-26.1.6.so=$LIB/libgallium-26.1.6.so@755 /usr/lib/libLLVM.so.22.1=$LIB/libLLVM.so.22.1@755"
+EXTRA="$EXTRA /usr/lib/dri/@755 /usr/lib/dri/virtio_gpu_dri.so=$LIB/libgallium-26.1.6.so@755 /usr/lib/dri/kms_swrast_dri.so=$LIB/libgallium-26.1.6.so@755"
 EXTRA="$EXTRA /usr/lib/gbm/@755 /usr/lib/gbm/dri_gbm.so=$LIB/gbm/dri_gbm.so@755 /usr/bin/kmscube=$T/x/usr/bin/kmscube@755"
 env DISPLAY="$DISPLAY" KERNEL="$KERNEL" KARGS="osum vfs gfx nokbd nosched noproc nofs fremdtrace" QEMU_EXTRA="${MESA_PROBE_DEVICE:--vga none -device virtio-vga-gl -display gtk,gl=on}" TMO=${MESA_PROBE_TMO:-420} BLOCKS=2000000 EXTRA="$EXTRA" \
     /root/jarvis/bin/heavy bash tools/linuxapps/run.sh "$WD" tools/mesa/guest-probe.sh "$OUT" > "$OUT/run.log" 2>&1
