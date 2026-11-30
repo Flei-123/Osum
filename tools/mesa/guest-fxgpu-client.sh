@@ -1,4 +1,4 @@
-export HOME=/root XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=/tmp/wayland-0 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_CRASHREPORTER_DISABLE=1 FONTCONFIG_FILE=/etc/fonts/fonts.conf MOZ_WEBRENDER=1 EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose MOZ_LOG=gfx:4,Widget:3 MOZ_LOG_FILE=/tmp/moz.log
+export HOME=/root XDG_RUNTIME_DIR=/tmp WAYLAND_DISPLAY=/tmp/wayland-0 MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_CRASHREPORTER_DISABLE=1 FONTCONFIG_FILE=/etc/fonts/fonts.conf MOZ_WEBRENDER=1 EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose
 mkdir -p /tmp/p
 cat > /tmp/p/user.js <<'JS'
 user_pref("gfx.webrender.all", true);
@@ -25,8 +25,8 @@ echo "FXGPU launch"
 sleep ${FXGPU_WAIT:-150}
 echo "FXGPU page"
 busybox grep -a '^FXGL' /tmp/fx.log
-echo "FXGPU moz"
-busybox grep -a -i 'webrender\|dmabuf\|egl\|virgl\|compositor\|software' /tmp/moz.log* | busybox head -n 60
+echo "FXGPU lm"
+busybox cat /tmp/fxlm.txt
 echo "FXGPU log"
-busybox head -n 30 /tmp/fx.log
+busybox head -n 20 /tmp/fx.log
 echo FX-END
