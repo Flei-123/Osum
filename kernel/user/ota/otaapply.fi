@@ -6,6 +6,7 @@ import inflate
 import otagrow
 import sha
 import ulib
+import wunlock
 import libc.text
 import libc.kcall
 import libc.clockapi
@@ -302,10 +303,11 @@ static mut P_SU_KB: [u8; 128] = [0 as u8; 128]
 static mut P_SU_KA: [u8; 128] = [0 as u8; 128]
 
 static mut P_SU_DEV: [u8; 16] = [0 as u8; 16]
+static mut su_esp_unlocked: bool = false
 
 static mut E_SU_GZOPEN: [u8; 37] = "ota: cannot open the downloaded file\0"
 
-static mut E_SU_GZDST: [u8; 57] = "ota: cannot create the kernel file on the boot partition\0"
+static mut E_SU_GZDST: [u8; 65] = "ota: cannot create the kernel file on the boot partition, error \0"
 
 static mut S_ESP_FREE: [u8; 17] = "esp: free bytes \0"
 
@@ -670,6 +672,7 @@ fn su_esp_open() -> bool {
         || su_esp_try((&D_SU_NVME1[0 as usize]) as u64)
         || su_esp_try((&D_SU_HDA1[0 as usize]) as u64)
     if ok {
+        su_esp_unlocked = wunlock.unlock((&P_SU_DEV[0 as usize]) as u64)
         su_paths_resolve()
     }
     return ok
@@ -678,6 +681,10 @@ fn su_esp_open() -> bool {
 fn su_esp_close() {
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
     ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    if su_esp_unlocked {
+        wunlock.lock((&P_SU_DEV[0 as usize]) as u64)
+        su_esp_unlocked = false
+    }
 }
 
 // limine.conf -> `default_entry: 2` and an entry B (copy of the first entry) right behind
@@ -1033,7 +1040,7 @@ fn su_gunzip(src: u64, dst: u64) -> bool {
     let b: u64 = ulib.sys(ulib.SYS_OPEN, dst, ulib.O_MAKE, 0)
     if ulib.bad(b) {
         ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
-        otacmd.err((&E_SU_GZDST[0 as usize]) as u64, 0)
+        otacmd.sagn((&E_SU_GZDST[0 as usize]) as u64, 0 - b)
         return false
     }
     let r: u64 = inflate.gunzip_fd(a, b)

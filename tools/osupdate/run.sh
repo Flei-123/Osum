@@ -28,6 +28,7 @@
 #      (shell supervisor restarts it), old backups gone; counter-proof: section 2 (other kernel = slot B)
 #  13. trust-root delivery (sysfile roots): rootsctl apply from the signed list; counter-proofs wrong hash, junk block
 #  23. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
+#  24. write lock: root on RAM (live/stick style, boot word sata), ESP disk locked by wlock -> apply unlocks only the ESP disk and locks it again; counter-proof: a plain write is denied
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
@@ -980,6 +981,25 @@ esp_has osum.mb.gz && ok "fixture: stale osum.mb.gz fills the ESP" || bad "could
 rc=$(lauf sp2 "ota system apply restart;exit" keep)
 hat "$OUT/sp2.txt" "system: staged in slot B" "apply stages slot B after clearing the stale gz"
 esp_has osum.mb.gz && bad "stale osum.mb.gz survived" || ok "stale osum.mb.gz cleared"
+gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+gleich "limine default_entry is 2" "$(conf_default)" "2"
+dienst_aus
+fi
+
+if want 24; then
+echo "== 24. write lock: root is not the ESP disk (RAM root + SATA disk, like the Dell) -> apply unlocks the ESP disk for the update and locks it again =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+OSUM_EXTRA=sata OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh wl0 iso "ls /dev/sda;mount /dev/sda1 /mnt vfat;echo probe > /mnt/PROBE.TXT;umount /mnt;exit" 400 > /dev/null 2>&1
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/wl0.txt" 2>/dev/null
+hat "$OUT/wl0.txt" "wlock: write denied dev=5" "counter-proof: a plain write to the ESP disk is denied while the root is the RAM disk"
+esp_has PROBE.TXT && bad "counter-proof file reached the ESP" || ok "counter-proof file did not reach the ESP"
+OSUM_EXTRA=sata OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh wl1 iso "ls /dev/sda;ota system apply;cat /dev/wlock;exit" 600 > /dev/null 2>&1
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/wl1.txt" 2>/dev/null
+hat "$OUT/wl1.txt" "system: staged in slot B" "apply stages slot B although the root is not on the ESP disk"
+hatnicht "$OUT/wl1.txt" "cannot create the kernel file" "no create failure"
+hat "$OUT/wl1.txt" "wlock open=0 " "the ESP disk is locked again after the update"
 gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
 gleich "limine default_entry is 2" "$(conf_default)" "2"
