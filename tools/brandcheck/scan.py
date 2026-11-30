@@ -9,7 +9,7 @@ import sys
 
 PATTERN = re.compile(r"orientos|xoffi|orient\s?os|store\.fleitec\.com/osum|osum\.fleitec\.com", re.IGNORECASE)
 SCAN_TOP = ["kernel", "lib", "locale", "assets", "etc", "pakete", "pkg", "sdk", "module",
-            "wasm-module", "bench", "tests", "tools", "pruef", "test.sh", "editions/standard.conf"]
+            "wasm-module", "bench", "tests", "tools", "pruef", "test.sh", "editions"]
 SKIP_SUFFIX = (".md", ".png", ".ppm", ".img", ".xz", ".gz", ".bin", ".ttf", ".otf", ".woff", ".woff2", ".ico", ".jpg", ".pdf", ".osp")
 HASH_SUFFIX = (".sh", ".py", ".ps1", ".conf", ".toml", ".mk", ".tsv", ".in", ".cfg", ".yml", ".yaml")
 SLASH_SUFFIX = (".fi", ".c", ".h", ".cc", ".cpp", ".mjs", ".js", ".rs", ".s", ".S")
@@ -74,6 +74,8 @@ def list_files(root):
 def scan(root, rules, include_comments):
     hits = []
     for rel in list_files(root):
+        if PATTERN.search(rel) and not allowed(rules, rel, rel):
+            hits.append((rel, 0, "path contains a brand name"))
         if rel.endswith(SKIP_SUFFIX):
             continue
         full = os.path.join(root, rel)

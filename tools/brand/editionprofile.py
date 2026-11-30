@@ -10,11 +10,20 @@ import brandvalues
 IDENTITY = ("PRODUCT", "KERNEL", "VENDOR", "SLUG", "WEB", "FEED")
 DESIGN = ("THEME", "WALLPAPER", "APPS")
 ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,22}$")
+AXES = ("SCHEME", "DARK_SCHEME", "MODE", "ACCENT", "SHAPE")
 PLACEHOLDER = re.compile(r"\{\{([A-Z]+)\}\}")
 
 
 def render(value, base):
     return PLACEHOLDER.sub(lambda m: base.get(m.group(1), m.group(0)), value)
+
+
+def preset_axes(root, preset):
+    path = os.path.join(root, "assets", "themes", preset + ".preset")
+    if not os.path.isfile(path):
+        sys.exit("editionprofile: unknown theme preset %s" % preset)
+    values = brandvalues.read_conf(path)
+    return {key.lower(): values[key] for key in AXES if values.get(key)}
 
 
 def effective(root, name, base):
@@ -27,6 +36,8 @@ def effective(root, name, base):
     for key in ("ID", "NAME") + DESIGN:
         if key in values:
             result[key.lower()] = render(values[key], base)
+    if "theme" in result:
+        result.update(preset_axes(root, result["theme"]))
     if not ID_PATTERN.match(result.get("id", "")):
         sys.exit("editionprofile: invalid id in editions/%s.conf" % name)
     if result["id"] != name:
