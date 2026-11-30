@@ -1,6 +1,6 @@
 # Brand in the Osum kernel and user space
 
-Source of truth: `editions/standard.conf` (PRODUKT, KERN, HERSTELLER, KURZ, WEB, FEED). Environment `OSUM_BRAND_<FIELD>` overrides it at build time. Defaults: product `XoffiOS`, slug `xoffi`, kernel name `Osum`.
+Source of truth: `editions/standard.conf` (product, kernel, vendor, slug, web, feed). Environment `OSUM_BRAND_<FIELD>` (PRODUCT, KERNEL, VENDOR, SLUG, WEB, FEED) overrides it at build time. Runtime editions: docs/EDITIONS.md.
 
 `tools/brand-apply.py` writes the values into `kernel/lib/brand.fi` (`s_product`, `s_core`, `s_vendor`, `s_slug`, `s_web`, `s_feed`). The kernel version line is `<KERN lowercase> <hash>` (default `osum <hash>`), so tools that grep `osum <hash>` keep working.
 
