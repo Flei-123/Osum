@@ -9,6 +9,8 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <poll.h>
+#include <unistd.h>
 
 #define IOWR(nr, sz) ((3u << 30) | ((unsigned)(sz) << 16) | (0x64u << 8) | (nr))
 #define VG_MAP 0x41
@@ -26,6 +28,12 @@
 #define PIXEL_RED 0xFFFF0000u
 #define PIXEL_BLUE 0xFF0000FFu
 #define FILL 0x11223344u
+#define BIND_RENDER_SAMPLER 0xAu
+#define BIND_SCANOUT (1u << 18)
+#define FB_FORMAT_XRGB8888 0x34325258u
+#define EXEC_FENCE_FD_OUT 2u
+#define CLEAR_DWORDS 9u
+#define EXEC_FLAG_UNKNOWN 8u
 
 struct drm_version { int vmaj, vmin, vpatch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
 struct vg_getparam { uint64_t param, value; };
@@ -36,6 +44,11 @@ struct vg_xfer { uint32_t bo_handle, x, y, z, w, h, d, level, offset, stride, la
 struct vg_wait { uint32_t handle, flags; };
 struct vg_caps { uint32_t id, ver; uint64_t addr; uint32_t size, pad; };
 struct vg_exec { uint32_t flags, size; uint64_t command, bo_handles; uint32_t num_bo, fence_fd, ring, stride, nin, nout; uint64_t in_sync, out_sync; };
+struct card_res { uint64_t fb, crtc, conn, enc; uint32_t nfb, ncrtc, nconn, nenc, minw, maxw, minh, maxh; };
+struct modeinfo { uint32_t clock; uint16_t hd, hss, hse, ht, hskew, vd, vss, vse, vt, vscan; uint32_t vrefresh, flags, type; char name[32]; };
+struct get_conn { uint64_t enc_ptr, modes_ptr, props_ptr, vals_ptr; uint32_t nmodes, nprops, nenc, enc_id, conn_id, type, type_id, connection, mmw, mmh, subpixel, pad; };
+struct mode_crtc { uint64_t conn_ptr; uint32_t nconn, crtc_id, fb_id, x, y, gamma, mode_valid; struct modeinfo mode; };
+struct fb_cmd2 { uint32_t fb_id, width, height, format, flags, handles[4], pitches[4], offsets[4]; uint64_t modifier[4]; };
 struct create_dumb { uint32_t height, width, bpp, flags, handle, pitch; uint64_t size; };
 
 static int vio(int fd, unsigned nr, void *p, size_t sz) { return ioctl(fd, IOWR(nr, sz), p); }
@@ -172,14 +185,21 @@ static int pull(int fd, uint32_t handle)
     return VIO(fd, VG_FROM_HOST, &x);
 }
 
+static unsigned clear_stream(uint32_t *s, uint32_t r, uint32_t b)
+{
+    const uint32_t clear[CLEAR_DWORDS] = { 0x00080007, 4, r, 0, b, FLOAT_ONE, 0, 0, 0 };
+    memcpy(s, clear, sizeof clear);
+    return CLEAR_DWORDS;
+}
+
 static void paint(int fd, uint32_t res, uint32_t bo, uint32_t *px, const char *name, uint32_t b, uint32_t r, uint32_t want, int first)
 {
-    uint32_t s[19], n = 0;
+    uint32_t s[CLEAR_DWORDS + 10], n = 0;
     if (first) {
         s[n++] = 0x00050801; s[n++] = SURFACE; s[n++] = res; s[n++] = 1; s[n++] = 0; s[n++] = 0;
         s[n++] = 0x00030005; s[n++] = 1; s[n++] = 0; s[n++] = SURFACE;
     }
-    s[n++] = 0x00080007; s[n++] = 4; s[n++] = r; s[n++] = 0; s[n++] = b; s[n++] = FLOAT_ONE; s[n++] = 0; s[n++] = 0; s[n++] = 0;
+    n += clear_stream(s + n, r, b);
     for (unsigned i = 0; i < SIDE * SIDE; i++) px[i] = FILL;
     int rc = exec_stream(fd, s, n, &bo, 1);
     int rp = rc == 0 ? pull(fd, bo) : -1;
@@ -218,6 +238,21 @@ static void caps_checks(int fd)
     CHECK("vg_get_caps_unknown_set", VIO(fd, VG_GET_CAPS, &bad) != 0 && errno == EINVAL, "errno=%d", errno);
 }
 
+static void fence_checks(int fd, uint32_t bo)
+{
+    uint32_t clear[CLEAR_DWORDS];
+    clear_stream(clear, FLOAT_ONE, 0);
+    struct vg_exec e = { .flags = EXEC_FENCE_FD_OUT, .size = sizeof clear, .command = (uintptr_t)clear, .bo_handles = (uintptr_t)&bo, .num_bo = 1, .fence_fd = -1 };
+    int rc = VIO(fd, VG_EXEC, &e);
+    int fence = (int)e.fence_fd;
+    struct pollfd p = { .fd = fence, .events = POLLIN };
+    int polled = rc == 0 && fence > 2 ? poll(&p, 1, 0) : -1;
+    CHECK("vg_exec_fence_out_signaled", rc == 0 && fence > 2 && polled == 1 && (p.revents & POLLIN), "rc=%d fd=%d polled=%d revents=%x errno=%d", rc, fence, polled, p.revents, errno);
+    if (rc == 0 && fence > 2) close(fence);
+    struct vg_exec unknown = { .flags = EXEC_FLAG_UNKNOWN, .size = sizeof clear, .command = (uintptr_t)clear, .bo_handles = (uintptr_t)&bo, .num_bo = 1 };
+    CHECK("vg_exec_unknown_flag_refused", VIO(fd, VG_EXEC, &unknown) != 0 && errno == EINVAL, "errno=%d", errno);
+}
+
 static void render_checks(int fd)
 {
     struct vg_create c;
@@ -238,10 +273,42 @@ static void render_checks(int fd)
     struct vg_xfer x = { .bo_handle = 999, .w = 4, .h = 4, .d = 1, .stride = 16 };
     CHECK("vg_transfer_bad_handle", VIO(fd, VG_FROM_HOST, &x) != 0 && errno == ENOENT, "errno=%d", errno);
     CHECK("vg_exec_empty_refused", exec_stream(fd, &dummy, 0, NULL, 0) != 0 && errno == EINVAL, "errno=%d", errno);
-    struct vg_exec fo = { .flags = 2, .size = 4, .command = (uintptr_t)&dummy };
-    CHECK("vg_exec_fence_out_refused", VIO(fd, VG_EXEC, &fo) != 0 && errno == EINVAL, "errno=%d", errno);
+    fence_checks(fd, c.bo_handle);
     struct vg_create z;
     CHECK("vg_create_zero_size", make_res(fd, &z, 0, 64, 0x10, 16, 1, 0) != 0 && errno == EINVAL, "errno=%d", errno);
+}
+
+static int show_fb(int fd, uint32_t bo)
+{
+    uint32_t crtc = 0, conn = 0, enc = 0;
+    struct card_res r = { .crtc = (uintptr_t)&crtc, .conn = (uintptr_t)&conn, .enc = (uintptr_t)&enc, .ncrtc = 1, .nconn = 1, .nenc = 1 };
+    struct modeinfo m = {0};
+    struct get_conn gc = { .modes_ptr = (uintptr_t)&m, .nmodes = 1 };
+    struct fb_cmd2 f = { .width = SIDE, .height = SIDE, .format = FB_FORMAT_XRGB8888 };
+    f.handles[0] = bo; f.pitches[0] = SIDE * 4;
+    if (ioctl(fd, IOWR(0xA0, sizeof r), &r) || !crtc || !conn) return -1;
+    gc.conn_id = conn;
+    if (ioctl(fd, IOWR(0xA7, sizeof gc), &gc) || gc.nmodes != 1) return -2;
+    if (ioctl(fd, IOWR(0xB8, sizeof f), &f) || !f.fb_id) return -3;
+    struct mode_crtc sc = { .conn_ptr = (uintptr_t)&conn, .nconn = 1, .crtc_id = crtc, .fb_id = f.fb_id, .mode_valid = 1, .mode = m };
+    return ioctl(fd, IOWR(0xA2, sizeof sc), &sc) ? -4 : 0;
+}
+
+static void scanout_checks(int fd)
+{
+    struct vg_create c;
+    int rc = make_res(fd, &c, 2, 1, BIND_RENDER_SAMPLER | BIND_SCANOUT, SIDE, SIDE, SIDE * SIDE * 4);
+    uint32_t *px = rc == 0 ? map_bo(fd, c.bo_handle, SIDE * SIDE * 4) : NULL;
+    CHECKC("vg_scanout_resource", px != NULL, "rc=%d errno=%d", rc, errno);
+    if (!px) return;
+    paint(fd, c.res_handle, c.bo_handle, px, "scan_blue", FLOAT_ONE, 0, PIXEL_BLUE, 1);
+    uint32_t clear_red[CLEAR_DWORDS];
+    clear_stream(clear_red, FLOAT_ONE, 0);
+    int rr = exec_stream(fd, clear_red, CLEAR_DWORDS, &c.bo_handle, 1);
+    CHECK("vg_scanout_host_ahead", rr == 0 && wrong_pixels(px, PIXEL_BLUE) == 0, "exec=%d first=%08x", rr, px[0]);
+    int shown = show_fb(fd, c.bo_handle);
+    CHECK("vg_scanout_setcrtc", shown == 0, "step=%d errno=%d", shown, errno);
+    printf("\nVGT_SCANOUT_RES %u\n", c.res_handle);
 }
 
 static void reap_checks(void)
@@ -280,6 +347,7 @@ int main(void)
         CHECK("vg_exec_dumb_handle_refused", dh > 0 && exec_stream(cfd, &dummy, 1, &dh32, 1) != 0 && errno == ENOENT, "dh=%d errno=%d", dh, errno);
         struct vg_xfer dx = { .bo_handle = dh32, .w = 4, .h = 4, .d = 1, .stride = 16 };
         CHECK("vg_transfer_dumb_refused", VIO(cfd, VG_FROM_HOST, &dx) != 0 && errno == ENOENT, "errno=%d", errno);
+        scanout_checks(cfd);
     }
     if (rfd >= 0) close(rfd);
     if (cfd >= 0) close(cfd);

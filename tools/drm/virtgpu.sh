@@ -20,9 +20,9 @@ SYSFS_CHECKS="sysfs_drm_dir_card sysfs_subsystem_pci_card sysfs_slot_name_card s
     sysfs_fstat_rdev_render sysfs_fstat_rdev_card sysfs_class_drm_list sysfs_class_dev_file sysfs_class_device_vendor"
 VG_CHECKS="vg_open_render_node vg_open_card_node vg_version_name_render vg_getparam_3d_render vg_getparam_query_fix_render vg_getparam_unknown_render
     vg_get_caps vg_get_caps_unknown_set vg_resource_create vg_resource_info vg_map vg_wait vg_clear_red vg_clear_blue vg_exec_bad_handle
-    vg_transfer_bad_handle vg_exec_empty_refused vg_exec_fence_out_refused vg_create_zero_size
+    vg_transfer_bad_handle vg_exec_empty_refused vg_exec_fence_out_signaled vg_exec_unknown_flag_refused vg_create_zero_size
     vg_version_name_card vg_getparam_3d_card vg_getparam_query_fix_card vg_getparam_unknown_card vg_resource_create_card_node
-    vg_exec_dumb_handle_refused vg_transfer_dumb_refused
+    vg_exec_dumb_handle_refused vg_transfer_dumb_refused vg_scanout_resource vg_clear_scan_blue vg_scanout_host_ahead vg_scanout_setcrtc
     vg_closed_fd_reaps_resources"
 
 if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.mb"; ok "kernel supplied"; else
@@ -45,7 +45,7 @@ runvm() {
     cp -f "$D/img/disk.img" "$D/$name.img"
     DISPLAY=$XD timeout 170 $QEMU "${KVM[@]}" -smp 1 -kernel "$kernel" -m 512 \
         -append "osum vfs gfx ${VGT_KARGS:-} nokbd nosched noproc nofs script=/bin/t_virtgpu;exit" -serial "file:$D/$name.ser" \
-        -display "$display" -no-reboot $device -drive "file=$D/$name.img,format=raw,if=ide,index=0" \
+        -display "$display" -no-reboot $device -trace enable=virtio_gpu_cmd_res_xfer_fromh_3d -D "$D/$name.trace" -drive "file=$D/$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$D/$name.qemu" 2>&1 &
     pid=$!
     while [ $i -lt 640 ]; do
@@ -56,6 +56,12 @@ runvm() {
     kill $pid 2>/dev/null; wait $pid 2>/dev/null
     rm -f "$D/$name.img"
 }
+scanout_pulls() {
+    local res
+    res=$(grep -a "^VGT_SCANOUT_RES " "$D/$1.ser" | tail -1 | awk '{print $2}')
+    [ -n "$res" ] || { echo none; return; }
+    grep -c "virtio_gpu_cmd_res_xfer_fromh_3d res $(printf '0x%x' "$res")\$" "$D/$1.trace"
+}
 verdict() { grep -a "^T t_virtgpu\.$2 " "$D/$1.ser" | tail -1; }
 
 runvm new "$D/k.mb" "-vga none -device virtio-vga-gl" "gtk,gl=on"
@@ -63,6 +69,8 @@ for t in $SYSFS_CHECKS $VG_CHECKS; do
     line=$(verdict new "$t")
     case "$line" in *" PASS"*) ok "$t" ;; *) bad "$t: ${line:-no line}" ;; esac
 done
+pulls=$(scanout_pulls new)
+[ "$pulls" != none ] && [ "$pulls" -ge 2 ] && ok "scan-out of a virgl object pulls the host pixels (host trace: $pulls TRANSFER_FROM_HOST for the resource)" || bad "scan-out pull missing (host trace count: $pulls)"
 grep -qa "VGT_DONE" "$D/new.ser" && ok "test ran to the end" || bad "test did not finish"
 grep -qa "EXCEPTION" "$D/new.ser" && bad "kernel exception" || ok "no kernel exception"
 
@@ -79,5 +87,12 @@ if [ -n "${KERNEL_OLD:-}" ]; then
         case "$(verdict old "$t")" in *" PASS"*) ;; *) red=$((red+1)) ;; esac
     done
     [ "$red" -eq 6 ] && ok "counter-proof: old kernel fails sysfs, version name, getparam, get_caps, clear" || bad "counter-proof: old kernel passed $((6-red)) of 6 probes"
+fi
+
+if [ -n "${KERNEL_PREV:-}" ]; then
+    cp "$KERNEL_PREV" "$D/prev.mb"
+    runvm prev "$D/prev.mb" "-vga none -device virtio-vga-gl" "gtk,gl=on"
+    prev_pulls=$(scanout_pulls prev)
+    [ "$prev_pulls" = 1 ] && ok "counter-proof: kernel without the scan-out pull never pulls host pixels (host trace: $prev_pulls)" || bad "counter-proof: kernel without the scan-out pull pulls (host trace: $prev_pulls)"
 fi
 fin

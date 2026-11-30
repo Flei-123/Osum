@@ -22,15 +22,18 @@ curl -fsS -m 120 -o "$T/kmscube.apk" "$APK_URL" || { echo "MESAPROBE: download f
 mkdir -p "$T/x" && tar -xzf "$T/kmscube.apk" -C "$T/x" 2>/dev/null
 [ -x "$T/x/usr/bin/kmscube" ] || { echo "MESAPROBE: kmscube missing in the apk"; exit 1; }
 EXTRA="$(python3 -I tools/mesa/extra.py "$PKG" "$WD/fxrun/spec.txt") /usr/bin/kmscube=$T/x/usr/bin/kmscube@755"
-env DISPLAY="$DISPLAY" KERNEL="$KERNEL" KARGS="osum vfs gfx nokbd nosched noproc nofs fremdtrace" QEMU_EXTRA="${MESA_PROBE_DEVICE:--vga none -device virtio-vga-gl -display gtk,gl=on}" TMO=${MESA_PROBE_TMO:-420} BLOCKS=${MESA_PROBE_BLOCKS:-600000} EXTRA="$EXTRA" \
+env DISPLAY="$DISPLAY" KERNEL="$KERNEL" KARGS="osum vfs gfx nokbd nosched noproc nofs fremdtrace" QEMU_EXTRA="${MESA_PROBE_DEVICE:--vga none -device virtio-vga-gl -display gtk,gl=on} -trace enable=virtio_gpu_cmd_res_flush -trace enable=virtio_gpu_cmd_res_xfer_toh_2d -trace enable=virtio_gpu_cmd_res_xfer_fromh_3d -trace enable=virtio_gpu_cmd_set_scanout -D $OUT/qemu-trace.txt" TMO=${MESA_PROBE_TMO:-420} BLOCKS=${MESA_PROBE_BLOCKS:-1000000} EXTRA="$EXTRA" \
     /root/jarvis/bin/heavy bash tools/linuxapps/run.sh "$WD" tools/mesa/guest-probe.sh "$OUT" > "$OUT/run.log" 2>&1 &
 RUN=$!
+for _ in $(seq 400); do grep -qa "^MESAP begin" "$OUT/ser.txt" 2>/dev/null && break; kill -0 "$RUN" 2>/dev/null || break; sleep 1; done
+python3 -I tools/mesa/shots.py "$DISPLAY" "$OUT/shots-boot" 1 0 > "$OUT/shots-boot.txt" 2>&1
 for _ in $(seq 400); do grep -qa "^MESAP shots" "$OUT/ser.txt" 2>/dev/null && break; kill -0 "$RUN" 2>/dev/null || break; sleep 1; done
 sleep "${MESA_PROBE_SHOT_DELAY:-15}"
-python3 -I tools/mesa/shots.py "$OUT/mon.sock" "$OUT/shots" "${MESA_PROBE_SHOTS:-6}" "${MESA_PROBE_INTERVAL:-4}" > "$OUT/shots.txt" 2>&1
+python3 -I tools/mesa/shots.py "$DISPLAY" "$OUT/shots" "${MESA_PROBE_SHOTS:-6}" "${MESA_PROBE_INTERVAL:-4}" > "$OUT/shots.txt" 2>&1
 wait "$RUN"
 S=$OUT/ser.clean
-cat "$OUT/shots.txt"
+cat "$OUT/shots-boot.txt" "$OUT/shots.txt"
+for event in res_flush res_xfer_toh_2d res_xfer_fromh_3d set_scanout; do printf 'MESAP trace %s %s\n' "$event" "$(grep -c "virtio_gpu_cmd_$event" "$OUT/qemu-trace.txt" 2>/dev/null)"; done
 grep -a "^MESAP\|renderer\|MESA-LOADER\|EGL user error\|driver missing\|^failed" "$S" | sort | uniq -c | sort -rn | head -30
 echo "failing ioctls (request code, errno):"
 grep -a "^sys: FAIL nr16 " "$S" | awk '{print $4, $10}' | python3 -I -c '

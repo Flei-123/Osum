@@ -6,15 +6,15 @@ MODE = "755"
 
 
 def parse(package):
-    links, files = {}, []
+    symlinks, files = {}, []
     with open(os.path.join(package, "files.tsv"), encoding="utf-8") as handle:
         for line in handle:
             fields = line.rstrip("\n").split("\t")
             if fields[0] == "l":
-                links[fields[1]] = os.path.normpath(os.path.join(os.path.dirname(fields[1]), fields[2]))
+                symlinks[fields[1]] = os.path.normpath(os.path.join(os.path.dirname(fields[1]), fields[2]))
             else:
                 files.append(fields[1])
-    return links, files
+    return symlinks, files
 
 
 def known_dirs(spec):
@@ -36,10 +36,10 @@ def directories(paths, existing):
 
 def entries(package, spec):
     root = os.path.join(package, "root")
-    links, files = parse(package)
-    targets = set(links.values())
+    symlinks, files = parse(package)
+    targets = set(symlinks.values())
     mapped = {guest: guest for guest in files if guest not in targets}
-    mapped.update({guest: target for guest, target in links.items()})
+    mapped.update({guest: target for guest, target in symlinks.items()})
     lines = ["%s/@%s" % (d, MODE) for d in directories(mapped, known_dirs(spec))]
     lines += ["%s=%s@%s" % (guest, root + source, MODE) for guest, source in sorted(mapped.items())]
     return lines

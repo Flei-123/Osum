@@ -5,6 +5,8 @@ import lib.errno
 import sys.sysuser
 import gfx.drm.drmuapi
 import gfx.drm.drmgem
+import gfx.drm.drmfd
+import gfx.drm.drmsyncfd
 import gfx.drm.virtgpu.vgcmd
 import gfx.drm.virtgpu.vgcaps
 import gfx.drm.virtgpu.vgstate
@@ -25,8 +27,9 @@ const NR_LAST: u64 = 0x4B
 
 const CMD_TO_HOST_3D: u64 = 0x0205
 const CMD_FROM_HOST_3D: u64 = 0x0206
-const EXECBUF_FENCE_FD_IN: u64 = 1
 const EXECBUF_FENCE_FD_OUT: u64 = 2
+const EXECBUF_FLAGS_KNOWN: u64 = 7
+const FENCE_FD_AT: u64 = 28
 const MAX_BO: u64 = 64
 const CREATE_SIZE_AT: u64 = 48
 const CREATE_BO_AT: u64 = 40
@@ -135,10 +138,19 @@ fn attach_list(state: u64, me: u64, c: u64, list: u64, count: u64) -> u64 {
     return 0
 }
 
+fn export_fence(state: u64, me: u64, a: u64) -> u64 {
+    let fd: u64 = drmsyncfd.signaled_fd(state, me)
+    if fd >= drmfd.FAIL {
+        return fd & 0xFFFF
+    }
+    drmuapi.w32(a + FENCE_FD_AT, fd)
+    return 0
+}
+
 fn execbuffer(state: u64, me: u64, c: u64, a: u64) -> u64 {
     let flags: u64 = drmuapi.r32(a)
     let bytes: u64 = drmuapi.r32(a + 4)
-    if (flags >> 3) != 0 || (flags & (EXECBUF_FENCE_FD_IN | EXECBUF_FENCE_FD_OUT)) != 0 {
+    if (flags & ~EXECBUF_FLAGS_KNOWN) != 0 {
         return errno.E_INVAL
     }
     if bytes == 0 || bytes > vgcmd.MAX_SUBMIT || (bytes & 3) != 0 {
@@ -160,6 +172,9 @@ fn execbuffer(state: u64, me: u64, c: u64, a: u64) -> u64 {
     }
     if !vgcmd.submit(state, vgstate.ctx_id(c), bytes) {
         return errno.E_IO
+    }
+    if (flags & EXECBUF_FENCE_FD_OUT) != 0 {
+        return export_fence(state, me, a)
     }
     return 0
 }
