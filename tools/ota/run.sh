@@ -733,6 +733,25 @@ cp -f "$OUT/basis.img" "$OUT/ziel.img"
 rc=$(lauf kan17 "grep -v auto= /etc/ota.conf > /etc/ota.neu;cp /etc/ota.neu /etc/ota.conf;cat /etc/ota.conf;ota service 1;cat /system/ota.stand;exit")
 hatnicht "$OUT/kan17.txt" "OFF" "(h) DEFAULT: without an auto= key the service is ON"
 hat "$OUT/kan17.txt" "opk: installed hallo" "(h) DEFAULT: and it fetches and installs by itself"
+# (i) r892: an image built from the current feed carries the feed revision and never "updates" to it
+FR_DIR=$(mktemp -d "${TMPDIR:-/tmp}/feedrev.XXXXXX")
+printf 'OTA2\nfassung\t7\nschluesselgen\t0\n' > "$FR_DIR/VERZEICHNIS"
+gleich "(i) feedrev reads the feed revision" "$(bash tools/usbimg/feedrev.sh "$FR_DIR/VERZEICHNIS" "")" "7"
+gleich "(i) feedrev: no listing, no url -> empty" "$(bash tools/usbimg/feedrev.sh "$FR_DIR/none" "")" ""
+rm -rf "$FR_DIR"
+if grep -q 'feedrev.sh' tools/usbimg/build.sh && grep -q 'feed revision unknown' tools/usbimg/build.sh; then
+    ok "(i) build.sh stamps the feed revision, no silent 0"
+else
+    bad "(i) build.sh still stamps FASSUNG 0 by default"
+fi
+cp -f "$OUT/basis.img" "$OUT/ziel.img"
+rc=$(lauf kan18 "echo 00000002 > /system/FASSUNG;ota service 1;cat /system/FASSUNG;cat /system/ota.stand;exit")
+hat "$OUT/kan18.txt" "ota: version here 2" "(i) stamped with the feed revision: version here 2"
+hatnicht "$OUT/kan18.txt" "opk: installed" "(i) stamped image: the service installs nothing from the feed"
+hatnicht "$OUT/kan18.txt" "applying with opk" "(i) stamped image: no 'applying with opk'"
+cp -f "$OUT/basis.img" "$OUT/ziel.img"
+rc=$(lauf kan19 "echo 00000000 > /system/FASSUNG;ota service 1;exit")
+hat "$OUT/kan19.txt" "opk: installed hallo" "(i) COUNTER-PROBE: unstamped (0) image is updated from the feed, so the stamp is what protects"
 for f in tools/usbimg/build.sh tools/install/build.sh; do
     if grep -q '^auto=true$' "$f"; then ok "(h) $f writes auto=true as the image default"; else bad "(h) $f does not write auto=true"; fi
 done

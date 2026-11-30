@@ -475,7 +475,13 @@ if [ -z "$KEY" ] && [ -s "${STORE_DIR:-/srv/store}/osum/aktuell/schluessel.pub" 
     KEY="${STORE_DIR:-/srv/store}/osum/aktuell/schluessel.pub"
 fi
 printf '%08d\n' "${OTA_KGEN:-0}" > "$OUT/SCHLUESSELGEN"
-printf '%08d\n' "${OTA_FASSUNG:-0}" > "$OUT/FASSUNG"
+FEED_FASSUNG=$(bash tools/usbimg/feedrev.sh "${STORE_DIR:-/srv/store}/osum/aktuell/VERZEICHNIS" "$STORE")
+if [ -z "${OTA_FASSUNG:-}" ] && [ -z "$FEED_FASSUNG" ]; then
+    printf '== WARNING: feed revision unknown, FASSUNG 0: the OTA service will install the feed packages over this image (set OTA_FASSUNG)\n' >&2
+fi
+FASSUNG_STAMP=${OTA_FASSUNG:-${FEED_FASSUNG:-0}}
+printf '%08d\n' "$FASSUNG_STAMP" > "$OUT/FASSUNG"
+sagen "FASSUNG    $FASSUNG_STAMP (feed ${FEED_FASSUNG:-unknown})"
 # SELFUPDATE (SU-2): the OS-readable system version. /system/SYSVERSION = build number
 # (commit count of the tree, 8 digits + newline, only ever grows: rollback guard of
 # `ota system`); /etc/osversion = the same as text with commit + UTC build time.
