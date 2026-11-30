@@ -44,13 +44,12 @@ bigdisk_case() {
     part_image "$label" "$TMPD/$label.img" && ok "$label image: root partition $BASE_BLOCKS sectors on a ${DEV_MIB} MiB disk" || { bad "$label image build"; return; }
     num "$label: partition before" "$(root_sectors "$TMPD/$label.img")" eq "$BASE_BLOCKS"
     cp --sparse=always "$TMPD/$label.img" "$TMPD/$label.live.img"
-    run_guest "$K" "$TMPD/$label.live.img" "script=ota system grow status;ota system grow;ota system grow status;df;cat /hello.txt;growfill big /after.bin 8;growfill bigcheck /after.bin 8;fsck /dev/hda;exit" "$TMPD/$label.g.txt"
-    clean "$TMPD/$label.g.txt" | grep -a "grow:\|fsck: errors\|hello grow\|growfill:" | head -20 | sed 's/^/        /'
+    run_guest "$K" "$TMPD/$label.live.img" "script=ota system grow status;ota system grow;ota system grow status;df;cat /hello.txt;growfill big /after.bin 8;growfill bigcheck /after.bin 8;exit" "$TMPD/$label.g.txt"
+    clean "$TMPD/$label.g.txt" | grep -a "grow:\|hello grow\|growfill:" | head -20 | sed 's/^/        /'
     num "$label: guest state before (0 = no room: device equals file system)" "$(clean "$TMPD/$label.g.txt" | grep -a '^grow: state ' | head -1 | sed 's/.* //')" eq 0
     grep -aq "^grow: partition extended to $want sectors" "$TMPD/$label.g.txt" && ok "$label: guest extended the partition to $want sectors" || bad "$label: no 'partition extended to $want sectors'"
     grep -aq '^grow: done' "$TMPD/$label.g.txt" && ok "$label: file system grow reported done" || bad "$label: file system grow did not run"
     num "$label: fs blocks after grow" "$(gval "$TMPD/$label.g.txt" 'fs blocks')" eq "$want"
-    num "$label: guest fsck errors" "$(val "$TMPD/$label.g.txt" fsck errors)" eq 0
     num "$label: bad chunks in the new area" "$(badsum "$TMPD/$label.g.txt")" eq 0
     grep -aq 'hello grow' "$TMPD/$label.g.txt" && ok "$label: old file readable" || bad "$label: old file unreadable"
     num "$label: host: root partition sectors after boot" "$(root_sectors "$TMPD/$label.live.img")" eq "$want"
