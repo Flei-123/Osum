@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import dbgio
+import instkern
+import wunlock
+import libc.io
+import disks.tailgrow
+
+export { run }
+
+const OP_DEV: u64 = 19
+const Q_DEVICE: u64 = 0
+const Q_FIRST: u64 = 1
+const Q_RESCAN: u64 = 2
+const DEV_ATA: u64 = 1
+const DEV_NVME: u64 = 2
+const DEV_AHCI: u64 = 5
+const RS_GROWN: u64 = 0
+const SECTOR: u64 = 512
+
+static mut P_HDA: [u8; 9] = "/dev/hda\0"
+static mut P_SDA: [u8; 9] = "/dev/sda\0"
+static mut P_NVME: [u8; 11] = "/dev/nvme0\0"
+static mut S_GROWN: [u8; 29] = "grow: partition extended to \0"
+static mut S_SAME: [u8; 31] = "grow: partition already at end\0"
+static mut S_FAIL: [u8; 24] = "grow: partition failed \0"
+static mut S_SECTORS: [u8; 9] = " sectors\0"
+static mut SCR: [u8; 40960] = [0 as u8; 40960]
+
+static mut dev_fd: u64 = 0
+
+fn query(what: u64) -> u64 {
+    return dbgio.call(OP_DEV, what, 0, 0, 0)
+}
+
+fn device_path(kind: u64) -> u64 {
+    if kind == DEV_ATA {
+        return (&P_HDA[0 as usize]) as u64
+    }
+    if kind == DEV_AHCI {
+        return (&P_SDA[0 as usize]) as u64
+    }
+    if kind == DEV_NVME {
+        return (&P_NVME[0 as usize]) as u64
+    }
+    return 0
+}
+
+fn dev_rd(lba: u64, n: u64, dst: u64) -> u64 {
+    if instkern.read_at(dev_fd, lba, dst, n * SECTOR) {
+        return 0
+    }
+    return 1
+}
+
+fn dev_wr(lba: u64, n: u64, src: u64) -> u64 {
+    if instkern.write_at(dev_fd, lba, src, n * SECTOR) {
+        return 0
+    }
+    return 1
+}
+
+fn report(text: u64, v: u64) {
+    ulib.say(text)
+    ulib.sayu(v)
+    ulib.nl()
+}
+
+fn write_table(path: u64, total: u64, start: u64, sectors: u64) -> u64 {
+    if !wunlock.unlock(path) {
+        return tailgrow.R_IO
+    }
+    let rc: u64 = tailgrow.apply(dev_rd, dev_wr, total, start, sectors, (&SCR[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    wunlock.relock()
+    return rc
+}
+
+fn extend(path: u64, start: u64) -> u64 {
+    let total: u64 = io.size_of(path) / SECTOR
+    var sectors: u64 = 0
+    let rc: u64 = tailgrow.plan(dev_rd, total, start, (&SCR[0 as usize]) as u64, &sectors)
+    if rc == tailgrow.R_SAME || rc == tailgrow.R_NOT_LAST {
+        ulib.say((&S_SAME[0 as usize]) as u64)
+        ulib.nl()
+        return 0
+    }
+    if rc != tailgrow.R_OK {
+        report((&S_FAIL[0 as usize]) as u64, rc)
+        return 1
+    }
+    let wrc: u64 = write_table(path, total, start, sectors)
+    if wrc != tailgrow.R_OK {
+        report((&S_FAIL[0 as usize]) as u64, wrc)
+        return 1
+    }
+    if query(Q_RESCAN) != RS_GROWN {
+        report((&S_FAIL[0 as usize]) as u64, 99)
+        return 1
+    }
+    ulib.say((&S_GROWN[0 as usize]) as u64)
+    ulib.sayu(sectors)
+    ulib.say((&S_SECTORS[0 as usize]) as u64)
+    ulib.nl()
+    return 0
+}
+
+fn run() -> u64 {
+    let start: u64 = query(Q_FIRST)
+    let path: u64 = device_path(query(Q_DEVICE))
+    if start == 0 || path == 0 {
+        return 0
+    }
+    dev_fd = ulib.sys(ulib.SYS_OPEN, path, ulib.O_RDWR, 0)
+    if ulib.bad(dev_fd) {
+        return 1
+    }
+    let rc: u64 = extend(path, start)
+    ulib.sys(ulib.SYS_CLOSE, dev_fd, 0, 0)
+    return rc
+}

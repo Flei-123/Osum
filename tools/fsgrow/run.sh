@@ -110,6 +110,15 @@ SPEC=$(cat "$TMPD/new/spec.txt")
 K=$TMPD/new/k.mb
 make_base "$TMPD/base.img" && ok "base image ${BASE_BLOCKS} blocks, ${BASE_MAPS} map blocks, device ${DEV_MIB} MiB" || bad "mkfs base"
 
+if [ -n "${FSGROW_ONLY_BIGDISK:-}" ]; then
+    . tools/fsgrow/bigdisk.sh
+    bigdisk_case mbr
+    bigdisk_case gpt
+    echo "FSGROW: $pass passed, $fail failed (bigdisk only)"
+    [ "$fail" -eq 0 ]
+    exit
+fi
+
 echo "== 2. grow status, grow, df, fsck =="
 cp --sparse=always "$TMPD/base.img" "$TMPD/live.img"
 run_guest "$K" "$TMPD/live.img" "script=ota system grow status;ota system grow;ota system grow status;df;cat /hello.txt;fsck /dev/hda;exit" "$TMPD/g.txt"
@@ -223,6 +232,10 @@ PY
     echo "        $est"
     ok "grow duration measured"
 fi
+
+. tools/fsgrow/bigdisk.sh
+bigdisk_case mbr
+bigdisk_case gpt
 
 echo
 echo "FSGROW: $pass passed, $fail failed"

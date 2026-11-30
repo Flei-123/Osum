@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import disks.bytes
+import disks.table
+import disks.gptw
+import disks.mbrw
+import libc.octets
+
+export { plan, apply, SCRATCH_BYTES, R_OK, R_SAME, R_NOT_LAST, R_TABLE, R_IO }
+
+const R_OK: u64 = 0
+const R_SAME: u64 = 1
+const R_NOT_LAST: u64 = 2
+const R_TABLE: u64 = 3
+const R_IO: u64 = 4
+
+const TYPE_PROTECTIVE: u64 = 238
+const GPT_OFF: u64 = 0
+const TAB_OFF: u64 = 18432
+const SCAN_OFF: u64 = 20992
+const SCRATCH_BYTES: u64 = 40960
+const MBR_LIMIT: u64 = 4294967295
+const ENT_BYTES: u64 = 128
+const MAX_ENTRIES: u64 = 128
+
+fn is_gpt(rd: fn(u64, u64, u64) -> u64, buf: u64) -> u64 {
+    if rd(0, 1, buf) != 0 {
+        return 2
+    }
+    if octets.ld8(buf, 510) != 85 || octets.ld8(buf, 511) != 170 {
+        return 0
+    }
+    var i: u64 = 0
+    while i < 4 {
+        if octets.ld8(buf + 446 + i * 16, 4) == TYPE_PROTECTIVE {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn gpt_limit(rd: fn(u64, u64, u64) -> u64, total: u64, buf: u64) -> u64 {
+    if rd(1, 1, buf) != 0 {
+        return 0
+    }
+    let entries: u64 = octets.le32(buf + 80)
+    if entries == 0 || entries > MAX_ENTRIES {
+        return 0
+    }
+    let array_sectors: u64 = (entries * ENT_BYTES + 511) / 512
+    return total - 1 - array_sectors
+}
+
+fn limit_for(rd: fn(u64, u64, u64) -> u64, total: u64, scratch: u64) -> u64 {
+    let kind: u64 = is_gpt(rd, scratch + SCAN_OFF)
+    if kind == 0 {
+        if total > MBR_LIMIT {
+            return MBR_LIMIT
+        }
+        return total
+    }
+    if kind == 1 {
+        return gpt_limit(rd, total, scratch + SCAN_OFF)
+    }
+    return 0
+}
+
+fn plan(rd: fn(u64, u64, u64) -> u64, total: u64, start: u64, scratch: u64, out: *mut u64) -> u64 {
+    let tab: u64 = scratch + TAB_OFF
+    if table.read_table(rd, total, tab, scratch + SCAN_OFF) == table.SCH_NONE {
+        return R_TABLE
+    }
+    var current: u64 = 0
+    var i: u64 = 0
+    while i < table.count(tab) {
+        let s: u64 = table.start_of(tab, i)
+        if s > start && table.sectors_of(tab, i) != 0 {
+            return R_NOT_LAST
+        }
+        if s == start {
+            current = table.sectors_of(tab, i)
+        }
+        i = i + 1
+    }
+    if current == 0 {
+        return R_TABLE
+    }
+    let limit: u64 = limit_for(rd, total, scratch)
+    if limit <= start {
+        return R_TABLE
+    }
+    let wanted: u64 = limit - start
+    if wanted <= current {
+        return R_SAME
+    }
+    *out = wanted
+    return R_OK
+}
+
+fn apply(rd: fn(u64, u64, u64) -> u64, wr: fn(u64, u64, u64) -> u64, total: u64, start: u64, sectors: u64,
+    scratch: u64) -> u64 {
+    var rc: u64 = gptw.E_OK
+    let kind: u64 = is_gpt(rd, scratch + SCAN_OFF)
+    if kind == 1 {
+        rc = gptw.relocate(rd, wr, total, scratch + GPT_OFF)
+        if rc == gptw.E_OK {
+            rc = gptw.resize(rd, wr, total, start, sectors, scratch + GPT_OFF)
+        }
+    } else if kind == 0 {
+        rc = mbrw.resize(rd, wr, total, start, sectors, scratch + GPT_OFF)
+    } else {
+        return R_IO
+    }
+    if rc == gptw.E_IO {
+        return R_IO
+    }
+    if rc != gptw.E_OK {
+        return R_TABLE
+    }
+    return R_OK
+}

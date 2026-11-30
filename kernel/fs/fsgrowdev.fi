@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import block.blk
+import block.part
+import fs.fs
+import fs.mnt
+
+export { query, Q_DEVICE, Q_FIRST, Q_RESCAN, RS_GROWN, RS_SAME, RS_FAIL }
+
+const Q_DEVICE: u64 = 0
+const Q_FIRST: u64 = 1
+const Q_RESCAN: u64 = 2
+
+const RS_GROWN: u64 = 0
+const RS_SAME: u64 = 1
+const RS_FAIL: u64 = 2
+
+const ROOT_MOUNT: u64 = 0
+
+fn rescan_locked(state: u64) -> u64 {
+    let first: u64 = kstate.get(state, kstate.DISK_FIRST)
+    if first == 0 || kstate.get(state, kstate.CRY_ON) != 0 {
+        return RS_FAIL
+    }
+    let dev: u64 = kstate.get(state, kstate.DISK_DEV)
+    if part.scan(state, dev) == 0 {
+        return RS_FAIL
+    }
+    let i: u64 = part.find_root(state, dev)
+    if i >= part.MAX_PARTS || part.start(state, i) != first {
+        return RS_FAIL
+    }
+    let blocks: u64 = part.blocks(state, i)
+    if blocks <= blk.blocks(state) {
+        return RS_SAME
+    }
+    kstate.set(state, kstate.DISK_BLOCKS, blocks)
+    mnt.set(state, ROOT_MOUNT, mnt.M_BLOCKS, blocks)
+    kstate.set(state, kstate.ROOT_PART, i)
+    return RS_GROWN
+}
+
+fn rescan(state: u64) -> u64 {
+    if kstate.get(state, kstate.FS_READY) == 0 {
+        return RS_FAIL
+    }
+    let flags: u64 = fs.enter(state)
+    let r: u64 = rescan_locked(state)
+    fs.leave(state, flags)
+    return r
+}
+
+fn query(state: u64, what: u64) -> u64 {
+    if what == Q_DEVICE {
+        return kstate.get(state, kstate.DISK_DEV)
+    }
+    if what == Q_FIRST {
+        return kstate.get(state, kstate.DISK_FIRST)
+    }
+    if what == Q_RESCAN {
+        return rescan(state)
+    }
+    return RS_FAIL
+}

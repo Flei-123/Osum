@@ -4,7 +4,7 @@ import disks.bytes
 import libc.octets
 
 export {
-    init, create, remove, resize, repair, load, commit, free_start, kind_known,
+    init, create, remove, resize, repair, relocate, load, commit, free_start, kind_known,
     SCRATCH, E_OK, E_NOTABLE, E_RANGE, E_OVERLAP, E_FULL, E_IO, E_KIND, E_NOBACKUP, E_INDEX, E_SIZE,
     ALIGN
 }
@@ -450,6 +450,55 @@ fn repair(read: fn(u64, u64, u64) -> u64, write: fn(u64, u64, u64) -> u64, total
     }
     mirror_header(bhdr, hdr, total - 1, 1, at)
     if write(total - 1, 1, bhdr) != 0 {
+        return E_IO
+    }
+    return E_OK
+}
+
+fn relocate(read: fn(u64, u64, u64) -> u64, write: fn(u64, u64, u64) -> u64, total: u64, scratch: u64) -> u64 {
+    if total < 68 {
+        return E_SIZE
+    }
+    let hdr: u64 = scratch
+    let arr: u64 = scratch + ARR_OFF
+    let bhdr: u64 = scratch + BHDR_OFF
+    if read(1, 1, hdr) != 0 {
+        return E_IO
+    }
+    if !header_ok(hdr) {
+        return E_NOTABLE
+    }
+    let nent: u64 = octets.le32(hdr + 80)
+    if octets.le32(hdr + 84) != ENT_SIZE || nent == 0 || nent > 128 {
+        return E_NOTABLE
+    }
+    let old_alt: u64 = octets.le64(hdr + 32)
+    if old_alt == total - 1 {
+        return E_OK
+    }
+    if old_alt > total - 1 {
+        return E_RANGE
+    }
+    let sectors: u64 = (nent * ENT_SIZE + 511) / 512
+    if read(octets.le64(hdr + 72), sectors, arr) != 0 {
+        return E_IO
+    }
+    if table.crc32(arr, nent * ENT_SIZE) != octets.le32(hdr + 88) {
+        return E_NOTABLE
+    }
+    let at: u64 = total - 1 - sectors
+    bytes.put64(hdr + 32, total - 1)
+    bytes.put64(hdr + 48, at - 1)
+    mirror_header(bhdr, hdr, total - 1, 1, at)
+    if write(at, sectors, arr) != 0 || write(total - 1, 1, bhdr) != 0 {
+        return E_IO
+    }
+    header_crc(hdr)
+    if write(1, 1, hdr) != 0 {
+        return E_IO
+    }
+    bytes.zero(bhdr, 512)
+    if write(old_alt, 1, bhdr) != 0 {
         return E_IO
     }
     return E_OK
