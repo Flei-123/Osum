@@ -9,7 +9,9 @@ PLACEHOLDERS = {
     "PRODUCT": "PRODUCT",
     "SLUG": "SLUG",
     "VENDOR": "VENDOR",
+    "KERNEL": "KERNEL",
     "WEB": "WEB",
+    "FEED": "FEED",
 }
 
 TOKEN = re.compile(rb"\{\{([A-Z][A-Z0-9_]*)\}\}")

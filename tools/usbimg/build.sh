@@ -138,7 +138,7 @@ grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig jarvisctl pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term termfull shasum noise \
-orientbus act settingsd axd sntp accountcli devname pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd jarvismini social soclocal melder freunde partyrun bench wlanpersist drvctl lspci pcicfg regdump prphread wlanctl dbgsrv backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
+orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd jarvismini social soclocal melder freunde partyrun bench wlanpersist drvctl lspci pcicfg regdump prphread wlanctl dbgsrv backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
 # ODB=1 (debug build): the debug agent is one more program in /bin
 [ "${ODB:-0}" = 1 ] && PROGS="$PROGS odbd"
 # the public image has no chat server to reach: no JARVIS Mini binary there
@@ -622,6 +622,12 @@ ARGS+=(/etc/themes/)
 for s_ in assets/themes/*.preset; do
     ARGS+=("/etc/themes/$(basename "$s_" .preset)=$s_")
 done
+python3 -I tools/brand/editionprofile.py . "$OUT/editions" || exit 2
+ARGS+=(/etc/editions/ "/etc/editions/index=$OUT/editions/index")
+for e_ in $(cat "$OUT/editions/index"); do
+    ARGS+=("/etc/editions/$e_/" "/etc/editions/$e_/edition.conf=$OUT/editions/$e_/edition.conf")
+done
+[ -f assets/wallpaper-sea.osym ] && ARGS+=("/etc/wallpapers/sea.osym=assets/wallpaper-sea.osym@0644")
 ARGS+=(/etc/netview/)
 for q in $SYMBOLE; do ARGS+=("/etc/netview/$q=$OUT/icons/$q"); done
 ARGS+=(/usr/ /usr/share/ /usr/share/locale/

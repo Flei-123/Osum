@@ -1,0 +1,171 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.text
+import libc.errno
+import libc.fileops
+import libc.memcopy
+
+export { ID_MAX, E_NONE, E_UNKNOWN, E_APPLY, E_WRITE, active, id_valid, load, value, activate, list_all }
+
+const ID_MAX: u64 = 24
+const CONF_MAX: u64 = 1024
+const VALUE_MAX: u64 = 100
+const PATH_MAX: u64 = 96
+const NEWLINE: u64 = 10
+const E_NONE: u64 = 0
+const E_UNKNOWN: u64 = 1
+const E_APPLY: u64 = 2
+const E_WRITE: u64 = 3
+
+static mut p_active: [u8; 13] = "/etc/edition\0"
+static mut p_dir: [u8; 15] = "/etc/editions/\0"
+static mut p_conf_tail: [u8; 14] = "/edition.conf\0"
+static mut p_index: [u8; 20] = "/etc/editions/index\0"
+static mut p_themes: [u8; 13] = "/etc/themes/\0"
+static mut p_theme_conf: [u8; 16] = "/etc/theme.conf\0"
+static mut p_walls: [u8; 17] = "/etc/wallpapers/\0"
+static mut p_wall: [u8; 15] = "/etc/wallpaper\0"
+static mut k_theme: [u8; 8] = "\ntheme=\0"
+static mut k_wallpaper: [u8; 12] = "\nwallpaper=\0"
+static mut s_standard: [u8; 9] = "standard\0"
+static mut s_empty: [u8; 1] = "\0"
+static mut raw: [u8; 1024] = [0 as u8; 1024]
+static mut field: [u8; 100] = [0 as u8; 100]
+static mut cur_id: [u8; 24] = [0 as u8; 24]
+static mut path_a: [u8; 96] = [0 as u8; 96]
+static mut path_b: [u8; 96] = [0 as u8; 96]
+static mut index_buf: [u8; 256] = [0 as u8; 256]
+
+fn byte_at(base: u64, i: u64) -> u64 {
+    return (*((base + i) as *mut u8)) as u64
+}
+
+fn id_valid(id: u64) -> bool {
+    let n: u64 = text.length(id)
+    if n == 0 || n >= ID_MAX {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        let b: u64 = byte_at(id, i)
+        let lower: bool = b >= 97 && b <= 122
+        let digit: bool = b >= 48 && b <= 57
+        let dash: bool = b == 45 && i > 0
+        if !lower && !digit && !dash {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn join3(dst: u64, a: u64, b: u64, c: u64) {
+    var n: u64 = ulib.strcpy(dst, a)
+    n = n + ulib.strcpy(dst + n, b)
+    ulib.strcpy(dst + n, c)
+}
+
+fn profile_path(id: u64, dst: u64) {
+    join3(dst, (&p_dir[0]) as u64, id, (&p_conf_tail[0]) as u64)
+}
+
+fn active() -> u64 {
+    memcopy.fill((&cur_id[0]) as u64, 0, ID_MAX)
+    let n: u64 = fileops.read_all((&p_active[0]) as u64, (&raw[0]) as u64, CONF_MAX)
+    var at: u64 = 0
+    if !errno.failed(n) {
+        while at < n && at + 1 < ID_MAX && byte_at((&raw[0]) as u64, at) > 32 {
+            __mmio_write8(((&cur_id[0]) as u64 + at) as *mut u8, byte_at((&raw[0]) as u64, at) as u8)
+            at = at + 1
+        }
+    }
+    if !id_valid((&cur_id[0]) as u64) {
+        ulib.strcpy((&cur_id[0]) as u64, (&s_standard[0]) as u64)
+    }
+    return (&cur_id[0]) as u64
+}
+
+fn load(id: u64) -> bool {
+    if !id_valid(id) {
+        return false
+    }
+    profile_path(id, (&path_a[0]) as u64)
+    memcopy.fill((&raw[0]) as u64, 0, CONF_MAX)
+    __mmio_write8(((&raw[0]) as u64) as *mut u8, NEWLINE as u8)
+    let n: u64 = fileops.read_all((&path_a[0]) as u64, (&raw[0]) as u64 + 1, CONF_MAX - 2)
+    return !errno.failed(n) && n > 0
+}
+
+fn value_of(key: u64) -> u64 {
+    memcopy.fill((&field[0]) as u64, 0, VALUE_MAX)
+    let pos: u64 = ulib.find((&raw[0]) as u64, key)
+    if pos == ulib.EOF {
+        return (&field[0]) as u64
+    }
+    var i: u64 = pos + text.length(key)
+    var n: u64 = 0
+    var b: u64 = byte_at((&raw[0]) as u64, i)
+    while b != 0 && b != NEWLINE && n + 1 < VALUE_MAX {
+        __mmio_write8(((&field[0]) as u64 + n) as *mut u8, b as u8)
+        n = n + 1
+        i = i + 1
+        b = byte_at((&raw[0]) as u64, i)
+    }
+    return (&field[0]) as u64
+}
+
+fn value(name: u64) -> u64 {
+    var key: [u8; 32] = [0 as u8; 32]
+    var nl: [u8; 2] = "\n\0"
+    var eq: [u8; 2] = "=\0"
+    join3((&key[0]) as u64, (&nl[0]) as u64, name, (&eq[0]) as u64)
+    return value_of((&key[0]) as u64)
+}
+
+fn apply_theme() -> bool {
+    let theme: u64 = value_of((&k_theme[0]) as u64)
+    if text.length(theme) == 0 {
+        return true
+    }
+    if !id_valid(theme) {
+        return false
+    }
+    join3((&path_b[0]) as u64, (&p_themes[0]) as u64, theme, (&s_empty[0]) as u64)
+    let rc: u64 = fileops.copy_file((&path_b[0]) as u64, (&p_theme_conf[0]) as u64)
+    return !errno.failed(rc)
+}
+
+fn apply_wallpaper() -> bool {
+    let wall: u64 = value_of((&k_wallpaper[0]) as u64)
+    if text.length(wall) == 0 {
+        return true
+    }
+    join3((&path_b[0]) as u64, (&p_walls[0]) as u64, wall, (&s_empty[0]) as u64)
+    let rc: u64 = fileops.copy_file((&path_b[0]) as u64, (&p_wall[0]) as u64)
+    return !errno.failed(rc)
+}
+
+fn activate(id: u64) -> u64 {
+    if !load(id) {
+        return E_UNKNOWN
+    }
+    if !apply_theme() || !apply_wallpaper() {
+        return E_APPLY
+    }
+    var line: [u8; 32] = [0 as u8; 32]
+    let n: u64 = ulib.strcpy((&line[0]) as u64, id)
+    __mmio_write8(((&line[0]) as u64 + n) as *mut u8, NEWLINE as u8)
+    if errno.failed(fileops.write_file((&p_active[0]) as u64, (&line[0]) as u64, n + 1)) {
+        return E_WRITE
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return E_NONE
+}
+
+fn list_all() -> u64 {
+    memcopy.fill((&index_buf[0]) as u64, 0, 256)
+    let n: u64 = fileops.read_all((&p_index[0]) as u64, (&index_buf[0]) as u64, 255)
+    return (&index_buf[0]) as u64
+}
