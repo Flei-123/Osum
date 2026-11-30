@@ -9,7 +9,7 @@ stehen in der Tabelle unten.
 
 ## Zu `OrientOS -- Schreibtisch`
 
-    limine.conf -- @MARKE_PRODUKT@ auf dem Stick (Runde USBIMG)
+    limine.conf -- @BRAND_PRODUCT@ auf dem Stick (Runde USBIMG)
 
     DIE NAMEN, UND WARUM SIE HIER AUSEINANDERGEHEN (Runde MESSTAFEL).
     docs/ROADMAP-UPDATE.md:28 sagt es seit langem: der KERN und das
@@ -18,7 +18,7 @@ stehen in der Tabelle unten.
     Startschirm sagt Ubuntu -- niemand nennt seine Verteilung "Linux 6.8".
 
     Ab hier: was der BENUTZER liest, traegt den PRODUKTnamen aus
-    marke.conf. Was den KERN meint, traegt den KERNnamen -- die Datei
+    editions/standard.conf. Was den KERN meint, traegt den KERNnamen -- die Datei
     /osum.mb, das Startprotokoll, die Fassungszeile, die Panikmeldungen.
     Genau wie `Linux` im dmesg steht und nicht im Startbildschirm.
 

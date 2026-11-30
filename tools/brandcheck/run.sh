@@ -80,7 +80,7 @@ build_proof() {
     local out=${BRANDCHECK_OUT:-$TMPD/build}
     mkdir -p "$out"
     if [ -z "${BRANDCHECK_OUT:-}" ]; then
-        export OSUM_MARKE_PRODUKT=TestMarke OSUM_MARKE_KURZ=tmarke OSUM_MARKE_WEB=https://tmarke.example OSUM_MARKE_FEED=https://feed.tmarke.example/s
+        export OSUM_BRAND_PRODUCT=TestMarke OSUM_BRAND_SLUG=tmarke OSUM_BRAND_WEB=https://tmarke.example OSUM_BRAND_FEED=https://feed.tmarke.example/s
         if ! IMAGE_ID=brandcheck bash tools/usbimg/build.sh "$out" > "$TMPD/build.log" 2>&1; then
             bad "image build failed: $(tail -3 "$TMPD/build.log" | tr '\n' ' ')"
             return

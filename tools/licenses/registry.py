@@ -56,7 +56,7 @@ def parse_line(line, number):
 
 
 def expand_brand(line):
-    return line.replace("{{PRODUCT}}", brand.PRODUKT).replace("{{KERNEL}}", brand.KERN)
+    return line.replace("{{PRODUCT}}", brand.PRODUCT).replace("{{KERNEL}}", brand.KERNEL)
 
 
 def load(root, path=REGISTRY_PATH):

@@ -11,7 +11,7 @@ cd "$(dirname "$0")/../.."
 B=${1:?build dir}
 GEG=0
 [ -n "${2:-}" ] && { B=$2; GEG=1; }
-[ -f "$B/${MARKE_DATEI}-usb.img" ] || { echo "FAIL: $B/${MARKE_DATEI}-usb.img missing"; exit 1; }
+[ -f "$B/${BRAND_FILE}-usb.img" ] || { echo "FAIL: $B/${BRAND_FILE}-usb.img missing"; exit 1; }
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 [ -f "$OVMF_CODE" ] && [ -f "$OVMF_VARS" ] || { echo "FAIL: OVMF firmware missing"; exit 1; }
@@ -29,7 +29,7 @@ xchk() {
 }
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 OFF=$((2048*512))
-cp "$B/${MARKE_DATEI}-usb.img" "$W/stick.img"
+cp "$B/${BRAND_FILE}-usb.img" "$W/stick.img"
 mcopy -i "$W/stick.img@@$OFF" ::limine.conf "$W/limine.conf" || { echo "FAIL: mcopy limine.conf"; exit 1; }
 sed 's/^timeout: .*/timeout: 1/' "$W/limine.conf" > "$W/l_norm.conf"
 mcopy -i "$W/stick.img@@$OFF" -o "$W/l_norm.conf" ::limine.conf

@@ -106,7 +106,7 @@ def cmd_new(args):
     extra = ""
     if args.kind == "service":
         extra = "service=%s" % short
-    sub = {"PRODUCT": brand.PRODUKT, "ID": app_id, "SHORT": short, "NAME": name, "PERM": perm, "EXTRA": extra,
+    sub = {"PRODUCT": brand.PRODUCT, "ID": app_id, "SHORT": short, "NAME": name, "PERM": perm, "EXTRA": extra,
            "KIND": args.kind, "OUTPUTS": args.outputs, "AUTHOR": args.author}
     os.makedirs(os.path.join(d, "src"))
     for src, dst in (("INFO.in", "INFO"), ("README.md.in", "README.md"),

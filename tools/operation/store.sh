@@ -99,7 +99,7 @@ if [ -d "$STORE_REPO/bau/repo" ]; then
     cp -f "$STORE_REPO/bau/repo/index.json" "$OUT/kat-vorher.json" 2>/dev/null
     ( cd "$STORE_REPO" && python3 werkzeug/store --repo bau/repo add \
         "$OUT/pak/hallo-2.opk" \
-        --beschreibung "Beispielpaket der Runde MERGE-5 (${MARKE_PRODUKT}/Osum)." \
+        --beschreibung "Beispielpaket der Runde MERGE-5 (${BRAND_PRODUCT}/Osum)." \
         >> "$OUT/store.log" 2>&1 ) && NEUZUGANG=1 || NEUZUGANG=0
     ( cd "$STORE_REPO" && python3 werkzeug/store --repo bau/repo publish \
         "$STORE_DIR" >> "$OUT/store.log" 2>&1 ) \

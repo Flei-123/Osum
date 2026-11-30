@@ -219,7 +219,7 @@ platte_lauf() { # <name> <skript> <limit>
         echo "timeout: 0"
         echo "verbose: yes"
         echo
-        echo "/${MARKE_PRODUKT}"
+        echo "/${BRAND_PRODUCT}"
         echo "    protocol: multiboot1"
         echo "    path: boot():/osum.mb"
         if [ -n "$skript" ]; then

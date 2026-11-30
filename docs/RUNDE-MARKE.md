@@ -12,14 +12,14 @@ funktionieren.
 Genau wie `FV_BRAND_*` dort:
 
 ```sh
-OSUM_MARKE_PRODUKT="Xoffi OS" OSUM_MARKE_HERSTELLER="Xoffi GmbH" \
-OSUM_MARKE_KURZ=xoffi OSUM_MARKE_WEB=https://xoffi.example \
-OSUM_MARKE_FEED=https://store.xoffi.example/xoffi \
+OSUM_BRAND_PRODUCT="Xoffi OS" OSUM_BRAND_VENDOR="Xoffi GmbH" \
+OSUM_BRAND_SLUG=xoffi OSUM_BRAND_WEB=https://xoffi.example \
+OSUM_BRAND_FEED=https://store.xoffi.example/xoffi \
 bash tools/usbimg/build.sh /tmp/bau
 ```
 
 Ohne diese Variablen bleibt alles OrientOS. Die Vorgaben stehen in
-`marke.conf` im Wurzelverzeichnis; die Umgebung schlägt die Datei —
+`editions/standard.conf` im Wurzelverzeichnis; die Umgebung schlägt die Datei —
 dieselbe Reihenfolge wie bei `OSUM_GUI` (`tools/config`).
 
 | Feld | Vorlage | heute |
@@ -79,7 +79,7 @@ das es nicht mehr gibt — sie ginge auf und prüfte nichts.
 |---|---|---|
 | 51 | `OSUM-OFS`, `OSUMMOD`, `SSH-2.0-OsumSSH`, `osum_panic`, `0x6D75734F`, `osum backup v1 …` | Formatkennung, Protokoll, Symbolname, ABI. **Die KDF-Label sind der härteste Fall: wer die ändert, macht jede bestehende Sicherung unlesbar. Das wäre kein Umbenennen, das wäre Datenverlust.** |
 | 17 | `osum: …` auf der seriellen Leitung | `docs/I18N.md`: der Mitschnitt wird nicht übersetzt. Die Vorsilbe benennt das **Modul**, nicht die Marke — wie `taskbar:` und `wm:`. |
-| 2 | `OSUM K15 WIDGETS` (`widgetdemo.fi`) | Ring-3-Programm. `marke.fi` ist `import kstate`, und **kein einziges Ring-3-Programm importiert `kstate`** — der Import würde Kernzustand in eine Anwendung ziehen. Das ist eine Verhaltensänderung, und diese Runde darf keine machen. Sauberer Weg: `/etc/marke.conf` ins Abbild, eigene Runde. |
+| 2 | `OSUM K15 WIDGETS` (`widgetdemo.fi`) | Ring-3-Programm. `marke.fi` ist `import kstate`, und **kein einziges Ring-3-Programm importiert `kstate`** — der Import würde Kernzustand in eine Anwendung ziehen. Das ist eine Verhaltensänderung, und diese Runde darf keine machen. Sauberer Weg: `/etc/editions/standard.conf` ins Abbild, eigene Runde. |
 | 90 | Kommentare und Herkunftsangaben (`portiert aus OrientOS' Rust-Kernel`) | Historie. Die meinen das alte Projekt, nicht die Marke. |
 | — | `tools/gfx/run.sh`, `$ORIENTOS` | ist der **Pfad zum alten Rust-Repo** für die Zeichensatz-Herkunftsprüfung, nicht die Marke. |
 
@@ -87,7 +87,7 @@ das es nicht mehr gibt — sie ginge auf und prüfte nichts.
 
 ## 3. Abnahme: eine Zeile, ein anderes Produkt
 
-Gebaut mit `OSUM_MARKE_PRODUKT="Xoffi OS" …`, gemessen **am fertigen
+Gebaut mit `OSUM_BRAND_PRODUCT="Xoffi OS" …`, gemessen **am fertigen
 Abbild**:
 
 * Dateiname: **`xoffios-usb.img`** (Verweis `xoffi-usb.img` daneben)
@@ -101,12 +101,12 @@ Abbild**:
 
 **Ein Fehler, der dabei aufgefallen ist und behoben wurde:** der erste
 Entwurf schrieb `limine.conf` mit einem **unzitierten** Heredoc, damit
-die Schale `${MARKE_PRODUKT}` einsetzt. In einem unzitierten Heredoc
+die Schale `${BRAND_PRODUCT}` einsetzt. In einem unzitierten Heredoc
 führt die Schale aber auch aus, was in **Kommentarzeilen** steht — und
 in diesem Text stehen siebzehn Rückwärts-Anführungszeichen
 (`` `Linux` ``, `` `dhcp` ``, …). Jedes wäre beim Bauen ein
 Befehlsaufruf geworden. Jetzt: zitiertes Heredoc, Platzhalter
-`@MARKE_PRODUKT@`, `sed` danach, und ein Abbruch, falls ein Platzhalter
+`@BRAND_PRODUCT@`, `sed` danach, und ein Abbruch, falls ein Platzhalter
 stehen bleibt.
 
 ---
@@ -114,5 +114,5 @@ stehen bleibt.
 ## 4. Regression
 
 `tools/wm/run.sh`: **104 erfüllt, 0 gescheitert** — mit den 16 auf
-`marke.conf` umgestellten Zusagen. Das Verhalten ist unverändert; das
+`editions/standard.conf` umgestellten Zusagen. Das Verhalten ist unverändert; das
 war die Bedingung dieser Runde.

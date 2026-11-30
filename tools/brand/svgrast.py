@@ -201,7 +201,7 @@ def signet_pfade(svg):
 if __name__ == '__main__':
     import sys, os
     svg = sys.argv[1]
-    out = sys.argv[2] if len(sys.argv) > 2 else 'assets/marke'
+    out = sys.argv[2] if len(sys.argv) > 2 else 'assets/brand'
     pf, vb = signet_pfade(svg)
     for g in (16, 24, 32, 48, 64):
         d = rastern(pf, g, vb, ss=4)

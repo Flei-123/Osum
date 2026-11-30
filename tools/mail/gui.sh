@@ -83,7 +83,7 @@ want() { # name file regex
 }
 
 # ---------------------------------------------------------------- stage A
-TXT_TO="max@example.org"; TXT_SUBJ="Gruss"; TXT_BODY="Hallo aus ${MARKE_PRODUKT}"
+TXT_TO="max@example.org"; TXT_SUBJ="Gruss"; TXT_BODY="Hallo aus ${BRAND_PRODUCT}"
 BODY_A=$(cat <<SCR
 warteaufmuss 'mail: folders rc=0 n=2' || 120
 warteaufmuss 'mail: list rc=0 n=3' || 90

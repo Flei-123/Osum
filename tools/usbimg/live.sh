@@ -51,11 +51,11 @@ KVM=()
 
 echo "== 0. the public image =="
 BAU=${BAU:-$TMPD/bau}
-if [ -z "${SCHNELL:-}" ] || [ ! -f "$BAU/${MARKE_DATEI}-usb.img" ]; then
+if [ -z "${SCHNELL:-}" ] || [ ! -f "$BAU/${BRAND_FILE}-usb.img" ]; then
     IMAGE_PROFILE=public PARTTAB=${PARTTAB:-mbr} bash tools/usbimg/build.sh "$BAU" \
         > "$TMPD/build.txt" 2>&1 || { tail -20 "$TMPD/build.txt"; echo "LIVE: build failed"; exit 1; }
 fi
-IMG="$BAU/${MARKE_DATEI}-usb.img"
+IMG="$BAU/${BRAND_FILE}-usb.img"
 [ -f "$IMG" ] && ok "public image built: $(stat -c%s "$IMG") octets" || { bad "no $IMG"; exit 1; }
 
 echo "== 1. what is in it =="

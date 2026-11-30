@@ -17,8 +17,8 @@ IMAGE_PROFILE=release PARTTAB=mbr bash tools/usbimg/build.sh "$WORK/release" > "
     && ok "release image builds" || { bad "release build"; tail -20 "$WORK/release.log"; }
 IMAGE_PROFILE=dev PARTTAB=mbr bash tools/usbimg/build.sh "$WORK/dev" > "$WORK/dev.log" 2>&1 \
     && ok "dev image builds" || { bad "dev build"; tail -20 "$WORK/dev.log"; }
-REL="$WORK/release/${MARKE_DATEI}-usb.img"
-DEV="$WORK/dev/${MARKE_DATEI}-usb.img"
+REL="$WORK/release/${BRAND_FILE}-usb.img"
+DEV="$WORK/dev/${BRAND_FILE}-usb.img"
 
 echo "== 2. release image holds no dev parts =="
 if python3 tools/usbimg/pubcheck.py "$REL" > "$WORK/rel.txt" 2>&1; then

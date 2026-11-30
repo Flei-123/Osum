@@ -222,7 +222,7 @@ def main():
     nname = "CHANGES-%d.txt" % count
     open(os.path.join(out, nname), "wb").write(ntext)
     lines = ["system\t%d\t%s\t%s\t%s" % (count, commit, opt["--min-from"],
-                                          opt["--name"] or brand.PRODUKT),
+                                          opt["--name"] or brand.PRODUCT),
              "sysfile\tkernel\t%s\t%d\t%s" % (khash, len(data), kname),
              "sysfile\tnotes\t%s\t%d\t%s" % (hashlib.sha256(ntext).hexdigest(),
                                              len(ntext), nname)]

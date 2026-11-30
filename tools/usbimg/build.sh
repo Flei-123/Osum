@@ -27,15 +27,15 @@ FS_KARTEN=${FS_KARTEN:-$FS_KARTEN_DEFAULT}
 
 mkdir -p "$OUT"
 #
-#   OSUM_MARKE_PRODUKT="Xoffi OS" bash tools/usbimg/build.sh /tmp/bau
+#   OSUM_BRAND_PRODUCT="Xoffi OS" bash tools/usbimg/build.sh /tmp/bau
 #
 . tools/lib/brand.sh
 . tools/lib/kernel_publish.sh
-marke_laden . || fehler "marke.conf laesst sich nicht lesen"
+brand_load . || fehler "editions/standard.conf laesst sich nicht lesen"
 RENDERED="$OUT/rendered"
 rm -rf "$RENDERED"
 for r_ in locale assets/shapes assets/apps; do
-    marke_render "$r_" "$RENDERED/$r_" > /dev/null \
+    brand_render "$r_" "$RENDERED/$r_" > /dev/null \
         || fehler "brand placeholders in $r_ could not be rendered"
 done
 
@@ -109,8 +109,8 @@ else
     KONTO_NAME=Justin
 fi
 
-IMG="$OUT/${MARKE_DATEI}-usb.img"
-IMG_ALT="$OUT/${MARKE_KURZ}-usb.img"
+IMG="$OUT/${BRAND_FILE}-usb.img"
+IMG_ALT="$OUT/${BRAND_SLUG}-usb.img"
 
 ph() { printf '%s\t%s\n' "$SECONDS" "$*" >> "$OUT/phases.log"; }
 sagen() { printf '   %s\n' "$*"; ph "$*"; }
@@ -456,7 +456,7 @@ else
     sagen "wurzeln     KEINE -- /bin/fetch wird nichts vertrauen"
 fi
 
-STORE=${STORE_URL:-$MARKE_FEED}
+STORE=${STORE_URL:-$BRAND_FEED}
 if [ -n "${OTA_CONF:-}" ] && [ -s "${OTA_CONF}" ]; then
     [ "$OTA_CONF" -ef "$OUT/ota.conf" ] || cp -f "$OTA_CONF" "$OUT/ota.conf"
 else
@@ -488,7 +488,7 @@ sagen "FASSUNG    $FASSUNG_STAMP (feed ${FEED_FASSUNG:-unknown})"
 SYS_BUILD=${SYS_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}
 SYS_COMMIT=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 printf '%08d\n' "$SYS_BUILD" > "$OUT/SYSVERSION"
-printf '%s build %s (%s) %s\n' "$MARKE_PRODUKT" "$SYS_BUILD" "$SYS_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$OUT/osversion"
+printf '%s build %s (%s) %s\n' "$BRAND_PRODUCT" "$SYS_BUILD" "$SYS_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$OUT/osversion"
 
 if [ "$IMAGE_PROFILE" = personal ]; then
     JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-hp.conf}
@@ -672,7 +672,7 @@ BOOT_LOADER_EFI="$LIMINE/BOOTX64.EFI"
 BOOTO=()
 if [ "${OSBOOT:-1}" = 1 ]; then
     bash tools/bootloader/build.sh "$OUT/osboot.efi" > "$OUT/osboot-build.txt" 2>&1 || fehler "osboot build failed"
-    python3 tools/bootloader/mklogo.py assets/marke/signet-1024.png "$OUT/osboot.logo" > /dev/null || fehler "osboot logo conversion failed"
+    python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$OUT/osboot.logo" > /dev/null || fehler "osboot logo conversion failed"
     printf 'menu hidden\nkeywait 300\nlogo /osboot.logo\n' > "$OUT/osboot.cfg"
     BOOT_LOADER_EFI="$OUT/osboot.efi"
     bash tools/bootloader/build-bios.sh "$OUT/osboot-bios" > "$OUT/osboot-bios.log" 2>&1 \
@@ -1084,27 +1084,27 @@ cat > "$OUT/limine.conf" <<'EOF'
 timeout: 5
 default_entry: 1
 verbose: yes
-interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
+interface_branding: @BRAND_PRODUCT@ - Secure Boot must be OFF
 
-/@MARKE_PRODUKT@
+/@BRAND_PRODUCT@
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum fastboot gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
 
-/@MARKE_PRODUKT@ (safe graphics)
+/@BRAND_PRODUCT@ (safe graphics)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx fbflush wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
 
-/@MARKE_PRODUKT@ (no network)
+/@BRAND_PRODUCT@ (no network)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nosched noproc nofs anmeldung
 
-/@MARKE_PRODUKT@ (safe mode)
+/@BRAND_PRODUCT@ (safe mode)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
@@ -1124,68 +1124,68 @@ interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
 
 /Advanced
 
-//@MARKE_PRODUKT@ (English)
+//@BRAND_PRODUCT@ (English)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs lang=en anmeldung
 
-//@MARKE_PRODUKT@ (measuring board)
+//@BRAND_PRODUCT@ (measuring board)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic jarvis nosched noproc nofs anmeldung
 
-//@MARKE_PRODUKT@ (network: interrupt pin)
+//@BRAND_PRODUCT@ (network: interrupt pin)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicintx dhcp jarvis nosched noproc nofs anmeldung
 
-//@MARKE_PRODUKT@ (network: polled)
+//@BRAND_PRODUCT@ (network: polled)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicnoirq dhcp jarvis nosched noproc nofs anmeldung
 
-//@MARKE_PRODUKT@ (framebuffer uncached)
+//@BRAND_PRODUCT@ (framebuffer uncached)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx fbuc wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
-//@MARKE_PRODUKT@ (framebuffer write-back)
+//@BRAND_PRODUCT@ (framebuffer write-back)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx fbwb wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
-//@MARKE_PRODUKT@ (status lamp, blink fields)
+//@BRAND_PRODUCT@ (status lamp, blink fields)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum gfx wm wig desk wmshell wmdauer tafel herz pulsled crashhalt tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
-//@MARKE_PRODUKT@ (apps on core 0 only)
+//@BRAND_PRODUCT@ (apps on core 0 only)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum r3eins gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs
 
-//@MARKE_PRODUKT@ (check: wrong GS base)
+//@BRAND_PRODUCT@ (check: wrong GS base)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     cmdline: modfs osum r3alle gsluege gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
 
-//@MARKE_PRODUKT@ (2560x1440)
+//@BRAND_PRODUCT@ (2560x1440)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     resolution: 2560x1440
     cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen nosched noproc nofs
 
-//@MARKE_PRODUKT@ (3840x2160)
+//@BRAND_PRODUCT@ (3840x2160)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
@@ -1223,9 +1223,9 @@ interface_branding: @MARKE_PRODUKT@ - Secure Boot must be OFF
     cmdline: hwdiag hwdiagstop grafik gfx nokbd nosched noproc nofs noring3
 EOF
 
-sed -i "s|@MARKE_PRODUKT@|$MARKE_PRODUKT|g" "$OUT/limine.conf" \
+sed -i "s|@BRAND_PRODUCT@|$BRAND_PRODUCT|g" "$OUT/limine.conf" \
     || fehler "der Produktname liess sich nicht in limine.conf einsetzen"
-if grep -q '@MARKE_PRODUKT@' "$OUT/limine.conf"; then
+if grep -q '@BRAND_PRODUCT@' "$OUT/limine.conf"; then
     fehler "in limine.conf steht noch ein Platzhalter"
 fi
 # PERSONAL STICK (27.09.2026, Dell 9020 as an unattended test device).
@@ -1237,7 +1237,7 @@ fi
 # Entry 2 (new) is the installer boot: `vfs` for /dev and `sata` for the
 # AHCI disk (/dev/sda), also with `crashrestart`.
 if [ "$IMAGE_PROFILE" = personal ]; then
-    python3 - "$OUT/limine.conf" "$MARKE_PRODUKT" <<'PYVFS' || fehler "the personal boot menu could not be written"
+    python3 - "$OUT/limine.conf" "$BRAND_PRODUCT" <<'PYVFS' || fehler "the personal boot menu could not be written"
 import sys
 path, prod = sys.argv[1], sys.argv[2]
 lines = open(path).read().split('\n')
@@ -1277,7 +1277,7 @@ fi
 # other entries keep their order; entry 2 is new, so "Advanced" moves down
 # by one on the public stick only.
 if [ "$IMAGE_PROFILE" = public ]; then
-    python3 - "$OUT/limine.conf" "$MARKE_PRODUKT" <<'PYLIVE' || fehler "das Live-Menue liess sich nicht schreiben"
+    python3 - "$OUT/limine.conf" "$BRAND_PRODUCT" <<'PYLIVE' || fehler "das Live-Menue liess sich nicht schreiben"
 import sys
 path, prod = sys.argv[1], sys.argv[2]
 lines = open(path).read().split('\n')
@@ -1304,14 +1304,14 @@ for l in body:
 lines[j:j] = inst
 open(path, 'w').write('\n'.join(lines))
 PYLIVE
-    grep -q "^/Install $MARKE_PRODUKT\$" "$OUT/limine.conf" \
-        || fehler "der Menueeintrag 'Install $MARKE_PRODUKT' fehlt"
+    grep -q "^/Install $BRAND_PRODUCT\$" "$OUT/limine.conf" \
+        || fehler "der Menueeintrag 'Install $BRAND_PRODUCT' fehlt"
 fi
 if [ "$IMAGE_PROFILE" = public ]; then
     python3 -I tools/usbimg/limine_release.py "$OUT/limine.conf" || fehler "the release boot menu could not be filtered"
 fi
 if [ "$IMAGE_PROFILE" = personal ]; then
-    python3 -I tools/usbimg/diagentries.py "$OUT/limine.conf" "$MARKE_PRODUKT" || fehler "the diagnose boot entries could not be written"
+    python3 -I tools/usbimg/diagentries.py "$OUT/limine.conf" "$BRAND_PRODUCT" || fehler "the diagnose boot entries could not be written"
 fi
 BOOTREG_EFI=""
 if [ -z "${OSUM_NO_BOOTREG:-}" ] && [ -f tools/bootreg/build.sh ]; then
@@ -1319,10 +1319,10 @@ if [ -z "${OSUM_NO_BOOTREG:-}" ] && [ -f tools/bootreg/build.sh ]; then
         || { cat "$OUT/bootreg.log" >&2; fehler "bootreg.efi could not be built"; }
     BOOTREG_EFI="$OUT/bootreg/bootreg.efi"
     [ -s "$BOOTREG_EFI" ] || fehler "bootreg.efi is missing after the build"
-    python3 -I tools/marke/bootreg_cfg.py "$MARKE_KURZ" "$MARKE_PRODUKT" "$OUT/bootreg.cfg" \
+    python3 -I tools/brand/bootreg_cfg.py "$BRAND_SLUG" "$BRAND_PRODUCT" "$OUT/bootreg.cfg" \
         || fehler "bootreg.cfg could not be written"
     printf '\n/Register %s in firmware boot menu\n    protocol: efi_chainload\n    path: boot():/EFI/BOOT/bootreg.efi\n' \
-        "$MARKE_PRODUKT" >> "$OUT/limine.conf"
+        "$BRAND_PRODUCT" >> "$OUT/limine.conf"
 else
     sagen "bootreg     skipped (no tools/bootreg/build.sh or OSUM_NO_BOOTREG set): the stick has no register entry"
 fi

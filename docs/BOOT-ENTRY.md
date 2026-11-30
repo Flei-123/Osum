@@ -13,7 +13,7 @@ The beside-install reuses the existing EFI System Partition (ESP) and writes:
 
 After writing, the ESP is unmounted and mounted again; kernel, loader and `limine.conf` are read back and compared byte for byte. A mismatch ends the install with an error code (65 kernel, 66 loader, 67 menu, 68 remount).
 
-Installs made by earlier brands live in a legacy directory, for example `\EFI\orientos\`. The registry of legacy slugs is `tools/marke/legacy-slugs.txt`.
+Installs made by earlier brands live in a legacy directory, for example `\EFI\orientos\`. The registry of legacy slugs is `tools/brand/legacy-slugs.txt`.
 
 ## Why a firmware (NVRAM) entry is needed
 

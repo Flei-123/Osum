@@ -32,7 +32,7 @@ if [ ! -x "$BIN" ]; then
 fi
 
 if [ "${1:-}" = "build" ] && [ $# -ge 3 ]; then
-    BKEY="$({ cd "$ROOT" && cat tools/marke/*.py tools/marke/legacy-slugs.txt tools/mkfsfi/brandmap.py marke.conf; env | grep '^OSUM_MARKE_' | sort; } | sha256sum | cut -c1-24)"
+    BKEY="$({ cd "$ROOT" && cat tools/brand/*.py tools/brand/legacy-slugs.txt tools/mkfsfi/brandmap.py editions/standard.conf; env | grep '^OSUM_BRAND_' | sort; } | sha256sum | cut -c1-24)"
     MAP="$CACHE/brand-$BKEY.map"
     if [ ! -s "$MAP" ]; then
         python3 "$ROOT/tools/mkfsfi/brandmap.py" "$MAP.$$" || exit 1

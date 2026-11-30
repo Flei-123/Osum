@@ -294,13 +294,13 @@ num "the host reads ALL four files from the ciphertext" "${g:-0}" eq 4
     > "$TMPD/g3.txt" 2>&1
 has "$TMPD/g3.txt" "wrote:" "the host creates its own carrier"
 run_vm f1 "$TMPD/f.img" "osum nopwr kryptoopen kryptofs kryptotree kryptopw=fremdpw $KP"
-ksays "$TMPD/f1.txt" "open"      1 "${MARKE_PRODUKT} opens the FOREIGN header"
+ksays "$TMPD/f1.txt" "open"      1 "${BRAND_PRODUCT} opens the FOREIGN header"
 ksays "$TMPD/f1.txt" "fsformat" 1 "and creates its file system on it"
 ksays "$TMPD/f1.txt" "tree"     4 "and writes the four files"
 "$PY" tools/krypto/gegen.py tree "$TMPD/f.img" fremdpw > "$TMPD/g4.txt" 2>&1
 sed 's/^/        /' "$TMPD/g4.txt"
 g=$(grep -a -m1 'tree: good=' "$TMPD/g4.txt" | grep -oE 'good=[0-9]+' | cut -d= -f2)
-num "the host reads back what ${MARKE_PRODUKT} wrote to ITS carrier" \
+num "the host reads back what ${BRAND_PRODUCT} wrote to ITS carrier" \
     "${g:-0}" eq 4
 
 if "$PY" tools/krypto/gegen.py read "$TMPD/a.img" falschefalsche \

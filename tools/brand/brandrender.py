@@ -6,9 +6,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import brandvalues as brand_values
 
 PLACEHOLDERS = {
-    "PRODUCT": "PRODUKT",
-    "SLUG": "KURZ",
-    "VENDOR": "HERSTELLER",
+    "PRODUCT": "PRODUCT",
+    "SLUG": "SLUG",
+    "VENDOR": "VENDOR",
     "WEB": "WEB",
 }
 
@@ -50,12 +50,12 @@ def is_strict_path(path):
 def repo_conf(start):
     here = os.path.abspath(start)
     while True:
-        candidate = os.path.join(here, "marke.conf")
+        candidate = os.path.join(here, "editions/standard.conf")
         if os.path.isfile(candidate):
             return candidate
         parent = os.path.dirname(here)
         if parent == here:
-            brand_values.fail("marke.conf not found above %s" % start)
+            brand_values.fail("editions/standard.conf not found above %s" % start)
         here = parent
 
 
@@ -75,7 +75,7 @@ def render_for_image(data, host):
     try:
         return render_bytes(data, image_mapping(), host, is_strict_path(host))
     except UnknownPlaceholder as err:
-        sys.exit("marke: " + str(err))
+        sys.exit("brand: " + str(err))
 
 
 def render_file(src, dst, mapping):
@@ -102,7 +102,7 @@ def render_tree(src, dst, mapping):
 
 def main(argv):
     if len(argv) != 4:
-        sys.exit("usage: render.py <marke.conf> <source file or dir> "
+        sys.exit("usage: render.py <editions/standard.conf> <source file or dir> "
                  "<destination>")
     conf, src, dst = argv[1:]
     mapping = table(brand_values.load(conf))
@@ -112,8 +112,8 @@ def main(argv):
         else:
             changed = 1 if render_file(src, dst, mapping) else 0
     except UnknownPlaceholder as err:
-        sys.exit("marke: " + str(err))
-    print("marke: rendered %s -> %s (%d files with placeholders)"
+        sys.exit("brand: " + str(err))
+    print("brand: rendered %s -> %s (%d files with placeholders)"
           % (src, dst, changed))
     return 0
 

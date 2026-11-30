@@ -32,7 +32,7 @@ build_image() {
     local name=$1
     mkdir -p "$T/$name.img"
     PARTTAB=mbr bash tools/usbimg/build.sh "$T/$name.img" > "$T/$name.build.log" 2>&1 || return 1
-    echo "$T/$name.img/${MARKE_DATEI}-usb.img"
+    echo "$T/$name.img/${BRAND_FILE}-usb.img"
 }
 good_img=${IMG:-$(build_image good)}
 [ -s "$good_img" ] || { bad "no image"; echo "ODDBAR: $PASS passed, $FAIL failed"; exit 1; }

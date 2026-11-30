@@ -59,7 +59,7 @@ def sdesc(text):
     return bytes([2 + len(b), 3]) + b
 
 
-STRINGS = {1: brand.PRODUKT + ' Lab', 2: 'Tether Gadget', 3: '0123456789', 4: ''.join('%02X' % x for x in MAC), 5: 'ADB'}
+STRINGS = {1: brand.PRODUCT + ' Lab', 2: 'Tether Gadget', 3: '0123456789', 4: ''.join('%02X' % x for x in MAC), 5: 'ADB'}
 
 
 def ep_desc(addr, attr, mps, ival):

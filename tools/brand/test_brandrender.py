@@ -6,17 +6,17 @@ import tempfile
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "tools", "marke"))
+sys.path.insert(0, os.path.join(ROOT, "tools", "brand"))
 import brandrender
 
-CONF = os.path.join(ROOT, "marke.conf")
-RENDER = os.path.join(ROOT, "tools", "marke", "brandrender.py")
+CONF = os.path.join(ROOT, "editions/standard.conf")
+RENDER = os.path.join(ROOT, "tools", "brand", "brandrender.py")
 MKFS = os.path.join(ROOT, "tools", "mkfsfi", "mkfs.sh")
 TEST_ENV = {
-    "OSUM_MARKE_PRODUKT": "TestMarke",
-    "OSUM_MARKE_KURZ": "testmarke",
-    "OSUM_MARKE_HERSTELLER": "Test Vendor",
-    "OSUM_MARKE_WEB": "https://test.example",
+    "OSUM_BRAND_PRODUCT": "TestMarke",
+    "OSUM_BRAND_SLUG": "testmarke",
+    "OSUM_BRAND_VENDOR": "Test Vendor",
+    "OSUM_BRAND_WEB": "https://test.example",
 }
 SOURCES = ("locale", "assets/apps", "assets/shapes")
 OLD_NAMES = (b"OrientOS", b"XoffiOS", b"Orient OS")
@@ -25,7 +25,7 @@ OLD_NAMES = (b"OrientOS", b"XoffiOS", b"Orient OS")
 def run(args, env=None):
     full = dict(os.environ)
     for key in list(full):
-        if key.startswith("OSUM_MARKE_"):
+        if key.startswith("OSUM_BRAND_"):
             del full[key]
     full.update(env or {})
     runner = "bash" if args[0].endswith(".sh") else sys.executable
@@ -89,7 +89,7 @@ class RenderCommand(unittest.TestCase):
             conf = brandrender.brand_values.read_conf(CONF)
             with open(os.path.join(tmp, "o", "en", "messages"), "rb") as f:
                 text = f.read()
-            self.assertIn(("Install " + conf["PRODUKT"]).encode(), text)
+            self.assertIn(("Install " + conf["PRODUCT"]).encode(), text)
             self.assertNotIn(b"{{", text)
 
     def test_env_overrides_conf(self):
@@ -111,7 +111,7 @@ class RenderCommand(unittest.TestCase):
 
     def test_overlong_name_is_build_error(self):
         r = run([RENDER, CONF, "locale", "/dev/null/never"],
-                {"OSUM_MARKE_PRODUKT": "x" * 40})
+                {"OSUM_BRAND_PRODUCT": "x" * 40})
         self.assertNotEqual(r.returncode, 0)
 
     def test_source_tree_not_modified(self):

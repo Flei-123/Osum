@@ -88,7 +88,7 @@ FREI_MIB=$(( (FREI_ENDE - FREI_START + 1) / 2048 ))
 
 echo "   ESP       Sektor $ESP_START..$ESP_ENDE   ($ESP_MIB MiB)"
 echo "   Daten     Sektor $DATEN_START..$DATEN_ENDE   ($DATEN_MIB MiB)"
-echo "   FREE      sector $FREI_START..$FREI_ENDE   ($FREI_MIB MiB)  <- ${MARKE_PRODUKT} is to go here"
+echo "   FREE      sector $FREI_START..$FREI_ENDE   ($FREI_MIB MiB)  <- ${BRAND_PRODUCT} is to go here"
 echo "   Summen    $SUMMEN"
 sed 's/^/     /' "$SUMMEN"
 exit 0

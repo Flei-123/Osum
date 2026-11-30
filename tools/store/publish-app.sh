@@ -8,7 +8,7 @@ ROOT=$(pwd)
 usage() {
     echo "usage: bash tools/store/publish-app.sh <app> [--rev N] [--abi N] [--probe] [--dry]"
     echo "  builds /bin/<app>, adds it as a signed sysapp revision to the live system feed (kernel line untouched)"
-    echo "  env: FEED_DIR (default /srv/store/osum) FEED_URL (default: FEED of marke.conf) CHANNEL (default dev)"
+    echo "  env: FEED_DIR (default /srv/store/osum) FEED_URL (default: FEED of editions/standard.conf) CHANNEL (default dev)"
     exit 2
 }
 
@@ -26,7 +26,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 FEED_DIR=${FEED_DIR:-/srv/store/osum}
-FEED_URL=${FEED_URL:-$MARKE_FEED}
+FEED_URL=${FEED_URL:-$BRAND_FEED}
 CHANNEL=${CHANNEL:-dev}
 BUNDLE=${BUNDLE:-/root/.secrets/osum-ota-bund.json}
 PASS_FILE=${PASS_FILE:-/root/.secrets/osum-ota-pass.txt}

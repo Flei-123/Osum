@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
-IMG=${1:?usage: run.sh <ODB=1 "${MARKE_DATEI}-usb".img> [settle_s]}
+IMG=${1:?usage: run.sh <ODB=1 "${BRAND_FILE}-usb".img> [settle_s]}
 SETTLE=${2:-25}
 TOKEN=${ODB_TOKEN_FILE:-/root/abbilder/odb.token}
 MAX_PX=${SHOTFID_MAX_PX:-3000}

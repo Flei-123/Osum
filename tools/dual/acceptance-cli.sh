@@ -122,11 +122,11 @@ grep -qi 'BCD' "$OUT/esp-fremd.txt" \
     && ok "the foreign file BCD in the ESP is still there" \
     || bad "the foreign file BCD has disappeared"
 
-mdir -i "$OUT/platte.img@@$ESPOFF" ::"/EFI/${MARKE_KURZ}" > "$OUT/esp-osum.txt" 2>&1
+mdir -i "$OUT/platte.img@@$ESPOFF" ::"/EFI/${BRAND_SLUG}" > "$OUT/esp-osum.txt" 2>&1
 sed 's/^/        /' "$OUT/esp-osum.txt" | head -8
 grep -qi 'osum' "$OUT/esp-osum.txt" \
-    && ok "${MARKE_PRODUKT} lives in its own directory /EFI/${MARKE_KURZ}" \
-    || bad "nothing is under /EFI/${MARKE_KURZ}"
+    && ok "${BRAND_PRODUCT} lives in its own directory /EFI/${BRAND_SLUG}" \
+    || bad "nothing is under /EFI/${BRAND_SLUG}"
 
 # ==================================================================
 titel "6. ist die GPT gueltig? -- mit FREMDEN Augen gelesen"
@@ -155,9 +155,9 @@ titel "7. bietet das Bootmenue beide Systeme an?"
 # ==================================================================
 mtype -i "$OUT/platte.img@@$ESPOFF" ::/limine.conf > "$OUT/limine.txt" 2>&1
 sed 's/^/        /' "$OUT/limine.txt" | head -14
-grep -qi "${MARKE_PRODUKT}" "$OUT/limine.txt" \
-    && ok "the boot menu has an entry for ${MARKE_PRODUKT}" \
-    || bad "the boot menu lacks ${MARKE_PRODUKT}"
+grep -qi "${BRAND_PRODUCT}" "$OUT/limine.txt" \
+    && ok "the boot menu has an entry for ${BRAND_PRODUCT}" \
+    || bad "the boot menu lacks ${BRAND_PRODUCT}"
 if grep -qi 'efi_chainload' "$OUT/limine.txt" && grep -qi 'bootmgfw' "$OUT/limine.txt"; then
     ok "THE BOOT MENU HAS AN ENTRY FOR THE FOREIGN SYSTEM (chain start)"
 else

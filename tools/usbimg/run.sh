@@ -12,7 +12,7 @@ TMPD=${1:-$(mktemp -d)}
 osum_tmp_guard "${1:-}" "$TMPD"
 mkdir -p "$TMPD"
 IMGDIR="$TMPD/bau"
-IMG="$IMGDIR/${MARKE_DATEI}-usb.img"
+IMG="$IMGDIR/${BRAND_FILE}-usb.img"
 
 pass=0
 fail=0

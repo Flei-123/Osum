@@ -12,7 +12,7 @@ osb_prepare() {
         cp "$STICK_IMG" "$dir/stick.img"
     else
         bash tools/usbimg/build.sh "$dir/build" > "$dir/build.txt" 2>&1 || { tail -5 "$dir/build.txt"; return 1; }
-        mv "$dir/build/${MARKE_DATEI}-usb.img" "$dir/stick.img"
+        mv "$dir/build/${BRAND_FILE}-usb.img" "$dir/stick.img"
         rm -rf "$dir/build"
     fi
     if [ -n "${KERNEL:-}" ]; then
@@ -26,7 +26,7 @@ osb_prepare() {
     fi
     mcopy -i "$dir/limine.img@@$OSB_OFF" -o "$dir/limine.conf" ::limine.conf || return 1
     python3 tools/bootloader/mkcfg.py "$dir/limine.conf" "$dir/osboot.cfg" --timeout 0 --logo /osboot.logo > /dev/null || return 1
-    python3 tools/bootloader/mklogo.py assets/marke/signet-1024.png "$dir/osboot.logo" > /dev/null || return 1
+    python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$dir/osboot.logo" > /dev/null || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/osboot.logo" ::osboot.logo || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/osboot.cfg" ::osboot.cfg
@@ -137,7 +137,7 @@ bios_prepare() {
         cp "$STICK_IMG" "$dir/stick.img"
     else
         OSBOOT=1 ROOT_FROM_PART=0 bash tools/usbimg/build.sh "$dir/build" > "$dir/build.txt" 2>&1 || { tail -5 "$dir/build.txt"; return 1; }
-        mv "$dir/build/${MARKE_DATEI}-usb.img" "$dir/stick.img"
+        mv "$dir/build/${BRAND_FILE}-usb.img" "$dir/stick.img"
         rm -rf "$dir/build"
     fi
     if [ -n "${KERNEL:-}" ]; then
@@ -147,7 +147,7 @@ bios_prepare() {
     mcopy -i "$dir/stick.img@@$OSB_OFF" ::limine.conf "$dir/limine.conf" || return 1
     sed -i 's/^timeout: .*/timeout: 0/' "$dir/limine.conf"
     python3 tools/bootloader/mkcfg.py "$dir/limine.conf" "$dir/osboot.cfg" --timeout 0 > /dev/null || return 1
-    python3 tools/bootloader/mklogo.py assets/marke/signet-1024.png "$dir/osboot.logo" > /dev/null || return 1
+    python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$dir/osboot.logo" > /dev/null || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/osboot.logo" ::osboot.logo || return 1
 }
 

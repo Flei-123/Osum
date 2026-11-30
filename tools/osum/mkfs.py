@@ -19,7 +19,7 @@ import os
 import struct
 import sys
 
-sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "marke"))
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "brand"))
 import brandrender as brand_render
 
 BS = 512

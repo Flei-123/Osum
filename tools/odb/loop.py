@@ -131,7 +131,7 @@ def main():
 
         def st_info():
             r = s.request("info", {}, timeout=20)
-            return r.get("os") == brand.PRODUKT, "cpus=%s mem_free=%d MiB idle=%s%% overruns=%s" % (
+            return r.get("os") == brand.PRODUCT, "cpus=%s mem_free=%d MiB idle=%s%% overruns=%s" % (
                 r.get("cpus"), r.geti("mem_free_kb", 0) // 1024, r.get("idle_pct"), r.get("uart_overruns"))
         R.step("info", st_info)
 

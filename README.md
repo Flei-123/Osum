@@ -7,7 +7,7 @@ desktop and the tools that build a bootable system from it. That system is
 called **OrientOS**; the kernel is called `osum` in every edition.
 
 The product name is not hard-coded: it is set through the brand files
-(`marke.conf`, overridable at build time), so a differently named edition
+(`editions/standard.conf`, overridable at build time), so a differently named edition
 needs no source change.
 
 ## What it can do today

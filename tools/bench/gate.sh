@@ -56,7 +56,7 @@ case $MODE in
             ( export ODB=1 PARTTAB=mbr JARVIS_DEVICE_KEY=$D/device.key JARVIS_CONF=${BENCH_JARVIS_CONF:-$ROOT/assets/jarvis/permissions-justin.conf} \
                      IMAGE_ID="bench-$$" ODB_TOKEN_FILE=$TOKEN
               bash tools/usbimg/build.sh "$D/img" > "$D/build.log" 2>&1 ) || { tail -10 "$D/build.log"; bad "ODB=1 image build"; fin; }
-            IMG=$D/img/"${MARKE_DATEI}-usb".img
+            IMG=$D/img/"${BRAND_FILE}-usb".img
         fi
         bash tools/bench/measure.sh --image "$IMG" --runs 3 --portio $UIARG --out "$D/res" --commit gate 2>&1 | tail -30
         [ -s "$D/res/gate.json" ] && check "$D/res/gate.json" || bad "no result from run.sh" ;;

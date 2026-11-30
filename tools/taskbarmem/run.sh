@@ -15,7 +15,7 @@ bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
 if [ -z "$IMG" ]; then
     mkdir -p "$T/img"
     ODB=1 IMAGE_ID=taskbarmem bash tools/usbimg/build.sh "$T/img" > "$T/build.log" 2>&1 || { tail -5 "$T/build.log"; echo "image build failed"; exit 1; }
-    IMG="$T/img/${MARKE_DATEI}-usb.img"
+    IMG="$T/img/${BRAND_FILE}-usb.img"
     OUTDIR="$T/img"
 fi
 O="python3 -I tools/odbc/odbc.py --port unix:$T/odb.sock --token-file ${ODB_TOKEN_FILE:-/root/abbilder/odb.token}"

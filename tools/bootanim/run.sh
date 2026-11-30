@@ -18,7 +18,7 @@ frame() {
 
 echo "== host: every style renders, moves, ends on the login picture =="
 "$FIRNC" --profile=app --opt-level=release-fast tools/bootanim/render.fi -o "$H_DIR/render" > "$H_DIR/build.log" 2>&1 && ok "renderer builds" || { bad "renderer does not build"; grep -v '^warning' "$H_DIR/build.log" | head; }
-python3 tools/bootloader/mklogo.py assets/marke/signet-1024.png "$H_DIR/logo" > /dev/null
+python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$H_DIR/logo" > /dev/null
 ffmpeg -v error -y -i assets/ref/sea-wallpaper.jpg -vf "scale=$W:$H:force_original_aspect_ratio=increase,crop=$W:$H" -pix_fmt bgr0 -f rawvideo "$H_DIR/target"
 for s in $STYLES; do
     frame "$s" 30; frame "$s" 90; frame "$s" 150; frame "$s" 290

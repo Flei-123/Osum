@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 
-marke_laden() {
+brand_load() {
     local root="${1:-.}"
-    local conf="$root/marke.conf"
+    local conf="$root/editions/standard.conf"
     if [ ! -f "$conf" ]; then
         echo "brand.sh: $conf is missing" >&2
         return 1
@@ -20,34 +20,35 @@ marke_laden() {
         v=${v%\"}; v=${v#\"}
         v=${v%\'}; v=${v#\'}
         case "$k" in
-            PRODUKT|KERN|HERSTELLER|KURZ|WEB|FEED)
-                eval "MARKE_$k=\$v" ;;
+            product|kernel|vendor|slug|web|feed)
+                k=$(printf '%s' "$k" | tr '[:lower:]' '[:upper:]')
+                eval "BRAND_$k=\$v" ;;
         esac
     done < "$conf"
 
     local f e
-    for f in PRODUKT KERN HERSTELLER KURZ WEB FEED; do
-        eval "e=\${OSUM_MARKE_$f:-}"
-        [ -n "$e" ] && eval "MARKE_$f=\$e"
-        eval "v=\${MARKE_$f:-}"
+    for f in PRODUCT KERNEL VENDOR SLUG WEB FEED; do
+        eval "e=\${OSUM_BRAND_$f:-}"
+        [ -n "$e" ] && eval "BRAND_$f=\$e"
+        eval "v=\${BRAND_$f:-}"
         if [ -z "$v" ]; then
             echo "brand.sh: field $f is missing in $conf" >&2
             return 1
         fi
     done
 
-    MARKE_DATEI=$(printf '%s' "$MARKE_PRODUKT" \
+    BRAND_FILE=$(printf '%s' "$BRAND_PRODUCT" \
         | tr '[:upper:]' '[:lower:]' \
         | tr -cd 'a-z0-9-')
-    if [ -z "$MARKE_DATEI" ]; then
-        echo "brand.sh: no file name can be derived from PRODUKT='$MARKE_PRODUKT'" >&2
+    if [ -z "$BRAND_FILE" ]; then
+        echo "brand.sh: no file name can be derived from product='$BRAND_PRODUCT'" >&2
         return 1
     fi
-    MARKE_ROOT=$(cd "$root" && pwd)
-    export MARKE_PRODUKT MARKE_KERN MARKE_HERSTELLER MARKE_KURZ \
-           MARKE_WEB MARKE_FEED MARKE_DATEI MARKE_ROOT
+    BRAND_ROOT=$(cd "$root" && pwd)
+    export BRAND_PRODUCT BRAND_KERNEL BRAND_VENDOR BRAND_SLUG \
+           BRAND_WEB BRAND_FEED BRAND_FILE BRAND_ROOT
 }
 
-marke_render() {
-    python3 "$MARKE_ROOT/tools/marke/brandrender.py" "$MARKE_ROOT/marke.conf" "$1" "$2"
+brand_render() {
+    python3 "$BRAND_ROOT/tools/brand/brandrender.py" "$BRAND_ROOT/editions/standard.conf" "$1" "$2"
 }

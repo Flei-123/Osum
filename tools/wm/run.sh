@@ -13,7 +13,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand.sh
-marke_laden . || exit 1
+brand_load . || exit 1
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
 ROOT=$(pwd)
 
@@ -290,7 +290,7 @@ schau "und zwei Bildpunkte tiefer ist die Textmarke schwarz gefuellt (Zeiger ueb
 echo "== 7. the text in the window, pixel-exact against the second rasteriser =="
 schau "Zeile 0 des Terminalfensters" \
     tgrid "$TMPD/w.ppm" assets/osum-mono.ttf 16 26 62 10 19 0 0 \
-    224 230 236 16 20 26 "$MARKE_PRODUKT K10 WM 0123"
+    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
 schau "Zeile 1 des Terminalfensters" \
     tgrid "$TMPD/w.ppm" assets/osum-mono.ttf 16 26 62 10 19 1 0 \
     224 230 236 16 20 26 "abcdefghijklm ABCDEFGHIJK +-*/"
@@ -308,7 +308,7 @@ schau "der Text ist wirklich kantengeglaettet" \
     smooth "$TMPD/w.ppm" 26 62 280 20 224 230 236 16 20 26 100
 schau_nicht "wo kein Text steht, geht dieselbe Rechnung NICHT auf" \
     tgrid "$TMPD/w.ppm" assets/osum-mono.ttf 16 26 62 10 19 8 0 \
-    224 230 236 16 20 26 "$MARKE_PRODUKT K10 WM 0123"
+    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
 
 echo "== 8. the mouse: movement and click from outside into the machine =="
 cat > "$TMPD/klick.mon" <<'EOF'
@@ -486,7 +486,7 @@ she=$(grep -aoE 'wm: sh exit=[0-9]+' "$TMPD/sh.txt" | grep -oE '[0-9]+$')
 num "und sich sauber beendet" "$she" eq 0
 schau "die Kopfzeile des Terminalfensters steht im Bild" \
     tgrid "$TMPD/sh.ppm" assets/osum-mono.ttf 16 26 62 10 19 0 0 \
-    224 230 236 16 20 26 "$MARKE_PRODUKT K10 WM 0123"
+    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
 if grep -qa 'hallo-fenster' "$TMPD/sh.txt"; then
     gefunden=""
     for z in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
@@ -566,7 +566,7 @@ schau_nicht "im Bild steht an der Zeigerstelle KEIN Zeiger" \
     pixel "$TMPD/nm.ppm" 400 301 255 255 255
 schau "das Terminalfenster steht trotzdem da" \
     tgrid "$TMPD/nm.ppm" assets/osum-mono.ttf 16 26 62 10 19 0 0 \
-    224 230 236 16 20 26 "$MARKE_PRODUKT K10 WM 0123"
+    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
 foto "$K0" "gfx wm wmhold nompoll $GRUND" "$TMPD/np.txt" "$TMPD/np.ppm" \
     "$TMPD/klick.mon"
 nppk=$(grep -aoE 'packets=[0-9]+' "$TMPD/np.txt" | tail -1 | sed 's/.*=//')

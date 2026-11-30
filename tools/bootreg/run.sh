@@ -15,8 +15,8 @@ for f in "$OVMF_CODE" "$OVMF_VARS"; do [ -f "$f" ] || { echo "BOOTREG: $f missin
 D=$(mktemp -d /root/abbilder/bootreg.XXXXXX)
 [ -n "${KEEP:-}" ] || trap 'rm -rf "$D"' EXIT
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-SLUG=$MARKE_KURZ
-NAME=$MARKE_PRODUKT
+SLUG=$BRAND_SLUG
+NAME=$BRAND_PRODUCT
 OLD=oldslug
 MARK_WIN="PROOF-WINDOWS-$$"
 MARK_SLUG="PROOF-SLUG-$$"

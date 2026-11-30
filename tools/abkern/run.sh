@@ -47,13 +47,13 @@ conf_write() { # file script mode
         [ "$3" = two ] && echo "default_entry: 2"
         echo "verbose: yes"
         echo
-        echo "/${MARKE_PRODUKT} A"
+        echo "/${BRAND_PRODUCT} A"
         echo "    protocol: multiboot1"
         echo "    path: boot():/osum.mb"
         echo "    cmdline: $cl"
         if [ "$3" = two ]; then
             echo
-            echo "/${MARKE_PRODUKT} B"
+            echo "/${BRAND_PRODUCT} B"
             echo "    protocol: multiboot1"
             echo "    path: boot():/osum.mb"
             echo "    cmdline: $cl"

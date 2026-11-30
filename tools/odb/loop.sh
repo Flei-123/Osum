@@ -29,7 +29,7 @@ while [ $# -gt 0 ]; do
         *) echo "unknown option $1"; sed -n 2,12p "$0"; exit 2 ;;
     esac
 done
-[ -f "$IMG" ] || { echo "loop: --image <${MARKE_DATEI}-usb.img of an ODB=1 build> required"; exit 2; }
+[ -f "$IMG" ] || { echo "loop: --image <${BRAND_FILE}-usb.img of an ODB=1 build> required"; exit 2; }
 [ -s "$TOKEN" ] || { echo "loop: token file $TOKEN missing (tools/vbox/run.sh odb-token)"; exit 2; }
 command -v qemu-system-x86_64 >/dev/null || { echo "loop: no qemu"; exit 2; }
 

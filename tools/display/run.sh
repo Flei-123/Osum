@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/brand.sh
-marke_laden . || exit 1
+brand_load . || exit 1
 . tools/lib/qemu.sh          # $QEMU_X86, $OSUM_QEMU_ACCEL
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
@@ -259,7 +259,7 @@ num "the run ends cleanly" "$RC" eq 21
 look "BEFORE: the photo is 800x600" size "$TMPD/vorher.ppm" 800 600
 look "BEFORE: field 1 is pure red" area "$TMPD/vorher.ppm" 0 0 100 100 255 0 0
 look "BEFORE: the text line is pixel-exact" \
-    text "$TMPD/vorher.ppm" kernel/gfx/font.fi 14 0 "$MARKE_PRODUKT K7 FRAMEBUFFER 01234"
+    text "$TMPD/vorher.ppm" kernel/gfx/font.fi 14 0 "$BRAND_PRODUCT K7 FRAMEBUFFER 01234"
 
 foto nachher "gfx disp dispbig nocursor fbtest fbhold $GRUND"
 num "the run ends cleanly" "$RC" eq 21
@@ -278,7 +278,7 @@ look "AFTER: the test image is redrawn, field 1 is red again" \
     area "$TMPD/nachher.ppm" 0 0 100 100 255 0 0
 look "AFTER: field 4 is white" area "$TMPD/nachher.ppm" 300 0 100 100 255 255 255
 look "AFTER: the text line is pixel-exact in the NEW mode" \
-    text "$TMPD/nachher.ppm" kernel/gfx/font.fi 14 0 "$MARKE_PRODUKT K7 FRAMEBUFFER 01234"
+    text "$TMPD/nachher.ppm" kernel/gfx/font.fi 14 0 "$BRAND_PRODUCT K7 FRAMEBUFFER 01234"
 look "AFTER: the corner at (1023,767) exists now and is black" \
     pixel "$TMPD/nachher.ppm" 1023 767 0 0 0
 lookno "BEFORE this corner did NOT exist" pixel "$TMPD/vorher.ppm" 1023 767 0 0 0
@@ -291,7 +291,7 @@ swz=$(grep -a -m1 '^disp: sw=' "$Z" | grep -ao 'sw=[0-9]*' | sed 's/sw=//')
 same "two switches in one run" "2" "$swz"
 look "BACK: the photo is 800x600 again" size "$TMPD/zurueck.ppm" 800 600
 look "BACK: and the test image is there again" \
-    text "$TMPD/zurueck.ppm" kernel/gfx/font.fi 14 0 "$MARKE_PRODUKT K7 FRAMEBUFFER 01234"
+    text "$TMPD/zurueck.ppm" kernel/gfx/font.fi 14 0 "$BRAND_PRODUCT K7 FRAMEBUFFER 01234"
 
 # ============================================== 6. the failure case
 
@@ -312,7 +312,7 @@ look "the photo is 800x600 -- the video mode is still there" size "$TMPD/schlech
 look "field 1 is red -- the screen is NOT black" \
     area "$TMPD/schlecht.ppm" 0 0 100 100 255 0 0
 look "and the text line is pixel-exact, as if nothing had happened" \
-    text "$TMPD/schlecht.ppm" kernel/gfx/font.fi 14 0 "$MARKE_PRODUKT K7 FRAMEBUFFER 01234"
+    text "$TMPD/schlecht.ppm" kernel/gfx/font.fi 14 0 "$BRAND_PRODUCT K7 FRAMEBUFFER 01234"
 lookno "a black screen would have no red here" \
     area "$TMPD/schlecht.ppm" 0 0 100 100 0 0 0
 

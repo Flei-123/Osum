@@ -50,7 +50,7 @@ def export(root, out):
         app_id = info.get("id") or "com.fleitec." + short
         apps[app_id] = {
             "short": short,
-            "name": info.get("name", short).replace("{{PRODUCT}}", brand.PRODUKT),
+            "name": info.get("name", short).replace("{{PRODUCT}}", brand.PRODUCT),
             "summary": info.get("info", ""),
             "developer": info.get("author", "Fleitec"),
             "license": info.get("license", ""),

@@ -135,4 +135,4 @@ hmac-secret / PRF, largeBlob, credBlob, enterprise attestation, `packed` attesta
 
 ## 10. Naming
 
-The user-visible name of the feature (prompt title, Settings page, Certus "use <name>") is read from brand config only: new key `KEYNAME` in `marke.conf` with a `{{KEYNAME}}` placeholder and an accessor `brand.keyname()` / `/proc/brand keyname=` (mechanism: `docs/BRAND-KERNEL.md`). Proposal "Xoffi Key"; not "Hello". The Boss decides (project_needs); until then the key defaults to the product name plus "Key". The word never appears in formats, labels or AAGUID.
+The user-visible name of the feature (prompt title, Settings page, Certus "use <name>") is read from brand config only: new key `KEYNAME` in `editions/standard.conf` with a `{{KEYNAME}}` placeholder and an accessor `brand.keyname()` / `/proc/brand keyname=` (mechanism: `docs/BRAND-KERNEL.md`). Proposal "Xoffi Key"; not "Hello". The Boss decides (project_needs); until then the key defaults to the product name plus "Key". The word never appears in formats, labels or AAGUID.

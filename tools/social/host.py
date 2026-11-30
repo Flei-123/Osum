@@ -81,12 +81,12 @@ def watch(port, secret, serial, out):
             done.add("c1")
             p = justin_seen_by_anna(port, t)
             say(p.get("praesenz") == "dnd" and p.get("status_text") == "Im Spiel",
-                f"anna sees justin 'do not disturb' with 'Im Spiel' (set on {brand.PRODUKT}): {p.get('praesenz')!r} {p.get('status_text')!r}")
+                f"anna sees justin 'do not disturb' with 'Im Spiel' (set on {brand.PRODUCT}): {p.get('praesenz')!r} {p.get('status_text')!r}")
             say((p.get("aktivitaet") or {}).get("name") == "Counter-Strike 2",
-                f"anna sees what the game on {brand.PRODUKT} said it plays: {(p.get('aktivitaet') or {}).get('name')!r}")
+                f"anna sees what the game on {brand.PRODUCT} said it plays: {(p.get('aktivitaet') or {}).get('name')!r}")
             st, j = api(port, t["justin"], "/api/kontakte/liste")
             rel = {i.get("konto"): i.get("status") for i in j.get("items", [])}
-            say(rel.get("u_CARLA") == "freunde", f"carla is justin's friend in the book (accepted on {brand.PRODUKT}): {rel.get('u_CARLA')!r}")
+            say(rel.get("u_CARLA") == "freunde", f"carla is justin's friend in the book (accepted on {brand.PRODUCT}): {rel.get('u_CARLA')!r}")
             say(rel.get("u_DORA") in (None, "", "keiner"), f"the request to dora is withdrawn: {rel.get('u_DORA')!r}")
         if "==BERTON==" in s and "b" not in done:
             done.add("b")
@@ -96,14 +96,14 @@ def watch(port, secret, serial, out):
             done.add("c2")
             p = justin_seen_by_anna(port, t)
             say(p.get("praesenz") == "offline" and not p.get("aktivitaet"),
-                f"justin went invisible on {brand.PRODUKT}: anna sees offline and no game: {p.get('praesenz')!r} {p.get('aktivitaet')!r}")
+                f"justin went invisible on {brand.PRODUCT}: anna sees offline and no game: {p.get('praesenz')!r} {p.get('aktivitaet')!r}")
         rp = os.environ.get("SOCIAL_RELAY_PORT", "")
         aid = os.environ.get("SOCIAL_ANNA_ID", "")
         if "==PAIR==" in s and "pair" not in done:
             m = re.search(r"==PAIR==.*?\ncode=(\d{4} \d{4})", s, re.S)
             if m:
                 done.add("pair")
-                st, j = api(port, t["justin"], "/api/kontakte/koppeln", {"code": m.group(1), "label": brand.PRODUKT})
+                st, j = api(port, t["justin"], "/api/kontakte/koppeln", {"code": m.group(1), "label": brand.PRODUCT})
                 say(st == 200, f"justin typed the guest's code into his profile: {st}")
         if "==KEY==" in s and "key" not in done:
             m = re.search(r"==KEY==.*?\n([0-9a-f]{128})\s*\n", s, re.S)
@@ -113,9 +113,9 @@ def watch(port, secret, serial, out):
         if "==MSG1==" in s and "msg" not in done and "key" in done:
             done.add("msg")
             rc, out = fc("recv", rp, aid)
-            say("Hallo Anna, vom Gast" in out, f"anna's FirnChat client reads what {brand.PRODUKT} wrote: {out.strip()[-120:]!r}")
+            say("Hallo Anna, vom Gast" in out, f"anna's FirnChat client reads what {brand.PRODUCT} wrote: {out.strip()[-120:]!r}")
             rc2, out2 = fc("send", keypub, "Servus Justin, hier Anna", rp, aid)
-            say(rc2 == 0, f"anna answers from her client to the {brand.PRODUKT} device: rc={rc2} {out2.strip()[-80:]!r}")
+            say(rc2 == 0, f"anna answers from her client to the {brand.PRODUCT} device: rc={rc2} {out2.strip()[-80:]!r}")
         if "==INV1==" in s and "inv" not in done:
             done.add("inv")
             st, j = api(port, t["anna"], "/api/kontakte/einladungen")
@@ -145,7 +145,7 @@ def watch(port, secret, serial, out):
                     seen_at = time.time() - t_send
                     break
                 time.sleep(0.1)
-            say(seen_at is not None and seen_at < 5, f"the push reached {brand.PRODUKT} in {seen_at if seen_at is None else round(seen_at, 1)} s (poll is off)")
+            say(seen_at is not None and seen_at < 5, f"the push reached {brand.PRODUCT} in {seen_at if seen_at is None else round(seen_at, 1)} s (poll is off)")
         if "==FERTIG==" in s or ("inv" in done and "c2" in done and "push" in done):
             break
         time.sleep(0.2)

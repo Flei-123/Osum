@@ -286,8 +286,8 @@ else
 fi
 mkdir -p "$TMPD/usb"
 if bash tools/usbimg/build.sh "$TMPD/usb" > "$TMPD/usb.txt" 2>&1 \
-   && [ -f "$TMPD/usb/${MARKE_DATEI}-usb.img" ]; then
-    USZ=$(stat -c%s "$TMPD/usb/${MARKE_DATEI}-usb.img")
+   && [ -f "$TMPD/usb/${BRAND_FILE}-usb.img" ]; then
+    USZ=$(stat -c%s "$TMPD/usb/${BRAND_FILE}-usb.img")
     if [ "$USZ" -gt $((4 * 1024 * 1024)) ]; then
         ok "tools/usbimg/build.sh builds the image ($USZ octets)"
     else

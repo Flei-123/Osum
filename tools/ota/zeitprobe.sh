@@ -13,7 +13,7 @@ cp -f /usr/share/OVMF/OVMF_VARS.fd "$OUT/zp.vars.fd" 2>/dev/null || true
 cp -f "$OUT/basis.img" "$OUT/zp.img"
 {
     echo "timeout: 0"; echo "verbose: yes"; echo
-    echo "/${MARKE_PRODUKT}"; echo "    protocol: multiboot1"
+    echo "/${BRAND_PRODUCT}"; echo "    protocol: multiboot1"
     echo "    path: boot():/osum.mb"
     echo "    cmdline: osum vfs nokbd nosched noproc nofs noring3 $NETZ script=ota apply;exit"
 } > "$OUT/zp.conf"

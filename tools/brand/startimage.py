@@ -24,12 +24,12 @@ def worte(im):
 
 
 def main():
-    source = sys.argv[1] if len(sys.argv) > 1 else "assets/marke"
+    source = sys.argv[1] if len(sys.argv) > 1 else "assets/brand"
     target = sys.argv[2] if len(sys.argv) > 2 else "kernel/user/brand_start.fi"
     t = []
     t.append("// SPDX-License-Identifier: GPL-2.0-only\n")
     t.append("// kernel/user/brand_start.fi -- ERZEUGT, NICHT VON HAND\n")
-    t.append("//   tools/brand/startimage.py assets/marke "
+    t.append("//   tools/brand/startimage.py assets/brand "
              "kernel/user/brand_start.fi\n")
     t.append("//\n")
     t.append("// Das Startzeichen von Osum als Bildpunkte, in\n")

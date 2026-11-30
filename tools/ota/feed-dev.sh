@@ -58,7 +58,7 @@ BEFORE=$(sums)
 
 TARGET=$FEED
 if [ "$DRY" = 1 ]; then TARGET=$T/feed; mkdir -p "$TARGET/system"; mkdir -p "$TARGET/system/$CHANNEL"; find "$FEED/system/$CHANNEL" -maxdepth 1 -type f ! -name 'f[0-9]*-*' ! -name 'kernel-*.mb' -exec cp -a {} "$TARGET/system/$CHANNEL/" \;; fi
-ARGS=(--count "$COUNT" --gz --notes "$T/notes.txt" --name "${MARKE_PRODUKT} $CHANNEL")
+ARGS=(--count "$COUNT" --gz --notes "$T/notes.txt" --name "${BRAND_PRODUCT} $CHANNEL")
 if [ -n "$(ls -A "$T/ovl")" ]; then ARGS+=(--overlay "$T/ovl"); fi
 if [ -n "${OVL_LINKS:-}" ]; then ARGS+=(--links "$OVL_LINKS"); fi
 ARGS+=(--split-gz "${OVL_SPLIT_GZ:-3900000}")

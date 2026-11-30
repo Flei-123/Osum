@@ -103,7 +103,7 @@ else
             echo "timeout: 0"
             echo "verbose: yes"
             echo
-            echo "/${MARKE_PRODUKT}"
+            echo "/${BRAND_PRODUCT}"
             echo "    protocol: multiboot1"
             echo "    path: boot():/osum.mb"
             ZL="osum vfs nokbd nosched noproc nofs noring3"

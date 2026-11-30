@@ -114,7 +114,7 @@ install_into() {
 
 assert_common() {
     local img=$1 ser=$2 before=$3
-    local slug=$MARKE_KURZ product=$MARKE_PRODUKT
+    local slug=$BRAND_SLUG product=$BRAND_PRODUCT
     local text conf
     text=$(serial_text "$ser")
     conf=$OUT/limine.out

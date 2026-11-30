@@ -48,9 +48,9 @@ echo "== the boot menu as it appears on the screen"
 if [ -s "$OUT/menue.png" ]; then
     tesseract "$OUT/menue.png" - 2>/dev/null | grep -v '^\s*$' | head -12 | sed 's/^/        /'
     TXT=$(tesseract "$OUT/menue.png" - 2>/dev/null)
-    echo "$TXT" | grep -qi "$MARKE_PRODUKT" \
-        && ok "${MARKE_PRODUKT} is in the boot menu ON THE SCREEN" \
-        || bad "${MARKE_PRODUKT} is not in the menu"
+    echo "$TXT" | grep -qi "$BRAND_PRODUCT" \
+        && ok "${BRAND_PRODUCT} is in the boot menu ON THE SCREEN" \
+        || bad "${BRAND_PRODUCT} is not in the menu"
     echo "$TXT" | grep -qi 'windows' \
         && ok "THE FOREIGN SYSTEM IS IN THE BOOT MENU ON THE SCREEN" \
         || bad "the foreign system is not in the menu"
@@ -65,9 +65,9 @@ echo
 echo "== what is on the serial line afterwards"
 tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -aE '^(osum|wm|init|desk):' | head -12 | sed 's/^/        /'
 if tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -qaE '^(osum|wm|desk):'; then
-    ok "${MARKE_PRODUKT^^} STARTS FROM THE DISK"
+    ok "${BRAND_PRODUCT^^} STARTS FROM THE DISK"
 else
-    bad "${MARKE_PRODUKT} did not start"
+    bad "${BRAND_PRODUCT} did not start"
 fi
 RP=$(tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -aoE 'rootpart=[0-9]+  first=[0-9]+' | head -1)
 if [ -n "$RP" ]; then

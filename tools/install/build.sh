@@ -91,7 +91,7 @@ cat > "$OUT/limine.conf" <<EOF
 timeout: 0
 verbose: yes
 
-/${MARKE_PRODUKT}
+/${BRAND_PRODUCT}
     protocol: multiboot1
     path: boot():/osum.mb
     cmdline: osum vfs nokbd nosched noproc nofs noring3

@@ -14,7 +14,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 if [ -z "${IMG:-}" ] && [ -z "${STICK_DIR:-}" ]; then
     mkdir -p "$T/build"
     PARTTAB=mbr bash tools/usbimg/build.sh "$T/build" >"$T/build.log" 2>&1 || { echo "stick build failed"; tail -15 "$T/build.log"; exit 1; }
-    IMG=$T/build/"${MARKE_DATEI}-usb".img
+    IMG=$T/build/"${BRAND_FILE}-usb".img
 fi
 export IMG STICK_DIR
 export SIZES=1280x720,800x600,1024x768,800x600

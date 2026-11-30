@@ -13,7 +13,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 . tools/lib/firnenv.sh
 "$FIRNC" --profile=app --opt-level=release-fast tools/bootanim/render.fi -o "$T/render" > "$T/build.log" 2>&1 || { grep -v '^warning' "$T/build.log" | head; exit 1; }
-python3 tools/bootloader/mklogo.py assets/marke/signet-1024.png "$T/logo" > /dev/null
+python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$T/logo" > /dev/null
 ffmpeg -v error -y -i assets/ref/sea-wallpaper.jpg -vf "scale=$W:$H:force_original_aspect_ratio=increase:flags=lanczos,crop=$W:$H" -pix_fmt bgr0 -f rawvideo "$T/target"
 STYLES="mix ignite sunrise particle reactor"
 TITLES=("5 Mix (default): rings over the horizon glow" "1 Ignite: light traces the logo" "2 Sunrise: the logo rises like the sun" "3 Particles: thousands of sparks form the logo" "4 Reactor: one ring per boot phase")

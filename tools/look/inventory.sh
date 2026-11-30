@@ -108,25 +108,25 @@ GEN=kernel/user/brand_start.fi
 if [ ! -f "$GEN" ]; then
     echo "  $GEN missing"
     fehler=$((fehler + 1))
-elif [ ! -d assets/marke ]; then
-    echo "  assets/marke missing"
+elif [ ! -d assets/brand ]; then
+    echo "  assets/brand missing"
     fehler=$((fehler + 1))
 else
     neuer=""
-    for png in assets/marke/start-*.png; do
+    for png in assets/brand/start-*.png; do
         [ -e "$png" ] || continue
         [ "$png" -nt "$GEN" ] && neuer+=" $(basename "$png")"
     done
     if [ -n "$neuer" ]; then
         echo "  NEWER THAN THE GENERATED IMAGE:$neuer"
-        echo "  -> python3 tools/brand/startimage.py assets/marke $GEN"
+        echo "  -> python3 tools/brand/startimage.py assets/brand $GEN"
         fehler=$((fehler + 1))
     else
         groessen=$(grep -oP '^\s+if wunsch >= \K[0-9]+' "$GEN" | tr '\n' ' ')
-        nfiles=$(ls assets/marke/start-*.png 2>/dev/null \
+        nfiles=$(ls assets/brand/start-*.png 2>/dev/null \
             | grep -oP 'start-\K[0-9]+' | sort -n | tr '\n' ' ')
         echo "  eingebackene Groessen: $groessen"
-        echo "  files in assets/marke: $nfiles"
+        echo "  files in assets/brand: $nfiles"
         echo "  marke_start.fi is current"
     fi
 fi

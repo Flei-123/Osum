@@ -18,12 +18,12 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 SETTLE=${SETTLE:-8}
 if [ -n "${IMG:-}" ]; then
     IMAGE=$IMG
-elif [ -n "${STICK_DIR:-}" ] && [ -f "$STICK_DIR/${MARKE_DATEI}-usb.img" ]; then
-    IMAGE=$STICK_DIR/"${MARKE_DATEI}-usb".img
+elif [ -n "${STICK_DIR:-}" ] && [ -f "$STICK_DIR/${BRAND_FILE}-usb.img" ]; then
+    IMAGE=$STICK_DIR/"${BRAND_FILE}-usb".img
 else
     mkdir -p "$T/build"
     PARTTAB=mbr bash tools/usbimg/build.sh "$T/build" >"$T/build.log" 2>&1 || { echo "stick build failed"; tail -15 "$T/build.log"; exit 1; }
-    IMAGE=$T/build/"${MARKE_DATEI}-usb".img
+    IMAGE=$T/build/"${BRAND_FILE}-usb".img
 fi
 KVM=(-accel tcg)
 [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)

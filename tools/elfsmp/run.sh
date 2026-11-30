@@ -34,7 +34,7 @@ if UITRACE=1 PARTTAB=mbr bash tools/usbimg/build.sh "$TMPD/b" > "$TMPD/build.log
 else
     tail -15 "$TMPD/build.log"; bad "the build failed"; echo "ELFSMP: $pass passed, $fail failed"; exit 1
 fi
-IMG="$TMPD/b/${MARKE_DATEI}-usb.img"
+IMG="$TMPD/b/${BRAND_FILE}-usb.img"
 KVM=(-accel tcg)
 [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 

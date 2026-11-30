@@ -4,17 +4,17 @@ import sys
 MAX = 32
 MAX_URL = 96
 FIELDS = {
-    "PRODUKT": MAX,
-    "KERN": MAX,
-    "HERSTELLER": MAX,
-    "KURZ": MAX,
+    "PRODUCT": MAX,
+    "KERNEL": MAX,
+    "VENDOR": MAX,
+    "SLUG": MAX,
     "WEB": MAX_URL,
     "FEED": MAX_URL,
 }
 
 
 def fail(message):
-    sys.exit("marke: " + message)
+    sys.exit("brand: " + message)
 
 
 def read_conf(path):
@@ -25,7 +25,7 @@ def read_conf(path):
             if not text or text.startswith("#") or "=" not in text:
                 continue
             key, value = text.split("=", 1)
-            key = key.strip()
+            key = key.strip().upper()
             value = value.strip()
             if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
                 value = value[1:-1]
@@ -35,7 +35,7 @@ def read_conf(path):
 
 def apply_env(values):
     for key in FIELDS:
-        env = os.environ.get("OSUM_MARKE_" + key)
+        env = os.environ.get("OSUM_BRAND_" + key)
         if env:
             values[key] = env
     return values
@@ -55,8 +55,8 @@ def validate(values):
         if '"' in value or "\\" in value or "\n" in value:
             fail("%s contains a character that is not allowed in a Firn "
                  "literal" % key)
-    if values["KURZ"] != values["KURZ"].lower() or " " in values["KURZ"]:
-        fail("KURZ must be lowercase without blanks (it is used in file "
+    if values["SLUG"] != values["SLUG"].lower() or " " in values["SLUG"]:
+        fail("slug must be lowercase without blanks (it is used in file "
              "names)")
     return values
 

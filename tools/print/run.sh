@@ -101,7 +101,7 @@ gcc -O2 -o "$TMPD/bridge" tools/net/bridge.c 2>/dev/null || bad "bridge.c"
 python3 - "$TMPD" <<'PY'
 import sys, os
 d = sys.argv[1]
-lines = ["Drucktest " + os.environ["MARKE_PRODUKT"] + " -- Seite eins",
+lines = ["Drucktest " + os.environ["BRAND_PRODUCT"] + " -- Seite eins",
          "Grüße aus Österreich: äöü ß, Übel Ärger Öfen",
          "",
          "The quick brown fox jumps over the lazy dog 0123456789"]

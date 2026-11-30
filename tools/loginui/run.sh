@@ -61,7 +61,7 @@ ende() {
 }
 
 # ------------------------------------------------------------------ build
-if [ ! -f "$BUILD/${MARKE_DATEI}-usb.img" ]; then
+if [ ! -f "$BUILD/${BRAND_FILE}-usb.img" ]; then
     kopf "0. build the stick (UITRACE=1 UIBLINK=1, MBR like the 9020)"
     mkdir -p "$BUILD"
     if UITRACE=1 UIBLINK=1 PARTTAB=mbr bash tools/usbimg/build.sh "$BUILD" \
@@ -73,7 +73,7 @@ if [ ! -f "$BUILD/${MARKE_DATEI}-usb.img" ]; then
 else
     kopf "0. the existing build is used: $BUILD"
 fi
-IMG="$BUILD/${MARKE_DATEI}-usb.img"
+IMG="$BUILD/${BRAND_FILE}-usb.img"
 
 # ------------------------------------------------------ C. static checks
 kopf "C. the kernel side (source)"

@@ -11,9 +11,9 @@ OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 D=$(mktemp -d /root/abbilder/bootregstick.XXXXXX)
 [ -n "${KEEP:-}" ] || trap 'rm -rf "$D"' EXIT
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
-SLUG=$MARKE_KURZ
-NAME=$MARKE_PRODUKT
-LEGACY=$(grep -v '^#' tools/marke/legacy-slugs.txt | head -1)
+SLUG=$BRAND_SLUG
+NAME=$BRAND_PRODUCT
+LEGACY=$(grep -v '^#' tools/brand/legacy-slugs.txt | head -1)
 MARK_WIN="PROOF-WINDOWS-$$"
 OFF=$((2048*512))
 REG_RE="bootreg: (registered|already|NOT FOUND|FAILED)"

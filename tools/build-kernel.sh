@@ -110,7 +110,7 @@ if git status --porcelain 2>/dev/null | grep -q .; then
 fi
 #
 python3 "$(dirname "$0")/brand-apply.py" "$TMP" \
-    "$(dirname "$0")/../marke.conf" "$FASSUNG_HASH" "${IMAGE_ID:-dev}" || {
+    "$(dirname "$0")/../editions/standard.conf" "$FASSUNG_HASH" "${IMAGE_ID:-dev}" || {
     echo "the brand was NOT inserted -- build aborted" >&2
     exit 1; }
 VERSIONDATEI=$(find "$TMP/kernel" -path "$TMP/kernel/user" -prune -o \

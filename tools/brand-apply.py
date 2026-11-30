@@ -4,12 +4,12 @@ import os
 import re
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "marke"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "brand"))
 import brandvalues
 import brandrender
 
 FIELDS = brandvalues.FIELDS
-STATICS = {"PRODUKT": "s_product", "KERN": "s_core", "HERSTELLER": "s_vendor", "KURZ": "s_slug", "WEB": "s_web", "FEED": "s_feed"}
+STATICS = {"PRODUCT": "s_product", "KERNEL": "s_core", "VENDOR": "s_vendor", "SLUG": "s_slug", "WEB": "s_web", "FEED": "s_feed"}
 
 
 def literal(text, length):
@@ -62,7 +62,7 @@ def set_version(path, slug, commit):
     text = "%s %s" % (slug, commit)
     if len(text) > n - 1:
         sys.exit("kernel/lib/version.fi: '%s' does not fit in %d elements -- "
-                 "KURZ is too long" % (text, n))
+                 "slug is too long" % (text, n))
     write(path, pattern.sub(lambda mm: mm.group(1) + literal(text, n), s, 1))
     return text
 
@@ -92,20 +92,20 @@ def find(tree, name):
 
 def patch_kernel(argv):
     if len(argv) not in (3, 4):
-        sys.exit("usage: brand-apply.py <tree> <marke.conf> <hash> "
+        sys.exit("usage: brand-apply.py <tree> <editions/standard.conf> <hash> "
                  "[<image id>]")
     tree, conf, commit = argv[0], argv[1], argv[2]
     image_id = argv[3] if len(argv) == 4 else "dev"
     values = brandvalues.load(conf)
     set_brand(find(tree, "brand.fi"), values)
-    line = set_version(find(tree, "version.fi"), values["KERN"].lower().replace(" ", ""), commit)
-    print("marke: image id '%s'" % set_image(find(tree, "version.fi"), image_id))
-    print("marke: PRODUKT=%s KERN=%s HERSTELLER=%s KURZ=%s"
-          % (values["PRODUKT"], values["KERN"], values["HERSTELLER"],
-             values["KURZ"]))
-    print("marke: WEB=%s" % values["WEB"])
-    print("marke: FEED=%s" % values["FEED"])
-    print("marke: version line '%s'" % line)
+    line = set_version(find(tree, "version.fi"), values["KERNEL"].lower().replace(" ", ""), commit)
+    print("brand: image id '%s'" % set_image(find(tree, "version.fi"), image_id))
+    print("brand: product=%s kernel=%s vendor=%s slug=%s"
+          % (values["PRODUCT"], values["KERNEL"], values["VENDOR"],
+             values["SLUG"]))
+    print("brand: web=%s" % values["WEB"])
+    print("brand: feed=%s" % values["FEED"])
+    print("brand: version line '%s'" % line)
 
 
 def main():

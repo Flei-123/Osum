@@ -71,9 +71,9 @@ else
     bad "it is not on the screen"
 fi
 if tr -d '\000' < "$OUT/ser.txt" 2>/dev/null | grep -qa 'desk: start'; then
-    bad "it started ${MARKE_PRODUKT} instead of the foreign system"
+    bad "it started ${BRAND_PRODUCT} instead of the foreign system"
 else
-    ok "${MARKE_PRODUKT} was NOT started -- it really was the second entry"
+    ok "${BRAND_PRODUCT} was NOT started -- it really was the second entry"
 fi
 
 printf '\n=======================================================\n'

@@ -45,7 +45,7 @@ mkdir -p "$OUT/fmt"
 echo "hallo" > "$OUT/fmt/a.txt"
 git show main:tools/osum/mkfs.py > "$OUT/fmt/mkfs-main.py" 2>/dev/null
 if [ -s "$OUT/fmt/mkfs-main.py" ]; then
-    PYTHONPATH="$ROOT/tools/marke" python3 "$OUT/fmt/mkfs-main.py" build "$OUT/fmt/alt.img" 4096 /x/ \
+    PYTHONPATH="$ROOT/tools/brand" python3 "$OUT/fmt/mkfs-main.py" build "$OUT/fmt/alt.img" 4096 /x/ \
         "/x/a=$OUT/fmt/a.txt" > /dev/null 2>&1
     bash tools/mkfsfi/mkfs.sh build "$OUT/fmt/neu.img" 4096 /x/ \
         "/x/a=$OUT/fmt/a.txt" > /dev/null 2>&1

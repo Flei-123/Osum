@@ -8,7 +8,7 @@ project and is translated in full, not shortened.
 
 WHAT IS RENAMED, AND WHAT IS NOT. ONLY identifiers in the source text. NOT
 string literals, NOT file formats, NOT configuration keys, NOT device files.
-`marke.conf` keeps its name on disk, `/etc/taskbar.conf` keeps its name, and a
+`editions/standard.conf` keeps its name on disk, `/etc/taskbar.conf` keeps its name, and a
 German word inside a `"..."` stays exactly as it is. `firnlex.py` splits every
 `.fi` file into code / string / comment regions and the renamer writes to the
 code regions only; every file is checked afterwards, and the run aborts if a

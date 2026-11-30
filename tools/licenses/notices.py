@@ -13,7 +13,7 @@ FILE_MODE = "@0644"
 COPYLEFT_MARKERS = ("GPL", "MPL")
 DEVICE_DATA = ("/etc/jarvis/", "/etc/odb.token")
 OFFER = ("The components marked [source] are distributed under licences that require the corresponding source to be "
-         "available. The source of each is available at the URL given for it. The source of " + brand.PRODUKT + " itself is "
+         "available. The source of each is available at the URL given for it. The source of " + brand.PRODUCT + " itself is "
          "available at https://github.com/Flei-123 and on request from the author for three years after distribution.")
 
 
@@ -61,7 +61,7 @@ def install_name(comp, text):
 
 
 def render_notices(present):
-    lines = ["THIRD-PARTY NOTICES", "", brand.PRODUKT + " contains the following components.", ""]
+    lines = ["THIRD-PARTY NOTICES", "", brand.PRODUCT + " contains the following components.", ""]
     for comp in sorted(present.values(), key=lambda c: c.id):
         tag = " [source]" if any(m in comp.spdx for m in COPYLEFT_MARKERS) else ""
         lines += ["%s %s%s" % (comp.name, comp.version, tag), "  Licence: %s" % comp.spdx,
