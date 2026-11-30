@@ -1,0 +1,62 @@
+profile kernel
+
+import arch.x86_64.apic
+import lib.tscdelta
+import drv.gpu.vgpu3dwm
+import drv.gpu.vgpu3dwmtest
+import drv.gpu.vgpu3dwmdmgtest
+import drv.gpu.vgpu3dwmcliptest
+
+export { run }
+
+const ROUNDS: u64 = 8
+const EXACT: u64 = 0
+
+fn finish_frame(state: u64, presented: bool) -> bool {
+    if presented {
+        return vgpu3dwm.present(state)
+    }
+    return vgpu3dwm.sync(state)
+}
+
+fn frame_cycles(state: u64, items: u64, presented: bool) -> u64 {
+    let t0: u64 = apic.tsc()
+    var i: u64 = 0
+    while i < ROUNDS {
+        if !vgpu3dwmcliptest.compose_rect(state, items, vgpu3dwmtest.LAYERS, vgpu3dwmdmgtest.DMG_FIRST_SLOT, vgpu3dwmdmgtest.DMG_FIRST_X, vgpu3dwmdmgtest.DMG_FIRST_Y, vgpu3dwmdmgtest.DMG_FIRST_W, vgpu3dwmdmgtest.DMG_FIRST_H) {
+            return 0
+        }
+        if !finish_frame(state, presented) {
+            return 0
+        }
+        i = i + 1
+    }
+    return tscdelta.between(t0, apic.tsc()) / ROUNDS
+}
+
+fn run(state: u64, items: u64, reference: u64) {
+    var l_ok: [u8; 23] = "vgpu3d: wm present ok=\0"
+    var l_bad: [u8; 24] = "vgpu3d: wm present bad=\0"
+    var l_cyc: [u8; 24] = "vgpu3d: wm present cyc=\0"
+    var l_scyc: [u8; 29] = "vgpu3d: wm present sync cyc=\0"
+    var l_n: [u8; 28] = "vgpu3d: wm present flushes=\0"
+    if !vgpu3dwm.is_open() || !vgpu3dwmcliptest.full_frame(state, items) {
+        return
+    }
+    var accepted: u64 = 0
+    if vgpu3dwm.present(state) {
+        accepted = 1
+    }
+    vgpu3dwmtest.emit((&l_ok[0]) as u64, accepted)
+    if accepted == 0 {
+        return
+    }
+    vgpu3dwmtest.ref_fill(reference)
+    vgpu3dwmtest.ref_layers(reference, vgpu3dwmtest.FRAMES)
+    let _cmp: bool = vgpu3dwmtest.compare(state, reference, EXACT, (&l_bad[0]) as u64, 0)
+    let presented: u64 = frame_cycles(state, items, true)
+    let synced: u64 = frame_cycles(state, items, false)
+    vgpu3dwmtest.emit((&l_cyc[0]) as u64, presented)
+    vgpu3dwmtest.emit((&l_scyc[0]) as u64, synced)
+    vgpu3dwmtest.emit((&l_n[0]) as u64, vgpu3dwm.stat(vgpu3dwm.ST_PRESENTS))
+}
