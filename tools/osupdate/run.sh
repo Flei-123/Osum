@@ -964,8 +964,17 @@ hat "$OUT/sp1.txt" " MB needed" "message names the needed space"
 hatnicht "$OUT/sp1.txt" "system: staged" "nothing staged"
 esp_has osum-b.mb && bad "slot B left on the ESP" || ok "no slot B on the ESP"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
-gleich "limine default_entry unchanged" "$(conf_default)" "1"
+gleich "limine default_entry unchanged" "$(conf_default)" ""
 mdel -i "$ESP" ::filler.bin
+head -c "$FREE0" /dev/urandom > "$OUT/filler.bin"
+esp_put "$OUT/filler.bin" filler.bin
+gleich "fixture: ESP completely full" "$(esp_free)" "0"
+rc=$(lauf sp1b "ota system apply;exit" keep)
+hat "$OUT/sp1b.txt" "ota: boot partition full: 0 MB free, " "completely full ESP: refused with the space message"
+hatnicht "$OUT/sp1b.txt" "system: staged" "completely full ESP: nothing staged"
+esp_has osum-b.mb && bad "slot B left on the full ESP" || ok "no slot B on the full ESP"
+mdel -i "$ESP" ::filler.bin
+head -c $((FREE0 - SPARE)) /dev/urandom > "$OUT/filler.bin"
 esp_put "$OUT/filler.bin" osum.mb.gz
 esp_has osum.mb.gz && ok "fixture: stale osum.mb.gz fills the ESP" || bad "could not plant the stale gz"
 rc=$(lauf sp2 "ota system apply restart;exit" keep)
