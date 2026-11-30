@@ -258,6 +258,9 @@ gleich "slot A still untouched before confirm" "$(esp_sha osum.mb)" "$OLDSHA"
 gzip -9 -n -c "$OUT/img-old/osum.mb" > "$OUT/stale.gz"
 esp_put "$OUT/stale.gz" osum.mb.gz
 esp_has osum.mb.gz && ok "precondition: stale osum.mb.gz planted next to slot A before confirm" || bad "could not plant the stale osum.mb.gz"
+head -c 98304 "$OUT/img-old/osum.mb" > "$OUT/partial.nw"
+esp_put "$OUT/partial.nw" osum.nw
+esp_has osum.nw && ok "precondition: partial osum.nw (interrupted copy) planted next to slot A" || bad "could not plant the partial osum.nw"
 rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;ls /system/old;ls /system;exit" keep)
 hat "$OUT/g3.txt" "system: overlay committed" "confirm commits the overlay"
 hatnicht "$OUT/g3.txt" "SYSOVL" "journal removed"
@@ -269,6 +272,7 @@ hatnicht "$OUT/g3.old" "ota" "no ota backup left in /system/old"
 hat "$OUT/g3.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes B -> A"
 gleich "slot A == new kernel" "$(esp_sha osum.mb)" "$KSHA"
 esp_has osum.mb.gz && bad "stale osum.mb.gz survived the kernel copy (kpublish.drop_gz)" || ok "stale osum.mb.gz removed by the kernel copy to slot A"
+esp_has osum.nw && bad "staging file osum.nw left behind after the promotion" || ok "slot A was replaced atomically (no staging file left, partial one overwritten)"
 gleich "limine default_entry back to 1" "$(conf_default)" "1"
 hat "$OUT/g3.txt" "00000200" "SYSVERSION is 200 (00000200)"
 hat "$OUT/g3.txt" "system: no update pending" "nothing pending any more"
