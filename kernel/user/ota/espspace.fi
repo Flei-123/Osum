@@ -5,7 +5,7 @@ import ulib
 import libc.regio
 import ota.otacmd
 
-export { UNKNOWN, free_bytes, total_bytes, ensure_room }
+export { UNKNOWN, free_bytes, total_bytes, failure_code, ensure_room }
 
 const UNKNOWN: u64 = 0xFFFFFFFFFFFFFFFF
 const CHUNK: u64 = 4096
@@ -19,6 +19,13 @@ static mut MSG: [u8; 160] = [0 as u8; 160]
 static mut free_clusters: u64 = 0
 static mut total_clusters: u64 = 0
 static mut cluster_bytes: u64 = 0
+static mut fail_code: u64 = 0
+
+const FAIL_OPEN: u64 = 1
+const FAIL_BPB: u64 = 2
+const FAIL_GEOMETRY: u64 = 3
+const FAIL_SKIP: u64 = 4
+const FAIL_FAT: u64 = 5
 
 static mut E_FULL_HEAD: [u8; 27] = "ota: boot partition full: \0"
 static mut E_FULL_MID: [u8; 11] = " MB free, \0"
@@ -32,6 +39,22 @@ fn read_full(fd: u64, buf: u64, want: u64) -> bool {
             return false
         }
         got = got + r
+    }
+    return true
+}
+
+fn skip_bytes(fd: u64, count: u64) -> bool {
+    var left: u64 = count
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    while left > 0 {
+        var take: u64 = CHUNK
+        if left < take {
+            take = left
+        }
+        if !read_full(fd, buf, take) {
+            return false
+        }
+        left = left - take
     }
     return true
 }
@@ -88,21 +111,24 @@ fn parse_geometry(buf: u64) -> u64 {
 fn scan(dev: u64) -> bool {
     let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, 0, 0)
     if ulib.bad(fd) {
+        fail_code = FAIL_OPEN
         return false
     }
     let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
-    var ok: bool = read_full(fd, buf, 512)
-    var fat_at: u64 = UNKNOWN
-    if ok {
-        fat_at = parse_geometry(buf)
-        ok = fat_at != UNKNOWN
-    }
     var free: u64 = UNKNOWN
-    if ok {
-        let fat_bytes: u64 = (total_clusters + FIRST_DATA_CLUSTER) * 4
-        ok = !ulib.bad(ulib.sys(ulib.SYS_SEEK, fd, fat_at, ulib.SEEK_SET))
-        if ok {
-            free = count_free(fd, fat_bytes)
+    if !read_full(fd, buf, 512) {
+        fail_code = FAIL_BPB
+    } else {
+        let fat_at: u64 = parse_geometry(buf)
+        if fat_at == UNKNOWN {
+            fail_code = FAIL_GEOMETRY
+        } else if !skip_bytes(fd, fat_at - 512) {
+            fail_code = FAIL_SKIP
+        } else {
+            free = count_free(fd, (total_clusters + FIRST_DATA_CLUSTER) * 4)
+            if free == UNKNOWN {
+                fail_code = FAIL_FAT
+            }
         }
     }
     ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
@@ -119,6 +145,10 @@ fn free_bytes(dev: u64) -> u64 {
         return UNKNOWN
     }
     return free_clusters * cluster_bytes
+}
+
+fn failure_code() -> u64 {
+    return fail_code
 }
 
 fn total_bytes() -> u64 {

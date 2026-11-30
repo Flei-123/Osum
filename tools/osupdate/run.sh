@@ -27,7 +27,7 @@
 #      overlay in WITHOUT a trial, restart or slot B; version grows at once, a running `launcher` is ended
 #      (shell supervisor restarts it), old backups gone; counter-proof: section 2 (other kernel = slot B)
 #  13. trust-root delivery (sysfile roots): rootsctl apply from the signed list; counter-proofs wrong hash, junk block
-#  22. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
+#  23. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
@@ -945,8 +945,8 @@ hat "$OUT/q5.txt" "00000100" "SYSVERSION unchanged (100)"
 gleich "slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
 fi
 
-if want 22; then
-echo "== 22. boot partition space: slot B does not fit -> refused loudly before any kernel write; stale gz is cleared and the update fits =="
+if want 23; then
+echo "== 23. boot partition space: slot B does not fit -> refused loudly before any kernel write; stale gz is cleared and the update fits =="
 fresh_disk
 dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
 rc=$(lauf sp0 "ota system esp;exit")
