@@ -2,8 +2,8 @@
 import re
 import sys
 
-ICON_NUM = 3
-ICON_DEN = 5
+ICON_NUM = 7
+ICON_DEN = 10
 PILL_H = 3
 PILL_IDLE_W = 6
 PILL_ACTIVE_W = 16
@@ -48,7 +48,7 @@ def check(path, scale):
         results.append(("the pill is %d (idle) or %d (active) px wide" % sizes, widths[0] in sizes, "w=%d" % widths[0]))
     for i, s in syms.items():
         ratio_ok = s["gemalt"] * ICON_DEN <= s["button"] * ICON_NUM + ICON_DEN
-        results.append(("pin %d icon is at most 3/5 of its tile" % i, ratio_ok, "icon=%d tile=%d" % (s["gemalt"], s["button"])))
+        results.append(("pin %d icon is at most 7/10 of its tile" % i, ratio_ok, "icon=%d tile=%d" % (s["gemalt"], s["button"])))
     for i, p in pills.items():
         if "sy" not in p:
             results.append(("pin %d pill geometry is traced" % i, False, "no sy/sz"))

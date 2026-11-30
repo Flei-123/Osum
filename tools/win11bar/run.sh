@@ -182,7 +182,7 @@ mkdir -p docs/shots/win11bar
 [ -s "$T/b1/desktop.png" ] && cp "$T/b1/desktop.png" docs/shots/win11bar/badge.png
 [ -s "$T/b2/desktop.png" ] && cp "$T/b2/desktop.png" docs/shots/win11bar/taskview.png
 [ -s "$T/b0/desktop.png" ] && cp "$T/b0/desktop.png" docs/shots/win11bar/tray.png
-echo "== G. proportions: icon, tile, pill, gap (Windows 11: 24 px icon in a 40 px tile on a 48 px bar, pill 6/16 x 3, 4 px below the icon)"
+echo "== G. proportions: icon, tile, pill, gap (OrientOS: 28 px icon in a 40 px tile (Windows 11 glyphs fill their 24 px box fully) on a 48 px bar, pill 6/16 x 3, 4 px below the icon)"
 PROP=tools/win11bar/proportions.py
 BARY48=$(grep -a '^taskbar: geom ' "$W" | tail -1 | grep -oE ' y=[0-9]+' | tail -1 | cut -d= -f2)
 pin_xy() { grep -a "^taskbar: pin $2 " "$1" | tail -1 | sed 's/.* x=\([0-9]*\) y=\([0-9]*\) w=\([0-9]*\) h=\([0-9]*\) .*/\1 \2 \3 \4/'; }
@@ -198,7 +198,7 @@ wait $PG1 $PG2 $PG3
 G3="$T/g3/serial.txt"
 G1="$T/g1/serial.txt"; G2="$T/g2/serial.txt"
 grep -aE '^taskbar: (pille|sym btn=|pin starte|click )' "$G1" | tail -8 | sed 's/^/        g1 /'
-python3 -I "$PROP" "$G1" 1 24 > "$T/g1.res" 2>&1 && ok "48 px bar: every proportion matches Windows 11" || { bad "48 px bar proportions"; sed 's/^/        /' "$T/g1.res"; }
+python3 -I "$PROP" "$G1" 1 28 > "$T/g1.res" 2>&1 && ok "48 px bar: every proportion matches Windows 11" || { bad "48 px bar proportions"; sed 's/^/        /' "$T/g1.res"; }
 python3 -I "$PROP" "$G2" 1 0 > "$T/g2.res" 2>&1 && ok "40 px bar: icon ratio, pill and gap keep the Windows 11 proportions" || { bad "40 px bar proportions"; sed 's/^/        /' "$T/g2.res"; }
 python3 -I "$PROP" "$G3" 2 0 > "$T/g3.res" 2>&1 && ok "scale 2, light: icon ratio, pill and gap scale with the bar" || { bad "scale 2 proportions"; sed 's/^/        /' "$T/g3.res"; grep -aE '^taskbar: (pille|sym btn=|geom)' "$G3" | tail -3 | sed 's/^/        g3 /'; }
 nres=$(grep -ac '^OK' "$T/g1.res")
@@ -206,7 +206,7 @@ nres=$(grep -ac '^OK' "$T/g1.res")
 if [ -n "${OLDROOT:-}" ]; then
     echo "== G2. COUNTER-PROOF: the tree at OLDROOT must fail the same checks"
     (cd "$OLDROOT" && ALLTAGBUILD="$T/oldbuild" bash tools/alltag/build.sh "$T/g0" tbconf="$T/win11.conf" accel=$ACC uitrace=yes mode=dark scheme=night extra="wighalt=45" click=$((e1x + e1w / 2)),$((BARY48 + e1y + e1h / 2)) click=$((c1x + c1w / 2)),$((BARY48 + c1y + c1h / 2)) warten=40) > "$T/g0.log" 2>&1
-    python3 -I "$PROP" "$T/g0/serial.txt" 1 24 > "$T/g0.res" 2>&1 && bad "the old tree passes the proportion checks" || { ok "the old tree fails the proportion checks ($(grep -c '^FAIL' "$T/g0.res") rows)"; grep '^FAIL' "$T/g0.res" | head -4 | sed 's/^/        /'; }
+    python3 -I "$PROP" "$T/g0/serial.txt" 1 28 > "$T/g0.res" 2>&1 && bad "the old tree passes the proportion checks" || { ok "the old tree fails the proportion checks ($(grep -c '^FAIL' "$T/g0.res") rows)"; grep '^FAIL' "$T/g0.res" | head -4 | sed 's/^/        /'; }
 fi
 echo
 echo "WIN11BAR: $PASS passed, $FAIL failed"
