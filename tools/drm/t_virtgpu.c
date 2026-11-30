@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <poll.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define IOWR(nr, sz) ((3u << 30) | ((unsigned)(sz) << 16) | (0x64u << 8) | (nr))
@@ -39,6 +40,10 @@
 #define PATTERN_BYTES (640u * PATTERN_H)
 #define PATTERN_CLOBBER 0xA5u
 #define COLOR_MASK 0x00FFFFFFu
+#define STRESS_ROUNDS 1500u
+#define STRESS_LINES 8000u
+#define STRESS_FLIP_FDS 40u
+#define STRESS_FLIPS_PER_FD 16u
 
 struct drm_version { int vmaj, vmin, vpatch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
 struct vg_getparam { uint64_t param, value; };
@@ -387,7 +392,72 @@ static void reap_checks(void)
     CHECKC("vg_closed_fd_reaps_resources", !failed, "errno=%d", errno);
 }
 
-int main(void)
+static unsigned paint_bad(int fd, uint32_t res, uint32_t bo, uint32_t *px, uint32_t b, uint32_t r, uint32_t want, int first)
+{
+    uint32_t s[CLEAR_DWORDS + 10], n = 0;
+    if (first) {
+        s[n++] = 0x00050801; s[n++] = SURFACE; s[n++] = res; s[n++] = 1; s[n++] = 0; s[n++] = 0;
+        s[n++] = 0x00030005; s[n++] = 1; s[n++] = 0; s[n++] = SURFACE;
+    }
+    n += clear_stream(s + n, r, b);
+    for (unsigned i = 0; i < SIDE * SIDE; i++) px[i] = FILL;
+    if (exec_stream(fd, s, n, &bo, 1) != 0 || pull(fd, bo) != 0) return SIDE * SIDE;
+    return wrong_pixels(px, want);
+}
+
+static void stress_printer(void)
+{
+    for (unsigned i = 0; i < STRESS_LINES; i++) printf("stress console line %u 0123456789012345678901234567890123456789\n", i);
+    fflush(stdout);
+    _exit(0);
+}
+
+static unsigned flip_round(void)
+{
+    int fd = open("/dev/dri/card0", O_RDWR);
+    struct vg_create c;
+    uint32_t *px = fd >= 0 && make_res(fd, &c, 2, 2, BIND_RENDER_SAMPLER | BIND_SCANOUT, SIDE, SIDE, SIDE * SIDE * 4) == 0 ? map_bo(fd, c.bo_handle, SIDE * SIDE * 4) : NULL;
+    unsigned failed = px == NULL;
+    for (unsigned i = 0; i < STRESS_FLIPS_PER_FD && !failed; i++) failed = show_fb(fd, c.bo_handle) != 0;
+    if (fd >= 0) close(fd);
+    return failed;
+}
+
+static void stress_painter(void)
+{
+    int fd = open("/dev/dri/renderD128", O_RDWR);
+    struct vg_create c;
+    uint32_t *px = fd >= 0 && make_res(fd, &c, 2, 2, BIND_RENDER_SAMPLER | BIND_SCANOUT, SIDE, SIDE, SIDE * SIDE * 4) == 0 ? map_bo(fd, c.bo_handle, SIDE * SIDE * 4) : NULL;
+    unsigned failures = px == NULL;
+    for (unsigned i = 0; i < STRESS_ROUNDS && px; i++) {
+        failures += paint_bad(fd, c.res_handle, c.bo_handle, px, FLOAT_ONE, 0, PIXEL_BLUE, i == 0) != 0;
+        failures += paint_bad(fd, c.res_handle, c.bo_handle, px, 0, FLOAT_ONE, PIXEL_RED, 0) != 0;
+    }
+    _exit(failures ? 1 : 0);
+}
+
+static pid_t stress_spawn(void (*body)(void))
+{
+    pid_t pid = fork();
+    if (pid == 0) body();
+    return pid;
+}
+
+static void stress_checks(void)
+{
+    pid_t printer = stress_spawn(stress_printer), painter = stress_spawn(stress_painter);
+    CHECKC("vg_stress_resource", printer > 0 && painter > 0, "printer=%d painter=%d errno=%d", (int)printer, (int)painter, errno);
+    unsigned failed = 0;
+    for (unsigned i = 0; i < STRESS_FLIP_FDS && !failed; i++) failed = flip_round();
+    int printer_status = -1, painter_status = -1;
+    waitpid(printer, &printer_status, 0);
+    waitpid(painter, &painter_status, 0);
+    CHECK("vg_stress_paint_exact", painter_status == 0, "status=%d", painter_status);
+    CHECK("vg_stress_console_finished", printer_status == 0, "status=%d", printer_status);
+    CHECK("vg_stress_flips_finished", failed == 0, "failed=%u", failed);
+}
+
+static int run_checks(void)
 {
     sysfs_checks();
     int rfd = open("/dev/dri/renderD128", O_RDWR);
@@ -416,4 +486,14 @@ int main(void)
     reap_checks();
     printf("VGT_DONE\n");
     return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1 && !strcmp(argv[1], "stress")) {
+        stress_checks();
+        printf("VGT_DONE\n");
+        return 0;
+    }
+    return run_checks();
 }
