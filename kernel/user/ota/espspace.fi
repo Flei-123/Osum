@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.regio
+import ota.otacmd
+
+export { UNKNOWN, free_bytes, total_bytes, ensure_room }
+
+const UNKNOWN: u64 = 0xFFFFFFFFFFFFFFFF
+const CHUNK: u64 = 4096
+const MIB: u64 = 1048576
+const FAT32_MIN_CLUSTERS: u64 = 65525
+const FAT_ENTRY_MASK: u64 = 0x0FFFFFFF
+const FIRST_DATA_CLUSTER: u64 = 2
+
+static mut SCAN_BUF: [u8; 4096] = [0 as u8; 4096]
+static mut MSG: [u8; 160] = [0 as u8; 160]
+static mut free_clusters: u64 = 0
+static mut total_clusters: u64 = 0
+static mut cluster_bytes: u64 = 0
+
+static mut E_FULL_HEAD: [u8; 27] = "ota: boot partition full: \0"
+static mut E_FULL_MID: [u8; 11] = " MB free, \0"
+static mut E_FULL_TAIL: [u8; 11] = " MB needed\0"
+
+fn read_full(fd: u64, buf: u64, want: u64) -> bool {
+    var got: u64 = 0
+    while got < want {
+        let r: u64 = ulib.sys(ulib.SYS_READ, fd, buf + got, want - got)
+        if ulib.bad(r) || r == 0 {
+            return false
+        }
+        got = got + r
+    }
+    return true
+}
+
+fn count_free(fd: u64, fat_bytes: u64) -> u64 {
+    var left: u64 = fat_bytes
+    var entry: u64 = 0
+    var free: u64 = 0
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    let last: u64 = total_clusters + FIRST_DATA_CLUSTER
+    while left > 0 && entry < last {
+        var take: u64 = CHUNK
+        if left < take {
+            take = left
+        }
+        if !read_full(fd, buf, take) {
+            return UNKNOWN
+        }
+        var at: u64 = 0
+        while at < take && entry < last {
+            if entry >= FIRST_DATA_CLUSTER && (regio.read32(buf + at) & FAT_ENTRY_MASK) == 0 {
+                free = free + 1
+            }
+            entry = entry + 1
+            at = at + 4
+        }
+        left = left - take
+    }
+    return free
+}
+
+fn parse_geometry(buf: u64) -> u64 {
+    let sector: u64 = regio.read16(buf + 11)
+    let per_cluster: u64 = regio.read8(buf + 13)
+    let reserved: u64 = regio.read16(buf + 14)
+    let fats: u64 = regio.read8(buf + 16)
+    let fat_size: u64 = regio.read32(buf + 36)
+    let sectors: u64 = regio.read32(buf + 32)
+    if sector != 512 || per_cluster == 0 || fats == 0 || fat_size == 0 || sectors == 0 {
+        return UNKNOWN
+    }
+    if regio.read16(buf + 22) != 0 || regio.read16(buf + 19) != 0 {
+        return UNKNOWN
+    }
+    let data: u64 = sectors - reserved - fats * fat_size
+    total_clusters = data / per_cluster
+    cluster_bytes = per_cluster * sector
+    if total_clusters < FAT32_MIN_CLUSTERS {
+        return UNKNOWN
+    }
+    return reserved * sector
+}
+
+fn scan(dev: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, 0, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    var ok: bool = read_full(fd, buf, 512)
+    var fat_at: u64 = UNKNOWN
+    if ok {
+        fat_at = parse_geometry(buf)
+        ok = fat_at != UNKNOWN
+    }
+    var free: u64 = UNKNOWN
+    if ok {
+        let fat_bytes: u64 = (total_clusters + FIRST_DATA_CLUSTER) * 4
+        ok = !ulib.bad(ulib.sys(ulib.SYS_SEEK, fd, fat_at, ulib.SEEK_SET))
+        if ok {
+            free = count_free(fd, fat_bytes)
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if free == UNKNOWN {
+        return false
+    }
+    free_clusters = free
+    return true
+}
+
+fn free_bytes(dev: u64) -> u64 {
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if !scan(dev) {
+        return UNKNOWN
+    }
+    return free_clusters * cluster_bytes
+}
+
+fn total_bytes() -> u64 {
+    return total_clusters * cluster_bytes
+}
+
+fn refuse_full(free: u64, need: u64) {
+    let msg: u64 = (&MSG[0 as usize]) as u64
+    ulib.strcpy(msg, (&E_FULL_HEAD[0 as usize]) as u64)
+    otacmd.num_at(msg, free / MIB)
+    ulib.strcat(msg, (&E_FULL_MID[0 as usize]) as u64)
+    otacmd.num_at(msg, (need + MIB - 1) / MIB)
+    ulib.strcat(msg, (&E_FULL_TAIL[0 as usize]) as u64)
+    otacmd.err(msg, 0)
+}
+
+fn ensure_room(dev: u64, need: u64) -> bool {
+    let free: u64 = free_bytes(dev)
+    if free == UNKNOWN || free >= need {
+        return true
+    }
+    refuse_full(free, need)
+    return false
+}

@@ -27,6 +27,7 @@
 #      overlay in WITHOUT a trial, restart or slot B; version grows at once, a running `launcher` is ended
 #      (shell supervisor restarts it), old backups gone; counter-proof: section 2 (other kernel = slot B)
 #  13. trust-root delivery (sysfile roots): rootsctl apply from the signed list; counter-proofs wrong hash, junk block
+#  22. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
@@ -96,6 +97,7 @@ esp_get() { mcopy -i "$ESP" "::/$1" - 2>/dev/null; }
 esp_put() { mcopy -o -i "$ESP" "$1" "::/$2"; }
 esp_sha() { esp_get "$1" | sha256sum | cut -d' ' -f1; }
 esp_has() { mdir -i "$ESP" "::/$1" > /dev/null 2>&1; }
+esp_free() { mdir -i "$ESP" :: 2>/dev/null | sed -n 's/^ *\([0-9 ]*\) bytes free.*/\1/p' | tr -d ' '; }
 conf_default() { esp_get limine.conf | sed -n 's/^default_entry: *//p'; }
 commit_of() { first_line "$1" | sed 's/^osum //' | cut -c1-7; }
 
@@ -941,6 +943,38 @@ hat "$OUT/q5.txt" "system: trial kernel was rolled back, update dropped" "update
 hat "$OUT/q5.txt" "$SEED" "user file survived"
 hat "$OUT/q5.txt" "00000100" "SYSVERSION unchanged (100)"
 gleich "slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
+fi
+
+if want 22; then
+echo "== 22. boot partition space: slot B does not fit -> refused loudly before any kernel write; stale gz is cleared and the update fits =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+rc=$(lauf sp0 "ota system esp;exit")
+FREE0=$(esp_free)
+hat "$OUT/sp0.txt" "esp: free bytes $FREE0" "ota system esp reports the free bytes of the FAT (== mtools)"
+KSIZE=$(stat -c%s "$OUT/img-new/osum.mb")
+SPARE=$((6 * 1024 * 1024))
+head -c $((FREE0 - SPARE)) /dev/urandom > "$OUT/filler.bin"
+esp_put "$OUT/filler.bin" filler.bin
+[ "$(esp_free)" -lt "$KSIZE" ] && ok "fixture: ESP free $(esp_free) < kernel $KSIZE" || bad "fixture: ESP still has room"
+rc=$(lauf sp1 "ota system apply;ota system status;exit" keep)
+hat "$OUT/sp1.txt" "ota: boot partition full: " "apply refuses with the space message"
+hat "$OUT/sp1.txt" " MB free, " "message names the free space"
+hat "$OUT/sp1.txt" " MB needed" "message names the needed space"
+hatnicht "$OUT/sp1.txt" "system: staged" "nothing staged"
+esp_has osum-b.mb && bad "slot B left on the ESP" || ok "no slot B on the ESP"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+gleich "limine default_entry unchanged" "$(conf_default)" "1"
+mdel -i "$ESP" ::filler.bin
+esp_put "$OUT/filler.bin" osum.mb.gz
+esp_has osum.mb.gz && ok "fixture: stale osum.mb.gz fills the ESP" || bad "could not plant the stale gz"
+rc=$(lauf sp2 "ota system apply restart;exit" keep)
+hat "$OUT/sp2.txt" "system: staged in slot B" "apply stages slot B after clearing the stale gz"
+esp_has osum.mb.gz && bad "stale osum.mb.gz survived" || ok "stale osum.mb.gz cleared"
+gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+gleich "limine default_entry is 2" "$(conf_default)" "2"
+dienst_aus
 fi
 
 echo
