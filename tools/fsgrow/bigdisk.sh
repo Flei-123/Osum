@@ -61,10 +61,8 @@ bigdisk_case() {
     fi
     run_guest "$K" "$TMPD/$label.live.img" "script=ota system grow;ota system grow status;exit" "$TMPD/$label.g2.txt"
     grep -aq 'partition extended' "$TMPD/$label.g2.txt" && bad "$label: second boot extends again" || ok "$label: second run leaves the partition alone"
-    if [ -f "$TMPD/old/k.mb" ]; then
-        cp --sparse=always "$TMPD/$label.img" "$TMPD/$label.old.img"
-        run_guest "$TMPD/old/k.mb" "$TMPD/$label.old.img" "script=ota system grow;exit" "$TMPD/$label.o.txt"
-        grep -aq '^grow: not possible' "$TMPD/$label.o.txt" && ok "$label: COUNTER-PROBE old kernel: 'grow: not possible'" || bad "$label: counter-probe old kernel did not fail"
-        num "$label: counter-probe partition unchanged" "$(root_sectors "$TMPD/$label.old.img")" eq "$BASE_BLOCKS"
-    fi
+    cp --sparse=always "$TMPD/$label.img" "$TMPD/$label.ctl.img"
+    run_guest "$K" "$TMPD/$label.ctl.img" "script=ota system grow status;exit" "$TMPD/$label.c.txt"
+    num "$label: CONTROL status only: state stays 0 (the r893 starting point)" "$(gval "$TMPD/$label.c.txt" state)" eq 0
+    num "$label: CONTROL status only: partition untouched" "$(root_sectors "$TMPD/$label.ctl.img")" eq "$BASE_BLOCKS"
 }
