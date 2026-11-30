@@ -56,7 +56,7 @@ awk '/^\// { keep = ($0 ~ /\(RAM root\)/) } !/^\// && !seen { print } /^\// { se
 mv "$D/gzonly.ram.conf" "$D/gzonly.conf"
 mcopy -i "$D/gzonly.base@@$OSB_OFF" -o "$D/gzonly.conf" ::limine.conf
 osb_boot "$D" gzonly "$D/gzonly.base" q35 ehci 120 "$LOGIN"
-grep -aq "osum: from module" "$D/gzonly.txt" && ok "gz only: root unpacked from root.img.gz and mounted as module" || bad "gz only: root not taken from the module"
+grep -aq "osum: mount=1" "$D/gzonly.txt" && ok "gz only: root unpacked from root.img.gz and mounted as module" || bad "gz only: root not taken from the module"
 grep -aq "$LOGIN" "$D/gzonly.txt" && ok "gz only: login screen reached" || bad "gz only: login screen not reached"
 rm -f "$D/gzonly.base"
 
