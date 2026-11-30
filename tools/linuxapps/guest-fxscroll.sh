@@ -16,7 +16,7 @@ cpu_line() {
 waited=0
 until [ "$(grep -ac '^FXKEY F9' /tmp/fx3.log)" -ge 1 ] || [ "$waited" -ge "${FXS_TAIL:-400}" ]; do sleep 2; waited=$((waited + 2)); done
 echo "FXS events:"
-grep -a '^FX[A-Z]* ' /tmp/fx3.log | head -${FXS_EVENTS:-300}
+grep -a '^FX[A-Z]* ' /tmp/fx3.log | head -${FXS_EVENTS:-3000}
 echo "FXS wayland:"
 grep -a "wl_subcompositor\|wl_subsurface\|create_buffer\|xdg_toplevel#[0-9]*\.configure\|xdg_surface#[0-9]*\.\(configure\|ack\)" /tmp/fx3.log | head -${FXS_WLLINES:-60} | cut -c1-200
 echo FX-END

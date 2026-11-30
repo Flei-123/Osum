@@ -22,7 +22,7 @@ def main():
     script = (
         "addEventListener('keydown',function(e){dump('FXKEY '+e.key+'\\n');});"
         "addEventListener('wheel',function(e){dump('FXWHEEL '+e.deltaY+' mode='+e.deltaMode+'\\n');});"
-        "addEventListener('scroll',function(){dump('FXSCROLL '+scrollY+'\\n');});"
+        "addEventListener('scroll',function(){dump('FXSCROLL '+scrollY+' t='+Math.round(performance.now())+'\\n');});"
         "addEventListener('resize',function(){dump('FXRESIZE '+innerWidth+'x'+innerHeight+'\\n');});"
         "dump('FXLOAD h='+document.body.scrollHeight+'\\n');dump('FXSIZE '+innerWidth+'x'+innerHeight+'\\n');"
     )

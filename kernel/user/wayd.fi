@@ -16,6 +16,7 @@ import wl_frame
 import wl_popup
 import wl_backdrop
 import wl_damage
+import wl_subvis
 import wl_blit
 import wl_cursor
 import libc.clockapi
@@ -179,6 +180,7 @@ fn obj_new(c: u64, id: u64, iface: u64) -> u64 {
             objs[(b + O_F) as usize] = 0
             aux[(c * MAX_OBJ + i) as usize] = 0
             wl_damage.reset(c * MAX_OBJ + i)
+            wl_subvis.reset(c * MAX_OBJ + i)
             return i
         }
         i = i + 1
@@ -967,12 +969,33 @@ fn has_subsurfaces(c: u64, par: u64) -> bool {
     while i < MAX_OBJ {
         let b: u64 = obj_base(c, i)
         if objs[(b + O_ID) as usize] != 0 && objs[(b + O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
-            && objs[(b + O_B) as usize] == par {
+            && objs[(b + O_B) as usize] == par && sub_visible(c, objs[(b + O_A) as usize]) {
             return true
         }
         i = i + 1
     }
     return false
+}
+
+fn sub_visible(c: u64, child: u64) -> bool {
+    if obj_get(c, child, O_F) == 0 {
+        return false
+    }
+    return wl_subvis.visible(surface_slot(c, child))
+}
+
+fn sub_note_pixels(c: u64, child: u64, bid: u64) {
+    let src: u64 = obj_get(c, bid, O_A)
+    let w: u64 = obj_get(c, bid, O_B)
+    let h: u64 = obj_get(c, bid, O_C)
+    let stride: u64 = obj_get(c, bid, O_D)
+    var has_pixels: bool = true
+    if src != 0 && w != 0 && h != 0 {
+        has_pixels = wl_subvis.scan_visible(src, w, h, stride)
+    }
+    if wl_subvis.mark(surface_slot(c, child), has_pixels) {
+        wl_damage.force_full(surface_slot(c, obj_get(c, child, O_E)))
+    }
 }
 
 fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
@@ -1202,9 +1225,38 @@ fn sub_abs(c: u64, sid: u64, want_y: u64) -> i64 {
     return sum
 }
 
-fn sub_paint(c: u64, child: u64, win: u64) {
+fn sub_fast_paint(c: u64, child: u64, bid: u64, win: u64, ox: i64, oy: i64, use_damage: bool) -> bool {
+    let src: u64 = obj_get(c, bid, O_A)
+    let w: u64 = obj_get(c, bid, O_B)
+    let h: u64 = obj_get(c, bid, O_C)
+    let stride: u64 = obj_get(c, bid, O_D)
+    let cw: u64 = ulib.sys(WM_INFO, win, 0, 0)
+    let ch: u64 = ulib.sys(WM_INFO, win, 1, 0)
+    if ox < 0 || oy < 0 || (ox as u64) + w > cw || (oy as u64) + h > ch {
+        return false
+    }
+    var region: u64 = wl_damage.pack_all(w, h)
+    if use_damage {
+        region = wl_damage.take_region(surface_slot(c, child), 0, 0, w, h, false)
+    }
+    if region == 0 {
+        return true
+    }
+    let x0: u64 = region >> 48
+    let y0: u64 = (region >> 32) & 0xFFFF
+    let x1: u64 = (region >> 16) & 0xFFFF
+    let y1: u64 = region & 0xFFFF
+    if aux_get(c, bid) == SHM_FORMAT_ARGB8888 && !wl_subvis.rect_opaque(src, stride, x0, y0, x1, y1) {
+        return false
+    }
+    let shifted: u64 = src - ((oy as u64) * stride + (ox as u64) * 4)
+    wl_blit.blit(win, (ox as u64) + x0, (oy as u64) + y0, x1 - x0, y1 - y0, shifted, stride)
+    return true
+}
+
+fn sub_paint(c: u64, child: u64, win: u64, use_damage: bool) {
     let bid: u64 = obj_get(c, child, O_F)
-    if bid == 0 || win == 0 || win > 0xFFFFFFFFFFFF0000 {
+    if bid == 0 || win == 0 || win > 0xFFFFFFFFFFFF0000 || !sub_visible(c, child) {
         return
     }
     let src: u64 = obj_get(c, bid, O_A)
@@ -1214,11 +1266,14 @@ fn sub_paint(c: u64, child: u64, win: u64) {
     if src == 0 || w == 0 || h == 0 {
         return
     }
-    let cw: u64 = ulib.sys(WM_INFO, win, 0, 0)
-    let ch: u64 = ulib.sys(WM_INFO, win, 1, 0)
     let root: u64 = root_surface(c, child)
     let ox: i64 = sub_abs(c, child, 0) - (geom_origin(c, root, 0) as i64)
     let oy: i64 = sub_abs(c, child, 1) - (geom_origin(c, root, 1) as i64)
+    if sub_fast_paint(c, child, bid, win, ox, oy, use_damage) {
+        return
+    }
+    let cw: u64 = ulib.sys(WM_INFO, win, 0, 0)
+    let ch: u64 = ulib.sys(WM_INFO, win, 1, 0)
     paint_begin(c, win, child, aux_get(c, bid) == SHM_FORMAT_ARGB8888)
     blit_sub(win, src, w, h, stride, ox, oy, cw, ch)
 }
@@ -1230,7 +1285,7 @@ fn sub_paint_all(c: u64, par: u64, win: u64) {
         if objs[(b + O_ID) as usize] != 0 && objs[(b + O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
             && objs[(b + O_B) as usize] == par {
             let ch: u64 = objs[(b + O_A) as usize]
-            sub_paint(c, ch, win)
+            sub_paint(c, ch, win, false)
             sub_paint_all(c, ch, win)
         }
         i = i + 1
@@ -1256,7 +1311,7 @@ fn sub_repaint_above(c: u64, sid: u64, win: u64) {
         if objs[(b + O_ID) as usize] > own && objs[(b + O_IFACE) as usize] == wlproto.IF_WL_SUBSURFACE
             && objs[(b + O_B) as usize] == root {
             let above: u64 = objs[(b + O_A) as usize]
-            sub_paint(c, above, win)
+            sub_paint(c, above, win, false)
             sub_paint_all(c, above, win)
         }
         i = i + 1
@@ -1276,9 +1331,10 @@ fn sub_commit(c: u64, sid: u64) {
     obj_set(c, sid, O_F, bid)
     obj_set(c, sid, O_B, 0)
     obj_set(c, sid, O_D, 1)
+    sub_note_pixels(c, sid, bid)
     let win: u64 = root_window(c, sid)
-    if win != 0 {
-        sub_paint(c, sid, win)
+    if win != 0 && sub_visible(c, sid) {
+        sub_paint(c, sid, win, true)
         sub_paint_all(c, sid, win)
         sub_repaint_above(c, sid, win)
         ulib.sys(WM_FLUSH, win, 0, 0)

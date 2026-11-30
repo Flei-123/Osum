@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+export { reset, mark, visible, scan_visible, rect_opaque }
+
+const SLOTS: u64 = 2048
+const BYTES_PER_PIXEL: u64 = 4
+const ALPHA_SHIFT: u64 = 24
+const STATE_UNKNOWN: u64 = 0
+const STATE_CLEAR: u64 = 1
+const STATE_VISIBLE: u64 = 2
+const OPAQUE_PAIR: u64 = 0xFF000000FF000000
+const ALPHA_OPAQUE: u64 = 255
+
+static mut state: [u64; 2048] = [0 as u64; 2048]
+
+fn reset(slot: u64) {
+    if slot < SLOTS {
+        state[slot as usize] = STATE_UNKNOWN
+    }
+}
+
+fn mark(slot: u64, has_pixels: bool) -> bool {
+    if slot >= SLOTS {
+        return false
+    }
+    let before: u64 = state[slot as usize]
+    if has_pixels {
+        state[slot as usize] = STATE_VISIBLE
+    } else {
+        state[slot as usize] = STATE_CLEAR
+    }
+    return before == STATE_VISIBLE && !has_pixels
+}
+
+fn visible(slot: u64) -> bool {
+    if slot >= SLOTS {
+        return false
+    }
+    return state[slot as usize] != STATE_CLEAR
+}
+
+fn scan_visible(src: u64, w: u64, h: u64, stride: u64) -> bool {
+    var y: u64 = 0
+    while y < h {
+        let row: u64 = src + y * stride
+        var x: u64 = 0
+        while x < w {
+            let raw: u64 = (__mmio_read32((row + x * BYTES_PER_PIXEL) as *mut u32)) as u64
+            if (raw >> ALPHA_SHIFT) != 0 {
+                return true
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return false
+}
+
+fn rect_opaque(src: u64, stride: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> bool {
+    var y: u64 = y0
+    while y < y1 {
+        let row: u64 = src + y * stride
+        var x: u64 = x0
+        while x + 1 < x1 {
+            let pair: u64 = __mmio_read64((row + x * BYTES_PER_PIXEL) as *mut u64)
+            if (pair & OPAQUE_PAIR) != OPAQUE_PAIR {
+                return false
+            }
+            x = x + 2
+        }
+        if x < x1 {
+            let raw: u64 = (__mmio_read32((row + x * BYTES_PER_PIXEL) as *mut u32)) as u64
+            if (raw >> ALPHA_SHIFT) != ALPHA_OPAQUE {
+                return false
+            }
+        }
+        y = y + 1
+    }
+    return true
+}
