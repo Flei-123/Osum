@@ -147,6 +147,7 @@ for fnname in ("page_taskbar", "page_usbnet", "page_proto", "page_vorl"):
     if not m or "page_man(4," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 if not re.search(r"fn page_info\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_info is not a one-line page(left) wrapper")
 if not re.search(r"fn page_update\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_update is not a one-line page(left) wrapper")
+if not re.search(r"fn page_network\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_network is not a one-line page(left) wrapper")
 if not re.search(r"fn page_system\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_system is not a one-line page(left) wrapper")
 for fnname in ("page_sync", "page_bridge", "page_rechte", "page_netv"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
