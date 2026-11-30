@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 DEVICE_KEY=${DEVICE_KEY:-/root/abbilder/dell-stick-device.key}
 DEVICE_ID=${DEVICE_ID:-osum-ac774eb09cc0}
 DEVICE_NAME=${DEVICE_NAME:-DELL-ORIENTOS}
-ADMIN_KEY=${ADMIN_KEY:-/srv/bruecke/verwalter.key}
+ADMIN_KEY=${ADMIN_KEY:-/srv/bruecke/admin.key}
 BRIDGE_URL=${BRIDGE_URL:-http://127.0.0.1:8090}
 STORE=${DEVICE_STORE:-/root/jarvis/data/bridge_devices.json}
 WORK=$(mktemp -d)
@@ -42,11 +42,11 @@ done
 grep -qa 'jarvisd: signed in' "$WORK/ser.txt" && ok "jarvisd signed in without a pairing code ($((t/2)) s)" || bad "jarvisd did not sign in"
 grep -qa 'PAIRING CODE' "$WORK/ser.txt" && bad "device asked for a pairing code"
 sleep 3
-ENTRY=$(curl -s --max-time 10 -H "X-Bruecke-Verwalter: $(cat "$ADMIN_KEY")" "$BRIDGE_URL/bruecke/geraete" \
+ENTRY=$(curl -s --max-time 10 -H "X-Bridge-Admin: $(cat "$ADMIN_KEY")" "$BRIDGE_URL/bridge/devices" \
     | python3 -I -c "import json,sys
 d = json.load(sys.stdin)
-for e in (d.get('geraete', d) if isinstance(d, dict) else d):
-    if isinstance(e, dict) and e.get('kennung') == '$DEVICE_ID': print(e.get('verbunden'), e.get('gekoppelt'))")
+for e in (d.get('devices', d) if isinstance(d, dict) else d):
+    if isinstance(e, dict) and e.get('device_id') == '$DEVICE_ID': print(e.get('connected'), e.get('paired'))")
 [ "$ENTRY" = "True True" ] && ok "bridge: $DEVICE_ID online and paired" || bad "bridge entry for $DEVICE_ID: '$ENTRY'"
 python3 -I - "$STORE" "$DEVICE_ID" "$DEVICE_NAME" <<'PY' && ok "device store pins $DEVICE_ID as $DEVICE_NAME" || bad "device store has no $DEVICE_ID as $DEVICE_NAME"
 import json, sys

@@ -2,7 +2,7 @@
 import json, os, subprocess, sys, time, urllib.request, shutil, socket
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
 import brand
-K = open("/srv/bruecke/verwalter.key").read().strip()
+K = open("/srv/bruecke/admin.key").read().strip()
 DEV = "osum-3807242d1d62"
 W = "/root/dellw/bwvm"
 ok = bad = 0
@@ -12,21 +12,21 @@ def chk(n, c, extra=""):
     else: bad += 1; print("FAIL ", n, extra, flush=True)
 def api(path, obj=None):
     r = urllib.request.Request("http://127.0.0.1:8090" + path, data=json.dumps(obj).encode() if obj is not None else None,
-                               headers={"X-Bruecke-Verwalter": K, "Content-Type": "application/json"})
+                               headers={"X-Bridge-Admin": K, "Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(r, timeout=15).read() or b"{}")
 def warum():
-    g = api("/bruecke/warum?geraet=" + DEV)["geraete"]
+    g = api("/bridge/why?device=" + DEV)["devices"]
     return g[0] if g else {}
 def job(art, value="", target="", timeout=60):
     t0 = time.time()
-    r = api("/bruecke/auftrag", {"geraet": DEV, "art": art, "wert": value, "ziel": target, "ttl_s": 300})
+    r = api("/bridge/job", {"device": DEV, "kind": art, "value": value, "target": target, "ttl_s": 300})
     aid = r["id"]
     end = time.time() + timeout
     while time.time() < end:
         try:
-            q = urllib.request.Request("http://127.0.0.1:8090/bruecke/holen?geraet=%s&id=%s" % (DEV, aid), headers={"X-Bruecke-Verwalter": K})
+            q = urllib.request.Request("http://127.0.0.1:8090/bridge/fetch?device=%s&id=%s" % (DEV, aid), headers={"X-Bridge-Admin": K})
             a = urllib.request.urlopen(q, timeout=30)
-            return a.getcode(), a.read().decode("utf-8", "replace"), a.headers.get("X-Bruecke-Status")
+            return a.getcode(), a.read().decode("utf-8", "replace"), a.headers.get("X-Bridge-Status")
         except urllib.error.HTTPError as e:
             if e.code not in (404, 204): return e.code, e.read().decode()[:200], None
         time.sleep(1)
@@ -68,7 +68,7 @@ try:
     chk("B  job `system` works", c == 200 and st == "ok", (c, t[:80], st))
 
     s0 = warum().get("sitzungen_seit_status", 0)
-    r = api("/bruecke/auftrag", {"geraet": DEV, "art": "befehl", "ziel": "/bin/sleep 130", "ttl_s": 300})
+    r = api("/bridge/job", {"device": DEV, "kind": "run", "target": "/bin/sleep 130", "ttl_s": 300})
     t0 = time.time(); states = []; maxgap = 0
     while time.time() - t0 < 140:
         x = warum(); states.append(x.get("zustand")); time.sleep(5)

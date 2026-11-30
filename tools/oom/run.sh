@@ -66,13 +66,13 @@ F="$TMPD/eins.txt"
 [ "$RC" -eq 21 ] && ok "the kernel ended itself (QEMU code 21)" \
     || bad "QEMU code $RC, expected 21 -- this looks like a freeze"
 has "$F" 'kernel: done' "der Kern erreicht sein Ende"
-has "$F" 'speicherdruck: lebt=1' "das System lebt nach dem Notfall"
+has "$F" 'memory-pressure: alive=1' "das System lebt nach dem Notfall"
 has "$F" 'hog: fail=' "der Fresser bekam eine ehrliche Absage"
 has "$F" 'hog: ende' "und hat sie ueberlebt, statt zu haengen"
-num "nooom: niemand wurde beendet" "$(zahl "$F" 'speicherdruck: kills=')" eq 0
+num "nooom: niemand wurde beendet" "$(zahl "$F" 'memory-pressure: kills=')" eq 0
 
-BEFORE=$(zahl "$F" 'speicherdruck: frei=')
-AFTER=$(zahl "$F" 'speicherdruck: nach=')
+BEFORE=$(zahl "$F" 'memory-pressure: free=')
+AFTER=$(zahl "$F" 'memory-pressure: after=')
 if [ -n "$BEFORE" ] && [ "$BEFORE" = "$AFTER" ]; then
     ok "every frame is back: $BEFORE before, $AFTER after"
 else
@@ -84,7 +84,7 @@ echo "== 3. the reserve takes hold, and the selection hits =="
 run ohne 128 "memhog nooom noreserve"
 G="$TMPD/ohne.txt"
 num "Gegenprobe noreserve: die Reserve ist leer" \
-    "$(zahl "$G" 'speicherdruck: res=')" eq 0
+    "$(zahl "$G" 'memory-pressure: res=')" eq 0
 WITH=$(grep -a -m1 '^hog: fail=' "$F" | grep -oaE '[0-9]+')
 WITHOUT=$(grep -a -m1 '^hog: fail=' "$G" | grep -oaE '[0-9]+')
 if [ -n "$WITH" ] && [ -n "$WITHOUT" ] && [ "$WITHOUT" -gt "$WITH" ]; then
@@ -97,18 +97,18 @@ run oom 128 memhog; RC=$?
 O="$TMPD/oom.txt"
 [ "$RC" -eq 21 ] && ok "with selection: the kernel ends itself (21)" \
     || bad "with selection: QEMU code $RC, expected 21"
-RES=$(zahl "$O" 'speicherdruck: res=')
-HITS=$(zahl "$O" 'speicherdruck: hits=')
+RES=$(zahl "$O" 'memory-pressure: res=')
+HITS=$(zahl "$O" 'memory-pressure: hits=')
 num "die Reserve steht" "$RES" ge 64
 num "sie hat wirklich abgewiesen (hits)" "$HITS" ge 1
 has "$O" 'oom: kill ' "der Kern sagt, wen es getroffen hat"
-num "genau ein Prozess beendet" "$(zahl "$O" 'speicherdruck: kills=')" eq 1
-num "vorher synchronisiert" "$(zahl "$O" 'speicherdruck: syncs=')" ge 1
+num "genau ein Prozess beendet" "$(zahl "$O" 'memory-pressure: kills=')" eq 1
+num "vorher synchronisiert" "$(zahl "$O" 'memory-pressure: syncs=')" ge 1
 has "$O" 'SIGKIL -- killed' "das Opfer stirbt am gewoehnlichen SIGKILL"
-num "und sein Code ist 137 (128 + 9)" "$(zahl "$O" 'speicherdruck: code=')" eq 137
+num "und sein Code ist 137 (128 + 9)" "$(zahl "$O" 'memory-pressure: code=')" eq 137
 hasnot "$O" 'hog: ende' "der Getroffene rechnet NICHT weiter"
-BEFORE=$(zahl "$O" 'speicherdruck: frei=')
-AFTER=$(zahl "$O" 'speicherdruck: nach=')
+BEFORE=$(zahl "$O" 'memory-pressure: free=')
+AFTER=$(zahl "$O" 'memory-pressure: after=')
 [ -n "$BEFORE" ] && [ "$BEFORE" = "$AFTER" ] \
     && ok "even after the kill every frame is back: $BEFORE" \
     || bad "frames are missing after the kill: $BEFORE before, $AFTER after"
@@ -118,11 +118,11 @@ echo "== 4. die harten Faelle =="
 # Mehrere Fresser gleichzeitig.
 run drei 128 memhogn
 D="$TMPD/drei.txt"
-has "$D" 'speicherdruck: lebt=1' "drei Fresser gleichzeitig: das System lebt"
+has "$D" 'memory-pressure: alive=1' "drei Fresser gleichzeitig: das System lebt"
 num "drei Fresser: mindestens einer beendet" \
-    "$(zahl "$D" 'speicherdruck: kills=')" ge 1
-BEFORE3=$(zahl "$D" 'speicherdruck: frei=')
-AFTER3=$(zahl "$D" 'speicherdruck: nach=')
+    "$(zahl "$D" 'memory-pressure: kills=')" ge 1
+BEFORE3=$(zahl "$D" 'memory-pressure: free=')
+AFTER3=$(zahl "$D" 'memory-pressure: after=')
 if [ "$BEFORE3" = "$AFTER3" ]; then
     ok "three hogs: every frame is back ($BEFORE3)"
 else
@@ -133,7 +133,7 @@ has "$D" 'kernel: done' "der Kern arbeitet nach dem Notfall weiter"
 # Ganz wenig Speicher.
 run klein 64 memhogn
 K="$TMPD/klein.txt"
-has "$K" 'speicherdruck: lebt=1' "64 MiB, drei Fresser: das System lebt"
+has "$K" 'memory-pressure: alive=1' "64 MiB, drei Fresser: das System lebt"
 has "$K" 'kernel: done' "64 MiB: der Kern erreicht sein Ende"
 
 if [ -f "$TMPD/hw.img" ] || bash tools/mkfsfi/mkfs.sh build "$TMPD/hw.img" 4096 \
@@ -146,7 +146,7 @@ if [ -f "$TMPD/hw.img" ] || bash tools/mkfsfi/mkfs.sh build "$TMPD/hw.img" 4096 
     tr -d '\000' < "$TMPD/datei.raw" > "$TMPD/datei.txt"
     W="$TMPD/datei.txt"
     has "$W" 'hogwrite: start' "der Fresser mit offener Datei lief"
-    has "$W" 'speicherdruck: lebt=1' "Fresser mit offener Datei: das System lebt"
+    has "$W" 'memory-pressure: alive=1' "Fresser mit offener Datei: das System lebt"
     has "$W" 'kernel: done' "der Kern erreicht sein Ende"
     if python3 - "$TMPD/hw.img" <<'PY'
 import sys

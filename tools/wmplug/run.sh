@@ -364,10 +364,10 @@ if [ -n "${l1:-}" ] && [ -n "${l2:-}" ]; then
 else
     bad "no two latency numbers ($l1 / $l2)"
 fi
-hasre "$P" '^probe: ende, ?rc=|^probe: ende' "der Prueflauf meldet sich sauber ab"
+hasre "$P" '^probe: end, ?rc=|^probe: end' "der Prueflauf meldet sich sauber ab"
 
 echo "== 7b. frame rate and latency: 60 frames before, 60 frames after loading =="
-lauf tempo "wighalt=50 wigapp=/bin/plugtempo,plugtempo,bilder=60" 'tempo: ende'
+lauf tempo "wighalt=50 wigapp=/bin/plugtempo,plugtempo,bilder=60" 'tempo: end'
 T=$TMPD/tempo.clean
 sauber tempo
 hasre "$T" '^tempo: before bilder=[0-9]+' "das Messfenster VOR dem Laden steht auf der Leitung"

@@ -370,8 +370,8 @@ echo
 echo "== 9. no leak =="
 
 lauf "osum aml amlleak nopwr" "$TMPD/leak.txt"
-v=$(grep -a -o -m1 'vorher=[0-9]*' "$TMPD/leak.txt" | sed 's/.*=//')
-n=$(grep -a -o -m1 'nachher=[0-9]*' "$TMPD/leak.txt" | sed 's/.*=//')
+v=$(grep -a -o -m1 'before=[0-9]*' "$TMPD/leak.txt" | sed 's/.*=//')
+n=$(grep -a -o -m1 'after=[0-9]*' "$TMPD/leak.txt" | sed 's/.*=//')
 if [ -z "${v:-}" ] || [ -z "${n:-}" ]; then
     bad "the frame counts are missing in the output"
 else

@@ -193,7 +193,7 @@ hat "$TMPD/s2b.txt" "permissions read 0 write 0 list 0 commands no screenshot no
 # =====================================================================
 # DER DRAHT
 # =====================================================================
-draht_auf() {
+wire_up() {
     ip netns del "$NS" 2>/dev/null; ip link del "$V0" 2>/dev/null
     ip netns add "$NS"
     ip link add "$V0" type veth peer name "$V1"
@@ -207,7 +207,7 @@ draht_auf() {
     "$TMPD/bridge" "$V0" "$BPORT" "$QPORT" 2>"$TMPD/br.log" & BRPID=$!
     sleep 0.4
 }
-draht_zu() {
+wire_down() {
     [ -n "$BRPID" ] && kill "$BRPID" 2>/dev/null; BRPID=""
     ip netns del "$NS" 2>/dev/null; ip link del "$V0" 2>/dev/null
 }
@@ -252,13 +252,13 @@ liste|/var/jarvis/|
 befehl|/bin/echo eins zwei|
 foto||
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-gut.txt" "$TMPD/g1.log"
 T0=$(date +%s%N)
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 60000;jarvisctl log 40;exit" "$TMPD/r1.txt"
 T1=$(date +%s%N)
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g1.log"; F="$TMPD/r1.txt"
 
 hat "$G" "TLSv1.3" "die Verbindung steht auf TLS 1.3 -- gesagt hat das Python, nicht Osum"
@@ -323,11 +323,11 @@ foto||
 lies|/var/jarvis/../etc/jarvis/device.key|
 lies|/etc/jarvis/device.key|
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-nix.txt" "$TMPD/g2.log"
 lauf_mit_netz "$TMPD/nix.img" "jarvisd -1 -t 60000;cat /var/jarvis/darfnicht.txt;jarvisctl log 40;exit" "$TMPD/r2.txt"
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g2.log"; F="$TMPD/r2.txt"
 status_von() { grep -a "^ANTWORT $1 " "$G" | head -1 | awk '{print $4}'; }
 reason_of()  { cat "$G.$1.bin" 2>/dev/null; }
@@ -364,11 +364,11 @@ hat "$F" "jarvisd: rejected 8" "acht Ablehnungen gezaehlt"
 echo "== 6. ASSERTION (b): wrong certificates =="
 : > "$TMPD/leerspeicher.pem"
 for fall in expired wrong rogue; do
-    draht_auf
+    wire_up
     gegenstelle_an "$fall" "$TMPD/auf-gut.txt" "$TMPD/gz-$fall.log"
     lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 12000;jarvisctl log 10;exit" "$TMPD/rz-$fall.txt" 120
     gegenstelle_aus
-    draht_zu
+    wire_down
     Z="$TMPD/rz-$fall.txt"
     if grep -qa "jarvisd: TLS handshake failed" "$Z"; then
         ok "$fall: the handshake is rejected, reason $(grep -a 'Handschlag ist gescheitert' "$Z" | head -1 | sed 's/.*Grund //')"
@@ -385,11 +385,11 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/leerca.img" 16384 \
     "/bin/jarvisctl=$TMPD/w0/jarvisctl.elf" "/bin/jarvisd=$TMPD/w0/jarvisd.elf" \
     "/etc/jarvis/permissions.conf=$TMPD/voll.conf" \
     "/etc/ssl/roots.pem=$TMPD/leerspeicher.pem" > "$TMPD/mkfs2.txt" 2>&1
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-gut.txt" "$TMPD/gz-leer.log"
 lauf_mit_netz "$TMPD/leerca.img" "jarvisd -1 -t 12000;exit" "$TMPD/rz-leer.txt" 120
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/rz-leer.txt" "no root store" "leerer Speicher: der Helfer sagt es laut"
 hat_nicht "$TMPD/rz-leer.txt" "jarvisd: signed in" "leerer Speicher: und meldet sich NICHT an"
 
@@ -400,11 +400,11 @@ CODE=$(python3 -c 'import secrets;print("%06d" % secrets.randbelow(1000000))')
 cat > "$TMPD/auf-kurz.txt" <<'AUF'
 system||
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g3.log" --kopplung "$CODE" --kopplung-hex
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 30000;jarvisctl log 10;exit" "$TMPD/r3.txt" 150
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/g3.log" "PAIRING-REJECTED" "ohne Bestaetigung: der Helfer lehnt die Kopplung ab"
 hat "$TMPD/r3.txt" "PAIRING CODE $CODE" "der Code wird dem Menschen am Geraet gezeigt"
 hat "$TMPD/r3.txt" "pairing REJECTED" "und die Ablehnung steht auf der Konsole"
@@ -412,41 +412,41 @@ hat "$TMPD/r3.txt" "pairing rejected" "sie steht auch im Protokoll"
 hat_nicht "$TMPD/g3.log" "ANGEMELDET" "und der Server hat KEINE angemeldete Sitzung gesehen"
 
 echo "   -- and now with confirmation, so the rejection means something"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g4.log" --kopplung "$CODE" --kopplung-hex --verbindungen 2
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 20000;jarvisctl pair $CODE;jarvisd -1 -t 30000;jarvisctl log 10;exit" "$TMPD/r4.txt" 200
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/r4.txt" "Pairing confirmed" "jarvisctl pair nimmt den Code an, den der Helfer bekommen hat"
 hat "$TMPD/g4.log" "ANGEMELDET" "beim zweiten Anlauf ist die Kopplung durch"
 hat "$TMPD/r4.txt" "pairing confirmed" "und sie steht im Protokoll"
 
 echo "   -- the real server sends the code as hex of the digits: the human sees and types the digits"
 HEXCODE=$(python3 -c 'import sys;print(sys.argv[1].encode().hex())' "$CODE")
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g5.log" --kopplung "$CODE" --kopplung-hex --verbindungen 2
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 20000;jarvisctl status;jarvisctl pair $CODE;jarvisd -1 -t 30000;jarvisctl log 10;exit" "$TMPD/r5.txt" 200
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/r5.txt" "PAIRING CODE $CODE" "Hex-Code vom Server: am Geraet stehen die Ziffern"
 hat_nicht "$TMPD/r5.txt" "PAIRING CODE $HEXCODE" "und nicht der Hex-Text"
 hat "$TMPD/r5.txt" "jarvisctl pair $CODE" "der Hinweis nennt die Ziffern"
 hat "$TMPD/r5.txt" "Pairing confirmed" "jarvisctl pair mit den Ziffern wird angenommen"
 hat "$TMPD/g5.log" "ANGEMELDET" "und die Kopplung ist durch (der Server bekam den Hex-Code zurueck)"
 echo "   -- the hex text is accepted as well (old display)"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g6.log" --kopplung "$CODE" --kopplung-hex --verbindungen 2
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 20000;jarvisctl pair $HEXCODE;jarvisd -1 -t 30000;jarvisctl log 10;exit" "$TMPD/r6.txt" 200
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/r6.txt" "Pairing confirmed" "jarvisctl pair mit dem Hex-Text wird auch angenommen"
 hat "$TMPD/g6.log" "ANGEMELDET" "und die Kopplung ist durch"
 echo "   -- COUNTER-PROOF: wrong digits are rejected"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/g7.log" --kopplung "$CODE" --kopplung-hex
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 20000;jarvisctl pair 000000;jarvisctl log 10;exit" "$TMPD/r7.txt" 150
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/r7.txt" "does not match" "falsche Ziffern: jarvisctl lehnt ab"
 hat "$TMPD/g7.log" "PAIRING-REJECTED" "und der Server sieht eine Ablehnung"
 hat_nicht "$TMPD/g7.log" "ANGEMELDET" "es gibt keine Sitzung"
@@ -460,11 +460,11 @@ echo "== 7b. Pairing via web: no local confirm, re-request, display =="
 cp "$TMPD/voll.conf" "$TMPD/web.conf"
 printf '\npairing = web\n' >> "$TMPD/web.conf"
 abbild "$TMPD/web.img" "$TMPD/web.conf" "/var/jarvis/gruss.txt=$TMPD/gruss.txt"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/gw1.log" --kopplung "$CODE" --kopplung-hex --kopplung-web 3
 lauf_mit_netz "$TMPD/web.img" "jarvisd -1 -t 40000;cat /var/jarvis/state;jarvisctl log 10;exit" "$TMPD/rw1.txt" 200
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/rw1.txt" "PAIRING CODE $CODE" "web: der Code wird am Geraet gezeigt"
 hat "$TMPD/rw1.txt" "web UI" "web: mit dem Hinweis auf die Weboberflaeche"
 hat_nicht "$TMPD/rw1.txt" "jarvisctl pair $CODE" "web: kein lokales Bestaetigen verlangt"
@@ -472,32 +472,32 @@ hat "$TMPD/gw1.log" "KOPPLUNG-WEB 3 hello" "web: das Geraet fragt alle paar Seku
 hat "$TMPD/gw1.log" "ANGEMELDET" "web: nach der Freigabe im Web ist es angemeldet"
 hat "$TMPD/rw1.txt" "pairing: ok" "web: /var/jarvis/state sagt ok"
 echo "   -- display while the device waits"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/gw2.log" --kopplung "$CODE" --kopplung-hex --kopplung-web -2
 lauf_mit_netz "$TMPD/web.img" "jarvisd -1 -t 20000;jarvisctl status;exit" "$TMPD/rw2.txt" 150
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/rw2.txt" "WAITING -- enter this code in the JARVIS web UI" "web: jarvisctl status zeigt den Code gross"
 hat "$TMPD/rw2.txt" "##" "web: in Blockziffern"
 hat "$TMPD/rw2.txt" "> Devices" "web: mit dem Ort der Eingabe"
 hat_nicht "$TMPD/gw2.log" "ANGEMELDET" "web: ohne Freigabe keine Sitzung"
 echo "   -- CONTROL: mode device still demands the confirmation on the device"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-kurz.txt" "$TMPD/gw3.log" --kopplung "$CODE" --kopplung-hex --kopplung-web 3
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 30000;exit" "$TMPD/rw3.txt" 150
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/gw3.log" "KOPPLUNG-WEB-FALSCH" "device: das Geraet wartet nicht auf das Web, es lehnt ab"
 hat_nicht "$TMPD/gw3.log" "ANGEMELDET" "device: keine Sitzung ohne lokale Bestaetigung"
 
 # =====================================================================
 echo "== 8. ZUSAGE (d): Abriss mitten im Auftrag =="
 # =====================================================================
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-gut.txt" "$TMPD/g5.log" --abriss
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -t 25000 -v;jarvisctl log 10;exit" "$TMPD/r5.txt" 200
 gegenstelle_aus
-draht_zu
+wire_down
 hat "$TMPD/g5.log" "ABRISS nach Auftrag 1" "die Gegenstelle hat mitten im Auftrag abgerissen"
 hat "$TMPD/r5.txt" "jarvisd: waiting" "der Helfer stirbt nicht, sondern wartet auf den naechsten Versuch"
 hat "$TMPD/r5.txt" "jarvisd: connections 1" "er zaehlt die eine Verbindung, die es gab"
@@ -525,11 +525,11 @@ sed 's|command_allowed = /bin/echo|command_allowed = /bin/echo\ncommand_allowed 
 abbild "$TMPD/gross.img" "$TMPD/gross.conf" \
     "/var/jarvis/gruss.txt=$TMPD/gruss.txt" \
     "/var/jarvis/gross.bin=$TMPD/gross.bin"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-gross.txt" "$TMPD/g6.log"
 lauf_mit_netz "$TMPD/gross.img" "jarvisd -1 -t 60000;exit" "$TMPD/r6.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g6.log"
 [ "$(status_von 1)" = nein ] && ok "read: a file above max_datei is rejected instead of read in" \
                              || bad "lies gross: $(grep -a '^ANTWORT 1 ' "$G")"
@@ -558,11 +558,11 @@ befehl|/bin/echo -x unlisted|
 befehl|/bin/echo plain -n|
 befehl|/bin/echo -nn|
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-flag.txt" "$TMPD/g9b.log"
 lauf_mit_netz "$TMPD/flag.img" "jarvisd -1 -t 60000;exit" "$TMPD/r9b.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g9b.log"
 [ "$(status_von 1)" = ok ] && ok "no option: allowed" || bad "no option: $(grep -a '^ANTWORT 1 ' "$G")"
 [ "$(status_von 2)" = ok ] && ok "listed option -n: allowed" || bad "listed option: $(grep -a '^ANTWORT 2 ' "$G")"
@@ -570,11 +570,11 @@ G="$TMPD/g9b.log"
 hat "$G.3.bin" "command_flag_allowed" "the reason names command_flag_allowed"
 [ "$(status_von 4)" = ok ] && ok "listed option in a later position: allowed" || bad "later option: $(grep -a '^ANTWORT 4 ' "$G")"
 [ "$(status_von 5)" = nein ] && ok "-nn is not -n: rejected" || bad "-nn: $(grep -a '^ANTWORT 5 ' "$G")"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-flag.txt" "$TMPD/g9c.log"
 lauf_mit_netz "$TMPD/noflag.img" "jarvisd -1 -t 60000;exit" "$TMPD/r9c.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g9c.log"
 [ "$(status_von 3)" = ok ] && ok "counter-proof: without command_flag_allowed -x passes" || bad "counter-proof: $(grep -a '^ANTWORT 3 ' "$G")"
 
@@ -591,11 +591,11 @@ befehl|/bin/echo -n ban|
 befehl|/bin/echo|
 befehl|/bin/echo lists|
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-sub.txt" "$TMPD/g9d.log"
 lauf_mit_netz "$TMPD/sub.img" "jarvisd -1 -t 60000;exit" "$TMPD/r9d.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g9d.log"
 [ "$(status_von 1)" = ok ] && ok "listed subcommand: allowed" || bad "listed subcommand: $(grep -a '^ANTWORT 1 ' "$G")"
 [ "$(status_von 2)" = ok ] && ok "second listed subcommand with an argument: allowed" || bad "second subcommand: $(grep -a '^ANTWORT 2 ' "$G")"
@@ -605,11 +605,11 @@ hat "$G.3.bin" "command_sub_allowed" "the reason names command_sub_allowed"
 [ "$(status_von 5)" = nein ] && ok "option before an unlisted subcommand: rejected" || bad "option + unlisted: $(grep -a '^ANTWORT 5 ' "$G")"
 [ "$(status_von 6)" = nein ] && ok "no subcommand at all: rejected" || bad "bare command: $(grep -a '^ANTWORT 6 ' "$G")"
 [ "$(status_von 7)" = nein ] && ok "list is not lists: rejected" || bad "prefix subcommand: $(grep -a '^ANTWORT 7 ' "$G")"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-sub.txt" "$TMPD/g9e.log"
 lauf_mit_netz "$TMPD/noflag.img" "jarvisd -1 -t 60000;exit" "$TMPD/r9e.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g9e.log"
 [ "$(status_von 3)" = ok ] && ok "counter-proof: without command_sub_allowed any subcommand passes" || bad "counter-proof: $(grep -a '^ANTWORT 3 ' "$G")"
 
@@ -632,11 +632,11 @@ befehl|/bin/cat /var/jarvis/gruss.txt /etc/secret.txt|
 befehl|/bin/echo /etc/secret.txt|
 befehl|/bin/cat -n /etc/secret.txt|
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-paths.txt" "$TMPD/g9f.log"
 lauf_mit_netz "$TMPD/paths.img" "jarvisd -1 -t 60000;exit" "$TMPD/r9f.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g9f.log"
 [ "$(status_von 1)" = ok ] && ok "cat of a file inside read: allowed" || bad "cat inside: $(grep -a '^ANTWORT 1 ' "$G")"
 hat "$G.1.bin" "hallo aus osum" "and its content comes back"
@@ -648,11 +648,11 @@ pruefe_nein 6 "ls of a directory outside list" "\`list\`"
 pruefe_nein 7 "cat with a second path outside read" "\`read\`"
 [ "$(status_von 8)" = ok ] && ok "a command without file arguments is not touched" || bad "echo: $(grep -a '^ANTWORT 8 ' "$G")"
 pruefe_nein 9 "an option does not hide the path" "\`read\`"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-paths.txt" "$TMPD/g9g.log"
 lauf_mit_netz "$TMPD/pathswide.img" "jarvisd -1 -t 60000;exit" "$TMPD/r9g.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g9g.log"
 [ "$(status_von 2)" = ok ] && hat "$G.2.bin" "secret" "counter-proof: with read = / the same cat passes (the rule is the list, not a hard block)" \
     || bad "counter-proof cat: $(grep -a '^ANTWORT 2 ' "$G")"
@@ -696,9 +696,9 @@ hat "$F" "jarvisd: no connection" "er sagt, dass da nichts ist"
 hat "$F" "jarvisd: connections 0" "keine einzige Verbindung"
 hat "$F" "service stopped" "und er endet geordnet an seiner Zeitgrenze"
 
-draht_auf
+wire_up
 lauf_und_miss "$TMPD/nonet.img" "jarvisd -t 20000 -v;exit" "$TMPD/r7c.txt" 60
-draht_zu
+wire_down
 F="$TMPD/r7c.txt"
 hat "$F" "jarvisd: waiting" "mit Draht, aber ohne Gegenstelle: er wartet zwischen den Versuchen"
 WMS=$(grep -a 'wait_ms' "$F" | tail -1 | awk '{print $3}')
@@ -772,21 +772,21 @@ foto||
 foto||
 AUF
 EXTRA="gfx"
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-foto.txt" "$TMPD/g7.log"
 lauf_mit_netz "$TMPD/foto.img" "jarvisd -1 -t 40000;exit" "$TMPD/r10.txt" 180
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g7.log"
 [ "$(status_von 1)" = nein ] && ok "without pass: rejected, although the permission list allows it" \
                              || bad "without pass a picture came: $(grep -a '^ANTWORT 1 ' "$G")"
 hat "$G.1.bin" "no screenshot permit" "und der Grund nennt den fehlenden Schein"
 
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-foto.txt" "$TMPD/g8.log"
 lauf_mit_netz "$TMPD/foto.img" "jarvisctl screenshot 600;jarvisd -1 -t 60000;jarvisctl log 10;exit" "$TMPD/r11.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 G="$TMPD/g8.log"; F="$TMPD/r11.txt"
 hat "$F" "One screenshot allowed" "jarvisctl stellt einen befristeten Schein aus"
 S1=$(status_von 1)
@@ -914,11 +914,11 @@ system||
 system||
 system||
 AUF
-draht_auf
+wire_up
 gegenstelle_an good "$TMPD/auf-mess.txt" "$TMPD/g9.log"
 lauf_mit_netz "$TMPD/nonet.img" "jarvisd -1 -t 60000 -v;exit" "$TMPD/r12.txt" 220
 gegenstelle_aus
-draht_zu
+wire_down
 F="$TMPD/r12.txt"
 hat "$F" "jarvisd: jobs 3" "drei Auftraege in einer Sitzung"
 ANZ=$(grep -ac "^ANTWORT " "$TMPD/g9.log")

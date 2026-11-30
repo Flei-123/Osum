@@ -189,16 +189,16 @@ for g in gfx nobild; do
     has "$L" "s3: wake cycle=1 woke=1 stage=4" "$g: zurueck"
 done
 L="$TMPD/l-gfx.txt"
-DV=$(val "$L" 's3: bildmodus' dispi-vorher); DN=$(val "$L" 's3: bildmodus' nach-wach); DD=$(val "$L" 's3: bildmodus' danach)
+DV=$(val "$L" 's3: videomode' dispi-before); DN=$(val "$L" 's3: videomode' after-wake); DD=$(val "$L" 's3: videomode' afterwards)
 [ "$DV" = "0x41" ] && ok "before sleep: DISPI on with framebuffer ($DV)" || bad "DISPI vorher: '$DV'"
 [ "$DN" = "0x0" ] && ok "waking cleared the graphics mode (after-wake=$DN) -- that is why the restore exists" \
     || bad "after waking: '$DN' (erwartet 0x0)"
 [ "$DD" = "0x41" ] && ok "and the restore sets it again (afterwards=$DD)" || bad "danach: '$DD'"
-num "8042-Befehlsbyte zurueckgeschrieben" "$(val "$L" 's3: bildmodus' 8042)" eq 1
+num "8042-Befehlsbyte zurueckgeschrieben" "$(val "$L" 's3: videomode' 8042)" eq 1
 L="$TMPD/l-nobild.txt"
-DD=$(val "$L" 's3: bildmodus' danach)
+DD=$(val "$L" 's3: videomode' afterwards)
 [ "$DD" = "0x0" ] && ok "control run s3nobild: without the restore it stays off (afterwards=$DD)" \
-    || bad "Gegenprobe s3nobild: danach='$DD' (erwartet 0x0)"
+    || bad "Gegenprobe s3nobild: afterwards='$DD' (erwartet 0x0)"
 
 # ------------------------------------------------------------ 7. ring 3
 echo "== 7. from ring 3: /bin/standby, the shell continues afterwards =="

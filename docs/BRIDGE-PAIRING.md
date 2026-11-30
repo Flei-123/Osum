@@ -23,7 +23,7 @@ Pairing like the Windows helper, for an OrientOS device:
 
 ### OrientOS today
 
-- Device `jarvisd` talks the wire protocol (line + payload) tunnelled in HTTPS POSTs (`/bruecke/draht`, header `X-Draht`) through the store proxy to the Bruecke service (`/root/bruecke/bruecke_server.py`, 127.0.0.1:8090, state `/srv/bruecke`).
+- Device `jarvisd` talks the wire protocol (line + payload) tunnelled in HTTPS POSTs (`/bridge/wire`, header `X-Draht`) through the store proxy to the Bruecke service (`/root/bruecke/bruecke_server.py`, 127.0.0.1:8090, state `/srv/bruecke`).
 - Identity = Ed25519 key in `jsig`. Device id = `osum-` + first 12 hex of the public key. No account token on the device.
 - Unknown device sends `ich <pub>`: bridge creates the entry, makes a 6-digit code (`g.code`, no expiry, one per device), answers `kopplung-noetig <hex of the digits>`.
 - Device `jarvisd` writes the code to `/var/jarvis/pairing`, then waits for the human to run `jarvisctl pair <code>` on the device (writes `/var/jarvis/pairing-ok`). Without it: `kopplung-abgelehnt`, disconnect.

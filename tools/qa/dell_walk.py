@@ -14,7 +14,7 @@ Two modes, ONE app table (APPS below):
         screenshot, maximise / restore / drag / close, screenshot after every step. The serial
         log is cut per step (drive.py `schritt`) and scanned for crash lines, the pictures are
         compared pixel by pixel (a step that changes nothing on the screen did not happen).
-  echt  does the same on the real Dell through the bridge (POST /bruecke/auftrag on the local
+  echt  does the same on the real Dell through the bridge (POST /bridge/job on the local
         bridge server, see docs/BRIDGE.md): input = scan codes + mouse jobs, photo = PNG job,
         ps / log / jarvisd.log as the process and crash evidence. Needs the device online and
         `input = yes` in its /etc/jarvis/permissions.conf. See docs/QA-DELL-DURCHKLICK.md.
@@ -382,7 +382,7 @@ SC.update({" ": 0x39, "ret": 0x1C, "esc": 0x01, "tab": 0x0F, "f12": 0x58, "+": 0
 
 class Bridge:
 
-    def __init__(self, device, base="http://127.0.0.1:8090", keyfile="/srv/bruecke/verwalter.key", dry=False):
+    def __init__(self, device, base="http://127.0.0.1:8090", keyfile="/srv/bruecke/admin.key", dry=False):
         self.device, self.base, self.dry = device, base, dry
         self.vkey = read(keyfile).strip()
         self.log = []
@@ -392,7 +392,7 @@ class Bridge:
         import urllib.error
         rq = urllib.request.Request(self.base + path, method=method,
                                     data=json.dumps(body).encode() if body is not None else None,
-                                    headers={"X-Bruecke-Verwalter": self.vkey, "Content-Type": "application/json"})
+                                    headers={"X-Bridge-Admin": self.vkey, "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(rq, timeout=timeout) as r:
                 return r.status, dict(r.headers), r.read()
@@ -402,22 +402,22 @@ class Bridge:
             return 0, {}, str(e).encode()
 
     def online(self):
-        st, _, body = self._req("GET", "/bruecke/geraete")
+        st, _, body = self._req("GET", "/bridge/devices")
         if st != 200:
             return False, "bridge server: HTTP %s %s" % (st, body[:80])
-        for g in json.loads(body).get("geraete", []):
+        for g in json.loads(body).get("devices", []):
             if self.device in json.dumps(g):
-                alive = g.get("verbunden", g.get("lebt", g.get("online", False)))
+                alive = g.get("connected", g.get("alive", g.get("online", False)))
                 return bool(alive), json.dumps(g)[:200]
         return False, "device %s is not registered at the bridge" % self.device
 
-    def job(self, art, target="", value="", wait=True, timeout=60):
+    def job(self, kind, target="", value="", wait=True, timeout=60):
         if self.dry:
-            self.log.append((art, target, value))
-            print("  [dry] %s %s %s" % (art, target, value[:60]))
+            self.log.append((kind, target, value))
+            print("  [dry] %s %s %s" % (kind, target, value[:60]))
             return 200, "", b""
-        st, _, body = self._req("POST", "/bruecke/auftrag",
-                                dict(dev=self.device, art=art, target=target, value=value, ttl_s=120))
+        st, _, body = self._req("POST", "/bridge/job",
+                                {"device": self.device, "kind": kind, "target": target, "value": value, "ttl_s": 120})
         if st != 200:
             return st, "", body
         aid = json.loads(body)["id"]
@@ -425,9 +425,9 @@ class Bridge:
             return 200, "", b""
         end = time.time() + timeout
         while time.time() < end:
-            st, hd, rump = self._req("GET", "/bruecke/holen?geraet=%s&id=%s" % (self.device, aid), timeout=35)
+            st, hd, rump = self._req("GET", "/bridge/fetch?device=%s&id=%s" % (self.device, aid), timeout=35)
             if st == 200:
-                return 200, hd.get("X-Bruecke-Status", ""), rump
+                return 200, hd.get("X-Bridge-Status", ""), rump
             if st != 404:
                 return st, "", rump
         return 0, "", b"timeout"

@@ -304,7 +304,7 @@ The server (`tools/bridge-server/bridge_server.py`, systemd unit `bruecke`, data
 | job kinds `read` `write` `list` `run` `screenshot` `input` (`key` `mouse` `click` `scan`), result status `failed` | `lies` `schreib` `liste` `befehl` `foto` `eingabe` (`taste` `maus` `knopf` `scan`), `nein` |
 | files `admin.key` `pairing_book.json` `devices/` | `verwalter.key` `koppelbuch.json` `geraete/` (kept as copies/symlink) |
 
-Since 25.10.2026 `jarvisd` sends only the current names; a legacy `path = /bruecke/draht` in `permissions.conf` is rewritten to `/bridge/wire`. Tests: `python3 tools/bridge-server/test_why.py` (current) and `test_legacy.py` (old names), 39 checks each. Pairing by digit code: `docs/BRIDGE-PAIRING.md`.
+Since 25.10.2026 `jarvisd` sends only the current names; a legacy `path = /bridge/wire` in `permissions.conf` is rewritten to `/bridge/wire`. Tests: `python3 tools/bridge-server/test_why.py` (current) and `test_legacy.py` (old names), 39 checks each. Pairing by digit code: `docs/BRIDGE-PAIRING.md`.
 
 The text below is the original German round report and still uses the legacy names.
 

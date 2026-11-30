@@ -8,7 +8,7 @@ jv = [l.split() for l in ps if l.strip().endswith("jarvisd")]
 print("jarvisd tasks:", jv, flush=True)
 worker = [x for x in jv if x[1] != "1"][0][0]
 sup = [x for x in jv if x[1] == "1"][0][0]
-r = api("/bruecke/auftrag", {"geraet": DEV, "art": "befehl", "ziel": "/bin/kill " + worker, "ttl_s": 120})
+r = api("/bridge/job", {"device": DEV, "kind": "run", "target": "/bin/kill " + worker, "ttl_s": 120})
 back = wait(lambda: (lambda x: x if x.get("sitzungen_seit_status", 0) > s0 and x.get("zustand") == "online" else None)(warum()), 90, 3)
 chk("D  worker killed -> supervisor starts a new one, device signs in again", bool(back), warum().get("kurz"))
 ev = " ".join(e[1] for e in warum().get("ereignisse", []))

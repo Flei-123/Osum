@@ -47,7 +47,7 @@ BUILD_ROOT=$BASE_TREE buildj kernel/app/jarvisd_base.fi "$W/jarvisd-base.elf"
 cat > "$W/permissions.conf" <<'CONF'
 transport            = https
 servername     = store.fleitec.com
-path           = /bruecke/draht
+path           = /bridge/wire
 roots        = /etc/ssl/roots.pem
 commands        = no
 screenshot = no

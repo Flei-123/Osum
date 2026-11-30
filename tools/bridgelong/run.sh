@@ -43,7 +43,7 @@ printf 'nameserver %s\n' "$HOST_IP" > "$W/resolv.conf"
 cat > "$W/permissions.conf" <<CONF
 transport       = https
 servername      = jarvis.test
-path            = /bruecke/draht
+path            = /bridge/wire
 roots           = /etc/ssl/roots.pem
 watchdog        = $WATCHDOG_S
 commands        = yes

@@ -169,7 +169,7 @@ gleich "ohne hidgest: kein Gestenbericht wird abgespielt" "0" \
     "$(grep -ac "^hidb: nr=$G0 " "$B")"
 gleich "ohne hidgest: keine Gestenzeile" "0" "$(grep -ac '^hidin: geste' "$B")"
 gleich "ohne hidgest: genau die Berichte vor dem Gestenteil" "$G0" \
-    "$(grep -a '^hidin: ende n=' "$B" | sed 's/.*n=//')"
+    "$(grep -a '^hidin: end n=' "$B" | sed 's/.*n=//')"
 
 RC=$(lauf gesten "hidpad hidgest nokbd noring3 nofs")
 zusage "hidgest: Lauf endet sauber (Code 21, bekommen $RC)" \

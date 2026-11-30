@@ -877,7 +877,7 @@ sagen "fernsteuerung (input) $(grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space
 ARGS+=("/etc/jarvis/permissions.conf=$OUT/permissions.conf")
 # PRE-PAIRED DEVICE KEY (personal image only). The seed was generated on
 # the JARVIS server and its public key is already registered there
-# (bruecke /bruecke/koppeln was=vorab), so the helper signs in right
+# (bridge /bridge/pair what=preauth), so the helper signs in right
 # after boot -- nobody has to type `jarvisctl pair <code>` at the
 # machine. Mode 600: jsig refuses a key others can read.
 if [ -n "${JARVIS_DEVICE_KEY:-}" ]; then

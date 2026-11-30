@@ -139,7 +139,7 @@ echo "== 6. graphics mode comes back under OVMF =="
 L="$TMPD/l-gfx.txt"
 run_cycles "$TMPD/gfx.img" "$L" 1 1
 has "$L" "s3: wake cycle=1 woke=1 stage=4" "gfx: woke"
-DV=$(val "$L" 's3: bildmodus' dispi-vorher); DD=$(val "$L" 's3: bildmodus' danach)
+DV=$(val "$L" 's3: videomode' dispi-before); DD=$(val "$L" 's3: videomode' afterwards)
 [ "$DV" = "0x41" ] && ok "before the sleep: DISPI on ($DV)" || bad "DISPI before: '$DV'"
 [ "$DD" = "0x41" ] && ok "after the restore: DISPI on again ($DD)" || bad "DISPI afterwards: '$DD'"
 

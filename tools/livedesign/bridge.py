@@ -6,7 +6,7 @@ import urllib.error
 import urllib.request
 
 BASE = os.environ.get("LIVEDESIGN_BRIDGE", "http://127.0.0.1:8090")
-KEY_FILE = os.environ.get("LIVEDESIGN_KEY", "/srv/bruecke/verwalter.key")
+KEY_FILE = os.environ.get("LIVEDESIGN_KEY", "/srv/bruecke/admin.key")
 
 
 class Bridge:
@@ -18,7 +18,7 @@ class Bridge:
     def request(self, method, path, body=None, timeout=40):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(BASE + path, method=method, data=data,
-                                     headers={"X-Bruecke-Verwalter": self.key, "Content-Type": "application/json"})
+                                     headers={"X-Bridge-Admin": self.key, "Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return r.status, dict(r.headers), r.read()
@@ -28,26 +28,26 @@ class Bridge:
             return 0, {}, str(e).encode()
 
     def connected_device(self):
-        status, _, body = self.request("GET", "/bruecke/geraete")
+        status, _, body = self.request("GET", "/bridge/devices")
         if status != 200:
             raise SystemExit("livedesign: bridge server answered HTTP %s" % status)
-        live = [g["kennung"] for g in json.loads(body)["geraete"]
-                if g.get("verbunden") and g["kennung"].startswith("osum-")]
+        live = [g["device_id"] for g in json.loads(body)["devices"]
+                if g.get("connected") and g["device_id"].startswith("osum-")]
         if len(live) != 1:
             raise SystemExit("livedesign: expected exactly one connected OrientOS device, found %s; set LIVEDESIGN_DEVICE" % live)
         return live[0]
 
     def job(self, kind, target="", value="", timeout=90):
-        status, _, body = self.request("POST", "/bruecke/auftrag",
-                                       {"geraet": self.device, "art": kind, "ziel": target, "wert": value, "ttl_s": 120})
+        status, _, body = self.request("POST", "/bridge/job",
+                                       {"device": self.device, "kind": kind, "target": target, "value": value, "ttl_s": 120})
         if status != 200:
             raise SystemExit("livedesign: job %s refused: HTTP %s %s" % (kind, status, body[:120]))
         job_id = json.loads(body)["id"]
         end = time.time() + timeout
         while time.time() < end:
-            status, headers, payload = self.request("GET", "/bruecke/holen?geraet=%s&id=%s" % (self.device, job_id), timeout=35)
+            status, headers, payload = self.request("GET", "/bridge/fetch?device=%s&id=%s" % (self.device, job_id), timeout=35)
             if status == 200:
-                return headers.get("X-Bruecke-Status", ""), payload
+                return headers.get("X-Bridge-Status", ""), payload
             if status != 404:
                 raise SystemExit("livedesign: result of job %s: HTTP %s" % (job_id, status))
         raise SystemExit("livedesign: device did not answer job %s (%s) within %d s" % (job_id, kind, timeout))
