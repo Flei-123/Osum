@@ -25,7 +25,7 @@ export {
     cursor_usable, cursor_displayed, cursor_bewegen, cursor_aus, cursor_an,
     cursor_defs, cursor_moves, cursor_error,
     resize, host_pending, resizes, resize_errors, say_hw,
-    command, command_rsp, header, cmd_buf, rsp_buf, features, put64, scanout_resource, F_VIRGL,
+    command, command_rsp, command_data, num_capsets, header, cmd_buf, rsp_buf, features, put64, scanout_resource, F_VIRGL,
     VGPU_OFF, VGPU_MAX
 }
 
@@ -170,6 +170,7 @@ const D_WRITE: u64 = 2
 const G_EVENTS_READ: u64 = 0
 const G_EVENTS_CLEAR: u64 = 4
 const G_NUM_SCANOUTS: u64 = 8
+const G_NUM_CAPSETS: u64 = 12
 const EVENT_DISPLAY: u64 = 1
 
 const CMD_GET_DISPLAY_INFO: u64 = 0x0100
@@ -344,10 +345,7 @@ fn negotiate(state: u64) -> bool {
     if (dev_hi & (1 << F_VERSION_1)) == 0 {
         return false
     }
-    var lo: u64 = dev_lo & (1 << F_EDID)
-    if kstate.mode_on(state, kstate.M_VGPU3D) || kstate.mode_on(state, kstate.M_VGPU3DCOMP) || kstate.mode_on(state, kstate.M_WMDGPU) {
-        lo = lo | (dev_lo & (1 << F_VIRGL))
-    }
+    let lo: u64 = dev_lo & ((1 << F_EDID) | (1 << F_VIRGL))
     let hi: u64 = 1 << F_VERSION_1
 
     regio.write32_at(b, C_GFSELECT, 0)
@@ -448,6 +446,37 @@ fn command_rsp(state: u64, length: u64, rsp_length: u64, erwartet: u64) -> bool 
 
     desc_set(desc, 0, cmd, length, D_NEXT, 1)
     desc_set(desc, 1, rsp, rsp_length, D_WRITE, 0)
+
+    return run_chain(state, erwartet)
+}
+
+fn command_data(state: u64, length: u64, data: u64, data_len: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(S_RING))
+    let desc: u64 = r + DESC_OFF
+    let cmd: u64 = r + CMD_OFF
+    let rsp: u64 = r + RSP_OFF
+
+    var z: u64 = 0
+    while z < 32 {
+        __mmio_write64((rsp + z) as *mut u64, 0)
+        z = z + 8
+    }
+
+    desc_set(desc, 0, cmd, length, D_NEXT, 1)
+    desc_set(desc, 1, data, data_len, D_NEXT, 2)
+    desc_set(desc, 2, rsp, RSP_MAX, D_WRITE, 0)
+    return run_chain(state, erwartet)
+}
+
+fn num_capsets(state: u64) -> u64 {
+    return regio.read32_at(kstate.get(state, s(S_DEVCFG)), G_NUM_CAPSETS)
+}
+
+fn run_chain(state: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(S_RING))
+    let avail: u64 = r + AVAIL_OFF
+    let used: u64 = r + USED_OFF
+    let rsp: u64 = r + RSP_OFF
 
     let vor: u64 = used_idx(used)
     var ai: u64 = kstate.get(state, s(S_AVAIL))

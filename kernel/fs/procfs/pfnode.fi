@@ -51,6 +51,7 @@ import fs.procfs.pfsmaps
 import fs.procfs.pfsys
 import fs.procfs.pfsyscpu
 import fs.procfs.pfsysreg
+import fs.procfs.pfsysdrm
 
 const K_GLOBAL: u64 = 2
 
@@ -244,6 +245,9 @@ fn build(state: u64, n: u64) -> u64 {
     let art: u64 = pfproc.n_art(n)
     let slot: u64 = pfproc.n_slot(n)
     let sub: u64 = pfproc.n_sub(n)
+    if art == pfsysdrm.ART {
+        return pfsysdrm.render(state, n)
+    }
     if art == pfbase.K_SFS {
         if pfsyscpu.owns(sub) {
             return pfsyscpu.render(state, slot, sub)
@@ -1135,6 +1139,9 @@ fn p_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     if art == pfbase.K_SFS {
         return sfs_readdir(state, dir, i, out)
     }
+    if art == pfsysdrm.ART {
+        return pfsysdrm.readdir(dir, i, out)
+    }
     if art == pfbase.K_ROOT {
         if i < G_END {
             global_name(state, i + 1, out)
@@ -1225,11 +1232,24 @@ fn p_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     return 0
 }
 
+fn sysdrm_attr(state: u64, n: u64, what: u64) -> u64 {
+    if what == vfsops.A_SIZE && pfsysdrm.is_file(n) {
+        let flags: u64 = lock(state)
+        let len: u64 = pfsysdrm.render(state, n)
+        unlock(state, flags)
+        return len
+    }
+    return pfsysdrm.attr(n, what)
+}
+
 fn p_attr(state: u64, m: u64, n: u64, what: u64) -> u64 {
     pfproc.tick(state)
     let art: u64 = pfproc.n_art(n)
     if art == pfbase.K_SFS {
         return sfs_attr(state, n, what)
+    }
+    if art == pfsysdrm.ART {
+        return sysdrm_attr(state, n, what)
     }
     if what == vfsops.A_TYPE {
         if is_dir_art(art) {
@@ -1338,10 +1358,10 @@ fn sfs_is_dir(sub: u64) -> bool {
 
 fn sfs_count(state: u64, sub: u64) -> u64 {
     if sub == pfbase.SF_ROOT {
-        return 1 + pfsysreg.count(pfsysreg.sfs_root())
+        return 1 + pfsysreg.count(pfsysreg.sfs_root()) + pfsysdrm.top_count(state, pfsysdrm.P_ROOT)
     }
     if sub == SF_DEVICES {
-        return 1
+        return 1 + pfsysdrm.top_count(state, pfsysdrm.P_DEVICES)
     }
     if sub == SF_SYSTEM {
         return 3
@@ -1375,10 +1395,17 @@ fn sfs_child(state: u64, sub: u64, slot: u64, i: u64) -> u64 {
         if i == 0 {
             return pfproc.node(pfbase.K_SFS, 0, SF_DEVICES)
         }
+        let sysreg_count: u64 = pfsysreg.count(pfsysreg.sfs_root())
+        if i - 1 >= sysreg_count {
+            return pfsysdrm.top_nth(state, pfsysdrm.P_ROOT, i - 1 - sysreg_count)
+        }
         return pfproc.node(K_SYS, 0, pfsysreg.nth(pfsysreg.sfs_root(), i - 1))
     }
     if sub == SF_DEVICES {
-        return pfproc.node(pfbase.K_SFS, 0, SF_SYSTEM)
+        if i == 0 {
+            return pfproc.node(pfbase.K_SFS, 0, SF_SYSTEM)
+        }
+        return pfsysdrm.top_nth(state, pfsysdrm.P_DEVICES, i - 1)
     }
     if sub == SF_SYSTEM {
         if i == 0 {
@@ -1434,6 +1461,10 @@ fn sfs_name(state: u64, n: u64, out: u64) {
     let sub: u64 = pfproc.n_sub(n)
     if pfproc.n_art(n) == K_SYS {
         pfsysreg.name(pfsysreg.id_of(n), out)
+        return
+    }
+    if pfproc.n_art(n) == pfsysdrm.ART {
+        pfsysdrm.name(n, out)
         return
     }
     if sub == SF_DEVICES {
@@ -1492,16 +1523,29 @@ fn sfs_scan_child(state: u64, cur: u64, seg: u64) -> u64 {
     return 0
 }
 
-fn sfs_root_child(seg: u64) -> u64 {
+fn sfs_root_child(state: u64, seg: u64) -> u64 {
     var w_devices: [u8; 8] = "devices\0"
     if pfsys.streq(seg, (&w_devices[0]) as u64) {
         return pfproc.node(pfbase.K_SFS, 0, SF_DEVICES)
     }
     let id: u64 = pfsysreg.child_named(pfsysreg.sfs_root(), seg)
     if id == 0 {
-        return 0
+        return pfsysdrm.top_child(state, pfsysdrm.P_ROOT, seg)
     }
     return pfproc.node(K_SYS, 0, id)
+}
+
+fn class_drm_child(state: u64, found: u64, next: u64) -> u64 {
+    var w_class: [u8; 6] = "class\0"
+    var nm: [u8; 32] = [0 as u8; 32]
+    if pfproc.n_art(found) != K_SYS {
+        return 0
+    }
+    pfsysreg.name(pfsysreg.id_of(found), (&nm[0]) as u64)
+    if !pfsys.streq((&nm[0]) as u64, (&w_class[0]) as u64) {
+        return 0
+    }
+    return pfsysdrm.class_child(state, next)
 }
 
 fn sfs_lookup(state: u64, path: u64) -> u64 {
@@ -1514,19 +1558,26 @@ fn sfs_lookup(state: u64, path: u64) -> u64 {
         if kstate.get8((&seg[0]) as u64) == 0 {
             return cur
         }
-        if !sfs_is_dir(pfproc.n_sub(cur)) {
-            return 0
-        }
         var found: u64 = 0
-        if pfproc.n_sub(cur) == pfbase.SF_ROOT {
-            found = sfs_root_child((&seg[0]) as u64)
+        if pfproc.n_art(cur) == pfsysdrm.ART {
+            found = pfsysdrm.child_named(cur, (&seg[0]) as u64)
+        } else if !sfs_is_dir(pfproc.n_sub(cur)) {
+            return 0
+        } else if pfproc.n_sub(cur) == pfbase.SF_ROOT {
+            found = sfs_root_child(state, (&seg[0]) as u64)
         } else {
             found = sfs_scan_child(state, cur, (&seg[0]) as u64)
         }
         if found == 0 {
             return 0
         }
-        if pfproc.n_art(found) == K_SYS {
+        var seg_next: [u8; 32] = [0 as u8; 32]
+        let _peek: u64 = pathseg.segment(path, at, (&seg_next[0]) as u64, 32)
+        let drm_class: u64 = class_drm_child(state, found, (&seg_next[0]) as u64)
+        if drm_class != 0 {
+            at = pathseg.segment(path, at, (&seg_next[0]) as u64, 32)
+            found = drm_class
+        } else if pfproc.n_art(found) == K_SYS {
             let w: u64 = pfsysreg.walk(path, at, pfsysreg.id_of(found))
             if w == 0 {
                 return 0
