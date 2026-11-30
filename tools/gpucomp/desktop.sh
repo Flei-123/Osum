@@ -74,7 +74,7 @@ echo "        uploads=$UPN bytes sent=$UB legacy full-layer bytes=$FB upload cyc
 [ "${CM:-0}" -ge 5000 ] && ok "the largest judged area: $CM pixels (client interiors below the caption band, opaque pixels only)" || bad "the largest judged area is only ${CM:-0} pixels"
 [ "${CS:-0}" -gt 0 ] && [ "${DS:-1}" = 0 ] && ok "$CS pixels judged over all cycles, 0 differ between the GPU picture and wmd's software composition" || bad "differing pixels: ${DS:-?} of ${CS:-0}"
 [ "${UB:-0}" -gt 0 ] && [ "${UB:-0}" -lt "${FB:-0}" ] && ok "damage-driven upload sent $UB of $FB bytes a full upload per frame would have sent" || bad "damage upload saved nothing (sent ${UB:-?} of ${FB:-?})"
-total=$((total + 5))
+total=$((total + 6))
 }
 
 want noup && {
