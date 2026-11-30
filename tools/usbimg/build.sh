@@ -12,7 +12,8 @@ STUFE=${STUFE:-0}
 . tools/lib/firnenv.sh
 CC=$FIRNC
 LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
-ESP_MIB=${ESP_MIB:-96}
+ESP_MIB=${ESP_MIB:-0}
+ESP_HEADROOM_MIB=${ESP_HEADROOM_MIB:-24}
 [ "${HP_STICK:-0}" = 1 ] && : "${BOOT_KERNEL_COPY:=1}"
 FS_BLOCKS_DEFAULT=98304
 [ "${BOOT_KERNEL_COPY:-0}" = 1 ] && FS_BLOCKS_DEFAULT=114688
@@ -1397,18 +1398,22 @@ if [ "${OSBOOT:-1}" = 1 ] && [ "${ROOT_GZ_DISABLE:-0}" != 1 ] && command -v gzip
     gzip -9 -n -c "$OUT/root.img" > "$OUT/root.img.gz" || fehler "gzip root.img"
     ROOT_GZ=1
 fi
+ROOT_RAW_ON_ESP=1
+[ "$ROOT_GZ" = 1 ] && [ "${ROOT_FROM_PART:-1}" = 1 ] && [ "${ROOT_RAW_ON_ESP_FORCE:-0}" != 1 ] && ROOT_RAW_ON_ESP=0
 KERNEL_GZ=0
 if [ "${OSBOOT:-1}" = 1 ] && [ "${KERNEL_GZ_ENABLE:-0}" = 1 ] && command -v gzip > /dev/null; then
     KERNEL_GZ=1
 fi
 ESP_BYTES=0
 [ "$KERNEL_GZ" = 1 ] && ESP_BYTES=$(stat -c%s "$OUT/osum.mb")
-for esp_file in "$BOOT_LOADER_EFI" "$LIMINE/BOOTX64.EFI" "$LIMINE/limine-bios.sys" "$OUT/osum.mb" "$OUT/root.img" \
+ESP_FILES=("$BOOT_LOADER_EFI" "$LIMINE/BOOTX64.EFI" "$LIMINE/limine-bios.sys" "$OUT/osum.mb")
+[ "$ROOT_RAW_ON_ESP" = 1 ] && ESP_FILES+=("$OUT/root.img")
+for esp_file in "${ESP_FILES[@]}" \
                 "$OUT/root.img.gz" "$OUT/limine.conf" "$OUT/osboot.logo" "$OUT/osboot.cfg" "${BOOTREG_EFI:-}"; do
     [ -f "$esp_file" ] && ESP_BYTES=$(( ESP_BYTES + $(stat -c%s "$esp_file") ))
 done
 ESP_MIN_CLUSTERS=66000
-ESP_NEED=$(( (ESP_BYTES * 105 / 100 + 1048575) / 1048576 + 4 ))
+ESP_NEED=$(( (ESP_BYTES * 105 / 100 + 1048575) / 1048576 + 4 + ESP_HEADROOM_MIB ))
 [ "$ESP_NEED" -gt "$ESP_MIB" ] && ESP_MIB=$ESP_NEED
 FS_MIB=$(( ( $(stat -c%s "$OUT/root.img") + 1048575 ) / 1048576 ))
 GES_MIB=$(( ESP_MIB + FS_MIB + 2 ))
@@ -1492,7 +1497,7 @@ fi
 mcopy -i "$OUT/esp.img" "$OUT/limine.conf" ::/limine.conf || fehler "mcopy conf"
 mcopy -i "$OUT/esp.img" "$OUT/limine.conf" ::/boot/limine.conf || fehler "mcopy conf2"
 kernel_publish "$OUT/esp.img" "$OUT/osum.mb" "$KERNEL_GZ" || fehler "kernel_publish"
-mcopy -i "$OUT/esp.img" "$OUT/root.img" ::/root.img || fehler "mcopy wurzel"
+[ "$ROOT_RAW_ON_ESP" = 1 ] && { mcopy -i "$OUT/esp.img" "$OUT/root.img" ::/root.img || fehler "mcopy wurzel"; }
 [ "$ROOT_GZ" = 1 ] && { mcopy -i "$OUT/esp.img" "$OUT/root.img.gz" ::/root.img.gz || fehler "mcopy root.img.gz"; }
 
 dd if="$OUT/esp.img" of="$IMG" bs=512 seek="$P1_ANF" conv=notrunc status=none

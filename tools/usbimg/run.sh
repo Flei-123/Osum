@@ -59,7 +59,7 @@ if dd if="$IMG" bs=512 count=4 status=none | grep -qa 'LIMINE'; then
 else
     bad "no Limine in the MBR area"
 fi
-for f in ::/EFI/BOOT/BOOTX64.EFI ::/limine.conf ::/osum.mb ::/root.img \
+for f in ::/EFI/BOOT/BOOTX64.EFI ::/limine.conf ::/osum.mb \
          ::/limine-bios.sys; do
     if mdir -i "$IMGDIR/esp.img" "$f" >/dev/null 2>&1; then
         ok "$f is on the EFI partition"
@@ -67,6 +67,11 @@ for f in ::/EFI/BOOT/BOOTX64.EFI ::/limine.conf ::/osum.mb ::/root.img \
         bad "$f is missing from the EFI partition"
     fi
 done
+if mdir -i "$IMGDIR/esp.img" ::/root.img >/dev/null 2>&1 || mdir -i "$IMGDIR/esp.img" ::/root.img.gz >/dev/null 2>&1; then
+    ok "the root module (root.img or root.img.gz) is on the EFI partition"
+else
+    bad "no root module on the EFI partition"
+fi
 
 echo "== 3. echte Umlaute in locale/de/messages =="
 u=$(grep -cP '[äöüßÄÖÜ]' locale/de/messages)

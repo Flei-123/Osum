@@ -41,6 +41,14 @@ login_case bq35 q35 ide "SeaBIOS q35 + AHCI disk"
 login_case bpc pc ide "SeaBIOS i440fx + IDE disk"
 login_case busb q35 usb "SeaBIOS q35 + USB stick"
 
+echo "== gz only: root.img deleted from the EFI partition =="
+cp "$D/stick.img" "$D/gzonly.base"
+mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img
+bios_boot "$D" cgz "$D/gzonly.base" q35 ide 240 "$LOGIN"
+grep -aq "$LOGIN" "$D/cgz.txt" && ok "gz only: login screen reached from root.img.gz (${OSB_MS} ms)" || bad "gz only: login screen not reached"
+grep -aq "osum: mount=1" "$D/cgz.txt" && ok "gz only: root mounted from the unpacked module" || bad "gz only: osum: mount=1 missing"
+rm -f "$D/gzonly.base"
+
 python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
 sed '2a bogus value' "$D/single.cfg" > "$D/broken.cfg"
 error_case cbroken "$D/broken.cfg" "config is broken, line 3" "broken config"

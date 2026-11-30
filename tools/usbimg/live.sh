@@ -88,7 +88,7 @@ sys.path.insert(0, 'tools/osum')
 import mkfs
 with tempfile.TemporaryDirectory() as w:
     r = os.path.join(w, 'root.img')
-    subprocess.run(['mcopy', '-o', '-i', sys.argv[1] + '@@1M', '::/root.img', r], check=True)
+    subprocess.run([sys.executable, 'tools/usbimg/stickroot.py', sys.argv[1], r], check=True)
     fs = mkfs.load(r)
     for p in ('/etc/taskbar.conf', '/etc/sperre.conf', '/etc/autologin'):
         ino = fs.resolve(p)

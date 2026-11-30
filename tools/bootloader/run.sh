@@ -48,6 +48,14 @@ grep -aq "usb: port=[0-9]* .*driver=msc" "$D/ex35.txt" && ok "xHCI stick: mass s
 login_case eide pc ide "OVMF i440fx + IDE disk"
 login_case envme q35 nvme "OVMF q35 + NVMe disk"
 
+echo "== gz only: root.img deleted from the EFI partition =="
+cp "$D/stick.img" "$D/gzonly.base"
+mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img
+osb_boot "$D" gzonly "$D/gzonly.base" q35 ehci 120 "$LOGIN"
+grep -aq "osboot: gunzip" "$D/gzonly.txt" && ok "gz only: root.img.gz unpacked by osboot" || bad "gz only: no gunzip line"
+grep -aq "$LOGIN" "$D/gzonly.txt" && ok "gz only: login screen reached" || bad "gz only: login screen not reached"
+rm -f "$D/gzonly.base"
+
 echo "== counter-proof: xHCI stick without the usb word has no root =="
 sed '0,/^cmdline .*/s/ usb / /' "$D/osboot.cfg" > "$D/nousb.cfg"
 osb_with_cfg "$D" nousb "$D/nousb.cfg"
