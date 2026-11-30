@@ -1,0 +1,217 @@
+profile kernel
+
+import ulib
+import lineout
+import uikit.uisys
+import fuiapp.hostwin
+
+export { start, check }
+
+const WM_COMP: u64 = 2144
+const CP_GPU_OPEN: u64 = 7
+const CP_GPU_FRAME: u64 = 8
+const CP_GPU_READ: u64 = 9
+const MAX_ENTRIES: u64 = 24
+const ENTRY_QWORDS: u64 = 5
+const MARGIN: u64 = 16
+const CAPBAND: u64 = 56
+const SHADOW_REACH: u64 = 64
+const TABLE_ROWS_AT: u64 = 16
+const ROW_WORDS: u64 = 12
+const ID_MASK: u64 = 0xFFFFFFFF
+const RGB_MASK: u64 = 0xFFFFFF
+const PIXEL_BYTES: u64 = 4
+const ALPHA_SHIFT: u64 = 24
+const ALPHA_OPAQUE: u64 = 255
+
+static mut g_list: [u64; 120] = [0 as u64; 120]
+static mut g_mask: [u8; 1024000] = [0 as u8; 1024000]
+static mut g_buf: u64 = 0
+static mut g_w: u64 = 0
+static mut g_h: u64 = 0
+static mut g_cycle: u64 = 0
+static mut g_first: u64 = 0
+static mut g_count: u64 = 0
+
+fn tsc() -> u64 {
+    return asm("rdtsc\nshl rdx, 32\nor rax, rdx", out("rax"))
+}
+
+fn word(base: u64, i: u64) -> u64 {
+    return __mmio_read64((base + i * 8) as *mut u64)
+}
+
+fn pixel(base: u64, i: u64) -> u64 {
+    return __mmio_read32((base + i * PIXEL_BYTES) as *mut u32) as u64
+}
+
+fn start(w: u64, h: u64) -> bool {
+    var l_open: [u8; 15] = "wmd: gpu open=\0"
+    g_buf = hostwin.shm_buffer(w * h * PIXEL_BYTES)
+    if g_buf == 0 {
+        return false
+    }
+    g_w = w
+    g_h = h
+    let rc: u64 = uisys.sys3w(WM_COMP, CP_GPU_OPEN, w, h)
+    lineout.add_text((&l_open[0 as usize]) as u64)
+    lineout.add_unum(rc)
+    lineout.end_line()
+    return rc == 0
+}
+
+fn gather(tab: u64, order: u64, n: u64, mapped: u64) -> u64 {
+    var count: u64 = 0
+    var oi: u64 = 0
+    while oi < n && oi < MAX_ENTRIES {
+        let k: u64 = word(order, oi)
+        let r: u64 = TABLE_ROWS_AT + k * ROW_WORDS
+        let w: u64 = word(tab, r + 4)
+        let h: u64 = word(tab, r + 5)
+        let hidden: u64 = word(tab, r + 7) & 1
+        let plain: u64 = (word(tab, r + 11) >> 32) & 1
+        if hidden == 0 && plain == 1 && word(tab, r + 9) != 0 && word(mapped, k) != 0 && w > 2 * MARGIN && h > 2 * MARGIN {
+            let at: u64 = count * ENTRY_QWORDS
+            let inset: u64 = word(tab, r + 8)
+            g_list[at as usize] = word(tab, r) & ID_MASK
+            g_list[(at + 1) as usize] = word(tab, r + 2) +% (inset & ID_MASK)
+            g_list[(at + 2) as usize] = word(tab, r + 3) +% (inset >> 32)
+            g_list[(at + 3) as usize] = w
+            g_list[(at + 4) as usize] = h
+            count = count + 1
+        }
+        oi = oi + 1
+    }
+    return count
+}
+
+fn fill_bytes(p: u64, v: u64, n: u64) {
+    if n == 0 {
+        return
+    }
+    asm("cld\nrep stosb", in("rdi") p, in("rax") v, in("rcx") n,
+        clobber("rdi"), clobber("rcx"), clobber("memory"))
+}
+
+fn max_signed(a: i64, b: i64) -> i64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn min_signed(a: i64, b: i64) -> i64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn rect_fill(x0: i64, y0: i64, x1: i64, y1: i64, v: u64) {
+    let cx0: i64 = max_signed(x0, 0)
+    let cy0: i64 = max_signed(y0, 0)
+    let cx1: i64 = min_signed(x1, g_w as i64)
+    let cy1: i64 = min_signed(y1, g_h as i64)
+    if cx0 >= cx1 || cy0 >= cy1 {
+        return
+    }
+    var y: i64 = cy0
+    while y < cy1 {
+        fill_bytes((&g_mask[0 as usize]) as u64 + (y as u64) * g_w + (cx0 as u64), v, (cx1 - cx0) as u64)
+        y = y + 1
+    }
+}
+
+fn build_mask() {
+    fill_bytes((&g_mask[0 as usize]) as u64, 0, g_w * g_h)
+    var e: u64 = 0
+    while e < g_count {
+        let at: u64 = e * ENTRY_QWORDS
+        let cx: i64 = g_list[(at + 1) as usize] as i64
+        let cy: i64 = g_list[(at + 2) as usize] as i64
+        let w: i64 = g_list[(at + 3) as usize] as i64
+        let h: i64 = g_list[(at + 4) as usize] as i64
+        rect_fill(cx - SHADOW_REACH as i64, cy - SHADOW_REACH as i64, cx + w + SHADOW_REACH as i64, cy + h + SHADOW_REACH as i64, 0)
+        rect_fill(cx + MARGIN as i64, cy + CAPBAND as i64, cx + w - MARGIN as i64, cy + h - MARGIN as i64, 1)
+        e = e + 1
+    }
+}
+
+fn judge(mask: u64, fba: u64, fbb: u64, sb: u64) -> u64 {
+    var compared: u64 = 0
+    var differ: u64 = 0
+    var i: u64 = 0
+    let total: u64 = g_w * g_h
+    g_first = total
+    while i < total {
+        if __mmio_read8((mask + i) as *mut u8) != 0 as u8 && g_mask[i as usize] != 0 as u8 && (pixel(sb, i) >> ALPHA_SHIFT) == ALPHA_OPAQUE && (pixel(fba, i) & RGB_MASK) == (pixel(fbb, i) & RGB_MASK) {
+            compared = compared + 1
+            if (pixel(g_buf, i) & RGB_MASK) != (pixel(sb, i) & RGB_MASK) {
+                if differ == 0 {
+                    g_first = i
+                }
+                differ = differ + 1
+            }
+        }
+        i = i + 1
+    }
+    lineout.add_unum(compared)
+    return differ
+}
+
+fn say_first(sb: u64, l_first: u64, l_comma: u64, l_gpuv: u64, l_cpuv: u64) {
+    if g_first >= g_w * g_h {
+        return
+    }
+    lineout.add_text(l_first)
+    lineout.add_unum(g_first % g_w)
+    lineout.add_text(l_comma)
+    lineout.add_unum(g_first / g_w)
+    lineout.add_text(l_gpuv)
+    lineout.add_unum(pixel(g_buf, g_first) & RGB_MASK)
+    lineout.add_text(l_cpuv)
+    lineout.add_unum(pixel(sb, g_first) & RGB_MASK)
+}
+
+fn check(tab: u64, order: u64, n: u64, mask: u64, fba: u64, fbb: u64, sb: u64, mapped: u64) {
+    var l_cycle: [u8; 16] = "wmd: gpu cycle \0"
+    var l_layers: [u8; 9] = " layers=\0"
+    var l_cmp: [u8; 11] = " compared=\0"
+    var l_diff: [u8; 9] = " differ=\0"
+    var l_frame: [u8; 12] = " frame_cyc=\0"
+    var l_read: [u8; 11] = " read_cyc=\0"
+    var l_err: [u8; 6] = " err=\0"
+    var l_first: [u8; 8] = " first=\0"
+    var l_comma: [u8; 2] = ",\0"
+    var l_gpuv: [u8; 6] = " gpu=\0"
+    var l_cpuv: [u8; 6] = " cpu=\0"
+    let count: u64 = gather(tab, order, n, mapped)
+    g_count = count
+    build_mask()
+    let t0: u64 = tsc()
+    let drawn: u64 = uisys.sys3w(WM_COMP, CP_GPU_FRAME, (&g_list[0 as usize]) as u64, count)
+    let t1: u64 = tsc()
+    let got: u64 = uisys.sys3w(WM_COMP, CP_GPU_READ, g_buf, g_w * g_h * PIXEL_BYTES)
+    let t2: u64 = tsc()
+    g_cycle = g_cycle + 1
+    lineout.add_text((&l_cycle[0 as usize]) as u64)
+    lineout.add_unum(g_cycle)
+    if ulib.bad(drawn) || ulib.bad(got) {
+        lineout.add_text((&l_err[0 as usize]) as u64)
+        lineout.add_unum(drawn)
+        lineout.end_line()
+        return
+    }
+    lineout.add_text((&l_layers[0 as usize]) as u64)
+    lineout.add_unum(drawn)
+    lineout.add_text((&l_cmp[0 as usize]) as u64)
+    let differ: u64 = judge(mask, fba, fbb, sb)
+    lineout.add_text((&l_diff[0 as usize]) as u64)
+    lineout.add_unum(differ)
+    lineout.add_text((&l_frame[0 as usize]) as u64)
+    lineout.add_unum(t1 - t0)
+    lineout.add_text((&l_read[0 as usize]) as u64)
+    lineout.add_unum(t2 - t1)
+    say_first(sb, (&l_first[0 as usize]) as u64, (&l_comma[0 as usize]) as u64, (&l_gpuv[0 as usize]) as u64, (&l_cpuv[0 as usize]) as u64)
+    lineout.end_line()
+}

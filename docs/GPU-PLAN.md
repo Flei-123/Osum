@@ -85,3 +85,15 @@ Pitfalls found (for the next worker): virgl resources are sampled in memory row 
 ## 6. Roadmap mapping (group GPU/Grafik)
 New items: r920 S0 (done), r921 S1a, r922 S1b, r923 S2, r924 S3a, r925 S3b, r926 S4, r927 V0 (VirtualBox probe), r928 Dell HD 4600 port.
 Existing items reused, not duplicated: r3 umbrella; r27/r433/r612/r805 = prerequisite of S1c; r806 = S1c; r28/r119/r608/r808 = S1d; r29/r609 = S1e; r611 = present through flip; r31 = DRM rest (needed by S1a); r32 = S3a/S3b/S4 (corrected: no i915 via linuxkpi); r33 = S2 ICD parity; r34 = virgl in QEMU; r35 = compositor leftovers; r713 = decided in section 2 (done).
+
+## 7. Stage 1 status (30.11.2026, worker gpu-compositor)
+
+| Step | State | Evidence |
+|---|---|---|
+| S1b-1 compositor core in the kernel (word `wmdgpu`, default off) | **done** | `tools/gpucomp/run.sh` 14/0 **[measured]**: 5 window layers of odd sizes (one clipped, one moved through the left edge), 800x600, 480000 pixels GPU == CPU row copy, 0 differ, max channel diff 0; counter-proofs `wmdgpunoup`, `wmdgpushift`, 2D device, no word |
+| S1b-2 wmd observer on the live desktop (`wigapp=/bin/wmd,gpu=1`) | **done, small judged area** | `tools/gpucomp/desktop.sh`: syscalls `CP_GPU_OPEN/FRAME/READ/STAT` (root, `WM_COMP`), shared window buffers attached as scatter-list backing, GPU picture == wmd software composition on the judged client interiors (opaque pixels below the caption band): 0 differ over 15 cycles, 167647 pixels, largest area 11212 px |
+| S1b-3 present through the GPU, alpha, chrome, damage upload, async fences | open | roadmap r932 |
+
+Measured (QEMU KVM, host GL = llvmpipe, 1 vCPU), TSC cycles per frame: wmd row copy (`fui.comp.copy_row`) 525-590 k; GPU command build in the guest 22-24 k (**~22-26x less guest CPU**); GPU submit round trip 331-443 k; GPU frame complete on the host (synced) 2.0-2.3 M, i.e. **slower than the CPU copy in wall time** because the host renders in software and the readback syncs; live desktop: `CP_GPU_FRAME` incl. full upload of 2 layers and sync median 13.1 M cycles vs wmd CPU compose 1090 us. A real GPU host is needed for a wall-time verdict.
+
+Limits found: (1) only opaque copy; client pixels with alpha != 255 are blended by the kernel, so judged pixels are restricted to alpha 255; chrome, shadows and the caption strip stay CPU in wmd. (2) wmd's CPU observer compares against `/dev/fb`; with a virtio-gpu scanout this oracle was red for chrome windows (not caused by `wmdgpu`), therefore the GPU judge compares against wmd's own software composition `sb`. (3) The command buffer holds 254 backing runs, a window buffer with more physical runs is refused (`ST_FAILS`).

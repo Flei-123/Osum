@@ -1,0 +1,149 @@
+profile kernel
+
+import ipc.cap
+import lib.kstate
+import ui.wm
+import sys.sysuser
+import drv.gpu.vgpu3dwm
+
+export { open, frame, read, stat }
+
+const ENTRY_QWORDS: u64 = 5
+const ENTRY_BYTES: u64 = 40
+const ITEM_QWORDS: u64 = 3
+const MAX_LIST: u64 = 24
+const NO_SLOT: u64 = 0xFFFF
+
+static mut list: [u64; 120] = [0; 120]
+static mut items: [u64; 72] = [0; 72]
+static mut bound_id: [u64; 24] = [0; 24]
+static mut bound_shm: [u64; 24] = [0; 24]
+static mut bound_w: [u64; 24] = [0; 24]
+static mut bound_h: [u64; 24] = [0; 24]
+
+fn open(state: u64, w: u64, h: u64) -> u64 {
+    if !vgpu3dwm.usable(state) {
+        return cap.err(cap.E_UNSUPPORTED)
+    }
+    return vgpu3dwm.open(state, w, h)
+}
+
+fn stat(k: u64) -> u64 {
+    return vgpu3dwm.stat(k)
+}
+
+fn find_slot(id: u64) -> u64 {
+    var s: u64 = 0
+    while s < vgpu3dwm.MAX_LAYERS {
+        if bound_id[s as usize] == id {
+            return s
+        }
+        s = s + 1
+    }
+    return NO_SLOT
+}
+
+fn listed(id: u64, count: u64) -> bool {
+    var e: u64 = 0
+    while e < count {
+        if list[(e * ENTRY_QWORDS) as usize] == id {
+            return true
+        }
+        e = e + 1
+    }
+    return false
+}
+
+fn release_unused(state: u64, count: u64) {
+    var s: u64 = 0
+    while s < vgpu3dwm.MAX_LAYERS {
+        let id: u64 = bound_id[s as usize]
+        if id != 0 && !listed(id, count) {
+            vgpu3dwm.layer_drop(state, s)
+            bound_id[s as usize] = 0
+        }
+        s = s + 1
+    }
+}
+
+fn bind(state: u64, id: u64, shm: u64, w: u64, h: u64) -> u64 {
+    var slot: u64 = find_slot(id)
+    if slot != NO_SLOT && bound_shm[slot as usize] == shm && bound_w[slot as usize] == w && bound_h[slot as usize] == h {
+        return slot
+    }
+    if slot == NO_SLOT {
+        slot = find_slot(0)
+    }
+    if slot == NO_SLOT {
+        return NO_SLOT
+    }
+    bound_id[slot as usize] = 0
+    if !vgpu3dwm.layer_shm(state, slot, shm, w, h) {
+        return NO_SLOT
+    }
+    bound_id[slot as usize] = id
+    bound_shm[slot as usize] = shm
+    bound_w[slot as usize] = w
+    bound_h[slot as usize] = h
+    return slot
+}
+
+fn collect(state: u64, count: u64) -> u64 {
+    var n: u64 = 0
+    var e: u64 = 0
+    while e < count {
+        let at: u64 = e * ENTRY_QWORDS
+        let id: u64 = list[at as usize]
+        let wb: u64 = wm.by_id(state, id)
+        var sh: u64 = 0
+        if wb < wm.MAX_WIN {
+            sh = wm.win_shm(state, wb)
+        }
+        if sh != 0 {
+            let slot: u64 = bind(state, id, sh - 1, list[(at + 3) as usize], list[(at + 4) as usize])
+            if slot != NO_SLOT {
+                let skip: bool = kstate.mode_on(state, kstate.M_WMDGPUNOUP) && n == 0
+                if skip || vgpu3dwm.upload(state, slot) {
+                    items[(n * ITEM_QWORDS) as usize] = slot
+                    items[(n * ITEM_QWORDS + 1) as usize] = list[(at + 1) as usize]
+                    items[(n * ITEM_QWORDS + 2) as usize] = list[(at + 2) as usize]
+                    n = n + 1
+                }
+            }
+        }
+        e = e + 1
+    }
+    return n
+}
+
+fn frame(state: u64, me: u64, ptr: u64, count: u64) -> u64 {
+    if !vgpu3dwm.is_open() {
+        return cap.err(cap.E_UNSUPPORTED)
+    }
+    if count > MAX_LIST {
+        return cap.err(cap.E_INVALID)
+    }
+    if count != 0 && !sysuser.copy_in(state, me, (&list[0 as usize]) as u64, ptr, count * ENTRY_BYTES) {
+        return cap.err(cap.E_INVALID)
+    }
+    release_unused(state, count)
+    let n: u64 = collect(state, count)
+    if !vgpu3dwm.compose(state, (&items[0 as usize]) as u64, n) || !vgpu3dwm.sync(state) {
+        return cap.err(cap.E_INVALID)
+    }
+    return n
+}
+
+fn read(state: u64, me: u64, dst: u64, bytes: u64) -> u64 {
+    if !vgpu3dwm.is_open() {
+        return cap.err(cap.E_UNSUPPORTED)
+    }
+    var n: u64 = vgpu3dwm.target_size()
+    if bytes < n {
+        n = bytes
+    }
+    if !vgpu3dwm.read_target(state) || !sysuser.copy_out(state, me, dst, vgpu3dwm.target_buffer(), n) {
+        return cap.err(cap.E_INVALID)
+    }
+    return n
+}

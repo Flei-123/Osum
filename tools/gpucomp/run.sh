@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/qemu.sh >/dev/null 2>&1
+. tools/lib/summary.sh
+summary_begin GPUCOMP
+T=$(mktemp -d)
+XPID=""
+cleanup() { [ -n "$XPID" ] && kill "$XPID" 2>/dev/null; rm -rf "$T"; }
+trap 'cleanup; summary_guard' EXIT
+K=${GPUCOMP_KERNEL:-$T/k.mb}
+if [ -z "${GPUCOMP_KERNEL:-}" ]; then
+    bash tools/build-kernel.sh "$K" >"$T/build.log" 2>&1 || { echo "build failed"; tail -20 "$T/build.log"; exit 1; }
+fi
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+
+Xvfb -displayfd 3 -screen 0 800x600x24 -nolisten tcp 3>"$T/xdisplay" >/dev/null 2>&1 &
+XPID=$!
+i=0
+while [ ! -s "$T/xdisplay" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+XD=":$(head -n1 "$T/xdisplay")"
+[ "$XD" = ":" ] && { bad "Xvfb did not start"; summary_emit "$pass" "$fail" 1; exit 1; }
+
+run_case() {
+    local tag=$1 words=$2 device=$3 display=$4 stop=$5
+    local out=$T/$tag.txt
+    DISPLAY=$XD timeout 150 $QEMU_X86 -kernel "$K" -m 256 \
+        -append "gfx disp nocursor fbtest fbhold $words nokbd nosched noproc nofs" \
+        -serial "file:$out" -display "$display" -no-reboot \
+        -vga std -device "$device" \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 >"$T/$tag.qemu" 2>&1 &
+    local pid=$!
+    local n=0
+    while [ $n -lt 700 ]; do
+        grep -aqE "$stop" "$out" 2>/dev/null && break
+        kill -0 $pid 2>/dev/null || break
+        sleep 0.2; n=$((n+1))
+    done
+    sleep 1
+    kill $pid 2>/dev/null; wait $pid 2>/dev/null
+}
+field() { grep -a "^vgpu3d: wm $2" "$T/$1.txt" | head -n1 | sed -n "s/^vgpu3d: wm $2\([0-9]*\).*/\1/p"; }
+has() { grep -aq "^vgpu3d: wm $2" "$T/$1.txt"; }
+STOP="^vgpu3d: wm (end|no gl|no mem)"
+
+echo "== GPU compositor core: 5 windows of odd sizes (one off-screen, one moving through the left edge), 800x600 target, textured quads vs CPU row copies"
+run_case gl "wmdgpu wmdgpuprobe" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+SET=$(field gl "setup="); LAY=$(field gl "layers="); UPL=$(field gl "uploads=")
+echo "   setup=${SET:-?} layers=${LAY:-?} uploads=${UPL:-?}"
+[ "${SET:-x}" = "0" ] && ok "context, target, vertex buffer, states and shaders accepted by the host (setup 0)" || bad "setup failed at stage ${SET:-none}"
+[ "${LAY:-0}" = "5" ] && [ "${UPL:-0}" = "5" ] && ok "5 window layers created and uploaded" || bad "layers=${LAY:-?} uploads=${UPL:-?}"
+FB=$(field gl "first bad="); RD=$(field gl "read=")
+[ -z "${RD:-}" ] && ok "TRANSFER_FROM_HOST_3D read the composed target back" || bad "readback failed"
+echo "   first frame: pixels differing from the CPU reference = ${FB:-?}"
+[ "${FB:-x}" = "0" ] && ok "first full composition equals the CPU reference exactly (480000 pixels)" || bad "first composition differs (bad=${FB:-none})"
+LB=$(field gl "last bad="); LM=$(field gl "last max=")
+echo "   after 24 moving frames: bad=${LB:-?} max channel diff=${LM:-?}"
+[ "${LB:-x}" = "0" ] && ok "after 24 frames of a window moving through the screen edge the picture equals the CPU reference exactly" || bad "last frame differs (bad=${LB:-none})"
+[ "${LM:-x}" = "0" ] && ok "largest channel difference is 0 (opaque copy is bit exact)" || bad "channel difference ${LM:-none}"
+FR=$(field gl "frames=")
+[ "${FR:-0}" = "24" ] && ok "24 frames composed and synced on the host" || bad "frames=${FR:-?}"
+CPU=$(field gl "cpu cyc="); BLD=$(field gl "build cyc="); SUB=$(field gl "submit cyc="); SYN=$(field gl "synced cyc=")
+echo "   cycles per frame: cpu compose=${CPU:-?}  gpu build=${BLD:-?}  gpu submit=${SUB:-?}  gpu synced=${SYN:-?}"
+[ "${CPU:-0}" -gt 0 ] && [ "${BLD:-0}" -gt 0 ] && [ $(( ${BLD:-1} * 10 )) -lt "${CPU:-0}" ] && ok "guest CPU cost of building a GPU frame is below 1/10 of the CPU composition (offload)" || bad "no guest CPU offload (cpu=${CPU:-?} build=${BLD:-?})"
+[ "${SYN:-0}" -gt 0 ] && [ "${SYN:-0}" -lt $(( ${CPU:-0} * 20 )) ] 2>/dev/null && ok "wall time of a synced GPU frame ${SYN} cycles (host GL is software llvmpipe here, CPU composition ${CPU}) is sane" || bad "synced GPU frame implausible (synced=${SYN:-?} cpu=${CPU:-?})"
+
+echo "== control wmdgpunoup: layer 2 never uploaded -> the equality check must FAIL"
+run_case noup "wmdgpu wmdgpuprobe wmdgpunoup" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+NF=$(field noup "first bad="); NL=$(field noup "last bad=")
+echo "   first bad=${NF:-?} last bad=${NL:-?}"
+[ "${NF:-0}" -ge 50000 ] 2>/dev/null && [ "${NL:-0}" -ge 50000 ] 2>/dev/null && ok "control: a missing upload leaves ${NF} / ${NL} pixels wrong" || bad "control: noup not detected (${NF:-none} / ${NL:-none})"
+
+echo "== control wmdgpushift: every quad drawn one pixel to the right -> the equality check must FAIL"
+run_case shift "wmdgpu wmdgpuprobe wmdgpushift" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+SF=$(field shift "first bad="); SL=$(field shift "last bad=")
+echo "   first bad=${SF:-?} last bad=${SL:-?}"
+[ "${SF:-0}" -ge 100000 ] 2>/dev/null && [ "${SL:-0}" -ge 100000 ] 2>/dev/null && ok "control: a one pixel shift leaves ${SF} / ${SL} pixels wrong (the check is pixel exact)" || bad "control: shift not detected (${SF:-none} / ${SL:-none})"
+
+echo "== control 2D-only device: no virgl offered"
+run_case flat "wmdgpu wmdgpuprobe" "virtio-gpu-pci" "none" "$STOP"
+has flat "no gl" && ok "control: virtio-gpu-pci without GL: the service reports it and does nothing" || bad "control: 2D device not reported"
+has flat "setup=" && bad "control: 3D setup ran on a 2D device" || ok "control: no 3D submit on a 2D device"
+
+echo "== control default: no word, no compositor traffic"
+run_case off "" "virtio-gpu-gl-pci" "gtk,gl=on" "^vgpu: "
+sleep 2
+if ! grep -aq "^vgpu: bdf" "$T/off.txt"; then bad "control: virtio-gpu did not come up, the check proves nothing"
+elif grep -aq "^vgpu3d: wm" "$T/off.txt"; then bad "control: wm lines without the word"
+else ok "control: word absent -> no vgpu3d wm output"; fi
+
+summary_emit "$pass" "$fail" 14
