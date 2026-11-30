@@ -2,7 +2,11 @@
 import fnmatch
 import os
 import re
+import sys
 from dataclasses import dataclass
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "lib"))
+import brand  # noqa: E402
 
 FIELDS = ["id", "name", "version", "spdx", "profiles", "paths", "texts", "source", "copyright"]
 PROFILES = {"public", "personal", "store", "future"}
@@ -51,12 +55,16 @@ def parse_line(line, number):
                      split_list(row["paths"]), split_list(row["texts"]), row["source"], row["copyright"])
 
 
+def expand_brand(line):
+    return line.replace("{{PRODUCT}}", brand.PRODUKT).replace("{{KERNEL}}", brand.KERN)
+
+
 def load(root, path=REGISTRY_PATH):
     components = []
     with open(os.path.join(root, path), encoding="utf-8") as handle:
         for number, line in enumerate(handle, 1):
             if line.strip():
-                components.append(parse_line(line.rstrip("\n"), number))
+                components.append(parse_line(expand_brand(line.rstrip("\n")), number))
     return components
 
 

@@ -46,6 +46,9 @@ counter_proof() {
     printf 'key=value\n' > "$t/locale/de/messages"
     printf 'echo "/EFI/orientos"\n' >> "$t/tools/x/run.sh"
     $SCAN --root "$t" --allow "$t/allow.txt" > /dev/null 2>&1 && bad "planted lower-case slug in tools not caught" || ok "planted lower-case slug in tools caught"
+    printf 'var feed = "https://store.fleitec.com/osum"\n' > "$t/kernel/a.fi"
+    $SCAN --root "$t" --allow "$t/allow.txt" > /dev/null 2>&1 && bad "planted feed host in kernel not caught" || ok "planted feed host in kernel caught"
+    printf 'var x = 1\n' > "$t/kernel/a.fi"
     printf 'tools/x/*\torientos\tcounter-proof reason\n' > "$t/allow.txt"
     $SCAN --root "$t" --allow "$t/allow.txt" > /dev/null 2>&1 && ok "allowlisted line passes" || bad "allowlisted line still reported"
     printf 'tools/x/*\torientos\n' > "$t/allow.txt"
@@ -77,7 +80,7 @@ build_proof() {
     local out=${BRANDCHECK_OUT:-$TMPD/build}
     mkdir -p "$out"
     if [ -z "${BRANDCHECK_OUT:-}" ]; then
-        export OSUM_MARKE_PRODUKT=TestMarke OSUM_MARKE_KURZ=tmarke OSUM_MARKE_WEB=https://tmarke.example
+        export OSUM_MARKE_PRODUKT=TestMarke OSUM_MARKE_KURZ=tmarke OSUM_MARKE_WEB=https://tmarke.example OSUM_MARKE_FEED=https://feed.tmarke.example/s
         if ! IMAGE_ID=brandcheck bash tools/usbimg/build.sh "$out" > "$TMPD/build.log" 2>&1; then
             bad "image build failed: $(tail -3 "$TMPD/build.log" | tr '\n' ' ')"
             return
