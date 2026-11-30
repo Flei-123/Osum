@@ -49,6 +49,7 @@ def package_problems(root, tab):
 NOT_STORE_APPS = {
     "nedit": "internal twin of the editor",
     "linuxrt": "runtime dependency of the Linux apps",
+    "mesa-virgl": "GPU runtime of the Linux apps",
     "zip": "command line tool",
     "edit": "command line tool",
     "massren": "command line tool",
@@ -66,7 +67,7 @@ NOT_STORE_APPS = {
     "installer": "system part",
 }
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
-LINUX_RUNTIME = "linuxrt"
+LINUX_RUNTIMES = {"linuxrt", "mesa-virgl"}
 LAUNCHER_PACKAGES = {"firefox"}
 STORE_CATEGORIES = {"System", "Productivity", "Media", "Internet", "Tools", "Development"}
 
@@ -87,7 +88,7 @@ def linux_app_names(root):
     path = os.path.join(root, LINUX_APPS)
     if not os.path.isfile(path):
         return set()
-    return {r[0] for r in rows(path, "\t")} | {LINUX_RUNTIME} | LAUNCHER_PACKAGES
+    return {r[0] for r in rows(path, "\t")} | LINUX_RUNTIMES | LAUNCHER_PACKAGES
 
 
 def linux_app_problems(root):

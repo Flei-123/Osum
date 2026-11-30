@@ -7,6 +7,7 @@ import sys.sysuser
 import drv.gpu.vgpu3dwm
 import drv.gpu.vgpu3dwmdmg
 import sys.sysgpudmg
+import sync.vgpulock
 
 export { open, frame, read, stat }
 
@@ -29,7 +30,9 @@ fn open(state: u64, w: u64, h: u64) -> u64 {
     if !vgpu3dwm.usable(state) {
         return cap.err(cap.E_UNSUPPORTED)
     }
+    let held: u64 = vgpulock.enter(state)
     let rc: u64 = vgpu3dwm.open(state, w, h)
+    vgpulock.leave(state, held)
     if rc == 0 {
         sysgpudmg.set_target(w, h)
     }
@@ -194,11 +197,14 @@ fn frame(state: u64, me: u64, ptr: u64, count: u64) -> u64 {
     if count != 0 && !sysuser.copy_in(state, me, (&list[0 as usize]) as u64, ptr, count * ENTRY_BYTES) {
         return cap.err(cap.E_INVALID)
     }
+    let held: u64 = vgpulock.enter(state)
     release_unused(state, count)
     sysgpudmg.begin()
     let n: u64 = collect(state, count)
     sysgpudmg.end()
-    if !draw_frame(state, n) {
+    let drawn: bool = draw_frame(state, n)
+    vgpulock.leave(state, held)
+    if !drawn {
         sysgpudmg.mark_unprimed()
         return cap.err(cap.E_INVALID)
     }
@@ -213,7 +219,10 @@ fn read(state: u64, me: u64, dst: u64, bytes: u64) -> u64 {
     if bytes < n {
         n = bytes
     }
-    if !vgpu3dwm.read_target(state) || !sysuser.copy_out(state, me, dst, vgpu3dwm.target_buffer(), n) {
+    let held: u64 = vgpulock.enter(state)
+    let read_ok: bool = vgpu3dwm.read_target(state)
+    vgpulock.leave(state, held)
+    if !read_ok || !sysuser.copy_out(state, me, dst, vgpu3dwm.target_buffer(), n) {
         return cap.err(cap.E_INVALID)
     }
     return n

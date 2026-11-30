@@ -34,6 +34,11 @@
 #define EXEC_FENCE_FD_OUT 2u
 #define CLEAR_DWORDS 9u
 #define EXEC_FLAG_UNKNOWN 8u
+#define PATTERN_W 96u
+#define PATTERN_H 40u
+#define PATTERN_BYTES (640u * PATTERN_H)
+#define PATTERN_CLOBBER 0xA5u
+#define COLOR_MASK 0x00FFFFFFu
 
 struct drm_version { int vmaj, vmin, vpatch; size_t name_len; char *name; size_t date_len; char *date; size_t desc_len; char *desc; };
 struct vg_getparam { uint64_t param, value; };
@@ -278,20 +283,25 @@ static void render_checks(int fd)
     CHECK("vg_create_zero_size", make_res(fd, &z, 0, 64, 0x10, 16, 1, 0) != 0 && errno == EINVAL, "errno=%d", errno);
 }
 
-static int show_fb(int fd, uint32_t bo)
+static int show_fb_sized(int fd, uint32_t bo, uint32_t w, uint32_t h, uint32_t pitch)
 {
     uint32_t crtc = 0, conn = 0, enc = 0;
     struct card_res r = { .crtc = (uintptr_t)&crtc, .conn = (uintptr_t)&conn, .enc = (uintptr_t)&enc, .ncrtc = 1, .nconn = 1, .nenc = 1 };
     struct modeinfo m = {0};
     struct get_conn gc = { .modes_ptr = (uintptr_t)&m, .nmodes = 1 };
-    struct fb_cmd2 f = { .width = SIDE, .height = SIDE, .format = FB_FORMAT_XRGB8888 };
-    f.handles[0] = bo; f.pitches[0] = SIDE * 4;
+    struct fb_cmd2 f = { .width = w, .height = h, .format = FB_FORMAT_XRGB8888 };
+    f.handles[0] = bo; f.pitches[0] = pitch;
     if (ioctl(fd, IOWR(0xA0, sizeof r), &r) || !crtc || !conn) return -1;
     gc.conn_id = conn;
     if (ioctl(fd, IOWR(0xA7, sizeof gc), &gc) || gc.nmodes != 1) return -2;
     if (ioctl(fd, IOWR(0xB8, sizeof f), &f) || !f.fb_id) return -3;
     struct mode_crtc sc = { .conn_ptr = (uintptr_t)&conn, .nconn = 1, .crtc_id = crtc, .fb_id = f.fb_id, .mode_valid = 1, .mode = m };
     return ioctl(fd, IOWR(0xA2, sizeof sc), &sc) ? -4 : 0;
+}
+
+static int show_fb(int fd, uint32_t bo)
+{
+    return show_fb_sized(fd, bo, SIDE, SIDE, SIDE * 4);
 }
 
 static void scanout_checks(int fd)
@@ -309,6 +319,57 @@ static void scanout_checks(int fd)
     int shown = show_fb(fd, c.bo_handle);
     CHECK("vg_scanout_setcrtc", shown == 0, "step=%d errno=%d", shown, errno);
     printf("\nVGT_SCANOUT_RES %u\n", c.res_handle);
+}
+
+static uint32_t pattern_pixel(unsigned x, unsigned y)
+{
+    unsigned r = (x * 7u + y * 3u) & 0xFFu;
+    unsigned g = (x * 5u + y * 11u + 1u) & 0xFFu;
+    unsigned b = (x ^ (y * 13u)) & 0xFFu;
+    return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+static unsigned pattern_mismatches(const uint32_t *backing, uint32_t pitch, unsigned *first)
+{
+    unsigned bad = 0;
+    for (unsigned y = 0; y < PATTERN_H; y++)
+        for (unsigned x = 0; x < PATTERN_W; x++)
+            if ((backing[y * (pitch / 4) + x] & COLOR_MASK) != (pattern_pixel(x, y) & COLOR_MASK)) {
+                if (!bad) *first = y * PATTERN_W + x;
+                bad++;
+            }
+    return bad;
+}
+
+static void pattern_case(int fd, uint32_t pitch, const char *tag)
+{
+    struct vg_create c;
+    char label[64];
+    int rc = make_res(fd, &c, 2, 2, BIND_RENDER_SAMPLER | BIND_SCANOUT, PATTERN_W, PATTERN_H, PATTERN_BYTES);
+    uint32_t *px = rc == 0 ? map_bo(fd, c.bo_handle, PATTERN_BYTES) : NULL;
+    snprintf(label, sizeof label, "vg_pattern_%s_resource", tag);
+    CHECKC(label, px != NULL, "rc=%d errno=%d", rc, errno);
+    if (!px) return;
+    memset(px, 0, PATTERN_BYTES);
+    for (unsigned y = 0; y < PATTERN_H; y++)
+        for (unsigned x = 0; x < PATTERN_W; x++) px[y * (pitch / 4) + x] = pattern_pixel(x, y);
+    struct vg_xfer up = { .bo_handle = c.bo_handle, .w = PATTERN_W, .h = PATTERN_H, .d = 1, .stride = pitch };
+    int ru = VIO(fd, VG_TO_HOST, &up);
+    snprintf(label, sizeof label, "vg_pattern_%s_upload", tag);
+    CHECK(label, ru == 0, "rc=%d errno=%d", ru, errno);
+    memset(px, PATTERN_CLOBBER, PATTERN_BYTES);
+    int shown = show_fb_sized(fd, c.bo_handle, PATTERN_W, PATTERN_H, pitch);
+    snprintf(label, sizeof label, "vg_pattern_%s_setcrtc", tag);
+    CHECK(label, shown == 0, "step=%d errno=%d", shown, errno);
+    unsigned first = 0, bad = shown == 0 ? pattern_mismatches(px, pitch, &first) : PATTERN_W * PATTERN_H;
+    snprintf(label, sizeof label, "vg_pattern_%s_pixels_exact", tag);
+    CHECK(label, shown == 0 && bad == 0, "wrong=%u first=%u got=%08x want=%08x", bad, first, px[(first / PATTERN_W) * (pitch / 4) + first % PATTERN_W], pattern_pixel(first % PATTERN_W, first / PATTERN_W));
+}
+
+static void pattern_checks(int fd)
+{
+    pattern_case(fd, PATTERN_W * 4, "tight");
+    pattern_case(fd, 640, "padded");
 }
 
 static void reap_checks(void)
@@ -348,6 +409,7 @@ int main(void)
         struct vg_xfer dx = { .bo_handle = dh32, .w = 4, .h = 4, .d = 1, .stride = 16 };
         CHECK("vg_transfer_dumb_refused", VIO(cfd, VG_FROM_HOST, &dx) != 0 && errno == ENOENT, "errno=%d", errno);
         scanout_checks(cfd);
+        pattern_checks(cfd);
     }
     if (rfd >= 0) close(rfd);
     if (cfd >= 0) close(cfd);

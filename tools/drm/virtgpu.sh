@@ -23,6 +23,8 @@ VG_CHECKS="vg_open_render_node vg_open_card_node vg_version_name_render vg_getpa
     vg_transfer_bad_handle vg_exec_empty_refused vg_exec_fence_out_signaled vg_exec_unknown_flag_refused vg_create_zero_size
     vg_version_name_card vg_getparam_3d_card vg_getparam_query_fix_card vg_getparam_unknown_card vg_resource_create_card_node
     vg_exec_dumb_handle_refused vg_transfer_dumb_refused vg_scanout_resource vg_clear_scan_blue vg_scanout_host_ahead vg_scanout_setcrtc
+    vg_pattern_tight_resource vg_pattern_tight_upload vg_pattern_tight_setcrtc vg_pattern_tight_pixels_exact
+    vg_pattern_padded_resource vg_pattern_padded_upload vg_pattern_padded_setcrtc vg_pattern_padded_pixels_exact
     vg_closed_fd_reaps_resources"
 
 if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.mb"; ok "kernel supplied"; else
@@ -94,5 +96,8 @@ if [ -n "${KERNEL_PREV:-}" ]; then
     runvm prev "$D/prev.mb" "-vga none -device virtio-vga-gl" "gtk,gl=on"
     prev_pulls=$(scanout_pulls prev)
     [ "$prev_pulls" = 1 ] && ok "counter-proof: kernel without the scan-out pull never pulls host pixels (host trace: $prev_pulls)" || bad "counter-proof: kernel without the scan-out pull pulls (host trace: $prev_pulls)"
+    for t in vg_pattern_tight_pixels_exact vg_pattern_padded_pixels_exact; do
+        case "$(verdict prev "$t")" in *" FAIL"*) ok "counter-proof: kernel without the pull shows wrong pixels for $t" ;; *) bad "counter-proof: kernel without the pull passes $t" ;; esac
+    done
 fi
 fin

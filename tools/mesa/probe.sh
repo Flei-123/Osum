@@ -12,7 +12,7 @@ T=$(mktemp -d)
 XPID=""
 trap '[ -n "$XPID" ] && kill "$XPID" 2>/dev/null; rm -rf "$T"' EXIT
 [ -f "$PKG/files.tsv" ] || { echo "MESAPROBE: no Mesa package at $PKG (tools/mesa/build.sh)"; exit 1; }
-Xvfb -displayfd 3 -screen 0 800x600x24 -nolisten tcp 3>"$T/xdisplay" >/dev/null 2>&1 &
+Xvfb -displayfd 3 -screen 0 ${MESA_PROBE_SCREEN:-1280x1024x24} -nolisten tcp 3>"$T/xdisplay" >/dev/null 2>&1 &
 XPID=$!
 for _ in $(seq 50); do [ -s "$T/xdisplay" ] && break; sleep 0.1; done
 export DISPLAY=":$(head -n1 "$T/xdisplay")"
