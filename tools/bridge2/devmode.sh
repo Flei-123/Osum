@@ -178,6 +178,11 @@ lies|/var/jarvis/devmode-active|
 befehl|/bin/jarvisctl dev|
 schreib|/etc/jarvis/permissions.conf|$HEX_NOSERVER
 lies|/etc/jarvis/permissions.conf|
+befehl|/bin/sh -c "echo QUOTE A B C"|
+befehl|/bin/echo "two words" end|
+befehl|/bin/sh -c "cat /dev/wlock"|
+befehl|/bin/sh -c "echo unlock sda > /dev/wlock"|
+befehl|/bin/sh -c "cat /dev/wlock"|
 AUF
 SCRIPT_MAIN="jsig init;jarvisd -1 -t 60000;jarvisctl dev;ls /var/jarvis;jarvisctl log 60;exit"
 
@@ -203,6 +208,14 @@ has "$W/g-main.log.13.bin" "Dev mode: ACTIVE" "jarvisctl dev says ACTIVE through
 expect main 14 nein "writing a permissions.conf without server is refused"
 expect main 15 ok "permissions.conf can be read after the refused write"
 has "$W/g-main.log.15.bin" "servername" "the previous permissions.conf was restored (server line still there)"
+expect main 16 ok "sh -c with a quoted command line runs through the bridge"
+has "$W/g-main.log.16.bin" "QUOTE A B C" "the quoted words reached sh as ONE argument"
+expect main 17 ok "double quotes keep a word with a space together"
+has "$W/g-main.log.17.bin" "two words end" "quotes are removed before exec"
+expect main 18 ok "bridge job reads /dev/wlock through sh"
+expect main 19 ok "bridge job writes /dev/wlock through sh (the ota unlock path)"
+expect main 20 ok "wlock status after the write"
+has "$W/g-main.log.19.bin" "ende 0" "write to /dev/wlock exit code 0"
 has "$F" "Dev mode: ACTIVE" "device side: jarvisctl dev shows ACTIVE"
 has "$F" "devmode-active" "marker file exists in /var/jarvis"
 has "$F" "ok-dev" "audit log labels allowed jobs ok-dev"
@@ -220,6 +233,8 @@ expect plain 1 nein "outside the read list is refused again"
 expect plain 5 nein "outside the write list is refused again"
 expect plain 8 nein "ls outside command_allowed is refused again"
 expect plain 10 nein "cat outside command_allowed is refused again"
+expect plain 16 nein "sh -c is refused again without devmode"
+expect plain 19 nein "writing /dev/wlock through sh is refused again without devmode"
 expect plain 13 ok "jarvisctl is allowed in this config"
 has "$W/g-plain.log.13.bin" "not enabled" "jarvisctl dev says: not enabled in permissions.conf"
 hasnt "$F" "ok-dev" "no ok-dev labels without devmode"

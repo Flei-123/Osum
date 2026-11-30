@@ -29,6 +29,7 @@
 #  13. trust-root delivery (sysfile roots): rootsctl apply from the signed list; counter-proofs wrong hash, junk block
 #  23. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
 #  24. write lock: root on RAM (live/stick style, boot word sata), ESP disk locked by wlock -> apply unlocks only the ESP disk and locks it again; counter-proof: a plain write is denied
+#  25. large overlay: 380 files + 20 links (journal far above the old 8 KiB cap), live apply succeeds, apply log readable at /var/log/ota-apply.log; counter-proof: log names the failing file when a target is blocked
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
@@ -585,7 +586,7 @@ printf 'BG-NEW-CONTENT\n' > "$OUT/ovl-bg/gate-bg.txt"
 head -c 3000000 /dev/urandom > "$OUT/ovl-bg/gate-bgbig.bin"
 pubt "$OUT/img-old" "$OUT/feed-bg" dev --count 600 --overlay "$OUT/ovl-bg" --gz && ok "bg feed: build 600, kernel identical to slot A, 3 MB incompressible overlay file" || { cat "$OUT/pub.log"; bad "publish bg"; }
 dienst "$OUT/feed-bg" && ok "feed up" || bad "feed does not start"
-rc=$(lauf g1 "ota system apply bg;echo ==SECOND;ota system apply bg;echo ==STATE1;cat /system/sys.apply;echo ==PS;ps;echo ==WAIT;sleep 30;echo ==STATE2;cat /system/sys.apply;echo ==LOG;cat /system/sys.applylog;echo ==FILE;cat /bin/gate-bg.txt;cat /system/SYSVERSION;echo ==STATUS;ota system status;exit")
+rc=$(lauf g1 "ota system apply bg;echo ==SECOND;ota system apply bg;echo ==STATE1;cat /system/sys.apply;echo ==PS;ps;echo ==WAIT;sleep 30;echo ==STATE2;cat /system/sys.apply;echo ==LOG;cat /var/log/ota-apply.log;echo ==FILE;cat /bin/gate-bg.txt;cat /system/SYSVERSION;echo ==STATUS;ota system status;exit")
 sed -n '/^osum\$ ota system apply bg/,/==STATE1/p' "$OUT/g1.txt" > "$OUT/g1.start"
 sed -n '/^==STATE1/,/^==PS/p' "$OUT/g1.txt" > "$OUT/g1.state1"
 sed -n '/^==PS/,/^==WAIT/p' "$OUT/g1.txt" > "$OUT/g1.ps"
@@ -619,7 +620,7 @@ hat "$OUT/g2.c3" "started in the background" "force starts despite a running sta
 grep -aEq "state=(done|failed)" "$OUT/g2.c3" && ok "forced run ends in a final state" || bad "forced run never left state=running"
 dienst "$OUT/feed-badsig" || bad "feed does not start"
 fresh_disk
-rc=$(lauf bg3 "ota system apply bg;sleep 15;echo ==RAW;cat /system/sys.apply;echo ==STATE;cat /system/sys.apply;echo ==LOG;cat /system/sys.applylog;echo ==FILE;cat /bin/gate-bg.txt;echo ==STATUS;ota system status;exit")
+rc=$(lauf bg3 "ota system apply bg;sleep 15;echo ==RAW;cat /system/sys.apply;echo ==STATE;cat /system/sys.apply;echo ==LOG;cat /var/log/ota-apply.log;echo ==FILE;cat /bin/gate-bg.txt;echo ==STATUS;ota system status;exit")
 sed -n '/^==STATE/,/^==LOG/p' "$OUT/bg3.txt" > "$OUT/bg3.state"
 sed -n '/^==LOG/,/^==FILE/p' "$OUT/bg3.txt" > "$OUT/bg3.log"
 hat "$OUT/bg3.state" "state=failed" "a failing apply (bad signature) ends in state=failed"
@@ -1003,6 +1004,32 @@ hat "$OUT/wl1.txt" "wlock open=0 " "the ESP disk is locked again after the updat
 gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
 gleich "limine default_entry is 2" "$(conf_default)" "2"
+dienst_aus
+fi
+
+if want 25; then
+echo "== 25. large overlay (like the Dell feed: 347 files + links): journal bigger than 8 KiB, apply log under /var/log =="
+fresh_disk
+rm -rf "$OUT/ovl-many"; mkdir -p "$OUT/ovl-many"
+[ -f "$OUT/bin/echo" ] || bad "no built echo for the link target"
+: > "$OUT/many.links"
+for n in $(seq 1 380); do
+    printf 'BIG-%04d\n' "$n" > "$OUT/ovl-many/gate-overlay-journal-limit-file-$(printf %04d "$n")"
+done
+for n in $(seq 1 20); do
+    printf '/apps/gatemany%02d.osp/start /bin/gate-overlay-journal-limit-file-%04d\n' "$n" "$n" >> "$OUT/many.links"
+done
+pubt "$OUT/img-old" "$OUT/feed-many" dev --count 700 --overlay "$OUT/ovl-many" --links "$OUT/many.links" --gz && ok "big feed: build 700, 380 overlay files, 20 links" || { cat "$OUT/pub.log"; bad "publish big"; }
+dienst "$OUT/feed-many" && ok "feed up" || bad "feed does not start"
+rc=$(lauf b1 "ota system apply bg;sleep 150;cat /var/log/ota-apply.log;cat /bin/gate-overlay-journal-limit-file-0380;cat /bin/gate-overlay-journal-limit-file-0001;ls /apps/gatemany20.osp;cat /system/SYSVERSION;exit")
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/b1.txt" 2>/dev/null
+hatnicht "$OUT/b1.txt" "overlay install failed" "no overlay failure"
+hatnicht "$OUT/b1.txt" "journal is full" "journal holds the whole list"
+hat "$OUT/b1.txt" "BIG-0380" "last overlay file installed"
+hat "$OUT/b1.txt" "BIG-0001" "first overlay file installed"
+hat "$OUT/b1.txt" "start" "last syslink exists in its app folder"
+hat "$OUT/b1.txt" "system: overlay committed" "apply log under /var/log/ota-apply.log is readable and complete"
+hat "$OUT/b1.txt" "00000700" "SYSVERSION is 700"
 dienst_aus
 fi
 

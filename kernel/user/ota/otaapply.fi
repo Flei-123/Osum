@@ -19,6 +19,7 @@ import ota.otatrial
 import ota.kpublish
 import ota.espspace
 import libc.regio
+import libc.errno
 
 static mut S_USE1: [u8; 26] = "ota search | show | apply\0"
 
@@ -423,7 +424,9 @@ static mut E_SU_WHY_BPOS: [u8; 32] = "entry B is not the second entry\0"
 
 static mut P_SU_AST: [u8; 18] = "/system/sys.apply\0"
 
-static mut P_SU_ALOG: [u8; 21] = "/system/sys.applylog\0"
+static mut P_SU_ALOG: [u8; 23] = "/var/log/ota-apply.log\0"
+
+static mut P_SU_LOGDIR: [u8; 9] = "/var/log\0"
 
 static mut W_SU_BG: [u8; 3] = "bg\0"
 
@@ -503,7 +506,18 @@ static mut S_SU_OVLDROP: [u8; 26] = "system: overlay committed\0"
 
 static mut W_SU_TAB: [u8; 2] = "\t\0"
 
-static mut OVLJ: [u8; 8192] = [0 as u8; 8192]
+const OVLJ_CAP: u64 = 65536
+const OVLJ_LIMIT: u64 = 65000
+const OVLJ_LINK_ROOM: u64 = 140
+const ALOG_MODE: u64 = 420
+
+static mut OVLJ: [u8; 65536] = [0 as u8; 65536]
+
+static mut E_SU_OVLJ: [u8; 36] = "ota: overlay journal is full, size \0"
+
+static mut E_SU_OVLSTEP: [u8; 30] = "ota: overlay swap failed for \0"
+
+static mut E_SU_OVLERRNO: [u8; 9] = ", error \0"
 
 static mut P_AL_APPS: [u8; 7] = "/apps/\0"
 
@@ -1232,13 +1246,31 @@ fn su_ovl_stage() -> bool {
     return good
 }
 
+fn su_ovl_journal_full(j: u64) {
+    var b: [u8; 24] = [0 as u8; 24]
+    otacmd.num_at((&b[0 as usize]) as u64, otacmd.len(j))
+    otacmd.err((&E_SU_OVLJ[0 as usize]) as u64, (&b[0 as usize]) as u64)
+}
+
+fn su_ovl_step_failed(name: u64, r: u64) {
+    var b: [u8; 24] = [0 as u8; 24]
+    otacmd.num_at((&b[0 as usize]) as u64, errno.negated(r))
+    ulib.eput((&E_SU_OVLSTEP[0 as usize]) as u64)
+    ulib.eput(name)
+    ulib.eput((&E_SU_OVLERRNO[0 as usize]) as u64)
+    ulib.eput((&b[0 as usize]) as u64)
+    var nl: [u8; 2] = "\n\0"
+    ulib.eput((&nl[0 as usize]) as u64)
+}
+
 // Journal: "<1|0><name>\n" per file (1 = a /bin file with that name exists now).
 fn su_ovl_journal() -> bool {
     let j: u64 = (&OVLJ[0 as usize]) as u64
     regio.write8(j, 0)
     var k: u64 = 0
     while su_ovl_line(k) != 0 {
-        if otacmd.len(j) + otacmd.len((&SU_ONAME[0 as usize]) as u64) + 3 > 7900 {
+        if otacmd.len(j) + otacmd.len((&SU_ONAME[0 as usize]) as u64) + 3 > OVLJ_LIMIT {
+            su_ovl_journal_full(j)
             return false
         }
         su_dest((&SU_PC[0 as usize]) as u64, (&SU_ONAME[0 as usize]) as u64)
@@ -1253,7 +1285,8 @@ fn su_ovl_journal() -> bool {
     }
     var lk: u64 = 0
     while su_link_line(lk) != 0 {
-        if otacmd.len(j) + 140 > 7900 {
+        if otacmd.len(j) + OVLJ_LINK_ROOM > OVLJ_LIMIT {
+            su_ovl_journal_full(j)
             return false
         }
         var d2: [u8; 2] = "N\0"
@@ -1273,7 +1306,7 @@ fn su_ovl_journal() -> bool {
 // Walk the journal. op 1 = swap in, 2 = restore, 3 = drop the backups. false = a step failed.
 fn su_ovl_each(op: u64) -> bool {
     let j: u64 = (&OVLJ[0 as usize]) as u64
-    let n: u64 = otacmd.file_read((&P_SU_OVL[0 as usize]) as u64, j, 8000)
+    let n: u64 = otacmd.file_read((&P_SU_OVL[0 as usize]) as u64, j, OVLJ_CAP - 1)
     if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
         return true
     }
@@ -1329,12 +1362,18 @@ fn su_ovl_each(op: u64) -> bool {
                 su_mkparents(pc)
                 if had == 49 {
                     otacmd.remove(pb)
-                    if ulib.bad(ulib.sys(ulib.SYS_RENAME, pc, pb, 0)) {
+                    let r1: u64 = ulib.sys(ulib.SYS_RENAME, pc, pb, 0)
+                    if ulib.bad(r1) {
+                        su_ovl_step_failed(pc, r1)
                         good = false
                     }
                 }
-                if good && ulib.bad(ulib.sys(ulib.SYS_RENAME, pa, pc, 0)) {
-                    good = false
+                if good {
+                    let r2: u64 = ulib.sys(ulib.SYS_RENAME, pa, pc, 0)
+                    if ulib.bad(r2) {
+                        su_ovl_step_failed(pc, r2)
+                        good = false
+                    }
                 }
             } else if op == 2 {
                 if had == 49 {
@@ -2012,9 +2051,12 @@ fn cmd_sys_detached(restart: bool, force: bool) -> u64 {
         return 0
     }
     su_astate_write_pid()
+    ulib.sys(ulib.SYS_MKDIR, (&P_SU_LOGDIR[0 as usize]) as u64, 0, 0)
+    otacmd.remove((&P_SU_ALOG[0 as usize]) as u64)
     let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_SU_ALOG[0 as usize]) as u64, ulib.O_MAKE, 0)
     ulib.sys(ulib.SYS_CLOSE, 0, 0, 0)
     if !ulib.bad(fd) {
+        ulib.sys(SYS_CHMOD, (&P_SU_ALOG[0 as usize]) as u64, ALOG_MODE, 0)
         ulib.sys(ulib.SYS_DUP2, fd, 1, 0)
         ulib.sys(ulib.SYS_DUP2, fd, 2, 0)
         ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)

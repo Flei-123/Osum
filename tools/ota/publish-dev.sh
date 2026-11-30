@@ -19,8 +19,9 @@ done
 DEVICE_BASES_FILE=tools/ota/device-bases.txt
 export HP_BASE=${HP_BASE:-$(grep -v '^$' "$DEVICE_BASES_FILE" | tr '\n' ' ')}
 export HP_REF=${HP_REF:-origin/main}
-export HP_SKIP_EXTRAS="/etc/jarvis/permissions.conf ${HP_SKIP_EXTRAS:-}"
-unset FEED_ROOT HP_DEV
+export HP_SKIP_EXTRAS=${HP_SKIP_EXTRAS:-}
+unset FEED_ROOT
+export HP_DEV=1
 export HEAVY_TIMELIMIT=${HEAVY_TIMELIMIT:-90}
 FEED_URL=${FEED_URL:-$BRAND_FEED}
 MIN_BASE_PROGRAMS=100
