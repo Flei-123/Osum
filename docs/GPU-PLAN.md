@@ -92,8 +92,28 @@ Existing items reused, not duplicated: r3 umbrella; r27/r433/r612/r805 = prerequ
 |---|---|---|
 | S1b-1 compositor core in the kernel (word `wmdgpu`, default off) | **done** | `tools/gpucomp/run.sh` 14/0 **[measured]**: 5 window layers of odd sizes (one clipped, one moved through the left edge), 800x600, 480000 pixels GPU == CPU row copy, 0 differ, max channel diff 0; counter-proofs `wmdgpunoup`, `wmdgpushift`, 2D device, no word |
 | S1b-2 wmd observer on the live desktop (`wigapp=/bin/wmd,gpu=1`) | **done** | `tools/gpucomp/desktop.sh`: syscalls `CP_GPU_OPEN/FRAME/READ/STAT` (root, `WM_COMP`), shared window buffers attached as scatter-list backing, GPU picture == wmd software composition on the judged client interiors (opaque pixels below the caption band): 0 differ over 70 cycles, 17.3 M pixels judged, largest area 459136 px (file manager open); controls noup 780804 and shift 1130181 differing pixels, no word: `CP_GPU_OPEN` refused |
-| S1b-3 present through the GPU, alpha, chrome, damage upload, async fences | open | roadmap r932 |
+| S1b-3a damage-driven upload (boxes instead of whole layers) | **done** | `tools/gpucomp/run.sh` 20/0 **[measured]**: two odd-sized repainted rectangles uploaded as boxes (offset + stride) == CPU reference, 0 differ; word `wmdgpunodmg` leaves 4714 pixels stale; `desktop.sh` section 1: 0 differ over 17.8 M judged pixels, uploads sent 3.7 % of the bytes a per-frame full upload would send; baseline word `wmdgpufull` (old behaviour) also exact |
+| S1b-3b alpha blend of window layers | **done** (boot probe) | probe phase `alpha`: ramp 0..254 over 120000 pixels == CPU blend, max channel diff 1 (tolerance 2); the same layer drawn with the copy state leaves 91053 pixels wrong. Live desktop never sets the flag yet (r935 note) |
+| S1b-3c compose only the damaged area, S1b-3d present through scan-out + async fence, S1b-3e chrome/shadow as textures | open | roadmap r936, r937, r938 (r932 stays the umbrella) |
 
 Measured (QEMU KVM, host GL = llvmpipe, 1 vCPU), TSC cycles per frame: wmd row copy (`fui.comp.copy_row`) 525-590 k; GPU command build in the guest 22-24 k (**~22-26x less guest CPU**); GPU submit round trip 331-443 k; GPU frame complete on the host (synced) 2.0-2.3 M, i.e. **slower than the CPU copy in wall time** because the host renders in software and the readback syncs; live desktop: `CP_GPU_FRAME` incl. full upload of 2 layers and sync median 13.1 M cycles vs wmd CPU compose 1090 us. A real GPU host is needed for a wall-time verdict.
 
 Limits found: (1) only opaque copy; client pixels with alpha != 255 are blended by the kernel, so judged pixels are restricted to alpha 255; chrome, shadows and the caption strip stay CPU in wmd. (2) wmd's CPU observer compares against `/dev/fb`; with a virtio-gpu scanout this oracle was red for chrome windows (not caused by `wmdgpu`), therefore the GPU judge compares against wmd's own software composition `sb`. (3) The command buffer holds 254 backing runs, a window buffer with more physical runs is refused (`ST_FAILS`).
+
+## 8. Damage-driven upload and alpha (30.11.2026, worker gpu-compositor-2)
+
+How it works: clients tell the window manager what they drew (`WM_DAMAGE` rectangle, `WM_FLUSH` whole window). `wmcpath.damage_rect` and `wmcpath.flush_win` note this per window index in `vgpu3dwmdmg` (union rectangle or "full", all under the `L_GUI` lock of `sys_wm`, so no atomics). `CP_GPU_FRAME` calls `sysgpu.refresh` per listed layer: a freshly bound layer is uploaded whole, otherwise only the noted box goes through `TRANSFER_TO_HOST_3D` (`vgpu3dwmres.transfer_box`: box x/y/w/h, offset = (y * width + x) * 4, stride = width * 4). A window that only moves is not content damage (`move_win` calls `damage_win`, which is not hooked): zero upload while dragging.
+
+Measured (QEMU KVM, host GL = llvmpipe, 1 vCPU):
+
+| Quantity | Value |
+|---|---|
+| Boot probe: bytes of two box uploads vs two full layers | 18856 of 705148 (2.7 %) |
+| Boot probe: cycles of the two box uploads vs the two full uploads | 370700 vs 3242712 (8.7x less) |
+| Live desktop, 70 cycles: bytes sent vs full layers every frame | 15.8 M of 430.7 M (3.7 %, 76 uploads; first run 15.8 M of 426.4 M) |
+| Live desktop: `CP_GPU_FRAME` median incl. host sync, damage-driven vs `wmdgpufull` | 4.3 M vs 13.8 M cycles (3.2x faster); first run 4.6 M vs 18.3 M (4.0x); host is llvmpipe, runs share the server |
+| Live desktop: all upload cycles over the 70 cycles | 75 M vs 707 M (first run 69 M vs 1033 M) |
+| Judge (GPU == wmd software composition, opaque client interiors) | 0 differ in all four positive runs (17.8-19.1 M pixels each) |
+| Controls | `wmdgpunodmg`: 14759 / 15289 stale pixels; `wmdgpunoup` 780748; `wmdgpushift` 1579727 |
+
+Pitfalls for the next worker: (1) a content writer that neither calls `damage_rect` nor `flush_win` leaves the GPU layer stale (kernel `fill`/`text` need the app's `WM_FLUSH`; kernel-drawn terminal windows are not shm layers). The judge catches this only while the scripted desktop changes the pixels, so new window kinds need a desktop run. (2) `ITEM_ALPHA` is bit 32 of the slot word of a compose item; the slot mask is 32 bits. (3) `vgpu3dwmtest` now only holds the fixtures and the scene phase; the damage and alpha phases live in `vgpu3dwmdmgtest`, the entry point in `vgpu3dwmprobe` (no import cycle). (4) `desktop.sh` takes `GPUCOMPDESK_SECTIONS="gl nodmg ..."` to run sections in parallel heavy jobs.
