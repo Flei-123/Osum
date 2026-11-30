@@ -1,0 +1,208 @@
+profile kernel
+
+import libc.regio
+
+export {
+    LAYER_COUNT, TARGET_W, TARGET_H, TARGET_BYTES, LOG2_TARGET_W, LOG2_TARGET_H, TABLE_BYTES, LAYER_MOVING, MOVE_STEP,
+    E_BUF, E_X, E_Y, E_W, E_H, E_BLEND,
+    get, put, define_layers, layer_bytes, paint_layer, compose_rect, reset_motion,
+    max_diff, count_bad, min_of, max_of
+}
+
+const LAYER_COUNT: u64 = 4
+const TARGET_W: u64 = 512
+const TARGET_H: u64 = 256
+const TARGET_BYTES: u64 = 524288
+const LOG2_TARGET_W: u64 = 9
+const LOG2_TARGET_H: u64 = 8
+const ENTRY_BYTES: u64 = 48
+const TABLE_BYTES: u64 = 192
+const LAYER_MOVING: u64 = 2
+const MOVE_STEP: u64 = 4
+const MOVING_BASE_X: u64 = 160
+
+const E_BUF: u64 = 0
+const E_X: u64 = 8
+const E_Y: u64 = 16
+const E_W: u64 = 24
+const E_H: u64 = 32
+const E_BLEND: u64 = 40
+
+const ALPHA_OPAQUE: u64 = 255
+const ALPHA_MOVING: u64 = 160
+const CHANNEL_MASK: u64 = 0xFF
+const ROUND_HALF: u64 = 128
+
+fn min_of(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn max_of(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn entry(table: u64, i: u64) -> u64 {
+    return table + i * ENTRY_BYTES
+}
+
+fn get(table: u64, i: u64, field: u64) -> u64 {
+    return regio.read64_at(entry(table, i), field)
+}
+
+fn put(table: u64, i: u64, field: u64, v: u64) {
+    regio.write64_at(entry(table, i), field, v)
+}
+
+fn define_layer(table: u64, i: u64, x: u64, y: u64, w: u64, h: u64, blend: u64) {
+    put(table, i, E_X, x)
+    put(table, i, E_Y, y)
+    put(table, i, E_W, w)
+    put(table, i, E_H, h)
+    put(table, i, E_BLEND, blend)
+}
+
+fn define_layers(table: u64) {
+    regio.zero(table, TABLE_BYTES)
+    define_layer(table, 0, 0, 0, 512, 256, 0)
+    define_layer(table, 1, 32, 32, 256, 128, 0)
+    define_layer(table, 2, MOVING_BASE_X, 96, 256, 128, 1)
+    define_layer(table, 3, 304, 160, 128, 64, 1)
+}
+
+fn reset_motion(table: u64) {
+    put(table, LAYER_MOVING, E_X, MOVING_BASE_X)
+}
+
+fn layer_bytes(table: u64, i: u64) -> u64 {
+    return get(table, i, E_W) * get(table, i, E_H) * 4
+}
+
+fn layer_alpha(i: u64, x: u64, w: u64) -> u64 {
+    if i == LAYER_MOVING {
+        return ALPHA_MOVING
+    }
+    if i == 3 {
+        return (x * 255) / w
+    }
+    return ALPHA_OPAQUE
+}
+
+fn layer_pixel(i: u64, x: u64, y: u64, w: u64, h: u64) -> u64 {
+    let b: u64 = (x * 255) / w
+    let g: u64 = (y * 255) / h
+    let r: u64 = (i * 70 + 30) & CHANNEL_MASK
+    return (layer_alpha(i, x, w) << 24) | (r << 16) | (g << 8) | b
+}
+
+fn paint_layer(table: u64, i: u64) {
+    let buf: u64 = get(table, i, E_BUF)
+    let w: u64 = get(table, i, E_W)
+    let h: u64 = get(table, i, E_H)
+    var y: u64 = 0
+    while y < h {
+        var x: u64 = 0
+        while x < w {
+            regio.write32_at(buf, (y * w + x) * 4, layer_pixel(i, x, y, w, h))
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn blend_channel(s: u64, d: u64, a: u64) -> u64 {
+    let t: u64 = s * a + d * (ALPHA_OPAQUE - a) + ROUND_HALF
+    return (t + (t >> 8)) >> 8
+}
+
+fn blend_pixel(s: u64, d: u64) -> u64 {
+    let a: u64 = s >> 24
+    let b: u64 = blend_channel(s & CHANNEL_MASK, d & CHANNEL_MASK, a)
+    let g: u64 = blend_channel((s >> 8) & CHANNEL_MASK, (d >> 8) & CHANNEL_MASK, a)
+    let r: u64 = blend_channel((s >> 16) & CHANNEL_MASK, (d >> 16) & CHANNEL_MASK, a)
+    return 0xFF000000 | (r << 16) | (g << 8) | b
+}
+
+fn compose_layer(target: u64, table: u64, i: u64, rx0: u64, ry0: u64, rx1: u64, ry1: u64) {
+    let lx: u64 = get(table, i, E_X)
+    let ly: u64 = get(table, i, E_Y)
+    let lw: u64 = get(table, i, E_W)
+    let lh: u64 = get(table, i, E_H)
+    let x0: u64 = max_of(rx0, lx)
+    let y0: u64 = max_of(ry0, ly)
+    let x1: u64 = min_of(rx1, lx + lw)
+    let y1: u64 = min_of(ry1, ly + lh)
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
+    let buf: u64 = get(table, i, E_BUF)
+    let blend: u64 = get(table, i, E_BLEND)
+    var y: u64 = y0
+    while y < y1 {
+        if blend == 0 {
+            regio.copy(target + (y * TARGET_W + x0) * 4, buf + ((y - ly) * lw + (x0 - lx)) * 4, (x1 - x0) * 4)
+        } else {
+            blend_row(target, buf, x0, x1, y, lx, ly, lw)
+        }
+        y = y + 1
+    }
+}
+
+fn blend_row(target: u64, buf: u64, x0: u64, x1: u64, y: u64, lx: u64, ly: u64, lw: u64) {
+    var x: u64 = x0
+    while x < x1 {
+        let s: u64 = regio.read32_at(buf, ((y - ly) * lw + (x - lx)) * 4)
+        let off: u64 = (y * TARGET_W + x) * 4
+        regio.write32_at(target, off, blend_pixel(s, regio.read32_at(target, off)))
+        x = x + 1
+    }
+}
+
+fn compose_rect(target: u64, table: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    var i: u64 = 0
+    while i < LAYER_COUNT {
+        compose_layer(target, table, i, x0, y0, x1, y1)
+        i = i + 1
+    }
+}
+
+fn channel_diff(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}
+
+fn pixel_diff(a: u64, b: u64) -> u64 {
+    let db: u64 = channel_diff(a & CHANNEL_MASK, b & CHANNEL_MASK)
+    let dg: u64 = channel_diff((a >> 8) & CHANNEL_MASK, (b >> 8) & CHANNEL_MASK)
+    let dr: u64 = channel_diff((a >> 16) & CHANNEL_MASK, (b >> 16) & CHANNEL_MASK)
+    return max_of(db, max_of(dg, dr))
+}
+
+fn max_diff(a: u64, b: u64, pixels: u64) -> u64 {
+    var worst: u64 = 0
+    var i: u64 = 0
+    while i < pixels {
+        worst = max_of(worst, pixel_diff(regio.read32_at(a, i * 4), regio.read32_at(b, i * 4)))
+        i = i + 1
+    }
+    return worst
+}
+
+fn count_bad(a: u64, b: u64, pixels: u64, tolerance: u64) -> u64 {
+    var bad: u64 = 0
+    var i: u64 = 0
+    while i < pixels {
+        if pixel_diff(regio.read32_at(a, i * 4), regio.read32_at(b, i * 4)) > tolerance {
+            bad = bad + 1
+        }
+        i = i + 1
+    }
+    return bad
+}
