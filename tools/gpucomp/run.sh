@@ -76,6 +76,14 @@ echo "   alpha layer (ramp 0..254 over 120000 pixels): bad=${AB:-?} max channel 
 [ "${AB:-x}" = "0" ] && [ "${AM:-9}" -le 2 ] && ok "a layer with per-pixel alpha drawn with the alpha blend state equals the CPU blend within 2 per channel" || bad "alpha blend differs (bad=${AB:-none} max=${AM:-none})"
 [ "${AO:-0}" -ge 50000 ] 2>/dev/null && ok "control: the same layer drawn with the copy state leaves ${AO} pixels wrong" || bad "control: alpha flag not needed? (${AO:-none})"
 
+CB=$(field gl "clip bad="); CP=$(field gl "clip px="); CF=$(field gl "clip full px="); CC=$(field gl "clip synced cyc="); CFC=$(field gl "clip full synced cyc="); CFR=$(field gl "clip frames="); CFB=$(field gl "clip fallback=")
+echo "   damage-limited compose: bad=${CB:-?} pixels box=${CP:-?} full=${CF:-?} synced cycles box=${CC:-?} full=${CFC:-?} box frames=${CFR:-?} fallbacks=${CFB:-?}"
+[ "${CB:-x}" = "0" ] && ok "composing only the two repainted rectangles equals the CPU reference of the whole frame exactly" || bad "box compose differs (bad=${CB:-none})"
+[ "${CP:-0}" -gt 0 ] && [ $(( ${CP:-0} * 20 )) -lt "${CF:-0}" ] && ok "only ${CP} pixels were composed instead of ${CF} (below 1/20)" || bad "composed pixels not below 1/20 (${CP:-?} of ${CF:-?})"
+[ "${CC:-0}" -gt 0 ] && [ "${CC:-0}" -lt "${CFC:-0}" ] && ok "the two box frames finished on the host in ${CC} cycles, the full frame in ${CFC}" || bad "box frames not faster (${CC:-?} vs ${CFC:-?})"
+[ "${CFR:-0}" = "2" ] && ok "two box frames composed without a clear (an opaque layer covers each box)" || bad "box frames=${CFR:-?}"
+[ "${CFB:-x}" = "1" ] && ok "a box that no opaque layer covers falls back to the full composition (1 fallback)" || bad "fallbacks=${CFB:-?}"
+
 echo "== control wmdgpunoup: layer 2 never uploaded -> the equality check must FAIL"
 run_case noup "wmdgpu wmdgpuprobe wmdgpunoup" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
 NF=$(field noup "first bad="); NL=$(field noup "last bad=")
@@ -94,6 +102,19 @@ SF=$(field shift "first bad="); SL=$(field shift "last bad=")
 echo "   first bad=${SF:-?} last bad=${SL:-?}"
 [ "${SF:-0}" -ge 100000 ] 2>/dev/null && [ "${SL:-0}" -ge 100000 ] 2>/dev/null && ok "control: a one pixel shift leaves ${SF} / ${SL} pixels wrong (the check is pixel exact)" || bad "control: shift not detected (${SF:-none} / ${SL:-none})"
 
+echo "== control wmdgpuclipbad: the damage box is two pixels too small -> the equality check must FAIL"
+run_case clipbad "wmdgpu wmdgpuprobe wmdgpuclipbad" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+XB=$(field clipbad "clip bad=")
+echo "   clip bad=${XB:-?}"
+[ "${XB:-0}" -ge 100 ] 2>/dev/null && ok "control: a box two pixels short leaves ${XB} stale pixels" || bad "control: clipbad not detected (${XB:-none})"
+
+echo "== control wmdgpunoclip: every box becomes a full composition (the behaviour before r936)"
+run_case noclip "wmdgpu wmdgpuprobe wmdgpunoclip" "virtio-gpu-gl-pci" "gtk,gl=on" "$STOP"
+NB=$(field noclip "clip bad="); NP=$(field noclip "clip px="); NF2=$(field noclip "clip full px="); NR=$(field noclip "clip frames=")
+echo "   clip bad=${NB:-?} px=${NP:-?} full px=${NF2:-?} box frames=${NR:-?}"
+[ "${NB:-x}" = "0" ] && [ "${NR:-x}" = "0" ] && ok "control: without clipping the picture is exact but no box frame is composed" || bad "control: noclip bad=${NB:-?} box frames=${NR:-?}"
+[ "${NP:-0}" -ge "${NF2:-1}" ] 2>/dev/null && [ "${NF2:-0}" -gt 0 ] && ok "control: without clipping ${NP} pixels are composed (a full frame is ${NF2})" || bad "control: noclip composes only ${NP:-?} pixels"
+
 echo "== control 2D-only device: no virgl offered"
 run_case flat "wmdgpu wmdgpuprobe" "virtio-gpu-pci" "none" "$STOP"
 has flat "no gl" && ok "control: virtio-gpu-pci without GL: the service reports it and does nothing" || bad "control: 2D device not reported"
@@ -106,4 +127,4 @@ if ! grep -aq "^vgpu: bdf" "$T/off.txt"; then bad "control: virtio-gpu did not c
 elif grep -aq "^vgpu3d: wm" "$T/off.txt"; then bad "control: wm lines without the word"
 else ok "control: word absent -> no vgpu3d wm output"; fi
 
-summary_emit "$pass" "$fail" 20
+summary_emit "$pass" "$fail" 28

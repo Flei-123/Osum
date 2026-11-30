@@ -1,0 +1,194 @@
+profile kernel
+
+export { set_target, begin, content, layer, end, needs_full, mark_primed, mark_unprimed, box_count, box_at }
+
+const MAX_BOXES: u64 = 8
+const MAX_SLOTS: u64 = 24
+const BOX_FIELDS: u64 = 4
+const AT_X0: u64 = 0
+const AT_Y0: u64 = 1
+const AT_X1: u64 = 2
+const AT_Y1: u64 = 3
+
+static mut target_w: u64 = 0
+static mut target_h: u64 = 0
+static mut primed: bool = false
+static mut everything: bool = false
+static mut boxes: [u64; 32] = [0; 32]
+static mut box_n: u64 = 0
+static mut seen: [u64; 24] = [0; 24]
+static mut last_on: [u64; 24] = [0; 24]
+static mut last_x: [u64; 24] = [0; 24]
+static mut last_y: [u64; 24] = [0; 24]
+static mut last_w: [u64; 24] = [0; 24]
+static mut last_h: [u64; 24] = [0; 24]
+static mut next_x: [u64; 24] = [0; 24]
+static mut next_y: [u64; 24] = [0; 24]
+static mut next_w: [u64; 24] = [0; 24]
+static mut next_h: [u64; 24] = [0; 24]
+static mut last_order: [u64; 24] = [0; 24]
+static mut next_order: [u64; 24] = [0; 24]
+static mut last_count: u64 = 0
+static mut next_count: u64 = 0
+
+fn set_target(w: u64, h: u64) {
+    target_w = w
+    target_h = h
+}
+
+fn needs_full() -> bool {
+    return everything || !primed
+}
+
+fn mark_primed() {
+    primed = true
+}
+
+fn mark_unprimed() {
+    primed = false
+}
+
+fn box_count() -> u64 {
+    return box_n
+}
+
+fn box_at(i: u64, field: u64) -> u64 {
+    return boxes[(i * BOX_FIELDS + field) as usize]
+}
+
+fn begin() {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        seen[s as usize] = 0
+        s = s + 1
+    }
+    box_n = 0
+    everything = false
+    next_count = 0
+}
+
+fn overlaps(i: u64, x0: u64, y0: u64, x1: u64, y1: u64) -> bool {
+    return x0 <= box_at(i, AT_X1) && x1 >= box_at(i, AT_X0) && y0 <= box_at(i, AT_Y1) && y1 >= box_at(i, AT_Y0)
+}
+
+fn grow(i: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let at: u64 = i * BOX_FIELDS
+    if x0 < boxes[(at + AT_X0) as usize] {
+        boxes[(at + AT_X0) as usize] = x0
+    }
+    if y0 < boxes[(at + AT_Y0) as usize] {
+        boxes[(at + AT_Y0) as usize] = y0
+    }
+    if x1 > boxes[(at + AT_X1) as usize] {
+        boxes[(at + AT_X1) as usize] = x1
+    }
+    if y1 > boxes[(at + AT_Y1) as usize] {
+        boxes[(at + AT_Y1) as usize] = y1
+    }
+}
+
+fn merge(x0: u64, y0: u64, x1: u64, y1: u64) {
+    var i: u64 = 0
+    while i < box_n {
+        if overlaps(i, x0, y0, x1, y1) {
+            grow(i, x0, y0, x1, y1)
+            return
+        }
+        i = i + 1
+    }
+    if box_n >= MAX_BOXES {
+        grow(0, x0, y0, x1, y1)
+        return
+    }
+    let at: u64 = box_n * BOX_FIELDS
+    boxes[(at + AT_X0) as usize] = x0
+    boxes[(at + AT_Y0) as usize] = y0
+    boxes[(at + AT_X1) as usize] = x1
+    boxes[(at + AT_Y1) as usize] = y1
+    box_n = box_n + 1
+}
+
+fn content(x: i64, y: i64, w: u64, h: u64) {
+    var x0: i64 = x
+    var y0: i64 = y
+    var x1: i64 = x + (w as i64)
+    var y1: i64 = y + (h as i64)
+    if x0 < 0 {
+        x0 = 0
+    }
+    if y0 < 0 {
+        y0 = 0
+    }
+    if x1 > (target_w as i64) {
+        x1 = target_w as i64
+    }
+    if y1 > (target_h as i64) {
+        y1 = target_h as i64
+    }
+    if x0 >= x1 || y0 >= y1 {
+        return
+    }
+    merge(x0 as u64, y0 as u64, x1 as u64, y1 as u64)
+}
+
+fn same_geometry(slot: u64, x: i64, y: i64, w: u64, h: u64) -> bool {
+    return last_on[slot as usize] != 0 && last_x[slot as usize] == (x as u64) && last_y[slot as usize] == (y as u64) && last_w[slot as usize] == w && last_h[slot as usize] == h
+}
+
+fn layer(slot: u64, x: i64, y: i64, w: u64, h: u64) {
+    if slot >= MAX_SLOTS || next_count >= MAX_SLOTS {
+        everything = true
+        return
+    }
+    next_order[next_count as usize] = slot
+    next_count = next_count + 1
+    seen[slot as usize] = 1
+    next_x[slot as usize] = x as u64
+    next_y[slot as usize] = y as u64
+    next_w[slot as usize] = w
+    next_h[slot as usize] = h
+    if same_geometry(slot, x, y, w, h) {
+        return
+    }
+    if last_on[slot as usize] != 0 {
+        content(last_x[slot as usize] as i64, last_y[slot as usize] as i64, last_w[slot as usize], last_h[slot as usize])
+    }
+    content(x, y, w, h)
+}
+
+fn order_changed() -> bool {
+    if next_count != last_count {
+        return true
+    }
+    var i: u64 = 0
+    while i < next_count {
+        if next_order[i as usize] != last_order[i as usize] {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn end() {
+    if order_changed() {
+        everything = true
+    }
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        last_on[s as usize] = seen[s as usize]
+        if seen[s as usize] != 0 {
+            last_x[s as usize] = next_x[s as usize]
+            last_y[s as usize] = next_y[s as usize]
+            last_w[s as usize] = next_w[s as usize]
+            last_h[s as usize] = next_h[s as usize]
+        }
+        s = s + 1
+    }
+    var i: u64 = 0
+    while i < next_count {
+        last_order[i as usize] = next_order[i as usize]
+        i = i + 1
+    }
+    last_count = next_count
+}
