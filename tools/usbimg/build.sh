@@ -728,6 +728,7 @@ EOFTAB
 printf 'grafik
 ' > "$OUT/ziel"
 ARGS+=("/etc/inittab=$OUT/inittab" "/etc/ziel=$OUT/ziel")
+ARGS+=("/bin/hwsnap=$ROOT/assets/scripts/hwsnap.sh@0755:0:0")
 # ODB=1: DEBUG BUILD ONLY (docs/ODB.md). The debug agent odbd listens on COM2 (/dev/odb0), is started by init, and is
 # enabled by /etc/odb.conf (enable=1). The shared secret is read from ODB_TOKEN_FILE (default /root/abbilder/odb.token,
 # see `tools/vbox/run.sh odb-token`). The default release image has NO agent, no token, no inittab line.
