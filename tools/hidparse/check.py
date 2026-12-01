@@ -33,6 +33,19 @@ def descriptor_bytes(text):
     return bytes(out)
 
 
+def pick_section(text, want):
+    heads = list(HIDDESC_HEAD.finditer(text))
+    best = (None, b'')
+    for i, m in enumerate(heads):
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        desc = descriptor_bytes(text[m.start():end])
+        if best[0] is None or desc == want:
+            best = (m, desc)
+        if desc == want:
+            break
+    return best
+
+
 def check_uevent(label, text, want_hub):
     events = UEVENT.findall(text)
     check('%s: input add uevent for 10c4:0005 (%d)' % (label, len(events)), len(events) >= 1)
@@ -60,20 +73,20 @@ def main(name, path, label):
     got = mouse_packets(text)
     check('%s: every pointer packet matches (%d expected)' % (name, len(expect)), got == expect,
           'got %d, first diff %s' % (len(got), next(((i, g, e) for i, (g, e) in enumerate(zip(got, expect)) if g != e), None)))
-    head = HIDDESC_HEAD.search(text)
+    head, desc = pick_section(text, desc_fn())
     check('%s: /proc/hiddesc lists the device' % name, head is not None)
     if head:
-        check('%s: descriptor bytes read back exactly' % name, descriptor_bytes(text) == desc_fn(), 'len %d' % len(descriptor_bytes(text)))
+        check('%s: descriptor bytes read back exactly' % name, desc == desc_fn(), 'len %d' % len(desc))
         check('%s: parsed ok, vid:pid 10c4:0005' % name, head.group(9) == '1' and int(head.group(3), 16) == 0x10C4 and int(head.group(4), 16) == 5)
-        want_id = '1' if name in ('rid16', 'composite') else '0'
+        want_id = '1' if name in ('rid16', 'composite') or name in hidmodel.SINGLE_ID else '0'
         check('%s: report ID flag' % name, head.group(8) == want_id)
     wheel_steps = sum(1 for s in steps if s[3] != 0) if has_wheel else 0
     found = WHEELS.findall(text)
     diag = WHEELS.match('hid keys=%s moves=%s wheels=%s' % found[-1]) if found else None
     check('%s: wheel events only when the device has a wheel (%d)' % (name, wheel_steps), diag is not None and int(diag.group(3)) == wheel_steps,
           diag.group(0) if diag else 'no inputdiag line')
-    if name == 'composite':
-        check('composite: keyboard report becomes a key press', diag is not None and int(diag.group(1)) >= 1,
+    if name in ('composite', 'unifying'):
+        check(name + ': keyboard report becomes a key press', diag is not None and int(diag.group(1)) >= 1,
               diag.group(0) if diag else '')
     bad = re.search(r'panic|exception|#PF|#GP|#UD', text, re.I)
     check('%s: no panic' % name, bad is None)

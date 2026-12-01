@@ -652,22 +652,31 @@ fn configure(state: u64, d: u64) -> bool {
 fn bind(state: u64, d: u64) {
     let k: u64 = usbdev.dg(state, d, usbbase.D_DRIVER)
     if k == usbbase.DRV_HIDGEN {
+        usbdev.hold_arm(d)
         usbdev.hid_start(state, d)
+        bind_sibling(state, d)
+        usbdev.release_arm(state, d)
         return
     }
     if k == usbbase.DRV_KBD {
+        usbdev.hold_arm(d)
         usbdev.hid_start(state, d)
         usbdev.tr(state, 27, d)
         if !usbdev.kbd_suitable(state) {
             usbdev.s(state, usbbase.S_KBD, d + 1)
         }
+        bind_sibling(state, d)
+        usbdev.release_arm(state, d)
         return
     }
     if k == usbbase.DRV_MOUSE {
+        usbdev.hold_arm(d)
         usbdev.hid_start(state, d)
         if !usbdev.mouse_works(state) {
             usbdev.s(state, usbbase.S_MOUSE, d + 1)
         }
+        bind_sibling(state, d)
+        usbdev.release_arm(state, d)
         return
     }
     if k == usbbase.DRV_MSC {
@@ -1200,9 +1209,37 @@ fn post_event(state: u64, d: u64, action: u64) {
     let _q: u64 = uevent.post(state, action, cls, uevent.BUS_USB, ids, path, usbdev.dg(state, d, usbbase.D_SLOT))
 }
 
+fn unplug_sibling(state: u64, d: u64) {
+    if usbdev.g(state, usbbase.S_KBD) == d + 1 {
+        usbdev.s(state, usbbase.S_KBD, 0)
+    }
+    if usbdev.g(state, usbbase.S_MOUSE) == d + 1 {
+        usbdev.s(state, usbbase.S_MOUSE, 0)
+    }
+    usbdev.drop_dev(state, d)
+}
+
+fn bind_sibling(state: u64, d: u64) {
+    if usbdev.dg(state, d, usbbase.D_SIBDCI) == 0 {
+        return
+    }
+    let e: u64 = usbdev.alloc_dev(state)
+    if e >= usbbase.MAX_DEV {
+        return
+    }
+    usbdev.make_sibling(state, d, e)
+    usbdev.ds(state, e, D_PARENT, usbdev.dg(state, d, D_PARENT))
+    usbdev.ds(state, e, D_HUBPORT, usbdev.dg(state, d, D_HUBPORT))
+    bind(state, e)
+}
+
 fn unplug_dev(state: u64, d: u64) {
     var s_gone: [u8; 18] = "usb: unplug port=\0"
     var s_drv: [u8; 9] = " driver=\0"
+    if usbdev.dg(state, d, usbbase.D_SIBOF) != 0 {
+        unplug_sibling(state, d)
+        return
+    }
     serial.puts((&s_gone[0]) as u64)
     serial.dec(usbdev.dg(state, d, usbbase.D_PORT))
     serial.puts((&s_drv[0]) as u64)
@@ -1758,6 +1795,32 @@ fn dev_generic(state: u64, d: u64) -> u64 {
     return usbdev.dg(state, d, usbbase.D_GENERIC)
 }
 
+fn dev_hid_boot(state: u64, d: u64) -> bool {
+    if d >= usbbase.MAX_DEV || usbdev.dg(state, d, usbbase.D_USED) == 0 || usbdev.dg(state, d, usbbase.D_GENERIC) != 0 {
+        return false
+    }
+    let k: u64 = usbdev.dg(state, d, usbbase.D_DRIVER)
+    return k == usbbase.DRV_KBD || k == usbbase.DRV_MOUSE
+}
+
+fn dev_rdlen(state: u64, d: u64) -> u64 {
+    if d >= usbbase.MAX_DEV {
+        return 0
+    }
+    return usbdev.dg(state, d, usbdev.D_RDLEN)
+}
+
+fn dev_sibling_of(state: u64, d: u64) -> u64 {
+    if d >= usbbase.MAX_DEV {
+        return 0
+    }
+    return usbdev.dg(state, d, usbbase.D_SIBOF)
+}
+
+fn dev_rdfails(state: u64) -> u64 {
+    return usbdev.g(state, usbbase.S_RDFAIL)
+}
+
 fn dev_roh(state: u64, d: u64, k: u64) -> u64 {
     if d >= usbbase.MAX_DEV || k >= 64 {
         return 0
@@ -1815,7 +1878,7 @@ fn busy(state: u64) -> u64 {
 }
 
 fn led_service(state: u64) {
-    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_KBD) == 0 {
+    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_KBD) == 0 || usbdev.binding_active() {
         return
     }
     if kbd.locks_dirty() == 0 {
@@ -1838,7 +1901,7 @@ fn leds_last(state: u64) -> u64 {
 }
 
 fn beat_leds(state: u64, an: u64) {
-    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_KBD) == 0 {
+    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_KBD) == 0 || usbdev.binding_active() {
         return
     }
     var h: u64 = 0

@@ -542,9 +542,10 @@ class Dev:
             self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(chunk)) + chunk)
 
     def serve_hid_intr(self):
-        pkt = HID.next_report(INT_IN in self.int_rx)
-        if pkt is not None:
-            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(pkt)) + pkt)
+        sent = HID.next_report(self.int_rx)
+        if sent is not None:
+            ep, pkt = sent
+            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', ep, 0, len(pkt)) + pkt)
 
     def serve_intr(self):
         if HID is not None:

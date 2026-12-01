@@ -870,6 +870,7 @@ fn parse(state: u64, d: u64, buf: u64, total: u64) {
     var at: u64 = 0
     var mine: bool = false
     var picked: bool = false
+    ds(state, d, usbbase.D_SIBDCI, 0)
     let target: u64 = best_rang(state, buf, total)
     if target == 0 {
         return
@@ -925,6 +926,78 @@ fn parse(state: u64, d: u64, buf: u64, total: u64) {
             at = at + len
         }
     }
+    find_sibling(state, d, buf, total)
+}
+
+fn find_sibling(state: u64, d: u64, buf: u64, total: u64) {
+    if dg(state, d, usbbase.D_CLASS) != CLS_HID || g(state, usbbase.S_NOHID) != 0 {
+        return
+    }
+    var at: u64 = 0
+    var mine: bool = false
+    var rdlen: u64 = 0
+    var iface: u64 = 0
+    var pro: u64 = 0
+    while at + 2 <= total && dg(state, d, usbbase.D_SIBDCI) == 0 {
+        let len: u64 = b8(buf, at)
+        let kind: u64 = b8(buf, at + 1)
+        if len < 2 || at + len > total {
+            at = total
+        } else {
+            if kind == 4 && len >= 9 {
+                mine = b8(buf, at + 3) == 0 && b8(buf, at + 2) != dg(state, d, usbbase.D_IFACE)
+                    && b8(buf, at + 5) == CLS_HID && b8(buf, at + 6) == 1
+                    && (b8(buf, at + 7) == 1 || b8(buf, at + 7) == 2)
+                iface = b8(buf, at + 2)
+                pro = b8(buf, at + 7)
+                rdlen = 0
+            } else if kind == 0x21 && len >= 9 && mine {
+                if b8(buf, at + 6) == 0x22 {
+                    rdlen = b16(buf, at + 7)
+                }
+            } else if kind == 5 && len >= 7 && mine {
+                let addr: u64 = b8(buf, at + 2)
+                if (b8(buf, at + 3) & 3) == 3 && (addr & 0x80) != 0 {
+                    ds(state, d, usbbase.D_SIBIFACE, iface)
+                    ds(state, d, usbbase.D_SIBDCI, (addr & 0xF) * 2 + 1)
+                    ds(state, d, usbbase.D_SIBINFO, (b16(buf, at + 4) & 0x7FF) | (b8(buf, at + 6) << 16)
+                        | (rdlen << 24) | (pro << 48))
+                }
+            }
+            at = at + len
+        }
+    }
+}
+
+fn make_sibling(state: u64, d: u64, e: u64) {
+    ds(state, e, usbbase.D_SLOT, dg(state, d, usbbase.D_SLOT))
+    ds(state, e, usbbase.D_PORT, dg(state, d, usbbase.D_PORT))
+    ds(state, e, usbbase.D_SPEED, dg(state, d, usbbase.D_SPEED))
+    ds(state, e, usbbase.D_VID, dg(state, d, usbbase.D_VID))
+    ds(state, e, usbbase.D_PID, dg(state, d, usbbase.D_PID))
+    ds(state, e, usbbase.D_CONFIG, dg(state, d, usbbase.D_CONFIG))
+    ds(state, e, usbbase.D_MPS0, dg(state, d, usbbase.D_MPS0))
+    ds(state, e, usbbase.D_ROUTE, dg(state, d, usbbase.D_ROUTE))
+    ds(state, e, usbbase.D_TTSLOT, dg(state, d, usbbase.D_TTSLOT))
+    ds(state, e, usbbase.D_TTPORT, dg(state, d, usbbase.D_TTPORT))
+    let info: u64 = dg(state, d, usbbase.D_SIBINFO)
+    let mps: u64 = info & 0xFFFF
+    let pro: u64 = (info >> 48) & 0xFF
+    var want: u64 = mps
+    if want > 64 {
+        want = 64
+    }
+    ds(state, e, usbbase.D_CLASS, CLS_HID)
+    ds(state, e, usbbase.D_SUB, 1)
+    ds(state, e, usbbase.D_PROTO, pro)
+    ds(state, e, usbbase.D_IFACE, dg(state, d, usbbase.D_SIBIFACE))
+    ds(state, e, usbbase.D_DRIVER, driver_for(CLS_HID, 1, pro))
+    ds(state, e, usbbase.D_INTDCI, dg(state, d, usbbase.D_SIBDCI))
+    ds(state, e, usbbase.D_INTMPS, mps)
+    ds(state, e, usbbase.D_INTIVL, (info >> 16) & 0xFF)
+    ds(state, e, D_INTLEN, want)
+    ds(state, e, D_RDLEN, (info >> 24) & 0xFFFF)
+    ds(state, e, usbbase.D_SIBOF, d + 1)
 }
 
 // ECM: the bulk pipes live in an ALTERNATE setting (>= 1) of the data
@@ -1136,6 +1209,21 @@ fn endpoints(state: u64, d: u64) -> bool {
             top = idci
         }
     }
+    let sdci: u64 = dg(state, d, usbbase.D_SIBDCI)
+    if sdci != 0 {
+        let sinfo: u64 = dg(state, d, usbbase.D_SIBINFO)
+        let sm: u64 = sinfo & 0xFFFF
+        let si: u64 = xhci.ep_open(state, slot, sdci)
+        if si >= xhci.MAX_EP {
+            return false
+        }
+        build_ep(state, sdci, 7, sm, interval_of(dg(state, d, usbbase.D_SPEED), (sinfo >> 16) & 0xFF),
+            xhci.ep_ring(state, si), sm)
+        add = add | (1 << sdci)
+        if sdci > top {
+            top = sdci
+        }
+    }
     let indci: u64 = dg(state, d, usbbase.D_INDCI)
     if indci != 0 {
         let i: u64 = xhci.ep_open(state, slot, indci)
@@ -1195,6 +1283,10 @@ fn endpoints(state: u64, d: u64) -> bool {
     wr32(ic, 0)
     wr32(ic + 4, add)
     let crc: u64 = xhci.configure_endpoint(state, slot)
+    if crc != xhci.CC_SUCCESS && sdci != 0 {
+        ds(state, d, usbbase.D_SIBDCI, 0)
+        return endpoints(state, d)
+    }
     if crc != xhci.CC_SUCCESS && (g(state, usbbase.S_CHINT) & CH_INT_OPEN) != 0 {
         s(state, usbbase.S_CHINT, (g(state, usbbase.S_CHINT) & 0xFFFFFFFF) | CH_INT_FAILED)
         return endpoints(state, d)
@@ -1204,7 +1296,7 @@ fn endpoints(state: u64, d: u64) -> bool {
 
 fn drop_dev(state: u64, d: u64) {
     let slot: u64 = dg(state, d, usbbase.D_SLOT)
-    if slot != 0 {
+    if slot != 0 && dg(state, d, usbbase.D_SIBOF) == 0 {
         xhci.forget_slot(state, slot)
         xhci.slot_disable(state, slot)
         xhci.dcbaa_set(state, slot, 0)
@@ -1805,8 +1897,9 @@ fn hid_descriptor(state: u64, d: u64, slot: u64, iface: u64) -> bool {
     let h: u64 = hidrep.usb_slot(d)
     let dst: u64 = hidrep.raw_of(state, h)
     regio.zero64(dst, n)
-    if xhci.control(state, slot, 0x81, usbbase.REQ_GET_DESCRIPTOR,
-        (0x22 << 8), iface, n, dst, true) < (n as i64) {
+    let got: i64 = xhci.control(state, slot, 0x81, usbbase.REQ_GET_DESCRIPTOR,
+        (0x22 << 8), iface, n, dst, true)
+    if got < (n as i64) {
         s(state, usbbase.S_RDFAIL, g(state, usbbase.S_RDFAIL) + 1)
         return false
     }
@@ -1859,7 +1952,31 @@ fn hid_claim(state: u64, d: u64) {
     ds(state, d, usbbase.D_DRIVER, usbbase.DRV_HIDGEN)
 }
 
+static mut arm_held: u64 = 0
+
+static mut hid_binding: u64 = 0
+
+fn binding_active() -> bool {
+    return hid_binding != 0
+}
+
+fn hold_arm(d: u64) {
+    arm_held = arm_held | (1 << d)
+    hid_binding = hid_binding + 1
+}
+
+fn release_arm(state: u64, d: u64) {
+    arm_held = arm_held & ~(1 << d)
+    hid_binding = hid_binding - 1
+    if dg(state, d, usbbase.D_DRIVER) != usbbase.DRV_NONE {
+        arm(state, d)
+    }
+}
+
 fn arm(state: u64, d: u64) {
+    if d < usbbase.MAX_DEV && (arm_held & (1 << d)) != 0 {
+        return
+    }
     ds(state, d, usbbase.D_ARMS, dg(state, d, usbbase.D_ARMS) + 1)
     if d < usbbase.MAX_DEV {
         ring_out[d as usize] = ring_out[d as usize] + 1

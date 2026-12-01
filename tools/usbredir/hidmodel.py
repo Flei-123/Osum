@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
+import os
 import struct
+import sys
 import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import hidreal
 
 MOUSE_STEP_MAX = 127
 NIBBLE_WHEEL_MAX = 7
@@ -89,13 +94,22 @@ MOUSE_STEPS = [
     (0, 0, 0, -1), (2, 10, -10, 2), (4, -20, 30, -3), (0, 0, 0, 0),
 ]
 BIG_STEPS = [(0, 300, -200, 0), (0, -150, 90, 5)]
+MOUSE_EP = {'unifying': 0x82, 'gaming': 0x81}
+KEYBOARD_EP = {'unifying': 0x81}
+CONFIGS = {'unifying': hidreal.UNIFYING_CONFIG, 'gaming': hidreal.GAMING_CONFIG}
 SPEC = {
     'rid16': (desc_rid16, pack_rid16, True, MOUSE_STEPS + BIG_STEPS),
     '12bit': (desc_12bit, pack_12bit, True, MOUSE_STEPS + BIG_STEPS),
     'nowheel': (desc_nowheel, pack_nowheel, False, MOUSE_STEPS),
     'boot': (desc_boot, pack_boot, True, MOUSE_STEPS),
     'composite': (desc_composite, pack_composite, True, MOUSE_STEPS),
+    'rid12': (lambda: hidreal.UNIFYING_MOUSE, hidreal.pack_rid12, True, MOUSE_STEPS + BIG_STEPS),
+    'mouse16': (lambda: hidreal.MOUSE16_NO_ID, hidreal.pack_mouse16, True, MOUSE_STEPS + BIG_STEPS),
+    'hires': (lambda: hidreal.HIRES_MOUSE, hidreal.pack_hires, True, MOUSE_STEPS + BIG_STEPS),
+    'unifying': (lambda: hidreal.UNIFYING_MOUSE, hidreal.pack_rid12, True, MOUSE_STEPS + BIG_STEPS),
+    'gaming': (lambda: hidreal.MOUSE16_NO_ID, hidreal.pack_mouse16, True, MOUSE_STEPS + BIG_STEPS),
 }
+SINGLE_ID = {'rid12': True, 'hires': True, 'unifying': True}
 COMPOSITE_EXTRA = [
     bytes([2, 0x02, 0, 0x04, 0, 0, 0, 0, 0]),
     bytes([2, 0, 0, 0, 0, 0, 0, 0, 0]),
@@ -111,6 +125,9 @@ def build_reports(name):
     expect = []
     for i, (btn, dx, dy, wheel) in enumerate(steps):
         reports.append(pack_fn(btn, dx, dy, wheel))
+        if name in KEYBOARD_EP and i == 0:
+            reports.append((KEYBOARD_EP[name], hidreal.pack_boot_keyboard(0, 4)))
+            reports.append((KEYBOARD_EP[name], hidreal.pack_boot_keyboard(0, 0)))
         expect += expected_packets(btn, dx, dy, wheel, has_wheel)
         if name == 'composite' and i < len(COMPOSITE_EXTRA):
             reports.append(COMPOSITE_EXTRA[i])
@@ -118,6 +135,8 @@ def build_reports(name):
 
 
 def hid_ifaces(name):
+    if name in CONFIGS:
+        return hidreal.ifaces(CONFIGS[name])
     desc = SPEC[name][0]()
     extra = bytes([9, 0x21, 0x11, 0x01, 0, 1, 0x22]) + struct.pack('<H', len(desc))
     return [dict(n=0, alt=0, cls=3, sub=1, proto=2, extra=extra, eps=[(0x81, 3, 16 if name == 'composite' else 8, 10)])]
@@ -129,6 +148,8 @@ class HidModel:
         self.log = log
         self.desc = SPEC[name][0]()
         self.reports, self.expect = build_reports(name)
+        self.default_ep = MOUSE_EP.get(name, 0x81)
+        self.descs = {c['n']: c['rd'] for c in CONFIGS.get(name, [])}
         self.sent = 0
         self.t0 = None
         self.next_at = 0.0
@@ -137,7 +158,7 @@ class HidModel:
     def control(self, rt, req, val, idx, data, ln):
         if rt == 0x81 and req == 6 and (val >> 8) == 0x22:
             self.log('report descriptor read len=%d' % len(self.desc))
-            return self.desc[:ln]
+            return self.descs.get(idx, self.desc)[:ln]
         if rt == 0x21 and req == 0x0B:
             self.protocol = val
             self.log('set_protocol %d' % val)
@@ -148,8 +169,12 @@ class HidModel:
             return bytes([self.protocol])
         return None
 
-    def next_report(self, int_ready):
-        if not int_ready or self.sent >= len(self.reports):
+    def next_report(self, int_rx):
+        if self.sent >= len(self.reports):
+            return None
+        item = self.reports[self.sent]
+        ep, pkt = item if isinstance(item, tuple) else (self.default_ep, item)
+        if ep not in int_rx:
             return None
         now = time.time()
         if self.t0 is None:
@@ -157,9 +182,8 @@ class HidModel:
             self.next_at = now + START_DELAY_SECS
         if now < self.next_at:
             return None
-        pkt = self.reports[self.sent]
         self.sent += 1
         self.next_at = now + REPORT_GAP_SECS
         if self.sent == len(self.reports):
             self.log('hid sent %d reports' % self.sent)
-        return pkt
+        return ep, pkt

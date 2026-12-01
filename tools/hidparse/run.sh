@@ -1,19 +1,24 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/hidparse/run.sh -- gate "hidparse": generic HID report parser against synthetic USB mice (usbredir gadget).
-#   bash tools/hidparse/run.sh [case...]      cases: rid16 12bit nowheel boot composite, optional suffix _ls (low speed) _hub (behind a hub) _nousb (counter-proof)
+#   bash tools/hidparse/run.sh [case...]      cases: rid16 12bit nowheel boot composite rid12 mouse16 hires unifying gaming, optional suffix _ls (low speed) _hub (behind a hub) _nousb (counter-proof)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-rid16 12bit nowheel boot composite rid16_ls 12bit_ls boot_ls rid16_hub boot_hub_ls rid16_nousb}"
+CASES="${*:-rid16 12bit nowheel boot composite rid12 mouse16 hires unifying gaming rid16_ls 12bit_ls boot_ls rid16_hub boot_hub_ls rid16_nousb}"
 T=$(mktemp -d)
 trap 'for f in "$T"/*.gpid "$T"/*.qpid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; osum_kill_children $$; [ -n "${HIDPARSE_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$HIDPARSE_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+echo "== offline"
+off=$(python3 -I tools/hidparse/offline.py)
+echo "$off"
+pass=$((pass + $(grep -c '^  OK' <<<"$off")))
+fail=$((fail + $(grep -c '^  FAIL' <<<"$off")))
 command -v qemu-system-x86_64 >/dev/null || { echo "hidparse: skipped, no qemu"; exit 0; }
 KERNEL=${HIDPARSE_KERNEL:-$T/k.img}
 bash tools/sync/build.sh "$T/bin" 0 sh sleep echo cat > "$T/b.txt" 2>&1 || { tail "$T/b.txt"; exit 1; }
