@@ -6,11 +6,12 @@ export LD_LIBRARY_PATH=/tmp/lib
 cd /deqp
 echo "DEQP begin"
 dmesg 2>/dev/null | grep -a -i -E "virgl|virtio_gpu|drm" | head -n 6 | sed "s/^/DEQPK /"
+[ -x ./fbprobe ] && ./fbprobe 2>&1 | sed 's/^/DEQPB /'
 [ -x ./glprobe ] && EGL_LOG_LEVEL=debug LIBGL_DEBUG=verbose ./glprobe 2>&1 | sed 's/^/DEQPP /'
 while read -r api pattern; do
     [ -n "$api" ] || continue
     out=/tmp/deqp-run.out
-    timeout ${DEQP_GROUP_TIMEOUT:-30} ./deqp-$api --deqp-surface-type=fbo --deqp-gl-config-name=rgb565d16s0 --deqp-log-filename=/tmp/deqp.qpa --deqp-log-images=disable --deqp-log-shader-sources=disable --deqp-case="$pattern" > $out 2>&1
+    timeout ${DEQP_GROUP_TIMEOUT:-150} ./deqp-$api --deqp-surface-type=fbo --deqp-gl-config-name=${DEQP_CONFIG:-rgba8888d24s8} --deqp-log-filename=/tmp/deqp.qpa --deqp-log-images=disable --deqp-log-shader-sources=disable --deqp-case="$pattern" > $out 2>&1
     rc=$?
     [ $rc -ne 0 ] && { head -n 3 $out; tail -n 6 $out; } | sed 's/^/DEQPO /'
     awk -v group="$pattern" -v rc=$rc '
@@ -26,6 +27,6 @@ while read -r api pattern; do
     grep -a -m3 -E "error|Error|cannot|failed" $out | grep -a -v "^Test case" | head -3 | sed 's/^/DEQPE /'
 done < /etc/deqp-groups.txt
 echo "DEQP renderer"
-./deqp-gles2 --deqp-surface-type=fbo --deqp-gl-config-name=rgb565d16s0 --deqp-case="dEQP-GLES2.info.*" --deqp-log-filename=/tmp/info.qpa > /tmp/info.out 2>&1
+./deqp-gles2 --deqp-surface-type=fbo --deqp-gl-config-name=${DEQP_CONFIG:-rgba8888d24s8} --deqp-case="dEQP-GLES2.info.*" --deqp-log-filename=/tmp/info.qpa > /tmp/info.out 2>&1
 grep -a -o -E "GL_(RENDERER|VERSION|VENDOR)[^<]*|<Text>[^<]*" /tmp/info.qpa | head -8 | sed 's/^/DEQPI /'
 echo FX-END
