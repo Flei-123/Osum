@@ -1,5 +1,5 @@
 echo "FXA start"
-export HOME=/root XDG_RUNTIME_DIR=/tmp MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_CRASHREPORTER_DISABLE=1
+export LD_LIBRARY_PATH=@SHIM_DIR@ HOME=/root XDG_RUNTIME_DIR=/tmp MOZ_DISABLE_CONTENT_SANDBOX=1 MOZ_DISABLE_SOCKET_PROCESS_SANDBOX=1 MOZ_DISABLE_RDD_SANDBOX=1 MOZ_DISABLE_GMP_SANDBOX=1 MOZ_CRASHREPORTER_DISABLE=1
 export MOZ_LOG=cubeb:5,Autoplay:5,AudioChannel:4,MediaTrackGraph:4
 mkdir -p /tmp/p
 echo 'user_pref("gfx.webrender.software", true);' > /tmp/p/user.js
@@ -11,7 +11,7 @@ echo "FXA begin firefox --headless WebAudio page"
 /usr/bin/firefox --headless --profile /tmp/p 'data:text/html,<script>var c=new AudioContext();dump("FXA ctx "+c.state+"\n");c.onstatechange=function(){dump("FXA state "+c.state+"\n")};var o=c.createOscillator();var g=c.createGain();g.gain.value=0.5;o.connect(g);g.connect(c.destination);o.start();setInterval(function(){dump("FXA tick "+c.state+" "+c.currentTime+"\n")},5000)</script>' &
 FXPID=$!
 echo "FXA firefox pid=$FXPID"
-/alsa/mixwatch ${FXA_WATCH_S:-150}
+/alsa/mixwatch @WATCH_S@
 echo "FXA watch rc=$?"
 kill $FXPID
 sleep 2
