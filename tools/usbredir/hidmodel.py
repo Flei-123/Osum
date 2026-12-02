@@ -94,9 +94,10 @@ MOUSE_STEPS = [
     (0, 0, 0, -1), (2, 10, -10, 2), (4, -20, 30, -3), (0, 0, 0, 0),
 ]
 BIG_STEPS = [(0, 300, -200, 0), (0, -150, 90, 5)]
-MOUSE_EP = {'unifying': 0x82, 'gaming': 0x81}
+MOUSE_EP = {'unifying': 0x82, 'gaming': 0x81, 'noboot': 0x81, 'lightspeed': 0x82}
 KEYBOARD_EP = {'unifying': 0x81}
-CONFIGS = {'unifying': hidreal.UNIFYING_CONFIG, 'gaming': hidreal.GAMING_CONFIG}
+CONFIGS = {'unifying': hidreal.UNIFYING_CONFIG, 'gaming': hidreal.GAMING_CONFIG,
+           'noboot': hidreal.NOBOOT_CONFIG, 'lightspeed': hidreal.LIGHTSPEED_CONFIG}
 SPEC = {
     'rid16': (desc_rid16, pack_rid16, True, MOUSE_STEPS + BIG_STEPS),
     '12bit': (desc_12bit, pack_12bit, True, MOUSE_STEPS + BIG_STEPS),
@@ -108,8 +109,10 @@ SPEC = {
     'hires': (lambda: hidreal.HIRES_MOUSE, hidreal.pack_hires, True, MOUSE_STEPS + BIG_STEPS),
     'unifying': (lambda: hidreal.UNIFYING_MOUSE, hidreal.pack_rid12, True, MOUSE_STEPS + BIG_STEPS),
     'gaming': (lambda: hidreal.MOUSE16_NO_ID, hidreal.pack_mouse16, True, MOUSE_STEPS + BIG_STEPS),
+    'noboot': (lambda: hidreal.NOBOOT_MOUSE, hidreal.pack_noboot, True, MOUSE_STEPS + BIG_STEPS),
+    'lightspeed': (lambda: hidreal.UNIFYING_MOUSE, hidreal.pack_rid12, True, MOUSE_STEPS + BIG_STEPS),
 }
-SINGLE_ID = {'rid12': True, 'hires': True, 'unifying': True}
+SINGLE_ID = {'rid12': True, 'hires': True, 'unifying': True, 'noboot': True, 'lightspeed': True}
 COMPOSITE_EXTRA = [
     bytes([2, 0x02, 0, 0x04, 0, 0, 0, 0, 0]),
     bytes([2, 0, 0, 0, 0, 0, 0, 0, 0]),

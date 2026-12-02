@@ -62,8 +62,16 @@ def main_nousb(label, text):
     check('%s: no hid device listed' % label, HIDDESC_HEAD.search(text) is None)
 
 
+def main_boot_only(label, text):
+    check('%s: boot-only mode binds no pointer without a boot interface' % label, not mouse_packets(text))
+    check('%s: no input uevent' % label, UEVENT.search(text) is None)
+
+
 def main(name, path, label):
     text = open(path, errors='replace').read()
+    if label.endswith('_nurboot'):
+        main_boot_only(label, text)
+        return
     if label.endswith('_nousb'):
         main_nousb(label, text)
         return

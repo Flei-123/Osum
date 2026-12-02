@@ -934,10 +934,28 @@ fn find_sibling(state: u64, d: u64, buf: u64, total: u64) {
     if dg(state, d, usbbase.D_CLASS) != CLS_HID || g(state, usbbase.S_NOHID) != 0 {
         return
     }
+    scan_sibling(state, d, buf, total, false)
+    if dg(state, d, usbbase.D_SIBDCI) == 0 && g(state, usbbase.S_GEN) != 0 {
+        scan_sibling(state, d, buf, total, true)
+    }
+}
+
+fn sibling_candidate(buf: u64, at: u64, main_iface: u64, any_hid: bool) -> bool {
+    if b8(buf, at + 3) != 0 || b8(buf, at + 2) == main_iface || b8(buf, at + 5) != CLS_HID {
+        return false
+    }
+    if any_hid {
+        return true
+    }
+    return b8(buf, at + 6) == 1 && (b8(buf, at + 7) == 1 || b8(buf, at + 7) == 2)
+}
+
+fn scan_sibling(state: u64, d: u64, buf: u64, total: u64, any_hid: bool) {
     var at: u64 = 0
     var mine: bool = false
     var rdlen: u64 = 0
     var iface: u64 = 0
+    var sub: u64 = 0
     var pro: u64 = 0
     while at + 2 <= total && dg(state, d, usbbase.D_SIBDCI) == 0 {
         let len: u64 = b8(buf, at)
@@ -946,10 +964,9 @@ fn find_sibling(state: u64, d: u64, buf: u64, total: u64) {
             at = total
         } else {
             if kind == 4 && len >= 9 {
-                mine = b8(buf, at + 3) == 0 && b8(buf, at + 2) != dg(state, d, usbbase.D_IFACE)
-                    && b8(buf, at + 5) == CLS_HID && b8(buf, at + 6) == 1
-                    && (b8(buf, at + 7) == 1 || b8(buf, at + 7) == 2)
+                mine = sibling_candidate(buf, at, dg(state, d, usbbase.D_IFACE), any_hid)
                 iface = b8(buf, at + 2)
+                sub = b8(buf, at + 6)
                 pro = b8(buf, at + 7)
                 rdlen = 0
             } else if kind == 0x21 && len >= 9 && mine {
@@ -962,7 +979,7 @@ fn find_sibling(state: u64, d: u64, buf: u64, total: u64) {
                     ds(state, d, usbbase.D_SIBIFACE, iface)
                     ds(state, d, usbbase.D_SIBDCI, (addr & 0xF) * 2 + 1)
                     ds(state, d, usbbase.D_SIBINFO, (b16(buf, at + 4) & 0x7FF) | (b8(buf, at + 6) << 16)
-                        | (rdlen << 24) | (pro << 48))
+                        | (rdlen << 24) | (pro << 48) | (sub << 56))
                 }
             }
             at = at + len
@@ -984,15 +1001,16 @@ fn make_sibling(state: u64, d: u64, e: u64) {
     let info: u64 = dg(state, d, usbbase.D_SIBINFO)
     let mps: u64 = info & 0xFFFF
     let pro: u64 = (info >> 48) & 0xFF
+    let sub: u64 = (info >> 56) & 0xFF
     var want: u64 = mps
     if want > 64 {
         want = 64
     }
     ds(state, e, usbbase.D_CLASS, CLS_HID)
-    ds(state, e, usbbase.D_SUB, 1)
+    ds(state, e, usbbase.D_SUB, sub)
     ds(state, e, usbbase.D_PROTO, pro)
     ds(state, e, usbbase.D_IFACE, dg(state, d, usbbase.D_SIBIFACE))
-    ds(state, e, usbbase.D_DRIVER, driver_for(CLS_HID, 1, pro))
+    ds(state, e, usbbase.D_DRIVER, driver_for(CLS_HID, sub, pro))
     ds(state, e, usbbase.D_INTDCI, dg(state, d, usbbase.D_SIBDCI))
     ds(state, e, usbbase.D_INTMPS, mps)
     ds(state, e, usbbase.D_INTIVL, (info >> 16) & 0xFF)

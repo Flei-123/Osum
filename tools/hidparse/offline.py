@@ -13,7 +13,7 @@ Y_USAGE = 0x31
 WHEEL_USAGE = 0x38
 DESKTOP_PAGE = 1
 BOOT_STEP_CAP = 127
-PROFILES = ('rid12', 'mouse16', 'hires', 'unifying', 'gaming', 'rid16', '12bit')
+PROFILES = ('rid12', 'mouse16', 'hires', 'unifying', 'gaming', 'rid16', '12bit', 'noboot', 'lightspeed')
 results = []
 
 

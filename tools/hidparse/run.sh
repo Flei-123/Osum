@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/hidparse/run.sh -- gate "hidparse": generic HID report parser against synthetic USB mice (usbredir gadget).
-#   bash tools/hidparse/run.sh [case...]      cases: rid16 12bit nowheel boot composite rid12 mouse16 hires unifying gaming, optional suffix _ls (low speed) _hub (behind a hub) _nousb (counter-proof)
+#   bash tools/hidparse/run.sh [case...]      cases: rid16 12bit nowheel boot composite rid12 mouse16 hires unifying gaming noboot lightspeed, optional suffix _ls (low speed) _hub (behind a hub) _def (no hidgen word) _nousb and _nurboot (counter-proofs)
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-rid16 12bit nowheel boot composite rid12 mouse16 hires unifying gaming rid16_ls 12bit_ls boot_ls rid16_hub boot_hub_ls rid16_nousb}"
+CASES="${*:-rid16 12bit nowheel boot composite rid12 mouse16 hires unifying gaming rid16_ls 12bit_ls boot_ls rid16_hub boot_hub_ls rid16_nousb noboot lightspeed noboot_def lightspeed_def rid16_def noboot_nurboot lightspeed_nurboot}"
 T=$(mktemp -d)
 trap 'for f in "$T"/*.gpid "$T"/*.qpid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; osum_kill_children $$; [ -n "${HIDPARSE_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$HIDPARSE_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -36,6 +36,8 @@ run_case() {
     local speed=2
     local attach="-device usb-redir,chardev=r0"
     case "_${name}_" in *_nousb_*) words="nousb hidgen inputdiag" ;; esac
+    case "_${name}_" in *_def_*) words="usb usbpoll inputdiag" ;; esac
+    case "_${name}_" in *_nurboot_*) words="usb usbpoll nurboot inputdiag" ;; esac
     case "_${name}_" in *_ls_*) speed=0 ;; esac
     case "_${name}_" in *_hub_*) attach="-device usb-hub,bus=x0.0,port=1,id=h0 -device usb-redir,chardev=r0,bus=x0.0,port=1.2" ;; esac
     rm -f "$T/$name".*
