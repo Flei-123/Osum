@@ -37,6 +37,7 @@ const CREATE_BO_AT: u64 = 40
 const CREATE_RES_AT: u64 = 44
 
 static mut bo_raw: [u32; 64] = [0 as u32; 64]
+static mut unsynced: u64 = 0
 
 fn owns(nr: u64) -> bool {
     return nr >= NR_MAP && nr <= NR_LAST
@@ -129,10 +130,17 @@ fn transfer(state: u64, c: u64, a: u64, typ: u64) -> u64 {
     return 0
 }
 
-fn wait(c: u64, a: u64) -> u64 {
+fn wait(state: u64, c: u64, a: u64) -> u64 {
     if res_slot_shared(c, drmuapi.r32(a)) == drmgem.NONE {
         return errno.E_NOENT
     }
+    if unsynced == 0 {
+        return 0
+    }
+    if !vgcmd.fence_sync(state, vgstate.ctx_id(c)) {
+        return errno.E_IO
+    }
+    unsynced = 0
     return 0
 }
 
@@ -192,6 +200,7 @@ fn execbuffer(state: u64, me: u64, c: u64, a: u64) -> u64 {
     if !vgcmd.submit(state, vgstate.ctx_id(c), bytes) {
         return errno.E_IO
     }
+    unsynced = 1
     if (flags & EXECBUF_FENCE_FD_OUT) != 0 {
         return export_fence(state, me, a)
     }
@@ -231,7 +240,7 @@ fn run_locked(state: u64, me: u64, c: u64, nr: u64, a: u64) -> u64 {
         return transfer(state, c, a, CMD_TO_HOST_3D)
     }
     if nr == NR_WAIT {
-        return wait(c, a)
+        return wait(state, c, a)
     }
     if nr == NR_EXECBUFFER {
         return execbuffer(state, me, c, a)

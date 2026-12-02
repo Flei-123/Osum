@@ -20,6 +20,7 @@ tar -xzf "$SOURCES/$ROOTFS" -C "$W/root" || fail "cannot unpack rootfs"
 cp /etc/resolv.conf "$W/root/etc/resolv.conf"
 install -m 755 "$HERE/deqp-build-inner.sh" "$W/root/build/inner.sh"
 install -m 644 "$HERE/glprobe.c" "$W/root/build/glprobe.c"
+install -m 644 "$HERE/fbprobe.c" "$W/root/build/fbprobe.c"
 bwrap --bind "$W/root" / --dev /dev --proc /proc --unshare-pid --die-with-parent \
     --setenv HOME /root --setenv PATH /usr/sbin:/usr/bin:/sbin:/bin --chdir /build \
     /bin/sh /build/inner.sh "$CTS_TAG" "$CTS_COMMIT" "${DEQP_JOBS:-8}" || fail "inner build failed"

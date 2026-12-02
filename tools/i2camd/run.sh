@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# tools/i2camd/run.sh -- AMD ACPI-enumerated DesignWare I2C controller (AMDI0010/AMDI0510) -> I2C-HID touchpad.
+#
+# QEMU has no AMD I2C block. The SSDTs in tools/i2camd/asl describe the firmware side as a ThinkBook-class AMD laptop
+# does (controller devices with _HID/_UID/_CRS Memory32Fixed + Interrupt, FMCN timing package, touchpad with PNP0C50 in
+# _CID, I2cSerialBus naming the controller by ResourceSource, GpioInt, _DSM). Word `i2camdsim` puts the software
+# DesignWare model behind the controller at base 0xFEDC2000 only; everything else (namespace walk, _HID match, _STA,
+# _CRS parse, ResourceSource resolution, timing, probe, HID parse, reports) is the production path.
+# NOT proven here: the real AMD silicon (clock, power gating, GPIO interrupt) -- see docs/hwsnap.md for the real dump.
+#
+# Usage: bash tools/i2camd/run.sh   (I2CAMD_IMG=<kernel.mb> skips the build)
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/qemu.sh
+export FIRNLIB="$PWD/lib"
+TMPD=$(mktemp -d)
+trap 'rm -rf "$TMPD"' EXIT
+OK=0; FAIL=0
+eq() { if [ "$2" = "$3" ]; then OK=$((OK+1)); printf '  ok    %s (%s)\n' "$1" "$3"; else FAIL=$((FAIL+1)); printf '  FAIL  %s: expected <%s>, got <%s>\n' "$1" "$2" "$3"; fi; }
+if [ -n "${I2CAMD_IMG:-}" ]; then IMG=$I2CAMD_IMG; else IMG="$TMPD/osum.mb"; ./tools/build-kernel.sh "$IMG" > /dev/null || { echo "build failed"; exit 1; }; fi
+for f in amd amd_off amd_badsrc; do
+    [ -f tools/i2camd/asl/$f.aml ] || ( cd tools/i2camd/asl && iasl $f.asl > /dev/null 2>&1 )
+done
+run() { # name cmdline [aml]
+    local tbl=()
+    [ -n "${3:-}" ] && tbl=(-acpitable "file=tools/i2camd/asl/$3.aml")
+    timeout 60 $QEMU_X86 -kernel "$IMG" -m 256 -append "$2" "${tbl[@]}" -serial "file:$TMPD/$1.txt" -display none -no-reboot \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
+    echo $?
+}
+field() { # file key line-prefix
+    grep -a "^$3" "$1" | head -1 | sed -n "s/.* $2=\([^ ]*\).*/\1/p"
+}
+echo "== 1. firmware as an AMD laptop describes it (amd.aml)"
+RC=$(run amd "i2camdsim nokbd noring3 nofs" amd); eq "run ends cleanly" 21 "$RC"
+A="$TMPD/amd.txt"
+L=$(grep -a '^amdsim: amd=' "$A")
+eq "2 DesignWare controller devices found (AMDI0010 + AMDI0510; AMDI0030 GPIO ignored)" 2 "$(echo "$L" | sed 's/.*amd=\([0-9]*\).*/\1/')"
+eq "exactly 1 registered (I2CB has no DesignWare register file)" 1 "$(echo "$L" | sed 's/.* ctrls=\([0-9]*\).*/\1/')"
+eq "touchpad found through ResourceSource -> controller" 1 "$(echo "$L" | sed 's/.* devs=\([0-9]*\).*/\1/')"
+eq "no abort, no timeout" "0 0" "$(echo "$L" | sed 's/.* aborts=\([0-9]*\) timeouts=\([0-9]*\).*/\1 \2/')"
+eq "AML candidate: ctrl 0, adr 0x2c, _DSM reg 0x1" 1 "$(grep -ac '^i2chid: aml cand=0 ctrl=0 adr=0x2c hreg=0x1$' "$A")"
+RC=$(run ref "i2csim nokbd noring3 nofs"); eq "reference run (direct controller) ends cleanly" 21 "$RC"
+R="$TMPD/ref.txt"
+REP_REF=$(grep -a '^i2csim: reports=' "$R" | sed 's/.*reports=\([0-9]*\) .*/\1/')
+REP_AMD=$(grep -a '^amdsim: reports=' "$A" | sed 's/.*reports=\([0-9]*\).*/\1/')
+eq "reports delivered by poll() = direct-controller reference" "$REP_REF" "$REP_AMD"
+eq "reports > 0" 1 "$([ "${REP_AMD:-0}" -gt 0 ] && echo 1 || echo 0)"
+eq "mouse events identical to the direct-controller reference" "$(grep -a '^hidev: mouse' "$R" | md5sum)" "$(grep -a '^hidev: mouse' "$A" | md5sum)"
+eq "mouse events > 0" 1 "$([ "$(grep -ac '^hidev: mouse' "$A")" -gt 0 ] && echo 1 || echo 0)"
+grep -aq '^hidev: mouse 0x0 x=0x64 y=0x0 r=0x0' "$A"; eq "+100 px x through the AMD path" 0 $?
+grep -aq '^hidev: mouse 0x1 x=0x0 y=0x0 r=0x0' "$A"; eq "left click" 0 $?
+eq "FMCN timing from AML written to the controller (123/229)" "123 229" "$(grep -a '^amdsim: hcnt=' "$A" | sed 's/.*hcnt=\([0-9]*\) lcnt=\([0-9]*\).*/\1 \2/')"
+echo "== 1b. /proc/inputdevs dump (what hwsnap shows)"
+eq "head: 1 ctrl, 1 dev" 1 "$(grep -ac '^inputdevs: i2c_ctrls=1 i2c_devs=1 ' "$A")"
+eq "amd lines: 2" 2 "$(grep -ac '^inputdevs: amd[0-9] ' "$A")"
+eq "amd0 node I2CA" I2CA "$(field "$A" node 'inputdevs: amd0')"
+eq "amd0 hid AMDI0010" AMDI0010 "$(field "$A" hid 'inputdevs: amd0')"
+eq "amd0 base" 0xfedc2000 "$(field "$A" base 'inputdevs: amd0')"
+eq "amd0 irq from Interrupt resource" 10 "$(field "$A" irq 'inputdevs: amd0')"
+eq "amd0 sta (no _STA = 0xf)" 0x0f "$(field "$A" sta 'inputdevs: amd0')"
+eq "amd0 comp = DesignWare magic" 0x44570140 "$(field "$A" comp 'inputdevs: amd0')"
+eq "amd0 timing source aml" aml "$(field "$A" src 'inputdevs: amd0')"
+eq "amd1 hid AMDI0510" AMDI0510 "$(field "$A" hid 'inputdevs: amd1')"
+eq "amd1 base" 0xfedc3000 "$(field "$A" base 'inputdevs: amd1')"
+eq "amd1 comp is not the magic" 1 "$([ "$(field "$A" comp 'inputdevs: amd1')" != 0x44570140 ] && echo 1 || echo 0)"
+eq "amd1 timing computed for 150 MHz (127/239)" "127 239" "$(grep -a '^inputdevs: amd1 ' "$A" | sed 's/.* hcnt=\([0-9]*\) lcnt=\([0-9]*\).*/\1 \2/')"
+eq "ctrl0 id vendor 0x1022, ACPI marker bdf" 1 "$(grep -ac '^inputdevs: ctrl0 bdf=0xac0000 id=0x10220000 ' "$A")"
+eq "dev0 via=aml" 1 "$(grep -ac '^inputdevs: dev0 .* via=aml ' "$A")"
+echo "== 2. controller disabled by firmware (_STA = 0)"
+RC=$(run off "i2camdsim nokbd noring3 nofs" amd_off); eq "run ends cleanly" 21 "$RC"
+O="$TMPD/off.txt"
+eq "controller not mapped, nothing registered" "2 0 0" "$(grep -a '^amdsim: amd=' "$O" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+eq "amd0 sta 0x00, mmio 0" "0x00 0x00000000" "$(field "$O" sta 'inputdevs: amd0') $(field "$O" mmio 'inputdevs: amd0')"
+eq "no mouse events" 0 "$(grep -ac '^hidev: mouse' "$O")"
+echo "== 3. touchpad names a controller that does not exist"
+RC=$(run bad "i2camdsim nokbd noring3 nofs" amd_badsrc); eq "run ends cleanly" 21 "$RC"
+B="$TMPD/bad.txt"
+eq "controller registered, no device probed" "2 1 0" "$(grep -a '^amdsim: amd=' "$B" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+eq "no abort, no timeout" "0 0" "$(grep -a '^amdsim: amd=' "$B" | sed 's/.* aborts=\([0-9]*\) timeouts=\([0-9]*\).*/\1 \2/')"
+echo "== 4. counter-checks"
+RC=$(run noaml "i2camdsim i2cnoaml nokbd noring3 nofs" amd); eq "i2cnoaml: run ends cleanly" 21 "$RC"
+eq "i2cnoaml: no AML discovery" "0 0 0" "$(grep -a '^amdsim: amd=' "$TMPD/noaml.txt" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+RC=$(run notbl "i2camdsim nokbd noring3 nofs"); eq "no table: run ends cleanly" 21 "$RC"
+eq "no table: nothing found" "0 0 0" "$(grep -a '^amdsim: amd=' "$TMPD/notbl.txt" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+RC=$(run noword "nokbd noring3 nofs" amd); eq "without the word: run ends cleanly" 21 "$RC"
+eq "without the word: no amdsim lines" 0 "$(grep -ac '^amdsim:' "$TMPD/noword.txt")"
+echo; echo "i2camd: $OK ok, $FAIL fail"
+[ "$FAIL" -eq 0 ]

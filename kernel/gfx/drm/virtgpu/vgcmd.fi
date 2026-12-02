@@ -9,7 +9,7 @@ import drv.gpu.vgpu3dcmd
 import gfx.drm.drmuapi
 
 export {
-    ready, ctx_create, ctx_destroy, ctx_attach, res_create, res_unref, attach_backing, transfer, transfer_box, submit,
+    ready, ctx_create, ctx_destroy, ctx_attach, res_create, res_unref, attach_backing, transfer, transfer_box, submit, fence_sync,
     capset_info, capset_data, bounce, MAX_SUBMIT
 }
 
@@ -36,9 +36,11 @@ const HEADER_RES: u64 = 72
 const INFO_RSP_BYTES: u64 = 64
 const CAPSET_HEADER: u64 = 24
 const CAPSET_MAX: u64 = 4000
+const NOP_BYTES: u64 = 4
 
 static mut run_buf: u64 = 0
 static mut bounce_buf: u64 = 0
+static mut fence_seq: u64 = 0
 
 fn ready(state: u64) -> bool {
     return vgpu.usable(state) && (vgpu.features(state) & (1 << vgpu.F_VIRGL)) != 0 && vgpu.num_capsets(state) != 0
@@ -169,6 +171,17 @@ fn submit(state: u64, ctx: u64, bytes: u64) -> bool {
     let cmd: u64 = vgpu3dcmd.begin(state, vgpu3dcmd.CMD_SUBMIT_3D, ctx, 0)
     regio.write32_at(cmd, vgpu3dcmd.BODY, bytes)
     return vgpu.command_data(state, vgpu3dcmd.SUBMIT_DATA, bounce(state), bytes, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn fence_sync(state: u64, ctx: u64) -> bool {
+    fence_seq = fence_seq + 1
+    let cmd: u64 = vgpu3dcmd.begin(state, vgpu3dcmd.CMD_SUBMIT_3D, ctx, fence_seq)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, NOP_BYTES)
+    regio.write32_at(bounce(state), 0, 0)
+    if !vgpu.command_data(state, vgpu3dcmd.SUBMIT_DATA, bounce(state), NOP_BYTES, vgpu3dcmd.RESP_OK_NODATA) {
+        return false
+    }
+    return vgpu3dcmd.fence_echoed(state, fence_seq)
 }
 
 fn capset_info(state: u64, index: u64, out: u64) -> bool {

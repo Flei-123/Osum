@@ -19,4 +19,6 @@ cp -r out/modules/gles3/gles3 /build/out/gles3
 strip /build/out/deqp-gles2 /build/out/deqp-gles3
 gcc -O2 -o /build/out/glprobe /build/glprobe.c -lEGL || exit 1
 strip /build/out/glprobe
+gcc -O2 -Wall -o /build/out/fbprobe /build/fbprobe.c -lEGL || exit 1
+strip /build/out/fbprobe
 echo "DEQPBUILD inner ok"

@@ -32,12 +32,15 @@ EXTRA="$(python3 -I tools/mesa/extra.py "$PKG" "$WD/fxrun/spec.txt") $(python3 -
 env DISPLAY="$DISPLAY" KERNEL="$KERNEL" EXTRA="$EXTRA" \
     KARGS="osum vfs gfx nokbd nosched noproc nofs fremdtrace" \
     QEMU_EXTRA="-vga none -device virtio-vga-gl -display gtk,gl=on" \
-    TMO=${DEQP_TMO:-3300} BLOCKS=${DEQP_BLOCKS:-1000000} INODES=${DEQP_INODES:-8192} \
+    TMO=${DEQP_TMO:-6600} HEAVY_TIMELIMIT=${DEQP_HEAVY_MINUTES:-120} BLOCKS=${DEQP_BLOCKS:-1000000} INODES=${DEQP_INODES:-8192} \
     /root/jarvis/bin/heavy bash tools/linuxapps/run.sh "$WD" "${GUEST_SCRIPT:-tools/mesa/guest-deqp.sh}" "$OUT" > "$OUT/run.log" 2>&1
 S=$OUT/ser.clean
 python3 -I tools/mesa/deqpcheck.py "$S" "$BASELINE" > "$T/verdict.txt" 2>&1
 cat "$T/verdict.txt"
+fbfail=$(grep -a "^DEQPB FBPROBE \(renderbuffer\|size\|texture\)" "$S" | grep -a -c -v "status=0x8cd5")
+fbseen=$(grep -a -c "^DEQPB FBPROBE \(renderbuffer\|size\|texture\)" "$S")
+[ "$fbseen" -ge 20 ] && [ "$fbfail" = 0 ] && ok "all $fbseen probe framebuffers complete (RGBA8 at max renderbuffer size included)" || bad "framebuffer probe: $fbfail of $fbseen incomplete"
 [ "$(field groups)" -ge 1 ] 2>/dev/null && ok "dEQP ran $(field groups) groups in the guest ($(field started) cases started)" || bad "no dEQP group finished"
 [ "$(field pass)" -ge 1 ] 2>/dev/null && ok "dEQP passes $(field pass) cases, pass rate $(field pass_rate_milli) per mille" || bad "no dEQP case passed"
 [ "$(field regressions)" = 0 ] && ok "no group below the pass-count ratchet in $BASELINE" || bad "$(field regressions) groups below the ratchet"
-summary_emit "$pass" "$fail" 3
+summary_emit "$pass" "$fail" 4
