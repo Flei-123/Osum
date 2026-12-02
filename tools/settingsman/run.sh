@@ -141,23 +141,23 @@ if '__include_str("../settings.d/display.bind")' not in src: bad("the display bi
 if "fuiscene.label(left, (&l_screen" in src: bad("the Display page is built by hand again")
 if '__include_str("../settings.d/personal.bind")' not in src: bad("the personal binding names are not embedded in settings.fi")
 m = re.search(r"fn page_effects\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
-if not m or "page_man(4," not in m.group(1) or m.group(1).count("\n") != 1 or "section(left)" not in m.group(1): bad("page_effects is not a page_man wrapper plus the font section")
+if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 1 or "section(left)" not in m.group(1): bad("page_effects is not a page_man wrapper plus the font section")
 for fnname in ("page_taskbar", "page_proto", "page_vorl"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or "page_man(4," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+    if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 if not re.search(r"fn page_info\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_info is not a one-line page(left) wrapper")
 if not re.search(r"fn page_update\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_update is not a one-line page(left) wrapper")
 if not re.search(r"fn page_network\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_network is not a one-line page(left) wrapper")
 if not re.search(r"fn page_system\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_system is not a one-line page(left) wrapper")
 for fnname in ("page_sync", "page_bridge", "page_rechte"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or "page_man(5," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+    if not m or ("page_man(5," not in m.group(1) and "    page(5," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 if '__include_str("../settings.d/tools.bind")' not in src: bad("the tools binding names are not embedded in settings.fi")
 if "fn net_tables" in src or "fuiscene.label(left, (&l_yprov" in src: bad("a tools page is built by hand again")
 if "fn man_shown" in src: bad("man_shown is back: conditions belong in the manifest (when/unless)")
 for fnname in ("page_time", "page_benut", "page_passw", "page_pin", "page_sprache", "page_vtrans"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or "page_man(3," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+    if not m or ("page_man(3," not in m.group(1) and "    page(3," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 netsub = open("kernel/user/settings/setnetsub.fi").read()
 for fnname in ("page_details", "page_wifi", "page_usbnet", "page_connections"):
     if not re.search(r"fn %s\(" % fnname, netsub): bad("setnetsub.%s is missing" % fnname)

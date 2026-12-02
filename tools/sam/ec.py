@@ -13,6 +13,12 @@ EVENT_PERIOD_S = 0.15
 EVENT_WINDOW_S = 90.0
 IID_KEYBOARD = 1
 IID_TOUCHPAD = 3
+TC_BAT = 2
+BAT_DESIGN = 50000
+BAT_FULL = 40000
+BAT_REMAIN = 30000
+BAT_RATE = 8000
+BAT_VOLTAGE = 11500
 
 
 class Parser:
@@ -72,6 +78,20 @@ class Ec:
         chunk = blob[offset:offset + length]
         return ref.descriptor_slice(entry, offset, chunk, offset + len(chunk) >= len(blob))
 
+    def battery(self, cid):
+        if self.mode == "nobat":
+            return struct.pack("<I", 0x0F) if cid == 1 else None
+        if cid == 1:
+            return struct.pack("<I", 0x1F)
+        if cid == 2:
+            head = struct.pack("<B15I", 1, 0, BAT_DESIGN, BAT_FULL, 1, BAT_VOLTAGE, 2000, 1000, 120, 0, 0, 0, 0, 0, 0, 0)
+            return head + b"FAKEBAT".ljust(21, b"\0") + b"SN0".ljust(11, b"\0") + b"LION".ljust(5, b"\0") + b"MS".ljust(21, b"\0")
+        if cid == 3:
+            return struct.pack("<4I", 1, BAT_RATE, BAT_REMAIN, BAT_VOLTAGE)
+        if cid == 0x0D:
+            return struct.pack("<I", 0)
+        return None
+
     def handle(self, kind, seq, payload):
         out = []
         if kind != ref.FRAME_DATA_SEQ or len(payload) < 8:
@@ -83,6 +103,10 @@ class Ec:
         data = payload[8:]
         if tc == ref.TC_SAM and cid == 0x13:
             out.append(self.reply(rqid, tc, tid, iid, cid, struct.pack("<I", FIRMWARE)))
+        elif tc == TC_BAT:
+            data_out = self.battery(cid)
+            if data_out is not None:
+                out.append(self.reply(rqid, tc, tid, iid, cid, data_out))
         elif tc == ref.TC_HID and cid == 4:
             entry, offset, length, _ = struct.unpack_from("<BIIB", data, 0)
             out.append(self.reply(rqid, tc, tid, iid, cid, self.descriptor(iid, entry, offset, length)))

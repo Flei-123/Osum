@@ -11,6 +11,7 @@ import drv.hid.inreg
 import drv.hid.sam.samuart
 import drv.hid.sam.samlpss
 import drv.hid.sam.samlog
+import drv.hid.sam.sambat
 import acpi.acpi
 import touchev.quirk
 import sched.time
@@ -20,11 +21,12 @@ import serial
 import ssam.ssamlink
 import ssam.ssamhid
 import ssam.ssamwire
+import ssam.ssambat
 
 export {
     ST_OFF, ST_NOACPI, ST_DISABLED, ST_NOUART, ST_NOEC, ST_UP, ST_DEVICES,
     stage, ops, state_of, ndev, render, say, diag_frames, diag_events, diag_badcrc, diag_reports, diag_rx, diag_polls,
-    diag_uart_step, diag_uart_id, diag_uart_bar
+    diag_uart_step, diag_uart_id, diag_uart_bar, diag_bat_present, diag_bat_updates, diag_bat_fails, diag_retries, diag_timeouts
 }
 
 const ST_OFF: u64 = 0
@@ -68,10 +70,12 @@ const G_DISPLAY: u64 = 5
 const G_PROBES: u64 = 6
 const G_NOW: u64 = 7
 const G_POLLS: u64 = 8
+const G_READY: u64 = 9
 
 const PROBE_FIRST_FRAME_MS: u64 = 300
 const PROBE_RESPONSE_MS: u64 = 1500
 const REQUEST_MS: u64 = 1500
+const BATTERY_REQUEST_MS: u64 = 150
 const IO_CHUNK: u64 = 256
 const NS_PER_MS: u64 = 1000000
 const AML_NEEDLE_LEN: u64 = 8
@@ -140,6 +144,26 @@ fn diag_uart_id() -> u64 {
 
 fn diag_uart_bar() -> u64 {
     return samlpss.bar_phys()
+}
+
+fn diag_retries() -> u64 {
+    return ssamlink.counter(l(), ssamlink.C_RETRY)
+}
+
+fn diag_timeouts() -> u64 {
+    return ssamlink.counter(l(), ssamlink.C_TIMEOUT)
+}
+
+fn diag_bat_present() -> bool {
+    return sambat.present()
+}
+
+fn diag_bat_updates() -> u64 {
+    return sambat.updates()
+}
+
+fn diag_bat_fails() -> u64 {
+    return sambat.fails()
 }
 
 fn diag_polls() -> u64 {
@@ -391,6 +415,19 @@ fn dispatch_events(state: u64) {
     }
 }
 
+fn battery_tick(state: u64) {
+    let now: u64 = now_ms(state)
+    if !sambat.due(now) {
+        return
+    }
+    if sync_request(state, ssambat.TC_BAT, ssambat.TID_MAIN, ssambat.IID_MAIN, sambat.next_command(), 0, BATTERY_REQUEST_MS) {
+        sambat.accept(state, l(), now)
+    } else {
+        sambat.reject(now)
+    }
+    finish_request()
+}
+
 fn poll_tick(state: u64) {
     if g(G_STATE) < ST_UP {
         return
@@ -398,10 +435,15 @@ fn poll_tick(state: u64) {
     gset(G_POLLS, g(G_POLLS) + 1)
     pump(state)
     dispatch_events(state)
+    if g(G_READY) != 0 {
+        battery_tick(state)
+    }
 }
 
 fn run(state: u64) {
     gset(G_STATE, ST_OFF)
+    gset(G_READY, 0)
+    sambat.reset()
     let sim: bool = kstate.mode_on(state, kstate.M_SAMSIM)
     if kstate.mode_on(state, kstate.M_NOSAM) {
         gset(G_STATE, ST_DISABLED)
@@ -425,6 +467,7 @@ fn run(state: u64) {
     }
     gset(G_STATE, ST_UP)
     setup_devices(state)
+    gset(G_READY, 1)
 }
 
 fn render_state() {
@@ -553,6 +596,7 @@ fn render_body(state: u64) {
         render_dev(j)
         j = j + 1
     }
+    sambat.render()
 }
 
 fn render(state: u64, out: u64, cap: u64) -> u64 {
