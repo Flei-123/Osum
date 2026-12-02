@@ -76,7 +76,7 @@ if [ ! -f "$B/kold.mb" ]; then
     fi
     if [ -n "$OLDREF" ]; then
         mkdir -p "$TMPD/old"
-        git archive "$OLDREF" kernel lib 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
+        git archive "$OLDREF" kernel lib tools editions firn.toolchain 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
         build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
     fi
 fi
