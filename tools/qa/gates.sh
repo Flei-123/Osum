@@ -109,8 +109,13 @@ missing_input() { # gate: first unmet requirement or empty
     done
 }
 
+gate_minutes() { # gate: heavy time limit in minutes (default 90)
+    awk -F'\t' -v g="$1" 'NR>1 && $1==g {print $2}' "$QA/timelimits.tsv" 2>/dev/null | head -1
+}
+
 run_one() { # gate
-    local g=$1 t0 t1 rc cmd miss
+    local g=$1 t0 t1 rc cmd miss minutes
+    minutes=$(gate_minutes "$g")
     t0=$(date +%s)
     cmd=$(runner_command "$g")
     miss=$(missing_input "$g")
@@ -121,7 +126,7 @@ run_one() { # gate
     else
         mkdir -p "$OUT/$g.dir"
         cmd=${cmd//@OUT@/$OUT/$g.dir}
-        if [[ -x $HEAVY ]]; then "$HEAVY" bash -c "$cmd" > "$OUT/$g.log" 2>&1; rc=$?
+        if [[ -x $HEAVY ]]; then HEAVY_TIMELIMIT=${minutes:-90} "$HEAVY" bash -c "$cmd" > "$OUT/$g.log" 2>&1; rc=$?
         else bash -c "$cmd" > "$OUT/$g.log" 2>&1; rc=$?; fi
     fi
     t1=$(date +%s)
