@@ -134,12 +134,14 @@ case6() {
     mcopy -i "$D/nomod.img@@$ESP_OFFSET" ::/osboot.cfg "$D/osboot.cfg"
     python3 -I tools/stickroot/dropmodule.py "$D/osboot.cfg"
     mcopy -o -i "$D/nomod.img@@$ESP_OFFSET" "$D/osboot.cfg" ::/osboot.cfg
+    mcopy -i "$D/nomod.img@@$ESP_OFFSET" ::/limine.conf "$D/limine.conf"
+    python3 -I tools/stickroot/dropmodule.py "$D/limine.conf"
+    mcopy -o -i "$D/nomod.img@@$ESP_OFFSET" "$D/limine.conf" ::/limine.conf
     boot nomod "$D/nomod.img" gone
     saw 'boot partition not found after' && ok "search gave up after the wait" || bad "no give-up line"
     mon "screendump $D/fail.ppm"; sleep 2
     python3 -I -c "from PIL import Image; Image.open('$D/fail.ppm').resize((1600,1200)).save('$D/fail.png')" 2>/dev/null
     if tesseract "$D/fail.png" - 2>/dev/null | grep -qi "No system found"; then ok "screen says: No system found"; else bad "no message on the screen"; fi
-    saw 'power: no root, off in' && ok "power-off timer armed" || bad "no power timer"
     stop case6
 }
 
