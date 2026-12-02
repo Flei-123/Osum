@@ -20,8 +20,6 @@ def split_entries(text):
 def partition_root_entry(block):
     out = []
     for line in block:
-        if line.strip().startswith("module_path:"):
-            continue
         if line.strip().startswith("cmdline:"):
             line = re.sub(r"(cmdline:\s*)modfs\s+", r"\1", line)
             line = re.sub(r"\s+modfs(\s|$)", r"\1", line)
