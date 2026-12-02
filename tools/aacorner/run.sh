@@ -41,6 +41,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 HEAVY=/root/jarvis/bin/heavy
 BUILD=${AA_BUILD:-$TMPD/build}
 export DESIGNBUILD="$BUILD"
+export EH_MKFS_EXTRA="/proc/"
 export OSUM_RTC="base=2026-10-11T11:00:00,clock=vm"
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 SCENE="$ROOT/tools/aacorner/scene.txt"
@@ -51,12 +52,12 @@ MENU_INSET=${AA_MENU_INSET:-10}
 GATE_OLD=${AA_GATE_OLD:-12}    # the counter-proof (same pictures, edges hardened to a staircase) must have at least this many (sum over surfaces)
 
 # 1. build once (the four runs share the kernel and the programs)
-$HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja progs="$PROGS" > "$TMPD/build.log" 2>&1 \
+$HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja extra=vfs progs="$PROGS" > "$TMPD/build.log" 2>&1 \
     || { echo "build failed"; tail -5 "$TMPD/build.log"; exit 1; }
 
 # 2. two runs (scale 1 and 2), each its own heavy job
 run_one() {  # name scale extra
-    $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=$2 tafel=nein progs="$PROGS" \
+    $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=$2 tafel=nein extra=vfs progs="$PROGS" \
         drehbuch="$SCENE" themeextra="$3" > "$TMPD/$1.log" 2>&1
 }
 run_one new1 1 "" &
@@ -95,7 +96,17 @@ measure() {  # run name [--harden]
     MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr $H)
     line=$(grep -a 'taskbar: osd x=' "$s" | tail -1)
     x=$(sed -E 's/.* x=([0-9]+).*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+).*/\1/' <<<"$line")
-    OSD=$(python3 -I tools/aacorner/aacorner.py "$o/06-osd.ppm" "$x" "$y" "$((OSD_W * SC))" "$((OSD_H * SC))" "$RADIUS" $H)
+    osd_args=("$x" "$y" "$((OSD_W * SC))" "$((OSD_H * SC))" "$RADIUS")
+    if [ -z "$H" ]; then
+        OSD_FRAME=""
+        for f in "$o"/osd-*.ppm; do
+            OSD=$(python3 -I tools/aacorner/aacorner.py "$f" "${osd_args[@]}")
+            OSD_FRAME=$f
+            [ "$(field "$OSD" soft)" -gt 0 ] 2>/dev/null && break
+        done
+    else
+        OSD=$(python3 -I tools/aacorner/aacorner.py "$OSD_FRAME" "${osd_args[@]}" $H)
+    fi
     echo "$1$H osd   [$OSD]"
     echo "$1$H tip   [$TIP]"; echo "$1$H toast [$TOAST]"; echo "$1$H menu  [$MENU]"
 }
