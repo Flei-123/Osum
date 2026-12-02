@@ -30,11 +30,12 @@ def print_table(os_groups, linux_groups):
     for name in sorted(set(os_groups) | set(linux_groups)):
         os_group = os_groups.get(name, empty)
         linux_group = linux_groups.get(name, empty)
-        for key in deqpcheck.KEYS:
-            totals["os"][key] += os_group[key]
-            totals["linux"][key] += linux_group[key]
+        if os_group["started"] and linux_group["started"]:
+            for key in deqpcheck.KEYS:
+                totals["os"][key] += os_group[key]
+                totals["linux"][key] += linux_group[key]
         print("| %s | %d/%d | %d/%d | %s | %s |" % (name, os_group["pass"], applicable(os_group), linux_group["pass"], applicable(linux_group), rate(os_group), rate(linux_group)))
-    print("| total | %d/%d | %d/%d | %s | %s |" % (totals["os"]["pass"], applicable(totals["os"]), totals["linux"]["pass"], applicable(totals["linux"]), rate(totals["os"]), rate(totals["linux"])))
+    print("| total (groups run on both) | %d/%d | %d/%d | %s | %s |" % (totals["os"]["pass"], applicable(totals["os"]), totals["linux"]["pass"], applicable(totals["linux"]), rate(totals["os"]), rate(totals["linux"])))
 
 
 def main():
