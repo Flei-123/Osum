@@ -42,7 +42,7 @@ run_case() {
 
 run_case on " bootphase" on
 run_case off "" off
-for variant in "boot phases on screen" "screen log, no splash" "one USB controller" "no fast boot" "USB controllers off"; do
+for variant in "boot phases on screen" "screen log, no splash" "one USB controller" "no fast boot" "cores spinning" "USB controllers off"; do
     grep -q "^/.* (diagnose: $variant)" "$D/limine.conf" && ok "menu entry: $variant" || bad "menu entry missing: $variant"
 done
 echo "bootphase: $pass ok, $fail fail"

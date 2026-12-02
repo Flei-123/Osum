@@ -1121,31 +1121,31 @@ interface_branding: @BRAND_PRODUCT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum fastboot gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum fastboot gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic jarvis nosched noproc nofs anmeldung
 
 /@BRAND_PRODUCT@ (safe graphics)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx fbflush wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx fbflush wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic jarvis nosched noproc nofs anmeldung
 
 /@BRAND_PRODUCT@ (no network)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nosched noproc nofs anmeldung
 
 /@BRAND_PRODUCT@ (safe mode)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen safe nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin safe nosched noproc nofs anmeldung
 
 /Command line
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum vfs usb hidgen nic console=ttyS0 nosched noproc nofs initsh
+    cmdline: modfs osum vfs usb hidgen onehc apspin nic console=ttyS0 nosched noproc nofs initsh
 
 /Hardware diagnostics
     protocol: multiboot1
@@ -1159,69 +1159,69 @@ interface_branding: @BRAND_PRODUCT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs lang=en anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic jarvis nosched noproc nofs lang=en anmeldung
 
 //@BRAND_PRODUCT@ (measuring board)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin tafel herz nic jarvis nosched noproc nofs anmeldung
 
 //@BRAND_PRODUCT@ (network: interrupt pin)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicintx dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin tafel herz nic nicintx dhcp jarvis nosched noproc nofs anmeldung
 
 //@BRAND_PRODUCT@ (network: polled)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicnoirq dhcp jarvis nosched noproc nofs anmeldung
+    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin tafel herz nic nicnoirq dhcp jarvis nosched noproc nofs anmeldung
 
 //@BRAND_PRODUCT@ (framebuffer uncached)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx fbuc wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
+    cmdline: modfs osum gfx fbuc wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic nosched noproc nofs
 
 //@BRAND_PRODUCT@ (framebuffer write-back)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx fbwb wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
+    cmdline: modfs osum gfx fbwb wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic nosched noproc nofs
 
 //@BRAND_PRODUCT@ (status lamp, blink fields)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer tafel herz pulsled crashhalt tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
+    cmdline: modfs osum gfx wm wig desk wmshell wmdauer tafel herz pulsled crashhalt tz=60 tzrule=eu usb hidgen onehc apspin nic nosched noproc nofs
 
 //@BRAND_PRODUCT@ (apps on core 0 only)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum r3eins gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs
+    cmdline: modfs osum r3eins gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic jarvis nosched noproc nofs
 
 //@BRAND_PRODUCT@ (check: wrong GS base)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum r3alle gsluege gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
+    cmdline: modfs osum r3alle gsluege gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen onehc apspin nic nosched noproc nofs
 
 //@BRAND_PRODUCT@ (2560x1440)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     resolution: 2560x1440
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen nosched noproc nofs
+    cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen onehc apspin nosched noproc nofs
 
 //@BRAND_PRODUCT@ (3840x2160)
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
     resolution: 3840x2160
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen nosched noproc nofs
+    cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen onehc apspin nosched noproc nofs
 
 //Diagnostics, then desktop
     protocol: multiboot1
@@ -1239,7 +1239,7 @@ interface_branding: @BRAND_PRODUCT@ - Secure Boot must be OFF
     protocol: multiboot1
     path: boot():/osum.mb
     module_path: boot():/root.img
-    cmdline: modfs osum vfs netlauf usb hidgen nic console=ttyS0 nosched noproc nofs initsh
+    cmdline: modfs osum vfs netlauf usb hidgen onehc apspin nic console=ttyS0 nosched noproc nofs initsh
 
 //Vector unit check
     protocol: multiboot1

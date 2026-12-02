@@ -1,12 +1,14 @@
 import sys
 
 DROP_WORDS = ("vfs", "audio", "nic", "nsvc=0", "nwait=0", "dhcp", "jarvis")
+DEFUSE = ("onehc", "apspin")
 TOP_VARIANTS = (
-    ("boot phases on screen", ("bootphase",), ()),
-    ("screen log, no splash", ("bootphase", "bsy=0"), ()),
-    ("one USB controller", ("bootphase", "onehc"), ()),
-    ("no fast boot", ("bootphase",), ("fastboot",)),
-    ("USB controllers off", ("bootphase",), ("usb", "hidgen")),
+    ("boot phases on screen", ("bootphase",), DEFUSE),
+    ("screen log, no splash", ("bootphase", "bsy=0"), DEFUSE),
+    ("one USB controller", ("bootphase", "onehc"), DEFUSE),
+    ("cores spinning", ("bootphase", "apspin"), DEFUSE),
+    ("no fast boot", ("bootphase",), DEFUSE + ("fastboot",)),
+    ("USB controllers off", ("bootphase",), DEFUSE + ("usb", "hidgen")),
 )
 TOP_ANCHOR = "/Command line"
 VARIANTS = (
