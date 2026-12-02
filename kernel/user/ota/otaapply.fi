@@ -14,6 +14,7 @@ import ota.otabase
 import ota.otacmd
 import ota.otaapps
 import ota.otajoin
+import ota.otaroot
 import ota.otaloader
 import ota.otatrial
 import ota.kpublish
@@ -311,6 +312,8 @@ static mut su_esp_unlocked: bool = false
 static mut E_SU_GZOPEN: [u8; 37] = "ota: cannot open the downloaded file\0"
 
 static mut E_SU_GZDST: [u8; 65] = "ota: cannot create the kernel file on the boot partition, error \0"
+
+static mut E_SU_GZPERM: [u8; 57] = "ota: boot partition not writable for this user, error 13\0"
 
 static mut S_ESP_FREE: [u8; 17] = "esp: free bytes \0"
 
@@ -1080,6 +1083,14 @@ fn su_gz_find(key: u64) -> bool {
     return false
 }
 
+fn su_gz_dst_failed(code: u64) {
+    if code == errno.E_ACCES {
+        otacmd.err((&E_SU_GZPERM[0 as usize]) as u64, 0)
+        return
+    }
+    otacmd.sagn((&E_SU_GZDST[0 as usize]) as u64, code)
+}
+
 // gunzip the file `src` into `dst` (streaming, constant memory). false = refused (CRC, format, I/O).
 fn su_gunzip(src: u64, dst: u64) -> bool {
     let a: u64 = ulib.sys(ulib.SYS_OPEN, src, 0, 0)
@@ -1091,7 +1102,7 @@ fn su_gunzip(src: u64, dst: u64) -> bool {
     let b: u64 = ulib.sys(ulib.SYS_OPEN, dst, ulib.O_MAKE, 0)
     if ulib.bad(b) {
         ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
-        otacmd.sagn((&E_SU_GZDST[0 as usize]) as u64, 0 - b)
+        su_gz_dst_failed(0 - b)
         return false
     }
     let r: u64 = inflate.gunzip_fd(a, b)
@@ -2255,6 +2266,9 @@ fn cmd_sys(args: u64, argc: u64) -> u64 {
             }
             k = k + 1
         }
+        if otaroot.require() != 0 {
+            return 1
+        }
         if bg {
             return cmd_sys_detached(rs, force)
         }
@@ -2264,6 +2278,9 @@ fn cmd_sys(args: u64, argc: u64) -> u64 {
         return cmd_sys_esp()
     }
     if ulib.streq(sub, (&C_SU_FETCH[0 as usize]) as u64) {
+        if otaroot.require() != 0 {
+            return 1
+        }
         return cmd_sys_fetch()
     }
     if ulib.streq(sub, (&W_SU_RESTART[0 as usize]) as u64) {

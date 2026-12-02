@@ -30,6 +30,7 @@
 #  23. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
 #  24. write lock: root on RAM (live/stick style, boot word sata), ESP disk locked by wlock -> apply unlocks only the ESP disk and locks it again; counter-proof: a plain write is denied
 #  25. large overlay: 380 files + 20 links (journal far above the old 8 KiB cap), live apply succeeds, apply log readable at /var/log/ota-apply.log; counter-proof: log names the failing file when a target is blocked
+#  26. non-root apply: `ota system apply`/`fetch` as an ordinary user is refused up front with the root-rights message (no error 13 deep in the kernel write); counter-proof: root apply stages slot B (section 24)
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
@@ -1034,6 +1035,25 @@ hat "$OUT/b1.txt" "BIG-0001" "first overlay file installed"
 hat "$OUT/b1.txt" "start" "last syslink exists in its app folder"
 hat "$OUT/b1.txt" "system: overlay committed" "apply log under /var/log/ota-apply.log is readable and complete"
 hat "$OUT/b1.txt" "00000700" "SYSVERSION is 700"
+dienst_aus
+fi
+
+if want 26; then
+echo "== 26. non-root apply: an ordinary user cannot write the FAT boot partition -> refused up front with a clear message, nothing touched on the ESP =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+OSUM_EXTRA=sata OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh nr1 iso "mkdir /etc;echo gate:x:1000:1000:gate:/:/bin/sh > /etc/passwd;su gate -c /bin/ota system apply;su gate -c /bin/ota system fetch;cat /dev/wlock;exit" 600 > /dev/null 2>&1
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/nr1.txt" 2>/dev/null
+hat "$OUT/nr1.txt" "needs root rights" "apply as an ordinary user: refused with the root-rights message"
+hatnicht "$OUT/nr1.txt" "error 13" "no raw error 13"
+hatnicht "$OUT/nr1.txt" "system: staged" "nothing staged"
+hat "$OUT/nr1.txt" "wlock open=0 " "the ESP disk was never unlocked"
+esp_has osum-b.mb && bad "slot B on the ESP after a refused apply" || ok "no slot B on the ESP"
+rc=$(lauf nr2 "mkdir /etc;echo gate:x:1000:1000:gate:/:/bin/sh > /etc/passwd;su gate -c /bin/ota system apply;exit")
+hat "$OUT/nr2.txt" "needs root rights" "installed disk (root on the ESP disk): apply as an ordinary user refused with the root-rights message"
+hatnicht "$OUT/nr2.txt" "error 13" "installed disk: no raw error 13"
+esp_has osum-b.mb && bad "slot B on the ESP after a refused apply (installed disk)" || ok "no slot B on the ESP (installed disk)"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
 dienst_aus
 fi
 
