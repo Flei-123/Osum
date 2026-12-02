@@ -17,7 +17,7 @@ WINDOW_POLLS = 12
 MIN_PAGE_NODES = 8
 APP_SETTLE_S = 8
 STOP_TRIES = 10
-APPS = (("settings", "/bin/settings"), ("explorer", "/bin/explorer"), ("store", "/bin/store"))
+APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/bin/settings"))
 
 
 class Vm:
