@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import msg
+import ulib
+import libc.text
+import settings.setbase
+import settings.setcore
+import libc.regio
+import settings.setacctbuf
+
+static mut k_pr_head: [u8; 19] = "settings.log.head\0\0"
+
+static mut k_pr_none: [u8; 19] = "settings.log.none\0\0"
+
+static mut k_pr_rot: [u8; 22] = "settings.log.rotated\0\0"
+
+fn pr_field(lp: u64, key: u64, out: u64, max: u64) -> bool {
+    let at: u64 = ulib.find(lp, key)
+    if at == 0xFFFFFFFFFFFFFFFF {
+        __mmio_write8(out as *mut u8, 0 as u8)
+        return false
+    }
+    let kl: u64 = text.length(key)
+    var i: u64 = 0
+    while regio.read8_at(lp, at + kl + i) != 0 && regio.read8_at(lp, at + kl + i) != 32 && i + 1 < max {
+        __mmio_write8((out + i) as *mut u8, regio.read8_at(lp, at + kl + i) as u8)
+        i = i + 1
+    }
+    __mmio_write8((out + i) as *mut u8, 0 as u8)
+    return true
+}
+
+fn pr_word(bp: u64, at: u64, wp: u64) -> u64 {
+    var ck: [u8; 64] = [0 as u8; 64]
+    let cp: u64 = (&ck[0 as usize]) as u64
+    var s_pre: [u8; 16] = "settings.log.w.\0"
+    let o: u64 = setacctbuf.bx_put(cp, 0, 64, (&s_pre[0 as usize]) as u64)
+    let _o2: u64 = setacctbuf.bx_put(cp, o, 64, wp)
+    let tr: u64 = msg.get(cp)
+    if tr != cp {
+        return setacctbuf.bx_put(bp, at, 6144, tr)
+    }
+    return setacctbuf.bx_put(bp, at, 6144, wp)
+}
+
+fn proto_row(lp: u64, at0: u64) -> u64 {
+    let bp: u64 = (&setbase.b_proto[0 as usize]) as u64
+    var at: u64 = at0
+    var w: [u8; 48] = [0 as u8; 48]
+    let wp: u64 = (&w[0 as usize]) as u64
+    var f_t: [u8; 3] = "t=\0"
+    var f_c: [u8; 8] = "client=\0"
+    var f_v: [u8; 6] = "verb=\0"
+    var f_a: [u8; 8] = "action=\0"
+    var f_d: [u8; 10] = "decision=\0"
+    var f_r: [u8; 8] = "result=\0"
+    var f_n: [u8; 7] = "count=\0"
+    var s_s: [u8; 3] = " s\0"
+    var s_x: [u8; 3] = " x\0"
+
+    if pr_field(lp, (&f_t[0 as usize]) as u64, wp, 24) {
+        at = setacctbuf.bx_num(bp, at, 6144, ulib.to_num(wp) / 100)
+        at = setacctbuf.bx_put(bp, at, 6144, (&s_s[0 as usize]) as u64)
+    }
+    at = setacctbuf.bx_ch(bp, at, 6144, 9)
+    let _c: bool = pr_field(lp, (&f_c[0 as usize]) as u64, wp, 48)
+    at = setacctbuf.bx_put(bp, at, 6144, wp)
+    at = setacctbuf.bx_ch(bp, at, 6144, 9)
+    let _v: bool = pr_field(lp, (&f_v[0 as usize]) as u64, wp, 48)
+    at = setacctbuf.bx_put(bp, at, 6144, wp)
+    at = setacctbuf.bx_ch(bp, at, 6144, 9)
+    let _a: bool = pr_field(lp, (&f_a[0 as usize]) as u64, wp, 48)
+    at = setacctbuf.bx_put(bp, at, 6144, wp)
+    at = setacctbuf.bx_ch(bp, at, 6144, 9)
+    let _d: bool = pr_field(lp, (&f_d[0 as usize]) as u64, wp, 48)
+    at = pr_word(bp, at, wp)
+    at = setacctbuf.bx_ch(bp, at, 6144, 9)
+    let _r: bool = pr_field(lp, (&f_r[0 as usize]) as u64, wp, 48)
+    at = pr_word(bp, at, wp)
+    if pr_field(lp, (&f_n[0 as usize]) as u64, wp, 24) {
+        at = setacctbuf.bx_put(bp, at, 6144, (&s_x[0 as usize]) as u64)
+        at = setacctbuf.bx_put(bp, at, 6144, wp)
+    }
+    return setacctbuf.bx_ch(bp, at, 6144, 10)
+}
+
+fn proto_load() {
+    let bp: u64 = (&setbase.b_proto[0 as usize]) as u64
+    let sp: u64 = (&setbase.l_prostat[0 as usize]) as u64
+    var at: u64 = setacctbuf.bx_put(bp, 0, 6144, msg.get((&k_pr_head[0 as usize]) as u64))
+    at = setacctbuf.bx_ch(bp, at, 6144, 10)
+    var s_a: [u8; 9] = "audit 40\0"
+    actcli.req((&s_a[0 as usize]) as u64)
+    let rc: u64 = actcli.send(300)
+    var rows: u64 = 0
+    var rot: u64 = 0
+    if rc != actcli.R_OK {
+        at = setacctbuf.bx_put(bp, at, 6144, msg.get((&setbase.k_sy_nobus[0 as usize]) as u64))
+        at = setacctbuf.bx_ch(bp, at, 6144, 10)
+    } else {
+        var ln: [u8; 320] = [0 as u8; 320]
+        let lp: u64 = (&ln[0 as usize]) as u64
+
+        var n: u64 = 1
+        while actcli.line(n, lp, 320) {
+            n = n + 1
+        }
+
+        var k: u64 = n
+        while k > 1 {
+            k = k - 1
+            if actcli.line(k, lp, 320) {
+                if regio.read8_at(lp, 0) == 116 && regio.read8_at(lp, 1) == 61 {
+                    at = proto_row(lp, at)
+                    rows = rows + 1
+                } else if regio.read8_at(lp, 0) == 114 && regio.read8_at(lp, 1) == 111 {
+                    rot = ulib.to_num(lp + 10)
+                }
+            }
+        }
+        if rows == 0 {
+            at = setacctbuf.bx_put(bp, at, 6144, msg.get((&k_pr_none[0 as usize]) as u64))
+            at = setacctbuf.bx_ch(bp, at, 6144, 10)
+        }
+    }
+    var a2: u64 = setacctbuf.bx_num(sp, 0, 120, rows)
+    a2 = setacctbuf.bx_ch(sp, a2, 120, 32)
+    a2 = setacctbuf.bx_put(sp, a2, 120, msg.get((&k_pr_rot[0 as usize]) as u64))
+    a2 = setacctbuf.bx_num(sp, a2, 120, rot)
+    var s1: [u8; 25] = "settings: protocol rows=\0"
+    var s2: [u8; 5] = " rc=\0"
+    setcore.say((&s1[0 as usize]) as u64)
+    setcore.sayn(rows)
+    setcore.say((&s2[0 as usize]) as u64)
+    setcore.sayn(rc)
+    setcore.nl()
+}
