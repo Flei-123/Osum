@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 EXTRA=${1:?usage: stage-shim.sh <extra-dir>}
 SHIM_SRC=lib/alsa/libasound.fi
-SHIM_DEST=usr/share/xfx/lib/libasound.so.2
+SHIM_DEST=usr/share/xfx/libasound.so.2
 [ -f "$SHIM_SRC" ] || { echo "stage-shim: $SHIM_SRC missing in this tree, nothing staged"; exit 0; }
 . tools/lib/firnenv.sh
 export FIRNLIB="$PWD/lib"

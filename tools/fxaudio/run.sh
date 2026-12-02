@@ -20,14 +20,14 @@ if [ -z "${KERNEL:-}" ]; then
     export KERNEL="$D/k0.img"
 fi
 export KARGS="osum vfs nokbd nosched noproc nofs fremdtrace audio nosounds"
-SHIM_BUNDLE_DIR=/usr/share/xfx/lib
+SHIM_BUNDLE_DIR=/usr/share/xfx
 ALPINE_ASOUND=${FXA_ALPINE_ASOUND:-/root/fxhp/fx-root/usr/lib/libasound.so.2.0.0}
 guest_run() {
     local name=$1 shim=$2
     sed "s/@WATCH_S@/${FXA_WATCH_S:-150}/;s#@SHIM_DIR@#$SHIM_BUNDLE_DIR#" "${FXA_GUEST:-tools/fxaudio/guest.sh}" > "$D/guest.sh"
     grep -v -E '^/etc/inittab|^/usr/lib/libasound.so.2.0.0=' "$WD/fxrun/spec.txt" > "$D/$name.spec"
     printf '/usr/lib/libasound.so.2.0.0=%s@755\n/alsa/@755\n/alsa/mixwatch=%s@755\n' "$ALPINE_ASOUND" "$D/mixwatch" >> "$D/$name.spec"
-    [ -n "$shim" ] && printf '/usr/share/xfx/@755\n%s/@755\n%s/libasound.so.2=%s@755\n' "$SHIM_BUNDLE_DIR" "$SHIM_BUNDLE_DIR" "$shim" >> "$D/$name.spec"
+    [ -n "$shim" ] && printf '/usr/share/xfx/@755\n%s/libasound.so.2=%s@755\n' "$SHIM_BUNDLE_DIR" "$shim" >> "$D/$name.spec"
     QEMU_EXTRA="-audiodev wav,id=snd0,path=$D/$name.wav,out.frequency=48000,out.channels=2,out.format=s16 -device intel-hda -device hda-duplex,audiodev=snd0" \
         SPEC="$D/$name.spec" BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} bash tools/linuxapps/run.sh "$WD" "$D/guest.sh" "$D/$name" > "$D/$name.log" 2>&1
 }
