@@ -39,7 +39,7 @@ def main():
     cols, rows, width, height = (int(v) for v in geom.groups())
     print("INFO res %s scale %d size %s geom cols=%d rows=%d width=%d height=%d rects=%d" % (res, scale, size, cols, rows, width, height, len(rects)))
     print(("OK" if abs(width - dp_w) <= 8 and abs(height - dp_h) <= 8 else "FAIL") + " the window took the requested size (%dx%d dp, wanted %dx%d)" % (width, height, dp_w, dp_h))
-    exp_cols = max(1, min(5, (width - 76 - 32 + GAP) // (MIN_CARD_W + GAP)))
+    exp_cols = max(1, min(5, (width - 92 - 32 + GAP) // (MIN_CARD_W + GAP)))
     print(("OK" if cols == exp_cols else "FAIL") + " columns follow the width: %d (expected %d)" % (cols, exp_cols))
     exp_rows = max(1, (height - 8 - GRID_OVERHEAD + GAP) // (MIN_CARD_H + GAP))
     while cols * exp_rows > 20:
@@ -50,7 +50,7 @@ def main():
     first_row_y = min(r[3] for r in cards) if cards else 0
     first_row = [r for r in cards if abs(r[3] - first_row_y) < 4]
     print(("OK" if len(first_row) == min(cols, 4) else "FAIL") + " first card row holds %d cards (cols %d, 4 apps)" % (len(first_row), cols))
-    card_w = (width - 76 - 32 - (cols - 1) * GAP) // cols
+    card_w = (width - 92 - 32 - (cols - 1) * GAP) // cols
     left = min(r[2] for r in first_row) if first_row else 0
     right = max(r[2] + r[4] for r in first_row) if first_row else 0
     want_right = left + len(first_row) * card_w + (len(first_row) - 1) * GAP - TILE_INSET

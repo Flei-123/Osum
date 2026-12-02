@@ -276,7 +276,7 @@ for need in ("manifest.add_pkg(", '".prog/SETTINGS', "page_pkg(cl, cr, active_ta
 for fn in ("fn pkg_click", "fn pkg_read_page"):
     body = src.split(fn, 1)[1].split("\nfn ", 1)[0]
     if "pkg_prefix_ok(" not in body: bad(fn + " calls an action without pkg_prefix_ok")
-if "static mut nav_vis: [u64; 48]" not in src: bad("sidebar tables are too small for R_ANZ + PKG_MAX")
+if "static mut nav_vis: [u64; 64]" not in src: bad("sidebar tables are too small for R_ANZ + PKG_MAX")
 sys.exit(rc)
 PY
 

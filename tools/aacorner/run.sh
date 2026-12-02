@@ -44,6 +44,8 @@ export DESIGNBUILD="$BUILD"
 export OSUM_RTC="base=2026-10-11T11:00:00,clock=vm"
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 SCENE="$ROOT/tools/aacorner/scene.txt"
+OSD_W=232
+OSD_H=56
 GATE_BAD=${AA_GATE_BAD:-6}     # pixels off by more than 12 levels, per surface
 MENU_INSET=${AA_MENU_INSET:-10}
 GATE_OLD=${AA_GATE_OLD:-12}    # the counter-proof (same pictures, edges hardened to a staircase) must have at least this many (sum over surfaces)
@@ -91,21 +93,25 @@ measure() {  # run name [--harden]
     x=$((x + inset)); y=$((y + inset)); w=$((w - 2 * inset)); h=$((h - 2 * inset))
     # a tooltip may overlap the lower corners of the menu: the upper ones are judged
     MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr $H)
+    line=$(grep -a 'taskbar: osd x=' "$s" | tail -1)
+    x=$(sed -E 's/.* x=([0-9]+).*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+).*/\1/' <<<"$line")
+    OSD=$(python3 -I tools/aacorner/aacorner.py "$o/06-osd.ppm" "$x" "$y" "$((OSD_W * SC))" "$((OSD_H * SC))" "$RADIUS" $H)
+    echo "$1$H osd   [$OSD]"
     echo "$1$H tip   [$TIP]"; echo "$1$H toast [$TOAST]"; echo "$1$H menu  [$MENU]"
 }
 sumbad() { local t=0 v; for v in "$@"; do t=$((t + $(sed -E 's/.*bad=([0-9]+).*/\1/' <<<"$v"))); done; echo $t; }
 field() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
 
 for sc in 1 2; do
-    measure new$sc; N_TIP=$TIP; N_TOAST=$TOAST; N_MENU=$MENU
-    measure new$sc --harden; O_TIP=$TIP; O_TOAST=$TOAST; O_MENU=$MENU
-    for k in TIP TOAST MENU; do
+    measure new$sc; N_TIP=$TIP; N_TOAST=$TOAST; N_MENU=$MENU; N_OSD=$OSD
+    measure new$sc --harden; O_TIP=$TIP; O_TOAST=$TOAST; O_MENU=$MENU; O_OSD=$OSD
+    for k in TIP TOAST MENU OSD; do
         v=N_$k; v=${!v}
         b=$(field "$v" bad); s=$(field "$v" soft)
         [ "$b" -le "$GATE_BAD" ] && ok "scale $sc $k: bad=$b <= $GATE_BAD" || bad "scale $sc $k: bad=$b > $GATE_BAD ($v)"
         [ "$s" -gt 0 ] && ok "scale $sc $k: arc has coverage alpha (soft=$s)" || bad "scale $sc $k: arc is a staircase (soft=0)"
     done
-    ob=$(sumbad "$O_TIP" "$O_TOAST" "$O_MENU")
+    ob=$(sumbad "$O_TIP" "$O_TOAST" "$O_MENU" "$O_OSD")
     [ "$ob" -ge "$GATE_OLD" ] && ok "scale $sc counter-proof hardened edges: bad=$ob (>= $GATE_OLD, red as it must be)" \
         || bad "scale $sc counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
 done
