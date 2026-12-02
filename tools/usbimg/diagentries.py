@@ -1,6 +1,13 @@
 import sys
 
 DROP_WORDS = ("vfs", "audio", "nic", "nsvc=0", "nwait=0", "dhcp", "jarvis")
+TOP_VARIANTS = (
+    ("boot phases on screen", ("bootphase",), ()),
+    ("screen log, no splash", ("bootphase", "bsy=0"), ()),
+    ("one USB controller", ("bootphase", "onehc"), ()),
+    ("no fast boot", ("bootphase",), ("fastboot",)),
+)
+TOP_ANCHOR = "/Command line"
 VARIANTS = (
     ("no beam sync", ("nobeam",), ()),
     ("one CPU", ("nosmp",), ()),
@@ -17,8 +24,8 @@ def entry_body(lines, product):
     return lines[start:end]
 
 
-def variant_lines(body, name, add, drop):
-    out = ["", "//%s" % name]
+def variant_lines(body, name, add, drop, marker):
+    out = ["", marker + name]
     for line in body:
         if not line.strip().startswith("cmdline:"):
             out.append(line)
@@ -35,8 +42,13 @@ def main():
     body = entry_body(lines, product)
     while lines and lines[-1] == "":
         lines.pop()
+    anchor = lines.index(TOP_ANCHOR)
+    top = []
+    for label, add, drop in TOP_VARIANTS:
+        top += variant_lines(body, "%s (diagnose: %s)" % (product, label), add, drop, "/")[1:] + [""]
+    lines[anchor:anchor] = top
     for label, add, drop in VARIANTS:
-        lines += variant_lines(body, "%s (diagnose: %s)" % (product, label), add, drop)
+        lines += variant_lines(body, "%s (diagnose: %s)" % (product, label), add, drop, "//")
     open(path, "w").write("\n".join(lines) + "\n")
 
 
