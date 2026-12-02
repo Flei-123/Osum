@@ -16,12 +16,13 @@ import mm.mmframe
 import block.blkdev
 import block.bootdev
 import block.bootpart
+import drv.wdt.wdt
 import crypto.cryptboot
 import crypto.krypto
 
 export {
     scan, report, mount_root, order_line, tag, kind_name, try_mount_on, bring_up, blocks_of,
-    kind_locked, mark_picked, usb_prepare, spin_ms, DEV_BAD,
+    kind_locked, mark_picked, usb_prepare, usb_step, spin_ms, DEV_BAD,
     K_NONE, K_NVME, K_AHCI, K_USB, K_IDE,
     W_RAID, W_SATA_LEGACY, W_SD, W_SAS, W_SCSI, W_OTHER,
     cands, cand_kind, cand_bdf, cand_ven, cand_dev,
@@ -501,6 +502,11 @@ fn usb_prepare(state: u64) {
     }
 }
 
+fn usb_step(state: u64) {
+    usb.poll(state)
+    usb.hotplug_work(state)
+}
+
 fn mark_picked(state: u64, kind: u64) {
     kstate.set(state, sc(S_PICKED), kind)
 }
@@ -647,7 +653,7 @@ fn spin_ms(state: u64, ms: u64) {
     }
 }
 
-fn wait_usb_root(state: u64) -> bool {
+fn wait_usb_msc(state: u64) -> bool {
     var s_wait: [u8; 45] = "rootsel: waiting for the usb boot device ...\0"
     var s_late: [u8; 37] = "rootsel: usb boot device came after \0"
     var s_ms: [u8; 4] = " ms\0"
@@ -658,7 +664,7 @@ fn wait_usb_root(state: u64) -> bool {
     let deadline: u64 = start + USB_WAIT_SECONDS * time.khz(state) * 1000
     var round: u64 = 0
     while time.tsc() < deadline {
-        usb.poll(state)
+        usb_step(state)
         if any_msc_ready(state) {
             tag()
             serial.puts((&s_late[0]) as u64)
@@ -676,6 +682,13 @@ fn wait_usb_root(state: u64) -> bool {
         spin_ms(state, USB_WAIT_STEP_MS)
     }
     return false
+}
+
+fn wait_usb_root(state: u64) -> bool {
+    wdt.pause(state)
+    let found: bool = wait_usb_msc(state)
+    wdt.resume(state)
+    return found
 }
 
 fn mount_root(state: u64, skip_nvme: bool, skip_ahci: bool, first_kind: u64) -> bool {

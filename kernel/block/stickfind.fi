@@ -8,8 +8,9 @@ import block.blk
 import block.part
 import block.bootpart
 import block.rootsel
+import drv.wdt.wdt
 
-export { mount_boot_device, msc_count }
+export { mount_boot_device, msc_count, locate, NOT_FOUND }
 
 const WAIT_SECONDS: u64 = 30
 const WAIT_STEP_MS: u64 = 250
@@ -17,6 +18,7 @@ const NOTE_EVERY: u64 = 16
 const KIND_SLOT_BASE: u64 = 8
 const KIND_COUNT: u64 = 5
 
+const NOT_FOUND: u64 = 99
 const R_NONE: u64 = 0
 const R_MOUNTED: u64 = 1
 const R_FAILED: u64 = 2
@@ -117,14 +119,11 @@ fn waits_for_usb(first_kind: u64) -> bool {
     return first_kind == rootsel.K_NONE || first_kind == rootsel.K_USB
 }
 
-fn mount_boot_device(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool {
+fn search(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool {
     var s_look: [u8; 31] = "looking for the boot partition\0"
     var s_wait: [u8; 51] = "still waiting for the boot partition, usb storage=\0"
     var s_gone: [u8; 32] = "boot partition not found after \0"
     var s_ms: [u8; 4] = " ms\0"
-    if !bootpart.wanted() {
-        return false
-    }
     probed = 0
     rootsel.tag()
     serial.puts((&s_look[0]) as u64)
@@ -147,7 +146,7 @@ fn mount_boot_device(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bo
             serial.nl()
         }
         round = round + 1
-        usb.poll(state)
+        rootsel.usb_step(state)
         rootsel.spin_ms(state, WAIT_STEP_MS)
     }
     rootsel.tag()
@@ -156,4 +155,34 @@ fn mount_boot_device(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bo
     serial.puts((&s_ms[0]) as u64)
     serial.nl()
     return false
+}
+
+fn mount_boot_device(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool {
+    if !bootpart.wanted() {
+        return false
+    }
+    wdt.pause(state)
+    let found: bool = search(state, first_kind, skip_nvme, skip_ahci)
+    wdt.resume(state)
+    return found
+}
+
+fn holds_boot_partition(state: u64, dev: u64) -> bool {
+    bootpart.forget_seen()
+    return part.scan(state, dev) != 0 && bootpart.seen_on(dev)
+}
+
+fn locate(state: u64) -> u64 {
+    if !bootpart.wanted() {
+        return NOT_FOUND
+    }
+    rootsel.usb_step(state)
+    var si: u64 = 0
+    while si < usb.MAX_MSC {
+        if usb.msc_ready_at(state, si) && holds_boot_partition(state, blk.usb_dev(si)) {
+            return blk.usb_dev(si)
+        }
+        si = si + 1
+    }
+    return NOT_FOUND
 }
