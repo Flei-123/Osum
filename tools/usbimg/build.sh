@@ -14,7 +14,7 @@ CC=$FIRNC
 LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 ESP_MIB=${ESP_MIB:-0}
 ESP_HEADROOM_MIB=${ESP_HEADROOM_MIB:-24}
-[ "${HP_STICK:-0}" = 1 ] && : "${BOOT_KERNEL_COPY:=1}"
+if [ "${HP_STICK:-0}" = 1 ] || [ "${IMAGE_PROFILE:-}" = personal ]; then : "${BOOT_KERNEL_COPY:=1}"; fi
 FS_BLOCKS_DEFAULT=98304
 [ "${BOOT_KERNEL_COPY:-0}" = 1 ] && FS_BLOCKS_DEFAULT=114688
 [ -n "${FS_BLOCKS:-}" ] && FS_BLOCKS_SET=1
