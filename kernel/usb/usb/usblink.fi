@@ -3,6 +3,7 @@ profile kernel
 
 import lib.kstate
 import drv.usb.usbdiag
+import drv.usb.usbwin
 import drv.usb.xhci
 
 export { watch }
@@ -13,29 +14,33 @@ const WEDGE_POLLS: u64 = 2
 const WARM_MAX: u64 = 4
 const WARM_RETRY_TICKS: u64 = 300
 
-static mut seen: [u64; 64] = [0 as u64; 64]
-static mut wedge_polls: [u64; 64] = [0 as u64; 64]
-static mut warm_tries: [u64; 64] = [0 as u64; 64]
-static mut warm_next: [u64; 64] = [0 as u64; 64]
+static mut seen: [u64; 256] = [0 as u64; 256]
+static mut wedge_polls: [u64; 256] = [0 as u64; 256]
+static mut warm_tries: [u64; 256] = [0 as u64; 256]
+static mut warm_next: [u64; 256] = [0 as u64; 256]
+
+fn at(p: u64) -> usize {
+    return (usbwin.kcur() * PORT_LIMIT + p) as usize
+}
 
 fn record(state: u64, p: u64) {
     let now: u64 = xhci.portsc(state, p) & LINK_STATE_MASK
-    if now == seen[p as usize] {
+    if now == seen[at(p)] {
         return
     }
-    seen[p as usize] = now
+    seen[at(p)] = now
     xhci.ev(state, usbdiag.EK_LINK, p << 20, now)
 }
 
 fn warm_due(state: u64, p: u64) -> bool {
-    if warm_tries[p as usize] >= WARM_MAX {
+    if warm_tries[at(p)] >= WARM_MAX {
         return false
     }
-    if kstate.get(state, kstate.TICKS) < warm_next[p as usize] {
+    if kstate.get(state, kstate.TICKS) < warm_next[at(p)] {
         return false
     }
-    warm_tries[p as usize] = warm_tries[p as usize] + 1
-    warm_next[p as usize] = kstate.get(state, kstate.TICKS) + WARM_RETRY_TICKS
+    warm_tries[at(p)] = warm_tries[at(p)] + 1
+    warm_next[at(p)] = kstate.get(state, kstate.TICKS) + WARM_RETRY_TICKS
     return true
 }
 
@@ -45,12 +50,12 @@ fn watch(state: u64, p: u64, attached: bool) -> bool {
     }
     record(state, p)
     if attached || !xhci.port_link_pending(state, p) {
-        wedge_polls[p as usize] = 0
-        warm_tries[p as usize] = 0
+        wedge_polls[at(p)] = 0
+        warm_tries[at(p)] = 0
         return false
     }
-    wedge_polls[p as usize] = wedge_polls[p as usize] + 1
-    if wedge_polls[p as usize] < WEDGE_POLLS {
+    wedge_polls[at(p)] = wedge_polls[at(p)] + 1
+    if wedge_polls[at(p)] < WEDGE_POLLS {
         return false
     }
     return warm_due(state, p)
