@@ -69,16 +69,13 @@ ok "built (kernel $(stat -c%s "$B/k0.mb") octets, bench $(stat -c%s "$B/bench.el
 
 # kernel without /proc/bench (counter-proof B)
 if [ ! -f "$B/kold.mb" ]; then
-    OLDREF=${BENCH_OLD_REF:-}
-    if [ -z "$OLDREF" ]; then
-        addc=$(git log --format=%H --max-count=1 --diff-filter=A -- kernel/user/bench.fi 2>/dev/null)
-        [ -n "$addc" ] && OLDREF=$(git rev-parse "$addc^" 2>/dev/null)
+    mkdir -p "$TMPD/old"
+    git archive "${BENCH_OLD_REF:-HEAD}" kernel lib tools editions firn.toolchain 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
+    if [ -z "${BENCH_OLD_REF:-}" ]; then
+        sed -i 's|var gb: \[u8; 6\] = "bench\\0"|var gb: [u8; 7] = "nobnch\\0"|' "$TMPD/old/kernel/fs/procfs/pfnode.fi"
+        grep -q nobnch "$TMPD/old/kernel/fs/procfs/pfnode.fi" || bad "could not strip /proc/bench from the old tree"
     fi
-    if [ -n "$OLDREF" ]; then
-        mkdir -p "$TMPD/old"
-        git archive "$OLDREF" kernel lib tools editions firn.toolchain 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
-        build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
-    fi
+    build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
 fi
 
 # ---------------------------------------------------------------- image
