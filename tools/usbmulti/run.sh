@@ -22,6 +22,8 @@ launch() {
         -qmp "unix:$T/$tag.sock,server=on,wait=off" "$@" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
 }
+head -c 4194304 /dev/zero > "$T/u.img"
+ehkeys() { grep -a '^ehci: enum=' "$T/$1.txt" | sed -n 's/.* keys=\([0-9]*\).*/\1/p' | sort -n | tail -1; }
 drive() { python3 tools/usbhid/drive.py "$T/$1.sock" "$T/$1.txt" "$2" >/dev/null 2>&1 & }
 
 launch one  "usb hidgen" -device qemu-xhci,id=c1 -device usb-mouse,bus=c1.0 -device usb-kbd,bus=c1.0
@@ -37,6 +39,12 @@ launch oh_ba "usb hidgen" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device 
 launch oh_one_ab "usb hidgen onehc" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-kbd,bus=o1.0 -device usb-mouse,bus=o2.0
 launch oh_one_ba "usb hidgen onehc" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-mouse,bus=o1.0 -device usb-kbd,bus=o2.0
 sleep 2; drive oh_ab both; drive oh_ba both; drive oh_one_ab both; drive oh_one_ba both; wait
+EHU="-drive file=$T/u.img,if=none,id=u,format=raw"
+launch eh_two "usb hidgen ehci" -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-mouse,bus=e1.0 -device usb-kbd,bus=e2.0
+launch eh_onehc "usb hidgen ehci onehc" -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-mouse,bus=e1.0 -device usb-kbd,bus=e2.0
+launch eh_msc "usb hidgen ehci" $EHU -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-storage,bus=e2.0,drive=u
+launch eh_msc_onehc "usb hidgen ehci onehc" $EHU -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-storage,bus=e2.0,drive=u
+sleep 2; drive eh_two both; drive eh_onehc both; wait
 
 chk() {
     local v; v=$(fld "$2" "$3"); v=${v:-0}
@@ -54,6 +62,13 @@ echo "== three controllers"
 chk "kbd@c1 mouse@c3: keys" tri keys 3
 chk "kbd@c1 mouse@c3: moves" tri moves 3
 grep -aq '^usb: xhci .* hc=2' "$T/tri.txt" && ok "third controller initialised" || bad "third controller initialised"
+echo "== two EHCI controllers, keyboard and stick on the second one"
+ek=$(ehkeys eh_two); ek=${ek:-0}
+[ "$ek" -ge 3 ] && ok "ehci kbd@e2: keys (keys=$ek)" || bad "ehci kbd@e2: keys (keys=$ek, expected >=3)"
+grep -aq 'selftest lba=0  ok=1' "$T/eh_msc.txt" && ok "ehci stick@e2: sector 0 read" || bad "ehci stick@e2: sector 0 read"
+ek=$(ehkeys eh_onehc); ek=${ek:-0}
+[ "$ek" -ge 3 ] && bad "onehc ehci kbd@e2 still works (keys=$ek)" || ok "onehc ehci kbd@e2 is not served (keys=$ek)"
+grep -aq 'selftest lba=0  ok=1' "$T/eh_msc_onehc.txt" && bad "onehc ehci stick@e2 still works" || ok "onehc ehci stick@e2 is not served"
 echo "== two OHCI controllers, keyboard and mouse on different ones"
 chk "ohci kbd@o1 mouse@o2: keys" oh_ab keys 3
 chk "ohci kbd@o1 mouse@o2: moves" oh_ab moves 3
