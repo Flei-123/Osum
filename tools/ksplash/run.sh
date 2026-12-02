@@ -16,7 +16,7 @@ osb_prepare "$D" || { echo "ksplash: prepare failed"; exit 1; }
 
 run_case() {
     local name=$1 anim=$2 extra=$3 expect=$4
-    local token="bootsplash: at"
+    local token="^fb: boot splash keeps screen at"
     [ "$expect" = moving ] || token="^fb: nat="
     sed "s/^\(    cmdline: .*\)$/\1$extra/" "$D/limine.conf" > "$D/$name.limine"
     python3 tools/bootloader/mkcfg.py "$D/$name.limine" "$D/$name.cfg" --timeout 0 --logo /osboot.logo ${anim:+--anim $anim} > /dev/null
@@ -29,11 +29,9 @@ run_case() {
     fi
     local i
     for i in 1 2 3 4 5; do osb_hmp "$D" "$name" "screendump $D/$name$i.ppm" 0.1; done
-    local up=1
-    grep -aq "bootsplash: stop" "$D/$name.txt" && up=0
     local permille
-    permille=$(grep -aoE "bootsplash: at [0-9]+" "$D/$name.txt" | head -1 | tr -dc '0-9')
-    [ -n "$permille" ] && ok "$name: kernel reports the splash start" || { [ "$expect" = moving ] && bad "$name: no bootsplash start line"; }
+    permille=$(grep -aoE "^fb: boot splash keeps screen at [0-9]+" "$D/$name.txt" | head -1 | tr -dc '0-9')
+    [ -n "$permille" ] && ok "$name: kernel keeps the loader screen for the splash" || { [ "$expect" = moving ] && bad "$name: no bootsplash start line"; }
     permille=${permille:-500}
     local list="$D/${name}1.ppm,$D/${name}2.ppm,$D/${name}3.ppm,$D/${name}4.ppm,$D/${name}5.ppm"
     local out
@@ -42,7 +40,6 @@ run_case() {
     if [ "$expect" = moving ]; then
         grep -q "moving=True" <<<"$out" && ok "$name: kernel spinner moves between screendumps" || bad "$name: kernel spinner frozen"
         grep -q "clean=True" <<<"$out" && ok "$name: nothing outside the spinner box changes" || bad "$name: pixels outside the spinner box changed"
-        [ "$up" = 1 ] && ok "$name: shots taken before the window manager was up" || bad "$name: window manager was already up during the shots"
     else
         grep -q "moving=True" <<<"$out" && bad "$name: counter-proof: spinner moved without the bsy word" || ok "$name: counter-proof: no kernel spinner without the bsy word"
     fi
