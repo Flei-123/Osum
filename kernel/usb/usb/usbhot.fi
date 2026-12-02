@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import drv.usb.usbwin
 import drv.usb.chdiag
 import klog
 import lib.kstate
@@ -41,13 +42,13 @@ const RETRY_MAX: u64 = 3
 
 const RETRY_TICKS: u64 = 100
 
-static mut csc_mask: u64 = 0
+static mut csc_mask: [u64; 4] = [0 as u64; 4]
 
-static mut retry_mask: u64 = 0
+static mut retry_mask: [u64; 4] = [0 as u64; 4]
 
-static mut retry_due: u64 = 0
+static mut retry_due: [u64; 4] = [0 as u64; 4]
 
-static mut retry_n: [u64; 64] = [0 as u64; 64]
+static mut retry_n: [u64; 256] = [0 as u64; 256]
 
 const QUARANTINE_BASE_TICKS: u64 = 3000
 
@@ -55,43 +56,43 @@ const QUARANTINE_MAX_SHIFT: u64 = 3
 
 const QUARANTINE_UNPLUG_TICKS: u64 = 300
 
-static mut quarantine_until: [u64; 64] = [0 as u64; 64]
+static mut quarantine_until: [u64; 256] = [0 as u64; 256]
 
-static mut quarantine_level: [u64; 64] = [0 as u64; 64]
+static mut quarantine_level: [u64; 256] = [0 as u64; 256]
 
 static mut q_hot: [u8; 8] = "usb hot\0"
 
 static mut l_parked: [u8; 39] = "port parked after repeated attach fail\0"
 
 fn quarantine(state: u64, p: u64) {
-    var shift: u64 = quarantine_level[p as usize]
+    var shift: u64 = quarantine_level[(usbwin.kcur() * 64 + p) as usize]
     if shift > QUARANTINE_MAX_SHIFT {
         shift = QUARANTINE_MAX_SHIFT
     }
-    quarantine_until[p as usize] = kstate.get(state, kstate.TICKS) + (QUARANTINE_BASE_TICKS << shift)
-    quarantine_level[p as usize] = quarantine_level[p as usize] + 1
+    quarantine_until[(usbwin.kcur() * 64 + p) as usize] = kstate.get(state, kstate.TICKS) + (QUARANTINE_BASE_TICKS << shift)
+    quarantine_level[(usbwin.kcur() * 64 + p) as usize] = quarantine_level[(usbwin.kcur() * 64 + p) as usize] + 1
     klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_parked[0]) as u64, p)
 }
 
 fn quarantine_clear(p: u64) {
-    quarantine_until[p as usize] = 0
-    quarantine_level[p as usize] = 0
+    quarantine_until[(usbwin.kcur() * 64 + p) as usize] = 0
+    quarantine_level[(usbwin.kcur() * 64 + p) as usize] = 0
 }
 
 fn quarantine_decay(state: u64, p: u64) {
     let limit: u64 = kstate.get(state, kstate.TICKS) + QUARANTINE_UNPLUG_TICKS
-    if quarantine_until[p as usize] > limit {
-        quarantine_until[p as usize] = limit
+    if quarantine_until[(usbwin.kcur() * 64 + p) as usize] > limit {
+        quarantine_until[(usbwin.kcur() * 64 + p) as usize] = limit
     }
 }
 
 fn quarantined(state: u64, p: u64) -> bool {
-    return kstate.get(state, kstate.TICKS) < quarantine_until[p as usize]
+    return kstate.get(state, kstate.TICKS) < quarantine_until[(usbwin.kcur() * 64 + p) as usize]
 }
 
 fn note_change(state: u64, p: u64) {
     if (xhci.portsc(state, p) & PSC_CSC_BIT) != 0 {
-        csc_mask = csc_mask | (1 << p)
+        csc_mask[usbwin.kcur() as usize] = csc_mask[usbwin.kcur() as usize] | (1 << p)
     }
 }
 
@@ -103,17 +104,17 @@ fn attach_port(state: u64, p: u64) {
     usbdev.s(state, S_HUBTRY, 0)
     usbdev.mark(state, p)
     if usbbind.attach(state, p) {
-        retry_n[p as usize] = 0
+        retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
         quarantine_clear(p)
         return
     }
     usbdev.unmark(state, p)
-    if retry_n[p as usize] < RETRY_MAX {
-        retry_n[p as usize] = retry_n[p as usize] + 1
-        retry_mask = retry_mask | (1 << p)
-        retry_due = kstate.get(state, kstate.TICKS) + RETRY_TICKS
+    if retry_n[(usbwin.kcur() * 64 + p) as usize] < RETRY_MAX {
+        retry_n[(usbwin.kcur() * 64 + p) as usize] = retry_n[(usbwin.kcur() * 64 + p) as usize] + 1
+        retry_mask[usbwin.kcur() as usize] = retry_mask[usbwin.kcur() as usize] | (1 << p)
+        retry_due[usbwin.kcur() as usize] = kstate.get(state, kstate.TICKS) + RETRY_TICKS
     } else {
-        retry_n[p as usize] = 0
+        retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
         quarantine(state, p)
     }
 }
@@ -121,8 +122,8 @@ fn attach_port(state: u64, p: u64) {
 fn sync_port(state: u64, p: u64) {
     let now: bool = xhci.port_connected(state, p)
     var there: bool = usbdev.was_there(state, p)
-    let replug: bool = (csc_mask & (1 << p)) != 0
-    csc_mask = csc_mask & (~(1 << p))
+    let replug: bool = (csc_mask[usbwin.kcur() as usize] & (1 << p)) != 0
+    csc_mask[usbwin.kcur() as usize] = csc_mask[usbwin.kcur() as usize] & (~(1 << p))
     if !now {
         quarantine_decay(state, p)
     }
@@ -137,9 +138,9 @@ fn sync_port(state: u64, p: u64) {
 }
 
 fn retry_pending(state: u64) -> u64 {
-    if retry_mask != 0 && kstate.get(state, kstate.TICKS) >= retry_due {
-        let m: u64 = retry_mask
-        retry_mask = 0
+    if retry_mask[usbwin.kcur() as usize] != 0 && kstate.get(state, kstate.TICKS) >= retry_due[usbwin.kcur() as usize] {
+        let m: u64 = retry_mask[usbwin.kcur() as usize]
+        retry_mask[usbwin.kcur() as usize] = 0
         return m
     }
     return 0
@@ -247,7 +248,7 @@ fn port_watch(state: u64) {
     if kstate.mode_on(state, kstate.M_USBSAFE) {
         return
     }
-    if usbwatch.check(state) {
+    if usbwin.kcur() == 0 && usbwatch.check(state) {
         return
     }
     let n: u64 = xhci.ports(state)
@@ -333,7 +334,7 @@ fn wachen(state: u64) -> u64 {
 }
 
 fn hotplug_work(state: u64) {
-    if usbwatch.retry_due(state) {
+    if usbwin.kcur() == 0 && usbwatch.retry_due(state) {
         let _r: bool = reinit(state)
     }
     if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_BUSY) != 0 {
@@ -384,8 +385,14 @@ fn resume(state: u64) -> bool {
 
 fn reinit(state: u64) -> bool {
     let armed: bool = !kstate.mode_on(state, kstate.M_NOUSBIRQ)
-    let _p: u64 = usbbind.versuch(state, usbdev.g(state, usbbase.S_CHOICE), armed)
+    var unit: u64 = usbdev.g(state, usbbase.S_CHOICE)
+    if usbwin.kcur() != 0 {
+        unit = xhci.unit(state)
+    }
+    let _p: u64 = usbbind.versuch(state, unit, armed)
     let ok: bool = usbdev.ready(state)
-    usbwatch.reinit_done(state, ok)
+    if usbwin.kcur() == 0 {
+        usbwatch.reinit_done(state, ok)
+    }
     return ok
 }
