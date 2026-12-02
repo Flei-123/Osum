@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import libc.octets
+import bt.att
+import bt.gatt
+import bt.gattmem
+import fakeperi
+import hogdata
+
+static mut gbuf: [u8; 1408] = [0; 1408]
+static mut req: [u8; 64] = [0; 64]
+static mut rsp: [u8; 64] = [0; 64]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn pg() -> u64 { return (&gbuf[0]) as u64 }
+fn pq() -> u64 { return (&req[0]) as u64 }
+fn pr() -> u64 { return (&rsp[0]) as u64 }
+
+fn pump(limit: u64) -> u64 {
+    var steps: u64 = 0
+    while steps < limit {
+        let n: u64 = gatt.next_request(pg(), pq())
+        if n == 0 {
+            return steps
+        }
+        let m: u64 = fakeperi.serve(pq(), n, pr())
+        gatt.on_pdu(pg(), pr(), m)
+        steps = steps + 1
+    }
+    return steps
+}
+
+fn same_map(expect: u64, n: u64) -> bool {
+    if gattmem.map_len(pg()) != n {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(gattmem.map_ptr(pg()), i) != octets.ld8(expect, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn combo_small_mtu() {
+    hogdata.build_combo()
+    fakeperi.set_mtu(23)
+    gatt.init(pg())
+    pump(300)
+    chk("combo mtu23: discovery done", gatt.done(pg()))
+    chk("combo mtu23: mtu is 23", gattmem.mtu(pg()) == 23)
+    chk("combo mtu23: HID service range", gattmem.svc_start(pg()) == fakeperi.HID_START && gattmem.svc_end(pg()) == fakeperi.HID_END)
+    chk("combo mtu23: long map read byte exact", same_map(hogdata.combo_map(), hogdata.combo_len()))
+    chk("combo mtu23: 6 characteristics", gattmem.nchars(pg()) == 6)
+    let mi: u64 = gatt.report_char_for_handle(pg(), fakeperi.MOUSE_VALUE)
+    let ki: u64 = gatt.report_char_for_handle(pg(), fakeperi.KBD_VALUE)
+    chk("combo: mouse report char found", mi != 0xFFFFFFFF)
+    chk("combo: mouse cccd handle", gattmem.ch_cccd(pg(), mi) == fakeperi.MOUSE_CCCD)
+    chk("combo: mouse report id 2 input", gattmem.ch_rid(pg(), mi) == 2 && gattmem.ch_type(pg(), mi) == 1)
+    chk("combo: keyboard report id 1 input", gattmem.ch_rid(pg(), ki) == 1 && gattmem.ch_type(pg(), ki) == 1)
+    chk("combo: server has both CCCDs on", fakeperi.cccd_on(fakeperi.MOUSE_CCCD) && fakeperi.cccd_on(fakeperi.KBD_CCCD))
+    chk("combo: output report not enabled", fakeperi.cccd_writes() == 2 && gattmem.enabled(pg()) == 2)
+    let oi: u64 = gatt.report_char_for_handle(pg(), 0x23)
+    chk("combo: output report typed output", gattmem.ch_type(pg(), oi) == 2 && gattmem.ch_cccd(pg(), oi) == 0)
+}
+
+fn mouse_big_mtu() {
+    hogdata.build_mouse_only()
+    fakeperi.set_mtu(185)
+    gatt.init(pg())
+    pump(300)
+    chk("mouse mtu185: discovery done", gatt.done(pg()))
+    chk("mouse mtu185: mtu 185", gattmem.mtu(pg()) == 185)
+    chk("mouse mtu185: map exact", same_map(hogdata.mouse_map(), hogdata.mouse_len()))
+    chk("mouse mtu185: one input enabled", gattmem.enabled(pg()) == 1 && fakeperi.cccd_on(fakeperi.MOUSE_CCCD))
+}
+
+fn exact_multiple() {
+    hogdata.build_mouse_only()
+    fakeperi.set_mtu(23)
+    fakeperi.set_map_len(66)
+    gatt.init(pg())
+    pump(300)
+    chk("map of exactly 3 x 22 octets ends on empty blob", gatt.done(pg()) && gattmem.map_len(pg()) == 66)
+}
+
+fn secure_gate() {
+    hogdata.build_combo()
+    fakeperi.set_mtu(23)
+    fakeperi.set_secure(1)
+    gatt.init(pg())
+    pump(300)
+    chk("secure: map read blocks on insufficient encryption", gattmem.secure_needed(pg()) && !gatt.done(pg()))
+    chk("secure: no request while link unencrypted", gatt.next_request(pg(), pq()) == 0)
+    fakeperi.secure_pass()
+    gatt.resume(pg())
+    pump(300)
+    chk("secure: discovery completes after encryption", gatt.done(pg()))
+    chk("secure: map identical after retry", same_map(hogdata.combo_map(), hogdata.combo_len()))
+}
+
+fn failures() {
+    fakeperi.reset()
+    hogdata.build_combo()
+    fakeperi.reset()
+    fakeperi.add_attr(1, 0x2800, pq(), 2)
+    gatt.init(pg())
+    pump(300)
+    chk("no HID service fails with E_NO_SERVICE", gatt.failed(pg()) && gattmem.err(pg()) == gattmem.E_NO_SERVICE)
+
+    hogdata.build_mouse_only()
+    fakeperi.set_mtu(185)
+    fakeperi.set_map_len(900)
+    gatt.init(pg())
+    pump(300)
+    chk("oversize report map fails with E_MAP_BIG", gatt.failed(pg()) && gattmem.err(pg()) == gattmem.E_MAP_BIG)
+
+    hogdata.build_combo()
+    gatt.init(pg())
+    var n: u64 = gatt.next_request(pg(), pq())
+    let m: u64 = fakeperi.serve(pq(), n, pr())
+    octets.st8(pr(), 0, att.OP_READ_RSP)
+    chk("reply with wrong opcode is ignored", !gatt.on_pdu(pg(), pr(), m) && gattmem.state(pg()) == gattmem.S_MTU)
+    octets.st8(pr(), 0, att.OP_ERROR)
+    octets.st8(pr(), 1, att.OP_READ_REQ)
+    octets.st16(pr(), 2, 0)
+    octets.st8(pr(), 4, att.ERR_NOT_FOUND)
+    chk("error for a different request is ignored", !gatt.on_pdu(pg(), pr(), 5) && gattmem.state(pg()) == gattmem.S_MTU)
+    chk("empty pdu is ignored", !gatt.on_pdu(pg(), pr(), 0))
+}
+
+fn too_many() {
+    hogdata.build_combo()
+    var h: u64 = 0x27
+    var v: [u8; 5] = [0x02, 0, 0, 0x4D, 0x2A]
+    while h < 0x27 + 2 * 11 {
+        v[1] = ((h + 1) & 255) as u8
+        fakeperi.add_attr(h, 0x2803, (&v[0]) as u64, 5)
+        fakeperi.add_attr(h + 1, 0x2A4D, pq(), 1)
+        h = h + 2
+    }
+    gatt.init(pg())
+    pump(300)
+    chk("more than 16 characteristics fails with E_TOO_MANY", gatt.failed(pg()) && gattmem.err(pg()) == gattmem.E_TOO_MANY)
+}
+
+fn main() -> i32 {
+    combo_small_mtu()
+    mouse_big_mtu()
+    exact_multiple()
+    secure_gate()
+    failures()
+    too_many()
+    return 0
+}
