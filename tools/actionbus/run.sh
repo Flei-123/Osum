@@ -668,6 +668,21 @@ act call settings.update.sysinstall --dry --as jarvis
 act call settings.update.install --dry --as jarvis
 act call settings.update.rollback --as jarvis
 act reject last
+echo ==S-UPDFAIL==
+echo notexec > /bin/ota
+act call settings.update.sysinstall
+act confirm last
+sleep 2
+act call settings.update.sysstatus
+echo ==S-UPDFAIL-FILES==
+cat /system/sys.apply
+cat /var/log/ota-apply.log
+rm /bin/ota
+echo ==S-UPDFAIL-END==
+cp /bin/echo /tmp/cpecho
+/tmp/cpecho CPMODE-OK
+rm /tmp/cpecho
+echo ==S-CPMODE-END==
 act call settings.set key=update.channel value=test
 act confirm last
 cat /etc/ota.conf
@@ -796,6 +811,14 @@ has "$TMPD/p.txt" "ver=" "... with the running build text (ver=)"
 has "$TMPD/p.txt" "would=system-search" "a dry run of update.syscheck says what it would run and starts nothing"
 has "$TMPD/p.txt" "would=system-apply" "... update.sysinstall the same"
 has "$TMPD/p.txt" "confirm 5 settings.update.rollback" "update.rollback is critical: an agent's call is parked"
+part "$E" S-UPDFAIL S-UPDFAIL-FILES > "$TMPD/pf.txt"
+has "$TMPD/pf.txt" "phase=failed" "UPDFAIL: a /bin/ota that cannot start shows phase=failed in sysstatus"
+has "$TMPD/pf.txt" "reason=settingsd: could not start /bin/ota, rc=" "... with the reason and the error code, not silence"
+part "$E" S-UPDFAIL-FILES S-UPDFAIL-END > "$TMPD/pf.txt"
+has "$TMPD/pf.txt" "state=failed" "UPDFAIL: /system/sys.apply says failed"
+has "$TMPD/pf.txt" "could not start /bin/ota, rc=13" "UPDFAIL: a /bin/ota without the execute bit is reported with its code (EACCES 13)"
+part "$E" S-UPDFAIL-END S-CPMODE-END > "$TMPD/pf.txt"
+has "$TMPD/pf.txt" "CPMODE-OK" "cp keeps the execute bit of the source: a copied program starts"
 has "$TMPD/p.txt" "channel=test" "update.channel lands in /etc/ota.conf, where ota reads it"
 has "$TMPD/p.txt" "auto=true" "... update.auto (set to true in section S-CRIT) went into the same file"
 has "$TMPD/p.txt" "abstand=3600" "... and the file's other lines stay"
@@ -831,7 +854,7 @@ has "$TMPD/p.txt" "adapter=cli" "... the reply says which adapter"
 part "$E" C-PAUSE C-AGENT > "$TMPD/p.txt"
 has "$TMPD/p.txt" "state=paused" "media.pause through the adapter changes the program's state"
 part "$E" C-AGENT C-INJECT > "$TMPD/p.txt"
-has "$TMPD/p.txt" "confirm 7 media.volume" "an agent's write to a wrapped program is parked like any other"
+has "$TMPD/p.txt" "confirm 8 media.volume" "an agent's write to a wrapped program is parked like any other"
 has "$TMPD/p.txt" "volume=20" "... and runs after the user's yes"
 part "$E" C-INJECT C-DRY > "$TMPD/p.txt"
 has "$TMPD/p.txt" "argc=3" "NO SHELL: 'a b;rm -rf /' reaches the program as ONE argument"
