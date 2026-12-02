@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import drv.usb.usbdiag
+import drv.usb.xhci
+
+export { watch }
+
+const PORT_LIMIT: u64 = 64
+const LINK_STATE_MASK: u64 = 0x010003E3
+const WEDGE_POLLS: u64 = 2
+const WARM_MAX: u64 = 4
+const WARM_RETRY_TICKS: u64 = 300
+
+static mut seen: [u64; 64] = [0 as u64; 64]
+static mut wedge_polls: [u64; 64] = [0 as u64; 64]
+static mut warm_tries: [u64; 64] = [0 as u64; 64]
+static mut warm_next: [u64; 64] = [0 as u64; 64]
+
+fn record(state: u64, p: u64) {
+    let now: u64 = xhci.portsc(state, p) & LINK_STATE_MASK
+    if now == seen[p as usize] {
+        return
+    }
+    seen[p as usize] = now
+    xhci.ev(state, usbdiag.EK_LINK, p << 20, now)
+}
+
+fn warm_due(state: u64, p: u64) -> bool {
+    if warm_tries[p as usize] >= WARM_MAX {
+        return false
+    }
+    if kstate.get(state, kstate.TICKS) < warm_next[p as usize] {
+        return false
+    }
+    warm_tries[p as usize] = warm_tries[p as usize] + 1
+    warm_next[p as usize] = kstate.get(state, kstate.TICKS) + WARM_RETRY_TICKS
+    return true
+}
+
+fn watch(state: u64, p: u64, attached: bool) -> bool {
+    if p >= PORT_LIMIT {
+        return false
+    }
+    record(state, p)
+    if attached || !xhci.port_link_pending(state, p) {
+        wedge_polls[p as usize] = 0
+        warm_tries[p as usize] = 0
+        return false
+    }
+    wedge_polls[p as usize] = wedge_polls[p as usize] + 1
+    if wedge_polls[p as usize] < WEDGE_POLLS {
+        return false
+    }
+    return warm_due(state, p)
+}

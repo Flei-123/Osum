@@ -10,6 +10,7 @@ import drv.usb.xhci
 import usb.usb.usbbase
 import usb.usb.usbbind
 import usb.usb.usbdev
+import usb.usb.usblink
 import usb.usb.usbwatch
 
 const S_PEND: u64 = 0x128
@@ -120,8 +121,11 @@ fn attach_port(state: u64, p: u64) {
 }
 
 fn sync_port(state: u64, p: u64) {
-    let now: bool = xhci.port_connected(state, p)
+    var now: bool = xhci.port_connected(state, p)
     var there: bool = usbdev.was_there(state, p)
+    if !now && !there && xhci.port_link_pending(state, p) {
+        now = xhci.settle_usb3(state, p)
+    }
     let replug: bool = (csc_mask[usbwin.kcur() as usize] & (1 << p)) != 0
     csc_mask[usbwin.kcur() as usize] = csc_mask[usbwin.kcur() as usize] & (~(1 << p))
     if !now {
@@ -266,6 +270,9 @@ fn port_watch(state: u64) {
     var p: u64 = 1
     while p <= n && p < 64 {
         if rescan && xhci.port_connected(state, p) && !usbdev.was_there(state, p) {
+            usbdev.s(state, S_PEND, usbdev.g(state, S_PEND) | (1 << p))
+        }
+        if usblink.watch(state, p, usbdev.was_there(state, p)) {
             usbdev.s(state, S_PEND, usbdev.g(state, S_PEND) | (1 << p))
         }
         let hot: bool = xhci.psc_take(state, p)
