@@ -185,10 +185,11 @@ Total: 700
 | `hwheeltest` | bootwords_hw.fi | hidwheel |  |
 | `hwid` | bootargs.fi | devname |  |
 | `hwidefi` | bootargs.fi |  |  |
+| `i2camdsim` | bootwords_hw.fi |  |  |
 | `i2chid` | bootargs.fi |  |  |
 | `i2cnoaml` | bootwords_hw.fi |  |  |
 | `i2cold` | bootwords_hw.fi |  |  |
-| `i2csim` | bootwords_hw.fi | i2csim | W-LAPTOP: I2C-HID path (probe, power on/reset, poll) against a simulated DesignWare controller + precision touchpad, decoy slave, noi2c counter-check |
+| `i2csim` | bootwords_hw.fi | i2csim, i2camd | W-LAPTOP: I2C-HID path (probe, power on/reset, poll) against a simulated DesignWare controller + precision touchpad, decoy slave, noi2c counter-check |
 | `idlespin` | words_idle.fi | idlepower, endstate |  |
 | `initsh` | bootargs.fi |  |  |
 | `inputdiag` | bootwords_hw.fi | sam |  |
