@@ -56,7 +56,7 @@ export {
     attach, attach_rndis, attach_ncm, attach_ch336, attach_ax88772, attach_ax88179, attach_rtl8153, detach, unplug_slot, owner_slot, link_on, keepalives, exists, present_on, ready_on, up_on, mac_at_on,
     rx_take_on, rx_recycle_on, tx_room_on, tx_frame_on, poll_on,
     rx_frames_on, tx_frames_on, tx_drops_on, rx_octets_on, tx_octets_on,
-    errors, err_kind, err_cc, MAX_UNITS, FRAME_MAX, ch_bringup, mode_get, tx_diag, ch_link, ch_bmsr, ch_cfg, ch_fw, ch_changes, ch_phy, ch_intr
+    errors, err_kind, err_cc, hard_reset, MAX_UNITS, FRAME_MAX, ch_bringup, mode_get, tx_diag, ch_link, ch_bmsr, ch_cfg, ch_fw, ch_changes, ch_phy, ch_intr
 }
 
 const MAX_UNITS: u64 = 1
@@ -539,6 +539,37 @@ fn mac_at_on(state: u64, u: u64, i: u64) -> u64 {
 
 fn requeue(state: u64) {
     xhci.int_queue(state, cg(state, C_SLOT), cg(state, C_IN), rx_base(state), rx_len(state))
+}
+
+fn recover_endpoint(state: u64, slot: u64, dci: u64) -> bool {
+    let i: u64 = xhci.ep_find(state, slot, dci)
+    if i >= xhci.MAX_EP || !xhci.ep_halted(state, slot, dci) {
+        return false
+    }
+    xhci.reset_endpoint(state, slot, dci)
+    xhci.set_dequeue(state, slot, dci, i)
+    return true
+}
+
+fn hard_reset(state: u64) -> bool {
+    if !exists(state) {
+        return false
+    }
+    let slot: u64 = cg(state, C_SLOT)
+    let _out: bool = recover_endpoint(state, slot, cg(state, C_OUT))
+    let rx_reset: bool = recover_endpoint(state, slot, cg(state, C_IN))
+    if cg(state, C_MODE) == 3 {
+        let b: u64 = blk(state)
+        if !ch_bringup(state, ch336.fw(b), ch336.intinfo(b)) {
+            return false
+        }
+    }
+    cs(state, C_HOLD, 0)
+    cs(state, C_RXLEN, 0)
+    if rx_reset {
+        requeue(state)
+    }
+    return true
 }
 
 fn mode_get(state: u64) -> u64 { return cg(state, C_MODE) }

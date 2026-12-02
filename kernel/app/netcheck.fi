@@ -5,6 +5,8 @@ import libc.proc
 import netdiag.healprobe
 import netdiag.helperstate
 import netdiag.netlog
+import netd.netedit
+import netconf.conf
 
 const SYS_NETHEAL: u64 = 1303
 const NG_GW: u64 = 3
@@ -19,8 +21,12 @@ const NS_NOROUTE: u64 = 2
 const KIND_WLAN: u64 = 6
 const OP_PUBLISH: u64 = 0
 const OP_ARP_FLUSH: u64 = 1
+const OP_NIC_RESET: u64 = 2
 const DBG_WLAN_REJOIN: u64 = 14
 const RUNG_MAX: u64 = 4
+const RUNG_LOOP_FROM: u64 = 2
+const RUNG_FORGET_FROM: u64 = 3
+const BACKOFF_CAP_S: u64 = 120
 const BAD: u64 = 0xFFFFFFFFFFFFF000
 const BAD_STREAK_PUBLISH: u64 = 2
 const PERIOD_OK_S: u64 = 20
@@ -60,7 +66,29 @@ fn backoff_s(rung: u64, base: u64) -> u64 {
     if rung == 3 {
         return base * 6
     }
-    return base * 12
+    var long: u64 = base * 12
+    if long > BACKOFF_CAP_S {
+        long = BACKOFF_CAP_S
+    }
+    return long
+}
+
+fn next_rung(rung: u64) -> u64 {
+    if rung >= RUNG_MAX {
+        return RUNG_LOOP_FROM
+    }
+    return rung + 1
+}
+
+fn forget_address() {
+    if netedit.mode() == conf.MODE_STATIC {
+        return
+    }
+    kcall.sys3(kcall.SYS_OSUM_NETSET, 0, 0, 0)
+}
+
+fn reset_nic() {
+    kcall.sys3(SYS_NETHEAL, OP_NIC_RESET, 0, 0)
 }
 
 fn run_dhcp() {
@@ -73,7 +101,7 @@ fn rejoin_wlan() {
     kcall.sys4(kcall.SYS_OSUM_DBG, DBG_WLAN_REJOIN, 0, 0, 0)
 }
 
-fn heal(rung: u64, kind: u64) {
+fn heal(rung: u64, kind: u64, hard: bool) {
     if rung == 1 {
         kcall.sys3(SYS_NETHEAL, OP_ARP_FLUSH, 0, 0)
         return
@@ -84,6 +112,12 @@ fn heal(rung: u64, kind: u64) {
             run_dhcp()
         }
         return
+    }
+    if hard {
+        reset_nic()
+        if rung >= RUNG_FORGET_FROM {
+            forget_address()
+        }
     }
     run_dhcp()
 }
@@ -190,13 +224,13 @@ fn main(start: u64) -> i32 {
                 sleep_s = 1
             } else if stage == healprobe.H_OK && bridge_stale() {
                 sleep_s = period_bad
-                if wait_s <= sleep_s && rung < RUNG_MAX {
-                    rung = rung + 1
+                if wait_s <= sleep_s {
+                    rung = next_rung(rung)
                     if rung < STALE_MIN_RUNG {
                         rung = STALE_MIN_RUNG
                     }
                     heals = heals + 1
-                    heal(rung, kind)
+                    heal(rung, kind, false)
                     log_heal(rung, kind, heals)
                     wait_s = backoff_s(rung, base)
                 } else if wait_s > sleep_s {
@@ -212,10 +246,10 @@ fn main(start: u64) -> i32 {
                 sleep_s = period_bad
                 if streak >= BAD_STREAK_PUBLISH {
                     publish(stage, heals, rung)
-                    if wait_s <= sleep_s && rung < RUNG_MAX {
-                        rung = rung + 1
+                    if wait_s <= sleep_s {
+                        rung = next_rung(rung)
                         heals = heals + 1
-                        heal(rung, kind)
+                        heal(rung, kind, true)
                         log_heal(rung, kind, heals)
                         wait_s = backoff_s(rung, base)
                     } else if wait_s > sleep_s {

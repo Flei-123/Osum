@@ -485,6 +485,8 @@ class Dev:
         if KIND == 'ch336' and not CH.started:
             frames = []
         for f in frames:
+            if KIND == 'ch336' and CH.drops_out(f):
+                continue
             STAT['tx'] += 1
             LINK.send(f)
 
@@ -538,6 +540,9 @@ class Dev:
                 if ready:
                     BT.peri.out = [(0, p) for p in ready] + BT.peri.out
                 self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, 0, len(pkt) & 0xFFFF, 0, len(pkt) >> 16) + pkt)
+            return
+        if CH is not None and CH.wedged:
+            LINK.to_guest.clear()
             return
         if self.pend_in:
             self.inject_burst()
@@ -665,6 +670,8 @@ def poll_wire(stamp):
         return stamp
     if word in ('on', 'off'):
         CH.set_wire(word == 'on')
+    else:
+        CH.set_fault(word)
     return st.st_mtime_ns
 
 
