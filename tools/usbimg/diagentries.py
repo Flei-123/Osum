@@ -6,6 +6,7 @@ TOP_VARIANTS = (
     ("screen log, no splash", ("bootphase", "bsy=0"), ()),
     ("one USB controller", ("bootphase", "onehc"), ()),
     ("no fast boot", ("bootphase",), ("fastboot",)),
+    ("USB controllers off", ("bootphase",), ("usb", "hidgen")),
 )
 TOP_ANCHOR = "/Command line"
 VARIANTS = (
