@@ -18,6 +18,23 @@ SCENE="$ROOT/tools/textlcd/scene.txt"
 
 $STAGE $CATALOG assets/fonts "$TMPD/stage" > "$TMPD/stage.log" 2>&1 && ok "catalog stages: $(cat "$TMPD/stage.log")" || bad "catalog does not stage"
 
+PKG="python3 -I tools/fonts/mkpkg.py"
+$PKG build $CATALOG assets/fonts "$TMPD/pkgs" > "$TMPD/pkgs.log" 2>&1 && ok "signed packages build: $(wc -l < "$TMPD/pkgs.log") fonts" || bad "packages do not build"
+for id in $(python3 -I -c 'import json,sys;print(" ".join(e["id"] for e in json.load(open(sys.argv[1]))))' $CATALOG); do
+    $PKG check "$TMPD/pkgs/$id" > /dev/null 2>&1 || bad "package $id does not verify"
+done
+for want in ibm-plex-sans jetbrains-mono; do
+    [ -f "$TMPD/pkgs/$want/font.inf.sig" ] && ok "package $want present and signed" || bad "package $want missing"
+done
+mkdir -p "$TMPD/pk1" "$TMPD/pk2" "$TMPD/pk3" "$TMPD/root"
+cp -r "$TMPD/pkgs/inter/." "$TMPD/pk1/"; printf 'x' >> "$TMPD/pk1/regular.ttf"
+$PKG check "$TMPD/pk1" > "$TMPD/pk1.log" 2>&1 && bad "package with changed font data accepted" || ok "changed font data rejected: $(cat "$TMPD/pk1.log")"
+cp -r "$TMPD/pkgs/inter/." "$TMPD/pk2/"; sed -i 's/OFL-1.1/GPL-3.0/' "$TMPD/pk2/font.inf"
+$PKG check "$TMPD/pk2" > "$TMPD/pk2.log" 2>&1 && bad "package with edited manifest accepted" || ok "edited manifest rejected: $(cat "$TMPD/pk2.log")"
+cp -r "$TMPD/pkgs/inter/." "$TMPD/pk3/"; printf 'x' >> "$TMPD/pk3/font.inf.sig"
+$PKG check "$TMPD/pk3" > "$TMPD/pk3.log" 2>&1 && bad "package with bad signature accepted" || ok "bad signature rejected: $(cat "$TMPD/pk3.log")"
+$PKG install "$TMPD/pkgs/jetbrains-mono" "$TMPD/root" > /dev/null 2>&1 && grep -q "JetBrains Mono" "$TMPD/root/lib/fonts/index" && ok "install adds files and an index line" || bad "install did not add the font"
+
 mkdir -p "$TMPD/m1" "$TMPD/m2" "$TMPD/m3"
 cp -r assets/fonts/. "$TMPD/m1/"
 printf 'x' >> "$TMPD/m1/inter/regular.ttf"
@@ -41,6 +58,7 @@ mkfs_extra() {
         out="$out /lib/fonts/$id/ /lib/fonts/$id/regular.ttf=$TMPD/stage/lib/fonts/$id/regular.ttf@0644 /lib/fonts/$id/bold.ttf=$TMPD/stage/lib/fonts/$id/bold.ttf@0644"
     done
     [ -n "$conf" ] && out="$out /etc/fonts.conf=$conf@0644"
+    [ -n "${3:-}" ] && out="$out /etc/fonts.alt=$3@0644"
     printf '%s' "$out"
 }
 
@@ -48,9 +66,11 @@ $HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja prog
     || { echo "build failed"; tail -5 "$TMPD/build.log"; exit 1; }
 
 run_one() {
-    EH_MKFS_EXTRA="$(mkfs_extra "$2")" $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=1 tafel=nein progs="$PROGS" \
-        drehbuch="$SCENE" textsmooth=grey > "$TMPD/$1.log" 2>&1
+    EH_MKFS_EXTRA="$(mkfs_extra "$2" "" "${4:-}")" $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=1 tafel=nein progs="$PROGS cp" \
+        drehbuch="${3:-$SCENE}" textsmooth=grey > "$TMPD/$1.log" 2>&1
 }
+printf 'sans=/lib/fonts/liberation-sans/regular.ttf\nbold=/lib/fonts/liberation-sans/bold.ttf\nmono=/lib/fonts/liberation-mono/regular.ttf\n' > "$TMPD/alt.conf"
+: > "$TMPD/empty.conf"
 run_one base "" &
 p1=$!
 run_one good "$TMPD/good.conf" &
@@ -59,9 +79,13 @@ run_one fuzz "$TMPD/fuzz.conf" &
 p3=$!
 run_one evil "$TMPD/evil.conf" &
 p4=$!
-wait $p1 $p2 $p3 $p4
+run_one livecontrol "" tools/fonts/live.txt "$TMPD/empty.conf" &
+p5=$!
+run_one livechange "" tools/fonts/live.txt "$TMPD/alt.conf" &
+p6=$!
+wait $p1 $p2 $p3 $p4 $p5 $p6
 
-[ -n "${FONTS_OUT:-}" ] && { mkdir -p "$FONTS_OUT"; for r in base good fuzz evil; do mkdir -p "$FONTS_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$FONTS_OUT/$r/" 2>/dev/null; done; }
+[ -n "${FONTS_OUT:-}" ] && { mkdir -p "$FONTS_OUT"; for r in base good fuzz evil livecontrol livechange; do mkdir -p "$FONTS_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$FONTS_OUT/$r/" 2>/dev/null; done; }
 
 count() { grep -ac "$2" "$TMPD/$1/serial.txt" 2>/dev/null || true; }
 differ() { python3 -I tools/fonts/pixdiff.py "$TMPD/$1/01-startmenu.ppm" "$TMPD/$2/01-startmenu.ppm"; }
@@ -78,5 +102,11 @@ echo "differing pixels vs base: good=$dg fuzz=$df evil=$de"
 [ "${dg:-0}" -ge "${FONTS_MIN_DIFF:-1000}" ] && ok "good config changes the picture ($dg pixels)" || bad "good config does not change the picture ($dg)"
 [ "${df:-1}" -le "${FONTS_SAME_MAX:-500}" ] && ok "fuzz config falls back to the default picture ($df pixels)" || bad "fuzz config picture differs ($df)"
 [ "${de:-1}" -le "${FONTS_SAME_MAX:-500}" ] && ok "evil config falls back to the default picture ($de pixels)" || bad "evil config picture differs ($de)"
+[ -s "$TMPD/livecontrol/02-after.ppm" ] && [ -s "$TMPD/livechange/02-after.ppm" ] || bad "live scenes produced no picture"
+dl=$(python3 -I tools/fonts/pixdiff.py "$TMPD/livecontrol/02-after.ppm" "$TMPD/livechange/02-after.ppm")
+echo "live switch: differing pixels control vs change=$dl, custom font lines control=$(count livecontrol 'custom font ok') change=$(count livechange 'custom font ok')"
+[ "$(count livecontrol 'custom font ok')" = 0 ] && ok "control: no custom font loaded" || bad "control loaded a custom font"
+[ "$(count livechange 'custom font ok')" -ge 2 ] && ok "live change: running programs reloaded fonts ($(count livechange 'custom font ok') lines)" || bad "live change: no program reloaded its fonts"
+[ "${dl:-0}" -ge "${FONTS_MIN_DIFF:-1000}" ] && ok "live change repaints the open start menu ($dl pixels)" || bad "live change does not change the picture ($dl)"
 echo "FONTS: $pass passed, $fail failed"
 [ "$fail" = 0 ]
