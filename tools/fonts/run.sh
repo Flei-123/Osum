@@ -66,7 +66,7 @@ $HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja prog
     || { echo "build failed"; tail -5 "$TMPD/build.log"; exit 1; }
 
 run_one() {
-    EH_MKFS_EXTRA="$(mkfs_extra "$2" "" "${4:-}")" $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=1 tafel=nein progs="$PROGS cp" \
+    EH_MKFS_EXTRA="$(mkfs_extra "$2" "" "${4:-}")" $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=1 tafel=nein progs="$PROGS" \
         drehbuch="${3:-$SCENE}" textsmooth=grey > "$TMPD/$1.log" 2>&1
 }
 printf 'sans=/lib/fonts/liberation-sans/regular.ttf\nbold=/lib/fonts/liberation-sans/bold.ttf\nmono=/lib/fonts/liberation-mono/regular.ttf\n' > "$TMPD/alt.conf"
@@ -85,7 +85,7 @@ run_one livechange "" tools/fonts/live.txt "$TMPD/alt.conf" &
 p6=$!
 wait $p1 $p2 $p3 $p4 $p5 $p6
 
-[ -n "${FONTS_OUT:-}" ] && { mkdir -p "$FONTS_OUT"; for r in base good fuzz evil livecontrol livechange; do mkdir -p "$FONTS_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$FONTS_OUT/$r/" 2>/dev/null; done; }
+[ -n "${FONTS_OUT:-}" ] && { mkdir -p "$FONTS_OUT"; for r in base good fuzz evil livecontrol livechange; do mkdir -p "$FONTS_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$TMPD/$r.log" "$FONTS_OUT/$r/" 2>/dev/null; done; cp "$TMPD/build.log" "$FONTS_OUT/"; }
 
 count() { grep -ac "$2" "$TMPD/$1/serial.txt" 2>/dev/null || true; }
 differ() { python3 -I tools/fonts/pixdiff.py "$TMPD/$1/01-startmenu.ppm" "$TMPD/$2/01-startmenu.ppm"; }
