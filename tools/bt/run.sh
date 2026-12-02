@@ -10,9 +10,9 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.smp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel oracle_session; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -69,11 +69,17 @@ mutate hog_dir     hog 's/ch_type(g, i) != gattmem.REPORT_INPUT/ch_type(g, i) ==
 mutate hog_ready   hog 's/ || gattmem.state(g) != gattmem.S_DONE//' oracle_hog
 mutate smp_c1      smpcrypto 's/octets.st8(a, 0, iat)/octets.st8(a, 0, rat)/' oracle_smp
 mutate smp_s1      smpcrypto 's/octets.copy(t, r2, 8)/octets.copy(t, r1, 8)/' oracle_smp
-mutate smp_verify  smp 's/if !same16(t, s + O_SCONF) {/if false {/' oracle_smp
-mutate smp_trunc   smp 's/octets.zero(s + O_STK + key_size(s), 16 - key_size(s))/octets.zero(s + O_STK, 0)/' oracle_smp
-mutate smp_oob     smp 's/if octets.ld8(pdu, 2) != 0 {/if false {/' oracle_smp
+mutate smp_verify  lesmp 's/if !same16(t, s + O_SCONF) {/if false {/' oracle_smp
+mutate smp_trunc   lesmp 's/octets.zero(s + O_STK + key_size(s), 16 - key_size(s))/octets.zero(s + O_STK, 0)/' oracle_smp
+mutate smp_oob     lesmp 's/if octets.ld8(pdu, 2) != 0 {/if false {/' oracle_smp
 mutate bond_type   bond 's/if octets.ld8(e, E_ATYPE) != atype {/if false {/' oracle_smp
 mutate bond_full   bond 's/if !used(buf, i) {/if true {/' oracle_smp
+mutate sess_bond    session 's/if b != bond.NOT_FOUND {/if false {/' oracle_session
+mutate sess_encok   session 's/let ok: bool = lesmp.enc_status(ev) == 0 \&\& lesmp.enc_on(ev)/let ok: bool = true/' oracle_session
+mutate sess_handle  session 's/ || lesmp.enc_handle(ev) != handle(s)//' oracle_session
+mutate sess_report  session 's/ss(s, S_REPLEN, r)/ss(s, S_REPLEN, 0)/' oracle_session
+mutate sess_forget  session 's/bond.remove(bond_buf(s), i)/ss(s, S_AWAIT, 0)/' oracle_session
+mutate sess_mapflag session 's/ss(s, S_FLAGS, sg(s, S_FLAGS) | F_MAP_READY)/ss(s, S_AWAIT, 0)/' oracle_session
 mutate intel_align intel 's/if len % ALIGN == 0 {/if len % ALIGN == 7 {/' oracle_intel
 mutate intel_sig   intel 's/const SIG_OFF: u64 = 388/const SIG_OFF: u64 = 384/' oracle_intel
 mutate intel_boot  intel 's/octets.st8(pp, 3, RESET_BOOT_OPTION)/octets.st8(pp, 3, 0)/' oracle_intel

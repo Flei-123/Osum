@@ -3,7 +3,7 @@ import std.rt
 import std.io
 import libc.octets
 import bt.hci
-import bt.smp
+import bt.lesmp
 import bt.smpcrypto
 import bt.bond
 
@@ -84,8 +84,8 @@ fn vectors() {
 fn start_pairing() -> u64 {
     fill(pm(), 0x10, 16)
     fill(psr(), 0x80, 16)
-    smp.init(ps(), pm(), 1, pia(), 1, pra())
-    return smp.start(ps(), pp())
+    lesmp.init(ps(), pm(), 1, pia(), 1, pra())
+    return lesmp.start(ps(), pp())
 }
 
 fn responder_confirm(preq: u64, pres: u64, dst: u64) {
@@ -110,80 +110,80 @@ fn run_pairing(size: u64) -> bool {
     set_pres(size, 0)
     var pres: [u8; 7] = [0 as u8; 7]
     octets.copy((&pres[0]) as u64, pp(), 7)
-    var n: u64 = smp.on_pdu(ps(), pp(), 7, po())
-    chk("pairing response answered with confirm", n == 17 && octets.ld8(po(), 0) == 3 && smp.state(ps()) == smp.ST_WAIT_CONFIRM)
+    var n: u64 = lesmp.on_pdu(ps(), pp(), 7, po())
+    chk("pairing response answered with confirm", n == 17 && octets.ld8(po(), 0) == 3 && lesmp.state(ps()) == lesmp.ST_WAIT_CONFIRM)
     chk("initiator confirm matches independent reference", size != 16 || hex_is(po() + 1, "c03df13ce6e6bffff16269b46cf4e1da", 16))
     octets.st8(pp(), 0, 3)
     responder_confirm((&preq[0]) as u64, (&pres[0]) as u64, pp() + 1)
     chk("responder confirm matches independent reference", size != 16 || hex_is(pp() + 1, "774258900408a4bc7bdbf213d53b9a00", 16))
-    n = smp.on_pdu(ps(), pp(), 17, po())
-    chk("peer confirm answered with random", n == 17 && octets.ld8(po(), 0) == 4 && smp.state(ps()) == smp.ST_WAIT_RANDOM)
+    n = lesmp.on_pdu(ps(), pp(), 17, po())
+    chk("peer confirm answered with random", n == 17 && octets.ld8(po(), 0) == 4 && lesmp.state(ps()) == lesmp.ST_WAIT_RANDOM)
     octets.st8(pp(), 0, 4)
     octets.copy(pp() + 1, psr(), 16)
-    n = smp.on_pdu(ps(), pp(), 17, po())
-    return n == 0 && smp.state(ps()) == smp.ST_ENCRYPT
+    n = lesmp.on_pdu(ps(), pp(), 17, po())
+    return n == 0 && lesmp.state(ps()) == lesmp.ST_ENCRYPT
 }
 
 fn full_pairing() {
     chk("pairing reaches encryption step", run_pairing(16))
-    chk("stk matches independent reference", hex_is(smp.stk(ps()), "22469bbcf2d797983879bf0e59db4ecd", 16))
-    let n: u64 = smp.build_start_encryption(po(), 0x0041, pz(), 0, smp.stk(ps()))
+    chk("stk matches independent reference", hex_is(lesmp.stk(ps()), "22469bbcf2d797983879bf0e59db4ecd", 16))
+    let n: u64 = lesmp.build_start_encryption(po(), 0x0041, pz(), 0, lesmp.stk(ps()))
     chk("start encryption command is opcode 0x2019 with 28 parameter octets", n == 31 && octets.ld16(po(), 0) == 0x2019 && octets.ld8(po(), 2) == 28 && octets.ld16(po(), 3) == 0x41)
     chk("start encryption carries the stk", octets.ld8(po(), 15) == 0x22 && octets.ld8(po(), 30) == 0xcd)
-    smp.encrypted(ps(), true)
-    chk("encryption done moves to key distribution", smp.state(ps()) == smp.ST_KEYS)
+    lesmp.encrypted(ps(), true)
+    chk("encryption done moves to key distribution", lesmp.state(ps()) == lesmp.ST_KEYS)
     octets.st8(pp(), 0, 6)
     fill(pp() + 1, 0xA0, 16)
-    smp.on_pdu(ps(), pp(), 17, po())
-    chk("ltk alone does not complete the bond", smp.state(ps()) == smp.ST_KEYS && !smp.has_keys(ps()))
+    lesmp.on_pdu(ps(), pp(), 17, po())
+    chk("ltk alone does not complete the bond", lesmp.state(ps()) == lesmp.ST_KEYS && !lesmp.has_keys(ps()))
     octets.st8(pp(), 0, 7)
     octets.st16(pp(), 1, 0x1234)
     fill(pp() + 3, 0x30, 8)
-    smp.on_pdu(ps(), pp(), 11, po())
-    chk("ltk plus identification completes the bond", smp.state(ps()) == smp.ST_BONDED && smp.has_keys(ps()))
-    chk("bond carries ltk ediv rand", octets.ld8(smp.ltk(ps()), 0) == 0xA0 && smp.ediv(ps()) == 0x1234 && octets.ld8(smp.rand8(ps()), 7) == 0x37)
+    lesmp.on_pdu(ps(), pp(), 11, po())
+    chk("ltk plus identification completes the bond", lesmp.state(ps()) == lesmp.ST_BONDED && lesmp.has_keys(ps()))
+    chk("bond carries ltk ediv rand", octets.ld8(lesmp.ltk(ps()), 0) == 0xA0 && lesmp.ediv(ps()) == 0x1234 && octets.ld8(lesmp.rand8(ps()), 7) == 0x37)
 
     bond.init(pk())
-    chk("bond put", bond.put(pk(), 1, pra(), smp.key_size(ps()), smp.ediv(ps()), smp.rand8(ps()), smp.ltk(ps())))
+    chk("bond put", bond.put(pk(), 1, pra(), lesmp.key_size(ps()), lesmp.ediv(ps()), lesmp.rand8(ps()), lesmp.ltk(ps())))
     let i: u64 = bond.find(pk(), 1, pra())
     chk("bond find returns the entry", i == 0 && bond.entry_ediv(pk(), i) == 0x1234 && octets.ld8(bond.entry_ltk(pk(), i), 15) == 0xAF)
     chk("bond keeps key size and address type", bond.entry_ksize(pk(), i) == 16 && bond.entry_atype(pk(), i) == 1)
     chk("bond lookup distinguishes address type", bond.find(pk(), 0, pra()) == bond.NOT_FOUND)
-    let again: u64 = smp.build_start_encryption(po(), 0x42, bond.entry_rand(pk(), i), bond.entry_ediv(pk(), i), bond.entry_ltk(pk(), i))
+    let again: u64 = lesmp.build_start_encryption(po(), 0x42, bond.entry_rand(pk(), i), bond.entry_ediv(pk(), i), bond.entry_ltk(pk(), i))
     chk("reconnect encrypts with the bonded ltk, ediv and rand", again == 31 && octets.ld8(po(), 15) == 0xA0 && octets.ld16(po(), 13) == 0x1234 && octets.ld8(po(), 5) == 0x30)
 }
 
 fn short_key() {
     chk("7 octet key size pairing completes", run_pairing(7))
-    chk("stk is truncated to the negotiated size", smp.key_size(ps()) == 7 && octets.ld8(smp.stk(ps()), 6) != 0 && octets.ld8(smp.stk(ps()), 7) == 0 && octets.ld8(smp.stk(ps()), 15) == 0)
+    chk("stk is truncated to the negotiated size", lesmp.key_size(ps()) == 7 && octets.ld8(lesmp.stk(ps()), 6) != 0 && octets.ld8(lesmp.stk(ps()), 7) == 0 && octets.ld8(lesmp.stk(ps()), 15) == 0)
 }
 
 fn failures() {
     start_pairing()
     octets.st8(pp(), 0, 5)
     octets.st8(pp(), 1, 0x09)
-    smp.on_pdu(ps(), pp(), 2, po())
-    chk("peer pairing failed is recorded with its reason", smp.state(ps()) == smp.ST_FAILED && smp.reason(ps()) == 9)
+    lesmp.on_pdu(ps(), pp(), 2, po())
+    chk("peer pairing failed is recorded with its reason", lesmp.state(ps()) == lesmp.ST_FAILED && lesmp.reason(ps()) == 9)
 
     start_pairing()
     set_pres(16, 1)
-    var n: u64 = smp.on_pdu(ps(), pp(), 7, po())
-    chk("oob pairing is refused", smp.state(ps()) == smp.ST_FAILED && smp.reason(ps()) == smp.FAIL_OOB && n == 2 && octets.ld8(po(), 0) == 5)
+    var n: u64 = lesmp.on_pdu(ps(), pp(), 7, po())
+    chk("oob pairing is refused", lesmp.state(ps()) == lesmp.ST_FAILED && lesmp.reason(ps()) == lesmp.FAIL_OOB && n == 2 && octets.ld8(po(), 0) == 5)
 
     start_pairing()
     set_pres(5, 0)
-    smp.on_pdu(ps(), pp(), 7, po())
-    chk("key size below 7 is refused", smp.state(ps()) == smp.ST_FAILED && smp.reason(ps()) == smp.FAIL_KEY_SIZE)
+    lesmp.on_pdu(ps(), pp(), 7, po())
+    chk("key size below 7 is refused", lesmp.state(ps()) == lesmp.ST_FAILED && lesmp.reason(ps()) == lesmp.FAIL_KEY_SIZE)
 
     start_pairing()
     set_pres(16, 0)
-    n = smp.on_pdu(ps(), pp(), 6, po())
-    chk("short pairing response is refused", smp.state(ps()) == smp.ST_FAILED && n == 2)
+    n = lesmp.on_pdu(ps(), pp(), 6, po())
+    chk("short pairing response is refused", lesmp.state(ps()) == lesmp.ST_FAILED && n == 2)
 
     start_pairing()
     octets.st8(pp(), 0, 4)
-    n = smp.on_pdu(ps(), pp(), 17, po())
-    chk("random before response is a protocol error", smp.state(ps()) == smp.ST_FAILED && smp.reason(ps()) == smp.FAIL_CMD)
+    n = lesmp.on_pdu(ps(), pp(), 17, po())
+    chk("random before response is a protocol error", lesmp.state(ps()) == lesmp.ST_FAILED && lesmp.reason(ps()) == lesmp.FAIL_CMD)
 
     chk("tampered random fails the confirm check", tamper())
     chk("encryption failure fails pairing", enc_fail())
@@ -194,8 +194,8 @@ fn tamper() -> bool {
     run_until_random()
     octets.st8(pp(), 0, 4)
     fill(pp() + 1, 0x70, 16)
-    let n: u64 = smp.on_pdu(ps(), pp(), 17, po())
-    return smp.state(ps()) == smp.ST_FAILED && smp.reason(ps()) == smp.FAIL_CONFIRM && n == 2 && octets.ld8(po(), 1) == 4
+    let n: u64 = lesmp.on_pdu(ps(), pp(), 17, po())
+    return lesmp.state(ps()) == lesmp.ST_FAILED && lesmp.reason(ps()) == lesmp.FAIL_CONFIRM && n == 2 && octets.ld8(po(), 1) == 4
 }
 
 fn run_until_random() {
@@ -205,25 +205,25 @@ fn run_until_random() {
     set_pres(16, 0)
     var pres: [u8; 7] = [0 as u8; 7]
     octets.copy((&pres[0]) as u64, pp(), 7)
-    smp.on_pdu(ps(), pp(), 7, po())
+    lesmp.on_pdu(ps(), pp(), 7, po())
     octets.st8(pp(), 0, 3)
     responder_confirm((&preq[0]) as u64, (&pres[0]) as u64, pp() + 1)
-    smp.on_pdu(ps(), pp(), 17, po())
+    lesmp.on_pdu(ps(), pp(), 17, po())
 }
 
 fn enc_fail() -> bool {
     run_until_random()
     octets.st8(pp(), 0, 4)
     octets.copy(pp() + 1, psr(), 16)
-    smp.on_pdu(ps(), pp(), 17, po())
-    smp.encrypted(ps(), false)
-    return smp.state(ps()) == smp.ST_FAILED
+    lesmp.on_pdu(ps(), pp(), 17, po())
+    lesmp.encrypted(ps(), false)
+    return lesmp.state(ps()) == lesmp.ST_FAILED
 }
 
 fn idle_ignored() -> bool {
-    smp.init(ps(), pm(), 1, pia(), 1, pra())
+    lesmp.init(ps(), pm(), 1, pia(), 1, pra())
     octets.st8(pp(), 0, 2)
-    return smp.on_pdu(ps(), pp(), 7, po()) == 0 && smp.state(ps()) == smp.ST_IDLE
+    return lesmp.on_pdu(ps(), pp(), 7, po()) == 0 && lesmp.state(ps()) == lesmp.ST_IDLE
 }
 
 fn bond_checks() {
@@ -231,28 +231,28 @@ fn bond_checks() {
     var i: u64 = 0
     while i < 8 {
         octets.st8(pra(), 5, 0xE0 + i)
-        bond.put(pk(), 1, pra(), 16, i, smp.rand8(ps()), smp.ltk(ps()))
+        bond.put(pk(), 1, pra(), 16, i, lesmp.rand8(ps()), lesmp.ltk(ps()))
         i = i + 1
     }
     chk("bond table holds 8 entries", bond.count(pk()) == 8)
     octets.st8(pra(), 5, 0x99)
-    chk("ninth bond is refused", !bond.put(pk(), 1, pra(), 16, 1, smp.rand8(ps()), smp.ltk(ps())))
+    chk("ninth bond is refused", !bond.put(pk(), 1, pra(), 16, 1, lesmp.rand8(ps()), lesmp.ltk(ps())))
     octets.st8(pra(), 5, 0xE3)
-    chk("rebonding same peer updates in place", bond.put(pk(), 1, pra(), 16, 0x77, smp.rand8(ps()), smp.ltk(ps())) && bond.count(pk()) == 8 && bond.entry_ediv(pk(), bond.find(pk(), 1, pra())) == 0x77)
+    chk("rebonding same peer updates in place", bond.put(pk(), 1, pra(), 16, 0x77, lesmp.rand8(ps()), lesmp.ltk(ps())) && bond.count(pk()) == 8 && bond.entry_ediv(pk(), bond.find(pk(), 1, pra())) == 0x77)
     bond.remove(pk(), bond.find(pk(), 1, pra()))
     chk("removed bond is gone", bond.find(pk(), 1, pra()) == bond.NOT_FOUND && bond.count(pk()) == 7)
     octets.st32(pk(), 0, 0)
-    chk("table with bad magic is rejected", !bond.valid(pk()) && !bond.put(pk(), 1, pra(), 16, 1, smp.rand8(ps()), smp.ltk(ps())))
+    chk("table with bad magic is rejected", !bond.valid(pk()) && !bond.put(pk(), 1, pra(), 16, 1, lesmp.rand8(ps()), lesmp.ltk(ps())))
 }
 
 fn enc_event() {
     var ev: [u8; 6] = [0x08, 4, 0, 0x41, 0x00, 1]
     let p: u64 = (&ev[0]) as u64
-    chk("encryption change event parses", smp.enc_change_ok(p, 6) && smp.enc_status(p) == 0 && smp.enc_handle(p) == 0x41 && smp.enc_on(p))
+    chk("encryption change event parses", lesmp.enc_change_ok(p, 6) && lesmp.enc_status(p) == 0 && lesmp.enc_handle(p) == 0x41 && lesmp.enc_on(p))
     ev[2] = 0x06
     ev[5] = 0
-    chk("encryption change with error status parses", smp.enc_change_ok(p, 6) && smp.enc_status(p) == 6 && !smp.enc_on(p))
-    chk("truncated encryption change is rejected", !smp.enc_change_ok(p, 4))
+    chk("encryption change with error status parses", lesmp.enc_change_ok(p, 6) && lesmp.enc_status(p) == 6 && !lesmp.enc_on(p))
+    chk("truncated encryption change is rejected", !lesmp.enc_change_ok(p, 4))
 }
 
 fn main() -> i32 {

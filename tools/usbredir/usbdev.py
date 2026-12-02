@@ -466,6 +466,9 @@ class Dev:
         self.rndis_resp.append(r)
 
     def bulk_out(self, ep, data):
+        if BT is not None:
+            BT.acl_out(data)
+            return
         if KIND == 'ncm':
             frames = ntb_unwrap(data)
             if frames is None:
@@ -525,6 +528,17 @@ class Dev:
         log('inject %d frames' % A.inject)
 
     def serve_in(self):
+        if BT is not None:
+            while self.pend_in:
+                ready = BT.acl_ready()
+                if not ready:
+                    return
+                rid, ep, ln = self.pend_in.pop(0)
+                pkt = ready.pop(0)
+                if ready:
+                    BT.peri.out = [(0, p) for p in ready] + BT.peri.out
+                self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, 0, len(pkt) & 0xFFFF, 0, len(pkt) >> 16) + pkt)
+            return
         if self.pend_in:
             self.inject_burst()
         while self.pend_in and LINK.to_guest:
