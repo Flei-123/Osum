@@ -10,6 +10,7 @@ import block.part
 import drv.blk.nvme
 import drv.blk.ahci
 import usb.usb
+import sched.time
 import drv.usb.ehci
 import mm.mmframe
 import block.blkdev
@@ -425,6 +426,9 @@ fn report(state: u64) {
 }
 
 const TRY_BLOCKS: u64 = 4096
+const USB_WAIT_SECONDS: u64 = 60
+const USB_WAIT_STEP_MS: u64 = 250
+const USB_NOTE_EVERY: u64 = 8
 
 fn blkdev_kind(k: u64) -> u64 {
     if k == blkdev.KIND_NVME {
@@ -615,6 +619,55 @@ fn has_kind(state: u64, kind: u64) -> bool {
     return false
 }
 
+fn any_msc_ready(state: u64) -> bool {
+    var i: u64 = 0
+    while i < usb.MAX_MSC {
+        if usb.msc_ready_at(state, i) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn spin_ms(state: u64, ms: u64) {
+    let until: u64 = time.tsc() + ms * time.khz(state)
+    while time.tsc() < until {
+        asm("pause")
+    }
+}
+
+fn wait_usb_root(state: u64) -> bool {
+    var s_wait: [u8; 45] = "rootsel: waiting for the usb boot device ...\0"
+    var s_late: [u8; 37] = "rootsel: usb boot device came after \0"
+    var s_ms: [u8; 4] = " ms\0"
+    if any_msc_ready(state) {
+        return false
+    }
+    let start: u64 = time.tsc()
+    let deadline: u64 = start + USB_WAIT_SECONDS * time.khz(state) * 1000
+    var round: u64 = 0
+    while time.tsc() < deadline {
+        usb.poll(state)
+        if any_msc_ready(state) {
+            tag()
+            serial.puts((&s_late[0]) as u64)
+            serial.dec((time.tsc() - start) / time.khz(state))
+            serial.puts((&s_ms[0]) as u64)
+            serial.nl()
+            return try_kind(state, K_USB, false)
+        }
+        if round % USB_NOTE_EVERY == 0 {
+            tag()
+            serial.puts((&s_wait[0]) as u64)
+            serial.nl()
+        }
+        round = round + 1
+        spin_ms(state, USB_WAIT_STEP_MS)
+    }
+    return false
+}
+
 fn mount_root(state: u64, skip_nvme: bool, skip_ahci: bool, first_kind: u64) -> bool {
     var s_none: [u8; 38] = "no device carries a root -- end here\0\0"
     var s_seen: [u8; 16] = "pci functions=\0\0"
@@ -626,6 +679,9 @@ fn mount_root(state: u64, skip_nvme: bool, skip_ahci: bool, first_kind: u64) -> 
         if try_kind(state, first_kind, kind_locked(first_kind, skip_nvme, skip_ahci)) {
             return true
         }
+    }
+    if first_kind == K_USB && wait_usb_root(state) {
+        return true
     }
     let lim: u64 = blkdev.disks(state)
     var i: u64 = 0
