@@ -32,6 +32,11 @@ launch tri  "usb hidgen" -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device
 launch onehc_ab "usb hidgen onehc" -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c2.0
 launch onehc_ba "usb hidgen onehc" -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-mouse,bus=c1.0 -device usb-kbd,bus=c2.0
 sleep 2; drive tri both; drive onehc_ab both; drive onehc_ba both; wait
+launch oh_ab "usb hidgen" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-kbd,bus=o1.0 -device usb-mouse,bus=o2.0
+launch oh_ba "usb hidgen" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-mouse,bus=o1.0 -device usb-kbd,bus=o2.0
+launch oh_one_ab "usb hidgen onehc" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-kbd,bus=o1.0 -device usb-mouse,bus=o2.0
+launch oh_one_ba "usb hidgen onehc" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-mouse,bus=o1.0 -device usb-kbd,bus=o2.0
+sleep 2; drive oh_ab both; drive oh_ba both; drive oh_one_ab both; drive oh_one_ba both; wait
 
 chk() {
     local v; v=$(fld "$2" "$3"); v=${v:-0}
@@ -49,10 +54,19 @@ echo "== three controllers"
 chk "kbd@c1 mouse@c3: keys" tri keys 3
 chk "kbd@c1 mouse@c3: moves" tri moves 3
 grep -aq '^usb: xhci .* hc=2' "$T/tri.txt" && ok "third controller initialised" || bad "third controller initialised"
+echo "== two OHCI controllers, keyboard and mouse on different ones"
+chk "ohci kbd@o1 mouse@o2: keys" oh_ab keys 3
+chk "ohci kbd@o1 mouse@o2: moves" oh_ab moves 3
+chk "ohci mouse@o1 kbd@o2: keys" oh_ba keys 3
+chk "ohci mouse@o1 kbd@o2: moves" oh_ba moves 3
 echo "== counter-proof (word onehc = old single-controller behaviour)"
 ka=$(fld onehc_ab keys); ma=$(fld onehc_ab moves); kb=$(fld onehc_ba keys); mb=$(fld onehc_ba moves)
 ka=${ka:-0}; ma=${ma:-0}; kb=${kb:-0}; mb=${mb:-0}
 if [ "$ka" -ge 3 ] && [ "$ma" -ge 3 ]; then bad "onehc kbd@c1 mouse@c2 still saw both (keys=$ka moves=$ma)"; else ok "onehc kbd@c1 mouse@c2 misses a device (keys=$ka moves=$ma)"; fi
 if [ "$kb" -ge 3 ] && [ "$mb" -ge 3 ]; then bad "onehc mouse@c1 kbd@c2 still saw both (keys=$kb moves=$mb)"; else ok "onehc mouse@c1 kbd@c2 misses a device (keys=$kb moves=$mb)"; fi
+for t in oh_one_ab oh_one_ba; do
+    k=$(fld $t keys); m=$(fld $t moves); k=${k:-0}; m=${m:-0}
+    if [ "$k" -ge 3 ] && [ "$m" -ge 3 ]; then bad "onehc $t still saw both OHCI devices (keys=$k moves=$m)"; else ok "onehc $t misses a device (keys=$k moves=$m)"; fi
+done
 echo "USBMULTI: $pass passed, $fail failed"
 [ $fail -eq 0 ]

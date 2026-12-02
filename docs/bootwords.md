@@ -505,7 +505,7 @@ Total: 701
 | `ohnelme` | hv.fi |  |  |
 | `oldsata` | hw.fi |  |  |
 | `oldthaw` | bootwords_store.fi |  |  |
-| `onehc` | bootwords_store.fi | usbmulti | xHCI x2/x3 concurrently (kbd and mouse on different controllers), counter-proof word onehc |
+| `onehc` | bootwords_store.fi | usbmulti | xHCI x2/x3 and OHCI x2 concurrently (kbd and mouse on different controllers), counter-proof word onehc |
 | `oomsay` | bootargs.fi |  |  |
 | `osum` | bootargs.fi | osum, installbios, xremote, bootgz |  |
 | `phases` | fbpanel.fi | fps, latency, vboxlag, installguiahci | W-J/W-L input->picture <=16 ms and no gap >33 ms in the active pointer phases (AUDIT_SMP=1 UITRACE=no for one CPU); counter-proof: word nolatfix must be RED |

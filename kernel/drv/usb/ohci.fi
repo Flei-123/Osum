@@ -28,6 +28,7 @@ import bus.drvreg
 import mm.mmframe
 import arch.x86_64.apic
 import sched.time
+import sync.atomic
 import drv.hid.hidrep
 import drv.hid.hidin
 import libc.regio
@@ -114,34 +115,41 @@ const WHY_NOMEM: u64 = 4
 const WHY_RESET: u64 = 5
 
 // ------------------------------------------------------------------ module state
-static mut OH_BASE: u64 = 0
-static mut OH_MEM: u64 = 0
-static mut OH_READY: u64 = 0
-static mut OH_NPORTS: u64 = 0
-static mut OH_NDEV: u64 = 0
-static mut OH_NHID: u64 = 0
-static mut OH_ADDR: u64 = 1
-static mut OH_WHY: u64 = 0
-static mut OH_REPORTS: u64 = 0
-static mut OH_ENUMS: u64 = 0
-static mut OH_ERRORS: u64 = 0
-static mut OH_POLLS: u64 = 0
-static mut OH_MOUSE: u64 = 0
-static mut OH_KBD: u64 = 0
-static mut OH_TABLET: u64 = 0
-static mut OH_CTRLS: u64 = 0
-static mut OH_GEN: u64 = 0
-static mut OH_RDFAIL: u64 = 0
-static mut OH_LAST: u64 = 0
-static mut OH_WMPOLLS: u64 = 0
-static mut OH_LASTLEN: u64 = 0
+static mut OH_BASE: [u64; 4] = [0; 4]
+static mut OH_MEM: [u64; 4] = [0; 4]
+static mut OH_READY: [u64; 4] = [0; 4]
+static mut OH_NPORTS: [u64; 4] = [0; 4]
+static mut OH_NDEV: [u64; 4] = [0; 4]
+static mut OH_NHID: [u64; 4] = [0; 4]
+static mut OH_ADDR: [u64; 4] = [1; 4]
+static mut OH_WHY: [u64; 4] = [0; 4]
+static mut OH_REPORTS: [u64; 4] = [0; 4]
+static mut OH_ENUMS: [u64; 4] = [0; 4]
+static mut OH_ERRORS: [u64; 4] = [0; 4]
+static mut OH_POLLS: [u64; 4] = [0; 4]
+static mut OH_MOUSE: [u64; 4] = [0; 4]
+static mut OH_KBD: [u64; 4] = [0; 4]
+static mut OH_TABLET: [u64; 4] = [0; 4]
+static mut OH_CTRLS: [u64; 4] = [0; 4]
+static mut OH_GEN: [u64; 4] = [0; 4]
+static mut OH_RDFAIL: [u64; 4] = [0; 4]
+static mut OH_LAST: [u64; 4] = [0; 4]
+static mut OH_WMPOLLS: [u64; 4] = [0; 4]
+static mut OH_LASTLEN: [u64; 4] = [0; 4]
+static mut OC: u64 = 0
+static mut OH_COUNT: u64 = 0
+static mut OH_HIDS: u64 = 0
+static mut OH_LOCK: [u64; 1] = [0; 1]
+
+const MAX_HC: u64 = 4
+const HID_SLOTS: u64 = 3
 
 fn rd(off: u64) -> u64 {
-    return __mmio_read32((OH_BASE + off) as *mut u32) as u64
+    return __mmio_read32((OH_BASE[OC as usize] + off) as *mut u32) as u64
 }
 
 fn wr(off: u64, v: u64) {
-    __mmio_write32((OH_BASE + off) as *mut u32, (v & 0xFFFFFFFF) as u32)
+    __mmio_write32((OH_BASE[OC as usize] + off) as *mut u32, (v & 0xFFFFFFFF) as u32)
 }
 
 fn w32(at: u64, v: u64) {
@@ -157,7 +165,7 @@ fn d16(p: u64, i: u64) -> u64 {
 }
 
 fn mem_at(off: u64) -> u64 {
-    return OH_MEM + off
+    return OH_MEM[OC as usize] + off
 }
 
 fn dv(i: u64, f: u64) -> u64 {
@@ -198,8 +206,18 @@ fn ms_wait(state: u64, ms: u64) {
 }
 
 // ------------------------------------------------------------------ queries
+fn sum_of(a: u64) -> u64 {
+    var n: u64 = 0
+    var k: u64 = 0
+    while k < MAX_HC {
+        n = n + kstate.get(a, k * 8)
+        k = k + 1
+    }
+    return n
+}
+
 fn ready() -> bool {
-    return OH_READY != 0
+    return OH_COUNT != 0
 }
 
 fn present(state: u64) -> bool {
@@ -207,117 +225,122 @@ fn present(state: u64) -> bool {
 }
 
 fn base_of() -> u64 {
-    return OH_BASE
+    return OH_BASE[OC as usize]
 }
 
 fn ports() -> u64 {
-    return OH_NPORTS
+    return OH_NPORTS[OC as usize]
 }
 
 fn devices() -> u64 {
-    return OH_NDEV
+    return OH_NDEV[OC as usize]
 }
 
 fn dev_class(i: u64) -> u64 {
-    if i >= OH_NDEV {
+    if i >= OH_NDEV[OC as usize] {
         return 0
     }
     return dv(i, D_CLASS)
 }
 
 fn dev_vendor(i: u64) -> u64 {
-    if i >= OH_NDEV {
+    if i >= OH_NDEV[OC as usize] {
         return 0
     }
     return dv(i, D_VEN)
 }
 
 fn dev_product(i: u64) -> u64 {
-    if i >= OH_NDEV {
+    if i >= OH_NDEV[OC as usize] {
         return 0
     }
     return dv(i, D_PROD)
 }
 
 fn dev_addr(i: u64) -> u64 {
-    if i >= OH_NDEV {
+    if i >= OH_NDEV[OC as usize] {
         return 0
     }
     return dv(i, D_ADDR)
 }
 
 fn dev_hid_slot(i: u64) -> u64 {
-    if i >= OH_NDEV {
+    if i >= OH_NDEV[OC as usize] {
         return 0
     }
     return dv(i, D_HS)
 }
 
 fn have_mouse() -> bool {
-    return OH_MOUSE != 0
+    return sum_of((&OH_MOUSE[0]) as u64) != 0
 }
 
 fn have_kbd() -> bool {
-    return OH_KBD != 0
+    return sum_of((&OH_KBD[0]) as u64) != 0
 }
 
 fn have_tablet() -> bool {
-    return OH_TABLET != 0
+    return sum_of((&OH_TABLET[0]) as u64) != 0
 }
 
 fn reports() -> u64 {
-    return OH_REPORTS
+    return sum_of((&OH_REPORTS[0]) as u64)
 }
 
 fn enums() -> u64 {
-    return OH_ENUMS
+    return sum_of((&OH_ENUMS[0]) as u64)
 }
 
 fn errors() -> u64 {
-    return OH_ERRORS
+    return sum_of((&OH_ERRORS[0]) as u64)
 }
 
 fn polls() -> u64 {
-    return OH_POLLS
+    return sum_of((&OH_POLLS[0]) as u64)
 }
 
 fn why() -> u64 {
-    return OH_WHY
+    return OH_WHY[OC as usize]
 }
 
 // ------------------------------------------------------------------ controller bring-up
 fn init(state: u64) -> bool {
-    OH_WHY = 0
-    OH_READY = 0
-    let idx: u64 = drvreg.find(state, drvreg.D_OHCI, 0)
+    return init_nth(state, 0)
+}
+
+fn init_nth(state: u64, nth: u64) -> bool {
+    OC = nth
+    OH_WHY[OC as usize] = 0
+    OH_READY[OC as usize] = 0
+    let idx: u64 = drvreg.find(state, drvreg.D_OHCI, nth)
     if idx >= pci.MAX_DEV {
-        OH_WHY = WHY_NODEV
+        OH_WHY[OC as usize] = WHY_NODEV
         return false
     }
     let phys: u64 = pci.bar(state, idx, 0) & 0xFFFFFFFFFFFFFFF0
     if phys == 0 {
-        OH_WHY = WHY_NOBAR
+        OH_WHY[OC as usize] = WHY_NOBAR
         return false
     }
     pci.enable_master(pci.get(state, idx, pci.E_BDF))
     let b: u64 = apic.map_device(state, phys)
     if b == 0 {
-        OH_WHY = WHY_NOMAP
+        OH_WHY[OC as usize] = WHY_NOMAP
         return false
     }
-    OH_BASE = b
+    OH_BASE[OC as usize] = b
     let run: u64 = mmframe.frame_run(state, RUN_FRAMES)
     if run == 0 {
-        OH_WHY = WHY_NOMEM
+        OH_WHY[OC as usize] = WHY_NOMEM
         return false
     }
-    OH_MEM = run
+    OH_MEM[OC as usize] = run
     regio.zero(run, RUN_FRAMES * 4096)
-    OH_ADDR = 1
-    OH_NDEV = 0
-    OH_NHID = 0
+    OH_ADDR[OC as usize] = 1
+    OH_NDEV[OC as usize] = 0
+    OH_NHID[OC as usize] = 0
     if kstate.mode_on(state, kstate.M_HID) && !kstate.mode_on(state, kstate.M_NURBOOT) {
-        OH_GEN = 1
+        OH_GEN[OC as usize] = 1
     }
 
     // Firmware hand-off (OHCI 5.1.1.3.3): if SMM owns the controller (IR set), ask for it back.
@@ -345,7 +368,7 @@ fn init(state: u64) -> bool {
         }
     }
     if !done {
-        OH_WHY = WHY_RESET
+        OH_WHY[OC as usize] = WHY_RESET
         return false
     }
 
@@ -385,13 +408,13 @@ fn init(state: u64) -> bool {
 
     // Root hub power: global + per port.
     let da: u64 = rd(R_RHDESCA)
-    OH_NPORTS = da & 0xFF
-    if OH_NPORTS > 15 {
-        OH_NPORTS = 15
+    OH_NPORTS[OC as usize] = da & 0xFF
+    if OH_NPORTS[OC as usize] > 15 {
+        OH_NPORTS[OC as usize] = 15
     }
     wr(R_RHSTATUS, 0x00010000)
     var p: u64 = 0
-    while p < OH_NPORTS {
+    while p < OH_NPORTS[OC as usize] {
         wr(R_RHPORT + p * 4, PS_PPS)
         p = p + 1
     }
@@ -400,7 +423,7 @@ fn init(state: u64) -> bool {
         pg = 5
     }
     ms_wait(state, pg * 2 + 20)
-    OH_READY = 1
+    OH_READY[OC as usize] = 1
     return true
 }
 
@@ -462,7 +485,7 @@ fn control(state: u64, addr: u64, mps: u64, low: u64, rtype: u64, req: u64,
     w32(ed + 8, t_set)
     w32(ed + 0, addr | (low << 13) | (mps << 16))
     wr(R_CMDSTS, CMD_CLF)
-    OH_CTRLS = OH_CTRLS + 1
+    OH_CTRLS[OC as usize] = OH_CTRLS[OC as usize] + 1
 
     var ok: bool = false
     var i: u64 = 0
@@ -491,7 +514,7 @@ fn control(state: u64, addr: u64, mps: u64, low: u64, rtype: u64, req: u64,
         }
     }
     if !ok {
-        OH_ERRORS = OH_ERRORS + 1
+        OH_ERRORS[OC as usize] = OH_ERRORS[OC as usize] + 1
     }
     return ok
 }
@@ -525,7 +548,7 @@ fn enumerate(state: u64, n: u64) -> bool {
     if !port_reset(state, n) {
         return false
     }
-    let slot: u64 = OH_NDEV
+    let slot: u64 = OH_NDEV[OC as usize]
     if slot >= MAX_DEV {
         return false
     }
@@ -542,11 +565,11 @@ fn enumerate(state: u64, n: u64) -> bool {
     if mps == 0 {
         mps = 8
     }
-    let addr: u64 = OH_ADDR
+    let addr: u64 = OH_ADDR[OC as usize]
     if !control(state, 0, mps, low, 0x00, 5, addr, 0, 0, 0, false) {
         return false
     }
-    OH_ADDR = addr + 1
+    OH_ADDR[OC as usize] = addr + 1
     ms_wait(state, 5)
     if !control(state, addr, mps, low, 0x80, 6, 0x0100, 0, 18, dp, true) {
         return false
@@ -618,9 +641,9 @@ fn enumerate(state: u64, n: u64) -> bool {
     if !control(state, addr, mps, low, 0x00, 9, cfgval, 0, 0, 0, false) {
         return false
     }
-    OH_NDEV = slot + 1
-    OH_ENUMS = OH_ENUMS + 1
-    if !found || epint == 0 || OH_NHID >= 2 {
+    OH_NDEV[OC as usize] = slot + 1
+    OH_ENUMS[OC as usize] = OH_ENUMS[OC as usize] + 1
+    if !found || epint == 0 || OH_NHID[OC as usize] >= 2 {
         return true
     }
     hid_start(state, slot, addr, mps, low, iface, isub, iproto, rdlen, epint, epmps)
@@ -630,7 +653,10 @@ fn enumerate(state: u64, n: u64) -> bool {
 // ------------------------------------------------------------------ HID
 fn hid_start(state: u64, slot: u64, addr: u64, mps: u64, low: u64, iface: u64,
     isub: u64, iproto: u64, rdlen: u64, epint: u64, epmps: u64) {
-    let hs: u64 = 2 - OH_NHID
+    if OH_HIDS >= HID_SLOTS {
+        return
+    }
+    let hs: u64 = HID_SLOTS - 1 - OH_HIDS
     hidin.reset_dev(state, hs)
     dvs(slot, D_EPINT, epint)
     dvs(slot, D_HS, hs)
@@ -644,17 +670,17 @@ fn hid_start(state: u64, slot: u64, addr: u64, mps: u64, low: u64, iface: u64,
     dvs(slot, D_ILEN, ilen)
 
     var generic: bool = false
-    if OH_GEN != 0 && rdlen != 0 && rdlen <= hidrep.RAW_MAX {
+    if OH_GEN[OC as usize] != 0 && rdlen != 0 && rdlen <= hidrep.RAW_MAX {
         let dst: u64 = hidrep.raw_of(state, hs)
         regio.zero(dst, rdlen)
         if control(state, addr, mps, low, 0x81, 6, 0x2200, iface, rdlen, dst, true) {
             if hidrep.parse(state, hs, dst, rdlen) == hidrep.E_OK {
                 generic = true
             } else {
-                OH_RDFAIL = OH_RDFAIL + 1
+                OH_RDFAIL[OC as usize] = OH_RDFAIL[OC as usize] + 1
             }
         } else {
-            OH_RDFAIL = OH_RDFAIL + 1
+            OH_RDFAIL[OC as usize] = OH_RDFAIL[OC as usize] + 1
         }
     }
     if generic {
@@ -664,13 +690,13 @@ fn hid_start(state: u64, slot: u64, addr: u64, mps: u64, low: u64, iface: u64,
         let art: u64 = hidrep.kind(state, hs)
         if (art & hidrep.K_KBD) != 0 {
             dvs(slot, D_CLASS, C_KBD)
-            OH_KBD = OH_KBD + 1
+            OH_KBD[OC as usize] = OH_KBD[OC as usize] + 1
         } else if (art & (hidrep.K_MOUSE | hidrep.K_PAD | hidrep.K_TOUCH | hidrep.K_PEN)) != 0 {
             dvs(slot, D_CLASS, C_MOUSE)
-            OH_MOUSE = OH_MOUSE + 1
+            OH_MOUSE[OC as usize] = OH_MOUSE[OC as usize] + 1
             if is_abs(state, hs) {
                 dvs(slot, D_TABLET, 1)
-                OH_TABLET = OH_TABLET + 1
+                OH_TABLET[OC as usize] = OH_TABLET[OC as usize] + 1
             }
         } else {
             dvs(slot, D_CLASS, C_GENERIC)
@@ -685,15 +711,16 @@ fn hid_start(state: u64, slot: u64, addr: u64, mps: u64, low: u64, iface: u64,
         dvs(slot, D_GEN, 0)
         if iproto == 1 {
             dvs(slot, D_CLASS, C_KBD)
-            OH_KBD = OH_KBD + 1
+            OH_KBD[OC as usize] = OH_KBD[OC as usize] + 1
         } else if iproto == 2 {
             dvs(slot, D_CLASS, C_MOUSE)
-            OH_MOUSE = OH_MOUSE + 1
+            OH_MOUSE[OC as usize] = OH_MOUSE[OC as usize] + 1
         } else {
             return
         }
     }
-    OH_NHID = OH_NHID + 1
+    OH_NHID[OC as usize] = OH_NHID[OC as usize] + 1
+    OH_HIDS = OH_HIDS + 1
     int_init(slot)
 }
 
@@ -752,9 +779,9 @@ fn int_arm(slot: u64) {
 fn deliver(state: u64, slot: u64, rlen: u64) {
     let hs: u64 = dv(slot, D_HS)
     let buf: u64 = report_buf(slot)
-    OH_REPORTS = OH_REPORTS + 1
-    OH_LAST = kstate.get(buf, 0)
-    OH_LASTLEN = rlen
+    OH_REPORTS[OC as usize] = OH_REPORTS[OC as usize] + 1
+    OH_LAST[OC as usize] = kstate.get(buf, 0)
+    OH_LASTLEN[OC as usize] = rlen
     if dv(slot, D_GEN) == 1 {
         hidin.report(state, hs, buf, rlen)
         return
@@ -769,20 +796,40 @@ fn deliver(state: u64, slot: u64, rlen: u64) {
 
 // Called from the same loops that call ehci.poll. Cheap when nothing is ready: one flag test.
 fn poll(state: u64) -> bool {
-    if OH_READY == 0 {
+    if OH_COUNT == 0 {
         return false
     }
-    OH_POLLS = OH_POLLS + 1
+    if atomic.cas((&OH_LOCK[0]) as u64, 0, 1) != 0 {
+        return false
+    }
+    var any: bool = false
+    var c: u64 = 0
+    while c < OH_COUNT {
+        OC = c
+        if poll_one(state) {
+            any = true
+        }
+        c = c + 1
+    }
+    atomic.store((&OH_LOCK[0]) as u64, 0)
+    return any
+}
+
+fn poll_one(state: u64) -> bool {
+    if OH_READY[OC as usize] == 0 {
+        return false
+    }
+    OH_POLLS[OC as usize] = OH_POLLS[OC as usize] + 1
     var any: bool = false
     var s: u64 = 0
-    while s < OH_NDEV {
+    while s < OH_NDEV[OC as usize] {
         if dv(s, D_ACTIVE) == 1 {
             let ed: u64 = mem_at(ED_INT + s * 16)
             let hp: u64 = regio.read32(ed + 8)
             let tl: u64 = regio.read32(ed + 4)
             if (hp & 1) != 0 {
                 // halted (stall / error): clear and re-arm, but give up on a device that keeps failing
-                OH_ERRORS = OH_ERRORS + 1
+                OH_ERRORS[OC as usize] = OH_ERRORS[OC as usize] + 1
                 dvs(s, D_ERRS, dv(s, D_ERRS) + 1)
                 w32(ed + 8, hp & 0xFFFFFFFE)
                 if dv(s, D_ERRS) > 200 {
@@ -807,7 +854,7 @@ fn poll(state: u64) -> bool {
                     deliver(state, s, rlen)
                     any = true
                 } else if cc != 0 {
-                    OH_ERRORS = OH_ERRORS + 1
+                    OH_ERRORS[OC as usize] = OH_ERRORS[OC as usize] + 1
                 }
                 int_arm(s)
             }
@@ -826,10 +873,10 @@ fn poll(state: u64) -> bool {
 // The window server loop (kgui) polls the xHCI itself (usb.poll) -- the OHCI must be polled from the same place. The idle task alone
 // (tasks.idle) is not enough on a busy desktop: it only runs when no other task is runnable.
 fn poll_wm(state: u64) -> bool {
-    if OH_READY == 0 {
+    if OH_COUNT == 0 {
         return false
     }
-    OH_WMPOLLS = OH_WMPOLLS + 1
+    OH_WMPOLLS[OC as usize] = OH_WMPOLLS[OC as usize] + 1
     return poll(state)
 }
 
@@ -842,19 +889,33 @@ fn stage(state: u64) -> bool {
         serial.nl()
         return false
     }
-    if !init(state) {
-        serial.puts((&s_fail[0]) as u64)
-        serial.dec(OH_WHY)
-        serial.nl()
-        return false
+    var nth: u64 = 0
+    var up: u64 = 0
+    var limit: u64 = MAX_HC
+    if kstate.mode_on(state, kstate.M_ONEHC) {
+        limit = 1
     }
-    var n: u64 = 0
-    while n < OH_NPORTS {
-        enumerate(state, n)
-        n = n + 1
+    while nth < limit && drvreg.find(state, drvreg.D_OHCI, nth) < pci.MAX_DEV {
+        if init_nth(state, nth) {
+            var n: u64 = 0
+            while n < OH_NPORTS[OC as usize] {
+                enumerate(state, n)
+                n = n + 1
+            }
+            report(state)
+            up = up + 1
+        } else {
+            serial.puts((&s_fail[0]) as u64)
+            serial.dec(OH_WHY[OC as usize])
+            serial.nl()
+        }
+        nth = nth + 1
     }
-    report(state)
-    return true
+    OC = 0
+    if up != 0 {
+        OH_COUNT = nth
+    }
+    return up != 0
 }
 
 fn report(state: u64) {
@@ -870,27 +931,27 @@ fn report(state: u64) {
     var s_f: [u8; 9] = " rdfail=\0"
     var s_l: [u8; 8] = " polls=\0"
     serial.puts((&s_h[0]) as u64)
-    serial.hex(OH_BASE)
+    serial.hex(OH_BASE[OC as usize])
     serial.puts((&s_p[0]) as u64)
-    serial.dec(OH_NPORTS)
+    serial.dec(OH_NPORTS[OC as usize])
     serial.puts((&s_d[0]) as u64)
-    serial.dec(OH_NDEV)
+    serial.dec(OH_NDEV[OC as usize])
     serial.puts((&s_m[0]) as u64)
-    serial.dec(OH_MOUSE)
+    serial.dec(OH_MOUSE[OC as usize])
     serial.puts((&s_k[0]) as u64)
-    serial.dec(OH_KBD)
+    serial.dec(OH_KBD[OC as usize])
     serial.puts((&s_t[0]) as u64)
-    serial.dec(OH_TABLET)
+    serial.dec(OH_TABLET[OC as usize])
     serial.puts((&s_r[0]) as u64)
-    serial.dec(OH_REPORTS)
+    serial.dec(OH_REPORTS[OC as usize])
     serial.puts((&s_e[0]) as u64)
-    serial.dec(OH_ERRORS)
+    serial.dec(OH_ERRORS[OC as usize])
     serial.puts((&s_c[0]) as u64)
-    serial.dec(OH_CTRLS)
+    serial.dec(OH_CTRLS[OC as usize])
     serial.puts((&s_f[0]) as u64)
-    serial.dec(OH_RDFAIL)
+    serial.dec(OH_RDFAIL[OC as usize])
     serial.puts((&s_l[0]) as u64)
-    serial.dec(OH_POLLS)
+    serial.dec(OH_POLLS[OC as usize])
     serial.nl()
     var i: u64 = 0
     var s_dv: [u8; 11] = "ohci: dev=\0"
@@ -898,7 +959,7 @@ fn report(state: u64) {
     var s_cl: [u8; 8] = " class=\0"
     var s_hs: [u8; 6] = " hid=\0"
     var s_gn: [u8; 6] = " gen=\0"
-    while i < OH_NDEV {
+    while i < OH_NDEV[OC as usize] {
         serial.puts((&s_dv[0]) as u64)
         serial.dec(i)
         serial.puts((&s_id[0]) as u64)
@@ -918,7 +979,7 @@ fn report(state: u64) {
 
 // One diagnostic line per input pulse (kgui.input_pulse): proves whether the OHCI poll sees reports at all.
 fn pulse_say(state: u64) {
-    if OH_READY == 0 {
+    if OH_COUNT == 0 {
         return
     }
     var s_a: [u8; 18] = "ohci: pulse polls\0"
@@ -935,23 +996,23 @@ fn pulse_say(state: u64) {
     var s_w: [u8; 10] = " wmpolls=\0"
     serial.puts((&s_a[0]) as u64)
     serial.put(61 as u8)
-    serial.dec(OH_POLLS)
+    serial.dec(OH_POLLS[OC as usize])
     serial.puts((&s_w[0]) as u64)
-    serial.dec(OH_WMPOLLS)
+    serial.dec(OH_WMPOLLS[OC as usize])
     serial.puts((&s_b[0]) as u64)
-    serial.dec(OH_REPORTS)
+    serial.dec(OH_REPORTS[OC as usize])
     serial.puts((&s_c[0]) as u64)
-    serial.dec(OH_ERRORS)
+    serial.dec(OH_ERRORS[OC as usize])
     serial.puts((&s_d[0]) as u64)
-    serial.dec(OH_LASTLEN)
+    serial.dec(OH_LASTLEN[OC as usize])
     serial.puts((&s_e[0]) as u64)
-    serial.hex(OH_LAST)
+    serial.hex(OH_LAST[OC as usize])
     serial.puts((&s_i[0]) as u64)
     serial.hex(rd(R_CONTROL))
     serial.puts((&s_j[0]) as u64)
     serial.hex(rd(R_INTSTS))
     var sl: u64 = 0
-    while sl < OH_NDEV {
+    while sl < OH_NDEV[OC as usize] {
         if dv(sl, D_HS) != 0xFF {
             let ed: u64 = mem_at(ED_INT + sl * 16)
             serial.puts((&s_k[0]) as u64)
