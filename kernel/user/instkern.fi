@@ -17,7 +17,7 @@ export {
     BS, ALIGNMENT, ESP_DEFAULT,
     read_at, write_at, is_ofs, grow, grow_begin, grow_step, grow_position, copy_begin, copy_step, copy_position, fail_with,
     COPY_MORE, COPY_DONE, COPY_ERROR, GROW_MORE, GROW_DONE, GROW_ERROR, F_ABORT, F_TIMEOUT, copy_file, files_equal, kernel_source,
-    gpt_write, bios_load, bios_present, bios_kind, fat32_create, copy_root, copy_root_from,
+    gpt_write, seal_disk, bios_load, bios_present, bios_kind, fat32_create, copy_root, copy_root_from,
     plan_esp_start, plan_esp_end, plan_ofs_start, plan_ofs_end,
     plan_fits, check_source,
     step_nr, step_count, progress_permille, error_at, rewritten,
@@ -95,6 +95,7 @@ const ALIGNMENT: u64 = 2048
 const ENTRIES: u64 = 128
 const ENTSIZE: u64 = 128
 const ENTSECT: u64 = 32
+const ROOT_PENDING_VERSION: u64 = 0x02
 const ESP_DEFAULT: u64 = 70000
 
 fn g8(at: u64) -> u64 {
@@ -408,6 +409,15 @@ fn guid_ofs(at: u64) {
     regio.write8(at + 15, 0x53)
 }
 
+static mut g_root_sealed: bool = false
+
+fn guid_root_type(at: u64) {
+    guid_ofs(at)
+    if !g_root_sealed {
+        regio.write8(at + 6, ROOT_PENDING_VERSION)
+    }
+}
+
 fn guid_own(at: u64, nr: u64) {
     guid_ofs(at)
     regio.write8(at + 6, 0x40 | (nr & 15))
@@ -432,7 +442,7 @@ fn table_sector(nr: u64, esp_start: u64, esp_end: u64, ofs_start: u64,
     p16(p + 58, 70)
     p16(p + 60, 73)
 
-    guid_ofs(p + 128)
+    guid_root_type(p + 128)
     guid_own(p + 144, 2)
     p64(p + 160, ofs_start)
     p64(p + 168, ofs_end)
@@ -961,14 +971,53 @@ fn bios_kind() -> u64 {
     return 0
 }
 
-fn gpt_write(dst_fd: u64, sect_count: u64, esp_sector: u64) -> bool {
-    st_step = S_GPT
+fn tables_write(dst_fd: u64, sect_count: u64, esp_sector: u64) -> bool {
     let first_block: u64 = 2 + ENTSECT
     let last_block: u64 = plan_ofs_end(sect_count)
     let esp_start: u64 = plan_esp_start()
     let esp_end: u64 = plan_esp_end(esp_sector)
     let ofs_start: u64 = plan_ofs_start(esp_sector)
     let ofs_end: u64 = last_block
+    let tcrc: u64 = table_crc(esp_start, esp_end, ofs_start, ofs_end)
+    var k: u64 = 0
+    while k < g_entsect {
+        table_sector(k, esp_start, esp_end, ofs_start, ofs_end)
+        let q: u64 = (&SECTOR_BUF2[0 as usize]) as u64
+        if !write_at(dst_fd, 2 + k, q, BS) {
+            return false
+        }
+        if !write_at(dst_fd, sect_count - 33 + k, q, BS) {
+            return false
+        }
+        k = k + 1
+    }
+    let p: u64 = (&SECTOR_BUF[0 as usize]) as u64
+    header(p, 1, sect_count - 1, 2, first_block, last_block, tcrc)
+    if !write_at(dst_fd, 1, p, BS) {
+        return false
+    }
+    header(p, sect_count - 1, 1, sect_count - 33, first_block, last_block, tcrc)
+    if !write_at(dst_fd, sect_count - 1, p, BS) {
+        return false
+    }
+    return true
+}
+
+fn seal_disk(dev: u64, esp_sector: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, ulib.O_RDWR, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    g_root_sealed = true
+    let ok: bool = tables_write(fd, io.size_of(dev) / BS, esp_sector)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return ok
+}
+
+fn gpt_write(dst_fd: u64, sect_count: u64, esp_sector: u64) -> bool {
+    st_step = S_GPT
+    let esp_start: u64 = plan_esp_start()
 
     var s2_size: u64 = 0
     var size_a: u64 = 0
@@ -997,26 +1046,8 @@ fn gpt_write(dst_fd: u64, sect_count: u64, esp_sector: u64) -> bool {
         }
     }
 
-    let tcrc: u64 = table_crc(esp_start, esp_end, ofs_start, ofs_end)
-    var k: u64 = 0
-    while k < g_entsect {
-        table_sector(k, esp_start, esp_end, ofs_start, ofs_end)
-        let q: u64 = (&SECTOR_BUF2[0 as usize]) as u64
-        if !write_at(dst_fd, 2 + k, q, BS) {
-            return false
-        }
-        if !write_at(dst_fd, sect_count - 33 + k, q, BS) {
-            return false
-        }
-        k = k + 1
-    }
-    let p: u64 = (&SECTOR_BUF[0 as usize]) as u64
-    header(p, 1, sect_count - 1, 2, first_block, last_block, tcrc)
-    if !write_at(dst_fd, 1, p, BS) {
-        return false
-    }
-    header(p, sect_count - 1, 1, sect_count - 33, first_block, last_block, tcrc)
-    if !write_at(dst_fd, sect_count - 1, p, BS) {
+    g_root_sealed = false
+    if !tables_write(dst_fd, sect_count, esp_sector) {
         return false
     }
 
@@ -1051,6 +1082,7 @@ fn gpt_write(dst_fd: u64, sect_count: u64, esp_sector: u64) -> bool {
         }
     }
 
+    let p: u64 = (&SECTOR_BUF[0 as usize]) as u64
     zero_fill(p, BS)
     if bios_n != 0 {
         let b: u64 = (&BIOSBIN[0 as usize]) as u64
