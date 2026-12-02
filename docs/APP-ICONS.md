@@ -59,6 +59,10 @@ Certus and Firefox keep their real brand logos (`assets/icons/brand/*.svg`, rast
 - Resolution order on the client: registry id, installed bundle `symbol`, feed picture (cached per package id and revision), letter tile. A missing or unverified feed picture never blocks a tile.
 - No new feed field is needed: the existing `A` icon field is the format. Open: client fetch, PNG decode and cache (roadmap).
 
+## Keyline grid
+
+`tools/svg/keyline.py` runs for every bundle bake (`tools/svg/mkapps.py`): it measures the visible pixels (alpha >= 64) of the source SVG, classes the shape (round, square, wide, tall) and rewrites the root `viewBox` of the bundle `symbol.svg` so the ink box is centred on the tile and its area matches the class (round 62x62, square 56x56, wide/tall 62x50 of 72 px, long side at most 66). Sources in `assets/icons/app` and `assets/icons/brand` stay untouched. Gate: `tools/iconkeyline/run.sh` (centre within 1 px at 72/64/44 px, area band per class, counter-proof without the step).
+
 ## Contact sheet
 
 `python3 -I tools/svg/contact.py <out.png> assets/icons/app/*.svg` renders every icon at 16/24/32/48/72 px on light and dark.

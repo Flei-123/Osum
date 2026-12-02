@@ -5,6 +5,9 @@ import os
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import keyline
+
 SIZE = 72
 ROW_SIZES = (44, 64)
 
@@ -18,11 +21,17 @@ def raster_osym(svg, size, out):
         f.write(b"OSYM" + size.to_bytes(4, "little") * 2 + img.tobytes("raw", "BGRA"))
 
 
+def write_normalized(src, dst, encoding):
+    with open(src, encoding=encoding) as f:
+        text, _ = keyline.normalize(f.read())
+    with open(dst, "w", encoding=encoding) as g:
+        g.write(text)
+
+
 def bake_brand(root, name, d):
     src = os.path.join(root, "assets/icons/brand", name + ".svg")
     svg = os.path.join(d, "symbol.svg")
-    with open(src, encoding="utf-8") as f, open(svg, "w", encoding="utf-8") as g:
-        g.write(f.read())
+    write_normalized(src, svg, "utf-8")
     raster_osym(svg, SIZE, os.path.join(d, "symbol.osym"))
     for rs in ROW_SIZES:
         raster_osym(svg, rs, os.path.join(d, "symbol%d.osym" % rs))
@@ -31,8 +40,7 @@ def bake_brand(root, name, d):
 
 def bake_svg(bake, src, d):
     svg = os.path.join(d, "symbol.svg")
-    with open(src, encoding="ascii") as f, open(svg, "w", encoding="ascii") as g:
-        g.write(f.read())
+    write_normalized(src, svg, "ascii")
     for size, name in ((SIZE, "symbol.osym"),) + tuple((rs, "symbol%d.osym" % rs) for rs in ROW_SIZES):
         rc = subprocess.run([bake, svg, os.path.join(d, name), str(size)]).returncode
         if rc != 0:
