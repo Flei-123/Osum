@@ -90,7 +90,6 @@ fault_driver() {
 fault_case() {
     local n=$1 expect=$2 script=$3
     RUN_DRIVER=fault_driver QTIMEOUT=420 QWAIT=2 XWORDS="nethotwait" \
-        XQEMU="-netdev user,id=pn0 -device e1000,netdev=pn0,mac=52:54:00:aa:bb:01" \
         GARGS="--phy-boot down --wire-ctl $T/$n.wire --max-secs 400" run "$n" ch336 boot "$script"
     report_rec "$n"
     chk "$n" "bound to driver ch336" 'driver=ch336'
