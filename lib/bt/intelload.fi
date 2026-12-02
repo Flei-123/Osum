@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.hci
+import bt.intel
+
+export {
+    LOAD_SIZE, L_VERSION, L_CSS, L_PKEY, L_SIG, L_PAYLOAD, L_WAIT_LOADED, L_RESET, L_WAIT_BOOT, L_VERIFY, L_DONE, L_FAILED,
+    F_NONE, F_STATUS, F_FIRMWARE, F_UNSUPPORTED, F_IMAGE,
+    EV_VENDOR, SUB_BOOTUP, SUB_LOADED,
+    init, next_command, on_event, state, failure, cnvi_top, cnvr_top, secure_boot
+}
+
+const LOAD_SIZE: u64 = 128
+
+const L_VERSION: u64 = 0
+const L_CSS: u64 = 1
+const L_PKEY: u64 = 2
+const L_SIG: u64 = 3
+const L_PAYLOAD: u64 = 4
+const L_WAIT_LOADED: u64 = 5
+const L_RESET: u64 = 6
+const L_WAIT_BOOT: u64 = 7
+const L_VERIFY: u64 = 8
+const L_DONE: u64 = 9
+const L_FAILED: u64 = 10
+
+const F_NONE: u64 = 0
+const F_STATUS: u64 = 1
+const F_FIRMWARE: u64 = 2
+const F_UNSUPPORTED: u64 = 3
+const F_IMAGE: u64 = 4
+
+const EV_VENDOR: u64 = 0xFF
+const SUB_BOOTUP: u64 = 0x02
+const SUB_LOADED: u64 = 0x06
+
+const O_STATE: u64 = 0
+const O_FAIL: u64 = 8
+const O_SENT: u64 = 16
+const O_AT: u64 = 24
+const O_FRAG: u64 = 32
+const O_BOOT: u64 = 40
+const O_CNVI: u64 = 48
+const O_CNVR: u64 = 56
+const O_SECURE: u64 = 64
+const O_PENDING: u64 = 72
+
+fn state(l: u64) -> u64 { return octets.ld64(l, O_STATE) }
+fn failure(l: u64) -> u64 { return octets.ld64(l, O_FAIL) }
+fn cnvi_top(l: u64) -> u64 { return octets.ld64(l, O_CNVI) }
+fn cnvr_top(l: u64) -> u64 { return octets.ld64(l, O_CNVR) }
+fn secure_boot(l: u64) -> u64 { return octets.ld64(l, O_SECURE) }
+fn set_state(l: u64, v: u64) { octets.st64(l, O_STATE, v) }
+
+fn init(l: u64) {
+    octets.zero(l, LOAD_SIZE)
+}
+
+fn fail(l: u64, code: u64) {
+    octets.st64(l, O_FAIL, code)
+    set_state(l, L_FAILED)
+}
+
+fn region_send(l: u64, fw: u64, kind: u64, off: u64, len: u64, dst: u64) -> u64 {
+    let sent: u64 = octets.ld64(l, O_SENT)
+    var left: u64 = len - sent
+    if left > intel.CHUNK_MAX {
+        left = intel.CHUNK_MAX
+    }
+    octets.st64(l, O_PENDING, intel.OP_SECURE_SEND)
+    return intel.build_secure_send(dst, kind, fw + off + sent, left)
+}
+
+fn payload_send(l: u64, fw: u64, fwlen: u64, dst: u64) -> u64 {
+    let at: u64 = octets.ld64(l, O_AT)
+    var frag: u64 = octets.ld64(l, O_FRAG)
+    if frag == 0 {
+        frag = intel.fragment_len(fw, fwlen, at)
+        if frag == 0 {
+            fail(l, F_FIRMWARE)
+            return 0
+        }
+        octets.st64(l, O_FRAG, frag)
+    }
+    return region_send(l, fw, intel.SEND_DATA, at, frag, dst)
+}
+
+fn next_command(l: u64, fw: u64, fwlen: u64, dst: u64) -> u64 {
+    let s: u64 = state(l)
+    if octets.ld64(l, O_PENDING) != 0 {
+        return 0
+    }
+    if s == L_VERSION || s == L_VERIFY {
+        octets.st64(l, O_PENDING, intel.OP_READ_VERSION)
+        return intel.build_read_version(dst)
+    }
+    if s == L_CSS {
+        return region_send(l, fw, intel.SEND_CSS, 0, intel.CSS_LEN, dst)
+    }
+    if s == L_PKEY {
+        return region_send(l, fw, intel.SEND_PKEY, intel.CSS_LEN, intel.PKEY_LEN, dst)
+    }
+    if s == L_SIG {
+        return region_send(l, fw, intel.SEND_SIG, intel.SIG_OFF, intel.SIG_LEN, dst)
+    }
+    if s == L_PAYLOAD {
+        return payload_send(l, fw, fwlen, dst)
+    }
+    if s == L_RESET {
+        set_state(l, L_WAIT_BOOT)
+        return intel.build_reset(dst, octets.ld64(l, O_BOOT))
+    }
+    return 0
+}
+
+fn advance_region(l: u64, len: u64, next: u64) {
+    let sent: u64 = octets.ld64(l, O_SENT) + intel.CHUNK_MAX
+    if sent < len {
+        octets.st64(l, O_SENT, sent)
+        return
+    }
+    octets.st64(l, O_SENT, 0)
+    set_state(l, next)
+}
+
+fn advance_payload(l: u64, fwlen: u64) {
+    let frag: u64 = octets.ld64(l, O_FRAG)
+    let sent: u64 = octets.ld64(l, O_SENT) + intel.CHUNK_MAX
+    if sent < frag {
+        octets.st64(l, O_SENT, sent)
+        return
+    }
+    let at: u64 = octets.ld64(l, O_AT) + frag
+    octets.st64(l, O_SENT, 0)
+    octets.st64(l, O_FRAG, 0)
+    octets.st64(l, O_AT, at)
+    if at >= fwlen {
+        set_state(l, L_WAIT_LOADED)
+    }
+}
+
+fn on_version(l: u64, ev: u64, fw: u64, fwlen: u64) {
+    let img: u64 = intel.img_type(ev)
+    if img == intel.NOT_FOUND {
+        fail(l, F_UNSUPPORTED)
+        return
+    }
+    octets.st64(l, O_SECURE, intel.tlv_u8(ev, intel.TLV_SECURE_BOOT))
+    if state(l) == L_VERIFY {
+        if img == intel.IMG_OPERATIONAL {
+            set_state(l, L_DONE)
+            return
+        }
+        fail(l, F_IMAGE)
+        return
+    }
+    octets.st64(l, O_CNVI, intel.tlv_u32(ev, intel.TLV_CNVI_TOP))
+    octets.st64(l, O_CNVR, intel.tlv_u32(ev, intel.TLV_CNVR_TOP))
+    if img == intel.IMG_OPERATIONAL {
+        set_state(l, L_DONE)
+        return
+    }
+    if img != intel.IMG_BOOTLOADER || fwlen == 0 {
+        fail(l, F_IMAGE)
+        return
+    }
+    if !intel.payload_ok(fw, fwlen) || intel.boot_param(fw, fwlen) == intel.NOT_FOUND {
+        fail(l, F_FIRMWARE)
+        return
+    }
+    octets.st64(l, O_BOOT, intel.boot_param(fw, fwlen))
+    octets.st64(l, O_AT, intel.HDR_LEN)
+    set_state(l, L_CSS)
+}
+
+fn on_complete(l: u64, ev: u64, fw: u64, fwlen: u64) {
+    let pending: u64 = octets.ld64(l, O_PENDING)
+    if pending == 0 || hci.cc_opcode(ev) != pending {
+        return
+    }
+    octets.st64(l, O_PENDING, 0)
+    if hci.cc_status(ev) != 0 {
+        fail(l, F_STATUS)
+        return
+    }
+    let s: u64 = state(l)
+    if s == L_VERSION || s == L_VERIFY {
+        on_version(l, ev, fw, fwlen)
+    }
+    if s == L_CSS {
+        advance_region(l, intel.CSS_LEN, L_PKEY)
+    }
+    if s == L_PKEY {
+        advance_region(l, intel.PKEY_LEN, L_SIG)
+    }
+    if s == L_SIG {
+        advance_region(l, intel.SIG_LEN, L_PAYLOAD)
+    }
+    if s == L_PAYLOAD {
+        advance_payload(l, fwlen)
+    }
+}
+
+fn on_vendor(l: u64, ev: u64) {
+    if hci.event_plen(ev) < 1 {
+        return
+    }
+    let sub: u64 = octets.ld8(ev, 2)
+    if state(l) == L_WAIT_LOADED && sub == SUB_LOADED {
+        set_state(l, L_RESET)
+    }
+    if state(l) == L_WAIT_BOOT && sub == SUB_BOOTUP {
+        set_state(l, L_VERIFY)
+    }
+}
+
+fn on_event(l: u64, ev: u64, n: u64, fw: u64, fwlen: u64) {
+    if !hci.event_ok(ev, n) {
+        return
+    }
+    let code: u64 = hci.event_code(ev)
+    if code == hci.EV_COMMAND_COMPLETE {
+        on_complete(l, ev, fw, fwlen)
+    }
+    if code == EV_VENDOR {
+        on_vendor(l, ev)
+    }
+}

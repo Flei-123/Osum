@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+
+export {
+    BOND_SIZE, BOND_CAP, NOT_FOUND, init, valid, count, find, put, remove, entry_ltk, entry_ediv, entry_rand, entry_ksize, entry_atype
+}
+
+const BOND_MAGIC: u64 = 0x444E4F42
+const BOND_CAP: u64 = 8
+const HDR: u64 = 8
+const ENTRY: u64 = 40
+const BOND_SIZE: u64 = 328
+const NOT_FOUND: u64 = 0xFFFFFFFF
+
+const E_USED: u64 = 0
+const E_ATYPE: u64 = 1
+const E_ADDR: u64 = 2
+const E_KSIZE: u64 = 8
+const E_EDIV: u64 = 10
+const E_RAND: u64 = 12
+const E_LTK: u64 = 20
+
+fn init(buf: u64) {
+    octets.zero(buf, BOND_SIZE)
+    octets.st32(buf, 0, BOND_MAGIC)
+}
+
+fn valid(buf: u64) -> bool {
+    return octets.ld32(buf, 0) == BOND_MAGIC
+}
+
+fn entry(buf: u64, i: u64) -> u64 {
+    return buf + HDR + i * ENTRY
+}
+
+fn used(buf: u64, i: u64) -> bool {
+    return octets.ld8(entry(buf, i), E_USED) != 0
+}
+
+fn count(buf: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < BOND_CAP {
+        if used(buf, i) {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn same_addr(e: u64, atype: u64, addr: u64) -> bool {
+    if octets.ld8(e, E_ATYPE) != atype {
+        return false
+    }
+    var k: u64 = 0
+    while k < 6 {
+        if octets.ld8(e, E_ADDR + k) != octets.ld8(addr, k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn find(buf: u64, atype: u64, addr: u64) -> u64 {
+    if !valid(buf) {
+        return NOT_FOUND
+    }
+    var i: u64 = 0
+    while i < BOND_CAP {
+        if used(buf, i) && same_addr(entry(buf, i), atype, addr) {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn free_slot(buf: u64) -> u64 {
+    var i: u64 = 0
+    while i < BOND_CAP {
+        if !used(buf, i) {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn put(buf: u64, atype: u64, addr: u64, ksize: u64, ediv: u64, rand: u64, ltk: u64) -> bool {
+    if !valid(buf) {
+        return false
+    }
+    var i: u64 = find(buf, atype, addr)
+    if i == NOT_FOUND {
+        i = free_slot(buf)
+    }
+    if i == NOT_FOUND {
+        return false
+    }
+    let e: u64 = entry(buf, i)
+    octets.zero(e, ENTRY)
+    octets.st8(e, E_USED, 1)
+    octets.st8(e, E_ATYPE, atype)
+    octets.copy(e + E_ADDR, addr, 6)
+    octets.st8(e, E_KSIZE, ksize)
+    octets.st16(e, E_EDIV, ediv)
+    octets.copy(e + E_RAND, rand, 8)
+    octets.copy(e + E_LTK, ltk, 16)
+    return true
+}
+
+fn remove(buf: u64, i: u64) {
+    if valid(buf) && i < BOND_CAP {
+        octets.zero(entry(buf, i), ENTRY)
+    }
+}
+
+fn entry_ltk(buf: u64, i: u64) -> u64 { return entry(buf, i) + E_LTK }
+fn entry_ediv(buf: u64, i: u64) -> u64 { return octets.ld16(entry(buf, i), E_EDIV) }
+fn entry_rand(buf: u64, i: u64) -> u64 { return entry(buf, i) + E_RAND }
+fn entry_ksize(buf: u64, i: u64) -> u64 { return octets.ld8(entry(buf, i), E_KSIZE) }
+fn entry_atype(buf: u64, i: u64) -> u64 { return octets.ld8(entry(buf, i), E_ATYPE) }

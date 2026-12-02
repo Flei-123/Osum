@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import libc.octets
+import bt.att
+import bt.gatt
+import bt.gattmem
+import bt.hog
+import fakeperi
+import hogdata
+
+static mut gbuf: [u8; 1408] = [0; 1408]
+static mut req: [u8; 64] = [0; 64]
+static mut rsp: [u8; 64] = [0; 64]
+static mut out: [u8; 80] = [0; 80]
+static mut raw: [u8; 16] = [0; 16]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn pg() -> u64 { return (&gbuf[0]) as u64 }
+fn pq() -> u64 { return (&req[0]) as u64 }
+fn pr() -> u64 { return (&rsp[0]) as u64 }
+fn po() -> u64 { return (&out[0]) as u64 }
+fn pw() -> u64 { return (&raw[0]) as u64 }
+
+fn discover(combo: bool, mtu: u64) {
+    if combo {
+        hogdata.build_combo()
+    } else {
+        hogdata.build_mouse_only()
+    }
+    fakeperi.set_mtu(mtu)
+    gatt.init(pg())
+    var steps: u64 = 0
+    while steps < 300 {
+        let n: u64 = gatt.next_request(pg(), pq())
+        if n == 0 {
+            return
+        }
+        gatt.on_pdu(pg(), pr(), fakeperi.serve(pq(), n, pr()))
+        steps = steps + 1
+    }
+}
+
+fn sext(v: u64, bits: u64) -> i64 {
+    let sign: u64 = 1 << (bits - 1)
+    if (v & sign) != 0 {
+        return (v as i64) - ((1 << bits) as i64)
+    }
+    return v as i64
+}
+
+fn set_raw(i: u64, v: u64) { raw[i as usize] = (v & 255) as u8 }
+
+fn mouse_sample() {
+    set_raw(0, 0x05)
+    set_raw(1, 0x00)
+    set_raw(2, 0xFB)
+    set_raw(3, 0xCF)
+    set_raw(4, 0x12)
+    set_raw(5, 0xFF)
+    set_raw(6, 0x01)
+}
+
+fn map_checks() {
+    chk("combo map has report ids", hog.map_has_ids(hogdata.combo_map(), hogdata.combo_len()))
+    chk("combo map top kind is keyboard", hog.map_kind(hogdata.combo_map(), hogdata.combo_len()) == hog.KIND_KEYBOARD)
+    chk("mouse map top kind is mouse", hog.map_kind(hogdata.mouse_map(), hogdata.mouse_len()) == hog.KIND_MOUSE)
+    var plain: [u8; 19] = [0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x15, 0x00, 0x25, 0x85, 0x75, 0x08, 0x95, 0x01, 0x09, 0x30, 0x81, 0x06, 0xC0]
+    chk("0x85 as item data is not a report id", !hog.map_has_ids((&plain[0]) as u64, 19))
+    var truncated: [u8; 4] = [0x05, 0x01, 0x09, 0x02]
+    chk("truncated map has no kind", hog.map_kind((&truncated[0]) as u64, 4) == hog.KIND_NONE)
+    var longitem: [u8; 8] = [0xFE, 0x02, 0x10, 0x85, 0x01, 0x85, 0x01, 0x00]
+    chk("long item payload is skipped", hog.map_has_ids((&longitem[0]) as u64, 8))
+    var longonly: [u8; 5] = [0xFE, 0x02, 0x10, 0x85, 0x01]
+    chk("report id byte inside long item is ignored", !hog.map_has_ids((&longonly[0]) as u64, 5))
+}
+
+fn notification_checks() {
+    discover(true, 23)
+    mouse_sample()
+    var n: u64 = fakeperi.notify(pr(), fakeperi.MOUSE_VALUE, pw(), 7)
+    let m: u64 = hog.input_report(pg(), pr(), n, po())
+    chk("mouse notification becomes 8 octet report with id 2", m == 8 && octets.ld8(po(), 0) == 2)
+    let rep: u64 = po() + 1
+    let buttons: u64 = octets.ld16(rep, 0)
+    let x: i64 = sext(octets.ld16(rep, 2) & 0xFFF, 12)
+    let y: i64 = sext((octets.ld16(rep, 3) >> 4) & 0xFFF, 12)
+    let wheel: i64 = sext(octets.ld8(rep, 5), 8)
+    let pan: i64 = sext(octets.ld8(rep, 6), 8)
+    chk("mouse buttons 1 and 3 down", buttons == 5)
+    chk("mouse x is -5", x == -5)
+    chk("mouse y is 300", y == 300)
+    chk("mouse wheel is -1, pan is 1", wheel == -1 && pan == 1)
+
+    var k: [u8; 8] = [0x02, 0, 0x04, 0, 0, 0, 0, 0]
+    n = fakeperi.notify(pr(), fakeperi.KBD_VALUE, (&k[0]) as u64, 8)
+    let km: u64 = hog.input_report(pg(), pr(), n, po())
+    chk("keyboard notification gets report id 1", km == 9 && octets.ld8(po(), 0) == 1 && octets.ld8(po(), 1) == 2 && octets.ld8(po(), 3) == 4)
+
+    n = fakeperi.notify(pr(), 0x23, pw(), 1)
+    chk("notification of output report is dropped", hog.input_report(pg(), pr(), n, po()) == 0)
+    n = fakeperi.notify(pr(), 0x30, pw(), 7)
+    chk("notification of unknown handle is dropped", hog.input_report(pg(), pr(), n, po()) == 0)
+    chk("empty notification value is dropped", hog.input_report(pg(), pr(), 3, po()) == 0)
+    octets.st8(pr(), 0, att.OP_READ_RSP)
+    chk("non-notification pdu is dropped", hog.input_report(pg(), pr(), 10, po()) == 0)
+    n = fakeperi.notify(pr(), fakeperi.MOUSE_VALUE, pw(), 7)
+    chk("notification still accepted after dropped pdu", hog.input_report(pg(), pr(), n, po()) == 8)
+    octets.st8(pr(), 0, att.OP_INDICATE)
+    chk("indication carries same report", hog.input_report(pg(), pr(), n, po()) == 8)
+}
+
+fn before_ready() {
+    discover(true, 23)
+    gattmem.set_state(pg(), gattmem.S_ENABLE)
+    mouse_sample()
+    let n: u64 = fakeperi.notify(pr(), fakeperi.MOUSE_VALUE, pw(), 7)
+    chk("notification before discovery finished is dropped", hog.input_report(pg(), pr(), n, po()) == 0)
+}
+
+fn mouse_only_checks() {
+    discover(false, 185)
+    mouse_sample()
+    let n: u64 = fakeperi.notify(pr(), fakeperi.MOUSE_VALUE, pw(), 7)
+    chk("mouse-only device reports with id 2", hog.input_report(pg(), pr(), n, po()) == 8 && octets.ld8(po(), 0) == 2)
+}
+
+fn output_checks() {
+    discover(true, 23)
+    set_raw(0, 0x02)
+    let n: u64 = hog.output_request(pg(), 1, pw(), 1, pq())
+    chk("keyboard led write is a write command to the output handle", n == 4 && octets.ld8(pq(), 0) == att.OP_WRITE_CMD && octets.ld16(pq(), 1) == 0x23 && octets.ld8(pq(), 3) == 2)
+    chk("no output report for id 2", hog.output_request(pg(), 2, pw(), 1, pq()) == 0)
+}
+
+fn main() -> i32 {
+    map_checks()
+    notification_checks()
+    before_ready()
+    mouse_only_checks()
+    output_checks()
+    return 0
+}
