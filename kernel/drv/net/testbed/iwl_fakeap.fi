@@ -11,7 +11,7 @@ import crypto.aes
 import drv.net.testbed.iwl_fakeap_frames
 import libc.octets
 
-export { reset, set_drop, set_knobs, set_gateway_silent, on_tx, resp_ptr, resp_len, stat, STAT_AUTH, STAT_ASSOC, STAT_M2, STAT_BADMIC, STAT_M4, STAT_DISCOVER, STAT_REQUEST, STAT_DATA, STAT_ARP, STAT_ICMP, STAT_DNS, STAT_TCP, STAT_LOST, STAT_DUPED, STAT_REORD, STAT_RETX, STAT_AMSDU, STAT_ADDBA }
+export { reset, set_drop, set_knobs, set_gateway_silent, on_tx, resp_ptr, resp_len, stat, STAT_AUTH, STAT_ASSOC, STAT_M2, STAT_BADMIC, STAT_M4, STAT_DISCOVER, STAT_REQUEST, STAT_DATA, STAT_ARP, STAT_ICMP, STAT_DNS, STAT_TCP, STAT_LOST, STAT_DUPED, STAT_REORD, STAT_RETX, STAT_AMSDU, STAT_ADDBA, STAT_REKEY, set_rekey }
 
 const SLOT: u64 = 1536
 const SLOTS: u64 = 24
@@ -50,6 +50,17 @@ const STAT_REORD: u64 = 14
 const STAT_RETX: u64 = 15
 const STAT_AMSDU: u64 = 16
 const STAT_ADDBA: u64 = 17
+const STAT_REKEY: u64 = 18
+const REKEY_AFTER_FRAMES: u64 = 10
+const REKEY_GRACE_FRAMES: u64 = 6
+const REKEY_REPLAY: u64 = 3
+const REKEY_GTK_ID: u64 = 2
+const REKEY_INFO: u64 = 0x1382
+const REKEY_KD_LEN: u64 = 32
+const RK_IDLE: u64 = 0
+const RK_SENT: u64 = 1
+const RK_DONE: u64 = 2
+const RK_FAILED: u64 = 3
 const TCP_ISN: u64 = 1000
 const TCP_SEG: u64 = 400
 const TCP_WINDOW: u64 = 6400
@@ -119,6 +130,13 @@ static mut fk_amsdu: u64 = 0
 static mut fk_noretx: u64 = 0
 static mut fk_addba: u64 = 0
 static mut fk_gateway_silent: u64 = 0
+static mut fk_rekey: u64 = 0
+static mut fa_rk_phase: u64 = 0
+static mut fa_rk_count: u64 = 0
+static mut fa_rk_gtk: [u8; 16] = [0 as u8; 16]
+static mut fa_msg_rk_sent: [u8; 17] = "fakeap: rekey m1\0"
+static mut fa_msg_rk_ok: [u8; 17] = "fakeap: rekey ok\0"
+static mut fa_msg_rk_fail: [u8; 19] = "fakeap: rekey lost\0"
 static mut fa_msg_lost: [u8; 14] = "fakeap: lost \0"
 static mut fa_msg_duped: [u8; 14] = "fakeap: dup  \0"
 static mut fa_msg_held: [u8; 14] = "fakeap: held \0"
@@ -154,6 +172,10 @@ fn set_knobs(bulk: u64, loss: u64, dup: u64, reord: u64, amsdu: u64, noretx: u64
     fk_addba = addba
 }
 
+fn set_rekey(on: u64) {
+    fk_rekey = on
+}
+
 fn set_gateway_silent(on: u64) {
     fk_gateway_silent = on
 }
@@ -166,6 +188,8 @@ fn set_drop(on: u64) {
 fn reset() {
     fa_state = ST_IDLE
     fa_deaf = 0
+    fa_rk_phase = RK_IDLE
+    fa_rk_count = 0
     fa_resp_n = 0
     fa_nonce_seq = 0
     fa_lease = iwl_fakeap_frames.LEASE_IP
@@ -332,6 +356,10 @@ fn on_eapol(e: u64, avail: u64) {
     if elen > avail { return }
     let ki: u64 = ld_be16(e, 5)
     if (ki & 0x0100) == 0 || (ki & 0x0080) != 0 { return }
+    if (ki & 0x0008) == 0 {
+        on_rekey_m2(e, avail)
+        return
+    }
     if (ki & 0x0200) != 0 { on_m4(e, elen) } else { on_m2(e, elen) }
 }
 
@@ -356,13 +384,18 @@ fn send_protected(plain: u64, n: u64) {
     queue_commit(m as u64)
 }
 
+fn group_key_octet() -> u64 {
+    if fa_rk_phase == RK_DONE { return 0x20 | (REKEY_GTK_ID << 6) }
+    return 0x60
+}
+
 fn send_group(plain: u64, n: u64) {
     let f: u64 = queue_begin()
     if f == 0 { return }
     pn_step((&fa_gpn[0]) as u64)
     let m: i64 = ccmp.protect((&fa_gtk[0]) as u64, (&fa_gpn[0]) as u64, plain, n as usize, f, SLOT as usize)
     if m < 0 { return }
-    octets.st8(f, 27, 0x60)
+    octets.st8(f, 27, group_key_octet())
     queue_commit(m as u64)
 }
 
@@ -699,6 +732,75 @@ fn on_ip(p: u64, n: u64) {
     }
 }
 
+fn rekey_keydata() {
+    let k: u64 = (&fa_kd[0]) as u64
+    octets.zero(k, 48)
+    octets.st8(k, 0, 0xDD)
+    octets.st8(k, 1, 0x16)
+    octets.st8(k, 2, 0x00)
+    octets.st8(k, 3, 0x0F)
+    octets.st8(k, 4, 0xAC)
+    octets.st8(k, 5, 0x01)
+    octets.st8(k, 6, REKEY_GTK_ID)
+    octets.copy(k + 8, (&fa_rk_gtk[0]) as u64, 16)
+}
+
+fn send_rekey_m1() {
+    var i: u64 = 0
+    while i < 16 {
+        fa_rk_gtk[i as usize] = (0xB0 + i) as u8
+        i = i + 1
+    }
+    let o: u64 = (&fa_out[0]) as u64
+    let hl: u64 = iwl_fakeap_frames.data_head_from_ds(o, sta_addr(), bssid_addr())
+    llc.snap_build(o + hl, llc.ET_EAPOL)
+    let e: u64 = o + hl + 8
+    key_fixed(e, REKEY_INFO, REKEY_REPLAY, REKEY_KD_LEN)
+    rekey_keydata()
+    if !aes.key_wrap(ptk_addr() + 16, 16, (&fa_kd[0]) as u64, 24, e + 99) { return }
+    if !wpa.mic_compute(ptk_addr(), 16, e, (99 + REKEY_KD_LEN) as usize, AKM, (&fa_mic[0]) as u64) { return }
+    octets.copy(e + 81, (&fa_mic[0]) as u64, 16)
+    send_protected(o, hl + 8 + 99 + REKEY_KD_LEN)
+    fa_rk_phase = RK_SENT
+    fa_rk_count = 0
+    say((&fa_msg_rk_sent[0]) as u64)
+}
+
+fn on_rekey_m2(e: u64, avail: u64) {
+    if fa_rk_phase != RK_SENT || avail < 99 { return }
+    let elen: u64 = 4 + ld_be16(e, 2)
+    if elen > avail { return }
+    let ki: u64 = ld_be16(e, 5)
+    if (ki & 0x0108) != 0x0100 || (ki & 0x0080) != 0 { return }
+    if !wpa.mic_check(ptk_addr(), 16, e, elen as usize, AKM) { return }
+    octets.copy((&fa_gtk[0]) as u64, (&fa_rk_gtk[0]) as u64, 16)
+    fa_rk_phase = RK_DONE
+    bump(STAT_REKEY)
+    say((&fa_msg_rk_ok[0]) as u64)
+}
+
+fn rekey_tick() {
+    if fk_rekey == 0 { return }
+    fa_rk_count = fa_rk_count + 1
+    if fa_rk_phase == RK_IDLE && fa_rk_count >= REKEY_AFTER_FRAMES {
+        send_rekey_m1()
+        return
+    }
+    if fa_rk_phase == RK_SENT && fa_rk_count >= REKEY_GRACE_FRAMES {
+        fa_rk_phase = RK_FAILED
+        fa_deaf = 1
+        say((&fa_msg_rk_fail[0]) as u64)
+    }
+}
+
+fn rekey_eapol(p: u64, n: u64) -> bool {
+    let hl: i64 = frame.header_len(p, n as usize)
+    if hl <= 0 || n < (hl as u64) + 8 + 99 { return false }
+    if llc.snap_parse(p + hl as u64, (n - hl as u64) as usize) != llc.ET_EAPOL { return false }
+    on_rekey_m2(p + hl as u64 + 8, n - hl as u64 - 8)
+    return true
+}
+
 fn on_data(p: u64, n: u64) {
     if fa_deaf != 0 { return }
     let fc1: u64 = octets.ld8(p, 1)
@@ -711,6 +813,8 @@ fn on_data(p: u64, n: u64) {
         let m: i64 = ccmp.unprotect(ptk_addr() + 32, p, n as usize, (&fa_plain[0]) as u64, 640)
         if m < 0 { return }
         bump(STAT_DATA)
+        if rekey_eapol((&fa_plain[0]) as u64, m as u64) { return }
+        rekey_tick()
         on_ip((&fa_plain[0]) as u64, m as u64)
         return
     }
