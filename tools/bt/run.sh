@@ -10,9 +10,9 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-printf 'import bt.hci\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.smp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -56,5 +56,28 @@ mutate conn_mask   ble 's/return octets.ld16(ev, 4) \& HANDLE_MASK/return octets
 mutate parse_order  ble 's/octets.st8(dst, 5 - k, hi \* 16 + lo)/octets.st8(dst, k, hi * 16 + lo)/' oracle_le
 mutate le_flags    ble 's/flags = flags | hci.FLAG_RANDOM/flags = flags/' oracle_le
 mutate le_uuid     ble 's/if octets.ld16(data, at + 2 + 2 \* k) == uuid {/if octets.ld16(data, at + 2) == uuid {/' oracle_le
+mutate l2_len      l2cap 's/return octets.ld16(buf, 4) + L2CAP_HDR == plen/return true/' oracle_gatt
+mutate l2_start    l2cap 's/if acl_pb(buf) != PB_START {/if false {/' oracle_gatt
+mutate gatt_blob   gatt 's/if got < gattmem.mtu(g) - 1 {/if true {/' oracle_gatt
+mutate gatt_secure gatt 's/if needs_security(code) {/if false {/' oracle_gatt
+mutate gatt_pend   gatt 's/if att.err_op(pdu) != gattmem.pending(g) {/if false {/' oracle_gatt
+mutate gatt_toomany gattmem 's/if n >= MAX_CHARS {/if false {/' oracle_gatt
+mutate gatt_mapbig gatt 's/if have + got > gattmem.MAP_MAX {/if false {/' oracle_gatt
+mutate hog_id      hog 's/octets.st8(dst, 0, rid)/octets.st8(dst, 0, 0)/' oracle_hog
+mutate hog_scan    hog 's/        at = next$/        at = at + 1/' oracle_hog
+mutate hog_dir     hog 's/ch_type(g, i) != gattmem.REPORT_INPUT/ch_type(g, i) == 9/' oracle_hog
+mutate hog_ready   hog 's/ || gattmem.state(g) != gattmem.S_DONE//' oracle_hog
+mutate smp_c1      smpcrypto 's/octets.st8(a, 0, iat)/octets.st8(a, 0, rat)/' oracle_smp
+mutate smp_s1      smpcrypto 's/octets.copy(t, r2, 8)/octets.copy(t, r1, 8)/' oracle_smp
+mutate smp_verify  smp 's/if !same16(t, s + O_SCONF) {/if false {/' oracle_smp
+mutate smp_trunc   smp 's/octets.zero(s + O_STK + key_size(s), 16 - key_size(s))/octets.zero(s + O_STK, 0)/' oracle_smp
+mutate smp_oob     smp 's/if octets.ld8(pdu, 2) != 0 {/if false {/' oracle_smp
+mutate bond_type   bond 's/if octets.ld8(e, E_ATYPE) != atype {/if false {/' oracle_smp
+mutate bond_full   bond 's/if !used(buf, i) {/if true {/' oracle_smp
+mutate intel_align intel 's/if len % ALIGN == 0 {/if len % ALIGN == 7 {/' oracle_intel
+mutate intel_sig   intel 's/const SIG_OFF: u64 = 388/const SIG_OFF: u64 = 384/' oracle_intel
+mutate intel_boot  intel 's/octets.st8(pp, 3, RESET_BOOT_OPTION)/octets.st8(pp, 3, 0)/' oracle_intel
+mutate intel_state intelload 's/if hci.cc_status(ev) != 0 {/if false {/' oracle_intel
+mutate intel_chunk intel 's/if len > CHUNK_MAX {/if false {/' oracle_intel
 printf '\nBT: %d ok, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]
