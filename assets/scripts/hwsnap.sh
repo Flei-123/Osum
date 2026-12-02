@@ -21,7 +21,7 @@ echo "=== klog" >> $OUT
 cat /proc/klog >> $OUT
 echo "hwsnap end" >> $OUT
 echo "--- digest: photograph this screen ---"
-for k in controller usbsum i2c_ctrls "ps2 present" "i2c present" scix AMD PNP0C50 ACPI0C50 MSFT0001 ELAN SYNA "idle: awake" ; do
+for k in controller usbsum i2c_ctrls "inputdevs: amd" "inputdevs: ctrl" "inputdevs: dev" "inputdevs: cand" "i2chid: aml" "ps2 present" "i2c present" scix AMD PNP0C50 ACPI0C50 MSFT0001 ELAN SYNA "idle: awake" ; do
   grep "$k" $OUT
 done
 echo "--- full report: $OUT ($(wc -c < $OUT) bytes) ---"

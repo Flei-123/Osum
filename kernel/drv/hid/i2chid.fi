@@ -23,6 +23,8 @@ import touchev.quirk
 import drv.hid.hidrep
 import drv.hid.hidin
 import drv.hid.hidtest
+import drv.hid.i2camd
+import diag.hwdiag
 import sched.time
 import libc.regio
 import arch.x86_64.apic
@@ -33,7 +35,7 @@ export {
     hd_len, hd_rdlen, hd_rdreg, hd_inreg, hd_maxin, hd_cmdreg, hd_datareg,
     hd_vid, hd_pid, say, selftest, SELFTEST_MAX,
     DW_MAGIC, MAX_SLAVES, HDESC_DEFAULT, HDESC_OLD,
-    poll_tick, simrun, simrun2, SIM_MM, SIM_MM2,
+    poll_tick, simrun, simrun2, simrun3, SIM_MM, SIM_MM2,
     nctrl, ndev, find_ctrls, dev_ctrl, dev_adr, dev_slot, render, aml_scan
 }
 
@@ -119,6 +121,11 @@ const CT_STATE: u64 = 3
 const CT_TMO: u64 = 4
 const CT_ABRT: u64 = 5
 const CT_PROBES: u64 = 6
+const CT_NODE: u64 = 7
+const AMD_BDF_BASE: u64 = 0xAC0000
+const DEFAULT_FS_HCNT: u64 = 0x80
+const DEFAULT_FS_LCNT: u64 = 0xB0
+const NO_CTRL: u64 = 0xFF
 const T_DEV: u64 = 64
 const DV_CTRL: u64 = 0
 const DV_ADR: u64 = 1
@@ -478,6 +485,33 @@ fn w32(state: u64, mm: u64, off: u64, v: u64) {
     __mmio_write32((mm + off) as *mut u32, (v & 0xFFFFFFFF) as u32)
 }
 
+fn ctrl_amd_rec(c: u64) -> u64 {
+    if c >= MAX_CTRL {
+        return NO_CTRL
+    }
+    let v: u64 = ctg(c, CT_NODE)
+    if v == 0 {
+        return NO_CTRL
+    }
+    return v - 1
+}
+
+fn ctrl_hcnt() -> u64 {
+    let a: u64 = ctrl_amd_rec(tg(X_CUR_C))
+    if a == NO_CTRL || i2camd.hcnt(a) == 0 {
+        return DEFAULT_FS_HCNT
+    }
+    return i2camd.hcnt(a)
+}
+
+fn ctrl_lcnt() -> u64 {
+    let a: u64 = ctrl_amd_rec(tg(X_CUR_C))
+    if a == NO_CTRL || i2camd.lcnt(a) == 0 {
+        return DEFAULT_FS_LCNT
+    }
+    return i2camd.lcnt(a)
+}
+
 fn dw_setup(state: u64, adr: u64) {
     let mm: u64 = g(state, S_MMIO)
     w32(state, mm, IC_ENABLE, 0)
@@ -488,8 +522,8 @@ fn dw_setup(state: u64, adr: u64) {
     w32(state, mm, IC_CON, CON_MASTER | CON_SPEED_FAST | CON_RESTART_EN
         | CON_SLAVE_DIS)
     w32(state, mm, IC_TAR, adr & 0x7F)
-    w32(state, mm, IC_FS_HCNT, 0x80)
-    w32(state, mm, IC_FS_LCNT, 0xB0)
+    w32(state, mm, IC_FS_HCNT, ctrl_hcnt())
+    w32(state, mm, IC_FS_LCNT, ctrl_lcnt())
     w32(state, mm, IC_RX_TL, 0)
     w32(state, mm, IC_TX_TL, 0)
     w32(state, mm, IC_INTR_MASK, 0)
@@ -1120,7 +1154,7 @@ const NAME_I2C_PREFIX: u64 = 0x433249
 fn ctrl_at_pci(dev: u64, fnn: u64) -> u64 {
     var c: u64 = 0
     while c < nctrl() {
-        if pci.bdf_dev(ctg(c, CT_BDF)) == dev && pci.bdf_fn(ctg(c, CT_BDF)) == fnn {
+        if ctg(c, CT_NODE) == 0 && pci.bdf_dev(ctg(c, CT_BDF)) == dev && pci.bdf_fn(ctg(c, CT_BDF)) == fnn {
             return c
         }
         c = c + 1
@@ -1140,7 +1174,57 @@ fn aml_ctrl_by_name(state: u64, node: u64) -> u64 {
     return ctrl_at_pci(LPSS_I2C_DEV, digit - 0x30)
 }
 
+fn ctrl_of_amd(rec: u64) -> u64 {
+    var c: u64 = 0
+    while c < nctrl() {
+        if ctg(c, CT_NODE) == rec + 1 {
+            return c
+        }
+        c = c + 1
+    }
+    return NO_CTRL
+}
+
+static mut amd_sim_mm: u64 = 0
+
+fn amd_register(state: u64, i: u64, mm: u64) {
+    let cv: u64 = r32(state, mm, IC_COMP_TYPE)
+    i2camd.set_comp(i, cv)
+    if cv != DW_MAGIC {
+        return
+    }
+    let ids: u64 = (i2camd.vendor_id(i) << 16) | (i2camd.uid(i) & 0xFFFF)
+    if add_ctrl(state, AMD_BDF_BASE | i, ids, mm) {
+        cts(nctrl() - 1, CT_NODE, i + 1)
+    }
+}
+
+fn amd_discover(state: u64) {
+    var n: u64 = i2camd.collect(state)
+    if n == 0 && hwdiag.cpu_is_amd() && amd_sim_mm == 0 {
+        n = i2camd.collect_fixed()
+    }
+    var i: u64 = 0
+    while i < n {
+        let dev: u64 = i2camd.node(i)
+        if dev != 0 {
+            aml_prepare(state, dev)
+            aml.bind_fields(state, dev)
+        }
+        i2camd.power_on(state, i)
+        let mm: u64 = i2camd.load(state, i, amd_sim_mm)
+        if mm != 0 {
+            amd_register(state, i, mm)
+        }
+        i = i + 1
+    }
+}
+
 fn aml_ctrl_of(state: u64, node: u64) -> u64 {
+    let ai: u64 = i2camd.index_of_node(node)
+    if ai != NO_CTRL {
+        return ctrl_of_amd(ai)
+    }
     var w_adr: [u8; 5] = "_ADR\0"
     let a: u64 = amlns.child(state, node, amlns.seg_of((&w_adr[0]) as u64))
     if a == amlns.NONE {
@@ -1434,6 +1518,7 @@ fn aml_scan(state: u64) -> u64 {
     }
     ini_done_n = 0
     ini_seen = false
+    amd_discover(state)
     let nn: u64 = amlns.nodes(state)
     var i: u64 = 1
     while i < nn {
@@ -1644,6 +1729,67 @@ fn say_diag(state: u64) {
     serial.puts((&diag_buf[0]) as u64)
 }
 
+fn r_packed(v: u64, n: u64) {
+    var i: u64 = 0
+    while i < n && ((v >> (i * 8)) & 0xFF) != 0 {
+        r_c((v >> (i * 8)) & 0xFF)
+        i = i + 1
+    }
+}
+
+fn r_amd(state: u64) {
+    var k_am: [u8; 4] = "amd\0"
+    var k_nd: [u8; 6] = "node=\0"
+    var k_hd: [u8; 5] = "hid=\0"
+    var k_ui: [u8; 5] = "uid=\0"
+    var k_sa: [u8; 5] = "sta=\0"
+    var k_bs: [u8; 6] = "base=\0"
+    var k_iq: [u8; 5] = "irq=\0"
+    var k_mm: [u8; 6] = "mmio=\0"
+    var k_cp: [u8; 6] = "comp=\0"
+    var k_hc: [u8; 6] = "hcnt=\0"
+    var k_lc: [u8; 6] = "lcnt=\0"
+    var k_sr: [u8; 5] = "src=\0"
+    var v_aml: [u8; 4] = "aml\0"
+    var v_calc: [u8; 5] = "calc\0"
+    var v_def: [u8; 4] = "def\0"
+    var i: u64 = 0
+    while i < i2camd.count() {
+        r_s((&k_am[0]) as u64)
+        r_dec(i)
+        r_key((&k_nd[0]) as u64)
+        r_packed(i2camd.seg(i), 4)
+        r_key((&k_hd[0]) as u64)
+        r_packed(i2camd.hid(i), 8)
+        r_key((&k_ui[0]) as u64)
+        r_dec(i2camd.uid(i))
+        r_key((&k_sa[0]) as u64)
+        r_hex(i2camd.status(i), 2)
+        r_key((&k_bs[0]) as u64)
+        r_hex(i2camd.base(i), 8)
+        r_key((&k_iq[0]) as u64)
+        r_dec(i2camd.irq(i))
+        r_key((&k_mm[0]) as u64)
+        r_hex(i2camd.mmio(i), 8)
+        r_key((&k_cp[0]) as u64)
+        r_hex(i2camd.comp(i), 8)
+        r_key((&k_hc[0]) as u64)
+        r_dec(i2camd.hcnt(i))
+        r_key((&k_lc[0]) as u64)
+        r_dec(i2camd.lcnt(i))
+        r_key((&k_sr[0]) as u64)
+        if i2camd.timing_aml(i) {
+            r_s((&v_aml[0]) as u64)
+        } else if i2camd.hcnt(i) != 0 {
+            r_s((&v_calc[0]) as u64)
+        } else {
+            r_s((&v_def[0]) as u64)
+        }
+        r_c(10)
+        i = i + 1
+    }
+}
+
 fn render(state: u64, out: u64, cap: u64) -> u64 {
     var k_c: [u8; 11] = "i2c_ctrls=\0"
     var k_d: [u8; 10] = "i2c_devs=\0"
@@ -1835,6 +1981,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
         r_c(10)
         cn = cn + 1
     }
+    r_amd(state)
     r_aml_diag(state)
     return r_at
 }
@@ -1935,6 +2082,8 @@ const CS_LEN: u64 = 0x38
 const CS_RXH: u64 = 0x40
 const CS_TARBAD: u64 = 0x48
 const CS_NREAD: u64 = 0x50
+const CS_HCNT: u64 = 0x58
+const CS_LCNT: u64 = 0x60
 const CS_RX: u64 = 0x100
 const CS_W: u64 = 0x140
 const CS_CUR: u64 = 0x180
@@ -2481,6 +2630,14 @@ fn sim_wr(state: u64, mm: u64, off: u64, v: u64) {
         scs(mm, CS_TAR, v & 0x7F)
         return
     }
+    if off == IC_FS_HCNT {
+        scs(mm, CS_HCNT, v)
+        return
+    }
+    if off == IC_FS_LCNT {
+        scs(mm, CS_LCNT, v)
+        return
+    }
     if off != IC_DATA_CMD || scg(mm, CS_EN) == 0 {
         return
     }
@@ -2526,6 +2683,24 @@ fn sim_wr(state: u64, mm: u64, off: u64, v: u64) {
     }
 }
 
+fn sim_pad_reports(state: u64) {
+    var s_g: [u8; 19] = "i2csim: report nr=\0"
+    let scratch: u64 = cb(SIM_MM) + CS_SCRATCH
+    var i: u64 = 0
+    let n: u64 = hidtest.gbase()
+    while i < n {
+        if hidtest.bdesc(i) == 3 {
+            let bl: u64 = hidtest.bload(i, scratch)
+            sim_push(0, scratch, bl)
+            poll(state)
+            serial.puts((&s_g[0]) as u64)
+            serial.dec(i)
+            serial.nl()
+        }
+        i = i + 1
+    }
+}
+
 fn simrun(state: u64) {
     var s_a: [u8; 15] = "i2csim: ready=\0"
     var s_b: [u8; 9] = " aborts=\0"
@@ -2533,7 +2708,6 @@ fn simrun(state: u64) {
     var s_d: [u8; 9] = " resets=\0"
     var s_e: [u8; 9] = " tarbad=\0"
     var s_f: [u8; 6] = " vid=\0"
-    var s_g: [u8; 19] = "i2csim: report nr=\0"
     var s_h: [u8; 17] = "i2csim: reports=\0"
     var s_i: [u8; 11] = " timeouts=\0"
     var s_j: [u8; 8] = " reads=\0"
@@ -2562,21 +2736,8 @@ fn simrun(state: u64) {
     if !ok {
         return
     }
-    let scratch: u64 = cb(SIM_MM) + CS_SCRATCH
     hidin.set_trace(state, true)
-    var i: u64 = 0
-    let n: u64 = hidtest.gbase()
-    while i < n {
-        if hidtest.bdesc(i) == 3 {
-            let bl: u64 = hidtest.bload(i, scratch)
-            sim_push(0, scratch, bl)
-            poll(state)
-            serial.puts((&s_g[0]) as u64)
-            serial.dec(i)
-            serial.nl()
-        }
-        i = i + 1
-    }
+    sim_pad_reports(state)
     poll(state)
     hidin.set_trace(state, false)
     serial.puts((&s_h[0]) as u64)
@@ -2761,6 +2922,52 @@ fn simrun2(state: u64) {
     sim_say_render(state, (&s_p[0]) as u64, 0)
     simrun_alps(state, false)
     simrun_alps(state, true)
+}
+
+fn simrun3(state: u64) {
+    var s_a: [u8; 13] = "amdsim: amd=\0"
+    var s_b: [u8; 8] = " ctrls=\0"
+    var s_c: [u8; 7] = " devs=\0"
+    var s_d: [u8; 9] = " aborts=\0"
+    var s_e: [u8; 11] = " timeouts=\0"
+    var s_f: [u8; 17] = "amdsim: reports=\0"
+    var s_g: [u8; 14] = "amdsim: hcnt=\0"
+    var s_h: [u8; 7] = " lcnt=\0"
+    var s_p: [u8; 12] = "inputdevs: \0"
+    hidin.stage(state)
+    sim_clear()
+    sim_add_dev(0, SIM_MM, SIM_ADDR, 0, 1, 0x04F3, 0x3003, 0)
+    tables_reset()
+    amd_sim_mm = SIM_MM
+    aml.ns_hold(state)
+    aml_scan(state)
+    say_aml(state)
+    probe_all(state)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(i2camd.count())
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(nctrl())
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(ndev())
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(g(state, S_ABORTS))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(g(state, S_TIMEOUTS))
+    serial.nl()
+    hidin.set_trace(state, true)
+    sim_pad_reports(state)
+    poll(state)
+    hidin.set_trace(state, false)
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(g(state, S_REPORTS))
+    serial.nl()
+    serial.puts((&s_g[0]) as u64)
+    serial.dec(scg(SIM_MM, CS_HCNT))
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(scg(SIM_MM, CS_LCNT))
+    serial.nl()
+    sim_say_render(state, (&s_p[0]) as u64, 0)
+    amd_sim_mm = 0
 }
 
 fn sim_say_render(state: u64, prefix: u64, first: u64) {
