@@ -21,6 +21,7 @@ import bootlog
 import instrun
 import instlog
 import instfail
+import instseen
 import errname
 import libc.errno
 import busy
@@ -115,7 +116,9 @@ static mut a_cpw: [u8; 9] = "cryptpw=\0"
 static mut a_cpwv: [u8; 128] = [0 as u8; 128]
 static mut crypt_ks: u64 = 0
 static mut crypt_line: [u8; 200] = [0 as u8; 200]
-static mut line_buf: [u8; 360] = [0 as u8; 360]
+static mut line_buf: [u8; 640] = [0 as u8; 640]
+static mut extra_seen: [u8; 560] = [0 as u8; 560]
+static mut extra_src: [u8; 520] = [0 as u8; 520]
 static mut step_row: [u8; 200] = [0 as u8; 200]
 
 static mut sel_part: u64 = 0xFFFFFFFFFFFFFFFF
@@ -173,6 +176,9 @@ static mut k_f_src: [u8; 19] = "installer.fail.src\0"
 static mut k_f_dst: [u8; 19] = "installer.fail.dst\0"
 static mut k_f_sector: [u8; 23] = "installer.fail.sector\0\0"
 static mut k_f_tries: [u8; 21] = "installer.fail.tries\0"
+static mut k_f_build: [u8; 19] = "installer.fail.bld\0"
+static mut k_f_seen: [u8; 20] = "installer.fail.seen\0"
+static mut k_f_src_list: [u8; 24] = "installer.fail.sources\0\0"
 static mut k_f_log: [u8; 19] = "installer.fail.log\0"
 static mut failed_dev: [u8; 40] = [0 as u8; 40]
 static mut k_s_check: [u8; 22] = "installer.step.check\0\0"
@@ -307,6 +313,9 @@ static mut m_reason: [u8; 19] = "installer: reason=\0"
 static mut m_reason_step: [u8; 7] = " step=\0"
 static mut m_reason_code: [u8; 7] = " code=\0"
 static mut m_reason_detail: [u8; 9] = " detail=\0"
+static mut m_seen: [u8; 17] = "installer: seen \0"
+static mut m_build: [u8; 18] = "installer: build \0"
+static mut m_sources: [u8; 20] = "installer: sources \0"
 static mut m_at: [u8; 15] = "installer: at=\0"
 static mut m_esp: [u8; 16] = "installer: esp=\0"
 
@@ -1079,6 +1088,19 @@ fn account_valid() -> bool {
     }
     let st: u64 = account_stage()
     return st == STAGE_OK || st == STAGE_NO_PASSWORD
+}
+
+fn build_extras() {
+    b_start((&extra_seen[0 as usize]) as u64, 560)
+    b_s(msg.get(ptr((&k_f_seen[0 as usize]) as u64)))
+    b_c(32)
+    b_s(ptr(instseen.seen_text()))
+    b_end()
+    b_start((&extra_src[0 as usize]) as u64, 520)
+    b_s(msg.get(ptr((&k_f_src_list[0 as usize]) as u64)))
+    b_c(32)
+    b_s(ptr(instseen.sources_text()))
+    b_end()
 }
 
 fn append_io_detail() {
@@ -2290,7 +2312,11 @@ fn build() {
         let _e: usize = fuiscene.label(col, (&esp_row[0 as usize]) as u64)
     }
     if finished == 2 {
-        let _s: usize = fuiscene.label_wrap(col, (&line_buf[0 as usize]) as u64, 5)
+        let _s: usize = fuiscene.label_wrap(col, (&line_buf[0 as usize]) as u64, 6)
+        if instfail.reason() == instfail.R_NO_KERNEL {
+            let _x: usize = fuiscene.label_wrap(col, (&extra_seen[0 as usize]) as u64, 4)
+            let _y: usize = fuiscene.label_wrap(col, (&extra_src[0 as usize]) as u64, 4)
+        }
     } else {
         let _s: usize = fuiscene.label(col, (&line_buf[0 as usize]) as u64)
     }
@@ -2628,6 +2654,7 @@ fn u_start(args: u64) -> u64 {
                 if instfail.reason() == instfail.R_NONE && instkern.error_at() == instkern.F_NO_KERNEL {
                     instfail.note(instfail.R_NO_KERNEL, 0, 0)
                 }
+                instseen.load()
                 instfail.log_failure()
                 say(ptr((&m_reason[0 as usize]) as u64))
                 lineout.add_unum(instfail.reason())
@@ -2638,7 +2665,18 @@ fn u_start(args: u64) -> u64 {
                 say(ptr((&m_reason_detail[0 as usize]) as u64))
                 lineout.add_unum(instfail.detail())
                 lineout.end_line()
-                b_start((&line_buf[0 as usize]) as u64, 360)
+                say(ptr((&m_build[0 as usize]) as u64))
+                say(ptr(instseen.build_text()))
+                lineout.end_line()
+                if instfail.reason() == instfail.R_NO_KERNEL {
+                    say(ptr((&m_seen[0 as usize]) as u64))
+                    say(ptr(instseen.seen_text()))
+                    lineout.end_line()
+                    say(ptr((&m_sources[0 as usize]) as u64))
+                    say(ptr(instseen.sources_text()))
+                    lineout.end_line()
+                }
+                b_start((&line_buf[0 as usize]) as u64, 640)
                 b_s(msg.get(ptr((&k_fail[0 as usize]) as u64)))
                 b_c(32)
                 b_s(msg.get(ptr((&k_f_step[0 as usize]) as u64)))
@@ -2668,8 +2706,13 @@ fn u_start(args: u64) -> u64 {
                 append_io_detail()
                 b_c(46)
                 b_c(32)
+                b_s(msg.get(ptr((&k_f_build[0 as usize]) as u64)))
+                b_c(32)
+                b_s(ptr(instseen.build_text()))
+                b_c(32)
                 b_s(msg.get(ptr((&k_f_log[0 as usize]) as u64)))
                 b_end()
+                build_extras()
             } else {
                 build_status()
             }

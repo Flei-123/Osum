@@ -9,12 +9,14 @@
 #   5 counter-proof: OLD_STICK_IMG must fail
 #   6 modfs entry, the stick is unplugged before the installer starts (Dell: boot stick unreadable): must still install
 #   7 counter-proof of 6: STICK_BEFORE_IMG (no kernel copy in the root) fails with reason 9
+#   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
-CASES=${CASES:-1 2 3 4 5 6 7}
+CASES=${CASES:-1 2 3 4 5 6 7 8}
 STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
+STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
 UNPLUG=
 GUI_USER=${GUI_USER:-justin}
 GUI_NAME=${GUI_NAME:-admin}
@@ -141,8 +143,9 @@ install_case() { # name stick entry way decoy(yes|no)
         -device usb-storage,id=stickdev,bus=xh1.0,drive=sb,bootindex=0 -device usb-kbd,bus=xh1.0 \
         -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$D/target.img,format=raw" -device ide-hd,drive=hd0,bus=ahci0.0
     drive_installer "$way"
-    if [ "$name" = old-whole ] || [ "$name" = old-unplug ]; then
+    if [ "${name#old-}" != "$name" ]; then
         grep -aq 'installer: reason=' "$D/ser.txt" && ok "$name: old stick fails ($(grep -a 'installer: reason=' "$D/ser.txt" | head -1))" || bad "$name: old stick did not fail"
+        [ "$name" = old-nocopy ] && { grep -aqE 'installer: seen want [0-9a-f]{32}: ' "$D/ser.txt" && ok "$name: failure names the boot stick search ($(grep -a 'installer: seen ' "$D/ser.txt" | head -1 | cut -c1-160))" || bad "$name: failure text has no boot stick search"; grep -aq 'installer: sources /boot/osum.mb open ' "$D/ser.txt" && grep -aq 'installer: build Osum ' "$D/ser.txt" && ok "$name: failure lists the kernel sources tried and the build ($(grep -a 'installer: sources ' "$D/ser.txt" | head -1 | cut -c1-200))" || bad "$name: no sources/build line"; }
         stop "$name-install"
         return
     fi
@@ -169,6 +172,10 @@ fi
 if use_case 7 && [ -n "$STICK_BEFORE_IMG" ]; then
     echo "== 7. counter-proof: no kernel copy in the root, stick unplugged =="
     UNPLUG=1 install_case old-unplug "$STICK_BEFORE_IMG" modfs whole
+fi
+if use_case 8 && [ -n "$STICK_NOCOPY_IMG" ]; then
+    echo "== 8. no kernel copy in the root (this tree), stick unplugged: the failure names the boot stick search =="
+    UNPLUG=1 install_case old-nocopy "$STICK_NOCOPY_IMG" modfs whole
 fi
 echo "STICKINSTALL: $pass ok, $fail fail"
 [ "$fail" = 0 ]

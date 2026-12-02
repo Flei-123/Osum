@@ -7,6 +7,7 @@ import usb.usb
 import block.blk
 import block.part
 import block.bootpart
+import block.bootdiag
 import block.rootsel
 import drv.wdt.wdt
 
@@ -45,14 +46,18 @@ fn msc_count(state: u64) -> u64 {
     return n
 }
 
-fn probe(state: u64, kind: u64, dev: u64, blocks_n: u64) -> u64 {
+fn probe(state: u64, kind: u64, dev: u64, blocks_n: u64, slot: u64, vid: u64, pid: u64) -> u64 {
     var s_found: [u8; 25] = "boot partition found on \0"
     var s_root: [u8; 18] = " -- ROOT, blocks=\0"
     var s_first: [u8; 9] = "  first=\0"
     var s_bad: [u8; 43] = " -- boot partition found but not mountable\0"
     blk.use_at(state, dev, 0, blocks_n)
     bootpart.forget_seen()
-    if part.scan(state, dev) == 0 || !bootpart.seen_on(dev) {
+    bootdiag.begin_device(kind, slot, vid, pid, blocks_n)
+    let parts: u64 = part.scan(state, dev)
+    bootdiag.note_match(bootpart.seen_on(dev))
+    if parts == 0 || !bootpart.seen_on(dev) {
+        bootdiag.end_device()
         return R_NONE
     }
     rootsel.tag()
@@ -61,8 +66,12 @@ fn probe(state: u64, kind: u64, dev: u64, blocks_n: u64) -> u64 {
     if !rootsel.try_mount_on(state, kind, dev, blocks_n) {
         serial.puts((&s_bad[0]) as u64)
         serial.nl()
+        bootdiag.note_mount(bootdiag.MOUNT_FAILED)
+        bootdiag.end_device()
         return R_FAILED
     }
+    bootdiag.note_mount(bootdiag.MOUNT_OK)
+    bootdiag.end_device()
     rootsel.mark_picked(state, kind)
     serial.puts((&s_root[0]) as u64)
     serial.dec(rootsel.picked_blocks(state))
@@ -78,7 +87,7 @@ fn probe_usb(state: u64) -> u64 {
     while si < usb.MAX_MSC {
         if usb.msc_ready_at(state, si) && !is_probed(si) {
             set_probed(si)
-            let r: u64 = probe(state, rootsel.K_USB, blk.usb_dev(si), usb.msc_blocks_at(state, si))
+            let r: u64 = probe(state, rootsel.K_USB, blk.usb_dev(si), usb.msc_blocks_at(state, si), si, usb.msc_vid_at(state, si), usb.msc_pid_at(state, si))
             if r != R_NONE {
                 return r
             }
@@ -93,11 +102,12 @@ fn probe_fixed(state: u64, kind: u64, skip_nvme: bool, skip_ahci: bool) -> u64 {
         return R_NONE
     }
     let dev: u64 = rootsel.bring_up(state, kind)
+    bootdiag.note_bring(kind, dev != rootsel.DEV_BAD)
     if dev == rootsel.DEV_BAD {
         return R_NONE
     }
     set_probed(KIND_SLOT_BASE + kind)
-    return probe(state, kind, dev, rootsel.blocks_of(state, kind, dev))
+    return probe(state, kind, dev, rootsel.blocks_of(state, kind, dev), dev, 0, 0)
 }
 
 fn probe_round(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> u64 {
@@ -129,11 +139,15 @@ fn search(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool
     serial.puts((&s_look[0]) as u64)
     serial.nl()
     let start: u64 = time.tsc()
+    bootdiag.begin_search(state, start)
     let deadline: u64 = start + WAIT_SECONDS * time.khz(state) * 1000
     var round: u64 = 0
+    var r: u64 = R_NONE
     while true {
-        let r: u64 = probe_round(state, first_kind, skip_nvme, skip_ahci)
+        r = probe_round(state, first_kind, skip_nvme, skip_ahci)
+        bootdiag.note_round(msc_count(state))
         if r == R_MOUNTED {
+            bootdiag.end_search(bootdiag.ST_FOUND)
             return true
         }
         if r == R_FAILED || !waits_for_usb(first_kind) || time.tsc() >= deadline {
@@ -149,6 +163,11 @@ fn search(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool
         rootsel.usb_step(state)
         rootsel.spin_ms(state, WAIT_STEP_MS)
     }
+    if r == R_FAILED {
+        bootdiag.end_search(bootdiag.ST_BAD_MOUNT)
+    } else {
+        bootdiag.end_search(bootdiag.ST_GONE)
+    }
     rootsel.tag()
     serial.puts((&s_gone[0]) as u64)
     serial.dec((time.tsc() - start) / time.khz(state))
@@ -159,6 +178,7 @@ fn search(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool
 
 fn mount_boot_device(state: u64, first_kind: u64, skip_nvme: bool, skip_ahci: bool) -> bool {
     if !bootpart.wanted() {
+        bootdiag.set_state(bootdiag.ST_NO_WORD)
         return false
     }
     wdt.pause(state)
