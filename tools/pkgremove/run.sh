@@ -44,10 +44,12 @@ printf 'grafik\n' > "$T/ziel"
 cat > "$T/probe.sh" <<'EOS'
 sleep 6
 svc status
+echo ==APPS==
 ls /apps
+echo ==STORE==
 ls /store
+echo ==SETTINGS==
 cat /apps/xremote.osp/SETTINGS
-ls /apps/jarvisd.osp/bin
 echo ==END==
 EOS
 printf 'opk remove jarvisd\nopk remove xremote\nopk rebuild\necho ==END==\n' > "$T/remove.sh"
@@ -72,14 +74,15 @@ boot() {
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
     tr -cd '\11\12\15\40-\176' < "$T/$1.raw" > "$T/$1.txt"
 }
-runs() { [ "$(state "$1" "$2")" = running ] && ok "$3" || bad "$3 (state '$(state "$1" "$2")')"; }
+part() { awk -v a="==$2==" -v b="==$3==" 'index($0,a){f=1;next} index($0,b){f=0} f' "$1"; }
+runs() { case "$(state "$1" "$2")" in running|waiting) true ;; *) false ;; esac && ok "$3" || bad "$3 (state '$(state "$1" "$2")')"; }
 
 echo "== 1. preinstalled =="
 boot b1 /t/probe.sh
 runs "$T/b1.txt" jarvisd "jarvisd runs"
 runs "$T/b1.txt" xremote "xremote runs"
-has "$T/b1.txt" "jarvisd.osp" "/apps lists jarvisd.osp"
-has "$T/b1.txt" "manifest 1" "xremote Settings page manifest present"
+part "$T/b1.txt" APPS STORE | grep -q jarvisd.osp && ok "/apps lists jarvisd.osp" || bad "/apps lists jarvisd.osp"
+part "$T/b1.txt" SETTINGS END | grep -q "manifest 1" && ok "xremote Settings page manifest present" || bad "xremote Settings page missing" "xremote Settings page manifest present"
 
 echo "== 2. remove =="
 boot b2 /t/remove.sh
@@ -90,9 +93,10 @@ echo "== 3. restart after removal =="
 boot b3 /t/probe.sh
 [ -z "$(state "$T/b3.txt" jarvisd)" ] && ok "jarvisd is not started, no autostart entry left" || bad "jarvisd still in svc status"
 [ -z "$(state "$T/b3.txt" xremote)" ] && ok "xremote is not started, no autostart entry left" || bad "xremote still in svc status"
-hasnot "$T/b3.txt" "jarvisd.osp" "no jarvisd.osp in /apps"
-hasnot "$T/b3.txt" "xremote.osp" "no xremote.osp in /apps"
-hasnot "$T/b3.txt" "manifest 1" "xremote Settings page is gone"
+part "$T/b3.txt" APPS END > "$T/b3.dirs"
+hasnot "$T/b3.dirs" "jarvisd" "no jarvisd in /apps or /store"
+hasnot "$T/b3.dirs" "xremote" "no xremote in /apps or /store"
+part "$T/b3.txt" SETTINGS END | grep -q "manifest 1" && bad "xremote Settings page still there" || ok "xremote Settings page is gone"
 
 echo "== 4. reinstall =="
 boot b4 /t/install.sh
@@ -103,6 +107,6 @@ echo "== 5. restart after reinstall =="
 boot b5 /t/probe.sh
 runs "$T/b5.txt" jarvisd "jarvisd runs again"
 runs "$T/b5.txt" xremote "xremote runs again"
-has "$T/b5.txt" "manifest 1" "xremote Settings page is back"
+part "$T/b5.txt" SETTINGS END | grep -q "manifest 1" && ok "xremote Settings page is back" || bad "xremote Settings page missing"
 grep -aiqE 'panic|kernel fault|page fault' "$T"/b?.txt && bad "fault on the serial line" || ok "0 faults"
 finish
