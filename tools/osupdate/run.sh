@@ -34,7 +34,7 @@
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
-#  21. loader switch: ota system loader osboot|limine|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
+#  21. loader switch: ota system loader osboot|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
 #  22. update UX: `ota system fetch` pre-downloads (phase downloaded, size/done in sys.stand), apply uses the cache, `ota system restart` reboots into the trial; service pre-download; broken pre-downloaded kernel rolls back
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
@@ -832,52 +832,51 @@ fi
 if want 21; then
 echo "== 21. loader switch: three EFI paths, honest status, apply refused without osboot files =="
 fresh_disk
-esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/limine-installed.efi"
-LDR_LIMINE=$(sha256sum "$OUT/limine-installed.efi" | cut -d' ' -f1)
+esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/old-loader.efi"
+LDR_OLD=$(sha256sum "$OUT/old-loader.efi" | cut -d' ' -f1)
 LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
 mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
-esp_put "$OUT/limine-installed.efi" EFI/limine/BOOTX64.EFI
-esp_put "$OUT/limine-installed.efi" EFI/xoffi/BOOTX64.EFI
-esp_put "$OUT/limine-installed.efi" EFI/orientos/BOOTX64.EFI
+esp_put "$OUT/old-loader.efi" EFI/limine/BOOTX64.EFI
+esp_put "$OUT/old-loader.efi" EFI/xoffi/BOOTX64.EFI
+esp_put "$OUT/old-loader.efi" EFI/orientos/BOOTX64.EFI
 esp_put "$OUT/osboot-stand-in.cfg" osboot.cfg
-gleich "fixture: EFI/BOOT is limine" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_LIMINE"
-rc=$(lauf ld1 "ota system loader status;ota system loader osboot;ota system loader status;exit")
-sed -n '/^osum\$ ota system loader status/,$p' "$OUT/ld1.txt" > "$OUT/ld1.after"
-line_has "$OUT/ld1.after" "loader: limine active" "stale osboot.cfg alone does not make status claim osboot"
-hat "$OUT/ld1.after" "loader: osboot installed, limine kept as fallback" "switch reported"
-line_has "$OUT/ld1.after" "loader: osboot active" "status after the switch: osboot"
-for d in BOOT xoffi orientos; do
-    gleich "EFI/$d is osboot" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OSB"
-done
-gleich "EFI/limine keeps the old loader" "$(esp_sha EFI/limine/BOOTX64.EFI)" "$LDR_LIMINE"
-esp_has osboot.cfg && ok "osboot.cfg present" || bad "osboot.cfg missing"
-esp_has osboot.logo && ok "osboot.logo present" || bad "osboot.logo missing"
-
-rc=$(lauf ld2 "ota system loader limine;ota system loader status;exit" keep)
-sed -n '/^osum\$ ota system loader limine/,$p' "$OUT/ld2.txt" > "$OUT/ld2.after"
-hat "$OUT/ld2.after" "loader: limine restored" "restore reported"
-line_has "$OUT/ld2.after" "loader: limine active" "status after the restore: limine"
-for d in BOOT xoffi orientos; do
-    gleich "EFI/$d is limine again" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_LIMINE"
-done
-esp_has osboot.cfg && bad "osboot.cfg left behind" || ok "osboot.cfg removed"
+gleich "fixture: EFI/BOOT is the old loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_OLD"
 
 rc=$(lauf ld3 "mv /usr/share/osboot/osboot.efi /users/osboot.efi;ota system loader osboot;ota system loader status;exit" keep)
 sed -n '/^osum\$ mv /,$p' "$OUT/ld3.txt" > "$OUT/ld3.after"
 hat "$OUT/ld3.after" "loader: osboot files missing, loader unchanged" "switch refused without the osboot files"
-line_has "$OUT/ld3.after" "loader: limine active" "status stays limine"
+line_has "$OUT/ld3.after" "loader: osboot not active" "status stays not active"
 for d in BOOT xoffi orientos; do
-    gleich "EFI/$d untouched" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_LIMINE"
+    gleich "EFI/$d untouched" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OLD"
 done
+esp_has osboot.logo && bad "osboot.logo written despite the refusal" || ok "no osboot.logo after the refusal"
 
 dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf ld4 "mv /usr/share/osboot/osboot.efi /users/osboot.efi;ota system apply;ota system status;exit" keep)
 sed -n '/^osum\$ mv /,$p' "$OUT/ld4.txt" > "$OUT/ld4.after"
-hat "$OUT/ld4.after" "loader: osboot files missing, loader unchanged" "apply refuses to arm a trial under limine"
+hat "$OUT/ld4.after" "loader: osboot files missing, loader unchanged" "apply refuses to arm a trial without the osboot files"
 hatnicht "$OUT/ld4.after" "system: staged in slot B" "nothing staged"
 esp_has osum-b.mb && bad "slot B left on the ESP" || ok "slot B removed again"
 gleich "limine default_entry unchanged" "$(conf_default)" ""
 dienst_aus
+
+rc=$(lauf ld1 "mv /users/osboot.efi /usr/share/osboot/osboot.efi;ota system loader status;ota system loader osboot;ota system loader status;exit" keep)
+sed -n '/^osum\$ ota system loader status/,$p' "$OUT/ld1.txt" > "$OUT/ld1.after"
+line_has "$OUT/ld1.after" "loader: osboot not active" "stale osboot.cfg alone does not make status claim osboot"
+line_has "$OUT/ld1.after" "loader: osboot installed" "switch reported"
+line_has "$OUT/ld1.after" "loader: osboot active" "status after the switch: osboot"
+for d in BOOT xoffi orientos; do
+    gleich "EFI/$d is osboot" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OSB"
+done
+esp_has EFI/limine/BOOTX64.EFI && bad "limine fallback left on the ESP" || ok "limine fallback removed"
+gleich "existing osboot.cfg kept" "$(esp_sha osboot.cfg)" "$(sha256sum "$OUT/osboot-stand-in.cfg" | cut -d' ' -f1)"
+esp_has osboot.logo && ok "osboot.logo present" || bad "osboot.logo missing"
+
+rc=$(lauf ld2 "ota system loader osboot;ota system loader status;exit" keep)
+sed -n '/^osum\$ ota system loader osboot/,$p' "$OUT/ld2.txt" > "$OUT/ld2.after"
+hatnicht "$OUT/ld2.after" "loader: osboot installed" "second switch is a no-op"
+line_has "$OUT/ld2.after" "loader: osboot active" "status stays osboot"
+
 fi
 
 if want 22; then

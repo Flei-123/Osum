@@ -1486,8 +1486,6 @@ mkfs.vfat -F 32 -s "$ESP_SPC" -h "$P1_ANF" -n OSUMEFI "$OUT/esp.img" > "$OUT/vfa
 mmd -i "$OUT/esp.img" ::/EFI ::/EFI/BOOT ::/boot 2>/dev/null
 mcopy -i "$OUT/esp.img" "$BOOT_LOADER_EFI" ::/EFI/BOOT/BOOTX64.EFI || fehler "mcopy BOOTX64"
 if [ "${OSBOOT:-1}" = 1 ]; then
-    mmd -i "$OUT/esp.img" ::/EFI/limine
-    mcopy -i "$OUT/esp.img" "$LIMINE/BOOTX64.EFI" ::/EFI/limine/BOOTX64.EFI || fehler "mcopy limine fallback"
     python3 tools/bootloader/mkcfg.py "$OUT/limine.conf" "$OUT/osboot-esp.cfg" --menu hidden --keywait 300 --logo /osboot.logo > /dev/null \
         || fehler "osboot.cfg with boot entries could not be written"
     mcopy -i "$OUT/esp.img" "$OUT/osboot-esp.cfg" ::/osboot.cfg || fehler "mcopy osboot.cfg"

@@ -9,8 +9,8 @@ Status: image built from origin/main `bbbc77c5` (build commit `61fcf87e`, 23.10.
 
 - The default loader is **osboot** (own UEFI/BIOS loader). It boots without a menu: logo + spinner, then the default entry.
 - **Esc**, **F8** or **Shift** during the logo opens the boot menu (safe mode, RAM root, command line, diagnostics, Advanced).
-- **Limine** stays as the fallback: UEFI `/EFI/limine/BOOTX64.EFI` on the EFI partition, `limine.conf` is still the entry list (osboot reads it). Build the old way with `OSBOOT=0 bash tools/usbimg/build.sh <dir>`.
-- An existing Limine installation is switched by the OTA system update after the new kernel is confirmed: `ota system loader osboot`. Back with `ota system loader limine`; `ota system loader status` shows which one is active.
+- The entry list is `osboot.cfg` on the EFI partition. There is no Limine fallback loader any more.
+- An existing Limine installation is switched by the OTA system update after the new kernel is confirmed: `ota system loader osboot`; `ota system loader status` shows whether osboot is active.
 
 ## 0. Before (machine with Linux/Windows, 2 minutes)
 
