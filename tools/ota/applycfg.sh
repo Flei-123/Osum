@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# Boot menu with one entry that runs `ota apply` and exits; osboot reads only osboot.cfg.
 write_apply_cfg() {
     local cfg=$1 img=$2 netz=$3
     {
