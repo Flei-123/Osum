@@ -15,28 +15,27 @@ cp tools/bootconf/bootconftest.fi "$T/usr/"
 USRC="$T/usr" bash tools/sync/build.sh "$T/bin" 0 bootconftest cat shasum sh echo > "$T/b.txt" 2>&1 && ok "programs build" || { bad "programs build"; head -15 "$T/b.txt"; echo "BOOTCONF: $pass passed, $fail failed"; exit 1; }
 ./tools/build-kernel.sh "$T/k0.img" --stufe 0 > "$T/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel build"; echo "BOOTCONF: $pass passed, $fail failed"; exit 1; }
 
-ENTRY='    protocol: multiboot1\n    path: boot():/osum.mb\n    cmdline: modfs osum gfx wm script=x\n'
-printf "timeout: 5\ndefault_entry: 1\n\n/Prod\n$ENTRY" > "$T/c/single.conf"
-printf "timeout: 5\n\n/Prod\n$ENTRY" > "$T/c/nodef.conf"
-printf "timeout: 5\ndefault_entry: 1\n\n/Prod\n$ENTRY\n/Windows Boot Manager\n    protocol: efi_chainload\n    path: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n" > "$T/c/dual.conf"
-printf "timeout: 5\r\ndefault_entry: 1\r\n\r\n/Prod\r\n    protocol: multiboot1\r\n    path: boot():/osum.mb\r\n    cmdline: a\r\n\r\n/Other\r\n    protocol: multiboot1\r\n    path: boot():/osum.mb\r\n" > "$T/c/crlf.conf"
-printf "timeout: 5\ndefault_entry: 1\n\n/Prod\n    protocol: multiboot1\n    path: boot():/osum.mb\n    cmdline: a" > "$T/c/noeol.conf"
-printf "default_entry: 1\n/Prod\n$ENTRY\n/Prod (update)\n    protocol: multiboot1\n    path: boot():/osum-b.mb\n    cmdline: old\n\n/Third\n    protocol: multiboot1\n    path: boot():/osum.mb\n" > "$T/c/hasb.conf"
-printf "default_entry: 1\n/Prod\n$ENTRY\n/Third\n    protocol: multiboot1\n    path: boot():/osum.mb\n\n/Late (update)\n    path: boot():/osum-b.mb\n" > "$T/c/badb.conf"
-printf "default_entry: 1\n\n/Prod\n    protocol: multiboot1\n    path: boot():/EFI/prod/osum.mb\n    cmdline: a\n" > "$T/c/otherpath.conf"
-printf "default_entry: 3\n\n/Prod\n$ENTRY" > "$T/c/def3.conf"
-printf "default_entry: 1\n\n//Sub\n$ENTRY" > "$T/c/sub.conf"
-printf "timeout: 5\n" > "$T/c/noentry.conf"
-printf "timeout: 5\ndefault_entry: 1\n\n/Prod\n    protocol: multiboot1\n    path: boot():/EFI/prod/osum.mb\n    cmdline: a\n\n/Windows Boot Manager\n    protocol: efi_chainload\n    path: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n" > "$T/c/espdir.conf"
-printf "default_entry: 1\n\n/Prod\n    protocol: multiboot1\n    path: boot():/EFI/prod/osum.mb\n    cmdline: a\n\n/Prod (update)\n    protocol: multiboot1\n    path: boot():/EFI/prod/osum-b.mb\n    cmdline: a\n\n/Windows Boot Manager\n    protocol: efi_chainload\n    path: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n" > "$T/c/espdirb.conf"
-printf "default_entry: 1\n\n/Prod\n    protocol: multiboot1\n    path: boot():/EFI/prod/osum.mb\n\n/Other\n    protocol: multiboot1\n    path: boot():/EFI/zzz/osum-b.mb\n" > "$T/c/espdirx.conf"
-cp tools/bootconf/hp-limine.conf "$T/c/hp.conf"
+ENTRY='kernel /osum.mb\ncmdline modfs osum gfx wm script=x\n'
+printf "timeout 5\ndefault 1\n\nentry Prod\n$ENTRY" > "$T/c/single.conf"
+printf "timeout 5\n\nentry Prod\n$ENTRY" > "$T/c/nodef.conf"
+printf "timeout 5\ndefault 1\n\nentry Prod\n$ENTRY\nentry Other\nkernel /osum.mb\n" > "$T/c/dual.conf"
+printf "timeout 5\r\ndefault 1\r\n\r\nentry Prod\r\nkernel /osum.mb\r\ncmdline a\r\n\r\nentry Other\r\nkernel /osum.mb\r\n" > "$T/c/crlf.conf"
+printf "timeout 5\ndefault 1\n\nentry Prod\nkernel /osum.mb\ncmdline a" > "$T/c/noeol.conf"
+printf "default 1\nentry Prod\n$ENTRY\nentry Prod (update)\nkernel /osum-b.mb\ncmdline old\n\nentry Third\nkernel /osum.mb\n" > "$T/c/hasb.conf"
+printf "default 1\nentry Prod\n$ENTRY\nentry Third\nkernel /osum.mb\n\nentry Late (update)\nkernel /osum-b.mb\n" > "$T/c/badb.conf"
+printf "default 1\n\nentry Prod\nkernel /EFI/prod/osum.mb\ncmdline a\n" > "$T/c/otherpath.conf"
+printf "default 3\n\nentry Prod\n$ENTRY" > "$T/c/def3.conf"
+printf "default 1\n\nentry\n$ENTRY" > "$T/c/sub.conf"
+printf "timeout 5\n" > "$T/c/noentry.conf"
+printf "timeout 5\ndefault 1\n\nentry Prod\nkernel /EFI/prod/osum.mb\ncmdline a\n\nentry Other\nkernel /osum.mb\n" > "$T/c/espdir.conf"
+printf "default 1\n\nentry Prod\nkernel /EFI/prod/osum.mb\ncmdline a\n\nentry Prod (update)\nkernel /EFI/prod/osum-b.mb\ncmdline a\n\nentry Other\nkernel /osum.mb\n" > "$T/c/espdirb.conf"
+printf "default 1\n\nentry Prod\nkernel /EFI/prod/osum.mb\n\nentry Other\nkernel /EFI/zzz/osum-b.mb\n" > "$T/c/espdirx.conf"
+cp tools/bootconf/hp-osboot.cfg "$T/c/hp.conf"
 python3 - "$T/c" <<'PY'
 import sys
 d = sys.argv[1]
 t = open(d + "/hp.conf", encoding="latin1").read()
-t = t.replace("default_entry: 1\n", "default_entry: 1\n", 1)
-open(d + "/hp2.conf", "w", encoding="latin1").write(t.replace("\n/Advanced\n", "\n/Advanced\n", 1) + "\n/Windows Boot Manager\n    protocol: efi_chainload\n    path: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n")
+open(d + "/hp2.conf", "w", encoding="latin1").write(t + "\nentry Spare\nkernel /osum.mb\n")
 PY
 CASES="single nodef dual crlf noeol hasb badb otherpath def3 sub noentry espdir espdirb espdirx hp hp2"
 FILES=(); for c in $CASES; do FILES+=("/t/$c.conf=$T/c/$c.conf"); done
@@ -84,13 +83,13 @@ import re, sys
 orig = open(sys.argv[1], encoding="latin1").read()
 new = open(sys.argv[2], encoding="latin1").read()
 def blocks(t):
-    parts = re.split(r"(?m)^(?=/)", t)
+    parts = re.split(r"(?m)^(?=entry )", t)
     return parts
 ob, nb = blocks(orig), blocks(new)
 assert len(nb) == len(ob) + 1
-assert ob[0].replace("default_entry: 1", "default_entry: 2") == nb[0]
+assert ob[0].replace("default 1", "default 2") == nb[0]
 assert ob[1] == nb[1]
-assert "(update)" in nb[2] and "osum-b.mb" in nb[2] and "module_path: boot():/root.img" in nb[2]
+assert "(update)" in nb[2] and "kernel /osum-b.mb" in nb[2] and "module /root.img" in nb[2]
 assert ob[2:] == nb[3:]
 PY
 grep -aiqE 'panic|kernel fault|page fault|exception' "$T/o.klar" && bad "fault on the serial line" || ok "0 faults"
