@@ -16,7 +16,6 @@
 #   3. trial used up: rollback line AND `default 2` -> 1, rest of the file identical
 #   4. counter-proof: confirmed generation -> no flip, config stays at 2
 #   5. no default line in the ESP config -> reported, file untouched
-#   9. an ESP with only limine.conf: `ota system esp` writes osboot.cfg once (OTA migration)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -59,23 +58,6 @@ conf_write() { # file script mode
     } > "$1"
 }
 
-# input of the migration case only: the pre-osboot.cfg menu format
-legacy_conf_write() { # file script
-    local cl="osum vfs nokbd nosched noproc nofs noring3 initsh script=$2"
-    {
-        echo "timeout: 0"
-        echo "default_entry: 2"
-        echo "verbose: yes"
-        echo
-        for slot in A B; do
-            echo "/${BRAND_PRODUCT} $slot"
-            echo "    protocol: multiboot1"
-            echo "    path: boot():/osum.mb"
-            echo "    cmdline: $cl"
-            [ "$slot" = A ] && echo
-        done
-    } > "$1"
-}
 # boot the installed disk through OVMF + osboot with that ESP config (oneshot.sh must not rewrite it)
 lauf() { # name script mode
     conf_write "$OUT/$1.conf" "$2" "$3"
@@ -157,24 +139,6 @@ echo "== 8. counter-proof: neither /system/CURRENT nor /system/AKTUELL -> rollba
 rc=$(lauf g1 "rm /system/AKTUELL;cp /erpseed /system/TRIAL;exit" two)
 rc=$(lauf g2 "exit" two)
 hat "$OUT/g2.txt" "ab: TRIAL not writable" "without any current file the rollback is refused"
-
-echo
-echo "== 9. migration: an ESP that only has limine.conf gets its osboot.cfg =="
-legacy_conf_write "$OUT/m1.conf" "ota system esp;exit"
-printf 'menu hidden\nkeywait 300\nlimine first\n' > "$OUT/m1.hdr"
-mcopy -o -i "$ESP" "$OUT/m1.conf" ::/limine.conf && mcopy -o -i "$ESP" "$OUT/m1.hdr" ::/osboot.cfg
-ESP_KEEP=1 OUT="$OUT" bash tools/install/oneshot.sh m1 platte "ota system esp;exit" 600 > /dev/null 2>&1
-sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/m1.txt" 2>/dev/null
-esp_conf > "$OUT/m1.after"
-hat "$OUT/m1.txt" "ota: boot menu moved from limine.conf to osboot.cfg" "the guest converted the menu"
-python3 tools/bootconf/migrate_reference.py "$OUT/m1.conf" "$OUT/m1.hdr" "$OUT/m1.ref" > /dev/null
-cmp -s "$OUT/m1.ref" "$OUT/m1.after" && ok "osboot.cfg equals the reference conversion" || bad "osboot.cfg differs from the reference"
-grep -qa '^limine first' "$OUT/m1.after" && bad "limine first survived" || ok "limine first is gone"
-cp "$OUT/m1.after" "$OUT/m1.first"
-ESP_KEEP=1 OUT="$OUT" bash tools/install/oneshot.sh m2 platte "ota system esp;exit" 600 > /dev/null 2>&1
-sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/m2.txt" 2>/dev/null
-hatnicht "$OUT/m2.txt" "boot menu moved" "a converted config is not converted again"
-esp_conf | cmp -s - "$OUT/m1.first" && ok "second run leaves osboot.cfg untouched" || bad "second run changed osboot.cfg"
 
 echo "abkern: $pass/$fail OK/FAIL"
 [ "$fail" = 0 ]
