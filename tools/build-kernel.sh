@@ -175,7 +175,6 @@ if [[ $TESTBED == off ]]; then
 fi
 weg bedwire-off
 
-# Boot self-tests are dev-only: the product kernel gets empty twins, gates keep the real ones.
 BOOTTEST_MODULES="testsched testproc testasync testvec testbus r3dtest vtest ebpftest"
 for m in $BOOTTEST_MODULES; do
     [[ $BOOTTESTS == off ]] && { ersetze "$m-stub" "$m" || exit 1; }
