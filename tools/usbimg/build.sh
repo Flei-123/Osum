@@ -730,13 +730,12 @@ printf 'grafik
 ' > "$OUT/ziel"
 ARGS+=("/etc/inittab=$OUT/inittab" "/etc/ziel=$OUT/ziel")
 ARGS+=("/bin/hwsnap=$ROOT/assets/scripts/hwsnap.sh@0755:0:0")
-# ODB=1: DEBUG BUILD ONLY (docs/ODB.md). The debug agent odbd listens on COM2 (/dev/odb0), is started by init, and is
+# ODB=1: DEBUG BUILD ONLY (docs/ODB.md). The debug agent odbd listens on COM2 (/dev/odb0), is started by kgui (a second copy from init would fight for COM2), and is
 # enabled by /etc/odb.conf (enable=1). The shared secret is read from ODB_TOKEN_FILE (default /root/abbilder/odb.token,
-# see `tools/vbox/run.sh odb-token`). The default release image has NO agent, no token, no inittab line.
+# see `tools/vbox/run.sh odb-token`). The default release image has NO agent, no token, no odb.conf.
 if [ "${ODB:-0}" = 1 ]; then
     ODB_TOKEN_FILE=${ODB_TOKEN_FILE:-/root/abbilder/odb.token}
     [ -s "$ODB_TOKEN_FILE" ] || { echo "ODB=1: token file $ODB_TOKEN_FILE missing (tools/vbox/run.sh odb-token)" >&2; exit 1; }
-    printf 'odbd:*:respawn:/bin/odbd\n' >> "$OUT/inittab"
     printf 'enable=1\n' > "$OUT/odb.conf"
     ARGS+=("/etc/odb.token=$ODB_TOKEN_FILE@0600:0:0" "/etc/odb.conf=$OUT/odb.conf@0644:0:0")
     echo "build.sh: ODB=1 -- debug agent odbd enabled (COM2), token from $ODB_TOKEN_FILE"

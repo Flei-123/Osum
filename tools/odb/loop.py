@@ -16,7 +16,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import brand
 
 PASSWORD = "startkennwort"
-UI = {"term_icon": (0.409, 0.970), "term_win": (0.020, 0.050, 0.440, 0.520), "term_click": (0.200, 0.300)}
+HOVER_SETTLE_S = 1.0
+START_MENU_SETTLE_S = 2.0
+UI = {"start_button": (0.348, 0.970), "term_tile": (0.256, 0.484), "term_win": (0.020, 0.050, 0.440, 0.520), "term_click": (0.200, 0.300)}
 
 
 class Run:
@@ -80,8 +82,10 @@ class Run:
 
     def click(self, fx, fy):
         w, h = self.src
-        self.s.request("input", [("kind", "mouse"), ("x", int(fx * w)), ("y", int(fy * h)), ("button", "left"),
-                                 ("action", "click")], timeout=30)
+        for action in ("move", "click"):
+            self.s.request("input", [("kind", "mouse"), ("x", int(fx * w)), ("y", int(fy * h)), ("button", "left"),
+                                     ("action", action)], timeout=30)
+            time.sleep(HOVER_SETTLE_S)
 
     def region(self, im, frac):
         w, h = im[0], im[1]
@@ -197,7 +201,9 @@ def main():
             vis, m = term_visible(im)
             if vis:
                 return True, "window already shown"
-            R.click(*UI["term_icon"])
+            R.click(*UI["start_button"])
+            time.sleep(START_MENU_SETTLE_S)
+            R.click(*UI["term_tile"])
             for _ in range(6):
                 time.sleep(2)
                 im, _ = R.shot("term1")
