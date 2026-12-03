@@ -5,7 +5,7 @@
 #
 # When the trial attempts of a generation are used up, the KERNEL itself puts
 # the boot loader back on slot A: it mounts the ESP of its boot disk and
-# rewrites `default_entry: N` in /limine.conf to `default_entry: 1` (one byte).
+# rewrites `default N` in /osboot.cfg to `default 1` (one byte).
 # Measured on a real installed disk (GPT + FAT32 ESP) under QEMU/KVM.
 #
 #   bash tools/abkern/run.sh [--keep]
@@ -13,9 +13,9 @@
 # SECTIONS
 #   1. build + install onto an empty 96 MiB disk
 #   2. no trial: the ESP stays untouched (default 2 stays 2)
-#   3. trial used up: rollback line AND `default_entry: 2` -> 1, rest of the file identical
+#   3. trial used up: rollback line AND `default 2` -> 1, rest of the file identical
 #   4. counter-proof: confirmed generation -> no flip, config stays at 2
-#   5. no default_entry line in the ESP config -> reported, file untouched
+#   5. no default line in the ESP config -> reported, file untouched
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
