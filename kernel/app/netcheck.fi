@@ -10,6 +10,7 @@ import netconf.conf
 
 const SYS_NETHEAL: u64 = 1303
 const NG_GW: u64 = 3
+const NG_IN: u64 = 6
 const NG_STATE: u64 = 8
 const NG_HEALTH: u64 = 20
 const NG_HEALTH_HEALS: u64 = 22
@@ -34,6 +35,9 @@ const PERIOD_BAD_S: u64 = 5
 const BRIDGE_STALE_S: u64 = 300
 const STALE_MIN_RUNG: u64 = 2
 const INFO_UPTIME: u64 = 1
+// A busy link can drop the gateway ping (TX queue full, AP rate-limits ICMP).
+// Frames still arriving prove the link is alive, so a rejoin would only hurt.
+const RX_ALIVE_MIN: u64 = 8
 
 static mut S_TAG: [u8; 9] = "netcheck\0"
 static mut S_STAGE: [u8; 6] = "stage\0"
@@ -122,6 +126,10 @@ fn heal(rung: u64, kind: u64, hard: bool) {
     run_dhcp()
 }
 
+fn rx_alive(last_in: u64) -> bool {
+    return netget(NG_IN) >= last_in + RX_ALIVE_MIN
+}
+
 fn bridge_stale() -> bool {
     let now_ms: u64 = kcall.sys3(kcall.SYS_OSUM_SYSINFO, INFO_UPTIME, 0, 0)
     let age: u64 = helperstate.alive_age_secs(now_ms)
@@ -205,6 +213,7 @@ fn main(start: u64) -> i32 {
     var wait_s: u64 = 0
     var shown: u64 = 99
     var seen_gen: u64 = netget(NG_UPGEN)
+    var last_in: u64 = netget(NG_IN)
     while count == 0 || done < count {
         done = done + 1
         var sleep_s: u64 = period_ok
@@ -241,6 +250,9 @@ fn main(start: u64) -> i32 {
                 rung = 0
                 wait_s = 0
                 publish(stage, heals, rung)
+            } else if rx_alive(last_in) {
+                streak = 0
+                sleep_s = period_bad
             } else {
                 streak = streak + 1
                 sleep_s = period_bad
@@ -257,6 +269,7 @@ fn main(start: u64) -> i32 {
                     }
                 }
             }
+            last_in = netget(NG_IN)
             if stage != shown {
                 shown = stage
                 log_stage(stage, gw, kind)
