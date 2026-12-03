@@ -17,6 +17,7 @@ WINDOW_POLLS = 12
 MIN_PAGE_NODES = 8
 APP_SETTLE_S = 8
 STOP_TRIES = 10
+STABLE_TRIES = 4
 APPS = (("explorer", "/bin/explorer"), ("store", "/bin/store"), ("settings", "/bin/settings"))
 
 
@@ -28,7 +29,7 @@ class Vm:
     def odbc(self, *args, timeout=90, retries=4):
         cmd = ["python3", "-I", ODBC, "--port", self.port, "--token-file", TOKEN] + list(args)
         for _ in range(retries):
-            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout)
             if r.returncode == 0:
                 return r.stdout
             if "EAUTH" not in r.stderr:
@@ -87,7 +88,21 @@ def parse_nodes(text):
     return nodes
 
 
+def layout_key(nodes):
+    return [(n["role"], n["win"], n["x"], n["y"], n["w"], n["h"]) for n in nodes]
+
+
 def dump_tree(vm, *filters):
+    previous = walk_tree(vm, *filters)
+    for _ in range(STABLE_TRIES):
+        current = walk_tree(vm, *filters)
+        if layout_key(current) == layout_key(previous):
+            return current
+        previous = current
+    return previous
+
+
+def walk_tree(vm, *filters):
     out = []
     start = 0
     while True:
