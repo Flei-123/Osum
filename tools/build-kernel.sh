@@ -39,6 +39,7 @@ BAN_FLOOR=${BAN_FLOOR:-}
 OHNE_EXT4=0
 OHNE_NTFS=0
 TESTBED=off
+BOOTTESTS=on
 [[ -n ${OSUM_TESTBED:-} ]] && TESTBED=$OSUM_TESTBED
 [[ -n ${OSUM_EXT4:-} ]] && [[ $OSUM_EXT4 == off ]] && OHNE_EXT4=1
 [[ -n ${OSUM_NTFS:-} ]] && [[ $OSUM_NTFS == off ]] && OHNE_NTFS=1
@@ -58,7 +59,7 @@ while [[ $# -gt 0 ]]; do
         --gui) GUI=$2; shift 2 ;;
         --stufe) STUFE=$2; shift 2 ;;
         --base) KERNEL_BASE=$2; shift 2 ;;
-        --product) KERNEL_BASE=$OSUM_PRODUCT_KERNEL_BASE; shift ;;
+        --product) KERNEL_BASE=$OSUM_PRODUCT_KERNEL_BASE; [[ ${OSUM_BOOTTESTS:-off} == on ]] || BOOTTESTS=off; shift ;;
         --standard-base) KERNEL_BASE=""; shift ;;
         *) echo "unbekannte Option: $1" >&2; exit 1 ;;
     esac
@@ -173,6 +174,13 @@ if [[ $TESTBED == off ]]; then
     find "$TMP/kernel/drv/net/wlan/testbed" -type f -name '*.fi' ! -name bedwire.fi -delete
 fi
 weg bedwire-off
+
+# Boot self-tests are dev-only: the product kernel gets empty twins, gates keep the real ones.
+BOOTTEST_MODULES="testsched testproc testasync testvec testbus r3dtest vtest ebpftest"
+for m in $BOOTTEST_MODULES; do
+    [[ $BOOTTESTS == off ]] && { ersetze "$m-stub" "$m" || exit 1; }
+    weg "$m-stub"
+done
 
 GFX_DATEIEN="wm wig font ttf tile wmplug vmode ansi ps2m kgui kgbase kgdisp kgsvc kgwm kgrun kgstage sysgui dispsave cursor vgpu vgarrange beam vmsvga pixelguard shot"
 if [[ $GUI == off ]]; then
@@ -293,4 +301,4 @@ fi
 mkdir -p "$(dirname "$AUS")"
 cp -f "$TMP/osum.elf" "$AUS.elf"
 objcopy -O elf32-i386 --strip-all "$TMP/osum.elf" "$AUS" || exit 1
-echo "$AUS ($(stat -c%s "$AUS") bytes, level $STUFE, gui=$GUI, tunnel=$TUNNEL, ps2m=$([[ $OHNE_PS2M == 1 ]] && echo module || echo builtin), symbols=$SYMBOLE, ext4=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on), ntfs=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on), testbed=$TESTBED)"
+echo "$AUS ($(stat -c%s "$AUS") bytes, level $STUFE, gui=$GUI, tunnel=$TUNNEL, ps2m=$([[ $OHNE_PS2M == 1 ]] && echo module || echo builtin), symbols=$SYMBOLE, ext4=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on), ntfs=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on), testbed=$TESTBED, boottests=$BOOTTESTS)"
