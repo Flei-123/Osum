@@ -14,7 +14,7 @@ FLAT_ROLES = {"separator"}
 MIN_OVERLAP_PX = 2
 FOOTER_MIN_Y = 0.85
 FOOTER_MIN_W = 0.8
-HARD_RULES = ("overlap", "zero")
+HARD_RULES = ("overlap", "zero", "overflow")
 RULES = HARD_RULES + ("clipped",)
 
 
@@ -53,8 +53,12 @@ def footer_top(win, leaves):
     return best
 
 
+def is_overflow(n, win):
+    return n["x"] < 0 or n["x"] + n["w"] > win["w"]
+
+
 def is_clipped(n, win, footer):
-    if n["x"] < 0 or n["y"] < 0 or n["x"] + n["w"] > win["w"] or n["y"] + n["h"] > win["h"]:
+    if n["y"] < 0 or n["y"] + n["h"] > win["h"]:
         return True
     return footer is not None and n is not footer and n["y"] + n["h"] > footer["y"]
 
@@ -75,6 +79,9 @@ def check_nodes(nodes):
             continue
         win = wins.get(n["win"])
         footer = footer_top(win, [m for m in leaves if m["win"] == n["win"]]) if win else None
+        if win and is_overflow(n, win):
+            found.append(("overflow", describe(n)))
+            continue
         if win and is_clipped(n, win, footer):
             found.append(("clipped", describe(n)))
             continue
@@ -140,18 +147,18 @@ def report(results, nodes_total, base):
             print("  RATCHET %s: %d violations, allowed %d" % (key, n, allowed))
         elif n < allowed:
             print("  SHRUNK  %s: %d < baseline %d (run update)" % (key, n, allowed))
-    total = counts["overlap"] + counts["zero"]
-    print("FUILAYOUT: pages=%d nodes=%d overlap=%d zero=%d clipped=%d violations=%d ratchet_failures=%d"
-          % (len(results), nodes_total, counts["overlap"], counts["zero"], counts["clipped"], total, bad))
+    total = sum(counts[r] for r in HARD_RULES)
+    print("FUILAYOUT: pages=%d nodes=%d overlap=%d zero=%d overflow=%d clipped=%d violations=%d ratchet_failures=%d"
+          % (len(results), nodes_total, counts["overlap"], counts["zero"], counts["overflow"], counts["clipped"], total, bad))
     return bad
 
 
 def selftest():
     good = '# size=mid app=t page=g\nwindow win1 0,0 200x100 enabled "w"\nbutton win1 10,10 50x20 enabled "a"\nbutton win1 70,10 50x20 enabled "b"\n'
-    bad = good + 'label win1 40,12 60x10 enabled "c"\nbutton win1 180,90 50x20 enabled "d"\nbutton win1 5,5 0x20 enabled "e"\n'
+    bad = good + 'label win1 40,12 60x10 enabled "c"\nbutton win1 10,90 50x20 enabled "d"\nbutton win1 5,5 0x20 enabled "e"\nbutton win1 180,40 50x20 enabled "f"\n'
     ok = len(check_nodes(parse(good)[1])) == 0
     kinds = sorted({r for r, _ in check_nodes(parse(bad)[1])})
-    ok = ok and kinds == ["clipped", "overlap", "zero"]
+    ok = ok and kinds == ["clipped", "overflow", "overlap", "zero"]
     print("FUILAYOUT selftest: %s" % ("ok" if ok else "FAILED " + str(kinds)))
     return 0 if ok else 1
 

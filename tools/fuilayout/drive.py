@@ -46,10 +46,10 @@ def patch_cmdline(image, extra):
         return
     esp = "%s@@%d" % (image, 2048 * 512)
     conf = image + ".conf"
-    subprocess.run(["mcopy", "-n", "-i", esp, "::limine.conf", conf], check=True)
-    text = open(conf).read().replace("cmdline: ", "cmdline: " + extra + " ", 1)
+    subprocess.run(["mcopy", "-n", "-i", esp, "::osboot.cfg", conf], check=True)
+    text = open(conf).read().replace("cmdline ", "cmdline " + extra + " ", 1)
     open(conf, "w").write(text)
-    subprocess.run(["mcopy", "-o", "-i", esp, conf, "::limine.conf"], check=True)
+    subprocess.run(["mcopy", "-o", "-i", esp, conf, "::osboot.cfg"], check=True)
     os.unlink(conf)
 
 
