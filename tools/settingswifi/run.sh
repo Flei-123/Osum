@@ -20,7 +20,7 @@ PAGE_SETTLE=6
 WIDE_RES=1920x1080
 NARROW_RES=1280x800
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
-ADAPTER_WORDS="iwlfhtest iwlfhbind"
+ADAPTER_WORDS="iwlfhtest iwlfhbind nic wlanfirst wlanforce wfnoguard"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
