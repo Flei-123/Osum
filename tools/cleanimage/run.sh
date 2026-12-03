@@ -41,12 +41,12 @@ for needle in "dev file /bin/widgetdemo" "dev file /bin/bench" "dev boot entry" 
 done
 
 echo "== 4. release menu and boot words =="
-mcopy -o -i "$REL@@1M" ::/limine.conf "$WORK/limine.conf" > /dev/null 2>&1
+mcopy -o -i "$REL@@1M" ::/osboot.cfg "$WORK/osboot.cfg" > /dev/null 2>&1
 for word in tafel herz nicintx nicnoirq fbuc fbwb pulsled r3eins r3alle gsluege odb uitrace; do
-    grep -qw "$word" "$WORK/limine.conf" && bad "boot word $word in release menu" || ok "no boot word $word"
+    grep -qw "$word" "$WORK/osboot.cfg" && bad "boot word $word in release menu" || ok "no boot word $word"
 done
-grep -q '^/Install ' "$WORK/limine.conf" && ok "install entry kept" || bad "install entry missing"
-grep -q 'safe mode' "$WORK/limine.conf" && ok "safe mode entry kept" || bad "safe mode entry missing"
+grep -q '^entry Install ' "$WORK/osboot.cfg" && ok "install entry kept" || bad "install entry missing"
+grep -q 'safe mode' "$WORK/osboot.cfg" && ok "safe mode entry kept" || bad "safe mode entry missing"
 
 echo "== 5. release image boots clean =="
 BAU="$WORK/release" SCHNELL=1 PERSONAL_IMG="$DEV" bash tools/usbimg/live.sh "$WORK/live" > "$WORK/live.txt" 2>&1

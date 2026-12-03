@@ -13,7 +13,7 @@ trap 'git worktree remove --force "$D/oldsrc" 2>/dev/null; rm -rf "$D"' EXIT
 osb_prepare "$D" || { echo "ROBUST: prepare failed"; exit 1; }
 LOGIN="glogin: rect"
 
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/esp.cfg" --menu hidden --keywait 300 --logo /osboot.logo > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/esp.cfg" --menu hidden --keywait 300 --logo /osboot.logo > /dev/null
 [ "$(grep -c '^entry ' "$D/esp.cfg")" -ge 2 ] && ok "mkcfg: boot entries are in osboot.cfg itself" || bad "mkcfg: no entries in osboot.cfg"
 sed 's#^kernel .*#kernel /missing.mb#' "$D/esp.cfg" > "$D/stale.cfg"
 
@@ -21,7 +21,6 @@ boot_case() {
     local name=$1 cfg=$2 label=$3 want=$4
     echo "== $label =="
     osb_with_cfg "$D" "$name" "$cfg"
-    [ -n "${5:-}" ] && osb_without_limine "$D" "$name"
     OSB_TAIL=2 osb_boot "$D" "$name" "$D/$name.base" q35 ehci 90 "$want"
     rm -f "$D/$name.base"
     grep -aq "$want" "$D/$name.txt" && ok "$label: '$want'" || bad "$label: '$want' missing"
@@ -33,7 +32,6 @@ boot_case stale "$D/stale.cfg" "stale entry: error names the kernel" "kernel not
 echo "== osboot.cfg missing: diagnostic lines =="
 cp "$D/stick.img" "$D/nocfg.base"
 mdel -i "$D/nocfg.base@@$OSB_OFF" ::osboot.cfg
-osb_without_limine "$D" nocfg
 OSB_TAIL=3 osb_boot "$D" nocfg "$D/nocfg.base" q35 ehci 40 "returning to firmware"
 rm -f "$D/nocfg.base"
 for want in "cannot read /osboot.cfg at open NOT_FOUND" "volume: OSUMEFI" "device: " "image: "; do

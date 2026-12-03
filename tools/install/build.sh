@@ -11,7 +11,6 @@ export FIRNLIB="$ROOT/lib"
 CC=$FIRNC
 OUT=${1:-/tmp/install}
 . "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)/tools/lib/lock.sh" && osum_sperre "$OUT"   # A-024
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 ZIEL_MIB=${ZIEL_MIB:-256}
 # RUNDE MERGE-2: 32768 STATT 10240 BLOECKE (16 MiB statt 5 MiB).
 #
@@ -85,16 +84,17 @@ if [ -n "$gebaut_app" ]; then
     echo "   apps      $(echo "$gebaut_app" | wc -w) Stueck ($asz Oktette)"
 fi
 
-# ---------------------------------------------------------- limine.conf
+# ---------------------------------------------------------- osboot.cfg
 #
-cat > "$OUT/limine.conf" <<EOF
-timeout: 0
-verbose: yes
+bash tools/bootloader/build.sh "$OUT/osboot.efi" > "$OUT/osboot-build.txt" 2>&1 || {
+    echo "== osboot cannot be built"; tail -20 "$OUT/osboot-build.txt"; exit 1; }
+cat > "$OUT/osboot.cfg" <<EOF
+timeout 0
+default 1
 
-/${BRAND_PRODUCT}
-    protocol: multiboot1
-    path: boot():/osum.mb
-    cmdline: osum vfs nokbd nosched noproc nofs noring3
+entry ${BRAND_PRODUCT}
+kernel /osum.mb
+cmdline osum vfs nokbd nosched noproc nofs noring3
 EOF
 
 # ---------------------------------------------------------- quelle.img
@@ -113,7 +113,7 @@ for p in $gebaut; do
     [ "$p" = install ] && [ "${NOSUID:-0}" != 1 ] && mode="@4755"
     SPEC+=("/bin/$p=$OUT/bin/$p$mode")
 done
-SPEC+=(/boot/ "/boot/osum.mb=$OUT/k.mb" "/boot/BOOTX64.EFI=$LIMINE/BOOTX64.EFI" "/boot/limine.conf=$OUT/limine.conf" /efi/ /etc/ /dev/ /proc/ /mnt/ /store/ /apps/ /system/ /users/ /tmp/)
+SPEC+=(/boot/ "/boot/osum.mb=$OUT/k.mb" "/boot/BOOTX64.EFI=$OUT/osboot.efi" "/boot/osboot.cfg=$OUT/osboot.cfg" /efi/ /etc/ /dev/ /proc/ /mnt/ /store/ /apps/ /system/ /users/ /tmp/)
 # ---------------------------------------------------------- die Quellen
 #
 bash tools/install/pakete.sh "$OUT" || exit 1

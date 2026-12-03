@@ -1,4 +1,8 @@
+import os
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bootloader"))
+import menucfg  # noqa: E402
 
 DROP_WORDS = ("vfs", "audio", "nic", "nsvc=0", "nwait=0", "dhcp", "jarvis")
 DEFUSE = ("onehc", "apspin")
@@ -10,7 +14,7 @@ TOP_VARIANTS = (
     ("no fast boot", ("bootphase",), DEFUSE + ("fastboot",)),
     ("USB controllers off", ("bootphase",), DEFUSE + ("usb", "hidgen")),
 )
-TOP_ANCHOR = "/Command line"
+TOP_ANCHOR = "Command line"
 VARIANTS = (
     ("no beam sync", ("nobeam",), ()),
     ("one CPU", ("nosmp",), ()),
@@ -19,40 +23,26 @@ VARIANTS = (
 )
 
 
-def entry_body(lines, product):
-    start = lines.index("/" + product) + 1
-    end = start
-    while end < len(lines) and lines[end].startswith(" "):
-        end += 1
-    return lines[start:end]
+def variant(entry, name, add, drop):
+    def change(words):
+        words = [w for w in words if w != "safeauto"]
+        if drop:
+            words = [w for w in words if w not in drop and not w.startswith("nip=")]
+        return words + list(add)
 
-
-def variant_lines(body, name, add, drop, marker):
-    out = ["", marker + name]
-    for line in body:
-        if not line.strip().startswith("cmdline:"):
-            out.append(line)
-            continue
-        words = [w for w in line.split()[1:] if w != "safeauto"]
-        words = [w for w in words if w not in drop and not w.startswith("nip=")] if drop else words
-        out.append("    cmdline: " + " ".join(words + list(add)))
-    return out
+    return menucfg.retitle(menucfg.map_cmdline(entry, change), name)
 
 
 def main():
     path, product = sys.argv[1], sys.argv[2]
-    lines = open(path).read().split("\n")
-    body = entry_body(lines, product)
-    while lines and lines[-1] == "":
-        lines.pop()
-    anchor = lines.index(TOP_ANCHOR)
-    top = []
-    for label, add, drop in TOP_VARIANTS:
-        top += variant_lines(body, "%s (diagnose: %s)" % (product, label), add, drop, "/")[1:] + [""]
-    lines[anchor:anchor] = top
-    for label, add, drop in VARIANTS:
-        lines += variant_lines(body, "%s (diagnose: %s)" % (product, label), add, drop, "//")
-    open(path, "w").write("\n".join(lines) + "\n")
+    head, entries = menucfg.load(path)
+    base = entries[menucfg.find_entry(entries, product)]
+    label = lambda text: "%s (diagnose: %s)" % (product, text)
+    top = [variant(base, label(text), add, drop) for text, add, drop in TOP_VARIANTS]
+    anchor = menucfg.find_entry(entries, TOP_ANCHOR)
+    entries[anchor:anchor] = top
+    entries += [variant(base, label(text), add, drop) for text, add, drop in VARIANTS]
+    menucfg.save(path, head, entries)
 
 
 main()

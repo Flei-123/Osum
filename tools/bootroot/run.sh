@@ -18,7 +18,7 @@ want_guid() { dump | sed -n 's/^bootroot want //p' | head -1; }
 
 prepend_cmdline_word() { # image word
     local f
-    for f in osboot.cfg limine.conf boot/limine.conf; do
+    for f in osboot.cfg; do
         mcopy -i "$1@@$ESP_OFFSET" "::/$f" "$D/cfg"
         sed -i -E "s/^([[:space:]]*cmdline:? )/\\1$2 /" "$D/cfg"
         mcopy -o -i "$1@@$ESP_OFFSET" "$D/cfg" "::/$f"

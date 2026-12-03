@@ -71,7 +71,7 @@ make_stick() { # source out entry(default|modfs) way(whole|reuse)
     local words=$INSTALLER_WORDS app="wigapp=/bin/su,$GUI_USER,-c,/bin/installer"
     [ "$4" = reuse ] && app="$app,reuse"
     [ "$3" = modfs ] && words="modfs $words"
-    for f in osboot.cfg limine.conf boot/limine.conf; do
+    for f in osboot.cfg; do
         mcopy -i "$2@@$ESP_OFFSET" "::/$f" "$D/cfg"
         python3 -I tools/stickinstall/setcmdline.py "$D/cfg" "$words $app"
         mcopy -o -i "$2@@$ESP_OFFSET" "$D/cfg" "::/$f"

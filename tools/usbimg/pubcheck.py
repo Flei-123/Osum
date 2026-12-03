@@ -49,8 +49,8 @@ def listed_paths(img):
 
 
 def menu_from_usb(path, work):
-    out = os.path.join(work, 'limine.conf')
-    subprocess.run(['mcopy', '-o', '-i', '%s@@1M' % path, '::/limine.conf', out],
+    out = os.path.join(work, 'osboot.cfg')
+    subprocess.run(['mcopy', '-o', '-i', '%s@@1M' % path, '::/osboot.cfg', out],
                    capture_output=True)
     if not os.path.exists(out):
         return None
@@ -64,10 +64,10 @@ def dev_findings(paths, menu):
         return bad
     for line in menu.splitlines():
         stripped = line.strip()
-        if stripped.startswith('/'):
+        if stripped.startswith('entry '):
             bad.extend('dev boot entry %r' % stripped for p in devparts('entry') if p in stripped)
-        if stripped.startswith('cmdline:'):
-            words = set(stripped[len('cmdline:'):].split())
+        if stripped.startswith('cmdline '):
+            words = set(stripped[len('cmdline '):].split())
             bad.extend('dev boot word %r' % w for w in devparts('word') if w in words)
     return bad
 

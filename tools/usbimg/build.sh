@@ -11,7 +11,6 @@ OUT=${1:-/tmp/usbimg}
 STUFE=${STUFE:-0}
 . tools/lib/firnenv.sh
 CC=$FIRNC
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 ESP_MIB=${ESP_MIB:-0}
 ESP_HEADROOM_MIB=${ESP_HEADROOM_MIB:-24}
 if [ "${HP_STICK:-0}" = 1 ] || [ "${IMAGE_PROFILE:-}" = personal ]; then : "${BOOT_KERNEL_COPY:=1}"; fi
@@ -127,9 +126,6 @@ fehler() { printf '== %s\n' "$*" >&2; exit 1; }
 for w in sgdisk mkfs.vfat mmd mcopy python3; do
     command -v "$w" >/dev/null 2>&1 || fehler "$w fehlt"
 done
-[ -x "$LIMINE/limine" ] || fehler "limine fehlt: $LIMINE/limine (LIMINE_DIR setzen)"
-[ -f "$LIMINE/BOOTX64.EFI" ] || fehler "BOOTX64.EFI fehlt in $LIMINE"
-[ -f "$LIMINE/limine-bios.sys" ] || fehler "limine-bios.sys fehlt in $LIMINE"
 
 # ============================================================ 1. Kern
 : > "$OUT/phases.log"; ph start
@@ -678,17 +674,6 @@ fi
 if [ -f "$OUT/autologin" ]; then
     ARGS+=("/etc/autologin=$OUT/autologin")
 fi
-# r309: Limine's BIOS stages for the INSTALLER (kernel/user/instkern.fi embeds
-# stage 1/2 into the GPT it writes, the installer copies stage 3 to the EFI
-# partition). limine-bios-hdd.bin is not shipped as a file by Limine; it is the
-# C array in limine-bios-hdd.h, the same bytes `limine bios-install` embeds.
-python3 - "$LIMINE/limine-bios-hdd.h" "$OUT/limine-hdd.bin" <<'PYHDD' || fehler "limine-hdd.bin could not be made"
-import re, sys
-t = open(sys.argv[1]).read()
-b = bytes(int(x, 16) for x in re.findall(r'0x([0-9a-fA-F]{2})\b', t))
-assert 4096 < len(b) < 32768 and b[510:512] == b"\x55\xaa", len(b)
-open(sys.argv[2], "wb").write(b)
-PYHDD
 # ROOT_SLIM=1 (Justin's Dell, 07.10.2026): the root file system carries NO copy of the boot files. They are only
 # there for the installer to copy onto another disk; a stick that is already installed does not need them. They
 # are 8.8 MB of a 44 MB root, and the Dell stick's 96 MiB EFI partition cannot hold the old root, the new root and
@@ -699,24 +684,19 @@ PYHDD
 # WITHOUT such a medium (QEMU -kernel/-initrd gates that run the installer) needs BOOT_KERNEL_COPY=1.
 BOOTK=()
 [ "${BOOT_KERNEL_COPY:-0}" = 1 ] && BOOTK=("/boot/osum.mb=$OUT/osum.mb")
-BOOT_LOADER_EFI="$LIMINE/BOOTX64.EFI"
-BOOTO=()
-if [ "${OSBOOT:-1}" = 1 ]; then
-    bash tools/bootloader/build.sh "$OUT/osboot.efi" > "$OUT/osboot-build.txt" 2>&1 || fehler "osboot build failed"
-    python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$OUT/osboot.logo" > /dev/null || fehler "osboot logo conversion failed"
-    printf 'menu hidden\nkeywait 300\nlogo /osboot.logo\n' > "$OUT/osboot.cfg"
-    BOOT_LOADER_EFI="$OUT/osboot.efi"
-    bash tools/bootloader/build-bios.sh "$OUT/osboot-bios" > "$OUT/osboot-bios.log" 2>&1 \
-        || { cat "$OUT/osboot-bios.log" >&2; fehler "osboot bios build failed"; }
-    BOOTO=("/boot/osboot.cfg=$OUT/osboot.cfg" "/boot/osboot.logo=$OUT/osboot.logo" "/boot/limine.efi=$LIMINE/BOOTX64.EFI"
-           "/boot/osboot-stage0.bin=$OUT/osboot-bios/osboot-stage0.bin"
-           "/boot/osboot-stage2.bin=$OUT/osboot-bios/osboot-stage2.bin")
-fi
+BOOT_MENU_ENV=(IMAGE_PROFILE="$IMAGE_PROFILE" BRAND_PRODUCT="$BRAND_PRODUCT" LIVE_ROOT="${LIVE_ROOT:-0}" ROOT_FROM_PART="${ROOT_FROM_PART:-1}")
+env "${BOOT_MENU_ENV[@]}" bash tools/usbimg/bootmenu.sh "$OUT/osboot.cfg" || fehler "the boot menu could not be written"
+bash tools/bootloader/build.sh "$OUT/osboot.efi" > "$OUT/osboot-build.txt" 2>&1 || fehler "osboot build failed"
+python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$OUT/osboot.logo" > /dev/null || fehler "osboot logo conversion failed"
+BOOT_LOADER_EFI="$OUT/osboot.efi"
+bash tools/bootloader/build-bios.sh "$OUT/osboot-bios" > "$OUT/osboot-bios.log" 2>&1 \
+    || { cat "$OUT/osboot-bios.log" >&2; fehler "osboot bios build failed"; }
+BOOTO=("/boot/osboot.cfg=$OUT/osboot.cfg" "/boot/osboot.logo=$OUT/osboot.logo"
+       "/boot/osboot-stage0.bin=$OUT/osboot-bios/osboot-stage0.bin"
+       "/boot/osboot-stage2.bin=$OUT/osboot-bios/osboot-stage2.bin")
 if [ "${ROOT_SLIM:-0}" != 1 ]; then
 ARGS+=(/boot/ "${BOOTK[@]}" "${BOOTO[@]}"
-       "/boot/BOOTX64.EFI=$BOOT_LOADER_EFI"
-       "/boot/limine-bios.sys=$LIMINE/limine-bios.sys"
-       "/boot/limine-hdd.bin=$OUT/limine-hdd.bin")
+       "/boot/BOOTX64.EFI=$BOOT_LOADER_EFI")
 fi
 #
 cat > "$OUT/inittab" <<'EOFTAB'
@@ -1089,265 +1069,10 @@ if [ "${UML:-0}" -lt 1 ]; then
 fi
 sagen "umlaute     $UML UTF-8-Umlautfolgen im fertigen Wurzelabbild"
 
-# ================================================== 6. limine.conf
+# ================================================== 6. boot menu
 #
-# THE MENU ON THE STICK CARRIES NO COMMENTS (24.09.2026). Limine shows
-# the whole file in its editor (key E), and the development notes that
-# stood here appeared under every entry -- in German, with notes about
-# single machines. The reasons for every entry are in docs/STICK-MENUE.md
-# now; this file only says WHAT is built. The build refuses a limine.conf
-# with a comment line in it (see below).
-#
-# Titles are English and short. The desktop language still follows the
-# system setting (/users/root/config/locale); only "(English)" forces it.
-#
-#   1  OrientOS                   the desktop, network, login
-#   2  OrientOS (safe graphics)   no display settings, no audio, cache
-#                                 flushed after every frame (fbflush)
-#   3  OrientOS (no network)      the fallback: no nic, no dhcp, no jarvis
-#   4  Command line               a shell with network, no graphics
-#   5  Hardware diagnostics       report and stop, touches nothing
-#   Advanced/                     the test and measuring entries; the
-#                                 measuring board (tafel, herz) is only here
-#
-# The quoted heredoc stays quoted and the product name comes in through
-# the placeholder, for the reason given in docs/STICK-MENUE.md.
-cat > "$OUT/limine.conf" <<'EOF'
-timeout: 5
-default_entry: 1
-verbose: yes
-interface_branding: @BRAND_PRODUCT@ - Secure Boot must be OFF
-
-/@BRAND_PRODUCT@
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum fastboot gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
-
-/@BRAND_PRODUCT@ (safe graphics)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx fbflush wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs anmeldung
-
-/@BRAND_PRODUCT@ (no network)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nosched noproc nofs anmeldung
-
-/@BRAND_PRODUCT@ (safe mode)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen safe nosched noproc nofs anmeldung
-
-/Command line
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum vfs usb hidgen nic console=ttyS0 nosched noproc nofs initsh
-
-/Hardware diagnostics
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: hwdiag hwdiagstop gfx nokbd nosched noproc nofs noring3
-
-/Advanced
-
-//@BRAND_PRODUCT@ (English)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell nobootterm wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs lang=en anmeldung
-
-//@BRAND_PRODUCT@ (measuring board)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic jarvis nosched noproc nofs anmeldung
-
-//@BRAND_PRODUCT@ (network: interrupt pin)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicintx dhcp jarvis nosched noproc nofs anmeldung
-
-//@BRAND_PRODUCT@ (network: polled)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx disp audio wm wig desk wmshell wmdauer crashhalt nopuls tz=60 tzrule=eu usb hidgen tafel herz nic nicnoirq dhcp jarvis nosched noproc nofs anmeldung
-
-//@BRAND_PRODUCT@ (framebuffer uncached)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx fbuc wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
-
-//@BRAND_PRODUCT@ (framebuffer write-back)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx fbwb wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
-
-//@BRAND_PRODUCT@ (status lamp, blink fields)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer tafel herz pulsled crashhalt tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
-
-//@BRAND_PRODUCT@ (apps on core 0 only)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum r3eins gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic jarvis nosched noproc nofs
-
-//@BRAND_PRODUCT@ (check: wrong GS base)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum r3alle gsluege gfx wm wig desk wmshell wmdauer tafel herz crashhalt nopuls tz=60 tzrule=eu usb hidgen nic nosched noproc nofs
-
-//@BRAND_PRODUCT@ (2560x1440)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    resolution: 2560x1440
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen nosched noproc nofs
-
-//@BRAND_PRODUCT@ (3840x2160)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    resolution: 3840x2160
-    cmdline: modfs osum gfx wm wig desk wmshell wmdauer usb hidgen nosched noproc nofs
-
-//Diagnostics, then desktop
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: hwdiag modfs osum gfx wm wig desk wmshell wmdauer tafel herz usb hidgen nosched noproc nofs
-
-//USB diagnostics
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: hwdiag usb hidgen usbleg usbstop gfx nokbd nosched noproc nofs noring3
-
-//Network self-test (no keyboard)
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: modfs osum vfs netlauf usb hidgen nic console=ttyS0 nosched noproc nofs initsh
-
-//Vector unit check
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: hwdiag hwdiagstop vecproc gfx nokbd nosched noproc nofs noring3
-
-//Graphics survey
-    protocol: multiboot1
-    path: boot():/osum.mb
-    module_path: boot():/root.img
-    cmdline: hwdiag hwdiagstop grafik gfx nokbd nosched noproc nofs noring3
-EOF
-
-if [ "${LIVE_ROOT:-0}" = 1 ]; then
-    sed -i '0,/cmdline: modfs osum fastboot/ s/ nofs anmeldung$/ nofs anmeldung nowdt/' "$OUT/limine.conf"
-fi
-sed -i "s|@BRAND_PRODUCT@|$BRAND_PRODUCT|g" "$OUT/limine.conf" \
-    || fehler "der Produktname liess sich nicht in limine.conf einsetzen"
-if grep -q '@BRAND_PRODUCT@' "$OUT/limine.conf"; then
-    fehler "in limine.conf steht noch ein Platzhalter"
-fi
-# PERSONAL STICK (27.09.2026, Dell 9020 as an unattended test device).
-# Entry 1 is the boot the Dell ran all night without a single panic: no
-# `vfs`, no AHCI bring-up -- plus `crashrestart`, so a kernel panic
-# resets the box after 20 s instead of leaving it dead until somebody
-# presses the button. The image with `vfs` + AHCI at boot in entry 1
-# panicked in two of four starts on the Dell.
-# Entry 2 (new) is the installer boot: `vfs` for /dev and `sata` for the
-# AHCI disk (/dev/sda), also with `crashrestart`.
-if [ "$IMAGE_PROFILE" = personal ]; then
-    python3 - "$OUT/limine.conf" "$BRAND_PRODUCT" <<'PYVFS' || fehler "the personal boot menu could not be written"
-import sys
-path, prod = sys.argv[1], sys.argv[2]
-lines = open(path).read().split('\n')
-i = lines.index('/' + prod)
-j = i + 1
-while j < len(lines) and lines[j].startswith(' '):
-    if lines[j].strip().startswith('cmdline:') and ' crashrestart' not in lines[j]:
-        lines[j] = lines[j] + ' crashrestart'
-    if lines[j].strip().startswith('cmdline:') and ' safeauto' not in lines[j]:
-        lines[j] = lines[j] + ' safeauto'
-    # r343: /dev in entry 1 too (installer from the desktop); the SATA disk
-    # comes up on demand through the installer's own syscall, not at boot.
-    if lines[j].strip().startswith('cmdline:') and ' vfs ' not in lines[j] + ' ':
-        lines[j] = lines[j].replace('modfs osum ', 'modfs osum vfs ', 1)
-    j += 1
-body = lines[i + 1:j]
-inst = ['', '/%s (install to SATA disk)' % prod]
-for l in body:
-    if l.strip().startswith('cmdline:'):
-        if ' vfs ' not in l + ' ':
-            l = l.replace('modfs osum ', 'modfs osum vfs ', 1)
-        l = l + ' sata'
-    inst.append(l)
-lines[j:j] = inst
-open(path, 'w').write('\n'.join(lines))
-PYVFS
-fi
-# W-IMG2: the boot word `wmplug` opens the plugin board; the hotkey helper (autostart line `hotkey`) and the hidden JARVIS Mini need it.
-# Desktop entries only (those with `wmshell`), personal stick only.
-if [ "$IMAGE_PROFILE" = personal ]; then
-    sed -i '/^[[:space:]]*cmdline:.* wmshell /{/ wmplug /!s/ wmshell / wmplug wmshell /}' "$OUT/limine.conf"
-fi
-# ROUND LIVE: THE PUBLIC MENU SAYS WHAT THE STICK IS. Entry 1 is the
-# live system ("try without installing" -- nothing is written to a disk),
-# entry 2 is the same live system with the installer already open
-# (`wigapp=`, kernel/ui/kgui.fi: started after taskbar and launcher). The
-# other entries keep their order; entry 2 is new, so "Advanced" moves down
-# by one on the public stick only.
-if [ "$IMAGE_PROFILE" = public ]; then
-    python3 - "$OUT/limine.conf" "$BRAND_PRODUCT" <<'PYLIVE' || fehler "das Live-Menue liess sich nicht schreiben"
-import sys
-path, prod = sys.argv[1], sys.argv[2]
-lines = open(path).read().split('\n')
-first = '/' + prod
-i = lines.index(first)
-j = i + 1
-while j < len(lines) and lines[j].startswith(' '):
-    j += 1
-# `vfs` IN BOTH: without it there is no /dev/, and the installer --
-# pinned in the taskbar of entry 1, open in entry 2 -- said "no writable
-# disk found" with an empty disk attached (measured, tools/usbimg/live.sh).
-# vfs only shows the devices; nothing is written until the installer's
-# two questions are answered.
-for k in range(i + 1, j):
-    if lines[k].strip().startswith('cmdline:') and ' vfs ' not in lines[k] + ' ':
-        lines[k] = lines[k].replace('modfs osum ', 'modfs osum vfs ', 1)
-body = lines[i + 1:j]
-lines[i] = '/%s Live (try without installing)' % prod
-inst = ['', '/Install %s' % prod]
-for l in body:
-    if l.strip().startswith('cmdline:'):
-        l = l + ' wigapp=/bin/installer'
-    inst.append(l)
-lines[j:j] = inst
-open(path, 'w').write('\n'.join(lines))
-PYLIVE
-    grep -q "^/Install $BRAND_PRODUCT\$" "$OUT/limine.conf" \
-        || fehler "der Menueeintrag 'Install $BRAND_PRODUCT' fehlt"
-fi
-if [ "$IMAGE_PROFILE" = public ]; then
-    python3 -I tools/usbimg/limine_release.py "$OUT/limine.conf" || fehler "the release boot menu could not be filtered"
-fi
-if [ "$IMAGE_PROFILE" = personal ]; then
-    python3 -I tools/usbimg/diagentries.py "$OUT/limine.conf" "$BRAND_PRODUCT" || fehler "the diagnose boot entries could not be written"
-fi
+# The menu itself is written before the root image (tools/usbimg/bootmenu.sh) because the
+# installer copies /boot/osboot.cfg onto the target disk.
 BOOTREG_EFI=""
 if [ -z "${OSUM_NO_BOOTREG:-}" ] && [ -f tools/bootreg/build.sh ]; then
     bash tools/bootreg/build.sh "$OUT/bootreg" > "$OUT/bootreg.log" 2>&1 \
@@ -1356,23 +1081,10 @@ if [ -z "${OSUM_NO_BOOTREG:-}" ] && [ -f tools/bootreg/build.sh ]; then
     [ -s "$BOOTREG_EFI" ] || fehler "bootreg.efi is missing after the build"
     python3 -I tools/brand/bootreg_cfg.py "$BRAND_SLUG" "$BRAND_PRODUCT" "$OUT/bootreg.cfg" \
         || fehler "bootreg.cfg could not be written"
-    printf '\n/Register %s in firmware boot menu\n    protocol: efi_chainload\n    path: boot():/EFI/BOOT/bootreg.efi\n' \
-        "$BRAND_PRODUCT" >> "$OUT/limine.conf"
 else
     sagen "bootreg     skipped (no tools/bootreg/build.sh or OSUM_NO_BOOTREG set): the stick has no register entry"
 fi
-if [ "${ROOT_FROM_PART:-1}" = 1 ]; then
-    python3 -I tools/usbimg/rootmode.py "$OUT/limine.conf" || fehler "rootmode.py failed"
-fi
-# 24.09.2026: no comment lines on the stick (see section 6).
-if grep -qE '^[[:space:]]*#' "$OUT/limine.conf"; then
-    fehler "limine.conf enthaelt Kommentarzeilen -- die gehoeren nach docs/STICK-MENUE.md"
-fi
-zu_lang=$(grep -E '^/' "$OUT/limine.conf" | sed 's|^/*||' | awk 'length($0) > 60')
-if [ -n "$zu_lang" ]; then
-    fehler "Menueeintrag laenger als 60 Zeichen: $zu_lang"
-fi
-sagen "menue       $(grep -cE '^/' "$OUT/limine.conf") Eintraege, laengster $(grep -E '^/' "$OUT/limine.conf" | sed 's|^/*||' | awk '{ if (length($0) > m) m = length($0) } END { print m }') Zeichen"
+sagen "menu        $(grep -c '^entry ' "$OUT/osboot.cfg") entries"
 
 # ================================================== 7. das Abbild
 #
@@ -1398,22 +1110,22 @@ sagen "menue       $(grep -cE '^/' "$OUT/limine.conf") Eintraege, laengster $(gr
 PARTTAB=${PARTTAB:-gpt}
 case "$PARTTAB" in gpt|mbr|hybrid) ;; *) fehler "PARTTAB=$PARTTAB (gpt, mbr oder hybrid)";; esac
 ROOT_GZ=0
-if [ "${OSBOOT:-1}" = 1 ] && [ "${ROOT_GZ_DISABLE:-0}" != 1 ] && command -v gzip > /dev/null; then
+if [ "${ROOT_GZ_DISABLE:-0}" != 1 ] && command -v gzip > /dev/null; then
     gzip -9 -n -c "$OUT/root.img" > "$OUT/root.img.gz" || fehler "gzip root.img"
     ROOT_GZ=1
 fi
 ROOT_RAW_ON_ESP=1
 [ "$ROOT_GZ" = 1 ] && [ "${ROOT_FROM_PART:-1}" = 1 ] && [ "${ROOT_RAW_ON_ESP_FORCE:-0}" != 1 ] && ROOT_RAW_ON_ESP=0
 KERNEL_GZ=0
-if [ "${OSBOOT:-1}" = 1 ] && [ "${KERNEL_GZ_ENABLE:-0}" = 1 ] && command -v gzip > /dev/null; then
+if [ "${KERNEL_GZ_ENABLE:-0}" = 1 ] && command -v gzip > /dev/null; then
     KERNEL_GZ=1
 fi
 ESP_BYTES=0
 [ "$KERNEL_GZ" = 1 ] && ESP_BYTES=$(stat -c%s "$OUT/osum.mb")
-ESP_FILES=("$BOOT_LOADER_EFI" "$LIMINE/BOOTX64.EFI" "$LIMINE/limine-bios.sys" "$OUT/osum.mb")
+ESP_FILES=("$BOOT_LOADER_EFI" "$OUT/osum.mb")
 [ "$ROOT_RAW_ON_ESP" = 1 ] && ESP_FILES+=("$OUT/root.img")
 for esp_file in "${ESP_FILES[@]}" \
-                "$OUT/root.img.gz" "$OUT/limine.conf" "$OUT/osboot.logo" "$OUT/osboot.cfg" "${BOOTREG_EFI:-}"; do
+                "$OUT/root.img.gz" "$OUT/osboot.logo" "$OUT/osboot.cfg" "${BOOTREG_EFI:-}"; do
     [ -f "$esp_file" ] && ESP_BYTES=$(( ESP_BYTES + $(stat -c%s "$esp_file") ))
 done
 ESP_MIN_CLUSTERS=66000
@@ -1485,19 +1197,12 @@ mkfs.vfat -F 32 -s "$ESP_SPC" -h "$P1_ANF" -n OSUMEFI "$OUT/esp.img" > "$OUT/vfa
 
 mmd -i "$OUT/esp.img" ::/EFI ::/EFI/BOOT ::/boot 2>/dev/null
 mcopy -i "$OUT/esp.img" "$BOOT_LOADER_EFI" ::/EFI/BOOT/BOOTX64.EFI || fehler "mcopy BOOTX64"
-if [ "${OSBOOT:-1}" = 1 ]; then
-    python3 tools/bootloader/mkcfg.py "$OUT/limine.conf" "$OUT/osboot-esp.cfg" --menu hidden --keywait 300 --logo /osboot.logo > /dev/null \
-        || fehler "osboot.cfg with boot entries could not be written"
-    mcopy -i "$OUT/esp.img" "$OUT/osboot-esp.cfg" ::/osboot.cfg || fehler "mcopy osboot.cfg"
-    mcopy -i "$OUT/esp.img" "$OUT/osboot.logo" ::/osboot.logo || fehler "mcopy osboot.logo"
-fi
-mcopy -i "$OUT/esp.img" "$LIMINE/limine-bios.sys" ::/limine-bios.sys || fehler "mcopy bios.sys"
+mcopy -i "$OUT/esp.img" "$OUT/osboot.cfg" ::/osboot.cfg || fehler "mcopy osboot.cfg"
+mcopy -i "$OUT/esp.img" "$OUT/osboot.logo" ::/osboot.logo || fehler "mcopy osboot.logo"
 if [ -n "$BOOTREG_EFI" ]; then
     mcopy -i "$OUT/esp.img" "$BOOTREG_EFI" ::/EFI/BOOT/bootreg.efi || fehler "mcopy bootreg.efi"
     mcopy -i "$OUT/esp.img" "$OUT/bootreg.cfg" ::/EFI/BOOT/bootreg.cfg || fehler "mcopy bootreg.cfg"
 fi
-mcopy -i "$OUT/esp.img" "$OUT/limine.conf" ::/limine.conf || fehler "mcopy conf"
-mcopy -i "$OUT/esp.img" "$OUT/limine.conf" ::/boot/limine.conf || fehler "mcopy conf2"
 kernel_publish "$OUT/esp.img" "$OUT/osum.mb" "$KERNEL_GZ" || fehler "kernel_publish"
 [ "$ROOT_RAW_ON_ESP" = 1 ] && { mcopy -i "$OUT/esp.img" "$OUT/root.img" ::/root.img || fehler "mcopy wurzel"; }
 [ "$ROOT_GZ" = 1 ] && { mcopy -i "$OUT/esp.img" "$OUT/root.img.gz" ::/root.img.gz || fehler "mcopy root.img.gz"; }
@@ -1505,13 +1210,9 @@ kernel_publish "$OUT/esp.img" "$OUT/osum.mb" "$KERNEL_GZ" || fehler "kernel_publ
 dd if="$OUT/esp.img" of="$IMG" bs=512 seek="$P1_ANF" conv=notrunc status=none
 dd if="$OUT/root.img" of="$IMG" bs=512 seek="$P2_ANF" conv=notrunc status=none
 
-"$LIMINE/limine" bios-install "$IMG" > "$OUT/limine.log" 2>&1 \
-    || { cat "$OUT/limine.log" >&2; fehler "limine bios-install fehlgeschlagen"; }
-if [ "${OSBOOT:-1}" = 1 ]; then
-    python3 tools/bootloader/biosinstall.py "$IMG" "$OUT/osboot-bios/osboot-stage0.bin" "$OUT/osboot-bios/osboot-stage2.bin" \
-        >> "$OUT/osboot-bios.log" 2>&1 \
-        || { cat "$OUT/osboot-bios.log" >&2; fehler "osboot bios install failed"; }
-fi
+python3 tools/bootloader/biosinstall.py "$IMG" "$OUT/osboot-bios/osboot-stage0.bin" "$OUT/osboot-bios/osboot-stage2.bin" \
+    >> "$OUT/osboot-bios.log" 2>&1 \
+    || { cat "$OUT/osboot-bios.log" >&2; fehler "osboot bios install failed"; }
 
 ln -sf "$(basename "$IMG")" "$IMG_ALT"
 

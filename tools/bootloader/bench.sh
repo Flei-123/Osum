@@ -14,12 +14,9 @@ osb_prepare "$D" || { echo "OSBENCH: prepare failed"; exit 1; }
 median() { tr ' ' '\n' | grep -v '^$' | sort -n | awk '{a[NR]=$1} END {print (NR ? a[int((NR+1)/2)] : -1)}'; }
 declare -A all
 for r in $(seq 1 "$RUNS"); do
-    for loader in osboot limine; do
-        img="$D/stick.img"; [ "$loader" = limine ] && img="$D/limine.img"
-        osb_boot "$D" "$loader$r" "$img" "$MACH" "$BUS" 120 "$WANT"
-        all[$loader]="${all[$loader]:-} $OSB_MS"
-    done
+    osb_boot "$D" "osboot$r" "$D/stick.img" "$MACH" "$BUS" 120 "$WANT"
+    all[osboot]="${all[osboot]:-} $OSB_MS"
 done
-for loader in osboot limine; do
+for loader in osboot; do
     echo "OSBENCH: $loader $MACH/$BUS to '$WANT' ms:${all[$loader]} median $(echo "${all[$loader]}" | median)"
 done

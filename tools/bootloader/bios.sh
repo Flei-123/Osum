@@ -49,7 +49,7 @@ grep -aq "$LOGIN" "$D/cgz.txt" && ok "gz only: login screen reached from root.im
 grep -aq "osum: mount=1" "$D/cgz.txt" && ok "gz only: root mounted from the unpacked module" || bad "gz only: osum: mount=1 missing"
 rm -f "$D/gzonly.base"
 
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
 sed '2a bogus value' "$D/single.cfg" > "$D/broken.cfg"
 error_case cbroken "$D/broken.cfg" "config is broken, line 3" "broken config"
 sed 's#^kernel .*#kernel /missing.mb#' "$D/single.cfg" > "$D/nokern.cfg"
@@ -57,7 +57,7 @@ error_case cnokern "$D/nokern.cfg" "kernel not found: /missing.mb" "missing kern
 error_case cnocfg - "config not found: /osboot.cfg" "missing config"
 
 echo "== menu shown: Enter boots the default =="
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/menu.cfg" --timeout 0 --menu shown > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/menu.cfg" --timeout 0 --menu shown > /dev/null
 bios_with_cfg "$D" cmenu "$D/menu.cfg"
 bios_start "$D" cmenu "$D/cmenu.base" q35 ide
 if osb_wait_text "$D" cmenu "boot menu" 60; then
@@ -71,7 +71,7 @@ bios_finish "$D" cmenu
 rm -f "$D/cmenu.base"
 
 echo "== forced menu: Esc during the key window =="
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/key.cfg" --timeout 0 --keywait 8000 > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/key.cfg" --timeout 0 --keywait 8000 > /dev/null
 bios_with_cfg "$D" ckey "$D/key.cfg"
 bios_start "$D" ckey "$D/ckey.base" q35 ide
 if osb_wait_text "$D" ckey "osboot (bios)" 60; then
@@ -84,7 +84,7 @@ bios_finish "$D" ckey
 rm -f "$D/ckey.base"
 
 echo "== splash: logo pixels and spinner in the VBE framebuffer =="
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/hold.cfg" --timeout 0 --keywait 14000 --logo /osboot.logo > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/hold.cfg" --timeout 0 --keywait 14000 --logo /osboot.logo > /dev/null
 bios_with_cfg "$D" hold "$D/hold.cfg"
 bios_start "$D" hold "$D/hold.base" q35 ide
 if osb_wait_text "$D" hold "osboot (bios)" 60; then

@@ -23,7 +23,7 @@ python3 -I tools/bootloader/shotcheck.py nobars "$D/clean.ppm" && ok "clean sky 
 python3 -I tools/bootloader/shotcheck.py nobars "$D/barred.ppm" && bad "black block accepted" || ok "black block rejected"
 
 echo "== default animation: the last splash frame carries no hidden console text blocks =="
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/hand.cfg" --timeout 0 --logo /osboot.logo > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/hand.cfg" --timeout 0 --logo /osboot.logo > /dev/null
 osb_with_cfg "$D" hand "$D/hand.cfg"
 OSB_QEMU_EXTRA="-vga none -device virtio-vga -device usb-kbd -device usb-tablet -smp 4" osb_start "$D" hand "$D/hand.base" q35 xhci
 if osb_wait_text "$D" hand "osboot" 90; then

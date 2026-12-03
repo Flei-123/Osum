@@ -73,14 +73,14 @@ if [ -n "${PERSONAL_IMG:-}" ] && [ -f "$PERSONAL_IMG" ]; then
         ok "COUNTER-CHECK: pubcheck rejects the personal image ($(grep -c 'NOT FIT' "$TMPD/pubcheck-neg.txt") reasons)"
     fi
 fi
-mcopy -o -i "$IMG@@1M" ::/limine.conf "$TMPD/limine.conf" >/dev/null 2>&1
-t1=$(grep -E '^/[^/]' "$TMPD/limine.conf" | sed -n 1p)
-t2=$(grep -E '^/[^/]' "$TMPD/limine.conf" | sed -n 2p)
-case "$t1" in *"Live (try without installing)") ok "menu entry 1: '${t1#/}'" ;; *) bad "menu entry 1 is '$t1'" ;; esac
-case "$t2" in /Install*) ok "menu entry 2: '${t2#/}'" ;; *) bad "menu entry 2 is '$t2'" ;; esac
-grep -A5 "^$t2\$" "$TMPD/limine.conf" | grep -q 'wigapp=/bin/installer' \
+mcopy -o -i "$IMG@@1M" ::/osboot.cfg "$TMPD/osboot.cfg" >/dev/null 2>&1
+t1=$(grep -E '^entry ' "$TMPD/osboot.cfg" | sed -n 1p)
+t2=$(grep -E '^entry ' "$TMPD/osboot.cfg" | sed -n 2p)
+case "$t1" in *"Live (try without installing)") ok "menu entry 1: '${t1#entry }'" ;; *) bad "menu entry 1 is '$t1'" ;; esac
+case "$t2" in "entry Install"*) ok "menu entry 2: '${t2#entry }'" ;; *) bad "menu entry 2 is '$t2'" ;; esac
+grep -A5 "^$t2\$" "$TMPD/osboot.cfg" | grep -q 'wigapp=/bin/installer' \
     && ok "entry 2 opens /bin/installer" || bad "entry 2 does not start the installer"
-grep -q '^default_entry: 1' "$TMPD/limine.conf" && ok "default entry is the live system" \
+grep -q '^default 1' "$TMPD/osboot.cfg" && ok "default entry is the live system" \
     || bad "default entry is not 1"
 python3 - "$IMG" > "$TMPD/etc.txt" 2>&1 <<'PY'
 import os, subprocess, sys, tempfile
@@ -104,21 +104,10 @@ grep -q '^leerlauf=0' "$TMPD/etc.txt" && ok "the live session does not lock itse
 # One entry of the shipped menu as the ONLY entry of a copy, timeout 0
 # (the stick run's way, tools/stick/run.sh: typed arrow keys get lost).
 eintrag_conf() { # <img> <title substring>
-    local img=$1 titel=$2 c="$TMPD/eintrag.conf"
-    mcopy -o -i "$img@@1M" ::/limine.conf "$c.orig" >/dev/null 2>&1 || return 1
-    python3 - "$c.orig" "$c" "$titel" <<'PY' || return 1
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-start = next((i for i, l in enumerate(lines)
-              if l.startswith("/") and not l.startswith("//") and sys.argv[3] in l), None)
-if start is None:
-    sys.exit(1)
-end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("/")), len(lines))
-open(sys.argv[2], "w", encoding="utf-8").write(
-    "timeout: 0\ndefault_entry: 1\n\n" + "\n".join(lines[start:end]) + "\n")
-PY
-    mcopy -o -i "$img@@1M" "$c" ::/limine.conf >/dev/null 2>&1 || return 1
-    mcopy -o -i "$img@@1M" "$c" ::/boot/limine.conf >/dev/null 2>&1 || return 1
+    local img=$1 titel=$2 c="$TMPD/eintrag.cfg"
+    mcopy -o -i "$img@@1M" ::/osboot.cfg "$c.orig" >/dev/null 2>&1 || return 1
+    python3 -I tools/usbimg/oneentry.py "$c.orig" "$c" "$titel" || return 1
+    mcopy -o -i "$img@@1M" "$c" ::/osboot.cfg >/dev/null 2>&1 || return 1
 }
 warte_auf() { # file pattern seconds pid
     local i=0

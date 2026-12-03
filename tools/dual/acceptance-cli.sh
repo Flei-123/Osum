@@ -153,12 +153,12 @@ sed 's/^/        /' "$OUT/tafelpruef.txt"
 # ==================================================================
 titel "7. steht der Eintrag im Bootmenue?"
 # ==================================================================
-mtype -i "$OUT/platte.img@@$ESPOFF" ::/osboot.cfg > "$OUT/limine.txt" 2>&1
-sed 's/^/        /' "$OUT/limine.txt" | head -14
-grep -qi "${BRAND_PRODUCT}" "$OUT/limine.txt" \
+mtype -i "$OUT/platte.img@@$ESPOFF" ::/osboot.cfg > "$OUT/cfg.txt" 2>&1
+sed 's/^/        /' "$OUT/cfg.txt" | head -14
+grep -qi "${BRAND_PRODUCT}" "$OUT/cfg.txt" \
     && ok "the boot menu has an entry for ${BRAND_PRODUCT}" \
     || bad "the boot menu lacks ${BRAND_PRODUCT}"
-grep -qi "^kernel /EFI/" "$OUT/limine.txt" \
+grep -qi "^kernel /EFI/" "$OUT/cfg.txt" \
     && ok "the boot config starts the kernel from its own EFI directory" \
     || bad "the boot config does not point at the EFI directory kernel"
 

@@ -39,10 +39,10 @@ else
     grep -qa 'installer: osboot bios stage' "$W/inst.txt" && okk "installer reports the osboot bios stage" \
         || bd "no 'installer: osboot bios stage' line"
 fi
-mcopy -i "$W/disk.img@@1048576" ::limine.conf "$W/limine.conf" 2>/dev/null
-sed -i 's/ nosched noproc nofs//' "$W/limine.conf"
-mcopy -o -i "$W/disk.img@@1048576" "$W/limine.conf" ::limine.conf 2>/dev/null \
-    && okk "installer-run test words removed from the installed command line" || bd "could not patch limine.conf"
+mcopy -i "$W/disk.img@@1048576" ::osboot.cfg "$W/osboot.cfg" 2>/dev/null
+sed -i 's/ nosched noproc nofs//' "$W/osboot.cfg"
+mcopy -o -i "$W/disk.img@@1048576" "$W/osboot.cfg" ::osboot.cfg 2>/dev/null \
+    && okk "installer-run test words removed from the installed command line" || bd "could not patch osboot.cfg"
 
 echo "== 2. the host reads the disk with foreign tools =="
 sgdisk -v "$W/disk.img" > "$W/sgdisk.txt" 2>&1
@@ -77,8 +77,8 @@ print("        esp lba %d, stage2 lba %d, %d sectors" % (esp, lba, sectors))
 PY
 mdir -i "$W/disk.img@@1048576" :: > "$W/esp.txt" 2>&1
 grep -qi 'osboot' "$W/esp.txt" && okk "osboot.cfg is on the EFI partition" || bd "osboot.cfg missing on the EFI partition"
-grep -qi 'limine-bios' "$W/esp.txt" && bd "limine-bios.sys copied although the osboot stage is used" \
-    || okk "no limine-bios.sys on the EFI partition"
+grep -qi 'limine' "$W/esp.txt" && bd "a Limine file is on the EFI partition" \
+    || okk "no Limine file on the EFI partition"
 
 boot() {
     local n=$1 how=$2 img=$3 sock="$W/$1.sock" ser="$W/$1.txt"
