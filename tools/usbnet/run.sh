@@ -44,8 +44,17 @@ if [ -x "$T/oracle" ]; then
     pass=$((pass+nok))
 fi
 
-mutate() { # name sed-expression
-    local name=$1 expr=$2
+FUZZ_CASES=3000
+if "$FIRNC" tools/usbnet/rxwalk.fi -o "$T/rxwalk" 2> "$T/w.err"; then
+    python3 -I tools/usbnet/fuzz.py "$T/rxwalk" "$FUZZ_CASES" > "$T/fuzz.txt" 2>&1 \
+        && ok "rx walker fuzz: aggregated/cut/padded/indicate/keepalive transfers match the reference" \
+        || { bad "rx walker fuzz differs from the reference"; head -5 "$T/fuzz.txt"; }
+else
+    bad "rx walker harness does not build"; head -10 "$T/w.err"
+fi
+
+mutate() { # name sed-expression [fuzz]
+    local name=$1 expr=$2 prog=${3:-oracle}
     local L="$T/lib-$name"
     mkdir -p "$L/usbnet"
     for d in lib/*; do
@@ -54,6 +63,18 @@ mutate() { # name sed-expression
     sed -e "$expr" lib/usbnet/rndis.fi > "$L/usbnet/rndis.fi"
     if cmp -s lib/usbnet/rndis.fi "$L/usbnet/rndis.fi"; then
         bad "control $name: the mutation did not change the file"
+        return
+    fi
+    if [ "$prog" = fuzz ]; then
+        if ! FIRNLIB="$L" "$FIRNC" tools/usbnet/rxwalk.fi -o "$T/o-$name" 2>/dev/null; then
+            bad "control $name: mutated walker does not build"
+            return
+        fi
+        if python3 -I tools/usbnet/fuzz.py "$T/o-$name" 1500 > /dev/null 2>&1; then
+            bad "control $name: fuzz stays green on a broken lib"
+        else
+            ok "control $name: fuzz goes red"
+        fi
         return
     fi
     if ! FIRNLIB="$L" "$FIRNC" tools/usbnet/oracle.fi -o "$T/o-$name" 2>/dev/null; then
@@ -81,6 +102,10 @@ mutate keepalive_len 's/    return msg_len(p, n) == 12/    return true/'
 mutate indicate_disc 's/if st == STATUS_MEDIA_DISCONNECT { return LINK_DOWN }//'
 mutate link_off 's/if off + 4 > msg_len(p, n) { return LINK_NONE }//'
 mutate mac_ascii     's/hi_hi != 0 || lo_hi != 0/false/'
+mutate walk_padding  's/if msg_type(p, n) == 0 || msg_len(p, n) == 0 { return RX_END }/if msg_len(p, n) == 0 { return RX_END }/' fuzz
+mutate walk_skip     's/    return RX_SKIP/    return RX_END/' fuzz
+mutate walk_advance  's/        at = at + l$/        at = at + 12/' fuzz
+mutate walk_bounds   's/if l < 12 || l > n { return 0 }/if l < 12 { return 0 }/' fuzz
 
 # test-bed facts
 if command -v qemu-system-x86_64 >/dev/null 2>&1; then
