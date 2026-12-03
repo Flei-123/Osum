@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import shell.hwcaps
+import fui.traypower
+import icons
+import fuiscene
+import signin
+import netsym.symbols
+import netsym.level
+
+export { poll, battery_shown, paint_battery, paint_net, BATTERY_W }
+
+const BATTERY_W: u64 = 84
+const NET_STATE_NONE: u64 = 9
+const PERCENT_MAX: u64 = 100
+const NG_UPKIND: u64 = 24
+const GLYPH_PT: u64 = 20
+const TEXT_PT: u64 = 14
+const TEXT_GAP_PT: u64 = 6
+const GLYPH_PAD_PT: u64 = 10
+
+static mut bat_have: u64 = 0
+static mut bat_pct: u64 = 0
+static mut bat_chg: u64 = 0
+static mut bat_ac: u64 = 0
+static mut net_state: u64 = NET_STATE_NONE
+static mut net_kind: u64 = 0
+static mut net_level: u64 = 0
+static mut pct_text: [u8; 8] = [0 as u8; 8]
+
+fn read_battery() -> bool {
+    var pct: u64 = hwcaps.pwr(hwcaps.PG_BATPERCENT)
+    var present: u64 = 0
+    if hwcaps.battery_present() && pct <= PERCENT_MAX {
+        present = 1
+    } else {
+        pct = 0
+    }
+    let chg: u64 = (hwcaps.pwr(hwcaps.PG_BATSTATE) >> 1) & 1
+    let ac: u64 = hwcaps.pwr(hwcaps.PG_AC) & 1
+    let changed: bool = present != bat_have || pct != bat_pct || chg != bat_chg || ac != bat_ac
+    bat_have = present
+    bat_pct = pct
+    bat_chg = chg
+    bat_ac = ac
+    return changed
+}
+
+fn read_net() -> bool {
+    var st: u64 = ulib.sys(signin.SYS_NETGET, signin.NG_STATE, 0, 0)
+    var kind: u64 = ulib.sys(signin.SYS_NETGET, NG_UPKIND, 0, 0)
+    if ulib.bad(st) {
+        st = NET_STATE_NONE
+    }
+    if ulib.bad(kind) {
+        kind = 0
+    }
+    var lvl: u64 = 0
+    if kind == symbols.KIND_WLAN {
+        lvl = level.cached()
+    }
+    let changed: bool = st != net_state || kind != net_kind || lvl != net_level
+    net_state = st
+    net_kind = kind
+    net_level = lvl
+    return changed
+}
+
+fn poll() -> bool {
+    let b: bool = read_battery()
+    let n: bool = read_net()
+    return b || n
+}
+
+fn battery_shown() -> bool {
+    return bat_have != 0
+}
+
+fn format_percent() {
+    var n: u64 = 0
+    if bat_pct >= PERCENT_MAX {
+        pct_text[0 as usize] = 49 as u8
+        pct_text[1 as usize] = 48 as u8
+        pct_text[2 as usize] = 48 as u8
+        n = 3
+    } else {
+        if bat_pct >= 10 {
+            pct_text[0 as usize] = (48 + bat_pct / 10) as u8
+            n = 1
+        }
+        pct_text[(n) as usize] = (48 + bat_pct % 10) as u8
+        n = n + 1
+    }
+    pct_text[(n) as usize] = 37 as u8
+    pct_text[(n + 1) as usize] = 0 as u8
+}
+
+fn battery_glyph() -> u64 {
+    let st: u64 = traypower.state(bat_have, bat_pct, bat_chg, bat_ac)
+    if st == traypower.BV_PLUGGED {
+        return icons.BATTERY_PLUG
+    }
+    if bat_chg != 0 {
+        return icons.BATTERY_CHARGING
+    }
+    if bat_pct >= 67 {
+        return icons.BATTERY_FULL
+    }
+    if bat_pct >= 34 {
+        return icons.BATTERY_MEDIUM
+    }
+    if bat_pct >= 10 {
+        return icons.BATTERY_LOW
+    }
+    return icons.BATTERY_EMPTY
+}
+
+fn ink_bgr(ink: u64) -> u64 {
+    return 0xFF000000 | ((ink & 255) << 16) | (ink & 65280) | ((ink >> 16) & 255)
+}
+
+fn paint_battery(x: u64, y: u64, w: u64, h: u64) {
+    if bat_have == 0 {
+        return
+    }
+    let ink: u64 = signin.glass_chip(x, y, w, h, 0, false)
+    let gs: u64 = fuiscene.sp(GLYPH_PT)
+    let gx: u64 = x + fuiscene.sp(GLYPH_PAD_PT)
+    fuiscene.cv_glyph(battery_glyph(), gx, y + (h - gs) / 2, gs, ink)
+    format_percent()
+    let tx: u64 = gx + gs + fuiscene.sp(TEXT_GAP_PT)
+    fuiscene.cv_text_rgb(tx, y + (h + fuiscene.sp(TEXT_PT)) / 2 - fuiscene.sp(3), x + w - tx,
+        (&pct_text[0 as usize]) as u64, fuiscene.sp(TEXT_PT), false, ink)
+}
+
+fn halved(rgb: u64) -> u64 {
+    return (rgb & 0xFEFEFE) >> 1
+}
+
+fn paint_net(x: u64, y: u64, w: u64, h: u64) {
+    let cls: u64 = symbols.class_of(net_state, net_kind)
+    if !symbols.is_bars(cls) {
+        signin.glass_glyph(symbols.glyph_of(cls), x, y, w, h, 0, false)
+        return
+    }
+    let ink: u64 = signin.glass_chip(x, y, w, h, 0, false)
+    let s: u64 = fuiscene.sp(GLYPH_PT)
+    symbols.paint_bars(fuiscene.cv_round_rgb, x + (w - s) / 2, y + (h - s) / 2, s, net_level, ink, halved(ink))
+}
