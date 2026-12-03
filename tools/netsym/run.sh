@@ -11,12 +11,13 @@ export FIRNLIB="$ROOT/lib"
 OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
-export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
+export DESIGNBUILD="$OUT/build"
+export OSUM_TESTBED=on
 TRAY_HALT=240
 LOCK_HALT=200
 LOCK_SETTLE=40
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
-ADAPTER_WORDS="iwlfhtest iwlfhbind"
+ADAPTER_WORDS="iwlfhtest iwlfhbind nic wlanfirst wlanforce wfnoguard"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $1"; }

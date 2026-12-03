@@ -14,6 +14,7 @@ LOCK_BRIGHT_LUMA = 200
 LOCK_MIN_EXTRA_BRIGHT = 150
 EXPECTED_PERCENT = 50
 TRAY_LINE = re.compile(r"taskbar: icon field=net bars=(\d) x=(\d+) y=(\d+) px=(\d+)")
+GEOM_LINE = re.compile(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+)")
 LOCK_LINE = re.compile(r"lock: status bat=(\d) pct=(\d+) chg=(\d) net=(\d+) kind=(\d+) level=(\d)")
 
 
@@ -35,29 +36,40 @@ def bar_runs(image, x, y, size):
     for column in range(x - 1, x + size + 1):
         ink = [pixels[column, j] for j in range(y, y + size) if distance(pixels[column, j], background) > INK_DISTANCE]
         if ink and current is None:
-            current = {"height": len(ink), "colour": Counter(ink).most_common(1)[0][0]}
+            current = {"height": len(ink), "columns": [ink]}
         elif ink:
             current["height"] = max(current["height"], len(ink))
+            current["columns"].append(ink)
         elif current is not None:
-            runs.append(current)
+            runs.append(close_run(current, background))
             current = None
     if current is not None:
-        runs.append(current)
+        runs.append(close_run(current, background))
     return runs
 
 
+def close_run(run, background):
+    middle = run["columns"][len(run["columns"]) // 2]
+    return {"height": run["height"], "colour": max(middle, key=lambda pixel: distance(pixel, background))}
+
+
 def check_tray(shot, serial_path):
-    matches = TRAY_LINE.findall(read_serial(serial_path))
+    text = read_serial(serial_path)
+    matches = TRAY_LINE.findall(text)
     if not matches:
         print("no WLAN bars line on the serial port")
         return False
     bars, x, y, size = (int(v) for v in matches[-1])
+    geometry = GEOM_LINE.findall(text)
+    if geometry:
+        x += int(geometry[-1][0])
+        y += int(geometry[-1][1])
     runs = bar_runs(Image.open(shot).convert("RGB"), x, y, size)
     heights = [r["height"] for r in runs]
     rising = len(runs) == BAR_COUNT and all(a < b for a, b in zip(heights, heights[1:]))
     colours = {r["colour"] for r in runs}
     shaded = (0 < bars < BAR_COUNT) == (len(colours) > 1)
-    print("tray bars=%d runs=%d heights=%s shaded=%s" % (bars, len(runs), heights, shaded))
+    print("tray bars=%d runs=%d heights=%s colours=%s shaded=%s" % (bars, len(runs), heights, [r["colour"] for r in runs], shaded))
     return rising and shaded
 
 
