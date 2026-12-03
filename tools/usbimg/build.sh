@@ -102,6 +102,8 @@ if [ "$IMAGE_PROFILE" = public ]; then
         || fehler "JARVIS_CONF gehoert nicht in das oeffentliche Abbild"
     [ -z "${JARVIS_DEVICE_KEY:-}" ] \
         || fehler "JARVIS_DEVICE_KEY gehoert nicht in das oeffentliche Abbild"
+    [ -z "${JARVIS_ENROLL_TOKEN:-}" ] \
+        || fehler "JARVIS_ENROLL_TOKEN does not belong in the public image"
     [ -z "${PW_JUSTIN:-}" ] \
         || fehler "PW_JUSTIN gehoert nicht in das oeffentliche Abbild"
     KONTO=${LIVE_USER:-live}
@@ -901,6 +903,11 @@ if [ -n "${JARVIS_DEVICE_KEY:-}" ]; then
     [ -s "$JARVIS_DEVICE_KEY" ] || fehler "JARVIS_DEVICE_KEY=$JARVIS_DEVICE_KEY fehlt"
     ARGS+=("/etc/jarvis/device.key=$JARVIS_DEVICE_KEY@600")
     sagen "device.key  vorab gekoppelt ($(cut -c1-8 "${JARVIS_DEVICE_KEY%.key}.pub" 2>/dev/null)...)"
+fi
+if [ -n "${JARVIS_ENROLL_TOKEN:-}" ]; then
+    [ -s "$JARVIS_ENROLL_TOKEN" ] || fehler "JARVIS_ENROLL_TOKEN=$JARVIS_ENROLL_TOKEN missing"
+    ARGS+=("/etc/jarvis/enroll.token=$JARVIS_ENROLL_TOKEN@600")
+    sagen "enroll.token  devices enroll themselves with a fresh key"
 fi
 ARGS+=("/system/SCHLUESSELGEN=$OUT/SCHLUESSELGEN")
 ARGS+=("/system/FASSUNG=$OUT/FASSUNG")
