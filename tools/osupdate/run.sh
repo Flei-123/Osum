@@ -348,7 +348,12 @@ for b in 2 3 4; do
     else
         hat "$OUT/p$b.txt" "ab: gen=" "boot $((b-1)) of the trial kernel reached ab_boot"
     fi
-    gleich "boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/p$b.txt")" "$NEW"
+    # osboot's try counter allows two tries of slot B: the third boot already starts slot A
+    if [ "$b" = 4 ]; then
+        gleich "boot $((b-1)) is back on the OLD kernel" "$(commit_of "$OUT/p$b.txt")" "$OLD"
+    else
+        gleich "boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/p$b.txt")" "$NEW"
+    fi
     hatnicht "$OUT/p$b.txt" "glogin: ready" "boot $((b-1)) never reached the desktop (fault)"
 done
 hat "$OUT/p4.txt" "ab: TRIAL failed" "third attempt: trial declared failed"

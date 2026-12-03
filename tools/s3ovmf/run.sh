@@ -108,7 +108,7 @@ num "APIC: lines saved" "$(val "$L" 's3: apic' lines)" ge 1
 num "APIC: wrong afterwards" "$(val "$L" 's3: apic' wrong-after)" eq 0
 num "PCI: devices saved" "$(val "$L" 's3: pci' devices)" ge 1
 num "PCI: wrong afterwards" "$(val "$L" 's3: pci' wrong-after)" eq 0
-SV=$(val "$L" 's3: sci' vor); SN=$(val "$L" 's3: sci' nach)
+SV=$(val "$L" 's3: sci' before); SN=$(val "$L" 's3: sci' after)
 if [ -n "$SV" ] && [ "$SV" = "$SN" ]; then ok "ACPI mode (SCI_EN) as before: $SN"; else bad "SCI_EN before=$SV after=$SN"; fi
 num "RAM: pattern equal" "$(val "$L" 's3: memory' same)" eq 1
 

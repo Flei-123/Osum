@@ -12,8 +12,8 @@
 # EVERY system reset -- and an S3 wake-up IS a system reset. The first
 # measurement (24.09.2026) found the page tables in .bss zeroed after the
 # wake-up and the blob faulting at 0x8078 right after CR0.PG. No real
-# firmware does that; Limine on a small disk does not either. So the
-# runner builds a 48 MiB disk with Limine (BIOS) and the kernel on it.
+# firmware does that; the osboot BIOS stage on a small disk does not either. So the
+# runner builds a 48 MiB disk with osboot (BIOS) and the kernel on it.
 #
 # SECTIONS:
 #   1. build: the kernel, and no LOAD segment below 1 MiB (the second trap:
@@ -39,7 +39,6 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
 
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 
@@ -48,24 +47,22 @@ trap 'rm -rf "$TMPD"' EXIT
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy socat readelf; do
     command -v "$w" >/dev/null 2>&1 || { echo "S3: skipped, $w missing"; exit 0; }
 done
-[ -x "$LIMINE/limine" ] && [ -f "$LIMINE/limine-bios.sys" ] \
-    || { echo "S3: skipped, Limine missing ($LIMINE)"; exit 0; }
+bash tools/bootloader/build-bios.sh "$TMPD/bios" > "$TMPD/bios-build.txt" 2>&1 || { tail -5 "$TMPD/bios-build.txt"; echo "osboot BIOS build failed"; exit 1; }
 
 # ------------------------------------------------------------ helpers
 mkimg() { # kernel img cmdline
     local t="$TMPD/esp.img"
-    printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    cmdline: %s\n' "$3" > "$TMPD/limine.conf"
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\ncmdline %s\n' "$3" > "$TMPD/osboot.cfg"
     rm -f "$2" "$t"
     dd if=/dev/zero of="$2" bs=1M count=0 seek=48 status=none
     sgdisk --clear --new=1:2048:+40M --typecode=1:EF00 "$2" >/dev/null 2>&1 || return 1
     dd if=/dev/zero of="$t" bs=1M count=40 status=none
     mkfs.vfat -F 32 "$t" >/dev/null 2>&1 || return 1
-    mcopy -i "$t" "$LIMINE/limine-bios.sys" ::/limine-bios.sys || return 1
-    mcopy -i "$t" "$TMPD/limine.conf" ::/limine.conf || return 1
+    mcopy -i "$t" "$TMPD/osboot.cfg" ::/osboot.cfg || return 1
     mcopy -i "$t" "$1" ::/osum.mb || return 1
     dd if="$t" of="$2" bs=512 seek=2048 conv=notrunc status=none
     rm -f "$t"
-    "$LIMINE/limine" bios-install "$2" >/dev/null 2>&1
+    python3 tools/bootloader/biosinstall.py "$2" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
 }
 
 # lauf img log cycles wake(1|0) -- sets RC, STATUS1, STATUS2, AFTER
@@ -122,7 +119,7 @@ done
 mkimg "$TMPD/k" "$TMPD/sched.img" "s3 nokbd noproc nofs noring3" && n=$((n+1))
 mkimg "$TMPD/k" "$TMPD/gfx.img" "gfx s3 nokbd nosched noproc nofs noring3" && n=$((n+1))
 mkimg "$TMPD/k" "$TMPD/nobild.img" "gfx s3nobild nokbd nosched noproc nofs noring3" && n=$((n+1))
-num "Platten mit Limine (BIOS) und dem Kern" "$n" eq 6
+num "disks with osboot (BIOS) and the kernel" "$n" eq 6
 
 # ------------------------------------------------------------ 2. one cycle
 echo "== 2. one cycle: sleep, get woken, everything back =="
@@ -139,7 +136,7 @@ num "APIC: danach abweichend" "$(val "$L" 's3: apic' wrong-after)" eq 0
 num "PCI: gesicherte Geraete" "$(val "$L" 's3: pci' devices)" ge 1
 num "PCI: Register, die der Schlaf geloescht hatte" "$(val "$L" 's3: pci' lost)" ge 1
 num "PCI: danach abweichend" "$(val "$L" 's3: pci' wrong-after)" eq 0
-SV=$(val "$L" 's3: sci' vor); SN=$(val "$L" 's3: sci' nach)
+SV=$(val "$L" 's3: sci' before); SN=$(val "$L" 's3: sci' after)
 if [ -n "$SV" ] && [ "$SV" = "$SN" ]; then ok "ACPI-Modus (SCI_EN) wie vorher: $SN"
 else bad "SCI_EN before=$SV after=$SN"; fi
 num "Arbeitsspeicher: Muster gleich" "$(val "$L" 's3: memory' same)" eq 1
@@ -209,18 +206,17 @@ if OUT="$INST" PROGS="sh echo sync standby" APPS="" \
     ok "Wurzelabbild mit /bin/standby gebaut"
     CRC=$(cat "$INST/quelle.crc")
     T="$TMPD/r-esp.img"
-    printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    module_path: boot():/quelle.img\n    cmdline: osum vfs modfs modcrc=%s nokbd nosched noproc nofs noring3 script=standby;echo nachher;exit\n' "$CRC" > "$TMPD/limine.conf"
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\nmodule /quelle.img\ncmdline osum vfs modfs modcrc=%s nokbd nosched noproc nofs noring3 script=standby;echo nachher;exit\n' "$CRC" > "$TMPD/osboot.cfg"
     dd if=/dev/zero of="$TMPD/r.img" bs=1M count=0 seek=64 status=none
     sgdisk --clear --new=1:2048:+56M --typecode=1:EF00 "$TMPD/r.img" >/dev/null 2>&1
     dd if=/dev/zero of="$T" bs=1M count=56 status=none
     mkfs.vfat -F 32 "$T" >/dev/null 2>&1
-    mcopy -i "$T" "$LIMINE/limine-bios.sys" ::/limine-bios.sys
-    mcopy -i "$T" "$TMPD/limine.conf" ::/limine.conf
+    mcopy -i "$T" "$TMPD/osboot.cfg" ::/osboot.cfg
     mcopy -i "$T" "$INST/k.mb" ::/osum.mb
     mcopy -i "$T" "$INST/quelle.img" ::/quelle.img
     dd if="$T" of="$TMPD/r.img" bs=512 seek=2048 conv=notrunc status=none
     rm -f "$T"
-    "$LIMINE/limine" bios-install "$TMPD/r.img" >/dev/null 2>&1
+    python3 tools/bootloader/biosinstall.py "$TMPD/r.img" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
     L="$TMPD/l-ring3.txt"
     rm -f "$L"
     sock="$TMPD/mon.r3"
@@ -265,18 +261,17 @@ if ALLTAGBUILD="$B8/bd" bash tools/alltag/build.sh "$B8/o" desk=no accel=kvm sho
     CRC8=$(python3 -c "import zlib,sys;print('0x%08x' % (zlib.crc32(open(sys.argv[1],'rb').read()) & 0xffffffff))" "$B8/o/disk.img")
     lauf8() { # name smp
         local name=$1 smp=$2 t="$TMPD/e8.img" sock="$TMPD/mon.8$2"
-        printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    module_path: boot():/quelle.img\n    cmdline: osum vfs modfs modcrc=%s gfx wm wig wmhold wighalt=120 nokbd nosched noproc nofs wigapp=/bin/standby,--wish\n' "$CRC8" > "$TMPD/limine.conf"
+        printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\nmodule /quelle.img\ncmdline osum vfs modfs modcrc=%s gfx wm wig wmhold wighalt=120 nokbd nosched noproc nofs wigapp=/bin/standby,--wish\n' "$CRC8" > "$TMPD/osboot.cfg"
         dd if=/dev/zero of="$TMPD/r8.img" bs=1M count=0 seek=80 status=none
         sgdisk --clear --new=1:2048:+72M --typecode=1:EF00 "$TMPD/r8.img" >/dev/null 2>&1
         dd if=/dev/zero of="$t" bs=1M count=72 status=none
         mkfs.vfat -F 32 "$t" >/dev/null 2>&1
-        mcopy -i "$t" "$LIMINE/limine-bios.sys" ::/limine-bios.sys
-        mcopy -i "$t" "$TMPD/limine.conf" ::/limine.conf
+        mcopy -i "$t" "$TMPD/osboot.cfg" ::/osboot.cfg
         mcopy -i "$t" "$B8/bd/k0.mb" ::/osum.mb
         mcopy -i "$t" "$B8/o/disk.img" ::/quelle.img
         dd if="$t" of="$TMPD/r8.img" bs=512 seek=2048 conv=notrunc status=none
         rm -f "$t"
-        "$LIMINE/limine" bios-install "$TMPD/r8.img" >/dev/null 2>&1
+        python3 tools/bootloader/biosinstall.py "$TMPD/r8.img" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
         L8="$TMPD/l-$name.txt"; rm -f "$L8"
         timeout 150 $QEMU_X86 -m 512 -smp "$smp" -drive "file=$TMPD/r8.img,format=raw,if=ide,index=0" \
             -serial "file:$L8" -display none -no-reboot -vga std \
@@ -319,18 +314,17 @@ if ALLTAGBUILD="$B8/bd" bash tools/alltag/build.sh "$B8/o" desk=no accel=kvm sho
     done
     lauf9() { # name smp keys(1|0)
         local name=$1 smp=$2 keys=$3 t="$TMPD/e9.img" sock="$TMPD/mon.9$2"
-        printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    module_path: boot():/quelle.img\n    cmdline: osum vfs modfs modcrc=%s gfx wm wig wmhold wighalt=120 nosched noproc nofs\n' "$CRC8" > "$TMPD/limine.conf"
+        printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\nmodule /quelle.img\ncmdline osum vfs modfs modcrc=%s gfx wm wig wmhold wighalt=120 nosched noproc nofs\n' "$CRC8" > "$TMPD/osboot.cfg"
         dd if=/dev/zero of="$TMPD/r9.img" bs=1M count=0 seek=80 status=none
         sgdisk --clear --new=1:2048:+72M --typecode=1:EF00 "$TMPD/r9.img" >/dev/null 2>&1
         dd if=/dev/zero of="$t" bs=1M count=72 status=none
         mkfs.vfat -F 32 "$t" >/dev/null 2>&1
-        mcopy -i "$t" "$LIMINE/limine-bios.sys" ::/limine-bios.sys
-        mcopy -i "$t" "$TMPD/limine.conf" ::/limine.conf
+        mcopy -i "$t" "$TMPD/osboot.cfg" ::/osboot.cfg
         mcopy -i "$t" "$B8/bd/k0.mb" ::/osum.mb
         mcopy -i "$t" "$B8/o/disk.img" ::/quelle.img
         dd if="$t" of="$TMPD/r9.img" bs=512 seek=2048 conv=notrunc status=none
         rm -f "$t"
-        "$LIMINE/limine" bios-install "$TMPD/r9.img" >/dev/null 2>&1
+        python3 tools/bootloader/biosinstall.py "$TMPD/r9.img" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
         L9="$TMPD/l9-$name.txt"; rm -f "$L9"
         timeout 150 $QEMU_X86 -m 512 -smp "$smp" -drive "file=$TMPD/r9.img,format=raw,if=ide,index=0" \
             -serial "file:$L9" -display none -no-reboot -vga std \

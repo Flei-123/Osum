@@ -36,37 +36,47 @@ hatnicht() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' present but must not be" 
 
 ESP="$OUT/ziel.img@@1048576"
 esp_conf() { mcopy -i "$ESP" ::/osboot.cfg - 2>/dev/null; }
-esp_put()  {
-    mcopy -o -i "$ESP" "$1" ::/limine.conf
-    python3 tools/bootloader/mkcfg.py "$1" "$1.cfg" --timeout 0 > /dev/null
-    grep -q '^default_entry:' "$1" || sed -i '/^default /d' "$1.cfg"
-    mcopy -o -i "$ESP" "$1.cfg" ::/osboot.cfg
-}
+esp_put()  { mcopy -o -i "$ESP" "$1" ::/osboot.cfg; }
 
-# the ESP config of a run: MODE two = `default_entry: 2` and two entries (slot A, slot B),
-# MODE none = one entry and no default_entry line. The script rides in the command line of
+# the ESP config of a run: MODE two = `default 2` and two entries (slot A, slot B),
+# MODE none = one entry and no default line. The script rides in the command line of
 # every entry (`initsh script=...`), so whichever slot the loader picks runs it.
 conf_write() { # file script mode
     local cl="osum vfs nokbd nosched noproc nofs noring3 initsh script=$2"
     {
-        echo "timeout: 0"
-        [ "$3" = two ] && echo "default_entry: 2"
-        echo "verbose: yes"
+        echo "timeout 0"
+        [ "$3" = two ] && echo "default 2"
         echo
-        echo "/${BRAND_PRODUCT} A"
-        echo "    protocol: multiboot1"
-        echo "    path: boot():/osum.mb"
-        echo "    cmdline: $cl"
+        echo "entry ${BRAND_PRODUCT} A"
+        echo "kernel /osum.mb"
+        echo "cmdline $cl"
         if [ "$3" = two ]; then
             echo
-            echo "/${BRAND_PRODUCT} B"
-            echo "    protocol: multiboot1"
-            echo "    path: boot():/osum.mb"
-            echo "    cmdline: $cl"
+            echo "entry ${BRAND_PRODUCT} B"
+            echo "kernel /osum.mb"
+            echo "cmdline $cl"
         fi
     } > "$1"
 }
-# boot the installed disk through OVMF + Limine with that ESP config (oneshot.sh must not rewrite it)
+
+# input of the migration case only: the pre-osboot.cfg menu format
+legacy_conf_write() { # file script
+    local cl="osum vfs nokbd nosched noproc nofs noring3 initsh script=$2"
+    {
+        echo "timeout: 0"
+        echo "default_entry: 2"
+        echo "verbose: yes"
+        echo
+        for slot in A B; do
+            echo "/${BRAND_PRODUCT} $slot"
+            echo "    protocol: multiboot1"
+            echo "    path: boot():/osum.mb"
+            echo "    cmdline: $cl"
+            [ "$slot" = A ] && echo
+        done
+    } > "$1"
+}
+# boot the installed disk through OVMF + osboot with that ESP config (oneshot.sh must not rewrite it)
 lauf() { # name script mode
     conf_write "$OUT/$1.conf" "$2" "$3"
     esp_put "$OUT/$1.conf" || { echo "mcopy failed" >&2; return 1; }
@@ -150,7 +160,7 @@ hat "$OUT/g2.txt" "ab: TRIAL not writable" "without any current file the rollbac
 
 echo
 echo "== 9. migration: an ESP that only has limine.conf gets its osboot.cfg =="
-conf_write "$OUT/m1.conf" "ota system esp;exit" two
+legacy_conf_write "$OUT/m1.conf" "ota system esp;exit"
 printf 'menu hidden\nkeywait 300\nlimine first\n' > "$OUT/m1.hdr"
 mcopy -o -i "$ESP" "$OUT/m1.conf" ::/limine.conf && mcopy -o -i "$ESP" "$OUT/m1.hdr" ::/osboot.cfg
 ESP_KEEP=1 OUT="$OUT" bash tools/install/oneshot.sh m1 platte "ota system esp;exit" 600 > /dev/null 2>&1

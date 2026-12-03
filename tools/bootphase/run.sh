@@ -15,8 +15,8 @@ osb_prepare "$D" || { echo "bootphase: prepare failed"; exit 1; }
 
 run_case() {
     local name=$1 extra=$2 expect=$3
-    sed "s/^\(    cmdline: .*\)$/\1$extra/" "$D/limine.conf" > "$D/$name.limine"
-    python3 tools/bootloader/mkcfg.py "$D/$name.limine" "$D/$name.cfg" --timeout 0 --logo /osboot.logo > /dev/null
+    sed "s/^\(cmdline .*\)$/\1$extra/" "$D/stick.cfg" > "$D/$name.src"
+    python3 tools/bootloader/mkcfg.py "$D/$name.src" "$D/$name.cfg" --timeout 0 --logo /osboot.logo > /dev/null
     osb_with_cfg "$D" "$name" "$D/$name.cfg"
     OSB_QEMU_EXTRA="-device VGA,edid=on,xres=1280,yres=800,vgamem_mb=32" osb_start "$D" "$name" "$D/$name.base" q35 ehci
     if ! osb_wait_text "$D" "$name" "^fb: nat=" 150; then
@@ -43,7 +43,7 @@ run_case() {
 run_case on " bootphase" on
 run_case off "" off
 for variant in "boot phases on screen" "screen log, no splash" "one USB controller" "no fast boot" "cores spinning" "USB controllers off"; do
-    grep -q "^/.* (diagnose: $variant)" "$D/limine.conf" && ok "menu entry: $variant" || bad "menu entry missing: $variant"
+    grep -q "^entry .* (diagnose: $variant)" "$D/stick.cfg" && ok "menu entry: $variant" || bad "menu entry missing: $variant"
 done
 echo "bootphase: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]

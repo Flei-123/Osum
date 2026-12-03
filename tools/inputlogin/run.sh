@@ -28,16 +28,9 @@ boot() { # boot <img> <name> <qemu args...>  -> $TMPD/<name>.serial, prints RESU
     local d="$TMPD/$name"; mkdir -p "$d"
     cp "$img" "$d/s.img"
     local off=$((2048*512))
-    mcopy -o -i "$d/s.img@@$off" ::/limine.conf "$d/l.orig" || return 1
-    python3 - "$d/l.orig" "$d/l.conf" <<'PY'
-import sys
-L=open(sys.argv[1]).read().splitlines()
-st=[i for i,l in enumerate(L) if l.startswith('/') and not l.startswith('//')][0]
-en=next((j for j in range(st+1,len(L)) if L[j].startswith('/')),len(L))
-open(sys.argv[2],'w').write('timeout: 0\ndefault_entry: 1\n\n'+'\n'.join(L[st:en])+'\n')
-PY
-    mcopy -o -i "$d/s.img@@$off" "$d/l.conf" ::/limine.conf
-    mcopy -o -i "$d/s.img@@$off" "$d/l.conf" ::/boot/limine.conf
+    mcopy -o -i "$d/s.img@@$off" ::/osboot.cfg "$d/l.orig" || return 1
+    python3 -I tools/usbimg/oneentry.py "$d/l.orig" "$d/l.conf" "" || return 1
+    mcopy -o -i "$d/s.img@@$off" "$d/l.conf" ::/osboot.cfg
     qemu-system-x86_64 -m 2048 -drive file="$d/s.img",format=raw,if=none,id=stick -device ide-hd,drive=stick \
         -nic user,model=e1000 -serial file:"$TMPD/$name.serial" -display none -no-reboot \
         -monitor unix:"$d/mon",server,nowait "$@" &

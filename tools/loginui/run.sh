@@ -105,9 +105,9 @@ boot() { # boot <name> <xhci|ps2>
     rm -rf "$D"; mkdir -p "$D"
     cp -f "$IMG" "$D/stick.img"
     local off=$((2048 * 512))
-    mcopy -o -i "$D/stick.img@@$off" ::/limine.conf "$D/l.conf" || return 1
-    sed -i 's/^timeout: .*/timeout: 1/' "$D/l.conf"
-    mcopy -o -i "$D/stick.img@@$off" "$D/l.conf" ::/limine.conf
+    mcopy -o -i "$D/stick.img@@$off" ::/osboot.cfg "$D/l.conf" || return 1
+    sed -i 's/^timeout .*/timeout 1/' "$D/l.conf"
+    mcopy -o -i "$D/stick.img@@$off" "$D/l.conf" ::/osboot.cfg
     local IN=()
     if [ "$mode" = xhci ]; then
         IN=(-device usb-kbd,bus=xhci.0 -device usb-mouse,bus=xhci.0)

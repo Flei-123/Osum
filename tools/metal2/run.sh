@@ -48,7 +48,7 @@ fi
 echo "== 1. bauen =="
 if [ -z "$KERN" ]; then
     if bash tools/usbimg/build.sh "$TMPD/bau" > "$TMPD/build.txt" 2>&1; then
-        ok "tools/usbimg/build.sh runs through (kernel, root, limine.conf)"
+        ok "tools/usbimg/build.sh runs through (kernel, root, osboot.cfg)"
     else
         bad "das Abbild cannot be built"
         tail -20 "$TMPD/build.txt"
@@ -57,14 +57,14 @@ if [ -z "$KERN" ]; then
     fi
     KERN="$TMPD/bau/osum.mb"
     ROOT="$TMPD/bau/root.img"
-    L=$(grep -E '^/' "$TMPD/bau/limine.conf" | sed 's|^/*||' \
+    L=$(grep -E '^entry ' "$TMPD/bau/osboot.cfg" | sed 's|^entry ||' \
         | awk '{ if (length($0) > m) m = length($0) } END { print m }')
     if [ "${L:-99}" -le 60 ]; then
-        ok "limine.conf: laengster Menueeintrag $L Zeichen (<= 60)"
+        ok "osboot.cfg: laengster Menueeintrag $L Zeichen (<= 60)"
     else
-        bad "limine.conf: laengster Menueeintrag $L Zeichen (> 60)"
+        bad "osboot.cfg: laengster Menueeintrag $L Zeichen (> 60)"
     fi
-    grep -E '^/' "$TMPD/bau/limine.conf" | sed 's|^/*||' | sed 's/^/       /'
+    grep -E '^entry ' "$TMPD/bau/osboot.cfg" | sed 's|^entry ||' | sed 's/^/       /'
 else
     ok "kernel and root handed over: $KERN, $ROOT"
 fi
