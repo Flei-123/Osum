@@ -59,6 +59,8 @@ case5() {
     boot spare "$STICK_IMG" gone
     mounted && ok "desktop system came up" || bad "no root"
     saw 'using the RAM copy' && ok "RAM copy path logged" || bad "RAM copy path missing"
+    # The notice (with the stick diagnosis) holds the screen ~15 s in a loop that never schedules; it must stay under the 20 s soft-lockup limit.
+    saw 'soft lockup on cpu' && bad "notice hold trips the soft-lockup detector" || ok "notice hold stays below the soft-lockup limit"
     stop case5
 }
 
