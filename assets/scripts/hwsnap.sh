@@ -33,7 +33,7 @@ echo "[GPU]"; grep "class=03" /tmp/hwsnap.pci
 echo "[AUDIO]"; grep "class=040" /tmp/hwsnap.pci
 echo "[BT/USB-ids]"; grep "class=0d11" /tmp/hwsnap.pci
 echo "[SAM/BAT/LID]"
-grep -E "^input: sam|^sam\.(state|fw|cand|uart\.(mode|ids|bdf|step|cf8|ecam|bar|clk|msr|rx|tx|err))|^sam\.bat\.(has|upd|fail|rem|full|ac)|^present=|acpiev: lid|^lid" $OUT | sort -u | head -28
+grep -E "^input: sam|^sam state|^sam\.(sum|acpi|state|fw|cand|uart\.(mode|ids|bdf|step|cf8|ecam|bar|clk|msr|rx|tx|err))|^sam\.bat\.(has|upd|fail|rem|full|ac)|^present=|acpiev: lid|^lid" $OUT | sort -u | head -28
 echo "[HID/USB]"
 grep -E "^hid keys|^hid mouse|^usbdev|^drv " $OUT | sort -u | head -12
 for k in controller usbsum i2c_ctrls "inputdevs: amd" "inputdevs: ctrl" "inputdevs: dev" "inputdevs: cand" "i2chid: aml" "ps2 present" "i2c present" scix AMD PNP0C50 ACPI0C50 MSFT0001 ELAN SYNA "idle: awake" ; do

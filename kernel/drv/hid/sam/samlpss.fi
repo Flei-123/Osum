@@ -5,10 +5,11 @@ import bus.pci
 import bus.ecam
 import libc.regio
 import arch.x86_64.apic
+import drv.hid.sam.samacpi
 
 export {
-    STEP_NONE, STEP_NOFUNC, STEP_NOBAR, STEP_NOMAP, STEP_PCI, STEP_ECAM,
-    locate, step, cf8_id, ecam_id, bar_phys, ids, bdf
+    STEP_NONE, STEP_NOFUNC, STEP_NOBAR, STEP_NOMAP, STEP_PCI, STEP_ECAM, STEP_ACPI,
+    locate, step, cf8_id, ecam_id, acpi_id, bar_phys, ids, bdf
 }
 
 const STEP_NONE: u64 = 0
@@ -17,6 +18,7 @@ const STEP_NOBAR: u64 = 2
 const STEP_NOMAP: u64 = 3
 const STEP_PCI: u64 = 4
 const STEP_ECAM: u64 = 5
+const STEP_ACPI: u64 = 6
 
 const UART_BDF: u64 = 0x00F0
 const INTEL_VENDOR: u64 = 0x8086
@@ -25,6 +27,7 @@ const CFG_ID: u64 = 0x00
 const CFG_COMMAND: u64 = 0x04
 const CFG_BAR0: u64 = 0x10
 const CFG_BAR0_HI: u64 = 0x14
+const CFG_PM_STATE: u64 = 0x84
 const CMD_MEM_MASTER: u64 = 0x6
 const BAR_IO: u64 = 0x1
 const BAR_TYPE_MASK: u64 = 0x6
@@ -40,8 +43,10 @@ const L_STEP: u64 = 0
 const L_CF8: u64 = 1
 const L_ECAM: u64 = 2
 const L_BAR: u64 = 3
+const L_ACPI: u64 = 4
+const L_VIA: u64 = 5
 
-static mut lp: [u64; 4] = [0 as u64; 4]
+static mut lp: [u64; 6] = [0 as u64; 6]
 
 fn step() -> u64 {
     return lp[L_STEP as usize]
@@ -55,6 +60,10 @@ fn ecam_id() -> u64 {
     return lp[L_ECAM as usize]
 }
 
+fn acpi_id() -> u64 {
+    return lp[L_ACPI as usize]
+}
+
 fn bar_phys() -> u64 {
     return lp[L_BAR as usize]
 }
@@ -63,9 +72,19 @@ fn bdf() -> u64 {
     return UART_BDF
 }
 
+fn seen_id() -> u64 {
+    if intel(lp[L_CF8 as usize]) {
+        return lp[L_CF8 as usize]
+    }
+    if intel(lp[L_ECAM as usize]) {
+        return lp[L_ECAM as usize]
+    }
+    return lp[L_ACPI as usize]
+}
+
 fn ids() -> u64 {
-    let id: u64 = lp[L_CF8 as usize]
-    if (id & 0xFFFF) != INTEL_VENDOR {
+    let id: u64 = seen_id()
+    if !intel(id) {
         return 0
     }
     return (INTEL_VENDOR << 16) | (id >> 16)
@@ -120,25 +139,60 @@ fn fail(code: u64) -> u64 {
     return 0
 }
 
-fn locate(state: u64) -> u64 {
+fn try_cf8(state: u64) -> u64 {
     lp[L_CF8 as usize] = pci.cfg_read32(UART_BDF, CFG_ID)
-    lp[L_ECAM as usize] = ecam.read32(UART_BDF, CFG_ID)
-    lp[L_BAR as usize] = 0
-    var via: u64 = STEP_NONE
-    var phys: u64 = 0
-    if intel(lp[L_CF8 as usize]) {
-        via = STEP_PCI
-        power_cf8()
-        phys = bar_via_cf8(state)
-    } else if intel(lp[L_ECAM as usize]) {
-        via = STEP_ECAM
-        power_ecam()
-        phys = bar_via_ecam()
+    if !intel(lp[L_CF8 as usize]) {
+        return 0
     }
-    if via == STEP_NONE {
-        return fail(STEP_NOFUNC)
+    lp[L_VIA as usize] = STEP_PCI
+    power_cf8()
+    return bar_via_cf8(state)
+}
+
+fn try_ecam() -> u64 {
+    lp[L_ECAM as usize] = ecam.read32(UART_BDF, CFG_ID)
+    if !intel(lp[L_ECAM as usize]) {
+        return 0
+    }
+    lp[L_VIA as usize] = STEP_ECAM
+    power_ecam()
+    return bar_via_ecam()
+}
+
+fn try_acpi(state: u64) -> u64 {
+    let phys: u64 = samacpi.cfg_addr()
+    if phys == 0 {
+        return 0
+    }
+    let cfg: u64 = apic.map_device(state, phys)
+    if cfg == 0 {
+        return 0
+    }
+    lp[L_ACPI as usize] = regio.read32(cfg + CFG_ID)
+    if !intel(lp[L_ACPI as usize]) {
+        return 0
+    }
+    lp[L_VIA as usize] = STEP_ACPI
+    regio.write8(cfg + CFG_PM_STATE, 0)
+    regio.write32(cfg + CFG_COMMAND, regio.read32(cfg + CFG_COMMAND) | CMD_MEM_MASTER)
+    return bar_from_words(regio.read32(cfg + CFG_BAR0), regio.read32(cfg + CFG_BAR0_HI))
+}
+
+fn locate(state: u64) -> u64 {
+    lp[L_STEP as usize] = STEP_NONE
+    lp[L_VIA as usize] = STEP_NONE
+    lp[L_ACPI as usize] = 0
+    var phys: u64 = try_cf8(state)
+    if phys == 0 {
+        phys = try_ecam()
+    }
+    if phys == 0 {
+        phys = try_acpi(state)
     }
     lp[L_BAR as usize] = phys
+    if lp[L_VIA as usize] == STEP_NONE {
+        return fail(STEP_NOFUNC)
+    }
     if phys == 0 {
         return fail(STEP_NOBAR)
     }
@@ -147,6 +201,6 @@ fn locate(state: u64) -> u64 {
         return fail(STEP_NOMAP)
     }
     init_private(mm, phys)
-    lp[L_STEP as usize] = via
+    lp[L_STEP as usize] = lp[L_VIA as usize]
     return mm
 }

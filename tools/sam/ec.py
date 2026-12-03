@@ -14,6 +14,7 @@ EVENT_WINDOW_S = 90.0
 IID_KEYBOARD = 1
 IID_TOUCHPAD = 3
 TC_BAT = 2
+CID_DISPLAY_ON = 0x16
 BAT_DESIGN = 50000
 BAT_FULL = 40000
 BAT_REMAIN = 30000
@@ -56,6 +57,7 @@ class Ec:
         self.mode = mode
         self.seq = 0
         self.enabled = set()
+        self.display_on = False
         self.last_event = 0.0
         self.started = None
         self.counter = 0
@@ -103,6 +105,9 @@ class Ec:
         data = payload[8:]
         if tc == ref.TC_SAM and cid == 0x13:
             out.append(self.reply(rqid, tc, tid, iid, cid, struct.pack("<I", FIRMWARE)))
+        elif tc == ref.TC_SAM and cid == CID_DISPLAY_ON:
+            self.display_on = True
+            out.append(self.reply(rqid, tc, tid, iid, cid, b"\x00"))
         elif tc == TC_BAT:
             data_out = self.battery(cid)
             if data_out is not None:
@@ -126,7 +131,7 @@ class Ec:
         return frame
 
     def due_events(self, now):
-        if self.mode == "mute" or self.started is None or now - self.started > EVENT_WINDOW_S:
+        if self.mode == "mute" or not self.display_on or self.started is None or now - self.started > EVENT_WINDOW_S:
             return []
         if now - self.last_event < EVENT_PERIOD_S:
             return []

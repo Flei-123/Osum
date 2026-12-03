@@ -6,6 +6,7 @@
 # and touchpad reports reaching hidin (counted in /proc/inputdiag), the compact `input:` boot lines.
 # DOES NOT MEASURE: the LPSS UART clock, 4 Mbaud polling, the real EC.
 # NEGATIVE CONTROLS: mute EC (no answers), corrupted event CRC (all events dropped), boot word `nosam`.
+# HIDDEN UART: tools/sam/hidden.sh (SAM_ONLY=hidden runs only that part).
 #
 # Usage: bash tools/sam/run.sh
 set -uo pipefail
@@ -78,6 +79,7 @@ echo "== 2. fake EC, driver up =="
 runvm ok ok "samsim"
 has "$D/ok.klar" "sam: sam.state 6" "link up and devices set up (state 6)"
 has "$D/ok.klar" "sam: sam.fw 0x00030007" "firmware version from the EC"
+has "$D/ok.klar" "disp=1" "display-on acknowledged by the EC"
 has "$D/ok.klar" "slot=" "device lines present"
 has "$D/ok.klar" "input: ps2 present=" "boot line input: ps2"
 has "$D/ok.klar" "input: sam state=6 present=1" "boot line input: sam up"
@@ -99,6 +101,7 @@ POWERLINE=$(sed -n '/==POWER==/,/==END==/p' "$D/ok.klar" | grep "pct=" | head -1
 echo "  INFO  $POWERLINE"
 case "$POWERLINE" in *"pct=75"*) ok "powerd status shows 75 % from SAM battery";; *) bad "powerd status: $POWERLINE";; esac
 
+[ "${SAM_ONLY:-}" = hidden ] && { . tools/sam/hidden.sh; finish; }
 [ -n "${SAM_ONLY:-}" ] && finish
 echo "== 3. negative controls =="
 runvm mute mute "samsim"
@@ -116,4 +119,5 @@ case "$BN" in *"pct=75"*) bad "control no battery: pct shown: $BN";; *) ok "cont
 runvm nosam ok "samsim nosam"
 has "$D/nosam.klar" "sam: sam.state 2" "control nosam: disabled (state 2)"
 hasnot "$D/nosam.klar" "sam.fw 0x00030007" "control nosam: EC never asked"
+. tools/sam/hidden.sh
 finish

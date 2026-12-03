@@ -10,7 +10,7 @@ import drv.hid.sam.samlpss
 export {
     MODE_NONE, MODE_MMIO, MODE_PIO, CAND_COUNT,
     find, configure, rx_take, tx_put, mode, bdf, ids, lsr_errors, tx_drops, rx_total, tx_total,
-    prv_clock, prv_resets, last_msr, candidate_afe, candidate_parent_mhz
+    prv_clock, prv_resets, last_msr, candidate_afe, candidate_parent_mhz, candidate_baud, set_baud
 }
 
 const MODE_NONE: u64 = 0
@@ -46,7 +46,12 @@ const PCI_CAP_PM: u64 = 0x01
 const TX_SPIN: u64 = 200000
 const RX_FLUSH_MAX: u64 = 256
 
-const CAND_COUNT: u64 = 4
+const CAND_COUNT: u64 = 5
+const CAND_ALT_BAUD: u64 = 4
+const ALT_BAUD: u64 = 3000000
+const OVERSAMPLE: u64 = 16
+const HZ_PER_MHZ: u64 = 1000000
+const FRACTION_MAX: u64 = 0x7FFF
 
 const X_MODE: u64 = 0
 const X_MMIO: u64 = 1
@@ -58,6 +63,7 @@ const X_TXDROP: u64 = 6
 const X_RX: u64 = 7
 const X_TX: u64 = 8
 const X_MSR: u64 = 9
+const X_BAUD: u64 = 10
 
 static mut ux: [u64; 16] = [0 as u64; 16]
 
@@ -121,18 +127,36 @@ fn candidate_afe(cand: u64) -> bool {
     return cand != 3
 }
 
-fn candidate_m(cand: u64) -> u64 {
-    if cand == 1 || cand == 2 {
-        return 8
+fn candidate_baud(cand: u64) -> u64 {
+    if cand == CAND_ALT_BAUD {
+        return ALT_BAUD
     }
-    return 16
+    return ux[X_BAUD as usize]
+}
+
+fn set_baud(baud: u64) {
+    ux[X_BAUD as usize] = baud
+}
+
+fn gcd(a: u64, b: u64) -> u64 {
+    var x: u64 = a
+    var y: u64 = b
+    while y != 0 {
+        let t: u64 = x % y
+        x = y
+        y = t
+    }
+    return x
+}
+
+fn candidate_m(cand: u64) -> u64 {
+    let rate: u64 = candidate_baud(cand) * OVERSAMPLE
+    return rate / gcd(rate, candidate_parent_mhz(cand) * HZ_PER_MHZ)
 }
 
 fn candidate_n(cand: u64) -> u64 {
-    if cand == 1 {
-        return 15
-    }
-    return 25
+    let rate: u64 = candidate_baud(cand) * OVERSAMPLE
+    return (candidate_parent_mhz(cand) * HZ_PER_MHZ) / gcd(rate, candidate_parent_mhz(cand) * HZ_PER_MHZ)
 }
 
 fn rd(reg: u64) -> u64 {
@@ -206,6 +230,9 @@ fn find(state: u64, sim: bool) -> bool {
 
 fn program_clock(cand: u64) {
     if ux[X_MODE as usize] != MODE_MMIO {
+        return
+    }
+    if candidate_m(cand) > FRACTION_MAX || candidate_n(cand) > FRACTION_MAX {
         return
     }
     let mm: u64 = ux[X_MMIO as usize]

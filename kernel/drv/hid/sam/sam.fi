@@ -11,6 +11,8 @@ import drv.hid.inreg
 import drv.hid.sam.samuart
 import drv.hid.sam.samlpss
 import drv.hid.sam.samlog
+import drv.hid.sam.samacpi
+import drv.hid.sam.samsum
 import drv.hid.sam.sambat
 import acpi.acpi
 import touchev.quirk
@@ -26,7 +28,7 @@ import ssam.ssambat
 export {
     ST_OFF, ST_NOACPI, ST_DISABLED, ST_NOUART, ST_NOEC, ST_UP, ST_DEVICES,
     stage, ops, state_of, ndev, render, say, diag_frames, diag_events, diag_badcrc, diag_reports, diag_rx, diag_polls,
-    diag_uart_step, diag_uart_id, diag_uart_bar, diag_bat_present, diag_bat_updates, diag_bat_fails, diag_retries, diag_timeouts
+    diag_summary, diag_uart_step, diag_uart_id, diag_uart_bar, diag_bat_present, diag_bat_updates, diag_bat_fails, diag_retries, diag_timeouts
 }
 
 const ST_OFF: u64 = 0
@@ -72,6 +74,11 @@ const G_NOW: u64 = 7
 const G_POLLS: u64 = 8
 const G_READY: u64 = 9
 
+const DISPLAY_NONE: u64 = 0
+const DISPLAY_OK: u64 = 1
+const DISPLAY_NO_ANSWER: u64 = 2
+const DISPLAY_BAD: u64 = 3
+
 const PROBE_FIRST_FRAME_MS: u64 = 300
 const PROBE_RESPONSE_MS: u64 = 1500
 const REQUEST_MS: u64 = 1500
@@ -84,7 +91,7 @@ static mut lk: [u8; 6144] = [0 as u8; 6144]
 static mut gs: [u64; 16] = [0 as u64; 16]
 static mut dv: [u64; 24] = [0 as u64; 24]
 static mut payload: [u8; 288] = [0 as u8; 288]
-static mut say_buf: [u8; 1536] = [0 as u8; 1536]
+static mut say_buf: [u8; 2048] = [0 as u8; 2048]
 
 fn l() -> u64 {
     return (&lk[0]) as u64
@@ -132,6 +139,10 @@ fn diag_reports() -> u64 {
 
 fn diag_rx() -> u64 {
     return samuart.rx_total()
+}
+
+fn diag_summary() {
+    samsum.render(g(G_STATE), g(G_CAND), g(G_FW), g(G_DISPLAY), diag_frames(), diag_reports())
 }
 
 fn diag_uart_step() -> u64 {
@@ -261,6 +272,18 @@ fn probe_candidate(state: u64, cand: u64) -> bool {
     gset(G_FW, octets.ld32(ssamlink.rsp_ptr(l()), 0))
     finish_request()
     return true
+}
+
+fn notify_display_on(state: u64) {
+    gset(G_DISPLAY, DISPLAY_NO_ANSWER)
+    if !sync_request(state, ssamhid.TC_SAM, ssamwire.TID_SAM, 0, ssamhid.CID_DISPLAY_ON, 0, REQUEST_MS) {
+        return
+    }
+    gset(G_DISPLAY, DISPLAY_BAD)
+    if ssamlink.rsp_len(l()) >= 1 && octets.ld8(ssamlink.rsp_ptr(l()), 0) == 0 {
+        gset(G_DISPLAY, DISPLAY_OK)
+    }
+    finish_request()
 }
 
 fn bring_up_link(state: u64) -> bool {
@@ -444,6 +467,7 @@ fn run(state: u64) {
     gset(G_STATE, ST_OFF)
     gset(G_READY, 0)
     sambat.reset()
+    gset(G_DISPLAY, DISPLAY_NONE)
     let sim: bool = kstate.mode_on(state, kstate.M_SAMSIM)
     if kstate.mode_on(state, kstate.M_NOSAM) {
         gset(G_STATE, ST_DISABLED)
@@ -457,6 +481,10 @@ fn run(state: u64) {
         gset(G_STATE, ST_NOACPI)
         return
     }
+    if !sim {
+        let _look: u64 = samacpi.lookup(state)
+        samuart.set_baud(samacpi.baud())
+    }
     if !samuart.find(state, sim) {
         gset(G_STATE, ST_NOUART)
         return
@@ -466,6 +494,7 @@ fn run(state: u64) {
         return
     }
     gset(G_STATE, ST_UP)
+    notify_display_on(state)
     setup_devices(state)
     gset(G_READY, 1)
 }
@@ -586,6 +615,7 @@ fn render_dev(j: u64) {
 
 fn render_body(state: u64) {
     render_state()
+    diag_summary()
     if g(G_STATE) < ST_NOUART {
         return
     }
@@ -607,7 +637,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
 
 fn say(state: u64) {
     var prefix: [u8; 6] = "sam: \0"
-    let n: u64 = render(state, (&say_buf[0]) as u64, 1536)
+    let n: u64 = render(state, (&say_buf[0]) as u64, 2048)
     var i: u64 = 0
     var fresh: bool = true
     while i < n {
