@@ -6,6 +6,7 @@
 #   preinstall.sh <root-dir> <elf-dir> <package>...
 #
 # <elf-dir> holds the program ELFs build.sh compiled (<prog>.elf).
+# OPK_KEEP_DIR=<dir> copies the built .opk files there (gates reinstall them inside the guest).
 # A package is registered by a payload_<name> function below; xremote brings its own stage script.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -51,6 +52,7 @@ for name in "$@"; do
     build_opk "$name"
     python3 "$OPK" installieren --wurzel "$STAGE_ROOT" "$WORK/$name.opk" > "$WORK/$name.install.log" 2>&1 \
         || { cat "$WORK/$name.install.log" >&2; exit 1; }
+    [ -z "${OPK_KEEP_DIR:-}" ] || cp "$WORK/$name.opk" "$OPK_KEEP_DIR/"
 done
 python3 -I tools/xremote/guestplan.py "$STAGE_ROOT"
 rm -rf "$STAGE_ROOT/users" "$STAGE_ROOT/system/device.key" "$STAGE_ROOT/system/device.pub" "$STAGE_ROOT/system/machine-id"

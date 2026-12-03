@@ -1,4 +1,5 @@
 OUT=/var/jarvis/hwsnap.txt
+mkdir /var/jarvis 2>/dev/null
 FIRST="version cmdline hwid cpus clock uptime meminfo stat interrupts schedstat sysmon thermal battery pci pcie usb usbsum inputdevs inputdiag touchev hiddesc hotkeys acpi drivers net/dev wlan pressure/cpu softirqs"
 AGAIN="stat interrupts schedstat sysmon"
 echo "hwsnap begin" > $OUT
