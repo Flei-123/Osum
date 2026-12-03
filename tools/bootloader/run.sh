@@ -51,8 +51,9 @@ login_case envme q35 nvme "OVMF q35 + NVMe disk"
 echo "== gz only: root.img deleted from the EFI partition =="
 cp "$D/stick.img" "$D/gzonly.base"
 mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img 2>/dev/null
-mcopy -i "$D/gzonly.base@@$OSB_OFF" ::osboot.cfg "$D/gzonly.cfg"
-awk '/^entry / { keep = ($0 ~ /\(RAM root\)/); seen = 1 } !seen { print } keep' "$D/gzonly.cfg" > "$D/gzonly.ram.cfg"
+mcopy -i "$D/gzonly.base@@$OSB_OFF" ::limine.conf "$D/gzonly.conf"
+awk '/^\// { keep = ($0 ~ /\(RAM root\)/) } !/^\// && !seen { print } /^\// { seen = 1 } keep' "$D/gzonly.conf" > "$D/gzonly.ram.conf"
+python3 tools/bootloader/mkcfg.py "$D/gzonly.ram.conf" "$D/gzonly.ram.cfg" --menu hidden --keywait 300 --logo /osboot.logo > /dev/null
 mcopy -i "$D/gzonly.base@@$OSB_OFF" -o "$D/gzonly.ram.cfg" ::osboot.cfg
 osb_boot "$D" gzonly "$D/gzonly.base" q35 ehci 120 "$LOGIN"
 grep -aq "osum: mount=1" "$D/gzonly.txt" && ok "gz only: root unpacked from root.img.gz and mounted as module" || bad "gz only: root not taken from the module"
