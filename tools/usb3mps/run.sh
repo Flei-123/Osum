@@ -42,7 +42,7 @@ stick=$(grep -a 'usb: port=.*driver=msc' "$T/klar.txt" | head -1)
 [ -n "$stick" ] && ok "stick enumerated and bound to msc" || bad "stick enumerated and bound to msc"
 case "$stick" in *" speed=4 "*) ok "stick runs at SuperSpeed";; *) bad "stick runs at SuperSpeed";; esac
 case "$stick" in *" mps0=512 "*) ok "SuperSpeed EP0 max packet is 512";; *) bad "SuperSpeed EP0 max packet is 512 (got mps0=${stick##*mps0=})";; esac
-grep -aq 'usb: port=.*speed=[12] .*mps0=8 .*driver=kbd' "$T/klar.txt" && ok "full-speed keyboard keeps EP0 size 8" || bad "full-speed keyboard keeps EP0 size 8"
+grep -aq 'usb: port=.*speed=3 .*mps0=64 .*driver=kbd' "$T/klar.txt" && ok "high-speed keyboard keeps EP0 size 64" || bad "high-speed keyboard keeps EP0 size 64"
 grep -aq '==ALIVE==' "$T/klar.txt" && ok "script reached the end" || bad "script did not finish"
 echo "USB3MPS: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
