@@ -271,7 +271,7 @@ for key, ty, kind, act in binds:
 for k in ("settings.catpkg", "settings.pkg.ok", "settings.pkg.ask", "settings.pkg.err", "settings.pkg.nobus", "settings.pkg.deny"):
     for nm, cat in (("en", en), ("de", de)):
         if not re.search(r"^" + re.escape(k) + r" = ", cat, re.M): bad("catalogue key %s missing in %s" % (k, nm))
-for need in ("manifest.add_pkg(", '".prog/SETTINGS', "page_pkg(cl, cr, active_tab - R_ANZ)", "pkg_init()", "pkg_cat(", "tab_key(p)", "key >= K_PKGTAB0", "kind == CLICK_PACKAGE"):
+for need in ("manifest.add_pkg(", '".prog/SETTINGS', "page_pkg(cl, cr, active_tab - R_ANZ)", "pkg_init()", "tab_key(p)", "key >= K_PKGTAB0", "kind == CLICK_PACKAGE"):
     if need not in src: bad("settings.fi lacks: " + need)
 # every action call goes through the namespace check
 for fn in ("fn pkg_click", "fn pkg_read_page"):
@@ -298,6 +298,46 @@ PY
 grep -q '^page xremote ' "$T/cl_without.out" && bad "without the package the catalogue holds an xremote page" || ok "without the package the catalogue has no xremote page"
 grep -q '^page xremote remote settings.pkg.xremote.title ' "$T/cl_with.out" && grep -q '^app xremote first=' "$T/cl_with.out" && ok "with the package the catalogue holds the remote page" || bad "with the package the remote page is missing from the catalogue"
 grep -q '^datei=SETTINGS ' pakete/xremote/rezept && grep -q '^datei=ACTIONS ' pakete/xremote/rezept && ok "the package recipe ships SETTINGS and ACTIONS" || bad "rezept does not ship SETTINGS"
+
+echo "== 4d. app settings live in ONE place: Settings > Apps > <app> (mounted package routes) =="
+SRC_DIRS="kernel/user/settings kernel/user/settings.fi kernel/user/settings.d kernel/user/setroute.fi lib/nav lib/settingsman"
+single_place() { # root -> prints one line per violation
+    local r=$1 name d
+    for d in "$r"/pakete/*/SETTINGS; do
+        name=$(basename "$(dirname "$d")")
+        for f in $SRC_DIRS; do
+            [ -e "$r/$f" ] && grep -rIlw -- "$name" "$r/$f" 2>/dev/null | sed "s|^|package name '$name' in |"
+        done
+    done
+    [ -e "$r/kernel/user/settings.d/groups.names" ] && echo "group table settings.d/groups.names exists"
+    grep -q 'page_group(' "$r/kernel/user/settings/setsystem.fi" "$r/kernel/user/settings/setpages.fi" && echo "package page group is read by Settings"
+    grep -q 'settings://apps/' "$r/kernel/user/setroute.fi" || echo "package routes are not mounted under settings://apps/"
+    grep -q 'return cat_of(setbase.R_APPS)' "$r/kernel/user/settings/setsystem.fi" || echo "package pages are not in the Apps category"
+    grep -q 'convert_mounted(' "$r/kernel/user/setroute.fi" || echo "package routes are not converted mounted"
+}
+mkcopy() { # dir
+    rm -rf "$1"; mkdir -p "$1/kernel/user" "$1/lib" "$1/pakete"
+    cp -r kernel/user/settings kernel/user/settings.fi kernel/user/settings.d kernel/user/setroute.fi "$1/kernel/user/"
+    cp -r lib/nav lib/settingsman "$1/lib/"
+    for d in pakete/*/SETTINGS; do mkdir -p "$1/pakete/$(basename "$(dirname "$d")")"; cp "$d" "$1/pakete/$(basename "$(dirname "$d")")/"; done
+}
+mkcopy "$T/sp"
+V=$(single_place "$T/sp")
+[ -z "$V" ] && ok "no package name in the Settings sources; package pages are mounted under Apps, never in another category" || { bad "app settings are not in one place"; echo "$V" | head -5; }
+ls pakete/*/SETTINGS > /dev/null 2>&1 && ok "packages with a SETTINGS file: $(ls -d pakete/*/SETTINGS | wc -l)" || bad "no package SETTINGS found"
+sp_mutation() { # name file-in-copy sed-expr
+    mkcopy "$T/spm"
+    case "$2" in
+        +*) touch "$T/spm/${2#+}" ;;
+        *) sed -i "$3" "$T/spm/$2" ;;
+    esac
+    if [ -n "$(single_place "$T/spm")" ]; then ok "old state '$1' turns the single-place check red"; else bad "old state '$1' SURVIVED the single-place check"; fi
+}
+sp_mutation page-group-read kernel/user/settings/setsystem.fi 's|^fn pkg_two|fn pkg_old() { let g: u64 = manifest.page_group(0) }\nfn pkg_two|'
+sp_mutation group-table +kernel/user/settings.d/groups.names
+sp_mutation app-name-in-core kernel/user/settings/setpages.fi '1i // xremote'
+sp_mutation package-category kernel/user/settings/setsystem.fi 's|return cat_of(setbase.R_APPS)|return 7|'
+sp_mutation own-app-routes kernel/user/setroute.fi 's|settings://apps/|settings://x/|'
 
 echo "== 5. mutations of the parser =="
 mutate() { # name old new
