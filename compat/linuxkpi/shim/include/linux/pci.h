@@ -98,6 +98,15 @@ void pci_release_regions(struct pci_dev *dev);
 
 int pci_read_config_dword(struct pci_dev *dev, int where, u32 *val);
 int pci_read_config_word(struct pci_dev *dev, int where, u16 *val);
+int pci_read_config_byte(struct pci_dev *dev, int where, u8 *val);
+int pci_enable_device(struct pci_dev *dev);
+void pci_disable_device(struct pci_dev *dev);
+int pci_request_regions(struct pci_dev *dev, const char *name);
+void __iomem *pci_iomap(struct pci_dev *dev, int bar, unsigned long max_len);
+void pci_iounmap(struct pci_dev *dev, void __iomem *addr);
+int pci_alloc_irq_vectors(struct pci_dev *dev, unsigned int min_vecs, unsigned int max_vecs, unsigned int flags);
+void pci_free_irq_vectors(struct pci_dev *dev);
+struct pci_dev *pci_upstream_bridge(struct pci_dev *dev);
 int pci_write_config_word(struct pci_dev *dev, int where, u16 val);
 int pci_write_config_byte(struct pci_dev *dev, int where, u8 val);
 void pci_set_master(struct pci_dev *dev);

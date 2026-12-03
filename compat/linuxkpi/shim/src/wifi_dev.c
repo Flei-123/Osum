@@ -3,6 +3,7 @@
 #include <linux/dmi.h>
 #include <linux/kobject.h>
 #include <linux/devcoredump.h>
+#include <linux/vmalloc.h>
 #include <osum/osum_if.h>
 #define LKPI_FRAME_BYTES 4096
 
@@ -275,4 +276,18 @@ void dev_printk(const char *level, const struct device *dev, const char *fmt, ..
 	vsnprintf(line, sizeof(line), fmt, args);
 	va_end(args);
 	_printk("lkpi: %s", line);
+}
+
+const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list)
+{
+	(void)list;
+	return NULL;
+}
+
+void dev_coredumpv(struct device *dev, void *data, size_t datalen, gfp_t gfp)
+{
+	(void)dev;
+	(void)datalen;
+	(void)gfp;
+	vfree(data);
 }

@@ -55,6 +55,7 @@ struct sk_buff *alloc_skb(unsigned int size, gfp_t priority);
 struct sk_buff *dev_alloc_skb(unsigned int length);
 void kfree_skb(struct sk_buff *skb);
 void dev_kfree_skb(struct sk_buff *skb);
+#define dev_kfree_skb_any(skb) dev_kfree_skb(skb)
 void skb_reserve(struct sk_buff *skb, int len);
 void *skb_put(struct sk_buff *skb, unsigned int len);
 void *skb_push(struct sk_buff *skb, unsigned int len);
@@ -67,6 +68,8 @@ void skb_queue_head_init(struct sk_buff_head *list);
 void __skb_queue_tail(struct sk_buff_head *list, struct sk_buff *skb);
 struct sk_buff *__skb_dequeue(struct sk_buff_head *list);
 u32 skb_queue_len(const struct sk_buff_head *list);
+void skb_unlink(struct sk_buff *skb, struct sk_buff_head *list);
+void skb_trim(struct sk_buff *skb, unsigned int len);
 void skb_queue_tail(struct sk_buff_head *list, struct sk_buff *skb);
 struct sk_buff *skb_dequeue(struct sk_buff_head *list);
 void skb_queue_purge(struct sk_buff_head *list);
@@ -89,6 +92,7 @@ static inline int skb_is_gso(const struct sk_buff *skb) { return skb_shinfo(skb)
 static inline unsigned char *skb_tail_pointer(const struct sk_buff *skb) { return skb->tail; }
 static inline unsigned char *skb_mac_header(const struct sk_buff *skb) { return skb->head + skb->mac_header; }
 static inline unsigned char *skb_transport_header(const struct sk_buff *skb) { return skb->head + skb->transport_header; }
+static inline void skb_reset_mac_header(struct sk_buff *skb) { skb->mac_header = (u16)(skb->data - skb->head); }
 static inline void skb_set_mac_header(struct sk_buff *skb, int offset) { skb->mac_header = (u16)(skb->data - skb->head) + offset; }
 static inline void skb_postpush_rcsum(struct sk_buff *skb, const void *start, unsigned int len) { (void)skb; (void)start; (void)len; }
 

@@ -40,6 +40,7 @@ void dev_printk(const char *level, const struct device *dev, const char *fmt, ..
 #define dev_crit(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_warn(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_info(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
+#define dev_info_once(dev, fmt, ...) dev_info(dev, fmt, ##__VA_ARGS__)
 #define dev_dbg(dev, fmt, ...) no_printk(fmt, ##__VA_ARGS__)
 #define dev_err_ratelimited(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
 #endif

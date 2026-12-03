@@ -21,6 +21,11 @@ static void napi_unqueue(struct napi_struct *napi)
 		list_del_init(&napi->poll_list);
 }
 
+bool napi_is_scheduled(struct napi_struct *napi)
+{
+	return napi_queued(napi);
+}
+
 void netif_napi_add_weight(struct net_device *dev, struct napi_struct *napi,
 			   int (*poll)(struct napi_struct *, int), int weight)
 {

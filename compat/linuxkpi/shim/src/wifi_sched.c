@@ -216,6 +216,19 @@ void wait_for_completion(struct completion *c)
 		c->done--;
 }
 
+unsigned long wait_for_completion_timeout(struct completion *c, unsigned long timeout)
+{
+	long left = (long)timeout;
+
+	while (!c->done && left > 0)
+		left = lkpi_wait_slice(&c->wait, left);
+	if (!c->done)
+		return 0;
+	if (c->done != ~0U / 2)
+		c->done--;
+	return left > 0 ? (unsigned long)left : 1;
+}
+
 void complete(struct completion *c)
 {
 	c->done++;

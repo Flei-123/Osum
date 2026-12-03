@@ -44,6 +44,27 @@ static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
 #define hweight32(x) __builtin_popcount((u32)(x))
 #define hweight64(x) __builtin_popcountll((u64)(x))
 #define hweight_long(x) __builtin_popcountl(x)
+static inline void bitmap_zero(unsigned long *dst, unsigned int nbits)
+{
+	unsigned int i;
+
+	for (i = 0; i < BITS_TO_LONGS(nbits); i++)
+		dst[i] = 0;
+}
+static inline void bitmap_fill(unsigned long *dst, unsigned int nbits)
+{
+	unsigned int i;
+
+	for (i = 0; i < BITS_TO_LONGS(nbits); i++)
+		dst[i] = ~0UL;
+}
+static inline void bitmap_copy(unsigned long *dst, const unsigned long *src, unsigned int nbits)
+{
+	unsigned int i;
+
+	for (i = 0; i < BITS_TO_LONGS(nbits); i++)
+		dst[i] = src[i];
+}
 unsigned long find_next_bit(const unsigned long *addr, unsigned long size, unsigned long offset);
 unsigned long find_next_zero_bit(const unsigned long *addr, unsigned long size, unsigned long offset);
 #define find_first_bit(addr, size) find_next_bit((addr), (size), 0)
