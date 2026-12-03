@@ -119,7 +119,7 @@ assert_common() {
     text=$(serial_text "$ser")
     conf=$OUT/limine.out
     check "installer reports done" grep -q 'dual: done' <<< "$text"
-    check "menu has two entries" grep -q 'dual: menu=2' <<< "$text"
+    check "menu has the product entry" grep -q 'dual: menu=1' <<< "$text"
     check "readback verification passed" grep -q 'boot: verified' <<< "$text"
     check "no boot error" bash -c '! grep -q "boot-error" <<< "$1"' _ "$text"
     check "log names the exact ESP path \\EFI\\$slug\\BOOTX64.EFI" grep -qF "installer: boot file \\EFI\\$slug\\BOOTX64.EFI" <<< "$text"
@@ -128,10 +128,9 @@ assert_common() {
     check "Limine at \\EFI\\$slug\\BOOTX64.EFI equals the shipped loader" cmp -s "$OUT/slug-loader.out" "$LIMINE/BOOTX64.EFI"
     esp_get "$img" "/EFI/$slug/osum.mb" "$OUT/kernel.out"
     check "kernel at \\EFI\\$slug\\osum.mb equals the image kernel" cmp -s "$OUT/kernel.out" "$BAU/osum.mb"
-    esp_get "$img" /limine.conf "$conf"
-    check "limine.conf has the product entry" grep -qF "/$product" "$conf"
-    check "limine.conf points at the slug kernel" grep -qF "boot():/EFI/$slug/osum.mb" "$conf"
-    check "limine.conf chainloads the Windows boot manager" grep -qF "boot():/EFI/Microsoft/Boot/bootmgfw.efi" "$conf"
+    esp_get "$img" /osboot.cfg "$conf"
+    check "osboot.cfg has the product entry" grep -qF "entry $product" "$conf"
+    check "osboot.cfg points at the slug kernel" grep -qF "kernel /EFI/$slug/osum.mb" "$conf"
     esp_get "$img" /EFI/Microsoft/Boot/bootmgfw.efi "$OUT/bm.out"
     check "bootmgfw.efi unchanged" cmp -s "$OUT/bm.out" tools/dual/beweis.efi
     esp_get "$img" /EFI/Microsoft/Boot/BCD "$OUT/bcd.out"

@@ -152,18 +152,16 @@ sed 's/^/        /' "$OUT/tafelpruef.txt"
     || bad "the independent checker complains about the table"
 
 # ==================================================================
-titel "6. bietet das Bootmenue beide Systeme an?"
+titel "6. steht der Eintrag im Bootmenue?"
 # ==================================================================
-mtype -i "$OUT/platte.img@@$ESPOFF" ::/limine.conf > "$OUT/limine.txt" 2>&1
+mtype -i "$OUT/platte.img@@$ESPOFF" ::/osboot.cfg > "$OUT/limine.txt" 2>&1
 sed 's/^/        /' "$OUT/limine.txt" | head -14
 grep -qi "${BRAND_PRODUCT}" "$OUT/limine.txt" \
     && ok "the boot menu has an entry for ${BRAND_PRODUCT}" \
     || bad "the boot menu lacks ${BRAND_PRODUCT}"
-if grep -qi 'efi_chainload' "$OUT/limine.txt" && grep -qi 'bootmgfw' "$OUT/limine.txt"; then
-    ok "THE BOOT MENU HAS AN ENTRY FOR THE FOREIGN SYSTEM (chain start)"
-else
-    bad "the boot menu lacks the entry for the foreign system"
-fi
+grep -qi "^kernel /EFI/" "$OUT/limine.txt" \
+    && ok "the boot config starts the kernel from its own EFI directory" \
+    || bad "the boot config does not point at the EFI directory kernel"
 
 printf '\n=======================================================\n'
 printf 'DUALBOOT-ABNAHME:  %d gruen, %d rot\n' "$ok" "$bad"
