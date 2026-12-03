@@ -1,0 +1,126 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.rt
+import kvfile
+import std.crypto.sha256
+import crashd.crashtext
+
+export { build, BODY_MAX }
+
+const BODY_MAX: usize = 32768
+const DEVICE_HASH_BYTES: usize = 16
+
+fn read_cfile(path: str, out: *mut rt.Buf) -> bool {
+    var p: rt.Buf = rt.buf_new()
+    crashtext.cstr(&p, path)
+    let ok: bool = rt.read_file(p.ptr, out)
+    rt.buf_free(&p)
+    return ok
+}
+
+fn hash_field(s: *mut sha256.Sha256, hw: *mut rt.Buf, prefix: str) {
+    var v: rt.Buf = rt.buf_new()
+    let _f: bool = crashtext.line_value(hw, prefix, &v)
+    sha256.sha256_update(s, prefix.p as u64, prefix.n)
+    sha256.sha256_update(s, v.ptr, v.len)
+    rt.buf_free(&v)
+}
+
+fn put_device(out: *mut rt.Buf, hw: *mut rt.Buf) {
+    var s: sha256.Sha256 = sha256.sha256_new()
+    hash_field(&s, hw, "system_manufacturer: ")
+    hash_field(&s, hw, "system_product: ")
+    hash_field(&s, hw, "system_serial: ")
+    hash_field(&s, hw, "board_serial: ")
+    hash_field(&s, hw, "nvme_serial: ")
+    var dg: [u8; 32] = [0; 32]
+    sha256.sha256_final(&s, (&dg[0]) as u64)
+    put(out, "device: ")
+    var i: usize = 0
+    while i < DEVICE_HASH_BYTES {
+        rt.buf_push_hex_u64(out, dg[i] as u64, 2)
+        i = i + 1
+    }
+    rt.buf_push(out, 10 as u8)
+}
+
+fn put(out: *mut rt.Buf, s: str) {
+    rt.buf_push_bytes(out, s.p as u64, s.n)
+}
+
+fn put_model(out: *mut rt.Buf, hw: *mut rt.Buf) {
+    var v: rt.Buf = rt.buf_new()
+    put(out, "model: ")
+    if crashtext.line_value(hw, "system_manufacturer: ", &v) {
+        rt.buf_push_bytes(out, v.ptr, v.len)
+        rt.buf_push(out, 32 as u8)
+    }
+    if crashtext.line_value(hw, "system_product: ", &v) {
+        rt.buf_push_bytes(out, v.ptr, v.len)
+    }
+    rt.buf_push(out, 10 as u8)
+    rt.buf_free(&v)
+}
+
+fn put_build(out: *mut rt.Buf, rep: *mut rt.Buf) {
+    var v: rt.Buf = rt.buf_new()
+    put(out, "build: ")
+    if crashtext.line_value(rep, "version: ", &v) {
+        rt.buf_push_bytes(out, v.ptr, v.len)
+    }
+    rt.buf_push(out, 10 as u8)
+    rt.buf_free(&v)
+}
+
+fn kind_of(rep: *mut rt.Buf) -> str {
+    if crashtext.contains_nocase((*rep).ptr, kvfile.line_end((*rep).ptr, (*rep).len, 0), "hang report") {
+        return "hang"
+    }
+    if crashtext.contains_nocase((*rep).ptr, kvfile.line_end((*rep).ptr, (*rep).len, 0), "(program)") {
+        return "program"
+    }
+    return "panic"
+}
+
+fn private_line(p: u64, n: usize) -> bool {
+    return crashtext.contains_nocase(p, n, "token") || crashtext.contains_nocase(p, n, "pass")
+        || crashtext.contains_nocase(p, n, "secret") || crashtext.contains_nocase(p, n, "key=")
+        || crashtext.contains_nocase(p, n, "psk") || crashtext.contains_nocase(p, n, "ssid")
+        || crashtext.contains_nocase(p, n, "@")
+}
+
+fn put_body(out: *mut rt.Buf, rep: *mut rt.Buf) {
+    let p: u64 = (*rep).ptr
+    let n: usize = (*rep).len
+    let limit: usize = (*out).len + BODY_MAX
+    var i: usize = 0
+    while i < n {
+        let e: usize = kvfile.line_end(p, n, i)
+        if (*out).len + (e - i) + 1 > limit {
+            put(out, "[truncated]\n")
+            return
+        }
+        if !private_line(p + i as u64, e - i) {
+            rt.buf_push_bytes(out, p + i as u64, e - i)
+            rt.buf_push(out, 10 as u8)
+        }
+        i = e + 1
+    }
+}
+
+fn build(out: *mut rt.Buf, name: str, rep: *mut rt.Buf) {
+    var hw: rt.Buf = rt.buf_new()
+    let _h: bool = read_cfile("/proc/hwid", &hw)
+    rt.buf_clear(out)
+    put(out, "osum-crash 1\n")
+    put_device(out, &hw)
+    put_model(out, &hw)
+    put_build(out, rep)
+    put(out, "kind: ")
+    put(out, kind_of(rep))
+    put(out, "\nfile: ")
+    put(out, name)
+    put(out, "\n---\n")
+    put_body(out, rep)
+    rt.buf_free(&hw)
+}

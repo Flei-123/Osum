@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import std.rt
+import crashd.crashtext
+
+export { upload, OUTBOX }
+
+const OUTBOX: str = "/var/crash/.crashd.out"
+const FETCH: str = "/bin/fetch"
+
+fn push_arg(store: *mut rt.Buf, offs: *mut [u64; 8], i: u64, p: u64, n: usize) {
+    (*offs)[i as usize] = (*store).len as u64
+    rt.buf_push_bytes(store, p, n)
+    rt.buf_push(store, 0 as u8)
+}
+
+fn build_argv(store: *mut rt.Buf, argv: *mut rt.Buf, url: *mut rt.Buf) {
+    var offs: [u64; 8] = [0 as u64; 8]
+    push_arg(store, &offs, 0, FETCH.p as u64, FETCH.n)
+    push_arg(store, &offs, 1, "-p".p as u64, 2)
+    push_arg(store, &offs, 2, OUTBOX.p as u64, OUTBOX.n)
+    push_arg(store, &offs, 3, (*url).ptr, (*url).len - 1)
+    var i: usize = 0
+    while i < 4 {
+        var cell: [u8; 8] = [0 as u8; 8]
+        rt.st64((&cell[0]) as u64, 0, (*store).ptr + offs[i])
+        rt.buf_push_bytes(argv, (&cell[0]) as u64, 8)
+        i = i + 1
+    }
+    var nul: [u8; 8] = [0 as u8; 8]
+    rt.buf_push_bytes(argv, (&nul[0]) as u64, 8)
+}
+
+fn upload(payload: *mut rt.Buf, url: *mut rt.Buf) -> bool {
+    var path: rt.Buf = rt.buf_new()
+    crashtext.cstr(&path, OUTBOX)
+    if !rt.write_file(path.ptr, (*payload).ptr, (*payload).len) {
+        rt.buf_free(&path)
+        return false
+    }
+    var store: rt.Buf = rt.buf_new()
+    var argv: rt.Buf = rt.buf_new()
+    build_argv(&store, &argv, url)
+    var exe: rt.Buf = rt.buf_new()
+    crashtext.cstr(&exe, FETCH)
+    let code: i64 = rt.run(exe.ptr, argv.ptr)
+    let _u: bool = rt.unlink_file(path.ptr)
+    rt.buf_free(&exe)
+    rt.buf_free(&argv)
+    rt.buf_free(&store)
+    rt.buf_free(&path)
+    return code == 0
+}

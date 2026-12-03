@@ -13,6 +13,10 @@ import httpget.httpsink
 import libc.dns
 
 const CHUNK: usize = 4096
+const POST_MAX: usize = 262144
+
+static mut post_body: u64 = 0
+static mut post_len: usize = 0
 
 fn put(out: *mut rt.Buf, p: u64, n: usize) {
     rt.buf_push_bytes(out, p, n)
@@ -254,6 +258,11 @@ fn main(start: u64) -> i32 {
                     let z: u64 = rt.arg_ptr(start, i)
                     von = parse_dec_u64(z, rt.c_length(z))
                 }
+            } else if c == 112 as u8 {
+                i = i + 1
+                if i < argc && !load_post_body(rt.arg_ptr(start, i)) {
+                    return 2
+                }
             } else if c == 97 as u8 {
                 anhaengen = true
             } else if c == 113 as u8 {
@@ -270,7 +279,7 @@ fn main(start: u64) -> i32 {
         i = i + 1
     }
     if url == 0 {
-        io.print("usage: fetch [-n name] [-r roots] [-o file] [-b von] [-a] [-v] [-k] <url>\n")
+        io.print("usage: fetch [-n name] [-r roots] [-o file] [-b von] [-p postfile] [-a] [-v] [-k] <url>\n")
         return 2
     }
 
@@ -394,7 +403,12 @@ fn main(start: u64) -> i32 {
     }
     let headp: u64 = (&dest.sink.head[0]) as u64
     text_line(&out, "fetch: status ", headp, e)
-    num_line(&out, "fetch: code ", status_code(headp, e))
+    let code: u64 = status_code(headp, e)
+    num_line(&out, "fetch: code ", code)
+    if post_body != 0 && (code < 200 || code > 299) {
+        io.print("fetch: the server refused the upload\n")
+        return 3
+    }
     if outfile != 0 {
         if okf {
             io.print("fetch: written\n")
@@ -525,10 +539,34 @@ fn plain(c: *mut net.Conn, out: *mut rt.Buf, dest: *mut httpfile.Dest,
     return 0
 }
 
+fn load_post_body(path: u64) -> bool {
+    var body: rt.Buf = rt.buf_new()
+    if !rt.read_file(path, &body) || body.len > POST_MAX {
+        io.print("fetch: the post file is missing or larger than 256 KiB\n")
+        return false
+    }
+    post_body = body.ptr
+    post_len = body.len
+    return true
+}
+
+fn post_headers(req: *mut rt.Buf) {
+    var ct: [u8; 43] = "Content-Type: text/plain\r\nContent-Length: \0"
+    rt.buf_push_bytes(req, (&ct[0]) as u64, 42)
+    rt.buf_push_dec_u64(req, post_len as u64)
+    var crlf: [u8; 3] = "\r\n\0"
+    rt.buf_push_bytes(req, (&crlf[0]) as u64, 2)
+}
+
 fn request(req: *mut rt.Buf, name: u64, namelen: usize, path: u64,
     pathlen: usize, von: u64) {
     var g: [u8; 5] = "GET \0"
-    rt.buf_push_bytes(req, (&g[0]) as u64, 4)
+    var pm: [u8; 6] = "POST \0"
+    if post_body != 0 {
+        rt.buf_push_bytes(req, (&pm[0]) as u64, 5)
+    } else {
+        rt.buf_push_bytes(req, (&g[0]) as u64, 4)
+    }
     rt.buf_push_bytes(req, path, pathlen)
     var h: [u8; 18] = " HTTP/1.1\r\nHost: \0"
     rt.buf_push_bytes(req, (&h[0]) as u64, 17)
@@ -543,7 +581,13 @@ fn request(req: *mut rt.Buf, name: u64, namelen: usize, path: u64,
         var dash: [u8; 4] = "-\r\n\0"
         rt.buf_push_bytes(req, (&dash[0]) as u64, 3)
     }
+    if post_body != 0 {
+        post_headers(req)
+    }
     rt.buf_push_bytes(req, (&crlf[0]) as u64, 2)
+    if post_body != 0 {
+        rt.buf_push_bytes(req, post_body, post_len)
+    }
 }
 
 fn fail_conn(bad: *mut bool) -> net.Conn {

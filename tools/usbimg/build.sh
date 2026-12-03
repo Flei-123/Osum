@@ -157,7 +157,7 @@ fi
 if [ "$IMAGE_PROFILE" = personal ]; then case " $PROGS " in *" snip "*) ;; *) PROGS="$PROGS snip" ;; esac; case " $PROGS " in *" snipt "*) ;; *) PROGS="$PROGS snipt" ;; esac; fi
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
-APPS=${APPS:-"fetch jarvisd ipprint printd socfleitec rootsctl smbctl netcheck"}
+APPS=${APPS:-"fetch crashd jarvisd ipprint printd socfleitec rootsctl smbctl netcheck"}
 # W-MINI2: the network half of the JARVIS Mini (TLS + login + WebSocket), personal stick only
 if [ "$IMAGE_PROFILE" = personal ]; then case " $APPS " in *" jmlink "*) ;; *) APPS="$APPS jmlink" ;; esac; fi
 
@@ -711,6 +711,7 @@ cat > "$OUT/inittab" <<'EOFTAB'
 sh:konsole:ctrl:/bin/sh
 hwinv:grafik:once:/bin/hwinv -d /var/jarvis/hwinv.txt
 vaultd:grafik:respawn:/bin/vaultd
+crashd:*:respawn:/bin/crashd
 EOFTAB
 [ "$IMAGE_PROFILE" = personal ] && printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
 [ "$BBSH" = 1 ] && sed -i 's|^sh:konsole:ctrl:/bin/sh$|sh:konsole:ctrl:/bin/osh|' "$OUT/inittab"
@@ -1024,7 +1025,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /etc/theme.conf /etc/shapes/osum /etc/shapes/classic \
 /etc/schemas/day /etc/schemas/night /etc/themes/tageslicht \
 /bin/desktop /bin/taskbar /bin/netview /bin/explorer /boot/osum.mb \
-/bin/ota /bin/fetch /bin/host /bin/dhcp /bin/netd /bin/log /bin/jarvisd /bin/jsig /bin/ipprint /bin/printd \
+/bin/ota /bin/fetch /bin/crashd /bin/host /bin/dhcp /bin/netd /bin/log /bin/jarvisd /bin/jsig /bin/ipprint /bin/printd \
 /bin/jarvisctl /bin/pollbr /etc/ota.conf /etc/jarvis/permissions.conf \
 /system/FASSUNG /system/SCHLUESSELGEN \
 /apps/explorer.osp/start /apps/editor.osp/start /apps/terminal.osp/start \
