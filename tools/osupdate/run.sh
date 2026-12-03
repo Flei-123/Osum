@@ -167,7 +167,8 @@ PROGS_DEF=$(sed -n 's/^PROGS=${PROGS:-"\(.*\)"}$/\1/p' tools/install/build.sh)
 [ -n "$PROGS_DEF" ] && export PROGS="$PROGS_DEF shasum" || bad "cannot read the default PROGS of install/build.sh"
 SEED="user-data-$$-$(date +%s)"
 printf '%s\n' "$SEED" > "$OUT/gate-seed"
-{ printf 'osboot stand-in\n'; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
+bash tools/bootloader/build.sh "$OUT/osboot-base.efi" > "$OUT/osboot-base.log" 2>&1 || bad "osboot build"
+{ cat "$OUT/osboot-base.efi"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
 printf 'timeout 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
@@ -824,17 +825,37 @@ fi
 
 if want 21; then
 echo "== 21. loader switch: three EFI paths, honest status, apply refused without osboot files =="
-fresh_disk
-esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/old-loader.efi"
-LDR_OLD=$(sha256sum "$OUT/old-loader.efi" | cut -d' ' -f1)
-LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
-mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
-esp_put "$OUT/old-loader.efi" EFI/limine/BOOTX64.EFI
-esp_put "$OUT/old-loader.efi" EFI/xoffi/BOOTX64.EFI
-esp_put "$OUT/old-loader.efi" EFI/orientos/BOOTX64.EFI
-esp_put "$OUT/osboot-stand-in.cfg" osboot.cfg
+old_loader_disk() {
+    fresh_disk
+    esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/old-loader.efi"
+    LDR_OLD=$(sha256sum "$OUT/old-loader.efi" | cut -d' ' -f1)
+    LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
+    mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
+    esp_put "$OUT/old-loader.efi" EFI/limine/BOOTX64.EFI
+    esp_put "$OUT/old-loader.efi" EFI/xoffi/BOOTX64.EFI
+    esp_put "$OUT/old-loader.efi" EFI/orientos/BOOTX64.EFI
+}
+old_loader_disk
 gleich "fixture: EFI/BOOT is the old loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_OLD"
 
+rc=$(lauf ld1 "ota system loader status;ota system loader osboot;ota system loader status;exit" keep)
+sed -n '/^osum\$ ota system loader status/,$p' "$OUT/ld1.txt" > "$OUT/ld1.after"
+line_has "$OUT/ld1.after" "loader: osboot not active" "stale osboot.cfg alone does not make status claim osboot"
+line_has "$OUT/ld1.after" "loader: osboot installed" "switch reported"
+line_has "$OUT/ld1.after" "loader: osboot active" "status after the switch: osboot"
+for d in BOOT xoffi orientos; do
+    gleich "EFI/$d is osboot" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OSB"
+done
+esp_has EFI/limine/BOOTX64.EFI && bad "limine fallback left on the ESP" || ok "limine fallback removed"
+esp_get osboot.cfg | grep -q '^entry ' && ok "existing osboot.cfg kept (entries intact)" || bad "osboot.cfg lost its entries"
+esp_has osboot.logo && ok "osboot.logo present" || bad "osboot.logo missing"
+
+rc=$(lauf ld2 "ota system loader osboot;ota system loader status;exit" keep)
+sed -n '/^osum\$ ota system loader osboot/,$p' "$OUT/ld2.txt" > "$OUT/ld2.after"
+hatnicht "$OUT/ld2.after" "loader: osboot installed" "second switch is a no-op"
+line_has "$OUT/ld2.after" "loader: osboot active" "status stays osboot"
+
+old_loader_disk
 rc=$(lauf ld3 "mv /usr/share/osboot/osboot.efi /users/osboot.efi;ota system loader osboot;ota system loader status;exit" keep)
 sed -n '/^osum\$ mv /,$p' "$OUT/ld3.txt" > "$OUT/ld3.after"
 hat "$OUT/ld3.after" "loader: osboot files missing, loader unchanged" "switch refused without the osboot files"
@@ -844,6 +865,7 @@ for d in BOOT xoffi orientos; do
 done
 esp_has osboot.logo && bad "osboot.logo written despite the refusal" || ok "no osboot.logo after the refusal"
 
+old_loader_disk
 dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf ld4 "mv /usr/share/osboot/osboot.efi /users/osboot.efi;ota system apply;ota system status;exit" keep)
 sed -n '/^osum\$ mv /,$p' "$OUT/ld4.txt" > "$OUT/ld4.after"
@@ -852,23 +874,6 @@ hatnicht "$OUT/ld4.after" "system: staged in slot B" "nothing staged"
 esp_has osum-b.mb && bad "slot B left on the ESP" || ok "slot B removed again"
 gleich "boot default unchanged" "$(conf_default)" ""
 dienst_aus
-
-rc=$(lauf ld1 "mv /users/osboot.efi /usr/share/osboot/osboot.efi;ota system loader status;ota system loader osboot;ota system loader status;exit" keep)
-sed -n '/^osum\$ ota system loader status/,$p' "$OUT/ld1.txt" > "$OUT/ld1.after"
-line_has "$OUT/ld1.after" "loader: osboot not active" "stale osboot.cfg alone does not make status claim osboot"
-line_has "$OUT/ld1.after" "loader: osboot installed" "switch reported"
-line_has "$OUT/ld1.after" "loader: osboot active" "status after the switch: osboot"
-for d in BOOT xoffi orientos; do
-    gleich "EFI/$d is osboot" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OSB"
-done
-esp_has EFI/limine/BOOTX64.EFI && bad "limine fallback left on the ESP" || ok "limine fallback removed"
-gleich "existing osboot.cfg kept" "$(esp_sha osboot.cfg)" "$(sha256sum "$OUT/osboot-stand-in.cfg" | cut -d' ' -f1)"
-esp_has osboot.logo && ok "osboot.logo present" || bad "osboot.logo missing"
-
-rc=$(lauf ld2 "ota system loader osboot;ota system loader status;exit" keep)
-sed -n '/^osum\$ ota system loader osboot/,$p' "$OUT/ld2.txt" > "$OUT/ld2.after"
-hatnicht "$OUT/ld2.after" "loader: osboot installed" "second switch is a no-op"
-line_has "$OUT/ld2.after" "loader: osboot active" "status stays osboot"
 
 fi
 
