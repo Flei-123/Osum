@@ -152,6 +152,11 @@ install_case() { # name stick entry way decoy(yes|no)
     grep -aq 'installer: done' "$D/ser.txt" && ok "$name: installer finished" || bad "$name: installer did not finish"
     grep -aq 'installer: reason=' "$D/ser.txt" && bad "$name: failure reason: $(grep -a 'installer: reason=' "$D/ser.txt" | head -1)"
     stop "$name-install"
+    if mdir -/ -i "$D/target.img@@$ESP_OFFSET" :: 2>/dev/null | grep -qi 'limine'; then
+        bad "$name: a Limine file is on the installed EFI partition"
+    else
+        ok "$name: no Limine file on the installed EFI partition"
+    fi
     boot_disk "$name"
 }
 
