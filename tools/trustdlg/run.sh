@@ -141,6 +141,13 @@ if waitn 60 2; then
     if [ -n "$FX" ] && [ -n "$FY" ]; then
         python3 tools/trustdlg/flicker.py "$SOCK" "$TMPD" "$FX" "$FY" "$FW" "$FH" 20 > "$TMPD/flicker.txt" 2>&1
     fi
+    if [ -n "$FX" ] && [ -n "$FY" ]; then
+        HX=$(python3 -I tools/trustdlg/hoverpos.py "$L2" yes)
+        printf 'mouse_move -4000 -4000\nmouse_move %s\n' "$HX" > "$TMPD/mm.txt"
+        python3 tools/wm/monitor.py "$SOCK" "$TMPD/mm.txt" > /dev/null 2>&1; sleep 1; shot "$TMPD/2h-hover.ppm"
+        printf 'mouse_move -4000 -4000\n' > "$TMPD/mm.txt"
+        python3 tools/wm/monitor.py "$SOCK" "$TMPD/mm.txt" > /dev/null 2>&1; sleep 1
+    fi
     key d; shot "$TMPD/2d-open.ppm"
     key d
     key tab; shot "$TMPD/3-tab.ppm"        # focus -> Erlauben
