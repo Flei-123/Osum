@@ -39,6 +39,8 @@ printf "$HDR" > "$T/c/mig_armed.old"
 printf "/Prod\n    protocol: multiboot1\n    path: boot():/osum.mb\n" > "$T/c/mig_noold.conf"
 printf "timeout: 0\r\ndefault_entry: 9\r\n\r\n/Prod\r\n    protocol: multiboot1\r\n    path: boot():/osum.mb\r\n    module_path: boot():/root.img\r\n    cmdline: x y\r\n" > "$T/c/mig_range.conf"
 printf "timeout 9\ndefault 3\nlimine first\nresolution 1024x768\nbootanim spinner\nentry Stale\nkernel /missing.mb\n" > "$T/c/mig_range.old"
+printf "timeout: 5\ndefault_entry: 1\n\n/Prod\n    protocol: multiboot1\n    path: boot():/osum.mb\n" > "$T/c/mig_done.conf"
+printf "timeout 5\ndefault 1\nmenu hidden\n\nentry Prod\nkernel /osum.mb\n" > "$T/c/mig_done.old"
 printf "timeout: 5\n\n/Windows\n    protocol: efi_chainload\n    path: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n" > "$T/c/mig_nomb.conf"
 cp tools/bootconf/hp-osboot.cfg "$T/c/hp.conf"
 python3 - "$T/c" <<'PY'
@@ -47,7 +49,7 @@ d = sys.argv[1]
 t = open(d + "/hp.conf", encoding="latin1").read()
 open(d + "/hp2.conf", "w", encoding="latin1").write(t + "\nentry Spare\nkernel /osum.mb\n")
 PY
-CASES="single nodef dual crlf noeol hasb badb otherpath def3 sub noentry espdir espdirb espdirx hp hp2 mig_hp mig_armed mig_noold mig_range mig_nomb"
+CASES="single nodef dual crlf noeol hasb badb otherpath def3 sub noentry espdir espdirb espdirx hp hp2 mig_hp mig_armed mig_noold mig_range mig_nomb mig_done"
 FILES=(); for c in $CASES; do FILES+=("/t/$c.conf=$T/c/$c.conf"); [ -f "$T/c/$c.old" ] && FILES+=("/t/$c.old=$T/c/$c.old"); done
 : > "$T/o.all"
 ACC=tcg; [ -e /dev/kvm ] && ACC=kvm
@@ -86,6 +88,11 @@ for c in $CASES; do
     esac
     got=$(sed -n 's/^status=\([0-9]*\) .*/\1/p' "$T/p.$c" | head -1)
     if [ "$got" = "$st" ]; then ok "$c: status $st"; else bad "$c: status got '$got' want '$st'"; fi
+    case $c in mig_*)
+        if [ -f "$T/c/$c.old" ] && ! grep -q '^limine ' "$T/c/$c.old" && grep -q '^entry ' "$T/c/$c.old"; then wn=0; else wn=1; fi
+        gn=$(sed -n 's/.* needed=\([0-9]*\) len=.*/\1/p' "$T/p.$c" | head -1)
+        [ "$gn" = "$wn" ] && ok "$c: migration needed=$wn" || bad "$c: migration needed got '$gn' want '$wn'";;
+    esac
     if [ "$st" = 0 ]; then
         want=$(sha256sum < "$T/c/$c.ref" | cut -d' ' -f1)
         grep -q "${want:0:24}" "$T/p.$c" && ok "$c: output equals the reference byte for byte" || bad "$c: output differs from the reference"
