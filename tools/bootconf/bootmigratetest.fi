@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import bootmigrate
+
+export { u_start }
+
+static mut lim_buf: [u8; 24576] = [0 as u8; 24576]
+static mut old_buf: [u8; 4096] = [0 as u8; 4096]
+static mut dst_buf: [u8; 28672] = [0 as u8; 28672]
+
+fn read_file(path: u64, buf: u64, cap: u64) -> u64 {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = ulib.sys(ulib.SYS_READ, fd, buf, cap)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(n) {
+        return 0
+    }
+    return n
+}
+
+fn write_out(path: u64, total: u64) -> u64 {
+    let o: u64 = ulib.sys(ulib.SYS_OPEN, path, ulib.O_MAKE, 0)
+    if ulib.bad(o) {
+        return 4
+    }
+    var off: u64 = 0
+    while off < total {
+        var chunk: u64 = total - off
+        if chunk > 2048 {
+            chunk = 2048
+        }
+        let w: u64 = ulib.sys(ulib.SYS_WRITE, o, (&dst_buf[0 as usize]) as u64 + off, chunk)
+        if ulib.bad(w) || w == 0 {
+            return 5
+        }
+        off = off + w
+    }
+    ulib.sys(ulib.SYS_CLOSE, o, 0, 0)
+    return 0
+}
+
+fn u_start(args: u64) -> u64 {
+    var s_status: [u8; 8] = "status=\0"
+    var s_len: [u8; 6] = " len=\0"
+    if ulib.arg_count(args) < 4 {
+        return 2
+    }
+    let n: u64 = read_file(ulib.arg_at(args, 1), (&lim_buf[0 as usize]) as u64, 24000)
+    let on: u64 = read_file(ulib.arg_at(args, 2), (&old_buf[0 as usize]) as u64, 4000)
+    let r: u64 = bootmigrate.convert((&lim_buf[0 as usize]) as u64, n, (&old_buf[0 as usize]) as u64, on,
+        (&dst_buf[0 as usize]) as u64, 28000)
+    ulib.say((&s_status[0 as usize]) as u64)
+    ulib.sayu(r)
+    ulib.say((&s_len[0 as usize]) as u64)
+    ulib.sayu(bootmigrate.new_len())
+    ulib.nl()
+    if r != bootmigrate.R_OK {
+        return 0
+    }
+    return write_out(ulib.arg_at(args, 3), bootmigrate.new_len())
+}

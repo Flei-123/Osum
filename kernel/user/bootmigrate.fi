@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.regio
+import cfgtext
+
+profile kernel
+
+export { convert, new_len, R_OK, R_NO_ENTRY, R_FULL }
+
+const R_OK: u64 = 0
+const R_NO_ENTRY: u64 = 1
+const R_FULL: u64 = 2
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const MAX_ENTRIES: u64 = 16
+const DEFAULT_TIMEOUT: u64 = 5
+const MAX_DIGITS_VALUE: u64 = 1000000000
+
+static mut o_dst: u64 = 0
+static mut o_cap: u64 = 0
+static mut o_w: u64 = 0
+static mut value_end: u64 = 0
+
+static mut k_timeout: [u8; 9] = "timeout:\0"
+static mut k_default: [u8; 15] = "default_entry:\0"
+static mut k_path: [u8; 6] = "path:\0"
+static mut k_kernel_path: [u8; 13] = "kernel_path:\0"
+static mut k_module: [u8; 13] = "module_path:\0"
+static mut k_cmdline: [u8; 9] = "cmdline:\0"
+static mut k_kernel_cmdline: [u8; 16] = "kernel_cmdline:\0"
+static mut k_protocol: [u8; 10] = "protocol:\0"
+static mut v_multiboot: [u8; 11] = "multiboot1\0"
+static mut p_boot_a: [u8; 8] = "boot():\0"
+static mut p_boot_b: [u8; 9] = "boot:///\0"
+static mut o_timeout: [u8; 9] = "timeout \0"
+static mut o_default: [u8; 9] = "default \0"
+static mut o_entry: [u8; 7] = "entry \0"
+static mut o_kernel: [u8; 8] = "kernel \0"
+static mut o_module: [u8; 8] = "module \0"
+static mut o_cmdline: [u8; 9] = "cmdline \0"
+static mut o_limine: [u8; 8] = "limine \0"
+
+fn new_len() -> u64 {
+    return o_w
+}
+
+fn put(src: u64, cnt: u64) {
+    o_w = cfgtext.copy(o_dst, o_cap, o_w, src, cnt)
+}
+
+fn put_lit(s: u64) {
+    put(s, cfgtext.lit_len(s))
+}
+
+fn put_char(c: u64) {
+    o_w = cfgtext.put_byte(o_dst, o_cap, o_w, c)
+}
+
+fn put_num(v: u64) {
+    var div: u64 = 1
+    while v / div >= 10 {
+        div = div * 10
+    }
+    while div > 0 {
+        put_char(48 + (v / div) % 10)
+        div = div / 10
+    }
+}
+
+fn skip_blank(a: u64, i: u64, e: u64) -> u64 {
+    var j: u64 = i
+    while j < e && (cfgtext.g8(a + j) == 32 || cfgtext.g8(a + j) == 9) {
+        j = j + 1
+    }
+    return j
+}
+
+fn trim_end(a: u64, s: u64, e: u64) -> u64 {
+    var j: u64 = e
+    while j > s && (cfgtext.g8(a + j - 1) == 32 || cfgtext.g8(a + j - 1) == 9) {
+        j = j - 1
+    }
+    return j
+}
+
+fn parse_num(a: u64, s: u64, e: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = s
+    while i < e && cfgtext.g8(a + i) >= 48 && cfgtext.g8(a + i) <= 57 {
+        v = v * 10 + cfgtext.g8(a + i) - 48
+        if v >= MAX_DIGITS_VALUE {
+            return NONE
+        }
+        i = i + 1
+    }
+    if i == s || i != e {
+        return NONE
+    }
+    return v
+}
+
+// Value start of a `key: value` line (leading blanks allowed); value_end is set.
+fn value_of(a: u64, ls: u64, le: u64, key: u64) -> u64 {
+    let k: u64 = skip_blank(a, ls, le)
+    if !cfgtext.starts(a, k, le, key) {
+        return NONE
+    }
+    let v: u64 = skip_blank(a, k + cfgtext.lit_len(key), le)
+    value_end = trim_end(a, v, le)
+    return v
+}
+
+// Last matching key in [from, to) wins, like the reference parser.
+fn find_value(a: u64, from: u64, to: u64, key: u64, alt: u64) -> u64 {
+    var found: u64 = NONE
+    var fend: u64 = 0
+    var i: u64 = from
+    while i < to {
+        let le: u64 = cfgtext.line_end(a, i, to)
+        var v: u64 = value_of(a, i, le, key)
+        if v == NONE && alt != 0 {
+            v = value_of(a, i, le, alt)
+        }
+        if v != NONE {
+            found = v
+            fend = value_end
+        }
+        i = cfgtext.next_line(a, i, to)
+    }
+    value_end = fend
+    return found
+}
+
+fn is_title(a: u64, i: u64, n: u64) -> bool {
+    let k: u64 = skip_blank(a, i, n)
+    return k < n && cfgtext.g8(a + k) == 47
+}
+
+fn next_title(a: u64, from: u64, n: u64) -> u64 {
+    var i: u64 = from
+    while i < n {
+        if is_title(a, i, n) {
+            return i
+        }
+        i = cfgtext.next_line(a, i, n)
+    }
+    return NONE
+}
+
+fn block_end(a: u64, t: u64, n: u64) -> u64 {
+    let nx: u64 = next_title(a, cfgtext.next_line(a, t, n), n)
+    if nx == NONE {
+        return n
+    }
+    return nx
+}
+
+fn is_multiboot(a: u64, from: u64, to: u64) -> bool {
+    let v: u64 = find_value(a, from, to, (&k_protocol[0 as usize]) as u64, 0)
+    if v == NONE || value_end - v != cfgtext.lit_len((&v_multiboot[0 as usize]) as u64) {
+        return false
+    }
+    return cfgtext.starts(a, v, value_end, (&v_multiboot[0 as usize]) as u64)
+}
+
+fn block_valid(a: u64, t: u64, n: u64) -> bool {
+    let e: u64 = block_end(a, t, n)
+    let from: u64 = cfgtext.next_line(a, t, n)
+    let k: u64 = find_value(a, from, e, (&k_path[0 as usize]) as u64, (&k_kernel_path[0 as usize]) as u64)
+    return k != NONE && is_multiboot(a, from, e)
+}
+
+fn count_entries(a: u64, n: u64) -> u64 {
+    var count: u64 = 0
+    var t: u64 = next_title(a, 0, n)
+    while t != NONE && count < MAX_ENTRIES {
+        if block_valid(a, t, n) {
+            count = count + 1
+        }
+        t = next_title(a, cfgtext.next_line(a, t, n), n)
+    }
+    return count
+}
+
+// Header numbers live before the first entry title.
+fn header_number(a: u64, n: u64, key: u64, fallback: u64) -> u64 {
+    var stop: u64 = next_title(a, 0, n)
+    if stop == NONE {
+        stop = n
+    }
+    let v: u64 = find_value(a, 0, stop, key, 0)
+    if v == NONE {
+        return fallback
+    }
+    let num: u64 = parse_num(a, v, value_end)
+    if num == NONE {
+        return fallback
+    }
+    return num
+}
+
+fn put_boot_path(a: u64, s: u64, e: u64) {
+    var i: u64 = s
+    if cfgtext.starts(a, i, e, (&p_boot_a[0 as usize]) as u64) {
+        i = i + cfgtext.lit_len((&p_boot_a[0 as usize]) as u64)
+    }
+    if cfgtext.starts(a, i, e, (&p_boot_b[0 as usize]) as u64) {
+        i = i + cfgtext.lit_len((&p_boot_b[0 as usize]) as u64)
+    }
+    if i >= e || cfgtext.g8(a + i) != 47 {
+        put_char(47)
+    }
+    put(a + i, e - i)
+}
+
+fn put_modules(a: u64, from: u64, to: u64) {
+    var i: u64 = from
+    while i < to {
+        let le: u64 = cfgtext.line_end(a, i, to)
+        let v: u64 = value_of(a, i, le, (&k_module[0 as usize]) as u64)
+        if v != NONE {
+            put_lit((&o_module[0 as usize]) as u64)
+            put_boot_path(a, v, value_end)
+            put_char(10)
+        }
+        i = cfgtext.next_line(a, i, to)
+    }
+}
+
+fn put_entry(a: u64, t: u64, n: u64) {
+    let e: u64 = block_end(a, t, n)
+    let from: u64 = cfgtext.next_line(a, t, n)
+    var ts: u64 = skip_blank(a, t, n)
+    while ts < n && cfgtext.g8(a + ts) == 47 {
+        ts = ts + 1
+    }
+    ts = skip_blank(a, ts, n)
+    let te: u64 = trim_end(a, ts, cfgtext.line_end(a, t, n))
+    put_char(10)
+    put_lit((&o_entry[0 as usize]) as u64)
+    put(a + ts, te - ts)
+    put_char(10)
+    let k: u64 = find_value(a, from, e, (&k_path[0 as usize]) as u64, (&k_kernel_path[0 as usize]) as u64)
+    put_lit((&o_kernel[0 as usize]) as u64)
+    put_boot_path(a, k, value_end)
+    put_char(10)
+    put_modules(a, from, e)
+    let c: u64 = find_value(a, from, e, (&k_cmdline[0 as usize]) as u64, (&k_kernel_cmdline[0 as usize]) as u64)
+    if c != NONE && value_end > c {
+        put_lit((&o_cmdline[0 as usize]) as u64)
+        put(a + c, value_end - c)
+        put_char(10)
+    }
+}
+
+fn put_entries(a: u64, n: u64) {
+    var count: u64 = 0
+    var t: u64 = next_title(a, 0, n)
+    while t != NONE && count < MAX_ENTRIES {
+        if block_valid(a, t, n) {
+            put_entry(a, t, n)
+            count = count + 1
+        }
+        t = next_title(a, cfgtext.next_line(a, t, n), n)
+    }
+}
+
+fn keep_header_line(a: u64, i: u64, le: u64) -> bool {
+    if le == i || cfgtext.g8(a + i) == 35 {
+        return false
+    }
+    return !cfgtext.starts(a, i, le, (&o_timeout[0 as usize]) as u64)
+        && !cfgtext.starts(a, i, le, (&o_default[0 as usize]) as u64)
+        && !cfgtext.starts(a, i, le, (&o_limine[0 as usize]) as u64)
+}
+
+// Options of an existing osboot.cfg (menu, keywait, logo, resolution, bootanim) survive;
+// timeout/default now come from limine.conf and `limine first` is dropped.
+fn put_old_header(old: u64, on: u64) {
+    var i: u64 = 0
+    while i < on && !cfgtext.starts(old, i, on, (&o_entry[0 as usize]) as u64) {
+        let le: u64 = cfgtext.line_end(old, i, on)
+        let end: u64 = trim_end(old, i, le)
+        if keep_header_line(old, i, end) {
+            put(old + i, end - i)
+            put_char(10)
+        }
+        i = cfgtext.next_line(old, i, on)
+    }
+}
+
+fn convert(a: u64, n: u64, old: u64, on: u64, dst: u64, cap: u64) -> u64 {
+    o_dst = dst
+    o_cap = cap
+    o_w = 0
+    cfgtext.clear_full()
+    let count: u64 = count_entries(a, n)
+    if count == 0 {
+        return R_NO_ENTRY
+    }
+    var def: u64 = header_number(a, n, (&k_default[0 as usize]) as u64, 1)
+    if def < 1 || def > count {
+        def = 1
+    }
+    put_lit((&o_timeout[0 as usize]) as u64)
+    put_num(header_number(a, n, (&k_timeout[0 as usize]) as u64, DEFAULT_TIMEOUT))
+    put_char(10)
+    put_lit((&o_default[0 as usize]) as u64)
+    put_num(def)
+    put_char(10)
+    put_old_header(old, on)
+    put_entries(a, n)
+    if cfgtext.is_full() {
+        return R_FULL
+    }
+    regio.write8(dst + o_w, 0)
+    return R_OK
+}
