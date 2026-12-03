@@ -42,7 +42,7 @@ def parse_limine(text):
     return timeout, default, [e for e in entries if e["kernel"] and e["proto"] == "multiboot1"]
 
 
-def render(timeout, default, entries, resolution=None, menu=None, keywait=None, logo=None, anim=None, limine_first=False):
+def render(timeout, default, entries, resolution=None, menu=None, keywait=None, logo=None, anim=None):
     out = ["timeout %d" % timeout, "default %d" % (default if 1 <= default <= len(entries) else 1)]
     if menu:
         out.append("menu %s" % menu)
@@ -50,8 +50,6 @@ def render(timeout, default, entries, resolution=None, menu=None, keywait=None, 
         out.append("keywait %d" % keywait)
     if logo:
         out.append("logo %s" % logo)
-    if limine_first:
-        out.append("limine first")
     if resolution:
         out.append("resolution %s" % resolution)
     if anim:
@@ -69,12 +67,11 @@ def render(timeout, default, entries, resolution=None, menu=None, keywait=None, 
 
 def main(argv):
     if len(argv) < 3:
-        sys.stderr.write("usage: mkcfg.py <limine.conf> <osboot.cfg> [--timeout N] [--resolution WxH] [--menu hidden|shown] [--keywait MS] [--logo PATH] [--anim NAME] [--limine-first] [--entries N]\n")
+        sys.stderr.write("usage: mkcfg.py <limine.conf> <osboot.cfg> [--timeout N] [--resolution WxH] [--menu hidden|shown] [--keywait MS] [--logo PATH] [--anim NAME] [--entries N]\n")
         return 2
     timeout, default, entries = parse_limine(open(argv[1]).read())
     resolution = menu = logo = anim = None
     keywait = None
-    limine_first = False
     limit = 16
     rest = argv[3:]
     while rest:
@@ -91,15 +88,13 @@ def main(argv):
             logo = rest.pop(0)
         elif flag == "--anim":
             anim = rest.pop(0)
-        elif flag == "--limine-first":
-            limine_first = True
         elif flag == "--entries":
             limit = int(rest.pop(0))
     if not entries:
         sys.stderr.write("mkcfg: no multiboot1 entry in %s\n" % argv[1])
         return 1
     entries = entries[:limit]
-    open(argv[2], "w").write(render(timeout, default, entries, resolution, menu, keywait, logo, anim, limine_first))
+    open(argv[2], "w").write(render(timeout, default, entries, resolution, menu, keywait, logo, anim))
     return 0
 
 
