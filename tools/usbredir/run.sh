@@ -12,7 +12,7 @@
 #   * hot plug AFTER boot (usbhold window), unplug and replug in the same window
 # NEGATIVE CONTROLS: no gadget -> no driver line, no lease; unpatched wiring would show up as missing driver lines.
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-ncm ncm-multi android-rndis android-ncm hotplug replug none ch336 ch336-late ch336-nokick ch336-ecmfirst ch336-proc ch336-intr ch336-intr-only ch336-nochintr ch336-mute ch336-ctl-dead attach-fail-storm ch336-deaf-span ch336-alt1 ch336-alt1-nochalt ch336-alt1-nosetif ch336-hub ch336-2hc ch336-lasthc usbsum usbsum-none hubhot hubhot-norescan ch336-hub-replug ch336-hub-fast ch336-slowwake ch336-hub-cycles12 ch336-hub-cycles24 hubhot-nohubint ch336-hub-int ch336-hub-noint}"
+CASES="${*:-ncm ncm-multi android-rndis android-rndis-slow android-ncm hotplug replug none ch336 ch336-late ch336-nokick ch336-ecmfirst ch336-proc ch336-intr ch336-intr-only ch336-nochintr ch336-mute ch336-ctl-dead attach-fail-storm ch336-deaf-span ch336-alt1 ch336-alt1-nochalt ch336-alt1-nosetif ch336-hub ch336-2hc ch336-lasthc usbsum usbsum-none hubhot hubhot-norescan ch336-hub-replug ch336-hub-fast ch336-slowwake ch336-hub-cycles12 ch336-hub-cycles24 hubhot-nohubint ch336-hub-int ch336-hub-noint}"
 source "$HERE/tools/usbredir/common.sh"
 for c in $CASES; do
     case "$c" in
@@ -33,6 +33,12 @@ for c in $CASES; do
         grep -aq 'set_configuration 2' "$T/andr.gadget" && ok "andr: gadget saw set_configuration 2" || bad "andr: gadget never got configuration 2 ($(grep -a configuration "$T/andr.gadget" | head -2 | tr '\n' ' '))"
         chk andr "bound to driver rndis" 'driver=rndis'
         net_ok andr
+        ;;
+    android-rndis-slow)
+        GARGS="--rndis-init-lag-ms 1500" run andl android-rndis boot s.sh
+        chk andl "bound to driver rndis although INITIALIZE is answered after 1500 ms" 'driver=rndis'
+        nochk andl "bring-up did not fail" 'usb: rndis failed'
+        net_ok andl
         ;;
     android-ncm)
         run andn android-ncm boot s.sh

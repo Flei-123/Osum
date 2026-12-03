@@ -56,6 +56,10 @@ const ISO_PKT: u64 = 192
 const ISO_TDS: u64 = 200
 
 const CLS_CDC: u64 = 2
+// Linux waits up to 5 s per RNDIS control message; phones answer INITIALIZE late and the bounded net-lock wait
+// (usbnet.NET_WAIT_MS) must not apply to bring-up.
+const RNDIS_INIT_WAIT_MS: u64 = 5000
+const RNDIS_POLL_PAUSE_US: u64 = 40000
 
 const D_MACSTR: u64 = 360 // ECM: string index of the MAC address
 
@@ -1572,6 +1576,7 @@ fn rndis_exchange(state: u64, d: u64, cmd: u64, n: u64, rsp: u64, want: u64) -> 
         if got >= 12 && rndis.msg_type(rsp, got as u64) == want {
             return rndis.msg_len(rsp, got as u64)
         }
+        xhci.udelay(state, RNDIS_POLL_PAUSE_US)
         tries = tries + 1
     }
     return 0
@@ -1580,6 +1585,12 @@ fn rndis_exchange(state: u64, d: u64, cmd: u64, n: u64, rsp: u64, want: u64) -> 
 // r811: bring an RNDIS function up: INITIALIZE, QUERY permanent MAC, SET packet filter, then hand the slot and
 // the bulk pipes to the network driver (mode RNDIS).
 fn rndis_start(state: u64, d: u64) {
+    let old_wait: u64 = xhci.set_wait_ms(RNDIS_INIT_WAIT_MS)
+    rndis_bring_up(state, d)
+    xhci.set_wait_ms(old_wait)
+}
+
+fn rndis_bring_up(state: u64, d: u64) {
     var s_bad: [u8; 19] = "usb: rndis failed \0"
     var s_mac: [u8; 12] = "usb: rndis \0"
     var s_step: [u8; 7] = "step=\0\0"
