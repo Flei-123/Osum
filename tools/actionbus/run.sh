@@ -769,7 +769,8 @@ NKEYS=$(grep -c "^setting " etc/settings.schema)
 has "$TMPD/p.txt" "settingsd: schema ok keys=$NKEYS" "the shipped schema: $NKEYS settings"
 has "$TMPD/p.txt" "risk must be harmless or critical" "a broken schema is refused, with the reason"
 part "$E" S-LIST S-DESC > "$TMPD/p.txt"
-has "$TMPD/p.txt" "count=5" "settings.list area=display: 5 settings"
+NDISPLAY=$(grep -c "^setting display\." etc/settings.schema)
+has "$TMPD/p.txt" "count=$NDISPLAY" "settings.list area=display: $NDISPLAY settings"
 has "$TMPD/p.txt" "display.brightness=80" "... with the default value"
 has "$TMPD/p.txt" "display.brightness.type=int 0..100 harmless" "... type, range and risk"
 has "$TMPD/p.txt" "display.brightness.text=Screen brightness in percent" "... and the description"
