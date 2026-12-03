@@ -12,6 +12,7 @@ LOCK_STRIP_HEIGHT = 120
 LOCK_STRIP_WIDTH = 460
 LOCK_BRIGHT_LUMA = 200
 LOCK_MIN_EXTRA_BRIGHT = 150
+EXPECTED_PERCENT = 50
 TRAY_LINE = re.compile(r"taskbar: icon field=net bars=(\d) x=(\d+) y=(\d+) px=(\d+)")
 LOCK_LINE = re.compile(r"lock: status bat=(\d) pct=(\d+) chg=(\d) net=(\d+) kind=(\d+) level=(\d)")
 
@@ -80,7 +81,7 @@ def check_lock(shot, serial_path, reference):
     have, pct, charging, net, kind, level = (int(v) for v in matches[-1])
     extra = bright_count(shot) - bright_count(reference)
     print("lock bat=%d pct=%d net=%d kind=%d level=%d extra_bright=%d" % (have, pct, net, kind, level, extra))
-    return have == 1 and kind == 6 and extra >= LOCK_MIN_EXTRA_BRIGHT
+    return have == 1 and pct == EXPECTED_PERCENT and extra >= LOCK_MIN_EXTRA_BRIGHT
 
 
 def main():

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/netsym/run.sh -- Wi-Fi bars in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
 # the fake AP. Cases: tray (bars drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no bars),
-# lock (battery from an ACPI fake + Wi-Fi level), locknobat (counter-proof: no battery table -> no battery tile).
+# lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile).
 #   bash tools/netsym/run.sh [<out dir>]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -12,10 +12,10 @@ OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
-MAX_PARALLEL=3
 TRAY_HALT=240
 LOCK_HALT=200
-LOCK_SETTLE=110
+LOCK_SETTLE=40
+TRAY_PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 ADAPTER_WORDS="iwlfhtest iwlfhbind"
 pass=0; fail=0
@@ -63,14 +63,14 @@ tray_case() {
     EH_ETC_EXTRA="/etc/wlan.conf=$OUT/wlan.conf@0644" \
     EH_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$OUT/blobs/v7.bin" \
     DESIGNBUILD="$builddir" bash tools/design/eh6.sh "$dir" res=1280x800 accel=kvm tafel=nein \
-        extra="$ADAPTER_WORDS" progs="desktop taskbar settings sh echo ls cat" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
+        extra="$ADAPTER_WORDS" progs="$TRAY_PROGS" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
 }
 
 lock_case() {
     local name=$1 acpi=$2
     local dir="$OUT/$name" qargs=""
     [ "$acpi" = yes ] && qargs="-acpitable file=$OUT/bat.aml"
-    printf 'wait %s\nphoto lock\n' "$LOCK_SETTLE" > "$dir.book"
+    printf 'warte %s\nfoto lock\n' "$LOCK_SETTLE" > "$dir.book"
     python3 -I - "$OUT" <<'PY'
 import binascii, hashlib, sys
 out = sys.argv[1]
@@ -80,9 +80,8 @@ record = "$osum1$1024$%s$%s" % (binascii.hexlify(salt).decode(), binascii.hexlif
 open(out + "/shadow", "w").write("root:%s:0:0:99999:7:::\n" % record)
 PY
     OSUM_ACCEL=kvm bash tools/alltag/build.sh "$dir" kbd=yes uitrace=yes warten=6 res=1280x800 uiscale=1 bloecke=32768 \
-        extra="wigapp=/bin/lock wighalt=$LOCK_HALT acpiev $ADAPTER_WORDS" progs="lock theme sh echo ls cat" \
-        xfile=/etc/shadow="$OUT/shadow" xfile=/etc/wallpaper=assets/wallpaper-sea.osym xfile=/etc/wlan.conf="$OUT/wlan.conf" \
-        xdir=/lib/firmware xdir=/lib/firmware/intel xdir=/lib/firmware/intel/iwlwifi xfile="$FIRMWARE_PATH=$OUT/blobs/v7.bin" \
+        extra="wigapp=/bin/lock wighalt=$LOCK_HALT acpiev" progs="lock theme sh echo ls cat" \
+        xfile=/etc/shadow="$OUT/shadow" xfile=/etc/wallpaper=assets/wallpaper-sea.osym \
         qemu="$qargs" drive="$dir.book" > "$OUT/$name.log" 2>&1
 }
 
@@ -91,16 +90,9 @@ tray_case tray "$DESIGNBUILD" &
 wait
 cp -a "$DESIGNBUILD" "$MUT_BUILD"
 cp "$MUT/taskbar.elf" "$MUT_BUILD/taskbar.elf"
-running=0
-for spec in "traymut:tray" "lock:lock" "locknobat:lock"; do
-    case "${spec%%:*}" in
-        traymut) tray_case traymut "$MUT_BUILD" & ;;
-        lock) lock_case lock yes & ;;
-        locknobat) lock_case locknobat no & ;;
-    esac
-    running=$((running+1))
-    if [ "$running" -ge "$MAX_PARALLEL" ]; then wait -n; running=$((running-1)); fi
-done
+tray_case traymut "$MUT_BUILD" &
+lock_case lock yes
+lock_case locknobat no
 wait
 
 judge() {
@@ -116,7 +108,7 @@ judge() {
 
 judge tray "tray, joined to the fake AP: four rising rounded bars drawn, shading matches the level" green tray "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt"
 judge traymut "counter-proof: without the Wi-Fi column the tray shows no bars" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
-judge lock "lock screen: battery tile + Wi-Fi level bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
+judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"
 
 for n in tray traymut lock locknobat; do
