@@ -93,7 +93,7 @@ echo "== 3. restart after removal =="
 boot b3 /t/probe.sh
 [ -z "$(state "$T/b3.txt" jarvisd)" ] && ok "jarvisd is not started, no autostart entry left" || bad "jarvisd still in svc status"
 [ -z "$(state "$T/b3.txt" xremote)" ] && ok "xremote is not started, no autostart entry left" || bad "xremote still in svc status"
-part "$T/b3.txt" APPS END > "$T/b3.dirs"
+part "$T/b3.txt" APPS SETTINGS > "$T/b3.dirs"
 hasnot "$T/b3.dirs" "jarvisd" "no jarvisd in /apps or /store"
 hasnot "$T/b3.dirs" "xremote" "no xremote in /apps or /store"
 part "$T/b3.txt" SETTINGS END | grep -q "manifest 1" && bad "xremote Settings page still there" || ok "xremote Settings page is gone"
