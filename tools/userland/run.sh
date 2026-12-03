@@ -582,7 +582,7 @@ rc=$?
                  || bad "t7: QEMU exit code $rc, expected 21"
 block "$TMPD/t7.txt" > "$TMPD/t7.got"
 has "$TMPD/t7.got" "osum" "uname says what the system is called"
-matches "$TMPD/t7.got" "^osum firn K[0-9]+ x86_64$" "uname -a says the round out of the KERNEL"
+matches "$TMPD/t7.got" "^osum firn K[0-9]+ x86_64 build [^ ]+ image [^ ]+ abi [0-9]+$" "uname -a says the round out of the KERNEL"
 matches "$TMPD/t7.got" "^blocks total=$BLOCKS free=[0-9]+ used=[0-9]+ size=512$" \
     "df counts the blocks of the drive the host built"
 matches "$TMPD/t7.got" "^inodes total=128 used=[0-9]+$" "df counts the inodes"
