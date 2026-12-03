@@ -76,6 +76,11 @@ for f in ::/EFI/BOOT/BOOTX64.EFI ::/osboot.cfg ::/osboot.logo ::/osum.mb; do
         bad "$f is missing from the EFI partition"
     fi
 done
+if grep -qE '^module |^cmdline .*[[:space:]]modfs([[:space:]]|$)' "$IMGDIR/osboot-disk.cfg"; then
+    bad "the installed-disk menu still names a root module"
+else
+    ok "the installed-disk menu has no root module and no modfs"
+fi
 if mdir -i "$IMGDIR/esp.img" ::/root.img >/dev/null 2>&1 || mdir -i "$IMGDIR/esp.img" ::/root.img.gz >/dev/null 2>&1; then
     ok "the root module (root.img or root.img.gz) is on the EFI partition"
 else

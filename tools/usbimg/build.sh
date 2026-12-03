@@ -686,12 +686,13 @@ BOOTK=()
 [ "${BOOT_KERNEL_COPY:-0}" = 1 ] && BOOTK=("/boot/osum.mb=$OUT/osum.mb")
 BOOT_MENU_ENV=(IMAGE_PROFILE="$IMAGE_PROFILE" BRAND_PRODUCT="$BRAND_PRODUCT" LIVE_ROOT="${LIVE_ROOT:-0}" ROOT_FROM_PART="${ROOT_FROM_PART:-1}")
 env "${BOOT_MENU_ENV[@]}" bash tools/usbimg/bootmenu.sh "$OUT/osboot.cfg" || fehler "the boot menu could not be written"
+python3 -I tools/usbimg/diskmenu.py "$OUT/osboot.cfg" "$OUT/osboot-disk.cfg" || fehler "the installed-disk boot menu could not be written"
 bash tools/bootloader/build.sh "$OUT/osboot.efi" > "$OUT/osboot-build.txt" 2>&1 || fehler "osboot build failed"
 python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$OUT/osboot.logo" > /dev/null || fehler "osboot logo conversion failed"
 BOOT_LOADER_EFI="$OUT/osboot.efi"
 bash tools/bootloader/build-bios.sh "$OUT/osboot-bios" > "$OUT/osboot-bios.log" 2>&1 \
     || { cat "$OUT/osboot-bios.log" >&2; fehler "osboot bios build failed"; }
-BOOTO=("/boot/osboot.cfg=$OUT/osboot.cfg" "/boot/osboot.logo=$OUT/osboot.logo"
+BOOTO=("/boot/osboot.cfg=$OUT/osboot-disk.cfg" "/boot/osboot.logo=$OUT/osboot.logo"
        "/boot/osboot-stage0.bin=$OUT/osboot-bios/osboot-stage0.bin"
        "/boot/osboot-stage2.bin=$OUT/osboot-bios/osboot-stage2.bin")
 if [ "${ROOT_SLIM:-0}" != 1 ]; then
