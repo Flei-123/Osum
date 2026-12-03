@@ -235,13 +235,14 @@ clim pool_leak "^add 4 ok "
 echo "== 4b. package pages (r149): pakete/social/SETTINGS + the Settings window =="
 "$T/dump" < pakete/social/SETTINGS > "$T/social.fi" 2>/dev/null; python3 -I tools/settingsman/manifest.py < pakete/social/SETTINGS > "$T/social.py"
 if cmp -s "$T/social.fi" "$T/social.py" && cmp -s "$T/social.fi" tools/settingsman/social.expect && grep -q '^ok app=social' "$T/social.fi"; then ok "pakete/social/SETTINGS: both readers agree and match the golden file"; else bad "pakete/social/SETTINGS: readers or golden differ ($(head -1 "$T/social.fi"))"; fi
-python3 -I - <<'PY' && ok "package page wiring: keys in en+de, actions in ACTIONS, own-namespace rule, window loads and draws the catalogue" || bad "package page wiring (see lines above)"
+for PKG in social xremote; do
+python3 -I - "$PKG" <<'PY' && ok "package page wiring ($PKG): keys in en+de, actions in ACTIONS, own-namespace rule, window loads and draws the catalogue" || bad "package page wiring ($PKG, see lines above)"
 import re, sys
 rc = 0
 def bad(m):
     global rc; rc = 1; print("    " + m)
-man = open("pakete/social/SETTINGS", encoding="utf-8").read()
-acts = open("pakete/social/ACTIONS", encoding="utf-8").read()
+man = open("pakete/%s/SETTINGS" % sys.argv[1], encoding="utf-8").read()
+acts = open("pakete/%s/ACTIONS" % sys.argv[1], encoding="utf-8").read()
 en = open("locale/en/messages", encoding="utf-8").read(); de = open("locale/de/messages", encoding="utf-8").read()
 import subprocess
 src = subprocess.run(["bash", "tools/structure/catprog.sh", "kernel/user/settings.fi"], capture_output=True, text=True, encoding="utf-8").stdout
@@ -279,6 +280,24 @@ for fn in ("fn pkg_click", "fn pkg_read_page"):
 if "static mut nav_vis: [u64; 64]" not in src: bad("sidebar tables are too small for R_ANZ + PKG_MAX")
 sys.exit(rc)
 PY
+done
+
+echo "== 4c. no app-specific page in Settings: without the package no page, with it the page is there =="
+APP_REFS=$(grep -rIil 'xremote\|remote-desktop\|remote_desktop' kernel/user/settings kernel/user/settings.fi kernel/user/settings.d kernel/user/setroute.fi lib/settingsman 2>/dev/null | head -3)
+[ -z "$APP_REFS" ] && ok "no xremote or remote-desktop reference in Settings, its route tables and the manifest reader" || bad "app-specific reference in: $APP_REFS"
+python3 -I - "$T" <<'PY'
+import sys
+t = sys.argv[1]
+b = open("kernel/user/settings.d/builtin.settings", encoding="utf-8").read()
+x = open("pakete/xremote/SETTINGS", encoding="utf-8").read()
+open(t + "/cl_without.txt", "w").write("%% add\n" + b)
+open(t + "/cl_with.txt", "w").write("%% add\n" + b + "%% pkg xremote\n" + x)
+PY
+"$T/cat" < "$T/cl_without.txt" > "$T/cl_without.out" 2>/dev/null
+"$T/cat" < "$T/cl_with.txt" > "$T/cl_with.out" 2>/dev/null
+grep -q '^page xremote ' "$T/cl_without.out" && bad "without the package the catalogue holds an xremote page" || ok "without the package the catalogue has no xremote page"
+grep -q '^page xremote remote settings.pkg.xremote.title ' "$T/cl_with.out" && grep -q '^app xremote first=' "$T/cl_with.out" && ok "with the package the catalogue holds the remote page" || bad "with the package the remote page is missing from the catalogue"
+grep -q '^datei=SETTINGS ' pakete/xremote/rezept && grep -q '^datei=ACTIONS ' pakete/xremote/rezept && ok "the package recipe ships SETTINGS and ACTIONS" || bad "rezept does not ship SETTINGS"
 
 echo "== 5. mutations of the parser =="
 mutate() { # name old new
