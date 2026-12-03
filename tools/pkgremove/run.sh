@@ -82,7 +82,7 @@ boot b1 /t/probe.sh
 runs "$T/b1.txt" jarvisd "jarvisd runs"
 runs "$T/b1.txt" xremote "xremote runs"
 part "$T/b1.txt" APPS STORE | grep -q jarvisd.osp && ok "/apps lists jarvisd.osp" || bad "/apps lists jarvisd.osp"
-part "$T/b1.txt" SETTINGS END | grep -q "manifest 1" && ok "xremote Settings page manifest present" || bad "xremote Settings page missing" "xremote Settings page manifest present"
+part "$T/b1.txt" SETTINGS END | grep -q "manifest 1" && ok "xremote Settings page manifest present" || bad "xremote Settings page missing"
 
 echo "== 2. remove =="
 boot b2 /t/remove.sh
