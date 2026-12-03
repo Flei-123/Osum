@@ -225,7 +225,7 @@ Total: 707
 | `iwlfhtest` | bootwords_net.fi | iwlfh, settingswifi | HP-9b: kernel glue of the family-8000 loader (word iwlfhtest: synthetic 8265 + fake CSR window in RAM, summary == Python reference, lost-IRQ and misdirected-DMA |
 | `iwlfhwake` | bootwords_net.fi |  |  |
 | `iwlfwtest` | bootwords_net.fi | iwlfwtest | r1502: kernel firmware stage for Intel WLAN (VFS lookup + TLV parse, word iwlfwtest, QEMU, synthetic ucode vs Python reference) |
-| `iwlnative` | bootwords_net.fi |  |  |
+| `iwlnative` | bootwords_net.fi | lkpiax201 | AX201/Qu through the real iwlwifi: package with the pinned Qu firmware set (three fw lines), native iwl stands down for a0f0 and the store binds lkpi-iwlwifi, w |
 | `iwlnoipoll` | bootwords_net.fi |  |  |
 | `iwlnoown` | bootwords_net.fi |  |  |
 | `iwlnopoll` | bootwords_net.fi |  |  |
