@@ -158,8 +158,7 @@ fi
 if waitn 60 4; then
     sleep 1.5; shot "$TMPD/8-remote-up.ppm"
     L4=$(tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | grep -a 'wm: trusted dialog layout' | tail -1)
-    HX=$(python3 -I tools/trustdlg/hoverpos.py "$L4" yes)
-    printf 'mouse_move -4000 -4000\nmouse_move %s\n' "$HX" > "$TMPD/mm.txt"
+    python3 -I tools/trustdlg/hoverpos.py "$L4" yes > "$TMPD/mm.txt"
     python3 tools/wm/monitor.py "$SOCK" "$TMPD/mm.txt" > /dev/null 2>&1; sleep 1; shot "$TMPD/8h-hover.ppm"
     key n
 fi

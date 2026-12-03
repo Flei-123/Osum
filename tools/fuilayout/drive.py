@@ -60,7 +60,7 @@ def boot(image, workdir, size):
     env = dict(os.environ, QEMU_DRIVE="ahci")
     subprocess.run(["bash", QEMU_SH, "start", disk, workdir, "2", "1536"], check=True, env=env, capture_output=True)
     vm = Vm(workdir)
-    vm.odbc("wait", "120")
+    vm.odbc("wait", "120", timeout=150)
     return vm
 
 
