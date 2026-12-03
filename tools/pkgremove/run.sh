@@ -29,7 +29,7 @@ PROGS="init svc sh ls cat echo sleep opk jarvisctl"
 
 mkdir -p "$T/bin" "$T/opk" "$T/keys"
 bash tools/sync/build.sh "$T/bin" 0 $PROGS > "$T/b.txt" 2>&1 && ok "programs build" || { bad "programs build"; tail -8 "$T/b.txt"; finish; }
-"$FIRNC" kernel/app/jarvisd.fi --profile=app -o "$T/jarvisd.o" > "$T/jd.txt" 2>&1 \
+"$FIRNC" --profile=app -c kernel/app/jarvisd.fi -o "$T/jarvisd.o" > "$T/jd.txt" 2>&1 \
     && ld -T kernel/user/user.ld -o "$T/bin/jarvisd.elf" "$T/jarvisd.o" 2>> "$T/jd.txt" && ok "jarvisd builds" || { bad "jarvisd build"; tail -5 "$T/jd.txt"; finish; }
 bash tools/build-kernel.sh "$T/k0.img" --stufe 0 > "$T/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel build"; finish; }
 
