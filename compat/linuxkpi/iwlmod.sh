@@ -18,6 +18,8 @@ FW_ROWS="${IWL_FW_ROWS:-fw-iwlwifi-8265}"
 FW_PINS=()
 for row in $FW_ROWS; do
 	if [ -n "${IWL_FW_FILE:-}" ]; then fw_file="$IWL_FW_FILE"; else fw_file=$(bash compat/linuxkpi/fetch.sh "$row" "$W/fw-$row"); fi
+	mkdir -p "$OUT/fw"
+	cp "$fw_file" "$OUT/fw/"
 	FW_PINS+=("$(basename "$fw_file"):$(sha256sum "$fw_file" | cut -d' ' -f1):$(stat -c %s "$fw_file")")
 done
 mkdir -p "$W/fwinc"
