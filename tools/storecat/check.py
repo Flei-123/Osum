@@ -66,6 +66,7 @@ NOT_STORE_APPS = {
     "widgets": "system part",
     "installer": "system part",
 }
+RETIRED_PACKAGES = {"top", "netview", "netmon"}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
 LINUX_RUNTIMES = {"linuxrt", "mesa-virgl"}
 LAUNCHER_PACKAGES = {"firefox"}
@@ -106,7 +107,7 @@ def feed_problems(tab, feed, root=""):
     packages = {r[0] for r in rows(tab, "|")} | linux_app_names(root)
     index = [r[0] for r in rows(os.path.join(feed, "INDEX"), "\t")]
     for name in index:
-        if name not in packages:
+        if name not in packages and name not in RETIRED_PACKAGES:
             yield "feed package %s is not in apps.tab" % name
     view = os.path.join(feed, "apps.tsv")
     titles = {}

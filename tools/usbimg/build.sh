@@ -573,6 +573,7 @@ ARGS+=(/bin/)
 for p in $gebaut; do
     if [ "$BBSH" = 1 ] && [ "$p" = sh ]; then ARGS+=("/bin/osh=$OUT/sh.elf"); continue; fi
     case "$p" in
+        jarvismini) continue ;;
         install|installer) [ "${NOSUID:-0}" = 1 ] && ARGS+=("/bin/$p=$OUT/$p.elf") || ARGS+=("/bin/$p=$OUT/$p.elf@4755") ;;
         *) ARGS+=("/bin/$p=$OUT/$p.elf") ;;
     esac
@@ -959,7 +960,8 @@ if [ -s "${XR_DIR:-/root/jarvis/data/orientos-xremote/system}/freeviewer-host" ]
 fi
 # W-IMG2 (r921): JARVIS Mini + the global hotkey helper. Personal stick only (the box needs the chat server).
 #   /bin/hotkeyd   started by the desktop autostart line `hotkey` (only when /etc/hotkeys.conf exists)
-#   /bin/jarvismini  started hidden at login by the autostart line `jmini` (/etc/wmplug.conf: prog=/bin/jarvismini);
+#   /apps/jarvismini.osp/start  the program lives inside the bundle, so removing the app removes it; started hidden at login by the
+#                    autostart line `jmini` (/etc/wmplug.conf: prog=/apps/jarvismini.osp/start);
 #                    --as-app labels it app:jarvismini and drops to uid 1000, so /etc/apprights.conf is REALLY checked
 #   Ctrl+Alt+J -> hotkeyd -> bus action jarvismini.toggle -> the box shows / hides
 { cat etc/wmplug.conf; printf 'screenreader rights=0x001 prog=/bin/screenreader\n'; } > "$OUT/wmplug.conf"
@@ -973,7 +975,7 @@ if [ "$IMAGE_PROFILE" = personal ]; then
     printf 'server jarvis.fleitec.com\n' > "$OUT/jarvismini.conf"
     printf 'jarvismini window.float,hotkey,net\n' >> "$OUT/apprights.conf"
     printf '\n# W-IMG2: JARVIS Mini, started hidden at login (not a plugin: only the name -> prog= mapping is used)\n' >> "$OUT/wmplug.conf"
-    printf 'jmini rights=0x001 prog=/bin/jarvismini\n' >> "$OUT/wmplug.conf"
+    printf 'jmini rights=0x001 prog=/apps/jarvismini.osp/start\n' >> "$OUT/wmplug.conf"
     JM_AUTOSTART='jmini --hidden --as-app'
     [ "${HP_STICK:-0}" = 1 ] && [ "${JM_HIDDEN:-0}" != 1 ] && JM_AUTOSTART='jmini --as-app'
     printf '%s\n' "$JM_AUTOSTART" >> "$OUT/wmplug.autostart"
@@ -982,7 +984,7 @@ if [ "$IMAGE_PROFILE" = personal ]; then
            "/etc/actions.d/jarvismini.actions=etc/actions.d/jarvismini.actions@0644"
            /apps/jarvismini.osp/
            "/apps/jarvismini.osp/INFO=pakete/jarvismini/INFO@0644"
-           "/apps/jarvismini.osp/start@/bin/jarvismini")
+           "/apps/jarvismini.osp/start=$OUT/jarvismini.elf")
     if [ "${HP_STICK:-0}" = 1 ]; then
         printf 'on\n' > "$OUT/jarvismini.debug"
         ARGS+=("/etc/jarvismini.debug=$OUT/jarvismini.debug@0644")
@@ -1037,7 +1039,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /bin/nedit /apps/editor.osp/INFO \
 /bin/trashbin /apps/trashbin.osp/start /apps/trashbin.osp/INFO \
 /usr/share/appreg/trashbin/symbol /etc/trash.conf \
-/usr/share/appreg/top/symbol /usr/share/appreg/top/console /usr/share/appreg/edit/alias /apps/launcher.osp/start /apps/settings.osp/start \
+/usr/share/appreg/edit/alias /apps/launcher.osp/start /apps/settings.osp/start \
 /apps/settings.osp/INFO /usr/share/appreg/settings/symbol \
 /bin/taskmgr /apps/taskmgr.osp/start /apps/taskmgr.osp/INFO \
 /usr/share/appreg/taskmgr/symbol \
@@ -1057,7 +1059,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 [ -f "$OUT/autologin" ] && PFLICHT="$PFLICHT /etc/autologin"
 PFLICHT="$PFLICHT ${PFLICHT_XREMOTE:-} /bin/dialogd /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
 [ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
-[ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/jarvismini /apps/jarvismini.osp/start /apps/jarvismini.osp/INFO /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
+[ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /apps/jarvismini.osp/INFO /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
 [ "${ROOT_SLIM:-0}" = 1 ] || [ "${BOOT_KERNEL_COPY:-0}" != 1 ] && PFLICHT=${PFLICHT//\/boot\/osum.mb/}
 bash tools/mkfsfi/mkfs.sh list "$OUT/root.img" > "$OUT/liste.txt" 2>&1 \
     || fehler "das fertige Dateisystem laesst sich nicht lesen"
