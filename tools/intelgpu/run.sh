@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank ppgtt flipdone pace modelist outputs rcsbatch rcsrun; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -99,7 +99,8 @@ run_oracle rcs tools/intelgpu/rcs.fi 36
 run_oracle vblank tools/intelgpu/vblank.fi 33
 run_oracle ppgtt tools/intelgpu/ppgtt.fi 91
 run_oracle display tools/intelgpu/display.fi 140
-run_oracle rcsrun tools/intelgpu/rcsrun.fi 68
+run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
+run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 
 ORACLE=tools/intelgpu/oracle.fi
@@ -307,7 +308,7 @@ mutate en_align       engine  's/return ((\*l).ring_ggtt \& PAGE_MASK) == 0 \&\&
 mutate en_skip_head   submit  's/lrc.set_head(engine.state_page(e), (\*e).ring.tail)//'
 mutate en_reenable    submit  's/if !engine.enable_execlists(rd, wr, e) {/if false {/'
 mutate en_dead_guard  submit  's/if (\*e).status != engine.E_READY {/if false {/'
-mutate en_fw_put      submit  's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)$//'
+mutate en_fw_put      submit  's/^    fwake.put(rd, wr, us, (\*e).lay.fw_req, (\*e).lay.fw_ack)$//'
 mutate en_wait_long   submit  's/WAIT_POLLS: u64 = 100/WAIT_POLLS: u64 = 1000000/'
 mutate en_fits        submit  's/if !ring.fits(/if false \&\& !ring.fits(/'
 mutate en_size_cap    submit  's/if n > MAX_USER_DWORDS {/if false {/'
@@ -430,9 +431,18 @@ mutate rb_cap       rcsbatch 's/MAX_BATCH_DWORDS: u64 = 32/MAX_BATCH_DWORDS: u64
 mutate rr_walk      rcsrun   's/    if rcsparse.walk((\*b).cpu, (\*b).dwords, rcsparse.MODE_CLIENT, (\*b).walk) != rcsparse.W_OK {/    if false {/'
 mutate rr_align     rcsrun   's/    if ((\*b).ggtt \& ADDR_ALIGN_MASK) != 0 {/    if false {/'
 mutate rr_op        rcsrun   's/OP_BATCH_BUFFER_START: u64 = 0x31/OP_BATCH_BUFFER_START: u64 = 0x30/'
-mutate rr_fw        rcsrun   's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_RENDER, engregs.FORCEWAKE_ACK_RENDER)$//'
+mutate rr_fw        engclass 's/fw_req: engregs.FORCEWAKE_RENDER, fw_ack: engregs.FORCEWAKE_ACK_RENDER/fw_req: engregs.FORCEWAKE_GT, fw_ack: engregs.FORCEWAKE_ACK_GT/'
+mutate rr_fw_put    submit   's/^    fwake.put(rd, wr, us, (\*e).lay.fw_req, (\*e).lay.fw_ack)$//'
+mutate rr_rcs_image engclass 's/image: lrc.IMAGE_RCS/image: lrc.IMAGE_XCS/'
 mutate rr_hi        rcsrun   's/octets.st32(out, 8, ggtt >> ADDR_HIGH_SHIFT)/octets.st32(out, 8, 0)/'
 mutate rr_rcs_base  engregs  's/RCS_BASE: u64 = 0x2000/RCS_BASE: u64 = 0x2400/'
+ORACLE=tools/intelgpu/rcsctx.fi
+mutate rc_pwr_reg   lrc      's/RCS_BLOCK3_REGS: \[u64; 1\] = \[0xc8\]/RCS_BLOCK3_REGS: [u64; 1] = [0x200]/'
+mutate rc_posted    lrc      's/BLOCK3_COUNT, base, false)/BLOCK3_COUNT, base, true)/'
+mutate rc_block4    lrc      's/RCS_BLOCK4_NOPS_BEFORE: u64 = 13/RCS_BLOCK4_NOPS_BEFORE: u64 = 12/'
+mutate rc_ctx_size  lrc      's/RCS_CTX_BYTES: u64 = 0x16000/RCS_CTX_BYTES: u64 = 0x2000/'
+mutate rc_pool_ctx  rcspool  's/CTX_AT: u64 = 0x2000/CTX_AT: u64 = 0x1000/'
+mutate rc_dispatch  lrc      's/    if kind == IMAGE_RCS {/    if false {/'
 ORACLE=tools/intelgpu/probe.fi
 mutate pat_lo ppat 's/BDW_LO: u64 = 0x000e0d07/BDW_LO: u64 = 0x000e0d06/'
 mutate pat_hi ppat 's/BDW_HI: u64 = 0x3f2f1f0f/BDW_HI: u64 = 0x3f2f1f0e/'
