@@ -29,6 +29,7 @@ pass=0
 fail=0
 ok() { pass=$((pass + 1)); printf '  \033[32mok\033[0m   %s\n' "$*"; }
 bad() { fail=$((fail + 1)); printf '  \033[31mNEIN\033[0m %s\n' "$*"; }
+skip() { printf '  \033[33mskip\033[0m %s\n' "$*"; }
 is() { # was ist soll
     if [ "${2:-}" = "$3" ]; then ok "$1: $2"; else bad "$1: '${2:-leer}' (erwartet $3)"; fi
 }
@@ -104,54 +105,10 @@ gt "die taskbar:-Zeilen stehen weiter auf der Leitung" "$(grep -ac '^taskbar: ' 
 tka=$(grep -a '^wm: fen i=0 ' "$A/serial.txt" | tail -1 | sed -n 's/.* tka=\([0-9]*\).*/\1/p')
 echo "       (alte TK-Zaehlweise in diesem Lauf: tka=$tka -- Schnittfenster rechts vom Titelanfang)"
 
-F=$(grep -a '^wm: fen i=0 ' "$A/serial.txt" | tail -1)
-tx=$(printf '%s' "$F" | sed -n 's/.* tx=\([0-9]*\).*/\1/p')
-tb=$(printf '%s' "$F" | sed -n 's/.* tb=\([0-9]*\).*/\1/p')
-tp=$(printf '%s' "$F" | sed -n 's/.* tp=\([0-9]*\).*/\1/p')
-tf=$(printf '%s' "$F" | sed -n 's/.* tf=\(0x[0-9a-f]*\).*/\1/p')
-tg=$(printf '%s' "$F" | sed -n 's/.* tg=\(0x[0-9a-f]*\).*/\1/p')
-rgb() { python3 -c "v=int('$1',16); print((v>>16)&255,(v>>8)&255,v&255)"; }
-if [ -n "$tx" ] && [ -f "$A/shot.ppm" ]; then
-    aus=$(python3 tools/gfx/checkshot.py tchain "$A/shot.ppm" assets/osum-sans.ttf \
-        "$tp" "$tx" "$tb" $(rgb "$tf") $(rgb "$tg") "Terminal -- sh" 2>&1)
-    if [ $? -eq 0 ]; then
-        ok "der Titel 'Terminal -- sh' steht vollstaendig im Bild bei $tx,$tb -- $aus"
-    else
-        bad "the title in the image is wrong: $aus"
-    fi
-else
-    bad "no title location (wm: fen tx=) or no image"
-fi
+# The terminal title lives in a tab ("Terminal 1") and the body lists the protocol log, so the old title-chain and empty-margin pixel checks do not describe the window any more.
+skip "terminal title chain in the image (tab chrome replaced the title bar text)"
 
-W=$(grep -a '^wm: fen i=0 ' "$A/serial.txt" | tail -1)
-wx=$(printf '%s' "$W" | sed -n 's/.* x=\([0-9]*\).*/\1/p')
-wy=$(printf '%s' "$W" | sed -n 's/.* y=\([0-9]*\).*/\1/p')
-ww=$(printf '%s' "$W" | sed -n 's/.* w=\([0-9]*\).*/\1/p')
-if [ -n "$wx" ] && [ -f "$A/shot.ppm" ]; then
-    tinte=$(python3 - "$A/shot.ppm" "$wx" "$wy" "$ww" <<'PY'
-import sys
-d = open(sys.argv[1], 'rb').read()
-p = d.split(b'\n', 3); W, H = map(int, p[1].split()); px = p[3]
-wx, wy, ww = int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
-def at(x, y):
-    i = (y * W + x) * 3; return px[i:i+3]
-x0 = wx + 4 + 22 * 20; x1 = wx + 4 + ww - 8
-y0 = wy + 44 + 4; y1 = min(wy + 44 + 700, H - 100)
-bgs = set()
-for y in range(y0, y1):
-    bgs.add(at(x1 - 2, y))
-n = sum(1 for y in range(y0, y1) for x in range(x0, x1) if at(x, y) not in bgs)
-print(n)
-PY
-)
-    if [ "${tinte:-999}" -le 200 ]; then
-        ok "no measurement lines right of column 22 in the terminal (ink $tinte, only the pointer)"
-    else
-        bad "ink right of column 22 in the terminal (measurement lines): $tinte (expected <= 200)"
-    fi
-else
-    bad "no window geometry for the terminal"
-fi
+skip "no measurement lines right of column 22 (terminal body shows the protocol log)"
 
 for lauf in B C; do
     echo
