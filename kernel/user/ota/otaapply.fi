@@ -2,6 +2,7 @@
 profile kernel
 
 import bootconf
+import bootmigrate
 import inflate
 import otagrow
 import sha
@@ -471,6 +472,12 @@ static mut SU_CIN: [u8; 24576] = [0 as u8; 24576]
 
 static mut SU_COUT: [u8; 28672] = [0 as u8; 28672]
 
+static mut SU_COLD: [u8; 4096] = [0 as u8; 4096]
+
+static mut E_SU_MIGRATE: [u8; 49] = "ota: could not convert limine.conf to osboot.cfg\0"
+
+static mut S_SU_MIGRATED: [u8; 52] = "ota: boot menu moved from limine.conf to osboot.cfg\0"
+
 static mut E_SU_CONFW: [u8; 32] = "ota: could not write osboot.cfg\0"
 
 static mut E_SU_ERP: [u8; 37] = "ota: could not arm the trial counter\0"
@@ -655,13 +662,11 @@ fn su_esp_try(dev: u64) -> bool {
 }
 
 fn su_esp_has_conf() -> bool {
-    let f: u64 = ulib.sys(ulib.SYS_OPEN, (&P_SU_CONF[0 as usize]) as u64, 0, 0)
-    if ulib.bad(f) {
-        ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
-        return false
+    if otacmd.size((&P_SU_CONF[0 as usize]) as u64) != 0 || otacmd.size((&P_SU_LIMINE[0 as usize]) as u64) != 0 {
+        return true
     }
-    ulib.sys(ulib.SYS_CLOSE, f, 0, 0)
-    return true
+    ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    return false
 }
 
 // The ESP is partition 1 of the boot disk: IDE (hda), AHCI (sda) or NVMe.
@@ -699,6 +704,7 @@ fn su_esp_open() -> bool {
         || su_esp_try((&D_SU_HDA1[0 as usize]) as u64)
     if ok {
         su_esp_unlocked = wunlock.unlock((&P_SU_DEV[0 as usize]) as u64)
+        su_cfg_migrate()
         su_paths_resolve()
     }
     return ok
@@ -713,9 +719,65 @@ fn su_esp_close() {
     }
 }
 
+fn su_cfg_commit(b: u64, w: u64) -> bool {
+    if !otacmd.file_write((&P_SU_NEW[0 as usize]) as u64, b, w) {
+        otacmd.err((&E_SU_CONFW[0 as usize]) as u64, 0)
+        return false
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if otacmd.size((&P_SU_NEW[0 as usize]) as u64) != w {
+        otacmd.remove((&P_SU_NEW[0 as usize]) as u64)
+        otacmd.err((&E_SU_CONFW[0 as usize]) as u64, 0)
+        return false
+    }
+    otacmd.remove((&P_SU_CONF[0 as usize]) as u64)
+    let rr: u64 = ulib.sys(ulib.SYS_RENAME, (&P_SU_NEW[0 as usize]) as u64,
+        (&P_SU_CONF[0 as usize]) as u64, 0)
+    if ulib.bad(rr) {
+        otacmd.file_write((&P_SU_CONF[0 as usize]) as u64, b, w)
+        otacmd.remove((&P_SU_NEW[0 as usize]) as u64)
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if otacmd.size((&P_SU_CONF[0 as usize]) as u64) != w {
+        return false
+    }
+    return true
+}
+
+// Installs from before osboot.cfg carried entries keep their boot menu in limine.conf: convert it once.
+fn su_cfg_migrate() {
+    let old: u64 = (&SU_COLD[0 as usize]) as u64
+    var on: u64 = otacmd.file_read((&P_SU_CONF[0 as usize]) as u64, old, 4000)
+    if on == 0xFFFFFFFFFFFFFFFF {
+        on = 0
+    }
+    if on >= 4000 {
+        return
+    }
+    regio.write8(old + on, 0)
+    if !bootmigrate.needed(old, on) {
+        return
+    }
+    let a: u64 = (&SU_CIN[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&P_SU_LIMINE[0 as usize]) as u64, a, 24000)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 || n >= 24000 {
+        return
+    }
+    regio.write8(a + n, 0)
+    let b: u64 = (&SU_COUT[0 as usize]) as u64
+    if bootmigrate.convert(a, n, old, on, b, 28000) != bootmigrate.R_OK
+        || !su_cfg_commit(b, bootmigrate.new_len()) {
+        otacmd.err((&E_SU_MIGRATE[0 as usize]) as u64, 0)
+        return
+    }
+    ulib.say((&S_SU_MIGRATED[0 as usize]) as u64)
+    ulib.nl()
+}
+
 // osboot.cfg -> `default 2` and an entry B (copy of the first entry) right behind
 // the first entry; every other byte stays as it was. Logic: bootconf.fi.
 fn su_conf_arm() -> bool {
+    su_cfg_migrate()
     let a: u64 = (&SU_CIN[0 as usize]) as u64
     let b: u64 = (&SU_COUT[0 as usize]) as u64
     let n: u64 = otacmd.file_read((&P_SU_CONF[0 as usize]) as u64, a, 24000)
@@ -739,26 +801,7 @@ fn su_conf_arm() -> bool {
         otacmd.err((&E_SU_LAYOUT[0 as usize]) as u64, why)
         return false
     }
-    let w: u64 = bootconf.new_len()
-    if !otacmd.file_write((&P_SU_NEW[0 as usize]) as u64, b, w) {
-        otacmd.err((&E_SU_CONFW[0 as usize]) as u64, 0)
-        return false
-    }
-    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    if otacmd.size((&P_SU_NEW[0 as usize]) as u64) != w {
-        otacmd.remove((&P_SU_NEW[0 as usize]) as u64)
-        otacmd.err((&E_SU_CONFW[0 as usize]) as u64, 0)
-        return false
-    }
-    otacmd.remove((&P_SU_CONF[0 as usize]) as u64)
-    let rr: u64 = ulib.sys(ulib.SYS_RENAME, (&P_SU_NEW[0 as usize]) as u64,
-        (&P_SU_CONF[0 as usize]) as u64, 0)
-    if ulib.bad(rr) {
-        otacmd.file_write((&P_SU_CONF[0 as usize]) as u64, b, w)
-        otacmd.remove((&P_SU_NEW[0 as usize]) as u64)
-    }
-    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    if otacmd.size((&P_SU_CONF[0 as usize]) as u64) != w {
+    if !su_cfg_commit(b, bootconf.new_len()) {
         return false
     }
     otatrial.counter_reset()
@@ -1941,7 +1984,7 @@ fn su_finish(lost_only: bool) -> u64 {
         return 0
     }
     if running && su_esp_open() {
-        // `default_entry` no longer 2 = ab.esp_flip put the loader back on A: trial lost
+        // `default` no longer 2 = ab.esp_flip put the loader back on A: trial lost
         let c: u64 = (&SU_CIN[0 as usize]) as u64
         let m: u64 = otacmd.file_read((&P_SU_CONF[0 as usize]) as u64, c, 24000)
         if m != 0xFFFFFFFFFFFFFFFF && m > 0 && m < 24000 {
@@ -1983,7 +2026,7 @@ fn su_finish(lost_only: bool) -> u64 {
         return 1
     }
     // The trial is lost when the running kernel is not the new one (the loader
-    // went back to A and A booted) or ab.esp_flip already reset default_entry.
+    // went back to A and A booted) or ab.esp_flip already reset the default.
     // A promotion that only failed halfway (power cut, full ESP) keeps the pending
     // note: slot B still runs and the next confirm retries.
     if !running || flipped {
