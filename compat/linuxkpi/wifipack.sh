@@ -6,9 +6,11 @@ SHIM_OMOD="${1:?usage: wifipack.sh <linuxkpiwifi.omod> <driver.omod> <outdir> [n
 DRV_OMOD="$2"; OUT="$3"
 NAME="${4:-lkpi-wififake}"
 MATCH="${5:-pci 1234:11e8}"
-FW="${6:-}"
+FW_LINES="${6:-}"
 mkdir -p "$OUT"
 fw_args=()
-[ -z "$FW" ] || fw_args=(--fw "$FW")
+while IFS= read -r fw; do
+	[ -z "$fw" ] || fw_args+=(--fw "$fw")
+done <<<"$FW_LINES"
 python3 -I tools/drvstore/mkpkg.py build "$OUT" --name "$NAME" --module "$DRV_OMOD" --requires "$SHIM_OMOD" \
 	--tier compat --rank 5 --rights pci-cfg,mmio,irq,dma,fw --match "$MATCH" "${fw_args[@]}"
