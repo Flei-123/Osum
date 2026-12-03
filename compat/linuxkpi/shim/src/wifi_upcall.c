@@ -73,15 +73,3 @@ void ieee80211_restart_hw(struct ieee80211_hw *hw)
 	if (w->upcalls.restart)
 		w->upcalls.restart(w->upcall_ctx);
 }
-
-void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work)
-{
-	(void)hw;
-	schedule_work(work);
-}
-
-void ieee80211_queue_delayed_work(struct ieee80211_hw *hw, struct delayed_work *dwork, unsigned long delay)
-{
-	(void)hw;
-	schedule_delayed_work(dwork, delay);
-}
