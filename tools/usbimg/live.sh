@@ -10,12 +10,12 @@
 # measures exactly that, on the image file itself:
 #
 #   1. WHAT IS IN IT. No personal account: /etc/passwd, /etc/shadow,
-#      /etc/group and /users/ name root (locked) and `live` and nobody
+#      /etc/group and /users/ name root (no password, live system) and nobody
 #      else, the bridge is off (tools/usbimg/pubcheck.py). The menu has
 #      "... Live (try without installing)" first and "Install ..." second,
 #      the installer is pinned in the taskbar.
 #   2. THE LIVE DESKTOP. Entry 1, under UEFI, with an empty disk attached:
-#      glogin signs `live` in by itself (uid 1000), the desktop comes, no
+#      glogin signs root in by itself (uid 0), the desktop comes, no
 #      sign-in screen. Afterwards the STICK AND THE DISK ARE BIT FOR BIT
 #      WHAT THEY WERE -- the live system wrote nothing anywhere.
 #   3. CHANGES ARE GONE AFTER A RESTART. The "Command line" entry of the
@@ -168,8 +168,8 @@ sleep 30
 schuss "$D/mon.sock" "$D/live-desktop.png"
 printf 'quit\n' | socat - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
-hat "$D/ser.txt" 'glogin: autologin live' "glogin signs 'live' in by itself"
-hat "$D/ser.txt" 'glogin: uid=1000' "the session runs as uid 1000, not as root"
+hat "$D/ser.txt" 'glogin: autologin root' "glogin signs root in by itself"
+hat "$D/ser.txt" 'glogin: uid=0' "the live session runs as root (no account)"
 # `desktop: ready` is only said with /etc/uitrace; what the window
 # server reports every few seconds is the desktop's own window: layer 0,
 # the whole screen.
@@ -212,8 +212,8 @@ konsole() { # name console.py-args...
     kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
 }
 konsole b1 --deadline 150 --erwarte 'sh: ready' \
-    --sende 'echo live-probe-4711 > /users/live/probe.txt\n' --deadline 20 --erwarte 'echo -> ' \
-    --sende 'cat /users/live/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
+    --sende 'echo live-probe-4711 > /users/root/probe.txt\n' --deadline 20 --erwarte 'echo -> ' \
+    --sende 'cat /users/root/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
     --sende 'sync\n' --deadline 20 --erwarte 'sync -> '
 grep -aq '^live-probe-4711' "$D/b1.log" || grep -aq 'live-probe-4711$' "$D/b1.log"
 if [ "$(grep -ac 'live-probe-4711' "$D/b1.log")" -ge 2 ]; then
@@ -222,8 +222,8 @@ else
     bad "boot 1: the probe file did not read back"; tail -15 "$D/b1.log" | sed 's/^/       /'
 fi
 konsole b2 --deadline 150 --erwarte 'sh: ready' \
-    --sende 'cat /users/live/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
-    --sende 'ls /users/live\n' --deadline 20 --erwarte 'ls -> '
+    --sende 'cat /users/root/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
+    --sende 'ls /users/root\n' --deadline 20 --erwarte 'ls -> '
 if grep -aq 'sh: ready' "$D/b2.log"; then
     if grep -aqE 'live-probe-4711$|^live-probe-4711' "$D/b2.log"; then
         bad "boot 2: the file from boot 1 is STILL there"
@@ -249,7 +249,7 @@ sleep 20
 schuss "$D/mon.sock" "$D/live-installer.png"
 printf 'quit\n' | socat - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
-hat "$D/ser.txt" 'glogin: autologin live' "entry 2: the live user is signed in as well"
+hat "$D/ser.txt" 'glogin: autologin root' "entry 2: root is signed in as well"
 hat "$D/ser.txt" 'installer: ready' "entry 2: the installer is open"
 # `installer: ready n=<disks>` and not `installer: disk /dev/hda`: the
 # second line is torn by other programs on the serial line (measured:
