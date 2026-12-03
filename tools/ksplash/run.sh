@@ -18,8 +18,8 @@ run_case() {
     local name=$1 anim=$2 extra=$3 expect=$4
     local token="^fb: boot splash keeps screen at"
     [ "$expect" = moving ] || token="^fb: nat="
-    sed "s/^\(    cmdline: .*\)$/\1$extra/" "$D/limine.conf" > "$D/$name.limine"
-    python3 tools/bootloader/mkcfg.py "$D/$name.limine" "$D/$name.cfg" --timeout 0 --logo /osboot.logo ${anim:+--anim $anim} > /dev/null
+    sed "s/^\(cmdline .*\)$/\1$extra/" "$D/stick.cfg" > "$D/$name.src"
+    python3 tools/bootloader/mkcfg.py "$D/$name.src" "$D/$name.cfg" --timeout 0 --logo /osboot.logo ${anim:+--anim $anim} > /dev/null
     osb_with_cfg "$D" "$name" "$D/$name.cfg"
     OSB_DRIVE_OPTS=",throttling.bps-read=$THROTTLE" osb_start "$D" "$name" "$D/$name.base" q35 ehci
     if ! osb_wait_text "$D" "$name" "$token" 150; then

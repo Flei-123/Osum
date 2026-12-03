@@ -5,7 +5,6 @@ cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
 . tools/s3/checks.sh
 
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 OVMF_CODE=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}
 OVMF_VARS=${OVMF_VARS:-/usr/share/OVMF/OVMF_VARS_4M.fd}
 . tools/lib/kernelbase.sh
@@ -16,20 +15,20 @@ trap 'rm -rf "$TMPD"' EXIT
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy mmd socat; do
     command -v "$w" >/dev/null 2>&1 || { echo "S3OVMF: skipped, $w missing"; exit 0; }
 done
-[ -f "$LIMINE/BOOTX64.EFI" ] || { echo "S3OVMF: skipped, Limine UEFI loader missing ($LIMINE)"; exit 0; }
 [ -f "$OVMF_CODE" ] && [ -f "$OVMF_VARS" ] || { echo "S3OVMF: skipped, OVMF firmware missing"; exit 0; }
+bash tools/bootloader/build.sh "$TMPD/BOOTX64.EFI" > "$TMPD/osboot-build.txt" 2>&1 || { tail -5 "$TMPD/osboot-build.txt"; echo "S3OVMF: osboot build failed"; exit 1; }
 
 mkimg() {
     local kernel=$1 img=$2 cmdline=$3 esp="$TMPD/esp.img"
-    printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    cmdline: %s\n' "$cmdline" > "$TMPD/limine.conf"
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\ncmdline %s\n' "$cmdline" > "$TMPD/osboot.cfg"
     rm -f "$img" "$esp"
     dd if=/dev/zero of="$img" bs=1M count=0 seek=48 status=none
     sgdisk --clear --new=1:2048:+40M --typecode=1:EF00 "$img" >/dev/null 2>&1 || return 1
     dd if=/dev/zero of="$esp" bs=1M count=40 status=none
     mkfs.vfat -F 32 "$esp" >/dev/null 2>&1 || return 1
     mmd -i "$esp" ::/EFI ::/EFI/BOOT || return 1
-    mcopy -i "$esp" "$LIMINE/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI || return 1
-    mcopy -i "$esp" "$TMPD/limine.conf" ::/limine.conf || return 1
+    mcopy -i "$esp" "$TMPD/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI || return 1
+    mcopy -i "$esp" "$TMPD/osboot.cfg" ::/osboot.cfg || return 1
     mcopy -i "$esp" "$kernel" ::/osum.mb || return 1
     dd if="$esp" of="$img" bs=512 seek=2048 conv=notrunc status=none
     rm -f "$esp"
@@ -94,7 +93,7 @@ done
 mkimg "$TMPD/k-safe" "$TMPD/sched.img" "s3 nokbd noproc nofs noring3" && n=$((n+1))
 mkimg "$TMPD/k-safe" "$TMPD/gfx.img" "gfx s3 nokbd nosched noproc nofs noring3" && n=$((n+1))
 mkimg "$TMPD/k-default" "$TMPD/old.img" "s3 nokbd nosched noproc nofs noring3" && n=$((n+1))
-num "OVMF disks (Limine UEFI + kernel)" "$n" eq 6
+num "OVMF disks (osboot UEFI + kernel)" "$n" eq 6
 
 echo "== 2. OVMF q35, one cycle: sleep, wake, everything back =="
 L="$TMPD/l-one.txt"

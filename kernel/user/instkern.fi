@@ -17,7 +17,7 @@ export {
     BS, ALIGNMENT, ESP_DEFAULT,
     read_at, write_at, is_ofs, grow, grow_begin, grow_step, grow_position, copy_begin, copy_step, copy_position, fail_with,
     COPY_MORE, COPY_DONE, COPY_ERROR, GROW_MORE, GROW_DONE, GROW_ERROR, F_ABORT, F_TIMEOUT, copy_file, files_equal, kernel_source, ksrc_count, ksrc_name, ksrc_mount_err, ksrc_open_err,
-    gpt_write, seal_disk, bios_load, bios_present, bios_kind, fat32_create, copy_root, copy_root_from,
+    gpt_write, seal_disk, bios_load, bios_kind, fat32_create, copy_root, copy_root_from,
     plan_esp_start, plan_esp_end, plan_ofs_start, plan_ofs_end,
     plan_fits, check_source,
     step_nr, step_count, progress_permille, error_at, rewritten,
@@ -81,10 +81,6 @@ static mut COPY_BUF: [u8; 8192] = [0 as u8; 8192]
 
 static mut COPY_BUF2: [u8; 8192] = [0 as u8; 8192]
 
-const BIOSMAX: u64 = 32768
-static mut BIOSBIN: [u8; 32768] = [0 as u8; 32768]
-static mut bios_n: u64 = 0
-static mut p_bios_hdd: [u8; 22] = "/boot/limine-hdd.bin\0\0"
 static mut g_entries: u64 = 128
 static mut g_entsect: u64 = 32
 
@@ -973,47 +969,12 @@ fn plan_fits(sect_count: u64, esp_sector: u64) -> bool {
 }
 
 fn bios_load() -> bool {
-    bios_n = 0
-    if instbios.load() {
-        return true
-    }
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&p_bios_hdd[0 as usize]) as u64, 0, 0)
-    if ulib.bad(fd) {
-        return false
-    }
-    let buf: u64 = (&BIOSBIN[0 as usize]) as u64
-    var n: u64 = 0
-    var keep_going: bool = true
-    while keep_going && n < BIOSMAX {
-        let r: u64 = ulib.sys(ulib.SYS_READ, fd, buf + n, BIOSMAX - n)
-        if ulib.bad(r) || r == 0 {
-            keep_going = false
-        } else {
-            n = n + r
-        }
-    }
-    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-
-    if n < 2048 || n >= BIOSMAX {
-        return false
-    }
-    if g8(buf + 510) != 0x55 || g8(buf + 511) != 0xAA {
-        return false
-    }
-    bios_n = n
-    return true
-}
-
-fn bios_present() -> bool {
-    return bios_n != 0
+    return instbios.load()
 }
 
 fn bios_kind() -> u64 {
     if instbios.present() {
         return 2
-    }
-    if bios_n != 0 {
-        return 1
     }
     return 0
 }
@@ -1066,92 +1027,16 @@ fn gpt_write(dst_fd: u64, sect_count: u64, esp_sector: u64) -> bool {
     st_step = S_GPT
     let esp_start: u64 = plan_esp_start()
 
-    var s2_size: u64 = 0
-    var size_a: u64 = 0
-    var size_b: u64 = 0
-    var loc_a: u64 = 0
-    var loc_b: u64 = 0
     g_entries = ENTRIES
     g_entsect = ENTSECT
-    if bios_n != 0 {
-        s2_size = bios_n - 512
-        let sects: u64 = (s2_size + 511) / 512
-        size_a = (sects / 2) * 512
-        if sects % 2 != 0 {
-            size_a = size_a + 512
-        }
-        size_b = (sects / 2) * 512
-        loc_a = 2 + ENTSECT - size_a / 512
-        loc_b = sect_count - 33 + ENTSECT - size_b / 512
-
-        g_entsect = loc_a - 2
-        g_entries = g_entsect * (BS / ENTSIZE)
-        if g_entsect < 2 || size_a / 512 + 2 > ENTSECT {
-            bios_n = 0
-            g_entries = ENTRIES
-            g_entsect = ENTSECT
-        }
-    }
 
     g_root_sealed = false
     if !tables_write(dst_fd, sect_count, esp_sector) {
         return false
     }
 
-    if bios_n != 0 {
-        let b: u64 = (&BIOSBIN[0 as usize]) as u64
-        var i: u64 = 0
-        while i < size_a / 512 {
-            if !write_at(dst_fd, loc_a + i, b + 512 + i * 512, BS) {
-                return false
-            }
-            i = i + 1
-        }
-
-        let rest_b: u64 = s2_size - size_a
-        var j: u64 = 0
-        while j * 512 < rest_b {
-            let q: u64 = (&SECTOR_BUF2[0 as usize]) as u64
-            zero_fill(q, BS)
-            var m: u64 = rest_b - j * 512
-            if m > 512 {
-                m = 512
-            }
-            var t: u64 = 0
-            while t < m {
-                regio.write8(q + t, g8(b + 512 + size_a + j * 512 + t))
-                t = t + 1
-            }
-            if !write_at(dst_fd, loc_b + j, q, BS) {
-                return false
-            }
-            j = j + 1
-        }
-    }
-
     let p: u64 = (&SECTOR_BUF[0 as usize]) as u64
     zero_fill(p, BS)
-    if bios_n != 0 {
-        let b: u64 = (&BIOSBIN[0 as usize]) as u64
-        var c: u64 = 0
-        while c < 512 {
-            regio.write8(p + c, g8(b + c))
-            c = c + 1
-        }
-
-        p16(p + 0x1a4, size_a)
-        p16(p + 0x1a4 + 2, size_b)
-        p64(p + 0x1a4 + 4, loc_a * BS)
-        p64(p + 0x1a4 + 12, loc_b * BS)
-
-        var z: u64 = 440
-        while z < 510 {
-            regio.write8(p + z, 0)
-            z = z + 1
-        }
-        p32(p + 218, 0)
-        p16(p + 222, 0)
-    }
     if instbios.present() {
         instbios.stage0_into(p, esp_start)
     }
