@@ -8,6 +8,7 @@ OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
+export OSUM_TESTBED=on
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
 MAX_PARALLEL=3
 HALT_SECONDS=200
