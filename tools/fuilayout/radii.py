@@ -11,7 +11,7 @@ RADIUS_ARG = {"cv_round_rgb": 4, "cv_round_raw": 4, "cv_round_a": 4, "cv_round":
               "cv_ring_rgb": 4, "cv_ring": 4, "round_rect": 5, "round_ring": 5, "rrect": 4}
 CALL = re.compile(r"\b(?:[a-z_0-9]+\.)?(%s)\(" % "|".join(sorted(RADIUS_ARG, key=len, reverse=True)))
 TOKEN_MARKERS = ("rb(", "rf(", "rp(", "rb_px(", "rpill(", "rless(", "win_round(", "radius(", "theme_shape", "r_button", "r_window",
-                 "r_panel", "r_field", "type_radius", "role_radius", "card_rp(", "elev_radius(", "radius_px(", "radius_eff(")
+                 "r_panel", "r_field", "type_radius", "role_radius", "card_rp(", "elev_radius(", "radius_px(", "radius_eff(", "rtok(", "rtokf(", "rpill_px(", "radius_scaled(")
 SKIP_FILES = ("kernel/user/uikit/uiradius.fi",)
 
 
@@ -83,8 +83,19 @@ def read_baseline():
     return base
 
 
+def selftest():
+    cases = {"8": "hard", "fuiscene.sp(6)": "hard", "r + 2.0": "hard", "fuiscene.rtok(8)": "token",
+             "fscore.rtokf(1.5)": "token", "fuiscene.rpill_px(d + 4)": "token", "0": "square", "r": "derived"}
+    bad = [(e, classify(e), want) for e, want in cases.items() if classify(e) != want]
+    for expr, got, want in bad:
+        print("SELFTEST radii: %s -> %s, want %s" % (expr, got, want))
+    return 1 if bad else 0
+
+
 def main():
     args = sys.argv[1:]
+    if args and args[0] == "--selftest":
+        return selftest()
     result = scan(ROOT)
     hard = {rel: len(v[1]) for rel, v in result.items() if v[1]}
     if args and args[0] == "--update":
