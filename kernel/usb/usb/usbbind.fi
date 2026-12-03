@@ -25,6 +25,7 @@ import block.wlock
 import drv.usb.xhci
 import usb.usb.usbbase
 import usb.usb.usbdev
+import usb.usb.usbgone
 import libc.regio
 import libc.numeric
 
@@ -954,8 +955,19 @@ fn be32(p: u64, i: u64) -> u64 {
         | usbdev.b8(p, i + 3)
 }
 
+fn bot_unplugged(state: u64, d: u64) -> bool {
+    if !usbgone.unplugged(state, d) {
+        return false
+    }
+    usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
+    return true
+}
+
 fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
     dir_in: bool) -> bool {
+    if bot_unplugged(state, d) {
+        return false
+    }
     let slot: u64 = usbdev.dg(state, d, usbbase.D_SLOT)
     let cbw: u64 = usbwin.at(state, CBW_OFF)
     let csw: u64 = usbwin.at(state, CSW_OFF)
@@ -989,11 +1001,17 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
             usbdev.s(state, S_LASTDATA, 0)
         }
         if n < 0 {
+            if bot_unplugged(state, d) {
+                return false
+            }
             unstall(state, d, dci)
         }
     }
     regio.zero64(csw, 16)
     if xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_INDCI), csw, 13) != 13 {
+        if bot_unplugged(state, d) {
+            return false
+        }
         unstall(state, d, usbdev.dg(state, d, usbbase.D_INDCI))
         if xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_INDCI), csw, 13) != 13 {
             usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
