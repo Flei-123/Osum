@@ -594,6 +594,11 @@ ARGS+=(/etc/ "/etc/passwd=$OUT/passwd"
        "/etc/theme.conf=$OUT/theme.conf"
        "/etc/locale.conf=$OUT/locale.conf"
        "/etc/netlauf.sh=$OUT/netlauf.sh")
+if [ "$IMAGE_PROFILE" = personal ] && [ "${COMPAT_WLAN:-1}" = 1 ] && [ -z "${DRIVER_TIERS+set}" ] && [ -z "${COMPAT_PACKAGES:-}" ]; then
+    DRIVER_TIERS=native+compat
+    COMPAT_PACKAGES="$OUT/compat-wlan"
+    bash compat/linuxkpi/wifipkgs.sh "$COMPAT_PACKAGES" > "$OUT/compat-wlan.log" 2>&1 || fehler "compat WLAN packages failed, see $OUT/compat-wlan.log (COMPAT_WLAN=0 skips them)"
+fi
 . tools/lib/tiers.sh
 tiers_validate || exit 2
 mapfile -t TIER_ARGS < <(tiers_stage_args "$OUT")
