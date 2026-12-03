@@ -49,9 +49,9 @@ done
 #   IMAGE_PROFILE=public    the DOWNLOAD image (store.fleitec.com/abbilder,
 #                           built ONLY through tools/usbimg/publish.sh).
 #                           A live system like a Linux live stick: no
-#                           personal account, the generic user `live`
-#                           (password `live`) is signed in automatically,
-#                           root is locked, the bridge is off and cannot
+#                           account at all: root (no password) is signed
+#                           in automatically without a sign-in screen,
+#                           no preinstalled package, the bridge is off and cannot
 #                           be switched on at build time, the screen does
 #                           not lock by itself, and the boot menu offers
 #                           "Install OrientOS" as its second entry.
@@ -60,7 +60,7 @@ done
 # build through this script and sign in as `justin`. The public image is
 # protected by the ONE way it is published -- publish.sh builds with
 # IMAGE_PROFILE=public and refuses to copy an image whose /etc/passwd,
-# /etc/shadow or /users/ name anyone but root and live.
+# /etc/shadow or /users/ name anyone but root.
 IMAGE_PROFILE=${IMAGE_PROFILE:-personal}
 case "$IMAGE_PROFILE" in
     dev) IMAGE_PROFILE=personal ;;
@@ -71,6 +71,7 @@ case "$IMAGE_PROFILE" in
     *) fehler "IMAGE_PROFILE=$IMAGE_PROFILE (dev/personal or release/public)" ;;
 esac
 . tools/usbimg/devparts.sh
+. tools/usbimg/presets.sh
 . tools/unterbau/devstones.sh
 DEVSTONES_DEFAULT=${DEVSTONES_DEFAULT:-/root/stones}
 DEVTOOLS=${DEVTOOLS:-${HP_STICK:-0}}
@@ -106,8 +107,9 @@ if [ "$IMAGE_PROFILE" = public ]; then
         || fehler "JARVIS_ENROLL_TOKEN does not belong in the public image"
     [ -z "${PW_JUSTIN:-}" ] \
         || fehler "PW_JUSTIN gehoert nicht in das oeffentliche Abbild"
-    KONTO=${LIVE_USER:-live}
-    KONTO_NAME="Live user"
+    KONTO=root
+    KONTO_NAME=root
+    AUTOLOGIN=1
 elif [ "${LIVE_ROOT:-0}" = 1 ]; then
     KONTO=root
     KONTO_NAME=root
@@ -139,27 +141,38 @@ sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 #     bash tools/mkfsfi/mkfs.sh list <root.img>
 #
 PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
-widgetdemo taskmgr installer dualcli locate edit nedit trashbin sh echo ls cat ps uname date df mkdir rm cp mv \
+taskmgr installer dualcli locate edit nedit trashbin sh echo ls cat ps uname date df mkdir rm cp mv \
 grep head tail wc find du chmod id whoami install opk mount umount sync \
 touch true false sleep kill sort uniq rmdir tar \
-dhcp netd ping log dmesg klog klogd host ota fsck jsig jarvisctl pollbr reboot shutdown power fas \
+dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term termfull shasum noise \
-orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd jarvismini social soclocal melder freunde partyrun bench wlanpersist drvctl lspci pcicfg regdump prphread wlanctl dbgsrv backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
+orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd wlanpersist drvctl lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
+PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$IMAGE_PROFILE")}
+for preset_ in $PRESET_PACKAGES; do
+    case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac
+done
+PACKAGED_PROGS=""
+for preset_ in $PRESET_PACKAGES; do
+    PACKAGED_PROGS="$PACKAGED_PROGS $(preset_payload_progs "$preset_") $(preset_payload_apps "$preset_")"
+    PROGS="$PROGS $(preset_payload_progs "$preset_") $(preset_helper_progs "$preset_")"
+done
+SOCIAL=${SOCIAL:-$([ "$IMAGE_PROFILE" = personal ] && echo 1 || echo 0)}
+[ "$SOCIAL" = 1 ] && PROGS="$PROGS social soclocal melder freunde partyrun"
+if [ "$DEVTOOLS" = 1 ]; then
+    for dev_prog_ in $(devparts prog); do [ "$dev_prog_" = odbd ] || PROGS="$PROGS $dev_prog_"; done
+fi
 # ODB=1 (debug build): the debug agent is one more program in /bin
 [ "${ODB:-0}" = 1 ] && PROGS="$PROGS odbd"
-# the public image has no chat server to reach: no JARVIS Mini binary there
-[ "$IMAGE_PROFILE" = personal ] || PROGS=${PROGS// jarvismini/}
 if [ "$IMAGE_PROFILE" = public ]; then
     for dev_prog_ in $(devparts prog); do PROGS=" $PROGS "; PROGS=${PROGS// $dev_prog_ / }; done
-    PROGS=$(echo $PROGS)
 fi
-# W-MINI2: the Mini's screenshot key runs /bin/snip (personal stick only)
-if [ "$IMAGE_PROFILE" = personal ]; then case " $PROGS " in *" snip "*) ;; *) PROGS="$PROGS snip" ;; esac; case " $PROGS " in *" snipt "*) ;; *) PROGS="$PROGS snipt" ;; esac; fi
+PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
-APPS=${APPS:-"fetch crashd jarvisd ipprint printd socfleitec rootsctl smbctl netcheck"}
-# W-MINI2: the network half of the JARVIS Mini (TLS + login + WebSocket), personal stick only
-if [ "$IMAGE_PROFILE" = personal ]; then case " $APPS " in *" jmlink "*) ;; *) APPS="$APPS jmlink" ;; esac; fi
+APPS=${APPS:-"fetch crashd ipprint printd rootsctl smbctl netcheck"}
+[ "$SOCIAL" = 1 ] && APPS="$APPS socfleitec"
+for preset_ in $PRESET_PACKAGES; do APPS="$APPS $(preset_payload_apps "$preset_") $(preset_helper_apps "$preset_")"; done
+APPS=$(echo $APPS)
 
 as --64 -o "$OUT/crt.o" kernel/user/crt.s || fehler "crt.s cannot be assembled"
 gebaut=""
@@ -336,8 +349,8 @@ PW_RUNDEN=$(sed -n 's/^const KOSTEN: u64 = \([0-9]*\).*/\1/p' kernel/user/pw.fi 
 # `live` -- the password is printed on the download page and is no secret;
 # it only exists so the lock screen and `su` have something to ask for.
 if [ "$IMAGE_PROFILE" = public ]; then
-    PW_ROOT='!'
-    PW_KONTO=${LIVE_PW:-live}
+    PW_ROOT=''
+    PW_KONTO=''
 else
     PW_ROOT=${PW_ROOT-osumroot}
     PW_KONTO=${PW_JUSTIN:-startkennwort}
@@ -382,16 +395,11 @@ if [ "$IMAGE_PROFILE" = public ] || [ "${AUTOLOGIN:-0}" = 1 ]; then
 fi
 
 sagen "profil      $IMAGE_PROFILE"
-if [ "$IMAGE_PROFILE" = public ]; then
-    sagen "konten      2 (root gesperrt, $KONTO), PBKDF2 $PW_RUNDEN Runden, automatisch angemeldet: $KONTO"
-    sagen "            Kennwort $KONTO='$PW_KONTO' (Live-System, steht auf der Downloadseite)"
+if [ "$KONTO" = root ]; then
+    sagen "accounts    1 (root, no password), signed in automatically: root"
 else
-    if [ "$KONTO" = root ]; then
-        sagen "konten      1 (root, no password), automatisch angemeldet: root"
-    else
-        sagen "konten      2 (root, $KONTO), PBKDF2 $PW_RUNDEN Runden, Salz je Konto zufaellig"
-        sagen "            Anfangskennwort $KONTO='$PW_KONTO' root='$PW_ROOT' -- mit passwd aendern"
-    fi
+    sagen "accounts    2 (root, $KONTO), PBKDF2 $PW_RUNDEN rounds, random salt per account"
+    sagen "            initial password $KONTO='$PW_KONTO' root='$PW_ROOT' -- change with passwd"
 fi
 printf '# taskbar.conf\nedge=bottom\nheight=48\nwidth=104\nautohide=0\nontop=1\nalign=center\nlabels=never\nclock_seconds=0\nclock_date=1\nclock_weekday=0\nclock_lines=2\nclock_year4=1\ntray_language=1\ntray_chevron=1\ntray_group=1\n' \
     > "$OUT/taskbar.conf"
@@ -570,8 +578,8 @@ ARGS+=(/lib/
 ARGS+=(/bin/)
 for p in $gebaut; do
     if [ "$BBSH" = 1 ] && [ "$p" = sh ]; then ARGS+=("/bin/osh=$OUT/sh.elf"); continue; fi
+    case " $PACKAGED_PROGS " in *" $p "*) continue ;; esac
     case "$p" in
-        jarvismini) continue ;;
         install|installer) [ "${NOSUID:-0}" = 1 ] && ARGS+=("/bin/$p=$OUT/$p.elf") || ARGS+=("/bin/$p=$OUT/$p.elf@4755") ;;
         *) ARGS+=("/bin/$p=$OUT/$p.elf") ;;
     esac
@@ -661,6 +669,10 @@ ARGS+=(/usr/share/hwdata/)
 for hw_ in pci.ids usb.ids acpi.ids COPYING SOURCES; do ARGS+=("/usr/share/hwdata/$hw_=assets/hwdata/$hw_"); done
 rm -rf "$OUT/appreg"
 python3 -I tools/appreg/build.py "$PWD" "$OUT/appreg" > "$OUT/appreg.log" 2>&1 || { echo "appreg registry failed"; tail -5 "$OUT/appreg.log"; exit 1; }
+for preset_ in $(preset_known); do
+    preset_has "$preset_" && continue
+    for reg_id_ in $(preset_appreg_ids "$preset_"); do rm -rf "$OUT/appreg/usr/share/appreg/$reg_id_"; done
+done
 while read -r reg_spec_; do ARGS+=("$reg_spec_"); done < <(bash tools/appreg/specs.sh "$OUT/appreg")
 if [[ " $PROGS " == *" wayd "* ]]; then
     mkdir -p "$OUT/wayd-km"
@@ -729,7 +741,7 @@ if [ "${ODB:-0}" = 1 ]; then
     ARGS+=("/etc/odb.token=$ODB_TOKEN_FILE@0600:0:0" "/etc/odb.conf=$OUT/odb.conf@0644:0:0")
     echo "build.sh: ODB=1 -- debug agent odbd enabled (COM2), token from $ODB_TOKEN_FILE"
 fi
-DBGSRV_DEFAULT=0; [ "$IMAGE_PROFILE" = personal ] && DBGSRV_DEFAULT=1
+DBGSRV_DEFAULT=0; [ "$IMAGE_PROFILE" = personal ] && DBGSRV_DEFAULT=$DEVTOOLS
 if [ "${DBGSRV:-$DBGSRV_DEFAULT}" = 1 ]; then
     DBGSRV_TOKEN_FILE="${IMG%.img}.dbgsrv.token"
     ( umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DBGSRV_TOKEN_FILE" )
@@ -740,7 +752,8 @@ fi
 ARGS+=(/dev/ /proc/ /mnt/ /esp/ /tmp/ /store/ /apps/ /system/ /run/)
 #
 ARGS+=(/beispiel/ "/beispiel/hallo.fi=assets/beispiel/hallo.fi")
-ARGS+=(/etc/ssl/ /etc/jarvis/ /var/ /var/log/ /var/jarvis/)
+ARGS+=(/etc/ssl/ /var/ /var/log/)
+preset_has jarvisd && ARGS+=(/etc/jarvis/ /var/jarvis/)
 if [ "${HANGSLOT_PREBUILD:-1}" = 1 ]; then
     head -c 8192 /dev/zero > "$OUT/hangslot.zero"
     ARGS+=(/var/crash/ "/var/crash/hangslot=$OUT/hangslot.zero@0600:0:0")
@@ -785,23 +798,25 @@ ARGS+=("/etc/hotkeys.conf=$OUT/hotkeys.conf@0644"
 # line = one account) and the games list (empty, filled by `socfleitec games`). The
 # session (kgui.desk_start) starts `social serve` + `melder serve` when /bin/social exists.
 # The Fleitec account stays unpaired until `act call social.accounts.login provider=fleitec`.
-printf 'provider local /bin/soclocal\nprovider fleitec /bin/socfleitec /etc/social/fleitec.conf\n' > "$OUT/social.providers"
-printf 'url=https://chat.fleitec.com\n' > "$OUT/social.fleitec.conf"
-: > "$OUT/social.games.tsv"
-SOCIAL_SEED_ARGS=()
-if [ -n "${SOCIAL_SEED:-}" ]; then
-    [ -f "$SOCIAL_SEED/games.tsv" ] && cp "$SOCIAL_SEED/games.tsv" "$OUT/social.games.tsv"
-    for seed_file in local.book local.invites apps; do
-        [ -f "$SOCIAL_SEED/$seed_file" ] && SOCIAL_SEED_ARGS+=("/etc/social/$seed_file=$SOCIAL_SEED/$seed_file@0644")
-    done
+if [ "$SOCIAL" = 1 ]; then
+    printf 'provider local /bin/soclocal\nprovider fleitec /bin/socfleitec /etc/social/fleitec.conf\n' > "$OUT/social.providers"
+    printf 'url=https://chat.fleitec.com\n' > "$OUT/social.fleitec.conf"
+    : > "$OUT/social.games.tsv"
+    SOCIAL_SEED_ARGS=()
+    if [ -n "${SOCIAL_SEED:-}" ]; then
+        [ -f "$SOCIAL_SEED/games.tsv" ] && cp "$SOCIAL_SEED/games.tsv" "$OUT/social.games.tsv"
+        for seed_file in local.book local.invites apps; do
+            [ -f "$SOCIAL_SEED/$seed_file" ] && SOCIAL_SEED_ARGS+=("/etc/social/$seed_file=$SOCIAL_SEED/$seed_file@0644")
+        done
+    fi
+    ARGS+=(/etc/social/ /apps/social.prog/
+           "/apps/social.prog/ACTIONS=pakete/social/ACTIONS@0644"
+           "/apps/social.prog/SETTINGS=pakete/social/SETTINGS@0644"
+           "/etc/social/providers=$OUT/social.providers@0644"
+           "/etc/social/fleitec.conf=$OUT/social.fleitec.conf@0644"
+           "/etc/social/games.tsv=$OUT/social.games.tsv@0644")
+    [ "${#SOCIAL_SEED_ARGS[@]}" -gt 0 ] && ARGS+=("${SOCIAL_SEED_ARGS[@]}")
 fi
-ARGS+=(/etc/social/ /apps/social.prog/
-       "/apps/social.prog/ACTIONS=pakete/social/ACTIONS@0644"
-       "/apps/social.prog/SETTINGS=pakete/social/SETTINGS@0644"
-       "/etc/social/providers=$OUT/social.providers@0644"
-       "/etc/social/fleitec.conf=$OUT/social.fleitec.conf@0644"
-       "/etc/social/games.tsv=$OUT/social.games.tsv@0644")
-[ "${#SOCIAL_SEED_ARGS[@]}" -gt 0 ] && ARGS+=("${SOCIAL_SEED_ARGS[@]}")
 if [ -n "$ROOTS" ] && [ -s "$ROOTS" ]; then
     ARGS+=("/etc/ssl/roots.pem=$ROOTS")
     # OpenSSL (python ssl) looks at /etc/ssl/cert.pem by default; curl+mbedtls is built for /etc/ssl/roots.pem
@@ -894,7 +909,10 @@ if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*(devmode[[:space:]]*=
     fehler "devmode = yes / screenshot = always does not belong in the public image"
 fi
 sagen "fernsteuerung (input) $(grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/permissions.conf" && echo ja || echo nein)"
-ARGS+=("/etc/jarvis/permissions.conf=$OUT/permissions.conf")
+preset_has jarvisd && ARGS+=("/etc/jarvis/permissions.conf=$OUT/permissions.conf")
+if ! preset_has jarvisd && [ -n "${JARVIS_DEVICE_KEY:-}${JARVIS_ENROLL_TOKEN:-}" ]; then
+    fehler "JARVIS_DEVICE_KEY / JARVIS_ENROLL_TOKEN need the jarvisd package in PRESET_PACKAGES"
+fi
 # PRE-PAIRED DEVICE KEY (personal image only). The seed was generated on
 # the JARVIS server and its public key is already registered there
 # (bridge /bridge/pair what=preauth), so the helper signs in right
@@ -945,11 +963,18 @@ while read -r z; do
     ARGS+=("$z")
 done < <(python3 tools/k15/bundle.py "$RENDERED/assets/apps" "$OUT/buendel" nur="$PROGS")
 while read -r z; do ARGS+=("$z"); done < "$OUT/baum/liste"
-if [ -s "${XR_DIR:-/root/jarvis/data/orientos-xremote/system}/freeviewer-host" ]; then
-    XR_ROOT="$OUT/xremote-root"
-    bash tools/xremote/stage.sh "$XR_ROOT" > /dev/null || fehler "xremote stage failed"
-    while read -r z; do ARGS+=("$z"); done < <(python3 tools/xremote/mkfsargs.py "$XR_ROOT")
-    PFLICHT_XREMOTE="/apps/xremote.osp/INFO /apps/xremote.osp/INITTAB /apps/xremote.osp/DEFAULTS /apps/xremote.osp/start /apps/xremote.osp/bin/freeviewer-host /apps/xremote.osp/bin/xremoted /apps/xremote.osp/bin/xremote /apps/xremote.osp/lib/ld-musl-x86_64.so.1 /apps/xremote.osp/lib/libgcc_s.so.1 /system/AKTUELL"
+if preset_has xremote && [ ! -s "${XR_DIR:-/root/jarvis/data/orientos-xremote/system}/freeviewer-host" ]; then
+    echo "== NOTE: xremote host binary missing -- package xremote is not preinstalled" >&2
+    PRESET_PACKAGES=$(echo " $PRESET_PACKAGES " | sed 's/ xremote / /')
+fi
+PRESET_REQUIRED=""
+if [ -n "$(echo $PRESET_PACKAGES)" ]; then
+    bash tools/usbimg/preinstall.sh "$OUT/preinstall-root" "$OUT" $PRESET_PACKAGES > "$OUT/preinstall.log" 2>&1 \
+        || { tail -5 "$OUT/preinstall.log" >&2; fehler "preinstalling $PRESET_PACKAGES failed"; }
+    while read -r z; do ARGS+=("$z"); done < <(python3 tools/xremote/mkfsargs.py "$OUT/preinstall-root")
+    for preset_ in $PRESET_PACKAGES; do PRESET_REQUIRED="$PRESET_REQUIRED /apps/$preset_.osp/INFO"; done
+    PRESET_REQUIRED="$PRESET_REQUIRED /system/AKTUELL"
+    sagen "packages    preinstalled: $(echo $PRESET_PACKAGES)"
 fi
 # W-IMG2 (r921): JARVIS Mini + the global hotkey helper. Personal stick only (the box needs the chat server).
 #   /bin/hotkeyd   started by the desktop autostart line `hotkey` (only when /etc/hotkeys.conf exists)
@@ -963,7 +988,7 @@ printf 'hotkey\nscreenreader serve\n' > "$OUT/wmplug.autostart"
 printf 'ctrl+alt+n screenreader.toggle\n' > "$OUT/hotkeys.conf"
 printf 'screenreader hotkey\n' > "$OUT/apprights.conf"
 printf 'autostart=0\nenabled=0\n' > "$OUT/screenreader.conf"
-if [ "$IMAGE_PROFILE" = personal ]; then
+if preset_has jarvismini; then
     # W-MINI2: link mode (no "ip port" line): the Mini talks to /bin/jmlink, which reaches the real server over TLS
     printf 'server jarvis.fleitec.com\n' > "$OUT/jarvismini.conf"
     printf 'jarvismini window.float,hotkey,net\n' >> "$OUT/apprights.conf"
@@ -974,10 +999,7 @@ if [ "$IMAGE_PROFILE" = personal ]; then
     printf '%s\n' "$JM_AUTOSTART" >> "$OUT/wmplug.autostart"
     { cat etc/hotkeys.conf; cat "$OUT/hotkeys.conf"; } > "$OUT/hotkeys.all" && mv "$OUT/hotkeys.all" "$OUT/hotkeys.conf"
     ARGS+=("/etc/jarvismini.conf=$OUT/jarvismini.conf@0644"
-           "/etc/actions.d/jarvismini.actions=etc/actions.d/jarvismini.actions@0644"
-           /apps/jarvismini.osp/
-           "/apps/jarvismini.osp/INFO=pakete/jarvismini/INFO@0644"
-           "/apps/jarvismini.osp/start=$OUT/jarvismini.elf")
+           "/etc/actions.d/jarvismini.actions=etc/actions.d/jarvismini.actions@0644")
     if [ "${HP_STICK:-0}" = 1 ]; then
         printf 'on\n' > "$OUT/jarvismini.debug"
         ARGS+=("/etc/jarvismini.debug=$OUT/jarvismini.debug@0644")
@@ -1025,8 +1047,8 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /etc/theme.conf /etc/shapes/osum /etc/shapes/classic \
 /etc/schemas/day /etc/schemas/night /etc/themes/tageslicht \
 /bin/desktop /bin/taskbar /bin/netview /bin/explorer /boot/osum.mb \
-/bin/ota /bin/fetch /bin/crashd /bin/host /bin/dhcp /bin/netd /bin/log /bin/jarvisd /bin/jsig /bin/ipprint /bin/printd \
-/bin/jarvisctl /bin/pollbr /etc/ota.conf /etc/jarvis/permissions.conf \
+/bin/ota /bin/fetch /bin/crashd /bin/host /bin/dhcp /bin/netd /bin/log /bin/jsig /bin/ipprint /bin/printd \
+/bin/pollbr /etc/ota.conf \
 /system/FASSUNG /system/SCHLUESSELGEN \
 /apps/explorer.osp/start /apps/editor.osp/start /apps/terminal.osp/start \
 /bin/nedit /apps/editor.osp/INFO \
@@ -1047,12 +1069,14 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /bin/open /etc/handlers.conf \
 /bin/store /bin/stored /bin/mediad /etc/actions.d/store.actions /etc/actions.d/media.actions /etc/store.conf \
 /apps/store.osp/start /apps/store.osp/INFO /usr/share/appreg/store/symbol \
-/bin/social /bin/soclocal /bin/melder /bin/freunde /bin/partyrun /bin/socfleitec /apps/social.prog/ACTIONS /apps/social.prog/SETTINGS /etc/social/providers /etc/social/fleitec.conf /etc/social/games.tsv /bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/devmgr /apps/devmgr.osp/start /apps/devmgr.osp/INFO /usr/share/appreg/devmgr/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol \
+/bin/sysinfo /bin/hwinv /bin/privacy /bin/welcome /bin/elevate /bin/msgbox /apps/welcome.osp/start /apps/welcome.osp/INFO /bin/runbox /apps/run.osp/start /apps/run.osp/INFO /usr/share/appreg/run/symbol /bin/osk /apps/osk.osp/start /apps/osk.osp/INFO /usr/share/appreg/osk/symbol /bin/charmap /apps/charmap.osp/start /apps/charmap.osp/INFO /usr/share/appreg/charmap/symbol /bin/devmgr /apps/devmgr.osp/start /apps/devmgr.osp/INFO /usr/share/appreg/devmgr/symbol /bin/vplay /apps/vplay.osp/start /apps/vplay.osp/INFO /usr/share/appreg/vplay/symbol /bin/xclip /bin/cliphist /apps/cliphist.osp/start /apps/cliphist.osp/INFO /usr/share/appreg/cliphist/symbol \
 /users/$KONTO/ /users/$KONTO/config/"
 [ -f "$OUT/autologin" ] && PFLICHT="$PFLICHT /etc/autologin"
-PFLICHT="$PFLICHT ${PFLICHT_XREMOTE:-} /bin/dialogd /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
-[ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
-[ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /apps/jarvismini.osp/INFO /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
+PFLICHT="$PFLICHT $PRESET_REQUIRED /bin/dialogd /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
+[ "$DEVTOOLS" = 1 ] && [ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
+preset_has jarvismini && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
+preset_has jarvisd && PFLICHT="$PFLICHT /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /apps/jarvisd.osp/INITTAB /etc/jarvis/permissions.conf"
+[ "$SOCIAL" = 1 ] && PFLICHT="$PFLICHT /bin/social /bin/soclocal /bin/melder /bin/freunde /bin/partyrun /bin/socfleitec /apps/social.prog/ACTIONS /apps/social.prog/SETTINGS /etc/social/providers /etc/social/fleitec.conf /etc/social/games.tsv"
 [ "${ROOT_SLIM:-0}" = 1 ] || [ "${BOOT_KERNEL_COPY:-0}" != 1 ] && PFLICHT=${PFLICHT//\/boot\/osum.mb/}
 bash tools/mkfsfi/mkfs.sh list "$OUT/root.img" > "$OUT/liste.txt" 2>&1 \
     || fehler "das fertige Dateisystem laesst sich nicht lesen"
@@ -1064,13 +1088,11 @@ done
 [ "$fehlt" = 0 ] || fehler "$fehlt Pflichtdatei(en) fehlen im Abbild"
 sagen "geprueft    $(echo $PFLICHT | wc -w) Pflichtpfade im fertigen Dateisystem"
 # ROUND LIVE: THE PUBLIC IMAGE IS CHECKED, NOT TRUSTED. Read back from
-# the finished file system: /etc/passwd, /etc/shadow and /etc/group may
-# name root and the live user and nobody else, /users/ may hold nothing
-# else, and the bridge settings must be the factory ones (no server=).
+# the finished file system: only root, no bridge, no package or debug files.
 if [ "$IMAGE_PROFILE" = public ]; then
-    python3 tools/usbimg/pubcheck.py "$OUT/root.img" "$KONTO" \
-        || fehler "das oeffentliche Abbild enthaelt Persoenliches -- abgebrochen"
-    sagen "oeffentlich geprueft: nur root (gesperrt) und $KONTO, Bruecke aus"
+    python3 tools/usbimg/pubcheck.py "$OUT/root.img" \
+        || fehler "the public image contains personal, bridge or debug files -- aborted"
+    sagen "public check: root only, no bridge, no package or debug files"
 fi
 
 UML=$(python3 -c '

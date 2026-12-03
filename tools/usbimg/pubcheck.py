@@ -2,17 +2,17 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """tools/usbimg/pubcheck.py -- ROUND LIVE: is this root image fit to publish?
 
-    pubcheck.py <root.img | usb.img> [live-user]
+    pubcheck.py <root.img | usb.img>
 
 Reads the OFS root back with tools/osum/mkfs.py (the host's second
 implementation of the format) and fails unless
 
-  * /etc/passwd, /etc/shadow, /etc/group name exactly root and the live user,
-  * root is locked in /etc/shadow (no hash, so no password opens it),
-  * /users/ holds nothing but root/ and the live user's home,
-  * /etc/autologin names the live user,
-  * /etc/jarvis/permissions.conf carries no server= and switches everything off,
-  * no /etc/jarvis/device.key, enroll.token or /etc/wlan.conf (bridge pairing and Wi-Fi secrets)
+  * /etc/passwd, /etc/shadow, /etc/group name exactly root (live system, no account),
+  * root has no password hash in /etc/shadow (empty or locked),
+  * /users/ holds nothing but root/,
+  * /etc/autologin names root,
+  * no /etc/wlan.conf (Wi-Fi secrets),
+  * no path carries a bridge, package or debug name (FORBIDDEN_NAME_PARTS),
   * the name "justin" appears in none of those files.
 
 Given a whole USB image (.img) it takes the root from partition 2
@@ -26,6 +26,14 @@ sys.path.insert(0, os.path.join(HERE, '..', 'osum'))
 import mkfs  # noqa: E402
 sys.path.insert(0, HERE)
 import stickroot  # noqa: E402
+
+LIVE_ACCOUNT = 'root'
+FORBIDDEN_NAME_PARTS = ('jarvis', 'jmlink', 'odb', 'dbgsrv', 'xremote', 'freeviewer', 'snip')
+
+
+def forbidden_names(paths):
+    return ['file name %s carries %r' % (p, part)
+            for p in sorted(paths) for part in FORBIDDEN_NAME_PARTS if part in p.lower()]
 
 
 def root_from_usb(path, work):
@@ -85,69 +93,63 @@ def read(fs, p):
         return None
 
 
+def user_homes(fs, img):
+    try:
+        return sorted(n for n in fs.dir_names('/users') if n not in ('.', '..'))
+    except AttributeError:
+        lst = subprocess.run([sys.executable, os.path.join(HERE, '..', 'osum', 'mkfs.py'),
+                              'list', img], capture_output=True, text=True).stdout
+        return sorted({l.split()[0].split('/')[2] for l in lst.splitlines()
+                       if l.startswith('/users/') and len(l.split()[0].split('/')) > 2
+                       and l.split()[0].split('/')[2]})
+
+
+def account_findings(fs, img):
+    bad = []
+    for f in ('/etc/passwd', '/etc/shadow', '/etc/group'):
+        t = read(fs, f)
+        if t is None:
+            bad.append('%s missing' % f)
+            continue
+        names = {l.split(':')[0] for l in t.splitlines() if l.strip()}
+        if names != {LIVE_ACCOUNT}:
+            bad.append('%s names %s, allowed %s' % (f, sorted(names), [LIVE_ACCOUNT]))
+        if 'justin' in t.lower():
+            bad.append('%s mentions justin' % f)
+    for l in (read(fs, '/etc/shadow') or '').splitlines():
+        parts = l.split(':')
+        if parts[0] == LIVE_ACCOUNT and (len(parts) < 2 or parts[1] not in ('', '!', '*')):
+            bad.append('root carries a password hash in /etc/shadow')
+    homes = user_homes(fs, img)
+    if not set(homes) <= {LIVE_ACCOUNT}:
+        bad.append('/users/ holds %s' % homes)
+    al = (read(fs, '/etc/autologin') or '').split()
+    if al[:1] != [LIVE_ACCOUNT]:
+        bad.append('/etc/autologin says %r, want %r' % (al[:1], LIVE_ACCOUNT))
+    return bad
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
         return 2
     img = argv[1]
-    live = argv[2] if len(argv) > 2 else 'live'
     with tempfile.TemporaryDirectory() as work:
         menu = None
         if open(img, 'rb').read(4096)[510:512] == b'\x55\xaa':
             menu = menu_from_usb(img, work)
             img = root_from_usb(img, work)
         fs = mkfs.load(img)
-        bad = []
-        want = {'root', live}
-        for f in ('/etc/passwd', '/etc/shadow', '/etc/group'):
-            t = read(fs, f)
-            if t is None:
-                bad.append('%s missing' % f)
-                continue
-            names = {l.split(':')[0] for l in t.splitlines() if l.strip()}
-            if names != want:
-                bad.append('%s names %s, allowed %s' % (f, sorted(names), sorted(want)))
-            if 'justin' in t.lower():
-                bad.append('%s mentions justin' % f)
-        sh = read(fs, '/etc/shadow') or ''
-        for l in sh.splitlines():
-            parts = l.split(':')
-            if parts[0] == 'root' and (len(parts) < 2 or parts[1] not in ('!', '*')):
-                bad.append('root is not locked in /etc/shadow')
-        try:
-            homes = sorted(n for n in fs.dir_names('/users') if n not in ('.', '..'))
-        except AttributeError:
-            lst = subprocess.run([sys.executable, os.path.join(HERE, '..', 'osum', 'mkfs.py'),
-                                  'list', img], capture_output=True, text=True).stdout
-            homes = sorted({l.split()[0].split('/')[2] for l in lst.splitlines()
-                            if l.startswith('/users/') and len(l.split()[0].split('/')) > 2
-                            and l.split()[0].split('/')[2]})
-        if homes != sorted({'root', live}):
-            bad.append('/users/ holds %s' % homes)
-        al = (read(fs, '/etc/autologin') or '').split()
-        if al[:1] != [live]:
-            bad.append('/etc/autologin says %r, want %r' % (al[:1], live))
-        for secret in ('/etc/jarvis/device.key', '/etc/jarvis/enroll.token', '/etc/wlan.conf'):
-            if read(fs, secret) is not None:
-                bad.append('%s is in the public image' % secret)
-        rc = read(fs, '/etc/jarvis/permissions.conf')
-        if rc is None:
-            bad.append('/etc/jarvis/permissions.conf missing')
-        else:
-            act = [l.split('#')[0].strip() for l in rc.splitlines()]
-            act = [l for l in act if l]
-            for l in act:
-                k, _, v = (x.strip() for x in l.partition('='))
-                if k in ('server', 'servername', 'command_allowed', 'read', 'write', 'list'):
-                    bad.append('permissions.conf sets %s' % k)
-                if k in ('commands', 'screenshot', 'sysinfo', 'input') and v != 'no':
-                    bad.append('permissions.conf: %s = %s' % (k, v))
-        bad.extend(dev_findings(listed_paths(img), menu))
+        bad = account_findings(fs, img)
+        if read(fs, '/etc/wlan.conf') is not None:
+            bad.append('/etc/wlan.conf is in the public image')
+        paths = listed_paths(img)
+        bad.extend(forbidden_names(paths))
+        bad.extend(dev_findings(paths, menu))
         for b in bad:
             print('pubcheck: NOT FIT --', b)
         if not bad:
-            print('pubcheck: fit -- accounts root (locked) and %s, homes %s, bridge off'
-                  % (live, homes))
+            print('pubcheck: fit -- root only, no bridge, package or debug files')
         return 1 if bad else 0
 
 

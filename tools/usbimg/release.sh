@@ -18,8 +18,8 @@
 # JARVIS_CONF was set for his machine.
 #
 #   public    IMAGE_PROFILE=public, PARTTAB=mbr (the variant the 9020 and
-#             every other firmware boot). A live system: the generic user
-#             `live` signed in automatically, root locked, bridge off,
+#             every other firmware boot). A live system: root signed in
+#             automatically without an account, bridge off,
 #             "Install OrientOS" in the menu and the taskbar. Checked with
 #             tools/usbimg/pubcheck.py on the FINISHED image -- both the
 #             root.img the stick boots (EFI partition) and the copy on
