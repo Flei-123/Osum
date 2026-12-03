@@ -140,7 +140,7 @@ SV=$(val "$L" 's3: sci' before); SN=$(val "$L" 's3: sci' after)
 if [ -n "$SV" ] && [ "$SV" = "$SN" ]; then ok "ACPI-Modus (SCI_EN) wie vorher: $SN"
 else bad "SCI_EN before=$SV after=$SN"; fi
 num "Arbeitsspeicher: Muster gleich" "$(val "$L" 's3: memory' same)" eq 1
-S1=$(val "$L" 's3: memory' sum); V1=$(val "$L" 's3: memory' vor)
+S1=$(val "$L" 's3: memory' sum); V1=$(val "$L" 's3: memory' before)
 if [ -n "$S1" ] && [ "$S1" = "$V1" ] && [ "$S1" != "0x0" ]; then
     ok "checksum before = after and not zero ($S1)"
 else bad "Pruefsumme $V1 -> $S1"; fi

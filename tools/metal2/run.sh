@@ -87,7 +87,7 @@ grep -a '^[247] \|^16 \|^23 ' "$A/tafel.txt" | sed 's/^/       /'
 klicks=$(sed -n 's/.* klicks=\([0-9]*\).*/\1/p' "$A/maus.txt")
 rate=$(sed -n 's/.* rate_hz=\([0-9]*\).*/\1/p' "$A/maus.txt")
 gt "der Strom hat QEMU wirklich erreicht (Hz)" "$rate" 300
-hat "$A/serial.txt" 'taskbar: STEHT' "die Leiste steht"
+hat "$A/serial.txt" 'taskbar: STUCK' "die Leiste steht"
 gt "Berichte der USB-Maus im Kern (Zeile 1 BER)" "$(zahl "$A/tafel.txt" 1 BER)" 1000
 gt "Ereignisse in Fensterringe gelegt (Zeile 4 RING)" "$(zahl "$A/tafel.txt" 4 RING)" 100
 is "und daraus VERLOREN (Zeile 4 VERL)" "$(zahl "$A/tafel.txt" 4 VERL)" 0

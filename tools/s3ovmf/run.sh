@@ -75,7 +75,7 @@ run_cycles() {
 }
 
 echo "== 1. build: kernel at the default base and at $SAFE_BASE =="
-bash tools/build-kernel.sh "$TMPD/k-default" > "$TMPD/b1.txt" 2>&1 \
+bash tools/build-kernel.sh "$TMPD/k-default" --standard-base > "$TMPD/b1.txt" 2>&1 \
     && ok "default-base kernel built" || { bad "default-base kernel build"; tail -6 "$TMPD/b1.txt" | sed 's/^/        /'; }
 bash tools/build-kernel.sh "$TMPD/k-safe" --base "$SAFE_BASE" > "$TMPD/b2.txt" 2>&1 \
     && ok "safe-base kernel built" || { bad "safe-base kernel build"; tail -6 "$TMPD/b2.txt" | sed 's/^/        /'; }
@@ -84,7 +84,7 @@ low=$(readelf -lW "$TMPD/k-safe.elf" 2>/dev/null | awk '$1=="LOAD" {print $3}' |
     && ok "lowest load address $low lies behind the firmware's low-memory blocks (0x800000-0x1500000)" \
     || bad "lowest load address '$low' overlaps the OVMF S3 blocks"
 low=$(readelf -lW "$TMPD/k-default.elf" 2>/dev/null | awk '$1=="LOAD" {print $3}' | sort | head -1)
-[ "$low" = 0x0000000000100000 ] && ok "plain dev build keeps the 1 MiB base" || bad "plain dev build base moved: '$low'"
+[ "$low" = 0x0000000000100000 ] && ok "standard-base build keeps the 1 MiB base" || bad "standard-base build base moved: '$low'"
 
 n=0
 for m in one:s3 two:s3zwei dead:s3kaputt; do
