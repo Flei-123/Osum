@@ -32,6 +32,7 @@ import fuiscene.fscore
 import fuiscene.fspop
 import fuiscene.fsctl
 import fuiscene.fsdraw
+import fuiscene.fsedit
 import fuiscene.fsfocus
 import fuiscene.fstoggle
 import uikit.uimotion
@@ -81,6 +82,7 @@ fn entry_set(key: u64, text: u64) {
     }
     __mmio_write8((fscore.ebuf(k) + m) as *mut u8, 0 as u8)
     fsbase.S.s_ecar[(k) as usize] = m as usize
+    fsbase.S.s_eanc[(k) as usize] = m as usize
     fscore.touch()
 }
 
@@ -595,6 +597,36 @@ fn tab_close(parent: usize, text: u64, key: u64, ckey: u64, ctext: u64,
     return b
 }
 
+fn entry_caret_at(k: u64, i: usize, x: u64) -> u64 {
+    let e: *mut widget.Widget = scene.node_widget(fscore.sc(), i)
+    var fm: render.FieldMeas = render.field_meas_new(fuiapp.ctx(), e)
+    let rel: f64 = (x as f64) - render.field_text_x0(fuiapp.ctx(), e)
+    let nn: u64 = text.length(fscore.ebuf(k))
+    var best: u64 = 0
+    var bestd: f64 = rel
+    if bestd < 0.0 {
+        bestd = 0.0 - bestd
+    }
+    var bi: u64 = 1
+    while bi <= nn {
+        let atb: bool = bi == nn
+            || (__mmio_read8((fscore.ebuf(k) + bi) as *mut u8) & 192 as u8) != 128 as u8
+        if atb {
+            let wv: f64 = render.field_meas((&fm) as u64, fscore.ebuf(k), bi as usize)
+            var dv: f64 = wv - rel
+            if dv < 0.0 {
+                dv = 0.0 - dv
+            }
+            if dv < bestd {
+                bestd = dv
+                best = bi
+            }
+        }
+        bi = bi + 1
+    }
+    return best
+}
+
 fn entry_click(x: u64, y: u64) {
     var k: u64 = 0
     while k < fsbase.S.s_en {
@@ -602,41 +634,25 @@ fn entry_click(x: u64, y: u64) {
         if i != fsbase.NONE && i < scene.scene_count(fscore.sc()) && x >= fscore.node_x(i)
             && x < fscore.node_x(i) + fscore.node_w(i) && y >= fscore.node_y(i)
             && y < fscore.node_y(i) + fscore.node_h(i) {
-            let e: *mut widget.Widget = scene.node_widget(fscore.sc(), i)
-
-            var fm: render.FieldMeas = render.field_meas_new(fuiapp.ctx(), e)
-            let rel: f64 = (x as f64) - render.field_text_x0(fuiapp.ctx(), e)
-            let nn: u64 = text.length(fscore.ebuf(k))
-            var best: u64 = 0
-            var bestd: f64 = rel
-            if bestd < 0.0 {
-                bestd = 0.0 - bestd
-            }
-            var bi: u64 = 1
-            while bi <= nn {
-                let atb: bool = bi == nn
-                    || (__mmio_read8((fscore.ebuf(k) + bi) as *mut u8) & 192 as u8) != 128 as u8
-                if atb {
-                    let wv: f64 = render.field_meas((&fm) as u64, fscore.ebuf(k), bi as usize)
-                    var dv: f64 = wv - rel
-                    if dv < 0.0 {
-                        dv = 0.0 - dv
-                    }
-                    if dv < bestd {
-                        bestd = dv
-                        best = bi
-                    }
-                }
-                bi = bi + 1
-            }
-            fsbase.S.s_ecar[(k) as usize] = best as usize
+            fsedit.press(k, entry_caret_at(k, i, x), fuiapp.now_ms())
             fsbase.S.s_caret_on = true
             fsbase.S.s_caret_t = fuiapp.now_ms()
-            fscore.touch()
             return
         }
         k = k + 1
     }
+}
+
+fn entry_drag(x: u64) {
+    let k: u64 = fsbase.S.s_edrag
+    if k == fsbase.NO_SLOT {
+        return
+    }
+    let i: usize = fsbase.S.s_enode[(k) as usize]
+    if i == fsbase.NONE || i >= scene.scene_count(fscore.sc()) {
+        return
+    }
+    fsedit.drag(entry_caret_at(k, i, x))
 }
 
 fn paint() {
@@ -700,13 +716,16 @@ fn paint() {
 static mut s_clipbuf: [u8; 256] = [0 as u8; 256]
 
 fn entry_copy(slot: u64, cut: bool) {
-    if fsbase.S.s_esecret[(slot) as usize] || !fuiapp.sel_on() {
+    if fsbase.S.s_esecret[(slot) as usize] {
         return
     }
-    let _p: u64 = hdrop.clip_put(fscore.ebuf(slot), text.length(fscore.ebuf(slot)))
+    let n: usize = fsedit.copy_selection(slot, (&s_clipbuf[0 as usize]) as u64, 250)
+    if n == 0 {
+        return
+    }
+    let _p: u64 = hdrop.clip_put((&s_clipbuf[0 as usize]) as u64, n as u64)
     if cut {
-        fuiapp.sel_clear()
-        entry_set(fsbase.S.s_ekey[(slot) as usize], (&fsbase.s_empty[0 as usize]) as u64)
+        let _d: bool = fsedit.delete_selection(slot)
     }
 }
 
@@ -716,17 +735,19 @@ fn entry_paste(slot: u64) {
     if ulib.bad(n) {
         return
     }
+    let _d: bool = fsedit.delete_selection(slot)
     var i: u64 = 0
     while i < n {
         let c: u64 = __mmio_read8((b + i) as *mut u8) as u64
 
         if c < 32 && c != 9 {
-            return
+            break
         }
         fuiapp.edit(fscore.ebuf(slot), fsbase.ENTRY_CAP as usize,
             (&fsbase.S.s_ecar[(slot) as usize]) as *mut usize, c, false)
         i = i + 1
     }
+    fsedit.collapse(slot)
 }
 
 const WHEEL_ROWS: u64 = 3
@@ -884,6 +905,9 @@ fn pump() -> u64 {
                 ev.y as f64)
             fsbase.S.s_mx = ev.x
             fsbase.S.s_my = ev.y
+            if (ev.btn & 1) != 0 {
+                entry_drag(ev.x)
+            }
             if fsbase.S.s_ed_down != fsbase.NO_SLOT && (ev.btn & 1) != 0 {
                 let en2: usize = fsbase.S.s_ed_node[(fsbase.S.s_ed_down) as usize]
                 if en2 != fsbase.NONE {
@@ -982,6 +1006,7 @@ fn pump() -> u64 {
             fscore.touch()
             hit = KEY_DROP
         } else if ev.kind == fuiapp.EV_UP {
+            fsedit.release()
             fsbase.S.s_im_drag = fsbase.NO_SLOT
             fsbase.S.s_im_selk = fsbase.NO_SLOT
             fsbase.S.s_ct_dn = fsbase.NO_SLOT
@@ -1063,9 +1088,10 @@ fn pump() -> u64 {
                         entry_copy(fslot, ev.key == hostkey.KEY_CTRL_X)
                     } else if ev.key == hostkey.KEY_CTRL_V {
                         entry_paste(fslot)
-                    } else {
+                    } else if !fsedit.key(fslot, ev.key, hostkey.key_shift()) {
                         fuiapp.edit(fscore.ebuf(fslot), fsbase.ENTRY_CAP as usize, cp, ev.key,
                             false)
+                        fsedit.collapse(fslot)
                     }
                     fsbase.S.s_caret_on = true
                     fsbase.S.s_caret_t = fuiapp.now_ms()
