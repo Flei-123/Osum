@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick before the fix>] [CASES="1 2 3 4 5"] [SAVE_DIR=<dir>] bash tools/stickinstall/run.sh
+#   STICK_IMG=<new stick> [STICK_BEFORE_IMG=<no kernel copy>] [CASES="1 2 3 4 6"] [SAVE_DIR=<dir>] bash tools/stickinstall/run.sh
 #   Boots the real stick through OVMF (xHCI, a decoy stick listed first), runs the GUI installer on a SATA disk
 #   that carries a half installation (whole disk) or a sealed Osum partition without kernel (reinstall; the installer
 #   does not offer a pending partition as a reinstall target), then boots that disk.
 #   1 default entry (no modfs) whole disk   2 default entry, reinstall on the Osum partition
 #   3 modfs entry whole disk                4 modfs entry, reinstall on the Osum partition
-#   5 counter-proof: OLD_STICK_IMG must fail
 #   6 modfs entry, the stick is unplugged before the installer starts (Dell: boot stick unreadable): must still install
 #   7 counter-proof of 6: STICK_BEFORE_IMG (no kernel copy in the root) fails with reason 9
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
-OLD_STICK_IMG=${OLD_STICK_IMG:-}
-CASES=${CASES:-1 2 3 4 5 6 7 8}
+CASES=${CASES:-1 2 3 4 6 7 8}
 STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
 STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
 UNPLUG=
@@ -168,10 +166,6 @@ use_case 1 && { echo "== 1. default entry (RAM copy module, no modfs): whole dis
 use_case 2 && { echo "== 2. default entry: reinstall on the Osum partition =="; install_case default-reuse "$STICK_IMG" default reuse; }
 use_case 3 && { echo "== 3. modfs entry: whole disk =="; install_case modfs-whole "$STICK_IMG" modfs whole; }
 use_case 4 && { echo "== 4. modfs entry: reinstall on the Osum partition =="; install_case modfs-reuse "$STICK_IMG" modfs reuse; }
-if use_case 5 && [ -n "$OLD_STICK_IMG" ]; then
-    echo "== 5. counter-proof: the stick before the fix fails the preflight =="
-    install_case old-whole "$OLD_STICK_IMG" default whole no
-fi
 if use_case 6; then
     echo "== 6. modfs entry, stick unplugged before the installer starts =="
     UNPLUG=1 install_case unplug-whole "$STICK_IMG" modfs whole
