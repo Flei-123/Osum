@@ -7,6 +7,7 @@
 #define BIT_ULL(n) (1ULL << (n))
 #define BIT_MASK(n) (1UL << ((n) % BITS_PER_LONG))
 #define BIT_WORD(n) ((n) / BITS_PER_LONG)
+#define BITS_TO_BYTES(n) (((n) + BITS_PER_BYTE - 1) / BITS_PER_BYTE)
 #define BITS_TO_LONGS(n) (((n) + BITS_PER_LONG - 1) / BITS_PER_LONG)
 #define GENMASK(h, l) (((~0UL) >> (BITS_PER_LONG - 1 - (h))) & (~0UL << (l)))
 #define GENMASK_ULL(h, l) (((~0ULL) >> (63 - (h))) & (~0ULL << (l)))

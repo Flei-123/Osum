@@ -7,6 +7,8 @@
 #include <linux/atomic.h>
 #include <linux/dma-direction.h>
 #include <linux/refcount.h>
+#include <linux/module.h>
+#include <linux/seq_file.h>
 struct dev_pm_ops { int unused; };
 #define SET_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn)
 #define SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }

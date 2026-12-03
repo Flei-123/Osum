@@ -13,6 +13,8 @@ static inline ktime_t ktime_add(ktime_t a, ktime_t b) { return a + b; }
 static inline ktime_t ktime_add_ms(ktime_t a, u64 ms) { return a + ms * NSEC_PER_MSEC; }
 static inline s64 ktime_us_delta(ktime_t a, ktime_t b) { return (a - b) / NSEC_PER_USEC; }
 static inline s64 ktime_ms_delta(ktime_t a, ktime_t b) { return (a - b) / NSEC_PER_MSEC; }
+static inline ktime_t ktime_add_us(ktime_t a, u64 us) { return a + us * NSEC_PER_USEC; }
+static inline int ktime_compare(ktime_t a, ktime_t b) { return a < b ? -1 : a > b; }
 static inline bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
 #include <linux/timekeeping.h>
 #endif

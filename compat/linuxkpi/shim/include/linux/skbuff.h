@@ -29,6 +29,7 @@ struct sk_buff {
 	__wsum csum;
 	__be16 protocol;
 	u16 queue_mapping;
+	u32 priority;
 	u8 *head_alloc;
 	u16 mac_header;
 	u16 transport_header;

@@ -17,7 +17,7 @@ lkpi_flags() {
 lkpi_driver_headers() {
 	LKPI_DRIVER_HEADERS=""
 	case "$1" in
-		iwlwifi|wifi) LKPI_DRIVER_HEADERS="hdr-wifi" ;;
+		iwlwifi|rtw89|wifi) LKPI_DRIVER_HEADERS="hdr-wifi" ;;
 	esac
 }
 
@@ -43,5 +43,6 @@ lkpi_driver_flags() {
 	case "$1" in
 		bochs) LKPI_DRIVER_FLAGS=(-Wno-pointer-sign) ;;
 		iwlwifi) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"iwlwifi"' -DLKPI_MULTI_INIT -include osum/kconfig_iwlwifi.h) ;;
+		rtw89) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"rtw89"' -DLKPI_MULTI_INIT -include osum/kconfig_rtw89.h) ;;
 	esac
 }
