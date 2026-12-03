@@ -15,7 +15,6 @@ export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
 TRAY_HALT=240
 LOCK_HALT=200
 LOCK_SETTLE=40
-TRAY_PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 ADAPTER_WORDS="iwlfhtest iwlfhbind"
 pass=0; fail=0
@@ -60,10 +59,10 @@ tray_case() {
         echo "warte 6"
         echo "foto tray"
     } > "$dir.txt"
-    EH_ETC_EXTRA="/etc/wlan.conf=$OUT/wlan.conf@0644" \
-    EH_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$OUT/blobs/v7.bin" \
-    DESIGNBUILD="$builddir" bash tools/design/eh6.sh "$dir" res=1280x800 accel=kvm tafel=nein \
-        extra="$ADAPTER_WORDS" progs="$TRAY_PROGS" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
+    DESIGNBUILD="$builddir" AUDIT_PROC=1 \
+    AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$OUT/blobs/v7.bin /etc/wlan.conf=$OUT/wlan.conf@0644" \
+        bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes fs=an extra="$ADAPTER_WORDS" \
+        res=1280x800 halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
 }
 
 lock_case() {
