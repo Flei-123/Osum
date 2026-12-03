@@ -212,6 +212,7 @@ sort /d/three.txt
 sort -r /d/three.txt
 wc -l /d/nums.txt
 head -n 3 /d/nums.txt
+head -2 /d/nums.txt
 tail -n 2 /d/nums.txt
 grep an /d/three.txt
 grep -v an /d/three.txt
@@ -236,6 +237,8 @@ apple
 line 1
 line 2
 line 3
+line 1
+line 2
 line 11
 line 12
 banana
