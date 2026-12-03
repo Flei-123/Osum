@@ -86,6 +86,8 @@ make_target() { # out way
         python3 -I tools/stickroot/mkvariants.py pending "$1"
         dd if=/dev/null of="$1" bs=1M seek="$DISK_MIB" 2> /dev/null
         sgdisk -e "$1" > /dev/null 2>&1
+    else
+        python3 -I tools/stickroot/mkvariants.py osum "$1"
     fi
 }
 

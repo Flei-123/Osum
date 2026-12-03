@@ -6,6 +6,7 @@ SECTOR = 512
 GPT_HEADER_LBA = 1
 ENTRY_TYPE_BYTES = 16
 OFS_PENDING_TYPE = bytes.fromhex("4d55534f464f02538e756d6f72694f53")
+OFS_TYPE = bytes.fromhex("4d55534f464f01538e756d6f72694f53")
 ROOT_ENTRY_INDEX = 1
 
 
@@ -43,15 +44,15 @@ def backup_lba(handle):
     return struct.unpack_from("<Q", read_header(handle, GPT_HEADER_LBA), 32)[0]
 
 
-def make_pending(path):
+def make_root_type(path, type_bytes):
     with open(path, "r+b") as handle:
-        assert len(OFS_PENDING_TYPE) == ENTRY_TYPE_BYTES
-        set_root_type(handle, GPT_HEADER_LBA, OFS_PENDING_TYPE)
+        assert len(type_bytes) == ENTRY_TYPE_BYTES
+        set_root_type(handle, GPT_HEADER_LBA, type_bytes)
         backup = backup_lba(handle)
         header = read_header(handle, backup)
         entries_lba, _count, size = struct.unpack_from("<QII", header, 72)
         handle.seek(entries_lba * SECTOR + ROOT_ENTRY_INDEX * size)
-        handle.write(OFS_PENDING_TYPE)
+        handle.write(type_bytes)
         write_crcs(handle, backup)
 
 
@@ -64,8 +65,10 @@ def zero_root(path, start_sector):
 if __name__ == "__main__":
     action, path = sys.argv[1], sys.argv[2]
     if action == "pending":
-        make_pending(path)
+        make_root_type(path, OFS_PENDING_TYPE)
+    elif action == "osum":
+        make_root_type(path, OFS_TYPE)
     elif action == "zeroroot":
         zero_root(path, int(sys.argv[3]))
     else:
-        raise SystemExit("usage: mkvariants.py pending|zeroroot <img> [start-sector]")
+        raise SystemExit("usage: mkvariants.py pending|osum|zeroroot <img> [start-sector]")
