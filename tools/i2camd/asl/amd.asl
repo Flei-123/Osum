@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// AMD ACPI-enumerated DesignWare I2C controllers (AMDI0010 I2CA at 0xFEDC2000, FMCN timing; AMDI0510 I2CB at 0xFEDC3000 with no register file behind it; AMDI0030 is the GPIO controller and no I2C controller) and an ELAN touchpad (PNP0C50 in _CID, I2cSerialBus on \\_SB.I2CA, GpioInt, _DSM HID register 1).
+// AMD ACPI-enumerated DesignWare I2C controllers (AMDI0010 I2CA at 0xFEDC2000, FMCN timing; AMDI0510 I2CB at 0xFEDC3000 with no register file behind it; AMDI0030 is the GPIO controller at 0xFED81500 and no I2C controller) and an ELAN touchpad (PNP0C50 in _CID, I2cSerialBus on \\_SB.I2CA, GpioInt, _DSM HID register 1).
 DefinitionBlock ("", "SSDT", 2, "OSUM", "AMDI2C", 0x00000001)
 {
     Scope (\_SB)
@@ -78,6 +78,15 @@ DefinitionBlock ("", "SSDT", 2, "OSUM", "AMDI2C", 0x00000001)
         {
             Name (_HID, "AMDI0030")
             Name (_UID, Zero)
+            Method (_CRS, 0, NotSerialized)
+            {
+                Name (RBUF, ResourceTemplate ()
+                {
+                    Interrupt (ResourceConsumer, Level, ActiveLow, Shared, , , ) { 7 }
+                    Memory32Fixed (ReadWrite, 0xFED81500, 0x00000300)
+                })
+                Return (RBUF)
+            }
         }
     }
 }
