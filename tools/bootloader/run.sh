@@ -51,10 +51,9 @@ login_case envme q35 nvme "OVMF q35 + NVMe disk"
 echo "== gz only: root.img deleted from the EFI partition =="
 cp "$D/stick.img" "$D/gzonly.base"
 mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img 2>/dev/null
-mcopy -i "$D/gzonly.base@@$OSB_OFF" ::limine.conf "$D/gzonly.conf"
-awk '/^\// { keep = ($0 ~ /\(RAM root\)/) } !/^\// && !seen { print } /^\// { seen = 1 } keep' "$D/gzonly.conf" > "$D/gzonly.ram.conf"
-mv "$D/gzonly.ram.conf" "$D/gzonly.conf"
-mcopy -i "$D/gzonly.base@@$OSB_OFF" -o "$D/gzonly.conf" ::limine.conf
+mcopy -i "$D/gzonly.base@@$OSB_OFF" ::osboot.cfg "$D/gzonly.cfg"
+awk '/^entry / { keep = ($0 ~ /\(RAM root\)/); seen = 1 } !seen { print } keep' "$D/gzonly.cfg" > "$D/gzonly.ram.cfg"
+mcopy -i "$D/gzonly.base@@$OSB_OFF" -o "$D/gzonly.ram.cfg" ::osboot.cfg
 osb_boot "$D" gzonly "$D/gzonly.base" q35 ehci 120 "$LOGIN"
 grep -aq "osum: mount=1" "$D/gzonly.txt" && ok "gz only: root unpacked from root.img.gz and mounted as module" || bad "gz only: root not taken from the module"
 grep -aq "$LOGIN" "$D/gzonly.txt" && ok "gz only: login screen reached" || bad "gz only: login screen not reached"
@@ -74,22 +73,13 @@ error_case cbroken "$D/broken.cfg" "config is broken, line 3" "broken config"
 sed 's#^kernel .*#kernel /missing.mb#' "$D/single.cfg" > "$D/nokern.cfg"
 error_case cnokern "$D/nokern.cfg" "kernel not found: /missing.mb" "missing kernel"
 
-echo "== counter-proof: no osboot.cfg and no limine.conf =="
+echo "== counter-proof: no osboot.cfg =="
 cp "$D/stick.img" "$D/cnocfg.base"
 mdel -i "$D/cnocfg.base@@$OSB_OFF" ::osboot.cfg
-osb_without_limine "$D" cnocfg
-OSB_TAIL=8 osb_boot "$D" cnocfg "$D/cnocfg.base" q35 ehci 40 "cannot read /limine.conf"
+OSB_TAIL=8 osb_boot "$D" cnocfg "$D/cnocfg.base" q35 ehci 40 "cannot read /osboot.cfg"
 rm -f "$D/cnocfg.base"
 grep -aq "cannot read /osboot.cfg at open NOT_FOUND" "$D/cnocfg.txt" && ok "no config: names osboot.cfg and the EFI status" || bad "no config: osboot.cfg message missing"
-grep -aq "cannot read /limine.conf at open NOT_FOUND" "$D/cnocfg.txt" && ok "no config: names limine.conf and the EFI status" || bad "no config: limine.conf message missing"
 grep -aq "returning to firmware" "$D/cnocfg.txt" && ok "no config: returns to firmware" || bad "no config: no return to firmware"
-
-echo "== osboot.cfg missing: entries come from limine.conf =="
-osb_with_cfg "$D" nocfg -
-osb_boot "$D" nocfg "$D/nocfg.base" q35 ehci 90 "$LOGIN"
-rm -f "$D/nocfg.base"
-grep -aq "osboot: start " "$D/nocfg.txt" && ok "limine.conf fallback: osboot started the kernel" || bad "limine.conf fallback: kernel not started"
-grep -aq "$LOGIN" "$D/nocfg.txt" && ok "limine.conf fallback: login screen reached" || bad "limine.conf fallback: login screen not reached"
 
 echo "== failed default entry: menu with countdown, next entry boots =="
 python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/two.cfg" --timeout 0 --entries 2 --logo /osboot.logo > /dev/null

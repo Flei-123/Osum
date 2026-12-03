@@ -68,9 +68,6 @@ case6() {
     mcopy -i "$D/nomod.img@@$ESP_OFFSET" ::/osboot.cfg "$D/osboot.cfg"
     python3 -I tools/stickroot/dropmodule.py "$D/osboot.cfg"
     mcopy -o -i "$D/nomod.img@@$ESP_OFFSET" "$D/osboot.cfg" ::/osboot.cfg
-    mcopy -i "$D/nomod.img@@$ESP_OFFSET" ::/limine.conf "$D/limine.conf"
-    python3 -I tools/stickroot/dropmodule.py "$D/limine.conf"
-    mcopy -o -i "$D/nomod.img@@$ESP_OFFSET" "$D/limine.conf" ::/limine.conf
     boot nomod "$D/nomod.img" gone
     saw 'boot partition not found after' && ok "search gave up after the wait" || bad "no give-up line"
     mon "screendump $D/fail.ppm"; sleep 2

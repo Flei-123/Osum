@@ -12,7 +12,7 @@
 #
 # SECTIONS
 #   1. build + install onto an empty 96 MiB disk
-#   2. no trial: the ESP stays untouched (default_entry: 2 stays 2)
+#   2. no trial: the ESP stays untouched (default 2 stays 2)
 #   3. trial used up: rollback line AND `default_entry: 2` -> 1, rest of the file identical
 #   4. counter-proof: confirmed generation -> no flip, config stays at 2
 #   5. no default_entry line in the ESP config -> reported, file untouched
@@ -34,8 +34,13 @@ hat() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hatnicht() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' present but must not be" || ok "$3"; }
 
 ESP="$OUT/ziel.img@@1048576"
-esp_conf() { mcopy -i "$ESP" ::/limine.conf - 2>/dev/null; }
-esp_put()  { mcopy -o -i "$ESP" "$1" ::/limine.conf; }
+esp_conf() { mcopy -i "$ESP" ::/osboot.cfg - 2>/dev/null; }
+esp_put()  {
+    mcopy -o -i "$ESP" "$1" ::/limine.conf
+    python3 tools/bootloader/mkcfg.py "$1" "$1.cfg" --timeout 0 > /dev/null
+    grep -q '^default_entry:' "$1" || sed -i '/^default /d' "$1.cfg"
+    mcopy -o -i "$ESP" "$1.cfg" ::/osboot.cfg
+}
 
 # the ESP config of a run: MODE two = `default_entry: 2` and two entries (slot A, slot B),
 # MODE none = one entry and no default_entry line. The script rides in the command line of
@@ -88,16 +93,16 @@ rc=$(lauf n1 "opk install /quelle1/hallo-1.opk;cp /erpseed /system/TRIAL;exit" t
 gleich "boot 1 (arms the trial file)" "$rc" "21"
 hat "$OUT/n1.txt" "ab: no trial" "no trial file yet -> kernel does nothing"
 hatnicht "$OUT/n1.txt" "ab: esp:" "no ESP access without a failed trial"
-grep -qa '^default_entry: 2' "$OUT/n1.after" && ok "default_entry is still 2" || bad "ESP changed without a trial"
+grep -qa '^default 2' "$OUT/n1.after" && ok "default is still 2" || bad "ESP changed without a trial"
 
 echo
 echo "== 3. trial used up: kernel flips the loader back to slot A =="
 rc=$(lauf f1 "exit" two)
 gleich "boot 2 (3rd attempt)" "$rc" "21"
 hat "$OUT/f1.txt" "ab: TRIAL failed, back to 0" "generation rolled back"
-hat "$OUT/f1.txt" "ab: esp: default_entry set to 1" "kernel reports the flip"
-grep -qa '^default_entry: 1' "$OUT/f1.after" && ok "ESP now reads default_entry: 1" || bad "ESP not flipped"
-cmp -s <(sed 's/^default_entry: 2/default_entry: 1/' "$OUT/f1.before") "$OUT/f1.after" \
+hat "$OUT/f1.txt" "ab: esp: default set to 1" "kernel reports the flip"
+grep -qa '^default 1' "$OUT/f1.after" && ok "ESP now reads default 1" || bad "ESP not flipped"
+cmp -s <(sed 's/^default 2/default 1/' "$OUT/f1.before") "$OUT/f1.after" \
     && ok "only that one byte changed, the rest of the config is identical" || bad "config differs elsewhere"
 mdir -i "$ESP" :: > /dev/null 2>&1 && ok "ESP FAT is still readable after the write" || bad "ESP FAT damaged"
 
@@ -107,14 +112,14 @@ rc=$(lauf c1 "exit" two)
 gleich "boot 3" "$rc" "21"
 hat "$OUT/c1.txt" "ab: gen=0 confirmed" "nothing in trial any more"
 hatnicht "$OUT/c1.txt" "ab: esp:" "no ESP access"
-grep -qa '^default_entry: 2' "$OUT/c1.after" && ok "ESP stays at default_entry: 2" || bad "flipped without a failed trial"
+grep -qa '^default 2' "$OUT/c1.after" && ok "ESP stays at default 2" || bad "flipped without a failed trial"
 
 echo
 echo "== 5. ESP config without default_entry =="
 rc=$(lauf z1 "cp /erpseed /system/TRIAL;exit" none)
 rc=$(lauf z2 "exit" none)
 hat "$OUT/z2.txt" "ab: TRIAL failed, back to 0" "rollback happens again"
-hat "$OUT/z2.txt" "ab: esp: no default_entry" "kernel says there is no default_entry line"
+hat "$OUT/z2.txt" "ab: esp: no default line" "kernel says there is no default_entry line"
 cmp -s "$OUT/z2.before" "$OUT/z2.after" && ok "config untouched" || bad "config was modified"
 
 echo
@@ -124,7 +129,7 @@ gleich "boot 1 (seeds the old trial file)" "$rc" "21"
 rc=$(lauf o2 "exit" two)
 gleich "boot 2" "$rc" "21"
 hat "$OUT/o2.txt" "ab: TRIAL failed, back to 0" "the kernel reads the old trial file and rolls back"
-grep -qa '^default_entry: 1' "$OUT/o2.after" && ok "ESP flipped from the old trial file" || bad "ESP not flipped"
+grep -qa '^default 1' "$OUT/o2.after" && ok "ESP flipped from the old trial file" || bad "ESP not flipped"
 
 echo
 echo "== 7. old spelling: /system/AKTUELL is still read and written when /system/CURRENT is absent =="
@@ -134,7 +139,7 @@ rc=$(lauf a2 "exit" two)
 gleich "boot 2" "$rc" "21"
 hat "$OUT/a2.txt" "ab: TRIAL failed, back to 0" "rollback writes through the old current file"
 hatnicht "$OUT/a2.txt" "ab: TRIAL not writable" "the old current file was found"
-grep -qa '^default_entry: 1' "$OUT/a2.after" && ok "ESP flipped with only /system/AKTUELL present" || bad "ESP not flipped"
+grep -qa '^default 1' "$OUT/a2.after" && ok "ESP flipped with only /system/AKTUELL present" || bad "ESP not flipped"
 
 echo
 echo "== 8. counter-proof: neither /system/CURRENT nor /system/AKTUELL -> rollback cannot write =="
