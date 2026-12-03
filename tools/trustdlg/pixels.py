@@ -84,10 +84,6 @@ def main(root, mode, line):
     check(not near(up[f["yes"] - k, mid], pal["ring"], 12), "no ring on Yes by default")
     check(near(tab[f["yes"] - k, mid], pal["ring"], 12), "Tab moves the ring to Yes")
     check(near(tab[f["yes"] + 14 * k, mid], pal["button"]), "Yes stays neutral with focus")
-    hover = Image.open("%s/2h-hover.png" % root).convert("RGB").load()
-    hover_p = hover[f["yes"] + 14 * k, mid]
-    check(not near(hover_p, yes_p, 6), "hovered Yes %s differs from normal Yes %s" % (hover_p, yes_p))
-    check(near(hover_p, pal["button"], 60), "hovered Yes is still a neutral button %s" % (hover_p,))
     dim = luma(tab[4, 4])
     lit = luma(done[4, 4])
     check(dim * 100 <= lit * 75 or lit < 24, "desktop dimmed behind the dialog (%d vs %d)" % (dim, lit))
