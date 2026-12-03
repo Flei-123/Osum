@@ -54,6 +54,7 @@ import sys.sysconst
 import sys.utsinfo
 import sys.sysuser
 import sys.execargs
+import sys.trustedexec
 import sys.sysprctl
 import sys.seccomp.sysseccomp
 import sys.sysfd
@@ -980,8 +981,15 @@ fn do_execve(state: u64, me: u64, frame: u64, path: u64, argv: u64, envp: u64) -
             kstate.set(state, kstate.K11_OFF + kstate.ENV_LEN, eat)
         }
     }
+    let prev_mark: u64 = taskslot.tget(state, me, taskconst.T_EXAS)
+    let trusted: bool = trustedexec.matches(name)
+    if trusted {
+        taskslot.tset(state, me, taskconst.T_EXAS, taskconst.EXAS_ROOT)
+        trustedexec.announce(name)
+    }
     let t: u64 = elf.build(state, name, abuf, argc, taskslot.tget(state, me,
             taskconst.T_PRIO))
+    taskslot.tset(state, me, taskconst.T_EXAS, prev_mark)
     let exec_why: u64 = elf.last_reason(state)
     if env_saved != 0 {
         // the new image has copied the block onto its argument page: the old block goes back
@@ -1007,6 +1015,10 @@ fn do_execve(state: u64, me: u64, frame: u64, path: u64, argv: u64, envp: u64) -
     let entry: u64 = taskslot.tget(state, t, taskconst.T_ENTRY)
     let ustack: u64 = taskslot.tget(state, t, taskconst.T_USTACK)
     let args: u64 = taskslot.tget(state, t, taskconst.T_WORK)
+    if trusted {
+        taskslot.tset(state, me, taskconst.T_UID, taskslot.tget(state, t, taskconst.T_UID))
+        taskslot.tset(state, me, taskconst.T_GID, taskslot.tget(state, t, taskconst.T_GID))
+    }
     taskslot.tset(state, me, taskconst.T_EUID, taskslot.tget(state, t, taskconst.T_EUID))
     taskslot.tset(state, me, taskconst.T_EGID, taskslot.tget(state, t, taskconst.T_EGID))
     taskslot.tset(state, me, taskconst.T_SUID, taskslot.tget(state, t, taskconst.T_SUID))
@@ -1282,7 +1294,14 @@ fn do_exec(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
     // `elf.build`, and the naming sits there so that all six ways of
     // starting a program are covered by one line instead of five.
     var spawn_reason: u64 = 0
+    let prev_mark: u64 = taskslot.tget(state, me, taskconst.T_EXAS)
+    let trusted: bool = trustedexec.matches(name)
+    if trusted {
+        taskslot.tset(state, me, taskconst.T_EXAS, taskconst.EXAS_ROOT)
+        trustedexec.announce(name)
+    }
     let t: u64 = elf.spawn_why(state, name, abuf, argc, 2, (&spawn_reason) as u64)
+    taskslot.tset(state, me, taskconst.T_EXAS, prev_mark)
     execargs.release(state, ast)
     if t == 0 {
         let why: u64 = spawn_reason

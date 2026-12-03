@@ -6,6 +6,8 @@ import ui.wm
 import sys.sysuser
 import drv.gpu.vgpu3dwm
 import drv.gpu.vgpu3dwmdmg
+import sys.sysgpudmg
+import sync.vgpulock
 
 export { open, frame, read, stat }
 
@@ -28,7 +30,13 @@ fn open(state: u64, w: u64, h: u64) -> u64 {
     if !vgpu3dwm.usable(state) {
         return cap.err(cap.E_UNSUPPORTED)
     }
-    return vgpu3dwm.open(state, w, h)
+    let held: u64 = vgpulock.enter(state)
+    let rc: u64 = vgpu3dwm.open(state, w, h)
+    vgpulock.leave(state, held)
+    if rc == 0 {
+        sysgpudmg.set_target(w, h)
+    }
+    return rc
 }
 
 fn stat(k: u64) -> u64 {
@@ -92,7 +100,7 @@ fn bind(state: u64, id: u64, shm: u64, w: u64, h: u64) -> u64 {
     return slot
 }
 
-fn refresh(state: u64, wb: u64, slot: u64) -> bool {
+fn refresh(state: u64, wb: u64, slot: u64, ox: i64, oy: i64) -> bool {
     var kind: u64 = vgpu3dwmdmg.take(wb, (&damage[0 as usize]) as u64)
     vgpu3dwm.account_full(slot)
     if fresh[slot as usize] != 0 || kstate.mode_on(state, kstate.M_WMDGPUFULL) {
@@ -103,11 +111,15 @@ fn refresh(state: u64, wb: u64, slot: u64) -> bool {
         return true
     }
     if kind == vgpu3dwmdmg.KIND_FULL {
+        sysgpudmg.content(ox, oy, bound_w[slot as usize], bound_h[slot as usize])
         return vgpu3dwm.upload(state, slot)
     }
     let x0: u64 = damage[0 as usize]
     let y0: u64 = damage[1 as usize]
-    return vgpu3dwm.upload_rect(state, slot, x0, y0, damage[2 as usize] - x0, damage[3 as usize] - y0)
+    let w: u64 = damage[2 as usize] - x0
+    let h: u64 = damage[3 as usize] - y0
+    sysgpudmg.content(ox + (x0 as i64), oy + (y0 as i64), w, h)
+    return vgpu3dwm.upload_rect(state, slot, x0, y0, w, h)
 }
 
 fn collect(state: u64, count: u64) -> u64 {
@@ -124,11 +136,14 @@ fn collect(state: u64, count: u64) -> u64 {
         if sh != 0 {
             let slot: u64 = bind(state, id, sh - 1, list[(at + 3) as usize], list[(at + 4) as usize])
             if slot != NO_SLOT {
+                let ox: i64 = list[(at + 1) as usize] as i64
+                let oy: i64 = list[(at + 2) as usize] as i64
                 let skip: bool = kstate.mode_on(state, kstate.M_WMDGPUNOUP) && n == 0
-                if skip || refresh(state, wb, slot) {
+                if skip || refresh(state, wb, slot, ox, oy) {
                     items[(n * ITEM_QWORDS) as usize] = slot
                     items[(n * ITEM_QWORDS + 1) as usize] = list[(at + 1) as usize]
                     items[(n * ITEM_QWORDS + 2) as usize] = list[(at + 2) as usize]
+                    sysgpudmg.layer(slot, ox, oy, list[(at + 3) as usize], list[(at + 4) as usize])
                     n = n + 1
                 }
             }
@@ -136,6 +151,40 @@ fn collect(state: u64, count: u64) -> u64 {
         e = e + 1
     }
     return n
+}
+
+fn finish(state: u64) -> bool {
+    if kstate.mode_on(state, kstate.M_WMDGPUSCANOUT) {
+        return vgpu3dwm.present(state)
+    }
+    return vgpu3dwm.sync(state)
+}
+
+fn draw_boxes(state: u64, n: u64) -> bool {
+    let boxes: u64 = sysgpudmg.box_count()
+    if boxes == 0 {
+        vgpu3dwm.note_skipped()
+        return true
+    }
+    var i: u64 = 0
+    while i < boxes {
+        if !vgpu3dwm.compose_box(state, (&items[0 as usize]) as u64, n, sysgpudmg.box_at(i, 0), sysgpudmg.box_at(i, 1), sysgpudmg.box_at(i, 2), sysgpudmg.box_at(i, 3)) {
+            return false
+        }
+        i = i + 1
+    }
+    return finish(state)
+}
+
+fn draw_frame(state: u64, n: u64) -> bool {
+    if kstate.mode_on(state, kstate.M_WMDGPUCLIP) && !sysgpudmg.needs_full() {
+        return draw_boxes(state, n)
+    }
+    if !vgpu3dwm.compose(state, (&items[0 as usize]) as u64, n) || !finish(state) {
+        return false
+    }
+    sysgpudmg.mark_primed()
+    return true
 }
 
 fn frame(state: u64, me: u64, ptr: u64, count: u64) -> u64 {
@@ -148,9 +197,15 @@ fn frame(state: u64, me: u64, ptr: u64, count: u64) -> u64 {
     if count != 0 && !sysuser.copy_in(state, me, (&list[0 as usize]) as u64, ptr, count * ENTRY_BYTES) {
         return cap.err(cap.E_INVALID)
     }
+    let held: u64 = vgpulock.enter(state)
     release_unused(state, count)
+    sysgpudmg.begin()
     let n: u64 = collect(state, count)
-    if !vgpu3dwm.compose(state, (&items[0 as usize]) as u64, n) || !vgpu3dwm.sync(state) {
+    sysgpudmg.end()
+    let drawn: bool = draw_frame(state, n)
+    vgpulock.leave(state, held)
+    if !drawn {
+        sysgpudmg.mark_unprimed()
         return cap.err(cap.E_INVALID)
     }
     return n
@@ -164,7 +219,10 @@ fn read(state: u64, me: u64, dst: u64, bytes: u64) -> u64 {
     if bytes < n {
         n = bytes
     }
-    if !vgpu3dwm.read_target(state) || !sysuser.copy_out(state, me, dst, vgpu3dwm.target_buffer(), n) {
+    let held: u64 = vgpulock.enter(state)
+    let read_ok: bool = vgpu3dwm.read_target(state)
+    vgpulock.leave(state, held)
+    if !read_ok || !sysuser.copy_out(state, me, dst, vgpu3dwm.target_buffer(), n) {
         return cap.err(cap.E_INVALID)
     }
     return n

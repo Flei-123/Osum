@@ -36,16 +36,22 @@ awake_lines() { grep -a -c '^idle: awake cpu' "$1" 2>/dev/null || true; }
 
 run_case normal ""
 run_case spin "idlespin"
-for c in normal spin; do
+run_case fast "fastboot"
+run_case fastspin "fastboot apspin"
+for c in normal spin fast fastspin; do
     [ -s "$OUTD/$c/threads.txt" ] || { bad "$c: no thread samples"; tail -5 "$OUTD/$c/eh.log"; }
 done
 A=$(avg_share "$OUTD/normal/threads.txt"); B=$(avg_share "$OUTD/spin/threads.txt")
+FA=$(avg_share "$OUTD/fast/threads.txt"); FB=$(avg_share "$OUTD/fastspin/threads.txt")
 LA=$(awake_lines "$OUTD/normal/o/serial.txt"); LB=$(awake_lines "$OUTD/spin/o/serial.txt")
 echo "  INFO  idle desktop, $SMP vCPUs: host share per vCPU ${A} % (idlespin: ${B} %), awake lines ${LA:-0} (idlespin: ${LB:-0})"
 awk -v a="$A" 'BEGIN { exit !(a >= 0 && a < 12) }' && ok "idle desktop: ${A} % per vCPU < 12 %" || bad "idle desktop: ${A} % per vCPU (budget 12 %)"
 [ "${LA:-0}" -eq 0 ] && ok "no core stays awake in the idle window" || bad "${LA} awake lines on the idle desktop"
 awk -v b="$B" 'BEGIN { exit !(b >= 40) }' && ok "counter-proof: idlespin burns ${B} % per vCPU" || bad "counter-proof: idlespin only ${B} % per vCPU"
 [ "${LB:-0}" -ge 1 ] && ok "counter-proof: idlespin is reported by the kernel (${LB} lines)" || bad "counter-proof: idlespin printed no awake line"
+echo "  INFO  fastboot, no network card, $SMP vCPUs: host share per vCPU ${FA} % (apspin: ${FB} %)"
+awk -v a="$FA" 'BEGIN { exit !(a >= 0 && a < 12) }' && ok "fastboot idle desktop without network: ${FA} % per vCPU < 12 %" || bad "fastboot idle desktop without network: ${FA} % per vCPU (budget 12 %)"
+awk -v b="$FB" 'BEGIN { exit !(b >= 40) }' && ok "counter-proof: fastboot with apspin burns ${FB} % per vCPU" || bad "counter-proof: fastboot with apspin only ${FB} % per vCPU"
 echo
 echo "IDLEPOWER: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -25,6 +25,9 @@ for dir in "$T/img/appreg/usr/share/appreg"/*/; do
 done
 [ "$apps" -ge 10 ] && [ "$wrong" = 0 ] && ok "registry staged for $apps apps, symbols identical" || bad "registry staging: $apps apps, $wrong differ"
 
+bash tools/ota/stage-shim.sh "$T/x1" > "$T/shim.log" 2>&1 && ok "stage-shim succeeds" || { cat "$T/shim.log"; bad "stage-shim"; }
+[ "$(head -c 4 "$T/x1/usr/share/xfx/libasound.so.2" | tail -c 3)" = ELF ] && ok "libasound shim staged under usr/share/xfx as an ELF" || bad "libasound shim missing or not an ELF"
+
 long=$(cd "$T/x1" && find . -type f | sed 's#^\.##' | awk -v m=$PATH_LIMIT 'length($0) > m' | wc -l)
 [ "$long" = 0 ] && ok "all staged paths fit $PATH_LIMIT characters" || bad "$long staged paths too long"
 bad_chars=$(cd "$T/x1" && find . -type f | sed 's#^\.##' | grep -vcE '^/(apps|etc|usr/share|lib)/[A-Za-z0-9._/-]+$')

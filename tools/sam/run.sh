@@ -6,6 +6,7 @@
 # and touchpad reports reaching hidin (counted in /proc/inputdiag), the compact `input:` boot lines.
 # DOES NOT MEASURE: the LPSS UART clock, 4 Mbaud polling, the real EC.
 # NEGATIVE CONTROLS: mute EC (no answers), corrupted event CRC (all events dropped), boot word `nosam`.
+# HIDDEN UART: tools/sam/hidden.sh (SAM_ONLY=hidden runs only that part).
 #
 # Usage: bash tools/sam/run.sh
 set -uo pipefail
@@ -25,7 +26,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
 finish() { [ -n "${SAM_KEEP:-}" ] && cp "$D"/*.klar "$SAM_KEEP"/ 2>/dev/null; echo "SAM: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 
 echo "== 1. build =="
-PROGS="sh cat echo sleep"
+PROGS="sh cat echo sleep powerd"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; finish; }
 if [ -n "${SAM_KERNEL:-}" ]; then
@@ -38,6 +39,8 @@ cat > "$D/s.sh" <<'EOS'
 sleep 6
 echo ==DIAG==
 cat /proc/inputdiag
+echo ==POWER==
+powerd status
 echo ==END==
 EOS
 bash tools/mkfsfi/mkfs.sh build "$D/d.img" 20000 /lib/ \
@@ -76,6 +79,7 @@ echo "== 2. fake EC, driver up =="
 runvm ok ok "samsim"
 has "$D/ok.klar" "sam: sam.state 6" "link up and devices set up (state 6)"
 has "$D/ok.klar" "sam: sam.fw 0x00030007" "firmware version from the EC"
+has "$D/ok.klar" "disp=1" "display-on acknowledged by the EC"
 has "$D/ok.klar" "slot=" "device lines present"
 has "$D/ok.klar" "input: ps2 present=" "boot line input: ps2"
 has "$D/ok.klar" "input: sam state=6 present=1" "boot line input: sam up"
@@ -90,6 +94,14 @@ echo "  INFO  $HID"
 [ "${KEYS:-0}" -ge 3 ] && ok "keyboard events reach hidin (keys=$KEYS)" || bad "keyboard events: keys=${KEYS:-none}"
 [ "${MOVES:-0}" -ge 3 ] && ok "touchpad reports reach hidin (moves=$MOVES)" || bad "touchpad reports: moves=${MOVES:-none}"
 
+BATUPD=$(echo "$SAMLINE" | sed -n 's/.*bupd=\([0-9]*\).*/\1/p')
+[ "${BATUPD:-0}" -ge 1 ] && ok "battery published (updates=$BATUPD)" || bad "battery updates=${BATUPD:-none}"
+case "$SAMLINE" in *" bat=1 "*) ok "battery present flag";; *) bad "battery flag: $SAMLINE";; esac
+POWERLINE=$(sed -n '/==POWER==/,/==END==/p' "$D/ok.klar" | grep "pct=" | head -1)
+echo "  INFO  $POWERLINE"
+case "$POWERLINE" in *"pct=75"*) ok "powerd status shows 75 % from SAM battery";; *) bad "powerd status: $POWERLINE";; esac
+
+[ "${SAM_ONLY:-}" = hidden ] && { . tools/sam/hidden.sh; finish; }
 [ -n "${SAM_ONLY:-}" ] && finish
 echo "== 3. negative controls =="
 runvm mute mute "samsim"
@@ -100,7 +112,12 @@ has "$D/badev.klar" "sam: sam.state 6" "control corrupt events: link and setup s
 HID2=$(diagline badev "hid keys")
 K2=$(echo "$HID2" | sed -n 's/.*keys=\([0-9]*\).*/\1/p')
 [ "${K2:-1}" -eq 0 ] && ok "control corrupt events: keys=0" || bad "control corrupt events: keys=${K2:-none}"
+runvm nobat nobat "samsim"
+has "$D/nobat.klar" "sam: sam.state 6" "control no battery: link and setup fine"
+BN=$(sed -n '/==POWER==/,/==END==/p' "$D/nobat.klar" | grep "pct=" | head -1)
+case "$BN" in *"pct=75"*) bad "control no battery: pct shown: $BN";; *) ok "control no battery: no percentage";; esac
 runvm nosam ok "samsim nosam"
 has "$D/nosam.klar" "sam: sam.state 2" "control nosam: disabled (state 2)"
 hasnot "$D/nosam.klar" "sam.fw 0x00030007" "control nosam: EC never asked"
+. tools/sam/hidden.sh
 finish

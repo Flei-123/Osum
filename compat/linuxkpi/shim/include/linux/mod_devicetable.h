@@ -4,6 +4,8 @@
 #include <linux/types.h>
 #define PCI_ANY_ID (~0U)
 typedef unsigned long kernel_ulong_t;
+#define PCI_DEVICE(vend, dev) \
+	.vendor = (vend), .device = (dev), .subvendor = PCI_ANY_ID, .subdevice = PCI_ANY_ID
 struct pci_device_id {
 	u32 vendor;
 	u32 device;

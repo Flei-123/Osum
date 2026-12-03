@@ -140,18 +140,31 @@ if "fuiscene.label(left, (&l_nzust" in src: bad("the Network page is built by ha
 if '__include_str("../settings.d/display.bind")' not in src: bad("the display binding names are not embedded in settings.fi")
 if "fuiscene.label(left, (&l_screen" in src: bad("the Display page is built by hand again")
 if '__include_str("../settings.d/personal.bind")' not in src: bad("the personal binding names are not embedded in settings.fi")
-for fnname in ("page_taskbar", "page_effects", "page_usbnet", "page_proto", "page_update", "page_vorl"):
+m = re.search(r"fn page_effects\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
+if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 1 or "section(left)" not in m.group(1): bad("page_effects is not a page_man wrapper plus the font section")
+for fnname in ("page_taskbar", "page_proto", "page_vorl"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or "page_man(4," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
-for fnname in ("page_sync", "page_bridge", "page_system", "page_rechte", "page_netv"):
+    if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+if not re.search(r"fn page_info\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_info is not a one-line page(left) wrapper")
+if not re.search(r"fn page_update\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_update is not a one-line page(left) wrapper")
+if not re.search(r"fn page_network\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_network is not a one-line page(left) wrapper")
+if not re.search(r"fn page_system\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_system is not a one-line page(left) wrapper")
+for fnname in ("page_sync", "page_bridge", "page_rechte"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or "page_man(5," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+    if not m or ("page_man(5," not in m.group(1) and "    page(5," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 if '__include_str("../settings.d/tools.bind")' not in src: bad("the tools binding names are not embedded in settings.fi")
 if "fn net_tables" in src or "fuiscene.label(left, (&l_yprov" in src: bad("a tools page is built by hand again")
 if "fn man_shown" in src: bad("man_shown is back: conditions belong in the manifest (when/unless)")
-for fnname in ("page_time", "page_benut", "page_passw", "page_pin", "page_sprache", "page_wifi", "page_vtrans", "page_info"):
+for fnname in ("page_time", "page_benut", "page_passw", "page_pin", "page_sprache", "page_vtrans"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
-    if not m or "page_man(3," not in m.group(1) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+    if not m or ("page_man(3," not in m.group(1) and "    page(3," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
+netsub = open("kernel/user/settings/setnetsub.fi").read()
+for fnname in ("page_details", "page_wifi", "page_usbnet", "page_connections"):
+    if not re.search(r"fn %s\(" % fnname, netsub): bad("setnetsub.%s is missing" % fnname)
+for pid in ("netdetails", "wifi", "usbnet", "netv"):
+    if '"%s\\0"' % pid not in netsub: bad("setnetsub does not open the %s page" % pid)
+if "manifest.page_find(pid)" not in netsub: bad("setnetsub does not read the manifest")
+if "page_man(" in netsub: bad("setnetsub falls back to page_man")
 sys.exit(rc)
 PY
 
@@ -222,13 +235,14 @@ clim pool_leak "^add 4 ok "
 echo "== 4b. package pages (r149): pakete/social/SETTINGS + the Settings window =="
 "$T/dump" < pakete/social/SETTINGS > "$T/social.fi" 2>/dev/null; python3 -I tools/settingsman/manifest.py < pakete/social/SETTINGS > "$T/social.py"
 if cmp -s "$T/social.fi" "$T/social.py" && cmp -s "$T/social.fi" tools/settingsman/social.expect && grep -q '^ok app=social' "$T/social.fi"; then ok "pakete/social/SETTINGS: both readers agree and match the golden file"; else bad "pakete/social/SETTINGS: readers or golden differ ($(head -1 "$T/social.fi"))"; fi
-python3 -I - <<'PY' && ok "package page wiring: keys in en+de, actions in ACTIONS, own-namespace rule, window loads and draws the catalogue" || bad "package page wiring (see lines above)"
+for PKG in social xremote; do
+python3 -I - "$PKG" <<'PY' && ok "package page wiring ($PKG): keys in en+de, actions in ACTIONS, own-namespace rule, window loads and draws the catalogue" || bad "package page wiring ($PKG, see lines above)"
 import re, sys
 rc = 0
 def bad(m):
     global rc; rc = 1; print("    " + m)
-man = open("pakete/social/SETTINGS", encoding="utf-8").read()
-acts = open("pakete/social/ACTIONS", encoding="utf-8").read()
+man = open("pakete/%s/SETTINGS" % sys.argv[1], encoding="utf-8").read()
+acts = open("pakete/%s/ACTIONS" % sys.argv[1], encoding="utf-8").read()
 en = open("locale/en/messages", encoding="utf-8").read(); de = open("locale/de/messages", encoding="utf-8").read()
 import subprocess
 src = subprocess.run(["bash", "tools/structure/catprog.sh", "kernel/user/settings.fi"], capture_output=True, text=True, encoding="utf-8").stdout
@@ -263,9 +277,27 @@ for need in ("manifest.add_pkg(", '".prog/SETTINGS', "page_pkg(cl, cr, active_ta
 for fn in ("fn pkg_click", "fn pkg_read_page"):
     body = src.split(fn, 1)[1].split("\nfn ", 1)[0]
     if "pkg_prefix_ok(" not in body: bad(fn + " calls an action without pkg_prefix_ok")
-if "static mut nav_vis: [u64; 48]" not in src: bad("sidebar tables are too small for R_ANZ + PKG_MAX")
+if "static mut nav_vis: [u64; 64]" not in src: bad("sidebar tables are too small for R_ANZ + PKG_MAX")
 sys.exit(rc)
 PY
+done
+
+echo "== 4c. no app-specific page in Settings: without the package no page, with it the page is there =="
+APP_REFS=$(grep -rIil 'xremote\|remote-desktop\|remote_desktop' kernel/user/settings kernel/user/settings.fi kernel/user/settings.d kernel/user/setroute.fi lib/settingsman 2>/dev/null | head -3)
+[ -z "$APP_REFS" ] && ok "no xremote or remote-desktop reference in Settings, its route tables and the manifest reader" || bad "app-specific reference in: $APP_REFS"
+python3 -I - "$T" <<'PY'
+import sys
+t = sys.argv[1]
+b = open("kernel/user/settings.d/builtin.settings", encoding="utf-8").read()
+x = open("pakete/xremote/SETTINGS", encoding="utf-8").read()
+open(t + "/cl_without.txt", "w").write("%% add\n" + b)
+open(t + "/cl_with.txt", "w").write("%% add\n" + b + "%% pkg xremote\n" + x)
+PY
+"$T/cat" < "$T/cl_without.txt" > "$T/cl_without.out" 2>/dev/null
+"$T/cat" < "$T/cl_with.txt" > "$T/cl_with.out" 2>/dev/null
+grep -q '^page xremote ' "$T/cl_without.out" && bad "without the package the catalogue holds an xremote page" || ok "without the package the catalogue has no xremote page"
+grep -q '^page xremote remote settings.pkg.xremote.title ' "$T/cl_with.out" && grep -q '^app xremote first=' "$T/cl_with.out" && ok "with the package the catalogue holds the remote page" || bad "with the package the remote page is missing from the catalogue"
+grep -q '^datei=SETTINGS ' pakete/xremote/rezept && grep -q '^datei=ACTIONS ' pakete/xremote/rezept && ok "the package recipe ships SETTINGS and ACTIONS" || bad "rezept does not ship SETTINGS"
 
 echo "== 5. mutations of the parser =="
 mutate() { # name old new

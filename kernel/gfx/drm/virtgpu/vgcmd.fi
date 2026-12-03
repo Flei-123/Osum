@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.regio
+import mm.mmframe
+import fs.unixsock
+import drv.gpu.vgpu
+import drv.gpu.vgpu3dcmd
+import gfx.drm.drmuapi
+
+export {
+    ready, ctx_create, ctx_destroy, ctx_attach, res_create, res_unref, attach_backing, transfer, transfer_box, submit, fence_sync,
+    capset_info, capset_data, bounce, MAX_SUBMIT
+}
+
+const CMD_RESOURCE_UNREF: u64 = 0x0102
+const CMD_ATTACH_BACKING: u64 = 0x0106
+const CMD_GET_CAPSET_INFO: u64 = 0x0108
+const CMD_GET_CAPSET: u64 = 0x0109
+const CMD_CTX_CREATE: u64 = 0x0200
+const CMD_CTX_DESTROY: u64 = 0x0201
+const CMD_CTX_ATTACH: u64 = 0x0202
+const CMD_RES_CREATE_3D: u64 = 0x0204
+const RESP_OK_CAPSET_INFO: u64 = 0x1102
+const RESP_OK_CAPSET: u64 = 0x1103
+const CTX_NAME: u64 = 0x6d726464
+
+const FRAME: u64 = 4096
+const RUN_PAGES: u64 = 16
+const RUN_BYTES: u64 = 16
+const RUN_MAX: u64 = 4096
+const BOUNCE_PAGES: u64 = 64
+const MAX_SUBMIT: u64 = 262144
+const HEADER_SMALL: u64 = 32
+const HEADER_RES: u64 = 72
+const INFO_RSP_BYTES: u64 = 64
+const CAPSET_HEADER: u64 = 24
+const CAPSET_MAX: u64 = 4000
+const NOP_BYTES: u64 = 4
+
+static mut run_buf: u64 = 0
+static mut bounce_buf: u64 = 0
+static mut fence_seq: u64 = 0
+
+fn ready(state: u64) -> bool {
+    return vgpu.usable(state) && (vgpu.features(state) & (1 << vgpu.F_VIRGL)) != 0 && vgpu.num_capsets(state) != 0
+}
+
+fn bounce(state: u64) -> u64 {
+    if bounce_buf == 0 {
+        bounce_buf = mmframe.frame_run(state, BOUNCE_PAGES)
+    }
+    return bounce_buf
+}
+
+fn run_area(state: u64) -> u64 {
+    if run_buf == 0 {
+        run_buf = mmframe.frame_run(state, RUN_PAGES)
+    }
+    return run_buf
+}
+
+fn ctx_create(state: u64, ctx: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_CTX_CREATE, ctx, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, 4)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 8, CTX_NAME)
+    return vgpu.command(state, 96, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn ctx_destroy(state: u64, ctx: u64) -> bool {
+    let _cmd: u64 = vgpu3dcmd.begin(state, CMD_CTX_DESTROY, ctx, 0)
+    return vgpu.command(state, vgpu3dcmd.BODY, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn ctx_attach(state: u64, ctx: u64, res: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_CTX_ATTACH, ctx, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    return vgpu.command(state, HEADER_SMALL, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn res_unref(state: u64, res: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_RESOURCE_UNREF, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    return vgpu.command(state, HEADER_SMALL, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn res_create(state: u64, res: u64, a: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_RES_CREATE_3D, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    var i: u64 = 0
+    while i < 10 {
+        regio.write32_at(cmd, vgpu3dcmd.BODY + 4 + i * 4, drmuapi.r32(a + i * 4))
+        i = i + 1
+    }
+    return vgpu.command(state, HEADER_RES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn put_run(area: u64, n: u64, addr: u64, bytes: u64) {
+    vgpu.put64(area, n * RUN_BYTES, addr)
+    regio.write32_at(area, n * RUN_BYTES + 8, bytes)
+    regio.write32_at(area, n * RUN_BYTES + 12, 0)
+}
+
+fn attach_backing(state: u64, res: u64, shm: u64, bytes: u64) -> bool {
+    let runs_at: u64 = run_area(state)
+    let need: u64 = (bytes + FRAME - 1) / FRAME
+    if runs_at == 0 || unixsock.shm_pages(state, shm) < need {
+        return false
+    }
+    var runs: u64 = 0
+    var start: u64 = 0
+    var len: u64 = 0
+    var p: u64 = 0
+    while p < need {
+        let f: u64 = unixsock.shm_frame_demand(state, shm, p)
+        if f == 0 {
+            return false
+        }
+        if len != 0 && f == start + len {
+            len = len + FRAME
+        } else {
+            if len != 0 {
+                if runs >= RUN_MAX {
+                    return false
+                }
+                put_run(runs_at, runs, start, len)
+                runs = runs + 1
+            }
+            start = f
+            len = FRAME
+        }
+        p = p + 1
+    }
+    if runs >= RUN_MAX {
+        return false
+    }
+    put_run(runs_at, runs, start, len)
+    runs = runs + 1
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_ATTACH_BACKING, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, res)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 4, runs)
+    return vgpu.command_data(state, HEADER_SMALL, runs_at, runs * RUN_BYTES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn transfer(state: u64, ctx: u64, typ: u64, res: u64, a: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, typ, ctx, 0)
+    var i: u64 = 0
+    while i < 6 {
+        regio.write32_at(cmd, vgpu3dcmd.BODY + i * 4, drmuapi.r32(a + 4 + i * 4))
+        i = i + 1
+    }
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 24, drmuapi.r32(a + 32))
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 32, res)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 36, drmuapi.r32(a + 28))
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 40, drmuapi.r32(a + 36))
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 44, drmuapi.r32(a + 40))
+    return vgpu.command(state, HEADER_RES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn transfer_box(state: u64, ctx: u64, typ: u64, res: u64, w: u64, h: u64, stride: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, typ, ctx, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 12, w)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 16, h)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 20, 1)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 32, res)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 40, stride)
+    return vgpu.command(state, HEADER_RES, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn submit(state: u64, ctx: u64, bytes: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, vgpu3dcmd.CMD_SUBMIT_3D, ctx, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, bytes)
+    return vgpu.command_data(state, vgpu3dcmd.SUBMIT_DATA, bounce(state), bytes, vgpu3dcmd.RESP_OK_NODATA)
+}
+
+fn fence_sync(state: u64, ctx: u64) -> bool {
+    fence_seq = fence_seq + 1
+    let cmd: u64 = vgpu3dcmd.begin(state, vgpu3dcmd.CMD_SUBMIT_3D, ctx, fence_seq)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, NOP_BYTES)
+    regio.write32_at(bounce(state), 0, 0)
+    if !vgpu.command_data(state, vgpu3dcmd.SUBMIT_DATA, bounce(state), NOP_BYTES, vgpu3dcmd.RESP_OK_NODATA) {
+        return false
+    }
+    return vgpu3dcmd.fence_echoed(state, fence_seq)
+}
+
+fn capset_info(state: u64, index: u64, out: u64) -> bool {
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_GET_CAPSET_INFO, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, index)
+    if !vgpu.command_rsp(state, HEADER_SMALL, INFO_RSP_BYTES, RESP_OK_CAPSET_INFO) {
+        return false
+    }
+    let rsp: u64 = vgpu.rsp_buf(state)
+    var i: u64 = 0
+    while i < 3 {
+        regio.write64_at(out, i * 8, regio.read32_at(rsp, vgpu3dcmd.BODY + i * 4))
+        i = i + 1
+    }
+    return true
+}
+
+fn capset_data(state: u64, id: u64, version: u64, size: u64) -> u64 {
+    if size == 0 || size > CAPSET_MAX {
+        return 0
+    }
+    let cmd: u64 = vgpu3dcmd.begin(state, CMD_GET_CAPSET, 0, 0)
+    regio.write32_at(cmd, vgpu3dcmd.BODY, id)
+    regio.write32_at(cmd, vgpu3dcmd.BODY + 4, version)
+    if !vgpu.command_rsp(state, HEADER_SMALL, CAPSET_HEADER + size, RESP_OK_CAPSET) {
+        return 0
+    }
+    return vgpu.rsp_buf(state) + CAPSET_HEADER
+}

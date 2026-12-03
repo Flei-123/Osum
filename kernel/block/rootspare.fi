@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import lib.kstate
+import block.blk
+import fs.fs
+import ldr.bootmod
+import diag.crash
+import block.rootnote
+import block.rootsel
+import mm.mmframe
+import bus.bus
+import arch.x86_64.hv
+
+export { available, mount_spare, release }
+
+const BLOCK_SIZE: u64 = 512
+const FRAME_BYTES: u64 = 4096
+const NOTICE_LEN: u64 = 56
+const NOTICE_PRIO: u64 = 1
+
+fn available(state: u64) -> bool {
+    return kstate.get(state, kstate.MOD_OK) != 0 && bootmod.bytes(state) >= BLOCK_SIZE
+}
+
+fn mount_spare(state: u64) -> bool {
+    var s_use: [u8; 58] = "boot stick not readable, using the RAM copy of the system\0"
+    var s_bad: [u8; 37] = "the RAM copy of the system is broken\0"
+    if !available(state) {
+        return false
+    }
+    rootsel.tag()
+    serial.puts((&s_use[0]) as u64)
+    serial.nl()
+    rootnote.spare_notice(state)
+    blk.ram_init(state, bootmod.base(state), bootmod.blocks(state))
+    if !fs.mount(state) {
+        rootsel.tag()
+        serial.puts((&s_bad[0]) as u64)
+        serial.nl()
+        return false
+    }
+    crash.set_volatile()
+    post_notice(state)
+    return true
+}
+
+fn post_notice(state: u64) {
+    var s_text: [u8; 57] = "Running from a temporary copy: changes will not be saved\0"
+    bus.noti_post(state, 0, NOTICE_PRIO, NOTICE_LEN, (&s_text[0]) as u64)
+}
+
+fn release(state: u64) {
+    var s_freed: [u8; 28] = "rootspare: released frames=\0"
+    let bytes: u64 = bootmod.bytes(state)
+    if bytes == 0 || kstate.get(state, kstate.MOD_OK) == 0 || hv.on(state, hv.M_LINUX) {
+        return
+    }
+    let first: u64 = (bootmod.base(state) + FRAME_BYTES - 1) / FRAME_BYTES
+    let last: u64 = (bootmod.base(state) + bytes) / FRAME_BYTES
+    var f: u64 = first
+    while f < last {
+        mmframe.frame_free(state, f * FRAME_BYTES)
+        f = f + 1
+    }
+    kstate.set(state, kstate.MOD_BYTES, 0)
+    kstate.set(state, kstate.MOD_OK, 0)
+    serial.puts((&s_freed[0]) as u64)
+    serial.dec(last - first)
+    serial.nl()
+}

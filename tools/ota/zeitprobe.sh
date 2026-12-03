@@ -7,17 +7,12 @@ OUT=${OUT:-/tmp/ota-run}
 MARKEN=${1:-$OUT/zeitprobe.marken}
 export OSUM_CPU=${OSUM_CPU:-Haswell}
 NETZ="nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0"
+. tools/ota/applycfg.sh
 
 OVMF=$(ls /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd 2>/dev/null | head -1)
 cp -f /usr/share/OVMF/OVMF_VARS.fd "$OUT/zp.vars.fd" 2>/dev/null || true
 cp -f "$OUT/basis.img" "$OUT/zp.img"
-{
-    echo "timeout: 0"; echo "verbose: yes"; echo
-    echo "/${BRAND_PRODUCT}"; echo "    protocol: multiboot1"
-    echo "    path: boot():/osum.mb"
-    echo "    cmdline: osum vfs nokbd nosched noproc nofs noring3 $NETZ script=ota apply;exit"
-} > "$OUT/zp.conf"
-mcopy -o -i "$OUT/zp.img@@1048576" "$OUT/zp.conf" ::/limine.conf 2>/dev/null
+write_apply_cfg "$OUT/zp.cfg" "$OUT/zp.img" "$NETZ"
 
 FIFO=$OUT/zp.fifo
 rm -f "$FIFO"; mkfifo "$FIFO"

@@ -40,6 +40,8 @@ ap.add_argument('--gap-ms', type=int, default=1500)
 ap.add_argument('--up-secs', type=float, default=8.0)
 ap.add_argument('--settle', type=float, default=1.0)
 ap.add_argument('--slow-wake', type=int, default=0)
+ap.add_argument('--rndis-init-lag-ms', type=int, default=0)
+ap.add_argument('--rndis-agg', type=int, default=1)
 A = ap.parse_args()
 MAC = bytes(int(x, 16) for x in A.mac.split(':'))
 LOGF = open(A.log, 'w') if A.log else sys.stderr
@@ -299,6 +301,7 @@ class Dev:
         self.int_rx = set()
         self.seq = 0
         self.rndis_resp = []
+        self.rndis_wait = []
         self.n_ctrl = 0
         self.got_hello = False
         self.intr_last = None
@@ -419,9 +422,10 @@ class Dev:
             self.rndis_cmd(data)
             return self.ctl_reply(rid, h, 0)
         if KIND == 'rndis' and rt == 0xA1 and req == 1:
-            if self.rndis_resp:
-                return self.ctl_reply(rid, h, 0, self.rndis_resp.pop(0)[:ln])
-            return self.ctl_reply(rid, h, 0, b'')
+            if self.rndis_resp and self.rndis_resp[0][0] > time.time():
+                self.rndis_wait.append((rid, h))
+                return
+            return self.rndis_answer(rid, h)
         if KIND == 'ch336':
             out = CH.control(rt, req, val, idx, data, ln)
             if out is not None:
@@ -463,9 +467,23 @@ class Dev:
         else:
             return
         log('rndis msg %x -> %x' % (t, struct.unpack_from('<I', r)[0]))
-        self.rndis_resp.append(r)
+        lag = A.rndis_init_lag_ms / 1000.0 if t == 2 else 0.0
+        self.rndis_resp.append((time.time() + lag, r))
+
+    def rndis_answer(self, rid, h):
+        if self.rndis_resp:
+            return self.ctl_reply(rid, h, 0, self.rndis_resp.pop(0)[1][:h[6]])
+        return self.ctl_reply(rid, h, 0, b'')
+
+    def serve_rndis_wait(self):
+        while self.rndis_wait and self.rndis_resp and self.rndis_resp[0][0] <= time.time():
+            rid, h = self.rndis_wait.pop(0)
+            self.rndis_answer(rid, h)
 
     def bulk_out(self, ep, data):
+        if BT is not None:
+            BT.acl_out(data)
+            return
         if KIND == 'ncm':
             frames = ntb_unwrap(data)
             if frames is None:
@@ -482,11 +500,15 @@ class Dev:
         if KIND == 'ch336' and not CH.started:
             frames = []
         for f in frames:
+            if KIND == 'ch336' and CH.drops_out(f):
+                continue
             STAT['tx'] += 1
             LINK.send(f)
 
     def pack_in(self):
         n = PROF['multi'] if KIND in ('ncm', 'ax179', 'rtl') else 1
+        if KIND == 'rndis':
+            n = A.rndis_agg
         if KIND == 'rtl' and not VN.aggregate():
             n = 1
         take = []
@@ -508,7 +530,7 @@ class Dev:
             self.seq += 1
             return ntb_wrap(take, self.seq)
         if KIND == 'rndis':
-            return rndis_pkt(take[0])
+            return b''.join(rndis_pkt(f) for f in take)
         if KIND == 'ch336':
             return CH.wrap_in(take[0])
         if VN is not None:
@@ -525,6 +547,20 @@ class Dev:
         log('inject %d frames' % A.inject)
 
     def serve_in(self):
+        if BT is not None:
+            while self.pend_in:
+                ready = BT.acl_ready()
+                if not ready:
+                    return
+                rid, ep, ln = self.pend_in.pop(0)
+                pkt = ready.pop(0)
+                if ready:
+                    BT.peri.out = [(0, p) for p in ready] + BT.peri.out
+                self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, 0, len(pkt) & 0xFFFF, 0, len(pkt) >> 16) + pkt)
+            return
+        if CH is not None and CH.wedged:
+            LINK.to_guest.clear()
+            return
         if self.pend_in:
             self.inject_burst()
         while self.pend_in and LINK.to_guest:
@@ -542,9 +578,10 @@ class Dev:
             self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(chunk)) + chunk)
 
     def serve_hid_intr(self):
-        pkt = HID.next_report(INT_IN in self.int_rx)
-        if pkt is not None:
-            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(pkt)) + pkt)
+        sent = HID.next_report(self.int_rx)
+        if sent is not None:
+            ep, pkt = sent
+            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', ep, 0, len(pkt)) + pkt)
 
     def serve_intr(self):
         if HID is not None:
@@ -650,6 +687,8 @@ def poll_wire(stamp):
         return stamp
     if word in ('on', 'off'):
         CH.set_wire(word == 'on')
+    else:
+        CH.set_fault(word)
     return st.st_mtime_ns
 
 
@@ -722,6 +761,7 @@ def main():
         if connected:
             d.serve_in()
             d.serve_intr()
+            d.serve_rndis_wait()
     log('stats tx=%d rx=%d ctrl=%d' % (STAT['tx'], STAT['rx'], d.n_ctrl))
     if A.phy_mute:
         log('phy reads dropped=%d' % getattr(d, 'mute_dropped', 0))

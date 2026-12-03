@@ -11,6 +11,8 @@ import arch.arch
 import gfx.displayclass
 import bus.drvnull
 import libc.regio
+import lib.tscwait
+import sync.vgpulock
 import drv.gpu.vgarrange
 
 export {
@@ -25,7 +27,7 @@ export {
     cursor_usable, cursor_displayed, cursor_bewegen, cursor_aus, cursor_an,
     cursor_defs, cursor_moves, cursor_error,
     resize, host_pending, resizes, resize_errors, say_hw,
-    command, command_rsp, header, cmd_buf, rsp_buf, features, put64, scanout_resource, F_VIRGL,
+    command, command_rsp, command_data, num_capsets, header, cmd_buf, rsp_buf, features, put64, scanout_resource, F_VIRGL,
     VGPU_OFF, VGPU_MAX
 }
 
@@ -170,6 +172,7 @@ const D_WRITE: u64 = 2
 const G_EVENTS_READ: u64 = 0
 const G_EVENTS_CLEAR: u64 = 4
 const G_NUM_SCANOUTS: u64 = 8
+const G_NUM_CAPSETS: u64 = 12
 const EVENT_DISPLAY: u64 = 1
 
 const CMD_GET_DISPLAY_INFO: u64 = 0x0100
@@ -195,6 +198,7 @@ const CUR_W: u64 = 64
 const CUR_H: u64 = 64
 const CUR_BYTES: u64 = CUR_W * CUR_H * 4
 const SPIN_LIMIT: u64 = 20000000
+const COMMAND_TIMEOUT_MS: u64 = 8000
 
 fn s(off: u64) -> u64 {
     return VGPU_OFF + off
@@ -344,10 +348,7 @@ fn negotiate(state: u64) -> bool {
     if (dev_hi & (1 << F_VERSION_1)) == 0 {
         return false
     }
-    var lo: u64 = dev_lo & (1 << F_EDID)
-    if kstate.mode_on(state, kstate.M_VGPU3D) || kstate.mode_on(state, kstate.M_VGPU3DCOMP) || kstate.mode_on(state, kstate.M_WMDGPU) {
-        lo = lo | (dev_lo & (1 << F_VIRGL))
-    }
+    let lo: u64 = dev_lo & ((1 << F_EDID) | (1 << F_VIRGL))
     let hi: u64 = 1 << F_VERSION_1
 
     regio.write32_at(b, C_GFSELECT, 0)
@@ -449,6 +450,37 @@ fn command_rsp(state: u64, length: u64, rsp_length: u64, erwartet: u64) -> bool 
     desc_set(desc, 0, cmd, length, D_NEXT, 1)
     desc_set(desc, 1, rsp, rsp_length, D_WRITE, 0)
 
+    return run_chain(state, erwartet)
+}
+
+fn command_data(state: u64, length: u64, data: u64, data_len: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(S_RING))
+    let desc: u64 = r + DESC_OFF
+    let cmd: u64 = r + CMD_OFF
+    let rsp: u64 = r + RSP_OFF
+
+    var z: u64 = 0
+    while z < 32 {
+        __mmio_write64((rsp + z) as *mut u64, 0)
+        z = z + 8
+    }
+
+    desc_set(desc, 0, cmd, length, D_NEXT, 1)
+    desc_set(desc, 1, data, data_len, D_NEXT, 2)
+    desc_set(desc, 2, rsp, RSP_MAX, D_WRITE, 0)
+    return run_chain(state, erwartet)
+}
+
+fn num_capsets(state: u64) -> u64 {
+    return regio.read32_at(kstate.get(state, s(S_DEVCFG)), G_NUM_CAPSETS)
+}
+
+fn run_chain(state: u64, erwartet: u64) -> bool {
+    let r: u64 = kstate.get(state, s(S_RING))
+    let avail: u64 = r + AVAIL_OFF
+    let used: u64 = r + USED_OFF
+    let rsp: u64 = r + RSP_OFF
+
     let vor: u64 = used_idx(used)
     var ai: u64 = kstate.get(state, s(S_AVAIL))
     avail_put(avail, ai % QSIZE, 0)
@@ -459,12 +491,12 @@ fn command_rsp(state: u64, length: u64, rsp_length: u64, erwartet: u64) -> bool 
     arch.barrier_write()
     kick(state)
 
+    let deadline: u64 = tscwait.deadline_ms(state, COMMAND_TIMEOUT_MS)
     var spin: u64 = 0
     var da: bool = false
-    while spin < SPIN_LIMIT {
+    while !da && !tscwait.passed(deadline, spin, SPIN_LIMIT) {
         if used_idx(used) != vor {
             da = true
-            spin = SPIN_LIMIT
         } else {
             arch.pause()
             spin = spin + 1
@@ -517,13 +549,13 @@ fn command_pair(state: u64, length1: u64, length2: u64) -> bool {
     arch.barrier_write()
     kick(state)
 
+    let deadline: u64 = tscwait.deadline_ms(state, COMMAND_TIMEOUT_MS)
     var spin: u64 = 0
     var fertig: bool = false
-    while spin < SPIN_LIMIT {
+    while !fertig && !tscwait.passed(deadline, spin, SPIN_LIMIT) {
         let now: u64 = used_idx(used)
         if ((now -% vor) & 0xFFFF) >= 2 {
             fertig = true
-            spin = SPIN_LIMIT
         } else {
             arch.pause()
             spin = spin + 1
@@ -1417,6 +1449,13 @@ fn cursor_moves(state: u64) -> u64 { return kstate.get(state, s(S_CURMOVE)) }
 fn cursor_error(state: u64) -> u64 { return kstate.get(state, s(S_CURERR)) }
 
 fn present(state: u64) -> bool {
+    let held: u64 = vgpulock.enter(state)
+    let ok: bool = present_locked(state)
+    vgpulock.leave(state, held)
+    return ok
+}
+
+fn present_locked(state: u64) -> bool {
     if !usable(state) {
         return false
     }

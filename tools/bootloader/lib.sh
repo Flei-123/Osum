@@ -18,14 +18,8 @@ osb_prepare() {
     if [ -n "${KERNEL:-}" ]; then
         kernel_publish "$dir/stick.img@@$OSB_OFF" "$KERNEL" || return 1
     fi
-    mcopy -i "$dir/stick.img@@$OSB_OFF" ::limine.conf "$dir/limine.conf" || return 1
-    sed -i 's/^timeout: .*/timeout: 0/' "$dir/limine.conf"
-    cp "$dir/stick.img" "$dir/limine.img"
-    if mcopy -i "$dir/stick.img@@$OSB_OFF" ::EFI/limine/BOOTX64.EFI "$dir/limine-loader.efi" 2>/dev/null; then
-        mcopy -i "$dir/limine.img@@$OSB_OFF" -o "$dir/limine-loader.efi" ::EFI/BOOT/BOOTX64.EFI || return 1
-    fi
-    mcopy -i "$dir/limine.img@@$OSB_OFF" -o "$dir/limine.conf" ::limine.conf || return 1
-    python3 tools/bootloader/mkcfg.py "$dir/limine.conf" "$dir/osboot.cfg" --timeout 0 --logo /osboot.logo > /dev/null || return 1
+    mcopy -i "$dir/stick.img@@$OSB_OFF" ::osboot.cfg "$dir/stick.cfg" || return 1
+    python3 tools/bootloader/mkcfg.py "$dir/stick.cfg" "$dir/osboot.cfg" --timeout 0 --logo /osboot.logo || return 1
     python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$dir/osboot.logo" > /dev/null || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/osboot.logo" ::osboot.logo || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI || return 1
@@ -88,11 +82,6 @@ osb_with_cfg() {
     fi
 }
 
-osb_without_limine() {
-    local dir=$1 name=$2
-    mdel -i "$dir/$name.base@@$OSB_OFF" ::limine.conf
-}
-
 osb_start() {
     local dir=$1 name=$2 img=$3 mach=$4 bus=$5
     cp "$img" "$dir/$name.img"
@@ -144,9 +133,8 @@ bios_prepare() {
         kernel_publish "$dir/stick.img@@$OSB_OFF" "$KERNEL" || return 1
     fi
     python3 tools/bootloader/biosinstall.py "$dir/stick.img" "$dir/bios/osboot-stage0.bin" "$dir/bios/osboot-stage2.bin" > "$dir/bios-install.txt" || return 1
-    mcopy -i "$dir/stick.img@@$OSB_OFF" ::limine.conf "$dir/limine.conf" || return 1
-    sed -i 's/^timeout: .*/timeout: 0/' "$dir/limine.conf"
-    python3 tools/bootloader/mkcfg.py "$dir/limine.conf" "$dir/osboot.cfg" --timeout 0 > /dev/null || return 1
+    mcopy -i "$dir/stick.img@@$OSB_OFF" ::osboot.cfg "$dir/stick.cfg" || return 1
+    python3 tools/bootloader/mkcfg.py "$dir/stick.cfg" "$dir/osboot.cfg" --timeout 0 || return 1
     python3 tools/bootloader/mklogo.py assets/brand/signet-1024.png "$dir/osboot.logo" > /dev/null || return 1
     mcopy -i "$dir/stick.img@@$OSB_OFF" -o "$dir/osboot.logo" ::osboot.logo || return 1
 }
@@ -194,7 +182,6 @@ bios_with_cfg() {
     cp "$dir/stick.img" "$dir/$name.base"
     if [ "$cfg" = "-" ]; then
         mdel -i "$dir/$name.base@@$OSB_OFF" ::osboot.cfg 2>/dev/null
-        mdel -i "$dir/$name.base@@$OSB_OFF" ::limine.conf
     else
         mcopy -i "$dir/$name.base@@$OSB_OFF" -o "$cfg" ::osboot.cfg
     fi

@@ -53,15 +53,25 @@ import usbnet.le
 import drv.net.ch336
 
 export {
-    attach, attach_rndis, attach_ncm, attach_ch336, attach_ax88772, attach_ax88179, attach_rtl8153, detach, unplug_slot, owner_slot, link_on, keepalives, exists, present_on, ready_on, up_on, mac_at_on,
+    RNDIS_RX_BUF, attach, attach_rndis, attach_ncm, attach_ch336, attach_ax88772, attach_ax88179, attach_rtl8153, detach, unplug_slot, owner_slot, link_on, keepalives, exists, present_on, ready_on, up_on, mac_at_on,
     rx_take_on, rx_recycle_on, tx_room_on, tx_frame_on, poll_on,
     rx_frames_on, tx_frames_on, tx_drops_on, rx_octets_on, tx_octets_on,
-    errors, err_kind, err_cc, MAX_UNITS, FRAME_MAX, ch_bringup, mode_get, tx_diag, ch_link, ch_bmsr, ch_cfg, ch_fw, ch_changes, ch_phy, ch_intr
+    errors, err_kind, err_cc, hard_reset, MAX_UNITS, FRAME_MAX, ch_bringup, mode_get, tx_diag, ch_link, ch_bmsr, ch_cfg, ch_fw, ch_changes, ch_phy, ch_intr
 }
 
 const MAX_UNITS: u64 = 1
 const FRAME_MAX: u64 = 1536
 const RXBUF: u64 = 2048
+// Android aggregates up to its dl_max_xfer_size (~16 KiB) per bulk-IN transfer; a smaller buffer cuts the
+// transfer mid-message and desynchronises the stream. 16 KiB-aligned so no TRB crosses a 64 KiB boundary.
+const RNDIS_RX_BUF: u64 = 16384
+const RNDIS_RX_FRAMES: u64 = 8
+const RNDIS_RX_MASK: u64 = 0xFFFFFFFFFFFFC000
+// This code runs under the net lock with interrupts off: a silent device must cost milliseconds, not seconds.
+const NET_WAIT_MS: u64 = 100
+const TX_BAD_MAX: u64 = 2
+const TX_HOLD_TICKS: u64 = 500
+const HOUSE_DEAD_TICKS: u64 = 3000
 
 // Pointer to the control block lives in the free tail of the netdev page
 // (0x388..0x400, see kernel/net/netdev.fi).
@@ -103,6 +113,8 @@ const C_CARRY: u64 = 0xF8
 const C_SKIP: u64 = 0x100
 const C_ERRK: u64 = 0x108
 const C_ERRCC: u64 = 0x110
+const C_TXBAD: u64 = 0x118 // RNDIS: consecutive failed TX transfers
+const C_TXHOLD: u64 = 0x120 // RNDIS: tick until which TX is refused
 const C_TXRC: u64 = 0x1E0
 const C_TXFAIL: u64 = 0x1E8
 const C_TXHALT: u64 = 0x1F0
@@ -115,6 +127,7 @@ const C_FAM: u64 = 0x418
 const C_USBSPD: u64 = 0x420
 const C_VLINK: u64 = 0x428
 const C_VNEXT: u64 = 0x430
+const C_RBASE: u64 = 0x438 // RNDIS: 16 KiB-aligned bulk-IN buffer
 const RES_OFF: u64 = 0x440
 const RES2_OFF: u64 = 0x480
 const BIG_FRAMES: u64 = 16
@@ -219,6 +232,21 @@ fn tx_recover(state: u64, slot: u64, dci: u64) -> bool {
     return true
 }
 
+// A transfer that never completed stays on the 16-TRB ring and later pushes would wrap over it: stop the
+// endpoint and restart the ring empty.
+fn ep_unstick(state: u64, slot: u64, dci: u64) {
+    let i: u64 = xhci.ep_find(state, slot, dci)
+    if i >= xhci.MAX_EP {
+        return
+    }
+    if xhci.ep_halted(state, slot, dci) {
+        xhci.reset_endpoint(state, slot, dci)
+    } else {
+        xhci.stop_endpoint(state, slot, dci)
+    }
+    xhci.set_dequeue(state, slot, dci, i)
+}
+
 // r1607: ASIX AX88772/772B (lib/usbnet/ax88772.fi framing and ax88772_drv.fi bring-up, unverified on silicon).
 fn attach_ax88772(state: u64, slot: u64, indci: u64, outdci: u64, mps: u64, mac: u64) -> bool {
     return attach_mode(state, slot, indci, outdci, mps, mac, 4)
@@ -276,6 +304,18 @@ fn big_alloc(state: u64) -> bool {
     return true
 }
 
+fn rndis_rx_alloc(state: u64) -> bool {
+    if cg(state, C_RBASE) != 0 {
+        return true
+    }
+    let r: u64 = mmframe.frame_run(state, RNDIS_RX_FRAMES)
+    if r == 0 {
+        return false
+    }
+    cs(state, C_RBASE, (r + RNDIS_RX_BUF - 1) & RNDIS_RX_MASK)
+    return true
+}
+
 fn say_second() {
     var s_two: [u8; 31] = "usbnet: second adapter ignored\0"
     say((&s_two[0]) as u64)
@@ -294,6 +334,9 @@ fn attach_mode(state: u64, slot: u64, indci: u64, outdci: u64, mps: u64, mac: u6
             return false
         }
         kstate.set(state, kstate.NETDEV_OFF + PTR_OFF, b)
+        // frame_run returns dirty frames: a stale non-zero buffer pointer would be taken for an allocated one
+        cs(state, C_BIG, 0)
+        cs(state, C_RBASE, 0)
     }
     cs(state, C_SLOT, slot)
     cs(state, C_IN, indci)
@@ -323,6 +366,8 @@ fn attach_mode(state: u64, slot: u64, indci: u64, outdci: u64, mps: u64, mac: u6
     cs(state, C_ROUND, 0)
     cs(state, C_CARRY, 0)
     cs(state, C_SKIP, 0)
+    cs(state, C_TXBAD, 0)
+    cs(state, C_TXHOLD, 0)
     let i: u64 = xhci.ep_find(state, slot, indci)
     if i >= xhci.MAX_EP {
         return false
@@ -330,6 +375,12 @@ fn attach_mode(state: u64, slot: u64, indci: u64, outdci: u64, mps: u64, mac: u6
     cs(state, C_SEQ, xhci.ep_seq(state, i))
     cs(state, C_RXN, 0)
     cs(state, C_RXIDX, 0)
+    if mode == 1 {
+        if !rndis_rx_alloc(state) {
+            return false
+        }
+        cs(state, C_RXN, RNDIS_RX_BUF)
+    }
     if mode >= MODE_AX179 {
         if !big_alloc(state) {
             return false
@@ -357,6 +408,9 @@ fn rx_len(state: u64) -> u64 {
 
 fn rx_base(state: u64) -> u64 {
     let m: u64 = cg(state, C_MODE)
+    if m == 1 {
+        return cg(state, C_RBASE)
+    }
     if m >= MODE_AX179 {
         return cg(state, C_BIG)
     }
@@ -430,8 +484,18 @@ fn ctl_send(state: u64, n: u64) -> bool {
         blk(state) + CMD_OFF, false) >= 0
 }
 
-fn house_miss(state: u64) {
+fn house_delay(state: u64) -> u64 {
+    if cg(state, C_MISS) >= MISS_MAX {
+        return HOUSE_DEAD_TICKS
+    }
+    return HOUSE_TICKS
+}
+
+fn house_miss(state: u64, failed: bool) {
     var s_dead: [u8; 19] = "usbnet: rndis dead\0"
+    if failed {
+        ep_unstick(state, cg(state, C_SLOT), 1)
+    }
     let m: u64 = cg(state, C_MISS) + 1
     cs(state, C_MISS, m)
     if m == MISS_MAX {
@@ -471,6 +535,12 @@ fn house(state: u64) {
     if now < cg(state, C_NEXT) {
         return
     }
+    let old: u64 = xhci.set_wait_ms(NET_WAIT_MS)
+    house_step(state, now)
+    xhci.set_wait_ms(old)
+}
+
+fn house_step(state: u64, now: u64) {
     let b: u64 = blk(state)
     if cg(state, C_PEND) == 0 {
         let id: u64 = cg(state, C_CID) + 1
@@ -493,8 +563,8 @@ fn house(state: u64) {
             n = rndis.build_query(c, id, rndis.OID_GEN_MEDIA_CONNECT_STATUS)
         }
         if !ctl_send(state, n) {
-            house_miss(state)
-            cs(state, C_NEXT, now + HOUSE_TICKS)
+            house_miss(state, true)
+            cs(state, C_NEXT, now + house_delay(state))
             return
         }
         cs(state, C_PEND, kind)
@@ -502,7 +572,6 @@ fn house(state: u64) {
         return
     }
     cs(state, C_PEND, 0)
-    cs(state, C_NEXT, now + HOUSE_TICKS)
     let r: u64 = b + RSP_OFF
     var j: u64 = 0
     while j < 16 {
@@ -512,10 +581,12 @@ fn house(state: u64) {
     }
     let got: i64 = xhci.control(state, cg(state, C_SLOT), CTL_IN, 0x01, 0, cg(state, C_IFACE), 128, r, true)
     if got < 12 {
-        house_miss(state)
+        house_miss(state, got < 0)
+        cs(state, C_NEXT, now + house_delay(state))
         return
     }
     house_msg(state, r, got as u64)
+    cs(state, C_NEXT, now + house_delay(state))
 }
 
 fn present_on(state: u64, u: u64) -> bool {
@@ -539,6 +610,37 @@ fn mac_at_on(state: u64, u: u64, i: u64) -> u64 {
 
 fn requeue(state: u64) {
     xhci.int_queue(state, cg(state, C_SLOT), cg(state, C_IN), rx_base(state), rx_len(state))
+}
+
+fn recover_endpoint(state: u64, slot: u64, dci: u64) -> bool {
+    let i: u64 = xhci.ep_find(state, slot, dci)
+    if i >= xhci.MAX_EP || !xhci.ep_halted(state, slot, dci) {
+        return false
+    }
+    xhci.reset_endpoint(state, slot, dci)
+    xhci.set_dequeue(state, slot, dci, i)
+    return true
+}
+
+fn hard_reset(state: u64) -> bool {
+    if !exists(state) {
+        return false
+    }
+    let slot: u64 = cg(state, C_SLOT)
+    let _out: bool = recover_endpoint(state, slot, cg(state, C_OUT))
+    let rx_reset: bool = recover_endpoint(state, slot, cg(state, C_IN))
+    if cg(state, C_MODE) == 3 {
+        let b: u64 = blk(state)
+        if !ch_bringup(state, ch336.fw(b), ch336.intinfo(b)) {
+            return false
+        }
+    }
+    cs(state, C_HOLD, 0)
+    cs(state, C_RXLEN, 0)
+    if rx_reset {
+        requeue(state)
+    }
+    return true
 }
 
 fn mode_get(state: u64) -> u64 { return cg(state, C_MODE) }
@@ -657,6 +759,9 @@ fn rx_take_on(state: u64, u: u64, frame: *mut u64, slot: *mut u64) -> u64 {
     if code != xhci.CC_SUCCESS && code != xhci.CC_SHORT {
         cs(state, C_ERRCC, code)
         err_note(state, 0)
+        if cg(state, C_MODE) == 1 {
+            ep_unstick(state, cg(state, C_SLOT), cg(state, C_IN))
+        }
         requeue(state)
         return 0
     }
@@ -724,44 +829,40 @@ fn rx_take_on(state: u64, u: u64, frame: *mut u64, slot: *mut u64) -> u64 {
     return n
 }
 
-// r811: take the next PACKET_MSG out of the RNDIS transfer in the RX buffer. A malformed packet drops the rest
-// of the transfer. The transfer is re-queued after the last packet.
+// Walk the aggregated RNDIS transfer in the RX buffer to the next Ethernet frame. Indications, empty and runt
+// packets are skipped message by message; zero padding or a bad length drops the rest of the transfer. The
+// transfer is re-queued only after the frame was copied out: the xHC overwrites the RX buffer from then on.
 fn rndis_next(state: u64, frame: *mut u64, slot: *mut u64) -> u64 {
     let b: u64 = blk(state)
-    let off: u64 = cg(state, C_RXOFF)
     let len: u64 = cg(state, C_RXLEN)
+    var foff: u64 = 0
+    var flen: u64 = 0
+    let off: u64 = rndis.rx_walk(rx_base(state), len, cg(state, C_RXOFF), &foff, &flen)
+    if flen == rndis.RX_CORRUPT {
+        err_note(state, 3)
+        flen = 0
+    }
+    if flen > FRAME_MAX {
+        err_note(state, 4)
+        flen = 0
+    }
+    if flen != 0 {
+        copy(b + HOLD_OFF, rx_base(state) + foff, flen)
+    }
+    cs(state, C_RXOFF, off)
     if off >= len {
         cs(state, C_RXLEN, 0)
         requeue(state)
+    }
+    if flen == 0 {
         return 0
     }
-    let p: u64 = b + RXA_OFF + off
-    let left: u64 = len - off
-    if !rndis.packet_ok(p, left) {
-        err_note(state, 3)
-        cs(state, C_RXLEN, 0)
-        requeue(state)
-        return 0
-    }
-    let l: u64 = rndis.msg_len(p, left)
-    let dl: u64 = rndis.packet_data_len(p, left)
-    let doff: u64 = rndis.packet_data_off(p, left)
-    cs(state, C_RXOFF, off + l)
-    if off + l >= len {
-        cs(state, C_RXLEN, 0)
-        requeue(state)
-    }
-    if dl > FRAME_MAX {
-        err_note(state, 4)
-        return 0
-    }
-    copy(b + HOLD_OFF, p + doff, dl)
     cs(state, C_HOLD, 1)
     cs(state, C_RXP, cg(state, C_RXP) + 1)
-    cs(state, C_RXB, cg(state, C_RXB) + dl)
+    cs(state, C_RXB, cg(state, C_RXB) + flen)
     *frame = b + HOLD_OFF
     *slot = 0
-    return dl
+    return flen
 }
 
 // r811: take the next datagram out of the NTB in the RX buffer. A bad entry is skipped (counted); the transfer is
@@ -1036,8 +1137,25 @@ fn tx_room_on(state: u64, u: u64) -> u64 {
     return 1
 }
 
+// A device that stops taking bulk-OUT data would block every later frame for the full wait: after two failures
+// the link goes down and TX is refused for a while.
+fn tx_give_up(state: u64, slot: u64, dci: u64, old_wait: u64) {
+    xhci.set_wait_ms(old_wait)
+    ep_unstick(state, slot, dci)
+    let bad: u64 = cg(state, C_TXBAD) + 1
+    cs(state, C_TXBAD, bad)
+    if bad >= TX_BAD_MAX {
+        cs(state, C_TXHOLD, ticks(state) + TX_HOLD_TICKS)
+        link_set(state, 2)
+    }
+}
+
 fn tx_frame_on(state: u64, u: u64, src: u64, n: u64) -> bool {
     if !ready_on(state, u) || n == 0 || n > FRAME_MAX {
+        return false
+    }
+    if ticks(state) < cg(state, C_TXHOLD) {
+        cs(state, C_DROP, cg(state, C_DROP) + 1)
         return false
     }
     let b: u64 = blk(state)
@@ -1086,6 +1204,10 @@ fn tx_frame_on(state: u64, u: u64, src: u64, n: u64) -> bool {
     }
     let slot: u64 = cg(state, C_SLOT)
     let dci: u64 = cg(state, C_OUT)
+    var old_wait: u64 = 0
+    if cg(state, C_MODE) == 1 {
+        old_wait = xhci.set_wait_ms(NET_WAIT_MS)
+    }
     var r: i64 = xhci.bulk(state, slot, dci, b + TX_OFF, tn)
     if r < 0 {
         cs(state, C_TXRC, r as u64)
@@ -1095,6 +1217,9 @@ fn tx_frame_on(state: u64, u: u64, src: u64, n: u64) -> bool {
         }
     }
     if r < 0 {
+        if cg(state, C_MODE) == 1 {
+            tx_give_up(state, slot, dci, old_wait)
+        }
         cs(state, C_DROP, cg(state, C_DROP) + 1)
         return false
     }
@@ -1102,6 +1227,10 @@ fn tx_frame_on(state: u64, u: u64, src: u64, n: u64) -> bool {
     if mps != 0 && (tn % mps) == 0 {
         // terminate the transfer with a zero-length packet
         xhci.bulk(state, slot, dci, b + TX_OFF, 0)
+    }
+    if cg(state, C_MODE) == 1 {
+        xhci.set_wait_ms(old_wait)
+        cs(state, C_TXBAD, 0)
     }
     cs(state, C_TXP, cg(state, C_TXP) + 1)
     cs(state, C_TXB, cg(state, C_TXB) + n)

@@ -7,6 +7,7 @@ import bus.pci
 import bus.drvreg
 import arch.x86_64.apic
 import libc.regio
+import drv.usb.ehciwin
 
 export {
     present, init, ready, stage, poll, report, selftest,
@@ -176,11 +177,11 @@ const RESET_SPIN: u64 = 800000
 // ------------------------------------------------------- Grundgriffe
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state + SCAL_OFF, off)
+    return kstate.get(ehciwin.at(state, SCAL_OFF), off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state + SCAL_OFF, off, v)
+    kstate.set(ehciwin.at(state, SCAL_OFF), off, v)
 }
 
 fn w32(at: u64, v: u64) {
@@ -251,19 +252,110 @@ fn polls(state: u64) -> u64 {
     return g(state, S_POLLS)
 }
 
-fn have_kbd(state: u64) -> bool {
+fn have_kbd_one(state: u64) -> bool {
     return g(state, S_KBD) != 0
 }
 
+fn have_kbd(state: u64) -> bool {
+    var k: u64 = 0
+    while k < ehciwin.MAX_CTL {
+        if ehciwin.is_open(k) {
+            let prev: u64 = ehciwin.select(state, k)
+            let r: bool = have_kbd_one(state)
+            ehciwin.restore(state, prev)
+            if r {
+                return true
+            }
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn msc_ctl(state: u64) -> u64 {
+    var k: u64 = 0
+    while k < ehciwin.MAX_CTL {
+        if ehciwin.is_open(k) {
+            let prev: u64 = ehciwin.select(state, k)
+            let found: bool = g(state, S_MSC) != 0
+            ehciwin.restore(state, prev)
+            if found {
+                return k
+            }
+        }
+        k = k + 1
+    }
+    return ehciwin.MAX_CTL
+}
+
 fn msc_ready(state: u64) -> bool {
-    return g(state, S_MSC) != 0
+    return msc_ctl(state) < ehciwin.MAX_CTL
 }
 
 fn msc_blocks(state: u64) -> u64 {
-    return g(state, S_BLOCKS)
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return 0
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    let r: u64 = msc_blocks_in(state)
+    ehciwin.restore(state, prev)
+    return r
 }
 
 fn msc_bsize(state: u64) -> u64 {
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return 0
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    let r: u64 = msc_bsize_in(state)
+    ehciwin.restore(state, prev)
+    return r
+}
+
+fn msc_read(state: u64, lba: u64, dst: u64) -> bool {
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return false
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    let r: bool = msc_read_in(state, lba, dst)
+    ehciwin.restore(state, prev)
+    return r
+}
+
+fn msc_write(state: u64, lba: u64, src: u64) -> bool {
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return false
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    let r: bool = msc_write_in(state, lba, src)
+    ehciwin.restore(state, prev)
+    return r
+}
+
+fn msc_read_run(state: u64, lba: u64, n: u64, dst: u64) -> bool {
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return false
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    let r: bool = msc_read_run_in(state, lba, n, dst)
+    ehciwin.restore(state, prev)
+    return r
+}
+
+fn msc_ready_in(state: u64) -> bool {
+    return g(state, S_MSC) != 0
+}
+
+fn msc_blocks_in(state: u64) -> u64 {
+    return g(state, S_BLOCKS)
+}
+
+fn msc_bsize_in(state: u64) -> u64 {
     return g(state, S_BSIZE)
 }
 
@@ -276,11 +368,11 @@ fn msc_errors(state: u64) -> u64 {
 }
 
 fn dv(state: u64, i: u64, f: u64) -> u64 {
-    return kstate.get(state + DEV_OFF, i * DEV_BYTES + f)
+    return kstate.get(ehciwin.at(state, DEV_OFF), i * DEV_BYTES + f)
 }
 
 fn dvs(state: u64, i: u64, f: u64, v: u64) {
-    kstate.set(state + DEV_OFF, i * DEV_BYTES + f, v)
+    kstate.set(ehciwin.at(state, DEV_OFF), i * DEV_BYTES + f, v)
 }
 
 fn dev_class(state: u64, i: u64) -> u64 {
@@ -304,11 +396,11 @@ fn dev_product(state: u64, i: u64) -> u64 {
 }
 
 fn qh_at(state: u64, i: u64) -> u64 {
-    return state + QH_OFF + i * QH_BYTES
+    return ehciwin.at(state, QH_OFF) + i * QH_BYTES
 }
 
 fn qtd_at(state: u64, i: u64) -> u64 {
-    return state + QTD_OFF + i * QTD_BYTES
+    return ehciwin.at(state, QTD_OFF) + i * QTD_BYTES
 }
 
 fn zero(p: u64, n: u64) {
@@ -389,7 +481,7 @@ fn present(state: u64) -> bool {
 
 fn init(state: u64) -> bool {
     s(state, S_WHY, 0)
-    let idx: u64 = drvreg.find(state, drvreg.D_EHCI, 0)
+    let idx: u64 = drvreg.find(state, drvreg.D_EHCI, ehciwin.cur(state))
     if idx >= pci.MAX_DEV {
         s(state, S_WHY, WHY_NODEV)
         return false
@@ -445,10 +537,10 @@ fn init(state: u64) -> bool {
         return false
     }
 
-    zero(state + PF_OFF, PF_ENTRIES * 4)
-    zero(state + QH_OFF, MAX_QH * QH_BYTES)
-    zero(state + QTD_OFF, MAX_QTD * QTD_BYTES)
-    zero(state + DEV_OFF, MAX_DEV * DEV_BYTES)
+    zero(ehciwin.at(state, PF_OFF), PF_ENTRIES * 4)
+    zero(ehciwin.at(state, QH_OFF), MAX_QH * QH_BYTES)
+    zero(ehciwin.at(state, QTD_OFF), MAX_QTD * QTD_BYTES)
+    zero(ehciwin.at(state, DEV_OFF), MAX_DEV * DEV_BYTES)
 
     let a: u64 = qh_at(state, QH_ASYNC)
     let w: u64 = qh_at(state, QH_WORK)
@@ -469,13 +561,13 @@ fn init(state: u64) -> bool {
     w32(q + 20, LINK_T)
     i = 0
     while i < PF_ENTRIES {
-        w32(state + PF_OFF + i * 4, q | LINK_QH)
+        w32(ehciwin.at(state, PF_OFF) + i * 4, q | LINK_QH)
         i = i + 1
     }
 
     regio.write32_at(o, O_CTRLDS, 0)
     regio.write32_at(o, O_USBINTR, 0)
-    regio.write32_at(o, O_PERIODIC, state + PF_OFF)
+    regio.write32_at(o, O_PERIODIC, ehciwin.at(state, PF_OFF))
     regio.write32_at(o, O_ASYNC, a)
     regio.write32_at(o, O_FRINDEX, 0)
     regio.write32_at(o, O_USBCMD, (8 << 16) | CMD_RS)
@@ -589,7 +681,7 @@ fn await_qtd(state: u64, last: u64) -> bool {
 // ------------------------------------------------ Steuerungsuebertragung
 fn control(state: u64, addr: u64, mps: u64, rtype: u64, req: u64,
     value: u64, index: u64, len: u64, buf: u64, dir_in: bool) -> bool {
-    let sp: u64 = state + B_SETUP
+    let sp: u64 = ehciwin.at(state, B_SETUP)
     kstate.set8(sp + 0, (rtype & 0xFF) as u8)
     kstate.set8(sp + 1, (req & 0xFF) as u8)
     kstate.set8(sp + 2, (value & 0xFF) as u8)
@@ -692,7 +784,7 @@ fn int_arm(state: u64, addr: u64, ep: u64, mps: u64, len: u64,
     w32(at + 4, (mps << 16) | (1 << 14) | (2 << 12) | (ep << 8) | addr)
     w32(at + 8, (1 << 30) | 0x01) // Mult 1, S-Maske: Mikrorahmen 0
     w32(at + 12, 0)
-    qtd(state, 8, LINK_T, PID_IN, len, toggle, state + B_REPORT)
+    qtd(state, 8, LINK_T, PID_IN, len, toggle, ehciwin.at(state, B_REPORT))
     w32(at + 16, qtd_at(state, 8))
     w32(at + 20, LINK_T)
     w32(at + 24, 0)
@@ -749,7 +841,7 @@ fn enumerate(state: u64, n: u64) -> bool {
     if slot >= MAX_DEV {
         return false
     }
-    let dp: u64 = state + B_DESC
+    let dp: u64 = ehciwin.at(state, B_DESC)
     if !control(state, 0, 64, 0x80, 6, 0x0100, 0, 8, dp, true) {
         return false
     }
@@ -863,7 +955,7 @@ fn enumerate(state: u64, n: u64) -> bool {
 
 // ============================================== DER STICK (BOT/SCSI)
 fn cbw(state: u64, len: u64, dir_in: bool, cblen: u64) -> u64 {
-    let p: u64 = state + B_CBW
+    let p: u64 = ehciwin.at(state, B_CBW)
     var i: u64 = 0
     while i < 31 {
         kstate.set8(p + i, 0 as u8)
@@ -889,7 +981,7 @@ fn cbw(state: u64, len: u64, dir_in: bool, cblen: u64) -> u64 {
 }
 
 fn cb(state: u64, i: u64, v: u64) {
-    kstate.set8(state + B_CBW + 15 + i, (v & 0xFF) as u8)
+    kstate.set8(ehciwin.at(state, B_CBW) + 15 + i, (v & 0xFF) as u8)
 }
 
 fn scsi(state: u64, slot: u64, len: u64, dir_in: bool, cblen: u64,
@@ -902,7 +994,7 @@ fn scsi(state: u64, slot: u64, len: u64, dir_in: bool, cblen: u64,
     var tout: u64 = dv(state, slot, D_TOGOUT)
     var tin: u64 = dv(state, slot, D_TOGIN)
     let mpso: u64 = dv(state, slot, D_MPSOUT)
-    if bulk(state, addr, epout, mpso, 31, state + B_CBW, false, tout)
+    if bulk(state, addr, epout, mpso, 31, ehciwin.at(state, B_CBW), false, tout)
         != 31 {
         s(state, S_MSCERR, g(state, S_MSCERR) + 1)
         return 0xFFFFFFFF
@@ -924,7 +1016,7 @@ fn scsi(state: u64, slot: u64, len: u64, dir_in: bool, cblen: u64,
             tout = toggle_after(len, mpso, tout)
         }
     }
-    let csw: u64 = bulk(state, addr, epin, mpsi, 13, state + B_CSW,
+    let csw: u64 = bulk(state, addr, epin, mpsi, 13, ehciwin.at(state, B_CSW),
         true, tin)
     tin = toggle_after(13, mpsi, tin)
     dvs(state, slot, D_TOGOUT, tout)
@@ -933,7 +1025,7 @@ fn scsi(state: u64, slot: u64, len: u64, dir_in: bool, cblen: u64,
         s(state, S_MSCERR, g(state, S_MSCERR) + 1)
         return 0xFFFFFFFF
     }
-    if kstate.get8(state + B_CSW + 12) != 0 {
+    if kstate.get8(ehciwin.at(state, B_CSW) + 12) != 0 {
         s(state, S_MSCERR, g(state, S_MSCERR) + 1)
         return 0xFFFFFFFF
     }
@@ -950,7 +1042,7 @@ fn msc_setup(state: u64, slot: u64) {
     }
     cbw(state, 8, true, 10)
     cb(state, 0, 0x25)
-    let dp: u64 = state + B_DATA
+    let dp: u64 = ehciwin.at(state, B_DATA)
     if scsi(state, slot, 8, true, 10, dp) != 8 {
         return
     }
@@ -962,7 +1054,7 @@ fn msc_setup(state: u64, slot: u64) {
     s(state, S_BSIZE, bs)
 }
 
-fn msc_write(state: u64, lba: u64, src: u64) -> bool {
+fn msc_write_in(state: u64, lba: u64, src: u64) -> bool {
     let slot1: u64 = g(state, S_MSC)
     if slot1 == 0 {
         return false
@@ -970,7 +1062,7 @@ fn msc_write(state: u64, lba: u64, src: u64) -> bool {
     let slot: u64 = slot1 - 1
     var i: u64 = 0
     while i < 512 {
-        kstate.set8(state + B_DATA + i, kstate.get8(src + i) as u8)
+        kstate.set8(ehciwin.at(state, B_DATA) + i, kstate.get8(src + i) as u8)
         i = i + 1
     }
     cbw(state, 512, false, 10)
@@ -981,10 +1073,10 @@ fn msc_write(state: u64, lba: u64, src: u64) -> bool {
     cb(state, 5, lba & 0xFF)
     cb(state, 7, 0)
     cb(state, 8, 1)
-    return scsi(state, slot, 512, false, 10, state + B_DATA) == 512
+    return scsi(state, slot, 512, false, 10, ehciwin.at(state, B_DATA)) == 512
 }
 
-fn msc_read(state: u64, lba: u64, dst: u64) -> bool {
+fn msc_read_in(state: u64, lba: u64, dst: u64) -> bool {
     let slot1: u64 = g(state, S_MSC)
     if slot1 == 0 {
         return false
@@ -998,10 +1090,10 @@ fn msc_read(state: u64, lba: u64, dst: u64) -> bool {
     cb(state, 5, lba & 0xFF)
     cb(state, 7, 0)
     cb(state, 8, 1)
-    if scsi(state, slot, 512, true, 10, state + B_DATA) != 512 {
+    if scsi(state, slot, 512, true, 10, ehciwin.at(state, B_DATA)) != 512 {
         return false
     }
-    copy_words(state + B_DATA, dst, 512)
+    copy_words(ehciwin.at(state, B_DATA), dst, 512)
     return true
 }
 
@@ -1022,15 +1114,25 @@ fn bounce_get(state: u64) -> u64 {
 }
 
 fn bounce_set(state: u64, addr: u64) {
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    bounce_set_one(state, addr)
+    ehciwin.restore(state, prev)
+}
+
+fn bounce_set_one(state: u64, addr: u64) {
     if addr + BOUNCE_PAGES * 4096 <= LOW_LIMIT && (addr & 0xFFF) == 0 {
         s(state, S_BOUNCE, addr)
     }
 }
 
-fn msc_read_each(state: u64, lba: u64, n: u64, dst: u64) -> bool {
+fn msc_read_each_in(state: u64, lba: u64, n: u64, dst: u64) -> bool {
     var k: u64 = 0
     while k < n {
-        if !msc_read(state, lba + k, dst + k * 512) {
+        if !msc_read_in(state, lba + k, dst + k * 512) {
             return false
         }
         k = k + 1
@@ -1038,7 +1140,7 @@ fn msc_read_each(state: u64, lba: u64, n: u64, dst: u64) -> bool {
     return true
 }
 
-fn msc_read_run(state: u64, lba: u64, n: u64, dst: u64) -> bool {
+fn msc_read_run_in(state: u64, lba: u64, n: u64, dst: u64) -> bool {
     let slot1: u64 = g(state, S_MSC)
     if slot1 == 0 {
         return false
@@ -1048,7 +1150,7 @@ fn msc_read_run(state: u64, lba: u64, n: u64, dst: u64) -> bool {
     }
     let bounce: u64 = bounce_get(state)
     if bounce == 0 || n > RUN_MAX {
-        return msc_read_each(state, lba, n, dst)
+        return msc_read_each_in(state, lba, n, dst)
     }
     cbw(state, n * 512, true, 10)
     cb(state, 0, 0x28)
@@ -1059,7 +1161,7 @@ fn msc_read_run(state: u64, lba: u64, n: u64, dst: u64) -> bool {
     cb(state, 7, (n >> 8) & 0xFF)
     cb(state, 8, n & 0xFF)
     if scsi(state, slot1 - 1, n * 512, true, 10, bounce) != n * 512 {
-        return msc_read_each(state, lba, n, dst)
+        return msc_read_each_in(state, lba, n, dst)
     }
     copy_words(bounce, dst, n * 512)
     return true
@@ -1120,7 +1222,7 @@ fn emit_code(state: u64, c: u64) {
     s(state, S_OUTH, h + 1)
 }
 
-fn out_take(state: u64) -> u64 {
+fn out_take_one(state: u64) -> u64 {
     let tl: u64 = g(state, S_OUTT)
     if tl >= g(state, S_OUTH) {
         return 0
@@ -1130,8 +1232,22 @@ fn out_take(state: u64) -> u64 {
     return c + 1
 }
 
+fn out_take(state: u64) -> u64 {
+    var k: u64 = 0
+    while k < ehciwin.count() {
+        let prev: u64 = ehciwin.select(state, k)
+        let c: u64 = out_take_one(state)
+        ehciwin.restore(state, prev)
+        if c != 0 {
+            return c
+        }
+        k = k + 1
+    }
+    return 0
+}
+
 fn kbd_report(state: u64) {
-    let p: u64 = state + B_REPORT
+    let p: u64 = ehciwin.at(state, B_REPORT)
     let mods: u64 = kstate.get8(p)
     let last: u64 = g(state, S_LASTMOD)
     if (mods & 0x02) != 0 && (last & 0x02) == 0 {
@@ -1167,6 +1283,25 @@ fn kbd_report(state: u64) {
 }
 
 fn poll(state: u64) -> bool {
+    if ehciwin.count() == 1 {
+        return poll_one(state)
+    }
+    var any: bool = false
+    var k: u64 = 0
+    while k < ehciwin.MAX_CTL {
+        if ehciwin.is_open(k) {
+            let prev: u64 = ehciwin.select(state, k)
+            if poll_one(state) {
+                any = true
+            }
+            ehciwin.restore(state, prev)
+        }
+        k = k + 1
+    }
+    return any
+}
+
+fn poll_one(state: u64) -> bool {
     if g(state, S_READY) == 0 {
         return false
     }
@@ -1203,6 +1338,18 @@ fn tag_() {
 }
 
 fn report(state: u64) {
+    var k: u64 = 0
+    while k < ehciwin.MAX_CTL {
+        if ehciwin.is_open(k) {
+            let prev: u64 = ehciwin.select(state, k)
+            report_one(state)
+            ehciwin.restore(state, prev)
+        }
+        k = k + 1
+    }
+}
+
+fn report_one(state: u64) {
     var s_no: [u8; 25] = "ehci: no EHCI on the bus\0"
     var s_hd: [u8; 6] = "bdf=\0\0"
     var s_cl: [u8; 10] = "  caplen=\0"
@@ -1313,6 +1460,16 @@ fn report(state: u64) {
 }
 
 fn selftest(state: u64, lba: u64) {
+    let k: u64 = msc_ctl(state)
+    if k >= ehciwin.MAX_CTL {
+        return
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    selftest_one(state, lba)
+    ehciwin.restore(state, prev)
+}
+
+fn selftest_one(state: u64, lba: u64) {
     var s_rd: [u8; 14] = "selftest lba=\0"
     var s_ok: [u8; 7] = "  ok=\0\0"
     var s_sm: [u8; 8] = "  sum=\0\0"
@@ -1320,13 +1477,13 @@ fn selftest(state: u64, lba: u64) {
     if g(state, S_MSC) == 0 {
         return
     }
-    let dst: u64 = state + B_REPORT
-    let ok: bool = msc_read(state, lba, dst)
+    let dst: u64 = ehciwin.at(state, B_REPORT)
+    let ok: bool = msc_read_in(state, lba, dst)
     var sum: u64 = 0
     var i: u64 = 0
     if ok {
         while i < 512 {
-            sum = sum + kstate.get8(state + B_DATA + i) * (i + 1)
+            sum = sum + kstate.get8(ehciwin.at(state, B_DATA) + i) * (i + 1)
             i = i + 1
         }
     }
@@ -1342,16 +1499,13 @@ fn selftest(state: u64, lba: u64) {
     serial.puts((&s_sm[0]) as u64)
     serial.dec(sum)
     serial.puts((&s_b0[0]) as u64)
-    serial.dec(kstate.get8(state + B_DATA))
+    serial.dec(kstate.get8(ehciwin.at(state, B_DATA)))
     serial.nl()
 }
 
-fn bring_up(state: u64) -> bool {
+fn bring_up_one(state: u64) -> bool {
     if g(state, S_READY) != 0 {
         return true
-    }
-    if !present(state) {
-        return false
     }
     if !init(state) {
         return false
@@ -1364,20 +1518,42 @@ fn bring_up(state: u64) -> bool {
     return true
 }
 
+fn controller_limit(state: u64) -> u64 {
+    if kstate.mode_on(state, kstate.M_ONEHC) {
+        return 1
+    }
+    return ehciwin.MAX_CTL
+}
+
+fn bring_up(state: u64) -> bool {
+    if !present(state) {
+        return false
+    }
+    var any: bool = false
+    var k: u64 = 0
+    let limit: u64 = controller_limit(state)
+    while k < limit && drvreg.find(state, drvreg.D_EHCI, k) < pci.MAX_DEV {
+        if ehciwin.open(state, k) {
+            let prev: u64 = ehciwin.select(state, k)
+            if bring_up_one(state) {
+                any = true
+            }
+            ehciwin.restore(state, prev)
+        }
+        k = k + 1
+    }
+    return any
+}
+
 fn ensure(state: u64) -> bool {
     if !bring_up(state) {
         return false
     }
-    return g(state, S_MSC) != 0
+    return msc_ctl(state) < ehciwin.MAX_CTL
 }
 
 fn stage(state: u64) {
     var s_off: [u8; 15] = "ehci: skipped\0\0"
-    if g(state, S_READY) != 0 {
-        report(state)
-        return
-    }
-    var s_fail: [u8; 26] = "ehci: init failed  warum=\0"
     if !kstate.mode_on(state, kstate.M_EHCI) {
         serial.puts((&s_off[0]) as u64)
         serial.nl()
@@ -1389,6 +1565,25 @@ fn stage(state: u64) {
         serial.nl()
         return
     }
+    var k: u64 = 0
+    let limit: u64 = controller_limit(state)
+    while k < limit && drvreg.find(state, drvreg.D_EHCI, k) < pci.MAX_DEV {
+        stage_one(state, k)
+        k = k + 1
+    }
+}
+
+fn stage_one(state: u64, k: u64) {
+    var s_fail: [u8; 26] = "ehci: init failed  warum=\0"
+    if !ehciwin.open(state, k) {
+        return
+    }
+    let prev: u64 = ehciwin.select(state, k)
+    if g(state, S_READY) != 0 {
+        report_one(state)
+        ehciwin.restore(state, prev)
+        return
+    }
     if !init(state) {
         serial.puts((&s_fail[0]) as u64)
         serial.dec(g(state, S_WHY))
@@ -1396,6 +1591,7 @@ fn stage(state: u64) {
         serial.puts((&s_st[0]) as u64)
         serial.hex(g(state, S_BASE))
         serial.nl()
+        ehciwin.restore(state, prev)
         return
     }
     var n: u64 = 0
@@ -1403,5 +1599,6 @@ fn stage(state: u64) {
         enumerate(state, n)
         n = n + 1
     }
-    report(state)
+    report_one(state)
+    ehciwin.restore(state, prev)
 }

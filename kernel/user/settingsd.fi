@@ -47,6 +47,7 @@ import netconf.conf
 import netd.netedit
 import netd.kernelnet
 import resetbus
+import sysupd.applystate
 
 export { u_start }
 
@@ -667,6 +668,8 @@ fn upd_alive() -> bool {
     return false
 }
 
+static mut u_exec_rc: u64 = 0
+
 fn upd_run3(sub: u64, extra: u64, extra2: u64) -> bool {
     u_argv[0 as usize] = (&U_ARG0[0 as usize]) as u64
     u_argv[1 as usize] = sub
@@ -682,6 +685,7 @@ fn upd_run3(sub: u64, extra: u64, extra2: u64) -> bool {
     let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_OTA[0 as usize]) as u64,
         (&u_argv[0 as usize]) as u64, argc)
     if ulib.bad(pid) {
+        u_exec_rc = pid
         return false
     }
     u_pid = pid
@@ -720,6 +724,8 @@ fn do_sys_status() {
     var k_note: [u8; 6] = "note=\0"
     var d_chan: [u8; 7] = "stable\0"
     var d_cur: [u8; 8] = "current\0"
+    var d_staged: [u8; 7] = "staged\0"
+    var d_failed: [u8; 7] = "failed\0"
     var v: [u8; 64] = [0 as u8; 64]
     let vp: u64 = (&v[0 as usize]) as u64
     r_reset()
@@ -751,9 +757,19 @@ fn do_sys_status() {
     if !actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_phase[0 as usize]) as u64, vp, 64) {
         copyz(vp, (&d_cur[0 as usize]) as u64, 64)
     }
+    var why: [u8; 64] = [0 as u8; 64]
+    var have_why: bool = false
+    if applystate.is_failed() && !ulib.streq(vp, (&d_staged[0 as usize]) as u64) {
+        copyz(vp, (&d_failed[0 as usize]) as u64, 64)
+        have_why = applystate.last_line((&why[0 as usize]) as u64, 64)
+    }
     r_str(vp)
     r_ch(10)
-    if actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_reason[0 as usize]) as u64, vp, 64) {
+    if have_why {
+        r_str((&k_reason[0 as usize]) as u64)
+        r_str((&why[0 as usize]) as u64)
+        r_ch(10)
+    } else if actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_reason[0 as usize]) as u64, vp, 64) {
         r_str((&k_reason[0 as usize]) as u64)
         r_str(vp)
         r_ch(10)
@@ -868,6 +884,9 @@ fn do_sys_run(kind: u64, dry: bool) {
         return
     }
     var ok: bool = false
+    if kind == 0 {
+        applystate.clear_failed()
+    }
     if kind == 1 {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_EIN[0 as usize]) as u64,
             (&C_BG[0 as usize]) as u64)
@@ -877,6 +896,7 @@ fn do_sys_run(kind: u64, dry: bool) {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_SUCH[0 as usize]) as u64, 0)
     }
     if !ok {
+        applystate.mark_start_failed(u_exec_rc)
         r_err((&e_fail[0 as usize]) as u64, 0)
         return
     }

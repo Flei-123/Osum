@@ -50,6 +50,12 @@ void free_irq(unsigned int irq, void *dev)
 	}
 }
 
+void devm_free_irq(struct device *dev, unsigned int irq, void *dev_id)
+{
+	(void)dev;
+	free_irq(irq, dev_id);
+}
+
 static void claim_release(void *payload)
 {
 	struct irq_claim *claim = payload;

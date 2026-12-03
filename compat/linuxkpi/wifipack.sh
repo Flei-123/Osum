@@ -5,10 +5,16 @@ cd "$(dirname "$0")/../.."
 SHIM_OMOD="${1:?usage: wifipack.sh <linuxkpiwifi.omod> <driver.omod> <outdir> [name] [match] [fw name:sha256]}"
 DRV_OMOD="$2"; OUT="$3"
 NAME="${4:-lkpi-wififake}"
-MATCH="${5:-pci 1234:11e8}"
-FW="${6:-}"
+MATCHES="${5:-pci 1234:11e8}"
+FW_LINES="${6:-}"
 mkdir -p "$OUT"
 fw_args=()
-[ -z "$FW" ] || fw_args=(--fw "$FW")
+while IFS= read -r fw; do
+	[ -z "$fw" ] || fw_args+=(--fw "$fw")
+done <<<"$FW_LINES"
+match_args=()
+while IFS= read -r match; do
+	[ -z "$match" ] || match_args+=(--match "$match")
+done <<<"$MATCHES"
 python3 -I tools/drvstore/mkpkg.py build "$OUT" --name "$NAME" --module "$DRV_OMOD" --requires "$SHIM_OMOD" \
-	--tier compat --rank 5 --rights pci-cfg,mmio,irq,dma,fw --match "$MATCH" "${fw_args[@]}"
+	--tier compat --rank 5 --rights pci-cfg,mmio,irq,dma,fw "${match_args[@]}" "${fw_args[@]}"

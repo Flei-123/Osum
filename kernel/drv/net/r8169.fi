@@ -10,6 +10,7 @@ import bus.pci
 import arch.x86_64.apic
 import arch.arch
 import libc.regio
+import drv.net.r8169_chip
 
 export {
     MAX_UNITS, VENDOR_REALTEK, supports, variant_of, needs_cplus_rev,
@@ -56,6 +57,8 @@ const S_BARN: u64 = 0xB0
 const S_LINKCH: u64 = 0xB8
 const S_RXOVW: u64 = 0xC0
 const S_SPEED: u64 = 0xC8
+const S_XID: u64 = 0xD0
+const S_FAMILY: u64 = 0xD8
 
 fn sc(u: u64, off: u64) -> u64 {
     return kstate.NETDEV_OFF + UNIT_BASE + u * UNIT_SPAN + off
@@ -87,6 +90,14 @@ const R_TCR: u64 = 0x40
 const R_RCR: u64 = 0x44
 const R_CR9346: u64 = 0x50
 const R_CONFIG1: u64 = 0x52
+const R_CONFIG2: u64 = 0x53
+const R_CONFIG5: u64 = 0xD8
+const CONFIG2_CLKREQ: u64 = 0x80
+const CONFIG5_ASPM: u64 = 0x01
+const MII_PAGE: u64 = 0x1F
+const MII_BMCR: u64 = 0
+const MII_PWRDN: u64 = 0x0E
+const BMCR_ANEGENABLE_RESTART: u64 = 0x1200
 const R_MSR: u64 = 0x58
 const R_BMSR39: u64 = 0x64
 const R_PHYAR: u64 = 0x60 // nur 8169: MDIO
@@ -492,6 +503,59 @@ fn read_link(state: u64, u: u64) {
     kstate.set(state, sc(u, S_SPEED), mbit)
 }
 
+// ------------------------------------------------- chip generation (Linux r8169 mac_version)
+
+fn family_on(state: u64, u: u64) -> u64 {
+    return kstate.get(state, sc(u, S_FAMILY))
+}
+
+fn detect_chip(state: u64, u: u64) {
+    if var_of(state, u) == VAR_CP {
+        return
+    }
+    var s_chip: [u8; 17] = "r8169: chip xid=\0"
+    var s_fam: [u8; 6] = " fam=\0"
+    let xid: u64 = r8169_chip.xid_of(r32(state, u, R_TCR))
+    let fam: u64 = r8169_chip.family_of(kstate.get(state, sc(u, S_DEVID)), xid)
+    kstate.set(state, sc(u, S_XID), xid)
+    kstate.set(state, sc(u, S_FAMILY), fam)
+    serial.puts((&s_chip[0]) as u64)
+    serial.hex(xid)
+    serial.puts((&s_fam[0]) as u64)
+    r8169_chip.put_name(fam)
+    serial.nl()
+}
+
+fn wake_phy(state: u64, u: u64) {
+    let _a: bool = mdio_write(state, u, MII_PAGE, 0)
+    let _b: bool = mdio_write(state, u, MII_PWRDN, 0)
+    let _c: bool = mdio_write(state, u, MII_BMCR, BMCR_ANEGENABLE_RESTART)
+}
+
+// Windows/firmware may leave ASPM, CLKREQ# and the PHY powered down; Linux clears both before starting 8168G+.
+fn prepare_8168g(state: u64, u: u64) {
+    if !r8169_chip.is_8168g_plus(family_on(state, u)) {
+        return
+    }
+    w8(state, u, R_CONFIG2, r8(state, u, R_CONFIG2) & (~CONFIG2_CLKREQ))
+    w8(state, u, R_CONFIG5, r8(state, u, R_CONFIG5) & (~CONFIG5_ASPM))
+    wake_phy(state, u)
+}
+
+fn rcr_value(state: u64, u: u64) -> u64 {
+    if r8169_chip.is_8168g_plus(family_on(state, u)) {
+        return r8169_chip.RCR_8168G
+    }
+    return RCR_BASE
+}
+
+fn tcr_value(state: u64, u: u64) -> u64 {
+    if r8169_chip.is_8168g_plus(family_on(state, u)) {
+        return TCR_BASE | r8169_chip.TCR_AUTO_FIFO
+    }
+    return TCR_BASE
+}
+
 // ------------------------------------------------------------- das Aufsetzen
 
 fn init_on(state: u64, u: u64, use_msix: bool, armed: bool,
@@ -539,7 +603,9 @@ fn init_on(state: u64, u: u64, use_msix: bool, armed: bool,
         return false
     }
 
+    detect_chip(state, u)
     w8(state, u, R_CR9346, CR9346_UNLOCK)
+    prepare_8168g(state, u)
 
     w32(state, u, R_MAR0, 0)
     w32(state, u, R_MAR0 + 4, 0)
@@ -586,8 +652,8 @@ fn init_on(state: u64, u: u64, use_msix: bool, armed: bool,
     intx_arm(state, u, i, armed, vec)
 
     w8(state, u, R_CR, CR_TE | CR_RE)
-    w32(state, u, R_TCR, TCR_BASE)
-    w32(state, u, R_RCR, RCR_BASE)
+    w32(state, u, R_TCR, tcr_value(state, u))
+    w32(state, u, R_RCR, rcr_value(state, u))
 
     w8(state, u, R_CR9346, CR9346_LOCK)
 

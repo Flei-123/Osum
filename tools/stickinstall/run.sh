@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+#   STICK_IMG=<new stick> [STICK_BEFORE_IMG=<no kernel copy>] [CASES="1 2 3 4 6"] [SAVE_DIR=<dir>] bash tools/stickinstall/run.sh
+#   Boots the real stick through OVMF (xHCI, a decoy stick listed first), runs the GUI installer on a SATA disk
+#   that carries a half installation (whole disk) or a sealed Osum partition without kernel (reinstall; the installer
+#   does not offer a pending partition as a reinstall target), then boots that disk.
+#   1 default entry (no modfs) whole disk   2 default entry, reinstall on the Osum partition
+#   3 modfs entry whole disk                4 modfs entry, reinstall on the Osum partition
+#   6 modfs entry, the stick is unplugged before the installer starts (Dell: boot stick unreadable): must still install
+#   7 counter-proof of 6: STICK_BEFORE_IMG (no kernel copy in the root) fails with reason 9
+#   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
+CASES=${CASES:-1 2 3 4 6 7 8}
+STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
+STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
+UNPLUG=
+GUI_USER=${GUI_USER:-justin}
+GUI_NAME=${GUI_NAME:-admin}
+GUI_PW=${GUI_PW:-abcde}
+INSTALL_WAIT=${INSTALL_WAIT:-900}
+BOOT_WAIT=${BOOT_WAIT:-240}
+DISK_MIB=${DISK_MIB:-2048}
+OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
+ESP_OFFSET=1048576
+INSTALLER_WORDS="osum vfs gfx wm wig wmhold wmdauer wighalt=3000 usb hidgen nosched noproc nofs lang=de uiscale=1"
+for tool in qemu-system-x86_64 sgdisk mcopy python3; do
+    command -v "$tool" > /dev/null 2>&1 || { if use_case 6; then
+    echo "== 6. modfs entry, stick unplugged before the installer starts =="
+    UNPLUG=1 install_case unplug-whole "$STICK_IMG" modfs whole
+fi
+if use_case 7 && [ -n "$STICK_BEFORE_IMG" ]; then
+    echo "== 7. counter-proof: no kernel copy in the root, stick unplugged =="
+    UNPLUG=1 install_case old-unplug "$STICK_BEFORE_IMG" modfs whole
+fi
+echo "STICKINSTALL: skipped, $tool missing"; exit 0; }
+done
+pass=0; fail=0
+ok()  { echo "  OK    $1"; pass=$((pass+1)); }
+bad() { echo "  FAIL  $1"; fail=$((fail+1)); }
+D=$(mktemp -d)
+QP=
+trap 'kill $QP 2>/dev/null; rm -rf "$D"' EXIT
+KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
+use_case() { case " $CASES " in *" $1 "*) return 0;; esac; return 1; }
+mon() { printf '%s\n' "$@" > "$D/m.txt"; python3 tools/wm/monitor.py "$D/mon" "$D/m.txt" > "$D/m.log" 2>&1; }
+click() { python3 tools/themestore/click.py "$1" > "$D/c.txt"; python3 tools/wm/monitor.py "$D/mon" "$D/c.txt" > "$D/c.log" 2>&1; sleep 1; }
+keys() { local k; for k in "$@"; do mon "sendkey $k"; sleep 0.35; done; sleep 1; }
+typed() { local s=$1 i; for ((i = 0; i < ${#s}; i++)); do keys "${s:i:1}"; done; }
+last() { grep -a 'installer: account ks=' "$D/ser.txt" | tail -1 | sed 's/.*account //'; }
+rect_center() { # kind index(p = last)
+    grep -aoE "installer: rect id=[0-9]+ kind=$1 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$D/ser.txt" | { if [ "$2" = last ]; then tail -1; else sed -n "${2}p"; fi; } \
+        | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
+}
+wait_ser() { # pattern seconds
+    local t=0
+    while [ "$t" -lt "$2" ]; do
+        grep -aq "$1" "$D/ser.txt" 2>/dev/null && return 0
+        kill -0 "$QP" 2>/dev/null || return 1
+        sleep 1; t=$((t+1))
+    done
+    return 1
+}
+
+make_stick() { # source out entry(default|modfs) way(whole|reuse)
+    cp --reflink=auto "$1" "$2"
+    local words=$INSTALLER_WORDS app="wigapp=/bin/su,$GUI_USER,-c,/bin/installer"
+    [ "$4" = reuse ] && app="$app,reuse"
+    [ "$3" = modfs ] && words="modfs $words"
+    for f in osboot.cfg; do
+        mcopy -i "$2@@$ESP_OFFSET" "::/$f" "$D/cfg"
+        python3 -I tools/stickinstall/setcmdline.py "$D/cfg" "$words $app"
+        mcopy -o -i "$2@@$ESP_OFFSET" "$D/cfg" "::/$f"
+    done
+}
+
+make_target() { # out way
+    cp --reflink=auto "$STICK_IMG" "$1"
+    sgdisk -G -u 1:R -u 2:R "$1" > /dev/null 2>&1
+    MTOOLS_SKIP_CHECK=1 mdel -i "$1@@$ESP_OFFSET" ::/osum.mb
+    if [ "$2" = whole ]; then
+        python3 -I tools/stickroot/mkvariants.py pending "$1"
+        dd if=/dev/null of="$1" bs=1M seek="$DISK_MIB" 2> /dev/null
+        sgdisk -e "$1" > /dev/null 2>&1
+    else
+        python3 -I tools/stickroot/mkvariants.py osum "$1"
+    fi
+}
+
+qemu_run() {
+    rm -f "$D/ser.txt" "$D/mon"
+    cp "$OVMF_VARS" "$D/vars.fd"
+    qemu-system-x86_64 -machine q35 "${KVM[@]}" -smp 4 -m 2048 \
+        -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$D/vars.fd" \
+        -serial "file:$D/ser.txt" -monitor "unix:$D/mon,server,nowait" -display none -no-reboot \
+        -device VGA,edid=on,xres=1280,yres=800,vgamem_mb=32 "$@" > "$D/q.log" 2>&1 &
+    QP=$!
+}
+
+stop() {
+    [ -n "${SAVE_DIR:-}" ] && { mkdir -p "$SAVE_DIR"; cp "$D/ser.txt" "$SAVE_DIR/$1-ser.txt"; }
+    mon "quit"; sleep 1; kill $QP 2>/dev/null; wait $QP 2>/dev/null; QP=
+}
+
+drive_installer() { # way
+    wait_ser 'installer: ready' 400 || { bad "installer window never came up"; return 1; }
+    sleep 4
+    [ -n "$UNPLUG" ] && { mon "device_del stickdev"; sleep 3; }
+    click "$(rect_center 4 1)"; typed "$GUI_NAME"
+    click "$(rect_center 4 4)"; typed "$GUI_PW"
+    click "$(rect_center 4 5)"; typed "$GUI_PW"
+    case "$(last)" in *"go=1") ok "account typed, install button on";; *) bad "account state: '$(last)'";; esac
+    click "$(rect_center 2 last)"
+    if [ "$1" = reuse ]; then
+        wait_ser 'installer: ask=4' 60 && keys ret
+    else
+        wait_ser 'installer: ask=1' 60 && keys ret
+        wait_ser 'installer: ask=2' 60 && keys ret
+    fi
+    wait_ser 'installer: done\|installer: ERROR' "$INSTALL_WAIT"
+    sleep 3
+    grep -a 'installer:' "$D/ser.txt" | tail -4 | sed 's/^/        /'
+}
+
+boot_disk() {
+    qemu_run -drive "if=none,id=hd0,file=$D/target.img,format=raw" -device ich9-ahci,id=ahci0 \
+        -device ide-hd,drive=hd0,bus=ahci0.0,bootindex=0 -device qemu-xhci -device usb-kbd
+    wait_ser 'osum: mount=' "$BOOT_WAIT" && ok "$1: installed disk boots to a mounted root" || bad "$1: installed disk did not boot"
+    stop "$1-disk"
+}
+
+install_case() { # name stick entry way decoy(yes|no)
+    local name=$1 stick=$2 entry=$3 way=$4 DECOY_ARGS=()
+    [ "${5:-yes}" = yes ] && DECOY_ARGS=(-device usb-storage,bus=xh1.0,drive=db)
+    make_stick "$stick" "$D/stick.img" "$entry" "$way"
+    make_target "$D/target.img" "$way"
+    qemu_run \
+        -blockdev "driver=file,node-name=sf,filename=$D/stick.img" -blockdev "driver=raw,node-name=sb,file=sf" \
+        -blockdev "driver=file,node-name=df,filename=$D/decoy.img" -blockdev "driver=raw,node-name=db,file=df" \
+        -device qemu-xhci,id=xh1 "${DECOY_ARGS[@]}" \
+        -device usb-storage,id=stickdev,bus=xh1.0,drive=sb,bootindex=0 -device usb-kbd,bus=xh1.0 \
+        -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$D/target.img,format=raw" -device ide-hd,drive=hd0,bus=ahci0.0
+    drive_installer "$way"
+    if [ "${name#old-}" != "$name" ]; then
+        grep -aq 'installer: reason=' "$D/ser.txt" && ok "$name: old stick fails ($(grep -a 'installer: reason=' "$D/ser.txt" | head -1))" || bad "$name: old stick did not fail"
+        [ "$name" = old-nocopy ] && { grep -aqE 'installer: seen want [0-9a-f]{32}: ' "$D/ser.txt" && ok "$name: failure names the boot stick search ($(grep -a 'installer: seen ' "$D/ser.txt" | head -1 | cut -c1-160))" || bad "$name: failure text has no boot stick search"; grep -aq 'installer: sources /boot/osum.mb open ' "$D/ser.txt" && grep -aq 'installer: build Osum ' "$D/ser.txt" && ok "$name: failure lists the kernel sources tried and the build ($(grep -a 'installer: sources ' "$D/ser.txt" | head -1 | cut -c1-200))" || bad "$name: no sources/build line"; }
+        stop "$name-install"
+        return
+    fi
+    grep -aq 'installer: done' "$D/ser.txt" && ok "$name: installer finished" || bad "$name: installer did not finish"
+    grep -aq 'installer: reason=' "$D/ser.txt" && bad "$name: failure reason: $(grep -a 'installer: reason=' "$D/ser.txt" | head -1)"
+    stop "$name-install"
+    if mdir -/ -i "$D/target.img@@$ESP_OFFSET" :: 2>/dev/null | grep -qi 'limine'; then
+        bad "$name: a Limine file is on the installed EFI partition"
+    else
+        ok "$name: no Limine file on the installed EFI partition"
+    fi
+    boot_disk "$name"
+}
+
+head -c $((64 * 1024 * 1024)) /dev/zero > "$D/decoy.img"
+
+use_case 1 && { echo "== 1. default entry (RAM copy module, no modfs): whole disk =="; install_case default-whole "$STICK_IMG" default whole; }
+use_case 2 && { echo "== 2. default entry: reinstall on the Osum partition =="; install_case default-reuse "$STICK_IMG" default reuse; }
+use_case 3 && { echo "== 3. modfs entry: whole disk =="; install_case modfs-whole "$STICK_IMG" modfs whole; }
+use_case 4 && { echo "== 4. modfs entry: reinstall on the Osum partition =="; install_case modfs-reuse "$STICK_IMG" modfs reuse; }
+if use_case 6; then
+    echo "== 6. modfs entry, stick unplugged before the installer starts =="
+    UNPLUG=1 install_case unplug-whole "$STICK_IMG" modfs whole
+fi
+if use_case 7 && [ -n "$STICK_BEFORE_IMG" ]; then
+    echo "== 7. counter-proof: no kernel copy in the root, stick unplugged =="
+    UNPLUG=1 install_case old-unplug "$STICK_BEFORE_IMG" modfs whole
+fi
+if use_case 8 && [ -n "$STICK_NOCOPY_IMG" ]; then
+    echo "== 8. no kernel copy in the root (this tree), stick unplugged: the failure names the boot stick search =="
+    UNPLUG=1 install_case old-nocopy "$STICK_NOCOPY_IMG" modfs whole
+fi
+echo "STICKINSTALL: $pass ok, $fail fail"
+[ "$fail" = 0 ]

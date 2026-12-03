@@ -58,7 +58,7 @@ i=0; while [ $i -lt 3000 ]; do
     kill -0 "$QP" 2>/dev/null || break; sleep 1; i=$((i+1)); done
 sleep 3; kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null
 hat "$W/inst.txt" "installer: done" "installer finished"
-mcopy -i "$W/ziel.img@@1048576" ::/limine.conf "$W/limine.disk" 2>/dev/null && ok "kept the disk's own limine.conf"
+mcopy -i "$W/ziel.img@@1048576" ::/osboot.cfg "$W/osboot.disk" 2>/dev/null && ok "kept the disk's own osboot.cfg"
 
 fi
 

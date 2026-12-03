@@ -85,11 +85,16 @@ def parse_extras(argv):
     return extras
 
 
+def merge_extras(files, extras):
+    overridden = {dest for dest, _, _ in extras}
+    return [entry for entry in files if entry[0] not in overridden] + extras
+
+
 def main(argv):
     spec, out_dir = argv[1], argv[2]
     os.makedirs(out_dir, exist_ok=True)
     files, left = parse_spec(spec)
-    files.extend(parse_extras(argv))
+    files = merge_extras(files, parse_extras(argv))
     if len(argv) >= 5 and argv[3] == "--base-spec":
         packed = {dest for dest, _, _ in files} | {dest for dest, _ in left}
         write_base_spec(argv[4], packed, os.path.join(out_dir, "base.spec"))

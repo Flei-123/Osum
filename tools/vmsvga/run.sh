@@ -17,7 +17,7 @@
 #                 SYNC/BUSY handshake, no diff flush; the same pixel/VNC checks run again (case `fullw`), maxframe >= a whole frame.
 #                 The cases above (main, ruhe) run with `vmsvgarect` = the rectangle path.
 #   IDLE/HEAL    3 s idle after the trailing UPDATE: port I/O <= 16 (`pio=`), traces=0, heal stages ran (>= 12 for 4 mode changes).
-#   Real desktop (stick image, Limine, 4 cores, random input, VNC rects only == screendump): tools/vmsvga/desktop.sh.
+#   Real desktop (stick image, osboot, 4 cores, random input, VNC rects only == screendump): tools/vmsvga/desktop.sh.
 #   Controls (each MUST be detected):
 #      novmsvga  -> no detection line, no panel lines (the driver is off, `-kernel` has no other framebuffer)
 #      wmruhe    -> whole screen dirty every frame: the 64 KB per frame check must fail

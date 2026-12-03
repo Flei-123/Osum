@@ -55,11 +55,15 @@ import font.ttf
 import font.raster
 import font.metrics
 import fontchain
+import fontpref
 import fonthint
+import fui.glyphcache
+import fui.fcache
+import libc.clockapi
 import libc.regio
 
 export {
-    install, ready, glyph_into, fontset, kern26, stats_loaded, stats_rastered, has_glyph,
+    install, ready, poll, force, glyph_into, fontset, kern26, stats_loaded, stats_rastered, has_glyph,
     ROLE_UI, ROLE_MONO, ROLE_ICON, ROLE_BOLD, ROLE_SERIF, ROLE_SERIFB, HDR,
 }
 
@@ -123,6 +127,8 @@ static mut m_ok: [u8; 22] = "fuiglyph: fui fonts=\0\0"
 static mut m_no: [u8; 26] = "fuiglyph: kernel fallback\0"
 static mut m_fb: [u8; 20] = "fuiglyph: fallback=\0"
 static mut m_sep: [u8; 2] = ",\0"
+static mut m_custom: [u8; 25] = "fuiglyph: custom font ok\0"
+static mut m_reject: [u8; 29] = "fuiglyph: custom font reject\0"
 static mut m_big: [u8; 45] = "fuiglyph: kernel fallback, font struct grew\0\0"
 
 const FONT_WORDS: u64 = 256
@@ -184,6 +190,23 @@ fn load(slot: u64, path: u64) -> bool {
     return true
 }
 
+fn load_custom(slot: u64, key: u64, default_path: u64) -> bool {
+    let chosen: u64 = fontpref.path_of(key)
+    if chosen == 0 {
+        load(slot, default_path)
+        return false
+    }
+    if load(slot, chosen) {
+        lineout.add_text((&m_custom[0]) as u64)
+        lineout.end_line()
+        return true
+    }
+    lineout.add_text((&m_reject[0]) as u64)
+    lineout.end_line()
+    load(slot, default_path)
+    return false
+}
+
 fn pick(a: u64, b: u64) -> u64 {
     if s_slot_ok[a as usize] != 0 {
         return a
@@ -192,6 +215,24 @@ fn pick(a: u64, b: u64) -> u64 {
         return b
     }
     return NO_SLOT
+}
+
+fn load_roles() {
+    let custom_sans: bool = load_custom(ROLE_UI, fontpref.K_SANS, (&p_sans[0]) as u64)
+    load_custom(ROLE_MONO, fontpref.K_MONO, (&p_mono[0]) as u64)
+    load(ROLE_ICON, (&p_icon[0]) as u64)
+    if !custom_sans || fontpref.path_of(fontpref.K_BOLD) != 0 {
+        load_custom(ROLE_BOLD, fontpref.K_BOLD, (&p_bold[0]) as u64)
+    } else {
+        s_slot_ok[ROLE_BOLD as usize] = 0
+    }
+}
+
+fn assign_roles() {
+    s_role[ROLE_UI as usize] = pick(ROLE_UI, ROLE_MONO)
+    s_role[ROLE_MONO as usize] = pick(ROLE_MONO, ROLE_UI)
+    s_role[ROLE_ICON as usize] = pick(ROLE_ICON, NO_SLOT)
+    s_role[ROLE_BOLD as usize] = pick(ROLE_BOLD, s_role[ROLE_UI as usize])
 }
 
 // Loads everything ONCE. The struct size is checked against its word
@@ -215,17 +256,8 @@ fn ready() -> bool {
         lineout.end_line()
         return false
     }
-    load(ROLE_UI, (&p_sans[0]) as u64)
-    load(ROLE_MONO, (&p_mono[0]) as u64)
-    load(ROLE_ICON, (&p_icon[0]) as u64)
-    load(ROLE_BOLD, (&p_bold[0]) as u64)
-    // The same fallbacks as kgui.fi / wig.font_of: no sans -> mono for
-    // the UI, no mono -> sans for the terminal, no bold -> the UI font,
-    // no icon font -> no icons.
-    s_role[ROLE_UI as usize] = pick(ROLE_UI, ROLE_MONO)
-    s_role[ROLE_MONO as usize] = pick(ROLE_MONO, ROLE_UI)
-    s_role[ROLE_ICON as usize] = pick(ROLE_ICON, NO_SLOT)
-    s_role[ROLE_BOLD as usize] = pick(ROLE_BOLD, s_role[ROLE_UI as usize])
+    load_roles()
+    assign_roles()
     if s_role[ROLE_UI as usize] == NO_SLOT {
         lineout.add_text((&m_no[0]) as u64)
         lineout.end_line()
@@ -497,7 +529,7 @@ fn install() -> bool {
     if !ready() {
         return false
     }
-    uiglyph.glyph_source(glyph_into, kern26)
+    uiglyph.glyph_source(glyph_into, kern26, poll)
     return true
 }
 
@@ -541,6 +573,50 @@ fn fontset(role: u64) -> u64 {
         s_fs_done[role as usize] = 1
     }
     return fs as u64
+}
+
+const POLL_TICKS: u64 = 50
+static mut s_poll_at: u64 = 0
+
+fn rebuild_fontsets() {
+    var role: u64 = 0
+    while role < ROLES {
+        if s_fs_done[role as usize] != 0 {
+            s_fs_done[role as usize] = 0
+            let _fs: u64 = fontset(role)
+        }
+        role = role + 1
+    }
+}
+
+fn reload_fonts() {
+    load_roles()
+    assign_roles()
+    rebuild_fontsets()
+    glyphcache.gc_clear()
+    fcache.fc_clear()
+    uiglyph.flush()
+}
+
+fn poll() -> bool {
+    if s_state != 1 {
+        return false
+    }
+    let now: u64 = clockapi.ticks()
+    if now - s_poll_at < POLL_TICKS {
+        return false
+    }
+    s_poll_at = now
+    if !fontpref.refresh() {
+        return false
+    }
+    reload_fonts()
+    return true
+}
+
+fn force() -> bool {
+    s_poll_at = 0
+    return poll()
 }
 
 fn stats_loaded() -> u64 {

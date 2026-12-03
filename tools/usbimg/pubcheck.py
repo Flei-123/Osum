@@ -12,11 +12,11 @@ implementation of the format) and fails unless
   * /users/ holds nothing but root/ and the live user's home,
   * /etc/autologin names the live user,
   * /etc/jarvis/permissions.conf carries no server= and switches everything off,
-  * no /etc/jarvis/device.key and no /etc/wlan.conf (bridge pairing and Wi-Fi secrets)
+  * no /etc/jarvis/device.key, enroll.token or /etc/wlan.conf (bridge pairing and Wi-Fi secrets)
   * the name "justin" appears in none of those files.
 
-Given a whole USB image (.img) it takes the root.img from the EFI partition
-(the one the stick actually boots, as a boot module) and checks that one.
+Given a whole USB image (.img) it takes the root from partition 2
+(the one the stick actually boots) and checks that one.
 Exit 0 = fit, 1 = not fit (every reason is printed).
 """
 import os, subprocess, sys, tempfile
@@ -24,15 +24,12 @@ import os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..', 'osum'))
 import mkfs  # noqa: E402
+sys.path.insert(0, HERE)
+import stickroot  # noqa: E402
 
 
 def root_from_usb(path, work):
-    out = os.path.join(work, 'root.img')
-    r = subprocess.run(['mcopy', '-o', '-i', '%s@@1M' % path, '::/root.img', out],
-                       capture_output=True)
-    if r.returncode != 0 or not os.path.exists(out):
-        raise SystemExit('pubcheck: no ::/root.img on partition 1 of %s' % path)
-    return out
+    return stickroot.extract(path, os.path.join(work, 'root.img'))
 
 
 def devparts(kind):
@@ -52,8 +49,8 @@ def listed_paths(img):
 
 
 def menu_from_usb(path, work):
-    out = os.path.join(work, 'limine.conf')
-    subprocess.run(['mcopy', '-o', '-i', '%s@@1M' % path, '::/limine.conf', out],
+    out = os.path.join(work, 'osboot.cfg')
+    subprocess.run(['mcopy', '-o', '-i', '%s@@1M' % path, '::/osboot.cfg', out],
                    capture_output=True)
     if not os.path.exists(out):
         return None
@@ -67,10 +64,10 @@ def dev_findings(paths, menu):
         return bad
     for line in menu.splitlines():
         stripped = line.strip()
-        if stripped.startswith('/'):
+        if stripped.startswith('entry '):
             bad.extend('dev boot entry %r' % stripped for p in devparts('entry') if p in stripped)
-        if stripped.startswith('cmdline:'):
-            words = set(stripped[len('cmdline:'):].split())
+        if stripped.startswith('cmdline '):
+            words = set(stripped[len('cmdline '):].split())
             bad.extend('dev boot word %r' % w for w in devparts('word') if w in words)
     return bad
 
@@ -130,7 +127,7 @@ def main(argv):
         al = (read(fs, '/etc/autologin') or '').split()
         if al[:1] != [live]:
             bad.append('/etc/autologin says %r, want %r' % (al[:1], live))
-        for secret in ('/etc/jarvis/device.key', '/etc/wlan.conf'):
+        for secret in ('/etc/jarvis/device.key', '/etc/jarvis/enroll.token', '/etc/wlan.conf'):
             if read(fs, secret) is not None:
                 bad.append('%s is in the public image' % secret)
         rc = read(fs, '/etc/jarvis/permissions.conf')

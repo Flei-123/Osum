@@ -6,6 +6,7 @@ import gpu.intel.micmd
 import gpu.intel.lrc
 import gpu.intel.elsp
 import gpu.intel.engine
+import gpu.intel.engclass
 import gpu.intel.submit
 import gpu.intel.rcsparse
 import gpu.intel.rcsbatch
@@ -41,6 +42,7 @@ static mut gdrst_last: u64 = 0
 static mut gdrst_val: u64 = 0
 static mut fw_gt: u64 = 0
 static mut fw_render: u64 = 0
+static mut dropped: u64 = 0
 static mut mode_val: u64 = 0
 static mut mi_mode_val: u64 = 0x100
 static mut reset_ctl: u64 = 0
@@ -310,9 +312,16 @@ fn on_gdrst(v: u64) {
     gdrst_val = 0
 }
 
+fn render_asleep(off: u64) -> bool {
+    let b: u64 = engregs.RCS_BASE
+    return off >= b && off < b + PAGE && (fw_render & engregs.FORCEWAKE_KERNEL) == 0
+}
+
 fn mwr(off: u64, v: u64) -> u64 {
     let b: u64 = engregs.RCS_BASE
-    if off == engregs.FORCEWAKE_GT {
+    if render_asleep(off) {
+        dropped = dropped + 1
+    } else if off == engregs.FORCEWAKE_GT {
         fw_gt = apply_masked(fw_gt, v)
     } else if off == engregs.FORCEWAKE_RENDER {
         fw_render = apply_masked(fw_render, v)
@@ -376,6 +385,7 @@ fn model_reset() {
     gdrst_val = 0
     fw_gt = 0
     fw_render = 0
+    dropped = 0
     mode_val = 0
     mi_mode_val = engregs.STOP_RING
     reset_ctl = 0
@@ -399,7 +409,7 @@ fn model_reset() {
 }
 
 fn layout() -> engine.Layout {
-    return engine.layout_new(engregs.RCS_BASE, engregs.GRDOM_RENDER,
+    return engine.layout_new(engclass.rcs(),
         base_cpu + RING_AT, GGTT_BASE + RING_AT, RING_BYTES,
         base_cpu + CTX_AT, GGTT_BASE + CTX_AT,
         base_cpu + HWS_AT, GGTT_BASE + HWS_AT)
@@ -476,6 +486,27 @@ fn test_setup() {
     chk("rcs setup: ring base is 0x2000", e.lay.base == 0x2000 && engregs.RCS_BASE == 0x2000)
     chk("rcs setup: reset domain is render", e.lay.domain == engregs.GRDOM_RENDER)
     chk("rcs setup: run list enabled", (mode_val & engregs.RUN_LIST_ENABLE) != 0)
+    chk("rcs setup: no register write lost to a sleeping render well", dropped == 0)
+    chk("rcs setup: render image block 3 is R_PWR_CLK_STATE", octets.ld32(engine.state_page(&e), 66 * 4) == engregs.RCS_BASE + 0xc8)
+}
+
+fn test_store_fence() {
+    var e: engine.Engine = ready()
+    let target: u64 = GGTT_BASE + HWS_AT + 0x440
+    var cmd: [u32; 6] = [0; 6]
+    let c: u64 = (&cmd[0]) as u64
+    octets.st32(c, 0, micmd.MI_NOOP)
+    octets.st32(c, 4, micmd.store_dword_ggtt())
+    octets.st32(c, 8, target)
+    octets.st32(c, 12, 0)
+    octets.st32(c, 16, 0x5ca1ab1e)
+    octets.st32(c, 20, micmd.MI_NOOP)
+    chk("rcs store: submit ok", submit.run_dwords(mrd, mwr, mus, &e, c, 6) == engine.S_OK)
+    chk("rcs store: value landed", octets.ld32(base_cpu + HWS_AT, 0x440) == 0x5ca1ab1e)
+    chk("rcs store: fence seqno 1", hws_seqno() == 1 && engine.seqno_seen(&e) == 1)
+    chk("rcs store: completion drained", e.csb.completes == 1)
+    chk("rcs store: render forcewake released", fw_render == 0 && dropped == 0)
+    chk("rcs noop-only: fence seqno 2", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK && hws_seqno() == 2)
 }
 
 fn test_triangle() {
@@ -609,6 +640,7 @@ fn main() -> i32 {
     test_encoders()
     test_start_packet()
     test_setup()
+    test_store_fence()
     test_triangle()
     test_fill_rect()
     test_reject()

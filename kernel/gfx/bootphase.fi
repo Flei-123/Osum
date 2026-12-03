@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import gfx.fb
+import lib.kstate
+
+import lib.cmdword
+
+export { mark, finish, armed, put_dec }
+
+const MODE_UNKNOWN: u64 = 0
+const MODE_ON: u64 = 1
+const MODE_OFF: u64 = 2
+
+const REF_HEIGHT: u64 = 144
+const MIN_SIDE: u64 = 6
+const GAP_DIV: u64 = 4
+const STAGE_SLOTS: u64 = 11
+const STEP_SLOTS: u64 = 64
+const ROW_GAP_UNITS: u64 = 2
+const MARGIN_UNITS: u64 = 2
+const BOTTOM_UNITS: u64 = 6
+const STATUS_ROWS_ABOVE: u64 = 5
+const STATUS_COL: u64 = 2
+const MS_PER_TICK: u64 = 10
+const DEC_DIGITS: u64 = 20
+const HEX_DIGITS: u64 = 16
+const NIBBLE_BITS: u64 = 4
+const STATUS_FG: u64 = 0xFFFFFF
+const STATUS_BG: u64 = 0
+
+const DONE_R: u64 = 0
+const DONE_G: u64 = 200
+const DONE_B: u64 = 0
+const CURRENT_R: u64 = 255
+const CURRENT_G: u64 = 180
+const CURRENT_B: u64 = 0
+const PENDING_R: u64 = 70
+const PENDING_G: u64 = 70
+const PENDING_B: u64 = 70
+
+static mut mode: u64 = 0
+static mut cur_stage: u64 = 0
+static mut cur_step: u64 = 0
+static mut cur_count: u64 = 0
+
+fn armed() -> bool {
+    return mode == MODE_ON
+}
+
+fn resolve(cmd: u64) {
+    if mode != MODE_UNKNOWN || cmd == 0 {
+        return
+    }
+    var w_phase: [u8; 10] = "bootphase\0"
+    mode = MODE_OFF
+    if cmdword.find(cmd, (&w_phase[0]) as u64, 9) != 0 {
+        mode = MODE_ON
+    }
+}
+
+fn side_of(state: u64) -> u64 {
+    let s: u64 = fb.height(state) / REF_HEIGHT
+    if s < MIN_SIDE {
+        return MIN_SIDE
+    }
+    return s
+}
+
+fn shade(state: u64, index: u64, live: u64, current: u64) -> u64 {
+    if index >= live {
+        return fb.rgb(state, 0, 0, 0)
+    }
+    if index < current {
+        return fb.rgb(state, DONE_R, DONE_G, DONE_B)
+    }
+    if index == current {
+        return fb.rgb(state, CURRENT_R, CURRENT_G, CURRENT_B)
+    }
+    return fb.rgb(state, PENDING_R, PENDING_G, PENDING_B)
+}
+
+fn draw_row(state: u64, y: u64, side: u64, slots: u64, live: u64, current: u64) {
+    var i: u64 = 0
+    while i < slots {
+        let x: u64 = side * MARGIN_UNITS + i * (side + side / GAP_DIV)
+        fb.fill(state, x, y, side, side, shade(state, i, live, current))
+        i = i + 1
+    }
+}
+
+fn put_dec(state: u64, v: u64) {
+    var digits: [u8; 20] = [0 as u8; 20]
+    var n: u64 = 0
+    var x: u64 = v
+    if x == 0 {
+        fb.putc(state, 48)
+        return
+    }
+    while x != 0 && n < DEC_DIGITS {
+        digits[n as usize] = (48 + x % 10) as u8
+        x = x / 10
+        n = n + 1
+    }
+    while n != 0 {
+        n = n - 1
+        fb.putc(state, digits[n as usize] as u64)
+    }
+}
+
+fn put_hex(state: u64, v: u64) {
+    var i: u64 = HEX_DIGITS
+    while i != 0 {
+        i = i - 1
+        let d: u64 = (v >> (i * NIBBLE_BITS)) & 15
+        if d < 10 {
+            fb.putc(state, 48 + d)
+        } else {
+            fb.putc(state, 87 + d)
+        }
+    }
+}
+
+fn draw_status(state: u64, at: u64) {
+    var s_phase: [u8; 7] = "phase \0"
+    var s_at: [u8; 5] = "  @ \0"
+    var s_t: [u8; 5] = "  t=\0"
+    var s_ms: [u8; 8] = "ms     \0"
+    if fb.rows(state) <= STATUS_ROWS_ABOVE {
+        return
+    }
+    fb.set_color(state, STATUS_FG, STATUS_BG)
+    fb.goto(state, STATUS_COL, fb.rows(state) - STATUS_ROWS_ABOVE)
+    fb.puts(state, (&s_phase[0]) as u64)
+    put_dec(state, cur_stage)
+    fb.putc(state, 46)
+    put_dec(state, cur_step)
+    fb.puts(state, (&s_t[0]) as u64)
+    put_dec(state, kstate.get(state, kstate.TICKS) * MS_PER_TICK)
+    fb.puts(state, (&s_ms[0]) as u64)
+    fb.puts(state, (&s_at[0]) as u64)
+    put_hex(state, at)
+}
+
+fn draw(state: u64) {
+    if !fb.ready(state) {
+        return
+    }
+    let side: u64 = side_of(state)
+    if fb.height(state) < side * BOTTOM_UNITS || fb.width(state) < side * (STEP_SLOTS + MARGIN_UNITS) * 5 / 4 {
+        return
+    }
+    let y_steps: u64 = fb.height(state) - side * BOTTOM_UNITS / 2
+    let y_stages: u64 = y_steps - side * ROW_GAP_UNITS
+    draw_row(state, y_stages, side, STAGE_SLOTS, STAGE_SLOTS, cur_stage)
+    draw_row(state, y_steps, side, STEP_SLOTS, cur_count, cur_step)
+    fb.flush_rect(state, 0, y_stages, fb.width(state), side * (ROW_GAP_UNITS + 1))
+}
+
+fn report(stage: u64, step: u64, at: u64) {
+    var s_pre: [u8; 8] = "phase: \0"
+    var s_dot: [u8; 2] = ".\0"
+    var s_at: [u8; 3] = " @\0"
+    serial.puts((&s_pre[0]) as u64)
+    serial.dec(stage)
+    serial.puts((&s_dot[0]) as u64)
+    serial.dec(step)
+    serial.puts((&s_at[0]) as u64)
+    serial.hex(at)
+    serial.nl()
+}
+
+fn mark(state: u64, cmd: u64, stage: u64, step: u64, count: u64, at: u64) {
+    resolve(cmd)
+    if mode != MODE_ON {
+        return
+    }
+    cur_stage = stage
+    cur_step = step
+    cur_count = count
+    if cur_count > STEP_SLOTS {
+        cur_count = STEP_SLOTS
+    }
+    report(stage, step, at)
+    draw(state)
+    draw_status(state, at)
+}
+
+fn finish(state: u64) {
+    if mode != MODE_ON {
+        return
+    }
+    cur_stage = STAGE_SLOTS
+    cur_step = 0
+    cur_count = 0
+    draw(state)
+}

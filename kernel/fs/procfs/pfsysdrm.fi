@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import bus.pci
+import drv.gpu.vgpu
+import fs.vfsops
+import fs.procfs.pfproc
+import fs.procfs.pfsys
+
+export {
+    ART, P_ROOT, P_DEVICES, class_child, top_child, top_nth, top_count, child_named, name, readdir, attr, render, is_file
+}
+
+const ART: u64 = 13
+const MAX_NODES: u64 = 192
+const P_ROOT: u64 = 0x1000
+const P_DEVICES: u64 = 0x1001
+const P_CLASS_HOME: u64 = 0x1002
+const KIND_DIR: u64 = 1
+const KIND_FILE: u64 = 2
+const KIND_LINK: u64 = 3
+const MINOR_CARD: u64 = 0
+const MINOR_RENDER: u64 = 128
+const DRM_MAJOR: u64 = 226
+const CONFIG_BYTES: u64 = 256
+const CLASS_DISPLAY: u64 = 3
+const SUB_VGA: u64 = 0
+const SUB_OTHER_DISPLAY: u64 = 0x80
+const ANY_PROGIF: u64 = 0x100
+const MODE_DIR: u64 = 365
+const MODE_FILE: u64 = 292
+const MODE_LINK: u64 = 511
+
+const C_PCI_UEVENT: u64 = 1
+const C_VENDOR: u64 = 2
+const C_DEVICE: u64 = 3
+const C_SUBVENDOR: u64 = 4
+const C_SUBDEVICE: u64 = 5
+const C_REVISION: u64 = 6
+const C_CLASS: u64 = 7
+const C_CONFIG: u64 = 8
+const C_BOOT_VGA: u64 = 9
+const C_MINOR_UEVENT: u64 = 10
+const C_DEV: u64 = 11
+
+static mut n_parent: [u64; 192] = [0 as u64; 192]
+static mut n_name: [u64; 192] = [0 as u64; 192]
+static mut n_kind: [u64; 192] = [0 as u64; 192]
+static mut n_data: [u64; 192] = [0 as u64; 192]
+static mut n_arg: [u64; 192] = [0 as u64; 192]
+static mut n_count: u64 = 1
+static mut built: u64 = 0
+static mut pci_bdf: u64 = 0
+static mut pci_vendor: u64 = 0
+static mut pci_device: u64 = 0
+static mut pci_class: u64 = 0
+static mut slot_name: [u8; 13] = "0000:00:00.0\0"
+static mut root_name: [u8; 11] = "pci0000:00\0"
+
+static mut s_dev: [u8; 4] = "dev\0"
+static mut s_char: [u8; 5] = "char\0"
+static mut s_226_0: [u8; 6] = "226:0\0"
+static mut s_226_128: [u8; 8] = "226:128\0"
+static mut s_class: [u8; 6] = "class\0"
+static mut s_drm: [u8; 4] = "drm\0"
+static mut s_card0: [u8; 6] = "card0\0"
+static mut s_render: [u8; 11] = "renderD128\0"
+static mut s_bus: [u8; 4] = "bus\0"
+static mut s_pci: [u8; 4] = "pci\0"
+static mut s_device: [u8; 7] = "device\0"
+static mut s_uevent: [u8; 7] = "uevent\0"
+static mut s_vendor: [u8; 7] = "vendor\0"
+static mut s_subvendor: [u8; 17] = "subsystem_vendor\0"
+static mut s_subdevice: [u8; 17] = "subsystem_device\0"
+static mut s_revision: [u8; 9] = "revision\0"
+static mut s_config: [u8; 7] = "config\0"
+static mut s_boot_vga: [u8; 9] = "boot_vga\0"
+static mut s_subsystem: [u8; 10] = "subsystem\0"
+static mut t_pci_bus: [u8; 17] = "../../../bus/pci\0"
+static mut t_class_drm: [u8; 22] = "../../../../class/drm\0"
+static mut l_major: [u8; 7] = "MAJOR=\0"
+static mut l_minor: [u8; 7] = "MINOR=\0"
+static mut l_devname: [u8; 9] = "DEVNAME=\0"
+static mut l_devname_dri: [u8; 5] = "dri/\0"
+static mut l_devtype: [u8; 19] = "DEVTYPE=drm_minor\n\0"
+static mut l_pci_class: [u8; 11] = "PCI_CLASS=\0"
+static mut l_pci_id: [u8; 8] = "PCI_ID=\0"
+static mut l_pci_subsys: [u8; 15] = "PCI_SUBSYS_ID=\0"
+static mut l_pci_slot: [u8; 15] = "PCI_SLOT_NAME=\0"
+
+fn add(parent: u64, nm: u64, kind: u64, data: u64, arg: u64) -> u64 {
+    if n_count >= MAX_NODES {
+        return 0
+    }
+    let id: u64 = n_count
+    n_count = n_count + 1
+    n_parent[id as usize] = parent
+    n_name[id as usize] = nm
+    n_kind[id as usize] = kind
+    n_data[id as usize] = data
+    n_arg[id as usize] = arg
+    return id
+}
+
+fn addr_of_slot() -> u64 {
+    return (&slot_name[0]) as u64
+}
+
+fn put_hex(at: u64, v: u64, n: u64) {
+    var i: u64 = n
+    while i > 0 {
+        i = i - 1
+        let d: u64 = (v >> (i * 4)) & 15
+        var c: u64 = d + 48
+        if d >= 10 {
+            c = d + 87
+        }
+        kstate.set8(at + (n - 1 - i), c as u8)
+    }
+}
+
+fn name_slot() {
+    let bus: u64 = pci.bdf_bus(pci_bdf)
+    let dev: u64 = pci.bdf_dev(pci_bdf)
+    let fnc: u64 = pci.bdf_fn(pci_bdf)
+    put_hex(addr_of_slot() + 5, bus, 2)
+    put_hex(addr_of_slot() + 8, dev, 2)
+    put_hex(addr_of_slot() + 11, fnc, 1)
+    put_hex(((&root_name[0]) as u64) + 8, bus, 2)
+}
+
+fn probe_pci(state: u64) -> bool {
+    var i: u64 = pci.MAX_DEV
+    if vgpu.usable(state) {
+        i = pci.find_bdf(state, vgpu.bdf(state))
+    }
+    if i >= pci.MAX_DEV {
+        i = pci.find_class(state, CLASS_DISPLAY, SUB_VGA, ANY_PROGIF)
+    }
+    if i >= pci.MAX_DEV {
+        i = pci.find_class(state, CLASS_DISPLAY, SUB_OTHER_DISPLAY, ANY_PROGIF)
+    }
+    if i >= pci.MAX_DEV {
+        return false
+    }
+    pci_bdf = pci.get(state, i, pci.E_BDF)
+    pci_vendor = pci.get(state, i, pci.E_VENDOR)
+    pci_device = pci.get(state, i, pci.E_DEVICE)
+    pci_class = (pci.get(state, i, pci.E_CLASS) << 16) | (pci.get(state, i, pci.E_SUBCLASS) << 8) | (pci.get(state, i, pci.E_PROGIF) & 0xFF)
+    name_slot()
+    return true
+}
+
+fn add_minor_files(dir: u64, minor: u64) {
+    let _a: u64 = add(dir, (&s_uevent[0]) as u64, KIND_FILE, C_MINOR_UEVENT, minor)
+    let _b: u64 = add(dir, (&s_dev[0]) as u64, KIND_FILE, C_DEV, minor)
+}
+
+fn add_pci_files(dir: u64) {
+    let _a: u64 = add(dir, (&s_uevent[0]) as u64, KIND_FILE, C_PCI_UEVENT, 0)
+    let _b: u64 = add(dir, (&s_vendor[0]) as u64, KIND_FILE, C_VENDOR, 0)
+    let _c: u64 = add(dir, (&s_device[0]) as u64, KIND_FILE, C_DEVICE, 0)
+    let _d: u64 = add(dir, (&s_subvendor[0]) as u64, KIND_FILE, C_SUBVENDOR, 0)
+    let _e: u64 = add(dir, (&s_subdevice[0]) as u64, KIND_FILE, C_SUBDEVICE, 0)
+    let _f: u64 = add(dir, (&s_revision[0]) as u64, KIND_FILE, C_REVISION, 0)
+    let _g: u64 = add(dir, (&s_class[0]) as u64, KIND_FILE, C_CLASS, 0)
+    let _h: u64 = add(dir, (&s_config[0]) as u64, KIND_FILE, C_CONFIG, 0)
+    let _i: u64 = add(dir, (&s_boot_vga[0]) as u64, KIND_FILE, C_BOOT_VGA, 0)
+    let _j: u64 = add(dir, (&s_subsystem[0]) as u64, KIND_LINK, (&t_pci_bus[0]) as u64, 0)
+}
+
+fn add_pci_dir(dir: u64) {
+    add_pci_files(dir)
+    let drm: u64 = add(dir, (&s_drm[0]) as u64, KIND_DIR, 0, 0)
+    let card: u64 = add(drm, (&s_card0[0]) as u64, KIND_DIR, 0, 0)
+    add_minor_files(card, MINOR_CARD)
+    let rnd: u64 = add(drm, (&s_render[0]) as u64, KIND_DIR, 0, 0)
+    add_minor_files(rnd, MINOR_RENDER)
+}
+
+fn add_minor_dir(parent: u64, nm: u64, minor: u64) {
+    let dir: u64 = add(parent, nm, KIND_DIR, 0, 0)
+    add_minor_files(dir, minor)
+    let dev: u64 = add(dir, (&s_device[0]) as u64, KIND_DIR, 0, 0)
+    add_pci_dir(dev)
+    let _l: u64 = add(dir, (&s_subsystem[0]) as u64, KIND_LINK, (&t_class_drm[0]) as u64, 0)
+}
+
+fn build_tree(state: u64) {
+    if built != 0 {
+        return
+    }
+    built = 1
+    if !probe_pci(state) {
+        return
+    }
+    let dev: u64 = add(P_ROOT, (&s_dev[0]) as u64, KIND_DIR, 0, 0)
+    let chr: u64 = add(dev, (&s_char[0]) as u64, KIND_DIR, 0, 0)
+    add_minor_dir(chr, (&s_226_0[0]) as u64, MINOR_CARD)
+    add_minor_dir(chr, (&s_226_128[0]) as u64, MINOR_RENDER)
+    let cls: u64 = add(P_CLASS_HOME, (&s_class[0]) as u64, KIND_DIR, 0, 0)
+    let cdrm: u64 = add(cls, (&s_drm[0]) as u64, KIND_DIR, 0, 0)
+    add_minor_dir(cdrm, (&s_card0[0]) as u64, MINOR_CARD)
+    add_minor_dir(cdrm, (&s_render[0]) as u64, MINOR_RENDER)
+    let bus: u64 = add(P_ROOT, (&s_bus[0]) as u64, KIND_DIR, 0, 0)
+    let _p: u64 = add(bus, (&s_pci[0]) as u64, KIND_DIR, 0, 0)
+    let host: u64 = add(P_DEVICES, (&root_name[0]) as u64, KIND_DIR, 0, 0)
+    let slot: u64 = add(host, addr_of_slot(), KIND_DIR, 0, 0)
+    add_pci_dir(slot)
+}
+
+fn id_of(n: u64) -> u64 {
+    return pfproc.n_sub(n)
+}
+
+fn node_of(id: u64) -> u64 {
+    return pfproc.node(ART, 0, id)
+}
+
+fn nth_of(parent: u64, k: u64) -> u64 {
+    var seen: u64 = 0
+    var i: u64 = 1
+    while i < n_count {
+        if n_parent[i as usize] == parent {
+            if seen == k {
+                return node_of(i)
+            }
+            seen = seen + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn top_nth(state: u64, parent: u64, k: u64) -> u64 {
+    build_tree(state)
+    return nth_of(parent, k)
+}
+
+fn top_count(state: u64, parent: u64) -> u64 {
+    build_tree(state)
+    var c: u64 = 0
+    var i: u64 = 1
+    while i < n_count {
+        if n_parent[i as usize] == parent {
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return c
+}
+
+fn class_child(state: u64, seg: u64) -> u64 {
+    build_tree(state)
+    let cls: u64 = child_in(P_CLASS_HOME, (&s_class[0]) as u64)
+    if cls == 0 {
+        return 0
+    }
+    return child_in(id_of(cls), seg)
+}
+
+fn top_child(state: u64, parent: u64, seg: u64) -> u64 {
+    build_tree(state)
+    return child_in(parent, seg)
+}
+
+fn child_in(parent: u64, seg: u64) -> u64 {
+    var i: u64 = 1
+    while i < n_count {
+        if n_parent[i as usize] == parent && pfsys.streq(n_name[i as usize], seg) {
+            return node_of(i)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn child_named(n: u64, seg: u64) -> u64 {
+    let id: u64 = id_of(n)
+    if id >= n_count || n_kind[id as usize] != KIND_DIR {
+        return 0
+    }
+    return child_in(id, seg)
+}
+
+fn name(n: u64, out: u64) {
+    let id: u64 = id_of(n)
+    if id >= n_count {
+        kstate.set8(out, 0 as u8)
+        return
+    }
+    pfsys.copy_z(out, n_name[id as usize])
+}
+
+fn readdir(dir: u64, i: u64, out: u64) -> u64 {
+    let c: u64 = nth_of(id_of(dir), i)
+    if c == 0 {
+        return 0
+    }
+    name(c, out)
+    return c
+}
+
+fn is_file(n: u64) -> bool {
+    let id: u64 = id_of(n)
+    return id < n_count && n_kind[id as usize] == KIND_FILE
+}
+
+fn str_len(p: u64) -> u64 {
+    var i: u64 = 0
+    while kstate.get8(p + i) != 0 {
+        i = i + 1
+    }
+    return i
+}
+
+fn attr(n: u64, what: u64) -> u64 {
+    let id: u64 = id_of(n)
+    if id >= n_count {
+        return 0
+    }
+    let kind: u64 = n_kind[id as usize]
+    if what == vfsops.A_TYPE {
+        if kind == KIND_DIR {
+            return vfsops.N_DIR
+        }
+        if kind == KIND_LINK {
+            return vfsops.N_LNK
+        }
+        return vfsops.N_FILE
+    }
+    if what == vfsops.A_SIZE && kind == KIND_LINK {
+        return str_len(n_data[id as usize])
+    }
+    if what == vfsops.A_MODE {
+        if kind == KIND_DIR {
+            return MODE_DIR
+        }
+        if kind == KIND_LINK {
+            return MODE_LINK
+        }
+        return MODE_FILE
+    }
+    if what == vfsops.A_NLINK {
+        return 1
+    }
+    if what == vfsops.A_BLKSIZE {
+        return 4096
+    }
+    return 0
+}
+
+fn w_hex_line(state: u64, p: u64, digits: u64, v: u64) -> u64 {
+    var q: u64 = pfproc.w_ch(state, p, 48)
+    q = pfproc.w_ch(state, q, 120)
+    q = pfproc.w_hexn(state, q, v, digits)
+    return pfproc.w_nl(state, q)
+}
+
+fn w_config(state: u64) -> u64 {
+    var off: u64 = 0
+    var p: u64 = 0
+    while off < CONFIG_BYTES {
+        let v: u64 = pci.cfg_read32(pci_bdf, off)
+        var b: u64 = 0
+        while b < 4 {
+            p = pfproc.w_ch(state, p, (v >> (b * 8)) & 0xFF)
+            b = b + 1
+        }
+        off = off + 4
+    }
+    return p
+}
+
+fn w_pci_uevent(state: u64) -> u64 {
+    var p: u64 = pfproc.w_str(state, 0, (&l_pci_class[0]) as u64)
+    p = pfproc.w_hexn(state, p, pci_class, 6)
+    p = pfproc.w_nl(state, p)
+    p = pfproc.w_str(state, p, (&l_pci_id[0]) as u64)
+    p = pfproc.w_hexn(state, p, pci_vendor, 4)
+    p = pfproc.w_ch(state, p, 58)
+    p = pfproc.w_hexn(state, p, pci_device, 4)
+    p = pfproc.w_nl(state, p)
+    p = pfproc.w_str(state, p, (&l_pci_slot[0]) as u64)
+    p = pfproc.w_str(state, p, addr_of_slot())
+    return pfproc.w_nl(state, p)
+}
+
+fn w_minor_uevent(state: u64, minor: u64) -> u64 {
+    var p: u64 = pfproc.w_str(state, 0, (&l_major[0]) as u64)
+    p = pfproc.w_num(state, p, DRM_MAJOR)
+    p = pfproc.w_nl(state, p)
+    p = pfproc.w_str(state, p, (&l_minor[0]) as u64)
+    p = pfproc.w_num(state, p, minor)
+    p = pfproc.w_nl(state, p)
+    p = pfproc.w_str(state, p, (&l_devname[0]) as u64)
+    p = pfproc.w_str(state, p, (&l_devname_dri[0]) as u64)
+    if minor == MINOR_RENDER {
+        p = pfproc.w_str(state, p, (&s_render[0]) as u64)
+    } else {
+        p = pfproc.w_str(state, p, (&s_card0[0]) as u64)
+    }
+    p = pfproc.w_nl(state, p)
+    return pfproc.w_str(state, p, (&l_devtype[0]) as u64)
+}
+
+fn w_dev(state: u64, minor: u64) -> u64 {
+    var p: u64 = pfproc.w_num(state, 0, DRM_MAJOR)
+    p = pfproc.w_ch(state, p, 58)
+    p = pfproc.w_num(state, p, minor)
+    return pfproc.w_nl(state, p)
+}
+
+fn render(state: u64, n: u64) -> u64 {
+    let id: u64 = id_of(n)
+    if id >= n_count {
+        return 0
+    }
+    if n_kind[id as usize] == KIND_LINK {
+        return pfproc.w_str(state, 0, n_data[id as usize])
+    }
+    let c: u64 = n_data[id as usize]
+    if c == C_PCI_UEVENT {
+        return w_pci_uevent(state)
+    }
+    if c == C_VENDOR {
+        return w_hex_line(state, 0, 4, pci_vendor)
+    }
+    if c == C_DEVICE {
+        return w_hex_line(state, 0, 4, pci_device)
+    }
+    if c == C_SUBVENDOR {
+        return w_hex_line(state, 0, 4, pci.cfg_read16(pci_bdf, 0x2C))
+    }
+    if c == C_SUBDEVICE {
+        return w_hex_line(state, 0, 4, pci.cfg_read16(pci_bdf, 0x2E))
+    }
+    if c == C_REVISION {
+        return w_hex_line(state, 0, 2, pci.cfg_read8(pci_bdf, 8))
+    }
+    if c == C_CLASS {
+        return w_hex_line(state, 0, 6, pci_class)
+    }
+    if c == C_CONFIG {
+        return w_config(state)
+    }
+    if c == C_BOOT_VGA {
+        return pfproc.w_nl(state, pfproc.w_ch(state, 0, 49))
+    }
+    if c == C_MINOR_UEVENT {
+        return w_minor_uevent(state, n_arg[id as usize])
+    }
+    return w_dev(state, n_arg[id as usize])
+}

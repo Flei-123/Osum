@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+export FIRNLIB="${FIRNLIB:-$(pwd)/lib}"
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
+hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there" || ok "$3"; }
+hasre() { grep -qaE -- "$2" "$1" && ok "$3" || bad "$3 -- /$2/ missing"; }
+command -v qemu-system-x86_64 >/dev/null || { echo "LKPI-AX201: skipped, no qemu"; exit 0; }
+. tools/lib/tmpdir.sh
+D=$(mktemp -d); osum_tmp_guard "" "$D"
+. tools/lib/firnenv.sh
+ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
+fin() { echo "LKPI-AX201: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
+
+bash compat/linuxkpi/iwlpkg-qu.sh "$D/pkg" > "$D/pkg.txt" 2>&1 && ok "Qu package builds from the pinned iwlwifi tree and firmware rows" || { bad "package build"; tail -5 "$D/pkg.txt"; fin; }
+PK="$D/pkg/lkpi-iwlwifi"
+INF="$PK/driver.inf"
+[ "$(grep -c '^fw=' "$INF")" -eq 3 ] && ok "manifest pins three Qu firmware files" || bad "manifest fw lines"
+for dev in a0f0 43f0 02f0; do has "$INF" "match=pci 8086:$dev" "manifest matches 8086:$dev"; done
+has "$INF" "tier=compat" "package is tier compat"
+for name in iwlwifi-Qu-b0-hr-b0-77.ucode iwlwifi-Qu-c0-hr-b0-77.ucode iwlwifi-QuZ-a0-hr-b0-77.ucode; do
+    want=$(grep "^fw=$name:" "$INF" | cut -d: -f2)
+    got=$(sha256sum "$D/pkg/firmware/$name" 2>/dev/null | cut -d' ' -f1)
+    pin=$(awk -F'\t' -v n="$name" '$5==n {print $6}' compat/linuxkpi/sources.tsv)
+    [ -n "$want" ] && [ "$want" = "$got" ] && [ "$want" = "$pin" ] && ok "$name: manifest, file and sources.tsv pin agree" || bad "$name pin mismatch"
+done
+for sym in iwl_pcie_ctxt_info_init iwl_txq_gen2_tx iwl_trans_pcie_gen2_start_fw iwl_pci_probe; do
+    grep -qaF "$sym" "$PK/iwlwifi.omod" && ok "module carries $sym" || bad "module lacks $sym"
+done
+
+mkdir -p "$D/f1" "$D/f2"
+awk -F'\t' 'BEGIN{OFS="\t"} $1=="fw-iwlwifi-qu-b0" {$6="0000000000000000000000000000000000000000000000000000000000000000"} {print}' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh fw-iwlwifi-qu-b0 "$D/f1" > "$D/fetch-bad.txt" 2>&1
+[ $? -eq 3 ] && ok "counter-proof: firmware with a wrong pin is rejected by fetch" || bad "wrong pin accepted"
+python3 -I tools/drvstore/mkpkg.py build "$D/five" --name five --module "$PK/iwlwifi.omod" --match "pci 8086:a0f0" \
+    --fw "a.bin:$(printf '0%.0s' $(seq 64))" --fw "b.bin:$(printf '1%.0s' $(seq 64))" --fw "c.bin:$(printf '2%.0s' $(seq 64))" \
+    --fw "d.bin:$(printf '3%.0s' $(seq 64))" --fw "e.bin:$(printf '4%.0s' $(seq 64))" > "$D/five.txt" 2>&1
+[ $? -ne 0 ] && ok "counter-proof: a manifest with five fw lines is rejected" || bad "five fw lines accepted"
+
+PROGS="sh cat echo drvctl sleep"
+mkdir -p "$D/bin"
+bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/p.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/p.txt"; fin; }
+if [ -n "${LKPI_IWL_KERNEL:-}" ]; then cp "$LKPI_IWL_KERNEL" "$D/k0.img"; ok "kernel supplied"; else
+    ./tools/build-kernel.sh "$D/k0.img" --stufe 0 --testbed > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; fin; }
+fi
+{
+    echo 'echo ==START=='
+    for i in 1 2 3 4 5 6; do echo 'sleep 5'; done
+    echo 'echo ==WAITED=='
+    echo 'cat /proc/drivers'
+    echo 'cat /proc/wlan'
+    echo 'drvctl list'
+    echo 'echo ==END=='
+} > "$D/s.sh"
+printf 'tiers=native+compat\n' > "$D/conf-both"
+
+mkimg() {
+    local name=$1 f files="/lib/drivers/ /lib/firmware/ /lib/drivers/lkpi-iwlwifi/"
+    for f in "$PK"/*; do files="$files /lib/drivers/lkpi-iwlwifi/$(basename "$f")=$f"; done
+    for f in "$D"/pkg/firmware/*; do files="$files /lib/firmware/$(basename "$f")=$f"; done
+    bash tools/mkfsfi/mkfs.sh build "$D/d-$name.img" 40000 --v3 /lib/ \
+        /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
+        $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) \
+        "/t/s.sh=$D/s.sh" "/etc/drvstore.conf=$D/conf-both" $files > "$D/mkfs-$name.txt" 2>&1 || tail -3 "$D/mkfs-$name.txt"
+}
+runvm() {
+    local name=$1 words=$2
+    timeout 300 qemu-system-x86_64 -accel "$ACC" -smp 1 -kernel "$D/k0.img" -m 768 \
+        -append "osum vfs nic $words script=sh /t/s.sh;exit" \
+        -serial "file:$D/o-$name.txt" -display none -no-reboot -nic user,model=e1000 -device edu \
+        -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
+    tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
+}
+mkimg qu
+mkimg native
+runvm qu "fakewlan fakequ" &
+runvm native "fakewlan fakequ iwlnative" &
+wait
+for v in qu native; do
+    has "$D/$v.klar" "==END==" "$v: script ran to the end"
+    hasnot "$D/$v.klar" "EXCEPTION" "$v: no kernel exception"
+done
+hasre "$D/qu.klar" 'pci: .* 8086:a0f0 class=02:80' "qu: the AX201 id is present"
+has "$D/qu.klar" "iwl: no device" "qu: native iwl stands down for a Qu device"
+hasnot "$D/qu.klar" "iwl: hw_rev" "qu: native iwl never probed the AX201"
+for name in iwlwifi-Qu-b0-hr-b0-77.ucode iwlwifi-Qu-c0-hr-b0-77.ucode iwlwifi-QuZ-a0-hr-b0-77.ucode; do
+    has "$D/qu.klar" "drvstore: fw ok $name" "qu: kernel served $name"
+done
+has "$D/qu.klar" "lkpi: iwl firmware 3 of 3 pinned files served" "qu: module holds the full firmware set"
+has "$D/qu.klar" "lkpi: Intel(R) Wireless WiFi driver for Linux" "qu: real iwlwifi initialised"
+hasre "$D/qu.klar" 'drvstore: bind lkpi-iwlwifi -> [0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f] 8086:a0f0' "qu: store binds lkpi-iwlwifi to the AX201"
+hasre "$D/native.klar" 'iwl: hw_rev=.* id=8086:a0f0' "iwlnative: own driver probes the AX201 again"
+hasnot "$D/native.klar" "drvstore: bind lkpi-iwlwifi" "iwlnative: store does not bind the claimed AX201"
+hasnot "$D/native.klar" "lkpi:" "iwlnative: the compat module never ran"
+[ -z "${LKPI_AX201_OUT:-}" ] || { mkdir -p "$LKPI_AX201_OUT" && cp "$D"/*.klar "$LKPI_AX201_OUT"/; }
+fin

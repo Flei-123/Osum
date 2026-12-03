@@ -9,6 +9,7 @@ import arch.msr
 import arch.cpu
 import gfx.gfx
 import pwr.idlestat
+import pwr.mwaitcaps
 
 export {
     probe, ready, cpuid_ecx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
@@ -52,6 +53,7 @@ const PROF_COUNT: u64 = 3
 
 const C_EIST: u64 = 1
 const C_MONITOR: u64 = 2
+const VENDOR_AMD_EBX: u64 = 0x68747541
 const C_DTS: u64 = 4
 const C_TURBO: u64 = 8
 const C_HWP: u64 = 16
@@ -157,10 +159,22 @@ fn cpuid_edx(leaf: u64) -> u64 {
     return v & 0xFFFFFFFF
 }
 
+fn cpuid_ebx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rbx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & 0xFFFFFFFF
+}
+
+fn is_amd() -> bool {
+    return cpuid_ebx(0) == VENDOR_AMD_EBX
+}
+
 fn probe(state: u64) {
     var c: u64 = 0
     let e1: u64 = cpuid_ecx(1)
-    if (e1 & 8) != 0 {
+    // Zen never ran MWAIT here; HLT idle is the known-good path on AMD.
+    if (e1 & 8) != 0 && !is_amd() {
         c = c | C_MONITOR
     }
     if (e1 & 128) != 0 {
@@ -230,14 +244,7 @@ fn probe(state: u64) {
 
     var deepest: u64 = 1
     if (c & C_MONITOR) != 0 {
-        let sub: u64 = cpuid_edx(5)
-        var k: u64 = 1
-        while k < 8 {
-            if ((sub >> (k * 4)) & 0xF) != 0 {
-                deepest = k + 1
-            }
-            k = k + 1
-        }
+        deepest = mwaitcaps.deepest_state()
     }
     s(state, PW_CSTATE, deepest)
     s(state, PW_CAPS, c)
@@ -449,12 +456,12 @@ fn throttle_check(state: u64) {
     }
 }
 
-fn mwait_hint(state: u64) -> u64 {
+fn mwait_hint(state: u64, long_idle: bool) -> u64 {
     var want: u64 = 1
-    if g(state, PW_PROFILE) == PROF_SAVE {
+    if g(state, PW_PROFILE) == PROF_SAVE || long_idle {
         want = g(state, PW_CSTATE)
     }
-    if g(state, PW_PROFILE) == PROF_BALANCED {
+    if g(state, PW_PROFILE) == PROF_BALANCED && !long_idle {
         want = 2
         if want > g(state, PW_CSTATE) {
             want = g(state, PW_CSTATE)
@@ -463,7 +470,7 @@ fn mwait_hint(state: u64) -> u64 {
     if (g(state, PW_CAPS) & C_ARAT) == 0 || want < 1 {
         want = 1
     }
-    return (want -% 1) << 4
+    return mwaitcaps.hint_of_state(want)
 }
 
 fn idle_wait(state: u64, allow: bool) {
@@ -472,7 +479,7 @@ fn idle_wait(state: u64, allow: bool) {
     let me: u64 = cpu.here(state)
     if allow && (g(state, PW_CAPS) & C_MONITOR) != 0 {
         let line: u64 = state + kstate.K18_OFF + PW_MONLINE + me * 64
-        let hint: u64 = mwait_hint(state)
+        let hint: u64 = mwait_hint(state, false)
         s(state, PW_MWAITHINT, hint)
         let began: u64 = idlestat.sleep_begin()
         asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0,
@@ -496,7 +503,7 @@ fn idle_hint(state: u64) -> u64 {
     if kstate.mode_on(state, kstate.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 {
         return 0
     }
-    let hint: u64 = mwait_hint(state)
+    let hint: u64 = mwait_hint(state, false)
     s(state, PW_MWAITHINT, hint)
     return hint + 1
 }

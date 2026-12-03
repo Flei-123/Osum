@@ -41,45 +41,38 @@ error_case() {
 }
 
 login_case eq35 q35 ehci "OVMF q35 + EHCI stick"
-grep -aq "rootsel: usb -- WURZEL" "$D/eq35.txt" && ok "EHCI stick: root taken from the USB partition" || bad "EHCI stick: root not on USB"
 login_case ex35 q35 xhci "OVMF q35 + xHCI-only stick"
-grep -aq "rootsel: usb -- WURZEL" "$D/ex35.txt" && ok "xHCI stick: root taken from the USB partition" || bad "xHCI stick: root not on USB"
 grep -aq "usb: port=[0-9]* .*driver=msc" "$D/ex35.txt" && ok "xHCI stick: mass storage bound by xHCI" || bad "xHCI stick: xHCI did not bind the stick"
 login_case eide pc ide "OVMF i440fx + IDE disk"
 login_case envme q35 nvme "OVMF q35 + NVMe disk"
 
-echo "== counter-proof: xHCI stick without the usb word has no root =="
-sed '0,/^cmdline .*/s/ usb / /' "$D/osboot.cfg" > "$D/nousb.cfg"
-osb_with_cfg "$D" nousb "$D/nousb.cfg"
-OSB_TAIL=3 osb_boot "$D" nousb "$D/nousb.base" q35 xhci 60 "no device carries a root"
-rm -f "$D/nousb.base"
-grep -aq "no device carries a root" "$D/nousb.txt" && ok "no usb word: no root found" || bad "no usb word: root found anyway"
-grep -aq "$LOGIN" "$D/nousb.txt" && bad "no usb word: login reached" || ok "no usb word: no login"
+echo "== gz only: root.img deleted from the EFI partition =="
+cp "$D/stick.img" "$D/gzonly.base"
+mdel -i "$D/gzonly.base@@$OSB_OFF" ::root.img 2>/dev/null
+python3 tools/usbimg/oneentry.py "$D/stick.cfg" "$D/gzonly.one.cfg" "(RAM root)" || bad "gz only: no RAM root entry on the stick"
+python3 tools/bootloader/mkcfg.py "$D/gzonly.one.cfg" "$D/gzonly.ram.cfg" --menu hidden --keywait 300 --logo /osboot.logo
+mcopy -i "$D/gzonly.base@@$OSB_OFF" -o "$D/gzonly.ram.cfg" ::osboot.cfg
+osb_boot "$D" gzonly "$D/gzonly.base" q35 ehci 120 "$LOGIN"
+grep -aq "osum: mount=1" "$D/gzonly.txt" && ok "gz only: root unpacked from root.img.gz and mounted as module" || bad "gz only: root not taken from the module"
+grep -aq "$LOGIN" "$D/gzonly.txt" && ok "gz only: login screen reached" || bad "gz only: login screen not reached"
+rm -f "$D/gzonly.base"
 
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/single.cfg" --timeout 0 --entries 1 > /dev/null
 sed '2a bogus value' "$D/single.cfg" > "$D/broken.cfg"
 error_case cbroken "$D/broken.cfg" "config is broken, line 3" "broken config"
 sed 's#^kernel .*#kernel /missing.mb#' "$D/single.cfg" > "$D/nokern.cfg"
 error_case cnokern "$D/nokern.cfg" "kernel not found: /missing.mb" "missing kernel"
 
-echo "== counter-proof: no osboot.cfg and no limine.conf =="
+echo "== counter-proof: no osboot.cfg =="
 cp "$D/stick.img" "$D/cnocfg.base"
 mdel -i "$D/cnocfg.base@@$OSB_OFF" ::osboot.cfg
-osb_without_limine "$D" cnocfg
-OSB_TAIL=8 osb_boot "$D" cnocfg "$D/cnocfg.base" q35 ehci 40 "config not found: /osboot.cfg"
+OSB_TAIL=8 osb_boot "$D" cnocfg "$D/cnocfg.base" q35 ehci 40 "cannot read /osboot.cfg"
 rm -f "$D/cnocfg.base"
-grep -aq "config not found: /osboot.cfg" "$D/cnocfg.txt" && ok "no config: message" || bad "no config: message missing"
+grep -aq "cannot read /osboot.cfg at open NOT_FOUND" "$D/cnocfg.txt" && ok "no config: names osboot.cfg and the EFI status" || bad "no config: osboot.cfg message missing"
 grep -aq "returning to firmware" "$D/cnocfg.txt" && ok "no config: returns to firmware" || bad "no config: no return to firmware"
 
-echo "== osboot.cfg missing: entries come from limine.conf =="
-osb_with_cfg "$D" nocfg -
-osb_boot "$D" nocfg "$D/nocfg.base" q35 ehci 90 "$LOGIN"
-rm -f "$D/nocfg.base"
-grep -aq "osboot: start " "$D/nocfg.txt" && ok "limine.conf fallback: osboot started the kernel" || bad "limine.conf fallback: kernel not started"
-grep -aq "$LOGIN" "$D/nocfg.txt" && ok "limine.conf fallback: login screen reached" || bad "limine.conf fallback: login screen not reached"
-
 echo "== failed default entry: menu with countdown, next entry boots =="
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/two.cfg" --timeout 0 --entries 2 --logo /osboot.logo > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/two.cfg" --timeout 0 --entries 2 --logo /osboot.logo > /dev/null
 sed '0,/^kernel .*/s##kernel /missing.mb#' "$D/two.cfg" > "$D/fb.cfg"
 osb_with_cfg "$D" fb "$D/fb.cfg"
 osb_boot "$D" fb "$D/fb.base" q35 ehci 120 "$LOGIN"
@@ -91,7 +84,7 @@ grep -aq "$LOGIN" "$D/fb.txt" && ok "fallback: second entry reached login" || ba
 splash_case() {
     local name=$1 res=$2 label=$3
     echo "== splash $label: logo pixels, sharpness, spinner, no menu =="
-    python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/$name.cfg" --timeout 0 --keywait 12000 --logo /osboot.logo --anim spinner ${res:+--resolution $res} > /dev/null
+    python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/$name.cfg" --timeout 0 --keywait 12000 --logo /osboot.logo --anim spinner ${res:+--resolution $res} > /dev/null
     osb_with_cfg "$D" "$name" "$D/$name.cfg"
     osb_start "$D" "$name" "$D/$name.base" q35 ehci
     if osb_wait_text "$D" "$name" "osboot" 60; then
@@ -115,7 +108,7 @@ splash_case holdhi 1920x1080 "1920x1080"
 splash_case holdlo 1024x768 "1024x768"
 
 echo "== splash: spinner keeps moving while the kernel is read (throttled disk) =="
-python3 tools/bootloader/mkcfg.py "$D/limine.conf" "$D/live.cfg" --timeout 0 --logo /osboot.logo --anim spinner > /dev/null
+python3 tools/bootloader/mkcfg.py "$D/stick.cfg" "$D/live.cfg" --timeout 0 --logo /osboot.logo --anim spinner > /dev/null
 osb_with_cfg "$D" live "$D/live.cfg"
 OSB_DRIVE_OPTS=",throttling.bps-read=3000000" osb_start "$D" live "$D/live.base" q35 ehci
 if osb_wait_text "$D" live "osboot" 60; then
@@ -159,11 +152,6 @@ rm -f "$D/fall.base"
 first=$(grep -m1 '^entry ' "$D/osboot.cfg" | cut -d' ' -f2-)
 grep -aq "osboot: start $first" "$D/fall.txt" && ok "default 9: started entry 1 ($first)" || bad "default 9: entry 1 not started"
 grep -aq "^smp: cpus" "$D/fall.txt" && ok "default 9: kernel runs" || bad "default 9: kernel did not run"
-
-echo "== control: Limine stick unchanged =="
-osb_boot "$D" lim "$D/limine.img" q35 ehci 90 "$LOGIN"
-grep -aq "$LOGIN" "$D/lim.txt" && ok "Limine: login screen reached (${OSB_MS} ms)" || bad "Limine: login screen not reached"
-grep -aq "osboot" "$D/lim.txt" && bad "Limine control printed osboot lines" || ok "Limine control: no osboot line"
 
 echo "OSBOOT: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -21,9 +21,10 @@ KERNEL_RE="Osum|osum"
 
 mkdir -p "$D/efi"
 bash tools/bootreg/build.sh "$D/efi" proof win "$MARK_WIN" fail || exit 1
-mcopy -i "$STICK_IMG@@$OFF" ::EFI/BOOT/BOOTX64.EFI "$D/limine.efi" || exit 1
+mcopy -i "$STICK_IMG@@$OFF" ::EFI/BOOT/BOOTX64.EFI "$D/osboot.efi" || exit 1
+mcopy -i "$STICK_IMG@@$OFF" ::EFI/BOOT/bootreg.efi "$D/stick-bootreg.efi" || exit 1
+mcopy -i "$STICK_IMG@@$OFF" ::EFI/BOOT/bootreg.cfg "$D/stick-bootreg.cfg" || exit 1
 mcopy -i "$STICK_IMG@@$OFF" ::osum.mb "$D/osum.mb" || exit 1
-mcopy -i "$STICK_IMG@@$OFF" ::limine.conf "$D/stick.conf" || exit 1
 
 blank() { dd if=/dev/null of="$1" bs=1M seek="$2" 2> /dev/null; }
 
@@ -36,22 +37,21 @@ mkdisk() {
     mkfs.fat -F 32 -s 1 "$esp" > /dev/null || return 1
     mmd -i "$esp" ::EFI ::EFI/Microsoft ::EFI/Microsoft/Boot "::EFI/$dir" || return 1
     mcopy -i "$esp" "$D/efi/win.efi" ::EFI/Microsoft/Boot/bootmgfw.efi || return 1
-    mcopy -i "$esp" "$D/limine.efi" "::EFI/$dir/BOOTX64.EFI" || return 1
-    mcopy -i "$esp" "$D/osum.mb" "::EFI/$dir/osum.mb" || return 1
-    printf 'timeout: 1\ndefault_entry: 1\n\n/%s\n    protocol: multiboot1\n    path: boot():/EFI/%s/osum.mb\n    cmdline: osum vfs nosched noproc nofs\n' \
-        "$NAME" "$dir" > "$D/disk.conf"
-    mcopy -i "$esp" "$D/disk.conf" ::limine.conf || return 1
+    mcopy -i "$esp" "$D/osboot.efi" "::EFI/$dir/BOOTX64.EFI" || return 1
+    mcopy -i "$esp" "$D/osum.mb" ::osum.mb || return 1
+    printf 'timeout 0\ndefault 1\n\nentry %s\nkernel /osum.mb\ncmdline osum vfs nosched noproc nofs\n' "$NAME" > "$D/disk.cfg"
+    mcopy -i "$esp" "$D/disk.cfg" ::osboot.cfg || return 1
     dd if="$esp" of="$out" bs=512 seek=2048 conv=notrunc 2> /dev/null || return 1
     rm -f "$esp"
 }
 
 mkstick() {
     local out=$1
-    cp "$STICK_IMG" "$out"
-    awk -v want="/Register" 'BEGIN{p=0} /^\/[^\/]/{p=(index($0,want)==1)} p{print}' "$D/stick.conf" > "$D/reg_entry.txt"
-    [ -s "$D/reg_entry.txt" ] || return 1
-    { printf 'timeout: 1\ndefault_entry: 1\n\n'; cat "$D/reg_entry.txt"; } > "$D/stick_test.conf"
-    mcopy -i "$out@@$OFF" -o "$D/stick_test.conf" ::limine.conf
+    blank "$out" 16
+    mkfs.fat -F 16 "$out" > /dev/null || return 1
+    mmd -i "$out" ::EFI ::EFI/BOOT || return 1
+    mcopy -i "$out" "$D/stick-bootreg.efi" ::EFI/BOOT/BOOTX64.EFI || return 1
+    mcopy -i "$out" "$D/stick-bootreg.cfg" ::EFI/BOOT/bootreg.cfg
 }
 
 qrun() {
@@ -76,8 +76,9 @@ qrun() {
 }
 clean() { tr -d '\r' < "$D/$1.txt" | sed 's/\x1b\[[0-9;=?]*[A-Za-z]//g'; }
 
-mkstick "$D/stick.img" || { echo "BOOTREGSTICK: stick has no Register entry"; exit 1; }
-ok "stick limine.conf carries the Register entry"
+grep -qx "slug=$SLUG" "$D/stick-bootreg.cfg" || { echo "BOOTREGSTICK: stick bootreg.cfg lacks slug=$SLUG"; exit 1; }
+ok "stick ships bootreg.efi with slug=$SLUG"
+mkstick "$D/stick.img" || { echo "BOOTREGSTICK: stick image build failed"; exit 1; }
 
 for DIR in "$SLUG" "$LEGACY"; do
     echo "== loader dir \\EFI\\$DIR"
@@ -89,9 +90,9 @@ for DIR in "$SLUG" "$LEGACY"; do
     qrun R "$D/v.fd" "$REG_RE" 120 "$D/disk.img" "$D/stick.img"
     clean R | grep -a "bootreg: " | head -3
     clean R | grep -aq "bootreg: registered Boot[0-9A-F]\{4\} $NAME -> .*\\\\EFI\\\\$DIR\\\\BOOTX64.EFI verified" \
-        && ok "$DIR: Limine menu entry chainloaded bootreg, registered and verified" || bad "$DIR: not registered: $(clean R | tail -c 300 | tr '\n' ' ')"
+        && ok "$DIR: stick bootreg.efi registered and verified" || bad "$DIR: not registered: $(clean R | tail -c 300 | tr '\n' ' ')"
     qrun B "$D/v.fd" "$KERNEL_RE" 120 "$D/disk.img"
-    grep -aqE "$KERNEL_RE" "$D/B.txt" && ok "$DIR: stick removed, firmware boots Limine+kernel from the NVRAM entry" || bad "$DIR: nothing booted without stick: $(clean B | tail -c 200 | tr '\n' ' ')"
+    grep -aqE "$KERNEL_RE" "$D/B.txt" && ok "$DIR: stick removed, firmware boots osboot+kernel from the NVRAM entry" || bad "$DIR: nothing booted without stick: $(clean B | tail -c 200 | tr '\n' ' ')"
     grep -aq "$MARK_WIN" "$D/B.txt" && bad "$DIR: Windows proof started instead" || ok "$DIR: Windows proof not started"
     [ "$(mcopy -i "$D/disk.img@@$OFF" ::EFI/Microsoft/Boot/bootmgfw.efi - | sha256sum)" = "$SHA_WIN" ] && ok "$DIR: Windows boot manager file unchanged" || bad "$DIR: Windows file changed"
 done

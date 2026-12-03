@@ -48,6 +48,7 @@ struct lkpi_wifi_hw {
 		struct ieee80211_channel *channels[LKPI_SCAN_CHANNELS];
 	} scan;
 	struct sk_buff_head txq_queue[IEEE80211_NUM_TIDS + 1];
+	u8 txq_cursor[IEEE80211_NUM_ACS];
 	struct ieee80211_key_conf pairwise;
 	struct ieee80211_key_conf group;
 };

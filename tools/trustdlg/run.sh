@@ -157,6 +157,9 @@ if waitn 60 3; then
 fi
 if waitn 60 4; then
     sleep 1.5; shot "$TMPD/8-remote-up.ppm"
+    L4=$(tr -cd '\11\12\15\40-\176' < "$TMPD/ser.txt" | grep -a 'wm: trusted dialog layout' | tail -1)
+    python3 -I tools/trustdlg/hoverpos.py "$L4" yes > "$TMPD/mm.txt"
+    python3 tools/wm/monitor.py "$SOCK" "$TMPD/mm.txt" > /dev/null 2>&1; sleep 1; shot "$TMPD/8h-hover.ppm"
     key n
 fi
 waitfor "==FERTIG==" 60 || echo "        no FERTIG before the time limit"
@@ -179,6 +182,13 @@ if [ -z "$L" ]; then bad "no layout line"; else
   [ "$(( ${DX:-0} * 2 + ${DW:-0} ))" -le $(( ${DX:-0} * 2 + ${DW:-0} + 2 )) ] && [ "${HH:-0}" -ge $(( 330 * ${K:-1} )) ] && [ "${HH:-0}" -le $(( 470 * ${K:-1} )) ] && ok "dialog height $HH px is Win11-like (330-470 x scale)" || bad "dialog height $HH"
   python3 -I tools/trustdlg/pixels.py "$TMPD" "${MODE:-dark}" "$L" > "$TMPD/pix.txt" 2>&1; sed 's/^/        /' "$TMPD/pix.txt"
   grep -q '^PIXELS-OK' "$TMPD/pix.txt" && ok "pixels: Win11 surfaces, buttons, ring, dimmed desktop (${MODE:-dark}, scale $SCALE)" || bad "pixel checks"
+fi
+if [ -s "$TMPD/8h-hover.ppm" ]; then
+  L4=$(grep -a 'wm: trusted dialog layout' "$G" | tail -1)
+  python3 -I tools/trustdlg/hoverpix.py "$TMPD" "$L4" > "$TMPD/hover.txt" 2>&1; sed 's/^/        /' "$TMPD/hover.txt"
+  grep -q '^HOVER-OK' "$TMPD/hover.txt" && ok "pixels: hovered Yes differs from normal Yes" || bad "hovered Yes looks like the normal Yes"
+else
+  bad "no photo 8h-hover"
 fi
 part "$G" T1 T2 > "$TMPD/p1.txt"; part "$G" T2 TEND > "$TMPD/p2.txt"; part "$G" T4 T4MID > "$TMPD/p4a.txt"; part "$G" T4MID T4END > "$TMPD/p4b.txt"
 part "$G" TEND T3END > "$TMPD/p3.txt"
