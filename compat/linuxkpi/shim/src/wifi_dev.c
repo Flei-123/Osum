@@ -180,6 +180,17 @@ void lkpi_firmware_clear(void)
 	fw_count = 0;
 }
 
+static const char *firmware_basename(const char *name)
+{
+	const char *slash = name;
+
+	for (; *name; name++) {
+		if (*name == '/')
+			slash = name + 1;
+	}
+	return slash;
+}
+
 int firmware_request_nowarn(const struct firmware **fw, const char *name, struct device *dev)
 {
 	struct firmware *found;
@@ -187,6 +198,7 @@ int firmware_request_nowarn(const struct firmware **fw, const char *name, struct
 
 	(void)dev;
 	*fw = NULL;
+	name = firmware_basename(name);
 	for (i = 0; i < fw_count; i++) {
 		if (strcmp(fw_registry[i].name, name))
 			continue;

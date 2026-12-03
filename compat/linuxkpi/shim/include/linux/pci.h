@@ -88,6 +88,11 @@ struct pci_driver {
 #define pci_resource_len(dev, bar) \
 	((dev)->resource[(bar)].flags ? \
 	 (dev)->resource[(bar)].end - (dev)->resource[(bar)].start + 1 : 0)
+#define module_pci_driver(drv) \
+	int drv##_init(void) { return pci_register_driver(&drv); } \
+	void drv##_exit(void) { pci_unregister_driver(&drv); } \
+	module_init(drv##_init); \
+	module_exit(drv##_exit)
 #define pci_register_driver(driver) __pci_register_driver((driver), THIS_MODULE, #driver)
 
 int __pci_register_driver(struct pci_driver *driver, struct module *owner, const char *name);
