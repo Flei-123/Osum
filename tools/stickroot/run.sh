@@ -74,7 +74,9 @@ case6() {
     saw 'boot partition not found after' && ok "search gave up after the wait" || bad "no give-up line"
     mon "screendump $D/fail.ppm"; sleep 2
     python3 -I -c "from PIL import Image; Image.open('$D/fail.ppm').resize((1600,1200)).save('$D/fail.png')" 2>/dev/null
-    if tesseract "$D/fail.png" - 2>/dev/null | grep -qi "No system found"; then ok "screen says: No system found"; else bad "no message on the screen"; fi
+    local ocr; ocr=$(tesseract "$D/fail.png" - 2>/dev/null)
+    if grep -qi "No system found" <<<"$ocr"; then ok "screen says: No system found"; else bad "no message on the screen"; fi
+    if grep -qi "vt-d translation" <<<"$ocr"; then ok "screen shows the USB/VT-d diagnosis"; else bad "no USB diagnosis on the screen"; fi
     stop case6
 }
 
