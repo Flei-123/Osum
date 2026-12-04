@@ -37,7 +37,11 @@ run_case() { # run_case <tag> <image> <plug yes|no>
     local pid=$!
     python3 -I "$HERE/drive.py" "$D/mon.sock" "$D/qmp.sock" "$D/serial.txt" "$plug" >"$D/py.txt" 2>&1 || true
     kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
-    [ -n "${KEEP:-}" ] && mkdir -p "$KEEP" && cp -f "$D/serial.txt" "$KEEP/$tag.serial.txt" 2>/dev/null; cp -f "$D/py.txt" "$KEEP/$tag.py.txt" 2>/dev/null
+    if [ -n "${KEEP:-}" ]; then
+        mkdir -p "$KEEP"
+        cp -f "$D/serial.txt" "$KEEP/$tag.serial.txt" 2>/dev/null
+        cp -f "$D/py.txt" "$KEEP/$tag.py.txt" 2>/dev/null
+    fi
     return 0
 }
 
