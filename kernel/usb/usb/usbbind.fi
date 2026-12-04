@@ -70,6 +70,15 @@ const S_TAG: u64 = 0x40
 const S_FAILS: u64 = 0x80
 
 const S_LASTDATA: u64 = 0xA0
+const STEP_CBW: u64 = 1
+const STEP_DATA: u64 = 2
+const STEP_CSW: u64 = 3
+const STEP_CSW_BAD: u64 = 4
+const STEP_PHASE_ERROR: u64 = 5
+const STEP_STATUS: u64 = 6
+
+static mut last_step: u64 = 0
+static mut last_code: u64 = 0
 
 // RUNDE BLECHEINGABE.
 const S_FUNDN: u64 = 0xF8 // Eintraege in der Fundliste
@@ -967,6 +976,23 @@ fn bot_unplugged(state: u64, d: u64) -> bool {
     return true
 }
 
+fn note_step(step: u64, result: i64) {
+    last_step = step
+    if result < 0 {
+        last_code = (0 - result) as u64
+    } else {
+        last_code = result as u64
+    }
+}
+
+fn last_failed_step() -> u64 {
+    return last_step
+}
+
+fn last_failed_code() -> u64 {
+    return last_code
+}
+
 fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
     dir_in: bool) -> bool {
     if bot_unplugged(state, d) {
@@ -989,7 +1015,9 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
     regio.write8_at(cbw, 13, 0)
     regio.write8_at(cbw, 14, cdb_len)
     usbdev.s(state, usbbase.S_MSCIO, usbdev.g(state, usbbase.S_MSCIO) + 1)
-    if xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_OUTDCI), cbw, 31) != 31 {
+    let sent: i64 = xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_OUTDCI), cbw, 31)
+    if sent != 31 {
+        note_step(STEP_CBW, sent)
         usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
         return false
     }
@@ -1005,6 +1033,7 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
             usbdev.s(state, S_LASTDATA, 0)
         }
         if n < 0 {
+            note_step(STEP_DATA, n)
             if bot_unplugged(state, d) {
                 return false
             }
@@ -1012,12 +1041,15 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
         }
     }
     regio.zero64(csw, 16)
-    if xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_INDCI), csw, 13) != 13 {
+    let got: i64 = xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_INDCI), csw, 13)
+    if got != 13 {
         if bot_unplugged(state, d) {
             return false
         }
         unstall(state, d, usbdev.dg(state, d, usbbase.D_INDCI))
-        if xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_INDCI), csw, 13) != 13 {
+        let again: i64 = xhci.bulk(state, slot, usbdev.dg(state, d, usbbase.D_INDCI), csw, 13)
+        if again != 13 {
+            note_step(STEP_CSW, again)
             usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
             return false
         }
@@ -1025,17 +1057,20 @@ fn bot(state: u64, d: u64, cdb_len: u64, data: u64, dlen: u64,
     if usbdev.b8(csw, 0) != (CSW_SIG & 0xFF) || usbdev.b8(csw, 1) != ((CSW_SIG >> 8) & 0xFF)
         || usbdev.b8(csw, 2) != ((CSW_SIG >> 16) & 0xFF) || usbdev.b8(csw, 3) != ((CSW_SIG >> 24) & 0xFF)
         || (usbdev.b8(csw, 4) | (usbdev.b8(csw, 5) << 8) | (usbdev.b8(csw, 6) << 16) | (usbdev.b8(csw, 7) << 24)) != tag {
+        note_step(STEP_CSW_BAD, 0)
         usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
         reset_recovery(state, d)
         return false
     }
     let status: u64 = usbdev.b8(csw, 12)
     if status == 2 {
+        note_step(STEP_PHASE_ERROR, 0)
         usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
         reset_recovery(state, d)
         return false
     }
     if status != 0 {
+        note_step(STEP_STATUS, status as i64)
         usbdev.s(state, usbbase.S_MSCERR, usbdev.g(state, usbbase.S_MSCERR) + 1)
         return false
     }

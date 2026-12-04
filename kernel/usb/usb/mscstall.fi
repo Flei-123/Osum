@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import sched.time
+import diag.devwait
+
+export {
+    note_ok, note_fail, blocked, dead, run_limit, limit, set_run_limit, drops, fails, ios, set_hook,
+    STALL_MS, PROBE_MS
+}
+
+const STALL_MS: u64 = 6000
+const PROBE_MS: u64 = 2000
+const NS_PER_MS: u64 = 1000000
+
+static mut fail_since_ms: u64 = 0
+static mut last_probe_ms: u64 = 0
+static mut is_dead: u64 = 0
+static mut limit_sectors: u64 = 0
+static mut limit_drops: u64 = 0
+static mut fail_total: u64 = 0
+static mut io_total: u64 = 0
+static mut hook: u64 = 0
+
+fn now_ms(state: u64) -> u64 {
+    return time.mono_ns(state) / NS_PER_MS + 1
+}
+
+fn set_hook(handler: u64) {
+    hook = handler
+}
+
+fn run_limit(top: u64) -> u64 {
+    if limit_sectors == 0 {
+        limit_sectors = top
+    }
+    return limit_sectors
+}
+
+fn limit() -> u64 {
+    return limit_sectors
+}
+
+fn set_run_limit(state: u64, sectors: u64) {
+    var s_lim: [u8; 27] = "mscrun: run limit sectors=\0"
+    if sectors >= limit_sectors && limit_sectors != 0 {
+        return
+    }
+    limit_sectors = sectors
+    limit_drops = limit_drops + 1
+    serial.puts((&s_lim[0]) as u64)
+    serial.dec(sectors)
+    serial.nl()
+}
+
+fn drops() -> u64 {
+    return limit_drops
+}
+
+fn fails() -> u64 {
+    return fail_total
+}
+
+fn ios() -> u64 {
+    return io_total
+}
+
+fn dead() -> bool {
+    return is_dead != 0
+}
+
+fn note_ok() {
+    io_total = io_total + 1
+    fail_since_ms = 0
+    is_dead = 0
+}
+
+fn declare_dead(state: u64) {
+    var s_dead: [u8; 36] = "mscrun: stick stalled, failing fast\0"
+    if is_dead != 0 {
+        return
+    }
+    is_dead = 1
+    last_probe_ms = now_ms(state)
+    serial.puts((&s_dead[0]) as u64)
+    serial.nl()
+    if hook != 0 {
+        let call: fn(u64) -> u64 = hook as fn(u64) -> u64
+        let _r: u64 = call(state)
+    }
+}
+
+fn note_fail(state: u64) {
+    fail_total = fail_total + 1
+    let now: u64 = now_ms(state)
+    if fail_since_ms == 0 {
+        fail_since_ms = now
+        return
+    }
+    if now - fail_since_ms >= STALL_MS {
+        declare_dead(state)
+    }
+}
+
+// Once dead, one probe read per PROBE_MS keeps the stick from being cut off for good.
+fn blocked(state: u64) -> bool {
+    if is_dead == 0 {
+        return false
+    }
+    devwait.touch()
+    let now: u64 = now_ms(state)
+    if now - last_probe_ms < PROBE_MS {
+        return true
+    }
+    last_probe_ms = now
+    return false
+}

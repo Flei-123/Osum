@@ -1,0 +1,8 @@
+# kernel/usb/usb
+
+xHCI device layer: device table (`usbbase`, `usbdev`), enumeration and class binding (`usbbind`), hot-plug (`usbhot`, `usbgone`, `usbwatch`, `usblink`), and the mass-storage read path.
+
+- `mscrun.fi`: multi-sector stick reads through a bounce buffer. Run length steps 64 -> 16 -> 1 sectors when a command fails or is slow (sticky); boot word `nomscrun` pins one command per sector.
+- `mscstall.fi`: stall tracking. A read failure streak longer than `STALL_MS` declares the stick stalled: reads fail fast (one probe per `PROBE_MS`) and the bound hook draws the notice screen (`block/rootnote.stall_notice`).
+- `usbbind.bot` records the last failed BOT step and code (`last_failed_step`, `last_failed_code`), shown on the notice screen by `block/rootdiag`.
+- Called from `kernel/usb/usb.fi`; gates `usbmscperf`, `mscstall`, `usbfull`.
