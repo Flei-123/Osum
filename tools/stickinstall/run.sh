@@ -8,11 +8,12 @@
 #   3 modfs entry whole disk                4 modfs entry, reinstall on the Osum partition
 #   6 modfs entry, the stick is unplugged before the installer starts (Dell: boot stick unreadable): must still install
 #   7 counter-proof of 6: STICK_BEFORE_IMG (no kernel copy in the root) fails with reason 9
+#   9 whole-disk install, boot it, then a second install over the finished installation (reuse), boot again
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
-CASES=${CASES:-1 2 3 4 6 7 8}
+CASES=${CASES:-1 2 3 4 6 7 8 9}
 STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
 STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
 UNPLUG=
@@ -27,15 +28,7 @@ OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 ESP_OFFSET=1048576
 INSTALLER_WORDS="osum vfs gfx wm wig wmhold wmdauer wighalt=3000 usb hidgen nosched noproc nofs lang=de uiscale=1"
 for tool in qemu-system-x86_64 sgdisk mcopy python3; do
-    command -v "$tool" > /dev/null 2>&1 || { if use_case 6; then
-    echo "== 6. modfs entry, stick unplugged before the installer starts =="
-    UNPLUG=1 install_case unplug-whole "$STICK_IMG" modfs whole
-fi
-if use_case 7 && [ -n "$STICK_BEFORE_IMG" ]; then
-    echo "== 7. counter-proof: no kernel copy in the root, stick unplugged =="
-    UNPLUG=1 install_case old-unplug "$STICK_BEFORE_IMG" modfs whole
-fi
-echo "STICKINSTALL: skipped, $tool missing"; exit 0; }
+    command -v "$tool" > /dev/null 2>&1 || { echo "STICKINSTALL: skipped, $tool missing"; exit 0; }
 done
 pass=0; fail=0
 ok()  { echo "  OK    $1"; pass=$((pass+1)); }
@@ -64,10 +57,10 @@ wait_ser() { # pattern seconds
     return 1
 }
 
-make_stick() { # source out entry(default|modfs) way(whole|reuse)
+make_stick() { # source out entry(default|modfs) way(whole|reuse|again)
     cp --reflink=auto "$1" "$2"
     local words=$INSTALLER_WORDS app="wigapp=/bin/su,$GUI_USER,-c,/bin/installer"
-    [ "$4" = reuse ] && app="$app,reuse"
+    case "$4" in reuse|again) app="$app,reuse";; esac
     [ "$3" = modfs ] && words="modfs $words"
     for f in osboot.cfg; do
         mcopy -i "$2@@$ESP_OFFSET" "::/$f" "$D/cfg"
@@ -77,6 +70,10 @@ make_stick() { # source out entry(default|modfs) way(whole|reuse)
 }
 
 make_target() { # out way
+    if [ "$2" = again ]; then
+        cp --reflink=auto "$D/finished.img" "$1"
+        return
+    fi
     cp --reflink=auto "$STICK_IMG" "$1"
     sgdisk -G -u 1:R -u 2:R "$1" > /dev/null 2>&1
     MTOOLS_SKIP_CHECK=1 mdel -i "$1@@$ESP_OFFSET" ::/osum.mb
@@ -113,7 +110,7 @@ drive_installer() { # way
     click "$(rect_center 4 5)"; typed "$GUI_PW"
     case "$(last)" in *"go=1") ok "account typed, install button on";; *) bad "account state: '$(last)'";; esac
     click "$(rect_center 2 last)"
-    if [ "$1" = reuse ]; then
+    if [ "$1" = reuse ] || [ "$1" = again ]; then
         wait_ser 'installer: ask=4' 60 && keys ret
     else
         wait_ser 'installer: ask=1' 60 && keys ret
@@ -160,6 +157,7 @@ install_case() { # name stick entry way decoy(yes|no)
     mcopy -i "$D/target.img@@$ESP_OFFSET" ::osboot.cfg "$D/target.cfg" 2>/dev/null
     grep -q '^lang [a-z][a-z]\r\?$' "$D/target.cfg" && ok "$name: installed osboot.cfg carries the boot menu language" || bad "$name: no lang line in the installed osboot.cfg"
     boot_disk "$name"
+    [ "$way" = whole ] && cp --reflink=auto "$D/target.img" "$D/finished.img"
 }
 
 head -c $((64 * 1024 * 1024)) /dev/zero > "$D/decoy.img"
@@ -168,6 +166,11 @@ use_case 1 && { echo "== 1. default entry (RAM copy module, no modfs): whole dis
 use_case 2 && { echo "== 2. default entry: reinstall on the Osum partition =="; install_case default-reuse "$STICK_IMG" default reuse; }
 use_case 3 && { echo "== 3. modfs entry: whole disk =="; install_case modfs-whole "$STICK_IMG" modfs whole; }
 use_case 4 && { echo "== 4. modfs entry: reinstall on the Osum partition =="; install_case modfs-reuse "$STICK_IMG" modfs reuse; }
+if use_case 9; then
+    echo "== 9. second install over a finished, booted installation =="
+    install_case first-whole "$STICK_IMG" default whole
+    install_case second-again "$STICK_IMG" default again
+fi
 if use_case 6; then
     echo "== 6. modfs entry, stick unplugged before the installer starts =="
     UNPLUG=1 install_case unplug-whole "$STICK_IMG" modfs whole
