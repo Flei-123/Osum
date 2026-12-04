@@ -11,8 +11,8 @@ with the standard ioctls. No second DRM implementation.
 | Shim to kernel seam | `compat/linuxkpi/shim/include/osum/osum_if.h`: `k_abi k_puts k_pcicfg_read k_pcicfg_write k_pcibar k_ioremap k_frames k_frames_free` | NO display/KMS export: the picture is painted by the shim itself, the kernel never sees the shim's framebuffer |
 | Build / package / gates | `compat/linuxkpi/{fetch.sh,sources.tsv,build.sh,closure.py,pack.sh,hostbuild.sh,hosttest/,run.sh,gate.sh}`; tiers `native`/`compat` (`docs/DRIVER-TIERS.md`, `tools/tiers/run.sh`) | `run.sh`: QEMU bochs-display, tiers native+compat, screendump pixel-exact, unload/reload, counter-proofs |
 | Display class (output only) | `kernel/gfx/displayclass.fi` `DisplayOps` (ready, present, panic_present, frames, vram, hw_cursor; kinds FB/VGPU/VMSVGA) | used by `gfx.fi`; no modes, no buffers, no clients |
-| Native display drivers | `kernel/gfx/vmode.fi` + `fb/` (bochs VBE / GOP), `kernel/drv/gpu/vgpu.fi` (virtio-gpu 2D), `vmsvga.fi`, `drv/gpu/intel/` (igmode/igflip/igflush, HP HD 620 plane flip) | each talks to `gfx`/`fb` directly; none exposes KMS objects |
-| 3D experiments | `kernel/drv/gpu/vgpu3d*.fi` (virgl capset/context/clear/draw, kernel-internal), `lib/vulkan/*.fi` (Firn software Vulkan on SWR), `tools/gpu3d` | not reachable through any device node |
+| Native display drivers | `kernel/gfx/vmode.fi` + `fb/` (bochs VBE / GOP), `kernel/drv/gpu/vgpu/vgpu.fi` (virtio-gpu 2D), `vmsvga.fi`, `drv/gpu/intel/` (igmode/igflip/igflush, HP HD 620 plane flip) | each talks to `gfx`/`fb` directly; none exposes KMS objects |
+| 3D experiments | `kernel/drv/gpu/vgpu/vgpu3d*.fi` (virgl capset/context/clear/draw, kernel-internal), `lib/vulkan/*.fi` (Firn software Vulkan on SWR), `tools/gpu3d` | not reachable through any device node |
 | Userspace uAPI | none: no `/dev/dri`, no DRM ioctls, no GEM handles, no PRIME, no syncobj (t_procfs reports `path_dev_dri` GAP) | to build (section 3) |
 
 ## 2. Kernel seams found (where the new layer plugs in)

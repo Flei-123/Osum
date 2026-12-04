@@ -1,6 +1,6 @@
 # VMSVGA (VMware SVGA II) -- research note + integration map for the OrientOS driver
 
-Status 16.10.2026: research done, driver `kernel/drv/gpu/vmsvga.fi` NOT written yet.
+Status 16.10.2026: research done, driver `kernel/drv/gpu/vmsvga/vmsvga.fi` NOT written yet.
 Goal: VirtualBox 7 with graphics controller "VMSVGA" (PCI 15ad:0405) and NO guest additions:
 free resolution, update rectangles instead of full refresh, hardware cursor. VBoxVGA = Bochs VBE
 (`kernel/gfx/vmode.fi`) stays the fallback.
@@ -102,7 +102,7 @@ Everything marked [VBOX?] is from memory of the VirtualBox device and MUST be ch
   behind the same functions.
 - Mode switch: `vmode.fi` `switch_to` is Bochs-only (`vbe_set`, `S_LFB`); give it a backend switch to `vmsvga.set_mode`.
   Branch `staff/orientos-vmode-shadow` (shadow reallocated on bigger mode) must stay compatible.
-- Build: `kernel/gfx/gfx.fi` + `gfx-aus.fi` (`--gui off` stub) import the driver like `drv.gpu.vgpu`.
+- Build: `kernel/gfx/gfx.fi` + `gfx-aus.fi` (`--gui off` stub) import the driver like `drv.gpu.vgpu.vgpu`.
 
 ## 8. Gate plan (`tools/vmsvga/run.sh`, patterns: tools/vgpuheads, tools/vgpuext, tools/vboxlag)
 1. Detection line `vmsvga: bdf=.. id=0x90000002 caps=.. fifo=.. vram=..` in `-vga vmware` / `-device vmware-svga`.

@@ -213,7 +213,7 @@ for pair in e1000:e1000 e1000e:e1000 virtio-net-pci:virtio-net pcnet:pcnet; do
     num "$kname noclass: replies without a table" "$got" eq 0
 done
 echo "== 5. counter-proof: usbnet_class without link_up reports a down link =="
-MUT=kernel/drv/net/usbnet_class.fi
+MUT=kernel/drv/net/usbnet/usbnet_class.fi
 cp "$MUT" "$D/usbnet_class.orig"
 trap 'cp "$D/usbnet_class.orig" "$MUT"; cleanup' EXIT
 sed -i '/o.link_up = usbnet.up_on/d' "$MUT"

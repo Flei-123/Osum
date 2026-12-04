@@ -221,7 +221,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
 | O4 | WLAN | **fehlt (Treiber)** — Protokollstapel (WPA, CCMP, Beacon) gegen simuliertes Gerät gemessen; kein Funkchip-Treiber; hängt an der Frage nach dem Chip | `lib/wlan/*`, `docs/WLAN-TREIBER.md`, r21/r118 | L je Chip | **Blocker für Laptop** |
 | O5 | Bluetooth | **fehlt** (grep `bluetooth|btusb` → nur Erwähnungen in `netdev.fi`/`s3dev.fi`) | r6 | L | Schön zu haben |
 | O6 | USB-Klassen | **teilweise**: xHCI + EHCI, Hub, Tastatur/Maus/HID, Massenspeicher; **fehlt:** UVC-Kamera (r7), USB-Audio, CDC/ECM/RNDIS (USB-Ethernet/Tethering), Drucker-Klasse (nur IPP über Netz). EHCI-Maus ohne xHCI: nein (r168) | `usb/usb.fi` (`DRV_KBD/MOUSE/MSC/HIDGEN/HUB`), `ehci.fi` | M je Klasse | Blocker nur Massenspeicher (da); Rest schön |
-| O7 | Audio | **teilweise**: Intel HDA (2602 Z.) + AC97, Mischer, MP3/WAV; **HDMI/DP-Ton: fehlt** ("digitale Knoten übersprungen"); USB-Audio fehlt | `drv/snd/hda.fi`, `docs/AUDIO.md:115,309` | M | Blocker für Ton über HDMI-Monitor (Justins PC hat NVIDIA-HDMI-Ton) |
+| O7 | Audio | **teilweise**: Intel HDA (2602 Z.) + AC97, Mischer, MP3/WAV; **HDMI/DP-Ton: fehlt** ("digitale Knoten übersprungen"); USB-Audio fehlt | `drv/snd/hda/hda.fi`, `docs/AUDIO.md:115,309` | M | Blocker für Ton über HDMI-Monitor (Justins PC hat NVIDIA-HDMI-Ton) |
 | O8 | Drucker | **teilweise**: IPP-Druck (K-008) ohne Treiberwelt; keine Oberfläche in Einstellungen | `drucke.fi`, `DAILY-DRIVER` C3/B9 | M | Schön |
 | O9 | Kamera | **fehlt** (UVC) | r7 | M–L | Schön (Blocker für Videocall) |
 | O10 | Tastatur-Layouts | **teilweise**: **nur `us` und `de`** (`LAYOUTS = 2`); H-001 schnelles Tippen vertauscht Tasten (r157) | `drv/hid/kbd.fi:43,87` | S je Layout | Blocker für Nicht-DE/US-Nutzer |

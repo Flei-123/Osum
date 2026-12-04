@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/drv/net/iwl_fake.fi -- HP-9b QEMU test bed: a FAKE Intel family-8000 CSR window in plain RAM.
+//
+// QEMU has no Intel WLAN device, so the kernel loader glue (iwl.fi `fh8000_stage`) runs the REAL
+// lib/wlan/iwl_fh8000.fi against this model instead of a BAR: the same flow-handler rules as the host
+// model tools/wlan/fh8000.fi (MAC access window for everything above 0x1000 and for PRPH, channel-9
+// register order, DMA from the host bounce window into a fake SRAM, LMPM_CHICK bit 0 must match the
+// extended range of the chunk start). It proves the kernel wiring (bounce frames, bus address, firmware
+// file from the VFS, error lines) -- NOT Intel's silicon (that needs the HP laptop, HP-9c).
+//
+// Layout of the fake window (one DMA region, FAKE_PAGES frames): bytes 0x0000..0x1FFF = register file
+// (u32 each), 0x2000.. = u64 model slots (access flag, PRPH address latches, counters, PRPH table).
+// `ctx` of the Mmio hooks is the base address of the region.
+//
+// Modes: FAKE_NORMAL; FAKE_LOST (the end-of-TFD interrupt never comes: loader must time out);
+// FAKE_BADWIN (the model believes the bounce buffer is somewhere else: every DMA is refused, nothing
+// lands in SRAM -- proves the gate sees misdirected data).
+
+profile kernel
+
+import drv.net.wlan.testbed.iwl_fakefw
+import drv.net.wlan.testbed.iwl_fakecmd
+import drv.net.wlan.testbed.iwl_fakering
+import drv.net.wlan.testbed.iwl_fakeerr
+import drv.net.wlan.testbed.iwl_fakeict
+import drv.net.wlan.testbed.iwl_faketrace
+
+export {
+    FAKE_PAGES, FAKE_NORMAL, FAKE_LOST, FAKE_BADWIN, SRAM_SIZE,
+    fake_init, fake_rd, fake_wr, fake_viol, fake_lost, fake_sum, fake_chick, fake_loadstat,
+    fake_phase, fake_phase_bytes, fake_stops, fake_set_norx, fake_set_silent, fake_set_txlag, fake_set_knobs, fake_phydb_cmds, fake_nvm_reads, fake_init_completes, fake_cmds, fake_rx_pkts, fake_rx_drops, fake_last_cmd, fake_last_uid, fake_set_ap, fake_set_irq_rx, fake_set_compat, fake_set_slow, fake_set_rxonly, fake_set_wake, fake_set_dead, fake_set_expwake, fake_set_rfkill, fake_set_bigcal, fake_phydb_bytes, fake_phydb_bad
+}
+
+const FAKE_PAGES: u64 = 6
+const FAKE_NORMAL: u64 = 0
+const FAKE_LOST: u64 = 1
+const FAKE_BADWIN: u64 = 2
+const SRAM_WIN: u64 = 1048576
+const SRAM_NWIN: u64 = 8
+const SRAM_SIZE: u64 = 8388608   // 8 windows of 1 MiB, bound to address windows (dst >> 20) on first use
+
+const S_ACCESS: u64 = 0x2000
+const S_WADDR: u64 = 0x2008
+const S_RADDR: u64 = 0x2010
+const S_VIOL: u64 = 0x2018
+const S_LOST: u64 = 0x2020
+const S_ARM: u64 = 0x2028
+const S_MODE: u64 = 0x2030
+const S_FLAGS: u64 = 0x2038
+const S_NP: u64 = 0x2040
+const S_BUSBASE: u64 = 0x2048
+const S_BUSSIZE: u64 = 0x2050
+const S_SRAM: u64 = 0x2058
+const S_AARM: u64 = 0x2060      // ALIVE countdown (CSR_INT bit 0 after the CPUs were released)
+const S_PHASE: u64 = 0x2068     // number of ALIVEs so far = index of the image being loaded
+const S_STOPPED: u64 = 0x2070   // a software reset happened since the last ALIVE
+const S_STOPS: u64 = 0x2078
+const S_MRADDR: u64 = 0x2800
+const S_SLOWN: u64 = 0x24B8
+const S_SLOWC: u64 = 0x24C0
+const S_RXONLY: u64 = 0x24C8
+const S_WAKE: u64 = 0x24D0
+const S_RELC: u64 = 0x24D8
+const S_SBC: u64 = 0x24E0
+const S_DEAD: u64 = 0x24E8
+const S_EXPWAKE: u64 = 0x24F8
+const S_RFKILL: u64 = 0x2500
+const GP_RFKILL_FREE: u64 = 0x08000000
+const CSR_DRAM_INT_TBL: u64 = 0x0A0
+const PRPH_RELEASE: u64 = 0x300C
+const PRPH_SB_CPU1: u64 = 0x1E30
+const PRPH_SB_CPU2: u64 = 0x1E34
+const PRPH_SCD_SRAM_BASE: u64 = 0x02C00
+const RXONLY_READS: u64 = 3
+const SLOW_READS: u64 = 60000
+const S_PHB: u64 = 0x2080       // 4 x u64: octets DMA'd while image `phase` was loading
+const S_PKEY: u64 = 0x2900      // NPRPH x u64
+const S_PVAL: u64 = 0x2D00      // NPRPH x u64
+const S_WKEY: u64 = 0x3100      // 8 x u64: window key + 1 (0 = unused)
+const NPRPH: u64 = 128
+
+const F_SRAM: u64 = 1
+const F_C0: u64 = 2
+const F_C1: u64 = 4
+const F_BS: u64 = 8
+
+fn g(ctx: u64, o: u64) -> u64 {
+    let q: *mut u64 = (ctx + o) as *mut u64
+    return *q
+}
+
+fn s(ctx: u64, o: u64, v: u64) {
+    let q: *mut u64 = (ctx + o) as *mut u64
+    *q = v
+}
+
+fn r32(ctx: u64, off: u64) -> u64 {
+    let q: *mut u32 = (ctx + off) as *mut u32
+    let v: u32 = *q
+    return v as u64
+}
+
+fn w32(ctx: u64, off: u64, v: u64) {
+    let q: *mut u32 = (ctx + off) as *mut u32
+    *q = (v & 0xFFFFFFFF) as u32
+}
+
+// `region` = FAKE_PAGES zeroed frames, `sram` = SRAM_SIZE zeroed octets, the bounce window the model accepts
+// DMA from is [bus_base, bus_base + bus_size).
+fn fake_init(region: u64, sram: u64, mode: u64, bus_base: u64, bus_size: u64) {
+    s(region, S_MODE, mode)
+    s(region, S_SRAM, sram)
+    s(region, S_BUSBASE, bus_base)
+    s(region, S_BUSSIZE, bus_size)
+}
+
+fn fake_set_ap(ctx: u64, on: u64) { iwl_fakefw.set_ap(ctx, on) }
+fn fake_set_irq_rx(ctx: u64, on: u64) { iwl_fakefw.set_irq_rx(ctx, on) }
+fn fake_set_compat(ctx: u64, on: u64) { iwl_fakefw.set_compat(ctx, on) }
+fn fake_set_norx(ctx: u64, on: u64) { iwl_fakefw.set_norx(ctx, on) }
+fn fake_set_silent(ctx: u64, on: u64) { iwl_fakefw.set_silent(ctx, on) }
+fn fake_set_txlag(ctx: u64, on: u64) { iwl_fakefw.set_txlag(ctx, on) }
+fn fake_set_slow(ctx: u64, on: u64) {
+    if on != 0 { s(ctx, S_SLOWN, SLOW_READS) } else { s(ctx, S_SLOWN, 0) }
+}
+fn fake_set_rxonly(ctx: u64, on: u64) {
+    s(ctx, S_RXONLY, on)
+    if on != 0 && g(ctx, S_SLOWN) == 0 { s(ctx, S_SLOWN, RXONLY_READS) }
+}
+fn fake_set_wake(ctx: u64, on: u64) { s(ctx, S_WAKE, on) }
+fn fake_set_dead(ctx: u64, on: u64) { s(ctx, S_DEAD, on) }
+fn fake_set_expwake(ctx: u64, on: u64) { s(ctx, S_EXPWAKE, on) }
+fn fake_set_rfkill(ctx: u64, on: u64) { s(ctx, S_RFKILL, on) }
+fn fake_set_bigcal(ctx: u64, on: u64) { iwl_fakefw.set_bigcal(ctx, on) }
+fn fake_set_knobs(ctx: u64, nonvm: u64, noinitc: u64, noalive: u64, badnvm: u64) { iwl_fakefw.set_knobs(ctx, nonvm, noinitc, noalive, badnvm) }
+fn fake_phydb_cmds(ctx: u64) -> u64 { return iwl_fakefw.phydb_cmds(ctx) }
+fn fake_phydb_bytes(ctx: u64) -> u64 { return iwl_fakefw.phydb_bytes(ctx) }
+fn fake_phydb_bad(ctx: u64) -> u64 { return iwl_fakefw.phydb_bad(ctx) }
+fn fake_nvm_reads(ctx: u64) -> u64 { return iwl_fakefw.nvm_reads(ctx) }
+fn fake_init_completes(ctx: u64) -> u64 { return iwl_fakefw.init_completes(ctx) }
+fn fake_cmds(ctx: u64) -> u64 { return iwl_fakefw.cmds(ctx) }
+fn fake_rx_pkts(ctx: u64) -> u64 { return iwl_fakefw.rx_pkts(ctx) }
+fn fake_rx_drops(ctx: u64) -> u64 { return iwl_fakefw.rx_drops(ctx) }
+fn fake_last_cmd(ctx: u64) -> u64 { return iwl_fakefw.last_cmd(ctx) }
+fn fake_last_uid(ctx: u64) -> u64 { return iwl_fakefw.last_uid(ctx) }
+
+fn fake_viol(ctx: u64) -> u64 { return g(ctx, S_VIOL) }
+fn fake_phase(ctx: u64) -> u64 { return g(ctx, S_PHASE) }
+fn fake_stops(ctx: u64) -> u64 { return g(ctx, S_STOPS) }
+fn fake_phase_bytes(ctx: u64, i: u64) -> u64 { return g(ctx, S_PHB + (i & 3) * 8) }
+fn fake_lost(ctx: u64) -> u64 { return g(ctx, S_LOST) }
+
+fn prph_find(ctx: u64, a: u64) -> i64 {
+    let n: u64 = g(ctx, S_NP)
+    var i: u64 = 0
+    while i < n {
+        if g(ctx, S_PKEY + i * 8) == a { return i as i64 }
+        i = i + 1
+    }
+    return -1
+}
+
+fn fake_chick(ctx: u64) -> u64 {
+    let k: i64 = prph_find(ctx, 0x01FF8)
+    if k < 0 { return 0 }
+    return g(ctx, S_PVAL + (k as u64) * 8)
+}
+
+fn fake_loadstat(ctx: u64) -> u64 {
+    return r32(ctx, 0x1AF0)
+}
+
+// number of non-zero SRAM octets (out[0]) and the position-weighted digest (out[1]) -- the same
+// formula as tools/wlan/fh8000_ref.py (sum of byte * (index % 251 + 1), 32 bit).
+fn fake_sum(ctx: u64, out: *mut u64) {
+    let sr: u64 = g(ctx, S_SRAM)
+    var nz: u64 = 0
+    var dig: u64 = 0
+    var w: u64 = 0
+    while w < SRAM_NWIN {
+        let key: u64 = g(ctx, S_WKEY + w * 8)
+        if key != 0 {
+            let wb: u64 = (key - 1) << 20
+            var i: u64 = 0
+            while i < SRAM_WIN {
+                let q: *mut u8 = (sr + w * SRAM_WIN + i) as *mut u8
+                let b: u64 = (*q) as u64
+                if b != 0 {
+                    nz = nz + 1
+                    dig = (dig + b * (((wb + i) % 251) + 1)) & 0xFFFFFFFF
+                }
+                i = i + 1
+            }
+        }
+        w = w + 1
+    }
+    *out = nz
+    let q1: *mut u64 = ((out as u64) + 8) as *mut u64
+    *q1 = dig
+}
+
+// window index of address `a` (allocated on first use), -1 = no free window
+fn win(ctx: u64, a: u64) -> i64 {
+    let key: u64 = (a >> 20) + 1
+    var w: u64 = 0
+    while w < SRAM_NWIN {
+        let k: u64 = g(ctx, S_WKEY + w * 8)
+        if k == key { return w as i64 }
+        if k == 0 {
+            s(ctx, S_WKEY + w * 8, key)
+            return w as i64
+        }
+        w = w + 1
+    }
+    return 0 - 1
+}
+
+fn viol(ctx: u64) {
+    s(ctx, S_VIOL, g(ctx, S_VIOL) + 1)
+}
+
+// the DMA engine: copy cnt octets from the host window to SRAM[dst]
+fn dma_run(ctx: u64) {
+    let fl: u64 = g(ctx, S_FLAGS)
+    if fl != (F_SRAM | F_C0 | F_C1 | F_BS) { viol(ctx) }
+    let c0: u64 = r32(ctx, 0x1948)
+    let c1: u64 = r32(ctx, 0x194C)
+    let dst: u64 = r32(ctx, 0x19C8)
+    let src: u64 = ((c1 >> 28) << 32) | c0
+    let cnt: u64 = c1 & 0x0FFFFFFF
+    let bb: u64 = g(ctx, S_BUSBASE)
+    var good: bool = true
+    if src < bb || src + cnt > bb + g(ctx, S_BUSSIZE) { good = false }
+    if win(ctx, dst) < 0 || win(ctx, dst + cnt - 1) < 0 { good = false }
+    var ext: u64 = 0
+    if dst >= 0x40000 && dst <= 0x57FFF { ext = 1 }
+    if (fake_chick(ctx) & 1) != ext { good = false }
+    if good {
+        let sr: u64 = g(ctx, S_SRAM)
+        var i: u64 = 0
+        while i < cnt {
+            let wi: i64 = win(ctx, dst + i)
+            let d: *mut u8 = (sr + (wi as u64) * SRAM_WIN + ((dst + i) & 0xFFFFF)) as *mut u8
+            let t: *mut u8 = (src + i) as *mut u8
+            *d = *t
+            i = i + 1
+        }
+        let ph: u64 = g(ctx, S_PHASE) & 3
+        s(ctx, S_PHB + ph * 8, g(ctx, S_PHB + ph * 8) + cnt)
+    } else {
+        s(ctx, S_LOST, g(ctx, S_LOST) + cnt)
+        iwl_faketrace.dma_bad(fl, src, dst, cnt, fake_chick(ctx))
+    }
+    if g(ctx, S_MODE) != FAKE_LOST { s(ctx, S_ARM, 3) }
+}
+
+fn fake_wr(ctx: u64, off: u64, v: u64) {
+    if off >= 0x2000 { return }
+    if off >= 0x1000 && g(ctx, S_ACCESS) == 0 { viol(ctx) }
+    if off == 0x008 {
+        w32(ctx, 0x008, r32(ctx, 0x008) & (v ^ 0xFFFFFFFF))
+    } else if off == 0x010 {
+        w32(ctx, 0x010, r32(ctx, 0x010) & (v ^ 0xFFFFFFFF))
+    } else if off == 0x020 {
+        w32(ctx, 0x020, v)
+        if (v & 0x80) != 0 {
+            s(ctx, S_STOPPED, 1)
+            w32(ctx, 0x1AF0, 0)
+            s(ctx, S_STOPS, g(ctx, S_STOPS) + 1)
+            iwl_fakefw.reset(ctx)
+            iwl_fakeict.table_write(ctx, 0)
+            s(ctx, S_RELC, 0)
+            w32(ctx, 0x000, r32(ctx, 0x000) & 0xFFBFFFFF)
+            w32(ctx, 0x088, r32(ctx, 0x088) & 0xFFFFFFDF)
+        }
+    } else if off == 0x024 {
+        w32(ctx, 0x024, v)
+        if (v & 8) != 0 { s(ctx, S_ACCESS, 1) } else { s(ctx, S_ACCESS, 0) }
+    } else if off == 0x460 {
+        w32(ctx, off, v)
+        var sched_ok: bool = false
+        let sk: i64 = prph_find(ctx, 0x02D0C)
+        if sk >= 0 { sched_ok = (g(ctx, S_PVAL + (sk as u64) * 8) & 8) != 0 }
+        var bc_base: u64 = 0
+        let bk: i64 = prph_find(ctx, 0x02C08)
+        if bk >= 0 { bc_base = g(ctx, S_PVAL + (bk as u64) * 8) << 10 }
+        iwl_fakecmd.doorbell(ctx, v, sched_ok, bc_base)
+    } else if off == 0x40C {
+        s(ctx, S_MRADDR, v)
+    } else if off == 0x444 {
+        s(ctx, S_WADDR, v)
+    } else if off == 0x448 {
+        s(ctx, S_RADDR, v)
+    } else if off == 0x44C {
+        if g(ctx, S_ACCESS) == 0 || (g(ctx, S_WADDR) >> 24) != 3 {
+            viol(ctx)
+        } else {
+            let a: u64 = g(ctx, S_WADDR) & 0xFFFFF
+            var k: i64 = prph_find(ctx, a)
+            if k < 0 && g(ctx, S_NP) < NPRPH {
+                k = g(ctx, S_NP) as i64
+                s(ctx, S_PKEY + (k as u64) * 8, a)
+                s(ctx, S_NP, g(ctx, S_NP) + 1)
+            }
+            if k >= 0 { s(ctx, S_PVAL + (k as u64) * 8, v & 0xFFFFFFFF) }
+            if a == PRPH_RELEASE {
+                s(ctx, S_RELC, g(ctx, S_RELC) + 1)
+                if g(ctx, S_WAKE) != 0 && g(ctx, S_RELC) == 2 {
+                    iwl_fakeict.raise_cause(ctx, 1)
+                    iwl_fakering.alive_forced(ctx)
+                }
+            }
+        }
+    } else {
+        let prev: u64 = r32(ctx, off)
+        w32(ctx, off, v)
+        if off == 0x1AF0 && v == 0xFFFFFFFF && prev != 0xFFFFFFFF {
+            if g(ctx, S_PHASE) > 0 && g(ctx, S_STOPPED) == 0 { viol(ctx) }
+            s(ctx, S_STOPPED, 0)
+            s(ctx, S_PHASE, g(ctx, S_PHASE) + 1)
+            if g(ctx, S_MODE) != FAKE_LOST && g(ctx, S_DEAD) == 0 && (r32(ctx, 0x000) & 0x00400000) != 0 {
+                if g(ctx, S_SLOWN) != 0 { s(ctx, S_SLOWC, g(ctx, S_SLOWN)) } else { s(ctx, S_AARM, 3) }
+            }
+        } else if off == 0x1E20 {
+            if v == 0 {
+                s(ctx, S_FLAGS, 0)
+            } else if (v & 0x80000000) != 0 {
+                dma_run(ctx)
+            }
+        } else if off == CSR_DRAM_INT_TBL {
+            iwl_fakeict.table_write(ctx, v)
+            if g(ctx, S_EXPWAKE) != 0 && g(ctx, S_DEAD) != 0 && v == 0 {
+                iwl_fakeict.raise_cause(ctx, 1)
+                iwl_fakering.alive_forced(ctx)
+            }
+        } else if off == 0x19C8 { s(ctx, S_FLAGS, g(ctx, S_FLAGS) | F_SRAM)
+        } else if off == 0x1948 { s(ctx, S_FLAGS, g(ctx, S_FLAGS) | F_C0)
+        } else if off == 0x194C { s(ctx, S_FLAGS, g(ctx, S_FLAGS) | F_C1)
+        } else if off == 0x1E28 {
+            if v == 0x00101003 { s(ctx, S_FLAGS, g(ctx, S_FLAGS) | F_BS) }
+        }
+    }
+}
+
+fn fake_rd(ctx: u64, off: u64) -> u64 {
+    if off >= 0x2000 { return 0xFFFFFFFF }
+    let sc: u64 = g(ctx, S_SLOWC)
+    if sc > 0 {
+        s(ctx, S_SLOWC, sc - 1)
+        if sc == 1 {
+            if g(ctx, S_RXONLY) == 0 { iwl_fakeict.raise_cause(ctx, 1) }
+            iwl_fakering.alive(ctx)
+        }
+    }
+    if off == 0x008 {
+        let aa: u64 = g(ctx, S_AARM)
+        if aa > 0 {
+            s(ctx, S_AARM, aa - 1)
+            if aa == 1 {
+                iwl_fakeict.raise_cause(ctx, 1)
+                iwl_fakering.alive(ctx)
+            }
+        }
+        let arm: u64 = g(ctx, S_ARM)
+        if arm > 0 {
+            s(ctx, S_ARM, arm - 1)
+            if arm == 1 { iwl_fakeict.raise_cause(ctx, 0x08000000) }
+        }
+        return r32(ctx, 0x008)
+    } else if off == 0x020 {
+        var rv: u64 = r32(ctx, 0x020) & 0xFFFFFF7F        // software reset bit self-clears
+        if (rv & 0x200) != 0 { rv = rv | 0x100 }           // stop master -> master disabled
+        return rv
+    } else if off == 0x024 {
+        var gp: u64 = r32(ctx, 0x024)
+        if (gp & 12) != 0 { gp = gp | 1 }                  // INIT_DONE / ACCESS_REQ -> clock ready
+        if g(ctx, S_RFKILL) != 0 { gp = gp & 0xF7FFFFFF } else { gp = gp | GP_RFKILL_FREE }
+        return gp
+    } else if off == 0x41C {
+        if g(ctx, S_ACCESS) == 0 {
+            viol(ctx)
+            return 0xA5A5A5A1
+        }
+        let ma: u64 = g(ctx, S_MRADDR)
+        s(ctx, S_MRADDR, ma + 4)
+        return iwl_fakeerr.err_word(ctx, ma)
+    } else if off == 0x450 {
+        if g(ctx, S_ACCESS) == 0 {
+            viol(ctx)
+            return 0xA5A5A5A1
+        }
+        let ra: u64 = g(ctx, S_RADDR) & 0xFFFFF
+        if ra == PRPH_SB_CPU1 { return 3 }
+        if ra == PRPH_SCD_SRAM_BASE { return iwl_fakering.FAKE_SCD_BASE }
+        if ra == PRPH_SB_CPU2 {
+            s(ctx, S_SBC, g(ctx, S_SBC) + 1)
+            return 0x29F5 + g(ctx, S_SBC) / 8
+        }
+        let k: i64 = prph_find(ctx, ra)
+        if k < 0 { return 0 }
+        return g(ctx, S_PVAL + (k as u64) * 8)
+    }
+    if off >= 0x1000 && g(ctx, S_ACCESS) == 0 {
+        viol(ctx)
+        return 0xA5A5A5A1
+    }
+    return r32(ctx, off)
+}

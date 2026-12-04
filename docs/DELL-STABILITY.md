@@ -47,7 +47,7 @@ an exception or without the end marker.
 The remaining crashes on the old tree were `#UD`/`#GP` at `0x3` / painted
 addresses (`rip=0x3`, `rip=0x328f4b`): the same family as the Dell report.
 
-## 2. I219 descriptor-ring flush (`kernel/drv/net/e1000.fi`)
+## 2. I219 descriptor-ring flush (`kernel/drv/net/e1000/e1000.fi`)
 
 The PCH LAN (I217/I218/I219) can hang on reset when the ring-prefetch engine
 still holds descriptors (Linux `e1000e_flush_desc_rings`). Implemented in the

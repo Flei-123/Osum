@@ -10,7 +10,7 @@ Effort = person-weeks (pw), a judgement, not a measurement; S = days, M = 1-2 pw
 
 | Area | State | Evidence |
 |---|---|---|
-| Display paths | virtio-gpu 2D (`kernel/drv/gpu/vgpu.fi` 1960 lines), VMSVGA 2D (`vmsvga.fi` 1671), Bochs VBE, UEFI GOP | [documented] `docs/GPU-STATUS.md`; gates vgpuheads 17/0, vgpuext 22/0, vmsvga 46/0, vmsvgaresize 31/0 |
+| Display paths | virtio-gpu 2D (`kernel/drv/gpu/vgpu/vgpu.fi` 1960 lines), VMSVGA 2D (`vmsvga.fi` 1671), Bochs VBE, UEFI GOP | [documented] `docs/GPU-STATUS.md`; gates vgpuheads 17/0, vgpuext 22/0, vmsvga 46/0, vmsvgaresize 31/0 |
 | Intel display (HP HD 620, Gen9.5, 8086:5916) | native: EDID over AUX, same-mode, plane flip, GGTT, double buffer. 4249 lines `lib/gpu/intel` + 2151 lines `kernel/drv/gpu/intel` | [documented] `docs/INTEL-GPU.md`; gate `intelgpu` 1392/0 (host model + mutants); EDID read and plane flip proven on the real HP |
 | Intel engines | BCS blitter, execlists, reset, PPGTT (3-level, 32-bit) and RCS batch parsing exist as models/libraries. On silicon: 3 BCS submits finish (0 hangs) but **no pixel arrives** (`blit_status=6`); PPGTT context fix is a hypothesis | [documented] roadmap r27/r433/r612, report 29.11. HP has been unstable since the 29.11. trial |
 | Dell (DELL-ORIENTOS) | Intel **HD 4600 = Haswell, Gen7.5** (only `beam` reads it; intelgpu words not active). Gen9 code does **not** apply (ring-buffer submission, other display registers) | [documented] Dell report 29.11.; [memory] Gen7.5 differences |

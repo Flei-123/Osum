@@ -166,7 +166,7 @@ weg ntfs-aus
 
 if [[ $TESTBED == off ]]; then
     ersetze bedwire-aus bedwire || exit 1
-    find "$TMP/kernel/drv/net/testbed" -type f -name '*.fi' ! -name bedwire.fi -delete
+    find "$TMP/kernel/drv/net/wlan/testbed" -type f -name '*.fi' ! -name bedwire.fi -delete
 fi
 weg bedwire-aus
 
