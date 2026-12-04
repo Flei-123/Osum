@@ -8,6 +8,8 @@
 #      apps launcher, taskmgr, explorer, settings show no German word (screenshot + OCR; dev permissions pushed so jarvisd -i is allowed)
 #   B  counter-proof: the same with locale=de shows German words on at least 2 screens (OCR on 512x384 misses some)
 #   C  optional older image (before the per-user locale): the same setup shows German words
+#   D  live switch: user locale=de, taskmgr / settings opened one after the other; the locale file is changed to en
+#      while the window stays open and it must lose its German words (and show them before the switch)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -76,9 +78,30 @@ scenario() {
     capture "$TMPD/$name"
 }
 
+LIVE_APPS=${LIVE_APPS:-"taskmgr settings"}
+LIVE_WAIT=${LIVE_WAIT:-8}
+
+live_scenario() {
+    local d="$TMPD/live" app
+    boot live "$BUILD" || { echo "boot failed" > "$d/err"; return; }
+    sign_in "$d" de
+    for app in $LIVE_APPS; do
+        ex "$d" "/bin/sh -c 'echo de > /users/justin/config/locale'" > /dev/null
+        ex "$d" "/bin/sh -c '/bin/$app &'" > /dev/null
+        sleep 10
+        shot "$d" "$d/before-$app.png"
+        ex "$d" "/bin/sh -c 'echo en > /users/justin/config/locale'" > /dev/null
+        sleep "$LIVE_WAIT"
+        shot "$d" "$d/after-$app.png"
+        ex "$d" "/bin/sh -c 'kill \$(pidof $app)'" > /dev/null
+        sleep 2
+    done
+}
+
 scenario en "$BUILD" en &
 scenario de "$BUILD" de &
 [ -n "$OLD" ] && scenario old "$OLD" en &
+live_scenario &
 wait
 
 check_all() {
@@ -103,5 +126,16 @@ check_some() {
 check_all en clean "A user=en system=de"
 check_some de "B counter-proof user=de"
 [ -n "$OLD" ] && check_some old "C counter-proof old image"
+check_live() {
+    local app german_before=0
+    [ -f "$TMPD/live/err" ] && { bad "D live: $(cat "$TMPD/live/err")"; return; }
+    for app in $LIVE_APPS; do
+        german_free "$TMPD/live/before-$app.png" || german_before=$((german_before+1))
+        if german_free "$TMPD/live/after-$app.png"; then ok "D $app after the live switch: clean"; else bad "D $app after the live switch still German ($(tr '\n' ' ' < "$TMPD/o.txt"))"; fi
+    done
+    [ "$german_before" -ge 1 ] && ok "D before the switch $german_before of the live windows show German" || bad "D no live window showed German before the switch (setup invalid)"
+}
+
+check_live
 echo "langswitch: $pass ok, $fail fail"
 [ "$fail" = 0 ]

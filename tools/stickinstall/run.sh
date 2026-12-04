@@ -157,6 +157,8 @@ install_case() { # name stick entry way decoy(yes|no)
     else
         ok "$name: no Limine file on the installed EFI partition"
     fi
+    mcopy -i "$D/target.img@@$ESP_OFFSET" ::osboot.cfg "$D/target.cfg" 2>/dev/null
+    grep -q '^lang [a-z][a-z]\r\?$' "$D/target.cfg" && ok "$name: installed osboot.cfg carries the boot menu language" || bad "$name: no lang line in the installed osboot.cfg"
     boot_disk "$name"
 }
 

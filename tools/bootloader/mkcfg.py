@@ -10,9 +10,10 @@ OPTION_KEYS = {
     "--logo": "logo",
     "--resolution": "resolution",
     "--anim": "bootanim",
+    "--lang": "lang",
 }
 USAGE = ("usage: mkcfg.py <in osboot.cfg> <out osboot.cfg> [--timeout N] [--resolution WxH] "
-         "[--menu hidden|shown] [--keywait MS] [--logo PATH] [--anim NAME] [--entries N]\n")
+         "[--menu hidden|shown] [--keywait MS] [--logo PATH] [--anim NAME] [--lang CODE] [--entries N]\n")
 
 
 def set_option(head, key, value):
