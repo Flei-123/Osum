@@ -1,12 +1,19 @@
 import os, sys, time, glob
 
+def wakeups(task_dir):
+    with open(task_dir + "/status") as status:
+        for line in status:
+            if line.startswith("voluntary_ctxt_switches:"):
+                return int(line.split()[1])
+    return 0
+
 def threads(pid):
     out = {}
     for t in glob.glob("/proc/%d/task/*" % pid):
         try:
-            name = open(t + "/comm").read().strip()
+            name = open(t + "/comm").read().strip().replace(" ", "_")
             f = open(t + "/stat").read().rsplit(")", 1)[1].split()
-            out[os.path.basename(t)] = (name, int(f[11]) + int(f[12]))
+            out[os.path.basename(t)] = (name, int(f[11]) + int(f[12]), wakeups(t))
         except OSError:
             pass
     return out
@@ -45,7 +52,7 @@ def main():
     dt = time.time() - t0
     for tid in sorted(b):
         if tid in a:
-            print("%s %s %.1f" % (b[tid][0], tid, 100.0 * (b[tid][1] - a[tid][1]) / hz / dt))
+            print("%s %s %.1f %.0f" % (b[tid][0], tid, 100.0 * (b[tid][1] - a[tid][1]) / hz / dt, (b[tid][2] - a[tid][2]) / dt))
     return 0
 
 sys.exit(main())

@@ -62,11 +62,14 @@ fi
 
 echo "== 3. counter-proofs on a broken copy =="
 fresh_copy
-sed -i 's/^const COUNT: u64 = 4/const COUNT: u64 = 5/' "$TMPD/t/kernel/lib/modes/words_idle.fi"
+IDLE_WORDS=$TMPD/t/kernel/lib/modes/words_idle.fi
+count=$(sed -n 's/^const COUNT: u64 = //p' "$IDLE_WORDS")
+sed -i "s/^const COUNT: u64 = $count/const COUNT: u64 = $((count + 1))/" "$IDLE_WORDS"
 expect_fail "a wrong COUNT is caught" "words_idle.fi"
 fresh_copy
-sed -i 's/static mut names: \[u8; 43\]/static mut names: [u8; 42]/' "$TMPD/t/kernel/lib/modes/words_idle.fi"
-expect_fail "a hand-counted blob size that is off by one is caught" "declared 42 bytes"
+blob=$(sed -n 's/^static mut names: \[u8; \([0-9]*\)\].*/\1/p' "$IDLE_WORDS")
+sed -i "s/static mut names: \[u8; $blob\]/static mut names: [u8; $((blob - 1))]/" "$IDLE_WORDS"
+expect_fail "a hand-counted blob size that is off by one is caught" "declared $((blob - 1)) bytes"
 fresh_copy
 sed -i 's/^const M_NOKICKLOOP: u64 = 1333/const M_NOKICKLOOP: u64 = 1332/' "$TMPD/t/kernel/lib/modes/words_idle.fi"
 expect_fail "two words on one bit are caught" "bit 1332"
