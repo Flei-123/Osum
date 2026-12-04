@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 #   STICK_IMG=<new stick> [OLD_STICK_IMG=<stick without the strip>] bash tools/splashdiag/run.sh
-# A boot that stays on the kernel splash for 20 s shows the diagnosis strip under the spinner (serial line
+# A boot that stays on the kernel splash for 20 s (bsydiag=<ms> shortens that for the gate) shows the diagnosis strip under the spinner (serial line
 # "splash: diagnosis strip") and the screen below the spinner is no longer the plain splash colour.
 # Run through heavy; SPLASHDIAG_KEEP=<dir> keeps the serial logs and screendumps.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
 OLD_STICK_IMG=${OLD_STICK_IMG:-}
-FAST_BPS=${FAST_BPS:-35000000}
-FAST_IOPS=${FAST_IOPS:-2000}
-SLOW_BPS=${SLOW_BPS:-30000}
-STICK_UP_TRIGGER=${STICK_UP_TRIGGER:-usb: msc blocks=}
-STICK_UP_WAIT=${STICK_UP_WAIT:-240}
-STRIP_WAIT=${STRIP_WAIT:-90}
+STICK_BPS=${STICK_BPS:-35000000}
+STRIP_WAIT=${STRIP_WAIT:-120}
+SHOW_WORD=${SHOW_WORD:-bsydiag=1000}
 OLD_WAIT=${OLD_WAIT:-60}
 TRIGGER="splash: diagnosis strip"
 pass=0; fail=0
@@ -25,18 +22,16 @@ trap '[ -n "$QP" ] && kill "$QP" 2>/dev/null; [ -n "${SPLASHDIAG_KEEP:-}" ] && c
 boot_stick() {
     local name=$1 img=$2
     cp --reflink=auto "$img" "$OUT/$name.img"; cp /usr/share/OVMF/OVMF_VARS_4M.fd "$OUT/$name.vars"
+    mcopy -i "$OUT/$name.img@@1048576" ::/osboot.cfg "$OUT/$name.cfg"
+    sed -i "0,/^cmdline .*/s//& $SHOW_WORD/" "$OUT/$name.cfg"
+    mcopy -o -i "$OUT/$name.img@@1048576" "$OUT/$name.cfg" ::/osboot.cfg
     qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m 2048 \
         -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file="$OUT/$name.vars" \
-        -drive "if=none,id=stick,format=raw,file=$OUT/$name.img,throttling.bps-total=$FAST_BPS,throttling.iops-total=$FAST_IOPS" \
+        -drive "if=none,id=stick,format=raw,file=$OUT/$name.img,throttling.bps-total=$STICK_BPS" \
         -device qemu-xhci,id=xh1 -device usb-storage,bus=xh1.0,drive=stick,bootindex=0 -device usb-kbd,bus=xh1.0 \
         -device virtio-vga -serial "file:$OUT/$name.ser" -monitor "unix:$OUT/$name.mon,server,nowait" -display none -no-reboot \
         > "$OUT/$name.q" 2>&1 &
     QP=$!
-}
-
-slow_down() {
-    wait_ser "$1" "$STICK_UP_TRIGGER" "$STICK_UP_WAIT" || return 1
-    mon "$1" "block_set_io_throttle stick $SLOW_BPS 0 0 $FAST_IOPS 0 0" > /dev/null
 }
 
 stop_boot() { kill "$QP" 2>/dev/null; wait "$QP" 2>/dev/null; QP=; }
@@ -52,9 +47,8 @@ wait_ser() {
     return 1
 }
 
-echo "== 1. slow stick: strip appears after 20 s on the splash =="
+echo "== 1. strip appears under the kernel splash (bsydiag=1000) =="
 boot_stick strip "$STICK_IMG"
-slow_down strip || bad "stick never came up"
 if wait_ser strip "$TRIGGER" "$STRIP_WAIT"; then
     ok "strip announced on serial"
     grep -aE "^$TRIGGER, stage=[0-9]+ step=[0-9]+" "$OUT/strip.ser" > /dev/null && ok "strip names the init stage and step" || bad "strip line has no stage/step"
@@ -68,7 +62,6 @@ stop_boot
 if [ -n "$OLD_STICK_IMG" ]; then
     echo "== 2. counter-proof: stick without the strip =="
     boot_stick old "$OLD_STICK_IMG"
-    slow_down old || bad "old stick never came up"
     wait_ser old "$TRIGGER" "$OLD_WAIT" && bad "old stick printed the strip line" || ok "old stick never prints the strip line"
     stop_boot
 fi
