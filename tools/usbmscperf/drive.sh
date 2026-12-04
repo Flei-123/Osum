@@ -36,7 +36,9 @@ sleep 4
 for ((i=0;i<${#PASSWORD};i++)); do mon "sendkey ${PASSWORD:$i:1}"; sleep ${KEYGAP:-0.4}; done
 mon "sendkey ret"; T2=$(now)
 wait_line "${DESKTOP_LINE:-wmplug: reg hotkey}" "$WAIT_DESKTOP" && { T3=$(now); echo "login_to_taskbar_s=$(echo "$T3 - $T2" | bc)"; } || echo "login_to_taskbar_s=TIMEOUT>$WAIT_DESKTOP"
-blockstats at_desktop; sleep "${SETTLE:-30}"; blockstats after_settle
+cpu_ticks() { awk '{print $14+$15}' /proc/$QP/stat 2>/dev/null || echo 0; }
+blockstats at_desktop; C0=$(cpu_ticks); sleep "${SETTLE:-30}"; C1=$(cpu_ticks); blockstats after_settle
+echo "idle_host_cpu_pct=$(echo "scale=1; ($C1 - $C0) * 100 / ($(getconf CLK_TCK) * ${SETTLE:-30})" | bc)"
 mon "screendump $D/s.ppm"; sleep 2
 python3 -I -c "from PIL import Image; Image.open('$D/s.ppm').save('${OUT:-/tmp/drive}.png')" 2>/dev/null
 tr -cd '\11\12\15\40-\176' < $D/ser.txt > "${OUT:-/tmp/drive}.ser"
