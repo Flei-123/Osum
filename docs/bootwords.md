@@ -86,6 +86,8 @@ Total: 706
 | `dispeigenbad` | vmode.fi |  |  |
 | `dispeigenfrist` | vmode.fi |  |  |
 | `disprot` | vmode.fi |  |  |
+| `dmarkeep` | words_dma.fi | dmarrel | test only: do not turn VT-d translation off at boot (counter-proof of the Surface hand-over fix) |
+| `dmarsim` | words_dma.fi | dmarrel | test only: force VT-d translation on with an empty root table, like firmware pre-boot DMA protection |
 | `drmvblsim` | bootwords_store.fi |  |  |
 | `drvhold` | bootwords_store.fi | drvstore | driver store scan/bind, drvctl list/match/install/remove/ban/unload (/dev/drvctl, word drvhold), fw.request, counter-proofs |
 | `drvunload` | bootwords_store.fi | drvpolicy | r16 trusted keys, revocation floor, refcount unload (word drvunload) |

@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import gfx.fb
+import gfx.bootphase
+import fs.procusb
+import acpi.dmarctl
+
+export { show_usb }
+
+const NEWLINE: u64 = 10
+const TEXT_COL: u64 = 2
+const USB_BYTES: u64 = 6144
+const BOTTOM_MARGIN_ROWS: u64 = 1
+
+static mut usb_buf: [u8; 6144] = [0 as u8; 6144]
+
+// Rows or columns past the screen would scroll the fixed message away, so overflow is cut.
+fn put_clipped(state: u64, buf: u64, n: u64, row: u64) -> u64 {
+    let last_row: u64 = fb.rows(state) - BOTTOM_MARGIN_ROWS
+    let last_col: u64 = fb.cols(state) - 1
+    var col: u64 = TEXT_COL
+    var r: u64 = row
+    var i: u64 = 0
+    fb.goto(state, col, r)
+    while i < n && r < last_row {
+        let c: u64 = kstate.get8(buf + i)
+        if c == NEWLINE {
+            r = r + 1
+            col = TEXT_COL
+            fb.goto(state, col, r)
+        } else if col < last_col {
+            fb.putc(state, c)
+            col = col + 1
+        }
+        i = i + 1
+    }
+    return r
+}
+
+fn dma_line(state: u64, row: u64) -> u64 {
+    var s_off: [u8; 50] = "vt-d: translation turned off by kernel on units: \0"
+    var s_on: [u8; 13] = "  still on: \0"
+    fb.goto(state, TEXT_COL, row)
+    fb.puts(state, (&s_off[0]) as u64)
+    bootphase.put_dec(state, dmarctl.released())
+    fb.puts(state, (&s_on[0]) as u64)
+    bootphase.put_dec(state, dmarctl.translation_units(state))
+    return row + 1
+}
+
+fn show_usb(state: u64, row: u64) {
+    let next: u64 = dma_line(state, row)
+    let n: u64 = procusb.render(state, (&usb_buf[0]) as u64, USB_BYTES)
+    let _end: u64 = put_clipped(state, (&usb_buf[0]) as u64, n, next)
+}
