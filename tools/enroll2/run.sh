@@ -89,6 +89,12 @@ STICK_FIXED=$(ls "$BAU_FIXED"/*usb*.img 2>/dev/null | head -1)
 KNOWN_IDS=$(e2_book list | cut -f1 | sort)
 e2_live_boot "$STICK_FIXED" f1 SERIAL-FIX1 52:54:00:e2:00:21; e2_live_boot "$STICK_FIXED" f2 SERIAL-FIX2 52:54:00:e2:00:22
 for tag in f1 f2; do e2_wait_line "$OUT/live-$tag.txt" '^jarvisd: device name ' 900 || e2_bad "fixed-key VM $tag never started jarvisd"; done
+NEW_IDS=''
+for _ in $(seq 1 90); do
+    NEW_IDS=$(comm -13 <(echo "$KNOWN_IDS") <(e2_book list | cut -f1 | sort))
+    [ -n "$NEW_IDS" ] && break
+    sleep 10
+done
 sleep 20
 NEW_IDS=$(comm -13 <(echo "$KNOWN_IDS") <(e2_book list | cut -f1 | sort))
 [ "$(echo "$NEW_IDS" | grep -cE "$TOKEN_ID_RE")" = 1 ] \
