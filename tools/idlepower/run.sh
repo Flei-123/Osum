@@ -14,6 +14,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 SMP=${IDLEPOWER_SMP:-8}
+WAKEUP_BUDGET=${IDLEPOWER_WAKEUPS:-200}
 OUTD=${IDLEPOWER_KEEP:-$(mktemp -d)}
 mkdir -p "$OUTD"
 trap '[ -n "${IDLEPOWER_KEEP:-}" ] || rm -rf "$OUTD"; kill $(jobs -p) 2>/dev/null' EXIT
@@ -27,23 +28,29 @@ run_case() { # <name> [extra words]
     mkdir -p "$o"
     python3 -I "$ROOT/tools/idlepower/sample.py" "$o" "$o/o/serial.txt" 25 30 > "$o/threads.txt" 2>&1 &
     local sp=$!
-    EH_SMP=$SMP DESIGNBUILD=$BUILD bash tools/design/eh6.sh "$o/o" res=1280x800 accel=kvm \
+    EH_QEMU_EXTRA="-name idlepower,debug-threads=on" EH_SMP=$SMP DESIGNBUILD=$BUILD bash tools/design/eh6.sh "$o/o" res=1280x800 accel=kvm \
         drehbuch="$ROOT/tools/idlepower/script.txt" ${2:+extra="$2"} > "$o/eh.log" 2>&1
     wait "$sp" 2>/dev/null
 }
 avg_share() { awk -v n="$SMP" '{ s += $3 } END { printf "%.1f", (NR ? s / n : -1) }' "$1"; }
+avg_wakeups() { awk '$1 ~ /^CPU_/ { s += $4; c++ } END { printf "%d", (c ? s / c : -1) }' "$1"; }
 awake_lines() { grep -a -c '^idle: awake cpu' "$1" 2>/dev/null || true; }
 
 run_case normal ""
 run_case spin "idlespin"
+run_case hrtfast "hrtfast"
 run_case fast "fastboot"
 run_case fastspin "fastboot apspin"
-for c in normal spin fast fastspin; do
+for c in normal spin hrtfast fast fastspin; do
     [ -s "$OUTD/$c/threads.txt" ] || { bad "$c: no thread samples"; tail -5 "$OUTD/$c/eh.log"; }
 done
 A=$(avg_share "$OUTD/normal/threads.txt"); B=$(avg_share "$OUTD/spin/threads.txt")
 FA=$(avg_share "$OUTD/fast/threads.txt"); FB=$(avg_share "$OUTD/fastspin/threads.txt")
 LA=$(awake_lines "$OUTD/normal/o/serial.txt"); LB=$(awake_lines "$OUTD/spin/o/serial.txt")
+WN=$(avg_wakeups "$OUTD/normal/threads.txt"); WH=$(avg_wakeups "$OUTD/hrtfast/threads.txt")
+echo "  INFO  idle desktop, $SMP vCPUs: ${WN} halt wakeups per vCPU per second (hrtfast: ${WH})"
+[ "$WN" -ge 0 ] && [ "$WN" -lt "$WAKEUP_BUDGET" ] && ok "idle desktop: ${WN} wakeups/s per vCPU < $WAKEUP_BUDGET" || bad "idle desktop: ${WN} wakeups/s per vCPU (budget $WAKEUP_BUDGET)"
+[ "$WH" -ge $((WN * 3)) ] && ok "counter-proof: hrtfast wakes ${WH}/s per vCPU (>= 3x)" || bad "counter-proof: hrtfast only ${WH}/s per vCPU vs ${WN}/s"
 echo "  INFO  idle desktop, $SMP vCPUs: host share per vCPU ${A} % (idlespin: ${B} %), awake lines ${LA:-0} (idlespin: ${LB:-0})"
 awk -v a="$A" 'BEGIN { exit !(a >= 0 && a < 12) }' && ok "idle desktop: ${A} % per vCPU < 12 %" || bad "idle desktop: ${A} % per vCPU (budget 12 %)"
 [ "${LA:-0}" -eq 0 ] && ok "no core stays awake in the idle window" || bad "${LA} awake lines on the idle desktop"
