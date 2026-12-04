@@ -15,7 +15,7 @@ bad() { fail=$((fail + 1)); printf '  FAIL  %s\n' "$*"; }
 echo "== 1. build release and dev images =="
 IMAGE_PROFILE=release PARTTAB=mbr bash tools/usbimg/build.sh "$WORK/release" > "$WORK/release.log" 2>&1 \
     && ok "release image builds" || { bad "release build"; tail -20 "$WORK/release.log"; }
-IMAGE_PROFILE=dev PARTTAB=mbr bash tools/usbimg/build.sh "$WORK/dev" > "$WORK/dev.log" 2>&1 \
+DEVTOOLS=1 IMAGE_PROFILE=dev PARTTAB=mbr bash tools/usbimg/build.sh "$WORK/dev" > "$WORK/dev.log" 2>&1 \
     && ok "dev image builds" || { bad "dev build"; tail -20 "$WORK/dev.log"; }
 REL="$WORK/release/${BRAND_FILE}-usb.img"
 DEV="$WORK/dev/${BRAND_FILE}-usb.img"
