@@ -20,7 +20,7 @@ make_bundle() { # make_bundle <dir> <name> <info> <keys> <start>
 mkdir -p "$TMPD/apps" "$TMPD/files"
 printf '#apps\t2\t2\nA\tcom.fleitec.certus\tCertus\tCertus\tinternet\tFleitec\tGPL\tKurz\tShort\tD\tD\t\t\t\nV\tcom.fleitec.certus\tsystem\tosum-any\t1.0.0\t0\t\t\t\t1\t1\t1\tuntested\nA\tcom.test.zebranotes\tZebra Notizen\tZebra Notes\ttools\tTest\tMIT\tKurz\tShort\tD\tD\t\t\t\nV\tcom.test.zebranotes\tsystem\tosum-any\t1.0.0\t0\t\t\t\t1\t1\t1\tpartial\nA\tcom.test.quokkaview\tQuokka Viewer\tQuokka Viewer\ttools\tTest\tMIT\tKurz\tShort\tD\tD\t\t\t\nV\tcom.test.quokkaview\tsystem\tosum-any\t1.0.0\t0\t\t\t\t1\t1\t1\tworks\n' > "$TMPD/catalog.tsv"
 for keep in explorer settings taskmgr; do cp -a assets/apps/$keep.osp "$TMPD/apps/"; done
-for n in $(seq -w 1 30); do make_bundle "a-gorp$n" "Gorp $n" "Filler" "gorpfill" /bin/edit; done
+for n in $(seq -w 1 34); do make_bundle "a-gorp$n" "Gorp $n" "Filler" "gorpfill" /bin/edit; done
 cp -a assets/apps/certus.osp "$TMPD/apps/"
 rm -f "$TMPD/apps/certus.osp/STORE_ONLY"
 printf '/bin/echo\n' > "$TMPD/apps/certus.osp/start.txt"
@@ -36,9 +36,9 @@ make_bundle teamlist "Teamlist" "Lists teams" "team" /bin/edit
 make_bundle qk-side "Sidecar" "Works with quokka viewer" "sidecar" /bin/edit
 printf 'use=notes-two:3\n' > "$TMPD/startuse.conf"
 LONG=a-very-long-file-name-for-the-index-test.txt
-for f in certus-notes.txt zzqq-file.txt spinatus.txt tattoo.txt x-remote-notes.txt $LONG; do printf 'x\n' > "$TMPD/files/$f"; done
+for f in certus-notes.txt zzqq-file.txt spinatus.txt tattoo.txt x-remote-notes.txt gorp-notes.txt $LONG; do printf 'x\n' > "$TMPD/files/$f"; done
 MKFS_EXTRA="/data/ /var/ /var/store/ /var/store/apps=$TMPD/catalog.tsv@0644"
-for f in certus-notes.txt zzqq-file.txt spinatus.txt tattoo.txt x-remote-notes.txt $LONG; do MKFS_EXTRA="$MKFS_EXTRA /data/$f=$TMPD/files/$f@0644"; done
+for f in certus-notes.txt zzqq-file.txt spinatus.txt tattoo.txt x-remote-notes.txt gorp-notes.txt $LONG; do MKFS_EXTRA="$MKFS_EXTRA /data/$f=$TMPD/files/$f@0644"; done
 
 echo "== mutant tree: the old ranking =="
 git worktree add --detach "$TMPD/mut" HEAD > /dev/null 2>&1 || { bad "mutant worktree"; echo "SEARCHRANKUI: $pass passed, $fail failed"; exit 1; }
@@ -54,7 +54,10 @@ q = root + "/kernel/user/launcher.fi"
 b = open(q, "rb").read()
 old = b"if !g_home && napp + nset > 0 {"
 assert b.count(old) == 1
-open(q, "wb").write(b.replace(old, b"if !g_home {"))
+b = b.replace(old, b"if !g_home {")
+rows_old = b"if napp + nset >= MAX_ROWS {\n            ndatei = 0\n        } else if napp + nset + ndatei > MAX_ROWS {"
+assert b.count(rows_old) == 1
+open(q, "wb").write(b.replace(rows_old, b"if napp + nset + ndatei > MAX_ROWS {"))
 PY
 
 git worktree add --detach "$TMPD/nol" HEAD > /dev/null 2>&1 || bad "nolearn worktree"
@@ -200,6 +203,15 @@ grep -aq 'launcher: settings page=[0-9]* pid=' "$D/serial.txt" && ok "Enter on a
     || bad "long name listed as '$(val $D.q_long-file files)'"
 grep -aq 'launcher: .*[Pp]anic\|#PF\|program died' "$D/serial.txt" && bad "launcher died during the run" || ok "launcher survived all queries"
 
+echo "== full result list: more app hits than rows must not run the file rows off the array =="
+python3 -I tools/searchrank/check.py "$D/serial.txt" gorp > "$D.q_gorp" 2>&1
+[ "$(val $D.q_gorp apps | tr '|' '\n' | grep -c .)" = 34 ] && ok "'gorp': all 34 filler apps are listed" || bad "'gorp': apps are '$(val $D.q_gorp apps)'"
+[ -z "$(val $D.q_gorp files)" ] && ok "'gorp': no file row when the app rows already fill the list" || bad "'gorp': files '$(val $D.q_gorp files)' beside a full app list"
+for q in e ei einstellungen firefox xxxxxxxx; do
+    python3 -I tools/searchrank/check.py "$D/serial.txt" "$q" > "$D.q_$q" 2>&1 \
+        && ok "'$q': the search ran" || bad "'$q': no search line -- the launcher stopped answering"
+done
+
 echo "== deep links: settings pages, typo, task manager pages =="
 case "$(val $D.q_autostart settings)" in *Autostart*) ok "'autostart': the Settings page Autostart is listed" ;; *) bad "'autostart': settings are '$(val $D.q_autostart settings)'" ;; esac
 case "$(val $D.q_autostart settings)" in *"Startup apps"*) ok "'autostart': the Task Manager page is listed from the deep link index" ;; *) bad "'autostart': no Task Manager deep link in '$(val $D.q_autostart settings)'" ;; esac
@@ -225,6 +237,8 @@ O="$TMPD/old"
 grep -aq 'launcher: open file \[' "$O/serial.txt" && ok "old behaviour: Enter opened a file" \
     || bad "old behaviour did not open a file -- the test is blind"
 
+grep -aq 'launcher: .*[Pp]anic\|#PF\|program died' "$O/serial.txt" && ok "old row limit: the launcher dies on 'gorp'" \
+    || bad "old row limit did not crash -- the test is blind"
 for q in xremote X_Remote firfox; do
     [ "$(val $O.q_$q first_app)" != "$(val $D.q_$q first_app)" ] \
         && ok "old ranking: '$q' gives '$(val $O.q_$q first_app)'" || bad "old ranking answered '$q' as well -- the test is blind"
