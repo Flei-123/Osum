@@ -81,7 +81,7 @@ prepare_ubuntu_disks() {
 build_qemu_args() {
     local display_args=(-display none)
     [ "$DISPLAY_MODE" = gtk ] && display_args=(-display gtk,zoom-to-fit=off)
-    QEMU_ARGS=(qemu-system-x86_64 -name osumbench -machine "q35,accel=kvm,i8042=$PS2" -cpu host
+    QEMU_ARGS=(qemu-system-x86_64 -name osumbench,debug-threads=on -machine "q35,accel=kvm,i8042=$PS2" -cpu host
         -smp "$VM_CPUS" -m "$VM_RAM_MB" -no-reboot
         -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE"
         -drive if=pflash,format=raw,file="$RUN_DIR/ovmf_vars.fd"
