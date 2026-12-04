@@ -4,7 +4,10 @@
 # The base image carries no package; personal = base + PRESET_PACKAGES.
 
 preset_default() {
-    [ "$1" = personal ] && echo "jarvisd xremote"
+    case "$1" in
+        personal) echo "jarvisd xremote" ;;
+        universal) echo "jarvisd" ;;
+    esac
     return 0
 }
 

@@ -180,6 +180,15 @@ fg
 end
 WANT
 
+cat > "$TMPD/t4.sh" <<'SCRIPT'
+echo ==BEGIN==
+jarvisctl package-command
+echo ==END==
+SCRIPT
+cat > "$TMPD/t4.want" <<'WANT'
+package-command
+WANT
+
 make_spec() {
     local sh_elf=$1 spec="/bin/" p
     for p in $PROGS; do
@@ -187,9 +196,9 @@ make_spec() {
     done
     echo "$spec"
 }
-DATA="/d/ /d/three.txt=$TMPD/three.txt /d/nums.txt=$TMPD/nums.txt"
+DATA="/d/ /d/three.txt=$TMPD/three.txt /d/nums.txt=$TMPD/nums.txt /apps/ /apps/jarvisd.osp/ /apps/jarvisd.osp/bin/ /apps/jarvisd.osp/bin/jarvisctl=$TMPD/echo.elf"
 CASES="/t/"
-for c in t1 t2 t3; do CASES="$CASES /t/$c.sh=$TMPD/$c.sh"; done
+for c in t1 t2 t3 t4; do CASES="$CASES /t/$c.sh=$TMPD/$c.sh"; done
 
 build_image() {
     bash tools/mkfsfi/mkfs.sh build "$1" $BLOCKS $(make_spec "$2") $DATA $CASES > "$TMPD/mkfs.txt" 2>&1
@@ -220,6 +229,7 @@ echo "== 2. transcripts =="
 check_case t1 "pipelines run concurrently (>64 KiB through a pipe, early reader exit, last-stage status)"
 check_case t2 "redirections: 2>&1, 1>&2, 2>>, >>, <, order of redirections"
 check_case t3 "&&, ||, background jobs, background pipelines, wait"
+check_case t4 "a command that lives in another package's bin directory (jarvisctl in jarvisd) is found"
 
 mutant() {
     local name=$1 label=$2 pattern=$3 replacement=$4 case=$5

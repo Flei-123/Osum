@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """tools/usbimg/pubcheck.py -- ROUND LIVE: is this root image fit to publish?
 
-    pubcheck.py <root.img | usb.img>
+    pubcheck.py [--universal] <root.img | usb.img>
 
 Reads the OFS root back with tools/osum/mkfs.py (the host's second
 implementation of the format) and fails unless
@@ -17,6 +17,8 @@ implementation of the format) and fails unless
 
 Given a whole USB image (.img) it takes the root from partition 2
 (the one the stick actually boots) and checks that one.
+--universal checks the delivery stick: the jarvisd package and its enrollment
+token are expected (no pre-paired device.key), every other check stays.
 Exit 0 = fit, 1 = not fit (every reason is printed).
 """
 import os, subprocess, sys, tempfile
@@ -31,9 +33,22 @@ LIVE_ACCOUNT = 'root'
 FORBIDDEN_NAME_PARTS = ('jarvis', 'jmlink', 'odb', 'dbgsrv', 'xremote', 'freeviewer', 'snip')
 
 
-def forbidden_names(paths):
+UNIVERSAL_ALLOWED_PARTS = ('jarvis',)
+DEVICE_KEY = '/etc/jarvis/device.key'
+ENROLL_TOKEN = '/etc/jarvis/enroll.token'
+
+
+def forbidden_names(paths, universal=False):
+    parts = [p for p in FORBIDDEN_NAME_PARTS if not (universal and p in UNIVERSAL_ALLOWED_PARTS)]
     return ['file name %s carries %r' % (p, part)
-            for p in sorted(paths) for part in FORBIDDEN_NAME_PARTS if part in p.lower()]
+            for p in sorted(paths) for part in parts if part in p.lower()]
+
+
+def universal_findings(paths):
+    bad = ['%s is in the universal image' % DEVICE_KEY] if DEVICE_KEY in paths else []
+    if ENROLL_TOKEN not in paths:
+        bad.append('%s is missing in the universal image' % ENROLL_TOKEN)
+    return bad
 
 
 def root_from_usb(path, work):
@@ -130,10 +145,11 @@ def account_findings(fs, img):
 
 
 def main(argv):
-    if len(argv) < 2:
+    if len(argv) < 2 or (argv[1] == '--universal' and len(argv) < 3):
         print(__doc__)
         return 2
-    img = argv[1]
+    universal = argv[1] == '--universal'
+    img = argv[-1]
     with tempfile.TemporaryDirectory() as work:
         menu = None
         if open(img, 'rb').read(4096)[510:512] == b'\x55\xaa':
@@ -144,7 +160,9 @@ def main(argv):
         if read(fs, '/etc/wlan.conf') is not None:
             bad.append('/etc/wlan.conf is in the public image')
         paths = listed_paths(img)
-        bad.extend(forbidden_names(paths))
+        bad.extend(forbidden_names(paths, universal))
+        if universal:
+            bad.extend(universal_findings(paths))
         bad.extend(dev_findings(paths, menu))
         for b in bad:
             print('pubcheck: NOT FIT --', b)

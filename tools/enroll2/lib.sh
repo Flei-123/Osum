@@ -74,7 +74,7 @@ e2_make_conf() {
 # e2_build <outdir> [VAR=value ...]
 e2_build() {
     local dir=$1; shift
-    env BOOT_KERNEL_COPY=1 IMAGE_PROFILE=personal JARVIS_CONF="$OUT/permissions.conf" OTA_ROOTS="$OUT/certs/ca.pem" \
+    env BOOT_KERNEL_COPY=1 IMAGE_PROFILE=universal JARVIS_CONF="$OUT/permissions.conf" OTA_ROOTS="$OUT/certs/ca.pem" \
         JARVIS_ENROLL_TOKEN="$OUT/enroll.token" "$@" bash tools/usbimg/build.sh "$dir" > "$dir.log" 2>&1
 }
 

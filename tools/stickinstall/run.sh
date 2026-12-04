@@ -12,17 +12,24 @@
 #   10 whole-disk install while the target disk crawls for STALL_S seconds during the copy: the hang detector must not reset the box
 #      (STALL_TARGET=disk|stick STALL_S STALL_AFTER_S STALL_BPS apply to any case; STICK_BPS, DISK_THROTTLE, DISK_MIB, MEM_MB shape the hardware)
 #   11 whole-disk install while the boot stick is pulled during the copy and plugged back STALL_S seconds later (STALL_TARGET=unplug); only the copy step is judged: later steps read /boot from the lost root
+#   12 universal stick, account typed WITHOUT a password: the installed disk has exactly root + that account, an empty shadow field,
+#      autologin, no installer pin, jarvisd and its enrollment token (ACCOUNT_EXPECT=nopass); boots to the autologin
+#   13 same with a password: hash in shadow, no autologin, the login screen is shown (ACCOUNT_EXPECT=pass)
+#   15 same as 13 on a personal stick (root on the stick, STICK_PERSONAL_IMG): the typed account must reach the disk although ram0 is the kept RAM module
+#   16 universal stick, plain live boot (no installer app): signs root in without a login screen, jarvisd runs
+#   14 counter-proof of 12: STICK_BEFORE_IMG (installer before the ram0 dirty-block fix) installs the stick's own account instead (ACCOUNT_EXPECT=old)
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 STICK_IMG=${STICK_IMG:?STICK_IMG = stick image built from this tree}
-CASES=${CASES:-1 2 3 4 6 7 8 9}
+CASES=${CASES:-1 2 3 4 6 7 8 9 12 13 14 15 16}
 STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
 STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
+STICK_PERSONAL_IMG=${STICK_PERSONAL_IMG:-}
 UNPLUG=
 GUI_USER=${GUI_USER:-justin}
 GUI_NAME=${GUI_NAME:-admin}
-GUI_PW=${GUI_PW:-abcde}
+GUI_PW=${GUI_PW-abcde}
 INSTALL_WAIT=${INSTALL_WAIT:-900}
 BOOT_WAIT=${BOOT_WAIT:-240}
 DISK_MIB=${DISK_MIB:-2048}
@@ -33,6 +40,8 @@ STALL_TARGET=${STALL_TARGET:-}
 STALL_S=${STALL_S:-30}
 STALL_AFTER_S=${STALL_AFTER_S:-20}
 STALL_BPS=${STALL_BPS:-500}
+ACCOUNT_EXPECT=${ACCOUNT_EXPECT:-}
+. tools/stickinstall/target.sh
 [ "$STALL_TARGET" = stick ] && [ "$STICK_BPS" = 0 ] && STICK_BPS=1000000000
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
@@ -138,8 +147,10 @@ drive_installer() { # way
     sleep 4
     [ -n "$UNPLUG" ] && { mon "device_del stickdev"; sleep 3; }
     click "$(rect_center 4 1)"; typed "$GUI_NAME"
-    click "$(rect_center 4 4)"; typed "$GUI_PW"
-    click "$(rect_center 4 5)"; typed "$GUI_PW"
+    if [ -n "$GUI_PW" ]; then
+        click "$(rect_center 4 4)"; typed "$GUI_PW"
+        click "$(rect_center 4 5)"; typed "$GUI_PW"
+    fi
     case "$(last)" in *"go=1") ok "account typed, install button on";; *) bad "account state: '$(last)'";; esac
     click "$(rect_center 2 last)"
     [ -n "$STALL_TARGET" ] && stall_copy &
@@ -154,10 +165,59 @@ drive_installer() { # way
     grep -a 'installer:' "$D/ser.txt" | tail -4 | sed 's/^/        /'
 }
 
+account_checks() { # name; judges the account, the installer entry and jarvisd on the installed disk
+    local n=$1 part="$D/root.part" passwd shadow names field listing taskbar f
+    target_root_partition "$D/target.img" "$part" || { bad "$n: installed root partition not readable"; return; }
+    passwd=$(target_file "$part" /etc/passwd); shadow=$(target_file "$part" /etc/shadow)
+    listing=$(target_list "$part"); taskbar=$(target_file "$part" /etc/taskbar.conf)
+    names=$(printf '%s\n' "$passwd" | cut -d: -f1 | sort | tr '\n' ' ')
+    field=$(printf '%s\n' "$shadow" | awk -F: -v u="$GUI_NAME" '$1 == u {print $2}')
+    case "$ACCOUNT_EXPECT" in
+        old)
+            case "$names" in *justin*) ok "$n: old installer ignored the typed account ($names)";; *) bad "$n: old installer did not keep the stick account ($names)";; esac ;;
+        nopass|pass)
+            [ "$names" = "$GUI_NAME root " ] && ok "$n: exactly root and $GUI_NAME in /etc/passwd" || bad "$n: accounts are '$names'"
+            if [ "$ACCOUNT_EXPECT" = nopass ]; then
+                [ -z "$field" ] && ok "$n: empty shadow field" || bad "$n: shadow field not empty"
+                [ "$(target_file "$part" /etc/autologin | tr -d '\r\n')" = "$GUI_NAME" ] && ok "$n: autologin names $GUI_NAME" || bad "$n: no autologin for $GUI_NAME"
+            else
+                case "$field" in '$osum1$'*) ok "$n: password hash in shadow";; *) bad "$n: shadow field '$field'";; esac
+                grep -q '^/etc/autologin ' <<< "$listing" && bad "$n: autologin present" || ok "$n: no autologin"
+            fi
+            grep -q '^/etc/installed ' <<< "$listing" && ok "$n: /etc/installed marks the disk" || bad "$n: /etc/installed missing"
+            grep -q '^pins=.*installer' <<< "$taskbar" && bad "$n: installer still pinned in the taskbar" || ok "$n: installer not pinned in the taskbar"
+            for f in /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /etc/jarvis/enroll.token; do
+                grep -q "^$f " <<< "$listing" && ok "$n: $f on the disk" || bad "$n: $f missing on the disk"
+            done ;;
+    esac
+    rm -f "$part"
+}
+
+boot_expectations() { # name
+    case "$ACCOUNT_EXPECT" in
+        nopass) wait_ser "glogin: autologin $GUI_NAME" 240 && ok "$1: installed disk signs $GUI_NAME in without a password" || bad "$1: no autologin on the installed disk" ;;
+        pass)
+            wait_ser 'glogin: rect id=' 240 && ok "$1: login screen shown" || bad "$1: no login screen"
+            grep -aq 'glogin: autologin' "$D/ser.txt" && bad "$1: signed in automatically" ;;
+    esac
+    case "$ACCOUNT_EXPECT" in nopass|pass) wait_ser 'jarvisd: supervisor started' 240 && ok "$1: jarvisd runs on the installed disk" || bad "$1: jarvisd not running on the installed disk" ;; esac
+}
+
+live_boot_case() { # stick image
+    cp --reflink=auto "$1" "$D/live.img"
+    qemu_run -blockdev "driver=file,node-name=lf,filename=$D/live.img" -blockdev "driver=raw,node-name=lr,file=lf" \
+        -device qemu-xhci,id=xh1 -device usb-storage,bus=xh1.0,drive=lr,bootindex=0 -device usb-kbd,bus=xh1.0
+    wait_ser 'glogin: autologin root' "$BOOT_WAIT" && ok "live: root signed in without a login screen" || bad "live: no autologin of root"
+    grep -aq 'glogin: rect id=' "$D/ser.txt" && bad "live: a login screen was built"
+    wait_ser 'jarvisd: supervisor started' "$BOOT_WAIT" && ok "live: jarvisd runs" || bad "live: jarvisd not running"
+    stop live
+}
+
 boot_disk() {
     qemu_run -drive "if=none,id=hd0,file=$D/target.img,format=raw" -device ich9-ahci,id=ahci0 \
         -device ide-hd,drive=hd0,bus=ahci0.0,bootindex=0 -device qemu-xhci -device usb-kbd
     wait_ser 'osum: mount=' "$BOOT_WAIT" && ok "$1: installed disk boots to a mounted root" || bad "$1: installed disk did not boot"
+    boot_expectations "$1"
     stop "$1-disk"
 }
 
@@ -199,6 +259,7 @@ install_case() { # name stick entry way decoy(yes|no)
     else
         ok "$name: no Limine file on the installed EFI partition"
     fi
+    [ -n "$ACCOUNT_EXPECT" ] && account_checks "$name"
     mcopy -i "$D/target.img@@$ESP_OFFSET" ::osboot.cfg "$D/target.cfg" 2>/dev/null
     grep -q '^lang [a-z][a-z]\r\?$' "$D/target.cfg" && ok "$name: installed osboot.cfg carries the boot menu language" || bad "$name: no lang line in the installed osboot.cfg"
     boot_disk "$name"
@@ -223,6 +284,26 @@ fi
 if use_case 11; then
     echo "== 11. whole-disk install while the boot stick drops out during the copy =="
     STALL_TARGET=unplug STALL_AFTER_S=2 STALL_S=3 DISK_THROTTLE=",throttling.bps-total=20971520" install_case unplug-copy "$STICK_IMG" default whole
+fi
+if use_case 12; then
+    echo "== 12. universal stick: account without a password =="
+    ACCOUNT_EXPECT=nopass GUI_PW= GUI_USER=root install_case account-nopass "$STICK_IMG" default whole
+fi
+if use_case 13; then
+    echo "== 13. universal stick: account with a password =="
+    ACCOUNT_EXPECT=pass GUI_USER=root install_case account-pass "$STICK_IMG" default whole
+fi
+if use_case 16; then
+    echo "== 16. universal stick, live boot =="
+    live_boot_case "$STICK_IMG"
+fi
+if use_case 15 && [ -n "$STICK_PERSONAL_IMG" ]; then
+    echo "== 15. personal stick (root on the stick): the typed account reaches the disk =="
+    ACCOUNT_EXPECT=pass GUI_USER=justin install_case account-personal "$STICK_PERSONAL_IMG" default whole
+fi
+if use_case 14 && [ -n "$STICK_BEFORE_IMG" ]; then
+    echo "== 14. counter-proof: installer before the ram0 dirty-block fix =="
+    ACCOUNT_EXPECT=old GUI_USER=justin install_case prev-account "$STICK_BEFORE_IMG" default whole
 fi
 if use_case 6; then
     echo "== 6. modfs entry, stick unplugged before the installer starts =="

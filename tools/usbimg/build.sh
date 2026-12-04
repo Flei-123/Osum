@@ -29,6 +29,7 @@ mkdir -p "$OUT"
 #
 #   OSUM_BRAND_PRODUCT="Xoffi OS" bash tools/usbimg/build.sh /tmp/bau
 #
+fehler() { printf '== %s\n' "$*" >&2; exit 1; }
 . tools/lib/brand.sh
 . tools/lib/kernel_publish.sh
 brand_load . || fehler "editions/standard.conf laesst sich nicht lesen"
@@ -55,6 +56,12 @@ done
 #                           be switched on at build time, the screen does
 #                           not lock by itself, and the boot menu offers
 #                           "Install OrientOS" as its second entry.
+#   IMAGE_PROFILE=universal the DELIVERY stick for every device (also the test
+#                           devices): the public image plus the preinstalled
+#                           jarvisd package, the bridge settings (JARVIS_CONF,
+#                           default assets/jarvis/permissions-dell-dev.conf) and
+#                           the enrollment token (JARVIS_ENROLL_TOKEN, default
+#                           /root/.secrets/osum-enroll.token). Never published.
 #
 # WHY THE DEFAULT STAYS `personal`: forty acceptance runs in this tree
 # build through this script and sign in as `justin`. The public image is
@@ -62,13 +69,15 @@ done
 # IMAGE_PROFILE=public and refuses to copy an image whose /etc/passwd,
 # /etc/shadow or /users/ name anyone but root.
 IMAGE_PROFILE=${IMAGE_PROFILE:-personal}
+UNIVERSAL=0
 case "$IMAGE_PROFILE" in
     dev) IMAGE_PROFILE=personal ;;
     release) IMAGE_PROFILE=public ;;
+    universal) IMAGE_PROFILE=public; UNIVERSAL=1 ;;
 esac
 case "$IMAGE_PROFILE" in
     personal|public) ;;
-    *) fehler "IMAGE_PROFILE=$IMAGE_PROFILE (dev/personal or release/public)" ;;
+    *) fehler "IMAGE_PROFILE=$IMAGE_PROFILE (dev/personal, release/public or universal)" ;;
 esac
 . tools/usbimg/devparts.sh
 . tools/usbimg/presets.sh
@@ -98,13 +107,21 @@ if [ "$BBSH" = 1 ]; then
 else
     LOGIN_SHELL=/bin/sh
 fi
-if [ "$IMAGE_PROFILE" = public ]; then
+if [ "$UNIVERSAL" = 1 ]; then
+    JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-dell-dev.conf}
+    JARVIS_ENROLL_TOKEN=${JARVIS_ENROLL_TOKEN:-/root/.secrets/osum-enroll.token}
+    [ -z "${JARVIS_DEVICE_KEY:-}" ] \
+        || fehler "JARVIS_DEVICE_KEY does not belong in the universal image (devices enroll with the token)"
+    [ -s "$JARVIS_ENROLL_TOKEN" ] || fehler "universal image needs JARVIS_ENROLL_TOKEN ($JARVIS_ENROLL_TOKEN is missing)"
+elif [ "$IMAGE_PROFILE" = public ]; then
     [ -z "${JARVIS_CONF:-}" ] \
         || fehler "JARVIS_CONF gehoert nicht in das oeffentliche Abbild"
     [ -z "${JARVIS_DEVICE_KEY:-}" ] \
         || fehler "JARVIS_DEVICE_KEY gehoert nicht in das oeffentliche Abbild"
     [ -z "${JARVIS_ENROLL_TOKEN:-}" ] \
         || fehler "JARVIS_ENROLL_TOKEN does not belong in the public image"
+fi
+if [ "$IMAGE_PROFILE" = public ]; then
     [ -z "${PW_JUSTIN:-}" ] \
         || fehler "PW_JUSTIN gehoert nicht in das oeffentliche Abbild"
     KONTO=root
@@ -125,7 +142,6 @@ IMG_ALT="$OUT/${BRAND_SLUG}-usb.img"
 
 ph() { printf '%s\t%s\n' "$SECONDS" "$*" >> "$OUT/phases.log"; }
 sagen() { printf '   %s\n' "$*"; ph "$*"; }
-fehler() { printf '== %s\n' "$*" >&2; exit 1; }
 
 for w in sgdisk mkfs.vfat mmd mcopy python3; do
     command -v "$w" >/dev/null 2>&1 || fehler "$w fehlt"
@@ -147,7 +163,7 @@ touch true false sleep kill sort uniq rmdir tar \
 dhcp netd ping log dmesg klog klogd host ota fsck jsig pollbr reboot shutdown power fas \
 glogin lock login passwd su chown idlelock powerd init svc term termfull shasum noise \
 orientbus act settingsd axd sntp accountcli devname edition pdfview open store stored mediad presentlog sysinfo hwinv hwprofile massren privacy welcome elevate msgbox runbox cliphist xclip charmap devmgr vplay osk apprights wmplug hotkeyd wlanpersist drvctl lspci wlanctl backup recover resetsys oobe screenreader xfx xfxd lxapp vaultd vaultctl vaultprompt vaultui dialogd"}
-PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$IMAGE_PROFILE")}
+PRESET_PACKAGES=${PRESET_PACKAGES-$(preset_default "$([ "$UNIVERSAL" = 1 ] && echo universal || echo "$IMAGE_PROFILE")")}
 for preset_ in $PRESET_PACKAGES; do
     case " $(preset_known) " in *" $preset_ "*) ;; *) fehler "PRESET_PACKAGES: unknown package $preset_" ;; esac
 done
@@ -394,7 +410,7 @@ if [ "$IMAGE_PROFILE" = public ] || [ "${AUTOLOGIN:-0}" = 1 ]; then
     printf '%s\n' "$KONTO" > "$OUT/autologin"
 fi
 
-sagen "profil      $IMAGE_PROFILE"
+sagen "profil      $IMAGE_PROFILE$([ "$UNIVERSAL" = 1 ] && echo " (universal)")"
 if [ "$KONTO" = root ]; then
     sagen "accounts    1 (root, no password), signed in automatically: root"
 else
@@ -902,10 +918,10 @@ printf '# /etc/power.conf -- written by settingsd (keys power.*), read by powerd
 ARGS+=("/etc/mouse.conf=$OUT/mouse.conf" "/etc/touchpad.conf=$OUT/touchpad.conf" "/etc/power.conf=$OUT/power.conf")
 # REMOTE INPUT (click/type through the bridge) MUST NEVER BE ON IN A PUBLIC
 # IMAGE: refuse the build if the permissions file says `input = yes` there.
-if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/permissions.conf"; then
+if [ "$IMAGE_PROFILE" = public ] && [ "$UNIVERSAL" != 1 ] && grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/permissions.conf"; then
     fehler "input = yes gehoert nicht in das oeffentliche Abbild"
 fi
-if [ "$IMAGE_PROFILE" = public ] && grep -Eq '^[[:space:]]*(devmode[[:space:]]*=[[:space:]]*yes|screenshot[[:space:]]*=[[:space:]]*always)' "$OUT/permissions.conf"; then
+if [ "$IMAGE_PROFILE" = public ] && [ "$UNIVERSAL" != 1 ] && grep -Eq '^[[:space:]]*(devmode[[:space:]]*=[[:space:]]*yes|screenshot[[:space:]]*=[[:space:]]*always)' "$OUT/permissions.conf"; then
     fehler "devmode = yes / screenshot = always does not belong in the public image"
 fi
 sagen "fernsteuerung (input) $(grep -Eq '^[[:space:]]*input[[:space:]]*=[[:space:]]*yes' "$OUT/permissions.conf" && echo ja || echo nein)"
@@ -1090,7 +1106,7 @@ sagen "geprueft    $(echo $PFLICHT | wc -w) Pflichtpfade im fertigen Dateisystem
 # ROUND LIVE: THE PUBLIC IMAGE IS CHECKED, NOT TRUSTED. Read back from
 # the finished file system: only root, no bridge, no package or debug files.
 if [ "$IMAGE_PROFILE" = public ]; then
-    python3 tools/usbimg/pubcheck.py "$OUT/root.img" \
+    python3 tools/usbimg/pubcheck.py $([ "$UNIVERSAL" = 1 ] && echo --universal) "$OUT/root.img" \
         || fehler "the public image contains personal, bridge or debug files -- aborted"
     sagen "public check: root only, no bridge, no package or debug files"
 fi

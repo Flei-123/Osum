@@ -10,16 +10,18 @@
 //
 // WHAT. BEFORE the copy (so before anything on the target disk is touched),
 // the installer rewrites the account files of the RUNNING root -- which is
-// the module in RAM, and exactly the thing the installer then copies to the
-// disk (an OFS cannot be mounted a second time, so the new partition is
-// never opened as a file system):
+// exactly the thing the installer then copies to the disk (ram0 reads blocks
+// written since boot from the root device, see block/ramsrc.fi; an OFS cannot
+// be mounted a second time, so the new partition is never opened as a file
+// system):
 //
 //   1. /etc/passwd, /etc/shadow and /etc/group with exactly two accounts:
 //      `root` (LOCKED, shadow field `!`) and the new user (uid/gid 1000,
 //      PBKDF2 `$osum1$` hash made by `pw.make_hash`, i.e. the same code
 //      `passwd` uses);
 //   2. /etc/autologin removed (no automatic sign-in on an installed system
-//      -- the owner types the password he just chose);
+//      -- the owner types the password he just chose); an account made
+//      WITHOUT a password has an empty shadow field and is the autologin;
 //   3. /users/<name> and /users/<name>/config created, owner 1000:1000,
 //      mode 0700 -- the same promise /etc/passwd makes;
 //   4. the empty home of the `live` user removed, if there is one.
@@ -40,6 +42,7 @@ profile kernel
 import ulib
 import libc.text
 import pw
+import instunpin
 import libc.errno
 
 export {
@@ -184,6 +187,14 @@ fn pf2(mid: u64, tail: u64) -> u64 {
     return (&path_buf[0]) as u64
 }
 
+fn autologin_write(path: u64, name: u64) {
+    var line: [u8; 40] = [0 as u8; 40]
+    var nl: [u8; 2] = "\n\0"
+    let o: u64 = put((&line[0]) as u64, 0, name)
+    let total: u64 = put((&line[0]) as u64, o, (&nl[0]) as u64)
+    let _ok: bool = pw.write_all(path, (&line[0]) as u64, total)
+}
+
 fn aufraeumen() {
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
 }
@@ -197,18 +208,16 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
         st_reason = F_NAME
         return false
     }
-    var empty_pass: [u8; 1] = "\0"
-    var secret: u64 = pass
-    if pass == 0 {
-        secret = (&empty_pass[0]) as u64
-    } else if !pass_ok(pass) {
-        st_reason = F_PASS
-        return false
-    }
     var rec: [u8; 160] = [0 as u8; 160]
-    if !pw.make_hash(secret, (&rec[0]) as u64) {
-        st_reason = F_NO_RANDOM
-        return false
+    if pass != 0 {
+        if !pass_ok(pass) {
+            st_reason = F_PASS
+            return false
+        }
+        if !pw.make_hash(pass, (&rec[0]) as u64) {
+            st_reason = F_NO_RANDOM
+            return false
+        }
     }
     if ulib.sys(SYS_GETEUID, 0, 0, 0) != 0 {
         st_reason = F_ROOT
@@ -315,9 +324,18 @@ fn create(name: u64, full_name: u64, pass: u64) -> bool {
     var in_txt: [u8; 3] = "1\n\0"
     let _mk: bool = pw.write_all(pf((&etc_in[0]) as u64), (&in_txt[0]) as u64, 2)
 
-    // ---- no automatic sign-in; the empty home of `live` goes away
+    var tb_conf: [u8; 18] = "/etc/taskbar.conf\0"
+    var tb_factory: [u8; 30] = "/system/factory/taskbar.conf\0\0"
+    var tb_installer: [u8; 10] = "installer\0"
+    let _u1: bool = instunpin.remove_pin((&tb_conf[0]) as u64, (&tb_installer[0]) as u64)
+    let _u2: bool = instunpin.remove_pin((&tb_factory[0]) as u64, (&tb_installer[0]) as u64)
+
+    // ---- no automatic sign-in unless the account has no password; the empty home of `live` goes away
     var etc_al: [u8; 15] = "/etc/autologin\0"
     ulib.sys(ulib.SYS_UNLINK, pf((&etc_al[0]) as u64), 0, 0)
+    if pass == 0 {
+        autologin_write(pf((&etc_al[0]) as u64), name)
+    }
     var h_live: [u8; 8] = "/users/\0"
     var t_live: [u8; 5] = "live\0"
     var t_lconf: [u8; 12] = "live/config\0"
