@@ -4,6 +4,7 @@ profile kernel
 import serial
 import sched.time
 import gfx.bootphase
+import init.stepwatch
 
 const S_EARLY: u64 = 0
 const S_CORE: u64 = 1
@@ -18,6 +19,9 @@ const S_SMP: u64 = 9
 const S_LATE: u64 = 10
 const S_COUNT: u64 = 11
 const PER_STAGE: u64 = 64
+const DEFAULT_LIMIT_S: u64 = 45
+const LONG_LIMIT_S: u64 = 180
+const NO_LIMIT: u64 = 0
 
 const C_MBI: u64 = 0
 const C_VECTORS: u64 = 1
@@ -32,8 +36,20 @@ static mut ctx: [u64; 8] = [0 as u64; 8]
 static mut at_stage: u64 = 0
 static mut at_step: u64 = 0
 static mut step_cycles: [u64; 704] = [0 as u64; 704]
+static mut limits: [u64; 704] = [0 as u64; 704]
+
+fn default_limit(stage: u64) -> u64 {
+    if stage == S_TEST || stage >= S_LATE {
+        return NO_LIMIT
+    }
+    return DEFAULT_LIMIT_S
+}
 
 fn add(stage: u64, step: u64) {
+    add_timed(stage, step, default_limit(stage))
+}
+
+fn add_timed(stage: u64, step: u64, limit_s: u64) {
     if stage >= S_COUNT || step == 0 {
         return
     }
@@ -45,6 +61,7 @@ fn add(stage: u64, step: u64) {
         return
     }
     steps[(stage * PER_STAGE + n) as usize] = step
+    limits[(stage * PER_STAGE + n) as usize] = limit_s
     counts[stage as usize] = n + 1
 }
 
@@ -61,18 +78,19 @@ fn run(state: u64, stage: u64) {
     }
     var i: u64 = 0
     while i < counts[stage as usize] {
-        let call: fn(u64) = steps[(stage * PER_STAGE + i) as usize] as fn(u64)
         at_stage = stage
         at_step = i
         bootphase.mark(state, ctx[C_CMD as usize], stage, i, counts[stage as usize], steps[(stage * PER_STAGE + i) as usize])
         let began: u64 = time.tsc()
-        call(state)
+        let slot: u64 = stage * PER_STAGE + i
+        let _aborted: bool = stepwatch.guarded(state, steps[slot as usize], stage, i, limits[slot as usize])
         step_cycles[(stage * PER_STAGE + i) as usize] = time.since(began)
         i = i + 1
     }
 }
 
 fn run_all(state: u64) {
+    stepwatch.bind(ctx[C_VECTORS as usize])
     var stage: u64 = 0
     while stage < S_COUNT {
         run(state, stage)
