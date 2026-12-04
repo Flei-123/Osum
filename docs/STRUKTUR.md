@@ -57,7 +57,7 @@ Verzeichnis, ist aber **nicht im Abbild**.
 Das AUSSEN verteilt sich auf `kernel/user/` (188 — die Programme:
 `ls`, `sh`, `explorer`, `taskbar` …), `kernel/app/` (15),
 `kernel/arch/aarch64/` (2, der andere Prozessor) und 10 flache
-Gegenfassungen (`gfx-aus.fi`, `wg-aus.fi`, `ext4-aus.fi` …), die
+Gegenfassungen (`gfx-off.fi`, `wg-off.fi`, `ext4-off.fi` …), die
 `build-kernel.sh` bei Bedarf an die Stelle des Originals kopiert.
 
 > **Das ist der erste Befund dieser Runde.** Die Aussage „`kernel/` hat
@@ -279,7 +279,7 @@ import-Zeilen. Die Symboltabelle blieb bei **6858 Symbolen**.
   — daraus wird `rm -f "$TMP/kernel/$f.fi"`. Zieht man `fb.fi` nach
   `kernel/gfx/`, **findet dieses `rm` die Datei nicht mehr**, und der
   Serverbau (`--gui off`) bäckt die Grafik still ins Abbild.
-* `cp -f kernel/gfx-aus.fi "$TMP/kernel/gfx.fi"` — dasselbe für
+* `cp -f kernel/gfx-off.fi "$TMP/kernel/gfx.fi"` — dasselbe für
   `wg`, `ext4`, `ntfs`, `ps2m`, `tip`.
 * `sys.fi` wird in **29** Werkzeugen genannt, `kmain.fi` in 28,
   `wm.fi` in 24, `kstate.fi`/`fs.fi`/`fb.fi` in je 16.
@@ -884,7 +884,7 @@ Die vollständige Liste:
 | `kernel/ehci.fi` | `kernel/drv/usb/ehci.fi` |
 | `kernel/xhci.fi` | `kernel/drv/usb/xhci.fi` |
 | `kernel/devfs.fi` | `kernel/fs/devfs.fi` |
-| `kernel/ext4-aus.fi` | `kernel/fs/ext4-aus.fi` |
+| `kernel/ext4-off.fi` | `kernel/fs/ext4-off.fi` |
 | `kernel/ext4.fi` | `kernel/fs/ext4.fi` |
 | `kernel/fat.fi` | `kernel/fs/fat.fi` |
 | `kernel/file.fi` | `kernel/fs/file.fi` |
@@ -892,7 +892,7 @@ Die vollständige Liste:
 | `kernel/ftype.fi` | `kernel/fs/ftype.fi` |
 | `kernel/mnt.fi` | `kernel/fs/mnt.fi` |
 | `kernel/nidx.fi` | `kernel/fs/nidx.fi` |
-| `kernel/ntfs-aus.fi` | `kernel/fs/ntfs-aus.fi` |
+| `kernel/ntfs-off.fi` | `kernel/fs/ntfs-off.fi` |
 | `kernel/ntfs.fi` | `kernel/fs/ntfs.fi` |
 | `kernel/ofs.fi` | `kernel/fs/ofs.fi` |
 | `kernel/ofsj.fi` | `kernel/fs/ofsj.fi` |
@@ -904,7 +904,7 @@ Die vollständige Liste:
 | `kernel/dispsave.fi` | `kernel/gfx/dispsave.fi` |
 | `kernel/fb.fi` | `kernel/gfx/fb.fi` |
 | `kernel/font.fi` | `kernel/gfx/font.fi` |
-| `kernel/gfx-aus.fi` | `kernel/gfx/gfx-aus.fi` |
+| `kernel/gfx-off.fi` | `kernel/gfx/gfx-off.fi` |
 | `kernel/gfx.fi` | `kernel/gfx/gfx.fi` |
 | `kernel/grafik.fi` | `kernel/gfx/grafik.fi` |
 | `kernel/r3dsoft.fi` | `kernel/gfx/r3dsoft.fi` |
@@ -983,7 +983,7 @@ Beide sind jetzt zusammengeführt, also ist der Umzug nachgeholt — samt
 der fünf eBPF-Dateien, die der Netzweg mitgebracht hat:
 
     kernel/inet.fi netdev.fi netmon.fi netview.fi netsvc.fi
-    kernel/netmark.fi wg.fi wg-aus.fi          ->  kernel/net/
+    kernel/netmark.fi wg.fi wg-off.fi          ->  kernel/net/
     kernel/ebpf.fi ebpfhook.fi ebpfmap.fi
     kernel/ebpfver.fi ebpftest.fi              ->  kernel/net/
 

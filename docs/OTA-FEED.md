@@ -95,7 +95,7 @@ Add a new device generation: append its baseline dir to `tools/ota/device-bases.
 
 The stand name is `count` = `git rev-list --count <HP_REF>` when the script fetches; a main that moves during the queue wait publishes a later commit: read the printed stand.
 
-Current stand: 5411 (main 6d3d8e658, includes CURRENT/TRIAL files, English wire keys (prov_own, kbund KOPF writer), ab_boot English serial texts, tscdelta, fb-aus gui-off; 141 overlay programs, 359 hashes, VERZEICHNIS 39865 B).
+Current stand: 5411 (main 6d3d8e658, includes CURRENT/TRIAL files, English wire keys (prov_own, kbund KOPF writer), ab_boot English serial texts, tscdelta, fb-off gui-off; 141 overlay programs, 359 hashes, VERZEICHNIS 39865 B).
 All packages carry the new meta key `version`, so their hashes differ from earlier stands.
 
 Device steps after a power cycle (the HP runs trial 5373; the guard feed `wlanfirst` is NOT applied):

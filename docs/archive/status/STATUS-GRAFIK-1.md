@@ -166,7 +166,7 @@ sie aufschreibt.)
 
 ### Der Entwurf
 
-Nach demselben Muster wie `gfx.fi`/`gfx-aus.fi`: **Programme reden nie
+Nach demselben Muster wie `gfx.fi`/`gfx-off.fi`: **Programme reden nie
 direkt mit der Hardware, sondern mit dieser Schicht.**
 
     Anwendung  (Ring 3)

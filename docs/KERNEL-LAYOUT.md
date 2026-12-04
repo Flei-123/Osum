@@ -8,7 +8,7 @@ Target tree and rules: `kernel/README.md`. Decision: the driver root stays `kern
 |---|---|---|
 | a1 | snd, net, gpu, wdt, con moved into `drv/<subsystem>/<driver>/` (`tools/structure/moves/wave-a-drivers.tsv`) | done |
 | a2 | `drv/{blk,hid,usb,bt}`, `block/` class/driver split, `usb/` core vs host drivers | waits for the Dell installer, Surface init and Linux-compare branches to land in main |
-| b | German file names and identifiers (`block/wechsel.fi`, `*-aus.fi`, `ui/kguiwire-aus.fi`) | open |
+| b | German file names and identifiers (`block/wechsel.fi`, `*-aus.fi`, `ui/kguiwire-off.fi`) | open |
 | c | boot words: one registry table, collision gate, ad-hoc count 0 | open |
 | d | split files over 400 lines, drivers first (blk.fi, i2chid.fi, hda.fi, xhci.fi, inet.fi, usbbind.fi, hidin.fi) | open |
 | e | merge duplicate clusters | open |

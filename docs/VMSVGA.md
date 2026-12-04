@@ -102,7 +102,7 @@ Everything marked [VBOX?] is from memory of the VirtualBox device and MUST be ch
   behind the same functions.
 - Mode switch: `vmode.fi` `switch_to` is Bochs-only (`vbe_set`, `S_LFB`); give it a backend switch to `vmsvga.set_mode`.
   Branch `staff/orientos-vmode-shadow` (shadow reallocated on bigger mode) must stay compatible.
-- Build: `kernel/gfx/gfx.fi` + `gfx-aus.fi` (`--gui off` stub) import the driver like `drv.gpu.vgpu.vgpu`.
+- Build: `kernel/gfx/gfx.fi` + `gfx-off.fi` (`--gui off` stub) import the driver like `drv.gpu.vgpu.vgpu`.
 
 ## 8. Gate plan (`tools/vmsvga/run.sh`, patterns: tools/vgpuheads, tools/vgpuext, tools/vboxlag)
 1. Detection line `vmsvga: bdf=.. id=0x90000002 caps=.. fifo=.. vram=..` in `-vga vmware` / `-device vmware-svga`.

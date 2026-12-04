@@ -15,7 +15,7 @@ Legend: Effort S = hours, M = about a day, L = days, XL = weeks. Owner: H = haik
 ### 1a. Server build (docs/ROUNDSERVERBUILD.md)
 | Question | Answer | Evidence |
 |---|---|---|
-| In main? | yes | `kernel/gfx/gfx.fi`, `gfx-aus.fi`, `kernel/drv/con/uart/sercon.fi`, `tools/server/{build,run,console,count,moved}.py/sh`, gate `server` (nightly, gates.tsv:157) |
+| In main? | yes | `kernel/gfx/gfx.fi`, `gfx-off.fi`, `kernel/drv/con/uart/sercon.fi`, `tools/server/{build,run,console,count,moved}.py/sh`, gate `server` (nightly, gates.tsv:157) |
 | Builds? | yes, 34 s for `bash tools/server/build.sh <dir>` (kernel + 60 programs + disk); `build-kernel.sh --gui on` 24 s (cache) | measured |
 | Kernel size | gui=off **6 141 832 B**, gui=on **8 700 384 B**, delta **2 558 552 B (29.4 %)** | measured (round doc 2021: 2 109 692 vs 2 849 604, 25.9 %; kernel has since grown 2.9x) |
 | Userland | 60 programs, 3 775 080 B; with 14 extra server tools (init svc sshd dhcp ctr ota stress ctrkill reboot shutdown backup sntp host dnswt) 74 programs, 5 164 472 B | measured |
