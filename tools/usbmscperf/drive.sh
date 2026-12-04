@@ -36,8 +36,10 @@ sleep 4
 for ((i=0;i<${#PASSWORD};i++)); do mon "sendkey ${PASSWORD:$i:1}"; sleep ${KEYGAP:-0.4}; done
 mon "sendkey ret"; T2=$(now)
 wait_line "${DESKTOP_LINE:-wmplug: reg hotkey}" "$WAIT_DESKTOP" && { T3=$(now); echo "login_to_taskbar_s=$(echo "$T3 - $T2" | bc)"; } || echo "login_to_taskbar_s=TIMEOUT>$WAIT_DESKTOP"
+thread_ticks() { for t in /proc/$QP/task/*; do echo "$(basename $t) $(cat $t/comm | tr ' ' _) $(awk '{print $14+$15}' $t/stat)"; done; }
 cpu_ticks() { awk '{print $14+$15}' /proc/$QP/stat 2>/dev/null || echo 0; }
-blockstats at_desktop; C0=$(cpu_ticks); sleep "${SETTLE:-30}"; C1=$(cpu_ticks); blockstats after_settle
+blockstats at_desktop; C0=$(cpu_ticks); thread_ticks > "$D/th0.txt"; sleep "${SETTLE:-30}"; C1=$(cpu_ticks); thread_ticks > "$D/th1.txt"; blockstats after_settle
+join -j1 "$D/th0.txt" "$D/th1.txt" 2>/dev/null | awk -v hz=$(getconf CLK_TCK) -v w=${SETTLE:-30} '$5-$3>0{printf "thread %s %s cpu_pct=%.1f\n",$1,$2,($5-$3)*100/(hz*w)}'
 echo "idle_host_cpu_pct=$(echo "scale=1; ($C1 - $C0) * 100 / ($(getconf CLK_TCK) * ${SETTLE:-30})" | bc)"
 mon "screendump $D/s.ppm"; sleep 2
 python3 -I -c "from PIL import Image; Image.open('$D/s.ppm').save('${OUT:-/tmp/drive}.png')" 2>/dev/null
