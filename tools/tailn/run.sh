@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/tailn/run.sh -- gate "tailn": `tail -N` (GNU short form) and `tail -n N` up to 64 lines.
-# Counter-proof: the tail.fi of origin/main reports `cannot open -40`.
+# Counter-proof: the tail.fi from before the fix (88b2ededf^, pinned) reports `cannot open -40`.
 # Usage: bash tools/tailn/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,7 +17,7 @@ if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then ACCEL="-accel kvm -cpu host"; fi
 bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/build.log" 2>&1 || { bad "kernel build"; tail -5 "$TMPD/build.log"; exit 1; }
 as --64 -o "$TMPD/crt.o" kernel/user/crt.s || bad "crt.s"
 cp -r kernel/user "$TMPD/user"
-git show origin/main:kernel/user/tail.fi > "$TMPD/user/oldtail.fi"
+git show 88b2ededf^:kernel/user/tail.fi > "$TMPD/user/oldtail.fi"
 build_prog() { # <name> <source>
     "$FIRNC" "$2" -o "$TMPD/$1.o" > "$TMPD/e$1" 2>&1 || { bad "$1 compile"; head -5 "$TMPD/e$1"; }
     ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$TMPD/$1.elf" "$TMPD/crt.o" "$TMPD/$1.o" 2>/dev/null || bad "$1 link"
@@ -50,6 +50,6 @@ grep -qx 'line99' <<<"$new" && ok "tail -n 2 still works" || bad "tail -n 2"
 grep -Eq '^ *40( |$)' <<<"$new" && ok "tail -40 prints 40 lines" || bad "tail -40: $(grep -a -m3 'tail' <<<"$new" | tr '\n' '|')"
 grep -Eq '^ *64( |$)' <<<"$new" && ok "tail -64 prints 64 lines" || bad "tail -64"
 old=$(sed -n '/==OLD==/,/==END==/p' "$TMPD/out.txt")
-grep -q 'cannot open -40' <<<"$old" && ok "counter-proof: tail of origin/main rejects -40" || bad "counter-proof: old tail did not fail"
+grep -q 'cannot open -40' <<<"$old" && ok "counter-proof: tail from before the fix rejects -40" || bad "counter-proof: old tail did not fail"
 echo "tailn: $pass ok, $fail fail"
 [ "$fail" = 0 ]
