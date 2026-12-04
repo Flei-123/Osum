@@ -120,6 +120,7 @@ stall_copy() { # throttles the target disk or the stick to a crawl while step 3 
     case "$STALL_TARGET" in
         disk)  mon "block_set_io_throttle hd0 $STALL_BPS 0 0 0 0 0" ;;
         stick) mon "qom-set tg0 x-bps-total $STALL_BPS" ;;
+        unplug) mon "device_del stickdev"; return ;;
     esac
     sleep "$STALL_S"
     kill -0 "$QP" 2>/dev/null || { echo "        stall: the VM is gone (reset or exit) during the stall"; return; }
