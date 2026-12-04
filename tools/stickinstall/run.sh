@@ -9,6 +9,8 @@
 #   6 modfs entry, the stick is unplugged before the installer starts (Dell: boot stick unreadable): must still install
 #   7 counter-proof of 6: STICK_BEFORE_IMG (no kernel copy in the root) fails with reason 9
 #   9 whole-disk install, boot it, then a second install over the finished installation (reuse), boot again
+#   10 whole-disk install while the target disk crawls for STALL_S seconds during the copy: the hang detector must not reset the box
+#      (STALL_TARGET=disk|stick STALL_S STALL_AFTER_S STALL_BPS apply to any case; STICK_BPS, DISK_THROTTLE, DISK_MIB, MEM_MB shape the hardware)
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -23,6 +25,14 @@ GUI_PW=${GUI_PW:-abcde}
 INSTALL_WAIT=${INSTALL_WAIT:-900}
 BOOT_WAIT=${BOOT_WAIT:-240}
 DISK_MIB=${DISK_MIB:-2048}
+MEM_MB=${MEM_MB:-2048}
+DISK_THROTTLE=${DISK_THROTTLE:-}
+STICK_BPS=${STICK_BPS:-0}
+STALL_TARGET=${STALL_TARGET:-}
+STALL_S=${STALL_S:-30}
+STALL_AFTER_S=${STALL_AFTER_S:-20}
+STALL_BPS=${STALL_BPS:-500}
+[ "$STALL_TARGET" = stick ] && [ "$STICK_BPS" = 0 ] && STICK_BPS=1000000000
 OVMF_CODE=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS=/usr/share/OVMF/OVMF_VARS_4M.fd
 ESP_OFFSET=1048576
@@ -89,7 +99,7 @@ make_target() { # out way
 qemu_run() {
     rm -f "$D/ser.txt" "$D/mon"
     cp "$OVMF_VARS" "$D/vars.fd"
-    qemu-system-x86_64 -machine q35 "${KVM[@]}" -smp 4 -m 2048 \
+    qemu-system-x86_64 -machine q35 "${KVM[@]}" -smp 4 -m "$MEM_MB" \
         -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE" -drive "if=pflash,format=raw,file=$D/vars.fd" \
         -serial "file:$D/ser.txt" -monitor "unix:$D/mon,server,nowait" -display none -no-reboot \
         -device VGA,edid=on,xres=1280,yres=800,vgamem_mb=32 "$@" > "$D/q.log" 2>&1 &
@@ -101,6 +111,23 @@ stop() {
     mon "quit"; sleep 1; kill $QP 2>/dev/null; wait $QP 2>/dev/null; QP=
 }
 
+stall_copy() { # throttles the target disk or the stick to a crawl while step 3 copies, then releases it
+    wait_ser 'installer: step=3' 900 || return
+    sleep "$STALL_AFTER_S"
+    echo "        stall: $STALL_TARGET slowed to $STALL_BPS B/s for ${STALL_S}s"
+    case "$STALL_TARGET" in
+        disk)  mon "block_set_io_throttle hd0 $STALL_BPS 0 0 0 0 0" ;;
+        stick) mon "qom-set tg0 x-bps-total $STALL_BPS" ;;
+    esac
+    sleep "$STALL_S"
+    kill -0 "$QP" 2>/dev/null || { echo "        stall: the VM is gone (reset or exit) during the stall"; return; }
+    case "$STALL_TARGET" in
+        disk)  mon "block_set_io_throttle hd0 0 0 0 0 0 0" ;;
+        stick) mon "qom-set tg0 x-bps-total 1000000000" ;;
+    esac
+    echo "        stall: released"
+}
+
 drive_installer() { # way
     wait_ser 'installer: ready' 400 || { bad "installer window never came up"; return 1; }
     sleep 4
@@ -110,6 +137,7 @@ drive_installer() { # way
     click "$(rect_center 4 5)"; typed "$GUI_PW"
     case "$(last)" in *"go=1") ok "account typed, install button on";; *) bad "account state: '$(last)'";; esac
     click "$(rect_center 2 last)"
+    [ -n "$STALL_TARGET" ] && stall_copy &
     if [ "$1" = reuse ] || [ "$1" = again ]; then
         wait_ser 'installer: ask=4' 60 && keys ret
     else
@@ -129,16 +157,21 @@ boot_disk() {
 }
 
 install_case() { # name stick entry way decoy(yes|no)
-    local name=$1 stick=$2 entry=$3 way=$4 DECOY_ARGS=()
+    local name=$1 stick=$2 entry=$3 way=$4 DECOY_ARGS=() STICK_THROTTLE_ARGS=()
+    if [ "$STICK_BPS" != 0 ]; then
+        STICK_THROTTLE_ARGS=(-object "throttle-group,id=tg0,x-bps-total=$STICK_BPS" -blockdev "driver=throttle,node-name=sb,throttle-group=tg0,file=sr")
+    else
+        STICK_THROTTLE_ARGS=(-blockdev "driver=raw,node-name=sb,file=sr")
+    fi
     [ "${5:-yes}" = yes ] && DECOY_ARGS=(-device usb-storage,bus=xh1.0,drive=db)
     make_stick "$stick" "$D/stick.img" "$entry" "$way"
     make_target "$D/target.img" "$way"
     qemu_run \
-        -blockdev "driver=file,node-name=sf,filename=$D/stick.img" -blockdev "driver=raw,node-name=sb,file=sf" \
+        -blockdev "driver=file,node-name=sf,filename=$D/stick.img" -blockdev "driver=raw,node-name=sr,file=sf" "${STICK_THROTTLE_ARGS[@]}" \
         -blockdev "driver=file,node-name=df,filename=$D/decoy.img" -blockdev "driver=raw,node-name=db,file=df" \
         -device qemu-xhci,id=xh1 "${DECOY_ARGS[@]}" \
         -device usb-storage,id=stickdev,bus=xh1.0,drive=sb,bootindex=0 -device usb-kbd,bus=xh1.0 \
-        -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$D/target.img,format=raw" -device ide-hd,drive=hd0,bus=ahci0.0
+        -device ich9-ahci,id=ahci0 -drive "if=none,id=hd0,file=$D/target.img,format=raw$DISK_THROTTLE" -device ide-hd,drive=hd0,bus=ahci0.0
     drive_installer "$way"
     if [ "${name#old-}" != "$name" ]; then
         grep -aq 'installer: reason=' "$D/ser.txt" && ok "$name: old stick fails ($(grep -a 'installer: reason=' "$D/ser.txt" | head -1))" || bad "$name: old stick did not fail"
@@ -147,6 +180,7 @@ install_case() { # name stick entry way decoy(yes|no)
         return
     fi
     grep -aq 'installer: done' "$D/ser.txt" && ok "$name: installer finished" || bad "$name: installer did not finish"
+    grep -aq 'hang: resetting the box' "$D/ser.txt" && bad "$name: the hang detector reset the box"
     grep -aq 'installer: reason=' "$D/ser.txt" && bad "$name: failure reason: $(grep -a 'installer: reason=' "$D/ser.txt" | head -1)"
     stop "$name-install"
     if mdir -/ -i "$D/target.img@@$ESP_OFFSET" :: 2>/dev/null | grep -qi 'limine'; then
@@ -170,6 +204,10 @@ if use_case 9; then
     echo "== 9. second install over a finished, booted installation =="
     install_case first-whole "$STICK_IMG" default whole
     install_case second-again "$STICK_IMG" default again
+fi
+if use_case 10; then
+    echo "== 10. whole-disk install while the target disk crawls during the copy =="
+    STALL_TARGET=disk STALL_AFTER_S=3 DISK_THROTTLE=",throttling.iops-total=3000,throttling.bps-total=104857600" install_case stall-whole "$STICK_IMG" default whole
 fi
 if use_case 6; then
     echo "== 6. modfs entry, stick unplugged before the installer starts =="

@@ -1,0 +1,9 @@
+# stickinstall
+
+Boots the real stick image through OVMF (xHCI), drives the GUI installer on a SATA disk and boots the installed disk.
+
+- Entry point: `STICK_IMG=<osum-usb.img> CASES="1 2 9 10" bash tools/stickinstall/run.sh` (run it through `bin/heavy`).
+- Cases: 1/2 default entry whole disk / reinstall, 3/4 modfs entry, 6/7/8 unplugged stick, 9 second install over a finished one, 10 disk stall during the copy.
+- Hardware knobs: `DISK_MIB` (target size, sparse), `MEM_MB`, `STICK_BPS` (stick throughput cap), `DISK_THROTTLE` (extra `-drive` throttling options).
+- Stall knobs: `STALL_TARGET=disk|stick`, `STALL_S`, `STALL_AFTER_S`, `STALL_BPS` slow a device to a crawl while step 3 runs and release it later.
+- Gate: `stickinstall` in `tools/qa/gates.tsv`; `setcmdline.py` rewrites the kernel command line in `osboot.cfg`.
