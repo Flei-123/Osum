@@ -10,6 +10,8 @@ import wlan.iwl_mvm
 import wlan.iwl_mvm_crypt
 import wlan.iwl_mvm_ctx
 import wlan.iwl_mvm_rs
+import wlan.iwl_rs
+import wlan.caps
 import wlan.iwl_mvm_scan
 import wlan.iwl_mvm_sta
 import wlan.iwl_mvm_te
@@ -23,7 +25,7 @@ export {
     Mvm, Transport, mvm_new, ops_attach, ops_setup, ops_scan_start, ops_scan_state,
     ops_peer_add, ops_peer_remove, ops_associated, ops_poll_one, ops_rssi, ops_rx_channel,
     ops_keys_sent, ops_cmd_count, ops_set_hw_crypto, ops_sync_board, ops_set_queues, ops_set_address,
-    ops_default_channels, ops_set_caps, ops_caps,
+    ops_default_channels, ops_set_caps, ops_caps, ops_peer_ies, ops_rs,
     ops_fail_step, ops_fail_rc, ops_fail_cmd, ops_ok_steps, ops_rx_stat, ops_txresp, RXS_COUNT,
     STEP_NONE, STEP_PHY_CTX, STEP_MAC_CTX, STEP_BINDING, STEP_SCAN_CFG, STEP_SCAN_REQ, STEP_AUX_STA,
     SCAN_IDLE, SCAN_RUNNING, SCAN_DONE, SCAN_ABORTED,
@@ -126,6 +128,7 @@ struct Mvm {
     gtk_mask: u64,
     dtim: iwl_dtim.Dtim,
     txr: iwl_txresp.TxResp,
+    rs: iwl_rs.Rs,
     cmd: [u8; 2600],
     rx: [u8; 2600]
 }
@@ -142,7 +145,7 @@ fn mvm_new() -> Mvm {
         scan_state: 0, scan_uid: 0, scan_status: 0,
         rssi: 0, rx_channel: 0, cmds: 0, keys_sent: 0,
         fail_step: 0, fail_rc: 0, fail_cmd: 0, ok_steps: 0,
-        caps: [0; 16], rxs: [0; 16], aid: 0, grp_pass: false, gtk: [0; 64], gtk_mask: 0, dtim: iwl_dtim.dtim_new(), txr: iwl_txresp.txresp_new(), cmd: [0; 2600], rx: [0; 2600]
+        caps: [0; 16], rxs: [0; 16], aid: 0, grp_pass: false, gtk: [0; 64], gtk_mask: 0, dtim: iwl_dtim.dtim_new(), txr: iwl_txresp.txresp_new(), rs: iwl_rs.rs_new(), cmd: [0; 2600], rx: [0; 2600]
     }
     iwl_fwcaps.caps_default((&o.caps[0]) as *mut u64)
     return o
@@ -161,6 +164,14 @@ fn ops_rx_stat(o: *mut Mvm, i: u64) -> u64 {
     if i >= RXS_COUNT { return 0 }
     return (*o).rxs[i as usize]
 }
+fn ops_rs(o: *mut Mvm) -> *mut iwl_rs.Rs { return &(*o).rs }
+
+fn ops_peer_ies(o: *mut Mvm, ies: u64, n: usize) {
+    var c: caps.Caps = caps.caps_new()
+    let _r: i64 = caps.caps_parse(ies, n, &c)
+    iwl_rs.rs_set_peer(&(*o).rs, &c)
+}
+
 fn ops_txresp(o: *mut Mvm) -> *mut iwl_txresp.TxResp { return &(*o).txr }
 fn rxs_add(o: *mut Mvm, i: u64) { (*o).rxs[i as usize] = (*o).rxs[i as usize] + 1 }
 
@@ -526,6 +537,7 @@ fn ops_associated(o: *mut Mvm, aid: u64) -> i64 {
 fn lq_send(o: *mut Mvm) -> i64 {
     if !iwl_fwcaps.caps_quirk(ops_caps(o), iwl_fwcaps.Q_LQ) { return 0 }
     let n: u64 = iwl_mvm_rs.mvm_lq_cmd(cmd_addr(o), (*o).cmd_queue, next_slot(o), STA_AP, iwl_mvm_rs.RATE_LEGACY_6M_ANT_A)
+    iwl_rs.rs_fill(&(*o).rs, cmd_addr(o) + iwl_mvm_rs.LQ_RATE_OFF)
     let r: i64 = submit(o, n)
     if r < 0 { return r }
     (*o).lq_sent = true
@@ -548,6 +560,7 @@ fn ops_peer_remove(o: *mut Mvm) -> i64 {
     (*o).peer_added = false
     (*o).lq_sent = false
     (*o).ptk_set = false
+    (*o).rs = iwl_rs.rs_new()
     if (*o).queue_msk != iwl_mvm_txq.QUEUE_MSK_LEGACY {
         let _q: i64 = scd_cmd(o, iwl_mvm_txq.SCD_ACTION_DISABLE)
         (*o).queue_msk = iwl_mvm_txq.QUEUE_MSK_LEGACY
@@ -661,7 +674,13 @@ fn o_send(ctx: u64, frame_ptr: u64, len: usize) -> i64 {
         if r < 0 { return r }
         return len as i64
     }
+    rs_flush(o)
     return send_frame(o, frame_ptr, len, false)
+}
+
+fn rs_flush(o: *mut Mvm) {
+    if !(*o).lq_sent || !iwl_rs.rs_take_dirty(&(*o).rs) { return }
+    let _r: i64 = lq_send(o)
 }
 
 fn send_frame(o: *mut Mvm, frame_ptr: u64, len: usize, soft: bool) -> i64 {
@@ -724,6 +743,12 @@ fn send_frame(o: *mut Mvm, frame_ptr: u64, len: usize, soft: bool) -> i64 {
     let r: i64 = t.submit((*o).tctx, cmd_addr(o), (total + pad) as usize)
     if r < 0 { return r }
     return len as i64
+}
+
+fn rs_note_tx(o: *mut Mvm) {
+    if !(*o).lq_sent { return }
+    let t: *mut iwl_txresp.TxResp = &(*o).txr
+    let _changed: bool = iwl_rs.rs_on_tx(&(*o).rs, iwl_txresp.txresp_status(t) & 0xFF == 1, iwl_txresp.txresp_fail_frame(t))
 }
 
 fn parse_phy(o: *mut Mvm, n: usize) {
@@ -848,7 +873,10 @@ fn ops_poll_one(o: *mut Mvm, out: u64, room: usize) -> i64 {
         return -2
     }
     if cmd == iwl_mvm_tx.CMD_TX {
-        if (n as u64) > iwl_buf.HDR { iwl_txresp.txresp_parse(&(*o).txr, a + iwl_buf.HDR, (n as u64) - iwl_buf.HDR) }
+        if (n as u64) > iwl_buf.HDR {
+            iwl_txresp.txresp_parse(&(*o).txr, a + iwl_buf.HDR, (n as u64) - iwl_buf.HDR)
+            rs_note_tx(o)
+        }
         return -2
     }
     if cmd == iwl_mvm_scan.CMD_SCAN_COMPLETE_UMAC {

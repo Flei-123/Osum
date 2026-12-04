@@ -49,6 +49,7 @@ def ref_assoc(ch):
     else:
         body += bytes([1, 8, 0x8C, 0x12, 0x98, 0x24, 0xB0, 0x48, 0x60, 0x6C])
     body += bytes.fromhex("30140100000fac040100000fac040100000fac020000")
+    body += bytes([45, 26, 0x2C, 0x00, 0x17, 0xFF]) + bytes(22)
     return struct.pack("<H", 0) + b"\x00\x00" + BSSID + MAC + BSSID + b"\x00\x00" + body
 
 
@@ -220,9 +221,49 @@ def check_lq():
         ok(rc[1:] == ["0", "0", "0", "30", "0", "30", "30"] or rc[1:] == ["0", "0", "0", "40", "0", "40", "40"], "%s: all operations returned 0: %s" % (name, " ".join(rc[1:])))
 
 
+def lq_tables(out):
+    return [struct.unpack("<16I", x[4 + 20:4 + 20 + 64]) for x in cmds(out) if x[0] == 0x4E]
+
+
+def rs_line(out):
+    return [l for l in out if l.startswith("rs ")][0].split()[1:]
+
+
+HT_LADDER = [0x6107] + [0x4100 | m for m in range(7, -1, -1)] + [0x400D]
+
+
+def padded(ladder, start):
+    return tuple(ladder[min(start + i, len(ladder) - 1)] for i in range(16))
+
+
+def check_rs():
+    print("== HT rate scaling ==")
+    out = run(["rsht"])
+    t = lq_tables(out)
+    ok(len(t) == 1 and t[0] == padded(HT_LADDER, 0), "HT AP: LQ table starts at MCS7 short GI and falls through MCS6..MCS0 to legacy 6M")
+    ok(t and t[0][0] != 0x400D and rs_line(out)[:2] == ["1", "0"], "HT AP: first rate is not the legacy 6M fallback")
+    out = run(["rsleg"])
+    t = lq_tables(out)
+    ok(len(t) == 1 and t[0] == (0x400D,) * 16 and rs_line(out) == ["0", "0", "1", "0", "0"], "non-HT AP: legacy 6M table in all 16 slots")
+    out = run(["rslegbad"])
+    ok(len(lq_tables(out)) == 1 and rs_line(out) == ["0", "0", "1", "0", "0"], "non-HT AP: TX failures never change the table")
+    out = run(["rsdown"])
+    t = lq_tables(out)
+    ok(len(t) == 2 and t[1] == padded(HT_LADDER, 2) and rs_line(out) == ["1", "2", "10", "2", "0"], "4 failed TX responses step the table down twice (MCS7 sgi -> MCS6) and resend LQ_CMD once")
+    out = run(["rsfloor"])
+    t = lq_tables(out)
+    ok(t[-1] == (0x400D,) * 16 and rs_line(out)[1] == "9", "persistent failures end on legacy 6M and stop there")
+    out = run(["rsup"])
+    t = lq_tables(out)
+    ok(len(t) == 2 and t[1] == padded(HT_LADDER, 0) and rs_line(out) == ["1", "0", "10", "1", "1"], "a failure pair then 16 clean TX responses steps down and back up")
+    rc = [l for l in run(["rsht"]) if l.startswith("rc ")][0].split()
+    ok(rc[1:] == ["0", "0", "0", "0", "40"], "HT sequence: all operations returned 0 and the frame went out")
+
+
 check_seq(True)
 check_seq(False)
 check_lq()
+check_rs()
 check_diag()
 check_eapol()
 check_parse()
