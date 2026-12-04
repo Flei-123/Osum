@@ -11,6 +11,7 @@
 #   9 whole-disk install, boot it, then a second install over the finished installation (reuse), boot again
 #   10 whole-disk install while the target disk crawls for STALL_S seconds during the copy: the hang detector must not reset the box
 #      (STALL_TARGET=disk|stick STALL_S STALL_AFTER_S STALL_BPS apply to any case; STICK_BPS, DISK_THROTTLE, DISK_MIB, MEM_MB shape the hardware)
+#   11 whole-disk install while the boot stick is pulled during the copy and plugged back STALL_S seconds later (STALL_TARGET=unplug); only the copy step is judged: later steps read /boot from the lost root
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -114,19 +115,20 @@ stop() {
 stall_copy() { # throttles the target disk or the stick to a crawl while step 3 copies, then releases it
     wait_ser 'installer: step=3' 900 || return
     sleep "$STALL_AFTER_S"
-    echo "        stall: $STALL_TARGET slowed to $STALL_BPS B/s for ${STALL_S}s"
+    echo "        stall: $STALL_TARGET for ${STALL_S}s (crawl rate $STALL_BPS B/s)"
     mon "screendump $D/copy.ppm"
     [ -n "${SAVE_DIR:-}" ] && { mkdir -p "$SAVE_DIR"; sleep 1; cp "$D/copy.ppm" "$SAVE_DIR/copy-before-stall.ppm" 2> /dev/null; }
     case "$STALL_TARGET" in
         disk)  mon "block_set_io_throttle hd0 $STALL_BPS 0 0 0 0 0" ;;
         stick) mon "qom-set tg0 x-bps-total $STALL_BPS" ;;
-        unplug) mon "device_del stickdev"; return ;;
+        unplug) mon "device_del stickdev" ;;
     esac
     sleep "$STALL_S"
     kill -0 "$QP" 2>/dev/null || { echo "        stall: the VM is gone (reset or exit) during the stall"; return; }
     case "$STALL_TARGET" in
         disk)  mon "block_set_io_throttle hd0 0 0 0 0 0 0" ;;
         stick) mon "qom-set tg0 x-bps-total 1000000000" ;;
+        unplug) mon "device_add usb-storage,id=stickdev,bus=xh1.0,drive=sb" ;;
     esac
     echo "        stall: released"
 }
@@ -182,6 +184,12 @@ install_case() { # name stick entry way decoy(yes|no)
         stop "$name-install"
         return
     fi
+    if [ "$name" = unplug-copy ]; then
+        grep -aq 'installer: step=4 1000' "$D/ser.txt" && ok "$name: the copy survived the stick dropping out" || bad "$name: the copy did not finish ($(grep -a 'installer: reason=' "$D/ser.txt" | head -1))"
+        grep -aq 'installer: reason=11 ' "$D/ser.txt" && bad "$name: the copy failed reading the source"
+        stop "$name-install"
+        return
+    fi
     grep -aq 'installer: done' "$D/ser.txt" && ok "$name: installer finished" || bad "$name: installer did not finish"
     grep -aq 'hang: resetting the box' "$D/ser.txt" && bad "$name: the hang detector reset the box"
     grep -aq 'installer: reason=' "$D/ser.txt" && bad "$name: failure reason: $(grep -a 'installer: reason=' "$D/ser.txt" | head -1)"
@@ -211,6 +219,10 @@ fi
 if use_case 10; then
     echo "== 10. whole-disk install while the target disk crawls during the copy =="
     STALL_TARGET=disk STALL_AFTER_S=3 DISK_THROTTLE=",throttling.iops-total=3000,throttling.bps-total=104857600" install_case stall-whole "$STICK_IMG" default whole
+fi
+if use_case 11; then
+    echo "== 11. whole-disk install while the boot stick drops out during the copy =="
+    STALL_TARGET=unplug STALL_AFTER_S=2 STALL_S=3 DISK_THROTTLE=",throttling.bps-total=20971520" install_case unplug-copy "$STICK_IMG" default whole
 fi
 if use_case 6; then
     echo "== 6. modfs entry, stick unplugged before the installer starts =="
