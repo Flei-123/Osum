@@ -7,4 +7,6 @@ Gate `ptrhot`: a board without an i8042 (Surface Laptop 4) and a USB mouse plugg
 - Counter-proofs: no mouse -> no adoption; `OLD_STICK_IMG=<image built before the fix>` -> no adoption (pointer stuck at 0,0).
 - `drive.py` is the monitor/QMP driver. `/proc/inputdiag` shows the pointer as `ptr x= y=`.
 
-Usage: `STICK_IMG=<osum-usb.img> [OLD_STICK_IMG=<old image>] bash tools/ptrhot/run.sh`
+Usage: `STICK_IMG=<osum-usb.img> [OLD_STICK_IMG=<old image>] [READY_MARKER=<serial line>] bash tools/ptrhot/run.sh`
+
+Images with an autologin account (universal profile) never show the login screen: pass `READY_MARKER='glogin: klogd pid='`.

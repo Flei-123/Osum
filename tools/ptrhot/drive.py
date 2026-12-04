@@ -10,6 +10,7 @@ from vnclib import Mon  # noqa: E402
 
 mon_sock, qmp_sock, serial, plug = sys.argv[1:5]
 LOGIN_WAIT_S = 200
+READY_MARKER = os.environ.get("READY_MARKER", "glogin: ready")
 ENUM_WAIT_S = 6
 MOVE_STEPS = 40
 
@@ -75,7 +76,7 @@ class Qmp:
 
 def main():
     mon = Mon(mon_sock)
-    if not wait_for("glogin: ready", LOGIN_WAIT_S):
+    if not wait_for(READY_MARKER, LOGIN_WAIT_S):
         print("login-screen-missing")
         mon.quit()
         return

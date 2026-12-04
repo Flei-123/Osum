@@ -3,7 +3,7 @@
 # tools/ptrhot/run.sh -- gate "ptrhot": board without an i8042 (Surface Laptop 4) and a USB mouse plugged in AFTER boot.
 # The pointer bounds used to be set only when a mouse existed at boot, so the pointer stayed clamped at 0,0 while the
 # buttons still worked. Now the first pointer event adopts the screen size (serial `ps2m: adopted bounds WxH`).
-# Usage: STICK_IMG=<osum-usb.img> [OLD_STICK_IMG=<image without the fix>] bash tools/ptrhot/run.sh
+# Usage: STICK_IMG=<osum-usb.img> [OLD_STICK_IMG=<image without the fix>] [READY_MARKER=<serial line>] bash tools/ptrhot/run.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=$(pwd)/tools/ptrhot
@@ -48,7 +48,7 @@ run_case() { # run_case <tag> <image> <plug yes|no>
 adopted() { grep -ac '^ps2m: adopted bounds [0-9]*x[0-9]*' "$T/$1/serial.txt"; }
 
 run_case plugged "$STICK_IMG" yes
-grep -aq 'glogin: ready' "$T/plugged/serial.txt" && ok "login screen reached without PS/2" || bad "login screen not reached"
+grep -aqF "${READY_MARKER:-glogin: ready}" "$T/plugged/serial.txt" && ok "login screen reached without PS/2" || bad "login screen not reached"
 grep -aq 'ps2m: no i8042' "$T/plugged/serial.txt" && ok "board has no i8042 (ps2gone)" || bad "ps2gone not active"
 [ "$(adopted plugged)" -ge 1 ] && ok "pointer bounds adopted after the late plug" || bad "pointer bounds never adopted (pointer stays at 0,0)"
 run_case unplugged "$STICK_IMG" no
