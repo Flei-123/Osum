@@ -25,7 +25,7 @@ import usb.usb.usbbase
 import libc.numeric
 import libc.regio
 
-const REPORT_OFF: u64 = 0x54A00
+const REPORT_OFF: u64 = 0x55400
 const REPORT_BYTES: u64 = 64
 
 const MSC_POINTS: u64 = 16
@@ -200,7 +200,7 @@ fn usbdiag_close(state: u64, h: u64) {
 
 fn tr(state: u64, step: u64, v: u64) {
     usbdiag.step(step, v)
-    if step == 5 || step == 7 || step == 9 || step == 11 || step == 13 {
+    if step == 5 || step == 7 || step == 9 || step == 11 || step == 13 || step == usbdiag.STEP_NO_DEVICE_ENTRY {
         xhci.ev(state, usbdiag.EK_ATTACH_FAIL, (usbdiag.cur_port() << 20) | usbdiag.cur_route(), step | (v << 8))
     }
     if !kstate.mode_on(state, kstate.M_USBTRACE) {
@@ -906,7 +906,7 @@ fn parse(state: u64, d: u64, buf: u64, total: u64) {
                         ds(state, d, usbbase.D_SUB, sub)
                         ds(state, d, usbbase.D_PROTO, pro)
                         ds(state, d, usbbase.D_IFACE, b8(buf, at + 2))
-                        ds(state, d, usbbase.D_DRIVER, driver_for(cls, sub, pro))
+                        ds(state, d, usbbase.D_DRIVER, driver_at(d, cls, sub, pro))
                         mine = true
                         picked = true
                     }
@@ -1022,7 +1022,7 @@ fn make_sibling(state: u64, d: u64, e: u64) {
     ds(state, e, usbbase.D_SUB, sub)
     ds(state, e, usbbase.D_PROTO, pro)
     ds(state, e, usbbase.D_IFACE, dg(state, d, usbbase.D_SIBIFACE))
-    ds(state, e, usbbase.D_DRIVER, driver_for(CLS_HID, sub, pro))
+    ds(state, e, usbbase.D_DRIVER, driver_at(e, CLS_HID, sub, pro))
     ds(state, e, usbbase.D_INTDCI, dg(state, d, usbbase.D_SIBDCI))
     ds(state, e, usbbase.D_INTMPS, mps)
     ds(state, e, usbbase.D_INTIVL, (info >> 16) & 0xFF)
@@ -1149,6 +1149,13 @@ fn driver_for(cls: u64, sub: u64, pro: u64) -> u64 {
         return usbbase.DRV_CH336
     }
     return usbbase.DRV_NONE
+}
+
+fn driver_at(d: u64, cls: u64, sub: u64, pro: u64) -> u64 {
+    if cls == CLS_HID && d >= hidrep.USB_DEV_MAX {
+        return usbbase.DRV_NONE
+    }
+    return driver_for(cls, sub, pro)
 }
 
 fn take_ep(state: u64, d: u64, buf: u64, at: u64) {
@@ -2025,9 +2032,9 @@ fn arm(state: u64, d: u64) {
     }
     ds(state, d, usbbase.D_ARMS, dg(state, d, usbbase.D_ARMS) + 1)
     if d < usbbase.MAX_DEV {
-        ring_out[(usbwin.kcur() * 6 + d) as usize] = ring_out[(usbwin.kcur() * 6 + d) as usize] + 1
-        if ring_out[(usbwin.kcur() * 6 + d) as usize] > ring_peak {
-            ring_peak = ring_out[(usbwin.kcur() * 6 + d) as usize]
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] + 1
+        if ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] > ring_peak {
+            ring_peak = ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize]
         }
     }
     regio.zero64(report_buf(state, d), REPORT_BYTES)
@@ -2095,7 +2102,7 @@ fn seq_jump_say(state: u64, d: u64, i: u64, seq: u64) {
     serial.nl()
 }
 
-static mut ring_out: [u64; 24] = [0 as u64; 24]
+static mut ring_out: [u64; 48] = [0 as u64; 48]
 
 static mut ring_peak: u64 = 0
 
@@ -2103,16 +2110,16 @@ fn ring_done(d: u64, n: u64) {
     if d >= usbbase.MAX_DEV {
         return
     }
-    if ring_out[(usbwin.kcur() * 6 + d) as usize] > n {
-        ring_out[(usbwin.kcur() * 6 + d) as usize] = ring_out[(usbwin.kcur() * 6 + d) as usize] - n
+    if ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] > n {
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] - n
     } else {
-        ring_out[(usbwin.kcur() * 6 + d) as usize] = 0
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = 0
     }
 }
 
 fn ring_fresh(d: u64) {
     if d < usbbase.MAX_DEV {
-        ring_out[(usbwin.kcur() * 6 + d) as usize] = 0
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = 0
     }
 }
 
@@ -2176,7 +2183,7 @@ fn mouse_report(state: u64, d: u64) {
 }
 
 const HID_POOL: u64 = 6
-const HID_TAG_STRIDE: u64 = 8
+const HID_TAG_STRIDE: u64 = 16
 
 static mut hid_pool: [u64; 6] = [0 as u64; 6]
 
