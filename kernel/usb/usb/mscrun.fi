@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import mm.mmframe
+import usb.scsi
+import usb.usb.usbbind
+import usb.usb.usbdev
+
+export { read_run, RUN_SECTORS_MAX }
+
+const SECTOR_BYTES: u64 = 512
+const RUN_SECTORS_MAX: u64 = 128
+const BOUNCE_ALIGN: u64 = 0x10000
+const BOUNCE_FRAMES: u64 = 32
+
+static mut bounce_base: u64 = 0
+static mut bounce_tried: u64 = 0
+
+fn bounce_buffer(state: u64) -> u64 {
+    if bounce_tried != 0 {
+        return bounce_base
+    }
+    bounce_tried = 1
+    let raw: u64 = mmframe.frame_run(state, BOUNCE_FRAMES)
+    if raw == 0 {
+        return 0
+    }
+    bounce_base = (raw + BOUNCE_ALIGN - 1) & (~(BOUNCE_ALIGN - 1))
+    return bounce_base
+}
+
+fn read_each(state: u64, i: u64, lba: u64, n: u64, dst: u64) -> bool {
+    var k: u64 = 0
+    while k < n {
+        if !usbbind.msc_read_at(state, i, lba + k, dst + k * SECTOR_BYTES) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn read_chunk(state: u64, i: u64, lba: u64, n: u64, buf: u64, dst: u64) -> bool {
+    if !usbbind.msc_ready_at(state, i) {
+        return false
+    }
+    let dev: u64 = usbbind.msc_dev_at(state, i)
+    let cmd: u64 = scsi.read_blocks(usbbind.cdb(state), lba, n)
+    let bytes: u64 = n * SECTOR_BYTES
+    if usbbind.bot(state, dev, cmd, buf, bytes, true) && usbdev.g(state, usbbind.S_LASTDATA) == bytes {
+        usbbind.copy(buf, dst, bytes)
+        return true
+    }
+    return read_each(state, i, lba, n, dst)
+}
+
+fn read_run(state: u64, i: u64, lba: u64, n: u64, dst: u64) -> bool {
+    let buf: u64 = bounce_buffer(state)
+    if buf == 0 {
+        return read_each(state, i, lba, n, dst)
+    }
+    var done: u64 = 0
+    while done < n {
+        var chunk: u64 = n - done
+        if chunk > RUN_SECTORS_MAX {
+            chunk = RUN_SECTORS_MAX
+        }
+        if !read_chunk(state, i, lba + done, chunk, buf, dst + done * SECTOR_BYTES) {
+            return false
+        }
+        done = done + chunk
+    }
+    return true
+}
