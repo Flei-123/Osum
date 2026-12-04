@@ -275,5 +275,8 @@ mutant noerrdup "2>&1 ignored" \
 mutant noand "&& treated as ;" \
     "skip = (sep == K_AND && status != 0) ||" "skip = false ||" t3
 
+mutant nopkgowner "package commands looked up only under their own name" \
+    "shpkg.owner(cmd)" "cmd" t4
+
 echo "OSHPIPES: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
