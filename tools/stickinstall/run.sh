@@ -115,6 +115,8 @@ stall_copy() { # throttles the target disk or the stick to a crawl while step 3 
     wait_ser 'installer: step=3' 900 || return
     sleep "$STALL_AFTER_S"
     echo "        stall: $STALL_TARGET slowed to $STALL_BPS B/s for ${STALL_S}s"
+    mon "screendump $D/copy.ppm"
+    [ -n "${SAVE_DIR:-}" ] && { mkdir -p "$SAVE_DIR"; sleep 1; cp "$D/copy.ppm" "$SAVE_DIR/copy-before-stall.ppm" 2> /dev/null; }
     case "$STALL_TARGET" in
         disk)  mon "block_set_io_throttle hd0 $STALL_BPS 0 0 0 0 0" ;;
         stick) mon "qom-set tg0 x-bps-total $STALL_BPS" ;;
