@@ -4,7 +4,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 TMPD=$(mktemp -d)
-cleanup() { git worktree remove --force "$TMPD/mut" > /dev/null 2>&1; git worktree remove --force "$TMPD/nol" > /dev/null 2>&1; git worktree remove --force "$TMPD/noi" > /dev/null 2>&1; rm -rf "$TMPD"; }
+cleanup() { git worktree remove --force "$TMPD/mut" > /dev/null 2>&1; git worktree remove --force "$TMPD/nol" > /dev/null 2>&1; git worktree remove --force "$TMPD/noi" > /dev/null 2>&1; git worktree remove --force "$TMPD/unf" > /dev/null 2>&1; rm -rf "$TMPD"; }
 trap cleanup EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -54,10 +54,7 @@ q = root + "/kernel/user/launcher.fi"
 b = open(q, "rb").read()
 old = b"if !g_home && napp + nset > 0 {"
 assert b.count(old) == 1
-b = b.replace(old, b"if !g_home {")
-rows_old = b"if napp + nset >= MAX_ROWS {\n            ndatei = 0\n        } else if napp + nset + ndatei > MAX_ROWS {"
-assert b.count(rows_old) == 1
-open(q, "wb").write(b.replace(rows_old, b"if napp + nset + ndatei > MAX_ROWS {"))
+open(q, "wb").write(b.replace(old, b"if !g_home {"))
 PY
 
 git worktree add --detach "$TMPD/nol" HEAD > /dev/null 2>&1 || bad "nolearn worktree"
@@ -93,12 +90,33 @@ for name in ("fn add_deep_entries(term: u64, out: u64, max: u64) {\n", "fn typo_
 open(p, "w").write(s)
 PY
 
+git worktree add --detach "$TMPD/unf" HEAD > /dev/null 2>&1 || bad "unfixed worktree"
+python3 -I - "$TMPD/unf" <<'PY'
+import sys
+root = sys.argv[1]
+q = root + "/kernel/user/launcher.fi"
+b = open(q, "rb").read()
+rows_new = b"if napp + nset >= MAX_ROWS {\n            ndatei = 0\n        } else if napp + nset + ndatei > MAX_ROWS {"
+assert b.count(rows_new) == 1
+open(q, "wb").write(b.replace(rows_new, b"if napp + nset + ndatei > MAX_ROWS {"))
+p = root + "/kernel/user/startsettings.fi"
+s = open(p, "rb").read()
+guard = b"""            var keywords: u64 = (&empty[0 as usize]) as u64
+            if reg.kw_key(rt) != 0 {
+                keywords = msg.get(reg.kw_key(rt))
+            }
+"""
+assert s.count(guard) == 1
+s = s.replace(guard, b"            let keywords: u64 = msg.get(reg.kw_key(rt))\n")
+open(p, "wb").write(s)
+PY
+
 run_tree() { # run_tree <tree> <name>
     ( cd "$1" && APPS_DIR="$TMPD/apps" EH_ETC_EXTRA="/etc/startuse.conf=$TMPD/startuse.conf@0644" EH_MKFS_EXTRA="$MKFS_EXTRA" \
         DESIGNBUILD="$TMPD/build-$2" bash tools/design/eh6.sh "$TMPD/$2" res=1920x1080 accel=kvm tafel=nein \
         drehbuch="$ROOT/tools/searchrank/script.txt" > "$TMPD/$2.log" 2>&1 )
 }
-echo "== two runs in parallel: ranked and old =="
+echo "== five runs in parallel: ranked, old, learning off, no index, unfixed =="
 run_tree "$ROOT" new &
 P1=$!
 run_tree "$TMPD/mut" old &
@@ -107,11 +125,13 @@ run_tree "$TMPD/nol" nol &
 P3=$!
 run_tree "$TMPD/noi" noi &
 P4=$!
-wait $P1 $P2 $P3 $P4
+run_tree "$TMPD/unf" unf &
+P5=$!
+wait $P1 $P2 $P3 $P4 $P5
 
 if [ -n "${SEARCHRANKUI_SHOTS:-}" ]; then mkdir -p "$SEARCHRANKUI_SHOTS"; cp "$TMPD"/new/*.ppm "$SEARCHRANKUI_SHOTS/" 2>/dev/null; cp "$TMPD/new/serial.txt" "$SEARCHRANKUI_SHOTS/serial.txt" 2>/dev/null; cp "$TMPD/old/serial.txt" "$SEARCHRANKUI_SHOTS/serial-old.txt" 2>/dev/null; fi
 val() { sed -n "s/^$2=//p" "$1" | head -1; }
-for n in new old nol noi; do
+for n in new old nol noi unf; do
     S="$TMPD/$n/serial.txt"
     [ -s "$S" ] || { bad "$n: no serial output: $(tail -3 "$TMPD/$n.log" | tr '\n' ' ')"; continue; }
     python3 -I tools/searchrank/check.py "$S" certus > "$TMPD/$n.certus" 2>&1
@@ -201,7 +221,7 @@ grep -q 'apps=0 ' "$D.q_bluetooth" && ok "'bluetooth': no app hit, Enter goes to
 grep -aq 'launcher: settings page=[0-9]* pid=' "$D/serial.txt" && ok "Enter on a Settings hit starts Settings on that page" || bad "no 'launcher: settings page=' line"
 [ "$(val $D.q_long-file files)" = "/data/a-very-long-file-name-fo" ] && ok "a name longer than the slot is cut and terminated" \
     || bad "long name listed as '$(val $D.q_long-file files)'"
-grep -aq 'launcher: .*[Pp]anic\|#PF\|program died' "$D/serial.txt" && bad "launcher died during the run" || ok "launcher survived all queries"
+grep -aq 'launcher: .*[Pp]anic\|#PF\|program died\|desk: shell launcher ended' "$D/serial.txt" && bad "launcher died during the run" || ok "launcher survived all queries"
 
 echo "== full result list: more app hits than rows must not run the file rows off the array =="
 python3 -I tools/searchrank/check.py "$D/serial.txt" gorp > "$D.q_gorp" 2>&1
@@ -237,13 +257,13 @@ O="$TMPD/old"
 grep -aq 'launcher: open file \[' "$O/serial.txt" && ok "old behaviour: Enter opened a file" \
     || bad "old behaviour did not open a file -- the test is blind"
 
-grep -aq 'launcher: .*[Pp]anic\|#PF\|program died' "$O/serial.txt" && ok "old row limit: the launcher dies on 'gorp'" \
-    || bad "old row limit did not crash -- the test is blind"
 for q in xremote X_Remote firfox; do
     [ "$(val $O.q_$q first_app)" != "$(val $D.q_$q first_app)" ] \
         && ok "old ranking: '$q' gives '$(val $O.q_$q first_app)'" || bad "old ranking answered '$q' as well -- the test is blind"
 done
 grep -q '\.osp' <<< "$(val $O.certus files)" && ok "old ranking: .osp bundle listed as file" || bad "old ranking listed no .osp file -- the test is blind"
+grep -aq 'desk: shell launcher ended' "$TMPD/unf/serial.txt" && ok "without the fixes the launcher dies (typo search without a keyword key, full row list)" \
+    || bad "the unfixed launcher survived -- the test is blind"
 N="$TMPD/nol"
 [ "$(val $N.q_te best)" = "Teamlist" ] && ok "learning off: 'te' stays on Teamlist" || bad "learning off: 'te' best is '$(val $N.q_te best)' -- the test is blind"
 [ "$(grep -a 'launcher: rec k=0 ' "$N/serial.txt" | tail -1 | sed -n 's/.*name=\[\(.*\)\].*/\1/p')" = "Terminal" ] \
