@@ -26,10 +26,11 @@ qemu-system-x86_64 -machine q35 -accel kvm -cpu host -smp 4 -m 2048 \
 QP=$!
 mon() { printf '%s\n' "$1" | timeout 10 socat - UNIX-CONNECT:$D/mon >/dev/null 2>&1; }
 now() { date +%s.%N; }
-blockstats() { printf 'info blockstats\n' | timeout 10 socat - UNIX-CONNECT:$D/mon 2>/dev/null | tr -d '\r' > "$D/bs.txt"; echo "$1 $(awk '/^[a-z]/{n=$1} /rd_bytes/{n2=n; print n2, $0}' "$D/bs.txt" | tr -s ' ' | tr '\n' '|')"; }
+blockstats() { printf 'info blockstats\n' | timeout 10 socat - UNIX-CONNECT:$D/mon 2>/dev/null | tr -d '\r' > "$D/bs.txt"; echo "$1 $(tr ' ' '\n' < "$D/bs.txt" | awk -F= '/^rd_operations=/{if($2>o)o=$2} /^rd_bytes=/{if($2>b)b=$2} END{print "rd_ops=" o, "rd_bytes=" b}')"; }
 wait_line() { local t=0; while [ "$t" -lt $(( $2 * 10 )) ]; do grep -aq "$1" "$D/ser.txt" 2>/dev/null && return 0; kill -0 $QP 2>/dev/null || return 1; sleep 0.1; t=$((t+1)); done; return 1; }
 T0=$(now)
 wait_line 'glogin: ready' 200 || { echo "no login screen"; exit 1; }
+blockstats at_login_screen
 T1=$(now); echo "login_screen_s=$(echo "$T1 - $T0" | bc)"
 sleep 4
 for ((i=0;i<${#PASSWORD};i++)); do mon "sendkey ${PASSWORD:$i:1}"; sleep ${KEYGAP:-0.4}; done
