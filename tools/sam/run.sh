@@ -73,7 +73,13 @@ field() { sed -n "s/.*$2=\([0-9a-fx]*\).*/\1/p" "$1" | head -1; }
 diagline() { sed -n '/==DIAG==/,/==END==/p' "$D/$1.klar" | grep "^$2" | head -1; }
 
 echo "== 2. fake EC, driver up =="
-runvm ok ok "samsim"
+runvm ok ok "samsim" &
+if [ -z "${SAM_ONLY:-}" ]; then
+    runvm mute mute "samsim" &
+    runvm badev badevents "samsim" &
+    runvm nosam ok "samsim nosam" &
+fi
+wait
 has "$D/ok.klar" "sam: sam.state 6" "link up and devices set up (state 6)"
 has "$D/ok.klar" "sam: sam.fw 0x00030007" "firmware version from the EC"
 has "$D/ok.klar" "slot=" "device lines present"
@@ -92,15 +98,12 @@ echo "  INFO  $HID"
 
 [ -n "${SAM_ONLY:-}" ] && finish
 echo "== 3. negative controls =="
-runvm mute mute "samsim"
 has "$D/mute.klar" "sam: sam.state 4" "control mute EC: state 4 (no EC)"
 hasnot "$D/mute.klar" "input: sam state=6" "control mute EC: not up"
-runvm badev badevents "samsim"
 has "$D/badev.klar" "sam: sam.state 6" "control corrupt events: link and setup still fine"
 HID2=$(diagline badev "hid keys")
 K2=$(echo "$HID2" | sed -n 's/.*keys=\([0-9]*\).*/\1/p')
 [ "${K2:-1}" -eq 0 ] && ok "control corrupt events: keys=0" || bad "control corrupt events: keys=${K2:-none}"
-runvm nosam ok "samsim nosam"
 has "$D/nosam.klar" "sam: sam.state 2" "control nosam: disabled (state 2)"
 hasnot "$D/nosam.klar" "sam.fw 0x00030007" "control nosam: EC never asked"
 finish
