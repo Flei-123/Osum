@@ -6,7 +6,8 @@ import arch.x86_64.apic
 
 export {
     FINE_MAX_NS, deadline_after, set_wake, wake_of, expired, due, pending_any, clear_pending, arm_here, partial,
-    mark_full, rate_here, relax_here, fine_enabled, ticks_for, set_next, retune_here, idle_slow_here, long_idle_here
+    mark_full, rate_here, relax_here, fine_enabled, ticks_for, set_next, retune_here, idle_slow_here, long_idle_here,
+    set_input_calm
 }
 
 const FINE_MAX_NS: u64 = 60000000
@@ -25,6 +26,24 @@ static mut fast_cpu: [u64; 8] = [0 as u64; 8]
 static mut last_full: [u64; 8] = [0 as u64; 8]
 static mut slowed: [u64; 8] = [0 as u64; 8]
 static mut idle_streak: [u64; 8] = [0 as u64; 8]
+static mut input_calm: u64 = 0
+
+fn set_input_calm(calm: bool) {
+    input_calm = 0
+    if calm {
+        input_calm = 1
+    }
+}
+
+fn fine_cap(state: u64) -> u64 {
+    if kstate.mode_on(state, words_idle.M_HRTFAST) {
+        return time.TICK_NS / FAST_DIVIDER
+    }
+    if cpu.here(state) == 0 && input_calm == 0 {
+        return time.TICK_NS / FAST_DIVIDER
+    }
+    return time.TICK_NS
+}
 
 fn fine_enabled(state: u64) -> bool {
     return time.khz(state) != 0 && !kstate.mode_on(state, kstate.M_NOHRT)
@@ -59,10 +78,7 @@ fn set_next(ns: u64) {
 }
 
 fn period_ns(state: u64) -> u64 {
-    var cap: u64 = time.TICK_NS
-    if kstate.mode_on(state, words_idle.M_HRTFAST) {
-        cap = time.TICK_NS / FAST_DIVIDER
-    }
+    let cap: u64 = fine_cap(state)
     let target: u64 = next_ns
     if target == 0 {
         return cap
