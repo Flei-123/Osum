@@ -25,7 +25,8 @@ import pwr.haltpoll
 import sched.cpures
 
 export {
-    init, create, start, schedule, on_tick, fast_tick, yield_now, sleep_ticks, sleep_fine, poll_sleep_fine, idle_wait,
+    init, create, start, schedule, on_tick, fast_tick, yield_now, sleep_ticks, sleep_fine, poll_sleep_fine, idle_wait, quiet_wait,
+    input_seq, note_input_irq,
     dead_sleeps, exit_task, reap, claim_zombie, reap_claimed, lock_gone, kill_current, wake_pid, wait_sleep,
     stopped_child, stop_claim, find_pid, current, stack_high, guard_faults, guard_last_pid, guard_last_depth,
     guard_broken, trace_push, trace_dump, dump_tasks, ready_count, alive_count, irq_save, irq_restore,
@@ -1028,6 +1029,10 @@ fn switch_to(state: u64, from: u64, to: u64) {
         cpu.x_set(state, me, cpu.X_PEND, 0)
         hrt.rate_here(state, 1)
     }
+    if me == 0 && (desk_hlt[0] != 0 || hrt.long_idle_here(state)) {
+        desk_hlt[0] = 0
+        hrt.rate_here(state, 1)
+    }
     kstate.add(state, kstate.SWITCHES, 1)
     taskslot.tset(state, to, taskconst.T_RUNS, taskslot.tget(state, to, taskconst.T_RUNS) + 1)
     trace_push(state, taskslot.tget(state, to, taskconst.T_PID))
@@ -1342,6 +1347,11 @@ fn on_tick(state: u64) {
     fbmtrr.here(state, me)
     atomic.lock_take(state, atomic.L_SCHED, me)
     let _w: u64 = wake_due(state)
+    if !hrt.pending_any() {
+        hrt.relax_here(state)
+    } else if !hrt.long_idle_here(state) {
+        hrt.retune_here(state)
+    }
     let cur: u64 = current(state)
     var tick_to: u64 = cur
     var in_wait: bool = false
@@ -1355,14 +1365,23 @@ fn on_tick(state: u64) {
             tick_to = it
         }
     }
-    taskslot.tset(state, tick_to, taskconst.T_TICKS, taskslot.tget(state, tick_to, taskconst.T_TICKS) + 1)
+    let idle_now: bool = taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_IDLE || in_wait
+    var tick_step: u64 = 1
+    if me == 0 {
+        let now_ticks: u64 = kstate.get(state, kstate.TICKS)
+        if cpu0_last_tick != 0 && now_ticks > cpu0_last_tick && idle_now && hrt.cpu0_quiet_tick() {
+            tick_step = now_ticks - cpu0_last_tick
+        }
+        cpu0_last_tick = now_ticks
+        hrt.clear_cpu0_quiet_tick()
+    }
+    taskslot.tset(state, tick_to, taskconst.T_TICKS, taskslot.tget(state, tick_to, taskconst.T_TICKS) + tick_step)
     let ap_cpu: u64 = policy.acct_addr(taskslot.task_at(state, tick_to) + taskconst.T_ORIGIN, policy.A_CPU)
     if ap_cpu != 0 {
-        atomic.fetch_add(ap_cpu, 1)
+        atomic.fetch_add(ap_cpu, tick_step)
     }
-    let idle_now: bool = taskslot.tget(state, cur, taskconst.T_KIND) == taskconst.K_IDLE || in_wait
     if idle_now {
-        cpu.add(state, me, cpu.C_IDLETICKS, 1)
+        cpu.add(state, me, cpu.C_IDLETICKS, tick_step)
     }
     let tsc_now: u64 = apic.tsc()
     let tsc_last: u64 = cpu.x_get(state, me, cpu.X_LASTTSC)
@@ -1449,8 +1468,19 @@ fn dead_sleeps(state: u64) -> u64 {
 }
 
 static mut desk_hlt: [u64; 8] = [0 as u64; 8]
+static mut cpu0_last_tick: u64 = 0
+static mut input_irq_seq: u64 = 0
 
 const IDLE_ENTRY_MWAIT: u64 = 4294967296
+
+fn input_seq() -> u64 {
+    return input_irq_seq
+}
+
+fn note_input_irq(state: u64) {
+    input_irq_seq = input_irq_seq + 1
+    wake_sleeper(state, 0)
+}
 
 fn idle_wait(state: u64, mwait_arg: u64, line: u64) {
     let me: u64 = cpu.here(state)
@@ -1469,6 +1499,51 @@ fn idle_wait(state: u64, mwait_arg: u64, line: u64) {
     }
     idlestat.sleep_end(me, began)
     desk_hlt[me as usize] = 0
+}
+
+fn quiet_wait(state: u64, mwait_short: u64, mwait_long: u64, line: u64, seen_in: u64) {
+    let me: u64 = cpu.here(state)
+    if me >= 8 {
+        return
+    }
+    if timer_tot(state) {
+        sleep_tot(state, 1)
+        return
+    }
+    let flags: u64 = irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, me)
+    let cur: u64 = current(state)
+    let next: u64 = pick(state)
+    if next != cur {
+        run_locked(state, cur, next)
+        irq_restore(flags)
+        return
+    }
+    keep_locked(state, cur)
+    if (flags & IF_FLAG) == 0 || input_irq_seq != seen_in {
+        irq_restore(flags)
+        return
+    }
+    // Stretch CPU 0 timer while quiet; any input IRQ breaks halt immediately.
+    hrt.rate_here(state, hrt.IDLE_SLOW_MULT)
+    var mwait_arg: u64 = mwait_short
+    if hrt.long_idle_here(state) {
+        mwait_arg = mwait_long
+    }
+    desk_hlt[me as usize] = 1
+    let began: u64 = idlestat.sleep_begin()
+    if mwait_arg == 0 {
+        asm("sti\nhlt")
+        cpu.x_add(state, me, cpu.X_IDLEENT, 1)
+    } else {
+        asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0, clobber("memory"))
+        asm("sti\nmwait", in("rax") mwait_arg - 1, in("rcx") 0)
+        cpu.x_add(state, me, cpu.X_IDLEENT, IDLE_ENTRY_MWAIT)
+    }
+    idlestat.sleep_end(me, began)
+    desk_hlt[me as usize] = 0
+    hrt.rate_here(state, 1)
+    irq_restore(flags)
 }
 
 static mut tot_last: [u64; 8] = [0 as u64; 8]
