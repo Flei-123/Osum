@@ -104,19 +104,23 @@ snapshot_kernel() {
 }
 snapshot_kernel || exit 1
 
-FASSUNG_HASH=$(git rev-parse --short=8 HEAD 2>/dev/null || echo "unbekant")
-if git status --porcelain 2>/dev/null | grep -q .; then
+FASSUNG_HASH=${OSUM_BUILD_HASH:-$(git rev-parse --short=8 HEAD 2>/dev/null || echo "unbekant")}
+FASSUNG_HASH=${FASSUNG_HASH:0:8}
+if [[ -z ${OSUM_BUILD_HASH:-} ]] && git status --porcelain 2>/dev/null | grep -q .; then
     FASSUNG_HASH="${FASSUNG_HASH:0:7}+"
 fi
+STAMP_HASH_PLACEHOLDER=HASHSTMP
+STAMP_IMAGE_PLACEHOLDER=IMAGEID.PLACEHOLDER.STAMP
+REAL_IMAGE_ID=${IMAGE_ID:-dev}
 #
 python3 "$(dirname "$0")/brand-apply.py" "$TMP" \
-    "$(dirname "$0")/../editions/standard.conf" "$FASSUNG_HASH" "${IMAGE_ID:-dev}" || {
+    "$(dirname "$0")/../editions/standard.conf" "$STAMP_HASH_PLACEHOLDER" "$STAMP_IMAGE_PLACEHOLDER" || {
     echo "the brand was NOT inserted -- build aborted" >&2
     exit 1; }
 VERSIONDATEI=$(find "$TMP/kernel" -path "$TMP/kernel/user" -prune -o \
     -path "$TMP/kernel/app" -prune -o -name version.fi -type f -print | head -1)
 [[ -n $VERSIONDATEI ]] || { echo "version.fi not found" >&2; exit 1; }
-grep -q " $FASSUNG_HASH" "$VERSIONDATEI" || {
+grep -q " $STAMP_HASH_PLACEHOLDER" "$VERSIONDATEI" || {
     echo "the version number was NOT inserted -- build aborted" >&2
     exit 1; }
 BRANDDATEI=$(find "$TMP/kernel" -path "$TMP/kernel/user" -prune -o \
@@ -236,6 +240,11 @@ BC_RC=0
 wait "$BC_P1" || BC_RC=1
 wait "$BC_P2" || BC_RC=1
 [[ $BC_RC == 0 ]] || { echo "Firn compile failed" >&2; exit 1; }
+for stamp_obj in "$TMP/k.o" "$TMP/uprog.o"; do
+    python3 "$(dirname "$0")/kernel/stampobj.py" "$stamp_obj" "$VERSIONDATEI" \
+        "$STAMP_HASH_PLACEHOLDER" "$FASSUNG_HASH" "$STAMP_IMAGE_PLACEHOLDER" "$REAL_IMAGE_ID" >&2 \
+        || { echo "stamping the version into ${stamp_obj##*/} failed" >&2; exit 1; }
+done
 
 # firnc0 stellt jedem Symbol `_F0.` voran, firnc1 `_F1.`
 # (docs/SELF_HOSTING.md im Firn-Repo).
