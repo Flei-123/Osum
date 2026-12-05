@@ -6,9 +6,10 @@
 # Case "overflow": 15 devices, the table (12) runs full and the diagnosis must name the step
 # (f=15/<count> in /proc/usbsum, ATTACH-FAIL events listed before the poll events).
 # Case "dongle": six table entries are taken (hub + five storage), then a dongle hub with a mouse on
-# port 1 and a keyboard on port 2 lands on table indexes 7 and 8; both must get a HID driver and a
-# report slot in the high USB range (usb_slot).
-# OLD_KERNEL=<img of the old tree> is the counter-proof for all cases.
+# port 1 and a keyboard on port 2 lands on table indexes 7 and 8; both must attach, get a HID driver
+# and a report slot in the high USB range (usb_slot).
+# OLD_KERNEL=<img from before the 12-entry table> is the counter-proof for seven/overflow,
+# OLD_HID_KERNEL=<img from before the 12 HID report slots> the one for dongle.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$HERE"
@@ -67,7 +68,8 @@ run_case() { # name kernel
     [ -f "$T/$1.pid" ] && kill "$(cat "$T/$1.pid")" 2>/dev/null; wait 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$T/$1.ser" > "$T/$1.txt" 2>/dev/null
 }
-hid_bound() { grep -acE "usb: port=2 .*driver=(mouse|kbd|hidgen)" "$T/$1.txt"; }
+hid_bound() { grep -acE "usb: port=.* class=03:.*driver=(mouse|kbd|hidgen)" "$T/$1.txt"; }
+attach_fail_13() { grep -acE 'ATTACH-FAIL .* a=0x[0-9a-f]*d$' "$T/$1.txt"; }
 high_slots() { grep -acE '^hiddesc [0-9]+ slot=1[2-7] ' "$T/$1.txt"; }
 bound() { grep -ac 'usb: port=.*driver=' "$T/$1.txt"; }
 first_event() { awk '/^e t=/ { print; exit }' "$T/$1.txt"; }
@@ -104,9 +106,11 @@ if [ -n "${OLD_KERNEL:-}" ]; then
     devices_overflow
     run_case oldover "$OLD_KERNEL"
     grep -aqE '^h0p[0-9]+ .* f=15/' "$T/oldover.txt" && bad "counter-proof: old kernel names step 15" || ok "counter-proof: old kernel has no f=15"
+fi
+if [ -n "${OLD_HID_KERNEL:-}" ]; then
     devices_dongle
-    run_case olddongle "$OLD_KERNEL"
-    [ "$(hid_bound olddongle)" -lt 2 ] && ok "counter-proof: old kernel leaves the dongle HID devices without a driver" || bad "counter-proof: old kernel bound the dongle HID devices"
+    run_case olddongle "$OLD_HID_KERNEL"
+    [ "$(attach_fail_13 olddongle)" -ge 2 ] && ok "counter-proof: old HID kernel cannot attach the dongle mouse and keyboard (step 13)" || bad "counter-proof: old HID kernel bound the dongle HID devices"
 fi
 echo "USBFULL: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
