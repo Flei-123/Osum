@@ -63,6 +63,9 @@ import arch.arch
 import fpu
 import klog
 import lib.ksymtab
+import ldr.modsym
+import ldr.modcall
+import ldr.modguard
 import diag.crash
 import diag.blkrace
 import bus.notice
@@ -88,6 +91,7 @@ const F_CS: u64 = 144
 const F_RFLAGS: u64 = 152
 const F_RSP: u64 = 160
 const F_RBP: u64 = 80
+const F_RAX: u64 = 112
 const F_SS: u64 = 168
 
 const VEC_TIMER: u64 = 32
@@ -173,6 +177,14 @@ fn entry(frame: u64, state: u64) {
             let pfix: u64 = msr.catch_rip(state, regio.read64_at(frame, F_RIP))
             if pfix != 0 {
                 __mmio_write64((frame + F_RIP) as *mut u64, pfix)
+                return
+            }
+        }
+        if (regio.read64_at(frame, F_CS) & 3) == 0 {
+            if modguard.recover(state, regio.read64_at(frame, F_RIP), regio.read64_at(frame, F_RSP), vector, cr2()) {
+                __mmio_write64((frame + F_RIP) as *mut u64, modguard.resume_rip())
+                __mmio_write64((frame + F_RSP) as *mut u64, modguard.resume_rsp())
+                __mmio_write64((frame + F_RAX) as *mut u64, modcall.FAULT_RC)
                 return
             }
         }
@@ -664,6 +676,17 @@ fn ktrace_build(state: u64, rsp: u64, rbp: u64) {
     }
 }
 
+fn say_trace_addr(addr: u64) {
+    let mk: u64 = modsym.find(addr)
+    if mk == modsym.NONE {
+        ksymtab.say_addr(addr)
+        return
+    }
+    serial.puts(modsym.name_of(mk))
+    serial.put(43 as u8)
+    serial.hex(modsym.offset_of(mk, addr))
+}
+
 fn ktrace_say() {
     var s_a: [u8; 11] = "  ktrace:\0\0"
     var s_k: [u8; 9] = "  (none)\0"
@@ -687,7 +710,7 @@ fn ktrace_say() {
     var i: u64 = 0
     while i < ktrace_n {
         serial.puts((&s_e[0]) as u64)
-        ksymtab.say_addr(ktrace[i as usize])
+        say_trace_addr(ktrace[i as usize])
         serial.nl()
         i = i + 1
     }

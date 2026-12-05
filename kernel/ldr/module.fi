@@ -9,6 +9,7 @@ import lib.ksym
 import ldr.modtab
 import ldr.modidx
 import ldr.modpolicy
+import ldr.modcall
 import crypto.ed25519
 import libc.regio
 import modpolicy.policyhex
@@ -17,11 +18,11 @@ export {
     init, load, entladen, ready, reason, say_reason,
     tries, rejects, loaded, syms, ext_syms, relocs, image_bytes, file_bytes,
     sig_ok, secs, unloads, entry_of, base_of, frames_of, abi_of_file,
-    init_rc, ref, unref, refs_of, busy_count, ruf1, ruf0, ruf2, ruf3, ruf6, signature_valid, last_placed, set_test_mode, test_mode_on,
+    init_rc, name_ptr, ref, unref, refs_of, busy_count, ruf1, ruf0, ruf2, ruf3, ruf6, signature_valid, last_placed, set_test_mode, test_mode_on,
     R_OK, R_NOFILE, R_SHORT, R_TOOBIG, R_MAGIC, R_FORMAT, R_ABI, R_LEN,
     R_SIG, R_ELF, R_ETYPE, R_MACHINE, R_SHDR, R_SECTIONS, R_NOMEM,
     R_SYMTAB, R_SYM, R_RELTYPE, R_RANGE, R_ENTRY, R_SLOT, R_INIT,
-    R_SECOFF, R_READ, R_ALIGN, R_REVOKED, R_BANLIST, MAX_MOD, ban_entries
+    R_SECOFF, R_READ, R_ALIGN, R_REVOKED, R_BANLIST, R_FAULT, MAX_MOD, ban_entries, mark_fault, faulted
 }
 
 const R_OK: u64 = 0
@@ -51,6 +52,7 @@ const R_READ: u64 = 23
 const R_ALIGN: u64 = 24
 const R_REVOKED: u64 = 25
 const R_BANLIST: u64 = 26
+const R_FAULT: u64 = 27
 
 const S_READY: u64 = 0x00
 const S_LOADED: u64 = 0x08
@@ -87,6 +89,7 @@ const M_EXPORT: u64 = 0x58
 const M_EXPFRAMES: u64 = 0x60
 const M_EXPCOUNT: u64 = 0x68
 const M_DEPS: u64 = 0x70
+const M_FAULT: u64 = 0x78
 
 const SEC_OFF: u64 = 0x0400
 const MAX_SEC: u64 = 64
@@ -180,6 +183,12 @@ fn ruf0(adr: u64) -> u64 {
 }
 
 fn ruf1(adr: u64, a: u64) -> u64 {
+    let slot: u64 = modcall.arm()
+    if slot != 0 {
+        let guarded: u64 = modcall.call1(adr, a, slot)
+        modcall.disarm(slot)
+        return guarded
+    }
     var rc: u64 = 0
     asm("call rax", in("rax") adr, in("rdi") a, out("rax") & rc,
         clobber("memory"))
@@ -194,6 +203,12 @@ fn ruf2(adr: u64, a: u64, b: u64) -> u64 {
 }
 
 fn ruf3(adr: u64, a: u64, b: u64, c: u64) -> u64 {
+    let slot: u64 = modcall.arm()
+    if slot != 0 {
+        let guarded: u64 = modcall.call3(adr, a, b, c, slot)
+        modcall.disarm(slot)
+        return guarded
+    }
     var rc: u64 = 0
     asm("call rax", in("rax") adr, in("rdi") a, in("rsi") b, in("rdx") c,
         out("rax") & rc, clobber("memory"))
@@ -339,6 +354,20 @@ fn entry_of(state: u64, k: u64) -> u64 {
     return m(state, k, M_ENTRY)
 }
 
+fn mark_fault(state: u64, k: u64) {
+    if k < MAX_MOD {
+        m_set(state, k, M_FAULT, 1)
+    }
+}
+
+fn faulted(state: u64, k: u64) -> bool {
+    return k < MAX_MOD && m(state, k, M_FAULT) != 0
+}
+
+fn name_ptr(state: u64, k: u64) -> u64 {
+    return state + kstate.MODULE_OFF + MOD_OFF + k * MOD_SPAN + M_NAME
+}
+
 fn base_of(state: u64, k: u64) -> u64 {
     if k >= MAX_MOD {
         return 0
@@ -381,6 +410,7 @@ fn say_reason(g: u64) {
     var t24: [u8; 10] = "alignment\0"
     var t25: [u8; 8] = "revoked\0"
     var t26: [u8; 8] = "banlist\0"
+    var t27: [u8; 6] = "fault\0"
     if g == R_OK { serial.puts((&t0[0]) as u64) ; return }
     if g == R_NOFILE { serial.puts((&t1[0]) as u64) ; return }
     if g == R_SHORT { serial.puts((&t2[0]) as u64) ; return }
@@ -408,6 +438,7 @@ fn say_reason(g: u64) {
     if g == R_ALIGN { serial.puts((&t24[0]) as u64) ; return }
     if g == R_REVOKED { serial.puts((&t25[0]) as u64) ; return }
     if g == R_BANLIST { serial.puts((&t26[0]) as u64) ; return }
+    if g == R_FAULT { serial.puts((&t27[0]) as u64) ; return }
     serial.dec(g)
 }
 
@@ -502,6 +533,11 @@ fn load(state: u64, path_v: u64, slot: u64) -> u64 {
     let rc: u64 = ruf1(e, state)
     modtab.allow_all(state)
     put(state, S_INITRC, rc)
+    if rc == modcall.FAULT_RC {
+        modtab.clear_slot(state, slot)
+        mark_fault(state, k)
+        return fail(state, R_FAULT)
+    }
     if rc != 0 {
         modtab.clear_slot(state, slot)
         mmframe.frame_free_run(state, m(state, k, M_BASE), m(state, k, M_FRAMES))
@@ -766,6 +802,7 @@ fn elf_place(state: u64, o: u64, n: u64, k: u64, slot: u64) -> u64 {
     m_set(state, k, M_EXPFRAMES, 0)
     m_set(state, k, M_EXPCOUNT, 0)
     m_set(state, k, M_DEPS, 0)
+    m_set(state, k, M_FAULT, 0)
     put(state, S_CURK, k)
     m_set(state, k, M_BASE, basis)
     m_set(state, k, M_FRAMES, frame)
@@ -1211,6 +1248,9 @@ fn entladen(state: u64, k: u64) -> bool {
     }
     if m(state, k, M_REFS) != 0 {
         zaehl(state, S_BUSY)
+        return false
+    }
+    if faulted(state, k) {
         return false
     }
     let slot: u64 = m(state, k, M_SLOT)

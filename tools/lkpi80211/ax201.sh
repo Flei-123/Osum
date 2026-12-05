@@ -61,6 +61,15 @@ write_script() {
 write_script qu 6
 write_script native 6
 write_script slow 24
+{
+    echo 'echo ==START=='
+    echo 'drvctl load lkpi-iwlwifi'
+    for i in $(seq 1 24); do echo 'sleep 5'; done
+    echo 'echo ==WAITED=='
+    echo 'drvctl load lkpi-iwlwifi'
+    echo 'cat /proc/drivers'
+    echo 'echo ==END=='
+} > "$D/s-race.sh"
 printf 'tiers=native+compat\n' > "$D/conf-both"
 
 mkimg() {
@@ -85,11 +94,13 @@ SLOW_STICK_BPS=100000
 mkimg qu
 mkimg native
 mkimg slow
+mkimg race
 runvm qu "fakewlan fakequ" &
 runvm native "fakewlan fakequ iwlnative" &
 runvm slow "fakewlan fakequ" ",throttling.bps-read=$SLOW_STICK_BPS" &
+runvm race "fakewlan fakequ" ",throttling.bps-read=$SLOW_STICK_BPS" &
 wait
-for v in qu native slow; do
+for v in qu native slow race; do
     has "$D/$v.klar" "==END==" "$v: script ran to the end"
     hasnot "$D/$v.klar" "EXCEPTION" "$v: no kernel exception"
 done
@@ -112,6 +123,10 @@ hasre "$D/slow.klar" 'drvstore: bind lkpi-iwlwifi -> [0-9a-f]{2}:[0-9a-f]{2}\.[0
 has "$D/slow.klar" "drvstore: late bound=" "slow stick: the late bind finished and printed its totals"
 hasre "$D/slow.klar" 'store=on pkgs=1 valid=1 bound=[0-9]+ failed=[0-9]+' "slow stick: /proc/drivers counts the late bind"
 hasnot "$D/slow.klar" "store=on pkgs=1 valid=1 bound=0 failed=0" "slow stick: bound/failed are not both zero"
+has "$D/race.klar" "load lkpi-iwlwifi busy" "race: a manual load during the late bind is refused as busy"
+has "$D/race.klar" "drvstore: late bound=" "race: the late bind still finishes and prints its totals"
+[ "$(grep -ac 'drvstore: bind lkpi-iwlwifi' "$D/race.klar")" -eq 2 ] && ok "race: exactly the late bind and the retry after it bind the device" || bad "race: bind count $(grep -ac 'drvstore: bind lkpi-iwlwifi' "$D/race.klar")"
+has "$D/race.klar" "load lkpi-iwlwifi ok bound=1" "race: a load after the late bind retries the device"
 hasre "$D/native.klar" 'iwl: hw_rev=.* id=8086:a0f0' "iwlnative: own driver probes the AX201 again"
 hasnot "$D/native.klar" "drvstore: bind lkpi-iwlwifi" "iwlnative: store does not bind the claimed AX201"
 hasnot "$D/native.klar" "lkpi:" "iwlnative: the compat module never ran"

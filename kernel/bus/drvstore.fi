@@ -14,9 +14,11 @@ import bus.drvloose
 import arch.x86_64.apic
 import fs.fs
 import ldr.module
+import ldr.modsym
 import ldr.modidx
 import ldr.modtab
 import ldr.slotattach
+import sync.atomic
 import serial
 
 export {
@@ -102,6 +104,7 @@ static mut n_failed: u64 = 0
 static mut held_refs: u64 = 0
 static mut loaded_now: u64 = 0
 static mut late: u64 = 0
+static mut bind_gate: u64 = 0
 static mut deny_len: u64 = 0
 
 fn compat_allowed() -> bool {
@@ -842,6 +845,9 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
                     res = BR_FAILED
                     mset(p, M_LOADRC, rc)
                     drop_provider(state, p)
+                    if rc == module.R_FAULT {
+                        mset(p, M_BANNED, 1)
+                    }
                 }
             } else {
                 res = BR_FAILED
@@ -854,6 +860,9 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
         modtab.allow_all(state)
         if rc != 0 {
             res = BR_FAILED
+        }
+        if module.faulted(state, k) {
+            mset(p, M_BANNED, 1)
         }
     }
     if res == BR_FAILED {
@@ -901,6 +910,14 @@ fn is_compat_pkg(p: u64) -> bool {
     return drvinf.rec_tier(rec_at(p)) == drvinf.T_COMPAT
 }
 
+fn gate_take() -> bool {
+    return atomic.cas((&bind_gate) as u64, 0, 1) == 0
+}
+
+fn gate_give() {
+    atomic.store((&bind_gate) as u64, 0)
+}
+
 fn bind_all(state: u64, compat: bool) {
     var i: u64 = 0
     let total: u64 = pci.count(state)
@@ -930,15 +947,20 @@ fn compat_pending(state: u64) -> bool {
     return false
 }
 
-fn bind_compat(state: u64) {
+fn bind_compat(state: u64) -> bool {
     var s_late: [u8; 22] = "drvstore: late bound=\0"
     var s_fl: [u8; 9] = " failed=\0"
+    if !gate_take() {
+        return false
+    }
     bind_all(state, true)
+    gate_give()
     serial.puts((&s_late[0]) as u64)
     serial.dec(n_bound)
     serial.puts((&s_fl[0]) as u64)
     serial.dec(n_failed)
     serial.nl()
+    return true
 }
 
 fn report(state: u64) {
@@ -1058,6 +1080,15 @@ fn scan_new(state: u64) {
 }
 
 fn load_pkg(state: u64, name: u64) -> u64 {
+    if !gate_take() {
+        return UL_BUSY
+    }
+    let rc: u64 = load_pkg_locked(state, name)
+    gate_give()
+    return rc
+}
+
+fn load_pkg_locked(state: u64, name: u64) -> u64 {
     if on != 0 && find_pkg(name) == NONE {
         scan_new(state)
     }
@@ -1091,6 +1122,15 @@ fn load_pkg(state: u64, name: u64) -> u64 {
 }
 
 fn unload_pkg(state: u64, name: u64) -> u64 {
+    if !gate_take() {
+        return UL_BUSY
+    }
+    let rc: u64 = unload_pkg_locked(state, name)
+    gate_give()
+    return rc
+}
+
+fn unload_pkg_locked(state: u64, name: u64) -> u64 {
     let p: u64 = find_pkg(name)
     if p == NONE {
         let lr: u64 = drvloose.unload(state, name)
@@ -1190,6 +1230,7 @@ fn init(state: u64) {
     n_failed = 0
     if !module.ready(state) {
         module.init(state)
+        modsym.attach(state)
     }
     scan(state)
     bind_all(state, false)
