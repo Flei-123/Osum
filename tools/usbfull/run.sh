@@ -5,7 +5,10 @@
 # trace. Case "seven": hub + 3 HID + 2 storage behind it + a stick on a root port, all must bind.
 # Case "overflow": 15 devices, the table (12) runs full and the diagnosis must name the step
 # (f=15/<count> in /proc/usbsum, ATTACH-FAIL events listed before the poll events).
-# OLD_KERNEL=<img of the old tree> is the counter-proof for both cases.
+# Case "dongle": six table entries are taken (hub + five storage), then a dongle hub with a mouse on
+# port 1 and a keyboard on port 2 lands on table indexes 7 and 8; both must get a HID driver and a
+# report slot in the high USB range (usb_slot).
+# OLD_KERNEL=<img of the old tree> is the counter-proof for all cases.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$HERE"
@@ -22,7 +25,7 @@ if [ -z "$KIMG" ]; then
     ./tools/build-kernel.sh "$T/k.img" --stufe 0 > "$T/k.txt" 2>&1 || { tail "$T/k.txt"; exit 1; }
     KIMG="$T/k.img"
 fi
-printf 'echo ==START==\nsleep 2\ncat /proc/usbsum\necho ==ALIVE==\n' > "$T/s.sh"
+printf 'echo ==START==\nsleep 2\ncat /proc/usbsum\ncat /proc/hiddesc\necho ==ALIVE==\n' > "$T/s.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /proc/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /t/s.sh="$T/s.sh" > "$T/mkfs.txt" 2>&1 || { tail "$T/mkfs.txt"; exit 1; }
 dd if=/dev/zero of="$T/stick.img" bs=1M count=8 status=none
@@ -47,6 +50,13 @@ devices_overflow() {
     for i in 1 2 3 4 5; do storage 3.$i; done
 }
 
+devices_dongle() {
+    DEVS=(-device qemu-xhci,id=x0 -device usb-hub,bus=x0.0,id=h1,port=1)
+    SN=0; local i
+    for i in 1 2 3 4 5; do storage 1.$i; done
+    DEVS+=(-device usb-hub,bus=x0.0,id=h2,port=2 -device usb-mouse,bus=x0.0,port=2.1 -device usb-kbd,bus=x0.0,port=2.2)
+}
+
 run_case() { # name kernel
     timeout 170 qemu-system-x86_64 -accel $ACC -kernel "$2" -m 256 \
         -append "osum vfs nokbd nosched noproc noring3 usb usbpoll script=sh /t/s.sh;exit" \
@@ -57,6 +67,8 @@ run_case() { # name kernel
     [ -f "$T/$1.pid" ] && kill "$(cat "$T/$1.pid")" 2>/dev/null; wait 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$T/$1.ser" > "$T/$1.txt" 2>/dev/null
 }
+hid_bound() { grep -acE "usb: port=2 .*driver=(mouse|kbd|hidgen)" "$T/$1.txt"; }
+high_slots() { grep -acE '^hiddesc [0-9]+ slot=1[2-7] ' "$T/$1.txt"; }
 bound() { grep -ac 'usb: port=.*driver=' "$T/$1.txt"; }
 first_event() { awk '/^e t=/ { print; exit }' "$T/$1.txt"; }
 
@@ -75,6 +87,15 @@ grep -aqE 'ATTACH-FAIL .* a=0x[0-9a-f]*0f$' "$T/overflow.txt" && ok "overflow: A
 first_event overflow | grep -aq 'ATTACH' && ok "overflow: attach events listed before polls" || bad "overflow: first event is not an attach event: $(first_event overflow)"
 grep -aq 'panic\|exception' "$T/overflow.txt" && bad "overflow: kernel panic or exception" || ok "overflow: no panic or exception"
 
+devices_dongle
+run_case dongle "$KIMG"
+grep -aq '==ALIVE==' "$T/dongle.txt" && ok "dongle: script reached the end" || bad "dongle: script did not finish"
+h=$(hid_bound dongle)
+[ "$h" -ge 2 ] && ok "dongle: mouse and keyboard behind the second hub got a HID driver ($h)" || bad "dongle: only $h HID drivers behind the second hub: $(grep -a 'usb: port=' "$T/dongle.txt" | tail -4)"
+hs=$(high_slots dongle)
+[ "$hs" -ge 1 ] && ok "dongle: HID report description lives in a high USB slot ($hs)" || bad "dongle: no hiddesc in slots 12..17"
+grep -aq 'panic\|exception' "$T/dongle.txt" && bad "dongle: kernel panic or exception" || ok "dongle: no panic or exception"
+
 if [ -n "${OLD_KERNEL:-}" ]; then
     devices_seven
     run_case oldseven "$OLD_KERNEL"
@@ -83,6 +104,9 @@ if [ -n "${OLD_KERNEL:-}" ]; then
     devices_overflow
     run_case oldover "$OLD_KERNEL"
     grep -aqE '^h0p[0-9]+ .* f=15/' "$T/oldover.txt" && bad "counter-proof: old kernel names step 15" || ok "counter-proof: old kernel has no f=15"
+    devices_dongle
+    run_case olddongle "$OLD_KERNEL"
+    [ "$(hid_bound olddongle)" -lt 2 ] && ok "counter-proof: old kernel leaves the dongle HID devices without a driver" || bad "counter-proof: old kernel bound the dongle HID devices"
 fi
 echo "USBFULL: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
