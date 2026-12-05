@@ -61,11 +61,12 @@ mkimg all $FILES
 mkimg deny $FILES "/etc/drivers.deny=$D/deny"
 mkimg empty
 for n in edu nostore noedu; do cp "$D/d-all.img" "$D/d-$n.img"; done
-runvm edu "" -device edu
-runvm nostore nostore -device edu
-runvm noedu "" 
-runvm deny "" -device edu
-runvm empty "" -device edu
+runvm edu "" -device edu &
+runvm nostore nostore -device edu &
+runvm noedu "" &
+runvm deny "" -device edu &
+runvm empty "" -device edu &
+wait
 for n in edu nostore noedu deny empty; do
     has "$D/$n.klar" "==END==" "$n: /proc/drivers output complete (end marker reached)"
 done
@@ -275,8 +276,9 @@ fwimg wronghash "$D/fw.good"
 fwpk missing --rights mmio,fw --fw "fwdemo.bin:$FWHASH"
 fwimg missing ""
 for v in good tamper noright nofw wronghash missing; do
-    runvm "fw-$v" "" -device edu
+    runvm "fw-$v" "" -device edu &
 done
+wait
 has "$D/fw-good.klar" "drvstore: fw ok fwdemo.bin 22" "fw good: firmware verified and delivered"
 has "$D/fw-good.klar" "fwdemo: fw len=22 b0=79" "fw good: module received the bytes"
 hasnot "$D/fw-good.klar" "fw error" "fw good: no error"
