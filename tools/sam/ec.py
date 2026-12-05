@@ -13,6 +13,7 @@ EVENT_PERIOD_S = 0.15
 EVENT_WINDOW_S = 90.0
 IID_KEYBOARD = 1
 IID_TOUCHPAD = 3
+LATE_TOUCHPAD_S = 3.5
 TC_BAT = 2
 CID_DISPLAY_ON = 0x16
 BAT_DESIGN = 50000
@@ -61,6 +62,7 @@ class Ec:
         self.last_event = 0.0
         self.started = None
         self.counter = 0
+        self.first_touchpad_request = None
 
     def next_seq(self):
         self.seq = (self.seq + 1) & 0xFF
@@ -68,6 +70,13 @@ class Ec:
 
     def reply(self, rqid, tc, tid, iid, cid, data):
         return ref.response_frame(self.next_seq(), rqid, tc, tid, iid, cid, data)
+
+    def touchpad_still_silent(self, iid):
+        if self.mode != "latetouch" or iid != IID_TOUCHPAD:
+            return False
+        if self.first_touchpad_request is None:
+            self.first_touchpad_request = time.time()
+        return time.time() - self.first_touchpad_request < LATE_TOUCHPAD_S
 
     def descriptor(self, iid, entry, offset, length):
         desc = ref.KEYBOARD_REPORT_DESC if iid == IID_KEYBOARD else ref.TOUCHPAD_REPORT_DESC
@@ -112,6 +121,8 @@ class Ec:
             data_out = self.battery(cid)
             if data_out is not None:
                 out.append(self.reply(rqid, tc, tid, iid, cid, data_out))
+        elif tc == ref.TC_HID and cid == 4 and self.touchpad_still_silent(iid):
+            pass
         elif tc == ref.TC_HID and cid == 4:
             entry, offset, length, _ = struct.unpack_from("<BIIB", data, 0)
             out.append(self.reply(rqid, tc, tid, iid, cid, self.descriptor(iid, entry, offset, length)))

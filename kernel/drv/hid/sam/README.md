@@ -34,6 +34,8 @@ serial protocol (`lib/ssam/`) over an Intel LPSS UART at 4 Mbaud with RTS/CTS.
 
 ## Diagnostics
 
+`/proc/inputdiag` ends the SAM block with one `sam.dev.<iid> slot= state= step= vid= pid= rdlen= kind= reports= parse= retry=` line per HID instance (state 1 ok, 2 failed; step = failing stage, 1 HID descriptor, 2 attributes, 3 report descriptor, 4 parse, 5 event enable, 6 descriptor too big). A failed instance is retried up to 3 times, 3 s apart, from the poll tick.
+
 `/proc/inputdiag` (and the `input:` boot lines, and `sh /bin/hwsnap` under `[SAM/BAT/LID]`):
 
 - `sam.sum state=<off|no-acpi|disabled|no-uart|no-ec|up|hid> via=<pci|ecam|acpi|no-func|no-bar|no-map> mmio=<BAR0 physical> clk=<private clock reg> baud= cand= msr= tx= rx= drop= fw= disp= frames= hid=`

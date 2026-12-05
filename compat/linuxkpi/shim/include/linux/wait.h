@@ -19,8 +19,8 @@ void wake_up(wait_queue_head_t *q);
 	(cond) ? (__left > 0 ? __left : 1) : 0; })
 #define wait_event_interruptible_timeout(q, cond, to) wait_event_timeout(q, cond, to)
 #define wait_event(q, cond) do { \
-	unsigned long __budget = LKPI_WAIT_BUDGET_TICKS; \
-	while (!(cond) && __budget--) lkpi_wait_slice(&(q), 1); } while (0)
+	unsigned long __until = jiffies + LKPI_WAIT_BUDGET_TICKS; \
+	while (!(cond) && time_before(jiffies, __until)) lkpi_wait_slice(&(q), 1); } while (0)
 #define wait_event_interruptible(q, cond) ({ \
 	wait_event(q, cond); \
 	(cond) ? 0 : -512; })

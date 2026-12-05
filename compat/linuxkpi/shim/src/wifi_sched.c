@@ -199,18 +199,24 @@ void wake_up(wait_queue_head_t *q)
 
 long lkpi_wait_slice(wait_queue_head_t *q, long timeout)
 {
+	unsigned long started = jiffies;
+	unsigned long spent;
+
 	(void)q;
 	lkpi_time_sleep_ns(LKPI_NS_PER_JIFFY);
 	lkpi_irq_poll();
 	lkpi_napi_run();
-	return timeout > 0 ? timeout - 1 : 0;
+	spent = jiffies - started;
+	if (!spent)
+		spent = 1;
+	return timeout > (long)spent ? timeout - (long)spent : 0;
 }
 
 void wait_for_completion(struct completion *c)
 {
-	unsigned long budget = LKPI_WAIT_BUDGET_TICKS;
+	unsigned long until = jiffies + LKPI_WAIT_BUDGET_TICKS;
 
-	while (!c->done && budget--)
+	while (!c->done && time_before(jiffies, until))
 		lkpi_wait_slice(&c->wait, 1);
 	if (c->done && c->done != ~0U / 2)
 		c->done--;

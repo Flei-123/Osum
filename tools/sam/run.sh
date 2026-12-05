@@ -36,7 +36,7 @@ else
     ./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; finish; }
 fi
 cat > "$D/s.sh" <<'EOS'
-sleep 6
+sleep 10
 echo ==DIAG==
 cat /proc/inputdiag
 echo ==POWER==
@@ -79,6 +79,7 @@ diagline() { sed -n '/==DIAG==/,/==END==/p' "$D/$1.klar" | grep "^$2" | head -1;
 
 echo "== 2. fake EC, driver up =="
 runvm ok ok "samsim" &
+runvm latetouch latetouch "samsim" &
 if [ -z "${SAM_ONLY:-}" ]; then
     runvm mute mute "samsim" &
     runvm badev badevents "samsim" &
@@ -103,6 +104,12 @@ echo "  INFO  $HID"
 [ "${KEYS:-0}" -ge 3 ] && ok "keyboard events reach hidin (keys=$KEYS)" || bad "keyboard events: keys=${KEYS:-none}"
 [ "${MOVES:-0}" -ge 3 ] && ok "touchpad reports reach hidin (moves=$MOVES)" || bad "touchpad reports: moves=${MOVES:-none}"
 
+DEVLINE=$(diagline ok "sam.dev.3")
+echo "  INFO  $DEVLINE"
+case "$DEVLINE" in *"state=1"*"retry=0"*) ok "inputdiag: touchpad device line state=1 without retries";; *) bad "touchpad device line: $DEVLINE";; esac
+LATELINE=$(diagline latetouch "sam.dev.3")
+echo "  INFO  $LATELINE"
+case "$LATELINE" in *"state=1"*"retry=1"*|*"state=1"*"retry=2"*) ok "touchpad that answers late is set up by the retry";; *) bad "late touchpad: $LATELINE";; esac
 BATUPD=$(echo "$SAMLINE" | sed -n 's/.*bupd=\([0-9]*\).*/\1/p')
 [ "${BATUPD:-0}" -ge 1 ] && ok "battery published (updates=$BATUPD)" || bad "battery updates=${BATUPD:-none}"
 case "$SAMLINE" in *" bat=1 "*) ok "battery present flag";; *) bad "battery flag: $SAMLINE";; esac

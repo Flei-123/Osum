@@ -29,7 +29,7 @@ import ssam.ssambat
 export {
     ST_OFF, ST_NOACPI, ST_DISABLED, ST_NOUART, ST_NOEC, ST_UP, ST_DEVICES,
     stage, ops, state_of, ndev, render, say, diag_frames, diag_events, diag_badcrc, diag_reports, diag_rx, diag_polls,
-    diag_summary, diag_uart_step, diag_uart_id, diag_uart_bar, diag_bat_present, diag_bat_updates, diag_bat_fails, diag_retries, diag_timeouts
+    diag_summary, diag_devices, diag_uart_step, diag_uart_id, diag_uart_bar, diag_bat_present, diag_bat_updates, diag_bat_fails, diag_retries, diag_timeouts
 }
 
 const ST_OFF: u64 = 0
@@ -52,6 +52,8 @@ const D_STATE: u64 = 6
 const D_KIND: u64 = 7
 const D_LAST: u64 = 8
 const D_STEP: u64 = 9
+const D_PARSE: u64 = 10
+const D_RETRY: u64 = 11
 
 const DS_NONE: u64 = 0
 const DS_OK: u64 = 1
@@ -74,6 +76,7 @@ const G_PROBES: u64 = 6
 const G_NOW: u64 = 7
 const G_POLLS: u64 = 8
 const G_READY: u64 = 9
+const G_RETRY_AT: u64 = 10
 
 const DISPLAY_NONE: u64 = 0
 const DISPLAY_OK: u64 = 1
@@ -83,6 +86,8 @@ const DISPLAY_BAD: u64 = 3
 const PROBE_FIRST_FRAME_MS: u64 = 300
 const PROBE_RESPONSE_MS: u64 = 1500
 const REQUEST_MS: u64 = 1500
+const RETRY_MAX: u64 = 3
+const RETRY_GAP_MS: u64 = 3000
 const BATTERY_REQUEST_MS: u64 = 150
 const IO_CHUNK: u64 = 256
 const NS_PER_MS: u64 = 1000000
@@ -369,10 +374,10 @@ fn setup_device(state: u64, j: u64, iid: u64) -> bool {
         return fail_dev(j, STEP_HIDDESC)
     }
     let rdlen: u64 = ssamhid.hid_desc_report_len(sp)
+    ds(j, D_RDLEN, rdlen)
     if rdlen == 0 || rdlen > hidrep.RAW_MAX {
         return fail_dev(j, STEP_TOOBIG)
     }
-    ds(j, D_RDLEN, rdlen)
     if !fetch_descriptor(state, j, ssamhid.DESC_ATTRS, sp, ssamhid.ATTRS_LEN) {
         return fail_dev(j, STEP_ATTRS)
     }
@@ -382,7 +387,9 @@ fn setup_device(state: u64, j: u64, iid: u64) -> bool {
     if !fetch_descriptor(state, j, ssamhid.DESC_REPORT, dst, rdlen) {
         return fail_dev(j, STEP_REPORTDESC)
     }
-    if hidrep.parse(state, slot, dst, rdlen) != hidrep.E_OK {
+    let parsed: u64 = hidrep.parse(state, slot, dst, rdlen)
+    ds(j, D_PARSE, parsed)
+    if parsed != hidrep.E_OK {
         return fail_dev(j, STEP_PARSE)
     }
     ds(j, D_KIND, hidrep.kind(state, slot))
@@ -407,6 +414,25 @@ fn setup_devices(state: u64) {
     gset(G_NDEV, 2)
     if good > 0 {
         gset(G_STATE, ST_DEVICES)
+    }
+}
+
+fn retry_failed(state: u64) {
+    let now: u64 = now_ms(state)
+    if g(G_READY) == 0 || now < g(G_RETRY_AT) {
+        return
+    }
+    var j: u64 = 0
+    while j < ndev() {
+        if dg(j, D_STATE) == DS_FAIL && dg(j, D_RETRY) < RETRY_MAX {
+            ds(j, D_RETRY, dg(j, D_RETRY) + 1)
+            gset(G_RETRY_AT, now + RETRY_GAP_MS)
+            if setup_device(state, j, dg(j, D_IID)) {
+                gset(G_STATE, ST_DEVICES)
+            }
+            return
+        }
+        j = j + 1
     }
 }
 
@@ -461,6 +487,7 @@ fn poll_tick(state: u64) {
     dispatch_events(state)
     if g(G_READY) != 0 {
         battery_tick(state)
+        retry_failed(state)
     }
 }
 
@@ -499,6 +526,7 @@ fn run(state: u64) {
     samdrv.publish(true)
     notify_display_on(state)
     setup_devices(state)
+    gset(G_RETRY_AT, now_ms(state) + RETRY_GAP_MS)
     gset(G_READY, 1)
 }
 
@@ -579,6 +607,8 @@ fn render_dev(j: u64) {
     var k_rd: [u8; 6] = "rdlen\0"
     var k_kind: [u8; 5] = "kind\0"
     var k_rep: [u8; 8] = "reports\0"
+    var k_parse: [u8; 6] = "parse\0"
+    var k_retry: [u8; 6] = "retry\0"
     procw.put_s((&k_iid[0]) as u64)
     procw.put_dec(dg(j, D_IID))
     procw.put_c(32)
@@ -613,7 +643,23 @@ fn render_dev(j: u64) {
     procw.put_s((&k_rep[0]) as u64)
     procw.put_c(61)
     procw.put_dec(dg(j, D_REPORTS))
+    procw.put_c(32)
+    procw.put_s((&k_parse[0]) as u64)
+    procw.put_c(61)
+    procw.put_dec(dg(j, D_PARSE))
+    procw.put_c(32)
+    procw.put_s((&k_retry[0]) as u64)
+    procw.put_c(61)
+    procw.put_dec(dg(j, D_RETRY))
     procw.put_c(10)
+}
+
+fn diag_devices() {
+    var j: u64 = 0
+    while j < ndev() {
+        render_dev(j)
+        j = j + 1
+    }
 }
 
 fn render_body(state: u64) {

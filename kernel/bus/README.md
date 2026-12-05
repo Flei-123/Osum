@@ -7,3 +7,5 @@ PCI/ACPI device discovery and the driver registry.
 - `drvreg.fi`, `drvdev.fi`, `drvclass.fi` builtin driver rows and `/proc/drivers`; `claim_pci` adds a row at run time (`sam-uart`).
 - `drvstore.fi`, `drvlate.fi`, `drvinf.fi`, `drvfw.fi` driver store and package binding.
 - Gates: `drvstore`, `tiers`, `classes`, `devmgr`, `sam`.
+
+`/proc/drivers` shows ` binding=<pkg> ms=<n>` on the `store=` line while a package bind is running; klog source `drvstore` records `bind begin`/`bind end`. PCI devices that want MMIO are forced to D0 before the module runs.

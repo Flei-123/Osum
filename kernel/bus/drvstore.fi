@@ -20,9 +20,11 @@ import ldr.modtab
 import ldr.slotattach
 import sync.atomic
 import serial
+import klog
+import sched.time
 
 export {
-    init, bind_compat, compat_pending, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
+    bind_busy_pkg, bind_busy_ms, init, bind_compat, compat_pending, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
     pkg_bound, pkg_banned, pkg_version, pkg_rank, pkg_nmatch, pkg_kind, pkg_a, pkg_b,
     pkg_rec, pkg_origin, pkg_app, bind_total, bind_pkg, bind_id, bind_result, bind_code,
     find_bind, unload_test, unload_pkg, load_pkg, last_loaded, last_refs, UL_OK, UL_NONE, UL_IDLE, UL_BUSY, UL_LOADED, UL_NODEV, best_pci, best_usb, best_acpi, bound_count, failed_count,
@@ -105,6 +107,9 @@ static mut held_refs: u64 = 0
 static mut loaded_now: u64 = 0
 static mut late: u64 = 0
 static mut bind_gate: u64 = 0
+static mut busy_pkg: u64 = 0
+static mut busy_since: u64 = 0
+static mut klog_src: [u8; 9] = "drvstore\0"
 static mut deny_len: u64 = 0
 
 fn compat_allowed() -> bool {
@@ -818,7 +823,11 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
     if wants_mmio {
         pci.cfg_write16(bdf, 4, pci.cfg_read16(bdf, 4) | 2)
     }
+    if wants_mmio {
+        let _was_asleep: bool = pci.force_d0(bdf)
+    }
     write_ctx(state, idx, wants_mmio)
+    bind_begin(state, p, idx)
     let hw_mark: u64 = drvhw.mark()
     drvfw.set_context(state, rec_at(p))
     var rc: u64 = 0
@@ -903,11 +912,36 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
         }
     }
     serial.nl()
+    bind_end(state, res, rc)
     add_bind(1, idx, p, res, rc)
 }
 
 fn is_compat_pkg(p: u64) -> bool {
     return drvinf.rec_tier(rec_at(p)) == drvinf.T_COMPAT
+}
+
+fn bind_busy_pkg() -> u64 {
+    return busy_pkg
+}
+
+fn bind_busy_ms(state: u64) -> u64 {
+    if busy_pkg == 0 {
+        return 0
+    }
+    return time.since(busy_since) / (time.khz(state) + 1)
+}
+
+fn bind_begin(state: u64, p: u64, idx: u64) {
+    var m_start: [u8; 16] = "bind begin idx:\0"
+    busy_since = time.tsc()
+    busy_pkg = p + 1
+    klog.say2(state, klog.L_INFO, (&klog_src[0]) as u64, (&m_start[0]) as u64, idx, p)
+}
+
+fn bind_end(state: u64, res: u64, rc: u64) {
+    var m_done: [u8; 15] = "bind end res:\0\0"
+    klog.say2(state, klog.L_INFO, (&klog_src[0]) as u64, (&m_done[0]) as u64, res, rc)
+    busy_pkg = 0
 }
 
 fn gate_take() -> bool {
