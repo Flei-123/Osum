@@ -1095,6 +1095,12 @@ PFLICHT="$PFLICHT $PRESET_REQUIRED /bin/dialogd /bin/vaultd /bin/vaultctl /bin/v
 [ "$DEVTOOLS" = 1 ] && [ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
 preset_has jarvismini && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
 preset_has jarvisd && PFLICHT="$PFLICHT /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /apps/jarvisd.osp/INITTAB /etc/jarvis/permissions.conf"
+PFLICHT="$PFLICHT /etc/drvstore.conf"
+if tiers_allows_compat && [ -n "$COMPAT_PACKAGES" ] && [ -d "$COMPAT_PACKAGES" ]; then
+    for pkg in "$COMPAT_PACKAGES"/*/; do
+        [ -f "$pkg/driver.inf" ] && PFLICHT="$PFLICHT /lib/drivers/$(basename "$pkg")/driver.inf"
+    done
+fi
 [ "$SOCIAL" = 1 ] && PFLICHT="$PFLICHT /bin/social /bin/soclocal /bin/melder /bin/freunde /bin/partyrun /bin/socfleitec /apps/social.prog/ACTIONS /apps/social.prog/SETTINGS /etc/social/providers /etc/social/fleitec.conf /etc/social/games.tsv"
 [ "${ROOT_SLIM:-0}" = 1 ] || [ "${BOOT_KERNEL_COPY:-0}" != 1 ] && PFLICHT=${PFLICHT//\/boot\/osum.mb/}
 bash tools/mkfsfi/mkfs.sh list "$OUT/root.img" > "$OUT/liste.txt" 2>&1 \
