@@ -1030,7 +1030,10 @@ if [ -n "${USBIMG_SPECFILE:-}" ]; then
 fi
 ph licenses
 printf '%s\n' "${ARGS[@]:3}" > "$OUT/licenses.in"
-python3 -I tools/licenses/notices.py image "$IMAGE_PROFILE" "$OUT/licenses" "$OUT/licenses.in" \
+LICENSE_PROFILE=$IMAGE_PROFILE
+# The universal image is never published, so personal-scope components (Wi-Fi firmware) are allowed.
+[ "$UNIVERSAL" = 1 ] && LICENSE_PROFILE=personal
+python3 -I tools/licenses/notices.py image "$LICENSE_PROFILE" "$OUT/licenses" "$OUT/licenses.in" \
     || fehler "image contains a file without a licence entry (licenses/registry.txt)"
 mapfile -t LICENSE_SPECS < "$OUT/licenses/specs.txt"
 ARGS+=("${LICENSE_SPECS[@]}")
