@@ -105,6 +105,7 @@ USB/ACPI auto-bind (only PCI binds; USB/ACPI are listed), hot-plug rescan, right
 ## 12. Tier key (05.11.2026, gate `tools/tiers/run.sh`)
 
 - Manifest key `tier=native|compat` (optional, default native). Policy `/etc/drvstore.conf` line `tiers=native+compat` allows compat packages; otherwise code 26 at scan, `drvctl install` refuses. `drvctl list` shows the tier, `drvctl tiers` the policy. See `DRIVER-TIERS.md`.
+- Late compat bind (05.12.2026, gate `tools/lkpi80211/ax201.sh`, slow-stick VM): `drvstore.init` binds only native packages. Compat packages (a whole Linux driver, MB-sized firmware) are bound by the `K_DRVLATE` task (`kernel/bus/drvlate.fi`, started after init) and print `drvstore: late bound=N failed=M`. Reason: the boot step watchdog (40 s per sub step) skipped the whole init on a slow USB stick, which left `bound=0 failed=0` and no bind attempt for the Surface AX201. The task then starts `wlan_auto`. Anything that reads `/proc/drivers` right after boot must wait for `late bound=`.
 
 ## 13. Driver feed and client (24.11.2026, gate `tools/drvfeed/run.sh` 51/0)
 

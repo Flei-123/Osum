@@ -20,7 +20,7 @@ import ldr.slotattach
 import serial
 
 export {
-    init, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
+    init, bind_compat, compat_pending, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
     pkg_bound, pkg_banned, pkg_version, pkg_rank, pkg_nmatch, pkg_kind, pkg_a, pkg_b,
     pkg_rec, pkg_origin, pkg_app, bind_total, bind_pkg, bind_id, bind_result, bind_code,
     find_bind, unload_test, unload_pkg, load_pkg, last_loaded, last_refs, UL_OK, UL_NONE, UL_IDLE, UL_BUSY, UL_LOADED, UL_NODEV, best_pci, best_usb, best_acpi, bound_count, failed_count,
@@ -598,7 +598,7 @@ fn pci_sub(state: u64, idx: u64) -> u64 {
         return drvinf.NO_SUB
     }
     if pci.fake_wlan_active(state) && pci.get(state, idx, pci.E_DEVICE) == pci.fake_wlan_device(state) {
-        return pci.FAKE_WLAN_SUBSYSTEM
+        return pci.fake_wlan_subsystem(state)
     }
     let v: u64 = pci.cfg_read32(pci.get(state, idx, pci.E_BDF), 0x2C)
     return ((v & 0xFFFF) << 16) | ((v >> 16) & 0xFFFF)
@@ -897,18 +897,48 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
     add_bind(1, idx, p, res, rc)
 }
 
-fn bind_all(state: u64) {
+fn is_compat_pkg(p: u64) -> bool {
+    return drvinf.rec_tier(rec_at(p)) == drvinf.T_COMPAT
+}
+
+fn bind_all(state: u64, compat: bool) {
     var i: u64 = 0
     let total: u64 = pci.count(state)
     while i < total {
         if !drvreg.claimed(state, i) {
             let p: u64 = best_pci(state, i)
-            if p != NONE {
+            if p != NONE && is_compat_pkg(p) == compat {
                 bind_pci(state, p, i)
             }
         }
         i = i + 1
     }
+}
+
+fn compat_pending(state: u64) -> bool {
+    var i: u64 = 0
+    let total: u64 = pci.count(state)
+    while i < total {
+        if !drvreg.claimed(state, i) {
+            let p: u64 = best_pci(state, i)
+            if p != NONE && is_compat_pkg(p) && find_bind(1, i) == NONE {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn bind_compat(state: u64) {
+    var s_late: [u8; 22] = "drvstore: late bound=\0"
+    var s_fl: [u8; 9] = " failed=\0"
+    bind_all(state, true)
+    serial.puts((&s_late[0]) as u64)
+    serial.dec(n_bound)
+    serial.puts((&s_fl[0]) as u64)
+    serial.dec(n_failed)
+    serial.nl()
 }
 
 fn report(state: u64) {
@@ -1162,7 +1192,7 @@ fn init(state: u64) {
         module.init(state)
     }
     scan(state)
-    bind_all(state)
+    bind_all(state, false)
     drvloose.run(state, (&app_names[0]) as u64, napps, APP_BYTES, (&deny_buf[0]) as u64, deny_len)
     report(state)
     late = 1
