@@ -12,6 +12,7 @@ serial protocol (`lib/ssam/`) over an Intel LPSS UART at 4 Mbaud with RTS/CTS.
 | `sambat.fi` | battery state machine (STA, BIX, BST, PSRC) |
 | `samsum.fi` | the two diagnostic lines `sam.sum` and `sam.acpi` |
 | `samlog.fi` | klog records |
+| `samdrv.fi` | driver registry row `sam-uart` (bound when the link is up, failed when the EC is silent) so the device manager and `/proc/drivers` show the UART's state |
 
 ## How the UART is found on the Surface Laptop 4 (DSDT/SSDT in `tools/acpi/real/surface-laptop-4/`)
 
