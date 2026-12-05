@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import wlproto
+import wl_input
+import wl_data
+import wl_cursor
+import wayd.wd_sysno
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_trace
+import wayd.wd_errors
+import wayd.wd_registry
+import wayd.wd_shm
+import wayd.wd_ext
+import wayd.wd_popup
+import wayd.wd_subpaint
+import wayd.wd_surface
+import wayd.wd_netio
+import wayd.wd_dmabuf
+import wayd.wd_seat
+
+export { drain }
+
+fn dispatch(c: u64, at: u64, len: u64, fd: u64) -> bool {
+    let base: u64 = c * wd_state.IN_CAP
+    let id: u64 = wd_wire.rd32(base + at)
+    let w1: u64 = wd_wire.rd32(base + at + 4)
+    let op: u64 = w1 & 0xFFFF
+    let argp: u64 = base + at + 8
+    let iface: u64 = wd_objtab.obj_iface(c, id)
+    if iface >= wlproto.IF_COUNT {
+        wd_errors.send_error(c, id, 0)
+        return false
+    }
+    if op >= wlproto.req_count(iface) {
+        wd_errors.send_error(c, id, 1)
+        return false
+    }
+    wd_state.n_msgs = wd_state.n_msgs + 1
+    var t_rq: [u8; 3] = "rq\0"
+    wd_trace.trace_line((&t_rq[0 as usize]) as u64, c, id, iface, op)
+    if iface == wlproto.IF_WL_DISPLAY {
+        wd_registry.on_display(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_REGISTRY {
+        wd_registry.on_registry(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_COMPOSITOR {
+        wd_registry.on_compositor(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_SHM {
+        wd_shm.on_shm(c, id, op, argp, fd)
+    } else if iface == wlproto.IF_WL_SHM_POOL {
+        wd_shm.on_shm_pool(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_SURFACE {
+        wd_surface.on_surface(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_SUBCOMPOSITOR {
+        wd_subpaint.on_subcompositor(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_SUBSURFACE {
+        wd_subpaint.on_subsurface(c, id, op, argp)
+    } else if iface == wlproto.IF_WP_VIEWPORTER {
+        wd_ext.on_viewporter(c, id, op, argp)
+    } else if iface == wlproto.IF_WP_VIEWPORT {
+        wd_ext.on_viewport(c, id, op, argp)
+    } else if iface == wlproto.IF_ZXDG_DECORATION_MANAGER_V1 {
+        wd_ext.on_deco_manager(c, id, op, argp)
+    } else if iface == wlproto.IF_ZXDG_TOPLEVEL_DECORATION_V1 {
+        wd_ext.on_deco(c, id, op, argp)
+    } else if iface == wlproto.IF_ZWP_TEXT_INPUT_MANAGER_V1 {
+        wd_ext.on_text_input_manager(c, id, op, argp)
+    } else if iface == wlproto.IF_ORG_KDE_KWIN_SERVER_DECORATION_MANAGER {
+        wd_ext.on_kde_deco_manager(c, id, op, argp)
+    } else if iface == wlproto.IF_ORG_KDE_KWIN_SERVER_DECORATION {
+        wd_ext.on_kde_deco(c, id, op, argp)
+    } else if iface == wlproto.IF_XDG_WM_BASE {
+        wd_surface.on_xdg_wm_base(c, id, op, argp)
+    } else if iface == wlproto.IF_XDG_SURFACE {
+        wd_surface.on_xdg_surface(c, id, op, argp)
+    } else if iface == wlproto.IF_XDG_TOPLEVEL {
+        wd_surface.on_xdg_toplevel(c, id, op, argp)
+    } else if iface == wlproto.IF_ZWP_LINUX_DMABUF_V1 {
+        wd_dmabuf.on_dmabuf(c, id, op, argp)
+    } else if iface == wlproto.IF_ZWP_LINUX_BUFFER_PARAMS_V1 {
+        wd_dmabuf.on_params(c, id, op, argp, fd)
+    } else if iface == wlproto.IF_ZWP_LINUX_DMABUF_FEEDBACK_V1 {
+        wd_dmabuf.on_feedback(c, id, op)
+    } else if iface == wlproto.IF_WL_BUFFER {
+        if op == 0 {
+            wd_dmabuf.buffer_gone(c, id)
+            let ebase: u64 = wd_objtab.obj_get(c, id, wd_state.O_E)
+            let esize: u64 = wd_objtab.obj_get(c, id, wd_state.O_F)
+            wd_objtab.obj_drop(c, id)
+            wd_objtab.map_release(c, ebase, esize)
+        }
+    } else if iface == wlproto.IF_WL_REGION {
+        if op == wlproto.RQ_WL_REGION_DESTROY {
+            wd_objtab.obj_drop(c, id)
+        }
+    } else if iface == wlproto.IF_XDG_POSITIONER {
+        wd_popup.on_positioner(c, id, op, argp)
+    } else if iface == wlproto.IF_XDG_POPUP {
+        wd_popup.on_xdg_popup(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_TOUCH {
+        if op == wlproto.RQ_WL_TOUCH_RELEASE {
+            wd_objtab.obj_drop(c, id)
+        }
+    } else if iface == wlproto.IF_WL_OUTPUT {
+        if op == wlproto.RQ_WL_OUTPUT_RELEASE {
+            wd_objtab.obj_drop(c, id)
+        }
+    } else if iface == wlproto.IF_WL_SEAT {
+        wd_seat.on_seat(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_KEYBOARD {
+        if op == wlproto.RQ_WL_KEYBOARD_RELEASE {
+            wl_input.keyboard_gone(c, id)
+            wd_objtab.obj_drop(c, id)
+        }
+    } else if iface == wlproto.IF_WL_POINTER {
+        if op == wlproto.RQ_WL_POINTER_RELEASE {
+            wl_input.pointer_gone(c, id)
+            wd_objtab.obj_drop(c, id)
+        }
+        if op == wlproto.RQ_WL_POINTER_SET_CURSOR {
+            wl_cursor.apply_surface_cursor(c, wd_wire.rd32(argp))
+        }
+    } else if iface == wlproto.IF_WP_CURSOR_SHAPE_MANAGER_V1 {
+        wd_ext.on_cursor_shape_manager(c, id, op, argp)
+    } else if iface == wlproto.IF_WP_CURSOR_SHAPE_DEVICE_V1 {
+        wd_ext.on_cursor_shape_device(c, id, op, argp)
+    } else if iface == wlproto.IF_WL_DATA_DEVICE_MANAGER {
+        wl_data.on_manager(c, id, op, wd_objtab.in_addr(argp))
+        wd_seat.data_sync()
+    } else if iface == wlproto.IF_WL_DATA_DEVICE {
+        wl_data.on_device(c, id, op, wd_objtab.in_addr(argp))
+        wd_seat.data_sync()
+        if op == wlproto.RQ_WL_DATA_DEVICE_RELEASE {
+            wd_objtab.obj_drop(c, id)
+        }
+    } else if iface == wlproto.IF_WL_DATA_SOURCE {
+        wl_data.on_source(c, id, op, wd_objtab.in_addr(argp))
+        wd_seat.data_sync()
+        if op == wlproto.RQ_WL_DATA_SOURCE_DESTROY {
+            wd_objtab.obj_drop(c, id)
+        }
+    } else if iface == wlproto.IF_WL_DATA_OFFER {
+        wl_data.on_offer(c, id, op, wd_objtab.in_addr(argp), fd)
+        wd_seat.data_sync()
+        if op == wlproto.RQ_WL_DATA_OFFER_DESTROY {
+            wd_objtab.obj_drop(c, id)
+        }
+    }
+    return true
+}
+
+fn drain(c: u64, fd: u64) {
+    let base: u64 = c * wd_state.IN_CAP
+    var at: u64 = 0
+    var live: bool = true
+    var next: bool = true
+    var usedfd: u64 = fd
+    while live && next && at + 8 <= wd_state.c_inlen[c as usize] {
+        let w1: u64 = wd_wire.rd32(base + at + 4)
+        let len: u64 = (w1 >> 16) & 0xFFFF
+        if len < 8 {
+            wd_errors.send_error(c, 0, 0)
+            live = false
+        } else if at + len > wd_state.c_inlen[c as usize] {
+            next = false
+        } else {
+            let id0: u64 = wd_wire.rd32(base + at)
+            let op0: u64 = wd_wire.rd32(base + at + 4) & 0xFFFF
+            let if0: u64 = wd_objtab.obj_iface(c, id0)
+            wd_state.err_op = op0
+            var mit: u64 = 0
+            if if0 < wlproto.IF_COUNT && wlproto.req_has_fd(if0, op0) {
+                mit = wd_netio.fdq_pop(c)
+            }
+            live = dispatch(c, at, len, mit)
+            at = at + len
+        }
+    }
+    if at > 0 {
+        var k: u64 = 0
+        let rest: u64 = wd_state.c_inlen[c as usize] - at
+        while k < rest {
+            wd_state.inbuf[(base + k) as usize] = wd_state.inbuf[(base + at + k) as usize]
+            k = k + 1
+        }
+        wd_state.c_inlen[c as usize] = rest
+    }
+    if !live {
+        wd_state.c_used[c as usize] = 0
+        ulib.sys(wd_sysno.SYS_CLOSE, wd_state.c_fd[c as usize], 0, 0)
+        wd_netio.client_cleanup(c)
+    }
+}

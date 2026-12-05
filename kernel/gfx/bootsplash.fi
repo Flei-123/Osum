@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.fb
+import gfx.fb.fbbase
+import gfx.fb.fbdraw
+import gfx.splashdiag
+import lib.kstate
+import ui.wm.wmbase
+
+export { parse, tick, stop, armed, permille, state_of, frames }
+
+const S_PERMILLE: u64 = 0
+const S_PHASE: u64 = 1
+const S_LAST: u64 = 2
+const S_FRAMES: u64 = 3
+const S_BOX_X: u64 = 4
+const S_BOX_Y: u64 = 5
+const S_SIDE: u64 = 6
+const S_CENTER_X: u64 = 7
+const S_CENTER_Y: u64 = 8
+const S_HEIGHT: u64 = 9
+const S_BEGIN: u64 = 10
+const SLOTS: u64 = 12
+
+const PHASE_ARMED: u64 = 0
+const PHASE_RUNNING: u64 = 1
+const PHASE_STOPPED: u64 = 2
+const PHASE_OFF: u64 = 3
+
+const REF_HEIGHT: u64 = 1080
+const SPIN_HALF_REF: u64 = 16
+const DOT_RADIUS_REF: u64 = 3
+const DOT_COUNT: u64 = 8
+const LEVEL_MAX: u64 = 255
+const LEVEL_STEP: u64 = 30
+const DOT_X: u64 = 0x050005101B201B10
+const DOT_Y: u64 = 0x05101B201B100500
+const STEP_TICKS: u64 = 8
+const BOX_MAX_SIDE: u64 = 200
+const SUBPIXEL: u64 = 16
+const SAMPLE_GRID: u64 = 4
+const SAMPLE_COUNT: u64 = 16
+const PERMILLE_MAX: u64 = 1000
+const BYTE_MASK: u64 = 255
+
+static mut slots: [u64; 12] = [0 as u64; 12]
+static mut backup: [u32; 40000] = [0 as u32; 40000]
+
+fn get(i: u64) -> u64 {
+    return slots[i as usize]
+}
+
+fn put(i: u64, v: u64) {
+    slots[i as usize] = v
+}
+
+fn state_of() -> u64 {
+    return get(S_PHASE)
+}
+
+fn permille() -> u64 {
+    return get(S_PERMILLE)
+}
+
+fn armed() -> bool {
+    return get(S_PHASE) == PHASE_ARMED && get(S_PERMILLE) != 0
+}
+
+fn frames() -> u64 {
+    return get(S_FRAMES)
+}
+
+fn unit(n: u64) -> u64 {
+    let v: u64 = n * get(S_HEIGHT) / REF_HEIGHT
+    if v == 0 {
+        return 1
+    }
+    return v
+}
+
+fn parse(state: u64, cmd: u64) {
+    splashdiag.parse(state, cmd)
+    var w_bsy: [u8; 5] = "bsy=\0"
+    let v: u64 = fbdraw.num_after(state, cmd, (&w_bsy[0]) as u64, 4)
+    if v == 0 || v > PERMILLE_MAX {
+        put(S_PHASE, PHASE_OFF)
+        return
+    }
+    put(S_PERMILLE, v)
+    put(S_PHASE, PHASE_ARMED)
+}
+
+fn channel(state: u64, px: u64, shift_slot: u64) -> u64 {
+    return (px >> kstate.get(state, fbbase.FB_OFF + shift_slot)) & BYTE_MASK
+}
+
+fn restore(state: u64) {
+    let side: u64 = get(S_SIDE)
+    var j: u64 = 0
+    while j < side {
+        var i: u64 = 0
+        while i < side {
+            fb.pixel(state, get(S_BOX_X) + i, get(S_BOX_Y) + j, backup[(j * side + i) as usize] as u64)
+            i = i + 1
+        }
+        j = j + 1
+    }
+}
+
+fn capture(state: u64) {
+    let side: u64 = get(S_SIDE)
+    var j: u64 = 0
+    while j < side {
+        var i: u64 = 0
+        while i < side {
+            backup[(j * side + i) as usize] = fb.get_pixel(state, get(S_BOX_X) + i, get(S_BOX_Y) + j) as u32
+            i = i + 1
+        }
+        j = j + 1
+    }
+}
+
+fn setup_geometry(state: u64) -> bool {
+    put(S_HEIGHT, fb.height(state))
+    let half: u64 = unit(SPIN_HALF_REF)
+    let pad: u64 = unit(DOT_RADIUS_REF) + 1
+    let side: u64 = 2 * (half + pad)
+    if side > BOX_MAX_SIDE || fb.width(state) < side || fb.height(state) < side {
+        return false
+    }
+    let cx: u64 = fb.width(state) / 2
+    let cy: u64 = fb.height(state) * get(S_PERMILLE) / PERMILLE_MAX
+    if cy < half + pad || cy + half + pad > fb.height(state) {
+        return false
+    }
+    put(S_CENTER_X, cx)
+    put(S_CENTER_Y, cy)
+    put(S_SIDE, side)
+    put(S_BOX_X, cx - half - pad)
+    put(S_BOX_Y, cy - half - pad)
+    return true
+}
+
+fn abs_diff(a: u64, b: u64) -> u64 {
+    if a >= b {
+        return a - b
+    }
+    return b - a
+}
+
+fn coverage(px: u64, py: u64, cx: u64, cy: u64, r: u64) -> u64 {
+    var hit: u64 = 0
+    var sy: u64 = 0
+    while sy < SAMPLE_GRID {
+        let y: u64 = py * SUBPIXEL + 2 + sy * SAMPLE_GRID
+        var sx: u64 = 0
+        while sx < SAMPLE_GRID {
+            let x: u64 = px * SUBPIXEL + 2 + sx * SAMPLE_GRID
+            let dx: u64 = abs_diff(x, cx)
+            let dy: u64 = abs_diff(y, cy)
+            if dx * dx + dy * dy <= r * r {
+                hit = hit + 1
+            }
+            sx = sx + 1
+        }
+        sy = sy + 1
+    }
+    return hit
+}
+
+fn blend_channel(bg: u64, alpha: u64) -> u64 {
+    return bg + (LEVEL_MAX - bg) * alpha / (LEVEL_MAX * SAMPLE_COUNT)
+}
+
+fn paint_pixel(state: u64, x: u64, y: u64, level: u64, hit: u64) {
+    let bg: u64 = backup[((y - get(S_BOX_Y)) * get(S_SIDE) + (x - get(S_BOX_X))) as usize] as u64
+    let alpha: u64 = level * hit
+    let r: u64 = blend_channel(channel(state, bg, fbbase.S_RSHIFT), alpha)
+    let g: u64 = blend_channel(channel(state, bg, fbbase.S_GSHIFT), alpha)
+    let b: u64 = blend_channel(channel(state, bg, fbbase.S_BSHIFT), alpha)
+    fb.pixel(state, x, y, fb.rgb(state, r, g, b))
+}
+
+fn draw_dot(state: u64, cx: u64, cy: u64, r: u64, level: u64) {
+    let y0: u64 = (cy - r) / SUBPIXEL
+    let y1: u64 = (cy + r) / SUBPIXEL + 1
+    let x0: u64 = (cx - r) / SUBPIXEL
+    let x1: u64 = (cx + r) / SUBPIXEL + 1
+    var py: u64 = y0
+    while py <= y1 {
+        var px: u64 = x0
+        while px <= x1 {
+            let hit: u64 = coverage(px, py, cx, cy, r)
+            if hit != 0 {
+                paint_pixel(state, px, py, level, hit)
+            }
+            px = px + 1
+        }
+        py = py + 1
+    }
+}
+
+fn dot_offset(table: u64, i: u64) -> u64 {
+    return unit((table >> (i * 8)) & BYTE_MASK) * SUBPIXEL
+}
+
+fn draw_dots(state: u64, head: u64) {
+    let half: u64 = unit(SPIN_HALF_REF) * SUBPIXEL
+    let radius: u64 = unit(DOT_RADIUS_REF) * SUBPIXEL
+    let cx: u64 = get(S_CENTER_X) * SUBPIXEL
+    let cy: u64 = get(S_CENTER_Y) * SUBPIXEL
+    var i: u64 = 0
+    while i < DOT_COUNT {
+        let age: u64 = (head + DOT_COUNT - i) % DOT_COUNT
+        draw_dot(state, cx + dot_offset(DOT_X, i) - half, cy + dot_offset(DOT_Y, i) - half, radius, LEVEL_MAX - LEVEL_STEP * age)
+        i = i + 1
+    }
+}
+
+fn present(state: u64) {
+    fb.flush_rect(state, get(S_BOX_X), get(S_BOX_Y), get(S_SIDE), get(S_SIDE))
+}
+
+fn step(state: u64) {
+    restore(state)
+    draw_dots(state, get(S_FRAMES) % DOT_COUNT)
+    present(state)
+    put(S_FRAMES, get(S_FRAMES) + 1)
+}
+
+fn begin(state: u64, now: u64) {
+    if !setup_geometry(state) {
+        put(S_PHASE, PHASE_OFF)
+        return
+    }
+    capture(state)
+    put(S_PHASE, PHASE_RUNNING)
+    put(S_LAST, now)
+    put(S_BEGIN, now)
+    step(state)
+}
+
+fn stop(state: u64) {
+    if get(S_PHASE) == PHASE_RUNNING {
+        restore(state)
+        present(state)
+    }
+    put(S_PHASE, PHASE_STOPPED)
+}
+
+fn tick(state: u64) {
+    let phase: u64 = get(S_PHASE)
+    if phase == PHASE_STOPPED || phase == PHASE_OFF {
+        return
+    }
+    if !fb.ready(state) {
+        return
+    }
+    if wmbase.ready(state) {
+        stop(state)
+        return
+    }
+    let now: u64 = kstate.get(state, kstate.TICKS)
+    if phase == PHASE_ARMED {
+        begin(state, now)
+        return
+    }
+    if now - get(S_LAST) < STEP_TICKS {
+        return
+    }
+    put(S_LAST, now)
+    step(state)
+    if splashdiag.due(state, get(S_BEGIN)) {
+        splashdiag.draw(state, get(S_BOX_Y) + get(S_SIDE))
+    }
+}

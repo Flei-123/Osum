@@ -28,7 +28,7 @@ BEREICHE = [
     ("HIDREP_FLD", "hidrep.fi", "FLD_OFF",       "MAX_DEV * 0x1000"),
     ("HIDREP_SUM", "hidrep.fi", "SUM_OFF",       "MAX_DEV * SUM_BYTES"),
     ("HIDREP_RAW", "hidrep.fi", "RAW_OFF",       "MAX_DEV * RAW_MAX"),
-    ("HIDIN",      "hidin.fi",  "IN_OFF",        "0x1000"),
+    ("HIDIN",      "hidin.fi",  "IN_OFF",        "0x2000"),
     ("I2CHID",     "i2chid.fi", "I2C_OFF",       "0x1000"),
     ("R3D",        "r3dsoft.fi", "R3D_OFF",      "R3D_MAX"),
     ("I2CBUF",     "i2chid.fi", "BUF_OFF",       "0x1000"),

@@ -6,6 +6,7 @@ import ulib
 import libc.text
 import libc.kcall
 import instkern
+import bootlangw
 import bootcfg
 
 export {
@@ -27,16 +28,16 @@ static mut p_efi: [u8; 6] = "/efi\0\0"
 static mut p_efi_efi: [u8; 10] = "/efi/EFI\0\0"
 static mut p_efi_boot: [u8; 16] = "/efi/EFI/BOOT\0\0\0"
 static mut p_fallback: [u8; 28] = "/efi/EFI/BOOT/BOOTX64.EFI\0\0\0"
-static mut p_conf: [u8; 20] = "/efi/limine.conf\0\0\0\0"
-static mut p_foreign: [u8; 40] = "/efi/EFI/Microsoft/Boot/bootmgfw.efi\0\0\0\0"
+static mut p_conf: [u8; 16] = "/efi/osboot.cfg\0"
 static mut p_src_loader: [u8; 20] = "/boot/BOOTX64.EFI\0\0\0"
 static mut t_vfat: [u8; 6] = "vfat\0\0"
 static mut m_verified: [u8; 15] = "boot: verified\0"
 static mut conf_buf: [u8; 2048] = [0 as u8; 2048]
+static mut expect_buf: [u8; 2048] = [0 as u8; 2048]
+static mut g_expect_len: u64 = 0xFFFFFFFFFFFFFFFF
 
 static mut g_menu: u64 = 0
 static mut g_fallback_created: bool = false
-static mut g_kind: u64 = 0
 
 fn menu_entries() -> u64 {
     return g_menu
@@ -75,30 +76,25 @@ fn write_all(f: u64, text: u64) -> bool {
 }
 
 fn write_conf(kind: u64) -> u64 {
-    let foreign: bool = file_exists((&p_foreign[0 as usize]) as u64)
     ulib.sys(ulib.SYS_UNLINK, (&p_conf[0 as usize]) as u64, 0, 0)
     let f: u64 = ulib.sys(ulib.SYS_OPEN, (&p_conf[0 as usize]) as u64, ulib.O_MAKE, 0)
     if ulib.bad(f) {
         return 0
     }
-    if !write_all(f, bootcfg.dual_text(kind)) {
-        ulib.sys(ulib.SYS_CLOSE, f, 0, 0)
+    let ok: bool = write_all(f, bootcfg.dual_text(kind))
+    ulib.sys(ulib.SYS_CLOSE, f, 0, 0)
+    if !ok {
         return 0
     }
-    var entries: u64 = 1
-    if foreign {
-        if !write_all(f, bootcfg.foreign_text()) {
-            ulib.sys(ulib.SYS_CLOSE, f, 0, 0)
-            return 0
-        }
-        entries = 2
-    }
-    ulib.sys(ulib.SYS_CLOSE, f, 0, 0)
-    return entries
+    return 1
+}
+
+fn remember_conf() {
+    g_expect_len = read_conf()
+    memcopy.copy((&expect_buf[0 as usize]) as u64, (&conf_buf[0 as usize]) as u64, 2048)
 }
 
 fn place_files(kind: u64) -> u64 {
-    g_kind = kind
     g_fallback_created = false
     ulib.sys(ulib.SYS_MKDIR, (&p_efi_efi[0 as usize]) as u64, 0, 0)
     ulib.sys(ulib.SYS_MKDIR, bootcfg.efi_dir(), 0, 0)
@@ -120,6 +116,8 @@ fn place_files(kind: u64) -> u64 {
     if g_menu == 0 {
         return E_CONF
     }
+    let _lang: bool = bootlangw.stamp((&p_conf[0 as usize]) as u64)
+    remember_conf()
     return E_NONE
 }
 
@@ -156,23 +154,10 @@ fn same_bytes(a: u64, b: u64, n: u64) -> bool {
 
 fn conf_matches() -> bool {
     let have: u64 = read_conf()
-    let head: u64 = bootcfg.dual_text(g_kind)
-    let head_len: u64 = text.length(head)
-    var want: u64 = head_len
-    if g_menu == 2 {
-        want = head_len + text.length(bootcfg.foreign_text())
-    }
-    if have != want {
+    if have != g_expect_len {
         return false
     }
-    let base: u64 = (&conf_buf[0 as usize]) as u64
-    if !same_bytes(base, head, head_len) {
-        return false
-    }
-    if g_menu == 2 {
-        return same_bytes(base + head_len, bootcfg.foreign_text(), want - head_len)
-    }
-    return true
+    return same_bytes((&conf_buf[0 as usize]) as u64, (&expect_buf[0 as usize]) as u64, have)
 }
 
 fn verify_files() -> u64 {

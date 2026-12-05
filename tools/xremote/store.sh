@@ -53,6 +53,7 @@ stage() {
     sed "s/^version=.*/version=$version/" pakete/xremote/INFO > "$dir/INFO"
     cp pakete/xremote/INITTAB "$dir/INITTAB"
     cp pakete/xremote/DEFAULTS "$dir/DEFAULTS"
+    cp pakete/xremote/ACTIONS pakete/xremote/SETTINGS "$dir/"
     cp pakete/xremote/start "$dir/start"
     cp "$HOSTBIN" "$dir/bau/freeviewer-host"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremoted"

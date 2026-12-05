@@ -9,6 +9,12 @@ import drv.hid.hidin
 import drv.hid.hidmode
 import drv.hid.inreg
 import drv.hid.sam.samuart
+import drv.hid.sam.samlpss
+import drv.hid.sam.samlog
+import drv.hid.sam.samacpi
+import drv.hid.sam.samsum
+import drv.hid.sam.sambat
+import drv.hid.sam.samdrv
 import acpi.acpi
 import touchev.quirk
 import sched.time
@@ -18,10 +24,12 @@ import serial
 import ssam.ssamlink
 import ssam.ssamhid
 import ssam.ssamwire
+import ssam.ssambat
 
 export {
     ST_OFF, ST_NOACPI, ST_DISABLED, ST_NOUART, ST_NOEC, ST_UP, ST_DEVICES,
-    stage, ops, state_of, ndev, render, say, diag_frames, diag_events, diag_badcrc, diag_reports, diag_rx, diag_polls
+    stage, ops, state_of, ndev, render, say, diag_frames, diag_events, diag_badcrc, diag_reports, diag_rx, diag_polls,
+    diag_summary, diag_uart_step, diag_uart_id, diag_uart_bar, diag_bat_present, diag_bat_updates, diag_bat_fails, diag_retries, diag_timeouts
 }
 
 const ST_OFF: u64 = 0
@@ -65,10 +73,17 @@ const G_DISPLAY: u64 = 5
 const G_PROBES: u64 = 6
 const G_NOW: u64 = 7
 const G_POLLS: u64 = 8
+const G_READY: u64 = 9
+
+const DISPLAY_NONE: u64 = 0
+const DISPLAY_OK: u64 = 1
+const DISPLAY_NO_ANSWER: u64 = 2
+const DISPLAY_BAD: u64 = 3
 
 const PROBE_FIRST_FRAME_MS: u64 = 300
 const PROBE_RESPONSE_MS: u64 = 1500
 const REQUEST_MS: u64 = 1500
+const BATTERY_REQUEST_MS: u64 = 150
 const IO_CHUNK: u64 = 256
 const NS_PER_MS: u64 = 1000000
 const AML_NEEDLE_LEN: u64 = 8
@@ -77,7 +92,7 @@ static mut lk: [u8; 6144] = [0 as u8; 6144]
 static mut gs: [u64; 16] = [0 as u64; 16]
 static mut dv: [u64; 24] = [0 as u64; 24]
 static mut payload: [u8; 288] = [0 as u8; 288]
-static mut say_buf: [u8; 1536] = [0 as u8; 1536]
+static mut say_buf: [u8; 2048] = [0 as u8; 2048]
 
 fn l() -> u64 {
     return (&lk[0]) as u64
@@ -125,6 +140,42 @@ fn diag_reports() -> u64 {
 
 fn diag_rx() -> u64 {
     return samuart.rx_total()
+}
+
+fn diag_summary() {
+    samsum.render(g(G_STATE), g(G_CAND), g(G_FW), g(G_DISPLAY), diag_frames(), diag_reports())
+}
+
+fn diag_uart_step() -> u64 {
+    return samlpss.step()
+}
+
+fn diag_uart_id() -> u64 {
+    return samlpss.cf8_id()
+}
+
+fn diag_uart_bar() -> u64 {
+    return samlpss.bar_phys()
+}
+
+fn diag_retries() -> u64 {
+    return ssamlink.counter(l(), ssamlink.C_RETRY)
+}
+
+fn diag_timeouts() -> u64 {
+    return ssamlink.counter(l(), ssamlink.C_TIMEOUT)
+}
+
+fn diag_bat_present() -> bool {
+    return sambat.present()
+}
+
+fn diag_bat_updates() -> u64 {
+    return sambat.updates()
+}
+
+fn diag_bat_fails() -> u64 {
+    return sambat.fails()
 }
 
 fn diag_polls() -> u64 {
@@ -222,6 +273,18 @@ fn probe_candidate(state: u64, cand: u64) -> bool {
     gset(G_FW, octets.ld32(ssamlink.rsp_ptr(l()), 0))
     finish_request()
     return true
+}
+
+fn notify_display_on(state: u64) {
+    gset(G_DISPLAY, DISPLAY_NO_ANSWER)
+    if !sync_request(state, ssamhid.TC_SAM, ssamwire.TID_SAM, 0, ssamhid.CID_DISPLAY_ON, 0, REQUEST_MS) {
+        return
+    }
+    gset(G_DISPLAY, DISPLAY_BAD)
+    if ssamlink.rsp_len(l()) >= 1 && octets.ld8(ssamlink.rsp_ptr(l()), 0) == 0 {
+        gset(G_DISPLAY, DISPLAY_OK)
+    }
+    finish_request()
 }
 
 fn bring_up_link(state: u64) -> bool {
@@ -376,6 +439,19 @@ fn dispatch_events(state: u64) {
     }
 }
 
+fn battery_tick(state: u64) {
+    let now: u64 = now_ms(state)
+    if !sambat.due(now) {
+        return
+    }
+    if sync_request(state, ssambat.TC_BAT, ssambat.TID_MAIN, ssambat.IID_MAIN, sambat.next_command(), 0, BATTERY_REQUEST_MS) {
+        sambat.accept(state, l(), now)
+    } else {
+        sambat.reject(now)
+    }
+    finish_request()
+}
+
 fn poll_tick(state: u64) {
     if g(G_STATE) < ST_UP {
         return
@@ -383,10 +459,16 @@ fn poll_tick(state: u64) {
     gset(G_POLLS, g(G_POLLS) + 1)
     pump(state)
     dispatch_events(state)
+    if g(G_READY) != 0 {
+        battery_tick(state)
+    }
 }
 
 fn run(state: u64) {
     gset(G_STATE, ST_OFF)
+    gset(G_READY, 0)
+    sambat.reset()
+    gset(G_DISPLAY, DISPLAY_NONE)
     let sim: bool = kstate.mode_on(state, kstate.M_SAMSIM)
     if kstate.mode_on(state, kstate.M_NOSAM) {
         gset(G_STATE, ST_DISABLED)
@@ -400,16 +482,24 @@ fn run(state: u64) {
         gset(G_STATE, ST_NOACPI)
         return
     }
+    if !sim {
+        let _look: u64 = samacpi.lookup(state)
+        samuart.set_baud(samacpi.baud())
+    }
     if !samuart.find(state, sim) {
         gset(G_STATE, ST_NOUART)
         return
     }
     if !bring_up_link(state) {
         gset(G_STATE, ST_NOEC)
+        samdrv.publish(false)
         return
     }
     gset(G_STATE, ST_UP)
+    samdrv.publish(true)
+    notify_display_on(state)
     setup_devices(state)
+    gset(G_READY, 1)
 }
 
 fn render_state() {
@@ -437,6 +527,10 @@ fn render_uart() {
     var k_tx: [u8; 12] = "sam.uart.tx\0"
     var k_err: [u8; 13] = "sam.uart.err\0"
     var k_drop: [u8; 14] = "sam.uart.drop\0"
+    var k_step: [u8; 14] = "sam.uart.step\0"
+    var k_cf8: [u8; 13] = "sam.uart.cf8\0"
+    var k_ecam: [u8; 14] = "sam.uart.ecam\0"
+    var k_bar: [u8; 13] = "sam.uart.bar\0"
     procw.line_num((&k_mode[0]) as u64, samuart.mode())
     procw.line_hex((&k_ids[0]) as u64, samuart.ids(), 8)
     procw.line_hex((&k_bdf[0]) as u64, samuart.bdf(), 4)
@@ -448,6 +542,10 @@ fn render_uart() {
     procw.line_num((&k_tx[0]) as u64, samuart.tx_total())
     procw.line_num((&k_err[0]) as u64, samuart.lsr_errors())
     procw.line_num((&k_drop[0]) as u64, samuart.tx_drops())
+    procw.line_num((&k_step[0]) as u64, samlpss.step())
+    procw.line_hex((&k_cf8[0]) as u64, samlpss.cf8_id(), 8)
+    procw.line_hex((&k_ecam[0]) as u64, samlpss.ecam_id(), 8)
+    procw.line_hex((&k_bar[0]) as u64, samlpss.bar_phys(), 12)
 }
 
 fn render_link() {
@@ -520,6 +618,7 @@ fn render_dev(j: u64) {
 
 fn render_body(state: u64) {
     render_state()
+    diag_summary()
     if g(G_STATE) < ST_NOUART {
         return
     }
@@ -530,6 +629,7 @@ fn render_body(state: u64) {
         render_dev(j)
         j = j + 1
     }
+    sambat.render()
 }
 
 fn render(state: u64, out: u64, cap: u64) -> u64 {
@@ -540,7 +640,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
 
 fn say(state: u64) {
     var prefix: [u8; 6] = "sam: \0"
-    let n: u64 = render(state, (&say_buf[0]) as u64, 1536)
+    let n: u64 = render(state, (&say_buf[0]) as u64, 2048)
     var i: u64 = 0
     var fresh: bool = true
     while i < n {
@@ -562,6 +662,7 @@ fn say(state: u64) {
 fn stage(state: u64) {
     run(state)
     say(state)
+    samlog.record(state, g(G_STATE), g(G_ACPI), g(G_FW), diag_frames(), diag_badcrc())
 }
 
 fn ops() -> inputclass.InputOps {

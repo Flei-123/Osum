@@ -22,6 +22,7 @@ import sched.proc.proccopy
 import sched.proc.procswap
 import drv.hid.ps2m
 import diag.safe
+import sched.hrt
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -34,9 +35,9 @@ import arch.x86_64.trap
 import gfx.ttf
 import usb.usb
 import lib.version
-import drv.gpu.vgpu
+import drv.gpu.vgpu.vgpu
 import gfx.vmode
-import drv.gpu.vmsvga
+import drv.gpu.vmsvga.vmsvga
 import ui.wig
 import ui.wm
 import ui.wm.wmanimctl
@@ -303,6 +304,7 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
         }
         kgwm.sub(15)
         kgwm.st(38)
+        hrt.set_input_hot(state, wm.input_hot(state))
         if duration && kgsvc.lj_wait(state) {
 
             kgbase.board_quiet = 0
@@ -349,12 +351,15 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
             }
             kgbase.board_quiet = depth - 1
             let t_goal: u64 = kstate.get(state, kstate.TICKS) + depth
-            sched.sleep_ticks(state, 1)
-
-            if duration && !fb.hlt_aus(state) {
-                sched.idle_wait(state, pwr.idle_hint(state), pwr.idle_line(state))
-                if depth > 1 {
-                    kgsvc.quiet_more(state, t_goal, q_seq)
+            if depth > 1 && duration && !fb.hlt_aus(state) {
+                kgsvc.quiet_more(state, t_goal, q_seq)
+            } else {
+                let wait_seq: u64 = kgsvc.quiet_seq(state)
+                sched.sleep_ticks(state, 1)
+                if duration && !fb.hlt_aus(state) {
+                    if kstate.mode_on(state, kstate.M_NOLATFIX) || !kgsvc.quiet_wake(state, wait_seq) {
+                        sched.idle_wait(state, pwr.idle_hint(state), pwr.idle_line(state))
+                    }
                 }
             }
         }
@@ -1033,12 +1038,6 @@ fn board_clear(state: u64) {
         var k_n: [u8; 5] = " N  \0"
         tn = kgsvc.pulse_text(state, tp, tn, (&k_n[0]) as u64)
         tn = kgsvc.pulse_num(state, tp, tn, usb.dev_rohn(state, kdev))
-        var k_w: [u8; 4] = " W \0"
-        tn = kgsvc.pulse_text(state, tp, tn, (&k_w[0]) as u64)
-        tn = kgsvc.pulse_num(state, tp, tn, usb.wachen(state))
-        var k_nu: [u8; 6] = " NEW \0"
-        tn = kgsvc.pulse_text(state, tp, tn, (&k_nu[0]) as u64)
-        tn = kgsvc.pulse_num(state, tp, tn, usb.wiedern(state))
         if usb.dev_reps(state, kdev) != 0 {
             kfarb = wmmeasure.measure_green(state)
         }
@@ -1542,6 +1541,12 @@ fn header_paint(state: u64) {
     n = kgsvc.pulse_num(state, b, n, ber)
     n = kgsvc.tz_text(state, b, n, (&t_w[0]) as u64)
     n = kgsvc.pulse_num(state, b, n, usb.choice(state))
+    var t_wk: [u8; 4] = " W \0"
+    var t_nu: [u8; 6] = " NEW \0"
+    n = kgsvc.tz_text(state, b, n, (&t_wk[0]) as u64)
+    n = kgsvc.pulse_num(state, b, n, usb.wachen(state))
+    n = kgsvc.tz_text(state, b, n, (&t_nu[0]) as u64)
+    n = kgsvc.pulse_num(state, b, n, usb.wiedern(state))
     board_remember(1, b, n, wmmeasure.measure_light(state, ber))
     header_line_say(state, b, n)
 

@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.att
+
+export {
+    reset, set_mtu, set_map_len, set_secure, secure_pass, serve, add_attr, set_value, attr_value, cccd_on, cccd_writes,
+    MAP_HANDLE, MOUSE_VALUE, MOUSE_CCCD, KBD_VALUE, KBD_CCCD, HID_START, HID_END, notify
+}
+
+const MAX_ATTR: u64 = 64
+const BLOB_MAX: u64 = 1536
+const ERR_INVALID_OFFSET: u64 = 7
+
+const HID_START: u64 = 0x15
+const HID_END: u64 = 0x26
+const MAP_HANDLE: u64 = 0x19
+const MOUSE_VALUE: u64 = 0x1B
+const MOUSE_CCCD: u64 = 0x1C
+const KBD_VALUE: u64 = 0x1F
+const KBD_CCCD: u64 = 0x20
+
+static mut a_handle: [u64; 64] = [0; 64]
+static mut a_uuid: [u64; 64] = [0; 64]
+static mut a_off: [u64; 64] = [0; 64]
+static mut a_len: [u64; 64] = [0; 64]
+static mut a_cccd: [u64; 64] = [0; 64]
+static mut blob: [u8; 1536] = [0; 1536]
+static mut st: [u64; 8] = [0; 8]
+
+const S_COUNT: u64 = 0
+const S_BLOB: u64 = 1
+const S_MTU: u64 = 2
+const S_SECURE: u64 = 3
+const S_PASS: u64 = 4
+const S_WRITES: u64 = 5
+
+fn pb() -> u64 { return (&blob[0]) as u64 }
+
+fn reset() {
+    var i: u64 = 0
+    while i < MAX_ATTR {
+        a_handle[i as usize] = 0
+        a_cccd[i as usize] = 0
+        i = i + 1
+    }
+    st[S_COUNT as usize] = 0
+    st[S_BLOB as usize] = 0
+    st[S_MTU as usize] = 23
+    st[S_SECURE as usize] = 0
+    st[S_PASS as usize] = 1
+    st[S_WRITES as usize] = 0
+}
+
+fn set_mtu(m: u64) { st[S_MTU as usize] = m }
+fn set_secure(on: u64) {
+    st[S_SECURE as usize] = on
+    st[S_PASS as usize] = 1 - on
+}
+fn secure_pass() { st[S_PASS as usize] = 1 }
+fn cccd_writes() -> u64 { return st[S_WRITES as usize] }
+
+fn find(handle: u64) -> u64 {
+    var i: u64 = 0
+    while i < st[S_COUNT as usize] {
+        if a_handle[i as usize] == handle {
+            return i
+        }
+        i = i + 1
+    }
+    return 0xFFFFFFFF
+}
+
+fn add_attr(handle: u64, uuid: u64, value: u64, n: u64) {
+    let i: u64 = st[S_COUNT as usize]
+    a_handle[i as usize] = handle
+    a_uuid[i as usize] = uuid
+    a_off[i as usize] = st[S_BLOB as usize]
+    a_len[i as usize] = n
+    octets.copy(pb() + st[S_BLOB as usize], value, n)
+    st[S_BLOB as usize] = st[S_BLOB as usize] + n
+    st[S_COUNT as usize] = i + 1
+}
+
+fn set_value(handle: u64, value: u64, n: u64) {
+    let i: u64 = find(handle)
+    a_len[i as usize] = n
+    a_off[i as usize] = st[S_BLOB as usize]
+    octets.copy(pb() + st[S_BLOB as usize], value, n)
+    st[S_BLOB as usize] = st[S_BLOB as usize] + n
+}
+
+fn set_map_len(n: u64) {
+    let i: u64 = find(MAP_HANDLE)
+    a_len[i as usize] = n
+}
+
+fn attr_value(handle: u64) -> u64 {
+    return pb() + a_off[find(handle) as usize]
+}
+
+fn cccd_on(handle: u64) -> bool {
+    return a_cccd[find(handle) as usize] == 1
+}
+
+fn err(rsp: u64, op: u64, handle: u64, code: u64) -> u64 {
+    octets.st8(rsp, 0, att.OP_ERROR)
+    octets.st8(rsp, 1, op)
+    octets.st16(rsp, 2, handle)
+    octets.st8(rsp, 4, code)
+    return 5
+}
+
+fn group_end(i: u64) -> u64 {
+    var k: u64 = i + 1
+    var top: u64 = a_handle[i as usize]
+    while k < st[S_COUNT as usize] {
+        if a_uuid[k as usize] == 0x2800 {
+            return a_handle[k as usize] - 1
+        }
+        top = a_handle[k as usize]
+        k = k + 1
+    }
+    return top
+}
+
+fn serve_group(req: u64, rsp: u64) -> u64 {
+    let start: u64 = octets.ld16(req, 1)
+    var n: u64 = 2
+    var vlen: u64 = 0
+    var i: u64 = 0
+    while i < st[S_COUNT as usize] {
+        let h: u64 = a_handle[i as usize]
+        let ok: bool = a_uuid[i as usize] == 0x2800 && h >= start && h <= octets.ld16(req, 3)
+        if ok && (vlen == 0 || vlen == a_len[i as usize]) && n + 4 + a_len[i as usize] <= st[S_MTU as usize] {
+            vlen = a_len[i as usize]
+            octets.st16(rsp, n, h)
+            octets.st16(rsp, n + 2, group_end(i))
+            octets.copy(rsp + n + 4, pb() + a_off[i as usize], vlen)
+            n = n + 4 + vlen
+        }
+        i = i + 1
+    }
+    if vlen == 0 {
+        return err(rsp, att.OP_READ_GROUP_REQ, start, att.ERR_NOT_FOUND)
+    }
+    octets.st8(rsp, 0, att.OP_READ_GROUP_RSP)
+    octets.st8(rsp, 1, 4 + vlen)
+    return n
+}
+
+fn serve_type(req: u64, rsp: u64) -> u64 {
+    let start: u64 = octets.ld16(req, 1)
+    var n: u64 = 2
+    var vlen: u64 = 0
+    var i: u64 = 0
+    while i < st[S_COUNT as usize] {
+        let h: u64 = a_handle[i as usize]
+        let ok: bool = a_uuid[i as usize] == octets.ld16(req, 5) && h >= start && h <= octets.ld16(req, 3)
+        if ok && (vlen == 0 || vlen == a_len[i as usize]) && n + 2 + a_len[i as usize] <= st[S_MTU as usize] {
+            vlen = a_len[i as usize]
+            octets.st16(rsp, n, h)
+            octets.copy(rsp + n + 2, pb() + a_off[i as usize], vlen)
+            n = n + 2 + vlen
+        }
+        i = i + 1
+    }
+    if vlen == 0 {
+        return err(rsp, att.OP_READ_TYPE_REQ, start, att.ERR_NOT_FOUND)
+    }
+    octets.st8(rsp, 0, att.OP_READ_TYPE_RSP)
+    octets.st8(rsp, 1, 2 + vlen)
+    return n
+}
+
+fn serve_info(req: u64, rsp: u64) -> u64 {
+    let start: u64 = octets.ld16(req, 1)
+    var n: u64 = 2
+    var i: u64 = 0
+    while i < st[S_COUNT as usize] {
+        let h: u64 = a_handle[i as usize]
+        if h >= start && h <= octets.ld16(req, 3) && n + 4 <= st[S_MTU as usize] {
+            octets.st16(rsp, n, h)
+            octets.st16(rsp, n + 2, a_uuid[i as usize])
+            n = n + 4
+        }
+        i = i + 1
+    }
+    if n == 2 {
+        return err(rsp, att.OP_FIND_INFO_REQ, start, att.ERR_NOT_FOUND)
+    }
+    octets.st8(rsp, 0, att.OP_FIND_INFO_RSP)
+    octets.st8(rsp, 1, 1)
+    return n
+}
+
+fn serve_read(req: u64, rsp: u64, blobread: bool) -> u64 {
+    let op: u64 = octets.ld8(req, 0)
+    let h: u64 = octets.ld16(req, 1)
+    let i: u64 = find(h)
+    if i == 0xFFFFFFFF {
+        return err(rsp, op, h, att.ERR_INVALID_HANDLE)
+    }
+    if st[S_PASS as usize] == 0 && h == MAP_HANDLE {
+        return err(rsp, op, h, att.ERR_INSUFF_ENCRYPT)
+    }
+    var off: u64 = 0
+    if blobread {
+        off = octets.ld16(req, 3)
+    }
+    if off > a_len[i as usize] {
+        return err(rsp, op, h, ERR_INVALID_OFFSET)
+    }
+    var n: u64 = a_len[i as usize] - off
+    if n > st[S_MTU as usize] - 1 {
+        n = st[S_MTU as usize] - 1
+    }
+    octets.st8(rsp, 0, op + 1)
+    octets.copy(rsp + 1, pb() + a_off[i as usize] + off, n)
+    return 1 + n
+}
+
+fn serve_write(req: u64, n: u64, rsp: u64) -> u64 {
+    let h: u64 = octets.ld16(req, 1)
+    let i: u64 = find(h)
+    if i == 0xFFFFFFFF {
+        return err(rsp, att.OP_WRITE_REQ, h, att.ERR_INVALID_HANDLE)
+    }
+    if a_uuid[i as usize] == 0x2902 && n == 5 {
+        a_cccd[i as usize] = octets.ld16(req, 3)
+        st[S_WRITES as usize] = st[S_WRITES as usize] + 1
+    }
+    octets.st8(rsp, 0, att.OP_WRITE_RSP)
+    return 1
+}
+
+fn serve(req: u64, n: u64, rsp: u64) -> u64 {
+    let op: u64 = octets.ld8(req, 0)
+    if op == att.OP_MTU_REQ {
+        octets.st8(rsp, 0, att.OP_MTU_RSP)
+        octets.st16(rsp, 1, st[S_MTU as usize])
+        return 3
+    }
+    if op == att.OP_READ_GROUP_REQ { return serve_group(req, rsp) }
+    if op == att.OP_READ_TYPE_REQ { return serve_type(req, rsp) }
+    if op == att.OP_FIND_INFO_REQ { return serve_info(req, rsp) }
+    if op == att.OP_READ_REQ { return serve_read(req, rsp, false) }
+    if op == att.OP_READ_BLOB_REQ { return serve_read(req, rsp, true) }
+    if op == att.OP_WRITE_REQ { return serve_write(req, n, rsp) }
+    return err(rsp, op, 0, 0x06)
+}
+
+fn notify(dst: u64, handle: u64, value: u64, n: u64) -> u64 {
+    octets.st8(dst, 0, att.OP_NOTIFY)
+    octets.st16(dst, 1, handle)
+    octets.copy(dst + 3, value, n)
+    return 3 + n
+}

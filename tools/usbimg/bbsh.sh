@@ -21,13 +21,9 @@ cat > "$D/boot.py" <<'PY'
 import subprocess, sys, time, os, shutil, select
 img, wd = sys.argv[1], sys.argv[2]; cmds = sys.argv[3:]
 off = 2048*512
-subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,'::/limine.conf',wd+'/l.orig'],check=True)
-L = open(wd+'/l.orig').read().splitlines()
-st = [i for i,l in enumerate(L) if l.startswith('/Command line')][0]
-en = next((j for j in range(st+1,len(L)) if L[j].startswith('/')),len(L))
-open(wd+'/l.conf','w').write('timeout: 0\ndefault_entry: 1\n\n'+'\n'.join(L[st:en])+'\n')
-for t in ('::/limine.conf','::/boot/limine.conf'):
-    subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,wd+'/l.conf',t],check=True)
+subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,'::/osboot.cfg',wd+'/l.orig'],check=True)
+subprocess.run([sys.executable,'-I','tools/usbimg/oneentry.py',wd+'/l.orig',wd+'/l.cfg','Command line'],check=True)
+subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,wd+'/l.cfg','::/osboot.cfg'],check=True)
 acc = ['-accel','kvm','-cpu','host'] if os.access('/dev/kvm', os.W_OK) else []
 p = subprocess.Popen(['qemu-system-x86_64']+acc+['-m','1024','-drive','file=%s,format=raw,if=none,id=s'%img,'-device','ide-hd,drive=s','-serial','stdio','-display','none','-monitor','none','-no-reboot'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
 buf = b''

@@ -49,6 +49,7 @@ def package_problems(root, tab):
 NOT_STORE_APPS = {
     "nedit": "internal twin of the editor",
     "linuxrt": "runtime dependency of the Linux apps",
+    "mesa-virgl": "GPU runtime of the Linux apps",
     "zip": "command line tool",
     "edit": "command line tool",
     "massren": "command line tool",
@@ -65,8 +66,9 @@ NOT_STORE_APPS = {
     "widgets": "system part",
     "installer": "system part",
 }
+RETIRED_PACKAGES = {"top", "netview", "netmon"}
 LINUX_APPS = "tools/linuxapps/store-apps.tsv"
-LINUX_RUNTIME = "linuxrt"
+LINUX_RUNTIMES = {"linuxrt", "mesa-virgl"}
 LAUNCHER_PACKAGES = {"firefox"}
 STORE_CATEGORIES = {"System", "Productivity", "Media", "Internet", "Tools", "Development"}
 
@@ -87,7 +89,7 @@ def linux_app_names(root):
     path = os.path.join(root, LINUX_APPS)
     if not os.path.isfile(path):
         return set()
-    return {r[0] for r in rows(path, "\t")} | {LINUX_RUNTIME} | LAUNCHER_PACKAGES
+    return {r[0] for r in rows(path, "\t")} | LINUX_RUNTIMES | LAUNCHER_PACKAGES
 
 
 def linux_app_problems(root):
@@ -105,7 +107,7 @@ def feed_problems(tab, feed, root=""):
     packages = {r[0] for r in rows(tab, "|")} | linux_app_names(root)
     index = [r[0] for r in rows(os.path.join(feed, "INDEX"), "\t")]
     for name in index:
-        if name not in packages:
+        if name not in packages and name not in RETIRED_PACKAGES:
             yield "feed package %s is not in apps.tab" % name
     view = os.path.join(feed, "apps.tsv")
     titles = {}

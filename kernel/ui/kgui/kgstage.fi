@@ -13,6 +13,7 @@ import ui.wm.headsync
 import klog
 import lib.kstate
 import lib.ksymtab
+import ldr.modsym
 import lib.kutil
 import mm.mmframe
 import net.netdev
@@ -30,7 +31,7 @@ import gfx.ttf
 import drv.con.tty
 import usb.usb
 import lib.version
-import drv.gpu.vgpu
+import drv.gpu.vgpu.vgpu
 import gfx.vmode
 import ui.wm.vtest
 import ui.wig
@@ -56,6 +57,7 @@ import ui.wm.wmworkarea
 import drv.usb.xhci
 import ui.kgui.kgbase
 import ui.kgui.kgdisp
+import ui.kgui.kgfontconf
 import ui.kgui.kgrun
 import ui.kgui.kgsvc
 import ui.kgui.kgwm
@@ -201,10 +203,15 @@ fn surface(state: u64) {
 
     var p_icon: [u8; 16] = "/lib/icons.ttf\0\0"
     var p_bold: [u8; 15] = "/lib/bold.ttf\0\0"
-    let f_mono: u64 = kgrun.load_font(state, (&p_mono[0]) as u64)
-    let f_sans: u64 = kgrun.load_font(state, (&p_sans[0]) as u64)
+    let f_mono: u64 = load_preferred(state, kgfontconf.mono_path(state), (&p_mono[0]) as u64)
+    let f_sans: u64 = load_preferred(state, kgfontconf.sans_path(state), (&p_sans[0]) as u64)
     let f_icon: u64 = kgrun.load_font(state, (&p_icon[0]) as u64)
-    let f_bold: u64 = kgrun.load_font(state, (&p_bold[0]) as u64)
+    var f_bold: u64 = ttf.MAX_FONTS
+    let sans_chosen: bool = kgfontconf.sans_path(state) != 0
+    let custom_bold: u64 = kgfontconf.bold_path(state)
+    if !sans_chosen || custom_bold != 0 {
+        f_bold = load_preferred(state, custom_bold, (&p_bold[0]) as u64)
+    }
     if f_mono >= ttf.MAX_FONTS && f_sans >= ttf.MAX_FONTS {
         serial.puts((&s_nofont[0]) as u64)
         serial.nl()
@@ -707,6 +714,16 @@ fn surface(state: u64) {
     say_wig(state)
     say_wins(state)
     let _unused: u64 = t
+}
+
+fn load_preferred(state: u64, chosen: u64, fallback: u64) -> u64 {
+    if chosen != 0 {
+        let f: u64 = kgrun.load_font(state, chosen)
+        if f < ttf.MAX_FONTS {
+            return f
+        }
+    }
+    return kgrun.load_font(state, fallback)
 }
 
 fn say_gpu(state: u64) {
@@ -1702,6 +1719,13 @@ fn pb_addr(state: u64, a: u64) {
     var s_cb: [u8; 2] = ")\0"
     let i: u64 = ksymtab.resolve(a)
     if i >= ksymtab.n_sym() {
+        let mk: u64 = modsym.find(a)
+        if mk != modsym.NONE {
+            pb_str(state, modsym.name_of(mk))
+            pb_str(state, (&s_plus[0 as usize]) as u64)
+            pb_hex(state, modsym.offset_of(mk, a), 4)
+            return
+        }
         pb_hex(state, a, 16)
         return
     }
@@ -1728,21 +1752,21 @@ fn panikbild(state: u64, vec: u64, err: u64, rip: u64, cr2: u64,
         trace: u64, spurn: u64, cur_file: u64) {
     var names: [u8; 128] = "#DE\0#DB\0NMI\0#BP\0#OF\0#BR\0#UD\0#NM\0#DF\0#CO\0#TS\0#NP\0#SS\0#GP\0#PF\0r15\0#MF\0#AC\0#MC\0#XM\0#VE\0#CP\0r22\0r23\0r24\0r25\0r26\0#HV\0#VC\0#SX\0r30\0r31\0"
     var rnamen: [u8; 64] = "rax\0rbx\0rcx\0rdx\0rsi\0rdi\0rbp\0rsp\0r8 \0r9 \0r10\0r11\0r12\0r13\0r14\0r15\0"
-    var s_head: [u8; 27] = "*** OSUM  KERNEL-PANIK ***\0"
-    var s_vek: [u8; 8] = "  VEK \0\0"
+    var s_head: [u8; 27] = "*** OSUM  KERNEL PANIC ***\0"
+    var s_vek: [u8; 8] = "  VEC \0\0"
     var s_err: [u8; 8] = "  ERR \0\0"
-    var s_krn: [u8; 9] = "  KERN \0\0"
+    var s_krn: [u8; 9] = "  CPU \0\0\0"
     var s_rip: [u8; 6] = "RIP \0\0"
     var s_cr2: [u8; 8] = "  CR2 \0\0"
     var s_cs: [u8; 7] = "  CS \0\0"
     var s_flg: [u8; 8] = "  FLG \0\0"
     var s_rsp: [u8; 7] = "RSP \0\0\0"
     var s_ss: [u8; 7] = "  SS \0\0"
-    var s_trace: [u8; 15] = "-- RUECKSPUR\0\0\0"
-    var s_prot: [u8; 15] = "-- PROTOKOLL\0\0\0"
-    var s_ber: [u8; 12] = "-- BERICHT\0\0"
+    var s_trace: [u8; 15] = "-- BACKTRACE\0\0\0"
+    var s_prot: [u8; 15] = "-- LOG\0\0\0\0\0\0\0\0\0"
+    var s_ber: [u8; 12] = "-- REPORT\0\0\0"
     var s_kb: [u8; 10] = "-- (none)\0"
-    var s_ab: [u8; 20] = "  ... abgeschnitten\0"
+    var s_ab: [u8; 16] = "  ... truncated\0"
     var s_photo: [u8; 41] = "*** PLEASE PHOTOGRAPH -- machine halted\0\0"
     var s_sp: [u8; 3] = "  \0"
     var s_gl: [u8; 2] = "=\0"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 printf 'echo ==START==\nsleep 2\ncat /proc/bluetooth\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt.sh"
@@ -14,9 +14,11 @@ printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 2\ncat /proc/bl
 printf 'echo ==START==\nsleep 2\necho power off > /dev/btctl\necho lescan > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_leoff.sh"
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_conn.sh"
 printf 'echo ==START==\nsleep 2\necho scan > /dev/btctl\nsleep 4\necho lescan > /dev/btctl\nsleep 3\necho connect DE:AD:BE:EF:00:07 > /dev/btctl\necho connect 00:00:00:00:00:01 > /dev/btctl\necho connect nonsense > /dev/btctl\nsleep 1\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_connbad.sh"
+printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\ncat /proc/inputdiag\ncat /etc/btbond\necho ==MID==\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\necho forget C0:11:22:33:44:55 > /dev/btctl\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hog.sh"
+printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 6\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hogrej.sh"
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
-    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
+    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
 for c in $CASES; do
     case "$c" in
     scan)
@@ -132,6 +134,34 @@ for c in $CASES; do
         grep -aq 'bt: command 200d' "$T/bty.gadget" && bad "bty: create connection sent for a bad target" || ok "bty: classic, unknown and malformed targets never reach the controller"
         chk bty "no link" 'link none'
         panics bty
+        ;;
+    hog)
+        GARGS="--bt hog" run bth2 btdongle boot bt_hog.sh
+        chk bth2 "pairing started and link up" 'link connected C0:11:22:33:44:55'
+        grep -aq 'btperi: pairing random exchange ok' "$T/bth2.gadget" && ok "bth2: peripheral verified our confirm and random" || bad "bth2: pairing exchange"
+        grep -aq 'bt: encryption on via stk' "$T/bth2.gadget" && ok "bth2: link encrypted with the stk" || bad "bth2: no stk encryption"
+        chk bth2 "bond stored" 'bt: ble bonded'
+        chk bth2 "hid ready" 'bt: ble hid ready k='
+        grep -aq 'btperi: notifications enabled handle 10' "$T/bth2.gadget" && ok "bth2: notifications switched on" || bad "bth2: notifications"
+        chk bth2 "ble session active" 'blestate 5'
+        chk bth2 "one bond" 'bonds 1'
+        chk bth2 "hid slot registered" 'blehid 1'
+        chk bth2 "three notifications reached the hid path" 'blereports 3'
+        chk bth2 "keyboard notification typed a key" 'hid keys=[1-9]'
+        chk bth2 "mouse notification moved the pointer" 'moves=[1-9]'
+        chk bth2 "bond file persisted with magic" 'BOND'
+        grep -aq 'bt: encryption on via ltk' "$T/bth2.gadget" && ok "bth2: reconnect encrypted with the stored ltk" || bad "bth2: no ltk reconnect"
+        grep -aq 'bt violations=0' "$T/bth2.gadget" && ok "bth2: model saw no malformed command" || bad "bth2: model violations"
+        chk bth2 "forget drops the bond" 'bonds 0'
+        panics bth2
+        ;;
+    hogreject)
+        GARGS="--bt hogreject" run bthr btdongle boot bt_hogrej.sh
+        chk bthr "pairing refused" 'bt: ble failed why=1'
+        chk bthr "failed state shown" 'blestate 6'
+        chk bthr "no bond" 'bonds 0'
+        chk bthr "no hid" 'blehid 0'
+        panics bthr
         ;;
     esac
 done

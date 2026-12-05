@@ -27,11 +27,11 @@ run_case() {
     osb_boot "$D" "$name" "$img" q35 "$bus" 120 "$LOGIN"
     local t="$D/$name.txt"
     if [ "$want" = good ]; then
-        grep -aq "rootsel: usb -- WURZEL" "$t" && ok "$name: root mounted from usb" || bad "$name: usb root missing"
+        grep -aq "rootsel: usb -- \(WURZEL\|ROOT\)" "$t" && ok "$name: root mounted from usb" || bad "$name: usb root missing"
         grep -aq "$LOGIN" "$t" && ok "$name: login reached (${OSB_MS} ms)" || bad "$name: login not reached"
         grep -aq "device table full" "$t" && bad "$name: pci table overflowed" || ok "$name: pci table did not overflow"
     else
-        grep -aq "rootsel: usb -- WURZEL" "$t" && bad "$name: old kernel found the root" || ok "$name: old kernel loses the root"
+        grep -aq "rootsel: usb -- \(WURZEL\|ROOT\)" "$t" && bad "$name: old kernel found the root" || ok "$name: old kernel loses the root"
         grep -aq "no device carries a root" "$t" && ok "$name: old kernel stops at rootsel" || bad "$name: old kernel did not stop at rootsel"
     fi
 }

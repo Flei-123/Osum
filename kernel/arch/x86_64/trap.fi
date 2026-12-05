@@ -22,14 +22,16 @@
 // The frame is what `isr.s` built; the offsets are documented there and
 // stand once more below.
 
+import init.stepwatch
 import lib.tscdelta
 import serial
 import lib.kstate
 import drv.hid.kbd
 import gfx.gfx
-import drv.con.sercon
+import drv.con.uart.sercon
 import pwr.power
 import pwr.pmon
+import pwr.autooff
 import sched.cputime
 import sched.sched
 import sched.taskconst
@@ -61,6 +63,9 @@ import arch.arch
 import fpu
 import klog
 import lib.ksymtab
+import ldr.modsym
+import ldr.modcall
+import ldr.modguard
 import diag.crash
 import diag.blkrace
 import bus.notice
@@ -86,6 +91,7 @@ const F_CS: u64 = 144
 const F_RFLAGS: u64 = 152
 const F_RSP: u64 = 160
 const F_RBP: u64 = 80
+const F_RAX: u64 = 112
 const F_SS: u64 = 168
 
 const VEC_TIMER: u64 = 32
@@ -124,6 +130,7 @@ fn device_irq(state: u64, vector: u64) {
         rand.stir(state, time.tsc())
         usb.irq(state)
         gfx.wm_poll(state)
+        sched.note_input_irq(state)
         return
     }
     if vector == VEC_AUDIO {
@@ -170,6 +177,14 @@ fn entry(frame: u64, state: u64) {
             let pfix: u64 = msr.catch_rip(state, regio.read64_at(frame, F_RIP))
             if pfix != 0 {
                 __mmio_write64((frame + F_RIP) as *mut u64, pfix)
+                return
+            }
+        }
+        if (regio.read64_at(frame, F_CS) & 3) == 0 {
+            if modguard.recover(state, regio.read64_at(frame, F_RIP), regio.read64_at(frame, F_RSP), vector, cr2()) {
+                __mmio_write64((frame + F_RIP) as *mut u64, modguard.resume_rip())
+                __mmio_write64((frame + F_RSP) as *mut u64, modguard.resume_rsp())
+                __mmio_write64((frame + F_RAX) as *mut u64, modcall.FAULT_RC)
                 return
             }
         }
@@ -241,7 +256,11 @@ fn entry(frame: u64, state: u64) {
         // So the BOOT processor counts it and the others count their own
         // (`cpu.C_TICKS`, in `sched.on_tick`).
         if cpu.here(state) == 0 {
-            tickgap.note(state, regio.read64_at(frame, F_RIP), sched.current(state))
+            if hrt.cpu0_quiet_tick() {
+                tickgap.skip()
+            } else {
+                tickgap.note(state, regio.read64_at(frame, F_RIP), sched.current(state))
+            }
         }
         if hrt.partial(state) {
             eoi(state, vector)
@@ -273,6 +292,7 @@ fn entry(frame: u64, state: u64) {
         // what the tenth costs is measured, not asserted (`PM_COST`).
         if cpu.here(state) == 0 {
             wdt.tick(state)
+            autooff.tick(state)
             hang.stall(state, frame, wdt.starved_s(state))
         }
         hang.beat(state, frame)
@@ -286,6 +306,9 @@ fn entry(frame: u64, state: u64) {
             }
         }
         lower_chunk(state, isr_t0)
+        if cpu.here(state) == 0 {
+            stepwatch.check(state, frame)
+        }
         let tick_task: u64 = sched.current(state)
         cputime.note(cpu.here(state), tick_task, taskslot.tget(state, tick_task, taskconst.T_PID), regio.read64_at(frame, F_CS),
             time.tsc(), time.khz(state) *% (time.TICK_NS / 1000000))
@@ -305,12 +328,14 @@ fn entry(frame: u64, state: u64) {
     if vector == VEC_KEYBOARD {
         rand.stir(state, time.tsc())
         kbd.irq(state)
+        sched.note_input_irq(state)
         eoi(state, vector)
         return
     }
     if vector == VEC_MOUSE {
         rand.stir(state, time.tsc())
         gfx.mouse_irq(state)
+        sched.note_input_irq(state)
         eoi(state, vector)
         return
     }
@@ -539,7 +564,7 @@ fn marken_nachfuehren(state: u64) {
     } else {
         tick_tsc = tick_tsc +% n *% je
     }
-    if n > 1 {
+    if n > 1 && !hrt.cpu0_quiet_tick() {
         ticks_dropped = ticks_dropped + (n - 1)
         ticks_lost_mark = kstate.get(state, kstate.TICKS)
     }
@@ -557,6 +582,7 @@ fn lower_chunk(state: u64, t0: u64) {
     arch.irq_on()
     serial.pump() // W-X3: drain the deferred serial ring (one FIFO burst, never waits)
     gfx.beat_tick(state)
+    gfx.splash_tick(state)
     gfx.stall_tick(state)
     gfx.table_tick(state)
     serial.pump()
@@ -650,6 +676,17 @@ fn ktrace_build(state: u64, rsp: u64, rbp: u64) {
     }
 }
 
+fn say_trace_addr(addr: u64) {
+    let mk: u64 = modsym.find(addr)
+    if mk == modsym.NONE {
+        ksymtab.say_addr(addr)
+        return
+    }
+    serial.puts(modsym.name_of(mk))
+    serial.put(43 as u8)
+    serial.hex(modsym.offset_of(mk, addr))
+}
+
 fn ktrace_say() {
     var s_a: [u8; 11] = "  ktrace:\0\0"
     var s_k: [u8; 9] = "  (none)\0"
@@ -673,7 +710,7 @@ fn ktrace_say() {
     var i: u64 = 0
     while i < ktrace_n {
         serial.puts((&s_e[0]) as u64)
-        ksymtab.say_addr(ktrace[i as usize])
+        say_trace_addr(ktrace[i as usize])
         serial.nl()
         i = i + 1
     }
@@ -746,7 +783,7 @@ fn report(frame0: u64, state: u64, vector0: u64) {
     //   * a fault during this core's own report (depth 2): the FIRST
     //     frame is still intact on the stack above, so it is reported
     //     again, and the second fault goes into three log lines that the
-    //     picture and the report both show under PROTOKOLL;
+    //     picture and the report both show under LOG;
     //   * a third fault: nothing more is tried.
     var frame: u64 = frame0
     var vector: u64 = vector0
@@ -854,6 +891,8 @@ fn report(frame0: u64, state: u64, vector0: u64) {
         gfx.panik_present(state)
         power.halt_forever()
     }
+    stop_all(state)
+    gfx.panik_present(state)
     power.shutdown(power.EXIT_TRAP)
 }
 

@@ -46,7 +46,7 @@ herunterladen."*
 
 Dazu geändert: `kernel/kstate.fi` (`MODUL_OFF`, drei Seiten auf
 0x4D000, und zwei Modusbits), `kernel/kmain.fi` (das Wort `modul` und
-der Messabschnitt), `kernel/gfx.fi` + `kernel/gfx-aus.fi` (vier Türen
+der Messabschnitt), `kernel/gfx.fi` + `kernel/gfx-off.fi` (vier Türen
 mehr in der Naht), `kernel/arch/x86_64/isr.s` (`osum_panic` als
 Vektor 73), `tools/build-kernel.sh` (`--ohne-ps2m`),
 `tools/kernel/memmap.py` (der neue Bereich in der Karte).

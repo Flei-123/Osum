@@ -162,8 +162,8 @@ Restwert neben `a11y` und `haertung`.**
 Was inzwischen **auf anderem Weg** gekommen ist:
 
 * Der **Ton** kam über die Runden **MEDIA1 → HDA → TON-2**. Auf `main`
-  liegen `kernel/drv/snd/ac97.fi`, `kernel/drv/snd/audio.fi`,
-  `kernel/drv/snd/hda.fi` (2359 Zeilen, Intel HD-Audio) und
+  liegen `kernel/drv/snd/ac97/ac97.fi`, `kernel/drv/snd/audio.fi`,
+  `kernel/drv/snd/hda/hda.fi` (2359 Zeilen, Intel HD-Audio) und
   `kernel/mix.fi`. Der Zweig-Kommentar "ein zweiter Tontreiber wäre ein
   zweiter Fehler" ist damit eingelöst — aber von der anderen Seite.
 * **MP3** ist auf `main`: `kernel/user/codec/mp3.fi` (45 566 Oktette) und

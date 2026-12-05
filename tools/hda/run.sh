@@ -413,7 +413,7 @@ hasnot "$TMPD/zwei.txt" "Gerät ist belegt" "keiner der beiden wurde abgewiesen"
 
 echo "== 11. the numbers of the round =="
 echo "    Zeilen je Datei:"
-for f in kernel/drv/snd/hda.fi kernel/drv/snd/ac97.fi kernel/drv/snd/audio.fi kernel/drv/snd/mix.fi kernel/user/play.fi; do
+for f in kernel/drv/snd/hda/hda.fi kernel/drv/snd/ac97/ac97.fi kernel/drv/snd/audio.fi kernel/drv/snd/mix.fi kernel/user/play.fi; do
     printf '      %-24s %5d\n' "$f" "$(grep -c '' "$f")"
 done
 echo "    Ausgabelatenz:      $(val "$TMPD/hup.txt" latencyus) us (ganzer Ring, 8192 Rahmen)"

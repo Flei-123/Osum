@@ -9,7 +9,7 @@ import arch.x86_64.irqshare
 
 export {
     present, init, active, hz, id,
-    eoi, timer_start, timer_rate, timer_fast, timer_ns, timer_ns_sooner, timer_stop, map_device, map_range, window_claim, window_point, window_slots, lapic_phys,
+    eoi, timer_start, timer_rate, timer_fast, timer_ns, timer_ns_sooner, timer_stop, map_device, device_mapped, map_range, window_claim, window_point, window_slots, lapic_phys,
     tsc_gegen_pm, win_pde, pde_at,
     route, mask_gsi, ioapic_entries, gsi_entry, pic_off,
     timer_running, timer_diag, pit_route, nosrc, cpuid_max, c15_eax, c15_ebx, c15_ecx, c16_eax,
@@ -113,21 +113,33 @@ fn window_install(state: u64, pd: u64, i: u64, block: u64) {
     asm("mov cr3, rax", in("rax") c)
 }
 
-fn map_device(state: u64, phys: u64) -> u64 {
-    let block: u64 = phys & (~(HUGE_SIZE - 1))
-    let inner: u64 = phys - block
+fn held_slot(state: u64, block: u64) -> u64 {
     var i: u64 = 0
     while i < WIN_SLOTS {
         if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) == block + 1 {
-            return WIN_VIRT + i * HUGE_SIZE + inner
+            return i
         }
         i = i + 1
+    }
+    return WIN_SLOTS
+}
+
+fn device_mapped(state: u64, phys: u64) -> bool {
+    return held_slot(state, phys & (~(HUGE_SIZE - 1))) < WIN_SLOTS
+}
+
+fn map_device(state: u64, phys: u64) -> u64 {
+    let block: u64 = phys & (~(HUGE_SIZE - 1))
+    let inner: u64 = phys - block
+    let held: u64 = held_slot(state, block)
+    if held < WIN_SLOTS {
+        return WIN_VIRT + held * HUGE_SIZE + inner
     }
     let pd: u64 = kernel_pd(state)
     if pd == 0 {
         return 0
     }
-    i = 0
+    var i: u64 = 0
     while i < WIN_SLOTS {
         if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) == 0 {
             window_install(state, pd, i, block)
@@ -900,6 +912,9 @@ fn timer_count_for_ns(state: u64, ns: u64, tick_ns: u64) -> u64 {
     var c: u64 = d * ns / tick_ns
     if c == 0 {
         c = 1
+    }
+    if c > 0xFFFFFFFF {
+        c = 0xFFFFFFFF
     }
     return c
 }

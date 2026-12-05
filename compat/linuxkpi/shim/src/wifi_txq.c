@@ -73,3 +73,46 @@ struct sk_buff *ieee80211_tx_dequeue(struct ieee80211_hw *hw, struct ieee80211_t
 {
 	return __skb_dequeue(&lkpi_wifi_of(hw)->txq_queue[txq->tid]);
 }
+
+void ieee80211_txq_schedule_start(struct ieee80211_hw *hw, u8 ac)
+{
+	lkpi_wifi_of(hw)->txq_cursor[ac] = 0;
+}
+
+struct ieee80211_txq *ieee80211_next_txq(struct ieee80211_hw *hw, u8 ac)
+{
+	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
+	u8 *cursor = &w->txq_cursor[ac];
+
+	while (*cursor < TXQ_COUNT) {
+		int index = (*cursor)++;
+
+		if (w->sta.sta.txq[index] && w->sta.sta.txq[index]->ac == ac && w->txq_queue[index].first)
+			return w->sta.sta.txq[index];
+	}
+	return NULL;
+}
+
+void __ieee80211_schedule_txq(struct ieee80211_hw *hw, struct ieee80211_txq *txq, bool force)
+{
+	(void)hw;
+	(void)txq;
+	(void)force;
+}
+
+void ieee80211_txq_get_depth(struct ieee80211_txq *txq, unsigned long *frame_cnt, unsigned long *byte_cnt)
+{
+	struct sk_buff_head *queue = &lkpi_wifi_of_sta(txq->sta)->txq_queue[txq->tid];
+	struct sk_buff *skb;
+	unsigned long frames = 0;
+	unsigned long bytes = 0;
+
+	for (skb = queue->first; skb; skb = skb->next) {
+		frames++;
+		bytes += skb->len;
+	}
+	if (frame_cnt)
+		*frame_cnt = frames;
+	if (byte_cnt)
+		*byte_cnt = bytes;
+}

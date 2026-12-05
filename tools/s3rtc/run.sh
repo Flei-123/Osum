@@ -4,7 +4,6 @@ cd "$(dirname "$0")/../.."
 export FIRNLIB="$(pwd)/lib"
 . tools/lib/qemu.sh
 
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 TMPD=$(mktemp -d)
 trap '[ -n "${S3RTC_KEEP:-}" ] && { rm -rf "$S3RTC_KEEP"; mkdir -p "$S3RTC_KEEP"; cp "$TMPD"/l-*.txt "$S3RTC_KEEP"/ 2>/dev/null; }; rm -rf "$TMPD"' EXIT
 pass=0; fail=0
@@ -22,7 +21,7 @@ num() { local name=$1 value=$2 op=$3 want=$4
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy socat; do
     command -v "$w" >/dev/null 2>&1 || { echo "S3RTC: skipped, $w missing"; exit 0; }
 done
-[ -x "$LIMINE/limine" ] || { echo "S3RTC: skipped, Limine missing"; exit 0; }
+bash tools/bootloader/build-bios.sh "$TMPD/bios" > "$TMPD/bios-build.txt" 2>&1 || { tail -5 "$TMPD/bios-build.txt"; echo "osboot BIOS build failed"; exit 1; }
 
 WAKE_SECS=4
 RTC_STATUS_BIT=1024
@@ -33,19 +32,18 @@ hexval() { local v=${1#0x}; [ -n "$v" ] && echo $((16#$v)); }
 
 mkdisk() { # img cmdline
     local img=$1 cmd=$2 t="$TMPD/esp.img"
-    printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    module_path: boot():/quelle.img\n    cmdline: osum vfs modfs modcrc=%s nokbd nosched noproc nofs noring3 script=%s\n' "$CRC" "$cmd" > "$TMPD/limine.conf"
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\nmodule /quelle.img\ncmdline osum vfs modfs modcrc=%s nokbd nosched noproc nofs noring3 script=%s\n' "$CRC" "$cmd" > "$TMPD/osboot.cfg"
     rm -f "$img" "$t"
     dd if=/dev/zero of="$img" bs=1M count=0 seek=64 status=none
     sgdisk --clear --new=1:2048:+56M --typecode=1:EF00 "$img" >/dev/null 2>&1 || return 1
     dd if=/dev/zero of="$t" bs=1M count=56 status=none
     mkfs.vfat -F 32 "$t" >/dev/null 2>&1 || return 1
-    mcopy -i "$t" "$LIMINE/limine-bios.sys" ::/limine-bios.sys || return 1
-    mcopy -i "$t" "$TMPD/limine.conf" ::/limine.conf || return 1
+    mcopy -i "$t" "$TMPD/osboot.cfg" ::/osboot.cfg || return 1
     mcopy -i "$t" "$INST/k.mb" ::/osum.mb || return 1
     mcopy -i "$t" "$INST/quelle.img" ::/quelle.img || return 1
     dd if="$t" of="$img" bs=512 seek=2048 conv=notrunc status=none
     rm -f "$t"
-    "$LIMINE/limine" bios-install "$img" >/dev/null 2>&1
+    python3 tools/bootloader/biosinstall.py "$img" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
 }
 
 # run name img wait_mode(done|idle)

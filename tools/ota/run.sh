@@ -9,6 +9,7 @@ export BOOT_KERNEL_COPY=1   # r1223: QEMU -kernel/-initrd has no boot medium; th
 ROOT=$(pwd)
 export FIRNLIB="$ROOT/lib"
 . tools/lib/qemu.sh
+. tools/ota/applycfg.sh
 
 export OSUM_CPU=${OSUM_CPU:-Haswell}
 # W-OTA2 15.10.2026: a fixed /tmp/ota-run was deleted by a foreign process in
@@ -539,13 +540,7 @@ while [ "$i" -lt "$SCHUESSE" ]; do
     fi
     OVMF=$(ls /usr/share/OVMF/OVMF_CODE.fd /usr/share/ovmf/OVMF.fd 2>/dev/null | head -1)
     cp -f /usr/share/OVMF/OVMF_VARS.fd "$OUT/e.vars.fd" 2>/dev/null || true
-    {
-        echo "timeout: 0"; echo "verbose: yes"; echo
-        echo "/${BRAND_PRODUCT}"; echo "    protocol: multiboot1"
-        echo "    path: boot():/osum.mb"
-        echo "    cmdline: osum vfs nokbd nosched noproc nofs noring3 $NETZ script=ota apply;exit"
-    } > "$OUT/e.conf"
-    mcopy -o -i "$OUT/ziel.img@@1048576" "$OUT/e.conf" ::/limine.conf 2>/dev/null
+    write_apply_cfg "$OUT/e.cfg" "$OUT/ziel.img" "$NETZ"
     : > "$OUT/e$i.txt"
     $QEMU_X86 -machine pc -cpu "$OSUM_CPU" -m 512 -display none -no-reboot \
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF" \

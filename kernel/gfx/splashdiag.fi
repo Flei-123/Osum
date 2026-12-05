@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import gfx.fb
+import gfx.fb.fbdraw
+import gfx.bootphase
+import init.initstage
+import init.stepwatch
+import lib.ksymtab
+import lib.kstate
+import usb.usb.mscstall
+
+export { parse, due, draw }
+
+const TICK_MS: u64 = 10
+const SHOW_AFTER_MS: u64 = 20000
+const REDRAW_MS: u64 = 1000
+const ROWS_USED: u64 = 6
+const STRIP_COLS: u64 = 72
+const NAME_MAX: u64 = 24
+const GAP_ROWS: u64 = 2
+const TEXT_FG: u64 = 0xFFFFFF
+const TEXT_BG: u64 = 0x000000
+const MS_PER_SEC: u64 = 1000
+
+static mut last_draw_ms: u64 = 0
+static mut show_after_ms: u64 = SHOW_AFTER_MS
+static mut announced: u64 = 0
+static mut echo_serial: u64 = 0
+
+fn parse(state: u64, cmd: u64) {
+    var w_diag: [u8; 9] = "bsydiag=\0"
+    let ms: u64 = fbdraw.num_after(state, cmd, (&w_diag[0]) as u64, 8)
+    if ms != 0 {
+        show_after_ms = ms
+        echo_serial = 1
+    }
+}
+
+fn due(state: u64, begun_ticks: u64) -> bool {
+    let now_ms: u64 = kstate.get(state, kstate.TICKS) * TICK_MS
+    if now_ms < begun_ticks * TICK_MS + show_after_ms {
+        return false
+    }
+    if last_draw_ms != 0 && now_ms - last_draw_ms < REDRAW_MS {
+        return false
+    }
+    last_draw_ms = now_ms
+    return true
+}
+
+fn field(state: u64, label: u64, value: u64) {
+    fb.puts(state, label)
+    bootphase.put_dec(state, value)
+}
+
+fn boot_line(state: u64) {
+    var s_boot: [u8; 6] = "boot \0"
+    var s_stage: [u8; 17] = " s   init stage \0"
+    var s_done: [u8; 25] = " s   kernel init done   \0"
+    var s_step: [u8; 7] = " step \0"
+    let stage: u64 = initstage.progress_stage()
+    fb.puts(state, (&s_boot[0]) as u64)
+    bootphase.put_dec(state, kstate.get(state, kstate.TICKS) * TICK_MS / MS_PER_SEC)
+    if stage >= initstage.S_COUNT {
+        fb.puts(state, (&s_done[0]) as u64)
+        return
+    }
+    fb.puts(state, (&s_stage[0]) as u64)
+    bootphase.put_dec(state, stage)
+    field(state, (&s_step[0]) as u64, initstage.progress_step())
+}
+
+fn stick_line(state: u64) {
+    var s_ios: [u8; 12] = "stick ios=\0\0"
+    var s_fail: [u8; 8] = " fails=\0"
+    var s_lim: [u8; 8] = " limit=\0"
+    var s_dead: [u8; 7] = " dead=\0"
+    var dead: u64 = 0
+    if mscstall.dead() {
+        dead = 1
+    }
+    field(state, (&s_ios[0]) as u64, mscstall.ios())
+    field(state, (&s_fail[0]) as u64, mscstall.fails())
+    field(state, (&s_lim[0]) as u64, mscstall.limit())
+    field(state, (&s_dead[0]) as u64, dead)
+}
+
+fn put_name(state: u64, addr: u64) {
+    let p: u64 = stepwatch.name_of(addr)
+    if p == 0 {
+        bootphase.put_hex(state, addr)
+        return
+    }
+    var n: u64 = 0
+    while n < NAME_MAX && kstate.get8(p + n) != 0 {
+        n = n + 1
+    }
+    fb.text(state, p, n)
+}
+
+fn level_line(state: u64, label: u64, level: u64) {
+    var s_slash: [u8; 2] = "/\0"
+    var s_age: [u8; 3] = " \0\0"
+    var s_sec: [u8; 11] = " s  limit \0"
+    fb.puts(state, label)
+    bootphase.put_dec(state, stepwatch.stage(level))
+    fb.puts(state, (&s_slash[0]) as u64)
+    bootphase.put_dec(state, stepwatch.index(level))
+    fb.puts(state, (&s_age[0]) as u64)
+    put_name(state, stepwatch.address(level))
+    fb.puts(state, (&s_age[0]) as u64)
+    bootphase.put_dec(state, stepwatch.age_s(state, level))
+    field(state, (&s_sec[0]) as u64, stepwatch.limit_s(level))
+}
+
+fn step_line(state: u64) {
+    var s_step: [u8; 6] = "step \0"
+    var s_none: [u8; 11] = "step none\0\0"
+    if stepwatch.depth() == 0 {
+        fb.puts(state, (&s_none[0]) as u64)
+        return
+    }
+    level_line(state, (&s_step[0]) as u64, stepwatch.LEVEL_STEP)
+}
+
+fn sub_line(state: u64) {
+    var s_sub: [u8; 5] = "sub \0"
+    var s_none: [u8; 9] = "sub none\0"
+    if stepwatch.depth() < 2 {
+        fb.puts(state, (&s_none[0]) as u64)
+        return
+    }
+    level_line(state, (&s_sub[0]) as u64, stepwatch.LEVEL_SUB)
+}
+
+fn at_line(state: u64) {
+    var s_at: [u8; 4] = "at \0"
+    var s_sp: [u8; 2] = " \0"
+    var s_task: [u8; 9] = "  task \0\0"
+    fb.puts(state, (&s_at[0]) as u64)
+    bootphase.put_hex(state, stepwatch.rip())
+    fb.puts(state, (&s_sp[0]) as u64)
+    put_name(state, stepwatch.rip())
+    field(state, (&s_task[0]) as u64, stepwatch.task_kind())
+}
+
+fn root_line(state: u64) {
+    var s_fs: [u8; 5] = "fs=\0\0"
+    var s_spawns: [u8; 10] = "  spawns=\0"
+    var s_begun: [u8; 9] = "  begun=\0"
+    var s_skip: [u8; 9] = "  skips=\0"
+    var s_last: [u8; 8] = "  last \0"
+    var s_slash: [u8; 2] = "/\0"
+    var s_sp: [u8; 2] = " \0"
+    field(state, (&s_fs[0]) as u64, kstate.get(state, kstate.FS_READY))
+    field(state, (&s_spawns[0]) as u64, kstate.get(state, kstate.SPAWNS))
+    field(state, (&s_begun[0]) as u64, stepwatch.begun())
+    field(state, (&s_skip[0]) as u64, stepwatch.skipped())
+    if stepwatch.skipped() == 0 {
+        return
+    }
+    field(state, (&s_last[0]) as u64, stepwatch.last_stage())
+    fb.puts(state, (&s_slash[0]) as u64)
+    bootphase.put_dec(state, stepwatch.last_index())
+    fb.puts(state, (&s_sp[0]) as u64)
+    put_name(state, stepwatch.last_address())
+}
+
+fn first_row(state: u64, below_y: u64) -> u64 {
+    let cell_h: u64 = fb.height(state) / fb.rows(state)
+    return below_y / cell_h + GAP_ROWS
+}
+
+fn announce(state: u64) {
+    var s_line: [u8; 34] = "splash: diagnosis strip, stage=\0\0\0"
+    var s_step: [u8; 7] = " step=\0"
+    if announced != 0 {
+        return
+    }
+    announced = 1
+    serial.puts((&s_line[0]) as u64)
+    serial.dec(initstage.progress_stage())
+    serial.puts((&s_step[0]) as u64)
+    serial.dec(initstage.progress_step())
+    serial.nl()
+}
+
+fn echo(state: u64) {
+    var s_head: [u8; 21] = "splash: strip depth=\0"
+    var s_step: [u8; 7] = " step=\0"
+    var s_slash: [u8; 2] = "/\0"
+    var s_age: [u8; 6] = " age=\0"
+    var s_at: [u8; 5] = " at=\0"
+    var s_task: [u8; 7] = " task=\0"
+    var s_skips: [u8; 8] = " skips=\0"
+    serial.puts((&s_head[0]) as u64)
+    serial.dec(stepwatch.depth())
+    serial.puts((&s_step[0]) as u64)
+    serial.dec(stepwatch.stage(stepwatch.LEVEL_STEP))
+    serial.puts((&s_slash[0]) as u64)
+    serial.dec(stepwatch.index(stepwatch.LEVEL_STEP))
+    serial.puts((&s_age[0]) as u64)
+    serial.dec(stepwatch.age_s(state, stepwatch.LEVEL_STEP))
+    serial.puts((&s_at[0]) as u64)
+    ksymtab.say_addr_short(stepwatch.rip())
+    serial.puts((&s_task[0]) as u64)
+    serial.dec(stepwatch.task_kind())
+    serial.puts((&s_skips[0]) as u64)
+    serial.dec(stepwatch.skipped())
+    serial.nl()
+}
+
+fn draw(state: u64, below_y: u64) {
+    let rows: u64 = fb.rows(state)
+    let cols: u64 = fb.cols(state)
+    if rows == 0 || cols < STRIP_COLS + 2 {
+        return
+    }
+    announce(state)
+    if echo_serial != 0 {
+        echo(state)
+    }
+    let row: u64 = first_row(state, below_y)
+    if row + ROWS_USED >= rows {
+        return
+    }
+    let cell_w: u64 = fb.width(state) / cols
+    let cell_h: u64 = fb.height(state) / rows
+    let col: u64 = (cols - STRIP_COLS) / 2
+    fb.fill(state, col * cell_w, row * cell_h, STRIP_COLS * cell_w, ROWS_USED * cell_h, fb.rgb(state, 0, 0, 0))
+    fb.set_color(state, TEXT_FG, TEXT_BG)
+    fb.goto(state, col, row)
+    boot_line(state)
+    fb.goto(state, col, row + 1)
+    step_line(state)
+    fb.goto(state, col, row + 2)
+    sub_line(state)
+    fb.goto(state, col, row + 3)
+    at_line(state)
+    fb.goto(state, col, row + 4)
+    stick_line(state)
+    fb.goto(state, col, row + 5)
+    root_line(state)
+    fb.flush_rect(state, col * cell_w, row * cell_h, STRIP_COLS * cell_w, ROWS_USED * cell_h)
+}

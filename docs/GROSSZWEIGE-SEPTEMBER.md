@@ -61,7 +61,7 @@ hat — **120 Dateien umgezogen**, alle als echte Umbenennung:
 kernel/sys.fi     -> kernel/sys/sys.fi        kernel/mem.fi    -> kernel/mm/mem.fi
 kernel/kstate.fi  -> kernel/lib/kstate.fi     kernel/proc.fi   -> kernel/sched/proc.fi
 kernel/wm.fi      -> kernel/ui/wm.fi          kernel/nvme.fi   -> kernel/drv/blk/nvme.fi
-kernel/ac97.fi    -> kernel/drv/snd/ac97.fi   kernel/e1000.fi  -> kernel/drv/net/e1000.fi
+kernel/ac97.fi    -> kernel/drv/snd/ac97/ac97.fi   kernel/e1000.fi  -> kernel/drv/net/e1000/e1000.fi
 ```
 
 Die Zweige kennen diese Ordnung nicht. Ein `git merge` meldet die

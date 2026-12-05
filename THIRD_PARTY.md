@@ -308,8 +308,7 @@ machine.
   in this repository; both come with QEMU / the `ovmf` package.
 * **Why it is not a dependency of the product:** real hardware brings its own
   firmware. These two are stand-ins for it during testing.
-* **Stage:** TEST. (The bootloader that IS shipped -- Limine -- belongs to
-  the OrientOS repository; see `orientos/THIRD_PARTY.md` section 2.)
+* **Stage:** TEST.
 
 ---
 

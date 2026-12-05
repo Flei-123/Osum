@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.io
+import libc.octets
+import gpu.intel.engregs
+import gpu.intel.micmd
+import gpu.intel.lrc
+import gpu.intel.engclass
+import gpu.intel.engine
+import gpu.intel.rcspool
+
+const PAGE: u64 = 0x1000
+const GGTT_BASE: u64 = 0x200000
+const RING_BYTES: u64 = 0x1000
+const BLOCK3_HEADER: u64 = 65
+const BLOCK3_REG: u64 = 66
+const BLOCK4_HEADER: u64 = 81
+const BLOCK4_FIRST_REG: u64 = 82
+const BLOCK4_LAST_REG: u64 = 168
+const IMAGE_END: u64 = 170
+const STAMP: u64 = 0xa5a5a5a5
+
+static mut page: [u32; 2048] = [0; 2048]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn state() -> u64 {
+    return (((&page[0]) as u64) + PAGE - 1) & (~(PAGE - 1))
+}
+
+fn dw(i: u64) -> u64 {
+    return octets.ld32(state(), i * 4)
+}
+
+fn test_image() {
+    let st: u64 = state()
+    octets.st32(st, (IMAGE_END + 1) * 4, STAMP)
+    chk("rcs image builds", lrc.init_rcs(st, engregs.RCS_BASE, GGTT_BASE, RING_BYTES))
+    chk("rcs image is 171 dwords", lrc.RCS_IMAGE_DWORDS == 171)
+    chk("rcs block 1 header LRI(14) posted", dw(1) == micmd.lri_header(14, true))
+    chk("rcs block 1 first reg is CTX_CONTROL 0x2244", dw(2) == 0x2244)
+    chk("rcs block 3 header LRI(1) not posted", dw(BLOCK3_HEADER) == micmd.lri_header(1, false))
+    chk("rcs block 3 reg is R_PWR_CLK_STATE 0x20c8", dw(BLOCK3_REG) == 0x20c8)
+    chk("rcs block 3 value 0 keeps default slice config", dw(BLOCK3_REG + 1) == 0)
+    chk("rcs block 4 header LRI(44) posted", dw(BLOCK4_HEADER) == micmd.lri_header(44, true))
+    chk("rcs block 4 starts at 0x2028", dw(BLOCK4_FIRST_REG) == 0x2028)
+    chk("rcs block 4 ends at 0x2068", dw(BLOCK4_LAST_REG) == 0x2068)
+    chk("rcs image closed by MI_BATCH_BUFFER_END", dw(IMAGE_END) == micmd.MI_BATCH_BUFFER_END)
+    chk("rcs image writes nothing past the end", dw(IMAGE_END + 1) == STAMP)
+    chk("rcs ring start", dw(lrc.CTX_RING_START) == GGTT_BASE)
+    chk("rcs context control", dw(lrc.CTX_CONTROL) == lrc.context_control())
+    chk("rcs refuses unaligned ring", !lrc.init_rcs(st, engregs.RCS_BASE, GGTT_BASE + 8, RING_BYTES))
+    chk("dispatch picks the rcs image", lrc.init_image(lrc.IMAGE_RCS, st, engregs.RCS_BASE, GGTT_BASE, RING_BYTES) && dw(BLOCK3_REG) == 0x20c8)
+    chk("dispatch picks the xcs image", lrc.init_image(lrc.IMAGE_XCS, st, engregs.BCS_BASE, GGTT_BASE, RING_BYTES) && dw(BLOCK3_REG) != 0x220c8)
+}
+
+fn test_classes() {
+    let r: engclass.EngineClass = engclass.rcs()
+    let b: engclass.EngineClass = engclass.bcs()
+    chk("rcs class base 0x2000", r.base == 0x2000)
+    chk("rcs class render forcewake 0xa278/0xd84", r.fw_req == 0xa278 && r.fw_ack == 0xd84)
+    chk("rcs class reset domain render", r.reset_domain == engregs.GRDOM_RENDER)
+    chk("rcs class 22-page context", r.ctx_bytes == 22 * PAGE && r.image == lrc.IMAGE_RCS)
+    chk("bcs class blitter forcewake 0xa188", b.fw_req == 0xa188 && b.fw_ack == 0x130044)
+    chk("bcs class 2-page context", b.ctx_bytes == 2 * PAGE && b.image == lrc.IMAGE_XCS)
+}
+
+fn test_pool() {
+    let l: engine.Layout = rcspool.layout(0x10000000, GGTT_BASE)
+    chk("pool layout carries the render class", l.base == engregs.RCS_BASE && l.fw_req == engregs.FORCEWAKE_RENDER)
+    chk("pool bytes match pages", rcspool.POOL_BYTES == rcspool.POOL_PAGES * PAGE)
+    chk("pool context fits at the end", rcspool.CTX_AT + lrc.RCS_CTX_BYTES == rcspool.POOL_BYTES)
+    chk("pool ring and status page below the context", rcspool.RING_AT + rcspool.RING_BYTES <= rcspool.HWS_AT && rcspool.HWS_AT + PAGE <= rcspool.CTX_AT)
+    chk("pool scratch clear of the fence seqno", rcspool.SCRATCH_OFFSET != engine.SEQNO_OFFSET && rcspool.SCRATCH_OFFSET < PAGE)
+    chk("pool scratch ggtt", rcspool.scratch_ggtt(GGTT_BASE) == GGTT_BASE + rcspool.HWS_AT + rcspool.SCRATCH_OFFSET)
+}
+
+fn main() -> i32 {
+    test_image()
+    test_classes()
+    test_pool()
+    return 0
+}

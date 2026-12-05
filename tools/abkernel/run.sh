@@ -6,7 +6,7 @@
 #   bash tools/abkernel/run.sh
 #
 # SECTIONS
-#   1. normal boot (default_entry 1): slot 1, no counter file written
+#   1. normal boot (default 1): slot 1, no counter file written
 #   2. healthy trial: confirmed after every boot -> slot 2 each time
 #   3. trial kernel hangs: two tries on slot 2, third boot slot 1, fallback sticks
 #   4. trial kernel resets (triple fault): same
@@ -30,18 +30,16 @@ BOOT_SECS=${BOOT_SECS:-40}
 make_conf() {
     local file=$1 default=$2
     {
-        echo "timeout: 0"
-        echo "default_entry: $default"
+        echo "timeout 0"
+        echo "default $default"
         echo
-        echo "/Slot A"
-        echo "    protocol: multiboot1"
-        echo "    path: boot():/osum-a.mb"
-        echo "    cmdline: osum"
+        echo "entry Slot A"
+        echo "kernel /osum-a.mb"
+        echo "cmdline osum"
         echo
-        echo "/Slot B"
-        echo "    protocol: multiboot1"
-        echo "    path: boot():/osum-b.mb"
-        echo "    cmdline: osum"
+        echo "entry Slot B"
+        echo "kernel /osum-b.mb"
+        echo "cmdline osum"
     } > "$file"
 }
 
@@ -58,8 +56,8 @@ make_disk() {
     bash tools/abkernel/stub.sh "$OUT/b.mb" "STUB-SLOT-B-$bmode" "$bmode"
     mcopy -i "$esp" "$OUT/a.mb" ::osum-a.mb
     mcopy -i "$esp" "$OUT/b.mb" ::osum-b.mb
-    make_conf "$OUT/limine.conf" "$default"
-    mcopy -i "$esp" "$OUT/limine.conf" ::limine.conf
+    make_conf "$OUT/osboot.cfg" "$default"
+    mcopy -i "$esp" "$OUT/osboot.cfg" ::osboot.cfg
 }
 
 power_cycle() {
@@ -109,7 +107,7 @@ bash tools/bootloader/build.sh "$OUT/old.efi" "$OUT/nocount" > "$OUT/build-old.t
 if [ -f "$OUT/old.efi" ] && ! cmp -s "$OUT/old.efi" "$OUT/new.efi"; then ok "osboot without the counter call built"; else bad "osboot without the counter call"; fi
 
 echo
-echo "== 1. normal boot, default_entry 1 =="
+echo "== 1. normal boot, default 1 =="
 D="$OUT/d1.img"
 make_disk "$D" "$OUT/new.efi" hang 1
 eq "boots slot A" "$(cycles "$D" n 1)" "A"

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import ulib
+import devnameio
+import editionio
+import settings.setbase
+import settings.setcore
+import fuiapp.host.hwindow
+
+const K_EA: u64 = 7
+
+static mut ch_items: [u64; 200] = [0 as u64; 200]
+
+static mut ch_buf: [u8; 4400] = [0 as u8; 4400]
+
+static mut it_buf: [u8; 480] = [0 as u8; 480]
+
+static mut en_key: [u64; 29] = [0 as u64; 29]
+
+static mut en_buf: [u64; 29] = [0 as u64; 29]
+
+static mut en_max: [u64; 29] = [0 as u64; 29]
+
+static mut en_n: u64 = 0
+
+fn is_choice(k: u64) -> bool {
+    return k == setbase.K_HSC || k == setbase.K_VSEL || k == setbase.K_TRN || k == setbase.K_CM || k == setbase.K_CSH || k == setbase.K_ZS1 || k == setbase.K_ZS2 || k == setbase.K_ZS3 || k == setbase.K_BS1 || k == setbase.K_BS2 || k == setbase.K_CE || k == setbase.K_CAL || k == setbase.K_CK || k == setbase.K_CD || k == setbase.K_CHM || k == setbase.K_SRON || k == setbase.K_SRAU || k == setbase.K_CH || k == setbase.K_CC || k == setbase.K_CG || k == setbase.K_CQ || k == setbase.K_CZ || k == setbase.K_CZC || k == setbase.K_CN || k == setbase.K_CSP || k == setbase.K_CV || k == setbase.K_CF || k == setbase.K_CL || k == setbase.K_CK2 || k == setbase.K_CKANB
+        || k == setbase.K_PW_LB || k == setbase.K_PW_LA || k == setbase.K_PW_PB || k == setbase.K_PW_PA
+        || (k >= setbase.K_DSP_RES && k <= setbase.K_DSP_PROFILE) || k == setbase.K_UP_CHAN || k == setbase.K_TEXT_SMOOTH || k == setbase.K_TEXT_FONT || k == setbase.K_TEXT_MONO
+}
+
+fn is_slider(k: u64) -> bool {
+    return k == setbase.K_SL_RAD || k == setbase.K_SL_TBA || k == setbase.K_SL_WA || k == setbase.K_SL_BLUR
+        || k == setbase.K_HUE || k == setbase.K_SATU || k == setbase.K_VALU
+        || k == setbase.K_MS_SPD || k == setbase.K_MS_ACC || k == setbase.K_SND_VOL || k == setbase.K_TP_SPD
+        || k == setbase.K_PW_SB || k == setbase.K_PW_SA || k == setbase.K_PW_YB || k == setbase.K_PW_YA
+        || k == setbase.K_DSP_BR
+        || (k >= setbase.K_MIX_SLIDER0 && k < setbase.K_MIX_SLIDER0 + 8)
+}
+
+fn chtext(k: u64, items: u64) -> u64 {
+    ch_items[(k) as usize] = items
+    let slot: u64 = ((&ch_buf[0 as usize]) as u64) + (k % 110) * 40
+    var p: u64 = items
+    var i: u64 = 0
+    while i < setbase.kval[(k) as usize] {
+        while __mmio_read8(p as *mut u8) != 10 as u8
+            && __mmio_read8(p as *mut u8) != 0 as u8 {
+            p = p + 1
+        }
+        if __mmio_read8(p as *mut u8) == 10 as u8 {
+            p = p + 1
+        }
+        i = i + 1
+    }
+    var n: u64 = 0
+    while n < 38 {
+        let c: u8 = __mmio_read8((p + n) as *mut u8)
+        if c == 10 as u8 || c == 0 as u8 {
+            break
+        }
+        __mmio_write8((slot + n) as *mut u8, c)
+        n = n + 1
+    }
+    __mmio_write8((slot + n) as *mut u8, 0 as u8)
+    return slot
+}
+
+fn items_nul(items: u64) -> u64 {
+    var n: u64 = 1
+    var q: u64 = 0
+    while q < 470 {
+        let c: u8 = __mmio_read8((items + q) as *mut u8)
+        if c == 0 as u8 {
+            break
+        }
+        if c == 10 as u8 {
+            it_buf[(q) as usize] = 0 as u8
+            n = n + 1
+        } else {
+            it_buf[(q) as usize] = c
+        }
+        q = q + 1
+    }
+    it_buf[(q) as usize] = 0 as u8
+    it_buf[((q + 1)) as usize] = 0 as u8
+    return n
+}
+
+fn ch_open(k: u64) {
+    let i: usize = fuiscene.node_of_key(k)
+    if i == fuiscene.NONE {
+        return
+    }
+    let n: u64 = items_nul(ch_items[(k) as usize])
+    var pw: u64 = fuiscene.node_w(i)
+    if pw < 160 {
+        pw = 160
+    }
+    let mx: u64 = fuiscene.node_x(i)
+    let my: u64 = fuiscene.node_y(i) + fuiscene.node_h(i) + 2
+    fuiscene.menu_open(mx, my, pw, (&it_buf[0 as usize]) as u64, n)
+    setbase.ch_pend = k
+    setcore.menu_say(k, hwindow.win_cx(setbase.w) + mx, hwindow.win_cy(setbase.w) + my, n)
+}
+
+fn colw_set(key: u64, arr: u64, n: u64) {
+    fuiscene.table_proportional(key, true)
+    var c: u64 = 0
+    while c < n {
+        fuiscene.table_colw(key, c, __mmio_read64((arr + c * 8) as *mut u64))
+        c = c + 1
+    }
+}
+
+fn slv_init(k: u64, lo: u64, hi: u64, v: u64) -> i64 {
+    var x: u64 = v
+    if x < lo {
+        x = lo
+    }
+    if x > hi {
+        x = hi
+    }
+    return (((x - lo) * 1000) / (hi - lo)) as i64
+}
+
+fn slv(k: u64, lo: u64, hi: u64) -> u64 {
+    let v: u64 = fuiscene.value_of(k) as u64
+    return lo + (v * (hi - lo) + 500) / 1000
+}
+
+fn sl_set(k: u64, lo: u64, hi: u64, v: u64) {
+    fuiscene.set_value(k, slv_init(k, lo, hi, v))
+}
+
+fn en_add(key: u64, buf: u64, max: u64) {
+    if en_n < 29 {
+        en_key[(en_n) as usize] = key
+        en_buf[(en_n) as usize] = buf
+        en_max[(en_n) as usize] = max
+        en_n = en_n + 1
+    }
+}
+
+fn entries_init() {
+    en_add(setbase.K_SRCH, (&setbase.e_srch[0 as usize]) as u64, 44)
+    en_add(K_EA, (&setbase.e_akzent[0 as usize]) as u64, 12)
+    en_add(setbase.K_EB, (&setbase.e_image[0 as usize]) as u64, 90)
+    en_add(setbase.K_WP_PATH, (&setbase.e_wall[0 as usize]) as u64, 90)
+    en_add(setbase.K_ET, (&setbase.e_tbs[0 as usize]) as u64, 8)
+    en_add(setbase.K_EVN, (&setbase.e_vid[0 as usize]) as u64, 24)
+    en_add(setbase.K_EVF, (&setbase.e_vfile[0 as usize]) as u64, 90)
+    en_add(setbase.K_SY_ENT, (&setbase.e_sval[0 as usize]) as u64, 64)
+    en_add(setbase.K_ECW, (&setbase.e_cw[0 as usize]) as u64, 8)
+    en_add(setbase.K_ECH, (&setbase.e_ch[0 as usize]) as u64, 8)
+    en_add(setbase.K_ECT, (&setbase.e_ct[0 as usize]) as u64, 4)
+    en_add(setbase.K_EN1, (&setbase.e_ip[0 as usize]) as u64, 20)
+    en_add(setbase.K_EN2, (&setbase.e_maske[0 as usize]) as u64, 20)
+    en_add(setbase.K_EN3, (&setbase.e_gw[0 as usize]) as u64, 20)
+    en_add(setbase.K_EN4, (&setbase.e_dns[0 as usize]) as u64, 20)
+    en_add(setbase.K_EP1, (&setbase.e_pw1[0 as usize]) as u64, 60)
+    en_add(setbase.K_WPW, (&setbase.e_wpw[0 as usize]) as u64, 64)
+    en_add(setbase.K_IN_DEVNAME, (&setbase.e_devname[0 as usize]) as u64, 32)
+    let _dn: u64 = ulib.strcpy((&setbase.e_devname[0 as usize]) as u64, devnameio.read_name())
+    en_add(setbase.K_IN_EDITION, (&setbase.e_edition[0 as usize]) as u64, 24)
+    let _ed: u64 = ulib.strcpy((&setbase.e_edition[0 as usize]) as u64, editionio.active())
+    en_add(setbase.K_EP2, (&setbase.e_pw2[0 as usize]) as u64, 60)
+    en_add(setbase.K_EPIN, (&setbase.e_pin[0 as usize]) as u64, 14)
+    en_add(setbase.K_EPINO, (&setbase.e_pinold[0 as usize]) as u64, 14)
+    en_add(setbase.K_EKZIEL, (&setbase.e_kziel[0 as usize]) as u64, 90)
+    en_add(setbase.K_EKNAME, (&setbase.e_kname[0 as usize]) as u64, 60)
+    en_add(setbase.K_EKKEN, (&setbase.e_kken[0 as usize]) as u64, 60)
+    en_add(setbase.K_EKCODE, (&setbase.e_kcode[0 as usize]) as u64, 20)
+    en_add(setbase.K_EKGEH, (&setbase.e_kgeh[0 as usize]) as u64, 60)
+    en_add(setbase.K_EKBER, (&setbase.e_kber[0 as usize]) as u64, 60)
+
+    var i: u64 = 0
+    while i < en_n {
+        fuiscene.entry_set(en_key[(i) as usize], en_buf[(i) as usize])
+        i = i + 1
+    }
+}
+
+fn pull_entries() {
+    var i: u64 = 0
+    while i < en_n {
+        let t: u64 = fuiscene.entry_text(en_key[(i) as usize])
+        if t != 0 {
+            let n: u64 = ulib.strncpy(en_buf[(i) as usize], t, en_max[(i) as usize])
+            __mmio_write8((en_buf[(i) as usize] + n) as *mut u8, 0 as u8)
+        }
+        i = i + 1
+    }
+}
+
+fn push_entries() {
+    var i: u64 = 0
+    while i < en_n {
+        let t: u64 = fuiscene.entry_text(en_key[(i) as usize])
+        if t == 0 || !ulib.streq(t, en_buf[(i) as usize]) {
+            fuiscene.entry_set(en_key[(i) as usize], en_buf[(i) as usize])
+        }
+        i = i + 1
+    }
+}

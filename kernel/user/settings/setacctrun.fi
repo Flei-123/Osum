@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.text
+
+static mut k_aus: [u8; 4096] = [0 as u8; 4096]
+
+static mut k_ausn: u64 = 0
+
+const SYS_PIPE: u64 = 22
+
+fn opt_word(target: u64, max: u64, vorsatz: u64, value: u64) -> bool {
+    if *((value) as *mut u8) == 0 as u8 {
+        return false
+    }
+    var i: u64 = 0
+    while *((vorsatz + i) as *mut u8) != 0 as u8 && i + 1 < max {
+        *((target + i) as *mut u8) = *((vorsatz + i) as *mut u8)
+        i = i + 1
+    }
+    var j: u64 = 0
+    while *((value + j) as *mut u8) != 0 as u8 && i + 1 < max {
+        *((target + i) as *mut u8) = *((value + j) as *mut u8)
+        i = i + 1
+        j = j + 1
+    }
+    *((target + i) as *mut u8) = 0 as u8
+    return true
+}
+
+fn account_run(argv: u64, argc: u64, secret: u64) -> u64 {
+    var t_bin: [u8; 11] = "/bin/konto\0"
+    return prog_run((&t_bin[0 as usize]) as u64, argv, argc, secret)
+}
+
+fn bin_missing(path: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, path, 0, 0)
+    if ulib.bad(fd) {
+        return true
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return false
+}
+
+fn prog_run(bin: u64, argv: u64, argc: u64, secret: u64) -> u64 {
+    if bin_missing(bin) {
+        k_ausn = 0
+        k_aus[(0) as usize] = 0 as u8
+        return 255
+    }
+    var t_tmp: [u8; 5] = "/tmp\0"
+    var t_aus: [u8; 16] = "/tmp/konto.aus\0\0"
+    var nlz: [u8; 2] = "\n\0"
+    k_ausn = 0
+    k_aus[(0) as usize] = 0 as u8
+    let _md: u64 = ulib.sys(ulib.SYS_MKDIR, (&t_tmp[0 as usize]) as u64,
+        448, 0)
+    let s0: u64 = ulib.sys(ulib.SYS_DUP, 0, 0, 0)
+    let s1: u64 = ulib.sys(ulib.SYS_DUP, 1, 0, 0)
+    var fds: [u32; 2] = [0 as u32; 2]
+    var haben_rohr: bool = false
+    if secret != 0 {
+        if !ulib.bad(ulib.sys(SYS_PIPE, (&fds[0 as usize]) as u64, 0, 0)) {
+            haben_rohr = true
+            let wfd: u64 = fds[(1) as usize] as u64
+            let n: u64 = text.length(secret)
+            if n > 0 {
+                let _w1: u64 = ulib.sys(ulib.SYS_WRITE, wfd, secret, n)
+            }
+            let _w2: u64 = ulib.sys(ulib.SYS_WRITE, wfd,
+                (&nlz[0 as usize]) as u64, 1)
+            ulib.sys(ulib.SYS_CLOSE, wfd, 0, 0)
+            ulib.sys(ulib.SYS_DUP2, fds[(0) as usize] as u64, 0, 0)
+        }
+    }
+    let afd: u64 = ulib.sys(ulib.SYS_OPEN, (&t_aus[0 as usize]) as u64,
+        ulib.O_MAKE, 384)
+    if !ulib.bad(afd) {
+        ulib.sys(ulib.SYS_DUP2, afd, 1, 0)
+        ulib.sys(ulib.SYS_CLOSE, afd, 0, 0)
+    }
+    let pid: u64 = ulib.sys(ulib.SYS_EXEC, bin,
+        argv, argc)
+    if !ulib.bad(s0) {
+        ulib.sys(ulib.SYS_DUP2, s0, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, s0, 0, 0)
+    }
+    if !ulib.bad(s1) {
+        ulib.sys(ulib.SYS_DUP2, s1, 1, 0)
+        ulib.sys(ulib.SYS_CLOSE, s1, 0, 0)
+    }
+    if haben_rohr {
+        ulib.sys(ulib.SYS_CLOSE, fds[(0) as usize] as u64, 0, 0)
+    }
+    if ulib.bad(pid) {
+        return 255
+    }
+    let code: u64 = ulib.wait_code(pid)
+    let rfd: u64 = ulib.sys(ulib.SYS_OPEN, (&t_aus[0 as usize]) as u64,
+        0, 0)
+    if !ulib.bad(rfd) {
+        let n: u64 = ulib.sys(ulib.SYS_READ, rfd,
+            (&k_aus[0 as usize]) as u64, 4095)
+        ulib.sys(ulib.SYS_CLOSE, rfd, 0, 0)
+        if !ulib.bad(n) {
+            k_ausn = n
+            k_aus[(n) as usize] = 0 as u8
+        }
+    }
+    return code
+}
+
+fn account_field(name: u64, aus: u64, max: u64) -> bool {
+    var head: [u8; 8] = "konto: \0"
+    __mmio_write8((aus) as *mut u8, 0 as u8)
+    var i: u64 = 0
+    while i < k_ausn {
+        var e: u64 = i
+        while e < k_ausn && k_aus[(e) as usize] != 10 as u8 {
+            e = e + 1
+        }
+        var p: u64 = i
+        var fits: bool = true
+        var q: u64 = 0
+        while q < 7 {
+            if p + q >= e || k_aus[((p + q)) as usize]
+                != __mmio_read8(((&head[0 as usize]) as u64 + q) as *mut u8) {
+                fits = false
+                q = 7
+            } else {
+                q = q + 1
+            }
+        }
+        if fits {
+            p = p + 7
+            var m: u64 = 0
+            var same: bool = true
+            while __mmio_read8((name + m) as *mut u8) != 0 as u8 {
+                if p + m >= e || k_aus[((p + m)) as usize]
+                    != __mmio_read8((name + m) as *mut u8) {
+                    same = false
+                }
+                m = m + 1
+            }
+            if same && p + m + 3 <= e && k_aus[((p + m)) as usize] == 32 as u8
+                && k_aus[((p + m + 1)) as usize] == 61 as u8 {
+                var v: u64 = p + m + 3
+                var k: u64 = 0
+                while v < e && k + 1 < max {
+                    __mmio_write8((aus + k) as *mut u8,
+                        k_aus[(v) as usize])
+                    k = k + 1
+                    v = v + 1
+                }
+                __mmio_write8((aus + k) as *mut u8, 0 as u8)
+                return true
+            }
+        }
+        i = e + 1
+    }
+    return false
+}
+
+fn account_field_any(name: u64, old: u64, aus: u64, max: u64) -> bool {
+    if account_field(name, aus, max) {
+        return true
+    }
+    return account_field(old, aus, max)
+}

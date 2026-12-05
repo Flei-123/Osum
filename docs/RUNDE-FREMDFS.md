@@ -50,8 +50,8 @@ Abschnitt 6.
 | `tools/fremdfs/run.sh` | ~550 | die Abnahme: 110 Zusagen |
 | `tools/fremdfs/tempo.sh` | ~130 | die Zeitmessung gegen OFS |
 | `tools/fremdfs/einzeln.sh` | ~85 | ein einzelner Lauf zum Nachsehen |
-| `kernel/ext4-aus.fi` | ~115 | die Leerfassung für `--ohne-ext4` |
-| `kernel/ntfs-aus.fi` | ~110 | die Leerfassung für `--ohne-ntfs` |
+| `kernel/ext4-off.fi` | ~115 | die Leerfassung für `--ohne-ext4` |
+| `kernel/ntfs-off.fi` | ~110 | die Leerfassung für `--ohne-ntfs` |
 | `tools/fremdfs/image-explorer.sh` | ~120 | die Bilder vom Dateimanager |
 
 Angebunden wie FAT32: `kernel/vfsops.fi` (`FS_EXT4`, `FS_NTFS`),
@@ -309,7 +309,7 @@ Kein Schalter zur Laufzeit, kein `#ifdef`, kein ladbares Modul,
 sondern der Griff, den dieser Baum für so etwas schon hat: eine
 **Leerfassung** tritt an die Stelle des Treibers, und danach steht im
 Baum, aus dem der Übersetzer liest, keine Zeile des Dateisystems mehr.
-Genau so arbeiten `wg-aus.fi` (Tunnel), `gfx-aus.fi` (die GUI-lose
+Genau so arbeiten `wg-off.fi` (Tunnel), `gfx-off.fi` (die GUI-lose
 Fassung) und `ps2m-aus.fi` (Zeigegerät).
 
 ```sh
@@ -335,7 +335,7 @@ nicht. Sie nimmt den Treiber **vollständig** heraus, statt ihn zur
 Laufzeit schlafen zu legen, und das ist genau das, was die Vorgabe
 verlangt („aus dem Abbild nehmen").
 
-`kernel/ext4-aus.fi` und `kernel/ntfs-aus.fi` exportieren **dieselben**
+`kernel/ext4-off.fi` und `kernel/ntfs-off.fi` exportieren **dieselben**
 Namen und dieselbe `ops`-Tafel mit leeren Rümpfen; `mask` ist **0**, und
 `mount_probe` gibt **0** zurück. `vfs.mount_at` nimmt die Einhängung
 daraufhin zurück, und `mount` antwortet **-ENODEV** — „Dateisystem nicht

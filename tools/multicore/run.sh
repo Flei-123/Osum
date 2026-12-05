@@ -2,7 +2,7 @@
 #
 #   bash tools/multicore/run.sh
 #
-#     VEK 6 #UD RIP 0x80   KERN 2   ART 1
+#     VEC 6 #UD RIP 0x80   CPU 2   ART 1
 #
 # ======================================================================
 # WAS GEMESSEN WIRD

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/svclog/bootserie.sh -- BOOT SERIES OF THE PERSONAL STICK IMAGE, DEFAULT ENTRY (Limine menu timeout, nobody presses a key).
+# tools/svclog/bootserie.sh -- BOOT SERIES OF THE PERSONAL STICK IMAGE, DEFAULT ENTRY (osboot menu timeout, nobody presses a key).
 #
 #   /root/jarvis/bin/heavy bash tools/svclog/bootserie.sh [runs=10]
 #

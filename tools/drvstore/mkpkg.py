@@ -15,6 +15,7 @@ SEED_PATH = os.path.join(MODDIR, "verify.seed")
 PUB_PATH = os.path.join(MODDIR, "verify.pub")
 MAX_INF = 1536
 MAX_MATCH = 8
+MAX_FW = 4
 KEYS = ("name", "version", "abi", "rank", "module", "rights", "fw", "slot", "tier", "requires", "match")
 TIERS = ("native", "compat")
 RIGHTS = ("pci-cfg", "mmio", "irq", "dma", "fw", "usb", "acpi", "mouse-slot")
@@ -33,6 +34,7 @@ def lint(text):
     errors = []
     seen = {}
     matches = 0
+    fw_count = 0
     if len(text.encode()) > MAX_INF:
         errors.append("manifest larger than %d bytes" % MAX_INF)
     for no, line in enumerate(text.split("\n"), 1):
@@ -50,7 +52,11 @@ def lint(text):
             if not any(r.match(value) for r in MATCH_RES):
                 errors.append("line %d: bad match %s" % (no, value))
             continue
-        if key in seen:
+        if key == "fw":
+            fw_count += 1
+            if fw_count > MAX_FW:
+                errors.append("line %d: more than %d fw lines" % (no, MAX_FW))
+        elif key in seen:
             errors.append("line %d: duplicate key %s" % (no, key))
         seen[key] = value
         if key == "name" and not NAME_RE.match(value):
@@ -95,8 +101,8 @@ def build(args):
     ]
     if args.rights:
         lines.append("rights=%s" % args.rights)
-    if args.fw:
-        lines.append("fw=%s" % args.fw)
+    for fw in args.fw:
+        lines.append("fw=%s" % fw)
     if args.slot:
         lines.append("slot=%s" % args.slot)
     if args.tier:
@@ -177,7 +183,7 @@ def main():
     b.add_argument("--rank", type=int, default=10)
     b.add_argument("--module", required=True)
     b.add_argument("--rights", default="")
-    b.add_argument("--fw", default="")
+    b.add_argument("--fw", action="append", default=[])
     b.add_argument("--slot", default="")
     b.add_argument("--tier", default="")
     b.add_argument("--requires", default="")

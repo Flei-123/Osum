@@ -152,3 +152,9 @@ Sources: Linux 6.12.101 (`include/drm/intel/i915_pciids.h`, `display/intel_dp_au
 - If the readback still fails with the PPGTT in place, `gpu_fault`/`gpu_tlb`/`bcs_acthd` (already printed on total failure) tell fault versus cache.
 - `kernel/drv/gpu/intel/igstat.fi`: software ring-busy accounting around `fill_rect`/`copy_rect` (TSC cycles). `/proc/gpu` reports `kind 3`, `name intel` as soon as the Intel driver is bound (`probe.result() == R_OK`), and `util_pm` (per mille over the window since the last read, `util_src 3`) only while the blitter is ready, else `-1`.
 - 29.11. HP trial of feed 7266 (`1d1ba23`, words `intelgpu intelgpuflip intelgpublit` on the update entry) died three times at boot in `usbbind.hub_waiting` (`hub_wait` had 4 slots, `MAX_DEV` is 6): not a GPU fault, osboot fell back to slot 1 as designed. Fixed in the same change.
+
+## 12. Vblank frame counter (02.12.2026)
+
+- `kernel/drv/gpu/intel/igvblank.fi` (stage before `igflip.stage`, only with `intelgpuflip`): reads `PIPE_FRMCOUNT_A` (0x70040, read-only), waits four frames with `vblank.wait_frames` and derives the refresh period from the TSC. `/proc/intelgpu`: `vbl_status` (2 = ok, 1 = counter stuck, 0 = not sampled), `vbl_start`, `vbl_frames`, `vbl_period_us` (about 16667 at 60 Hz).
+- `lib/gpu/intel/vblank.fi`: `elapsed_frames` (wrap-safe) shared by `wait_frames` and the driver; oracle checks plain, wrapped and empty spans.
+- Not done: vblank IRQ (IMR/IER/IIR/master enable) is still model-only, no interrupt handler is registered. Needs the HP to confirm the pipe A counter ticks before the IRQ path is worth wiring.

@@ -49,6 +49,7 @@ static mut gc_fui: u64 = 0
 struct GlyphSource {
     glyph: fn(u64, u64, u64, u64, u64) -> u64,
     kern: fn(u64, u64, u64, u64) -> i64,
+    poll: fn() -> bool,
 }
 
 static mut gs_on: u64 = 0
@@ -59,16 +60,33 @@ fn gsrc() -> *mut GlyphSource {
     return (&gs_mem[0 as usize]) as u64 as *mut GlyphSource
 }
 
-fn glyph_source(g: fn(u64, u64, u64, u64, u64) -> u64,
-    k: fn(u64, u64, u64, u64) -> i64) {
-    *gsrc() = GlyphSource { glyph: g, kern: k }
+fn flush() {
     var i: u64 = 0
     while i < GC_SLOTS * GC_FIELDS {
         thtokens.gc[i as usize] = 0
         i = i + 1
     }
     gc_used = 0
+}
+
+fn glyph_source(g: fn(u64, u64, u64, u64, u64) -> u64,
+    k: fn(u64, u64, u64, u64) -> i64, p: fn() -> bool) {
+    *gsrc() = GlyphSource { glyph: g, kern: k, poll: p }
+    flush()
     gs_on = 1
+}
+
+const PROBE_EVERY: u64 = 1024
+static mut gc_probe: u64 = 0
+
+fn probe_source() {
+    gc_probe = gc_probe + 1
+    if gc_probe < PROBE_EVERY || gs_on == 0 {
+        return
+    }
+    gc_probe = 0
+    let p: fn() -> bool = (*gsrc()).poll
+    let _changed: bool = p()
 }
 
 fn source_glyph(f: u64, px_: u64, c: u64, buf: u64, n: u64) -> u64 {
@@ -97,6 +115,7 @@ fn ghash(k: u64) -> u64 {
 }
 
 fn gfind(f: u64, px_: u64, c: u64) -> u64 {
+    probe_source()
     let k: u64 = gkey(f, px_, c)
     var i: u64 = ghash(k)
     var n: u64 = 0

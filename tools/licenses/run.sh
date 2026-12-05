@@ -19,11 +19,11 @@ public_specs() {
         "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/serif.ttf=assets/osum-serif.ttf" "/lib/emoji.ttf=assets/osum-emoji.ttf" \
         "/lib/symbols.ttf=assets/osum-symbols.ttf" "/lib/icons.ttf=assets/osum-icons.ttf" \
         "/lib/ld-musl-x86_64.so.1=assets/musl/ld-musl-x86_64.so.1" "/etc/ssl/roots.pem=$WORK/out/roots.pem" \
-        "/usr/share/wayd/keymap-us.xkb=$WORK/out/keymap" "/boot/limine.efi=$WORK/out/limine.efi" "/boot/osum.mb=$WORK/out/osum.mb" \
+        "/usr/share/wayd/keymap-us.xkb=$WORK/out/keymap" "/boot/osum.mb=$WORK/out/osum.mb" \
         "/bin/certus=$WORK/out/certus" "/bin/desktop=$WORK/out/desktop" "--v3" "/lib/"
 }
 mkdir -p "$WORK/out"
-: > "$WORK/out/roots.pem"; : > "$WORK/out/keymap"; : > "$WORK/out/limine.efi"; : > "$WORK/out/osum.mb"; : > "$WORK/out/certus"; : > "$WORK/out/desktop"
+: > "$WORK/out/roots.pem"; : > "$WORK/out/keymap"; : > "$WORK/out/osum.mb"; : > "$WORK/out/certus"; : > "$WORK/out/desktop"
 DESC="registry lint"; check $NOTICES lint
 DESC="package manifests carry license="; check $NOTICES packages
 public_specs > "$WORK/public.in"
@@ -31,7 +31,7 @@ DESC="public image specs accepted"; check $NOTICES image public "$WORK/out/licen
 mkdir -p "$WORK/out/licenses"
 $NOTICES image public "$WORK/out/licenses" "$WORK/public.in" >/dev/null 2>&1
 N="$WORK/out/licenses/THIRD-PARTY-NOTICES"
-for id in "Inter subset" "musl libc" "Limine" "DejaVu" "Certus" "Osum kernel"; do
+for id in "Inter subset" "musl libc" "DejaVu" "Certus" "Osum kernel"; do
     DESC="notices name $id"; check grep -q "$id" "$N"
 done
 DESC="notices omit personal-only busybox"; refuse grep -q "BusyBox" "$N"

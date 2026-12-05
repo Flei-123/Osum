@@ -5,6 +5,7 @@ import gpu.intel.fwake
 import gpu.intel.ring
 import gpu.intel.lrc
 import gpu.intel.elsp
+import gpu.intel.engclass
 
 export {
     Engine, Layout, layout_new, engine_new, setup, enable_execlists, state_page, descriptor, seqno_seen,
@@ -32,6 +33,9 @@ const CTX_ID: u64 = 1
 struct Layout {
     base: u64,
     domain: u64,
+    fw_req: u64,
+    fw_ack: u64,
+    image: u64,
     ring_cpu: u64,
     ring_ggtt: u64,
     ring_bytes: u64,
@@ -52,9 +56,10 @@ struct Engine {
     resets: u64
 }
 
-fn layout_new(base: u64, domain: u64, ring_cpu: u64, ring_ggtt: u64, ring_bytes: u64, ctx_cpu: u64, ctx_ggtt: u64, hws_cpu: u64, hws_ggtt: u64) -> Layout {
+fn layout_new(cls: engclass.EngineClass, ring_cpu: u64, ring_ggtt: u64, ring_bytes: u64, ctx_cpu: u64, ctx_ggtt: u64, hws_cpu: u64, hws_ggtt: u64) -> Layout {
     var l: Layout = Layout {
-        base: base, domain: domain, ring_cpu: ring_cpu, ring_ggtt: ring_ggtt, ring_bytes: ring_bytes,
+        base: cls.base, domain: cls.reset_domain, fw_req: cls.fw_req, fw_ack: cls.fw_ack, image: cls.image,
+        ring_cpu: ring_cpu, ring_ggtt: ring_ggtt, ring_bytes: ring_bytes,
         ctx_cpu: ctx_cpu, ctx_ggtt: ctx_ggtt, hws_cpu: hws_cpu, hws_ggtt: hws_ggtt
     }
     return l
@@ -104,17 +109,17 @@ fn setup(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, e: *mu
     if !aligned(&(*e).lay) {
         return S_ARG
     }
-    if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {
+    if fwake.get(rd, wr, us, (*e).lay.fw_req, (*e).lay.fw_ack) != fwake.W_OK {
         return S_NO_WAKE
     }
     octets.st32((*e).lay.hws_cpu, SEQNO_OFFSET, 0)
-    lrc.init_xcs(state_page(e), (*e).lay.base, (*e).lay.ring_ggtt, (*e).lay.ring_bytes)
+    lrc.init_image((*e).lay.image, state_page(e), (*e).lay.base, (*e).lay.ring_ggtt, (*e).lay.ring_bytes)
     var r: u64 = S_OK
     if enable_execlists(rd, wr, e) {
         (*e).status = E_READY
     } else {
         r = S_MODE
     }
-    fwake.put(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)
+    fwake.put(rd, wr, us, (*e).lay.fw_req, (*e).lay.fw_ack)
     return r
 }

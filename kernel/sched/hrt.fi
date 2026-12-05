@@ -1,11 +1,13 @@
 import lib.kstate
+import lib.modes.words_idle
 import sched.time
 import arch.cpu
 import arch.x86_64.apic
 
 export {
-    FINE_MAX_NS, deadline_after, set_wake, wake_of, expired, due, pending_any, clear_pending, arm_here, partial,
-    mark_full, rate_here, relax_here, fine_enabled, ticks_for, set_next, retune_here, idle_slow_here
+    FINE_MAX_NS, IDLE_SLOW_MULT, deadline_after, set_wake, wake_of, expired, due, pending_any, clear_pending, arm_here, partial,
+    mark_full, rate_here, relax_here, fine_enabled, ticks_for, set_next, retune_here, idle_slow_here, long_idle_here,
+    set_input_hot, cpu0_quiet_tick, clear_cpu0_quiet_tick
 }
 
 const FINE_MAX_NS: u64 = 60000000
@@ -24,6 +26,8 @@ static mut fast_cpu: [u64; 8] = [0 as u64; 8]
 static mut last_full: [u64; 8] = [0 as u64; 8]
 static mut slowed: [u64; 8] = [0 as u64; 8]
 static mut idle_streak: [u64; 8] = [0 as u64; 8]
+static mut input_hot: u64 = 0
+static mut cpu0_was_slow: u64 = 0
 
 fn fine_enabled(state: u64) -> bool {
     return time.khz(state) != 0 && !kstate.mode_on(state, kstate.M_NOHRT)
@@ -57,8 +61,7 @@ fn set_next(ns: u64) {
     next_ns = ns
 }
 
-fn period_ns(state: u64) -> u64 {
-    let cap: u64 = time.TICK_NS / FAST_DIVIDER
+fn period_for_cap(state: u64, cap: u64) -> u64 {
     let target: u64 = next_ns
     if target == 0 {
         return cap
@@ -71,6 +74,33 @@ fn period_ns(state: u64) -> u64 {
         return cap
     }
     return target - now
+}
+
+fn period_ns(state: u64) -> u64 {
+    var cap: u64 = time.TICK_NS
+    // Keep the 1 ms cap only for hrtfast or CPU 0 while desktop input is hot.
+    if kstate.mode_on(state, words_idle.M_HRTFAST) || (cpu.here(state) == 0 && input_hot != 0) {
+        cap = time.TICK_NS / FAST_DIVIDER
+    }
+    return period_for_cap(state, cap)
+}
+
+fn set_input_hot(state: u64, hot: bool) {
+    if hot {
+        if input_hot == 0 {
+            input_hot = 1
+            if cpu.here(state) == 0 && fast_cpu[0] != 0 {
+                apic.timer_ns_sooner(state, period_ns(state), time.TICK_NS)
+            }
+        }
+        return
+    }
+    if input_hot != 0 {
+        input_hot = 0
+        if cpu.here(state) == 0 && fast_cpu[0] != 0 {
+            apic.timer_ns(state, period_ns(state), time.TICK_NS)
+        }
+    }
 }
 
 fn wake_of(i: u64) -> u64 {
@@ -131,22 +161,51 @@ fn relax_here(state: u64) {
         return
     }
     fast_cpu[me as usize] = 0
+    slowed[me as usize] = 0
     apic.timer_rate(state, 1)
 }
 
 fn rate_here(state: u64, mult: u64) {
     let me: u64 = cpu.here(state)
     if me < MAX_CPUS && fast_cpu[me as usize] != 0 {
+        if mult > 1 && !kstate.mode_on(state, words_idle.M_HRTFAST) {
+            if !pending_any() {
+                fast_cpu[me as usize] = 0
+                slowed[me as usize] = 1
+                if me == 0 {
+                    cpu0_was_slow = 1
+                }
+                apic.timer_rate(state, mult)
+                return
+            }
+            let p: u64 = period_for_cap(state, time.TICK_NS * mult)
+            if p > time.TICK_NS {
+                slowed[me as usize] = 1
+                if me == 0 {
+                    cpu0_was_slow = 1
+                }
+            } else {
+                slowed[me as usize] = 0
+            }
+            apic.timer_ns(state, p, time.TICK_NS)
+            return
+        }
+        slowed[me as usize] = 0
         apic.timer_ns(state, period_ns(state), time.TICK_NS)
         return
     }
     if me < MAX_CPUS {
+        if mult > 1 && kstate.mode_on(state, words_idle.M_HRTFAST) {
+            return
+        }
         if mult == 1 && slowed[me as usize] == 0 {
             return
         }
         slowed[me as usize] = 1
         if mult == 1 {
             slowed[me as usize] = 0
+        } else if me == 0 {
+            cpu0_was_slow = 1
         }
     }
     apic.timer_rate(state, mult)
@@ -165,6 +224,19 @@ fn idle_slow_here(state: u64, worked: bool) {
     if idle_streak[me as usize] >= IDLE_SLOW_AFTER {
         rate_here(state, IDLE_SLOW_MULT)
     }
+}
+
+fn long_idle_here(state: u64) -> bool {
+    let me: u64 = cpu.here(state)
+    return me < MAX_CPUS && slowed[me as usize] != 0
+}
+
+fn cpu0_quiet_tick() -> bool {
+    return slowed[0] != 0 || cpu0_was_slow != 0
+}
+
+fn clear_cpu0_quiet_tick() {
+    cpu0_was_slow = 0
 }
 
 fn mark_full(state: u64) {

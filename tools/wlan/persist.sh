@@ -30,9 +30,9 @@ xchk() {
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 OFF=$((2048*512))
 cp "$B/${BRAND_FILE}-usb.img" "$W/stick.img"
-mcopy -i "$W/stick.img@@$OFF" ::limine.conf "$W/limine.conf" || { echo "FAIL: mcopy limine.conf"; exit 1; }
-sed 's/^timeout: .*/timeout: 1/' "$W/limine.conf" > "$W/l_norm.conf"
-mcopy -i "$W/stick.img@@$OFF" -o "$W/l_norm.conf" ::limine.conf
+mcopy -i "$W/stick.img@@$OFF" ::osboot.cfg "$W/stick.cfg" || { echo "FAIL: mcopy osboot.cfg"; exit 1; }
+sed 's/^timeout .*/timeout 1/' "$W/stick.cfg" > "$W/l_norm.conf"
+mcopy -i "$W/stick.img@@$OFF" -o "$W/l_norm.conf" ::osboot.cfg
 mon() { printf '%s\n' "$1" | timeout 5 socat - "unix-connect:$W/mon" >/dev/null 2>&1; }
 keys() { local k; for k in "$@"; do mon "sendkey $k"; sleep 0.4; done; }
 waitfor() { local i; for i in $(seq 1 "$2"); do grep -qa -- "$1" "$W/$3" 2>/dev/null && return 0; sleep 1; done; return 1; }
@@ -70,7 +70,7 @@ if command -v fsck.fat >/dev/null 2>&1; then
     fsck.fat -n "$W/part.img" > "$W/fsck.txt" 2>&1 && ok "fsck.fat: the FAT partition is consistent after the write" || { bad "fsck.fat complains"; head -5 "$W/fsck.txt"; }
 fi
 mdir -i "$W/stick.img@@$OFF" :: > "$W/dir.txt" 2>&1
-mtype -i "$W/stick.img@@$OFF" ::limine.conf >/dev/null 2>&1 && mtype -i "$W/stick.img@@$OFF" ::osum.mb >/dev/null 2>&1 && ok "kernel and limine.conf are still on the FAT partition" || bad "kernel or limine.conf missing after the write"
+mtype -i "$W/stick.img@@$OFF" ::osboot.cfg >/dev/null 2>&1 && mtype -i "$W/stick.img@@$OFF" ::osum.mb >/dev/null 2>&1 && ok "kernel and osboot.cfg are still on the FAT partition" || bad "kernel or limine.conf missing after the write"
 start_vm ser2
 waitfor 'glogin: ready' 240 ser2; sleep 8
 keys s t a r t k e n n w o r t ret

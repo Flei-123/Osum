@@ -153,26 +153,26 @@ fi
 weg tip-off
 
 if [[ $OHNE_TUNNEL == 1 ]]; then
-    ersetze wg-aus wg || exit 1
+    ersetze wg-off wg || exit 1
 fi
-weg wg-aus
+weg wg-off
 
 if [[ $OHNE_EXT4 == 1 ]]; then
-    ersetze ext4-aus ext4 || exit 1
-    ersetze ext4w-aus ext4w || exit 1
+    ersetze ext4-off ext4 || exit 1
+    ersetze ext4w-off ext4w || exit 1
 fi
-weg ext4-aus
-weg ext4w-aus
+weg ext4-off
+weg ext4w-off
 if [[ $OHNE_NTFS == 1 ]]; then
-    ersetze ntfs-aus ntfs || exit 1
+    ersetze ntfs-off ntfs || exit 1
 fi
-weg ntfs-aus
+weg ntfs-off
 
 if [[ $TESTBED == off ]]; then
-    ersetze bedwire-aus bedwire || exit 1
-    find "$TMP/kernel/drv/net/testbed" -type f -name '*.fi' ! -name bedwire.fi -delete
+    ersetze bedwire-off bedwire || exit 1
+    find "$TMP/kernel/drv/net/wlan/testbed" -type f -name '*.fi' ! -name bedwire.fi -delete
 fi
-weg bedwire-aus
+weg bedwire-off
 
 GFX_DATEIEN="wm wig font ttf tile wmplug vmode ansi ps2m kgui kgbase kgdisp kgsvc kgwm kgrun kgstage sysgui dispsave cursor vgpu vgarrange beam vmsvga pixelguard shot"
 if [[ $GUI == off ]]; then
@@ -189,18 +189,18 @@ if [[ $GUI == off ]]; then
     done
     GFXZIEL=$(find "$TMP/kernel" -name "gfx.fi" -type f | head -1)
     [[ -n $GFXZIEL ]] || { echo "SERVERBUILD: gfx.fi not found" >&2; exit 1; }
-    ersetze gfx-aus gfx || exit 1
-    ersetze fb-aus fb || exit 1
-    ersetze slotattach-aus slotattach || exit 1
-    ersetze sysguiwire-aus sysguiwire || exit 1
-    ersetze kguiwire-aus kguiwire || exit 1
+    ersetze gfx-off gfx || exit 1
+    ersetze fb-off fb || exit 1
+    ersetze slotattach-off slotattach || exit 1
+    ersetze sysguiwire-off sysguiwire || exit 1
+    ersetze kguiwire-off kguiwire || exit 1
     ersetze inputwire-aus inputwire || exit 1
 fi
-weg gfx-aus
-weg fb-aus
-weg slotattach-aus
-weg sysguiwire-aus
-weg kguiwire-aus
+weg gfx-off
+weg fb-off
+weg slotattach-off
+weg sysguiwire-off
+weg kguiwire-off
 weg inputwire-aus
 
 if [[ $OHNE_PS2M == 1 ]]; then
@@ -292,5 +292,5 @@ fi
 
 mkdir -p "$(dirname "$AUS")"
 cp -f "$TMP/osum.elf" "$AUS.elf"
-objcopy -O elf32-i386 "$TMP/osum.elf" "$AUS" || exit 1
+objcopy -O elf32-i386 --strip-all "$TMP/osum.elf" "$AUS" || exit 1
 echo "$AUS ($(stat -c%s "$AUS") bytes, level $STUFE, gui=$GUI, tunnel=$TUNNEL, ps2m=$([[ $OHNE_PS2M == 1 ]] && echo module || echo builtin), symbols=$SYMBOLE, ext4=$([[ $OHNE_EXT4 == 1 ]] && echo off || echo on), ntfs=$([[ $OHNE_NTFS == 1 ]] && echo off || echo on), testbed=$TESTBED)"

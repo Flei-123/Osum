@@ -15,6 +15,12 @@ Dev mode lets JARVIS work on a device through the bridge without the per-path / 
 - Writing `/etc/jarvis/permissions.conf` is allowed, but the daemon re-reads it and restores the previous file when the result has no valid server.
 - Limit: with `/bin/sh` on the device the command check is best effort (scripts are not inspected). The real boundary is TLS + pairing + emergency stop + audit log.
 
+## Dev rights of Justin's own devices (Dell, HP)
+- `assets/jarvis/permissions-dell-dev.conf` and `permissions-hp-dev.conf` (identical) carry `devmode = yes`, `screenshot = always`, `input = yes`, `sysinfo = yes`, `command_allowed = /bin/sh`, `read = /`, `write = /`, `list = /`. The shipped default `permissions.conf` and `permissions-hp.conf` stay locked down; public images refuse these keys.
+- `tools/ota/publish-dev.sh` ships this dev config as `/etc/jarvis/permissions.conf` in the dev feed (only Justin's devices use that feed).
+- With dev mode ACTIVE a double quote groups words: `/bin/sh -c "ota system status"` reaches sh as three arguments. Without dev mode quotes are not special.
+- After the emergency stop (`jarvisctl dev off`) the plain lists apply again, and they now also say `read = /` / `write = /`: the stop file protects the device only together with removing the dev config from the device.
+
 ## Turn on
 - Ship the dev config: `HP_DEV=1 tools/ota/republish-hp.sh "<notes>"` (copies `assets/jarvis/permissions-hp-dev.conf` = HP config + `devmode = yes`, `screenshot = always`, `input = yes`).
 - Update the device: `/bin/ota system apply restart`, then `jarvisctl dev` (must say `Dev mode: ACTIVE` after the next job).

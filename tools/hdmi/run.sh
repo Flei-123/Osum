@@ -85,16 +85,16 @@ mutate hdcp      's/return (octets.ld8(e, 5) \& 1) != 0/return (octets.ld8(e, 5)
 mutate delay     's/return octets.ld8(e, 6) \* 2/return octets.ld8(e, 6)/' eld.fi
 mutate mfg       's/return octets.ld8(e, 16) | (octets.ld8(e, 17) << 8)/return octets.ld8(e, 17) | (octets.ld8(e, 16) << 8)/' eld.fi
 
-grep -q 'hdmipin.plan_pin' kernel/drv/snd/hdmi.fi \
+grep -q 'hdmipin.plan_pin' kernel/drv/snd/hda/hdmi.fi \
     && ok "the driver builds its verbs from the model" \
     || bad "hdmi.fi no longer uses hdmipin.plan_pin"
-grep -q 'hdmistream.plan_stream' kernel/drv/snd/hdmi.fi \
+grep -q 'hdmistream.plan_stream' kernel/drv/snd/hda/hdmi.fi \
     && ok "the driver builds its stream plan from the model" \
     || bad "hdmi.fi no longer uses hdmistream.plan_stream"
 grep -q 'hdmi.stream_start' kernel/drv/snd/audio.fi \
     && ok "audio start hooks the HDMI stream" \
     || bad "audio.fi does not start the HDMI stream"
-grep -q 'unsol_take' kernel/drv/snd/hdmi.fi \
+grep -q 'unsol_take' kernel/drv/snd/hda/hdmi.fi \
     && ok "the driver consumes unsolicited responses" \
     || bad "hdmi.fi does not consume unsolicited responses"
 

@@ -58,7 +58,7 @@ if [ -f "$TMPD/gui.mb.elf" ] && [ -f "$TMPD/srv.mb.elf" ]; then
         v=$(nm "$TMPD/srv.mb.elf" 2>/dev/null | grep -c "_F0\.${m}__")
         gsum=$((gsum + g)); ssum=$((ssum + v))
         want=0
-        [ "$m" = fb ] && want=$(grep -c '^fn ' kernel/gfx/fb-aus.fi)
+        [ "$m" = fb ] && want=$(grep -c '^fn ' kernel/gfx/fb-off.fi)
         [ "$v" != "$want" ] && schlecht="$schlecht $m=$v"
         [ "$g" = 0 ] && schlecht="$schlecht $m-fehlt-im-GUI-Bau"
     done
@@ -68,7 +68,7 @@ if [ -f "$TMPD/gui.mb.elf" ] && [ -f "$TMPD/srv.mb.elf" ]; then
         || bad "the symbol table says otherwise:$schlecht"
     ng=$(nm "$TMPD/gui.mb.elf" | grep -c "_F0\.gfx__")
     ns=$(nm "$TMPD/srv.mb.elf" | grep -c "_F0\.gfx__")
-    seamout=$(python3 tools/server/seam.py kernel/gfx/gfx.fi kernel/gfx/gfx-aus.fi)
+    seamout=$(python3 tools/server/seam.py kernel/gfx/gfx.fi kernel/gfx/gfx-off.fi)
     seamrc=$?
     echo "$seamout" | sed 's/^/        /'
     [ "$seamrc" = 0 ] && [ "$ng" -gt 20 ] && [ "$ns" -gt 20 ] \

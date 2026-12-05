@@ -123,6 +123,10 @@ missing_input() { # gate: first unmet requirement or empty
     done
 }
 
+gate_minutes() { # gate: heavy time limit in minutes (default 90)
+    awk -F'\t' -v g="$1" 'NR>1 && $1==g {print $2}' "$QA/timelimits.tsv" 2>/dev/null | head -1
+}
+
 ensure_old_tree() { # merge-base worktree, created once even when several jobs ask at the same time
     (
         flock 9
@@ -132,10 +136,11 @@ ensure_old_tree() { # merge-base worktree, created once even when several jobs a
 }
 
 run_command() { # gate tree logfile -> exit code of the gate
-    local cmd
+    local cmd minutes
     cmd=$(runner_command "$1")
     cmd=${cmd//@OUT@/$OUT/$1.dir}
-    if [[ -x $HEAVY ]]; then (cd "$2" && "$HEAVY" bash -c "$cmd") > "$3" 2>&1
+    minutes=$(gate_minutes "$1")
+    if [[ -x $HEAVY ]]; then (cd "$2" && HEAVY_TIMELIMIT=${minutes:-90} "$HEAVY" bash -c "$cmd") > "$3" 2>&1
     else (cd "$2" && bash -c "$cmd") > "$3" 2>&1; fi
 }
 

@@ -2,13 +2,15 @@
 import lib.kstate
 import serial
 import block.blk
+import block.bootpart
+import block.bootdiag
 import ldr.bootmod
 import libc.octets
 
 export {
     scan, count, start, blocks, kind, scheme, dev_of, index_of, find_kind, find_root,
     SCH_NONE, SCH_MBR, SCH_GPT,
-    T_OTHER, T_FAT32, T_EFI, T_LINUX, T_BASIC, T_OFS,
+    T_OTHER, T_FAT32, T_EFI, T_LINUX, T_BASIC, T_OFS, T_OFS_PENDING, incomplete_on,
     MAX_PARTS
 }
 
@@ -35,6 +37,7 @@ const T_EFI: u64 = 2
 const T_LINUX: u64 = 3
 const T_BASIC: u64 = 4
 const T_OFS: u64 = 5
+const T_OFS_PENDING: u64 = 6
 
 const BS: u64 = 512
 
@@ -112,6 +115,10 @@ fn find_kind(state: u64, dev: u64, want: u64) -> u64 {
     return MAX_PARTS
 }
 
+fn incomplete_on(state: u64, dev: u64) -> bool {
+    return find_kind(state, dev, T_OFS_PENDING) < MAX_PARTS
+}
+
 fn find_root(state: u64, dev: u64) -> u64 {
     let ofs_i: u64 = find_kind(state, dev, T_OFS)
     if ofs_i < MAX_PARTS {
@@ -165,9 +172,11 @@ fn mbr_kind(t: u64) -> u64 {
 fn read_mbr(state: u64, dev: u64) -> u64 {
     let b: u64 = sect(state)
     if !blk.read_on(state, dev, 0, b) {
+        bootdiag.note_why(bootdiag.W_MBR_READ)
         return 0
     }
     if kstate.get8(b + 510) != 0x55 || kstate.get8(b + 511) != 0xAA {
+        bootdiag.note_why(bootdiag.W_MBR_SIGNATURE)
         return 0
     }
     var protective: bool = false
@@ -320,6 +329,10 @@ fn gpt_kind(p: u64) -> u64 {
     if guid_is(p, (&ofs[0]) as u64) {
         return T_OFS
     }
+    ofs[6 as usize] = 0x02 as u8
+    if guid_is(p, (&ofs[0]) as u64) {
+        return T_OFS_PENDING
+    }
     return T_OTHER
 }
 
@@ -338,17 +351,21 @@ fn read_gpt(state: u64, dev: u64) -> u64 {
     var s_bad: [u8; 24] = "part: gpt crc mismatch\0\0"
     let b: u64 = sect(state)
     if !blk.read_on(state, dev, 1, b) {
+        bootdiag.note_why(bootdiag.W_GPT_READ)
         return 0
     }
     if !sig_ok(b) {
+        bootdiag.note_why(bootdiag.W_GPT_SIGNATURE)
         return 0
     }
     var hsize: u64 = octets.le32(b + 12)
     if hsize < 92 || hsize > BS {
+        bootdiag.note_why(bootdiag.W_GPT_HEADER)
         return 0
     }
     let want: u64 = octets.le32(b + 16)
     if header_crc(state, b, hsize) != want {
+        bootdiag.note_why(bootdiag.W_GPT_HEADER_CRC)
         serial.puts((&s_bad[0]) as u64)
         serial.nl()
         return 0
@@ -358,6 +375,7 @@ fn read_gpt(state: u64, dev: u64) -> u64 {
     let esize: u64 = octets.le32(b + 84)
     let want_arr: u64 = octets.le32(b + 88)
     if esize < 128 || esize > BS {
+        bootdiag.note_why(bootdiag.W_GPT_HEADER)
         return 0
     }
     if n_entries == 0 || n_entries > 128 {
@@ -383,9 +401,11 @@ fn read_gpt(state: u64, dev: u64) -> u64 {
         }
     }
     if !okay {
+        bootdiag.note_why(bootdiag.W_GPT_ENTRY_READ)
         return 0
     }
     if bootmod.crc32_end(crc) != want_arr {
+        bootdiag.note_why(bootdiag.W_GPT_ARRAY_CRC)
         serial.puts((&s_bad[0]) as u64)
         serial.nl()
         return 0
@@ -397,11 +417,16 @@ fn read_gpt(state: u64, dev: u64) -> u64 {
         let in_sector: u64 = idx % per
         if in_sector == 0 {
             if !blk.read_on(state, dev, lba + idx / per, b) {
+                bootdiag.note_why(bootdiag.W_GPT_ENTRY_READ)
                 return count(state)
             }
         }
         let e: u64 = b + in_sector * esize
         if !all_zero(e, 16) {
+            bootdiag.note_guid(e + 16)
+            if bootpart.matches(e + 16) {
+                bootpart.mark_seen(dev)
+            }
             let first: u64 = octets.le64(e + 32)
             let last: u64 = octets.le64(e + 40)
             if last >= first {
@@ -418,6 +443,7 @@ fn scan(state: u64, dev: u64) -> u64 {
     var s_g: [u8; 12] = "  gpt=\0\0\0\0\0\0"
     var s_n: [u8; 10] = "  parts=\0\0"
     clear(state)
+    bootdiag.begin_scan()
     let what: u64 = read_mbr(state, dev)
     var n: u64 = 0
     var gpt: u64 = 0
@@ -427,6 +453,7 @@ fn scan(state: u64, dev: u64) -> u64 {
     } else {
         n = count(state)
     }
+    bootdiag.note_scan(what, n)
     serial.puts((&s_m[0]) as u64)
     serial.dec(what)
     serial.puts((&s_g[0]) as u64)

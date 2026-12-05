@@ -3,7 +3,7 @@
 Detail: `docs/PLAN-LAPTOP-WLAN.md` (milestones LW-1..LW-9), `docs/PLAN-8000-LOADER.md` (Intel 8265 loader), `docs/USBNET.md`, `docs/PLAN-HP-LAPTOP.md`. This page is the short plan.
 
 ## State (measured, gates)
-- USB net: CDC-ECM (`tools/usbecm` 8/0), RNDIS (`tools/usbrndis` 12/0, `tools/usbnet` 53/0 protocol models), NCM (`tools/ncm` 74, host only), CH397 (`tools/ch397` 20, host only). Driver `kernel/drv/net/usbnet.fi`, bring-up in `kernel/usb/usb.fi`.
+- USB net: CDC-ECM (`tools/usbecm` 8/0), RNDIS (`tools/usbrndis` 12/0, `tools/usbnet` 53/0 protocol models), NCM (`tools/ncm` 74, host only), CH397 (`tools/ch397` 20, host only). Driver `kernel/drv/net/usbnet/usbnet.fi`, bring-up in `kernel/usb/usb.fi`.
 - 802.11 host half `lib/wlan`: scan, auth, assoc, WPA2 4-way, CCMP, DHCP, HTTP against a Python peer (`tools/wlan/run.sh`).
 - Intel 8265 (HP EliteBook x360 1030 G2, family 8000): FH chunk loader model `tools/wlan/fh8000.sh` 56/0, kernel glue with fake CSR window `tools/iwlfh` 23/0.
 - AX201 (Surface, CNVi): library M1..M3 (`tools/wlan-ax201-m2` 27/0), no real silicon proof.

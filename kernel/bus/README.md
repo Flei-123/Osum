@@ -1,0 +1,9 @@
+# kernel/bus
+
+PCI/ACPI device discovery and the driver registry.
+
+- `pci.fi`, `pcie.fi`, `ecam.fi` config-space access and the device table with sized BARs.
+- `pciassign.fi` gives Intel Tiger Lake LPSS functions (I2C, UART) a BAR0 when firmware left it at 0 (Surface Laptop Go); runs first in the device stage so `i2chid` and `sam` see the address.
+- `drvreg.fi`, `drvdev.fi`, `drvclass.fi` builtin driver rows and `/proc/drivers`; `claim_pci` adds a row at run time (`sam-uart`).
+- `drvstore.fi`, `drvlate.fi`, `drvinf.fi`, `drvfw.fi` driver store and package binding.
+- Gates: `drvstore`, `tiers`, `classes`, `devmgr`, `sam`.

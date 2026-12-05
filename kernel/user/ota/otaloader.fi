@@ -5,7 +5,7 @@ import ulib
 import product
 import ota.otacmd
 
-export { switch_to_osboot, restore_limine, is_osboot, copy, status, usage, R_NOOP, R_DONE, R_FAIL }
+export { switch_to_osboot, is_osboot, copy, status, usage, R_NOOP, R_DONE, R_FAIL }
 
 const R_NOOP: u64 = 0
 const R_DONE: u64 = 1
@@ -43,19 +43,15 @@ static mut P_SRC_LOGO: [u8; 30] = "/usr/share/osboot/osboot.logo\0"
 
 static mut S_NO_SOURCE: [u8; 47] = "loader: osboot files missing, loader unchanged\0"
 
-static mut S_NO_FALLBACK: [u8; 38] = "loader: no limine fallback on the esp\0"
-
 static mut S_FAILED: [u8; 40] = "loader: switch failed, loader unchanged\0"
 
-static mut S_SWITCHED: [u8; 50] = "loader: osboot installed, limine kept as fallback\0"
-
-static mut S_RESTORED: [u8; 24] = "loader: limine restored\0"
+static mut S_SWITCHED: [u8; 25] = "loader: osboot installed\0"
 
 static mut S_ALREADY: [u8; 22] = "loader: osboot active\0"
 
-static mut S_LIMINE: [u8; 22] = "loader: limine active\0"
+static mut S_NOT_OSBOOT: [u8; 26] = "loader: osboot not active\0"
 
-static mut S_USAGE: [u8; 43] = "ota system loader osboot | limine | status\0"
+static mut S_USAGE: [u8; 34] = "ota system loader osboot | status\0"
 
 
 fn copy(src: u64, dst: u64, buf: u64, cap: u64) -> bool {
@@ -132,13 +128,6 @@ fn loader_present(i: u64) -> bool {
     return otacmd.size((&P_LDR[0 as usize]) as u64) > 0
 }
 
-fn keep_source() -> u64 {
-    if !loader_present(1) {
-        loader_present(0)
-    }
-    return (&P_LDR[0 as usize]) as u64
-}
-
 fn replace_loader_at(i: u64, src: u64) -> bool {
     let nw: u64 = (&P_LDR_NEW[0 as usize]) as u64
     let ldr: u64 = (&P_LDR[0 as usize]) as u64
@@ -178,22 +167,17 @@ fn say_line(s: u64) {
 }
 
 fn is_osboot() -> bool {
-    if otacmd.size((&P_CFG[0 as usize]) as u64) == 0 {
-        return false
-    }
-    let limine: u64 = otacmd.size((&P_LIM_LDR[0 as usize]) as u64)
-    var i: u64 = 0
-    while i < LOADER_DIRS {
-        if loader_present(i) && otacmd.size((&P_LDR[0 as usize]) as u64) == limine {
-            return false
-        }
-        i = i + 1
-    }
-    return true
+    return otacmd.size((&P_CFG[0 as usize]) as u64) != 0 && otacmd.size((&P_LOGO[0 as usize]) as u64) != 0
+}
+
+fn retire_limine_fallback() {
+    otacmd.remove((&P_LIM_LDR[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_RMDIR, (&P_LIM_DIR[0 as usize]) as u64, 0, 0)
 }
 
 fn switch_to_osboot() -> u64 {
     if is_osboot() {
+        retire_limine_fallback()
         return R_NOOP
     }
     let src: u64 = (&P_SRC_LDR[0 as usize]) as u64
@@ -202,16 +186,9 @@ fn switch_to_osboot() -> u64 {
         say_line((&S_NO_SOURCE[0 as usize]) as u64)
         return R_FAIL
     }
-    ulib.sys(ulib.SYS_MKDIR, (&P_LIM_DIR[0 as usize]) as u64, 0, 0)
-    let keep: u64 = (&P_LIM_LDR[0 as usize]) as u64
-    if otacmd.size(keep) == 0 {
-        if !copy_checked(keep_source(), keep) {
-            otacmd.remove(keep)
-            say_line((&S_FAILED[0 as usize]) as u64)
-            return R_FAIL
-        }
-    }
-    if !copy_checked((&P_SRC_LOGO[0 as usize]) as u64, (&P_LOGO[0 as usize]) as u64) {
+    if otacmd.size((&P_CFG[0 as usize]) as u64) == 0
+        && !copy_checked((&P_SRC_CFG[0 as usize]) as u64, (&P_CFG[0 as usize]) as u64) {
+        otacmd.remove((&P_CFG[0 as usize]) as u64)
         say_line((&S_FAILED[0 as usize]) as u64)
         return R_FAIL
     }
@@ -219,30 +196,13 @@ fn switch_to_osboot() -> u64 {
         say_line((&S_FAILED[0 as usize]) as u64)
         return R_FAIL
     }
-    if !copy_checked((&P_SRC_CFG[0 as usize]) as u64, (&P_CFG[0 as usize]) as u64) {
-        replace_loader(keep)
-        otacmd.remove((&P_CFG[0 as usize]) as u64)
+    if !copy_checked((&P_SRC_LOGO[0 as usize]) as u64, (&P_LOGO[0 as usize]) as u64) {
+        otacmd.remove((&P_LOGO[0 as usize]) as u64)
         say_line((&S_FAILED[0 as usize]) as u64)
         return R_FAIL
     }
+    retire_limine_fallback()
     say_line((&S_SWITCHED[0 as usize]) as u64)
-    return R_DONE
-}
-
-fn restore_limine() -> u64 {
-    let keep: u64 = (&P_LIM_LDR[0 as usize]) as u64
-    if otacmd.size(keep) == 0 {
-        say_line((&S_NO_FALLBACK[0 as usize]) as u64)
-        return R_FAIL
-    }
-    if !replace_loader(keep) {
-        say_line((&S_FAILED[0 as usize]) as u64)
-        return R_FAIL
-    }
-    otacmd.remove((&P_CFG[0 as usize]) as u64)
-    otacmd.remove((&P_LOGO[0 as usize]) as u64)
-    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    say_line((&S_RESTORED[0 as usize]) as u64)
     return R_DONE
 }
 
@@ -250,7 +210,7 @@ fn status() {
     if is_osboot() {
         say_line((&S_ALREADY[0 as usize]) as u64)
     } else {
-        say_line((&S_LIMINE[0 as usize]) as u64)
+        say_line((&S_NOT_OSBOOT[0 as usize]) as u64)
     }
 }
 

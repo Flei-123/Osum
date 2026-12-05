@@ -313,15 +313,15 @@ if [ -s "$TMPD/panic.ppm" ]; then
     if [ -s "$TMPD/screen.txt" ]; then
         echo "        --- what is on the screen:"
         sed 's/^/        | /' "$TMPD/screen.txt" | head -32
-        has "$TMPD/screen.txt" "KERNEL-PANIK" "(b) the screen says what is going on"
+        has "$TMPD/screen.txt" "KERNEL PANIC" "(b) the screen says what is going on"
         has "$TMPD/screen.txt" "#PF" "(b) the screen names the exception"
-        has "$TMPD/screen.txt" "RUECKSPUR" "(b) the screen has a backtrace section"
-        has "$TMPD/screen.txt" "PROTOKOLL" "(b) the screen shows the last log lines"
-        has "$TMPD/screen.txt" "KERN 0" "(b) the screen names the core number"
+        has "$TMPD/screen.txt" "BACKTRACE" "(b) the screen has a backtrace section"
+        has "$TMPD/screen.txt" "LOG" "(b) the screen shows the last log lines"
+        has "$TMPD/screen.txt" "CPU 0" "(b) the screen names the core number"
         n=$(grep -oaE '\b(rax|rbx|rcx|rdx|rsi|rdi|rbp|rsp|r8 |r9 |r1[0-5])=0x' \
             "$TMPD/screen.txt" | sort -u | wc -l)
         num "(b) distinct registers on the screen" "$n" eq 16
-        chain=$(awk '/-- RUECKSPUR/ { an = 1; next } /^-- / { an = 0 } an { print $1 }' \
+        chain=$(awk '/-- BACKTRACE/ { an = 1; next } /^-- / { an = 0 } an { print $1 }' \
             "$TMPD/screen.txt" | sed 's/+.*//' | tr '\n' ' ')
         same "(b) the backtrace on the screen is exactly the call chain" \
             "crash.knall_b crash.knall_a crash.knall stage_late.crash_knall initstage.run initstage.run_all stages.run KERNEL_MAIN long_mode " "$chain"
@@ -355,7 +355,7 @@ timeout 120 $QEMU_X86 $ACCEL -kernel "$K0" -m 256 \
 has "$TMPD/scan.txt" "ktrace: stapelscan" "COUNTER-PROOF: with 'stapelscan' the stack is scanned again"
 stale=$(trace_names "$TMPD/scan.txt" | grep -cvE '^(crash\.knall(_a|_b)?|KERNEL_MAIN|long_mode)$')
 num "COUNTER-PROOF: the scan reports entries that are not callers (legacy)" "${stale:-0}" ge 1
-has "$TMPD/panic.txt" "die letzten Protokollzeilen" \
+has "$TMPD/panic.txt" "the last log lines" \
     "(b) the last log lines are also on the serial line"
 
 echo "== 7. that the driver switch really took place =="

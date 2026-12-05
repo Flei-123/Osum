@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import wlan.connect
+import wlan.device
+import wlan.groupkey
+import wlan.ethconv
+import wlan.llc
+import libc.octets
+
+export { consume, rekeys_get, refused_get }
+
+const ETH_HDR: u64 = 14
+const MAC_LEN: u64 = 6
+const TYPE_OFF: u64 = 12
+const GTK_LEN: usize = 16
+const EAPOL_BUF: usize = 160
+const FRAME_BUF: u64 = 320
+const PROT_BUF: usize = 400
+
+static mut rk_state: [u64; 24] = [0 as u64; 24]
+static mut rk_out: [u8; 160] = [0 as u8; 160]
+static mut rk_eth: [u8; 192] = [0 as u8; 192]
+static mut rk_frame: [u8; 320] = [0 as u8; 320]
+static mut rk_prot: [u8; 400] = [0 as u8; 400]
+static mut rk_ptk_mark: u64 = 0
+static mut rk_done: u64 = 0
+static mut rk_refused: u64 = 0
+
+fn rekeys_get() -> u64 { return rk_done }
+
+fn refused_get() -> u64 { return rk_refused }
+
+fn state_of() -> *mut groupkey.GroupState {
+    let at: u64 = (&rk_state[0]) as u64
+    return at as *mut groupkey.GroupState
+}
+
+fn ptk_mark(s: *mut connect.Session) -> u64 {
+    return octets.ld64((&(*s).ptk[0]) as u64, 0)
+}
+
+fn seed(s: *mut connect.Session) {
+    let gs: *mut groupkey.GroupState = state_of()
+    *gs = groupkey.group_new()
+    (*gs).have_counter = true
+    (*gs).last_counter = (*s).m3_counter
+    (*gs).have_gtk = (*s).gtk_len == GTK_LEN
+    (*gs).key_idx = (*s).gtk_idx
+    var i: usize = 0
+    while i < GTK_LEN {
+        (*gs).gtk[i] = (*s).gtk[i]
+        i = i + 1
+    }
+    rk_ptk_mark = ptk_mark(s)
+}
+
+fn send_reply(s: *mut connect.Session, g: *mut device.Device, mac: u64, len: u64) {
+    let eth: u64 = (&rk_eth[0]) as u64
+    let aa: u64 = (&(*s).aa[0]) as u64
+    octets.copy(eth, aa, MAC_LEN)
+    octets.copy(eth + MAC_LEN, mac, MAC_LEN)
+    octets.st16_be(eth, TYPE_OFF, llc.ET_EAPOL)
+    octets.copy(eth + ETH_HDR, (&rk_out[0]) as u64, len)
+    let fl: i64 = ethconv.eth_to_wlan(eth, ETH_HDR + len, (&rk_frame[0]) as u64, FRAME_BUF, aa)
+    if fl <= 0 { return }
+    let _r: i64 = connect.data_send(s, g, (&rk_frame[0]) as u64, fl as usize, (&rk_prot[0]) as u64, PROT_BUF)
+}
+
+fn consume(s: *mut connect.Session, g: *mut device.Device, mac: u64, eth: u64, n: u64) -> bool {
+    if n < ETH_HDR + 4 || octets.ld16_be(eth, TYPE_OFF) != llc.ET_EAPOL { return false }
+    if !(*s).hat_ptk { return true }
+    if ptk_mark(s) != rk_ptk_mark { seed(s) }
+    let rl: i64 = groupkey.rekey_handle(s, g, state_of(), eth + ETH_HDR, (n - ETH_HDR) as usize,
+        (&rk_out[0]) as u64, EAPOL_BUF)
+    if rl <= 0 {
+        rk_refused = rk_refused + 1
+        return true
+    }
+    send_reply(s, g, mac, rl as u64)
+    rk_done = rk_done + 1
+    return true
+}

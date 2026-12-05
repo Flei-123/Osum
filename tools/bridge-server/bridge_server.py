@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+import enroll
 import legacy
 import pairing
 import results
@@ -127,12 +128,13 @@ class Device:
         self.knock_since = 0.0
         self.knock_time = 0.0
         self.hello_time = 0.0
+        self.enroll_uid = ''
 
     def alive(self):
         return now() - self.seen < DEAD_S
 
     def to_json(self):
-        return {'device_id': self.device_id, 'paired': self.paired, 'blocked': self.blocked, 'connected': self.alive(), 'last_seen_s': round(now() - self.seen, 1) if self.seen else None, 'connected_since_s': round(now() - self.since, 1) if self.since else None, 'open_jobs': len(self.jobs), 'info': self.info, 'state': state(self), 'last_contact_utc': utc_text(self.seen or self.prev_seen), 'mac': self.mac}
+        return {'device_id': self.device_id, 'paired': self.paired, 'blocked': self.blocked, 'connected': self.alive(), 'last_seen_s': round(now() - self.seen, 1) if self.seen else None, 'connected_since_s': round(now() - self.since, 1) if self.since else None, 'open_jobs': len(self.jobs), 'info': self.info, 'state': state(self), 'last_contact_utc': utc_text(self.seen or self.prev_seen), 'mac': self.mac, 'enroll_uid': self.enroll_uid}
 
 def utc_text(t):
     if not t:
@@ -403,7 +405,7 @@ def book_write():
         d = {}
         for k, g in _devices.items():
             if g.paired or g.blocked:
-                d[k] = {'pubkey': g.pubkey, 'secret': g.secret, 'paired': g.paired, 'blocked': g.blocked, 'info': g.info, 'mac': g.mac}
+                d[k] = {'pubkey': g.pubkey, 'secret': g.secret, 'paired': g.paired, 'blocked': g.blocked, 'info': g.info, 'mac': g.mac, 'enroll_uid': g.enroll_uid}
     tmp = os.path.join(_root, 'pairing_book.json.new')
     with open(tmp, 'w') as f:
         json.dump(d, f, indent=1)
@@ -429,6 +431,7 @@ def book_read():
             g.blocked = bool(v.get('blocked'))
             g.info = v.get('info') or {}
             g.mac = v.get('mac', '') or ''
+            g.enroll_uid = v.get('enroll_uid', '') or ''
     log('Pairing book read: %d device(s)' % len(d))
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1002,6 +1005,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def _drop(self, reason):
         return self._send('drop ' + reason.encode().hex())
 
+    def _enroll(self, g, pub, token, ip):
+        uid = enroll.owner_of(_root, token)
+        if not uid or len(pub) != 64:
+            return False
+        g.pubkey = pub
+        g.paired = True
+        g.code = None
+        g.enroll_uid = uid
+        g.info = self.info_from({'info': {'ip': ip}}, ip)
+        book_write()
+        log('ENROLLED: %s (%s)' % (g.device_id, ip))
+        return True
+
     def _wire_step(self, state_row, raw, ip):
         f, payload = self._split_line(raw)
         if not f:
@@ -1011,6 +1027,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return b''
         if word == 'hello':
             pub = (f[1] if len(f) > 1 else '')[:64]
+            token = f[2] if len(f) > 2 else ''
             device_id = 'osum-' + pub[:12]
             state_row['device_id'] = device_id
             state_row['pub'] = pub
@@ -1019,7 +1036,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if g.blocked:
                     log('REJECTED (blocked): %s from %s' % (device_id, ip))
                     return self._drop('this device is blocked')
-                if not g.paired:
+                if not g.paired and not self._enroll(g, pub, token, ip):
                     g.pubkey = pub or g.pubkey
                     g.info = self.info_from({'info': {'ip': ip}}, ip)
                     pairing.ensure_code(_devices, g, now())

@@ -5,8 +5,8 @@ import bus.ecam
 import libc.regio
 
 export {
-    scan, count, get, list, fake_wlan_active, FAKE_WLAN_SUBSYSTEM, find_class, find_bdf,
-    bar, bar_size, bar_flags, bar_is_io,
+    scan, count, get, list, fake_wlan_active, fake_wlan_device, fake_wlan_subsystem, find_class, find_bdf,
+    bar, bar_size, bar_flags, bar_is_io, assign_bar,
     enable_master, disable_master, master_on, cap_find, power_state, force_d0, enable_mem,
     ext_cap_find, ext_cap_offsets, ext_cap_id, ext_cap_version, has_express,
     LEGACY_CFG_SIZE, EXT_CAP_START, CAP_EXPRESS,
@@ -93,7 +93,23 @@ const SUB_ETH: u64 = 0x00
 const SUB_NETOTHER: u64 = 0x80
 const CLASS_NET: u64 = 0x02
 const FAKE_WLAN_DEVICE: u64 = 0x24fd
+const FAKE_QU_DEVICE: u64 = 0xa0f0
 const FAKE_WLAN_SUBSYSTEM: u64 = 0x80860010
+const FAKE_QU_SUBSYSTEM: u64 = 0x80867270
+
+fn fake_wlan_device(state: u64) -> u64 {
+    if kstate.mode_on(state, kstate.M_FAKEQU) {
+        return FAKE_QU_DEVICE
+    }
+    return FAKE_WLAN_DEVICE
+}
+
+fn fake_wlan_subsystem(state: u64) -> u64 {
+    if kstate.mode_on(state, kstate.M_FAKEQU) {
+        return FAKE_QU_SUBSYSTEM
+    }
+    return FAKE_WLAN_SUBSYSTEM
+}
 
 fn fake_wlan_active(state: u64) -> bool {
     return (kstate.get(state, K2_SCALARS + S_TESTMODE) & T_FAKEWLAN) != 0
@@ -194,6 +210,18 @@ fn bar_is_io(state: u64, i: u64, n: u64) -> bool {
     return (bar_flags(state, i, n) & 1) != 0
 }
 
+fn assign_bar(state: u64, i: u64, n: u64, addr: u64) {
+    let bdf: u64 = get(state, i, E_BDF)
+    let off: u64 = CFG_BAR0 + n * 4
+    let flags: u64 = bar_flags(state, i, n)
+    cfg_write32(bdf, off, (addr & 0xFFFFFFF0) | (flags & 0xF))
+    if ((flags >> 1) & 3) == 2 {
+        cfg_write32(bdf, off + 4, addr >> 32)
+    }
+    regio.write64_at(entry(state, i), E_BARS + n * 24, addr)
+    enable_mem(bdf)
+}
+
 fn scan(state: u64) -> u64 {
     kstate.set(state, K2_SCALARS + S_COUNT, 0)
     scan_bus(state, 0)
@@ -260,7 +288,7 @@ fn record(state: u64, bdf: u64) {
     if (kstate.get(state, K2_SCALARS + S_TESTMODE) & T_FAKEWLAN) != 0 {
         if cfg_read8(bdf, CFG_CLASS) == CLASS_NET && cfg_read8(bdf, CFG_SUBCLASS) == SUB_ETH {
             regio.write64_at(e, E_VENDOR, VENDOR_INTEL)
-            regio.write64_at(e, E_DEVICE, FAKE_WLAN_DEVICE)
+            regio.write64_at(e, E_DEVICE, fake_wlan_device(state))
             regio.write64_at(e, E_SUBCLASS, SUB_NETOTHER)
         }
     }

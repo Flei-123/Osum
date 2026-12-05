@@ -89,7 +89,7 @@ Schleife, steht die Tafel — genau dann, wenn man sie braucht.
 Neuer Weg, an Ring 3 und an der Hauptschleife vorbei:
 
     kernel/arch/x86_64/trap.fi   VEC_TIMER, vor sched.on_tick
-      -> gfx.tafel_tick                (die Naht, gfx-aus.fi = leer)
+      -> gfx.tafel_tick                (die Naht, gfx-off.fi = leer)
         -> kgui.tafel_tick             (10 Hz, eigener fb.flush)
 
 Die Zeilen werden mit `tafel_merken` abgelegt und von `tafel_streichen`

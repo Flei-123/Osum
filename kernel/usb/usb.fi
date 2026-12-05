@@ -4,13 +4,13 @@ profile kernel
 
 export {
     service_cpus, service_skips, service_seq_jumps, ring_peak_get,
-    resume, stage, irq, service, poll, say, report, ready, count,
+    ctl_enter, resume, stage, irq, service, poll, say, report, ready, count,
     msc_ready, msc_blocks, msc_bsize,
-    msc_ready_at, msc_blocks_at, msc_bsize_at, msc_read_at, msc_read_run_at, msc_write_at,
+    msc_ready_at, msc_blocks_at, msc_bsize_at, msc_vid_at, msc_pid_at, msc_read_at, msc_read_run_at, msc_write_at,
     msc_count, MAX_MSC, msc_sync_at,
     probe, unplug_check, unplug_now, keys, reports, enums, hotplugs, unplugs,
     hid_keys, hid_los, hid_bew,
-    dev_reps, dev_arms, dev_cc, dev_dci, dev_iface, dev_generic, dev_vid, dev_pid, dev_roh, dev_rohw, dev_rohn,
+    dev_reps, dev_arms, dev_cc, dev_dci, dev_iface, dev_generic, dev_hid_boot, dev_rdlen, dev_sibling_of, dev_rdfails, dev_vid, dev_pid, dev_roh, dev_rohw, dev_rohn,
     silence_check, wachen, wiedern, kbd_suitable, mouse_works,
     stat,
     have_kbd, have_mouse, msc_errors, msc_ios, selftest,
@@ -34,13 +34,91 @@ export {
 }
 import usb.usb.usbbase
 import usb.usb.usbbind
+import usb.usb.mscrun
 import usb.usb.usbdev
 import usb.usb.usbhot
 import drv.usb.ehci
+import drv.usb.usbwin
+import drv.usb.xhci
 
 const PF_ENABLE: u64 = 1
 
 const PF_C_ENABLE: u64 = 17
+
+fn ctl_enter(state: u64, k: u64) -> bool {
+    if k != 0 && !usbwin.is_open(k) {
+        return false
+    }
+    let _p: u64 = usbwin.select(state, k)
+    if k != 0 && xhci.base_of(state) == 0 {
+        return false
+    }
+    return true
+}
+
+fn ctl_any(state: u64, what: u64) -> bool {
+    let prev: u64 = usbwin.cur(state)
+    var found: bool = false
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL && !found {
+        if ctl_enter(state, k) {
+            if what == 0 && usbdev.have_kbd(state) {
+                found = true
+            }
+            if what == 1 && usbdev.have_mouse(state) {
+                found = true
+            }
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
+    return found
+}
+
+fn stage(state: u64) {
+    usbbind.stage(state)
+    usbbind.stage_more(state)
+}
+
+fn resume(state: u64) -> bool {
+    let prev: u64 = usbwin.cur(state)
+    var ok: bool = false
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            if usbhot.resume(state) {
+                ok = true
+            }
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
+    return ok
+}
+
+fn set_leds(state: u64, mask: u64) -> bool {
+    let prev: u64 = usbwin.cur(state)
+    var ok: bool = false
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) && usbdev.have_kbd(state) {
+            if usbbind.set_leds(state, mask) {
+                ok = true
+            }
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
+    return ok
+}
+
+fn have_kbd(state: u64) -> bool {
+    return ctl_any(state, 0)
+}
+
+fn have_mouse(state: u64) -> bool {
+    return ctl_any(state, 1)
+}
 
 fn service_cpus() -> u64 {
     return usbdev.service_cpus()
@@ -58,24 +136,40 @@ fn ring_peak_get() -> u64 {
     return usbdev.ring_peak_get()
 }
 
-fn resume(state: u64) -> bool {
-    return usbhot.resume(state)
-}
-
-fn stage(state: u64) {
-    usbbind.stage(state)
-}
-
 fn irq(state: u64) {
-    usbbind.irq(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbbind.irq(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn service(state: u64) {
-    usbbind.service(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbbind.service(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn poll(state: u64) {
-    usbbind.poll(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbbind.poll(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn say(state: u64) {
@@ -126,6 +220,20 @@ fn msc_blocks_at(state: u64, i: u64) -> u64 {
     return usbbind.msc_blocks_at(state, i)
 }
 
+fn msc_vid_at(state: u64, i: u64) -> u64 {
+    if i == EHCI_IDX {
+        return 0
+    }
+    return usbbind.dev_vid(state, usbbind.msc_dev_at(state, i))
+}
+
+fn msc_pid_at(state: u64, i: u64) -> u64 {
+    if i == EHCI_IDX {
+        return 0
+    }
+    return usbbind.dev_pid(state, usbbind.msc_dev_at(state, i))
+}
+
 fn msc_bsize_at(state: u64, i: u64) -> u64 {
     if i == EHCI_IDX {
         return ehci.msc_bsize(state)
@@ -144,14 +252,7 @@ fn msc_read_run_at(state: u64, i: u64, lba: u64, n: u64, dst: u64) -> bool {
     if i == EHCI_IDX {
         return ehci.msc_read_run(state, lba, n, dst)
     }
-    var k: u64 = 0
-    while k < n {
-        if !usbbind.msc_read_at(state, i, lba + k, dst + k * 512) {
-            return false
-        }
-        k = k + 1
-    }
-    return true
+    return mscrun.read_run(state, i, lba, n, dst)
 }
 
 fn msc_write_at(state: u64, i: u64, lba: u64, src: u64) -> bool {
@@ -185,7 +286,15 @@ fn probe(state: u64) {
 }
 
 fn unplug_check(state: u64) {
-    usbhot.unplug_check(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbhot.unplug_check(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn unplug_now(state: u64) {
@@ -256,6 +365,22 @@ fn dev_generic(state: u64, d: u64) -> u64 {
     return usbbind.dev_generic(state, d)
 }
 
+fn dev_hid_boot(state: u64, d: u64) -> bool {
+    return usbbind.dev_hid_boot(state, d)
+}
+
+fn dev_rdlen(state: u64, d: u64) -> u64 {
+    return usbbind.dev_rdlen(state, d)
+}
+
+fn dev_sibling_of(state: u64, d: u64) -> u64 {
+    return usbbind.dev_sibling_of(state, d)
+}
+
+fn dev_rdfails(state: u64) -> u64 {
+    return usbbind.dev_rdfails(state)
+}
+
 fn dev_roh(state: u64, d: u64, k: u64) -> u64 {
     return usbbind.dev_roh(state, d, k)
 }
@@ -269,7 +394,15 @@ fn dev_rohn(state: u64, d: u64) -> u64 {
 }
 
 fn silence_check(state: u64) {
-    usbhot.silence_check(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbhot.silence_check(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn wachen(state: u64) -> u64 {
@@ -290,14 +423,6 @@ fn mouse_works(state: u64) -> bool {
 
 fn stat(state: u64, what: u64) -> u64 {
     return usbbind.stat(state, what)
-}
-
-fn have_kbd(state: u64) -> bool {
-    return usbdev.have_kbd(state)
-}
-
-fn have_mouse(state: u64) -> bool {
-    return usbdev.have_mouse(state)
 }
 
 fn msc_errors(state: u64) -> u64 {
@@ -456,12 +581,16 @@ fn attached_map(state: u64) -> u64 {
     return usbbind.attached_map(state)
 }
 
-fn set_leds(state: u64, mask: u64) -> bool {
-    return usbbind.set_leds(state, mask)
-}
-
 fn led_service(state: u64) {
-    usbbind.led_service(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbbind.led_service(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn beat_leds(state: u64, an: u64) {
@@ -571,11 +700,27 @@ fn without_space(state: u64) -> u64 {
 }
 
 fn port_watch(state: u64) {
-    usbhot.port_watch(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbhot.port_watch(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn hotplug_work(state: u64) {
-    usbhot.hotplug_work(state)
+    let prev: u64 = usbwin.cur(state)
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            usbhot.hotplug_work(state)
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
 }
 
 fn pending(state: u64) -> u64 {

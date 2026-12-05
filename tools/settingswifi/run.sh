@@ -8,16 +8,19 @@ OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
+export OSUM_TESTBED=on
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
 MAX_PARALLEL=3
 HALT_SECONDS=200
 HOT_HALT_SECONDS=460
 HOT_WAIT=420
 HOT_SETTLE=6
+PAGE_WAIT=120
+PAGE_SETTLE=6
 WIDE_RES=1920x1080
 NARROW_RES=1280x800
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
-ADAPTER_WORDS="iwlfhtest iwlfhbind"
+ADAPTER_WORDS="iwlfhtest iwlfhbind nic wlanfirst wlanforce wfnoguard"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); echo "  OK    $1"; }
 bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
@@ -87,7 +90,7 @@ fi
 run_case() {
     local name=$1 scale=$2 res=$3 builddir=${4:-$DESIGNBUILD} adapter=${5:-no}
     local yres=${res#*x} halt=$HALT_SECONDS
-    [ "$adapter" = hot ] && halt=$HOT_HALT_SECONDS
+    [ "$adapter" != no ] && halt=$HOT_HALT_SECONDS
     local extra_arg=() mkfs_extra="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/"
     if [ "$adapter" = yes ]; then
         extra_arg=("extra=$ADAPTER_WORDS")
@@ -104,7 +107,8 @@ run_case() {
         echo "klickauf start_Settings"; echo "warte 12"
         echo "warteauf settings: nav route=settings://personalization page=0 || 90"
         echo "taste ctrl-f"; echo "tippe wireless"; echo "warte 3"
-        echo "taste ret"; echo "warte 8"
+        echo "taste ret"
+        echo "warteauf settings: nav route=settings://network/wifi || $PAGE_WAIT"; echo "warte $PAGE_SETTLE"
         if [ "$adapter" = hot ]; then
             echo "foto hot0"
             echo "warteauf wlanhot: appear || $HOT_WAIT"; echo "warte $HOT_SETTLE"

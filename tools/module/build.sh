@@ -49,7 +49,7 @@ for f in kstate.fi errno.fi; do
     cp -f "$(such $f)" "$TMP/k/lib/$f" || exit 1
 done
 cp -f "$(such arch.fi)" "$(such machine.fi)" "$(such cpu.fi)" "$TMP/k/arch/" || exit 1
-cp -f "$(such gfx-aus.fi)" "$TMP/k/gfx/gfx.fi" || exit 1
+cp -f "$(such gfx-off.fi)" "$TMP/k/gfx/gfx.fi" || exit 1
 mkdir -p "$TMP/k/drv/hid" "$TMP/k/fs"
 for f in ptrcfg.fi tpcfg.fi inputclass.fi; do
     cp -f "$(such $f)" "$TMP/k/drv/hid/$f" || exit 1

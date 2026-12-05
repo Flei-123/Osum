@@ -26,20 +26,33 @@ run_one lcd "textsmooth=lcd" &
 p1=$!
 run_one grey "textsmooth=grey" &
 p2=$!
-wait $p1 $p2
+run_one auto "textsmooth=auto" &
+p3=$!
+run_one bgr "textsmooth=bgr" &
+p4=$!
+wait $p1 $p2 $p3 $p4
 
-[ -n "${TEXTLCD_OUT:-}" ] && { mkdir -p "$TEXTLCD_OUT"; for r in lcd grey; do mkdir -p "$TEXTLCD_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$TEXTLCD_OUT/$r/" 2>/dev/null; done; }
-for r in lcd grey; do
+[ -n "${TEXTLCD_OUT:-}" ] && { mkdir -p "$TEXTLCD_OUT"; for r in lcd grey auto bgr; do mkdir -p "$TEXTLCD_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$TEXTLCD_OUT/$r/" 2>/dev/null; done; }
+for r in lcd grey auto bgr; do
     [ -s "$TMPD/$r/01-startmenu.ppm" ] || { bad "$r: no picture"; continue; }
     read -r "F_$r" "R_$r" "W_$r" < <(python3 -I tools/textlcd/fringe.py "$TMPD/$r/01-startmenu.ppm")
 done
-echo "fringe/right/wrong: lcd=${F_lcd:-?}/${R_lcd:-?}/${W_lcd:-?} grey=${F_grey:-?}/${R_grey:-?}/${W_grey:-?}"
+echo "fringe/right/wrong: lcd=${F_lcd:-?}/${R_lcd:-?}/${W_lcd:-?} grey=${F_grey:-?}/${R_grey:-?}/${W_grey:-?} auto=${F_auto:-?}/${R_auto:-?}/${W_auto:-?} bgr=${F_bgr:-?}/${R_bgr:-?}/${W_bgr:-?}"
 if [ -n "${F_lcd:-}" ] && [ -n "${F_grey:-}" ]; then
     [ $((F_lcd - F_grey)) -ge "$GATE_MIN" ] && ok "subpixel text: $((F_lcd - F_grey)) more colour-fringe pixels than grey (>= $GATE_MIN)" \
         || bad "subpixel text: only $((F_lcd - F_grey)) more fringe pixels (< $GATE_MIN)"
     [ "$F_grey" -lt "$F_lcd" ] && ok "counter-proof grey mode: grey text has fewer fringe pixels" || bad "counter-proof grey mode does not change the picture"
     [ "$R_lcd" -ge $((W_lcd * 4)) ] && ok "subpixel order: $R_lcd edge pixels in panel order vs $W_lcd reversed" \
         || bad "subpixel order wrong: $R_lcd in panel order vs $W_lcd reversed"
+fi
+AUTO_MAX=${TEXTLCD_AUTO_MAX:-60}
+if [ -n "${F_auto:-}" ] && [ -n "${F_bgr:-}" ]; then
+    [ "$F_auto" -le $((F_grey + AUTO_MAX)) ] && ok "default (auto) in a VM is grey: $F_auto fringe pixels (grey $F_grey, <= +$AUTO_MAX)" \
+        || bad "default (auto) in a VM has colour fringes: $F_auto vs grey $F_grey"
+    [ $((F_lcd - F_auto)) -ge "$GATE_MIN" ] && ok "counter-proof: old default (subpixel) has $((F_lcd - F_auto)) more fringe pixels than auto" \
+        || bad "counter-proof: old default does not differ from auto"
+    [ "$F_bgr" -ge "$GATE_MIN" ] && [ "$W_bgr" -ge $((R_bgr * 4)) ] && ok "bgr setting reverses the order: $W_bgr vs $R_bgr" \
+        || bad "bgr setting wrong: right=$R_bgr wrong=$W_bgr fringe=$F_bgr"
 fi
 echo "TEXTLCD: $pass passed, $fail failed"
 [ "$fail" = 0 ]

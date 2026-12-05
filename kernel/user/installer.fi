@@ -13,6 +13,7 @@ import lineout
 import fuiscene
 import msg
 import instkern
+import bootlangw
 import diskup
 import bootcfg
 import bootdual
@@ -21,6 +22,7 @@ import bootlog
 import instrun
 import instlog
 import instfail
+import instseen
 import errname
 import libc.errno
 import busy
@@ -115,7 +117,9 @@ static mut a_cpw: [u8; 9] = "cryptpw=\0"
 static mut a_cpwv: [u8; 128] = [0 as u8; 128]
 static mut crypt_ks: u64 = 0
 static mut crypt_line: [u8; 200] = [0 as u8; 200]
-static mut line_buf: [u8; 360] = [0 as u8; 360]
+static mut line_buf: [u8; 640] = [0 as u8; 640]
+static mut extra_seen: [u8; 560] = [0 as u8; 560]
+static mut extra_src: [u8; 520] = [0 as u8; 520]
 static mut step_row: [u8; 200] = [0 as u8; 200]
 
 static mut sel_part: u64 = 0xFFFFFFFFFFFFFFFF
@@ -173,6 +177,9 @@ static mut k_f_src: [u8; 19] = "installer.fail.src\0"
 static mut k_f_dst: [u8; 19] = "installer.fail.dst\0"
 static mut k_f_sector: [u8; 23] = "installer.fail.sector\0\0"
 static mut k_f_tries: [u8; 21] = "installer.fail.tries\0"
+static mut k_f_build: [u8; 19] = "installer.fail.bld\0"
+static mut k_f_seen: [u8; 20] = "installer.fail.seen\0"
+static mut k_f_src_list: [u8; 24] = "installer.fail.sources\0\0"
 static mut k_f_log: [u8; 19] = "installer.fail.log\0"
 static mut failed_dev: [u8; 40] = [0 as u8; 40]
 static mut k_s_check: [u8; 22] = "installer.step.check\0\0"
@@ -307,6 +314,9 @@ static mut m_reason: [u8; 19] = "installer: reason=\0"
 static mut m_reason_step: [u8; 7] = " step=\0"
 static mut m_reason_code: [u8; 7] = " code=\0"
 static mut m_reason_detail: [u8; 9] = " detail=\0"
+static mut m_seen: [u8; 17] = "installer: seen \0"
+static mut m_build: [u8; 18] = "installer: build \0"
+static mut m_sources: [u8; 20] = "installer: sources \0"
 static mut m_at: [u8; 15] = "installer: at=\0"
 static mut m_esp: [u8; 16] = "installer: esp=\0"
 
@@ -1081,6 +1091,19 @@ fn account_valid() -> bool {
     return st == STAGE_OK || st == STAGE_NO_PASSWORD
 }
 
+fn build_extras() {
+    b_start((&extra_seen[0 as usize]) as u64, 560)
+    b_s(msg.get(ptr((&k_f_seen[0 as usize]) as u64)))
+    b_c(32)
+    b_s(ptr(instseen.seen_text()))
+    b_end()
+    b_start((&extra_src[0 as usize]) as u64, 520)
+    b_s(msg.get(ptr((&k_f_src_list[0 as usize]) as u64)))
+    b_c(32)
+    b_s(ptr(instseen.sources_text()))
+    b_end()
+}
+
 fn append_io_detail() {
     let side: u64 = instkern.error_side()
     if side == 0 || instfail.reason() == instfail.R_ACCOUNT {
@@ -1746,6 +1769,12 @@ fn run_install_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
         report_at(5)
         return false
     }
+    if !instkern.seal_disk(dev, esp_sector) {
+        busy.close()
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, 1)
+        report_at(5)
+        return false
+    }
     busy.close()
     return true
 }
@@ -2100,44 +2129,18 @@ fn report_step(w_step: u64, nr: u64) {
 static mut p_efi: [u8; 6] = "/efi\0\0"
 static mut p_efi_efi: [u8; 10] = "/efi/EFI\0\0"
 static mut p_efi_boot: [u8; 16] = "/efi/EFI/BOOT\0\0\0"
-static mut p_efi_lim: [u8; 20] = "/efi/limine.conf\0\0\0\0"
 static mut p_efi_kern: [u8; 16] = "/efi/osum.mb\0\0\0\0"
-static mut p_src_bios: [u8; 24] = "/boot/limine-bios.sys\0\0\0"
-static mut p_efi_bios: [u8; 24] = "/efi/limine-bios.sys\0\0\0\0"
-static mut m_bios_yes: [u8; 24] = "installer: bios stages\0\0"
-static mut m_bios_sys: [u8; 30] = "installer: no limine-bios.sys\0"
 static mut m_bios_osb: [u8; 29] = "installer: osboot bios stage\0"
 static mut p_efi_ldr: [u8; 28] = "/efi/EFI/BOOT/BOOTX64.EFI\0\0\0"
-static mut p_src_lim: [u8; 20] = "/boot/limine.conf\0\0\0"
 static mut p_src_kern: [u8; 16] = "/boot/osum.mb\0\0\0"
 static mut p_src_ldr: [u8; 20] = "/boot/BOOTX64.EFI\0\0\0"
 static mut p_src_ocfg: [u8; 20] = "/boot/osboot.cfg\0\0\0\0"
 static mut p_efi_ocfg: [u8; 20] = "/efi/osboot.cfg\0\0\0\0\0"
 static mut p_src_ologo: [u8; 20] = "/boot/osboot.logo\0\0\0"
 static mut p_efi_ologo: [u8; 20] = "/efi/osboot.logo\0\0\0\0"
-static mut p_efi_limdir: [u8; 16] = "/efi/EFI/limine\0"
-static mut p_efi_limldr: [u8; 28] = "/efi/EFI/limine/BOOTX64.EFI\0"
-static mut p_src_limldr: [u8; 17] = "/boot/limine.efi\0"
 static mut t_vfat: [u8; 6] = "vfat\0\0"
 
 static mut d_esp: [u8; 24] = [0 as u8; 24]
-
-fn start_file() -> bool {
-    ulib.sys(ulib.SYS_UNLINK, ptr((&p_efi_lim[0 as usize]) as u64), 0, 0)
-    let f: u64 = ulib.sys(ulib.SYS_OPEN,
-        ptr((&p_efi_lim[0 as usize]) as u64), ulib.O_MAKE, 0)
-    if ulib.bad(f) {
-        return false
-    }
-    let text: u64 = bootcfg.single_text()
-    let n: u64 = text.length(text)
-    let w: u64 = ulib.sys(ulib.SYS_WRITE, f, text, n)
-    ulib.sys(ulib.SYS_CLOSE, f, 0, 0)
-    if ulib.bad(w) || w != n {
-        return false
-    }
-    return true
-}
 
 fn esp_name_nr(dev: u64, nr: u64) {
     ulib.strcpy(ptr((&d_esp[0 as usize]) as u64), dev)
@@ -2161,6 +2164,7 @@ fn esp_name(dev: u64) {
 
 fn bootloader_dual() -> bool {
     if !bootdual.mount(ptr((&d_esp[0 as usize]) as u64)) {
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, 60)
         report_at(60)
         return false
     }
@@ -2174,6 +2178,7 @@ fn bootloader_dual() -> bool {
         bootdual.unmount()
     }
     if code != bootdual.E_NONE {
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, code)
         report_at(code)
         return false
     }
@@ -2203,34 +2208,20 @@ fn bootloader() -> bool {
         report_at(52)
         succeeded = false
     }
+    if succeeded && !instkern.copy_file(ptr((&p_src_ocfg[0 as usize]) as u64),
+        ptr((&p_efi_ocfg[0 as usize]) as u64)) {
+        report_at(53)
+        succeeded = false
+    }
     if succeeded {
-        instkern.copy_file(ptr((&p_src_ocfg[0 as usize]) as u64),
-            ptr((&p_efi_ocfg[0 as usize]) as u64))
+        let _lang: bool = bootlangw.stamp(ptr((&p_efi_ocfg[0 as usize]) as u64))
         instkern.copy_file(ptr((&p_src_ologo[0 as usize]) as u64),
             ptr((&p_efi_ologo[0 as usize]) as u64))
-        ulib.sys(ulib.SYS_MKDIR, ptr((&p_efi_limdir[0 as usize]) as u64), 0, 0)
-        instkern.copy_file(ptr((&p_src_limldr[0 as usize]) as u64),
-            ptr((&p_efi_limldr[0 as usize]) as u64))
     }
 
     if succeeded && instkern.bios_kind() == 2 {
         say(ptr((&m_bios_osb[0 as usize]) as u64))
         lineout.end_line()
-    }
-    if succeeded && instkern.bios_present() {
-        if instkern.copy_file(ptr((&p_src_bios[0 as usize]) as u64),
-            ptr((&p_efi_bios[0 as usize]) as u64)) {
-            say(ptr((&m_bios_yes[0 as usize]) as u64))
-            lineout.end_line()
-        } else {
-            say(ptr((&m_bios_sys[0 as usize]) as u64))
-            lineout.end_line()
-        }
-    }
-
-    if succeeded && !start_file() {
-        report_at(53)
-        succeeded = false
     }
     ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
     ulib.sys(ulib.SYS_UMOUNT2, ptr((&p_efi[0 as usize]) as u64), 0, 0)
@@ -2284,7 +2275,11 @@ fn build() {
         let _e: usize = fuiscene.label(col, (&esp_row[0 as usize]) as u64)
     }
     if finished == 2 {
-        let _s: usize = fuiscene.label_wrap(col, (&line_buf[0 as usize]) as u64, 5)
+        let _s: usize = fuiscene.label_wrap(col, (&line_buf[0 as usize]) as u64, 6)
+        if instfail.reason() == instfail.R_NO_KERNEL {
+            let _x: usize = fuiscene.label_wrap(col, (&extra_seen[0 as usize]) as u64, 4)
+            let _y: usize = fuiscene.label_wrap(col, (&extra_src[0 as usize]) as u64, 4)
+        }
     } else {
         let _s: usize = fuiscene.label(col, (&line_buf[0 as usize]) as u64)
     }
@@ -2622,6 +2617,7 @@ fn u_start(args: u64) -> u64 {
                 if instfail.reason() == instfail.R_NONE && instkern.error_at() == instkern.F_NO_KERNEL {
                     instfail.note(instfail.R_NO_KERNEL, 0, 0)
                 }
+                instseen.load()
                 instfail.log_failure()
                 say(ptr((&m_reason[0 as usize]) as u64))
                 lineout.add_unum(instfail.reason())
@@ -2632,7 +2628,18 @@ fn u_start(args: u64) -> u64 {
                 say(ptr((&m_reason_detail[0 as usize]) as u64))
                 lineout.add_unum(instfail.detail())
                 lineout.end_line()
-                b_start((&line_buf[0 as usize]) as u64, 360)
+                say(ptr((&m_build[0 as usize]) as u64))
+                say(ptr(instseen.build_text()))
+                lineout.end_line()
+                if instfail.reason() == instfail.R_NO_KERNEL {
+                    say(ptr((&m_seen[0 as usize]) as u64))
+                    say(ptr(instseen.seen_text()))
+                    lineout.end_line()
+                    say(ptr((&m_sources[0 as usize]) as u64))
+                    say(ptr(instseen.sources_text()))
+                    lineout.end_line()
+                }
+                b_start((&line_buf[0 as usize]) as u64, 640)
                 b_s(msg.get(ptr((&k_fail[0 as usize]) as u64)))
                 b_c(32)
                 b_s(msg.get(ptr((&k_f_step[0 as usize]) as u64)))
@@ -2662,8 +2669,13 @@ fn u_start(args: u64) -> u64 {
                 append_io_detail()
                 b_c(46)
                 b_c(32)
+                b_s(msg.get(ptr((&k_f_build[0 as usize]) as u64)))
+                b_c(32)
+                b_s(ptr(instseen.build_text()))
+                b_c(32)
                 b_s(msg.get(ptr((&k_f_log[0 as usize]) as u64)))
                 b_end()
+                build_extras()
             } else {
                 build_status()
             }

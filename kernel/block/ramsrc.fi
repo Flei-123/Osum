@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import arch.arch
+
+export { present, holds, blocks, read_block, note_write }
+
+const BLOCK_SIZE: u64 = 512
+const CHUNK_SHIFT: u64 = 6
+const CHUNK_COUNT: u64 = 65536
+const BITMAP_BYTES: u64 = 8192
+
+static mut dirty: [u8; 8192] = [0 as u8; 8192]
+
+fn blocks(state: u64) -> u64 {
+    if kstate.get(state, kstate.MOD_OK) == 0 {
+        return 0
+    }
+    return kstate.get(state, kstate.MOD_BYTES) / BLOCK_SIZE
+}
+
+fn present(state: u64) -> bool {
+    if kstate.get(state, kstate.DISK) != 0 {
+        return false
+    }
+    return blocks(state) != 0
+}
+
+fn chunk_dirty(chunk: u64) -> bool {
+    if chunk >= CHUNK_COUNT {
+        return true
+    }
+    return (dirty[(chunk >> 3) as usize] as u64 >> (chunk & 7)) & 1 != 0
+}
+
+fn holds(state: u64, lba: u64) -> bool {
+    if !present(state) {
+        return false
+    }
+    return lba < blocks(state) && !chunk_dirty(lba >> CHUNK_SHIFT)
+}
+
+fn note_write(lba: u64, count: u64) {
+    if count == 0 {
+        return
+    }
+    var chunk: u64 = lba >> CHUNK_SHIFT
+    let last: u64 = (lba + count - 1) >> CHUNK_SHIFT
+    while chunk <= last && chunk < CHUNK_COUNT {
+        let slot: usize = (chunk >> 3) as usize
+        dirty[slot] = (dirty[slot] as u64 | (1 << (chunk & 7))) as u8
+        chunk = chunk + 1
+    }
+}
+
+fn read_block(state: u64, lba: u64, dst: u64) {
+    arch.copy_words(dst, kstate.get(state, kstate.MOD_BASE) + lba * BLOCK_SIZE, BLOCK_SIZE / 8)
+}

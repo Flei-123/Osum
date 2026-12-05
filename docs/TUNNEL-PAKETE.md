@@ -124,7 +124,7 @@ hineinzuübersetzen — und genau das gibt es jetzt:
 ./tools/build-kernel.sh osum.mb --ohne-tunnel
 ```
 
-baut mit `kernel/wg-aus.fi` statt `kernel/wg.fi`: eine Datei, in der
+baut mit `kernel/wg-off.fi` statt `kernel/wg.fi`: eine Datei, in der
 jede Funktion „es gibt keinen Tunnel" sagt, in **derselben Form**, in
 der `kernel/wg.fi` es sagt, wenn keiner eingerichtet wurde. Deshalb
 braucht weder `kernel/inet.fi` noch `kernel/netsvc.fi` eine

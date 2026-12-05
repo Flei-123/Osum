@@ -2,7 +2,7 @@ import hashlib
 import re
 import sys
 
-PRE = "path: boot():"
+PRE = "kernel "
 
 
 def lines_of(text):
@@ -11,8 +11,8 @@ def lines_of(text):
 
 def reference(text):
     lines = lines_of(text)
-    starts = [i for i, l in enumerate(lines) if l.startswith("/")]
-    if not starts or lines[starts[0]].startswith("//"):
+    starts = [i for i, l in enumerate(lines) if l.startswith("entry ")]
+    if not starts:
         return 1, None
     first = starts[0]
     end = starts[1] if len(starts) > 1 else len(lines)
@@ -24,24 +24,24 @@ def reference(text):
     PATH_A = PRE + kdir + "/osum.mb"
     PATH_B = PRE + kdir + "/osum-b.mb"
     head = lines[:first]
-    d = [i for i, l in enumerate(head) if l.startswith("default_entry:")]
+    d = [i for i, l in enumerate(head) if l.startswith("default ")]
     if d:
-        val = head[d[0]][len("default_entry:"):].strip()
+        val = head[d[0]][len("default "):].strip()
         if val not in ("1", "2"):
             return 3, None
     b_lines = [i for i, l in enumerate(lines) if l.lstrip(" \t").rstrip("\r\n") == PATH_B]
     has_b = bool(b_lines)
     if has_b:
         e3 = starts[2] if len(starts) > 2 else len(lines)
-        if end >= len(lines) or not (end <= b_lines[0] < e3) or lines[end].startswith("//"):
+        if end >= len(lines) or not (end <= b_lines[0] < e3):
             return 4, None
     out_head = list(head)
     if d:
         eol = re.search(r"[\r\n].*$", head[d[0]], re.S)
         tail = head[d[0]][eol.start():] if eol else ""
-        out_head[d[0]] = "default_entry: 2" + tail
+        out_head[d[0]] = "default 2" + tail
     else:
-        out_head = ["default_entry: 2\n"] + out_head
+        out_head = ["default 2\n"] + out_head
     out = out_head + block
     if not has_b:
         a_text = "".join(block)

@@ -5,6 +5,7 @@ import wlan.device
 import wlan.iwl_fwcaps
 import wlan.iwl_ops
 import wlan.iwl_txresp
+import wlan.iwl_rs
 import wlan.mgmt
 
 const CAP: usize = 2048
@@ -481,6 +482,73 @@ fn seq_lq(on: bool) {
     temit()
 }
 
+fn seq_rs(ht: bool, bad_tx: u64, good_tx: u64) {
+    var g: device.Device = device.device_new()
+    var o: iwl_ops.Mvm = iwl_ops.mvm_new()
+    var mac: [u8; 6] = [2, 0, 0, 0, 1, 0]
+    var bssid: [u8; 6] = [2, 0, 0, 0, 0, 0]
+    var key: [u8; 16] = [0x55; 16]
+    var ies: [u8; 30] = [0; 30]
+    iwl_ops.ops_set_address(&o, (&mac[0]) as u64)
+    iwl_ops.ops_set_hw_crypto(&o, false)
+    iwl_fwcaps.caps_set_quirks(iwl_ops.ops_caps(&o), iwl_fwcaps.Q_LQ)
+    if ht {
+        ies[0] = 45 as u8
+        ies[1] = 26 as u8
+        ies[2] = 0x2C as u8
+        ies[5] = 0xFF as u8
+    } else {
+        ies[0] = 1 as u8
+        ies[1] = 2 as u8
+        ies[2] = 0x8C as u8
+        ies[3] = 0x12 as u8
+    }
+    log_n = 0
+    rxq_n = 0
+    rxq_at = 0
+    if !iwl_ops.ops_attach(&g, &o, 0, t_submit, t_poll) { tlit("attach fail"); temit(); return }
+    let r0: i64 = iwl_ops.ops_setup(&o)
+    let r1: i64 = iwl_ops.ops_peer_add(&o, (&bssid[0]) as u64)
+    iwl_ops.ops_peer_ies(&o, (&ies[0]) as u64, 30)
+    log_n = 0
+    let r2: i64 = iwl_ops.ops_associated(&o, 5)
+    let r3: i64 = device.key_set(&g, device.KEY_PTK, 0, (&key[0]) as u64, 16)
+    var fr: [u8; 40] = [0; 40]
+    fr[0] = 0x08 as u8
+    fr[1] = 0x41 as u8
+    fr[4] = 2 as u8
+    fr[24] = 0xAA as u8
+    fr[25] = 0xAA as u8
+    fr[26] = 0x03 as u8
+    var i: u64 = 0
+    while i < bad_tx {
+        rx_txresp(0x82, 3)
+        let _n: i64 = device.receive(&g, (&outb[0]) as u64, 2048)
+        rxq_n = 0
+        rxq_at = 0
+        i = i + 1
+    }
+    i = 0
+    while i < good_tx {
+        rx_txresp(1, 0)
+        let _n: i64 = device.receive(&g, (&outb[0]) as u64, 2048)
+        rxq_n = 0
+        rxq_at = 0
+        i = i + 1
+    }
+    let r4: i64 = device.send(&g, (&fr[0]) as u64, 40)
+    dump_log()
+    let rs: *mut iwl_rs.Rs = iwl_ops.ops_rs(&o)
+    tlit("rs ")
+    if iwl_rs.rs_ht(rs) { tch(49) } else { tch(48) }
+    tch(32); tnum(iwl_rs.rs_start(rs)); tch(32); tnum(iwl_rs.rs_len(rs)); tch(32)
+    tnum(iwl_rs.rs_downs(rs)); tch(32); tnum(iwl_rs.rs_ups(rs))
+    temit()
+    tlit("rc ")
+    tsigned(r0); tch(32); tsigned(r1); tch(32); tsigned(r2); tch(32); tsigned(r3); tch(32); tsigned(r4)
+    temit()
+}
+
 fn fail_step_cmd(at_cmd: i64) {
     var g: device.Device = device.device_new()
     var o: iwl_ops.Mvm = iwl_ops.mvm_new()
@@ -541,6 +609,12 @@ fn run_line(line: u64, len: usize) {
     if word_is(line, len, &at, "dq") { seq_var(iwl_fwcaps.Q_DQ | iwl_fwcaps.Q_TX_OFF); return }
     if word_is(line, len, &at, "base") { seq_var(iwl_fwcaps.Q_TX_OFF); return }
     if word_is(line, len, &at, "lqoff") { seq_lq(false); return }
+    if word_is(line, len, &at, "rsht") { seq_rs(true, 0, 0); return }
+    if word_is(line, len, &at, "rsleg") { seq_rs(false, 0, 0); return }
+    if word_is(line, len, &at, "rsdown") { seq_rs(true, 4, 0); return }
+    if word_is(line, len, &at, "rsfloor") { seq_rs(true, 40, 0); return }
+    if word_is(line, len, &at, "rsup") { seq_rs(true, 2, 16); return }
+    if word_is(line, len, &at, "rslegbad") { seq_rs(false, 10, 0); return }
     if word_is(line, len, &at, "build") {
         let ch: i64 = field_num(line, len, &at)
         let sl: i64 = field_hex(line, len, &at, (&f0[0]) as u64)
