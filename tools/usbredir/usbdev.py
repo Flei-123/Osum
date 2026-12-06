@@ -43,6 +43,9 @@ ap.add_argument('--settle', type=float, default=1.0)
 ap.add_argument('--slow-wake', type=int, default=0)
 ap.add_argument('--rndis-init-lag-ms', type=int, default=0)
 ap.add_argument('--rndis-agg', type=int, default=1)
+ap.add_argument('--switch-trigger', default='')
+ap.add_argument('--switch-profile', default='')
+ap.add_argument('--switch-gap-ms', type=int, default=800)
 A = ap.parse_args()
 MAC = bytes(int(x, 16) for x in A.mac.split(':'))
 LOGF = open(A.log, 'w') if A.log else sys.stderr
@@ -163,6 +166,10 @@ PROFILES['android-rndis'] = dict(kind='rndis', vid=0x18D1, pid=0x4EE4, dcls=0, m
 PROFILES['android-rndis-msc'] = dict(kind='rndis', vid=0x18D1, pid=0x4EE4, dcls=0, multi=1, cfgs=[
     msc_iface(0, 0x85, 0x05) + adb_iface(1, 0x86, 0x06),
     rndis_ifaces(0) + adb_iface(2, 0x84, 0x04)])
+PROFILES['xiaomi-adb'] = dict(kind='adb', vid=0x2717, pid=0xFF08, dcls=0, multi=1, cfgs=[
+    adb_iface(0, 0x81, 0x01)])
+PROFILES['xiaomi-rndis'] = dict(kind='rndis', vid=0x2717, pid=0xFF88, dcls=0, multi=1, cfgs=[
+    rndis_ifaces(0) + adb_iface(2, 0x84, 0x04)])
 PROFILES['android-ncm'] = dict(kind='ncm', vid=0x18D1, pid=0x4EE8, dcls=0, multi=1, cfgs=[
     adb_iface(0, 0x84, 0x04) + ncm_ifaces(1)])
 PROFILES['ch336'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, cfgs=[vendor_ifaces(), ecm_ifaces(0)])
@@ -185,9 +192,18 @@ import uvcmodel
 for _name in hidmodel.SPEC:
     PROFILES['hid-' + _name] = dict(kind='hid', vid=0x10C4, pid=0x0005, dcls=0, multi=1, cfgs=[hidmodel.hid_ifaces(_name)])
 PROFILES['uvc'] = dict(kind='uvc', vid=0x046D, pid=0x0825, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces()])
-PROF = PROFILES[A.profile]
-KIND = PROF['kind']
-CFGS = [build_cfg(i + 1, c) for i, c in enumerate(PROF['cfgs'])]
+PROF = KIND = CFGS = None
+
+
+def use_profile(name):
+    global PROF, KIND, CFGS
+    A.profile = name
+    PROF = PROFILES[name]
+    KIND = PROF['kind']
+    CFGS = [build_cfg(i + 1, c) for i, c in enumerate(PROF['cfgs'])]
+
+
+use_profile(A.profile)
 
 
 def dev_desc():
@@ -768,6 +784,14 @@ def main():
                 cycles_done += 1
                 t_conn = now
                 t_ready = 0.0
+        if connected and not unplugged and A.switch_trigger and os.path.exists(A.switch_trigger):
+            os.unlink(A.switch_trigger)
+            d.tx(T_DISCONNECT, 0)
+            log('device_disconnect for mode switch')
+            time.sleep(A.switch_gap_ms / 1000.0)
+            use_profile(A.switch_profile)
+            d.connect_dev()
+            t_conn = time.time()
         if connected and not unplugged and A.unplug and os.path.exists(A.unplug):
             d.tx(T_DISCONNECT, 0)
             connected = False
