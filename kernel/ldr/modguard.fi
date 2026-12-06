@@ -13,6 +13,7 @@ export { recover, recover_overdue, resume_rip, resume_rsp, VEC_CALL_TIMEOUT }
 
 const KERN_LO: u64 = 0x100000
 const MAX_UNWIND: u64 = 0x40000
+const MAX_CALLERS: u64 = 12
 const EXC_DIVIDE: u64 = 0
 const EXC_BOUND: u64 = 5
 const EXC_INVALID_OP: u64 = 6
@@ -47,13 +48,13 @@ fn recoverable(vector: u64) -> bool {
     return vector == EXC_FPU_ERROR || vector == EXC_ALIGNMENT || vector == EXC_SIMD
 }
 
-fn say_fault(state: u64, k: u64, rip: u64, vector: u64, cr2: u64) {
+fn say_fault(state: u64, k: u64, rip: u64, rsp: u64, vector: u64, cr2: u64) {
     var s_pre: [u8; 16] = "module: fault \0\0"
     var s_vec: [u8; 6] = " vec \0"
     var s_at: [u8; 5] = " at \0"
     var s_cr2: [u8; 6] = " cr2 \0"
-    var s_msg: [u8; 36] = "module code faulted, module retired\0"
-    var s_src: [u8; 7] = "module\0"
+    var s_msg: [u8; 19] = "fault vec,offset: \0"
+    var s_cr: [u8; 17] = "fault base,cr2: \0"
     serial.puts((&s_pre[0]) as u64)
     serial.puts(modsym.name_of(k))
     serial.puts((&s_vec[0]) as u64)
@@ -63,7 +64,26 @@ fn say_fault(state: u64, k: u64, rip: u64, vector: u64, cr2: u64) {
     serial.puts((&s_cr2[0]) as u64)
     serial.hex(cr2)
     serial.nl()
-    klog.sayh(state, klog.L_ERROR, (&s_src[0]) as u64, (&s_msg[0]) as u64, rip)
+    klog.sayhh(state, klog.L_ERROR, modsym.name_of(k), (&s_cr[0]) as u64, module.base_of(state, k), cr2)
+    klog.sayhh(state, klog.L_ERROR, modsym.name_of(k), (&s_msg[0]) as u64, vector, modsym.offset_of(k, rip))
+    say_callers(state, k, rsp)
+}
+
+fn say_callers(state: u64, k: u64, rsp: u64) {
+    var s_call: [u8; 16] = "caller off,sp: \0"
+    var at: u64 = rsp
+    var shown: u64 = 0
+    while at < rsp + MAX_UNWIND && shown < MAX_CALLERS {
+        var word: u64 = 0
+        if !safemem.read64(state, at, (&word) as u64) {
+            return
+        }
+        if modsym.find(word) == k {
+            klog.sayhh(state, klog.L_ERROR, modsym.name_of(k), (&s_call[0]) as u64, modsym.offset_of(k, word), at - rsp)
+            shown = shown + 1
+        }
+        at = at + 8
+    }
 }
 
 fn return_address(state: u64, saved_rsp: u64) -> u64 {
@@ -99,7 +119,7 @@ fn recover(state: u64, rip: u64, rsp: u64, vector: u64, cr2: u64) -> bool {
     }
     module.mark_fault(state, k)
     modcall.disarm(slot)
-    say_fault(state, k, rip, vector, cr2)
+    say_fault(state, k, rip, rsp, vector, cr2)
     next_rip = ret
     next_rsp = saved_rsp
     return true
