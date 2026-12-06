@@ -8,6 +8,10 @@ import drv.bt.btlink
 import usbnet.le
 import bt.hci
 import bt.ble
+import bt.intel
+import bt.intelload
+import fs.fs
+import libc.octets
 import bus.drvreg
 import bus.drvclass
 import libc.regio
@@ -80,9 +84,23 @@ const C_PEERTYPE: u64 = 32
 const C_INDCI: u64 = 33
 const C_OUTDCI: u64 = 34
 const C_VID: u64 = 35
+const C_LDFRAME: u64 = 36
+const C_FW: u64 = 37
+const C_FWLEN: u64 = 38
+const C_LOAD: u64 = 39
+const C_VERLEN: u64 = 40
 const VID_INTEL: u64 = 0x8087
+const FW_FRAMES: u64 = 512
+const FW_CAP: u64 = 2097152
+const FW_READ_CHUNK: u64 = 4096
+const LOAD_TRIES: u64 = 8000
+const FW_DIR_LEN: u64 = 20
+const VER_CAP: u64 = 256
 
-static mut bt_st: [u64; 40] = [0 as u64; 40]
+static mut bt_st: [u64; 48] = [0 as u64; 48]
+static mut bt_ld: [u8; 128] = [0 as u8; 128]
+static mut bt_ver: [u8; 256] = [0 as u8; 256]
+static mut bt_fwpath: [u8; 48] = [0 as u8; 48]
 static mut bt_peer: [u8; 8] = [0 as u8; 8]
 static mut bt_tab: [u64; 66] = [0 as u64; 66]
 static mut bt_name: [u8; 24] = [0 as u8; 24]
@@ -92,7 +110,11 @@ static mut t_addr: [u8; 10] = "bt: addr \0"
 static mut t_ver: [u8; 17] = "bt: version hci=\0"
 static mut t_mfr: [u8; 6] = " mfr=\0"
 static mut t_fail: [u8; 22] = "bt: init failed step=\0"
-static mut t_intel: [u8; 58] = "bt: intel controller without firmware loader, staying off\0"
+static mut t_intel: [u8; 50] = "bt: intel controller not operational, staying off\0"
+static mut t_fwdir: [u8; 21] = "/lib/firmware/intel/\0"
+static mut t_fwmiss: [u8; 29] = "bt: intel firmware missing: \0"
+static mut t_loaded: [u8; 26] = "bt: intel firmware loaded\0"
+static mut t_lfail: [u8; 28] = "bt: intel load failed code=\0"
 static mut t_gone: [u8; 13] = "bt: detached\0"
 static mut t_done: [u8; 20] = "bt: inquiry done n=\0"
 static mut t_two: [u8; 30] = "bt: second controller ignored\0"
@@ -309,7 +331,11 @@ fn handle_event(ev: u64, n: u64) {
     cs(C_EVENTS, cg(C_EVENTS) + 1)
     let code: u64 = hci.event_code(ev)
     btlink.on_event(ev, n)
+    if cg(C_LOAD) != 0 {
+        intelload.on_event((&bt_ld[0]) as u64, ev, n, cg(C_FW), cg(C_FWLEN))
+    }
     if code == hci.EV_COMMAND_COMPLETE {
+        keep_version(ev, n)
         copy_res(ev, n)
         cs(C_CCOP, hci.cc_opcode(ev))
         cs(C_CCST, hci.cc_status(ev))
@@ -444,6 +470,147 @@ fn init_command(state: u64, step: u64) -> bool {
     return wait_cc(state, hci.init_opcode(step), seq0) == 0
 }
 
+fn keep_version(ev: u64, n: u64) {
+    if hci.cc_opcode(ev) != intel.OP_READ_VERSION {
+        return
+    }
+    var m: u64 = n
+    if m > VER_CAP {
+        m = VER_CAP
+    }
+    octets.copy((&bt_ver[0]) as u64, ev, m)
+    cs(C_VERLEN, m)
+}
+
+fn send_at(state: u64, buf: u64, n: u64) -> bool {
+    if n == 0 {
+        return false
+    }
+    return xhci.control(state, cg(C_SLOT), 0x20, 0, 0, 0, n, buf, false) >= 0
+}
+
+fn fw_path(cnvi: u64, cnvr: u64) -> u64 {
+    var i: u64 = 0
+    while i < FW_DIR_LEN {
+        bt_fwpath[i as usize] = t_fwdir[i as usize]
+        i = i + 1
+    }
+    let _n: u64 = intel.fw_name((&bt_fwpath[0]) as u64 + FW_DIR_LEN, cnvi, cnvr)
+    return (&bt_fwpath[0]) as u64
+}
+
+fn read_fw(state: u64, path: u64) -> bool {
+    if cg(C_FW) == 0 {
+        let f: u64 = mmframe.frame_run(state, FW_FRAMES)
+        if f == 0 {
+            return false
+        }
+        cs(C_FW, f)
+    }
+    let ino: u64 = fs.path(state, path)
+    let size: u64 = fs.inode_size(state, ino)
+    if ino == 0 || size == 0 || size > FW_CAP {
+        serial.puts((&t_fwmiss[0]) as u64)
+        serial.puts(path)
+        serial.nl()
+        return false
+    }
+    var done: u64 = 0
+    while done < size {
+        var take: u64 = size - done
+        if take > FW_READ_CHUNK {
+            take = FW_READ_CHUNK
+        }
+        if fs.read_at(state, ino, done, cg(C_FW) + done, take) != take {
+            return false
+        }
+        done = done + take
+    }
+    cs(C_FWLEN, size)
+    return true
+}
+
+fn free_fw(state: u64) {
+    var i: u64 = 0
+    while cg(C_FW) != 0 && i < FW_FRAMES {
+        mmframe.frame_free(state, cg(C_FW) + i * 4096)
+        i = i + 1
+    }
+    cs(C_FW, 0)
+    cs(C_FWLEN, 0)
+}
+
+fn query_version(state: u64) -> bool {
+    let n: u64 = intel.build_read_version(frame() + F_CMD)
+    let seq0: u64 = cg(C_CCSEQ)
+    cs(C_VERLEN, 0)
+    if !send(state, n) {
+        return false
+    }
+    return wait_cc(state, intel.OP_READ_VERSION, seq0) == 0 && cg(C_VERLEN) != 0
+}
+
+fn run_loader(state: u64) -> u64 {
+    let l: u64 = (&bt_ld[0]) as u64
+    let cmd: u64 = cg(C_LDFRAME)
+    var tries: u64 = 0
+    while tries < LOAD_TRIES {
+        let s: u64 = intelload.state(l)
+        if s == intelload.L_DONE || s == intelload.L_FAILED {
+            return s
+        }
+        let n: u64 = intelload.next_command(l, cg(C_FW), cg(C_FWLEN), cmd)
+        if n != 0 && !send_at(state, cmd, n) {
+            return intelload.L_FAILED
+        }
+        pump(state)
+        xhci.udelay(state, 500)
+        tries = tries + 1
+    }
+    return intelload.L_FAILED
+}
+
+fn intel_load(state: u64) -> bool {
+    if !query_version(state) {
+        return false
+    }
+    let ver: u64 = (&bt_ver[0]) as u64
+    let img: u64 = intel.img_type(ver)
+    if img == intel.IMG_OPERATIONAL {
+        return true
+    }
+    let cnvi: u64 = intel.tlv_u32(ver, intel.TLV_CNVI_TOP)
+    let cnvr: u64 = intel.tlv_u32(ver, intel.TLV_CNVR_TOP)
+    if img != intel.IMG_BOOTLOADER || cnvi == intel.NOT_FOUND || cnvr == intel.NOT_FOUND {
+        return false
+    }
+    if cg(C_LDFRAME) == 0 {
+        let f: u64 = mmframe.frame_run(state, 1)
+        if f == 0 {
+            return false
+        }
+        cs(C_LDFRAME, f)
+    }
+    if !read_fw(state, fw_path(cnvi, cnvr)) {
+        free_fw(state)
+        return false
+    }
+    intelload.init((&bt_ld[0]) as u64)
+    cs(C_LOAD, 1)
+    let r: u64 = run_loader(state)
+    cs(C_LOAD, 0)
+    free_fw(state)
+    if r != intelload.L_DONE {
+        serial.puts((&t_lfail[0]) as u64)
+        serial.dec(intelload.failure((&bt_ld[0]) as u64))
+        serial.nl()
+        return false
+    }
+    serial.puts((&t_loaded[0]) as u64)
+    serial.nl()
+    return true
+}
+
 fn store_addr() {
     var v: u64 = 0
     var i: u64 = 0
@@ -504,6 +671,9 @@ fn attach(state: u64, slot: u64, dci: u64) -> bool {
     requeue(state)
     var step: u64 = 0
     var ok: bool = true
+    if cg(C_VID) == VID_INTEL && !intel_load(state) {
+        ok = false
+    }
     while ok && step < hci.INIT_STEPS {
         cs(C_STEP, step)
         ok = init_command(state, step)
