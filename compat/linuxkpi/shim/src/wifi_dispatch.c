@@ -30,6 +30,28 @@ static int op_stop(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
+static int conf_tx_default(struct lkpi_wifi_hw *w, u16 ac)
+{
+	struct ieee80211_tx_queue_params params = { .txop = 0, .cw_min = EDCA_CW_MIN, .cw_max = EDCA_CW_MAX, .aifs = EDCA_AIFS };
+
+	if (!w->ops->conf_tx)
+		return 0;
+	return w->ops->conf_tx(&w->hw, &w->vif.vif, 0, ac, &params);
+}
+
+static int set_default_edca(struct lkpi_wifi_hw *w)
+{
+	u16 ac;
+	int rc;
+
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+		rc = conf_tx_default(w, ac);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
+
 static int op_add_interface(struct lkpi_wifi_hw *w)
 {
 	int rc;
@@ -38,9 +60,10 @@ static int op_add_interface(struct lkpi_wifi_hw *w)
 		return LKPI80211_EPROTO;
 	w->vif.vif.type = NL80211_IFTYPE_STATION;
 	rc = w->ops->add_interface(&w->hw, &w->vif.vif);
-	if (!rc)
-		w->state.iface = 1;
-	return rc;
+	if (rc)
+		return rc;
+	w->state.iface = 1;
+	return set_default_edca(w);
 }
 
 static int op_remove_interface(struct lkpi_wifi_hw *w)
@@ -246,13 +269,9 @@ static int op_vif_cfg(struct lkpi_wifi_hw *w)
 
 static int op_conf_tx(struct lkpi_wifi_hw *w, u64 arg)
 {
-	struct ieee80211_tx_queue_params params = { .txop = 0, .cw_min = EDCA_CW_MIN, .cw_max = EDCA_CW_MAX, .aifs = EDCA_AIFS };
-
 	if (arg >= IEEE80211_NUM_ACS || !w->state.assigned)
 		return LKPI80211_EPROTO;
-	if (!w->ops->conf_tx)
-		return 0;
-	return w->ops->conf_tx(&w->hw, &w->vif.vif, 0, arg, &params);
+	return conf_tx_default(w, arg);
 }
 
 static int op_set_key(struct lkpi_wifi_hw *w, u64 arg)

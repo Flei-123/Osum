@@ -123,7 +123,8 @@ wmutant stepskip wifi_dispatch.c "if (arg != old + 1 && arg + 1 != old)" "if (0)
 wmutant keymap wifi_dispatch.c "arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_DEL_PAIRWISE;" "arg == MACPLAN_KEY_SET_PAIRWISE;"
 wmutant qosmap wifi_dispatch.c "changed = BSS_CHANGED_QOS;" "changed = BSS_CHANGED_BSSID;"
 wmutant assocflag wifi_dispatch.c "cfg.assoc = w->state.sta_state >= IEEE80211_STA_ASSOC;" "cfg.assoc = 1;"
-wmutant acdrop wifi_dispatch.c "0, arg, &params);" "0, 0, &params);"
+wmutant acdrop wifi_dispatch.c "0, ac, &params);" "0, 0, &params);"
+wmutant noedca wifi_dispatch.c "rc = conf_tx_default(w, ac);" "rc = 0;"
 wmutant skbleak wifi_skb.c "	live--;
 	for (i = 0;" "	for (i = 0;"
 wmutant doublefree wifi_skb.c "if (!skb->in_use || skb->magic != SKB_MAGIC_LIVE) {" "if (0) {"

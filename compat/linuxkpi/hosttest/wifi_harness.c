@@ -2,6 +2,7 @@
 #include <osum/macplan_ops.h>
 
 #define LOG_MAX 64
+#define EDCA_ALL_ACS ((1u << IEEE80211_NUM_ACS) - 1)
 #define LINE_MAX_BYTES 1024
 #define SYS_READ 0
 #define SYS_WRITE 1
@@ -25,6 +26,8 @@ struct fake {
 	u32 contract_errors;
 	u32 tx_calls;
 	u32 vif_assoc_wrong;
+	u32 edca_acs;
+	bool assigned;
 	int fail_op;
 	int fail_rc;
 };
@@ -95,6 +98,7 @@ static void f_stop(struct ieee80211_hw *hw, bool suspend)
 static int f_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
 	seen_vif = vif;
+	fake.edca_acs = 0;
 	record(MACPLAN_OP_ADD_INTERFACE, 0);
 	return 0;
 }
@@ -129,6 +133,9 @@ static void f_remove_chanctx(struct ieee80211_hw *hw, struct ieee80211_chanctx_c
 static int f_assign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *conf,
 		    struct ieee80211_chanctx_conf *ctx)
 {
+	if (fake.edca_acs != EDCA_ALL_ACS)
+		fake.contract_errors++;
+	fake.assigned = true;
 	record(MACPLAN_OP_ASSIGN_VIF_CHANCTX, 0);
 	return 0;
 }
@@ -136,6 +143,7 @@ static int f_assign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct i
 static void f_unassign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *conf,
 		       struct ieee80211_chanctx_conf *ctx)
 {
+	fake.assigned = false;
 	record(MACPLAN_OP_UNASSIGN_VIF_CHANCTX, 0);
 }
 
@@ -179,6 +187,9 @@ static int f_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif, unsigne
 {
 	if (!params->aifs || !params->cw_min || params->cw_max < params->cw_min)
 		fake.contract_errors++;
+	fake.edca_acs |= 1u << ac;
+	if (!fake.assigned)
+		return 0;
 	record(MACPLAN_OP_CONF_TX, ac);
 	return 0;
 }
@@ -433,6 +444,7 @@ static void refusals(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, sta_auth, 1) == LKPI80211_EPROTO, "refusal: sta_state before start/chanctx");
 	check(lkpi80211_apply(hw, add_ctx, 1) == LKPI80211_EPROTO, "refusal: chanctx without interface");
 	check(lkpi80211_apply(hw, up, 2) == 0, "start + add_interface accepted");
+	check(fake.edca_acs == EDCA_ALL_ACS, "add_interface sets default EDCA on every AC");
 	check(lkpi80211_apply(hw, start, 1) == LKPI80211_EPROTO, "refusal: double start");
 	check(lkpi80211_apply(hw, bad, 1) == LKPI80211_EINVAL, "refusal: unknown op");
 	check(lkpi80211_apply(hw, chain, 3) == LKPI80211_EPROTO, "refusal: sta_state skipping NONE stops the chain");

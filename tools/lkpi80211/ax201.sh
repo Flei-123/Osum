@@ -31,6 +31,7 @@ done
 for sym in iwl_pcie_ctxt_info_init iwl_txq_gen2_tx iwl_trans_pcie_gen2_start_fw iwl_pci_probe; do
     grep -qaF "$sym" "$PK/iwlwifi.omod" && ok "module carries $sym" || bad "module lacks $sym"
 done
+has "$PK/iwlwifi.omod" "reset_done %d" "module carries the non-MSI-X reset-done backport (compat/linuxkpi/patches/iwlwifi)"
 
 mkdir -p "$D/f1" "$D/f2"
 awk -F'\t' 'BEGIN{OFS="\t"} $1=="fw-iwlwifi-qu-b0" {$6="0000000000000000000000000000000000000000000000000000000000000000"} {print}' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
