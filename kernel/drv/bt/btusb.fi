@@ -5,6 +5,7 @@ import mm.mmframe
 import drv.usb.xhci
 import drv.bt.btacl
 import drv.bt.btlink
+import drv.bt.btlog
 import usbnet.le
 import bt.hci
 import bt.ble
@@ -21,7 +22,7 @@ export {
     LINK_NONE, LINK_CONNECTING, LINK_UP, controller_addr, hci_ver,
     manufacturer, table, TAB_CAP, scans_started, scans_done, events_seen, event_errors, init_step,
     CMD_OK, CMD_BAD, CMD_OFF, CMD_FAIL, CMD_NONE,
-    IFW_NONE, IFW_OK, IFW_MISSING, IFW_FAILED, IFW_NOVERSION, IFW_NAMELESS, intel_fw_state, intel_fw_code, intel_fw_name
+    IFW_NONE, IFW_OK, IFW_MISSING, IFW_FAILED, IFW_NOVERSION, IFW_NAMELESS, intel_fw_state, intel_fw_code, intel_fw_name, intel_load_state, intel_acks, intel_send_err
 }
 
 const TAB_CAP: u64 = 16
@@ -100,12 +101,14 @@ const IFW_NOVERSION: u64 = 4
 const IFW_NAMELESS: u64 = 5
 const C_DEFER: u64 = 43
 const C_DEFER_AT: u64 = 44
+const C_SENDERR: u64 = 45
 const DEFER_TICKS: u64 = 50
 const VID_INTEL: u64 = 0x8087
 const FW_FRAMES: u64 = 512
 const FW_CAP: u64 = 2097152
 const FW_READ_CHUNK: u64 = 4096
-const LOAD_TRIES: u64 = 8000
+const LOAD_IDLE_TRIES: u64 = 10000
+const LOAD_POLL_US: u64 = 500
 const FW_DIR_LEN: u64 = 20
 const VER_CAP: u64 = 256
 
@@ -498,14 +501,11 @@ fn keep_version(ev: u64, n: u64) {
     cs(C_VERLEN, m)
 }
 
-fn send_at(state: u64, buf: u64, n: u64) -> bool {
-    if n == 0 {
-        return false
-    }
+fn send_at(state: u64, buf: u64, n: u64) -> i64 {
     if intel.uses_bulk(octets.ld16(buf, 0)) {
-        return xhci.bulk(state, cg(C_SLOT), cg(C_OUTDCI), buf, n) >= 0
+        return xhci.bulk(state, cg(C_SLOT), cg(C_OUTDCI), buf, n)
     }
-    return xhci.control(state, cg(C_SLOT), 0x20, 0, 0, 0, n, buf, false) >= 0
+    return xhci.control(state, cg(C_SLOT), 0x20, 0, 0, 0, n, buf, false)
 }
 
 fn fw_path(ver: u64, canonical: bool) -> bool {
@@ -529,6 +529,7 @@ fn read_fw(state: u64, path: u64) -> bool {
     let size: u64 = fs.inode_size(state, ino)
     if ino == 0 || size == 0 || size > FW_CAP {
         cs(C_IFW, IFW_MISSING)
+        btlog.fw_missing(state)
         serial.puts((&t_fwmiss[0]) as u64)
         serial.puts(path)
         serial.nl()
@@ -546,6 +547,7 @@ fn read_fw(state: u64, path: u64) -> bool {
         done = done + take
     }
     cs(C_FWLEN, size)
+    btlog.fw_read(state, size)
     return true
 }
 
@@ -564,28 +566,48 @@ fn query_version(state: u64) -> bool {
     let seq0: u64 = cg(C_CCSEQ)
     cs(C_VERLEN, 0)
     if !send(state, n) {
+        btlog.no_version(state, 0x1FF)
         return false
     }
-    return wait_cc(state, intel.OP_READ_VERSION, seq0) == 0 && cg(C_VERLEN) != 0
+    let rc: u64 = wait_cc(state, intel.OP_READ_VERSION, seq0)
+    if rc != 0 || cg(C_VERLEN) == 0 {
+        btlog.no_version(state, rc)
+        return false
+    }
+    btlog.version(state, (&bt_ver[0]) as u64)
+    return true
 }
 
 fn run_loader(state: u64) -> u64 {
     let l: u64 = (&bt_ld[0]) as u64
     let cmd: u64 = cg(C_LDFRAME)
-    var tries: u64 = 0
-    while tries < LOAD_TRIES {
+    var idle: u64 = 0
+    var seen: u64 = intelload.acks(l)
+    cs(C_SENDERR, 0)
+    while idle < LOAD_IDLE_TRIES {
         let s: u64 = intelload.state(l)
         if s == intelload.L_DONE || s == intelload.L_FAILED {
             return s
         }
         let n: u64 = intelload.next_command(l, cg(C_FW), cg(C_FWLEN), cmd)
-        if n != 0 && !send_at(state, cmd, n) {
-            return intelload.L_FAILED
+        if n != 0 {
+            let rc: i64 = send_at(state, cmd, n)
+            if rc < 0 {
+                cs(C_SENDERR, (0 - rc) as u64)
+                intelload.fail(l, intelload.F_SEND)
+                return intelload.L_FAILED
+            }
         }
         pump(state)
-        xhci.udelay(state, 500)
-        tries = tries + 1
+        if intelload.acks(l) != seen {
+            seen = intelload.acks(l)
+            idle = 0
+        } else {
+            xhci.udelay(state, LOAD_POLL_US)
+            idle = idle + 1
+        }
     }
+    intelload.fail(l, intelload.F_TIMEOUT)
     return intelload.L_FAILED
 }
 
@@ -610,12 +632,14 @@ fn run_download(state: u64) -> bool {
     free_fw(state)
     if r == intelload.L_DONE {
         cs(C_IFW, IFW_OK)
+        btlog.load_ok(state, intelload.acks((&bt_ld[0]) as u64))
         serial.puts((&t_loaded[0]) as u64)
         serial.nl()
         return true
     }
     cs(C_IFW, IFW_FAILED)
     cs(C_IFWCODE, intelload.failure((&bt_ld[0]) as u64))
+    btlog.load_failed(state, cg(C_IFWCODE), intelload.state((&bt_ld[0]) as u64), intelload.acks((&bt_ld[0]) as u64), cg(C_SENDERR))
     serial.puts((&t_lfail[0]) as u64)
     serial.dec(cg(C_IFWCODE))
     serial.nl()
@@ -658,6 +682,18 @@ fn intel_fw_code() -> u64 {
     return cg(C_IFWCODE)
 }
 
+fn intel_load_state() -> u64 {
+    return intelload.state((&bt_ld[0]) as u64)
+}
+
+fn intel_acks() -> u64 {
+    return intelload.acks((&bt_ld[0]) as u64)
+}
+
+fn intel_send_err() -> u64 {
+    return cg(C_SENDERR)
+}
+
 fn intel_fw_name() -> u64 {
     return (&bt_fwpath[0]) as u64 + FW_DIR_LEN
 }
@@ -690,8 +726,8 @@ fn fw_present(state: u64) -> bool {
     return fs.path(state, (&bt_fwpath[0]) as u64) != 0
 }
 
-fn fail_attach() -> bool {
-    say_init_failed()
+fn fail_attach(state: u64) -> bool {
+    say_init_failed(state)
     cs(C_ATTACHED, 0)
     return false
 }
@@ -715,7 +751,8 @@ fn run_init(state: u64) -> bool {
     return true
 }
 
-fn say_init_failed() {
+fn say_init_failed(state: u64) {
+    btlog.init_failed(state, cg(C_STEP))
     serial.puts((&t_fail[0]) as u64)
     serial.dec(cg(C_STEP))
     serial.nl()
@@ -729,14 +766,14 @@ fn bring_up(state: u64) -> bool {
     cs(C_STEP, 0)
     if cg(C_VID) == VID_INTEL && !intel_load(state) {
         if cg(C_IFW) != IFW_MISSING {
-            return fail_attach()
+            return fail_attach(state)
         }
         cs(C_DEFER, 1)
         cs(C_DEFER_AT, kstate.get(state, kstate.TICKS))
         return true
     }
     if !run_init(state) {
-        return fail_attach()
+        return fail_attach(state)
     }
     cs(C_STEP, hci.INIT_STEPS)
     cs(C_READY, 1)

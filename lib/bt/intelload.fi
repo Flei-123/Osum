@@ -5,9 +5,9 @@ import bt.intel
 
 export {
     LOAD_SIZE, L_VERSION, L_CSS, L_PKEY, L_SIG, L_PAYLOAD, L_WAIT_LOADED, L_RESET, L_WAIT_BOOT, L_VERIFY, L_DONE, L_FAILED,
-    F_NONE, F_STATUS, F_FIRMWARE, F_UNSUPPORTED, F_IMAGE,
+    F_NONE, F_STATUS, F_FIRMWARE, F_UNSUPPORTED, F_IMAGE, F_SEND, F_TIMEOUT,
     EV_VENDOR, SUB_BOOTUP, SUB_LOADED,
-    init, next_command, on_event, state, failure, cnvi_top, cnvr_top, secure_boot
+    init, next_command, on_event, state, failure, fail, acks, cnvi_top, cnvr_top, secure_boot
 }
 
 const LOAD_SIZE: u64 = 128
@@ -29,6 +29,8 @@ const F_STATUS: u64 = 1
 const F_FIRMWARE: u64 = 2
 const F_UNSUPPORTED: u64 = 3
 const F_IMAGE: u64 = 4
+const F_SEND: u64 = 5
+const F_TIMEOUT: u64 = 6
 
 const EV_VENDOR: u64 = 0xFF
 const SUB_BOOTUP: u64 = 0x02
@@ -44,9 +46,12 @@ const O_CNVI: u64 = 48
 const O_CNVR: u64 = 56
 const O_SECURE: u64 = 64
 const O_PENDING: u64 = 72
+const O_ACKS: u64 = 80
 
 fn state(l: u64) -> u64 { return octets.ld64(l, O_STATE) }
 fn failure(l: u64) -> u64 { return octets.ld64(l, O_FAIL) }
+fn acks(l: u64) -> u64 { return octets.ld64(l, O_ACKS) }
+fn count_ack(l: u64) { octets.st64(l, O_ACKS, acks(l) + 1) }
 fn cnvi_top(l: u64) -> u64 { return octets.ld64(l, O_CNVI) }
 fn cnvr_top(l: u64) -> u64 { return octets.ld64(l, O_CNVR) }
 fn secure_boot(l: u64) -> u64 { return octets.ld64(l, O_SECURE) }
@@ -186,6 +191,7 @@ fn on_complete(l: u64, ev: u64, fw: u64, fwlen: u64) {
         return
     }
     octets.st64(l, O_PENDING, 0)
+    count_ack(l)
     if hci.cc_status(ev) != 0 {
         fail(l, F_STATUS)
         return
@@ -214,9 +220,11 @@ fn on_vendor(l: u64, ev: u64) {
     }
     let sub: u64 = octets.ld8(ev, 2)
     if state(l) == L_WAIT_LOADED && sub == SUB_LOADED {
+        count_ack(l)
         set_state(l, L_RESET)
     }
     if state(l) == L_WAIT_BOOT && sub == SUB_BOOTUP {
+        count_ack(l)
         set_state(l, L_VERIFY)
     }
 }

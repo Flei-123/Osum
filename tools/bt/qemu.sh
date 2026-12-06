@@ -172,6 +172,9 @@ for c in $CASES; do
         chk bti "firmware loaded" 'bt: intel firmware loaded'
         chk bti "controller reset after boot" 'bt: hci reset ok'
         chk bti "proc reports ok" 'intel ok'
+        chk bti "proc shows loader done" 'intelstate 9'
+        chk bti "proc counts acknowledged fragments" 'intelacks [1-9]'
+        chk bti "proc shows no send error" 'intelsend 0'
         chk bti "scan works on the booted controller" 'devices 3'
         grep -aq 'btintel: firmware download complete' "$T/bti.gadget" && ok "bti: model received the whole image over bulk" || bad "bti: download not completed"
         grep -aq 'btintel: reset to operational boot=00a1b2c3' "$T/bti.gadget" && ok "bti: reset carried the boot parameter from the image" || bad "bti: no reset with boot parameter"
