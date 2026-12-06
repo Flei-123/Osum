@@ -39,7 +39,7 @@ Total: 713
 | `audclose` | bootwords_store.fi |  |  |
 | `audgraph` | bootwords_store.fi |  |  |
 | `audhalf` | bootwords_store.fi |  |  |
-| `audio` | bootwords_store.fi | apprights2, hwcheck, tray, video |  |
+| `audio` | bootwords_store.fi | apprights2, hwcheck, tray, usbaudio |  |
 | `audload` | bootwords_store.fi |  |  |
 | `audlong` | bootwords_store.fi |  |  |
 | `audmix` | bootwords_store.fi |  |  |
@@ -329,7 +329,7 @@ Total: 713
 | `noarpgap` | bootwords_store.fi |  |  |
 | `noatime` | bootargs.fi |  |  |
 | `noaudclass` | bootwords_store.fi |  |  |
-| `noaudio` | bootwords_store.fi |  |  |
+| `noaudio` | bootwords_store.fi | usbaudio |  |
 | `noaudirq` | bootwords_store.fi |  |  |
 | `noavx` | fpu.fi |  |  |
 | `noawork` | bootargs.fi |  |  |
@@ -604,7 +604,7 @@ Total: 713
 | `tzrule=us` | bootargs.fi |  |  |
 | `uiscale=` | bootargs.fi, fbpanel.fi | startsmall |  |
 | `unix` | bootargs.fi | unix, linuxapps-ext |  |
-| `unplug` | bootargs.fi | usbhot, usbreplug, usbevents |  |
+| `unplug` | bootargs.fi | usbhot, usbreplug, usbaudio, usbevents |  |
 | `usb` | bootargs.fi | nethot, info, netui, ps2hid | 10 broken-library controls |
 | `usbhold` | bootargs.fi | usbreplug |  |
 | `usbleg` | bootargs.fi |  |  |
