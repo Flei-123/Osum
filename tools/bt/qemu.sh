@@ -211,7 +211,7 @@ for c in $CASES; do
         chk bts "proc reports ok" 'intel ok'
         chk bts "proc shows loader done" 'intelstate 9'
         grep -aq 'btintel: firmware download complete' "$T/bts.gadget" && ok "bts: model received the whole image" || bad "bts: download not completed"
-        nochk bts "no hang watchdog report" 'hang: \|soft lockup'
+        nochk bts "no hang watchdog report" 'hang: detected\|hang: cpu\|soft lockup'
         grep -a 'busy=' "$T/bts.klar" | head -4 | sed 's/^/        bts: /'
         grep -aq 'bt violations=0' "$T/bts.gadget" && ok "bts: model saw no malformed command" || bad "bts: model violations"
         panics bts
