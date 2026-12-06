@@ -7,13 +7,13 @@ formats, frames, isoc alternate settings incl. high-bandwidth multiplier, bulk s
 `pick_frame`/`pick_alt`, 26 byte VS_PROBE/VS_COMMIT build + answer validation, payload-header
 frame assembler (FID, EOF, ERR, overflow), `jpeg_ok`, `yuy2_to_xrgb`.
 
-NOT done (honest): no driver. Missing steps, in order:
-1. `kernel/drv/usb/xhci.fi`: isochronous transfers exist since r813 (docs/XHCIISO.md, OUT proven in QEMU, IN untested). Bulk streaming works with `xhci.bulk`/`int_queue` today.
-2. `kernel/usb/usb.fi`: bind class 0x0E (VC=1, VS=2); `parse_config` -> SET_INTERFACE(alt) ->
-   SET_CUR/GET_CUR PROBE -> SET_CUR COMMIT -> read endpoint -> `asm_feed` per packet.
-3. Test device: QEMU 7.2 has no `usb-camera` (added in QEMU 10: `-device usb-camera` + `-cameradev builtin`).
-   Until then only real hardware (laptop built-in webcam is UVC behind xHCI/USB 2.0 hub).
-4. App: frame -> `yuy2_to_xrgb` / MJPEG decoder (lib/photo/jpegenc exists for encoding only).
+Driver (7.12.): `kernel/usb/usb/usbuvc.fi` + `kernel/drv/video/uvc/` bind class 0x0E (VC interface), parse the configuration with `lib/uvc`,
+pick the smallest isoc alt setting that carries the default frame, PROBE/GET_CUR/COMMIT, SET_INTERFACE, queue isoc IN TDs, assemble one frame, hash it,
+flush the ring and return to alt 0. Serial line `usb: uvc frame: <ix> kind=<4 yuy2|6 mjpeg> bytes=<n> hash=<fnv1a64> payload=<n>`; failures `usb: uvc failed: <why>`
+(4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout). Gate `tools/uvc/qemu.sh` (18/0, usbredir camera gadget, bit-exact frame).
+
+NOT done (honest): no /dev/video node and no continuous streaming (one frame at bind), no MJPEG decode, no SuperSpeed burst (companion descriptor),
+nothing on real silicon (HP 05c8:080b/0396, Surface 045e:0990), the alt setting is chosen from the default frame at configure time (before PROBE).
 
 Findings for the driver (6.12.):
 - An unbound class 0x0e device fails `usbbind.configure` (no driver -> `false`) and is retried on every rescan (Surface: ATTACH-FAIL loop on port 6); binding `DRV_UVC` ends that churn.
