@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstate
+import serial
+import usb.usb.usbbase
+import usb.usb.usbdev
+import uvc.uvc
+
+export { data, start, unplug_slot }
+
+const FULL_SPEED_MAX: u64 = 2
+const UNIT_FULL: u64 = 10000
+const UNIT_HIGH: u64 = 1250
+const HEADER_ROOM: u64 = 12
+const EP_NUM_MASK: u64 = 0xF
+const DCI_IN: u64 = 1
+const WANT_W: u64 = 640
+const WANT_H: u64 = 480
+
+// Payload bytes the default frame needs per service interval (frame size x interval / frame period),
+// plus room for the payload header. The smallest endpoint setting that carries it is chosen.
+fn need_bytes(state: u64, d: u64, rec: u64, ix: u64) -> u64 {
+    var unit: u64 = UNIT_HIGH
+    if usbdev.dg(state, d, usbbase.D_SPEED) <= FULL_SPEED_MAX {
+        unit = UNIT_FULL
+    }
+    let period: u64 = uvc.frame_interval(rec, ix)
+    if period == 0 {
+        return 0
+    }
+    return (uvc.frame_max(rec, ix) * unit + period - 1) / period + HEADER_ROOM
+}
+
+fn pick_setting(state: u64, d: u64, rec: u64) -> u64 {
+    let fx: u64 = uvc.pick_frame(rec, WANT_W, WANT_H, 0)
+    if fx == uvc.NO_ALT {
+        return uvc.NO_ALT
+    }
+    let want: u64 = need_bytes(state, d, rec, fx)
+    let ix: u64 = uvc.pick_alt(rec, want)
+    if ix != uvc.NO_ALT {
+        return ix
+    }
+    return uvc.pick_alt(rec, 0xFFFF)
+}
+
+fn data(state: u64, d: u64, buf: u64, total: u64) {
+    usbdev.s(state, usbdev.S_ISOA, 0)
+    if uvgrab.attached(state) || !uvgrab.prepare(state) {
+        return
+    }
+    let rec: u64 = uvgrab.record(state)
+    if !uvc.parse_config(buf, total, rec) {
+        return
+    }
+    let ix: u64 = pick_setting(state, d, rec)
+    if ix == uvc.NO_ALT {
+        return
+    }
+    let dci: u64 = (uvc.alt_ep(rec, ix) & EP_NUM_MASK) * 2 + DCI_IN
+    usbdev.s(state, usbdev.S_ISOA, dci | (uvc.r_vs_if(rec) << 8) | (uvc.alt_num(rec, ix) << 16)
+        | (uvc.alt_binterval(rec, ix) << 24) | (uvc.alt_wmax(rec, ix) << 32))
+    uvstate.s(state, uvstate.S_MPS, uvc.alt_mps(rec, ix))
+}
+
+fn say_failed(why: u64) {
+    var s_f: [u8; 18] = "usb: uvc failed: \0"
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(why)
+    serial.nl()
+}
+
+fn say_frame(state: u64) {
+    var s_h: [u8; 17] = "usb: uvc frame: \0"
+    var s_k: [u8; 7] = " kind=\0"
+    var s_b: [u8; 8] = " bytes=\0"
+    var s_x: [u8; 7] = " hash=\0"
+    var s_p: [u8; 10] = " payload=\0"
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_FRAME))
+    serial.puts((&s_k[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_KIND))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_LEN))
+    serial.puts((&s_x[0]) as u64)
+    serial.hex(uvstate.g(state, uvstate.S_HASH))
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(uvstate.g(state, uvstate.S_PAYLOAD))
+    serial.nl()
+}
+
+fn start(state: u64, d: u64) {
+    let a: u64 = usbdev.g(state, usbdev.S_ISOA)
+    if a == 0 {
+        say_failed(uvstate.W_NOALT)
+        return
+    }
+    uvgrab.attach(state, usbdev.dg(state, d, usbbase.D_SLOT), a & 0xFF, (a >> 8) & 0xFF, (a >> 16) & 0xFF,
+        uvstate.g(state, uvstate.S_MPS))
+    if !uvgrab.negotiate(state) || !uvgrab.capture(state) {
+        say_failed(uvstate.g(state, uvstate.S_WHY))
+        return
+    }
+    say_frame(state)
+}
+
+fn unplug_slot(state: u64, slot: u64) {
+    var s_g: [u8; 18] = "usb: uvc detached\0"
+    if uvgrab.unplug_slot(state, slot) {
+        serial.puts((&s_g[0]) as u64)
+        serial.nl()
+    }
+}

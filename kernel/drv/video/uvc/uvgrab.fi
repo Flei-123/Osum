@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.video.uvc.uvstate
+import libc.octets
+import lib.kstate
+import mm.mmframe
+import uvc.uvc
+
+export { prepare, attach, detach, attached, record, unplug_slot, negotiate, capture }
+
+const SPIN_LIMIT: u64 = 20000
+const SPIN_US: u64 = 100
+const HASH_SEED: u64 = 0xCBF29CE484222325
+const HASH_PRIME: u64 = 0x100000001B3
+const SET_INTERFACE: u64 = 0x0B
+const REQT_IF_OUT: u64 = 0x01
+const PROBE_GET_AT: u64 = 32
+const WANT_W: u64 = 640
+const WANT_H: u64 = 480
+
+fn buf(state: u64) -> u64 {
+    return uvstate.g(state, uvstate.S_BUF)
+}
+
+fn record(state: u64) -> u64 {
+    return buf(state) + uvstate.REC_OFF
+}
+
+fn attached(state: u64) -> bool {
+    return uvstate.g(state, uvstate.S_READY) != 0
+}
+
+fn prepare(state: u64) -> bool {
+    if buf(state) != 0 {
+        return true
+    }
+    let base: u64 = mmframe.frame_run(state, uvstate.BUF_PAGES)
+    if base == 0 {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_NORING)
+        return false
+    }
+    uvstate.s(state, uvstate.S_BUF, base)
+    return true
+}
+
+fn attach(state: u64, slot: u64, dci: u64, iface: u64, alt: u64, mps: u64) {
+    uvstate.s(state, uvstate.S_SLOT, slot)
+    uvstate.s(state, uvstate.S_DCI, dci)
+    uvstate.s(state, uvstate.S_IFACE, iface)
+    uvstate.s(state, uvstate.S_ALT, alt)
+    uvstate.s(state, uvstate.S_MPS, mps)
+    uvstate.s(state, uvstate.S_WHY, uvstate.W_OK)
+    uvstate.s(state, uvstate.S_ATTACHES, uvstate.g(state, uvstate.S_ATTACHES) + 1)
+    uvstate.s(state, uvstate.S_READY, 1)
+}
+
+fn detach(state: u64) {
+    uvstate.s(state, uvstate.S_READY, 0)
+    uvstate.s(state, uvstate.S_WHY, uvstate.W_NODEV)
+}
+
+fn unplug_slot(state: u64, slot: u64) -> bool {
+    if !attached(state) || uvstate.g(state, uvstate.S_SLOT) != slot {
+        return false
+    }
+    detach(state)
+    return true
+}
+
+fn vs_control(state: u64, bmreq: u64, req: u64, sel: u64, len: u64, dst: u64, in_dir: bool) -> bool {
+    let r: i64 = xhci.control(state, uvstate.g(state, uvstate.S_SLOT), bmreq, req, sel << 8,
+        uvstate.g(state, uvstate.S_IFACE), len, dst, in_dir)
+    return r >= 0
+}
+
+// PROBE the wanted format, read the device's answer back, COMMIT exactly that answer.
+// Fails (false, reason in S_WHY) when the answer is unsane or needs more bytes per
+// service interval than the endpoint setting chosen at configure time can carry.
+fn negotiate(state: u64) -> bool {
+    let rec: u64 = record(state)
+    let ctl: u64 = buf(state) + uvstate.CTL_OFF
+    let ix: u64 = uvc.pick_frame(rec, WANT_W, WANT_H, 0)
+    if ix == uvc.NO_ALT {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_NOFRAME)
+        return false
+    }
+    let fmt: u64 = uvc.frame_fmt(rec, ix)
+    let frame: u64 = uvc.frame_idx(rec, ix)
+    uvstate.s(state, uvstate.S_FMT, fmt)
+    uvstate.s(state, uvstate.S_FRAME, ix)
+    var k: u64 = 0
+    while k < uvc.r_nfmt(rec) {
+        if uvc.fmt_idx(rec, k) == fmt {
+            uvstate.s(state, uvstate.S_KIND, uvc.fmt_kind(rec, k))
+        }
+        k = k + 1
+    }
+    let n: u64 = uvc.build_probe(ctl, fmt, frame, uvc.frame_interval(rec, ix))
+    if !vs_control(state, uvc.REQT_SET, uvc.SET_CUR, uvc.VS_PROBE, n, ctl, false) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_PROBE)
+        return false
+    }
+    let got: u64 = ctl + PROBE_GET_AT
+    octets.zero(got, uvc.PROBE_LEN)
+    if !vs_control(state, uvc.REQT_GET, uvc.GET_CUR, uvc.VS_PROBE, uvc.PROBE_LEN, got, true)
+        || !uvc.probe_ok(got, uvc.PROBE_LEN, fmt, frame) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_PROBE)
+        return false
+    }
+    uvstate.s(state, uvstate.S_PAYLOAD, uvc.probe_max_payload(got))
+    uvstate.s(state, uvstate.S_INTERVAL, uvc.probe_interval(got))
+    if uvc.probe_max_payload(got) > uvstate.g(state, uvstate.S_MPS) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_BANDWIDTH)
+        return false
+    }
+    if !vs_control(state, uvc.REQT_SET, uvc.SET_CUR, uvc.VS_COMMIT, uvc.PROBE_LEN, got, false) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_COMMIT)
+        return false
+    }
+    return true
+}
+
+fn set_alt(state: u64, alt: u64) -> bool {
+    let r: i64 = xhci.control(state, uvstate.g(state, uvstate.S_SLOT), REQT_IF_OUT, SET_INTERFACE, alt,
+        uvstate.g(state, uvstate.S_IFACE), 0, 0, false)
+    return r >= 0
+}
+
+fn pkt_cell(state: u64, i: u64) -> u64 {
+    return buf(state) + uvstate.PKT_OFF + (i % uvstate.PKT_BUFS) * uvstate.PKT_STRIDE
+}
+
+fn queue_slot(state: u64, i: u64) -> bool {
+    let cell: u64 = pkt_cell(state, i)
+    kstate.set(cell, 0, 0)
+    return xhci.isoc_queue(state, uvstate.g(state, uvstate.S_SLOT), uvstate.g(state, uvstate.S_DCI),
+        cell + uvstate.PKT_DATA, uvstate.g(state, uvstate.S_MPS))
+}
+
+fn fnv(p: u64, n: u64) -> u64 {
+    var h: u64 = HASH_SEED
+    var i: u64 = 0
+    while i < n {
+        h = (h ^ kstate.get8(p + i)) * HASH_PRIME
+        i = i + 1
+    }
+    return h
+}
+
+fn note_frame(state: u64, asm: u64) {
+    let len: u64 = uvc.asm_frame_len(asm)
+    let frame: u64 = buf(state) + uvstate.FRAME_OFF
+    uvstate.s(state, uvstate.S_LEN, len)
+    uvstate.s(state, uvstate.S_HASH, fnv(frame, len))
+    if uvstate.g(state, uvstate.S_KIND) == 6 && !uvc.jpeg_ok(frame, len) {
+        uvstate.s(state, uvstate.S_TDERR, uvstate.g(state, uvstate.S_TDERR) + 1)
+        return
+    }
+    uvstate.s(state, uvstate.S_GOT, uvstate.g(state, uvstate.S_GOT) + 1)
+}
+
+// One completed TD: feed the assembler unless the packet was empty (idle camera) or failed.
+fn take_packet(state: u64, asm: u64, i: u64) -> bool {
+    let cell: u64 = kstate.get(pkt_cell(state, i), 0)
+    let n: u64 = cell & 0xFFFFFFFF
+    if n < 2 {
+        if n != 0 || (cell & xhci.LEN_DONE) == 0 {
+            uvstate.s(state, uvstate.S_SHORT, uvstate.g(state, uvstate.S_SHORT) + 1)
+        }
+        return false
+    }
+    return uvc.asm_feed(asm, pkt_cell(state, i) + uvstate.PKT_DATA, n)
+}
+
+// Stream until one whole frame is assembled or the spin limit runs out; then stop the stream.
+fn capture(state: u64) -> bool {
+    let asm: u64 = buf(state) + uvstate.ASM_OFF
+    let slot: u64 = uvstate.g(state, uvstate.S_SLOT)
+    let dci: u64 = uvstate.g(state, uvstate.S_DCI)
+    uvc.asm_init(asm, buf(state) + uvstate.FRAME_OFF, uvstate.FRAME_CAP)
+    uvstate.s(state, uvstate.S_GOT, 0)
+    if !set_alt(state, uvstate.g(state, uvstate.S_ALT)) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
+        return false
+    }
+    xhci.isoc_lencell(state, slot, dci)
+    var queued: u64 = 0
+    while queued < uvstate.PKT_BUFS && queue_slot(state, queued) {
+        queued = queued + 1
+    }
+    var taken: u64 = 0
+    var spin: u64 = 0
+    while spin < SPIN_LIMIT && uvstate.g(state, uvstate.S_GOT) == 0 {
+        xhci.drain(state)
+        while taken < queued && (kstate.get(pkt_cell(state, taken), 0) & xhci.LEN_DONE) != 0 {
+            if take_packet(state, asm, taken) {
+                note_frame(state, asm)
+            }
+            if queue_slot(state, taken) {
+                queued = queued + 1
+            }
+            taken = taken + 1
+        }
+        xhci.udelay(state, SPIN_US)
+        spin = spin + 1
+    }
+    set_alt(state, 0)
+    uvstate.s(state, uvstate.S_CAPTURES, uvstate.g(state, uvstate.S_CAPTURES) + 1)
+    return uvstate.g(state, uvstate.S_GOT) != 0
+}

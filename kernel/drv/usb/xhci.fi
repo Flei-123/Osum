@@ -30,7 +30,7 @@ export {
     ep_open, ep_find, ep_ring, ep_seq, ep_code, ep_resid, ep_reset_ring,
     control, bulk, int_queue, doorbell, dcbaa_set, set_wait_ms,
     // r813: isochronous transfers
-    isoc_open, isoc_fill_ctx, isoc_queue, isoc_pending, isoc_stat, isoc_registered,
+    isoc_open, isoc_fill_ctx, isoc_lencell, LEN_DONE, isoc_queue, isoc_pending, isoc_stat, isoc_registered,
     I_MPS, I_ESIT, ISO_QUEUED, ISO_EVENTS, ISO_BYTES, ISO_UNDER, ISO_MISSED, ISO_ERR,
     MAX_SLOT, max_slot, MAX_EP,
     CC_SUCCESS, CC_SHORT, VEC_XHCI, teardown, forget_slot,
@@ -147,6 +147,8 @@ const I_BURST: u64 = 80 // Max Burst Size
 const I_MULT: u64 = 88 // Mult
 const I_ESIT: u64 = 96 // Max ESIT Payload
 const I_IVL: u64 = 104 // Interval field
+const I_LENCELL: u64 = 112 // 1 = every completed TD stores its length in the u64 just below its buffer (see isoc_lencell)
+const LEN_DONE: u64 = 0x100000000 // bit 32 of the length cell: the TD completed (bits 0..31 = bytes moved, 0 on error)
 
 // --------------------------------------------------------- die Register
 
@@ -763,10 +765,45 @@ fn isoc_registered(state: u64, slot: u64, dci: u64) -> bool {
     return iso_find(state, i) < ISO_SLOTS
 }
 
+// The cell below the TD buffer is written BEFORE the event is counted, so a reader that
+// sees ISO_EVENTS grow also sees the cell. An erroneous TD stores LEN_DONE alone (0 bytes).
+fn lencell_note(state: u64, i: u64, here: u64, cls: u64, resid: u64) {
+    let ptr: u64 = regio.read64_at(here, 0)
+    let ring: u64 = eg(state, i, E_RING)
+    if ptr < ring || ptr + 16 > ring + RING_BYTES {
+        return
+    }
+    let buf: u64 = regio.read64_at(ptr, 0)
+    let want: u64 = regio.read32_at(ptr, 8) & 0x1FFFF
+    var moved: u64 = 0
+    if cls == iso.CLS_OK && resid <= want {
+        moved = want - resid
+    }
+    regio.write64_at(buf - 8, 0, LEN_DONE | moved)
+}
+
+// Opt in to per-TD length reporting for an opened IN endpoint: the caller reserves 8 bytes
+// below each buffer it queues; the completion stores LEN_DONE | bytes there.
+fn isoc_lencell(state: u64, slot: u64, dci: u64) -> bool {
+    let i: u64 = ep_find(state, slot, dci)
+    if i >= MAX_EP {
+        return false
+    }
+    let k: u64 = iso_find(state, i)
+    if k >= ISO_SLOTS {
+        return false
+    }
+    iset(state, k, I_LENCELL, 1)
+    return true
+}
+
 // One isochronous event: classify it, count it, add the bytes moved. The event
 // points at the TRB (param); its length field gives the bytes asked for.
 fn iso_event(state: u64, i: u64, k: u64, here: u64, code: u64, resid: u64) {
     let cls: u64 = iso.cc_class(code)
+    if cls != iso.CLS_UNDER && ig(state, k, I_LENCELL) != 0 {
+        lencell_note(state, i, here, cls, resid)
+    }
     // Ring underrun / overrun is NOT the completion of a TD (the ring ran dry or
     // the xHC was late): it only bumps its own counter. Measured in QEMU: one
     // underrun event follows the last TD of every stream.
