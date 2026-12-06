@@ -25,7 +25,7 @@ BEREICHE = [
     ("NVME_ID",    "nvme.fi",   "ID_OFF",         "0x1000"),
     ("NVME_BUF_A", "nvme.fi",   "BUF_A",          "0x1000"),
     ("NVME_BUF_B", "nvme.fi",   "BUF_B",          "0x1000"),
-    ("HIDREP_FLD", "hidrep.fi", "FLD_OFF",       "MAX_DEV * 0x1000"),
+    ("HIDREP_FLD", "hidrep.fi", "FLD_OFF",       "MAX_DEV * FLD_STRIDE"),
     ("HIDREP_SUM", "hidrep.fi", "SUM_OFF",       "MAX_DEV * SUM_BYTES"),
     ("HIDREP_RAW", "hidrep.fi", "RAW_OFF",       "MAX_DEV * RAW_MAX"),
     ("HIDIN",      "hidin.fi",  "IN_OFF",        "0x2000"),

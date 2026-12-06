@@ -4,8 +4,11 @@ import struct
 import sys
 import time
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ssam"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "ssam"))
+sys.path.insert(0, HERE)
 import ref
+import ptp
 
 FIRMWARE = 0x00030007
 KEY_USAGE_A = 4
@@ -78,8 +81,17 @@ class Ec:
             self.first_touchpad_request = time.time()
         return time.time() - self.first_touchpad_request < LATE_TOUCHPAD_S
 
+    def touchpad_descriptor(self):
+        return ptp.descriptor() if self.mode == "ptp" else ref.TOUCHPAD_REPORT_DESC
+
+    def touchpad_report(self):
+        if self.mode != "ptp":
+            return bytes([0, 5, 3])
+        step = self.counter % 40
+        return ptp.touch_report([(0, 600 + step * 20, 500 + step * 10), (1, 2400, 1200 + step * 10)])
+
     def descriptor(self, iid, entry, offset, length):
-        desc = ref.KEYBOARD_REPORT_DESC if iid == IID_KEYBOARD else ref.TOUCHPAD_REPORT_DESC
+        desc = ref.KEYBOARD_REPORT_DESC if iid == IID_KEYBOARD else self.touchpad_descriptor()
         if entry == 0:
             blob = ref.hid_descriptor(len(desc))
         elif entry == 1:
@@ -153,7 +165,7 @@ class Ec:
             usage = KEY_USAGE_A if self.counter % 2 else 0
             out.append(self.event(IID_KEYBOARD, bytes([0, 0, usage, 0, 0, 0, 0, 0])))
         if IID_TOUCHPAD in self.enabled:
-            out.append(self.event(IID_TOUCHPAD, bytes([0, 5, 3])))
+            out.append(self.event(IID_TOUCHPAD, self.touchpad_report()))
         return out
 
 

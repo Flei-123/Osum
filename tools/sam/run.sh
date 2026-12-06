@@ -80,6 +80,7 @@ diagline() { sed -n '/==DIAG==/,/==END==/p' "$D/$1.klar" | grep "^$2" | head -1;
 echo "== 2. fake EC, driver up =="
 runvm ok ok "samsim" &
 runvm latetouch latetouch "samsim" &
+runvm ptp ptp "samsim" &
 if [ -z "${SAM_ONLY:-}" ]; then
     runvm mute mute "samsim" &
     runvm badev badevents "samsim" &
@@ -110,6 +111,13 @@ case "$DEVLINE" in *"state=1"*"retry=0"*) ok "inputdiag: touchpad device line st
 LATELINE=$(diagline latetouch "sam.dev.3")
 echo "  INFO  $LATELINE"
 case "$LATELINE" in *"state=1"*"retry=1"*|*"state=1"*"retry=2"*) ok "touchpad that answers late is set up by the retry";; *) bad "late touchpad: $LATELINE";; esac
+PTPLINE=$(diagline ptp "sam.dev.3")
+echo "  INFO  $PTPLINE"
+case "$PTPLINE" in *"state=1"*"parse=0"*"retry=0"*) ok "PTP descriptor with five finger collections parses (more than 64 fields)";; *) bad "PTP touchpad line: $PTPLINE";; esac
+PTPHID=$(diagline ptp "hid keys")
+echo "  INFO  $PTPHID"
+PTPTOUCH=$(echo "$PTPHID" | sed -n 's/.*touches=\([0-9]*\).*/\1/p')
+[ "${PTPTOUCH:-0}" -ge 3 ] && ok "PTP contact reports reach the pad path (touches=$PTPTOUCH)" || bad "PTP reports: $PTPHID"
 BATUPD=$(echo "$SAMLINE" | sed -n 's/.*bupd=\([0-9]*\).*/\1/p')
 [ "${BATUPD:-0}" -ge 1 ] && ok "battery published (updates=$BATUPD)" || bad "battery updates=${BATUPD:-none}"
 case "$SAMLINE" in *" bat=1 "*) ok "battery present flag";; *) bad "battery flag: $SAMLINE";; esac
