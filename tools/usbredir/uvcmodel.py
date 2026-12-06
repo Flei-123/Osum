@@ -1,0 +1,166 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# USB Video Class camera model for tools/usbredir/usbdev.py: descriptors (YUY2, one frame,
+# three isochronous alt settings), PROBE/COMMIT state machine, payload packets for the iso IN pipe.
+import struct
+
+WIDTH = 160
+HEIGHT = 120
+FRAME_BYTES = WIDTH * HEIGHT * 2
+FRAME_INTERVAL = 333333
+EP_ISO_IN = 0x81
+VS_IF = 1
+ALTS = (128, 512, 1024)
+PROBE_LEN = 26
+PACKET_GAP_SECS = 0.001
+MAX_BURST = 40
+HASH_SEED = 0xCBF29CE484222325
+HASH_PRIME = 0x100000001B3
+GUID_YUY2 = b'YUY2' + bytes.fromhex('00001000800000aa00389b71')
+SEL_PROBE = 0x01
+SEL_COMMIT = 0x02
+REQ_SET_CUR, REQ_GET_CUR, REQ_GET_MIN, REQ_GET_MAX, REQ_GET_DEF = 0x01, 0x81, 0x82, 0x83, 0x87
+
+
+def u16(x): return struct.pack('<H', x)
+def u32(x): return struct.pack('<I', x)
+
+
+def frame_pixels():
+    return bytes((i * 7 + 3) & 0xFF for i in range(FRAME_BYTES))
+
+
+def frame_hash():
+    h = HASH_SEED
+    for b in frame_pixels():
+        h = ((h ^ b) * HASH_PRIME) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def uvc_ifaces():
+    vc = bytes([13, 0x24, 1]) + u16(0x0100) + u16(13) + u32(48000000) + bytes([1, VS_IF])
+    fmt = bytes([27, 0x24, 4, 1, 1]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
+    frm = (bytes([30, 0x24, 5, 1, 0]) + u16(WIDTH) + u16(HEIGHT) + u32(FRAME_BYTES * 8 * 30) +
+           u32(FRAME_BYTES * 8 * 30) + u32(FRAME_BYTES) + u32(FRAME_INTERVAL) + bytes([1]) + u32(FRAME_INTERVAL))
+    hdr = bytes([14, 0x24, 1, 1]) + u16(14 + len(fmt) + len(frm)) + bytes([EP_ISO_IN, 0, 3, 0, 0, 0, 1, 0])
+    out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[]),
+           dict(n=VS_IF, alt=0, cls=0x0E, sub=2, proto=0, extra=hdr + fmt + frm, eps=[])]
+    for k, mps in enumerate(ALTS):
+        out.append(dict(n=VS_IF, alt=k + 1, cls=0x0E, sub=2, proto=0, eps=[(EP_ISO_IN, 1, mps, 1)]))
+    return out
+
+
+class UvcModel:
+    def __init__(self, log, mode):
+        self.log = log
+        self.mode = mode
+        self.violations = 0
+        self.probed = None
+        self.committed = None
+        self.alt = 0
+        self.streaming = False
+        self.fid = 0
+        self.pos = 0
+        self.next_at = 0.0
+        self.sent_packets = 0
+        self.frames_sent = 0
+        self.dropped = 0
+        self.pixels = frame_pixels()
+
+    def payload_size(self):
+        if self.mode == 'bigpayload':
+            return 3072
+        return ALTS[1]
+
+    def probe_block(self, req):
+        p = bytearray(self.probed or bytes(PROBE_LEN))
+        p[0:2] = u16(1)
+        p[2], p[3] = 1, 1
+        p[4:8] = u32(FRAME_INTERVAL)
+        p[18:22] = u32(FRAME_BYTES)
+        p[22:26] = u32(self.payload_size())
+        return bytes(p)
+
+    def bad(self, why):
+        self.violations += 1
+        self.log('uvc violation: %s' % why)
+
+    def control(self, rt, req, val, idx, data, ln):
+        if rt not in (0x21, 0xA1) or (idx & 0xFF) != VS_IF:
+            return None
+        sel = val >> 8
+        if sel not in (SEL_PROBE, SEL_COMMIT):
+            return None
+        if rt == 0x21 and req == REQ_SET_CUR:
+            return self.set_cur(sel, data)
+        if rt == 0xA1 and sel == SEL_PROBE and req in (REQ_GET_CUR, REQ_GET_MIN, REQ_GET_MAX, REQ_GET_DEF):
+            return self.probe_block(req)[:ln]
+        return None
+
+    def set_cur(self, sel, data):
+        if len(data) != PROBE_LEN:
+            self.bad('SET_CUR length %d' % len(data))
+            return None
+        if sel == SEL_PROBE:
+            if data[2] != 1 or data[3] != 1:
+                self.bad('probe asks format %d frame %d' % (data[2], data[3]))
+            self.probed = bytes(data)
+            self.log('uvc probe fmt=%d frame=%d interval=%d' % (data[2], data[3], struct.unpack_from('<I', data, 4)[0]))
+            return b''
+        if self.probed is None:
+            self.bad('commit without probe')
+        if self.mode != 'nocommitcheck' and bytes(data[2:4]) != self.probe_block(REQ_GET_CUR)[2:4]:
+            self.bad('commit differs from the device answer')
+        self.committed = bytes(data)
+        self.log('uvc commit payload=%d' % struct.unpack_from('<I', data, 22)[0])
+        return b''
+
+    def set_alt(self, iface, alt):
+        if iface != VS_IF:
+            return
+        if alt and self.committed is None:
+            self.bad('alt %d selected before commit' % alt)
+        self.alt = alt
+        if alt == 0:
+            self.streaming = False
+
+    def iso_start(self):
+        self.streaming = True
+        self.fid = 0
+        self.pos = 0
+        self.next_at = 0.0
+        self.log('uvc stream start alt=%d' % self.alt)
+
+    def iso_stop(self):
+        self.streaming = False
+        self.log('uvc stream stop frames=%d packets=%d' % (self.frames_sent, self.sent_packets))
+
+    def packet(self):
+        mps = ALTS[self.alt - 1] if 0 < self.alt <= len(ALTS) else ALTS[0]
+        room = mps - 2
+        chunk = self.pixels[self.pos:self.pos + room]
+        self.pos += len(chunk)
+        eof = self.pos >= FRAME_BYTES
+        info = self.fid | (2 if eof else 0)
+        if self.mode == 'errbit' and eof:
+            info |= 0x40
+        if eof:
+            self.pos = 0
+            self.fid ^= 1
+            self.frames_sent += 1
+        return bytes([2, info]) + chunk
+
+    def next_packets(self, now):
+        if not self.streaming:
+            return []
+        if self.next_at == 0.0:
+            self.next_at = now
+        out = []
+        while self.next_at <= now and len(out) < MAX_BURST:
+            self.next_at += PACKET_GAP_SECS
+            pkt = self.packet()
+            self.sent_packets += 1
+            if self.mode == 'dropper' and self.sent_packets % 7 == 0:
+                self.dropped += 1
+                continue
+            out.append((EP_ISO_IN, pkt))
+        return out

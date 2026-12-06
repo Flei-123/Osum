@@ -13,6 +13,7 @@ CAP_STREAMS, CAP_CONNECT_VERSION, CAP_EP_MPS, CAP_IDS64, CAP_BULK32 = 0, 1, 4, 5
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True)
 ap.add_argument('--profile', default='ncm')
+ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper')
 ap.add_argument('--net-local', type=int, default=0)
 ap.add_argument('--net-remote', type=int, default=0)
 ap.add_argument('--trigger', default='')
@@ -180,8 +181,10 @@ PROFILES['ax-unknown'] = dict(kind='ax179', vid=0x0B95, pid=0x9999, dcls=0, mult
 PROFILES['rtl-unknown'] = dict(kind='rtl', vid=0x0BDA, pid=0x8199, dcls=0, multi=1, cfgs=[nic_ifaces(), ecm_ifaces(0)])
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hidmodel
+import uvcmodel
 for _name in hidmodel.SPEC:
     PROFILES['hid-' + _name] = dict(kind='hid', vid=0x10C4, pid=0x0005, dcls=0, multi=1, cfgs=[hidmodel.hid_ifaces(_name)])
+PROFILES['uvc'] = dict(kind='uvc', vid=0x046D, pid=0x0825, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces()])
 PROF = PROFILES[A.profile]
 KIND = PROF['kind']
 CFGS = [build_cfg(i + 1, c) for i, c in enumerate(PROF['cfgs'])]
@@ -232,6 +235,7 @@ from btmodel import BtModel
 CH = Ch336Model(MAC, A.phy_boot, lambda s: log(s), not A.phy_deaf, A.phy_stuck) if PROF['kind'] == 'ch336' else None
 BT = BtModel(lambda s: log(s), A.bt) if PROF['kind'] == 'bt' else None
 HID = hidmodel.HidModel(A.profile[4:], log) if PROF['kind'] == 'hid' else None
+UVC = uvcmodel.UvcModel(log, A.uvc) if PROF['kind'] == 'uvc' else None
 VN = None
 if PROF['kind'] == 'ax179':
     VN = Ax179Model(MAC, lambda s: log(s), A.link, A.usb, PROF['multi'])
@@ -361,7 +365,7 @@ class Dev:
         for it in ifs:
             for (addr, attr, mps, ival) in it['eps']:
                 i = ep_index(addr)
-                ty[i] = {2: 2, 3: 3}[attr]
+                ty[i] = {1: 1, 2: 2, 3: 3}[attr]
                 iv[i] = ival
                 inf[i] = it['n']
                 mp[i] = mps
@@ -434,6 +438,10 @@ class Dev:
                 return self.ctl_reply(rid, h, 0, out)
         if HID is not None:
             out = HID.control(rt, req, val, idx, data, ln)
+            if out is not None:
+                return self.ctl_reply(rid, h, 0, out)
+        if UVC is not None:
+            out = UVC.control(rt, req, val, idx, data, ln)
             if out is not None:
                 return self.ctl_reply(rid, h, 0, out)
         if BT is not None:
@@ -583,6 +591,12 @@ class Dev:
             ep, pkt = sent
             self.tx(T_INTERRUPT, 0, struct.pack('<BBH', ep, 0, len(pkt)) + pkt)
 
+    def serve_iso(self):
+        if UVC is None:
+            return
+        for ep, pkt in UVC.next_packets(time.time()):
+            self.tx(T_ISO, 0, struct.pack('<BBH', ep, 0, len(pkt)) + pkt)
+
     def serve_intr(self):
         if HID is not None:
             return self.serve_hid_intr()
@@ -620,12 +634,21 @@ class Dev:
             return
         if typ == T_SETALT:
             self.alt[p[0]] = p[1]
+            if UVC is not None:
+                UVC.set_alt(p[0], p[1])
             self.tx(T_ALTSTAT, rid, bytes([0, p[0], p[1]]))
             self.send_info()
             log('set_alt_setting if=%d alt=%d' % (p[0], p[1]))
             return
         if typ == T_GETALT:
             self.tx(T_ALTSTAT, rid, bytes([0, p[0], self.alt.get(p[0], 0)]))
+            return
+        if typ in (T_ISOSTART, T_ISOSTOP) and UVC is not None:
+            if typ == T_ISOSTART:
+                UVC.iso_start()
+            else:
+                UVC.iso_stop()
+            self.tx(T_ISOSTAT, rid, bytes([0, p[0]]))
             return
         if typ == T_INTSTART:
             self.int_rx.add(p[0])
@@ -761,6 +784,7 @@ def main():
         if connected:
             d.serve_in()
             d.serve_intr()
+            d.serve_iso()
             d.serve_rndis_wait()
     log('stats tx=%d rx=%d ctrl=%d' % (STAT['tx'], STAT['rx'], d.n_ctrl))
     if A.phy_mute:
@@ -771,6 +795,8 @@ def main():
         log('vendor controls dropped=%d' % getattr(d, 'dead_dropped', 0))
     if BT is not None:
         log('bt violations=%d commands=%d scanning=%d lescanning=%d leenables=%s conns=%d' % (BT.violations, len(BT.cmds), int(BT.scanning), int(BT.le_scanning), ','.join(str(v) for v in BT.le_enables), len(BT.conns)))
+    if UVC is not None:
+        log('uvc violations=%d frames=%d packets=%d dropped=%d hash=%x' % (UVC.violations, UVC.frames_sent, UVC.sent_packets, UVC.dropped, uvcmodel.frame_hash()))
     if VN is not None:
         log('model violations=%d bad_tx=%d' % (VN.violations, VN.bad_tx))
 
