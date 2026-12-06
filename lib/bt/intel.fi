@@ -8,7 +8,8 @@ export {
     IMG_BOOTLOADER, IMG_IML, IMG_OPERATIONAL, SEND_CSS, SEND_DATA, SEND_SIG, SEND_PKEY,
     HDR_LEN, CSS_LEN, PKEY_LEN, SIG_OFF, SIG_LEN, CHUNK_MAX, NOT_FOUND,
     build_read_version, version_ok, tlv_find, tlv_u32, tlv_u8, img_type, fw_name,
-    build_secure_send, build_reset, payload_ok, fragment_len, boot_param
+    build_secure_send, build_reset, payload_ok, fragment_len, boot_param,
+    is_legacy, legacy_name, fw_file, uses_bulk
 }
 
 const OP_READ_VERSION: u64 = 0xFC05
@@ -43,6 +44,21 @@ const CHUNK_MAX: u64 = 252
 const CMD_HDR: u64 = 3
 const ALIGN: u64 = 4
 const NOT_FOUND: u64 = 0xFFFFFFFF
+const LEGACY_PLATFORM: u64 = 0x37
+const LEGACY_EVENT_PLEN: u64 = 13
+const LEGACY_HW_VARIANT: u64 = 1
+const LEGACY_HW_REVISION: u64 = 2
+const LEGACY_FW_VARIANT: u64 = 3
+const LEGACY_FW_REVISION: u64 = 4
+const LEGACY_VARIANT_FIRST: u64 = 0x11
+const LEGACY_VARIANT_LAST: u64 = 0x14
+const LEGACY_VARIANT_HRP: u64 = 0x13
+const LEGACY_HRP_CANON_HW_REVISION: u64 = 0
+const LEGACY_HRP_CANON_FW_REVISION: u64 = 4
+const FW_VARIANT_BOOTLOADER: u64 = 0x06
+const FW_VARIANT_OPERATIONAL: u64 = 0x23
+const DIGITS_BASE: u64 = 10
+const NAME_DIR_LEN: u64 = 4
 const VERSION_ALL: u64 = 0xFF
 const CNVX_TYPE_MASK: u64 = 0xFFF
 const CNVX_STEP_SHIFT: u64 = 24
@@ -97,7 +113,29 @@ fn tlv_u8(ev: u64, id: u64) -> u64 {
     return octets.ld8(p, 0)
 }
 
+fn is_legacy(ev: u64) -> bool {
+    return hci.event_plen(ev) == LEGACY_EVENT_PLEN && octets.ld8(hci.cc_result(ev), 0) == LEGACY_PLATFORM
+}
+
+fn legacy_byte(ev: u64, at: u64) -> u64 {
+    return octets.ld8(hci.cc_result(ev), at)
+}
+
+fn legacy_img(ev: u64) -> u64 {
+    let variant: u64 = legacy_byte(ev, LEGACY_FW_VARIANT)
+    if variant == FW_VARIANT_BOOTLOADER {
+        return IMG_BOOTLOADER
+    }
+    if variant == FW_VARIANT_OPERATIONAL {
+        return IMG_OPERATIONAL
+    }
+    return NOT_FOUND
+}
+
 fn img_type(ev: u64) -> u64 {
+    if is_legacy(ev) {
+        return legacy_img(ev)
+    }
     return tlv_u8(ev, TLV_IMAGE_TYPE)
 }
 
@@ -137,6 +175,81 @@ fn fw_name(dst: u64, cnvi_top: u64, cnvr_top: u64) -> u64 {
     octets.st8(dst, 16, 105)
     octets.st8(dst, 17, 0)
     return 17
+}
+
+fn put_dec(dst: u64, at: u64, v: u64) -> u64 {
+    var div: u64 = DIGITS_BASE * DIGITS_BASE
+    var pos: u64 = at
+    var started: bool = false
+    while div > 0 {
+        let digit: u64 = (v / div) % DIGITS_BASE
+        if digit != 0 || started || div == 1 {
+            octets.st8(dst, pos, 48 + digit)
+            pos = pos + 1
+            started = true
+        }
+        div = div / DIGITS_BASE
+    }
+    return pos
+}
+
+fn put_sfi_tail(dst: u64, at: u64) -> u64 {
+    octets.st8(dst, at, 46)
+    octets.st8(dst, at + 1, 115)
+    octets.st8(dst, at + 2, 102)
+    octets.st8(dst, at + 3, 105)
+    octets.st8(dst, at + 4, 0)
+    return at + 4
+}
+
+fn legacy_name(dst: u64, variant: u64, hw_revision: u64, fw_revision: u64) -> u64 {
+    octets.st8(dst, 0, 105)
+    octets.st8(dst, 1, 98)
+    octets.st8(dst, 2, 116)
+    octets.st8(dst, 3, 45)
+    var at: u64 = put_dec(dst, NAME_DIR_LEN, variant)
+    octets.st8(dst, at, 45)
+    at = put_dec(dst, at + 1, hw_revision)
+    octets.st8(dst, at, 45)
+    at = put_dec(dst, at + 1, fw_revision)
+    return put_sfi_tail(dst, at)
+}
+
+fn legacy_file(dst: u64, ev: u64, canonical: bool) -> u64 {
+    let variant: u64 = legacy_byte(ev, LEGACY_HW_VARIANT)
+    if variant < LEGACY_VARIANT_FIRST || variant > LEGACY_VARIANT_LAST {
+        return 0
+    }
+    if !canonical {
+        return legacy_name(dst, variant, legacy_byte(ev, LEGACY_HW_REVISION), legacy_byte(ev, LEGACY_FW_REVISION))
+    }
+    if variant != LEGACY_VARIANT_HRP {
+        return 0
+    }
+    return legacy_name(dst, variant, LEGACY_HRP_CANON_HW_REVISION, LEGACY_HRP_CANON_FW_REVISION)
+}
+
+fn tlv_file(dst: u64, ev: u64) -> u64 {
+    let cnvi: u64 = tlv_u32(ev, TLV_CNVI_TOP)
+    let cnvr: u64 = tlv_u32(ev, TLV_CNVR_TOP)
+    if cnvi == NOT_FOUND || cnvr == NOT_FOUND {
+        return 0
+    }
+    return fw_name(dst, cnvi, cnvr)
+}
+
+fn fw_file(dst: u64, ev: u64, canonical: bool) -> u64 {
+    if is_legacy(ev) {
+        return legacy_file(dst, ev, canonical)
+    }
+    if canonical {
+        return 0
+    }
+    return tlv_file(dst, ev)
+}
+
+fn uses_bulk(op: u64) -> bool {
+    return op == OP_SECURE_SEND
 }
 
 fn build_secure_send(dst: u64, kind: u64, data: u64, n: u64) -> u64 {

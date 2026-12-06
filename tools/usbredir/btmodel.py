@@ -30,6 +30,7 @@ EV_EXTENDED = 0x2F
 EV_LE_META = 0x3E
 LE_MASK_BIT = 61
 
+INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped'}
 HCI_VERSION = 9
 MANUFACTURER = 0x0002
 EIR_LEN = 240
@@ -48,7 +49,7 @@ def event(code, params):
 
 
 class BtModel:
-    def __init__(self, log, mode='normal', addr='00:1A:7D:DA:71:13'):
+    def __init__(self, log, mode='normal', addr='00:1A:7D:DA:71:13', fw=''):
         self.log = log
         self.mode = mode
         self.addr = addr_bytes(addr)
@@ -64,7 +65,11 @@ class BtModel:
         self.conns = []
         self.handle = 0x0041
         self.peri = None
+        self.intel = None
         self.acl_count = 0
+        if mode in INTEL_MODES:
+            from btintel import IntelBoot
+            self.intel = IntelBoot(self, fw, INTEL_MODES[mode])
         if mode in ('hog', 'hogreject'):
             from btperi import BtPeri
             self.peri = BtPeri(log, self.addr, mode == 'hogreject')
@@ -126,6 +131,9 @@ class BtModel:
         params = data[3:]
         self.cmds.append(op)
         self.log('bt: command %04x params=%s' % (op, params.hex()))
+        if self.intel is not None and self.intel.takes(op):
+            self.intel.command(op, params, False)
+            return b''
         if op == OP_RESET:
             if self.mode == 'badstatus':
                 self.complete(op, bytes([0x01]))
@@ -221,6 +229,8 @@ class BtModel:
         self.peri.encryption_on(how)
 
     def acl_out(self, data):
+        if self.intel is not None and self.intel.bulk(data):
+            return
         self.acl_count += 1
         if not self.peri:
             self.log('bt: acl out ignored (%d octets)' % len(data))

@@ -85,5 +85,9 @@ mutate intel_sig   intel 's/const SIG_OFF: u64 = 388/const SIG_OFF: u64 = 384/' 
 mutate intel_boot  intel 's/octets.st8(pp, 3, RESET_BOOT_OPTION)/octets.st8(pp, 3, 0)/' oracle_intel
 mutate intel_state intelload 's/if hci.cc_status(ev) != 0 {/if false {/' oracle_intel
 mutate intel_chunk intel 's/if len > CHUNK_MAX {/if false {/' oracle_intel
+mutate intel_legacy intel 's/const LEGACY_PLATFORM: u64 = 0x37/const LEGACY_PLATFORM: u64 = 0x38/' oracle_intel
+mutate intel_bulk intel 's/return op == OP_SECURE_SEND/return false/' oracle_intel
+mutate intel_canon intel 's/const LEGACY_HRP_CANON_FW_REVISION: u64 = 4/const LEGACY_HRP_CANON_FW_REVISION: u64 = 3/' oracle_intel
+mutate intel_decimal intel 's/let digit: u64 = (v \/ div) % DIGITS_BASE/let digit: u64 = (v \/ div) % 16/' oracle_intel
 printf '\nBT: %d ok, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]

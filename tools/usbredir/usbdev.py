@@ -31,6 +31,7 @@ ap.add_argument('--mute-all', action='store_true')
 ap.add_argument('--wire-ctl', default='')
 ap.add_argument('--intr', default='off')
 ap.add_argument('--bt', default='normal')
+ap.add_argument('--bt-fw', default='')
 ap.add_argument('--link', default='up')
 ap.add_argument('--usb', default='ss')
 ap.add_argument('--rtl-family', default='8153a')
@@ -176,6 +177,7 @@ PROFILES['ch336'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, 
 PROFILES['ch336-alt1'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, cfgs=[vendor_alt_ifaces(), ecm_ifaces(0)])
 PROFILES['ch336-ecmfirst'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, cfgs=[ecm_ifaces(0), vendor_ifaces()])
 PROFILES['btdongle'] = dict(kind='bt', vid=0x0A12, pid=0x0001, dcls=0xE0, multi=1, cfgs=[bt_ifaces(1)])
+PROFILES['btintel'] = dict(kind='bt', vid=0x8087, pid=0x0026, dcls=0xE0, multi=1, cfgs=[bt_ifaces(1)])
 PROFILES['btdongle-badclass'] = dict(kind='bt', vid=0x0A12, pid=0x0001, dcls=0xE0, multi=1, cfgs=[bt_ifaces(2)])
 PROFILES['ax88179'] = dict(kind='ax179', vid=0x0B95, pid=0x1790, dcls=0, multi=1, cfgs=[nic_ifaces(), ecm_ifaces(0)])
 PROFILES['ax88179-multi'] = dict(kind='ax179', vid=0x0B95, pid=0x1790, dcls=0, multi=3, cfgs=[nic_ifaces(), ecm_ifaces(0)])
@@ -249,7 +251,7 @@ from ax179model import Ax179Model
 from rtl8153model import Rtl8153Model
 from btmodel import BtModel
 CH = Ch336Model(MAC, A.phy_boot, lambda s: log(s), not A.phy_deaf, A.phy_stuck) if PROF['kind'] == 'ch336' else None
-BT = BtModel(lambda s: log(s), A.bt) if PROF['kind'] == 'bt' else None
+BT = BtModel(lambda s: log(s), A.bt, fw=A.bt_fw) if PROF['kind'] == 'bt' else None
 HID = hidmodel.HidModel(A.profile[4:], log) if PROF['kind'] == 'hid' else None
 UVC = uvcmodel.UvcModel(log, A.uvc) if PROF['kind'] == 'uvc' else None
 VN = None
