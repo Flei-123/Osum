@@ -6,7 +6,7 @@
 #   bash tools/caret/run.sh                  all cases (one VM boot each, ~3 min)
 #   CASES="glogin" bash tools/caret/run.sh   one case
 #
-# Cases (the sign-in screen, because its password field is the one Justin missed the caret in; blinking is the same code in every fUi program):
+# Cases (the sign-in screen, because its password field is the one the Boss missed the caret in; blinking is the same code in every fUi program):
 #   glogin       blinking on: a burst of 300 screendumps (back to back, ~16 ms apart) -> the caret bar is on and off, >= 3 changes, the runs
 #                between two changes are 500 ms +- 150; three key presses at different phases -> the caret is ON in the window 150..400 ms after
 #                the key (phase reset); Tab moves the focus to the eye button -> NO caret in 30 frames (no focus, no caret)
@@ -29,8 +29,8 @@ d = sys.argv[1]
 it, salt = 1024, bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, it, 32)
 rec = "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\njustin:%s:1000:1000:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\ntester:%s:1000:1000:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 open(d + "/flag", "w").write("1\n")
 PY
 

@@ -166,7 +166,7 @@ gt "und die Maus kommt TROTZDEM an (bew)" "$(feld "$TMPD/poll.txt" bew)" 0
 gt "und der Klick auch (kl)" "$(feld "$TMPD/poll.txt" kl)" 0
 
 echo
-echo "== 6. two controllers, HID on the second -- as on Justin's board =="
+echo "== 6. two controllers, HID on the second -- as on Tester's board =="
 D=$(grep -a '^usb: devices=' "$TMPD/neu.txt" | tail -1)
 is "Geraete am behaltenen Regler" "$(echo "$D" | sed -n 's/usb: devices=\([0-9]*\).*/\1/p')" 2
 is "Tastatur"                      "$(echo "$D" | sed -n 's/.*kbd=\([0-9]*\).*/\1/p')" 1

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/brand-env.sh"
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/loginui/run.sh -- ROUND LOGIN-2: THE LOGIN SCREEN, AS JUSTIN USES IT.
+# tools/loginui/run.sh -- ROUND LOGIN-2: THE LOGIN SCREEN, AS TESTER USES IT.
 #
-# Justin's findings on the Dell OptiPlex 9020 (25.09.2026):
+# the Boss's findings on the Dell OptiPlex 9020 (25.09.2026):
 #
 #   1. the mouse does nothing on the login screen
 #   2. one key gives TWO dots
@@ -359,7 +359,7 @@ PY
 )
     num "BILD: pixels that differ in the field between dots and plain text" "$D1" gt 40
 fi
-# QUICK ACCESS at the bottom right (Justin: "like Windows -- network,
+# QUICK ACCESS at the bottom right (the Boss: "like Windows -- network,
 # power, the time"): three things in the corner, each answering a click
 # (r373: network and power are Tab stops now, see the chain above).
 NET=$(rect_of 2 3); POW=$(rect_of 2 4)
@@ -417,7 +417,7 @@ seen 'glogin: other user' \
 LAST=$(foci | tail -1 | grep -oE 'kind=[0-9]+')
 [ "$LAST" = "kind=4" ] && ok "the name field has the focus now" || bad "focus after 'other user': $LAST"
 # ... and Ctrl+V in the name field: if the password had been copied, the
-# name would become "abcjustin" and the login below would be rejected.
+# name would become "abctester" and the login below would be rejected.
 mon "sendkey ctrl-v" "sleep 0.5" "screendump $D/other.ppm" "sleep 1"
 png "$D/other.ppm" "$BEL/other.png"
 mon "sendkey j" "sendkey u" "sendkey s" "sendkey t" "sendkey i" "sendkey n" "sleep 0.3" "sendkey ret" "sleep 1"
@@ -438,10 +438,10 @@ info "Anmelden now at y=$BY2 ($BN / $PN)"
 zeig $(( $(fld "$BN" x) + $(fld "$BN" w) / 2 )) "$(( BY2 + $(fld "$BN" h) / 2 ))"
 klick
 sleep 12
-if grep -aq 'glogin: signed in as justin' "$D/serial.txt"; then
-    ok "name typed, password typed, MOUSE click on Anmelden: logged in as justin"
+if grep -aq 'glogin: signed in as tester' "$D/serial.txt"; then
+    ok "name typed, password typed, MOUSE click on Anmelden: logged in as tester"
 else
-    bad "'glogin: signed in as justin' missing (button at y=${BXY:-?})"
+    bad "'glogin: signed in as tester' missing (button at y=${BXY:-?})"
     info "$(grep -a 'glogin: ab\|glogin: angem' "$D/serial.txt" | tail -2)"
 fi
 if grep -aq 'glogin: rejected' "$D/serial.txt"; then

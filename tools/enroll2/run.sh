@@ -83,7 +83,7 @@ head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$OUT/fixed.key"; echo >> 
 BAU_FIXED=${BAU_FIXED:-}
 if [ -z "$BAU_FIXED" ]; then
     BAU_FIXED="$OUT/bau-fixed"
-    e2_build "$BAU_FIXED" IMAGE_PROFILE=personal JARVIS_DEVICE_KEY="$OUT/fixed.key" || { e2_bad "fixed-key build failed"; tail -5 "$BAU_FIXED.log"; }
+    e2_build "$BAU_FIXED" IMAGE_PROFILE=test JARVIS_DEVICE_KEY="$OUT/fixed.key" || { e2_bad "fixed-key build failed"; tail -5 "$BAU_FIXED.log"; }
 fi
 STICK_FIXED=$(ls "$BAU_FIXED"/*usb*.img 2>/dev/null | head -1)
 KNOWN_IDS=$(e2_book list | cut -f1 | sort)

@@ -328,7 +328,7 @@ EOF
             || bad "$dev: dhcp status invents chip counters for $dev"
     fi
 
-    # ROUND DELL2: A NETWORK WITH NO DHCP SERVER. Justin's Dell 9020 sent
+    # ROUND DELL2: A NETWORK WITH NO DHCP SERVER. the Boss's Dell 9020 sent
     # ONE discover and then nothing, forever: the client's socket was
     # blocking, and every `recvfrom` in its 60 x 50 ms poll slept up to
     # 30 s. With a server that answers at once (above) that never shows.

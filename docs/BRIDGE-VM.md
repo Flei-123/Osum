@@ -7,12 +7,12 @@ personal image, `jarvisd` signs in at `store.fleitec.com/bruecke/` and runs jobs
 ## Two identities, never the same key twice
 | image | key (JARVIS_DEVICE_KEY) | bridge id | name in list_devices |
 |---|---|---|---|
-| real Dell stick | /root/abbilder/justin-device.key | osum-a4206b26eb96 | Dell |
+| real Dell stick | /root/abbilder/tester-device.key | osum-a4206b26eb96 | Dell |
 | laptop VM / QEMU test images | /root/abbilder/vm-device.key | osum-3807242d1d62 | OrientOS-VM |
 
 Until now the laptop VM ran the Dell-key image, so it showed up as "Dell" and would collide with the real Dell.
 **Build every image that goes to the laptop VM with `JARVIS_DEVICE_KEY=/root/abbilder/vm-device.key`**
-(plus `JARVIS_CONF=/root/abbilder/justin-permissions.conf`). Names are pinned in `/root/jarvis/data/bruecke_devices.json`
+(plus `JARVIS_CONF=/root/abbilder/tester-permissions.conf`). Names are pinned in `/root/jarvis/data/bruecke_devices.json`
 (read by `lib/osumBridgeDevices.js` at server start).
 
 ## Checks

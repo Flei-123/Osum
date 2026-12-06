@@ -28,8 +28,8 @@ fin() { echo; echo "ODBLOOP: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exi
 
 IMG=${ODBLOOP_IMAGE:-}
 if [ -z "$IMG" ]; then
-    # same environment as `tools/vbox/run.sh build` (personal image, login justin/startkennwort)
-    ( export ODB=1 PARTTAB=mbr JARVIS_DEVICE_KEY=$ABB/vm-device.key JARVIS_CONF=assets/jarvis/permissions-justin.conf \
+    # same environment as `tools/vbox/run.sh build` (personal image, login tester/startkennwort)
+    ( export ODB=1 PARTTAB=mbr JARVIS_DEVICE_KEY=$ABB/vm-device.key JARVIS_CONF=assets/jarvis/permissions-dev.conf \
              IMAGE_ID="odbloop-$$" ODB_TOKEN_FILE=$TOKEN
       bash tools/usbimg/build.sh "$D/img" > "$D/build.log" 2>&1 ) || { tail -15 "$D/build.log"; bad "ODB=1 image build"; fin; }
     IMG=$D/img/"${BRAND_FILE}-usb".img

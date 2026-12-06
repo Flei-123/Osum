@@ -27,7 +27,7 @@ STICK_BEFORE_IMG=${STICK_BEFORE_IMG:-}
 STICK_NOCOPY_IMG=${STICK_NOCOPY_IMG:-}
 STICK_PERSONAL_IMG=${STICK_PERSONAL_IMG:-}
 UNPLUG=
-GUI_USER=${GUI_USER:-justin}
+GUI_USER=${GUI_USER:-tester}
 GUI_NAME=${GUI_NAME:-admin}
 GUI_PW=${GUI_PW-abcde}
 INSTALL_WAIT=${INSTALL_WAIT:-900}
@@ -174,7 +174,7 @@ account_checks() { # name; judges the account, the installer entry and jarvisd o
     field=$(printf '%s\n' "$shadow" | awk -F: -v u="$GUI_NAME" '$1 == u {print $2}')
     case "$ACCOUNT_EXPECT" in
         old)
-            case "$names" in *justin*) ok "$n: old installer ignored the typed account ($names)";; *) bad "$n: old installer did not keep the stick account ($names)";; esac ;;
+            case "$names" in *tester*) ok "$n: old installer ignored the typed account ($names)";; *) bad "$n: old installer did not keep the stick account ($names)";; esac ;;
         nopass|pass)
             [ "$names" = "$GUI_NAME root " ] && ok "$n: exactly root and $GUI_NAME in /etc/passwd" || bad "$n: accounts are '$names'"
             if [ "$ACCOUNT_EXPECT" = nopass ]; then
@@ -299,11 +299,11 @@ if use_case 16; then
 fi
 if use_case 15 && [ -n "$STICK_PERSONAL_IMG" ]; then
     echo "== 15. personal stick (root on the stick): the typed account reaches the disk =="
-    ACCOUNT_EXPECT=pass GUI_USER=justin install_case account-personal "$STICK_PERSONAL_IMG" default whole
+    ACCOUNT_EXPECT=pass GUI_USER=tester install_case account-personal "$STICK_PERSONAL_IMG" default whole
 fi
 if use_case 14 && [ -n "$STICK_BEFORE_IMG" ]; then
     echo "== 14. counter-proof: installer before the ram0 dirty-block fix =="
-    ACCOUNT_EXPECT=old GUI_USER=justin install_case prev-account "$STICK_BEFORE_IMG" default whole
+    ACCOUNT_EXPECT=old GUI_USER=tester install_case prev-account "$STICK_BEFORE_IMG" default whole
 fi
 if use_case 6; then
     echo "== 6. modfs entry, stick unplugged before the installer starts =="

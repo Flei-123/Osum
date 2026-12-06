@@ -33,7 +33,7 @@ Status: image built from origin/main `bbbc77c5` (build commit `61fcf87e`, 23.10.
 ## 2. What you should see (minute 1-3)
 
 1. The **osboot logo with a spinner** (about 1 s). Press Esc for the menu. The default entry `OrientOS` boots by itself.
-2. Boot lines, then the **sign-in screen**. Account `justin`, start password `startkennwort`.
+2. Boot lines, then the **sign-in screen**. Account `tester`, start password `startkennwort`.
 3. **Desktop with the bar at the bottom.** Mouse/touchpad and keyboard should react. Open the start menu, open the terminal.
 4. After about 1 min the hardware report exists (see 4). `hwinv` in the terminal shows the same.
 

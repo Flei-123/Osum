@@ -43,7 +43,7 @@ Exit code 0 = every app OK. Remove the directory afterwards (`rm -rf /tmp/dwalk 
    -> `"verbunden": true`. Offline: stop here. Do not queue jobs (they expire after 15 min and then run
    on a machine nobody watches).
 2. **Permissions on the Dell** (`/etc/jarvis/permissions.conf`): `screenshot = yes`, `input = yes`
-   (worker D1 sets it for Justin's Dell), `commands = yes` with `/bin/ps`, `/bin/log`, `/bin/kill` in the
+   (worker D1 sets it for the Boss's Dell), `commands = yes` with `/bin/ps`, `/bin/log`, `/bin/kill` in the
    allow list. Without `input = yes` every job is refused with "`input = no`" -- then only photos work.
 3. **Baseline photo + process list** (`photo`, `command /bin/ps`). Write down the pid list. The screen
    must show the desktop with the taskbar; if a lock screen or the login stands there, stop.
@@ -69,7 +69,7 @@ Exit code 0 = every app OK. Remove the directory afterwards (`rm -rf /tmp/dwalk 
    (`view_image`) before writing the verdict; the pixel diff only says "something changed".
 6. **Protocol:** `protokoll.md` (OK/FEHLER per app, scope DELL). Copy findings into the roadmap; findings that
    reproduce with `vm --apps <id>` are fixed in the repo, the rest stay "only Dell".
-7. **Manual extras the script cannot do** (ask Justin or do them with `computer`/photos): plug a USB stick,
+7. **Manual extras the script cannot do** (ask the Boss or do them with `computer`/photos): plug a USB stick,
    unplug the network cable and replug (I219 link), type with AltGr (`@`, `{`), play a sound, close the lid.
 
 ### Emergency stop (Not-Aus)
@@ -87,7 +87,7 @@ Exit code 0 = every app OK. Remove the directory afterwards (`rm -rf /tmp/dwalk 
 - 4 apps in a row FEHLER (the machine is probably hung or a dialog blocks the screen);
 - a photo shows the lock screen / login / a black screen (check by eye at the first failure);
 - JARVIS aborts manually when `log -l warn` shows a panic line, when the Dell stops answering `ps` for two jobs,
-  or when Justin asks.
+  or when the Boss asks.
 
 ## What the protocol cannot judge
 

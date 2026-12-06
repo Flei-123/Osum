@@ -24,7 +24,7 @@ fi
 BAU=${BAU:-}
 if [ -z "$BAU" ]; then
     BAU="$OUT/bau"
-    BOOT_KERNEL_COPY=1 IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/permissions-hp.conf bash tools/usbimg/build.sh "$BAU" > "$OUT/bau.log" 2>&1 \
+    BOOT_KERNEL_COPY=1 IMAGE_PROFILE=test JARVIS_CONF=assets/jarvis/permissions-hp.conf bash tools/usbimg/build.sh "$BAU" > "$OUT/bau.log" 2>&1 \
         || { echo "DEVNAME: build failed"; tail -5 "$OUT/bau.log"; exit 1; }
 fi
 STICK=$(ls "$BAU"/*usb*.img | head -1)

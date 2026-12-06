@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/whoname/run.sh -- W-INPUTHANG gate: after signing in as justin, Settings and the start menu name the SESSION owner (justin), not
+# tools/whoname/run.sh -- W-INPUTHANG gate: after signing in as tester, Settings and the start menu name the SESSION owner (tester), not
 # the uid of the root-run taskbar family ("root"). Needs a build dir (osum.mb + root.img) of a UITRACE=1 personal image:
 #   UITRACE=1 PARTTAB=mbr FS_BLOCKS=122880 IMAGE_ID=x bash tools/usbimg/build.sh <dir>; bash tools/whoname/run.sh <dir>
 set -uo pipefail
@@ -30,8 +30,8 @@ for k in e i n s t e l l u n g e n ret; do mon "sendkey $k"; sleep 0.4; done
 sleep 20
 kill $QP 2>/dev/null; wait $QP 2>/dev/null
 grep -qa 'glogin: uid=1000' "$W/ser" && ok "the desktop runs as uid 1000" || bad "no 'glogin: uid=1000'"
-grep -qa 'launcher: uid=1000 user=justin' "$W/ser" && ok "start menu footer: justin" || bad "start menu footer is not justin"
-grep -qa 'settings: who uid=1000 name=justin' "$W/ser" && ok "Settings 'logged in as': justin (session owner, not the process uid)" \
-    || { bad "Settings does not name justin"; grep -a 'settings: who' "$W/ser" | head -2; }
+grep -qa 'launcher: uid=1000 user=tester' "$W/ser" && ok "start menu footer: tester" || bad "start menu footer is not tester"
+grep -qa 'settings: who uid=1000 name=tester' "$W/ser" && ok "Settings 'logged in as': tester (session owner, not the process uid)" \
+    || { bad "Settings does not name tester"; grep -a 'settings: who' "$W/ser" | head -2; }
 echo "WHONAME: $OK passed, $BAD failed"
 [ "$BAD" -eq 0 ]

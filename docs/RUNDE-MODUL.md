@@ -324,7 +324,7 @@ Gemessen (`bash tools/module/package.sh`, Läuferabschnitt 10):
 Windows hat an derselben Stelle ebenfalls **zwei** getrennte Hürden:
 Code Integrity beim Laden und die PnP-Signatur beim Installieren.
 
-**Das ist genau das Bild, das Justin vor Augen hatte** — nur ist der
+**Das ist genau das Bild, das the Boss vor Augen hatte** — nur ist der
 Absender er selbst und nicht NVIDIA.
 
 ---

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Usage:
-    eh2.py -- RUNDE ECHTHARDWARE-2: Justins Durchklick, nachgestellt.
+    eh2.py -- RUNDE ECHTHARDWARE-2: Testers Durchklick, nachgestellt.
     python3 eh2.py <name> <width> <height> [uiscale]
 """
 import json

@@ -4,7 +4,7 @@ Runde **O-STRUKTUR**, Arbeitsbaum `/root/osum-w-struktur`, Zweig
 `struktur2`, abgezweigt von `main` (`7e68da55`). Erhebung vom
 17.09.2026.
 
-Justins Wunsch, wörtlich: Osum soll „gut organisiert und strukturiert"
+the Boss's Wunsch, wörtlich: Osum soll „gut organisiert und strukturiert"
 und „modular" sein. Diese Runde **ordnet**, sie baut nichts Neues. Der
 Beweis dafür sind die Tests und die Symboltabelle, nicht ein Eindruck.
 
@@ -516,7 +516,7 @@ Messfehler des Vergleichs, kein Befund.
 
 # TEIL 2 — DER RÄUMLICHE UMBAU
 
-Justin, wörtlich: *„bitte mach es räumlich auch gut strukturiert"*.
+the Boss, wörtlich: *„bitte mach es räumlich auch gut strukturiert"*.
 
 Teil 1 war die Erhebung. Das hier ist der Umzug: die Dateien liegen
 jetzt wirklich in Schichtverzeichnissen, nicht nur in einer Tabelle.

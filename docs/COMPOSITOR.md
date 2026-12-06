@@ -1,6 +1,6 @@
 # COMPOSITOR -- can fUi take over the window buffers? (07.10.2026)
 
-Question (Justin): can fUi also own the **window buffers** (compositing: buffers, layers / z-order,
+Question (the Boss): can fUi also own the **window buffers** (compositing: buffers, layers / z-order,
 damage, blending, shadow, glass / blur, animation, full-screen output) instead of `wm.fi`? Check first,
 with evidence, what `wm.fi` does and in which ring; what fUi / `lib/paint` / the scene host can do today;
 then decide an architecture with reasons, staged, with risks and measuring points.
@@ -336,7 +336,7 @@ idle core** (both ends probably ran on the same core in the bench), and the effe
 
 ### Tabs in the title bar (r454): the way that fits this architecture (design, not built)
 
-Justin's order A wants row 1 of the file manager = tabs **in the title bar** (like Windows 11). The server draws the title bar today
+the Boss's order A wants row 1 of the file manager = tabs **in the title bar** (like Windows 11). The server draws the title bar today
 (`paint_title`, `paint_caption`; the window buffer is the client area only). Three ways, and why this one:
 
 | way | what it needs | verdict |

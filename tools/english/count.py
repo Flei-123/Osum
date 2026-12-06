@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """tools/english/count.py -- COUNT THE GERMAN LEFT IN THE CODE, AND GUARD IT.
 
-Rule (Justin, 07.10.2026): code is English -- identifiers, file names, program names, comments, log and
+Rule (Tester, 07.10.2026): code is English -- identifiers, file names, program names, comments, log and
 error texts, test names, commit messages. German lives in the user-facing catalogs (locale/) only.
 
 What is counted, per file (tracked files only):

@@ -37,7 +37,7 @@ KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 
 if [ -z "${BAU:-}" ]; then
     BAU=$T/bau
-    BOOT_KERNEL_COPY=1 IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/rechte-hp.conf \
+    BOOT_KERNEL_COPY=1 IMAGE_PROFILE=test JARVIS_CONF=assets/jarvis/rechte-hp.conf \
         bash tools/usbimg/build.sh "$BAU" > "$T/bau.log" 2>&1 || { tail -5 "$T/bau.log"; echo "TETHERINST: image build failed"; exit 1; }
 fi
 STICK=$(ls "$BAU"/*usb*.img | head -1)

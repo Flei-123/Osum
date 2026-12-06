@@ -160,8 +160,8 @@ else
     rm -f "$OUT/uitrace"
 fi
 cat > "$OUT/passwd" <<'EOF'
-root:x:0:0:root:/users/justin:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+root:x:0:0:root:/users/tester:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
@@ -210,19 +210,19 @@ ARGS+=(/usr/ /usr/share/ /usr/share/locale/
        /usr/share/locale/de/ "/usr/share/locale/de/messages=locale/de/messages")
 [ -e locale/en/icons ] && ARGS+=("/usr/share/locale/en/icons=locale/en/icons")
 [ -e locale/de/icons ] && ARGS+=("/usr/share/locale/de/icons=locale/de/icons")
-ARGS+=(/users/ /users/justin/ /users/justin/config/
-       "/users/justin/config/locale=$OUT/userlocale@0644")
+ARGS+=(/users/ /users/tester/ /users/tester/config/
+       "/users/tester/config/locale=$OUT/userlocale@0644")
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde OBERFLAECHE.\n' > "$OUT/heim/notizen.txt"
 printf 'a,b,c\n1,2,3\n' > "$OUT/heim/tabelle.csv"
-printf 'Ein Brief an Justin.\n' > "$OUT/heim/brief.txt"
-ARGS+=("/users/justin/notizen.txt=$OUT/heim/notizen.txt@0644"
-       "/users/justin/tabelle.csv=$OUT/heim/tabelle.csv@0644"
-       "/users/justin/brief.txt=$OUT/heim/brief.txt@0644")
-# X5: HOMEFILES=<dir> puts every regular file of <dir> into /users/justin (the explorer4 gate brings test pictures)
+printf 'Ein Brief an Tester.\n' > "$OUT/heim/brief.txt"
+ARGS+=("/users/tester/notizen.txt=$OUT/heim/notizen.txt@0644"
+       "/users/tester/tabelle.csv=$OUT/heim/tabelle.csv@0644"
+       "/users/tester/brief.txt=$OUT/heim/brief.txt@0644")
+# X5: HOMEFILES=<dir> puts every regular file of <dir> into /users/tester (the explorer4 gate brings test pictures)
 if [ -n "${HOMEFILES:-}" ] && [ -d "$HOMEFILES" ]; then
     for hf in "$HOMEFILES"/*; do
-        [ -f "$hf" ] && ARGS+=("/users/justin/$(basename "$hf")=$hf@0644")
+        [ -f "$hf" ] && ARGS+=("/users/tester/$(basename "$hf")=$hf@0644")
     done
 fi
 rm -rf "$OUT/apps"; cp -a assets/apps "$OUT/apps"

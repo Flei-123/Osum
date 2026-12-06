@@ -27,7 +27,7 @@ def enable_plugin_board(words):
     return words[:at] + ["wmplug"] + words[at:]
 
 
-def personal(entries, product):
+def test(entries, product):
     at = menucfg.find_entry(entries, product)
     main = menucfg.map_cmdline(entries[at], personal_main)
     installer = menucfg.map_cmdline(main, lambda w: add_word(w, "sata"))
@@ -59,7 +59,7 @@ def live_root(entries):
     return entries
 
 
-PROFILES = {"personal": personal, "public": public}
+PROFILES = {"test": test, "public": public}
 
 if __name__ == "__main__":
     path, product, profile = sys.argv[1:4]

@@ -244,7 +244,7 @@ wo nichts zu finden war.
 
 ## 6. Modularität — eigener Prozess, Dienst, Paket
 
-Justins Vorgabe vom 14.09.2026, Punkt für Punkt:
+the Boss's Vorgabe vom 14.09.2026, Punkt für Punkt:
 
 | Vorgabe | Stand |
 |---|---|
@@ -278,7 +278,7 @@ hier das Richtige und ist ein offener Punkt.
 
 ### Die Entscheidung: **Bedarfsstart**, nicht „an" und nicht „aus"
 
-Justins zweite Vorgabe ersetzt die erste, und sie ist besser als beide
+the Boss's zweite Vorgabe ersetzt die erste, und sie ist besser als beide
 Alternativen. Was Linux **socket activation** nennt, ist hier gebaut:
 
 * **`/bin/waydctl`** legt den Socket an und **hält** ihn. `bind` und

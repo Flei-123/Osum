@@ -109,10 +109,10 @@ def rec(pw, salt):
                                   binascii.hexlify(dk).decode())
 open(d + "/passwd", "w").write(
     "root:x:0:0:root:/:/bin/sh\n"
-    "justin:x:1000:1000:Justin:/home:/bin/sh\n")
+    "tester:x:1000:1000:Tester:/home:/bin/sh\n")
 open(d + "/shadow", "w").write(
     "root:%s:0:0:99999:7:::\n" % rec(b"rootpass", bytes(range(8))) +
-    "justin:%s:0:0:99999:7:::\n" % rec(b"geheim12", bytes(range(8, 16))))
+    "tester:%s:0:0:99999:7:::\n" % rec(b"geheim12", bytes(range(8, 16))))
 open(d + "/pw.txt", "w").write("geheim12\n")
 open(d + "/bad.txt", "w").write("falsch99\n")
 open(d + "/rootpw.txt", "w").write("rootpass\n")
@@ -128,14 +128,14 @@ echo ==BEGIN==
 id
 whoami
 k13t /w/root.txt /w/rootneu.txt
-su justin /bin/k13t /w/ju.txt /w/juneu.txt < /t/pw.txt
-su justin /bin/id < /t/pw.txt
-su justin /bin/su root /bin/id < /t/bad.txt
+su tester /bin/k13t /w/ju.txt /w/juneu.txt < /t/pw.txt
+su tester /bin/id < /t/pw.txt
+su tester /bin/su root /bin/id < /t/bad.txt
 echo badpw=$?
-su justin /bin/su root /bin/id < /t/rootpw.txt
+su tester /bin/su root /bin/id < /t/rootpw.txt
 chmod 4755 /w/root.txt
 chmod 640 /w/rootneu.txt
-chown justin:justin /w/rootneu.txt
+chown tester:tester /w/rootneu.txt
 echo ==END==
 SCRIPT
 
@@ -153,7 +153,7 @@ SCRIPT
 
 cat > "$TMPD/passwd.sh" <<'SCRIPT'
 echo ==BEGIN==
-su justin /bin/passwd < /t/neu.txt
+su tester /bin/passwd < /t/neu.txt
 echo pwrc=$?
 echo ==END==
 SCRIPT
@@ -238,7 +238,7 @@ zb=$(grep -aoE 'k13: zombies=[0-9]+ after=[0-9]+' "$F" | tail -1)
 is "GEGENPROBE ZU init: ohne Prozess 1 bleibt die Waise als Leiche stehen" \
    "$zb" "k13: zombies=0 after=1"
 
-echo "== 4. permissions: the same test as root and as justin =="
+echo "== 4. permissions: the same test as root and as tester =="
 rc=$(run_case rechte "$TMPD/k0.img" "$TMPD/d0.img" \
     "osum nokbd nosched noproc nofs noring3 script=sh /t/rechte.sh")
 F="$TMPD/rechte.txt"
@@ -273,31 +273,31 @@ is "GEGENPROBE: ein FALSCHES Passwort wird abgelehnt" \
 
 nth() { grep -aoE "k13t: $2=-?[0-9]+" "$1" | sed -n "$3p" | grep -oE '\-?[0-9]+$'; }
 is "root: die eigene Kennung" "$(nth "$F" uid 1)" "0"
-is "justin: die eigene Kennung nach su" "$(nth "$F" uid 2)" "1000"
+is "tester: die eigene Kennung nach su" "$(nth "$F" uid 2)" "1000"
 is "root oeffnet seine Datei mit 0o600" "$(nth "$F" openown 1)" "1"
-is "justin oeffnet seine Datei mit 0o600" "$(nth "$F" openown 2)" "1"
+is "tester oeffnet seine Datei mit 0o600" "$(nth "$F" openown 2)" "1"
 is "die Rechtebits kommen aus dem Inode zurueck (0o600 = 384)" \
    "$(nth "$F" mode 1)" "384"
 is "0o666 abzueglich umask 0o027 ist 0o640 = 416" "$(nth "$F" newm 1)" "416"
 is "root darf eine Datei mit 0o000 lesen (so ist die Regel)" \
    "$(nth "$F" opendeny 1)" "1"
-is "justin darf es NICHT" "$(nth "$F" opendeny 2)" "0"
+is "tester darf es NICHT" "$(nth "$F" opendeny 2)" "0"
 is "root liest /etc/shadow" "$(nth "$F" wdeny 1)" "1"
-is "justin liest /etc/shadow NICHT" "$(nth "$F" wdeny 2)" "0"
-has "$F" "uid=1000(justin) gid=1000 euid=1000(justin) egid=1000" \
+is "tester liest /etc/shadow NICHT" "$(nth "$F" wdeny 2)" "0"
+has "$F" "uid=1000(tester) gid=1000 euid=1000(tester) egid=1000" \
     "id nennt Kennung UND Namen aus /etc/passwd"
 has "$F" "su: wrong password" "su lehnt ein falsches Passwort ab"
 is "und gibt dabei 1 zurueck" "$(val "$F" 'badpw=[0-9]+')" "1"
 has "$F" "uid=0(root) gid=0 euid=0(root) egid=0" \
-    "MIT dem richtigen Passwort wird justin zu root"
+    "MIT dem richtigen Passwort wird tester zu root"
 
 A="$TMPD/live-rechte.img"
 m=$(bash tools/mkfsfi/mkfs.sh meta "$A" /w/root.txt)
 is "chmod 4755 steht wirklich im Inode" "$m" "/w/root.txt 4755 0 0"
 m=$(bash tools/mkfsfi/mkfs.sh meta "$A" /w/rootneu.txt)
-is "chown justin:justin steht wirklich im Inode" "$m" "/w/rootneu.txt 640 1000 1000"
+is "chown tester:tester steht wirklich im Inode" "$m" "/w/rootneu.txt 640 1000 1000"
 m=$(bash tools/mkfsfi/mkfs.sh meta "$A" /w/ju.txt)
-is "die Datei, die justin angelegt hat, gehoert justin" "$m" "/w/ju.txt 644 1000 1000"
+is "die Datei, die tester angelegt hat, gehoert tester" "$m" "/w/ju.txt 644 1000 1000"
 
 kc=$(k13val "$F" checks)
 kd=$(k13val "$F" denied)
@@ -313,9 +313,9 @@ echo "== 5. GEGENPROBEN: noperm, nosuid, ofsv2raw =="
 rc=$(run_case noperm "$TMPD/k0.img" "$TMPD/d0.img" \
     "osum noperm nokbd nosched noproc nofs noring3 script=sh /t/rechte.sh")
 G="$TMPD/noperm.txt"
-is "GEGENPROBE noperm: justin darf jetzt die Datei mit 0o000 lesen" \
+is "GEGENPROBE noperm: tester darf jetzt die Datei mit 0o000 lesen" \
    "$(nth "$G" opendeny 2)" "1"
-is "GEGENPROBE noperm: justin liest jetzt auch /etc/shadow" "$(nth "$G" wdeny 2)" "1"
+is "GEGENPROBE noperm: tester liest jetzt auch /etc/shadow" "$(nth "$G" wdeny 2)" "1"
 kd=$(k13val "$G" denied)
 if [ "${kd:-0}" -gt 0 ]; then
     ok "and the denial counter still stands at $kd -- counted, but without effect"
@@ -380,26 +380,26 @@ has "$F" "uid=0(root)" "das System ist damit vollstaendig benutzbar"
 
 echo "== 7. the login: name and password over the console =="
 rc=$(run_case login "$TMPD/k0.img" "$TMPD/dl.img" \
-    "osum nokbd nosched noproc nofs noring3 script=justin;geheim12;id;whoami;exit")
+    "osum nokbd nosched noproc nofs noring3 script=tester;geheim12;id;whoami;exit")
 F="$TMPD/login.txt"
 is "der Lauf endet ueber ACPI" "$rc" "0"
 has "$F" "osum login: " "init startet /bin/login, und es fragt nach dem Namen"
-has "$F" "willkommen justin" "das Passwort stimmt"
-has "$F" "uid=1000(justin) gid=1000 euid=1000(justin) egid=1000" \
-    "die Shell dahinter laeuft als justin -- gemessen, nicht behauptet"
+has "$F" "willkommen tester" "das Passwort stimmt"
+has "$F" "uid=1000(tester) gid=1000 euid=1000(tester) egid=1000" \
+    "die Shell dahinter laeuft als tester -- gemessen, nicht behauptet"
 hasnot "$F" "Login incorrect" "kein Fehlversuch dabei"
 
 rc=$(run_case loginbad "$TMPD/k0.img" "$TMPD/dl.img" \
-    "osum nokbd nosched noproc nofs noring3 script=justin;falsch99;justin;falsch99;justin;falsch99")
+    "osum nokbd nosched noproc nofs noring3 script=tester;falsch99;tester;falsch99;tester;falsch99")
 F="$TMPD/loginbad.txt"
 has "$F" "Login incorrect" "GEGENPROBE: ein falsches Passwort wird abgelehnt"
-hasnot "$F" "willkommen justin" "und niemand kommt herein"
+hasnot "$F" "willkommen tester" "und niemand kommt herein"
 
 echo "== 8. passwd schreibt wirklich in /etc/shadow =="
 rc=$(run_case pw "$TMPD/k0.img" "$TMPD/d0.img" \
     "osum nokbd nosched noproc nofs noring3 script=sh /t/passwd.sh")
 F="$TMPD/pw.txt"
-has "$F" "passwd: set for justin" "passwd meldet Erfolg"
+has "$F" "passwd: set for tester" "passwd meldet Erfolg"
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/live-pw.img" /etc/shadow > "$TMPD/shadow.neu" 2>&1
 python3 - "$TMPD/shadow.neu" <<'PY' > "$TMPD/pwcheck.txt" 2>&1
 import binascii, hashlib, sys
@@ -407,7 +407,7 @@ raw = open(sys.argv[1], "rb").read()
 rec = ""
 for l in raw.decode("latin1").splitlines():
     f = l.split(":")
-    if len(f) > 1 and f[0] == "justin":
+    if len(f) > 1 and f[0] == "tester":
         rec = f[1]
 if not rec.startswith("$osum1$"):
     print("no osum1 entry: %r" % rec[:40])
@@ -466,7 +466,7 @@ if bash tools/build-kernel.sh "$TMPD/k1.img" --stufe 1 > "$TMPD/b1.txt" 2>&1; th
             "osum nokbd nosched noproc nofs noring3 script=sh /t/rechte.sh")
         G="$TMPD/stufe1.txt"
         is "und derselbe Lauf endet ebenso ueber ACPI" "$rc" "0"
-        is "justin darf die Datei mit 0o000 auch dort nicht" "$(nth "$G" opendeny 2)" "0"
+        is "tester darf die Datei mit 0o000 auch dort nicht" "$(nth "$G" opendeny 2)" "0"
         has "$G" "k13t: kdf=dcf06f20c853126acc0b866d93a4fbcc6c816f5e68d90e59f532f32b1a33ed38" \
             "und PBKDF2 liefert dieselben 64 Hexziffern"
     else

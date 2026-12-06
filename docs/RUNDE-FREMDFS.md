@@ -297,7 +297,7 @@ auch `readlink` zuerst die Einhängetafel.
 
 ## 8. Abschaltbar, einzeln — und was jedes kostet
 
-Justins Zusatzvorgabe vom 14.09.2026: die zwei Dateisysteme sollen sich
+the Boss's Zusatzvorgabe vom 14.09.2026: die zwei Dateisysteme sollen sich
 **einzeln** aus dem Abbild nehmen lassen, das System muss ohne sie
 unverändert laufen, ein Einhängeversuch muss einen klaren Fehler geben
 statt zu hängen — und der Standardzustand ist zu **begründen**, mit
@@ -374,7 +374,7 @@ arbeitet auf der eigenen Platte unverändert weiter (Abschnitt 7b).
 
 ### 8.3 Der Standard: **an**
 
-Justins Vorgabe war „an, wenn der Platzkostenpunkt vertretbar ist; die
+the Boss's Vorgabe war „an, wenn der Platzkostenpunkt vertretbar ist; die
 gemessene Größe entscheidet". Die gemessene Größe ist **107,4 KiB von
 5,25 MB**, also **2,1 %** — und dafür gibt es die eine Sache, wegen der
 diese Runde überhaupt stattfand: wer nach einer Dual-Boot-Installation

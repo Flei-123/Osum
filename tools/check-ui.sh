@@ -98,7 +98,7 @@ fi
 #
 #
 #
-#     Minimieren  uisc 2:  40 Bildpunkte anders   (Justins Schirm!)
+#     Minimieren  uisc 2:  40 Bildpunkte anders   (the Boss's Schirm!)
 #     Schliessen  uisc 3: 112 Bildpunkte anders
 #     Minimieren  uisc 4: 160 Bildpunkte anders
 #

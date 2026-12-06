@@ -188,7 +188,7 @@ is "und der Kernel sagt selbst, dass das keine UUID ist" \
 is "ohne -smbios gibt es keine Baseboard-Struktur" \
    "$(grep -a '^hwid: brd_ser=' "$TMPD/hwraw.txt" | tail -1 | sed 's/^hwid: brd_ser=//')" "(empty)"
 
-SMB1=(-smbios type=1,manufacturer=Flei,product=FLEI-ONE,version=1.0,serial=SN-JUSTIN-0001,uuid=11111111-2222-3333-4444-555555555555
+SMB1=(-smbios type=1,manufacturer=Flei,product=FLEI-ONE,version=1.0,serial=SN-TESTER-0001,uuid=11111111-2222-3333-4444-555555555555
       -smbios type=2,manufacturer=Flei,product=MB-X,serial=BOARD-9999)
 SMB2=(-smbios type=1,manufacturer=Flei,product=FLEI-ONE,version=1.0,serial=SN-ANDERE-0002,uuid=22222222-3333-4444-5555-666666666666
       -smbios type=2,manufacturer=Flei,product=MB-X,serial=BOARD-1234)
@@ -196,7 +196,7 @@ SMB2=(-smbios type=1,manufacturer=Flei,product=FLEI-ONE,version=1.0,serial=SN-AN
 rc=$(kernlauf hwfake "hwid nokbd nosched noproc nofs noring3" "${SMB1[@]}")
 is "der Lauf mit gesetzter Firmware endet ordentlich" "$rc" "21"
 is "die Seriennummer ist genau die von der Kommandozeile" \
-   "$(grep -a '^hwid: sys_ser=' "$TMPD/hwfake.txt" | tail -1 | sed 's/^hwid: sys_ser=//')" "SN-JUSTIN-0001"
+   "$(grep -a '^hwid: sys_ser=' "$TMPD/hwfake.txt" | tail -1 | sed 's/^hwid: sys_ser=//')" "SN-TESTER-0001"
 is "die Baseboard-Seriennummer auch" \
    "$(grep -a '^hwid: brd_ser=' "$TMPD/hwfake.txt" | tail -1 | sed 's/^hwid: brd_ser=//')" "BOARD-9999"
 is "die UUID auch" \
@@ -269,7 +269,7 @@ mkimg_hwid "$TMPD/dh2.img"
 
 rc=$(lauf hwp1 "$TMPD/dh1.img" "osum vfs nokbd script=sh /t/hwid.sh;exit" "${SMB1[@]}")
 is "der /proc/hwid-Lauf endet ordentlich" "$rc" "21"
-hat "$TMPD/hwp1.txt" "system_serial: SN-JUSTIN-0001" "/proc/hwid traegt die Seriennummer"
+hat "$TMPD/hwp1.txt" "system_serial: SN-TESTER-0001" "/proc/hwid traegt die Seriennummer"
 hat "$TMPD/hwp1.txt" "uuid: 11111111-2222-3333-4444-555555555555" \
     "/proc/hwid schreibt die UUID in der gewohnten Form 8-4-4-4-12"
 hat "$TMPD/hwp1.txt" "uuid_valid: 1" "und sagt, dass sie eine ist"
@@ -286,7 +286,7 @@ SOLL=$(python3 - <<'PY'
 import hashlib
 canon = (b"system_manufacturer=Flei\n"
          b"system_product=FLEI-ONE\n"
-         b"system_serial=SN-JUSTIN-0001\n"
+         b"system_serial=SN-TESTER-0001\n"
          b"uuid=11111111-2222-3333-4444-555555555555\n"
          b"board_serial=BOARD-9999\n")
 print(hashlib.sha256(canon).hexdigest())

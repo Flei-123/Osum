@@ -9,7 +9,7 @@
 # started a second one: `desk: start /bin/jarvisd` twice, `jarvisd: already running -- not starting a second one`, then
 # an endless restart loop with back-off. tools/svclog/respawn.sh could not see it: in its small machine slot == pid.
 #
-# This test builds the personal image with the REAL file assets/jarvis/permissions-justin.conf (as the Dell stick), boots it
+# This test builds the personal image with the REAL file assets/jarvis/permissions-dev.conf (as the Dell stick), boots it
 # once with BIOS + KVM + user networking (needs access to the bridge server) and lets it run for the whole time:
 #   - `desk: start /bin/jarvisd` exactly ONCE
 #   - no `desk: jarvisd ended`, no `desk: jarvisd restart in`, no `already running`
@@ -26,7 +26,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 export DESIGNBUILD="$TMPD/build"
-FS_BLOCKS="${FS_BLOCKS:-102400}" JARVIS_CONF="${JARVIS_CONF:-assets/jarvis/permissions-justin.conf}" \
+FS_BLOCKS="${FS_BLOCKS:-102400}" JARVIS_CONF="${JARVIS_CONF:-assets/jarvis/permissions-dev.conf}" \
     bash tools/usbimg/build.sh "$TMPD/img" > "$TMPD/build.txt" 2>&1 || { echo "image build failed"; tail -15 "$TMPD/build.txt"; exit 1; }
 IMG=$(ls "$TMPD"/img/*usb*.img | head -1)
 echo "image: $(basename "$IMG") $(stat -c%s "$IMG") octets"

@@ -4,7 +4,7 @@
 #
 #   bash tools/zreap/run.sh [cycles]
 #
-# Justin's Dell: after a few programs nothing more could be started (even the
+# the Boss's Dell: after a few programs nothing more could be started (even the
 # bridge answered `fork failed`). Cause, measured with the Dell's own image:
 # the task table has 32 slots, the system itself holds ~20, and every program
 # that ENDS stayed in its slot as a corpse because nobody called wait4 (the

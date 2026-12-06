@@ -25,7 +25,7 @@ Rechtecke uebertragen, Scanout setzen, und ein Ereignis bei
 Schirmwechsel. Ein Blechtreiber hat **dieselben** vier Schritte, nur mit
 anderen Registern davor. Wer das kann, hat die Struktur.
 
-**Was auf Justins Brett davon gilt, steht in Abschnitt 8.** Kurz: der
+**Was auf the Boss's Brett davon gilt, steht in Abschnitt 8.** Kurz: der
 Rueckfall, und sonst nichts.
 
 ---
@@ -99,9 +99,9 @@ das Spalten kann. Diese Runde hat also weniger zu holen gefunden, als
 sie erwartet hat, und das steht hier, statt eine groessere Zahl zu
 suchen.
 
-### 4.2 Der Streifenbetrieb -- Justins Fall
+### 4.2 Der Streifenbetrieb -- the Boss's Fall
 
-`fbstreifen` erzwingt den Weg, den Justins Brett faehrt: der Puffer
+`fbstreifen` erzwingt den Weg, den the Boss's Brett faehrt: der Puffer
 passt nicht ins Abbildungsfenster, also wird er scheibenweise durch
 **einen** 2-MiB-Platz geschoben.
 
@@ -256,11 +256,11 @@ dieselben zwei einfarbigen Bloecke. Die Bilder liegen in
 
 ---
 
-## 8. WAS AUF JUSTINS BRETT GILT -- EHRLICH
+## 8. WAS AUF TESTERS BRETT GILT -- EHRLICH
 
 **Von den Zahlen in Abschnitt 4 und 5 gilt dort keine einzige.**
 
-Justins Brett hat eine Intel-Grafikeinheit und einen Rahmenpuffer von
+the Boss's Brett hat eine Intel-Grafikeinheit und einen Rahmenpuffer von
 der Firmware. Es hat kein virtio-gpu und wird nie eines haben. Dort
 laeuft weiter genau der Weg, der vorher lief.
 
@@ -268,7 +268,7 @@ Was **gemessen** ist und dort gilt:
 
 * **Der Rueckfall steht.** Derselbe Kern ohne virtio-gpu auf dem Bus:
   `vgpu: kein Geraet`, der Rahmenpuffer kommt normal hoch, kein panic,
-  sauberes Ende. Justins Brett merkt von dieser Runde nichts.
+  sauberes Ende. the Boss's Brett merkt von dieser Runde nichts.
 * **`tools/check-ui.sh` PASSED**, `tools/gfx/run.sh` **76 passed, 0
   failed** -- mit allen Aenderungen im Baum.
 * Die Spaltenmeldung aus 6.2 (`dirty_x`) wirkt **auch ohne Treiber**:

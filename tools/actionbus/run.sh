@@ -895,8 +895,8 @@ deny  intruder *
 allow script notes.add write
 dryfirst jarvis
 EOF
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd15"
-printf 'root:x:0:\njustin:x:1000:\nmara:x:1001:\n' > "$TMPD/group15"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd15"
+printf 'root:x:0:\ntester:x:1000:\nmara:x:1001:\n' > "$TMPD/group15"
 cat > "$TMPD/s15.sh" <<'EOS'
 orientbus serve 60000 &
 sleep -m 300
@@ -951,14 +951,14 @@ echo ==R-SESS==
 act call notes.add text=from-agent --as script2
 act reject last
 act call notes.add text=from-agent2 --as script2
-su justin /bin/act confirm last
+su tester /bin/act confirm last
 echo rc=$?
 setsess 1000
 su mara /bin/act confirm last
 echo rc=$?
-su justin /bin/act confirm last
+su tester /bin/act confirm last
 echo rc=$?
-su justin /bin/act rights
+su tester /bin/act rights
 echo ==R-STAT==
 act stat
 act stop
@@ -1043,8 +1043,8 @@ has "$TMPD/p.txt" "setsess: rc=0 who=1000" "the session is entered in the kernel
 n_den=$(grep -ac 'err denied only the user may confirm' "$TMPD/p.txt")
 [ "$n_den" -ge 2 ] && ok "another person (mara, uid 1001) is still not the user" || bad "mara could confirm ($n_den refusals)"
 grep -qa 'index=2' "$TMPD/p.txt" \
-    && ok "the person who signed in (justin, uid 1000) confirms -- the real device's case" \
-    || bad "justin could not confirm in his own session"
+    && ok "the person who signed in (tester, uid 1000) confirms -- the real device's case" \
+    || bad "tester could not confirm in his own session"
 has "$TMPD/p.txt" "rule " "... and sees all rules on the page"
 part "$R" R-STAT R-RESTART > "$TMPD/p.txt"
 has "$TMPD/p.txt" "dry_run_first=3" "stat counts the refused undry changes"
@@ -1062,16 +1062,16 @@ grep -qaE 'panic|EXCEPTION' "$R" "$R2" && bad "a panic or exception in the secti
 # ===================================================================
 echo "== 16. AB-005c: sound, language and DHCP where they really live =="
 # ===================================================================
-# A guest WITH a sound card (intel-hda) and the session of justin: the
+# A guest WITH a sound card (intel-hda) and the session of tester: the
 # bus reads and writes the card (sound.volume/sound.mute), the language
-# lands in justin's own /users/justin/config/locale (handed to him), and
+# lands in tester's own /users/tester/config/locale (handed to him), and
 # net.dhcp is modus= in /etc/network.conf. GEGENPROBEN: without a
 # session the language stays in the database; "fixed" without an ip= is
 # refused; undo gives the language back.
 printf 'modus=fest\nip=10.0.2.15\nmaske=255.255.255.0\ngateway=10.0.2.2\n' > "$TMPD/net16"
 cat > "$TMPD/s16.sh" <<'EOS'
 mkdir /users
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 60000 &
 sleep -m 300
 settingsd serve 60000 &
@@ -1089,17 +1089,17 @@ cat /etc/settings.db
 echo ==V-LANG==
 setsess 1000
 act call settings.set key=locale.language value=de
-cat /users/justin/config/locale
+cat /users/tester/config/locale
 echo ==V-OWN==
-su justin /bin/chmod 600 /users/justin/config/locale
+su tester /bin/chmod 600 /users/tester/config/locale
 echo rc=$?
-su mara /bin/chmod 666 /users/justin/config/locale
+su mara /bin/chmod 666 /users/tester/config/locale
 echo rc=$?
 echo ==V-GET==
 act call settings.get key=locale.language
 echo ==V-UNDO==
 act undo
-cat /users/justin/config/locale
+cat /users/tester/config/locale
 echo ==V-DGET==
 act call settings.get key=net.dhcp
 echo ==V-DSET==
@@ -1155,12 +1155,12 @@ has "$TMPD/p.txt" "value=true" "sound.mute: set and read back through the card"
 part "$V" V-NOSESS V-LANG > "$TMPD/p.txt"
 has "$TMPD/p.txt" "locale.language=en" "GEGENPROBE: without a session the language stays in /etc/settings.db"
 part "$V" V-LANG V-UNDO > "$TMPD/p.txt"
-has "$TMPD/p.txt" "settingsd: language for uid=1000 ok=1" "with justin's session settingsd writes HIS choice"
-grep -qaE '^de$' "$TMPD/p.txt" && ok "... into /users/justin/config/locale (the file msg.fi reads first)" || bad "no 'de' in /users/justin/config/locale"
+has "$TMPD/p.txt" "settingsd: language for uid=1000 ok=1" "with tester's session settingsd writes HIS choice"
+grep -qaE '^de$' "$TMPD/p.txt" && ok "... into /users/tester/config/locale (the file msg.fi reads first)" || bad "no 'de' in /users/tester/config/locale"
 has "$TMPD/p.txt" "settingsd: chown rc=0" "... handed to him (chown)"
 part "$V" V-OWN V-GET > "$TMPD/p.txt"
-grep -qa '^rc=0' "$TMPD/p.txt" && ok "... his file: justin may chmod it (only the owner may)" || bad "justin cannot chmod his own locale file: $(tr '\n' '|' < "$TMPD/p.txt")"
-grep -qaE '^rc=[1-9]' "$TMPD/p.txt" && ok "GEGENPROBE: mara may not" || bad "mara could chmod justin's file"
+grep -qa '^rc=0' "$TMPD/p.txt" && ok "... his file: tester may chmod it (only the owner may)" || bad "tester cannot chmod his own locale file: $(tr '\n' '|' < "$TMPD/p.txt")"
+grep -qaE '^rc=[1-9]' "$TMPD/p.txt" && ok "GEGENPROBE: mara may not" || bad "mara could chmod tester's file"
 part "$V" V-GET V-UNDO > "$TMPD/p.txt"
 has "$TMPD/p.txt" "value=de" "settings.get reads the language from his file"
 part "$V" V-UNDO V-DGET > "$TMPD/p.txt"

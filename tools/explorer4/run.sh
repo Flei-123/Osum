@@ -11,12 +11,12 @@
 #  4. a drag on the right edge of the header cell of column 0 widens it: `explorer: colresize a=` and the
 #     text start of column 1 (`explorer: columns`) moves right by about the drag
 #  5. catalog keys (de + en) of the new words
-#  3c. X5 picture preview: a PNG (red | blue) and a binary PPM (green | yellow) in /users/justin; the pane shows them
+#  3c. X5 picture preview: a PNG (red | blue) and a binary PPM (green | yellow) in /users/tester; the pane shows them
 #      (`explorer: preview img state=1 w= h=`, plus the pure colours in the screen dump; the text-only dump has none)
 #  4b. X5 column widths per folder: a drag, into the config folder (defaults: `explorer: colmem hit=0`), back
 #      (`hit=1`, same widths as after the drag)
 #  4c. X5 resize cursor: the header edge hand over reports shape 3 (source check) and the cursor shape on the wire
-#  3b. preview content: row 1 of /users/justin (brief.txt) -> `explorer: preview txt n=21`
+#  3b. preview content: row 1 of /users/tester (brief.txt) -> `explorer: preview txt n=21`
 # Counter-proof: run it on the tree before W4b (git worktree of the old main + this directory): every claim is red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -128,7 +128,7 @@ warte 3
 foto 21-large
 DREH
 bash tools/design/capture.sh "$OUT/lauf" res="$RES" uitrace=yes lang=de halt=480 \
-    extra='nostart wigapp=/bin/explorer,/users/justin' drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
+    extra='nostart wigapp=/bin/explorer,/users/tester' drehbuch="$OUT/dreh.txt" > "$OUT/lauf.log" 2>&1
 S="$OUT/lauf/serial.txt"
 if [ ! -s "$S" ]; then echo "FAILED: no serial output"; tail -20 "$OUT/lauf.log"; exit 1; fi
 hat "$S" 'explorer: ready' "the explorer came up"
@@ -148,7 +148,7 @@ hat "$S" 'explorer: sort column=4 rev=1' "Reversed -> rev=1"
 echo "== 3. Alt+P preview pane, text content =="
 hat "$S" 'explorer: preview on=1' "Alt+P switches the preview pane on"
 hat "$S" 'explorer: preview on=0' "Alt+P again switches it off"
-hat "$S" 'explorer: preview txt n=21' "the preview reads the 21 bytes of brief.txt (\"Ein Brief an Justin.\")"
+hat "$S" 'explorer: preview txt n=21' "the preview reads the 21 bytes of brief.txt (\"Ein Brief an Tester.\")"
 
 echo "== 3c. picture preview =="
 hat "$S" 'explorer: preview img state=1 w=64 h=48' "the PNG (64x48) decodes into the preview buffer"

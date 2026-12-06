@@ -138,17 +138,17 @@ def rec(pw, salt):
                                 binascii.hexlify(dk).decode())
 open(d + "/passwd", "w").write(
     "root:x:0:0:root:/:/bin/sh\n"
-    "justin:x:1000:1000:Justin:/home/justin:/bin/sh\n"
+    "tester:x:1000:1000:Tester:/home/tester:/bin/sh\n"
     "mara:x:1001:1001:Mara:/home/mara:/bin/sh\n")
 open(d + "/group", "w").write(
     "root:x:0:\n"
-    "justin:x:1000:\n"
+    "tester:x:1000:\n"
     "mara:x:1001:\n"
-    "projekt:x:2000:justin,mara\n"
+    "projekt:x:2000:tester,mara\n"
     "gaeste:x:2001:mara\n")
 open(d + "/shadow", "w").write(
     "root:%s:0:0:99999:7:::\n" % rec(b"rootpass", bytes(range(8))) +
-    "justin:%s:0:0:99999:7:::\n" % rec(b"geheim12", bytes(range(8, 16))) +
+    "tester:%s:0:0:99999:7:::\n" % rec(b"geheim12", bytes(range(8, 16))) +
     "mara:%s:0:0:99999:7:::\n" % rec(b"marapass", bytes(range(16, 24))))
 open(d + "/pw.txt", "w").write("geheim12\n")
 open(d + "/neu.txt", "w").write("geheim12\nneuneu77\nneuneu77\n")
@@ -178,23 +178,23 @@ mut stat
 echo ==END==
 SCRIPT
 
-cat > "$TMPD/alsjustin.sh" <<'SCRIPT'
+cat > "$TMPD/alstester.sh" <<'SCRIPT'
 echo ==BEGIN==
-su justin /bin/id < /t/pw.txt
-su justin /bin/mut pfad /auf/tief/inhalt.txt /zu/tief/inhalt.txt < /t/pw.txt
-su justin /bin/mut gruppen /gemeinsam/plan.txt < /t/pw.txt
-su justin /bin/mut werroot < /t/pw.txt
-su justin /bin/cat /priv/nurroot.txt < /t/pw.txt
-su justin /bin/cat /priv/fueralle.txt < /t/pw.txt
-su justin /bin/cat /zu/tief/inhalt.txt < /t/pw.txt
-su justin /bin/cat /auf/tief/inhalt.txt < /t/pw.txt
+su tester /bin/id < /t/pw.txt
+su tester /bin/mut pfad /auf/tief/inhalt.txt /zu/tief/inhalt.txt < /t/pw.txt
+su tester /bin/mut gruppen /gemeinsam/plan.txt < /t/pw.txt
+su tester /bin/mut werroot < /t/pw.txt
+su tester /bin/cat /priv/nurroot.txt < /t/pw.txt
+su tester /bin/cat /priv/fueralle.txt < /t/pw.txt
+su tester /bin/cat /zu/tief/inhalt.txt < /t/pw.txt
+su tester /bin/cat /auf/tief/inhalt.txt < /t/pw.txt
 mut stat
 echo ==END==
 SCRIPT
 
 cat > "$TMPD/dev.sh" <<'SCRIPT'
 echo ==BEGIN==
-su justin /bin/mut dev < /t/pw.txt
+su tester /bin/mut dev < /t/pw.txt
 mut dev
 mut stat
 echo ==END==
@@ -204,7 +204,7 @@ cat > "$TMPD/aendern.sh" <<'SCRIPT'
 echo ==BEGIN==
 cat /priv/fueralle.txt > /w/kopie.txt
 chmod 640 /w/kopie.txt
-chown justin:projekt /w/kopie.txt
+chown tester:projekt /w/kopie.txt
 mut kdf 1024
 mut kdf 4096
 mut kdf 8192
@@ -213,7 +213,7 @@ SCRIPT
 
 cat > "$TMPD/passwd.sh" <<'SCRIPT'
 echo ==BEGIN==
-su justin /bin/passwd < /t/neu.txt
+su tester /bin/passwd < /t/neu.txt
 echo pwrc=$?
 echo ==END==
 SCRIPT
@@ -227,7 +227,7 @@ for p in $PROGS; do
     esac
 done
 DIRS="/bin/ /sbin/ /etc/ /run/ /proc/ /dev/ /t/ /w/@777:0:0
-      /home/@755:0:0 /home/justin/@700:1000:1000
+      /home/@755:0:0 /home/tester/@700:1000:1000
       /zu/@700:0:0 /zu/tief/@755:0:0
       /auf/@755:0:0 /auf/tief/@755:0:0
       /geheim/@700:0:0 /gemeinsam/@755:0:0 /priv/@755:0:0"
@@ -235,7 +235,7 @@ ETC="/etc/passwd=$TMPD/passwd@644:0:0 /etc/shadow=$TMPD/shadow@600:0:0
      /etc/group=$TMPD/group@644:0:0"
 DATA="/t/pw.txt=$TMPD/pw.txt@644:0:0 /t/neu.txt=$TMPD/neu.txt@644:0:0
       /t/alsroot.sh=$TMPD/alsroot.sh@644:0:0
-      /t/alsjustin.sh=$TMPD/alsjustin.sh@644:0:0
+      /t/alstester.sh=$TMPD/alstester.sh@644:0:0
       /t/dev.sh=$TMPD/dev.sh@644:0:0
       /t/aendern.sh=$TMPD/aendern.sh@644:0:0
       /t/passwd.sh=$TMPD/passwd.sh@644:0:0
@@ -362,31 +362,31 @@ rc=$RC
     fi
 fi
 
-# --------------------------------------------- 4. Rechte, root und justin
+# --------------------------------------------- 4. Rechte, root und tester
 
-echo "== 4. the same files, once as root and once as justin =="
+echo "== 4. the same files, once as root and once as tester =="
 
 run_case root "$TMPD/d0.img" "osum $BASIS murun script=sh /t/alsroot.sh"
 rc=$RC
 R="$TMPD/root.txt"
 is "der Lauf als root endet ueber ACPI" "$rc" "0"
-run_case justin "$TMPD/d0.img" "osum $BASIS murun script=sh /t/alsjustin.sh"
+run_case tester "$TMPD/d0.img" "osum $BASIS murun script=sh /t/alstester.sh"
 rc=$RC
-J="$TMPD/justin.txt"
-is "der Lauf als justin endet ueber ACPI" "$rc" "0"
+J="$TMPD/tester.txt"
+is "der Lauf als tester endet ueber ACPI" "$rc" "0"
 
 has "$R" "uid=0(root)" "root ist root"
-has "$J" "uid=1000(justin)" "und justin ist justin -- su hat die Kennung gewechselt"
+has "$J" "uid=1000(tester)" "und tester ist tester -- su hat die Kennung gewechselt"
 has "$R" "NUR-ROOT" "root liest die Datei mit 0o600 root:root"
-hasnot "$J" "NUR-ROOT" "justin liest sie NICHT"
+hasnot "$J" "NUR-ROOT" "tester liest sie NICHT"
 has "$R" "FUER-ALLE" "root liest die Datei mit 0o644"
-has "$J" "FUER-ALLE" "und justin auch -- der Unterschied sind allein die Rechtebits"
+has "$J" "FUER-ALLE" "und tester auch -- der Unterschied sind allein die Rechtebits"
 
 echo "== 5. TRAVERSE PERMISSION: the same content, two ways =="
 is "root kommt durch das offene Verzeichnis" "$(mval "$R" pfadauf)" "1"
 is "root kommt auch durch das verschlossene (root darf alles)" "$(mval "$R" pfadzu)" "1"
-is "justin kommt durch das offene Verzeichnis" "$(mval "$J" pfadauf)" "1"
-is "JUSTIN KOMMT NICHT DURCH /zu -- obwohl /zu/tief 0o755 und die Datei 0o644 traegt" \
+is "tester kommt durch das offene Verzeichnis" "$(mval "$J" pfadauf)" "1"
+is "TESTER KOMMT NICHT DURCH /zu -- obwohl /zu/tief 0o755 und die Datei 0o644 traegt" \
    "$(mval "$J" pfadzu)" "0"
 hasnot "$J" "DAS-IST-GEHEIM" "und cat bekommt den Inhalt auch nicht"
 has "$J" "DAS-IST-OFFEN" "durch /auf/tief dagegen schon -- derselbe Text, anderer Weg"
@@ -398,10 +398,10 @@ else bad "only ${w:-0} path checks -- nobody is running there"; fi
 if [ "${wd:-0}" -gt 0 ]; then ok "and $wd of them rejected"
 else bad "not a single rejection -- the path check always says yes"; fi
 
-run_case nowalk "$TMPD/d0.img" "osum $BASIS murun nowalk script=sh /t/alsjustin.sh"
+run_case nowalk "$TMPD/d0.img" "osum $BASIS murun nowalk script=sh /t/alstester.sh"
 rc=$RC
 N="$TMPD/nowalk.txt"
-is "GEGENPROBE nowalk: justin kommt jetzt an /zu/tief/inhalt.txt heran" \
+is "GEGENPROBE nowalk: tester kommt jetzt an /zu/tief/inhalt.txt heran" \
    "$(mval "$N" pfadzu)" "1"
 has "$N" "DAS-IST-GEHEIM" "GEGENPROBE nowalk: der Inhalt steht wirklich da -- das war der Zustand VOR dieser Runde"
 wd=$(muval "$N" walkdeny)
@@ -412,9 +412,9 @@ else bad "with nowalk it does not even count any more"; fi
 echo "== 6. ZUSATZGRUPPEN: /etc/group, getgroups, setgroups =="
 is "root hat keine Zusatzgruppen (die Bootaufgabe erbt keine)" \
    "$(mval "$R" ngrps)" "0"
-is "justin hat GENAU EINE -- projekt, aus /etc/group" "$(mval "$J" ngrps)" "1"
+is "tester hat GENAU EINE -- projekt, aus /etc/group" "$(mval "$J" ngrps)" "1"
 is "und sie ist die 2000" "$(mval "$J" grp)" "2000"
-is "JUSTIN OEFFNET DIE DATEI 0o640 root:projekt -- ueber die NEBENgruppe" \
+is "TESTER OEFFNET DIE DATEI 0o640 root:projekt -- ueber die NEBENgruppe" \
    "$(mval "$J" grpopen)" "1"
 has "$J" "groups=2000(projekt)" "id nennt sie mit Namen aus /etc/group"
 is "setgroups als GEWOEHNLICHER Benutzer ist -EPERM und nicht 0" \
@@ -424,16 +424,16 @@ g=$(muval "$J" grphits)
 if [ "${g:-0}" -gt 0 ]; then ok "$g accesses were allowed by a SUPPLEMENTARY group"
 else bad "no supplementary group ever took effect"; fi
 
-run_case nogroups "$TMPD/d0.img" "osum $BASIS murun nogroups script=sh /t/alsjustin.sh"
+run_case nogroups "$TMPD/d0.img" "osum $BASIS murun nogroups script=sh /t/alstester.sh"
 rc=$RC
 NG="$TMPD/nogroups.txt"
-is "GEGENPROBE nogroups: dieselbe Datei bleibt fuer justin zu" \
+is "GEGENPROBE nogroups: dieselbe Datei bleibt fuer tester zu" \
    "$(mval "$NG" grpopen)" "0"
 is "und die Liste steht trotzdem da -- gesetzt wird, nur nicht beachtet" \
    "$(mval "$NG" ngrps)" "1"
 
-echo "== 7. setuid FROM justin TO root =="
-is "justin ist justin" "$(mval "$J" uid)" "1000"
+echo "== 7. setuid FROM tester TO root =="
+is "tester ist tester" "$(mval "$J" uid)" "1000"
 is "setuid(0) ist -EPERM und nicht 0" "$(mval "$J" setroot)" "-1"
 is "setgid(0) ebenso" "$(mval "$J" setgroot)" "-1"
 is "GEGENPROBE: als root gelingt dasselbe setuid(0)" "$(mval "$R" setroot)" "0"
@@ -443,10 +443,10 @@ run_case dev "$TMPD/d0.img" "osum $BASIS murun script=sh /t/dev.sh"
 rc=$RC
 D="$TMPD/dev.txt"
 is "der Lauf endet ueber ACPI" "$rc" "0"
-is "JUSTIN DARF /dev/hda NICHT BESCHREIBEN -- vor dieser Runde fragte open_vfs gar nicht" \
+is "TESTER DARF /dev/hda NICHT BESCHREIBEN -- vor dieser Runde fragte open_vfs gar nicht" \
    "$(mval "$D" devwrite 1)" "0"
 is "root darf es (0o644 root)" "$(mval "$D" devwrite 2)" "1"
-is "justin darf /dev/null beschreiben (0o666)" "$(mval "$D" nullwrite 1)" "1"
+is "tester darf /dev/null beschreiben (0o666)" "$(mval "$D" nullwrite 1)" "1"
 is "und /proc/meminfo lesen (0o444)" "$(mval "$D" procread 1)" "1"
 n=$(muval "$D" nodechk)
 if [ "${n:-0}" -gt 0 ]; then ok "$n permission questions went through the VFS layer"
@@ -454,30 +454,30 @@ else bad "the VFS layer never asked"; fi
 
 echo "== 9. chmod and chown take effect -- read back FROM THE IMAGE =="
 m=$(bash tools/mkfsfi/mkfs.sh meta "$TMPD/live-kdf.img" /w/kopie.txt)
-is "chmod 640 und chown justin:projekt stehen im Inode" \
+is "chmod 640 und chown tester:projekt stehen im Inode" \
    "$m" "/w/kopie.txt 640 1000 2000"
 
 echo "== 10. the login: right, wrong, and how long it waits =="
 run_case login "$TMPD/dl.img" \
-    "osum $BASIS script=justin;geheim12;id;whoami;exit"
+    "osum $BASIS script=tester;geheim12;id;whoami;exit"
 rc=$RC
 L="$TMPD/login.txt"
 OKDAUER=$DAUER
 is "der Lauf endet ueber ACPI" "$rc" "0"
 has "$L" "osum login: " "init startet /bin/login, und es fragt nach dem Namen"
-has "$L" "willkommen justin" "das RICHTIGE Passwort laesst herein"
-has "$L" "uid=1000(justin) gid=1000 euid=1000(justin) egid=1000" \
-    "die Shell dahinter laeuft als justin"
+has "$L" "willkommen tester" "das RICHTIGE Passwort laesst herein"
+has "$L" "uid=1000(tester) gid=1000 euid=1000(tester) egid=1000" \
+    "die Shell dahinter laeuft als tester"
 has "$L" "groups=2000(projekt)" "MIT den Zusatzgruppen -- login ruft initgroups"
 hasnot "$L" "Login incorrect" "kein Fehlversuch dabei"
 
 run_case loginbad "$TMPD/dl.img" \
-    "osum $BASIS script=justin;falsch99;justin;falsch99;justin;falsch99"
+    "osum $BASIS script=tester;falsch99;tester;falsch99;tester;falsch99"
 rc=$RC
 B="$TMPD/loginbad.txt"
 BADDAUER=$DAUER
 has "$B" "Login incorrect" "das FALSCHE Passwort wird abgewiesen"
-hasnot "$B" "willkommen justin" "und niemand kommt herein"
+hasnot "$B" "willkommen tester" "und niemand kommt herein"
 w1=$(grep -aoE 'login: wait [0-9]+ ms' "$B" | sed -n 1p | grep -oE '[0-9]+')
 w2=$(grep -aoE 'login: wait [0-9]+ ms' "$B" | sed -n 2p | grep -oE '[0-9]+')
 w3=$(grep -aoE 'login: wait [0-9]+ ms' "$B" | sed -n 3p | grep -oE '[0-9]+')
@@ -504,7 +504,7 @@ else
 fi
 
 run_case loginfast "$TMPD/df.img" \
-    "osum $BASIS script=justin;falsch99;justin;falsch99;justin;falsch99"
+    "osum $BASIS script=tester;falsch99;tester;falsch99;tester;falsch99"
 rc=$RC
 S="$TMPD/loginfast.txt"
 FASTDAUER=$DAUER
@@ -526,7 +526,7 @@ echo "== 11. passwd: via an intermediate file, /etc/shadow stays 0o600 root =="
 run_case pw "$TMPD/d0.img" "osum $BASIS script=sh /t/passwd.sh"
 rc=$RC
 P="$TMPD/pw.txt"
-has "$P" "passwd: set for justin" "passwd meldet Erfolg"
+has "$P" "passwd: set for tester" "passwd meldet Erfolg"
 bash tools/mkfsfi/mkfs.sh cat "$TMPD/live-pw.img" /etc/shadow > "$TMPD/shadow.neu" 2>&1
 python3 - "$TMPD/shadow.neu" <<'PY' > "$TMPD/pwcheck.txt" 2>&1
 import binascii, hashlib, sys
@@ -534,7 +534,7 @@ raw = open(sys.argv[1], "rb").read()
 rec = ""
 for l in raw.decode("latin1").splitlines():
     f = l.split(":")
-    if len(f) > 1 and f[0] == "justin":
+    if len(f) > 1 and f[0] == "tester":
         rec = f[1]
 if not rec.startswith("$osum1$"):
     print("no osum1 entry: %r" % rec[:40]); raise SystemExit

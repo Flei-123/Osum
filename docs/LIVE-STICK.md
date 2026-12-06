@@ -7,22 +7,22 @@ to `store.fleitec.com/abbilder/orientos-usb-neuestes.img.xz`, the public
 download. Read back from that file (`orientos-usb-20260925-821de79-mbr`):
 
     /etc/passwd   root:x:0:0:root:/:/bin/sh
-                  justin:x:1000:1000:Justin:/users/justin:/bin/sh
+                  tester:x:1000:1000:the Boss:/users/tester:/bin/sh
     /etc/shadow   root   -> PBKDF2 of "osumroot"
-                  justin -> PBKDF2 of "startkennwort"
-    /users/       root/ justin/ justin/config/
+                  tester -> PBKDF2 of "startkennwort"
+    /users/       root/ tester/ tester/config/
 
-The passwords were the build defaults, not Justin's real one, and the bridge
+The passwords were the build defaults, not the Boss's real one, and the bridge
 file was the factory one (everything off). But a download for everybody
 carried a personal account with a password printed in the build log, and the
-next `JARVIS_CONF=...` for Justin's own machine would have gone public too.
+next `JARVIS_CONF=...` for the Boss's own machine would have gone public too.
 
 ## The two targets
 
 | | `IMAGE_PROFILE=personal` (default) | `IMAGE_PROFILE=public` |
 |---|---|---|
-| for | Justin's test stick, every acceptance run | the download |
-| accounts | root / osumroot, justin / startkennwort | root **locked**, live / live |
+| for | the Boss's test stick, every acceptance run | the download |
+| accounts | root / osumroot, tester / startkennwort | root **locked**, live / live |
 | sign-in | the normal screen | `live` signed in automatically, once per boot |
 | bridge | `JARVIS_CONF` if given | factory file; `JARVIS_CONF` refuses the build |
 | screen lock | after 300 s | off (`leerlauf=0`) |
@@ -31,7 +31,7 @@ next `JARVIS_CONF=...` for Justin's own machine would have gone public too.
 | published by | `tools/usbimg/release.sh personal` → `/root/abbilder` (not served) | `tools/usbimg/release.sh public` → `/srv/store/abbilder` |
 
 The default stays `personal` because some forty acceptance runs in this tree
-build through `build.sh` and sign in as `justin`. The public image is
+build through `build.sh` and sign in as `tester`. The public image is
 protected by the one way it is published: `release.sh public` builds with
 the public profile from a clean tree, runs `tools/usbimg/pubcheck.py` on the
 FINISHED image (the root.img the stick boots and the copy on partition 2),
@@ -87,4 +87,4 @@ image is unpacked and checked with `pubcheck.py`; one that is not fit is
 MOVED to `/root/abbilder` (not served), and `orientos-usb-neuestes` is
 pointed back at the newest fit `*-live` image. Log:
 `/var/log/osum-abbilder-guard.log`. Personal test sticks are handed to
-Justin directly (chat download), never through the store.
+the Boss directly (chat download), never through the store.

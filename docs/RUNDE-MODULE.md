@@ -1,6 +1,6 @@
 # RUNDE MODULE — die Anzeigemodule des Schreibtischs
 
-Justins Auftrag, 22.09.2026, wörtlich:
+the Boss's Auftrag, 22.09.2026, wörtlich:
 
 > „und man soll das alles einstellen können also so wie in einem
 > minecraft client die ganzen module hin und herschieben etc"
@@ -202,6 +202,6 @@ Geändert: `kernel/user/desktop.fi`, `tools/usbimg/build.sh`,
    (`modul.zuruecksetzen()` gibt es schon).
 3. **Drei weitere Module**: Netzdurchsatz, Bilder je Sekunde, Akku
    (`batt.fi` liest ihn bereits). Die Tafel hat acht Plätze.
-4. **Mehrere Modulfenster** („wie in CachyOS"), wenn Justin das
+4. **Mehrere Modulfenster** („wie in CachyOS"), wenn the Boss das
    weiterhin will — das wäre eine Gruppe von Modulen mit gemeinsamem
    Anker.

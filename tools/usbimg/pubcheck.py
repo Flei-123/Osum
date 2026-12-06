@@ -13,7 +13,7 @@ implementation of the format) and fails unless
   * /etc/autologin names root,
   * no /etc/wlan.conf (Wi-Fi secrets),
   * no path carries a bridge, package or debug name (FORBIDDEN_NAME_PARTS),
-  * the name "justin" appears in none of those files.
+  * the name "tester" appears in none of those files.
 
 Given a whole USB image (.img) it takes the root from partition 2
 (the one the stick actually boots) and checks that one.
@@ -129,8 +129,8 @@ def account_findings(fs, img):
         names = {l.split(':')[0] for l in t.splitlines() if l.strip()}
         if names != {LIVE_ACCOUNT}:
             bad.append('%s names %s, allowed %s' % (f, sorted(names), [LIVE_ACCOUNT]))
-        if 'justin' in t.lower():
-            bad.append('%s mentions justin' % f)
+        if 'tester' in t.lower():
+            bad.append('%s mentions tester' % f)
     for l in (read(fs, '/etc/shadow') or '').splitlines():
         parts = l.split(':')
         if parts[0] == LIVE_ACCOUNT and (len(parts) < 2 or parts[1] not in ('', '!', '*')):

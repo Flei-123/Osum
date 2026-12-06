@@ -98,7 +98,7 @@ tragen** -- sonst muss man sie aufmachen, sobald die erste Karte da
 ist.
 
 **Diese Tafel ist bewusst busfrei.** Sie war nie ein PCI-Ding. Das ist
-der Grund, warum Justins Zwischenruf mitten in der Runde -- es ist ein
+der Grund, warum the Boss's Zwischenruf mitten in der Runde -- es ist ein
 USB-Stick und keine PCIe-Karte -- **keinen Umbau erzwungen hat**.
 
 ### 1.5 Ein Rechner mit WLAN-Stick sagt jetzt, was er hat
@@ -177,7 +177,7 @@ Supplicanten liegen genau dort.
 
 ## 3. DER USB-STICK -- DIE FRAGE, DIE GERADE WIRKLICH OFFEN IST
 
-Mitten in der Runde kam von Justin die Berichtigung: in seinem Rechner
+Mitten in der Runde kam von the Boss die Berichtigung: in seinem Rechner
 (Ryzen, Gigabyte B450M S2H) steckt **keine PCIe-WLAN-Karte**, sondern
 ein **USB-WLAN-Stick**, dessen Modell und Chip niemand kennt.
 
@@ -195,7 +195,7 @@ der Tafel:
 
     wifi-usb: Realtek RTL8812AU (0bda:8812), kein Treiber
 
-**Das ist die Zeile, die Justin fotografieren soll.** Sie ist der
+**Das ist die Zeile, die the Boss fotografieren soll.** Sie ist der
 Unterschied zwischen einem Rechner, der schweigt, und einem, der sagt,
 was ihm fehlt -- derselbe Gedanke wie bei Runde HWNET (RTL8168) und
 Runde BLECH (Intel I225), hier aber mehr wert, weil die Antwort die
@@ -302,7 +302,7 @@ gemessen, und nichts davon kann hier gemessen werden.
 | 8 | Die ETSI-Tabelle gegen die geltende Fassung von EN 300 328 | braucht einen Konformitaetsbericht, kein Blech -- aber gemacht ist es nicht |
 | 9 | Der Durchsatz | braucht alles davor |
 
-**Was Justin tun kann und was es bringt:** ein Osum-Abbild dieses
+**Was the Boss tun kann und was es bringt:** ein Osum-Abbild dieses
 Zweiges auf dem Ryzen booten, mit eingestecktem Stick, und die
 `wifi-usb:`-Zeile fotografieren. Damit steht die VID/PID fest, und
 damit steht fest, welcher **eine** Treiber sich zu bauen lohnt. Ohne
@@ -359,7 +359,7 @@ damit die Zahl nicht falsch gelesen wird:
   Handschlag ab: WPA2-PSK mit HMAC-SHA1. **Die SHA-256-AKM ist gegen
   keinen echten Draht geeicht**, nur gegen zwei Programme.
 * **T2 -- Die USB-Nummern sind abgeschrieben, nicht abgelesen.** Wenn
-  in Justins Stick ein Chip sitzt, dessen Nummer hier fehlt oder falsch
+  in the Boss's Stick ein Chip sitzt, dessen Nummer hier fehlt oder falsch
   zugeordnet ist, sagt die Zeile den falschen Namen. Deshalb steht in
   Abschnitt 5 ausdruecklich, dass auch die rohe `usb:`-Zeile genuegt.
 * **T3 -- Die Naht ist an genau einer Umsetzung gemessen**

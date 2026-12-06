@@ -436,7 +436,7 @@ grep -qa '^zwei drei$' "$TMPD/kbdusb.sh" \
     || bad "'zwei drei' fehlt"
 
 # 26.09.2026 (Dell 9020): THE NUMERIC KEYPAD AND THE ISO KEY, over USB and
-# PS/2. Justin: "no pipe, and the keypad does nothing with Num Lock on".
+# PS/2. the Boss: "no pipe, and the keypad does nothing with Num Lock on".
 # The ISO key (USB usage 0x64, `less` in QEMU) was past the end of the USB
 # table; keypad digits fell through every table. Num Lock starts ON.
 # After `num_lock` (now OFF) KP 1 must NOT type a 1 (it is End).

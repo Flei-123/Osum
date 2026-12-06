@@ -17,8 +17,8 @@ d = sys.argv[1]
 salt = bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, 1024, 32)
 rec = "$osum1$1024$%s$%s" % (binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("justin:%s:1000:0:99999:7:::\nroot:%s:0:0:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("tester:%s:1000:0:99999:7:::\nroot:%s:0:0:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 PY
 echo on > "$T/flag"
 EDID=$(python3 -I tools/fracscale/edid.py 293 165)

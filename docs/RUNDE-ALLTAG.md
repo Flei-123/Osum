@@ -2,7 +2,7 @@
 
 **Zweig:** `alltag-explorer` · **Stand:** 19.09.2026 · **Grundlage:** `main` (2f37b74d)
 
-Vier Punkte aus Justins Offenliste, alle „sichtbar für den Menschen":
+Vier Punkte aus the Boss's Offenliste, alle „sichtbar für den Menschen":
 der Ausschalt-Knopf, Drag-and-Drop im Dateimanager, Reiter im
 Dateimanager, und ein Editor, der mehr kann als `nano`.
 

@@ -199,7 +199,7 @@ UITRACE=1 THEMA=mitternacht bash tools/usbimg/build.sh /pfad/baud
 ## Teil 2 — Rand und Farbe in fUi
 
 Die Arbeit dazu liegt im **Firn-Baum**, Zweig `fui-stilgalerie`
-(Commit `5187930f`), nach Justins Regel: was fUi nicht kann, wird in
+(Commit `5187930f`), nach the Boss's Regel: was fUi nicht kann, wird in
 fUi eingebaut und nicht im Programm nachgebaut.
 
 * `tools/fui/rand_main.fi` — malt jede Fassung und **misst sie nach**

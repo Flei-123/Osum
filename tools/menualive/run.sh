@@ -4,7 +4,7 @@
 #
 #   bash tools/menualive/run.sh
 #
-# Justin's Dell, 13:30: the start menu opens ("Programm suchen:"), but nothing
+# the Boss's Dell, 13:30: the start menu opens ("Programm suchen:"), but nothing
 # can be clicked, nothing typed, the highlight sticks, and the taskbar says
 # "CPU 100 %". Reproduced with the Dell's own image in a VM (4 cores, xHCI
 # keyboard and mouse, 1920x1080):

@@ -11,18 +11,18 @@ MSGS = [
     (b"From: =?utf-8?B?SsO8cmdlbg==?= <juergen@example.org>\r\n"
      b"Subject: Hallo\r\n Welt\r\n"
      b"Date: Wed, 14 Oct 2026 09:00:00 +0200\r\n"
-     b"To: justin@example.org\r\n\r\n"
+     b"To: tester@example.org\r\n\r\n"
      b"Erste Nachricht.\r\nZeile zwei.\r\n"),
     (b"From: Bank <bank@example.org>\r\n"
      b"Subject: =?iso-8859-1?Q?Gr=FC=DFe?=\r\n"
      b"Date: Wed, 14 Oct 2026 10:00:00 +0200\r\n"
-     b"To: justin@example.org\r\n"
+     b"To: tester@example.org\r\n"
      b"Content-Transfer-Encoding: quoted-printable\r\n\r\n"
      b"caf=C3=A9 ist teuer.\r\na005 OK this is body text, not a status line\r\n"),
     (b"From: x@example.org\r\n"
      b"Subject: Drei\r\n"
      b"Date: Thu, 15 Oct 2026 08:00:00 +0200\r\n"
-     b"To: justin@example.org\r\n"
+     b"To: tester@example.org\r\n"
      b"Content-Transfer-Encoding: base64\r\n\r\n"
      + base64.encodebytes(b"base64 body\n")),
 ]
@@ -60,7 +60,7 @@ def imap(conn):
         tag, cmd = parts[0], parts[1].upper()
         rest = parts[2] if len(parts) > 2 else b""
         if cmd == b"LOGIN":
-            if rest == b'"justin" "geheim"':
+            if rest == b'"tester" "geheim"':
                 authed = True
                 f.write(tag + b" OK LOGIN completed\r\n")
             else:
@@ -127,7 +127,7 @@ def smtp(conn):
             f.write(b"250-stub\r\n250-AUTH PLAIN\r\n250 8BITMIME\r\n")
         elif up.startswith(b"AUTH PLAIN"):
             blob = base64.b64decode(line.split()[2])
-            if blob == b"\0justin\0geheim":
+            if blob == b"\0tester\0geheim":
                 authed = True
                 f.write(b"235 2.7.0 ok\r\n")
             else:

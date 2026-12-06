@@ -163,8 +163,8 @@ printf '# /etc/time.conf\noffset=120\n' > "$OUT/time.conf"
 printf 'lang=%s\n' "$lang" > "$OUT/locale.conf"
 printf 'on\n' > "$OUT/uitrace"
 cat > "$OUT/passwd" <<'EOF'
-root:x:0:0:root:/users/justin:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+root:x:0:0:root:/users/tester:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
@@ -243,14 +243,14 @@ if [ -n "${EH_APPREG_DIR:-}" ]; then
 else
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/args.sh "$OUT/appreg") || exit 1
 fi
-ARGS+=(/users/ /users/justin/ /users/justin/config/
-       "/users/justin/config/locale=$OUT/userlocale@0644")
+ARGS+=(/users/ /users/tester/ /users/tester/config/
+       "/users/tester/config/locale=$OUT/userlocale@0644")
 [ -n "${EH_HOME_EXTRA:-}" ] && ARGS+=(${EH_HOME_EXTRA})
 mkdir -p "$OUT/heim"
 printf 'Notizen zur Runde ECHTHARDWARE-5.\n' > "$OUT/heim/notizen.txt"
 printf 'a,b,c\n1,2,3\n' > "$OUT/heim/tabelle.csv"
-ARGS+=("/users/justin/notizen.txt=$OUT/heim/notizen.txt@0644"
-       "/users/justin/tabelle.csv=$OUT/heim/tabelle.csv@0644")
+ARGS+=("/users/tester/notizen.txt=$OUT/heim/notizen.txt@0644"
+       "/users/tester/tabelle.csv=$OUT/heim/tabelle.csv@0644")
 rm -rf "$OUT/apps"; cp -a "${APPS_DIR:-assets/apps}" "$OUT/apps"
 # like tools/usbimg/build.sh: with `term` built, the Terminal bundle opens a NEW window per start (/bin/term), not /bin/sh
 TERM_START=/bin/sh

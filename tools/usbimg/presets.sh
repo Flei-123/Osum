@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Preinstalled store packages per image profile (sourced by build.sh).
-# The base image carries no package; personal = base + PRESET_PACKAGES.
+# The base image carries no package; test = base + PRESET_PACKAGES.
 
 preset_default() {
     case "$1" in
-        personal) echo "jarvisd xremote" ;;
+        test) echo "jarvisd xremote" ;;
         universal) echo "jarvisd" ;;
     esac
     return 0

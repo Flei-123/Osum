@@ -29,8 +29,8 @@ d = sys.argv[1]
 it, salt = 1024, bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, it, 32)
 rec = "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\njustin:%s:1000:1000:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\ntester:%s:1000:1000:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 open(d + "/old", "w").write("1\n")
 PY
 

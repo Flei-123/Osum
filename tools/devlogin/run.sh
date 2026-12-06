@@ -4,7 +4,7 @@
 #
 #   bash tools/devlogin/run.sh <build dir of an ODB=1 dev image> [<build dir of the old main image>]
 #
-#   A  dev mode on: `jarvisd -i login justin` signs in (glogin: dev login as justin, signed in, desktop up)
+#   A  dev mode on: `jarvisd -i login tester` signs in (glogin: dev login as tester, signed in, desktop up)
 #   B  typed wrong password + Enter reaches glogin (glogin: rejected) -- Enter itself works
 #   C  counter-proofs: root refused, emergency stop refuses, a hand-written request without the
 #      dev-mode marker is ignored, an unknown account is ignored; none of them signs in
@@ -54,15 +54,15 @@ scenario_main() {
     sleep 4
     signed_in "$d" && echo nouser_in > "$d/C2" || echo nouser_out > "$d/C2"
     ex "$d" "/bin/sh -c 'echo > /var/jarvis/dev-off'" > "$d/stop.txt"
-    ex "$d" "/bin/jarvisd -i login justin" > "$d/stoplogin.txt"
-    ex "$d" "/bin/sh -c 'echo justin > /var/jarvis/devlogin'" > "$d/hand.txt"
+    ex "$d" "/bin/jarvisd -i login tester" > "$d/stoplogin.txt"
+    ex "$d" "/bin/sh -c 'echo tester > /var/jarvis/devlogin'" > "$d/hand.txt"
     sleep 25
     signed_in "$d" && echo stop_in > "$d/C3" || echo stop_out > "$d/C3"
 }
 
 scenario_positive() {
     local d="$TMPD/pos"
-    ex "$d" "/bin/jarvisd -i login justin" > "$d/login.txt"
+    ex "$d" "/bin/jarvisd -i login tester" > "$d/login.txt"
     local i=0
     while [ $i -lt 90 ] && ! signed_in "$d"; do sleep 1; i=$((i+1)); done
     sleep 8
@@ -88,7 +88,7 @@ wait_lock_line() {
 
 start_lock() {
     local d=$1 i=0
-    ex "$d" "/bin/jarvisd -i login justin" > "$d/login.txt"
+    ex "$d" "/bin/jarvisd -i login tester" > "$d/login.txt"
     wait_line "$d" 'glogin: signed in as' 90
     sleep 8
     ex "$d" "/bin/sh -c '/bin/lock > /tmp/lock.out &'" > "$d/lockstart.txt"
@@ -99,8 +99,8 @@ start_lock() {
 scenario_lock_dev() {
     local d="$TMPD/lkp"
     start_lock "$d"
-    ex "$d" "/bin/jarvisd -i login justin" > "$d/unlock.txt"
-    wait_lock_line "$d" 'lock: dev unlock as justin' 40
+    ex "$d" "/bin/jarvisd -i login tester" > "$d/unlock.txt"
+    wait_lock_line "$d" 'lock: dev unlock as tester' 40
     sleep 5
     lock_out "$d"
     ex "$d" "/bin/ps" > "$d/ps.txt"
@@ -110,7 +110,7 @@ scenario_lock_nomarker() {
     local d="$TMPD/lkn"
     start_lock "$d"
     ex "$d" "/bin/sh -c 'echo > /var/jarvis/dev-off'" > "$d/stop.txt"
-    ex "$d" "/bin/sh -c '/bin/rm /var/jarvis/devmode-active; echo justin > /var/jarvis/devlogin'" > "$d/hand.txt"
+    ex "$d" "/bin/sh -c '/bin/rm /var/jarvis/devmode-active; echo tester > /var/jarvis/devlogin'" > "$d/hand.txt"
     sleep 20
     lock_out "$d"
     ex "$d" "/bin/ps" > "$d/ps.txt"
@@ -118,7 +118,7 @@ scenario_lock_nomarker() {
 
 scenario_old() {
     local d="$TMPD/old"
-    ex "$d" "/bin/jarvisd -i login justin" > "$d/login.txt"
+    ex "$d" "/bin/jarvisd -i login tester" > "$d/login.txt"
     sleep 20
 }
 
@@ -132,7 +132,7 @@ scenario_lock_nomarker &
 wait
 
 d="$TMPD/pos"
-grep -aq 'dev login as justin' "$d/com1.log" && ok "A: glogin took the dev-mode request" || bad "A: no 'dev login as' line ($(cat "$d/login.txt" | tail -2 | tr '\n' ' '))"
+grep -aq 'dev login as tester' "$d/com1.log" && ok "A: glogin took the dev-mode request" || bad "A: no 'dev login as' line ($(cat "$d/login.txt" | tail -2 | tr '\n' ' '))"
 signed_in "$d" && ok "A: signed in without typing" || bad "A: not signed in"
 grep -aq 'desktop' "$d/ps.txt" && ok "A: desktop process is up" || bad "A: no desktop"
 
@@ -145,7 +145,7 @@ grep -aq 'login needs dev mode' "$d/stoplogin.txt" && ok "C: emergency stop refu
 
 d="$TMPD/lkp"
 grep -aq 'lock: ready' "$d/lock.out" && ok "E: the lock screen is up" || bad "E: the lock screen did not start"
-grep -aq 'lock: dev unlock as justin' "$d/lock.out" && ok "E: dev-mode login unlocks the locked screen" || bad "E: no 'lock: dev unlock as' line ($(tail -2 "$d/unlock.txt" | tr '\n' ' '))"
+grep -aq 'lock: dev unlock as tester' "$d/lock.out" && ok "E: dev-mode login unlocks the locked screen" || bad "E: no 'lock: dev unlock as' line ($(tail -2 "$d/unlock.txt" | tr '\n' ' '))"
 grep -aqE '(^|[ /])lock( |$)' "$d/ps.txt" && bad "E: the lock process is still running after the dev unlock" || ok "E: the lock process is gone after the dev unlock"
 
 d="$TMPD/lkn"

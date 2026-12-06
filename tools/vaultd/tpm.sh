@@ -33,8 +33,8 @@ mkdir -p "$TMPD/bin"
 if bash tools/sync/build.sh "$TMPD/bin" 0 $PROGS > "$TMPD/b.txt" 2>&1; then ok "programs build"; else bad "programs do not build"; tail -15 "$TMPD/b.txt"; echo "VAULTD-TPM: $pass passed, $fail failed"; exit 1; fi
 if ./tools/build-kernel.sh "$TMPD/k0.img" --stufe 0 > "$TMPD/k.txt" 2>&1; then ok "kernel builds"; else bad "kernel does not build"; tail -8 "$TMPD/k.txt"; echo "VAULTD-TPM: $pass passed, $fail failed"; exit 1; fi
 
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$TMPD/group"
 printf 'kib=64\npasses=1\nlanes=1\n' > "$TMPD/kdf"
 
 image() {
@@ -80,7 +80,7 @@ sleep -m 500
 echo ==A-STATUS0==
 vaultctl status
 echo ==A-DEVPERM==
-su justin /bin/cat /dev/tpm0
+su tester /bin/cat /dev/tpm0
 echo rc=\$?
 echo ==A-CREATE==
 pinctl set root $PIN1

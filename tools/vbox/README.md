@@ -77,7 +77,7 @@ Output lines start with `OK:` / `FAIL:` / `INFO:`; exit code 1 on FAIL.
 - `remote_shell` waits at most about a minute per call; split long sleeps. The helper may drop (laptop sleep): check `list_devices` before blaming the OS.
 - VirtualBoxVM.exe command lines are not readable for the helper; the VM pid comes from COM (`IMachine.SessionPID`), `idle` uses that. Several VirtualBoxVM.exe processes exist (boss VM, leftovers) -- do not measure by name.
 - Serial: `uart1 -> file` only produces bytes if the kernel writes COM1 under VirtualBox; with the file uart attached the idle number may be a little higher. Use `VBL_SERIAL=0` for the idle number if in doubt.
-- Password at the login screen: `startkennwort` (personal image, user `justi` shown as "justin"). The tray shows layout DEU/DE, so `type:` uses German scancodes (y and z swapped).
+- Password at the login screen: `startkennwort` (personal image, user `justi` shown as "tester"). The tray shows layout DEU/DE, so `type:` uses German scancodes (y and z swapped).
 - Screen size: first boot is 1024x768; `hint` changes it. The taskbar follows after a few seconds (W-C3g); measure after `wait 8`.
 - Test VM connects to the server as device "OrientOS-VM" (jarvisd in the image). Never use that device for commands.
 - Boss VM scale factor is 1.75 (boss decision: set to 1, not done by us); the test VM gets ScaleFactor 1.

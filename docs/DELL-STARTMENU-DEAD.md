@@ -1,6 +1,6 @@
 # Dell 9020: the start menu is a dead picture (04.10.2026)
 
-Image a6dd7fa, real hardware, USB keyboard + mouse. Justin's photo, 13:30: the start menu is open
+Image a6dd7fa, real hardware, USB keyboard + mouse. the Boss's photo, 13:30: the start menu is open
 ("Programm suchen:"), the highlight sticks on "Editor" while the pointer is on "Datei-Explorer",
 nothing can be clicked, nothing can be typed, the taskbar says `CPU 100%`, the terminal behind
 still shows the boot-time `fetch: ... sha256` lines.

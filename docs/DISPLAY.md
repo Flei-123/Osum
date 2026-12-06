@@ -716,7 +716,7 @@ the kernel image, the multiboot info, the modules and the map's own
 reserved entries, and nothing else. **Widening the window without paying
 that debt first would turn a latent aliasing hazard into a bigger one.**
 
-## A4. Real hardware: which of this works on Justin's PC, and which does not
+## A4. Real hardware: which of this works on the Boss's PC, and which does not
 
 The short answer: **the picture works, the mode switching does not** --
 and that is not a limitation this round introduced, it is where the whole
@@ -754,7 +754,7 @@ it just has no ISA port pair to write into, because `bochs-display` is
 the MMIO-only variant. No screen at all.
 
 On real hardware there **is** a screen, because the loader hands one
-over. What there is not, is a way to change it. So on Justin's PC:
+over. What there is not, is a way to change it. So on the Boss's PC:
 
 | what | works on real hardware? |
 | --- | --- |

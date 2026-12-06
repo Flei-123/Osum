@@ -75,7 +75,7 @@ first keeps working (before this change the second one silently replaced the fir
   firmware and PHY patch load, U1/U2/LPM and power-cut handling, ALDPS, EEE, runtime suspend, `r8153_hw_phy_cfg` (RTL); the interrupt
   endpoint (link is polled), checksum/TSO offload use, VLAN, multicast hash (all-multicast is accepted), suspend/resume, SuperSpeed endpoint
   companion handling beyond what `usb.fi` already does.
-* Real adapters to try (needs Justin): any AX88179 dongle (0B95:1790) and any RTL8153 dongle (0BDA:8153). Serial/screen lines to report:
+* Real adapters to try (needs the Boss): any AX88179 dongle (0B95:1790) and any RTL8153 dongle (0BDA:8153). Serial/screen lines to report:
   `usb: ax88179 <mac>` / `usb: rtl8153 <mac>` or `... failed step=N`, `usbnet: link up 1000`, `/proc/usbnet` (`mode=5` / `mode=6`).
 * `/proc/usbnet` and `/proc/usb*` print the driver as a number or `none` for the new drivers: the name table lives in `kernel/fs/procfs.fi`
   (`w_driver`), which another worker owns; add `ax88179` / `rtl8153` there after that merge. Error kind 7 of `/proc/usbnet` (`axlen`) is

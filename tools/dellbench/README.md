@@ -6,7 +6,7 @@ The NIC (00:19.0, the helper's uplink) and SATA (RAID mode) are never passed thr
 
 ## Commands (run as root on the Dell)
 - `start.sh [--guest osum|ubuntu] [--xhci] [--hda] [--display gtk|none] [--timeout S] [--ps2] [--keep-disk]`
-  - virtual mode (no flags): virtual xHCI + usb-kbd/usb-mouse, GTK window on the desktop of `justin`.
+  - virtual mode (no flags): virtual xHCI + usb-kbd/usb-mouse, GTK window on the desktop of `tester`.
   - `--xhci`: real controller to the guest. Needs the GTK window (so the Boss sees osum) and starts the watchdog first.
 - `stop.sh`: TERM, then KILL after 5 s, controller returned to Ubuntu.
 - `status.sh [N]`: unit state, watchdog deadline, xHCI driver + routing registers, last N serial lines.

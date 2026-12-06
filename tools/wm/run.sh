@@ -504,7 +504,7 @@ if grep -qa 'hallo-fenster' "$TMPD/sh.txt"; then
 fi
 
 echo "== 12b. the line being typed is visible BEFORE Enter (26.09.2026) =="
-# Justin on the Dell 9020: "I only see what I typed after pressing Enter".
+# the Boss on the Dell 9020: "I only see what I typed after pressing Enter".
 # The console has ECHO off (the serial record), and the shell printed the
 # line only after reading it. Now the shell sets ECHOWIN for its read and
 # the kernel draws the edit line into the WINDOW only. Typed here WITHOUT

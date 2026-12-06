@@ -1,6 +1,6 @@
 # Nachtrag zur Runde TUNNEL — alles optional, nichts vorinstalliert
 
-Justins Vorgabe: VPN, Proxy und die Tor-Anbindung sollen **nicht**
+the Boss's Vorgabe: VPN, Proxy und die Tor-Anbindung sollen **nicht**
 standardmäßig installiert sein. Der Benutzer installiert sie, wenn er
 sie will, und entfernt sie wieder.
 
@@ -72,7 +72,7 @@ nicht funktionieren würde.**
 
 ### Die drei Kosten, einzeln gemessen
 
-Justins Vorgabe lautet, der Kernelteil dürfe „ohne das Paket NICHTS
+the Boss's Vorgabe lautet, der Kernelteil dürfe „ohne das Paket NICHTS
 kosten — weder Speicher noch Rechenzeit". Das zerfällt in drei Kosten,
 und sie verhalten sich **verschieden**. Alle drei aus
 `tools/tunnel/kosten.sh`:
@@ -234,7 +234,7 @@ wenn auch die alten Generationen eingesammelt sind.
 
 ## 4. Die Schlüssel — hier stimmt die Annahme des Auftrags nicht
 
-Justins Vorgabe lautete:
+the Boss's Vorgabe lautete:
 
 > „private Schlüssel und Profildateien liegen unter `/users/<name>/config`
 > bzw. `state` und werden beim Deinstallieren **nicht automatisch**
@@ -251,7 +251,7 @@ hat und keine Vermutung ist:
         loescht die privaten Schluessel mit
 ```
 
-Die Datei `users/justin/config/vpn/daheim.conf` ist danach weg.
+Die Datei `users/tester/config/vpn/daheim.conf` ist danach weg.
 
 Das ist in `pkg/opk.py` **begründet** und kein Versehen: Nutzerdaten
 sind kein Teil einer Generation, weil ein Rücksprung auf gestern die
@@ -322,7 +322,7 @@ gibt, stimmt zurzeit nur, weil es keine Knöpfe gibt.
 
 ## 6. Zur Tor-Empfehlung
 
-Justins Vorgabe stützt sie zusätzlich, und das gehört festgehalten: er
+the Boss's Vorgabe stützt sie zusätzlich, und das gehört festgehalten: er
 will **die Möglichkeit** solcher Tunnel, ohne dass sie aufgedrängt
 werden. Genau das leistet der SOCKS5-Weg und ein eigener Tor-Nachbau
 nicht.

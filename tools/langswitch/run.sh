@@ -4,7 +4,7 @@
 #
 #   bash tools/langswitch/run.sh <build dir of an ODB=1 image> [<build dir of an older image>]
 #
-#   A  /users/justin/config/locale=en, /etc/locale.conf=de, `jarvisd -i login justin`: the desktop and the
+#   A  /users/tester/config/locale=en, /etc/locale.conf=de, `jarvisd -i login tester`: the desktop and the
 #      apps launcher, taskmgr, explorer, settings show no German word (screenshot + OCR; dev permissions pushed so jarvisd -i is allowed)
 #   B  counter-proof: the same with locale=de shows German words on at least 2 screens (OCR on 512x384 misses some)
 #   C  optional older image (before the per-user locale): the same setup shows German words
@@ -51,8 +51,8 @@ boot() {
 sign_in() {
     local d=$1 user_lang=$2 i=0
     odb "$d" push "$ROOT/assets/jarvis/permissions-hp-dev.conf" /etc/jarvis/permissions.conf > "$d/perm.txt"
-    ex "$d" "/bin/sh -c 'echo $user_lang > /users/justin/config/locale; echo lang=de > /etc/locale.conf'" > "$d/setup.txt"
-    ex "$d" "/bin/jarvisd -i login justin" > "$d/login.txt"
+    ex "$d" "/bin/sh -c 'echo $user_lang > /users/tester/config/locale; echo lang=de > /etc/locale.conf'" > "$d/setup.txt"
+    ex "$d" "/bin/jarvisd -i login tester" > "$d/login.txt"
     while [ $i -lt 90 ] && ! grep -aq 'glogin: signed in as' "$d/com1.log"; do sleep 1; i=$((i+1)); done
     sleep 15
 }
@@ -86,11 +86,11 @@ live_scenario() {
     boot live "$BUILD" || { echo "boot failed" > "$d/err"; return; }
     sign_in "$d" de
     for app in $LIVE_APPS; do
-        ex "$d" "/bin/sh -c 'echo de > /users/justin/config/locale'" > /dev/null
+        ex "$d" "/bin/sh -c 'echo de > /users/tester/config/locale'" > /dev/null
         ex "$d" "/bin/sh -c '/bin/$app &'" > /dev/null
         sleep 10
         shot "$d" "$d/before-$app.png"
-        ex "$d" "/bin/sh -c 'echo en > /users/justin/config/locale'" > /dev/null
+        ex "$d" "/bin/sh -c 'echo en > /users/tester/config/locale'" > /dev/null
         sleep "$LIVE_WAIT"
         shot "$d" "$d/after-$app.png"
         ex "$d" "/bin/sh -c 'kill \$(pidof $app)'" > /dev/null

@@ -13,7 +13,7 @@ STUFE=${STUFE:-0}
 CC=$FIRNC
 ESP_MIB=${ESP_MIB:-0}
 ESP_HEADROOM_MIB=${ESP_HEADROOM_MIB:-24}
-if [ "${HP_STICK:-0}" = 1 ] || [ "${IMAGE_PROFILE:-}" = personal ]; then : "${BOOT_KERNEL_COPY:=1}"; fi
+if [ "${HP_STICK:-0}" = 1 ] || [ "${IMAGE_PROFILE:-}" = test ]; then : "${BOOT_KERNEL_COPY:=1}"; fi
 FS_BLOCKS_DEFAULT=98304
 [ "${BOOT_KERNEL_COPY:-0}" = 1 ] && FS_BLOCKS_DEFAULT=114688
 [ -n "${FS_BLOCKS:-}" ] && FS_BLOCKS_SET=1
@@ -40,58 +40,54 @@ for r_ in locale assets/shapes assets/apps; do
         || fehler "brand placeholders in $r_ could not be rendered"
 done
 
-# ============================================ ROUND LIVE: TWO IMAGES
+# ============================================ IMAGE PROFILES
 #
-#   IMAGE_PROFILE=personal  (default) Justin's own test stick and every
-#                           acceptance run in this tree: the accounts
-#                           `root` and `justin` with the start passwords
-#                           below, the normal sign-in screen, and -- if
-#                           JARVIS_CONF is given -- his bridge settings.
-#   IMAGE_PROFILE=public    the DOWNLOAD image (store.fleitec.com/abbilder,
-#                           built ONLY through tools/usbimg/publish.sh).
-#                           A live system like a Linux live stick: no
-#                           account at all: root (no password) is signed
-#                           in automatically without a sign-in screen,
-#                           no preinstalled package, the bridge is off and cannot
-#                           be switched on at build time, the screen does
-#                           not lock by itself, and the boot menu offers
-#                           "Install OrientOS" as its second entry.
-#   IMAGE_PROFILE=universal the DELIVERY stick for every device (also the test
-#                           devices): the public image plus the preinstalled
-#                           jarvisd package, the bridge settings (JARVIS_CONF,
-#                           default assets/jarvis/permissions-dell-dev.conf) and
-#                           the enrollment token (JARVIS_ENROLL_TOKEN, default
-#                           /root/.secrets/osum-enroll.token). Never published.
+#   IMAGE_PROFILE=universal the ONE standard image (delivery stick for every
+#                           device): boots straight to the desktop as root,
+#                           no account, no password, no sign-in screen; the
+#                           installer creates the real account on the disk.
+#                           Preinstalled jarvisd package, bridge settings
+#                           (JARVIS_CONF, default assets/jarvis/permissions-dell-dev.conf)
+#                           and the enrollment token (JARVIS_ENROLL_TOKEN, default
+#                           /root/.secrets/osum-enroll.token). IMAGE_ID=universal
+#                           selects it. Never published.
+#   IMAGE_PROFILE=public    the DOWNLOAD image (built ONLY through
+#                           tools/usbimg/publish.sh): universal without any
+#                           bridge part or package.
+#   IMAGE_PROFILE=test      (default) internal acceptance image of the gates:
+#                           root plus the generic test account from
+#                           tools/usbimg/testaccount.conf, normal sign-in screen.
+#                           Never delivered.
 #
-# WHY THE DEFAULT STAYS `personal`: forty acceptance runs in this tree
-# build through this script and sign in as `justin`. The public image is
-# protected by the ONE way it is published -- publish.sh builds with
-# IMAGE_PROFILE=public and refuses to copy an image whose /etc/passwd,
-# /etc/shadow or /users/ name anyone but root.
-IMAGE_PROFILE=${IMAGE_PROFILE:-personal}
+# The default stays `test` because the acceptance runs in this tree build
+# through this script and sign in with the test account. Every delivered or
+# published image is checked by tools/usbimg/pubcheck.py: root only.
+IMAGE_PROFILE=${IMAGE_PROFILE:-$([ "${IMAGE_ID:-}" = universal ] && echo universal || echo test)}
 UNIVERSAL=0
 case "$IMAGE_PROFILE" in
-    dev) IMAGE_PROFILE=personal ;;
+    dev) IMAGE_PROFILE=test ;;
     release) IMAGE_PROFILE=public ;;
     universal) IMAGE_PROFILE=public; UNIVERSAL=1 ;;
 esac
 case "$IMAGE_PROFILE" in
-    personal|public) ;;
-    *) fehler "IMAGE_PROFILE=$IMAGE_PROFILE (dev/personal, release/public or universal)" ;;
+    test|public) ;;
+    *) fehler "IMAGE_PROFILE=$IMAGE_PROFILE (test, release/public or universal)" ;;
 esac
+[ "${IMAGE_ID:-}" != universal ] || [ "$UNIVERSAL" = 1 ] \
+    || fehler "IMAGE_ID=universal needs IMAGE_PROFILE=universal (no test account in a delivered image)"
 . tools/usbimg/devparts.sh
 . tools/usbimg/presets.sh
 . tools/unterbau/devstones.sh
 DEVSTONES_DEFAULT=${DEVSTONES_DEFAULT:-/root/stones}
 DEVTOOLS=${DEVTOOLS:-${HP_STICK:-0}}
-if [ -z "${STONES+set}" ] && [ "$IMAGE_PROFILE" = personal ] && [ "$DEVTOOLS" = 1 ] && [ -r "$DEVSTONES_DEFAULT/python3" ]; then STONES=$DEVSTONES_DEFAULT; fi
+if [ -z "${STONES+set}" ] && [ "$IMAGE_PROFILE" = test ] && [ "$DEVTOOLS" = 1 ] && [ -r "$DEVSTONES_DEFAULT/python3" ]; then STONES=$DEVSTONES_DEFAULT; fi
 if [ "$IMAGE_PROFILE" = public ]; then ROOT_FROM_PART=${ROOT_FROM_PART:-0}; fi
 # LCSH (LC-006): busybox as /bin/sh. musl's system() and popen() run "/bin/sh -c ..." and Osum's own shell has no -c, so a
 # Linux program that starts a command (Firefox helpers, git, make, scripts with #!/bin/sh) needs a POSIX sh at that path.
 #   BBSH=1     /bin/sh = busybox (dynamic musl, hard link of /bin/busybox) + /lib/ld-musl-x86_64.so.1; the Osum shell moves to /bin/osh
 #              (login shell in /etc/passwd, Terminal window via /bin/term, inittab console, initsh/netlauf boot entries)
 #   BBSH=0     /bin/sh stays the Osum shell (the public image, test images)
-#   BBSH=auto  (default) 1 for IMAGE_PROFILE=personal when BBDYN and the musl libc exist, else 0
+#   BBSH=auto  (default) 1 for IMAGE_PROFILE=test when BBDYN and the musl libc exist, else 0
 # Cost on the stick: busybox + musl libc, measured in the report (about 1.7 MiB of the free space).
 BBDYN=${BBDYN:-/root/bbdyn/busybox}
 BBLIBC=${BBLIBC:-assets/musl/ld-musl-x86_64.so.1}
@@ -99,7 +95,7 @@ BBLIBC=${BBLIBC:-assets/musl/ld-musl-x86_64.so.1}
 BBSH=${BBSH:-auto}
 if [ "$BBSH" = auto ]; then
     BBSH=0
-    [ "$IMAGE_PROFILE" = personal ] && [ -r "$BBDYN" ] && [ -r "$BBLIBC" ] && BBSH=1
+    [ "$IMAGE_PROFILE" = test ] && [ -r "$BBDYN" ] && [ -r "$BBLIBC" ] && BBSH=1
 fi
 if [ "$BBSH" = 1 ]; then
     [ -r "$BBDYN" ] && [ -r "$BBLIBC" ] || { echo "== BBSH=1 but busybox ($BBDYN) or musl libc ($BBLIBC) is missing" >&2; exit 1; }
@@ -122,8 +118,8 @@ elif [ "$IMAGE_PROFILE" = public ]; then
         || fehler "JARVIS_ENROLL_TOKEN does not belong in the public image"
 fi
 if [ "$IMAGE_PROFILE" = public ]; then
-    [ -z "${PW_JUSTIN:-}" ] \
-        || fehler "PW_JUSTIN gehoert nicht in das oeffentliche Abbild"
+    [ -z "${TEST_USER_PW+set}" ] \
+        || fehler "TEST_USER_PW does not belong in the public image"
     KONTO=root
     KONTO_NAME=root
     AUTOLOGIN=1
@@ -133,8 +129,9 @@ elif [ "${LIVE_ROOT:-0}" = 1 ]; then
     AUTOLOGIN=1
     PW_ROOT=''
 else
-    KONTO=justin
-    KONTO_NAME=Justin
+    . tools/usbimg/testaccount.conf
+    KONTO=$TEST_USER
+    KONTO_NAME=$TEST_USER_NAME
 fi
 
 IMG="$OUT/${BRAND_FILE}-usb.img"
@@ -172,7 +169,7 @@ for preset_ in $PRESET_PACKAGES; do
     PACKAGED_PROGS="$PACKAGED_PROGS $(preset_payload_progs "$preset_") $(preset_payload_apps "$preset_")"
     PROGS="$PROGS $(preset_payload_progs "$preset_") $(preset_helper_progs "$preset_")"
 done
-SOCIAL=${SOCIAL:-$([ "$IMAGE_PROFILE" = personal ] && echo 1 || echo 0)}
+SOCIAL=${SOCIAL:-$([ "$IMAGE_PROFILE" = test ] && echo 1 || echo 0)}
 [ "$SOCIAL" = 1 ] && PROGS="$PROGS social soclocal melder freunde partyrun"
 if [ "$DEVTOOLS" = 1 ]; then
     for dev_prog_ in $(devparts prog); do [ "$dev_prog_" = odbd ] || PROGS="$PROGS $dev_prog_"; done
@@ -368,8 +365,8 @@ if [ "$IMAGE_PROFILE" = public ]; then
     PW_ROOT=''
     PW_KONTO=''
 else
-    PW_ROOT=${PW_ROOT-osumroot}
-    PW_KONTO=${PW_JUSTIN:-startkennwort}
+    PW_ROOT=${PW_ROOT-$TEST_ROOT_PW}
+    PW_KONTO=$TEST_USER_PW
 fi
 python3 - "$OUT" "$PW_RUNDEN" "$PW_ROOT" "$PW_KONTO" "$KONTO" <<'PYEOF'
 import binascii, hashlib, os, sys
@@ -532,10 +529,10 @@ SYS_COMMIT=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
 printf '%08d\n' "$SYS_BUILD" > "$OUT/SYSVERSION"
 printf '%s build %s (%s) %s\n' "$BRAND_PRODUCT" "$SYS_BUILD" "$SYS_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > "$OUT/osversion"
 
-if [ "$IMAGE_PROFILE" = personal ]; then
+if [ "$IMAGE_PROFILE" = test ]; then
     JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-hp.conf}
 fi
-if [ "${HP_STICK:-0}" = 1 ] && [ "$IMAGE_PROFILE" = personal ]; then
+if [ "${HP_STICK:-0}" = 1 ] && [ "$IMAGE_PROFILE" = test ]; then
     JARVIS_DEVICE_KEY=${JARVIS_DEVICE_KEY:-${JARVIS_ABB:-/root/abbilder}/hp-device.key}
 fi
 if [ -n "${JARVIS_CONF:-}" ] && [ -s "${JARVIS_CONF}" ]; then
@@ -620,7 +617,7 @@ ARGS+=(/etc/ "/etc/passwd=$OUT/passwd"
        "/etc/theme.conf=$OUT/theme.conf"
        "/etc/locale.conf=$OUT/locale.conf"
        "/etc/netlauf.sh=$OUT/netlauf.sh")
-if { [ "$IMAGE_PROFILE" = personal ] || [ "$UNIVERSAL" = 1 ]; } && [ "${COMPAT_WLAN:-1}" = 1 ] && [ -z "${DRIVER_TIERS+set}" ] && [ -z "${COMPAT_PACKAGES:-}" ]; then
+if { [ "$IMAGE_PROFILE" = test ] || [ "$UNIVERSAL" = 1 ]; } && [ "${COMPAT_WLAN:-1}" = 1 ] && [ -z "${DRIVER_TIERS+set}" ] && [ -z "${COMPAT_PACKAGES:-}" ]; then
     DRIVER_TIERS=native+compat
     COMPAT_PACKAGES="$OUT/compat-wlan"
     bash compat/linuxkpi/wifipkgs.sh "$COMPAT_PACKAGES" > "$OUT/compat-wlan.log" 2>&1 || fehler "compat WLAN packages failed, see $OUT/compat-wlan.log (COMPAT_WLAN=0 skips them)"
@@ -630,7 +627,7 @@ tiers_validate || exit 2
 mapfile -t TIER_ARGS < <(tiers_stage_args "$OUT")
 [ "${#TIER_ARGS[@]}" -gt 0 ] && ARGS+=("${TIER_ARGS[@]}")
 sagen "driver tiers $DRIVER_TIERS"
-# r383: THE DEFAULT WALLPAPER (Justin's photo of the sea at sunset, 480x270,
+# r383: THE DEFAULT WALLPAPER (the photo of the sea at sunset, 480x270,
 # assets/WALLPAPER-SEA.txt): the desktop paints it, the lock screen and the
 # sign-in screen paint it blurred. The user's own picture (settings) replaces
 # the same file. IMAGE_NO_WALLPAPER=1 leaves it out (the gradient of the scheme).
@@ -698,7 +695,7 @@ fi
 #
 #     bash tools/mkfsfi/mkfs.sh list root.img | grep /users/
 #         /users/ /users/root/ /users/root/config/ ...
-#         (no /users/justin)
+#         (no /users/<test account>)
 #
 ARGS+=(/users/ /users/root/ /users/root/config/
        "/users/root/config/locale=$OUT/locale-de"
@@ -709,7 +706,7 @@ fi
 if [ -f "$OUT/autologin" ]; then
     ARGS+=("/etc/autologin=$OUT/autologin")
 fi
-# ROOT_SLIM=1 (Justin's Dell, 07.10.2026): the root file system carries NO copy of the boot files. They are only
+# ROOT_SLIM=1 (Dell, 07.10.2026): the root file system carries NO copy of the boot files. They are only
 # there for the installer to copy onto another disk; a stick that is already installed does not need them. They
 # are 8.8 MB of a 44 MB root, and the Dell stick's 96 MiB EFI partition cannot hold the old root, the new root and
 # the kernel at once (tools: /root/abbilder/dell-update.py says "TIGHT DOES NOT FIT"). The slim root is 38 MiB. The
@@ -741,7 +738,7 @@ hwinv:grafik:once:/bin/hwinv -d /var/jarvis/hwinv.txt
 vaultd:grafik:respawn:/bin/vaultd
 crashd:*:respawn:/bin/crashd
 EOFTAB
-[ "$IMAGE_PROFILE" = personal ] && printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
+[ "$IMAGE_PROFILE" = test ] && printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
 [ "$BBSH" = 1 ] && sed -i 's|^sh:konsole:ctrl:/bin/sh$|sh:konsole:ctrl:/bin/osh|' "$OUT/inittab"
 printf 'grafik
 ' > "$OUT/ziel"
@@ -757,7 +754,7 @@ if [ "${ODB:-0}" = 1 ]; then
     ARGS+=("/etc/odb.token=$ODB_TOKEN_FILE@0600:0:0" "/etc/odb.conf=$OUT/odb.conf@0644:0:0")
     echo "build.sh: ODB=1 -- debug agent odbd enabled (COM2), token from $ODB_TOKEN_FILE"
 fi
-DBGSRV_DEFAULT=0; [ "$IMAGE_PROFILE" = personal ] && DBGSRV_DEFAULT=$DEVTOOLS
+DBGSRV_DEFAULT=0; [ "$IMAGE_PROFILE" = test ] && DBGSRV_DEFAULT=$DEVTOOLS
 if [ "${DBGSRV:-$DBGSRV_DEFAULT}" = 1 ]; then
     DBGSRV_TOKEN_FILE="${IMG%.img}.dbgsrv.token"
     ( umask 077; head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$DBGSRV_TOKEN_FILE" )
@@ -780,13 +777,13 @@ fi
 # with a screen. What they read: the rules, the settings schema, and the
 # wrapper directory with the settings manifest. The audit log goes to
 # /var/log/orientbus.log, the settings journal next to it.
-# 04.10.2026 (Justin, explicit): on his own personal stick Jarvis may read and
+# 04.10.2026 (Boss, explicit): on the test stick Jarvis may read and
 # press through the accessibility tree without a person at the keyboard for
 # every call. Still dry-run first (dryfirst jarvis stays); the public image
 # keeps the plain rules.
 cp -f etc/orientbus/policy "$OUT/policy"
-if [ "$IMAGE_PROFILE" = personal ]; then
-    printf '\n# personal stick: Justin allowed Jarvis the accessibility tree (04.10.2026)\nallow jarvis a11y.* write\n' >> "$OUT/policy"
+if [ "$IMAGE_PROFILE" = test ]; then
+    printf '\n# test stick: Jarvis may use the accessibility tree\nallow jarvis a11y.* write\n' >> "$OUT/policy"
 fi
 ARGS+=(/etc/orientbus/ /etc/actions.d/
        "/etc/orientbus/policy=$OUT/policy"
@@ -907,7 +904,7 @@ ARGS+=("/etc/ota.conf=$OUT/ota.conf")
 # DAILY-DRIVER: THE ZONE AND THE NETWORK CLOCK. `sntp boot` (started by
 # the desktop) applies /etc/time.conf to the kernel and, with auto=true,
 # sets the clock from /etc/ntp.conf as soon as the network is there. The
-# personal image is Vienna (60 minutes + EU summer time) with the network
+# test image is Vienna (60 minutes + EU summer time) with the network
 # clock on; the public image is UTC with it OFF -- a download that asks a
 # server by itself on first start is the thing the public image avoids.
 if [ "$IMAGE_PROFILE" = public ]; then
@@ -941,7 +938,7 @@ preset_has jarvisd && ARGS+=("/etc/jarvis/permissions.conf=$OUT/permissions.conf
 if ! preset_has jarvisd && [ -n "${JARVIS_DEVICE_KEY:-}${JARVIS_ENROLL_TOKEN:-}" ]; then
     fehler "JARVIS_DEVICE_KEY / JARVIS_ENROLL_TOKEN need the jarvisd package in PRESET_PACKAGES"
 fi
-# PRE-PAIRED DEVICE KEY (personal image only). The seed was generated on
+# PRE-PAIRED DEVICE KEY (test image only). The seed was generated on
 # the JARVIS server and its public key is already registered there
 # (bridge /bridge/pair what=preauth), so the helper signs in right
 # after boot -- nobody has to type `jarvisctl pair <code>` at the
@@ -1043,8 +1040,8 @@ fi
 ph licenses
 printf '%s\n' "${ARGS[@]:3}" > "$OUT/licenses.in"
 LICENSE_PROFILE=$IMAGE_PROFILE
-# The universal image is never published, so personal-scope components (Wi-Fi firmware) are allowed.
-[ "$UNIVERSAL" = 1 ] && LICENSE_PROFILE=personal
+# Test and universal images are never published, so personal-scope (not redistributable) components are allowed.
+{ [ "$UNIVERSAL" = 1 ] || [ "$IMAGE_PROFILE" = test ]; } && LICENSE_PROFILE=personal
 python3 -I tools/licenses/notices.py image "$LICENSE_PROFILE" "$OUT/licenses" "$OUT/licenses.in" \
     || fehler "image contains a file without a licence entry (licenses/registry.txt)"
 mapfile -t LICENSE_SPECS < "$OUT/licenses/specs.txt"
@@ -1104,7 +1101,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /users/$KONTO/ /users/$KONTO/config/"
 [ -f "$OUT/autologin" ] && PFLICHT="$PFLICHT /etc/autologin"
 PFLICHT="$PFLICHT $PRESET_REQUIRED /bin/dialogd /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
-[ "$DEVTOOLS" = 1 ] && [ "$IMAGE_PROFILE" = personal ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
+[ "$DEVTOOLS" = 1 ] && [ "$IMAGE_PROFILE" = test ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
 preset_has jarvismini && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
 preset_has jarvisd && PFLICHT="$PFLICHT /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /apps/jarvisd.osp/INITTAB /etc/jarvis/permissions.conf"
 PFLICHT="$PFLICHT /etc/drvstore.conf"

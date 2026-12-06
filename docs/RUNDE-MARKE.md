@@ -1,6 +1,6 @@
 # Runde MARKE — der Name an einem Ort
 
-Justins Vorgabe: der Markenname soll nicht vierzigmal im Quelltext
+the Boss's Vorgabe: der Markenname soll nicht vierzigmal im Quelltext
 stehen, sondern **einmal**. Als Vorlage gilt sein eigenes Projekt,
 `/root/projects/freeviewer/src/brand.rs` — beide Projekte sollen gleich
 funktionieren.

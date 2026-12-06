@@ -1587,7 +1587,7 @@ cp "$TMPD/zug1/desktop.png" \
 #
 # Until 04.10.2026 `wm.drag_klemmen` put the WHOLE window back on the work
 # area when the button went up (fix-r4-2: picture 15 showed a window whose
-# body hung below the screen). Justin, Dell: "a window pushed a little over
+# body hung below the screen). the Boss, Dell: "a window pushed a little over
 # the edge jumps back at once" -- he wants it the way Windows and Linux do
 # it. Since then the window may stick out left, right and below; what is
 # kept is a handle: the title bar stays on the work area (above the bar),

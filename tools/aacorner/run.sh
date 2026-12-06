@@ -4,7 +4,7 @@
 #
 #   bash tools/aacorner/run.sh
 #
-# Justin's finding from the real Dell (OptiPlex 9020): the corners and the rim
+# the Boss's finding from the real Dell (OptiPlex 9020): the corners and the rim
 # of the right-click menu (and of the other popups) are pixelated.
 #
 # CAUSE (measured, serial + pictures): the window server cuts every frameless

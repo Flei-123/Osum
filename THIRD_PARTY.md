@@ -50,7 +50,7 @@ shapes:**
 | console bitmap font | inside `kernel/font.fi` (130 lines) | 1,520 | rasterised from **DejaVu Sans Mono** |
 
 That is the complete list. Everything else in the shipped system is written
-here or comes from Justin's own Firn repository.
+here or comes from the Boss's own Firn repository.
 
 ### What to replace first
 
@@ -98,7 +98,7 @@ Kein fontTools, kein FreeType -- reines `struct`."
 
 ## 3. `vendor/` -- pinned, but NOT third party
 
-Both entries under `vendor/` point at Justin's own Firn repository. They are
+Both entries under `vendor/` point at the Boss's own Firn repository. They are
 listed here so that nobody mistakes a `vendor/` directory for foreign code.
 
 ### 3.1 `firn.toolchain` -- the compiler and the Firn library
@@ -354,7 +354,7 @@ the icon format have no foreign specification behind them at all.
 
 ## 7. This repository's own licence
 
-**`LICENSE`, MIT, "Copyright (c) 2026 Justin (Flei123)".** Present, and
+**`LICENSE`, MIT, "Copyright (c) 2026 the Boss (Flei123)".** Present, and
 `README.md:536-538` points at it.
 
 **Caveat:** the MIT text covers the code. It does not cover
