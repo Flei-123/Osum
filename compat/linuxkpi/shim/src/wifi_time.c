@@ -50,11 +50,13 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping)
 	total = sub_tick_ns + (target - virt);
 	ticks = total / LKPI_NS_PER_JIFFY;
 	sub_tick_ns = total % LKPI_NS_PER_JIFFY;
-	if (!ticks || advancing)
+	if (!ticks)
 		return;
-	advancing = true;
 	jiffies += ticks;
 	jiffies_64 = jiffies;
+	if (advancing)
+		return;
+	advancing = true;
 	lkpi_timers_run(jiffies);
 	if (sleeping)
 		lkpi_work_run();

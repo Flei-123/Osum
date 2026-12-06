@@ -17,6 +17,8 @@
 #define TEST_FW_BYTES 64
 #define TEST_NS_PER_MS 1000000ULL
 #define TEST_ABSORBED_JIFFIES 9
+#define NESTED_DELAY_MS 20
+#define NESTED_SLEEP_MS 8
 #define LKPI_REAL_EPOCH_SECONDS_MIN 1700000000LL
 
 int __popcountdi2(long long value);
@@ -24,6 +26,7 @@ int __popcountsi2(int value);
 
 static u32 checks, failures, work_runs, timer_runs, devres_released, fw_requests, fw_frees;
 static u64 fake_clock_ns;
+static unsigned long nested_jiffies;
 static u8 fw_frame[TEST_FRAME_BYTES] __attribute__((aligned(TEST_FRAME_BYTES)));
 static const u8 fw_payload[TEST_FW_BYTES] = { 0xde, 0xad, 0xbe, 0xef };
 static const u8 fw_hash[32] = { 1 };
@@ -131,6 +134,15 @@ static void count_work(struct work_struct *work)
 {
 	(void)work;
 	work_runs++;
+}
+
+static void nested_delay_work(struct work_struct *work)
+{
+	unsigned long start = jiffies;
+
+	(void)work;
+	mdelay(NESTED_DELAY_MS);
+	nested_jiffies = jiffies - start;
 }
 
 static void count_timer(struct timer_list *timer)
@@ -279,6 +291,17 @@ static void skb_paths(void)
 	kfree_skb(skb);
 }
 
+static void nested_delay_paths(void)
+{
+	struct work_struct work;
+
+	INIT_WORK(&work, nested_delay_work);
+	queue_work(system_wq, &work);
+	msleep(NESTED_SLEEP_MS);
+	check(nested_jiffies >= msecs_to_jiffies(NESTED_DELAY_MS) - 1,
+	      "a delay inside a work item advances jiffies so jiffies-bounded poll loops end");
+}
+
 static void time_paths(void)
 {
 	u64 before;
@@ -302,6 +325,7 @@ static void time_paths(void)
 	check(ktime_get_ns() >= before + 10 * TEST_NS_PER_MS, "delay advances virtual time without kernel time");
 	before = ktime_get_ns();
 	check(ktime_get_ns() >= before, "time never runs backwards");
+	nested_delay_paths();
 }
 
 static void sg_paths(void)

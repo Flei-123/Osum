@@ -61,6 +61,29 @@ if build_wifi_rt "$SHIM" "$T/rt" > "$T/rt.build" 2>&1; then
 else
     bad "shim runtime build"; head -10 "$T/rt.build"
 fi
+if build_heap "$SHIM" "$T/heap" > "$T/heap.build" 2>&1; then
+    "$T/heap" > "$T/heap.out"; rc=$?
+    grep '^FAIL' "$T/heap.out" | head -10
+    [ "$rc" = 0 ] && ok "shim heap (page runs, rx ring footprint, firmware-sized blocks, exhaustion, double free): $(grep '^checks=' "$T/heap.out") $(grep '^failures=' "$T/heap.out")" || bad "shim heap run"
+else
+    bad "shim heap build"; head -10 "$T/heap.build"
+fi
+heapmutant() {
+    local name=$1 file=$2 from=$3 to=$4 m="$T/hm-$1"
+    rm -rf "$m"; cp -r "$SHIM" "$m"
+    python3 -I -c 'import sys; s=open(sys.argv[1]).read(); assert sys.argv[2] in s; open(sys.argv[1],"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' \
+        "$m/$file" "$from" "$to" || { bad "heap mutant $name: pattern missing"; return; }
+    if build_heap "$m" "$T/hm-$name.bin" > "$T/hm-$name.build" 2>&1 && ! "$T/hm-$name.bin" > "$T/hm-$name.out" 2>&1; then
+        ok "heap mutant $name rejected ($(grep -c '^FAIL' "$T/hm-$name.out") checks red)"
+    else
+        bad "heap mutant $name not rejected"
+    fi
+}
+heapmutant padframe src/heap_pages.c "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES;" "u64 count = (size + FRAME_BYTES - 1) / FRAME_BYTES + 1;"
+heapmutant fewarenas src/heap_pages.c "#define PAGE_ARENA_MAX 48" "#define PAGE_ARENA_MAX 4"
+heapmutant nozero src/heap_pages.c "return memset(ptr, 0, count * FRAME_BYTES);" "return ptr;"
+heapmutant leakrelease src/heap_pages.c "k_frames_free(page_arenas[i].base, page_arenas[i].frames);
+	page_arena_count = 0;" "page_arena_count = 0;"
 rtmutant() {
     local name=$1 file=$2 from=$3 to=$4 m="$T/rm-$1"
     rm -rf "$m"; cp -r "$SHIM" "$m"
@@ -72,6 +95,7 @@ rtmutant() {
         bad "runtime mutant $name not rejected"
     fi
 }
+rtmutant nestedtime src/wifi_time.c "if (!ticks)" "if (!ticks || advancing)"
 rtmutant delayearly src/wifi_sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
 rtmutant skbdirty src/wifi_skb.c "skb->in_use = 1;" "skb->in_use = 1; skb->shinfo.nr_frags = 1;"
