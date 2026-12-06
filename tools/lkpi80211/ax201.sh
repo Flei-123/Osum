@@ -119,6 +119,8 @@ shell_at=$(grep -an '^sh: ready' "$D/qu.klar" | head -1 | cut -d: -f1)
 hasnot "$D/qu.klar" "init: step skip" "qu: no init step was skipped by the watchdog"
 has "$D/qu.klar" "drvstore: late bound=" "qu: the late bind prints its own totals"
 hasnot "$D/slow.klar" "init: step skip" "slow stick: the boot watchdog never skips the store init"
+hasnot "$D/slow.klar" "module: fault" "slow stick: the call deadline never cuts a bind that is still reading firmware"
+hasnot "$D/race.klar" "module: fault" "race: the call deadline never cuts a bind that is still reading firmware"
 hasre "$D/slow.klar" 'drvstore: bind lkpi-iwlwifi -> [0-9a-f]{2}:[0-9a-f]{2}\.[0-9a-f] 8086:a0f0' "slow stick: the AX201 is still bound"
 has "$D/slow.klar" "drvstore: late bound=" "slow stick: the late bind finished and printed its totals"
 hasre "$D/slow.klar" 'store=on pkgs=1 valid=1 bound=[0-9]+ failed=[0-9]+' "slow stick: /proc/drivers counts the late bind"

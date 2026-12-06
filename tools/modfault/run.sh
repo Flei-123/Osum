@@ -28,6 +28,7 @@ echo ==RUN==
 drvctl load $name
 drvctl load $name
 cat /proc/drivers
+dmesg
 echo ==END==
 EOS
     for f in $(ls "$D/pk-$name/$name"); do files="$files /lib/drivers/$name/$f=$D/pk-$name/$name/$f"; done
@@ -45,7 +46,7 @@ run_vm() {
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
     tr -cd '\11\12\15\40-\176' < "$D/o-$name.txt" > "$D/$name.klar"
 }
-PROGS="sh cat echo drvctl"
+PROGS="sh cat echo drvctl dmesg"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/p.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/p.txt"; fin; }
 build_module faultdemo
@@ -64,6 +65,10 @@ for case in faultdemo spindemo; do
     has "$D/$case.klar" "==END==" "$case: the script ran to the end"
     [ "$(grep -caF "$case: run" "$D/$case.klar")" -eq 1 ] && ok "$case: the faulted module is never entered again" || bad "$case: module entered more than once"
     has "$D/$case.klar" "load $case none" "$case: the second load is refused: package retired"
+    hasnot "$D/$case.klar" "load $case busy" "$case: the driver store gate is free after the cut-off"
+    hasnot "$D/$case.klar" " binding=" "$case: no bind is shown as running after the cut-off"
+    hasre "$D/$case.klar" "drvstore: bind begin" "$case: klog records the bind start"
+    hasre "$D/$case.klar" "drvstore: bind provider ok|drvstore: bind end" "$case: klog records bind progress"
 done
 hasre "$D/faultdemo.klar" 'module: fault .* vec 14 at 0x[0-9a-f]+ cr2 0x0*431bde820c7' "the fault is reported with module name, offset and address"
 hasre "$D/spindemo.klar" 'module: fault .* vec 256 at 0x[0-9a-f]+' "the endless loop is cut off by the call deadline and reported"
