@@ -220,6 +220,12 @@ fn stage(state: u64) {
     serial.puts((&s_von2[0]) as u64)
     serial.dec(usbdev.rangtest_max())
     serial.nl()
+    var s_fund: [u8; 15] = "usb: fund ok=\0\0"
+    serial.puts((&s_fund[0]) as u64)
+    serial.dec(fundtest(state))
+    serial.puts((&s_von2[0]) as u64)
+    serial.dec(fundtest_max())
+    serial.nl()
     if kstate.mode_on(state, kstate.M_NOMSC) {
         usbdev.s(state, usbbase.S_NOMSC, 1)
     }
@@ -1628,25 +1634,116 @@ fn fs(state: u64, i: u64, off: u64, v: u64) {
     kstate.set(fund_at(state, i), off, v)
 }
 
-fn found_new(state: u64, port: u64, hubport: u64, speed: u64) -> u64 {
-    let n: u64 = usbdev.g(state, S_FUNDN)
-    if n >= MAX_FUND {
-        return MAX_FUND - 1
-    }
-    let key: u64 = (port & 0xFF) | ((hubport & 0xFF) << 8)
+fn found_slot(state: u64, key: u64, n: u64) -> u64 {
+    var free: u64 = MAX_FUND
     var k: u64 = 0
     while k < n {
         if fg(state, k, F_PORT) == key {
-            fs(state, k, F_USED, 0)
+            return k
+        }
+        if free == MAX_FUND && fg(state, k, F_USED) == 0 {
+            free = k
         }
         k = k + 1
     }
-    regio.zero64(fund_at(state, n), FUND_BYTES)
-    fs(state, n, F_USED, 1)
-    fs(state, n, F_PORT, key)
-    fs(state, n, F_SPEED, speed)
-    usbdev.s(state, S_FUNDN, n + 1)
+    if free < MAX_FUND {
+        return free
+    }
+    if n < MAX_FUND {
+        return n
+    }
+    return MAX_FUND - 1
+}
+
+fn found_new(state: u64, port: u64, hubport: u64, speed: u64) -> u64 {
+    let n: u64 = usbdev.g(state, S_FUNDN)
+    let key: u64 = (port & 0xFF) | ((hubport & 0xFF) << 8)
+    let slot: u64 = found_slot(state, key, n)
+    regio.zero64(fund_at(state, slot), FUND_BYTES)
+    fs(state, slot, F_USED, 1)
+    fs(state, slot, F_PORT, key)
+    fs(state, slot, F_SPEED, speed)
+    if slot >= n {
+        usbdev.s(state, S_FUNDN, slot + 1)
+    }
+    return slot
+}
+
+fn fund_clear(state: u64) {
+    usbdev.s(state, S_FUNDN, 0)
+    var i: u64 = 0
+    while i < MAX_FUND {
+        regio.zero64(fund_at(state, i), FUND_BYTES)
+        i = i + 1
+    }
+}
+
+const FUNDTEST_DRIVER: u64 = 7
+
+const FUNDTEST_ROUNDS: u64 = 12
+
+fn fund_fill(state: u64, count: u64) {
+    var port: u64 = 1
+    while port <= count {
+        let slot: u64 = found_new(state, port, 0, 3)
+        fs(state, slot, F_FLAGS, FUNDTEST_DRIVER << 8)
+        port = port + 1
+    }
+}
+
+fn fundtest_overflow(state: u64) -> bool {
+    fund_clear(state)
+    fund_fill(state, FUNDTEST_ROUNDS)
+    let slot: u64 = found_new(state, 40, 0, 3)
+    return usbdev.g(state, S_FUNDN) == MAX_FUND && slot == MAX_FUND - 1
+        && fg(state, slot, F_FLAGS) == 0
+}
+
+fn fundtest_retry(state: u64) -> bool {
+    fund_clear(state)
+    fund_fill(state, 1)
+    var round: u64 = 0
+    while round < FUNDTEST_ROUNDS {
+        found_new(state, 1, 0, 3)
+        round = round + 1
+    }
+    return usbdev.g(state, S_FUNDN) == 1 && fg(state, 0, F_FLAGS) == 0
+}
+
+fn fundtest_retired(state: u64) -> bool {
+    fund_clear(state)
+    fund_fill(state, MAX_FUND)
+    fund_retire(state, 5)
+    let slot: u64 = found_new(state, 41, 0, 3)
+    return slot == 4 && fund_driver(state, slot) == 0 && fund_live(state, 9) == 1
+}
+
+fn fundtest_keep(state: u64) -> bool {
+    fund_clear(state)
+    fund_fill(state, 3)
+    return fund_driver(state, 2) == FUNDTEST_DRIVER && usbdev.g(state, S_FUNDN) == 3
+}
+
+fn fundtest(state: u64) -> u64 {
+    var n: u64 = 0
+    if fundtest_overflow(state) {
+        n = n + 1
+    }
+    if fundtest_retry(state) {
+        n = n + 1
+    }
+    if fundtest_retired(state) {
+        n = n + 1
+    }
+    if fundtest_keep(state) {
+        n = n + 1
+    }
+    fund_clear(state)
     return n
+}
+
+fn fundtest_max() -> u64 {
+    return 4
 }
 
 fn fund_flag(state: u64, i: u64, bit: u64) {
