@@ -1,6 +1,7 @@
 import struct
 import sys
 import os
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -30,7 +31,8 @@ EV_EXTENDED = 0x2F
 EV_LE_META = 0x3E
 LE_MASK_BIT = 61
 
-INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped'}
+INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow'}
+SLOW_EVENT_DELAY_S = 0.005
 HCI_VERSION = 9
 MANUFACTURER = 0x0002
 EIR_LEN = 240
@@ -67,6 +69,8 @@ class BtModel:
         self.peri = None
         self.intel = None
         self.acl_count = 0
+        self.event_delay = SLOW_EVENT_DELAY_S if mode == 'intelslow' else 0.0
+        self.event_ready_at = 0.0
         if mode in INTEL_MODES:
             from btintel import IntelBoot
             self.intel = IntelBoot(self, fw, INTEL_MODES[mode])
@@ -76,6 +80,7 @@ class BtModel:
 
     def complete(self, op, ret):
         self.events.append(event(EV_COMMAND_COMPLETE, bytes([1]) + struct.pack('<H', op) + ret))
+        self.event_ready_at = time.monotonic() + self.event_delay
 
     def status(self, op, status):
         self.events.append(event(EV_COMMAND_STATUS, bytes([status, 1]) + struct.pack('<H', op)))
@@ -244,7 +249,7 @@ class BtModel:
         return self.peri.ready_packets()
 
     def packets(self, mps):
-        if not self.events:
+        if not self.events or time.monotonic() < self.event_ready_at:
             return []
         ev = self.events.pop(0)
         chunks = [ev[i:i + mps] for i in range(0, len(ev), mps)]

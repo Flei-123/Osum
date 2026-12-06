@@ -25,6 +25,7 @@ LEGACY_HW_REVISION = 0x20
 UNSHIPPED_VARIANT = 0x14
 UNSHIPPED_HW_REVISION = 9
 LEGACY_FW_REVISION = 1
+SLOW_FW_REVISION = 2
 FW_BOOTLOADER = 0x06
 FW_OPERATIONAL = 0x23
 
@@ -60,6 +61,7 @@ class IntelBoot:
         self.hw_revision = UNSHIPPED_HW_REVISION if kind == 'unshipped' else LEGACY_HW_REVISION
         self.fw = open(fw_path, 'rb').read() if fw_path else b''
         self.boot_param = boot_param_of(self.fw)
+        self.fw_revision = SLOW_FW_REVISION if kind == 'slow' else LEGACY_FW_REVISION
         self.operational = False
         self.regions = {SEND_CSS: bytearray(), SEND_PKEY: bytearray(), SEND_SIG: bytearray(), SEND_DATA: bytearray()}
         self.loaded = False
@@ -79,7 +81,7 @@ class IntelBoot:
             return (bytes([0]) + tlv(TLV_CNVI_TOP, TLV_CNVI_VALUE, 4) + tlv(TLV_CNVR_TOP, TLV_CNVR_VALUE, 4)
                     + tlv(TLV_IMAGE_TYPE, image, 1) + tlv(TLV_SECURE_BOOT, 1, 1))
         variant = FW_OPERATIONAL if self.operational else FW_BOOTLOADER
-        return bytes([0, LEGACY_PLATFORM, self.variant, self.hw_revision, variant, LEGACY_FW_REVISION, 0, 0, 0, 0])
+        return bytes([0, LEGACY_PLATFORM, self.variant, self.hw_revision, variant, self.fw_revision, 0, 0, 0, 0])
 
     def command(self, op, params, bulk):
         if op == OP_VERSION:

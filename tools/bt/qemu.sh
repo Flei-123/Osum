@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel inteltlv intelunshipped}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel inteltlv intelunshipped intelslow}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 printf 'echo ==START==\nsleep 2\ncat /proc/bluetooth\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt.sh"
@@ -16,11 +16,13 @@ printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho connect
 printf 'echo ==START==\nsleep 2\necho scan > /dev/btctl\nsleep 4\necho lescan > /dev/btctl\nsleep 3\necho connect DE:AD:BE:EF:00:07 > /dev/btctl\necho connect 00:00:00:00:00:01 > /dev/btctl\necho connect nonsense > /dev/btctl\nsleep 1\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_connbad.sh"
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\ncat /proc/inputdiag\ncat /etc/btbond\necho ==MID==\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\necho forget C0:11:22:33:44:55 > /dev/btctl\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hog.sh"
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 6\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hogrej.sh"
+printf 'echo ==START==\nsleep 1\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 40\ncat /proc/bluetooth\ncat /proc/cpus\necho ==END==\n' > "$T/bt_slow.sh"
 python3 -I tools/bt/mkibtfw.py "$T/ibt.sfi"
+python3 -I tools/bt/mkibtfw.py "$T/ibtbig.sfi" 801412
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ /lib/ /lib/firmware/ /lib/firmware/intel/ \
-    /lib/firmware/intel/ibt-19-0-4.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-0190-0291.sfi="$T/ibt.sfi" \
+    /lib/firmware/intel/ibt-19-0-4.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-0190-0291.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-19-32-2.sfi="$T/ibtbig.sfi" \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
-    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
+    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" /t/bt_slow.sh="$T/bt_slow.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
 for c in $CASES; do
     case "$c" in
     scan)
@@ -200,6 +202,19 @@ for c in $CASES; do
         nochk btm "no hci reset on a bootloader" 'bt: hci reset ok'
         grep -aq 'bt violations=0' "$T/btm.gadget" && ok "btm: model saw no stray command" || bad "btm: model violations"
         panics btm
+        ;;
+    intelslow)
+        GARGS="--bt intelslow --bt-fw $T/ibtbig.sfi" QTIMEOUT=230 QWAIT=220 run bts btintel boot bt_slow.sh
+        chk bts "full-size image named" 'intelfw ibt-19-32-2.sfi'
+        chk bts "shell ran while the download was in flight" 'intelstate [1-8][^0-9]*$'
+        chk bts "firmware loaded" 'bt: intel firmware loaded'
+        chk bts "proc reports ok" 'intel ok'
+        chk bts "proc shows loader done" 'intelstate 9'
+        grep -aq 'btintel: firmware download complete' "$T/bts.gadget" && ok "bts: model received the whole image" || bad "bts: download not completed"
+        nochk bts "no hang watchdog report" 'hang: \|soft lockup'
+        grep -a 'busy=' "$T/bts.klar" | head -4 | sed 's/^/        bts: /'
+        grep -aq 'bt violations=0' "$T/bts.gadget" && ok "bts: model saw no malformed command" || bad "bts: model violations"
+        panics bts
         ;;
     esac
 done
