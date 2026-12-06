@@ -5,6 +5,7 @@
 #include <osum/osum_if.h>
 
 #define LKPI_REAL_EPOCH_SECONDS 1767225600ULL
+#define LKPI_CLOCK_STALL_READS 10000UL
 
 volatile unsigned long jiffies;
 u64 jiffies_64;
@@ -37,6 +38,21 @@ u64 lkpi_time_ns(void)
 	return real > virt ? real : virt;
 }
 
+static void wait_real_ns(u64 ns)
+{
+	u64 start = k_clock_ns();
+	u64 last = start;
+	unsigned long stalled = 0;
+
+	while (last - start < ns && stalled < LKPI_CLOCK_STALL_READS) {
+		u64 now = k_clock_ns();
+
+		stalled = now == last ? stalled + 1 : 0;
+		last = now;
+		__asm__ volatile("pause" ::: "memory");
+	}
+}
+
 void lkpi_time_advance_ns(u64 ns, bool sleeping)
 {
 	u64 virt = virtual_ns();
@@ -65,6 +81,7 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping)
 
 void lkpi_time_sleep_ns(u64 ns)
 {
+	wait_real_ns(ns);
 	lkpi_time_advance_ns(ns, true);
 }
 
@@ -73,14 +90,20 @@ void lkpi_time_tick(void)
 	lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);
 }
 
+static void delay_ns(u64 ns)
+{
+	wait_real_ns(ns);
+	lkpi_time_advance_ns(ns, false);
+}
+
 void udelay(unsigned long usecs)
 {
-	lkpi_time_advance_ns((u64)usecs * NSEC_PER_USEC, false);
+	delay_ns((u64)usecs * NSEC_PER_USEC);
 }
 
 void mdelay(unsigned long msecs)
 {
-	lkpi_time_advance_ns((u64)msecs * NSEC_PER_MSEC, false);
+	delay_ns((u64)msecs * NSEC_PER_MSEC);
 }
 
 void msleep(unsigned int msecs)

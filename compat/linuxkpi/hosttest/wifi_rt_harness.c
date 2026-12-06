@@ -6,6 +6,7 @@
 #include <linux/firmware.h>
 #include <linux/delay.h>
 #include <linux/timekeeping.h>
+#include <linux/completion.h>
 #include <osum/osum_if.h>
 
 #define SYS_WRITE 1
@@ -20,12 +21,17 @@
 #define NESTED_DELAY_MS 20
 #define NESTED_SLEEP_MS 8
 #define LKPI_REAL_EPOCH_SECONDS_MIN 1700000000LL
+#define TEST_CLOCK_STEP_NS 1000ULL
+#define TEST_WALL_MS 5
+#define TEST_WALL_US 300
+#define TEST_WAIT_JIFFIES 2
 
 int __popcountdi2(long long value);
 int __popcountsi2(int value);
 
 static u32 checks, failures, work_runs, timer_runs, devres_released, fw_requests, fw_frees;
 static u64 fake_clock_ns;
+static u64 clock_step_ns;
 static unsigned long nested_jiffies;
 static u8 fw_frame[TEST_FRAME_BYTES] __attribute__((aligned(TEST_FRAME_BYTES)));
 static const u8 fw_payload[TEST_FW_BYTES] = { 0xde, 0xad, 0xbe, 0xef };
@@ -77,6 +83,7 @@ static void check(bool ok, const char *what)
 
 u64 k_clock_ns(void)
 {
+	fake_clock_ns += clock_step_ns;
 	return fake_clock_ns;
 }
 
@@ -396,6 +403,32 @@ static void bit_paths(void)
 	check(__popcountdi2(0) == 0 && __popcountdi2(-1) == 64 && __popcountsi2(0xf0f0) == 8, "popcount helpers");
 }
 
+static void wall_clock_paths(void)
+{
+	struct completion done;
+	u64 before;
+
+	clock_step_ns = TEST_CLOCK_STEP_NS;
+	before = fake_clock_ns;
+	mdelay(TEST_WALL_MS);
+	check(fake_clock_ns - before >= TEST_WALL_MS * TEST_NS_PER_MS, "mdelay waits for wall-clock time");
+	before = fake_clock_ns;
+	udelay(TEST_WALL_US);
+	check(fake_clock_ns - before >= TEST_WALL_US * NSEC_PER_USEC, "udelay waits for wall-clock time");
+	before = fake_clock_ns;
+	msleep(TEST_WALL_MS);
+	check(fake_clock_ns - before >= TEST_WALL_MS * TEST_NS_PER_MS, "msleep waits for wall-clock time");
+	init_completion(&done);
+	before = fake_clock_ns;
+	check(!wait_for_completion_timeout(&done, TEST_WAIT_JIFFIES), "an unfinished completion times out");
+	check(fake_clock_ns - before >= TEST_WAIT_JIFFIES * LKPI_NS_PER_JIFFY,
+	      "a wait timeout lasts its wall-clock time like the ucode ALIVE wait");
+	clock_step_ns = 0;
+	before = fake_clock_ns;
+	mdelay(TEST_WALL_MS);
+	check(fake_clock_ns == before, "a stopped kernel clock ends the wait instead of hanging");
+}
+
 int main_entry(void)
 {
 	dma_paths();
@@ -406,6 +439,7 @@ int main_entry(void)
 	skb_paths();
 	bit_paths();
 	time_paths();
+	wall_clock_paths();
 	sg_paths();
 	devres_paths();
 	firmware_paths();
