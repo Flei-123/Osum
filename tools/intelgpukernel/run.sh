@@ -79,10 +79,11 @@ if [ -f "$TMPD/new.mb" ] && [ -f "$TMPD/base.mb" ]; then
     boot "$TMPD/new.mb" backflip "intelgpuflip intelgpuback"
     boot "$TMPD/new.mb" blit "intelgpublit"
     boot "$TMPD/new.mb" blitall "intelgpu intelgpuflip intelgpublit"
-    boot "$TMPD/new.mb" near "intelgpux intelgpuedidx intelgpuflipx intelgpumodex intelgpubackx intelgpublitx"
+    boot "$TMPD/new.mb" off "intelgpuoff intelgpu intelgpuedid intelgpuflip intelgpuback"
+    boot "$TMPD/new.mb" near "intelgpuoffx intelgpux intelgpuedidx intelgpuflipx intelgpumodex intelgpubackx intelgpublitx"
     boot "$TMPD/base.mb" oldgpu "intelgpu intelgpuedid"
 
-    for n in plain gpu edid both flip mode p2both back backflip blit blitall near oldgpu; do
+    for n in plain gpu edid both flip mode p2both back backflip blit blitall off near oldgpu; do
         has "$n" "$DONE_LINE" && ok "$n: boot completes" || bad "$n: boot did not complete"
         has "$n" 'EXCEPTION\|kernel halted\|panic:' && bad "$n: fault line" || ok "$n: no fault line"
     done
@@ -93,6 +94,7 @@ if [ -f "$TMPD/new.mb" ] && [ -f "$TMPD/base.mb" ]; then
         has "$n" '^intelgpu: edid' && bad "$n: edid line without hardware" || ok "$n: no edid line without hardware"
         has "$n" '^intelgpuflip:\|^intelgpumode:\|^intelgpuback:\|^intelgpublit:' && bad "$n: phase 2 line without hardware" || ok "$n: no phase 2 line without hardware"
     done
+    [ "$(count off "$ANY_LINE")" = 0 ] && ok "intelgpuoff: the driver stays silent even with every other word" || bad "intelgpuoff: intelgpu line printed"
     [ "$(count near "$ANY_LINE")" = 0 ] && ok "near words are not words (whole-word match)" || bad "near words enabled the driver"
     [ "$(count oldgpu "$ANY_LINE")" = 0 ] && ok "counter-proof: kernel without the driver prints no intelgpu line" || bad "counter-proof: old kernel printed an intelgpu line"
 fi

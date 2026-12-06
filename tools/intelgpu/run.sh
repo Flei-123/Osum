@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -102,6 +102,7 @@ run_oracle display tools/intelgpu/display.fi 140
 run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
 run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
+run_oracle gen12 tools/intelgpu/gen12.fi 55
 
 ORACLE=tools/intelgpu/oracle.fi
 
@@ -181,7 +182,7 @@ mutate flip_align   flip   's/(surf \& PAGE_OFFSET_MASK) == 0/true/'
 mutate flip_wide    flip   's/ \&\& surf <= bits.PLANE_SURF_MASK//'
 mutate flip_nowait  flip   's/while n < LIVE_POLLS {/while n < 0 {/'
 mutate flip_always  flip   's/    return F_TIMEOUT$/    return F_OK/'
-mutate flip_nofall  flip   's/    wr(regs.PLANE_SURF_1_A, fallback)//'
+mutate flip_nofall  flip   's/    wr(dispmap.plane_surf(), fallback)//'
 mutate flip_rb_ok   flip   's/    return F_ROLLED_BACK/    return F_TIMEOUT/'
 mutate flip_reg     regs   's/PLANE_SURFLIVE_1_A: u64 = 0x701ac/PLANE_SURFLIVE_1_A: u64 = 0x701a8/'
 
@@ -218,7 +219,7 @@ mutate ms_pack       modeset 's/((low - 1) \& LOW16)/(low \& LOW16)/'
 mutate ms_shift      modeset 's/HIGH_SHIFT: u64 = 16/HIGH_SHIFT: u64 = 15/'
 mutate ms_nosave     modeset 's/    (\*s).valid = true//'
 mutate ms_vsync      modeset 's/rd(base + regs.T_VSYNC)$/rd(base + regs.T_VBLANK)/'
-mutate ms_planeck    modeset 's/ \&\& (rd(regs.PLANE_CTL_1_A) \& bits.ENABLE) != 0//'
+mutate ms_planeck    modeset 's/ \&\& (rd(dispmap.plane_ctl()) \& bits.ENABLE) != 0//'
 mutate bb_noarm      backbuf 's/    (\*b).mode = B_DOUBLE$/    (*b).mode = B_OFF/'
 mutate bb_drawshown  backbuf 's/return dbuf.hidden(d) == (\*d).back_off/return dbuf.shown(d) == (*d).back_off/'
 mutate bb_noreset    backbuf 's/^        (\*b).misses = 0$//'
@@ -474,6 +475,22 @@ mutate bprobe_pick_pref blitprobe 's/    if mask_a == full {/    if mask_a == fu
 mutate bprobe_variants blitprobe 's/VARIANTS: u64 = 4/VARIANTS: u64 = 3/'
 mutate bprobe_tile_w blitprobe 's/TILE_WIDTH: u64 = 96/TILE_WIDTH: u64 = 95/'
 mutate bprobe_rows blitprobe 's/MARK_ROWS: u64 = 48/MARK_ROWS: u64 = 47/'
+ORACLE=tools/intelgpu/oracle.fi
+
+ORACLE=tools/intelgpu/gen12.fi
+mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'
+mutate g12_icl_id      idsgen12     's/d == 0x8a52 ||/d == 0x8a55 ||/'
+mutate g12_adl_id      idsgen12     's/d == 0x46a6 ||/d == 0x46a7 ||/'
+mutate g12_trans_stride dispmap     's/PIPE_STRIDE: u64 = 0x1000/PIPE_STRIDE: u64 = 0x2000/'
+mutate g12_edp_base    dispmap      's/return regs.TRANS_EDP/return regs.TRANS_A/'
+mutate g12_plane_surf  dispmap      's/return regs.PLANE_SURF_1_A + g_pipe/return regs.PLANE_SURF_1_A + 0 * g_pipe/'
+mutate g12_pipe_scan   dispmap      's/while p < PIPE_COUNT {/while p < 1 {/'
+mutate g12_plane_gate  dispmap      's/ \&\& (rd(regs.PLANE_CTL_1_A + off) \& bits.ENABLE) != 0//'
+mutate g12_tiling      scanout      's/\& bits.PLANE_TILING_MASK) != 0/\& 0) != 0/'
+mutate g12_rotate      scanout      's/ROTATE_MASK | //'
+mutate g12_format      scanout      's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 4/'
+mutate g12_proven      nativepolicy 's/PROVEN_COUNT: u64 = 0/PROVEN_COUNT: u64 = 1/'
+mutate g12_engines     nativepolicy 's/return ids.uses_gen9_engines(gen)/return true/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}
