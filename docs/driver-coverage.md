@@ -39,7 +39,7 @@ Real-device facts read on 06.12.2026 (`/bin/cat /proc/drivers`, `/proc/gpu`, `/p
 | HD Audio | `kernel/drv/snd/hda` + `hdmi.fi` | done | `audio` | HP, Surface (seen) | HDMI audio only via hdmi.scan; no jack detection UI proof |
 | AC97 | `kernel/drv/snd/ac97` | done | `audio` | n/a | |
 | Mic / capture | `mic.fi`, `captest.fi` | partial | `audio` | unverified | |
-| Intel GPU native | `kernel/drv/gpu/intel`, `lib/gpu/intel` | partial, opt-in boot words (`intelgpu`, `intelgpuflip`...) | `intelgpu` host 1392/0 | HP: off (GPU `fb`), Surface: not bindable | ids Gen9 only (SKL 0x19xx, KBL 0x59xx, 0x87c0); no Gen11/12 (Ice Lake 8a52, Tiger Lake 9a49/9a40/9a78, Alder 46a6, Raptor a7a0), no default-on, no hardware cursor in `/proc/gpu` (`hw_cursor 0`), vblank counter only, no vsync IRQ |
+| Intel GPU native | `kernel/drv/gpu/intel`, `lib/gpu/intel` | partial: Gen9 + Gen11/12 display flip (host+QEMU only), opt-in `intelgpu`/`intelgpuback`, `intelgpuoff` forces fb, default policy list empty until real proof | `intelgpu` host, `intelgpukernel` | HP: off (GPU `fb`), Surface: off, new code not yet run on either | default-on per id after a real run (`nativepolicy.fi`); no hardware cursor in `/proc/gpu` (`hw_cursor 0`), vblank counter only, no vsync IRQ, no Gen12 engines/AUX |
 | virtio-gpu / VMSVGA / bochs | `kernel/drv/gpu/vgpu`, `vmsvga`, `gfx/vmode.fi` | done | `vgpu*`, `display` | n/a (VM) | |
 | UEFI GOP framebuffer | `fb` | done | all | HP, Surface | the only real-HW display path today |
 | AMD GPU | none | missing | none | n/a | amdgpu via linuxkpi (large); r1255 |
