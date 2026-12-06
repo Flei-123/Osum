@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.snd.usb.uastate
+import lib.kstate
+import uac.uac
+import libc.regio
+
+export { has_volume, select_alt, select_alt_off, set_rate_ep, set_mute, set_volume, read_range, apply_all }
+
+const REQ_SET_INTERFACE: u64 = 0x0B
+const REQT_IF_OUT: u64 = 0x01
+const REQT_IF_IN: u64 = 0x81
+const FU_CHANNEL_MASTER: u64 = 0
+const FU_CHANNEL_LEFT: u64 = 1
+const FU_CHANNEL_RIGHT: u64 = 2
+const FU_VOLUME_MASTER: u64 = 2
+const FU_VOLUME_CHANNELS: u64 = 4
+const MUTE_ON: u64 = 1
+const SCRATCH_OFF: u64 = 26624
+
+fn scratch(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_BUF) + SCRATCH_OFF
+}
+
+fn note_err(state: u64, rc: i64) -> bool {
+    if rc < 0 {
+        uastate.s(state, uastate.S_CTLERR, uastate.g(state, uastate.S_CTLERR) + 1)
+        return false
+    }
+    return true
+}
+
+fn select_alt(state: u64) -> bool {
+    let rc: i64 = xhci.control(state, uastate.g(state, uastate.S_SLOT), REQT_IF_OUT, REQ_SET_INTERFACE,
+        uastate.g(state, uastate.S_ALT), uastate.g(state, uastate.S_IFACE), 0, 0, false)
+    return note_err(state, rc)
+}
+
+fn select_alt_off(state: u64) -> bool {
+    let rc: i64 = xhci.control(state, uastate.g(state, uastate.S_SLOT), REQT_IF_OUT, REQ_SET_INTERFACE,
+        0, uastate.g(state, uastate.S_IFACE), 0, 0, false)
+    return note_err(state, rc)
+}
+
+fn set_rate_ep(state: u64, hz: u64) -> bool {
+    let p: u64 = scratch(state)
+    regio.zero(p, 8)
+    uac.put_rate(p, hz)
+    let ep: u64 = (uastate.g(state, uastate.S_DCI) / 2)
+    let rc: i64 = xhci.control(state, uastate.g(state, uastate.S_SLOT), uac.REQT_EP_SET, uac.SET_CUR,
+        uac.SAM_FREQ_CONTROL << 8, ep, 3, p, false)
+    return note_err(state, rc)
+}
+
+fn fu_index(state: u64) -> u64 {
+    return (uastate.g(state, uastate.S_FUNIT) << 8) | uastate.g(state, uastate.S_CTLIF)
+}
+
+fn set_mute(state: u64, on: bool) -> bool {
+    if uastate.g(state, uastate.S_FUNIT) == 0 || (uastate.g(state, uastate.S_FUCTL) & 1) == 0 {
+        return false
+    }
+    let p: u64 = scratch(state)
+    regio.zero(p, 8)
+    var v: u64 = 0
+    if on {
+        v = MUTE_ON
+    }
+    regio.write8(p, v)
+    let rc: i64 = xhci.control(state, uastate.g(state, uastate.S_SLOT), uac.REQT_IF_SET, uac.SET_CUR,
+        (uac.CS_MUTE << 8) | FU_CHANNEL_MASTER, fu_index(state), 1, p, false)
+    return note_err(state, rc)
+}
+
+fn volume_channel(state: u64, which: u64) -> u64 {
+    if (uastate.g(state, uastate.S_FUCTL) & FU_VOLUME_MASTER) != 0 {
+        return FU_CHANNEL_MASTER
+    }
+    return which
+}
+
+fn put_volume(state: u64, channel: u64, pct: u64) -> bool {
+    let p: u64 = scratch(state)
+    regio.zero(p, 8)
+    let v: u64 = uac.vol_from_pct(uastate.g(state, uastate.S_VMIN), uastate.g(state, uastate.S_VMAX), pct)
+    regio.write8(p, v & 0xFF)
+    regio.write8(p + 1, (v >> 8) & 0xFF)
+    let rc: i64 = xhci.control(state, uastate.g(state, uastate.S_SLOT), uac.REQT_IF_SET, uac.SET_CUR,
+        (uac.CS_VOLUME << 8) | channel, fu_index(state), 2, p, false)
+    return note_err(state, rc)
+}
+
+fn set_volume(state: u64, pct: u64) -> bool {
+    let ctl: u64 = uastate.g(state, uastate.S_FUCTL)
+    if uastate.g(state, uastate.S_FUNIT) == 0 || (ctl & (FU_VOLUME_MASTER | FU_VOLUME_CHANNELS)) == 0 {
+        return false
+    }
+    if (ctl & FU_VOLUME_MASTER) != 0 {
+        return put_volume(state, FU_CHANNEL_MASTER, pct)
+    }
+    let left: bool = put_volume(state, FU_CHANNEL_LEFT, pct)
+    let right: bool = put_volume(state, FU_CHANNEL_RIGHT, pct)
+    return left && right
+}
+
+fn has_volume(state: u64) -> bool {
+    return uastate.g(state, uastate.S_FUNIT) != 0
+        && (uastate.g(state, uastate.S_FUCTL) & (FU_VOLUME_MASTER | FU_VOLUME_CHANNELS)) != 0
+}
+
+fn read_s16(state: u64, req: u64) -> u64 {
+    let p: u64 = scratch(state)
+    regio.zero(p, 8)
+    let rc: i64 = xhci.control(state, uastate.g(state, uastate.S_SLOT), REQT_IF_IN, req,
+        (uac.CS_VOLUME << 8) | volume_channel(state, FU_CHANNEL_LEFT), fu_index(state), 2, p, true)
+    if !note_err(state, rc) {
+        return 0
+    }
+    return regio.read8(p) | (regio.read8(p + 1) << 8)
+}
+
+fn read_range(state: u64) {
+    if !has_volume(state) {
+        return
+    }
+    uastate.s(state, uastate.S_VMIN, read_s16(state, uac.REQ_GET_MIN))
+    uastate.s(state, uastate.S_VMAX, read_s16(state, uac.REQ_GET_MAX))
+}
+
+fn apply_all(state: u64) {
+    read_range(state)
+    set_volume(state, uastate.g(state, uastate.S_VOL))
+    set_mute(state, uastate.g(state, uastate.S_MUTE) != 0)
+}

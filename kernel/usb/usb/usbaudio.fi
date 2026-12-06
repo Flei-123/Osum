@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.snd.audroute
+import drv.snd.usb.uaaudio
+import drv.snd.usb.uactl
+import drv.snd.usb.uastate
+import serial
+import uac.uac
+import usb.usb.usbbase
+import usb.usb.usbdev
+
+export { data, start, unplug_slot }
+
+const FULL_SPEED_INTERVAL: u64 = 1
+const VOLUME_FULL: u64 = 100
+const EP_NUM_MASK: u64 = 0xF
+const FU_MUTE: u64 = 1
+const FU_VOLUME: u64 = 2
+const FU_CH_VOLUME: u64 = 4
+
+fn pick(rec: u64) -> u64 {
+    let ix: u64 = uac.pick_alt(rec, uastate.RATE_DEFAULT, uastate.CHANNELS, uastate.BITS)
+    if ix != uac.NO_ALT {
+        return ix
+    }
+    return uac.pick_alt(rec, uastate.RATE_FALLBACK, uastate.CHANNELS, uastate.BITS)
+}
+
+fn rate_of(rec: u64, ix: u64) -> u64 {
+    if uac.alt_has_rate(rec, ix, uastate.RATE_DEFAULT) {
+        return uastate.RATE_DEFAULT
+    }
+    return uastate.RATE_FALLBACK
+}
+
+fn remember_controls(state: u64, rec: u64) {
+    var mask: u64 = 0
+    if uac.r_fu_has_mute(rec) {
+        mask = mask | FU_MUTE
+    }
+    if uac.r_fu_has_volume(rec) {
+        mask = mask | FU_VOLUME
+    }
+    if uac.r_fu_has_ch_volume(rec) {
+        mask = mask | FU_CH_VOLUME
+    }
+    uastate.s(state, uastate.S_CTLIF, uac.r_ctl_if(rec))
+    uastate.s(state, uastate.S_FUNIT, uac.r_fu_id(rec))
+    uastate.s(state, uastate.S_FUCTL, mask)
+}
+
+fn data(state: u64, d: u64, buf: u64, total: u64) {
+    usbdev.s(state, usbdev.S_ISOA, 0)
+    if uaaudio.attached(state) || !uaaudio.prepare(state) {
+        return
+    }
+    let rec: u64 = uaaudio.record(state)
+    if !uac.parse_config(buf, total, rec) {
+        return
+    }
+    let ix: u64 = pick(rec)
+    if ix == uac.NO_ALT {
+        return
+    }
+    let dci: u64 = (uac.alt_ep(rec, ix) & EP_NUM_MASK) * 2
+    usbdev.s(state, usbdev.S_ISOA, dci | (uac.alt_if(rec, ix) << 8) | (uac.alt_num(rec, ix) << 16)
+        | (FULL_SPEED_INTERVAL << 24) | (uac.alt_mps(rec, ix) << 32))
+    uastate.s(state, uastate.S_ALTIX, ix)
+    uastate.s(state, uastate.S_RATE, rate_of(rec, ix))
+    remember_controls(state, rec)
+}
+
+fn say_failed(why: u64) {
+    var s_f: [u8; 20] = "usb: audio failed: \0"
+    var s_noalt: [u8; 29] = "no stereo 16 bit alt setting\0"
+    var s_sif: [u8; 14] = "set interface\0"
+    serial.puts((&s_f[0]) as u64)
+    if why == uastate.W_NOALT {
+        serial.puts((&s_noalt[0]) as u64)
+    } else {
+        serial.puts((&s_sif[0]) as u64)
+    }
+    serial.nl()
+}
+
+fn say_ready(state: u64) {
+    var s_h: [u8; 16] = "usb: audio alt=\0"
+    var s_m: [u8; 6] = " mps=\0"
+    var s_r: [u8; 7] = " rate=\0"
+    var s_c: [u8; 6] = " ctl=\0"
+    var s_e: [u8; 9] = " ctlerr=\0"
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(uastate.g(state, uastate.S_ALT))
+    serial.puts((&s_m[0]) as u64)
+    serial.dec(uastate.g(state, uastate.S_MPS))
+    serial.puts((&s_r[0]) as u64)
+    serial.dec(uastate.g(state, uastate.S_RATE))
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(uastate.g(state, uastate.S_FUCTL))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(uastate.g(state, uastate.S_CTLERR))
+    serial.nl()
+}
+
+fn start(state: u64, d: u64) {
+    let a: u64 = usbdev.g(state, usbdev.S_ISOA)
+    if a == 0 {
+        say_failed(uastate.W_NOALT)
+        return
+    }
+    let slot: u64 = usbdev.dg(state, d, usbbase.D_SLOT)
+    let hz: u64 = uastate.g(state, uastate.S_RATE)
+    let ix: u64 = uastate.g(state, uastate.S_ALTIX)
+    if !uaaudio.attach(state, slot, a & 0xFF, (a >> 8) & 0xFF, (a >> 16) & 0xFF, ix, (a >> 32) & 0xFFFF, hz) {
+        say_failed(uastate.W_NORING)
+        return
+    }
+    if !uactl.select_alt(state) {
+        uaaudio.detach(state)
+        say_failed(uastate.W_CTL)
+        return
+    }
+    if uac.alt_nrates(uaaudio.record(state), ix) != 1 {
+        uactl.set_rate_ep(state, hz)
+    }
+    uastate.s(state, uastate.S_VOL, VOLUME_FULL)
+    uastate.s(state, uastate.S_MUTE, 0)
+    uactl.apply_all(state)
+    say_ready(state)
+    audroute.usb_up(state)
+}
+
+fn unplug_slot(state: u64, slot: u64) {
+    var s_g: [u8; 20] = "usb: audio detached\0"
+    if !uaaudio.unplug_slot(state, slot) {
+        return
+    }
+    audroute.usb_down(state)
+    serial.puts((&s_g[0]) as u64)
+    serial.nl()
+}

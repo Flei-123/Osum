@@ -26,7 +26,7 @@ if [ -x "$T/oracle" ]; then
     sed -n 's/^FAIL /  FAIL  oracle: /p' "$T/out.txt"
     [ "$rc" = 0 ] && ok "oracle exits 0" || bad "oracle exit code $rc"
     [ "$nbad" = 0 ] && ok "oracle: no FAIL line" || bad "oracle: $nbad FAIL lines"
-    [ "$nok" -ge 18 ] && ok "oracle: $nok promises OK (>= 18)" || bad "oracle: only $nok OK (< 18)"
+    [ "$nok" -ge 19 ] && ok "oracle: $nok promises OK (>= 19)" || bad "oracle: only $nok OK (< 19)"
     pass=$((pass+nok))
 fi
 
@@ -65,6 +65,8 @@ mutate range_hi    's/hz <= cg(r, alt_at(i) + A_HI)/true/'
 mutate pkt_frames  's/hz \* (n + 1)/hz * n/'
 mutate vol_clamp   's/if p > 100 {/if false {/'
 mutate vol_bias    's/(min_s16 ^ BIAS_S16)/min_s16/'
+mutate fu_ctrl    's/cs(r, R_FU_CTRL, octets.ld8(cfg, at + 6))/cs(r, R_FU_CTRL, 0)/'
+mutate fu_chan    's/chan = chan | octets.ld8/chan = chan \& octets.ld8/'
 mutate alt_cap     's/if n >= MAX_ALT {/if n >= 1000 {/'
 
 echo "uac: $pass promises, $fail errors"

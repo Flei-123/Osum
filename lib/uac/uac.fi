@@ -5,7 +5,8 @@ export {
     R_SIZE, MAX_ALT, MAX_RATES, NO_ALT, FORMAT_PCM,
     REQT_EP_SET, REQT_IF_SET, SET_CUR, SAM_FREQ_CONTROL, CS_MUTE, CS_VOLUME,
     r_init, parse_config,
-    r_ctl_if, r_as_if, r_nalt,
+    r_ctl_if, r_as_if, r_nalt, r_fu_id, r_fu_has_mute, r_fu_has_volume, r_fu_has_ch_volume,
+    REQ_GET_MIN, REQ_GET_MAX,
     alt_if, alt_num, alt_ep, alt_mps, alt_channels, alt_subframe, alt_bits, alt_nrates, alt_rate,
     alt_has_rate, pick_alt, pkt_frames, put_rate, vol_from_pct
 }
@@ -16,6 +17,8 @@ const NO_ALT: u64 = 0xFF
 const FORMAT_PCM: u64 = 1
 
 const SET_CUR: u64 = 0x01
+const REQ_GET_MIN: u64 = 0x82
+const REQ_GET_MAX: u64 = 0x83
 const REQT_EP_SET: u64 = 0x22
 const REQT_IF_SET: u64 = 0x21
 const SAM_FREQ_CONTROL: u64 = 0x01
@@ -28,6 +31,9 @@ const SUB_STREAMING: u64 = 2
 const DESC_INTERFACE: u64 = 4
 const DESC_ENDPOINT: u64 = 5
 const DESC_CS_INTERFACE: u64 = 0x24
+const AC_FEATURE_UNIT: u64 = 6
+const FU_MUTE_BIT: u64 = 1
+const FU_VOLUME_BIT: u64 = 2
 const AS_GENERAL: u64 = 1
 const AS_FORMAT_TYPE: u64 = 2
 const FORMAT_TYPE_I: u64 = 1
@@ -43,6 +49,9 @@ const R_CTL_IF: u64 = 0x00
 const R_AS_IF: u64 = 0x08
 const R_NALT: u64 = 0x10
 const R_HAVE_AS: u64 = 0x18
+const R_FU_ID: u64 = 0x20
+const R_FU_CTRL: u64 = 0x28
+const R_FU_CHCTL: u64 = 0x30
 const ALT_OFF: u64 = 0x40
 const ALT_REC: u64 = 0xA0
 const A_IF: u64 = 0x00
@@ -85,6 +94,10 @@ fn r_init(r: u64) {
 fn r_ctl_if(r: u64) -> u64 { return cg(r, R_CTL_IF) }
 fn r_as_if(r: u64) -> u64 { return cg(r, R_AS_IF) }
 fn r_nalt(r: u64) -> u64 { return cg(r, R_NALT) }
+fn r_fu_id(r: u64) -> u64 { return cg(r, R_FU_ID) }
+fn r_fu_has_mute(r: u64) -> bool { return (cg(r, R_FU_CTRL) & FU_MUTE_BIT) != 0 }
+fn r_fu_has_volume(r: u64) -> bool { return (cg(r, R_FU_CTRL) & FU_VOLUME_BIT) != 0 }
+fn r_fu_has_ch_volume(r: u64) -> bool { return (cg(r, R_FU_CHCTL) & FU_VOLUME_BIT) != 0 }
 
 fn alt_at(i: u64) -> u64 { return ALT_OFF + i * ALT_REC }
 fn alt_if(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_IF) }
@@ -154,6 +167,25 @@ fn open_alt(r: u64, ifnum: u64, altnum: u64) -> u64 {
     return o
 }
 
+fn parse_feature_unit(cfg: u64, at: u64, len: u64, r: u64) {
+    if len < 7 || cg(r, R_FU_ID) != 0 {
+        return
+    }
+    let csize: u64 = octets.ld8(cfg, at + 5)
+    if csize == 0 || at + 6 + csize > at + len {
+        return
+    }
+    cs(r, R_FU_ID, octets.ld8(cfg, at + 3))
+    cs(r, R_FU_CTRL, octets.ld8(cfg, at + 6))
+    var k: u64 = 1
+    var chan: u64 = 0
+    while at + 6 + (k + 1) * csize <= at + len - 1 {
+        chan = chan | octets.ld8(cfg, at + 6 + k * csize)
+        k = k + 1
+    }
+    cs(r, R_FU_CHCTL, chan)
+}
+
 fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
     r_init(r)
     var at: u64 = 0
@@ -184,6 +216,8 @@ fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
                         in_as = cur != 0
                     }
                 }
+            } else if kind == DESC_CS_INTERFACE && len >= 5 && !in_as && octets.ld8(cfg, at + 2) == AC_FEATURE_UNIT {
+                parse_feature_unit(cfg, at, len, r)
             } else if kind == DESC_CS_INTERFACE && len >= 5 && in_as {
                 let sub: u64 = octets.ld8(cfg, at + 2)
                 if sub == AS_GENERAL && len >= 7 {
