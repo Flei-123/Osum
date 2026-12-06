@@ -8,8 +8,7 @@ formats, frames, isoc alternate settings incl. high-bandwidth multiplier, bulk s
 frame assembler (FID, EOF, ERR, overflow), `jpeg_ok`, `yuy2_to_xrgb`.
 
 NOT done (honest): no driver. Missing steps, in order:
-1. `kernel/drv/usb/xhci.fi`: isochronous transfers (ISOCH TRBs, TD per frame, interval, Evaluate/Configure
-   with the chosen alt setting). Bulk streaming works with `xhci.bulk`/`int_queue` today.
+1. `kernel/drv/usb/xhci.fi`: isochronous transfers exist since r813 (docs/XHCIISO.md, OUT proven in QEMU, IN untested). Bulk streaming works with `xhci.bulk`/`int_queue` today.
 2. `kernel/usb/usb.fi`: bind class 0x0E (VC=1, VS=2); `parse_config` -> SET_INTERFACE(alt) ->
    SET_CUR/GET_CUR PROBE -> SET_CUR COMMIT -> read endpoint -> `asm_feed` per packet.
 3. Test device: QEMU 7.2 has no `usb-camera` (added in QEMU 10: `-device usb-camera` + `-cameradev builtin`).

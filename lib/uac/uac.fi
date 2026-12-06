@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+
+export {
+    R_SIZE, MAX_ALT, MAX_RATES, NO_ALT, FORMAT_PCM,
+    REQT_EP_SET, REQT_IF_SET, SET_CUR, SAM_FREQ_CONTROL, CS_MUTE, CS_VOLUME,
+    r_init, parse_config,
+    r_ctl_if, r_as_if, r_nalt,
+    alt_if, alt_num, alt_ep, alt_mps, alt_channels, alt_subframe, alt_bits, alt_nrates, alt_rate,
+    alt_has_rate, pick_alt, pkt_frames, put_rate, vol_from_pct
+}
+
+const MAX_ALT: u64 = 6
+const MAX_RATES: u64 = 8
+const NO_ALT: u64 = 0xFF
+const FORMAT_PCM: u64 = 1
+
+const SET_CUR: u64 = 0x01
+const REQT_EP_SET: u64 = 0x22
+const REQT_IF_SET: u64 = 0x21
+const SAM_FREQ_CONTROL: u64 = 0x01
+const CS_MUTE: u64 = 0x01
+const CS_VOLUME: u64 = 0x02
+
+const CLASS_AUDIO: u64 = 1
+const SUB_CONTROL: u64 = 1
+const SUB_STREAMING: u64 = 2
+const DESC_INTERFACE: u64 = 4
+const DESC_ENDPOINT: u64 = 5
+const DESC_CS_INTERFACE: u64 = 0x24
+const AS_GENERAL: u64 = 1
+const AS_FORMAT_TYPE: u64 = 2
+const FORMAT_TYPE_I: u64 = 1
+const EP_ATTR_TYPE_MASK: u64 = 3
+const EP_ATTR_ISOC: u64 = 1
+const EP_DIR_IN: u64 = 0x80
+const RATE_CONTINUOUS: u64 = 0
+const FRAMES_PER_SECOND: u64 = 1000
+const BIAS_S16: u64 = 0x8000
+const MASK_U16: u64 = 0xFFFF
+
+const R_CTL_IF: u64 = 0x00
+const R_AS_IF: u64 = 0x08
+const R_NALT: u64 = 0x10
+const R_HAVE_AS: u64 = 0x18
+const ALT_OFF: u64 = 0x40
+const ALT_REC: u64 = 0xA0
+const A_IF: u64 = 0x00
+const A_NUM: u64 = 0x08
+const A_EP: u64 = 0x10
+const A_MPS: u64 = 0x18
+const A_CH: u64 = 0x20
+const A_SUB: u64 = 0x28
+const A_BITS: u64 = 0x30
+const A_NRATES: u64 = 0x38
+const A_LO: u64 = 0x40
+const A_HI: u64 = 0x48
+const A_RATES: u64 = 0x50
+const A_TAG: u64 = 0x90
+const A_GOOD: u64 = 0x98
+const R_SIZE: u64 = 0x40 + 0xA0 * 6
+
+fn cg(r: u64, off: u64) -> u64 {
+    let q: *mut u64 = (r + off) as *mut u64
+    return *q
+}
+
+fn cs(r: u64, off: u64, v: u64) {
+    let q: *mut u64 = (r + off) as *mut u64
+    *q = v
+}
+
+fn le16(p: u64, i: u64) -> u64 {
+    return octets.ld8(p, i) | (octets.ld8(p, i + 1) << 8)
+}
+
+fn le24(p: u64, i: u64) -> u64 {
+    return octets.ld8(p, i) | (octets.ld8(p, i + 1) << 8) | (octets.ld8(p, i + 2) << 16)
+}
+
+fn r_init(r: u64) {
+    octets.zero(r, R_SIZE)
+}
+
+fn r_ctl_if(r: u64) -> u64 { return cg(r, R_CTL_IF) }
+fn r_as_if(r: u64) -> u64 { return cg(r, R_AS_IF) }
+fn r_nalt(r: u64) -> u64 { return cg(r, R_NALT) }
+
+fn alt_at(i: u64) -> u64 { return ALT_OFF + i * ALT_REC }
+fn alt_if(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_IF) }
+fn alt_num(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_NUM) }
+fn alt_ep(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_EP) }
+fn alt_mps(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_MPS) }
+fn alt_channels(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_CH) }
+fn alt_subframe(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_SUB) }
+fn alt_bits(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_BITS) }
+fn alt_nrates(r: u64, i: u64) -> u64 { return cg(r, alt_at(i) + A_NRATES) }
+fn alt_rate(r: u64, i: u64, k: u64) -> u64 { return cg(r, alt_at(i) + A_RATES + k * 8) }
+
+fn parse_format(cfg: u64, at: u64, len: u64, r: u64, o: u64) {
+    if len < 8 || octets.ld8(cfg, at + 3) != FORMAT_TYPE_I {
+        return
+    }
+    cs(r, o + A_CH, octets.ld8(cfg, at + 4))
+    cs(r, o + A_SUB, octets.ld8(cfg, at + 5))
+    cs(r, o + A_BITS, octets.ld8(cfg, at + 6))
+    let kinds: u64 = octets.ld8(cfg, at + 7)
+    if kinds == RATE_CONTINUOUS {
+        if len >= 14 {
+            cs(r, o + A_LO, le24(cfg, at + 8))
+            cs(r, o + A_HI, le24(cfg, at + 11))
+            cs(r, o + A_NRATES, 0)
+            cs(r, o + A_GOOD, cg(r, o + A_GOOD) | 1)
+        }
+        return
+    }
+    var k: u64 = 0
+    while k < kinds && k < MAX_RATES && at + 8 + k * 3 + 3 <= at + len {
+        cs(r, o + A_RATES + k * 8, le24(cfg, at + 8 + k * 3))
+        k = k + 1
+    }
+    cs(r, o + A_NRATES, k)
+    if k > 0 {
+        cs(r, o + A_GOOD, cg(r, o + A_GOOD) | 1)
+    }
+}
+
+fn parse_endpoint(cfg: u64, at: u64, len: u64, r: u64, o: u64) {
+    if len < 7 {
+        return
+    }
+    let addr: u64 = octets.ld8(cfg, at + 2)
+    let attrs: u64 = octets.ld8(cfg, at + 3)
+    if (addr & EP_DIR_IN) != 0 || (attrs & EP_ATTR_TYPE_MASK) != EP_ATTR_ISOC {
+        return
+    }
+    if cg(r, o + A_EP) != 0 {
+        return
+    }
+    cs(r, o + A_EP, addr)
+    cs(r, o + A_MPS, le16(cfg, at + 4) & 0x7FF)
+    cs(r, o + A_GOOD, cg(r, o + A_GOOD) | 2)
+}
+
+fn open_alt(r: u64, ifnum: u64, altnum: u64) -> u64 {
+    let n: u64 = cg(r, R_NALT)
+    if n >= MAX_ALT {
+        return 0
+    }
+    let o: u64 = alt_at(n)
+    cs(r, o + A_IF, ifnum)
+    cs(r, o + A_NUM, altnum)
+    cs(r, R_NALT, n + 1)
+    return o
+}
+
+fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
+    r_init(r)
+    var at: u64 = 0
+    var cur: u64 = 0
+    var in_as: bool = false
+    while at + 2 <= total {
+        let len: u64 = octets.ld8(cfg, at)
+        let kind: u64 = octets.ld8(cfg, at + 1)
+        if len < 2 || at + len > total {
+            at = total
+        } else {
+            if kind == DESC_INTERFACE && len >= 9 {
+                let ifnum: u64 = octets.ld8(cfg, at + 2)
+                let altnum: u64 = octets.ld8(cfg, at + 3)
+                let cls: u64 = octets.ld8(cfg, at + 5)
+                let sub: u64 = octets.ld8(cfg, at + 6)
+                in_as = false
+                if cls == CLASS_AUDIO && sub == SUB_CONTROL {
+                    cs(r, R_CTL_IF, ifnum)
+                }
+                if cls == CLASS_AUDIO && sub == SUB_STREAMING {
+                    if cg(r, R_HAVE_AS) == 0 {
+                        cs(r, R_HAVE_AS, 1)
+                        cs(r, R_AS_IF, ifnum)
+                    }
+                    if altnum != 0 && ifnum == cg(r, R_AS_IF) {
+                        cur = open_alt(r, ifnum, altnum)
+                        in_as = cur != 0
+                    }
+                }
+            } else if kind == DESC_CS_INTERFACE && len >= 5 && in_as {
+                let sub: u64 = octets.ld8(cfg, at + 2)
+                if sub == AS_GENERAL && len >= 7 {
+                    cs(r, cur + A_TAG, le16(cfg, at + 5))
+                }
+                if sub == AS_FORMAT_TYPE {
+                    parse_format(cfg, at, len, r, cur)
+                }
+            } else if kind == DESC_ENDPOINT && in_as {
+                parse_endpoint(cfg, at, len, r, cur)
+            }
+            at = at + len
+        }
+    }
+    var i: u64 = 0
+    while i < cg(r, R_NALT) {
+        if cg(r, alt_at(i) + A_GOOD) == 3 && cg(r, alt_at(i) + A_TAG) == FORMAT_PCM {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn alt_usable(r: u64, i: u64) -> bool {
+    return cg(r, alt_at(i) + A_GOOD) == 3 && cg(r, alt_at(i) + A_TAG) == FORMAT_PCM
+}
+
+fn alt_has_rate(r: u64, i: u64, hz: u64) -> bool {
+    let n: u64 = alt_nrates(r, i)
+    if n == 0 {
+        return hz >= cg(r, alt_at(i) + A_LO) && hz <= cg(r, alt_at(i) + A_HI)
+    }
+    var k: u64 = 0
+    while k < n {
+        if alt_rate(r, i, k) == hz {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn pkt_bytes(r: u64, i: u64, hz: u64) -> u64 {
+    return ((hz + FRAMES_PER_SECOND - 1) / FRAMES_PER_SECOND) * alt_channels(r, i) * alt_subframe(r, i)
+}
+
+fn pick_alt(r: u64, hz: u64, channels: u64, bits: u64) -> u64 {
+    var best: u64 = NO_ALT
+    var i: u64 = 0
+    while i < cg(r, R_NALT) {
+        if alt_usable(r, i) && alt_channels(r, i) == channels && alt_bits(r, i) == bits
+            && alt_has_rate(r, i, hz) && alt_mps(r, i) >= pkt_bytes(r, i, hz) {
+            if best == NO_ALT || alt_mps(r, i) < alt_mps(r, best) {
+                best = i
+            }
+        }
+        i = i + 1
+    }
+    return best
+}
+
+fn pkt_frames(hz: u64, n: u64) -> u64 {
+    return (hz * (n + 1)) / FRAMES_PER_SECOND - (hz * n) / FRAMES_PER_SECOND
+}
+
+fn put_rate(p: u64, hz: u64) {
+    octets.st8(p, 0, hz)
+    octets.st8(p, 1, hz >> 8)
+    octets.st8(p, 2, hz >> 16)
+}
+
+fn vol_from_pct(min_s16: u64, max_s16: u64, pct: u64) -> u64 {
+    var p: u64 = pct
+    if p > 100 {
+        p = 100
+    }
+    let lo: u64 = (min_s16 ^ BIAS_S16) & MASK_U16
+    let hi: u64 = (max_s16 ^ BIAS_S16) & MASK_U16
+    if hi <= lo {
+        return min_s16 & MASK_U16
+    }
+    let v: u64 = lo + ((hi - lo) * p) / 100
+    return (v ^ BIAS_S16) & MASK_U16
+}
