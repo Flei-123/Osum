@@ -16,6 +16,7 @@ import libc.octets
 import bus.drvreg
 import bus.drvclass
 import libc.regio
+import sync.atomic
 
 export {
     attach, unplug_slot, pump, service, bulk_eps, set_vendor, command, attached, ready, powered, scanning, le_scanning, le_reports, le_scans_started, link_state, link_handle, link_addr, link_count, link_failures,
@@ -102,17 +103,22 @@ const IFW_NAMELESS: u64 = 5
 const C_DEFER: u64 = 43
 const C_DEFER_AT: u64 = 44
 const C_SENDERR: u64 = 45
+const C_LOAD_AT: u64 = 46
+const C_LOAD_SEEN: u64 = 47
+const C_DEFER_TRIES: u64 = 48
 const DEFER_TICKS: u64 = 50
+const DEFER_MAX_TICKS: u64 = 3000
+const DEFER_MAX_TRIES: u64 = 40
 const VID_INTEL: u64 = 0x8087
 const FW_FRAMES: u64 = 512
 const FW_CAP: u64 = 2097152
 const FW_READ_CHUNK: u64 = 4096
-const LOAD_IDLE_TRIES: u64 = 10000
-const LOAD_POLL_US: u64 = 500
+const LOAD_IDLE_TICKS: u64 = 500
 const FW_DIR_LEN: u64 = 20
 const VER_CAP: u64 = 256
 
-static mut bt_st: [u64; 48] = [0 as u64; 48]
+static mut bt_st: [u64; 52] = [0 as u64; 52]
+static mut bt_step_lock: [u64; 1] = [0 as u64; 1]
 static mut bt_ld: [u8; 128] = [0 as u8; 128]
 static mut bt_ver: [u8; 256] = [0 as u8; 256]
 static mut bt_fwpath: [u8; 48] = [0 as u8; 48]
@@ -387,7 +393,6 @@ fn requeue(state: u64) {
 
 fn pump(state: u64) {
     if cg(C_DEFER) != 0 {
-        retry_deferred(state)
         return
     }
     var rounds: u64 = 0
@@ -400,6 +405,7 @@ fn pump(state: u64) {
             rounds = rounds + 1
         }
     }
+    loader_step(state)
     auto_stop(state)
 }
 
@@ -578,37 +584,47 @@ fn query_version(state: u64) -> bool {
     return true
 }
 
-fn run_loader(state: u64) -> u64 {
-    let l: u64 = (&bt_ld[0]) as u64
-    let cmd: u64 = cg(C_LDFRAME)
-    var idle: u64 = 0
-    var seen: u64 = intelload.acks(l)
-    cs(C_SENDERR, 0)
-    while idle < LOAD_IDLE_TRIES {
-        let s: u64 = intelload.state(l)
-        if s == intelload.L_DONE || s == intelload.L_FAILED {
-            return s
-        }
-        let n: u64 = intelload.next_command(l, cg(C_FW), cg(C_FWLEN), cmd)
-        if n != 0 {
-            let rc: i64 = send_at(state, cmd, n)
-            if rc < 0 {
-                cs(C_SENDERR, (0 - rc) as u64)
-                intelload.fail(l, intelload.F_SEND)
-                return intelload.L_FAILED
-            }
-        }
-        pump(state)
-        if intelload.acks(l) != seen {
-            seen = intelload.acks(l)
-            idle = 0
-        } else {
-            xhci.udelay(state, LOAD_POLL_US)
-            idle = idle + 1
-        }
+fn loader() -> u64 {
+    return (&bt_ld[0]) as u64
+}
+
+fn loader_step(state: u64) {
+    if cg(C_LOAD) == 0 {
+        return
     }
-    intelload.fail(l, intelload.F_TIMEOUT)
-    return intelload.L_FAILED
+    if atomic.cas((&bt_step_lock[0]) as u64, 0, 1) != 0 {
+        return
+    }
+    loader_advance(state)
+    atomic.store((&bt_step_lock[0]) as u64, 0)
+}
+
+fn loader_advance(state: u64) {
+    let l: u64 = loader()
+    let now: u64 = kstate.get(state, kstate.TICKS)
+    if intelload.acks(l) != cg(C_LOAD_SEEN) {
+        cs(C_LOAD_SEEN, intelload.acks(l))
+        cs(C_LOAD_AT, now)
+    }
+    let s: u64 = intelload.state(l)
+    if s == intelload.L_DONE || s == intelload.L_FAILED {
+        finish_download(state, s)
+        return
+    }
+    let n: u64 = intelload.next_command(l, cg(C_FW), cg(C_FWLEN), cg(C_LDFRAME))
+    if n != 0 {
+        let rc: i64 = send_at(state, cg(C_LDFRAME), n)
+        if rc < 0 {
+            cs(C_SENDERR, (0 - rc) as u64)
+            intelload.fail(l, intelload.F_SEND)
+            finish_download(state, intelload.L_FAILED)
+        }
+        return
+    }
+    if now - cg(C_LOAD_AT) > LOAD_IDLE_TICKS {
+        intelload.fail(l, intelload.F_TIMEOUT)
+        finish_download(state, intelload.L_FAILED)
+    }
 }
 
 fn load_image(state: u64, ver: u64) -> bool {
@@ -624,26 +640,33 @@ fn load_image(state: u64, ver: u64) -> bool {
     return false
 }
 
-fn run_download(state: u64) -> bool {
-    intelload.init((&bt_ld[0]) as u64)
+fn start_download(state: u64) -> bool {
+    intelload.init(loader())
+    cs(C_SENDERR, 0)
+    cs(C_LOAD_SEEN, 0)
+    cs(C_LOAD_AT, kstate.get(state, kstate.TICKS))
     cs(C_LOAD, 1)
-    let r: u64 = run_loader(state)
+    return true
+}
+
+fn finish_download(state: u64, r: u64) {
     cs(C_LOAD, 0)
     free_fw(state)
     if r == intelload.L_DONE {
         cs(C_IFW, IFW_OK)
-        btlog.load_ok(state, intelload.acks((&bt_ld[0]) as u64))
+        btlog.load_ok(state, intelload.acks(loader()))
         serial.puts((&t_loaded[0]) as u64)
         serial.nl()
-        return true
+        let _up: bool = finish_bring_up(state)
+        return
     }
     cs(C_IFW, IFW_FAILED)
-    cs(C_IFWCODE, intelload.failure((&bt_ld[0]) as u64))
-    btlog.load_failed(state, cg(C_IFWCODE), intelload.state((&bt_ld[0]) as u64), intelload.acks((&bt_ld[0]) as u64), cg(C_SENDERR))
+    cs(C_IFWCODE, intelload.failure(loader()))
+    btlog.load_failed(state, cg(C_IFWCODE), intelload.state(loader()), intelload.acks(loader()), cg(C_SENDERR))
     serial.puts((&t_lfail[0]) as u64)
     serial.dec(cg(C_IFWCODE))
     serial.nl()
-    return false
+    let _f: bool = fail_attach(state)
 }
 
 fn intel_load(state: u64) -> bool {
@@ -671,7 +694,7 @@ fn intel_load(state: u64) -> bool {
         free_fw(state)
         return false
     }
-    return run_download(state)
+    return start_download(state)
 }
 
 fn intel_fw_state() -> u64 {
@@ -683,11 +706,11 @@ fn intel_fw_code() -> u64 {
 }
 
 fn intel_load_state() -> u64 {
-    return intelload.state((&bt_ld[0]) as u64)
+    return intelload.state(loader())
 }
 
 fn intel_acks() -> u64 {
-    return intelload.acks((&bt_ld[0]) as u64)
+    return intelload.acks(loader())
 }
 
 fn intel_send_err() -> u64 {
@@ -772,6 +795,13 @@ fn bring_up(state: u64) -> bool {
         cs(C_DEFER_AT, kstate.get(state, kstate.TICKS))
         return true
     }
+    if cg(C_LOAD) != 0 {
+        return true
+    }
+    return finish_bring_up(state)
+}
+
+fn finish_bring_up(state: u64) -> bool {
     if !run_init(state) {
         return fail_attach(state)
     }
@@ -818,6 +848,8 @@ fn attach(state: u64, slot: u64, dci: u64) -> bool {
     cs(C_POWER, 1)
     cs(C_IFW, IFW_NONE)
     cs(C_DEFER, 0)
+    cs(C_DEFER_TRIES, 0)
+    cs(C_LOAD, 0)
     cs(C_CCSEQ, 0)
     cs(C_CSSEQ, 0)
     cs(C_ATTACHED, 1)
@@ -835,6 +867,8 @@ fn unplug_slot(state: u64, slot: u64) {
     }
     cs(C_ATTACHED, 0)
     cs(C_DEFER, 0)
+    cs(C_LOAD, 0)
+    free_fw(state)
     cs(C_READY, 0)
     cs(C_SCAN, 0)
     cs(C_LESCAN, 0)
@@ -1031,21 +1065,38 @@ fn bulk_eps(indci: u64, outdci: u64) {
     cs(C_OUTDCI, outdci)
 }
 
+fn defer_wait() -> u64 {
+    var wait: u64 = DEFER_TICKS << cg(C_DEFER_TRIES)
+    if cg(C_DEFER_TRIES) > 6 || wait > DEFER_MAX_TICKS {
+        wait = DEFER_MAX_TICKS
+    }
+    return wait
+}
+
 fn retry_deferred(state: u64) {
     let now: u64 = kstate.get(state, kstate.TICKS)
-    if now - cg(C_DEFER_AT) < DEFER_TICKS {
+    if now - cg(C_DEFER_AT) < defer_wait() {
         return
     }
     cs(C_DEFER_AT, now)
-    if !fw_present(state) {
+    cs(C_DEFER_TRIES, cg(C_DEFER_TRIES) + 1)
+    if fw_present(state) {
+        cs(C_DEFER, 0)
+        let _up: bool = bring_up(state)
         return
     }
-    cs(C_DEFER, 0)
-    let _up: bool = bring_up(state)
+    if cg(C_DEFER_TRIES) >= DEFER_MAX_TRIES {
+        cs(C_DEFER, 0)
+        let _f: bool = fail_attach(state)
+    }
 }
 
 fn service(state: u64) {
     if cg(C_ATTACHED) == 0 {
+        return
+    }
+    if cg(C_DEFER) != 0 {
+        retry_deferred(state)
         return
     }
     if cg(C_LINK) == LINK_UP && btlink.wanted() && !btlink.active() {
