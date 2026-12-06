@@ -94,11 +94,15 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1; then
         ok "QEMU has no usb-camera (protocol half only; end-to-end gate needs QEMU >= 10 or hardware)"
     fi
 fi
-# no kernel code may claim a camera driver before there is a gate
+# kernel code that uses lib/uvc needs its end-to-end gate (tools/uvc/qemu.sh, registered as uvcqemu)
 if grep -rqiE 'uvc\.(parse_config|asm_feed|build_probe)' kernel --include=*.fi; then
-    bad "kernel uses lib/uvc now: add an end-to-end gate and update this check"
+    if [ -x tools/uvc/qemu.sh ] && grep -q '^uvcqemu' tools/qa/gates.tsv; then
+        ok "kernel uses lib/uvc and the end-to-end gate uvcqemu is registered"
+    else
+        bad "kernel uses lib/uvc but gate uvcqemu is missing"
+    fi
 else
-    ok "kernel has no UVC driver yet (protocol half only)"
+    ok "kernel has no UVC driver (protocol half only)"
 fi
 
 echo "uvc: $pass promises, $fail errors"
