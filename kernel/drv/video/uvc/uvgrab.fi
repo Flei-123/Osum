@@ -143,21 +143,40 @@ fn fnv(p: u64, n: u64) -> u64 {
     var h: u64 = HASH_SEED
     var i: u64 = 0
     while i < n {
-        h = (h ^ kstate.get8(p + i)) * HASH_PRIME
+        h = (h ^ kstate.get8(p + i)) *% HASH_PRIME
         i = i + 1
     }
     return h
 }
 
+const KIND_UNCOMPRESSED: u64 = 4
+const KIND_MJPEG: u64 = 6
+const YUY2_OCTETS_PER_PIXEL: u64 = 2
+
+// A frame is only delivered when it has the size of the chosen frame (uncompressed) or valid JPEG markers (MJPEG):
+// lost packets inside a frame must not look like a good picture.
+fn frame_sane(state: u64, len: u64, frame: u64) -> bool {
+    let kind: u64 = uvstate.g(state, uvstate.S_KIND)
+    let rec: u64 = record(state)
+    let ix: u64 = uvstate.g(state, uvstate.S_FRAME)
+    if kind == KIND_UNCOMPRESSED {
+        return len == uvc.frame_w(rec, ix) * uvc.frame_h(rec, ix) * YUY2_OCTETS_PER_PIXEL
+    }
+    if kind == KIND_MJPEG {
+        return uvc.jpeg_ok(frame, len)
+    }
+    return false
+}
+
 fn note_frame(state: u64, asm: u64) {
     let len: u64 = uvc.asm_frame_len(asm)
     let frame: u64 = buf(state) + uvstate.FRAME_OFF
-    uvstate.s(state, uvstate.S_LEN, len)
-    uvstate.s(state, uvstate.S_HASH, fnv(frame, len))
-    if uvstate.g(state, uvstate.S_KIND) == 6 && !uvc.jpeg_ok(frame, len) {
-        uvstate.s(state, uvstate.S_TDERR, uvstate.g(state, uvstate.S_TDERR) + 1)
+    if !frame_sane(state, len, frame) {
+        uvstate.s(state, uvstate.S_REJECTED, uvstate.g(state, uvstate.S_REJECTED) + 1)
         return
     }
+    uvstate.s(state, uvstate.S_LEN, len)
+    uvstate.s(state, uvstate.S_HASH, fnv(frame, len))
     uvstate.s(state, uvstate.S_GOT, uvstate.g(state, uvstate.S_GOT) + 1)
 }
 
@@ -206,6 +225,7 @@ fn capture(state: u64) -> bool {
         xhci.udelay(state, SPIN_US)
         spin = spin + 1
     }
+    xhci.isoc_flush(state, slot, dci)
     set_alt(state, 0)
     uvstate.s(state, uvstate.S_CAPTURES, uvstate.g(state, uvstate.S_CAPTURES) + 1)
     if uvstate.g(state, uvstate.S_GOT) == 0 {

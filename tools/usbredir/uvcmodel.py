@@ -12,6 +12,7 @@ VS_IF = 1
 ALTS = (128, 512, 1024)
 PROBE_LEN = 26
 PACKET_GAP_SECS = 0.001
+ISO_INTERVAL = 4
 MAX_BURST = 40
 HASH_SEED = 0xCBF29CE484222325
 HASH_PRIME = 0x100000001B3
@@ -45,7 +46,7 @@ def uvc_ifaces():
     out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[]),
            dict(n=VS_IF, alt=0, cls=0x0E, sub=2, proto=0, extra=hdr + fmt + frm, eps=[])]
     for k, mps in enumerate(ALTS):
-        out.append(dict(n=VS_IF, alt=k + 1, cls=0x0E, sub=2, proto=0, eps=[(EP_ISO_IN, 1, mps, 1)]))
+        out.append(dict(n=VS_IF, alt=k + 1, cls=0x0E, sub=2, proto=0, eps=[(EP_ISO_IN, 1, mps, ISO_INTERVAL)]))
     return out
 
 

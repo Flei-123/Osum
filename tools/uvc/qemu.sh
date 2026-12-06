@@ -17,7 +17,7 @@ cd "$HERE"
 export FIRNLIB="$HERE/lib"
 CASES="${*:-ok bigpayload errbit dropper unplug nodev}"
 T=$(mktemp -d)
-trap 'osum_kill_children $$; rm -rf "$T"' EXIT
+trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -26,7 +26,7 @@ command -v qemu-system-x86_64 >/dev/null || { echo "uvcqemu: skipped, no qemu"; 
 ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 EXPECT_BYTES=38400
 EXPECT_HASH=$(python3 -I -c "import sys; sys.path.insert(0,'tools/usbredir'); import uvcmodel; print('%x' % uvcmodel.frame_hash())")
-RESULT_RE='usb: uvc (frame|failed)'
+RESULT_RE='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+)'
 
 run_case() {
     local name=$1 mode=ok
@@ -77,7 +77,7 @@ for c in $CASES; do
     echo "== $c"
     case "$c" in
     ok|unplug)
-        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0*$EXPECT_HASH payload=512" "frame bytes and hash equal the camera frame"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=512" "frame bytes and hash equal the camera frame"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         gadget "$c" 'uvc stream start alt=2' "smallest sufficient alt setting (2) selected"
         gadget "$c" 'uvc probe fmt=1 frame=1' "PROBE asked for format 1 frame 1"
