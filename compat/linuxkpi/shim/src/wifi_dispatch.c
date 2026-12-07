@@ -257,6 +257,7 @@ static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 	if (old == IEEE80211_STA_NOTEXIST)
 		init_ap_sta(w);
 	rc = w->ops->sta_state(&w->hw, &w->vif.vif, &w->sta.sta, old, arg);
+	_printk("lkpi: sta_state %u->%u rc %d\n", (unsigned int)old, (unsigned int)arg, rc);
 	if (!rc)
 		w->state.sta_state = arg;
 	return rc;
@@ -334,6 +335,9 @@ static int op_set_key(struct lkpi_wifi_hw *w, u64 arg)
 	}
 	rc = w->ops->set_key(&w->hw, set ? SET_KEY : DISABLE_KEY, &w->vif.vif,
 				pairwise ? &w->sta.sta : NULL, key);
+	_printk("lkpi: set_key %s cipher 0x%x idx %d flags 0x%x len %u sta %d rc %d\n", set ? "set" : "del",
+		(unsigned int)key->cipher, (int)key->keyidx, (unsigned int)key->flags, (unsigned int)key->keylen,
+		pairwise, rc);
 	if (rc)
 		return rc;
 	if (set) {

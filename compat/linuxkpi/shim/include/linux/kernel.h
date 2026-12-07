@@ -147,29 +147,34 @@ void dump_stack(void);
 #define no_printk(fmt, ...) do { if (0) _printk(fmt, ##__VA_ARGS__); } while (0)
 #define pr_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
 
+void lkpi_warn_at(const char *file, int line, const char *func);
+
 #define WARN_ON(cond) ({ \
 	int _warned = !!(cond); \
 	if (_warned) \
-		_printk("lkpi: WARNING %s:%d\n", __FILE__, __LINE__); \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 	_warned; })
 #define WARN_ON_ONCE(cond) ({ \
 	static bool _seen; \
 	int _warned = !!(cond); \
 	if (_warned && !_seen) { \
 		_seen = true; \
-		_printk("lkpi: WARNING %s:%d\n", __FILE__, __LINE__); \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 	} \
 	_warned; })
 #define WARN(cond, fmt, ...) ({ \
 	int _warned = !!(cond); \
-	if (_warned) \
+	if (_warned) { \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 		_printk("lkpi: WARNING " fmt, ##__VA_ARGS__); \
+	} \
 	_warned; })
 #define WARN_ONCE(cond, fmt, ...) ({ \
 	static bool _seen; \
 	int _warned = !!(cond); \
 	if (_warned && !_seen) { \
 		_seen = true; \
+		lkpi_warn_at(__FILE__, __LINE__, __func__); \
 		_printk("lkpi: WARNING " fmt, ##__VA_ARGS__); \
 	} \
 	_warned; })
