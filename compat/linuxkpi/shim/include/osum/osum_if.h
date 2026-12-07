@@ -72,6 +72,8 @@ struct osum_wifi_ops {
 	unsigned long long aid_set;
 	unsigned long long scan_state;
 	unsigned long long rssi;
+	unsigned long long key_data;
+	unsigned long long rx_decrypted;
 	unsigned long long tag;
 };
 

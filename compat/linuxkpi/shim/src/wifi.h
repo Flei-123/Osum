@@ -16,6 +16,19 @@ bool lkpi_driver_released(void);
 #define LKPI_WIFI_OBJ_PRIV_MAX 6144
 
 #define LKPI_SCAN_CHANNELS 24
+#define LKPI_KEY_DATA_MAX 32
+
+union lkpi_wifi_key {
+	struct ieee80211_key_conf conf;
+	u8 raw[sizeof(struct ieee80211_key_conf) + LKPI_KEY_DATA_MAX];
+};
+
+struct lkpi_key_stage {
+	u8 key[LKPI_KEY_DATA_MAX];
+	u8 len;
+	s8 keyidx;
+	u8 valid;
+};
 
 struct lkpi_wifi_hw {
 	struct ieee80211_hw hw;
@@ -52,8 +65,10 @@ struct lkpi_wifi_hw {
 	} scan;
 	struct sk_buff_head txq_queue[IEEE80211_NUM_TIDS + 1];
 	u8 txq_cursor[IEEE80211_NUM_ACS];
-	struct ieee80211_key_conf pairwise;
-	struct ieee80211_key_conf group;
+	union lkpi_wifi_key pairwise;
+	union lkpi_wifi_key group;
+	struct lkpi_key_stage staged_pairwise;
+	struct lkpi_key_stage staged_group;
 	struct netdev_hw_addr_list mc_list;
 };
 

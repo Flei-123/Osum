@@ -1,6 +1,8 @@
 #include "wifi.h"
+#include <linux/ieee80211.h>
 
 #define KEY_CIPHER_CCMP 0x000FAC04
+#define KEY_MAX_INDEX 3
 #define KEY_BYTES 16
 #define EDCA_CW_MIN 15
 #define EDCA_CW_MAX 1023
@@ -95,6 +97,7 @@ static int op_remove_interface(struct lkpi_wifi_hw *w)
 	if (!w->state.iface || w->state.sta_state != IEEE80211_STA_NOTEXIST || w->state.chanctx)
 		return LKPI80211_EPROTO;
 	w->ops->remove_interface(&w->hw, &w->vif.vif);
+	memset(w->vif.priv, 0, sizeof(w->vif.priv));
 	w->state.iface = 0;
 	return 0;
 }
@@ -189,6 +192,7 @@ static int op_add_chanctx(struct lkpi_wifi_hw *w)
 	rc = fill_chanctx(w);
 	if (rc)
 		return rc;
+	memset(w->chanctx.priv, 0, sizeof(w->chanctx.priv));
 	if (w->ops->add_chanctx)
 		rc = w->ops->add_chanctx(&w->hw, &w->chanctx.ctx);
 	if (!rc)
@@ -202,6 +206,7 @@ static int op_remove_chanctx(struct lkpi_wifi_hw *w)
 		return LKPI80211_EPROTO;
 	if (w->ops->remove_chanctx)
 		w->ops->remove_chanctx(&w->hw, &w->chanctx.ctx);
+	memset(w->chanctx.priv, 0, sizeof(w->chanctx.priv));
 	w->state.chanctx = 0;
 	return 0;
 }
@@ -256,9 +261,16 @@ static void init_ap_sta(struct lkpi_wifi_hw *w)
 {
 	struct ieee80211_link_sta *link = &w->sta.sta.deflink;
 
+	memset(link->supp_rates, 0, sizeof(link->supp_rates));
 	link->smps_mode = IEEE80211_SMPS_OFF;
 	link->rx_nss = AP_STA_RX_NSS;
 	link->supp_rates[w->join_band] = mandatory_rates(w->wiphy->bands[w->join_band]);
+}
+
+static void reset_sta_state(struct lkpi_wifi_hw *w)
+{
+	lkpi_txq_reset(w);
+	memset(w->sta.priv, 0, sizeof(w->sta.priv));
 }
 
 static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
@@ -270,12 +282,20 @@ static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 		return LKPI80211_EPROTO;
 	if (arg != old + 1 && arg + 1 != old)
 		return LKPI80211_EPROTO;
-	if (old == IEEE80211_STA_NOTEXIST)
+	if (old == IEEE80211_STA_NOTEXIST) {
+		reset_sta_state(w);
 		init_ap_sta(w);
+	}
 	rc = w->ops->sta_state(&w->hw, &w->vif.vif, &w->sta.sta, old, arg);
 	_printk("lkpi: sta_state %u->%u rc %d\n", (unsigned int)old, (unsigned int)arg, rc);
-	if (!rc)
+	if (!rc) {
 		w->state.sta_state = arg;
+		if (arg == IEEE80211_STA_NOTEXIST) {
+			reset_sta_state(w);
+			memset(&w->staged_pairwise, 0, sizeof(w->staged_pairwise));
+			memset(&w->staged_group, 0, sizeof(w->staged_group));
+		}
+	}
 	return rc;
 }
 
@@ -330,11 +350,50 @@ static int op_conf_tx(struct lkpi_wifi_hw *w, u64 arg)
 	return conf_tx_default(w, arg);
 }
 
+int lkpi80211_stage_key(struct ieee80211_hw *hw, bool pairwise, u8 keyidx, const u8 *key, u8 len)
+{
+	struct lkpi_wifi_hw *w;
+	struct lkpi_key_stage *stage;
+
+	if (!hw || !key || !len || len > LKPI_KEY_DATA_MAX || keyidx > KEY_MAX_INDEX)
+		return LKPI80211_EINVAL;
+	w = lkpi_wifi_of(hw);
+	stage = pairwise ? &w->staged_pairwise : &w->staged_group;
+	memset(stage, 0, sizeof(*stage));
+	memcpy(stage->key, key, len);
+	stage->len = len;
+	stage->keyidx = (s8)keyidx;
+	stage->valid = 1;
+	return 0;
+}
+
+static void fill_key_conf(union lkpi_wifi_key *slot, const struct lkpi_key_stage *stage, bool pairwise)
+{
+	struct ieee80211_key_conf *key = &slot->conf;
+
+	memset(slot, 0, sizeof(*slot));
+	key->cipher = KEY_CIPHER_CCMP;
+	key->iv_len = IEEE80211_CCMP_HDR_LEN;
+	key->icv_len = IEEE80211_CCMP_MIC_LEN;
+	key->link_id = -1;
+	key->flags = pairwise ? IEEE80211_KEY_FLAG_PAIRWISE : 0;
+	if (stage->valid) {
+		key->keyidx = stage->keyidx;
+		key->keylen = stage->len;
+		memcpy(key->key, stage->key, stage->len);
+	} else {
+		key->keyidx = pairwise ? 0 : 1;
+		key->keylen = KEY_BYTES;
+	}
+}
+
 static int op_set_key(struct lkpi_wifi_hw *w, u64 arg)
 {
 	bool pairwise = arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_DEL_PAIRWISE;
 	bool set = arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_SET_GROUP;
-	struct ieee80211_key_conf *key = pairwise ? &w->pairwise : &w->group;
+	union lkpi_wifi_key *slot = pairwise ? &w->pairwise : &w->group;
+	const struct lkpi_key_stage *stage = pairwise ? &w->staged_pairwise : &w->staged_group;
+	struct ieee80211_key_conf *key = &slot->conf;
 	int rc;
 
 	if (arg < MACPLAN_KEY_SET_PAIRWISE || arg > MACPLAN_KEY_DEL_GROUP || !w->ops->set_key)
@@ -343,24 +402,23 @@ static int op_set_key(struct lkpi_wifi_hw *w, u64 arg)
 		return LKPI80211_EPROTO;
 	if (set == (key->cipher != 0))
 		return LKPI80211_EPROTO;
-	if (set) {
-		key->cipher = KEY_CIPHER_CCMP;
-		key->keylen = KEY_BYTES;
-		key->keyidx = pairwise ? 0 : 1;
-		key->flags = pairwise ? IEEE80211_KEY_FLAG_PAIRWISE : 0;
-	}
+	if (set)
+		fill_key_conf(slot, stage, pairwise);
 	rc = w->ops->set_key(&w->hw, set ? SET_KEY : DISABLE_KEY, &w->vif.vif,
 				pairwise ? &w->sta.sta : NULL, key);
-	_printk("lkpi: set_key %s cipher 0x%x idx %d flags 0x%x len %u sta %d rc %d\n", set ? "set" : "del",
-		(unsigned int)key->cipher, (int)key->keyidx, (unsigned int)key->flags, (unsigned int)key->keylen,
-		pairwise, rc);
-	if (rc)
+	_printk("lkpi: set_key %s cipher 0x%x idx %d flags 0x%x len %u sta %d staged %d rc %d\n",
+		set ? "set" : "del", (unsigned int)key->cipher, (int)key->keyidx, (unsigned int)key->flags,
+		(unsigned int)key->keylen, pairwise, (int)stage->valid, rc);
+	if (rc) {
+		if (set)
+			memset(slot, 0, sizeof(*slot));
 		return rc;
+	}
 	if (set) {
 		w->state.keys++;
 		return 0;
 	}
-	key->cipher = 0;
+	memset(slot, 0, sizeof(*slot));
 	w->state.keys--;
 	return 0;
 }

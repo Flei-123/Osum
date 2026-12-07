@@ -151,5 +151,10 @@ wmutant nomulticast wifi_dispatch.c "multicast = w->ops->prepare_multicast(&w->h
 wmutant staleplan wifi_restart.c "w->plan_stale = 1;" "w->plan_stale = 0;"
 wmutant noretry wifi_restart.c "++w->restart_failures < RESTART_ATTEMPTS" "0"
 wmutant keepstation wifi_restart.c "lkpi_wifi_op(w, MACPLAN_OP_STA_STATE, old - 1);" "(void)old;"
+wmutant nokeybytes wifi_dispatch.c "memcpy(key->key, stage->key, stage->len);" "(void)stage;"
+wmutant nokeyidx wifi_dispatch.c "key->keyidx = stage->keyidx;" "key->keyidx = 1;"
+wmutant nostareset wifi_dispatch.c "memset(w->sta.priv, 0, sizeof(w->sta.priv));" "(void)w;"
+wmutant notxqreset wifi_dispatch.c "lkpi_txq_reset(w);" "(void)w;"
+wmutant norxstrip wifi_upcall.c "out[1] &= ~(u8)(IEEE80211_FCTL_PROTECTED >> 8);" "(void)out;"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

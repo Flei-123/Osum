@@ -21,18 +21,21 @@ const W_ADDR_SET: u64 = 6
 const W_AID_SET: u64 = 7
 const W_SCAN_STATE: u64 = 8
 const W_RSSI: u64 = 9
-const W_TAG: u64 = 10
-const WORDS: u64 = 11
+const W_KEY_DATA: u64 = 10
+const W_RX_DECRYPTED: u64 = 11
+const W_TAG: u64 = 12
+const WORDS: u64 = 13
 const FIRST_FN: u64 = 1
-const LAST_FN: u64 = 9
+const LAST_FN: u64 = 11
 const WORD_BYTES: u64 = 8
 const PLAN_WORDS: u64 = 64
 
-static mut lk_words: [u64; 11] = [0 as u64; 11]
+static mut lk_words: [u64; 13] = [0 as u64; 13]
 static mut lk_plan_mem: [u64; 64] = [0 as u64; 64]
 static mut lk_on: u64 = 0
 static mut lk_state: u64 = 0
 static mut lk_rec: u64 = 0
+static mut lk_dev: u64 = 0
 static mut lk_mac: [u8; 6] = [0 as u8; 6]
 
 fn plan_of() -> *mut macplan.Plan { return ((&lk_plan_mem[0]) as u64) as *mut macplan.Plan }
@@ -103,13 +106,30 @@ fn query_scan() -> i64 {
 
 fn board_send(ctx: u64, pkt: u64, len: usize) -> i64 { return call2(W_TX, pkt, len as u64) }
 
-fn board_receive(ctx: u64, buf: u64, room: usize) -> i64 { return call2(W_RX_TAKE, buf, room as u64) }
+fn board_receive(ctx: u64, buf: u64, room: usize) -> i64 {
+    let n: i64 = call2(W_RX_TAKE, buf, room as u64)
+    if n > 0 && lk_dev != 0 && call0(W_RX_DECRYPTED) != 0 {
+        device.rx_decrypted_set(lk_dev as *mut device.Device, true)
+    }
+    return n
+}
 
 fn board_channel(ctx: u64, channel: u64, band: u64) -> i64 { return call2(W_SET_CHANNEL, channel, band) }
 
+fn stage_key(pairwise: u64, id: u64, key: u64, len: usize) -> i64 {
+    let meta: u64 = pairwise | ((id & 0xFF) << 8) | (((len as u64) & 0xFF) << 16)
+    return call2(W_KEY_DATA, meta, key)
+}
+
 fn board_key(ctx: u64, art: u64, id: u64, key: u64, len: usize) -> i64 {
-    if art == device.KEY_PTK { return event(macplan.EV_PTK) }
-    if art == device.KEY_GTK { return event(macplan.EV_GTK) }
+    if art == device.KEY_PTK {
+        if stage_key(1, id, key, len) < 0 { return -1 }
+        return event(macplan.EV_PTK)
+    }
+    if art == device.KEY_GTK {
+        if stage_key(0, id, key, len) < 0 { return -1 }
+        return event(macplan.EV_GTK)
+    }
     if art == device.KEY_OFF {
         normalize(wlan_say.LEAVE_KEYS)
         return 0
@@ -133,6 +153,7 @@ fn board_lifecycle(ctx: u64, ev: u64, arg: u64) -> i64 {
 
 fn attach(g: *mut device.Device) -> bool {
     if lk_on == 0 { return false }
+    lk_dev = g as u64
     default_mac((&lk_mac[0]) as u64)
     device.addr_set(g, (&lk_mac[0]) as u64)
     let ok: bool = device.board_set(g, 0, board_send, board_receive, board_channel, board_key, false)

@@ -1,5 +1,6 @@
 #include <osum/lkpi80211.h>
 #include <osum/macplan_ops.h>
+#include <linux/ieee80211.h>
 
 #define LOG_MAX 64
 #define EDCA_ALL_ACS ((1u << IEEE80211_NUM_ACS) - 1)
@@ -35,6 +36,16 @@ struct fake {
 	u32 legacy_bss_calls;
 	u32 mc_prepared;
 	u32 mc_configured;
+	u32 sta_dirty;
+	u32 txq_dirty;
+	u32 chanctx_dirty;
+	u8 last_ptk[16];
+	u8 last_gtk[16];
+	s8 last_ptk_idx;
+	s8 last_gtk_idx;
+	s8 last_key_link;
+	u8 last_key_iv;
+	u8 last_key_icv;
 	bool assigned;
 	int fail_op;
 	int fail_rc;
@@ -147,6 +158,11 @@ static void f_cancel_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 
 static int f_add_chanctx(struct ieee80211_hw *hw, struct ieee80211_chanctx_conf *ctx)
 {
+	if (hw->chanctx_data_size) {
+		if (ctx->drv_priv[0] != 0)
+			fake.chanctx_dirty++;
+		ctx->drv_priv[0] = 0x3C;
+	}
 	record(MACPLAN_OP_ADD_CHANCTX, 0);
 	return 0;
 }
@@ -179,6 +195,16 @@ static int f_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 	if (old_state != fake.sta_state || (new_state != old_state + 1 && new_state + 1 != old_state))
 		fake.contract_errors++;
 	if (old_state == IEEE80211_STA_NOTEXIST) {
+		if (hw->sta_data_size) {
+			if (sta->drv_priv[0] != 0)
+				fake.sta_dirty++;
+			sta->drv_priv[0] = 0x5A;
+		}
+		if (hw->txq_data_size && sta->txq[0]) {
+			if (sta->txq[0]->drv_priv[0] != 0)
+				fake.txq_dirty++;
+			sta->txq[0]->drv_priv[0] = 0x5A;
+		}
 		fake.peer_rates = sta->deflink.supp_rates[NL80211_BAND_2GHZ];
 		fake.peer_nss = sta->deflink.rx_nss;
 	}
@@ -242,7 +268,19 @@ static int f_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd, struct ieee8
 	if (pairwise != (sta != NULL) || !key->keylen)
 		fake.contract_errors++;
 	if (cmd == SET_KEY) {
+		u8 *dst = pairwise ? fake.last_ptk : fake.last_gtk;
+		u32 i;
+
 		(*slot)++;
+		for (i = 0; i < 16 && i < key->keylen; i++)
+			dst[i] = key->key[i];
+		if (pairwise)
+			fake.last_ptk_idx = key->keyidx;
+		else
+			fake.last_gtk_idx = key->keyidx;
+		fake.last_key_link = key->link_id;
+		fake.last_key_iv = key->iv_len;
+		fake.last_key_icv = key->icv_len;
 		arg = pairwise ? MACPLAN_KEY_SET_PAIRWISE : MACPLAN_KEY_SET_GROUP;
 	} else {
 		if (!*slot)
@@ -664,6 +702,86 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, assoc, 1) == 0, "assoc step accepted");
 	ieee80211_beacon_loss(seen_vif);
 	check(beacon_loss_seen == 1, "beacon loss when associated delivered");
+	{
+		u8 ptk[16], gtk2[16], gtk1[16];
+		u64 set_keys[2] = {
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_SET_PAIRWISE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_SET_GROUP << MACPLAN_ARG_SHIFT),
+		};
+		u64 rekey_gtk[2] = {
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_DEL_GROUP << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_SET_GROUP << MACPLAN_ARG_SHIFT),
+		};
+		u64 teardown_rejoin[10] = {
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_DEL_GROUP << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_DEL_PAIRWISE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NOTEXIST << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_VIF_CFG_CHANGED,
+			MACPLAN_OP_UNASSIGN_VIF_CHANCTX,
+			MACPLAN_OP_REMOVE_CHANCTX,
+			MACPLAN_OP_ADD_CHANCTX,
+			MACPLAN_OP_ASSIGN_VIF_CHANCTX,
+		};
+		u64 rejoin_sta[3] = {
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_ASSOC << MACPLAN_ARG_SHIFT),
+		};
+		u32 i;
+		bool ptk_match = true, gtk2_match = true, gtk1_match = true;
+		struct sk_buff *rx;
+		u8 out[64];
+		bool dec = false;
+		long long rlen;
+
+		for (i = 0; i < 16; i++) {
+			ptk[i] = (u8)(0x10 + i);
+			gtk2[i] = (u8)(0xA0 + i);
+			gtk1[i] = (u8)(0xB0 + i);
+		}
+		check(lkpi80211_stage_key(hw, true, 0, ptk, 16) == 0, "stage pairwise key");
+		check(lkpi80211_stage_key(hw, false, 2, gtk2, 16) == 0, "stage group key idx 2");
+		check(lkpi80211_apply(hw, set_keys, 2) == 0, "apply staged keys");
+		for (i = 0; i < 16; i++) {
+			if (fake.last_ptk[i] != ptk[i]) ptk_match = false;
+			if (fake.last_gtk[i] != gtk2[i]) gtk2_match = false;
+		}
+		check(ptk_match && fake.last_ptk_idx == 0, "driver received real PTK bytes");
+		check(gtk2_match && fake.last_gtk_idx == 2, "driver received real GTK bytes and keyidx 2");
+		check(fake.last_key_link == -1 && fake.last_key_iv == 8 && fake.last_key_icv == 8, "key metadata matches non-MLO CCMP");
+		check(lkpi80211_stage_key(hw, false, 1, gtk1, 16) == 0, "stage rekey GTK idx 1");
+		check(lkpi80211_apply(hw, rekey_gtk, 2) == 0, "GTK rekey del+set preserves staged key");
+		for (i = 0; i < 16; i++) {
+			if (fake.last_gtk[i] != gtk1[i]) gtk1_match = false;
+		}
+		check(gtk1_match && fake.last_gtk_idx == 1, "driver received rekeyed GTK bytes and keyidx 1");
+
+		rx = alloc_skb(64, 0);
+		if (rx) {
+			u8 *p = skb_put(rx, 26 + 8 + 12);
+			zero(p, 26 + 8 + 12);
+			p[0] = 0x88;
+			p[1] = 0x42;
+			for (i = 0; i < 8; i++) p[26 + i] = (u8)(0xE0 + i);
+			for (i = 0; i < 12; i++) p[34 + i] = (u8)(0x30 + i);
+			IEEE80211_SKB_RXCB(rx)->flag = RX_FLAG_DECRYPTED | RX_FLAG_MIC_STRIPPED;
+			rlen = lkpi80211_rx_copy(rx, out, sizeof(out), &dec);
+			check(rlen == 38 && dec && (out[1] & 0x40) == 0 && out[26] == 0x30 && out[37] == 0x3B,
+			      "rx_copy strips CCMP IV and Protected bit on HW-decrypted frame");
+			IEEE80211_SKB_RXCB(rx)->flag = 0;
+			rlen = lkpi80211_rx_copy(rx, out, sizeof(out), &dec);
+			check(rlen == 46 && !dec && (out[1] & 0x40) == 0x40 && out[26] == 0xE0,
+			      "rx_copy preserves SW-encrypted frame untouched");
+			kfree_skb(rx);
+		}
+
+		check(lkpi80211_apply(hw, teardown_rejoin, 10) == 0, "teardown and re-add chanctx");
+		check(lkpi80211_apply(hw, rejoin_sta, 3) == 0, "rejoin station to ASSOC");
+		check(fake.sta_dirty == 0 && fake.txq_dirty == 0 && fake.chanctx_dirty == 0,
+		      "reconnect resets sta.priv, txq drv_priv and chanctx.priv");
+	}
 	ieee80211_restart_hw(hw);
 	check(restart_seen == 1, "restart upcall delivered");
 	restart_paths(hw);
@@ -691,6 +809,9 @@ int main_entry(void)
 	ieee80211_free_hw(hw);
 
 	hw = ieee80211_alloc_hw(64, &fake_ops);
+	hw->sta_data_size = 32;
+	hw->txq_data_size = 32;
+	hw->chanctx_data_size = 32;
 	hw->wiphy->bands[NL80211_BAND_2GHZ] = &band_2ghz;
 	check(ieee80211_register_hw(hw) == 0, "second hw registered");
 	lkpi80211_set_upcalls(hw, &upcalls, NULL);

@@ -18,6 +18,7 @@ struct glue {
 	u32 tx_failed;
 	u32 losses;
 	u32 restarts;
+	u32 last_rx_decrypted;
 	long long signal;
 };
 
@@ -100,9 +101,11 @@ static long long glue_rx_take(u64 dst, u64 room)
 {
 	struct sk_buff *skb;
 	long long len;
+	bool decrypted = false;
 
 	if (!glue)
 		return -1;
+	glue->last_rx_decrypted = 0;
 	lkpi80211_restart_service(glue->hw);
 	lkpi_time_tick();
 	lkpi_irq_poll();
@@ -118,14 +121,13 @@ static long long glue_rx_take(u64 dst, u64 room)
 		kfree_skb(skb);
 		return 0;
 	}
-	len = skb->len;
-	if ((u64)len > room) {
+	len = lkpi80211_rx_copy(skb, (void *)dst, (size_t)room, &decrypted);
+	kfree_skb(skb);
+	if (len < 0) {
 		glue->rx_dropped++;
-		kfree_skb(skb);
 		return 0;
 	}
-	memcpy((void *)dst, skb->data, len);
-	kfree_skb(skb);
+	glue->last_rx_decrypted = decrypted ? 1 : 0;
 	return len;
 }
 
@@ -199,6 +201,22 @@ static long long glue_rssi(void)
 	return glue ? glue->signal : GLUE_RSSI_DEFAULT;
 }
 
+static long long glue_key_data(u64 meta, u64 ptr)
+{
+	bool pairwise = (meta & 1ULL) != 0;
+	u8 keyidx = (u8)((meta >> 8) & 0xFFULL);
+	u8 len = (u8)((meta >> 16) & 0xFFULL);
+
+	if (!glue)
+		return -1;
+	return lkpi80211_stage_key(glue->hw, pairwise, keyidx, (const u8 *)ptr, len);
+}
+
+static long long glue_rx_decrypted(void)
+{
+	return glue ? glue->last_rx_decrypted : 0;
+}
+
 static const struct osum_wifi_ops table = {
 	.ready = 1,
 	.tx = (u64)glue_tx,
@@ -210,6 +228,8 @@ static const struct osum_wifi_ops table = {
 	.aid_set = (u64)glue_aid_set,
 	.scan_state = (u64)glue_scan_state,
 	.rssi = (u64)glue_rssi,
+	.key_data = (u64)glue_key_data,
+	.rx_decrypted = (u64)glue_rx_decrypted,
 	.tag = GLUE_TAG,
 };
 

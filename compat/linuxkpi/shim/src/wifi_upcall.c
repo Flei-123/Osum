@@ -1,4 +1,63 @@
 #include "wifi.h"
+#include <linux/ieee80211.h>
+
+static size_t rx_hdrlen(__le16 fc)
+{
+	size_t hdrlen = 24;
+
+	if (ieee80211_is_data(fc)) {
+		if (ieee80211_has_a4(fc))
+			hdrlen = 30;
+		if (ieee80211_is_data_qos(fc)) {
+			hdrlen += IEEE80211_QOS_CTL_LEN;
+			if (ieee80211_has_order(fc))
+				hdrlen += IEEE80211_HT_CTL_LEN;
+		}
+		return hdrlen;
+	}
+	if (ieee80211_is_mgmt(fc) && ieee80211_has_order(fc))
+		return hdrlen + IEEE80211_HT_CTL_LEN;
+	return hdrlen;
+}
+
+long long lkpi80211_rx_copy(struct sk_buff *skb, void *dst, size_t room, bool *decrypted)
+{
+	const struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
+	const u8 *src = skb->data;
+	size_t len = skb->len;
+	u8 *out = dst;
+	bool dec = (status->flag & RX_FLAG_DECRYPTED) != 0;
+
+	if (decrypted)
+		*decrypted = dec;
+	if (dec && len >= 2) {
+		__le16 fc;
+
+		memcpy(&fc, src, sizeof(fc));
+		if (ieee80211_has_protected(fc)) {
+			size_t hdr = rx_hdrlen(fc);
+			size_t iv = (status->flag & RX_FLAG_IV_STRIPPED) ? 0 : IEEE80211_CCMP_HDR_LEN;
+			size_t mic = (status->flag & RX_FLAG_MIC_STRIPPED) ? 0 : IEEE80211_CCMP_MIC_LEN;
+			size_t body;
+
+			if (len < hdr + iv + mic)
+				return -1;
+			body = len - hdr - iv - mic;
+			if (hdr + body > room)
+				return -1;
+			memcpy(out, src, hdr);
+			/* Clear Protected bit after stripping HW-decrypted CCMP framing. */
+			out[1] &= ~(u8)(IEEE80211_FCTL_PROTECTED >> 8);
+			if (body)
+				memcpy(out + hdr, src + hdr + iv, body);
+			return (long long)(hdr + body);
+		}
+	}
+	if (len > room)
+		return -1;
+	memcpy(out, src, len);
+	return (long long)len;
+}
 
 static struct lkpi_wifi_hw *owner(struct ieee80211_vif *vif)
 {

@@ -38,12 +38,14 @@ void lkpi_wifi_restart_request(struct lkpi_wifi_hw *w)
 
 static void drop_keys(struct lkpi_wifi_hw *w)
 {
-	if (w->pairwise.cipher)
+	if (w->pairwise.conf.cipher)
 		lkpi_wifi_op(w, MACPLAN_OP_SET_KEY, MACPLAN_KEY_DEL_PAIRWISE);
-	if (w->group.cipher)
+	if (w->group.conf.cipher)
 		lkpi_wifi_op(w, MACPLAN_OP_SET_KEY, MACPLAN_KEY_DEL_GROUP);
 	memset(&w->pairwise, 0, sizeof(w->pairwise));
 	memset(&w->group, 0, sizeof(w->group));
+	memset(&w->staged_pairwise, 0, sizeof(w->staged_pairwise));
+	memset(&w->staged_group, 0, sizeof(w->staged_group));
 	w->state.keys = 0;
 }
 
