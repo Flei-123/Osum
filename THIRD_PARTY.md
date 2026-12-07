@@ -354,7 +354,7 @@ the icon format have no foreign specification behind them at all.
 
 ## 7. This repository's own licence
 
-**`LICENSE`, MIT, "Copyright (c) 2026 the Boss (Flei123)".** Present, and
+**`LICENSE`, MIT, "Copyright (c) 2026 Justin (Flei123)".** Present, and
 `README.md:536-538` points at it.
 
 **Caveat:** the MIT text covers the code. It does not cover
