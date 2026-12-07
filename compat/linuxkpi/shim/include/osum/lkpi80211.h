@@ -30,6 +30,7 @@ struct lkpi80211_state {
 void lkpi80211_set_upcalls(struct ieee80211_hw *hw, const struct lkpi80211_upcalls *upcalls, void *ctx);
 int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count);
 int lkpi80211_tx(struct ieee80211_hw *hw, struct sk_buff *skb);
+int lkpi80211_restart_service(struct ieee80211_hw *hw);
 void lkpi80211_state_get(const struct ieee80211_hw *hw, struct lkpi80211_state *out);
 int lkpi_wifi_glue_attach(struct ieee80211_hw *hw, void (*poll)(struct ieee80211_hw *hw));
 int lkpi_wifi_glue_attach_when_ready(unsigned int rounds);

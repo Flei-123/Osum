@@ -25,6 +25,8 @@
 #define TEST_WALL_MS 5
 #define TEST_WALL_US 300
 #define TEST_WAIT_JIFFIES 2
+#define TEST_POLL_ROUNDS 5000
+#define TEST_CATCHUP_JIFFIES 3
 
 int __popcountdi2(long long value);
 int __popcountsi2(int value);
@@ -429,6 +431,22 @@ static void wall_clock_paths(void)
 	check(fake_clock_ns == before, "a stopped kernel clock ends the wait instead of hanging");
 }
 
+static void poll_tick_paths(void)
+{
+	unsigned long j0;
+	int i;
+
+	clock_step_ns = 0;
+	j0 = jiffies;
+	for (i = 0; i < TEST_POLL_ROUNDS; i++)
+		lkpi_time_tick();
+	check(jiffies == j0, "polling ticks never run jiffies ahead of a stopped kernel clock");
+	fake_clock_ns = ktime_get_ns() + TEST_CATCHUP_JIFFIES * LKPI_NS_PER_JIFFY;
+	lkpi_time_tick();
+	check(jiffies >= j0 + TEST_CATCHUP_JIFFIES - 1 && jiffies <= j0 + TEST_CATCHUP_JIFFIES + 1,
+	      "a polling tick catches jiffies up with the kernel clock and no further");
+}
+
 int main_entry(void)
 {
 	dma_paths();
@@ -440,6 +458,7 @@ int main_entry(void)
 	bit_paths();
 	time_paths();
 	wall_clock_paths();
+	poll_tick_paths();
 	sg_paths();
 	devres_paths();
 	firmware_paths();

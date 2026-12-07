@@ -562,6 +562,57 @@ static void skb_pool(void)
 	check(lkpi_skb_free_count() == pool, "pool whole after the tests");
 }
 
+static u32 count_logged(u32 op)
+{
+	u32 i, n = 0;
+
+	for (i = 0; i < fake.count && i < LOG_MAX; i++)
+		n += fake.log[i].op == op;
+	return n;
+}
+
+static void restart_paths(struct ieee80211_hw *hw)
+{
+	struct lkpi80211_state st;
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u64 leave[3] = { MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			 MACPLAN_OP_UNASSIGN_VIF_CHANCTX, MACPLAN_OP_REMOVE_CHANCTX };
+	u64 rejoin[3] = { MACPLAN_OP_ADD_CHANCTX, MACPLAN_OP_ASSIGN_VIF_CHANCTX,
+			  MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT) };
+	u32 logged;
+	u32 contract_before = fake.contract_errors;
+
+	check(lkpi80211_tx(hw, skb) == LKPI80211_EPROTO, "restart: frames are refused while the restart is pending");
+	kfree_skb(skb);
+	fake.count = 0;
+	check(lkpi80211_restart_service(hw) == 1, "restart: pending restart runs once");
+	check(lkpi80211_restart_service(hw) == 0, "restart: nothing runs when no restart is pending");
+	check(count_logged(MACPLAN_OP_STA_STATE) == 3, "restart: the station is stepped down to not-exist");
+	check(count_logged(MACPLAN_OP_STOP) == 1 && count_logged(MACPLAN_OP_START) == 1, "restart: hardware stopped and started again");
+	check(fake.log[fake.count - 1].op == MACPLAN_OP_ADD_INTERFACE, "restart: interface added last");
+	lkpi80211_state_get(hw, &st);
+	check(st.started && st.iface && !st.chanctx && !st.assigned && st.sta_state == IEEE80211_STA_NOTEXIST,
+	      "restart: state is idle with the interface up");
+	check(fake.contract_errors == contract_before, "restart: teardown obeyed the driver contract");
+	logged = fake.count;
+	skb = alloc_skb(FRAME_BYTES, 0);
+	check(lkpi80211_tx(hw, skb) == LKPI80211_EPROTO, "restart: frames of the lost session are refused");
+	kfree_skb(skb);
+	check(lkpi80211_apply(hw, leave, 3) == 0 && fake.count == logged,
+	      "restart: leave steps of the lost session are accepted without touching the driver");
+	check(lkpi80211_apply(hw, rejoin, 3) == 0, "restart: a new join works after the restart");
+	lkpi80211_state_get(hw, &st);
+	check(st.sta_state == IEEE80211_STA_NONE && st.assigned, "restart: joined again");
+	fake.count = 0;
+	fake.fail_op = MACPLAN_OP_START;
+	fake.fail_rc = -5;
+	ieee80211_restart_hw(hw);
+	while (lkpi80211_restart_service(hw))
+		;
+	check(count_logged(MACPLAN_OP_START) == 3, "restart: failed start retried three times then given up");
+	fake.fail_op = 0;
+}
+
 static void upcall_guards(struct ieee80211_hw *hw)
 {
 	struct lkpi80211_state st;
@@ -588,6 +639,7 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	check(beacon_loss_seen == 1, "beacon loss when associated delivered");
 	ieee80211_restart_hw(hw);
 	check(restart_seen == 1, "restart upcall delivered");
+	restart_paths(hw);
 }
 
 int main_entry(void)

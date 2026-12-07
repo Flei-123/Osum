@@ -103,6 +103,7 @@ static long long glue_rx_take(u64 dst, u64 room)
 
 	if (!glue)
 		return -1;
+	lkpi80211_restart_service(glue->hw);
 	lkpi_time_tick();
 	lkpi_irq_poll();
 	lkpi_napi_run();
@@ -255,7 +256,7 @@ int lkpi_wifi_glue_attach_when_ready(unsigned int rounds)
 			return lkpi_wifi_glue_attach(hw, NULL);
 		if (lkpi_driver_released())
 			return LKPI80211_EPROTO;
-		lkpi_time_tick();
+		lkpi_time_sleep_ns(LKPI_NS_PER_JIFFY);
 		lkpi_irq_poll();
 		lkpi_napi_run();
 	}

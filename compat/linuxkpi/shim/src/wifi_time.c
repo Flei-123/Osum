@@ -87,7 +87,7 @@ void lkpi_time_sleep_ns(u64 ns)
 
 void lkpi_time_tick(void)
 {
-	lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);
+	lkpi_time_advance_ns(0, true);
 }
 
 static void delay_ns(u64 ns)

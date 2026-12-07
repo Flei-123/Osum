@@ -30,6 +30,9 @@ struct lkpi_wifi_hw {
 	struct lkpi80211_upcalls upcalls;
 	void *upcall_ctx;
 	u8 used;
+	u8 restart_pending;
+	u8 restart_failures;
+	u8 plan_stale;
 	u8 priv[LKPI_WIFI_PRIV_MAX] __attribute__((aligned(16)));
 	struct {
 		struct ieee80211_vif vif;
@@ -59,6 +62,9 @@ struct lkpi_wifi_hw *lkpi_wifi_of_sta(const struct ieee80211_sta *sta);
 int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg);
 int lkpi_txq_attach(struct lkpi_wifi_hw *w);
 void lkpi_txq_release(struct lkpi_wifi_hw *w);
+void lkpi_txq_reset(struct lkpi_wifi_hw *w);
+void lkpi_wifi_restart_request(struct lkpi_wifi_hw *w);
+bool lkpi_wifi_plan_stale_swallows(struct lkpi_wifi_hw *w, u32 op);
 bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);

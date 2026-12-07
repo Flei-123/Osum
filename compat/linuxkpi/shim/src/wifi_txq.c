@@ -20,6 +20,17 @@ void lkpi_txq_release(struct lkpi_wifi_hw *w)
 	}
 }
 
+void lkpi_txq_reset(struct lkpi_wifi_hw *w)
+{
+	int i;
+
+	for (i = 0; i < TXQ_COUNT; i++) {
+		skb_queue_purge(&w->txq_queue[i]);
+		if (w->sta.sta.txq[i])
+			memset(w->sta.sta.txq[i]->drv_priv, 0, w->hw.txq_data_size);
+	}
+}
+
 int lkpi_txq_attach(struct lkpi_wifi_hw *w)
 {
 	size_t size = sizeof(struct ieee80211_txq) + w->hw.txq_data_size;

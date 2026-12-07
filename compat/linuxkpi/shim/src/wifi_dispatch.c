@@ -354,6 +354,8 @@ static int op_flush(struct lkpi_wifi_hw *w)
 
 int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 {
+	if (lkpi_wifi_plan_stale_swallows(w, op))
+		return 0;
 	switch (op) {
 	case MACPLAN_OP_START: return op_start(w);
 	case MACPLAN_OP_STOP: return op_stop(w);
@@ -385,6 +387,7 @@ int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count)
 
 	if (!w->state.registered)
 		return LKPI80211_EPROTO;
+	lkpi80211_restart_service(hw);
 	for (i = 0; i < count; i++) {
 		rc = lkpi_wifi_op(w, ops[i] & MACPLAN_OP_MASK, ops[i] >> MACPLAN_ARG_SHIFT);
 		if (rc)

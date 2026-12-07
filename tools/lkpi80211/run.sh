@@ -101,6 +101,7 @@ rtmutant delayearly src/wifi_sched.c "if (time_after(timer->expires, now))" "if 
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
 rtmutant skbdirty src/wifi_skb.c "skb->in_use = 1;" "skb->in_use = 1; skb->shinfo.nr_frags = 1;"
 rtmutant dmaerr src/wifi_mem.c "return addr == DMA_MAPPING_ERROR;" "return 0;"
+rtmutant pollahead src/wifi_time.c "lkpi_time_advance_ns(0, true);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);"
 rtmutant noclock src/wifi_time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
 rtmutant pageref src/wifi_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
 rtmutant sgskip src/wifi_sg.c "if ((size_t)skip >= room) {" "if (0) {"
@@ -137,5 +138,8 @@ wmutant chanorder wifi_dispatch.c "if (!w->state.assigned || w->state.sta_state 
 wmutant norates wifi_dispatch.c "rates |= BIT(i);" "rates |= 0;"
 wmutant nonss wifi_dispatch.c "link->rx_nss = AP_STA_RX_NSS;" "link->rx_nss = 0;"
 wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
+wmutant staleplan wifi_restart.c "w->plan_stale = 1;" "w->plan_stale = 0;"
+wmutant noretry wifi_restart.c "++w->restart_failures < RESTART_ATTEMPTS" "0"
+wmutant keepstation wifi_restart.c "lkpi_wifi_op(w, MACPLAN_OP_STA_STATE, old - 1);" "(void)old;"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
