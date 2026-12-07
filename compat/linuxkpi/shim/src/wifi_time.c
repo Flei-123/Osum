@@ -88,6 +88,7 @@ void lkpi_time_sleep_ns(u64 ns)
 void lkpi_time_tick(void)
 {
 	lkpi_time_advance_ns(0, true);
+	lkpi_work_run();
 }
 
 static void delay_ns(u64 ns)
