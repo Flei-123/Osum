@@ -207,7 +207,7 @@ for c in $CASES; do
         ;;
     intelslow)
         BASEW="$SCHED_WORDS" GARGS="--bt intelslow --bt-fw $T/ibtslow.sfi" QTIMEOUT=230 QWAIT=220 run bts btintel boot bt_slow.sh
-        chk bts "full-size image named" 'intelfw ibt-19-32-2.sfi'
+        chk bts "slow image named" 'intelfw ibt-19-32-2.sfi'
         chk bts "shell ran while the download was in flight" 'intelstate [1-8][^0-9]*$'
         chk bts "firmware loaded" 'bt: intel firmware loaded'
         chk bts "proc reports ok" 'intel ok'
