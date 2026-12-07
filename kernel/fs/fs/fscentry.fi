@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import fs.deferfree
+import fs.dirindex
+import mm.fileshare
+import fs.iattr
+import lib.kstate
+import fs.nidx
+import fs.ofsj
+import fs.pcache
+import libc.regio
+import fs.wbscope
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscfree
+import fs.fs.fscgeom
+
+fn inode_alloc(state: u64, kind: u64) -> u64 {
+    wbscope.before_alloc(state)
+    let last: u64 = fscgeom.inode_count(state)
+    var start: u64 = kstate.get(state, kstate.FSG_OFF + fscbase.G_IHINT)
+    if start < 1 || start > last {
+        start = 1
+    }
+    var ino: u64 = fscalloc.inode_scan_free(state, start, last)
+    if ino == 0 && start > 1 {
+        ino = fscalloc.inode_scan_free(state, 1, start - 1)
+    }
+    if ino == 0 && reclaim_for_space(state) {
+        ino = fscalloc.inode_scan_free(state, 1, last)
+    }
+    if ino == 0 {
+        return 0
+    }
+    if !fscattr.inode_init(state, ino, kind) {
+        return 0
+    }
+    kstate.set(state, kstate.FSG_OFF + fscbase.G_IHINT, ino + 1)
+    return ino
+}
+
+// Every block of a file back to the bitmap.
+fn file_truncate(state: u64, ino: u64) {
+    let flags: u64 = fscgeom.lock_only(state)
+    let scoped: bool = wbscope.begin(state)
+    file_truncate_run(state, ino)
+    let _flushed: bool = wbscope.finish(state, scoped)
+    fscgeom.unlock_only(state, flags)
+    pcache.drop_ino(state, ino)
+    fileshare.drop_ino(state, ino)
+    dirindex.touch(state, ino)
+}
+
+fn file_truncate_run(state: u64, ino: u64) {
+    let vk_flags: u64 = fscgeom.enter(state)
+    reclaim_due(state)
+    deferfree.scope_begin(state)
+    fscalloc.free_batch_begin()
+    if fscfree.truncate_directs(state, ino) {
+        fscfree.truncate_indirects(state, ino)
+    }
+    fscalloc.free_batch_end(state)
+    size_write(state, ino, 0, false)
+    deferfree.scope_end()
+    deferfree.seal(state, blk.wb_epoch(state))
+    fscgeom.leave(state, vk_flags)
+}
+
+// ------------------------------------------------ RUNDE SPEICHER
+fn size_write(state: u64, ino: u64, new_size: u64, only_grow: bool) -> bool {
+    if ino == 0 || ino > fscgeom.inode_count(state) {
+        return false
+    }
+    let known: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
+    if known == new_size || (only_grow && new_size < known) {
+        return true
+    }
+    if only_grow && fscfree.size_defer(state, ino, new_size) {
+        return true
+    }
+    if !fscgeom.inode_block_load(state, fscgeom.inode_block_of(state, ino)) {
+        return false
+    }
+    let at: u64 = fscgeom.buf_in(state) + fscgeom.inode_off(state, ino)
+    let alt: u64 = regio.read64(at + fscbase.I_SIZE)
+    if alt == new_size {
+        return true
+    }
+    if only_grow && new_size < alt {
+        return true
+    }
+    let kind: u64 = regio.read64(at + fscbase.I_TYPE)
+    wbscope.mark_struct(state)
+    regio.write64(at + fscbase.I_SIZE, new_size)
+    if !ofsj.write(state, fscgeom.inode_block_of(state, ino), fscgeom.buf_in(state)) {
+        return false
+    }
+    if kind == fscbase.T_FILE {
+        nidx.note(state, nidx.OP_SIZE, 0, ino, kind, new_size, 0)
+    }
+    return true
+}
+
+fn leaf_run(ino: u64, dn: u64, index: u64, expect: u64, limit: u64) -> u64 {
+    if fscbase.lp_lba == 0 || fscbase.lp_ino != ino || index < dn {
+        return 0
+    }
+    let k: u64 = index - dn
+    if fscbase.lp_group != (k >> fscbase.PER_BLOCK_SHIFT) {
+        return 0
+    }
+    let at: u64 = k & (fscbase.PER_BLOCK - 1)
+    var room: u64 = fscbase.PER_BLOCK - at
+    if room > limit {
+        room = limit
+    }
+    let from: u64 = fscfree.lp_data() + at * 8
+    var n: u64 = 0
+    while n < room && regio.read64(from + n * 8) == expect + n {
+        n = n + 1
+    }
+    return n
+}
+
+// ------------------------------------------------------- the directories
+
+fn name_eq(state: u64, a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    let nl: u64 = fscgeom.name_len(state)
+    while i < nl {
+        let x: u64 = kstate.get8(a + i)
+        let y: u64 = kstate.get8(b + i)
+        if x != y {
+            return false
+        }
+        if x == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn dir_entries(state: u64, dir: u64) -> u64 {
+    return fscattr.inode_get(state, dir, fscbase.I_SIZE) / fscgeom.dirent_size(state)
+}
+
+const ENTRY_FIFO: u64 = 0xFF
+
+const ENTRY_SOCK: u64 = 0xFE
+
+const ENTRY_KIND_SHIFT: u64 = 56
+
+const ENTRY_INO_MASK: u64 = 0x00FFFFFFFFFFFFFF
+
+fn entry_ino(word: u64) -> u64 {
+    return word & ENTRY_INO_MASK
+}
+
+fn entry_kind(word: u64) -> u64 {
+    return word >> ENTRY_KIND_SHIFT
+}
+
+fn entry_kind_slow(state: u64, ino: u64) -> u64 {
+    let kind: u64 = fscattr.inode_get(state, ino, fscbase.I_TYPE)
+    if kind == fscbase.T_DIR || kind == fscbase.T_LINK || fscgeom.version(state) < fscbase.OFS_V2 {
+        return kind
+    }
+    return kind_with_mode(kind, fscattr.inode_get(state, ino, fscbase.I_MODE))
+}
+
+fn kind_with_mode(kind: u64, mode: u64) -> u64 {
+    if kind == fscbase.T_DIR || kind == fscbase.T_LINK {
+        return kind
+    }
+    if (mode & fscbase.SOCK_BIT) != 0 {
+        return ENTRY_SOCK
+    }
+    if (mode & fscbase.FIFO_BIT) != 0 {
+        return ENTRY_FIFO
+    }
+    return kind
+}
+
+fn entry_kind_held(state: u64, ino: u64) -> u64 {
+    if ino == 0 || ino > fscgeom.inode_count(state) || fscgeom.version(state) < fscbase.OFS_V2 {
+        return entry_kind_slow(state, ino)
+    }
+    let packed: u64 = iattr.kind_get(state, fscgeom.inode_block_of(state, ino),
+        fscgeom.inode_slot(state, ino) % fscgeom.inodes_per_block(state))
+    if packed == iattr.MISS {
+        return entry_kind_slow(state, ino)
+    }
+    return kind_with_mode(packed & iattr.KIND_TYPE_MASK, packed >> iattr.KIND_MODE_SHIFT)
+}
+
+fn entry_tag(state: u64, at: u64) {
+    let ino: u64 = regio.read64(at)
+    if ino == 0 {
+        return
+    }
+    regio.write64(at, ino | (entry_kind_held(state, ino) << ENTRY_KIND_SHIFT))
+}
+
+fn slot_count(state: u64, dir: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    let n: u64 = dir_entries(state, dir)
+    fscgeom.leave(state, flags)
+    return n
+}
+
+fn entry_block(state: u64, slot: u64) -> u64 {
+    let de: u64 = fscgeom.dirent_size(state)
+    let first: u64 = slot * de / fscbase.BS
+    if (slot + 1) * de - 1 >= (first + 1) * fscbase.BS {
+        return fscbase.NO_SLOT
+    }
+    return first
+}
+
+fn name_octets(state: u64, name: u64) -> u64 {
+    let limit: u64 = fscgeom.name_len(state) - 1
+    var n: u64 = 0
+    while n < limit && kstate.get8(name + n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn rename_changes_one_sector(state: u64, slot: u64, newname: u64) -> bool {
+    let de: u64 = fscgeom.dirent_size(state)
+    let newlen: u64 = name_octets(state, newname)
+    var first: u64 = fscbase.NO_SLOT
+    var last: u64 = 0
+    var i: u64 = 8
+    while i < de {
+        var want: u64 = 0
+        if i - 8 < newlen {
+            want = kstate.get8(newname + i - 8)
+        }
+        if kstate.get8(fscgeom.buf_nm(state) + i) != want {
+            if first == fscbase.NO_SLOT {
+                first = i
+            }
+            last = i
+        }
+        i = i + 1
+    }
+    if first == fscbase.NO_SLOT {
+        return true
+    }
+    return (slot * de + first) / fscbase.BS == (slot * de + last) / fscbase.BS
+}
+
+fn punktname(p: u64) -> bool {
+    if kstate.get8(p) != 46 {
+        return false
+    }
+    if kstate.get8(p + 1) == 0 {
+        return true
+    }
+    if kstate.get8(p + 1) != 46 {
+        return false
+    }
+    return kstate.get8(p + 2) == 0
+}
+
+// --------------------------------------------------------- the paths
+
+fn p_name(state: u64) -> u64 {
+    return state + kstate.OFS3_OFF + kstate.OP_NAME
+}
+
+fn p_work(state: u64) -> u64 {
+    return state + kstate.OFS3_OFF + kstate.OP_WORK
+}
+
+fn p_build(state: u64) -> u64 {
+    return state + kstate.OFS3_OFF + kstate.OP_BUILD
+}
+
+fn p_link(state: u64) -> u64 {
+    return state + kstate.OFS3_OFF + kstate.OP_LINK
+}
+
+fn strlen(p: u64) -> u64 {
+    var n: u64 = 0
+    while kstate.get8(p + n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn strcopy(from: u64, to: u64, max: u64) -> u64 {
+    var n: u64 = 0
+    while n + 1 < max && kstate.get8(from + n) != 0 {
+        kstate.set8(to + n, kstate.get8(from + n) as u8)
+        n = n + 1
+    }
+    kstate.set8(to + n, 0 as u8)
+    return n
+}
+
+fn link_target_len(state: u64, ino: u64) -> u64 {
+    if fscattr.inode_type(state, ino) != fscbase.T_LINK {
+        return 0
+    }
+    return fscattr.inode_get(state, ino, fscbase.I_SIZE)
+}
+
+fn orphan_release(state: u64, ino: u64) {
+    file_truncate(state, ino)
+    fscattr.inode_set(state, ino, fscbase.I_NLINK, 0)
+    if deferfree.push_inode(state, ino) {
+        deferfree.seal(state, blk.wb_epoch(state))
+        return
+    }
+    fscalloc.inode_release(state, ino)
+}
+
+fn reclaim_apply(state: u64) {
+    let epoch: u64 = blk.wb_epoch(state)
+    let batched: bool = fscbase.fb_on != 0
+    if !batched {
+        fscalloc.free_batch_begin()
+    }
+    while deferfree.take_run(state, epoch) {
+        let first: u64 = deferfree.took_start()
+        let count: u64 = deferfree.took_len()
+        var i: u64 = 0
+        while i < count {
+            fscalloc.block_clear_bit(state, first + i)
+            i = i + 1
+        }
+    }
+    if !batched {
+        fscalloc.free_batch_end(state)
+    }
+    while deferfree.take_inode(state, epoch) {
+        let _freed: bool = fscalloc.inode_free_now(state, deferfree.took_ino())
+    }
+}
+
+fn reclaim_due(state: u64) {
+    if !deferfree.pending() {
+        return
+    }
+    if deferfree.due_pressure() {
+        wbscope.barrier(state)
+    }
+    reclaim_apply(state)
+}
+
+fn reclaim_for_space(state: u64) -> bool {
+    if !deferfree.pending() {
+        return false
+    }
+    wbscope.barrier(state)
+    reclaim_apply(state)
+    return true
+}

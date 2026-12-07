@@ -12,6 +12,13 @@ def read(path):
         return handle.read().decode("latin-1")
 
 
+def read_fs_module(root):
+    paths = [os.path.join(root, "kernel/fs/fs.fi")]
+    fs_dir = os.path.join(root, "kernel/fs/fs")
+    paths += [os.path.join(fs_dir, n) for n in sorted(os.listdir(fs_dir)) if n.endswith(".fi")]
+    return "\n".join(read(p) for p in paths)
+
+
 def source_files():
     for base, dirs, names in os.walk(ROOT):
         dirs[:] = [d for d in dirs if d not in SKIP]
@@ -89,12 +96,13 @@ def main():
 
     paths = list(source_files())
     texts = {p: read(p) for p in paths}
-    fs_text = texts[os.path.join(ROOT, "kernel/fs/fs.fi")]
+    fs_text = read_fs_module(ROOT)
     fs_consts = consts(fs_text)
     ks_consts = consts(texts[os.path.join(ROOT, "kernel/lib/kstate.fi")])
     scope = {}
-    for rel in ("kernel/fs/mnt.fi", "kernel/block/part.fi", "kernel/fs/fs.fi"):
+    for rel in ("kernel/fs/mnt.fi", "kernel/block/part.fi"):
         scope.update(consts(texts[os.path.join(ROOT, rel)]))
+    scope.update(consts(fs_text))
     scope.update(ks_consts)
     scope["MAX_MNT"] = 8
     entry_max = fs_consts.get("ENTRY_MAX", 0)
@@ -108,12 +116,12 @@ def main():
             good("signature carries cap: " + sig.split("(")[0])
         else:
             fail("signature lacks cap: " + sig.split("(")[0])
-    guards = len(re.findall(r"if dirent_size\(state\) > cap \{\s*return 0", fs_text))
+    guards = len(re.findall(r"if (?:\w+\.)?dirent_size\(state\) > cap \{\s*return 0", fs_text))
     if guards >= 2:
         good("entry_at and entry_slot refuse a too small cap")
     else:
         fail("cap guard missing in fs.fi (%d of 2)" % guards)
-    if re.search(r"dent > ENTRY_MAX && dent <= BS \{[^}]*return false", fs_text) and "dent > ENTRY_MAX ||" in fs_text:
+    if re.search(r"dent > ENTRY_MAX && dent <= (?:\w+\.)?BS \{[^}]*return false", fs_text) and "dent > ENTRY_MAX ||" in fs_text:
         good("mount refuses a directory entry size above ENTRY_MAX")
     else:
         fail("mount does not bound the directory entry size by ENTRY_MAX")

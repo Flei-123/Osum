@@ -11,8 +11,8 @@ echo "$out" | tail -3
 echo "$out" | grep -q 'ENTBUF: .* 0 failed' && ok "tree is clean" || bad "tree is clean"
 mutant() {
     local name=$1 file=$2 from=$3 to=$4
-    rm -rf "$D/m"; mkdir -p "$D/m/kernel/fs" "$D/m/kernel/lib" "$D/m/kernel/block" "$D/m/kernel/bus" "$D/m/kernel/diag" "$D/m/kernel/sys"
-    for f in kernel/fs/fs.fi kernel/fs/mnt.fi kernel/fs/ofs.fi kernel/lib/kstate.fi kernel/block/part.fi kernel/bus/drvstore.fi kernel/diag/hw.fi kernel/sys/sys.fi kernel/kmain.fi; do cp "$f" "$D/m/$f"; done
+    rm -rf "$D/m"; mkdir -p "$D/m/kernel/fs/fs" "$D/m/kernel/lib" "$D/m/kernel/block" "$D/m/kernel/bus" "$D/m/kernel/diag" "$D/m/kernel/sys"
+    for f in kernel/fs/fs.fi kernel/fs/mnt.fi kernel/fs/ofs.fi kernel/fs/fs/*.fi kernel/lib/kstate.fi kernel/block/part.fi kernel/bus/drvstore.fi kernel/diag/hw.fi kernel/sys/sys.fi kernel/kmain.fi; do cp "$f" "$D/m/$f"; done
     python3 -I - "$D/m/$file" "$from" "$to" <<'PY'
 import sys
 path, old, new = sys.argv[1:4]
@@ -28,10 +28,10 @@ mutant "ofs scratch into sector buffer" kernel/fs/ofs.fi 'SCRATCH_OFF: u64 = 0x9
 mutant "ofs scratch onto devfs scratch" kernel/fs/ofs.fi 'SCRATCH_OFF: u64 = 0x980' 'SCRATCH_OFF: u64 = 0x800'
 mutant "missing cap argument" kernel/bus/drvstore.fi 'fs.entry_at(state, dir, i, (&ent_buf[0]) as u64, ENT_BYTES)' 'fs.entry_at(state, dir, i, (&ent_buf[0]) as u64)'
 mutant "cap below entry size" kernel/bus/drvstore.fi 'const ENT_BYTES: u64 = 264' 'const ENT_BYTES: u64 = 32'
-mutant "entry max too small" kernel/fs/fs.fi 'const ENTRY_MAX: u64 = 264' 'const ENTRY_MAX: u64 = 32'
-mutant "no runtime guard" kernel/fs/fs.fi 'if dirent_size(state) > cap {' 'if dirent_size(state) > 4096 {'
+mutant "entry max too small" kernel/fs/fs/fscmount.fi 'const ENTRY_MAX: u64 = 264' 'const ENTRY_MAX: u64 = 32'
+mutant "no runtime guard" kernel/fs/fs/fscwritescan.fi 'if fscgeom.dirent_size(state) > cap {' 'if fscgeom.dirent_size(state) > 4096 {'
 mutant "name page overflow" kernel/sys/sysfile.fi 'NB_FSTYPE - NB_ENT)' '1024)'
-mutant "mount accepts any entry size" kernel/fs/fs.fi 'dent < DIRENT || dent > ENTRY_MAX ||' 'dent < DIRENT || dent > BS ||'
-mutant "mount refusal removed" kernel/fs/fs.fi 'if dent > ENTRY_MAX && dent <= BS {' 'if dent > 99999 && dent <= BS {'
+mutant "mount accepts any entry size" kernel/fs/fs/fscmount.fi 'dent < fscbase.DIRENT || dent > ENTRY_MAX ||' 'dent < fscbase.DIRENT || dent > fscbase.BS ||'
+mutant "mount refusal removed" kernel/fs/fs/fscmount.fi 'if dent > ENTRY_MAX && dent <= fscbase.BS {' 'if dent > 99999 && dent <= fscbase.BS {'
 echo "ENTBUF: $pass passed, $fail failed"
 [ "$fail" = 0 ]

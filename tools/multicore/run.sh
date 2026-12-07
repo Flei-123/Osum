@@ -61,8 +61,8 @@ else bad "MAX_CPUS=$mc, but gs_good holds $gg -- cores above it would never get 
 echo
 echo "== 3. no shared block buffer without the lock L_FS =="
 py=$(python3 - <<'PYEOF'
-import re
-s=open("kernel/fs/fs.fi","rb").read().decode("utf-8","surrogateescape")
+import re, subprocess
+s=subprocess.run(["bash","tools/structure/catprog.sh","kernel/fs/fs.fi"],capture_output=True,check=True).stdout.decode("utf-8","surrogateescape")
 funcs={}; cur=None; body=[]
 for l in s.split("\n"):
     m=re.match(r"^fn (\w+)\(", l)

@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fs.dirindex
+import fs.iattr
+import lib.kstate
+import libc.octets
+import fs.ofsj
+import libc.regio
+import sched.time
+import fs.fs.fscbase
+import fs.fs.fscgeom
+
+const I_UID: u64 = 96
+
+const I_GID: u64 = 104
+
+const NODE_BITS: u64 = 12288
+
+// ---------------------------------------------------------- RUNDE OFS3
+fn inode_ctime(state: u64, ino: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    return inode_get(state, ino, fscbase.I_CTIME)
+}
+
+fn inode_mtime(state: u64, ino: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    return inode_get(state, ino, fscbase.I_MTIME)
+}
+
+fn inode_atime(state: u64, ino: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    return inode_get(state, ino, fscbase.I_ATIME)
+}
+
+fn set_times(state: u64, ino: u64, c: u64, m: u64, a: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return false
+    }
+    if ino == 0 || ino > fscgeom.inode_count(state) {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    if !fscgeom.inode_block_load(state, fscgeom.inode_block_of(state, ino)) {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    let at: u64 = fscgeom.buf_in(state) + fscgeom.inode_off(state, ino)
+    if c != 0 {
+        regio.write64(at + fscbase.I_CTIME, c)
+    }
+    if m != 0 {
+        regio.write64(at + fscbase.I_MTIME, m)
+    }
+    if a != 0 {
+        regio.write64(at + fscbase.I_ATIME, a)
+    }
+    let r: bool = ofsj.write(state, fscgeom.inode_block_of(state, ino), fscgeom.buf_in(state))
+    fscgeom.leave(state, flags)
+    return r
+}
+
+fn touch_atime(state: u64, ino: u64) {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return
+    }
+    if kstate.mode_on(state, kstate.O_NOATIME) {
+        return
+    }
+    let nun: u64 = time.now_sec(state)
+    if nun == 0 {
+        return
+    }
+    // r1181: RELATIME. The old rule (write whenever the second changed) made every poller that opens a config file once a
+    // second cost one journalled inode write per file and second (measured: the taskbar alone, ~4.4 sector writes/s = 1139
+    // outw/s of PIO in an idle desktop). Like Linux `relatime`: write only when the access time is not newer than the
+    // modification/creation time (the first read after a change) or is older than a day. A stamp from the FUTURE (image
+    // built on a host whose clock is ahead, RTC zone not known yet) says nothing about "changed since" and is ignored.
+    let at: u64 = inode_get(state, ino, fscbase.I_ATIME)
+    let mt: u64 = inode_get(state, ino, fscbase.I_MTIME)
+    let ct: u64 = inode_get(state, ino, fscbase.I_CTIME)
+    if at == nun {
+        return
+    }
+    if at != 0 && at <= nun && nun - at < ATIME_STALE && (mt > nun || at > mt) && (ct > nun || at > ct) {
+        return
+    }
+    set_times(state, ino, 0, 0, nun)
+}
+
+const ATIME_STALE: u64 = 86400
+
+fn touch_mtime(state: u64, ino: u64) {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return
+    }
+    let nun: u64 = time.now_sec(state)
+    if nun == 0 || inode_get(state, ino, fscbase.I_MTIME) == nun {
+        return
+    }
+    set_times(state, ino, 0, nun, 0)
+}
+
+fn inode_mode(state: u64, ino: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return 493 // 0o755
+    }
+    return inode_get(state, ino, fscbase.I_MODE) & 4095
+}
+
+fn inode_uid(state: u64, ino: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return 0
+    }
+    return inode_get(state, ino, I_UID)
+}
+
+fn inode_gid(state: u64, ino: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return 0
+    }
+    return inode_get(state, ino, I_GID)
+}
+
+fn inode_is_fifo(state: u64, ino: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    return (inode_get(state, ino, fscbase.I_MODE) & fscbase.FIFO_BIT) != 0
+}
+
+fn inode_is_sock(state: u64, ino: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    return (inode_get(state, ino, fscbase.I_MODE) & fscbase.SOCK_BIT) != 0
+}
+
+fn mark_sock(state: u64, ino: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let r: bool = inode_set(state, ino, fscbase.I_MODE, inode_get(state, ino, fscbase.I_MODE) | fscbase.SOCK_BIT)
+    fscgeom.leave(state, flags)
+    return r
+}
+
+fn mark_fifo(state: u64, ino: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let r: bool = inode_set(state, ino, fscbase.I_MODE, inode_get(state, ino, fscbase.I_MODE) | fscbase.FIFO_BIT)
+    fscgeom.leave(state, flags)
+    return r
+}
+
+fn set_mode(state: u64, ino: u64, mode: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let r: bool = inode_set(state, ino, fscbase.I_MODE, (mode & 4095) | (inode_get(state, ino, fscbase.I_MODE) & NODE_BITS))
+    fscgeom.leave(state, flags)
+    return r
+}
+
+fn set_owner(state: u64, ino: u64, uid: u64, gid: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    var r: bool = true
+    if uid != (0 -% 1) {
+        r = inode_set(state, ino, I_UID, uid)
+    }
+    if r && gid != (0 -% 1) {
+        r = inode_set(state, ino, I_GID, gid)
+    }
+    fscgeom.leave(state, flags)
+    return r
+}
+
+fn set_meta(state: u64, ino: u64, mode: u64, uid: u64, gid: u64) -> bool {
+    if fscgeom.version(state) < fscbase.OFS_V2 {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    var r: bool = inode_set(state, ino, fscbase.I_MODE, (mode & 4095) | (inode_get(state, ino, fscbase.I_MODE) & NODE_BITS))
+    if r {
+        r = inode_set(state, ino, I_UID, uid)
+    }
+    if r {
+        r = inode_set(state, ino, I_GID, gid)
+    }
+    fscgeom.leave(state, flags)
+    return r
+}
+
+//     desk: start /bin/taskbar  pid=0
+//     elf: refused, reason 1  no such file
+//     desk: start /bin/launcher pid=0
+//     elf: refused, reason 2  not a plain file
+fn put_attrs(state: u64, lba: u64, idx: u64, at: u64) {
+    var mtime: u64 = 0
+    var ctime: u64 = 0
+    var atime: u64 = 0
+    if fscgeom.version(state) >= fscbase.OFS_V3 {
+        mtime = kstate.get(at, fscbase.I_MTIME)
+        ctime = kstate.get(at, fscbase.I_CTIME)
+        atime = kstate.get(at, fscbase.I_ATIME)
+    }
+    iattr.put(state, lba, idx, kstate.get(at, fscbase.I_TYPE), kstate.get(at, fscbase.I_SIZE), kstate.get(at, fscbase.I_MODE),
+        kstate.get(at, I_UID), kstate.get(at, I_GID), mtime, ctime, atime)
+    iattr.put_pointers(lba, idx, at)
+}
+
+fn inode_get(state: u64, ino: u64, field: u64) -> u64 {
+    if ino == 0 || ino > fscgeom.inode_count(state) {
+        return 0
+    }
+    let flags: u64 = fscgeom.enter(state)
+    var v: u64 = 0
+    let which: u64 = iattr.which_of(field)
+    let lba: u64 = fscgeom.inode_block_of(state, ino)
+    let off: u64 = fscgeom.inode_off(state, ino)
+    if which != iattr.MISS {
+        v = iattr.get(state, lba, off / fscgeom.inode_bytes(state), which)
+        if v != iattr.MISS {
+            fscgeom.leave(state, flags)
+            return v
+        }
+        v = 0
+    }
+    if fscgeom.inode_block_peek(state, lba) {
+        let at: u64 = fscgeom.buf_in(state) + off
+        v = kstate.get(at, field)
+        if which != iattr.MISS {
+            put_attrs(state, lba, off / fscgeom.inode_bytes(state), at)
+        }
+    }
+    fscgeom.leave(state, flags)
+    return v
+}
+
+fn inode_perm_slow(state: u64, ino: u64, out: u64) {
+    *(out as *mut u64) = inode_type(state, ino)
+    *((out + 8) as *mut u64) = inode_mode(state, ino)
+    *((out + 16) as *mut u64) = inode_uid(state, ino)
+    *((out + 24) as *mut u64) = inode_gid(state, ino)
+}
+
+fn inode_perm(state: u64, ino: u64, out: u64) {
+    if ino == 0 || ino > fscgeom.inode_count(state) || fscgeom.version(state) < fscbase.OFS_V2 {
+        inode_perm_slow(state, ino, out)
+        return
+    }
+    let flags: u64 = fscgeom.enter(state)
+    inode_perm_locked(state, ino, out)
+    fscgeom.leave(state, flags)
+}
+
+fn inode_perm_locked(state: u64, ino: u64, out: u64) {
+    if ino == 0 || ino > fscgeom.inode_count(state) || fscgeom.version(state) < fscbase.OFS_V2 {
+        inode_perm_slow(state, ino, out)
+        return
+    }
+    let lba: u64 = fscgeom.inode_block_of(state, ino)
+    let idx: u64 = fscgeom.inode_slot(state, ino) % fscgeom.inodes_per_block(state)
+    if !iattr.perm_get(state, lba, idx, out) {
+        inode_perm_slow(state, ino, out)
+        return
+    }
+    *((out + 8) as *mut u64) = kstate.get(out, 8) & 4095
+}
+
+fn inode_set(state: u64, ino: u64, field: u64, v: u64) -> bool {
+    if ino == 0 || ino > fscgeom.inode_count(state) {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    var ok: bool = false
+    if fscgeom.inode_block_load(state, fscgeom.inode_block_of(state, ino)) {
+        regio.write64(fscgeom.buf_in(state) + fscgeom.inode_off(state, ino) + field, v)
+        ok = ofsj.write(state, fscgeom.inode_block_of(state, ino), fscgeom.buf_in(state))
+    }
+    fscgeom.leave(state, flags)
+    return ok
+}
+
+fn inode_type(state: u64, ino: u64) -> u64 {
+    return inode_get(state, ino, fscbase.I_TYPE)
+}
+
+fn inode_size(state: u64, ino: u64) -> u64 {
+    return inode_get(state, ino, fscbase.I_SIZE)
+}
+
+fn inode_get_blind(state: u64, ino: u64, field: u64) -> u64 {
+    if ino == 0 || ino > fscgeom.inode_count(state) {
+        return 0
+    }
+    if !fscgeom.inode_block_peek(state, fscgeom.inode_block_of(state, ino)) {
+        return 0
+    }
+    return regio.read64(fscgeom.buf_in(state) + fscgeom.inode_off(state, ino) + field)
+}
+
+fn race_ino(state: u64, index: u64) -> u64 {
+    let ipb: u64 = fscgeom.inodes_per_block(state)
+    if ipb == 0 {
+        return 1
+    }
+    let ino: u64 = 1 + index * ipb
+    if ino == 0 || ino > fscgeom.inode_count(state) {
+        return 1
+    }
+    return ino
+}
+
+fn race_soll(state: u64, index: u64) -> u64 {
+    return inode_get(state, race_ino(state, index), fscbase.I_TYPE)
+}
+
+fn race_core(state: u64, index: u64, soll: u64, runden: u64,
+    blind: bool) -> u64 {
+    let ino: u64 = race_ino(state, index)
+    var errors: u64 = 0
+    var i: u64 = 0
+    while i < runden {
+        var v: u64 = 0
+        if blind {
+            v = inode_get_blind(state, ino, fscbase.I_TYPE)
+        } else {
+            v = inode_get(state, ino, fscbase.I_TYPE)
+        }
+        if v != soll {
+            errors = errors + 1
+        }
+        i = i + 1
+    }
+    return errors
+}
+
+// A whole inode at once: cheaper than eighteen single writes, and it is
+// the only way a new inode gets a clean state.
+fn inode_init(state: u64, ino: u64, kind: u64) -> bool {
+    let flags: u64 = fscgeom.enter(state)
+    dirindex.touch(state, ino)
+    if !fscgeom.inode_block_load(state, fscgeom.inode_block_of(state, ino)) {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    let at: u64 = fscgeom.buf_in(state) + fscgeom.inode_off(state, ino)
+    octets.zero(at, fscgeom.inode_bytes(state))
+    regio.write64(at + fscbase.I_TYPE, kind)
+    regio.write64(at + fscbase.I_NLINK, 1)
+    if fscgeom.version(state) >= fscbase.OFS_V3 {
+        let nun: u64 = time.now_sec(state)
+        regio.write64(at + fscbase.I_CTIME, nun)
+        regio.write64(at + fscbase.I_MTIME, nun)
+        regio.write64(at + fscbase.I_ATIME, nun)
+    }
+    let ok: bool = ofsj.write(state, fscgeom.inode_block_of(state, ino),
+        fscgeom.buf_in(state))
+    fscgeom.leave(state, flags)
+    return ok
+}

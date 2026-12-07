@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import lib.kstate
+import fs.ofsj
+import libc.regio
+import fs.wbscope
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscentry
+import fs.fs.fscfree
+import fs.fs.fscgeom
+
+static mut dir_zone: u64 = 0
+
+fn block_alloc_leaf(state: u64) -> u64 {
+    fscbase.leaf_alloc = 1
+    let b: u64 = block_alloc(state)
+    fscbase.leaf_alloc = 0
+    return b
+}
+
+fn block_alloc_for(state: u64, ino: u64, index: u64) -> u64 {
+    if index != 0 && fscattr.inode_type(state, ino) == fscbase.T_DIR {
+        dir_zone = 1
+    }
+    let b: u64 = block_alloc_leaf(state)
+    dir_zone = 0
+    return b
+}
+
+fn walk_leaf(state: u64, block: u64, k: u64, grow: bool) -> u64 {
+    fscbase.leaf_alloc = 1
+    let b: u64 = walk_level(state, block, k, grow)
+    fscbase.leaf_alloc = 0
+    return b
+}
+
+fn block_alloc(state: u64) -> u64 {
+    if fscbase.run_left != 0 && fscalloc.leaf_overwrite_pending() {
+        if fscbase.reserve_left == 0 {
+            fscalloc.claim_run(state)
+        }
+        if fscbase.reserve_left != 0 {
+            return fscalloc.reserve_take()
+        }
+    }
+    wbscope.before_alloc(state)
+    let last: u64 = fscgeom.total_blocks(state)
+    var lim: u64 = fscgeom.max_blocks(state)
+    if last < lim {
+        lim = last
+    }
+    let von: u64 = fscgeom.data_start(state)
+    if von >= lim {
+        return 0
+    }
+    if dir_zone != 0 {
+        let top: u64 = fscalloc.search_free_down(state, von, lim)
+        if top != 0 {
+            return top
+        }
+    }
+    var start: u64 = kstate.get(state, kstate.FSG_OFF + fscbase.G_HINT)
+    if start < von || start >= lim {
+        start = von
+    }
+    let got: u64 = fscalloc.search_free(state, start, lim)
+    if got != 0 {
+        return got
+    }
+    let wrapped: u64 = fscalloc.search_free(state, von, start)
+    if wrapped != 0 || !fscentry.reclaim_for_space(state) {
+        return wrapped
+    }
+    return fscalloc.search_free(state, von, lim)
+}
+
+fn quad_block(state: u64, ino: u64, q: u64, grow: bool) -> u64 {
+    var l1: u64 = fscattr.inode_get(state, ino, fscbase.I_QINDIRECT)
+    if l1 == 0 {
+        if !grow {
+            return 0
+        }
+        l1 = block_alloc(state)
+        if l1 == 0 {
+            return 0
+        }
+        fscattr.inode_set(state, ino, fscbase.I_QINDIRECT, l1)
+    }
+    let l2: u64 = walk_level(state, l1, q / (fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK), grow)
+    if l2 == 0 {
+        return 0
+    }
+    let l3: u64 = walk_level(state, l2, (q / (fscbase.PER_BLOCK * fscbase.PER_BLOCK)) % fscbase.PER_BLOCK, grow)
+    if l3 == 0 {
+        return 0
+    }
+    let l4: u64 = walk_level(state, l3, (q / fscbase.PER_BLOCK) % fscbase.PER_BLOCK, grow)
+    if l4 == 0 {
+        return 0
+    }
+    return walk_leaf(state, l4, q % fscbase.PER_BLOCK, grow)
+}
+
+// The block behind the ONE indirect pointer of the inode: 64 of them.
+fn single_block(state: u64, ino: u64, k: u64, grow: bool) -> u64 {
+    var ib: u64 = fscattr.inode_get(state, ino, fscbase.I_INDIRECT)
+    if ib == 0 {
+        if !grow {
+            return 0
+        }
+        ib = block_alloc(state)
+        if ib == 0 {
+            return 0
+        }
+        fscattr.inode_set(state, ino, fscbase.I_INDIRECT, ib)
+    }
+    if !ofsj.read(state, ib, fscgeom.buf_ib(state)) {
+        return 0
+    }
+    let b: u64 = regio.read64(fscgeom.buf_ib(state) + k * 8)
+    if b != 0 || !grow {
+        return b
+    }
+    let fresh: u64 = block_alloc_for(state, ino, 1)
+    if fresh == 0 {
+        return 0
+    }
+    if !ofsj.read(state, ib, fscgeom.buf_ib(state)) {
+        return 0
+    }
+    regio.write64(fscgeom.buf_ib(state) + k * 8, fresh)
+    ofsj.write(state, ib, fscgeom.buf_ib(state))
+    return fresh
+}
+
+// ROUND K4: two levels. The block of the inode holds 64 pointers to
+// blocks, and each of THOSE holds 64 pointers to data -- 4096 blocks, and
+// with them the ceiling that made this round necessary is gone. Every
+// allocation happens BEFORE the buffer it belongs in is read: `block_alloc`
+// writes a block of its own, and a buffer held across it would come back
+// changed.
+fn double_block(state: u64, ino: u64, d: u64, grow: bool) -> u64 {
+    var l1: u64 = fscattr.inode_get(state, ino, fscbase.I_DINDIRECT)
+    if l1 == 0 {
+        if !grow {
+            return 0
+        }
+        l1 = block_alloc(state)
+        if l1 == 0 {
+            return 0
+        }
+        fscattr.inode_set(state, ino, fscbase.I_DINDIRECT, l1)
+    }
+    if !ofsj.read(state, l1, fscgeom.buf_ib(state)) {
+        return 0
+    }
+    let slot: u64 = d / fscbase.PER_BLOCK
+    var l2: u64 = regio.read64(fscgeom.buf_ib(state) + slot * 8)
+    if l2 == 0 {
+        if !grow {
+            return 0
+        }
+        l2 = block_alloc(state)
+        if l2 == 0 {
+            return 0
+        }
+        if !ofsj.read(state, l1, fscgeom.buf_ib(state)) {
+            return 0
+        }
+        regio.write64(fscgeom.buf_ib(state) + slot * 8, l2)
+        ofsj.write(state, l1, fscgeom.buf_ib(state))
+    }
+    if !ofsj.read(state, l2, fscgeom.buf_i2(state)) {
+        return 0
+    }
+    let at: u64 = d % fscbase.PER_BLOCK
+    let b: u64 = regio.read64(fscgeom.buf_i2(state) + at * 8)
+    if b != 0 || !grow {
+        return b
+    }
+    let fresh: u64 = block_alloc_for(state, ino, 1)
+    if fresh == 0 {
+        return 0
+    }
+    if !ofsj.read(state, l2, fscgeom.buf_i2(state)) {
+        return 0
+    }
+    regio.write64(fscgeom.buf_i2(state) + at * 8, fresh)
+    ofsj.write(state, l2, fscgeom.buf_i2(state))
+    return fresh
+}
+
+// ---------------------------------------------------------- RUNDE OFS3
+fn triple_block(state: u64, ino: u64, t: u64, grow: bool) -> u64 {
+    var l1: u64 = fscattr.inode_get(state, ino, fscbase.I_TINDIRECT)
+    if l1 == 0 {
+        if !grow {
+            return 0
+        }
+        l1 = block_alloc(state)
+        if l1 == 0 {
+            return 0
+        }
+        fscattr.inode_set(state, ino, fscbase.I_TINDIRECT, l1)
+    }
+    let i1: u64 = t / (fscbase.PER_BLOCK * fscbase.PER_BLOCK)
+    let l2: u64 = walk_level(state, l1, i1, grow)
+    if l2 == 0 {
+        return 0
+    }
+    let i2: u64 = (t / fscbase.PER_BLOCK) % fscbase.PER_BLOCK
+    let l3: u64 = walk_level(state, l2, i2, grow)
+    if l3 == 0 {
+        return 0
+    }
+    return walk_leaf(state, l3, t % fscbase.PER_BLOCK, grow)
+}
+
+fn walk_level(state: u64, block: u64, k: u64, grow: bool) -> u64 {
+    if !ofsj.read(state, block, fscgeom.buf_ib(state)) {
+        return 0
+    }
+    let b: u64 = regio.read64(fscgeom.buf_ib(state) + k * 8)
+    if b != 0 || !grow {
+        return b
+    }
+    let fresh: u64 = block_alloc(state)
+    if fresh == 0 {
+        return 0
+    }
+    if !ofsj.read(state, block, fscgeom.buf_ib(state)) {
+        return 0
+    }
+    regio.write64(fscgeom.buf_ib(state) + k * 8, fresh)
+    if !ofsj.write(state, block, fscgeom.buf_ib(state)) {
+        return 0
+    }
+    return fresh
+}
+
+// ------------------------------------------------------ reading, writing
+
+// Both take KERNEL addresses. What comes out of ring 3 is copied into the
+// data area by `sys.fi` beforehand and checked there -- a file system
+// that followed a pointer of a process would be a hole.
+// LA-9: the lowest-level pointer block that covers file block `index` (index >= directs), 0 for a hole. Mirrors `file_block`, grow = false; clobbers `buf_ib`.
+fn leaf_of(state: u64, ino: u64, index: u64, dn: u64) -> u64 {
+    let k: u64 = index - dn
+    if k < fscbase.PER_BLOCK {
+        return fscattr.inode_get(state, ino, fscbase.I_INDIRECT)
+    }
+    let d: u64 = k - fscbase.PER_BLOCK
+    if d < fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        let l1: u64 = fscattr.inode_get(state, ino, fscbase.I_DINDIRECT)
+        if l1 == 0 {
+            return 0
+        }
+        return walk_level(state, l1, d / fscbase.PER_BLOCK, false)
+    }
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    let t: u64 = d - fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    if t < fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        let t1: u64 = fscattr.inode_get(state, ino, fscbase.I_TINDIRECT)
+        if t1 == 0 {
+            return 0
+        }
+        let t2: u64 = walk_level(state, t1, t / (fscbase.PER_BLOCK * fscbase.PER_BLOCK), false)
+        if t2 == 0 {
+            return 0
+        }
+        return walk_level(state, t2, (t / fscbase.PER_BLOCK) % fscbase.PER_BLOCK, false)
+    }
+    let q: u64 = t - fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    if q >= fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        return 0
+    }
+    let q1: u64 = fscattr.inode_get(state, ino, fscbase.I_QINDIRECT)
+    if q1 == 0 {
+        return 0
+    }
+    let q2: u64 = walk_level(state, q1, q / (fscbase.PER_BLOCK * fscbase.PER_BLOCK * fscbase.PER_BLOCK), false)
+    if q2 == 0 {
+        return 0
+    }
+    let q3: u64 = walk_level(state, q2, (q / (fscbase.PER_BLOCK * fscbase.PER_BLOCK)) % fscbase.PER_BLOCK, false)
+    if q3 == 0 {
+        return 0
+    }
+    return walk_level(state, q3, (q / fscbase.PER_BLOCK) % fscbase.PER_BLOCK, false)
+}
+
+fn leaf_ptr_block(state: u64, ino: u64, k: u64, grow: bool) -> u64 {
+    if k < fscbase.PER_BLOCK {
+        var ib: u64 = fscattr.inode_get(state, ino, fscbase.I_INDIRECT)
+        if ib == 0 && grow {
+            ib = block_alloc(state)
+            if ib != 0 {
+                fscattr.inode_set(state, ino, fscbase.I_INDIRECT, ib)
+            }
+        }
+        return ib
+    }
+    let d: u64 = k - fscbase.PER_BLOCK
+    if d < fscbase.PER_BLOCK * fscbase.PER_BLOCK {
+        var l1: u64 = fscattr.inode_get(state, ino, fscbase.I_DINDIRECT)
+        if l1 == 0 && grow {
+            l1 = block_alloc(state)
+            if l1 != 0 {
+                fscattr.inode_set(state, ino, fscbase.I_DINDIRECT, l1)
+            }
+        }
+        if l1 == 0 {
+            return 0
+        }
+        return walk_level(state, l1, d / fscbase.PER_BLOCK, grow)
+    }
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    let t: u64 = d - fscbase.PER_BLOCK * fscbase.PER_BLOCK
+    var t1: u64 = fscattr.inode_get(state, ino, fscbase.I_TINDIRECT)
+    if t1 == 0 && grow {
+        t1 = block_alloc(state)
+        if t1 != 0 {
+            fscattr.inode_set(state, ino, fscbase.I_TINDIRECT, t1)
+        }
+    }
+    if t1 == 0 {
+        return 0
+    }
+    let t2: u64 = walk_level(state, t1, t / (fscbase.PER_BLOCK * fscbase.PER_BLOCK), grow)
+    if t2 == 0 {
+        return 0
+    }
+    return walk_level(state, t2, (t / fscbase.PER_BLOCK) % fscbase.PER_BLOCK, grow)
+}
+
+fn dp_block(state: u64, ino: u64, index: u64) -> u64 {
+    if !fscfree.dp_load(state, ino) {
+        return 0
+    }
+    let b: u64 = fscbase.dp_ptr[index as usize]
+    if b != 0 {
+        return b
+    }
+    if fscbase.dp_dirty != 0 && blk.wb_freed_pending(state) && !fscfree.dp_flush(state) {
+        return 0
+    }
+    let fresh: u64 = block_alloc_for(state, ino, index)
+    if fresh == 0 {
+        return 0
+    }
+    fscbase.dp_ptr[index as usize] = fresh
+    fscbase.dp_dirty = 1
+    return fresh
+}
