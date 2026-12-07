@@ -575,13 +575,15 @@ class Dev:
     def serve_in(self):
         if BT is not None:
             while self.pend_in:
-                ready = BT.acl_ready()
-                if not ready:
-                    return
+                pkt = BT.bulk_event()
+                if pkt is None:
+                    ready = BT.acl_ready()
+                    if not ready:
+                        return
+                    pkt = ready.pop(0)
+                    if ready:
+                        BT.peri.out = [(0, p) for p in ready] + BT.peri.out
                 rid, ep, ln = self.pend_in.pop(0)
-                pkt = ready.pop(0)
-                if ready:
-                    BT.peri.out = [(0, p) for p in ready] + BT.peri.out
                 self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, 0, len(pkt) & 0xFFFF, 0, len(pkt) >> 16) + pkt)
             return
         if CH is not None and CH.wedged:

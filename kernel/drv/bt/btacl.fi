@@ -2,6 +2,7 @@
 profile kernel
 
 import drv.usb.xhci
+import drv.bt.btbulkev
 import libc.octets
 import libc.regio
 import bt.l2cap
@@ -11,10 +12,8 @@ export {
 }
 
 const F_CMD: u64 = 0x000
-const F_RX: u64 = 0x200
 const F_TX: u64 = 0x300
 const F_REASM: u64 = 0x400
-const RX_LEN: u64 = 256
 const REASM_MAX: u64 = 512
 const CRED_START: u64 = 2
 const CRED_MAX: u64 = 8
@@ -26,7 +25,6 @@ const A_FRAME: u64 = 0
 const A_SLOT: u64 = 1
 const A_IN: u64 = 2
 const A_OUT: u64 = 3
-const A_SEQ: u64 = 4
 const A_ARMED: u64 = 5
 const A_CRED: u64 = 6
 const A_RLEN: u64 = 7
@@ -46,6 +44,7 @@ fn setup(frame: u64, slot: u64, indci: u64, outdci: u64) {
     as_(A_SLOT, slot)
     as_(A_IN, indci)
     as_(A_OUT, outdci)
+    btbulkev.setup(frame, slot, indci)
     as_(A_ARMED, 0)
     as_(A_CRED, CRED_START)
     as_(A_RLEN, 0)
@@ -78,13 +77,11 @@ fn arm(state: u64) -> bool {
     if ag(A_IN) == 0 {
         return false
     }
-    let i: u64 = xhci.ep_find(state, ag(A_SLOT), ag(A_IN))
-    if i >= xhci.MAX_EP {
+    if !btbulkev.outstanding(state) && !btbulkev.rearm(state) {
         return false
     }
-    as_(A_SEQ, xhci.ep_seq(state, i))
     as_(A_ARMED, 1)
-    return xhci.int_queue(state, ag(A_SLOT), ag(A_IN), ag(A_FRAME) + F_RX, RX_LEN)
+    return true
 }
 
 fn drop_reasm() {
@@ -118,7 +115,7 @@ fn finish_check() -> bool {
 }
 
 fn consume(n: u64) -> bool {
-    let buf: u64 = ag(A_FRAME) + F_RX
+    let buf: u64 = btbulkev.buffer()
     if n < l2cap.ACL_HDR || l2cap.ACL_HDR + l2cap.acl_plen(buf) > n || ag(A_LINK) == 0 || l2cap.acl_handle(buf) != ag(A_LINK) - 1 {
         as_(A_DROPS, ag(A_DROPS) + 1)
         return false
@@ -138,23 +135,15 @@ fn consume(n: u64) -> bool {
 }
 
 fn rx_poll(state: u64) -> bool {
-    if ag(A_ARMED) == 0 {
+    if ag(A_ARMED) == 0 || !btbulkev.completed(state) {
         return false
     }
-    let i: u64 = xhci.ep_find(state, ag(A_SLOT), ag(A_IN))
-    if i >= xhci.MAX_EP || xhci.ep_seq(state, i) == ag(A_SEQ) {
-        return false
-    }
-    as_(A_SEQ, xhci.ep_seq(state, i))
+    let n: u64 = btbulkev.length(state)
     var ready: bool = false
-    let cc: u64 = xhci.ep_code(state, i)
-    if cc == xhci.CC_SUCCESS || cc == xhci.CC_SHORT {
-        let resid: u64 = xhci.ep_resid(state, i)
-        if resid <= RX_LEN {
-            ready = consume(RX_LEN - resid)
-        }
+    if n > 0 {
+        ready = consume(n)
     }
-    let _q: bool = xhci.int_queue(state, ag(A_SLOT), ag(A_IN), ag(A_FRAME) + F_RX, RX_LEN)
+    let _q: bool = btbulkev.rearm(state)
     return ready
 }
 

@@ -18,6 +18,7 @@ OP_LE_CREATE_CONN = 0x200D
 OP_LE_CREATE_CONN_CANCEL = 0x200E
 OP_DISCONNECT = 0x0406
 OP_LE_START_ENC = 0x2019
+OP_INTEL_SECURE_SEND = 0xFC09
 EV_ENC_CHANGE = 0x08
 EV_COMPLETED = 0x13
 EV_DISCONNECT_COMPLETE = 0x05
@@ -56,6 +57,7 @@ class BtModel:
         self.mode = mode
         self.addr = addr_bytes(addr)
         self.events = []
+        self.bulk_events = []
         self.cmds = []
         self.violations = 0
         self.inquiry_modes = []
@@ -79,7 +81,8 @@ class BtModel:
             self.peri = BtPeri(log, self.addr, mode == 'hogreject')
 
     def complete(self, op, ret):
-        self.events.append(event(EV_COMMAND_COMPLETE, bytes([1]) + struct.pack('<H', op) + ret))
+        queue = self.bulk_events if self.intel is not None and op == OP_INTEL_SECURE_SEND else self.events
+        queue.append(event(EV_COMMAND_COMPLETE, bytes([1]) + struct.pack('<H', op) + ret))
         self.event_ready_at = time.monotonic() + self.event_delay
 
     def status(self, op, status):
@@ -247,6 +250,11 @@ class BtModel:
         if not self.peri:
             return []
         return self.peri.ready_packets()
+
+    def bulk_event(self):
+        if not self.bulk_events or time.monotonic() < self.event_ready_at:
+            return None
+        return self.bulk_events.pop(0)
 
     def packets(self, mps):
         if not self.events or time.monotonic() < self.event_ready_at:

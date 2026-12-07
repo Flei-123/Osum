@@ -18,7 +18,7 @@ printf 'echo ==START==\nsleep 2\necho scan > /dev/btctl\nsleep 4\necho lescan > 
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\ncat /proc/inputdiag\ncat /etc/btbond\necho ==MID==\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\necho forget C0:11:22:33:44:55 > /dev/btctl\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hog.sh"
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 6\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hogrej.sh"
 printf 'echo ==START==\nsleep 1\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 20\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 60\ncat /proc/bluetooth\ncat /proc/cpus\necho ==END==\n' > "$T/bt_slow.sh"
-printf 'echo ==START==\nsleep 2\ncat /dev/btctl\nsleep 3\ncat /proc/bluetooth\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt_intel.sh"
+printf 'echo ==START==\nsleep 2\ncat /dev/btctl\nsleep 3\ncat /proc/bluetooth\ncat /proc/usb\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt_intel.sh"
 python3 -I tools/bt/mkibtfw.py "$T/ibt.sfi"
 python3 -I tools/bt/mkibtfw.py "$T/ibtslow.sfi" 200000
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ /lib/ /lib/firmware/ /lib/firmware/intel/ \
@@ -179,6 +179,8 @@ for c in $CASES; do
         chk bti "proc shows loader done" 'intelstate 9'
         chk bti "proc counts acknowledged fragments" 'intelacks [1-9]'
         chk bti "proc shows no send error" 'intelsend 0'
+        chk bti "download acks arrived on the bulk pipe" 'intelbulk [1-9]'
+        chk bti "usb listing names the controller bluetooth" '8087:0026.*kind=bluetooth'
         chk bti "scan works on the booted controller" 'devices 3'
         grep -aq 'btintel: firmware download complete' "$T/bti.gadget" && ok "bti: model received the whole image over bulk" || bad "bti: download not completed"
         grep -aq 'btintel: reset to operational boot=00a1b2c3' "$T/bti.gadget" && ok "bti: reset carried the boot parameter from the image" || bad "bti: no reset with boot parameter"

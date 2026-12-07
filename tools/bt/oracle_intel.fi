@@ -28,6 +28,7 @@ const C_NOBOOT: u64 = 6
 const C_TYPEOK: u64 = 7
 const C_FWLEN: u64 = 8
 const C_LEGACY: u64 = 9
+const C_EARLY: u64 = 10
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -201,10 +202,14 @@ fn drive(fwlen: u64) -> u64 {
             return steps
         }
         let m: u64 = controller(n)
+        let last: bool = octets.ld16(pc(), 0) == intel.OP_SECURE_SEND && cs[C_TOTAL as usize] == fwlen - 644 && cs[C_MODE as usize] == 1 && cs[C_SENDS as usize] > 0 && cs[C_TOTAL as usize] != 0
+        if last && cs[C_EARLY as usize] != 0 {
+            intelload.on_event(pl(), (&ev2[0]) as u64, vendor(6), pf(), fwlen)
+        }
         if m > 0 {
             intelload.on_event(pl(), pe1(), m, pf(), fwlen)
         }
-        if octets.ld16(pc(), 0) == intel.OP_SECURE_SEND && cs[C_TOTAL as usize] == fwlen - 644 && cs[C_MODE as usize] == 1 && cs[C_SENDS as usize] > 0 && cs[C_TOTAL as usize] != 0 {
+        if last && cs[C_EARLY as usize] == 0 {
             intelload.on_event(pl(), (&ev2[0]) as u64, vendor(6), pf(), fwlen)
         }
         if octets.ld16(pc(), 0) == intel.OP_RESET {
@@ -240,6 +245,15 @@ fn good_flow() {
     chk("reset carries type, patch, ddc, boot option and boot param", octets.ld8((&rst[0]) as u64, 0) == 0 && octets.ld8((&rst[0]) as u64, 1) == 1 && octets.ld8((&rst[0]) as u64, 3) == 1 && octets.ld32((&rst[0]) as u64, 4) == 0x00A1B2C3)
     chk("cnvi and cnvr top remembered", intelload.cnvi_top(pl()) == 0x01000900 && intelload.cnvr_top(pl()) == 0x02000910)
     chk("secure boot flag remembered", intelload.secure_boot(pl()) == 1)
+}
+
+fn early_loaded_flow() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_EARLY as usize] = 1
+    drive(len)
+    chk("loaded event before the last acknowledgement still reaches done", intelload.state(pl()) == intelload.L_DONE)
+    chk("early loaded event still resets exactly once", cs[C_RESETS as usize] == 1)
 }
 
 fn legacy_flow() {
@@ -353,6 +367,7 @@ fn parsing() {
 
 fn main() -> i32 {
     good_flow()
+    early_loaded_flow()
     legacy_flow()
     legacy_names()
     already_running()
