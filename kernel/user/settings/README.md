@@ -1,9 +1,14 @@
 # kernel/user/settings
 
-Settings application pages, state, and widget ID registry.
+Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/settings.fi`).
 
-- Entry point: `kernel/user/settings.fi` (dispatches events and mounts pages).
-- Widget ID registry: `kernel/user/settings/setids.fi` (single source of truth for all `K_*` widget IDs and `*_SPAN` ranges; verified by `bash tools/setids/run.sh`).
-- Shared state: `kernel/user/settings/setbase.fi` (`kval[]` indexed by core keys `< setids.K_COUNT`).
-- Page builders: `setpages.fi`, `setbuild.fi`, `setdevice.fi`, `setsystem.fi`, `setdisplay.fi`, `setwifi.fi`, `setfont.fi`, `setinput.fi`, `setreset.fi`, `setupdate.fi`, `setwallpaper.fi`, `setautostart.fi`, `setsearch.fi`, plus `kernel/user/setbt.fi` and `kernel/user/setmixer.fi`.
-- Gates: `tools/setids/run.sh`, `tools/bt/settings.sh`, `tools/settingsfit/run.sh`, `tools/uiaudit/run.sh`, `tools/noopaudit/run.sh`, `tools/settingstp/run.sh`, `tools/settingswifi/run.sh`.
+- `setbuild.fi` builds the scene: search row, side navigation, header, card columns, scrolling pane.
+- `settok.fi` is the bridge to the Firn fUi design system: spacing, radius and type tokens come from
+  `fui.ds_tokens_prim` / `fui.ds_tokens_type` of the pinned Firn toolchain (`firn.toolchain`), nothing is copied.
+  Layout code asks for a token (`settok.space(SP_L)`), never for a literal pixel count.
+  `base_*` return unscaled pixels for scene nodes, the other accessors apply the window scale for canvas drawing.
+- `setids.fi` holds the widget ids (gate `tools/setids`), `setpages.fi` and `set*.fi` the page contents.
+- Panes (`fuiscene.pane_open`) always fill the space the parent leaves over; do not compute heights by hand.
+
+Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/setids`, `tools/bt/settings.sh`,
+`tools/look`, `tools/design`, `tools/midline`.
