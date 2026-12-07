@@ -33,6 +33,7 @@ for sym in iwl_pcie_ctxt_info_init iwl_txq_gen2_tx iwl_trans_pcie_gen2_start_fw 
 done
 has "$PK/iwlwifi.omod" "reset_done %d" "module carries the non-MSI-X reset-done backport (compat/linuxkpi/patches/iwlwifi)"
 has "$PK/iwlwifi.omod" "link cmd: " "module carries the LINK_CONFIG_CMD hex trace (patch 0002)"
+has "$PK/iwlwifi.omod" "lkpi_irq_set_active" "module tells the shim when device interrupts are enabled (patch 0004)"
 python3 -I - "$D/linkcmd.txt" <<'PY'
 import struct, sys
 cmd = bytearray(208)

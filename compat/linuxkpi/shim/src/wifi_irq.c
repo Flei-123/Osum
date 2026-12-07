@@ -9,6 +9,7 @@ struct irq_slot {
 	irq_handler_t thread_fn;
 	void *dev_id;
 	bool used;
+	bool active;
 };
 
 struct irq_claim {
@@ -34,6 +35,7 @@ int request_threaded_irq(unsigned int irq, irq_handler_t handler, irq_handler_t 
 		slots[i].handler = handler;
 		slots[i].thread_fn = thread_fn;
 		slots[i].dev_id = dev;
+		slots[i].active = false;
 		slots[i].used = true;
 		return 0;
 	}
@@ -103,24 +105,47 @@ int irq_set_affinity_hint(unsigned int irq, const void *mask)
 	return 0;
 }
 
-void lkpi_irq_poll(void)
+void lkpi_irq_set_active(void *dev_id, bool active)
+{
+	unsigned int i;
+
+	for (i = 0; i < LKPI_IRQ_MAX; i++) {
+		if (slots[i].used && slots[i].dev_id == dev_id)
+			slots[i].active = active;
+	}
+}
+
+static bool poll_slots(bool active_only)
 {
 	static bool polling;
+	bool serviced = false;
 	unsigned int i;
 
 	if (polling)
-		return;
+		return false;
 	polling = true;
 	for (i = 0; i < LKPI_IRQ_MAX; i++) {
 		struct irq_slot slot = slots[i];
 		irqreturn_t result = IRQ_WAKE_THREAD;
 
-		if (!slot.used)
+		if (!slot.used || (active_only && !slot.active))
 			continue;
+		serviced = true;
 		if (slot.handler)
 			result = slot.handler(slot.irq, slot.dev_id);
 		if (result == IRQ_WAKE_THREAD && slot.thread_fn)
 			slot.thread_fn(slot.irq, slot.dev_id);
 	}
 	polling = false;
+	return serviced;
+}
+
+void lkpi_irq_poll(void)
+{
+	poll_slots(false);
+}
+
+bool lkpi_irq_poll_active(void)
+{
+	return poll_slots(true);
 }

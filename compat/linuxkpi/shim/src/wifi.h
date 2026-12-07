@@ -75,6 +75,7 @@ void lkpi_time_tick(void);
 u64 lkpi_time_ns(void);
 void lkpi_napi_run(void);
 void lkpi_irq_poll(void);
+bool lkpi_irq_poll_active(void);
 int lkpi_firmware_register(const char *name, const void *data, size_t size);
 void lkpi_firmware_clear(void);
 int lkpi_firmware_load(const char *name, const unsigned char *hash, size_t cap);

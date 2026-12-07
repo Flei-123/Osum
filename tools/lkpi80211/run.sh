@@ -102,9 +102,13 @@ rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi
 rtmutant skbdirty src/wifi_skb.c "skb->in_use = 1;" "skb->in_use = 1; skb->shinfo.nr_frags = 1;"
 rtmutant dmaerr src/wifi_mem.c "return addr == DMA_MAPPING_ERROR;" "return 0;"
 rtmutant pollahead src/wifi_time.c "lkpi_time_advance_ns(0, true);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);"
-rtmutant sleepnopoll src/wifi_time.c "		lkpi_irq_poll();
-		lkpi_napi_run();
+rtmutant sleepnopoll src/wifi_time.c "		service_enabled_irq();
 		lkpi_time_sleep_ns(slice);" "		lkpi_time_sleep_ns(slice);"
+rtmutant sleepunarmed src/wifi_irq.c "if (!slot.used || (active_only && !slot.active))" "if (!slot.used)"
+rtmutant sleepstuckactive src/wifi_irq.c "			slots[i].active = active;" "			slots[i].active = true;"
+rtmutant sleepdefaultactive src/wifi_irq.c "slots[i].active = false;
+		slots[i].used = true;" "slots[i].active = true;
+		slots[i].used = true;"
 rtmutant noclock src/wifi_time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
 rtmutant pageref src/wifi_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
 rtmutant sgskip src/wifi_sg.c "if ((size_t)skip >= room) {" "if (0) {"

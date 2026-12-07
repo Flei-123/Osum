@@ -450,12 +450,16 @@ static void poll_tick_paths(void)
 }
 
 static unsigned int sleep_irq_hits;
+static unsigned int sleep_irq_reads_while_down;
+static bool sleep_device_up;
 
 static irqreturn_t count_sleep_irq(int irq, void *dev)
 {
 	(void)irq;
 	(void)dev;
 	sleep_irq_hits++;
+	if (!sleep_device_up)
+		sleep_irq_reads_while_down++;
 	return IRQ_HANDLED;
 }
 
@@ -466,12 +470,22 @@ static void sleep_paths(void)
 	clock_step_ns = TEST_CLOCK_STEP_NS;
 	check(request_threaded_irq(TEST_IRQ_LINE, count_sleep_irq, NULL, 0, "sleep", &sleep_irq_hits) == 0,
 	      "interrupt line registered for the sleep check");
+	usleep_range(TEST_WALL_US, 2 * TEST_WALL_US);
+	msleep(TEST_WALL_MS);
+	check(sleep_irq_hits == 0 && sleep_irq_reads_while_down == 0,
+	      "sleeping during power-up, before the driver enabled interrupts, never reaches the handler");
+	lkpi_irq_set_active(&sleep_irq_hits, true);
+	sleep_device_up = true;
 	before = sleep_irq_hits;
 	usleep_range(TEST_WALL_US, 2 * TEST_WALL_US);
-	check(sleep_irq_hits > before, "usleep_range services the interrupt line");
+	check(sleep_irq_hits > before, "usleep_range services the interrupt line once the driver enabled interrupts");
 	before = sleep_irq_hits;
 	msleep(TEST_WALL_MS);
 	check(sleep_irq_hits - before >= 2, "msleep services the interrupt line on every jiffy");
+	lkpi_irq_set_active(&sleep_irq_hits, false);
+	sleep_device_up = false;
+	msleep(TEST_WALL_MS);
+	check(sleep_irq_reads_while_down == 0, "sleeping after the driver disabled interrupts again stops the polling");
 	free_irq(TEST_IRQ_LINE, &sleep_irq_hits);
 	clock_step_ns = 0;
 }

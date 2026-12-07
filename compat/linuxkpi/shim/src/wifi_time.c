@@ -107,6 +107,12 @@ void mdelay(unsigned long msecs)
 	delay_ns((u64)msecs * NSEC_PER_MSEC);
 }
 
+static void service_enabled_irq(void)
+{
+	if (lkpi_irq_poll_active())
+		lkpi_napi_run();
+}
+
 static void sleep_servicing_irq(u64 ns)
 {
 	u64 slept = 0;
@@ -114,13 +120,11 @@ static void sleep_servicing_irq(u64 ns)
 	do {
 		u64 slice = ns - slept < LKPI_NS_PER_JIFFY ? ns - slept : LKPI_NS_PER_JIFFY;
 
-		lkpi_irq_poll();
-		lkpi_napi_run();
+		service_enabled_irq();
 		lkpi_time_sleep_ns(slice);
 		slept += slice;
 	} while (slept < ns);
-	lkpi_irq_poll();
-	lkpi_napi_run();
+	service_enabled_irq();
 }
 
 void msleep(unsigned int msecs)
