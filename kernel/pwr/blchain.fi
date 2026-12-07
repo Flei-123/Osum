@@ -7,6 +7,7 @@ import pwr.hotkeys
 import serial
 import bus.pci
 import acpi.acpibl
+import arch.x86_64.apic
 import gfx.gfx
 import libc.regio
 import sched.time
@@ -35,7 +36,10 @@ const STEP_PCT: u64 = 10
 const MIN_PERIOD: u64 = 16
 const MAX_FAILS: u64 = 3
 const SOFT_FLOOR: u64 = 25
-const GB_BYTES: u64 = 0x40000000
+const PWM_WINDOW_BYTES: u64 = 0xC9000
+const TEST_VENDOR: u64 = 0x1AF4
+const TEST_DEVICE: u64 = 0x1110
+const TEST_BAR: u64 = 2
 const NOTIFY_ZERO: u64 = 0x88
 const RESTORE_WINDOW_NS: u64 = 3000000000
 const RESTORE_TOLERANCE: u64 = 3
@@ -76,7 +80,7 @@ static mut pend_put: u64 = 0
 static mut pend_get: u64 = 0
 static mut pend_dropped: u64 = 0
 
-// c_pwm_why: 0 = ok, 1 = no display device, 2 = BAR unusable, 3 = BAR not mapped, 4 = all-ones (device off/D3),
+// c_pwm_why: 0 = ok, 1 = no display device, 2 = BAR unusable, 3 = no free device window, 4 = all-ones (device off/D3),
 // 5 = not enabled or implausible period, 6 = disabled by test word, 7 = too many write failures
 fn rd(off: u64) -> u64 {
     return regio.read32(c_pwm_base + off)
@@ -186,33 +190,56 @@ fn probe_pwm(state: u64) {
         }
         return
     }
+    probe_display(state)
+}
+
+fn is_pwm_device(state: u64, i: u64) -> bool {
+    if kstate.mode_on(state, kstate.M_BLDEV) {
+        return pci.get(state, i, pci.E_VENDOR) == TEST_VENDOR && pci.get(state, i, pci.E_DEVICE) == TEST_DEVICE
+    }
+    return pci.get(state, i, pci.E_VENDOR) == 0x8086 && pci.get(state, i, pci.E_CLASS) == 0x03
+}
+
+fn pwm_bar_index(state: u64) -> u64 {
+    if kstate.mode_on(state, kstate.M_BLDEV) {
+        return TEST_BAR
+    }
+    return 0
+}
+
+fn probe_display(state: u64) {
     let n: u64 = pci.count(state)
+    let nbar: u64 = pwm_bar_index(state)
     var i: u64 = 0
     while i < n {
-        if pci.get(state, i, pci.E_VENDOR) == 0x8086 && pci.get(state, i, pci.E_CLASS) == 0x03 {
-            let bar: u64 = pci.bar(state, i, 0)
-            c_pwm_bdf = pci.get(state, i, pci.E_BDF)
-            if bar == 0 || pci.bar_is_io(state, i, 0) || pci.bar_size(state, i, 0) < 0xC8260 {
-                c_pwm_why = 2
-                return
-            }
-            let base: u64 = bar & 0xFFFFFFFFFFFFFFF0
-            let mapped_gb: u64 = kstate.get(state, kstate.MAPPED_GB)
-            if base + 0xC8260 > mapped_gb * GB_BYTES {
-                c_pwm_why = 3
-                return
-            }
-            c_pwm_base = base
-            c_pwm_lay = probe_layout()
-            c_lbb = pci.cfg_read16(c_pwm_bdf, 0xF4)
-            if c_pwm_lay != LAY_NONE {
-                c_pwm_period = rd(ctl_val()) >> 16
-                c_pwm_ok = 1
-                c_pwm_why = 0
-            }
+        if is_pwm_device(state, i) {
+            probe_bar(state, i, nbar)
             return
         }
         i = i + 1
+    }
+}
+
+fn probe_bar(state: u64, i: u64, nbar: u64) {
+    let bar: u64 = pci.bar(state, i, nbar)
+    c_pwm_bdf = pci.get(state, i, pci.E_BDF)
+    if bar == 0 || pci.bar_is_io(state, i, nbar) || pci.bar_size(state, i, nbar) < PWM_WINDOW_BYTES {
+        c_pwm_why = 2
+        return
+    }
+    // Gen11+ GPUs sit in a 64-bit BAR far above the identity-mapped RAM (0x60xxxxxxxx on Tiger Lake),
+    // so the registers need a device window instead of a direct physical address.
+    c_pwm_base = apic.map_range(state, bar & 0xFFFFFFFFFFFFFFF0, PWM_WINDOW_BYTES)
+    if c_pwm_base == 0 {
+        c_pwm_why = 3
+        return
+    }
+    c_pwm_lay = probe_layout()
+    c_lbb = pci.cfg_read16(c_pwm_bdf, 0xF4)
+    if c_pwm_lay != LAY_NONE {
+        c_pwm_period = rd(ctl_val()) >> 16
+        c_pwm_ok = 1
+        c_pwm_why = 0
     }
 }
 
@@ -571,6 +598,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var k_an: [u8; 14] = "acpi.noeffect\0"
     var k_ad: [u8; 10] = "acpi.dead\0"
     var k_av: [u8; 12] = "acpi.levels\0"
+    var k_af: [u8; 11] = "acpi.fails\0"
     var k_pok: [u8; 8] = "pwm.ok\0\0"
     var k_pw: [u8; 8] = "pwm.why\0"
     var k_pl: [u8; 8] = "pwm.lay\0"
@@ -610,6 +638,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     procw.line_num((&k_acpi[0]) as u64, bc)
     procw.line_num((&k_av[0]) as u64, acpibl.levels())
     procw.line_num((&k_aw[0]) as u64, c_acpi_writes)
+    procw.line_num((&k_af[0]) as u64, acpibl.fails())
     procw.line_num((&k_an[0]) as u64, c_acpi_noeffect)
     procw.line_num((&k_ad[0]) as u64, c_acpi_dead)
     procw.line_num((&k_pok[0]) as u64, c_pwm_ok)

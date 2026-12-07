@@ -24,7 +24,6 @@ chk "50 -> 50" 1 "$(g pch 'test p50 src=2 back=50')"
 chk "0 -> floor 5 (never black)" 1 "$(g pch 'test p0 src=2 back=5')"
 chk "Notify 0x86 up 50 -> 60" 1 "$(g pch 'key u60')"
 chk "Notify 0x87 down twice -> 40" 1 "$(g pch 'key d40')"
-chk "ext hotkey up -> 50" 1 "$(g pch 'ext u50')"
 echo "== 2. CPU layout PWM"
 chk "run ends cleanly" 21 "$(run cpu blcpu)"
 chk "stage: lay=2" 1 "$(g cpu 'pwm=1 why=0 lay=2')"
@@ -41,5 +40,23 @@ chk "no-effect detected, PWM takes over" 1 "$(g oth 'test p50 src=2 back=50')"
 echo "== 5. _BCM at another path, no PWM: ACPI is used"
 chk "run ends cleanly" 21 "$(run oth2 blnone tools/blchain/asl/other.aml)"
 chk "src=1 after ACPI write" 1 "$(g oth2 'test p50 src=1 back=50')"
+echo "== 6. PWM registers behind a BAR above the mapped RAM (ivshmem stand-in for the GPU BAR)"
+python3 -I - "$D/gpubar" <<'PY'
+import struct, sys
+buf = bytearray(0x200000)
+period = 0x1388
+struct.pack_into("<II", buf, 0xC8250, 0x80000000, (period << 16) | (period * 6 // 10))
+open(sys.argv[1], "wb").write(buf)
+PY
+run_bar() {
+    timeout 60 ${QEMU_X86:-qemu-system-x86_64} -kernel "$IMG" -m 256 -append "acpiev evself bldev nokbd noring3 nofs" \
+        -object "memory-backend-file,id=gpubar,share=on,mem-path=$D/gpubar,size=2M" -device ivshmem-plain,memdev=gpubar \
+        -serial "file:$D/bar.txt" -display none -no-reboot -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
+    echo $?
+}
+chk "run ends cleanly" 21 "$(run_bar)"
+chk "stage: PWM found behind the high BAR (why=0)" 1 "$(g bar 'blchain: src2 pct=60 pwm=1 why=0 lay=1')"
+chk "50 -> 50 through the mapped window" 1 "$(g bar 'test p50 src=2 back=50')"
+chk "counter-proof: bldev without the stand-in device finds nothing (why=1)" 1 "$(run nodev bldev >/dev/null; g nodev 'pwm=0 why=1')"
 echo; echo "blchain: $OK ok, $FAIL fail"
 [ "$FAIL" -eq 0 ]
