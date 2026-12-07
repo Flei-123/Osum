@@ -37,6 +37,7 @@ mutant jump "        (*p).sta = (*p).sta - 1" "        (*p).sta = target"
 mutant keepkeys "    drop_keys(p)" "    (*p).n = (*p).n"
 mutant nochanctx "    emit(p, OP_ADD_CHANCTX, 0)" "    (*p).n = (*p).n"
 mutant openauth "        if (*p).rsn && !(*p).ptk { return false }" "        (*p).n = (*p).n"
+mutant leaveorder $'    sta_down(p, STA_NOTEXIST)\n    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }' $'    if was_associated { emit(p, OP_VIF_CFG_CHANGED, 0) }\n    sta_down(p, STA_NOTEXIST)'
 . compat/linuxkpi/flags.sh
 . compat/linuxkpi/wifibuild.sh
 SHIM=compat/linuxkpi/shim
@@ -145,6 +146,8 @@ wmutant chanorder wifi_dispatch.c "if (!w->state.assigned || w->state.sta_state 
 wmutant norates wifi_dispatch.c "rates |= BIT(i);" "rates |= 0;"
 wmutant nonss wifi_dispatch.c "link->rx_nss = AP_STA_RX_NSS;" "link->rx_nss = 0;"
 wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
+wmutant nofilter wifi_dispatch.c "if (!w->ops->configure_filter)" "if (1)"
+wmutant nomulticast wifi_dispatch.c "multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);" "multicast = 0;"
 wmutant staleplan wifi_restart.c "w->plan_stale = 1;" "w->plan_stale = 0;"
 wmutant noretry wifi_restart.c "++w->restart_failures < RESTART_ATTEMPTS" "0"
 wmutant keepstation wifi_restart.c "lkpi_wifi_op(w, MACPLAN_OP_STA_STATE, old - 1);" "(void)old;"

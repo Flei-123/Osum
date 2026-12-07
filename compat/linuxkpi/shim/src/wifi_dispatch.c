@@ -16,6 +16,7 @@
 #define BITRATE_12M 120
 #define BITRATE_24M 240
 #define AP_STA_RX_NSS 1
+#define FILTER_UNHANDLED_BIT (1u << 31)
 
 static int op_start(struct lkpi_wifi_hw *w)
 {
@@ -60,6 +61,20 @@ static int set_default_edca(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
+static void configure_filter(struct lkpi_wifi_hw *w)
+{
+	unsigned int total_flags = FILTER_UNHANDLED_BIT;
+	u64 multicast = 0;
+
+	if (!w->ops->configure_filter)
+		return;
+	if (w->ops->prepare_multicast)
+		multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);
+	w->ops->configure_filter(&w->hw, 0, &total_flags, multicast);
+	if (total_flags & FILTER_UNHANDLED_BIT)
+		_printk("lkpi: configure_filter left the unhandled flag set\n");
+}
+
 static int op_add_interface(struct lkpi_wifi_hw *w)
 {
 	int rc;
@@ -71,6 +86,7 @@ static int op_add_interface(struct lkpi_wifi_hw *w)
 	if (rc)
 		return rc;
 	w->state.iface = 1;
+	configure_filter(w);
 	return set_default_edca(w);
 }
 

@@ -12,6 +12,8 @@
 #define HEADROOM 32
 #define EV_SCAN_DONE 3
 #define CCK_MANDATORY_RATES 0x0F
+#define FILTER_COOKIE 0xC0FFEE
+#define FILTER_UNHANDLED_BIT (1u << 31)
 
 struct log_entry {
 	u32 op;
@@ -31,6 +33,8 @@ struct fake {
 	u32 peer_rates;
 	u32 peer_nss;
 	u32 legacy_bss_calls;
+	u32 mc_prepared;
+	u32 mc_configured;
 	bool assigned;
 	int fail_op;
 	int fail_rc;
@@ -103,8 +107,26 @@ static int f_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
 	seen_vif = vif;
 	fake.edca_acs = 0;
+	fake.mc_prepared = 0;
+	fake.mc_configured = 0;
 	record(MACPLAN_OP_ADD_INTERFACE, 0);
 	return 0;
+}
+
+static u64 f_prepare_multicast(struct ieee80211_hw *hw, struct netdev_hw_addr_list *mc_list)
+{
+	fake.mc_prepared++;
+	return FILTER_COOKIE;
+}
+
+static void f_configure_filter(struct ieee80211_hw *hw, unsigned int changed_flags, unsigned int *total_flags,
+			       u64 multicast)
+{
+	if (fake.mc_prepared != fake.mc_configured + 1 || multicast != FILTER_COOKIE ||
+	    !(*total_flags & FILTER_UNHANDLED_BIT))
+		fake.contract_errors++;
+	fake.mc_configured++;
+	*total_flags = 0;
 }
 
 static void f_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
@@ -193,6 +215,8 @@ static void f_vif_cfg(struct ieee80211_hw *hw, struct ieee80211_vif *vif, u64 ch
 {
 	if (changed != BSS_CHANGED_ASSOC || vif->cfg.assoc != (fake.sta_state >= IEEE80211_STA_ASSOC))
 		fake.vif_assoc_wrong++;
+	if (!vif->cfg.assoc && fake.sta_state != IEEE80211_STA_NOTEXIST)
+		fake.contract_errors++;
 	record(MACPLAN_OP_VIF_CFG_CHANGED, 0);
 }
 
@@ -249,6 +273,7 @@ static const struct ieee80211_ops fake_ops = {
 	.mgd_complete_tx = f_complete, .bss_info_changed = f_bss_info,
 	.link_info_changed = f_link_info, .vif_cfg_changed = f_vif_cfg,
 	.conf_tx = f_conf_tx, .set_key = f_set_key, .flush = f_flush,
+	.prepare_multicast = f_prepare_multicast, .configure_filter = f_configure_filter,
 };
 
 static const struct ieee80211_ops bare_ops = { .tx = f_tx };
@@ -470,6 +495,8 @@ static void refusals(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, add_ctx, 1) == LKPI80211_EPROTO, "refusal: chanctx without interface");
 	check(lkpi80211_apply(hw, up, 2) == 0, "start + add_interface accepted");
 	check(fake.edca_acs == EDCA_ALL_ACS, "add_interface sets default EDCA on every AC");
+	check(fake.mc_prepared == 1 && fake.mc_configured == 1, "add_interface prepares the multicast list and configures the filter once");
+	check(fake.contract_errors == 0, "receive filter contract: cookie handed over and unhandled flag cleared");
 	check(lkpi80211_apply(hw, start, 1) == LKPI80211_EPROTO, "refusal: double start");
 	check(lkpi80211_apply(hw, bad, 1) == LKPI80211_EINVAL, "refusal: unknown op");
 	check(lkpi80211_apply(hw, chain, 3) == LKPI80211_EPROTO, "refusal: sta_state skipping NONE stops the chain");

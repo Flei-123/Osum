@@ -54,6 +54,7 @@ struct lkpi_wifi_hw {
 	u8 txq_cursor[IEEE80211_NUM_ACS];
 	struct ieee80211_key_conf pairwise;
 	struct ieee80211_key_conf group;
+	struct netdev_hw_addr_list mc_list;
 };
 
 struct lkpi_wifi_hw *lkpi_wifi_of(const struct ieee80211_hw *hw);
