@@ -2,6 +2,7 @@
 profile kernel
 
 import acpi.acpiev
+import pwr.batt
 import ntp.bounds
 import lib.brand
 import drv.usb.chdiag
@@ -806,7 +807,9 @@ fn make_brand(state: u64) -> u64 {
     return make_brand_line(state, p, (&k_feed[0]) as u64, brand.feed())
 }
 
-fn make_battery(state: u64) -> u64 {
+// Surface laptops expose battery telemetry via the SAM EC (pwr.batt) instead of ACPI PNP0C0A (acpiev).
+fn write_battery_fields(state: u64, have: u64, ok: u64, pct: u64, st: u64, full: u64, rem: u64,
+    bif: u64, bst: u64, biferr: u64, bsterr: u64, src: u64) -> u64 {
     var l_pres: [u8; 9] = "present=\0"
     var l_valid: [u8; 8] = " valid=\0"
     var l_pct: [u8; 10] = " percent=\0"
@@ -817,36 +820,69 @@ fn make_battery(state: u64) -> u64 {
     var l_bst: [u8; 6] = " bst=\0"
     var l_bife: [u8; 9] = " biferr=\0"
     var l_bste: [u8; 9] = " bsterr=\0"
+    var l_src: [u8; 9] = " source=\0"
     var p: u64 = pfproc.w_str(state, 0, (&l_pres[0]) as u64)
-    var have: u64 = 0
-    if acpiev.batt_present(state) {
-        have = 1
-    }
     p = pfproc.w_num(state, p, have)
     p = pfproc.w_str(state, p, (&l_valid[0]) as u64)
-    var ok: u64 = 0
-    if acpiev.batt_valid(state) {
-        ok = 1
-    }
     p = pfproc.w_num(state, p, ok)
     p = pfproc.w_str(state, p, (&l_pct[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_percent(state))
+    p = pfproc.w_num(state, p, pct)
     p = pfproc.w_str(state, p, (&l_st[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_state(state))
+    p = pfproc.w_num(state, p, st)
     p = pfproc.w_str(state, p, (&l_full[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_raw_full(state))
+    p = pfproc.w_num(state, p, full)
     p = pfproc.w_str(state, p, (&l_rem[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_raw_rem(state))
+    p = pfproc.w_num(state, p, rem)
     p = pfproc.w_str(state, p, (&l_bif[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_bif_status(state))
+    p = pfproc.w_num(state, p, bif)
     p = pfproc.w_str(state, p, (&l_bst[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_bst_status(state))
+    p = pfproc.w_num(state, p, bst)
     p = pfproc.w_str(state, p, (&l_bife[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_bif_error(state))
+    p = pfproc.w_num(state, p, biferr)
     p = pfproc.w_str(state, p, (&l_bste[0]) as u64)
-    p = pfproc.w_num(state, p, acpiev.batt_bst_error(state))
-    p = pfproc.w_nl(state, p)
-    return p
+    p = pfproc.w_num(state, p, bsterr)
+    p = pfproc.w_str(state, p, (&l_src[0]) as u64)
+    p = pfproc.w_str(state, p, src)
+    return pfproc.w_nl(state, p)
+}
+
+fn make_battery(state: u64) -> u64 {
+    var s_acpi: [u8; 5] = "acpi\0"
+    var s_sam: [u8; 4] = "sam\0"
+    var s_none: [u8; 5] = "none\0"
+    if acpiev.batt_present(state) {
+        var ok: u64 = 0
+        if acpiev.batt_valid(state) {
+            ok = 1
+        }
+        return write_battery_fields(state, 1, ok, acpiev.batt_percent(state), acpiev.batt_state(state),
+            acpiev.batt_raw_full(state), acpiev.batt_raw_rem(state),
+            acpiev.batt_bif_status(state), acpiev.batt_bst_status(state),
+            acpiev.batt_bif_error(state), acpiev.batt_bst_error(state), (&s_acpi[0]) as u64)
+    }
+    if batt.present(state) {
+        var ok2: u64 = 0
+        var pct2: u64 = 0
+        if batt.valid(state) {
+            ok2 = 1
+            pct2 = batt.percent(state)
+        }
+        var bif2: u64 = 0
+        if batt.value(state, batt.BT_BIFOK) != 0 {
+            bif2 = 1
+        }
+        var src: u64 = (&s_acpi[0]) as u64
+        if batt.from_sam(state) {
+            src = (&s_sam[0]) as u64
+        }
+        return write_battery_fields(state, 1, ok2, pct2, batt.value(state, batt.BT_STATE),
+            batt.value(state, batt.BT_FULL), batt.value(state, batt.BT_REMAIN),
+            bif2, 1, 0, 0, src)
+    }
+    return write_battery_fields(state, 0, 0, acpiev.batt_percent(state), acpiev.batt_state(state),
+        acpiev.batt_raw_full(state), acpiev.batt_raw_rem(state),
+        acpiev.batt_bif_status(state), acpiev.batt_bst_status(state),
+        acpiev.batt_bif_error(state), acpiev.batt_bst_error(state), (&s_none[0]) as u64)
 }
 
 fn clock_state_lines(state: u64, at: u64) -> u64 {

@@ -41,6 +41,8 @@ echo ==DIAG==
 cat /proc/inputdiag
 echo ==POWER==
 powerd status
+echo ==BAT==
+cat /proc/battery
 echo ==DRV==
 cat /proc/drivers
 echo ==END==
@@ -124,6 +126,9 @@ case "$SAMLINE" in *" bat=1 "*) ok "battery present flag";; *) bad "battery flag
 POWERLINE=$(sed -n '/==POWER==/,/==END==/p' "$D/ok.klar" | grep "pct=" | head -1)
 echo "  INFO  $POWERLINE"
 case "$POWERLINE" in *"pct=75"*) ok "powerd status shows 75 % from SAM battery";; *) bad "powerd status: $POWERLINE";; esac
+BATLINE=$(sed -n '/==BAT==/,/==DRV==/p' "$D/ok.klar" | grep "present=" | head -1)
+echo "  INFO  $BATLINE"
+case "$BATLINE" in *"present=1 valid=1 percent=75 state=1 full=40000 rem=30000 bif=1 bst=1"*"source=sam"*) ok "/proc/battery reports SAM battery (75 %, source=sam)";; *) bad "/proc/battery: $BATLINE";; esac
 
 has "$D/ok.klar" "drv=sam-uart src=builtin bind=bound" "/proc/drivers: SAM UART bound to sam-uart"
 
@@ -140,8 +145,12 @@ K2=$(echo "$HID2" | sed -n 's/.*keys=\([0-9]*\).*/\1/p')
 has "$D/nobat.klar" "sam: sam.state 6" "control no battery: link and setup fine"
 BN=$(sed -n '/==POWER==/,/==END==/p' "$D/nobat.klar" | grep "pct=" | head -1)
 case "$BN" in *"pct=75"*) bad "control no battery: pct shown: $BN";; *) ok "control no battery: no percentage";; esac
+BATNB=$(sed -n '/==BAT==/,/==DRV==/p' "$D/nobat.klar" | grep "present=" | head -1)
+case "$BATNB" in *"present=0 valid=0"*) ok "control no battery: /proc/battery shows present=0";; *) bad "control no battery /proc/battery: $BATNB";; esac
 has "$D/nosam.klar" "sam: sam.state 2" "control nosam: disabled (state 2)"
 hasnot "$D/nosam.klar" "sam.fw 0x00030007" "control nosam: EC never asked"
 hasnot "$D/nosam.klar" "drv=sam-uart" "control nosam: no sam-uart row bound"
+BATNS=$(sed -n '/==BAT==/,/==DRV==/p' "$D/nosam.klar" | grep "present=" | head -1)
+case "$BATNS" in *"present=0 valid=0"*) ok "control nosam: /proc/battery shows present=0";; *) bad "control nosam /proc/battery: $BATNS";; esac
 . tools/sam/hidden.sh
 finish
