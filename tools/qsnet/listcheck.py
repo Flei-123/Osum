@@ -10,7 +10,7 @@ HEAD_TILE_H = 44
 CHECK_H = 28
 BTN_H = 32
 KEYS = {"back": 40, "pw": 41, "next": 42, "cancel": 45, "refresh": 49, "auto": 57, "go": 58, "forget": 59,
-        "row0": 60, "sbar": 68, "phead": 69, "show": 44}
+        "row0": 60, "phead": 69, "show": 44}
 
 
 def snapshots(lines):
@@ -38,18 +38,16 @@ def main():
 
     snaps = snapshots(lines)
     ok(len(snaps) >= 5, "%d page snapshots reported" % len(snaps))
-    scroll = [s for s in snaps if KEYS["sbar"] in s["box"]]
-    ok(bool(scroll), "a scrollbar is on the page when the list is longer than the view")
+    rows_of = lambda s: sorted(k for k in s["box"] if 60 <= k < 68)
+    scroll = [s for s in snaps if len(rows_of(s)) >= 2 and KEYS["phead"] not in s["box"]]
+    ok(bool(scroll), "a long list shows several rows inside the scroll pane")
     if scroll:
-        x, y, w, h = scroll[0]["box"][KEYS["sbar"]]
-        ok(h == VIEW_H * sc, "scrollbar track is the fixed view height (%d px = %d points)" % (h, VIEW_H))
-        rows = sorted(k for k in scroll[0]["box"] if 60 <= k < 68)
-        ok(2 <= len(rows) <= 6, "%d rows shown in the view of a long list" % len(rows))
+        rows = rows_of(scroll[0])
+        ok(2 <= len(rows) <= 8, "%d rows built for the view of a long list" % len(rows))
         for k in rows:
             ok(scroll[0]["box"][k][3] == ROW_H * sc, "row key %d is %d px high" % (k, ROW_H))
-        ok(scroll[0]["box"][rows[0]][0] + scroll[0]["box"][rows[0]][2] <= x, "rows end before the scrollbar column")
     ups = [int(m.group(1)) for m in (re.match(r"qsnet: scroll first=(\d+) units=(\d+)", l) for l in lines) if m]
-    ok(any(u > 0 for u in ups), "the wheel moved the first visible row (%s)" % ups[:6])
+    ok(any(u > 0 for u in ups), "the wheel moved the first built unit (%s)" % ups[:6])
     ok(bool(ups) and ups[-1] == 0 or 0 in ups[1:], "scrolling back returns to the first row")
     for s in snaps:
         b = s["box"]

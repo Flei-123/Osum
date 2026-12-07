@@ -498,6 +498,9 @@ static mut pane_lastf: [usize; 3] = [4294967295, 4294967295, 4294967295]
 
 static mut pane_hgt: [u64; 3] = [0, 0, 0]
 
+// Panes whose owner scrolls to the selection itself (virtual lists); the focus must not drag them around.
+static mut pane_own_reveal: [bool; 3] = [false; 3]
+
 fn pane_vp(slot: u64) -> *mut viewport.Viewport {
     return (((&pane_mem[0 as usize]) as u64) + slot * PANE_BYTES) as *mut viewport.Viewport
 }
@@ -579,6 +582,18 @@ fn root_pane_edge(bottom: bool) -> bool {
     return true
 }
 
+fn pane_set_own_reveal(slot: u64, on: bool) {
+    if slot < PANE_SLOTS {
+        pane_own_reveal[(slot) as usize] = on
+    }
+}
+
+fn pane_laid_out(slot: u64, cn: usize) -> bool {
+    let h: f64 = scene.node_h(fscore.sc(), cn)
+    let known: f64 = viewport.viewport_content_h(pane_vp(slot))
+    return h >= 1.0 && h - known < 1.0 && known - h < 1.0
+}
+
 fn pane_reveal(f: usize) {
     if f == fuiwirt.KEINER || f >= scene.scene_count(fscore.sc()) {
         return
@@ -586,7 +601,7 @@ fn pane_reveal(f: usize) {
     var slot: u64 = 0
     while slot < PANE_SLOTS {
         let cn: usize = fsbase.pane_cn[(slot) as usize]
-        if cn != fsbase.NONE && pane_ready[(slot) as usize] && pane_lastf[(slot) as usize] != f {
+        if cn != fsbase.NONE && pane_ready[(slot) as usize] && !pane_own_reveal[(slot) as usize] && pane_lastf[(slot) as usize] != f {
             var p: usize = f
             var inside: bool = false
             var guard: u64 = 0
@@ -597,6 +612,11 @@ fn pane_reveal(f: usize) {
                 }
                 p = scene.scene_parent(fscore.sc(), p)
                 guard = guard + 1
+            }
+            // A rebuilt tree has no places before its first layout (both y are 0, which would scroll the pane to the top);
+            // wait until pane_sync has copied the laid-out height into the viewport.
+            if inside && !pane_laid_out(slot, cn) {
+                inside = false
             }
             if inside {
                 pane_lastf[(slot) as usize] = f
@@ -649,6 +669,34 @@ fn pane_offset(slot: u64) -> u64 {
         return viewport.viewport_off_y(pane_vp(slot)) as u64
     }
     return 0
+}
+
+// Scroll offset of a pane in design points, so callers that keep unit heights in design points can window their content.
+fn pane_offset_pt(slot: u64) -> u64 {
+    if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
+        return (viewport.viewport_off_y(pane_vp(slot)) * 1000.0 / (fscore.scale_milli() as f64)) as u64
+    }
+    return 0
+}
+
+// Jumps a pane to a design-point offset (clamped by the viewport), for keyboard moves that skip over unbuilt units.
+fn pane_scroll_to_pt(slot: u64, y: u64) {
+    if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
+        viewport.viewport_set_offset(pane_vp(slot), 0.0, fscore.spf(y as f64))
+        fscore.touch()
+    }
+}
+
+// Brings the design-point span [y, y + h) of a pane into view; the span may belong to units that are not built right now.
+fn pane_ensure_pt(slot: u64, y: u64, h: u64) -> bool {
+    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] {
+        return false
+    }
+    if viewport.viewport_ensure_visible(pane_vp(slot), 0.0, fscore.spf(y as f64), 1.0, fscore.spf(h as f64)) {
+        fscore.touch()
+        return true
+    }
+    return false
 }
 
 fn pane_content(slot: u64) -> u64 {

@@ -23,7 +23,7 @@ import netd.netstatus
 
 export {
     is_page, open_page, back, build, act, owns_key, poll, title, status_text, glyph, is_online, short_status, trace_boxes,
-    K_BACK, K_SETTINGS, MAX_ROWS, has_wifi, page_hp, K_CUR, K_DISCONNECT, K_REFRESH, K_SWITCH, K_AUTO, K_GO, K_FORGET, K_SBAR,
+    K_BACK, K_SETTINGS, MAX_ROWS, has_wifi, page_hp, K_CUR, K_DISCONNECT, K_REFRESH, K_SWITCH, K_AUTO, K_GO, K_FORGET,
     K_PHEAD, K_PW, K_CONNECT, K_CANCEL, K_NET0
 }
 
@@ -63,13 +63,13 @@ const K_NOTE: u64 = 56
 const K_AUTO: u64 = 57
 const K_GO: u64 = 58
 const K_FORGET: u64 = 59
-const K_SBAR: u64 = 68
 const K_PHEAD: u64 = 69
 const NOTE_UD: u64 = 0xFC
 const CUR_UD: u64 = 0xFE
 const SWITCH_UD: u64 = 0xFD
 const ETH_UD: u64 = 0xFF
 const K_NET0: u64 = 60
+const PANE_SLOT: u64 = 0
 const MAX_ROWS: u64 = 8
 const EXP_NONE: u64 = 0
 const EXP_PW: u64 = 1
@@ -117,11 +117,9 @@ static mut exp_kind: u64 = 0
 static mut auto_sync: bool = false
 static mut auto_init: bool = true
 static mut conn_new: bool = false
-static mut wheel_seen: u64 = 0
-static mut bar_x: u64 = 0
-static mut bar_y: u64 = 0
-static mut bar_w: u64 = 0
-static mut bar_h: u64 = 0
+static mut win_first: u64 = 0
+static mut win_end: u64 = 0
+static mut reveal_want: bool = false
 static mut last_inner_w: u64 = 0
 static mut unit_ud: [u64; 80] = [0 as u64; 80]
 static mut msg_kind: u64 = 0
@@ -357,7 +355,8 @@ fn signature() -> u64 {
     h = (h ^ page) *% 1099511628211
     h = (h ^ msg_kind) *% 1099511628211
     h = (h ^ exp_kind) *% 1099511628211
-    h = (h ^ qsnetplan.top_unit()) *% 1099511628211
+    h = (h ^ win_first) *% 1099511628211
+    h = (h ^ win_end) *% 1099511628211
     return h
 }
 
@@ -377,41 +376,52 @@ fn drop_vanished_target() {
     report_line((&s_line_gone[0 as usize]) as u64)
 }
 
-fn wheel_poll() -> bool {
-    let sq: u64 = fuiscene.wheel_seq()
-    if sq == wheel_seen || bar_w == 0 {
-        return false
-    }
-    let x: u64 = fuiscene.wheel_x()
-    let y: u64 = fuiscene.wheel_y()
-    if x < uiscale.sp(CARD_PAD0) || x >= bar_x + bar_w || y < bar_y || y >= bar_y + bar_h {
-        return false
-    }
-    wheel_seen = sq
-    let d: i64 = fuiscene.wheel_n()
-    if d == 0 {
-        return false
-    }
-    if d > 0 {
-        qsnetplan.scroll_rows(true, (d as u64) * qsnetplan.WHEEL_ROWS)
-    } else {
-        qsnetplan.scroll_rows(false, ((0 - d) as u64) * qsnetplan.WHEEL_ROWS)
-    }
-    report_scroll()
-    return true
-}
-
 fn report_scroll() {
     let _a: u64 = lineout.add_text((&s_line_scroll[0 as usize]) as u64)
-    lineout.add_num(qsnetplan.top_unit())
+    lineout.add_num(win_first)
     let _b: u64 = lineout.add_text((&s_line_units[0 as usize]) as u64)
     lineout.add_num(qsnetplan.units())
     lineout.end_line()
 }
 
+// The pane scrolls by pixels on its own; this only notices when the built window of units has to change.
+fn window_moved() -> bool {
+    if !qsnetplan.scrollable() {
+        return false
+    }
+    let off: u64 = fuiscene.pane_offset_pt(PANE_SLOT)
+    return qsnetplan.window_first(off) != win_first || qsnetplan.window_end(off) != win_end
+}
+
+// Waits until the rebuilt pane is tall enough for the target panel, otherwise the clamp of the old content height wins.
+fn apply_reveal() {
+    if !reveal_want {
+        return
+    }
+    if !qsnetplan.scrollable() {
+        reveal_want = false
+        return
+    }
+    let u: u64 = target_unit()
+    if u >= qsnetplan.units() {
+        reveal_want = false
+        return
+    }
+    if fuiscene.pane_content(PANE_SLOT) < uiscale.sp(qsnetplan.unit_y(u) + qsnetplan.unit_hp_at(u)) {
+        return
+    }
+    reveal_want = false
+    let _r: bool = fuiscene.pane_ensure_pt(PANE_SLOT, qsnetplan.unit_y(u), qsnetplan.unit_hp_at(u))
+}
+
 fn poll(now: u64) -> bool {
-    if page != 0 && wheel_poll() {
+    if page != 0 {
+        apply_reveal()
+    }
+    if page != 0 && window_moved() {
+        refresh_window()
         sig_last = signature()
+        report_scroll()
         return true
     }
     if now < poll_next {
@@ -511,11 +521,12 @@ fn is_page() -> bool {
 
 fn open_page() {
     page = 1
-    bar_w = 0
+    win_first = 0
+    win_end = 0
+    reveal_want = false
     exp_kind = EXP_NONE
     msg_kind = MSG_NONE
     show_pw = false
-    wheel_seen = fuiscene.wheel_seq()
     qsnetplan.begin()
     refresh_list()
     sig_last = signature()
@@ -525,7 +536,7 @@ fn open_page() {
 
 fn back() {
     page = 0
-    bar_w = 0
+    reveal_want = false
     exp_kind = EXP_NONE
     msg_kind = MSG_NONE
     sig_last = signature()
@@ -814,16 +825,20 @@ fn build_units() {
     }
 }
 
-fn reveal_target() {
-    build_units()
+fn target_unit() -> u64 {
     var u: u64 = 0
     while u < qsnetplan.units() {
         if unit_ud[u as usize] < netui.MAXN && is_target(unit_ud[u as usize]) {
-            qsnetplan.reveal(u)
-            return
+            return u
         }
         u = u + 1
     }
+    return qsnetplan.units()
+}
+
+fn reveal_target() {
+    build_units()
+    reveal_want = true
 }
 
 fn footer_note_hp() -> u64 {
@@ -881,14 +896,6 @@ fn panel_head_paint(x: u64, y: u64, w: u64, h: u64) {
         word = text_of((&k_sec[0 as usize]) as u64)
     }
     two_line_paint(x, y, w, h, r, word, false)
-}
-
-fn scroll_paint(x: u64, y: u64, w: u64, h: u64) {
-    bar_x = x
-    bar_y = y
-    bar_w = w
-    bar_h = h
-    qsnetdraw.paint_scrollbar(x, y, w, h, qsnetplan.first(), qsnetplan.shown(), qsnetplan.units(), qsnetplan.max_top())
 }
 
 fn build_current(list: usize, inner_w: u64) {
@@ -1000,22 +1007,8 @@ fn build_unit(list: usize, ud: u64, list_w: u64, slot: u64) {
     add_row(list, K_NET0 + slot, row_text(ud), ud, false, list_w)
 }
 
-fn build_list(card: usize, inner_w: u64) {
-    build_units()
-    let view: u64 = qsnetplan.view_hp()
-    var list_w: u64 = inner_w
-    let scroll: bool = qsnetplan.scrollable()
-    if scroll {
-        list_w = inner_w - qsnetdraw.SCROLL_W0 - qsnetdraw.SCROLL_GAP0
-    }
-    let box: usize = fuiscene.row(card)
-    fuiscene.set_gap(box, qsnetdraw.SCROLL_GAP0)
-    fuiscene.set_size(box, inner_w, view)
-    let list: usize = fuiscene.column(box)
-    fuiscene.set_gap(list, LIST_GAP0)
-    fuiscene.set_size(list, list_w, view)
-    var u: u64 = qsnetplan.first()
-    let end: u64 = u + qsnetplan.shown()
+fn build_unit_range(list: usize, list_w: u64, first: u64, end: u64) {
+    var u: u64 = first
     var slot: u64 = 0
     while u < end {
         let ud: u64 = unit_ud[u as usize]
@@ -1026,10 +1019,40 @@ fn build_list(card: usize, inner_w: u64) {
         }
         u = u + 1
     }
-    if scroll {
-        let _s: usize = fuiscene.canvas(box, K_SBAR, qsnetdraw.SCROLL_W0, view, scroll_paint)
-    } else {
-        bar_w = 0
+}
+
+// Remembers which units the pane currently holds so poll can tell when the window has to move.
+fn refresh_window() {
+    let off: u64 = fuiscene.pane_offset_pt(PANE_SLOT)
+    win_first = qsnetplan.window_first(off)
+    win_end = qsnetplan.window_end(off)
+}
+
+fn build_list(card: usize, inner_w: u64) {
+    build_units()
+    let view: u64 = qsnetplan.view_hp()
+    let box: usize = fuiscene.row(card)
+    fuiscene.set_size(box, inner_w, view)
+    if !qsnetplan.scrollable() {
+        win_first = 0
+        win_end = qsnetplan.units()
+        let list: usize = fuiscene.column(box)
+        fuiscene.set_gap(list, LIST_GAP0)
+        fuiscene.set_size(list, inner_w, view)
+        build_unit_range(list, inner_w, 0, win_end)
+        return
+    }
+    refresh_window()
+    // Rows stay clear of the pane's own scroll bar; the spacers stand in for the units that are not built.
+    let list_w: u64 = inner_w - qsnetdraw.SCROLL_W0 - qsnetdraw.SCROLL_GAP0
+    let list: usize = fuiscene.pane_open(box, PANE_SLOT, uiscale.sp(inner_w), uiscale.sp(view))
+    fuiscene.set_gap(list, LIST_GAP0)
+    if win_first > 0 {
+        let _a: usize = fuiscene.space(list, list_w, qsnetplan.spacer_above(win_first))
+    }
+    build_unit_range(list, list_w, win_first, win_end)
+    if win_end < qsnetplan.units() {
+        let _b: usize = fuiscene.space(list, list_w, qsnetplan.spacer_below(win_end))
     }
 }
 
@@ -1233,7 +1256,7 @@ fn act(key: u64) -> u64 {
         collapse()
         return 1
     }
-    if key == K_ETH || key == K_CUR || key == K_PHEAD || key == K_SBAR {
+    if key == K_ETH || key == K_CUR || key == K_PHEAD {
         return 1
     }
     if key == K_DISCONNECT {
@@ -1287,7 +1310,6 @@ fn trace_boxes() {
     trace_box(K_AUTO)
     trace_box(K_GO)
     trace_box(K_FORGET)
-    trace_box(K_SBAR)
     trace_box(K_PHEAD)
     var r: u64 = 0
     while r < MAX_ROWS {

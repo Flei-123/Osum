@@ -4,7 +4,7 @@
 //
 // The model (a table of lines, the caret, the selection, the undo stack,
 // the keys, the syntax colours) is the text area that lived in the old toolkit
-// (K_TEXTAREA, RUNDE GUI-EDITOR). It never depended on wlib's widget list
+// (K_TEXTAREA, ROUND GUI EDITOR). It never depended on wlib's widget list
 // except for two numbers -- how many rows and columns fit -- so here those
 // two numbers are SET BY THE HOST (`ed_size`), and everything else moved
 // over unchanged. The painting is new: fUi's painter and the mono font of
@@ -29,10 +29,11 @@ import fuiglyph
 import fui.render
 import fui.theme
 import fui.painter
+import paint.canvas
 
 export {
-    ed_new, ed_size, ed_key, ed_key_mod, ed_paint, ed_hit, ed_press, ed_drag, ed_release, ed_middle, ed_wheel,
-    ed_scroll_hit, ta_text_set, ta_text_get, ta_text_len, ta_clear_all,
+    ed_new, ed_size, ed_key, ed_key_mod, ed_paint, ed_hit, ed_press, ed_drag, ed_release, ed_middle,
+    ed_scroll_hit, ed_line_h, ed_lines, ed_rows, ed_top, ed_view_set, ta_text_set, ta_text_get, ta_text_len, ta_clear_all,
     ta_lines, ta_line_of, ta_column, ta_geaendert, ta_clean, ta_eol,
     ta_eol_set, ta_lang, ta_nurlesen, ta_goto, ta_waehle, ta_line_p,
     ta_line_n, ta_insert_text, ta_has_selection, ta_follow,
@@ -59,29 +60,32 @@ const LN_CAP: u64 = 2
 const LN_W: u64 = 3
 
 const TA_MAXL: u64 = 20000
-const TA_MAX: u64 = 2 // wie viele mehrzeilige Felder gleichzeitig
+const TA_MAX: u64 = 2 // how many multi-line fields exist at once
 
 const TS_NL: u64 = 0
 const TS_CY: u64 = 1
 const TS_CX: u64 = 2
 const TS_AY: u64 = 3
-const TS_AX: u64 = 4 // der Anker: Oktett
-const TS_TOP: u64 = 5 // erste sichtbare Zeile
-const TS_LEFT: u64 = 6 // waagerechter Versatz in ZEICHEN
+const TS_AX: u64 = 4 // the anchor: octet
+const TS_TOP: u64 = 5 // first line that shows at least one pixel
+const TS_LEFT: u64 = 6 // horizontal offset in CHARACTERS
 const TS_DIRTY: u64 = 7
 const TS_WANT: u64 = 8
 const TS_UN: u64 = 9
 const TS_UAT: u64 = 10
-const TS_TAB: u64 = 11 // Tabulatorbreite in Zeichen
-const TS_LANG: u64 = 12 // welche Sprache eingefaerbt wird
-const TS_RO: u64 = 13 // nur lesen
+const TS_TAB: u64 = 11 // tab width in characters
+const TS_LANG: u64 = 12 // which language gets coloured
+const TS_RO: u64 = 13 // read only
 const TS_EOL: u64 = 14
 const TS_ROWS: u64 = 15 // rows that fit (the host sets them)
 const TS_FITC: u64 = 16 // columns that fit
-const TS_F: u64 = 17
+// Pixel offset of line TS_TOP against the top of the text area as a two's complement i64: <= 0 while scrolled between two lines,
+// > 0 while the top rubber band is stretched. Written by fuiscene/fsedpix.fi, 0 everywhere else.
+const TS_ORG: u64 = 17
+const TS_F: u64 = 18
 
 static mut ta_line: [u64; 60000] = [0 as u64; 60000] // TA_MAXL * LN_W
-static mut ta_st: [u64; 34] = [0 as u64; 34] // TA_MAX * TS_F
+static mut ta_st: [u64; 36] = [0 as u64; 36] // TA_MAX * TS_F
 static mut ta_n: u64 = 0
 
 fn ta_base(t: u64) -> u64 {
@@ -222,7 +226,7 @@ fn ln_erase(t: u64, y: u64, at: u64, n: u64) {
     ls_(t, y, LN_N, have - trail)
 }
 
-// ------------------------------------------------------ Zeichengrenzen
+// ------------------------------------------------------ character limits
 fn ta_back(t: u64, y: u64, at: u64) -> u64 {
     if at == 0 {
         return 0
@@ -278,7 +282,7 @@ fn ta_at_col(t: u64, y: u64, col: u64) -> u64 {
     return n
 }
 
-// ------------------------------------------------------------ die Auswahl
+// ------------------------------------------------------------ the selection
 
 fn ta_has_sel(t: u64) -> bool {
     return tag(t, TS_AY) != tag(t, TS_CY) || tag(t, TS_AX) != tag(t, TS_CX)
@@ -351,7 +355,7 @@ fn ta_del_sel(t: u64) -> bool {
 
 const UN_MAX: u64 = 16
 const UN_P: u64 = 0
-const UN_N: u64 = 1 // seine Laenge
+const UN_N: u64 = 1 // its length
 const UN_CAP: u64 = 2
 const UN_CY: u64 = 3
 const UN_CX: u64 = 4
@@ -440,7 +444,7 @@ fn ta_restore(t: u64, k: u64) {
     ta_follow(t)
 }
 
-// ------------------------------------------------------------- Text setzen
+// ------------------------------------------------------------- set text
 
 fn ta_clear(t: u64) {
     tas(t, TS_NL, 1)
@@ -495,7 +499,7 @@ fn ta_set_text(t: u64, p: u64, n: u64) {
     ta_sel_clear(t)
 }
 
-// ---------------------------------------------------------- Text einfuegen
+// ---------------------------------------------------------- insert text
 
 fn ta_insert(t: u64, p: u64, n: u64) {
     if tag(t, TS_RO) != 0 {
@@ -554,7 +558,7 @@ fn ta_join(t: u64, y: u64) {
     tas(t, TS_CX, n)
 }
 
-// ------------------------------------------------------------- die Masse
+// ------------------------------------------------------------- the metrics
 fn ta_lh() -> u64 {
     return uitext.text_h(uiglyph.px_mono()) + 2 * S()
 }
@@ -630,7 +634,7 @@ fn ta_follow(t: u64) {
     tas(t, TS_LEFT, left)
 }
 
-// ------------------------------------------------------------ die Bewegung
+// ------------------------------------------------------------ movement
 
 fn ta_clamp(t: u64) {
     let n: u64 = tag(t, TS_NL)
@@ -739,7 +743,7 @@ fn ta_updown(t: u64, high: bool, n: u64) {
     tas(t, TS_WANT, want)
 }
 
-// ======================================================== DIE TASTATUR
+// ======================================================== THE KEYBOARD
 fn ta_key(t: u64, k: u64) {
     if t >= TA_MAX {
         return
@@ -918,7 +922,7 @@ fn ta_key(t: u64, k: u64) {
         }
         return
     } else if k == 25 {
-        // Strg+Y -- Wiederholen.
+        // Ctrl+Y -- redo.
         let at2: u64 = tag(t, TS_UAT)
         if at2 + 1 < tag(t, TS_UN) {
             ta_restore(t, at2 + 1)
@@ -959,7 +963,7 @@ fn ta_key(t: u64, k: u64) {
     }
 }
 
-// ---------------------------------------------------- die Zwischenablage
+// ---------------------------------------------------- the clipboard
 
 fn ta_sel_text(t: u64) -> u64 {
     if !ta_has_sel(t) {
@@ -1036,7 +1040,7 @@ fn ta_clip_take(t: u64) {
     ta_insert(t, ta_clipbuf, n)
 }
 
-// ================================================= DIE SYNTAXHERVORHEBUNG
+// ================================================= SYNTAX HIGHLIGHTING
 const LANG_NONE: u64 = 0
 const LANG_FIRN: u64 = 1
 const LANG_SH: u64 = 2
@@ -1144,7 +1148,7 @@ fn hl_run(t: u64, y: u64, x: u64) -> u64 {
         }
         return ((n - x) << 8) | HL_STR
     }
-    // Eine Zahl.
+    // A number.
     if c >= 48 && c <= 57 {
         var q2: u64 = x
         while q2 < n {
@@ -1185,7 +1189,7 @@ fn hl_run(t: u64, y: u64, x: u64) -> u64 {
     return (1 << 8) | HL_TEXT
 }
 
-// ============================================================ DER ZEICHNER
+// ============================================================ THE PAINTER
 
 fn cp_len(p: u64, n: u64, at: u64) -> u64 {
     let l: u64 = utf8.seq_len(p, n, at)
@@ -1236,7 +1240,7 @@ fn ta_num(v: u64, p: u64) -> u64 {
     return n
 }
 
-// ==================================================== WAS EIN PROGRAMM SIEHT
+// ==================================================== WHAT A PROGRAM SEES
 
 fn ta_text_set(i: u64, p: u64, n: u64) {
     let t: u64 = ta_of(i)
@@ -1332,7 +1336,7 @@ fn ta_eol_set(i: u64, v: u64) {
     tas(t, TS_EOL, v)
 }
 
-// Welche Sprache eingefaerbt wird.
+// Which language gets coloured.
 fn ta_lang(i: u64, lang: u64) {
     let t: u64 = ta_of(i)
     if t >= TA_MAX {
@@ -1554,13 +1558,20 @@ fn ed_paint(t: u64, x: u64, y: u64, bw: u64, bh: u64, focus: bool,
     }
     let tx0: u64 = x + gut + 2
     let tw: u64 = fit * cw
+    let org: i64 = tag(t, TS_ORG) as i64
+    let cv: *mut canvas.Canvas = painter.painter_canvas(z)
+    // Lines move by pixels, so the line cut by an edge is painted too and the text area clips it.
+    let clipped: bool = canvas.clip_push_rect(cv, (x + 1) as f64, (y + 1) as f64, (x + bw - 1) as f64, (y + bh - 1) as f64)
     var r: u64 = 0
-    while r < rows {
+    while r <= rows {
         let ln: u64 = top + r
+        let line_y: i64 = (y as i64) + 2 + org + ((r * lh) as i64)
         if ln >= nl {
-            r = rows
+            r = rows + 1
+        } else if line_y < 0 {
+            r = r + 1
         } else {
-            let ty: u64 = y + 2 + r * lh
+            let ty: u64 = line_y as u64
             let reason: u64 = ty + uitext.ascent_of(uitext.F_MONO, uiglyph.px_mono())
             if gut != 0 {
                 var num: [u8; 12] = [0 as u8; 12]
@@ -1649,12 +1660,15 @@ fn ed_paint(t: u64, x: u64, y: u64, bw: u64, bh: u64, focus: bool,
     if mono != 0 {
         painter.painter_set_font(z, oldf)
     }
-    if focus && caret_on && tag(t, TS_CY) >= top && tag(t, TS_CY) < top + rows {
+    if focus && caret_on && tag(t, TS_CY) >= top && tag(t, TS_CY) <= top + rows {
         let ccol: u64 = ta_cols(t, tag(t, TS_CY), tag(t, TS_CX))
-        if ccol >= left && ccol <= left + fit {
-            solid(z, tx0 + (ccol - left) * cw, y + 2 + (tag(t, TS_CY) - top) * lh,
-                2, lh, (*th).accent)
+        let caret_y: i64 = (y as i64) + 2 + org + (((tag(t, TS_CY) - top) * lh) as i64)
+        if ccol >= left && ccol <= left + fit && caret_y >= 0 {
+            solid(z, tx0 + (ccol - left) * cw, caret_y as u64, 2, lh, (*th).accent)
         }
+    }
+    if clipped {
+        canvas.clip_pop(cv)
     }
     // the scroll bars
     let sw: u64 = ED_SB()
@@ -1707,10 +1721,11 @@ fn ed_hit(t: u64, nx: u64, ny: u64, mx: u64, my: u64) {
     let cw: u64 = ta_cw()
     let gut: u64 = ta_gutter(t)
     let x0: u64 = nx + gut + 2
-    let y0: u64 = ny + 2
+    // The first line starts `org` pixels off the top of the text area while the view sits between two lines.
+    let rel: i64 = (my as i64) - ((ny as i64) + 2) - (tag(t, TS_ORG) as i64)
     var r: u64 = 0
-    if my > y0 {
-        r = (my - y0) / lh
+    if rel > 0 {
+        r = (rel as u64) / lh
     }
     var ln: u64 = tag(t, TS_TOP) + r
     if ln >= tag(t, TS_NL) {
@@ -1792,32 +1807,6 @@ fn ed_middle(t: u64, nx: u64, ny: u64, mx: u64, my: u64) {
     ta_follow(t)
 }
 
-// The wheel / a click on the scroll bar track: scroll to a fraction.
-fn ed_wheel(t: u64, lines: i64) {
-    if t >= TA_MAX {
-        return
-    }
-    let nl: u64 = tag(t, TS_NL)
-    let rows: u64 = ta_rows(t)
-    var top: u64 = tag(t, TS_TOP)
-    if lines < 0 {
-        let d: u64 = (0 - lines) as u64
-        if top > d {
-            top = top - d
-        } else {
-            top = 0
-        }
-    } else {
-        top = top + (lines as u64)
-        if nl > rows && top > nl - rows {
-            top = nl - rows
-        } else if nl <= rows {
-            top = 0
-        }
-    }
-    tas(t, TS_TOP, top)
-}
-
 // Is (mx, my) on the vertical scroll bar of the node at (nx, ny, bw, bh)?
 // Then the view scrolls to that height and true is returned.
 fn ed_scroll_hit(t: u64, nx: u64, ny: u64, bw: u64, bh: u64, mx: u64, my: u64) -> bool {
@@ -1843,4 +1832,27 @@ fn ed_scroll_hit(t: u64, nx: u64, ny: u64, bw: u64, bh: u64, mx: u64, my: u64) -
     }
     tas(t, TS_TOP, top)
     return true
+}
+
+// Line height, line count, rows that fit and first line of field `t` for the pixel scroller of the scene host.
+fn ed_line_h() -> u64 {
+    return ta_lh()
+}
+
+fn ed_lines(t: u64) -> u64 {
+    return tag(t, TS_NL)
+}
+
+fn ed_rows(t: u64) -> u64 {
+    return ta_rows(t)
+}
+
+fn ed_top(t: u64) -> u64 {
+    return tag(t, TS_TOP)
+}
+
+// Sets the first line and its pixel offset; the scene host calls it after every pixel scroll step.
+fn ed_view_set(t: u64, top: u64, org_px: i64) {
+    tas(t, TS_TOP, top)
+    tas(t, TS_ORG, org_px as u64)
 }
