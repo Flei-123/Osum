@@ -22,6 +22,9 @@ FS_BLOCKS=${FS_BLOCKS:-$FS_BLOCKS_DEFAULT}
 FS_INODES_DEFAULT=4096
 FS_KARTEN_DEFAULT=1024
 [ "${HP_STICK:-0}" = 1 ] && { FS_INODES_DEFAULT=4096; FS_KARTEN_DEFAULT=1024; }
+VM_ROOT_PART_MIB=512
+[ "${VM_IMAGE:-0}" = 1 ] && : "${ROOT_PART_MIB:=$VM_ROOT_PART_MIB}"
+ROOT_PART_MIB=${ROOT_PART_MIB:-0}
 FS_INODES=${FS_INODES:-$FS_INODES_DEFAULT}
 FS_KARTEN=${FS_KARTEN:-$FS_KARTEN_DEFAULT}
 
@@ -738,7 +741,7 @@ hwinv:grafik:once:/bin/hwinv -d /var/jarvis/hwinv.txt
 vaultd:grafik:respawn:/bin/vaultd
 crashd:*:respawn:/bin/crashd
 EOFTAB
-[ "$IMAGE_PROFILE" = test ] && printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
+if [ "$IMAGE_PROFILE" = test ] || [ "$ROOT_PART_MIB" -gt 0 ]; then printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"; fi
 [ "$BBSH" = 1 ] && sed -i 's|^sh:konsole:ctrl:/bin/sh$|sh:konsole:ctrl:/bin/osh|' "$OUT/inittab"
 printf 'grafik
 ' > "$OUT/ziel"
@@ -1202,7 +1205,9 @@ ESP_MIN_CLUSTERS=66000
 ESP_NEED=$(( (ESP_BYTES * 105 / 100 + 1048575) / 1048576 + 4 + ESP_HEADROOM_MIB ))
 [ "$ESP_NEED" -gt "$ESP_MIB" ] && ESP_MIB=$ESP_NEED
 FS_MIB=$(( ( $(stat -c%s "$OUT/root.img") + 1048575 ) / 1048576 ))
-GES_MIB=$(( ESP_MIB + FS_MIB + 2 ))
+PART_MIB=$FS_MIB
+[ "$ROOT_PART_MIB" -gt "$PART_MIB" ] && PART_MIB=$ROOT_PART_MIB
+GES_MIB=$(( ESP_MIB + PART_MIB + 2 ))
 rm -f "$IMG"
 truncate -s "${GES_MIB}M" "$IMG"
 
@@ -1288,7 +1293,7 @@ ln -sf "$(basename "$IMG")" "$IMG_ALT"
 
 sagen "abbild      $IMG"
 sagen "            (alter Name als Verweis: $IMG_ALT)"
-sagen "            $(stat -c%s "$IMG") Oktette (${GES_MIB} MiB), $PARTTAB, EFI ${ESP_MIB} MiB + Wurzel ${FS_MIB} MiB"
+sagen "            $(stat -c%s "$IMG") Oktette (${GES_MIB} MiB), $PARTTAB, EFI ${ESP_MIB} MiB + Wurzel ${FS_MIB} MiB (Partition ${PART_MIB} MiB)"
 sagen "            auf den Stick:  sudo dd if=$IMG of=/dev/sdX bs=4M conv=fsync status=progress"
 exit 0
 # A-002 (24.09.2026): `initsh`. Since RUNDE K13 the kernel starts
