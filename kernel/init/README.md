@@ -11,8 +11,8 @@ Tests: `tools/stepwatch` (watchdog), `tools/splashdiag` (diagnosis strip).
 Self-test stubs:
 
 - Entry points: `bootinit.fi` runs the stages; each `stage_*.fi` exposes `register()`.
-- Product kernels (`tools/build-kernel.sh --product`, used by `tools/usbimg/build.sh`, `tools/install/build.sh`, `tools/ota/feed-dev.sh`)
-  replace the self-test modules `testsched testproc testasync testvec testbus` (here), `r3dtest` (gfx), `vtest` (ui/wm) and `ebpftest` (net)
-  with the empty `<name>-stub.fi` twins. A stub must keep the exported names and signatures of its module.
-  `OSUM_BOOTTESTS=on` keeps the real tests in a product build.
-- Gates build without `--product`, so they see the real tests.
+- `OSUM_BOOTTESTS=off` replaces the self-test modules `testsched testproc testasync testvec testbus` (here), `r3dtest` (gfx),
+  `vtest` (ui/wm) and `ebpftest` (net) with the empty `<name>-stub.fi` twins. A stub must keep the exported names and signatures of its module.
+- Default is on, product kernels included: `testsched.clock`/`ticks` still calibrate the TSC, seed the RNG, enable interrupts and
+  route the PIT fallback, so a stubbed kernel boots to a blank desktop (Surface: blue screen after the boot animation).
+  Gate `tools/productboot` (stubbed kernel = counter-proof).

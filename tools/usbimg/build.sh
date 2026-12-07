@@ -873,29 +873,29 @@ if [ -n "${STONES:-}" ]; then
     ARGS+=($(devstones_spec "$STONES"))
     sagen "stein        curl git (+https helpers) make tcc aus $STONES"
 fi
-# WLAN-8265 (HP EliteBook): bundle Intel's firmware on the PRIVATE stick only. The blob is never in git: it is taken from a
+# WLAN-8265 (HP EliteBook): bundle Intel's firmware on the test and universal sticks (not public). The blob is never in git: it is taken from a
 # cache file (WLAN_FW_FILE, default /root/fw-cache/iwlwifi-8265-36.ucode), checked against its SHA-256 pin, and copied unmodified to
-# /lib/firmware/intel/iwlwifi/ together with Intel's licence text (docs/WLAN-8265.md section 3). Not bundled when IMAGE_PROFILE=public.
+# /lib/firmware/intel/iwlwifi/ together with Intel's licence text (docs/WLAN-8265.md section 3). Not bundled in a plain public image.
 WLAN_FW_FILE=${WLAN_FW_FILE:-/root/fw-cache/iwlwifi-8265-36.ucode}
 WLAN_FW_PIN=1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56
 WLAN_FW_LIC=${WLAN_FW_LIC:-/root/fw-cache/LICENCE.iwlwifi_firmware}
-if [ "${IMAGE_PROFILE:-}" != public ] && [ -r "$WLAN_FW_FILE" ] && [ "$(sha256sum "$WLAN_FW_FILE" | cut -d' ' -f1)" = "$WLAN_FW_PIN" ]; then
+if { [ "$IMAGE_PROFILE" != public ] || [ "$UNIVERSAL" = 1 ]; } && [ -r "$WLAN_FW_FILE" ] && [ "$(sha256sum "$WLAN_FW_FILE" | cut -d' ' -f1)" = "$WLAN_FW_PIN" ]; then
     ARGS+=(/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ "/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode=$WLAN_FW_FILE")
     FW_DIRS_DONE=1
     [ -r "$WLAN_FW_LIC" ] && ARGS+=("/lib/firmware/intel/iwlwifi/LICENCE.iwlwifi_firmware=$WLAN_FW_LIC")
-    sagen "wlan fw     iwlwifi-8265-36.ucode (pinned) nach /lib/firmware/intel/iwlwifi/"
+    sagen "wlan fw     iwlwifi-8265-36.ucode (pinned) to /lib/firmware/intel/iwlwifi/"
 else
-    sagen "wlan fw     nicht gebuendelt (Datei oder SHA-Pin fehlt, oder IMAGE_PROFILE=public)"
+    sagen "wlan fw     not bundled (file or SHA pin missing, or plain public image)"
 fi
-# Intel Bluetooth firmware (AX201 and friends): pinned files from tools/usbimg/btfw.tsv, private stick only. Cache: tools/bt/fetchfw.sh.
-if [ "${IMAGE_PROFILE:-}" != public ]; then
+# Intel Bluetooth firmware (AX201 and friends): pinned files from tools/usbimg/btfw.tsv, test and universal sticks. Cache: tools/bt/fetchfw.sh.
+if [ "$IMAGE_PROFILE" != public ] || [ "$UNIVERSAL" = 1 ]; then
     mapfile -t BT_FW_ARGS < <(bash tools/usbimg/btfw.sh)
     if [ "${#BT_FW_ARGS[@]}" -gt 0 ]; then
         [ "${FW_DIRS_DONE:-0}" = 1 ] || ARGS+=(/lib/firmware/ /lib/firmware/intel/)
         ARGS+=("${BT_FW_ARGS[@]}")
-        sagen "bt fw       ${#BT_FW_ARGS[@]} pinned Intel Bluetooth firmware file(s) nach /lib/firmware/intel/"
+        sagen "bt fw       ${#BT_FW_ARGS[@]} pinned Intel Bluetooth firmware file(s) to /lib/firmware/intel/"
     else
-        sagen "bt fw       nicht gebuendelt (kein gepinnter Treffer im Cache)"
+        sagen "bt fw       not bundled (no pinned file in the cache)"
     fi
 fi
 # WLAN_CONF=<file>: "ssid <name>" / "psk <password>" lines -> /etc/wlan.conf (private stick; same format as `wlan verbinden`).
