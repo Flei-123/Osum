@@ -60,7 +60,7 @@ TABLE = {
         melder autorun diskctl drvctl drvfeed dispctl ebpfctl axd bsect modeapply"""),
     'shell': _s("""desktop taskbar launcher glogin login signin lock lockclaim idlelock floatlock welcome barpop traypop
         calpop calev taskview notifc qs qsmodes runbox wmd freunde tiling backlum cliphist mbg modul elevate msgbox"""),
-    'apps': _s("""explorer expakt exporte fileop expdlg expmodell massren trashbin settings term termfull nedit calc
+    'apps': _s("""explorer expakt exporte fileop expdlg expmodell massren trashbin settings term nedit calc
         taskmgr store mail pdfview viewer fvviewer mp3 play charmap snip notes netview powermon theme jarvismini
         install installer fas certus disks storage wlan vpn dialogd"""),
     'test': _s("""k13t k14 k16 k17 shat h264t i18nt icont themetest hallo1 hallo2 hallo3 hello posix hurt wrace wspam
