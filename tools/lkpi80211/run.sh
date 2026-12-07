@@ -134,5 +134,8 @@ wmutant scanguard wifi_upcall.c "if (!w->state.scanning)
 wmutant beaconlate wifi_dispatch.c "	w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
 	if (w->ops->assign_vif_chanctx)" "	if (w->ops->assign_vif_chanctx)"
 wmutant chanorder wifi_dispatch.c "if (!w->state.assigned || w->state.sta_state != IEEE80211_STA_NOTEXIST)" "if (!w->state.assigned)"
+wmutant norates wifi_dispatch.c "rates |= BIT(i);" "rates |= 0;"
+wmutant nonss wifi_dispatch.c "link->rx_nss = AP_STA_RX_NSS;" "link->rx_nss = 0;"
+wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

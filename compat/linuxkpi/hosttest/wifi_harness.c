@@ -11,6 +11,7 @@
 #define FRAME_BYTES 64
 #define HEADROOM 32
 #define EV_SCAN_DONE 3
+#define CCK_MANDATORY_RATES 0x0F
 
 struct log_entry {
 	u32 op;
@@ -27,6 +28,9 @@ struct fake {
 	u32 tx_calls;
 	u32 vif_assoc_wrong;
 	u32 edca_acs;
+	u32 peer_rates;
+	u32 peer_nss;
+	u32 legacy_bss_calls;
 	bool assigned;
 	int fail_op;
 	int fail_rc;
@@ -152,6 +156,10 @@ static int f_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 {
 	if (old_state != fake.sta_state || (new_state != old_state + 1 && new_state + 1 != old_state))
 		fake.contract_errors++;
+	if (old_state == IEEE80211_STA_NOTEXIST) {
+		fake.peer_rates = sta->deflink.supp_rates[NL80211_BAND_2GHZ];
+		fake.peer_nss = sta->deflink.rx_nss;
+	}
 	record(MACPLAN_OP_STA_STATE, new_state);
 	fake.sta_state = new_state;
 	return op_fails(MACPLAN_OP_STA_STATE);
@@ -169,6 +177,12 @@ static void f_complete(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 
 static void f_bss_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *info,
 		       u64 changed)
+{
+	fake.legacy_bss_calls++;
+}
+
+static void f_link_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *info,
+			u64 changed)
 {
 	u64 arg = changed == BSS_CHANGED_BSSID ? MACPLAN_BSS_BSSID : changed == BSS_CHANGED_QOS ? MACPLAN_BSS_QOS : 0xFFFF;
 
@@ -232,11 +246,22 @@ static const struct ieee80211_ops fake_ops = {
 	.remove_interface = f_remove_interface, .hw_scan = f_hw_scan, .cancel_hw_scan = f_cancel_hw_scan,
 	.add_chanctx = f_add_chanctx, .remove_chanctx = f_remove_chanctx, .assign_vif_chanctx = f_assign,
 	.unassign_vif_chanctx = f_unassign, .sta_state = f_sta_state, .mgd_prepare_tx = f_prepare,
-	.mgd_complete_tx = f_complete, .bss_info_changed = f_bss_info, .vif_cfg_changed = f_vif_cfg,
+	.mgd_complete_tx = f_complete, .bss_info_changed = f_bss_info,
+	.link_info_changed = f_link_info, .vif_cfg_changed = f_vif_cfg,
 	.conf_tx = f_conf_tx, .set_key = f_set_key, .flush = f_flush,
 };
 
 static const struct ieee80211_ops bare_ops = { .tx = f_tx };
+
+static struct ieee80211_rate g_rates[] = {
+	{ .bitrate = 10 }, { .bitrate = 20 }, { .bitrate = 55 }, { .bitrate = 110 },
+	{ .bitrate = 60 }, { .bitrate = 90 }, { .bitrate = 120 }, { .bitrate = 180 },
+	{ .bitrate = 240 }, { .bitrate = 360 }, { .bitrate = 480 }, { .bitrate = 540 },
+};
+
+static struct ieee80211_supported_band band_2ghz = {
+	.band = NL80211_BAND_2GHZ, .bitrates = g_rates, .n_bitrates = ARRAY_SIZE(g_rates),
+};
 
 static void up_rx(void *ctx, struct sk_buff *skb)
 {
@@ -550,6 +575,9 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, join, 5) == 0, "join to AUTH accepted");
 	lkpi80211_state_get(hw, &st);
 	check(st.sta_state == IEEE80211_STA_AUTH, "shim sta state AUTH");
+	check(fake.peer_rates == CCK_MANDATORY_RATES, "AP station starts with the mandatory 2.4 GHz rates");
+	check(fake.peer_nss == 1, "AP station starts with one spatial stream");
+	check(fake.legacy_bss_calls == 0, "BSS changes go to link_info_changed, not bss_info_changed");
 	ieee80211_beacon_loss(seen_vif);
 	check(beacon_loss_seen == 0, "beacon loss before association ignored");
 	ieee80211_connection_loss(seen_vif);
@@ -578,6 +606,7 @@ int main_entry(void)
 	ieee80211_free_hw(hw);
 
 	hw = ieee80211_alloc_hw(64, &fake_ops);
+	hw->wiphy->bands[NL80211_BAND_2GHZ] = &band_2ghz;
 	check(ieee80211_register_hw(hw) == 0, "second hw registered");
 	lkpi80211_set_upcalls(hw, &upcalls, NULL);
 	upcall_paths(hw);

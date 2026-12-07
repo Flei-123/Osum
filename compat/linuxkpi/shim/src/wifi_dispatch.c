@@ -8,6 +8,14 @@
 #define FLUSH_ALL_QUEUES 0xFFFFFFFFu
 #define DEFAULT_BEACON_INT 100
 #define DEFAULT_DTIM_PERIOD 1
+#define BITRATE_1M 10
+#define BITRATE_2M 20
+#define BITRATE_5M5 55
+#define BITRATE_11M 110
+#define BITRATE_6M 60
+#define BITRATE_12M 120
+#define BITRATE_24M 240
+#define AP_STA_RX_NSS 1
 
 static int op_start(struct lkpi_wifi_hw *w)
 {
@@ -208,6 +216,35 @@ static int op_unassign(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
+static bool rate_is_mandatory(enum nl80211_band band, u16 bitrate)
+{
+	if (band == NL80211_BAND_2GHZ)
+		return bitrate == BITRATE_1M || bitrate == BITRATE_2M || bitrate == BITRATE_5M5 || bitrate == BITRATE_11M;
+	return bitrate == BITRATE_6M || bitrate == BITRATE_12M || bitrate == BITRATE_24M;
+}
+
+static u32 mandatory_rates(const struct ieee80211_supported_band *sband)
+{
+	u32 rates = 0;
+	int i;
+
+	if (!sband)
+		return 0;
+	for (i = 0; i < sband->n_bitrates; i++)
+		if (rate_is_mandatory(sband->band, sband->bitrates[i].bitrate))
+			rates |= BIT(i);
+	return rates;
+}
+
+static void init_ap_sta(struct lkpi_wifi_hw *w)
+{
+	struct ieee80211_link_sta *link = &w->sta.sta.deflink;
+
+	link->smps_mode = IEEE80211_SMPS_OFF;
+	link->rx_nss = AP_STA_RX_NSS;
+	link->supp_rates[w->join_band] = mandatory_rates(w->wiphy->bands[w->join_band]);
+}
+
 static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 {
 	u32 old = w->state.sta_state;
@@ -218,7 +255,7 @@ static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 	if (arg != old + 1 && arg + 1 != old)
 		return LKPI80211_EPROTO;
 	if (old == IEEE80211_STA_NOTEXIST)
-		w->sta.sta.deflink.smps_mode = IEEE80211_SMPS_OFF;
+		init_ap_sta(w);
 	rc = w->ops->sta_state(&w->hw, &w->vif.vif, &w->sta.sta, old, arg);
 	if (!rc)
 		w->state.sta_state = arg;
@@ -252,7 +289,9 @@ static int op_bss_info(struct lkpi_wifi_hw *w, u64 arg)
 		w->vif.vif.bss_conf.qos = true;
 	} else
 		return LKPI80211_EINVAL;
-	if (w->ops->bss_info_changed)
+	if (w->ops->link_info_changed)
+		w->ops->link_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, changed);
+	else if (w->ops->bss_info_changed)
 		w->ops->bss_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, changed);
 	return 0;
 }
