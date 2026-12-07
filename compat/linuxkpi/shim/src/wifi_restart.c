@@ -106,6 +106,7 @@ int lkpi80211_restart_service(struct ieee80211_hw *hw)
 	reset_objects(w);
 	w->plan_stale = 1;
 	rc = bring_up(w);
+	_printk("lkpi: restart attempt %u rc %d\n", (unsigned int)w->restart_failures + 1, rc);
 	if (rc && ++w->restart_failures < RESTART_ATTEMPTS)
 		w->restart_pending = 1;
 	if (!rc)

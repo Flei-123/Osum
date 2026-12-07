@@ -642,6 +642,12 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	restart_paths(hw);
 }
 
+int _printk(const char *fmt, ...)
+{
+	(void)fmt;
+	return 0;
+}
+
 int main_entry(void)
 {
 	struct ieee80211_hw *hw = ieee80211_alloc_hw(64, &fake_ops);

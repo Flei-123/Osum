@@ -107,15 +107,31 @@ void mdelay(unsigned long msecs)
 	delay_ns((u64)msecs * NSEC_PER_MSEC);
 }
 
+static void sleep_servicing_irq(u64 ns)
+{
+	u64 slept = 0;
+
+	do {
+		u64 slice = ns - slept < LKPI_NS_PER_JIFFY ? ns - slept : LKPI_NS_PER_JIFFY;
+
+		lkpi_irq_poll();
+		lkpi_napi_run();
+		lkpi_time_sleep_ns(slice);
+		slept += slice;
+	} while (slept < ns);
+	lkpi_irq_poll();
+	lkpi_napi_run();
+}
+
 void msleep(unsigned int msecs)
 {
-	lkpi_time_sleep_ns((u64)msecs * NSEC_PER_MSEC);
+	sleep_servicing_irq((u64)msecs * NSEC_PER_MSEC);
 }
 
 void usleep_range(unsigned long min, unsigned long max)
 {
 	(void)max;
-	lkpi_time_sleep_ns((u64)min * NSEC_PER_USEC);
+	sleep_servicing_irq((u64)min * NSEC_PER_USEC);
 }
 
 unsigned long round_jiffies(unsigned long j)

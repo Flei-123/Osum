@@ -70,6 +70,7 @@ void ieee80211_restart_hw(struct ieee80211_hw *hw)
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
 
+	_printk("lkpi: restart requested by the driver\n");
 	lkpi_wifi_restart_request(w);
 	if (w->upcalls.restart)
 		w->upcalls.restart(w->upcall_ctx);

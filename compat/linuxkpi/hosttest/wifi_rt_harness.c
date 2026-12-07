@@ -7,6 +7,7 @@
 #include <linux/delay.h>
 #include <linux/timekeeping.h>
 #include <linux/completion.h>
+#include <linux/interrupt.h>
 #include <osum/osum_if.h>
 
 #define SYS_WRITE 1
@@ -27,6 +28,7 @@
 #define TEST_WAIT_JIFFIES 2
 #define TEST_POLL_ROUNDS 5000
 #define TEST_CATCHUP_JIFFIES 3
+#define TEST_IRQ_LINE 7
 
 int __popcountdi2(long long value);
 int __popcountsi2(int value);
@@ -447,6 +449,33 @@ static void poll_tick_paths(void)
 	      "a polling tick catches jiffies up with the kernel clock and no further");
 }
 
+static unsigned int sleep_irq_hits;
+
+static irqreturn_t count_sleep_irq(int irq, void *dev)
+{
+	(void)irq;
+	(void)dev;
+	sleep_irq_hits++;
+	return IRQ_HANDLED;
+}
+
+static void sleep_paths(void)
+{
+	unsigned int before;
+
+	clock_step_ns = TEST_CLOCK_STEP_NS;
+	check(request_threaded_irq(TEST_IRQ_LINE, count_sleep_irq, NULL, 0, "sleep", &sleep_irq_hits) == 0,
+	      "interrupt line registered for the sleep check");
+	before = sleep_irq_hits;
+	usleep_range(TEST_WALL_US, 2 * TEST_WALL_US);
+	check(sleep_irq_hits > before, "usleep_range services the interrupt line");
+	before = sleep_irq_hits;
+	msleep(TEST_WALL_MS);
+	check(sleep_irq_hits - before >= 2, "msleep services the interrupt line on every jiffy");
+	free_irq(TEST_IRQ_LINE, &sleep_irq_hits);
+	clock_step_ns = 0;
+}
+
 int main_entry(void)
 {
 	dma_paths();
@@ -459,6 +488,7 @@ int main_entry(void)
 	time_paths();
 	wall_clock_paths();
 	poll_tick_paths();
+	sleep_paths();
 	sg_paths();
 	devres_paths();
 	firmware_paths();
