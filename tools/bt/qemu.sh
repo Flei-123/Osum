@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel inteltlv intelunshipped intelslow}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel inteltlv intelunshipped intelslow intelretry}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 SCHED_WORDS="nokbd vfs"
@@ -206,6 +206,19 @@ for c in $CASES; do
         nochk btm "no hci reset on a bootloader" 'bt: hci reset ok'
         grep -aq 'bt violations=0' "$T/btm.gadget" && ok "btm: model saw no stray command" || bad "btm: model violations"
         panics btm
+        ;;
+    intelretry)
+        BASEW="$SCHED_WORDS" GARGS="--bt intelretry --bt-fw $T/ibt.sfi" run btr btintel boot bt_intel.sh
+        chk btr "first download attempt failed on the status" 'bt: intel load failed code,state: 1 '
+        chk btr "download restarted from the beginning" 'bt: intel download restart: 1'
+        chk btr "firmware loaded after the restart" 'bt: intel firmware loaded'
+        chk btr "proc reports ok" 'intel ok'
+        chk btr "proc shows loader done" 'intelstate 9'
+        chk btr "scan works on the booted controller" 'devices 3'
+        grep -aq 'btintel: rejecting the first download attempt' "$T/btr.gadget" && ok "btr: model rejected the first attempt" || bad "btr: model never rejected an attempt"
+        grep -aq 'btintel: firmware download complete' "$T/btr.gadget" && ok "btr: model received the whole image on the second attempt" || bad "btr: download not completed"
+        grep -aq 'bt violations=0' "$T/btr.gadget" && ok "btr: model saw no malformed command" || bad "btr: model violations"
+        panics btr
         ;;
     intelslow)
         BASEW="$SCHED_WORDS" GARGS="--bt intelslow --bt-fw $T/ibtslow.sfi" QTIMEOUT=230 QWAIT=220 run bts btintel boot bt_slow.sh

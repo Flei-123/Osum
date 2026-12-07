@@ -63,10 +63,15 @@ class IntelBoot:
         self.boot_param = boot_param_of(self.fw)
         self.fw_revision = SLOW_FW_REVISION if kind == 'slow' else LEGACY_FW_REVISION
         self.operational = False
-        self.regions = {SEND_CSS: bytearray(), SEND_PKEY: bytearray(), SEND_SIG: bytearray(), SEND_DATA: bytearray()}
+        self.regions = self.empty_regions()
+        self.reject_first_download = kind == 'retry'
         self.loaded = False
         self.bulk_sends = 0
         self.control_sends = 0
+
+    @staticmethod
+    def empty_regions():
+        return {SEND_CSS: bytearray(), SEND_PKEY: bytearray(), SEND_SIG: bytearray(), SEND_DATA: bytearray()}
 
     def flaw(self, text):
         self.bt.violations += 1
@@ -119,6 +124,13 @@ class IntelBoot:
             self.flaw('bad secure send fragment type %d length %d' % (kind, len(params)))
             self.bt.complete(OP_SECURE_SEND, bytes([0x12]))
             return
+        if kind == SEND_CSS:
+            self.regions = self.empty_regions()
+            if self.reject_first_download:
+                self.reject_first_download = False
+                self.bt.log('btintel: rejecting the first download attempt')
+                self.bt.complete(OP_SECURE_SEND, bytes([0x12]))
+                return
         self.regions[kind] += params[1:]
         self.bt.complete(OP_SECURE_SEND, bytes([0]))
         if self.complete_download():

@@ -21,13 +21,13 @@ const S_HUBHITS: u64 = 0xE8
 
 const HUB_TRY_MAX: u64 = 48
 
-const S_WACHN: u64 = 0x168
+const S_WATCHED: u64 = 0x168
 
-const S_WIEDERN: u64 = 0x170 // neu bestueckte stumme Endpunkte
+const S_REARMED: u64 = 0x170
 
-const D_WACH: u64 = 312
+const D_WATCH_TICK: u64 = 312
 
-const D_STUMM: u64 = 320
+const D_SILENT: u64 = 320
 
 const D_AGAIN: u64 = 328
 
@@ -35,11 +35,13 @@ const WATCH_LIMIT: u64 = 20
 
 const AGAIN_MAX: u64 = 3
 
-// ------------------------------------------------------ abziehen
-
 const PSC_CSC_BIT: u64 = 131072
 
 const RETRY_MAX: u64 = 3
+
+const RETRY_MAX_CNVI: u64 = 30
+
+const VENDOR_INTEL: u64 = 0x8087
 
 const RETRY_TICKS: u64 = 100
 
@@ -50,6 +52,8 @@ static mut retry_mask: [u64; 4] = [0 as u64; 4]
 static mut retry_due: [u64; 4] = [0 as u64; 4]
 
 static mut retry_n: [u64; 256] = [0 as u64; 256]
+
+static mut vendor_seen: [u64; 256] = [0 as u64; 256]
 
 const QUARANTINE_BASE_TICKS: u64 = 3000
 
@@ -63,6 +67,8 @@ static mut q_hot: [u8; 8] = "usb hot\0"
 
 static mut l_parked: [u8; 39] = "port parked after repeated attach fail\0"
 
+static mut l_attach_fail: [u8; 25] = "attach failed, step,rc: \0"
+
 fn quarantine(state: u64, p: u64) {
     var shift: u64 = quarantine_level[(usbwin.kcur() * 64 + p) as usize]
     if shift > QUARANTINE_MAX_SHIFT {
@@ -71,6 +77,28 @@ fn quarantine(state: u64, p: u64) {
     quarantine_until[(usbwin.kcur() * 64 + p) as usize] = kstate.get(state, kstate.TICKS) + (QUARANTINE_BASE_TICKS << shift)
     quarantine_level[(usbwin.kcur() * 64 + p) as usize] = quarantine_level[(usbwin.kcur() * 64 + p) as usize] + 1
     klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_parked[0]) as u64, p)
+}
+
+fn remember_vendor(state: u64, p: u64) {
+    var d: u64 = 0
+    while d < usbbase.MAX_DEV {
+        if usbdev.dg(state, d, usbbase.D_USED) != 0 && usbdev.dg(state, d, usbbase.D_PORT) == p && usbdev.dg(state, d, usbbase.D_ROUTE) == 0 {
+            vendor_seen[(usbwin.kcur() * 64 + p) as usize] = usbdev.dg(state, d, usbbase.D_VID)
+        }
+        d = d + 1
+    }
+}
+
+fn retry_limit(p: u64) -> u64 {
+    if vendor_seen[(usbwin.kcur() * 64 + p) as usize] == VENDOR_INTEL {
+        return RETRY_MAX_CNVI
+    }
+    return RETRY_MAX
+}
+
+fn note_attach_failure(state: u64, p: u64) {
+    let hc: u64 = usbdiag.cur_hc()
+    klog.say2(state, klog.L_INFO, (&q_hot[0]) as u64, (&l_attach_fail[0]) as u64, usbdiag.fail_step(hc, p), usbdiag.fail_value(hc, p))
 }
 
 fn quarantine_clear(p: u64) {
@@ -102,10 +130,12 @@ fn attach_port(state: u64, p: u64) {
     if usbbind.attach(state, p) {
         retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
         quarantine_clear(p)
+        remember_vendor(state, p)
         return
     }
     usbdev.unmark(state, p)
-    if retry_n[(usbwin.kcur() * 64 + p) as usize] < RETRY_MAX {
+    note_attach_failure(state, p)
+    if retry_n[(usbwin.kcur() * 64 + p) as usize] < retry_limit(p) {
         retry_n[(usbwin.kcur() * 64 + p) as usize] = retry_n[(usbwin.kcur() * 64 + p) as usize] + 1
         retry_mask[usbwin.kcur() as usize] = retry_mask[usbwin.kcur() as usize] | (1 << p)
         retry_due[usbwin.kcur() as usize] = kstate.get(state, kstate.TICKS) + RETRY_TICKS
@@ -294,15 +324,15 @@ fn silence_check(state: u64) {
         if usbdev.dg(state, d, usbbase.D_USED) != 0 && usbdev.dg(state, d, usbbase.D_INTDCI) != 0
             && usbdev.dg(state, d, usbbase.D_DRIVER) != usbbase.DRV_HUB {
             let now: u64 = usbdev.dg(state, d, usbbase.D_REPS)
-            if now == usbdev.dg(state, d, D_WACH) {
+            if now == usbdev.dg(state, d, D_WATCH_TICK) {
                 still = true
             }
-            usbdev.ds(state, d, D_WACH, now)
+            usbdev.ds(state, d, D_WATCH_TICK, now)
         }
         d = d + 1
     }
     if still {
-        usbdev.s(state, S_WACHN, usbdev.g(state, S_WACHN) + 1)
+        usbdev.s(state, S_WATCHED, usbdev.g(state, S_WATCHED) + 1)
         xhci.drain(state)
         usbbind.service(state)
     }
@@ -311,28 +341,28 @@ fn silence_check(state: u64) {
         if usbdev.dg(state, e, usbbase.D_USED) != 0 && usbdev.dg(state, e, usbbase.D_INTDCI) != 0
             && usbdev.dg(state, e, usbbase.D_DRIVER) != usbbase.DRV_HUB
             && usbdev.dg(state, e, usbbase.D_REPS) == 0 {
-            usbdev.ds(state, e, D_STUMM, usbdev.dg(state, e, D_STUMM) + 1)
-            if usbdev.dg(state, e, D_STUMM) >= WATCH_LIMIT
+            usbdev.ds(state, e, D_SILENT, usbdev.dg(state, e, D_SILENT) + 1)
+            if usbdev.dg(state, e, D_SILENT) >= WATCH_LIMIT
                 && usbdev.dg(state, e, D_AGAIN) < AGAIN_MAX {
                 if usbbind.refill(state, e) {
                     usbdev.ds(state, e, D_AGAIN, usbdev.dg(state, e, D_AGAIN) + 1)
-                    usbdev.ds(state, e, D_STUMM, 0)
-                    usbdev.s(state, S_WIEDERN, usbdev.g(state, S_WIEDERN) + 1)
+                    usbdev.ds(state, e, D_SILENT, 0)
+                    usbdev.s(state, S_REARMED, usbdev.g(state, S_REARMED) + 1)
                 }
             }
         } else {
-            usbdev.ds(state, e, D_STUMM, 0)
+            usbdev.ds(state, e, D_SILENT, 0)
         }
         e = e + 1
     }
 }
 
 fn wiedern(state: u64) -> u64 {
-    return usbdev.g(state, S_WIEDERN)
+    return usbdev.g(state, S_REARMED)
 }
 
 fn wachen(state: u64) -> u64 {
-    return usbdev.g(state, S_WACHN)
+    return usbdev.g(state, S_WATCHED)
 }
 
 fn hotplug_work(state: u64) {
