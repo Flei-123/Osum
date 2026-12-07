@@ -108,7 +108,10 @@ const C_LOAD_AT: u64 = 46
 const C_LOAD_SEEN: u64 = 47
 const C_DEFER_TRIES: u64 = 48
 const C_BULKEV: u64 = 49
+const C_WLAN_AT: u64 = 50
 const DEFER_TICKS: u64 = 50
+const WLAN_WAIT_TICKS: u64 = 3000
+const WLAN_SETTLE_TICKS: u64 = 400
 const DEFER_BACKOFF_SHIFT: u64 = 3
 const DEFER_MAX_TRIES: u64 = 40
 const VID_INTEL: u64 = 0x8087
@@ -144,6 +147,7 @@ static mut t_lfail: [u8; 28] = "bt: intel load failed code=\0"
 static mut t_gone: [u8; 13] = "bt: detached\0"
 static mut t_done: [u8; 20] = "bt: inquiry done n=\0"
 static mut t_two: [u8; 30] = "bt: second controller ignored\0"
+static mut t_noload: [u8; 36] = "bt: intel firmware download skipped\0"
 
 static mut w_power: [u8; 6] = "power\0"
 static mut w_on: [u8; 3] = "on\0"
@@ -827,8 +831,39 @@ fn say_init_failed(state: u64) {
     }
 }
 
+fn wlan_busy(state: u64) -> bool {
+    if kstate.mode_on(state, kstate.M_BTNOWAIT) {
+        return false
+    }
+    let now: u64 = kstate.get(state, kstate.TICKS)
+    if now >= WLAN_WAIT_TICKS {
+        return false
+    }
+    let st: u64 = drvreg.state_of(state, drvreg.D_IWL)
+    if st == drvreg.S_ABSENT {
+        return false
+    }
+    if st == drvreg.S_SEEN {
+        return true
+    }
+    if cg(C_WLAN_AT) == 0 {
+        cs(C_WLAN_AT, now + WLAN_SETTLE_TICKS)
+    }
+    return now < cg(C_WLAN_AT)
+}
+
 fn bring_up(state: u64) -> bool {
     cs(C_STEP, 0)
+    if cg(C_VID) == VID_INTEL && kstate.mode_on(state, kstate.M_NOBTLOAD) {
+        serial.puts((&t_noload[0]) as u64)
+        serial.nl()
+        return fail_attach(state)
+    }
+    if cg(C_VID) == VID_INTEL && wlan_busy(state) {
+        cs(C_DEFER, 1)
+        cs(C_DEFER_AT, kstate.get(state, kstate.TICKS))
+        return true
+    }
     if cg(C_VID) == VID_INTEL && !intel_load(state) {
         if cg(C_IFW) != IFW_MISSING {
             return fail_attach(state)
@@ -1114,6 +1149,10 @@ fn defer_wait() -> u64 {
 fn retry_deferred(state: u64) {
     let now: u64 = kstate.get(state, kstate.TICKS)
     if now - cg(C_DEFER_AT) < defer_wait() {
+        return
+    }
+    if wlan_busy(state) {
+        cs(C_DEFER_AT, now)
         return
     }
     cs(C_DEFER_AT, now)
