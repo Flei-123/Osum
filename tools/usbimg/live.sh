@@ -64,13 +64,13 @@ if python3 tools/usbimg/pubcheck.py "$IMG" > "$TMPD/pubcheck.txt" 2>&1; then
 else
     bad "pubcheck: $(tr '\n' ' ' < "$TMPD/pubcheck.txt")"
 fi
-# The COUNTER-CHECK: the personal build of the same tree must FAIL the
+# The COUNTER-CHECK: the test build of the same tree must FAIL the
 # check -- a checker that passes everything would pass the old image too.
 if [ -n "${PERSONAL_IMG:-}" ] && [ -f "$PERSONAL_IMG" ]; then
     if python3 tools/usbimg/pubcheck.py "$PERSONAL_IMG" > "$TMPD/pubcheck-neg.txt" 2>&1; then
-        bad "COUNTER-CHECK: pubcheck passes the personal image"
+        bad "COUNTER-CHECK: pubcheck passes the test image"
     else
-        ok "COUNTER-CHECK: pubcheck rejects the personal image ($(grep -c 'NOT FIT' "$TMPD/pubcheck-neg.txt") reasons)"
+        ok "COUNTER-CHECK: pubcheck rejects the test image ($(grep -c 'NOT FIT' "$TMPD/pubcheck-neg.txt") reasons)"
     fi
 fi
 mcopy -o -i "$IMG@@1M" ::/osboot.cfg "$TMPD/osboot.cfg" >/dev/null 2>&1

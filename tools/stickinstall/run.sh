@@ -15,7 +15,7 @@
 #   12 universal stick, account typed WITHOUT a password: the installed disk has exactly root + that account, an empty shadow field,
 #      autologin, no installer pin, jarvisd and its enrollment token (ACCOUNT_EXPECT=nopass); boots to the autologin
 #   13 same with a password: hash in shadow, no autologin, the login screen is shown (ACCOUNT_EXPECT=pass)
-#   15 same as 13 on a personal stick (root on the stick, STICK_PERSONAL_IMG): the typed account must reach the disk although ram0 is the kept RAM module
+#   15 same as 13 on a test stick (root on the stick, STICK_PERSONAL_IMG): the typed account must reach the disk although ram0 is the kept RAM module
 #   16 universal stick, plain live boot (no installer app): signs root in without a login screen, jarvisd runs
 #   14 counter-proof of 12: STICK_BEFORE_IMG (installer before the ram0 dirty-block fix) installs the stick's own account instead (ACCOUNT_EXPECT=old)
 #   8 STICK_NOCOPY_IMG (built from this tree with BOOT_KERNEL_COPY=0), same setup as 7: the failure names the boot stick search
@@ -298,7 +298,7 @@ if use_case 16; then
     live_boot_case "$STICK_IMG"
 fi
 if use_case 15 && [ -n "$STICK_PERSONAL_IMG" ]; then
-    echo "== 15. personal stick (root on the stick): the typed account reaches the disk =="
+    echo "== 15. test stick (root on the stick): the typed account reaches the disk =="
     ACCOUNT_EXPECT=pass GUI_USER=tester install_case account-personal "$STICK_PERSONAL_IMG" default whole
 fi
 if use_case 14 && [ -n "$STICK_BEFORE_IMG" ]; then

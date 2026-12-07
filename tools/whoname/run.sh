@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/whoname/run.sh -- W-INPUTHANG gate: after signing in as tester, Settings and the start menu name the SESSION owner (tester), not
-# the uid of the root-run taskbar family ("root"). Needs a build dir (osum.mb + root.img) of a UITRACE=1 personal image:
+# the uid of the root-run taskbar family ("root"). Needs a build dir (osum.mb + root.img) of a UITRACE=1 test image:
 #   UITRACE=1 PARTTAB=mbr FS_BLOCKS=122880 IMAGE_ID=x bash tools/usbimg/build.sh <dir>; bash tools/whoname/run.sh <dir>
 set -uo pipefail
 cd "$(dirname "$0")/../.."

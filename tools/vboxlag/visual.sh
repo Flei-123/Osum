@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/vboxlag/visual.sh -- screendump series (visual check of the diff flush) (16.10.2026, boss: VirtualBox desktop lags/flickers when the mouse moves).
 #
-#   IMG=<personal image> [RES=1920x1080] [EXTRA="words"] [OUT=<dir>] bash tools/vboxlag/run.sh
+#   IMG=<test image> [RES=1920x1080] [EXTRA="words"] [OUT=<dir>] bash tools/vboxlag/run.sh
 #
 # Boots the image like VirtualBox sees it (pc/BIOS/Limine, VGA std, 3 CPUs, PS/2 mouse), adds the kernel word `phases`, logs in,
 # and prints per phase (idle / pointer over desktop / pointer over taskbar / 1 px moves) the composed frames, the frame time
@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=$(pwd)/tools/vboxlag
-IMG=${IMG:?set IMG=<personal image>}
+IMG=${IMG:?set IMG=<test image>}
 RES=${RES:-1920x1080}
 EXTRA="${EXTRA-}"
 if [ -n "${OUT:-}" ]; then mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi

@@ -4,7 +4,7 @@
 #
 #   /root/jarvis/bin/heavy bash tools/svclog/bootserie.sh [runs=10]
 #
-# Builds the personal image (tools/usbimg/build.sh), boots a fresh copy N times with BIOS + KVM + user networking and
+# Builds the test image (tools/usbimg/build.sh), boots a fresh copy N times with BIOS + KVM + user networking and
 # counts the boots in which the desktop started `/bin/jarvisd` AND the helper signed in at the real server
 # (`jarvisd: signed in`, or -- for a fresh image that was never paired -- the server answers with `PAIRING CODE`). Needs network access to the bridge server.
 set -uo pipefail

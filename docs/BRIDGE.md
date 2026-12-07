@@ -596,7 +596,7 @@ store.fleitec.com und es ist wirklich nur noch booten.
 * **Screenshot and typing need no person at the device**: `jarvisctl screenshot` /
   `jarvisctl eingabe` are in `command_allowed`; run it, then the `foto` / `eingabe` job
   within 60 s. Measured in the VM: PNG came back.
-* **a11y tree**: personal image only, `/etc/orientbus/policy` carries
+* **a11y tree**: test image only, `/etc/orientbus/policy` carries
   `allow jarvis a11y.* write`. Dry run first is still enforced (`act call a11y.tree --dry`, then
   `act call a11y.tree`). Measured in the VM: `decision=allow`, tree returned.
 * **`/var/jarvis` takes about seven files** (the eighth `schreib` is refused without an error);
@@ -616,7 +616,7 @@ store.fleitec.com und es ist wirklich nur noch booten.
   Beide Dateien sind jetzt englisch (Werte `yes`/`no`).
 * Welche Datei im Abbild liegt: `tools/usbimg/build.sh` kopiert `$JARVIS_CONF` nach
   `/etc/jarvis/permissions.conf`, sonst die eingebaute Vorgabe (alles `no`, jetzt auch `input = no`
-  ausdrücklich). the Boss's Stick: `IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/permissions-dev.conf`.
+  ausdrücklich). the Boss's Stick: `IMAGE_PROFILE=test JARVIS_CONF=assets/jarvis/permissions-dev.conf`.
   `IMAGE_PROFILE=public` lehnt `JARVIS_CONF` ab und bricht zusätzlich ab, falls `input = yes` drinsteht.
 * **Was das für den schon installierten Dell heißt.** Die Datei entsteht nur beim Abbild-Bau/Installieren.
   OTA (`/bin/ota`, Pakete) tauscht Programme und Kern, nicht `/etc/jarvis/permissions.conf` (OTA.md kennt

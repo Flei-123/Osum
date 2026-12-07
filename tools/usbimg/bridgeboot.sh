@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   [BAU=<personal image dir>] DEVICE_KEY=<key file> DEVICE_ID=osum-... DEVICE_NAME=<name> bash tools/usbimg/bridgeboot.sh
+#   [BAU=<test image dir>] DEVICE_KEY=<key file> DEVICE_ID=osum-... DEVICE_NAME=<name> bash tools/usbimg/bridgeboot.sh
 #
-# Boots the personal image in QEMU (KVM, user networking), waits for jarvisd to sign in and asks the
+# Boots the test image in QEMU (KVM, user networking), waits for jarvisd to sign in and asks the
 # bridge (admin key, loopback) whether the device is online under the expected id and name.
 # Counter-check: the public image carries no device key and no Wi-Fi config (pubcheck.py).
 set -uo pipefail
@@ -22,12 +22,12 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 BAU=${BAU:-}
 if [ -z "$BAU" ]; then
-    BAU="$WORK/personal"
-    IMAGE_PROFILE=personal PARTTAB=mbr JARVIS_DEVICE_KEY="$DEVICE_KEY" JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-dev.conf} \
-        bash tools/usbimg/build.sh "$BAU" > "$WORK/personal.log" 2>&1 || { echo "personal build failed"; tail -5 "$WORK/personal.log"; exit 1; }
+    BAU="$WORK/test"
+    IMAGE_PROFILE=test PARTTAB=mbr JARVIS_DEVICE_KEY="$DEVICE_KEY" JARVIS_CONF=${JARVIS_CONF:-assets/jarvis/permissions-dev.conf} \
+        bash tools/usbimg/build.sh "$BAU" > "$WORK/test.log" 2>&1 || { echo "test build failed"; tail -5 "$WORK/test.log"; exit 1; }
 fi
 IMG=$(ls "$BAU"/*usb*.img | head -1)
-echo "== 1. personal image boots and the bridge sees $DEVICE_NAME"
+echo "== 1. test image boots and the bridge sees $DEVICE_NAME"
 cp "$IMG" "$WORK/disk.img"
 KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 qemu-system-x86_64 "${KVM[@]}" -smp 2 -m 1024 -drive "file=$WORK/disk.img,format=raw" \

@@ -9,7 +9,7 @@ Read-only HTTP service for the HP without photos: `/bin/dbgsrv`, port 8765, star
 - The only write path is `POST /wlanctl/reload?param=...` (below): exact whitelist, token in a header only, no client text ever reaches an exec line.
 
 ## Token
-- `tools/usbimg/build.sh` (personal profile, `DBGSRV=0` switches off, `DBGSRV=1` forces on) writes a random token next to the image: `<image>.dbgsrv.token` (mode 600) and puts it into the image as `/etc/dbgsrv.token`.
+- `tools/usbimg/build.sh` (test profile, `DBGSRV=0` switches off, `DBGSRV=1` forces on) writes a random token next to the image: `<image>.dbgsrv.token` (mode 600) and puts it into the image as `/etc/dbgsrv.token`.
 
 ## Use from the laptop (same LAN as the HP)
 - IP: the HP shows it in the network view; `/run/dbgsrv.url` holds `http://<ip>:8765/`; the console line is `dbgsrv: address is ...`.

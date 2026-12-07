@@ -623,7 +623,7 @@ lines -- was dry-run by the same client in the last 60 s. One dry run
 pays for one call; a dry run of plan-b does not pay for plan-c. The
 check comes before a call is parked, so the human is never asked about
 something nobody looked at first. `act whoami` says `dry_first=yes`, so
-an agent knows. On the Boss's personal image `/bin/act` is on the bridge's
+an agent knows. On the Boss's test image `/bin/act` is on the bridge's
 command list (`/root/abbilder/tester-permissions.conf`).
 
 ### 9.3 Automations ("Baukasten", like Shortcuts) — **yes, built as a client (AB-011)**

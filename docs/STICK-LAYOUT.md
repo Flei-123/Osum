@@ -8,14 +8,14 @@
 | `/boot/osum.mb` inside the root | partition 2 | installer when booted without any medium (QEMU `-kernel`); a real stick uses the ESP kernel (`instkern.kernel_source`) | only with `BOOT_KERNEL_COPY=1` |
 | `osum.mb` | ESP | every boot entry, installer kernel source, OTA | yes |
 
-Sizes (personal profile): see the report `abbild-verschlanken-wurzel-nur-einma`.
+Sizes (test profile): see the report `abbild-verschlanken-wurzel-nur-einma`.
 
 ESP size is `content * 1.05 + 4 MiB + ESP_HEADROOM_MIB (24, one staged kernel for OTA)`; `ESP_MIB` is only a minimum.
 FAT32 stays: a volume below 65525 clusters would be FAT16 for every spec-conform driver, so the build picks the largest cluster size with at least 66000 clusters. FAT16 would be legal on removable media but is read worse by real firmware; it is not used.
 
 ## Dev tools
 
-| Item | Size | In the default personal image | Where it goes |
+| Item | Size | In the default test image | Where it goes |
 |---|---|---|---|
 | python3 + stdlib zip + extensions | ~25 MB | no | `DEVTOOLS=1` (implied by `HP_STICK=1`) |
 | git + `/libexec/git-core` helpers, curl, make, tcc, strace | ~25 MB | no | `DEVTOOLS=1` |

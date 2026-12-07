@@ -1,7 +1,7 @@
 # JARVIS bridge inside the laptop VirtualBox VM (16.10.2026)
 
 Measured state: the VM `OrientOS` on HOLO-LAPTOP-3 (NAT, Intel PRO/1000 `82540EM`, MAC 08:00:27:0b:9e:67) boots the
-personal image, `jarvisd` signs in at `store.fleitec.com/bruecke/` and runs jobs (`/bin/ls /etc/jarvis`, `/bin/cat
+test image, `jarvisd` signs in at `store.fleitec.com/bruecke/` and runs jobs (`/bin/ls /etc/jarvis`, `/bin/cat
 /proc/version` via `remote_shell`). No pairing code is needed: the device key is already paired.
 
 ## Two identities, never the same key twice

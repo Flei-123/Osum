@@ -36,7 +36,7 @@ pins=""
 # W-TRAY6: `tbextra="tray_chevron=1;taskview=1"` adds lines to /etc/taskbar.conf (`;`-separated)
 tbextra=""
 moreprogs=""
-# r545: `tzrule=eu|none` adds the `rule=` line the personal image has in /etc/time.conf (empty = no line, the old test image)
+# r545: `tzrule=eu|none` adds the `rule=` line the test image has in /etc/time.conf (empty = no line, the old test image)
 tzrule=""
 # AA-CORNER: extra lines for /etc/theme.conf, `;`-separated (e.g. themeextra="aa_old=1"); empty = none
 themeextra=""

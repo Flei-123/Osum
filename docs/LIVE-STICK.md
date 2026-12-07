@@ -17,20 +17,18 @@ file was the factory one (everything off). But a download for everybody
 carried a personal account with a password printed in the build log, and the
 next `JARVIS_CONF=...` for the Boss's own machine would have gone public too.
 
-## The two targets
+## The image profiles
 
-| | `IMAGE_PROFILE=personal` (default) | `IMAGE_PROFILE=public` |
-|---|---|---|
-| for | the Boss's test stick, every acceptance run | the download |
-| accounts | root / osumroot, tester / startkennwort | root **locked**, live / live |
-| sign-in | the normal screen | `live` signed in automatically, once per boot |
-| bridge | `JARVIS_CONF` if given | factory file; `JARVIS_CONF` refuses the build |
-| screen lock | after 300 s | off (`leerlauf=0`) |
-| menu | unchanged | 1 `OrientOS Live (try without installing)`, 2 `Install OrientOS` |
-| taskbar | unchanged | `pins=installer,explorer,terminal,settings` |
-| published by | `tools/usbimg/release.sh personal` → `/root/abbilder` (not served) | `tools/usbimg/release.sh public` → `/srv/store/abbilder` |
+| | `IMAGE_PROFILE=test` (default) | `IMAGE_PROFILE=universal` | `IMAGE_PROFILE=public` |
+|---|---|---|---|
+| for | every acceptance run (internal, never delivered) | THE standard image for every device | the download |
+| accounts | root + test account from `tools/usbimg/testaccount.conf` | root, no password, no account | root, no password, no account |
+| sign-in | the normal screen | none: desktop as root, once per boot | none: desktop as root |
+| real account | -- | created by the installer on the disk | created by the installer on the disk |
+| bridge | `JARVIS_CONF` if given | jarvisd package + enrollment token | none; `JARVIS_CONF` refuses the build |
+| built by | the gates | `IMAGE_ID=universal` or `release.sh universal` → `/root/abbilder` (not served) | `tools/usbimg/release.sh public` → `/srv/store/abbilder` |
 
-The default stays `personal` because some forty acceptance runs in this tree
+The default stays `test` (internal test account from tools/usbimg/testaccount.conf) because some forty acceptance runs in this tree
 build through `build.sh` and sign in as `tester`. The public image is
 protected by the one way it is published: `release.sh public` builds with
 the public profile from a clean tree, runs `tools/usbimg/pubcheck.py` on the

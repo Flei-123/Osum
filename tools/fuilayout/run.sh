@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-IMAGE=${1:?usage: run.sh <odb-image> (ODB=1 personal build)}
+IMAGE=${1:?usage: run.sh <odb-image> (ODB=1 test build)}
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 python3 -I tools/fuilayout/check.py --selftest || exit 1

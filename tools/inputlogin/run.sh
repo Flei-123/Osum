@@ -2,11 +2,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/inputlogin/run.sh -- the sign-in screen must take keyboard input (16.10.2026).
 #
-#   IMG=<personal image> [IMG_BAD=<older image that has the bug>] bash tools/inputlogin/run.sh
+#   IMG=<test image> [IMG_BAD=<older image that has the bug>] bash tools/inputlogin/run.sh
 #
 # Bug (boss, VirtualBox, image 5cd0425): at the sign-in screen the keys never reached the password field.
 # Cause: kgui.shell_start() started /bin/sh for the window console, and since LCSH /bin/sh is busybox in the
-# personal image -- busybox ash on the console tty froze the sign-in input. The window console shell is now
+# test image -- busybox ash on the console tty froze the sign-in input. The window console shell is now
 # /bin/osh when it exists (wm: console sh: line on the serial).
 #   A  PS/2 keyboard + mouse, machine pc (PIIX3), 3 CPUs, BIOS        -> `glogin: signed in as`
 #   B  usb-kbd + usb-tablet on xhci, machine pc, 3 CPUs               -> the same
@@ -16,7 +16,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=$(pwd)/tools/inputlogin
-IMG=${IMG:?set IMG=<personal image>}
+IMG=${IMG:?set IMG=<test image>}
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 pass=0; fail=0
