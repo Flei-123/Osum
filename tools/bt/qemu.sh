@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel inteltlv intelunshipped intelslow intelretry}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelunshipped intelslow intelretry}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 SCHED_WORDS="nokbd vfs"
@@ -187,6 +187,22 @@ for c in $CASES; do
         grep -aq 'secure send arrived on the control pipe' "$T/bti.gadget" && bad "bti: secure send used the control pipe" || ok "bti: no secure send on the control pipe"
         grep -aq 'bt violations=0' "$T/bti.gadget" && ok "bti: model saw no malformed command" || bad "bti: model violations"
         panics bti
+        ;;
+    intel2hc)
+        # Dual-xHCI regression: second idle controller must not steal btusb.pump onto an empty endpoint table.
+        BASEW="$SCHED_WORDS" REDIR_BUS="x0.0" XHCI2="-device qemu-xhci,id=x1" GARGS="--bt intel --bt-fw $T/ibt.sfi" run bti2 btintel boot bt_intel.sh
+        chk bti2 "firmware loaded with second xhci present" 'bt: intel firmware loaded'
+        chk bti2 "controller reset after boot" 'bt: hci reset ok'
+        chk bti2 "proc reports ok" 'intel ok'
+        chk bti2 "proc shows loader done" 'intelstate 9'
+        chk bti2 "proc counts acknowledged fragments" 'intelacks [1-9]'
+        chk bti2 "proc shows no send error" 'intelsend 0'
+        chk bti2 "download acks arrived on the bulk pipe" 'intelbulk [1-9]'
+        chk bti2 "scan works on the booted controller" 'devices 3'
+        nochk bti2 "no stale attach across controller probe" 'bt: second controller ignored'
+        grep -aq 'btintel: firmware download complete' "$T/bti2.gadget" && ok "bti2: model received the whole image over bulk" || bad "bti2: download not completed"
+        grep -aq 'bt violations=0' "$T/bti2.gadget" && ok "bti2: model saw no malformed command" || bad "bti2: model violations"
+        panics bti2
         ;;
     inteltlv)
         BASEW="$SCHED_WORDS" GARGS="--bt inteltlv --bt-fw $T/ibt.sfi" run btt btintel boot bt_intel.sh
