@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.procw
+import drv.snd.hda.hda
+
+export { render }
+
+const T_PIN: u64 = 4
+const WIDGET_TYPE_SHIFT: u64 = 20
+const WIDGET_TYPE_MASK: u64 = 0xF
+
+static mut K_READY: [u8; 6] = "ready\0"
+static mut K_WHY: [u8; 4] = "why\0"
+static mut K_BDF: [u8; 4] = "bdf\0"
+static mut K_STATESTS: [u8; 9] = "statests\0"
+static mut K_CAD: [u8; 4] = "cad\0"
+static mut K_VENDOR: [u8; 7] = "vendor\0"
+static mut K_DEVICE: [u8; 7] = "device\0"
+static mut K_REV: [u8; 9] = "revision\0"
+static mut K_AFG: [u8; 4] = "afg\0"
+static mut K_WIDGETS: [u8; 8] = "widgets\0"
+static mut K_TRUNC: [u8; 10] = "truncated\0"
+static mut K_DAC: [u8; 4] = "dac\0"
+static mut K_PIN: [u8; 4] = "pin\0"
+static mut K_PLEN: [u8; 8] = "pathlen\0"
+static mut K_EAPD: [u8; 5] = "eapd\0"
+static mut K_FAILS: [u8; 9] = "cmdfails\0"
+static mut K_VOL: [u8; 7] = "volume\0"
+static mut K_MUTED: [u8; 6] = "muted\0"
+static mut K_RATE: [u8; 5] = "rate\0"
+static mut K_UNDER: [u8; 10] = "underruns\0"
+static mut K_STARTS: [u8; 7] = "starts\0"
+static mut P_HEAD: [u8; 5] = "pin \0"
+static mut P_CFG: [u8; 6] = " cfg=\0"
+static mut P_CAPS: [u8; 7] = " caps=\0"
+static mut P_PINCAP: [u8; 9] = " pincap=\0"
+static mut P_AMP: [u8; 6] = " amp=\0"
+
+fn flag(on: bool) -> u64 {
+    if on {
+        return 1
+    }
+    return 0
+}
+
+fn render_header(state: u64) {
+    procw.line_num((&K_READY[0]) as u64, flag(hda.ready(state)))
+    procw.line_num((&K_WHY[0]) as u64, hda.why(state))
+    procw.line_hex((&K_BDF[0]) as u64, hda.bdf(state), 4)
+    procw.line_hex((&K_STATESTS[0]) as u64, hda.statests(state), 4)
+}
+
+fn render_codec(state: u64) {
+    procw.line_num((&K_CAD[0]) as u64, hda.codec_addr(state))
+    procw.line_hex((&K_VENDOR[0]) as u64, hda.vendor(state), 4)
+    procw.line_hex((&K_DEVICE[0]) as u64, hda.device(state), 4)
+    procw.line_hex((&K_REV[0]) as u64, hda.revision(state), 8)
+    procw.line_num((&K_AFG[0]) as u64, hda.afg_nid(state))
+    procw.line_num((&K_WIDGETS[0]) as u64, hda.widgets(state))
+    procw.line_num((&K_TRUNC[0]) as u64, hda.truncated(state))
+}
+
+fn render_path(state: u64) {
+    procw.line_num((&K_DAC[0]) as u64, hda.dac_nid(state))
+    procw.line_num((&K_PIN[0]) as u64, hda.pin_nid(state))
+    procw.line_num((&K_PLEN[0]) as u64, hda.path_len(state))
+    procw.line_num((&K_EAPD[0]) as u64, hda.eapd_set(state))
+    procw.line_num((&K_FAILS[0]) as u64, hda.cmd_fails(state))
+    procw.line_num((&K_VOL[0]) as u64, hda.volume(state))
+    procw.line_num((&K_MUTED[0]) as u64, flag(hda.muted(state)))
+    procw.line_num((&K_RATE[0]) as u64, hda.rate(state))
+    procw.line_num((&K_UNDER[0]) as u64, hda.underruns(state))
+    procw.line_num((&K_STARTS[0]) as u64, hda.starts(state))
+}
+
+// Pin configuration defaults are the evidence needed for per-model quirks, so every pin is listed.
+fn render_pins(state: u64) {
+    let first: u64 = hda.wstart(state)
+    var k: u64 = 0
+    while k < hda.widgets(state) {
+        let nid: u64 = first + k
+        let caps: u64 = hda.node_caps(state, nid)
+        if ((caps >> WIDGET_TYPE_SHIFT) & WIDGET_TYPE_MASK) == T_PIN {
+            procw.put_s((&P_HEAD[0]) as u64)
+            procw.put_dec(nid)
+            procw.put_s((&P_CFG[0]) as u64)
+            procw.put_hex(hda.node_cfg(state, nid), 8)
+            procw.put_s((&P_CAPS[0]) as u64)
+            procw.put_hex(caps, 8)
+            procw.put_s((&P_PINCAP[0]) as u64)
+            procw.put_hex(hda.node_pincap(state, nid), 8)
+            procw.put_s((&P_AMP[0]) as u64)
+            procw.put_hex(hda.node_amp(state, nid), 8)
+            procw.put_c(10)
+        }
+        k = k + 1
+    }
+}
+
+fn render(state: u64, out: u64, cap: u64) -> u64 {
+    procw.begin(out, cap)
+    render_header(state)
+    if hda.present(state) {
+        render_codec(state)
+        render_path(state)
+        render_pins(state)
+    }
+    return procw.used()
+}

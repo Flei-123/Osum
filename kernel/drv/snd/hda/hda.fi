@@ -25,7 +25,7 @@ export {
     codec_ready, codec_addr, vendor, device, revision,
     dac_nid, pin_nid, path_len, path_at, out_stream, stream_tag,
     cmd, cmd_path, cmd_fails, widgets, wstart, node_type, node_caps,
-    owned_bdf, node_cfg, arm_irq, irq_armed, say_graph, drain_rirb, enable_unsol, unsol_take, unsol_lost,
+    owned_bdf, node_cfg, node_pincap, node_amp, afg_nid, truncated, eapd_set, statests, arm_irq, irq_armed, say_graph, drain_rirb, enable_unsol, unsol_take, unsol_lost,
     cap_open, cap_close, cap_ready, cap_running, cap_poll, cap_frames, cap_read, cap_why, cap_adc, cap_pin,
     cap_kind, cap_overruns, cap_resume, cap_probe, CAP_FRAME_OCTETS,
     cap_ring_count, cap_ring_fill,
@@ -499,6 +499,22 @@ fn cmd_path(state: u64) -> u64 {
 
 fn cmd_fails(state: u64) -> u64 {
     return g(state, S_CMDFAIL)
+}
+
+fn afg_nid(state: u64) -> u64 {
+    return g(state, S_AFG)
+}
+
+fn truncated(state: u64) -> u64 {
+    return g(state, S_TOOMANY)
+}
+
+fn eapd_set(state: u64) -> u64 {
+    return g(state, S_EAPD)
+}
+
+fn statests(state: u64) -> u64 {
+    return g(state, S_STATESTS)
 }
 
 fn widgets(state: u64) -> u64 {
@@ -1197,6 +1213,22 @@ fn set_in_amp(state: u64, cad: u64, nid: u64, idx: u64, gain: u64,
     cmd(state, cad, nid, V_SET_AMP, p)
 }
 
+// Laptop codecs gate the speaker amplifier behind EAPD on a pin that is not always the one picked as
+// the output (speaker and headphone pins differ); EAPD on an unused pin is harmless.
+fn enable_all_eapd(state: u64, cad: u64) {
+    let ws: u64 = g(state, S_WSTART)
+    var k: u64 = 0
+    while k < g(state, S_WCOUNT) {
+        let nid: u64 = ws + k
+        let caps: u64 = node_caps(state, nid)
+        if node_type(state, nid) == T_PIN && (caps & WCAP_DIGITAL) == 0
+            && (node_pincap(state, nid) & PINCAP_EAPD) != 0 {
+            cmd(state, cad, nid, V_SET_EAPD, 0x02)
+        }
+        k = k + 1
+    }
+}
+
 fn setup_path(state: u64) {
     let cad: u64 = g(state, S_CAD)
     let len: u64 = g(state, S_PLEN)
@@ -1242,9 +1274,9 @@ fn setup_path(state: u64) {
     cmd(state, cad, pin, V_SET_PINCTL, ctl)
 
     if (pc & PINCAP_EAPD) != 0 {
-        cmd(state, cad, pin, V_SET_EAPD, 0x02)
         s(state, S_EAPD, 1)
     }
+    enable_all_eapd(state, cad)
 
     let dac: u64 = g(state, S_DAC)
     let seen: u64 = node_amp(state, dac)
