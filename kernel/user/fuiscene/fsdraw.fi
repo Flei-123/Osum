@@ -30,6 +30,7 @@ import fuiscene.fsbase
 import fuiscene.fscore
 import fuiscene.fstile
 import fuiscene.fsctl
+import fuiscene.fsctpix
 import fuiscene.fsedit
 import uikit.uiicon
 import fuiapp.host.hdraw
@@ -1033,10 +1034,10 @@ fn ct_reveal(k: u64, h: u64) {
         return
     }
     if fsbase.S.s_ct_sel[(k) as usize] < fsbase.S.s_ct_top[(k) as usize] {
-        fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_sel[(k) as usize]
+        fsctpix.set_top(k, fsbase.S.s_ct_sel[(k) as usize])
     }
     if fsbase.S.s_ct_sel[(k) as usize] >= fsbase.S.s_ct_top[(k) as usize] + vis {
-        fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_sel[(k) as usize] + 1 - vis
+        fsctpix.set_top(k, fsbase.S.s_ct_sel[(k) as usize] + 1 - vis)
     }
 }
 
@@ -1116,12 +1117,17 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fsbase.S.s_ct_multi[(k) as usize] {
         anybit = fscore.ctb_count(k) > 0
     }
+    let body_h: i64 = fsctpix.body_h(k) as i64
+    let first: u64 = fsctpix.first_row(k)
+    let cv: *mut canvas.Canvas = painter.painter_canvas(z)
+    let clipped: bool = canvas.clip_push_rect(cv, x as f64, by as f64, (x + w) as f64, (by as i64 + body_h) as f64)
     var r: u64 = 0
-    while r < vis && fsbase.S.s_ct_top[(k) as usize] + r < fsbase.S.s_ct_rows[(k) as usize] {
-        let ri: u64 = fsbase.S.s_ct_top[(k) as usize] + r
+    while first + r < fsbase.S.s_ct_rows[(k) as usize] && fsctpix.row_y(k, first + r) < body_h {
+        let ri: u64 = first + r
+        let row_off: i64 = fsctpix.row_y(k, ri)
         if fscore.row_head(k, ri) {
 
-            let hy0: u64 = by + r * rh
+            let hy0: u64 = fsctpix.abs_y(by, row_off)
             let hp: u64 = fscore.sp(13)
             fscore.two_text(x + fscore.sp(12), navnum.mid_base(hy0 + fscore.sp(8), rh - fscore.sp(8), hp),
                 fscore.room_of(w, fscore.sp(24)), ct_text(k, ri, 0), hp, true, (*t).text_muted | 4278190080 as u32)
@@ -1132,7 +1138,7 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         if fsbase.S.s_ct_multi[(k) as usize] && anybit {
             on = fscore.ctb(k, ri)
         }
-        let ry: u64 = by + r * rh
+        let ry: u64 = fsctpix.abs_y(by, row_off)
         if on {
             painter.round_rect(z, (x + fscore.sp(4)) as f64, ry as f64,
                 (w - fscore.sp(8)) as f64, rh as f64, fscore.rb(),
@@ -1295,11 +1301,14 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         r = r + 1
     }
 
-    if fsbase.S.s_hov_k == k && fsbase.S.s_hov_row != fsbase.HEAD_ROW && fsbase.S.s_hov_row >= fsbase.S.s_ct_top[(k) as usize]
-        && fsbase.S.s_hov_row < fsbase.S.s_ct_top[(k) as usize] + vis {
+    if fsbase.S.s_hov_k == k && fsbase.S.s_hov_row != fsbase.HEAD_ROW && fsbase.S.s_hov_row < fsbase.S.s_ct_rows[(k) as usize]
+        && fsctpix.row_y(k, fsbase.S.s_hov_row) < body_h && fsctpix.row_y(k, fsbase.S.s_hov_row) + (rh as i64) > 0 {
         painter.round_ring(z, (x + fscore.sp(4)) as f64,
-            (by + (fsbase.S.s_hov_row - fsbase.S.s_ct_top[(k) as usize]) * rh) as f64,
+            fsctpix.abs_y(by, fsctpix.row_y(k, fsbase.S.s_hov_row)) as f64,
             (w - fscore.sp(8)) as f64, rh as f64, fscore.rb(), fscore.spf(2.0), (*t).accent | 4278190080 as u32)
+    }
+    if clipped {
+        canvas.clip_pop(cv)
     }
 
     let nrows: u64 = fsbase.S.s_ct_rows[(k) as usize]
@@ -1352,14 +1361,11 @@ fn table_row_top(key: u64, row: u64) -> u64 {
     if k == fsbase.NO_SLOT || fsbase.S.s_ct_node[(k) as usize] == fsbase.NONE {
         return 0
     }
-    if row < fsbase.S.s_ct_top[(k) as usize] {
+    if row < fsctpix.first_row(k) {
         return 0
     }
-    var by: u64 = fscore.node_y(fsbase.S.s_ct_node[(k) as usize]) + 2
-    if fsbase.S.s_ct_head[(k) as usize] {
-        by = by + fscore.HEAD_H()
-    }
-    return by + (row - fsbase.S.s_ct_top[(k) as usize]) * fsbase.S.s_ct_rh[(k) as usize]
+    let by: u64 = fscore.node_y(fsbase.S.s_ct_node[(k) as usize]) + fsctpix.body_off(k)
+    return fsctpix.abs_y(by, fsctpix.row_y(k, row))
 }
 
 fn table_base(key: u64, row: u64) -> u64 {
@@ -1429,14 +1435,10 @@ fn table_below_rows(key: u64, x: u64, y: u64) -> bool {
     if x < fscore.node_x(i) || x >= fscore.node_x(i) + fscore.node_w(i) || y < fscore.node_y(i) || y >= fscore.node_y(i) + fscore.node_h(i) {
         return false
     }
-    var by: u64 = fscore.node_y(i) + 2
-    if fsbase.S.s_ct_head[(k) as usize] {
-        by = by + fscore.HEAD_H()
-    }
-    if y < by {
+    if y < fscore.node_y(i) + fsctpix.body_off(k) {
         return false
     }
-    return fsbase.S.s_ct_top[(k) as usize] + (y - by) / fsbase.S.s_ct_rh[(k) as usize] >= fsbase.S.s_ct_rows[(k) as usize]
+    return fsctpix.row_at_y(k, y) >= (fsbase.S.s_ct_rows[(k) as usize] as i64)
 }
 
 fn table_row_at(key: u64, x: u64, y: u64) -> u64 {
@@ -1449,18 +1451,11 @@ fn table_row_at(key: u64, x: u64, y: u64) -> u64 {
         || y >= fscore.node_y(i) + fscore.node_h(i) {
         return fsbase.HEAD_ROW
     }
-    var by: u64 = fscore.node_y(i) + 2
-    if fsbase.S.s_ct_head[(k) as usize] {
-        by = by + fscore.HEAD_H()
-    }
-    if y < by {
+    let row: i64 = fsctpix.row_at_y(k, y)
+    if row < 0 || row >= (fsbase.S.s_ct_rows[(k) as usize] as i64) {
         return fsbase.HEAD_ROW
     }
-    let row: u64 = fsbase.S.s_ct_top[(k) as usize] + (y - by) / fsbase.S.s_ct_rh[(k) as usize]
-    if row >= fsbase.S.s_ct_rows[(k) as usize] {
-        return fsbase.HEAD_ROW
-    }
-    return row
+    return row as u64
 }
 
 fn table_row_height(key: u64, h: u64) {
@@ -1701,11 +1696,11 @@ fn ct_press(k: u64, x: u64, y: u64, btn: u64) -> u64 {
     if y < by {
         return 0
     }
-    let rhp: u64 = fsbase.S.s_ct_rh[(k) as usize]
-    let row: u64 = fsbase.S.s_ct_top[(k) as usize] + (y - by) / rhp
-    if (y - by) / rhp >= ct_visible(k, nh) || row >= fsbase.S.s_ct_rows[(k) as usize] {
+    let row_i: i64 = fsctpix.row_at_y(k, y)
+    if row_i < 0 || row_i >= (fsbase.S.s_ct_rows[(k) as usize] as i64) {
         return 0
     }
+    let row: u64 = row_i as u64
     if fscore.row_head(k, row) {
         return 0
     }
@@ -1775,8 +1770,7 @@ fn ct_sb_set(k: u64, y: u64) {
     if top > rows - vis {
         top = rows - vis
     }
-    fsbase.S.s_ct_top[(k) as usize] = top
-    fscore.touch()
+    fsctpix.set_top(k, top)
 }
 
 fn ct_move(x: u64, y: u64, btn: u64) -> u64 {
@@ -1820,14 +1814,17 @@ fn ct_move(x: u64, y: u64, btn: u64) -> u64 {
         if rr >= vis {
 
             if fsbase.S.s_ct_top[(k) as usize] + vis < rows && !fsbase.S.s_ct_dragged {
-                fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_top[(k) as usize] + 1
+                fsctpix.set_top(k, fsbase.S.s_ct_top[(k) as usize] + 1)
             }
             row = fsbase.S.s_ct_top[(k) as usize] + vis - 1
         } else {
-            row = fsbase.S.s_ct_top[(k) as usize] + rr
+            let under: i64 = fsctpix.row_at_y(k, y)
+            if under >= 0 {
+                row = under as u64
+            }
         }
     } else if fsbase.S.s_ct_top[(k) as usize] > 0 && !fsbase.S.s_ct_dragged {
-        fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_top[(k) as usize] - 1
+        fsctpix.set_top(k, fsbase.S.s_ct_top[(k) as usize] - 1)
         row = fsbase.S.s_ct_top[(k) as usize]
     }
     if row >= rows {
@@ -2258,8 +2255,7 @@ fn table_set_top(key: u64, top: u64) {
     if k == fsbase.NO_SLOT {
         return
     }
-    fsbase.S.s_ct_top[(k) as usize] = top
-    fscore.touch()
+    fsctpix.set_top(k, top)
 }
 
 fn table_visible(key: u64) -> u64 {
