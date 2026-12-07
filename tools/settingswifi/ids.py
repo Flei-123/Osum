@@ -51,7 +51,7 @@ def main():
     names = [line for line in read("kernel/user/settings.d/personal.bind").split("\n") if line]
     device = read("kernel/user/settings/setdevice.fi")
     system = read("kernel/user/settings/setsystem.fi")
-    ids = table(function_body(device, "per_id"), r"if ix == (\d+) \{ return setbase\.(\w+) \}")
+    ids = table(function_body(device, "per_id"), r"if ix == (\d+) \{ return (?:setbase|setids)\.(\w+) \}")
     bufs = {}
     for m in re.finditer(r"if ix == (\d+) \{ return (.+?) \}\n", function_body(device, "per_buf")):
         found = re.search(r"setbase\.(\w+)\[", m.group(2))
@@ -66,7 +66,7 @@ def main():
         index = names.index(label) + SHIFT
         if bufs.get(index) != expected:
             failures.append("per_buf[%s=%d] is %s, expected %s" % (label, index, bufs.get(index), expected))
-    if not re.search(r"if id == setbase\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(system, "man_field")):
+    if not re.search(r"if id == (?:setbase|setids)\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(system, "man_field")):
         failures.append("man_field does not build the Wi-Fi list through setwifilist.build")
     for label, expected in EXPECTED_COND.items():
         index = names.index(label) + SHIFT

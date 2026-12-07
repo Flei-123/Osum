@@ -4,9 +4,9 @@
 #
 #   /root/jarvis/bin/heavy bash tools/settingstp/run.sh [<outdir>]
 #
-# One boot (tools/design/audit.sh): open Settings, open the Touchpad page (tab 30), click tap, natural scrolling, the speed
-# slider and the 3-finger swipe toggle. Settings prints `settings: touchpad v0,..,v10 i=<n> ok=<0|1>` after every change
-# (table order: tap tap2 drag corner natural scroll momentum pinch speed swipe3 swipe4). check.py judges and proves itself
+# One boot (tools/design/audit.sh): open Settings, open the Touchpad page (advanced child of Input: tools/settingsnav/steps.py scrolls to its tab), click tap, natural scrolling, the speed
+# slider and the 3-finger swipe toggle. Settings prints `settings: touchpad v0,..,v15 i=<n> ok=<0|1>` after every change
+# (table order: tap tap2 drag corner natural scroll momentum pinch speed swipe3 swipe4 typing enabled edge draglock mouseoff; natural defaults to on). check.py judges and proves itself
 # red on doctored copies of the log.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -22,11 +22,11 @@ YRES=800
   echo "klick 24,$((YRES-20))"; echo "warte 3"
   echo "klickauf start_Settings"; echo "warte 12"
   echo "warteauf settings: nav route=settings://personalization page=0 || 90"
-  echo "klickauf srecttab30"; echo "warte 3"; echo "foto 01-touchpad"
+  python3 -I tools/settingsnav/steps.py 30; echo "warte 3"; echo "foto 01-touchpad"
   echo "klickauf srecttptap"; echo "warte 2"
   echo "klickauf srecttpnat"; echo "warte 2"
   echo "klickauf srecttpspd"; echo "warte 2"
-  echo "klickauf srecttpsw3"; echo "warte 2"; echo "foto 02-touchpad-changed"
+  echo "fahre 700,400"; echo "rad -10"; echo "warte 4"; echo "klickauf srecttpsw3"; echo "warte 2"; echo "foto 02-touchpad-changed"
 } > "$DREH"
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
