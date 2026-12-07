@@ -20,6 +20,7 @@ trap 'rm -rf "$WORK"' EXIT
 payload_jarvisd() {
     cp "$ELF_DIR/jarvisd.elf" "$1/jarvisd"
     cp "$ELF_DIR/jarvisctl.elf" "$1/jarvisctl.elf"
+    cp "$ELF_DIR/bridgegui.elf" "$1/bridgegui.elf"
 }
 
 payload_jarvismini() {

@@ -19,7 +19,7 @@ preset_has() {
 # programs build.sh compiles only for the package: they live in /apps/<package>.osp/bin, never in /bin
 preset_payload_progs() {
     case "$1" in
-        jarvisd) echo "jarvisctl" ;;
+        jarvisd) echo "jarvisctl bridgegui" ;;
         jarvismini) echo "jarvismini" ;;
     esac
 }

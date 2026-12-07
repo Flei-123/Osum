@@ -107,6 +107,7 @@ app kernel/user/jarvismini.fi pakete/jarvismini    jarvismini
 OSDK_FLAGS=--system app kernel/user/explorer.fi pakete/explorer explorer
 service_elf kernel/app/jarvisd.fi pakete/jarvisd   jarvisd
 elf kernel/user/jarvisctl.fi pakete/jarvisd jarvisctl
+elf kernel/user/bridgegui.fi pakete/jarvisd bridgegui
 # every package carries an action manifest (docs/ACTION-BUS.md, section 3)
 for d in pakete/*/; do
     [ -f "$d/ACTIONS" ] || continue

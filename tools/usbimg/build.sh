@@ -1106,7 +1106,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 PFLICHT="$PFLICHT $PRESET_REQUIRED /bin/dialogd /bin/vaultd /bin/vaultctl /bin/vaultprompt /bin/vaultui /apps/vault.osp/start /apps/vault.osp/INFO /usr/share/appreg/vault/symbol /bin/wlanpersist /bin/wmplug /bin/hotkeyd /etc/wmplug.conf /etc/wmplug.autostart /etc/hotkeys.conf /etc/apprights.conf /bin/apprights"
 [ "$DEVTOOLS" = 1 ] && [ "$IMAGE_PROFILE" = test ] && PFLICHT="$PFLICHT /bin/bench /apps/widgets.osp/start"
 preset_has jarvismini && PFLICHT="$PFLICHT /apps/jarvismini.osp/start /etc/jarvismini.conf /etc/actions.d/jarvismini.actions /bin/jmlink /bin/snip /bin/snipt"
-preset_has jarvisd && PFLICHT="$PFLICHT /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /apps/jarvisd.osp/INITTAB /etc/jarvis/permissions.conf"
+preset_has jarvisd && PFLICHT="$PFLICHT /apps/jarvisd.osp/bin/jarvisd /apps/jarvisd.osp/bin/jarvisctl /apps/jarvisd.osp/bin/bridgegui /apps/jarvisd.osp/start /apps/jarvisd.osp/INITTAB /etc/jarvis/permissions.conf"
 PFLICHT="$PFLICHT /etc/drvstore.conf"
 if tiers_allows_compat && [ -n "$COMPAT_PACKAGES" ] && [ -d "$COMPAT_PACKAGES" ]; then
     for pkg in "$COMPAT_PACKAGES"/*/; do
