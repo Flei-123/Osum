@@ -37,8 +37,6 @@ import ui.wm.wmgate
 import ui.wm.wminput
 import ui.wm.wmkeys
 import ui.wm.wmlatency
-import ui.wm.wmtabs
-import ui.wm.wmterm
 import drv.usb.xhci
 import ui.kgui.kgbase
 import ui.kgui.kgdisp
@@ -1323,107 +1321,6 @@ fn window_watch(state: u64) {
     }
 }
 
-static mut winch_c: [u64; 32] = [0 as u64; 32]
-
-static mut winch_r: [u64; 32] = [0 as u64; 32]
-
-fn winch_wache(state: u64) {
-    var i: u64 = 0
-    while i < wm.MAX_WIN {
-        let sz: u64 = wmterm.term_size(state, i)
-        if sz == 0 {
-            winch_c[(i) as usize] = 0
-            winch_r[(i) as usize] = 0
-        } else {
-            let c: u64 = sz & 0xFFFF
-            let r: u64 = sz >> 16
-            if winch_c[(i) as usize] == 0 {
-                winch_c[(i) as usize] = c
-                winch_r[(i) as usize] = r
-            } else if winch_c[(i) as usize] != c || winch_r[(i) as usize] != r {
-                winch_c[(i) as usize] = c
-                winch_r[(i) as usize] = r
-                let t: u64 = wmterm.tty_of(state, i)
-                if t < tty.MAX_TTY && tty.valid(state, t) {
-                    let grp: u64 = tty.pgrp(state, t)
-                    var hit: u64 = 0
-                    if grp != 0 {
-                        hit = signal.send_pgid(state, grp, signal.SIGWINCH)
-                    } else {
-                        hit = signal.send_tty(state, t, t == tty.console(), signal.SIGWINCH)
-                    }
-                    var s_w: [u8; 17] = "kgui: winch win=\0"
-                    var s_g: [u8; 6] = " grp=\0"
-                    var s_h: [u8; 6] = " hit=\0"
-                    let zl19: u64 = serial.line_at()
-                    serial.puts((&s_w[0]) as u64)
-                    serial.dec(i)
-                    serial.puts((&s_g[0]) as u64)
-                    serial.dec(grp)
-                    serial.puts((&s_h[0]) as u64)
-                    serial.dec(hit)
-                    var s_c: [u8; 7] = " cols=\0"
-                    var s_r: [u8; 7] = " rows=\0"
-                    serial.puts((&s_c[0]) as u64)
-                    serial.dec(c)
-                    serial.puts((&s_r[0]) as u64)
-                    serial.dec(r)
-                    serial.nl()
-                    serial.line_clear(zl19)
-                }
-            }
-        }
-        i = i + 1
-    }
-}
-
-static mut hup_t: [u64; 32] = [0 as u64; 32]
-
-static mut hup_said: u64 = 0
-
-fn hup_in_use(state: u64, t: u64, skip: u64) -> bool {
-    var j: u64 = 0
-    while j < wm.MAX_WIN {
-        if j != skip && wmterm.tty_of(state, j) == t && wm.win_kind(state, j) == wm.K_TERM {
-            return true
-        }
-        j = j + 1
-    }
-    return false
-}
-
-fn hup_wache(state: u64) {
-    var i: u64 = 0
-    while i < wm.MAX_WIN {
-        let t: u64 = wmterm.tty_of(state, i)
-        let seen: u64 = hup_t[(i) as usize]
-        if seen != 0 && (t == wmterm.NO_TTY || t + 1 != seen) {
-            let old: u64 = seen - 1
-            hup_t[(i) as usize] = 0
-
-            if old < tty.MAX_TTY && tty.valid(state, old) && old != tty.console() && !hup_in_use(state, old, i) {
-                let hit: u64 = signal.send_tty(state, old, false, signal.SIGHUP)
-                if hup_said < 40 {
-                    hup_said = hup_said + 1
-                    var s_h: [u8; 18] = "kgui: hangup tty=\0"
-                    var s_n: [u8; 6] = " hit=\0"
-                    let zl20: u64 = serial.line_at()
-                    serial.puts((&s_h[0]) as u64)
-                    serial.dec(old)
-                    serial.puts((&s_n[0]) as u64)
-                    serial.dec(hit)
-                    serial.nl()
-                    serial.line_clear(zl20)
-                }
-            }
-        }
-        if t != wmterm.NO_TTY && t < tty.MAX_TTY && t != tty.console() && wm.win_kind(state, i) == wm.K_TERM {
-            hup_t[(i) as usize] = t + 1
-        }
-        i = i + 1
-    }
-}
-
 const ZOMBIE_MAX_AGE: u64 = 3000
 
 static mut zs_tick: u64 = 0
@@ -1566,58 +1463,7 @@ fn shell_start(state: u64) -> u64 {
     return elf.spawn(state, p_run, abuf, 1, 2)
 }
 
-static mut tab_kid: [u64; 32] = [0 as u64; 32]
-
-static mut tab_kpid: [u64; 32] = [0 as u64; 32]
-
 #[allow_escape]
-fn tabs_spawn(state: u64) {
-    var p_t: [u8; 10] = "/bin/term\0"
-    var a_t: [u8; 5] = "term\0"
-    let abuf: u64 = state + kstate.EARG_OFF
-    var k: u64 = 0
-    while k < 5 {
-        kstate.set8(abuf + k, a_t[k as usize])
-        k = k + 1
-    }
-    let slot: u64 = elf.spawn(state, (&p_t[0]) as u64, abuf, 1, 2)
-    var s_ts: [u8; 24] = "wm: tab shell started: \0"
-    let zl24: u64 = serial.line_at()
-    serial.puts((&s_ts[0]) as u64)
-    serial.dec(slot)
-    serial.nl()
-    serial.line_clear(zl24)
-    if slot == 0 {
-        wmtabs.tt_cancel(state)
-        return
-    }
-    var j: u64 = 0
-    while j < 32 {
-        if tab_kid[j as usize] == 0 {
-            tab_kid[j as usize] = slot
-            tab_kpid[j as usize] = taskslot.tget(state, slot, taskconst.T_PID)
-            return
-        }
-        j = j + 1
-    }
-}
-
-fn tabs_reap(state: u64) {
-    var j: u64 = 0
-    while j < 32 {
-        let sl: u64 = tab_kid[j as usize]
-        if sl != 0 {
-            if taskslot.tget(state, sl, taskconst.T_PID) != tab_kpid[j as usize] {
-                tab_kid[j as usize] = 0
-            } else if taskslot.tget(state, sl, taskconst.T_STATE) == taskconst.S_ZOMBIE {
-                procswap.reap(state, sl)
-                tab_kid[j as usize] = 0
-            }
-        }
-        j = j + 1
-    }
-}
-
 fn jv_backoff(state: u64, now: u64) {
     jv_next = now + jv_wait
     var s_b: [u8; 30] = "desk: jarvisd restart in (s)=\0"

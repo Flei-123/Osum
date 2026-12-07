@@ -52,9 +52,6 @@ import ui.wm.wmmeasure
 import ui.wm.wmoverlay
 import ui.wmplug
 import ui.wm.wmsay
-import ui.wm.wmtabs
-import ui.wm.wmterm
-import ui.wm.wmtermio
 import drv.usb.xhci
 import ui.kgui.kgbase
 import ui.kgui.kgdisp
@@ -69,7 +66,7 @@ const QUIET_DEPTH: u64 = 3
 
 const QUIET_FRAME_GAP: u64 = 8
 
-fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
+fn wait_wm(state: u64, i: u64) -> u64 {
     let duration: bool = kstate.mode_on(state, kstate.M_WMDAUER)
     kgwm.st(27)
     if i == 0 && !duration {
@@ -157,12 +154,6 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
             }
         }
 
-        kgdisp.dnd_pump(state)
-        kgdisp.termclip_pump(state)
-        if wmtabs.tt_want_spawn(state) {
-            kgsvc.tabs_spawn(state)
-        }
-        kgsvc.tabs_reap(state)
         kgwm.sub(5)
         kgsvc.mausflut_schritt(state)
         kgwm.sub(6)
@@ -195,8 +186,6 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
         kgsvc.abmelde_wache(state)
         kgsvc.standby_wache(state)
         kgsvc.window_watch(state)
-        kgsvc.winch_wache(state)
-        kgsvc.hup_wache(state)
 
         if vmsvga.is_ready(state) && !vgpu.usable(state) {
             let hp: u64 = vmsvga.host_pending(state)
@@ -246,7 +235,7 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
 
                 kgsvc.ser_defer_on(state)
                 kgwm.sub(20)
-                input_pulse(state, tw, neustarts)
+                input_pulse(state, neustarts)
                 kgwm.sub(21)
                 vmsvga.pulse_say(state)
                 kgwm.sub(22)
@@ -258,10 +247,6 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
                 kgwm.sub(23)
                 board_serial_on()
                 kgsvc.ser_defer_off(state)
-                if fb.termdump_an(state) {
-                    wmterm.term_dump(state, wmterm.term_win(state))
-                    wmterm.term_dump_all(state)
-                }
                 if cur == 0 && shell_next == 0 && !shell_gone {
                     cur = kgsvc.shell_start(state)
                     if cur != 0 {
@@ -280,20 +265,7 @@ fn wait_wm(state: u64, i: u64, tw: u64) -> u64 {
             let jj: u64 = kstate.get(state, kstate.TICKS)
             if jj > 1000 && jj >= close_mark {
                 close_mark = jj + 500
-                if kgbase.close_done == 0 {
-                    let ti: u64 = wmterm.term_win(state)
-                    if ti < wm.MAX_WIN {
-                        let pkt: u64 = wm.cross_point(state, ti)
-                        ps2m.set_pos(state, pkt >> 32, pkt & 0xFFFFFFFF)
-                        wmkeys.poll(state)
-                        ps2m.usb_packet(state, 8 | ps2m.B_LEFT, 0, 0, 0,
-                            false)
-                        let _p1: bool = wmkeys.poll(state)
-                        ps2m.usb_packet(state, 8, 0, 0, 0, false)
-                        let _p2: bool = wmkeys.poll(state)
-                        kgbase.close_window = ti + 1
-                    }
-                } else {
+                if kgbase.close_done != 0 {
                     ps2m.set_pos(state, 400 + kgbase.close_done * 40, 500)
                     let _p3: bool = wmkeys.poll(state)
                     kgbase.close_window = wmcore.close_top(state) + 1
@@ -1331,8 +1303,6 @@ fn board_clear(state: u64) {
     board_line_say(state, tp, tn)
     if board_serial != 0 {
         sched.ring3_report(state)
-        wmterm.term_dump(state, wmterm.term_win(state))
-        wmterm.term_dump_all(state)
     }
 
     fb.band_open(state, true)
@@ -1525,12 +1495,6 @@ fn header_paint(state: u64) {
     var t_sh: [u8; 5] = " sh\0\0"
     n = kgsvc.tz_text(state, b, n, (&t_sh[0]) as u64)
     n = kgsvc.pulse_num(state, b, n, board_sh)
-    var t_to: [u8; 5] = " TO\0\0"
-    var t_tp: [u8; 5] = " TP\0\0"
-    n = kgsvc.tz_text(state, b, n, (&t_to[0]) as u64)
-    n = kgsvc.pulse_num(state, b, n, wmterm.term_outs(state))
-    n = kgsvc.tz_text(state, b, n, (&t_tp[0]) as u64)
-    n = kgsvc.pulse_num(state, b, n, wmterm.term_puts_n(state))
     board_remember(0, b, n, wmmeasure.measure_white(state))
     header_line_say(state, b, n)
 
@@ -1658,7 +1622,7 @@ fn header_paint(state: u64) {
     header_serial = 0
 }
 
-fn input_pulse(state: u64, tw: u64, neustarts: u64) {
+fn input_pulse(state: u64, neustarts: u64) {
     kgwm.sub(24)
     usb.probe(state)
     kgwm.sub(25)
@@ -1738,9 +1702,6 @@ fn input_pulse(state: u64, tw: u64, neustarts: u64) {
     n = kgsvc.pulse_num(state, (&buf[0]) as u64, n, usb.ring_peak_get())
     kstate.set8((&buf[0]) as u64 + n, 10)
     n = n + 1
-    if tw < wm.MAX_WIN && !kstate.mode_on(state, kstate.M_NOPULS) {
-        let _w: u64 = wmtermio.term_write(state, tw, (&buf[0]) as u64, n)
-    }
     let pz: u64 = serial.line_at()
     wmsay.wins_say(state)
     ohci.pulse_say(state)

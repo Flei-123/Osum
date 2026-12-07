@@ -2,7 +2,6 @@
 import serial
 import sync.atomic
 import lib.kstate
-import gfx.gfx
 import sched.sched
 import sched.signal
 import lib.errno
@@ -18,8 +17,7 @@ export {
     ICRNL, INLCR, IGNCR, OPOST, ONLCR,
     VINTR, VQUIT, VERASE, VKILL, VEOF, VTIME, VMIN, VSUSP,
     K_CONSOLE, K_PTY_SLAVE, K_PTY_MASTER,
-    SINK_SERIAL, SINK_SCREEN, SINK_PEER, SINK_WINDOW,
-    set_window, window_of,
+    SINK_SERIAL, SINK_SCREEN, SINK_PEER,
     TCGETS, TCSETS, TIOCGPGRP, TIOCSPGRP, TIOCGWINSZ, TIOCSWINSZ,
     TIOCSCTTY, TIOCNOTTY, TIOCGSID, TIOCGPTN, TIOCSPTLCK, TIOCGPTLCK, claim,
     MAX_TTY, I_COUNT, I_LFLAG, I_PGRP, I_ROWS, I_COLS, I_QUEUED, I_SIGS,
@@ -42,7 +40,6 @@ const T_PGRP: u64 = 48
 const T_ROWS: u64 = 56
 const T_COLS: u64 = 64
 const T_SINK: u64 = 72
-const T_WIN: u64 = 80
 const T_LHEAD: u64 = 96
 const T_LTAIL: u64 = 104
 const T_OHEAD: u64 = 112
@@ -64,7 +61,6 @@ const K_PTY_MASTER: u64 = 2
 const SINK_SERIAL: u64 = 0
 const SINK_SCREEN: u64 = 1
 const SINK_PEER: u64 = 2
-const SINK_WINDOW: u64 = 3
 
 const SINK_SVC0: u64 = 4
 const SVC_N: u64 = 4
@@ -218,14 +214,6 @@ fn peer_of(state: u64, t: u64) -> u64 {
 
 fn sink(state: u64, t: u64) -> u64 {
     return g(state, t, T_SINK)
-}
-
-fn set_window(state: u64, t: u64, w: u64) {
-    s(state, t, T_WIN, w)
-}
-
-fn window_of(state: u64, t: u64) -> u64 {
-    return g(state, t, T_WIN)
 }
 
 fn set_sink(state: u64, t: u64, v: u64) {
@@ -476,11 +464,6 @@ fn emit(state: u64, t: u64, c: u64) {
         svc_put(k - SINK_SVC0, c)
         return
     }
-    if k == SINK_WINDOW {
-        serial.put(c as u8)
-        gfx.wm_term_out(state, g(state, t, T_WIN), c)
-        return
-    }
     serial.put(c as u8)
 }
 
@@ -490,7 +473,6 @@ fn write_out(state: u64, t: u64, buf: u64, n: u64) -> u64 {
     }
     let o: u64 = g(state, t, T_OFLAG)
     var i: u64 = 0
-    gfx.wm_term_hold(state)
     while i < n {
         let c: u64 = kstate.get8(buf + i)
         if (o & OPOST) != 0 && (o & ONLCR) != 0 && c == 10 {
@@ -499,7 +481,6 @@ fn write_out(state: u64, t: u64, buf: u64, n: u64) -> u64 {
         emit(state, t, c)
         i = i + 1
     }
-    gfx.wm_term_release(state)
     s(state, t, T_STATS, g(state, t, T_STATS) + n)
     return n
 }
@@ -519,49 +500,6 @@ fn echo(state: u64, t: u64, c: u64) {
         return
     }
     emit(state, t, c)
-}
-
-fn wecho_on(state: u64, t: u64) -> bool {
-    let lf: u64 = g(state, t, T_LFLAG)
-    if (lf & ECHOWIN) == 0 || (lf & ECHO) != 0 || (lf & ICANON) == 0 {
-        return false
-    }
-    return g(state, t, T_SINK) == SINK_WINDOW
-}
-
-fn wecho(state: u64, t: u64, c: u64) {
-    if !wecho_on(state, t) {
-        return
-    }
-    if c < 32 && c != 10 {
-        return
-    }
-    gfx.wm_term_out(state, g(state, t, T_WIN), c)
-}
-
-fn edit_cells(state: u64, t: u64) -> u64 {
-    let n: u64 = g(state, t, T_EDIT)
-    var k: u64 = 0
-    var i: u64 = 0
-    while i < n {
-        let b: u64 = kstate.get8(at(state, t) + EDITBUF + i)
-        if b >= 32 && b != 127 && (b < 128 || b > 191) {
-            k = k + 1
-        }
-        i = i + 1
-    }
-    return k
-}
-
-fn wback(state: u64, t: u64, k: u64) {
-    if !wecho_on(state, t) {
-        return
-    }
-    var i: u64 = 0
-    while i < k {
-        gfx.wm_term_out(state, g(state, t, T_WIN), 0x108)
-        i = i + 1
-    }
 }
 
 fn edit_push(state: u64, t: u64, c: u64) {
@@ -618,11 +556,6 @@ fn push(state: u64, t: u64, c0: u64) -> u64 {
         }
         if sig != 0 {
             echo(state, t, c)
-            if (lf & NOFLSH) == 0 && wecho_on(state, t) {
-                wecho(state, t, 94)
-                wecho(state, t, c + 64)
-                wecho(state, t, 10)
-            }
             if (lf & NOFLSH) == 0 {
                 edit_drop(state, t)
             }
@@ -645,9 +578,7 @@ fn push(state: u64, t: u64, c0: u64) -> u64 {
     if c == cc_get(state, t, VERASE) || c == 8 {
         let n: u64 = g(state, t, T_EDIT)
         if n > 0 {
-            let before: u64 = edit_cells(state, t)
             s(state, t, T_EDIT, n - 1)
-            wback(state, t, before - edit_cells(state, t))
             if (lf & ECHO) != 0 && (lf & ECHOE) != 0 {
                 emit(state, t, 8)
                 emit(state, t, 32)
@@ -665,22 +596,15 @@ fn push(state: u64, t: u64, c0: u64) -> u64 {
             emit(state, t, 8)
             k = k + 1
         }
-        wback(state, t, edit_cells(state, t))
         s(state, t, T_EDIT, 0)
         return 0
     }
     if c == cc_get(state, t, VEOF) && c != 0 {
         echo(state, t, c)
-        wback(state, t, edit_cells(state, t))
         edit_commit(state, t)
         return 0
     }
     echo(state, t, c)
-    if c == 10 {
-        wback(state, t, edit_cells(state, t))
-    } else {
-        wecho(state, t, c)
-    }
     edit_push(state, t, c)
     if c == 10 {
         edit_commit(state, t)
@@ -809,13 +733,6 @@ fn do_ioctl(state: u64, t: u64, req: u64, buf: u64) -> u64 {
     if req == TIOCGWINSZ {
         var rows: u64 = g(state, wt, T_ROWS)
         var cols: u64 = g(state, wt, T_COLS)
-        if g(state, t, T_SINK) == SINK_WINDOW {
-            let sz: u64 = gfx.wm_term_size(state, g(state, t, T_WIN))
-            if sz != 0 {
-                rows = sz >> 16
-                cols = sz & 0xFFFF
-            }
-        }
         __mmio_write16((buf + 0) as *mut u16, (rows & 0xFFFF) as u16)
         __mmio_write16((buf + 2) as *mut u16, (cols & 0xFFFF) as u16)
         __mmio_write16((buf + 4) as *mut u16, 0 as u16)
