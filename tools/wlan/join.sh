@@ -25,6 +25,7 @@ mut 's/request_frame(o, sa, bssid, xid, (\*lease).ip, (\*lease).server)/request_
 mut 's/if dh.xid != xid { return false }/if false { return false }/' "DHCP xid ignored" dhcp_link.fi
 mut 's/if want_offer { return kind == llc.D_OFFER }/if want_offer { return true }/' "DHCP offer kind unchecked while selecting" dhcp_link.fi
 mut 's/return kind == llc.D_ACK || kind == llc.D_NAK/return true/' "DHCP stale Offer accepted while requesting" dhcp_link.fi
+mut 's/let deadline: u64 = join.frame_deadline(j, ROUND_MS)/let deadline: u64 = 0/' "DHCP rounds ignore the wall clock" dhcp_link.fi
 mutl() {
     rm -rf "$D/m"; mkdir -p "$D/m"; cp -r lib/. "$D/m/"
     sed -i "$1" "$D/m/wlan/llc.fi"
