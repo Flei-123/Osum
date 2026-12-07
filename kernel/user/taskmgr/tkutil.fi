@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import lineout
+import msg
+import libc.text
+import tmcols
+import tmfmt
+import tmio
+import tmname
+import ulib
+import taskmgr.tkbase
+
+fn cw() -> u64 {
+    return sub(fuiscene.width(), tkbase.NAVW + 24)
+}
+
+fn bh() -> u64 {
+    return fuiscene.height()
+}
+
+static mut k_s_new: [u8; 18] = "taskmgr.state.new\0"
+
+static mut k_s_ready: [u8; 20] = "taskmgr.state.ready\0"
+
+static mut k_s_run: [u8; 18] = "taskmgr.state.run\0"
+
+static mut k_s_sleep: [u8; 20] = "taskmgr.state.sleep\0"
+
+static mut k_s_wait: [u8; 19] = "taskmgr.state.wait\0"
+
+static mut k_s_zombie: [u8; 21] = "taskmgr.state.zombie\0"
+
+static mut k_s_stop: [u8; 19] = "taskmgr.state.stop\0"
+
+static mut k_s_poll: [u8; 19] = "taskmgr.state.poll\0"
+
+fn say(p: u64) {
+    lineout.add_text(p)
+}
+
+fn sub(a: u64, b: u64) -> u64 {
+    if b >= a {
+        return 0
+    }
+    return a - b
+}
+
+fn ptr(p: u64) -> u64 {
+    return p
+}
+
+static mut zl: [u8; 512] = [0 as u8; 512]
+
+static mut zn: u64 = 0
+
+fn z_str(t: u64) {
+    if zn + text.length(t) < 508 {
+        zn = tmfmt.put_str((&zl[0]) as u64, zn, t)
+    }
+}
+
+fn z_num(v: u64) {
+    if zn + 24 < 508 {
+        zn = tmfmt.put_num((&zl[0]) as u64, zn, v)
+    }
+}
+
+fn z_kv(t: u64, v: u64) {
+    z_str(t)
+    z_num(v)
+}
+
+fn z_new(t: u64) {
+    zn = 0
+    z_str(t)
+}
+
+fn z_end() {
+    __mmio_write8(((&zl[0]) as u64 + zn) as *mut u8, 10 as u8)
+    zn = zn + 1
+    let _w: u64 = lineout.add_bytes((&zl[0]) as u64, zn)
+    zn = 0
+}
+
+fn kv(name: u64, v: u64) {
+    z_kv(name, v)
+}
+
+fn pstat(i: u64, f: u64) -> u64 {
+    let v: u64 = ulib.sys(ulib.SYS_PSTAT, i, f, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn cpustat(i: u64, f: u64) -> u64 {
+    let v: u64 = ulib.sys(ulib.SYS_CPUSTAT, i, f, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn info(f: u64) -> u64 {
+    let v: u64 = ulib.sys(ulib.SYS_SYSINFO, f, 0, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn netmon(f: u64) -> u64 {
+    let v: u64 = ulib.sys(ulib.SYS_NETMON, 0, 0, f)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+const SYS_PMON: u64 = 1830
+
+fn read_name(slot: u64) {
+    let d: u64 = (&tkbase.p_name[0]) as u64 + slot * tkbase.NAMEW
+    var i: u64 = 0
+    while i < tkbase.NAMEW {
+        var c: u64 = ulib.sys(SYS_PMON, 2, slot, i)
+        if ulib.bad(c) {
+            c = 0
+        }
+        __mmio_write8((d + i) as *mut u8, c as u8)
+        i = i + 1
+    }
+    __mmio_write8((d + tkbase.NAMEW - 1) as *mut u8, 0 as u8)
+    if __mmio_read8((d) as *mut u8) == 0 as u8 && tkbase.p_kind[(slot) as usize] == 3 {
+        let _got: bool = tmname.argv0_name(slot, d)
+    }
+}
+
+fn has_name(slot: u64) -> bool {
+    return __mmio_read8(((&tkbase.p_name[0]) as u64 + slot * tkbase.NAMEW) as *mut u8) != 0 as u8
+}
+
+fn name_of(slot: u64) -> u64 {
+    let d: u64 = (&tkbase.p_name[0]) as u64 + slot * tkbase.NAMEW
+    if __mmio_read8((d) as *mut u8) != 0 as u8 {
+        return d
+    }
+    let k: u64 = tkbase.p_kind[(slot) as usize]
+    if k == 0 {
+        return msg.get(ptr((&tkbase.k_k_boot[0]) as u64))
+    }
+    if k == 1 {
+        return msg.get(ptr((&tkbase.k_k_idle[0]) as u64))
+    }
+    if k == 2 {
+        return msg.get(ptr((&tkbase.k_k_worker[0]) as u64))
+    }
+    return msg.get(ptr((&tkbase.k_k_user[0]) as u64))
+}
+
+fn state_word(st: u64) -> u64 {
+    if st == 1 {
+        return msg.get(ptr((&k_s_ready[0]) as u64))
+    }
+    if st == 2 {
+        return msg.get(ptr((&k_s_run[0]) as u64))
+    }
+    if st == 3 {
+        return msg.get(ptr((&k_s_sleep[0]) as u64))
+    }
+    if st == 4 {
+        return msg.get(ptr((&k_s_wait[0]) as u64))
+    }
+    if st == 5 {
+        return msg.get(ptr((&k_s_zombie[0]) as u64))
+    }
+    if st == 7 {
+        return msg.get(ptr((&k_s_stop[0]) as u64))
+    }
+    if st == 8 {
+        return msg.get(ptr((&k_s_poll[0]) as u64))
+    }
+    return msg.get(ptr((&k_s_new[0]) as u64))
+}
+
+fn nt(slot: u64, f: u64) -> u64 {
+    return ulib.sys(ulib.SYS_NETMON, 1, slot, f)
+}
+
+fn io_sample(s: u64, pid: u64) {
+    var nok: u64 = 0
+    var tx: u64 = 0
+    var rx: u64 = 0
+    if tkbase.net_ok != 0 && nt(s, ulib.NT_PID) == pid {
+        let a: u64 = nt(s, 0)
+        let b: u64 = nt(s, 1)
+        if !ulib.bad(a) && !ulib.bad(b) {
+            nok = 1
+            tx = a
+            rx = b
+        }
+    }
+    tmio.update(s, pid, pstat(s, ulib.P_DISKR), pstat(s, ulib.P_DISKW), tx, rx, nok, pstat(s, ulib.P_THREADS),
+        pstat(s, ulib.P_UID), pstat(s, ulib.P_PRIO), tkbase.io_dt)
+}
+
+fn sort_key(s: u64) -> u64 {
+    if tkbase.sort_col == tmcols.C_STATE {
+        return tkbase.p_state[(s) as usize]
+    }
+    if tkbase.sort_col == tmcols.C_CPU {
+        return tkbase.p_pm[(s) as usize]
+    }
+    if tkbase.sort_col == tmcols.C_MEM {
+        return tkbase.p_pages[(s) as usize]
+    }
+    if tkbase.sort_col == tmcols.C_DISK {
+        return tmio.disk_rate(s)
+    }
+    if tkbase.sort_col == tmcols.C_NET {
+        return tmio.net_rate(s)
+    }
+    return 0
+}
+
+fn before(a: u64, b: u64) -> bool {
+    if tkbase.sort_col == tmcols.C_NAME {
+        let pa: u64 = name_of(a)
+        let pb: u64 = name_of(b)
+        var i: u64 = 0
+        while i < tkbase.NAMEW {
+            let ca: u64 = __mmio_read8((pa + i) as *mut u8) as u64
+            let cb: u64 = __mmio_read8((pb + i) as *mut u8) as u64
+            if ca != cb {
+                if tkbase.sort_ab != 0 {
+                    return ca > cb
+                }
+                return ca < cb
+            }
+            if ca == 0 {
+                i = tkbase.NAMEW
+            }
+            i = i + 1
+        }
+        return tkbase.p_pid[(a) as usize] < tkbase.p_pid[(b) as usize]
+    }
+    let ka: u64 = sort_key(a)
+    let kb: u64 = sort_key(b)
+    if ka == kb {
+        return tkbase.p_pid[(a) as usize] < tkbase.p_pid[(b) as usize]
+    }
+    if tkbase.sort_ab != 0 {
+        return ka > kb
+    }
+    return ka < kb
+}
+
+fn sort_rows() {
+    var i: u64 = 1
+    while i < tkbase.nlive {
+        let v: u64 = tkbase.ord[(i) as usize]
+        var j: u64 = i
+        while j > 0 && before(v, tkbase.ord[(j - 1) as usize]) {
+            tkbase.ord[(j) as usize] = tkbase.ord[(j - 1) as usize]
+            j = j - 1
+        }
+        tkbase.ord[(j) as usize] = v
+        i = i + 1
+    }
+}

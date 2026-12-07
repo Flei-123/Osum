@@ -23,7 +23,7 @@ standalone_gone() {
 network_tab() {
     local root=$1 lang
     grep -q 'taskmgr.page.net' "$root/kernel/user/tmpages.fi" || return 1
-    grep -q 'tmnet.load' "$root/kernel/user/taskmgr.fi" || return 1
+    grep -rq 'tmnet.load' "$root/kernel/user/taskmgr.fi" "$root/kernel/user/taskmgr" || return 1
     for lang in en de; do
         grep -q '^taskmgr.page.net = ' "$root/locale/$lang/messages" || return 1
         grep -q '^taskmgr.net.cols = ' "$root/locale/$lang/messages" || return 1
