@@ -131,6 +131,8 @@ wmutant doublefree wifi_skb.c "if (!skb->in_use || skb->magic != SKB_MAGIC_LIVE)
 wmutant scanguard wifi_upcall.c "if (!w->state.scanning)
 		return;" "if (0)
 		return;"
+wmutant beaconlate wifi_dispatch.c "	w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
+	if (w->ops->assign_vif_chanctx)" "	if (w->ops->assign_vif_chanctx)"
 wmutant chanorder wifi_dispatch.c "if (!w->state.assigned || w->state.sta_state != IEEE80211_STA_NOTEXIST)" "if (!w->state.assigned)"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

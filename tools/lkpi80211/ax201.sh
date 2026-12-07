@@ -32,6 +32,25 @@ for sym in iwl_pcie_ctxt_info_init iwl_txq_gen2_tx iwl_trans_pcie_gen2_start_fw 
     grep -qaF "$sym" "$PK/iwlwifi.omod" && ok "module carries $sym" || bad "module lacks $sym"
 done
 has "$PK/iwlwifi.omod" "reset_done %d" "module carries the non-MSI-X reset-done backport (compat/linuxkpi/patches/iwlwifi)"
+has "$PK/iwlwifi.omod" "link cmd: " "module carries the LINK_CONFIG_CMD hex trace (patch 0002)"
+python3 -I - "$D/linkcmd.txt" <<'PY'
+import struct, sys
+cmd = bytearray(208)
+struct.pack_into("<IIII", cmd, 0, 2, 0, 0, 0)
+cmd[16:22] = bytes.fromhex("024c4b504901")
+struct.pack_into("<I", cmd, 28, 1)
+struct.pack_into("<HHBBH", cmd, 60, 15, 1023, 2, 1, 0)
+struct.pack_into("<II", cmd, 136, 100, 0)
+with open(sys.argv[1], "w") as out:
+    for row in range(0, len(cmd), 16):
+        out.write("[  1] 6/4 I mod: lkpi: link cmd: %s \n" % " ".join("%02x" % b for b in cmd[row:row + 16]))
+PY
+python3 -I tools/lkpi80211/linkcmd.py < "$D/linkcmd.txt" > "$D/linkcmd.out" 2>&1
+has "$D/linkcmd.out" "action=2 link_id=0 mac_id=0 phy_id=0 modify_mask=0 active=1" "linkcmd.py decodes header fields of a synthetic dump"
+has "$D/linkcmd.out" "bi=100 dtim_interval=0" "linkcmd.py decodes beacon timing at offset 136"
+has "$D/linkcmd.out" "local_link_addr=02:4c:4b:50:49:01" "linkcmd.py decodes the link address"
+has "$D/linkcmd.out" "ac0=cw=15/1023 aifsn=2 fifos=0x1 txop=0" "linkcmd.py decodes EDCA of AC 0"
+head -c 600 "$D/linkcmd.txt" | python3 -I tools/lkpi80211/linkcmd.py > /dev/null 2>&1 && bad "linkcmd.py accepted a truncated dump" || ok "counter-proof: truncated dump is refused"
 
 mkdir -p "$D/f1" "$D/f2"
 awk -F'\t' 'BEGIN{OFS="\t"} $1=="fw-iwlwifi-qu-b0" {$6="0000000000000000000000000000000000000000000000000000000000000000"} {print}' compat/linuxkpi/sources.tsv > "$D/bad.tsv"

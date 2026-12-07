@@ -18,6 +18,7 @@ struct glue {
 	u32 tx_failed;
 	u32 losses;
 	u32 restarts;
+	long long signal;
 };
 
 static struct glue *glue;
@@ -88,6 +89,13 @@ static long long glue_tx(u64 frame, u64 len)
 	return len;
 }
 
+static void note_signal(struct sk_buff *skb)
+{
+	const struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
+
+	glue->signal = status->flag & RX_FLAG_NO_SIGNAL_VAL ? GLUE_RSSI_DEFAULT : status->signal;
+}
+
 static long long glue_rx_take(u64 dst, u64 room)
 {
 	struct sk_buff *skb;
@@ -103,6 +111,7 @@ static long long glue_rx_take(u64 dst, u64 room)
 	skb = __skb_dequeue(&glue->rx);
 	if (!skb)
 		return 0;
+	note_signal(skb);
 	if (__skb_linearize(skb)) {
 		glue->rx_dropped++;
 		kfree_skb(skb);
@@ -186,7 +195,7 @@ static long long glue_scan_state(void)
 
 static long long glue_rssi(void)
 {
-	return GLUE_RSSI_DEFAULT;
+	return glue ? glue->signal : GLUE_RSSI_DEFAULT;
 }
 
 static const struct osum_wifi_ops table = {
@@ -212,6 +221,7 @@ int lkpi_wifi_glue_attach(struct ieee80211_hw *hw, void (*poll)(struct ieee80211
 		return LKPI80211_EINVAL;
 	glue->hw = hw;
 	glue->poll = poll;
+	glue->signal = GLUE_RSSI_DEFAULT;
 	skb_queue_head_init(&glue->rx);
 	lkpi80211_set_upcalls(hw, &upcalls, glue);
 	if (!k_wifi_register(&table)) {

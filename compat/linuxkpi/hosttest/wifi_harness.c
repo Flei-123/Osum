@@ -133,7 +133,7 @@ static void f_remove_chanctx(struct ieee80211_hw *hw, struct ieee80211_chanctx_c
 static int f_assign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *conf,
 		    struct ieee80211_chanctx_conf *ctx)
 {
-	if (fake.edca_acs != EDCA_ALL_ACS)
+	if (fake.edca_acs != EDCA_ALL_ACS || !conf->beacon_int)
 		fake.contract_errors++;
 	fake.assigned = true;
 	record(MACPLAN_OP_ASSIGN_VIF_CHANCTX, 0);

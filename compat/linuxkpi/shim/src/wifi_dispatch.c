@@ -189,6 +189,7 @@ static int op_assign(struct lkpi_wifi_hw *w)
 	if (!w->state.chanctx || w->state.assigned)
 		return LKPI80211_EPROTO;
 	w->vif.vif.bss_conf.chanctx_conf = &w->chanctx.ctx;
+	w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
 	if (w->ops->assign_vif_chanctx)
 		rc = w->ops->assign_vif_chanctx(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, &w->chanctx.ctx);
 	if (!rc)
@@ -245,7 +246,6 @@ static int op_bss_info(struct lkpi_wifi_hw *w, u64 arg)
 		return LKPI80211_EPROTO;
 	if (arg == MACPLAN_BSS_BSSID) {
 		changed = BSS_CHANGED_BSSID;
-		w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
 		w->vif.vif.bss_conf.dtim_period = DEFAULT_DTIM_PERIOD;
 	} else if (arg == MACPLAN_BSS_QOS) {
 		changed = BSS_CHANGED_QOS;
