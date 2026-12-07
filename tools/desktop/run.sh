@@ -293,6 +293,14 @@ run() { # name conf-file cmdline-extra [monitor-file] [reuse-image]
     RUN_NEED=""
     return 0
 }
+await_button() { # serial-log
+    local j=0
+    while [ $j -lt 60 ] && ! grep -qaF 'taskbar: text button' "$1" 2>/dev/null; do
+        sleep 0.15
+        j=$((j + 1))
+    done
+    sleep 1
+}
 run_once() { # name conf-file cmdline-extra [monitor-file] [reuse-image]
     local name=$1 cf=$2 extra=$3 mon=${4:-} reuse=${5:-}
     local sock="$TMPD/mon-$name.sock"
@@ -318,6 +326,7 @@ run_once() { # name conf-file cmdline-extra [monitor-file] [reuse-image]
         sleep 0.15
         i=$((i + 1))
     done
+    case " $extra " in *" wmax "*) await_button "$out" ;; esac
     if [ -n "$mon" ]; then
         python3 tools/wm/monitor.py "$sock" "$mon" > "$TMPD/$name.monlog" 2>&1
     fi
