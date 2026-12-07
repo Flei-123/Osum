@@ -21,6 +21,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 CYC=${1:-34}
+TERMINAL_BUTTON=153,1059
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
@@ -49,7 +50,7 @@ pass=0; fail=0
         echo "warteneu launcher: start /[^ ]* pid=[0-9]+ || 25"
         echo "warte 3"
         [ "$i" = 1 ] || [ "$i" = "$CYC" ] && echo "foto c$i"
-        echo "klick 300,200"
+        echo "klick $TERMINAL_BUTTON"
         echo "warte 1"
         echo "killlast"
         echo "taste ret"
