@@ -9,6 +9,7 @@ import ui.frameprof
 import lib.kstate
 import ui.pixelguard
 import drv.hid.ps2m
+import drv.hid.tpcfg
 import serial
 import bus.slots
 import ui.wm.headsync
@@ -158,6 +159,68 @@ fn hwheel_out(state: u64, x: u64, y: u64) {
     wmevent.ev_push(state, i, wmlayout.E_HWHEEL, lx as u64, ly as u64, (d as u64) & 0xFFFF)
 }
 
+static mut scr_x_seen: u64 = 0
+
+static mut scr_y_seen: u64 = 0
+
+static mut scr_end_seen: u64 = 0
+
+static mut scr_win: u64 = 0xFFFFFFFFFFFFFFFF
+
+fn clamp_scroll(d: i64) -> i64 {
+    if d > 32767 {
+        return 32767
+    }
+    if d < 0 - 32767 {
+        return 0 - 32767
+    }
+    return d
+}
+
+fn scroll_out(state: u64, x: u64, y: u64) {
+    let sx: u64 = tpcfg.scroll_x(state)
+    let sy: u64 = tpcfg.scroll_y(state)
+    let se: u64 = tpcfg.scroll_end_seq(state)
+    let dx: i64 = clamp_scroll((sx as i64) - (scr_x_seen as i64))
+    let dy: i64 = clamp_scroll((sy as i64) - (scr_y_seen as i64))
+    let ended: bool = se != scr_end_seen
+    scr_x_seen = sx
+    scr_y_seen = sy
+    scr_end_seen = se
+    if (dx == 0 && dy == 0 && !ended) || wmtrust.td_live(state) {
+        return
+    }
+    let i: u64 = wmgate.hit(state, x as i64, y as i64)
+    var sent_end: bool = false
+    if i < wmbase.MAX_WIN && wmgate.input_allowed(state, i) {
+        let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
+        let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
+        if lx >= 0 && ly >= 0 {
+            if dy != 0 {
+                input_seen(state)
+                wmevent.ev_push(state, i, wmlayout.E_SCROLL_Y, lx as u64, ly as u64, (dy as u64) & 0xFFFF)
+                scr_win = i
+            }
+            if dx != 0 {
+                input_seen(state)
+                wmevent.ev_push(state, i, wmlayout.E_SCROLL_X, lx as u64, ly as u64, (dx as u64) & 0xFFFF)
+                scr_win = i
+            }
+            if ended {
+                wmevent.ev_push(state, i, wmlayout.E_SCROLL_END, lx as u64, ly as u64, 0)
+                sent_end = true
+            }
+        }
+    }
+    if ended {
+        // Deliver E_SCROLL_END to the window that received the scroll even if the pointer moved away before lift.
+        if scr_win < wmbase.MAX_WIN && (!sent_end || scr_win != i) && wmbase.valid(state, scr_win) && wmgate.input_allowed(state, scr_win) {
+            wmevent.ev_push(state, scr_win, wmlayout.E_SCROLL_END, 0, 0, 0)
+        }
+        scr_win = 0xFFFFFFFFFFFFFFFF
+    }
+}
+
 const MOUSE_PRESSED_OFF: u64 = 0x0B8
 
 static mut dh_win: u64 = 0
@@ -282,6 +345,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
     let oy: u64 = wmlayout.gs(state, wmlayout.S_CURY)
     wheel_out(state, nx, ny)
     hwheel_out(state, nx, ny)
+    scroll_out(state, nx, ny)
 
     if nx != ox || ny != oy {
         frameprof.hover_in()

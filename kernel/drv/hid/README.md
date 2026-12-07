@@ -1,8 +1,10 @@
 # kernel/drv/hid
 
-Input drivers: PS/2, USB HID report path, I2C-HID touchpads.
+Input drivers: PS/2, USB HID report path, I2C-HID touchpads, and input configuration.
 
-- `i2chid.fi` I2C-HID host (DesignWare controllers from PCI or ACPI), AML candidate scan, poll loop, simulators.
-- `i2camd.fi` ACPI walk for AMD DesignWare controllers and the AMDI0030 GPIO block base.
-- `amdgpio.fi` pinctrl-amd pad sampling of the touchpad attention line (no interrupt vector); falls back to plain polling.
-- Gates: `tools/i2csim`, `tools/i2camd`, `tools/touchsim`, `tools/classes`. Real-hardware dump: `docs/hwsnap.md`.
+- `tpcfg.fi` reads `/etc/touchpad.conf` (`natural=true` default) and owns the dedicated sub-pixel touchpad scroll accumulators (`1/16 px` units + `scroll_end_seq`), decoupled from `ps2m` / `mouse.natural`.
+- `ptrcfg.fi` reads `/etc/mouse.conf` (pointer speed, acceleration, `mouse.natural` for discrete mouse wheels).
+- `ps2m.fi` / `ps2m-aus.fi` PS/2 mouse driver and discrete wheel path (`wheel`, `hwheel`).
+- `hidin.fi` HID report consumer: feeds `lib/touchgest/gest.fi`, translates touchpad scroll to sub-pixel `1/16 px` deltas (`gfx.mouse_scroll` / `gfx.mouse_scroll_end`), keeps raw-pad fallback when gestures are off.
+- `i2chid.fi`, `i2camd.fi`, `amdgpio.fi` I2C-HID host, AMD DesignWare ACPI walk, and pinctrl-amd attention sampling.
+- Gates: `tools/hid`, `tools/hidwheel`, `tools/ptrcfg`, `tools/sam`, `tools/i2csim`, `tools/i2camd`, `tools/touchsim`. Real-hardware dump: `docs/hwsnap.md`.

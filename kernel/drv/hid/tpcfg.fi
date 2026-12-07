@@ -2,7 +2,7 @@
 // kernel/drv/hid/tpcfg.fi -- touchpad options from /etc/touchpad.conf (W-TPSET).
 //
 // key=value lines, written by settingsd from the `touchpad.*` keys of /etc/settings.schema:
-//   tap=true  tap2=true  drag=true  corner=true  natural=false  scrollspeed=100
+//   tap=true  tap2=true  drag=true  corner=true  natural=true  scrollspeed=100
 //   momentum=true  pinch=true  scroll=true  swipe3=1  swipe4=1  typing=true  enabled=true
 // An option is numbered like lib/touchgest (gest.O_*); 11 and 12 are the three/four finger swipe modes
 // (0 off, 1 apps + desktop, 2 desktops + desktop); 13 is "ignore the pad while typing", 14 is "touchpad on". A key that is missing keeps its default.
@@ -14,9 +14,12 @@ import lib.kstate
 import fs.fs
 
 export {
-    get, load, poll, loads, T_SWIPE3, T_SWIPE4, T_TYPING, T_ENABLED, T_EDGE, T_DRAGLOCK, T_MOUSEOFF, T_N, set_raw, def_of, pad_on, note_ext_mouse
+    get, load, poll, loads, T_NATURAL, T_SWIPE3, T_SWIPE4, T_TYPING, T_ENABLED, T_EDGE, T_DRAGLOCK, T_MOUSEOFF, T_N,
+    set_raw, def_of, pad_on, note_ext_mouse,
+    SCROLL_UNIT, scroll_add, scroll_end, scroll_x, scroll_y, scroll_end_seq
 }
 
+const T_NATURAL: u64 = 5
 const T_SWIPE3: u64 = 11
 const T_SWIPE4: u64 = 12
 const T_TYPING: u64 = 13
@@ -30,6 +33,12 @@ const O_VAL: u64 = 0x180
 const O_STAMP: u64 = 0x170
 const O_LOADS: u64 = 0x178
 const O_EXT: u64 = 0x210
+// Dedicated sub-pixel touchpad scroll accumulators in MOUSE_OFF (decoupled from ps2m wheel/ptrcfg.scale_wheel).
+const O_CHANGED: u64 = 0x080
+const O_SCROLL_X: u64 = 0x380
+const O_SCROLL_Y: u64 = 0x388
+const O_SCROLL_END: u64 = 0x390
+const SCROLL_UNIT: i64 = 16
 const POLL_EVERY: u64 = 100
 const P_PATH_LEN: u64 = 19
 
@@ -46,7 +55,7 @@ fn s(state: u64, off: u64, v: u64) {
 }
 
 fn def_of(opt: u64) -> u64 {
-    if opt == 1 || opt == 2 || opt == 3 || opt == 7 || opt == 8 || opt == 9 || opt == 13 || opt == 14 || opt == 15 { return 1 }
+    if opt == 1 || opt == 2 || opt == 3 || opt == T_NATURAL || opt == 7 || opt == 8 || opt == 9 || opt == 13 || opt == 14 || opt == 15 { return 1 }
     if opt == 4 { return 1 } // r1740: clickpads (HP x360) have no right button: corner press = right click
     if opt == 6 { return 100 }
     if opt == 10 { return 300 }
@@ -69,6 +78,34 @@ fn set_raw(state: u64, opt: u64, v: u64) {
 
 fn note_ext_mouse(state: u64) {
     s(state, O_EXT, 1)
+}
+
+fn scroll_add(state: u64, dx: i64, dy: i64) {
+    if dx == 0 && dy == 0 { return }
+    if dx != 0 {
+        s(state, O_SCROLL_X, ((g(state, O_SCROLL_X) as i64) + dx) as u64)
+    }
+    if dy != 0 {
+        s(state, O_SCROLL_Y, ((g(state, O_SCROLL_Y) as i64) + dy) as u64)
+    }
+    s(state, O_CHANGED, 1)
+}
+
+fn scroll_end(state: u64) {
+    s(state, O_SCROLL_END, g(state, O_SCROLL_END) + 1)
+    s(state, O_CHANGED, 1)
+}
+
+fn scroll_x(state: u64) -> u64 {
+    return g(state, O_SCROLL_X)
+}
+
+fn scroll_y(state: u64) -> u64 {
+    return g(state, O_SCROLL_Y)
+}
+
+fn scroll_end_seq(state: u64) -> u64 {
+    return g(state, O_SCROLL_END)
 }
 
 fn pad_on(state: u64) -> u64 {

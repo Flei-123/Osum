@@ -1402,6 +1402,8 @@ fn gest_apply(state: u64, dev: u64, gd: u64, btn: u64) {
             gest_tap(state, dev, a as u64, btn)
         } else if k == gest.EV_SCROLL {
             gest_scroll(state, dev, a, b, btn)
+        } else if k == gest.EV_SCROLL_END {
+            gest_scroll_end(state, dev)
         } else if k == gest.EV_SWIPE {
             cadd(state, C_GSWIPE, 1)
             cs(state, C_GLAST, ((a as u64) << 8) | (b as u64))
@@ -1430,27 +1432,23 @@ fn gest_apply(state: u64, dev: u64, gd: u64, btn: u64) {
         button(state, dev, btn)
     }
     if gest.fingers(gd) == 0 {
-        // lifted: the wheel remainder does not carry over to the next touch
-        ds(state, dev, D_SCROLL, 0)
-        ds(state, dev, D_HSCROLL, 0)
+        if !gest.momentum_on(gd) {
+            ds(state, dev, D_SCROLL, 0)
+            ds(state, dev, D_HSCROLL, 0)
+        }
         ds(state, dev, D_ZOOM, 0)
         zoom_ctrl_up(state)
     }
 }
 
-// W-TPSET2: the options of /etc/touchpad.conf (drv.hid.tpcfg) go to the gesture machine before every frame.
-// Scroll direction: ps2m.scale_wheel flips every wheel step again when mouse.natural is set, so the machine
-// flips by (touchpad.natural XOR mouse.natural) and the net result is exactly touchpad.natural.
+// Forward /etc/touchpad.conf (drv.hid.tpcfg) to the gesture machine before every frame.
+// Touchpad scroll bypasses ps2m/ptrcfg.scale_wheel, so touchpad.natural applies directly without XOR.
 fn gest_opts(state: u64, gd: u64) {
     gest.set_opt(gd, gest.O_TAP, tpcfg.get(state, 1))
     gest.set_opt(gd, gest.O_TAP2, tpcfg.get(state, 2))
     gest.set_opt(gd, gest.O_DRAG, tpcfg.get(state, 3))
     gest.set_opt(gd, gest.O_CORNER, corner_pct(state))
-    var nat: u64 = tpcfg.get(state, 5)
-    if ptrcfg.natural(state) != 0 {
-        nat = 1 - nat
-    }
-    gest.set_opt(gd, gest.O_NATURAL, nat)
+    gest.set_opt(gd, gest.O_NATURAL, tpcfg.get(state, tpcfg.T_NATURAL))
     gest.set_opt(gd, gest.O_SCROLL_PCT, tpcfg.get(state, 6))
     gest.set_opt(gd, gest.O_MOMENTUM, tpcfg.get(state, 7))
     gest.set_opt(gd, gest.O_PINCH, tpcfg.get(state, 8))
@@ -1461,23 +1459,56 @@ fn gest_opts(state: u64, gd: u64) {
     gest.set_opt(gd, gest.O_DRAG_LOCK, tpcfg.get(state, tpcfg.T_DRAGLOCK))
 }
 
-// One scroll event (pad units, dx / dy) -> wheel steps of the pointer layer.
+// Signed truncation toward zero (Firn integer division needs positive operands for deterministic rounding).
+fn scroll_sdiv(num: i64, den: i64) -> i64 {
+    if den <= 0 {
+        return 0
+    }
+    if num < 0 {
+        return 0 - ((0 - num) / den)
+    }
+    return num / den
+}
+
+// Convert pad scroll units into 1/16 design-pixel steps using the pad pixel divisor, keeping exact remainder.
+fn scroll_scale(state: u64, dev: u64, rem_off: u64, div_off: u64, delta: i64) -> i64 {
+    let scale: i64 = divisor(dg(state, dev, div_off)) as i64
+    let total: i64 = (dg(state, dev, rem_off) as i64) + delta * tpcfg.SCROLL_UNIT
+    let q: i64 = scroll_sdiv(total, scale)
+    ds(state, dev, rem_off, (total - q * scale) as u64)
+    return q
+}
+
+// Sub-pixel touchpad scroll event (pad units, a = dx, b = dy) -> dedicated touchpad scroll channel.
 fn gest_scroll(state: u64, dev: u64, a: i64, b: i64, btn: u64) {
-    var s_h: [u8; 28] = "hidev: geste seitwaerts dx=\0"
+    var dx: i64 = 0
+    var dy: i64 = 0
     if b != 0 {
         cadd(state, C_GSCRL, 1)
-        rollen(state, dev, b as u64, btn)
+        dy = scroll_scale(state, dev, D_SCROLL, D_SY, b)
+        if dy != 0 {
+            cadd(state, C_SCROLLS, 1)
+        }
     }
     if a != 0 {
-        // r804: sideways scroll -> horizontal wheel (own sum next to the vertical one)
         cadd(state, C_GSIDE, 1)
-        if trace_on(state) {
-            serial.puts((&s_h[0]) as u64)
-            serial.hex(a as u64)
-            serial.nl()
+        dx = scroll_scale(state, dev, D_HSCROLL, D_SX, a)
+        if dx != 0 {
+            cadd(state, C_GHWHL, 1)
         }
-        hrollen(state, dev, a as u64)
     }
+    if dx != 0 || dy != 0 {
+        gfx.mouse_scroll(state, dx, dy)
+        trace_scroll(state, dx, dy)
+    }
+    button(state, dev, btn)
+}
+
+fn gest_scroll_end(state: u64, dev: u64) {
+    ds(state, dev, D_SCROLL, 0)
+    ds(state, dev, D_HSCROLL, 0)
+    gfx.mouse_scroll_end(state)
+    trace_scroll_end(state)
 }
 
 // W-TPSET2: three / four finger swipe -> the action of the configured mode (touchpad.swipe3 / swipe4).
@@ -1650,6 +1681,8 @@ fn gest_tick(state: u64) {
             while i < n {
                 if gest.ev_kind(i) == gest.EV_SCROLL {
                     gest_scroll(state, dev, gest.ev_a(i), gest.ev_b(i), gest.out_buttons(gd))
+                } else if gest.ev_kind(i) == gest.EV_SCROLL_END {
+                    gest_scroll_end(state, dev)
                 } else if gest.ev_kind(i) == gest.EV_MOVE {
                     show(state, dev, gest.ev_a(i) as u64, gest.ev_b(i) as u64, gest.out_buttons(gd))
                 }
@@ -2000,6 +2033,28 @@ fn trace_hwheel(state: u64, r: u64) {
     }
     serial.puts((&s_a[0]) as u64)
     serial.hex(r)
+    serial.nl()
+}
+
+fn trace_scroll(state: u64, dx: i64, dy: i64) {
+    var s_a: [u8; 18] = "hidev: scroll dx=\0"
+    var s_b: [u8; 5] = " dy=\0"
+    if !trace_on(state) {
+        return
+    }
+    serial.puts((&s_a[0]) as u64)
+    ptrcfg.put_signed(dx)
+    serial.puts((&s_b[0]) as u64)
+    ptrcfg.put_signed(dy)
+    serial.nl()
+}
+
+fn trace_scroll_end(state: u64) {
+    var s_a: [u8; 18] = "hidev: scroll end\0"
+    if !trace_on(state) {
+        return
+    }
+    serial.puts((&s_a[0]) as u64)
     serial.nl()
 }
 

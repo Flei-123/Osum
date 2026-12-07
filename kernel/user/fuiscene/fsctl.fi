@@ -524,6 +524,7 @@ fn pane_open(parent: usize, slot: u64, w: u64, h: u64) -> usize {
         pane_ready[(slot) as usize] = true
     }
     viewport.viewport_set_bar(pane_vp(slot), PANE_BAR)
+    viewport.viewport_set_wheel_overscroll(pane_vp(slot), true)
     pane_hgt[(slot) as usize] = h
     let vn: usize = scene.scene_add(fscore.sc(), parent, scene.N_VIEWPORT)
     if vn == scene.SCENE_NONE {
@@ -662,6 +663,75 @@ fn pane_view(slot: u64) -> u64 {
         return viewport.viewport_h(pane_vp(slot)) as u64
     }
     return 0
+}
+
+fn pane_over_y(slot: u64) -> i64 {
+    if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
+        return viewport.viewport_over_y(pane_vp(slot)) as i64
+    }
+    return 0
+}
+
+fn vertical_ancestor(sc: *mut scene.Scene, vn: usize) -> usize {
+    var p: usize = scene.scene_parent(sc, vn)
+    var guard: u64 = 0
+    while p != scene.SCENE_NONE && guard < 64 {
+        if scene.node_kind(sc, p) == scene.N_VIEWPORT {
+            let pv: *mut viewport.Viewport = scene.node_viewport(sc, p)
+            if (pv as u64) != 0 && viewport.viewport_max_y(pv) > 0.0 {
+                return p
+            }
+        }
+        p = scene.scene_parent(sc, p)
+        guard = guard + 1
+    }
+    return scene.SCENE_NONE
+}
+
+// Apply sub-pixel touchpad scroll (design pixels) to the viewport under (x, y) with rubber-band overscroll.
+fn pane_scroll(x: f64, y: f64, dx0: f64, dy0: f64, now_ms: i64) -> bool {
+    let sc: *mut scene.Scene = fscore.sc()
+    var vn: usize = scene.scene_viewport_at(sc, x, y)
+    if vn == scene.SCENE_NONE {
+        return false
+    }
+    var dx: f64 = dx0
+    var dy: f64 = dy0
+    var v: *mut viewport.Viewport = scene.node_viewport(sc, vn)
+    if (v as u64) == 0 {
+        return false
+    }
+    if dx == 0.0 && dy != 0.0 && viewport.viewport_max_y(v) == 0.0 && viewport.viewport_max_x(v) > 0.0 {
+        let up: usize = vertical_ancestor(sc, vn)
+        if up != scene.SCENE_NONE {
+            v = scene.node_viewport(sc, up)
+        } else {
+            dx = dy
+            dy = 0.0
+        }
+    }
+    viewport.viewport_set_wheel_overscroll(v, true)
+    viewport.viewport_drag(v, dx, dy, now_ms)
+    return true
+}
+
+// Release the 60 ms overscroll hold on all stretched viewports so viewport_tick starts springing back immediately.
+fn pane_scroll_end(now_ms: i64) -> bool {
+    let sc: *mut scene.Scene = fscore.sc()
+    let n: usize = scene.scene_count(sc)
+    var i: usize = 0
+    var any: bool = false
+    while i < n {
+        if scene.node_kind(sc, i) == scene.N_VIEWPORT {
+            let v: *mut viewport.Viewport = scene.node_viewport(sc, i)
+            if (v as u64) != 0 && (viewport.viewport_over_x(v) != 0.0 || viewport.viewport_over_y(v) != 0.0) {
+                (*v).os_pull_t = now_ms - 60
+                any = true
+            }
+        }
+        i = i + 1
+    }
+    return any
 }
 
 fn set_nohit(on: bool) {

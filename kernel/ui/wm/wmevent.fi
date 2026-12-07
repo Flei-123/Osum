@@ -22,6 +22,24 @@ fn ev_at(state: u64, i: u64, k: u64) -> u64 {
 
 static mut mv_wid: u64 = 0
 
+fn sign16(v: u64) -> i64 {
+    let lo: u64 = v & 0xFFFF
+    if (lo & 0x8000) != 0 {
+        return (lo | 0xFFFFFFFFFFFF0000) as i64
+    }
+    return lo as i64
+}
+
+fn clamp_i16(v: i64) -> i64 {
+    if v > 32767 {
+        return 32767
+    }
+    if v < 0 - 32767 {
+        return 0 - 32767
+    }
+    return v
+}
+
 fn ev_push(state: u64, i: u64, typ: u64, a: u64, b: u64, c: u64) {
     if !wmbase.valid(state, i) {
         return
@@ -47,6 +65,18 @@ fn ev_push(state: u64, i: u64, typ: u64, a: u64, b: u64, c: u64) {
             kstate.set(letzt, 8, payload)
             wmlayout.ss(state, wmlayout.S_EVKOAL, wmlayout.gs(state, wmlayout.S_EVKOAL) + 1)
             frameprof.hover_coal()
+            return
+        }
+    }
+    // Coalesce consecutive sub-pixel scroll deltas on the same axis so 125 Hz pads never overflow EV_SLOTS.
+    // E_SCROLL_END is never merged, preserving exact gesture end ordering.
+    if (typ == wmlayout.E_SCROLL_Y || typ == wmlayout.E_SCROLL_X) && head > tail {
+        let last: u64 = ev_at(state, i, head - 1)
+        if kstate.get(last, 0) == typ {
+            let sum: i64 = clamp_i16(sign16(kstate.get(last, 8)) + sign16(c))
+            let merged: u64 = ((a & 0xFFFF) << 32) | ((b & 0xFFFF) << 16) | ((sum as u64) & 0xFFFF)
+            kstate.set(last, 8, merged)
+            wmlayout.ss(state, wmlayout.S_EVKOAL, wmlayout.gs(state, wmlayout.S_EVKOAL) + 1)
             return
         }
     }

@@ -207,6 +207,7 @@ fn start(build: fn()) -> bool {
     anim.transreg_set_keyer(fscore.transreg(), (fscore.sc()) as u64, query.query_widget_key)
     anim.transreg_bind(fscore.transreg(), fuiapp.ctx())
     fuiwirt.host_set_transitions(fscore.wirt(), fscore.transreg())
+    fuiwirt.host_set_overscroll(fscore.wirt(), true)
     fsbase.S.s_Sm = 0
     let _sc: bool = scale_apply(uiscale.win_scale_pct(hwindow.handle(fuiapp.win())))
     fsbase.S.s_quit = 0
@@ -793,30 +794,15 @@ fn wheel_do(e: *mut fuiapp.Ev) {
     if !side {
         let k: u64 = fsdraw.ct_at(x, y)
         if k != fsbase.NO_SLOT {
-            let i: usize = fsbase.S.s_ct_node[(k) as usize]
-            let rows: u64 = fsbase.S.s_ct_rows[(k) as usize]
-            let vis: u64 = fsdraw.ct_visible(k, fscore.node_h(i))
-            if vis > 0 && rows > vis {
-                var step: u64 = WHEEL_ROWS
-                if n > 0 {
-                    step = step * (n as u64)
-                    let top: u64 = fsbase.S.s_ct_top[(k) as usize]
-                    if top > step {
-                        fsbase.S.s_ct_top[(k) as usize] = top - step
-                    } else {
-                        fsbase.S.s_ct_top[(k) as usize] = 0
-                    }
-                } else {
-                    step = step * ((0 - n) as u64)
-                    var top2: u64 = fsbase.S.s_ct_top[(k) as usize] + step
-                    if top2 > rows - vis {
-                        top2 = rows - vis
-                    }
-                    fsbase.S.s_ct_top[(k) as usize] = top2
-                }
-                fscore.touch()
+            if ct_scroll_rows(k, (0 - n) * (WHEEL_ROWS as i64)) {
                 return
             }
+        }
+        let ek: u64 = fsctl.ed_at(x, y)
+        if ek != fsbase.NO_SLOT {
+            fuied.ed_wheel(fsbase.S.s_ed_t[(ek) as usize], (0 - n) * (WHEEL_ROWS as i64))
+            fscore.touch()
+            return
         }
     }
     if !side {
@@ -838,10 +824,134 @@ fn wheel_do(e: *mut fuiapp.Ev) {
         cnt = (0 - n) as u64
     }
     let w: *mut fuiwirt.Host = fscore.wirt()
+    // Keep host clock fresh before wheel overscroll pull so os_pull_t records the current timestamp.
+    let now_ms: i64 = fuiapp.now_ms() as i64
+    if fuiwirt.host_now(w) != now_ms {
+        fuiwirt.host_tick(w, now_ms)
+    }
     var c: u64 = 0
     while c < cnt {
         let _r: u32 = fuiwirt.host_pointer_down(w, x as f64, y as f64, btn)
         c = c + 1
+    }
+}
+
+const CT_SCROLL_ROW_PX: f64 = 24.0
+const LEGACY_WHEEL_PX: f64 = 48.0
+
+static mut s_ct_acc: f64 = 0.0
+static mut s_ed_acc: f64 = 0.0
+static mut s_wh_acc: f64 = 0.0
+
+fn ct_scroll_rows(k: u64, delta_rows: i64) -> bool {
+    let i: usize = fsbase.S.s_ct_node[(k) as usize]
+    let rows: u64 = fsbase.S.s_ct_rows[(k) as usize]
+    let vis: u64 = fsdraw.ct_visible(k, fscore.node_h(i))
+    if vis == 0 || rows <= vis {
+        return false
+    }
+    let top: u64 = fsbase.S.s_ct_top[(k) as usize]
+    if delta_rows < 0 {
+        let up: u64 = (0 - delta_rows) as u64
+        if top > up {
+            fsbase.S.s_ct_top[(k) as usize] = top - up
+        } else {
+            fsbase.S.s_ct_top[(k) as usize] = 0
+        }
+    } else if delta_rows > 0 {
+        var top2: u64 = top + (delta_rows as u64)
+        if top2 > rows - vis {
+            top2 = rows - vis
+        }
+        fsbase.S.s_ct_top[(k) as usize] = top2
+    }
+    fscore.touch()
+    return true
+}
+
+fn scroll_do(e: *mut fuiapp.Ev) {
+    let q16: i64 = (*e).btn as i64
+    if q16 == 0 {
+        return
+    }
+    let delta: f64 = (q16 as f64) / (fuiapp.SCROLL_UNIT as f64)
+    let side: bool = (*e).kind == fuiapp.EV_SCROLL_X
+    let x: u64 = (*e).x
+    let y: u64 = (*e).y
+    if !side {
+        let k: u64 = fsdraw.ct_at(x, y)
+        if k != fsbase.NO_SLOT {
+            s_ct_acc = s_ct_acc + delta
+            var rows: i64 = 0
+            while s_ct_acc >= CT_SCROLL_ROW_PX {
+                s_ct_acc = s_ct_acc - CT_SCROLL_ROW_PX
+                rows = rows + 1
+            }
+            while s_ct_acc <= 0.0 - CT_SCROLL_ROW_PX {
+                s_ct_acc = s_ct_acc + CT_SCROLL_ROW_PX
+                rows = rows - 1
+            }
+            if rows != 0 {
+                let _ok: bool = ct_scroll_rows(k, rows)
+            }
+            return
+        }
+        let ek: u64 = fsctl.ed_at(x, y)
+        if ek != fsbase.NO_SLOT {
+            s_ed_acc = s_ed_acc + delta
+            var lines: i64 = 0
+            while s_ed_acc >= CT_SCROLL_ROW_PX {
+                s_ed_acc = s_ed_acc - CT_SCROLL_ROW_PX
+                lines = lines + 1
+            }
+            while s_ed_acc <= 0.0 - CT_SCROLL_ROW_PX {
+                s_ed_acc = s_ed_acc + CT_SCROLL_ROW_PX
+                lines = lines - 1
+            }
+            if lines != 0 {
+                fuied.ed_wheel(fsbase.S.s_ed_t[(ek) as usize], lines)
+                fscore.touch()
+            }
+            return
+        }
+    }
+    var dx: f64 = 0.0
+    var dy: f64 = delta
+    if side {
+        dx = delta
+        dy = 0.0
+    }
+    if fsctl.pane_scroll(x as f64, y as f64, dx, dy, fuiapp.now_ms() as i64) {
+        fscore.touch()
+        return
+    }
+    if !side {
+        // Fallback for custom row scrollers that poll wheel_seq/wheel_n (rowlist, qsnet, calpop).
+        s_wh_acc = s_wh_acc + delta
+        var n: i64 = 0
+        while s_wh_acc >= LEGACY_WHEEL_PX {
+            s_wh_acc = s_wh_acc - LEGACY_WHEEL_PX
+            n = n - 1
+        }
+        while s_wh_acc <= 0.0 - LEGACY_WHEEL_PX {
+            s_wh_acc = s_wh_acc + LEGACY_WHEEL_PX
+            n = n + 1
+        }
+        if n != 0 {
+            wh_seq = wh_seq + 1
+            wh_x = x
+            wh_y = y
+            wh_n = n
+        }
+    }
+}
+
+fn scroll_end_do() {
+    s_ct_acc = 0.0
+    s_ed_acc = 0.0
+    s_wh_acc = 0.0
+    if fsctl.pane_scroll_end(fuiapp.now_ms() as i64) {
+        fscore.touch()
     }
 }
 
@@ -903,6 +1013,10 @@ fn pump() -> u64 {
             }
         } else if ev.kind == fuiapp.EV_WHEEL || ev.kind == fuiapp.EV_HWHEEL {
             wheel_do(&ev)
+        } else if ev.kind == fuiapp.EV_SCROLL_Y || ev.kind == fuiapp.EV_SCROLL_X {
+            scroll_do(&ev)
+        } else if ev.kind == fuiapp.EV_SCROLL_END {
+            scroll_end_do()
         } else if ev.kind == fuiapp.EV_MOVE {
             fsctl.im_move(ev.x, ev.y)
             fsbase.hov_in = true
@@ -1938,7 +2052,7 @@ fn win_busy(i: u64) -> bool {
         return true
     }
     let hw: *mut fuiwirt.Host = ((&(*c).s_wirt_mem[0 as usize]) as u64) as *mut fuiwirt.Host
-    if fuiwirt.host_dirty(hw) {
+    if fuiwirt.host_dirty(hw) || fuiwirt.host_wait_ms(hw) >= 0 {
         return true
     }
     return hwindow.canvas_pending_for(cv) > 0
