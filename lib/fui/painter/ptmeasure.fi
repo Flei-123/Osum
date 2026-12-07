@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fui.bidi
+import fui.gpu
+import font.gsub
+import font.metrics
+import font.raster
+import fui.textcurve
+import font.ttf
+import fui.painter.ptbase
+import fui.painter.ptbidi
+import fui.painter.ptclip
+import fui.painter.ptfit
+import fui.painter.ptglyph
+import fui.painter.ptlcd
+import fui.painter.ptstate
+
+// ============================================================ TEXT ON THE GPU
+//
+// fUi tempo, stage 2 (lib/fui/gpu.fi). Every glyph is rastered ONCE -- per
+// font, glyph, size, weight, slant and QUARTER PIXEL of its position --
+// by the same outline code as the CPU path (`glyph_into`: the same bold
+// passes, the same shear), and kept in the GPU's atlas; a run is then one
+// quad per glyph. The differences to the CPU picture: the position is
+// rounded to a quarter pixel (an eighth at most), the coverage to an
+// octet, and two glyphs that share an edge pixel blend one over the other
+// instead of adding in one raster. The outline pass stays on the CPU (eight
+// copies of the run in one raster) and goes up as a mask.
+const GLYPH_KEY: u64 = 1
+
+fn gpu_glyph(g: *mut gpu.Gpu, z: *mut ptbase.Painter, r: *mut ptbase.TextRun, fm: u64,
+    f: *mut ttf.Font, gid: u32, pen: f64, base_y: f64, sc: f64, col: u32,
+    grad: bool, col2: u32, gy0: f64, gy1: f64) {
+    var ax: f64 = ptstate.floor_px(pen)
+    var q: i64 = ((pen - ax) * 4.0 + 0.5) as i64
+    if q >= 4 {
+        q = 0
+        ax = ax + 1.0
+    }
+    var ay: f64 = ptstate.floor_px(base_y)
+    var qy: i64 = ((base_y - ay) * 4.0 + 0.5) as i64
+    if qy >= 4 {
+        qy = 0
+        ay = ay + 1.0
+    }
+    var k: gpu.AKey = gpu.akey_new()
+    k.k[0] = GLYPH_KEY
+    k.k[1] = fm
+    k.k[2] = gid as u64
+    k.k[3] = intr_bits_f64((*r).size)
+    var tcb: u64 = 0
+    if !grad {
+        tcb = textcurve.tc_bucket(ptclip.mit_alpha(col))
+    }
+    k.k[4] = ((*r).weight as u64) | (((*r).slant as u64) << 16) | (tcb << 32)
+    k.k[5] = (q as u64) | ((qy as u64) << 8)
+    var e: u64 = gpu.gpu_atlas_find(g, &k)
+    if e == 0 {
+        // the glyph alone in a window around its pen: a font size left of
+        // it, three right, two above the baseline and one below
+        let sz: f64 = (*r).size
+        let wox: f64 = ax - sz - 2.0
+        let woy: f64 = ay - 2.0 * sz - 2.0
+        var ww: usize = (sz * 4.0 + 6.0) as usize
+        var wh: usize = (sz * 3.0 + 6.0) as usize
+        if ww > (*z).w { ww = (*z).w }
+        if wh > (*z).h { wh = (*z).h }
+        if !raster.raster_begin(&(*z).ra, wox, woy, ww, wh) {
+            return
+        }
+        ptglyph.glyph_into(z, r, f, gid, ax + (q as f64) * 0.25, ay + (qy as f64) * 0.25, sc)
+        raster.raster_finish(&(*z).ra)
+        textcurve.tc_apply(&(*z).ra, tcb)
+        e = gpu.gpu_atlas_put(g, &k, &(*z).ra, wox as i64, woy as i64, ax as i64,
+            ay as i64)
+        if e == 0 {
+            return
+        }
+    }
+    gpu.gpu_atlas_draw(g, e, ax as i64, ay as i64, col, grad, col2, gy0, gy1)
+}
+
+// All glyphs of the run (in visual order when it went through bidi_prepare)
+// at the offset (dx, dy), in one colour or a gradient.
+fn glyphs_gpu(g: *mut gpu.Gpu, z: *mut ptbase.Painter, r: *mut ptbase.TextRun, vis: bool,
+    p: u64, n: usize, sx: f64, base_y: f64, dx: f64, dy: f64, col: u32,
+    grad: bool, col2: u32, gy0: f64, gy1: f64) {
+    let f: *mut ttf.Font = metrics.fontset_font((*z).fm)
+    let sc: f64 = (*r).size / metrics.fm_upem((*z).fm)
+    if vis {
+        var k: usize = 0
+        while k < (*z).bvn {
+            let j: usize = ptbidi.br32(z, ptlcd.bo_vis(z), k) as usize
+            var cn: usize = 0
+            if gsub.gsub_x_count(&(*z).gs) > 0 {
+                cn = ptbidi.xg_count(z, j)
+            }
+            var gi: usize = 0
+            while gi <= cn {
+                gpu_glyph(g, z, r, (*z).fm, f, ptbidi.xg_gid(z, j, gi),
+                    sx + dx + ptbidi.brf(z, ptlcd.bo_x(z), j) + ptbidi.xg_dx(z, f, sc, j, gi, cn),
+                    base_y + dy, sc, col, grad, col2, gy0, gy1)
+                gi = gi + 1
+            }
+            k = k + 1
+        }
+        return
+    }
+    var pen: f64 = sx + dx
+    var i: usize = 0
+    while i < n {
+        var adv: usize = 1
+        let cp: u32 = ptstate.utf8_at(p, n, i, &adv)
+        let nx: u32 = ptglyph.next_cp(p, n, i, adv)
+        let fm2: u64 = ptstate.fb_pick(z, r, cp)
+        let f2: *mut ttf.Font = metrics.fontset_font(fm2)
+        let gid: u32 = metrics.fm_gid(fm2, cp)
+        gpu_glyph(g, z, r, fm2, f2, gid, pen, base_y + dy,
+            (*r).size / metrics.fm_upem(fm2), col, grad, col2, gy0, gy1)
+        pen = pen + ptglyph.advance_of(z, r, cp, nx)
+        i = i + adv
+    }
+}
+
+#[no_gc]
+fn run_hit(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, n: usize,
+    x: f64) -> usize {
+    let k: usize = ptbidi.bidi_prepare(z, r, p, n)
+    if k == 0 {
+        // the old way: the next character boundary by the width before it
+        var best: usize = 0
+        var bestd: f64 = x
+        if bestd < 0.0 {
+            bestd = 0.0 - bestd
+        }
+        var i: usize = 0
+        while i < n {
+            var adv: usize = 1
+            let cp: u32 = ptstate.utf8_at(p, n, i, &adv)
+            i = i + adv
+            var d: f64 = ptfit.run_width(z, r, p, i) - x
+            if d < 0.0 {
+                d = 0.0 - d
+            }
+            if d < bestd {
+                bestd = d
+                best = i
+            }
+        }
+        return best
+    }
+    let tw: f64 = ptfit.bidi_layout(z, r, 0, k)
+    var best_i: usize = k
+    var best_d: f64 = 0.0
+    var j: usize = 0
+    while j < k {
+        if !ptbidi.bidi_hidden(z, j) {
+            let l: f64 = ptbidi.brf(z, ptlcd.bo_x(z), j)
+            let rr: f64 = l + ptbidi.brf(z, ptlcd.bo_adv(z), j)
+            var d: f64 = 0.0
+            if x < l {
+                d = l - x
+            } else if x > rr {
+                d = x - rr
+            }
+            if best_i == k || d < best_d {
+                best_i = j
+                best_d = d
+            }
+        }
+        j = j + 1
+    }
+    if best_i == k {
+        return 0
+    }
+    let l2: f64 = ptbidi.brf(z, ptlcd.bo_x(z), best_i)
+    let mid: f64 = l2 + ptbidi.brf(z, ptlcd.bo_adv(z), best_i) / 2.0
+    let odd: bool = (ptbidi.br8(z, ptlcd.bo_ll(z), best_i) & 1 as u8) != 0 as u8
+    var after: bool = x >= mid
+    if odd {
+        after = !after
+    }
+    var c: usize = best_i
+    if after {
+        c = best_i + 1
+        // behind a lam-alif the caret stands behind the alif
+        while c < k && ptbidi.bidi_hidden(z, c) && ptbidi.br8(z, ptlcd.bo_del(z), c) != 0 as u8 {
+            c = c + 1
+        }
+    }
+    return ptbidi.bo_byte(z, c)
+}
+
+// Does the paragraph of this text run from right to left?
+
+#[no_gc]
+fn run_para_rtl(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, n: usize) -> bool {
+    if n == 0 {
+        return (*r).dir == bidi.DIR_RTL
+    }
+    let k: usize = ptbidi.bidi_prepare(z, r, p, n)
+    if k == 0 {
+        return false
+    }
+    return ((*z).blev & 1 as u8) != 0 as u8
+}
+
+// THE SELECTION: highlight the octets sa..sb-1. On the old way that
+// is ONE rectangle; in bidirectional text a logically
+// contiguous selection can fall apart on the screen into several pieces
+// ("abc אבג" with a selection over "c א" are two pieces), and each is painted
+// on its own. `ox` is the left text margin.
+fn run_sel_draw(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, ox: f64, y: f64, h: f64,
+    p: u64, n: usize, sa: usize, sb: usize, col: u32) {
+    if sb <= sa {
+        return
+    }
+    let k: usize = ptbidi.bidi_prepare(z, r, p, n)
+    if k == 0 {
+        let xa: f64 = ptfit.run_width(z, r, p, sa)
+        let xb: f64 = ptfit.run_width(z, r, p, sb)
+        ptclip.surface(z, ox + xa, y, xb - xa, h, col)
+        return
+    }
+    let tw: f64 = ptfit.bidi_layout(z, r, 0, k)
+    let ca: usize = ptbidi.bo_char(z, sa)
+    let cb: usize = ptbidi.bo_char(z, sb)
+    var open: bool = false
+    var x0: f64 = 0.0
+    var x1: f64 = 0.0
+    var q: usize = 0
+    while q < k {
+        let j: usize = ptbidi.br32(z, ptlcd.bo_ord(z), q) as usize
+        let inside: bool = j >= ca && j < cb
+        let l: f64 = ptbidi.brf(z, ptlcd.bo_x(z), j)
+        let rr: f64 = l + ptbidi.brf(z, ptlcd.bo_adv(z), j)
+        if inside {
+            if !open {
+                open = true
+                x0 = l
+            }
+            x1 = rr
+        } else if open && !ptbidi.bidi_hidden(z, j) {
+            ptclip.surface(z, ox + x0, y, x1 - x0, h, col)
+            open = false
+        }
+        q = q + 1
+    }
+    if open {
+        ptclip.surface(z, ox + x0, y, x1 - x0, h, col)
+    }
+}
+
+// ======================================================================
+// MEASURING FOR THE TEXT FIELD
+// ======================================================================
+//
+// lib/fui/editor.fi knows no canvas (deliberately, see there) and
+// asks for the position of the caret via function pointers with a
+// context value -- the same form as the clipboard. `Measure` is
+// this context: a painter and the text run with which the field paints.
+struct Measure {
+    z: u64,
+    r: ptbase.TextRun,
+    secret: u32, // 1 = a password: measure the mask, never the text
+}
+
+fn measure_new(z: *mut ptbase.Painter, r: ptbase.TextRun) -> Measure {
+    return Measure { z: z as u64, r: r, secret: 0 }
+}
+
+// A field that holds a secret measures what it paints: one bullet per
+// character (mask_build). Otherwise the caret and the scroll position
+// would follow the widths of the real letters -- a side channel -- and
+// the caret would stand beside the bullets.
+fn measure_set_secret(m: *mut Measure, on: bool) {
+    if on { (*m).secret = 1 } else { (*m).secret = 0 }
+}
+
+fn measure_x(ctx: u64, p: u64, n: usize, i: usize) -> f64 {
+    let m: *mut Measure = ctx as *mut Measure
+    if (*m).secret != 0 {
+        var mk: [u8; 1024] = [0 as u8; 1024]
+        let mn: usize = mask_build(p, n, (&mk[0]) as u64, MASK_CAP)
+        return ptfit.run_caret_x((*m).z as *mut ptbase.Painter, &(*m).r, (&mk[0]) as u64,
+            mn, mask_index(p, n, i))
+    }
+    return ptfit.run_caret_x((*m).z as *mut ptbase.Painter, &(*m).r, p, n, i)
+}
+
+fn measure_hit(ctx: u64, p: u64, n: usize, x: f64) -> usize {
+    let m: *mut Measure = ctx as *mut Measure
+    if (*m).secret != 0 {
+        var mk: [u8; 1024] = [0 as u8; 1024]
+        let mn: usize = mask_build(p, n, (&mk[0]) as u64, MASK_CAP)
+        let k: usize = run_hit((*m).z as *mut ptbase.Painter, &(*m).r,
+            (&mk[0]) as u64, mn, x)
+        return mask_source(p, n, k)
+    }
+    return run_hit((*m).z as *mut ptbase.Painter, &(*m).r, p, n, x)
+}
+
+fn measure_width(ctx: u64, p: u64, n: usize) -> f64 {
+    let m: *mut Measure = ctx as *mut Measure
+    if (*m).secret != 0 {
+        var mk: [u8; 1024] = [0 as u8; 1024]
+        let mn: usize = mask_build(p, n, (&mk[0]) as u64, MASK_CAP)
+        return ptfit.run_width((*m).z as *mut ptbase.Painter, &(*m).r, (&mk[0]) as u64, mn)
+    }
+    return ptfit.run_width((*m).z as *mut ptbase.Painter, &(*m).r, p, n)
+}
+
+// A mask has no strong letter; the direction of a secret field comes
+// from its style alone, never from what was typed.
+fn measure_rtl(ctx: u64, p: u64, n: usize) -> bool {
+    let m: *mut Measure = ctx as *mut Measure
+    if (*m).secret != 0 {
+        var mk: [u8; 4] = [0 as u8; 4]
+        return run_para_rtl((*m).z as *mut ptbase.Painter, &(*m).r, (&mk[0]) as u64,
+            mask_build(p, n, (&mk[0]) as u64, 3))
+    }
+    return run_para_rtl((*m).z as *mut ptbase.Painter, &(*m).r, p, n)
+}
+
+// ======================================================================
+// THE MASK OF A SECRET
+// ======================================================================
+//
+// U+2022 (bullet, 3 bytes in UTF-8) once per character of the text. The
+// buffer holds MASK_CAP bytes, so at most MASK_CAP / 3 = 341 bullets; a
+// longer password shows 341 of them (its length stays hidden beyond
+// that anyway). `mask_index` maps a byte offset of the text to the byte
+// offset in the mask, `mask_source` the other way (a hit in the mask to
+// the character boundary in the text).
+const MASK_CAP: usize = 1023
+
+fn mask_build(p: u64, n: usize, out: u64, cap: usize) -> usize {
+    var k: usize = 0
+    var i: usize = 0
+    while i < n && k + 3 <= cap {
+        let b: u8 = *((p + i as u64) as *mut u8)
+        // count lead bytes only: continuation bytes are 10xxxxxx
+        if (b & (192 as u8)) != (128 as u8) {
+            *((out + k as u64) as *mut u8) = 226 as u8
+            *((out + (k + 1) as u64) as *mut u8) = 128 as u8
+            *((out + (k + 2) as u64) as *mut u8) = 162 as u8
+            k = k + 3
+        }
+        i = i + 1
+    }
+    return k
+}
+
+fn mask_index(p: u64, n: usize, i: usize) -> usize {
+    var k: usize = 0
+    var j: usize = 0
+    while j < i && j < n {
+        let b: u8 = *((p + j as u64) as *mut u8)
+        if (b & (192 as u8)) != (128 as u8) {
+            k = k + 3
+        }
+        j = j + 1
+    }
+    if k > MASK_CAP - (MASK_CAP % 3) {
+        k = MASK_CAP - (MASK_CAP % 3)
+    }
+    return k
+}
+
+fn mask_source(p: u64, n: usize, k: usize) -> usize {
+    let want: usize = k / 3
+    var seen: usize = 0
+    var j: usize = 0
+    while j < n {
+        let b: u8 = *((p + j as u64) as *mut u8)
+        if (b & (192 as u8)) != (128 as u8) {
+            if seen == want {
+                return j
+            }
+            seen = seen + 1
+        }
+        j = j + 1
+    }
+    return n
+}
+
+
+#[allow_fp]
+fn intr_bits_f64(x: f64) -> u64 {
+    var t: f64 = x
+    return *(((&t) as usize) as *mut u64)
+}

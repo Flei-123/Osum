@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import paint.canvas
+import fui.fcache
+import fui.fontback
+import fui.glyphcache
+import fui.gpu
+import font.raster
+import fui.textcurve
+import fui.theme
+import fui.painter.ptbase
+import fui.painter.ptclip
+import fui.painter.ptfit
+import fui.painter.ptglyph
+import fui.painter.ptglyphrun
+import fui.painter.ptlcd
+import fui.painter.ptmeasure
+import fui.painter.ptstate
+
+// THE THREE PASSES (shadow, outline, glyph) FOR A LAID-OUT LINE.
+//
+// One place for both ways: `vis` = false paints `p`/`nn` in logical
+// order (the old way), `vis` = true the line last laid out
+// with `bidi_layout` in the order on the screen. Window, shadow,
+// outline and gradient are thereby the same for Arabic as for
+// Latin -- a second set of passes for the bidi path would be
+// exactly the second place that at some point calculates differently.
+fn paint_run_base(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64, base_y: f64,
+    br: f64, col: u32, p: u64, nn: usize, vis: bool) -> f64 {
+    // THE WINDOW. It has to hold everything the passes reach into:
+    // the shadow offset, the outline width and the shear of an italic.
+    // Too small a window and the raster clips -- which is the class of
+    // bug that cost two rounds on the close cross.
+    // ONLY AS MUCH ROOM AS THE PASSES REALLY NEED.
+    //
+    // `raster_window` already adds one font size of air on every side
+    // and refuses a window bigger than the painter's raster budget.
+    // The first version added half a font size ON TOP of that for
+    // every text, which pushed the window one row over the budget on a
+    // short canvas -- `raster_window` then returned false and
+    // `run_draw` returned WITHOUT DRAWING ANYTHING. The gradient
+    // looked broken; in truth nothing was drawn at all.
+    //
+    // So the padding starts at zero and only grows for the features
+    // that really reach outside the glyph. Plain text asks for exactly
+    // the window the old `text` asked for, which is also why the other
+    // waves keep rendering pixel for pixel as before.
+    var pad: f64 = 0.0
+    if (*r).out_on != 0 {
+        pad = pad + (*r).out_w + 1.0
+    }
+    var shx: f64 = 0.0
+    var shy: f64 = 0.0
+    if (*r).sh_on != 0 {
+        shx = (*r).sh_dx
+        shy = (*r).sh_dy
+        if shx < 0.0 { shx = 0.0 - shx }
+        if shy < 0.0 { shy = 0.0 - shy }
+    }
+    if (*r).slant != 0 {
+        pad = pad + (*r).size * ptbase.ITALIC_SHEAR
+    }
+    if (*r).weight >= 700 {
+        pad = pad + (*r).size * ptbase.BOLD_STEP * (ptbase.BOLD_PASSES as f64)
+    }
+    var wx: f64 = 0.0
+    var wy: f64 = 0.0
+    let wl: f64 = sx - pad - shx
+    let wt: f64 = base_y - (*r).size * 1.4 - pad - shy
+    let ww: f64 = br + 2.0 * pad + 2.0 * shx
+    let wh: f64 = (*r).size * 2.0 + 2.0 * pad + 2.0 * shy
+    // A WINDOW THAT DOES NOT FIT MEANS NOTHING IS DRAWN, and that has
+    // to be visible to whoever debugs it.
+    //
+    // the Boss, 12.09.2026: the gradient looked broken for half an hour.
+    // It was not: the painter had been set up with a raster budget of
+    // 120 rows, the window for 40 px text needs 121, `raster_window`
+    // said no, and this function returned in silence. The old `text`
+    // did exactly the same, so the trap is as old as the file.
+    //
+    // It still returns -- there is nothing sensible to draw into a
+    // window that does not exist -- but the reason is written down
+    // here now, in the one place somebody will be standing when it
+    // happens: give `painter_init` a raster height of at least
+    // 3 * the largest font size.
+    // ---- ON THE GPU (lib/fui/gpu.fi): glyphs out of the atlas
+    let gg: *mut gpu.Gpu = gpu.gpu_of(ptstate.painter_canvas(z))
+    if gg as u64 != 0 {
+        paint_run_gpu(gg, z, r, sx, base_y, br, col, p, nn, vis, wl, wt, ww, wh)
+        return sx + br
+    }
+    // ---- WHOLLY OUTSIDE THE CLIP: nothing to raster, nothing to write.
+    // (A partial repaint of the window around a text: lib/fui/damage.fi.)
+    let cvc: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    if wl + ww <= canvas.clip_x0(cvc) || wl >= canvas.clip_x1(cvc) ||
+    wt + wh <= canvas.clip_y0(cvc) || wt >= canvas.clip_y1(cvc) {
+        return sx + br
+    }
+    // ---- THE KEPT PICTURE (lib/fui/fcache.fi): a plain run -- one pass,
+    // one colour, left to right -- is rastered once and then only written
+    // back, wherever it stands at a whole-pixel offset.
+    if !vis && (*r).sh_on == 0 && (*r).out_on == 0 && (*r).grad_on == 0 {
+        if fcache.fc_on() {
+            if paint_run_kept(z, r, sx, base_y, wl, wt, ww, wh, col, p, nn) {
+                return sx + br
+            }
+            // r281: a line whose window the canvas edge would cut is not kept, and a kept
+            // line cannot be written back at the edge. It must still look like the kept
+            // ones (glyphs at 1/8 px), not like the exact whole-line raster below -- else
+            // the same line differs by a few levels depending on where it stands.
+            if glyphcache.gc_on() {
+                if ptglyphrun.glyph_run_paint(z, r, sx, base_y, wl, wt, ww, wh, col, p, nn,
+                    true, 0 as u64 as *mut fcache.CKey) {
+                    return sx + br
+                }
+            }
+        } else if glyphcache.gc_on() {
+            // no kept lines, but kept glyphs (lib/fui/glyphcache.fi)
+            if ptglyphrun.glyph_run_paint(z, r, sx, base_y, wl, wt, ww, wh, col, p, nn,
+                true, 0 as u64 as *mut fcache.CKey) {
+                return sx + br
+            }
+        }
+    }
+    if !ptclip.raster_window(z, wl, wt, ww, wh, (*r).size, &wx, &wy) {
+        return sx + br
+    }
+
+    // ---- pass 1: THE SHADOW, furthest back
+    if (*r).sh_on != 0 {
+        ptfit.into_raster(z, r, vis, p, nn, sx, base_y, (*r).sh_dx,
+            (*r).sh_dy)
+        raster.raster_finish(&(*z).ra)
+        ptglyph.flush_raster(z, wx, wy, (*r).sh_col)
+        // a fresh window for the next pass
+        if !ptclip.raster_window(z, wl, wt, ww, wh, (*r).size, &wx, &wy) {
+            return sx + br
+        }
+    }
+
+    // ---- pass 2: THE OUTLINE, eight copies into ONE raster
+    if (*r).out_on != 0 && (*r).out_w > 0.0 {
+        var k: usize = 0
+        while k < 8 {
+            ptfit.into_raster(z, r, vis, p, nn, sx, base_y,
+                ptglyph.out_dir_x(k) * (*r).out_w,
+                ptglyph.out_dir_y(k) * (*r).out_w)
+            k = k + 1
+        }
+        raster.raster_finish(&(*z).ra)
+        ptglyph.flush_raster(z, wx, wy, (*r).out_col)
+        if !ptclip.raster_window(z, wl, wt, ww, wh, (*r).size, &wx, &wy) {
+            return sx + br
+        }
+    }
+
+    // ---- pass 3: THE GLYPH
+    ptfit.into_raster(z, r, vis, p, nn, sx, base_y, 0.0, 0.0)
+    raster.raster_finish(&(*z).ra)
+    if (*r).grad_on == 0 {
+        textcurve.tc_apply(&(*z).ra, textcurve.tc_bucket(ptclip.mit_alpha(col)))
+    }
+    if (*r).grad_on != 0 {
+        let asc: f64 = fontback.fbk_ascent(&(*z).back, (*z).fm, (*r).size)
+        let dsc: f64 = fontback.fbk_descent(&(*z).back, (*z).fm, (*r).size)
+        ptglyph.fill_raster_gradient(z, wx, wy, col, (*r).grad_col,
+            base_y - asc, base_y + dsc)
+    } else {
+        ptglyph.flush_raster(z, wx, wy, col)
+    }
+    return sx + br
+}
+
+fn paint_run(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64, base_y: f64,
+    br: f64, col: u32, p: u64, nn: usize, vis: bool) -> f64 {
+    if ptbase.G_LCD && !vis && (*r).sh_on == 0 && (*r).out_on == 0 && (*r).grad_on == 0 &&
+    (*r).slant == 0 && (*r).weight < 700 && nn > 0 &&
+    gpu.gpu_of(ptstate.painter_canvas(z)) as u64 == 0 {
+        let cvc: *mut canvas.Canvas = ptstate.painter_canvas(z)
+        if sx + br <= canvas.clip_x0(cvc) || sx >= canvas.clip_x1(cvc) ||
+        base_y + (*r).size * 0.5 <= canvas.clip_y0(cvc) ||
+        base_y - (*r).size * 1.25 >= canvas.clip_y1(cvc) {
+            return sx + br
+        }
+        if ptlcd.lcd_run_paint(z, r, sx, base_y, br, col, p, nn) {
+            if (*z).emoji_any != 0 {
+                ptlcd.emoji_overlay(z, r, sx, p, nn, base_y)
+            }
+            return sx + br
+        }
+    }
+    let e: f64 = paint_run_base(z, r, sx, base_y, br, col, p, nn, vis)
+    if !vis && (*z).emoji_any != 0 {
+        ptlcd.emoji_overlay(z, r, sx, p, nn, base_y)
+    }
+    return e
+}
+
+// paint_run on the GPU: the same three passes.
+fn paint_run_gpu(g: *mut gpu.Gpu, z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64,
+    base_y: f64, br: f64, col: u32, p: u64, nn: usize, vis: bool, wl: f64,
+    wt: f64, ww: f64, wh: f64) {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let sz: f64 = (*r).size
+    // wholly outside the clip: nothing (the CPU window would say so too)
+    if wl + ww + sz <= canvas.clip_x0(cv) || wl - sz >= canvas.clip_x1(cv) ||
+    wt + wh + sz <= canvas.clip_y0(cv) || wt - sz >= canvas.clip_y1(cv) {
+        return
+    }
+    if (*r).sh_on != 0 {
+        ptmeasure.glyphs_gpu(g, z, r, vis, p, nn, sx, base_y, (*r).sh_dx, (*r).sh_dy,
+            ptclip.mit_alpha((*r).sh_col), false, 0 as u32, 0.0, 0.0)
+    }
+    if (*r).out_on != 0 && (*r).out_w > 0.0 {
+        var wx: f64 = 0.0
+        var wy: f64 = 0.0
+        if ptclip.raster_window(z, wl, wt, ww, wh, sz, &wx, &wy) {
+            var k: usize = 0
+            while k < 8 {
+                ptfit.into_raster(z, r, vis, p, nn, sx, base_y, ptglyph.out_dir_x(k) * (*r).out_w,
+                    ptglyph.out_dir_y(k) * (*r).out_w)
+                k = k + 1
+            }
+            raster.raster_finish(&(*z).ra)
+            gpu.gpu_fill_raster(g, &(*z).ra, wx as usize, wy as usize,
+                ptclip.mit_alpha((*r).out_col))
+        }
+    }
+    if (*r).grad_on != 0 {
+        let asc: f64 = fontback.fbk_ascent(&(*z).back, (*z).fm, sz)
+        let dsc: f64 = fontback.fbk_descent(&(*z).back, (*z).fm, sz)
+        ptmeasure.glyphs_gpu(g, z, r, vis, p, nn, sx, base_y, 0.0, 0.0, theme.opaque(col),
+            true, theme.opaque((*r).grad_col), base_y - asc, base_y + dsc)
+        return
+    }
+    ptmeasure.glyphs_gpu(g, z, r, vis, p, nn, sx, base_y, 0.0, 0.0, ptclip.mit_alpha(col), false,
+        0 as u32, 0.0, 0.0)
+}
+
+// A PLAIN RUN THROUGH THE CACHE. True when it was painted here (from
+// the cache, or rastered and kept); false sends the caller the old way --
+// the window would be cut by the canvas edge, or it does not fit into the
+// raster budget uncut. See lib/fui/fcache.fi for why that keeps the
+// octets the same.
+fn paint_run_kept(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, sx: f64, base_y: f64,
+    wl: f64, wt: f64, ww: f64, wh: f64, col: u32, p: u64, nn: usize) -> bool {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let cw: f64 = canvas.canvas_width(cv) as f64
+    let ch: f64 = canvas.canvas_height(cv) as f64
+    let sz: f64 = (*r).size
+    // the window a fresh raster would get (raster_window: clearance = size)
+    let x0: f64 = wl - sz
+    let x1: f64 = wl + ww + sz
+    let y0: f64 = wt - sz
+    let y1: f64 = wt + wh + sz
+    if x0 < 0.0 || x1 > cw {
+        return false
+    }
+    let fx: f64 = ptstate.floor_px(sx)
+    let fy: f64 = ptstate.floor_px(base_y)
+    var k: fcache.CKey = fcache.ckey_new(fcache.KIND_TEXT)
+    k.a = (*z).fm ^ ptstate.fb_hash(z)
+    k.b = ptmeasure.intr_bits_f64(sz)
+    k.c = ((*r).weight as u64) | (((*r).slant as u64) << 16) |
+    (((*r).kerning as u64) << 24) | (((*r).dir as u64) << 32) |
+    (textcurve.tc_bucket(ptclip.mit_alpha(col)) << 40)
+    k.d = ptmeasure.intr_bits_f64((*r).tracking)
+    k.e = ptmeasure.intr_bits_f64((*r).word_spacing)
+    k.f = ptmeasure.intr_bits_f64(sx - fx)
+    k.g = ptmeasure.intr_bits_f64(base_y - fy)
+    let e: u64 = fcache.fc_lookup(&k, p, nn)
+    if e != 0 {
+        return fcache.fc_fill(cv, e, fx as i64, fy as i64, ptclip.mit_alpha(col))
+    }
+    // A miss. Only a window wholly on the canvas is kept.
+    if y0 < 0.0 || y1 > ch {
+        return false
+    }
+    // wholly outside the clip: nothing to paint, and nothing rastered
+    if x1 <= canvas.clip_x0(cv) || x0 >= canvas.clip_x1(cv) ||
+    y1 <= canvas.clip_y0(cv) || y0 >= canvas.clip_y1(cv) {
+        return true
+    }
+    if glyphcache.gc_on() {
+        if ptglyphrun.glyph_run_paint(z, r, sx, base_y, wl, wt, ww, wh, col, p, nn,
+            false, &k) {
+            return true
+        }
+    }
+    var wx: f64 = 0.0
+    var wy: f64 = 0.0
+    if !ptclip.raster_window_at(z, wl, wt, ww, wh, sz, &wx, &wy, false) {
+        return false
+    }
+    ptfit.into_raster(z, r, false, p, nn, sx, base_y, 0.0, 0.0)
+    raster.raster_finish(&(*z).ra)
+    textcurve.tc_apply(&(*z).ra, textcurve.tc_bucket(ptclip.mit_alpha(col)))
+    fcache.fc_store(&k, p, nn, &(*z).ra, wx, wy, fx as i64, fy as i64)
+    ptglyph.flush_raster(z, wx, wy, col)
+    return true
+}
+
