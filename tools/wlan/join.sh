@@ -32,5 +32,14 @@ mutl() {
     if FIRNLIB="$D/m" $FIRNC tools/wlan/join.fi -o "$D/mm" 2> /dev/null && ! python3 -I tools/wlan/join.py "$D/mm" > /dev/null 2>&1; then ok "mutant caught: $2"; else bad "mutant NOT caught: $2"; fi
 }
 mutl 's/if l < 4 || (l % 4) != 0 { return 0 }/if l != 4 { return 0 }/' "DHCP address option with two addresses dropped"
+if $FIRNC tools/wlan/framewait.fi -o "$D/fw" 2> "$D/fwerr" && "$D/fw"; then ok "frame waits follow the wall clock and fall back to poll counts"; else bad "frame wait deadline (rc=$?)"; head -5 "$D/fwerr"; fi
+mutw() {
+    rm -rf "$D/m"; mkdir -p "$D/m"; cp -r lib/. "$D/m/"
+    sed -i "$1" "$D/m/wlan/join.fi"
+    if cmp -s lib/wlan/join.fi "$D/m/wlan/join.fi"; then bad "mutant did not change source: $2"; return; fi
+    if FIRNLIB="$D/m" $FIRNC tools/wlan/framewait.fi -o "$D/mw" 2> /dev/null && ! "$D/mw" > /dev/null 2>&1; then ok "mutant caught: $2"; else bad "mutant NOT caught: $2"; fi
+}
+mutw '/^fn frame_expired/,/^}/s/return now_ms(j) >= deadline/return tries >= limit/' "frame wait ignores the wall clock"
+mutw '/^fn frame_deadline/,/^}/s/return t + span_ms/return t/' "frame wait deadline without its span"
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
