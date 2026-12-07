@@ -275,15 +275,15 @@ lauf "$K0" "gfx wm tile wmshell $GRUND script=tiling;tiling load;tiling keys" \
 num "der Lauf mit /bin/tiling endet sauber" "$?" eq 21
 U="$TMPD/u.txt"
 has "$U" "tiling: tiling mode is running" "das Programm sieht den Kachelbetrieb"
-has "$U" "Fenster: 2 von 48" "es nennt die Zahl der Fenster und die Obergrenze"
-has "$U" "Aufbau:  split" "es nennt den Modus des Containers"
+has "$U" "Windows: 1 von 48" "it names the window count and the upper bound"
+has "$U" "Aufbau:  -" "a single window has no container layout"
 has "$U" "invariant: holds" "und es laesst den Kern die Invariante NACHRECHNEN"
 has "$U" "$soll tiling: entries read" \
     "es liest /users/osum/config/tiling.conf und schiebt sie in den Kern"
 has "$U" "mod+h  focus-left" "es liest die Belegung wieder heraus"
 has "$U" "mod+shift+l  move-right" "mit Modifikatoren"
 has "$U" "mod+left  snap-left" "und mit Tasten, die kein Zeichen sind"
-ub=$(grep -aoE '^[0-9]+ tiling: Einträge' "$U" | head -1 | grep -oE '^[0-9]+')
+ub=$(grep -aoE '^[0-9]+ tiling: entries read' "$U" | head -1 | grep -oE '^[0-9]+')
 if [ -n "$ub" ] && [ "$ub" = "$soll" ]; then
     ok "kernel and ring 3 count the same entries ($ub)"
 else

@@ -103,11 +103,6 @@ foto() { # abbild kommandozeile ausgabe ppm [monitorbefehle]
         python3 tools/wm/monitor.py "$sock" "$mon" > "$TMPD/mon.txt" 2>&1
     fi
     python3 tools/gfx/screenshot.py "$sock" "$ppm" 25 > "$TMPD/schuss.txt" 2>&1
-    # FOTO_QUIT=1: a run that never ends by itself (`wmdauer`, a shell
-    # waiting for keys) is ended through the monitor after the photo.
-    if [ -n "${FOTO_QUIT:-}" ]; then
-        python3 -c 'import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(b"quit\n")' "$sock" 2>/dev/null
-    fi
     wait "$pid"
     RC=$?
     if [ -n "${WM_KEEP:-}" ]; then cp "$ppm" "$aus" "$WM_KEEP/" 2>/dev/null; fi
@@ -211,7 +206,7 @@ for p in sh echo uname; do
         || { gebaut=0; sed 's/^/        /' "$TMPD/$p.log" | head -4; }
 done
 [ "$gebaut" = 1 ] && ok "/bin/sh, /bin/echo und /bin/uname gebaut ($(stat -c%s "$TMPD/sh.elf" 2>/dev/null) Oktette fuer die Shell)" \
-    || bad "the programs for the terminal window cannot be built"
+    || bad "the programs for the disk image cannot be built"
 bash tools/mkfsfi/mkfs.sh build "$DISK" 4096 /lib/ \
     /lib/mono.ttf=assets/osum-mono.ttf /lib/sans.ttf=assets/osum-sans.ttf \
     /bin/ /bin/sh="$TMPD/sh.elf" /bin/echo="$TMPD/echo.elf" \
@@ -253,11 +248,9 @@ num "der Kern beendet sich sauber" "$RC" eq 21
 has "$TMPD/w.txt" "wm: hold" "der Kern haelt fuer das Foto still"
 ws=$(zahl "$TMPD/w.txt" 'wm: .*selftest [0-9]+')
 num "die Zusagen des Fensterservers ueber sich selbst" "$ws" eq 31
-# r400: the VT subset of the terminal (cursor position, erase, reverse video, swallowed private
-# sequences, a sequence cut in two writes, an unknown sequence dropped whole)
 has "$TMPD/w.txt" "wm: 800x600" "der Server kennt die Flaeche"
 wn=$(zahl2 "$TMPD/w.txt" 'wm: windows=[0-9]+')
-num "zwei Fenster: das Terminal und die Anwendung aus Ring 3" "$wn" eq 2
+num "one window: the application from ring 3 (no boot terminal)" "$wn" eq 1
 schau "das Foto ist 800x600" size "$TMPD/w.ppm" 800 600
 schau "der Rahmen des Fensters aus Ring 3 liegt bildpunktgenau" \
     rect "$TMPD/w.ppm" 420 330 264 174 76 154 232
@@ -278,33 +271,11 @@ fi
 # background, two points inside it is black.
 schau_nicht "die Spitze des Zeigers steht in der Bildmitte (dort ist nicht mehr der Hintergrund)" \
     pixel "$TMPD/w.ppm" 399 299 30 42 56
-# W-CURSOR: the pointer stands over the terminal window's client grid, so it is the text bar (I-beam,
-# rim white, stem black): the stem is two points wide at x 398-399, white rim at x 400.
-schau "und zwei Bildpunkte tiefer ist die Textmarke schwarz gefuellt (Zeiger ueber dem Terminalraster)" \
-    pixel "$TMPD/w.ppm" 398 301 0 0 0
 
 echo "== 7. the text in the window, pixel-exact against the second rasteriser =="
-schau "Zeile 0 des Terminalfensters" \
-    tgrid "$TMPD/w.ppm" assets/osum-mono.ttf 16 26 62 10 19 0 0 \
-    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
-schau "Zeile 1 des Terminalfensters" \
-    tgrid "$TMPD/w.ppm" assets/osum-mono.ttf 16 26 62 10 19 1 0 \
-    224 230 236 16 20 26 "abcdefghijklm ABCDEFGHIJK +-*/"
 schau "der Titel des Fensters aus Ring 3, mit Unterschneidung" \
     tchain "$TMPD/w.ppm" assets/osum-sans.ttf 15 432 348 255 255 255 \
     28 78 126 "Klick mich"
-schau "the active tab label of the terminal window (title strip)" \
-    tchain "$TMPD/w.ppm" assets/osum-sans.ttf 15 44 58 224 230 236 \
-    16 20 26 "Terminal 1" 0 58
-# ... and it IS fUi's ink: the kernel's old 4x4 samples do NOT match.
-schau_nicht "COUNTER-PROOF: the tab label is NOT the old kernel ink" \
-    tchain "$TMPD/w.ppm" kern:assets/osum-sans.ttf 15 44 58 224 230 236 \
-    16 20 26 "Terminal 1" 0 58
-schau "der Text ist wirklich kantengeglaettet" \
-    smooth "$TMPD/w.ppm" 26 62 280 20 224 230 236 16 20 26 100
-schau_nicht "wo kein Text steht, geht dieselbe Rechnung NICHT auf" \
-    tgrid "$TMPD/w.ppm" assets/osum-mono.ttf 16 26 62 10 19 8 0 \
-    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
 
 echo "== 8. the mouse: movement and click from outside into the machine =="
 cat > "$TMPD/klick.mon" <<'EOF'
@@ -414,15 +385,13 @@ foto "$K0" "gfx wm wmhold $GRUND" "$TMPD/c.txt" "$TMPD/c.ppm" "$TMPD/zu.mon"
 cx=$(grep -aoE 'wminput: x=[0-9]+' "$TMPD/c.txt" | tail -1 | grep -oE '[0-9]+')
 num "der Zeiger steht auf dem Schliessfeld" "$cx" eq 672
 wn2=$(grep -aoE 'wmafter: n=[0-9]+' "$TMPD/c.txt" | tail -1 | sed 's/.*=//')
-num "nach dem Klick auf das Schliessfeld bleibt EIN Fenster" "$wn2" eq 1
+num "after the click on the close box no window is left" "$wn2" eq 0
 wnv=$(grep -aoE 'wmafter: n=[0-9]+' "$TMPD/w.txt" | tail -1 | sed 's/.*=//')
-num "ohne den Klick bleiben es zwei" "$wnv" eq 2
+num "without the click the window stays" "$wnv" eq 1
 schau_nicht "der Rahmen des geschlossenen Fensters ist weg" \
     rect "$TMPD/c.ppm" 420 330 264 174 76 154 232
 schau "wo das Fenster war, steht wieder der Hintergrund des Servers" \
     area "$TMPD/c.ppm" 600 460 60 40 30 42 56
-schau "und wo es das Terminalfenster verdeckte, steht wieder dessen Flaeche" \
-    area "$TMPD/c.ppm" 440 400 100 30 16 20 26
 
 echo "== 10. der Eingabefokus =="
 cat > "$TMPD/tasten.mon" <<'EOF'
@@ -434,15 +403,13 @@ EOF
 foto "$K0" "gfx wm wmhold $GRUND" "$TMPD/t.txt" "$TMPD/t.ppm" "$TMPD/tasten.mon"
 k0=$(grep -aoE 'keys0=[0-9]+' "$TMPD/t.txt" | tail -1 | sed 's/.*=//')
 k1=$(grep -aoE 'keys1=[0-9]+' "$TMPD/t.txt" | tail -1 | sed 's/.*=//')
-num "die vier Tasten kommen beim Fenster MIT dem Fokus an" "$k1" eq 4
-num "und beim anderen kommt KEINE an" "$k0" eq 0
+num "the four keys arrive at the focused window" "$k0" eq 4
+num "and no second window exists to receive any" "$k1" eq 0
 has "$TMPD/t.txt" "wclick: key 111" "Ring 3 sieht das gedrueckte Zeichen"
 foto "$K0" "gfx wm wmhold nofocus $GRUND" "$TMPD/nf.txt" "$TMPD/nf.ppm" \
     "$TMPD/tasten.mon"
 n0=$(grep -aoE 'keys0=[0-9]+' "$TMPD/nf.txt" | tail -1 | sed 's/.*=//')
-n1=$(grep -aoE 'keys1=[0-9]+' "$TMPD/nf.txt" | tail -1 | sed 's/.*=//')
-num "mit 'nofocus' bekommt das falsche Fenster sie AUCH" "$n0" eq 4
-num "und das richtige weiterhin" "$n1" eq 4
+num "with 'nofocus' the window still receives them" "$n0" eq 4
 has "$TMPD/nf.txt" "focus=0" "und der Lauf sagt selbst, dass der Fokus aus ist"
 
 echo "== 11. die Zeiten =="
@@ -472,79 +439,6 @@ else
 fi
 has "$TMPD/nd.txt" "dirty=0" "und der Lauf sagt selbst, dass sie aus ist"
 
-echo "== 12. the shell in the terminal window =="
-foto "$K0" "gfx wm wmhold wmshell script=uname;echo hallo-fenster;exit $GRUND" \
-    "$TMPD/sh.txt" "$TMPD/sh.ppm"
-num "der Kern beendet sich sauber" "$RC" eq 21
-has "$TMPD/sh.txt" "sh: ready, osum" "die Shell von der Platte ist gestartet"
-has "$TMPD/sh.txt" "hallo-fenster" "die Shell hat geschrieben (seriell)"
-she=$(grep -aoE 'wm: sh exit=[0-9]+' "$TMPD/sh.txt" | grep -oE '[0-9]+$')
-num "und sich sauber beendet" "$she" eq 0
-schau "die Kopfzeile des Terminalfensters steht im Bild" \
-    tgrid "$TMPD/sh.ppm" assets/osum-mono.ttf 16 26 62 10 19 0 0 \
-    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
-if grep -qa 'hallo-fenster' "$TMPD/sh.txt"; then
-    gefunden=""
-    for z in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
-        if aus=$(python3 tools/gfx/checkshot.py tgrid "$TMPD/sh.ppm" \
-            assets/osum-mono.ttf 16 26 62 10 19 "$z" 0 \
-            224 230 236 16 20 26 "hallo-fenster" 2>&1); then
-            gefunden="$z"; break
-        fi
-    done
-    if [ -n "$gefunden" ]; then
-        ok "the output of the shell is pixel-exact in row $found of the window ($from)"
-    else
-        bad "the output of the shell is in no row of the window"
-    fi
-fi
-
-echo "== 12b. the line being typed is visible BEFORE Enter (26.09.2026) =="
-# the Boss on the Dell 9020: "I only see what I typed after pressing Enter".
-# The console has ECHO off (the serial record), and the shell printed the
-# line only after reading it. Now the shell sets ECHOWIN for its read and
-# the kernel draws the edit line into the WINDOW only. Typed here WITHOUT
-# Enter, then photographed: a row of the terminal must carry `xyzq`.
-cat > "$TMPD/live.mon" <<'EOF'
-warte 3
-# the demo window holds the focus -- click into the terminal first
-mouse_move -120 -120
-mouse_move -120 -120
-mouse_move -120 -120
-mouse_move -120 -120
-mouse_move 100 100
-mouse_button 1
-mouse_button 0
-warte 1.5
-sendkey x
-warte 0.3
-sendkey y
-warte 0.3
-sendkey z
-warte 0.3
-sendkey q
-warte 2
-EOF
-FOTO_QUIT=1 foto "$K0" "gfx wm wmhold wmshell wmdauer nosched noproc nofs" "$TMPD/le.txt" "$TMPD/le.ppm" \
-    "$TMPD/live.mon"
-gefunden=""
-for z in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
-    if python3 tools/gfx/checkshot.py tgrid "$TMPD/le.ppm" \
-        assets/osum-mono.ttf 16 26 62 10 19 "$z" 0 \
-        224 230 236 16 20 26 "xyzq" >/dev/null 2>&1; then
-        gefunden="$z"; break
-    fi
-done
-if [ -n "$gefunden" ]; then
-    ok "the typed line stands in the window before Enter (row $found)"
-else
-    bad "the typed line 'xyzq' is not in the window before Enter"
-    [ -n "${WM_KEEP:-}" ] && cp "$TMPD/le.ppm" "$TMPD/le.txt" "$WM_KEEP/" 2>/dev/null
-    grep -a -E 'sh:|key:' "$TMPD/le.txt" | tail -8 | sed 's/^/        /'
-fi
-# The serial record is untouched: the window echo never goes onto the line.
-hasnot "$TMPD/le.txt" "xyzq" "and the serial line carries no echo of it"
-
 echo "== 13. THE CONTROLS: without 'wm' aendert sich nichts =="
 lauf "$K0" "gfx $GRUND" "$TMPD/ohne.txt"
 rc=$?
@@ -560,9 +454,6 @@ has "$TMPD/nm.txt" "mouse: no pointer" "mit 'nomouse' gibt es kein Zeigegeraet"
 has "$TMPD/nm.txt" "cursor=0" "und der Server malt keinen"
 schau_nicht "im Bild steht an der Zeigerstelle KEIN Zeiger" \
     pixel "$TMPD/nm.ppm" 400 301 255 255 255
-schau "das Terminalfenster steht trotzdem da" \
-    tgrid "$TMPD/nm.ppm" assets/osum-mono.ttf 16 26 62 10 19 0 0 \
-    224 230 236 16 20 26 "$BRAND_PRODUCT K10 WM 0123"
 foto "$K0" "gfx wm wmhold nompoll $GRUND" "$TMPD/np.txt" "$TMPD/np.ppm" \
     "$TMPD/klick.mon"
 nppk=$(grep -aoE 'packets=[0-9]+' "$TMPD/np.txt" | tail -1 | sed 's/.*=//')
