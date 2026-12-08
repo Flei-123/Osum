@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvcap
+import drv.video.uvc.uvgrab
+import drv.video.v4l2.v4l2uapi
+import lib.errno
+import uvc.uvc
+
+export {
+    frame_pick, current_frame, image_bytes, query_cap, enum_fmt, enum_framesizes, enum_frameintervals,
+    get_fmt, set_fmt, get_parm, enum_input, MAX_IMAGE_BYTES
+}
+
+const MAX_IMAGE_BYTES: u64 = 0x400000
+const KIND_UNCOMPRESSED: u64 = 4
+const KIND_MJPEG: u64 = 6
+const YUY2_OCTETS_PER_PIXEL: u64 = 2
+const FRAMEIVAL_DENOM: u64 = 10000000 // UVC intervals are 100 ns units
+const CAP_TIMEPERFRAME: u64 = 0x1000
+const TYPE_DISCRETE: u64 = 1
+const INPUT_CAMERA: u64 = 2
+const COLORSPACE_SRGB: u64 = 8
+const COLORSPACE_JPEG: u64 = 7
+const FMT_FLAG_COMPRESSED: u64 = 1
+const KERNEL_VERSION_CODE: u64 = 0x060100
+
+static mut s_driver: [u8; 9] = "osum-uvc\0"
+static mut s_card: [u8; 23] = "USB Video Class camera\0"
+static mut s_bus: [u8; 4] = "usb\0"
+static mut s_yuyv: [u8; 11] = "YUYV 4:2:2\0"
+static mut s_mjpg: [u8; 12] = "Motion-JPEG\0"
+static mut s_input: [u8; 7] = "Camera\0"
+
+fn rec_of(state: u64) -> u64 {
+    return uvgrab.record(state)
+}
+
+// V4L2 pixel format of a UVC frame; 0 for formats this layer does not convert (NV12, H.264, ...).
+fn pixfmt(rec: u64, ix: u64) -> u64 {
+    var k: u64 = 0
+    while k < uvc.r_nfmt(rec) {
+        if uvc.fmt_idx(rec, k) == uvc.frame_fmt(rec, ix) {
+            if uvc.fmt_kind(rec, k) == KIND_UNCOMPRESSED && uvc.fmt_fourcc(rec, k) == uvc.FOURCC_YUY2 {
+                return v4l2uapi.PIX_YUYV
+            }
+            if uvc.fmt_kind(rec, k) == KIND_MJPEG {
+                return v4l2uapi.PIX_MJPEG
+            }
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+fn image_bytes(rec: u64, ix: u64) -> u64 {
+    if pixfmt(rec, ix) == v4l2uapi.PIX_YUYV {
+        return uvc.frame_w(rec, ix) * uvc.frame_h(rec, ix) * YUY2_OCTETS_PER_PIXEL
+    }
+    return uvc.frame_max(rec, ix)
+}
+
+fn frame_ok(rec: u64, ix: u64) -> bool {
+    let n: u64 = image_bytes(rec, ix)
+    return pixfmt(rec, ix) != 0 && n != 0 && n <= MAX_IMAGE_BYTES
+}
+
+// Distinct pixel formats in order of first appearance.
+fn nth_format(rec: u64, want: u64) -> u64 {
+    var seen: u64 = 0
+    var i: u64 = 0
+    while i < uvc.r_nframes(rec) {
+        let pf: u64 = pixfmt(rec, i)
+        if frame_ok(rec, i) && !listed_before(rec, i, pf) {
+            if seen == want {
+                return pf
+            }
+            seen = seen + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn listed_before(rec: u64, upto: u64, pf: u64) -> bool {
+    var i: u64 = 0
+    while i < upto {
+        if frame_ok(rec, i) && pixfmt(rec, i) == pf {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn nth_frame(rec: u64, pf: u64, want: u64) -> u64 {
+    var seen: u64 = 0
+    var i: u64 = 0
+    while i < uvc.r_nframes(rec) {
+        if frame_ok(rec, i) && pixfmt(rec, i) == pf {
+            if seen == want {
+                return i
+            }
+            seen = seen + 1
+        }
+        i = i + 1
+    }
+    return uvc.NO_ALT
+}
+
+fn area_gap(rec: u64, ix: u64, w: u64, h: u64) -> u64 {
+    let have: u64 = uvc.frame_w(rec, ix) * uvc.frame_h(rec, ix)
+    if have > w * h {
+        return have - w * h
+    }
+    return w * h - have
+}
+
+// The frame of format `pf` whose area is closest to the request (what uvcvideo's try_format does).
+fn frame_pick(rec: u64, pf: u64, w: u64, h: u64) -> u64 {
+    var best: u64 = uvc.NO_ALT
+    var gap: u64 = 0xFFFFFFFFFFFFFFFF
+    var i: u64 = 0
+    while i < uvc.r_nframes(rec) {
+        if frame_ok(rec, i) && pixfmt(rec, i) == pf && area_gap(rec, i, w, h) < gap {
+            best = i
+            gap = area_gap(rec, i, w, h)
+        }
+        i = i + 1
+    }
+    return best
+}
+
+// The chosen frame, or the default one (the 640x480 pick of the bind-time capture, else the first usable frame).
+fn current_frame(state: u64) -> u64 {
+    let rec: u64 = rec_of(state)
+    let ix: u64 = uvcap.g(state, uvcap.S_FRAMEIX)
+    if ix != uvcap.FRAME_ANY {
+        return ix
+    }
+    let def: u64 = uvc.pick_frame(rec, uvgrab.WANT_W, uvgrab.WANT_H, 0)
+    if def != uvc.NO_ALT && frame_ok(rec, def) {
+        return def
+    }
+    return nth_frame(rec, nth_format(rec, 0), 0)
+}
+
+fn query_cap(a: u64) -> u64 {
+    v4l2uapi.wr_str(a, 0, (&s_driver[0]) as u64, 16)
+    v4l2uapi.wr_str(a, 16, (&s_card[0]) as u64, 32)
+    v4l2uapi.wr_str(a, 48, (&s_bus[0]) as u64, 32)
+    v4l2uapi.wr32(a, 80, KERNEL_VERSION_CODE)
+    v4l2uapi.wr32(a, 84, v4l2uapi.CAP_CAPTURE | v4l2uapi.CAP_STREAMING | v4l2uapi.CAP_DEVICE_CAPS)
+    v4l2uapi.wr32(a, 88, v4l2uapi.CAP_CAPTURE | v4l2uapi.CAP_STREAMING)
+    return 0
+}
+
+fn enum_fmt(state: u64, a: u64) -> u64 {
+    if v4l2uapi.rd32(a, 4) != v4l2uapi.BUF_TYPE_CAPTURE {
+        return errno.E_INVAL
+    }
+    let pf: u64 = nth_format(rec_of(state), v4l2uapi.rd32(a, 0))
+    if pf == 0 {
+        return errno.E_INVAL
+    }
+    if pf == v4l2uapi.PIX_MJPEG {
+        v4l2uapi.wr32(a, 8, FMT_FLAG_COMPRESSED)
+        v4l2uapi.wr_str(a, 12, (&s_mjpg[0]) as u64, 32)
+    } else {
+        v4l2uapi.wr_str(a, 12, (&s_yuyv[0]) as u64, 32)
+    }
+    v4l2uapi.wr32(a, 44, pf)
+    return 0
+}
+
+fn enum_framesizes(state: u64, a: u64) -> u64 {
+    let rec: u64 = rec_of(state)
+    let ix: u64 = nth_frame(rec, v4l2uapi.rd32(a, 4), v4l2uapi.rd32(a, 0))
+    if ix == uvc.NO_ALT {
+        return errno.E_INVAL
+    }
+    v4l2uapi.wr32(a, 8, TYPE_DISCRETE)
+    v4l2uapi.wr32(a, 12, uvc.frame_w(rec, ix))
+    v4l2uapi.wr32(a, 16, uvc.frame_h(rec, ix))
+    return 0
+}
+
+fn exact_frame(rec: u64, pf: u64, w: u64, h: u64) -> u64 {
+    let ix: u64 = frame_pick(rec, pf, w, h)
+    if ix == uvc.NO_ALT || uvc.frame_w(rec, ix) != w || uvc.frame_h(rec, ix) != h {
+        return uvc.NO_ALT
+    }
+    return ix
+}
+
+// One discrete interval per frame: the camera's default (frame rate selection is not offered).
+fn enum_frameintervals(state: u64, a: u64) -> u64 {
+    let rec: u64 = rec_of(state)
+    let ix: u64 = exact_frame(rec, v4l2uapi.rd32(a, 4), v4l2uapi.rd32(a, 8), v4l2uapi.rd32(a, 12))
+    if ix == uvc.NO_ALT || v4l2uapi.rd32(a, 0) != 0 {
+        return errno.E_INVAL
+    }
+    v4l2uapi.wr32(a, 16, TYPE_DISCRETE)
+    v4l2uapi.wr32(a, 20, uvc.frame_interval(rec, ix))
+    v4l2uapi.wr32(a, 24, FRAMEIVAL_DENOM)
+    return 0
+}
+
+fn fill_format(state: u64, a: u64, ix: u64) {
+    let rec: u64 = rec_of(state)
+    let pf: u64 = pixfmt(rec, ix)
+    v4l2uapi.wr32(a, 0, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 8, uvc.frame_w(rec, ix))
+    v4l2uapi.wr32(a, 12, uvc.frame_h(rec, ix))
+    v4l2uapi.wr32(a, 16, pf)
+    v4l2uapi.wr32(a, 20, v4l2uapi.FIELD_NONE)
+    if pf == v4l2uapi.PIX_YUYV {
+        v4l2uapi.wr32(a, 24, uvc.frame_w(rec, ix) * YUY2_OCTETS_PER_PIXEL)
+        v4l2uapi.wr32(a, 32, COLORSPACE_SRGB)
+    } else {
+        v4l2uapi.wr32(a, 32, COLORSPACE_JPEG)
+    }
+    v4l2uapi.wr32(a, 28, image_bytes(rec, ix))
+}
+
+fn get_fmt(state: u64, a: u64) -> u64 {
+    let ix: u64 = current_frame(state)
+    if v4l2uapi.rd32(a, 0) != v4l2uapi.BUF_TYPE_CAPTURE || ix == uvc.NO_ALT {
+        return errno.E_INVAL
+    }
+    fill_format(state, a, ix)
+    return 0
+}
+
+// TRY_FMT (apply = false) rounds the request to a real frame; S_FMT (apply = true) also selects it.
+// A running stream and allocated buffers pin the format.
+fn set_fmt(state: u64, a: u64, apply: bool) -> u64 {
+    let rec: u64 = rec_of(state)
+    if v4l2uapi.rd32(a, 0) != v4l2uapi.BUF_TYPE_CAPTURE {
+        return errno.E_INVAL
+    }
+    var pf: u64 = v4l2uapi.rd32(a, 16)
+    if nth_frame(rec, pf, 0) == uvc.NO_ALT {
+        pf = pixfmt(rec, current_frame(state))
+    }
+    let ix: u64 = frame_pick(rec, pf, v4l2uapi.rd32(a, 8), v4l2uapi.rd32(a, 12))
+    if ix == uvc.NO_ALT {
+        return errno.E_INVAL
+    }
+    if apply {
+        if uvcap.g(state, uvcap.S_STREAM) != 0 || uvcap.g(state, uvcap.S_NBUF) != 0 {
+            return errno.E_BUSY
+        }
+        uvcap.s(state, uvcap.S_FRAMEIX, ix)
+    }
+    fill_format(state, a, ix)
+    return 0
+}
+
+// G_PARM / S_PARM: the frame interval is the default of the chosen frame and cannot be changed.
+fn get_parm(state: u64, a: u64) -> u64 {
+    let ix: u64 = current_frame(state)
+    if v4l2uapi.rd32(a, 0) != v4l2uapi.BUF_TYPE_CAPTURE || ix == uvc.NO_ALT {
+        return errno.E_INVAL
+    }
+    v4l2uapi.wr32(a, 4, CAP_TIMEPERFRAME)
+    v4l2uapi.wr32(a, 12, uvc.frame_interval(rec_of(state), ix))
+    v4l2uapi.wr32(a, 16, FRAMEIVAL_DENOM)
+    return 0
+}
+
+fn enum_input(a: u64) -> u64 {
+    if v4l2uapi.rd32(a, 0) != 0 {
+        return errno.E_INVAL
+    }
+    v4l2uapi.wr_str(a, 4, (&s_input[0]) as u64, 32)
+    v4l2uapi.wr32(a, 36, INPUT_CAMERA)
+    return 0
+}

@@ -84,6 +84,8 @@ mutate multiplier    's/\* (1 + ((wmax >> 11) \& 3))/* 1/'
 mutate jpeg_eoi      's/if octets.ld8(p, n - 2) != 0xFF || octets.ld8(p, n - 1) != 0xD9 { return false }//'
 mutate clamp         's/if v < 0 { return 0 }//'
 mutate bulk_first    's/if alt_type(r, i) == 2 {/if false {/'
+mutate retarget_dst '/^fn asm_retarget/,/^}/ s/    cs(st, S_DST, dst)//'
+mutate retarget_cap '/^fn asm_retarget/,/^}/ s/    cs(st, S_CAP, cap)//'
 mutate frame_cap     's/if n < MAX_FRAME {/if n < 1000 {/'
 
 # test-bed facts

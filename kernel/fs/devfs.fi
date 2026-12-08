@@ -20,6 +20,8 @@ import bus.drvctlnode
 import fs.procbt
 import diag.tpmdev
 import fs.devdri
+import fs.devvideo
+import drv.video.v4l2.v4l2dev
 
 export { ops, node_root, link_shm, LINK_PERM, LINK_NOENT, LINK_EXIST, LINK_MLINK, D_TTY, D_FB, D_CONSOLE, is_tty, is_fb, rdev_of, is_ptmx, pts_slot, shm_slot, full_path_in_shm, is_shm_tree, is_shm_root, shm_node, is_sink, zero_fill, D_NULL, D_ZERO }
 
@@ -417,6 +419,12 @@ fn d_lookup(state: u64, m: u64, path: u64) -> u64 {
     if dri != 0 {
         return dri
     }
+    if devvideo.lookup(p) != 0 {
+        if v4l2dev.present(state) {
+            return devvideo.D_VIDEO0
+        }
+        return 0
+    }
     if kstate.get8(p) == 112 && kstate.get8(p + 1) == 116 && kstate.get8(p + 2) == 115 && kstate.get8(p + 3) == 47 {
         var q: u64 = p + 4
         if kstate.get8(q) == 0 {
@@ -590,7 +598,11 @@ fn d_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     if node >= D_WLOCK {
         node = D_FULL + node - D_WLOCK
         if node > D_KMSG {
-            return devdri.root_entry(node - D_KMSG - 1, out)
+            let dri: u64 = devdri.root_entry(node - D_KMSG - 1, out)
+            if dri != 0 || !v4l2dev.present(state) {
+                return dri
+            }
+            return devvideo.root_entry(node - D_KMSG - 2, out)
         }
     }
     if !da(state, node) {
@@ -617,7 +629,7 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         if is_block(node) {
             return vfsops.N_BLK
         }
-        if devdri.is_node(node) || (node >= 1 && node <= D_LAST) {
+        if devdri.is_node(node) || devvideo.is_node(node) || (node >= 1 && node <= D_LAST) {
             return vfsops.N_CHR
         }
         return vfsops.N_NONE
@@ -634,6 +646,9 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
     if what == vfsops.A_MODE {
         if devdri.owns(node) {
             return devdri.mode(node)
+        }
+        if devvideo.is_node(node) {
+            return devvideo.mode(node)
         }
         if node == D_SHM {
             return 1023
@@ -665,6 +680,9 @@ fn d_attr(state: u64, m: u64, node: u64, what: u64) -> u64 {
         }
         if devdri.owns(node) {
             return devdri.rdev(node)
+        }
+        if devvideo.is_node(node) {
+            return devvideo.rdev(node)
         }
         return rdev_of(node)
     }

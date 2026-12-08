@@ -1,11 +1,15 @@
 # SPDX-License-Identifier: GPL-2.0-only
-# USB Video Class camera model for tools/usbredir/usbdev.py: descriptors (YUY2, one frame,
-# three isochronous alt settings), PROBE/COMMIT state machine, payload packets for the iso IN pipe.
+# USB Video Class camera model for tools/usbredir/usbdev.py: descriptors (YUY2 with two frame sizes, MJPEG with
+# one, three isochronous alt settings), PROBE/COMMIT state machine, payload packets for the iso IN pipe.
+# The stream runs as long as the host keeps the alt setting: frames follow each other back to back.
 import struct
 
 WIDTH = 160
 HEIGHT = 120
 FRAME_BYTES = WIDTH * HEIGHT * 2
+# (format index, frame index) -> (kind, width, height); kind 'yuy2' or 'mjpeg'
+FRAMES = {(1, 1): ('yuy2', WIDTH, HEIGHT), (1, 2): ('yuy2', 80, 60), (2, 1): ('mjpeg', WIDTH, HEIGHT)}
+MJPEG_BYTES = 3000
 FRAME_INTERVAL = 333333
 EP_ISO_IN = 0x81
 VS_IF = 1
@@ -26,25 +30,43 @@ def u16(x): return struct.pack('<H', x)
 def u32(x): return struct.pack('<I', x)
 
 
-def frame_pixels():
-    return bytes((i * 7 + 3) & 0xFF for i in range(FRAME_BYTES))
+def frame_bytes(fmt=1, frame=1):
+    kind, w, h = FRAMES[(fmt, frame)]
+    return MJPEG_BYTES if kind == 'mjpeg' else w * h * 2
 
 
-def frame_hash():
+def frame_pixels(fmt=1, frame=1):
+    n = frame_bytes(fmt, frame)
+    if FRAMES[(fmt, frame)][0] == 'mjpeg':
+        # SOI .. EOI around filler; the driver only checks the markers
+        return b'\xff\xd8' + bytes((i * 3 + 7) & 0xFF for i in range(n - 4)) + b'\xff\xd9'
+    mul, add = (7, 3) if frame == 1 else (5, 1)
+    return bytes((i * mul + add) & 0xFF for i in range(n))
+
+
+def frame_hash(fmt=1, frame=1):
     h = HASH_SEED
-    for b in frame_pixels():
+    for b in frame_pixels(fmt, frame):
         h = ((h ^ b) * HASH_PRIME) & 0xFFFFFFFFFFFFFFFF
     return h
 
 
+def frame_desc(index, w, h, nbytes):
+    return (bytes([30, 0x24, 5, index, 0]) + u16(w) + u16(h) + u32(nbytes * 8 * 30) +
+            u32(nbytes * 8 * 30) + u32(nbytes) + u32(FRAME_INTERVAL) + bytes([1]) + u32(FRAME_INTERVAL))
+
+
 def uvc_ifaces():
     vc = bytes([13, 0x24, 1]) + u16(0x0100) + u16(13) + u32(48000000) + bytes([1, VS_IF])
-    fmt = bytes([27, 0x24, 4, 1, 1]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
-    frm = (bytes([30, 0x24, 5, 1, 0]) + u16(WIDTH) + u16(HEIGHT) + u32(FRAME_BYTES * 8 * 30) +
-           u32(FRAME_BYTES * 8 * 30) + u32(FRAME_BYTES) + u32(FRAME_INTERVAL) + bytes([1]) + u32(FRAME_INTERVAL))
-    hdr = bytes([14, 0x24, 1, 1]) + u16(14 + len(fmt) + len(frm)) + bytes([EP_ISO_IN, 0, 3, 0, 0, 0, 1, 0])
+    fmt = bytes([27, 0x24, 4, 1, 2]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
+    frm = frame_desc(1, WIDTH, HEIGHT, FRAME_BYTES) + frame_desc(2, 80, 60, frame_bytes(1, 2))
+    mfmt = bytes([11, 0x24, 6, 2, 1, 1, 1, 0, 0, 0, 0])
+    mfrm = bytearray(frame_desc(1, WIDTH, HEIGHT, MJPEG_BYTES))
+    mfrm[2] = 7
+    body = fmt + frm + mfmt + bytes(mfrm)
+    hdr = bytes([14, 0x24, 1, 2]) + u16(14 + len(body)) + bytes([EP_ISO_IN, 0, 3, 0, 0, 0, 1, 0])
     out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[]),
-           dict(n=VS_IF, alt=0, cls=0x0E, sub=2, proto=0, extra=hdr + fmt + frm, eps=[])]
+           dict(n=VS_IF, alt=0, cls=0x0E, sub=2, proto=0, extra=hdr + body, eps=[])]
     for k, mps in enumerate(ALTS):
         out.append(dict(n=VS_IF, alt=k + 1, cls=0x0E, sub=2, proto=0, eps=[(EP_ISO_IN, 1, mps, ISO_INTERVAL)]))
     return out
@@ -66,6 +88,7 @@ class UvcModel:
         self.frames_sent = 0
         self.dropped = 0
         self.pixels = frame_pixels()
+        self.want = (1, 1)
 
     def payload_size(self):
         if self.mode == 'bigpayload':
@@ -75,9 +98,9 @@ class UvcModel:
     def probe_block(self, req):
         p = bytearray(self.probed or bytes(PROBE_LEN))
         p[0:2] = u16(1)
-        p[2], p[3] = 1, 1
+        p[2], p[3] = self.want
         p[4:8] = u32(FRAME_INTERVAL)
-        p[18:22] = u32(FRAME_BYTES)
+        p[18:22] = u32(frame_bytes(*self.want))
         p[22:26] = u32(self.payload_size())
         return bytes(p)
 
@@ -102,8 +125,10 @@ class UvcModel:
             self.bad('SET_CUR length %d' % len(data))
             return None
         if sel == SEL_PROBE:
-            if data[2] != 1 or data[3] != 1:
+            if (data[2], data[3]) not in FRAMES:
                 self.bad('probe asks format %d frame %d' % (data[2], data[3]))
+            else:
+                self.want = (data[2], data[3])
             self.probed = bytes(data)
             self.log('uvc probe fmt=%d frame=%d interval=%d' % (data[2], data[3], struct.unpack_from('<I', data, 4)[0]))
             return b''
@@ -128,6 +153,7 @@ class UvcModel:
         self.streaming = True
         self.fid = 0
         self.pos = 0
+        self.pixels = frame_pixels(*self.want)
         self.next_at = 0.0
         self.log('uvc stream start alt=%d' % self.alt)
 
@@ -140,7 +166,7 @@ class UvcModel:
         room = mps - 2
         chunk = self.pixels[self.pos:self.pos + room]
         self.pos += len(chunk)
-        eof = self.pos >= FRAME_BYTES
+        eof = self.pos >= len(self.pixels)
         info = self.fid | (2 if eof else 0)
         if self.mode == 'errbit' and eof:
             info |= 0x40

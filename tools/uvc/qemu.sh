@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
 #   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
 #   packets: byte count and FNV-1a hash equal the camera's frame; unplug detaches.
 # CONTROL RUNS: payload larger than the endpoint (refused), ERR bit on every frame, dropped packets (no frame, bounded
 #   wait), no device (no uvc line).
+#   v4l2 cases (boot word uvcstream, kernel/init/bootv4l2.fi drives the V4L2 ioctl layer): QUERYCAP/ENUM_FMT/
+#   ENUM_FRAMESIZES, 60 frames in a row from the continuous isoc ring (bit-exact hash, sequence without gaps), poll
+#   empty -> readable, S_FMT to MJPEG and to a smaller YUYV frame while the device stays open, contract errors
+#   (bad index, REQBUFS/S_FMT while streaming, wrong ioctl size), unplug during a stream (ENODEV + error poll mask).
+#   Counter-proofs: ERR bit / dropped packets deliver no frame, payload above the endpoint refuses STREAMON (ENOSPC).
 # DOES NOT MEASURE: real silicon; QEMU 7.2 has no usb-camera, the gadget is the camera.
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -15,7 +20,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload errbit dropper unplug nodev}"
+CASES="${*:-ok bigpayload errbit dropper unplug nodev v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -26,18 +31,29 @@ command -v qemu-system-x86_64 >/dev/null || { echo "uvcqemu: skipped, no qemu"; 
 ACC=tcg; [ -w /dev/kvm ] && ACC=kvm
 EXPECT_BYTES=38400
 EXPECT_HASH=$(python3 -I -c "import sys; sys.path.insert(0,'tools/usbredir'); import uvcmodel; print('%x' % uvcmodel.frame_hash())")
+model_hash() { python3 -I -c "import sys; sys.path.insert(0,'tools/usbredir'); import uvcmodel; print('%x' % uvcmodel.frame_hash($1, $2))"; }
+HASH_YUYV=$EXPECT_HASH
+HASH_MJPEG=$(model_hash 2 1)
+HASH_SMALL=$(model_hash 1 2)
 RESULT_RE='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+)'
 
 run_case() {
-    local name=$1 mode=ok
-    case "$name" in bigpayload|errbit|dropper) mode=$name ;; esac
+    local name=$1 mode=ok words="" result="$RESULT_RE"
+    case "$name" in
+        bigpayload|errbit|dropper) mode=$name ;;
+        v4l2) words="uvcstream"; result='v4l2: t31 ' ;;
+        v4l2unplug) words="uvcstream uvcunplug=1"; result='v4l2: t14 ' ;;
+        v4l2errbit) mode=errbit; words="uvcstream uvcspins=3000"; result='v4l2: t31 ' ;;
+        v4l2drop) mode=dropper; words="uvcstream uvcspins=3000"; result='v4l2: t31 ' ;;
+        v4l2big) mode=bigpayload; words="uvcstream uvcspins=3000"; result='v4l2: t31 ' ;;
+    esac
     : > "$T/$name.trig"
     [ "$name" = nodev ] || python3 -I tools/usbredir/usbdev.py --sock "$T/$name.sock" --profile uvc --uvc "$mode" \
         --speed 2 --trigger "$T/$name.trig" --unplug "$T/$name.unplug" --log "$T/$name.gadget" --max-secs 100 &
     local dev="-device usb-redir,chardev=r0"
     [ "$name" = nodev ] && dev=""
     timeout 110 qemu-system-x86_64 -accel $ACC -kernel "$T/k.img" -m 512 \
-        -append "osum nokbd nosched noproc nofs noring3 usb usbpoll usbhold" \
+        -append "osum nokbd nosched noproc nofs noring3 usb usbpoll usbhold $words" \
         -serial "file:$T/$name.txt" -display none -nic none -no-reboot -S \
         -monitor "unix:$T/$name.mon,server,nowait" -device qemu-xhci,id=x0 \
         -chardev "socket,id=r0,path=$T/$name.sock,server=on,wait=off" $dev \
@@ -56,7 +72,12 @@ time.sleep(1.0)
 s.sendall(b'cont\n')
 time.sleep(0.5)
 " "$T/$name.mon"
-    for _ in $(seq 1 90); do grep -aEq "$RESULT_RE" "$T/$name.txt" 2>/dev/null && break; sleep 1; done
+    for _ in $(seq 1 90); do
+        grep -aEq "$result" "$T/$name.txt" 2>/dev/null && break
+        # the stream is up: pull the camera while frames are still coming
+        [ "$name" = v4l2unplug ] && grep -aq 'v4l2: t12 ' "$T/$name.txt" 2>/dev/null && [ ! -e "$T/$name.unplug" ] && : > "$T/$name.unplug"
+        sleep 1
+    done
     if [ "$name" = unplug ]; then
         : > "$T/$name.unplug"
         for _ in $(seq 1 30); do grep -aq 'usb: uvc detached' "$T/$name.txt" 2>/dev/null && break; sleep 1; done
@@ -73,7 +94,20 @@ wait
 chk() { grep -aEq -- "$2" "$T/$1.klar" && ok "$3" || bad "$3 (missing: $2)"; }
 nochk() { grep -aEq -- "$2" "$T/$1.klar" && bad "$3 (found: $2)" || ok "$3"; }
 gadget() { grep -aq -- "$2" "$T/$1.gadget" && ok "$3" || bad "$3 (gadget log lacks: $2)"; }
+
+# v4l2 lines: "v4l2: t<step> <a> <b> <c hex>", steps documented in tools/uvc/README.md
+v4l2_common() {
+    chk "$1" 'v4l2: t1 0 0 0x0 *$' "open /dev/video0 state"
+    chk "$1" "v4l2: t6 ${2:-4} 0 0x0 *\$" "contract errors: bad index, REQBUFS and S_FMT while streaming, wrong ioctl size"
+    nochk "$1" 'EXCEPTION|panic' "no exception"
+}
+v4l2_formats() {
+    chk "$1" 'v4l2: t2 0 2214592513 0x4000001 *$' "QUERYCAP: capture + streaming + device caps"
+    chk "$1" 'v4l2: t3 2 1448695129 0x47504a4d *$' "ENUM_FMT: YUYV then MJPEG"
+    chk "$1" 'v4l2: t4 2 160 0x50 *$' "ENUM_FRAMESIZES of YUYV: 160x120 and 80x60"
+}
 for c in $CASES; do
+    case "$c" in v4l2*) continue ;; esac
     echo "== $c"
     case "$c" in
     ok|unplug)
@@ -93,6 +127,46 @@ for c in $CASES; do
     dropper) chk "$c" 'usb: uvc failed: 9' "dropped packets: bounded wait, no frame"
         nochk "$c" 'usb: uvc frame' "no frame assembled across drops" ;;
     nodev) nochk "$c" 'usb: uvc' "no device: no uvc line" ;;
+    esac
+done
+v4l2_stream_ok() {
+    v4l2_formats "$1"
+    chk "$1" 'v4l2: t7 0 0 0x0 *$' "REQBUFS + QBUF + STREAMON"
+    chk "$1" 'v4l2: t8 0 65 0x0 *$' "poll: empty right after STREAMON, readable (POLLIN|POLLRDNORM) with a frame"
+    chk "$1" "v4l2: t9 60 59 0x$HASH_YUYV *\$" "60 frames in a row, all bit-exact equal to the camera frame"
+    chk "$1" 'v4l2: t10 0 38400 0x0 *$' "no sequence gap, 38400 bytes per frame"
+    chk "$1" 'v4l2: t11 0 0 0x0 *$' "STREAMOFF + REQBUFS 0"
+    gadget "$1" 'uvc violations=0' "camera model saw 0 protocol violations"
+}
+v4l2_switch_ok() {
+    chk "$1" 'v4l2: t5 0 10485880 0x47504a4d *$' "S_FMT MJPEG 160x120"
+    chk "$1" "v4l2: t20 10 9 0x$HASH_MJPEG *\$" "10 MJPEG frames, bit-exact"
+    chk "$1" 'v4l2: t21 0 3000 0x0 *$' "MJPEG: no sequence gap, 3000 bytes"
+    chk "$1" 'v4l2: t5 0 5242940 0x56595559 *$' "S_FMT YUYV 80x60"
+    chk "$1" "v4l2: t30 10 9 0x$HASH_SMALL *\$" "10 YUYV 80x60 frames, bit-exact"
+    chk "$1" 'v4l2: t31 0 9600 0x0 *$' "80x60: no sequence gap, 9600 bytes"
+    gadget "$1" 'uvc stream start alt=2' "format switches reselect the smallest sufficient alt setting"
+}
+v4l2_dead() {
+    chk "$1" 'v4l2: t9 0 0 0x0 *$' "$2"
+    chk "$1" 'v4l2: t20 0 0 0x0 *$' "no frame after the format switch either"
+}
+for c in $CASES; do
+    case "$c" in v4l2|v4l2unplug|v4l2errbit|v4l2drop|v4l2big) ;; *) continue ;; esac
+    echo "== $c"
+    if [ "$c" = v4l2big ]; then v4l2_common "$c" 3; else v4l2_common "$c"; fi
+    case "$c" in
+    v4l2) v4l2_stream_ok "$c"; v4l2_switch_ok "$c" ;;
+    v4l2unplug)
+        v4l2_stream_ok "$c"
+        chk "$c" 'v4l2: t12 0 0 0x3 *$' "stream up again with 3 frames before the unplug"
+        chk "$c" 'v4l2: t13 19 24 0x0 *$' "unplug: DQBUF ENODEV, poll POLLERR|POLLHUP"
+        chk "$c" 'v4l2: t14 0 0 0x0 *$' "unplug: /dev/video0 gone, descriptor closes cleanly" ;;
+    v4l2errbit) v4l2_dead "$c" "ERR bit on every frame: no frame delivered" ;;
+    v4l2drop) v4l2_dead "$c" "dropped packets: no frame assembled across drops" ;;
+    v4l2big)
+        chk "$c" 'v4l2: t7 28 0 0x0 *$' "payload above the endpoint: STREAMON fails with ENOSPC"
+        v4l2_dead "$c" "refused stream delivers no frame" ;;
     esac
 done
 echo "uvcqemu: $pass ok, $fail fail"

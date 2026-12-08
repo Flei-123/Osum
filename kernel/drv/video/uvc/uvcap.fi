@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvgrab
+import lib.kstate
+
+export {
+    g, s, bg, bs, lock_addr, scalar_addr,
+    MAX_BUFS, NONE, FRAME_ANY,
+    S_OPEN, S_STREAM, S_GONE, S_CUR, S_SEQ, S_FRAMEIX, S_NBUF, S_BUFBYTES, S_PKQ, S_PKT, S_STALT,
+    S_DELIVERED, S_OVERRUN, S_REJECTED_FR,
+    B_SHM, B_ADDR, B_STATE, B_USED, B_SEQ, B_CAP, B_TS,
+    BS_FREE, BS_QUEUED, BS_FILLING, BS_DONE
+}
+
+// Capture state of the streaming half lives in the control page of the driver buffer (uvgrab.buf),
+// above the PROBE scratch (0x500..0x600) and below the packet slots (0x1000).
+const SCALAR_OFF: u64 = 0x600
+const BUF_OFF: u64 = 0x800
+const BUF_STRIDE: u64 = 64
+
+const MAX_BUFS: u64 = 4
+const NONE: u64 = 0xFF
+const FRAME_ANY: u64 = 0xFFFF
+
+const S_OPEN: u64 = 0x00 // 1 while a file descriptor holds /dev/video0
+const S_STREAM: u64 = 0x08 // 1 while the isoc ring is running
+const S_GONE: u64 = 0x10 // 1 after unplug: DQBUF fails, poll reports an error
+const S_CUR: u64 = 0x18 // buffer the assembler writes into (NONE = scratch frame, the frame is dropped)
+const S_SEQ: u64 = 0x20 // sequence number of the next completed frame
+const S_FRAMEIX: u64 = 0x28 // frame index chosen by S_FMT (FRAME_ANY = driver default)
+const S_NBUF: u64 = 0x30 // buffers allocated by REQBUFS
+const S_BUFBYTES: u64 = 0x38 // size of every buffer (page aligned)
+const S_PKQ: u64 = 0x40 // packet slots queued so far (monotonic)
+const S_PKT: u64 = 0x48 // packet slots taken so far (monotonic)
+const S_STALT: u64 = 0x50 // alternate setting selected for the running stream
+const S_DELIVERED: u64 = 0x58 // frames handed to buffers since STREAMON
+const S_OVERRUN: u64 = 0x60 // complete frames dropped because no buffer was queued
+const S_REJECTED_FR: u64 = 0x68 // frames refused by the sanity check
+const S_LOCK: u64 = 0x78 // pump / stop mutual exclusion (idle loop vs. syscall)
+
+const B_SHM: u64 = 0x00 // shm object index (mmap)
+const B_ADDR: u64 = 0x08 // kernel address of the contiguous frames
+const B_STATE: u64 = 0x10
+const B_USED: u64 = 0x18 // bytes of the completed frame
+const B_SEQ: u64 = 0x20
+const B_CAP: u64 = 0x28 // bytes available
+const B_TS: u64 = 0x30 // CLOCK_MONOTONIC nanoseconds when the frame completed
+
+const BS_FREE: u64 = 0 // owned by the application
+const BS_QUEUED: u64 = 1
+const BS_FILLING: u64 = 2
+const BS_DONE: u64 = 3
+
+fn scalars(state: u64) -> u64 {
+    return uvgrab.buf(state) + SCALAR_OFF
+}
+
+fn g(state: u64, off: u64) -> u64 {
+    return kstate.get(scalars(state), off)
+}
+
+fn s(state: u64, off: u64, v: u64) {
+    kstate.set(scalars(state), off, v)
+}
+
+fn scalar_addr(state: u64, off: u64) -> u64 {
+    return scalars(state) + off
+}
+
+fn lock_addr(state: u64) -> u64 {
+    return scalars(state) + S_LOCK
+}
+
+fn buf_at(state: u64, b: u64) -> u64 {
+    return uvgrab.buf(state) + BUF_OFF + b * BUF_STRIDE
+}
+
+fn bg(state: u64, b: u64, off: u64) -> u64 {
+    return kstate.get(buf_at(state, b), off)
+}
+
+fn bs(state: u64, b: u64, off: u64, v: u64) {
+    kstate.set(buf_at(state, b), off, v)
+}

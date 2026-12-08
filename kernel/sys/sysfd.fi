@@ -36,6 +36,8 @@ import fs.mnt
 import fs.vfsops
 import fs.devfs
 import fs.devdri
+import fs.devvideo
+import drv.video.v4l2.v4l2dev
 import sync.fslock
 import gfx.drm.drmclient
 import gfx.drm.drmgone
@@ -853,6 +855,28 @@ fn open_devfb(state: u64, me: u64, flags: u64) -> u64 {
     return fd
 }
 
+fn open_devvideo(state: u64, me: u64, flags: u64) -> u64 {
+    if (flags & O_DIRECTORY) != 0 {
+        return sysuser.neg(errno.E_NOTDIR)
+    }
+    let err: u64 = v4l2dev.open_dev(state)
+    if err != 0 {
+        return sysuser.neg(err)
+    }
+    let of: u64 = file.open_alloc(state, file.K_V4L, 0, flags)
+    if of >= file.MAX_OPEN {
+        v4l2dev.release_dev(state)
+        return sysuser.neg(errno.E_NFILE)
+    }
+    let fd: u64 = file.fd_alloc(state, me, 0)
+    if fd >= file.MAX_FD {
+        file.open_unref(state, of)
+        return sysuser.neg(errno.E_MFILE)
+    }
+    file.fd_set(state, me, fd, of)
+    return fd
+}
+
 fn open_devdri(state: u64, me: u64, flags: u64, render: bool) -> u64 {
     if (flags & O_DIRECTORY) != 0 {
         return sysuser.neg(errno.E_NOTDIR)
@@ -1158,6 +1182,9 @@ fn open_vfs(state: u64, me: u64, m: u64, path: u64, flags: u64, mode: u64, known
         }
         if devdri.is_node(node) {
             return open_devdri(state, me, flags, devdri.is_render(node))
+        }
+        if devvideo.is_node(node) {
+            return open_devvideo(state, me, flags)
         }
         if devfs.is_tty(node) {
             return open_devtty(state, me, flags)

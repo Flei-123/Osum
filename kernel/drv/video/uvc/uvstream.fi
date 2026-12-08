@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.video.uvc.uvcap
+import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstate
+import lib.kstate
+import sched.sched
+import sched.time
+import sync.atomic
+import uvc.uvc
+
+export { start, stop, pump, pump_wait, unplug, bind_reset, streaming, queue_buffer, release_buffers }
+
+const DCI_IN: u64 = 1
+const EP_NUM_MASK: u64 = 0xF
+const TYPE_BULK: u64 = 2
+
+fn streaming(state: u64) -> bool {
+    return uvcap.g(state, uvcap.S_STREAM) != 0
+}
+
+fn asm_at(state: u64) -> u64 {
+    return uvgrab.buf(state) + uvstate.ASM_OFF
+}
+
+// Frames nobody asked for (no buffer queued) are assembled here and dropped.
+fn scratch(state: u64) -> u64 {
+    return uvgrab.buf(state) + uvstate.FRAME_OFF
+}
+
+// Smallest alternate setting of the opened endpoint that carries the negotiated payload. The xHCI endpoint
+// context was built for the bind-time setting (the largest one this driver opens), so a lower setting is fine
+// and a higher one is not reachable.
+fn choose_alt(state: u64, payload: u64) -> u64 {
+    let rec: u64 = uvgrab.record(state)
+    let dci: u64 = uvstate.g(state, uvstate.S_DCI)
+    var best: u64 = uvc.NO_ALT
+    var best_mps: u64 = 0xFFFFFFFF
+    var i: u64 = 0
+    while i < uvc.r_nalt(rec) {
+        let mps: u64 = uvc.alt_mps(rec, i)
+        let same_ep: bool = (uvc.alt_ep(rec, i) & EP_NUM_MASK) * 2 + DCI_IN == dci
+        if uvc.alt_type(rec, i) != TYPE_BULK && same_ep && mps >= payload && mps < best_mps {
+            best = i
+            best_mps = mps
+        }
+        i = i + 1
+    }
+    if best == uvc.NO_ALT {
+        return uvc.NO_ALT
+    }
+    return uvc.alt_num(rec, best)
+}
+
+// The assembler writes the next frame into the oldest queued buffer, or into the scratch frame when none is queued.
+// Only called on a frame boundary.
+fn pick_target(state: u64) {
+    var b: u64 = 0
+    while b < uvcap.MAX_BUFS {
+        if uvcap.bg(state, b, uvcap.B_STATE) == uvcap.BS_QUEUED {
+            uvcap.bs(state, b, uvcap.B_STATE, uvcap.BS_FILLING)
+            uvcap.s(state, uvcap.S_CUR, b)
+            uvc.asm_retarget(asm_at(state), uvcap.bg(state, b, uvcap.B_ADDR), uvcap.bg(state, b, uvcap.B_CAP))
+            return
+        }
+        b = b + 1
+    }
+    uvcap.s(state, uvcap.S_CUR, uvcap.NONE)
+    uvc.asm_retarget(asm_at(state), scratch(state), uvstate.FRAME_CAP)
+}
+
+fn cur_frame(state: u64) -> u64 {
+    let cur: u64 = uvcap.g(state, uvcap.S_CUR)
+    if cur == uvcap.NONE {
+        return scratch(state)
+    }
+    return uvcap.bg(state, cur, uvcap.B_ADDR)
+}
+
+fn frame_done(state: u64, asm: u64) {
+    let len: u64 = uvc.asm_frame_len(asm)
+    let cur: u64 = uvcap.g(state, uvcap.S_CUR)
+    if !uvgrab.frame_sane(state, len, cur_frame(state)) {
+        uvcap.s(state, uvcap.S_REJECTED_FR, uvcap.g(state, uvcap.S_REJECTED_FR) + 1)
+        return
+    }
+    if cur == uvcap.NONE {
+        uvcap.s(state, uvcap.S_OVERRUN, uvcap.g(state, uvcap.S_OVERRUN) + 1)
+        pick_target(state)
+        return
+    }
+    uvcap.bs(state, cur, uvcap.B_USED, len)
+    uvcap.bs(state, cur, uvcap.B_SEQ, uvcap.g(state, uvcap.S_SEQ))
+    uvcap.bs(state, cur, uvcap.B_TS, time.mono_ns(state))
+    uvcap.bs(state, cur, uvcap.B_STATE, uvcap.BS_DONE)
+    uvcap.s(state, uvcap.S_SEQ, uvcap.g(state, uvcap.S_SEQ) + 1)
+    uvcap.s(state, uvcap.S_DELIVERED, uvcap.g(state, uvcap.S_DELIVERED) + 1)
+    pick_target(state)
+    sched.poll_kick(state)
+}
+
+fn refill(state: u64) {
+    while uvcap.g(state, uvcap.S_PKQ) - uvcap.g(state, uvcap.S_PKT) < uvstate.PKT_BUFS
+        && uvgrab.queue_slot(state, uvcap.g(state, uvcap.S_PKQ)) {
+        uvcap.s(state, uvcap.S_PKQ, uvcap.g(state, uvcap.S_PKQ) + 1)
+    }
+}
+
+// Take every finished packet in ring order, assemble, queue new ones.
+fn service(state: u64) {
+    xhci.drain(state)
+    let asm: u64 = asm_at(state)
+    while uvcap.g(state, uvcap.S_PKT) < uvcap.g(state, uvcap.S_PKQ)
+        && (kstate.get(uvgrab.pkt_cell(state, uvcap.g(state, uvcap.S_PKT)), 0) & xhci.LEN_DONE) != 0 {
+        if uvgrab.take_packet(state, asm, uvcap.g(state, uvcap.S_PKT)) {
+            frame_done(state, asm)
+        }
+        uvcap.s(state, uvcap.S_PKT, uvcap.g(state, uvcap.S_PKT) + 1)
+        // Between frames a buffer queued meanwhile can take over from the scratch frame.
+        if uvcap.g(state, uvcap.S_CUR) == uvcap.NONE && uvc.asm_pending(asm) == 0 {
+            pick_target(state)
+        }
+    }
+    refill(state)
+}
+
+fn take_lock(state: u64) {
+    while atomic.cas(uvcap.lock_addr(state), 0, 1) != 0 {
+        atomic.pause()
+    }
+}
+
+fn drop_lock(state: u64) {
+    atomic.store(uvcap.lock_addr(state), 0)
+}
+
+// Idle loop and the blocking ioctl/poll paths call this; a busy lock means somebody else is pumping.
+fn pump(state: u64) {
+    if !streaming(state) || atomic.cas(uvcap.lock_addr(state), 0, 1) != 0 {
+        return
+    }
+    if streaming(state) {
+        service(state)
+    }
+    drop_lock(state)
+}
+
+// Blocking readers cannot sleep a whole tick: isoc TDs are consumed every 125 us .. 1 ms and the ring holds only
+// PKT_BUFS of them, so a waiter keeps pumping in short steps.
+fn pump_wait(state: u64, us: u64) {
+    pump(state)
+    xhci.udelay(state, us)
+    sched.yield_now(state)
+}
+
+// PROBE/COMMIT for the chosen frame, endpoint setting, then the first TDs. The caller holds the file.
+fn start(state: u64) -> bool {
+    if !uvgrab.attached(state) {
+        return false
+    }
+    if streaming(state) {
+        return true
+    }
+    take_lock(state)
+    let ok: bool = start_locked(state)
+    drop_lock(state)
+    return ok
+}
+
+fn frame_choice(state: u64) -> u64 {
+    let want: u64 = uvcap.g(state, uvcap.S_FRAMEIX)
+    if want != uvcap.FRAME_ANY {
+        return want
+    }
+    return uvc.pick_frame(uvgrab.record(state), uvgrab.WANT_W, uvgrab.WANT_H, 0)
+}
+
+fn start_locked(state: u64) -> bool {
+    let ix: u64 = frame_choice(state)
+    if ix == uvc.NO_ALT || !uvgrab.negotiate_frame(state, ix) {
+        return false
+    }
+    let alt: u64 = choose_alt(state, uvstate.g(state, uvstate.S_PAYLOAD))
+    if alt == uvc.NO_ALT {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_BANDWIDTH)
+        return false
+    }
+    if !uvgrab.set_alt(state, alt) {
+        uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
+        return false
+    }
+    uvcap.s(state, uvcap.S_STALT, alt)
+    xhci.isoc_lencell(state, uvstate.g(state, uvstate.S_SLOT), uvstate.g(state, uvstate.S_DCI))
+    uvc.asm_init(asm_at(state), scratch(state), uvstate.FRAME_CAP)
+    uvcap.s(state, uvcap.S_PKQ, 0)
+    uvcap.s(state, uvcap.S_PKT, 0)
+    uvcap.s(state, uvcap.S_SEQ, 0)
+    uvcap.s(state, uvcap.S_DELIVERED, 0)
+    uvcap.s(state, uvcap.S_OVERRUN, 0)
+    uvcap.s(state, uvcap.S_REJECTED_FR, 0)
+    pick_target(state)
+    uvcap.s(state, uvcap.S_STREAM, 1)
+    refill(state)
+    return true
+}
+
+// Application side of the queue: hand a buffer to the driver (QBUF).
+fn queue_buffer(state: u64, b: u64) {
+    take_lock(state)
+    uvcap.bs(state, b, uvcap.B_STATE, uvcap.BS_QUEUED)
+    uvcap.bs(state, b, uvcap.B_USED, 0)
+    drop_lock(state)
+}
+
+// Every buffer goes back to the application (STREAMOFF, close).
+fn release_buffers(state: u64) {
+    var b: u64 = 0
+    while b < uvcap.MAX_BUFS {
+        uvcap.bs(state, b, uvcap.B_STATE, uvcap.BS_FREE)
+        b = b + 1
+    }
+    uvcap.s(state, uvcap.S_CUR, uvcap.NONE)
+}
+
+// Stop the ring: the endpoint must be emptied before the interface returns to alt 0, QEMU asserts on TDs
+// for a vanished endpoint (see xhci.isoc_flush).
+fn stop(state: u64) {
+    take_lock(state)
+    if streaming(state) {
+        uvcap.s(state, uvcap.S_STREAM, 0)
+        let slot: u64 = uvstate.g(state, uvstate.S_SLOT)
+        let dci: u64 = uvstate.g(state, uvstate.S_DCI)
+        if uvgrab.attached(state) {
+            xhci.isoc_flush(state, slot, dci)
+            let _r: bool = uvgrab.set_alt(state, 0)
+        }
+    }
+    release_buffers(state)
+    drop_lock(state)
+}
+
+// The slot is gone: nothing to flush, but sleeping readers must see the error.
+fn unplug(state: u64) {
+    uvcap.s(state, uvcap.S_GONE, 1)
+    uvcap.s(state, uvcap.S_STREAM, 0)
+    sched.poll_kick(state)
+}
+
+// A camera was bound. A descriptor still open from an earlier plug keeps its state until it is closed.
+fn bind_reset(state: u64) {
+    if uvcap.g(state, uvcap.S_OPEN) != 0 {
+        return
+    }
+    uvcap.s(state, uvcap.S_GONE, 0)
+    uvcap.s(state, uvcap.S_STREAM, 0)
+    uvcap.s(state, uvcap.S_NBUF, 0)
+    uvcap.s(state, uvcap.S_FRAMEIX, uvcap.FRAME_ANY)
+    uvcap.s(state, uvcap.S_CUR, uvcap.NONE)
+}
