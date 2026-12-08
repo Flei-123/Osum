@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Intel firmware file lookup and read from /lib/firmware/intel.
+
+import drv.bt.btlog
+import fs.fs
+import bt.intel
+import mm.mmframe
+import serial
+import drv.bt.btbase
+import drv.bt.btstate
+
+const FW_FRAMES: u64 = 512
+const FW_CAP: u64 = 2097152
+const FW_READ_CHUNK: u64 = 4096
+static mut t_fwdir: [u8; 21] = "/lib/firmware/intel/\0"
+static mut t_fwmiss: [u8; 29] = "bt: intel firmware missing: \0"
+
+fn fw_path(ver: u64, canonical: bool) -> bool {
+    var i: u64 = 0
+    while i < btbase.FW_DIR_LEN {
+        btbase.bt_fwpath[i as usize] = t_fwdir[i as usize]
+        i = i + 1
+    }
+    return intel.fw_file((&btbase.bt_fwpath[0]) as u64 + btbase.FW_DIR_LEN, ver, canonical) != 0
+}
+
+fn read_fw(state: u64, path: u64) -> bool {
+    if btstate.cg(btbase.C_FW) == 0 {
+        let f: u64 = mmframe.frame_run(state, FW_FRAMES)
+        if f == 0 {
+            return false
+        }
+        btstate.cs(btbase.C_FW, f)
+    }
+    let ino: u64 = fs.path(state, path)
+    let size: u64 = fs.inode_size(state, ino)
+    if ino == 0 || size == 0 || size > FW_CAP {
+        btstate.cs(btbase.C_IFW, btbase.IFW_MISSING)
+        btlog.fw_missing(state)
+        serial.puts((&t_fwmiss[0]) as u64)
+        serial.puts(path)
+        serial.nl()
+        return false
+    }
+    var done: u64 = 0
+    while done < size {
+        var take: u64 = size - done
+        if take > FW_READ_CHUNK {
+            take = FW_READ_CHUNK
+        }
+        if fs.read_at(state, ino, done, btstate.cg(btbase.C_FW) + done, take) != take {
+            return false
+        }
+        done = done + take
+    }
+    btstate.cs(btbase.C_FWLEN, size)
+    btlog.fw_read(state, size)
+    return true
+}
+
+fn free_fw(state: u64) {
+    var i: u64 = 0
+    while btstate.cg(btbase.C_FW) != 0 && i < FW_FRAMES {
+        mmframe.frame_free(state, btstate.cg(btbase.C_FW) + i * 4096)
+        i = i + 1
+    }
+    btstate.cs(btbase.C_FW, 0)
+    btstate.cs(btbase.C_FWLEN, 0)
+}
+
+fn load_image(state: u64, ver: u64) -> bool {
+    if fw_path(ver, false) && read_fw(state, (&btbase.bt_fwpath[0]) as u64) {
+        return true
+    }
+    if fw_path(ver, true) && read_fw(state, (&btbase.bt_fwpath[0]) as u64) {
+        return true
+    }
+    if btstate.cg(btbase.C_IFW) != btbase.IFW_MISSING {
+        btstate.cs(btbase.C_IFW, btbase.IFW_NAMELESS)
+    }
+    return false
+}
+
+fn fw_present(state: u64) -> bool {
+    return fs.path(state, (&btbase.bt_fwpath[0]) as u64) != 0
+}

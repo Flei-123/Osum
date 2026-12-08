@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Intel bootloader download driver on top of lib/bt/intel and intelload (loader steps, retry, status accessors).
+
+import sync.atomic
+import drv.bt.btbulkev
+import drv.bt.btlog
+import bt.intel
+import bt.intelload
+import lib.kstate
+import mm.mmframe
+import libc.octets
+import serial
+import drv.usb.xhci
+import drv.bt.btbase
+import drv.bt.btinit
+import drv.bt.btintelfw
+import drv.bt.btpump
+import drv.bt.btstate
+
+const LOAD_RETRY_MAX: u64 = 5
+const LOAD_IDLE_TICKS: u64 = 500
+const LOAD_STEP_FRAMES: u64 = 8
+const LOAD_POLL_US: u64 = 500
+const LOAD_ACK_POLLS: u64 = 4
+static mut bt_step_lock: [u64; 1] = [0 as u64; 1]
+static mut t_loaded: [u8; 26] = "bt: intel firmware loaded\0"
+static mut t_lfail: [u8; 28] = "bt: intel load failed code=\0"
+
+fn send_at(state: u64, buf: u64, n: u64) -> i64 {
+    if intel.uses_bulk(octets.ld16(buf, 0)) {
+        return xhci.bulk(state, btstate.cg(btbase.C_SLOT), btstate.cg(btbase.C_OUTDCI), buf, n)
+    }
+    return xhci.control(state, btstate.cg(btbase.C_SLOT), 0x20, 0, 0, 0, n, buf, false)
+}
+
+fn query_version(state: u64) -> bool {
+    let n: u64 = intel.build_read_version(btstate.frame() + btbase.F_CMD)
+    let seq0: u64 = btstate.cg(btbase.C_CCSEQ)
+    btstate.cs(btbase.C_VERLEN, 0)
+    if !btpump.send(state, n) {
+        btlog.no_version(state, 0x1FF)
+        return false
+    }
+    let rc: u64 = btpump.wait_cc(state, intel.OP_READ_VERSION, seq0)
+    if rc != 0 || btstate.cg(btbase.C_VERLEN) == 0 {
+        btlog.no_version(state, rc)
+        return false
+    }
+    btlog.version(state, (&btbase.bt_ver[0]) as u64)
+    return true
+}
+
+fn loader_step(state: u64) {
+    if btstate.cg(btbase.C_LOAD) == 0 {
+        return
+    }
+    if atomic.cas((&bt_step_lock[0]) as u64, 0, 1) != 0 {
+        return
+    }
+    var frames: u64 = 0
+    while frames < LOAD_STEP_FRAMES && btstate.cg(btbase.C_LOAD) != 0 && loader_advance(state) {
+        wait_load_ack(state)
+        frames = frames + 1
+    }
+    atomic.store((&bt_step_lock[0]) as u64, 0)
+}
+
+fn wait_load_ack(state: u64) {
+    let seen: u64 = intelload.acks(btstate.loader())
+    var polls: u64 = 0
+    while polls < LOAD_ACK_POLLS && intelload.acks(btstate.loader()) == seen {
+        xhci.udelay(state, LOAD_POLL_US)
+        btpump.pump_once(state)
+        polls = polls + 1
+    }
+}
+
+fn loader_advance(state: u64) -> bool {
+    let l: u64 = btstate.loader()
+    let now: u64 = kstate.get(state, kstate.TICKS)
+    if intelload.acks(l) != btstate.cg(btbase.C_LOAD_SEEN) {
+        btstate.cs(btbase.C_LOAD_SEEN, intelload.acks(l))
+        btstate.cs(btbase.C_LOAD_AT, now)
+    }
+    let s: u64 = intelload.state(l)
+    if s == intelload.L_DONE || s == intelload.L_FAILED {
+        finish_download(state, s)
+        return false
+    }
+    let n: u64 = intelload.next_command(l, btstate.cg(btbase.C_FW), btstate.cg(btbase.C_FWLEN), btstate.cg(btbase.C_LDFRAME))
+    if n != 0 {
+        let rc: i64 = send_at(state, btstate.cg(btbase.C_LDFRAME), n)
+        if rc < 0 {
+            btstate.cs(btbase.C_SENDERR, (0 - rc) as u64)
+            btlog.send_failed(state, (0 - rc) as u64, xhci.slot_dci_mask(state, btstate.cg(btbase.C_SLOT)))
+            intelload.fail(l, intelload.F_SEND)
+            finish_download(state, intelload.L_FAILED)
+            return false
+        }
+        return true
+    }
+    if now - btstate.cg(btbase.C_LOAD_AT) > LOAD_IDLE_TICKS {
+        intelload.fail(l, intelload.F_TIMEOUT)
+        finish_download(state, intelload.L_FAILED)
+    }
+    return false
+}
+
+fn start_download(state: u64) -> bool {
+    intelload.init(btstate.loader())
+    btstate.cs(btbase.C_SENDERR, 0)
+    btstate.cs(btbase.C_LOAD_SEEN, 0)
+    btstate.cs(btbase.C_LOAD_AT, kstate.get(state, kstate.TICKS))
+    btstate.cs(btbase.C_BULKEV, 0)
+    btstate.cs(btbase.C_LOAD, 1)
+    return btbulkev.outstanding(state) || btbulkev.rearm(state)
+}
+
+fn finish_download(state: u64, r: u64) {
+    btstate.cs(btbase.C_LOAD, 0)
+    btintelfw.free_fw(state)
+    if r == intelload.L_DONE {
+        btstate.cs(btbase.C_IFW, btbase.IFW_OK)
+        btlog.load_ok(state, intelload.acks(btstate.loader()))
+        serial.puts((&t_loaded[0]) as u64)
+        serial.nl()
+        let _up: bool = btinit.finish_bring_up(state)
+        return
+    }
+    btstate.cs(btbase.C_IFW, btbase.IFW_FAILED)
+    btstate.cs(btbase.C_IFWCODE, intelload.failure(btstate.loader()))
+    btlog.load_failed(state, btstate.cg(btbase.C_IFWCODE), intelload.state(btstate.loader()), intelload.acks(btstate.loader()), btstate.cg(btbase.C_SENDERR))
+    serial.puts((&t_lfail[0]) as u64)
+    serial.dec(btstate.cg(btbase.C_IFWCODE))
+    serial.nl()
+    if btstate.cg(btbase.C_LOAD_RETRIES) < LOAD_RETRY_MAX {
+        restart_download(state)
+        return
+    }
+    let _f: bool = btinit.fail_attach(state)
+}
+
+fn restart_download(state: u64) {
+    btstate.cs(btbase.C_LOAD_RETRIES, btstate.cg(btbase.C_LOAD_RETRIES) + 1)
+    btlog.load_restart(state, btstate.cg(btbase.C_LOAD_RETRIES))
+    btstate.cs(btbase.C_DEFER, 1)
+    btstate.cs(btbase.C_DEFER_AT, kstate.get(state, kstate.TICKS))
+}
+
+fn intel_load(state: u64) -> bool {
+    btstate.cs(btbase.C_IFW, btbase.IFW_NOVERSION)
+    if !query_version(state) {
+        return false
+    }
+    let ver: u64 = (&btbase.bt_ver[0]) as u64
+    let img: u64 = intel.img_type(ver)
+    if img == intel.IMG_OPERATIONAL {
+        btstate.cs(btbase.C_IFW, btbase.IFW_OK)
+        return true
+    }
+    if img != intel.IMG_BOOTLOADER {
+        return false
+    }
+    if btstate.cg(btbase.C_LDFRAME) == 0 {
+        let f: u64 = mmframe.frame_run(state, 1)
+        if f == 0 {
+            return false
+        }
+        btstate.cs(btbase.C_LDFRAME, f)
+    }
+    if !btintelfw.load_image(state, ver) {
+        btintelfw.free_fw(state)
+        return false
+    }
+    return start_download(state)
+}
+
+fn intel_fw_state() -> u64 {
+    return btstate.cg(btbase.C_IFW)
+}
+
+fn intel_fw_code() -> u64 {
+    return btstate.cg(btbase.C_IFWCODE)
+}
+
+fn intel_load_state() -> u64 {
+    return intelload.state(btstate.loader())
+}
+
+fn intel_acks() -> u64 {
+    return intelload.acks(btstate.loader())
+}
+
+fn intel_bulk_events() -> u64 {
+    return btstate.cg(btbase.C_BULKEV)
+}
+
+fn intel_send_err() -> u64 {
+    return btstate.cg(btbase.C_SENDERR)
+}
+
+fn intel_fw_name() -> u64 {
+    return (&btbase.bt_fwpath[0]) as u64 + btbase.FW_DIR_LEN
+}

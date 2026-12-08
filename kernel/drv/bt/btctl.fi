@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Parser for the /dev/btctl text commands (power, scan, connect, pair, forget).
+
+import bt.hci
+import libc.regio
+import drv.usb.usbwin
+import drv.bt.btbase
+import drv.bt.btconn
+import drv.bt.btscan
+import drv.bt.btstate
+
+static mut w_power: [u8; 6] = "power\0"
+static mut w_on: [u8; 3] = "on\0"
+static mut w_off: [u8; 4] = "off\0"
+static mut w_scan: [u8; 5] = "scan\0"
+static mut w_cancel: [u8; 7] = "cancel\0"
+static mut w_clear: [u8; 6] = "clear\0"
+static mut w_lescan: [u8; 7] = "lescan\0"
+static mut w_lestop: [u8; 7] = "lestop\0"
+static mut w_connect: [u8; 8] = "connect\0"
+static mut w_disconnect: [u8; 11] = "disconnect\0"
+static mut w_discover: [u8; 9] = "discover\0"
+static mut w_pair: [u8; 5] = "pair\0"
+static mut w_forget: [u8; 7] = "forget\0"
+
+fn word_is(p: u64, n: u64, at: u64, w: u64, wl: u64) -> bool {
+    if at + wl > n {
+        return false
+    }
+    var i: u64 = 0
+    while i < wl {
+        if regio.read8_at(p, at + i) != regio.read8_at(w, i) {
+            return false
+        }
+        i = i + 1
+    }
+    if at + wl < n {
+        let c: u64 = regio.read8_at(p, at + wl)
+        return c == 10 || c == 32 || c == 0 || c == 13
+    }
+    return true
+}
+
+fn command(state: u64, p: u64, n: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 {
+        return command_body(state, p, n)
+    }
+    let prev: u64 = usbwin.select(state, btstate.cg(btbase.C_CTL))
+    let r: u64 = command_body(state, p, n)
+    usbwin.restore(state, prev)
+    return r
+}
+
+fn command_body(state: u64, p: u64, n: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 && word_is(p, n, 0, (&w_power[0]) as u64, 5) {
+        return btbase.CMD_NONE
+    }
+    if word_is(p, n, 0, (&w_scan[0]) as u64, 4) {
+        return btscan.start_scan(state)
+    }
+    if word_is(p, n, 0, (&w_connect[0]) as u64, 7) {
+        return btconn.connect(state, p, n, 8, false)
+    }
+    if word_is(p, n, 0, (&w_pair[0]) as u64, 4) {
+        return btconn.connect(state, p, n, 5, true)
+    }
+    if word_is(p, n, 0, (&w_forget[0]) as u64, 6) {
+        return btconn.forget(state, p, n)
+    }
+    if word_is(p, n, 0, (&w_disconnect[0]) as u64, 10) {
+        return btconn.disconnect(state)
+    }
+    if word_is(p, n, 0, (&w_discover[0]) as u64, 8) {
+        return btscan.discover(state)
+    }
+    if word_is(p, n, 0, (&w_lescan[0]) as u64, 6) {
+        return btscan.start_le_scan(state)
+    }
+    if word_is(p, n, 0, (&w_lestop[0]) as u64, 6) {
+        return btscan.stop_le_scan(state)
+    }
+    if word_is(p, n, 0, (&w_cancel[0]) as u64, 6) {
+        btstate.cs(btbase.C_LEAUTO, 0)
+        let _l: u64 = btscan.stop_le_scan(state)
+        return btscan.cancel_scan(state)
+    }
+    if word_is(p, n, 0, (&w_clear[0]) as u64, 5) {
+        hci.tab_clear(btstate.table(), btbase.TAB_CAP)
+        return btbase.CMD_OK
+    }
+    if word_is(p, n, 0, (&w_power[0]) as u64, 5) {
+        if word_is(p, n, 6, (&w_on[0]) as u64, 2) {
+            btstate.cs(btbase.C_POWER, 1)
+            return btbase.CMD_OK
+        }
+        if word_is(p, n, 6, (&w_off[0]) as u64, 3) {
+            let _c: u64 = btscan.cancel_scan(state)
+            let _l: u64 = btscan.stop_le_scan(state)
+            let _d: u64 = btconn.disconnect(state)
+            btstate.cs(btbase.C_POWER, 0)
+            hci.tab_clear(btstate.table(), btbase.TAB_CAP)
+            return btbase.CMD_OK
+        }
+    }
+    return btbase.CMD_BAD
+}

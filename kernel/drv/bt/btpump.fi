@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// HCI transport pump: event drain, bulk-IN polling, command send and Command Complete/Status waits.
+
+import drv.bt.btbulkev
+import drv.usb.usbwin
+import drv.usb.xhci
+import drv.bt.btbase
+import drv.bt.btevent
+import drv.bt.btstate
+
+const F_EVT: u64 = 0x040
+const EVT_LEN: u64 = 384
+const WAIT_TRIES: u64 = 3000
+
+fn requeue(state: u64) {
+    let _q: bool = xhci.int_queue(state, btstate.cg(btbase.C_SLOT), btstate.cg(btbase.C_DCI), btstate.frame() + F_EVT, EVT_LEN)
+}
+
+fn drain_events(state: u64) {
+    var rounds: u64 = 0
+    while rounds < 8 {
+        let before: u64 = btstate.cg(btbase.C_EVENTS)
+        pump_once(state)
+        if btstate.cg(btbase.C_EVENTS) == before {
+            rounds = 8
+        } else {
+            rounds = rounds + 1
+        }
+    }
+}
+
+// Waits only drain events: the deferred retry, the loader and the LE auto-stop run from the full pump, never from inside a command wait.
+fn pump_wait(state: u64) {
+    if btstate.cg(btbase.C_ATTACHED) == 0 {
+        return
+    }
+    let prev: u64 = usbwin.select(state, btstate.cg(btbase.C_CTL))
+    drain_events(state)
+    usbwin.restore(state, prev)
+}
+
+fn pump_once(state: u64) {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_BUSY) != 0 {
+        return
+    }
+    btstate.cs(btbase.C_BUSY, 1)
+    let _d: u64 = xhci.drain(state)
+    let i: u64 = xhci.ep_find(state, btstate.cg(btbase.C_SLOT), btstate.cg(btbase.C_DCI))
+    if i < xhci.MAX_EP {
+        let seq: u64 = xhci.ep_seq(state, i)
+        if seq != btstate.cg(btbase.C_SEQ) {
+            btstate.cs(btbase.C_SEQ, seq)
+            let cc: u64 = xhci.ep_code(state, i)
+            if cc == xhci.CC_SUCCESS || cc == xhci.CC_SHORT {
+                let resid: u64 = xhci.ep_resid(state, i)
+                var n: u64 = 0
+                if resid <= EVT_LEN {
+                    n = EVT_LEN - resid
+                }
+                btevent.handle_event(btstate.frame() + F_EVT, n)
+            } else {
+                btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+            }
+            requeue(state)
+        }
+    }
+    poll_bulk_events(state)
+    btstate.cs(btbase.C_BUSY, 0)
+}
+
+fn poll_bulk_events(state: u64) {
+    if btstate.cg(btbase.C_LOAD) == 0 || !btbulkev.completed(state) {
+        return
+    }
+    let n: u64 = btbulkev.length(state)
+    if n > 0 {
+        btstate.cs(btbase.C_BULKEV, btstate.cg(btbase.C_BULKEV) + 1)
+        btevent.handle_event(btbulkev.buffer(), n)
+    } else {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+    }
+    let _q: bool = btbulkev.rearm(state)
+}
+
+fn send(state: u64, n: u64) -> bool {
+    if n == 0 {
+        return false
+    }
+    return xhci.control(state, btstate.cg(btbase.C_SLOT), 0x20, 0, 0, 0, n, btstate.frame() + btbase.F_CMD, false) >= 0
+}
+
+fn wait_cc(state: u64, op: u64, seq0: u64) -> u64 {
+    var seen: u64 = seq0
+    var tries: u64 = 0
+    while tries < WAIT_TRIES {
+        pump_wait(state)
+        if btstate.cg(btbase.C_CCSEQ) != seen {
+            seen = btstate.cg(btbase.C_CCSEQ)
+            if btstate.cg(btbase.C_CCOP) == op {
+                return btstate.cg(btbase.C_CCST)
+            }
+        }
+        xhci.udelay(state, 1000)
+        tries = tries + 1
+    }
+    return 0x100
+}
+
+fn wait_cs(state: u64, op: u64, seq0: u64) -> u64 {
+    var seen: u64 = seq0
+    var tries: u64 = 0
+    while tries < WAIT_TRIES {
+        pump_wait(state)
+        if btstate.cg(btbase.C_CSSEQ) != seen {
+            seen = btstate.cg(btbase.C_CSSEQ)
+            if btstate.cg(btbase.C_CSOP) == op {
+                return btstate.cg(btbase.C_CSST)
+            }
+        }
+        xhci.udelay(state, 1000)
+        tries = tries + 1
+    }
+    return 0x100
+}

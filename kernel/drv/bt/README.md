@@ -1,12 +1,15 @@
 # kernel/drv/bt
 
-USB Bluetooth host driver.
+USB Bluetooth host driver, split by responsibility (each file <= ~260 lines).
 
-- `btusb.fi`: attach, HCI init, scan/LE/connect commands, Intel firmware download driver (`loader_step`).
+- `btusb.fi`: USB entry points (`attach`, `unplug_*`, `on_controller`, `pump`, `service`), bring-up sequencing and deferred retry. Called from `kernel/usb/usb/usbdev.fi` and `usbbind.fi`.
+- `btbase.fi`: state slot indices (`C_*`), shared constants and buffers. `btstate.fi`: accessors over the state table.
+- `btpump.fi`: HCI transport (send, drain events, wait for Command Complete/Status). The only place that polls the bulk pipe while waiting.
+- `btinit.fi`: HCI init sequence. `btscan.fi`: inquiry and LE scan. `btconn.fi`: LE connect/disconnect/forget. `btevent.fi`: event routing.
+- `btctl.fi`: `/dev/btctl` command parser (called through `fs/procbt.fi`).
+- `btintel_drv.fi`, `btintelfw.fi`: Intel bootloader firmware download (`loader_step`, retry up to `LOAD_RETRY_MAX`) and firmware file lookup. Pure protocol parts live in `lib/bt/intel.fi` and `intelload.fi`.
 - `btbulkev.fi`: owns the single bulk-IN transfer of the controller. In the Intel bootloader the Command Complete events of the 0xFC09 download fragments arrive here (as in Linux `btusb_recv_bulk_intel`), later the same pipe carries ACL data.
-- Download failures (status, send error, idle timeout) restart the download from the version query up to `LOAD_RETRY_MAX` times through the deferred-retry path (Linux resets to the bootloader and retries, bug 216936); a re-attach of the USB device starts from scratch anyway.
 - `btacl.fi`: ACL receive/transmit on top of `btbulkev`.
 - `btlink.fi`, `btbondfile.fi`, `btlog.fi`: link state, bond storage, log lines.
-
-Entry points: `usbdev.bt_start` (attach), `usbbind.service` and `procbt` (`pump`).
-Tests: `tools/bt/run.sh` (host oracles), `tools/bt/qemu.sh` (kernel against `tools/usbredir/btmodel.py`; the model delivers fragment acknowledgements over bulk-IN only; case `intelretry` rejects the first download attempt).
+- Download failures (status, send error, idle timeout) restart the download from the version query through the deferred-retry path (Linux resets to the bootloader and retries, bug 216936); a re-attach of the USB device starts from scratch anyway.
+- Tests: `bash tools/bt/run.sh` (host oracles), `bash tools/bt/qemu.sh` (kernel against the USB Bluetooth model), `bash tools/bt/settings.sh`.
