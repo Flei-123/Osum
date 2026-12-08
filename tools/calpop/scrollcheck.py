@@ -44,6 +44,10 @@ say(max(offs) > 0, "keys/wheel move the pane (offsets %s)" % offs)
 say(any(0 < o < content - view for o in offs), "the pane rests at a pixel offset between top and end (offsets %s)" % offs)
 say(any(o >= content - view for o in offs), "the last card is reached (offset >= content - view)")
 say(any(o == 0 for o in offs[1:]), "Home returns to the top")
+home = offs.index(0, 1) if 0 in offs[1:] else -1
+after_home = offs[home + 1:] if home >= 0 else []
+say(len(after_home) >= 2 and after_home[0] > 0, "the wheel over the list moves the pane (offsets after Home %s)" % after_home)
+say(len(after_home) >= 3 and after_home[1] != after_home[0], "dragging the scroll bar moves the pane (offsets after Home %s)" % after_home)
 opens = re.findall(r"calpop: open today=\d+-\d+-\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", ser)
 if opens:
     x, y, w, h = [int(v) for v in opens[0]]
