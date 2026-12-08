@@ -86,6 +86,54 @@ Layers: tokens (`lib/fui/tokens.fi`) -> roles (`uitheme.theme`, `fuiscene.R_*`) 
 (`fuiscene.cv_*`, `painter.*`, `uidraw.rect`) -> **components (`kernel/user/uikit/*`, `fuiscene`)** -> apps.
 Apps call components only. Primitives outside component files are counted by `tools/uicheck`.
 
+## 2b. Layers (r1304, measured 08.12.2026 on main d6a02ef00)
+
+The audit's "three UI layers" are **one stack**, not three parallel toolkits. Each layer may import only the layers
+below it; `tools/layers` (gate `layers`) enforces it with the layer names in `tools/layers/layers.tsv`.
+
+| layer (`layers.tsv`) | what | who uses it (direct importers, ring 3) |
+|---|---|---|
+| `framework` = `lib/fui` | Firn library: scene tree, widgets, viewport, painter, tokens, `comp` (integer blend / region, usable in both rings), `rowscroll` | everybody below; ring 0 only the integer core (`kernel/ui/wm*` imports 9 `fui.*` modules) |
+| `uihost` = `fuiapp.fi` + `fuiapp/` (window, events, canvas host, immediate-mode widgets in `host/h*.fi`), `fuib`, `uitheme/`, `fuied/` (text editor), `uikit/` (components: plate, surface, flyout, glyph, icon, draw), `fuiglyph`, `symvar`, `lineout` | window + pixels + events of one program; the shared components | 97 programs import `fuiapp` directly, 81 use `uikit` |
+| `uiscene` = `fuiscene.fi` + `fuiscene/` (+ `uikit/uipopmenu.fi`) | retained scene API (`fuiscene.button/table/pane/dialog`, layout, focus, a11y nodes, pixel scroll) on top of the host and `fui.scene` | 132 programs (settings 36, taskmgr 8, explorer 6, ...); 60 of them also use `fuiapp` |
+| `app` = everything else in `kernel/user/` | programs | - |
+
+Counts of programs that use neither are mostly services. Only 3 programs import `fui.painter` / `paint.canvas` raw
+(terminal x2, one top-level file); the raw-primitive ratchet is `tools/uicheck`.
+
+**Rules (checked by `tools/layers`, counter-proofs in `tools/layers/run.sh` section 1b):**
+
+1. Upward imports are red: `uikit` / the host must not import `fuiscene`; `lib/fui` must not import any `kernel/user/*` UI.
+   Known exception, mapped by file: `uikit/uipopmenu.fi` imports `fuiscene` and therefore sits in `uiscene` (move: see roadmap).
+2. `forbid kernel uihost` / `forbid kernel uiscene`: ring-0 code (`kernel/ui/**`, the kernel window server) must not import
+   ring-3 UI modules. It may use `lib/fui` integer core (`core`, `comp`, `region`, `navnum`).
+3. New programs: **fuiscene for retained UIs** (settings-like windows, lists, dialogs) plus `uikit` components; **fuiapp
+   directly only for canvas programs** (lock screen, login, compositor client) that own every pixel. Never raw `fui.painter`.
+4. One implementation per concern; if two exist, the lower layer wins and the upper one calls through.
+
+**Duplicates found (concern -> files), and what was done:**
+
+| concern | duplicates | state |
+|---|---|---|
+| alpha blend of one channel / colour | `uikit/uidraw.blend,mix8` = `lib/fui/comp.blend,mix8` (same formula) | **merged**: `uidraw` copies deleted, 8 call sites use `comp.blend` (gates `paint`, `themestore` list updated) |
+| colour mix of two theme colours | `uitheme/thcolor.mix` (truncating, /100), `lib/fui/tokens.mix` (rounded, /100), `fuied/fewidget.mixc` + `fuied/fecore.ta_misch` + `fuiapp/host/hdraw.ta_misch` (eighths) | open: roundings differ, needs a visual proof (roadmap) |
+| multi-line text area | `fuiapp/host/hdraw.fi` `ta_*` (1 592 lines, immediate host) and `fuied/` (retained scene) share 7 identical helpers (`cp_len`, `druckbar`, `ta_isword`, `ta_misch`, `ta_cw`, `ug`, `us`) | open: one editor (roadmap) |
+| viewport / scroll | `fuiscene/fsctpix` + `fsedpix` (pixel scroll per table / editor slot) over `fui/rowscroll`; the host path scrolls by rows | slot accessors `vp()` look equal but own different backing arrays: no merge. Host-path pixel scroll: roadmap |
+| password eye | `glogin.eye_paint` = `lock.eye_paint` (one-line wrappers over `fuiapp.eye_in`) | harmless wrappers, left |
+| sign-in helper wrappers | `glogin` / `lock`: `p_caps`, `p_status`, `sy` | left (one-liners over `signin` / `capshint`) |
+
+## 2c. Compositor paths (r1304)
+
+| path | what | state |
+|---|---|---|
+| **kernel window server** `kernel/ui/wm.fi` (1 351 lines) + `kernel/ui/wm/` (56 files, 19 290 lines with `wm.fi`), `profile kernel` | owns the window table, z-order, input routing, damage, blend / blur / shadow, scan-out, trusted dialog, lock seal | **default**: it composes and presents every frame unless `wmd present` is attached |
+| **ring-3 compositor** `kernel/user/wmd.fi` (2 081 lines) + `wmdgpu.fi`, started with the boot word `wigapp=/bin/wmd,...` | S3 shared buffers + table page, S4 shadow observer that judges the kernel picture pixel for pixel (`tools/comp/shadow.sh`), S5 `present` (takes scan-out, kernel watchdog falls back), S6a/b shadow + chrome composed in ring 3 | **opt-in**, not started by default (`docs/COMPOSITOR.md` stages S0..S7; S7 "delete the kernel painters" not started) |
+| task bar | ring-3 program `/bin/taskbar` (started by `kernel/ui/kgui/kgsvc.fi`), window 0 of the scene host since r381; its rectangles are scene nodes but 13 of its 23 files import `fuiapp` and 2 import `fuiscene`; the painters draw with `uidraw` / `fui.painter` | the kernel wm does **not** paint the bar; the audit remark "bar bypasses fUi" means these raw painters |
+
+Target architecture: `wmd` (ring 3, fUi scene for chrome and effects) is the compositor; the kernel keeps framebuffer / flip,
+input capture, the window policy table, lock seal and trusted dialog; `wm.fi` shrinks to the policy table plus fallback.
+Order of work: see the numbered roadmap items "UI layers" (r1304 follow-ups).
+
 ## 3. Rules for every UI change
 
 1. Search first (`search`, `grep -r kernel/user/uikit kernel/user/fuiscene lib/fui`). If a component exists, use it.
