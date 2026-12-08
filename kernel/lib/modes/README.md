@@ -15,10 +15,10 @@ define the constant in the group file, alias it in kstate (`const M_X: u64 = wor
 delete the hand-written parse block and the line in `adhoc.txt`.
 
 Words that disturb the serial log or hold the machine (`serhold`, `serholdsti`, `serwiden`, `nowirelock`, `s3rtc`) and words starting with the
-lead word `usb` (`usbloss`, `usblossff`, `usbnorescan`) stay handwritten in `kernel/init/bootwords_store.fi`: the `bootwordreg` gate boots with every
+lead word `usb` (`usbloss`, `usblossff`, `usbnorescan`, `usbtrace`, `usbstall`) and numeric bitmask words (`iwlrt=`) stay handwritten in `kernel/init/bootwords_store.fi` and `kernel/init/bootwords_hw.fi`: the `bootwordreg` gate boots with every
 registry word at once and parses the serial line and the resulting bit map.
 
-Groups (named after the subsystem that reads the word): iwl, wlan, net, drvstore, usb, blk, bt, wach, vgpu, intelgpu, boot, mem, ipc, display, input (HID/I2C), vmsvga, hotkey (EC, Fn keys), crypto, proc (handles, async, eBPF, permissions), sched, vfs, acpi (AML, events), sleep (S3, sleep and hibernate images), power, mm, crash, hid (USB/HID bring-up), wm (window manager, widgets, tiling).
+Groups (named after the subsystem that reads the word): iwl, wlan, net, drvstore, usb, blk, bt, wach, vgpu, intelgpu, boot, mem, ipc, display, input (HID/I2C), vmsvga, hotkey (EC, Fn keys), crypto, proc (handles, async, eBPF, permissions), sched, vfs, acpi (AML, events), sleep (S3, sleep and hibernate images), power, mm, crash, hid (USB/HID bring-up), wm (window manager, widgets, tiling, accessibility), audio (audio drivers, mixer, self-tests).
 
 Callers: `kernel/init/bootwords.fi`, `kernel/lib/bootword.fi`.
 Gates: `bootwords` (lint, doc), `bootwordreg` (tables, `/proc/bootwords`).

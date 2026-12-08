@@ -118,7 +118,7 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--unknown":
         return 1 if report_unknown(sys.argv[2], known) else 0
     if len(sys.argv) > 1 and sys.argv[1] == "--words":
-        print(" ".join(word for word in registered if "=" not in word))
+        print(" ".join(word for word in registered if not word.endswith("=")))
         return 0
     for line in problems:
         print("FAIL", line)
