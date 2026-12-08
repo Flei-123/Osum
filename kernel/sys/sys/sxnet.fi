@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import ipc.cap
+import lib.errno
+import arch.x86_64.hv
+import net.inet
+import net.netdev
+import net.nethealth
+import net.netmon
+import net.netview
+import ipc.perm
+import sys.sysconst
+import sys.sysnet
+import sys.syssvc
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import net.upstat
+import net.wlan_link
+import sys.sys.sxbase
+
+const SYS_VM_RUN: u64 = 1501
+
+const SYS_VM_STAT: u64 = 1502
+
+const SYS_VM_KILL: u64 = 1503
+
+const SYS_OSUM_NETSET: u64 = 1301 // (ip, maske, gateway) -> 0
+
+const NG_READY: u64 = 0
+
+const NG_IP: u64 = 1
+
+const NG_MASK: u64 = 2
+
+const NG_GW: u64 = 3
+
+const NG_MAC0: u64 = 4
+
+const NG_MAC1: u64 = 5
+
+const NG_IN: u64 = 6
+
+const NG_OUT: u64 = 7
+
+const NG_STATE: u64 = 8
+
+//     22 NETZ  K3 BDF 0900 L 1 ABL 0 IP 169.254.10.1
+const NG_DHCPST: u64 = 9
+
+const NG_DHCPTRY: u64 = 12
+
+const NG_LINK: u64 = 13
+
+const NG_SPEED: u64 = 14
+
+const NG_CARDTX: u64 = 15
+
+const NG_CARDRX: u64 = 16
+
+// ROUND DELL2: THE CHIP'S OWN COUNTERS, a1 = which (see
+// `e1000.hwstat_on`). The two counters above are what the DRIVER
+// handed over; these are what the MAC says went onto and came off the
+// wire -- the only way to tell "sent but nobody answered" from "never
+// left the chip" on a machine without a serial line.
+const NG_HW: u64 = 17
+
+const NG_UPGEN: u64 = 18
+
+const NG_LEASE: u64 = 19
+
+const NG_HEALTH: u64 = 20
+
+const NG_HEALTH_HEALS: u64 = 22
+
+const NG_HEALTH_RUNG: u64 = 23
+
+const SYS_OSUM_NETHEAL: u64 = 1303
+
+const HEAL_PUBLISH: u64 = 0
+
+const HEAL_ARP_FLUSH: u64 = 1
+
+const HEAL_NIC_RESET: u64 = 2
+
+const NG_UPKIND: u64 = 24
+
+const NG_CONN: u64 = 25
+
+const NG_SOCKS: u64 = 26
+
+const SYS_OSUM_DHCPST: u64 = 1302
+
+// ====================================================== RUNDE NETVIEW
+const SYS_OSUM_NETVGET: u64 = 1310
+
+const SYS_OSUM_NETVSET: u64 = 1311
+
+const SYS_OSUM_NETVALLOW: u64 = 1312
+
+const SYS_OSUM_NETVFB: u64 = 1313
+
+const SYS_OSUM_CTRGET: u64 = 1330
+
+const SYS_OSUM_CTRSET: u64 = 1331
+
+const SYS_OSUM_CTRNEW: u64 = 1332
+
+// ======================================================= ROUND NETMON
+//
+// WHO USED HOW MUCH. One number per call, the way `PSTAT` has answered
+// about the task table since round K6 -- no buffer, no pointer into the
+// kernel, nothing a program could be handed and misread.
+//
+//   NETMON(kind, index, field) -> number
+//
+//     kind 0  the scalars of the whole machine (index ignored)
+//     kind 1  a task: the six counters, its pid, whether it is alive
+//     kind 2  a socket: the live connection list `netstat` prints
+//     kind 3  one octet of the program name of a task
+//
+// READING IS ALLOWED FOR ANYBODY, exactly as with NETVGET and for the
+// same reason: a machine that will not tell the person which of their
+// own programs is using the line is not protecting anybody.
+const SYS_OSUM_NETMON: u64 = 1320
+
+// AND THE ONE CALL OF THIS ROUND THAT CHANGES SOMETHING.
+//
+//   NETMONROLL(program, field) -> what has been used since the last roll
+//
+// It hands out the difference and moves the watermark in the same
+// breath, so that `/bin/netstat -w` can add it to today's line in
+// `/var/net/usage` and nothing is counted twice or lost. ROOT ONLY, and
+// that is not decoration: a program that could roll its own counters
+// could empty them, and the history would then say it used nothing.
+const SYS_OSUM_NETMONROLL: u64 = 1321
+
+const SYS_OSUM_EBPFATTACH: u64 = 1406
+
+const SYS_OSUM_EBPFMAP: u64 = 1407
+
+const SYS_OSUM_EBPFSTAT: u64 = 1408
+
+// ============================================ ROUND NETMON, PART TWO
+//
+//   SHARE(what, index) -> number
+//
+// Everything the sharing of `kernel/share.fi` will tell a program:
+// whether it is on, what the shared side's address and pool are, and
+// one row per connected device. Reading is allowed for anybody, for the
+// same reason as everywhere else in this round -- the person has a
+// right to know which devices are hanging off their machine.
+//
+// SWITCHING IT ON AND OFF IS ROOT ONLY (`SH_SET`). Anything else and
+// any process could hand this machine's connection to the room.
+const SYS_OSUM_SHARE: u64 = 1322
+
+fn net_call(state: u64, me: u64, number: u64, a0: u64, a1: u64,
+    a2: u64) -> u64 {
+    // ======================================================= RUNDE O-EBPF
+    if number == sxbase.SYS_OSUM_EBPFLOAD {
+        return sysnet.do_ebpf_load(state, me, a0, a1, a2)
+    }
+    if number == SYS_OSUM_EBPFATTACH {
+        return sysnet.do_ebpf_attach(state, me, a0, a1, a2)
+    }
+    if number == SYS_OSUM_EBPFMAP {
+        return sysnet.do_ebpf_map(state, me, a0, a1, a2)
+    }
+    if number == SYS_OSUM_EBPFSTAT {
+        return sysnet.do_ebpf_stat(state, me, a0)
+    }
+    if number == sxbase.SYS_OSUM_EBPFPROG {
+        return sysnet.do_ebpf_prog(state, me, a0, a1)
+    }
+    // ======================================================= ROUND NETMON
+    if number == SYS_OSUM_NETMON {
+        return sysnet.do_netmon(state, me, a0, a1, a2)
+    }
+    if number == SYS_OSUM_SHARE {
+        return sysnet.do_share(state, me, a0, a1)
+    }
+    if number == SYS_OSUM_NETMONROLL {
+        if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
+            return sysuser.neg(errno.E_PERM)
+        }
+        if a0 >= netmon.NPROG || a1 >= netmon.T_FIELDS {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        return netmon.roll(state, a0, a1)
+    }
+    // ================================================= RUNDE O-CONTAINER
+    if number == SYS_OSUM_CTRGET {
+        return syssvc.do_ctrget(state, me, a0, a1, a2)
+    }
+    if number == SYS_OSUM_CTRSET {
+        return syssvc.do_ctrset(state, me, a0, a1, a2)
+    }
+    if number == SYS_OSUM_CTRNEW {
+        return syssvc.do_ctrnew(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_OSUM_CTRENTER {
+        return syssvc.do_ctrenter(state, me, a0)
+    }
+    // ====================================================== RUNDE NETVIEW
+    if number == SYS_OSUM_NETVFB {
+        return sysnet.do_netvfb(state, me, a0)
+    }
+    if number == SYS_OSUM_NETVGET {
+        return sysnet.do_netvget(state, me, a0, a1)
+    }
+    if number == SYS_OSUM_NETVSET {
+        return sysnet.do_netvset(state, me, a0, a1)
+    }
+    if number == SYS_OSUM_NETVALLOW {
+        return sysnet.do_netvallow(state, me, a0, a1, a2)
+    }
+    if number == sxbase.SYS_OSUM_NETGET {
+        let v: u64 = netview.view_of(state, me)
+        if v == netview.V_NONE {
+            if a0 == NG_READY {
+                return 0
+            }
+            if a0 == NG_STATE {
+                return netview.NS_NOCARRIER
+            }
+            return errno.neg(errno.E_NODEV)
+        }
+        if v == netview.V_FAKED {
+            if a0 == NG_READY {
+                return 1
+            }
+            if a0 == NG_IP {
+                return netview.FAKE_IP
+            }
+            if a0 == NG_MASK {
+                return netview.FAKE_MASK
+            }
+            if a0 == NG_GW {
+                return netview.FAKE_GW
+            }
+            if a0 == NG_MAC0 {
+                return netview.FAKE_MAC0
+            }
+            if a0 == NG_MAC1 {
+                return netview.FAKE_MAC1
+            }
+            if a0 == NG_IN || a0 == NG_OUT {
+                return 0
+            }
+            if a0 == NG_STATE {
+                return netview.NS_ONLINE
+            }
+            if a0 == NG_HEALTH {
+                return nethealth.H_OK
+            }
+            if a0 == NG_LINK {
+                return 1
+            }
+            if a0 == NG_SPEED {
+                return 0
+            }
+            if a0 == NG_CARDTX || a0 == NG_CARDRX {
+                return 0
+            }
+            return errno.neg(errno.E_INVAL)
+        }
+        if a0 == NG_READY {
+            if inet.ready(state) {
+                return 1
+            }
+            return 0
+        }
+        if a0 == NG_STATE {
+            return netview.link_state(state)
+        }
+        if a0 == NG_LINK {
+            if inet.carrier(state) {
+                return 1
+            }
+            return 0
+        }
+        if a0 == NG_HW {
+            return inet.hwstat(state, a1)
+        }
+        if a0 == NG_UPGEN {
+            return netdev.uplink_gen()
+        }
+        if a0 == NG_HEALTH {
+            if netview.link_state(state) != netview.NS_ONLINE {
+                return nethealth.H_UNKNOWN
+            }
+            return nethealth.stage(state)
+        }
+        if a0 == NG_HEALTH_HEALS {
+            return nethealth.heals()
+        }
+        if a0 == NG_HEALTH_RUNG {
+            return nethealth.rung()
+        }
+        if a0 == NG_LEASE {
+            return wlan_link.lease_of(state, a1)
+        }
+        if a0 == NG_UPKIND {
+            return netdev.kind_on(state, netdev.uplink(state))
+        }
+        if a0 == NG_CONN {
+            if a1 >= netdev.MAX_CARDS {
+                return upstat.status(netdev.uplink(state))
+            }
+            return upstat.status(a1)
+        }
+        if a0 == NG_SPEED {
+            return inet.link_speed(state)
+        }
+        if a0 == NG_SOCKS {
+            return inet.sock_stat(state, a1)
+        }
+        if !inet.ready(state) {
+            return errno.neg(errno.E_NODEV)
+        }
+        if a0 == NG_IP {
+            return inet.ip(state)
+        }
+        if a0 == NG_MASK {
+            return inet.mask(state)
+        }
+        if a0 == NG_GW {
+            return inet.gw(state)
+        }
+        if a0 == NG_MAC0 {
+            return (inet.mac_at(state, 0) << 24) | (inet.mac_at(state, 1) << 16)
+                | (inet.mac_at(state, 2) << 8) | inet.mac_at(state, 3)
+        }
+        if a0 == NG_MAC1 {
+            return (inet.mac_at(state, 4) << 8) | inet.mac_at(state, 5)
+        }
+        if a0 == NG_IN {
+            return inet.frames_in(state)
+        }
+        if a0 == NG_OUT {
+            return inet.frames_out(state)
+        }
+        if a0 == NG_CARDTX {
+            return inet.card_octets(state, 0)
+        }
+        if a0 == NG_CARDRX {
+            return inet.card_octets(state, 1)
+        }
+        if a0 >= NG_DHCPST && a0 <= NG_DHCPTRY {
+            return inet.dhcp_get(a0 - NG_DHCPST)
+        }
+        return errno.neg(errno.E_INVAL)
+    }
+    if number == SYS_OSUM_NETHEAL {
+        if !perm.is_root(state, me) {
+            return errno.neg(errno.E_PERM)
+        }
+        if a0 == HEAL_PUBLISH {
+            if nethealth.publish(state, a1, a2 & 0xFFFFFFFF, a2 >> 32) == 0 {
+                return errno.neg(errno.E_INVAL)
+            }
+            upstat.record(state, netdev.uplink(state), a1)
+            let _switched: bool = netdev.uplink_refresh(state)
+            return 0
+        }
+        if a0 == HEAL_ARP_FLUSH {
+            inet.arp_flush(state)
+            return 0
+        }
+        if a0 == HEAL_NIC_RESET {
+            let reset: u64 = netdev.reset_cards(state)
+            inet.arp_flush(state)
+            let _switched: bool = netdev.uplink_refresh(state)
+            return reset
+        }
+        return errno.neg(errno.E_INVAL)
+    }
+    if number == SYS_OSUM_DHCPST {
+        if !perm.is_root(state, me) {
+            return errno.neg(errno.E_PERM)
+        }
+        if a0 > 6 {
+            return errno.neg(errno.E_INVAL)
+        }
+        inet.dhcp_set(a0, a1)
+        return 0
+    }
+    if number != SYS_OSUM_NETSET {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    if !perm.is_root(state, me) {
+        return errno.neg(errno.E_PERM)
+    }
+    if !inet.ready(state) {
+        return errno.neg(errno.E_NODEV)
+    }
+    if a0 == 0 {
+        if a1 != 0 || (a2 & 0xFFFFFFFF) != 0 {
+            return errno.neg(errno.E_INVAL)
+        }
+        if !inet.readdr(state, 0, 0, 0, 0, 0, 0) {
+            return errno.neg(errno.E_IO)
+        }
+        return 0
+    }
+    var praefix: u64 = 0
+    var bit: u64 = 32
+    var seen_zero: bool = false
+    while bit > 0 {
+        bit = bit - 1
+        if ((a1 >> bit) & 1) != 0 {
+            if seen_zero {
+                return errno.neg(errno.E_INVAL)
+            }
+            praefix = praefix + 1
+        } else {
+            seen_zero = true
+        }
+    }
+    if !inet.readdr(state, (a0 >> 24) & 255, (a0 >> 16) & 255,
+        (a0 >> 8) & 255, a0 & 255, praefix, a2 & 0xFFFFFFFF) {
+        return errno.neg(errno.E_IO)
+    }
+    return 0
+}
+
+fn vm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64) -> u64 {
+    if number == sxbase.SYS_VM_CREATE {
+        return syssvc.do_vm_create(state, me, a0, a1)
+    }
+    if number == SYS_VM_RUN {
+        let s: u64 = syssvc.vm_of(state, me, a0, cap.R_WRITE)
+        if s >= hv.MAX_VMS {
+            return syssvc.vm_error(s)
+        }
+        return hv.vm_run(state, s)
+    }
+    if number == SYS_VM_STAT {
+        return syssvc.do_vm_stat(state, me, a0, a1)
+    }
+    if number == SYS_VM_KILL {
+        let s: u64 = syssvc.vm_of(state, me, a0, cap.R_MANAGE)
+        if s >= hv.MAX_VMS {
+            return syssvc.vm_error(s)
+        }
+        hv.vm_destroy(state, s)
+        cap.close(state, me, a0)
+        return 0
+    }
+    if number == sxbase.SYS_VM_VALUE {
+        let s: u64 = syssvc.vm_of(state, me, a0, cap.R_READ)
+        if s >= hv.MAX_VMS {
+            return syssvc.vm_error(s)
+        }
+        return hv.value_of(state, a1)
+    }
+    return cap.err(cap.E_INVALID)
+}
+
+fn lc_is_at(number: u64) -> bool {
+    if number >= sysconst.LC_OPENAT && number <= sysconst.LC_READLINKAT {
+        if number == 260 || number == 261 {
+            return false // fchownat (existing), futimesat
+        }
+        return true
+    }
+    return number == sysconst.LC_RENAMEAT2
+}

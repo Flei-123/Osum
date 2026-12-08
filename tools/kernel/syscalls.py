@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
+import glob
 import os
 import re
 import subprocess
@@ -66,6 +67,8 @@ def check_2(root):
     if error:
         return error, {}, {}
     kern = read_text(kp)
+    for module in sorted(glob.glob(kp[:-len('.fi')] + '/*.fi')):
+        kern.update(read_text(module))
     libc = read_text(lp)
     aliases = read_aliases(kp)
     for name in libc:

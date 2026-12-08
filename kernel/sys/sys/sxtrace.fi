@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import drv.snd.hda.codecstat
+import lib.errno
+import lib.kstate
+import diag.mmaptrace
+import libc.regio
+import sched.sched
+import serial
+import diag.svcwatch
+import sys.sysconst
+import sys.sysfd
+import sys.sysfile
+import sys.sysmem
+import sys.sysnet
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import usb.usb
+import block.wechsel
+import sys.sys.sxbase
+
+const ABS_RSEQ: u64 = 334
+
+const ABS_CLONE3: u64 = 435
+
+fn is_tolerated_absent(number: u64) -> bool {
+    return number == ABS_RSEQ || number == ABS_CLONE3
+}
+
+const SYS_OSUM_USBSTAT: u64 = 1701
+
+const SYS_OSUM_USBPULL: u64 = 1702
+
+const WX_COUNT: u64 = 0
+
+const WX_DEV: u64 = 1
+
+const WX_MNT: u64 = 2
+
+const WX_BLOCKS: u64 = 3
+
+const WX_PATHCH: u64 = 4
+
+const WX_EJECT: u64 = 5
+
+const WX_EVENTS: u64 = 6
+
+const WX_KOMMT: u64 = 7
+
+const WX_GEHT: u64 = 8
+
+const WX_AUS: u64 = 9
+
+fn wg_call(state: u64, me: u64, number: u64, a0: u64, a1: u64,
+    a2: u64) -> u64 {
+    if number == SYS_OSUM_WGGET {
+        return sysnet.do_wgget(state, me, a0, a1, a2)
+    }
+    return sysnet.do_wgset(state, me, a0, a1, a2)
+}
+
+const SYS_OSUM_WGGET: u64 = 1950
+
+const F_RBP: u64 = 32
+
+// ------------------------------------------------------------ the entry
+
+fn trace_fail_wanted(number: u64, e: u64) -> bool {
+    if e == 11 || e == 4 {
+        return false
+    }
+    if e == 2 && (number == 4 || number == 6 || number == 21 || number == 262 || number == 89) {
+        return false
+    }
+    if number == 9 || number == 10 || number == 12 || number == 25 || number == 28 || number == 56 {
+        return false
+    }
+    if e == 22 {
+        return false
+    }
+    return true
+}
+
+fn trace_fail(frame: u64, state: u64, number: u64, r: u64) {
+    if (number == 45 || number == 47 || number == 0) && r == 0 {
+        var s_z: [u8; 14] = "sys: RECV0 nr\0"
+        serial.puts((&s_z[0]) as u64)
+        serial.dec(number)
+        var s_zp: [u8; 6] = " pid \0"
+        serial.puts((&s_zp[0]) as u64)
+        serial.dec(taskslot.tget(state, sched.current(state), taskconst.T_PID))
+        var s_z0: [u8; 5] = " a0 \0"
+        serial.puts((&s_z0[0]) as u64)
+        serial.dec(regio.read64_at(frame, sysconst.F_RDI))
+        serial.nl()
+        return
+    }
+    if r < 0xFFFFFFFFFFFFF000 {
+        return
+    }
+    let e: u64 = 4096 - (r & 0xFFF)
+    if !trace_fail_wanted(number, e) {
+        return
+    }
+    var s_f: [u8; 13] = "sys: FAIL nr\0"
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(number)
+    var s_fe: [u8; 3] = " e\0"
+    serial.puts((&s_fe[0]) as u64)
+    serial.dec(e)
+    var s_fp: [u8; 6] = " pid \0"
+    serial.puts((&s_fp[0]) as u64)
+    serial.dec(taskslot.tget(state, sched.current(state), taskconst.T_PID))
+    var s_f0: [u8; 5] = " a0 \0"
+    serial.puts((&s_f0[0]) as u64)
+    serial.dec(regio.read64_at(frame, sysconst.F_RDI))
+    var s_f1: [u8; 5] = " a1 \0"
+    serial.puts((&s_f1[0]) as u64)
+    serial.dec(regio.read64_at(frame, sxbase.F_RSI))
+    var s_f2: [u8; 5] = " a2 \0"
+    serial.puts((&s_f2[0]) as u64)
+    serial.dec(regio.read64_at(frame, sxbase.F_RDX))
+    serial.nl()
+}
+
+fn trace_before(number: u64, frame: u64, state: u64) {
+    if number != 60 && number != 231 && number != 62 && number != 234 {
+        return
+    }
+    var s_xk: [u8; 14] = "sys: EXITK nr\0"
+    serial.puts((&s_xk[0]) as u64)
+    serial.dec(number)
+    var s_xp: [u8; 6] = " pid \0"
+    serial.puts((&s_xp[0]) as u64)
+    serial.dec(taskslot.tget(state, sched.current(state), taskconst.T_PID))
+    var s_x0: [u8; 5] = " a0 \0"
+    serial.puts((&s_x0[0]) as u64)
+    serial.dec(regio.read64_at(frame, sysconst.F_RDI))
+    var s_x1: [u8; 5] = " a1 \0"
+    serial.puts((&s_x1[0]) as u64)
+    serial.dec(regio.read64_at(frame, sxbase.F_RSI))
+    serial.nl()
+}
+
+fn trace_after(number: u64, frame: u64, state: u64, r: u64) {
+    if r == sysuser.neg(errno.E_NOSYS) && !is_tolerated_absent(number) {
+        var s_ns: [u8; 15] = "sys: ENOSYS nr\0"
+        serial.puts((&s_ns[0]) as u64)
+        serial.dec(number)
+        serial.nl()
+    }
+    // memory/thread calls that FAIL (mmap, mprotect, brk, mremap, madvise, clone): the number and the errno, so that a malloc
+    // returning NULL in a foreign program can be traced to the call that refused (r701, foot font threads)
+    if number == 9 && regio.read64_at(frame, sxbase.F_RSI) >= 1048576 {
+        var s_eh: [u8; 13] = "sys: BIG nr9\0"
+        serial.puts((&s_eh[0]) as u64)
+        var s_ea2: [u8; 6] = " len \0"
+        serial.puts((&s_ea2[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_RSI))
+        var s_eb2: [u8; 5] = " fl \0"
+        serial.puts((&s_eb2[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_R10))
+        var s_er2: [u8; 4] = " r \0"
+        serial.puts((&s_er2[0]) as u64)
+        serial.dec(r)
+        serial.nl()
+    }
+    if number == 9 && regio.read64_at(frame, sxbase.F_RSI) < 1048576 && (regio.read64_at(frame, sxbase.F_R8) & 0xFFFFFFFF) != 0xFFFFFFFF && r < 0xFFFFFFFFFFFFF000 {
+        var s_fm: [u8; 14] = "sys: FMAP nr9\0"
+        serial.puts((&s_fm[0]) as u64)
+        var s_fa: [u8; 6] = " len \0"
+        serial.puts((&s_fa[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_RSI))
+        var s_fb: [u8; 5] = " fl \0"
+        serial.puts((&s_fb[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_R10))
+        var s_fo: [u8; 6] = " off \0"
+        serial.puts((&s_fo[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_R9))
+        var s_fr: [u8; 4] = " r \0"
+        serial.puts((&s_fr[0]) as u64)
+        serial.dec(r)
+        serial.nl()
+    }
+    if number == 7 && regio.read64_at(frame, sxbase.F_RSI) == 1 {
+        var s_po: [u8; 14] = "sys: POLL pid\0"
+        serial.puts((&s_po[0]) as u64)
+        var s_pp: [u8; 2] = " \0"
+        serial.puts((&s_pp[0]) as u64)
+        serial.dec(taskslot.tget(state, sched.current(state), taskconst.T_PID))
+        var s_pt: [u8; 6] = " tmo \0"
+        serial.puts((&s_pt[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_RDX))
+        var s_pr: [u8; 4] = " r \0"
+        serial.puts((&s_pr[0]) as u64)
+        serial.dec(r)
+        var s_pk: [u8; 7] = " tick \0"
+        serial.puts((&s_pk[0]) as u64)
+        serial.dec(kstate.get(state, kstate.TICKS))
+        serial.nl()
+    }
+    if r >= 0xFFFFFFFFFFFFF000 && (4096 - (r & 0xFFF)) == 22 && number != 9 && number != 10 && number != 12 && number != 25 && number != 28 && number != 56 {
+        var s_ei: [u8; 15] = "sys: EINVAL nr\0"
+        serial.puts((&s_ei[0]) as u64)
+        serial.dec(number)
+        var s_ep2: [u8; 6] = " pid \0"
+        serial.puts((&s_ep2[0]) as u64)
+        serial.dec(taskslot.tget(state, sched.current(state), taskconst.T_PID))
+        var s_e0: [u8; 5] = " a0 \0"
+        serial.puts((&s_e0[0]) as u64)
+        serial.dec(regio.read64_at(frame, sysconst.F_RDI))
+        var s_e1: [u8; 5] = " a1 \0"
+        serial.puts((&s_e1[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_RSI))
+        var s_e2: [u8; 5] = " a2 \0"
+        serial.puts((&s_e2[0]) as u64)
+        serial.dec(regio.read64_at(frame, sxbase.F_RDX))
+        serial.nl()
+    }
+    trace_fail(frame, state, number, r)
+    if r >= 0xFFFFFFFFFFFFF000 && !(number == 25 && (4096 - (r & 0xFFF)) == 12 && regio.read64_at(frame, sxbase.F_RSI) == 4096 && regio.read64_at(frame, sxbase.F_RDX) == 8192) {
+        if (number == 9 || number == 10 || number == 12 || number == 25 || number == 28 || number == 56) && !(number == 9 && sysmem.is_brk_guard_probe(regio.read64_at(frame, sysconst.F_RDI), regio.read64_at(frame, sxbase.F_RDX), regio.read64_at(frame, sxbase.F_R10))) {
+            var s_er: [u8; 12] = "sys: ERR nr\0"
+            serial.puts((&s_er[0]) as u64)
+            serial.dec(number)
+            var s_ee: [u8; 3] = " e\0"
+            serial.puts((&s_ee[0]) as u64)
+            serial.dec(4096 - (r & 0xFFF))
+            var s_ea: [u8; 6] = " len \0"
+            serial.puts((&s_ea[0]) as u64)
+            serial.dec(regio.read64_at(frame, sxbase.F_RSI))
+            var s_eb: [u8; 5] = " fl \0"
+            serial.puts((&s_eb[0]) as u64)
+            serial.dec(regio.read64_at(frame, sxbase.F_R10))
+            var s_epr: [u8; 7] = " prot \0"
+            serial.puts((&s_epr[0]) as u64)
+            serial.dec(regio.read64_at(frame, sxbase.F_RDX))
+            var s_erip: [u8; 6] = " rip \0"
+            serial.puts((&s_erip[0]) as u64)
+            serial.hex(regio.read64_at(frame, sysconst.F_RIP))
+            var s_ed: [u8; 7] = " addr \0"
+            serial.puts((&s_ed[0]) as u64)
+            serial.dec(regio.read64_at(frame, sysconst.F_RDI))
+            var s_ec: [u8; 5] = " fd \0"
+            serial.puts((&s_ec[0]) as u64)
+            serial.dec(regio.read64_at(frame, sxbase.F_R8) & 0xFFFFFFFF)
+            var s_ep: [u8; 6] = " pid \0"
+            serial.puts((&s_ep[0]) as u64)
+            serial.dec(taskslot.tget(state, sched.current(state), taskconst.T_PID))
+            if number == 25 {
+                var s_en: [u8; 5] = " nl \0"
+                serial.puts((&s_en[0]) as u64)
+                serial.dec(regio.read64_at(frame, sxbase.F_RDX))
+            }
+            serial.nl()
+        }
+    }
+}
+
+fn trace_user_word(state: u64, me: u64, addr: u64) -> u64 {
+    var w: u64 = 0
+    if addr < 0x1000 || (addr & 7) != 0 {
+        return 0
+    }
+    if !sysuser.copy_in(state, me, (&w) as u64, addr, 8) {
+        return 0
+    }
+    return w
+}
+
+fn trace_site(state: u64, me: u64, frame: u64, kind: u64, len: u64) {
+    let rbp: u64 = regio.read64_at(frame, F_RBP)
+    if rbp >= 0x00007FFFFFFFFFF0 {
+        mmaptrace.note(me, kind, len, regio.read64_at(frame, sysconst.F_RIP), 0, 0)
+        return
+    }
+    let c1: u64 = trace_user_word(state, me, rbp + 8)
+    var c2: u64 = 0
+    if c1 != 0 {
+        let up: u64 = trace_user_word(state, me, rbp)
+        if up > rbp && up < 0x00007FFFFFFFFFF0 {
+            c2 = trace_user_word(state, me, up + 8)
+        }
+    }
+    mmaptrace.note(me, kind, len, regio.read64_at(frame, sysconst.F_RIP), c1, c2)
+}
+
+fn open_path(state: u64, me: u64, path: u64, flags: u64, mode: u64) -> u64 {
+    if (flags & 64) != 0 && sysfile.ev_in_any(state) {
+        return sysfile.ev_open_create(state, me, path, flags, mode)
+    }
+    let opened: u64 = sysfd.cx_result(state, me, sysfd.do_open_mode(state, me, path, flags, mode), flags)
+    svcwatch.open_result(state, opened)
+    return opened
+}
+
+const CDC_FRAME: u64 = 0
+
+const CDC_REJECT: u64 = 1
+
+const CDC_SEEN: u64 = 2
+
+const CDC_GET: u64 = 3
+
+const CDC_RESET: u64 = 4
+
+const CDG_FRAMES: u64 = 0
+
+const CDG_REJECTS: u64 = 1
+
+const CDG_LASTERR: u64 = 2
+
+const CDG_W: u64 = 3
+
+const CDG_H: u64 = 4
+
+const CDG_PROFILE: u64 = 5
+
+const CDG_MB: u64 = 6
+
+fn codec_call(state: u64, was: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    if was == CDC_FRAME {
+        codecstat.cd_frame(state)
+        return 0
+    }
+    if was == CDC_REJECT {
+        codecstat.cd_reject(state, a1)
+        return 0
+    }
+    if was == CDC_SEEN {
+        codecstat.cd_seen(state, a1, a2, a3, 0)
+        return 0
+    }
+    if was == CDC_RESET {
+        codecstat.cd_reset(state)
+        return 0
+    }
+    if was == CDC_GET {
+        if a1 == CDG_FRAMES { return codecstat.cd_frames(state) }
+        if a1 == CDG_REJECTS { return codecstat.cd_rejects(state) }
+        if a1 == CDG_LASTERR { return codecstat.cd_lasterr(state) }
+        if a1 == CDG_W { return codecstat.cd_w(state) }
+        if a1 == CDG_H { return codecstat.cd_h(state) }
+        if a1 == CDG_PROFILE { return codecstat.cd_profile(state) }
+        if a1 == CDG_MB { return codecstat.cd_mb(state) }
+        return sysuser.neg(errno.E_INVAL)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
+fn usb_call(state: u64, number: u64, a0: u64) -> u64 {
+    if number == SYS_OSUM_USBSTAT {
+        return usb.stat(state, a0)
+    }
+    if number == SYS_OSUM_USBPULL {
+        usb.unplug_now(state)
+        return usb.unplugs(state)
+    }
+    return sysuser.neg(errno.E_NOSYS)
+}
+
+fn wechsel_call(state: u64, a0: u64, a1: u64, a2: u64) -> u64 {
+    if a0 == WX_COUNT {
+        return wechsel.count(state)
+    }
+    if a0 == WX_EVENTS {
+        return wechsel.ereignisse(state)
+    }
+    if a0 == WX_KOMMT {
+        return wechsel.angesteckt(state)
+    }
+    if a0 == WX_GEHT {
+        return wechsel.abgezogen(state)
+    }
+    if a0 == WX_AUS {
+        return wechsel.ausgeworfen(state)
+    }
+    if a1 >= wechsel.MAX_CARRIERS {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if a0 == WX_DEV {
+        return wechsel.carrier_dev(state, a1)
+    }
+    if a0 == WX_MNT {
+        return wechsel.carrier_mnt(state, a1)
+    }
+    if a0 == WX_BLOCKS {
+        return wechsel.carrier_blocks(state, a1)
+    }
+    if a0 == WX_PATHCH {
+        let p: u64 = wechsel.carrier_path(state, a1)
+        if p == 0 || a2 >= 16 {
+            return 0
+        }
+        return kstate.get8(p + a2)
+    }
+    if a0 == WX_EJECT {
+        return wechsel.eject(state, a1)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
+fn is_k13(number: u64) -> bool {
+    if number == sxbase.SYS_ACCESS || number == sxbase.SYS_UMASK || number == sxbase.SYS_REBOOT {
+        return true
+    }
+    if number >= sxbase.SYS_CHMOD && number <= sxbase.SYS_LCHOWN {
+        return true
+    }
+    if number >= sxbase.SYS_GETUID && number <= sxbase.SYS_GETEGID {
+        return true
+    }
+    if number >= sxbase.SYS_SETREUID && number <= sxbase.SYS_GETRESGID {
+        return true
+    }
+    if number == sxbase.SYS_FCHOWNAT || number == sxbase.SYS_FCHMODAT
+        || number == sxbase.SYS_FACCESSAT {
+        return true
+    }
+    if number == sxbase.SYS_SENDFILE || number == sxbase.SYS_MEMBARRIER
+        || number == sxbase.SYS_FACCESSAT2 {
+        return true
+    }
+    if number == sxbase.SYS_GETGROUPS || number == sxbase.SYS_SETGROUPS {
+        return true
+    }
+    if number == sxbase.SYS_OSUM_MUSTAT {
+        return true
+    }
+    if number == sxbase.SYS_OSUM_DISKUP {
+        return true
+    }
+    return number == sxbase.SYS_OSUM_USERINFO
+}

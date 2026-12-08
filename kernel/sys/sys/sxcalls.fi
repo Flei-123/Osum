@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import ipc.async
+import ipc.cap
+import lib.errno
+import fs.file
+import gfx.gfx
+import ipc.handle
+import lib.kstate
+import libc.regio
+import sched.sched
+import sys.sysconst
+import sys.sysevent
+import sys.sysfile
+import sys.sysproc
+import sys.syssvc
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import ipc.uio
+import sys.sys.sxbase
+
+const HND_VERSION: u64 = 2200
+
+const HND_FDH: u64 = 2201
+
+const HND_RIGHTS: u64 = 2202
+
+const HND_BEGIN: u64 = 2203
+
+const HND_OBJECT: u64 = 2204
+
+const HND_CANCEL: u64 = 2205 // (token) -> 0
+
+const HND_END: u64 = 2206
+
+const HND_STATE: u64 = 2207
+
+const HND_DUP: u64 = 2208
+
+const HND_PASS: u64 = 2209
+
+const HND_COUNT: u64 = 2210
+
+const HND_OBJINFO: u64 = 2211
+
+const HND_MAXNR: u64 = 2211
+
+const AIO_VERSION: u64 = 1980
+
+const AIO_SUBMIT: u64 = 1981
+
+const AIO_WAIT: u64 = 1982
+
+const AIO_CANCEL: u64 = 1983
+
+const AIO_STATE: u64 = 1984
+
+const AIO_INFO: u64 = 1985
+
+const SYS_FCHMOD: u64 = 91
+
+const SYS_CHOWN: u64 = 92
+
+const SYS_FCHOWN: u64 = 93
+
+const SYS_GETGID: u64 = 104
+
+const SYS_SETUID: u64 = 105
+
+const SYS_SETGID: u64 = 106
+
+const SYS_GETEUID: u64 = 107
+
+const SYS_SETREGID: u64 = 114
+
+const SYS_SETRESUID: u64 = 117
+
+const SYS_GETRESUID: u64 = 118
+
+const SYS_SETRESGID: u64 = 119
+
+const SYS_OSUM_PWRSET: u64 = 1751
+
+fn late_call(state: u64, me: u64, number: u64, frame: u64) -> u64 {
+    let a0: u64 = regio.read64_at(frame, sysconst.F_RDI)
+    let a1: u64 = regio.read64_at(frame, sxbase.F_RSI)
+    let a2: u64 = regio.read64_at(frame, sxbase.F_RDX)
+    let a3: u64 = regio.read64_at(frame, sxbase.F_R10)
+    // ROUND A11Y-2: the tree, through the same seam as the WIG calls.
+    if number >= sxbase.AX_BASE && number <= sxbase.AX_MAXNR {
+        return gfx.sys_ax(state, me, number, a0, a1, a2)
+    }
+    if number >= sxbase.WIG_BASE && number <= sxbase.WIG_MAXNR {
+        return gfx.sys_wig(state, me, number, a0, a1, a2, a3,
+            regio.read64_at(frame, sxbase.F_R8))
+    }
+    return k13_call(state, me, number, a0, a1, a2, a3, regio.read64_at(frame, sxbase.F_R8))
+}
+
+fn k13_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
+    a3: u64, a4: u64) -> u64 {
+    if number == sxbase.SYS_GETUID {
+        return sysproc.do_getid(state, me, taskconst.T_UID)
+    }
+    if number == SYS_GETEUID {
+        return sysproc.do_getid(state, me, taskconst.T_EUID)
+    }
+    if number == SYS_GETGID {
+        return sysproc.do_getid(state, me, taskconst.T_GID)
+    }
+    if number == sxbase.SYS_GETEGID {
+        return sysproc.do_getid(state, me, taskconst.T_EGID)
+    }
+    if number == SYS_SETUID {
+        return sysproc.do_setuid(state, me, a0)
+    }
+    if number == SYS_SETGID {
+        return sysproc.do_setgid(state, me, a0)
+    }
+    if number == sxbase.SYS_SETREUID {
+        return sysproc.do_setre(state, me, a0, a1, taskconst.T_UID, taskconst.T_EUID,
+            taskconst.T_SUID)
+    }
+    if number == SYS_SETREGID {
+        return sysproc.do_setre(state, me, a0, a1, taskconst.T_GID, taskconst.T_EGID,
+            taskconst.T_SGID)
+    }
+    if number == SYS_SETRESUID {
+        return sysproc.do_setres(state, me, a0, a1, a2, taskconst.T_UID, taskconst.T_EUID,
+            taskconst.T_SUID)
+    }
+    if number == SYS_SETRESGID {
+        return sysproc.do_setres(state, me, a0, a1, a2, taskconst.T_GID, taskconst.T_EGID,
+            taskconst.T_SGID)
+    }
+    if number == SYS_GETRESUID {
+        return sysproc.do_getres(state, me, a0, a1, a2, taskconst.T_UID, taskconst.T_EUID,
+            taskconst.T_SUID)
+    }
+    if number == sxbase.SYS_GETRESGID {
+        return sysproc.do_getres(state, me, a0, a1, a2, taskconst.T_GID, taskconst.T_EGID,
+            taskconst.T_SGID)
+    }
+    if number == sxbase.SYS_UMASK {
+        return sysproc.do_umask(state, me, a0)
+    }
+    if number == sxbase.SYS_CHMOD {
+        return sysfile.do_chmod(state, me, a0, a1)
+    }
+    if number == SYS_FCHMOD {
+        return sysfile.do_fchmod(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_FCHMODAT {
+        let e1: u64 = sysfile.at_enter1(state, me, a0, a1)
+        if errno.is_error(e1) {
+            return e1
+        }
+        let r1: u64 = sysfile.do_chmod(state, me, a1, a2)
+        uio.set_atbase(state, me, 0)
+        return r1
+    }
+    if number == SYS_CHOWN {
+        return sysfile.do_chown(state, me, a0, a1, a2)
+    }
+    if number == sxbase.SYS_LCHOWN {
+        return sysfile.do_lchown(state, me, a0, a1, a2)
+    }
+    if number == SYS_FCHOWN {
+        return sysfile.do_fchown(state, me, a0, a1, a2)
+    }
+    if number == sxbase.SYS_FCHOWNAT {
+        let e2: u64 = sysfile.at_enter1(state, me, a0, a1)
+        if errno.is_error(e2) {
+            return e2
+        }
+        let r2: u64 = sysfile.do_chown_at(state, me, a1, a2, a3, a4)
+        uio.set_atbase(state, me, 0)
+        return r2
+    }
+    if number == sxbase.SYS_ACCESS {
+        return sysfile.do_access(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_FACCESSAT || number == sxbase.SYS_FACCESSAT2 {
+        let e3: u64 = sysfile.at_enter1(state, me, a0, a1)
+        if errno.is_error(e3) {
+            return e3
+        }
+        let r3: u64 = sysfile.do_access(state, me, a1, a2)
+        uio.set_atbase(state, me, 0)
+        return r3
+    }
+    if number == sxbase.SYS_SENDFILE {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if number == sxbase.SYS_MEMBARRIER {
+        if a0 == 0 {
+            return 0
+        }
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if number == sxbase.SYS_REBOOT {
+        return sysproc.do_reboot(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_OSUM_USERINFO {
+        return sysproc.do_userinfo(state, me, a0)
+    }
+    if number == sxbase.SYS_OSUM_DISKUP {
+        return sysfile.do_diskup(state, me)
+    }
+    if number == sxbase.SYS_GETGROUPS {
+        return sysproc.do_getgroups(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_SETGROUPS {
+        return sysproc.do_setgroups(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_OSUM_MUSTAT {
+        return sysproc.do_mustat(state, me, a0)
+    }
+    return sysuser.neg(errno.E_NOSYS)
+}
+
+fn pwr_call(state: u64, me: u64, number: u64, a0: u64, a1: u64,
+    a2: u64) -> u64 {
+    if number == sxbase.SYS_OSUM_PWRGET {
+        return syssvc.do_pwrget(state, a0)
+    }
+    if number == SYS_OSUM_PWRSET {
+        return syssvc.do_pwrset(state, me, a0, a1)
+    }
+    return syssvc.do_pwrstr(state, me, a0, a1, a2)
+}
+
+// ==================================================================
+// die native ABI: Handles statt Umgebungsautoritaet
+// ==================================================================
+
+fn grant_console(state: u64, task: u64, rights: u64) -> u64 {
+    return cap.insert(state, task, cap.K_STREAM, rights, file.CON_OUT)
+}
+
+fn handle_call(state: u64, me: u64, number: u64, a0: u64, a1: u64,
+    a2: u64, a3: u64) -> u64 {
+    if number > HND_MAXNR {
+        return handle.err(handle.E_INVALID)
+    }
+    if number == HND_VERSION {
+        return 1
+    }
+    if number == HND_COUNT {
+        return handle.used(state, file.owner(state, me))
+    }
+    if number == HND_FDH {
+        return file.fd_handle(state, me, a0)
+    }
+    if number == HND_RIGHTS {
+        if file.fd_handle(state, me, a0) == handle.HANDLE_NONE {
+            return handle.err(handle.E_BADHANDLE)
+        }
+        return file.fd_rights(state, me, a0)
+    }
+    if number == HND_BEGIN {
+        return handle.req_begin(state, me, a0, a1 & handle.R_ALL)
+    }
+    if number == HND_OBJECT {
+        if handle.req_owner(state, a0) != me {
+            return handle.err(handle.E_BADHANDLE)
+        }
+        return handle.req_object(state, a0)
+    }
+    if number == HND_STATE {
+        if handle.req_owner(state, a0) != me {
+            return handle.err(handle.E_BADHANDLE)
+        }
+        return handle.req_state(state, a0)
+    }
+    if number == HND_CANCEL {
+        if !handle.req_cancel(state, me, a0) {
+            return handle.err(handle.E_BADHANDLE)
+        }
+        return 0
+    }
+    if number == HND_END {
+        if handle.req_owner(state, a0) != me {
+            return handle.err(handle.E_BADHANDLE)
+        }
+        let settle_idx: u64 = handle.req_end(state, a0)
+        if settle_idx == 0 {
+            return 0
+        }
+        file.open_settle(state, settle_idx - 1)
+        return 1
+    }
+    if number == HND_DUP {
+        let of: u64 = sysuser.of_of(state, me, a0)
+        if of >= file.MAX_OPEN {
+            return handle.err(handle.E_BADHANDLE)
+        }
+        let nfd: u64 = file.fd_alloc(state, me, 0)
+        if nfd >= file.MAX_FD {
+            return handle.err(handle.E_EXHAUSTED)
+        }
+        let got: u64 = file.fd_pass(state, me, me, a0, a1, nfd)
+        if got >= file.MAX_FD {
+            file.fd_free(state, me, nfd)
+            return handle.err(handle.E_RIGHTS)
+        }
+        return got
+    }
+    if number == HND_PASS {
+        let target: u64 = sched.find_pid(state, a0)
+        if target >= kstate.MAX_TASKS {
+            return handle.err(handle.E_NOTFOUND)
+        }
+        let got: u64 = file.fd_pass(state, me, target, a1, a2, a3)
+        if got >= file.MAX_FD {
+            return handle.err(handle.E_RIGHTS)
+        }
+        return got
+    }
+    if number == HND_OBJINFO {
+        if !kstate.mode_on(state, kstate.M_HANDLE) {
+            if !kstate.mode_on(state, kstate.M_ASYNC) {
+                return handle.err(handle.E_UNSUPPORTED_HND)
+            }
+        }
+        return syssvc.objinfo(state, me, a0, a1)
+    }
+    return handle.err(handle.E_INVALID)
+}
+
+fn aio_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
+    a3: u64, a4: u64) -> u64 {
+    if number == AIO_VERSION {
+        return 1
+    }
+    if number == AIO_SUBMIT {
+        return sysevent.aio_submit(state, me, a0, a1, a2, a3, a4)
+    }
+    if number == AIO_WAIT {
+        return sysevent.aio_wait(state, me, a0, a1, a2, a3)
+    }
+    if number == AIO_CANCEL {
+        return sysevent.aio_cancel(state, me, a0)
+    }
+    if number == AIO_STATE {
+        let i: u64 = async.find(state, a0)
+        if i >= async.MAX_AIO {
+            return sysuser.neg(errno.E_BADF)
+        }
+        if async.owner_of(state, i) != me {
+            kstate.add(state, kstate.A_DENIED, 1)
+            return sysuser.neg(errno.E_PERM)
+        }
+        return async.state_of(state, i)
+    }
+    if number == AIO_INFO {
+        if !kstate.mode_on(state, kstate.M_ASYNC) {
+            if !kstate.mode_on(state, kstate.M_ABENCH) {
+                return sysuser.neg(errno.E_NOSYS)
+            }
+        }
+        return sysevent.aio_info(state, me, a0, a1)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
+const AIO_IDLE_TICKS: u64 = 100
+
+fn aio_worker(state: u64, index: u64) {
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        let i: u64 = async.take_new(state)
+        if i < async.MAX_AIO {
+            sysevent.aio_run(state, i)
+        } else {
+            sched.poll_sleep(state, seen,
+                kstate.get(state, kstate.TICKS) + AIO_IDLE_TICKS)
+            async.rearm(state)
+        }
+        taskslot.tset(state, index, taskconst.T_WORK,
+            taskslot.tget(state, index, taskconst.T_WORK) + 1)
+    }
+}

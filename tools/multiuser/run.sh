@@ -94,7 +94,7 @@ else
 fi
 for n in "SYS_GETGROUPS 115" "SYS_SETGROUPS 116" "SYS_OSUM_MUSTAT 1200"; do
     set -- $n
-    a=$(grep -oE "^const $1: u64 = [0-9]+" kernel/sys/sys.fi | grep -oE '[0-9]+$')
+    a=$(grep -oE "^const $1: u64 = [0-9]+" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | grep -oE '[0-9]+$')
     b=$(grep -oE "^const $1: u64 = [0-9]+" lib/libc/kcall.fi | grep -oE '[0-9]+$')
     if [ "$a" = "$2" ] && [ "$b" = "$2" ]; then
         ok "$1 = $2 in the kernel AND in libc"
@@ -103,12 +103,12 @@ for n in "SYS_GETGROUPS 115" "SYS_SETGROUPS 116" "SYS_OSUM_MUSTAT 1200"; do
     fi
 done
 mkdir -p "$TMPD/kol/kernel/sys" "$TMPD/kol/lib/libc" "$TMPD/kol/tools/kernel"
-cp kernel/sys/sys.fi "$TMPD/kol/kernel/sys/"
+cp -r kernel/sys/sys.fi kernel/sys/sys "$TMPD/kol/kernel/sys/"
 cp lib/libc/kcall.fi "$TMPD/kol/lib/libc/"
 cp tools/kernel/syscalls.py "$TMPD/kol/tools/kernel/"
 sed -i 's/^const SYS_OSUM_MUSTAT: u64 = 1200/const SYS_OSUM_MUSTAT: u64 = 1320/' \
-    "$TMPD/kol/kernel/sys/sys.fi"
-grep -q '^const SYS_OSUM_MUSTAT: u64 = 1320' "$TMPD/kol/kernel/sys/sys.fi" \
+    "$TMPD/kol/kernel/sys/sys.fi" "$TMPD/kol/kernel/sys/sys/"*.fi
+grep -q '^const SYS_OSUM_MUSTAT: u64 = 1320' "$TMPD/kol/kernel/sys/sys.fi" "$TMPD/kol/kernel/sys/sys/"*.fi \
     || bad "the control could not place MUSTAT at 1320 at all"
 if python3 "$TMPD/kol/tools/kernel/syscalls.py" > "$TMPD/kol.txt" 2>&1; then
     bad "CONTROL: twice 1320 is NOT noticed -- the guard is worthless"

@@ -126,7 +126,7 @@ fi
 
 echo "== 1. the call number, the page of kdata, the licence and the language =="
 
-v=$(number_in kernel/sys/sys.fi "SYS_OSUM_PMON")
+v=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_OSUM_PMON")
 same "SYS_OSUM_PMON" "1830" "${v:-missing}"
 if [ "${v:-0}" -ge 1830 ] && [ "${v:-0}" -le 1839 ]; then
     ok "SYS_OSUM_PMON lies inside this round's store 1830..1839: $v"

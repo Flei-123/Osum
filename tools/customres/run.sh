@@ -74,7 +74,7 @@ gleich "Grund 2 heisst hier wie dort 'zu gross fuer den Bildspeicher'" "2" \
 gleich "Grund 3 heisst hier wie dort 'dieser Kernel kann es nicht abbilden'" "3" \
     "$(grep -aE '^const CW_LIMIT' kernel/gfx/vmode.fi | sed 's/.*= //')"
 
-eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/sys/sys.fi | wc -l | tr -d ' ')
+eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | wc -l | tr -d ' ')
 gleich "diese Runde braucht keine neue Aufrufnummer (weiter genau drei)" "3" "$eigen"
 
 sl=$(grep -aE '^const LEN: u64 = ' kernel/gfx/dispsave.fi | sed 's/.*= //')

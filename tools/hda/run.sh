@@ -421,7 +421,7 @@ echo "    one entry:        $(val "$TMPD/hup.txt" entryus) us (256 Rahmen)"
 echo "    dropouts/minute:   see section 4 (10 s with and without load)"
 
 for n in 1850 1851 1852 1853 1854; do
-    c=$(grep -rlan "u64 = $n\$" kernel --include=*.fi | grep -v '^kernel/user/' | grep -vc 'kernel/sys/sys.fi' || true)
+    c=$(grep -rlan "u64 = $n\$" kernel --include=*.fi | grep -v '^kernel/user/' | grep -vc 'kernel/sys/sys\(\.fi\|/\)' || true)
     [ "${c:-0}" = "0" ] && ok "the call number $n is assigned in the kernel only in sys.fi" \
                         || bad "the call number $n occurs $c times outside sys.fi in the kernel"
 done

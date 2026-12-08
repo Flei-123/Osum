@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import ipc.cap
+import lib.errno
+import fs.file
+import gfx.gfx
+import drv.hid.kbd
+import lib.kstate
+import sched.proc.procfault
+import sched.sched
+import sys.sysconst
+import sys.sysfd
+import sys.sysuser
+import sys.sys.sxcalls
+
+const CAP_VERSION: u64 = 2000
+
+const CAP_READ: u64 = 2001
+
+const CAP_WRITE: u64 = 2002
+
+const CAP_CLOSE: u64 = 2003 // (h) -> 0
+
+const CAP_DUP: u64 = 2004
+
+const CAP_INSPECT: u64 = 2005
+
+const CAP_TRANSFER: u64 = 2006
+
+const CAP_COUNT: u64 = 2007
+
+const CAP_MAXNR: u64 = 2007
+
+// ------------------------------------------------- RUNDE HANDLE: 2200
+const HND_BASE: u64 = 2200
+
+const WM_BASE: u64 = 2100
+
+const KB_GET: u64 = 0
+
+const KB_SET: u64 = 1
+
+const KB_COUNT: u64 = 2
+
+const KB_SWITCH: u64 = 3
+
+fn native(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
+    a3: u64, a4: u64) -> u64 {
+    if number >= HND_BASE {
+        return sxcalls.handle_call(state, me, number, a0, a1, a2, a3)
+    }
+    if number >= WM_BASE {
+        return gfx.sys_wm(state, me, number, a0, a1, a2, a3, a4)
+    }
+    if number > CAP_MAXNR {
+        return cap.err(cap.E_INVALID)
+    }
+    if number == CAP_VERSION {
+        return cap.ABI_VERSION
+    }
+    if number == CAP_COUNT {
+        return cap.used(state, me)
+    }
+    if number == CAP_CLOSE {
+        if !cap.close(state, me, a0) {
+            return cap.err(cap.E_BADHANDLE)
+        }
+        return 0
+    }
+    let i: u64 = cap.find(state, me, a0)
+    if i >= cap.MAX_CAPS {
+        return cap.err(cap.E_BADHANDLE)
+    }
+    let kind: u64 = cap.kind_at(state, me, i)
+    let rights: u64 = cap.rights_at(state, me, i)
+    let object: u64 = cap.object_at(state, me, i)
+
+    if number == CAP_INSPECT {
+        if !cap.rights_contains(rights, cap.R_INSPECT) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a1 != 0 {
+            if !procfault.user_ok(state, me, a1, 16) {
+                return cap.err(cap.E_INVALID)
+            }
+            var k: u64 = 0
+            while k < 8 {
+                if !sysuser.poke(state, me, a1 + k, (kind >> (k * 8)) & 255) {
+                    return cap.err(cap.E_INVALID)
+                }
+                if !sysuser.poke(state, me, a1 + 8 + k, (rights >> (k * 8)) & 255) {
+                    return cap.err(cap.E_INVALID)
+                }
+                k = k + 1
+            }
+        }
+        return 0
+    }
+
+    if number == CAP_DUP {
+        if !cap.rights_contains(rights, cap.R_DUPLICATE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        let h: u64 = cap.insert(state, me, kind,
+            cap.rights_restrict(rights, a1), object)
+        if h == cap.HANDLE_NONE {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return h
+    }
+
+    if number == CAP_TRANSFER {
+        if !cap.rights_contains(rights, cap.R_TRANSFER) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        let target: u64 = sched.find_pid(state, a2)
+        if target >= kstate.MAX_TASKS {
+            return cap.err(cap.E_NOTFOUND)
+        }
+        let h: u64 = cap.insert(state, target, kind,
+            cap.rights_restrict(rights, a1), object)
+        if h == cap.HANDLE_NONE {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        cap.close(state, me, a0)
+        return h
+    }
+
+    if number == CAP_READ || number == CAP_WRITE {
+        if kind != cap.K_STREAM {
+            return cap.err(cap.E_WRONGTYPE)
+        }
+        var len: u64 = a2
+        if len > sysconst.MAX_IO {
+            len = sysconst.MAX_IO
+        }
+        if !procfault.user_ok(state, me, a1, len) {
+            return cap.err(cap.E_INVALID)
+        }
+        if object >= file.MAX_OPEN {
+            return cap.err(cap.E_CLOSED)
+        }
+        if number == CAP_WRITE {
+            if !cap.rights_contains(rights, cap.R_WRITE) {
+                return cap.err(cap.E_RIGHTS)
+            }
+            let nw: u64 = sysfd.write_of(state, me, object, a1, len)
+            if errno.is_error(nw) {
+                return cap.err(cap.E_CLOSED)
+            }
+            return nw
+        }
+        if !cap.rights_contains(rights, cap.R_READ) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        let nr: u64 = sysfd.read_of(state, me, object, a1, len)
+        if errno.is_error(nr) {
+            return cap.err(cap.E_CLOSED)
+        }
+        return nr
+    }
+    return cap.err(cap.E_UNSUPPORTED)
+}
+
+// ====================================================== RUNDE DESKTOP
+fn kbd_call(state: u64, was: u64, value: u64) -> u64 {
+    if was == KB_GET {
+        return kbd.layout(state)
+    }
+    if was == KB_COUNT {
+        return kbd.LAYOUTS
+    }
+    if was == KB_SWITCH {
+        return kbd.switches(state)
+    }
+    if was == KB_SET {
+        if kbd.set_layout(state, value) {
+            return 0
+        }
+        return errno.neg(errno.E_INVAL)
+    }
+    return errno.neg(errno.E_INVAL)
+}

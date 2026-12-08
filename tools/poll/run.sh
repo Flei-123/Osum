@@ -75,7 +75,7 @@ fi
 # =====================================================================
 echo "== 1. the number: 7, once, in both tables =="
 # =====================================================================
-kn=$(number_in kernel/sys/sys.fi SYS_POLL)
+kn=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) SYS_POLL)
 ln=$(number_in lib/libc/kcall.fi SYS_POLL)
 [ "$kn" = 7 ] && ok "kernel/sys/sys.fi: SYS_POLL = 7 (Linux' Nummer)" \
               || bad "kernel/sys/sys.fi: SYS_POLL = ${kn:-missing}, Linux says 7"
@@ -101,19 +101,19 @@ while read -r name value; do
     other=$(number_in lib/libc/kcall.fi "$name")
     [ -n "$other" ] || continue
     [ "$other" = "$value" ] || { diffs=$((diffs+1)); echo "        $name: kernel $value, libc $other"; }
-done < <(grep -aoE "^const SYS_[A-Z0-9_]+: u64 = [0-9]+" kernel/sys/sys.fi \
+done < <(grep -aoE "^const SYS_[A-Z0-9_]+: u64 = [0-9]+" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     | sed -E 's/^const ([A-Z0-9_]+): u64 = ([0-9]+).*/\1 \2/' \
     | grep -vE '^SYS_(MARK|LEAVE) ')
 num "Nummern, bei denen Kernel und libc auseinanderlaufen" "$diffs" eq 0
 
 for pair in "POLLIN 1" "POLLPRI 2" "POLLOUT 4" "POLLERR 8" "POLLHUP 16" "POLLNVAL 32"; do
     set -- $pair
-    k=$(number_in kernel/sys/sys.fi "$1"); l=$(number_in lib/libc/io.fi "$1")
+    k=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "$1"); l=$(number_in lib/libc/io.fi "$1")
     if [ "$k" = "$2" ] && [ "$l" = "$2" ]; then ok "$1 = $2 in Kernel und libc"
     else bad "$1: kernel ${k:-missing}, libc ${l:-missing}, expected $2"; fi
 done
 
-if grep -aqE "^const SYS_(SELECT|EPOLL)" kernel/sys/sys.fi; then
+if grep -aqE "^const SYS_(SELECT|EPOLL)" <(bash tools/structure/srcview.sh kernel/sys/sys.fi); then
     bad "select/epoll suddenly appear in the table -- this round did not build that"
 else
     ok "no select and no epoll faked (only poll is there)"

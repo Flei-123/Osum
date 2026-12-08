@@ -12,7 +12,7 @@ echo "$out" | grep -q 'ENTBUF: .* 0 failed' && ok "tree is clean" || bad "tree i
 mutant() {
     local name=$1 file=$2 from=$3 to=$4
     rm -rf "$D/m"; mkdir -p "$D/m/kernel/fs/fs" "$D/m/kernel/lib" "$D/m/kernel/block" "$D/m/kernel/bus" "$D/m/kernel/diag" "$D/m/kernel/sys"
-    for f in kernel/fs/fs.fi kernel/fs/mnt.fi kernel/fs/ofs.fi kernel/fs/fs/*.fi kernel/lib/kstate.fi kernel/block/part.fi kernel/bus/drvstore.fi kernel/diag/hw.fi kernel/sys/sys.fi kernel/kmain.fi; do cp "$f" "$D/m/$f"; done
+    for f in kernel/fs/fs.fi kernel/fs/mnt.fi kernel/fs/ofs.fi kernel/fs/fs/*.fi kernel/lib/kstate.fi kernel/block/part.fi kernel/bus/drvstore.fi kernel/diag/hw.fi kernel/sys/sys.fi kernel/sys/sys/*.fi kernel/kmain.fi; do cp "$f" "$D/m/$f"; done
     python3 -I - "$D/m/$file" "$from" "$to" <<'PY'
 import sys
 path, old, new = sys.argv[1:4]

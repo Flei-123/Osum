@@ -92,12 +92,12 @@ done
 [ -f "$TMPD/log.elf" ] && ok "/bin/log, /bin/crash and /bin/krach built" \
                        || bad "the new programs are missing"
 
-kn=$(grep -aoE 'const SYS_OSUM_KLOG: u64 = [0-9]+' kernel/sys/sys.fi | grep -oE '[0-9]+$')
+kn=$(grep -aoE 'const SYS_OSUM_KLOG: u64 = [0-9]+' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | grep -oE '[0-9]+$')
 un=$(grep -aoE 'const SYS_KLOG: u64 = [0-9]+' kernel/user/ulib.fi | grep -oE '[0-9]+$')
 [ "$kn" = "$un" ] && [ -n "$kn" ] \
     && ok "SYS_KLOG is the same number in the kernel and in ulib ($kn)" \
     || bad "SYS_KLOG: kernel=$kn ulib=$un"
-kn=$(grep -aoE 'const SYS_OSUM_KRACH: u64 = [0-9]+' kernel/sys/sys.fi | grep -oE '[0-9]+$')
+kn=$(grep -aoE 'const SYS_OSUM_KRACH: u64 = [0-9]+' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | grep -oE '[0-9]+$')
 un=$(grep -aoE 'const SYS_KRACH: u64 = [0-9]+' kernel/user/ulib.fi | grep -oE '[0-9]+$')
 [ "$kn" = "$un" ] && [ -n "$kn" ] \
     && ok "SYS_KRACH is the same number in the kernel and in ulib ($kn)" \

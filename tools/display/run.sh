@@ -72,12 +72,12 @@ d2=$(grep -aE '^const DLUT_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
 same "and it directly follows the mode driver" \
     "$(printf '0x%X' $(( $d1 + 0x1000 )))" "$(printf '0x%X' $(( $d2 )))"
 foreign=$(grep -ran --include='*.fi' -E '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/ \
-    | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/user/dispctl.fi' \
+    | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/sys/sys/' -e '^kernel/user/dispctl.fi' \
               -e '^kernel/user/settings.fi' -e '^kernel/user/settings/' -e '^kernel/user/qs.fi' \
               -e '^kernel/user/snip.fi' -e '^kernel/user/wmd.fi' -e '^kernel/user/modeapply.fi' -e '^kernel/user/powerd.fi' -e '^kernel/user/qsmodes.fi' -e '^kernel/user/snipgrab.fi' || true)
 [ -z "$foreign" ] && ok "no call number from 1810..1819 lies outside the files of this round" \
                 || bad "call numbers from 1810..1819 also appear in: $(echo $foreign | tr '\n' ' ')"
-eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/sys/sys.fi | wc -l | tr -d ' ')
+eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | wc -l | tr -d ' ')
 same "kernel/sys/sys.fi holds exactly three numbers from the reserve" "3" "$eigen"
 
 if python3 tools/kernel/memmap.py kernel > "$TMPD/karte.txt" 2>&1; then
@@ -386,8 +386,8 @@ R="$TMPD/ring3.txt"
 has "$R" "osum\$ dispctl" "the program has started"
 t3=$(grep -ao 'dispctl: test [0-9]*' "$R" | head -1 | grep -o '[0-9]*$')
 same "the promises from ring 3" "12" "$t3"
-wig=$(grep -aE '^const WIG_BASE' kernel/sys/sys.fi | sed 's/.*= //')
-dg=$(grep -aE '^const SYS_OSUM_DISPGET' kernel/sys/sys.fi | sed 's/.*= //')
+wig=$(grep -aE '^const WIG_BASE' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | sed 's/.*= //')
+dg=$(grep -aE '^const SYS_OSUM_DISPGET' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | sed 's/.*= //')
 if [ "$dg" -gt "$((wig + 9))" ]; then
     ok "the call numbers of this round ($dg..) lie behind the widget block ($wig..$((wig+9)))"
 else

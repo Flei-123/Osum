@@ -75,7 +75,7 @@ done
 echo "== 1. the numbers, the kdata map and the number pools =="
 check() { # name soll grund
     local got
-    got=$(number_in kernel/sys/sys.fi "SYS_$1")
+    got=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 ($3)"
     else bad "SYS_$1 = ${got:-missing}, expected $2"; fi
 }
@@ -84,7 +84,7 @@ check UMOUNT2 166 "Linux' Nummer"
 check RENAME 82 "Linux' Nummer"
 check OSUM_MNTSTAT 1700 "der Block dieser Runde"
 
-mnt_nr=$(number_in kernel/sys/sys.fi "SYS_OSUM_MNTSTAT")
+mnt_nr=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_OSUM_MNTSTAT")
 if [ "${mnt_nr:-0}" -ge 1700 ] && [ "${mnt_nr:-0}" -le 1799 ]; then
     ok "the own call number lies in the pool 1700..1799: $mnt_nr"
 else
