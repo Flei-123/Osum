@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiapp.hosthead
+import fuiapp.hostkey
+import fuiapp.svcclip
+import ulib
+import xfer
+import fuied.febase
+import fuied.fecore
+import fuied.feline
+
+const TS_EOL: u64 = 14
+
+fn ta_restore(t: u64, k: u64) {
+    ta_set_text(t, feline.ug(t, k, febase.UN_P), feline.ug(t, k, febase.UN_N))
+    feline.tas(t, febase.TS_CY, feline.ug(t, k, febase.UN_CY))
+    feline.tas(t, febase.TS_CX, feline.ug(t, k, febase.UN_CX))
+    fecore.ta_sel_clear(t)
+    feline.ta_follow(t)
+}
+
+fn ta_set_text(t: u64, p: u64, n: u64) {
+    feline.tas(t, febase.TS_NL, 0)
+    feline.tas(t, TS_EOL, 0)
+    var y: u64 = 0
+    var start: u64 = 0
+    var i: u64 = 0
+    if !feline.ln_open(t, 0) {
+        return
+    }
+    while i <= n {
+        if i == n || __mmio_read8((p + i) as *mut u8) as u64 == 10 {
+            var end_at: u64 = i
+            if end_at > start && __mmio_read8((p + end_at - 1) as *mut u8) as u64 == 13 {
+                end_at = end_at - 1
+                feline.tas(t, TS_EOL, 1)
+            }
+            if end_at > start {
+                let _o: bool = feline.ln_insert(t, y, 0, p + start, end_at - start)
+            }
+            if i == n {
+                i = i + 1
+            } else {
+                y = y + 1
+                if y >= feline.ta_maxl(t) {
+                    i = n + 1
+                } else if !feline.ln_open(t, y) {
+                    i = n + 1
+                } else {
+                    start = i + 1
+                    i = i + 1
+                }
+            }
+        } else {
+            i = i + 1
+        }
+    }
+    feline.tas(t, febase.TS_CY, 0)
+    feline.tas(t, febase.TS_CX, 0)
+    feline.tas(t, febase.TS_TOP, 0)
+    feline.tas(t, febase.TS_LEFT, 0)
+    fecore.ta_sel_clear(t)
+}
+
+// ---------------------------------------------------------- insert text
+
+fn ta_insert(t: u64, p: u64, n: u64) {
+    if feline.tag(t, febase.TS_RO) != 0 {
+        return
+    }
+    let _d: bool = fecore.ta_del_sel(t)
+    var i: u64 = 0
+    var start: u64 = 0
+    while i <= n {
+        if i == n || __mmio_read8((p + i) as *mut u8) as u64 == 10 {
+            var end_at: u64 = i
+            if end_at > start && __mmio_read8((p + end_at - 1) as *mut u8) as u64 == 13 {
+                end_at = end_at - 1
+            }
+            if end_at > start {
+                let y: u64 = feline.tag(t, febase.TS_CY)
+                if feline.ln_insert(t, y, feline.tag(t, febase.TS_CX), p + start, end_at - start) {
+                    feline.tas(t, febase.TS_CX, feline.tag(t, febase.TS_CX) + (end_at - start))
+                }
+            }
+            if i < n {
+                feline.ta_split(t)
+            }
+            start = i + 1
+        }
+        i = i + 1
+    }
+    feline.tas(t, febase.TS_DIRTY, 1)
+    fecore.ta_sel_clear(t)
+    feline.ta_follow(t)
+}
+
+// ======================================================== THE KEYBOARD
+fn ta_key(t: u64, k: u64) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    let shift: bool = hostkey.key_shift()
+    let ctrl: bool = hostkey.key_ctrl()
+    let rows: u64 = feline.ta_rows(t)
+    var bewegt: bool = false
+    var changed: bool = false
+    if k != hostkey.KEY_UP && k != hostkey.KEY_DOWN && k != hostkey.KEY_PGUP && k != hostkey.KEY_PGDN {
+        feline.tas(t, febase.TS_WANT, 0xFFFFFFFFFFFFFFFF)
+    }
+
+    if k == hostkey.KEY_LEFT {
+        if ctrl {
+            fecore.ta_word_left(t)
+        } else if fecore.ta_has_sel(t) && !shift {
+            let a: u64 = fecore.ta_sel_first(t)
+            feline.tas(t, febase.TS_CY, a >> 32)
+            feline.tas(t, febase.TS_CX, a & 0xFFFFFFFF)
+        } else if feline.tag(t, febase.TS_CX) > 0 {
+            feline.tas(t, febase.TS_CX, feline.ta_back(t, feline.tag(t, febase.TS_CY), feline.tag(t, febase.TS_CX)))
+        } else if feline.tag(t, febase.TS_CY) > 0 {
+            feline.tas(t, febase.TS_CY, feline.tag(t, febase.TS_CY) - 1)
+            feline.tas(t, febase.TS_CX, feline.lg(t, feline.tag(t, febase.TS_CY), febase.LN_N))
+        }
+        bewegt = true
+    } else if k == hostkey.KEY_RIGHT {
+        if ctrl {
+            fecore.ta_word_right(t)
+        } else if fecore.ta_has_sel(t) && !shift {
+            let b: u64 = fecore.ta_sel_last(t)
+            feline.tas(t, febase.TS_CY, b >> 32)
+            feline.tas(t, febase.TS_CX, b & 0xFFFFFFFF)
+        } else if feline.tag(t, febase.TS_CX) < feline.lg(t, feline.tag(t, febase.TS_CY), febase.LN_N) {
+            feline.tas(t, febase.TS_CX, feline.ta_fwd(t, feline.tag(t, febase.TS_CY), feline.tag(t, febase.TS_CX)))
+        } else if feline.tag(t, febase.TS_CY) + 1 < feline.tag(t, febase.TS_NL) {
+            feline.tas(t, febase.TS_CY, feline.tag(t, febase.TS_CY) + 1)
+            feline.tas(t, febase.TS_CX, 0)
+        }
+        bewegt = true
+    } else if k == hostkey.KEY_UP {
+        if ctrl {
+            if feline.tag(t, febase.TS_TOP) > 0 {
+                feline.tas(t, febase.TS_TOP, feline.tag(t, febase.TS_TOP) - 1)
+            }
+            return
+        }
+        fecore.ta_updown(t, true, 1)
+        bewegt = true
+    } else if k == hostkey.KEY_DOWN {
+        if ctrl {
+            if feline.tag(t, febase.TS_TOP) + rows < feline.tag(t, febase.TS_NL) {
+                feline.tas(t, febase.TS_TOP, feline.tag(t, febase.TS_TOP) + 1)
+            }
+            return
+        }
+        fecore.ta_updown(t, false, 1)
+        bewegt = true
+    } else if k == hostkey.KEY_PGUP {
+        fecore.ta_updown(t, true, rows)
+        bewegt = true
+    } else if k == hostkey.KEY_PGDN {
+        fecore.ta_updown(t, false, rows)
+        bewegt = true
+    } else if k == hostkey.KEY_HOME {
+        if ctrl {
+            feline.tas(t, febase.TS_CY, 0)
+            feline.tas(t, febase.TS_CX, 0)
+        } else {
+            let target: u64 = feline.ta_indent(t, feline.tag(t, febase.TS_CY))
+            if feline.tag(t, febase.TS_CX) == target {
+                feline.tas(t, febase.TS_CX, 0)
+            } else {
+                feline.tas(t, febase.TS_CX, target)
+            }
+        }
+        bewegt = true
+    } else if k == hostkey.KEY_END {
+        if ctrl {
+            feline.tas(t, febase.TS_CY, feline.tag(t, febase.TS_NL) - 1)
+            feline.tas(t, febase.TS_CX, feline.lg(t, feline.tag(t, febase.TS_NL) - 1, febase.LN_N))
+        } else {
+            feline.tas(t, febase.TS_CX, feline.lg(t, feline.tag(t, febase.TS_CY), febase.LN_N))
+        }
+        bewegt = true
+    } else if k == hostkey.KEY_BS || k == 127 {
+        if feline.tag(t, febase.TS_RO) != 0 {
+            return
+        }
+        feline.ta_push_undo(t)
+        if !fecore.ta_del_sel(t) {
+            if feline.tag(t, febase.TS_CX) > 0 {
+                let at: u64 = feline.ta_back(t, feline.tag(t, febase.TS_CY), feline.tag(t, febase.TS_CX))
+                feline.ln_erase(t, feline.tag(t, febase.TS_CY), at, feline.tag(t, febase.TS_CX) - at)
+                feline.tas(t, febase.TS_CX, at)
+            } else if feline.tag(t, febase.TS_CY) > 0 {
+                feline.ta_join(t, feline.tag(t, febase.TS_CY) - 1)
+            }
+        }
+        changed = true
+    } else if k == hostkey.KEY_DEL || k == hostkey.KEY_SDEL {
+        if feline.tag(t, febase.TS_RO) != 0 {
+            return
+        }
+        feline.ta_push_undo(t)
+        if !fecore.ta_del_sel(t) {
+            let y: u64 = feline.tag(t, febase.TS_CY)
+            let x: u64 = feline.tag(t, febase.TS_CX)
+            if x < feline.lg(t, y, febase.LN_N) {
+                feline.ln_erase(t, y, x, feline.ta_fwd(t, y, x) - x)
+            } else if y + 1 < feline.tag(t, febase.TS_NL) {
+                feline.ta_join(t, y)
+            }
+        }
+        changed = true
+    } else if k == hostkey.KEY_ENTER {
+        if feline.tag(t, febase.TS_RO) != 0 {
+            return
+        }
+        feline.ta_push_undo(t)
+        let _d: bool = fecore.ta_del_sel(t)
+        feline.ta_split(t)
+        let vy: u64 = feline.tag(t, febase.TS_CY) - 1
+        let e2: u64 = feline.ta_indent(t, vy)
+        if e2 > 0 {
+            if feline.ln_insert(t, feline.tag(t, febase.TS_CY), 0, feline.lg(t, vy, febase.LN_P), e2) {
+                feline.tas(t, febase.TS_CX, e2)
+            }
+        }
+        changed = true
+    } else if k == hostkey.KEY_TAB {
+        if feline.tag(t, febase.TS_RO) != 0 {
+            return
+        }
+        feline.ta_push_undo(t)
+        var sp: [u8; 8] = [32 as u8; 8]
+        var br: u64 = feline.tag(t, febase.TS_TAB)
+        if br == 0 || br > 8 {
+            br = 4
+        }
+        ta_insert(t, (&sp[0 as usize]) as u64, br)
+        changed = true
+    } else if k == hostkey.KEY_CTRL_A {
+        feline.tas(t, febase.TS_AY, 0)
+        feline.tas(t, febase.TS_AX, 0)
+        feline.tas(t, febase.TS_CY, feline.tag(t, febase.TS_NL) - 1)
+        feline.tas(t, febase.TS_CX, feline.lg(t, feline.tag(t, febase.TS_NL) - 1, febase.LN_N))
+        return
+    } else if k == hostkey.KEY_CTRL_C || k == hostkey.KEY_CTRL_X {
+        ta_clip_put(t)
+        if k == hostkey.KEY_CTRL_X && feline.tag(t, febase.TS_RO) == 0 {
+            feline.ta_push_undo(t)
+            let _d2: bool = fecore.ta_del_sel(t)
+            changed = true
+        } else {
+            return
+        }
+    } else if k == hostkey.KEY_CTRL_V {
+        if feline.tag(t, febase.TS_RO) != 0 {
+            return
+        }
+        feline.ta_push_undo(t)
+        ta_clip_take(t)
+        changed = true
+    } else if k == hostkey.KEY_CTRL_Z {
+        let at: u64 = feline.tag(t, febase.TS_UAT)
+        if at > 0 {
+            if at == feline.tag(t, febase.TS_UN) {
+                feline.ta_push_undo(t)
+                feline.tas(t, febase.TS_UAT, at)
+            }
+            ta_restore(t, at - 1)
+            feline.tas(t, febase.TS_UAT, at - 1)
+            feline.tas(t, febase.TS_DIRTY, 1)
+        }
+        return
+    } else if k == 25 {
+        // Ctrl+Y -- redo.
+        let at2: u64 = feline.tag(t, febase.TS_UAT)
+        if at2 + 1 < feline.tag(t, febase.TS_UN) {
+            ta_restore(t, at2 + 1)
+            feline.tas(t, febase.TS_UAT, at2 + 1)
+            feline.tas(t, febase.TS_DIRTY, 1)
+        }
+        return
+    } else if fecore.druckbar(k) {
+        if feline.tag(t, febase.TS_RO) != 0 {
+            return
+        }
+        if !fecore.ta_isword(k) || !fecore.ta_has_sel(t) {
+            if !fecore.ta_isword(k) {
+                feline.ta_push_undo(t)
+            } else if feline.tag(t, febase.TS_UN) == 0 {
+                feline.ta_push_undo(t)
+            }
+        }
+        var ein: [u8; 8] = [0 as u8; 8]
+        ein[(0) as usize] = k as u8
+        ta_insert(t, (&ein[0 as usize]) as u64, 1)
+        changed = true
+    } else {
+        return
+    }
+
+    if bewegt {
+        feline.ta_clamp(t)
+        if !shift {
+            fecore.ta_sel_clear(t)
+        }
+        feline.ta_follow(t)
+    }
+    if changed {
+        feline.tas(t, febase.TS_DIRTY, 1)
+        fecore.ta_sel_clear(t)
+        feline.ta_follow(t)
+    }
+}
+
+fn ta_clip_put(t: u64) {
+    let at: u64 = fecore.ta_sel_text(t)
+    if at == 0 {
+        return
+    }
+    let _r: u64 = svcclip.clip_put(febase.ta_clipbuf, at)
+}
+
+fn ta_primary_put(t: u64) {
+    let at: u64 = fecore.ta_sel_text(t)
+    if at == 0 {
+        return
+    }
+    let _r: u64 = xfer.set(xfer.SEL_PRIMARY, xfer.MIME_TEXT, febase.ta_clipbuf, at)
+}
+
+fn ta_clip_take(t: u64) {
+    if febase.ta_clipbuf == 0 {
+        febase.ta_clipbuf = hosthead.map_surface(febase.TA_CLIP)
+        if ulib.bad(febase.ta_clipbuf) {
+            febase.ta_clipbuf = 0
+            return
+        }
+    }
+    let n: u64 = svcclip.clip_take(febase.ta_clipbuf, febase.TA_CLIP - 1)
+    if n == 0 {
+        return
+    }
+    ta_insert(t, febase.ta_clipbuf, n)
+}
+
+// ==================================================== WHAT A PROGRAM SEES
+
+fn ta_text_set(i: u64, p: u64, n: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    ta_set_text(t, p, n)
+    feline.tas(t, febase.TS_DIRTY, 0)
+    feline.tas(t, febase.TS_UN, 0)
+    feline.tas(t, febase.TS_UAT, 0)
+}
+
+fn ta_text_get(i: u64, p: u64, max: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return 0
+    }
+    return feline.ta_copy_out(t, p, max)
+}
+
+fn ta_text_len(i: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return 0
+    }
+    return feline.ta_bytes(t)
+}
+
+fn ta_lines(i: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return 0
+    }
+    return feline.tag(t, febase.TS_NL)
+}
+
+fn ta_line_of(i: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return 1
+    }
+    return feline.tag(t, febase.TS_CY) + 1
+}
+
+fn ta_column(i: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return 1
+    }
+    return feline.ta_cols(t, feline.tag(t, febase.TS_CY), feline.tag(t, febase.TS_CX)) + 1
+}
+
+fn ta_changed(i: u64) -> bool {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return false
+    }
+    return feline.tag(t, febase.TS_DIRTY) != 0
+}
+
+fn ta_clean(i: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    feline.tas(t, febase.TS_DIRTY, 0)
+}
+
+fn ta_eol(i: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return 0
+    }
+    return feline.tag(t, TS_EOL)
+}
+
+fn ta_eol_set(i: u64, v: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    feline.tas(t, TS_EOL, v)
+}
+
+fn ta_line_p(i: u64, y: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX || y >= feline.tag(t, febase.TS_NL) {
+        return 0
+    }
+    return feline.lg(t, y, febase.LN_P)
+}
+
+fn ta_line_n(i: u64, y: u64) -> u64 {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX || y >= feline.tag(t, febase.TS_NL) {
+        return 0
+    }
+    return feline.lg(t, y, febase.LN_N)
+}
+
+fn ta_insert_text(i: u64, p: u64, n: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    feline.ta_push_undo(t)
+    ta_insert(t, p, n)
+}

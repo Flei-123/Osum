@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiapp.hosthead
+import uitheme
+import ulib
+import utf8
+import fuied.febase
+import fuied.feline
+
+// ------------------------------------------------------------ the selection
+
+fn ta_has_sel(t: u64) -> bool {
+    return feline.tag(t, febase.TS_AY) != feline.tag(t, febase.TS_CY) || feline.tag(t, febase.TS_AX) != feline.tag(t, febase.TS_CX)
+}
+
+fn ta_sel_clear(t: u64) {
+    feline.tas(t, febase.TS_AY, feline.tag(t, febase.TS_CY))
+    feline.tas(t, febase.TS_AX, feline.tag(t, febase.TS_CX))
+}
+
+fn ta_sel_first(t: u64) -> u64 {
+    let ay: u64 = feline.tag(t, febase.TS_AY)
+    let cy: u64 = feline.tag(t, febase.TS_CY)
+    if ay < cy {
+        return (ay << 32) | feline.tag(t, febase.TS_AX)
+    }
+    if cy < ay {
+        return (cy << 32) | feline.tag(t, febase.TS_CX)
+    }
+    if feline.tag(t, febase.TS_AX) <= feline.tag(t, febase.TS_CX) {
+        return (ay << 32) | feline.tag(t, febase.TS_AX)
+    }
+    return (cy << 32) | feline.tag(t, febase.TS_CX)
+}
+
+fn ta_sel_last(t: u64) -> u64 {
+    let ay: u64 = feline.tag(t, febase.TS_AY)
+    let cy: u64 = feline.tag(t, febase.TS_CY)
+    if ay < cy {
+        return (cy << 32) | feline.tag(t, febase.TS_CX)
+    }
+    if cy < ay {
+        return (ay << 32) | feline.tag(t, febase.TS_AX)
+    }
+    if feline.tag(t, febase.TS_AX) <= feline.tag(t, febase.TS_CX) {
+        return (cy << 32) | feline.tag(t, febase.TS_CX)
+    }
+    return (ay << 32) | feline.tag(t, febase.TS_AX)
+}
+
+fn ta_del_sel(t: u64) -> bool {
+    if !ta_has_sel(t) {
+        return false
+    }
+    let a: u64 = ta_sel_first(t)
+    let b: u64 = ta_sel_last(t)
+    let ay: u64 = a >> 32
+    let ax: u64 = a & 0xFFFFFFFF
+    let by: u64 = b >> 32
+    let bx: u64 = b & 0xFFFFFFFF
+    if ay == by {
+        feline.ln_erase(t, ay, ax, bx - ax)
+    } else {
+        feline.ln_erase(t, ay, ax, feline.lg(t, ay, febase.LN_N) - ax)
+        let rest: u64 = feline.lg(t, by, febase.LN_N)
+        if rest > bx {
+            let _o: bool = feline.ln_insert(t, ay, ax, feline.lg(t, by, febase.LN_P) + bx, rest - bx)
+        }
+        var k: u64 = ay + 1
+        while k <= by {
+            feline.ln_drop(t, ay + 1)
+            k = k + 1
+        }
+    }
+    feline.tas(t, febase.TS_CY, ay)
+    feline.tas(t, febase.TS_CX, ax)
+    ta_sel_clear(t)
+    return true
+}
+
+// ------------------------------------------------------------- set text
+
+fn ta_clear(t: u64) {
+    feline.tas(t, febase.TS_NL, 1)
+    feline.ls_(t, 0, febase.LN_N, 0)
+    feline.tas(t, febase.TS_CY, 0)
+    feline.tas(t, febase.TS_CX, 0)
+    feline.tas(t, febase.TS_TOP, 0)
+    feline.tas(t, febase.TS_LEFT, 0)
+    ta_sel_clear(t)
+}
+
+fn ta_isword(c: u64) -> bool {
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    if c == 95 || c >= 128 {
+        return true
+    }
+    return false
+}
+
+fn ta_word_left(t: u64) {
+    var y: u64 = feline.tag(t, febase.TS_CY)
+    var x: u64 = feline.tag(t, febase.TS_CX)
+    if x == 0 {
+        if y == 0 {
+            return
+        }
+        feline.tas(t, febase.TS_CY, y - 1)
+        feline.tas(t, febase.TS_CX, feline.lg(t, y - 1, febase.LN_N))
+        return
+    }
+    let p: u64 = feline.lg(t, y, febase.LN_P)
+    while x > 0 && !ta_isword(__mmio_read8((p + feline.ta_back(t, y, x)) as *mut u8) as u64) {
+        x = feline.ta_back(t, y, x)
+    }
+    while x > 0 && ta_isword(__mmio_read8((p + feline.ta_back(t, y, x)) as *mut u8) as u64) {
+        x = feline.ta_back(t, y, x)
+    }
+    feline.tas(t, febase.TS_CX, x)
+}
+
+fn ta_word_right(t: u64) {
+    let y: u64 = feline.tag(t, febase.TS_CY)
+    let n: u64 = feline.lg(t, y, febase.LN_N)
+    var x: u64 = feline.tag(t, febase.TS_CX)
+    if x >= n {
+        if y + 1 < feline.tag(t, febase.TS_NL) {
+            feline.tas(t, febase.TS_CY, y + 1)
+            feline.tas(t, febase.TS_CX, 0)
+        }
+        return
+    }
+    let p: u64 = feline.lg(t, y, febase.LN_P)
+    while x < n && ta_isword(__mmio_read8((p + x) as *mut u8) as u64) {
+        x = feline.ta_fwd(t, y, x)
+    }
+    while x < n && !ta_isword(__mmio_read8((p + x) as *mut u8) as u64) {
+        x = feline.ta_fwd(t, y, x)
+    }
+    feline.tas(t, febase.TS_CX, x)
+}
+
+fn ta_updown(t: u64, high: bool, n: u64) {
+    var want: u64 = feline.tag(t, febase.TS_WANT)
+    let y0: u64 = feline.tag(t, febase.TS_CY)
+    if want == 0xFFFFFFFFFFFFFFFF {
+        want = feline.ta_cols(t, y0, feline.tag(t, febase.TS_CX))
+    }
+    var y: u64 = y0
+    if high {
+        if y < n {
+            y = 0
+        } else {
+            y = y - n
+        }
+    } else {
+        y = y + n
+        if y >= feline.tag(t, febase.TS_NL) {
+            y = feline.tag(t, febase.TS_NL) - 1
+        }
+    }
+    feline.tas(t, febase.TS_CY, y)
+    feline.tas(t, febase.TS_CX, feline.ta_at_col(t, y, want))
+    feline.tas(t, febase.TS_WANT, want)
+}
+
+// ---------------------------------------------------- the clipboard
+
+fn ta_sel_text(t: u64) -> u64 {
+    if !ta_has_sel(t) {
+        return 0
+    }
+    let a: u64 = ta_sel_first(t)
+    let b: u64 = ta_sel_last(t)
+    let ay: u64 = a >> 32
+    let ax: u64 = a & 0xFFFFFFFF
+    let by: u64 = b >> 32
+    let bx: u64 = b & 0xFFFFFFFF
+    if febase.ta_clipbuf == 0 {
+        febase.ta_clipbuf = hosthead.map_surface(febase.TA_CLIP)
+        if ulib.bad(febase.ta_clipbuf) {
+            febase.ta_clipbuf = 0
+            return 0
+        }
+    }
+    var at: u64 = 0
+    var y: u64 = ay
+    while y <= by && at < febase.TA_CLIP {
+        var von: u64 = 0
+        var bis: u64 = feline.lg(t, y, febase.LN_N)
+        if y == ay {
+            von = ax
+        }
+        if y == by {
+            bis = bx
+        }
+        let p: u64 = feline.lg(t, y, febase.LN_P)
+        var q: u64 = von
+        while q < bis && at < febase.TA_CLIP {
+            __mmio_write8((febase.ta_clipbuf + at) as *mut u8, __mmio_read8((p + q) as *mut u8))
+            at = at + 1
+            q = q + 1
+        }
+        if y < by && at < febase.TA_CLIP {
+            __mmio_write8((febase.ta_clipbuf + at) as *mut u8, 10 as u8)
+            at = at + 1
+        }
+        y = y + 1
+    }
+    return at
+}
+
+const LANG_FIRN: u64 = 1
+
+const LANG_SH: u64 = 2
+
+const LANG_COUNT: u64 = 3
+
+static mut kw_firn: [u8; 177] = "fn let var const if else while return struct import export profile true false bool u8 u64 i64 usize as pub static mut match for in break continue type enum impl self and or not\0"
+
+static mut kw_sh: [u8; 135] = "if then else elif fi for while do done case esac function return local export echo cd set unset read exit break continue in shift test\0"
+
+const HL_TEXT: u64 = 0
+
+fn hl_color(art: u64) -> u64 {
+    if art == febase.HL_KEY {
+        return uitheme.theme(uitheme.T_ACCENT)
+    }
+    if art == febase.HL_STR {
+        return ta_misch(uitheme.theme(uitheme.T_FG), 0x00C07030, 6)
+    }
+    if art == febase.HL_COM {
+        return uitheme.theme(uitheme.T_DIM)
+    }
+    if art == febase.HL_NUM {
+        return ta_misch(uitheme.theme(uitheme.T_FG), 0x00206090, 6)
+    }
+    return uitheme.theme(uitheme.T_FG)
+}
+
+fn ta_mix(a: u64, b: u64) -> u64 {
+    return ta_misch(a, b, 3)
+}
+
+fn ta_misch(a: u64, b: u64, part: u64) -> u64 {
+    let rest: u64 = 8 - part
+    let r: u64 = (((a >> 16) & 0xFF) * rest + ((b >> 16) & 0xFF) * part) / 8
+    let gg: u64 = (((a >> 8) & 0xFF) * rest + ((b >> 8) & 0xFF) * part) / 8
+    let bb: u64 = ((a & 0xFF) * rest + (b & 0xFF) * part) / 8
+    return (r << 16) | (gg << 8) | bb
+}
+
+fn kw_list(lang: u64) -> u64 {
+    if lang == LANG_FIRN {
+        return (&kw_firn[0 as usize]) as u64
+    }
+    if lang == LANG_SH {
+        return (&kw_sh[0 as usize]) as u64
+    }
+    return 0
+}
+
+fn kw_hat(items: u64, p: u64, n: u64) -> bool {
+    if items == 0 || n == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while __mmio_read8((items + i) as *mut u8) as u64 != 0 {
+        var j: u64 = 0
+        while j < n && __mmio_read8((items + i + j) as *mut u8) as u64 == __mmio_read8((p + j) as *mut u8) as u64 {
+            j = j + 1
+        }
+        if j == n {
+            let nach: u64 = __mmio_read8((items + i + n) as *mut u8) as u64
+            if nach == 32 || nach == 0 {
+                return true
+            }
+        }
+        while __mmio_read8((items + i) as *mut u8) as u64 != 0
+            && __mmio_read8((items + i) as *mut u8) as u64 != 32 {
+            i = i + 1
+        }
+        while __mmio_read8((items + i) as *mut u8) as u64 == 32 {
+            i = i + 1
+        }
+    }
+    return false
+}
+
+fn hl_run(t: u64, y: u64, x: u64) -> u64 {
+    let lang: u64 = feline.tag(t, febase.TS_LANG)
+    let p: u64 = feline.lg(t, y, febase.LN_P)
+    let n: u64 = feline.lg(t, y, febase.LN_N)
+    if lang == febase.LANG_NONE || lang >= LANG_COUNT || x >= n {
+        return ((n - x) << 8) | HL_TEXT
+    }
+    let c: u64 = __mmio_read8((p + x) as *mut u8) as u64
+    if lang == LANG_FIRN && c == 47 && x + 1 < n
+        && __mmio_read8((p + x + 1) as *mut u8) as u64 == 47 {
+        return ((n - x) << 8) | febase.HL_COM
+    }
+    if lang == LANG_SH && c == 35 {
+        return ((n - x) << 8) | febase.HL_COM
+    }
+    if c == 34 || c == 39 {
+        var q: u64 = x + 1
+        while q < n {
+            let d: u64 = __mmio_read8((p + q) as *mut u8) as u64
+            if d == 92 {
+                q = q + 1
+            } else if d == c {
+                return ((q + 1 - x) << 8) | febase.HL_STR
+            }
+            q = q + 1
+        }
+        return ((n - x) << 8) | febase.HL_STR
+    }
+    // A number.
+    if c >= 48 && c <= 57 {
+        var q2: u64 = x
+        while q2 < n {
+            let d2: u64 = __mmio_read8((p + q2) as *mut u8) as u64
+            if (d2 >= 48 && d2 <= 57) || (d2 | 32) == 120
+                || ((d2 | 32) >= 97 && (d2 | 32) <= 102) {
+                q2 = q2 + 1
+            } else {
+                q2 = n + 1
+            }
+        }
+        if q2 > n {
+            q2 = q2 - n - 1 + 0
+            var q3: u64 = x
+            while q3 < n {
+                let d3: u64 = __mmio_read8((p + q3) as *mut u8) as u64
+                if (d3 >= 48 && d3 <= 57) || (d3 | 32) == 120
+                    || ((d3 | 32) >= 97 && (d3 | 32) <= 102) {
+                    q3 = q3 + 1
+                } else {
+                    return ((q3 - x) << 8) | febase.HL_NUM
+                }
+            }
+            return ((q3 - x) << 8) | febase.HL_NUM
+        }
+        return ((q2 - x) << 8) | febase.HL_NUM
+    }
+    if ta_isword(c) {
+        var q4: u64 = x
+        while q4 < n && ta_isword(__mmio_read8((p + q4) as *mut u8) as u64) {
+            q4 = q4 + 1
+        }
+        if kw_hat(kw_list(lang), p + x, q4 - x) {
+            return ((q4 - x) << 8) | febase.HL_KEY
+        }
+        return ((q4 - x) << 8) | HL_TEXT
+    }
+    return (1 << 8) | HL_TEXT
+}
+
+// ============================================================ THE PAINTER
+
+fn cp_len(p: u64, n: u64, at: u64) -> u64 {
+    let l: u64 = utf8.seq_len(p, n, at)
+    if l == 0 {
+        return 1
+    }
+    return l
+}
+
+fn druckbar(c: u64) -> bool {
+    return c >= 32 && c != 127 && c < 256
+}
+
+fn ta_longest(t: u64) -> u64 {
+    let top: u64 = feline.tag(t, febase.TS_TOP)
+    let rows: u64 = feline.ta_rows(t)
+    let nl: u64 = feline.tag(t, febase.TS_NL)
+    var m: u64 = 0
+    var r: u64 = 0
+    while r < rows && top + r < nl {
+        let c: u64 = feline.ta_cols(t, top + r, feline.lg(t, top + r, febase.LN_N))
+        if c > m {
+            m = c
+        }
+        r = r + 1
+    }
+    return m
+}
+
+fn ta_num(v: u64, p: u64) -> u64 {
+    var n: u64 = 0
+    var q: u64 = v
+    var places: [u8; 12] = [0 as u8; 12]
+    if q == 0 {
+        __mmio_write8(p as *mut u8, 48 as u8)
+        return 1
+    }
+    while q > 0 && n < 12 {
+        places[(n) as usize] = (48 + q % 10) as u8
+        q = q / 10
+        n = n + 1
+    }
+    var k: u64 = 0
+    while k < n {
+        __mmio_write8((p + k) as *mut u8, places[(n - 1 - k) as usize])
+        k = k + 1
+    }
+    return n
+}
+
+fn ta_clear_all(i: u64) {
+    let t: u64 = ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    ta_clear(t)
+    feline.tas(t, febase.TS_DIRTY, 0)
+    feline.tas(t, febase.TS_UN, 0)
+    feline.tas(t, febase.TS_UAT, 0)
+}
+
+fn ta_has_selection(i: u64) -> bool {
+    let t: u64 = ta_of(i)
+    if t >= febase.TA_MAX {
+        return false
+    }
+    return ta_has_sel(t)
+}
+
+fn ta_of(i: u64) -> u64 {
+    if i >= febase.ta_n {
+        return febase.TA_MAX
+    }
+    return i
+}

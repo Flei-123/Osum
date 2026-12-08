@@ -96,9 +96,9 @@ wired "editor discrete wheel goes through the editor viewport" kernel/user/fuisc
 wired "SCROLL_END releases the editor band" kernel/user/fuiscene/fsrun.fi 'fsedpix.scroll_end(now)'
 wired "pump ticks the editor springs" kernel/user/fuiscene/fsrun.fi 'fsedpix.tick('
 wired "editor draw syncs the viewport first" kernel/user/fuiscene/fsdraw.fi 'fsedpix.sync(k)'
-wired "editor paint shifts lines by the pixel offset" kernel/user/fuied.fi 'let line_y: i64 = (y as i64) + 2 + org'
-wired "editor paint clips the text area" kernel/user/fuied.fi 'canvas.clip_push_rect(cv, (x + 1) as f64'
-wired "editor hit test uses the pixel offset" kernel/user/fuied.fi 'let rel: i64 = (my as i64) - ((ny as i64) + 2) - (tag(t, TS_ORG) as i64)'
+wired "editor paint shifts lines by the pixel offset" kernel/user/fuied/fewidget.fi 'let line_y: i64 = (y as i64) + 2 + org'
+wired "editor paint clips the text area" kernel/user/fuied/fewidget.fi 'canvas.clip_push_rect(cv, (x + 1) as f64'
+wired "editor hit test uses the pixel offset" kernel/user/fuied/fewidget.fi 'let rel: i64 = (my as i64) - ((ny as i64) + 2) - (feline.tag(t, febase.TS_ORG) as i64)'
 if grep -q 'fn ed_wheel\|s_ed_acc' kernel/user/fuied.fi kernel/user/fuiscene/fsrun.fi; then bad "line-step editor wheel is back"; else ok "no line-step editor wheel left"; fi
 
 echo "rowscroll: $pass ok, $fail fail"
