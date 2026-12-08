@@ -5,8 +5,8 @@ wrappers for the exported functions).
 
 - `hda_base.fi`: shared constants, state offsets and register helpers.
 - `hda_ctrl.fi`: controller reset, CORB/RIRB command path, codec discovery and widget tree.
-- `hda_path.fi`: output path choice, amp/volume, stream and BDL setup, quirks, headphone pin handling.
+- `hda_path.fi`: output path choice, amps, coefficient access, quirks, headphone depop, stream/BDL setup, start/stop, volume, init/resume.
 - `hda_capture.fi`: capture (ADC) path, ring and position.
 
-Callers: `kernel/drv/snd/*` (mixer, PCM layer), `kernel/init` stage code, `kernel/fs/procfs` (`/proc/audio`).
+Callers: `kernel/drv/snd/audio.fi`, `kernel/drv/snd/mic.fi`, `kernel/fs/procaudio.fi`, `kernel/init/bootaudio.fi`, `kernel/sys/sysbus.fi`, `kernel/pwr/s3dev.fi`.
 Gates: `hda`, `hdaquirk`, `audioproc`.

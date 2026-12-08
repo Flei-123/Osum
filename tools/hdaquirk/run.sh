@@ -51,9 +51,9 @@ mutate keepdepop   's/if hp_pin == 0 {/if false {/'
 mutate nosubsys    's/return want == ANY || want == have/return true/'
 mutate norowmask   's/plan_mask = plan_mask | (1 << r)/plan_mask = plan_mask/'
 
-grep -q 'quirktab.plan_build' kernel/drv/snd/hda/hda.fi \
+grep -q 'quirktab.plan_build' kernel/drv/snd/hda/hda.fi kernel/drv/snd/hda/hdacore/*.fi \
     && ok "the driver builds its quirk plan from the table" || bad "hda.fi no longer calls quirktab.plan_build"
-grep -q 'apply_quirks(state)' kernel/drv/snd/hda/hda.fi \
+grep -q 'apply_quirks(state)' kernel/drv/snd/hda/hda.fi kernel/drv/snd/hda/hdacore/*.fi \
     && ok "the driver applies quirks before the output path" || bad "hda.fi does not call apply_quirks"
 
 echo "hdaquirk: $pass ok, $fail fail"
