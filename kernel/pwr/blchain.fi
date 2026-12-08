@@ -27,9 +27,13 @@ const PCH_CTL1: u64 = 0xC8250
 const PCH_CTL2: u64 = 0xC8254
 const CPU_CTL2: u64 = 0x61250
 const CPU_CTL1: u64 = 0x61254
+// Gen9+ (BXT/CNP/ICP/TGL): same CTL1 offset, but FREQ and DUTY are separate full 32-bit registers.
+const BXT_FREQ1: u64 = 0xC8254
+const BXT_DUTY1: u64 = 0xC8258
 const LAY_NONE: u64 = 0
 const LAY_PCH: u64 = 1
 const LAY_CPU: u64 = 2
+const LAY_BXT: u64 = 3
 
 const MIN_PCT: u64 = 5
 const STEP_PCT: u64 = 10
@@ -81,7 +85,7 @@ static mut pend_get: u64 = 0
 static mut pend_dropped: u64 = 0
 
 // c_pwm_why: 0 = ok, 1 = no display device, 2 = BAR unusable, 3 = no free device window, 4 = all-ones (device off/D3),
-// 5 = not enabled or implausible period, 6 = disabled by test word, 7 = too many write failures
+// 5 = not enabled or implausible period/duty, 6 = disabled by test word, 7 = too many write failures
 fn rd(off: u64) -> u64 {
     return regio.read32(c_pwm_base + off)
 }
@@ -91,7 +95,7 @@ fn wr(off: u64, v: u64) {
 }
 
 fn ctl_en() -> u64 {
-    if c_pwm_lay == LAY_PCH {
+    if c_pwm_lay == LAY_PCH || c_pwm_lay == LAY_BXT {
         return PCH_CTL1
     }
     return CPU_CTL2
@@ -102,6 +106,35 @@ fn ctl_val() -> u64 {
         return PCH_CTL2
     }
     return CPU_CTL1
+}
+
+fn read_period() -> u64 {
+    if c_pwm_lay == LAY_BXT {
+        return rd(BXT_FREQ1)
+    }
+    return rd(ctl_val()) >> 16
+}
+
+fn read_duty() -> u64 {
+    if c_pwm_lay == LAY_BXT {
+        return rd(BXT_DUTY1)
+    }
+    return rd(ctl_val()) & 0xFFFF
+}
+
+// Register that receives a new duty; its packed value for the legacy layouts also carries the period.
+fn duty_reg() -> u64 {
+    if c_pwm_lay == LAY_BXT {
+        return BXT_DUTY1
+    }
+    return ctl_val()
+}
+
+fn duty_word(period: u64, duty: u64) -> u64 {
+    if c_pwm_lay == LAY_BXT {
+        return duty
+    }
+    return (period << 16) | duty
 }
 
 fn plausible(en: u64, val: u64) -> bool {
@@ -117,6 +150,25 @@ fn plausible(en: u64, val: u64) -> bool {
         return false
     }
     return true
+}
+
+// Duty 0 is valid here (a dark panel at boot); the legacy check treats 0 as "unprogrammed".
+fn plausible_bxt(en: u64, freq: u64, duty: u64) -> bool {
+    if en == 0xFFFFFFFF || freq == 0xFFFFFFFF || duty == 0xFFFFFFFF {
+        return false
+    }
+    if (en >> 31) == 0 {
+        return false
+    }
+    return freq >= MIN_PERIOD && duty <= freq
+}
+
+fn current_plausible() -> bool {
+    let en: u64 = rd(ctl_en())
+    if c_pwm_lay == LAY_BXT {
+        return plausible_bxt(en, rd(BXT_FREQ1), rd(BXT_DUTY1))
+    }
+    return plausible(en, rd(ctl_val()))
 }
 
 fn fake_base() -> u64 {
@@ -154,6 +206,11 @@ fn probe_layout() -> u64 {
     if plausible(en2, v2) {
         return LAY_CPU
     }
+    // Tried last: a legacy PCH word read as a 32-bit FREQ would always look plausible with DUTY1 = 0,
+    // so only a register block that the packed 16+16 check rejected may be classified as BXT.
+    if plausible_bxt(en1, v1, rd(BXT_DUTY1)) {
+        return LAY_BXT
+    }
     if en1 == 0xFFFFFFFF && v1 == 0xFFFFFFFF {
         c_pwm_why = 4
     } else {
@@ -183,11 +240,7 @@ fn probe_pwm(state: u64) {
         }
         c_pwm_bdf = 0xFFFF
         c_pwm_lay = probe_layout()
-        if c_pwm_lay != LAY_NONE {
-            c_pwm_period = rd(ctl_val()) >> 16
-            c_pwm_ok = 1
-            c_pwm_why = 0
-        }
+        latch_pwm()
         return
     }
     probe_display(state)
@@ -236,18 +289,23 @@ fn probe_bar(state: u64, i: u64, nbar: u64) {
     }
     c_pwm_lay = probe_layout()
     c_lbb = pci.cfg_read16(c_pwm_bdf, 0xF4)
-    if c_pwm_lay != LAY_NONE {
-        c_pwm_period = rd(ctl_val()) >> 16
-        c_pwm_ok = 1
-        c_pwm_why = 0
+    latch_pwm()
+}
+
+fn latch_pwm() {
+    if c_pwm_lay == LAY_NONE {
+        return
     }
+    c_pwm_period = read_period()
+    c_pwm_ok = 1
+    c_pwm_why = 0
 }
 
 fn pwm_pct() -> u64 {
     if c_pwm_ok == 0 || c_pwm_period == 0 {
         return 100
     }
-    let duty: u64 = rd(ctl_val()) & 0xFFFF
+    let duty: u64 = read_duty()
     var p: u64 = (duty * 100 + c_pwm_period / 2) / c_pwm_period
     if p > 100 {
         p = 100
@@ -259,9 +317,8 @@ fn pwm_set(pct: u64) -> bool {
     if c_pwm_ok == 0 {
         return false
     }
-    let cur: u64 = rd(ctl_val())
-    let en: u64 = rd(ctl_en())
-    if !plausible(en, cur) {
+    let cur: u64 = rd(duty_reg())
+    if !current_plausible() {
         c_pwm_fails = c_pwm_fails + 1
         if c_pwm_fails >= MAX_FAILS {
             c_pwm_ok = 0
@@ -269,7 +326,7 @@ fn pwm_set(pct: u64) -> bool {
         }
         return false
     }
-    let period: u64 = cur >> 16
+    let period: u64 = read_period()
     var p: u64 = pct
     if p > 100 {
         p = 100
@@ -281,11 +338,11 @@ fn pwm_set(pct: u64) -> bool {
     if duty < 1 {
         duty = 1
     }
-    let nv: u64 = (period << 16) | duty
-    wr(ctl_val(), nv)
+    let nv: u64 = duty_word(period, duty)
+    wr(duty_reg(), nv)
     c_pwm_writes = c_pwm_writes + 1
-    if rd(ctl_val()) != nv {
-        wr(ctl_val(), cur)
+    if rd(duty_reg()) != nv {
+        wr(duty_reg(), cur)
         c_pwm_fails = c_pwm_fails + 1
         if c_pwm_fails >= MAX_FAILS {
             c_pwm_ok = 0
@@ -605,6 +662,7 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var k_pp: [u8; 11] = "pwm.period\0"
     var k_r1: [u8; 9] = "pwm.ctl1\0"
     var k_r2: [u8; 9] = "pwm.ctl2\0"
+    var k_r3: [u8; 9] = "pwm.ctl3\0"
     var k_pv: [u8; 9] = "pwm.duty\0"
     var k_pe: [u8; 11] = "pwm.enable\0"
     var k_pf: [u8; 10] = "pwm.fails\0"
@@ -651,9 +709,10 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     if c_pwm_base != 0 {
         procw.line_hex((&k_r1[0]) as u64, rd(PCH_CTL1), 8)
         procw.line_hex((&k_r2[0]) as u64, rd(PCH_CTL2), 8)
+        procw.line_hex((&k_r3[0]) as u64, rd(BXT_DUTY1), 8)
     }
     if c_pwm_ok == 1 {
-        procw.line_num((&k_pv[0]) as u64, rd(ctl_val()) & 0xFFFF)
+        procw.line_num((&k_pv[0]) as u64, read_duty())
         procw.line_hex((&k_pe[0]) as u64, rd(ctl_en()), 8)
     }
     procw.line_num((&k_pf[0]) as u64, c_pwm_fails)
