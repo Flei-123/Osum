@@ -64,10 +64,13 @@ run_one new1 1 "" &
 p1=$!
 run_one new2 2 "" &
 p3=$!
-wait $p1 $p3
+# strong transparency = lowest window alpha: the translucent (alpha < 100) corner path must cut the same arc
+run_one str1 1 "transparency=strong" &
+p4=$!
+wait $p1 $p3 $p4
 
 # 3. measure
-[ -n "${AA_OUT:-}" ] && { mkdir -p "$AA_OUT"; for r in new1 new2; do mkdir -p "$AA_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$AA_OUT/$r/" 2>/dev/null; done; }
+[ -n "${AA_OUT:-}" ] && { mkdir -p "$AA_OUT"; for r in new1 new2 str1; do mkdir -p "$AA_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$AA_OUT/$r/" 2>/dev/null; done; }
 RADIUS=$(grep -E '^radius_window=' assets/shapes/osum.shape | head -1 | cut -d= -f2)
 RADIUS=${RADIUS:-12}
 # fields: name file regexp-for-rectangle corners
@@ -113,18 +116,19 @@ measure() {  # run name [--harden]
 sumbad() { local t=0 v; for v in "$@"; do t=$((t + $(sed -E 's/.*bad=([0-9]+).*/\1/' <<<"$v"))); done; echo $t; }
 field() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
 
-for sc in 1 2; do
-    measure new$sc; N_TIP=$TIP; N_TOAST=$TOAST; N_MENU=$MENU; N_OSD=$OSD
-    measure new$sc --harden; O_TIP=$TIP; O_TOAST=$TOAST; O_MENU=$MENU; O_OSD=$OSD
+for run in new1 new2 str1; do
+    sc=${run: -1}
+    measure $run; N_TIP=$TIP; N_TOAST=$TOAST; N_MENU=$MENU; N_OSD=$OSD
+    measure $run --harden; O_TIP=$TIP; O_TOAST=$TOAST; O_MENU=$MENU; O_OSD=$OSD
     for k in TIP TOAST MENU OSD; do
         v=N_$k; v=${!v}
         b=$(field "$v" bad); s=$(field "$v" soft)
-        [ "$b" -le "$GATE_BAD" ] && ok "scale $sc $k: bad=$b <= $GATE_BAD" || bad "scale $sc $k: bad=$b > $GATE_BAD ($v)"
-        [ "$s" -gt 0 ] && ok "scale $sc $k: arc has coverage alpha (soft=$s)" || bad "scale $sc $k: arc is a staircase (soft=0)"
+        [ "$b" -le "$GATE_BAD" ] && ok "$run $k: bad=$b <= $GATE_BAD" || bad "scale $sc $k: bad=$b > $GATE_BAD ($v)"
+        [ "$s" -gt 0 ] && ok "$run $k: arc has coverage alpha (soft=$s)" || bad "scale $sc $k: arc is a staircase (soft=0)"
     done
     ob=$(sumbad "$O_TIP" "$O_TOAST" "$O_MENU" "$O_OSD")
-    [ "$ob" -ge "$GATE_OLD" ] && ok "scale $sc counter-proof hardened edges: bad=$ob (>= $GATE_OLD, red as it must be)" \
-        || bad "scale $sc counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
+    [ "$ob" -ge "$GATE_OLD" ] && ok "$run counter-proof hardened edges: bad=$ob (>= $GATE_OLD, red as it must be)" \
+        || bad "$run counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
 done
 echo "AACORNER: $pass passed, $fail failed"
 [ "$fail" = 0 ]
