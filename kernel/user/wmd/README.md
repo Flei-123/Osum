@@ -7,5 +7,5 @@ the `u_start` entry that dispatches to `run_observe` or `run_present`.
 - `wmd_chrome.fi`: pixel helpers, shadows, window chrome (caption, tabs, icons, buttons) and screen readback.
 - `wmd_run.fi`: argument parsing, `run_observe` and `run_present`.
 
-Callers: started from `kernel/user/bootcfg.fi` and gate scripts (`winfloat`, `winfloatlock`, `gpucompdesk`, `elevate`).
-Gates: `winfloat`, `winfloatlock`, `gpucompdesk`.
+Callers: gate scripts only (`tools/comp/{shadow,present,chrome}.sh`, `tools/themestore/run.sh`, `tools/elevate/run.sh`, `tools/gpucomp/desktop.sh`).
+Gates: `comp`, `shared`, `chrome`, `winfloat`.
