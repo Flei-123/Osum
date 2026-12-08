@@ -542,9 +542,9 @@ Total: 715
 | `rndisonly` | words_usb.fi | usbrndis | USB RNDIS NIC in QEMU (usb-net, word rndisonly): bring-up INIT/MAC/filter, DHCP, ping; ECM stays preferred |
 | `roomold` | words_boot.fi | edidroom |  |
 | `rtcutc` | bootargs.fi |  |  |
-| `s2idle` | words_sleep.fi |  |  |
-| `s2nod3` | words_sleep.fi |  |  |
-| `s2nowake` | words_sleep.fi |  |  |
+| `s2idle` | words_sleep.fi | s2idle | suspend-to-idle (Modern Standby) without _S3: wake causes, D3, LPS0 _DSM order; counter-proofs s2nod3, s2nowake, S3 firmware keeps S3 |
+| `s2nod3` | words_sleep.fi | s2idle |  |
+| `s2nowake` | words_sleep.fi | s2idle |  |
 | `s3` | words_sleep.fi | s3, s3rtc |  |
 | `s3broken` | bootargs.fi |  |  |
 | `s3kaputt` | bootargs.fi |  |  |
