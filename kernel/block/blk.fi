@@ -202,7 +202,7 @@ fn ahci_up(state: u64) -> bool {
 // without the `nvme` word on the command line). Tried once.
 static mut NVME_TRIED: bool = false
 fn nvme_up(state: u64) -> bool {
-    if nvme.blocks(state) != 0 {
+    if nvme.ready(state) && nvme.blocks(state) != 0 {
         return true
     }
     if NVME_TRIED {
@@ -480,6 +480,9 @@ fn present_on(state: u64, dev: u64) -> bool {
     if dev == DEV_AHCI {
         return ahci.blocks(state) != 0
     }
+    if dev == DEV_NVME {
+        return nvme.ready(state) && nvme.blocks(state) != 0
+    }
     return true
 }
 
@@ -503,17 +506,21 @@ fn blocks_on(state: u64, dev: u64) -> u64 {
     if dev == DEV_AHCI {
         return ahci.blocks(state)
     }
-    // r315: /dev/nvme0 when the root is NOT on the NVMe drive (stick, RAM disk):
-    // DISK_BLOCKS then holds the size of the ROOT image, not of the drive (the
-    // installer showed a 128 MiB NVMe disk as 40 MiB). Take the namespace size
-    // from IDENTIFY NAMESPACE (in 512-octet units). With the root ON the NVMe
-    // drive nothing changes -- that path is measured and boots real machines.
-    if dev == DEV_NVME && kstate.get(state, kstate.DISK_DEV) != DEV_NVME && nvme.blocks(state) != 0 {
+    // Never fall through to DISK_BLOCKS for DEV_NVME when the controller is not
+    // ready; otherwise /proc/partitions reports the root ramdisk size as nvme0.
+    if dev == DEV_NVME {
+        if !nvme.ready(state) {
+            return 0
+        }
+        if kstate.get(state, kstate.DISK_DEV) == DEV_NVME {
+            return kstate.get(state, kstate.DISK_BLOCKS)
+        }
         let nb: u64 = nvme.blocks(state)
         let sh: u64 = nvme.block_shift(state)
         if nb != 0 && sh >= 9 {
             return nb << (sh - 9)
         }
+        return 0
     }
     if dev == DEV_RAM && ramsrc.present(state) {
         return ramsrc.blocks(state)
