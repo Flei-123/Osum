@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/s2dev.fi -- devices into D3 for suspend-to-idle and back to D0.
+//
+// Only the device classes whose resume hooks s3dev.fi already runs (storage,
+// network, audio, USB host). After D0 the same hooks bring them up again --
+// they reset the hardware first, so they work on a device that kept its
+// state (D3hot without a soft reset) as well as on one that lost it.
+// Display, bridges and the host bridge stay in D0 (the screen goes through
+// LPS0 screen off; a bridge in D3 would cut its children off).
+profile kernel
+
+import bus.pci
+
+export { enter, leave }
+
+const MAX_TRACKED: u64 = 32
+const CLASS_NET: u64 = 0x02
+const CLASS_MULTIMEDIA: u64 = 0x04
+const CLASS_SERIAL_BUS: u64 = 0x0C
+const SUBCLASS_USB: u64 = 0x03
+
+static mut tracked: [u64; 32] = [0 as u64; 32]
+static mut tracked_n: u64 = 0
+
+fn wants_d3(state: u64, i: u64) -> bool {
+    let class: u64 = pci.get(state, i, pci.E_CLASS)
+    if class == pci.CLASS_STORAGE || class == CLASS_NET || class == CLASS_MULTIMEDIA {
+        return true
+    }
+    return class == CLASS_SERIAL_BUS && pci.get(state, i, pci.E_SUBCLASS) == SUBCLASS_USB
+}
+
+// Number of devices that really took D3 (verified by reading PMCSR back).
+fn enter(state: u64) -> u64 {
+    tracked_n = 0
+    let n: u64 = pci.count(state)
+    var i: u64 = 0
+    while i < n && tracked_n < MAX_TRACKED {
+        let bdf: u64 = pci.get(state, i, pci.E_BDF)
+        if wants_d3(state, i) && pci.set_d3(bdf) && pci.power_state(bdf) == 3 {
+            tracked[tracked_n as usize] = bdf
+            tracked_n = tracked_n + 1
+        }
+        i = i + 1
+    }
+    return tracked_n
+}
+
+// Number of devices that report D0 again.
+fn leave(state: u64) -> u64 {
+    var back: u64 = 0
+    var i: u64 = 0
+    while i < tracked_n {
+        let bdf: u64 = tracked[i as usize]
+        let _was: bool = pci.force_d0(bdf)
+        if pci.power_state(bdf) == 0 {
+            back = back + 1
+        }
+        i = i + 1
+    }
+    tracked_n = 0
+    return back
+}

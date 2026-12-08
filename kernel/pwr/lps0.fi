@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/lps0.fi -- the "Low Power S0 Idle" (LPS0, PNP0D80) device and its _DSM.
+//
+// Modern Standby firmware (Surface) tells the platform about screen off and
+// sleep entry/exit through this device, the way Linux acpi/x86/s2idle.c does:
+// screen off, MS entry, Intel entry on the way in; Intel exit, MS exit, screen
+// on on the way out. Every function is only called when the firmware's own
+// query (function 0) advertises it.
+profile kernel
+
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+import acpi.acpiev
+import libc.regio
+
+export {
+    probe, present, enter, leave, mask_ms, mask_intel, calls, failures,
+    FN_SCREEN_OFF, FN_SCREEN_ON, FN_ENTRY, FN_EXIT, FN_MS_ENTRY, FN_MS_EXIT
+}
+
+const FN_QUERY: u64 = 0
+const FN_SCREEN_OFF: u64 = 3
+const FN_SCREEN_ON: u64 = 4
+const FN_ENTRY: u64 = 5
+const FN_EXIT: u64 = 6
+const FN_MS_ENTRY: u64 = 7
+const FN_MS_EXIT: u64 = 8
+
+const UUID_BYTES: u64 = 16
+const LPS0_REVISION: u64 = 0
+const QUERY_BYTES: u64 = 4
+// _HID "PNP0D80" as a packed EISA id: 'P','N','P' = 0x41D0, then 0x0D, 0x80
+const HID_LPS0_EISA: u64 = 0x800DD041
+
+// Two UUIDs, each as two little-endian halves of the mixed-endian GUID bytes.
+// [0..1] Microsoft 11e00d56-ce64-47ce-837b-1f898f9aa461
+// [2..3] Intel     c4eb40a0-6cd2-11e2-bcfd-0800200c9a66
+static mut uuid_lo_hi: [u64; 4] = [0x47cece6411e00d56, 0x61a49a8f891f7b83, 0x11e26cd2c4eb40a0, 0x669a0c200008fdbc]
+
+static mut w_hid_txt: [u8; 8] = "PNP0D80\0"
+static mut w_dsm: [u8; 5] = "_DSM\0"
+
+static mut l_node: u64 = 0
+static mut l_mask: [u64; 2] = [0 as u64; 2]
+static mut l_calls: u64 = 0
+static mut l_fail: u64 = 0
+
+fn present() -> bool {
+    return l_node != 0 && (l_mask[0] | l_mask[1]) != 0
+}
+
+fn mask_ms() -> u64 {
+    return l_mask[0]
+}
+
+fn mask_intel() -> u64 {
+    return l_mask[1]
+}
+
+fn calls() -> u64 {
+    return l_calls
+}
+
+fn failures() -> u64 {
+    return l_fail
+}
+
+// Evaluate _DSM(uuid, rev 0, function, empty package); the result object
+// goes to `dst`. False when the method is missing or the interpreter failed.
+fn dsm(state: u64, which: u64, func: u64, dst: u64) -> bool {
+    let n: u64 = amlns.child(state, l_node, amlns.seg_of((&w_dsm[0]) as u64))
+    if n == amlns.NONE {
+        return false
+    }
+    let u: u64 = amlobj.obj_buf(state, UUID_BYTES)
+    if u == 0 {
+        return false
+    }
+    let up: u64 = amlobj.ov1(u)
+    regio.write64(up, uuid_lo_hi[(which * 2) as usize])
+    regio.write64(up + 8, uuid_lo_hi[(which * 2 + 1) as usize])
+    var a: [u64; 12] = [0 as u64; 12]
+    amlobj.ocopy((&a[0]) as u64, u)
+    amlobj.oint((&a[3]) as u64, LPS0_REVISION)
+    amlobj.oint((&a[6]) as u64, func)
+    amlobj.opkg((&a[9]) as u64, 0, 0)
+    return aml.eval_node_args(state, n, 4, (&a[0]) as u64, dst)
+}
+
+// Query result: a buffer (usually one byte) or an integer, one bit per function.
+fn query_mask(state: u64, which: u64) -> u64 {
+    var r: [u64; 3] = [0 as u64; 3]
+    if !dsm(state, which, FN_QUERY, (&r[0]) as u64) {
+        return 0
+    }
+    let kind: u64 = regio.read64((&r[0]) as u64)
+    if kind == amlobj.OT_INT {
+        return amlobj.to_int((&r[0]) as u64)
+    }
+    if kind != amlobj.OT_BUF {
+        return 0
+    }
+    let len: u64 = amlobj.ov2((&r[0]) as u64)
+    var mask: u64 = 0
+    var i: u64 = 0
+    while i < len && i < QUERY_BYTES {
+        mask = mask | (regio.read8(amlobj.ov1((&r[0]) as u64) + i) << (i * 8))
+        i = i + 1
+    }
+    return mask
+}
+
+fn find_device(state: u64) -> u64 {
+    let by_text: u64 = acpiev.find_hid_str(state, (&w_hid_txt[0]) as u64)
+    if by_text != amlns.NONE {
+        return by_text
+    }
+    return acpiev.find_hid(state, HID_LPS0_EISA)
+}
+
+// Look for the device and ask both UUIDs which functions the firmware has.
+fn probe(state: u64) {
+    l_node = 0
+    l_mask[0] = 0
+    l_mask[1] = 0
+    let node: u64 = find_device(state)
+    if node == amlns.NONE {
+        return
+    }
+    l_node = node
+    l_mask[0] = query_mask(state, 0)
+    l_mask[1] = query_mask(state, 1)
+}
+
+// Run `func` on every UUID whose query mask has the bit set.
+fn run(state: u64, func: u64) {
+    var which: u64 = 0
+    while which < 2 {
+        if (l_mask[which as usize] & ((1 as u64) << func)) != 0 {
+            var r: [u64; 3] = [0 as u64; 3]
+            l_calls = l_calls + 1
+            if !dsm(state, which, func, (&r[0]) as u64) {
+                l_fail = l_fail + 1
+            }
+        }
+        which = which + 1
+    }
+}
+
+fn enter(state: u64) {
+    if !present() {
+        return
+    }
+    run(state, FN_SCREEN_OFF)
+    run(state, FN_MS_ENTRY)
+    run(state, FN_ENTRY)
+}
+
+fn leave(state: u64) {
+    if !present() {
+        return
+    }
+    run(state, FN_EXIT)
+    run(state, FN_MS_EXIT)
+    run(state, FN_SCREEN_ON)
+}
