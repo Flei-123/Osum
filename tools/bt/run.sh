@@ -10,9 +10,9 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel oracle_session oracle_uistate; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -94,5 +94,20 @@ mutate ui_leflag   uistate 's/d_flags\[slot as usize\] = d_flags\[slot as usize\
 mutate ui_bond     uistate 's/d_flags\[slot as usize\] = d_flags\[slot as usize\] | F_BONDED/d_flags[slot as usize] = d_flags[slot as usize]/' oracle_uistate
 mutate ui_link     uistate 's/d_flags\[slot as usize\] = d_flags\[slot as usize\] | F_CONNECTED/d_flags[slot as usize] = d_flags[slot as usize]/' oracle_uistate
 mutate ui_cmdcap   uistate 's/if cap < need {/if false {/' oracle_uistate
+mutate br_pkttypes bredr 's/const PKT_TYPES_ACL: u64 = 0xCC18/const PKT_TYPES_ACL: u64 = 0xCC19/' oracle_classic
+mutate br_keylen   bredrev 's/is_event(ev, EV_LINK_KEY_NOTIFY, 23)/is_event(ev, EV_LINK_KEY_NOTIFY, 1)/' oracle_classic
+mutate br_name_cap bredrev 's/while i < limit \&\& i + 1 < cap {/while i < limit {/' oracle_classic
+mutate l2_opt_bound l2sig 's/if at + OPT_HDR + len > end {/if false {/' oracle_l2
+mutate l2_mtu_min  l2chan 's/if mtu != 0 \&\& mtu < l2sig.MTU_MIN {/if false {/' oracle_l2
+mutate l2_psm      l2chan 's/return p == l2sig.PSM_SDP || p == l2sig.PSM_AVDTP/return true/' oracle_l2
+mutate l2_disc_cid l2chan 's/if idx == NONE || remote_cid(tab, idx) != l2sig.disc_scid(pdu) {/if idx == NONE {/' oracle_l2
+mutate sdp_de_bound sdpde 's/if len > end - at - hdr {/if false {/' oracle_sdp
+mutate sdp_uuid32  sdpde 's/if len == 4 \&\& octets.ld16_be(buf, p) == 0 {/if false {/' oracle_sdp
+mutate sdp_cont    sdp 's/if lists_len + 1 > end - lists {/if false {/' oracle_sdp
+mutate sdp_error   sdp 's/if pdu_id(buf) == PDU_ERROR_RSP {/if false {/' oracle_sdp
+mutate av_bitpool  avdtpcap 's/if lo < BITPOOL_MIN_FLOOR || lo > hi {/if false {/' oracle_avdtp
+mutate av_rtp_ver  a2dprtp 's/ || (octets.ld8(buf, 0) >> 6) != 2//' oracle_avdtp
+mutate av_rtp_tail a2dprtp 's/return at == n/return at <= n/' oracle_avdtp
+mutate av_sbc_join sbchdr 's/sample_bits = blocks \* bp + sb/sample_bits = blocks * bp/' oracle_avdtp
 printf '\nBT: %d ok, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]
