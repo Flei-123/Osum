@@ -1,16 +1,19 @@
-# kernel/sys/sys
+# kernel/sys/sys — modules of the syscall table (`kernel/sys/sys.fi`)
 
-Modules split out of `kernel/sys/sys.fi` (the system call table). `sys.fi` keeps the number map (`const SYS_*`), `entry`, `entry_quick`
-and `dispatch`; every function it called into lives here and `sys.fi` keeps one-line wrappers for the exported ones.
+`sys.fi` keeps only the entry points (`entry`, `entry_quick`, `dispatch` preamble) and a few
+wrappers. Everything else lives here, one file per responsibility (all <= 400 lines).
 
-| Module | Content |
+| Module | Role |
 |---|---|
-| `sxbase` | constants shared by `sys.fi` and the modules (number blocks 21..1916, frame offsets) |
-| `sxtrace` | `trace_*` helpers, tolerated-absent list, `open_path`, `wg_call`, codec/usb/wechsel calls |
-| `sxcalls` | `k13_call`, `handle_call`, `aio_call`/`aio_worker`, `pwr_call`, `late_call` |
-| `sxnative` | `native` (capability ABI) and `kbd_call` |
-| `sxnet` | `net_call`, `vm_call`, `lc_is_at` |
+| `sxnumsys`, `sxnumosum`, `sxnumwm`, `sxnumwinfo`, `sxnumdisp` | Leaf modules, constants only: Linux numbers + flags, Osum-native numbers, window-manager numbers, window field numbers, display field numbers |
+| `sxnetnum` | Constants of the net/VM/counter call blocks (leaf) |
+| `sxbase` | Frame offsets, number ranges, `UNHANDLED` sentinel |
+| `sxdfile`, `sxdcore`, `sxdosum` | The `dispatch` chain, cut into three contiguous chunks; each returns `sxbase.UNHANDLED` for a number it does not own. Order matters: the first match wins, exactly as in the former single chain |
+| `sxcalls`, `sxnative`, `sxnet`, `sxdev` | Call bodies (aio/pwr, capability natives, net/VM, device calls) |
+| `sxtrace` | `-ENOSYS`/failure tracing and path helpers |
 
-Gates that grep `const SYS_X: u64 = N` read `bash tools/structure/srcview.sh kernel/sys/sys.fi`, which joins `sys.fi` and this folder and
-strips module qualifiers and wrappers (`tools/structure/catprog.sh`). Python tools: `tools/kernel/syscalls.py`.
-Open: `dispatch` (~780 lines, one `if number == ...` chain) and the number map are still in `sys.fi`.
+Callers: `kernel/kmain.fi` / `kernel/tasks.fi` import `sys.sys`; `kernel/sys/sysgui.fi` imports the
+`sxnum*` leaves directly.
+Gates that read the number tables use `bash tools/structure/srcview.sh kernel/sys/sys.fi`
+(file + this folder). Keep the folder flat so `srcview` sees every file.
+Related gates: posix, k15, k11, k14, k18, poll, async, display, a11y, layers, audit.
