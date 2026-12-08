@@ -606,7 +606,7 @@ Total: 716
 | `tzrule=us` | bootargs.fi |  |  |
 | `uiscale=` | bootargs.fi, fbpanel.fi | startsmall |  |
 | `unix` | words_proc.fi | unix, linuxapps-ext |  |
-| `unplug` | words_hid.fi | usbhot, usbreplug, uvcqemu, usbaudio |  |
+| `unplug` | words_hid.fi | usbhot, usbreplug, uvcqemu, usbaudio | UVC camera driver against the usbredir camera model: class 0E bind, PROBE/COMMIT, alt 2 chosen, one 160x120 YUY2 frame bit-exact, unplug; V4L2 layer self-test ( |
 | `usb` | bootargs.fi | nethot, info, netui, ps2hid | 10 broken-library controls |
 | `usbhold` | bootargs.fi | usbreplug |  |
 | `usbleg` | bootargs.fi |  |  |
@@ -621,7 +621,7 @@ Total: 716
 | `usbstick` | bootargs.fi |  |  |
 | `usbstop` | bootargs.fi |  |  |
 | `usbtrace` | bootwords_hw.fi |  |  |
-| `uvcstream` | words_usb.fi |  |  |
+| `uvcstream` | words_usb.fi | uvcqemu | UVC camera driver against the usbredir camera model: class 0E bind, PROBE/COMMIT, alt 2 chosen, one 160x120 YUY2 frame bit-exact, unplug; V4L2 layer self-test ( |
 | `vbres` | words_boot.fi | vbres | VirtualBox timer-vCPU reserve: with vbres the last vCPU never runs tasks, without it nothing changes |
 | `vecproc` | fpu.fi |  |  |
 | `vfs` | words_vfs.fi |  |  |
