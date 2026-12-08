@@ -5,8 +5,11 @@ import drv.gpu.intel.probe
 import serial
 import gfx.fb
 import gpu.intel.backbuf
+import gpu.intel.fallback
 import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
+import drv.gpu.intel.igcursor
+import drv.gpu.intel.igfallback
 
 export { attach, hook, last, offs }
 
@@ -53,7 +56,11 @@ fn front_cached(state: u64) -> bool {
     return fb.wc(state) == 0 && !fb.uncached(state)
 }
 
-fn leave(state: u64, copy: bool) {
+fn leave(state: u64, copy: bool, reason: u64) {
+    igfallback.clear_hook()
+    igfallback.trigger(reason)
+    let dead: bool = reason == fallback.R_MMIO_DEAD || reason == fallback.R_CURSOR_MMIO
+    igcursor.shutdown_on_fallback(dead)
     if copy {
         igflip.copy_words(fb.addr(state), igflip.back_addr(), front_bytes(state))
         igflush.sync(fb.addr(state), front_bytes(state), front_cached(state))
@@ -61,6 +68,10 @@ fn leave(state: u64, copy: bool) {
     fb.ext_detach(state)
     g_offs = g_offs + 1
     say((&s_off[0]) as u64)
+}
+
+fn on_external_fallback(state: u64, reason: u64) {
+    leave(state, igflip.draw_is_back(), reason)
 }
 
 fn drawn_cached(state: u64) -> bool {
@@ -71,15 +82,24 @@ fn drawn_cached(state: u64) -> bool {
 }
 
 fn present(state: u64) -> u64 {
+    if igfallback.active() {
+        leave(state, igflip.draw_is_back(), igfallback.reason())
+        return backbuf.C_OFF
+    }
     igflush.sync(draw_addr(state), front_bytes(state), drawn_cached(state))
     let c: u64 = igflip.commit()
     g_last = c
-    if c == backbuf.C_OFF_COPY {
-        leave(state, true)
+    if c == backbuf.C_MMIO_DEAD_COPY {
+        leave(state, true, fallback.R_MMIO_DEAD)
+    } else if c == backbuf.C_MMIO_DEAD {
+        leave(state, false, fallback.R_MMIO_DEAD)
+    } else if c == backbuf.C_OFF_COPY {
+        leave(state, true, fallback.R_FLIP_TIMEOUT)
     } else if c == backbuf.C_OFF {
-        leave(state, false)
+        leave(state, false, fallback.R_FLIP_TIMEOUT)
     } else if c == backbuf.C_STUCK {
         say((&s_stuck[0]) as u64)
+        leave(state, igflip.draw_is_back(), fallback.R_FLIP_STUCK)
     }
     return c
 }
@@ -98,11 +118,13 @@ fn attach(state: u64) -> bool {
     if !probe.back_wanted(state) {
         return false
     }
-    if !igflip.ready() || !fb.ext_attach(state, hook as u64) {
+    if igfallback.active() || !igflip.ready() || !fb.ext_attach(state, hook as u64) {
+        igcursor.shutdown_on_fallback(igfallback.is_mmio_dead())
         say((&s_skip[0]) as u64)
         return false
     }
     igflip.arm()
+    igfallback.set_hook(on_external_fallback as u64)
     say((&s_ok[0]) as u64)
     return true
 }

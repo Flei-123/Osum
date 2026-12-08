@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import gpu.intel.regs
 import gpu.intel.dispmap
+import gpu.intel.fallback
 import sched.time
 import gpu.intel.vblank
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
+import drv.gpu.intel.igfallback
 
-export { stage, status, start_count, frames, period_us, S_OFF, S_STUCK, S_OK }
+export { stage, status, start_count, frames, current_count, period_us, S_OFF, S_STUCK, S_OK, S_MMIO_DEAD }
 
 const S_OFF: u64 = 0
 const S_STUCK: u64 = 1
 const S_OK: u64 = 2
+const S_MMIO_DEAD: u64 = 3
 const SAMPLE_FRAMES: u64 = 4
 const KHZ_TO_US: u64 = 1000
 
@@ -32,6 +36,17 @@ fn frames() -> u64 {
     return g_frames
 }
 
+fn current_count() -> u64 {
+    if !mmio.attached() || !dispmap.active() || igfallback.is_mmio_dead() {
+        return g_frames
+    }
+    let pipe: u64 = dispmap.pipe()
+    if pipe >= vblank.MAX_PIPES {
+        return g_frames
+    }
+    return vblank.frame_count(mmio.rd, pipe)
+}
+
 fn period_us() -> u64 {
     return g_period_us
 }
@@ -42,13 +57,30 @@ fn stage(ks: u64) {
     }
     let pipe: u64 = dispmap.pipe()
     if pipe == dispmap.PIPE_NONE {
+        if fallback.is_dead_mmio(mmio.rd(regs.PLANE_CTL_1_A)) {
+            g_status = S_MMIO_DEAD
+            igfallback.trigger(fallback.R_MMIO_DEAD)
+            return
+        }
         g_status = S_STUCK
+        igfallback.trigger(fallback.R_VBLANK_TIMEOUT)
+        return
+    }
+    if fallback.is_dead_mmio(mmio.rd(dispmap.plane_ctl())) {
+        g_status = S_MMIO_DEAD
+        igfallback.trigger(fallback.R_MMIO_DEAD)
         return
     }
     g_start = vblank.frame_count(mmio.rd, pipe)
     let began: u64 = time.tsc()
     if vblank.wait_frames(mmio.rd, mmio.us, pipe, SAMPLE_FRAMES) != vblank.V_OK {
+        if fallback.is_dead_mmio(mmio.rd(dispmap.plane_ctl())) {
+            g_status = S_MMIO_DEAD
+            igfallback.trigger(fallback.R_MMIO_DEAD)
+            return
+        }
         g_status = S_STUCK
+        igfallback.trigger(fallback.R_VBLANK_TIMEOUT)
         return
     }
     let cycles: u64 = time.since(began)

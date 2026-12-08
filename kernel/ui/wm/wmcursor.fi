@@ -7,6 +7,8 @@ import lib.kstate
 import serial
 import drv.gpu.vgpu.vgpu
 import drv.gpu.vmsvga.vmsvga
+import drv.gpu.intel.igcursor
+import ui.wm.wmcurimg
 import ui.wm.wmbase
 import ui.wm.wmgate
 import ui.wm.wmgeom
@@ -41,6 +43,9 @@ fn set_cursor(state: u64, on: bool) {
         wmlayout.ss(state, wmlayout.S_CURON, 1)
     } else {
         wmlayout.ss(state, wmlayout.S_CURON, 0)
+        if igcursor.active() {
+            igcursor.hide()
+        }
     }
 }
 
@@ -241,18 +246,31 @@ fn set_shape(state: u64, s: u64) {
     margin_cursor(state, i, mx, my)
 }
 
+fn damage_soft_cursor(state: u64) {
+    let gx: u64 = cur_ox(state)
+    let gy: u64 = cur_oy(state)
+    let gw: u64 = cur_w(state)
+    let cx: u64 = wmlayout.gs(state, wmlayout.S_CURX)
+    let cy: u64 = wmlayout.gs(state, wmlayout.S_CURY)
+    wmbase.damage_ex(state, cx as i64 - gx as i64, cy as i64 - gy as i64,
+        (cx + gw) as i64 - gx as i64, (cy + gw) as i64 - gy as i64, wmbase.BT_ALL)
+}
+
 fn hwcur_moeglich(state: u64) -> bool {
     if kstate.mode_on(state, kstate.M_NOHWCUR) {
         return false
     }
-    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state)
+    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state) || igcursor.usable()
 }
 
 fn hw_an(state: u64) -> bool {
     if vgpu.cursor_usable(state) {
         return vgpu.cursor_an(state)
     }
-    return vmsvga.cursor_an(state)
+    if vmsvga.cursor_ready(state) {
+        return vmsvga.cursor_an(state)
+    }
+    return igcursor.active()
 }
 
 fn hw_show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64) {
@@ -260,7 +278,22 @@ fn hw_show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: 
         let _a: bool = vgpu.cursor_displayed(state, form, g, x, y, hx, hy, rq)
         return
     }
-    let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
+    if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
+        return
+    }
+    if igcursor.usable() {
+        let key: u64 = (form + 1) | (g << 8) | (rq << 16)
+        if igcursor.shape_key() != key {
+            wmcurimg.fill_argb64(igcursor.buf_va(), form, g, rq)
+            igcursor.set_shape_key(key)
+        }
+        let rhx: u64 = cursor.rot_hot_x(g, rq, hx, hy)
+        let rhy: u64 = cursor.rot_hot_y(g, rq, hx, hy)
+        if !igcursor.show(state, x, y, rhx, rhy) {
+            damage_soft_cursor(state)
+        }
+    }
 }
 
 fn hw_bewegen(state: u64, x: u64, y: u64) {
@@ -268,7 +301,15 @@ fn hw_bewegen(state: u64, x: u64, y: u64) {
         let _a: bool = vgpu.cursor_bewegen(state, x, y)
         return
     }
-    let _b: bool = vmsvga.cursor_bewegen(state, x, y)
+    if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_bewegen(state, x, y)
+        return
+    }
+    if igcursor.usable() {
+        if !igcursor.move_to(state, x, y) {
+            damage_soft_cursor(state)
+        }
+    }
 }
 
 fn hwcur_an(state: u64) -> bool {

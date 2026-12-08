@@ -4,6 +4,7 @@ profile kernel
 import lib.kstate
 import lib.procw
 import hwinv.buf
+import gpu.intel.regs
 import gpu.intel.snap
 import gpu.intel.dispmap
 import gpu.intel.dump
@@ -19,6 +20,8 @@ import drv.gpu.intel.viewprobe
 import drv.gpu.intel.igback
 import drv.gpu.intel.igflush
 import drv.gpu.intel.igmode
+import drv.gpu.intel.igcursor
+import drv.gpu.intel.igfallback
 
 export { render }
 
@@ -32,10 +35,19 @@ static mut t_nodev: [u8; 20] = "intelgpu: no device\0"
 static mut t_badbar: [u8; 19] = "intelgpu: bad bar0\0"
 static mut t_idle: [u8; 21] = "intelgpu: not probed\0"
 static mut t_device: [u8; 8] = "device=\0"
+static mut t_pci_id: [u8; 8] = "pci_id=\0"
 static mut t_gen: [u8; 5] = "gen=\0"
 static mut t_bdf: [u8; 5] = "bdf=\0"
 static mut t_bar0: [u8; 6] = "bar0=\0"
 static mut t_pipe: [u8; 6] = "pipe=\0"
+static mut t_plane_ctl: [u8; 11] = "plane_ctl=\0"
+static mut t_hw_cursor: [u8; 11] = "hw_cursor=\0"
+static mut t_vblank_count: [u8; 14] = "vblank_count=\0"
+static mut t_fallback: [u8; 17] = "fallback_reason=\0"
+static mut t_cur_status: [u8; 15] = "cursor_status=\0"
+static mut t_cur_defs: [u8; 13] = "cursor_defs=\0"
+static mut t_cur_moves: [u8; 14] = "cursor_moves=\0"
+static mut t_cur_errors: [u8; 15] = "cursor_errors=\0"
 static mut t_default: [u8; 9] = "default=\0"
 static mut t_writes: [u8; 8] = "writes=\0"
 static mut t_denied: [u8; 8] = "denied=\0"
@@ -115,20 +127,36 @@ fn line_text(key: u64, text: u64) {
     buf.put_nl()
 }
 
-fn header(ks: u64) {
-    line_hex((&t_device[0]) as u64, probe.device_id(), HEX4)
-    line_dec((&t_gen[0]) as u64, probe.gen_x10())
-    line_hex((&t_bdf[0]) as u64, probe.bdf_of(), HEX4)
-    line_hex((&t_bar0[0]) as u64, probe.bar0_phys(), HEX16)
-    line_dec((&t_pipe[0]) as u64, dispmap.pipe())
-    line_dec((&t_default[0]) as u64, bool_num(probe.native_default(ks)))
-}
-
 fn bool_num(v: bool) -> u64 {
     if v {
         return 1
     }
     return 0
+}
+
+fn plane_ctl_val() -> u64 {
+    if igfallback.is_mmio_dead() {
+        return regs.MMIO_DEAD
+    }
+    if !dispmap.active() {
+        return 0
+    }
+    return mmio.rd(dispmap.plane_ctl())
+}
+
+fn header(ks: u64) {
+    line_hex((&t_device[0]) as u64, probe.device_id(), HEX4)
+    line_hex((&t_pci_id[0]) as u64, probe.device_id(), HEX4)
+    line_dec((&t_gen[0]) as u64, probe.gen_x10())
+    line_hex((&t_bdf[0]) as u64, probe.bdf_of(), HEX4)
+    line_hex((&t_bar0[0]) as u64, probe.bar0_phys(), HEX16)
+    line_dec((&t_pipe[0]) as u64, dispmap.pipe())
+    line_hex((&t_plane_ctl[0]) as u64, plane_ctl_val(), HEX8)
+    line_dec((&t_flip_status[0]) as u64, igflip.status())
+    line_dec((&t_hw_cursor[0]) as u64, bool_num(igcursor.active()))
+    line_dec((&t_vblank_count[0]) as u64, igvblank.current_count())
+    line_text((&t_fallback[0]) as u64, igfallback.reason_name())
+    line_dec((&t_default[0]) as u64, bool_num(probe.native_default(ks)))
 }
 
 fn snapshot_text() {
@@ -214,7 +242,6 @@ fn phase2_text(ks: u64) {
         line_dec((&t_vbl_start[0]) as u64, igvblank.start_count())
         line_dec((&t_vbl_frames[0]) as u64, igvblank.frames())
         line_dec((&t_vbl_period[0]) as u64, igvblank.period_us())
-        line_dec((&t_flip_status[0]) as u64, igflip.status())
         line_dec((&t_flip_pages[0]) as u64, igflip.pages())
         line_hex((&t_flip_back[0]) as u64, igflip.back_phys(), HEX16)
         line_dec((&t_flip_count[0]) as u64, igflip.flips())
@@ -222,7 +249,11 @@ fn phase2_text(ks: u64) {
         line_hex((&t_flip_shown[0]) as u64, igflip.shown_off(), HEX8)
         line_dec((&t_ptes[0]) as u64, mmio.ptes_written())
     }
-    if kstate.mode_on(ks, kstate.M_INTELGPUBACK) {
+    if probe.back_wanted(ks) {
+        line_dec((&t_cur_status[0]) as u64, igcursor.status())
+        line_dec((&t_cur_defs[0]) as u64, igcursor.defs())
+        line_dec((&t_cur_moves[0]) as u64, igcursor.moves())
+        line_dec((&t_cur_errors[0]) as u64, igcursor.errors())
         line_dec((&t_back_mode[0]) as u64, igflip.bb_mode())
         line_dec((&t_back_count[0]) as u64, igflip.bb_presented())
         line_dec((&t_back_last[0]) as u64, igback.last())

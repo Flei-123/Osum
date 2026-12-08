@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -103,6 +103,7 @@ run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
 run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
+run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 
 ORACLE=tools/intelgpu/oracle.fi
 
@@ -491,6 +492,27 @@ mutate g12_rotate      scanout      's/ROTATE_MASK | //'
 mutate g12_format      scanout      's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 4/'
 mutate g12_proven      nativepolicy 's/PROVEN_COUNT: u64 = 0/PROVEN_COUNT: u64 = 1/'
 mutate g12_engines     nativepolicy 's/return ids.uses_gen9_engines(gen)/return true/'
+ORACLE=tools/intelgpu/cursor_fallback.fi
+mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
+mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'
+mutate cur_pos_off     regs         's/CUR_POS_A: u64 = 0x70088/CUR_POS_A: u64 = 0x7008c/'
+mutate cur_pipe_stride dispmap      's/return regs.CUR_CTL_A + g_pipe \* PIPE_STRIDE/return regs.CUR_CTL_A/'
+mutate cur_dead_pipe   dispmap      's/if rd(PIPECONF_BASE + off) == regs.MMIO_DEAD || rd(regs.PLANE_CTL_1_A + off) == regs.MMIO_DEAD {/if false {/'
+mutate cur_mode        hwcursor     's/MODE_64_ARGB: u64 = 0x27/MODE_64_ARGB: u64 = 0x07/'
+mutate cur_x_sign      hwcursor     's/POS_X_SIGN: u64 = 0x8000/POS_X_SIGN: u64 = 0x4000/'
+mutate cur_y_sign      hwcursor     's/POS_Y_SIGN: u64 = 0x80000000/POS_Y_SIGN: u64 = 0x40000000/'
+mutate cur_clamp       hwcursor     's/if m > POS_MAG_MASK {/if false {/'
+mutate cur_align       hwcursor     's/(ggtt_off \& BASE_ALIGN_MASK) == 0/true/'
+mutate cur_arm_order   hwcursor     's/wr(dispmap.cur_pos(), encode_pos(x, y))/wr(dispmap.cur_base(), ggtt_off)/'
+mutate cur_verify      hwcursor     's/if (ctl \& MODE_MASK) != MODE_64_ARGB || (base \& BASE_ADDR_MASK) != ggtt_off {/if false {/'
+mutate cur_dead_pre    hwcursor     's/if rd(dispmap.cur_ctl()) == regs.MMIO_DEAD {/if false {/'
+mutate cur_allowlist   hwcursor     's/return off == dispmap.cur_ctl() || off == dispmap.cur_base() || off == dispmap.cur_pos()/return true/'
+mutate flip_dead_pre   flip         's/if rd(dispmap.plane_surflive()) == MMIO_DEAD {/if false {/'
+mutate flip_dead_poll  flip         's/if raw == MMIO_DEAD {/if false {/'
+mutate dbuf_dead_setup dbuf         's/if raw == flip.MMIO_DEAD {/if false {/'
+mutate bb_dead_fast    backbuf      's/if r == dbuf.D_MMIO_DEAD {/if false {/'
+mutate fb_dead_chk     fallback     's/return val == regs.MMIO_DEAD/return false/'
+mutate fb_cur_map      fallback     's/if code == hwcursor.C_MMIO_DEAD {/if false {/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}

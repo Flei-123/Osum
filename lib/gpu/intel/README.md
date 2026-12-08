@@ -3,8 +3,8 @@
 Native Intel GPU library (Gen9 flip/blit/render, Gen11/12 display flip): pure register/command logic with MMIO passed in as
 function pointers, so the same code runs in the kernel and in host oracles.
 
-- Generations: `ids` + `idsgen12` (PCI id to generation), `dispmap` (per-generation transcoder/pipe/plane registers, selected at probe), `scanout` (plane control sanity), `nativepolicy` (which ids default to native, engine gating).
-- Display: `regs`, `mode`, `timing`, `edid`, `aux`, `modeset`, `modelist`, `outputs`, `flip`, `dbuf`, `vblank`, `flipdone`, `pace`.
+- Generations: `ids` + `idsgen12` (PCI id to generation), `dispmap` (per-generation transcoder/pipe/plane/cursor registers, selected at probe), `scanout` (plane control sanity), `nativepolicy` (which ids default to native, engine gating).
+- Display: `regs`, `mode`, `timing`, `edid`, `aux`, `modeset`, `modelist`, `outputs`, `flip`, `dbuf`, `vblank`, `flipdone`, `pace`, `hwcursor` (64x64 ARGB32 hardware cursor plane), `fallback` (dead-MMIO and timeout fallback policy).
 - Memory: `ggtt`, `ppgtt`, `ppat`, `backbuf`, `flushpol`.
 - Engines: `engclass` (BCS/RCS registry), `engregs`, `fwake`, `micmd`, `ring`, `lrc` (context images), `elsp`, `ereset`, `engine`, `submit`.
 - Blitter: `blt`, `blit`, `blitpool`, `blitprobe`. Render: `rcspool`, `rcsparse`, `rcsbatch`, `rcsrun`.
