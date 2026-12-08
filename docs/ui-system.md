@@ -95,7 +95,7 @@ below it; `tools/layers` (gate `layers`) enforces it with the layer names in `to
 |---|---|---|
 | `framework` = `lib/fui` | Firn library: scene tree, widgets, viewport, painter, tokens, `comp` (integer blend / region, usable in both rings), `rowscroll` | everybody below; ring 0 only the integer core (`kernel/ui/wm*` imports 9 `fui.*` modules) |
 | `uihost` = `fuiapp.fi` + `fuiapp/` (window, events, canvas host, immediate-mode widgets in `host/h*.fi`), `fuib`, `uitheme/`, `fuied/` (text editor), `uikit/` (components: plate, surface, flyout, glyph, icon, draw), `fuiglyph`, `symvar`, `lineout` | window + pixels + events of one program; the shared components | 97 programs import `fuiapp` directly, 81 use `uikit` |
-| `uiscene` = `fuiscene.fi` + `fuiscene/` (+ `uikit/uipopmenu.fi`) | retained scene API (`fuiscene.button/table/pane/dialog`, layout, focus, a11y nodes, pixel scroll) on top of the host and `fui.scene` | 132 programs (settings 36, taskmgr 8, explorer 6, ...); 60 of them also use `fuiapp` |
+| `uiscene` = `fuiscene.fi` + `fuiscene/` | retained scene API (`fuiscene.button/table/pane/dialog`, layout, focus, a11y nodes, pixel scroll) on top of the host and `fui.scene` | 132 programs (settings 36, taskmgr 8, explorer 6, ...); 60 of them also use `fuiapp` |
 | `app` = everything else in `kernel/user/` | programs | - |
 
 Counts of programs that use neither are mostly services. Only 3 programs import `fui.painter` / `paint.canvas` raw
@@ -103,8 +103,7 @@ Counts of programs that use neither are mostly services. Only 3 programs import 
 
 **Rules (checked by `tools/layers`, counter-proofs in `tools/layers/run.sh` section 1b):**
 
-1. Upward imports are red: `uikit` / the host must not import `fuiscene`; `lib/fui` must not import any `kernel/user/*` UI.
-   Known exception, mapped by file: `uikit/uipopmenu.fi` imports `fuiscene` and therefore sits in `uiscene` (move: see roadmap).
+1. Upward imports are red: `uikit` / the host must not import `fuiscene`; `lib/fui` must not import any `kernel/user/*` UI. No file exceptions.
 2. `forbid kernel uihost` / `forbid kernel uiscene`: ring-0 code (`kernel/ui/**`, the kernel window server) must not import
    ring-3 UI modules. It may use `lib/fui` integer core (`core`, `comp`, `region`, `navnum`).
 3. New programs: **fuiscene for retained UIs** (settings-like windows, lists, dialogs) plus `uikit` components; **fuiapp
