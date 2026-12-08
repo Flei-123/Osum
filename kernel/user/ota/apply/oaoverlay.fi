@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.errno
+import ota.otaapps
+import ota.otabase
+import ota.otacmd
+import libc.regio
+import ulib
+import ota.apply.oabase
+import ota.apply.oafetch
+import ota.apply.oafiles
+
+static mut S_SU_SHREST: [u8; 34] = "system: shell program restarted: \0"
+
+static mut N_SH_LAUNCHER: [u8; 9] = "launcher\0"
+
+static mut SU_L_OFILE: [u8; 14] = "sysfile\tfile\t\0"
+
+static mut P_SU_OLDD: [u8; 12] = "/system/old\0"
+
+static mut P_SU_OVL: [u8; 15] = "/system/SYSOVL\0"
+
+static mut E_SU_OVLGET: [u8; 45] = "ota: overlay file download or check failed: \0"
+
+static mut E_SU_OVLSPACE: [u8; 49] = "ota: not enough free space for the overlay files\0"
+
+static mut E_SU_OVLBAD: [u8; 42] = "ota: bad overlay entry in the signed list\0"
+
+static mut S_SU_OVLREST: [u8; 56] = "system: overlay restored (previous /bin files are back)\0"
+
+static mut S_SU_OVLDROP: [u8; 26] = "system: overlay committed\0"
+
+static mut W_SU_TAB: [u8; 2] = "\t\0"
+
+const OVLJ_CAP: u64 = 65536
+
+const OVLJ_LIMIT: u64 = 65000
+
+const OVLJ_LINK_ROOM: u64 = 140
+
+static mut OVLJ: [u8; 65536] = [0 as u8; 65536]
+
+static mut E_SU_OVLJ: [u8; 36] = "ota: overlay journal is full, size \0"
+
+static mut E_SU_OVLSTEP: [u8; 30] = "ota: overlay swap failed for \0"
+
+static mut E_SU_OVLERRNO: [u8; 9] = ", error \0"
+
+static mut SU_PA: [u8; 160] = [0 as u8; 160]
+
+static mut SU_PB: [u8; 160] = [0 as u8; 160]
+
+static mut SU_PC: [u8; 160] = [0 as u8; 160]
+
+static mut SU_OHEX: [u8; 72] = [0 as u8; 72]
+
+static mut SU_OSRV: [u8; 128] = [0 as u8; 128]
+
+static mut SU_ONAME: [u8; 136] = [0 as u8; 136]
+
+static mut su_olen: u64 = 0
+
+// Fills SU_OHEX / su_olen / SU_OSRV / SU_ONAME from the k-th `sysfile file` line; false = no more.
+fn su_ovl_line_app(k: u64) -> u64 {
+    if !otaapps.nth_selected(k) {
+        return 0
+    }
+    ulib.strcpy((&SU_OHEX[0 as usize]) as u64, (&otaapps.APP_HEX[0 as usize]) as u64)
+    ulib.strcpy((&SU_OSRV[0 as usize]) as u64, (&otaapps.APP_SRV[0 as usize]) as u64)
+    ulib.strcpy((&SU_ONAME[0 as usize]) as u64, (&otaapps.APP_NAME[0 as usize]) as u64)
+    su_olen = otaapps.app_len
+    return 1
+}
+
+fn su_ovl_line(k: u64) -> u64 {
+    if oabase.su_apps_mode {
+        return su_ovl_line_app(k)
+    }
+    let f: u64 = otacmd.line_from((&SU_L_OFILE[0 as usize]) as u64, 13, k)
+    if f == 0 {
+        return 0
+    }
+    let e: u64 = (&otabase.VZ[0 as usize]) as u64 + otabase.vz_len
+    regio.write8((&SU_OHEX[0 as usize]) as u64, 0)
+    regio.write8((&SU_OSRV[0 as usize]) as u64, 0)
+    regio.write8((&SU_ONAME[0 as usize]) as u64, 0)
+    otacmd.field(f, e, 0, (&SU_OHEX[0 as usize]) as u64, 70)
+    otacmd.field(f, e, 1, (&otabase.SU_TMP[0 as usize]) as u64, 20)
+    su_olen = ulib.to_num((&otabase.SU_TMP[0 as usize]) as u64)
+    otacmd.field(f, e, 2, (&SU_OSRV[0 as usize]) as u64, 120)
+    otacmd.field(f, e, 3, (&SU_ONAME[0 as usize]) as u64, 60)
+    return 1
+}
+
+fn su_ovl_clean_new() {
+    var k: u64 = 0
+    while su_ovl_line(k) != 0 {
+        if oafiles.su_name_ok((&SU_ONAME[0 as usize]) as u64) {
+            oafiles.su_flat((&SU_PA[0 as usize]) as u64, (&oabase.P_SU_NEWD[0 as usize]) as u64,
+                (&SU_ONAME[0 as usize]) as u64)
+            otacmd.remove((&SU_PA[0 as usize]) as u64)
+        }
+        k = k + 1
+    }
+}
+
+// Fetch + verify every overlay file into /system/new. Nothing else on the system is touched.
+fn su_ovl_stage() -> bool {
+    // Free-space precheck from the signed sizes: staging + backups need about 2x the final sizes.
+    var total: u64 = 0
+    var q: u64 = 0
+    while su_ovl_line(q) != 0 {
+        total = total + su_olen
+        q = q + 1
+    }
+    if total != 0 {
+        let fr: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_BFREE, 0, 0) * ulib.sys(ulib.SYS_SYSINFO, ulib.I_BSIZE, 0, 0)
+        if fr < total * 2 + otabase.SPACE_SLACK {
+            otacmd.err((&E_SU_OVLSPACE[0 as usize]) as u64, 0)
+            return false
+        }
+    }
+    ulib.sys(ulib.SYS_MKDIR, (&oabase.P_SU_NEWD[0 as usize]) as u64, 0, 0)
+    ulib.sys(ulib.SYS_MKDIR, (&P_SU_OLDD[0 as usize]) as u64, 0, 0)
+    var k: u64 = 0
+    var good: bool = true
+    while good && su_ovl_line(k) != 0 {
+        if !oafiles.su_name_ok((&SU_ONAME[0 as usize]) as u64)
+            || otacmd.len((&SU_OHEX[0 as usize]) as u64) != 64 || su_olen == 0
+            || otacmd.g8((&SU_OSRV[0 as usize]) as u64) == 0 {
+            otacmd.err((&E_SU_OVLBAD[0 as usize]) as u64, 0)
+            good = false
+        } else {
+            oafiles.su_flat((&SU_PA[0 as usize]) as u64, (&oabase.P_SU_NEWD[0 as usize]) as u64,
+                (&SU_ONAME[0 as usize]) as u64)
+            if !oafetch.su_fetch_item((&SU_ONAME[0 as usize]) as u64, (&SU_OSRV[0 as usize]) as u64,
+                su_olen, (&SU_OHEX[0 as usize]) as u64, (&SU_PA[0 as usize]) as u64) {
+                otacmd.err((&E_SU_OVLGET[0 as usize]) as u64, (&SU_ONAME[0 as usize]) as u64)
+                good = false
+            } else {
+                // the fetched file is created without the execute bit; /bin entries must stay runnable (0755)
+                var mode: u64 = 420
+                if oafiles.su_is_exec((&SU_ONAME[0 as usize]) as u64) {
+                    mode = 493
+                }
+                ulib.sys(oabase.SYS_CHMOD, (&SU_PA[0 as usize]) as u64, mode, 0)
+                oafiles.su_progress(su_olen)
+            }
+        }
+        k = k + 1
+    }
+    var q2: u64 = 0
+    while good && oafiles.su_link_line(q2) != 0 {
+        if !oafiles.su_link_ok((&oabase.SU_LDST[0 as usize]) as u64, (&oabase.SU_LTGT[0 as usize]) as u64) {
+            otacmd.err((&E_SU_OVLBAD[0 as usize]) as u64, 0)
+            good = false
+        }
+        q2 = q2 + 1
+    }
+    if !good {
+        su_ovl_clean_new()
+    }
+    return good
+}
+
+fn su_ovl_journal_full(j: u64) {
+    var b: [u8; 24] = [0 as u8; 24]
+    otacmd.num_at((&b[0 as usize]) as u64, otacmd.len(j))
+    otacmd.err((&E_SU_OVLJ[0 as usize]) as u64, (&b[0 as usize]) as u64)
+}
+
+fn su_ovl_step_failed(name: u64, r: u64) {
+    var b: [u8; 24] = [0 as u8; 24]
+    otacmd.num_at((&b[0 as usize]) as u64, errno.negated(r))
+    ulib.eput((&E_SU_OVLSTEP[0 as usize]) as u64)
+    ulib.eput(name)
+    ulib.eput((&E_SU_OVLERRNO[0 as usize]) as u64)
+    ulib.eput((&b[0 as usize]) as u64)
+    var nl: [u8; 2] = "\n\0"
+    ulib.eput((&nl[0 as usize]) as u64)
+}
+
+// Journal: "<1|0><name>\n" per file (1 = a /bin file with that name exists now).
+fn su_ovl_journal() -> bool {
+    let j: u64 = (&OVLJ[0 as usize]) as u64
+    regio.write8(j, 0)
+    var k: u64 = 0
+    while su_ovl_line(k) != 0 {
+        if otacmd.len(j) + otacmd.len((&SU_ONAME[0 as usize]) as u64) + 3 > OVLJ_LIMIT {
+            su_ovl_journal_full(j)
+            return false
+        }
+        oafiles.su_dest((&SU_PC[0 as usize]) as u64, (&SU_ONAME[0 as usize]) as u64)
+        var d: [u8; 2] = "0\0"
+        if oafiles.su_exists((&SU_PC[0 as usize]) as u64) {
+            d[0 as usize] = 49 as u8
+        }
+        ulib.strcat(j, (&d[0 as usize]) as u64)
+        ulib.strcat(j, (&SU_ONAME[0 as usize]) as u64)
+        ulib.strcat(j, (&otabase.W_SU_NL[0 as usize]) as u64)
+        k = k + 1
+    }
+    var lk: u64 = 0
+    while oafiles.su_link_line(lk) != 0 {
+        if otacmd.len(j) + OVLJ_LINK_ROOM > OVLJ_LIMIT {
+            su_ovl_journal_full(j)
+            return false
+        }
+        var d2: [u8; 2] = "N\0"
+        if oafiles.su_exists((&oabase.SU_LDST[0 as usize]) as u64) {
+            d2[0 as usize] = 76 as u8
+        }
+        ulib.strcat(j, (&d2[0 as usize]) as u64)
+        ulib.strcat(j, (&oabase.SU_LDST[0 as usize]) as u64)
+        ulib.strcat(j, (&W_SU_TAB[0 as usize]) as u64)
+        ulib.strcat(j, (&oabase.SU_LTGT[0 as usize]) as u64)
+        ulib.strcat(j, (&otabase.W_SU_NL[0 as usize]) as u64)
+        lk = lk + 1
+    }
+    return otacmd.file_write((&P_SU_OVL[0 as usize]) as u64, j, otacmd.len(j))
+}
+
+// Walk the journal. op 1 = swap in, 2 = restore, 3 = drop the backups. false = a step failed.
+fn su_ovl_each(op: u64) -> bool {
+    let j: u64 = (&OVLJ[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&P_SU_OVL[0 as usize]) as u64, j, OVLJ_CAP - 1)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return true
+    }
+    regio.write8(j + n, 0)
+    var i: u64 = 0
+    var good: bool = true
+    while i < n && good {
+        let had: u64 = otacmd.g8(j + i)
+        var m: u64 = 0
+        i = i + 1
+        while i < n && otacmd.g8(j + i) != 10 && m < 130 {
+            regio.write8((&SU_ONAME[0 as usize]) as u64 + m, otacmd.g8(j + i))
+            m = m + 1
+            i = i + 1
+        }
+        regio.write8((&SU_ONAME[0 as usize]) as u64 + m, 0)
+        while i < n && otacmd.g8(j + i) != 10 {
+            i = i + 1
+        }
+        i = i + 1
+        if had == 76 || had == 78 {
+            var t: u64 = 0
+            while otacmd.g8((&SU_ONAME[0 as usize]) as u64 + t) != 0 && otacmd.g8((&SU_ONAME[0 as usize]) as u64 + t) != 9 {
+                t = t + 1
+            }
+            if otacmd.g8((&SU_ONAME[0 as usize]) as u64 + t) == 9 {
+                regio.write8((&SU_ONAME[0 as usize]) as u64 + t, 0)
+                ulib.strcpy((&SU_PA[0 as usize]) as u64, (&SU_ONAME[0 as usize]) as u64)
+                ulib.strcpy((&SU_PB[0 as usize]) as u64, (&SU_ONAME[0 as usize]) as u64 + t + 1)
+                if oafiles.su_link_ok((&SU_PA[0 as usize]) as u64, (&SU_PB[0 as usize]) as u64) {
+                    if op == 1 {
+                        oafiles.su_mkparents((&SU_PA[0 as usize]) as u64)
+                        otacmd.remove((&SU_PA[0 as usize]) as u64)
+                        ulib.sys(ulib.SYS_LINK, (&SU_PB[0 as usize]) as u64, (&SU_PA[0 as usize]) as u64, 0)
+                    } else if op == 2 {
+                        otacmd.remove((&SU_PA[0 as usize]) as u64)
+                        if had == 76 {
+                            ulib.sys(ulib.SYS_LINK, (&SU_PB[0 as usize]) as u64, (&SU_PA[0 as usize]) as u64, 0)
+                        }
+                    }
+                }
+            }
+        } else if oafiles.su_name_ok((&SU_ONAME[0 as usize]) as u64) {
+            oafiles.su_flat((&SU_PA[0 as usize]) as u64, (&oabase.P_SU_NEWD[0 as usize]) as u64,
+                (&SU_ONAME[0 as usize]) as u64)
+            oafiles.su_flat((&SU_PB[0 as usize]) as u64, (&P_SU_OLDD[0 as usize]) as u64,
+                (&SU_ONAME[0 as usize]) as u64)
+            oafiles.su_dest((&SU_PC[0 as usize]) as u64, (&SU_ONAME[0 as usize]) as u64)
+            let pa: u64 = (&SU_PA[0 as usize]) as u64
+            let pb: u64 = (&SU_PB[0 as usize]) as u64
+            let pc: u64 = (&SU_PC[0 as usize]) as u64
+            if op == 1 {
+                oafiles.su_mkparents(pc)
+                if had == 49 {
+                    otacmd.remove(pb)
+                    let r1: u64 = ulib.sys(ulib.SYS_RENAME, pc, pb, 0)
+                    if ulib.bad(r1) {
+                        su_ovl_step_failed(pc, r1)
+                        good = false
+                    }
+                }
+                if good {
+                    let r2: u64 = ulib.sys(ulib.SYS_RENAME, pa, pc, 0)
+                    if ulib.bad(r2) {
+                        su_ovl_step_failed(pc, r2)
+                        good = false
+                    }
+                }
+            } else if op == 2 {
+                if had == 49 {
+                    if oafiles.su_exists(pb) {
+                        otacmd.remove(pc)
+                        ulib.sys(ulib.SYS_RENAME, pb, pc, 0)
+                    }
+                } else if !oafiles.su_exists(pa) {
+                    otacmd.remove(pc)
+                }
+                otacmd.remove(pa)
+            } else {
+                otacmd.remove(pb)
+                otacmd.remove(pa)
+            }
+        }
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return good
+}
+
+fn su_ovl_swap() -> bool {
+    if !su_ovl_journal() {
+        return false
+    }
+    return su_ovl_each(1)
+}
+
+// Put the previous /bin files back (trial lost, install failed, power cut) and forget the journal.
+// Returns true when there was something to restore.
+fn su_ovl_restore() -> bool {
+    if !oafiles.su_exists((&P_SU_OVL[0 as usize]) as u64) {
+        return false
+    }
+    su_ovl_each(2)
+    otacmd.remove((&P_SU_OVL[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.say((&S_SU_OVLREST[0 as usize]) as u64)
+    ulib.nl()
+    return true
+}
+
+// The new kernel is promoted: the overlay is final, the backups go.
+fn su_ovl_drop() {
+    if !oafiles.su_exists((&P_SU_OVL[0 as usize]) as u64) {
+        return
+    }
+    su_ovl_each(3)
+    otacmd.remove((&P_SU_OVL[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.say((&S_SU_OVLDROP[0 as usize]) as u64)
+    ulib.nl()
+}
+
+// After a live overlay: every swapped file that is a supervised shell program (taskbar, launcher)
+// has its running instance ended. Other programs keep running from the old file (their ELF was
+// copied at start) and the next start takes the new one.
+fn su_ovl_restart_shell() {
+    var k: u64 = 0
+    while su_ovl_line(k) != 0 {
+        var hit: u64 = 0
+        if ulib.streq((&SU_ONAME[0 as usize]) as u64, (&oabase.N_SH_TASKBAR[0 as usize]) as u64) {
+            hit = oafiles.su_kill_named((&oabase.N_SH_TASKBAR[0 as usize]) as u64)
+            oabase.su_shell_hit = oabase.su_shell_hit + hit
+            if hit > 0 {
+                otacmd.sagt((&S_SU_SHREST[0 as usize]) as u64, (&oabase.N_SH_TASKBAR[0 as usize]) as u64)
+            }
+        } else if ulib.streq((&SU_ONAME[0 as usize]) as u64, (&N_SH_LAUNCHER[0 as usize]) as u64) {
+            hit = oafiles.su_kill_named((&N_SH_LAUNCHER[0 as usize]) as u64)
+            oabase.su_shell_hit = oabase.su_shell_hit + hit
+            if hit > 0 {
+                otacmd.sagt((&S_SU_SHREST[0 as usize]) as u64, (&N_SH_LAUNCHER[0 as usize]) as u64)
+            }
+        }
+        k = k + 1
+    }
+}

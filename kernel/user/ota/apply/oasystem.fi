@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.clockapi
+import ota.espspace
+import ota.otabase
+import ota.otacmd
+import otagrow
+import ota.otaloader
+import ota.otaroot
+import libc.regio
+import ulib
+import ota.apply.oaapply
+import ota.apply.oabase
+import ota.apply.oaesp
+import ota.apply.oafetch
+import ota.apply.oakernel
+
+static mut P_SU_OSVER: [u8; 15] = "/etc/osversion\0"
+
+static mut S_ESP_FREE: [u8; 17] = "esp: free bytes \0"
+
+static mut S_ESP_UNKNOWN: [u8; 31] = "esp: free bytes unknown, code \0"
+
+static mut S_ESP_TOTAL: [u8; 18] = "esp: total bytes \0"
+
+static mut C_SU_FETCH: [u8; 6] = "fetch\0"
+
+static mut W_SU_RESTART: [u8; 8] = "restart\0"
+
+static mut S_SU_NEW: [u8; 25] = "system: update available\0"
+
+static mut S_SU_PEND: [u8; 32] = "system: pending trial of build \0"
+
+static mut S_SU_NOPEND: [u8; 26] = "system: no update pending\0"
+
+static mut P_SU_LOGDIR: [u8; 9] = "/var/log\0"
+
+static mut W_SU_BG: [u8; 3] = "bg\0"
+
+static mut W_SU_ARUNL: [u8; 15] = "state=running\n\0"
+
+static mut W_SU_AFAIL: [u8; 14] = "state=failed\n\0"
+
+static mut S_SU_BGGO: [u8; 66] = "system: apply started in the background, watch: ota system status\0"
+
+static mut S_SU_BGBUSY: [u8; 65] = "system: an apply is already running (state in /system/sys.apply)\0"
+
+static mut W_SU_FORCE: [u8; 6] = "force\0"
+
+static mut S_SU_STALE: [u8; 64] = "system: the previous apply died, its running state was released\0"
+
+static mut E_SU_BGFORK: [u8; 42] = "ota: could not start the background apply\0"
+
+const ALOG_MODE: u64 = 420
+
+fn cmd_sys_find() -> u64 {
+    let r: u64 = otacmd.su_check(true)
+    if r == 0 {
+        ulib.say((&S_SU_NEW[0 as usize]) as u64)
+        ulib.nl()
+        otacmd.su_notes_show()
+        otacmd.su_stand_write((&oabase.W_SU_AVAIL[0 as usize]) as u64)
+    }
+    return r
+}
+
+fn cmd_sys_fetch() -> u64 {
+    otabase.su_quiet = true
+    let r: u64 = otacmd.su_check(false)
+    if r != 0 {
+        otabase.su_quiet = false
+        return r
+    }
+    otacmd.su_notes_show()
+    if !oakernel.su_predownload() {
+        otabase.su_quiet = false
+        otacmd.su_stand_write((&oabase.W_SU_AVAIL[0 as usize]) as u64)
+        return 1
+    }
+    otacmd.su_stand_write((&oabase.W_SU_DLED[0 as usize]) as u64)
+    otabase.su_quiet = false
+    return 0
+}
+
+fn cmd_sys_reboot() -> u64 {
+    if !oaesp.su_pending() {
+        return 1
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    clockapi.sleep_ms(500)
+    ulib.sys(otabase.SYS_REBOOT, otabase.RB_RESTART, 0, 0)
+    return 0
+}
+
+// ------------------------------------------------ apply
+fn cmd_sys_apply(restart: bool) -> u64 {
+    otabase.last_err[0 as usize] = 0 as u8
+    let r: u64 = oaapply.sys_apply_steps(restart)
+    if r != 0 && otabase.last_err[0 as usize] != 0 as u8 {
+        otacmd.su_stand_write((&oabase.W_SU_FAILW[0 as usize]) as u64)
+    }
+    return r
+}
+
+fn cmd_sys_detached(restart: bool, force: bool) -> u64 {
+    if oakernel.su_bg_marked() {
+        if oakernel.su_bg_running() && !force {
+            ulib.say((&S_SU_BGBUSY[0 as usize]) as u64)
+            ulib.nl()
+            return 1
+        }
+        ulib.say((&S_SU_STALE[0 as usize]) as u64)
+        ulib.nl()
+    }
+    oafetch.su_astate_write((&W_SU_ARUNL[0 as usize]) as u64)
+    let child: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
+    if ulib.bad(child) {
+        oafetch.su_astate_write((&W_SU_AFAIL[0 as usize]) as u64)
+        return otacmd.err((&E_SU_BGFORK[0 as usize]) as u64, 0)
+    }
+    if child != 0 {
+        ulib.say((&S_SU_BGGO[0 as usize]) as u64)
+        ulib.nl()
+        return 0
+    }
+    oafetch.su_astate_write_pid()
+    ulib.sys(ulib.SYS_MKDIR, (&P_SU_LOGDIR[0 as usize]) as u64, 0, 0)
+    otacmd.remove((&oabase.P_SU_ALOG[0 as usize]) as u64)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&oabase.P_SU_ALOG[0 as usize]) as u64, ulib.O_MAKE, 0)
+    ulib.sys(ulib.SYS_CLOSE, 0, 0, 0)
+    if !ulib.bad(fd) {
+        ulib.sys(oabase.SYS_CHMOD, (&oabase.P_SU_ALOG[0 as usize]) as u64, ALOG_MODE, 0)
+        ulib.sys(ulib.SYS_DUP2, fd, 1, 0)
+        ulib.sys(ulib.SYS_DUP2, fd, 2, 0)
+        ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    }
+    oabase.su_bg = true
+    let r: u64 = cmd_sys_apply(restart)
+    if r == 0 {
+        oafetch.su_astate_write((&oabase.W_SU_ADONE[0 as usize]) as u64)
+    } else {
+        oafetch.su_astate_write((&W_SU_AFAIL[0 as usize]) as u64)
+    }
+    return r
+}
+
+fn cmd_sys_status() -> u64 {
+    otacmd.sagn((&otabase.S_SU_HERE[0 as usize]) as u64, otacmd.num9_read((&otabase.P_SU_VER[0 as usize]) as u64))
+    let n: u64 = otacmd.file_read((&P_SU_OSVER[0 as usize]) as u64, (&otabase.SYSB[0 as usize]) as u64, 200)
+    if n != 0xFFFFFFFFFFFFFFFF && n > 0 {
+        regio.write8((&otabase.SYSB[0 as usize]) as u64 + n, 0)
+        ulib.say((&otabase.SYSB[0 as usize]) as u64)
+    }
+    let m: u64 = otacmd.file_read((&oabase.P_SU_PEND[0 as usize]) as u64, (&otabase.SYSB3[0 as usize]) as u64, 300)
+    if m != 0xFFFFFFFFFFFFFFFF && m > 0 {
+        regio.write8((&otabase.SYSB3[0 as usize]) as u64 + m, 0)
+        ulib.say((&S_SU_PEND[0 as usize]) as u64)
+        ulib.nl()
+        ulib.say((&otabase.SYSB3[0 as usize]) as u64)
+    } else {
+        ulib.say((&S_SU_NOPEND[0 as usize]) as u64)
+        ulib.nl()
+    }
+    oaapply.su_apply_report()
+    return 0
+}
+
+static mut S_ESP_NONE: [u8; 16] = "esp: none found\0"
+
+static mut S_ESP_OK: [u8; 13] = "esp: mounted\0"
+
+static mut S_ESP_CONF: [u8; 23] = "esp: osboot.cfg bytes \0"
+
+static mut S_ESP_KA: [u8; 21] = "esp: osum.mb sha256 \0"
+
+static mut S_ESP_KB: [u8; 23] = "esp: osum-b.mb sha256 \0"
+
+static mut C_SU_ESP: [u8; 4] = "esp\0"
+
+static mut C_SU_LOADER: [u8; 7] = "loader\0"
+
+static mut C_SU_OSBOOT: [u8; 7] = "osboot\0"
+
+static mut C_SU_STATUS: [u8; 7] = "status\0"
+
+static mut C_SU_GROW: [u8; 5] = "grow\0"
+
+fn cmd_sys_esp() -> u64 {
+    if !oaesp.su_esp_open() {
+        ulib.say((&S_ESP_NONE[0 as usize]) as u64)
+        ulib.nl()
+        return 1
+    }
+    ulib.say((&S_ESP_OK[0 as usize]) as u64)
+    ulib.nl()
+    otacmd.sagn((&S_ESP_CONF[0 as usize]) as u64, otacmd.size((&oabase.P_SU_CONF[0 as usize]) as u64))
+    oaesp.su_esp_hash_line((&S_ESP_KA[0 as usize]) as u64, (&oabase.P_SU_KA[0 as usize]) as u64)
+    oaesp.su_esp_hash_line((&S_ESP_KB[0 as usize]) as u64, (&oabase.P_SU_KB[0 as usize]) as u64)
+    let free: u64 = espspace.free_bytes((&oabase.P_SU_DEV[0 as usize]) as u64)
+    if free != espspace.UNKNOWN {
+        otacmd.sagn((&S_ESP_FREE[0 as usize]) as u64, free)
+        otacmd.sagn((&S_ESP_TOTAL[0 as usize]) as u64, espspace.total_bytes())
+    } else {
+        otacmd.sagn((&S_ESP_UNKNOWN[0 as usize]) as u64, espspace.failure_code())
+    }
+    oaesp.su_esp_close()
+    return 0
+}
+
+fn cmd_sys_loader(args: u64, argc: u64) -> u64 {
+    if !oaesp.su_esp_open() {
+        return otacmd.err((&oabase.E_SU_ESP[0 as usize]) as u64, 0)
+    }
+    var r: u64 = 0
+    if argc < 4 || ulib.streq(ulib.arg_at(args, 3), (&C_SU_STATUS[0 as usize]) as u64) {
+        otaloader.status()
+    } else if ulib.streq(ulib.arg_at(args, 3), (&C_SU_OSBOOT[0 as usize]) as u64) {
+        if otaloader.switch_to_osboot() == otaloader.R_FAIL {
+            r = 1
+        }
+    } else {
+        otaloader.usage()
+    }
+    oaesp.su_esp_close()
+    return r
+}
+
+fn cmd_sys(args: u64, argc: u64) -> u64 {
+    if argc < 3 {
+        return cmd_sys_status()
+    }
+    let sub: u64 = ulib.arg_at(args, 2)
+    if ulib.streq(sub, (&oabase.C_SUCH[0 as usize]) as u64) {
+        return cmd_sys_find()
+    }
+    if ulib.streq(sub, (&oabase.C_EIN[0 as usize]) as u64) {
+        var rs: bool = false
+        var bg: bool = false
+        var force: bool = false
+        var k: u64 = 3
+        while k < argc {
+            if ulib.streq(ulib.arg_at(args, k), (&W_SU_RESTART[0 as usize]) as u64) {
+                rs = true
+            }
+            if ulib.streq(ulib.arg_at(args, k), (&W_SU_BG[0 as usize]) as u64) {
+                bg = true
+            }
+            if ulib.streq(ulib.arg_at(args, k), (&W_SU_FORCE[0 as usize]) as u64) {
+                force = true
+            }
+            k = k + 1
+        }
+        if otaroot.require() != 0 {
+            return 1
+        }
+        if bg {
+            return cmd_sys_detached(rs, force)
+        }
+        return cmd_sys_apply(rs)
+    }
+    if ulib.streq(sub, (&C_SU_ESP[0 as usize]) as u64) {
+        return cmd_sys_esp()
+    }
+    if ulib.streq(sub, (&C_SU_FETCH[0 as usize]) as u64) {
+        if otaroot.require() != 0 {
+            return 1
+        }
+        return cmd_sys_fetch()
+    }
+    if ulib.streq(sub, (&W_SU_RESTART[0 as usize]) as u64) {
+        return cmd_sys_reboot()
+    }
+    if ulib.streq(sub, (&C_SU_LOADER[0 as usize]) as u64) {
+        return cmd_sys_loader(args, argc)
+    }
+    if ulib.streq(sub, (&C_SU_GROW[0 as usize]) as u64) {
+        return otagrow.run(args, argc, 3)
+    }
+    if ulib.streq(sub, (&oabase.C_BEST[0 as usize]) as u64) {
+        oakernel.su_finish(false)
+        return 0
+    }
+    return cmd_sys_status()
+}
