@@ -24,7 +24,7 @@ Total: 704
 | `amlloop` | bootargs.fi |  |  |
 | `amlprt` | bootargs.fi |  |  |
 | `amlwrong` | bootargs.fi |  |  |
-| `animtrace` | bootwords_store.fi |  |  |
+| `animtrace` | words_display.fi |  |  |
 | `anmeldung` | bootargs.fi |  |  |
 | `apslow` | bootwords_hw.fi |  |  |
 | `apspin` | words_idle.fi |  |  |
@@ -46,23 +46,23 @@ Total: 704
 | `audsay` | bootwords_store.fi |  |  |
 | `audsine` | bootwords_store.fi |  |  |
 | `audstarve` | bootwords_store.fi |  |  |
-| `badclass` | bootwords_store.fi | classes |  |
+| `badclass` | words_drvstore.fi | classes |  |
 | `battfake` | bootargs.fi |  |  |
 | `bench` | hw.fi | bench, benchinos, fbperf, odb | performance budgets (boot, RAM, size, port-I/O, UI latency) vs committed baseline + 1.5x counter-proof (seconds, no VM) |
 | `blbad` | bootwords_hw.fi |  |  |
 | `blcpu` | bootwords_hw.fi |  |  |
 | `bldev` | bootwords_store.fi |  |  |
-| `blkrace` | bootwords_store.fi |  |  |
+| `blkrace` | words_blk.fi |  |  |
 | `blktab` | bootargs.fi |  |  |
 | `blnone` | bootwords_hw.fi |  |  |
 | `blpch` | bootwords_hw.fi |  |  |
-| `bootbench` | bootwords_store.fi |  |  |
+| `bootbench` | words_boot.fi |  |  |
 | `bootdev` | bootdev.fi | bootdev | BOOT-1a osboot appends bootdev=<kind> from the loaded-image device path, rootsel tries that kind first (usb stick: 1 candidate, no AHCI scan); counter-proofs bo |
 | `bootpart` | bootpart.fi |  |  |
 | `bootphase` | bootphase.fi | bootphase | on-screen boot phase strip (bootphase word) and diagnose menu entries, counter-proof without the word |
-| `btnowait` | bootwords_store.fi |  |  |
+| `btnowait` | words_bt.fi |  |  |
 | `busbench` | bootargs.fi |  |  |
-| `busleak` | bootwords_store.fi |  |  |
+| `busleak` | words_ipc.fi |  |  |
 | `caps` | bootargs.fi | caps, keymap, services, capshint |  |
 | `clipdemo` | bootargs.fi |  |  |
 | `console=` | sercon.fi | appsmerge, bootterm, storecat, inputlogin | W-A: boot word nobootterm hides the boot console window; counter-proof boot without it |
@@ -72,7 +72,7 @@ Total: 704
 | `deskrot180` | vmode.fi |  |  |
 | `deskrot270` | vmode.fi |  |  |
 | `deskrot90` | vmode.fi | rotinput | W-K input follows the output rotation (tablet/touch + relative mouse at deskrot90/180/270, click on the rotated Start button); counter-probe = tree with only th |
-| `dirindexaudit` | bootwords_store.fi |  |  |
+| `dirindexaudit` | words_blk.fi |  |  |
 | `disp` | vmode.fi | vgpudisp | word disp on virtio-vga and virtio-vga-gl keeps the virtio-gpu MMIO window (EDID probe shares BAR2), idle event poll survives, std VGA control, counter-proof VG |
 | `dispback` | vmode.fi |  |  |
 | `dispbad` | vmode.fi |  |  |
@@ -86,9 +86,9 @@ Total: 704
 | `disprot` | vmode.fi |  |  |
 | `dmarkeep` | words_dma.fi | dmarrel |  |
 | `dmarsim` | words_dma.fi |  |  |
-| `drmvblsim` | bootwords_store.fi |  |  |
-| `drvhold` | bootwords_store.fi | drvstore | driver store scan/bind, drvctl list/match/install/remove/ban/unload (/dev/drvctl, word drvhold), fw.request, counter-proofs |
-| `drvunload` | bootwords_store.fi | drvpolicy | r16 trusted keys, revocation floor, refcount unload (word drvunload) |
+| `drmvblsim` | words_display.fi |  |  |
+| `drvhold` | words_drvstore.fi | drvstore | driver store scan/bind, drvctl list/match/install/remove/ban/unload (/dev/drvctl, word drvhold), fw.request, counter-proofs |
+| `drvunload` | words_drvstore.fi | drvpolicy | r16 trusted keys, revocation floor, refcount unload (word drvunload) |
 | `ebpfbench` | bootargs.fi |  |  |
 | `ebpfdrop` | bootargs.fi |  |  |
 | `ebpftest` | bootargs.fi |  |  |
@@ -118,7 +118,7 @@ Total: 704
 | `fakereord` | words_fakeap.fi |  |  |
 | `faketxlag` | words_fakeap.fi |  |  |
 | `fakewlan` | hw.fi |  |  |
-| `fastboot` | bootwords_store.fi | fastboot, fastlist | fastboot word: 2-tick wait, no spin test, no smp measurement suite, no display selftests (fb selftest2, custom mode selftest: ~110 ms); counter-proof = same ker |
+| `fastboot` | words_boot.fi | fastboot, fastlist | fastboot word: 2-tick wait, no spin test, no smp measurement suite, no display selftests (fb selftest2, custom mode selftest: ~110 ms); counter-proof = same ker |
 | `fatro` | bootargs.fi |  |  |
 | `fbbig` | fbpanel.fi |  |  |
 | `fbcanon` | fbpanel.fi |  |  |
@@ -142,7 +142,7 @@ Total: 704
 | `fpubench` | fpu.fi |  |  |
 | `fpuforce` | fpu.fi |  |  |
 | `fpulazy` | fpu.fi |  |  |
-| `freezetmo` | bootwords_store.fi |  |  |
+| `freezetmo` | words_wach.fi |  |  |
 | `fremdtrace` | bootargs.fi |  |  |
 | `fsblind` | smp.fi |  |  |
 | `fsrace` | smp.fi |  |  |
@@ -194,19 +194,19 @@ Total: 704
 | `idlespin` | words_idle.fi | idlepower, endstate |  |
 | `initsh` | bootargs.fi |  |  |
 | `inputdiag` | bootwords_hw.fi | sam |  |
-| `intelgpu` | bootwords_store.fi | intelgpu, intelgpukernel | Intel Gen9 GPU library (ids, regs, timing, state dump, DP-AUX + EDID) against the real HP HD 620 register values, the real HP EDID+DPCD read over AUX, plane fli |
-| `intelgpuback` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
-| `intelgpublit` | bootwords_store.fi |  |  |
-| `intelgpuedid` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
-| `intelgpuflip` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
-| `intelgpumode` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
-| `intelgpuoff` | bootwords_store.fi |  |  |
+| `intelgpu` | words_intelgpu.fi | intelgpu, intelgpukernel | Intel Gen9 GPU library (ids, regs, timing, state dump, DP-AUX + EDID) against the real HP HD 620 register values, the real HP EDID+DPCD read over AUX, plane fli |
+| `intelgpuback` | words_intelgpu.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
+| `intelgpublit` | words_intelgpu.fi |  |  |
+| `intelgpuedid` | words_intelgpu.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
+| `intelgpuflip` | words_intelgpu.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
+| `intelgpumode` | words_intelgpu.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
+| `intelgpuoff` | words_intelgpu.fi |  |  |
 | `isoctest` | bootwords_hw.fi | xhciisoq | xHCI isochronous OUT in QEMU (usb-audio, word isoctest): Configure Endpoint, 200 TDs, events, bytes, wav tone |
 | `iwlboot` | bootwords_net.fi |  |  |
 | `iwlcompat` | bootwords_net.fi |  |  |
 | `iwlfhbad` | bootwords_net.fi |  |  |
 | `iwlfhbadnvm` | bootwords_net.fi |  |  |
-| `iwlfhbigcal` | bootwords_store.fi |  |  |
+| `iwlfhbigcal` | words_iwl.fi |  |  |
 | `iwlfhbind` | bootwords_net.fi | settingswifi |  |
 | `iwlfhdead` | bootwords_net.fi |  |  |
 | `iwlfhdrop` | bootwords_net.fi |  |  |
@@ -231,19 +231,19 @@ Total: 704
 | `iwlnorxexp` | bootwords_net.fi |  |  |
 | `iwlnotrace` | bootwords_net.fi |  |  |
 | `iwloldalive` | bootwords_net.fi |  |  |
-| `iwloldhdr` | bootwords_store.fi |  |  |
-| `iwloldinit` | bootwords_store.fi |  |  |
+| `iwloldhdr` | words_iwl.fi |  |  |
+| `iwloldinit` | words_iwl.fi |  |  |
 | `iwloldloss` | bootwords_net.fi |  |  |
 | `iwloldmac` | bootwords_net.fi |  |  |
-| `iwloldnotif` | bootwords_store.fi |  |  |
+| `iwloldnotif` | words_iwl.fi |  |  |
 | `iwloldpbkdf` | bootwords_net.fi |  |  |
-| `iwloldphy` | bootwords_store.fi |  |  |
+| `iwloldphy` | words_iwl.fi |  |  |
 | `iwloldrx` | bootwords_net.fi |  |  |
 | `iwloldscan` | bootwords_net.fi |  |  |
 | `iwloldslot` | bootwords_net.fi |  |  |
 | `iwloldssid` | bootwords_net.fi |  |  |
 | `iwloldtxq` | bootwords_net.fi |  |  |
-| `iwloldtype` | bootwords_store.fi |  |  |
+| `iwloldtype` | words_iwl.fi |  |  |
 | `iwlrt=` | bootwords_store.fi |  |  |
 | `iwlscanassert` | bootwords_net.fi |  |  |
 | `jarvis` | bootargs.fi | jsigheal |  |
@@ -279,7 +279,7 @@ Total: 704
 | `logquiet` | bootargs.fi |  |  |
 | `lograce` | smp.fi |  |  |
 | `lostsig` | hw.fi |  |  |
-| `lowhog` | bootwords_store.fi |  |  |
+| `lowhog` | words_mem.fi |  |  |
 | `lowhogtight` | bootwords_store.fi |  |  |
 | `memhog` | bootargs.fi |  |  |
 | `memhogn` | bootargs.fi |  |  |
@@ -291,8 +291,8 @@ Total: 704
 | `modulaus` | bootargs.fi |  |  |
 | `module` | bootargs.fi | module, drvrequires, modfault, selfhost |  |
 | `netdhot` | bootwords_hw.fi | netdidle |  |
-| `nethotlate` | bootwords_store.fi |  |  |
-| `nethotwait` | bootwords_store.fi |  |  |
+| `nethotlate` | words_net.fi |  |  |
+| `nethotwait` | words_net.fi |  |  |
 | `netlauf` | bootargs.fi |  |  |
 | `netmonbench` | netmon.fi |  |  |
 | `netvdemo` | bootargs.fi |  |  |
@@ -312,16 +312,16 @@ Total: 704
 | `noacpiev` | bootargs.fi |  |  |
 | `noaesni` | bootargs.fi |  |  |
 | `noagen` | bootargs.fi |  |  |
-| `noahciirq` | bootwords_store.fi | ahciirq | AHCI completion arrives as an MSI (vector 41, GHC.IE + PxIE) and is counted in /proc/bench; word noahciirq keeps the old pure polling and shows zero interrupts |
+| `noahciirq` | words_blk.fi | ahciirq | AHCI completion arrives as an MSI (vector 41, GHC.IE + PxIE) and is counted in /proc/bench; word noahciirq keeps the old pure polling and shows zero interrupts |
 | `noaml` | bootargs.fi |  |  |
 | `noanim` | bootargs.fi | openanim |  |
 | `noanmeldung` | bootargs.fi |  |  |
 | `noapic` | hw.fi |  |  |
 | `noareap` | bootargs.fi |  |  |
 | `noargonpar` | bootargs.fi |  |  |
-| `noarpgap` | bootwords_store.fi |  |  |
+| `noarpgap` | words_net.fi |  |  |
 | `noatime` | bootargs.fi |  |  |
-| `noaudclass` | bootwords_store.fi |  |  |
+| `noaudclass` | words_drvstore.fi |  |  |
 | `noaudio` | bootwords_store.fi | usbaudio |  |
 | `noaudirq` | bootwords_store.fi |  |  |
 | `noavx` | fpu.fi |  |  |
@@ -329,36 +329,36 @@ Total: 704
 | `nobeam` | fbpanel.fi |  |  |
 | `nobigmem` | bootargs.fi |  |  |
 | `noblank` | bootargs.fi |  |  |
-| `noblkguard` | bootwords_store.fi |  |  |
+| `noblkguard` | words_blk.fi |  |  |
 | `nobm` | hw.fi |  |  |
 | `nobootfit` | bootwords_hw.fi |  |  |
 | `nobootretry` | bootwords_hw.fi | edidroom |  |
 | `nobootterm` | bootwords_hw.fi | bootterm | W-A: boot word nobootterm hides the boot console window; counter-proof boot without it |
-| `nobridgeslot` | bootwords_store.fi | bridgeheal | a program that opens 8 connections cannot lock jarvisd out of the 8-slot TCP table (one slot kept for the bridge); counter-proof word nobridgeslot: hog holds 8, |
+| `nobridgeslot` | words_net.fi | bridgeheal | a program that opens 8 connections cannot lock jarvisd out of the 8-slot TCP table (one slot kept for the bridge); counter-proof word nobridgeslot: hog holds 8, |
 | `nobss` | bootargs.fi |  |  |
-| `nobtload` | bootwords_store.fi |  |  |
+| `nobtload` | words_bt.fi |  |  |
 | `nobus` | bootargs.fi |  |  |
-| `nobusheal` | bootwords_store.fi | busheal |  |
+| `nobusheal` | words_ipc.fi | busheal |  |
 | `nocascade` | fbpanel.fi |  |  |
-| `nochalt` | bootwords_store.fi |  |  |
-| `nochintr` | bootwords_store.fi |  |  |
-| `noclass` | bootwords_store.fi | classes |  |
+| `nochalt` | words_usb.fi |  |  |
+| `nochintr` | words_usb.fi |  |  |
+| `noclass` | words_drvstore.fi | classes |  |
 | `nocomp` | fbpanel.fi |  |  |
-| `nocow` | bootwords_store.fi |  |  |
+| `nocow` | words_mem.fi |  |  |
 | `nocpuid` | hw.fi |  |  |
 | `nocstates` | bootargs.fi |  |  |
-| `noctidwake` | bootwords_store.fi |  |  |
+| `noctidwake` | words_boot.fi |  |  |
 | `nocursor` | fbpanel.fi |  |  |
 | `nodbl` | fbpanel.fi |  |  |
-| `nodeferfree` | bootwords_store.fi |  |  |
+| `nodeferfree` | words_mem.fi |  |  |
 | `nodemand` | bootargs.fi |  |  |
 | `nodevfs` | bootargs.fi |  |  |
 | `nodhcpd` | netmon.fi |  |  |
 | `nodiff` | fbpanel.fi | vboxlag |  |
 | `nodirty` | bootargs.fi |  |  |
-| `nodisclass` | bootwords_store.fi |  |  |
+| `nodisclass` | words_drvstore.fi |  |  |
 | `nodragbar` | fbpanel.fi |  |  |
-| `nodrvlock` | bootwords_store.fi |  |  |
+| `nodrvlock` | words_blk.fi |  |  |
 | `noeargk` | words_locks.fi |  |  |
 | `noebpf` | bootargs.fi |  |  |
 | `noec` | bootwords_hw.fi | ecquery |  |
@@ -371,7 +371,7 @@ Total: 704
 | `nofpu` | fpu.fi |  |  |
 | `nofpuswitch` | fpu.fi |  |  |
 | `nofqlock` | words_locks.fi |  |  |
-| `nofreezewait` | bootwords_store.fi |  |  |
+| `nofreezewait` | words_wach.fi |  |  |
 | `nofs` | bootargs.fi |  |  |
 | `nogen` | bootargs.fi |  |  |
 | `noglasgrow` | fbpanel.fi |  |  |
@@ -382,15 +382,15 @@ Total: 704
 | `nohidskip` | fbpanel.fi | vboxlag |  |
 | `nohktab` | bootwords_hw.fi |  |  |
 | `nohltidle` | fbpanel.fi |  |  |
-| `nohotkeep` | bootwords_store.fi | usbwlan | USB-LAN lease, then WLAN connect (same subnet): WLAN stays standby, USB keeps stack + traffic, also with a deaf AP; dongle after WLAN; control words wlanfirst+n |
+| `nohotkeep` | words_net.fi | usbwlan | USB-LAN lease, then WLAN connect (same subnet): WLAN stays standby, USB keeps stack + traffic, also with a deaf AP; dongle after WLAN; control words wlanfirst+n |
 | `nohpet` | hw.fi |  |  |
-| `nohrt` | bootwords_store.fi |  |  |
+| `nohrt` | words_boot.fi |  |  |
 | `nohub` | bootargs.fi |  |  |
-| `nohubint` | bootwords_store.fi |  |  |
+| `nohubint` | words_usb.fi |  |  |
 | `nohwcur` | bootargs.fi |  |  |
 | `noi2c` | bootargs.fi | i2csim |  |
 | `noidlehouse` | words_idle.fi | linkrecover |  |
-| `noinclass` | bootwords_store.fi |  |  |
+| `noinclass` | words_drvstore.fi |  |  |
 | `noioapic` | hw.fi |  |  |
 | `noirq` | hw.fi |  |  |
 | `noiwl` | bootwords_net.fi |  |  |
@@ -404,12 +404,12 @@ Total: 704
 | `nolatfix` | bootwords_hw.fi | fps, latency | W-J/W-L input->picture <=16 ms and no gap >33 ms in the active pointer phases (AUDIT_SMP=1 UITRACE=no for one CPU); counter-proof: word nolatfix must be RED |
 | `nolayer` | bootargs.fi |  |  |
 | `nolazy` | bootargs.fi |  |  |
-| `nolegacyargs` | bootwords_store.fi | startcrash |  |
+| `nolegacyargs` | words_boot.fi | startcrash |  |
 | `nolinks` | bootargs.fi |  |  |
 | `nolock` | smp.fi |  |  |
 | `nolockall` | smp.fi |  |  |
 | `nologin` | bootargs.fi |  |  |
-| `nomatch` | bootwords_store.fi |  |  |
+| `nomatch` | words_drvstore.fi |  |  |
 | `nomin` | bootargs.fi |  |  |
 | `nommlock` | words_locks.fi |  |  |
 | `nomodule` | bootargs.fi |  |  |
@@ -421,13 +421,13 @@ Total: 704
 | `nonet` | words_net.fi |  |  |
 | `nonetmon` | netmon.fi |  |  |
 | `nonpt` | hv.fi |  |  |
-| `nonvmemany` | bootwords_store.fi | nvmemany | NVMe reads go through the read-ahead cache and stream with up to 8 sectors per command by default; counter-proof = same kernel with word nonvmemany (one command |
+| `nonvmemany` | words_blk.fi | nvmemany | NVMe reads go through the read-ahead cache and stream with up to 8 sectors per command by default; counter-proof = same kernel with word nonvmemany (one command |
 | `nooom` | bootargs.fi |  |  |
-| `noorphanreap` | bootwords_store.fi | tcporphan | 15 live guest connections (more than 8 at once, old 8-slot table gives ENFILE) fill the 16-slot TCP table, network removed, programs end: orphans (FIN_WAIT_1) a |
+| `noorphanreap` | words_net.fi | tcporphan | 15 live guest connections (more than 8 at once, old 8-slot table gives ENFILE) fill the 16-slot TCP table, network removed, programs end: orphans (FIN_WAIT_1) a |
 | `nopart` | bootargs.fi |  |  |
 | `nopci` | hw.fi |  |  |
 | `noperm` | bootargs.fi |  |  |
-| `nophykick` | bootwords_store.fi |  |  |
+| `nophykick` | words_usb.fi |  |  |
 | `nopit` | hw.fi |  |  |
 | `nopm` | hw.fi |  |  |
 | `nopowermon` | pmon.fi |  |  |
@@ -449,11 +449,11 @@ Total: 704
 | `noserial` | bootargs.fi |  |  |
 | `noserirq` | sercon.fi |  |  |
 | `noserline` | bootwords_hw.fi | serline | W-D1 serial lines stay whole (4 workers x 3 sections, torn must be 0; counter-proof word noserline) |
-| `nosetif` | bootwords_store.fi |  |  |
+| `nosetif` | words_usb.fi |  |  |
 | `noshani` | bootargs.fi |  |  |
 | `noshapes` | fbpanel.fi |  |  |
 | `noshare` | fbpanel.fi, netmon.fi |  |  |
-| `noshotsnap` | bootwords_store.fi |  |  |
+| `noshotsnap` | words_display.fi |  |  |
 | `nosig` | bootargs.fi |  |  |
 | `nosmap` | guard.fi |  |  |
 | `nosmep` | guard.fi |  |  |
@@ -463,7 +463,7 @@ Total: 704
 | `nostackgrow` | bootargs.fi |  |  |
 | `nostart` | bootargs.fi |  |  |
 | `nostepwatch` | stepprobe.fi | stepwatch |  |
-| `nostore` | bootwords_store.fi | drvloose |  |
+| `nostore` | words_drvstore.fi | drvloose |  |
 | `nostrip` | fbpanel.fi |  |  |
 | `nostrut` | bootargs.fi |  |  |
 | `nosuid` | bootargs.fi |  |  |
@@ -474,12 +474,12 @@ Total: 704
 | `notidemo` | bootargs.fi |  |  |
 | `notiledirty` | bootargs.fi |  |  |
 | `notimer` | bootargs.fi |  |  |
-| `nouphealth` | bootwords_store.fi | uphealth | LAN + USB NIC: healthy uplink stays; USB uplink without internet -> default route goes back to the LAN, /proc/net/connectivity lists online/local-only/offline;  |
-| `noupprefer` | bootwords_store.fi |  |  |
+| `nouphealth` | words_net.fi | uphealth | LAN + USB NIC: healthy uplink stays; USB uplink without internet -> default route goes back to the LAN, /proc/net/connectivity lists online/local-only/offline;  |
+| `noupprefer` | words_net.fi |  |  |
 | `nousb` | bootargs.fi | usbdesk, usbhid |  |
-| `nousbevr` | bootwords_store.fi | usbevents |  |
-| `nousbwatch` | bootwords_store.fi | usbevents |  |
-| `novbres` | bootwords_store.fi |  |  |
+| `nousbevr` | words_usb.fi | usbevents |  |
+| `nousbwatch` | words_usb.fi | usbevents |  |
+| `novbres` | words_boot.fi |  |  |
 | `novfs` | bootargs.fi |  |  |
 | `novfsall` | bootargs.fi |  |  |
 | `novgpu` | bootargs.fi | vgpuhw |  |
@@ -488,8 +488,8 @@ Total: 704
 | `nowach` | bootargs.fi |  |  |
 | `nowalk` | bootargs.fi |  |  |
 | `nowatch` | fbpanel.fi |  |  |
-| `nowbdev` | bootwords_store.fi | wbdev | write-behind table for AHCI/NVMe: batched write runs and one NVMe flush per scope; counter-proof = same kernel with word nowbdev (one command per sector) |
-| `nowblazy` | bootwords_store.fi | wblazy | lazy write-behind for pure overwrites on images without journal: sync, shutdown and idle barriers (kill -9), read after write, at least 3x fewer device commands |
+| `nowbdev` | words_blk.fi | wbdev | write-behind table for AHCI/NVMe: batched write runs and one NVMe flush per scope; counter-proof = same kernel with word nowbdev (one command per sector) |
+| `nowblazy` | words_blk.fi | wblazy | lazy write-behind for pure overwrites on images without journal: sync, shutdown and idle barriers (kill -9), read after write, at least 3x fewer device commands |
 | `nowinfix` | fbpanel.fi |  |  |
 | `nowinsweep` | fbpanel.fi |  |  |
 | `nowirelock` | bootwords_store.fi |  |  |
@@ -498,7 +498,7 @@ Total: 704
 | `nozreap` | fbpanel.fi |  |  |
 | `nurboot` | bootargs.fi |  |  |
 | `nvme` | hw.fi |  |  |
-| `nvmelost` | bootwords_store.fi | nvmetimeout | an NVMe command that never completes (word nvmelost drops one doorbell) times out on a TSC budget, the controller is reset, queues are rebuilt and the command i |
+| `nvmelost` | words_blk.fi | nvmetimeout | an NVMe command that never completes (word nvmelost drops one doorbell) times out on a TSC budget, the controller is reset, queues are rebuilt and the command i |
 | `nvpoll` | hw.fi |  |  |
 | `odb=1` | bootwords_hw.fi |  |  |
 | `ofs3fmt` | bootargs.fi |  |  |
@@ -507,8 +507,8 @@ Total: 704
 | `ohnee820` | hv.fi |  |  |
 | `ohnelme` | hv.fi |  |  |
 | `oldsata` | hw.fi |  |  |
-| `oldthaw` | bootwords_store.fi |  |  |
-| `onehc` | bootwords_store.fi | usbmulti | xHCI x2/x3 concurrently (kbd and mouse on different controllers), counter-proof word onehc |
+| `oldthaw` | words_wach.fi |  |  |
+| `onehc` | words_usb.fi | usbmulti | xHCI x2/x3 concurrently (kbd and mouse on different controllers), counter-proof word onehc |
 | `osum` | bootargs.fi | osum, installbios, xremote, bootgz |  |
 | `phases` | fbpanel.fi | fps, latency, vboxlag, installguiahci | W-J/W-L input->picture <=16 ms and no gap >33 ms in the active pointer phases (AUDIT_SMP=1 UITRACE=no for one CPU); counter-proof: word nolatfix must be RED |
 | `plugaus` | bootargs.fi |  |  |
@@ -562,7 +562,7 @@ Total: 704
 | `settings` | bootargs.fi | audit, deskctx, palette, popesc | architecture audit ratchet (docs/AUDIT-2026-12.md): files >400 lines, duplicate function bodies, helper copies, private locks, multi-store settings, /etc reader |
 | `share` | netmon.fi | smb, licenses, idlepower, wpe | counter-proofs |
 | `shatest` | bootargs.fi |  |  |
-| `slothold` | bootwords_store.fi |  |  |
+| `slothold` | words_drvstore.fi |  |  |
 | `slowsata` | hw.fi |  |  |
 | `smapraw` | guard.fi |  |  |
 | `smepraw` | guard.fi |  |  |
@@ -610,15 +610,15 @@ Total: 704
 | `usbstick` | bootargs.fi |  |  |
 | `usbstop` | bootargs.fi |  |  |
 | `usbtrace` | bootwords_hw.fi |  |  |
-| `vbres` | bootwords_store.fi | vbres | VirtualBox timer-vCPU reserve: with vbres the last vCPU never runs tasks, without it nothing changes |
+| `vbres` | words_boot.fi | vbres | VirtualBox timer-vCPU reserve: with vbres the last vCPU never runs tasks, without it nothing changes |
 | `vecproc` | fpu.fi |  |  |
 | `vfs` | bootargs.fi |  |  |
-| `vgpu3d` | bootwords_store.fi | vgpu3d | virtio-gpu 3D (virgl) in QEMU with host GL under Xvfb: capset, context, CLEAR + readback, fences, 3 controls |
-| `vgpu3dcomp` | bootwords_store.fi | vgpu3dcomp | virgl composition: 4 layers as textured quads with blend state vs CPU reference, guest-CPU A/B (cpu cycles vs command build vs host round trip), 3 controls |
-| `vgpu3dnoblend` | bootwords_store.fi |  |  |
-| `vgpu3dnodraw` | bootwords_store.fi |  |  |
-| `vgpu3dnoup` | bootwords_store.fi |  |  |
-| `vgpu3dskip` | bootwords_store.fi |  |  |
+| `vgpu3d` | words_vgpu.fi | vgpu3d | virtio-gpu 3D (virgl) in QEMU with host GL under Xvfb: capset, context, CLEAR + readback, fences, 3 controls |
+| `vgpu3dcomp` | words_vgpu.fi | vgpu3dcomp | virgl composition: 4 layers as textured quads with blend state vs CPU reference, guest-CPU A/B (cpu cycles vs command build vs host round trip), 3 controls |
+| `vgpu3dnoblend` | words_vgpu.fi |  |  |
+| `vgpu3dnodraw` | words_vgpu.fi |  |  |
+| `vgpu3dnoup` | words_vgpu.fi |  |  |
+| `vgpu3dskip` | words_vgpu.fi |  |  |
 | `vgpuereig` | bootargs.fi |  |  |
 | `vgpuextend` | bootwords_hw.fi |  |  |
 | `vgpuheads` | bootwords_hw.fi | vgpuheads |  |
@@ -640,11 +640,11 @@ Total: 704
 | `vsync` | bootargs.fi | vsync |  |
 | `wach` | bootargs.fi |  |  |
 | `wacharm` | bootargs.fi |  |  |
-| `wachburn` | bootwords_store.fi |  |  |
+| `wachburn` | words_wach.fi |  |  |
 | `wachmess` | bootargs.fi |  |  |
 | `wachpruef` | bootargs.fi |  |  |
 | `waitfirst` | bootargs.fi |  |  |
-| `wfnoguard` | bootwords_store.fi | wlanguard |  |
+| `wfnoguard` | words_wlan.fi | wlanguard |  |
 | `wig` | bootargs.fi |  |  |
 | `wigapp=` | pmon.fi |  |  |
 | `wigfiles` | bootargs.fi |  |  |
@@ -657,27 +657,27 @@ Total: 704
 | `wignokeys` | bootargs.fi |  |  |
 | `wigspeicher` | bootargs.fi |  |  |
 | `wigstart` | bootargs.fi |  |  |
-| `wlanfirst` | bootwords_store.fi | usbwlan, wlanguard | USB-LAN lease, then WLAN connect (same subnet): WLAN stays standby, USB keeps stack + traffic, also with a deaf AP; dongle after WLAN; control words wlanfirst+n |
-| `wlanforce` | bootwords_store.fi |  |  |
-| `wlanhot` | bootwords_store.fi | settingswifi |  |
+| `wlanfirst` | words_wlan.fi | usbwlan, wlanguard | USB-LAN lease, then WLAN connect (same subnet): WLAN stays standby, USB keeps stack + traffic, also with a deaf AP; dongle after WLAN; control words wlanfirst+n |
+| `wlanforce` | words_wlan.fi |  |  |
+| `wlanhot` | words_wlan.fi | settingswifi |  |
 | `wlannoloss` | bootwords_net.fi |  |  |
-| `wlbcbytes` | bootwords_store.fi |  |  |
-| `wldq` | bootwords_store.fi |  |  |
-| `wldtim` | bootwords_store.fi |  |  |
-| `wlforcefq` | bootwords_store.fi |  |  |
+| `wlbcbytes` | words_wlan.fi |  |  |
+| `wldq` | words_wlan.fi |  |  |
+| `wldtim` | words_wlan.fi |  |  |
+| `wlforcefq` | words_wlan.fi |  |  |
 | `wlforeign` | bootargs.fi |  |  |
-| `wlgrp` | bootwords_store.fi |  |  |
-| `wlhwc` | bootwords_store.fi |  |  |
-| `wllq` | bootwords_store.fi |  |  |
-| `wlnodefq` | bootwords_store.fi |  |  |
+| `wlgrp` | words_wlan.fi |  |  |
+| `wlhwc` | words_wlan.fi |  |  |
+| `wllq` | words_wlan.fi |  |  |
+| `wlnodefq` | words_wlan.fi |  |  |
 | `wlnorekey` | words_net.fi |  |  |
-| `wlnotxwait` | bootwords_store.fi |  |  |
-| `wlplain` | bootwords_store.fi |  |  |
-| `wlsta` | bootwords_store.fi |  |  |
-| `wlswgrp` | bootwords_store.fi |  |  |
-| `wlswtx` | bootwords_store.fi |  |  |
-| `wltrace` | bootwords_store.fi |  |  |
-| `wltxoff` | bootwords_store.fi |  |  |
+| `wlnotxwait` | words_wlan.fi |  |  |
+| `wlplain` | words_wlan.fi |  |  |
+| `wlsta` | words_wlan.fi |  |  |
+| `wlswgrp` | words_wlan.fi |  |  |
+| `wlswtx` | words_wlan.fi |  |  |
+| `wltrace` | words_wlan.fi |  |  |
+| `wltxoff` | words_wlan.fi |  |  |
 | `wm` | bootargs.fi | wm, framebudget, kbdwd, waylandkill |  |
 | `wmacryl` | bootargs.fi |  |  |
 | `wmanim` | bootargs.fi |  |  |
@@ -686,17 +686,17 @@ Total: 704
 | `wmbnois=` | bootargs.fi |  |  |
 | `wmbtint=` | bootargs.fi |  |  |
 | `wmdauer` | bootargs.fi |  |  |
-| `wmdgpu` | bootwords_store.fi | gpucomp |  |
-| `wmdgpuclip` | bootwords_store.fi |  |  |
-| `wmdgpuclipbad` | bootwords_store.fi |  |  |
-| `wmdgpufull` | bootwords_store.fi |  |  |
-| `wmdgpunoclip` | bootwords_store.fi |  |  |
-| `wmdgpunodmg` | bootwords_store.fi |  |  |
-| `wmdgpunoup` | bootwords_store.fi |  |  |
-| `wmdgpupresentbad` | bootwords_store.fi |  |  |
-| `wmdgpuprobe` | bootwords_store.fi |  |  |
-| `wmdgpuscanout` | bootwords_store.fi |  |  |
-| `wmdgpushift` | bootwords_store.fi |  |  |
+| `wmdgpu` | words_vgpu.fi | gpucomp |  |
+| `wmdgpuclip` | words_vgpu.fi |  |  |
+| `wmdgpuclipbad` | words_vgpu.fi |  |  |
+| `wmdgpufull` | words_vgpu.fi |  |  |
+| `wmdgpunoclip` | words_vgpu.fi |  |  |
+| `wmdgpunodmg` | words_vgpu.fi |  |  |
+| `wmdgpunoup` | words_vgpu.fi |  |  |
+| `wmdgpupresentbad` | words_vgpu.fi |  |  |
+| `wmdgpuprobe` | words_vgpu.fi |  |  |
+| `wmdgpuscanout` | words_vgpu.fi |  |  |
+| `wmdgpushift` | words_vgpu.fi |  |  |
 | `wmhold` | bootargs.fi |  |  |
 | `wmlift=` | bootargs.fi |  |  |
 | `wmnocache` | bootargs.fi |  |  |

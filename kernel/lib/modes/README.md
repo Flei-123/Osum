@@ -14,5 +14,11 @@ Old words still defined there are listed in `tools/bootwords/adhoc.txt` and move
 define the constant in the group file, alias it in kstate (`const M_X: u64 = words_group.M_X`),
 delete the hand-written parse block and the line in `adhoc.txt`.
 
+Words that disturb the serial log or hold the machine (`serhold`, `serholdsti`, `serwiden`, `nowirelock`, `s3rtc`) and words starting with the
+lead word `usb` (`usbloss`, `usblossff`, `usbnorescan`) stay handwritten in `kernel/init/bootwords_store.fi`: the `bootwordreg` gate boots with every
+registry word at once and parses the serial line and the resulting bit map.
+
+Groups: iwl, wlan, net, drvstore, usb, blk, bt, wach, vgpu, intelgpu, boot, mem, ipc, display (named after the subsystem that reads the word).
+
 Callers: `kernel/init/bootwords.fi`, `kernel/lib/bootword.fi`.
 Gates: `bootwords` (lint, doc), `bootwordreg` (tables, `/proc/bootwords`).
