@@ -46,7 +46,7 @@ Real-device facts read on 06.12.2026 (`/bin/cat /proc/drivers`, `/proc/gpu`, `/p
 | NVIDIA | none | missing | none | n/a | basic modeset/GOP only; r1255 |
 | PS/2 | `ps2`, `ps2m`, `kbd` | done | `ps2*` | HP (ps2 seen) | |
 | I2C-HID / LPSS I2C | `lpss-i2c`, `i2c-hid` | done (Surface fix: pciassign) | `i2camd`, `hwprofile` | Surface: unverified | touchpad parser work by other worker |
-| Touchscreen / pen (THC, IPTS, WCOM481A, ELAN, Goodix) | none | missing | none | Surface 00:10.6 a0d0, HP ACPI WCOM481A unclaimed | r1257 |
+| Touchscreen / pen (THC, IPTS, WCOM481A, ELAN, Goodix) | none | missing | none | Surface 00:10.6 a0d0, HP ACPI WCOM481A: i2chid binds it through `_DSM` (descriptor register 0, fixed 8.12., not yet seen on the device) | r1257 |
 | Sensors (ALS, accel/gyro, hinge, ISH 8086:9d35 / a0fc) | none | missing | none | HP ISH 00:13.0 unclaimed | |
 | Fingerprint (Validity 138a:0092, Goodix 27c6:*, Synaptics 06cb:*) | none | missing | none | HP 138a:0092 class 0xff unclaimed | libfprint-style protocol, vendor firmware; r1257 |
 | Gamepad | HID generic only | partial | `usbhid` | unverified | |

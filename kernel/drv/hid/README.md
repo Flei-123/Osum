@@ -7,4 +7,4 @@ Input drivers: PS/2, USB HID report path, I2C-HID touchpads, and input configura
 - `ps2m.fi` / `ps2m-aus.fi` PS/2 mouse driver and discrete wheel path (`wheel`, `hwheel`).
 - `hidin.fi` HID report consumer: feeds `lib/touchgest/gest.fi`, translates touchpad scroll to sub-pixel `1/16 px` deltas (`gfx.mouse_scroll` / `gfx.mouse_scroll_end`), keeps raw-pad fallback when gestures are off.
 - `i2chid.fi`, `i2camd.fi`, `amdgpio.fi` I2C-HID host, AMD DesignWare ACPI walk, and pinctrl-amd attention sampling.
-- Gates: `tools/hid`, `tools/hidwheel`, `tools/ptrcfg`, `tools/sam`, `tools/i2csim`, `tools/i2camd`, `tools/touchsim`. Real-hardware dump: `docs/hwsnap.md`.
+- Gates: `tools/hid`, `tools/hidwheel`, `tools/ptrcfg`, `tools/sam`, `tools/i2csim`, `tools/i2camd`, `tools/touchsim`. Real-hardware dump: `docs/hwsnap.md`. HP touch screen (WCOM481A, `_DSM` descriptor register 0) is covered by `tools/touchhp` against the real HP DSDT.
