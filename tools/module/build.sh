@@ -34,7 +34,12 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/k/arch"
 
-cp -f "$QUELLE" "$TMP/k/" || exit 1
+QDIR=$(dirname "$QUELLE")
+if [[ $QDIR != module && $QDIR != module/store && $QDIR != . ]]; then
+    cp -f "$QDIR"/*.fi "$TMP/k/" || exit 1
+else
+    cp -f "$QUELLE" "$TMP/k/" || exit 1
+fi
 
 such() {
     local t; t=$(find kernel -name "$1" -type f -not -path '*/user/*' | head -1)
@@ -48,6 +53,7 @@ done
 for f in kstate.fi errno.fi; do
     cp -f "$(such $f)" "$TMP/k/lib/$f" || exit 1
 done
+cp -a kernel/lib/modes "$TMP/k/lib/modes" || exit 1
 cp -f "$(such arch.fi)" "$(such machine.fi)" "$(such cpu.fi)" "$TMP/k/arch/" || exit 1
 cp -f "$(such gfx-off.fi)" "$TMP/k/gfx/gfx.fi" || exit 1
 mkdir -p "$TMP/k/drv/hid" "$TMP/k/fs"

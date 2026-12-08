@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import thc_regs
+
+extern fn k_frames(n: u64) -> u64;
+extern fn k_frames_free(addr: u64, n: u64) -> u64;
+
+export {
+    RING_SLOTS, PAGE_BYTES,
+    alloc, release, allocated,
+    program_rxdma2, stop_rxdma2,
+    slot_buf, seed_slot, has_pending, consume_next
+}
+
+const RING_SLOTS: u64 = 16
+const PAGE_BYTES: u64 = 4096
+const PRD_BYTES: u64 = 16
+const PRD_TABLE_STRIDE: u64 = 256
+const PRD_PAGES: u64 = 1
+const DATA_PAGES: u64 = 16
+
+// Intel THC PRD addresses are 1 KiB aligned (lower 10 bits omitted in bits [53:0]).
+const ADDR_SHIFT: u64 = 10
+const PRD_IOC_BIT: u64 = 0x8000000000000000
+const PRD_EOP_BIT: u64 = 0x01000000
+const PRD_LEN_MASK: u64 = 0x00FFFFFF
+const PTR_INDEX_MASK: u64 = 0x7F
+const PTR_WRAP_BIT: u64 = 0x80
+
+static mut prd_base: u64 = 0
+static mut data_base: u64 = 0
+static mut rptr: u64 = 0
+static mut sim_wptr: u64 = 0
+static mut sim_len: [u64; 16] = [0 as u64; 16]
+
+fn prd_entry_addr(slot: u64) -> u64 {
+    return prd_base + slot * PRD_TABLE_STRIDE
+}
+
+fn slot_buf(slot: u64) -> u64 {
+    return data_base + (slot & (RING_SLOTS - 1)) * PAGE_BYTES
+}
+
+fn allocated() -> bool {
+    return prd_base != 0 && data_base != 0
+}
+
+fn init_prds() {
+    var s: u64 = 0
+    while s < RING_SLOTS {
+        let e: u64 = prd_entry_addr(s)
+        let buf: u64 = slot_buf(s)
+        let w0: u64 = (buf >> ADDR_SHIFT) | PRD_IOC_BIT
+        let w1: u64 = (PAGE_BYTES & PRD_LEN_MASK) | PRD_EOP_BIT
+        __mmio_write64(e as *mut u64, w0)
+        __mmio_write64((e + 8) as *mut u64, w1)
+        sim_len[s as usize] = 0
+        s = s + 1
+    }
+    rptr = 0
+    sim_wptr = 0
+}
+
+fn alloc() -> bool {
+    if allocated() {
+        return true
+    }
+    prd_base = k_frames(PRD_PAGES)
+    if prd_base == 0 {
+        return false
+    }
+    data_base = k_frames(DATA_PAGES)
+    if data_base == 0 {
+        let _rc: u64 = k_frames_free(prd_base, PRD_PAGES)
+        prd_base = 0
+        return false
+    }
+    init_prds()
+    return true
+}
+
+fn release() {
+    if data_base != 0 {
+        let _rc: u64 = k_frames_free(data_base, DATA_PAGES)
+        data_base = 0
+    }
+    if prd_base != 0 {
+        let _rc: u64 = k_frames_free(prd_base, PRD_PAGES)
+        prd_base = 0
+    }
+    rptr = 0
+    sim_wptr = 0
+}
+
+fn program_rxdma2(mmio: u64) {
+    if !allocated() || mmio == 0 {
+        return
+    }
+    thc_regs.clr_bits32(mmio, thc_regs.REG_READ_DMA_CNTRL_2, thc_regs.DMA_START)
+    thc_regs.wr32(mmio, thc_regs.REG_RPRD_BA_LOW_2, prd_base & 0xFFFFFFFF)
+    thc_regs.wr32(mmio, thc_regs.REG_RPRD_BA_HI_2, (prd_base >> 32) & 0xFFFFFFFF)
+    // PCD = RING_SLOTS - 1 (0-based PRD table count), PTEC = 0 (1 PRD entry per table).
+    thc_regs.wr32(mmio, thc_regs.REG_RPRD_CNTRL_2, (RING_SLOTS - 1) & thc_regs.RPRD_PCD_MASK)
+    thc_regs.wr32(mmio, thc_regs.REG_READ_DMA_CNTRL_2, thc_regs.DMA_START)
+}
+
+fn stop_rxdma2(mmio: u64) {
+    if mmio == 0 {
+        return
+    }
+    thc_regs.clr_bits32(mmio, thc_regs.REG_READ_DMA_CNTRL_2, thc_regs.DMA_START | thc_regs.DMA_IE_EOF)
+}
+
+fn advance_ptr(p: u64) -> u64 {
+    let idx: u64 = (p & PTR_INDEX_MASK) + 1
+    let wrap: u64 = p & PTR_WRAP_BIT
+    if idx >= RING_SLOTS {
+        return wrap ^ PTR_WRAP_BIT
+    }
+    return wrap | idx
+}
+
+fn seed_slot(src: u64, len: u64) -> bool {
+    if !allocated() || len == 0 || len > PAGE_BYTES {
+        return false
+    }
+    let idx: u64 = sim_wptr & PTR_INDEX_MASK
+    let dst: u64 = slot_buf(idx)
+    var i: u64 = 0
+    while i < len {
+        let b: u8 = __mmio_read8((src + i) as *mut u8)
+        __mmio_write8((dst + i) as *mut u8, b)
+        i = i + 1
+    }
+    sim_len[idx as usize] = len
+    sim_wptr = advance_ptr(sim_wptr)
+    return true
+}
+
+fn hw_wptr(mmio: u64) -> u64 {
+    let reg: u64 = thc_regs.rd32(mmio, thc_regs.REG_READ_DMA_CNTRL_2)
+    return (reg >> thc_regs.DMA_WPTR_SHIFT) & thc_regs.DMA_PTR_MASK
+}
+
+fn has_pending(mmio: u64, sim: bool) -> bool {
+    if !allocated() {
+        return false
+    }
+    if sim {
+        return rptr != sim_wptr
+    }
+    if mmio == 0 {
+        return false
+    }
+    return rptr != hw_wptr(mmio)
+}
+
+fn consume_next(mmio: u64, sim: bool, out_len: u64) -> u64 {
+    if !has_pending(mmio, sim) {
+        __mmio_write64(out_len as *mut u64, 0)
+        return 0
+    }
+    let idx: u64 = rptr & PTR_INDEX_MASK
+    let buf: u64 = slot_buf(idx)
+    var len: u64 = 0
+    if sim {
+        len = sim_len[idx as usize]
+    } else {
+        let w1: u64 = __mmio_read64((prd_entry_addr(idx) + 8) as *mut u64)
+        len = w1 & PRD_LEN_MASK
+        if len > PAGE_BYTES {
+            len = PAGE_BYTES
+        }
+    }
+    __mmio_write64(out_len as *mut u64, len)
+    rptr = advance_ptr(rptr)
+    if !sim && mmio != 0 {
+        let cur: u64 = thc_regs.rd32(mmio, thc_regs.REG_READ_DMA_CNTRL_2)
+        let cleared: u64 = cur & (~(thc_regs.DMA_PTR_MASK << thc_regs.DMA_RPTR_SHIFT))
+        thc_regs.wr32(mmio, thc_regs.REG_READ_DMA_CNTRL_2, cleared | (rptr << thc_regs.DMA_RPTR_SHIFT))
+        thc_regs.wr32(mmio, thc_regs.REG_READ_DMA_INT_STS_2, 0x1F)
+    }
+    return buf
+}
