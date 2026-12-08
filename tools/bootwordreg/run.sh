@@ -39,7 +39,8 @@ boot_modes() {
         -serial "file:$log" -display none -no-reboot >/dev/null 2>&1 &
     pid=$!
     for i in $(seq 1 300); do
-        grep -aq '^boot: modes' "$log" 2>/dev/null && break
+        # Wait for the line after the dump: the serial file is polled while the dump line is still being written
+        [ "$(grep -a -A1 '^boot: modes' "$log" 2>/dev/null | wc -l)" -ge 2 ] && break
         kill -0 "$pid" 2>/dev/null || break
         sleep 0.2
     done
