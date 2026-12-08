@@ -25,6 +25,8 @@ YRES=800
   python3 -I tools/settingsnav/steps.py 30; echo "warte 3"; echo "foto 01-touchpad"
   echo "klickauf srecttptap"; echo "warte 2"
   echo "klickauf srecttpnat"; echo "warte 2"
+  # The slider sits below the fold of the flex pane (design-system paddings): scroll it into view first.
+  echo "fahre 700,400"; echo "rad -3"; echo "warte 3"
   echo "klickauf srecttpspd"; echo "warte 2"
   echo "fahre 700,400"; echo "rad -10"; echo "warte 4"; echo "klickauf srecttpsw3"; echo "warte 2"; echo "foto 02-touchpad-changed"
 } > "$DREH"
