@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// L2CAP BR/EDR signalling (CID 0x0001) PDU builders and parsers, Bluetooth Core Vol 3 Part A 4.
+// A PDU here is the signalling payload only; wrap it with `l2cap.build_acl(dst, handle, CID_BR_SIG, pdu, n)`.
+import libc.octets
+
+export {
+    CID_BR_SIG, CID_DYNAMIC_FIRST, PSM_SDP, PSM_AVDTP, MTU_DEFAULT, MTU_MIN,
+    SIG_CMD_REJECT, SIG_CONN_REQ, SIG_CONN_RSP, SIG_CFG_REQ, SIG_CFG_RSP, SIG_DISC_REQ, SIG_DISC_RSP,
+    CONN_OK, CONN_PENDING, CONN_PSM_UNSUPPORTED, CONN_NO_RESOURCES, CFG_OK, CFG_UNACCEPTABLE, CFG_REJECTED,
+    REJECT_NOT_UNDERSTOOD, REJECT_INVALID_CID,
+    build_conn_req, build_conn_rsp, build_cfg_req, build_cfg_rsp, build_disc_req, build_disc_rsp, build_reject,
+    sig_ok, sig_code, sig_id, sig_len, sig_data,
+    conn_req_ok, conn_req_psm, conn_req_scid, conn_rsp_ok, conn_rsp_dcid, conn_rsp_scid, conn_rsp_result,
+    cfg_req_ok, cfg_req_dcid, cfg_req_flags, cfg_req_mtu, cfg_rsp_ok, cfg_rsp_scid, cfg_rsp_result,
+    disc_ok, disc_dcid, disc_scid
+}
+
+const CID_BR_SIG: u64 = 1
+const CID_DYNAMIC_FIRST: u64 = 0x0040
+const PSM_SDP: u64 = 0x0001
+const PSM_AVDTP: u64 = 0x0019
+const MTU_DEFAULT: u64 = 672
+const MTU_MIN: u64 = 48
+
+const SIG_CMD_REJECT: u64 = 0x01
+const SIG_CONN_REQ: u64 = 0x02
+const SIG_CONN_RSP: u64 = 0x03
+const SIG_CFG_REQ: u64 = 0x04
+const SIG_CFG_RSP: u64 = 0x05
+const SIG_DISC_REQ: u64 = 0x06
+const SIG_DISC_RSP: u64 = 0x07
+
+const CONN_OK: u64 = 0
+const CONN_PENDING: u64 = 1
+const CONN_PSM_UNSUPPORTED: u64 = 2
+const CONN_NO_RESOURCES: u64 = 4
+const CFG_OK: u64 = 0
+const CFG_UNACCEPTABLE: u64 = 1
+const CFG_REJECTED: u64 = 2
+const REJECT_NOT_UNDERSTOOD: u64 = 0
+const REJECT_INVALID_CID: u64 = 2
+
+const SIG_HDR: u64 = 4
+const OPT_MTU: u64 = 1
+const OPT_MTU_LEN: u64 = 2
+const OPT_HDR: u64 = 2
+
+fn put_hdr(dst: u64, code: u64, id: u64, len: u64) {
+    octets.st8(dst, 0, code)
+    octets.st8(dst, 1, id)
+    octets.st16(dst, 2, len)
+}
+
+fn build_conn_req(dst: u64, id: u64, psm: u64, scid: u64) -> u64 {
+    put_hdr(dst, SIG_CONN_REQ, id, 4)
+    octets.st16(dst, 4, psm)
+    octets.st16(dst, 6, scid)
+    return SIG_HDR + 4
+}
+
+fn build_conn_rsp(dst: u64, id: u64, dcid: u64, scid: u64, result: u64) -> u64 {
+    put_hdr(dst, SIG_CONN_RSP, id, 8)
+    octets.st16(dst, 4, dcid)
+    octets.st16(dst, 6, scid)
+    octets.st16(dst, 8, result)
+    octets.st16(dst, 10, 0)
+    return SIG_HDR + 8
+}
+
+// Config Request carrying one MTU option (the largest SDU we accept on this channel).
+fn build_cfg_req(dst: u64, id: u64, dcid: u64, mtu: u64) -> u64 {
+    put_hdr(dst, SIG_CFG_REQ, id, 8)
+    octets.st16(dst, 4, dcid)
+    octets.st16(dst, 6, 0)
+    octets.st8(dst, 8, OPT_MTU)
+    octets.st8(dst, 9, OPT_MTU_LEN)
+    octets.st16(dst, 10, mtu)
+    return SIG_HDR + 8
+}
+
+fn build_cfg_rsp(dst: u64, id: u64, scid: u64, result: u64) -> u64 {
+    put_hdr(dst, SIG_CFG_RSP, id, 6)
+    octets.st16(dst, 4, scid)
+    octets.st16(dst, 6, 0)
+    octets.st16(dst, 8, result)
+    return SIG_HDR + 6
+}
+
+fn build_disc_req(dst: u64, id: u64, dcid: u64, scid: u64) -> u64 {
+    put_hdr(dst, SIG_DISC_REQ, id, 4)
+    octets.st16(dst, 4, dcid)
+    octets.st16(dst, 6, scid)
+    return SIG_HDR + 4
+}
+
+fn build_disc_rsp(dst: u64, id: u64, dcid: u64, scid: u64) -> u64 {
+    put_hdr(dst, SIG_DISC_RSP, id, 4)
+    octets.st16(dst, 4, dcid)
+    octets.st16(dst, 6, scid)
+    return SIG_HDR + 4
+}
+
+fn build_reject(dst: u64, id: u64, reason: u64) -> u64 {
+    put_hdr(dst, SIG_CMD_REJECT, id, 2)
+    octets.st16(dst, 4, reason)
+    return SIG_HDR + 2
+}
+
+fn sig_ok(buf: u64, n: u64) -> bool {
+    if n < SIG_HDR {
+        return false
+    }
+    return SIG_HDR + octets.ld16(buf, 2) <= n
+}
+
+fn sig_code(buf: u64) -> u64 {
+    return octets.ld8(buf, 0)
+}
+
+fn sig_id(buf: u64) -> u64 {
+    return octets.ld8(buf, 1)
+}
+
+fn sig_len(buf: u64) -> u64 {
+    return octets.ld16(buf, 2)
+}
+
+fn sig_data(buf: u64) -> u64 {
+    return buf + SIG_HDR
+}
+
+// Fixed-size commands must match their length field exactly; a wrong length is a malformed PDU.
+fn fixed_ok(buf: u64, n: u64, code: u64, len: u64) -> bool {
+    return sig_ok(buf, n) && sig_code(buf) == code && sig_len(buf) == len
+}
+
+fn conn_req_ok(buf: u64, n: u64) -> bool {
+    return fixed_ok(buf, n, SIG_CONN_REQ, 4)
+}
+
+fn conn_req_psm(buf: u64) -> u64 {
+    return octets.ld16(buf, 4)
+}
+
+fn conn_req_scid(buf: u64) -> u64 {
+    return octets.ld16(buf, 6)
+}
+
+fn conn_rsp_ok(buf: u64, n: u64) -> bool {
+    return fixed_ok(buf, n, SIG_CONN_RSP, 8)
+}
+
+fn conn_rsp_dcid(buf: u64) -> u64 {
+    return octets.ld16(buf, 4)
+}
+
+fn conn_rsp_scid(buf: u64) -> u64 {
+    return octets.ld16(buf, 6)
+}
+
+fn conn_rsp_result(buf: u64) -> u64 {
+    return octets.ld16(buf, 8)
+}
+
+fn cfg_req_ok(buf: u64, n: u64) -> bool {
+    return sig_ok(buf, n) && sig_code(buf) == SIG_CFG_REQ && sig_len(buf) >= 4
+}
+
+fn cfg_req_dcid(buf: u64) -> u64 {
+    return octets.ld16(buf, 4)
+}
+
+fn cfg_req_flags(buf: u64) -> u64 {
+    return octets.ld16(buf, 6)
+}
+
+// Walks the option list; returns the MTU option value or 0 when absent or the list is malformed.
+fn cfg_req_mtu(buf: u64) -> u64 {
+    let end: u64 = SIG_HDR + sig_len(buf)
+    var at: u64 = SIG_HDR + 4
+    while at + OPT_HDR <= end {
+        let kind: u64 = octets.ld8(buf, at) & 0x7F
+        let len: u64 = octets.ld8(buf, at + 1)
+        if at + OPT_HDR + len > end {
+            return 0
+        }
+        if kind == OPT_MTU && len == OPT_MTU_LEN {
+            return octets.ld16(buf, at + OPT_HDR)
+        }
+        at = at + OPT_HDR + len
+    }
+    return 0
+}
+
+fn cfg_rsp_ok(buf: u64, n: u64) -> bool {
+    return sig_ok(buf, n) && sig_code(buf) == SIG_CFG_RSP && sig_len(buf) >= 6
+}
+
+fn cfg_rsp_scid(buf: u64) -> u64 {
+    return octets.ld16(buf, 4)
+}
+
+fn cfg_rsp_result(buf: u64) -> u64 {
+    return octets.ld16(buf, 8)
+}
+
+// Disconnection Request and Response share the layout: DCID then SCID.
+fn disc_ok(buf: u64, n: u64) -> bool {
+    if !sig_ok(buf, n) || sig_len(buf) != 4 {
+        return false
+    }
+    let code: u64 = sig_code(buf)
+    return code == SIG_DISC_REQ || code == SIG_DISC_RSP
+}
+
+fn disc_dcid(buf: u64) -> u64 {
+    return octets.ld16(buf, 4)
+}
+
+fn disc_scid(buf: u64) -> u64 {
+    return octets.ld16(buf, 6)
+}
