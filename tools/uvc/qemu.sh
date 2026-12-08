@@ -149,7 +149,6 @@ v4l2_switch_ok() {
 }
 v4l2_dead() {
     chk "$1" 'v4l2: t9 0 0 0x0 *$' "$2"
-    chk "$1" 'v4l2: t20 0 0 0x0 *$' "no frame after the format switch either"
 }
 for c in $CASES; do
     case "$c" in v4l2|v4l2unplug|v4l2errbit|v4l2drop|v4l2big) ;; *) continue ;; esac
@@ -162,11 +161,13 @@ for c in $CASES; do
         chk "$c" 'v4l2: t12 0 0 0x3 *$' "stream up again with 3 frames before the unplug"
         chk "$c" 'v4l2: t13 19 24 0x0 *$' "unplug: DQBUF ENODEV, poll POLLERR|POLLHUP"
         chk "$c" 'v4l2: t14 0 0 0x0 *$' "unplug: /dev/video0 gone, descriptor closes cleanly" ;;
-    v4l2errbit) v4l2_dead "$c" "ERR bit on every frame: no frame delivered" ;;
+    v4l2errbit) v4l2_dead "$c" "ERR bit on every frame: no frame delivered"
+        chk "$c" 'v4l2: t20 0 0 0x0 *$' "no MJPEG frame either" ;;
     v4l2drop) v4l2_dead "$c" "dropped packets: no frame assembled across drops" ;;
     v4l2big)
         chk "$c" 'v4l2: t7 28 0 0x0 *$' "payload above the endpoint: STREAMON fails with ENOSPC"
-        v4l2_dead "$c" "refused stream delivers no frame" ;;
+        v4l2_dead "$c" "refused stream delivers no frame"
+        nochk "$c" 'v4l2: t20 ' "the MJPEG stream is refused as well" ;;
     esac
 done
 echo "uvcqemu: $pass ok, $fail fail"

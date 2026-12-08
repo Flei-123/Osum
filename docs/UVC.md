@@ -12,8 +12,12 @@ pick the smallest isoc alt setting that carries the default frame, PROBE/GET_CUR
 flush the ring and return to alt 0. Serial line `usb: uvc frame: <ix> kind=<4 yuy2|6 mjpeg> bytes=<n> hash=<fnv1a64> payload=<n>`; failures `usb: uvc failed: <why>`
 (4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout). Gate `tools/uvc/qemu.sh` (18/0, usbredir camera gadget, bit-exact frame).
 
-NOT done (honest): no /dev/video node and no continuous streaming (one frame at bind), no MJPEG decode, no SuperSpeed burst (companion descriptor),
-nothing on real silicon (HP 05c8:080b/0396, Surface 045e:0990), the alt setting is chosen from the default frame at configure time (before PROBE).
+Streaming + V4L2 (8.12., r1312): `kernel/drv/video/uvc/uvstream.fi` keeps 12 isoc TDs in flight and assembles frames into queued buffers;
+`kernel/drv/video/v4l2/` offers `/dev/video0` (QUERYCAP, ENUM_FMT/FRAMESIZES/FRAMEINTERVALS, G/S/TRY_FMT, G/S_PARM, REQBUFS/QUERYBUF/QBUF/DQBUF with MMAP,
+STREAMON/OFF, poll; YUYV and MJPEG). Gates `uvcqemu` (cases v4l2*) and `v4l2guest` (`/bin/camsnap`). Details: `kernel/drv/video/v4l2/README.md`.
+
+NOT done (honest): no MJPEG decode, no SuperSpeed burst (companion descriptor),
+nothing on real silicon (HP 05c8:080b/0396, Surface 045e:0990), the endpoint is opened at configure time for the default frame (frames needing more payload cannot stream), the 16 TRB ring needs an interrupt-driven refill at microframe rates.
 
 Findings for the driver (6.12.):
 - An unbound class 0x0e device fails `usbbind.configure` (no driver -> `false`) and is retried on every rescan (Surface: ATTACH-FAIL loop on port 6); binding `DRV_UVC` ends that churn.
