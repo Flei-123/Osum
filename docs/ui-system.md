@@ -115,8 +115,8 @@ Counts of programs that use neither are mostly services. Only 3 programs import 
 | concern | duplicates | state |
 |---|---|---|
 | alpha blend of one channel / colour | `uikit/uidraw.blend,mix8` = `lib/fui/comp.blend,mix8` (same formula) | **merged**: `uidraw` copies deleted, 8 call sites use `comp.blend` (gates `paint`, `themestore` list updated) |
-| colour mix of two theme colours | `uitheme/thcolor.mix` (truncating, /100), `lib/fui/tokens.mix` (rounded, /100), `fuied/fewidget.mixc` + `fuied/fecore.ta_misch` + `fuiapp/host/hdraw.ta_misch` (eighths) | open: roundings differ, needs a visual proof (roadmap) |
-| multi-line text area | `fuiapp/host/hdraw.fi` `ta_*` (1 592 lines, immediate host) and `fuied/` (retained scene) share 7 identical helpers (`cp_len`, `druckbar`, `ta_isword`, `ta_misch`, `ta_cw`, `ug`, `us`) | open: one editor (roadmap) |
+| colour mix of two theme colours | `uitheme/thcolor.mix` (truncating, /100), `lib/fui/tokens.mix` (rounded, /100), `fuied/fewidget.mixc` + `fuied/fecore.ta_misch` + `fuiapp/host/hdraw.ta_misch` (truncating, eighths) | **merged** (r1325): all call `lib/fui/comp.mix(a, b, num, den)` (per channel round half up); former truncating callers move by at most +1 per channel |
+| multi-line text area | `fuiapp/host/hdraw.fi` `ta_*` (1 592 lines, immediate host) and `fuied/` (retained scene) share 6 identical helpers (`cp_len`, `druckbar`, `ta_isword`, `ta_cw`, `ug`, `us`) | open: one editor (roadmap) |
 | viewport / scroll | `fuiscene/fsctpix` + `fsedpix` (pixel scroll per table / editor slot) over `fui/rowscroll`; the host path scrolls by rows | slot accessors `vp()` look equal but own different backing arrays: no merge. Host-path pixel scroll: roadmap |
 | password eye | `glogin.eye_paint` = `lock.eye_paint` (one-line wrappers over `fuiapp.eye_in`) | harmless wrappers, left |
 | sign-in helper wrappers | `glogin` / `lock`: `p_caps`, `p_status`, `sy` | left (one-liners over `signin` / `capshint`) |
