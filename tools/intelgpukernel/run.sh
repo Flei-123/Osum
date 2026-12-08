@@ -92,7 +92,7 @@ if [ -f "$TMPD/new.mb" ] && [ -f "$TMPD/base.mb" ]; then
         [ "$(count $n "$NO_DEVICE")" = 1 ] && ok "$n: one 'no device' line without hardware" || bad "$n: 'no device' line count $(count $n "$NO_DEVICE")"
         has "$n" '^intelgpu: bound' && bad "$n: bound line without hardware" || ok "$n: no bound line without hardware"
         has "$n" '^intelgpu: edid' && bad "$n: edid line without hardware" || ok "$n: no edid line without hardware"
-        has "$n" '^intelgpuflip:\|^intelgpumode:\|^intelgpuback:\|^intelgpublit:' && bad "$n: phase 2 line without hardware" || ok "$n: no phase 2 line without hardware"
+        has "$n" '^intelgpuflip:\|^intelgpumode:\|^intelgpuback:\|^intelgpublit:\|^intelgpucur:' && bad "$n: phase 2 line without hardware" || ok "$n: no phase 2 line without hardware"
     done
     [ "$(count off "$ANY_LINE")" = 0 ] && ok "intelgpuoff: the driver stays silent even with every other word" || bad "intelgpuoff: intelgpu line printed"
     [ "$(count near "$ANY_LINE")" = 0 ] && ok "near words are not words (whole-word match)" || bad "near words enabled the driver"
