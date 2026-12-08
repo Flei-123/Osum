@@ -12,6 +12,7 @@ import arch.arch
 import arch.x86_64.apic
 import libc.regio
 import libc.numeric
+import hdaquirk.quirktab
 
 export {
     ops, resume, kill, init, present, ready, why, bdf, base,
@@ -24,7 +25,7 @@ export {
     reset_box_pub, submitted_frames, backsteps,
     codec_ready, codec_addr, vendor, device, revision,
     dac_nid, pin_nid, path_len, path_at, out_stream, stream_tag,
-    cmd, cmd_path, cmd_fails, widgets, wstart, node_type, node_caps,
+    subsys, quirk_rows, quirk_ops, cmd, cmd_path, cmd_fails, widgets, wstart, node_type, node_caps,
     owned_bdf, node_cfg, node_pincap, node_amp, afg_nid, truncated, eapd_set, statests, arm_irq, irq_armed, say_graph, drain_rirb, enable_unsol, unsol_take, unsol_lost,
     cap_open, cap_close, cap_ready, cap_running, cap_poll, cap_frames, cap_read, cap_why, cap_adc, cap_pin,
     cap_kind, cap_overruns, cap_resume, cap_probe, CAP_FRAME_OCTETS,
@@ -128,6 +129,9 @@ const S_POSFIX: u64 = 0x1B0
 const S_POSN: u64 = 0x1B8
 const S_POSBASE: u64 = 0x1C0
 const S_GUARD: u64 = 0x1C8
+const S_SUBSYS: u64 = 0x1D0
+const S_QROWS: u64 = 0x1D8
+const S_QOPS: u64 = 0x1E0
 
 const W_OK: u64 = 0
 const W_OFF: u64 = 1
@@ -499,6 +503,19 @@ fn cmd_path(state: u64) -> u64 {
 
 fn cmd_fails(state: u64) -> u64 {
     return g(state, S_CMDFAIL)
+}
+
+// Codec subsystem id (verb 0xF20): the key of the quirk table.
+fn subsys(state: u64) -> u64 {
+    return g(state, S_SUBSYS)
+}
+
+fn quirk_rows(state: u64) -> u64 {
+    return g(state, S_QROWS)
+}
+
+fn quirk_ops(state: u64) -> u64 {
+    return g(state, S_QOPS)
 }
 
 fn afg_nid(state: u64) -> u64 {
@@ -1229,6 +1246,108 @@ fn enable_all_eapd(state: u64, cad: u64) {
     }
 }
 
+const V_GET_SUBSYS: u64 = 0xF20
+const V_SET_COEF_INDEX: u64 = 0x5
+const V_SET_PROC_COEF: u64 = 0x4
+const V_GET_PROC_COEF: u64 = 0xC
+const NID_COEF_BLOCK: u64 = 0x20
+const DEFAULT_DEV_HP_OUT: u64 = 2
+const CONN_NONE: u64 = 1
+
+fn coef_read(state: u64, cad: u64, nid: u64, idx: u64) -> u64 {
+    cmd(state, cad, nid, V_SET_COEF_INDEX, idx)
+    return cmd(state, cad, nid, V_GET_PROC_COEF, 0)
+}
+
+fn coef_write(state: u64, cad: u64, nid: u64, idx: u64, val: u64) {
+    cmd(state, cad, nid, V_SET_COEF_INDEX, idx)
+    cmd(state, cad, nid, V_SET_PROC_COEF, val & 0xFFFF)
+}
+
+fn coef_update(state: u64, cad: u64, nid: u64, idx: u64, mask: u64, bits: u64) {
+    let v: u64 = coef_read(state, cad, nid, idx)
+    if v == NO_ANSWER {
+        return
+    }
+    coef_write(state, cad, nid, idx, (v & (mask ^ 0xFFFF)) | bits)
+}
+
+// First analog pin the BIOS declared as headphone out (default-config device type 2), 0 if none.
+fn find_hp_pin(state: u64) -> u64 {
+    let ws: u64 = g(state, S_WSTART)
+    var k: u64 = 0
+    while k < g(state, S_WCOUNT) {
+        let nid: u64 = ws + k
+        let cfg: u64 = node_cfg(state, nid)
+        if node_type(state, nid) == T_PIN && (node_caps(state, nid) & WCAP_DIGITAL) == 0
+            && ((cfg >> 20) & 0xF) == DEFAULT_DEV_HP_OUT && ((cfg >> 30) & 3) != CONN_NONE {
+            return nid
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+const DEPOP_POLL_MAX: u64 = 20
+const DEPOP_POLL_US: u64 = 50000
+const DEPOP_BUSY: u64 = 0x0080
+
+// Linux alc294_hp_init: park the headphone pin, then run the codec's own depop engine so the first
+// pin enable does not pop. COEF 0x6f low nibble 0 = manual, 0xb = auto; COEF 0x58/0 bit 15 starts it.
+fn hp_depop(state: u64, cad: u64, hp: u64) {
+    cmd(state, cad, hp, V_SET_AMP, 0xB080)
+    udelay(state, 100000)
+    cmd(state, cad, hp, V_SET_PINCTL, 0)
+    coef_update(state, cad, NID_COEF_BLOCK, 0x6f, 0x000f, 0)
+    coef_update(state, cad, 0x58, 0x00, 0x8000, 0x8000)
+    var i: u64 = 0
+    var busy: u64 = coef_read(state, cad, 0x58, 0x01)
+    while i < DEPOP_POLL_MAX && busy != NO_ANSWER && (busy & DEPOP_BUSY) != 0 {
+        udelay(state, DEPOP_POLL_US)
+        busy = coef_read(state, cad, 0x58, 0x01)
+        i = i + 1
+    }
+    coef_update(state, cad, NID_COEF_BLOCK, 0x6f, 0x000f, 0x000b)
+    udelay(state, DEPOP_POLL_US)
+}
+
+fn run_quirk_op(state: u64, cad: u64, afg: u64, i: u64) {
+    let kind: u64 = quirktab.plan_kind(i)
+    let nid: u64 = quirktab.plan_nid(i)
+    if kind == quirktab.OP_COEF {
+        coef_update(state, cad, nid, quirktab.plan_a(i), quirktab.plan_b(i), quirktab.plan_c(i))
+    } else if kind == quirktab.OP_VERB {
+        var target: u64 = nid
+        if nid == quirktab.NID_AFG {
+            target = afg
+        }
+        cmd(state, cad, target, quirktab.plan_a(i), quirktab.plan_b(i))
+    } else if kind == quirktab.OP_HP_DEPOP {
+        hp_depop(state, cad, nid)
+    }
+}
+
+// Runs the codec quirks (coefficient tweaks, depop) before the output path is set up, on every
+// init and resume: the codec loses its vendor coefficients when the link resets.
+fn apply_quirks(state: u64) {
+    let cad: u64 = g(state, S_CAD)
+    let afg: u64 = g(state, S_AFG)
+    var sub: u64 = cmd(state, cad, afg, V_GET_SUBSYS, 0)
+    if sub == NO_ANSWER {
+        sub = 0
+    }
+    s(state, S_SUBSYS, sub)
+    let codec_id: u64 = (g(state, S_VENDOR) << 16) | g(state, S_DEVICE)
+    let n: u64 = quirktab.plan_build(codec_id, sub, find_hp_pin(state))
+    var i: u64 = 0
+    while i < n {
+        run_quirk_op(state, cad, afg, i)
+        i = i + 1
+    }
+    s(state, S_QROWS, quirktab.plan_rows())
+    s(state, S_QOPS, n)
+}
+
 fn setup_path(state: u64) {
     let cad: u64 = g(state, S_CAD)
     let len: u64 = g(state, S_PLEN)
@@ -1846,6 +1965,7 @@ fn init_nth(state: u64, nth: u64) -> bool {
     }
 
     s(state, S_READY, 1)
+    apply_quirks(state)
     setup_path(state)
     apply_volume(state)
 
