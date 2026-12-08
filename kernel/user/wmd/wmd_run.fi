@@ -1,0 +1,955 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.clockapi
+import fui.comp
+import corner
+import fuiapp.hosthead
+import fuiapp.hoststart
+import fuiapp.hostwin
+import lineout
+import libc.numeric
+import libc.regio
+import uikit.uisys
+import ulib
+import wmdgpu
+import wmd.wmd_base
+import wmd.wmd_chrome
+
+const WM_TABLE: u64 = 2142
+
+const SYS_DISPGET: u64 = 1810
+
+const DG_PITCH: u64 = 30
+
+const DG_BPP: u64 = 31
+
+const MAXPX: u64 = 1024000
+
+const MAXWIN: u64 = 32
+
+const MARGIN: u64 = 16
+
+const CAPBAND: u64 = 56
+
+const SHADOW: u64 = 48
+
+const PTR_REACH: u64 = 52
+
+static mut p_fba: u64 = 0
+
+static mut p_fbb: u64 = 0
+
+static mut order: [u64; 32] = [0 as u64; 32]
+
+static mut geo_done: u64 = 0
+
+static mut sh_win: u64 = 0
+
+static mut o_noshadow: u64 = 0
+
+static mut o_gpu: u64 = 0
+
+static mut gpu_on: bool = false
+
+static mut win_us: u64 = 0
+
+static mut win_n: u64 = 0
+
+const CHR_MARK: u64 = 192
+
+const SYM_PAGES: u64 = 33
+
+static mut ch_have: u64 = 0
+
+static mut o_nochrome: u64 = 0
+
+static mut c_win: u64 = 0
+
+static mut c_plain: u64 = 0
+
+static mut c_term: u64 = 0
+
+static mut c_term_cmp: u64 = 0
+
+static mut c_term_diff: u64 = 0
+
+static mut c_cmp: u64 = 0
+
+static mut c_diff: u64 = 0
+
+static mut c_us: u64 = 0
+
+static mut c_fx: u64 = 0
+
+static mut c_fy: u64 = 0
+
+static mut smp: [u64; 64] = [0 as u64; 64]
+
+static mut smp_n: u64 = 0
+
+static mut c_na: u64 = 0
+
+static mut c_bx0: u64 = 0
+
+static mut c_by0: u64 = 0
+
+static mut c_bx1: u64 = 0
+
+static mut c_by1: u64 = 0
+
+static mut c_lt: u64 = 0
+
+static mut c_sv: u64 = 0
+
+static mut c_bv: u64 = 0
+
+fn cycle(t: u64) -> u64 {
+    let t1: u64 = (&wmd_base.tab1[0 as usize]) as u64
+    let t2: u64 = (&wmd_base.tab2[0 as usize]) as u64
+    let tw0: u64 = wmd_chrome.tsc()
+    if !wmd_chrome.snap(t, t1) {
+        return 1
+    }
+    ch_have = 0
+    if wmd_chrome.chr_snap(t, (&wmd_base.chr1[0 as usize]) as u64) {
+        ch_have = 1
+    }
+    if !wmd_chrome.read_screen(p_fba) {
+        return 2
+    }
+    let px0: u64 = hosthead.mouse_x()
+    let py0: u64 = hosthead.mouse_y()
+
+    let tc0: u64 = wmd_chrome.tsc()
+    let n: u64 = wmd_base.tab1[2]
+    c_win = n
+    var i: u64 = 0
+    while i < n && i < MAXWIN {
+        order[i as usize] = i
+        i = i + 1
+    }
+    var a: u64 = 1
+    while a < n && a < MAXWIN {
+        var b: u64 = a
+        while b > 0 {
+            let ka: u64 = wmd_base.tab1[(16 + order[(b - 1) as usize] * 12 + 6) as usize]
+            let kb: u64 = wmd_base.tab1[(16 + order[b as usize] * 12 + 6) as usize]
+            let la: u64 = hostwin.layer_rank((ka >> 16) & 0xFF)
+            let lb: u64 = hostwin.layer_rank((kb >> 16) & 0xFF)
+            var swap: bool = false
+            if la > lb {
+                swap = true
+            } else if la == lb && (ka & 0xFFFF) > (kb & 0xFFFF) {
+                swap = true
+            }
+            if swap {
+                let tmp: u64 = order[(b - 1) as usize]
+                order[(b - 1) as usize] = order[b as usize]
+                order[b as usize] = tmp
+                b = b - 1
+            } else {
+                b = 0
+            }
+        }
+        a = a + 1
+    }
+    wmd_chrome.fill8((&wmd_base.mask[0 as usize]) as u64, 0, wmd_base.scr_w * wmd_base.scr_h)
+    c_plain = 0
+    c_term = 0
+    wmd_base.sh_px = 0
+    sh_win = 0
+    wmd_base.ch_px = 0
+    wmd_base.ch_win = 0
+    wmd_base.ch_txt = 0
+    wmd_base.ch_cap = 0
+    wmd_base.ch_sym = 0
+    var oi: u64 = 0
+    while oi < n && oi < MAXWIN {
+        let k: u64 = order[oi as usize]
+        let r: u64 = 16 + k * 12
+        let id: u64 = wmd_base.tab1[r as usize] & 0xFFFFFFFF
+        let x: i64 = wmd_base.tab1[(r + 2) as usize] as i64
+        let y: i64 = wmd_base.tab1[(r + 3) as usize] as i64
+        let w: u64 = wmd_base.tab1[(r + 4) as usize]
+        let h: u64 = wmd_base.tab1[(r + 5) as usize]
+        let inx: u64 = wmd_base.tab1[(r + 8) as usize] & 0xFFFFFFFF
+        let iny: u64 = wmd_base.tab1[(r + 8) as usize] >> 32
+        let shm: u64 = wmd_base.tab1[(r + 9) as usize]
+        let plain: u64 = (wmd_base.tab1[(r + 11) as usize] >> 32) & 1
+        let ow: i64 = (w + 2 * inx) as i64
+        let oh: i64 = (h + iny + inx) as i64
+        let hidden: u64 = wmd_base.tab1[(r + 7) as usize] & 1
+        let shadowed: u64 = (wmd_base.tab1[(r + 11) as usize] >> 33) & 1
+        var sh_ok: bool = false
+        if hidden == 0 && plain == 1 && shadowed == 1 && (wmd_base.tab1[9] & (1 << 32)) != 0 && (wmd_base.tab1[9] & (1 << 33)) == 0 {
+            sh_ok = true
+        }
+        if hidden == 0 {
+            if sh_ok {
+                var rr: i64 = ((wmd_base.tab1[8] >> 8) & 0xFF) as i64
+                let rr2: i64 = ((wmd_base.tab1[8] >> 24) & 0xFF) as i64
+                if rr2 > rr {
+                    rr = rr2
+                }
+                if rr > wmd_base.SH_MAX as i64 {
+                    rr = wmd_base.SH_MAX as i64
+                }
+                wmd_base.sh_cx0 = numeric.imax(x - rr, 0)
+                wmd_base.sh_cy0 = numeric.imax(y - rr, 0)
+                wmd_base.sh_cx1 = x + ow + rr + 1
+                wmd_base.sh_cy1 = y + oh + rr + 1
+                let ex: i64 = SHADOW as i64
+                wmd_chrome.clear_mask_rect(x - ex, y - ex, x + ow + ex, wmd_base.sh_cy0)
+                wmd_chrome.clear_mask_rect(x - ex, wmd_base.sh_cy1, x + ow + ex, y + oh + ex)
+                wmd_chrome.clear_mask_rect(x - ex, wmd_base.sh_cy0, wmd_base.sh_cx0, wmd_base.sh_cy1)
+                wmd_chrome.clear_mask_rect(wmd_base.sh_cx1, wmd_base.sh_cy0, x + ow + ex, wmd_base.sh_cy1)
+                wmd_chrome.clear_mask_rect(x, y, x + ow, y + oh)
+            } else {
+                wmd_chrome.clear_mask_rect(x - SHADOW as i64, y - SHADOW as i64, x + ow + SHADOW as i64, y + oh + SHADOW as i64)
+            }
+        }
+        if sh_ok {
+            wmd_chrome.sh_build(wmd_base.tab1[8], wmd_base.tab1[9])
+            var bank: u64 = 1
+            var reach: u64 = (wmd_base.tab1[8] >> 24) & 0xFF
+            var strength: u64 = (wmd_base.tab1[8] >> 16) & 0xFF
+            if id == wmd_base.tab1[4] {
+                bank = 0
+                reach = (wmd_base.tab1[8] >> 8) & 0xFF
+                strength = wmd_base.tab1[8] & 0xFF
+            }
+            if reach > wmd_base.SH_MAX {
+                reach = wmd_base.SH_MAX
+            }
+            if strength != 0 && o_noshadow == 0 {
+                sh_win = sh_win + 1
+                wmd_chrome.sh_window(x, y, ow, oh, reach, bank, wmd_base.tab1[9] & 16777215, (wmd_base.tab1[8] >> 32) & 0xFF)
+                let gk: u64 = (x as u64 & 0xFFFF) | ((y as u64 & 0xFFFF) << 16) | ((ow as u64 & 0xFFFF) << 32) | ((oh as u64 & 0xFFFF) << 48)
+                if bank == 0 && geo_done != gk && o_noshadow == 0 {
+                    geo_done = gk
+                    var gl: [u8; 17] = "wmd: shadow-geo \0"
+                    var gs: [u8; 2] = " \0"
+                    lineout.add_text((&gl[0 as usize]) as u64)
+                    lineout.add_unum(x as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(y as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(ow as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(oh as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(reach)
+                    lineout.end_line()
+                }
+            }
+        }
+        var p: u64 = 0
+        if hidden == 0 && plain == 1 && shm != 0 {
+            p = wmd_chrome.buffer_of(k, id, w, h)
+        }
+        if p != 0 && w > 2 * MARGIN && h > 2 * MARGIN {
+            c_plain = c_plain + 1
+            let cx: i64 = x + inx as i64
+            let cy: i64 = y + iny as i64
+            let flags: u64 = wmd_base.tab1[(r + 7) as usize]
+            var chok: bool = false
+            if sh_ok && ch_have == 1 && wmd_base.chr1[16] != 0 && wmd_base.chr1[29] == 1 && wmd_base.chr1[3] == 0xFF0000 && wmd_base.chr1[4] == 0xFF00 && wmd_base.chr1[5] == 0xFF
+                && wmd_base.chr1[20] >= 100 && wmd_base.chr1[20] <= 400 && wmd_base.chr1[(CHR_MARK + k) as usize] == 0 && (wmd_base.tab1[7] & 1) == 0 {
+                chok = true
+            }
+            let rad: u64 = wmd_base.chr1[14]
+            let focused: bool = id == wmd_base.tab1[4]
+            let capc: bool = (flags & wmd_base.F_CAPCLIENT) != 0
+            if chok {
+                if o_nochrome == 0 {
+                    wmd_chrome.ch_fs_enter(k)
+                    wmd_chrome.ch_window(k, x, y, ow, oh, focused, wmd_base.tab1[r as usize] >> 32, flags)
+                    wmd_chrome.ch_fs_leave()
+                } else {
+                    wmd_chrome.ch_fill(x, y, ow, oh, 0xFF00FF, 255)
+                }
+            }
+            var ry: u64 = 0
+            while ry < h {
+                let sy: i64 = cy + ry as i64
+                if sy >= 0 && sy < wmd_base.scr_h as i64 {
+                    var lo: i64 = 0
+                    var hi: i64 = w as i64
+                    if chok && rad > 0 {
+                        let dyb: i64 = y + oh - 1 - sy
+                        if dyb >= 0 && dyb < rad as i64 {
+                            let sk: i64 = corner.corner_skip(rad, dyb as u64) as i64
+                            if sk > 0 {
+                                lo = numeric.imax(lo, sk)
+                                hi = numeric.imin(hi, w as i64 - sk)
+                            }
+                        }
+                        if capc && sy - y < rad as i64 {
+                            let skt: i64 = corner.corner_skip(rad, (sy - y) as u64) as i64
+                            if skt > 0 {
+                                lo = numeric.imax(lo, skt)
+                                hi = numeric.imin(hi, w as i64 - skt)
+                            }
+                        }
+                    }
+                    lo = numeric.imax(lo, 0 - cx)
+                    hi = numeric.imin(hi, wmd_base.scr_w as i64 - cx)
+                    if hi > lo {
+                        comp.copy_row((&wmd_base.sb[0 as usize]) as u64 + (sy as u64 * wmd_base.scr_w + (cx + lo) as u64) * 4, p + (ry * w + lo as u64) * 4, (hi - lo) as u64)
+                    }
+                }
+                ry = ry + 1
+            }
+            if chok && capc && o_nochrome == 0 {
+                wmd_chrome.ch_fs_enter(k)
+                wmd_chrome.ch_strip_buttons(x, y, ow, focused, wmd_base.tab1[r as usize] >> 32, flags)
+                wmd_chrome.ch_fs_leave()
+            }
+            var top: i64 = MARGIN as i64
+            if (flags & wmd_base.F_CAPCLIENT) != 0 && !chok {
+                top = CAPBAND as i64
+            }
+            if chok {
+                wmd_chrome.mask_rect(x, y, x + ow, y + oh, 1)
+                wmd_chrome.chrome_geo(k, x, y, ow, oh, focused, capc)
+            }
+            var mv: u64 = 1
+            if ((wmd_base.tab1[(r + 6) as usize] >> 24) & 0xFF) == 1 {
+                mv = 2
+                c_term = c_term + 1
+            }
+            wmd_chrome.mask_rect(cx + MARGIN as i64, cy + top, cx + w as i64 - MARGIN as i64, cy + h as i64 - MARGIN as i64, mv)
+        }
+        oi = oi + 1
+    }
+    c_us = wmd_chrome.us_of(wmd_chrome.tsc() - tc0)
+    wmd_chrome.clear_mask_rect(px0 as i64 - PTR_REACH as i64, py0 as i64 - PTR_REACH as i64, px0 as i64 + PTR_REACH as i64, py0 as i64 + PTR_REACH as i64)
+
+    if !wmd_chrome.read_screen(p_fbb) {
+        return 2
+    }
+    if !wmd_chrome.snap(t, t2) {
+        return 1
+    }
+    win_us = wmd_chrome.us_of(wmd_chrome.tsc() - tw0)
+    win_n = wmd_base.tab2[5] - wmd_base.tab1[5]
+    if !wmd_chrome.same_tab() {
+        return 3
+    }
+    if wmd_base.tab1[5] != wmd_base.tab2[5] {
+        return 4
+    }
+    if ch_have == 1 {
+        if !wmd_chrome.chr_snap(t, (&wmd_base.chr2[0 as usize]) as u64) {
+            return 1
+        }
+        if !wmd_chrome.same_chr() {
+            return 5
+        }
+    }
+    c_cmp = 0
+    c_term_cmp = 0
+    c_term_diff = 0
+    c_diff = 0
+    c_fx = 0
+    c_fy = 0
+    c_na = 0
+    smp_n = 0
+    var yy: u64 = 0
+    var moved: u64 = 0
+    while yy < wmd_base.scr_h {
+        var xx: u64 = 0
+        while xx < wmd_base.scr_w {
+            let at: u64 = yy * wmd_base.scr_w + xx
+            if wmd_base.mask[at as usize] != 0 {
+                if wmd_base.mask[at as usize] != 2 && (wmd_base.sb[at as usize] >> 24 as u32) != 255 as u32 {
+                    c_na = c_na + 1
+                } else if __mmio_read32((p_fba + at * 4) as *mut u32) != __mmio_read32((p_fbb + at * 4) as *mut u32) {
+                    moved = moved + 1
+                } else {
+                    c_cmp = c_cmp + 1
+                    if wmd_base.mask[at as usize] == 2 {
+                        c_term_cmp = c_term_cmp + 1
+                    }
+                    if __mmio_read32((p_fba + at * 4) as *mut u32) != (wmd_base.sb[at as usize] & 16777215 as u32) {
+                        if wmd_base.mask[at as usize] == 2 {
+                            c_term_diff = c_term_diff + 1
+                        }
+                        if c_diff == 0 {
+                            c_fx = xx
+                            c_fy = yy
+                            c_sv = __mmio_read32((p_fba + at * 4) as *mut u32) as u64
+                            c_bv = wmd_base.sb[at as usize] as u64
+                        }
+                        if smp_n < 16 && c_diff % 97 == 0 {
+                            smp[(smp_n * 4) as usize] = xx
+                            smp[(smp_n * 4 + 1) as usize] = yy
+                            smp[(smp_n * 4 + 2) as usize] = __mmio_read32((p_fba + at * 4) as *mut u32) as u64
+                            smp[(smp_n * 4 + 3) as usize] = wmd_base.sb[at as usize] as u64
+                            smp_n = smp_n + 1
+                        }
+                        if c_diff == 0 {
+                            c_bx0 = xx
+                            c_bx1 = xx
+                            c_by0 = yy
+                            c_lt = 0
+                        }
+                        if xx < c_bx0 {
+                            c_bx0 = xx
+                        }
+                        if xx > c_bx1 {
+                            c_bx1 = xx
+                        }
+                        c_by1 = yy
+                        if __mmio_read32((p_fba + at * 4) as *mut u32) > (wmd_base.sb[at as usize] & 16777215 as u32) {
+                            c_lt = c_lt + 1
+                        }
+                        c_diff = c_diff + 1
+                    }
+                }
+            }
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+    if moved != 0 && c_cmp == 0 {
+        return 1
+    }
+    if (c_diff > 0 || c_term_diff > 0) && wmd_chrome.compose_followed(t) {
+        wmd_base.diff_at = c_fy
+        return 6
+    }
+    return 0
+}
+
+fn run_observe(args: u64) -> u64 {
+    var n_cycle: [u8; 12] = "wmd: cycle \0"
+    var n_win: [u8; 10] = " windows=\0"
+    var n_pl: [u8; 8] = " plain=\0"
+    var n_cmp: [u8; 11] = " compared=\0"
+    var n_df: [u8; 9] = " differ=\0"
+    var n_us: [u8; 13] = " compose_us=\0"
+    var n_first: [u8; 8] = " first=\0"
+    var n_row: [u8; 10] = "wmd: row \0"
+    var n_sp: [u8; 2] = " \0"
+    var n_smp: [u8; 13] = "wmd: sample \0"
+    var n_na: [u8; 12] = " notopaque=\0"
+    var n_sv: [u8; 5] = " sv=\0"
+    var n_bv: [u8; 5] = " bv=\0"
+    var n_un: [u8; 15] = "wmd: unstable \0"
+    var n_at: [u8; 5] = " at=\0"
+    var n_wus: [u8; 5] = " us=\0"
+    var n_wn: [u8; 4] = " n=\0"
+    var n_sum: [u8; 14] = "wmd: summary \0"
+    var n_cyc: [u8; 8] = "cycles=\0"
+    var n_good: [u8; 7] = " good=\0"
+    var n_tot: [u8; 11] = " compared=\0"
+    var n_dif: [u8; 9] = " differ=\0"
+    var n_max: [u8; 13] = " compose_us=\0"
+    var n_ready: [u8; 19] = "wmd: ready screen=\0"
+    var n_nofb: [u8; 15] = "wmd: no screen\0"
+    var n_notab: [u8; 14] = "wmd: no table\0"
+    var n_x: [u8; 2] = "x\0"
+    var n_c: [u8; 2] = ",\0"
+    var n_chw: [u8; 9] = " chrome=\0"
+    var n_chp: [u8; 11] = " chromepx=\0"
+    var n_tx: [u8; 10] = " titlepx=\0"
+    var n_cp: [u8; 9] = " capspx=\0"
+    var n_hv: [u8; 8] = " hover=\0"
+    var n_sy: [u8; 8] = " sympx=\0"
+    var l_nochr: [u8; 10] = "nochrome=\0"
+    var l_hvw: [u8; 11] = "hoverwait=\0"
+    var n_shw: [u8; 9] = " shadow=\0"
+    var n_shp: [u8; 11] = " shadowpx=\0"
+    var n_trm: [u8; 7] = " term=\0"
+    var n_trp: [u8; 9] = " termpx=\0"
+    var n_trd: [u8; 11] = " termdiff=\0"
+    var l_nosh: [u8; 10] = "noshadow=\0"
+    var l_gpu: [u8; 5] = "gpu=\0"
+    var n_bb: [u8; 7] = " bbox=\0"
+    var n_lt: [u8; 8] = " light=\0"
+
+    hoststart.start(false)
+    o_noshadow = arg_num(args, (&l_nosh[0 as usize]) as u64, 0)
+    o_nochrome = arg_num(args, (&l_nochr[0 as usize]) as u64, 0)
+    o_gpu = arg_num(args, (&l_gpu[0 as usize]) as u64, 0)
+    let hover_wait: u64 = arg_num(args, (&l_hvw[0 as usize]) as u64, 0)
+    var hover_seen: u64 = 0
+    p_fba = hostwin.shm_buffer(MAXPX * 4)
+    p_fbb = hostwin.shm_buffer(MAXPX * 4)
+    wmd_base.scr_w = hosthead.screen_w()
+    wmd_base.scr_h = hosthead.screen_h()
+    wmd_base.pitch = ulib.sys(SYS_DISPGET, DG_PITCH, 0, 0)
+    let rawbpp: u64 = ulib.sys(SYS_DISPGET, DG_BPP, 0, 0)
+    wmd_base.bpp = 0
+    if !ulib.bad(rawbpp) {
+        wmd_base.bpp = rawbpp / 8
+    }
+    if ulib.bad(wmd_base.pitch) || wmd_base.pitch == 0 {
+        wmd_base.pitch = wmd_base.scr_w * 4
+    }
+    if ulib.bad(wmd_base.bpp) || wmd_base.bpp == 0 {
+        wmd_base.bpp = 4
+    }
+    if p_fba == 0 || p_fbb == 0 {
+        lineout.add_text((&n_nofb[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    if wmd_base.scr_w == 0 || wmd_base.scr_h == 0 || wmd_base.scr_w * wmd_base.scr_h > MAXPX || wmd_base.scr_w * wmd_base.bpp > 8192 || wmd_base.bpp != 4 {
+        lineout.add_text((&n_nofb[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    wmd_chrome.calibrate()
+    let tfd: u64 = uisys.sys3w(WM_TABLE, 0, 0, 0)
+    if ulib.bad(tfd) {
+        lineout.add_text((&n_notab[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    let t: u64 = wmd_chrome.mmap_fd(tfd, 4096)
+    if ulib.bad(t) || t == 0 {
+        lineout.add_text((&n_notab[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    let cfd: u64 = uisys.sys3w(WM_TABLE, 1, 0, 0)
+    if !ulib.bad(cfd) {
+        let cm: u64 = wmd_chrome.mmap_fd(cfd, 4096)
+        if !ulib.bad(cm) && cm != 0 {
+            wmd_base.p_chr = cm
+        }
+        hostwin.shm_close(cfd)
+    }
+    let sfd: u64 = uisys.sys3w(WM_TABLE, 2, 0, 0)
+    if !ulib.bad(sfd) {
+        let sm: u64 = wmd_chrome.mmap_fd(sfd, SYM_PAGES * wmd_base.SYM_PAGE_BYTES)
+        if !ulib.bad(sm) && sm != 0 {
+            wmd_base.p_sym = sm
+        }
+        hostwin.shm_close(sfd)
+    }
+    lineout.add_text((&n_ready[0 as usize]) as u64)
+    lineout.add_unum(wmd_base.scr_w)
+    lineout.add_text((&n_x[0 as usize]) as u64)
+    lineout.add_unum(wmd_base.scr_h)
+    lineout.end_line()
+
+    if o_gpu != 0 {
+        gpu_on = wmdgpu.start(wmd_base.scr_w, wmd_base.scr_h)
+    }
+    var cycles: u64 = 0
+    var good: u64 = 0
+    var tot: u64 = 0
+    var dif: u64 = 0
+    var maxus: u64 = 0
+    var tries: u64 = 0
+    while tries < 160 {
+        tries = tries + 1
+        let rc: u64 = cycle(t)
+        if rc == 0 {
+            cycles = cycles + 1
+            if gpu_on {
+                wmdgpu.check((&wmd_base.tab1[0 as usize]) as u64, (&order[0 as usize]) as u64, c_win, (&wmd_base.mask[0 as usize]) as u64, p_fba, p_fbb, (&wmd_base.sb[0 as usize]) as u64, (&wmd_base.mp_ptr[0 as usize]) as u64)
+            }
+            lineout.add_text((&n_cycle[0 as usize]) as u64)
+            lineout.add_unum(cycles)
+            lineout.add_text((&n_win[0 as usize]) as u64)
+            lineout.add_unum(c_win)
+            lineout.add_text((&n_pl[0 as usize]) as u64)
+            lineout.add_unum(c_plain)
+            lineout.add_text((&n_cmp[0 as usize]) as u64)
+            lineout.add_unum(c_cmp)
+            lineout.add_text((&n_df[0 as usize]) as u64)
+            lineout.add_unum(c_diff)
+            lineout.add_text((&n_na[0 as usize]) as u64)
+            lineout.add_unum(c_na)
+            lineout.add_text((&n_us[0 as usize]) as u64)
+            lineout.add_unum(c_us)
+            lineout.add_text((&n_shw[0 as usize]) as u64)
+            lineout.add_unum(sh_win)
+            lineout.add_text((&n_shp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.sh_px)
+            lineout.add_text((&n_trm[0 as usize]) as u64)
+            lineout.add_unum(c_term)
+            lineout.add_text((&n_trp[0 as usize]) as u64)
+            lineout.add_unum(c_term_cmp)
+            lineout.add_text((&n_trd[0 as usize]) as u64)
+            lineout.add_unum(c_term_diff)
+            lineout.add_text((&n_chw[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_win)
+            lineout.add_text((&n_chp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_px)
+            lineout.add_text((&n_tx[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_txt)
+            lineout.add_text((&n_cp[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_cap)
+            lineout.add_text((&n_sy[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.ch_sym)
+            lineout.add_text((&n_hv[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.chr1[22])
+            if c_diff != 0 {
+                lineout.add_text((&n_first[0 as usize]) as u64)
+                lineout.add_unum(c_fx)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(c_fy)
+                lineout.add_text((&n_sv[0 as usize]) as u64)
+                lineout.add_unum(c_sv)
+                lineout.add_text((&n_bv[0 as usize]) as u64)
+                lineout.add_unum(c_bv)
+                lineout.add_text((&n_bb[0 as usize]) as u64)
+                lineout.add_unum(c_bx0)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(c_by0)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(c_bx1)
+                lineout.add_text((&n_c[0 as usize]) as u64)
+                lineout.add_unum(c_by1)
+                lineout.add_text((&n_lt[0 as usize]) as u64)
+                lineout.add_unum(c_lt)
+            }
+            lineout.end_line()
+            if cycles == 3 && smp_n > 0 {
+                var si3: u64 = 0
+                while si3 < smp_n {
+                    lineout.add_text((&n_smp[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si3 * 4) as usize])
+                    lineout.add_text((&n_c[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si3 * 4 + 1) as usize])
+                    lineout.add_text((&n_sv[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si3 * 4 + 2) as usize])
+                    lineout.add_text((&n_bv[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si3 * 4 + 3) as usize])
+                    lineout.end_line()
+                    si3 = si3 + 1
+                }
+            }
+            if cycles == 40 {
+                var rk: u64 = 0
+                while rk < c_win && rk < MAXWIN {
+                    lineout.add_text((&n_row[0 as usize]) as u64)
+                    var wk: u64 = 0
+                    while wk < 12 {
+                        lineout.add_unum(wmd_base.tab1[(16 + rk * 12 + wk) as usize])
+                        lineout.add_text((&n_sp[0 as usize]) as u64)
+                        wk = wk + 1
+                    }
+                    lineout.end_line()
+                    rk = rk + 1
+                }
+            }
+            if cycles == 40 && smp_n > 0 {
+                var si: u64 = 0
+                while si < smp_n {
+                    lineout.add_text((&n_smp[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si * 4) as usize])
+                    lineout.add_text((&n_c[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si * 4 + 1) as usize])
+                    lineout.add_text((&n_sv[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si * 4 + 2) as usize])
+                    lineout.add_text((&n_bv[0 as usize]) as u64)
+                    lineout.add_unum(smp[(si * 4 + 3) as usize])
+                    lineout.end_line()
+                    si = si + 1
+                }
+            }
+            if c_cmp > 0 && c_diff == 0 {
+                good = good + 1
+            }
+            tot = tot + c_cmp
+            dif = dif + c_diff
+            if c_us > maxus {
+                maxus = c_us
+            }
+        } else {
+            lineout.add_text((&n_un[0 as usize]) as u64)
+            lineout.add_unum(rc)
+            lineout.add_text((&n_at[0 as usize]) as u64)
+            lineout.add_unum(wmd_base.diff_at)
+            lineout.add_text((&n_wus[0 as usize]) as u64)
+            lineout.add_unum(win_us)
+            lineout.add_text((&n_wn[0 as usize]) as u64)
+            lineout.add_unum(win_n)
+            lineout.end_line()
+        }
+        if rc == 0 && wmd_base.chr1[22] != 0 {
+            hover_seen = hover_seen + 1
+        }
+        if cycles >= 70 && (hover_wait == 0 || hover_seen >= 3) {
+            tries = 160
+        } else {
+            let _s: u64 = clockapi.sleep_ms(1500)
+        }
+    }
+    lineout.add_text((&n_sum[0 as usize]) as u64)
+    lineout.add_text((&n_cyc[0 as usize]) as u64)
+    lineout.add_unum(cycles)
+    lineout.add_text((&n_good[0 as usize]) as u64)
+    lineout.add_unum(good)
+    lineout.add_text((&n_tot[0 as usize]) as u64)
+    lineout.add_unum(tot)
+    lineout.add_text((&n_dif[0 as usize]) as u64)
+    lineout.add_unum(dif)
+    lineout.add_text((&n_max[0 as usize]) as u64)
+    lineout.add_unum(maxus)
+    lineout.end_line()
+    var k: u64 = 0
+    while k < 60 {
+        let _z: u64 = clockapi.sleep_ms(1000)
+        k = k + 1
+    }
+    return 0
+}
+
+const WM_COMP: u64 = 2144
+
+const CP_ATTACH: u64 = 0
+
+const CP_WAIT: u64 = 1
+
+const CP_PRESENT: u64 = 2
+
+const CP_PAGE: u64 = 3
+
+const CPR_AT: u64 = 16
+
+const CPR_N: u64 = 64
+
+fn has_prefix(p: u64, lit: u64) -> bool {
+    var i: u64 = 0
+    while regio.read8(lit + i) != 0 {
+        if regio.read8(p + i) != regio.read8(lit + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn arg_num(args: u64, lit: u64, def: u64) -> u64 {
+    var len: u64 = 0
+    while regio.read8(lit + len) != 0 {
+        len = len + 1
+    }
+    var i: u64 = 1
+    let n: u64 = ulib.arg_count(args)
+    while i < n {
+        let a: u64 = ulib.arg_at(args, i)
+        if has_prefix(a, lit) {
+            return ulib.to_num(a + len)
+        }
+        i = i + 1
+    }
+    return def
+}
+
+static mut pr_frames: u64 = 0
+
+static mut pr_shown: u64 = 0
+
+static mut pr_px: u64 = 0
+
+static mut pr_ev: u64 = 0
+
+static mut pr_move: u64 = 0
+
+static mut pr_btn: u64 = 0
+
+static mut pr_key: u64 = 0
+
+static mut pr_code: u64 = 0
+
+static mut pr_lost: u64 = 0
+
+static mut pr_busy: u64 = 0
+
+static mut pr_err: u64 = 0
+
+static mut pr_att: u64 = 1
+
+fn pr_report() {
+    var n_p: [u8; 21] = "wmd: present frames=\0"
+    var n_s: [u8; 8] = " shown=\0"
+    var n_x: [u8; 5] = " px=\0"
+    var n_e: [u8; 5] = " ev=\0"
+    var n_m: [u8; 7] = " move=\0"
+    var n_b: [u8; 6] = " btn=\0"
+    var n_k: [u8; 6] = " key=\0"
+    var n_c: [u8; 10] = " keycode=\0"
+    var n_l: [u8; 7] = " lost=\0"
+    var n_y: [u8; 7] = " busy=\0"
+    var n_r: [u8; 9] = " errors=\0"
+    var n_a: [u8; 7] = " atts=\0"
+    lineout.add_text((&n_p[0 as usize]) as u64)
+    lineout.add_unum(pr_frames)
+    lineout.add_text((&n_s[0 as usize]) as u64)
+    lineout.add_unum(pr_shown)
+    lineout.add_text((&n_x[0 as usize]) as u64)
+    lineout.add_unum(pr_px)
+    lineout.add_text((&n_e[0 as usize]) as u64)
+    lineout.add_unum(pr_ev)
+    lineout.add_text((&n_m[0 as usize]) as u64)
+    lineout.add_unum(pr_move)
+    lineout.add_text((&n_b[0 as usize]) as u64)
+    lineout.add_unum(pr_btn)
+    lineout.add_text((&n_k[0 as usize]) as u64)
+    lineout.add_unum(pr_key)
+    lineout.add_text((&n_c[0 as usize]) as u64)
+    lineout.add_unum(pr_code)
+    lineout.add_text((&n_l[0 as usize]) as u64)
+    lineout.add_unum(pr_lost)
+    lineout.add_text((&n_y[0 as usize]) as u64)
+    lineout.add_unum(pr_busy)
+    lineout.add_text((&n_r[0 as usize]) as u64)
+    lineout.add_unum(pr_err)
+    lineout.add_text((&n_a[0 as usize]) as u64)
+    lineout.add_unum(pr_att)
+    lineout.end_line()
+}
+
+fn run_present(args: u64) -> u64 {
+    var l_slow: [u8; 6] = "slow=\0"
+    var l_hang: [u8; 8] = "hangon=\0"
+    var l_die: [u8; 7] = "dieon=\0"
+    var n_att: [u8; 14] = "wmd: attached\0"
+    var n_ref: [u8; 20] = "wmd: attach refused\0"
+    var n_nop: [u8; 13] = "wmd: no page\0"
+    var n_hang: [u8; 17] = "wmd: hanging now\0"
+    var n_dying: [u8; 15] = "wmd: dying now\0"
+    var n_wer: [u8; 17] = "wmd: wait failed\0"
+    var n_rea: [u8; 16] = "wmd: reattached\0"
+    var l_rea: [u8; 10] = "reattach=\0"
+    hoststart.start(false)
+    let slow: u64 = arg_num(args, (&l_slow[0 as usize]) as u64, 0)
+    let hangon: u64 = arg_num(args, (&l_hang[0 as usize]) as u64, 0)
+    let dieon: u64 = arg_num(args, (&l_die[0 as usize]) as u64, 0)
+    let reattach_ms: u64 = arg_num(args, (&l_rea[0 as usize]) as u64, 500)
+    let r: u64 = ulib.sys(WM_COMP, CP_ATTACH, 0, 0)
+    if ulib.bad(r) {
+        lineout.add_text((&n_ref[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    let pfd: u64 = ulib.sys(WM_COMP, CP_PAGE, 0, 0)
+    var page: u64 = 0
+    if !ulib.bad(pfd) {
+        page = wmd_chrome.mmap_fd(pfd, 4096)
+        if ulib.bad(page) {
+            page = 0
+        }
+    }
+    if page == 0 {
+        lineout.add_text((&n_nop[0 as usize]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    lineout.add_text((&n_att[0 as usize]) as u64)
+    lineout.end_line()
+    var seen: u64 = 0
+    var tail: u64 = 0
+    var presses: u64 = 0
+    var held: u64 = 0
+    var hanging: bool = false
+    var last_say: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    var dirty_say: bool = false
+    while true {
+        if hanging {
+            let _s: u64 = clockapi.sleep_ms(200)
+        } else {
+            var f: u64 = ulib.sys(WM_COMP, CP_WAIT, seen, 100)
+            if ulib.bad(f) {
+                lineout.add_text((&n_wer[0 as usize]) as u64)
+                lineout.end_line()
+                pr_report()
+                let _w: u64 = clockapi.sleep_ms(reattach_ms)
+                let r2: u64 = ulib.sys(WM_COMP, CP_ATTACH, 0, 0)
+                if ulib.bad(r2) {
+                    pr_err = pr_err + 1
+                } else {
+                    pr_att = pr_att + 1
+                    lineout.add_text((&n_rea[0 as usize]) as u64)
+                    lineout.end_line()
+                }
+                seen = 0
+                f = 0
+            }
+            if f != seen {
+                if slow != 0 {
+                    let _z: u64 = clockapi.sleep_ms(slow)
+                }
+                seen = f
+                pr_frames = pr_frames + 1
+                var px: u64 = ulib.sys(WM_COMP, CP_PRESENT, 0, 0)
+                var tries: u64 = 0
+                while ulib.bad(px) && tries < 8 {
+                    pr_busy = pr_busy + 1
+                    let _y: u64 = clockapi.sleep_ms(1)
+                    px = ulib.sys(WM_COMP, CP_PRESENT, 0, 0)
+                    tries = tries + 1
+                }
+                if ulib.bad(px) {
+                    pr_err = pr_err + 1
+                    px = 0
+                }
+                if px != 0 {
+                    pr_shown = pr_shown + 1
+                    pr_px = pr_px + px
+                }
+                dirty_say = true
+            }
+        }
+        let head: u64 = regio.read64(page + 16)
+        if head > tail + CPR_N {
+            pr_lost = pr_lost + (head - CPR_N - tail)
+            tail = head - CPR_N
+        }
+        while tail < head {
+            let at: u64 = page + (CPR_AT + (tail % CPR_N) * 4) * 8
+            let w0: u64 = regio.read64(at)
+            if (w0 >> 32) != tail + 1 {
+                pr_lost = pr_lost + 1
+            } else {
+                let typ: u64 = w0 & 0xFF
+                let btn: u64 = (w0 >> 16) & 0xFF
+                pr_ev = pr_ev + 1
+                if typ == 1 {
+                    pr_move = pr_move + 1
+                } else if typ == 2 {
+                    pr_btn = pr_btn + 1
+                    if (btn & 1) != 0 && (held & 1) == 0 {
+                        presses = presses + 1
+                        if hangon != 0 && presses == hangon {
+                            lineout.add_text((&n_hang[0 as usize]) as u64)
+                            lineout.end_line()
+                            pr_report()
+                            hanging = true
+                        }
+                        if dieon != 0 && presses == dieon {
+                            lineout.add_text((&n_dying[0 as usize]) as u64)
+                            lineout.end_line()
+                            pr_report()
+                            return 0
+                        }
+                    }
+                    held = btn
+                } else if typ == 3 {
+                    pr_key = pr_key + 1
+                    if regio.read64(at + 16) != 0 {
+                        pr_code = pr_code + 1
+                    }
+                }
+                dirty_say = true
+            }
+            tail = tail + 1
+        }
+        let now: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+        if dirty_say && now >= last_say + 100 {
+            pr_report()
+            last_say = now
+            dirty_say = false
+        }
+    }
+    return 0
+}
