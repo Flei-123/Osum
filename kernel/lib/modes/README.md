@@ -18,7 +18,7 @@ Words that disturb the serial log or hold the machine (`serhold`, `serholdsti`, 
 lead word `usb` (`usbloss`, `usblossff`, `usbnorescan`) stay handwritten in `kernel/init/bootwords_store.fi`: the `bootwordreg` gate boots with every
 registry word at once and parses the serial line and the resulting bit map.
 
-Groups (named after the subsystem that reads the word): iwl, wlan, net, drvstore, usb, blk, bt, wach, vgpu, intelgpu, boot, mem, ipc, display, input (HID/I2C), vmsvga, hotkey (EC, Fn keys).
+Groups (named after the subsystem that reads the word): iwl, wlan, net, drvstore, usb, blk, bt, wach, vgpu, intelgpu, boot, mem, ipc, display, input (HID/I2C), vmsvga, hotkey (EC, Fn keys), crypto, proc (handles, async, eBPF, permissions), sched, vfs, acpi (AML, events), sleep (S3, sleep and hibernate images), power, mm, crash, hid (USB/HID bring-up), wm (window manager, widgets, tiling).
 
 Callers: `kernel/init/bootwords.fi`, `kernel/lib/bootword.fi`.
 Gates: `bootwords` (lint, doc), `bootwordreg` (tables, `/proc/bootwords`).
