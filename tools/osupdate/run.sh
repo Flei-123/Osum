@@ -140,6 +140,7 @@ auto=nein
 frist=15
 EOF
 printf '00000100\n' > "$OUT/sysver"
+printf 'GateOS build 100 (aaaaaaa) 2026-01-01T00:00Z\n' > "$OUT/osver"
 # /bin overlay fixtures: OLD files go into the image, the NEW set is published in the feed
 mkdir -p "$OUT/ovl" "$OUT/ovl-old"
 python3 - "$OUT" <<'EOF'
@@ -172,7 +173,7 @@ bash tools/bootloader/build.sh "$OUT/osboot-base.efi" > "$OUT/osboot-base.log" 2
 printf 'timeout 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
-    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
+    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "image built (kernel $(stat -c%s "$OUT/k.mb") octets)" || { tail -20 "$OUT/build.log"; bad "install/build.sh"; }
 INSTALL_DEV=hda; [ "$OTA_DRIVE" = ahci ] && INSTALL_DEV=sda
@@ -262,7 +263,7 @@ esp_has osum.mb.gz && ok "precondition: stale osum.mb.gz planted next to slot A 
 head -c 98304 "$OUT/img-old/osum.mb" > "$OUT/partial.nw"
 esp_put "$OUT/partial.nw" osum.nw
 esp_has osum.nw && ok "precondition: partial osum.nw (interrupted copy) planted next to slot A" || bad "could not plant the partial osum.nw"
-rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;ls /system/old;ls /system;exit" keep)
+rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;cat /etc/osversion;ls /system/old;ls /system;exit" keep)
 hat "$OUT/g3.txt" "system: overlay committed" "confirm commits the overlay"
 hatnicht "$OUT/g3.txt" "SYSOVL" "journal removed"
 # only the output of `ls /system/old` counts (the boot log lists /bin and shows gate-ovl.txt)
@@ -276,6 +277,7 @@ esp_has osum.mb.gz && bad "stale osum.mb.gz survived the kernel copy (kpublish.d
 esp_has osum.nw && bad "staging file osum.nw left behind after the promotion" || ok "slot A was replaced atomically (no staging file left, partial one overwritten)"
 gleich "boot default back to 1" "$(conf_default)" "1"
 hat "$OUT/g3.txt" "00000200" "SYSVERSION is 200 (00000200)"
+hat "$OUT/g3.txt" "GateOS build 200 ($NEW)" "promotion rewrites /etc/osversion (product kept, build + commit new)"
 hat "$OUT/g3.txt" "system: no update pending" "nothing pending any more"
 rc=$(lauf g4 "cat /users/gate.txt;ota system search;exit" keep)
 gleich "next boot (slot A)" "$(commit_of "$OUT/g4.txt")" "$NEW"
