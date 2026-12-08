@@ -8,6 +8,9 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
   Layout code asks for a token (`settok.space(SP_L)`), never for a literal pixel count.
   `base_*` return unscaled pixels for scene nodes, the other accessors apply the window scale for canvas drawing.
 - `setids.fi` holds the widget ids (gate `tools/setids`), `setpages.fi` and `set*.fi` the page contents.
+- `settok.gutter()` / `edge_inset()` / `HEADER_H` / `SEARCH_H` / `CONTROL_H` replace the old literal 8/16/28/30/52 px. Cards use SP_L padding;
+  fixed-width controls are clamped to the card's inner width (`setdevice.fitw/fitn/first_of` via `setbase.card_room`).
+- `setsidefit.fi` owns the side-navigation row heights (window-height dependent) and the shrink-to-fit rule.
 - Panes (`fuiscene.pane_open`) always fill the space the parent leaves over; do not compute heights by hand.
 
 Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/setids`, `tools/bt/settings.sh`,
