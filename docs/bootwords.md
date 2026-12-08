@@ -92,7 +92,7 @@ Total: 704
 | `ebpfbench` | bootargs.fi |  |  |
 | `ebpfdrop` | bootargs.fi |  |  |
 | `ebpftest` | bootargs.fi |  |  |
-| `ecsim` | bootwords_hw.fi |  |  |
+| `ecsim` | words_hotkey.fi |  |  |
 | `edid=` | vmode.fi |  |  |
 | `ehci` | bootargs.fi |  |  |
 | `ehcitest` | bootargs.fi |  |  |
@@ -174,7 +174,7 @@ Total: 704
 | `heartbeat` | bootargs.fi | beat, xrrelayloss, bridgelong |  |
 | `herz` | bootargs.fi |  |  |
 | `hiddump` | bootargs.fi |  |  |
-| `hidgest` | bootwords_hw.fi |  |  |
+| `hidgest` | words_input.fi |  |  |
 | `hidlat` | bootargs.fi |  |  |
 | `hidpad` | bootargs.fi |  |  |
 | `hidrep` | bootargs.fi |  |  |
@@ -184,13 +184,13 @@ Total: 704
 | `hv` | hv.fi | hv |  |
 | `hwdiag` | hwdiag.fi |  |  |
 | `hwdiagstop` | hwdiag.fi |  |  |
-| `hwheeltest` | bootwords_hw.fi | hidwheel |  |
+| `hwheeltest` | words_input.fi | hidwheel |  |
 | `hwid` | bootargs.fi | devname |  |
 | `hwidefi` | bootargs.fi |  |  |
-| `i2camdsim` | bootwords_hw.fi |  |  |
-| `i2cnoaml` | bootwords_hw.fi |  |  |
-| `i2cold` | bootwords_hw.fi |  |  |
-| `i2csim` | bootwords_hw.fi | i2csim, i2camd | W-LAPTOP: I2C-HID path (probe, power on/reset, poll) against a simulated DesignWare controller + precision touchpad, decoy slave, noi2c counter-check |
+| `i2camdsim` | words_input.fi |  |  |
+| `i2cnoaml` | words_input.fi |  |  |
+| `i2cold` | words_input.fi |  |  |
+| `i2csim` | words_input.fi | i2csim, i2camd | W-LAPTOP: I2C-HID path (probe, power on/reset, poll) against a simulated DesignWare controller + precision touchpad, decoy slave, noi2c counter-check |
 | `idlespin` | words_idle.fi | idlepower, endstate |  |
 | `initsh` | bootargs.fi |  |  |
 | `inputdiag` | bootwords_hw.fi | sam |  |
@@ -202,47 +202,47 @@ Total: 704
 | `intelgpumode` | words_intelgpu.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
 | `intelgpuoff` | words_intelgpu.fi |  |  |
 | `isoctest` | bootwords_hw.fi | xhciisoq | xHCI isochronous OUT in QEMU (usb-audio, word isoctest): Configure Endpoint, 200 TDs, events, bytes, wav tone |
-| `iwlboot` | bootwords_net.fi |  |  |
+| `iwlboot` | words_iwl.fi |  |  |
 | `iwlcompat` | bootwords_net.fi |  |  |
-| `iwlfhbad` | bootwords_net.fi |  |  |
-| `iwlfhbadnvm` | bootwords_net.fi |  |  |
+| `iwlfhbad` | words_iwl.fi |  |  |
+| `iwlfhbadnvm` | words_iwl.fi |  |  |
 | `iwlfhbigcal` | words_iwl.fi |  |  |
-| `iwlfhbind` | bootwords_net.fi | settingswifi |  |
-| `iwlfhdead` | bootwords_net.fi |  |  |
-| `iwlfhdrop` | bootwords_net.fi |  |  |
-| `iwlfhexpwake` | bootwords_net.fi |  |  |
-| `iwlfhlost` | bootwords_net.fi |  |  |
-| `iwlfhmsi` | bootwords_net.fi |  |  |
-| `iwlfhnoalive` | bootwords_net.fi |  |  |
-| `iwlfhnoinitc` | bootwords_net.fi |  |  |
-| `iwlfhnonvm` | bootwords_net.fi |  |  |
-| `iwlfhrfkill` | bootwords_net.fi |  |  |
+| `iwlfhbind` | words_iwl.fi | settingswifi |  |
+| `iwlfhdead` | words_iwl.fi |  |  |
+| `iwlfhdrop` | words_iwl.fi |  |  |
+| `iwlfhexpwake` | words_iwl.fi |  |  |
+| `iwlfhlost` | words_iwl.fi |  |  |
+| `iwlfhmsi` | words_iwl.fi |  |  |
+| `iwlfhnoalive` | words_iwl.fi |  |  |
+| `iwlfhnoinitc` | words_iwl.fi |  |  |
+| `iwlfhnonvm` | words_iwl.fi |  |  |
+| `iwlfhrfkill` | words_iwl.fi |  |  |
 | `iwlfhrxonly` | bootwords_net.fi |  |  |
-| `iwlfhrxsilent` | bootwords_net.fi |  |  |
-| `iwlfhslow` | bootwords_net.fi |  |  |
-| `iwlfhtest` | bootwords_net.fi | iwlfh, settingswifi | HP-9b: kernel glue of the family-8000 loader (word iwlfhtest: synthetic 8265 + fake CSR window in RAM, summary == Python reference, lost-IRQ and misdirected-DMA |
-| `iwlfhwake` | bootwords_net.fi |  |  |
-| `iwlfwtest` | bootwords_net.fi | iwlfwtest | r1502: kernel firmware stage for Intel WLAN (VFS lookup + TLV parse, word iwlfwtest, QEMU, synthetic ucode vs Python reference) |
+| `iwlfhrxsilent` | words_iwl.fi |  |  |
+| `iwlfhslow` | words_iwl.fi |  |  |
+| `iwlfhtest` | words_iwl.fi | iwlfh, settingswifi | HP-9b: kernel glue of the family-8000 loader (word iwlfhtest: synthetic 8265 + fake CSR window in RAM, summary == Python reference, lost-IRQ and misdirected-DMA |
+| `iwlfhwake` | words_iwl.fi |  |  |
+| `iwlfwtest` | words_iwl.fi | iwlfwtest | r1502: kernel firmware stage for Intel WLAN (VFS lookup + TLV parse, word iwlfwtest, QEMU, synthetic ucode vs Python reference) |
 | `iwlnative` | bootwords_net.fi | lkpiax201 | AX201/Qu through the real iwlwifi: package with the pinned Qu firmware set (three fw lines), native iwl stands down for a0f0 and the store binds lkpi-iwlwifi, w |
-| `iwlnoipoll` | bootwords_net.fi |  |  |
+| `iwlnoipoll` | words_iwl.fi |  |  |
 | `iwlnoown` | bootwords_net.fi |  |  |
-| `iwlnopoll` | bootwords_net.fi |  |  |
-| `iwlnoraw` | bootwords_net.fi |  |  |
-| `iwlnorxexp` | bootwords_net.fi |  |  |
-| `iwlnotrace` | bootwords_net.fi |  |  |
-| `iwloldalive` | bootwords_net.fi |  |  |
+| `iwlnopoll` | words_iwl.fi |  |  |
+| `iwlnoraw` | words_iwl.fi |  |  |
+| `iwlnorxexp` | words_iwl.fi |  |  |
+| `iwlnotrace` | words_iwl.fi |  |  |
+| `iwloldalive` | words_iwl.fi |  |  |
 | `iwloldhdr` | words_iwl.fi |  |  |
 | `iwloldinit` | words_iwl.fi |  |  |
-| `iwloldloss` | bootwords_net.fi |  |  |
-| `iwloldmac` | bootwords_net.fi |  |  |
+| `iwloldloss` | words_iwl.fi |  |  |
+| `iwloldmac` | words_iwl.fi |  |  |
 | `iwloldnotif` | words_iwl.fi |  |  |
-| `iwloldpbkdf` | bootwords_net.fi |  |  |
+| `iwloldpbkdf` | words_iwl.fi |  |  |
 | `iwloldphy` | words_iwl.fi |  |  |
-| `iwloldrx` | bootwords_net.fi |  |  |
-| `iwloldscan` | bootwords_net.fi |  |  |
-| `iwloldslot` | bootwords_net.fi |  |  |
-| `iwloldssid` | bootwords_net.fi |  |  |
-| `iwloldtxq` | bootwords_net.fi |  |  |
+| `iwloldrx` | words_iwl.fi |  |  |
+| `iwloldscan` | words_iwl.fi |  |  |
+| `iwloldslot` | words_iwl.fi |  |  |
+| `iwloldssid` | words_iwl.fi |  |  |
+| `iwloldtxq` | words_iwl.fi |  |  |
 | `iwloldtype` | words_iwl.fi |  |  |
 | `iwlrt=` | bootwords_store.fi |  |  |
 | `iwlscanassert` | bootwords_net.fi |  |  |
@@ -361,7 +361,7 @@ Total: 704
 | `nodrvlock` | words_blk.fi |  |  |
 | `noeargk` | words_locks.fi |  |  |
 | `noebpf` | bootargs.fi |  |  |
-| `noec` | bootwords_hw.fi | ecquery |  |
+| `noec` | words_hotkey.fi | ecquery |  |
 | `noelflock` | words_locks.fi |  |  |
 | `nofat` | bootargs.fi |  |  |
 | `nofdlock` | words_locks.fi | fdrace |  |
@@ -380,7 +380,7 @@ Total: 704
 | `nohda` | bootwords_store.fi |  |  |
 | `nohid` | bootargs.fi |  |  |
 | `nohidskip` | fbpanel.fi | vboxlag |  |
-| `nohktab` | bootwords_hw.fi |  |  |
+| `nohktab` | words_hotkey.fi |  |  |
 | `nohltidle` | fbpanel.fi |  |  |
 | `nohotkeep` | words_net.fi | usbwlan | USB-LAN lease, then WLAN connect (same subnet): WLAN stays standby, USB keeps stack + traffic, also with a deaf AP; dongle after WLAN; control words wlanfirst+n |
 | `nohpet` | hw.fi |  |  |
@@ -393,7 +393,7 @@ Total: 704
 | `noinclass` | words_drvstore.fi |  |  |
 | `noioapic` | hw.fi |  |  |
 | `noirq` | hw.fi |  |  |
-| `noiwl` | bootwords_net.fi |  |  |
+| `noiwl` | words_iwl.fi |  |  |
 | `nojarvis` | bootargs.fi |  |  |
 | `nojournal` | bootargs.fi |  |  |
 | `nokbd` | bootargs.fi | auditshell |  |
@@ -484,7 +484,7 @@ Total: 704
 | `novfsall` | bootargs.fi |  |  |
 | `novgpu` | bootargs.fi | vgpuhw |  |
 | `novmlock` | words_locks.fi |  |  |
-| `novmsvga` | bootwords_hw.fi | vmsvga | VMware SVGA II in QEMU: full-update default (case fullw) + rect path (word vmsvgarect): detection, 4 mode switches pixel-equal to Bochs, VNC UPDATE-rect complet |
+| `novmsvga` | words_vmsvga.fi | vmsvga | VMware SVGA II in QEMU: full-update default (case fullw) + rect path (word vmsvgarect): detection, 4 mode switches pixel-equal to Bochs, VNC UPDATE-rect complet |
 | `nowach` | bootargs.fi |  |  |
 | `nowalk` | bootargs.fi |  |  |
 | `nowatch` | fbpanel.fi |  |  |
@@ -625,15 +625,15 @@ Total: 704
 | `vgpuhw` | bootwords_hw.fi | vgpuhw | virtio-gpu host resize (VNC), device cursor, dirty-rect octets, novgpu reference, 3 controls |
 | `vgpumirror` | bootwords_hw.fi |  |  |
 | `vgpurtmirror` | bootwords_hw.fi |  |  |
-| `vgpushort` | bootwords_hw.fi |  |  |
+| `vgpushort` | words_vgpu.fi |  |  |
 | `vgpuuhr` | bootargs.fi |  |  |
-| `vmsvgabig` | bootwords_hw.fi | vmsvgabig | r1139 host hint over the framebuffer tile limit (word vmsvgabig: 2496x1507) ends directly in the shrunk 2340x1412: one mode switch, no failed switch, no rollbac |
+| `vmsvgabig` | words_vmsvga.fi | vmsvgabig | r1139 host hint over the framebuffer tile limit (word vmsvgabig: 2496x1507) ends directly in the shrunk 2340x1412: one mode switch, no failed switch, no rollbac |
 | `vmsvgaboot` | bootwords_hw.fi | vmsvgaboot | W-C3 host fit at boot (word vmsvgaboot plays a 2400x1400 hint before the desktop): screen switched, UI scale follows the requested size, taskbar ~2x higher at s |
 | `vmsvgadrop` | bootwords_hw.fi | vmsvgadesk |  |
 | `vmsvgafull` | bootwords_hw.fi | fullhd | r1226 Full HD on the vmware card (words vmsvgahints vmsvgafull: boot fit 1920x1080 then 1920x1200, 1366x768, 1024x768, 1920x1080): desktop + taskbar fill the WH |
-| `vmsvgahints` | bootwords_hw.fi | fullhd, vmsvgaresize | r1226 Full HD on the vmware card (words vmsvgahints vmsvgafull: boot fit 1920x1080 then 1920x1200, 1366x768, 1024x768, 1920x1080): desktop + taskbar fill the WH |
-| `vmsvgahw` | bootwords_hw.fi |  |  |
-| `vmsvgaodd` | bootwords_hw.fi |  |  |
+| `vmsvgahints` | words_vmsvga.fi | fullhd, vmsvgaresize | r1226 Full HD on the vmware card (words vmsvgahints vmsvgafull: boot fit 1920x1080 then 1920x1200, 1366x768, 1024x768, 1920x1080): desktop + taskbar fill the WH |
+| `vmsvgahw` | words_vmsvga.fi |  |  |
+| `vmsvgaodd` | words_vmsvga.fi |  |  |
 | `vmsvgaold` | bootwords_hw.fi | fullhd, vmsvgastale | r1226 Full HD on the vmware card (words vmsvgahints vmsvgafull: boot fit 1920x1080 then 1920x1200, 1366x768, 1024x768, 1920x1080): desktop + taskbar fill the WH |
 | `vmsvgarect` | bootwords_hw.fi | vmsvga | VMware SVGA II in QEMU: full-update default (case fullw) + rect path (word vmsvgarect): detection, 4 mode switches pixel-equal to Bochs, VNC UPDATE-rect complet |
 | `vmsvgastale` | bootwords_hw.fi | vmsvgastale | W-O: 800x600 with stale BYTES_PER_LINE (word vmsvgastale), counter-proof vmsvgaold (UNRUN) |
@@ -660,7 +660,7 @@ Total: 704
 | `wlanfirst` | words_wlan.fi | usbwlan, wlanguard | USB-LAN lease, then WLAN connect (same subnet): WLAN stays standby, USB keeps stack + traffic, also with a deaf AP; dongle after WLAN; control words wlanfirst+n |
 | `wlanforce` | words_wlan.fi |  |  |
 | `wlanhot` | words_wlan.fi | settingswifi |  |
-| `wlannoloss` | bootwords_net.fi |  |  |
+| `wlannoloss` | words_wlan.fi |  |  |
 | `wlbcbytes` | words_wlan.fi |  |  |
 | `wldq` | words_wlan.fi |  |  |
 | `wldtim` | words_wlan.fi |  |  |
