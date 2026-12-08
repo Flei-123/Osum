@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/netsym/run.sh -- Wi-Fi bars in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
-# the fake AP. Cases: tray (bars drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no bars),
+# tools/netsym/run.sh -- Wi-Fi fan in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
+# the fake AP. Cases: tray (fan drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no fan),
 # lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile).
 #   bash tools/netsym/run.sh [<out dir>]
 set -uo pipefail
@@ -56,7 +56,7 @@ tray_case() {
     mkdir -p "$dir"
     {
         echo "warte 12"
-        echo "warteauf taskbar: icon field=net bars= || 200"
+        echo "warteauf taskbar: icon field=net level= || 200"
         echo "warte 6"
         echo "foto tray"
     } > "$dir.txt"
@@ -106,8 +106,8 @@ judge() {
     else bad "$label: expected $expect ($line)"; fi
 }
 
-judge tray "tray, joined to the fake AP: four rising rounded bars drawn, shading matches the level" green tray "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt"
-judge traymut "counter-proof: without the Wi-Fi column the tray shows no bars" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
+judge tray "tray, joined to the fake AP: dot and three arcs drawn, shading matches the level" green tray "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt"
+judge traymut "counter-proof: without the Wi-Fi column the tray shows no fan" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
 judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"
 

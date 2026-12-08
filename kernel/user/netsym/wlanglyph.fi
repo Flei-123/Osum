@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import svg.svgmath
+
+export { paint, UNIT }
+
+// Coordinates handed to `disc` are in 1/UNIT pixel so every renderer (vector
+// fill in the taskbar, painter in the tray and on the lock screen) can place a
+// round dab at sub-pixel precision; arcs and the slash are chains of dabs.
+const UNIT: u64 = 16
+
+const ARC_HALF_ANGLE: i64 = 131072         // 45 degrees; svgmath turn = 1048576
+const ARC_SPAN: i64 = 262144               // 90 degrees
+const SIN_HALF_NUM: u64 = 181              // sin(45 degrees) ~ 181 / 256
+const SIN_HALF_DEN: u64 = 256
+const ARC_LEN_NUM: u64 = 157               // quarter circle length ~ 1.57 * radius
+const ARC_LEN_DEN: u64 = 100
+const STROKE_DIV: u64 = 8                  // stroke = size / 8, at least 1.5 px
+const STROKE_MIN: u64 = 24
+const DOT_PCT: u64 = 150                   // centre dot diameter in percent of the stroke
+const RADIUS_PCT_INNER: u64 = 40           // arc radii in percent of the outer one
+const RADIUS_PCT_MID: u64 = 70
+const MIN_STEPS: u64 = 4
+const SLASH_FROM_PCT: u64 = 14
+const SLASH_TO_PCT: u64 = 86
+const SLASH_WIDTH_PCT: u64 = 110
+const ARC_COUNT: u64 = 3
+
+fn stroke_of(size16: u64) -> u64 {
+    var stroke: u64 = size16 / STROKE_DIV
+    if stroke < STROKE_MIN {
+        stroke = STROKE_MIN
+    }
+    return stroke
+}
+
+fn arc_radius(outer: u64, arc: u64) -> u64 {
+    if arc == 0 {
+        return outer * RADIUS_PCT_INNER / 100
+    }
+    if arc == 1 {
+        return outer * RADIUS_PCT_MID / 100
+    }
+    return outer
+}
+
+// Dabs every stroke/2 keep the edge smooth (the scallops stay below a fifth of
+// a pixel at the stroke widths used here).
+fn paint_arc(disc: fn(u64, u64, u64, u64), cx: u64, cy: u64, radius: u64, stroke: u64, rgb: u64) {
+    var steps: u64 = radius * ARC_LEN_NUM / ARC_LEN_DEN / (stroke / 2)
+    if steps < MIN_STEPS {
+        steps = MIN_STEPS
+    }
+    var i: u64 = 0
+    while i <= steps {
+        let angle: i64 = i as i64 * ARC_SPAN / steps as i64 - ARC_HALF_ANGLE
+        let dx: i64 = radius as i64 * svgmath.sin16(angle) / svgmath.Q
+        let dy: i64 = radius as i64 * svgmath.cos16(angle) / svgmath.Q
+        disc((cx as i64 + dx) as u64, (cy as i64 - dy) as u64, stroke, rgb)
+        i = i + 1
+    }
+}
+
+fn paint_slash(disc: fn(u64, u64, u64, u64), x16: u64, y16: u64, size16: u64, stroke: u64, rgb: u64) {
+    let from: u64 = size16 * SLASH_FROM_PCT / 100
+    let len: u64 = size16 * (SLASH_TO_PCT - SLASH_FROM_PCT) / 100
+    let steps: u64 = len / (stroke / 2) + 1
+    var i: u64 = 0
+    while i <= steps {
+        let p: u64 = from + len * i / steps
+        disc(x16 + p, y16 + p, stroke * SLASH_WIDTH_PCT / 100, rgb)
+        i = i + 1
+    }
+}
+
+// Wi-Fi fan: a dot and three 90-degree arcs around it. `level` 1..4 lights
+// the dot and then the arcs from the inside out; level 0 dims everything and
+// strikes it through with `warn_rgb`. Unlit parts use `off_rgb`.
+fn paint(disc: fn(u64, u64, u64, u64), x: u64, y: u64, size: u64, level: u64,
+    on_rgb: u64, off_rgb: u64, warn_rgb: u64) {
+    let x16: u64 = x * UNIT
+    let y16: u64 = y * UNIT
+    let size16: u64 = size * UNIT
+    let stroke: u64 = stroke_of(size16)
+    let dot: u64 = stroke * DOT_PCT / 100
+    let cx: u64 = x16 + size16 / 2
+    let cy: u64 = y16 + size16 - dot / 2
+    let outer: u64 = (size16 / 2 - stroke / 2) * SIN_HALF_DEN / SIN_HALF_NUM
+
+    var arc: u64 = 0
+    while arc < ARC_COUNT {
+        var rgb: u64 = off_rgb
+        if level > arc + 1 {
+            rgb = on_rgb
+        }
+        paint_arc(disc, cx, cy, arc_radius(outer, arc), stroke, rgb)
+        arc = arc + 1
+    }
+    var dot_rgb: u64 = off_rgb
+    if level >= 1 {
+        dot_rgb = on_rgb
+    }
+    disc(cx, cy, dot, dot_rgb)
+    if level == 0 {
+        paint_slash(disc, x16, y16, size16, stroke, warn_rgb)
+    }
+}
