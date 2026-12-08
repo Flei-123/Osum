@@ -20,7 +20,6 @@ MODES = KERNEL / "lib" / "modes"
 ADHOC_LIST = ROOT / "tools" / "bootwords" / "adhoc.txt"
 NOREADER_LIST = ROOT / "tools" / "bootwords" / "noreader.tsv"
 ADHOC_CONST = re.compile(r"^const (M_\w+): u64 = (?:\d+|0x[0-9A-Fa-f]+)\b", re.M)
-ALIAS_CONST = re.compile(r"^const (M_\w+): u64 = words_\w+\.M_\w+", re.M)
 REGISTRY_CONST = re.compile(r"^const (M_\w+): u64 = \d+", re.M)
 EXPORT_BLOCK = re.compile(r"\bexport\s*\{.*?\}", re.S)
 TOKEN = re.compile(r"\bM_\w+")
@@ -106,7 +105,7 @@ def main():
     problems = []
     check_ratchet(adhoc, problems)
     check_categories(problems)
-    check_readers(adhoc | set(ALIAS_CONST.findall(kstate)) | set(registry), problems)
+    check_readers(adhoc | set(registry), problems)
     for line in problems:
         print("FAIL", line)
     print("bootwords check: adhoc=%d registry=%d problems=%d" % (len(adhoc), len(registry), len(problems)))

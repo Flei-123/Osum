@@ -11,8 +11,9 @@ counter-proof needs it) and exactly one category: `CAT_DEBUG`, `CAT_HWQUIRK`, `C
 Adding a word: add the constant, one entry in each table, bump `COUNT`, and read it with
 `kstate.mode_on`. Never add a new numeric `M_*` to `kernel/lib/kstate.fi`; the lint rejects it.
 Old words still defined there are listed in `tools/bootwords/adhoc.txt` and move here one group at a time:
-define the constant in the group file, alias it in kstate (`const M_X: u64 = words_group.M_X`),
-delete the hand-written parse block and the line in `adhoc.txt`.
+define the constant in the group file, point every reader at it (`words_group.M_X`, plus
+`import lib.modes.words_group`), delete the hand-written parse block and the line in `adhoc.txt`.
+Readers never go through `kstate` for registry words: kstate holds no aliases.
 
 Words that disturb the serial log or hold the machine (`serhold`, `serholdsti`, `serwiden`, `nowirelock`, `s3rtc`) and words starting with the
 lead word `usb` (`usbloss`, `usblossff`, `usbnorescan`, `usbtrace`, `usbstall`) and numeric bitmask words (`iwlrt=`) stay handwritten in `kernel/init/bootwords_store.fi` and `kernel/init/bootwords_hw.fi`: the `bootwordreg` gate boots with every
