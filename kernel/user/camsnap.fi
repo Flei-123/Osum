@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import camcli.v4l2cli
 import ulib
 import libc.kcall
 
@@ -11,59 +12,16 @@ export { u_start }
 //   prints statistics and saves the last frame to `file`.
 // camsnap test
 //   Contract checks on the real syscall path (second open, non-blocking DQBUF, poll wake-up, bad ioctl/mmap).
-const RESULT_BAD: u64 = 0xFFFFFFFFFFFFF000
-const O_RDWR: u64 = 2
-const O_NONBLOCK: u64 = 2048
 const O_CREATE_WRITE: u64 = 0x241 // O_WRONLY | O_CREAT | O_TRUNC
-const F_SETFL: u64 = 4
-const PROT_RW: u64 = 3
-const MAP_SHARED: u64 = 1
-const POLLIN: u64 = 1
-const POLL_MS: u64 = 3000
-const E_AGAIN: u64 = 11
-const E_BUSY: u64 = 16
-const E_NOTTY: u64 = 25
-
-const IOC_RW: u64 = 3
-const V4L2_TYPE: u64 = 0x56
-const NR_QUERYCAP: u64 = 0
-const NR_G_FMT: u64 = 4
-const NR_S_FMT: u64 = 5
-const NR_REQBUFS: u64 = 8
-const NR_QUERYBUF: u64 = 9
-const NR_QBUF: u64 = 15
-const NR_DQBUF: u64 = 17
-const NR_STREAMON: u64 = 18
-const NR_STREAMOFF: u64 = 19
-const SIZE_CAP: u64 = 104
-const SIZE_FORMAT: u64 = 208
-const SIZE_REQBUFS: u64 = 20
-const SIZE_BUFFER: u64 = 88
-const SIZE_INT: u64 = 4
-const BUF_TYPE_CAPTURE: u64 = 1
-const MEMORY_MMAP: u64 = 1
-const PIX_YUYV: u64 = 0x56595559
-const PIX_MJPEG: u64 = 0x47504A4D
-const BUFFERS: u64 = 4
-const HASH_SEED: u64 = 0xCBF29CE484222325
-const HASH_PRIME: u64 = 0x100000001B3
-
-static mut P_VIDEO: [u8; 13] = "/dev/video0\0\0"
 static mut A_YUYV: [u8; 5] = "yuyv\0"
 static mut A_MJPEG: [u8; 6] = "mjpeg\0"
 static mut A_TEST: [u8; 5] = "test\0"
-static mut M_FMT: [u8; 16] = "camsnap: format\0"
 static mut M_DONE: [u8; 16] = "camsnap: done  \0"
 static mut M_SAVED: [u8; 16] = "camsnap: saved \0"
-static mut M_ERR: [u8; 16] = "camsnap: error \0"
 static mut M_TEST: [u8; 16] = "camsnap: test  \0"
 static mut S_SP: [u8; 2] = " \0"
 static mut S_PASS: [u8; 6] = " PASS\0"
 static mut S_FAIL: [u8; 6] = " FAIL\0"
-static mut ARG: [u8; 256] = [0 as u8; 256]
-static mut MAPS: [u64; 4] = [0 as u64; 4]
-static mut LENS: [u64; 4] = [0 as u64; 4]
-static mut PFD: [u8; 8] = [0 as u8; 8]
 static mut st_frames: u64 = 0
 static mut st_same: u64 = 0
 static mut st_gaps: u64 = 0
@@ -71,196 +29,20 @@ static mut st_first_hash: u64 = 0
 static mut st_last_bytes: u64 = 0
 static mut st_last_buf: u64 = 0
 
-fn failed(r: u64) -> bool {
-    return r >= RESULT_BAD
-}
-
-fn errno_of(r: u64) -> u64 {
-    return 0 -% r
-}
-
-fn ioc(nr: u64, size: u64) -> u64 {
-    return (IOC_RW << 30) | (size << 16) | (V4L2_TYPE << 8) | nr
-}
-
-fn arg() -> u64 {
-    let a: u64 = (&ARG[0]) as u64
-    var i: u64 = 0
-    while i < 256 {
-        *((a + i) as *mut u8) = 0 as u8
-        i = i + 1
-    }
-    return a
-}
-
-fn rd32(a: u64, off: u64) -> u64 {
-    return (*((a + off) as *mut u32)) as u64
-}
-
-fn wr32(a: u64, off: u64, v: u64) {
-    *((a + off) as *mut u32) = v as u32
-}
-
-fn ctl(fd: u64, nr: u64, size: u64, a: u64) -> u64 {
-    return kcall.sys3(kcall.SYS_IOCTL, fd, ioc(nr, size), a)
-}
-
-fn open_video(flags: u64) -> u64 {
-    return kcall.sys3(kcall.SYS_OPEN, (&P_VIDEO[0]) as u64, flags, 0)
-}
-
-fn say_err(step: u64, r: u64) {
-    ulib.say((&M_ERR[0]) as u64)
-    ulib.sayu(step)
-    ulib.say((&S_SP[0]) as u64)
-    ulib.sayu(errno_of(r))
-    ulib.nl()
-}
-
-fn hex(v: u64) {
-    var buf: [u8; 20] = [0 as u8; 20]
-    var n: u64 = 0
-    var shift: u64 = 60
-    var started: bool = false
-    while true {
-        let d: u64 = (v >> shift) & 15
-        if d != 0 || started || shift == 0 {
-            started = true
-            var c: u64 = 48 + d
-            if d > 9 {
-                c = 87 + d
-            }
-            buf[n as usize] = c as u8
-            n = n + 1
-        }
-        if shift == 0 {
-            break
-        }
-        shift = shift - 4
-    }
-    ulib.put((&buf[0]) as u64, n)
-}
-
-fn fnv(p: u64, n: u64) -> u64 {
-    var h: u64 = HASH_SEED
-    var i: u64 = 0
-    while i < n {
-        h = (h ^ ((*((p + i) as *mut u8)) as u64)) *% HASH_PRIME
-        i = i + 1
-    }
-    return h
-}
-
-fn type_arg() -> u64 {
-    let a: u64 = arg()
-    wr32(a, 0, BUF_TYPE_CAPTURE)
-    return a
-}
-
-fn buf_arg(index: u64) -> u64 {
-    let a: u64 = arg()
-    wr32(a, 0, index)
-    wr32(a, 4, BUF_TYPE_CAPTURE)
-    wr32(a, 60, MEMORY_MMAP)
-    return a
-}
-
-// S_FMT: fourcc 0 keeps the driver default. Prints the format the driver settled on.
-fn set_format(fd: u64, fourcc: u64, w: u64, h: u64) -> u64 {
-    let a: u64 = type_arg()
-    var r: u64 = 0
-    if fourcc == 0 {
-        r = ctl(fd, NR_G_FMT, SIZE_FORMAT, a)
-    } else {
-        wr32(a, 8, w)
-        wr32(a, 12, h)
-        wr32(a, 16, fourcc)
-        r = ctl(fd, NR_S_FMT, SIZE_FORMAT, a)
-    }
-    if failed(r) {
-        return r
-    }
-    ulib.say((&M_FMT[0]) as u64)
-    ulib.say((&S_SP[0]) as u64)
-    hex(rd32(a, 16))
-    ulib.say((&S_SP[0]) as u64)
-    ulib.sayu(rd32(a, 8))
-    ulib.say((&S_SP[0]) as u64)
-    ulib.sayu(rd32(a, 12))
-    ulib.say((&S_SP[0]) as u64)
-    ulib.sayu(rd32(a, 28))
-    ulib.nl()
-    return rd32(a, 28)
-}
-
-// REQBUFS, QUERYBUF + mmap of every buffer, QBUF all, STREAMON.
-fn start_stream(fd: u64) -> u64 {
-    let a: u64 = arg()
-    wr32(a, 0, BUFFERS)
-    wr32(a, 4, BUF_TYPE_CAPTURE)
-    wr32(a, 8, MEMORY_MMAP)
-    var r: u64 = ctl(fd, NR_REQBUFS, SIZE_REQBUFS, a)
-    if failed(r) {
-        return r
-    }
-    var b: u64 = 0
-    while b < BUFFERS {
-        let q: u64 = buf_arg(b)
-        r = ctl(fd, NR_QUERYBUF, SIZE_BUFFER, q)
-        if failed(r) {
-            return r
-        }
-        LENS[b as usize] = rd32(q, 72)
-        r = kcall.map_fd(rd32(q, 72), PROT_RW, MAP_SHARED, fd, rd32(q, 64))
-        if failed(r) {
-            return r
-        }
-        MAPS[b as usize] = r
-        r = ctl(fd, NR_QBUF, SIZE_BUFFER, buf_arg(b))
-        if failed(r) {
-            return r
-        }
-        b = b + 1
-    }
-    return ctl(fd, NR_STREAMON, SIZE_INT, type_arg())
-}
-
-fn stop_stream(fd: u64) {
-    let _a: u64 = ctl(fd, NR_STREAMOFF, SIZE_INT, type_arg())
-    var b: u64 = 0
-    while b < BUFFERS {
-        let _u: u64 = kcall.sys2(kcall.SYS_MUNMAP, MAPS[b as usize], LENS[b as usize])
-        b = b + 1
-    }
-    let a: u64 = arg()
-    wr32(a, 4, BUF_TYPE_CAPTURE)
-    wr32(a, 8, MEMORY_MMAP)
-    let _r: u64 = ctl(fd, NR_REQBUFS, SIZE_REQBUFS, a)
-}
-
-fn wait_readable(fd: u64, timeout_ms: u64) -> u64 {
-    let p: u64 = (&PFD[0]) as u64
-    wr32(p, 0, fd)
-    *((p + 4) as *mut u16) = POLLIN as u16
-    *((p + 6) as *mut u16) = 0 as u16
-    return kcall.sys3(kcall.SYS_POLL, p, 1, timeout_ms)
-}
-
-// One frame: poll, DQBUF, statistics, QBUF. The last frame's buffer stays in st_last_buf for saving.
 fn grab(fd: u64, last_seq: u64) -> u64 {
-    let r: u64 = wait_readable(fd, POLL_MS)
-    if failed(r) || r == 0 {
+    let r: u64 = v4l2cli.wait_readable(fd, v4l2cli.POLL_MS)
+    if v4l2cli.failed(r) || r == 0 {
         return 0 -% 110
     }
-    let a: u64 = buf_arg(0)
-    let d: u64 = ctl(fd, NR_DQBUF, SIZE_BUFFER, a)
-    if failed(d) {
+    let a: u64 = v4l2cli.buf_arg(0)
+    let d: u64 = v4l2cli.ctl(fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, a)
+    if v4l2cli.failed(d) {
         return d
     }
-    let idx: u64 = rd32(a, 0)
-    let used: u64 = rd32(a, 8)
-    let seq: u64 = rd32(a, 56)
-    let h: u64 = fnv(MAPS[idx as usize], used)
+    let idx: u64 = v4l2cli.rd32(a, 0)
+    let used: u64 = v4l2cli.rd32(a, 8)
+    let seq: u64 = v4l2cli.rd32(a, 56)
+    let h: u64 = v4l2cli.fnv(v4l2cli.map_at(idx), used)
     if st_frames == 0 {
         st_first_hash = h
     } else {
@@ -274,17 +56,17 @@ fn grab(fd: u64, last_seq: u64) -> u64 {
     st_frames = st_frames + 1
     st_last_bytes = used
     st_last_buf = idx
-    let _q: u64 = ctl(fd, NR_QBUF, SIZE_BUFFER, buf_arg(idx))
+    let _q: u64 = v4l2cli.ctl(fd, v4l2cli.NR_QBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(idx))
     return seq
 }
 
 fn save_last(path: u64) {
     let fd: u64 = kcall.sys3(kcall.SYS_OPEN, path, O_CREATE_WRITE, 438)
-    if failed(fd) {
-        say_err(20, fd)
+    if v4l2cli.failed(fd) {
+        v4l2cli.say_err(20, fd)
         return
     }
-    let w: u64 = kcall.sys3(kcall.SYS_WRITE, fd, MAPS[st_last_buf as usize], st_last_bytes)
+    let w: u64 = kcall.sys3(kcall.SYS_WRITE, fd, v4l2cli.map_at(st_last_buf), st_last_bytes)
     let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
     ulib.say((&M_SAVED[0]) as u64)
     ulib.sayu(w)
@@ -301,24 +83,24 @@ fn report() {
     ulib.say((&S_SP[0]) as u64)
     ulib.sayu(st_last_bytes)
     ulib.say((&S_SP[0]) as u64)
-    hex(st_first_hash)
+    v4l2cli.hex(st_first_hash)
     ulib.nl()
 }
 
 fn snap(frames: u64, fourcc: u64, w: u64, h: u64, path: u64) -> u64 {
-    let fd: u64 = open_video(O_RDWR)
-    if failed(fd) {
-        say_err(1, fd)
+    let fd: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
+    if v4l2cli.failed(fd) {
+        v4l2cli.say_err(1, fd)
         return 1
     }
-    let size: u64 = set_format(fd, fourcc, w, h)
-    if failed(size) {
-        say_err(2, size)
+    let size: u64 = v4l2cli.set_format(fd, fourcc, w, h)
+    if v4l2cli.failed(size) {
+        v4l2cli.say_err(2, size)
         return 1
     }
-    let r: u64 = start_stream(fd)
-    if failed(r) {
-        say_err(3, r)
+    let r: u64 = v4l2cli.start_stream(fd)
+    if v4l2cli.failed(r) {
+        v4l2cli.say_err(3, r)
         return 1
     }
     st_frames = 0
@@ -327,8 +109,8 @@ fn snap(frames: u64, fourcc: u64, w: u64, h: u64, path: u64) -> u64 {
     var seq: u64 = 0
     while st_frames < frames {
         let s: u64 = grab(fd, seq)
-        if failed(s) {
-            say_err(4, s)
+        if v4l2cli.failed(s) {
+            v4l2cli.say_err(4, s)
             break
         }
         seq = s
@@ -337,7 +119,7 @@ fn snap(frames: u64, fourcc: u64, w: u64, h: u64, path: u64) -> u64 {
     if path != 0 && st_frames != 0 {
         save_last(path)
     }
-    stop_stream(fd)
+    v4l2cli.stop_stream(fd)
     let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
     return 0
 }
@@ -362,42 +144,42 @@ static mut T_MMAP: [u8; 9] = "bad_mmap\0"
 static mut T_STREAMOFF: [u8; 11] = "after_off\0\0"
 
 fn contract_checks() -> u64 {
-    let fd: u64 = open_video(O_RDWR)
-    if failed(fd) {
-        say_err(1, fd)
+    let fd: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
+    if v4l2cli.failed(fd) {
+        v4l2cli.say_err(1, fd)
         return 1
     }
-    let second: u64 = open_video(O_RDWR)
-    verdict((&T_BUSY[0]) as u64, failed(second) && errno_of(second) == E_BUSY)
-    let bad: u64 = ctl(fd, NR_QUERYCAP, SIZE_CAP + 4, arg())
-    verdict((&T_NOTTY[0]) as u64, failed(bad) && errno_of(bad) == E_NOTTY)
-    let size: u64 = set_format(fd, 0, 0, 0)
-    if failed(size) || failed(start_stream(fd)) {
-        say_err(3, size)
+    let second: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
+    verdict((&T_BUSY[0]) as u64, v4l2cli.failed(second) && v4l2cli.errno_of(second) == v4l2cli.E_BUSY)
+    let bad: u64 = v4l2cli.ctl(fd, v4l2cli.NR_QUERYCAP, v4l2cli.SIZE_CAP + 4, v4l2cli.arg())
+    verdict((&T_NOTTY[0]) as u64, v4l2cli.failed(bad) && v4l2cli.errno_of(bad) == v4l2cli.E_NOTTY)
+    let size: u64 = v4l2cli.set_format(fd, 0, 0, 0)
+    if v4l2cli.failed(size) || v4l2cli.failed(v4l2cli.start_stream(fd)) {
+        v4l2cli.say_err(3, size)
         return 1
     }
-    let _f: u64 = kcall.sys3(kcall.SYS_FCNTL, fd, F_SETFL, O_NONBLOCK)
-    let nb: u64 = ctl(fd, NR_DQBUF, SIZE_BUFFER, buf_arg(0))
-    verdict((&T_EAGAIN[0]) as u64, failed(nb) && errno_of(nb) == E_AGAIN)
-    let p0: u64 = wait_readable(fd, 0)
+    let _f: u64 = kcall.sys3(kcall.SYS_FCNTL, fd, v4l2cli.F_SETFL, v4l2cli.O_NONBLOCK)
+    let nb: u64 = v4l2cli.ctl(fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(0))
+    verdict((&T_EAGAIN[0]) as u64, v4l2cli.failed(nb) && v4l2cli.errno_of(nb) == v4l2cli.E_AGAIN)
+    let p0: u64 = v4l2cli.wait_readable(fd, 0)
     verdict((&T_POLL0[0]) as u64, p0 == 0)
-    let wake: u64 = wait_readable(fd, POLL_MS)
-    verdict((&T_WAKE[0]) as u64, wake == 1 && ((rd32((&PFD[0]) as u64, 4) >> 16) & POLLIN) != 0)
-    let map: u64 = kcall.map_fd(LENS[0] + 4096, PROT_RW, MAP_SHARED, fd, 4194304)
-    verdict((&T_MMAP[0]) as u64, failed(map))
-    stop_stream(fd)
-    let after: u64 = ctl(fd, NR_DQBUF, SIZE_BUFFER, buf_arg(0))
-    verdict((&T_STREAMOFF[0]) as u64, failed(after))
+    let wake: u64 = v4l2cli.wait_readable(fd, v4l2cli.POLL_MS)
+    verdict((&T_WAKE[0]) as u64, wake == 1 && (v4l2cli.poll_revents() & v4l2cli.POLLIN) != 0)
+    let map: u64 = kcall.map_fd(v4l2cli.len_at(0) + 4096, v4l2cli.PROT_RW, v4l2cli.MAP_SHARED, fd, 4194304)
+    verdict((&T_MMAP[0]) as u64, v4l2cli.failed(map))
+    v4l2cli.stop_stream(fd)
+    let after: u64 = v4l2cli.ctl(fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(0))
+    verdict((&T_STREAMOFF[0]) as u64, v4l2cli.failed(after))
     let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
     return 0
 }
 
 fn pick_format(word: u64) -> u64 {
     if ulib.streq(word, (&A_YUYV[0]) as u64) {
-        return PIX_YUYV
+        return v4l2cli.PIX_YUYV
     }
     if ulib.streq(word, (&A_MJPEG[0]) as u64) {
-        return PIX_MJPEG
+        return v4l2cli.PIX_MJPEG
     }
     return 0
 }
@@ -417,3 +199,4 @@ fn u_start(args: u64) -> u64 {
     return snap(ulib.to_num(ulib.arg_at(args, 1)), pick_format(ulib.arg_at(args, 2)), ulib.to_num(ulib.arg_at(args, 3)),
         ulib.to_num(ulib.arg_at(args, 4)), path)
 }
+
