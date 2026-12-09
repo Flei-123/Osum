@@ -567,3 +567,18 @@ coverage table (three rasterisations of up to 192 x 192 samples with a point-in-
 `cursor.fi` now keeps the finished table per shape (`kcache`, 62 KiB) and copies it (about 20 us); a shape seen for the first time still builds once.
 Same bytes, so the same pointer. What is left in the first-open frame: the cold blur (first touch of the 5 MB scratch), the menu's own paint, and two menu
 blurs in that frame (the slot is spoiled by a damage right after the first computation).
+
+### r1329 -- state of the wmd gates on 9.12.2026 (measured on origin/main 7b5b0a659, KVM, host load 8 - 26)
+
+`wmd` is still opt-in (`wigapp=/bin/wmd,present`); the default stays the kernel path because S6c - S6e do not exist yet (wmd has no
+blur, glass or pointer code; the kernel painters are `wmblur.fi` 956, `wmglass.fi` 812, `wmcursor.fi` 391 lines). What the measurement showed:
+
+* **`wmd present` hung the box on main since r1138 (18.10.2026).** `sys_wm` holds `L_GUI` around every window call; `CP_WAIT` sleeps
+  (`poll_sleep`), so the compositor slept with the GUI lock and the first window call of any other task (taskbar) spun until the hang
+  detector reset the machine (`hang: detected reason=hard-self`, `lock: stuck id=8`). `comp_call` now gives the lock back around the wait.
+  `tools/comp/present.sh` was 5 passed / 24 failed on main; scenes 1 - 4 and the counter-proof nowatch are green with the fix (132 frames shown by wmd, input to picture 299 us, a hung compositor is detached after 3 misses and the drag is shown again).
+* **The wallpaper was never judged.** `uiwallpaper.paint` wrote colours without an alpha octet; `wmd` judges only pixels with alpha 255
+  (`notopaque`), so 43.1 M of 54.9 M pixels (70 cycles, default theme) were skipped. The paint now writes `0xFF000000 | colour`:
+  judged pixels 11.2 M -> 54.9 M, differ 0, notopaque 89 k. `tools/comp/shadow.sh` 10/4 -> all checks green.
+* Not fixed: `tools/comp/chrome.sh` expects the kernel terminal's server title bar (deleted); the file manager now paints its own strip, so
+  "title text 0 px", "1 chrome-geo line", "0 with a title bar" stay red. The scene needs a window with a server title bar.

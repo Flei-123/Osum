@@ -3,6 +3,7 @@
 Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `plat.fuiwirt`.
 
 - `fsrun.fi` event pump, layout/paint lifecycle, discrete wheel handling (`host_set_overscroll(true)`), sub-pixel touchpad scroll (`EV_SCROLL_X`/`EV_SCROLL_Y`), and `EV_SCROLL_END` handling.
+- `fswin.fi` window open/close and `pump_all`/`pump_win` (window table `fsrunbase.w_n`).
 - `fsctl.fi` scrollable panes (`viewport_set_wheel_overscroll(true)`, `pane_scroll` via `viewport_drag`, immediate `pane_scroll_end` spring release), dialogs, and editor hooks.
 - `fsctpix.fi` pixel scrolling for table (ct) slots: one `fui.viewport` per slot through `lib/fui/rowscroll.fi`; `s_ct_top` is only a cache of its first row. Draw, hit test, wheel, touchpad and SCROLL_END all go through it.
 - `fsedpix.fi` the same for the multi-line text areas (`fuied`): one viewport per editor slot; it publishes the first line (`TS_TOP`) and the pixel offset of that line (`TS_ORG`), which `ed_paint` and `ed_hit` read.

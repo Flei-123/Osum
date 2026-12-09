@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Splits one library module without an export block into new modules and rewrites its importers.
 # usage (repo root): split_module.py FILE IMPORT_PREFIX BASE_NAME NAME0 [NAME1 ...]
+# SPLIT_CAP overrides the per-module line cap (default 250).
 # Module names must be globally unique by last path segment; the plan must yield exactly one module per NAME.
 import json, os, re, subprocess, sys, tempfile
 src, prefix, base = sys.argv[1:4]
@@ -13,7 +14,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 orig = f'{tmp}/{mod}.orig.fi'
 subprocess.check_call(['cp', src, orig])
 plan = f'{tmp}/{mod}.json'
-out = subprocess.run(['python3', 'tools/structure/split_plan.py', '--src', src, '--cap', '250', '--depth', '2', '--out', plan], capture_output=True, text=True).stdout
+out = subprocess.run(['python3', 'tools/structure/split_plan.py', '--src', src, '--cap', os.environ.get('SPLIT_CAP', '250'), '--depth', '2', '--out', plan], capture_output=True, text=True).stdout
 print(out.strip().splitlines()[-4:])
 p = json.load(open(plan))
 if len(p['modules']) != len(names):

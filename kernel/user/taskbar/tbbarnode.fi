@@ -1,0 +1,339 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ctxreg
+import fuiscene
+import fuiapp.hosthead
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import taskbar_ctx
+import taskview
+import taskbar.tbapps
+import taskbar.tbbase
+import taskbar.tbhtip
+import taskbar.tbmetrics
+import taskbar.tbmotion
+import taskbar.tbpopup
+import fuiscene.uipopmenu
+import taskbar.tbbarbase
+
+fn pin_under(x: u64, y: u64) -> u64 {
+    var k: u64 = 0
+    while k < tbbase.npin {
+        if tbbase.pw_[(k) as usize] != 0
+            && x >= tbbase.px_[(k) as usize]
+            && x < tbbase.px_[(k) as usize] + tbbase.pw_[(k) as usize]
+            && y >= tbbase.py_[(k) as usize]
+            && y < tbbase.py_[(k) as usize] + tbbase.ph_[(k) as usize] {
+            return k
+        }
+        k = k + 1
+    }
+    return tbbase.npin
+}
+
+fn pin_target(mx: u64) -> u64 {
+    if tbbase.npin == 0 {
+        return 0
+    }
+    let br: u64 = tbbase.pw_[(0) as usize] + tbmetrics.gap()
+    let left: u64 = tbbase.px_[(0) as usize]
+    if mx < left {
+        return 0
+    }
+    var k: u64 = 0
+    while k < tbbase.npin {
+        let mitte: u64 = left + k * br + br / 2
+        if mx < mitte {
+            return k
+        }
+        k = k + 1
+    }
+    return tbbase.npin - 1
+}
+
+fn name_equals(a: u64, b: u64) -> bool {
+    var k: u64 = 0
+    while k < tbbarbase.PIN_NAME_BYTES {
+        let x: u8 = __mmio_read8((a + k) as *mut u8)
+        if x != __mmio_read8((b + k) as *mut u8) {
+            return false
+        }
+        if x == (0 as u8) {
+            return true
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn pin_index_of(app: u64) -> u64 {
+    var k: u64 = 0
+    while k < tbbase.npin {
+        if name_equals((&tbbase.pinname[0 as usize]) as u64 + k * tbbarbase.PIN_NAME_BYTES, app) {
+            return k
+        }
+        k = k + 1
+    }
+    return tbbase.npin
+}
+
+fn pin_rehang(from_idx: u64, move_to: u64) {
+    if from_idx == move_to || from_idx >= tbbase.npin || move_to >= tbbase.npin {
+        return
+    }
+    var tmp: [u8; 24] = [0 as u8; 24]
+    let qp: u64 = (&tbbase.pinname[0 as usize]) as u64 + from_idx * 24
+    var k: u64 = 0
+    while k < 24 {
+        tmp[(k) as usize] = *((qp + k) as *mut u8)
+        k = k + 1
+    }
+    if move_to > from_idx {
+        var i2: u64 = from_idx
+        while i2 < move_to {
+            let a2: u64 = (&tbbase.pinname[0 as usize]) as u64 + i2 * 24
+            let b2: u64 = a2 + 24
+            k = 0
+            while k < 24 {
+                __mmio_write8((a2 + k) as *mut u8,
+                    *((b2 + k) as *mut u8))
+                k = k + 1
+            }
+            i2 = i2 + 1
+        }
+    } else {
+        var i3: u64 = from_idx
+        while i3 > move_to {
+            let a3: u64 = (&tbbase.pinname[0 as usize]) as u64 + i3 * 24
+            let b3: u64 = a3 - 24
+            k = 0
+            while k < 24 {
+                __mmio_write8((a3 + k) as *mut u8,
+                    *((b3 + k) as *mut u8))
+                k = k + 1
+            }
+            i3 = i3 - 1
+        }
+    }
+    let zp: u64 = (&tbbase.pinname[0 as usize]) as u64 + move_to * 24
+    k = 0
+    while k < 24 {
+        __mmio_write8((zp + k) as *mut u8, tmp[(k) as usize])
+        k = k + 1
+    }
+}
+
+static mut s_ctxauf: [u8; 22] = "taskbar: kontext btn=\0"
+
+static mut s_ctxfail: [u8; 31] = "taskbar: context empty fail c=\0"
+
+static mut s_ctxleer: [u8; 25] = "taskbar: context empty\0\0\0"
+
+static mut s_cx: [u8; 4] = " x=\0"
+
+static mut s_cy2: [u8; 4] = " y=\0"
+
+static mut s_cw: [u8; 4] = " w=\0"
+
+static mut s_ch: [u8; 4] = " h=\0"
+
+static mut s_cn: [u8; 4] = " n=\0"
+
+fn right_click(x: u64, y: u64) {
+    taskview.preview_shut()
+    if tbapps.context(x, y) {
+        tbhtip.tip_close()
+        return
+    }
+
+    let pg: u64 = pin_under(x, y)
+    if pg < tbbase.npin {
+        tbhtip.tip_close()
+        let running: bool = tbbase.pinwin[(pg) as usize] < tbbase.MAXK
+        let _mp: bool = taskbar_ctx.open_pin(pg, (&tbbase.pinname[0 as usize]) as u64 + pg * tbbarbase.PIN_NAME_BYTES, running)
+        return
+    }
+    let fld: u64 = tbmetrics.hot_field(x, y)
+    if fld == tbbase.F_NET || fld == tbbase.F_SND {
+        tbhtip.tip_close()
+        var tray_ctx: u64 = ctxreg.CTX_TRAY_NET
+        if fld == tbbase.F_SND {
+            tray_ctx = ctxreg.CTX_TRAY_SOUND
+        }
+        if taskbar_ctx.open_tray(tray_ctx) {
+            return
+        }
+    }
+    let m: u64 = tbhtip.hover_brand(x, y)
+    tbhtip.tip_close()
+    if m < 1 || m > tbbase.nk {
+        if taskbar_ctx.open_empty() {
+
+            tbmetrics.say((&s_ctxleer[0 as usize]) as u64)
+            tbmetrics.say((&s_cx[0 as usize]) as u64)
+            tbmetrics.sayn(uipopmenu.x())
+            tbmetrics.say((&s_cy2[0 as usize]) as u64)
+            tbmetrics.sayn(uipopmenu.y())
+            tbmetrics.say((&s_cw[0 as usize]) as u64)
+            tbmetrics.sayn(uipopmenu.w())
+            tbmetrics.say((&s_ch[0 as usize]) as u64)
+            tbmetrics.sayn(uipopmenu.h())
+            tbmetrics.say((&s_cn[0 as usize]) as u64)
+            tbmetrics.sayn(taskbar_ctx.rows())
+            tbmetrics.nl()
+        } else {
+            tbmetrics.say((&s_ctxfail[0 as usize]) as u64)
+            tbmetrics.sayn(fuiscene.win_count())
+            tbmetrics.nl()
+        }
+        return
+    }
+    let app: u64 = (&tbbase.kapp[0 as usize]) as u64 + (m - 1) * tbbarbase.PIN_NAME_BYTES
+    if taskbar_ctx.open_button(m, app, pin_index_of(app) < tbbase.npin) {
+        tbmetrics.say((&s_ctxauf[0 as usize]) as u64)
+        tbmetrics.sayn(m)
+        tbmetrics.nl()
+    }
+}
+
+fn pin_exec(pk: u64) {
+    tbmotion.launch((&tbbase.pinname[0 as usize]) as u64 + pk * 24)
+    tbhtip.app_exec((&tbbase.pinname[0 as usize]) as u64 + pk * 24)
+}
+
+static mut bar_nodes: u64 = 0
+
+static mut a_start: [u8; 14] = "taskbar.start\0"
+
+static mut a_tv: [u8; 17] = "taskbar.taskview\0"
+
+static mut a_mic: [u8; 12] = "taskbar.mic\0"
+
+static mut a_chev: [u8; 16] = "taskbar.chevron\0"
+
+static mut a_quick: [u8; 14] = "taskbar.quick\0"
+
+static mut a_pinp: [u8; 13] = "taskbar.pin.\0"
+
+static mut a_pinb: [u8; 440] = [0 as u8; 440]
+
+fn bar_action(key: u64) -> u64 {
+    if key == tbbase.K_START {
+        return (&a_start[0 as usize]) as u64
+    }
+    if key == tbbase.K_TV {
+        return (&a_tv[0 as usize]) as u64
+    }
+    if key == tbbase.K_FIELD + tbbase.F_MIC {
+        return (&a_mic[0 as usize]) as u64
+    }
+    if key == tbbase.K_CHEV {
+        return (&a_chev[0 as usize]) as u64
+    }
+    if key >= tbbase.K_PIN && key < tbbase.K_PIN + tbbase.npin {
+        let i: u64 = key - tbbase.K_PIN
+        let b: u64 = (&a_pinb[0 as usize]) as u64 + i * 44
+        let at: u64 = tbmetrics.text_at_p(b, 0, (&a_pinp[0 as usize]) as u64)
+        let _e: u64 = tbmetrics.text_at_p(b, at, (&tbbase.pinname[0 as usize]) as u64 + i * 24)
+        return b
+    }
+    if key == tbbase.K_FIELD + tbbase.F_NET || key == tbbase.K_FIELD + tbbase.F_SND || key == tbbase.K_FIELD + tbbase.F_BAT {
+        return (&a_quick[0 as usize]) as u64
+    }
+    return 0
+}
+
+fn bar_build() {
+    let r: usize = fuiscene.root()
+    fuiscene.set_pad(r, 0)
+    fuiscene.set_gap(r, 0)
+    tbpopup.bi_collect()
+    var i: u64 = 0
+    var cy: u64 = 0
+    var nodes: u64 = 0
+    while i < tbbase.bi_n {
+        let y: u64 = tbbase.bi_y[(tbbase.bi_o[(i) as usize]) as usize]
+        if y > cy {
+            let _sy: usize = fuiscene.ghost_space(r, 0, y - cy)
+        }
+        let row: usize = fuiscene.row(r)
+        fuiscene.set_pad(row, 0)
+        fuiscene.set_gap(row, 0)
+        var cx: u64 = 0
+        var mh: u64 = 0
+        while i < tbbase.bi_n && tbbase.bi_y[(tbbase.bi_o[(i) as usize]) as usize] == y {
+            let o: u64 = tbbase.bi_o[(i) as usize]
+            let x: u64 = tbbase.bi_x[(o) as usize]
+            if x > cx {
+                let _sx: usize = fuiscene.ghost_space(row, x - cx, 1)
+            }
+            let _b: usize = fuiscene.ghost_button(row, tbbase.bi_l[(o) as usize],
+                tbbase.bi_k[(o) as usize], tbbase.bi_w[(o) as usize], tbbase.bi_h[(o) as usize])
+            let ba: u64 = bar_action(tbbase.bi_k[(o) as usize])
+            if ba != 0 {
+                fuiscene.ax_action(tbbase.bi_k[(o) as usize], ba)
+            }
+            nodes = nodes + 1
+            cx = x + tbbase.bi_w[(o) as usize]
+            if tbbase.bi_h[(o) as usize] > mh {
+                mh = tbbase.bi_h[(o) as usize]
+            }
+            i = i + 1
+        }
+        cy = y + mh
+    }
+    bar_nodes = nodes
+}
+
+static mut s_kbon: [u8; 17] = "taskbar: keys on\0"
+
+static mut s_kboff: [u8; 19] = "taskbar: keys off \0"
+
+static mut bar_kb_btn: u64 = 0
+
+fn bar_keys(on: bool) {
+    if tbbase.bar_ready == 0 {
+        return
+    }
+    let _s: bool = fuiscene.win_select(0)
+    if on {
+        tbbarbase.bar_kb = 1
+        let _k: u64 = hostwin.win_state(tbbase.w_h, hostwinp.WS_KEYS, 1)
+        fuiscene.focus_canvas()
+        fuiscene.focus(tbbase.K_START)
+        bar_kb_btn = hosthead.mouse_btn() & 1
+        tbmetrics.say((&s_kbon[0 as usize]) as u64)
+        tbmetrics.nl()
+    } else {
+        tbbarbase.bar_kb = 0
+        let _k: u64 = hostwin.win_state(tbbase.w_h, hostwinp.WS_KEYS, 0)
+        fuiscene.focus(0)
+        tbmetrics.say((&s_kboff[0 as usize]) as u64)
+        tbmetrics.nl()
+    }
+    fuiscene.refresh()
+}
+
+fn bar_kb_step() {
+    if tbbarbase.bar_kb == 0 {
+        return
+    }
+    let b: u64 = hosthead.mouse_btn() & 1
+    if b != 0 && bar_kb_btn == 0 {
+        bar_keys(false)
+    }
+    bar_kb_btn = b
+}
+
+fn bar_copy(dst: u64, src: u64, n: u64) {
+    var k: u64 = 0
+    while k + 8 <= n {
+        __mmio_write64((dst + k) as *mut u64, __mmio_read64((src + k) as *mut u64))
+        k = k + 8
+    }
+    while k < n {
+        __mmio_write8((dst + k) as *mut u8, __mmio_read8((src + k) as *mut u8))
+        k = k + 1
+    }
+}

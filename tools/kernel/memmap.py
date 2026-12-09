@@ -173,12 +173,12 @@ K17_STUECKE = [
     ("usbbase.fi",  "UDEV_OFF",   0x900),
     ("usbbind.fi",  "FUND_OFF",   0x280),
     ("usbbase.fi",  "DESC_OFF",   0x200),
-    ("usbdev.fi",  "REPORT_OFF", 0x180),
+    ("usbdevclass.fi",  "REPORT_OFF", 0x180),
     ("usbbind.fi",  "CBW_OFF",    0x40),
     ("usbbind.fi",  "CSW_OFF",    0x40),
     ("usbbind.fi",  "BLK_OFF",    0x200),
     ("usbbase.fi",  "HUB_OFF",    0x100),
-    ("usbdev.fi",  "ISO_BUF_OFF", 0x600),
+    ("usbdevclass.fi",  "ISO_BUF_OFF", 0x600),
 ]
 
 EXT4_STUECKE = [
@@ -339,7 +339,7 @@ def main():
     for d in ("kstate.fi", "pci.fi", "nvme.fi", "fb.fi", "inet.fi",
               "ahci_defs.fi",
               "virtio.fi", "hv.fi",
-              "xhci.fi", "usbbase.fi", "usbbind.fi", "usbdev.fi",
+              "xhci.fi", "usbbase.fi", "usbbind.fi", "usbdevbase.fi", "usbdevclass.fi", "usbdevenum.fi",
               "vfs.fi", "mnt.fi", "fat.fi", "procfs.fi", "devfs.fi",
               "ext4.fi", "ntfs.fi", "exfat.fi",
               "part.fi", "ofs.fi",
