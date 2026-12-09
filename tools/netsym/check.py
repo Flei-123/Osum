@@ -12,14 +12,22 @@ MIN_FAN_WIDTH_PCT = 70
 INK_DISTANCE = 90
 # A 1 px gap between two 2 px arcs keeps about a quarter of the ink after anti-aliasing (distance ~150): count only solid pixels as run ink.
 FAN_INK_DISTANCE = 200
-# Lit parts differ by anti-aliasing only; unlit ones are far lighter.
-SAME_COLOUR_DISTANCE = 30
+# Lit parts differ by anti-aliasing only (a 1.5 px stroke peaks at 60..100 % coverage); unlit ones are far lighter.
+SAME_COLOUR_DISTANCE = 120
+# Tray icon cell in points; the battery field continues with the percentage text behind it.
+ICON_CELL = 24
+MIDLINE_TOLERANCE = 1.0
+HEIGHT_TOLERANCE_PCT = 25
+# Fluent stroke: 1.5 of 24; a solid run of the outer arc may add one anti-aliased row.
+STROKE_PER_SIZE = 16
+MIN_STROKE_TENTHS = 15
 LOCK_STRIP_HEIGHT = 120
 LOCK_STRIP_WIDTH = 460
 LOCK_BRIGHT_LUMA = 200
 LOCK_MIN_EXTRA_BRIGHT = 150
 EXPECTED_PERCENT = 50
 TRAY_LINE = re.compile(r"taskbar: icon field=net level=(\d) x=(\d+) y=(\d+) px=(\d+)")
+FIELD_LINE = re.compile(r"taskbar: field (net|snd|battery) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 GEOM_LINE = re.compile(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+)")
 LOCK_LINE = re.compile(r"lock: status bat=(\d) pct=(\d+) chg=(\d) net=(\d+) kind=(\d+) level=(\d)")
 
@@ -44,7 +52,7 @@ def fan_runs(image, x, y, size):
     for j in range(y + size - 1, y - 1, -1):
         ink = distance(pixels[column, j], background) > FAN_INK_DISTANCE
         if ink and not inside:
-            runs.append({"colour": pixels[column, j], "top": j})
+            runs.append({"colour": pixels[column, j], "top": j, "bottom": j})
         elif ink:
             runs[-1]["top"] = j
             if distance(pixels[column, j], background) > distance(runs[-1]["colour"], background):
@@ -91,6 +99,56 @@ def check_tray(shot, serial_path):
     return len(runs) == FAN_PARTS and spread and shaded
 
 
+def ink_box(image, x, y, w, h):
+    """(top, bottom) rows of the ink inside a field's icon cell, or None."""
+    pixels = image.load()
+    crop = [pixels[i, j] for j in range(y, y + h) for i in range(x, x + w)]
+    background = Counter(crop).most_common(1)[0][0]
+    rows = [j for j in range(y, y + h)
+            if any(distance(pixels[i, j], background) > INK_DISTANCE for i in range(x, x + w))]
+    return (rows[0], rows[-1]) if rows else None
+
+
+def tray_icon_boxes(image, text, scale):
+    geometry = GEOM_LINE.findall(text)
+    base_x, base_y = (int(geometry[-1][0]), int(geometry[-1][1])) if geometry else (0, 0)
+    fields = {}
+    for name, x, y, w, h in FIELD_LINE.findall(text):
+        fields[name] = tuple(int(v) for v in (x, y, w, h))
+    boxes = {}
+    for name, (x, y, w, h) in fields.items():
+        boxes[name] = ink_box(image, base_x + x, base_y + y, min(w, ICON_CELL * scale), h)
+    return boxes
+
+
+def check_inks(shot, serial_path, scale):
+    """The fan shares its middle line, height and stroke with the speaker and the battery next to it."""
+    text = read_serial(serial_path)
+    image = Image.open(shot).convert("RGB")
+    boxes = tray_icon_boxes(image, text, scale)
+    missing = [n for n in ("net", "snd", "battery") if not boxes.get(n)]
+    matches = TRAY_LINE.findall(text)
+    if missing or not matches:
+        print("tray inks missing: %s" % (missing or "no WLAN line"))
+        return False
+    mid = {n: (b[0] + b[1]) / 2 for n, b in boxes.items()}
+    high = {n: b[1] - b[0] + 1 for n, b in boxes.items()}
+    off = max(abs(mid["net"] - mid["snd"]), abs(mid["net"] - mid["battery"]))
+    snd_high = high["snd"]
+    similar = abs(high["net"] - snd_high) * 100 <= snd_high * HEIGHT_TOLERANCE_PCT
+    _, x, y, size = (int(v) for v in matches[-1])
+    geometry = GEOM_LINE.findall(text)
+    if geometry:
+        x += int(geometry[-1][0])
+        y += int(geometry[-1][1])
+    runs, _ = fan_runs(image, x, y, size)
+    outer = runs[-1]["bottom"] - runs[-1]["top"] + 1 if runs else 0
+    stroke_tenths = max(size * 10 // STROKE_PER_SIZE, MIN_STROKE_TENTHS)
+    thin = 0 < outer <= (stroke_tenths + 9) // 10 + 1
+    print("tray inks scale=%d mid=%s high=%s off=%.1f outer_run=%d" % (scale, mid, high, off, outer))
+    return off <= MIDLINE_TOLERANCE and similar and thin
+
+
 def bright_count(shot):
     image = Image.open(shot).convert("RGB")
     pixels = image.load()
@@ -118,6 +176,8 @@ def main():
     mode = sys.argv[1]
     if mode == "tray":
         sys.exit(0 if check_tray(sys.argv[2], sys.argv[3]) else 1)
+    if mode == "inks":
+        sys.exit(0 if check_inks(sys.argv[2], sys.argv[3], int(sys.argv[4])) else 1)
     sys.exit(0 if check_lock(sys.argv[2], sys.argv[3], sys.argv[4]) else 1)
 
 
