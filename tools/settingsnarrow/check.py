@@ -15,7 +15,7 @@ def ok(c, m):
         fails += 1
 
 
-lay_re = re.compile(r"settings: layout nav=(\d+) detail=(\d+) scroll=(\d+) content=(\d+) view=(\d+) off=(\d+)")
+lay_re = re.compile(r"settings: layout nav=(\d+) detail=(\d+) scroll=(\d+) content=(\d+) view=(\d+) off=(\d+)(?: last=(\d+))?")
 rect_re = re.compile(r"settings: rect name=(\w+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 lays = []
 rects = {}
@@ -29,7 +29,7 @@ for ln in txt.splitlines():
         continue
     m = lay_re.search(ln)
     if m:
-        lays.append(tuple(int(m.group(i)) for i in range(1, 7)) + (dict(rects),))
+        lays.append(tuple(int(m.group(i)) for i in range(1, 7)) + (dict(rects), int(m.group(7) or 0)))
 
 ok(len(lays) > 0, "layout lines reported (%d)" % len(lays))
 if not lays:
@@ -37,7 +37,8 @@ if not lays:
     sys.exit(1)
 ok(not re.search(r"CRASH|EXCEPTION", txt), "no crash lines")
 
-nav = cfg.startswith("nav")
+mutant = cfg.startswith("mut-")
+nav = cfg.split("-")[-1].startswith("nav")
 first = lays[0]
 ok(first[0] == (1 if nav else 0), "first report: navigation mode %s" % ("on" if nav else "off"))
 ok(first[2] == 1, "first report: scrolling areas on (scroll=1)")
@@ -79,6 +80,16 @@ else:
         ok(any(l[5] > 0 for l in pg), "page longer than the window scrolls with the wheel (off > 0)")
     else:
         ok(True, "page fits the window (no scrolling needed)")
+
+# Scrolled to the end (off == content - view): the deepest control (last=, content coordinates) must end inside the window.
+ends = [l for l in lays if l[3] > l[4] > 0 and l[5] == l[3] - l[4] and l[7] > 0]
+cut = [l for l in ends if l[7] > l[5] + l[4] + 1]
+ok(len(ends) > 0, "wheel reached the end of a scrolling area (%d reports)" % len(ends))
+detail = "last=%s off+view=%s" % (cut[0][7], cut[0][5] + cut[0][4]) if cut else "%d end reports" % len(ends)
+if mutant:
+    ok(len(cut) > 0, "counter-probe: box-only content height leaves the last control below the window (%s)" % detail)
+else:
+    ok(len(ends) > 0 and not cut, "last control completely inside the window at the end (%s)" % detail)
 
 def ppm(n):
     p = os.path.join(outdir, n + ".ppm")
