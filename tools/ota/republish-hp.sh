@@ -79,6 +79,7 @@ while read -r dest rel; do
 done < <([ -n "${HP_NO_EXTRAS:-}" ] || cat tools/ota/overlay-extras.txt)
 [ -n "${HP_NO_EXTRAS:-}" ] || bash tools/ota/stage-extras.sh "$IMG" "$EXTRA"
 [ -n "${HP_NO_EXTRAS:-}" ] || bash tools/ota/stage-shim.sh "$EXTRA"
+[ -n "${HP_NO_EXTRAS:-}" ] || bash tools/ota/stage-firmware.sh "$EXTRA"
 if [ -n "${HP_FX_PACK:-}" ]; then
     export BUNDLE_INCLUDE_STORE_APPS=1
     mkdir -p "$EXTRA/usr/share/xfx"

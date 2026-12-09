@@ -7,7 +7,9 @@ import pathlib
 import re
 import sys
 
-DRV = pathlib.Path(__file__).resolve().parents[2] / "kernel/drv/gpu/intel"
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+DRV = ROOT / "kernel/drv/gpu/intel"
+KGSTAGE = ROOT / "kernel/ui/kgui/kgstage.fi"
 PTE_WRITERS = ("ggtt.map_linear(", "ggtt.map_linear_attr(", "dbuf.setup(")
 INVALIDATE = "ggtt.invalidate("
 
@@ -18,7 +20,8 @@ def functions(text):
 
 
 def body(file, name):
-    return functions((DRV / file).read_text(encoding="latin-1"))[name]
+    path = file if isinstance(file, pathlib.Path) else DRV / file
+    return functions(path.read_text(encoding="latin-1"))[name]
 
 
 def flushed_after_pte_writes(src):
@@ -39,6 +42,14 @@ def ddb_checked(src):
     return before(src, "ddb_assigned()", "mmframe.frame_run(") and before(src, "ggtt.invalidate(", "mmio.permit_cursor()")
 
 
+def back_forces_present(src):
+    # r1350: attach succeeded but the WM never called fb.flip (vsync path off) -> back_presented stayed 0 on the HP
+    attach = src.find("igback.attach(state)")
+    return attach >= 0 and before(src, "igback.attach(state)", "wmpresent.set_vsync(state, true)") \
+        and before(src, "wmpresent.set_vsync(state, true)", "wmpresent.pend_add(state, 0, 0, w, h)") \
+        and "M_NOPRESENT) && igback.attach(" in src
+
+
 def drop_lines(src, needle):
     return "\n".join(l for l in src.splitlines() if needle not in l)
 
@@ -49,6 +60,8 @@ RULES = [
     ("igblit.stage flushes the GGTT after the pool PTEs", "igblit.fi", "stage", flushed_after_pte_writes, INVALIDATE),
     ("igprobe.remap flushes the GGTT after the remap", "igprobe.fi", "remap", flushed_after_pte_writes, INVALIDATE),
     ("igflip.stage refuses a striped front before copy_front", "igflip.fi", "stage", stripe_guarded, "fb.stripe(ks)"),
+    ("kgstage.surface turns the vsync present path on after igback.attach", KGSTAGE, "surface", back_forces_present,
+     "wmpresent.set_vsync(state, true)"),
     ("igcursor.stage checks the cursor DDB before enabling", "igcursor.fi", "stage", ddb_checked, "ddb_assigned()"),
 ]
 

@@ -41,7 +41,7 @@ LOG=$(mktemp)
 trap 'rm -f "$LOG"' EXIT
 echo "publish-dev: bases ${#BASES[@]} (primary $PRIMARY_BASE, $PROGRAMS programs), ref $HP_REF $DRY"
 HEAVY=${HEAVY_BIN:-/root/jarvis/bin/heavy}
-"$HEAVY" bash tools/ota/republish-hp.sh "$NOTES" $DRY 2>&1 | tee "$LOG" | grep -E '^(republish-hp|verify OK|VERZEICHNIS|package feed|published|\(dry|publish)' || true
+"$HEAVY" bash tools/ota/republish-hp.sh "$NOTES" $DRY 2>&1 | tee "$LOG" | grep -E '^(republish-hp|stage-firmware|verify OK|VERZEICHNIS|package feed|published|\(dry|publish)' || true
 grep -q '^verify OK' "$LOG" || { tail -20 "$LOG"; fail "no 'verify OK' from the publisher (see output above)"; }
 grep -q '^package feed unchanged' "$LOG" || fail "package feed check missing"
 if [ -n "$DRY" ]; then

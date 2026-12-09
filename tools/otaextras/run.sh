@@ -40,5 +40,24 @@ OVERLAY_ASSETS="$T/empty.txt" stage "$T/img" "$T/x2"
 mkdir -p "$T/noreg"
 stage "$T/noreg" "$T/x3" && bad "counter-proof: missing registry not detected" || ok "counter-proof: missing registry fails the staging"
 
+# Pinned firmware (BT + WLAN) rides in the dev feed. Skipped when the server has no cache (the stick builder skips the same way).
+FW_PATH_LIMIT=60
+if [ -r /root/fw-cache/bt/ibt-12-16.sfi ] && [ -r /root/fw-cache/iwlwifi-8265-36.ucode ]; then
+    bash tools/ota/stage-firmware.sh "$T/fw1" > "$T/fw1.log" 2>&1 && ok "stage-firmware succeeds" || { cat "$T/fw1.log"; bad "stage-firmware"; }
+    for f in lib/firmware/intel/ibt-12-16.sfi lib/firmware/intel/ibt-19-0-4.sfi lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode; do
+        [ -s "$T/fw1/$f" ] && ok "firmware staged: /$f" || bad "firmware missing: /$f"
+    done
+    longfw=$(cd "$T/fw1" && find . -type f | sed 's#^\.##' | awk -v m=$FW_PATH_LIMIT 'length($0) > m' | wc -l)
+    [ "$longfw" = 0 ] && ok "firmware paths fit $FW_PATH_LIMIT characters" || bad "$longfw firmware paths too long"
+    mkdir -p "$T/badcache"
+    cp /root/fw-cache/bt/ibt-12-16.sfi "$T/badcache/"
+    printf 'x' >> "$T/badcache/ibt-12-16.sfi"
+    BT_FW_DIR="$T/badcache" WLAN_FW_FILE=/nonexistent bash tools/ota/stage-firmware.sh "$T/fw2" > "$T/fw2.log" 2>&1
+    [ ! -e "$T/fw2/lib/firmware/intel/ibt-12-16.sfi" ] && ok "counter-proof: a file that breaks its pin is not staged" || bad "counter-proof: pin-breaking firmware staged"
+    [ ! -e "$T/fw2/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode" ] && ok "counter-proof: missing WLAN blob is not staged" || bad "counter-proof: missing WLAN blob staged"
+else
+    echo "  SKIP  firmware cache missing (/root/fw-cache), firmware staging not checked"
+fi
+
 echo "otaextras: $pass ok, $fail fail"
 [ "$fail" = 0 ]
