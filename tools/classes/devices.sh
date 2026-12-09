@@ -50,7 +50,7 @@ for drv in vgpu vmsvga; do
     num "gfx.fi reaches $drv only through ${drv}.ops()" "$(grep -cE "${drv}\.ops\(\)" kernel/gfx/gfx.fi)" eq 1
 done
 for w in noaudclass noinclass nodisclass nomatch; do
-    has kernel/lib/kstate.fi "M_$(echo "$w" | tr a-z A-Z)" "kernel word $w exists"
+    has kernel/lib/kstate/*.fi "M_$(echo "$w" | tr a-z A-Z)" "kernel word $w exists"
 done
 for drv in ahci nvme; do
     num "$drv binds through drvreg.find" "$(grep -c "drvreg.find" kernel/drv/blk/$drv.fi)" ge 1

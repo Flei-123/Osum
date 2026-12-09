@@ -2,7 +2,7 @@
 """Static boot word lint: new words must go through the registry, dead words are red.
 
 Rules (see kernel/lib/modes/README.md):
-  1. A numeric `const M_*` in kernel/lib/kstate.fi is an ad hoc word. It must be
+  1. A numeric `const M_*` in kernel/lib/modes/modeadhoc.fi is an ad hoc word. It must be
      listed in tools/bootwords/adhoc.txt (ratchet: the list may only shrink).
   2. Every boot word constant needs a reader outside its definition, its parser
      and its registry table; exceptions live in tools/bootwords/noreader.tsv.
@@ -15,7 +15,7 @@ from pathlib import Path
 
 ROOT = Path(os.environ.get("BOOTWORDS_ROOT") or Path(__file__).resolve().parents[2])
 KERNEL = ROOT / "kernel"
-KSTATE = KERNEL / "lib" / "kstate.fi"
+KSTATE = KERNEL / "lib" / "modes" / "modeadhoc.fi"
 MODES = KERNEL / "lib" / "modes"
 ADHOC_LIST = ROOT / "tools" / "bootwords" / "adhoc.txt"
 NOREADER_LIST = ROOT / "tools" / "bootwords" / "noreader.tsv"
@@ -83,7 +83,7 @@ def check_ratchet(adhoc, problems):
     for name in sorted(adhoc - baseline):
         problems.append("%s is a new ad hoc boot word: add it to a kernel/lib/modes/words_*.fi registry table" % name)
     for name in sorted(baseline - adhoc):
-        problems.append("%s left kstate.fi: delete it from tools/bootwords/adhoc.txt" % name)
+        problems.append("%s left modeadhoc.fi: delete it from tools/bootwords/adhoc.txt" % name)
 
 
 def check_readers(words, problems):

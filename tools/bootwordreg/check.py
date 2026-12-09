@@ -66,7 +66,7 @@ def handwritten_words():
 
 def check_unique_bits(groups, problems):
     seen = {}
-    kstate = (ROOT / "kernel/lib/kstate.fi").read_text()
+    kstate = (ROOT / "kernel/lib/modes/modeadhoc.fi").read_text()
     sources = [("kstate", dict(BIT_CONST.findall(kstate)))]
     sources += [(g["file"].name, g["bits"]) for g in groups]
     for owner, bits in sources:

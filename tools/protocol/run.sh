@@ -105,12 +105,12 @@ un=$(grep -aoE 'const SYS_KRACH: u64 = [0-9]+' kernel/user/ulib.fi | grep -oE '[
 
 python3 tools/kernel/memmap.py kernel > "$TMPD/map.txt" 2>&1
 has "$TMPD/map.txt" "0 collisions" "the memory map of kdata stays free of collisions"
-KDS=$(sed -n 's/^const KDATA_SIZE: u64 = \(0x[0-9A-Fa-f]*\).*/\1/p' kernel/lib/kstate.fi | head -1)
+KDS=$(sed -n 's/^const KDATA_SIZE: u64 = \(0x[0-9A-Fa-f]*\).*/\1/p' kernel/lib/kstate/*.fi | head -1)
 grep -q "$KDS" "$TMPD/map.txt" \
     && ok "kdata is $KDS large (the ring needs 64 KiB contiguous)" \
     || bad "kdata does not have the expected size ($KDS)"
 a=$(grep -aoE 'KDATA_SIZE, 0x[0-9A-F]+' kernel/arch/x86_64/boot.s | head -1 | grep -oE '0x[0-9A-F]+')
-b=$(grep -aoE 'const KDATA_SIZE: u64 = 0x[0-9A-F]+' kernel/lib/kstate.fi | grep -oE '0x[0-9A-F]+')
+b=$(grep -aoE 'const KDATA_SIZE: u64 = 0x[0-9A-F]+' kernel/lib/kstate/*.fi | grep -oE '0x[0-9A-F]+')
 [ "$a" = "$b" ] && ok "KDATA_SIZE is the same in boot.s and kstate.fi ($a)" \
                 || bad "KDATA_SIZE: boot.s=$a kstate.fi=$b"
 

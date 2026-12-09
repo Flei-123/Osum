@@ -9,8 +9,8 @@ constants (`M_*`) and four parallel tables: `names`, `docs`, `bits`, `meta`.
 counter-proof needs it) and exactly one category: `CAT_DEBUG`, `CAT_HWQUIRK`, `CAT_FEATURE`.
 
 Adding a word: add the constant, one entry in each table, bump `COUNT`, and read it with
-`kstate.mode_on`. Never add a new numeric `M_*` to `kernel/lib/kstate.fi`; the lint rejects it.
-Old words still defined there are listed in `tools/bootwords/adhoc.txt` and move here one group at a time:
+`kstate.mode_on`. Never add a new numeric `M_*` to `kernel/lib/modes/modeadhoc.fi`; the lint rejects it.
+Old words still defined in `modeadhoc.fi` are listed in `tools/bootwords/adhoc.txt` and move here one group at a time:
 define the constant in the group file, point every reader at it (`words_group.M_X`, plus
 `import lib.modes.words_group`), delete the hand-written parse block and the line in `adhoc.txt`.
 Readers never go through `kstate` for registry words: kstate holds no aliases.

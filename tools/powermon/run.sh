@@ -146,8 +146,8 @@ else
     [ -z "$fremd" ] || bad "a foreign call lies in 1830..1839: $(echo $fremd | tr '\n' ' ')"
 fi
 
-pmoff=$(grep -aE '^const PMON_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
-pmmax=$(grep -aE '^const PMON_MAX' kernel/lib/kstate.fi | sed 's/.*= //')
+pmoff=$(grep -aE '^const PMON_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
+pmmax=$(grep -aE '^const PMON_MAX' kernel/lib/kstate/*.fi | sed 's/.*= //')
 # ROUND MERGE: THE ADDRESS IS NOT WRITTEN INTO THIS RUNNER ANY MORE.
 # This round picked 0x5C000 on its own branch; on the merged tree round
 # DISPLAY is there and the power accounting has moved to 0x74000. The
@@ -156,7 +156,7 @@ pmmax=$(grep -aE '^const PMON_MAX' kernel/lib/kstate.fi | sed 's/.*= //')
 # and it is the only thing that can. A runner that pins its own address
 # reports a failure every time somebody else lands first.
 [ -n "$pmoff" ] && ok "the kdata pages of this round stand in kstate.fi: $pmoff" \
-                || bad "PMON_OFF is missing from kernel/lib/kstate.fi"
+                || bad "PMON_OFF is missing from kernel/lib/kstate/*.fi"
 same "how many of them" "0xE000" "$pmmax"
 
 # THE MAP CHECKER is the only thing that can see a collision that stands

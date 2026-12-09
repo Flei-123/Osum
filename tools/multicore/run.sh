@@ -53,7 +53,7 @@ grep -qa 'gs_ready(state, me)' kernel/sched/sched.fi \
 # `gs_good` is a fixed array of eight. If MAX_CPUS grows without it,
 # `gs_ready` says "no" for every core from the ninth on -- ring 3
 # would never run there and nobody would see why.
-mc=$(grep -aoE 'const MAX_CPUS: u64 = [0-9]+' kernel/lib/kstate.fi | grep -oE '[0-9]+$')
+mc=$(grep -aoE 'const MAX_CPUS: u64 = [0-9]+' kernel/lib/kstate/*.fi | grep -oE '[0-9]+$')
 gg=$(grep -aoE 'static mut gs_good: \[u64; [0-9]+\]' kernel/sched/sched.fi | sed -n 's/.*; \([0-9]*\)\]/\1/p')
 if [ -n "$mc" ] && [ "$mc" = "$gg" ]; then ok "kstate.MAX_CPUS = sched.gs_good = $mc"
 else bad "MAX_CPUS=$mc, but gs_good holds $gg -- cores above it would never get ring 3"; fi

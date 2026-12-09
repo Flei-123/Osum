@@ -29,10 +29,10 @@ def load_bootword_collector(root):
 def bootword_metrics(root):
     gen = load_bootword_collector(root)
     if gen is None:
-        return {"bootwords_total": 0, "bootwords_adhoc": 0}
+        return {"bootwords_total": 0, "bootmodeadhoc": 0}
     words = gen.collect_words()
     registry = {w for w, files in words.items() if any(f.startswith("words_") for f in files)}
-    return {"bootwords_total": len(words), "bootwords_adhoc": len(set(words) - registry)}
+    return {"bootwords_total": len(words), "bootmodeadhoc": len(set(words) - registry)}
 
 
 def count_big_files(root, files):

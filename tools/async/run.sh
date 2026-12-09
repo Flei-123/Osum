@@ -84,7 +84,7 @@ for n in AIO_VERSION:1980 AIO_SUBMIT:1981 AIO_WAIT:1982 AIO_CANCEL:1983 \
     else bad "$name: Kernel='$k' libc='$l', erwartet $want"; fi
 done
 
-kk=$(sed -n 's/^const KDATA_SIZE: u64 = \(0x[0-9A-Fa-f]*\).*/\1/p' kernel/lib/kstate.fi | head -1)
+kk=$(sed -n 's/^const KDATA_SIZE: u64 = \(0x[0-9A-Fa-f]*\).*/\1/p' kernel/lib/kstate/*.fi | head -1)
 kb=$(sed -n 's/.*\.set KDATA_SIZE, \(0x[0-9A-Fa-f]*\).*/\1/p' kernel/arch/x86_64/boot.s | head -1)
 if [ "$kk" = "$kb" ] && [ -n "$kk" ]; then ok "KDATA_SIZE: kstate.fi and boot.s both say $kk"
 else bad "KDATA_SIZE: kstate.fi='$kk', boot.s='$kb'"; fi

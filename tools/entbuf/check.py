@@ -98,7 +98,10 @@ def main():
     texts = {p: read(p) for p in paths}
     fs_text = read_fs_module(ROOT)
     fs_consts = consts(fs_text)
-    ks_consts = consts(texts[os.path.join(ROOT, "kernel/lib/kstate.fi")])
+    ks_consts = {}
+    for p in paths:
+        if os.path.dirname(p) == os.path.join(ROOT, "kernel/lib/kstate"):
+            ks_consts.update(consts(texts[p]))
     scope = {}
     for rel in ("kernel/fs/mnt.fi", "kernel/block/part.fi"):
         scope.update(consts(texts[os.path.join(ROOT, rel)]))

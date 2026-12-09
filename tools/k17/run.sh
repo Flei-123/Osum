@@ -158,14 +158,14 @@ masken=$(grep -rac 'kstate\.MODE) &\|& kstate\.M_' \
 num "Stellen im Kernel, die den Modus noch als MASKE lesen" "${masken:-1}" eq 0
 
 kopie_kernel "$GG"
-sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 321/' "$GG/lib/kstate.fi"
+sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 321/' "$GG/lib/"modes/modeadhoc.fi
 if python3 tools/kernel/memmap.py "$GG" > "$TMPD/karte-gg3.txt" 2>&1; then
     bad "CONTROL: M_USB placed on the index of M_PWR and the checker is silent"
 else
     ok "CONTROL: two mode names on one index -- the checker raises the alarm"
 fi
 kopie_kernel "$GG"
-sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 140737488355328/' "$GG/lib/kstate.fi"
+sed -i 's/^const M_USB: u64 = 384/const M_USB: u64 = 140737488355328/' "$GG/lib/"modes/modeadhoc.fi
 if python3 tools/kernel/memmap.py "$GG" > "$TMPD/karte-gg4.txt" 2>&1; then
     bad "CONTROL: an old mask as mode index and the checker is silent"
 else

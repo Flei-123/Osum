@@ -63,12 +63,12 @@ done
 v64=$(grep -aE '^const VBE_VRAM64K' kernel/gfx/vmode.fi | sed 's/.*= //; s/ *\/\/.*//')
 same "VBE_VIDEO_MEMORY_64K is index 10 (0x0A)" "10" "$v64"
 
-d1=$(grep -aE '^const DISP_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
-d2=$(grep -aE '^const DLUT_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
+d1=$(grep -aE '^const DISP_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
+d2=$(grep -aE '^const DLUT_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
 [ -n "$d1" ] && ok "the kdata side of the mode driver is in kstate.fi: $d1" \
-             || bad "DISP_OFF is missing in kernel/lib/kstate.fi"
+             || bad "DISP_OFF is missing in kernel/lib/kstate/*.fi"
 [ -n "$d2" ] && ok "the kdata side of the lookup table is next to it: $d2" \
-             || bad "DLUT_OFF is missing in kernel/lib/kstate.fi"
+             || bad "DLUT_OFF is missing in kernel/lib/kstate/*.fi"
 same "and it directly follows the mode driver" \
     "$(printf '0x%X' $(( $d1 + 0x1000 )))" "$(printf '0x%X' $(( $d2 )))"
 foreign=$(grep -ran --include='*.fi' -E '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/ \

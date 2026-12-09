@@ -110,12 +110,12 @@ fi
 eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 17(5[0-9]|[6-9][0-9])' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | wc -l | tr -d ' ')
 gleich "in kernel/sys/sys.fi stehen genau drei Nummern aus dem Vorrat" "3" "$eigen"
 
-k18off=$(grep -aE '^const K18_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
-batoff=$(grep -aE '^const BATT_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
+k18off=$(grep -aE '^const K18_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
+batoff=$(grep -aE '^const BATT_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
 gleich "die kdata-Seite dieser Runde" "0x58000" "$k18off"
 gleich "die kdata-Seite des Akkus" "0x59000" "$batoff"
 
-kd_fi=$(grep -aE '^const KDATA_SIZE' kernel/lib/kstate.fi | sed 's/.*= //')
+kd_fi=$(grep -aE '^const KDATA_SIZE' kernel/lib/kstate/*.fi | sed 's/.*= //')
 kd_s=$(grep -aE '\.set KDATA_SIZE' kernel/arch/x86_64/boot.s | sed -E 's/.*KDATA_SIZE, *(0[xX][0-9A-Fa-f]+|[0-9]+).*/\1/')
 gleich "KDATA_SIZE in kstate.fi und boot.s ist dieselbe Zahl" "$kd_fi" "$kd_s"
 if [ "$(hexdez "${kd_fi:-0}")" -ge "$(hexdez 0x60000)" ]; then

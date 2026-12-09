@@ -50,7 +50,7 @@ for p in ("kernel/sys/sysuser.fi", "kernel/sys/sysgui.fi"):
     s = open(f).read()
     i = s.index("fn blockb(state: u64) -> u64 {")
     j = s.index("\n}\n", i) + 3
-    s = s[:i] + "fn blockb(state: u64) -> u64 {\n    // NEGATIVE CONTROL (r200): the state before the fix -- one shared page\n    return state + kstate.BLOCK_OFF\n}\n" + s[j:]
+    s = s[:i] + "fn blockb(state: u64) -> u64 {\n    // NEGATIVE CONTROL (r200): the state before the fix -- one shared page\n    return state + ksfs.BLOCK_OFF\n}\n" + s[j:]
     open(f, "w").write(s)
 PY
 n=$(diff -rq kernel "$OUT/revtree/kernel" 2>/dev/null | wc -l)

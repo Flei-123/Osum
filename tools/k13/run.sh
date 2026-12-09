@@ -89,7 +89,7 @@ grep -q '"K13_OFF"' tools/kernel/memmap.py \
     || bad "K13_OFF missing in tools/kernel/memmap.py"
 mkdir -p "$TMPD/kbad"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kbad/" \; )
-sed -i 's/^const K13_OFF: u64 = 0x41000/const K13_OFF: u64 = 0x40000/' "$TMPD/kbad/lib/kstate.fi"
+sed -i 's/^const K13_OFF: u64 = 0x41000/const K13_OFF: u64 = 0x40000/' "$TMPD/kbad/lib/"kstate/*.fi
 if python3 tools/kernel/memmap.py "$TMPD/kbad" > "$TMPD/karte-bad.txt" 2>&1; then
     bad "NEGATIVE: K13 at 0x40000 (the hypervisor) is NOT noticed"
 else

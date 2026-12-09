@@ -63,8 +63,8 @@ grep -q '"HWID_OFF"' tools/kernel/memmap.py \
 
 mkdir -p "$TMPD/kbad"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kbad/" \; )
-sed -i 's/^const HWID_OFF: u64 = 0x72000/const HWID_OFF: u64 = 0x71000/' "$TMPD/kbad/lib/kstate.fi"
-grep -q '^const HWID_OFF: u64 = 0x71000' "$TMPD/kbad/lib/kstate.fi" \
+sed -i 's/^const HWID_OFF: u64 = 0x72000/const HWID_OFF: u64 = 0x71000/' "$TMPD/kbad/lib/"kstate/*.fi
+grep -q '^const HWID_OFF: u64 = 0x71000' "$TMPD/kbad/lib/"kstate/*.fi \
     || bad "the control run could not move HWID_OFF at all"
 if python3 tools/kernel/memmap.py "$TMPD/kbad" > "$TMPD/karte-bad.txt" 2>&1; then
     bad "CONTROL: HWID at 0x71000 (on SHARE) is NOT noticed"
