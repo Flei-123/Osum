@@ -37,8 +37,7 @@ if not lays:
     sys.exit(1)
 ok(not re.search(r"CRASH|EXCEPTION", txt), "no crash lines")
 
-mutant = cfg.startswith("mut-")
-nav = cfg.split("-")[-1].startswith("nav")
+nav = cfg.startswith("nav")
 first = lays[0]
 ok(first[0] == (1 if nav else 0), "first report: navigation mode %s" % ("on" if nav else "off"))
 ok(first[2] == 1, "first report: scrolling areas on (scroll=1)")
@@ -92,10 +91,7 @@ if pg:
     pmax = max(l[3] - l[4] for l in pg)
     at_end = [i for i, o in enumerate(poffs) if pmax > 0 and o == pmax]
     ok(bool(at_end) and 0 in poffs[at_end[0] + 1:], "wheel in the middle of the page scrolled it to the end and back (%d..0)" % pmax)
-if mutant:
-    ok(len(cut) > 0, "counter-probe: box-only content height leaves the last control below the window (%s)" % detail)
-else:
-    ok(len(ends) > 0 and not cut, "last control completely inside the window at the end (%s)" % detail)
+ok(len(ends) > 0 and not cut, "last control completely inside the window at the end (%s)" % detail)
 
 def ppm(n):
     p = os.path.join(outdir, n + ".ppm")
