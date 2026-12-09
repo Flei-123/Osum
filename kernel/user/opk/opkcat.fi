@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import opktype
+import libc.regio
+import ulib
+import opk.opkarch
+import opk.opkbase
+import opk.opkcmd
+import opk.opkdep
+import opk.opkfile
+
+static mut KAT: [u8; 8192] = [0 as u8; 8192]
+
+static mut N_ISIG: [u8; 10] = "INDEX.sig\0"
+
+static mut N_INDEX: [u8; 6] = "INDEX\0"
+
+static mut N_NEED: [u8; 5] = "NEED\0"
+
+static mut M_FILE: [u8; 6] = "file=\0"
+
+static mut NLZ: [u8; 2] = "\n\0"
+
+static mut E_DEPDEEP: [u8; 45] = "opk: dependency chain too deep or circular: \0"
+
+static mut S_DEPINST: [u8; 29] = "opk: installing dependency: \0"
+
+static mut dep_prev: [u8; 64] = [0 as u8; 64]
+
+static mut E_INDEX: [u8; 29] = "opk: the source has no INDEX\0"
+
+static mut E_NIX: [u8; 42] = "opk: the source does not know the package\0"
+
+static mut E_ISIG: [u8; 55] = "opk: SIGNATURE OF THE INDEX WRONG -- source REJECTED: \0"
+
+static mut E_HASHQ: [u8; 56] = "opk: the package does not match the INDEX of the source\0"
+
+static mut S_OK: [u8; 9] = "opk: ok \0"
+
+static mut IDX: [u8; 8192] = [0 as u8; 8192]
+
+fn cmd_check() -> u64 {
+    var nm: [u8; 64] = [0 as u8; 64]
+    var hs: [u8; 72] = [0 as u8; 72]
+    let up: u64 = opkarch.gen_hoechste()
+    if up == 0xFFFFFFFFFFFFFFFF {
+        return opkfile.err((&opkbase.E_NOGEN[0 as usize]) as u64, 0)
+    }
+    var missing: u64 = 0
+    var seen: u64 = 0
+    var i: u64 = 0
+    while i <= up {
+        let plan: u64 = (&opkbase.PLAN[0 as usize]) as u64
+        if opkarch.plan_read(i, plan) {
+            let n: u64 = opkfile.plan_lines(plan)
+            var k: u64 = 0
+            while k < n {
+                if opkfile.plan_line(plan, k, (&nm[0 as usize]) as u64,
+                    (&hs[0 as usize]) as u64) {
+                    seen = seen + 1
+                    opkarch.store_member((&opkbase.PATH[0 as usize]) as u64, (&hs[0 as usize]) as u64)
+                    if !opkfile.da((&opkbase.PATH[0 as usize]) as u64) {
+                        missing = missing + 1
+                        opkfile.err((&opkbase.E_STORE[0 as usize]) as u64,
+                            (&nm[0 as usize]) as u64)
+                    }
+                }
+                k = k + 1
+            }
+        }
+        i = i + 1
+    }
+    ulib.say((&S_OK[0 as usize]) as u64)
+    ulib.sayu(seen)
+    ulib.say((&opkbase.S_PFEIL[0 as usize]) as u64)
+    ulib.sayu(missing)
+    ulib.nl()
+    if missing != 0 {
+        return 1
+    }
+    return 0
+}
+
+// ---------------------------------------------------- aktualisieren
+fn index_line(name: u64, hash: u64, file: u64) -> bool {
+    let idx: u64 = (&IDX[0 as usize]) as u64
+    var i: u64 = 0
+    while opkfile.g8(idx + i) != 0 {
+        // Zeilenanfang
+        var j: u64 = i
+        var field: u64 = 0
+        var nm: [u8; 64] = [0 as u8; 64]
+        var k: u64 = 0
+        while opkfile.g8(idx + j) != 10 && opkfile.g8(idx + j) != 0 && k < 63
+            && opkfile.g8(idx + j) != 9 {
+            nm[k as usize] = opkfile.g8(idx + j) as u8
+            k = k + 1
+            j = j + 1
+        }
+        nm[k as usize] = 0 as u8
+        if ulib.streq((&nm[0 as usize]) as u64, name) && opkfile.g8(idx + j) == 9 {
+            j = j + 1
+            while opkfile.g8(idx + j) != 9 && opkfile.g8(idx + j) != 10 && opkfile.g8(idx + j) != 0 {
+                j = j + 1
+            }
+            if opkfile.g8(idx + j) != 9 {
+                return false
+            }
+            j = j + 1
+            k = 0
+            while opkfile.g8(idx + j) != 9 && opkfile.g8(idx + j) != 10 && opkfile.g8(idx + j) != 0
+                && k < 71 {
+                regio.write8(hash + k, opkfile.g8(idx + j))
+                k = k + 1
+                j = j + 1
+            }
+            regio.write8(hash + k, 0)
+            if opkfile.g8(idx + j) != 9 {
+                return false
+            }
+            j = j + 1
+            while opkfile.g8(idx + j) != 9 && opkfile.g8(idx + j) != 10 && opkfile.g8(idx + j) != 0 {
+                j = j + 1
+            }
+            if opkfile.g8(idx + j) != 9 {
+                return false
+            }
+            j = j + 1
+            k = 0
+            while opkfile.g8(idx + j) != 10 && opkfile.g8(idx + j) != 0 && opkfile.g8(idx + j) != 9
+                && k < 127 {
+                regio.write8(file + k, opkfile.g8(idx + j))
+                k = k + 1
+                j = j + 1
+            }
+            regio.write8(file + k, 0)
+            return true
+        }
+        while opkfile.g8(idx + i) != 10 && opkfile.g8(idx + i) != 0 {
+            i = i + 1
+        }
+        if opkfile.g8(idx + i) == 10 {
+            i = i + 1
+        }
+    }
+    return false
+}
+
+// r178: a dependency's package file is not in the source directory (the store
+// fetches files one by one). Leave a note for the caller -- `file=<name>` in
+// `<source>/NEED` -- and exit 4, so it can fetch that file and call again.
+fn need_write(source: u64, file: u64) {
+    var pf: [u8; 256] = [0 as u8; 256]
+    var buf: [u8; 192] = [0 as u8; 192]
+    ulib.strcpy((&pf[0 as usize]) as u64, source)
+    opkfile.slash((&pf[0 as usize]) as u64)
+    ulib.strcat((&pf[0 as usize]) as u64, (&N_NEED[0 as usize]) as u64)
+    ulib.strcpy((&buf[0 as usize]) as u64, (&M_FILE[0 as usize]) as u64)
+    ulib.strcat((&buf[0 as usize]) as u64, file)
+    ulib.strcat((&buf[0 as usize]) as u64, (&NLZ[0 as usize]) as u64)
+    opkfile.file_write((&pf[0 as usize]) as u64, (&buf[0 as usize]) as u64, opkfile.len((&buf[0 as usize]) as u64))
+}
+
+fn cmd_aktualisieren(name: u64, source: u64, reason: u64) -> u64 {
+    regio.write8((&dep_prev[0 as usize]) as u64, 0)
+    return aktu(name, source, reason, 0)
+}
+
+fn aktu(name: u64, source: u64, reason: u64, depth: u64) -> u64 {
+    var hs: [u8; 72] = [0 as u8; 72]
+    var dt: [u8; 128] = [0 as u8; 128]
+    ulib.strcpy((&opkbase.PATH[0 as usize]) as u64, source)
+    opkfile.slash((&opkbase.PATH[0 as usize]) as u64)
+    ulib.strcat((&opkbase.PATH[0 as usize]) as u64, (&N_INDEX[0 as usize]) as u64)
+    let n: u64 = opkfile.file_read((&opkbase.PATH[0 as usize]) as u64,
+        (&IDX[0 as usize]) as u64, 8000)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return opkfile.err((&E_INDEX[0 as usize]) as u64, source)
+    }
+    regio.write8((&IDX[0 as usize]) as u64 + n, 0)
+    if !opkdep.key_get() {
+        return 1
+    }
+    ulib.strcpy((&opkbase.PATH2[0 as usize]) as u64, source)
+    opkfile.slash((&opkbase.PATH2[0 as usize]) as u64)
+    ulib.strcat((&opkbase.PATH2[0 as usize]) as u64, (&N_ISIG[0 as usize]) as u64)
+    if !opkdep.signature_get((&opkbase.PATH2[0 as usize]) as u64, 0) {
+        return 1
+    }
+    if !opkdep.signature_valid((&IDX[0 as usize]) as u64, n) {
+        return opkfile.err((&E_ISIG[0 as usize]) as u64, source)
+    }
+    ulib.say((&opkbase.S_SIGOK[0 as usize]) as u64)
+    ulib.say((&opkbase.PATH2[0 as usize]) as u64)
+    ulib.nl()
+    if !index_line(name, (&hs[0 as usize]) as u64, (&dt[0 as usize]) as u64) {
+        return opkfile.err((&E_NIX[0 as usize]) as u64, name)
+    }
+    ulib.strcpy((&opkbase.PATH[0 as usize]) as u64, source)
+    opkfile.slash((&opkbase.PATH[0 as usize]) as u64)
+    ulib.strcat((&opkbase.PATH[0 as usize]) as u64, (&dt[0 as usize]) as u64)
+    let data_len: u64 = opkfile.file_read((&opkbase.PATH[0 as usize]) as u64,
+        (&opkbase.PKT[0 as usize]) as u64, opkbase.PKT_MAX)
+    if data_len == 0xFFFFFFFFFFFFFFFF {
+        opkfile.err((&opkbase.E_OPEN[0 as usize]) as u64, (&opkbase.PATH[0 as usize]) as u64)
+        if depth > 0 {
+            need_write(source, (&dt[0 as usize]) as u64)
+            return 4
+        }
+        return 1
+    }
+    if !opkdep.package_signature((&opkbase.PATH[0 as usize]) as u64, data_len) {
+        return 1
+    }
+    let ml: u64 = opkdep.packet_check(data_len)
+    if ml == 0 {
+        return 1
+    }
+    if !ulib.streq((&opkbase.HEX[0 as usize]) as u64, (&hs[0 as usize]) as u64) {
+        return opkfile.err((&E_HASHQ[0 as usize]) as u64, name)
+    }
+    if !ulib.streq((&opkbase.NAME[0 as usize]) as u64, name) {
+        return opkfile.err((&E_NIX[0 as usize]) as u64, name)
+    }
+    // r105: install missing dependencies first, each from the same signed
+    // source, then start over for this package (the buffers are reused).
+    var miss: [u8; 64] = [0 as u8; 64]
+    if opkcmd.dep_first_missing(ml, (&miss[0 as usize]) as u64) {
+        if depth >= 8 {
+            return opkfile.err((&E_DEPDEEP[0 as usize]) as u64, name)
+        }
+        if ulib.streq((&miss[0 as usize]) as u64, (&dep_prev[0 as usize]) as u64) {
+            return opkfile.err((&opkbase.E_DEPOLD[0 as usize]) as u64, (&miss[0 as usize]) as u64)
+        }
+        ulib.strcpy((&dep_prev[0 as usize]) as u64, (&miss[0 as usize]) as u64)
+        ulib.say((&S_DEPINST[0 as usize]) as u64)
+        ulib.say((&miss[0 as usize]) as u64)
+        ulib.nl()
+        let r: u64 = aktu((&miss[0 as usize]) as u64, source, reason, depth + 1)
+        if r != 0 {
+            return r
+        }
+        return aktu(name, source, reason, depth)
+    }
+    if !opkdep.store_write(ml, data_len) {
+        return 1
+    }
+    if opktype.is_driver((&opkbase.PKT[0 as usize]) as u64 + opkbase.HEADER, ml) {
+        return opkcmd.install_driver()
+    }
+    opkdep.toepfe((&opkbase.NAME[0 as usize]) as u64, true)
+    let g: u64 = opkdep.umschalten((&opkbase.NAME[0 as usize]) as u64,
+        (&opkbase.HEX[0 as usize]) as u64, reason)
+    if g == 0xFFFFFFFFFFFFFFFF {
+        return 1
+    }
+    opkcmd.rights_hook(true, 0)
+    ulib.say((&opkbase.S_INST[0 as usize]) as u64)
+    ulib.say((&opkbase.NAME[0 as usize]) as u64)
+    ulib.say((&opkbase.S_PFEIL[0 as usize]) as u64)
+    ulib.sayu(g)
+    ulib.nl()
+    return 0
+}
+
+// ------------------------------------------------------------ der Katalog
+//     name TAB fassung TAB groesse TAB datei TAB inst TAB aktuell
+static mut A_X86: [u8; 7] = "x86_64\0"
+
+fn idx_field(line: u64, k: u64, out: u64, max: u64) -> bool {
+    var i: u64 = line
+    var f: u64 = 0
+    while f < k {
+        while opkfile.g8(i) != 9 && opkfile.g8(i) != 10 && opkfile.g8(i) != 0 {
+            i = i + 1
+        }
+        if opkfile.g8(i) != 9 {
+            return false
+        }
+        i = i + 1
+        f = f + 1
+    }
+    var n: u64 = 0
+    while opkfile.g8(i) != 9 && opkfile.g8(i) != 10 && opkfile.g8(i) != 0 && n + 1 < max {
+        regio.write8(out + n, opkfile.g8(i))
+        n = n + 1
+        i = i + 1
+    }
+    regio.write8(out + n, 0)
+    return true
+}
+
+fn kat_put(at: u64, t: u64) -> u64 {
+    var a: u64 = at
+    var i: u64 = 0
+    while opkfile.g8(t + i) != 0 && a < 8100 {
+        regio.write8((&KAT[0 as usize]) as u64 + a, opkfile.g8(t + i))
+        a = a + 1
+        i = i + 1
+    }
+    return a
+}
+
+fn kat_ch(at: u64, c: u64) -> u64 {
+    if at < 8100 {
+        regio.write8((&KAT[0 as usize]) as u64 + at, c)
+        return at + 1
+    }
+    return at
+}
+
+fn cmd_catalog(source: u64, output: u64) -> u64 {
+    ulib.strcpy((&opkbase.PATH[0 as usize]) as u64, source)
+    opkfile.slash((&opkbase.PATH[0 as usize]) as u64)
+    ulib.strcat((&opkbase.PATH[0 as usize]) as u64, (&N_INDEX[0 as usize]) as u64)
+    let n: u64 = opkfile.file_read((&opkbase.PATH[0 as usize]) as u64,
+        (&IDX[0 as usize]) as u64, 8000)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return opkfile.err((&E_INDEX[0 as usize]) as u64, source)
+    }
+    regio.write8((&IDX[0 as usize]) as u64 + n, 0)
+    if !opkdep.key_get() {
+        return 1
+    }
+    ulib.strcpy((&opkbase.PATH2[0 as usize]) as u64, source)
+    opkfile.slash((&opkbase.PATH2[0 as usize]) as u64)
+    ulib.strcat((&opkbase.PATH2[0 as usize]) as u64, (&N_ISIG[0 as usize]) as u64)
+    if !opkdep.signature_get((&opkbase.PATH2[0 as usize]) as u64, 0) {
+        return 1
+    }
+    if !opkdep.signature_valid((&IDX[0 as usize]) as u64, n) {
+        return opkfile.err((&E_ISIG[0 as usize]) as u64, source)
+    }
+    // what is installed now
+    let plan: u64 = (&opkbase.PLAN[0 as usize]) as u64
+    regio.write8(plan, 0)
+    let g: u64 = opkfile.current()
+    if g != 0xFFFFFFFFFFFFFFFF {
+        opkarch.plan_read(g, plan)
+    }
+    let idx: u64 = (&IDX[0 as usize]) as u64
+    var at: u64 = 0
+    var i: u64 = 0
+    while opkfile.g8(idx + i) != 0 {
+        var nm: [u8; 64] = [0 as u8; 64]
+        var fa: [u8; 24] = [0 as u8; 24]
+        var hs: [u8; 72] = [0 as u8; 72]
+        var gr: [u8; 24] = [0 as u8; 24]
+        var dt: [u8; 128] = [0 as u8; 128]
+        var ar: [u8; 24] = [0 as u8; 24]
+        var ih: [u8; 72] = [0 as u8; 72]
+        let z: u64 = idx + i
+        if idx_field(z, 0, (&nm[0 as usize]) as u64, 64) && opkfile.g8((&nm[0 as usize]) as u64) != 0
+            && idx_field(z, 1, (&fa[0 as usize]) as u64, 24)
+            && idx_field(z, 2, (&hs[0 as usize]) as u64, 72)
+            && idx_field(z, 3, (&gr[0 as usize]) as u64, 24)
+            && idx_field(z, 4, (&dt[0 as usize]) as u64, 128) {
+            var fits: bool = true
+            if idx_field(z, 5, (&ar[0 as usize]) as u64, 24) && opkfile.g8((&ar[0 as usize]) as u64) != 0 {
+                fits = ulib.streq((&ar[0 as usize]) as u64, (&A_X86[0 as usize]) as u64)
+            }
+            if fits {
+                at = kat_put(at, (&nm[0 as usize]) as u64)
+                at = kat_ch(at, 9)
+                at = kat_put(at, (&fa[0 as usize]) as u64)
+                at = kat_ch(at, 9)
+                at = kat_put(at, (&gr[0 as usize]) as u64)
+                at = kat_ch(at, 9)
+                at = kat_put(at, (&dt[0 as usize]) as u64)
+                at = kat_ch(at, 9)
+                var inst: u64 = 48
+                var akt: u64 = 48
+                if opkfile.plan_hash(plan, (&nm[0 as usize]) as u64, (&ih[0 as usize]) as u64) {
+                    inst = 49
+                    if ulib.streq((&ih[0 as usize]) as u64, (&hs[0 as usize]) as u64) {
+                        akt = 49
+                    }
+                }
+                at = kat_ch(at, inst)
+                at = kat_ch(at, 9)
+                at = kat_ch(at, akt)
+                at = kat_ch(at, 10)
+            }
+        }
+        while opkfile.g8(idx + i) != 10 && opkfile.g8(idx + i) != 0 {
+            i = i + 1
+        }
+        if opkfile.g8(idx + i) == 10 {
+            i = i + 1
+        }
+    }
+    if !opkfile.commit_write(output, (&KAT[0 as usize]) as u64, at) {
+        return opkfile.err((&opkbase.E_OPEN[0 as usize]) as u64, output)
+    }
+    ulib.say((&opkbase.S_SIGOK[0 as usize]) as u64)
+    ulib.say((&opkbase.PATH2[0 as usize]) as u64)
+    ulib.nl()
+    return 0
+}
