@@ -25,9 +25,11 @@ use_scale() {
 
 guest() {
     local tree=$1 out=$2
+    : > "$OUT/termdump.flag"
     ( cd "$tree" && firnenv_prepare_old_tree . >/dev/null 2>&1
       DESIGNREBUILD=1 DESIGNBUILD="$out.build" bash tools/design/eh6.sh "$out" res=1920x1080 accel=kvm \
-        mode="$MODE" uiscale="$SCALE" lang=en extra="wigapp=/bin/notepad" drehbuch="$OUT/script.txt" moreprogs="dialogd notepad term" ) > "$out.log" 2>&1
+        mode="$MODE" uiscale="$SCALE" lang=en extra="wigapp=/bin/notepad" drehbuch="$OUT/script.txt" moreprogs="dialogd notepad term" \
+        "xfile=/etc/termdump=$OUT/termdump.flag" ) > "$out.log" 2>&1
     rm -rf "$out.build"
     [ -s "$out/serial.txt" ] && grep -aq "notepad: ready" "$out/serial.txt"
 }
