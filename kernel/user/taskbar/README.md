@@ -1,0 +1,17 @@
+# taskbar
+
+Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the scene host.
+
+| files | job |
+|---|---|
+| `tbbase`, `tbbarbase` | shared state (item tables, geometry, flags) |
+| `tblayout`, `tbmetrics`, `tbapps`, `tbtray`, `tbsymbol` | layout, sizes, app/tray tables |
+| `tbs{conf,diag,battery,plug,field}`, `tbsbase` | status data: tray fields, clock, battery, plugin text, diagnostics (was `tbstatus`) |
+| `tbbandpaint` (+ `paint/`) | band paint loop, `bar_push` into the scene canvas; per-item painters in `paint/` |
+| `tbh{paint,step,tip}` | hover plate, pill, dashes, preview and tooltip logic (was `tbhover`) |
+| `tbbar{node,click,pump}` | scene nodes (`bar_build`), click / drag handling, per-frame pump (was `tbpaint`) |
+| `tbmotion*` | button motion and ghosts |
+| `tbpopup`, `tbpreview`, `tbosd`, `tbinput`, `tbjump`, `tblog` | popups, previews, OSD, input, jump lists, tracing |
+
+Callers: `kernel/ui/kgui/kgsvc.fi` starts the program. Gates: `win11bar`, `barscene`, `barpop`, `barctx`,
+`taskpreview`, `tbhover`, `look`, `desktop`. Design notes: `docs/ui-system.md` section 2c.1.
