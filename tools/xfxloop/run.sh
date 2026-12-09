@@ -67,6 +67,7 @@ cp "$OUT/spec.in" "$OUT/spec.base"
         echo "/bin/xfx status"
         echo "grep -a ShmObjects: /proc/meminfo"
         echo "/bin/xfxt procs"
+        echo "/bin/xfxt zombies"
         r=$((r + 1))
     done
     echo "echo XLEND"
@@ -96,6 +97,8 @@ while [ "$r" -le "$ROUNDS" ]; do
     echo "  INFO  round $r: ${tasks_up:-?} live tasks"
     shm_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/ShmObjects:/{print $2; exit}' "$S")
     procs_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: proc /{if($3=="firefox"||$3=="wayd")n++} f&&/^(XLROUND|XLEND)/{exit} END{print n+0}' "$S")
+    zombies_down=$(awk -v r="$r" '$1=="XLDOWN"&&$2==r{f=1;next} f&&/^xfxt: zombies /{print $3; exit}' "$S")
+    [ "${zombies_down:-1}" = 0 ] && ok "round $r: no zombie left after stop" || bad "round $r: ${zombies_down:-?} zombies left after stop"
     [ "${procs_down:-1}" = 0 ] && ok "round $r: no firefox/wayd process after stop" || bad "round $r: $procs_down firefox/wayd processes left after stop"
     [ -n "$shm_down" ] && [ "$shm_down" -le $((base + 2)) ] && ok "round $r: ShmObjects $shm_down back to base $base" || bad "round $r: ShmObjects $shm_down after stop (base $base)"
     r=$((r + 1))
