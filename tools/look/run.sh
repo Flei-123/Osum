@@ -106,7 +106,7 @@ if shot A user=- icons=yes lang=de uitrace=yes extra=launchervis keep=yes; then
     else
         bad "the launcher did not report its Run button"
     fi
-    N=$(python3 tools/i18n/scan.py 2>/dev/null | grep -aoE '^gefunden: [0-9]+' | grep -oE '[0-9]+')
+    N=$(python3 tools/i18n/scan.py 2>/dev/null | grep -aoE '^found: [0-9]+' | grep -oE '[0-9]+')
     is "hardcoded German surface text (tools/i18n/scan.py)" "${N:-x}" "0"
     if python3 tools/look/umlaut.py "$S" "$TMPD/A/desktop.ppm" "Suchen" \
             "Text schreiben und ändern" 0 --ink; then
