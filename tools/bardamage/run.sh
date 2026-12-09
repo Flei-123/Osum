@@ -7,7 +7,8 @@
 # One machine (tools/design/eh6.sh, KVM) with `damage_check=1` in the taskbar config: the pointer hovers and presses
 # pins / start / tray while a launch animation runs (scenario.txt); after every partial pass the taskbar paints the whole
 # bar again and prints the pixel difference. check.py wants >= 8 checks and no difference.
-#   mutant = `damage_check=2` (COUNTER-PROOF: partial passes skip the overlay nodes, must show differences)
+#   mutant = `damage_check=3` (COUNTER-PROOF: partial passes do not clear their span, must show differences;
+#            `damage_check=2` skips the overlay nodes and differs only while an overlay is on screen)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -28,7 +29,7 @@ if [ "$MODE" = ok ] || [ "$MODE" = all ]; then
     echo "== partial pass vs full pass"; run_one ok 1 ok || rc=1
 fi
 if [ "$MODE" = mutant ] || [ "$MODE" = all ]; then
-    echo "== counter-proof: partial pass without overlays"; run_one mutant 2 mutant || rc=1
+    echo "== counter-proof: partial pass without the frame repaint"; run_one mutant 3 mutant || rc=1
 fi
 echo "BARDAMAGE: rc=$rc"
 exit $rc

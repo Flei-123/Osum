@@ -28,7 +28,7 @@ if mode == "ok":
     check(not bad, "partial and full pass identical in all %d checks" % len(lines),
           "%d of %d partial passes differ from the full pass (first: %s)" % (len(bad), len(lines), bad[:1]))
 else:
-    check(bad, "counter-proof: %d passes differ without the overlay repaint" % len(bad),
-          "counter-proof: no difference without the overlay repaint (the check measures nothing)")
+    check(bad, "counter-proof: %d passes differ without the frame repaint" % len(bad),
+          "counter-proof: no difference without the frame repaint (the check measures nothing)")
 print("BARDAMAGE-CHECK: %d failed" % failed)
 sys.exit(1 if failed else 0)
