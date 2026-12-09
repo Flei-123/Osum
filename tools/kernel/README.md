@@ -1,0 +1,12 @@
+# tools/kernel
+
+Host-side helpers around the kernel build and the kernel gate.
+
+- `run.sh` -- the `kernel` gate (boots the kernel in QEMU and proves the basics).
+- `memmap.py [kernel-dir] [-v]` -- checks the kdata map: every `*_OFF` region of the listed kernel files must sit
+  in a known map (`REGIONS`, the `*_PIECES` sub-maps) without overlap, or be listed in `NO_KDATA` (constants whose
+  `_OFF` suffix is not a kdata offset). Default dir is `kernel/` next to this script; exit 0 = no collisions.
+  Called by many gates (`aesni`, `aml`, `k11`, `k16`, `k17`, `hv`, `vault`, ...); several grep this file for their
+  region name, so keep region names stable.
+- `symtab.py`, `syscalls.py`, `stampobj.py` -- symbol table, syscall table and object stamping for the build.
+- `buildcache.sh` (+ `buildcache-test.sh`) -- content-addressed cache for the two Firn compile steps.
