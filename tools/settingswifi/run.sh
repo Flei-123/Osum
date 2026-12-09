@@ -56,7 +56,7 @@ fi
 HOT_MUT="$OUT/hotmutant"
 mkdir -p "$HOT_MUT"
 cp -a kernel/user "$HOT_MUT/user"
-python3 -I - "$HOT_MUT/user/settings.fi" <<'PYEOF'
+python3 -I - "$HOT_MUT/user/settings/setpoll.fi" <<'PYEOF'
 import sys
 source = sys.argv[1]
 text = open(source, encoding="utf-8", errors="surrogateescape").read()
@@ -65,7 +65,7 @@ if call not in text:
     sys.exit("hot mutant anchor missing")
 open(source, "w", encoding="utf-8", errors="surrogateescape").write(text.replace(call, "false"))
 PYEOF
-if [ $? -ne 0 ] || cmp -s kernel/user/settings.fi "$HOT_MUT/user/settings.fi"; then
+if [ $? -ne 0 ] || cmp -s kernel/user/settings/setpoll.fi "$HOT_MUT/user/settings/setpoll.fi"; then
     bad "hot mutant source is identical to the real source"; echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1
 fi
 if "$FIRNC" -c "$HOT_MUT/user/settings.fi" -o "$HOT_MUT/settings.o" > "$HOT_MUT/cc.log" 2>&1 \
