@@ -82,6 +82,7 @@ for a in "$@"; do
         vorherbild=*) vorherbild=${a#*=} ;;
         ton=*) ton=${a#*=} ;;
         kbd=*) kbd=${a#*=} ;;
+        tbextra=*) tbextra=${a#*=} ;;
         *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
@@ -152,6 +153,8 @@ printf 'clock_seconds=%s\nclock_date=1\nclock_weekday=0\nclock_lines=%s\n' \
     "${clock_seconds:-0}" "${clock_lines:-2}" >> "$OUT/taskbar.conf"
 printf 'pins=%s\n' "${pins:-certus,explorer,terminal,settings}" \
     >> "$OUT/taskbar.conf"
+# `tbextra="tray_demo=101;tray_demochg=0"` adds `;`-separated lines to /etc/taskbar.conf (same as eh6.sh)
+[ -n "${tbextra:-}" ] && printf '%s\n' "${tbextra//;/$'\n'}" >> "$OUT/taskbar.conf"
 {
   printf '# /etc/theme.conf\nscheme=%s\n' "$scheme"
   [ -n "$dark_scheme" ] && printf 'dark_scheme=%s\n' "$dark_scheme"

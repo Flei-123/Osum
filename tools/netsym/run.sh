@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/netsym/run.sh -- Wi-Fi fan in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
 # the fake AP. Cases: tray (fan drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no fan),
-# lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile).
+# lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile). With a demo battery and volume the
+# tray cases (tray scale 1, tray2 scale 2, trayold = the fan before the fix at scale 2 as counter-proof) also judge the fan's middle line against the
+# speaker and the battery.
 #   bash tools/netsym/run.sh [<out dir>]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -29,29 +31,47 @@ printf 'ssid OrientFake\npsk orient-fake-pw1\n' > "$OUT/wlan.conf"
 sed 's/@FULL@/5000/g; s/@STATE@/0/; s/@RATE@/0x200/; s/@REM@/2500/; s/@VOLT@/0x2A30/' tools/battery/asl/plain.asl > "$OUT/bat.asl"
 ( cd "$OUT" && iasl bat.asl > bat.iasl.txt 2>&1 ) || { bad "battery table does not compile"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
 
+# Mutant taskbars: the tray is the same code with one fix taken out, built next to the real one.
+mutate() {
+    python3 -I - "$@" <<'PY'
+import sys
+path, anchor, replacement = sys.argv[1:4]
+text = open(path, encoding="utf-8").read()
+if anchor not in text:
+    sys.exit("mutant anchor missing in " + path)
+open(path, "w", encoding="utf-8").write(text.replace(anchor, replacement))
+PY
+}
+build_mutant() {
+    local dir=$1 label=$2
+    if "$FIRNC" -c "$dir/user/taskbar.fi" -o "$dir/taskbar.o" > "$dir/cc.log" 2>&1 \
+       && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$dir/taskbar.elf" "$dir/taskbar.o" 2>>"$dir/cc.log"; then
+        strip --strip-all "$dir/taskbar.elf"
+        ok "mutant taskbar ($label) builds"
+    else
+        bad "mutant taskbar ($label) does not build: $(head -5 "$dir/cc.log")"; echo "NETSYM: $pass passed, $fail failed"; exit 1
+    fi
+}
 MUT="$OUT/mutant"
 mkdir -p "$MUT"
 cp -a kernel/user "$MUT/user"
-python3 -I - "$MUT/user/netsym/symbols.fi" <<'PY'
-import sys
-path = sys.argv[1]
-text = open(path, encoding="utf-8").read()
-anchor = "    if kind == KIND_WLAN {\n        column = 1\n    }\n"
-if anchor not in text:
-    sys.exit("mutant anchor missing")
-open(path, "w", encoding="utf-8").write(text.replace(anchor, ""))
-PY
-[ $? -eq 0 ] || { bad "mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
-if "$FIRNC" -c "$MUT/user/taskbar.fi" -o "$MUT/taskbar.o" > "$MUT/cc.log" 2>&1 \
-   && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$MUT/taskbar.elf" "$MUT/taskbar.o" 2>>"$MUT/cc.log"; then
-    strip --strip-all "$MUT/taskbar.elf"
-    ok "mutant taskbar (symbol table without the Wi-Fi column) builds"
-else
-    bad "mutant taskbar does not build: $(head -5 "$MUT/cc.log")"; echo "NETSYM: $pass passed, $fail failed"; exit 1
-fi
+mutate "$MUT/user/netsym/symbols.fi" "    if kind == KIND_WLAN {
+        column = 1
+    }
+" "" || { bad "mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
+build_mutant "$MUT" "symbol table without the Wi-Fi column"
+# The glyph as it was before the tray fix: stroke size/8 and the box (not the ink) centred in the cell.
+MUT_OLD="$OUT/mutant-old"
+mkdir -p "$MUT_OLD"
+cp -a kernel/user "$MUT_OLD/user"
+mutate "$MUT_OLD/user/netsym/wlanglyph.fi" "const STROKE_DIV: u64 = 16 " "const STROKE_DIV: u64 = 8 " \
+    && mutate "$MUT_OLD/user/netsym/wlanglyph.fi" "let cy: u64 = y16 + (size16 - ink_h) / 2 + reach" "let cy: u64 = y16 + size16 - dot / 2" \
+    || { bad "old-glyph mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
+build_mutant "$MUT_OLD" "Wi-Fi fan as before the tray fix"
 
+# tray_case <name> <build dir> [uiscale]: with tray_demo the bar also carries the speaker and the battery picture.
 tray_case() {
-    local name=$1 builddir=$2
+    local name=$1 builddir=$2 scale=${3:-1}
     local dir="$OUT/$name"
     mkdir -p "$dir"
     {
@@ -63,7 +83,7 @@ tray_case() {
     DESIGNBUILD="$builddir" AUDIT_PROC=1 \
     AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$OUT/blobs/v7.bin /etc/wlan.conf=$OUT/wlan.conf@0644" \
         bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes fs=an extra="$ADAPTER_WORDS" \
-        res=1280x800 halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
+        res=1280x800 uiscale=$scale tbextra="tray_demo=101;tray_demochg=0" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
 }
 
 lock_case() {
@@ -86,11 +106,16 @@ PY
 }
 
 MUT_BUILD="$OUT/build-mut"
+OLD_BUILD="$OUT/build-old"
 tray_case tray "$DESIGNBUILD" &
 wait
 cp -a "$DESIGNBUILD" "$MUT_BUILD"
 cp "$MUT/taskbar.elf" "$MUT_BUILD/taskbar.elf"
+cp -a "$DESIGNBUILD" "$OLD_BUILD"
+cp "$MUT_OLD/taskbar.elf" "$OLD_BUILD/taskbar.elf"
 tray_case traymut "$MUT_BUILD" &
+tray_case trayold "$OLD_BUILD" 2 &
+tray_case tray2 "$DESIGNBUILD" 2 &
 lock_case lock yes
 lock_case locknobat no
 wait
@@ -108,10 +133,13 @@ judge() {
 
 judge tray "tray, joined to the fake AP: dot and three arcs drawn, shading matches the level" green tray "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt"
 judge traymut "counter-proof: without the Wi-Fi column the tray shows no fan" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
+judge tray "tray scale 1: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt" 1
+judge tray2 "tray scale 2: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray2/tray.ppm" "$OUT/tray2/serial.txt" 2
+judge trayold "counter-proof: the fan as before the fix sits low / too fat" red inks "$OUT/trayold/tray.ppm" "$OUT/trayold/serial.txt" 2
 judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"
 
-for n in tray traymut lock locknobat; do
+for n in tray tray2 traymut trayold lock locknobat; do
     c=$(grep -acE 'CRASH|EXCEPTION' "$OUT/$n/serial.txt" 2>/dev/null; true)
     [ "${c:-0}" = 0 ] || bad "$n: crash lines $c"
 done
