@@ -1,7 +1,7 @@
 # taskbar/paint
 
-Per-item painters of the task bar band. `tbbandpaint.paint_band` draws the frame (`tbpframe`) and
-calls one `paint(report)` per item kind, in z-order:
+Per-item painters of the task bar. `tbbarpass` (driven by the scene nodes) draws the frame (`tbpframe`) and
+calls one painter per item:
 
 | module | item kind |
 |---|---|
@@ -18,12 +18,10 @@ calls one `paint(report)` per item kind, in z-order:
 | `tbptrace` | shared `taskbar: pill` trace line |
 
 Rules: painters never import `tbbandpaint` (it imports them); every serial trace
-string lives next to the code that prints it. The band buffer stays the shared
-target, `bar_push` copies it into the scene canvas.
+string lives next to the code that prints it. The painters write into the retained bar buffer
+(`bar_r`, borrowed through `hosthead.surf_borrow`); `bar_overlay` copies it into the scene canvas.
 
-Z-order is the call order: start, task view/chevron, pins (button, wait ghost, pill, dashes, badge), running apps,
-motion ghosts, tray group + fields, plugin boards, hover plate. Only motion ghosts, group dashes and the hover plate
-reach outside their own item rectangle, so a node-driven pass needs those three as overlay nodes after the items.
+Z-order is the node order of `tbbarnode.bar_build`: frame (+ tray group capsule), the `bar_item` nodes in layout order (each calls its painter through `tbbarpass.paint_item`), then the overlay nodes: motion ghosts, hover plate. Group dashes are drawn by the pin / app painter right after its pill (they read the pill geometry).
 
-Caller: `taskbar/tbbandpaint.fi`. Gates: `win11bar`, `barscene`, `barpop`, `barctx`,
+Caller: `taskbar/tbbarpass.fi`. Gates: `win11bar`, `barscene`, `barpop`, `barctx`,
 `taskpreview`, `svgicons`, `look`, `design`, `desktop` (pixel-identical move).

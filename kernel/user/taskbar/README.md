@@ -10,6 +10,7 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 | `tbbandpaint` (+ `paint/`) | band paint loop, `bar_push` into the scene canvas; per-item painters in `paint/` |
 | `tbh{paint,step,tip}` | hover plate, pill, dashes, preview and tooltip logic (was `tbhover`) |
 | `tbbar{node,click,pump}` | scene nodes (`bar_build`), click / drag handling, per-frame pump (was `tbpaint`) |
+| `tbbarpass` | the repaint pass: scene node hook, frame / items / overlay nodes paint into `bar_r` |
 | `tbmotion*` | button motion and ghosts |
 | `tbpopup`, `tbpreview`, `tbosd`, `tbinput`, `tbjump`, `tblog` | popups, previews, OSD, input, jump lists, tracing |
 

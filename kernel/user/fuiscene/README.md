@@ -8,6 +8,6 @@ Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `pla
 - `fsctpix.fi` pixel scrolling for table (ct) slots: one `fui.viewport` per slot through `lib/fui/rowscroll.fi`; `s_ct_top` is only a cache of its first row. Draw, hit test, wheel, touchpad and SCROLL_END all go through it.
 - `fsedpix.fi` the same for the multi-line text areas (`fuied`): one viewport per editor slot; it publishes the first line (`TS_TOP`) and the pixel offset of that line (`TS_ORG`), which `ed_paint` and `ed_hit` read.
 - Panes (`fsctl.pane_*`) also carry the Wi-Fi list (`qsnet.fi`, windowed by `lib/fui/unitwin.fi`) and the virtual list `rowlist.fi`: they build only the units that intersect the view and stand in spacers for the rest; `pane_offset_pt` / `pane_ensure_pt` / `pane_scroll_to_pt` work in design points.
-- `fscore.fi`, `fsbase.fi`, `fsdraw.fi`, `fsedit.fi`, `fsfield.fi`, `fsfit.fi`, `fsfocus.fi`, `fsimage.fi`, `fslang.fi`, `fspop.fi`, `fstile.fi`, `fstoggle.fi` supporting scene/widget modules.
+- `fsbarnode.fi` (nodes of a painted bar: frame, `bar_item`, overlay, one registered hook), `fscore.fi`, `fsbase.fi`, `fsdraw.fi`, `fsedit.fi`, `fsfield.fi`, `fsfit.fi`, `fsfocus.fi`, `fsimage.fi`, `fslang.fi`, `fspop.fi`, `fstile.fi`, `fstoggle.fi` supporting scene/widget modules.
 - Entry point: `kernel/user/fuiscene.fi`.
 - Gates: `tools/overscroll`, `tools/rowscroll`, `tools/fuisurface`, `tools/a11y/scene.sh`.
