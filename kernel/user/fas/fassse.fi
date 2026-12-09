@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fas.fasbase
+import fas.fasemit
+import fas.fasops
+
+// K16/A-007 (25.09.2026): the vector instructions of lib/crypto (aesni,
+// shani, xts) and the SHA-256 path of sshd/sync/vault -- exactly those
+// the inline asm of this userland writes, nothing more. All take an xmm
+// in the reg field and an xmm or m128 as rm.
+//
+//   pxor 66 0F EF    paddd 66 0F FE    pshufd 66 0F 70 ib
+//   pshufb 66 0F 38 00            palignr 66 0F 3A 0F ib
+//   aesenc/aesenclast/aesdec/aesdeclast/aesimc  66 0F 38 DC/DD/DE/DF/DB
+//   pclmulqdq 66 0F 3A 44 ib
+//   sha256rnds2/msg1/msg2  NP 0F 38 CB/CC/CD  (rnds2: xmm0 implicit)
+fn vec_ops_ok() -> bool {
+    if !fasops.sse_two() {
+        return false
+    }
+    if fasbase.k0 != fasbase.K_REG || fasbase.s0 != 16 {
+        var t: [u8; 32] = "first part must be an xmm reg\0\0\0"
+        fasemit.oops((&t[0]) as u64)
+        return false
+    }
+    if !(fasbase.k1 == fasbase.K_MEM || (fasbase.k1 == fasbase.K_REG && fasbase.s1 == 16)) {
+        var t2: [u8; 36] = "second part must be xmm or memory\0\0\0"
+        fasemit.oops((&t2[0]) as u64)
+        return false
+    }
+    return true
+}
+
+fn vec_imm(pre: u64, esc: u64, op: u64) {
+    if fasbase.k2 != fasbase.K_IMM {
+        var t: [u8; 32] = "needs an 8-bit third part\0\0\0\0\0\0\0"
+        fasemit.oops((&t[0]) as u64)
+        return
+    }
+    fasbase.k2_taken = true
+    fasbase.after_disp = 1
+    fasops.sse_emitx(pre, esc, op, 0, false)
+    fasbase.after_disp = 0
+    fasemit.emit(fasbase.d2 & 255)
+}
+
+fn vec(a: u64, m: u64) -> bool {
+    var v_pxor: [u8; 5] = "pxor\0"
+    if fasops.ist(a, m, (&v_pxor[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x0, 0xef, 0, false)
+        }
+        return true
+    }
+    var v_paddd: [u8; 6] = "paddd\0"
+    if fasops.ist(a, m, (&v_paddd[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x0, 0xfe, 0, false)
+        }
+        return true
+    }
+    var v_pshufd: [u8; 7] = "pshufd\0"
+    if fasops.ist(a, m, (&v_pshufd[0]) as u64) {
+        if vec_ops_ok() {
+            vec_imm(0x66, 0x0, 0x70)
+        }
+        return true
+    }
+    var v_pshufb: [u8; 7] = "pshufb\0"
+    if fasops.ist(a, m, (&v_pshufb[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x38, 0x0, 0, false)
+        }
+        return true
+    }
+    var v_palignr: [u8; 8] = "palignr\0"
+    if fasops.ist(a, m, (&v_palignr[0]) as u64) {
+        if vec_ops_ok() {
+            vec_imm(0x66, 0x3a, 0xf)
+        }
+        return true
+    }
+    var v_pclmulqdq: [u8; 10] = "pclmulqdq\0"
+    if fasops.ist(a, m, (&v_pclmulqdq[0]) as u64) {
+        if vec_ops_ok() {
+            vec_imm(0x66, 0x3a, 0x44)
+        }
+        return true
+    }
+    var v_aesenc: [u8; 7] = "aesenc\0"
+    if fasops.ist(a, m, (&v_aesenc[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x38, 0xdc, 0, false)
+        }
+        return true
+    }
+    var v_aesenclast: [u8; 11] = "aesenclast\0"
+    if fasops.ist(a, m, (&v_aesenclast[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x38, 0xdd, 0, false)
+        }
+        return true
+    }
+    var v_aesdec: [u8; 7] = "aesdec\0"
+    if fasops.ist(a, m, (&v_aesdec[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x38, 0xde, 0, false)
+        }
+        return true
+    }
+    var v_aesdeclast: [u8; 11] = "aesdeclast\0"
+    if fasops.ist(a, m, (&v_aesdeclast[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x38, 0xdf, 0, false)
+        }
+        return true
+    }
+    var v_aesimc: [u8; 7] = "aesimc\0"
+    if fasops.ist(a, m, (&v_aesimc[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x66, 0x38, 0xdb, 0, false)
+        }
+        return true
+    }
+    var v_sha256rnds2: [u8; 12] = "sha256rnds2\0"
+    if fasops.ist(a, m, (&v_sha256rnds2[0]) as u64) {
+        if vec_ops_ok() {
+            if fasbase.k2 == fasbase.K_REG && fasbase.s2 == 16 && fasbase.r2 == 0 {
+                fasbase.k2_taken = true
+            }
+            fasops.sse_emitx(0x0, 0x38, 0xcb, 0, false)
+        }
+        return true
+    }
+    var v_sha256msg1: [u8; 11] = "sha256msg1\0"
+    if fasops.ist(a, m, (&v_sha256msg1[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x0, 0x38, 0xcc, 0, false)
+        }
+        return true
+    }
+    var v_sha256msg2: [u8; 11] = "sha256msg2\0"
+    if fasops.ist(a, m, (&v_sha256msg2[0]) as u64) {
+        if vec_ops_ok() {
+            fasops.sse_emitx(0x0, 0x38, 0xcd, 0, false)
+        }
+        return true
+    }
+    return false
+}
+
+fn sse(a: u64, m: u64) -> bool {
+    if vec(a, m) {
+        return true
+    }
+    var w_movsd: [u8; 6] = "movsd\0"
+    if fasops.ist(a, m, (&w_movsd[0]) as u64) {
+        if !fasops.sse_two() {
+            return true
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasops.sse_emit(0xF2, 0x11, 1, false)
+        } else {
+            fasops.sse_emit(0xF2, 0x10, 0, false)
+        }
+        return true
+    }
+    var w_movdqu: [u8; 7] = "movdqu\0"
+    if fasops.ist(a, m, (&w_movdqu[0]) as u64) {
+        if !fasops.sse_two() {
+            return true
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasops.sse_emit(0xF3, 0x7F, 1, false)
+        } else {
+            fasops.sse_emit(0xF3, 0x6F, 0, false)
+        }
+        return true
+    }
+    var w_movdqa: [u8; 7] = "movdqa\0"
+    if fasops.ist(a, m, (&w_movdqa[0]) as u64) {
+        if !fasops.sse_two() {
+            return true
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasops.sse_emit(0x66, 0x7F, 1, false)
+        } else {
+            fasops.sse_emit(0x66, 0x6F, 0, false)
+        }
+        return true
+    }
+    var w_movss: [u8; 6] = "movss\0"
+    if fasops.ist(a, m, (&w_movss[0]) as u64) {
+        if !fasops.sse_two() {
+            return true
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasops.sse_emit(0xF3, 0x11, 1, false)
+        } else {
+            fasops.sse_emit(0xF3, 0x10, 0, false)
+        }
+        return true
+    }
+    var w_addsd: [u8; 6] = "addsd\0"
+    if fasops.ist(a, m, (&w_addsd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x58, 0, false)
+        }
+        return true
+    }
+    var w_subsd: [u8; 6] = "subsd\0"
+    if fasops.ist(a, m, (&w_subsd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x5C, 0, false)
+        }
+        return true
+    }
+    var w_mulsd: [u8; 6] = "mulsd\0"
+    if fasops.ist(a, m, (&w_mulsd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x59, 0, false)
+        }
+        return true
+    }
+    var w_divsd: [u8; 6] = "divsd\0"
+    if fasops.ist(a, m, (&w_divsd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x5E, 0, false)
+        }
+        return true
+    }
+    var w_addss: [u8; 6] = "addss\0"
+    if fasops.ist(a, m, (&w_addss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x58, 0, false)
+        }
+        return true
+    }
+    var w_subss: [u8; 6] = "subss\0"
+    if fasops.ist(a, m, (&w_subss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x5C, 0, false)
+        }
+        return true
+    }
+    var w_mulss: [u8; 6] = "mulss\0"
+    if fasops.ist(a, m, (&w_mulss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x59, 0, false)
+        }
+        return true
+    }
+    var w_divss: [u8; 6] = "divss\0"
+    if fasops.ist(a, m, (&w_divss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x5E, 0, false)
+        }
+        return true
+    }
+    var w_sqrtss: [u8; 7] = "sqrtss\0"
+    if fasops.ist(a, m, (&w_sqrtss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x51, 0, false)
+        }
+        return true
+    }
+    var w_sqrtsd: [u8; 7] = "sqrtsd\0"
+    if fasops.ist(a, m, (&w_sqrtsd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x51, 0, false)
+        }
+        return true
+    }
+    var w_comisd: [u8; 7] = "comisd\0"
+    if fasops.ist(a, m, (&w_comisd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0x66, 0x2F, 0, false)
+        }
+        return true
+    }
+    var w_ucomisd: [u8; 8] = "ucomisd\0"
+    if fasops.ist(a, m, (&w_ucomisd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0x66, 0x2E, 0, false)
+        }
+        return true
+    }
+    var w_comiss: [u8; 7] = "comiss\0"
+    if fasops.ist(a, m, (&w_comiss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0, 0x2F, 0, false)
+        }
+        return true
+    }
+    var w_ucomiss: [u8; 8] = "ucomiss\0"
+    if fasops.ist(a, m, (&w_ucomiss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0, 0x2E, 0, false)
+        }
+        return true
+    }
+    var w_cvtsi2sd: [u8; 9] = "cvtsi2sd\0"
+    if fasops.ist(a, m, (&w_cvtsi2sd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x2A, 0, fasbase.s1 == 8)
+        }
+        return true
+    }
+    var w_cvtsi2ss: [u8; 9] = "cvtsi2ss\0"
+    if fasops.ist(a, m, (&w_cvtsi2ss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x2A, 0, fasbase.s1 == 8)
+        }
+        return true
+    }
+    var w_cvttsd2si: [u8; 10] = "cvttsd2si\0"
+    if fasops.ist(a, m, (&w_cvttsd2si[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x2C, 0, fasbase.s0 == 8)
+        }
+        return true
+    }
+    var w_cvttss2si: [u8; 10] = "cvttss2si\0"
+    if fasops.ist(a, m, (&w_cvttss2si[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x2C, 0, fasbase.s0 == 8)
+        }
+        return true
+    }
+    var w_cvtss2si: [u8; 9] = "cvtss2si\0"
+    if fasops.ist(a, m, (&w_cvtss2si[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x2D, 0, fasbase.s0 == 8)
+        }
+        return true
+    }
+    var w_cvtsd2si: [u8; 9] = "cvtsd2si\0"
+    if fasops.ist(a, m, (&w_cvtsd2si[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x2D, 0, fasbase.s0 == 8)
+        }
+        return true
+    }
+    var w_cvtss2sd: [u8; 9] = "cvtss2sd\0"
+    if fasops.ist(a, m, (&w_cvtss2sd[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF3, 0x5A, 0, false)
+        }
+        return true
+    }
+    var w_cvtsd2ss: [u8; 9] = "cvtsd2ss\0"
+    if fasops.ist(a, m, (&w_cvtsd2ss[0]) as u64) {
+        if fasops.sse_two() {
+            fasops.sse_emit(0xF2, 0x5A, 0, false)
+        }
+        return true
+    }
+    var w_movd: [u8; 5] = "movd\0"
+    var w_movq: [u8; 5] = "movq\0"
+    let ismovd: bool = fasops.ist(a, m, (&w_movd[0]) as u64)
+    let ismovq: bool = fasops.ist(a, m, (&w_movq[0]) as u64)
+    if ismovd || ismovq {
+        if !fasops.sse_two() {
+            return true
+        }
+        if fasbase.k0 == fasbase.K_REG && fasbase.s0 == 16 {
+            fasops.sse_emit(0x66, 0x6E, 0, ismovq)
+        } else {
+            fasops.sse_emit(0x66, 0x7E, 1, ismovq)
+        }
+        return true
+    }
+    return false
+}
