@@ -50,6 +50,8 @@ EXCEPTIONS_LIB="paint_bg paint_canvas paint_curve paint_graph draw_line paint_im
 # Kernel caption shape functions that must not set pixels themselves.
 KERNEL_SHAPES="cg_mal"
 
+. tools/lib/summary.sh
+summary_begin CHECK-UI
 failures=0
 findings=""
 
@@ -125,6 +127,7 @@ check_kernel_wm() {
     fi
 }
 
+CHECK_COUNT=4
 check_raw_calls
 check_uidraw_ratchet
 check_hdraw
@@ -140,10 +143,11 @@ if [[ $failures -gt 0 ]]; then
     echo "status symbols with fui.ds_symbol). A missing element belongs in Firn"
     echo "lib/fui, pinned through firn.toolchain. A rightly raw file or function"
     echo "goes into ALLOWED_RAW / EXCEPTIONS_LIB above, with its reason."
+    summary_emit 0 "$failures"
     exit 1
 fi
 
 echo "  $(echo "$FILES" | wc -l) files checked"
 echo "  0 raw control drawing, uikit.uidraw users $(echo $KNOWN_UIDRAW | wc -w) (known, only shrink)"
 echo "  hdraw.fi and kernel/ui/wm.fi draw through fUi"
-echo "CHECK-UI PASSED."
+summary_emit "$CHECK_COUNT" 0
