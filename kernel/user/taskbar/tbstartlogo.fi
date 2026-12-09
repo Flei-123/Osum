@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tbstartlogo.fi -- the Osum compass mark of the start button, rasterised from vector at the
+// real device size (edge px = what is drawn, 1:1).
+//
+// It used to be pre-rasterised bitmaps of 16..64 px that were blown up by an integer factor
+// (pixel replication), so at 250 % scale the ring showed 3 px stair blocks.  Now the SVG below is
+// rendered at the exact edge and cached per (edge, ring colour); a scale change or a theme change
+// renders once, every other frame is a blit.
+profile app
+
+import svg.svgdoc
+import fui.comp
+import uikit.uidraw
+import uitheme
+
+export { paint, edge_for, MAX_EDGE }
+
+// svgdoc's coverage buffer is 128 x 128; a bigger bar gets a centred 128 px mark, not a stretched one.
+const MAX_EDGE: u64 = 128
+const MIN_EDGE: u64 = 8
+const BAR_AIR: u64 = 4
+const HEAD_BYTES: u64 = 12
+const PIXEL_BYTES: u64 = 4
+const PIC_BYTES: u64 = 65548
+const SVG_BYTES: u64 = 512
+const RGB_MASK: u64 = 0xFFFFFF
+const ALPHA_SHIFT: u64 = 24
+const ALPHA_MASK: u64 = 0xFF
+const HEX_TOP_SHIFT: u64 = 20
+const KEY_MIX: u64 = 1099511628211
+
+// Ring: outer r 27.5 / inner r 17.2 of 64 (measured on the original artwork); needle = two
+// triangles over one shared base, light half up-right, dark half down-left.
+static mut svg_head: [u8; 159] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"22.35\" fill=\"none\" stroke-width=\"10.3\" stroke=\"#\0"
+
+static mut svg_tail: [u8; 124] = "\"/><polygon points=\"41,22.5 27.5,28 36.5,35\" fill=\"#05eefa\"/><polygon points=\"23,41 27.5,28 36.5,35\" fill=\"#0a8098\"/></svg>\0"
+
+static mut pic: [u8; 65548] = [0 as u8; 65548]
+
+static mut svg: [u8; 512] = [0 as u8; 512]
+
+static mut cached_key: u64 = 0
+
+static mut cached_ok: u64 = 0
+
+fn put_str(at: u64, p: u64) -> u64 {
+    var a: u64 = at
+    var i: u64 = 0
+    while a + 1 < SVG_BYTES && __mmio_read8((p + i) as *mut u8) != 0 as u8 {
+        __mmio_write8(((&svg[0 as usize]) as u64 + a) as *mut u8, __mmio_read8((p + i) as *mut u8))
+        a = a + 1
+        i = i + 1
+    }
+    return a
+}
+
+fn hex_digit(v: u64) -> u8 {
+    if v < 10 {
+        return (48 + v) as u8
+    }
+    return (87 + v) as u8
+}
+
+fn put_hex(at: u64, rgb: u64) -> u64 {
+    var a: u64 = at
+    var shift: u64 = HEX_TOP_SHIFT
+    while a + 1 < SVG_BYTES {
+        __mmio_write8(((&svg[0 as usize]) as u64 + a) as *mut u8, hex_digit((rgb >> shift) & 15))
+        a = a + 1
+        if shift == 0 {
+            return a
+        }
+        shift = shift - 4
+    }
+    return a
+}
+
+fn build_svg(ring: u64) -> u64 {
+    var a: u64 = put_str(0, (&svg_head[0 as usize]) as u64)
+    a = put_hex(a, ring)
+    return put_str(a, (&svg_tail[0 as usize]) as u64)
+}
+
+// Edge of the mark inside a button of w x h device px; 0 = too small for the vector mark.
+fn edge_for(w: u64, h: u64) -> u64 {
+    if w < MIN_EDGE + BAR_AIR || h < MIN_EDGE + BAR_AIR {
+        return 0
+    }
+    var e: u64 = h - BAR_AIR
+    if e > w - BAR_AIR {
+        e = w - BAR_AIR
+    }
+    if e > MAX_EDGE {
+        e = MAX_EDGE
+    }
+    return e
+}
+
+fn key_of(edge: u64, ring: u64) -> u64 {
+    return ((edge + 1) *% KEY_MIX) ^ ring
+}
+
+// The rendered picture for (edge, ring), or 0 when svgdoc refuses it.
+fn picture(edge: u64, ring: u64) -> u64 {
+    let key: u64 = key_of(edge, ring)
+    if key == cached_key && cached_ok != 0 {
+        return (&pic[0 as usize]) as u64
+    }
+    let len: u64 = build_svg(ring)
+    cached_key = key
+    cached_ok = 0
+    let rc: i64 = svgdoc.render((&svg[0 as usize]) as u64, len, (&pic[0 as usize]) as u64, edge as i64, edge as i64)
+    if rc != 0 {
+        return 0
+    }
+    cached_ok = 1
+    return (&pic[0 as usize]) as u64
+}
+
+fn blit(p: u64, x0: u64, y0: u64, edge: u64) {
+    var y: u64 = 0
+    while y < edge {
+        var x: u64 = 0
+        while x < edge {
+            let v: u64 = __mmio_read32((p + HEAD_BYTES + (y * edge + x) * PIXEL_BYTES) as *mut u32) as u64
+            let a: u64 = (v >> ALPHA_SHIFT) & ALPHA_MASK
+            if a != 0 {
+                uidraw.px(x0 + x, y0 + y, comp.blend(uidraw.get(x0 + x, y0 + y), v & RGB_MASK, a))
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// Draws the mark centred in the button; returns the edge drawn (0 = nothing drawn).
+fn paint(x: u64, y: u64, w: u64, h: u64) -> u64 {
+    let edge: u64 = edge_for(w, h)
+    if edge == 0 {
+        return 0
+    }
+    let p: u64 = picture(edge, uitheme.theme(uitheme.T_FG) & RGB_MASK)
+    if p == 0 {
+        return 0
+    }
+    blit(p, x + (w - edge) / 2, y + (h - edge) / 2, edge)
+    return edge
+}
