@@ -6,7 +6,9 @@ Siblings `opkver`, `opkpack`, `opkdriver`, `opkrecipe`, `opkinspect`, `opkinit`,
 - `opkbase`: shared constants and statics.
 - `opkfile`: file read/write, commit, current-generation paths.
 - `opkarch`: archive unpack, bundle detection, bus reload.
-- `opkdep`: dependency tokens, installed version, signature/packet checks.
+- `opkpkg`: signature/packet checks, package write.
+- `opkdepver`: dependency tokens, installed version.
+- `opkdepbase`: shared state.
 - `opkcmd`: install/remove/generation/list commands.
 - `opkcat`: update and catalog commands, index parsing.
 

@@ -10,7 +10,8 @@ Siblings `storetabs`, `stored`, `storeicon`, `storecat2`, `storeapps`, `storeaut
 - `stplan`: navigation plan, buttons, titles, job state.
 - `stverb`: bus verbs (`call_verb`, `load_status`, auto-update switch).
 - `stnavbase`: shared job-name buffer.
-- `stdetail`: detail view, grid, pager, compat and updates.
+- `stbuild`: detail grid, pager, compat and updates.
+- `stdview`: detail view and geometry.
 - `stmain`: ask dialogs, batch, grid movement, open detail.
 
 Gates: `store`, `storetitle`, `storeoffline`.

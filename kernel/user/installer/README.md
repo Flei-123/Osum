@@ -4,7 +4,9 @@ Installer app (`/bin/installer`). `kernel/user/installer.fi` keeps `u_start` (th
 
 - `insbase`: shared statics and constants.
 - `insdisk`: disk discovery, hardware table, GPT/partition table building.
-- `insacct`: account step (name/password validation, staging, restore).
+- `insptable`: disk table rows and shrink prompt.
+- `insdual`: dual-boot build, device/edition/account names.
+- `insacctbase`: shared state.
 - `insacctio`: account I/O and encryption step (crypt passphrase, staging, wipe).
 - `insstep`: install step engine (build status, ESP creation, copy, reasons).
 - `insboot`: bootloader install (dual boot, ESP names, targets).
