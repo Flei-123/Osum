@@ -10,6 +10,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DRV = ROOT / "kernel/drv/gpu/intel"
 KGSTAGE = ROOT / "kernel/ui/kgui/kgstage.fi"
+WMCOMPOSE = ROOT / "kernel/ui/wm/wmcompose.fi"
 PTE_WRITERS = ("ggtt.map_linear(", "ggtt.map_linear_attr(", "dbuf.setup(")
 INVALIDATE = "ggtt.invalidate("
 
@@ -44,10 +45,15 @@ def ddb_checked(src):
 
 def back_forces_present(src):
     # r1350: attach succeeded but the WM never called fb.flip (vsync path off) -> back_presented stayed 0 on the HP
-    attach = src.find("igback.attach(state)")
-    return attach >= 0 and before(src, "igback.attach(state)", "wmpresent.set_vsync(state, true)") \
+    return before(src, "igback.attach(state)", "wmpresent.set_vsync(state, true)") \
         and before(src, "wmpresent.set_vsync(state, true)", "wmpresent.pend_add(state, 0, 0, w, h)") \
-        and "M_NOPRESENT) && igback.attach(" in src
+        and "ramback.attach(state)" in src and "M_NOPRESENT)\n        && (igback.attach(" in src
+
+
+def compose_shows_pending(src):
+    # r1350: vsync mode only queues damage (S_PEND); every wmcompose.compose caller (sign-in screen, shell loop) must
+    # reach fb.flip through present_pending, not just the WMHOLD demo loop in kgstage
+    return before(src, "compose_frame(state)", "S_VSYNC") and before(src, "S_VSYNC", "present_pending(state)")
 
 
 def drop_lines(src, needle):
@@ -62,6 +68,8 @@ RULES = [
     ("igflip.stage refuses a striped front before copy_front", "igflip.fi", "stage", stripe_guarded, "fb.stripe(ks)"),
     ("kgstage.surface turns the vsync present path on after igback.attach", KGSTAGE, "surface", back_forces_present,
      "wmpresent.set_vsync(state, true)"),
+    ("wmcompose.compose shows the queued vsync damage (fb.flip) for every caller", WMCOMPOSE, "compose", compose_shows_pending,
+     "present_pending(state)"),
     ("igcursor.stage checks the cursor DDB before enabling", "igcursor.fi", "stage", ddb_checked, "ddb_assigned()"),
 ]
 
