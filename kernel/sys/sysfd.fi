@@ -2,6 +2,9 @@
 
 import gfx.gfx
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksproc
+import lib.kstate.kssec
 import mm.mmframe
 import sched.sched
 import sched.taskconst
@@ -994,8 +997,8 @@ fn vfs_read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
     let off: u64 = file.open_off(state, of)
     let bounce: u64 = sysuser.blockb(state)
     var want: u64 = len
-    if want > kstate.BLOCK_MAX {
-        want = kstate.BLOCK_MAX
+    if want > ksfs.BLOCK_MAX {
+        want = ksfs.BLOCK_MAX
     }
     let n: u64 = vfs.v_read(state, m, node, off, bounce, want)
     if !sysuser.copy_out(state, me, buf, bounce, n) {
@@ -1016,8 +1019,8 @@ fn vfs_write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
         return sysuser.neg(errno.E_NODEV)
     }
     var want: u64 = len
-    if want > kstate.BLOCK_MAX {
-        want = kstate.BLOCK_MAX
+    if want > ksfs.BLOCK_MAX {
+        want = ksfs.BLOCK_MAX
     }
     if on_dev && devfs.is_sink(file.open_ino(state, of)) {
         return want
@@ -1053,7 +1056,7 @@ fn vfs_commit_from(state: u64, me: u64, of: u64, bounce: u64, want: u64) -> u64 
 }
 
 fn vfs_may(state: u64, me: u64, m: u64, node: u64, want: u64) -> bool {
-    kstate.add(state, kstate.MU_OFF + kstate.MU_NODECHK, 1)
+    kstate.add(state, kssec.MU_OFF + kssec.MU_NODECHK, 1)
     if vfs.type_of(state, m) == vfsops.FS_OFS && vfs.can(state, m, vfsops.OP_ATTR) {
         var attrs: [u64; 4] = [0 as u64; 4]
         let at: u64 = (&attrs[0 as usize]) as u64
@@ -1070,7 +1073,7 @@ fn vfs_may(state: u64, me: u64, m: u64, node: u64, want: u64) -> bool {
 }
 
 fn attrs_may(state: u64, me: u64, node: u64, want: u64, at: u64) -> bool {
-    kstate.add(state, kstate.MU_OFF + kstate.MU_NODECHK, 1)
+    kstate.add(state, kssec.MU_OFF + kssec.MU_NODECHK, 1)
     return perm.may_loaded(state, me, node, want, kstate.get(at, ofsattr.AT_MODE), kstate.get(at, ofsattr.AT_UID),
         kstate.get(at, ofsattr.AT_GID), kstate.get(at, ofsattr.AT_TYPE) == vfsops.N_DIR)
 }
@@ -1361,7 +1364,7 @@ fn open_named(state: u64, me: u64, buf: u64, len: u64, flags: u64, mode: u64) ->
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     // ================================================== RUNDE K13
@@ -2248,7 +2251,7 @@ fn sock_deadline(state: u64, si: u64, snd: bool) -> u64 {
     if t == 0 {
         return 0
     }
-    return kstate.get(state, kstate.TICKS) + t + 1
+    return kstate.get(state, ksproc.TICKS) + t + 1
 }
 
 fn usock_deadline(state: u64, si: u64, snd: bool) -> u64 {
@@ -2256,18 +2259,18 @@ fn usock_deadline(state: u64, si: u64, snd: bool) -> u64 {
     if t == 0 {
         return 0
     }
-    return kstate.get(state, kstate.TICKS) + t + 1
+    return kstate.get(state, ksproc.TICKS) + t + 1
 }
 
 fn net_wait(state: u64, seen: u64) -> u64 {
-    let t0: u64 = kstate.get(state, kstate.TICKS)
+    let t0: u64 = kstate.get(state, ksproc.TICKS)
     sched.poll_sleep(state, seen, t0 + 1)
-    return kstate.get(state, kstate.TICKS) - t0
+    return kstate.get(state, ksproc.TICKS) - t0
 }
 
 // Nonzero errno when a socket wait has to stop: the user timeout passed or a signal arrived; without a timeout the wait has no bound.
 fn sock_wait_error(state: u64, me: u64, deadline: u64) -> u64 {
-    if deadline != 0 && kstate.get(state, kstate.TICKS) >= deadline {
+    if deadline != 0 && kstate.get(state, ksproc.TICKS) >= deadline {
         return sysuser.neg(errno.E_AGAIN)
     }
     if signal.interrupted(state, me) {
@@ -2404,7 +2407,7 @@ fn usock_peek(state: u64, me: u64, of: u64, buf: u64, len: u64, dontwait: bool) 
         if stop != 0 {
             return stop
         }
-        sched.poll_sleep(state, seen, kstate.get(state, kstate.TICKS) + 1)
+        sched.poll_sleep(state, seen, kstate.get(state, ksproc.TICKS) + 1)
     }
     let fl: u64 = mmlock.scratch_lock(state)
     var r: u64 = 0
@@ -2543,11 +2546,11 @@ const UB_O_CLOEXEC: u64 = 524288
 // FD_CLOEXEC bits: one per descriptor, in word 24 of the task's entry of the TCPU table (the word nobody uses; file.fd_free clears the bit).
 // K-08 (TOCTOU audit): 512 bits per task (kstate.CX_OFF), 8 words of 64 descriptors; it used to be ONE word, so descriptors >= 64 lost the flag.
 fn cx_word(task: u64, w: u64) -> u64 {
-    return kstate.CX_OFF + task * kstate.CX_BYTES + w * 8
+    return ksproc.CX_OFF + task * ksproc.CX_BYTES + w * 8
 }
 
 fn cx_bit(state: u64, task0: u64, fd: u64) -> u64 {
-    if fd >= file.MAX_FD || task0 >= kstate.MAX_TASKS {
+    if fd >= file.MAX_FD || task0 >= ksproc.MAX_TASKS {
         return 0
     }
     let task: u64 = file.owner(state, task0)
@@ -2574,7 +2577,7 @@ fn cx_clear(state: u64, task0: u64) {
 }
 
 fn cx_put(state: u64, task0: u64, fd: u64, on: bool) {
-    if fd >= file.MAX_FD || task0 >= kstate.MAX_TASKS {
+    if fd >= file.MAX_FD || task0 >= ksproc.MAX_TASKS {
         return
     }
     let task: u64 = file.owner(state, task0)
@@ -2602,7 +2605,7 @@ fn cx_close_one(state: u64, me: u64, fd: u64) {
 }
 
 fn cx_close_marked(state: u64, me: u64) {
-    if me >= kstate.MAX_TASKS {
+    if me >= ksproc.MAX_TASKS {
         return
     }
     let task: u64 = file.owner(state, me)
@@ -2768,7 +2771,7 @@ fn usock_rw(state: u64, me: u64, of: u64, buf: u64, len: u64, writing: bool,
             if stop != 0 {
                 return stop
             }
-            sched.poll_sleep(state, sched.poll_seq(state), kstate.get(state, kstate.TICKS) + 1)
+            sched.poll_sleep(state, sched.poll_seq(state), kstate.get(state, ksproc.TICKS) + 1)
             free = unixsock.room(state, unixsock.sock_peer(state, si))
             if dg {
                 free = unixsock.dgram_room(state, unixsock.sock_peer(state, si))
@@ -2800,7 +2803,7 @@ fn usock_rw(state: u64, me: u64, of: u64, buf: u64, len: u64, writing: bool,
         if stop != 0 {
             return stop
         }
-        sched.poll_sleep(state, seen, kstate.get(state, kstate.TICKS) + 1)
+        sched.poll_sleep(state, seen, kstate.get(state, ksproc.TICKS) + 1)
     }
     let r: u64 = wl_recv(state, me, si, buf, n, dg)
     if r == sysuser.neg(errno.E_FAULT) {
@@ -2844,7 +2847,7 @@ fn ev_take(state: u64, me: u64, of: u64, kind: u64, buf: u64, len: u64) -> u64 {
         return 8
     }
     if kind == file.K_TIMER {
-        let v: u64 = evfd.tfd_take(state, of, kstate.get(state, kstate.TICKS))
+        let v: u64 = evfd.tfd_take(state, of, kstate.get(state, ksproc.TICKS))
         if v == 0 {
             return 0
         }
@@ -3017,7 +3020,7 @@ fn ev_read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
         }
         var wake: u64 = taskconst.POLL_FOREVER
         if kind == file.K_TIMER {
-            let nx: u64 = evfd.tfd_next(state, of, kstate.get(state, kstate.TICKS))
+            let nx: u64 = evfd.tfd_next(state, of, kstate.get(state, ksproc.TICKS))
             if nx != 0 {
                 wake = nx
             }

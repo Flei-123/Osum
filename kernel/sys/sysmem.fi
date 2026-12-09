@@ -8,6 +8,8 @@ import gfx.drm.drmgem
 import drv.video.v4l2.v4l2dev
 import sync.fslock
 import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.ksproc
 import lib.modes.words_boot
 import lib.modes.words_mm
 import mm.mmframe
@@ -78,7 +80,7 @@ fn mem_owner(state: u64, me: u64) -> u64 {
         return me
     }
     let l: u64 = sched.find_pid(state, g)
-    if l >= kstate.MAX_TASKS {
+    if l >= ksproc.MAX_TASKS {
         return me
     }
     return l
@@ -128,7 +130,7 @@ fn do_brk(state: u64, me: u64, want: u64) -> u64 {
                     }
                     return cur
                 }
-                kstate.add(state, kstate.MAPS, 1)
+                kstate.add(state, ksmem.MAPS, 1)
             }
             p = p + sysconst.PAGE
         }
@@ -227,7 +229,7 @@ fn lazy_alloc_f(state: u64, me: u64, pages: u64, prot: u64, fk: u64, fpg: u64) -
 }
 
 fn frames_available(state: u64, pages: u64) -> bool {
-    return mmframe.frames_free(state) > kstate.get(state, kstate.RESERVE_FRAMES) + pages
+    return mmframe.frames_free(state) > kstate.get(state, ksmem.RESERVE_FRAMES) + pages
 }
 
 fn big_map(state: u64, me: u64, pages: u64, prot: u64) -> u64 {
@@ -253,7 +255,7 @@ fn big_map(state: u64, me: u64, pages: u64, prot: u64) -> u64 {
             }
             return sysuser.neg(errno.E_NOMEM)
         }
-        kstate.add(state, kstate.MAPS, 1)
+        kstate.add(state, ksmem.MAPS, 1)
         p = p + sysconst.PAGE
     }
     taskslot.tset(state, mem_owner(state, me), taskconst.T_BIG, base)
@@ -492,7 +494,7 @@ fn map_fixed_f(state: u64, me: u64, addr: u64, pages: u64, prot: u64, fk: u64, f
         if fk != 0 && procrange.mark_file_run(state, me, addr, pages, bits, fk - 1, fpg) != pages {
             return sysuser.neg(errno.E_NOMEM)
         }
-        kstate.add(state, kstate.MAPS, pages)
+        kstate.add(state, ksmem.MAPS, pages)
         return addr
     }
     var p: u64 = addr
@@ -511,7 +513,7 @@ fn map_fixed_f(state: u64, me: u64, addr: u64, pages: u64, prot: u64, fk: u64, f
         } else if procmap.map_page_zero(state, me, p, true, (prot & PROT_EXEC) != 0) == 0 {
             return sysuser.neg(errno.E_NOMEM)
         }
-        kstate.add(state, kstate.MAPS, 1)
+        kstate.add(state, ksmem.MAPS, 1)
         p = p + sysconst.PAGE
     }
     return addr
@@ -908,7 +910,7 @@ fn map_alloc(state: u64, me: u64, pages: u64, prot: u64) -> u64 {
         if procmap.map_page_zero(state, me, p, true, (prot & PROT_EXEC) != 0) == 0 {
             return sysuser.neg(errno.E_NOMEM)
         }
-        kstate.add(state, kstate.MAPS, 1)
+        kstate.add(state, ksmem.MAPS, 1)
         p = p + sysconst.PAGE
     }
     taskslot.tset(state, mem_owner(state, me), taskconst.T_MMAP, base)
@@ -947,7 +949,7 @@ fn map_run(state: u64, me: u64, base: u64, pages: u64, prot: u64) -> bool {
             (prot & PROT_EXEC) != 0) == 0 {
             return false
         }
-        kstate.add(state, kstate.MAPS, 1)
+        kstate.add(state, ksmem.MAPS, 1)
         i = i + 1
     }
     return true
@@ -1080,7 +1082,7 @@ fn map_shm_obj_at(state: u64, me: u64, i: u64, wok: bool, len: u64, prot_in: u64
             if !placed {
                 return sysuser.neg(errno.E_NOMEM)
             }
-            kstate.add(state, kstate.MAPS, 1)
+            kstate.add(state, ksmem.MAPS, 1)
         }
         p = p + 1
     }
@@ -1170,7 +1172,7 @@ fn map_fd(state: u64, me: u64, fd: u64, len: u64, prot: u64,
     if !procmap.map_huge(state, me, gfx.fb_user_base(), gfx.fb_block(state), writing) {
         return sysuser.neg(errno.E_NOMEM)
     }
-    kstate.add(state, kstate.MAPS, 1)
+    kstate.add(state, ksmem.MAPS, 1)
     return gfx.fb_user_base() + gfx.fb_offset(state)
 }
 
@@ -1432,7 +1434,7 @@ fn do_mprotect(state: u64, me: u64, addr: u64, len: u64, prot: u64) -> u64 {
 
 // ==================================================== RUNDE SPEICHERDRUCK
 fn oom_pick(state: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.TASKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
     var best: u64 = 0
     var best_pages: u64 = 0
     var found: u64 = 0
@@ -1475,7 +1477,7 @@ fn oom_handle(state: u64) -> u64 {
     if kstate.mode_on(state, words_mm.M_NOOOM) {
         return 0
     }
-    if mmframe.frames_free(state) > kstate.get(state, kstate.RESERVE_FRAMES) {
+    if mmframe.frames_free(state) > kstate.get(state, ksmem.RESERVE_FRAMES) {
         return 0
     }
     let victim: u64 = oom_pick(state)
@@ -1484,8 +1486,8 @@ fn oom_handle(state: u64) -> u64 {
     }
 
     sysfile.do_sync(state, victim)
-    kstate.set(state, kstate.OOM_SYNCS,
-        kstate.get(state, kstate.OOM_SYNCS) + 1)
+    kstate.set(state, ksmem.OOM_SYNCS,
+        kstate.get(state, ksmem.OOM_SYNCS) + 1)
 
     // 3. SAGEN, WAS PASSIERT.
     var s_oom: [u8; 11] = "oom: kill \0"
@@ -1503,9 +1505,9 @@ fn oom_handle(state: u64) -> u64 {
     serial.dec(mmframe.frames_free(state))
     serial.nl()
 
-    kstate.set(state, kstate.OOM_KILLS,
-        kstate.get(state, kstate.OOM_KILLS) + 1)
-    kstate.set(state, kstate.OOM_VICTIM, pid)
+    kstate.set(state, ksmem.OOM_KILLS,
+        kstate.get(state, ksmem.OOM_KILLS) + 1)
+    kstate.set(state, ksmem.OOM_VICTIM, pid)
 
     let _k: bool = signal.send_task(state, victim, signal.SIGKILL)
     return 1
@@ -1521,7 +1523,7 @@ fn reap_dead_threads(state: u64, me: u64) -> u64 {
     }
     var n: u64 = 0
     var i: u64 = 1
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if i != me && taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_ZOMBIE {
             let tg: u64 = taskslot.tget(state, i, taskconst.T_TGID)
             if tg == g && taskslot.tget(state, i, taskconst.T_PID) != g {

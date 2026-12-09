@@ -18,6 +18,9 @@ import mm.fileshare
 import net.inet
 import klog
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.ksproc
 import lib.modes.words_sched
 import fs.mnt
 import sched.origin
@@ -69,7 +72,7 @@ fn sfs_root(state: u64) -> u64 {
 }
 
 fn tick(state: u64) {
-    kstate.add(state, kstate.VFS_INDIRECT, 1)
+    kstate.add(state, ksfs.VFS_INDIRECT, 1)
 }
 
 fn buf(state: u64) -> u64 {
@@ -143,7 +146,7 @@ fn w_nl(state: u64, at: u64) -> u64 {
 
 fn slot_of_pid(state: u64, pid: u64) -> u64 {
     var i: u64 = 0
-    while i < kstate.get(state, kstate.TASKS) {
+    while i < kstate.get(state, ksproc.TASKS) {
         if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE {
             if taskslot.tget(state, i, taskconst.T_PID) == pid {
                 return i
@@ -151,11 +154,11 @@ fn slot_of_pid(state: u64, pid: u64) -> u64 {
         }
         i = i + 1
     }
-    return kstate.MAX_TASKS
+    return ksproc.MAX_TASKS
 }
 
 fn alive(state: u64, i: u64) -> bool {
-    if i >= kstate.get(state, kstate.TASKS) {
+    if i >= kstate.get(state, ksproc.TASKS) {
         return false
     }
     return taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
@@ -219,23 +222,23 @@ fn make_meminfo(state: u64) -> u64 {
     var kb: [u8; 4] = " kB\0"
     var p: u64 = 0
     p = w_str(state, p, (&t1[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.MEM_USABLE) / 1024)
+    p = w_num(state, p, kstate.get(state, ksmem.MEM_USABLE) / 1024)
     p = w_str(state, p, (&kb[0]) as u64)
     p = w_nl(state, p)
     p = w_str(state, p, (&t2[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.FRAMES_FREE) * 4)
+    p = w_num(state, p, kstate.get(state, ksmem.FRAMES_FREE) * 4)
     p = w_str(state, p, (&kb[0]) as u64)
     p = w_nl(state, p)
     var t2b: [u8; 17] = "MemAvailable:  \0\0"
     p = w_str(state, p, (&t2b[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.FRAMES_FREE) * 4)
+    p = w_num(state, p, kstate.get(state, ksmem.FRAMES_FREE) * 4)
     p = w_str(state, p, (&kb[0]) as u64)
     p = w_nl(state, p)
     p = w_str(state, p, (&t3[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.BITMAP_FRAMES))
+    p = w_num(state, p, kstate.get(state, ksmem.BITMAP_FRAMES))
     p = w_nl(state, p)
     p = w_str(state, p, (&t4[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.FRAMES_FREE))
+    p = w_num(state, p, kstate.get(state, ksmem.FRAMES_FREE))
     p = w_nl(state, p)
     p = w_str(state, p, (&t5[0]) as u64)
     p = w_num(state, p, 4096)
@@ -379,8 +382,8 @@ fn make_cpus(state: u64) -> u64 {
     var pc: [u8; 3] = "%\0\0"
     var p: u64 = 0
     var n: u64 = cpu.count(state)
-    if n > kstate.MAX_CPUS {
-        n = kstate.MAX_CPUS
+    if n > ksproc.MAX_CPUS {
+        n = ksproc.MAX_CPUS
     }
     var bsp_only: bool = false
     if n == 0 {
@@ -437,7 +440,7 @@ fn make_cpus(state: u64) -> u64 {
         }
         var cur_pid: u64 = 0
         let ct: u64 = cpu.get(state, i, cpu.C_CUR)
-        if ct < kstate.MAX_TASKS {
+        if ct < ksproc.MAX_TASKS {
             cur_pid = taskslot.tget(state, ct, taskconst.T_PID)
         }
         p = w_str(state, p, (&l1[0]) as u64)
@@ -501,7 +504,7 @@ fn w_apic_line(state: u64, at: u64) -> u64 {
 }
 
 fn make_uptime(state: u64) -> u64 {
-    let ticks: u64 = kstate.get(state, kstate.TICKS)
+    let ticks: u64 = kstate.get(state, ksproc.TICKS)
     var p: u64 = 0
     p = w_num(state, p, ticks / 100)
     p = w_ch(state, p, 46)
@@ -510,9 +513,9 @@ fn make_uptime(state: u64) -> u64 {
     }
     p = w_num(state, p, ticks % 100)
     p = w_ch(state, p, 32)
-    let idle: u64 = kstate.get(state, kstate.IDLE)
+    let idle: u64 = kstate.get(state, ksproc.IDLE)
     var iticks: u64 = 0
-    if idle < kstate.MAX_TASKS {
+    if idle < ksproc.MAX_TASKS {
         iticks = taskslot.tget(state, idle, taskconst.T_TICKS)
     }
     p = w_num(state, p, iticks / 100)
@@ -652,10 +655,10 @@ fn make_stat(state: u64) -> u64 {
     var scc: [u8; 4] = "cpu\0"
     var sc1: [u8; 13] = " 0 0 0 0 0 0\0"
     var p: u64 = 0
-    let total: u64 = kstate.get(state, kstate.TICKS)
-    let idle_slot: u64 = kstate.get(state, kstate.IDLE)
+    let total: u64 = kstate.get(state, ksproc.TICKS)
+    let idle_slot: u64 = kstate.get(state, ksproc.IDLE)
     var idle_ticks: u64 = 0
-    if idle_slot < kstate.MAX_TASKS {
+    if idle_slot < ksproc.MAX_TASKS {
         idle_ticks = taskslot.tget(state, idle_slot, taskconst.T_TICKS)
     }
     if idle_ticks > total {
@@ -672,8 +675,8 @@ fn make_stat(state: u64) -> u64 {
     }
     p = w_nl(state, p)
     var sn: u64 = cpu.count(state)
-    if sn > kstate.MAX_CPUS {
-        sn = kstate.MAX_CPUS
+    if sn > ksproc.MAX_CPUS {
+        sn = ksproc.MAX_CPUS
     }
     var sci: u64 = 0
     var bsp_only: bool = false
@@ -701,28 +704,28 @@ fn make_stat(state: u64) -> u64 {
         sci = sci + 1
     }
     p = w_str(state, p, (&s1[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.TICKS))
+    p = w_num(state, p, kstate.get(state, ksproc.TICKS))
     p = w_nl(state, p)
     p = w_str(state, p, (&s2[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.SWITCHES))
+    p = w_num(state, p, kstate.get(state, ksproc.SWITCHES))
     p = w_nl(state, p)
     p = w_str(state, p, (&s3[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.SYSCALLS))
+    p = w_num(state, p, kstate.get(state, ksproc.SYSCALLS))
     p = w_nl(state, p)
     p = w_str(state, p, (&s4[0]) as u64)
     p = w_num(state, p, sched.alive_count(state))
     p = w_nl(state, p)
     p = w_str(state, p, (&s5[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.FORKS))
+    p = w_num(state, p, kstate.get(state, ksproc.FORKS))
     p = w_nl(state, p)
     p = w_str(state, p, (&s6[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.EXECS))
+    p = w_num(state, p, kstate.get(state, ksproc.EXECS))
     p = w_nl(state, p)
     p = w_str(state, p, (&s7[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.TRAPS))
+    p = w_num(state, p, kstate.get(state, ksproc.TRAPS))
     p = w_nl(state, p)
     p = w_str(state, p, (&s8[0]) as u64)
-    p = w_num(state, p, kstate.get(state, kstate.OPENS))
+    p = w_num(state, p, kstate.get(state, ksfs.OPENS))
     p = w_nl(state, p)
     p = w_str(state, p, (&sb[0]) as u64)
     p = w_num(state, p, time.boot_sec(state))
@@ -981,7 +984,7 @@ fn make_status(state: u64, t: u64) -> u64 {
     p = w_str(state, p, (&l3[0]) as u64)
     let par: u64 = taskslot.tget(state, t, taskconst.T_PARENT)
     var ppid: u64 = 0
-    if par < kstate.MAX_TASKS {
+    if par < ksproc.MAX_TASKS {
         ppid = taskslot.tget(state, par, taskconst.T_PID)
     }
     p = w_num(state, p, ppid)
@@ -1094,7 +1097,7 @@ fn make_pstat(state: u64, t: u64) -> u64 {
     p = w_ch(state, p, state_letter(taskslot.tget(state, t, taskconst.T_STATE)))
     let par: u64 = taskslot.tget(state, t, taskconst.T_PARENT)
     var ppid: u64 = 0
-    if par < kstate.MAX_TASKS {
+    if par < ksproc.MAX_TASKS {
         ppid = taskslot.tget(state, par, taskconst.T_PID)
     }
     p = st_num(state, p, ppid)
@@ -1432,7 +1435,7 @@ fn make_loadavg(state: u64) -> u64 {
     var p: u64 = w_str(state, 0, (&z[0]) as u64)
     var live: u64 = 0
     var t: u64 = 0
-    let n: u64 = kstate.get(state, kstate.TASKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
     while t < n {
         if alive(state, t) {
             live = live + 1
@@ -1441,7 +1444,7 @@ fn make_loadavg(state: u64) -> u64 {
     }
     p = w_num(state, p, live)
     p = w_ch(state, p, 32)
-    p = w_num(state, p, kstate.get(state, kstate.NEXT_PID) - 1)
+    p = w_num(state, p, kstate.get(state, ksproc.NEXT_PID) - 1)
     return w_nl(state, p)
 }
 

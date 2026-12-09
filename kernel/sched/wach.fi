@@ -1,5 +1,9 @@
 
 import lib.kstate
+import lib.kstate.ksgfx
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.kstate.kssec
 import lib.modes.words_sleep
 import lib.modes.words_wach
 import serial
@@ -89,19 +93,19 @@ const W_TASKS: u64 = 0x1000
 const W_PAGES: u64 = 0x3000
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.WACH_OFF + off)
+    return kstate.get(state, ksgfx.WACH_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.WACH_OFF + off, v)
+    kstate.set(state, ksgfx.WACH_OFF + off, v)
 }
 
 fn tsl(state: u64, n: u64) -> u64 {
-    return state + kstate.WACH_OFF + W_TASKS + n * TS_BYTES
+    return state + ksgfx.WACH_OFF + W_TASKS + n * TS_BYTES
 }
 
 fn pgl(state: u64, n: u64) -> u64 {
-    return state + kstate.WACH_OFF + W_PAGES + n * PG_BYTES
+    return state + ksgfx.WACH_OFF + W_PAGES + n * PG_BYTES
 }
 
 fn tsget(state: u64, n: u64, f: u64) -> u64 {
@@ -156,7 +160,7 @@ fn saveable(state: u64, i: u64) -> bool {
         return false
     }
     let cr3: u64 = taskslot.tget(state, i, taskconst.T_CR3)
-    if cr3 == 0 || cr3 == kstate.get(state, kstate.KPML4) {
+    if cr3 == 0 || cr3 == kstate.get(state, ksmem.KPML4) {
         return false
     }
     if taskslot.tget(state, i, taskconst.T_KSTACK) == 0 {
@@ -227,7 +231,7 @@ fn on_any_core(state: u64, i: u64) -> bool {
 fn count_running(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if frozen_mark[i as usize] != 0 && on_other_core(state, i) {
             n = n + 1
         }
@@ -242,7 +246,7 @@ fn thaw(state: u64) {
     th_orphans = 0
     atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if frozen_mark[i as usize] != 0 {
             var st: u64 = frozen_state[i as usize]
             if st == taskconst.S_RUN && !legacy && !on_any_core(state, i) {
@@ -284,7 +288,7 @@ fn freeze(state: u64, limit: u64) -> bool {
     fz_stray = 0
     fz_waited = 0
     fz_timeout = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         frozen_mark[i as usize] = 0
         if saveable(state, i) && n < limit {
             let c: u64 = procpt.frame_count(state, i)
@@ -304,7 +308,7 @@ fn freeze(state: u64, limit: u64) -> bool {
         fz_stray = fz_running
         return true
     }
-    var budget: u64 = kstate.get(state, kstate.TIME_KHZ) * FREEZE_MS
+    var budget: u64 = kstate.get(state, kssec.TIME_KHZ) * FREEZE_MS
     if budget == 0 {
         budget = FREEZE_FALLBACK_CYCLES
     }
@@ -352,7 +356,7 @@ fn freeze_report(state: u64) {
     var s_th: [u8; 11] = " restored=\0"
     var s_or: [u8; 10] = " orphans=\0"
     var wms: u64 = 0
-    let khz: u64 = kstate.get(state, kstate.TIME_KHZ)
+    let khz: u64 = kstate.get(state, kssec.TIME_KHZ)
     if khz != 0 {
         wms = fz_waited / khz
     }
@@ -385,7 +389,7 @@ fn collect(state: u64) -> u64 {
     var n: u64 = 0
     var seiten: u64 = 0
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if frozen_mark[i as usize] != 0 {
             let c: u64 = procpt.frame_count(state, i)
             tsset(state, n, TS_MAGIC, WACH_MAGIC)
@@ -512,7 +516,7 @@ fn write_image(state: u64, dev: u64, base: u64, b: u64) -> bool {
             let off: u64 = blkn * 512 + i
             if off < n * TS_BYTES {
                 kstate.set8(b + i,
-                    kstate.get8(state + kstate.WACH_OFF + W_TASKS + off) as u8)
+                    kstate.get8(state + ksgfx.WACH_OFF + W_TASKS + off) as u8)
             }
             i = i + 1
         }
@@ -536,7 +540,7 @@ fn write_image(state: u64, dev: u64, base: u64, b: u64) -> bool {
             let off: u64 = blkn * 512 + i
             if off < pages * PG_BYTES {
                 kstate.set8(b + i,
-                    kstate.get8(state + kstate.WACH_OFF + W_PAGES + off) as u8)
+                    kstate.get8(state + ksgfx.WACH_OFF + W_PAGES + off) as u8)
             }
             i = i + 1
         }
@@ -589,14 +593,14 @@ fn write_image(state: u64, dev: u64, base: u64, b: u64) -> bool {
     __mmio_write64((b + 16) as *mut u64, pages)
     __mmio_write64((b + 24) as *mut u64, bootmod.crc32_end(sum))
     __mmio_write64((b + 32) as *mut u64, kframes)
-    __mmio_write64((b + 40) as *mut u64, kstate.get(state, kstate.TICKS))
+    __mmio_write64((b + 40) as *mut u64, kstate.get(state, ksproc.TICKS))
     __mmio_write64((b + 48) as *mut u64, g(state, W_STEP0))
     __mmio_write64((b + 56) as *mut u64, g(state, W_SUM0))
     if !put_block(state, dev, base + B_PART, b) {
         return false
     }
     s(state, W_SAVED, n)
-    s(state, W_TICKS0, kstate.get(state, kstate.TICKS))
+    s(state, W_TICKS0, kstate.get(state, ksproc.TICKS))
     s(state, W_LBA, base)
     s(state, W_BLOCKS, part_blocks(n, pages))
     s(state, W_SUM, bootmod.crc32_end(sum))
@@ -672,7 +676,7 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
         while i < 512 {
             let off: u64 = blkn * 512 + i
             if off < n * TS_BYTES {
-                kstate.set8(state + kstate.WACH_OFF + W_TASKS + off,
+                kstate.set8(state + ksgfx.WACH_OFF + W_TASKS + off,
                     kstate.get8(b + i) as u8)
             }
             i = i + 1
@@ -689,7 +693,7 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
         while i < 512 {
             let off: u64 = blkn * 512 + i
             if off < pages * PG_BYTES {
-                kstate.set8(state + kstate.WACH_OFF + W_PAGES + off,
+                kstate.set8(state + ksgfx.WACH_OFF + W_PAGES + off,
                     kstate.get8(b + i) as u8)
             }
             i = i + 1
@@ -744,7 +748,7 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
 
         var slot: u64 = 0
         var k: u64 = 1
-        while k < kstate.MAX_TASKS {
+        while k < ksproc.MAX_TASKS {
             if slot == 0 && taskslot.tget(state, k, taskconst.T_STATE) == taskconst.S_FREE {
                 slot = k
             }
@@ -755,7 +759,7 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
             return false
         }
         var j: u64 = 0
-        while j < kstate.TASK_BYTES / 8 {
+        while j < ksproc.TASK_BYTES / 8 {
             __mmio_write64((taskslot.task_at(state, slot) + j * 8) as *mut u64, 0)
             j = j + 1
         }
@@ -816,8 +820,8 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
         } else {
             taskslot.tset(state, slot, taskconst.T_STATE, taskconst.S_STOP)
         }
-        if slot + 1 > kstate.get(state, kstate.TASKS) {
-            kstate.set(state, kstate.TASKS, slot + 1)
+        if slot + 1 > kstate.get(state, ksproc.TASKS) {
+            kstate.set(state, ksproc.TASKS, slot + 1)
         }
         if back < 4 {
             s(state, W_PID0 + back * 8, tsget(state, t, TS_PID))
@@ -829,7 +833,7 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
     s(state, W_KBACK, kback)
     s(state, W_DBACK, dback)
     s(state, W_RESUMED, 1)
-    var maxpid: u64 = kstate.get(state, kstate.NEXT_PID)
+    var maxpid: u64 = kstate.get(state, ksproc.NEXT_PID)
     t = 0
     while t < n {
         if tsget(state, t, TS_PID) + 1 > maxpid {
@@ -837,7 +841,7 @@ fn restore_tasks(state: u64, dev: u64, base: u64, b: u64) -> bool {
         }
         t = t + 1
     }
-    kstate.set(state, kstate.NEXT_PID, maxpid)
+    kstate.set(state, ksproc.NEXT_PID, maxpid)
     return true
 }
 
@@ -884,7 +888,7 @@ fn bericht(state: u64) {
 fn running(state: u64) -> u64 {
     var c: u64 = 0
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER {
             if taskslot.tget(state, i, taskconst.T_RUNS) > 0 {
                 c = c + 1
@@ -998,12 +1002,12 @@ static mut burn_before: [u64; 512] = [0 as u64; 512]
 fn burner_sample(state: u64, record: bool) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER
             && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
             && taskslot.tget(state, i, taskconst.T_CR3) != 0
             && taskslot.tget(state, i, taskconst.T_CR3)
-                != kstate.get(state, kstate.KPML4) {
+                != kstate.get(state, ksmem.KPML4) {
             let pa: u64 = procmap.translate(state, i, 0x40000000)
             if pa != 0 && __mmio_read64(pa as *mut u64) == BURN_USERTAG {
                 let rounds: u64 = __mmio_read64((pa + 8) as *mut u64)
@@ -1068,12 +1072,12 @@ fn check(state: u64) {
     var first_after: u64 = 0
     var first_sum: u64 = 0
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER
             && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE
             && taskslot.tget(state, i, taskconst.T_CR3) != 0
             && taskslot.tget(state, i, taskconst.T_CR3)
-                != kstate.get(state, kstate.KPML4) {
+                != kstate.get(state, ksmem.KPML4) {
             let pa: u64 = procmap.translate(state, i, 0x40000000)
             if pa != 0 {
                 if __mmio_read64(pa as *mut u64) == WACH_USERTAG {

@@ -1,6 +1,8 @@
 
 import serial
 import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.ksproc
 import lib.modes.words_proc
 import sched.sched
 import sched.taskconst
@@ -144,7 +146,7 @@ const USER_CS: u64 = 0x2B
 const USER_SS: u64 = 0x23
 
 fn vector(state: u64, i: u64) -> u64 {
-    return __mmio_read64((kstate.get(state, kstate.VECTORS) + i * 8) as *mut u64)
+    return __mmio_read64((kstate.get(state, ksmem.VECTORS) + i * 8) as *mut u64)
 }
 
 fn neg(e: u64) -> u64 {
@@ -153,13 +155,13 @@ fn neg(e: u64) -> u64 {
 
 fn act(state: u64, task: u64, sig: u64) -> u64 {
     if sig >= NSIG_OLD {
-        return state + kstate.SIGRT_OFF + task * kstate.SIGRT_TASK + (sig - NSIG_OLD) * A_BYTES
+        return state + ksproc.SIGRT_OFF + task * ksproc.SIGRT_TASK + (sig - NSIG_OLD) * A_BYTES
     }
-    return state + kstate.SIG_OFF + task * A_TASK + sig * A_BYTES
+    return state + ksproc.SIG_OFF + task * A_TASK + sig * A_BYTES
 }
 
 fn ctx_of(state: u64, task: u64) -> u64 {
-    return state + kstate.SIGCTX_OFF + task * kstate.SIGCTX_BYTES
+    return state + ksproc.SIGCTX_OFF + task * ksproc.SIGCTX_BYTES
 }
 
 fn bit(sig: u64) -> u64 {
@@ -201,7 +203,7 @@ fn say_name(sig: u64) {
 
 
 fn clear_task(state: u64, task: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
     var i: u64 = 0
@@ -278,7 +280,7 @@ fn pending(state: u64, task: u64) -> u64 {
 }
 
 fn deliverable(state: u64, task: u64) -> u64 {
-    let t: u64 = state + kstate.TASK_OFF + task * kstate.TASK_BYTES
+    let t: u64 = state + ksproc.TASK_OFF + task * ksproc.TASK_BYTES
     var d: u64 = *((t + taskconst.T_SIGPEND) as *mut u64)
         & (0xFFFFFFFFFFFFFFFF -% *((t + taskconst.T_SIGMASK) as *mut u64))
     if (*((t + taskconst.T_KILLCODE) as *mut u64) & taskconst.KILL_SET) != 0 {
@@ -292,7 +294,7 @@ fn interrupted(state: u64, task: u64) -> bool {
 }
 
 fn stopped_count(state: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.TASKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
     var i: u64 = 0
     var c: u64 = 0
     while i < n {
@@ -336,7 +338,7 @@ fn force_sigsys(state: u64, task: u64, nr: u64, ip: u64, data: u64, kill: bool) 
 
 fn send_timer(state: u64, pid: u64, sig: u64) -> u64 {
     let i: u64 = sched.find_pid(state, pid)
-    if i >= kstate.MAX_TASKS || !raise(state, i, sig, true) {
+    if i >= ksproc.MAX_TASKS || !raise(state, i, sig, true) {
         return neg(errno.E_SRCH)
     }
     return 0
@@ -351,7 +353,7 @@ fn mark_origin(task: u64, sig: u64, from_timer: bool) {
 }
 
 fn raise(state: u64, task: u64, sig: u64, from_timer: bool) -> bool {
-    if task >= kstate.MAX_TASKS || sig == 0 || sig >= NSIG {
+    if task >= ksproc.MAX_TASKS || sig == 0 || sig >= NSIG {
         return false
     }
     let st: u64 = taskslot.tget(state, task, taskconst.T_STATE)
@@ -375,7 +377,7 @@ fn raise(state: u64, task: u64, sig: u64, from_timer: bool) -> bool {
     if discarded(state, task, sig) {
         taskslot.tset(state, task, taskconst.T_SIGPEND, pend)
         sched.irq_restore(flags)
-        kstate.add(state, kstate.SIG_SENT, 1)
+        kstate.add(state, ksproc.SIG_SENT, 1)
         return true
     }
     mark_origin(task, sig, from_timer)
@@ -390,14 +392,14 @@ fn raise(state: u64, task: u64, sig: u64, from_timer: bool) -> bool {
         }
     }
     sched.irq_restore(flags)
-    kstate.add(state, kstate.SIG_SENT, 1)
+    kstate.add(state, ksproc.SIG_SENT, 1)
     sched.poll_kick_one(state, task)
     return true
 }
 
 fn send_pid(state: u64, pid: u64, sig: u64) -> u64 {
     let i: u64 = sched.find_pid(state, pid)
-    if i >= kstate.MAX_TASKS {
+    if i >= ksproc.MAX_TASKS {
         return neg(errno.E_SRCH)
     }
     if sig == 0 {
@@ -410,7 +412,7 @@ fn send_pid(state: u64, pid: u64, sig: u64) -> u64 {
 }
 
 fn send_pgid(state: u64, pgid: u64, sig: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.TASKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
     var i: u64 = 0
     var hit: u64 = 0
     while i < n {
@@ -428,7 +430,7 @@ fn send_pgid(state: u64, pgid: u64, sig: u64) -> u64 {
 }
 
 fn send_tty(state: u64, t: u64, zero_too: bool, sig: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.TASKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
     var i: u64 = 0
     var hit: u64 = 0
     while i < n {
@@ -447,7 +449,7 @@ fn send_tty(state: u64, t: u64, zero_too: bool, sig: u64) -> u64 {
 }
 
 fn send_pgid_from(state: u64, sender: u64, pgid: u64, sig: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.TASKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
     var i: u64 = 0
     var hit: u64 = 0
     while i < n {
@@ -472,7 +474,7 @@ fn send(state: u64, task: u64, sig: u64) -> bool {
 
 fn exiting(state: u64, task: u64, cld_code: u64, status: u64) {
     let p: u64 = taskslot.tget(state, task, taskconst.T_PARENT)
-    if p >= kstate.MAX_TASKS || p == task {
+    if p >= ksproc.MAX_TASKS || p == task {
         return
     }
     if taskslot.tget(state, p, taskconst.T_KIND) != taskconst.K_USER {
@@ -542,8 +544,8 @@ fn lethal(state: u64, task: u64, sig: u64) -> bool {
 }
 
 fn alarm_check(state: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.TASKS)
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     var i: u64 = 0
     var fired: u64 = 0
     while i < n {
@@ -734,21 +736,21 @@ fn deliver(state: u64, task: u64, sig: u64, ctx: u64, restart_nr: u64) -> bool {
     __mmio_write64((ctx + C_RDX) as *mut u64, ucb)
     taskslot.tset(state, task, taskconst.T_SIGDEL,
         taskslot.tget(state, task, taskconst.T_SIGDEL) + 1)
-    kstate.add(state, kstate.SIG_CAUGHT, 1)
-    kstate.add(state, kstate.SIG_DELIVERED, 1)
+    kstate.add(state, ksproc.SIG_CAUGHT, 1)
+    kstate.add(state, ksproc.SIG_DELIVERED, 1)
     return true
 }
 
 fn do_default(state: u64, task: u64, sig: u64) -> bool {
     let what: u64 = default_of(sig)
-    kstate.add(state, kstate.SIG_DEFAULT, 1)
-    kstate.add(state, kstate.SIG_DELIVERED, 1)
+    kstate.add(state, ksproc.SIG_DEFAULT, 1)
+    kstate.add(state, ksproc.SIG_DELIVERED, 1)
     if what == D_IGN || what == D_CONT {
         return true
     }
     if what == D_STOP {
         taskslot.tset(state, task, taskconst.T_STOPSIG, sig)
-        kstate.add(state, kstate.SIG_STOPS, 1)
+        kstate.add(state, ksproc.SIG_STOPS, 1)
         exiting(state, task, sigchldinfo.CLD_STOPPED, sig)
         sched.wake_pid(state, taskslot.tget(state, task, taskconst.T_PID))
         sched.stop_sleep(state, bit(SIGCONT))
@@ -771,7 +773,7 @@ fn do_default(state: u64, task: u64, sig: u64) -> bool {
     } else {
         taskslot.tset(state, task, taskconst.T_SIGLAST, sig | 256)
     }
-    kstate.add(state, kstate.KILLED, 1)
+    kstate.add(state, ksproc.KILLED, 1)
     if !sched.kill_requested(state, task) {
         sched.kill_group(state, task, 128 + sig)
     }
@@ -813,7 +815,7 @@ fn dispatch_signal(state: u64, task: u64, sig: u64, ctx: u64, restart_nr: u64) -
         return false
     }
     if h == SIG_IGN {
-        kstate.add(state, kstate.SIG_DELIVERED, 1)
+        kstate.add(state, ksproc.SIG_DELIVERED, 1)
         return false
     }
     if h == SIG_DFL {
@@ -961,7 +963,7 @@ fn share_action(state: u64, task: u64, sig: u64, h: u64, f: u64, m: u64) {
         return
     }
     var i: u64 = 1
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if i != task && taskslot.tget(state, i, taskconst.T_TGID) == group && live_thread(state, i) {
             set_action(state, i, sig, h, f, m)
         }
@@ -1099,7 +1101,7 @@ fn do_kill(state: u64, task: u64, pid: u64, sig: u64) -> u64 {
     }
     if (pid & 0x8000000000000000) == 0 && pid != 0 {
         let z: u64 = sched.find_pid(state, pid)
-        if z < kstate.MAX_TASKS {
+        if z < ksproc.MAX_TASKS {
             if !ctr.may_signal(state, task, z) {
                 ctr.note_escape(state)
                 return neg(errno.E_SRCH)
@@ -1116,7 +1118,7 @@ fn do_kill(state: u64, task: u64, pid: u64, sig: u64) -> u64 {
     if (pid & 0x8000000000000000) != 0 {
         let g: u64 = 0 -% pid
         if g == 1 {
-            let n: u64 = kstate.get(state, kstate.TASKS)
+            let n: u64 = kstate.get(state, ksproc.TASKS)
             var i: u64 = 0
             var hit: u64 = 0
             while i < n {
@@ -1155,7 +1157,7 @@ fn do_pause(state: u64, task: u64) -> u64 {
 }
 
 fn do_alarm(state: u64, task: u64, secs: u64) -> u64 {
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let old: u64 = taskslot.tget(state, task, taskconst.T_ALARM)
     var left: u64 = 0
     if old > now {
@@ -1175,7 +1177,7 @@ fn do_setpgid(state: u64, task: u64, pid: u64, pgid: u64) -> u64 {
     var t: u64 = task
     if pid != 0 {
         t = sched.find_pid(state, pid)
-        if t >= kstate.MAX_TASKS {
+        if t >= ksproc.MAX_TASKS {
             return neg(errno.E_SRCH)
         }
     }
@@ -1194,7 +1196,7 @@ fn do_getpgid(state: u64, task: u64, pid: u64) -> u64 {
     var t: u64 = task
     if pid != 0 {
         t = sched.find_pid(state, pid)
-        if t >= kstate.MAX_TASKS {
+        if t >= ksproc.MAX_TASKS {
             return neg(errno.E_SRCH)
         }
     }
@@ -1243,7 +1245,7 @@ fn put_tv(state: u64, task: u64, addr: u64, ticks: u64) {
 }
 
 fn put_itimer(state: u64, task: u64, addr: u64) {
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let due: u64 = taskslot.tget(state, task, taskconst.T_ALARM)
     var left: u64 = 0
     if due > now {
@@ -1284,7 +1286,7 @@ fn do_setitimer(state: u64, task: u64, which: u64, newp: u64, oldp: u64) -> u64 
     if iusec >= 1000000 || vusec >= 1000000 || isec >= 0x8000000000000000 || vsec >= 0x8000000000000000 {
         return neg(errno.E_INVAL)
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let val: u64 = tv_ticks(vsec, vusec)
     if val == 0 {
         taskslot.tset(state, task, taskconst.T_ALARM, 0)

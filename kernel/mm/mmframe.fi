@@ -1,6 +1,7 @@
 import serial
 import lib.bitcount
 import lib.kstate
+import lib.kstate.ksmem
 import lib.modes.words_mm
 import sync.atomic
 import arch.cpu
@@ -78,7 +79,7 @@ fn phys(a: u64) -> u64 {
 }
 
 fn low_limit(state: u64) -> u64 {
-    let total: u64 = kstate.get(state, kstate.BITMAP_FRAMES)
+    let total: u64 = kstate.get(state, ksmem.BITMAP_FRAMES)
     if total > REACH_FRAMES {
         return REACH_FRAMES
     }
@@ -99,15 +100,15 @@ fn bit_clear(bitmap: u64, i: u64) {
 }
 
 fn bitmap_octets(state: u64) -> u64 {
-    return kstate.get(state, kstate.BITMAP_OCTETS)
+    return kstate.get(state, ksmem.BITMAP_OCTETS)
 }
 
 fn mapped_gib(state: u64) -> u64 {
-    return kstate.get(state, kstate.MAPPED_GB)
+    return kstate.get(state, ksmem.MAPPED_GB)
 }
 
 fn frames_total(state: u64) -> u64 {
-    return kstate.get(state, kstate.BITMAP_FRAMES)
+    return kstate.get(state, ksmem.BITMAP_FRAMES)
 }
 
 fn fill8(at: u64, n: u64, v: u64) {
@@ -120,7 +121,7 @@ fn fill8(at: u64, n: u64, v: u64) {
 }
 
 fn count_free(state: u64) -> u64 {
-    return count_free_below(state, kstate.get(state, kstate.BITMAP_FRAMES))
+    return count_free_below(state, kstate.get(state, ksmem.BITMAP_FRAMES))
 }
 
 fn free_low(state: u64) -> u64 {
@@ -128,7 +129,7 @@ fn free_low(state: u64) -> u64 {
 }
 
 fn low_free_at_least(state: u64, want: u64) -> bool {
-    let bitmap: u64 = kstate.get(state, kstate.BITMAP)
+    let bitmap: u64 = kstate.get(state, ksmem.BITMAP)
     let frames: u64 = low_limit(state)
     var free: u64 = 0
     var f: u64 = 0
@@ -162,7 +163,7 @@ fn low_free_at_least(state: u64, want: u64) -> bool {
 }
 
 fn count_free_below(state: u64, frames: u64) -> u64 {
-    let bitmap: u64 = kstate.get(state, kstate.BITMAP)
+    let bitmap: u64 = kstate.get(state, ksmem.BITMAP)
     var free: u64 = 0
     var f: u64 = 0
     while f < frames {
@@ -239,7 +240,7 @@ fn reserve(bitmap: u64, frames: u64, base: u64, length: u64) {
 }
 
 fn frames_free(state: u64) -> u64 {
-    return kstate.get(state, kstate.FRAMES_FREE)
+    return kstate.get(state, ksmem.FRAMES_FREE)
 }
 
 fn lock(state: u64) -> u64 {
@@ -278,10 +279,10 @@ fn frame_alloc_user(state: u64) -> u64 {
 }
 
 fn frame_alloc_user_locked(state: u64) -> u64 {
-    let res: u64 = kstate.get(state, kstate.RESERVE_FRAMES)
+    let res: u64 = kstate.get(state, ksmem.RESERVE_FRAMES)
     if frames_free(state) <= res {
-        kstate.set(state, kstate.RESERVE_HITS,
-            kstate.get(state, kstate.RESERVE_HITS) + 1)
+        kstate.set(state, ksmem.RESERVE_HITS,
+            kstate.get(state, ksmem.RESERVE_HITS) + 1)
         return 0
     }
     var r: u64 = frame_alloc_high(state)
@@ -293,10 +294,10 @@ fn frame_alloc_user_locked(state: u64) -> u64 {
 
 fn frame_alloc_user_low(state: u64) -> u64 {
     let flags: u64 = lock(state)
-    let res: u64 = kstate.get(state, kstate.RESERVE_FRAMES)
+    let res: u64 = kstate.get(state, ksmem.RESERVE_FRAMES)
     if frames_free(state) <= res {
-        kstate.set(state, kstate.RESERVE_HITS,
-            kstate.get(state, kstate.RESERVE_HITS) + 1)
+        kstate.set(state, ksmem.RESERVE_HITS,
+            kstate.get(state, ksmem.RESERVE_HITS) + 1)
         unlock(state, flags)
         return 0
     }
@@ -306,7 +307,7 @@ fn frame_alloc_user_low(state: u64) -> u64 {
 }
 
 fn frame_alloc_high(state: u64) -> u64 {
-    let total: u64 = kstate.get(state, kstate.BITMAP_FRAMES)
+    let total: u64 = kstate.get(state, ksmem.BITMAP_FRAMES)
     if total <= REACH_FRAMES {
         return 0
     }
@@ -322,7 +323,7 @@ fn frame_alloc_high(state: u64) -> u64 {
 }
 
 fn scan_high(state: u64, from: u64, to: u64) -> u64 {
-    let bitmap: u64 = kstate.get(state, kstate.BITMAP)
+    let bitmap: u64 = kstate.get(state, ksmem.BITMAP)
     var f: u64 = from
     while f < to {
         if (f & 63) == 0 && f + 64 <= to && __mmio_read64((bitmap + f / 8) as *mut u64) == ALL_USED_WORD {
@@ -332,7 +333,7 @@ fn scan_high(state: u64, from: u64, to: u64) -> u64 {
         } else {
             if !bit_get(bitmap, f) {
                 bit_set(bitmap, f)
-                kstate.set(state, kstate.FRAMES_FREE, frames_free(state) - 1)
+                kstate.set(state, ksmem.FRAMES_FREE, frames_free(state) - 1)
                 high_hint = f
                 return f * FRAME_SIZE
             }
@@ -343,7 +344,7 @@ fn scan_high(state: u64, from: u64, to: u64) -> u64 {
 }
 
 fn reserve_init(state: u64) {
-    var n: u64 = kstate.get(state, kstate.BITMAP_FRAMES) / 52
+    var n: u64 = kstate.get(state, ksmem.BITMAP_FRAMES) / 52
     if n < 64 {
         n = 64
     }
@@ -353,13 +354,13 @@ fn reserve_init(state: u64) {
     if kstate.mode_on(state, words_mm.M_NORESERVE) {
         n = 0
     }
-    kstate.set(state, kstate.RESERVE_FRAMES, n)
-    kstate.set(state, kstate.RESERVE_HITS, 0)
+    kstate.set(state, ksmem.RESERVE_FRAMES, n)
+    kstate.set(state, ksmem.RESERVE_HITS, 0)
 }
 
 fn hint_of(state: u64) -> u64 {
-    let h: u64 = kstate.get(state, kstate.FRAME_HINT)
-    if h >= kstate.get(state, kstate.BITMAP_FRAMES) {
+    let h: u64 = kstate.get(state, ksmem.FRAME_HINT)
+    if h >= kstate.get(state, ksmem.BITMAP_FRAMES) {
         return 0
     }
     return h
@@ -383,7 +384,7 @@ fn frame_alloc_inner(state: u64) -> u64 {
 }
 
 fn scan_range(state: u64, from: u64, to: u64) -> u64 {
-    let bitmap: u64 = __mmio_read64((state + kstate.BITMAP) as *mut u64)
+    let bitmap: u64 = __mmio_read64((state + ksmem.BITMAP) as *mut u64)
     var f: u64 = from
     while f < to {
         let at: u64 = bitmap + f / 8
@@ -394,9 +395,9 @@ fn scan_range(state: u64, from: u64, to: u64) -> u64 {
             let mask: u64 = (1 as u64) << (f % 8)
             if (byte & mask) == 0 {
                 __mmio_write8(at as *mut u8, (byte | mask) as u8)
-                let free_at: u64 = state + kstate.FRAMES_FREE
+                let free_at: u64 = state + ksmem.FRAMES_FREE
                 __mmio_write64(free_at as *mut u64, __mmio_read64(free_at as *mut u64) - 1)
-                __mmio_write64((state + kstate.FRAME_HINT) as *mut u64, f)
+                __mmio_write64((state + ksmem.FRAME_HINT) as *mut u64, f)
                 return f * FRAME_SIZE
             }
             f = f + 1
@@ -413,20 +414,20 @@ fn frame_free(state: u64, addr: u64) {
 
 fn frame_free_inner(state: u64, addr: u64) {
     let f: u64 = addr / FRAME_SIZE
-    if f >= __mmio_read64((state + kstate.BITMAP_FRAMES) as *mut u64) {
+    if f >= __mmio_read64((state + ksmem.BITMAP_FRAMES) as *mut u64) {
         return
     }
-    let at: u64 = __mmio_read64((state + kstate.BITMAP) as *mut u64) + f / 8
+    let at: u64 = __mmio_read64((state + ksmem.BITMAP) as *mut u64) + f / 8
     let byte: u64 = __mmio_read8(at as *mut u8) as u64
     let mask: u64 = (1 as u64) << (f % 8)
     if (byte & mask) == 0 {
         return
     }
     __mmio_write8(at as *mut u8, (byte ^ mask) as u8)
-    let free_at: u64 = state + kstate.FRAMES_FREE
+    let free_at: u64 = state + ksmem.FRAMES_FREE
     __mmio_write64(free_at as *mut u64, __mmio_read64(free_at as *mut u64) + 1)
     if f < REACH_FRAMES {
-        let hint_at: u64 = state + kstate.FRAME_HINT
+        let hint_at: u64 = state + ksmem.FRAME_HINT
         if f < __mmio_read64(hint_at as *mut u64) {
             __mmio_write64(hint_at as *mut u64, f)
         }
@@ -443,16 +444,16 @@ fn reserve_frame(state: u64, addr: u64) -> bool {
 }
 
 fn reserve_frame_inner(state: u64, addr: u64) -> bool {
-    let bitmap: u64 = kstate.get(state, kstate.BITMAP)
+    let bitmap: u64 = kstate.get(state, ksmem.BITMAP)
     let f: u64 = addr / FRAME_SIZE
-    if f >= kstate.get(state, kstate.BITMAP_FRAMES) {
+    if f >= kstate.get(state, ksmem.BITMAP_FRAMES) {
         return false
     }
     if bit_get(bitmap, f) {
         return false
     }
     bit_set(bitmap, f)
-    kstate.set(state, kstate.FRAMES_FREE, frames_free(state) - 1)
+    kstate.set(state, ksmem.FRAMES_FREE, frames_free(state) - 1)
     return true
 }
 
@@ -472,7 +473,7 @@ fn frame_run_at(state: u64, addr: u64, n: u64) -> bool {
 }
 
 fn frame_run_at_inner(state: u64, first: u64, n: u64) -> bool {
-    let bitmap: u64 = kstate.get(state, kstate.BITMAP)
+    let bitmap: u64 = kstate.get(state, ksmem.BITMAP)
     if first + n > low_limit(state) {
         return false
     }
@@ -488,7 +489,7 @@ fn frame_run_at_inner(state: u64, first: u64, n: u64) -> bool {
         bit_set(bitmap, first + k)
         k = k + 1
     }
-    kstate.set(state, kstate.FRAMES_FREE, frames_free(state) - n)
+    kstate.set(state, ksmem.FRAMES_FREE, frames_free(state) - n)
     return true
 }
 
@@ -499,7 +500,7 @@ fn frame_run_inner(state: u64, n: u64) -> u64 {
 fn frame_run_stack(state: u64, n: u64) -> u64 {
     let flags: u64 = lock(state)
     var r: u64 = 0
-    let total: u64 = kstate.get(state, kstate.BITMAP_FRAMES)
+    let total: u64 = kstate.get(state, ksmem.BITMAP_FRAMES)
     if total > REACH_FRAMES {
         r = frame_run_range(state, n, REACH_FRAMES, total)
     }
@@ -513,7 +514,7 @@ fn frame_run_stack(state: u64, n: u64) -> u64 {
 }
 
 fn frame_run_range(state: u64, n: u64, from: u64, to: u64) -> u64 {
-    let bitmap: u64 = kstate.get(state, kstate.BITMAP)
+    let bitmap: u64 = kstate.get(state, ksmem.BITMAP)
     var start: u64 = from
     while start + n <= to {
         if (start & 7) == 0 && start + RUN_SKIP_BITS <= to && word_full(bitmap, start) {
@@ -526,7 +527,7 @@ fn frame_run_range(state: u64, n: u64, from: u64, to: u64) -> u64 {
                     bit_set(bitmap, start + j)
                     j = j + 1
                 }
-                kstate.set(state, kstate.FRAMES_FREE, frames_free(state) - n)
+                kstate.set(state, ksmem.FRAMES_FREE, frames_free(state) - n)
                 return start * FRAME_SIZE
             }
             start = start + busy + 1
