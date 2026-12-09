@@ -164,3 +164,6 @@ Order of work: see the numbered roadmap items "UI layers" (r1304 follow-ups).
 4. Gate per component: pixel equality of the same component in two contexts + a mutant (old look) that
    must go red (`tools/uicheck/run.sh`).
 5. Before landing: rebase origin/main, respect the owners above, run the ratchets.
+6. fUi is the only drawing way: programs import `lib/fui` / fuiscene / fuiapp directly (no wrapper-library
+   duty); status symbols come from `fui.ds_symbol`. `tools/check-ui.sh` (recursive over `kernel/user`) is red
+   on raw control drawing and on new importers of the legacy `uikit.uidraw`; `tools/symbols/` on new symbol paths.
