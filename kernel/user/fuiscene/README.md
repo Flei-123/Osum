@@ -9,5 +9,6 @@ Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `pla
 - `fsedpix.fi` the same for the multi-line text areas (`fuied`): one viewport per editor slot; it publishes the first line (`TS_TOP`) and the pixel offset of that line (`TS_ORG`), which `ed_paint` and `ed_hit` read.
 - Panes (`fsctl.pane_*`) also carry the Wi-Fi list (`qsnet.fi`, windowed by `lib/fui/unitwin.fi`) and the virtual list `rowlist.fi`: they build only the units that intersect the view and stand in spacers for the rest; `pane_offset_pt` / `pane_ensure_pt` / `pane_scroll_to_pt` work in design points.
 - `fsbarnode.fi` (nodes of a painted bar: frame, `bar_item`, overlay, one registered hook `(key, plate state)`, `key_state`), `fscore.fi`, `fsbase.fi`, `fsdraw.fi`, `fsedit.fi`, `fsfield.fi`, `fsfit.fi`, `fsfocus.fi`, `fsimage.fi`, `fslang.fi`, `fspop.fi`, `fstile.fi`, `fstoggle.fi` supporting scene/widget modules.
+- `fsplate.fi` `window_plate`: the column that fills a frameless window (control panel) and paints the window's rim and fill with the server radius (`uitheme.win_round`), so the client never draws a second arc inside the server's corner cut. Gate: `tools/aacorner` (qs corners + mutant).
 - Entry point: `kernel/user/fuiscene.fi`.
 - Gates: `tools/overscroll`, `tools/rowscroll`, `tools/fuisurface`, `tools/a11y/scene.sh`.

@@ -32,12 +32,13 @@ import drv.hid.kbdmedia
 import ipc.tip
 import pwr.blchain
 import pwr.hkdiag
+import drv.hid.kbdrepeat
 
 export {
     irq, ghosts, rescue, rescued, on_code, translate, shifted, take, waiting,
     hot_take, hot_waiting, push_hot, MAX_KEYS, HOT_SLOTS,
     code_of, layout, set_layout, switches, LAYOUTS, L_US, L_DE, L_UK, L_FR, L_ES, L_IT, L_RU,
-    super_down, hotkey_seq, hotkey_key, hotkey_ns,
+    drop_prefix, super_down, hotkey_seq, hotkey_key, hotkey_ns,
     locks, locks_dirty, locks_clean, locks_set,
     LK_NUM, LK_CAPS, LK_SCROLL,
     // ROUND A11Y-2 (S-008): sticky keys.
@@ -77,7 +78,17 @@ fn irq(state: u64) {
     }
     let code: u64 = serial.in8(DATA_PORT) as u64
     hkdiag.raw(code)
+    if !kbdrepeat.feed_set1(state, code) {
+        drop_prefix(state)
+        return
+    }
     on_code(state, code)
+}
+
+// A PS/2 autorepeat make of an E0 key was dropped: its E0 prefix already went through on_code and must not
+// leak into the next key.
+fn drop_prefix(state: u64) {
+    kstate.set(state, ksio.K11_OFF + ksio.KB_EXT, 0)
 }
 
 // W-INPUTHANG: THE KEYBOARD HALF OF THE WATCHDOG. The i8042 holds ONE byte in its output buffer and raises IRQ 1 only when a byte ENTERS
@@ -102,6 +113,10 @@ fn rescue(state: u64) -> bool {
         hkdiag.raw(code)
         hkdiag.add(hkdiag.KBD_RESCUE, 1)
     }
+    var fresh: bool = true
+    if got {
+        fresh = kbdrepeat.feed_set1(state, code)
+    }
     if (flags & 0x200) != 0 {
         asm("sti")
     }
@@ -113,7 +128,11 @@ fn rescue(state: u64) -> bool {
             serial.dec(rescued_n)
             serial.nl()
         }
-        on_code(state, code)
+        if fresh {
+            on_code(state, code)
+        } else {
+            drop_prefix(state)
+        }
     }
     return got
 }

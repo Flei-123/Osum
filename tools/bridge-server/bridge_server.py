@@ -3,7 +3,6 @@ import datetime
 import hashlib
 import hmac
 import http.server
-import base64
 import json
 import os
 import re
@@ -14,6 +13,7 @@ import threading
 import time
 
 import enroll
+import jobwire
 import legacy
 import pairing
 import results
@@ -1125,21 +1125,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if job_item is None:
                 return b''
             kind = job_item.get('kind', '')
-            payload = b''
-            if kind == 'write':
-                content = job_item.get('target', '') or ''
-                w = job_item.get('value', '') or ''
-                if w.startswith('b64:'):
-                    try:
-                        payload = base64.b64decode(w[4:])
-                    except Exception:
-                        payload = b''
-                else:
-                    payload = w.encode()
-            elif kind in ('input',) + legacy.INPUT_KINDS:
-                content = job_item.get('value', '') or job_item.get('target', '')
-            else:
-                content = job_item.get('target', '') or job_item.get('value', '') or ''
+            content, payload = jobwire.job_content(kind, job_item.get('target', ''), job_item.get('value', ''))
             wire_kind, content = self.dialect.wire_kind(kind, content)
             a1 = content.encode().hex() if content else '0'
             log('JOB -> %s: id=%s kind=%s' % (device_id, job_item.get('id', 0), wire_kind))
