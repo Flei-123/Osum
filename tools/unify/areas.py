@@ -23,9 +23,6 @@ OSUM_UI_LAYERS = (
     "kernel/user/bridgegui/*.fi", "kernel/user/bridgegui.fi",
 )
 OSUM_UI_MODULES = "uikit|uitheme|fuiscene|fuiapp|fuied|fuib|bridgegui|uiscale"
-# Osum-side symbol painters (icon font, SVG kit, hand-drawn glyphs); fUi has ds_icons.
-OSUM_ICON_MODULES = ("uiicon|uiglyph|fuiglyph|tbsymbol|tbbatpic|tbpglyph|wmsymbol|wmicon|menuicons"
-                     "|setsideicon|symbols|wlanglyph|icont|expicons|storeicon|dmicon|icons|symvar")
 UI_CODE = ("kernel/user/*.fi", "kernel/ui/*.fi")
 FIRN_SOURCES = ("kernel/*.fi", "lib/*.fi", "pakete/*.fi")
 TOOL_SCRIPTS = ("tools/*.sh", "tools/*.py")
@@ -64,14 +61,6 @@ METRICS = (
            ("tools/probe/lint.sh", "grep -aE '^import fui\\.' \"$f\"\n"),
            "lint scripts that forbid `import fui.*` (old rule 'only wlib paints'; invert)",
            pattern=r"\^import fui\\+\.", exclude=("tools/unify/*",)),
-    Metric("icons", "icon_private_importers", "matching_files", ("kernel/*.fi",),
-           ("kernel/user/probe.fi", "import uikit.uiicon\n"),
-           "files importing an osum icon/glyph painter instead of fUi ds_icons",
-           pattern=r"^\s*import\s+(?:[a-z_]+\.)*(?:%s)\b" % OSUM_ICON_MODULES),
-    Metric("icons", "icon_glyph_painters", "matches", UI_CODE,
-           ("kernel/user/probe.fi", "fn wlan_glyph(x: u64) {\n}\n"),
-           "functions named *glyph* in UI code (hand-drawn symbols)",
-           pattern=r"^(?:pub )?fn [a-z_0-9]*glyph[a-z_0-9]*\("),
     Metric("colours", "colour_literals", "matches", UI_CODE,
            ("kernel/user/probe.fi", "let c: u32 = 0xFF202020\n"),
            "hex colour literals in UI code (roles come from the fUi theme)",

@@ -14,5 +14,6 @@ bridgegui, kernel/ui) is legacy and counts here. Target of every metric is 0; nu
 Related ratchets that already own their topic (not duplicated here): `tools/palette` (colour
 literals per file in kernel/user), `tools/uicheck` (raw draw calls), `tools/audit` (files > 400
 lines, duplicate bodies, settings stores, ad-hoc boot words, folders without README),
-`tools/english` (German in code), `tools/layers` (import layers), `tools/iconreg` (app icons).
+`tools/english` (German in code), `tools/layers` (import layers), `tools/iconreg` (app icons), `tools/symbols` (symbol drawing
+ways outside fUi ds_icons).
 Plan and numbers: `reports/20261209_einheitlichkeit.md` in the project knowledge base.
