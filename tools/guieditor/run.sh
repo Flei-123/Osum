@@ -189,22 +189,26 @@ num "der Text hat mehr als eine Farbe (Syntaxhervorhebung)" "${nf:-0}" -ge 3
 sed -n '2,6p' "$OUT/farben.txt" | sed 's/^/        /'
 
 echo "== 7. save: the bytes really are on the disk =="
-#
+# Runs the save scenario in tree $1 (machine 1 saves and is killed, machine 2 reads the same disk); output dir $2.
+save_and_reread() {
+    local tree=$1 d=$2
+    ( cd "$tree" && export ALLTAGBUILD="$d.build" && bash tools/alltag/build.sh "$d" \
+        progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
+        shot=no desk=no kbd=yes warten=5 bloecke=32768 keep=yes \
+        "xfile=/probe.fi=$KLEIN" \
+        extra="wigapp=/bin/nedit,/probe.fi,show=5" > "$d.log" 2>&1
+      bash tools/alltag/build.sh "$d-reread" \
+        progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
+        shot=no platte="$d/disk.img" script="cat /probe.fi" > "$d-reread.log" 2>&1 )
+}
 d="$OUT/sichern"
-bash tools/alltag/build.sh "$d" \
-    progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
-    shot=no desk=no kbd=yes warten=5 bloecke=32768 keep=yes \
-    "xfile=/probe.fi=$KLEIN" \
-    extra="wigapp=/bin/nedit,/probe.fi,show=5" > "$d.log" 2>&1
+d2="$d-reread"
+save_and_reread "$ROOT" "$d"
 grep -qa 'nedit: saved' "$d/serial.txt" \
     && ok "the editor reports that it saved" \
     || bad "the editor reports no save"
 mod=$(grep -aoE 'modif [0-9]+' "$d/serial.txt" | tail -1 | grep -oE '[0-9]+$')
 num "nach dem Sichern ist das Aenderungszeichen weg" "${mod:-1}" -eq 0
-d2="$OUT/nachlesen"
-bash tools/alltag/build.sh "$d2" \
-    progs="desktop taskbar nedit sh echo ls cat" accel="${OSUM_ACCEL:-kvm}" \
-    shot=no platte="$d/disk.img" script="cat /probe.fi" > "$d2.log" 2>&1
 if grep -qa 'var TOTAL: u64 = 0' "$d2/serial.txt"; then
     ok "a SECOND machine reads the changed line from the same disk"
 else
@@ -214,6 +218,22 @@ fi
 grep -qa 'const TEXT: u64 = 0x1234' "$d2/serial.txt" \
     && ok "the rest of the file is unchanged" \
     || bad "the rest of the file was damaged"
+
+echo "== 7b. counter-proof: without fsync the killed machine loses the save =="
+MUT="$OUT/nofsync-tree"
+if git worktree add --detach "$MUT" HEAD > /dev/null 2>&1 \
+    && sed -i 's/let synced: u64 = io.fsync(fd)/let synced: u64 = 0/' "$MUT/kernel/user/nedit.fi" \
+    && ! git -C "$MUT" diff --quiet; then
+    save_and_reread "$MUT" "$OUT/nofsync"
+    if grep -qa 'var TOTAL: u64 = 0' "$OUT/nofsync-reread/serial.txt"; then
+        bad "COUNTER-PROOF: the mutant without fsync still has the save on the disk"
+    else
+        ok "COUNTER-PROOF mutant: no fsync, the changed line is lost after the kill"
+    fi
+else
+    bad "COUNTER-PROOF: could not build the no-fsync mutant tree"
+fi
+git worktree remove --force "$MUT" > /dev/null 2>&1
 
 echo
 echo "GUI-EDITOR: $pass bestanden, $fail gescheitert"
