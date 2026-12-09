@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel oracle_intelwsp oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -90,6 +90,10 @@ mutate intel_early intelload 's/if state(l) == L_PAYLOAD \&\& sub == SUB_LOADED 
 mutate intel_bulk intel 's/return op == OP_SECURE_SEND/return false/' oracle_intel
 mutate intel_canon intel 's/const LEGACY_HRP_CANON_FW_REVISION: u64 = 4/const LEGACY_HRP_CANON_FW_REVISION: u64 = 3/' oracle_intel
 mutate intel_decimal intel 's/let digit: u64 = (v \/ div) % DIGITS_BASE/let digit: u64 = (v \/ div) % 16/' oracle_intel
+mutate wsp_variant intel 's/const LEGACY_VARIANT_WSP: u64 = 0x0C/const LEGACY_VARIANT_WSP: u64 = 0x0D/' oracle_intelwsp
+mutate wsp_revid   intel 's/const BOOT_DEV_REVID: u64 = 3/const BOOT_DEV_REVID: u64 = 4/' oracle_intelwsp
+mutate wsp_cce     intel 's/return octets.ld8(hci.cc_result(ev), BOOT_LIMITED_CCE) == 0/return true/' oracle_intelwsp
+mutate wsp_canon   intel 's/if canonical || revid == NOT_FOUND {/if revid == NOT_FOUND {/' oracle_intelwsp
 mutate ui_leflag   uistate 's/d_flags\[slot as usize\] = d_flags\[slot as usize\] | F_LE/d_flags[slot as usize] = d_flags[slot as usize]/' oracle_uistate
 mutate ui_bond     uistate 's/d_flags\[slot as usize\] = d_flags\[slot as usize\] | F_BONDED/d_flags[slot as usize] = d_flags[slot as usize]/' oracle_uistate
 mutate ui_link     uistate 's/d_flags\[slot as usize\] = d_flags\[slot as usize\] | F_CONNECTED/d_flags[slot as usize] = d_flags[slot as usize]/' oracle_uistate

@@ -3,19 +3,21 @@ import libc.octets
 import bt.hci
 
 export {
-    OP_READ_VERSION, OP_SECURE_SEND, OP_RESET, OP_WRITE_BOOT_PARAMS,
+    OP_READ_VERSION, OP_SECURE_SEND, OP_RESET, OP_WRITE_BOOT_PARAMS, OP_READ_BOOT_PARAMS,
     TLV_CNVI_TOP, TLV_CNVR_TOP, TLV_CNVI_BT, TLV_CNVR_BT, TLV_IMAGE_TYPE, TLV_BUILD_NUM, TLV_SECURE_BOOT, TLV_OTP_BDADDR,
     IMG_BOOTLOADER, IMG_IML, IMG_OPERATIONAL, SEND_CSS, SEND_DATA, SEND_SIG, SEND_PKEY,
     HDR_LEN, CSS_LEN, PKEY_LEN, SIG_OFF, SIG_LEN, CHUNK_MAX, NOT_FOUND,
     build_read_version, version_ok, tlv_find, tlv_u32, tlv_u8, img_type, fw_name,
     build_secure_send, build_reset, payload_ok, fragment_len, boot_param,
-    is_legacy, legacy_name, fw_file, uses_bulk
+    is_legacy, legacy_name, fw_file, uses_bulk,
+    build_read_boot_params, needs_boot_params, boot_params_ok, dev_revid
 }
 
 const OP_READ_VERSION: u64 = 0xFC05
 const OP_SECURE_SEND: u64 = 0xFC09
 const OP_RESET: u64 = 0xFC01
 const OP_WRITE_BOOT_PARAMS: u64 = 0xFC0E
+const OP_READ_BOOT_PARAMS: u64 = 0xFC0D
 
 const TLV_CNVI_TOP: u64 = 0x10
 const TLV_CNVR_TOP: u64 = 0x11
@@ -50,6 +52,9 @@ const LEGACY_HW_VARIANT: u64 = 1
 const LEGACY_HW_REVISION: u64 = 2
 const LEGACY_FW_VARIANT: u64 = 3
 const LEGACY_FW_REVISION: u64 = 4
+// SfP (8260) and WsP (8265) name their image by the bootloader device revision, not by hw/fw revision.
+const LEGACY_VARIANT_SFP: u64 = 0x0B
+const LEGACY_VARIANT_WSP: u64 = 0x0C
 const LEGACY_VARIANT_FIRST: u64 = 0x11
 const LEGACY_VARIANT_LAST: u64 = 0x14
 const LEGACY_VARIANT_HRP: u64 = 0x13
@@ -58,6 +63,11 @@ const LEGACY_HRP_CANON_FW_REVISION: u64 = 4
 const FW_VARIANT_BOOTLOADER: u64 = 0x06
 const FW_VARIANT_OPERATIONAL: u64 = 0x23
 const DIGITS_BASE: u64 = 10
+const DEC_DIV_MAX: u64 = 10000
+// Boot params result (after status) per Linux struct intel_boot_params: dev_revid le16 at 3, limited_cce at 20.
+const BOOT_PARAMS_PLEN: u64 = 26
+const BOOT_DEV_REVID: u64 = 3
+const BOOT_LIMITED_CCE: u64 = 20
 const NAME_DIR_LEN: u64 = 4
 const VERSION_ALL: u64 = 0xFF
 const CNVX_TYPE_MASK: u64 = 0xFFF
@@ -71,6 +81,33 @@ const RESET_BOOT_OPTION: u64 = 1
 fn build_read_version(dst: u64) -> u64 {
     var p: [u8; 1] = [0xFF]
     return hci.build_command(dst, OP_READ_VERSION, (&p[0]) as u64, 1)
+}
+
+fn build_read_boot_params(dst: u64) -> u64 {
+    return hci.build_command(dst, OP_READ_BOOT_PARAMS, 0, 0)
+}
+
+fn needs_boot_params(ver: u64) -> bool {
+    if !is_legacy(ver) {
+        return false
+    }
+    let variant: u64 = legacy_byte(ver, LEGACY_HW_VARIANT)
+    return variant == LEGACY_VARIANT_SFP || variant == LEGACY_VARIANT_WSP
+}
+
+// A bootloader with limited_cce set does not acknowledge every fragment; Linux refuses it, so do we.
+fn boot_params_ok(ev: u64, n: u64) -> bool {
+    if !hci.event_ok(ev, n) || hci.event_code(ev) != hci.EV_COMMAND_COMPLETE {
+        return false
+    }
+    if hci.cc_opcode(ev) != OP_READ_BOOT_PARAMS || hci.cc_status(ev) != 0 || hci.event_plen(ev) < BOOT_PARAMS_PLEN {
+        return false
+    }
+    return octets.ld8(hci.cc_result(ev), BOOT_LIMITED_CCE) == 0
+}
+
+fn dev_revid(ev: u64) -> u64 {
+    return octets.ld16(hci.cc_result(ev), BOOT_DEV_REVID)
 }
 
 fn version_ok(ev: u64, n: u64) -> bool {
@@ -161,11 +198,15 @@ fn put_hex16(dst: u64, at: u64, v: u64) {
     }
 }
 
-fn fw_name(dst: u64, cnvi_top: u64, cnvr_top: u64) -> u64 {
+fn put_prefix(dst: u64) {
     octets.st8(dst, 0, 105)
     octets.st8(dst, 1, 98)
     octets.st8(dst, 2, 116)
     octets.st8(dst, 3, 45)
+}
+
+fn fw_name(dst: u64, cnvi_top: u64, cnvr_top: u64) -> u64 {
+    put_prefix(dst)
     put_hex16(dst, 4, swab_pack(cnvi_top))
     octets.st8(dst, 8, 45)
     put_hex16(dst, 9, swab_pack(cnvr_top))
@@ -178,7 +219,7 @@ fn fw_name(dst: u64, cnvi_top: u64, cnvr_top: u64) -> u64 {
 }
 
 fn put_dec(dst: u64, at: u64, v: u64) -> u64 {
-    var div: u64 = DIGITS_BASE * DIGITS_BASE
+    var div: u64 = DEC_DIV_MAX
     var pos: u64 = at
     var started: bool = false
     while div > 0 {
@@ -203,10 +244,7 @@ fn put_sfi_tail(dst: u64, at: u64) -> u64 {
 }
 
 fn legacy_name(dst: u64, variant: u64, hw_revision: u64, fw_revision: u64) -> u64 {
-    octets.st8(dst, 0, 105)
-    octets.st8(dst, 1, 98)
-    octets.st8(dst, 2, 116)
-    octets.st8(dst, 3, 45)
+    put_prefix(dst)
     var at: u64 = put_dec(dst, NAME_DIR_LEN, variant)
     octets.st8(dst, at, 45)
     at = put_dec(dst, at + 1, hw_revision)
@@ -215,8 +253,25 @@ fn legacy_name(dst: u64, variant: u64, hw_revision: u64, fw_revision: u64) -> u6
     return put_sfi_tail(dst, at)
 }
 
-fn legacy_file(dst: u64, ev: u64, canonical: bool) -> u64 {
+fn revid_name(dst: u64, variant: u64, revid: u64) -> u64 {
+    put_prefix(dst)
+    let at: u64 = put_dec(dst, NAME_DIR_LEN, variant)
+    octets.st8(dst, at, 45)
+    return put_sfi_tail(dst, put_dec(dst, at + 1, revid))
+}
+
+fn revid_file(dst: u64, variant: u64, revid: u64, canonical: bool) -> u64 {
+    if canonical || revid == NOT_FOUND {
+        return 0
+    }
+    return revid_name(dst, variant, revid)
+}
+
+fn legacy_file(dst: u64, ev: u64, revid: u64, canonical: bool) -> u64 {
     let variant: u64 = legacy_byte(ev, LEGACY_HW_VARIANT)
+    if needs_boot_params(ev) {
+        return revid_file(dst, variant, revid, canonical)
+    }
     if variant < LEGACY_VARIANT_FIRST || variant > LEGACY_VARIANT_LAST {
         return 0
     }
@@ -238,9 +293,10 @@ fn tlv_file(dst: u64, ev: u64) -> u64 {
     return fw_name(dst, cnvi, cnvr)
 }
 
-fn fw_file(dst: u64, ev: u64, canonical: bool) -> u64 {
+// revid: dev_revid from Read Boot Params, or NOT_FOUND when the controller was not asked.
+fn fw_file(dst: u64, ev: u64, revid: u64, canonical: bool) -> u64 {
     if is_legacy(ev) {
-        return legacy_file(dst, ev, canonical)
+        return legacy_file(dst, ev, revid, canonical)
     }
     if canonical {
         return 0

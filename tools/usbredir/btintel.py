@@ -4,6 +4,7 @@ OP_VERSION = 0xFC05
 OP_SECURE_SEND = 0xFC09
 OP_INTEL_RESET = 0xFC01
 OP_WRITE_BOOT_PARAMS = 0xFC0E
+OP_READ_BOOT_PARAMS = 0xFC0D
 EV_VENDOR = 0xFF
 SUB_BOOTUP = 0x02
 SUB_LOADED = 0x06
@@ -27,6 +28,13 @@ UNSHIPPED_HW_REVISION = 9
 LEGACY_FW_REVISION = 1
 SLOW_FW_REVISION = 2
 FW_BOOTLOADER = 0x06
+# Intel 8265 (WsP) as seen on the HP EliteBook (build 7999): words 0x06120C37 0x0F261A00, image ibt-12-<dev_revid>.sfi.
+WSP_VARIANT = 0x0C
+WSP_HW_REVISION = 0x12
+WSP_FW_REVISION = 0
+WSP_BUILD = bytes([0x1A, 0x26, 0x0F, 0])
+WSP_DEV_REVID = 16
+BOOT_PARAMS_LEN = 22
 FW_OPERATIONAL = 0x23
 
 TLV_CNVI_TOP = 0x10
@@ -59,9 +67,15 @@ class IntelBoot:
         self.tlv_format = kind == 'tlv'
         self.variant = UNSHIPPED_VARIANT if kind == 'unshipped' else LEGACY_VARIANT
         self.hw_revision = UNSHIPPED_HW_REVISION if kind == 'unshipped' else LEGACY_HW_REVISION
+        self.wsp = kind == 'wsp'
+        self.boot_params_read = False
+        if self.wsp:
+            self.variant, self.hw_revision = WSP_VARIANT, WSP_HW_REVISION
         self.fw = open(fw_path, 'rb').read() if fw_path else b''
         self.boot_param = boot_param_of(self.fw)
         self.fw_revision = SLOW_FW_REVISION if kind == 'slow' else LEGACY_FW_REVISION
+        if self.wsp:
+            self.fw_revision = WSP_FW_REVISION
         self.operational = False
         self.regions = self.empty_regions()
         self.reject_first_download = kind == 'retry'
@@ -86,12 +100,23 @@ class IntelBoot:
             return (bytes([0]) + tlv(TLV_CNVI_TOP, TLV_CNVI_VALUE, 4) + tlv(TLV_CNVR_TOP, TLV_CNVR_VALUE, 4)
                     + tlv(TLV_IMAGE_TYPE, image, 1) + tlv(TLV_SECURE_BOOT, 1, 1))
         variant = FW_OPERATIONAL if self.operational else FW_BOOTLOADER
-        return bytes([0, LEGACY_PLATFORM, self.variant, self.hw_revision, variant, self.fw_revision, 0, 0, 0, 0])
+        build = WSP_BUILD if self.wsp else bytes(4)
+        return bytes([0, LEGACY_PLATFORM, self.variant, self.hw_revision, variant, self.fw_revision]) + build
+
+    def boot_params(self):
+        self.boot_params_read = True
+        self.bt.log('btintel: read boot params dev_revid=%d' % WSP_DEV_REVID)
+        params = bytearray(BOOT_PARAMS_LEN)
+        struct.pack_into('<H', params, 3, WSP_DEV_REVID)
+        params[5] = 1
+        self.bt.complete(OP_READ_BOOT_PARAMS, bytes([0]) + bytes(params))
 
     def command(self, op, params, bulk):
         if op == OP_VERSION:
             self.bt.log('btintel: read version operational=%d' % int(self.operational))
             self.bt.complete(op, self.version_payload())
+        elif op == OP_READ_BOOT_PARAMS and not self.operational:
+            self.boot_params()
         elif op == OP_SECURE_SEND:
             self.secure_send(params, bulk)
         elif op == OP_INTEL_RESET:
@@ -125,6 +150,8 @@ class IntelBoot:
             self.bt.complete(OP_SECURE_SEND, bytes([0x12]))
             return
         if kind == SEND_CSS:
+            if self.wsp and not self.boot_params_read:
+                self.flaw('download started without read boot params, the image name needs dev_revid')
             self.regions = self.empty_regions()
             if self.reject_first_download:
                 self.reject_first_download = False

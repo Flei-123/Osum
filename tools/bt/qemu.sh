@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelunshipped intelslow intelretry}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 SCHED_WORDS="nokbd vfs"
@@ -22,7 +22,7 @@ printf 'echo ==START==\nsleep 2\ncat /dev/btctl\nsleep 3\ncat /proc/bluetooth\nc
 python3 -I tools/bt/mkibtfw.py "$T/ibt.sfi"
 python3 -I tools/bt/mkibtfw.py "$T/ibtslow.sfi" 200000
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ /lib/ /lib/firmware/ /lib/firmware/intel/ \
-    /lib/firmware/intel/ibt-19-0-4.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-0190-0291.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-19-32-2.sfi="$T/ibtslow.sfi" \
+    /lib/firmware/intel/ibt-19-0-4.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-0190-0291.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-19-32-2.sfi="$T/ibtslow.sfi" /lib/firmware/intel/ibt-12-16.sfi="$T/ibt.sfi" \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
     /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" /t/bt_slow.sh="$T/bt_slow.sh" /t/bt_intel.sh="$T/bt_intel.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
 for c in $CASES; do
@@ -212,6 +212,18 @@ for c in $CASES; do
         chk btt "scan works on the booted controller" 'devices 3'
         grep -aq 'bt violations=0' "$T/btt.gadget" && ok "btt: model saw no malformed command" || bad "btt: model violations"
         panics btt
+        ;;
+    intelwsp)
+        # Intel 8265 (HP EliteBook): legacy words 0x06120C37, image named by dev_revid from Read Boot Params.
+        BASEW="$SCHED_WORDS" GARGS="--bt intelwsp --bt-fw $T/ibt.sfi" run btw btintel boot bt_intel.sh
+        chk btw "wsp name from variant and dev_revid" 'intelfw ibt-12-16.sfi'
+        chk btw "firmware loaded" 'bt: intel firmware loaded'
+        chk btw "proc reports ok" 'intel ok'
+        chk btw "scan works on the booted controller" 'devices 3'
+        grep -aq 'btintel: read boot params' "$T/btw.gadget" && ok "btw: model answered read boot params" || bad "btw: boot params never asked"
+        grep -aq 'btintel: firmware download complete' "$T/btw.gadget" && ok "btw: model received the whole image over bulk" || bad "btw: download not completed"
+        grep -aq 'bt violations=0' "$T/btw.gadget" && ok "btw: model saw no malformed command" || bad "btw: model violations"
+        panics btw
         ;;
     intelunshipped)
         GARGS="--bt intelunshipped --bt-fw $T/ibt.sfi" run btm btintel boot bt.sh

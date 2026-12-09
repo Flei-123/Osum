@@ -29,6 +29,7 @@ const C_TYPEOK: u64 = 7
 const C_FWLEN: u64 = 8
 const C_LEGACY: u64 = 9
 const C_EARLY: u64 = 10
+const LEGACY_WSP: u64 = 2
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -105,6 +106,12 @@ fn legacy_version_event(op: bool) -> u64 {
     octets.st8(e, 9, variant)
     octets.st8(e, 10, 1)
     octets.st32(e, 11, 0)
+    // HP EliteBook 8265 (build 7999 klog): version words 0x06120C37 0x0F261A00.
+    if cs[C_LEGACY as usize] == LEGACY_WSP {
+        octets.st8(e, 7, 0x0C)
+        octets.st8(e, 8, 0x12)
+        octets.st32(e, 10, 0x0F261A00)
+    }
     return 15
 }
 
@@ -256,6 +263,15 @@ fn early_loaded_flow() {
     chk("early loaded event still resets exactly once", cs[C_RESETS as usize] == 1)
 }
 
+fn wsp_flow() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_LEGACY as usize] = LEGACY_WSP
+    drive(len)
+    chk("8265 wsp bootloader flow reaches done", intelload.state(pl()) == intelload.L_DONE && cs[C_RESETS as usize] == 1)
+    chk("8265 wsp payload fragments sent verbatim", same(px() + 640, pf() + 644, len - 644))
+}
+
 fn legacy_flow() {
     let len: u64 = build_firmware(true)
     reset_ctl(1, len)
@@ -296,21 +312,21 @@ fn legacy_names() {
     var w4: [u8; 17] = "ibt-19-255-0.sfi\0"
     let m: u64 = legacy_version_event(false)
     chk("legacy event is detected", intel.is_legacy(pe1()) && intel.img_type(pe1()) == intel.IMG_BOOTLOADER)
-    chk("legacy name uses decimal variant, hardware and firmware revision", intel.fw_file(nb, pe1(), false) == 15 && name_is(nb, (&w1[0]) as *mut u8))
-    chk("legacy fallback name is the shared hrp image", intel.fw_file(nb, pe1(), true) == 14 && name_is(nb, (&w2[0]) as *mut u8))
-    octets.st8(pe1(), 7, 0x0B)
-    chk("variant without a naming rule gets no name", intel.fw_file(nb, pe1(), false) == 0 && intel.fw_file(nb, pe1(), true) == 0)
+    chk("legacy name uses decimal variant, hardware and firmware revision", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 15 && name_is(nb, (&w1[0]) as *mut u8))
+    chk("legacy fallback name is the shared hrp image", intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 14 && name_is(nb, (&w2[0]) as *mut u8))
+    octets.st8(pe1(), 7, 0x10)
+    chk("variant without a naming rule gets no name", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 0 && intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 0)
     octets.st8(pe1(), 7, 0x14)
-    chk("cyclone peak has no fallback", intel.fw_file(nb, pe1(), false) != 0 && intel.fw_file(nb, pe1(), true) == 0)
+    chk("cyclone peak has no fallback", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) != 0 && intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 0)
     octets.st8(pe1(), 7, 0x13)
     octets.st8(pe1(), 8, 255)
     octets.st8(pe1(), 10, 100)
-    chk("three digit revisions are printed in full", intel.fw_file(nb, pe1(), false) == 18 && name_is(nb, (&w3[0]) as *mut u8))
+    chk("three digit revisions are printed in full", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 18 && name_is(nb, (&w3[0]) as *mut u8))
     octets.st8(pe1(), 10, 0)
-    chk("zero revision prints one digit", intel.fw_file(nb, pe1(), false) == 16 && name_is(nb, (&w4[0]) as *mut u8))
+    chk("zero revision prints one digit", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 16 && name_is(nb, (&w4[0]) as *mut u8))
     cs[C_LEGACY as usize] = 0
     let t: u64 = version_event(false)
-    chk("tlv event is not legacy", !intel.is_legacy(pe1()) && intel.fw_file(nb, pe1(), false) == 17 && intel.fw_file(nb, pe1(), true) == 0)
+    chk("tlv event is not legacy", !intel.is_legacy(pe1()) && intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 17 && intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 0)
     chk("only secure send uses the bulk pipe", intel.uses_bulk(intel.OP_SECURE_SEND) && !intel.uses_bulk(intel.OP_RESET) && !intel.uses_bulk(intel.OP_READ_VERSION) && m == 15 && t > 0)
 }
 
@@ -370,6 +386,7 @@ fn main() -> i32 {
     early_loaded_flow()
     legacy_flow()
     legacy_names()
+    wsp_flow()
     already_running()
     bad_firmware()
     controller_faults()

@@ -32,7 +32,7 @@ EV_EXTENDED = 0x2F
 EV_LE_META = 0x3E
 LE_MASK_BIT = 61
 
-INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow', 'intelretry': 'retry'}
+INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow', 'intelretry': 'retry', 'intelwsp': 'wsp'}
 SLOW_EVENT_DELAY_S = 0.005
 HCI_VERSION = 9
 MANUFACTURER = 0x0002
