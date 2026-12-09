@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ntfsshrink.codes
+import dualkern
+import errname
+import libc.errno
+import fuiscene
+import instfail
+import instkern
+import libc.io
+import lineout
+import msg
+import shrinkflow
+import ulib
+import installer.insacct
+import installer.insacctio
+import installer.insbase
+import installer.insdisk
+
+static mut tabtext: [u8; 80] = [0 as u8; 80]
+
+static mut k_re_go: [u8; 12] = "re.go.reuse\0"
+
+static mut k_re_head: [u8; 10] = "re.head\0\0\0"
+
+static mut k_re_none: [u8; 10] = "re.none\0\0\0"
+
+static mut k_re_ask_a: [u8; 11] = "re.ask.pre\0"
+
+static mut k_re_ask_b: [u8; 12] = "re.ask.post\0"
+
+static mut m_re_sel: [u8; 22] = "installer: reuse sel=\0"
+
+static mut m_sh_prog: [u8; 19] = "installer: shprog=\0"
+
+static mut k_s_account: [u8; 24] = "installer.step.account\0\0"
+
+static mut k_s_check: [u8; 22] = "installer.step.check\0\0"
+
+const ST_ACCOUNT: u64 = 10
+
+const DISK_ATTEMPTS: u64 = 3
+
+static mut k_pick: [u8; 16] = "installer.pick\0\0"
+
+static mut k_priv: [u8; 18] = "installer.privacy\0"
+
+static mut k_go: [u8; 14] = "installer.go\0\0"
+
+static mut k_none: [u8; 16] = "installer.none\0\0"
+
+static mut k_busy: [u8; 16] = "installer.busy\0\0"
+
+static mut k_sel: [u8; 15] = "installer.sel\0\0"
+
+static mut k_warn: [u8; 16] = "installer.warn\0\0"
+
+static mut k_s_gpt: [u8; 20] = "installer.step.gpt\0\0"
+
+static mut k_s_esp: [u8; 20] = "installer.step.esp\0\0"
+
+static mut k_s_copy: [u8; 21] = "installer.step.copy\0\0"
+
+static mut k_s_grow: [u8; 21] = "installer.step.grow\0\0"
+
+static mut k_s_boot: [u8; 21] = "installer.step.boot\0\0"
+
+static mut k_done: [u8; 16] = "installer.done\0\0"
+
+static mut k_donehint: [u8; 21] = "installer.done.hint\0\0"
+
+static mut k_donewho: [u8; 24] = "installer.done.account\0\0"
+
+static mut k_d_nhead: [u8; 17] = "dual.neben.head\0\0"
+
+static mut k_d_go: [u8; 9] = "dual.go\0\0"
+
+fn shrink_show() {
+    build_status()
+    fuiscene.refresh()
+    fuiscene.repaint_now()
+}
+
+fn shrink_tick(phase: u64, pct: u64) -> u64 {
+    let all: u64 = shrinkflow.overall_pct(phase, pct)
+    if all == insbase.d_shrink_pct && insbase.d_shrink_run != 0 {
+        return 0
+    }
+    insbase.d_shrink_pct = all
+    insbase.d_shrink_run = 1
+    shrink_show()
+    if all % 10 == 0 || all == 100 {
+        insdisk.say(insdisk.ptr((&m_sh_prog[0 as usize]) as u64))
+        lineout.add_unum(all)
+        lineout.end_line()
+    }
+    return 0
+}
+
+fn shrink_now(dev: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, ulib.O_RDWR, 0)
+    if ulib.bad(fd) {
+        insbase.d_shrink_fail = codes.E_IO
+        return false
+    }
+    let sect_count: u64 = io.size_of(dev) / instkern.BS
+    shrinkflow.bind(fd, sect_count, dev)
+    shrinkflow.recover_pending()
+    var r: u64 = codes.E_NO_SPACE
+    if shrinkflow.scan() == shrinkflow.S_OFFER {
+        insbase.d_shrink_pct = 0
+        insbase.d_shrink_run = 1
+        shrink_show()
+        r = shrinkflow.run_shrink(shrinkflow.free_target(shrinkflow.offer_free()), shrink_tick)
+        insbase.d_shrink_run = 0
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    insdisk.say(insdisk.ptr((&insbase.m_sh_state[0 as usize]) as u64))
+    lineout.add_unum(200 + r)
+    lineout.end_line()
+    insbase.d_shrink_fail = r
+    insacct.fetch_table(dev)
+    return r == codes.E_OK
+}
+
+fn rebuild_view() {
+    insbase.sel_part = 0xFFFFFFFFFFFFFFFF
+    insacct.build_ptable()
+    insacct.build_dual_rows()
+    insacctio.view_dump()
+    fuiscene.table_set_blob(insbase.K_PTAB, (&insbase.pblob[0 as usize]) as u64)
+    build_status()
+    fuiscene.refresh()
+}
+
+fn way_possible() -> bool {
+    if insbase.chosen >= insbase.p_count {
+        return false
+    }
+    if !insacctio.account_valid() {
+        return false
+    }
+    if !insacctio.crypt_valid() {
+        return false
+    }
+    if insbase.which_way == 1 {
+        return insbase.d_possible >= 1
+    }
+    if insbase.which_way == 2 {
+        return insacctio.reuse_ok()
+    }
+    return true
+}
+
+fn auto_pick() {
+    var i: u64 = 0
+    while i < dualkern.entry_count() && insbase.d_read != 0 {
+        if dualkern.osum_target(i) {
+            sel_pick(i)
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn sel_is_osum() -> bool {
+    if insbase.d_read == 0 || !dualkern.gpt_verify() {
+        return false
+    }
+    return insbase.sel_part < dualkern.entry_count() && dualkern.p_typ(insbase.sel_part) == dualkern.T_OSUM
+}
+
+fn sel_pick(idx: u64) {
+    insbase.sel_part = 0xFFFFFFFFFFFFFFFF
+    if insbase.d_read != 0 && dualkern.gpt_verify() && idx < dualkern.entry_count() {
+        insbase.sel_part = idx
+        insbase.sel_start = dualkern.p_start(idx)
+        insbase.sel_end = dualkern.p_end(idx)
+        insdisk.say(insdisk.ptr((&m_re_sel[0 as usize]) as u64))
+        lineout.add_unum(idx + 1)
+        lineout.end_line()
+    }
+}
+
+fn sel_ask_text() {
+    insdisk.b_start((&insbase.askbuf[0 as usize]) as u64, 240)
+    insdisk.b_s(msg.get(insdisk.ptr((&k_re_ask_a[0 as usize]) as u64)))
+    var k: u64 = 0
+    var more: bool = true
+    while k < 35 && more {
+        let ch: u64 = dualkern.p_name_ch(insbase.sel_part, k)
+        if ch == 0 {
+            more = false
+        } else {
+            insdisk.b_c(ch)
+            k = k + 1
+        }
+    }
+    insdisk.b_c(32)
+    insdisk.b_c(40)
+    insdisk.b_n((insbase.sel_end - insbase.sel_start + 1) / 2048)
+    insdisk.b_c(32)
+    insdisk.b_c(77)
+    insdisk.b_c(105)
+    insdisk.b_c(66)
+    insdisk.b_c(41)
+    insdisk.b_c(32)
+    insdisk.b_s(msg.get(insdisk.ptr((&k_re_ask_b[0 as usize]) as u64)))
+    insdisk.b_end()
+}
+
+fn way_button_text() -> u64 {
+    if insbase.which_way == 2 {
+        return msg.get(insdisk.ptr((&k_re_go[0 as usize]) as u64))
+    }
+    if insbase.which_way == 1 && insbase.d_possible == 2 {
+        return msg.get(shrinkflow.key_go())
+    }
+    if insbase.which_way == 1 {
+        return msg.get(insdisk.ptr((&k_d_go[0 as usize]) as u64))
+    }
+    return msg.get(insdisk.ptr((&k_go[0 as usize]) as u64))
+}
+
+fn build_tabs() {
+    insdisk.b_start((&tabtext[0 as usize]) as u64, 80)
+    insdisk.b_s(msg.get(insdisk.ptr((&insbase.k_d_t_whole[0 as usize]) as u64)))
+    insdisk.b_c(9)
+    insdisk.b_s(msg.get(insdisk.ptr((&insbase.k_d_t_beside[0 as usize]) as u64)))
+    insdisk.b_end()
+}
+
+fn build_status() {
+    insdisk.b_start((&insbase.line_buf[0 as usize]) as u64, 200)
+    if insbase.p_count == 0 {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_none[0 as usize]) as u64)))
+    } else if insbase.d_shrink_run != 0 {
+        insdisk.b_s(msg.get(shrinkflow.key_busy()))
+    } else if insbase.running != 0 {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_busy[0 as usize]) as u64)))
+    } else if insbase.finished != 0 {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_done[0 as usize]) as u64)))
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_donehint[0 as usize]) as u64)))
+        if insbase.account_on != 0 && insbase.done_name[0 as usize] != 0 {
+            insdisk.b_c(32)
+            insdisk.b_s(msg.get(insdisk.ptr((&k_donewho[0 as usize]) as u64)))
+            insdisk.b_c(32)
+            insdisk.b_s(insdisk.ptr((&insbase.done_name[0 as usize]) as u64))
+        }
+    } else if insbase.chosen >= insbase.p_count {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_pick[0 as usize]) as u64)))
+
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_priv[0 as usize]) as u64)))
+    } else {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_sel[0 as usize]) as u64)))
+        insdisk.b_c(32)
+        insdisk.b_s(insdisk.nptr(insbase.chosen))
+        insdisk.b_c(32)
+        insdisk.b_c(45)
+        insdisk.b_c(45)
+        insdisk.b_c(32)
+
+        if insbase.which_way == 2 {
+            insdisk.b_s(msg.get(insdisk.ptr((&k_re_head[0 as usize]) as u64)))
+            if !insacctio.reuse_ok() {
+                insdisk.b_c(32)
+                insdisk.b_s(msg.get(insdisk.ptr((&k_re_none[0 as usize]) as u64)))
+            }
+        } else if insbase.which_way == 1 {
+            insdisk.b_s(msg.get(insdisk.ptr((&k_d_nhead[0 as usize]) as u64)))
+        } else {
+            insdisk.b_s(msg.get(insdisk.ptr((&k_warn[0 as usize]) as u64)))
+        }
+    }
+    insdisk.b_end()
+}
+
+fn step_key(s: u64) -> u64 {
+    if s == instkern.S_GPT {
+        return insdisk.ptr((&k_s_gpt[0 as usize]) as u64)
+    }
+    if s == instkern.S_ESP {
+        return insdisk.ptr((&k_s_esp[0 as usize]) as u64)
+    }
+    if s == instkern.S_COPY {
+        return insdisk.ptr((&k_s_copy[0 as usize]) as u64)
+    }
+    if s == instkern.S_GROW {
+        return insdisk.ptr((&k_s_grow[0 as usize]) as u64)
+    }
+    if s == instkern.S_BOOT {
+        return insdisk.ptr((&k_s_boot[0 as usize]) as u64)
+    }
+    return insdisk.ptr((&k_s_check[0 as usize]) as u64)
+}
+
+fn build_step() {
+    insdisk.b_start((&insbase.step_row[0 as usize]) as u64, 200)
+    let s: u64 = insbase.st_show
+    if s == 0 {
+        insdisk.b_end()
+        return
+    }
+    if s == ST_ACCOUNT {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_s_account[0 as usize]) as u64)))
+        insdisk.b_end()
+        return
+    }
+    insdisk.b_n(s)
+    insdisk.b_c(47)
+    insdisk.b_n(instkern.step_count() - 1)
+    insdisk.b_c(32)
+    if s == instkern.S_GPT {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_s_gpt[0 as usize]) as u64)))
+    } else if s == instkern.S_ESP {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_s_esp[0 as usize]) as u64)))
+    } else if s == instkern.S_COPY {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_s_copy[0 as usize]) as u64)))
+        insdisk.b_c(32)
+        insdisk.b_n(instkern.progress_permille() / 10)
+        insdisk.b_c(37)
+    } else if s == instkern.S_GROW {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_s_grow[0 as usize]) as u64)))
+    } else if s == instkern.S_BOOT {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_s_boot[0 as usize]) as u64)))
+    } else {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_done[0 as usize]) as u64)))
+    }
+    insdisk.b_end()
+}
+
+fn unlock_reason() -> u64 {
+    if errname.effective_uid() != 0 {
+        return instfail.R_NEEDS_ROOT
+    }
+    return instfail.R_UNLOCK
+}
+
+fn open_reason(result: u64, default_reason: u64) -> u64 {
+    if errname.code_of(result) == errno.E_ACCES {
+        return instfail.R_NEEDS_ROOT
+    }
+    return default_reason
+}
+
+fn show_account_step() {
+    insbase.st_show = ST_ACCOUNT
+    insbase.st_pct = 1
+    build_step()
+    fuiscene.refresh()
+    fuiscene.repaint_now()
+}
+
+fn write_gpt_retry(fd: u64, sect_count: u64, esp_sector: u64) -> bool {
+    var attempt: u64 = 0
+    while attempt < DISK_ATTEMPTS {
+        if instkern.gpt_write(fd, sect_count, esp_sector) {
+            return true
+        }
+        attempt = attempt + 1
+    }
+    return false
+}
+
+fn create_esp_retry(fd: u64, esp_sector: u64) -> bool {
+    var attempt: u64 = 0
+    while attempt < DISK_ATTEMPTS {
+        if instkern.fat32_create(fd, instkern.plan_esp_start(), esp_sector) {
+            return true
+        }
+        attempt = attempt + 1
+    }
+    return false
+}
+
+fn copy_reason(default_reason: u64) -> u64 {
+    let e: u64 = instkern.error_at()
+    if e == instkern.F_TIMEOUT {
+        return instfail.R_TIMEOUT
+    }
+    if e == instkern.F_ABORT {
+        return instfail.R_CANCEL
+    }
+    return default_reason
+}
+
+fn first_start() -> u64 {
+    var lo: u64 = 0xFFFFFFFFFFFFFFFF
+    var i: u64 = 0
+    while i < dualkern.entry_count() {
+        if dualkern.p_start(i) < lo {
+            lo = dualkern.p_start(i)
+        }
+        i = i + 1
+    }
+    return lo
+}
