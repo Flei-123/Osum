@@ -10,11 +10,13 @@ import mm.mmframe
 import libc.numeric
 import bus.pci
 import hdaquirk.quirktab
+import hdaquirk.automute
 import libc.regio
 import serial
 import lib.modes.words_audio
 import drv.snd.hda.hdacore.hda_base
 import drv.snd.hda.hdacore.hda_ctrl
+import drv.snd.hda.hdacore.hda_jack
 
 const RATE_OLD: u64 = 44100
 
@@ -282,8 +284,8 @@ fn apply_quirks(state: u64) {
     hda_ctrl.s(state, hda_base.S_QOPS, n)
 }
 
-fn setup_path(state: u64) {
-    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+// Powers and unmutes every node of the stored path and selects the connections towards the converter.
+fn setup_route(state: u64, cad: u64) {
     let len: u64 = hda_ctrl.g(state, hda_base.S_PLEN)
     let idxw: u64 = hda_ctrl.g(state, hda_base.S_PIDX)
     var i: u64 = 0
@@ -317,6 +319,11 @@ fn setup_path(state: u64) {
         }
         i = i + 1
     }
+}
+
+fn setup_path(state: u64) {
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    setup_route(state, cad)
 
     let pin: u64 = hda_ctrl.g(state, hda_base.S_PIN)
     let pc: u64 = hda_ctrl.node_pincap(state, pin)
@@ -340,6 +347,31 @@ fn setup_path(state: u64) {
         hda_ctrl.s(state, S_AMPOFF, amp_offset(pa))
         hda_ctrl.s(state, S_AMPSTEPS, amp_steps(pa))
     }
+    setup_hp_jack(state, cad)
+}
+
+// Routes the headphone pin to the stream's converter (seek_dac_to overwrites the stored path, so it is
+// saved and restored) and arms the jack poll; the speaker pin is then muted while a plug is inserted.
+fn setup_hp_jack(state: u64, cad: u64) {
+    let out_pin: u64 = hda_ctrl.g(state, hda_base.S_PIN)
+    let hp: u64 = find_hp_pin(state)
+    if !automute.jack_usable(hda_ctrl.node_pincap(state, hp), hp, out_pin) {
+        hda_jack.arm(state, 0, false)
+        return
+    }
+    let plen: u64 = hda_ctrl.g(state, hda_base.S_PLEN)
+    let path: u64 = hda_ctrl.g(state, hda_ctrl.S_PATH)
+    let pidx: u64 = hda_ctrl.g(state, hda_base.S_PIDX)
+    let dac: u64 = hda_ctrl.g(state, hda_base.S_DAC)
+    let routed: bool = hda_ctrl.seek_dac_to(state, hp, dac)
+    if routed {
+        setup_route(state, cad)
+    }
+    hda_ctrl.s(state, hda_base.S_PLEN, plen)
+    hda_ctrl.s(state, hda_ctrl.S_PATH, path)
+    hda_ctrl.s(state, hda_base.S_PIDX, pidx)
+    hda_ctrl.s(state, hda_base.S_DAC, dac)
+    hda_jack.arm(state, hp, routed)
 }
 
 fn fmt_word(hz: u64) -> u64 {
