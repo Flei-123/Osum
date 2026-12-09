@@ -34,16 +34,21 @@ static_checks() {
     has "fuiscene scrolls the table viewport" "$r/kernel/user/fuiscene/fsrun.fi" 'fsctpix.scroll(k, delta'
     has "fuiscene releases the band at SCROLL_END" "$r/kernel/user/fuiscene/fsrun.fi" 'fsctpix.scroll_end(now)'
     has "the pump ticks the spring" "$r/kernel/user/fuiscene/fsrun.fi" 'fsctpix.tick('
+    has "a table at its end hands the wheel to the pane" "$r/kernel/user/fuiscene/fsrun.fi" '(!chain || fsctpix.can_scroll(k, delta))'
+    has "a text field at its end hands the wheel to the pane" "$r/kernel/user/fuiscene/fsrun.fi" '(!chain || fsedpix.can_scroll(ek, delta))'
+    has "the wheel is chained before the pane scrolls" "$r/kernel/user/fuiscene/fsrun.fi" 'if !side && inner_scroll(x, y, delta, true) {'
+    has "pane content height reaches the deepest child" "$r/kernel/user/fuiscene/fsctl.fi" 'ch = pane_content_h(cn)'
+    has "pane scroll bar is in device pixels" "$r/kernel/user/fuiscene/fsctl.fi" 'viewport.viewport_set_bar(pane_vp(slot), fscore.sp(PANE_BAR) as usize)'
     if grep -rEqa 'fn (paint_list|paint_table|row_under|scroll_to|paint_scroll|row_h_of)\b' "$h"; then echo "FAIL row-based scroll code is back in the host"; fi
     if grep -rEa 'K_(LIST|TABLE)\b' "$h" | grep -qv '/hbase.fi:'; then echo "FAIL the host uses row list/table widgets again"; fi
 }
 
 real=$(static_checks "$PWD")
-if [ -z "$real" ]; then ok "static wiring holds"; pass=$((pass+9)); else bad "static wiring"; echo "$real"; fi
+if [ -z "$real" ]; then ok "static wiring holds"; pass=$((pass+14)); else bad "static wiring"; echo "$real"; fi
 
 mutant() { # name python-expression-on-s (file relative to root) old new  |  special 'add'
     local d="$T/m_$1"; rm -rf "$d"; mkdir -p "$d/kernel/user"
-    cp kernel/user/fuiapp.fi "$d/kernel/user/"; cp -r kernel/user/fuiapp "$d/kernel/user/"; mkdir -p "$d/kernel/user/fuiscene"; cp kernel/user/fuiscene/fsrun.fi "$d/kernel/user/fuiscene/"
+    cp kernel/user/fuiapp.fi "$d/kernel/user/"; cp -r kernel/user/fuiapp "$d/kernel/user/"; mkdir -p "$d/kernel/user/fuiscene"; cp kernel/user/fuiscene/fsrun.fi kernel/user/fuiscene/fsctl.fi "$d/kernel/user/fuiscene/"
     python3 -I - "$d/$2" "$3" "$4" <<'PYEOF'
 import sys
 p, old, new = sys.argv[1:4]
@@ -61,6 +66,10 @@ mutant lost-sign kernel/user/fuiapp.fi '(b & 0xFFFF) | 0xFFFFFFFFFFFF0000' '(b &
 mutant whole-units kernel/user/fuiscene/fsrun.fi '(q16 as f64) / (fuiapp.SCROLL_UNIT as f64)' '((q16 / fuiapp.SCROLL_UNIT) as f64)'
 mutant no-spring-release kernel/user/fuiscene/fsrun.fi 'fsctpix.scroll_end(now)' 'false'
 mutant no-tick kernel/user/fuiscene/fsrun.fi 'fsctpix.tick(' 'fsctpix.idle('
+mutant no-table-chaining kernel/user/fuiscene/fsrun.fi '(!chain || fsctpix.can_scroll(k, delta))' 'true'
+mutant no-field-chaining kernel/user/fuiscene/fsrun.fi '(!chain || fsedpix.can_scroll(ek, delta))' 'true'
+mutant box-only-content kernel/user/fuiscene/fsctl.fi 'ch = pane_content_h(cn)' 'ch = widget.w_h(e)'
+mutant unscaled-bar kernel/user/fuiscene/fsctl.fi 'fscore.sp(PANE_BAR) as usize)' 'PANE_BAR as usize)'
 mutant row-scroll-back kernel/user/fuiapp/host/hdraw.fi 'fn key_mod() -> u64 {' 'fn scroll_to(i: u64, z: u64) {
 }
 

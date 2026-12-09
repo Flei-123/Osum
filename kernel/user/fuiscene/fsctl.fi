@@ -494,7 +494,7 @@ const ROOT_PANE_SLOT: u64 = 2
 
 const PANE_BYTES: u64 = 1024
 
-const PANE_BAR: usize = 8
+const PANE_BAR: u64 = 8
 
 static mut pane_mem: [u8; 3072] = [0 as u8; 3072]
 
@@ -509,13 +509,48 @@ fn pane_vp(slot: u64) -> *mut viewport.Viewport {
     return (((&pane_mem[0 as usize]) as u64) + slot * PANE_BYTES) as *mut viewport.Viewport
 }
 
+// Lowest bottom edge (absolute y) of node i and its visible descendants. A nested pane counts with its own box only:
+// its content is clipped, so it never makes the outer pane longer.
+fn subtree_bottom(sc: *mut scene.Scene, i: usize, depth: u64) -> f64 {
+    var bottom: f64 = scene.node_y(sc, i) + scene.node_h(sc, i)
+    if depth >= 64 || scene.node_kind(sc, i) == scene.N_VIEWPORT {
+        return bottom
+    }
+    var k: usize = scene.scene_first_child(sc, i)
+    while k != scene.SCENE_NONE {
+        if !scene.node_hidden(sc, k) {
+            let kb: f64 = subtree_bottom(sc, k, depth + 1)
+            if kb > bottom {
+                bottom = kb
+            }
+        }
+        k = scene.scene_next_sibling(sc, k)
+    }
+    return bottom
+}
+
+// Content height of a pane: the laid-out box, or deeper when a child (wrapped row, margin, reflowed paragraph)
+// reaches below it -- the box alone stopped the scroll short of the last control.
+fn pane_content_h(cn: usize) -> f64 {
+    let sc: *mut scene.Scene = fscore.sc()
+    let reach: f64 = subtree_bottom(sc, cn, 0) - scene.node_y(sc, cn)
+    if reach > scene.node_h(sc, cn) {
+        return reach
+    }
+    return scene.node_h(sc, cn)
+}
+
 fn pane_sync(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     let v: *mut viewport.Viewport = pane_vp(ud)
-    var cw: f64 = viewport.viewport_w(v) - (PANE_BAR as f64)
+    var cw: f64 = viewport.viewport_w(v) - (viewport.viewport_bar_pt(v) as f64)
     if cw < 1.0 {
         cw = 1.0
     }
-    let ch: f64 = widget.w_h(e)
+    var ch: f64 = widget.w_h(e)
+    let cn: usize = fsbase.pane_cn[(ud) as usize]
+    if cn != fsbase.NONE && cn < scene.scene_count(fscore.sc()) {
+        ch = pane_content_h(cn)
+    }
     if viewport.viewport_content_w(v) != cw || viewport.viewport_content_h(v) != ch {
         viewport.viewport_set_content(v, cw, ch)
         fscore.touch()
@@ -536,7 +571,8 @@ fn pane_open_sized(parent: usize, slot: u64, w: u64, h: u64) -> usize {
         *pane_vp(slot) = viewport.viewport_new(0.0, 0.0, 100.0, 100.0, 100.0, 100.0)
         pane_ready[(slot) as usize] = true
     }
-    viewport.viewport_set_bar(pane_vp(slot), PANE_BAR)
+    // in device pixels like the viewport rect: viewport.fi does not scale the bar (see bars_needed there)
+    viewport.viewport_set_bar(pane_vp(slot), fscore.sp(PANE_BAR) as usize)
     viewport.viewport_set_wheel_overscroll(pane_vp(slot), true)
     let vn: usize = scene.scene_add(fscore.sc(), parent, scene.N_VIEWPORT)
     if vn == scene.SCENE_NONE {
@@ -598,7 +634,7 @@ fn pane_set_own_reveal(slot: u64, on: bool) {
 }
 
 fn pane_laid_out(slot: u64, cn: usize) -> bool {
-    let h: f64 = scene.node_h(fscore.sc(), cn)
+    let h: f64 = pane_content_h(cn)
     let known: f64 = viewport.viewport_content_h(pane_vp(slot))
     return h >= 1.0 && h - known < 1.0 && known - h < 1.0
 }
