@@ -96,7 +96,7 @@ for S in ebpf__run ebpfver__verify ebpfmap__update ebpfhook__xdp; do
     n=$(nm "$KERN.elf" 2>/dev/null | grep -c "$S")
     num "$S ist in den Kern gebunden" "$n" ge 1
 done
-n=$(grep -c 'ebpfhook.xdp' kernel/net/inet.fi)
+n=$(cat kernel/net/inet.fi kernel/net/inet/*.fi | grep -c 'ebpfhook.xdp')
 num "kernel/net/inet.fi ruft den Haken am Eingang des Geraets" "$n" ge 1
 
 # =====================================================================

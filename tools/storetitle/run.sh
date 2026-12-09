@@ -20,7 +20,7 @@ PORT_BASE=${STORETITLE_PORT:-19400}
 MUT="$OUT/mutant"
 mkdir -p "$MUT/bin"
 cp -a kernel/user "$MUT/user"
-python3 -I - "$MUT/user/store.fi" <<'PY'
+python3 -I - "$MUT/user/store/stmain.fi" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
@@ -32,7 +32,7 @@ if patched == body:
     sys.exit("mutant anchor missing")
 open(path, "w", encoding="utf-8").write(text[:start] + patched + text[end:])
 PY
-if [ $? -ne 0 ] || cmp -s kernel/user/store.fi "$MUT/user/store.fi"; then
+if [ $? -ne 0 ] || cmp -s kernel/user/store/stmain.fi "$MUT/user/store/stmain.fi"; then
     bad "mutant source is identical to the real source"; finish
 fi
 if USRC="$MUT/user" bash tools/sync/build.sh "$MUT/bin" 0 store > "$MUT/cc.log" 2>&1; then

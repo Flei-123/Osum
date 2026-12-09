@@ -128,7 +128,7 @@ grep -q 'CR4_OSFXSR' kernel/arch/x86_64/fpu.fi \
 grep -q 'fpu.apply_here' kernel/arch/x86_64/smp.fi \
     && ok "and every further core too (fpu.apply_here in ap_main)" \
     || bad "the APs get no SSE"
-grep -q 'fpu.switch' kernel/sched/sched.fi \
+grep -q 'fpu.switch' kernel/sched/sched.fi kernel/sched/sched/*.fi \
     && ok "sched.fi rettet die Vektorregister beim Umschalten (fpu.switch)" \
     || bad "the vector registers are not saved on switching"
 
