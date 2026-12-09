@@ -10,11 +10,7 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 echo "== ops: 8265 device operations =="
-if $FIRNC tools/wlan/ops.fi -o "$D/ops" 2> "$D/err"; then ok "tools/wlan/ops.fi builds"; else bad "build"; head -20 "$D/err"; mut 's/if !(\*o).lq_sent || !(\*o).ptk_set { return false }/if !(*o).lq_sent { return false }/' "station rate before the pairwise key" iwl_ops.fi
-mut 's/return frame.art(fcv) == frame.KIND_DATA \&\& frame.geschuetzt(fcv)/return frame.art(fcv) == frame.KIND_DATA/' "station rate for unprotected data" iwl_ops.fi
-mut 's/        rate = 0$/        rate = 1/' "station rate frames carry no fixed rate" iwl_ops.fi
-mut 's/    (\*o).lq_sent = true/    (*o).lq_sent = false/' "LQ_CMD marks the station as rate controlled" iwl_ops.fi
-echo "RESULT pass=$pass fail=$fail"; exit 1; fi
+if $FIRNC tools/wlan/ops.fi -o "$D/ops" 2> "$D/err"; then ok "tools/wlan/ops.fi builds"; else bad "build"; head -20 "$D/err"; echo "RESULT pass=$pass fail=$fail"; exit 1; fi
 python3 -I tools/wlan/ops.py "$D/ops" > "$D/out"; grep -v '^  OK' "$D/out"
 n=$(grep -c '^  OK' "$D/out"); f=$(grep -c '^  FAIL' "$D/out")
 pass=$((pass+n)); fail=$((fail+f))
@@ -40,5 +36,10 @@ mut 's/ \&\& fw_uid + 1 != (\*o).scan_uid//' "scan complete uid off by one from 
 mut 's/if fw_uid != (\*o).scan_uid \&\& fw_uid + 1 != (\*o).scan_uid { return }//' "scan complete uid not checked" iwl_ops.fi
 mut 's/    (\*o).fail_step = step/    (*o).fail_step = 0/' "failed setup step not recorded" iwl_ops.fi
 mut 's/    if !step_done(o, STEP_PHY_CTX) {/    if true {/' "setup retry resends finished steps" iwl_ops.fi
+mut 's/if !(\*o).lq_sent || !(\*o).ptk_set { return false }/if !(*o).lq_sent { return false }/' "station rate before the pairwise key" iwl_ops.fi
+mut 's/return frame.art(fcv) == frame.KIND_DATA \&\& sealed/return frame.art(fcv) == frame.KIND_DATA/' "station rate for unsealed data" iwl_ops.fi
+mut 's/sta_rate_ok(o, fcv, frame.geschuetzt(fcv) || protect)/sta_rate_ok(o, fcv, frame.geschuetzt(fcv))/' "Q_HWC sealed data keeps the fixed 6M rate" iwl_ops.fi
+mut 's/        rate = 0$/        rate = 1/' "station rate frames carry no fixed rate" iwl_ops.fi
+mut 's/    (\*o).lq_sent = true/    (*o).lq_sent = false/' "LQ_CMD marks the station as rate controlled" iwl_ops.fi
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

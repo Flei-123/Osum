@@ -221,6 +221,23 @@ def check_lq():
         ok(rc[1:] == ["0", "0", "0", "30", "0", "30", "30"] or rc[1:] == ["0", "0", "0", "40", "0", "40", "40"], "%s: all operations returned 0: %s" % (name, " ".join(rc[1:])))
 
 
+def check_lq_hwc():
+    print("== station rate with driver-side CCMP (Q_HWC) ==")
+    out = run(["lqhwc"])
+    tx = [x for x in cmds(out) if x[0] == 0x1C]
+    ok(len(tx) == 3, "wlhwc: three data frames sent")
+    want = (("protected frame before the pairwise key", False), ("plaintext IP frame sealed by the driver", True),
+            ("unsealed EAPOL frame", False))
+    for frame, (label, station) in zip(tx, want):
+        flags, rate = le(frame, 4 + 4, 4), le(frame, 4 + 12, 4)
+        if station:
+            ok(flags & 0x10 == 0x10 and rate == 0, "wlhwc: %s uses the station rate (flag 0x10, rate 0)" % label)
+        else:
+            ok(flags & 0x10 == 0 and rate == 0x400D, "wlhwc: %s keeps the fixed 6M rate" % label)
+    rc = [l for l in out if l.startswith("rc ")][0].split()
+    ok(rc[1:5] == ["0", "0", "0", "0"] and rc[5] == "40" and rc[6] == "40", "wlhwc: all operations returned 0: %s" % " ".join(rc[1:]))
+
+
 def lq_tables(out):
     return [struct.unpack("<16I", x[4 + 20:4 + 20 + 64]) for x in cmds(out) if x[0] == 0x4E]
 
@@ -263,6 +280,7 @@ def check_rs():
 check_seq(True)
 check_seq(False)
 check_lq()
+check_lq_hwc()
 check_rs()
 check_diag()
 check_eapol()
