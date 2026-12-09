@@ -79,6 +79,10 @@ for a in "$@"; do
         *) echo "unknown: $a" >&2; exit 2 ;;
     esac
 done
+# A script that opens the Ring-3 terminal through the start menu needs /bin/term in the image (deduped below).
+if [ -n "$drehbuch" ] && grep -qx 'tippe terminal' "$drehbuch" 2>/dev/null; then
+    moreprogs="$moreprogs term"
+fi
 progs=$(printf "%s\n" $progs $moreprogs | awk "!seen[\$0]++" | tr "\n" " ")
 XRES=${res%x*}
 YRES=${res#*x}
