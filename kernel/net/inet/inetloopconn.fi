@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import net.inet.inetbase
+import net.inet.inetcardlink
+import net.inet.inetcardrx
+import net.kodb
+import lib.kstate
+import sched.sched
+import net.sharebind
+import net.stack
+import sched.taskconst
+import sched.taskslot
+import lib.modes.words_net
+import net.inet.inetlooppump
+
+const HOT_TURNS: u64 = 4000
+
+const HOT_US: u64 = 1500
+
+const QUIET_TICKS: u64 = 5
+
+fn netd_body(state: u64, index: u64) {
+    inetcardlink.set_task(state, index + 1)
+    var hot: u64 = HOT_TURNS
+    var hot_t0: u64 = inetcardlink.now_us(state)
+    var seen: u64 = 0
+    let old_rule: bool = kstate.mode_on(state, words_net.M_NETDHOT)
+    while true {
+        let kick_before: u64 = kstate.get(state, inetcardlink.sc(inetbase.S_KICK))
+        var w: u64 = inetlooppump.pump(state)
+        if !inetcardlink.loop_only(state) {
+            kodb.service(state, inetcardlink.ip(state))
+            w = w + sharebind.pump(state)
+        }
+        let kick: u64 = kstate.get(state, inetcardlink.sc(inetbase.S_KICK))
+        if w > 0 || kick != seen {
+            hot = HOT_TURNS
+            hot_t0 = inetcardlink.now_us(state)
+            seen = kick
+        }
+        taskslot.tset(state, index, taskconst.T_WORK,
+            kstate.get(state, inetcardlink.sc(inetbase.S_PUMPS)))
+        if inetcardlink.now_us(state) < hot_t0 {
+            hot_t0 = inetcardlink.now_us(state)
+        }
+        if hot > 0 {
+            hot = hot - 1
+            if !old_rule {
+                let now: u64 = inetcardlink.now_us(state)
+                if now > hot_t0 && now - hot_t0 >= HOT_US {
+                    hot = 0
+                }
+            }
+        }
+        if hot > 0 {
+            sched.yield_now(state)
+        } else if !old_rule && inetcardrx.quiet_since(state, hot_t0) {
+            sched.sleep_ticks_unless(state, inetcardlink.sc(inetbase.S_KICK), kick_before, QUIET_TICKS)
+        } else {
+            sched.sleep_ticks_unless(state, inetcardlink.sc(inetbase.S_KICK), kick_before, 1)
+        }
+    }
+}
+
+fn connect_slot(state: u64, addr: u64, port: u64) -> i32 {
+    let flags: u64 = inetcardlink.hold(state)
+    let h: i32 = stack.net_connect(inetcardlink.st(state), (inetlooppump.loop_target(state, addr) & 0xFFFFFFFF) as u32,
+        (port & 0xFFFF) as u16, inetcardlink.now_us(state))
+    inetcardlink.drop_lock(state, flags)
+    return h
+}

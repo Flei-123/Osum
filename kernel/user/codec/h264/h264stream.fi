@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264.h264base
+import codec.h264.h264sps
+import codec.h264.h264nal
+import codec.h264dpb
+import codec.h264.h264syn
+import libc.octets
+import codec.h264.h264apibase
+import codec.h264.h264slice
+
+// =========================================== schrittweise dekodieren
+//     h264_open(p, n)
+//     while h264_next() { ... h264_cur_slot() ... }
+static mut st_p: u64 = 0
+
+static mut st_n: u64 = 0
+
+static mut st_von: u64 = 0
+
+fn h264_cstride() -> u64 { return h264base.s_w >> 1 }
+
+fn h264_cur_slot() -> u64 { return h264apibase.out_slot }
+
+fn h264_out_tag() -> u64 { return h264apibase.out_tag }
+
+fn h264_set_tag(t: u64) { h264apibase.cur_tag = t }
+
+fn pop_output(reorder: u64) -> bool {
+    let s: u64 = h264dpb.dpb_pop(reorder, h264apibase.epoch)
+    if s == h264dpb.NO_SLOT { return false }
+    h264apibase.out_slot = s
+    h264apibase.out_tag = h264dpb.dpb_tag(s)
+    return true
+}
+
+fn h264_drain() -> bool { return pop_output(0) }
+
+fn h264_open(p: u64, n: u64) {
+    h264slice.h264_reset()
+    st_p = p
+    st_n = n
+    st_von = 0
+}
+
+fn h264_continue(p: u64, n: u64) {
+    st_p = p
+    st_n = n
+    st_von = 0
+}
+
+fn h264_next() -> bool {
+    if pop_output(h264base.s_reorder) { return true }
+    while h264nal.nal_next(st_p, st_n, st_von) {
+        st_von = h264base.nal_e
+        if h264base.nal_e <= h264base.nal_a { return false }
+        let hdr: u64 = octets.ld8(st_p, h264base.nal_a)
+        let nal_ref_idc: u64 = (hdr >> 5) & 3
+        let nal_type: u64 = hdr & 31
+        if (hdr & 128) != 0 { h264base.h_err = h264base.E_DATA; return false }
+        if nal_type == 7 || nal_type == 8 || nal_type == 1 || nal_type == 5 {
+            if !h264nal.rbsp_fill(st_p, h264base.nal_a + 1, h264base.nal_e) { h264base.h_err = h264base.E_BIG; return false }
+            h264nal.bit_init((&h264base.rb[(0) as usize]) as u64, h264base.rb_n)
+            if nal_type == 7 {
+                if !h264sps.parse_sps() { return false }
+            } else if nal_type == 8 {
+                if !h264syn.parse_pps() { return false }
+            } else {
+                let r: u64 = h264slice.slice_process(nal_type, nal_ref_idc)
+                if r == 2 { return false }
+                if r == 1 && pop_output(h264base.s_reorder) { return true }
+            }
+        }
+    }
+    return false
+}

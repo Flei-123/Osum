@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.vmode.vmodebase
+import gfx.vmode.vmodecandlist
+
+const S_BUS: u64 = 0x018
+
+const S_DEV: u64 = 0x020
+
+const S_FUN: u64 = 0x028
+
+const CFG_VENDOR: u64 = 0x00
+
+const CFG_COMMAND: u64 = 0x04
+
+const CFG_CLASS: u64 = 0x08
+
+const CFG_HEADER: u64 = 0x0C
+
+const CFG_BAR0: u64 = 0x10
+
+const CFG_BAR2: u64 = 0x18
+
+const CMD_MEM: u64 = 0x2
+
+const CLASS_VGA: u64 = 0x03
+
+fn find_card(state: u64) -> bool {
+    var dev: u64 = 0
+    while dev < 32 {
+        var fun: u64 = 0
+        var last: u64 = 0
+        while fun <= last {
+            let id: u64 = vmodecandlist.cfg32(0, dev, fun, CFG_VENDOR)
+            if (id & 0xFFFF) != 0xFFFF {
+                if fun == 0 {
+                    if (vmodecandlist.cfg32(0, dev, 0, CFG_HEADER) & 0x00800000) != 0 {
+                        last = 7
+                    }
+                }
+                let cls: u64 = (vmodecandlist.cfg32(0, dev, fun, CFG_CLASS) >> 24) & 0xFF
+                if cls == CLASS_VGA {
+                    let cmd: u64 = vmodecandlist.cfg32(0, dev, fun, CFG_COMMAND)
+                    if (cmd & CMD_MEM) == 0 {
+                        vmodecandlist.cfg32_write(0, dev, fun, CFG_COMMAND, cmd | CMD_MEM)
+                    }
+                    let b0: u64 = vmodecandlist.cfg32(0, dev, fun, CFG_BAR0)
+                    let b2: u64 = vmodecandlist.cfg32(0, dev, fun, CFG_BAR2)
+                    if (b0 & 1) == 0 && (b0 & 0xFFFFFFF0) != 0 {
+                        vmodecandlist.s(state, S_BUS, 0)
+                        vmodecandlist.s(state, S_DEV, dev)
+                        vmodecandlist.s(state, S_FUN, fun)
+                        vmodecandlist.s(state, vmodebase.S_LFB, b0 & 0xFFFFFFF0)
+                        if (b2 & 1) == 0 {
+                            vmodecandlist.s(state, vmodebase.S_MMIO, b2 & 0xFFFFFFF0)
+                        } else {
+                            vmodecandlist.s(state, vmodebase.S_MMIO, 0)
+                        }
+                        return true
+                    }
+                }
+            }
+            fun = fun + 1
+        }
+        dev = dev + 1
+    }
+    return false
+}
+
+fn accepts(index: u64, anker: u64, value: u64) -> bool {
+    vmodecandlist.vbe_write(index, anker)
+    if vmodecandlist.vbe_read(index) != anker {
+        return false
+    }
+    vmodecandlist.vbe_write(index, value)
+    return vmodecandlist.vbe_read(index) == value
+}

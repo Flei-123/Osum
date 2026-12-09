@@ -23,7 +23,8 @@ import block.blk.blkdma
 import block.blk.blkflush
 import block.blk.blkshare
 import block.blk.blkstream
-import block.blk.blkwbio
+import block.blk.blkwbrun
+import block.blk.blkwbevict
 
 const ATA_READ: u8 = 0x20
 
@@ -160,17 +161,17 @@ fn wb_drop_table(state: u64) {
     }
     let b: u64 = blkstream.cg(state, blkshare.W_BASE)
     blkstream.cs(state, blkshare.W_BASE, 0)
-    mmframe.frame_free_run(state, b, blkwbio.wb_frames(state))
+    mmframe.frame_free_run(state, b, blkwbrun.wb_frames(state))
 }
 
 fn wb_begin(state: u64) {
-    let want: u64 = blkwbio.wb_want(state)
+    let want: u64 = blkwbrun.wb_want(state)
     if blkstream.cg(state, blkshare.W_BASE) != 0 && blkstream.cg(state, blkshare.W_DEPTH) == 0 && want > blkstream.wb_slots(state) {
         wb_drop_table(state)
     }
     if blkstream.cg(state, blkshare.W_BASE) == 0 && kstate.get(state, ksmem.BITMAP) != 0 {
         // 8 frames of slot keys + 512 frames of sector data
-        let b: u64 = blkwbio.wb_grab(state, want)
+        let b: u64 = blkwbrun.wb_grab(state, want)
         if b != 0 {
             var i: u64 = 0
             while i < blkstream.wb_slots(state) {
@@ -180,7 +181,7 @@ fn wb_begin(state: u64) {
             blkstream.cs(state, blkshare.W_BASE, b)
             blkstream.cs(state, blkshare.W_DIRTY, 0)
             blkstream.cs(state, blkshare.W_EVICTS, 0)
-            blkwbio.wb_bounds_reset(state)
+            blkwbrun.wb_bounds_reset(state)
         }
     }
     if want > blkshare.WB_SLOTS_SMALL || blkstream.wb_slots(state) <= blkshare.WB_SLOTS_SMALL || blkstream.cg(state, blkshare.W_DIRTY) > blkshare.WB_SLOTS_SMALL / 2 {
@@ -220,7 +221,7 @@ fn wb_mark_freed(state: u64) {
 }
 
 fn lazy_hold(state: u64, block: u64, src: u64) -> bool {
-    if cryptstate.active(state) || !blkwbio.wb_dev(kstate.get(state, ksfs.DISK_DEV), state) || !blkwbio.wb_active(state) {
+    if cryptstate.active(state) || !blkwbrun.wb_dev(kstate.get(state, ksfs.DISK_DEV), state) || !blkwbrun.wb_active(state) {
         return false
     }
     if blklazy.holds(state, block, src) {
@@ -238,7 +239,7 @@ fn wb_end(state: u64) -> bool {
     if d == 0 {
         return true
     }
-    if d == 1 && blkwbio.wb_keep(state) {
+    if d == 1 && blkwbrun.wb_keep(state) {
         blkstream.cs(state, blkshare.W_MODE, WM_EAGER)
         blkstream.cs(state, blkshare.W_DEPTH, 0)
         return true
@@ -247,7 +248,7 @@ fn wb_end(state: u64) -> bool {
     if d == 1 {
         blkstream.cs(state, blkshare.W_MODE, WM_EAGER)
         let ok: bool = blkflush.wb_flush(state)
-        blkwbio.wb_release(state)
+        blkwbevict.wb_release(state)
         return ok
     }
     return true

@@ -10,8 +10,10 @@ import net.tcporphan
 import net.tcpreserve
 import net.inet.inetarp
 import net.inet.inetbase
-import net.inet.inetcard
-import net.inet.inetloop
+import net.inet.inetcardrx
+import net.inet.inetcardlink
+import net.inet.inetlooppump
+import net.inet.inetloopconn
 import net.inet.inetsock
 
 const UDP_HANDLES: u64 = 32
@@ -19,26 +21,26 @@ const UDP_HANDLES: u64 = 32
 const UDP_QUEUE_LEN: usize = 4
 
 fn make_room(state: u64) -> bool {
-    let flags: u64 = inetcard.hold(state)
-    let evicted: bool = tcporphan.evict_oldest(state, inetcard.st(state))
-    inetcard.drop_lock(state, flags)
+    let flags: u64 = inetcardlink.hold(state)
+    let evicted: bool = tcporphan.evict_oldest(state, inetcardlink.st(state))
+    inetcardlink.drop_lock(state, flags)
     if evicted {
-        let _work: u64 = inetloop.pump(state)
+        let _work: u64 = inetlooppump.pump(state)
     }
     return evicted
 }
 
 fn slot_admitted(state: u64, caller: u64) -> bool {
-    var flags: u64 = inetcard.hold(state)
-    var ok: bool = tcpreserve.admit(state, inetcard.st(state), caller)
-    inetcard.drop_lock(state, flags)
+    var flags: u64 = inetcardlink.hold(state)
+    var ok: bool = tcpreserve.admit(state, inetcardlink.st(state), caller)
+    inetcardlink.drop_lock(state, flags)
     if ok {
         return true
     }
     let _evicted: bool = make_room(state)
-    flags = inetcard.hold(state)
-    ok = tcpreserve.admit(state, inetcard.st(state), caller)
-    inetcard.drop_lock(state, flags)
+    flags = inetcardlink.hold(state)
+    ok = tcpreserve.admit(state, inetcardlink.st(state), caller)
+    inetcardlink.drop_lock(state, flags)
     if !ok {
         tcpreserve.say_refused(caller)
     }
@@ -51,21 +53,21 @@ fn detach_stale(state: u64, i: u64, h: u64) {
 }
 
 fn reclaim_leaked(state: u64) -> bool {
-    let flags: u64 = inetcard.hold(state)
+    let flags: u64 = inetcardlink.hold(state)
     var reclaimed: bool = false
     var i: u64 = 0
     while i < inetbase.SOCK_MAX && !reclaimed {
         let h: u64 = inetsock.sock_handle(state, i)
         if inetsock.sock_kind(state, i) == inetbase.SK_TCP && h != inetbase.NOHANDLE
-            && stack.net_state(inetcard.st(state), h as i32) == tcp.S_CLOSE_WAIT {
+            && stack.net_state(inetcardlink.st(state), h as i32) == tcp.S_CLOSE_WAIT {
             tcpreserve.say_reclaimed(tcp.S_CLOSE_WAIT as u64)
-            stack.net_abort(inetcard.st(state), h as i32)
+            stack.net_abort(inetcardlink.st(state), h as i32)
             detach_stale(state, i, h)
             reclaimed = true
         }
         i = i + 1
     }
-    inetcard.drop_lock(state, flags)
+    inetcardlink.drop_lock(state, flags)
     return reclaimed
 }
 
@@ -95,31 +97,31 @@ fn sock_connect(state: u64, i: u64, addr: u64, port: u64) -> u64 {
     if !slot_admitted(state, caller) {
         return errno.neg(errno.E_NFILE)
     }
-    var h: i32 = inetloop.connect_slot(state, addr, port)
+    var h: i32 = inetloopconn.connect_slot(state, addr, port)
     if h < 0 && make_room(state) {
-        h = inetloop.connect_slot(state, addr, port)
+        h = inetloopconn.connect_slot(state, addr, port)
     }
     if h < 0 && tcpreserve.is_bridge(state, caller) && reclaim_leaked(state) {
-        h = inetloop.connect_slot(state, addr, port)
+        h = inetloopconn.connect_slot(state, addr, port)
     }
     let ep: u64 = inetbase.in_epoch
     if h < 0 {
         return errno.neg(errno.E_NFILE)
     }
     inetsock.h_store(state, i, h as u64, ep)
-    if inetloop.is_loopback(addr) {
+    if inetlooppump.is_loopback(addr) {
         kstate.set(state, inetarp.so_at(i) + inetbase.SO_FLAGS, inetsock.sock_flags(state, i) | inetbase.SF_LOOPCONN)
     }
-    inetloop.ka_apply(state, i)
-    let f2: u64 = inetcard.hold(state)
-    let t: *mut tcp.Tcp = stack.net_tcp(inetcard.st(state))
+    inetlooppump.ka_apply(state, i)
+    let f2: u64 = inetcardlink.hold(state)
+    let t: *mut tcp.Tcp = stack.net_tcp(inetcardlink.st(state))
     let lp: u16 = tcp.tcp_local_port(t, h as i32)
-    inetcard.drop_lock(state, f2)
+    inetcardlink.drop_lock(state, f2)
     kstate.set(state, inetarp.so_at(i) + inetbase.SO_PORT, lp as u64)
     netmon.sset(state, i, netmon.S_LPORT, lp as u64)
     netmon.sset(state, i, netmon.S_RADDR, addr)
     netmon.sset(state, i, netmon.S_RPORT, port)
-    inetcard.wake(state)
+    inetcardrx.wake(state)
     return 0
 }
 
@@ -131,9 +133,9 @@ fn sock_state(state: u64, i: u64) -> u64 {
     if h == inetbase.NOHANDLE {
         return tcp.S_CLOSED as u64
     }
-    let flags: u64 = inetcard.hold(state)
-    let s: u32 = stack.net_state(inetcard.st(state), h as i32)
-    inetcard.drop_lock(state, flags)
+    let flags: u64 = inetcardlink.hold(state)
+    let s: u32 = stack.net_state(inetcardlink.st(state), h as i32)
+    inetcardlink.drop_lock(state, flags)
     return s as u64
 }
 
@@ -145,9 +147,9 @@ fn sock_error(state: u64, i: u64) -> u64 {
     if inetsock.sock_kind(state, i) != inetbase.SK_TCP || h == inetbase.NOHANDLE {
         return 0
     }
-    let flags: u64 = inetcard.hold(state)
-    let e: i32 = stack.net_error(inetcard.st(state), h as i32)
-    inetcard.drop_lock(state, flags)
+    let flags: u64 = inetcardlink.hold(state)
+    let e: i32 = stack.net_error(inetcardlink.st(state), h as i32)
+    inetcardlink.drop_lock(state, flags)
     if e == tcp.E_RESET {
         return errno.E_CONNRESET
     }
@@ -164,13 +166,13 @@ fn udp_queued(state: u64, h: u64) -> u64 {
     if h >= UDP_HANDLES {
         return 0
     }
-    let flags: u64 = inetcard.hold(state)
-    let s: *mut stack.Stack = inetcard.st(state)
+    let flags: u64 = inetcardlink.hold(state)
+    let s: *mut stack.Stack = inetcardlink.st(state)
     var n: u64 = 0
     if (*s).udp_used[h as usize] == 1 && (*s).udp_head[h as usize] != (*s).udp_tail[h as usize] {
         n = 1
     }
-    inetcard.drop_lock(state, flags)
+    inetcardlink.drop_lock(state, flags)
     return n
 }
 
@@ -179,8 +181,8 @@ fn sock_readable(state: u64, i: u64) -> u64 {
     let k: u64 = inetsock.sock_kind(state, i)
     if h == inetbase.NOHANDLE {
         if k == inetbase.SK_ICMP {
-            return kstate.get(state, inetcard.sc(inetbase.S_ICMP_TAIL))
-                - kstate.get(state, inetcard.sc(inetbase.S_ICMP_HEAD))
+            return kstate.get(state, inetcardlink.sc(inetbase.S_ICMP_TAIL))
+                - kstate.get(state, inetcardlink.sc(inetbase.S_ICMP_HEAD))
         }
         return 0
     }
@@ -190,9 +192,9 @@ fn sock_readable(state: u64, i: u64) -> u64 {
     if k != inetbase.SK_TCP {
         return 0
     }
-    let flags: u64 = inetcard.hold(state)
-    let n: usize = stack.net_readable(inetcard.st(state), h as i32)
-    inetcard.drop_lock(state, flags)
+    let flags: u64 = inetcardlink.hold(state)
+    let n: usize = stack.net_readable(inetcardlink.st(state), h as i32)
+    inetcardlink.drop_lock(state, flags)
     return n as u64
 }
 
@@ -201,13 +203,13 @@ fn sock_next_len(state: u64, i: u64) -> u64 {
     if inetsock.sock_kind(state, i) != inetbase.SK_UDP || h >= UDP_HANDLES {
         return 0
     }
-    let flags: u64 = inetcard.hold(state)
-    let s: *mut stack.Stack = inetcard.st(state)
+    let flags: u64 = inetcardlink.hold(state)
+    let s: *mut stack.Stack = inetcardlink.st(state)
     var n: u64 = 0
     if (*s).udp_used[h as usize] == 1 && (*s).udp_head[h as usize] != (*s).udp_tail[h as usize] {
         n = (*s).udp_dlen[(h as usize) * UDP_QUEUE_LEN + (*s).udp_head[h as usize]] as u64
     }
-    inetcard.drop_lock(state, flags)
+    inetcardlink.drop_lock(state, flags)
     return n
 }
 
@@ -220,9 +222,9 @@ fn sock_writable(state: u64, i: u64) -> u64 {
     if s == tcp.S_SYN_SENT as u64 || s == tcp.S_SYN_RECEIVED as u64 {
         return 0
     }
-    let flags: u64 = inetcard.hold(state)
-    let n: usize = stack.net_writable(inetcard.st(state), h as i32)
-    inetcard.drop_lock(state, flags)
+    let flags: u64 = inetcardlink.hold(state)
+    let n: usize = stack.net_writable(inetcardlink.st(state), h as i32)
+    inetcardlink.drop_lock(state, flags)
     return n as u64
 }
 
@@ -234,8 +236,8 @@ fn sock_acceptable(state: u64, i: u64) -> u64 {
     if l == inetbase.NOHANDLE || (inetsock.sock_flags(state, i) & inetbase.SF_LISTEN) == 0 {
         return 0
     }
-    let flags: u64 = inetcard.hold(state)
-    let t: *mut tcp.Tcp = stack.net_tcp(inetcard.st(state))
+    let flags: u64 = inetcardlink.hold(state)
+    let t: *mut tcp.Tcp = stack.net_tcp(inetcardlink.st(state))
     var n: u64 = 0
     var k: usize = 0
     while k < tcp.MAXCONN {
@@ -247,7 +249,7 @@ fn sock_acceptable(state: u64, i: u64) -> u64 {
         }
         k = k + 1
     }
-    inetcard.drop_lock(state, flags)
+    inetcardlink.drop_lock(state, flags)
     return n
 }
 
@@ -288,15 +290,15 @@ fn sock_send(state: u64, i: u64, src: u64, n: u64) -> u64 {
         if e != 0 {
             return errno.neg(e)
         }
-        let flags: u64 = inetcard.hold(state)
-        let got: usize = stack.net_send(inetcard.st(state), h as i32,
+        let flags: u64 = inetcardlink.hold(state)
+        let got: usize = stack.net_send(inetcardlink.st(state), h as i32,
             src as *mut u8, n as usize)
-        inetcard.drop_lock(state, flags)
+        inetcardlink.drop_lock(state, flags)
         if got == 0 && n != 0 {
             return errno.neg(errno.E_AGAIN)
         }
         netmon.pay_out(state, i, got as u64)
-        inetcard.wake(state)
+        inetcardrx.wake(state)
         return got as u64
     }
     if k == inetbase.SK_UDP && (inetsock.sock_flags(state, i) & inetbase.SF_CONNECTED) != 0 {
@@ -312,9 +314,9 @@ fn sock_sendto(state: u64, i: u64, src: u64, n: u64, addr: u64,
         return sock_send(state, i, src, n)
     }
     if k == inetbase.SK_ICMP {
-        let flags: u64 = inetcard.hold(state)
+        let flags: u64 = inetcardlink.hold(state)
         let r: u64 = inetarp.icmp_send(state, addr, src, n)
-        inetcard.drop_lock(state, flags)
+        inetcardlink.drop_lock(state, flags)
         if !errno.is_error(r) {
             netmon.sset(state, i, netmon.S_RADDR, addr)
             netmon.pay_out(state, i, r)
@@ -343,15 +345,15 @@ fn sock_sendto(state: u64, i: u64, src: u64, n: u64, addr: u64,
     }
     netmon.sset(state, i, netmon.S_RADDR, dst_ip)
     netmon.sset(state, i, netmon.S_RPORT, dst_port)
-    let flags: u64 = inetcard.hold(state)
-    let ok: bool = stack.udp_send(inetcard.st(state), (sport & 0xFFFF) as u16,
-        (inetloop.loop_target(state, dst_ip) & 0xFFFFFFFF) as u32, (dst_port & 0xFFFF) as u16,
-        src as *mut u8, n as usize, inetcard.now_us(state))
-    inetcard.drop_lock(state, flags)
+    let flags: u64 = inetcardlink.hold(state)
+    let ok: bool = stack.udp_send(inetcardlink.st(state), (sport & 0xFFFF) as u16,
+        (inetlooppump.loop_target(state, dst_ip) & 0xFFFFFFFF) as u32, (dst_port & 0xFFFF) as u16,
+        src as *mut u8, n as usize, inetcardlink.now_us(state))
+    inetcardlink.drop_lock(state, flags)
     if !ok {
         return errno.neg(errno.E_AGAIN)
     }
     netmon.pay_out(state, i, n)
-    inetcard.wake(state)
+    inetcardrx.wake(state)
     return n
 }

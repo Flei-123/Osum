@@ -16,7 +16,8 @@ import block.blk.blkcache
 import block.blk.blkdma
 import block.blk.blkshare
 import block.blk.blkstream
-import block.blk.blkwbio
+import block.blk.blkwbrun
+import block.blk.blkwbevict
 
 const WB_CHUNK_MASK: u64 = 63
 
@@ -38,8 +39,8 @@ fn wb_flush_run(state: u64, sl: u64, e: u64, lba: u64, dv: u64) -> bool {
         }
         return true
     }
-    let ok: bool = blkwbio.wb_dev_run(state, dv, lba, blkstream.wb_data(state, sl), e - sl)
-    blkwbio.wb_run_done(state, sl, e)
+    let ok: bool = blkwbrun.wb_dev_run(state, dv, lba, blkstream.wb_data(state, sl), e - sl)
+    blkwbrun.wb_run_done(state, sl, e)
     return ok
 }
 
@@ -57,7 +58,7 @@ fn wb_flush_chunk(state: u64, chunk: u64, from: u64, low: u64, high: u64, cls: u
             }
             sl = sl + 1
         } else {
-            let e: u64 = blkwbio.wb_run_end(state, sl, m, high)
+            let e: u64 = blkwbrun.wb_run_end(state, sl, m, high)
             if !wb_flush_run(state, sl, e, lba, (m >> 48) & blkshare.WB_DEV_MASK) {
                 wb_flush_failed[0] = 1
             }
@@ -66,7 +67,7 @@ fn wb_flush_chunk(state: u64, chunk: u64, from: u64, low: u64, high: u64, cls: u
         }
     }
     if !kept && (sl > chunk_end || sl > hi) {
-        blkwbio.wb_chunk_clear(state, chunk)
+        blkwbrun.wb_chunk_clear(state, chunk)
     }
     return sl
 }
@@ -79,7 +80,7 @@ fn wb_flush_class(state: u64, low: u64, high: u64, cls: u64) -> bool {
     var sl: u64 = blkstream.cg(state, blkshare.W_LO)
     var chunk: u64 = sl >> blkshare.WB_CHUNK_SHIFT
     while chunk <= last_chunk && sl <= hi && !blkcache.wb_budget_spent() {
-        chunk = blkwbio.wb_chunk_next(state, chunk, last_chunk)
+        chunk = blkwbrun.wb_chunk_next(state, chunk, last_chunk)
         if chunk <= last_chunk {
             if sl < (chunk << blkshare.WB_CHUNK_SHIFT) {
                 sl = chunk << blkshare.WB_CHUNK_SHIFT
@@ -93,7 +94,7 @@ fn wb_flush_class(state: u64, low: u64, high: u64, cls: u64) -> bool {
         ok = false
     }
     if blkstream.cg(state, blkshare.W_DIRTY) == 0 {
-        blkwbio.wb_bounds_reset(state)
+        blkwbrun.wb_bounds_reset(state)
     }
     return ok
 }
@@ -199,7 +200,7 @@ fn wb_flush_all(state: u64) -> bool {
     let _lazy: bool = lazy_settle_held()
     blkdma.dma_up(state)
     if blkstream.cg(state, blkshare.W_BASE) == 0 || blkstream.cg(state, blkshare.W_DIRTY) == 0 {
-        return blkwbio.wb_nvme_sync(state)
+        return blkwbrun.wb_nvme_sync(state)
     }
     var ok: bool = true
     let limit: u64 = blkstream.cg(state, blkshare.W_META)
@@ -226,9 +227,9 @@ fn wb_flush_all(state: u64) -> bool {
         }
     }
     blkstream.cs(state, blkshare.W_DIRTY, 0)
-    blkwbio.wb_bounds_reset(state)
+    blkwbrun.wb_bounds_reset(state)
     blkstream.cs(state, blkshare.W_FREED, 0)
-    if !blkwbio.wb_nvme_sync(state) {
+    if !blkwbrun.wb_nvme_sync(state) {
         ok = false
     }
     return ok
@@ -279,7 +280,7 @@ fn wb_put(state: u64, dev: u64, lba: u64, src: u64) -> bool {
         old = blkstream.wb_meta(state, sl)
     }
     if old != 0 && blkstream.wb_plain(old) != key {
-        if !blkwbio.wb_evict_run(state, sl) {
+        if !blkwbevict.wb_evict_run(state, sl) {
             return false
         }
     }
@@ -291,7 +292,7 @@ fn wb_put(state: u64, dev: u64, lba: u64, src: u64) -> bool {
     }
     blkata.copy(src, blkstream.wb_data(state, sl))
     blkstream.wb_meta_set(state, sl, key | (blkstream.wb_meta(state, sl) & blkshare.WB_PRE))
-    blkwbio.wb_bounds_note(state, sl, sl)
+    blkwbrun.wb_bounds_note(state, sl, sl)
     return true
 }
 
@@ -323,10 +324,10 @@ fn write_raw_held(state: u64, lba: u64, src: u64) -> bool {
 }
 
 fn write_raw_store(state: u64, wdv: u64, abs: u64, src: u64) -> bool {
-    if blkwbio.wb_dev(wdv, state) && blkwbio.wb_active(state) {
+    if blkwbrun.wb_dev(wdv, state) && blkwbrun.wb_active(state) {
         return wb_put(state, wdv, abs, src)
     }
-    if blkwbio.wb_dev(wdv, state) && wb_overlap(state, wdv, abs, 1) {
+    if blkwbrun.wb_dev(wdv, state) && wb_overlap(state, wdv, abs, 1) {
         return wb_put(state, wdv, abs, src)
     }
     if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_ATA {
@@ -371,5 +372,5 @@ fn wb_put_span(state: u64, dev: u64, abs: u64, src: u64, k: u64) {
         j = j + 1
     }
     blkstream.cs(state, blkshare.W_DIRTY, blkstream.cg(state, blkshare.W_DIRTY) + fresh)
-    blkwbio.wb_bounds_note(state, first_slot, first_slot + k - 1)
+    blkwbrun.wb_bounds_note(state, first_slot, first_slot + k - 1)
 }

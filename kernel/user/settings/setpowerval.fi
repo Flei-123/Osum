@@ -1,0 +1,328 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import libc.io
+import msg
+import libc.regio
+import settings.setbase
+import settings.setbus
+import settings.setcore
+import settings.setids
+import libc.text
+import ulib
+import settings.setpowerbase
+
+static mut k_pw_title: [u8; 21] = "settings.power.title\0"
+
+static mut k_pw_saved: [u8; 21] = "settings.power.saved\0"
+
+static mut k_pw_nobus: [u8; 21] = "settings.power.nobus\0"
+
+static mut pw_bri: [u64; 2] = [101 as u64; 2]
+
+static mut pw_conf: [u8; 16] = "/etc/power.conf\0"
+
+static mut pw_buf: [u8; 512] = [0 as u8; 512]
+
+fn pw_val(key: u64) -> u64 {
+    let at: u64 = ulib.find((&pw_buf[0 as usize]) as u64, key)
+    if at == 0xFFFFFFFFFFFFFFFF {
+        return 0
+    }
+    return ((&pw_buf[0 as usize]) as u64) + at + text.length(key)
+}
+
+fn pw_num(key: u64, def: u64) -> u64 {
+    let v: u64 = pw_val(key)
+    if v == 0 {
+        return def
+    }
+    let c: u64 = regio.read8_at(v, 0)
+    if c < 48 || c > 57 {
+        return def
+    }
+    return ulib.to_num(v)
+}
+
+fn pw_lid_idx(key: u64, def: u64) -> u64 {
+    let v: u64 = pw_val(key)
+    if v == 0 {
+        return def
+    }
+    let c: u64 = regio.read8_at(v, 0)
+    if c == 115 {
+        if regio.read8_at(v, 1) == 104 {
+            return 3
+        }
+        return 0
+    }
+    if c == 104 {
+        return 1
+    }
+    if c == 110 {
+        return 2
+    }
+    return def
+}
+
+fn pw_prof_idx(key: u64, def: u64) -> u64 {
+    let v: u64 = pw_val(key)
+    if v == 0 {
+        return def
+    }
+    let c: u64 = regio.read8_at(v, 0)
+    if c == 115 {
+        return 0
+    }
+    if c == 98 {
+        return 1
+    }
+    if c == 112 {
+        return 2
+    }
+    return def
+}
+
+fn pw_clamp() {
+    var i: u64 = 0
+    while i < 2 {
+        if setpowerbase.pw_lid[(i) as usize] > 3 {
+            setpowerbase.pw_lid[(i) as usize] = 0
+        }
+        if setpowerbase.pw_prof[(i) as usize] > 2 {
+            setpowerbase.pw_prof[(i) as usize] = 1
+        }
+        if setpowerbase.pw_scr[(i) as usize] > 60 {
+            setpowerbase.pw_scr[(i) as usize] = 60
+        }
+        if setpowerbase.pw_sby[(i) as usize] > 240 {
+            setpowerbase.pw_sby[(i) as usize] = 240
+        }
+        i = i + 1
+    }
+}
+
+fn pw_sync_kval() {
+    setbase.kval[(setids.K_PW_LB) as usize] = setpowerbase.pw_lid[0]
+    setbase.kval[(setids.K_PW_LA) as usize] = setpowerbase.pw_lid[1]
+    setbase.kval[(setids.K_PW_PB) as usize] = setpowerbase.pw_prof[0]
+    setbase.kval[(setids.K_PW_PA) as usize] = setpowerbase.pw_prof[1]
+}
+
+fn pw_load() {
+    var a: [u8; 9] = "lid_bat=\0"
+    var b: [u8; 8] = "lid_ac=\0"
+    var c: [u8; 12] = "screen_bat=\0"
+    var d: [u8; 11] = "screen_ac=\0"
+    var e: [u8; 13] = "standby_bat=\0"
+    var f: [u8; 12] = "standby_ac=\0"
+    var g: [u8; 13] = "profile_bat=\0"
+    var h: [u8; 12] = "profile_ac=\0"
+    var i: [u8; 12] = "bright_bat=\0"
+    var j: [u8; 11] = "bright_ac=\0"
+    pw_buf[0] = 0 as u8
+    let fd: u64 = io.open((&pw_conf[0 as usize]) as u64, 0)
+    if !ulib.bad(fd) {
+        let n: u64 = io.read(fd, (&pw_buf[0 as usize]) as u64, 500)
+        io.close(fd)
+        if !ulib.bad(n) && n > 0 {
+            __mmio_write8((((&pw_buf[0 as usize]) as u64) + n) as *mut u8, 0 as u8)
+        }
+    }
+    setpowerbase.pw_lid[0] = pw_lid_idx((&a[0 as usize]) as u64, 0)
+    setpowerbase.pw_lid[1] = pw_lid_idx((&b[0 as usize]) as u64, 0)
+    setpowerbase.pw_scr[0] = pw_num((&c[0 as usize]) as u64, 300) / 60
+    setpowerbase.pw_scr[1] = pw_num((&d[0 as usize]) as u64, 600) / 60
+    setpowerbase.pw_sby[0] = pw_num((&e[0 as usize]) as u64, 900) / 60
+    setpowerbase.pw_sby[1] = pw_num((&f[0 as usize]) as u64, 0) / 60
+    setpowerbase.pw_prof[0] = pw_prof_idx((&g[0 as usize]) as u64, 0)
+    setpowerbase.pw_prof[1] = pw_prof_idx((&h[0 as usize]) as u64, 1)
+    pw_bri[0] = pw_num((&i[0 as usize]) as u64, 101)
+    pw_bri[1] = pw_num((&j[0 as usize]) as u64, 101)
+    pw_clamp()
+    pw_sync_kval()
+}
+
+static mut pw_w_sleep: [u8; 6] = "sleep\0"
+
+static mut pw_w_hib: [u8; 10] = "hibernate\0"
+
+static mut pw_w_none: [u8; 8] = "nothing\0"
+
+static mut pw_w_down: [u8; 9] = "shutdown\0"
+
+static mut pw_w_save: [u8; 5] = "save\0"
+
+static mut pw_w_bal: [u8; 9] = "balanced\0"
+
+static mut pw_w_perf: [u8; 12] = "performance\0"
+
+fn pw_lid_word(i: u64) -> u64 {
+    if i == 1 {
+        return (&pw_w_hib[0 as usize]) as u64
+    }
+    if i == 2 {
+        return (&pw_w_none[0 as usize]) as u64
+    }
+    if i == 3 {
+        return (&pw_w_down[0 as usize]) as u64
+    }
+    return (&pw_w_sleep[0 as usize]) as u64
+}
+
+fn pw_prof_word(i: u64) -> u64 {
+    if i == 0 {
+        return (&pw_w_save[0 as usize]) as u64
+    }
+    if i == 2 {
+        return (&pw_w_perf[0 as usize]) as u64
+    }
+    return (&pw_w_bal[0 as usize]) as u64
+}
+
+fn pw_line(b: u64, key: u64, num: u64, word: u64) {
+    var z: [u8; 24] = [0 as u8; 24]
+    var eq: [u8; 2] = "=\0"
+    var nl2: [u8; 2] = "\n\0"
+    ulib.strcat(b, key)
+    ulib.strcat(b, (&eq[0 as usize]) as u64)
+    if word != 0 {
+        ulib.strcat(b, word)
+    } else {
+        let d: u64 = text.digits(num, (&z[0 as usize]) as u64, true)
+        z[(d) as usize] = 0 as u8
+        ulib.strcat(b, (&z[0 as usize]) as u64)
+    }
+    ulib.strcat(b, (&nl2[0 as usize]) as u64)
+}
+
+fn pw_file_write() -> bool {
+    var h: [u8; 46] = "# /etc/power.conf -- written by settings\n\0\0\0\0\0"
+    var a: [u8; 8] = "lid_bat\0"
+    var b: [u8; 7] = "lid_ac\0"
+    var c: [u8; 11] = "screen_bat\0"
+    var d: [u8; 10] = "screen_ac\0"
+    var e: [u8; 12] = "standby_bat\0"
+    var f: [u8; 11] = "standby_ac\0"
+    var g: [u8; 12] = "profile_bat\0"
+    var hh: [u8; 11] = "profile_ac\0"
+    var i: [u8; 11] = "bright_bat\0"
+    var j: [u8; 10] = "bright_ac\0"
+    let bp: u64 = (&pw_buf[0 as usize]) as u64
+    ulib.strcpy(bp, (&h[0 as usize]) as u64)
+    pw_line(bp, (&a[0 as usize]) as u64, 0, pw_lid_word(setpowerbase.pw_lid[0]))
+    pw_line(bp, (&b[0 as usize]) as u64, 0, pw_lid_word(setpowerbase.pw_lid[1]))
+    pw_line(bp, (&c[0 as usize]) as u64, setpowerbase.pw_scr[0] * 60, 0)
+    pw_line(bp, (&d[0 as usize]) as u64, setpowerbase.pw_scr[1] * 60, 0)
+    pw_line(bp, (&e[0 as usize]) as u64, setpowerbase.pw_sby[0] * 60, 0)
+    pw_line(bp, (&f[0 as usize]) as u64, setpowerbase.pw_sby[1] * 60, 0)
+    pw_line(bp, (&g[0 as usize]) as u64, 0, pw_prof_word(setpowerbase.pw_prof[0]))
+    pw_line(bp, (&hh[0 as usize]) as u64, 0, pw_prof_word(setpowerbase.pw_prof[1]))
+    pw_line(bp, (&i[0 as usize]) as u64, pw_bri[0], 0)
+    pw_line(bp, (&j[0 as usize]) as u64, pw_bri[1], 0)
+    let fd: u64 = io.create((&pw_conf[0 as usize]) as u64)
+    if ulib.bad(fd) {
+        return false
+    }
+    let len: u64 = text.length(bp)
+    let g2: u64 = io.write_all(fd, bp, len)
+    io.close(fd)
+    return !ulib.bad(g2) && g2 >= len
+}
+
+fn pw_bus_set(key: u64, value: u64) -> bool {
+    var v_set: [u8; 18] = "call settings.set\0"
+    var k_key: [u8; 4] = "key\0"
+    var k_val: [u8; 6] = "value\0"
+    if !actcli.open() {
+        return false
+    }
+    actcli.req((&v_set[0 as usize]) as u64)
+    actcli.arg((&k_key[0 as usize]) as u64, key)
+    actcli.arg((&k_val[0 as usize]) as u64, value)
+    return actcli.send(300) == actcli.R_OK
+}
+
+fn pw_bus_num(key: u64, v: u64) -> bool {
+    var z: [u8; 24] = [0 as u8; 24]
+    let d: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
+    z[(d) as usize] = 0 as u8
+    return pw_bus_set(key, (&z[0 as usize]) as u64)
+}
+
+fn pw_say_state(ok: bool) {
+    var s0: [u8; 17] = "settings: power \0"
+    var s1: [u8; 6] = "lidb=\0"
+    var s2: [u8; 7] = " lida=\0"
+    var s3: [u8; 7] = " scrb=\0"
+    var s4: [u8; 7] = " scra=\0"
+    var s5: [u8; 7] = " sbyb=\0"
+    var s6: [u8; 7] = " sbya=\0"
+    var s7: [u8; 7] = " prfb=\0"
+    var s8: [u8; 7] = " prfa=\0"
+    var s9: [u8; 5] = " ok=\0"
+    setcore.say((&s0[0 as usize]) as u64)
+    setcore.say((&s1[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_lid[0])
+    setcore.say((&s2[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_lid[1])
+    setcore.say((&s3[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_scr[0])
+    setcore.say((&s4[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_scr[1])
+    setcore.say((&s5[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_sby[0])
+    setcore.say((&s6[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_sby[1])
+    setcore.say((&s7[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_prof[0])
+    setcore.say((&s8[0 as usize]) as u64)
+    setcore.sayn(setpowerbase.pw_prof[1])
+    setcore.say((&s9[0 as usize]) as u64)
+    if ok {
+        setcore.sayn(1)
+    } else {
+        setcore.sayn(0)
+    }
+    setcore.nl()
+}
+
+fn pw_store(which: u64) {
+    var k0: [u8; 20] = "power.lid.battery\0\0\0"
+    var k1: [u8; 18] = "power.lid.mains\0\0\0"
+    var k2: [u8; 22] = "power.screen.battery\0\0"
+    var k3: [u8; 20] = "power.screen.mains\0\0"
+    var k4: [u8; 23] = "power.standby.battery\0\0"
+    var k5: [u8; 21] = "power.standby.mains\0\0"
+    var k6: [u8; 22] = "power.profile.battery\0"
+    var k7: [u8; 20] = "power.profile.mains\0"
+    var ok: bool = false
+    if which == 0 {
+        ok = pw_bus_set((&k0[0 as usize]) as u64, pw_lid_word(setpowerbase.pw_lid[0]))
+    } else if which == 1 {
+        ok = pw_bus_set((&k1[0 as usize]) as u64, pw_lid_word(setpowerbase.pw_lid[1]))
+    } else if which == 2 {
+        ok = pw_bus_num((&k2[0 as usize]) as u64, setpowerbase.pw_scr[0] * 60)
+    } else if which == 3 {
+        ok = pw_bus_num((&k3[0 as usize]) as u64, setpowerbase.pw_scr[1] * 60)
+    } else if which == 4 {
+        ok = pw_bus_num((&k4[0 as usize]) as u64, setpowerbase.pw_sby[0] * 60)
+    } else if which == 5 {
+        ok = pw_bus_num((&k5[0 as usize]) as u64, setpowerbase.pw_sby[1] * 60)
+    } else if which == 6 {
+        ok = pw_bus_set((&k6[0 as usize]) as u64, pw_prof_word(setpowerbase.pw_prof[0]))
+    } else {
+        ok = pw_bus_set((&k7[0 as usize]) as u64, pw_prof_word(setpowerbase.pw_prof[1]))
+    }
+    if !ok {
+        ok = pw_file_write()
+    }
+    if ok {
+        let _a: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_pw_saved[0 as usize]) as u64))
+    } else {
+        let _b: u64 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, 0, msg.get((&k_pw_nobus[0 as usize]) as u64))
+    }
+    pw_say_state(ok)
+    setbus.report_state()
+}

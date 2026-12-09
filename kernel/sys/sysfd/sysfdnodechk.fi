@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import fs.dcache
+import lib.errno
+import fs.file
+import fs.fs
+import lib.kstate.kssec
+import lib.kstate
+import fs.mnt
+import fs.ofsattr
+import ipc.perm
+import sys.sysfd.sysfdbase
+import sys.systerm
+import sys.sysuser
+import drv.con.tty
+import fs.vfs
+import fs.vfsops
+
+fn want_of(flags: u64) -> u64 {
+    var want: u64 = perm.R_READ
+    if (flags & 3) == 1 {
+        want = perm.R_WRITE
+    }
+    if (flags & 3) == 2 {
+        want = perm.R_READ | perm.R_WRITE
+    }
+    if (flags & sysfdbase.O_TRUNC) != 0 {
+        want = want | perm.R_WRITE
+    }
+    return want
+}
+
+fn dir_allowed(state: u64, me: u64, path: u64, ino: u64) -> bool {
+    if ino == fs.root(state) {
+        return true
+    }
+    let dir: u64 = fs.parent_ino(state, path)
+    if dir == 0 {
+        return true
+    }
+    var dwant: u64 = perm.R_EXEC
+    if ino == 0 {
+        dwant = perm.R_EXEC | perm.R_WRITE
+    }
+    return perm.may(state, me, dir, dwant)
+}
+
+fn mnt_gone(state: u64, m: u64) -> bool {
+    if m >= vfs.MAX_MNT || !mnt.used(state, m) {
+        return false
+    }
+    let dev: u64 = mnt.dev(state, m)
+    if !blk.removable(dev) {
+        return false
+    }
+    return !blk.present_on(state, dev)
+}
+
+fn vfs_may(state: u64, me: u64, m: u64, node: u64, want: u64) -> bool {
+    kstate.add(state, kssec.MU_OFF + kssec.MU_NODECHK, 1)
+    if vfs.type_of(state, m) == vfsops.FS_OFS && vfs.can(state, m, vfsops.OP_ATTR) {
+        var attrs: [u64; 4] = [0 as u64; 4]
+        let at: u64 = (&attrs[0 as usize]) as u64
+        fs.inode_perm(state, node, at)
+        return perm.may_fetched(state, me, node, want, at)
+    }
+    let mode: u64 = vfs.v_attr(state, m, node, vfsops.A_MODE)
+    let owner: u64 = vfs.v_attr(state, m, node, vfsops.A_UID)
+    let group: u64 = vfs.v_attr(state, m, node, vfsops.A_GID)
+    let ist_dir: bool = vfs.v_attr(state, m, node, vfsops.A_TYPE)
+        == vfsops.N_DIR
+    return perm.may_attr(state, me, mode, owner, group, want,
+        perm.euid(state, me), perm.egid(state, me), ist_dir)
+}
+
+fn attrs_may(state: u64, me: u64, node: u64, want: u64, at: u64) -> bool {
+    kstate.add(state, kssec.MU_OFF + kssec.MU_NODECHK, 1)
+    return perm.may_loaded(state, me, node, want, kstate.get(at, ofsattr.AT_MODE), kstate.get(at, ofsattr.AT_UID),
+        kstate.get(at, ofsattr.AT_GID), kstate.get(at, ofsattr.AT_TYPE) == vfsops.N_DIR)
+}
+
+fn root_node(state: u64, path: u64, leaf: u64, parent: u64) -> u64 {
+    let hit: u64 = vfs.node_from_hit(state, 0, leaf)
+    if hit == dcache.MISS {
+        return vfs.node_for_in(state, 0, path, parent)
+    }
+    return hit
+}
+
+fn node_is_sock(state: u64, node: u64, at: u64) -> bool {
+    if at != 0 {
+        return (kstate.get(at, ofsattr.AT_FIFO) & fs.SOCK_BIT) != 0
+    }
+    return fs.inode_is_sock(state, node)
+}
+
+fn node_is_fifo(state: u64, node: u64, at: u64) -> bool {
+    if at != 0 {
+        return (kstate.get(at, ofsattr.AT_FIFO) & fs.FIFO_BIT) != 0
+    }
+    return fs.inode_is_fifo(state, node)
+}
+
+fn vfs_on_create(state: u64, me: u64, m: u64, node: u64, mode: u64) {
+    if node == 0 {
+        return
+    }
+    if vfs.type_of(state, m) != vfsops.FS_OFS {
+        return
+    }
+    perm.on_create(state, me, node, mode)
+}
+
+fn open_devtty(state: u64, me: u64, flags: u64) -> u64 {
+    let t: u64 = systerm.tty_of(state, me)
+    if !tty.valid(state, t) {
+        return sysuser.neg(errno.E_NODEV)
+    }
+    let of: u64 = file.open_alloc(state, file.K_TTY, t, flags)
+    if of >= file.MAX_OPEN {
+        return sysuser.neg(errno.E_NFILE)
+    }
+    let fd: u64 = file.fd_alloc(state, me, 0)
+    if fd >= file.MAX_FD {
+        file.open_unref(state, of)
+        return sysuser.neg(errno.E_MFILE)
+    }
+    file.fd_set(state, me, fd, of)
+    return fd
+}
+
+fn create_mode(mode: u64) -> u64 {
+    if (mode & 4095) == 0 {
+        return 438
+    }
+    return mode & 4095
+}

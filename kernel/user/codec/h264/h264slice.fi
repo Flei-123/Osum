@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264.h264base
+import codec.h264.h264bpred
+import codec.h264.h264sps
+import codec.h264.h264nal
+import codec.h264.h264dec
+import codec.h264dpb
+import codec.h264.h264lf
+import codec.h264poc
+import codec.h264.h264pred
+import codec.h264.h264recon
+import codec.h264refs
+import codec.h264.h264syn
+import libc.octets
+import codec.h264.h264apibase
+
+const E_OK: u64 = 0
+
+const PF_REST: u64 = 4
+
+static mut sl_adaptive: u64 = 0
+
+static mut sl_qp: i64 = 26
+
+static mut picture_open: bool = false
+
+static mut first_mb: u64 = 0
+
+static mut sl_poc: i64 = 0
+
+fn parse_slice_header(nal_type: u64, nal_ref_idc: u64) -> bool {
+    first_mb = h264nal.ue()
+    let st: u64 = h264nal.ue()
+    if st > 9 { h264base.h_err = h264base.E_UNGERADE; return false }
+    h264base.sl_type = st % 5
+    if h264base.sl_type > 2 {
+        h264base.h_err = h264base.E_ART
+        return false
+    }
+    h264nal.ue()                     // pic_parameter_set_id
+    if !h264base.p_da || !h264base.s_da { h264base.h_err = h264base.E_FORM; return false }
+    h264base.sl_frame_num = h264nal.un(h264base.s_log2fn)
+    sl_adaptive = 0
+    h264refs.refs_mmco_clear()
+    let idr: bool = nal_type == 5
+    if idr { h264nal.ue() }          // idr_pic_id
+    if h264base.s_poctype == 0 {
+        let lsb: u64 = h264nal.un(h264base.s_log2poc)
+        var delta_bottom: i64 = 0
+        if h264base.p_pocpresent == 1 { delta_bottom = h264nal.se() }
+        sl_poc = h264poc.poc_decode(idr, lsb, h264base.s_log2poc, delta_bottom)
+    } else {
+        sl_poc = 2 * (h264base.n_frames as i64)
+    }
+    h264base.sl_nref0 = h264base.p_nref0
+    h264base.sl_nref1 = h264base.p_nref1
+    if h264base.sl_type == 1 {
+        if h264nal.u1() == 0 { h264base.h_err = h264base.E_ART; return false }
+    }
+    if h264base.sl_type != 2 {
+        if h264nal.u1() == 1 {
+            h264base.sl_nref0 = h264nal.ue() + 1
+            if h264base.sl_type == 1 { h264base.sl_nref1 = h264nal.ue() + 1 }
+            if h264base.sl_nref0 > 16 || h264base.sl_nref1 > 16 { h264base.h_err = h264base.E_UNGERADE; return false }
+        }
+    }
+    h264refs.refs_mod_clear()
+    if h264base.sl_type != 2 {
+        if !h264lf.parse_list_mod(0) { return false }
+    }
+    if h264base.sl_type == 1 {
+        if !h264lf.parse_list_mod(1) { return false }
+    }
+    // dec_ref_pic_marking
+    if nal_ref_idc > 0 {
+        if idr {
+            h264nal.u1()             // no_output_of_prior_pics_flag
+            h264nal.u1()             // long_term_reference_flag
+        } else {
+            sl_adaptive = h264nal.u1()
+            if sl_adaptive == 1 {
+                var n2: u64 = 0
+                while n2 < 64 {
+                    let op: u64 = h264nal.ue()
+                    if op == 0 { break }
+                    if op == 1 {
+                        let diff: u64 = h264nal.ue()
+                        h264refs.refs_mmco_add(diff)
+                    } else if op == 3 { h264nal.ue() }
+                    if op == 2 { h264nal.ue() }
+                    if op == 3 || op == 6 { h264nal.ue() }
+                    if op == 4 { h264nal.ue() }
+                    n2 = n2 + 1
+                }
+            }
+        }
+    }
+    sl_qp = h264base.p_qp + h264nal.se()
+    if sl_qp < 0 || sl_qp > 51 { h264base.h_err = h264base.E_UNGERADE; return false }
+    h264base.sl_nodeblock = 0
+    h264base.sl_alpha = 0
+    h264base.sl_beta = 0
+    if h264base.p_deblockctl == 1 {
+        let d: u64 = h264nal.ue()
+        if d > 2 { h264base.h_err = h264base.E_UNGERADE; return false }
+        h264base.sl_nodeblock = d
+        if d != 1 {
+            h264base.sl_alpha = h264nal.se() * 2
+            h264base.sl_beta = h264nal.se() * 2
+        }
+    }
+    if h264base.bs_over { h264base.h_err = h264base.E_DATA; return false }
+    h264base.slice_nr = first_mb + 1
+    return true
+}
+
+fn decode_slice_data() -> bool {
+    let total: u64 = h264base.s_mbw * h264base.s_mbh
+    var idx: u64 = first_mb
+    var qp: i64 = sl_qp
+    while idx < total && h264nal.more_rbsp() {
+        if h264base.sl_type != 2 {
+            let run: u64 = h264nal.ue()
+            if run > total { h264base.h_err = h264base.E_UNGERADE; return false }
+            var r: u64 = 0
+            while r < run && idx < total {
+                if h264base.sl_type == 1 { h264bpred.do_skip_b(idx % h264base.s_mbw, idx / h264base.s_mbw, qp) }
+                else { h264bpred.do_skip(idx % h264base.s_mbw, idx / h264base.s_mbw, qp) }
+                idx = idx + 1
+                r = r + 1
+            }
+            if idx >= total { return true }
+            if !h264nal.more_rbsp() { return true }
+        }
+        qp = h264dec.decode_mb(idx % h264base.s_mbw, idx / h264base.s_mbw, qp)
+        if qp == h264base.QPFEHLER { return false }
+        idx = idx + 1
+        if h264base.bs_over { h264base.h_err = h264base.E_DATA; return false }
+    }
+    return true
+}
+
+fn slice_process(nal_type: u64, nal_ref_idc: u64) -> u64 {
+    let pt0: u64 = h264nal.rdtsc()
+    let rv: u64 = slice_process_inner(nal_type, nal_ref_idc)
+    h264nal.prof_add(PF_REST, pt0)
+    return rv
+}
+
+fn slice_process_inner(nal_type: u64, nal_ref_idc: u64) -> u64 {
+    if !h264base.s_da || !h264base.p_da { h264base.h_err = h264base.E_FORM; return 2 }
+    if !parse_slice_header(nal_type, nal_ref_idc) { return 2 }
+    if first_mb >= h264base.s_mbw * h264base.s_mbh { h264base.h_err = h264base.E_UNGERADE; return 2 }
+    if first_mb == 0 {
+        if nal_type == 5 {
+            h264refs.refs_marked_reset()
+            h264apibase.epoch = h264apibase.epoch + 1
+        }
+        h264base.cur_slot = pick_slot()
+        if h264base.cur_slot == h264dpb.NO_SLOT { h264base.h_err = h264base.E_BIG; return 2 }
+        h264base.pic_poc = sl_poc
+        mbs_clear()
+        h264base.pic_has_b = false
+        picture_open = true
+    } else {
+        if !picture_open { h264base.h_err = h264base.E_DATA; return 2 }
+    }
+    if !h264recon.prepare_lists() { return 2 }
+    if !decode_slice_data() { return 2 }
+    var all: bool = true
+    var i: u64 = 0
+    while i < h264base.s_mbw * h264base.s_mbh {
+        if h264base.mb_done[(i) as usize] == (0 as u8) { all = false }
+        i = i + 1
+    }
+    if !all { return 0 }
+    h264lf.deblock()
+    picture_open = false
+    h264base.n_frames = h264base.n_frames + 1
+    h264refs.refs_set_poc(h264base.cur_slot, h264base.pic_poc)
+    h264recon.store_col(h264base.cur_slot)
+    h264refs.refs_set_fn(h264base.cur_slot, h264base.sl_frame_num)
+    h264dpb.dpb_hold(h264base.cur_slot, h264apibase.epoch, h264base.pic_poc, h264apibase.cur_tag)
+    if nal_ref_idc > 0 {
+        h264poc.poc_note_reference()
+        h264refs.refs_mark(h264base.cur_slot, h264base.sl_frame_num, (1 << h264base.s_log2fn) as u64, h264nal.ref_cap())
+    }
+    return 1
+}
+
+// ================================================== die Aussenseite
+fn h264_reset() {
+    h264base.h_err = E_OK
+    h264base.s_da = false
+    h264base.p_da = false
+    h264base.n_frames = 0
+    picture_open = false
+    h264refs.refs_marked_reset()
+    h264base.cur_slot = 0
+    h264apibase.epoch = 0
+    h264apibase.cur_tag = 0
+    h264apibase.out_slot = 0
+    h264apibase.out_tag = 0
+    h264dpb.dpb_reset()
+    h264poc.poc_reset()
+    h264base.s_w = 0
+    h264base.s_h = 0
+    h264base.s_mbw = 0
+    h264base.s_mbh = 0
+}
+
+fn mbs_clear() {
+    let nmb: u64 = h264base.s_mbw * h264base.s_mbh
+    var i: u64 = 0
+    while i < nmb {
+        h264base.mb_done[(i) as usize] = 0 as u8
+        h264base.mb_intra[(i) as usize] = 0 as u8
+        h264base.mb_type[(i) as usize] = 0
+        h264base.mb_cbp[(i) as usize] = 0
+        h264base.mb_qp[(i) as usize] = 0
+        h264base.mb_i16[(i) as usize] = 0
+        h264base.mb_cpred[(i) as usize] = 0
+        h264base.mb_slice[(i) as usize] = 0xFFFF
+        i = i + 1
+    }
+    var k: u64 = 0
+    while k < nmb * 16 {
+        h264base.b_i4[(k) as usize] = 2
+        h264base.b_mvx[(k) as usize] = 0
+        h264base.b_mvy[(k) as usize] = 0
+        h264base.b_ref[(k) as usize] = -1
+        h264base.b_mvx1[(k) as usize] = 0
+        h264base.b_mvy1[(k) as usize] = 0
+        h264base.b_ref1[(k) as usize] = -1
+        k = k + 1
+    }
+    var z: u64 = 0
+    while z < nmb * 24 { h264base.b_nz[(z) as usize] = 0; z = z + 1 }
+}
+
+fn pick_slot() -> u64 {
+    var s: u64 = 0
+    while s < h264base.NSLOT {
+        let belegt: bool = h264refs.refs_is_marked(s)
+        if !belegt && !h264dpb.dpb_busy(s) { return s }
+        s = s + 1
+    }
+    return h264dpb.NO_SLOT
+}
+
+// Decode the whole stream. There is no callback per finished picture: the
+// last picture is left in `cur_slot` afterwards and `h264_frames()` says
+// how many there were. Whoever needs every picture calls
+// `h264_decode_step`.
+fn h264_decode(p: u64, n: u64) -> bool {
+    h264base.h_err = E_OK
+    h264base.n_frames = 0
+    h264refs.refs_marked_reset()
+    var von: u64 = 0
+    var irgendwas: bool = false
+    while h264nal.nal_next(p, n, von) {
+        von = h264base.nal_e
+        if h264base.nal_e <= h264base.nal_a { break }
+        let hdr: u64 = octets.ld8(p, h264base.nal_a)
+        let nal_ref_idc: u64 = (hdr >> 5) & 3
+        let nal_type: u64 = hdr & 31
+        if (hdr & 128) != 0 {
+            h264base.h_err = h264base.E_DATA
+            return false
+        }
+        if nal_type == 7 || nal_type == 8 || nal_type == 1 || nal_type == 5 {
+            if !h264nal.rbsp_fill(p, h264base.nal_a + 1, h264base.nal_e) {
+                h264base.h_err = h264base.E_BIG
+                return false
+            }
+            h264nal.bit_init((&h264base.rb[(0) as usize]) as u64, h264base.rb_n)
+            if nal_type == 7 {
+                if !h264sps.parse_sps() { return false }
+            } else if nal_type == 8 {
+                if !h264syn.parse_pps() { return false }
+            } else {
+                let r: u64 = slice_process(nal_type, nal_ref_idc)
+                if r == 2 { return false }
+                if r == 1 {
+                    irgendwas = true
+                    h264dpb.dpb_reset()
+                }
+            }
+        }
+    }
+    if !irgendwas {
+        if h264base.h_err == E_OK { h264base.h_err = h264base.E_FORM }
+        return false
+    }
+    return true
+}
+
+fn h264_to_rgb(slot: u64, out: u64, outcap: u64) -> bool {
+    let w: u64 = h264nal.h264_width()
+    let h: u64 = h264nal.h264_height()
+    if w == 0 || h == 0 { return false }
+    if w * h * 4 > outcap { h264base.h_err = h264base.E_BIG; return false }
+    let py: u64 = h264nal.h264_plane_y(slot)
+    let pu: u64 = h264nal.h264_plane_u(slot)
+    let pv: u64 = h264nal.h264_plane_v(slot)
+    let cw: u64 = h264base.s_w >> 1
+    let ox: u64 = h264base.s_cropl * 2
+    let oy: u64 = h264base.s_cropt * 2
+    var y: u64 = 0
+    while y < h {
+        var x: u64 = 0
+        while x < w {
+            let Y: i64 = octets.ld8(py, (oy + y) * h264base.s_w + ox + x) as i64
+            let cb: i64 = (octets.ld8(pu, ((oy + y) >> 1) * cw + ((ox + x) >> 1)) as i64) - 128
+            let cr: i64 = (octets.ld8(pv, ((oy + y) >> 1) * cw + ((ox + x) >> 1)) as i64) - 128
+            let r: u64 = h264pred.klemm(Y + (91881 * cr) / 65536)
+            let g: u64 = h264pred.klemm(Y - (22554 * cb + 46802 * cr) / 65536)
+            let b: u64 = h264pred.klemm(Y + (116130 * cb) / 65536)
+            __mmio_write32((out + (y * w + x) * 4) as *mut u32,
+                ((255 << 24) | (r << 16) | (g << 8) | b) as u32)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return true
+}
+
+fn h264_stride() -> u64 { return h264base.s_w }

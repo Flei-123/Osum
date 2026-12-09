@@ -34,21 +34,29 @@ def split_items(text):
     return items
 
 
-def normalize(text, own, mods):
-    for mod in mods | {own}:
-        text = re.sub(r"(?<![\w.])" + re.escape(mod) + r"\.", "", text)
-    return re.sub(r"\s+", " ", text)
+def module_stems():
+    """Every module name in the tree: qualifiers differ after any split, so all are stripped."""
+    now = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.fi"],
+                         capture_output=True, text=True, check=True).stdout.split()
+    before = subprocess.run(["git", "ls-tree", "-r", "--name-only", "HEAD"],
+                            capture_output=True, text=True, check=True).stdout.split()
+    return {f.rsplit("/", 1)[-1][:-3] for f in now + before if f.endswith(".fi")}
+
+
+def normalize(text, mods):
+    pattern = r"(?<![\w.])(?:%s)\." % "|".join(sorted(map(re.escape, mods), key=len, reverse=True))
+    return re.sub(r"\s+", " ", re.sub(pattern, "", text))
 
 
 def main():
     ref, new_files = sys.argv[1], sys.argv[2:]
     old_text = subprocess.run(["git", "show", ref], capture_output=True, check=True).stdout.decode("latin-1")
-    mods = {f.rsplit("/", 1)[-1][:-3] for f in new_files} | {ref.rsplit("/", 1)[-1][:-3]}
-    old = {k: normalize(v, "", mods) for k, v in split_items(old_text).items()}
+    mods = module_stems() | {ref.rsplit("/", 1)[-1][:-3]}
+    old = {k: normalize(v, mods) for k, v in split_items(old_text).items()}
     new = {}
     for f in new_files:
         for k, v in split_items(open(f, encoding="latin-1").read()).items():
-            new[k] = normalize(v, "", mods)
+            new[k] = normalize(v, mods)
     missing = sorted(set(old) - set(new))
     extra = sorted(set(new) - set(old))
     diff = sorted(k for k in old if k in new and old[k] != new[k])

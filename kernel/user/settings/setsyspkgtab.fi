@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import settingsman.manifest
+import settings.setbase
+import settings.setdevice
+import setroute
+import settings.setsvc
+import settings.setsysbase
+import settings.setsysman
+import libc.text
+import uikit.uimotion
+import settings.setsyspkgbase
+import settings.setsyspkgman
+
+fn show_tab(r: u64) {
+    if r != setbase.active_tab {
+        fuiscene.pane_top(0)
+        uimotion.group_begin(setbase.GROUP_SUBROWS)
+    }
+    setbase.active_tab = r
+    setroute.note_page(r)
+    setsvc.remember_page(r)
+    if r >= setbase.R_ANZ {
+        pkg_enter(r - setbase.R_ANZ)
+    }
+    fuiscene.refresh()
+    setbase.rep_due = 1
+}
+
+static mut pkg_base: u64 = 0
+
+static mut pkg_state: u64 = 0
+
+fn pkg_try(name: u64) {
+    var t_osp: [u8; 14] = ".osp/SETTINGS\0"
+    var t_prog: [u8; 15] = ".prog/SETTINGS\0"
+    if text.length(name) > 40 {
+        return
+    }
+    var n: u64 = setsyspkgman.pkg_read_manifest(name, (&t_osp[0 as usize]) as u64)
+    if n == 0 {
+        n = setsyspkgman.pkg_read_manifest(name, (&t_prog[0 as usize]) as u64)
+    }
+    if n == 0 || n > 3072 {
+        return
+    }
+    let pre: u64 = manifest.page_count()
+    let _r: u64 = manifest.add_pkg((&setsyspkgbase.pkg_buf[0 as usize]) as u64, n, name)
+    let post: u64 = manifest.page_count()
+    if post > pre && pre >= pkg_base {
+        let _q: u64 = setroute.queue_package((&setsyspkgbase.pkg_buf[0 as usize]) as u64, n, name, setbase.R_ANZ + pre - pkg_base, post - pre)
+    }
+}
+
+fn pkg_init() {
+    if pkg_state != 0 {
+        return
+    }
+    pkg_state = 1
+    if !setsysman.man_ready() {
+        return
+    }
+    setdevice.ap_load()
+    pkg_base = manifest.page_count()
+    var k: u64 = 0
+    while k < setbase.ap_n {
+        pkg_try(setdevice.ap_name_ptr(k))
+        k = k + 1
+    }
+    let np: u64 = manifest.page_count()
+    var p: u64 = 0
+    while p < np && setbase.pkg_n < setbase.PKG_MAX {
+        if manifest.page_app(p) != 0 {
+            setbase.pkg_pg[(setbase.pkg_n) as usize] = p
+            setbase.pkg_n = setbase.pkg_n + 1
+        }
+        p = p + 1
+    }
+}
+
+fn pkg_enter(n: u64) {
+    if n >= setbase.pkg_n {
+        return
+    }
+    setsysbase.pkg_pend = 0
+    __mmio_write8(((&setbase.pkg_stat[0 as usize]) as u64) as *mut u8, 0 as u8)
+    setsyspkgman.pkg_read_page(n)
+}

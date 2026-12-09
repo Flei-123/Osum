@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import fs.fanotify
+import fs.file
+import sched.proc.procfault
+import libc.regio
+import sched.sched
+import sched.signal
+import sys.sysconst
+import sys.sysuser
+import sched.taskconst
+import sys.sysfd.sysfdopenvfs
+
+const FAN_META_BYTES: u64 = 24
+
+const FAN_META_VERSION: u64 = 3
+
+const FAN_READ_MAX: u64 = 2040
+
+fn fan_take(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    let fr: u64 = file.open_off(state, of)
+    if !fanotify.group_ready(fr) {
+        return 0
+    }
+    if len < FAN_META_BYTES {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let kb: u64 = sysuser.blockb(state)
+    var tmp: [u8; 144] = [0 as u8; 144]
+    let tp: u64 = (&tmp[0]) as u64
+    var total: u64 = 0
+    while total + FAN_META_BYTES <= len && total + FAN_META_BYTES <= FAN_READ_MAX && fanotify.group_ready(fr) {
+        let plen: u64 = fanotify.queue_pop(fr, tp)
+        let mask: u64 = regio.read64(tp)
+        let fd: u64 = sysfdopenvfs.fan_event_fd(state, me, fr, mask, tp + 16, plen)
+        let at: u64 = kb + total
+        regio.write32(at, FAN_META_BYTES)
+        regio.write8(at + 4, FAN_META_VERSION)
+        regio.write8(at + 5, 0)
+        regio.write16(at + 6, FAN_META_BYTES)
+        regio.write64(at + 8, mask)
+        regio.write32(at + 16, fd)
+        regio.write32(at + 20, regio.read32(tp + 8))
+        total = total + FAN_META_BYTES
+    }
+    if !sysuser.copy_out(state, me, buf, kb, total) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return total
+}
+
+fn fan_read(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    if len < FAN_META_BYTES {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, buf, FAN_META_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        let r: u64 = fan_take(state, me, of, buf, len)
+        if r != 0 {
+            return r
+        }
+        if (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        }
+        sched.poll_sleep(state, seen, taskconst.POLL_FOREVER)
+    }
+    return sysuser.neg(errno.E_AGAIN)
+}

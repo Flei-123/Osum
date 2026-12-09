@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import lib.kstate.ksmem
+import lib.kstate.kssec
+import lib.kstate
+import ipc.perm
+import sched.proc.procfault
+import sched.sched
+import sys.sysuser
+import sched.taskconst
+
+const MS_WALKS: u64 = 0
+
+const MS_WALKDENY: u64 = 1
+
+const MS_GRPHITS: u64 = 2
+
+const MS_SUPPSET: u64 = 3
+
+const MS_NODECHK: u64 = 4
+
+// ================================== RUNDE MULTIUSER: DIE ZUSATZGRUPPEN
+fn do_getgroups(state: u64, me: u64, n: u64, out: u64) -> u64 {
+    let have: u64 = sched.groups_count(state, me)
+    if n == 0 {
+        return have
+    }
+    if n < have {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, out, have * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let w: u64 = state + kssec.MU_OFF + 0x800
+    var k: u64 = 0
+    while k < have {
+        kstate.set(state, kssec.MU_OFF + 0x800 + k * 8,
+            sched.groups_at(state, me, k))
+        k = k + 1
+    }
+    if have > 0 {
+        if !sysuser.copy_out(state, me, out, w, have * 8) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    return have
+}
+
+fn do_setgroups(state: u64, me: u64, n: u64, src: u64) -> u64 {
+    if !perm.is_root(state, me) {
+        kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
+        return sysuser.neg(errno.E_PERM)
+    }
+    if n > taskconst.GROUPS_MAX {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if n == 0 {
+        sched.groups_clear(state, me)
+        kstate.add(state, kssec.MU_OFF + kssec.MU_SUPPSET, 1)
+        return 0
+    }
+    if !procfault.user_ok(state, me, src, n * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let w: u64 = state + kssec.MU_OFF + 0x800
+    if !sysuser.copy_in(state, me, w, src, n * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if !sched.groups_set(state, me, w, n) {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    kstate.add(state, kssec.MU_OFF + kssec.MU_SUPPSET, 1)
+    return 0
+}
+
+fn do_mustat(state: u64, me: u64, was: u64) -> u64 {
+    if was == MS_WALKS {
+        return perm.walk_stat(state, kssec.MU_WALKS)
+    }
+    if was == MS_WALKDENY {
+        return perm.walk_stat(state, kssec.MU_WALKDENY)
+    }
+    if was == MS_GRPHITS {
+        return perm.walk_stat(state, kssec.MU_GRPHITS)
+    }
+    if was == MS_SUPPSET {
+        return perm.walk_stat(state, kssec.MU_SUPPSET)
+    }
+    if was == MS_NODECHK {
+        return perm.walk_stat(state, kssec.MU_NODECHK)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}

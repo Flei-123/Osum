@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.ascii
+import fas.fasbase
+import libc.regio
+import ulib
+
+static mut nm_n: u64 = 0
+
+// --------------------------------------------------------- Kleinkram
+
+fn at(i: u64) -> u64 {
+    if i >= fasbase.src_n {
+        return 0
+    }
+    return regio.read8(fasbase.src + i)
+}
+
+fn ist_namenszeichen(c: u64) -> bool {
+    if c >= 97 && c <= 122 {
+        return true
+    }
+    if c >= 65 && c <= 90 {
+        return true
+    }
+    if c >= 48 && c <= 57 {
+        return true
+    }
+    return c == 95 || c == 46 || c == 36
+}
+
+// --------------------------------------------------------- Beschwerden
+
+fn sagn(v: u64) {
+    ulib.eput(text_of(v))
+}
+
+fn text_of(v: u64) -> u64 {
+    var i: u64 = 23
+    regio.write8(fasbase.kratz + 23, 0)
+    if v == 0 {
+        i = 22
+        regio.write8(fasbase.kratz + 22, 48)
+    }
+    var x: u64 = v
+    while x > 0 {
+        i = i - 1
+        regio.write8(fasbase.kratz + i, 48 + x % 10)
+        x = x / 10
+    }
+    return fasbase.kratz + i
+}
+
+fn oops(t: u64) {
+    var f: [u8; 11] = "fas: line \0"
+    var d: [u8; 3] = ": \0"
+    ulib.eput((&f[0]) as u64)
+    sagn(fasbase.line)
+    ulib.eput((&d[0]) as u64)
+    ulib.eput(t)
+    var nl: [u8; 2] = "\n\0"
+    ulib.eput((&nl[0]) as u64)
+    fasbase.err = fasbase.err + 1
+}
+
+fn oops_word(t: u64, a: u64, b: u64) {
+    var f: [u8; 11] = "fas: line \0"
+    var d: [u8; 3] = ": \0"
+    var q: [u8; 3] = " '\0"
+    var q2: [u8; 3] = "'\n\0"
+    ulib.eput((&f[0]) as u64)
+    sagn(fasbase.line)
+    ulib.eput((&d[0]) as u64)
+    ulib.eput(t)
+    ulib.eput((&q[0]) as u64)
+    var i: u64 = a
+    while i < b {
+        put_one(at(i))
+        i = i + 1
+    }
+    ulib.eput((&q2[0]) as u64)
+    fasbase.err = fasbase.err + 1
+}
+
+fn put_one(c: u64) {
+    regio.write8(fasbase.kratz + 32, c)
+    regio.write8(fasbase.kratz + 33, 0)
+    ulib.eput(fasbase.kratz + 32)
+}
+
+// ------------------------------------------------------- die Ausgabe
+
+fn cur_len() -> u64 {
+    if fasbase.cur == fasbase.SEC_TEXT {
+        return fasbase.len_t
+    }
+    if fasbase.cur == fasbase.SEC_RODATA {
+        return fasbase.len_r
+    }
+    if fasbase.cur == fasbase.SEC_DATA {
+        return fasbase.len_d
+    }
+    if fasbase.cur == fasbase.SEC_BSS {
+        return fasbase.len_b
+    }
+    return 0
+}
+
+fn set_len(v: u64) {
+    if fasbase.cur == fasbase.SEC_TEXT {
+        fasbase.len_t = v
+        return
+    }
+    if fasbase.cur == fasbase.SEC_RODATA {
+        fasbase.len_r = v
+        return
+    }
+    if fasbase.cur == fasbase.SEC_DATA {
+        fasbase.len_d = v
+        return
+    }
+    if fasbase.cur == fasbase.SEC_BSS {
+        fasbase.len_b = v
+    }
+}
+
+fn cur_buf() -> u64 {
+    if fasbase.cur == fasbase.SEC_TEXT {
+        return fasbase.buf_t
+    }
+    if fasbase.cur == fasbase.SEC_RODATA {
+        return fasbase.buf_r
+    }
+    if fasbase.cur == fasbase.SEC_DATA {
+        return fasbase.buf_d
+    }
+    return 0
+}
+
+fn hier() -> u64 {
+    if fasbase.cur == fasbase.SEC_TEXT {
+        return fasbase.adr_t + fasbase.len_t
+    }
+    if fasbase.cur == fasbase.SEC_RODATA {
+        return fasbase.adr_r + fasbase.len_r
+    }
+    if fasbase.cur == fasbase.SEC_DATA {
+        return fasbase.adr_d + fasbase.len_d
+    }
+    if fasbase.cur == fasbase.SEC_BSS {
+        return fasbase.adr_b + fasbase.len_b
+    }
+    return 0
+}
+
+fn emit(v: u64) {
+    let n: u64 = cur_len()
+    if fasbase.durchgang == 2 {
+        let b: u64 = cur_buf()
+        if b != 0 {
+            regio.write8(b + n, v & 255)
+        }
+    }
+    set_len(n + 1)
+}
+
+fn emit16(v: u64) {
+    emit(v & 255)
+    emit((v >> 8) & 255)
+}
+
+fn emit32(v: u64) {
+    emit(v & 255)
+    emit((v >> 8) & 255)
+    emit((v >> 16) & 255)
+    emit((v >> 24) & 255)
+}
+
+fn emit64(v: u64) {
+    emit32(v & 0xFFFFFFFF)
+    emit32((v >> 32) & 0xFFFFFFFF)
+}
+
+// -------------------------------------------------------- die Marken
+
+fn hash_of(a: u64, b: u64) -> u64 {
+    var h: u64 = 14695981039346656037
+    var i: u64 = a
+    while i < b {
+        h = h ^ at(i)
+        h = h *% 1099511628211
+        i = i + 1
+    }
+    return h
+}
+
+fn name_eq(off: u64, a: u64, b: u64) -> bool {
+    var i: u64 = a
+    var p: u64 = fasbase.nm + off
+    while i < b {
+        if regio.read8(p) != at(i) {
+            return false
+        }
+        p = p + 1
+        i = i + 1
+    }
+    return regio.read8(p) == 0
+}
+
+fn label_find(a: u64, b: u64) -> u64 {
+    var s: u64 = hash_of(a, b) & (fasbase.hb_n - 1)
+    var k: u64 = 0
+    while k < fasbase.hb_n {
+        let e: u64 = regio.read64(fasbase.hb + s * 8)
+        if e == 0 {
+            return fasbase.lb_max
+        }
+        if name_eq(regio.read64(fasbase.lb_name + (e - 1) * 8), a, b) {
+            return e - 1
+        }
+        s = (s + 1) & (fasbase.hb_n - 1)
+        k = k + 1
+    }
+    return fasbase.lb_max
+}
+
+fn label_add(a: u64, b: u64, sec: u64, off: u64) {
+    if label_find(a, b) < fasbase.lb_max {
+        var t: [u8; 26] = "this label exists twice\0\0\0"
+        oops_word((&t[0]) as u64, a, b)
+        return
+    }
+    if fasbase.lb_n >= fasbase.lb_max {
+        var t2: [u8; 26] = "too many labels in one\0\0\0\0"
+        oops((&t2[0]) as u64)
+        return
+    }
+    if nm_n + (b - a) + 1 > fasbase.nm_max {
+        var t3: [u8; 24] = "too many names in one\0\0\0"
+        oops((&t3[0]) as u64)
+        return
+    }
+    let off_nm: u64 = nm_n
+    var i: u64 = a
+    while i < b {
+        regio.write8(fasbase.nm + nm_n, at(i))
+        nm_n = nm_n + 1
+        i = i + 1
+    }
+    regio.write8(fasbase.nm + nm_n, 0)
+    nm_n = nm_n + 1
+    regio.write64(fasbase.lb_name + fasbase.lb_n * 8, off_nm)
+    regio.write64(fasbase.lb_sec + fasbase.lb_n * 8, sec)
+    regio.write64(fasbase.lb_off + fasbase.lb_n * 8, off)
+    fasbase.lb_n = fasbase.lb_n + 1
+    var s: u64 = hash_of(a, b) & (fasbase.hb_n - 1)
+    while regio.read64(fasbase.hb + s * 8) != 0 {
+        s = (s + 1) & (fasbase.hb_n - 1)
+    }
+    regio.write64(fasbase.hb + s * 8, fasbase.lb_n)
+}
+
+fn sec_addr(s: u64) -> u64 {
+    if s == fasbase.SEC_TEXT {
+        return fasbase.adr_t
+    }
+    if s == fasbase.SEC_RODATA {
+        return fasbase.adr_r
+    }
+    if s == fasbase.SEC_DATA {
+        return fasbase.adr_d
+    }
+    if s == fasbase.SEC_BSS {
+        return fasbase.adr_b
+    }
+    return 0
+}
+
+// Is a..b all digits (a numeric label definition `1:`)?
+fn all_digits(a: u64, b: u64) -> bool {
+    if b <= a {
+        return false
+    }
+    var i: u64 = a
+    while i < b {
+        if !ascii.is_digit(at(i)) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Is a..b a numeric label reference (`1b`, `12f`)?
+fn numref(a: u64, b: u64) -> bool {
+    if b < a + 2 {
+        return false
+    }
+    let l: u64 = at(b - 1)
+    if l != 98 && l != 102 {
+        return false
+    }
+    return all_digits(a, b - 1)
+}

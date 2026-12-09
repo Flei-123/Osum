@@ -14,13 +14,15 @@ import sys.systerm
 import sys.sysuser
 import sched.taskconst
 import fs.wbscope
-import sys.sysfd.sysfdclose
+import sys.sysfd.sysfdlife
+import sys.sysfd.sysfdcommit
 import sys.sysfd.sysfdctx
 import sys.sysfd.sysfdev
-import sys.sysfd.sysfdnode
-import sys.sysfd.sysfdopen
+import sys.sysfd.sysfdnodeio
+import sys.sysfd.sysfdfan
 import sys.sysfd.sysfdsync
-import sys.sysfd.sysfdwrite
+import sys.sysfd.sysfdsend
+import sys.sysfd.sysfdnl
 
 // -------------------------------------------------------------- read
 
@@ -35,7 +37,7 @@ fn do_read(state: u64, me: u64, fd: u64, buf: u64, want: u64) -> u64 {
     if len > sysconst.MAX_IO {
         let of2: u64 = fdscope.use(state, me, fd, handle.R_READ)
         if of2 < file.MAX_OPEN && file.open_kind(state, of2) == file.K_PIPER {
-            return sysfdnode.pipe_read(state, me, of2, buf, len)
+            return sysfdnodeio.pipe_read(state, me, of2, buf, len)
         }
         if !procfault.user_ok(state, me, buf, len) {
             return sysuser.neg(errno.E_FAULT)
@@ -43,10 +45,10 @@ fn do_read(state: u64, me: u64, fd: u64, buf: u64, want: u64) -> u64 {
         if of2 >= file.MAX_OPEN {
             return sysuser.neg(errno.E_BADF)
         }
-        if !sysfdnode.file_like(file.open_kind(state, of2)) {
+        if !sysfdnodeio.file_like(file.open_kind(state, of2)) {
             return do_read_one(state, me, fd, buf, sysconst.MAX_IO)
         }
-        var got: u64 = sysfdclose.serve_cached(state, me, of2, buf, len)
+        var got: u64 = sysfdcommit.serve_cached(state, me, of2, buf, len)
         while got < len {
             var step: u64 = len - got
             if step > sysconst.MAX_IO {
@@ -78,7 +80,7 @@ fn do_read_one(state: u64, me: u64, fd: u64, buf: u64, want: u64) -> u64 {
     if of >= file.MAX_OPEN {
         return sysuser.neg(errno.E_BADF)
     }
-    let got: u64 = sysfdclose.serve_cached(state, me, of, buf, len)
+    let got: u64 = sysfdcommit.serve_cached(state, me, of, buf, len)
     if got == len {
         return got
     }
@@ -101,16 +103,16 @@ fn do_read_one(state: u64, me: u64, fd: u64, buf: u64, want: u64) -> u64 {
 fn read_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
     let kind: u64 = file.open_kind(state, of)
     if kind == file.K_VFILE {
-        return sysfdclose.vfs_read(state, me, of, buf, len)
+        return sysfdcommit.vfs_read(state, me, of, buf, len)
     }
     if kind == file.K_SHM {
-        return sysfdclose.shm_io(state, me, of, buf, len, false)
+        return sysfdlife.shm_io(state, me, of, buf, len, false)
     }
     if sysfdev.ev_kind(kind) {
         return sysfdev.ev_read(state, me, of, buf, len)
     }
     if kind == file.K_FANOTIFY {
-        return sysfdopen.fan_read(state, me, of, buf, len)
+        return sysfdfan.fan_read(state, me, of, buf, len)
     }
     if kind == file.K_DRM {
         return drmread.read(state, me, of, buf, len)
@@ -122,10 +124,10 @@ fn read_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
         return systerm.tty_read(state, me, file.open_ino(state, of), buf, len)
     }
     if kind == file.K_PIPER {
-        return sysfdnode.pipe_read(state, me, of, buf, len)
+        return sysfdnodeio.pipe_read(state, me, of, buf, len)
     }
     if kind == file.K_FB {
-        return sysfdnode.fb_read(state, me, of, buf, len)
+        return sysfdnodeio.fb_read(state, me, of, buf, len)
     }
     if kind == file.K_SOCK {
         return sysfdev.sock_read(state, me, of, buf, len)
@@ -134,7 +136,7 @@ fn read_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
         return sysfdctx.usock_rw(state, me, of, buf, len, false, false)
     }
     if kind == file.K_NETLINK {
-        return sysfdwrite.nl_recv_of(state, me, of, buf, len, 0, 0, 0)
+        return sysfdnl.nl_recv_of(state, me, of, buf, len, 0, 0, 0)
     }
     if kind == file.K_DIR || kind == file.K_VDIR {
         return sysuser.neg(errno.E_ISDIR)
@@ -142,7 +144,7 @@ fn read_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
     if kind != file.K_FILE {
         return sysuser.neg(errno.E_BADF)
     }
-    if !sysfdnode.readable(state, of) {
+    if !sysfdnodeio.readable(state, of) {
         return sysuser.neg(errno.E_BADF)
     }
     let bounce: u64 = sysuser.blockb(state)
@@ -155,7 +157,7 @@ fn read_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
     if !sysuser.copy_out(state, me, buf, bounce, n) {
         return sysuser.neg(errno.E_FAULT)
     }
-    sysfdclose.io_count(state, me, taskconst.T_DISKR, n)
+    sysfdcommit.io_count(state, me, taskconst.T_DISKR, n)
     file.open_set_off(state, of, off + n)
     return n
 }
@@ -184,12 +186,12 @@ fn do_pio(state: u64, me: u64, fd: u64, buf: u64, len: u64, off: u64,
     file.open_set_off(state, of, off)
     var r: u64 = 0
     if writing {
-        r = sysfdwrite.do_write(state, me, fd, buf, len)
+        r = sysfdsend.do_write(state, me, fd, buf, len)
     } else {
         r = do_read(state, me, fd, buf, len)
         // ROUND UNTERBAU: one do_read gives at most one block-sized chunk; a regular file answers a bigger
         // pread() in full (POSIX allows a short read, but SQLite, mmap-less loaders and tar rely on the full one).
-        if sysfdnode.file_like(kind) && (r >> 63) == 0 && r != 0 && r < len {
+        if sysfdnodeio.file_like(kind) && (r >> 63) == 0 && r != 0 && r < len {
             var done: u64 = r
             var more: bool = true
             while more && done < len {
@@ -219,10 +221,10 @@ fn do_writev(state: u64, me: u64, fd: u64, iov: u64, n: u64, writing: bool) -> u
     }
     if writing && n > 1 {
         let of: u64 = fdscope.use(state, me, fd, handle.R_WRITE)
-        if of < file.MAX_OPEN && sysfdnode.file_like(file.open_kind(state, of)) {
+        if of < file.MAX_OPEN && sysfdnodeio.file_like(file.open_kind(state, of)) {
             let staged: u64 = sysfdsync.writev_staged(state, me, of, iov, n)
             if (fanotify.live() || infire.live()) && (staged >> 63) == 0 && staged != 0 {
-                sysfdnode.fan_modified(state, me, fd)
+                sysfdnodeio.fan_modified(state, me, fd)
             }
             return staged
         }
@@ -235,7 +237,7 @@ fn do_writev(state: u64, me: u64, fd: u64, iov: u64, n: u64, writing: bool) -> u
         if len != 0 {
             var r: u64 = 0
             if writing {
-                r = sysfdwrite.do_write(state, me, fd, base, len)
+                r = sysfdsend.do_write(state, me, fd, base, len)
             } else {
                 r = do_read(state, me, fd, base, len)
             }
@@ -267,7 +269,7 @@ fn do_pvec(state: u64, me: u64, fd: u64, iov: u64, n: u64, off: u64, writing: bo
     }
     if writing && n > 1 && (off >> 63) == 0 {
         let of: u64 = fdscope.use(state, me, fd, handle.R_WRITE)
-        if of < file.MAX_OPEN && sysfdnode.file_like(file.open_kind(state, of)) {
+        if of < file.MAX_OPEN && sysfdnodeio.file_like(file.open_kind(state, of)) {
             return sysfdsync.pwritev_staged(state, me, of, iov, n, off)
         }
     }
@@ -309,7 +311,7 @@ fn file_io_loop(state: u64, me: u64, fd: u64, buf: u64, len: u64, writing: bool)
 fn file_io_loop_steps(state: u64, me: u64, fd: u64, buf: u64, len: u64, writing: bool) -> u64 {
     var first: u64 = 0
     if writing {
-        first = sysfdwrite.do_write(state, me, fd, buf, len)
+        first = sysfdsend.do_write(state, me, fd, buf, len)
     } else {
         first = do_read(state, me, fd, buf, len)
     }
@@ -328,7 +330,7 @@ fn file_io_loop_steps(state: u64, me: u64, fd: u64, buf: u64, len: u64, writing:
         }
         var r: u64 = 0
         if writing {
-            r = sysfdwrite.do_write(state, me, fd, buf + done, chunk)
+            r = sysfdsend.do_write(state, me, fd, buf + done, chunk)
         } else {
             r = do_read(state, me, fd, buf + done, chunk)
         }

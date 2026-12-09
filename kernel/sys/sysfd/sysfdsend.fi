@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import fs.fanotify
+import sys.fdscope
+import fs.file
+import ipc.handle
+import net.inet
+import fs.infire
+import mm.mmlock
+import net.netlink
+import net.netview
+import sched.proc.procfault
+import sched.sched
+import sched.signal
+import sys.sysconst
+import sys.sysfd.sysfdcommit
+import sys.sysfd.sysfdctx
+import sys.sysfd.sysfdev
+import sys.sysfd.sysfdlife
+import sys.sysfd.sysfdnodeio
+import sys.sysfd.sysfdstream
+import sys.sysfd.sysfdsync
+import sys.systerm
+import sys.sysuser
+import fs.unixsock
+import fs.wbscope
+import sys.widebuf
+
+const MAX_FWRITE: u64 = 1048576
+
+fn do_write(state: u64, me: u64, fd: u64, buf: u64, want: u64) -> u64 {
+    let r: u64 = write_checked(state, me, fd, buf, want)
+    if (fanotify.live() || infire.live()) && (r >> 63) == 0 && r != 0 {
+        sysfdnodeio.fan_modified(state, me, fd)
+    }
+    return r
+}
+
+fn write_checked(state: u64, me: u64, fd: u64, buf: u64, want: u64) -> u64 {
+    var len: u64 = want
+    if len > MAX_FWRITE {
+        len = MAX_FWRITE
+    }
+    let of: u64 = fdscope.use(state, me, fd, handle.R_WRITE)
+    if of >= file.MAX_OPEN {
+        return sysuser.neg(errno.E_BADF)
+    }
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_PIPEW {
+        return sysfdstream.pipe_write(state, me, of, buf, len)
+    }
+    let validated_by_copy: bool = len <= sysconst.MAX_IO && sysfdnodeio.file_like(kind)
+    if !validated_by_copy && !procfault.user_ok(state, me, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if len > sysconst.MAX_IO && sysfdnodeio.stream_like(kind) {
+        return write_stream_steps(state, me, of, buf, len)
+    }
+    if len <= sysconst.MAX_IO || !sysfdnodeio.file_like(kind) {
+        if len > sysconst.MAX_IO {
+            len = sysconst.MAX_IO
+        }
+        return write_of(state, me, of, buf, len)
+    }
+    let flags: u64 = wbscope.begin_data_locked(state, len)
+    let done: u64 = write_steps(state, me, of, buf, len)
+    if !wbscope.end_data_locked(state, flags) {
+        return sysuser.neg(errno.E_IO)
+    }
+    return done
+}
+
+fn write_stream_steps(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    var put: u64 = 0
+    while put < len {
+        var step: u64 = len - put
+        if step > sysconst.MAX_IO {
+            step = sysconst.MAX_IO
+        }
+        let r: u64 = write_of(state, me, of, buf + put, step)
+        if r >= 0xFFFFFFFFFFFFF000 {
+            if put == 0 {
+                return r
+            }
+            return put
+        }
+        if r == 0 {
+            return put
+        }
+        put = put + r
+    }
+    return put
+}
+
+fn write_steps(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    var put: u64 = 0
+    while put < len {
+        var step: u64 = len - put
+        var r: u64 = 0
+        if step > widebuf.WIDE_BYTES {
+            step = widebuf.WIDE_BYTES
+        }
+        if sysfdnodeio.wide_ok(state, of) {
+            r = sysfdcommit.write_wide(state, me, of, buf + put, step)
+        } else {
+            if step > sysconst.MAX_IO {
+                step = sysconst.MAX_IO
+            }
+            r = write_of(state, me, of, buf + put, step)
+        }
+        if r >= 0xFFFFFFFFFFFFF000 {
+            if put == 0 {
+                return r
+            }
+            return put
+        }
+        put = put + r
+        if r < step {
+            return put
+        }
+    }
+    return put
+}
+
+fn write_of(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    let kind: u64 = file.open_kind(state, of)
+    if kind == file.K_VFILE {
+        return sysfdcommit.vfs_write(state, me, of, buf, len)
+    }
+    if kind == file.K_SHM {
+        return sysfdlife.shm_io(state, me, of, buf, len, true)
+    }
+    if sysfdev.ev_kind(kind) {
+        return sysfdev.ev_write(state, me, of, buf, len)
+    }
+    if kind == file.K_CONOUT {
+        return systerm.conout(state, me, systerm.tty_of(state, me), buf, len)
+    }
+    if kind == file.K_TTY {
+        return systerm.conout(state, me, file.open_ino(state, of), buf, len)
+    }
+    if kind == file.K_PIPEW || (kind == file.K_PIPER && (file.open_flags(state, of) & 3) == sysconst.O_RDWR) {
+        return sysfdstream.pipe_write(state, me, of, buf, len)
+    }
+    if kind == file.K_FB {
+        return sysfdnodeio.fb_write(state, me, of, buf, len)
+    }
+    if kind == file.K_SOCK {
+        return sock_write(state, me, of, buf, len)
+    }
+    // RUNDE UNTERBAU: `write` on a local socket (it was -EBADF: only sendmsg worked, so a program that talks to its peer with plain
+    // read/write -- most IPC code -- got nothing).
+    if kind == file.K_USOCK {
+        return sysfdctx.usock_rw(state, me, of, buf, len, true, false)
+    }
+    if kind == file.K_NETLINK {
+        return sysfdev.nl_send_of(state, me, of, buf, len)
+    }
+    if kind == file.K_VDIR {
+        return sysuser.neg(errno.E_ISDIR)
+    }
+    if kind != file.K_FILE {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if !sysfdnodeio.writable(state, of) {
+        return sysuser.neg(errno.E_BADF)
+    }
+    // Through the data area: the file system never sees an address of a
+    // process.
+    let bounce: u64 = sysuser.blockb(state)
+    if !sysuser.copy_in(state, me, bounce, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return sysfdcommit.file_commit(state, me, of, len)
+}
+
+fn send_stream_steps(state: u64, me: u64, fd: u64, buf: u64, want: u64, flags: u64) -> u64 {
+    var put: u64 = 0
+    while put < want {
+        var step: u64 = want - put
+        if step > sysconst.MAX_IO {
+            step = sysconst.MAX_IO
+        }
+        let r: u64 = do_sendto(state, me, fd, buf + put, step, 0, 0, flags)
+        if errno.is_error(r) {
+            if put == 0 {
+                return r
+            }
+            return put
+        }
+        if r == 0 {
+            return put
+        }
+        put = put + r
+    }
+    return put
+}
+
+fn do_sendto(state: u64, me: u64, fd: u64, buf: u64, want: u64,
+    addr: u64, alen: u64, flags: u64) -> u64 {
+    // RUNDE EVENTS: send() on a local socket (socketpair, AF_UNIX) is a write
+    let uof: u64 = fdscope.use(state, me, fd, 0)
+    if uof < file.MAX_OPEN && file.open_kind(state, uof) == file.K_USOCK {
+        if addr != 0 {
+            return usock_sendto(state, me, uof, buf, want, addr, alen)
+        }
+        return sysfdctx.usock_rw(state, me, uof, buf, want, true, (flags & sysconst.MSG_DONTWAIT) != 0)
+    }
+    if uof < file.MAX_OPEN && file.open_kind(state, uof) == file.K_NETLINK {
+        return sysfdev.nl_send_of(state, me, uof, buf, want)
+    }
+    let si: u64 = sysfdsync.sock_of(state, me, fd)
+    if si >= inet.SOCK_MAX {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if want > sysconst.MAX_IO && addr == 0 && sysfdsync.blocking_stream(state, si, flags) {
+        return send_stream_steps(state, me, fd, buf, want, flags)
+    }
+    var len: u64 = want
+    if len > sysconst.MAX_IO {
+        len = sysconst.MAX_IO
+    }
+    var a: u64 = 0
+    var port: u64 = 0
+    if addr != 0 {
+        let r: u64 = sysfdsync.sa_in(state, me, addr, alen, &a, &port)
+        if errno.is_error(r) {
+            return r
+        }
+    }
+    // ====================================================== RUNDE NETVIEW
+    var fake: bool = netview.is_fake(state, si)
+    if !fake && addr != 0 {
+        let dc: u64 = netview.decide(state, me, a, port)
+        if dc == netview.D_DENY {
+            return sysuser.neg(errno.E_NETUNREACH)
+        }
+        if dc == netview.D_FAKE {
+            netview.open_fake(state, si, inet.sock_kind(state, si), a, port)
+            fake = true
+        }
+    }
+    if fake {
+        var peek: u64 = len
+        if peek > netview.PEEK_MAX {
+            peek = netview.PEEK_MAX
+        }
+        if peek > 0 {
+            if !sysuser.copy_in(state, me, netview.peek_buf(state), buf, peek) {
+                return sysuser.neg(errno.E_FAULT)
+            }
+        }
+        return netview.sendto_fake(state, si, netview.peek_buf(state),
+            len, a, port)
+    }
+    let bounce: u64 = inet.bounce(state)
+    if !sysuser.copy_in(state, me, bounce, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return sysfdstream.sock_io(state, me, si, bounce, len, a, port, true, flags)
+}
+
+fn sock_write(state: u64, me: u64, of: u64, buf: u64, len: u64) -> u64 {
+    return do_sendto(state, me, sysfdsync.fd_back(state, me, of), buf, len, 0, 0, 0)
+}
+
+// r731: sendto(fd, buf, len, 0, &sockaddr_un, alen) on a datagram socket: the frame goes into the ring of the socket bound under that path.
+// A stream socket ignores the address (Linux does too once connected).
+fn usock_sendto(state: u64, me: u64, of: u64, buf: u64, len: u64, addr: u64, alen: u64) -> u64 {
+    let si: u64 = file.open_ino(state, of)
+    if si >= unixsock.USOCK_MAX {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if unixsock.sock_kind(state, si) != unixsock.UK_DGRAM {
+        return write_of(state, me, of, buf, len)
+    }
+    if len > sysconst.MSG_MAX {
+        return sysuser.neg(errno.E_MSGSIZE)
+    }
+    if !procfault.user_ok(state, me, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var plen: u64 = 0
+    let sfl: u64 = mmlock.scratch_lock(state)
+    let r: u64 = sysfdstream.sa_un(state, me, addr, alen, &plen)
+    if errno.is_error(r) {
+        mmlock.scratch_unlock(state, sfl)
+        return r
+    }
+    let dst: u64 = unixsock.find_dgram(state, sysconst.WL_PATH + 2, plen)
+    if dst >= unixsock.USOCK_MAX {
+        mmlock.scratch_unlock(state, sfl)
+        return sysuser.neg(errno.E_CONNREFUSED)
+    }
+    if !sysuser.copy_in(state, me, state + sysconst.WL_SCRATCH, buf, len) {
+        mmlock.scratch_unlock(state, sfl)
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let w: u64 = unixsock.send_dgram_to(state, dst, sysconst.WL_SCRATCH, len)
+    mmlock.scratch_unlock(state, sfl)
+    if errno.is_error(w) {
+        return sysuser.neg(w)
+    }
+    sched.poll_kick(state)
+    return w
+}
+
+// Wait until a datagram is there (0), or the errno to give back.
+fn nl_wait(state: u64, me: u64, of: u64, flags: u64) -> u64 {
+    let fr: u64 = file.open_off(state, of)
+    var waited: u64 = 0
+    while !netlink.nl_pending(fr) {
+        let seen: u64 = sched.poll_seq(state)
+        if (flags & sysconst.MSG_DONTWAIT) != 0 || (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0 {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        }
+        if waited >= sysconst.NET_ROUNDS {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        waited = waited + sysfdsync.net_wait(state, seen)
+    }
+    return 0
+}

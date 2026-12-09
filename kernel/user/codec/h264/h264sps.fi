@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264.h264base
+import codec.h264.h264corebase
+import codec.h264.h264nal
+
+// ------------------------------------------------------- die Groessen
+//     proc.IMAGE_BASE 0x40100000 .. proc.IMAGE_END 0x44400000 = 67 MiB
+const MAXW: u64 = 1280
+
+const MAXH: u64 = 720
+
+static mut s_level: u64 = 0
+
+fn parse_sps() -> bool {
+    h264corebase.s_profile = h264nal.un(8)
+    h264nal.un(8)                    // constraint_set-Fahnen + reserviert
+    s_level = h264nal.un(8)
+    h264nal.ue()                     // seq_parameter_set_id
+    if h264corebase.s_profile != 66 && !(h264corebase.f_main && h264corebase.s_profile == 77) {
+        h264base.h_err = h264corebase.E_PROFIL
+        return false
+    }
+    h264base.s_log2fn = h264nal.ue() + 4
+    h264base.s_poctype = h264nal.ue()
+    if h264base.s_poctype == 0 {
+        h264base.s_log2poc = h264nal.ue() + 4
+    } else if h264base.s_poctype == 1 {
+        h264base.h_err = h264base.E_ART
+        return false
+    }
+    h264corebase.s_nref = h264nal.ue()
+    h264nal.u1()                     // gaps_in_frame_num_value_allowed_flag
+    h264base.s_mbw = h264nal.ue() + 1
+    h264base.s_mbh = h264nal.ue() + 1
+    let frame_mbs_only: u64 = h264nal.u1()
+    if frame_mbs_only == 0 {
+        h264base.h_err = h264base.E_ART
+        return false
+    }
+    h264base.s_direct8x8 = h264nal.u1()
+    h264base.s_cropl = 0
+    h264corebase.s_cropr = 0
+    h264base.s_cropt = 0
+    h264corebase.s_cropb = 0
+    if h264nal.u1() == 1 {
+        // 4:2:0 und frame_mbs_only: CropUnitX = 2, CropUnitY = 2
+        h264base.s_cropl = h264nal.ue()
+        h264corebase.s_cropr = h264nal.ue()
+        h264base.s_cropt = h264nal.ue()
+        h264corebase.s_cropb = h264nal.ue()
+    }
+    h264base.s_w = h264base.s_mbw * 16
+    h264base.s_h = h264base.s_mbh * 16
+    if h264base.s_w > MAXW || h264base.s_h > MAXH || h264base.s_w == 0 || h264base.s_h == 0 {
+        h264base.h_err = h264base.E_BIG
+        return false
+    }
+    h264base.s_reorder = 0
+    if h264corebase.s_profile == 77 {
+        if h264base.s_poctype != 2 { h264base.s_reorder = 2 }
+        if h264nal.u1() == 1 { h264nal.parse_vui() }
+        let room: u64 = h264base.NSLOT - 1 - h264nal.ref_cap()
+        if h264base.s_reorder > room { h264base.s_reorder = room }
+    }
+    if h264base.bs_over {
+        h264base.h_err = h264base.E_DATA
+        return false
+    }
+    h264base.s_da = true
+    return true
+}

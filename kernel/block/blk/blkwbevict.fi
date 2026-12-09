@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk.blkshare
+import block.blk.blkstream
+import lib.kstate.ksproc
+import lib.kstate
+import mm.mmframe
+import block.blk.blkwbrun
+
+const WB_HOLD_TICKS: u64 = 300
+
+fn wb_release(state: u64) {
+    let b: u64 = blkstream.cg(state, blkshare.W_BASE)
+    if b == 0 || blkstream.cg(state, blkshare.W_DEPTH) != 0 || blkstream.cg(state, blkshare.W_DIRTY) != 0 {
+        return
+    }
+    if blkstream.wb_slots(state) <= blkshare.WB_SLOTS_SMALL || kstate.get(state, ksproc.TICKS) -% blkstream.cg(state, blkshare.W_USED) < WB_HOLD_TICKS {
+        return
+    }
+    blkstream.cs(state, blkshare.W_BASE, 0)
+    mmframe.frame_free_run(state, b, blkwbrun.wb_frames(state))
+}
+
+fn wb_held_frames(state: u64) -> u64 {
+    if blkstream.cg(state, blkshare.W_BASE) == 0 {
+        return 0
+    }
+    return blkwbrun.wb_frames(state)
+}
+
+fn wb_evict_run(state: u64, sl: u64) -> bool {
+    blkstream.cs(state, blkshare.W_EVICTS, blkstream.cg(state, blkshare.W_EVICTS) + 1)
+    blkstream.cs(state, blkshare.W_USED, kstate.get(state, ksproc.TICKS))
+    let m: u64 = blkstream.wb_meta(state, sl)
+    let limit: u64 = blkstream.cg(state, blkshare.W_META)
+    var high: u64 = blkshare.WB_LBA_MASK + 1
+    if limit != 0 && (m & blkshare.WB_LBA_MASK) < limit {
+        high = limit
+    }
+    let e: u64 = blkwbrun.wb_run_end(state, sl, m, high)
+    let dv: u64 = (m >> 48) & blkshare.WB_DEV_MASK
+    if !blkwbrun.wb_dev_run(state, dv, m & blkshare.WB_LBA_MASK, blkstream.wb_data(state, sl), e - sl) {
+        return false
+    }
+    var j: u64 = sl
+    while j < e {
+        blkstream.wb_meta_set(state, j, 0)
+        j = j + 1
+    }
+    blkstream.cs(state, blkshare.W_DIRTY, blkstream.cg(state, blkshare.W_DIRTY) - (e - sl))
+    return true
+}

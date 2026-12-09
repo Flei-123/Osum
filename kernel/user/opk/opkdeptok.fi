@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import opk.opkarch
+import opk.opkbase
+import opk.opkfile
+import opkver
+import libc.regio
+
+static mut M_VERSION: [u8; 9] = "version=\0"
+
+static mut M_VERSION_KEY: [u8; 9] = "fassung=\0"
+
+// ------------------------------------------------- r105: dependencies
+//
+// A package may carry `deps=a,b` in its (signed, hashed) metadata: names of
+// packages that must already be in the CURRENT generation. Names only, no
+// version ranges -- a name is one slot in the PLAN, so "the newest one" is
+// the only version there is. Install is strict (`opk install <file>` refuses
+// when a dependency is missing, nothing is written); `opk update <name>
+// --source <dir>` resolves: it installs the missing ones from the same
+// signed source first (each through the full signature + hash chain), depth
+// limited so a cycle ends in an error instead of a loop. Remove refuses
+// while another installed package still names the package in its `deps=`.
+
+// Next comma/space separated token of `list` from `at` into `out` (max 63).
+// Returns the position after the token, or all-ones when none is left.
+fn dep_token(list: u64, at: u64, out: u64) -> u64 {
+    var i: u64 = at
+    while opkfile.g8(list + i) == 44 || opkfile.g8(list + i) == 32 {
+        i = i + 1
+    }
+    if opkfile.g8(list + i) == 0 {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    var k: u64 = 0
+    while opkfile.g8(list + i) != 0 && opkfile.g8(list + i) != 44 && opkfile.g8(list + i) != 32 {
+        if k < 63 {
+            regio.write8(out + k, opkfile.g8(list + i))
+            k = k + 1
+        }
+        i = i + 1
+    }
+    regio.write8(out + k, 0)
+    return i
+}
+
+fn installed_version(plan: u64, name: u64, out: u64) -> bool {
+    var hs: [u8; 72] = [0 as u8; 72]
+    var meta: [u8; 4096] = [0 as u8; 4096]
+    regio.write8(out, 0)
+    if !opkfile.plan_hash(plan, name, (&hs[0 as usize]) as u64) {
+        return false
+    }
+    opkarch.store_member((&opkbase.PATH2[0 as usize]) as u64, (&hs[0 as usize]) as u64)
+    let m: u64 = opkfile.file_read((&opkbase.PATH2[0 as usize]) as u64, (&meta[0 as usize]) as u64, 4095)
+    if m == 0xFFFFFFFFFFFFFFFF || m == 0 {
+        return true
+    }
+    if !opkfile.meta_value((&meta[0 as usize]) as u64, m, (&M_VERSION[0 as usize]) as u64, out, 32) {
+        opkfile.meta_value((&meta[0 as usize]) as u64, m, (&M_VERSION_KEY[0 as usize]) as u64, out, 32)
+    }
+    return true
+}
+
+fn dep_unmet(plan: u64, name: u64, min: u64) -> bool {
+    var have: [u8; 32] = [0 as u8; 32]
+    if !installed_version(plan, name, (&have[0 as usize]) as u64) {
+        opkbase.dep_old = false
+        return true
+    }
+    if opkver.at_least((&have[0 as usize]) as u64, min) {
+        return false
+    }
+    opkbase.dep_old = true
+    return true
+}
