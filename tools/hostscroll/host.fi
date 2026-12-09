@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/hostscroll/host.fi -- host test of the scroll path a fuiapp host program sees: the events the host forwards
+// (sub-pixel EV_SCROLL_Y in 1/16 px, discrete wheel notches, EV_SCROLL_END) drive fui.viewport through rowscroll exactly
+// like fuiscene/fsrun.fi does. Built by tools/hostscroll/run.sh.
+import std.rt
+import std.io
+import fui.viewport
+import fui.rowscroll
+
+const ROW_H: u64 = 24
+const ROWS: u64 = 12
+const VIEW_H: u64 = 100
+const SCROLL_UNIT: i64 = 16
+const WHEEL_ROWS: i64 = 3
+const MAX_OFF: i64 = 188
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+// Same conversion as fsrun.scroll_do: the host delivers signed 1/16 px.
+fn touchpad_event(v: *mut viewport.Viewport, q16: i64, now: i64) {
+    rowscroll.rs_scroll_px(v, (q16 as f64) / (SCROLL_UNIT as f64), now)
+}
+
+// Same conversion as fsrun.wheel_do: notches become whole rows expressed in pixels.
+fn wheel_event(v: *mut viewport.Viewport, notches: i64, now: i64) {
+    rowscroll.rs_scroll_px(v, (((0 - notches) * WHEEL_ROWS * (ROW_H as i64)) as f64), now)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    let tp: *mut T = &t
+    var vp: viewport.Viewport = viewport.viewport_new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+    let v: *mut viewport.Viewport = &vp
+    rowscroll.rs_init(v)
+    rowscroll.rs_set_geometry(v, VIEW_H, ROWS, ROW_H)
+
+    var now: i64 = 1000
+    var n: i64 = 0
+    while n < 40 {
+        touchpad_event(v, 5, now)
+        now = now + 8
+        n = n + 1
+    }
+    // 40 events of 5/16 px = 12.5 px: between rows, not a row jump.
+    let o1: i64 = rowscroll.rs_origin_px(v)
+    check(tp, o1 == 0 - 12 || o1 == 0 - 13, "40 sub-pixel events scroll by 12.5 px")
+    check(tp, rowscroll.rs_top_row(v, ROW_H) == 0, "the row index only changes at the row boundary")
+    check(tp, rowscroll.rs_row_y(v, ROW_H, 1) == o1 + (ROW_H as i64), "rows are drawn at the pixel origin")
+
+    wheel_event(v, 0 - 1, now)
+    check(tp, rowscroll.rs_origin_px(v) == 0 - 12 - 72 || rowscroll.rs_origin_px(v) == 0 - 13 - 72, "one wheel notch down scrolls three rows in pixels")
+
+    // Pull past the end, then SCROLL_END: the band springs back.
+    touchpad_event(v, 16 * 300, now)
+    check(tp, rowscroll.rs_over_px(v) != 0, "pulling past the end stretches the band")
+    check(tp, rowscroll.rs_scroll_end(v, now), "scroll end releases the stretched band")
+    var i: u64 = 0
+    while i < 200 {
+        now = now + 16
+        let _m: bool = rowscroll.rs_tick(v, now)
+        i = i + 1
+    }
+    check(tp, rowscroll.rs_over_px(v) == 0 && rowscroll.rs_origin_px(v) == 0 - MAX_OFF, "the spring settles at the end")
+
+    touchpad_event(v, 0 - 16 * 400, now)
+    check(tp, rowscroll.rs_over_px(v) != 0, "pulling past the start stretches the band too")
+    check(tp, rowscroll.rs_scroll_end(v, now), "scroll end releases the top band")
+    i = 0
+    while i < 200 {
+        now = now + 16
+        let _m2: bool = rowscroll.rs_tick(v, now)
+        i = i + 1
+    }
+    check(tp, rowscroll.rs_over_px(v) == 0 && rowscroll.rs_origin_px(v) == 0, "the spring settles at the start")
+
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}
