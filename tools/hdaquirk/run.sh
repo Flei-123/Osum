@@ -18,20 +18,21 @@ if "$FIRNC" tools/hdaquirk/oracle.fi -o "$T/oracle" 2> "$T/o.err"; then
     nok=$(grep -c '^OK' "$T/out.txt")
     nbad=$(grep -c '^FAIL' "$T/out.txt")
     sed -n 's/^FAIL /  FAIL  oracle: /p' "$T/out.txt"
-    [ "$nbad" = 0 ] && [ "$nok" -ge 15 ] && ok "oracle: $nok promises OK, no FAIL" || bad "oracle: ok=$nok fail=$nbad"
+    [ "$nbad" = 0 ] && [ "$nok" -ge 25 ] && ok "oracle: $nok promises OK, no FAIL" || bad "oracle: ok=$nok fail=$nbad"
 else
     bad "oracle does not build"; head -10 "$T/o.err"
 fi
 
 mutate() {
-    local name=$1 expr=$2
+    local name=$1 expr=$2 file=${3:-lib/hdaquirk/quirktab.fi}
     local L="$T/lib-$name"
     mkdir -p "$L/hdaquirk"
     for d in lib/*; do
         [ "$(basename "$d")" = hdaquirk ] || ln -s "$ROOT/$d" "$L/$(basename "$d")"
     done
-    sed -e "$expr" lib/hdaquirk/quirktab.fi > "$L/hdaquirk/quirktab.fi"
-    if cmp -s lib/hdaquirk/quirktab.fi "$L/hdaquirk/quirktab.fi"; then
+    cp lib/hdaquirk/*.fi "$L/hdaquirk/"
+    sed -e "$expr" "$file" > "$L/hdaquirk/$(basename "$file")"
+    if cmp -s "$file" "$L/hdaquirk/$(basename "$file")"; then
         bad "control $name: the mutation did not change the file"
         return
     fi
@@ -50,11 +51,19 @@ mutate anydevice   's/if (id \& 0xFFFF) != ANY \&\& (id \& 0xFFFF) != (codec_id 
 mutate keepdepop   's/if hp_pin == 0 {/if false {/'
 mutate nosubsys    's/return want == ANY || want == have/return true/'
 mutate norowmask   's/plan_mask = plan_mask | (1 << r)/plan_mask = plan_mask/'
+mutate sensebit    's/^const SENSE_PRESENT: u64 = 0x80000000/const SENSE_PRESENT: u64 = 0x40000000/' lib/hdaquirk/automute.fi
+mutate keepspeaker 's/^        return 0$/        return base_ctl/' lib/hdaquirk/automute.fi
+mutate nopresdet   's/^const PINCAP_PRES_DETECT: u64 = 0x04/const PINCAP_PRES_DETECT: u64 = 0x00/' lib/hdaquirk/automute.fi
+mutate samepin     's/hp_pin != out_pin \&\& //' lib/hdaquirk/automute.fi
 
 grep -q 'quirktab.plan_build' kernel/drv/snd/hda/hda.fi kernel/drv/snd/hda/hdacore/*.fi \
     && ok "the driver builds its quirk plan from the table" || bad "hda.fi no longer calls quirktab.plan_build"
 grep -q 'apply_quirks(state)' kernel/drv/snd/hda/hda.fi kernel/drv/snd/hda/hdacore/*.fi \
     && ok "the driver applies quirks before the output path" || bad "hda.fi does not call apply_quirks"
+grep -q 'hda_jack.arm(state, hp, routed)' kernel/drv/snd/hda/hdacore/hda_path.fi \
+    && ok "the output path setup arms the headphone auto-mute" || bad "hda_path.fi does not arm the jack"
+grep -q 'o.pump = hda_jack.poll' kernel/drv/snd/hda/hdacore/hda_capture.fi \
+    && ok "the audio tick polls the headphone jack" || bad "hda ops do not poll the jack"
 
 echo "hdaquirk: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
