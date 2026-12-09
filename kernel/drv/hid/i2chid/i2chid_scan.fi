@@ -574,6 +574,10 @@ const SIM_NDEV: u64 = 7
 // Two controller pages (0x1000 each) + SIM_NDEV device pages of DS_PAGE bytes, in u64 words.
 const SM_WORDS: u64 = 2816
 
+// i2c_set_report: cmd(2) + type/rid + op + data reg(2) + size(2) + rid; payload follows.
+const SET_REPORT_PAYLOAD: u64 = 9
+const SET_REPORT_LONG_RID: u64 = 15
+
 static mut sm: [u64; 2816] = [0 as u64; 2816]
 
 const CS_EN: u64 = 0x00
@@ -628,6 +632,9 @@ const DS_RDLEN: u64 = 0x58
 const DS_RSTBUSY: u64 = 0x60
 
 const DS_RSTLEFT: u64 = 0x68
+
+// Device Mode value last written by the host (0 = never written), stored +1.
+const DS_MODE: u64 = 0x70
 
 // Pen + touch + vendor tail, shaped like a Wacom AES panel (i2chid_simwacom).
 const KIND_WACOM: u64 = 4
@@ -926,7 +933,7 @@ fn sim_add_dev(i: u64, mm: u64, adr: u64, kind: u64, hdreg: u64, vid: u64, pid: 
     } else if kind == 3 {
         rl = hidtest.load(1, rd)
     } else if kind == KIND_WACOM {
-        rl = sim_desc_touch(rd)
+        rl = i2chid_simwacom.touch_block(rd)
         rl = rl + sim_desc_pen(rd + rl)
         rl = rl + i2chid_simwacom.vendor_block(rd + rl)
     } else {
@@ -1094,6 +1101,23 @@ fn sim_byte(mm: u64, d: u64, pos: u64) -> u64 {
     return 0
 }
 
+// Set Report frame (i2c_set_report layout): a report id >= 15 adds one byte before the data register.
+fn sim_wacom_set_report(w: u64, len: u64, d: u64) {
+    var rid: u64 = kstate.get8(w + 2) & 0x0F
+    var payload: u64 = SET_REPORT_PAYLOAD
+    if rid == SET_REPORT_LONG_RID {
+        rid = kstate.get8(w + 4)
+        payload = payload + 1
+    }
+    if rid == i2chid_simwacom.MODE_RID && len > payload {
+        sds(d, DS_MODE, kstate.get8(w + payload) + 1)
+    }
+}
+
+fn sim_touch_mode(d: u64) -> u64 {
+    return sdg(d, DS_MODE)
+}
+
 fn sim_command(mm: u64, d: u64) {
     let w: u64 = cb(mm) + CS_W
     if scg(mm, CS_WN) < 4 {
@@ -1107,6 +1131,9 @@ fn sim_command(mm: u64, d: u64) {
     let op: u64 = kstate.get8(w + 3) & 0x0F
     if op == ALPS_OP_SET && sdg(d, DS_KIND) == 3 && scg(mm, CS_WN) == ALPS_SET_LEN {
         simalps.write_frame(w + ALPS_SET_PAYLOAD)
+    }
+    if op == ALPS_OP_SET && sdg(d, DS_KIND) == KIND_WACOM {
+        sim_wacom_set_report(w, scg(mm, CS_WN), d)
     }
     if op == 8 {
         sds(d, i2chid_base.DS_NPOW, sdg(d, i2chid_base.DS_NPOW) + 1)
