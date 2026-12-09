@@ -909,7 +909,10 @@ ARGS+=("/etc/ota.conf=$OUT/ota.conf")
 # test image is Vienna (60 minutes + EU summer time) with the network
 # clock on; the public image is UTC with it OFF -- a download that asks a
 # server by itself on first start is the thing the public image avoids.
-if [ "$IMAGE_PROFILE" = public ]; then
+# The universal stick boots with `tz=60 tzrule=eu` and calls home anyway
+# (enrollment), so it gets the Vienna zone and the network clock too:
+# offset=0 here overrode the boot zone and the Surface showed UTC (09.12.).
+if [ "$IMAGE_PROFILE" = public ] && [ "$UNIVERSAL" != 1 ]; then
     printf 'offset=0\nrule=none\n' > "$OUT/time.conf"
     NTPAUTO=false
 else
