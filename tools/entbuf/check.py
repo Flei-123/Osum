@@ -55,7 +55,7 @@ def split_args(text, start):
 
 
 def evaluate(expr, scope):
-    expr = re.sub(r"\b(?:fs|kstate)\.(\w+)", r"\1", expr)
+    expr = re.sub(r"\b(?:fs|ks[a-z]+)\.(\w+)", r"\1", expr)
     for key in sorted(scope, key=len, reverse=True):
         expr = re.sub(r"\b%s\b" % key, str(scope[key]), expr)
     if not re.fullmatch(r"[0-9xXa-fA-F+\-* ()]+", expr):
@@ -158,8 +158,8 @@ def main():
             expr = out
             if re.fullmatch(r"\w+", out):
                 expr = resolve_var(text, match.start(), out) or out
-            lowered = re.search(r"kstate\.K14_OFF \+ (.+)$", expr)
-            name_off = re.search(r"kstate\.NAME_OFF \+ (.+)$", expr)
+            lowered = re.search(r"ks[a-z]+\.K14_OFF \+ (.+)$", expr)
+            name_off = re.search(r"ks[a-z]+\.NAME_OFF \+ (.+)$", expr)
             page = re.search(r"nameb\(state\) \+ (.+)$", expr)
             if lowered:
                 off = evaluate(lowered.group(1), local)
