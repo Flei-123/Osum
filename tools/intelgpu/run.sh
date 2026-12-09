@@ -106,6 +106,13 @@ run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 
+if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
+    ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
+else
+    bad "kernel order checks failed"
+    sed -n 's/^FAIL /  FAIL  order: /p' "$T/order.txt"
+fi
+
 ORACLE=tools/intelgpu/oracle.fi
 
 mutate() {
@@ -461,6 +468,8 @@ mutate gtattr_attr_uc ggtt 's/ATTR_UNCACHED: u64 = 0x18/ATTR_UNCACHED: u64 = 0x0
 mutate gtattr_attr_wb ggtt 's/ATTR_WRITE_BACK: u64 = 0x80/ATTR_WRITE_BACK: u64 = 0x20/'
 mutate gtattr_flush_reg ggtt 's/FLUSH_CNTL: u64 = 0x101008/FLUSH_CNTL: u64 = 0x101004/'
 mutate gtattr_flush_en ggtt 's/FLUSH_EN: u64 = 1/FLUSH_EN: u64 = 0/'
+mutate gtattr_flush_gen ggtt 's/return gen_x10 == ids.GEN_SKL || gen_x10 == ids.GEN_KBL/return gen_x10 != 0/'
+mutate gtattr_flush_post ggtt 's/    let _r: u64 = rd(FLUSH_CNTL)//'
 mutate gtattr_default ggtt 's/    return pte_encode_attr(phys, ATTR_DEFAULT)/    return pte_encode_attr(phys, ATTR_UNCACHED)/'
 mutate bprobe_attr_uc blitprobe 's/        return ggtt.ATTR_UNCACHED/        return ggtt.ATTR_WRITE_THROUGH/'
 mutate bprobe_tile_rgb blitprobe 's/TILE_RGB: u64 = 0x00ffff/TILE_RGB: u64 = 0x00fffe/'
@@ -497,6 +506,10 @@ ORACLE=tools/intelgpu/cursor_fallback.fi
 mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
 mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'
 mutate cur_pos_off     regs         's/CUR_POS_A: u64 = 0x70088/CUR_POS_A: u64 = 0x7008c/'
+mutate cur_ddb_off     regs         's/CUR_BUF_CFG_A: u64 = 0x7017c/CUR_BUF_CFG_A: u64 = 0x70140/'
+mutate cur_ddb_zero    hwcursor     's/if end == 0 || end < start {/if end < start {/'
+mutate cur_ddb_shift   hwcursor     's/DDB_END_SHIFT: u64 = 16/DDB_END_SHIFT: u64 = 15/'
+mutate cur_ddb_dead    hwcursor     's/    if raw == regs.MMIO_DEAD {/    if false {/'
 mutate cur_pipe_stride dispmap      's/return regs.CUR_CTL_A + g_pipe \* PIPE_STRIDE/return regs.CUR_CTL_A/'
 mutate cur_dead_pipe   dispmap      's/if rd(PIPECONF_BASE + off) == regs.MMIO_DEAD || rd(regs.PLANE_CTL_1_A + off) == regs.MMIO_DEAD {/if false {/'
 mutate cur_mode        hwcursor     's/MODE_64_ARGB: u64 = 0x27/MODE_64_ARGB: u64 = 0x07/'

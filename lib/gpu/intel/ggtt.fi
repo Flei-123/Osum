@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
+import gpu.intel.ids
+
 export {
-    pte_encode, pte_encode_attr, pte_offset, pte_phys, pte_valid, map_linear, map_linear_attr, unmap_range, mapped_linear, mapped_linear_attr, invalidate,
+    pte_encode, pte_encode_attr, pte_offset, pte_phys, pte_valid, map_linear, map_linear_attr, unmap_range, mapped_linear, mapped_linear_attr, invalidate, needs_flush,
     G_OK, G_ARG, G_VERIFY, GGTT_BASE_OFFSET, PAGE_SIZE, PTE_BYTES, PTE_VALID, MAX_PAGES,
     ATTR_DEFAULT, ATTR_UNCACHED, ATTR_WRITE_THROUGH, ATTR_WRITE_BACK, FLUSH_CNTL, FLUSH_EN
 }
@@ -94,8 +96,21 @@ fn map_linear(rd64: fn(u64) -> u64, wr64: fn(u64, u64) -> u64, ggtt_off: u64, ph
     return map_linear_attr(rd64, wr64, ggtt_off, phys, pages, ATTR_DEFAULT)
 }
 
-fn invalidate(wr: fn(u64, u64) -> u64) {
-    let _r: u64 = wr(FLUSH_CNTL, FLUSH_EN)
+// Mirrors Linux i915 needs_wc_ggtt_mapping(): only big-core Gen9 maps the GSM write-combined, so only there
+// do PTE writes sit in the WCB until GFX_FLSH_CNTL is written. Gen11+ maps GSM uncached and skips the flush.
+fn needs_flush(gen_x10: u64) -> bool {
+    return gen_x10 == ids.GEN_SKL || gen_x10 == ids.GEN_KBL
+}
+
+// Must follow every batch of PTE writes before the display or an engine walks the new range.
+// The posting read (i915 gen6_ggtt_invalidate) makes sure the flush reached the GPU before we return.
+fn invalidate(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, gen_x10: u64) -> bool {
+    if !needs_flush(gen_x10) {
+        return false
+    }
+    let _w: u64 = wr(FLUSH_CNTL, FLUSH_EN)
+    let _r: u64 = rd(FLUSH_CNTL)
+    return true
 }
 
 fn unmap_range(wr64: fn(u64, u64) -> u64, scratch_phys: u64, ggtt_off: u64, pages: u64) -> u64 {

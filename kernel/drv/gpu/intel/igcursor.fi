@@ -20,8 +20,8 @@ import gpu.intel.steps
 
 export {
     stage, usable, active, buf_va, shape_key, set_shape_key, show, move_to, hide, shutdown_on_fallback,
-    status, defs, moves, errors, ggtt_off,
-    S_OFF, S_NO_MEM, S_NO_MAP, S_MMIO_DEAD, S_ERROR, S_READY
+    status, defs, moves, errors, ggtt_off, ddb_raw,
+    S_OFF, S_NO_MEM, S_NO_MAP, S_MMIO_DEAD, S_ERROR, S_READY, S_NO_DDB
 }
 
 const S_OFF: u64 = 0
@@ -30,6 +30,7 @@ const S_NO_MAP: u64 = 2
 const S_MMIO_DEAD: u64 = 3
 const S_ERROR: u64 = 4
 const S_READY: u64 = 5
+const S_NO_DDB: u64 = 6
 const ZERO_STEP: u64 = 8
 
 static mut g_status: u64 = 0
@@ -45,9 +46,11 @@ static mut g_shape_key: u64 = 0
 static mut g_defs: u64 = 0
 static mut g_moves: u64 = 0
 static mut g_errors: u64 = 0
+static mut g_ddb_raw: u64 = 0
 
 static mut s_ok: [u8; 16] = "intelgpucur: ok\0"
 static mut s_fail: [u8; 21] = "intelgpucur: failed \0"
+static mut s_no_ddb: [u8; 50] = "intelgpucur: no cursor ddb, using software cursor\0"
 
 fn status() -> u64 {
     return g_status
@@ -67,6 +70,10 @@ fn errors() -> u64 {
 
 fn ggtt_off() -> u64 {
     return g_ggtt_off
+}
+
+fn ddb_raw() -> u64 {
+    return g_ddb_raw
 }
 
 fn usable() -> bool {
@@ -125,6 +132,18 @@ fn fault_soft() {
     let _d: u64 = hwcursor.disable(mmio.rd, mmio.wr)
 }
 
+// Not an error: the software cursor stays, /proc/intelgpu shows cursor_status=6 and the raw cursor_ddb.
+fn ddb_assigned() -> bool {
+    g_ddb_raw = mmio.rd(dispmap.cur_buf_cfg())
+    if hwcursor.ddb_blocks(g_ddb_raw) != 0 {
+        return true
+    }
+    g_status = S_NO_DDB
+    serial.puts((&s_no_ddb[0]) as u64)
+    serial.nl()
+    return false
+}
+
 fn stage(ks: u64) {
     if !probe.back_wanted(ks) || !igflip.ready() || igfallback.active() {
         return
@@ -135,6 +154,9 @@ fn stage(ks: u64) {
     if fallback.is_dead_mmio(mmio.rd(dispmap.cur_ctl())) {
         fail(S_MMIO_DEAD)
         igfallback.trigger(fallback.R_CURSOR_MMIO)
+        return
+    }
+    if !ddb_assigned() {
         return
     }
     igcrumb.step(ks, steps.S_CURSOR)
@@ -151,6 +173,7 @@ fn stage(ks: u64) {
         fail(S_NO_MAP)
         return
     }
+    let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
     mmio.permit_cursor()
     g_ready = true
     g_active = false

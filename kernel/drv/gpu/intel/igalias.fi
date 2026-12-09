@@ -6,7 +6,14 @@ import mm.mmframe
 import gfx.fb
 import drv.gpu.intel.igflush
 
-export { alloc, release, phys, virt, tiles, active }
+export { alloc, release, phys, virt, tiles, active, status, A_UNUSED, A_ACTIVE, A_NOT_WC, A_NO_RUN, A_NO_WINDOW }
+
+// Why the back buffer is (not) a WC alias; without the alias every present syncs the cached copy (slow path).
+const A_UNUSED: u64 = 0
+const A_ACTIVE: u64 = 1
+const A_NOT_WC: u64 = 2
+const A_NO_RUN: u64 = 3
+const A_NO_WINDOW: u64 = 4
 
 const HUGE_BYTES: u64 = 0x200000
 const FRAMES_PER_HUGE: u64 = 512
@@ -15,6 +22,7 @@ const MAX_CANDIDATES: u64 = 512
 static mut g_phys: u64 = 0
 static mut g_virt: u64 = 0
 static mut g_tiles: u64 = 0
+static mut g_status: u64 = 0
 
 fn phys() -> u64 {
     return g_phys
@@ -30,6 +38,10 @@ fn tiles() -> u64 {
 
 fn active() -> bool {
     return g_virt != 0
+}
+
+fn status() -> u64 {
+    return g_status
 }
 
 fn release(state: u64) {
@@ -56,21 +68,26 @@ fn claim(state: u64, n_tiles: u64) -> u64 {
 
 fn alloc(state: u64, bytes: u64) -> bool {
     if fb.wc(state) == 0 || fb.uncached(state) || bytes == 0 {
+        g_status = A_NOT_WC
         return false
     }
     let n_tiles: u64 = (bytes + HUGE_BYTES - 1) / HUGE_BYTES
     let addr: u64 = claim(state, n_tiles)
     if addr == 0 {
+        g_status = A_NO_RUN
         return false
     }
     igflush.settle(mmframe.kva(addr), n_tiles * HUGE_BYTES, true)
     let v: u64 = fb.map_wc(state, addr, n_tiles)
     g_phys = addr
     g_tiles = n_tiles
+    // map_wc fails when no free run of fb window slots is left for the alias.
     if v == 0 {
         release(state)
+        g_status = A_NO_WINDOW
         return false
     }
     g_virt = v
+    g_status = A_ACTIVE
     return true
 }

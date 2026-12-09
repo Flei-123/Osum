@@ -16,3 +16,10 @@ Hang protection and diagnosis (HP 8086:5916 `intelgpuback` hang, 9.12.2026):
 - `mmio.us` waits through `lib/gpu/intel/spin.fi`: a stalled time source ends the wait after a spin cap instead of looping forever (`mmio.clock_stalls()`). Oracle `tools/intelgpu/spin.fi`.
 - `igcrumb.fi` records the step about to run (`lib/gpu/intel/steps.fi`: bind, edid, vblank, flip alloc/copy/ggtt, cursor, blit, mode, attach, first present, running) in the CMOS phase byte (`diag/safe.fi`, only with `safeauto`) and as a klog line. After a hang plus hard reset `/proc/safe` shows `crumb=<step>` of the previous boot.
 - A boot that never reached "good" makes the next boot a safe boot; `diag/safe.fi` now strips `intelgpu*` words there, so one hard reset is enough to get back to a working GPU path.
+
+GGTT, front buffer and cursor guards (r1345):
+- Every batch of GGTT PTE writes (`dbuf.setup` in `igflip.stage`, cursor in `igcursor.stage`, blit pool in `igblit.stage`, `igprobe.remap`) is followed by `ggtt.invalidate(rd, wr, gen)`: `GFX_FLSH_CNTL` (0x101008) plus posting read on Gen9 SKL/KBL only, skipped on Gen11+ like i915 (`needs_wc_ggtt_mapping`). A permitted PTE range also permits the flush write in `mmio.fi`.
+- `igflip.stage` refuses a striped front buffer (`fb.stripe`, `flip_status=2`): only one window of it is mapped, `copy_front` would read past it.
+- `igcursor.stage` reads `CUR_BUF_CFG` (0x7017c + pipe stride) and keeps the software cursor when the firmware assigned no DDB blocks (`cursor_status=6`, raw value in `cursor_ddb=`).
+- Present waits are bounded: `flip.wait_live` polls 40 x 1 ms, a timeout rolls back, 3 misses fall back to GOP. `back_alias=` shows why the back buffer is or is not a WC alias (0 unused, 1 active, 2 front not WC, 3 no 2 MiB run, 4 no window).
+- Source-order guards and counter-proofs: `tools/intelgpu/kernel_order.py` (run by `tools/intelgpu/run.sh`).
