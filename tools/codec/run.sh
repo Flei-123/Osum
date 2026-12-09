@@ -139,7 +139,7 @@ else
     bad "firnc1 does not build this round"
 fi
 
-for f in kernel/user/codec/h264.fi kernel/user/codec/h264tab.fi; do
+for f in kernel/user/codec/h264.fi kernel/user/codec/h264/*.fi kernel/user/codec/h264tab.fi; do
     sed 's://.*::' "$f" > "$TMPD/ohnekomm.fi"
     if grep -qaE '\b(f32|f64)\b|allow_fp|std\.math' "$TMPD/ohnekomm.fi"; then
         bad "$f contains floating point -- bit equality is not possible"

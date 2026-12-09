@@ -1,0 +1,371 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import acpi.acpibl
+import pwr.hotkeys
+import lib.procw
+import serial
+import sched.time
+import pwr.blchain.blbase
+import pwr.blchain.blcore
+
+const SRC_SOFT: u64 = 4
+
+const STEP_PCT: u64 = 10
+
+const NOTIFY_ZERO: u64 = 0x88
+
+const RESTORE_TOLERANCE: u64 = 3
+
+static mut c_stage: u64 = 0
+
+static mut c_user_pct: u64 = 0
+
+static mut c_user_set: u64 = 0
+
+static mut c_restores: u64 = 0
+
+static mut c_zero_ignored: u64 = 0
+
+static mut c_acpi_writes: u64 = 0
+
+static mut c_acpi_noeffect: u64 = 0
+
+static mut c_keys: u64 = 0
+
+static mut c_notify: u64 = 0
+
+static mut c_changes: u64 = 0
+
+static mut c_seeded: u64 = 0
+
+static mut c_last_notify: u64 = 0
+
+const PEND_SLOTS: u64 = 8
+
+static mut pend: [u64; 8] = [0 as u64; 8]
+
+static mut pend_put: u64 = 0
+
+static mut pend_get: u64 = 0
+
+static mut pend_dropped: u64 = 0
+
+fn set_percent(state: u64, pct: u64) -> u64 {
+    let src: u64 = apply_percent(state, pct)
+    if src != blbase.SRC_NONE {
+        c_changes = c_changes + 1
+        c_user_pct = blbase.c_pct
+        c_user_set = 1
+    }
+    return src
+}
+
+fn fw_force(state: u64, pct: u64) {
+    let _src: u64 = apply_percent(state, pct)
+}
+
+fn restore_user_level(state: u64) {
+    if blbase.c_restore_until == 0 || c_user_set == 0 {
+        return
+    }
+    if time.mono_ns(state) > blbase.c_restore_until || blbase.c_restore_left == 0 {
+        blbase.c_restore_until = 0
+        return
+    }
+    if blcore.pct_gap(blcore.percent(state), c_user_pct) <= RESTORE_TOLERANCE {
+        return
+    }
+    blbase.c_restore_left = blbase.c_restore_left - 1
+    c_restores = c_restores + 1
+    let _src: u64 = apply_percent(state, c_user_pct)
+}
+
+fn apply_percent(state: u64, pct: u64) -> u64 {
+    var p: u64 = pct
+    if p > 100 {
+        p = 100
+    }
+    if p < blbase.MIN_PCT {
+        p = blbase.MIN_PCT
+    }
+    if acpibl.ready() && blbase.c_acpi_dead == 0 {
+        let before: u64 = blcore.pwm_pct()
+        if acpibl.set_percent(state, p) {
+            c_acpi_writes = c_acpi_writes + 1
+            var moved: bool = true
+            if blbase.c_pwm_ok == 1 {
+                let after: u64 = blcore.pwm_pct()
+                var d: u64 = 0
+                if after > before {
+                    d = after - before
+                } else {
+                    d = before - after
+                }
+                var want: u64 = 0
+                if p > before {
+                    want = p - before
+                } else {
+                    want = before - p
+                }
+                if want >= 20 && d < 5 {
+                    moved = false
+                }
+            }
+            if moved {
+                blbase.c_src = blbase.SRC_ACPI
+                blbase.c_pct = p
+                return blbase.SRC_ACPI
+            }
+            c_acpi_noeffect = c_acpi_noeffect + 1
+            if c_acpi_noeffect >= 2 {
+                blbase.c_acpi_dead = 1
+            }
+        }
+    }
+    if blcore.pwm_set(p) {
+        blbase.c_src = blbase.SRC_PWM
+        blbase.c_pct = p
+        return blbase.SRC_PWM
+    }
+    if blcore.soft_set(state, p) {
+        blbase.c_src = SRC_SOFT
+        blbase.c_pct = p
+        return SRC_SOFT
+    }
+    return blbase.SRC_NONE
+}
+
+fn k_of(state: u64) -> u64 {
+    return blcore.percent(state) * 2
+}
+
+fn set_k(state: u64, k: u64) -> u64 {
+    var p: u64 = k / 2
+    if p > 100 {
+        p = 100
+    }
+    return set_percent(state, p)
+}
+
+fn step(state: u64, up: bool) -> bool {
+    var cur: u64 = blcore.percent(state)
+    var nx: u64 = cur
+    if up {
+        nx = cur + STEP_PCT
+        if nx > 100 {
+            nx = 100
+        }
+    } else {
+        if cur > STEP_PCT + blbase.MIN_PCT {
+            nx = cur - STEP_PCT
+        } else {
+            nx = blbase.MIN_PCT
+        }
+    }
+    return set_percent(state, nx) != blbase.SRC_NONE
+}
+
+fn apply_action(state: u64, act: u64) -> bool {
+    if act == hotkeys.ACT_UP {
+        return step(state, true)
+    }
+    if act == hotkeys.ACT_DOWN {
+        return step(state, false)
+    }
+    if act == hotkeys.ACT_MIN {
+        return set_percent(state, blbase.MIN_PCT) != blbase.SRC_NONE
+    }
+    if act == hotkeys.ACT_CYCLE {
+        if blcore.percent(state) >= 100 {
+            return set_percent(state, blbase.MIN_PCT) != blbase.SRC_NONE
+        }
+        return step(state, true)
+    }
+    return false
+}
+
+fn on_notify(state: u64, code: u64) -> bool {
+    if code == NOTIFY_ZERO {
+        c_zero_ignored = c_zero_ignored + 1
+        c_last_notify = code
+        blcore.ac_event(state)
+        return true
+    }
+    let act: u64 = hotkeys.notify_action(state, code)
+    if act == hotkeys.ACT_NONE {
+        return false
+    }
+    c_notify = c_notify + 1
+    c_last_notify = code
+    if !hotkeys.accept(state, hotkeys.SRC_NOTIFY) {
+        return true
+    }
+    return apply_action(state, act)
+}
+
+fn defer_action(act: u64) {
+    if pend_put - pend_get >= PEND_SLOTS {
+        pend_dropped = pend_dropped + 1
+        return
+    }
+    pend[(pend_put % PEND_SLOTS) as usize] = act
+    pend_put = pend_put + 1
+}
+
+fn deferred() -> u64 {
+    return pend_put - pend_get
+}
+
+fn service(state: u64) {
+    while pend_get != pend_put {
+        let act: u64 = pend[(pend_get % PEND_SLOTS) as usize]
+        pend_get = pend_get + 1
+        let _done: bool = apply_action(state, act)
+    }
+    restore_user_level(state)
+}
+
+fn on_key(state: u64, ext: bool, code: u64) -> bool {
+    let act: u64 = hotkeys.key_action(state, ext, code)
+    if act == hotkeys.ACT_NONE {
+        return false
+    }
+    c_keys = c_keys + 1
+    if !hotkeys.accept(state, hotkeys.SRC_KEY) {
+        return true
+    }
+    defer_action(act)
+    return true
+}
+
+fn on_ext_key(state: u64, code: u64) -> bool {
+    return on_key(state, true, code)
+}
+
+fn stage(state: u64) {
+    var s_a: [u8; 13] = "blchain: src\0"
+    var s_b: [u8; 9] = " pct=\0\0\0\0"
+    c_stage = 1
+    blbase.c_src = blbase.SRC_NONE
+    blbase.c_pwm_fails = 0
+    blcore.probe_pwm(state)
+    if acpibl.ready() {
+        blbase.c_src = blbase.SRC_ACPI
+    } else if blbase.c_pwm_ok == 1 {
+        blbase.c_src = blbase.SRC_PWM
+    }
+    if blbase.c_pwm_ok == 1 {
+        blbase.c_pct = blcore.pwm_pct()
+        if acpibl.ready() && !acpibl.has_query() {
+            acpibl.seed(blbase.c_pct)
+            c_seeded = 1
+        }
+    }
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(blbase.c_src)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(blcore.percent(state))
+    var s_c: [u8; 8] = " pwm=\0\0\0"
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(blbase.c_pwm_ok)
+    var s_d: [u8; 8] = " why=\0\0\0"
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(blbase.c_pwm_why)
+    var s_e: [u8; 8] = " lay=\0\0\0"
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(blbase.c_pwm_lay)
+    serial.nl()
+    c_user_pct = blcore.percent(state)
+    c_user_set = 1
+    let _hw: bool = blcore.hw_present()
+}
+
+fn render(state: u64, out: u64, cap: u64) -> u64 {
+    var k_src: [u8; 8] = "source\0\0"
+    var k_pct: [u8; 8] = "percent\0"
+    var k_ok: [u8; 8] = "hw.any\0\0"
+    var k_acpi: [u8; 10] = "acpi.bcm\0\0"
+    var k_aw: [u8; 12] = "acpi.writes\0"
+    var k_an: [u8; 14] = "acpi.noeffect\0"
+    var k_ad: [u8; 10] = "acpi.dead\0"
+    var k_av: [u8; 12] = "acpi.levels\0"
+    var k_af: [u8; 11] = "acpi.fails\0"
+    var k_pok: [u8; 8] = "pwm.ok\0\0"
+    var k_pw: [u8; 8] = "pwm.why\0"
+    var k_pl: [u8; 8] = "pwm.lay\0"
+    var k_pp: [u8; 11] = "pwm.period\0"
+    var k_r1: [u8; 9] = "pwm.ctl1\0"
+    var k_r2: [u8; 9] = "pwm.ctl2\0"
+    var k_r3: [u8; 9] = "pwm.ctl3\0"
+    var k_pv: [u8; 9] = "pwm.duty\0"
+    var k_pe: [u8; 11] = "pwm.enable\0"
+    var k_pf: [u8; 10] = "pwm.fails\0"
+    var k_pwr: [u8; 11] = "pwm.writes\0"
+    var k_pb: [u8; 8] = "pwm.bdf\0"
+    var k_lbb: [u8; 8] = "pci.lbb\0"
+    var k_ec: [u8; 9] = "ec.state\0"
+    var k_sw: [u8; 12] = "soft.writes\0"
+    var k_ky: [u8; 8] = "hotkeys\0"
+    var k_nt: [u8; 14] = "acpi.notifies\0"
+    var k_nl: [u8; 12] = "acpi.lastnt\0"
+    var k_e0: [u8; 10] = "ext.count\0"
+    var k_e1: [u8; 10] = "ext.last0\0"
+    var k_e2: [u8; 10] = "ext.last1\0"
+    var k_e3: [u8; 10] = "ext.last2\0"
+    var k_e4: [u8; 10] = "ext.last3\0"
+    var k_chg: [u8; 8] = "changes\0"
+    var k_sd: [u8; 12] = "acpi.seeded\0"
+    var k_rs: [u8; 9] = "restores\0"
+    var k_zi: [u8; 13] = "zero.ignored\0"
+    procw.begin(out, cap)
+    procw.line_num((&k_src[0]) as u64, blbase.c_src)
+    procw.line_num((&k_pct[0]) as u64, blcore.percent(state))
+    var any: u64 = 0
+    if blcore.hw_present() {
+        any = 1
+    }
+    procw.line_num((&k_ok[0]) as u64, any)
+    var bc: u64 = 0
+    if acpibl.ready() {
+        bc = 1
+    }
+    procw.line_num((&k_acpi[0]) as u64, bc)
+    procw.line_num((&k_av[0]) as u64, acpibl.levels())
+    procw.line_num((&k_aw[0]) as u64, c_acpi_writes)
+    procw.line_num((&k_af[0]) as u64, acpibl.fails())
+    procw.line_num((&k_an[0]) as u64, c_acpi_noeffect)
+    procw.line_num((&k_ad[0]) as u64, blbase.c_acpi_dead)
+    procw.line_num((&k_pok[0]) as u64, blbase.c_pwm_ok)
+    procw.line_num((&k_pw[0]) as u64, blbase.c_pwm_why)
+    procw.line_num((&k_pl[0]) as u64, blbase.c_pwm_lay)
+    procw.line_hex((&k_pb[0]) as u64, blbase.c_pwm_bdf, 4)
+    procw.line_num((&k_pp[0]) as u64, blbase.c_pwm_period)
+    if blbase.c_pwm_base != 0 {
+        procw.line_hex((&k_r1[0]) as u64, blcore.rd(blbase.PCH_CTL1), 8)
+        procw.line_hex((&k_r2[0]) as u64, blcore.rd(blbase.PCH_CTL2), 8)
+        procw.line_hex((&k_r3[0]) as u64, blcore.rd(blbase.BXT_DUTY1), 8)
+    }
+    if blbase.c_pwm_ok == 1 {
+        procw.line_num((&k_pv[0]) as u64, blcore.read_duty())
+        procw.line_hex((&k_pe[0]) as u64, blcore.rd(blcore.ctl_en()), 8)
+    }
+    procw.line_num((&k_pf[0]) as u64, blbase.c_pwm_fails)
+    procw.line_num((&k_pwr[0]) as u64, blbase.c_pwm_writes)
+    procw.line_hex((&k_lbb[0]) as u64, blbase.c_lbb, 4)
+    procw.line_num((&k_ec[0]) as u64, 0)
+    procw.line_num((&k_sw[0]) as u64, blbase.c_soft_writes)
+    procw.line_num((&k_ky[0]) as u64, c_keys)
+    procw.line_num((&k_nt[0]) as u64, c_notify)
+    procw.line_hex((&k_nl[0]) as u64, c_last_notify, 2)
+    procw.line_num((&k_e0[0]) as u64, hotkeys.unknown_count())
+    procw.line_hex((&k_e1[0]) as u64, hotkeys.unknown_last(0), 2)
+    procw.line_hex((&k_e2[0]) as u64, hotkeys.unknown_last(1), 2)
+    procw.line_hex((&k_e3[0]) as u64, hotkeys.unknown_last(2), 2)
+    procw.line_hex((&k_e4[0]) as u64, hotkeys.unknown_last(3), 2)
+    procw.line_num((&k_chg[0]) as u64, c_changes)
+    procw.line_num((&k_sd[0]) as u64, c_seeded)
+    procw.line_num((&k_rs[0]) as u64, c_restores)
+    procw.line_num((&k_zi[0]) as u64, c_zero_ignored)
+    return procw.used()
+}
