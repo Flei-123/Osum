@@ -1,0 +1,309 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// One observer cycle: snapshot the window table, compose every judged window into `sb`, hand over to the judge.
+
+export { cycle }
+
+import corner
+import fui.comp
+import fuiapp.hosthead
+import fuiapp.hostwin
+import libc.numeric
+import lineout
+import wmd.wmd_base
+import wmd.wmd_blur
+import wmd.wmd_chcap
+import wmd.wmd_chmix
+import wmd.wmd_chwin
+import wmd.wmd_judge
+import wmd.wmd_pointer
+import wmd.wmd_screen
+
+// The judged area keeps MARGIN away from the edges of a window, except at the edge of the screen: nothing lies next to the window there.
+fn margin_low(pos: i64) -> i64 {
+    if pos <= 0 {
+        return 0
+    }
+    return wmd_base.MARGIN as i64
+}
+
+fn margin_high(end: i64, limit: u64) -> i64 {
+    if end >= limit as i64 {
+        return 0
+    }
+    return wmd_base.MARGIN as i64
+}
+
+fn cycle(t: u64) -> u64 {
+    let t1: u64 = (&wmd_base.tab1[0 as usize]) as u64
+    let t2: u64 = (&wmd_base.tab2[0 as usize]) as u64
+    let tw0: u64 = wmd_screen.tsc()
+    if !wmd_screen.snap(t, t1) {
+        return 1
+    }
+    wmd_base.ch_have = 0
+    if wmd_chmix.chr_snap(t, (&wmd_base.chr1[0 as usize]) as u64) {
+        wmd_base.ch_have = 1
+    }
+    if !wmd_screen.read_screen(wmd_base.p_fba) {
+        return 2
+    }
+    let px0: u64 = hosthead.mouse_x()
+    let py0: u64 = hosthead.mouse_y()
+
+    let tc0: u64 = wmd_screen.tsc()
+    let n: u64 = wmd_base.tab1[2]
+    wmd_base.c_win = n
+    var i: u64 = 0
+    while i < n && i < wmd_base.MAXWIN {
+        wmd_base.order[i as usize] = i
+        i = i + 1
+    }
+    var a: u64 = 1
+    while a < n && a < wmd_base.MAXWIN {
+        var b: u64 = a
+        while b > 0 {
+            let ka: u64 = wmd_base.tab1[(16 + wmd_base.order[(b - 1) as usize] * 12 + 6) as usize]
+            let kb: u64 = wmd_base.tab1[(16 + wmd_base.order[b as usize] * 12 + 6) as usize]
+            let la: u64 = hostwin.layer_rank((ka >> 16) & 0xFF)
+            let lb: u64 = hostwin.layer_rank((kb >> 16) & 0xFF)
+            var swap: bool = false
+            if la > lb {
+                swap = true
+            } else if la == lb && (ka & 0xFFFF) > (kb & 0xFFFF) {
+                swap = true
+            }
+            if swap {
+                let tmp: u64 = wmd_base.order[(b - 1) as usize]
+                wmd_base.order[(b - 1) as usize] = wmd_base.order[b as usize]
+                wmd_base.order[b as usize] = tmp
+                b = b - 1
+            } else {
+                b = 0
+            }
+        }
+        a = a + 1
+    }
+    wmd_screen.fill8((&wmd_base.mask[0 as usize]) as u64, 0, wmd_base.scr_w * wmd_base.scr_h)
+    wmd_base.c_plain = 0
+    wmd_base.c_blur = 0
+    wmd_base.c_term = 0
+    wmd_base.sh_px = 0
+    wmd_base.sh_win = 0
+    wmd_base.ch_px = 0
+    wmd_base.ch_win = 0
+    wmd_base.ch_txt = 0
+    wmd_base.ch_cap = 0
+    wmd_base.ch_sym = 0
+    var oi: u64 = 0
+    while oi < n && oi < wmd_base.MAXWIN {
+        let k: u64 = wmd_base.order[oi as usize]
+        let r: u64 = 16 + k * 12
+        let id: u64 = wmd_base.tab1[r as usize] & 0xFFFFFFFF
+        let x: i64 = wmd_base.tab1[(r + 2) as usize] as i64
+        let y: i64 = wmd_base.tab1[(r + 3) as usize] as i64
+        let w: u64 = wmd_base.tab1[(r + 4) as usize]
+        let h: u64 = wmd_base.tab1[(r + 5) as usize]
+        let inx: u64 = wmd_base.tab1[(r + 8) as usize] & 0xFFFFFFFF
+        let iny: u64 = wmd_base.tab1[(r + 8) as usize] >> 32
+        let shm: u64 = wmd_base.tab1[(r + 9) as usize]
+        let plain: u64 = (wmd_base.tab1[(r + 11) as usize] >> 32) & 1
+        let ow: i64 = (w + 2 * inx) as i64
+        let oh: i64 = (h + iny + inx) as i64
+        let hidden: u64 = wmd_base.tab1[(r + 7) as usize] & 1
+        let shadowed: u64 = (wmd_base.tab1[(r + 11) as usize] >> 33) & 1
+        let blurwin: bool = hidden == 0 && ((wmd_base.tab1[(r + 11) as usize] >> 34) & 1) == 1
+        if blurwin {
+            // The backdrop of a blur window is what is composed under it right now: keep its mask before the rectangle is cleared.
+            wmd_blur.save_backdrop(x, y, ow as u64, oh as u64)
+        }
+        var sh_ok: bool = false
+        if hidden == 0 && plain == 1 && shadowed == 1 && (wmd_base.tab1[9] & (1 << 32)) != 0 && (wmd_base.tab1[9] & (1 << 33)) == 0 {
+            sh_ok = true
+        }
+        if hidden == 0 {
+            if sh_ok {
+                var rr: i64 = ((wmd_base.tab1[8] >> 8) & 0xFF) as i64
+                let rr2: i64 = ((wmd_base.tab1[8] >> 24) & 0xFF) as i64
+                if rr2 > rr {
+                    rr = rr2
+                }
+                if rr > wmd_base.SH_MAX as i64 {
+                    rr = wmd_base.SH_MAX as i64
+                }
+                wmd_base.sh_cx0 = numeric.imax(x - rr, 0)
+                wmd_base.sh_cy0 = numeric.imax(y - rr, 0)
+                wmd_base.sh_cx1 = x + ow + rr + 1
+                wmd_base.sh_cy1 = y + oh + rr + 1
+                let ex: i64 = wmd_base.SHADOW as i64
+                wmd_screen.clear_mask_rect(x - ex, y - ex, x + ow + ex, wmd_base.sh_cy0)
+                wmd_screen.clear_mask_rect(x - ex, wmd_base.sh_cy1, x + ow + ex, y + oh + ex)
+                wmd_screen.clear_mask_rect(x - ex, wmd_base.sh_cy0, wmd_base.sh_cx0, wmd_base.sh_cy1)
+                wmd_screen.clear_mask_rect(wmd_base.sh_cx1, wmd_base.sh_cy0, x + ow + ex, wmd_base.sh_cy1)
+                wmd_screen.clear_mask_rect(x, y, x + ow, y + oh)
+            } else {
+                wmd_screen.clear_mask_rect(x - wmd_base.SHADOW as i64, y - wmd_base.SHADOW as i64, x + ow + wmd_base.SHADOW as i64, y + oh + wmd_base.SHADOW as i64)
+            }
+        }
+        if sh_ok {
+            wmd_screen.sh_build(wmd_base.tab1[8], wmd_base.tab1[9])
+            var bank: u64 = 1
+            var reach: u64 = (wmd_base.tab1[8] >> 24) & 0xFF
+            var strength: u64 = (wmd_base.tab1[8] >> 16) & 0xFF
+            if id == wmd_base.tab1[4] {
+                bank = 0
+                reach = (wmd_base.tab1[8] >> 8) & 0xFF
+                strength = wmd_base.tab1[8] & 0xFF
+            }
+            if reach > wmd_base.SH_MAX {
+                reach = wmd_base.SH_MAX
+            }
+            if strength != 0 && wmd_base.o_noshadow == 0 {
+                wmd_base.sh_win = wmd_base.sh_win + 1
+                wmd_screen.sh_window(x, y, ow, oh, reach, bank, wmd_base.tab1[9] & 16777215, (wmd_base.tab1[8] >> 32) & 0xFF)
+                let gk: u64 = (x as u64 & 0xFFFF) | ((y as u64 & 0xFFFF) << 16) | ((ow as u64 & 0xFFFF) << 32) | ((oh as u64 & 0xFFFF) << 48)
+                if bank == 0 && wmd_base.geo_done != gk && wmd_base.o_noshadow == 0 {
+                    wmd_base.geo_done = gk
+                    var gl: [u8; 17] = "wmd: shadow-geo \0"
+                    var gs: [u8; 2] = " \0"
+                    lineout.add_text((&gl[0 as usize]) as u64)
+                    lineout.add_unum(x as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(y as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(ow as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(oh as u64)
+                    lineout.add_text((&gs[0 as usize]) as u64)
+                    lineout.add_unum(reach)
+                    lineout.end_line()
+                }
+            }
+        }
+        var p: u64 = 0
+        if hidden == 0 && plain == 1 && shm != 0 {
+            p = wmd_screen.buffer_of(k, id, w, h)
+        }
+        if p != 0 && w > 2 * wmd_base.MARGIN && h > 2 * wmd_base.MARGIN {
+            wmd_base.c_plain = wmd_base.c_plain + 1
+            let cx: i64 = x + inx as i64
+            let cy: i64 = y + iny as i64
+            let flags: u64 = wmd_base.tab1[(r + 7) as usize]
+            var chok: bool = false
+            if sh_ok && wmd_base.ch_have == 1 && wmd_base.chr1[16] != 0 && wmd_base.chr1[29] == 1 && wmd_base.chr1[3] == 0xFF0000 && wmd_base.chr1[4] == 0xFF00 && wmd_base.chr1[5] == 0xFF
+                && wmd_base.chr1[20] >= 100 && wmd_base.chr1[20] <= 400 && wmd_base.chr1[(wmd_base.CHR_MARK + k) as usize] == 0 && (wmd_base.tab1[7] & 1) == 0 {
+                chok = true
+            }
+            let rad: u64 = wmd_base.chr1[14]
+            let focused: bool = id == wmd_base.tab1[4]
+            let capc: bool = (flags & wmd_base.F_CAPCLIENT) != 0
+            if chok {
+                if wmd_base.o_nochrome == 0 {
+                    wmd_chcap.ch_fs_enter(k)
+                    wmd_chwin.ch_window(k, x, y, ow, oh, focused, wmd_base.tab1[r as usize] >> 32, flags)
+                    wmd_chcap.ch_fs_leave()
+                } else {
+                    wmd_chmix.ch_fill(x, y, ow, oh, 0xFF00FF, 255)
+                }
+            }
+            var ry: u64 = 0
+            while ry < h {
+                let sy: i64 = cy + ry as i64
+                if sy >= 0 && sy < wmd_base.scr_h as i64 {
+                    var lo: i64 = 0
+                    var hi: i64 = w as i64
+                    if chok && rad > 0 {
+                        let dyb: i64 = y + oh - 1 - sy
+                        if dyb >= 0 && dyb < rad as i64 {
+                            let sk: i64 = corner.corner_skip(rad, dyb as u64) as i64
+                            if sk > 0 {
+                                lo = numeric.imax(lo, sk)
+                                hi = numeric.imin(hi, w as i64 - sk)
+                            }
+                        }
+                        if capc && sy - y < rad as i64 {
+                            let skt: i64 = corner.corner_skip(rad, (sy - y) as u64) as i64
+                            if skt > 0 {
+                                lo = numeric.imax(lo, skt)
+                                hi = numeric.imin(hi, w as i64 - skt)
+                            }
+                        }
+                    }
+                    lo = numeric.imax(lo, 0 - cx)
+                    hi = numeric.imin(hi, wmd_base.scr_w as i64 - cx)
+                    if hi > lo {
+                        comp.copy_row((&wmd_base.sb[0 as usize]) as u64 + (sy as u64 * wmd_base.scr_w + (cx + lo) as u64) * 4, p + (ry * w + lo as u64) * 4, (hi - lo) as u64)
+                    }
+                }
+                ry = ry + 1
+            }
+            if chok && capc && wmd_base.o_nochrome == 0 {
+                wmd_chcap.ch_fs_enter(k)
+                wmd_chwin.ch_strip_buttons(x, y, ow, focused, wmd_base.tab1[r as usize] >> 32, flags)
+                wmd_chcap.ch_fs_leave()
+            }
+            var top: i64 = wmd_base.MARGIN as i64
+            if (flags & wmd_base.F_CAPCLIENT) != 0 && !chok {
+                top = wmd_base.CAPBAND as i64
+            }
+            if chok {
+                wmd_screen.mask_rect(x, y, x + ow, y + oh, 1)
+                wmd_chcap.chrome_geo(k, x, y, ow, oh, focused, capc)
+            }
+            var mv: u64 = 1
+            if ((wmd_base.tab1[(r + 6) as usize] >> 24) & 0xFF) == 1 {
+                mv = 2
+                wmd_base.c_term = wmd_base.c_term + 1
+            }
+            let m_left: i64 = margin_low(cx)
+            let m_right: i64 = margin_high(cx + w as i64, wmd_base.scr_w)
+            let m_bottom: i64 = margin_high(cy + h as i64, wmd_base.scr_h)
+            if cy <= 0 && top == wmd_base.MARGIN as i64 {
+                top = 0
+            }
+            wmd_screen.mask_rect(cx + m_left, cy + top, cx + w as i64 - m_right, cy + h as i64 - m_bottom, mv)
+        }
+        if blurwin && shm != 0 {
+            let bp: u64 = wmd_screen.buffer_of(k, id, w, h)
+            let row11: u64 = wmd_base.tab1[(r + 11) as usize]
+            wmd_base.c_blur = wmd_base.c_blur + wmd_blur.paint(x, y, w, h, bp, wmd_base.tab1[12], wmd_base.tab1[13], (row11 >> 40) & 0xFF,
+                ((row11 >> 35) & 1) == 1, (wmd_base.tab1[8] >> 32) & 0xFF)
+        }
+        oi = oi + 1
+    }
+    wmd_base.c_us = wmd_screen.us_of(wmd_screen.tsc() - tc0)
+    wmd_base.c_ptr = 0
+    if wmd_pointer.soft(wmd_base.tab1[10]) {
+        // nopointer=1 (counter-proof): the arrow stays judged but is not composed, so the judge must see it.
+        if wmd_base.o_nopointer == 0 {
+            wmd_base.c_ptr = wmd_pointer.paint(wmd_base.tab1[10], wmd_base.tab1[11])
+        }
+    } else {
+        wmd_screen.clear_mask_rect(px0 as i64 - wmd_base.PTR_REACH as i64, py0 as i64 - wmd_base.PTR_REACH as i64, px0 as i64 + wmd_base.PTR_REACH as i64, py0 as i64 + wmd_base.PTR_REACH as i64)
+    }
+
+    if !wmd_screen.read_screen(wmd_base.p_fbb) {
+        return 2
+    }
+    if !wmd_screen.snap(t, t2) {
+        return 1
+    }
+    wmd_base.win_us = wmd_screen.us_of(wmd_screen.tsc() - tw0)
+    wmd_base.win_n = wmd_base.tab2[5] - wmd_base.tab1[5]
+    if !wmd_screen.same_tab() {
+        return 3
+    }
+    if wmd_base.tab1[5] != wmd_base.tab2[5] {
+        return 4
+    }
+    if wmd_base.ch_have == 1 {
+        if !wmd_chmix.chr_snap(t, (&wmd_base.chr2[0 as usize]) as u64) {
+            return 1
+        }
+        if !wmd_chmix.same_chr() {
+            return 5
+        }
+    }
+    return wmd_judge.judge(t)
+}

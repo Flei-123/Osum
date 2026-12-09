@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// S6c: blur and glass windows in the observer. The kernel paints such a window in three steps (kernel/ui/wm/wmchrome.fi paint_win):
+// `wmblur.blur_area` (the backdrop blurred four times, tinted, grain, rim), for the panel `wmglass.glass_prepare` (a second, lighter
+// blur plus a fixed tint) and the plate of the window mixed over that backdrop with `wmglass.glass_mix`. This module does the same on
+// the picture `wmd` composed. A pixel is only composed when everything it depends on was judged itself: the backdrop mask is saved
+// BEFORE the window clears its rectangle (`save_backdrop`) and spread by the reach of the blur; the rounded corners stay unjudged.
+
+import fui.comp
+import fuiapp.hostwin
+import libc.numeric
+import wmd.wmd_base
+import wmd.wmd_blurmath
+
+export { init, set_options, save_backdrop, paint, painted_px }
+
+const PIC_PX: u64 = 1024000
+
+// `wmblur.BLUR_W_MAX`, `wmglass.GLASS_W` / `GLASS_PX`: the kernel gives up on larger windows.
+const BLUR_W_MAX: u64 = 3440
+
+const GLASS_W_MAX: u64 = 3840
+
+const GLASS_PX_MAX: u64 = 1048576
+
+const RADIUS_MAX: u64 = 24
+
+const WORD_VALID: u64 = 1 << 63
+
+const BYTE: u64 = 0xFF
+
+// Two scratch pictures (u32 pixels) and two maps (u8, 1 = depends on a pixel that was not judged), all in shared memory.
+static mut pic_a: u64 = 0
+
+static mut pic_b: u64 = 0
+
+static mut map_a: u64 = 0
+
+static mut map_b: u64 = 0
+
+// Eligibility of the backdrop pixels of the window being composed, saved before `clear_mask_rect`.
+static mut map_ok: u64 = 0
+
+static mut s_x0: i64 = 0
+
+static mut s_y0: i64 = 0
+
+static mut s_w: u64 = 0
+
+static mut s_h: u64 = 0
+
+static mut o_noblur: u64 = 0
+
+static mut o_noglass: u64 = 0
+
+static mut painted: u64 = 0
+
+fn painted_px() -> u64 {
+    return painted
+}
+
+fn init() -> bool {
+    pic_a = hostwin.shm_buffer(PIC_PX * 4)
+    pic_b = hostwin.shm_buffer(PIC_PX * 4)
+    map_a = hostwin.shm_buffer(PIC_PX)
+    map_b = hostwin.shm_buffer(PIC_PX)
+    map_ok = hostwin.shm_buffer(PIC_PX)
+    let _t: u64 = wmd_blurmath.recip_table()
+    return pic_a != 0 && pic_b != 0 && map_a != 0 && map_b != 0 && map_ok != 0
+}
+
+// Counter-proofs: `noblur` composes the plain backdrop instead of the blurred one, `noglass` leaves out the plate mix; the judge must
+// then see differing pixels.
+fn set_options(noblur: u64, noglass: u64) {
+    o_noblur = noblur
+    o_noglass = noglass
+}
+
+fn mask_at(at: u64) -> u64 {
+    return wmd_base.mask[at as usize] as u64
+}
+
+// A backdrop pixel can be reproduced when it was composed and is opaque (or is a terminal pixel), the same rule the judge applies.
+fn backdrop_ok(at: u64) -> bool {
+    let m: u64 = mask_at(at)
+    if m == 0 {
+        return false
+    }
+    return m == 2 || (wmd_base.sb[at as usize] >> 24 as u32) == 255 as u32
+}
+
+// Called for a blur window right before its rectangle is cleared in the mask. The rectangle is cut to the screen like in the kernel.
+fn save_backdrop(x: i64, y: i64, ow: u64, oh: u64) {
+    s_w = 0
+    s_h = 0
+    let x0: i64 = numeric.imax(x, 0)
+    let y0: i64 = numeric.imax(y, 0)
+    let x1: i64 = numeric.imin(x + ow as i64, wmd_base.scr_w as i64)
+    let y1: i64 = numeric.imin(y + oh as i64, wmd_base.scr_h as i64)
+    if x1 <= x0 || y1 <= y0 || ((x1 - x0) as u64) * ((y1 - y0) as u64) > PIC_PX {
+        return
+    }
+    s_x0 = x0
+    s_y0 = y0
+    s_w = (x1 - x0) as u64
+    s_h = (y1 - y0) as u64
+    var ry: u64 = 0
+    while ry < s_h {
+        var rx: u64 = 0
+        while rx < s_w {
+            var ok: u64 = 0
+            if backdrop_ok((s_y0 as u64 + ry) * wmd_base.scr_w + s_x0 as u64 + rx) {
+                ok = 1
+            }
+            __mmio_write8((map_ok + ry * s_w + rx) as *mut u8, ok as u8)
+            rx = rx + 1
+        }
+        ry = ry + 1
+    }
+}
+
+// dst[i] = 1 where a 1 of `src` lies within `rad` of it on the line (cut at the ends, like the blur window).
+fn spread_line(src: u64, dst: u64, step: u64, n: u64, rad: u64) {
+    var cnt: u64 = 0
+    var k: u64 = 0
+    while k < n && k <= rad {
+        cnt = cnt + __mmio_read8((src + k * step) as *mut u8) as u64
+        k = k + 1
+    }
+    var x: u64 = 0
+    while x < n {
+        var hit: u64 = 0
+        if cnt != 0 {
+            hit = 1
+        }
+        __mmio_write8((dst + x * step) as *mut u8, hit as u8)
+        if x + rad + 1 < n {
+            cnt = cnt + __mmio_read8((src + (x + rad + 1) * step) as *mut u8) as u64
+        }
+        if x >= rad {
+            cnt = cnt - __mmio_read8((src + (x - rad) * step) as *mut u8) as u64
+        }
+        x = x + 1
+    }
+}
+
+// `map_a` = 1 where a pixel within (rad_x, rad_y) was not judged.
+fn spread_taint(rad_x: u64, rad_y: u64) {
+    var i: u64 = 0
+    while i < s_w * s_h {
+        __mmio_write8((map_a + i) as *mut u8, (1 - __mmio_read8((map_ok + i) as *mut u8) as u64) as u8)
+        i = i + 1
+    }
+    var ry: u64 = 0
+    while ry < s_h {
+        spread_line(map_a + ry * s_w, map_b + ry * s_w, 1, s_w, rad_x)
+        ry = ry + 1
+    }
+    var rx: u64 = 0
+    while rx < s_w {
+        spread_line(map_b + rx, map_a + rx, s_w, s_h, rad_y)
+        rx = rx + 1
+    }
+}
+
+fn copy_backdrop_to(pic: u64) {
+    var ry: u64 = 0
+    while ry < s_h {
+        comp.copy_row(pic + ry * s_w * 4, (&wmd_base.sb[0 as usize]) as u64 + ((s_y0 as u64 + ry) * wmd_base.scr_w + s_x0 as u64) * 4, s_w)
+        ry = ry + 1
+    }
+}
+
+fn pass_rows(src: u64, dst: u64, r: u64) {
+    var ry: u64 = 0
+    while ry < s_h {
+        wmd_blurmath.kernel_line(src + ry * s_w * 4, dst + ry * s_w * 4, 4, s_w, r)
+        ry = ry + 1
+    }
+}
+
+fn pass_cols(src: u64, dst: u64, r: u64) {
+    var rx: u64 = 0
+    while rx < s_w {
+        wmd_blurmath.kernel_line(src + rx * 4, dst + rx * 4, s_w * 4, s_h, r)
+        rx = rx + 1
+    }
+}
+
+// Is (px, py) in a corner square of the window (x, y, ow, oh)? Those pixels carry the rounded edge and stay unjudged.
+fn in_corner(px: i64, py: i64, x: i64, y: i64, ow: u64, oh: u64, rad: u64) -> bool {
+    if rad == 0 {
+        return false
+    }
+    let side_x: bool = px < x + rad as i64 || px >= x + ow as i64 - rad as i64
+    let side_y: bool = py < y + rad as i64 || py >= y + oh as i64 - rad as i64
+    return side_x && side_y
+}
+
+// `wmblur.blur_area`: pic_a (the backdrop) -> four box passes in pic_a -> tint, grain and rim into pic_b.
+fn blur_area(x: i64, y: i64, ow: u64, oh: u64, r: u64, tint: u64, amp: u64, rim: u64, ton: u64, rad: u64) {
+    copy_backdrop_to(pic_a)
+    if o_noblur == 0 {
+        pass_rows(pic_a, pic_b, r)
+        pass_cols(pic_b, pic_a, r)
+        pass_rows(pic_a, pic_b, r)
+        pass_cols(pic_b, pic_a, r)
+    }
+    var ry: u64 = 0
+    while ry < s_h {
+        let py: i64 = s_y0 + ry as i64
+        var rx: u64 = 0
+        while rx < s_w {
+            let px: i64 = s_x0 + rx as i64
+            let c: u64 = __mmio_read32((pic_a + (ry * s_w + rx) * 4) as *mut u32) as u64
+            var out: u64 = 0
+            if in_corner(px, py, x, y, ow, oh, rad) {
+                // The kernel keeps the backdrop outside the arc; these pixels are not judged, the value only has to be defined.
+                out = c & 0xFFFFFF
+            } else {
+                out = wmd_blurmath.noise_mix(c & 0xFFFFFF, ton, tint, amp, px as u64, py as u64)
+            }
+            __mmio_write32((pic_b + (ry * s_w + rx) * 4) as *mut u32, out as u32)
+            rx = rx + 1
+        }
+        ry = ry + 1
+    }
+    if rim > 0 {
+        rim_edges(x, y, ow, oh, rim, rad)
+    }
+}
+
+fn rim_px(rx: u64, ry: u64, rim: u64) {
+    let at: u64 = pic_b + (ry * s_w + rx) * 4
+    __mmio_write32(at as *mut u32, wmd_blurmath.rim_mix(__mmio_read32(at as *mut u32) as u64, rim) as u32)
+}
+
+// One bright pixel line along the top and the straight parts of the sides (`wmblur.blur_area`, `rim`).
+fn rim_edges(x: i64, y: i64, ow: u64, oh: u64, rim: u64, rad: u64) {
+    var ry: u64 = 0
+    while ry < s_h {
+        let py: i64 = s_y0 + ry as i64
+        if py == y {
+            var hx: i64 = x + rad as i64
+            while hx < x + ow as i64 - rad as i64 {
+                if hx >= s_x0 && hx < s_x0 + s_w as i64 {
+                    rim_px((hx - s_x0) as u64, ry, rim)
+                }
+                hx = hx + 1
+            }
+        } else if py > y + rad as i64 && py < y + oh as i64 - rad as i64 {
+            if x >= s_x0 && x < s_x0 + s_w as i64 {
+                rim_px((x - s_x0) as u64, ry, rim)
+            }
+            if x + ow as i64 - 1 >= s_x0 && x + ow as i64 - 1 < s_x0 + s_w as i64 {
+                rim_px((x + ow as i64 - 1 - s_x0) as u64, ry, rim)
+            }
+        }
+        ry = ry + 1
+    }
+}
+
+fn line_pass_rows(src: u64, dst: u64, r: u64) {
+    var ry: u64 = 0
+    while ry < s_h {
+        comp.blur_line(src + ry * s_w * 4, dst + ry * s_w * 4, 4, s_w, r)
+        ry = ry + 1
+    }
+}
+
+fn line_pass_cols(src: u64, dst: u64, r: u64) {
+    var rx: u64 = 0
+    while rx < s_w {
+        comp.blur_line(src + rx * 4, dst + rx * 4, s_w * 4, s_h, r)
+        rx = rx + 1
+    }
+}
+
+// `wmglass.glass_prepare` for the panel: three box passes over the result of `blur_area` (pic_b), then the fixed tint. The result is
+// left in pic_a. The kernel gives up (the plate is mixed over the screen instead) for a window with an origin off the screen or too big.
+fn glass_base(x: i64, y: i64, ow: u64, oh: u64, r: u64, key: u64) -> bool {
+    if x < 0 || y < 0 || ow > GLASS_W_MAX || ow * oh > GLASS_PX_MAX || s_w != ow || s_h != oh {
+        return false
+    }
+    line_pass_rows(pic_b, pic_a, r)
+    line_pass_cols(pic_a, pic_b, r)
+    line_pass_rows(pic_b, pic_a, r)
+    let dark: bool = wmd_blurmath.bright_of(key) < 128
+    var i: u64 = 0
+    while i < s_w * s_h {
+        let v: u64 = __mmio_read32((pic_a + i * 4) as *mut u32) as u64
+        __mmio_write32((pic_a + i * 4) as *mut u32, wmd_blurmath.glass_tint(v, dark) as u32)
+        i = i + 1
+    }
+    return true
+}
+
+// Composes one blur window into `sb` / `mask` and returns the number of pixels it composed. `client` is its buffer (the window is
+// frameless: the buffer is `ow` x `oh`), `alpha` the surface alpha in percent, `is_bar` the panel. `w12` / `w13` are the table header
+// words written by `wmblurpub`. Pixels the blur or the glass cannot reproduce stay unjudged.
+fn paint(x: i64, y: i64, ow: u64, oh: u64, client: u64, w12: u64, w13: u64, alpha: u64, is_bar: bool, rad_in: u64) -> u64 {
+    painted = 0
+    let r: u64 = w12 & BYTE
+    if s_w == 0 || client == 0 || (w12 & WORD_VALID) == 0 || r == 0 || s_w > BLUR_W_MAX {
+        return 0
+    }
+    var rad: u64 = rad_in
+    if rad > RADIUS_MAX {
+        rad = RADIUS_MAX
+    }
+    let key: u64 = (w13 >> 24) & 0xFFFFFF
+    var alt: u64 = 0
+    var reach_x: u64 = 0
+    var reach_y: u64 = 0
+    if alpha < 100 {
+        blur_area(x, y, ow, oh, r, (w12 >> 8) & BYTE, (w12 >> 16) & BYTE, (w12 >> 24) & BYTE, w13 & 0xFFFFFF, rad)
+        alt = pic_b
+        reach_x = 2 * r
+        reach_y = 2 * r
+        if is_bar && glass_base(x, y, ow, oh, r, key) {
+            alt = pic_a
+            reach_x = 4 * r
+            reach_y = 3 * r
+        }
+        spread_taint(reach_x, reach_y)
+    }
+    var ry: u64 = 0
+    while ry < s_h {
+        let py: i64 = s_y0 + ry as i64
+        var rx: u64 = 0
+        while rx < s_w {
+            let px: i64 = s_x0 + rx as i64
+            if !in_corner(px, py, x, y, ow, oh, rad) {
+                compose_px(px, py, rx, ry, x, y, ow, client, alpha, key, alt)
+            }
+            rx = rx + 1
+        }
+        ry = ry + 1
+    }
+    return painted
+}
+
+// A fully opaque plate (alpha 100) is copied over the backdrop, so it does not depend on it; a glass plate does.
+fn compose_px(px: i64, py: i64, rx: u64, ry: u64, x: i64, y: i64, ow: u64, client: u64, alpha: u64, key: u64, alt: u64) {
+    let at: u64 = py as u64 * wmd_base.scr_w + px as u64
+    let upd: u64 = __mmio_read32((client + ((py - y) as u64 * ow + (px - x) as u64) * 4) as *mut u32) as u64
+    if alpha >= 100 {
+        wmd_base.sb[at as usize] = upd as u32
+        wmd_base.mask[at as usize] = 1 as u8
+        painted = painted + 1
+        return
+    }
+    if __mmio_read8((map_a + ry * s_w + rx) as *mut u8) != 0 as u8 {
+        return
+    }
+    let back: u64 = __mmio_read32((alt + (ry * s_w + rx) * 4) as *mut u32) as u64 & 0xFFFFFF
+    var out: u64 = back
+    if o_noglass == 0 {
+        out = wmd_blurmath.glass_mix(back, upd, key, alpha)
+    }
+    wmd_base.sb[at as usize] = (0xFF000000 | out) as u32
+    wmd_base.mask[at as usize] = 1 as u8
+    painted = painted + 1
+}

@@ -89,15 +89,17 @@ GEOS=$(grep -a '^wmd: chrome-geo ' "$S" | cut -d' ' -f3- | awk '{ k = $3 " " $4 
 NG=$(echo "$GEOS" | grep -c . || true)
 [ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (Settings with a server title bar (opened first: the file manager must end up on top) and the file manager with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
 GEO=""
-NSTRIP=0; NBAR=0
+NSTRIP=0; NBAR=0; IDX=0
 while read -r LINE; do
     [ -n "$LINE" ] || continue
+    IDX=$((IDX+1))
     set -- $LINE
     echo "        chrome-geo: $LINE"
     [ "$2" = 1 ] && NSTRIP=$((NSTRIP+1)) || NBAR=$((NBAR+1))
     [ "$1" = 1 ] && GEO="$LINE"
-    # the other windows' rectangles: pixels inside them are not this window's (the file manager overlaps the Settings title bar)
-    OCC=$(echo "$GEOS" | awk -v me="$3 $4 $5 $6" '{ if (($3 " " $4 " " $5 " " $6) != me) printf "%s,%s,%s,%s;", $3, $4, $5, $6 }')
+    # the rectangles of the windows opened AFTER this one (they are above it): pixels inside them are not this window's. Windows below do not
+    # count: the file manager lies inside the Settings rectangle and would otherwise hide its own buttons from the check.
+    OCC=$(echo "$GEOS" | awk -v n="$IDX" 'NR > n { printf "%s,%s,%s,%s;", $3, $4, $5, $6 }')
     OCC="$OCC" python3 tools/comp/chrome_check.py "$D/chr/s.ppm" $LINE > "$D/pic.txt" 2>&1 && ok "the PICTURE shows the chrome of this window where the numbers say" || bad "the picture does not show the chrome the numbers promise"
     sed 's/^/        /' "$D/pic.txt"
 done <<< "$GEOS"
