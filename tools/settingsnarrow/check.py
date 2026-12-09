@@ -86,6 +86,12 @@ ends = [l for l in lays if l[3] > l[4] > 0 and l[5] == l[3] - l[4] and l[7] > 0]
 cut = [l for l in ends if l[7] > l[5] + l[4] + 1]
 ok(len(ends) > 0, "wheel reached the end of a scrolling area (%d reports)" % len(ends))
 detail = "last=%s off+view=%s" % (cut[0][7], cut[0][5] + cut[0][4]) if cut else "%d end reports" % len(ends)
+if pg:
+    # wheel down to the end, then 40 notches back to the top; the Tab walk after it wraps to the first control, not to 0
+    poffs = [l[5] for l in pg]
+    pmax = max(l[3] - l[4] for l in pg)
+    at_end = [i for i, o in enumerate(poffs) if pmax > 0 and o == pmax]
+    ok(bool(at_end) and 0 in poffs[at_end[0] + 1:], "wheel in the middle of the page scrolled it to the end and back (%d..0)" % pmax)
 if mutant:
     ok(len(cut) > 0, "counter-probe: box-only content height leaves the last control below the window (%s)" % detail)
 else:
