@@ -82,7 +82,7 @@ hat "$S" "glogin: rejected" "wrong passwords are refused"
 hatnicht "$S" "glogin: signed in" "COUNTER-PROOF: nobody is signed in"
 
 echo "== another user =="
-run g6 10 tab tab tab ret j u s t i n ret g e h e i m 1 2 ret
+run g6 10 tab tab tab ret t e s t e r ret g e h e i m 1 2 ret
 S=$OUT/g6/serial.txt
 hat "$S" "glogin: other user" "Anderer Benutzer: the name field comes out"
 hat "$S" "glogin: signed in as tester" "name typed, password typed: signed in"

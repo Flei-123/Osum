@@ -54,8 +54,8 @@ for f in kernel/user/*.fi; do
     done
     [[ $ok == 1 ]] && continue
     # r442: the gallery parts (lib/fui/navnum, navkit, cmdbar, region) are LIBRARY code for programs -- sizes, geometry, the command
-    # bar's model, r71: pagegrid = integer geometry of a tile grid, no widgets (Store); L-006: traypower = state + tooltip text of the battery item (powerd status), no widgets -- not a second surface; backlum = luminance/text-colour decider (integers, W-WINOPTS S4) shared by the window server, jarvismini and programs, paints nothing; lockidle = the seven idle-lock choices of Settings (seconds table), paints nothing; speaktext/speakwords = the screen reader's text builder (role, state, name to spoken words), no widgets; every other fUi module stays the host's business
-    n=$(grep -aE '^import fui\.' <(bash tools/structure/srcview.sh "$f") 2>/dev/null | grep -avE '^import fui\.(navnum|navkit|cmdbar|region|tokens|pagegrid|speaktext|speakwords|traypower|backlum|lockidle|searchrank|trayslots)$' | grep -ac . || true)
+    # bar's model, r71: pagegrid = integer geometry of a tile grid, no widgets (Store); L-006: traypower = state + tooltip text of the battery item (powerd status), no widgets -- not a second surface; backlum = luminance/text-colour decider (integers, W-WINOPTS S4) shared by the window server, jarvismini and programs, paints nothing; lockidle = the seven idle-lock choices of Settings (seconds table), paints nothing; speaktext/speakwords = the screen reader's text builder (role, state, name to spoken words), no widgets; comp = pixel mixer, tray/trayline = tray model, unitwin = row window geometry, glyphcache/fcache = font caches, ds_tokens_* = constants (none paints a widget); every other fUi module stays the host's business
+    n=$(grep -aE '^import fui\.' <(bash tools/structure/srcview.sh "$f") 2>/dev/null | grep -avE '^import fui\.(navnum|navkit|cmdbar|region|tokens|pagegrid|speaktext|speakwords|traypower|backlum|lockidle|searchrank|trayslots|comp|tray|trayline|unitwin|glyphcache|fcache|ds_tokens_prim|ds_tokens_type)$' | grep -ac . || true)
     if [[ ${n:-0} -gt 0 ]]; then
         fehler=$((fehler + 1))
         treffer+="  $f: greift direkt auf fUi zu (eigene Oberflaeche daneben)"$'\n'
@@ -171,7 +171,7 @@ if [[ $fehler -gt 0 ]]; then
     exit 1
 fi
 
-geprueft=$(ls kernel/user/*.fi | wc -l)
+checked=$(ls kernel/user/*.fi | wc -l)
 echo "  $checked files checked"
 echo "  0 programs draw a control themselves"
 echo "  0 programs bypass the library and reach into fUi"
