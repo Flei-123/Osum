@@ -8,7 +8,7 @@ import libc.regio
 export {
     scan, count, get, list, fake_wlan_active, fake_wlan_device, fake_wlan_subsystem, find_class, find_bdf,
     bar, bar_size, bar_flags, bar_is_io, assign_bar,
-    enable_master, disable_master, master_on, cap_find, power_state, force_d0, enable_mem,
+    enable_master, enable_master_upstream, disable_master, master_on, cap_find, power_state, force_d0, enable_mem,
     ext_cap_find, ext_cap_offsets, ext_cap_id, ext_cap_version, has_express,
     LEGACY_CFG_SIZE, EXT_CAP_START, CAP_EXPRESS,
     cfg_read32, cfg_write32, cfg_read16, cfg_write16, cfg_read8,
@@ -61,6 +61,7 @@ const CFG_CAPPTR: u64 = 0x34
 const CFG_IRQLINE: u64 = 0x3C
 const CFG_IRQPIN: u64 = 0x3D
 const CFG_SECBUS: u64 = 0x19
+const CFG_SUBBUS: u64 = 0x1A
 
 const CMD_IO: u64 = 0x1
 const CMD_MEM: u64 = 0x2
@@ -488,6 +489,31 @@ fn disable_master(bdf: u64) {
 
 fn master_on(bdf: u64) -> bool {
     return (cfg_read16(bdf, CFG_COMMAND) & CMD_MASTER) != 0
+}
+
+fn bridge_covers(bridge: u64, bus: u64) -> bool {
+    if cfg_read8(bridge, CFG_CLASS) != 0x06 || cfg_read8(bridge, CFG_SUBCLASS) != 0x04 {
+        return false
+    }
+    return bus >= cfg_read8(bridge, CFG_SECBUS) && bus <= cfg_read8(bridge, CFG_SUBBUS)
+}
+
+// Like Linux pci_enable_bridge: firmware DMA protection may clear Bus Master
+// Enable on root ports at ExitBootServices, and a device behind such a port
+// then never completes a DMA (Surface Laptop Go NVMe: CSTS.CFS at identify).
+fn enable_master_upstream(state: u64, bdf: u64) -> u64 {
+    let bus: u64 = bdf_bus(bdf)
+    var turned: u64 = 0
+    var i: u64 = 0
+    while i < count(state) {
+        let b: u64 = get(state, i, E_BDF)
+        if bridge_covers(b, bus) && !master_on(b) {
+            enable_master(b)
+            turned = turned + 1
+        }
+        i = i + 1
+    }
+    return turned
 }
 
 fn find_class(state: u64, cls: u64, sub: u64, pif: u64) -> u64 {
