@@ -30,6 +30,10 @@ klick 24,780
 warte 4
 klickauf start_File Explorer
 warte 14
+klick 24,780
+warte 4
+klickauf start_Settings
+warte 14
 fahre $2
 warte 40
 foto s
@@ -77,12 +81,12 @@ echo "        cycles=$N max_area=$CM compared_sum=$CS differ_sum=$DS compose_us_
 [ "${CS:-0}" -gt 0 ] && [ "${DS:-1}" = 0 ] && ok "$CS pixels judged over all cycles, $DS differ from the kernel's picture" || bad "differing pixels: ${DS:-?} of ${CS:-0}"
 [ "${UM:-99999}" -le "$US_BUDGET" ] && ok "composing a frame in ring 3 took ${UM} us (median of the cycles) (budget $US_BUDGET)" || bad "composing took ${UM:-?} us, median (budget $US_BUDGET)"
 
-# every window that had its chrome composed prints its geometry; the picture must show each of them (the terminal's own title bar, the file manager's
-# own strip with the server's buttons over it)
+# every window that had its chrome composed prints its geometry; the picture must show each of them (the Settings window's server title bar, the file
+# manager's own strip with the server's buttons over it)
 # (the LAST line of each window: its focus changes while the scene runs, the picture shows the end state)
 GEOS=$(grep -a '^wmd: chrome-geo ' "$S" | cut -d' ' -f3- | awk '{ k = $3 " " $4 " " $5 " " $6; if (!(k in last)) order[++n] = k; last[k] = $0 } END { for (i = 1; i <= n; i++) print last[order[i]] }')
 NG=$(echo "$GEOS" | grep -c . || true)
-[ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (a server title bar and a window with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
+[ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (Settings with a server title bar and the file manager with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
 GEO=""
 NSTRIP=0; NBAR=0
 while read -r LINE; do
@@ -91,7 +95,7 @@ while read -r LINE; do
     echo "        chrome-geo: $LINE"
     [ "$2" = 1 ] && NSTRIP=$((NSTRIP+1)) || NBAR=$((NBAR+1))
     [ "$1" = 1 ] && GEO="$LINE"
-    # the other windows' rectangles: pixels inside them are not this window's (the file manager overlaps the terminal's bar)
+    # the other windows' rectangles: pixels inside them are not this window's (the file manager overlaps the Settings title bar)
     OCC=$(echo "$GEOS" | awk -v me="$3 $4 $5 $6" '{ if (($3 " " $4 " " $5 " " $6) != me) printf "%s,%s,%s,%s;", $3, $4, $5, $6 }')
     OCC="$OCC" python3 tools/comp/chrome_check.py "$D/chr/s.ppm" $LINE > "$D/pic.txt" 2>&1 && ok "the PICTURE shows the chrome of this window where the numbers say" || bad "the picture does not show the chrome the numbers promise"
     sed 's/^/        /' "$D/pic.txt"
