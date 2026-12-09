@@ -238,6 +238,15 @@ def check_lq_hwc():
     ok(rc[1:5] == ["0", "0", "0", "0"] and rc[5] == "40" and rc[6] == "40", "wlhwc: all operations returned 0: %s" % " ".join(rc[1:]))
 
 
+def check_rssi():
+    print("== RSSI follows the PHY notification of its own frame ==")
+    out = run(["rssi"])
+    line = [l for l in out if l.startswith("rssi ")][0].split()
+    ok(line[1:5] == ["-127", "-60", "-127", "-127"],
+       "wlrssi: no PHY -> unknown, own PHY -> -60, PHY used once, zero energy -> unknown: %s" % " ".join(line[1:5]))
+    ok(line[6] == "2" and line[8] == "1" and line[10] == "2", "wlrssi: counters phy/noenergy/nophy: %s" % " ".join(line[5:]))
+
+
 def lq_tables(out):
     return [struct.unpack("<16I", x[4 + 20:4 + 20 + 64]) for x in cmds(out) if x[0] == 0x4E]
 
@@ -281,6 +290,7 @@ check_seq(True)
 check_seq(False)
 check_lq()
 check_lq_hwc()
+check_rssi()
 check_rs()
 check_diag()
 check_eapol()

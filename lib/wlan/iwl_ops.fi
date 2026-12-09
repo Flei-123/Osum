@@ -26,7 +26,7 @@ export {
     ops_peer_add, ops_peer_remove, ops_associated, ops_poll_one, ops_rssi, ops_rx_channel,
     ops_keys_sent, ops_cmd_count, ops_set_hw_crypto, ops_sync_board, ops_set_queues, ops_set_address,
     ops_default_channels, ops_set_caps, ops_caps, ops_peer_ies, ops_rs,
-    ops_fail_step, ops_fail_rc, ops_fail_cmd, ops_ok_steps, ops_rx_stat, ops_txresp, RXS_COUNT,
+    ops_fail_step, ops_fail_rc, ops_fail_cmd, ops_ok_steps, ops_rx_stat, ops_txresp, RXS_COUNT, RXS_PHY, RXS_PHY_NO_ENERGY, RXS_NO_PHY,
     STEP_NONE, STEP_PHY_CTX, STEP_MAC_CTX, STEP_BINDING, STEP_SCAN_CFG, STEP_SCAN_REQ, STEP_AUX_STA,
     SCAN_IDLE, SCAN_RUNNING, SCAN_DONE, SCAN_ABORTED,
     E_OPS_STATE, E_OPS_FW, E_OPS_ARGS, STA_AP, STA_AUX, MAX_CHANNELS
@@ -59,7 +59,7 @@ const MAC_ID: u64 = 0
 const PHY_ID: u64 = 0
 const BIND_ID: u64 = 0
 const MAX_CHANNELS: u64 = 40
-const RXS_COUNT: u64 = 16
+const RXS_COUNT: u64 = 19
 const RXS_MPDU: u64 = 0
 const RXS_DATA: u64 = 1
 const RXS_PROT: u64 = 2
@@ -76,6 +76,10 @@ const RXS_LAST_FC: u64 = 12
 const RXS_MGMT: u64 = 13
 const RXS_SW_GROUP_OK: u64 = 14
 const RXS_SW_GROUP_FAIL: u64 = 15
+const RXS_PHY: u64 = 16
+const RXS_PHY_NO_ENERGY: u64 = 17
+const RXS_NO_PHY: u64 = 18
+const RSSI_UNKNOWN: i64 = -127
 const MAC_FILTER_ACCEPT_GRP: u64 = 4
 
 const CMD_REMOVE_STA: u64 = 0x19
@@ -113,6 +117,8 @@ struct Mvm {
     scan_uid: u64,
     scan_status: u64,
     rssi: i64,
+    rssi_fresh: bool,
+    rssi_frame: i64,
     rx_channel: u64,
     cmds: u64,
     keys_sent: u64,
@@ -121,7 +127,7 @@ struct Mvm {
     fail_cmd: u64,
     ok_steps: u64,
     caps: [u64; 16],
-    rxs: [u64; 16],
+    rxs: [u64; 19],
     aid: u64,
     grp_pass: bool,
     gtk: [u8; 64],
@@ -143,9 +149,9 @@ fn mvm_new() -> Mvm {
         cmd_queue: 0, tx_queue: 2, slot: 0, hw_crypto: false, ptk: [0; 16], tx_pn: 0,
         ctx_ready: false, peer_added: false, lq_sent: false, ptk_set: false, queue_msk: iwl_mvm_txq.QUEUE_MSK_LEGACY,
         scan_state: 0, scan_uid: 0, scan_status: 0,
-        rssi: 0, rx_channel: 0, cmds: 0, keys_sent: 0,
+        rssi: 0, rssi_fresh: false, rssi_frame: RSSI_UNKNOWN, rx_channel: 0, cmds: 0, keys_sent: 0,
         fail_step: 0, fail_rc: 0, fail_cmd: 0, ok_steps: 0,
-        caps: [0; 16], rxs: [0; 16], aid: 0, grp_pass: false, gtk: [0; 64], gtk_mask: 0, dtim: iwl_dtim.dtim_new(), txr: iwl_txresp.txresp_new(), rs: iwl_rs.rs_new(), cmd: [0; 2600], rx: [0; 2600]
+        caps: [0; 16], rxs: [0; 19], aid: 0, grp_pass: false, gtk: [0; 64], gtk_mask: 0, dtim: iwl_dtim.dtim_new(), txr: iwl_txresp.txresp_new(), rs: iwl_rs.rs_new(), cmd: [0; 2600], rx: [0; 2600]
     }
     iwl_fwcaps.caps_default((&o.caps[0]) as *mut u64)
     return o
@@ -185,7 +191,9 @@ fn ops_set_queues(o: *mut Mvm, cmd_queue: u64, tx_queue: u64) {
     (*o).tx_queue = tx_queue
 }
 fn ops_scan_state(o: *mut Mvm) -> u64 { return (*o).scan_state }
-fn ops_rssi(o: *mut Mvm) -> i64 { return (*o).rssi }
+// RSSI of the MPDU handed out last: a PHY notification is consumed by exactly one MPDU, so a frame
+// that arrives without its own one reports RSSI_UNKNOWN instead of the value of an older frame.
+fn ops_rssi(o: *mut Mvm) -> i64 { return (*o).rssi_frame }
 fn ops_rx_channel(o: *mut Mvm) -> u64 { return (*o).rx_channel }
 fn ops_keys_sent(o: *mut Mvm) -> u64 { return (*o).keys_sent }
 fn ops_cmd_count(o: *mut Mvm) -> u64 { return (*o).cmds }
@@ -767,8 +775,11 @@ fn parse_phy(o: *mut Mvm, n: usize) {
         if v != 0 && (best == 0 || v < best) { best = v }
         k = k + 1
     }
+    rxs_add(o, RXS_PHY)
+    (*o).rssi_fresh = true
     if best == 0 {
-        (*o).rssi = -127
+        rxs_add(o, RXS_PHY_NO_ENERGY)
+        (*o).rssi = RSSI_UNKNOWN
     } else {
         (*o).rssi = 0 - (best as i64)
     }
@@ -806,6 +817,13 @@ fn trace_rx(out: u64, fcv: u64, status: u64, bytes: u64, reason: u64) {
 
 fn rx_mpdu(o: *mut Mvm, out: u64, bytes: u64, a: u64, h: u64, n: u64) -> i64 {
     rxs_add(o, RXS_MPDU)
+    (*o).rssi_frame = RSSI_UNKNOWN
+    if (*o).rssi_fresh {
+        (*o).rssi_frame = (*o).rssi
+    } else {
+        rxs_add(o, RXS_NO_PHY)
+    }
+    (*o).rssi_fresh = false
     var status: u64 = 0
     if h + 4 + bytes + 4 <= n { status = octets.ld32(a, h + 4 + bytes) }
     (*o).rxs[RXS_LAST_STATUS as usize] = status

@@ -38,4 +38,5 @@ def main():
     open(inp, 'w').write('\n'.join(lines) + '\n')
     open(exp, 'w').write('\n'.join(expect) + '\n')
 
-main()
+if __name__ == "__main__":
+    main()

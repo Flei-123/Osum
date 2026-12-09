@@ -41,5 +41,7 @@ mut 's/return frame.art(fcv) == frame.KIND_DATA \&\& sealed/return frame.art(fcv
 mut 's/sta_rate_ok(o, fcv, frame.geschuetzt(fcv) || protect)/sta_rate_ok(o, fcv, frame.geschuetzt(fcv))/' "Q_HWC sealed data keeps the fixed 6M rate" iwl_ops.fi
 mut 's/        rate = 0$/        rate = 1/' "station rate frames carry no fixed rate" iwl_ops.fi
 mut 's/    (\*o).lq_sent = true/    (*o).lq_sent = false/' "LQ_CMD marks the station as rate controlled" iwl_ops.fi
+mut 's/    (\*o).rssi_fresh = false/    (*o).rssi_fresh = true/' "one PHY notification serves several frames" iwl_ops.fi
+mut 's/    if (\*o).rssi_fresh {$/    if true {/' "frame without a PHY notification keeps an older RSSI" iwl_ops.fi
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]
