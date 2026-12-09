@@ -33,4 +33,4 @@ Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/seti
 
 ## System page split
 
-The former `setsystem.fi` lives in `setsysbase` (state buffers), `setsysread` (state/heads read, system area, load/answer/set), `setsysman` (manifest binding: id/buf/bk/wd lookups), `setsyspkg` (package pages, manifest fields, `pkg_*`) and `setsyscat` (categories, tab names, accent sliders, page fill). Callers import the module they need.
+The former `setsystem.fi` lives in `setsysbase` (state buffers), `setsysnet` (state/heads read, live net rows) and `setsysask` (system area, load/answer/set), `setsysman` (manifest binding: id/buf/bk/wd lookups), `setsyspkg` (package pages, manifest fields, `pkg_*`) and `setsyscat` (categories, tab names, accent sliders, page fill). Callers import the module they need.
