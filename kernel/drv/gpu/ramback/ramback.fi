@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import arch.arch
 import serial
 import gfx.fb
 import lib.kstate
@@ -10,7 +11,7 @@ import mm.mmframe
 export { attach, hook, presented }
 
 const PAGE: u64 = 0x1000
-const COPY_STEP: u64 = 8
+const WORD: u64 = 8
 // Serial line cadence; the gate only needs "first present" and "keeps presenting".
 const REPORT_EVERY: u64 = 64
 
@@ -27,12 +28,8 @@ fn presented() -> u64 {
     return g_presented
 }
 
-fn copy_words(dst: u64, src: u64, bytes: u64) {
-    var i: u64 = 0
-    while i < bytes {
-        __mmio_write64((dst + i) as *mut u64, __mmio_read64((src + i) as *mut u64))
-        i = i + COPY_STEP
-    }
+fn copy_bytes(dst: u64, src: u64, bytes: u64) {
+    arch.copy_words(dst, src, bytes / WORD)
 }
 
 fn say(msg: u64) {
@@ -62,14 +59,14 @@ fn attach(state: u64) -> bool {
         return false
     }
     g_back = mmframe.kva(phys)
-    copy_words(g_back, fb.addr(state), g_bytes)
+    copy_bytes(g_back, fb.addr(state), g_bytes)
     say((&s_ok[0]) as u64)
     return true
 }
 
 // Same contract as igback: no flip within the fb watchdog window -> show what was drawn and give the screen back.
 fn abort(state: u64) {
-    copy_words(fb.addr(state), g_back, g_bytes)
+    copy_bytes(fb.addr(state), g_back, g_bytes)
     fb.ext_detach(state)
     say((&s_abort[0]) as u64)
 }
@@ -85,7 +82,7 @@ fn hook(state: u64, op: u64) -> u64 {
     if op == fb.EXT_SHOWN {
         return fb.addr(state)
     }
-    copy_words(fb.addr(state), g_back, g_bytes)
+    copy_bytes(fb.addr(state), g_back, g_bytes)
     g_presented = g_presented + 1
     report()
     return 0
