@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/drv/hid/kbdrepeatrun.fi -- injects the key repeat that drv.hid.kbdrepeat schedules.
+//
+// Called from the window server poll (ui.wm.wmkeys), which runs on every desktop pass, so the
+// repeat is as steady as the desktop loop itself.
+
+profile kernel
+
+import drv.hid.kbd
+import drv.hid.kbdrepeat
+
+export { pump, injected }
+
+const EXT_BIT: u64 = 0x100
+const SET1_EXT_PREFIX: u64 = 0xE0
+const IF_FLAG: u64 = 0x200
+
+static mut injected_n: u64 = 0
+
+fn injected() -> u64 {
+    return injected_n
+}
+
+// The E0 prefix and its code must reach kbd.on_code back to back: an IRQ 1 byte in between
+// would eat the prefix, so interrupts stay off for the two calls (same rule as kbd.rescue).
+fn inject(state: u64, key: u64) {
+    let flags: u64 = asm("pushfq\npop rax\ncli", out("rax"))
+    if (key & EXT_BIT) != 0 {
+        kbd.on_code(state, SET1_EXT_PREFIX)
+    }
+    kbd.on_code(state, key & 0xFF)
+    if (flags & IF_FLAG) != 0 {
+        asm("sti")
+    }
+    injected_n = injected_n + 1
+}
+
+fn pump(state: u64) {
+    let key: u64 = kbdrepeat.take(state)
+    if key == 0 {
+        return
+    }
+    // Super+letter is a one-shot global hotkey, not text: repeating it would toggle the target.
+    if kbd.super_down(state) != 0 {
+        return
+    }
+    inject(state, key)
+}
