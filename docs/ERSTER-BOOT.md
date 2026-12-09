@@ -42,7 +42,7 @@ Expected on the HP, NOT an error: **WLAN is missing** (`wlan=8086:24fd intel-826
 ## 3. If something goes wrong (minute 3-5)
 
 1. **Black screen / hang / panic image:** **photograph** the screen with a phone (whole screen, sharp, no swipe). The place of the error is on it.
-2. **Restart (hold power 5 s, switch on again):** the next boot goes into **safe mode** by itself (max. 3 restarts, then halt without reset). "SAFE MODE ..." is shown at the top. State in `/proc/safe`.
+2. **Restart (hold power 5 s, switch on again):** the next boot goes into **safe mode** by itself (max. 3 restarts, then halt without reset). "SAFE MODE ..." is shown at the top. After a GPU hang only the GPU words are removed; after any other failure the drivers go but `jarvis` and the configured network stay on; only a repeated failure removes the network too. `/proc/safe` lists `filter=`, `why=` and the `stripped=` words.
 3. **Safe mode by hand:** press Esc in the logo window and choose the entry **`OrientOS (safe mode)`** -- no network, audio, extra drivers.
 4. More entries for graphics/network problems, try in this order:
    - `OrientOS (safe graphics)` -- simple display path
