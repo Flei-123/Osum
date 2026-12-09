@@ -8,6 +8,8 @@
 # B  `safeauto` + forced kernel panic + `crashrestart`: ONE QEMU process reboots; boot 2 reports "previous boot did not finish"
 #    and runs in safe mode, boot 4 (3 failed boots) gives up without reset; /var/jarvis/panic-N.txt on the disk.
 # B2 counter-proof: same command line without `safeauto` -> no fallback line, no loop guard.
+# C  fallback boots strip `intelgpu*` words and /proc/safe shows `crumb=<step>` of the failed boot (test word `safecrumb`);
+#    counter-proofs `nosafefilter` and no `safecrumb`.
 # The desktop part (good-boot mark, hang watchdog, no false positive) is tools/safe/desktop.sh.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -99,5 +101,26 @@ num "B2 safe lines without safeauto" "$(grep -ac '^safe: ' "$TMPD/c.txt")" eq 0
 num "B2 panics happened (reset loop)" "$(grep -ac '^\*\*\* EXCEPTION' "$TMPD/c.txt")" ge 2
 num "B2 no loop guard without safeauto" "$(grep -ac 'no reset: failed boots' "$TMPD/c.txt")" eq 0
 if [ -n "${SAFE_OUT:-}" ]; then cp "$TMPD/c.txt" "$SAFE_OUT/" 2>/dev/null; fi
+echo "== C. safe fallback strips intelgpu words; /proc/safe shows the crumb of the failed boot =="
+# `safecrumb` records driver step 5 like a hanging intelgpu would; krach panics, crashrestart resets into the fallback boot.
+# Boot 1 runs the words and shows crumb=0; every fallback boot must show crumb=5 and intelgpu* switched off.
+GPUW="intelgpu intelgpuback"
+CHAIN="script=cat /proc/safe;cat /proc/bootwords;krach kern;exit"
+mkdisk "$TMPD/dC.img"; mkdisk "$TMPD/dC2.img"; mkdisk "$TMPD/dC3.img"
+run "$TMPD/c1.txt" 170 "$TMPD/dC.img" "$BASE safeauto $GPUW safecrumb krach crashrestart $CHAIN" &
+run "$TMPD/c2.txt" 170 "$TMPD/dC2.img" "$BASE safeauto nosafefilter $GPUW safecrumb krach crashrestart $CHAIN" &
+run "$TMPD/c3.txt" 170 "$TMPD/dC3.img" "$BASE safeauto $GPUW krach crashrestart $CHAIN" &
+wait
+gpu_on()  { grep -aEc "^$2 .* now=on " "$1"; }
+gpu_off() { grep -aEc "^$2 .* now=off " "$1"; }
+num "C boot 1 runs intelgpuback" "$(gpu_on "$TMPD/c1.txt" intelgpuback)" eq 1
+num "C fallback boots strip intelgpuback" "$(gpu_off "$TMPD/c1.txt" intelgpuback)" ge 2
+num "C fallback boots strip intelgpu" "$(gpu_off "$TMPD/c1.txt" intelgpu)" ge 2
+num "C boot 1 shows crumb=0" "$(grep -ac '^crumb=0' "$TMPD/c1.txt")" eq 1
+num "C fallback boots show crumb=5" "$(grep -ac '^crumb=5' "$TMPD/c1.txt")" ge 2
+num "C counter-proof nosafefilter: intelgpuback stays on in every boot" "$(gpu_on "$TMPD/c2.txt" intelgpuback)" ge 3
+num "C counter-proof nosafefilter: never off" "$(gpu_off "$TMPD/c2.txt" intelgpuback)" eq 0
+num "C counter-proof without safecrumb: no crumb reported" "$(grep -ac '^crumb=[1-9]' "$TMPD/c3.txt")" eq 0
+num "C counter-proof without safecrumb: crumb=0 in every boot" "$(grep -ac '^crumb=0' "$TMPD/c3.txt")" ge 3
 echo; echo "SAFE: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
