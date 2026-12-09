@@ -1,6 +1,6 @@
 # fuiapp/host -- immediate host of the fUi app runtime
 
-Window table, widget table (`hwindow`), layout, event routing and the accessibility tree behind `kernel/user/fuiapp.fi`.
+Window table, widget table (`window/`), layout, event routing and the accessibility tree behind `kernel/user/fuiapp.fi`.
 Only the canvas widget (`K_CANVAS`) is created by programs today: the scene API (`fuiscene`, `fuied`) paints into that
 canvas and owns every scrollable list, table and text area. The host forwards wheel and touchpad events to the canvas
 unchanged (`hdraw.on_wheel/on_scroll/on_scroll_end`, sub-pixel units, `SCROLL_END`), so all scrolling is pixel scrolling on
@@ -10,8 +10,8 @@ unchanged (`hdraw.on_wheel/on_scroll/on_scroll_end`, sub-pixel units, `SCROLL_EN
 | path | what |
 |---|---|
 | `hbase.fi`, `hcontrol.fi`, `hdrop.fi`, `htheme.fi`, `hdraw.fi` | constants and shared state, drop target, theme poll, widget painters and wheel forwarding |
-| `hwindow.fi` + `window/` | widget accessors (`hwcore`), dirty rects + blink (`hwdirty`), canvas ring + graph (`hwring`), control / image metrics (`hwmetric`), window begin + background (`hwpaint`), text + `say_*` (`hwtext`) |
-| `hlayout.fi` + `layout/` | text helpers + focus ring (`hltext`), widget creation + relayout (`hlplace`), separators + tiles + tab strip (`hlsep`), cards + images + `only_decoration` (`hlcard`), hit test + animation (`hlhit`) |
+| `window/` | widget accessors (`hwcore`), dirty rects + blink (`hwdirty`), canvas ring + graph (`hwring`), control / image metrics (`hwmetric`), window begin + background (`hwpaint`), text + `say_*` (`hwtext`) |
+| `layout/` | text helpers + focus ring (`hltext`), widget creation + relayout (`hlplace`), separators + tiles + tab strip (`hlsep`), cards + images + `only_decoration` (`hlcard`), hit test + animation (`hlhit`) |
 | `hevent.fi` + `event/` | mouse down (`hevdown`), keys + menus (`hevkey`), windows + frame painting (`hevwin`) |
 | `axtree/` | pointer moves + drop (`haxmove`), tree nodes (`haxnode`), the per-frame pump (`haxrun`) |
 

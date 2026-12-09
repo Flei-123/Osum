@@ -65,8 +65,6 @@ OBERFLAECHE = [
     "kernel/user/fuiapp/host/hbase.fi",
     "kernel/user/fuiapp/host/hdraw.fi",
     "kernel/user/fuiapp/host/hevent.fi",
-    "kernel/user/fuiapp/host/hwindow.fi",
-    "kernel/user/fuiapp/host/hlayout.fi",
     "kernel/user/fuiapp/host/axtree/haxbase.fi",
     "kernel/user/fuiapp/host/axtree/haxbbase.fi",
     "kernel/user/fuiapp/host/axtree/haxmove.fi",
