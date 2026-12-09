@@ -19,6 +19,7 @@ if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 shift || true
 CFGS=${*:-nav1 nav2 low}
 mkdir -p "$OUT"
+total_fail=0
 for cfg in $CFGS; do
   case "$cfg" in
     nav1) RES=640x480;  EXTRA="" ;;
