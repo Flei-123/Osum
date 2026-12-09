@@ -23,3 +23,8 @@ GGTT, front buffer and cursor guards (r1345):
 - `igcursor.stage` reads `CUR_BUF_CFG` (0x7017c + pipe stride) and keeps the software cursor when the firmware assigned no DDB blocks (`cursor_status=6`, raw value in `cursor_ddb=`).
 - Present waits are bounded: `flip.wait_live` polls 40 x 1 ms, a timeout rolls back, 3 misses fall back to GOP. `back_alias=` shows why the back buffer is or is not a WC alias (0 unused, 1 active, 2 front not WC, 3 no 2 MiB run, 4 no window).
 - Source-order guards and counter-proofs: `tools/intelgpu/kernel_order.py` (run by `tools/intelgpu/run.sh`).
+
+Scanout proof (`igscan.fi`, shown in `/proc/intelgpu`): the bridge screenshot reads the WM buffer, not the panel, so these values come from the display hardware.
+- `scan_surf`: live `PLANE_SURF`; `scan_page`: 0 none, 1 front, 2 back, 3 foreign page; `draw_surf`: page the WM draws into next.
+- `scan_colors`: distinct colours (max 16) of an 8x8 grid read back from the scanned page; boot log text is about 2, a presented desktop many.
+- `gfx/fb/fbextwatch.fi` falls back to GOP when a painted frame is not followed by a flip for 2 s (also after the first flip). Gate: `tools/ramback/run.sh`.
