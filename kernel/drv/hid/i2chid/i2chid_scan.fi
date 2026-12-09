@@ -20,6 +20,7 @@ import lib.modes.words_input
 import drv.hid.i2chid.i2chid_aml
 import drv.hid.i2chid.i2chid_base
 import drv.hid.i2chid.i2chid_diag
+import drv.hid.i2chid.i2chid_simwacom
 
 const IC_CON: u64 = 0x00
 
@@ -42,6 +43,10 @@ const IC_ENABLE: u64 = 0x6C
 const IC_TXFLR: u64 = 0x74
 
 const IC_ENABLE_STATUS: u64 = 0x9C
+
+// Read only for /proc/inputdevs: the LPSS reset leaves it at the hardware default, firmware
+// FMCN carries the board value (not applied yet).
+const IC_SDA_HOLD: u64 = 0x7C
 
 const CON_MASTER: u64 = 0x01
 
@@ -207,7 +212,11 @@ fn aml_scan(state: u64) -> u64 {
             i2chid_aml.aml_note_path(state, rec, i)
             amldiag.set(rec, amldiag.F_INI, i2chid_aml.aml_ini_once(state, i))
             i2chid_aml.aml_note_dev_values(state, i, rec)
-            aml_scan_crs(state, i, rec)
+            let sta: u64 = i2chid_aml.aml_dev_sta(state, i)
+            amldiag.set(rec, amldiag.F_STA, sta)
+            if i2chid_aml.aml_sta_present(sta) {
+                aml_scan_crs(state, i, rec)
+            }
         }
         i = i + 1
     }
@@ -283,6 +292,8 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var k_dadr: [u8; 10] = "abrt_adr=\0"
     var k_dstep: [u8; 11] = "fail_step=\0"
     var k_dfadr: [u8; 10] = "fail_adr=\0"
+    var k_sdah: [u8; 10] = "sda_hold=\0"
+    var k_rl: [u8; 7] = "rdlen=\0"
     var k_dv: [u8; 4] = "dev\0"
     var k_cr: [u8; 6] = "ctrl=\0"
     var k_ad: [u8; 5] = "adr=\0"
@@ -380,6 +391,10 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
         i2chid_aml.r_dec(i2chid_diag.fail_step(c))
         i2chid_aml.r_key((&k_dfadr[0]) as u64)
         i2chid_aml.r_hex(i2chid_diag.fail_adr(c), 2)
+        i2chid_diag.r_hdesc(c)
+        i2chid_diag.r_reset(c)
+        i2chid_aml.r_key((&k_sdah[0]) as u64)
+        i2chid_aml.r_hex(r32(state, i2chid_aml.ctg(c, i2chid_base.CT_MMIO), IC_SDA_HOLD), 8)
         i2chid_aml.r_c(10)
         c = c + 1
     }
@@ -418,6 +433,8 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
         i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_FAILS))
         i2chid_aml.r_key((&k_rp[0]) as u64)
         i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_REPS))
+        i2chid_aml.r_key((&k_rl[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_RDLEN))
         i2chid_aml.r_c(10)
         j = j + 1
     }
@@ -552,9 +569,12 @@ fn selftest(state: u64) -> u64 {
     return n
 }
 
-const SIM_NDEV: u64 = 5
+const SIM_NDEV: u64 = 7
 
-static mut sm: [u64; 2304] = [0 as u64; 2304]
+// Two controller pages (0x1000 each) + SIM_NDEV device pages of DS_PAGE bytes, in u64 words.
+const SM_WORDS: u64 = 2816
+
+static mut sm: [u64; 2816] = [0 as u64; 2816]
 
 const CS_EN: u64 = 0x00
 
@@ -603,6 +623,14 @@ const DS_HANG: u64 = 0x48
 const DS_HDREG: u64 = 0x50
 
 const DS_RDLEN: u64 = 0x58
+
+// Read transactions the device NACKs after a RESET (configured / still left).
+const DS_RSTBUSY: u64 = 0x60
+
+const DS_RSTLEFT: u64 = 0x68
+
+// Pen + touch + vendor tail, shaped like a Wacom AES panel (i2chid_simwacom).
+const KIND_WACOM: u64 = 4
 
 const DS_HDESC: u64 = 0x80
 
@@ -874,7 +902,7 @@ fn sim_desc_pen(dst: u64) -> u64 {
 
 fn sim_clear() {
     var i: u64 = 0
-    while i < 2304 {
+    while i < SM_WORDS {
         kstate.set(sm_base(), i * 8, 0)
         i = i + 1
     }
@@ -897,6 +925,10 @@ fn sim_add_dev(i: u64, mm: u64, adr: u64, kind: u64, hdreg: u64, vid: u64, pid: 
         rl = sim_desc_touch(rd)
     } else if kind == 3 {
         rl = hidtest.load(1, rd)
+    } else if kind == KIND_WACOM {
+        rl = sim_desc_touch(rd)
+        rl = rl + sim_desc_pen(rd + rl)
+        rl = rl + i2chid_simwacom.vendor_block(rd + rl)
     } else {
         rl = sim_desc_pen(rd)
     }
@@ -917,6 +949,17 @@ fn sim_add_dev(i: u64, mm: u64, adr: u64, kind: u64, hdreg: u64, vid: u64, pid: 
     kstate.set8(hd + 21, ((vid >> 8) & 0xFF) as u8)
     kstate.set8(hd + 22, (pid & 0xFF) as u8)
     kstate.set8(hd + 23, ((pid >> 8) & 0xFF) as u8)
+}
+
+fn sim_set_reset_busy(i: u64, reads: u64) {
+    sds(i, DS_RSTBUSY, reads)
+}
+
+// Lets a device announce a report descriptor length it cannot deliver (header check only).
+fn sim_claim_rdlen(i: u64, rl: u64) {
+    let hd: u64 = db(i) + DS_HDESC
+    kstate.set8(hd + 4, (rl & 0xFF) as u8)
+    kstate.set8(hd + 5, ((rl >> 8) & 0xFF) as u8)
 }
 
 fn sim_find(mm: u64, tar: u64) -> u64 {
@@ -1003,6 +1046,11 @@ fn sim_alps_reply(mm: u64) -> bool {
 fn sim_select(mm: u64, d: u64) -> bool {
     let w: u64 = cb(mm) + CS_W
     let wn: u64 = scg(mm, CS_WN)
+    let busy: u64 = sdg(d, DS_RSTLEFT)
+    if busy > 0 {
+        sds(d, DS_RSTLEFT, busy - 1)
+        return false
+    }
     if wn == 0 {
         return sim_load_input(mm, d)
     }
@@ -1071,6 +1119,7 @@ fn sim_command(mm: u64, d: u64) {
     }
     if op == 1 {
         sds(d, i2chid_base.DS_NRST, sdg(d, i2chid_base.DS_NRST) + 1)
+        sds(d, DS_RSTLEFT, sdg(d, DS_RSTBUSY))
         sds(d, DS_QH, 0)
         sds(d, DS_QT, 0)
     }

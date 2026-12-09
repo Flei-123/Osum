@@ -5,7 +5,7 @@ import drv.hid.i2chid.i2chid_aml
 import drv.hid.i2chid.i2chid_base
 
 export {
-    note_abort, note_fail, failed, abort_last, abort_all, abort_adr, fail_step, fail_adr,
+    note_abort, note_fail, failed, abort_last, abort_all, abort_adr, fail_step, fail_adr, note_hdesc, r_hdesc, note_reset, r_reset, RESET_TIMEOUT,
     IC_TX_ABRT_SOURCE, ST_NONE, ST_HDESC_READ, ST_HDESC_PARSE, ST_REPORT_READ, ST_REPORT_PARSE, ST_SLOT_FULL
 }
 
@@ -23,11 +23,20 @@ const ST_SLOT_FULL: u64 = 5
 
 // Free region of the i2chid table (T_AML occupies 256..287, X_* sit at 200..205, the table has 512 slots).
 const T_DIAG: u64 = 320
-const DIAG_STRIDE: u64 = 4
+const DIAG_STRIDE: u64 = 7
 const D_ABRT_LAST: u64 = 0
 const D_ABRT_ALL: u64 = 1
 const D_ABRT_ADR: u64 = 2
 const D_FAIL: u64 = 3
+// First rejected HID descriptor per controller: register and header words (wHIDDescLength,
+// bcdVersion, wReportDescLength), packed 16 bits each.
+const D_HDESC_AT: u64 = 4
+const D_HDESC_HEAD: u64 = 5
+// Input-register reads until the reset sentinel arrived on the last RESET (RESET_TIMEOUT if never).
+const D_RESET: u64 = 6
+const NOTED: u64 = 0x10000
+const RESET_TIMEOUT: u64 = 0xFFFF
+const WORD_MASK: u64 = 0xFFFF
 const FAIL_ADR_SHIFT: u64 = 8
 const STEP_MASK: u64 = 0xFF
 
@@ -79,4 +88,58 @@ fn fail_step(c: u64) -> u64 {
 
 fn fail_adr(c: u64) -> u64 {
     return get(c, D_FAIL) >> FAIL_ADR_SHIFT
+}
+
+// Only the first rejection is kept: probe_aml tries the AML register before the 0x0001/0x0020
+// fallbacks, and a panel that ACKs every register returns garbage for the fallbacks, which would
+// otherwise overwrite the one header that explains the failure.
+fn note_hdesc(c: u64, reg: u64, p: u64) {
+    if c >= i2chid_base.MAX_CTRL || get(c, D_HDESC_AT) != 0 {
+        return
+    }
+    set(c, D_HDESC_AT, NOTED | (reg & WORD_MASK))
+    let head: u64 = i2chid_aml.le16(p, 0) | (i2chid_aml.le16(p, 2) << 16) | (i2chid_aml.le16(p, 4) << 32)
+    set(c, D_HDESC_HEAD, head)
+}
+
+fn r_hdesc(c: u64) {
+    var k_rg: [u8; 11] = "hdesc_reg=\0"
+    var k_ln: [u8; 11] = "hdesc_len=\0"
+    var k_vr: [u8; 11] = "hdesc_ver=\0"
+    var k_rd: [u8; 13] = "hdesc_rdlen=\0"
+    let at: u64 = get(c, D_HDESC_AT)
+    if at == 0 {
+        return
+    }
+    let head: u64 = get(c, D_HDESC_HEAD)
+    i2chid_aml.r_key((&k_rg[0]) as u64)
+    i2chid_aml.r_hex(at & WORD_MASK, 4)
+    i2chid_aml.r_key((&k_ln[0]) as u64)
+    i2chid_aml.r_dec(head & WORD_MASK)
+    i2chid_aml.r_key((&k_vr[0]) as u64)
+    i2chid_aml.r_hex((head >> 16) & WORD_MASK, 4)
+    i2chid_aml.r_key((&k_rd[0]) as u64)
+    i2chid_aml.r_dec((head >> 32) & WORD_MASK)
+}
+
+fn note_reset(c: u64, reads: u64) {
+    if c >= i2chid_base.MAX_CTRL {
+        return
+    }
+    set(c, D_RESET, NOTED | (reads & WORD_MASK))
+}
+
+fn r_reset(c: u64) {
+    var k_rs: [u8; 7] = "reset=\0"
+    var v_to: [u8; 8] = "timeout\0"
+    let v: u64 = get(c, D_RESET)
+    if v == 0 {
+        return
+    }
+    i2chid_aml.r_key((&k_rs[0]) as u64)
+    if (v & WORD_MASK) == RESET_TIMEOUT {
+        i2chid_aml.r_s((&v_to[0]) as u64)
+        return
+    }
+    i2chid_aml.r_dec(v & WORD_MASK)
 }

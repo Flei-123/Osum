@@ -221,6 +221,10 @@ const LPSS_RESETS_RELEASE: u64 = 3
 
 const PCI_CAP_PM: u64 = 0x01
 
+// PCI PM 1.2: after D3hot -> D0 a function must not be accessed for 10 ms; the reset release
+// below is the first MMIO access.
+const PCI_D3HOT_DELAY_MS: u64 = 10
+
 fn lpss_wake(state: u64, i: u64, mm: u64) {
     if pci.get(state, i, pci.E_VENDOR) != 0x8086 {
         return
@@ -235,6 +239,7 @@ fn lpss_wake(state: u64, i: u64, mm: u64) {
         let pmcsr: u64 = pci.cfg_read16(bdf, pm + 4)
         if (pmcsr & 3) != 0 {
             pci.cfg_write16(bdf, pm + 4, pmcsr & 0xFFFC)
+            i2chid_base.settle_ms(state, PCI_D3HOT_DELAY_MS)
         }
     }
     __mmio_write32((mm + LPSS_PRIV_RESETS) as *mut u32, LPSS_RESETS_RELEASE as u32)
@@ -518,7 +523,7 @@ const T_AML: u64 = 256
 
 const AML_MAX: u64 = 8
 
-const GPIO_SRC_MIN_OFF: u64 = 16
+const GPIO_SRC_MIN_POS: u64 = 16
 
 const AM_NODE: u64 = 3
 
@@ -780,6 +785,22 @@ fn aml_dev_value(state: u64, dev: u64, name: u64) -> u64 {
     return amlobj.to_int((&r[0]) as u64)
 }
 
+// ACPI _STA bit 0 = device present.
+const STA_PRESENT: u64 = 1
+
+// HP 827D keeps disabled template devices (TPD0 at 0x20, TPL1 at 0x4c) in its DSDT with _STA=0;
+// probing them only produced address NACKs. Like Linux i2c_acpi_do_lookup, only present devices
+// become candidates. A missing or unevaluable _STA reads as OSYS_UNKNOWN (all bits set), i.e.
+// present, so a gap in the interpreter cannot hide a real panel.
+fn aml_dev_sta(state: u64, dev: u64) -> u64 {
+    var w_sta: [u8; 5] = "_STA\0"
+    return aml_dev_value(state, dev, (&w_sta[0]) as u64)
+}
+
+fn aml_sta_present(sta: u64) -> bool {
+    return (sta & STA_PRESENT) != 0
+}
+
 fn aml_note_dev_values(state: u64, dev: u64, rec: u64) {
     var w_badr: [u8; 5] = "BADR\0"
     var w_hid2: [u8; 5] = "HID2\0"
@@ -878,7 +899,7 @@ fn aml_crs_gpio(state: u64, q: u64, rl: u64, rec: u64) {
     let pin: u64 = kstate.get8(q + off) | (kstate.get8(q + off + 1) << 8)
     amldiag.set(rec, amldiag.F_PIN, pin)
     let src: u64 = kstate.get8(q + 17) | (kstate.get8(q + 18) << 8)
-    if src < GPIO_SRC_MIN_OFF || src >= 3 + rl {
+    if src < GPIO_SRC_MIN_POS || src >= 3 + rl {
         return
     }
     let gnode: u64 = aml_resolve(state, q + src, 3 + rl - src)
@@ -1057,6 +1078,7 @@ fn r_aml_diag(state: u64) {
     var k_mw: [u8; 8] = "memwin=\0"
     var k_am: [u8; 4] = "aml\0"
     var k_in: [u8; 5] = "ini=\0"
+    var k_st: [u8; 5] = "sta=\0"
     var k_cr: [u8; 5] = "crs=\0"
     var k_ln: [u8; 5] = "len=\0"
     var k_i2: [u8; 5] = "i2c=\0"
@@ -1092,6 +1114,7 @@ fn r_aml_diag(state: u64) {
         r_c(32)
         r_s(amldiag.path_slot(k))
         r_diag_field((&k_in[0]) as u64, amldiag.get(k, amldiag.F_INI), false)
+        r_diag_field((&k_st[0]) as u64, amldiag.get(k, amldiag.F_STA), true)
         r_diag_field((&k_cr[0]) as u64, amldiag.get(k, amldiag.F_CRS), false)
         r_diag_field((&k_ln[0]) as u64, amldiag.get(k, amldiag.F_LEN), false)
         r_diag_field((&k_i2[0]) as u64, amldiag.get(k, amldiag.F_I2C), false)

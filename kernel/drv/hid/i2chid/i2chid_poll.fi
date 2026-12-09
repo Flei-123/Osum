@@ -41,8 +41,6 @@ const S_HDREG: u64 = 0x50
 
 const DV_HREG: u64 = 2
 
-const DV_RDLEN: u64 = 3
-
 const DV_MAXIN: u64 = 4
 
 const DV_NEXT: u64 = 9
@@ -134,9 +132,10 @@ fn versuche(state: u64, c: u64, adr: u64, reg: u64) -> bool {
         return i2chid_diag.failed(c, adr, i2chid_diag.ST_HDESC_READ)
     }
     if !i2chid_aml.hid_desc(state, p, 30) {
+        i2chid_diag.note_hdesc(c, reg, p)
         return i2chid_diag.failed(c, adr, i2chid_diag.ST_HDESC_PARSE)
     }
-    power_on_reset(state)
+    power_on_reset(state, c)
     let rdlen: u64 = i2chid_aml.g(state, i2chid_base.H_RDLEN)
     let dst: u64 = hidrep.raw_of(state, slot)
     if reg_read(state, i2chid_aml.g(state, i2chid_base.H_RDREG), dst, rdlen) != rdlen {
@@ -149,7 +148,7 @@ fn versuche(state: u64, c: u64, adr: u64, reg: u64) -> bool {
     i2chid_aml.dvs(j, i2chid_base.DV_CTRL, c)
     i2chid_aml.dvs(j, i2chid_base.DV_ADR, adr)
     i2chid_aml.dvs(j, DV_HREG, reg)
-    i2chid_aml.dvs(j, DV_RDLEN, rdlen)
+    i2chid_aml.dvs(j, i2chid_base.DV_RDLEN, rdlen)
     i2chid_aml.dvs(j, DV_MAXIN, i2chid_aml.g(state, i2chid_base.H_MAXIN))
     i2chid_aml.dvs(j, i2chid_base.DV_VID, i2chid_aml.g(state, i2chid_base.H_VID))
     i2chid_aml.dvs(j, i2chid_base.DV_PID, i2chid_aml.g(state, i2chid_base.H_PID))
@@ -384,19 +383,47 @@ fn try_dev(state: u64, c: u64, adr: u64) -> bool {
     return false
 }
 
-fn power_on_reset(state: u64) {
+// Windows and Linux (i2c_hid_set_power) give the device 1 ms between PWR_ON and RESET.
+const POWER_ON_SETTLE_MS: u64 = 1
+
+// HID over I2C 1.0, 7.2.2: the device ends RESET with a zero-length input report (sentinel 0x0000).
+// Linux waits for it on the interrupt line; this driver polls the input register instead. A
+// device still resetting may NACK (counted as aborts). The bound is Linux's
+// I2C_HID_QUIRK_NO_IRQ_AFTER_RESET sleep; afterwards the probe goes on as it always did.
+const RESET_WAIT_MS: u64 = 100
+const RESET_POLL_MS: u64 = 1
+
+fn power_on_reset(state: u64, ctrl: u64) {
     var c: [u8; 4] = [0 as u8; 4]
-    let p: u64 = i2chid_aml.buf(state)
     let cmdreg: u64 = i2chid_aml.g(state, i2chid_base.H_CMDREG)
     c[0] = (cmdreg & 0xFF) as u8
     c[1] = ((cmdreg >> 8) & 0xFF) as u8
     c[2] = 0 as u8
     c[3] = 0x08 as u8
     let a: u64 = dw_xfer(state, (&c[0]) as u64, 4, 0, 0)
+    i2chid_base.settle_ms(state, POWER_ON_SETTLE_MS)
     c[2] = 0 as u8
     c[3] = 0x01 as u8
     let b2: u64 = dw_xfer(state, (&c[0]) as u64, 4, 0, 0)
-    let ack: u64 = dw_xfer(state, 0, 0, p, 2)
+    i2chid_diag.note_reset(ctrl, wait_reset_sentinel(state))
+}
+
+fn wait_reset_sentinel(state: u64) -> u64 {
+    let p: u64 = i2chid_aml.buf(state)
+    let to0: u64 = i2chid_aml.g(state, i2chid_base.S_TIMEOUTS)
+    var reads: u64 = 0
+    while reads < RESET_WAIT_MS / RESET_POLL_MS {
+        reads = reads + 1
+        if dw_xfer(state, 0, 0, p, 2) == 2 && i2chid_aml.le16(p, 0) == 0 {
+            return reads
+        }
+        // A bus timeout (not a NACK) counts towards marking the controller hung; stop at once.
+        if i2chid_aml.g(state, i2chid_base.S_TIMEOUTS) != to0 {
+            return i2chid_diag.RESET_TIMEOUT
+        }
+        i2chid_base.settle_ms(state, RESET_POLL_MS)
+    }
+    return i2chid_diag.RESET_TIMEOUT
 }
 
 const S_FAILS: u64 = 0x60
@@ -448,6 +475,18 @@ const SIM_ADDR: u64 = 0x2C
 
 // Real HP: TPSA=0x0a, THHA=0 (descriptor register 0); only bound when AML names this slave.
 const HP_TOUCH_ADR: u64 = 0x0A
+
+// Read transactions the simulated HP panel NACKs after RESET before it sends the sentinel.
+const SIM_HP_RESET_BUSY: u64 = 3
+
+// Counter-check panels, reachable only when HPCF.TPSA names them: one announces a report
+// descriptor larger than hidrep.RAW_MAX, one never finishes its reset.
+const SIM_OVERSIZE_ADR: u64 = 0x0B
+const SIM_OVERSIZE_IDX: u64 = 5
+const SIM_OVERSIZE_RDLEN: u64 = 4097
+const SIM_STUCK_ADR: u64 = 0x0C
+const SIM_STUCK_IDX: u64 = 6
+const SIM_STUCK_BUSY: u64 = 1000
 
 const SIM_HP_IDX: u64 = 4
 
@@ -592,7 +631,12 @@ fn simrun2(state: u64) {
     i2chid_scan.sim_add_dev(1, i2chid_base.SIM_MM2, 0x10, 1, 0x20, 0x04F3, 0x2A01, 0)
     i2chid_scan.sim_add_dev(2, i2chid_base.SIM_MM2, 0x11, 2, 1, 0x056A, 0x5002, 0)
     i2chid_scan.sim_add_dev(3, i2chid_base.SIM_MM2, 0x40, 0, 1, 0x1234, 0x0001, 1)
-    i2chid_scan.sim_add_dev(SIM_HP_IDX, i2chid_base.SIM_MM2, HP_TOUCH_ADR, 1, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_add_dev(SIM_HP_IDX, i2chid_base.SIM_MM2, HP_TOUCH_ADR, i2chid_scan.KIND_WACOM, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_set_reset_busy(SIM_HP_IDX, SIM_HP_RESET_BUSY)
+    i2chid_scan.sim_add_dev(SIM_OVERSIZE_IDX, i2chid_base.SIM_MM2, SIM_OVERSIZE_ADR, 1, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_claim_rdlen(SIM_OVERSIZE_IDX, SIM_OVERSIZE_RDLEN)
+    i2chid_scan.sim_add_dev(SIM_STUCK_IDX, i2chid_base.SIM_MM2, SIM_STUCK_ADR, 1, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_set_reset_busy(SIM_STUCK_IDX, SIM_STUCK_BUSY)
     i2chid_aml.tables_reset()
     var bdf_a: u64 = 0x0A00
     var bdf_b: u64 = 0x0A08
@@ -672,6 +716,12 @@ fn simrun2(state: u64) {
     ts_report(state, SIM_HP_IDX, 0, 0, 0, 0, 0)
     sim_step(state, 7100)
     sim_step(state, 7800)
+    pen_report(state, SIM_HP_IDX, 4, 2000, 1000)
+    sim_step(state, 8000)
+    pen_report(state, SIM_HP_IDX, 5, 2000, 1000)
+    sim_step(state, 8020)
+    pen_report(state, SIM_HP_IDX, 0, 2000, 1000)
+    sim_step(state, 8040)
     hidin.set_trace(state, false)
     hidin.set_vclk(state, 0)
     serial.puts((&s_g[0]) as u64)
