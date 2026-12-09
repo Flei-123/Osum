@@ -56,7 +56,7 @@ def mix(a, b, t):
     return tuple(a[i] * (1 - t) + b[i] * t for i in range(3))
 
 
-def measure(img, x, y, w, h, r, which=None):
+def pixel_reader(img):
     iw, ih, px = img
 
     def get(cx, cy):
@@ -64,6 +64,15 @@ def measure(img, x, y, w, h, r, which=None):
             return (0, 0, 0)
         o = (cy * iw + cx) * 3
         return (px[o], px[o + 1], px[o + 2])
+    return get
+
+
+# ground_img: the same screen without the surface; its pixels stand in for the
+# ground per pixel where the surface sits on a non-uniform background (a window
+# edge running exactly along the surface's top row).
+def measure(img, x, y, w, h, r, which=None, ground_img=None):
+    get = pixel_reader(img)
+    ground_at = pixel_reader(ground_img) if ground_img else None
 
     total = arc = soft = bad = 0
     worst = 0
@@ -103,7 +112,8 @@ def measure(img, x, y, w, h, r, which=None):
                     ci = 1.0 if (inner_x and inner_y) else 0.0
                 if co >= 1.0 and ci >= 1.0:
                     continue
-                ideal = mix(ground, mix(rim, fill, ci), co)
+                g = ground_at(pxx, pyy) if ground_at else ground
+                ideal = mix(g, mix(rim, fill, ci), co)
                 actual = get(pxx, pyy)
                 err = max(abs(actual[k] - ideal[k]) for k in range(3))
                 total += 1
@@ -113,7 +123,7 @@ def measure(img, x, y, w, h, r, which=None):
                     bad += 1
                 if 0.0 < co < 1.0:
                     arc += 1
-                    pure = (near(actual, ground) or near(actual, rim)
+                    pure = (near(actual, g) or near(actual, rim)
                             or near(actual, fill))
                     if not pure:
                         soft += 1
@@ -131,6 +141,11 @@ def harden(img):
 def main():
     args = [a for a in sys.argv[1:] if a != "--harden"]
     hard = len(args) != len(sys.argv) - 1
+    ground_img = None
+    if "--ground" in args:
+        at = args.index("--ground")
+        ground_img = read_ppm(args[at + 1])
+        del args[at:at + 2]
     sys.argv = [sys.argv[0]] + args
     if len(sys.argv) < 7:
         print(__doc__)
@@ -140,7 +155,7 @@ def main():
         img = harden(img)
     x, y, w, h, r = (int(v) for v in sys.argv[2:7])
     which = sys.argv[7].split(",") if len(sys.argv) > 7 else None
-    total, arc, soft, worst, bad = measure(img, x, y, w, h, r, which)
+    total, arc, soft, worst, bad = measure(img, x, y, w, h, r, which, ground_img)
     print("px=%d arc=%d soft=%d max=%d bad=%d" % (total, arc, soft, int(worst), bad))
 
 

@@ -28,12 +28,13 @@
 # The context menu (`uipopmenu`, its own L_MENU window) painted `fuiapp.panel`
 # (radius 8 points, scaled, plus an inner shadow) on the whole window: the same
 # double arc at scale 2; `fspop.paint_plate` now uses the window plate there.
-# COUNTER-PROOF `mut1`: the same scene with a taskbar built from the old lines
-# (`fuiscene.card(root)` in `qs.fi`, `fuiapp.panel` in `fspop.fi`) must be RED
-# on the panel and the menu corners.
+# COUNTER-PROOF `mut2` (scale 2, where the scaled radii differ most): the same
+# scene with a taskbar built from the old lines (`fuiscene.card(root)` in
+# `qs.fi`, `fuiapp.panel` in `fspop.fi`) must be RED on the panel and the menu
+# corners.
 #
 # WHAT THIS MEASURES (tools/aacorner/aacorner.py, one line per surface):
-#   For the menu, the tooltip, the toast, at scale 1 and 2: the corner squares
+#   For the menu, the tooltip, the toast, the OSD and the control panel, at scale 1 and 2: the corner squares
 #   are compared with an ideal rounded corner (8x8 supersampling, rim 1 pixel,
 #   pure colours taken from the straight edge): `bad` = pixels more than 12
 #   levels off (dark fringe, rim ending in the air), `soft` = arc pixels that
@@ -97,12 +98,12 @@ p3=$!
 # strong transparency = lowest window alpha: the translucent (alpha < 100) corner path must cut the same arc
 run_one str1 1 dark "transparency=strong" &
 p4=$!
-run_one mut1 1 dark "" "$BUILD-mut" &
+run_one mut2 2 light "" "$BUILD-mut" &
 p5=$!
 wait $p1 $p3 $p4 $p5
 
 # 3. measure
-[ -n "${AA_OUT:-}" ] && { mkdir -p "$AA_OUT"; for r in new1 new2 str1 mut1; do mkdir -p "$AA_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$AA_OUT/$r/" 2>/dev/null; done; }
+[ -n "${AA_OUT:-}" ] && { mkdir -p "$AA_OUT"; for r in new1 new2 str1 mut2; do mkdir -p "$AA_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$AA_OUT/$r/" 2>/dev/null; done; }
 RADIUS=$(grep -E '^radius_window=' assets/shapes/osum.shape | head -1 | cut -d= -f2)
 RADIUS=${RADIUS:-12}
 # fields: name file regexp-for-rectangle corners
@@ -134,8 +135,10 @@ measure() {  # run name [--harden]
     line=$(grep -a -A8 'menu: rows' "$s" | grep -a 'wlib: win id=' | tail -1)
     x=$(sed -E 's/.* x=([0-9]+) .*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+) .*/\1/' <<<"$line")
     w=$(sed -E 's/.* w=([0-9]+) .*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+) .*/\1/' <<<"$line")
-    # a tooltip may overlap the lower corners of the menu: the upper ones are judged
-    MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr $H)
+    # a tooltip may overlap the lower corners of the menu: the upper ones are judged; the terminal's
+    # lower edge can run along the menu's top row, so the ground comes from the frame before (no menu)
+    MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr \
+        --ground "$o/03-toast.ppm" $H)
     line=$(grep -a 'taskbar: osd x=' "$s" | tail -1)
     x=$(sed -E 's/.* x=([0-9]+).*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+).*/\1/' <<<"$line")
     osd_args=("$x" "$y" "$((OSD_W * SC))" "$((OSD_H * SC))" "$RADIUS")
@@ -170,11 +173,11 @@ for run in new1 new2 str1; do
         || bad "$run counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
 done
 # the mutant (old full-window card / panel): the control panel and menu corners must be red
-measure mut1
+measure mut2
 for k in QS MENU; do
     v=${!k}; mb=$(field "$v" bad)
-    [ "$mb" -gt "$GATE_BAD" ] 2>/dev/null && ok "mut1 counter-proof old $k plate: bad=$mb (> $GATE_BAD, red as it must be)" \
-        || bad "mut1 counter-proof old $k plate: only bad=$mb, the test does not see the double arc ($v)"
+    [ "$mb" -gt "$GATE_BAD" ] 2>/dev/null && ok "mut2 counter-proof old $k plate: bad=$mb (> $GATE_BAD, red as it must be)" \
+        || bad "mut2 counter-proof old $k plate: only bad=$mb, the test does not see the double arc ($v)"
 done
 echo "AACORNER: $pass passed, $fail failed"
 [ "$fail" = 0 ]
