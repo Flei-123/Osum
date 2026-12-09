@@ -25,8 +25,12 @@
 # shadow) inside the server cut (window radius, not scaled) -- two concentric
 # arcs per corner with the window colour between them. It now builds into
 # `fuiscene.window_plate` (`uisurface.paint_window_on`, the server radius).
-# COUNTER-PROOF `mut1`: the same scene with a taskbar built from the old line
-# (`fuiscene.card(root)` in `qs.fi`) must be RED on the panel corners.
+# The context menu (`uipopmenu`, its own L_MENU window) painted `fuiapp.panel`
+# (radius 8 points, scaled, plus an inner shadow) on the whole window: the same
+# double arc at scale 2; `fspop.paint_plate` now uses the window plate there.
+# COUNTER-PROOF `mut1`: the same scene with a taskbar built from the old lines
+# (`fuiscene.card(root)` in `qs.fi`, `fuiapp.panel` in `fspop.fi`) must be RED
+# on the panel and the menu corners.
 #
 # WHAT THIS MEASURES (tools/aacorner/aacorner.py, one line per surface):
 #   For the menu, the tooltip, the toast, at scale 1 and 2: the corner squares
@@ -57,19 +61,22 @@ SCENE="$ROOT/tools/aacorner/scene.txt"
 OSD_W=232
 OSD_H=56
 GATE_BAD=${AA_GATE_BAD:-6}     # pixels off by more than 12 levels, per surface
-MENU_INSET=${AA_MENU_INSET:-10}
 GATE_OLD=${AA_GATE_OLD:-12}    # the counter-proof (same pictures, edges hardened to a staircase) must have at least this many (sum over surfaces)
 
 # 1. build once (the four runs share the kernel and the programs)
 $HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja extra=vfs progs="$PROGS" > "$TMPD/build.log" 2>&1 \
     || { echo "build failed"; tail -5 "$TMPD/build.log"; exit 1; }
 
-# the mutant: the same build with a taskbar whose control panel uses the old full-size card
+# the mutant: the same build with a taskbar whose control panel and menu use the old full-window plates
+mutate() {  # file old new
+    grep -qF "$2" "$1" || { echo "mutant: the fix line '$2' is gone from $1"; return 1; }
+    sed -i "s/$2/$3/" "$1"
+}
 build_mutant() {
     local m=$TMPD/mut
     mkdir -p "$m/kernel" && cp -a kernel/user "$m/kernel/user" && ln -s "$ROOT/lib" "$m/lib" || return 1
-    grep -q 'fuiscene.window_plate(root)' "$m/kernel/user/qs.fi" || { echo "mutant: the fix line is gone from qs.fi"; return 1; }
-    sed -i 's/fuiscene.window_plate(root)/fuiscene.card(root)/' "$m/kernel/user/qs.fi"
+    mutate "$m/kernel/user/qs.fi" 'fuiscene.window_plate(root)' 'fuiscene.card(root)' || return 1
+    mutate "$m/kernel/user/fuiscene/fspop.fi" 'if fsplate.fills_window(x, y, w, h) {' 'if false {' || return 1
     cp -a "$BUILD" "$BUILD-mut" || return 1
     (cd "$m" && . "$ROOT/tools/lib/firnenv.sh" \
         && "$FIRNC" --profile=app -c kernel/user/taskbar.fi -o "$m/taskbar.o" \
@@ -118,13 +125,15 @@ measure() {  # run name [--harden]
     line=$(grep -aoE 'qs: open x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+' "$s" | tail -1)
     x=$(sed -E 's/.* x=([0-9]+).*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+).*/\1/' <<<"$line")
     w=$(sed -E 's/.* w=([0-9]+).*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+).*/\1/' <<<"$line")
-    QS=$(python3 -I tools/aacorner/aacorner.py "$o/06-qs.ppm" "$x" "$y" "$w" "$h" "$RADIUS" $H)
-    # context menu: the last window with flags 147 (menu plate) the server listed before the picture; the visible menu sits MENU_INSET points inside its shadow plate
-    line=$(grep -a 'wm: fen .* fl=147 ' "$s" | tail -1)
+    # on a short screen the panel is pushed to y=0: corners without ground above them are not judged
+    local qs_corners=""
+    [ "$y" -lt 3 ] && qs_corners=bl,br
+    QS=$(python3 -I tools/aacorner/aacorner.py "$o/06-qs.ppm" "$x" "$y" "$w" "$h" "$RADIUS" $qs_corners $H)
+    # context menu (`fuiscene/uipopmenu.fi`, a frameless L_MENU window without a shadow plate):
+    # the `wlib: win` line right after its `menu: rows` report gives the window rectangle
+    line=$(grep -a -A8 'menu: rows' "$s" | grep -a 'wlib: win id=' | tail -1)
     x=$(sed -E 's/.* x=([0-9]+) .*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+) .*/\1/' <<<"$line")
     w=$(sed -E 's/.* w=([0-9]+) .*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+) .*/\1/' <<<"$line")
-    local inset=$((MENU_INSET * SC))
-    x=$((x + inset)); y=$((y + inset)); w=$((w - 2 * inset)); h=$((h - 2 * inset))
     # a tooltip may overlap the lower corners of the menu: the upper ones are judged
     MENU=$(python3 -I tools/aacorner/aacorner.py "$o/04-ctxmenu.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tl,tr $H)
     line=$(grep -a 'taskbar: osd x=' "$s" | tail -1)
@@ -160,10 +169,12 @@ for run in new1 new2 str1; do
     [ "$ob" -ge "$GATE_OLD" ] && ok "$run counter-proof hardened edges: bad=$ob (>= $GATE_OLD, red as it must be)" \
         || bad "$run counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
 done
-# the mutant (old full-size card in the control panel): its corners must be red
-measure mut1; MUT_QS=$QS
-mb=$(field "$MUT_QS" bad)
-[ "$mb" -gt "$GATE_BAD" ] 2>/dev/null && ok "mut1 counter-proof old qs card: bad=$mb (> $GATE_BAD, red as it must be)" \
-    || bad "mut1 counter-proof old qs card: only bad=$mb, the test does not see the double arc ($MUT_QS)"
+# the mutant (old full-window card / panel): the control panel and menu corners must be red
+measure mut1
+for k in QS MENU; do
+    v=${!k}; mb=$(field "$v" bad)
+    [ "$mb" -gt "$GATE_BAD" ] 2>/dev/null && ok "mut1 counter-proof old $k plate: bad=$mb (> $GATE_BAD, red as it must be)" \
+        || bad "mut1 counter-proof old $k plate: only bad=$mb, the test does not see the double arc ($v)"
+done
 echo "AACORNER: $pass passed, $fail failed"
 [ "$fail" = 0 ]
