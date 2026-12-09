@@ -93,6 +93,9 @@ check desktop_cut "desktop, no present" few fired rich
 echo "== counter-proof 2: no present and no watchdog (what the HP did) =="
 sed -i 's/^fn tick(state: u64) {$/fn tick(state: u64) {\n    return/' "$MUT/tree/kernel/gfx/fb/fbextwatch.fi"
 grep -q '^    return$' "$MUT/tree/kernel/gfx/fb/fbextwatch.fi" || bad "mutation 2 did not apply"
+# The WMHOLD demo path presents the first frame through wmframe.present; the HP boot has no such present.
+sed -i 's/return wmcompose.present_pending(state)/return 0/' "$MUT/tree/kernel/ui/wm/wmframe.fi"
+grep -q 'return 0$' "$MUT/tree/kernel/ui/wm/wmframe.fi" || bad "mutation 3 did not apply"
 scene "$MUT/tree" login_dead login
 check login_dead "sign-in screen, no present, no watchdog" few quiet poor
 
