@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import appreg
+import barpop
+import calpop
+import libc.clockapi
+import fuib
+import fuiapp.hosthead
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import msg
+import taskbar_ctx
+import taskbar.tbbase
+import taskbar.tbmetrics
+import taskbar.tbpreview
+import taskbar.tbsbattery
+import taskbar.tbsfield
+import traymic
+import fui.traypower
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+import ulib
+import taskbar.tbhstep
+
+static mut bat_tip: [u8; 96] = [0 as u8; 96]
+
+static mut s_pinexec: [u8; 20] = "taskbar: pin start \0"
+
+fn launcher_window() -> u64 {
+    var slot: u64 = 0
+    while slot < 32 {
+        let r: u64 = hostwin.win_list(slot, (&tbbase.rec[0 as usize]) as u64)
+        if ulib.bad(r) {
+            return 0
+        }
+        if r == 1 {
+            let b: u64 = (&tbbase.rec[0 as usize]) as u64
+            if ulib.streq(b + hostwinp.WL_APP,
+                (&a_launcher[0 as usize]) as u64) {
+                let fl: u64 = __mmio_read64((b + hostwinp.WL_FLAGS) as *mut u64)
+                let id: u64 = __mmio_read64((b + hostwinp.WL_ID) as *mut u64)
+                tbbase.menu_was_open = 1
+                if (fl & hostwinp.F_HIDDEN) != 0 {
+                    tbbase.menu_was_open = 0
+                }
+                let _fo: u64 = __mmio_read64((b + hostwinp.WL_FOCUS) as *mut u64)
+                return id
+            }
+        }
+        slot = slot + 1
+    }
+    return 0
+}
+
+static mut a_launcher: [u8; 9] = "launcher\0"
+
+fn hover_brand(x: u64, y: u64) -> u64 {
+    if x >= tbbase.st_x && x < tbbase.st_x + tbbase.st_w && y >= tbbase.st_y && y < tbbase.st_y + tbbase.st_h {
+        return 900
+    }
+    if tbbase.f_w[(tbbase.F_NET) as usize] != 0
+        && x >= tbbase.f_x[(tbbase.F_NET) as usize]
+        && x < tbbase.f_x[(tbbase.F_NET) as usize] + tbbase.f_w[(tbbase.F_NET) as usize]
+        && y >= tbbase.f_y[(tbbase.F_NET) as usize]
+        && y < tbbase.f_y[(tbbase.F_NET) as usize] + tbbase.f_h[(tbbase.F_NET) as usize] {
+        return 901
+    }
+    if tbbase.f_w[(tbbase.F_CLK) as usize] != 0
+        && x >= tbbase.f_x[(tbbase.F_CLK) as usize]
+        && x < tbbase.f_x[(tbbase.F_CLK) as usize] + tbbase.f_w[(tbbase.F_CLK) as usize]
+        && y >= tbbase.f_y[(tbbase.F_CLK) as usize]
+        && y < tbbase.f_y[(tbbase.F_CLK) as usize] + tbbase.f_h[(tbbase.F_CLK) as usize] {
+        return 902
+    }
+    if tbbase.f_w[(tbbase.F_MIC) as usize] != 0
+        && x >= tbbase.f_x[(tbbase.F_MIC) as usize]
+        && x < tbbase.f_x[(tbbase.F_MIC) as usize] + tbbase.f_w[(tbbase.F_MIC) as usize]
+        && y >= tbbase.f_y[(tbbase.F_MIC) as usize]
+        && y < tbbase.f_y[(tbbase.F_MIC) as usize] + tbbase.f_h[(tbbase.F_MIC) as usize] {
+        return 904
+    }
+    if tbbase.bat_have != 0 && tbbase.f_w[(tbbase.F_BAT) as usize] != 0
+        && x >= tbbase.f_x[(tbbase.F_BAT) as usize]
+        && x < tbbase.f_x[(tbbase.F_BAT) as usize] + tbbase.f_w[(tbbase.F_BAT) as usize]
+        && y >= tbbase.f_y[(tbbase.F_BAT) as usize]
+        && y < tbbase.f_y[(tbbase.F_BAT) as usize] + tbbase.f_h[(tbbase.F_BAT) as usize] {
+        return 903
+    }
+    var i: u64 = 0
+    while i < tbbase.nk {
+        if x >= tbbase.kx[(i) as usize]
+            && x < tbbase.kx[(i) as usize] + tbbase.kw[(i) as usize]
+            && y >= tbbase.ky[(i) as usize]
+            && y < tbbase.ky[(i) as usize] + tbbase.kh[(i) as usize] {
+            return i + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn hover_text(m: u64) -> u64 {
+    if m == 900 {
+        return msg.get((&tbbase.k_start[0 as usize]) as u64)
+    }
+    if m == 901 {
+        return tbmetrics.full_of(tbbase.F_NET)
+    }
+    if m == 902 {
+        return tbmetrics.full_of(tbbase.F_CLK)
+    }
+    if m == 903 {
+
+        tbsbattery.tray_texts_sync()
+        var bat_ok: u64 = 1
+        if tbbase.bat_unknown != 0 {
+            bat_ok = 0
+        }
+        let _n: u64 = traypower.tooltip_valid(tbbase.bat_have, bat_ok, tbbase.bat_pct, tbbase.bat_chg, tbbase.bat_ac,
+            (&bat_tip[0 as usize]) as u64, 96)
+        return (&bat_tip[0 as usize]) as u64
+    }
+    if m == 904 {
+        return traymic.tip_text()
+    }
+    if m >= 1 && m <= tbbase.nk {
+        return (&tbbase.ktit[0 as usize]) as u64 + (m - 1) * 40
+    }
+    return 0
+}
+
+const TIP_TICKS: u64 = 50
+
+static mut tp_win: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut tp_was: u64 = 0
+
+static mut tp_seit: u64 = 0
+
+static mut tp_count: u64 = 0
+
+static mut s_tip: [u8; 12] = "wlib: tip [\0"
+
+static mut s_tipx: [u8; 7] = "] x=\0\0\0"
+
+static mut s_tipy: [u8; 5] = " y=\0\0"
+
+static mut s_tipn: [u8; 5] = " n=\0\0"
+
+static mut s_tipw: [u8; 5] = " w=\0\0"
+
+static mut s_tiph: [u8; 5] = " h=\0\0"
+
+static mut s_tipzu: [u8; 19] = "wlib: tip closed\0\0\0"
+
+static mut s_tip_full: [u8; 19] = "wlib: tip no space\0"
+
+fn tip_open_is() -> bool {
+    return tp_win != 0xFFFFFFFFFFFFFFFF
+}
+
+fn tip_close() {
+    if tp_win == 0xFFFFFFFFFFFFFFFF {
+        return
+    }
+    tp_win = 0xFFFFFFFFFFFFFFFF
+    barpop.tip_hide()
+    tbmetrics.say((&s_tipzu[0 as usize]) as u64)
+    tbmetrics.nl()
+}
+
+fn tip_open(text: u64, sx: u64, sy: u64) {
+    if text == 0 || tbmetrics.tlen(text) == 0 || taskbar_ctx.is_open() || tbbase.menu_was_open != 0 {
+        return
+    }
+    tip_close()
+    let n: u64 = tbmetrics.tlen(text)
+    let sc: u64 = uiscale.sp(1)
+    let pad: u64 = uiscale.sp(6)
+
+    let bw: u64 = uitext.text_w(uitext.F_UI, uitheme.type_px(uitheme.TY_BODY), text, n) + 2 * pad + sc
+    let bh: u64 = uitext.text_h(uitheme.type_px(uitheme.TY_BODY)) + pad
+    let cur_gap: u64 = uiscale.sp(6)
+
+    var x: u64 = 0
+    var y: u64 = 0
+    var ax0: u64 = 0
+    var ax1: u64 = 0
+    if tbbase.f_w[(tbbase.F_CLK) as usize] != 0 {
+        ax0 = tbbase.bar_x + tbbase.f_x[(tbbase.F_CLK) as usize]
+        ax1 = ax0 + tbbase.f_w[(tbbase.F_CLK) as usize]
+    }
+
+    if ax1 != 0 {
+        ax0 = tbmetrics.loc(ax0, tbbase.hx)
+        ax1 = tbmetrics.loc(ax1, tbbase.hx)
+    }
+    fuib.tip_place(tbmetrics.loc(sx, tbbase.hx), tbmetrics.loc(sy, tbbase.hy), bw, bh, tbbase.sw, tbbase.sh,
+        tbmetrics.loc(tbbase.bar_y, tbbase.hy), tbmetrics.loc(tbbase.bar_y + tbbase.bar_h, tbbase.hy), ax0, ax1, cur_gap, &x, &y)
+    x = x + tbbase.hx
+    y = y + tbbase.hy
+
+    let i: u64 = barpop.tip_show(x, y, bw, bh, text)
+    if i != 0 {
+        tbmetrics.say((&s_tip_full[0 as usize]) as u64)
+        tbmetrics.nl()
+        return
+    }
+    tp_win = 1
+    tp_count = tp_count + 1
+    tbmetrics.say((&s_tip[0 as usize]) as u64)
+    tbmetrics.say(text)
+    tbmetrics.say((&s_tipx[0 as usize]) as u64)
+    tbmetrics.sayn(x)
+    tbmetrics.say((&s_tipy[0 as usize]) as u64)
+    tbmetrics.sayn(y)
+    tbmetrics.say((&s_tipn[0 as usize]) as u64)
+    tbmetrics.sayn(tp_count)
+    tbmetrics.say((&s_tipw[0 as usize]) as u64)
+    tbmetrics.sayn(bw)
+    tbmetrics.say((&s_tiph[0 as usize]) as u64)
+    tbmetrics.sayn(bh)
+    tbmetrics.nl()
+}
+
+fn tip_hover(was: u64, text: u64, sx: u64, sy: u64) {
+    let now: u64 = clockapi.ticks()
+    if tbbase.menu_was_open != 0 {
+        tip_close()
+        tp_was = was
+        tp_seit = now
+        return
+    }
+    if was != tp_was {
+        tp_was = was
+        tp_seit = now
+        tip_close()
+        return
+    }
+    if was == 0 || tip_open_is() {
+        return
+    }
+
+    if calpop.is_open() {
+        tp_seit = now
+        return
+    }
+    if now < tp_seit {
+        tp_seit = now
+        return
+    }
+    if now - tp_seit >= TIP_TICKS {
+        tip_open(text, sx, sy)
+    }
+}
+
+fn tip_step() {
+    let mx: u64 = hosthead.mouse_x()
+    let my: u64 = hosthead.mouse_y()
+    var m: u64 = 0
+    if tbhstep.inside_bar(mx, my) {
+        m = hover_brand(mx - tbbase.bar_x, my - tbbase.bar_y)
+    }
+    if tbpreview.step(m, mx, my) {
+        tip_hover(0, 0, 0, 0)
+        return
+    }
+    if !tbhstep.inside_bar(mx, my) {
+        tip_hover(0, 0, 0, 0)
+        return
+    }
+    tip_hover(m, hover_text(m), mx, my)
+}
+
+fn app_exec(src: u64) {
+    var pp: [u8; 64] = [0 as u8; 64]
+    var pv: [u8; 7] = "/apps/\0"
+    var pn2: [u8; 11] = ".osp/start\0"
+    var q2: u64 = 0
+    var k2: u64 = 0
+    while k2 < 6 {
+        pp[(q2) as usize] = pv[(k2) as usize]
+        q2 = q2 + 1
+        k2 = k2 + 1
+    }
+    k2 = 0
+    while k2 < 23 && tbsfield.kstate8(src + k2) != 0 {
+        pp[(q2) as usize] = *((src + k2) as *mut u8)
+        q2 = q2 + 1
+        k2 = k2 + 1
+    }
+    k2 = 0
+    while k2 < 10 {
+        pp[(q2) as usize] = pn2[(k2) as usize]
+        q2 = q2 + 1
+        k2 = k2 + 1
+    }
+    pp[(q2) as usize] = 0 as u8
+    let pid2: u64 = appreg.launch(
+        (&pp[0 as usize]) as u64, 0, 0)
+    tbmetrics.say((&s_pinexec[0 as usize]) as u64)
+    tbmetrics.say((&pp[0 as usize]) as u64)
+    tbmetrics.say((&tbbase.s_pinpid[0 as usize]) as u64)
+    tbmetrics.sayn(pid2)
+    tbmetrics.nl()
+}
