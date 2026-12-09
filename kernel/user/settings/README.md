@@ -18,3 +18,15 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
 
 Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/setids`, `tools/bt/settings.sh`,
 `tools/look`, `tools/design`, `tools/midline`.
+
+## Entry program split (`kernel/user/settings.fi`)
+
+`settings.fi` only holds `u_start` (scene start-up) and the main loop. The rest moved here verbatim, so each module stays under ~300 lines:
+
+- `setconst` / `setkeys` / `setstate`: former file-level consts, message-key strings and state statics. Loop-local state that handlers share
+  (`arr_*`, `net_ahead`, `ping_vor`, `deadline_ahead`) is a static in `setstate` now.
+- `setpoll`: per-iteration housekeeping (arrangement hot-plug, network refresh, per-tab polls, theme/resize/pane reports).
+- `setkbd`: search-entry sync, keyboard shortcuts, `translate` (shortcut key -> 0 when consumed).
+- `setclick`: click classification (tab/package/choice/menubar/slider) and the slider branches; button clicks go to `setbtn.dispatch`.
+- `setbtn`: the button id chain (first match wins, order = original order); handlers live in `setbtnscheme`, `setbtndisplay`,
+  `setbtnclock`, `setbtnsystem`, `setbtnacct`, `setbtnbook` (`on_<id>` per button).
