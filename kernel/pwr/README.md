@@ -12,3 +12,5 @@ System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` s
 - `s2rec.fi` holds the counters shown in `/proc/sleep` (`fs/procsleep.fi`).
 
 Gates: `s2idle` (this mode), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`.
+
+Task names for debug/net readers (`pmonname.fi`, leaf): `kodbcmd` reads them without importing `pmon`, which would close the import cycle pmon -> idlecpu -> pwr -> gfx -> wm -> netview -> inet -> kodb.
