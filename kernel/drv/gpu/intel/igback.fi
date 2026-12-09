@@ -10,8 +10,12 @@ import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
 import drv.gpu.intel.igcursor
 import drv.gpu.intel.igfallback
+import drv.gpu.intel.igcrumb
+import gpu.intel.steps
 
 export { attach, hook, last, offs }
+
+const RUNNING_PRESENTS: u64 = 60
 
 static mut g_last: u64 = 0
 static mut g_offs: u64 = 0
@@ -87,8 +91,14 @@ fn present(state: u64) -> u64 {
         return backbuf.C_OFF
     }
     igflush.sync(draw_addr(state), front_bytes(state), drawn_cached(state))
+    if igflip.bb_presented() == 0 {
+        igcrumb.step(state, steps.S_FIRST_PRESENT)
+    }
     let c: u64 = igflip.commit()
     g_last = c
+    if c == backbuf.C_PRESENTED && igflip.bb_presented() == RUNNING_PRESENTS {
+        igcrumb.step(state, steps.S_RUNNING)
+    }
     if c == backbuf.C_MMIO_DEAD_COPY {
         leave(state, true, fallback.R_MMIO_DEAD)
     } else if c == backbuf.C_MMIO_DEAD {
@@ -123,6 +133,7 @@ fn attach(state: u64) -> bool {
         say((&s_skip[0]) as u64)
         return false
     }
+    igcrumb.step(state, steps.S_ATTACH)
     igflip.arm()
     igfallback.set_hook(on_external_fallback as u64)
     say((&s_ok[0]) as u64)

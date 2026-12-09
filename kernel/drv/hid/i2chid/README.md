@@ -10,3 +10,5 @@ one-line wrappers for the exported functions).
 
 Callers: `kernel/init/stage_device.fi`, `kernel/init/bootusb.fi`, `kernel/drv/hid/inputwire.fi`, `kernel/fs/procfs/pfnode.fi`.
 Gates: `touchhp`, `i2csim`, `touchsim`, `i2camd`, `alps`.
+
+Diagnosis (`i2chid_diag.fi`): `/proc/inputdevs` controller lines carry `abrt_src` (last DesignWare IC_TX_ABRT_SOURCE, bit 0 = address not acknowledged), `abrt_all` (OR of all seen), `abrt_adr` (target address at the last abort), `fail_step` (1 descriptor read, 2 descriptor parse, 3 report read, 4 report parse, 5 no free slot) and `fail_adr` of the last failed `versuche()`.

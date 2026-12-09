@@ -11,9 +11,10 @@ import gpu.intel.hwcursor
 import gpu.intel.ggtt
 import gpu.intel.blitpool
 import gpu.intel.ppat
+import gpu.intel.spin
 
 export {
-    attach, attach_ggtt, attached, ggtt_attached, rd, wr, rd64, wr64, us, writes_done, writes_denied,
+    attach, attach_ggtt, attached, ggtt_attached, rd, wr, rd64, wr64, us, clock_stalls, writes_done, writes_denied,
     permit_plane, permit_cursor, permit_timing, permit_ggtt, permit_engine, permit_cache, ptes_written, WINDOW_BYTES, GGTT_WINDOW_BYTES
 }
 
@@ -38,6 +39,7 @@ static mut g_allow_cache: bool = false
 static mut g_pte_lo: u64 = 0
 static mut g_pte_hi: u64 = 0
 static mut g_ptes: u64 = 0
+static mut g_clock_stalls: u64 = 0
 
 fn attach(ks: u64, phys: u64) -> bool {
     if phys == 0 {
@@ -166,12 +168,19 @@ fn wr64(off: u64, value: u64) -> u64 {
     return 0
 }
 
+fn now_ns() -> u64 {
+    return time.mono_ns(g_state)
+}
+
 fn us(n: u64) -> u64 {
-    let until_ns: u64 = time.mono_ns(g_state) +% n * NS_PER_US
-    while time.mono_ns(g_state) < until_ns {
-        arch.pause()
+    if spin.wait_ns(now_ns, arch.pause, now_ns(), n * NS_PER_US, n) == spin.W_CLOCK_STALLED {
+        g_clock_stalls = g_clock_stalls + 1
     }
     return 0
+}
+
+fn clock_stalls() -> u64 {
+    return g_clock_stalls
 }
 
 fn ptes_written() -> u64 {

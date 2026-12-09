@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Oracle for gpu.intel.spin: a busy wait must end even when the time source never advances.
+
+import std.io
+import gpu.intel.spin
+
+static mut clock_ns: u64 = 0
+static mut clock_step: u64 = 0
+static mut relax_calls: u64 = 0
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn fake_now() -> u64 {
+    clock_ns = clock_ns + clock_step
+    return clock_ns
+}
+
+fn fake_relax() {
+    relax_calls = relax_calls + 1
+}
+
+fn run(step: u64, span_us: u64) -> u64 {
+    clock_ns = 1000
+    clock_step = step
+    relax_calls = 0
+    return spin.wait_ns(fake_now, fake_relax, clock_ns, span_us * 1000, span_us)
+}
+
+fn cap_of(span_us: u64) -> u64 {
+    return span_us * spin.SPINS_PER_US_CAP + spin.SPINS_SLACK
+}
+
+fn main() -> i32 {
+    var r: u64 = run(0, 40)
+    chk("stuck clock: wait ends as stalled", r == spin.W_CLOCK_STALLED)
+    chk("stuck clock: spins stay at the cap", relax_calls == cap_of(40))
+    r = run(0, 0)
+    chk("stuck clock, zero span: still ends", r == spin.W_ELAPSED || r == spin.W_CLOCK_STALLED)
+    r = run(100, 40)
+    chk("running clock: wait elapses", r == spin.W_ELAPSED)
+    chk("running clock: well below the cap", relax_calls < cap_of(40))
+    r = run(1000000, 1000)
+    chk("fast clock: elapses at once", r == spin.W_ELAPSED && relax_calls <= 1)
+    r = run(0, 1000000)
+    chk("huge span, stuck clock: bounded by cap", r == spin.W_CLOCK_STALLED && relax_calls == cap_of(1000000))
+    return 0
+}

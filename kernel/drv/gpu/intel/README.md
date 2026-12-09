@@ -11,3 +11,8 @@ Kernel side of the native Intel display driver (MMIO is write-allowlisted in `mm
 
 Defaults: `lib/gpu/intel/nativepolicy.fi` lists the ids proven on silicon; empty until a real device has run the back-buffer path. Opt in with `intelgpuback`, force the UEFI framebuffer with `intelgpuoff`.
 Tests: `tools/intelgpu/run.sh` (host oracles), `tools/intelgpukernel/run.sh` (QEMU boots, no Intel GPU there).
+
+Hang protection and diagnosis (HP 8086:5916 `intelgpuback` hang, 9.12.2026):
+- `mmio.us` waits through `lib/gpu/intel/spin.fi`: a stalled time source ends the wait after a spin cap instead of looping forever (`mmio.clock_stalls()`). Oracle `tools/intelgpu/spin.fi`.
+- `igcrumb.fi` records the step about to run (`lib/gpu/intel/steps.fi`: bind, edid, vblank, flip alloc/copy/ggtt, cursor, blit, mode, attach, first present, running) in the CMOS phase byte (`diag/safe.fi`, only with `safeauto`) and as a klog line. After a hang plus hard reset `/proc/safe` shows `crumb=<step>` of the previous boot.
+- A boot that never reached "good" makes the next boot a safe boot; `diag/safe.fi` now strips `intelgpu*` words there, so one hard reset is enough to get back to a working GPU path.

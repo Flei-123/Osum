@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback spin; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -104,6 +104,7 @@ run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
+run_oracle spin tools/intelgpu/spin.fi 7
 
 ORACLE=tools/intelgpu/oracle.fi
 
@@ -513,6 +514,9 @@ mutate dbuf_dead_setup dbuf         's/if raw == flip.MMIO_DEAD {/if false {/'
 mutate bb_dead_fast    backbuf      's/if r == dbuf.D_MMIO_DEAD {/if false {/'
 mutate fb_dead_chk     fallback     's/return val == regs.MMIO_DEAD/return false/'
 mutate fb_cur_map      fallback     's/if code == hwcursor.C_MMIO_DEAD {/if false {/'
+ORACLE=tools/intelgpu/spin.fi
+mutate spin_cap_loose  spin         's/if spins >= cap {/if spins >= cap + 7 {/'
+mutate spin_wrong_code spin         's/            return W_CLOCK_STALLED/            return W_ELAPSED/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}

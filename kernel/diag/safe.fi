@@ -7,24 +7,21 @@ import lib.modes.modeadhoc
 import lib.modes.words_crash
 import lib.cmdword
 import serial
+import diag.safecmos
 import klog
 import sched.sched
 import fs.fs
 
-export { boot, tick, loop, clean, exhausted, fails, is_safe, fell_back, phase_now, panic_extra, MAX_FAILS, status_text }
+export { boot, tick, loop, clean, exhausted, fails, is_safe, fell_back, phase_now, crumb, prev_crumb, panic_extra, MAX_FAILS, status_text }
 
 const MAX_FAILS: u64 = 3
 const WD_TICKS: u64 = 4000
 const GOOD_TICKS: u64 = 3000
 const BOOTLOG_TICKS: u64 = 2000
 
-const CM_MAGIC: u64 = 0x7C
-const CM_PHASE: u64 = 0x7D
-const CM_FAILS: u64 = 0x7E
-const CM_CHECK: u64 = 0x7F
-const MAGIC: u64 = 0xA5
-
 static mut cur_fails: u64 = 0
+static mut prev_crumb_step: u64 = 0
+static mut cur_crumb_step: u64 = 0
 static mut cur_phase: u64 = 0
 static mut auto_on: u64 = 0
 static mut safe_on: u64 = 0
@@ -39,7 +36,7 @@ static mut log_done: u64 = 0
 static mut chunk: [u8; 4096] = [0 as u8; 4096]
 
 static mut block_list: [u8; 141] = "nic nip nsvc nwait dhcp jarvis odb audio iwlboot iwlfwtest usbnet rndisonly i2chid hidpad hidgest wmplug sata ehci netdhot netlauf netvdemo \0"
-static mut block_prefix: [u8; 10] = "vgpu iwl \0"
+static mut block_prefix: [u8; 19] = "vgpu iwl intelgpu \0"
 static mut w_safe: [u8; 5] = "safe\0"
 static mut w_auto: [u8; 9] = "safeauto\0"
 static mut w_nofilter: [u8; 13] = "nosafefilter\0"
@@ -56,6 +53,7 @@ static mut t_good: [u8; 22] = "boot marked good, up \0"
 static mut t_wd: [u8; 48] = "watchdog: desktop loop made no round for ticks \0"
 static mut t_state: [u8; 19] = "safe-state: fails=\0"
 static mut t_ph: [u8; 8] = " phase=\0"
+static mut t_cr: [u8; 8] = " crumb=\0"
 static mut t_sf: [u8; 7] = " safe=\0"
 static mut t_fb: [u8; 11] = " fallback=\0"
 static mut t_nl: [u8; 2] = "\n\0"
@@ -63,27 +61,29 @@ static mut p_boot: [u8; 24] = "/var/jarvis/boot.log\0\0\0\0"
 static mut p_dir: [u8; 12] = "/var/jarvis\0"
 static mut p_var: [u8; 5] = "/var\0"
 
-fn cm_r(i: u64) -> u64 {
-    serial.out8(0x70 as u16, i as u8)
-    return serial.in8(0x71 as u16) as u64
-}
-
-fn cm_w(i: u64, v: u64) {
-    serial.out8(0x70 as u16, i as u8)
-    serial.out8(0x71 as u16, (v & 255) as u8)
-}
-
-fn check_of(phase: u64, f: u64) -> u64 {
-    return (MAGIC + phase * 3 + f * 7 + 0x5A) & 255
-}
-
 fn cm_store(phase: u64, f: u64) {
-    cm_w(CM_MAGIC, MAGIC)
-    cm_w(CM_PHASE, phase)
-    cm_w(CM_FAILS, f)
-    cm_w(CM_CHECK, check_of(phase, f))
+    safecmos.cm_w(safecmos.CM_MAGIC, safecmos.MAGIC)
+    safecmos.cm_w(safecmos.CM_PHASE, phase)
+    safecmos.cm_w(safecmos.CM_FAILS, f)
+    safecmos.cm_w(safecmos.CM_CHECK, safecmos.check_of(phase, f))
     cur_phase = phase
     cur_fails = f
+    cur_crumb_step = 0
+}
+
+// Records the driver step about to run; only meaningful while the boot is still unproven (safeauto).
+fn crumb(step: u64) {
+    if auto_on == 0 || marked != 0 || step > safecmos.CRUMB_MAX || step == cur_crumb_step {
+        return
+    }
+    let raw: u64 = cur_phase | (step << safecmos.CRUMB_SHIFT)
+    safecmos.cm_w(safecmos.CM_PHASE, raw)
+    safecmos.cm_w(safecmos.CM_CHECK, safecmos.check_of(raw, cur_fails))
+    cur_crumb_step = step
+}
+
+fn prev_crumb() -> u64 {
+    return prev_crumb_step
 }
 
 fn tok_end(cmd: u64, i: u64) -> u64 {
@@ -230,12 +230,16 @@ fn boot(state: u64, cmd: u64) {
         auto_on = 1
         kstate.mode_add(state, modeadhoc.M_SAFEAUTO)
         kstate.mode_add(state, words_crash.M_PANICBOOT)
-        let m: u64 = cm_r(CM_MAGIC)
-        let ph: u64 = cm_r(CM_PHASE)
-        let f: u64 = cm_r(CM_FAILS)
-        var valid: bool = m == MAGIC && cm_r(CM_CHECK) == check_of(ph, f) && ph <= 2 && f <= 200
+        let m: u64 = safecmos.cm_r(safecmos.CM_MAGIC)
+        let ph: u64 = safecmos.cm_r(safecmos.CM_PHASE)
+        let f: u64 = safecmos.cm_r(safecmos.CM_FAILS)
+        let phase: u64 = ph & safecmos.PHASE_MASK
+        var valid: bool = m == safecmos.MAGIC && safecmos.cm_r(safecmos.CM_CHECK) == safecmos.check_of(ph, f) && phase <= 2 && f <= 200
+        if valid {
+            prev_crumb_step = ph >> safecmos.CRUMB_SHIFT
+        }
         var nf: u64 = 0
-        if valid && ph != 0 {
+        if valid && phase != 0 {
             nf = f + 1
             fell = 1
             want_safe = true
@@ -372,6 +376,8 @@ fn status_text(dst: u64) -> u64 {
     n = put_dec(dst, n, cur_fails)
     n = put_str(dst, n, (&t_ph[0]) as u64)
     n = put_dec(dst, n, cur_phase)
+    n = put_str(dst, n, (&t_cr[0]) as u64)
+    n = put_dec(dst, n, prev_crumb_step)
     n = put_str(dst, n, (&t_sf[0]) as u64)
     n = put_dec(dst, n, safe_on)
     n = put_str(dst, n, (&t_fb[0]) as u64)
