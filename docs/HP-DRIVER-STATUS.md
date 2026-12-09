@@ -42,12 +42,35 @@ nothing about the pad configuration. Polling works today (touchscreen binds, tou
 
 ## 4. Audio (Conexant 14f1:2008, subsystem 103c:827d)
 
-No quirk row was added on purpose: there is no Conexant code or pin dump from the HP in the tree, and Linux
-`patch_conexant.c` has no fixup for subsystem 103c:827d (its HP rows are mute-LED/GPIO and Spectre-specific).
-The generic path takes pins from the codec default configuration (verb F1C) and `hda_ctrl.eapd_set` already
-handles EAPD. Missing for real: pin-sense (verb F09) headphone/speaker switching. Test tone exists
-(`noise`, `play`, `vplay`). Check at the HP: `cat /proc/audio` (subsys, pin lines), then `noise`.
-If it is silent, send the `/proc/audio` pin lines; a quirk row goes into `lib/hdaquirk/quirktab.fi` with that data.
+Linux comparison (current `sound/hda/codecs/conexant.c`): there is NO row for 103c:827d. The `cxt5066_fixups` HP rows
+are dock (`HP_DOCK`), mute-LED GPIO, `HP_GATE_MIC`, `HP_MIC_NO_PRESENCE` and Spectre/ZBook/EliteOne models; none is
+this subsystem. For 14f1:2008 (CX8200) Linux only does generic work: EAPD 0x02 on every EAPD pin (two EAPD pins on
+this codec -> not "dynamic"), `pin_amp_workaround`, sync_write after resume, and the generic auto-parser with headphone
+auto-mute. EAPD was already ours (`enable_all_eapd`), so `lib/hdaquirk/quirktab.fi` gets no row on purpose; the oracle
+pins this ("CX8200 on the HP 827d: no quirk ops").
+
+Headphone auto-mute (new, r1359): `kernel/drv/snd/hda/hdacore/hda_jack.fi` + pure policy `lib/hdaquirk/automute.fi`.
+After the output path is set up the headphone pin (default config device 2, pin 22 here, pincap bit 2 presence
+detect) is routed to the stream's converter (`hda_path.setup_hp_jack`, `hda_ctrl.seek_dac_to`). `hda_jack.poll` runs
+on the audio tick every 250 ms, reads pin sense (verb F09, bit 31) and sets pin control: headphone pin 0xC0 always,
+speaker pin 23 -> 0 while a plug is in, back to 0x40 when it is pulled. Polled, not unsolicited: the shared unsolicited
+queue is drained by `hdmi.fi`, which drops foreign tags (follow-up: dispatch by tag). If pin 22 cannot reach the same
+converter (`jackroute 0`) the speaker is NOT muted (silence would be worse); only the sense is reported.
+`/proc/audio` new lines: `jackpin` (nid, 0 = none), `jackroute` (1 = muting active), `jackplug` (1 = plug seen),
+`jackchgs` (number of plug/unplug changes seen).
+
+Test tone: `noise` is the crash test (`krach`), NOT a tone, never use it for audio. Working ways:
+1. Boot words `audio audsine` (440 Hz sine, 1 s at boot; add `audlong` for 5 s, `audgraph` prints the routing graph to
+   serial) in the kernel command line of the HP boot entry, like the other boot words. Speaker first; then repeat with
+   headphones plugged in before power-on and watch `jackplug` in `cat /proc/audio` afterwards.
+2. In the running system `play <file.wav>` (16 bit WAV or MP3; `play -i <file>` only prints info); a 48 kHz sine WAV
+   is made on the host by `bash tools/hda/mkmedia.sh <dir>` (-> `ton.wav`).
+
+What the Boss checks at the HP: (a) `cat /proc/audio`: `jackpin 22`, `jackroute 1` (if 0 the pin 22 path does not reach
+dac 16: send the output), `jackplug 0` without plug; (b) 440 Hz tone from the speaker; (c) plug headphones, wait 1 s,
+`cat /proc/audio` shows `jackplug 1`, `jackchgs` +1, the speaker goes silent and the tone is in the headphones;
+(d) unplug: speaker back. If the speaker stays silent although `underruns 0`, `starts` > 0: send the pin lines and
+`/proc/audio` fully (candidate: EAPD/GPIO power of the speaker amp, which Linux does not touch for this model either).
 
 ## 5. Fn keys
 
