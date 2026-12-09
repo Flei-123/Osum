@@ -50,7 +50,7 @@ def table(body, pattern):
 def main():
     names = [line for line in read("kernel/user/settings.d/personal.bind").split("\n") if line]
     device = read("kernel/user/settings/setdevice.fi")
-    system = read("kernel/user/settings/setsystem.fi")
+    system = "".join(read(f"kernel/user/settings/{n}.fi") for n in ("setsysbase", "setsysread", "setsysman", "setsyspkg", "setsyscat"))
     ids = table(function_body(device, "per_id"), r"if ix == (\d+) \{ return (?:setbase|setids)\.(\w+) \}")
     bufs = {}
     for m in re.finditer(r"if ix == (\d+) \{ return (.+?) \}\n", function_body(device, "per_buf")):

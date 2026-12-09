@@ -1,0 +1,441 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import settingsman.manifest
+import msg
+import libc.regio
+import settings.setacctbuf
+import settings.setbase
+import settings.setcore
+import settings.setdevice
+import settings.setids
+import settings.setwifi
+import uitheme.thcolor
+import uitheme.thquery
+import uitheme
+import settings.setsysbase
+import settings.setsysread
+
+static mut k_z_stufen: [u8; 21] = "settings.zieh.stufen\0"
+
+static mut k_c_bez: [u8; 25] = "settings.address.choices\0"
+
+static mut k_l_ip2: [u8; 24] = "settings.address.fields\0"
+
+static mut k_c_tb: [u8; 30] = "settings.taskbar.edge.choices\0"
+
+static mut k_c_tbal: [u8; 31] = "settings.taskbar.align.choices\0"
+
+static mut k_c_trn: [u8; 24] = "settings.transp.choices\0"
+
+static mut k_sy_undone: [u8; 20] = "settings.bus.undone\0"
+
+fn net_fixed_bus(ip: u64, mask: u64, gw: u64, dns: u64) -> u64 {
+    var v_fix: [u8; 24] = "call settings.net.fixed\0"
+    var k_ip: [u8; 3] = "ip\0"
+    var k_mask: [u8; 5] = "mask\0"
+    var k_gw: [u8; 3] = "gw\0"
+    var k_dns: [u8; 4] = "dns\0"
+    var k_nf: [u8; 10] = "net.fixed\0"
+    if !actcli.open() {
+        return actcli.R_NOBUS
+    }
+    actcli.req((&v_fix[0 as usize]) as u64)
+    actcli.arg((&k_ip[0 as usize]) as u64, ip)
+    actcli.arg((&k_mask[0 as usize]) as u64, mask)
+    if regio.read8_at(gw, 0) != 0 {
+        actcli.arg((&k_gw[0 as usize]) as u64, gw)
+    }
+    if regio.read8_at(dns, 0) != 0 {
+        actcli.arg((&k_dns[0 as usize]) as u64, dns)
+    }
+    setbase.sy_pend = 0
+    let rc: u64 = actcli.send(300)
+    var s1: [u8; 32] = "settings: page net fixed asked\n\0"
+    setcore.say((&s1[0 as usize]) as u64)
+    setsysread.sys_answer(rc, (&k_nf[0 as usize]) as u64)
+    return rc
+}
+
+fn sys_confirm() {
+    if setbase.sy_pend == 0 {
+        setacctbuf.stat_set((&setbase.l_systat[0 as usize]) as u64, (&setbase.k_sy_pick[0 as usize]) as u64, 0)
+        return
+    }
+    var cf: [u8; 32] = [0 as u8; 32]
+    let cp: u64 = (&cf[0 as usize]) as u64
+    var s_c: [u8; 9] = "confirm \0"
+    var o: u64 = setacctbuf.bx_put(cp, 0, 32, (&s_c[0 as usize]) as u64)
+    o = setacctbuf.bx_num(cp, o, 32, setbase.sy_pend)
+    actcli.req(cp)
+    setbase.sy_pend = 0
+    let rc: u64 = actcli.send(300)
+    setsysread.sys_answer(rc, (&setsysbase.sy_pkey[0 as usize]) as u64)
+}
+
+fn sys_undo() {
+    var s_u: [u8; 5] = "undo\0"
+    actcli.req((&s_u[0 as usize]) as u64)
+    let rc: u64 = actcli.send(300)
+    if rc == actcli.R_OK {
+        setacctbuf.stat_set((&setbase.l_systat[0 as usize]) as u64, (&k_sy_undone[0 as usize]) as u64, 0)
+        var s1: [u8; 38] = "settings: bus answer rc=0 line=[undo]\0"
+        setcore.say((&s1[0 as usize]) as u64)
+        setcore.nl()
+    } else {
+        var s_k: [u8; 1] = "\0"
+        setsysread.sys_answer(rc, (&s_k[0 as usize]) as u64)
+    }
+}
+
+const MAN_ACCOUNTS: str = __include_str("../settings.d/builtin.settings")
+
+static mut man_state: u64 = 0
+
+fn man_ready() -> bool {
+    if man_state == 0 {
+        let m: str = MAN_ACCOUNTS
+        let n: u64 = manifest.load(m.p as u64, m.n as u64)
+        if n == manifest.ERR {
+            man_state = 2
+        } else {
+            man_state = 1
+        }
+    }
+    return man_state == 1
+}
+
+const NET_NAMES: str = __include_str("../settings.d/network.bind")
+
+const DSP_NAMES: str = __include_str("../settings.d/display.bind")
+
+const PER_NAMES: str = __include_str("../settings.d/personal.bind")
+
+const SYS_NAMES: str = __include_str("../settings.d/system.bind")
+
+const TL_NAMES: str = __include_str("../settings.d/tools.bind")
+
+fn man_bind(w: u64, key: u64) -> u64 {
+    if w == 0 {
+        return setdevice.acct_bind(key)
+    }
+    var m: str = NET_NAMES
+    if w == 2 {
+        m = DSP_NAMES
+    }
+    if w == 3 {
+        m = PER_NAMES
+    }
+    if w == 4 {
+        m = SYS_NAMES
+    }
+    if w == 5 {
+        m = TL_NAMES
+    }
+    let ix: u64 = manifest.names_index(m.p as u64, m.n as u64, key)
+    if ix == manifest.NONE {
+        return setbase.AB_NONE
+    }
+    return ix
+}
+
+fn net_id(ix: u64) -> u64 {
+    if ix == 10 { return setids.K_CN }
+    if ix == 12 { return setids.K_EN1 }
+    if ix == 13 { return setids.K_EN2 }
+    if ix == 14 { return setids.K_EN3 }
+    if ix == 19 { return setids.K_EN4 }
+    if ix == 15 { return setids.K_B4 }
+    if ix == 16 { return setids.K_B4J }
+    return 0
+}
+
+fn net_buf(ix: u64) -> u64 {
+    if ix == 0 { return (&setsysbase.l_nzust[0 as usize]) as u64 }
+    if ix == 1 { return (&setbase.l_nrate[0 as usize]) as u64 }
+    if ix == 2 { return (&setbase.l_nrunter[0 as usize]) as u64 }
+    if ix == 3 { return (&setbase.l_nrauf[0 as usize]) as u64 }
+    if ix == 4 { return (&setbase.l_nsumme[0 as usize]) as u64 }
+    if ix == 5 { return (&setbase.l_nping[0 as usize]) as u64 }
+    if ix == 6 { return (&setsysbase.l_ip[0 as usize]) as u64 }
+    if ix == 7 { return (&setsysbase.l_maske[0 as usize]) as u64 }
+    if ix == 8 { return (&setsysbase.l_gw[0 as usize]) as u64 }
+    if ix == 9 { return (&setsysbase.l_mac[0 as usize]) as u64 }
+    if ix == 10 { return msg.get((&k_c_bez[0 as usize]) as u64) }
+    if ix == 11 { return msg.get((&k_l_ip2[0 as usize]) as u64) }
+    if ix == 12 { return (&setbase.e_ip[0 as usize]) as u64 }
+    if ix == 13 { return (&setbase.e_maske[0 as usize]) as u64 }
+    if ix == 14 { return (&setbase.e_gw[0 as usize]) as u64 }
+    if ix == 19 { return (&setbase.e_dns[0 as usize]) as u64 }
+    return 0
+}
+
+fn sys_id(ix: u64) -> u64 {
+    if ix == 0 { return setids.K_CE }
+    if ix == 1 { return setids.K_ET }
+    if ix == 2 { return setids.K_KA }
+    if ix == 3 { return setids.K_KO }
+    if ix == 4 { return setids.K_CAL }
+    if ix == 6 { return setids.K_TRN }
+    if ix == 7 { return setids.K_SL_TBA }
+    if ix == 8 { return setids.K_SL_BLUR }
+    if ix == 9 { return setids.K_ZS1 }
+    if ix == 10 { return setids.K_ZS2 }
+    if ix == 11 { return setids.K_ZS3 }
+    if ix == 12 { return setids.K_BS1 }
+    if ix == 13 { return setids.K_BS2 }
+    if ix == 14 { return setids.K_KSH }
+    if ix == 49 { return setids.K_MOTION }
+    if ix == 15 { return setids.K_SL_RAD }
+    if ix == 16 { return setids.K_SL_WA }
+    if ix == 18 { return setids.K_URF }
+    if ix == 19 { return setids.K_PR_TAB }
+    if ix == 20 { return setids.K_PR_BREF }
+    if ix == 25 { return setids.K_UP_BCHK }
+    if ix == 26 { return setids.K_UP_BINST }
+    if ix == 27 { return setids.K_UP_BCHAN }
+    if ix == 28 { return setids.K_UP_BAUTO }
+    if ix == 29 { return setids.K_UP_BRB }
+    if ix == 30 { return setids.K_UP_BCONF }
+    if ix == 35 { return setids.K_SU_BCHK }
+    if ix == 36 { return setids.K_SU_BINST }
+    if ix == 50 { return setids.K_SU_BREST }
+    if ix == 38 { return setids.K_BV1 }
+    if ix == 39 { return setids.K_EVN }
+    if ix == 40 { return setids.K_BV2 }
+    if ix == 41 { return setids.K_VSEL }
+    if ix == 42 { return setids.K_TILE0 }
+    if ix == 44 { return setids.K_UP_BAPPAUTO }
+    if ix == 45 { return setids.K_TR_NET }
+    if ix == 46 { return setids.K_TR_SND }
+    if ix == 47 { return setids.K_TR_BAT }
+    if ix == 48 { return setids.K_TR_MIC }
+    return 0
+}
+
+fn sys_buf(ix: u64) -> u64 {
+    if ix == 0 { return msg.get((&k_c_tb[0 as usize]) as u64) }
+    if ix == 1 { return (&setbase.e_tbs[0 as usize]) as u64 }
+    if ix == 4 { return msg.get((&k_c_tbal[0 as usize]) as u64) }
+    if ix == 5 { return (&setbase.l_warn[0 as usize]) as u64 }
+    if ix == 6 { return msg.get((&k_c_trn[0 as usize]) as u64) }
+    if ix == 7 { return (&setbase.tba_lbl[0 as usize]) as u64 }
+    if ix >= 9 && ix <= 13 { return msg.get((&k_z_stufen[0 as usize]) as u64) }
+    if ix == 17 { return (&setbase.l_ustat[0 as usize]) as u64 }
+    if ix == 19 { return (&setbase.b_proto[0 as usize]) as u64 }
+    if ix == 21 { return (&setbase.l_prostat[0 as usize]) as u64 }
+    if ix == 22 { return (&setbase.l_upver[0 as usize]) as u64 }
+    if ix == 23 { return (&setbase.l_uplast[0 as usize]) as u64 }
+    if ix == 24 { return (&setbase.l_upphase[0 as usize]) as u64 }
+    if ix == 31 { return (&setbase.l_systat[0 as usize]) as u64 }
+    if ix == 32 { return (&setbase.l_suver[0 as usize]) as u64 }
+    if ix == 33 { return (&setbase.l_suphase[0 as usize]) as u64 }
+    if ix == 34 { return (&setbase.b_sunotes[0 as usize]) as u64 }
+    if ix == 37 { return (&setbase.l_vkon[0 as usize]) as u64 }
+    if ix == 39 { return (&setbase.e_vid[0 as usize]) as u64 }
+    if ix == 41 {
+        setbase.kval[(setids.K_VSEL) as usize] = setbase.v_sel
+        return (&setbase.v_entries[0 as usize]) as u64
+    }
+    return 0
+}
+
+fn sys_bk(ix: u64) -> u64 {
+    if ix == 38 { return 2 }
+    if ix == 18 || ix == 20 || ix == 40 || ix == 35 || ix == 36 { return 1 }
+    if ix >= 25 && ix <= 30 { return 1 }
+    return 0
+}
+
+fn sys_wd(ix: u64) -> u64 {
+    if ix == 0 { return setdevice.first_of(150, 80, 6) }
+    if ix == 1 { return 80 }
+    if ix >= 9 && ix <= 11 { return setdevice.fitn(100, 3, 4) }
+    if ix == 12 || ix == 13 { return setdevice.fitn(120, 2, 6) }
+    if ix == 18 { return setdevice.fitw(140) }
+    if ix == 38 || ix == 40 { return setdevice.fitw(150) }
+    if ix >= 25 && ix <= 30 { return setdevice.fitw(260) }
+    if ix == 35 || ix == 36 { return setdevice.fitw(260) }
+    return 0
+}
+
+fn sys_bool(ix: u64) -> bool {
+    if ix == 2 { return setbase.tb_autohide != 0 }
+    if ix == 3 { return setbase.tb_ontop != 0 }
+    if ix == 14 { return thcolor.shadow_an() }
+    if ix == 49 { return uitheme.motion(0) != 0 }
+    if ix >= 45 && ix <= 48 { return ((setbase.tb_tray_hidden >> (ix - 44)) & 1) == 0 }
+    return false
+}
+
+fn sys_sl(ix: u64, what: u64) -> u64 {
+    if ix == 7 {
+        if what == 1 { return 100 }
+        if what == 2 { return 1 }
+        if what == 3 { return thquery.tb_alpha() }
+    }
+    if ix == 8 {
+        if what == 1 { return 16 }
+        if what == 3 { return thquery.tb_blur() }
+    }
+    if ix == 15 {
+        if what == 1 { return 24 }
+        if what == 3 { return uitheme.radius() }
+    }
+    if ix == 16 {
+        if what == 1 { return 100 }
+        if what == 2 { return 1 }
+        if what == 3 { return uitheme.win_alpha() }
+    }
+    return 0
+}
+
+fn sys_tbl(ix: u64, what: u64) -> u64 {
+    if ix == 19 {
+        if what == 0 { return 6 }
+        if what == 1 { return 300 }
+        if what == 2 { return 22 }
+        if what == 3 { return (&setbase.c_proto[0 as usize]) as u64 }
+    }
+    return 0
+}
+
+fn man_sl(w: u64, ix: u64, what: u64) -> u64 {
+    if w == 4 {
+        return sys_sl(ix, what)
+    }
+    return 0
+}
+
+fn man_tbl(w: u64, ix: u64, what: u64) -> u64 {
+    if w == 4 {
+        return sys_tbl(ix, what)
+    }
+    if w == 5 {
+        return setdevice.tl_tbl(ix, what)
+    }
+    return 0
+}
+
+fn man_bool(w: u64, ix: u64) -> bool {
+    if w == 4 {
+        return sys_bool(ix)
+    }
+    return false
+}
+
+fn man_cv(w: u64, ix: u64) -> u64 {
+    if w == 2 && ix == 27 { return 2 }
+    if w == 4 && ix == 42 { return 1 }
+    return 0
+}
+
+fn man_cond(w: u64, ix: u64) -> bool {
+    if w == 0 {
+        if ix == 14 { return setbase.acct_more != 0 }
+        if ix == 15 { return setbase.k_n > 0 }
+    }
+    if w == 1 && ix == 17 {
+        return setbase.kval[(setids.K_CN) as usize] != 0
+    }
+    if w == 1 && ix == 18 {
+        return setbase.sy_pend != 0
+    }
+    if w == 3 && ix == 30 {
+        return setwifi.needs_password(setwifi.pick())
+    }
+    if w == 3 && ix == 31 {
+        return setwifi.has_adapter()
+    }
+    if w == 4 && ix == 43 {
+        return setbase.v_n > 0
+    }
+    if w == 4 && ix == 51 {
+        return setbase.su_staged != 0
+    }
+    if w == 5 {
+        if ix == 5 { return setbase.y_account != 0 }
+        if ix == 6 { return setbase.y_kn > 0 }
+    }
+    return false
+}
+
+fn man_id(w: u64, ix: u64) -> u64 {
+    if w == 0 {
+        return setdevice.acct_id(ix)
+    }
+    if w == 2 {
+        return setdevice.dsp_id(ix)
+    }
+    if w == 3 {
+        return setdevice.per_id(ix)
+    }
+    if w == 4 {
+        return sys_id(ix)
+    }
+    if w == 5 {
+        return setdevice.tl_id(ix)
+    }
+    return net_id(ix)
+}
+
+fn man_buf(w: u64, ix: u64) -> u64 {
+    if w == 0 {
+        return setdevice.acct_buf(ix)
+    }
+    if w == 2 {
+        return setdevice.dsp_buf(ix)
+    }
+    if w == 3 {
+        return setdevice.per_buf(ix)
+    }
+    if w == 4 {
+        return sys_buf(ix)
+    }
+    if w == 5 {
+        return setdevice.tl_buf(ix)
+    }
+    return net_buf(ix)
+}
+
+fn man_ht(w: u64, ix: u64) -> u64 {
+    if w == 2 && ix == 2 {
+        return 110
+    }
+    if w == 2 && ix == 27 {
+        return 150
+    }
+    if w == 4 && ix == 19 {
+        return sys_tbl(ix, 1)
+    }
+    if w == 4 && ix == 42 {
+        return 64
+    }
+    if w == 5 {
+        if ix == 4 { return 90 }
+        if ix != 25 { return setdevice.tl_tbl(ix, 1) }
+    }
+    return 150
+}
+
+fn man_bk(w: u64, ix: u64) -> u64 {
+    if w == 3 {
+        return setdevice.per_bk(ix)
+    }
+    if w == 4 {
+        return sys_bk(ix)
+    }
+    if w == 5 {
+        return setdevice.tl_bk(ix)
+    }
+    if w == 1 && (ix == 15 || ix == 16) {
+        return 1
+    }
+    if w == 2 {
+        if ix == 7 { return 2 }
+        if ix == 9 { return 3 }
+        if ix == 10 || ix == 19 || ix == 20 { return 1 }
+    }
+    return 0
+}

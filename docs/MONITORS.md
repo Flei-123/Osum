@@ -115,7 +115,7 @@ Gate: `bash tools/monitors/run.sh` (87 promises incl. 6 negative controls, host 
 ## Settings monitors page lists the outputs (G-007, 05.11.2026)
 
 - `Display > Monitors` has a status row `Detected: 1: 1920x1080  2: 2560x1440 150%`. Size = `wlibc.head_field` (w/h of the head), the scale percent (EDID suggestion, `wlibc.head_scale`) is shown only when it is not 100. With no head table (one output, no extend) it falls back to the screen size.
-- Code: `setsystem.heads_read` (called from `state_read`, buffer `setbase.l_heads`), manifest field `headlist` (display.bind index 26), witness serial line `settings: heads ...`.
+- Code: `setsysread.heads_read` (called from `state_read`, buffer `setbase.l_heads`), manifest field `headlist` (display.bind index 26), witness serial line `settings: heads ...`.
 - Gate: `tools/setheads/run.sh` (QEMU 2 outputs 640x480 and 1280x800 + 1-output control; checks the witness line, `view_image` of the page).
 - Status after round 4: canvas, hotplug refresh and persistence are done (see below). Still open: per-head UI scale in the toolkit (one integer UI scale per desktop), HDA HDMI pin + ELD.
 

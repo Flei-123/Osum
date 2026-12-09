@@ -30,3 +30,7 @@ Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/seti
 - `setclick`: click classification (tab/package/choice/menubar/slider) and the slider branches; button clicks go to `setbtn.dispatch`.
 - `setbtn`: the button id chain (first match wins, order = original order); handlers live in `setbtnscheme`, `setbtndisplay`,
   `setbtnclock`, `setbtnsystem`, `setbtnacct`, `setbtnbook` (`on_<id>` per button).
+
+## System page split
+
+The former `setsystem.fi` lives in `setsysbase` (state buffers), `setsysread` (state/heads read, system area, load/answer/set), `setsysman` (manifest binding: id/buf/bk/wd lookups), `setsyspkg` (package pages, manifest fields, `pkg_*`) and `setsyscat` (categories, tab names, accent sliders, page fill). Callers import the module they need.

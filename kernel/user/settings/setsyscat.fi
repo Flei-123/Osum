@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import fuiscene
+import color.hsv
+import settingsman.manifest
+import msg
+import libc.regio
+import settings.setacctbuf
+import settings.setacctent
+import settings.setbase
+import settings.setdevice
+import settings.setids
+import settings.settok
+import ulib
+import settings.setsysbase
+import settings.setsyspkg
+
+static mut k_t_tabs: [u8; 14] = "settings.tabs\0"
+
+static mut k_t_tabs2: [u8; 15] = "settings.tabs2\0"
+
+static mut k_t_tabs3: [u8; 15] = "settings.tabs3\0"
+
+static mut pkg_pend_item: u64 = 0
+
+static mut pkg_kept: u64 = 0
+
+static mut k_pkg_dlg: [u8; 17] = "settings.pkg.dlg\0"
+
+static mut k_settings_catpkg: [u8; 16] = "settings.catpkg\0"
+
+static mut k_pkg_ok: [u8; 16] = "settings.pkg.ok\0"
+
+static mut k_pkg_ask: [u8; 17] = "settings.pkg.ask\0"
+
+static mut k_pkg_err: [u8; 17] = "settings.pkg.err\0"
+
+static mut k_pkg_deny: [u8; 18] = "settings.pkg.deny\0"
+
+fn pkg_click(i: u64) {
+    if setbase.active_tab < setbase.R_ANZ || setbase.active_tab - setbase.R_ANZ >= setbase.pkg_n {
+        return
+    }
+    let n: u64 = setbase.active_tab - setbase.R_ANZ
+    let pg: u64 = setbase.pkg_pg[(n) as usize]
+    let first: u64 = manifest.page_first(pg)
+    if i < first || i >= first + manifest.page_len(pg) || i - first >= 80 {
+        return
+    }
+    let slot: u64 = i - first
+    let ty: u64 = manifest.item_type(i)
+    let wr: u64 = manifest.item_write(i)
+    let app: u64 = manifest.app_at(manifest.page_app(pg))
+    if wr == 0 || ty == manifest.T_STATUS {
+        fuiscene.refresh()
+        return
+    }
+    if !setsyspkg.pkg_prefix_ok(app, wr) {
+        setsyspkg.pkg_say((&k_pkg_deny[0 as usize]) as u64)
+        fuiscene.refresh()
+        return
+    }
+    var rc: u64 = actcli.R_ERR
+    if setsysbase.pkg_pend != 0 && pkg_pend_item == i {
+
+        var cf: [u8; 32] = [0 as u8; 32]
+        var s_c: [u8; 9] = "confirm \0"
+        let o: u64 = setacctbuf.bx_put((&cf[0 as usize]) as u64, 0, 32, (&s_c[0 as usize]) as u64)
+        let _o2: u64 = setacctbuf.bx_num((&cf[0 as usize]) as u64, o, 32, setsysbase.pkg_pend)
+        actcli.req((&cf[0 as usize]) as u64)
+        pkg_kept = setsysbase.pkg_pend
+        setsysbase.pkg_pend = 0
+        rc = actcli.send(300)
+    } else {
+        if ty == manifest.T_TEXT || ty == manifest.T_SECRET {
+            let tx0: u64 = fuiscene.entry_text(setids.K_PKGF0 + i)
+            setsyspkg.pkg_trace_text(i, tx0)
+            if tx0 == 0 || regio.read8_at(tx0, 0) == 0 {
+                fuiscene.refresh()
+                return
+            }
+        }
+        setsyspkg.pkg_req(wr)
+        if ty == manifest.T_BOOL {
+            var t_t: [u8; 5] = "true\0"
+            var t_f: [u8; 6] = "false\0"
+            if fuiscene.value_of(setids.K_PKGF0 + i) != 0 {
+                actcli.arg(manifest.item_key(i), (&t_t[0 as usize]) as u64)
+            } else {
+                actcli.arg(manifest.item_key(i), (&t_f[0 as usize]) as u64)
+            }
+        } else if ty == manifest.T_TEXT || ty == manifest.T_SECRET {
+            let tx: u64 = fuiscene.entry_text(setids.K_PKGF0 + i)
+            if tx != 0 {
+                actcli.arg(manifest.item_key(i), tx)
+            }
+        }
+        setsysbase.pkg_pend = 0
+        rc = actcli.send(300)
+    }
+    if rc == actcli.R_OK {
+        setsyspkg.pkg_say((&k_pkg_ok[0 as usize]) as u64)
+    } else if rc == actcli.R_CONFIRM {
+        var ln: [u8; 160] = [0 as u8; 160]
+        let lp: u64 = (&ln[0 as usize]) as u64
+        let _l: bool = actcli.line(0, lp, 160)
+        var j: u64 = 8
+        var no: u64 = 0
+        while regio.read8_at(lp, j) >= 48 && regio.read8_at(lp, j) <= 57 {
+            no = no * 10 + regio.read8_at(lp, j) - 48
+            j = j + 1
+        }
+        setsysbase.pkg_pend = no
+        pkg_pend_item = i
+        setsyspkg.pkg_say((&k_pkg_ask[0 as usize]) as u64)
+    } else if rc == actcli.R_NOBUS {
+        setsyspkg.pkg_say((&setsysbase.k_pkg_nobus[0 as usize]) as u64)
+    } else if setsyspkg.pkg_dialog_only() {
+        setsysbase.pkg_pend = pkg_kept
+        pkg_pend_item = i
+        setsyspkg.pkg_say((&k_pkg_dlg[0 as usize]) as u64)
+    } else {
+        setsyspkg.pkg_say((&k_pkg_err[0 as usize]) as u64)
+    }
+    setsyspkg.pkg_trace(rc)
+
+    setsyspkg.pkg_read_page(n)
+    let _slot: u64 = slot
+    fuiscene.refresh()
+    setbase.rep_due = 1
+}
+
+fn net_sum() -> u64 {
+    var sum: u64 = 7
+    var i: u64 = 0
+    while i < 64 {
+        sum = (sum ^ (setsysbase.l_nzust[(i) as usize] as u64)) *% 1099511628211
+        sum = (sum ^ (setbase.l_nrate[(i) as usize] as u64)) *% 1099511628211
+        sum = (sum ^ (setbase.l_nrunter[(i) as usize] as u64)) *% 1099511628211
+        sum = (sum ^ (setbase.l_nrauf[(i) as usize] as u64)) *% 1099511628211
+        sum = (sum ^ (setbase.l_nsumme[(i) as usize] as u64)) *% 1099511628211
+        sum = (sum ^ (setbase.l_nping[(i) as usize] as u64)) *% 1099511628211
+        i = i + 1
+    }
+    i = 0
+    while i < 400 {
+        sum = (sum ^ (setbase.b_nprog[(i) as usize] as u64)) *% 1099511628211
+        sum = (sum ^ (setbase.b_nconn[(i) as usize] as u64)) *% 1099511628211
+        i = i + 1
+    }
+    return sum
+}
+
+fn cat_of(p: u64) -> u64 {
+    if p >= setbase.R_ANZ {
+        return cat_of(setbase.R_APPS)
+    }
+    if p == setbase.R_SYSTEM || p == setbase.R_BRIDGE || p == setbase.R_MOUSE || p == setbase.R_ENERGIE || p == setbase.R_APPS || p == setbase.R_SOUND || p == setbase.R_TOUCHPAD || p == setbase.R_DEV || p == setbase.R_SEARCH || p == setbase.R_AUTOSTART || p == setbase.R_RECOVERY {
+        return 0
+    } else if p == setbase.R_SCREEN || p == setbase.R_SCREEN2 || p == setbase.R_SCREEN3 {
+        return 1
+    } else if p == setbase.R_NET || p == setbase.R_NETDETAIL || p == setbase.R_NETV || p == setbase.R_WIFI || p == setbase.R_USBNET || p == setbase.R_BLUETOOTH {
+        return 2
+    } else if p == setbase.R_BENUT || p == setbase.R_ACCOUNT || p == setbase.R_SYNC || p == setbase.R_PASSW || p == setbase.R_PIN {
+        return 3
+    } else if p == setbase.R_DARST || p == setbase.R_VORL || p == setbase.R_TASKBAR || p == setbase.R_EFFECTS || p == setbase.R_SCHEME || p == setbase.R_ACCENT || p == setbase.R_VTRANS || p == setbase.R_WALLPAPER {
+        return 4
+    } else if p == setbase.R_TIME || p == setbase.R_SPRACHE {
+        return 5
+    } else if p == setbase.R_UPDATE {
+        return 6
+    }
+    return 7
+}
+
+fn cat_name(c: u64) -> u64 {
+    if c >= setbase.NCAT {
+        return msg.get((&k_settings_catpkg[0 as usize]) as u64)
+    }
+    return ((&setbase.cat_buf[0 as usize]) as u64) + c * 40
+}
+
+fn accent_slider_row(card: usize, name: u64, key: u64, lo: u64, hi: u64, v: u64) {
+    let r: usize = fuiscene.row(card)
+    fuiscene.set_gap(r, settok.base_space(settok.SP_M))
+    let l: usize = fuiscene.label(r, name)
+    fuiscene.set_grow(l, 1)
+    let s: usize = fuiscene.slider(r, key, 0, setacctent.slv_init(key, lo, hi, v))
+    fuiscene.set_grow(s, 2)
+}
+
+fn accent_from_sliders() {
+    setbase.acc_h = setacctent.slv(setids.K_HUE, 0, 359)
+    setbase.acc_s = setacctent.slv(setids.K_SATU, 0, 100)
+    setbase.acc_v = setacctent.slv(setids.K_VALU, 0, 100)
+    setdevice.hex_put((&setbase.e_akzent[0 as usize]) as u64, hsv.to_rgb(setbase.acc_h, setbase.acc_s, setbase.acc_v))
+    setbase.sw_sel = 8
+}
+
+fn accent_pick(i: u64) {
+    setbase.sw_sel = i
+    let rgb: u64 = setdevice.sw_rgb(i)
+    setbase.acc_h = hsv.hue_of(rgb)
+    setbase.acc_s = hsv.sat_of(rgb)
+    setbase.acc_v = hsv.val_of(rgb)
+    let _c: u64 = ulib.strncpy((&setbase.e_akzent[0 as usize]) as u64, ((&setbase.sw_hex[0 as usize]) as u64) + i * 8, 12)
+}
+
+fn tab_names() {
+    tab_names_base()
+    setsyspkg.pkg_names()
+}
+
+fn tab_names_base() {
+    let next: u64 = tab_fill(msg.get((&k_t_tabs[0 as usize]) as u64), 0)
+    let mid: u64 = tab_fill(msg.get((&k_t_tabs2[0 as usize]) as u64), next)
+    let last: u64 = tab_fill(msg.get((&k_t_tabs3[0 as usize]) as u64), mid)
+    var t: u64 = last
+    while t < setbase.R_ANZ {
+        setbase.tab_buf[((t * 40)) as usize] = 0 as u8
+        t = t + 1
+    }
+}
+
+fn tab_fill(src: u64, first: u64) -> u64 {
+    var t: u64 = first
+    var o: u64 = 0
+    var q: u64 = 0
+    while t < setbase.R_ANZ {
+        let c: u8 = __mmio_read8((src + q) as *mut u8)
+        if c == 0 as u8 || c == 10 as u8 {
+            setbase.tab_buf[((t * 40 + o)) as usize] = 0 as u8
+            t = t + 1
+            o = 0
+            if c == 0 as u8 {
+                return t
+            }
+        } else if o < 38 {
+            setbase.tab_buf[((t * 40 + o)) as usize] = c
+            o = o + 1
+        }
+        q = q + 1
+    }
+    return t
+}
+
+fn two_cols(r: u64) -> bool {
+    return r == setbase.R_DARST || r == setbase.R_VORL || r == setbase.R_TASKBAR || r == setbase.R_EFFECTS || r == setbase.R_SCHEME || r == setbase.R_SCREEN2 || r == setbase.R_SCREEN3 || r == setbase.R_NETV
+        || (r == setbase.R_APPS && setbase.ap_sel != setbase.AP_NONE) || (r >= setbase.R_ANZ && setsyspkg.pkg_two(r - setbase.R_ANZ))
+}

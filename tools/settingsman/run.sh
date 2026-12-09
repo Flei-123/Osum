@@ -310,9 +310,9 @@ single_place() { # root -> prints one line per violation
         done
     done
     [ -e "$r/kernel/user/settings.d/groups.names" ] && echo "group table settings.d/groups.names exists"
-    grep -q 'page_group(' "$r/kernel/user/settings/setsystem.fi" "$r/kernel/user/settings/setpages.fi" && echo "package page group is read by Settings"
+    grep -q 'page_group(' "$r"/kernel/user/settings/setsys*.fi "$r/kernel/user/settings/setpages.fi" && echo "package page group is read by Settings"
     grep -q 'settings://apps/' "$r/kernel/user/setroute.fi" || echo "package routes are not mounted under settings://apps/"
-    grep -q 'return cat_of(setbase.R_APPS)' "$r/kernel/user/settings/setsystem.fi" || echo "package pages are not in the Apps category"
+    grep -q 'return cat_of(setbase.R_APPS)' "$r/kernel/user/settings/setsyscat.fi" || echo "package pages are not in the Apps category"
     grep -q 'convert_mounted(' "$r/kernel/user/setroute.fi" || echo "package routes are not converted mounted"
 }
 mkcopy() { # dir
@@ -333,10 +333,10 @@ sp_mutation() { # name file-in-copy sed-expr
     esac
     if [ -n "$(single_place "$T/spm")" ]; then ok "old state '$1' turns the single-place check red"; else bad "old state '$1' SURVIVED the single-place check"; fi
 }
-sp_mutation page-group-read kernel/user/settings/setsystem.fi 's|^fn pkg_two|fn pkg_old() { let g: u64 = manifest.page_group(0) }\nfn pkg_two|'
+sp_mutation page-group-read kernel/user/settings/setsyspkg.fi 's|^fn pkg_two|fn pkg_old() { let g: u64 = manifest.page_group(0) }\nfn pkg_two|'
 sp_mutation group-table +kernel/user/settings.d/groups.names
 sp_mutation app-name-in-core kernel/user/settings/setpages.fi '1i // xremote'
-sp_mutation package-category kernel/user/settings/setsystem.fi 's|return cat_of(setbase.R_APPS)|return 7|'
+sp_mutation package-category kernel/user/settings/setsyscat.fi 's|return cat_of(setbase.R_APPS)|return 7|'
 sp_mutation own-app-routes kernel/user/setroute.fi 's|settings://apps/|settings://x/|'
 
 echo "== 5. mutations of the parser =="
