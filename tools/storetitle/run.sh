@@ -27,7 +27,7 @@ text = open(path, encoding="utf-8").read()
 start = text.index("fn ask(verb")
 end = text.index("fn ask_all")
 body = text[start:end]
-patched = body.replace("(&s_ask_title[0 as usize]) as u64,\n", "(&s_ask_name[0 as usize]) as u64,\n")
+patched = body.replace("(&s_ask_title[0 as usize]) as u64,\n", "(&stbase.s_ask_name[0 as usize]) as u64,\n")
 if patched == body:
     sys.exit("mutant anchor missing")
 open(path, "w", encoding="utf-8").write(text[:start] + patched + text[end:])
