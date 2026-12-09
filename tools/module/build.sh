@@ -54,6 +54,7 @@ for f in kstate.fi errno.fi; do
     cp -f "$(such $f)" "$TMP/k/lib/$f" || exit 1
 done
 cp -a kernel/lib/modes "$TMP/k/lib/modes" || exit 1
+cp -a kernel/lib/kstate "$TMP/k/lib/kstate" || exit 1
 cp -f "$(such arch.fi)" "$(such machine.fi)" "$(such cpu.fi)" "$TMP/k/arch/" || exit 1
 cp -f "$(such gfx-off.fi)" "$TMP/k/gfx/gfx.fi" || exit 1
 mkdir -p "$TMP/k/drv/hid" "$TMP/k/fs"

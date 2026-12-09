@@ -20,6 +20,8 @@ BLOCKS=4096
 PROGS="sh cat echo ls cp rm mkdir wc grep head true false ps mount umount k17"
 
 TMPD=$(mktemp -d)
+K_KSTATE="$TMPD/kstate_all.fi"
+cat kernel/lib/kstate/*.fi kernel/lib/modes/modeadhoc.fi > "$K_KSTATE"
 trap '[ -n "${K17_KEEP:-}" ] && cp -a "$TMPD" "$K17_KEEP"; rm -rf "$TMPD"' EXIT
 
 pass=0
@@ -152,7 +154,7 @@ for n in M_USB M_NOUSB M_USBPOLL M_NOHID M_NOMSC M_UNPLUG M_NOUSBIRQ \
         bad "$n has the index ${v:-missing}, expected 384..447 (word 6)"
     fi
 done
-masken=$(grep -rac 'kstate\.MODE) &\|& kstate\.M_' \
+masken=$(grep -rac 'kstate\.MODE) &\|& modeadhoc\.M_' \
         --include='*.fi' kernel/ 2>/dev/null \
         | awk -F: '{s+=$2} END {print s+0}')
 num "Stellen im Kernel, die den Modus noch als MASKE lesen" "${masken:-1}" eq 0

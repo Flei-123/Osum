@@ -534,7 +534,7 @@ def main():
 
     mode_words = value(dateien["kstate.fi"], "MODE_WORDS")
     modes = {}
-    for file in ("kstate.fi", "kmain.fi"):
+    for file in ("modeadhoc.fi", "kmain.fi"):
         path = finde_fi(kdir, file)
         if path is None:
             continue

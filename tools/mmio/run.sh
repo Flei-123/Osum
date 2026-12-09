@@ -15,7 +15,7 @@ mk() {
     rm -rf "$D/t"
     mkdir -p "$D/t/lib/libc" "$D/t/kernel/lib" "$D/t/kernel/drv/x" "$D/t/kernel/acpi" "$D/t/kernel/bus" "$D/t/tools/mmio"
     cp lib/libc/octets.fi lib/libc/numeric.fi lib/libc/regio.fi "$D/t/lib/libc/"
-    cp kernel/lib/kstate/*.fi "$D/t/kernel/lib/"
+    cp kernel/lib/kstate.fi "$D/t/kernel/lib/"
     : > "$D/t/tools/mmio/plain-ok.txt"
 }
 expect() {
@@ -56,7 +56,7 @@ mk
 sed -i 's/__mmio_read8((p + o) as \*mut u8)/*((p + o) as *mut u8)/' "$D/t/lib/libc/regio.fi"
 expect "regio.read8_at inlined to plain is caught" fail "regio.fi:read8_at"
 mk
-sed -i '/^fn get8/,/^}/c\fn get8(p: u64) -> u64 {\n    return (*(p as *mut u8)) as u64\n}' "$D/t/kernel/lib/"kstate/*.fi
+sed -i '/^fn get8/,/^}/c\fn get8(p: u64) -> u64 {\n    return (*(p as *mut u8)) as u64\n}' "$D/t/kernel/lib/kstate.fi"
 expect "kstate.get8 inlined to plain is caught" fail "kstate.fi:get8"
 
 mk
