@@ -670,14 +670,25 @@ fn call0(state: u64, node: u64, dst: u64) -> bool {
         amlev.call_method(state, node, 0, (&none[0]) as u64, dst)
         return amlns.err(state) == amlns.ERR_OK
     }
+    // THE FRAME GOES BACK. This path runs on every read of a Name (`_HID`
+    // in every /proc/drivers poll, `_STA`, ...); without the reset each read
+    // keeps a 400-byte frame, and the held namespace's 1 MiB heap was full
+    // after about a minute -- then `ERR_HEAP` made every later walk return
+    // nothing (the ACPI lines of /proc/drivers vanished). A read that
+    // allocated more than the frame (first read: the node caches its value)
+    // keeps everything, because that value lives above the frame.
+    let mark: u64 = amlns.heap_mark(state)
     let f: u64 = amlev.frame_new(state)
     if f == 0 {
         return false
     }
+    let after_frame: u64 = amlns.heap_mark(state)
     amlev.frame_scope_set(f, amlns.node_parent(state, node))
-    var o: [u64; 3] = [0 as u64; 3]
     amlobj.oset(dst, amlobj.OT_REF_NODE, node, 0)
     amlev.deref(state, dst)
+    if amlns.heap_mark(state) == after_frame {
+        amlns.heap_reset(state, mark)
+    }
     return amlns.err(state) == amlns.ERR_OK
 }
 
