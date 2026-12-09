@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/drv/hid/kbdrepeat.fi -- ONE software key repeat for every keyboard.
+//
+// WHY SOFTWARE: a USB / I2C-HID keyboard reports only changes (key down, key up), it never
+// repeats by itself, and PS/2 typematic is whatever the firmware left behind (500 ms / 10.9 per
+// second, or none at all in a VM). So a held arrow key moved the cursor exactly once. Here the
+// down edge arms a timer; `take` hands out the held key again after the delay and then at the
+// configured rate, like Windows (300 ms, 30 per second by default).
+//
+// Hardware autorepeat of a PS/2 keyboard shows up as a second MAKE code of a key that is still
+// down. `feed_set1` reports it as a duplicate so the caller drops it: otherwise a PS/2 keyboard
+// would repeat twice (its own timing plus ours).
+//
+// Leaf module: it only keeps the state. The caller injects the repeat (drv.hid.kbdrepeatrun),
+// so this file needs neither kbd nor the window server.
+
+profile kernel
+
+import sched.time
+
+export {
+    on_make, on_break, feed_set1, take, stop, set, delay_ms, rate_hz, held,
+    DEFAULT_DELAY_MS, DEFAULT_RATE_HZ, MAX_HOLD_NS
+}
+
+const DEFAULT_DELAY_MS: u64 = 300
+const DEFAULT_RATE_HZ: u64 = 30
+const DELAY_MS_MAX: u64 = 2000
+const RATE_HZ_MAX: u64 = 100
+const NS_PER_MS: u64 = 1000000
+const NS_PER_SEC: u64 = 1000000000
+
+// A lost key-up (unplugged device, VM lost focus) must not type forever.
+const MAX_HOLD_NS: u64 = 30 * NS_PER_SEC
+
+const EXT_BIT: u64 = 0x100
+const SET1_BREAK: u64 = 0x80
+const SET1_EXT_PREFIX: u64 = 0xE0
+
+// Two 128-bit maps (plain and E0) of the keys that are down, 4 words of 64 bits.
+const DOWN_WORDS: u64 = 4
+const NONE: u64 = 0
+
+static mut down: [u64; 4] = [0 as u64; 4]
+static mut held_key: u64 = 0
+static mut next_ns: u64 = 0
+static mut give_up_ns: u64 = 0
+static mut cfg_delay_ms: u64 = DEFAULT_DELAY_MS
+static mut cfg_rate_hz: u64 = DEFAULT_RATE_HZ
+static mut ps2_ext: u64 = 0
+
+fn delay_ms() -> u64 {
+    return cfg_delay_ms
+}
+
+fn rate_hz() -> u64 {
+    return cfg_rate_hz
+}
+
+// The key (EXT_BIT | scan code) that repeats right now, 0 = none.
+fn held() -> u64 {
+    return held_key
+}
+
+// delay 0 or rate 0 switches the repeat off; out-of-range values are clamped.
+fn set(delay: u64, rate: u64) {
+    cfg_delay_ms = delay
+    if cfg_delay_ms > DELAY_MS_MAX {
+        cfg_delay_ms = DELAY_MS_MAX
+    }
+    cfg_rate_hz = rate
+    if cfg_rate_hz > RATE_HZ_MAX {
+        cfg_rate_hz = RATE_HZ_MAX
+    }
+    if cfg_delay_ms == 0 || cfg_rate_hz == 0 {
+        stop()
+    }
+}
+
+// Keys that must never repeat: modifiers and locks (Windows does not repeat them either), and
+// the keys kbd.fi turns into one-shot global hotkeys (Esc = Ctrl+Shift+Esc, F11/F12, Print
+// Screen, Menu/compose, Sleep, both Super keys).
+fn repeatable(key: u64) -> bool {
+    let code: u64 = key & 0xFF
+    if (key & EXT_BIT) != 0 {
+        return !(code == 0x1D || code == 0x38 || code == 0x37 || code == 0x5B || code == 0x5C
+            || code == 0x5D || code == 0x5F)
+    }
+    return !(code == 0x1D || code == 0x2A || code == 0x36 || code == 0x38 || code == 0x3A
+        || code == 0x45 || code == 0x46 || code == 0x01 || code == 0x57 || code == 0x58)
+}
+
+fn is_down(key: u64) -> bool {
+    let bit: u64 = key & 0xFF
+    if bit >= 128 {
+        return false
+    }
+    var w: u64 = bit / 64
+    if (key & EXT_BIT) != 0 {
+        w = w + 2
+    }
+    return ((down[w as usize] >> (bit % 64)) & 1) != 0
+}
+
+fn mark(key: u64, on: bool) {
+    let bit: u64 = key & 0xFF
+    if bit >= 128 {
+        return
+    }
+    var w: u64 = bit / 64
+    if (key & EXT_BIT) != 0 {
+        w = w + 2
+    }
+    let mask: u64 = 1 << (bit % 64)
+    if on {
+        down[w as usize] = down[w as usize] | mask
+    } else {
+        down[w as usize] = down[w as usize] & (0xFFFFFFFFFFFFFFFF ^ mask)
+    }
+}
+
+fn stop() {
+    held_key = NONE
+}
+
+// A key went down (a real edge: USB/I2C report, or the first PS/2 make). The last key pressed
+// is the one that repeats, as on Windows.
+fn on_make(state: u64, ext: bool, code: u64) {
+    var key: u64 = code & 0x7F
+    if ext {
+        key = key | EXT_BIT
+    }
+    if !repeatable(key) {
+        return
+    }
+    mark(key, true)
+    if cfg_delay_ms == 0 || cfg_rate_hz == 0 {
+        return
+    }
+    let now: u64 = time.mono_ns(state)
+    next_ns = now + cfg_delay_ms * NS_PER_MS
+    give_up_ns = now + MAX_HOLD_NS
+    held_key = key
+}
+
+// A key went up. Releasing a key that is not the repeating one changes nothing.
+fn on_break(ext: bool, code: u64) {
+    var key: u64 = code & 0x7F
+    if ext {
+        key = key | EXT_BIT
+    }
+    mark(key, false)
+    if held_key == key {
+        held_key = NONE
+    }
+}
+
+// PS/2 / set-1 byte stream. Returns false for a hardware-autorepeat make (key already down):
+// the caller must not deliver that byte. Prefix bytes and non-repeatable keys always return true.
+fn feed_set1(state: u64, byte: u64) -> bool {
+    if byte == SET1_EXT_PREFIX {
+        ps2_ext = 1
+        return true
+    }
+    let ext: bool = ps2_ext == 1
+    ps2_ext = 0
+    if (byte & SET1_BREAK) != 0 {
+        on_break(ext, byte)
+        return true
+    }
+    var key: u64 = byte & 0x7F
+    if ext {
+        key = key | EXT_BIT
+    }
+    if repeatable(key) && is_down(key) {
+        return false
+    }
+    on_make(state, ext, byte)
+    return true
+}
+
+// The repeating key again if one is due now (EXT_BIT | code), else 0. At most one per call: a
+// stalled caller must not release a burst, so a late timer restarts the interval from `now`.
+fn take(state: u64) -> u64 {
+    if held_key == NONE {
+        return NONE
+    }
+    let now: u64 = time.mono_ns(state)
+    if now >= give_up_ns {
+        stop()
+        return NONE
+    }
+    if now < next_ns {
+        return NONE
+    }
+    let interval: u64 = NS_PER_SEC / cfg_rate_hz
+    if now - next_ns > interval {
+        next_ns = now
+    }
+    next_ns = next_ns + interval
+    return held_key
+}
