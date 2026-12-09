@@ -582,3 +582,23 @@ blur, glass or pointer code; the kernel painters are `wmblur.fi` 956, `wmglass.f
   judged pixels 11.2 M -> 54.9 M, differ 0, notopaque 89 k. `tools/comp/shadow.sh` 10/4 -> all checks green.
 * Not fixed: `tools/comp/chrome.sh` expects the kernel terminal's server title bar (deleted); the file manager now paints its own strip, so
   "title text 0 px", "1 chrome-geo line", "0 with a title bar" stay red. The scene needs a window with a server title bar.
+
+### r1337 -- S6d: the mouse pointer in `wmd` (9.12.2026)
+
+The kernel publishes the arrow in the window table header: word 10 = `wmcursor.table_word` (bit 0: the kernel paints the arrow itself, i.e. a soft pointer is
+shown and no hardware cursor is active; bits 8..15 shape, 16..23 size, 32..39 and 40..47 hot spot), word 11 = `wmcursor.table_pos` (x low, y high). `wmd`
+(`kernel/user/wmd/wmd_pointer.fi`) rasterises the arrow with `lib/cursor.fi` (moved from `kernel/gfx/cursor.fi` so ring 3 can import it; the kernel
+imports it as `cursor` now) and blends the three layers (shadow 90/255, body, edge) in the kernel's order over the pixels it composed itself. A pixel that is
+not composed or not opaque is left alone and stays unjudged, as for the shadow. With a hardware cursor the arrow is not in the picture and `wmd` clears the
+mask around the pointer as before.
+
+**Measured (KVM, `tools/comp/pointer.sh`, standard theme, pointer on the wallpaper, 70 cycles):** 53 935 918 pixels judged, **0 differ**, 301 arrow pixels
+composed per cycle; the picture alone (no oracle) shows 93 dark edge pixels around the hot spot. Counter-proof `nopointer=1` (arrow judged, not composed): 3 163
+differing pixels. Gate 7 passed / 0 failed.
+
+Not done in this round: S6c (blur and glass in `wmd`). In the standard theme the bar, the desktop widget cards and the start menu are blur windows
+(`tab_plain` is false for them because `blur_will`), so they stay unjudged. The glass alpha mix (`wmglass.glass_mix`) alone does not occur there: the
+standard theme has `window_alpha` 100 and every translucent window of the theme options also has `FM_BLUR` > 0, so it goes through `glass_prepare` (blurred
+backdrop). What the port needs: table words for window alpha, glass key and blur radius (header words 12 / 13 are free), the backdrop mask BEFORE
+`clear_mask_rect` clears the window's rectangle (glass pixels are judged only where the backdrop was composed), `comp.blur_line` for the box blur and the
+grain / tint of `wmblur.blur_mix`.

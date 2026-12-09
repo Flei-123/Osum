@@ -25,15 +25,15 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 mkdreh() { # mkdreh <file> <pointer x,y>
     cat > "$1" <<DREH
 warteauf 'launcher: ready' || 90
-warte 25
-klick 24,780
-warte 4
-klickauf start_File Explorer
-warte 14
+warte 15
 klick 24,780
 warte 4
 klickauf start_Settings
-warte 14
+warte 8
+klick 24,780
+warte 4
+klickauf start_File Explorer
+warte 8
 fahre $2
 warte 40
 foto s
@@ -64,7 +64,8 @@ sumkv() {
 }
 
 echo "== 1. the desktop with the chrome composed in ring 3 =="
-run chr "" window_alpha=100 shadow=on
+# 110 cycles: two app windows open one after the other and the second must be on screen for several cycles
+WMDARGS=cycles=110 run chr "" window_alpha=100 shadow=on
 S="$D/chr/serial.txt"
 grep -a '^wmd:' "$S" | sed 's/^/        /' | head -60
 grep -aq '^wmd: ready screen=' "$S" && ok "wmd found the screen and the window table page" || bad "wmd did not start ($(grep -a '^wmd:' "$S" | head -2 | tr '\n' ' '))"
@@ -86,7 +87,7 @@ echo "        cycles=$N max_area=$CM compared_sum=$CS differ_sum=$DS compose_us_
 # (the LAST line of each window: its focus changes while the scene runs, the picture shows the end state)
 GEOS=$(grep -a '^wmd: chrome-geo ' "$S" | cut -d' ' -f3- | awk '{ k = $3 " " $4 " " $5 " " $6; if (!(k in last)) order[++n] = k; last[k] = $0 } END { for (i = 1; i <= n; i++) print last[order[i]] }')
 NG=$(echo "$GEOS" | grep -c . || true)
-[ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (Settings with a server title bar and the file manager with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
+[ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (Settings with a server title bar (opened first: the file manager must end up on top) and the file manager with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
 GEO=""
 NSTRIP=0; NBAR=0
 while read -r LINE; do
