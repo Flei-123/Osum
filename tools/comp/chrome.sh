@@ -25,11 +25,15 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 mkdreh() { # mkdreh <file> <pointer x,y>
     cat > "$1" <<DREH
 warteauf 'launcher: ready' || 90
-warte 25
+warte 15
+klick 24,780
+warte 4
+klickauf start_Settings
+warte 8
 klick 24,780
 warte 4
 klickauf start_File Explorer
-warte 14
+warte 8
 fahre $2
 warte 40
 foto s
@@ -60,7 +64,8 @@ sumkv() {
 }
 
 echo "== 1. the desktop with the chrome composed in ring 3 =="
-run chr "" window_alpha=100 shadow=on
+# 110 cycles: two app windows open one after the other and the second must be on screen for several cycles
+WMDARGS=cycles=110 run chr "" window_alpha=100 shadow=on
 S="$D/chr/serial.txt"
 grep -a '^wmd:' "$S" | sed 's/^/        /' | head -60
 grep -aq '^wmd: ready screen=' "$S" && ok "wmd found the screen and the window table page" || bad "wmd did not start ($(grep -a '^wmd:' "$S" | head -2 | tr '\n' ' '))"
@@ -77,12 +82,12 @@ echo "        cycles=$N max_area=$CM compared_sum=$CS differ_sum=$DS compose_us_
 [ "${CS:-0}" -gt 0 ] && [ "${DS:-1}" = 0 ] && ok "$CS pixels judged over all cycles, $DS differ from the kernel's picture" || bad "differing pixels: ${DS:-?} of ${CS:-0}"
 [ "${UM:-99999}" -le "$US_BUDGET" ] && ok "composing a frame in ring 3 took ${UM} us (median of the cycles) (budget $US_BUDGET)" || bad "composing took ${UM:-?} us, median (budget $US_BUDGET)"
 
-# every window that had its chrome composed prints its geometry; the picture must show each of them (the terminal's own title bar, the file manager's
-# own strip with the server's buttons over it)
+# every window that had its chrome composed prints its geometry; the picture must show each of them (the Settings window's server title bar, the file
+# manager's own strip with the server's buttons over it)
 # (the LAST line of each window: its focus changes while the scene runs, the picture shows the end state)
 GEOS=$(grep -a '^wmd: chrome-geo ' "$S" | cut -d' ' -f3- | awk '{ k = $3 " " $4 " " $5 " " $6; if (!(k in last)) order[++n] = k; last[k] = $0 } END { for (i = 1; i <= n; i++) print last[order[i]] }')
 NG=$(echo "$GEOS" | grep -c . || true)
-[ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (a server title bar and a window with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
+[ "${NG:-0}" -ge 2 ] && ok "$NG windows had their chrome composed (Settings with a server title bar (opened first: the file manager must end up on top) and the file manager with its own strip)" || bad "only ${NG:-0} chrome-geo lines"
 GEO=""
 NSTRIP=0; NBAR=0
 while read -r LINE; do
@@ -91,7 +96,7 @@ while read -r LINE; do
     echo "        chrome-geo: $LINE"
     [ "$2" = 1 ] && NSTRIP=$((NSTRIP+1)) || NBAR=$((NBAR+1))
     [ "$1" = 1 ] && GEO="$LINE"
-    # the other windows' rectangles: pixels inside them are not this window's (the file manager overlaps the terminal's bar)
+    # the other windows' rectangles: pixels inside them are not this window's (the file manager overlaps the Settings title bar)
     OCC=$(echo "$GEOS" | awk -v me="$3 $4 $5 $6" '{ if (($3 " " $4 " " $5 " " $6) != me) printf "%s,%s,%s,%s;", $3, $4, $5, $6 }')
     OCC="$OCC" python3 tools/comp/chrome_check.py "$D/chr/s.ppm" $LINE > "$D/pic.txt" 2>&1 && ok "the PICTURE shows the chrome of this window where the numbers say" || bad "the picture does not show the chrome the numbers promise"
     sed 's/^/        /' "$D/pic.txt"

@@ -15,6 +15,7 @@ import ulib
 import wmdgpu
 import wmd.wmd_base
 import wmd.wmd_chrome
+import wmd.wmd_pointer
 
 const WM_TABLE: u64 = 2142
 
@@ -27,6 +28,9 @@ const DG_BPP: u64 = 31
 const MAXPX: u64 = 1024000
 
 const MAXWIN: u64 = 32
+
+// Stable cycles judged before the observer stops; slow scenes (several app windows opening) pass `cycles=` for more. The attempt cap stays 160.
+const DEFAULT_CYCLES: u64 = 70
 
 const MARGIN: u64 = 16
 
@@ -63,6 +67,10 @@ const SYM_PAGES: u64 = 33
 static mut ch_have: u64 = 0
 
 static mut o_nochrome: u64 = 0
+
+static mut o_nopointer: u64 = 0
+
+static mut c_ptr: u64 = 0
 
 static mut c_win: u64 = 0
 
@@ -324,7 +332,15 @@ fn cycle(t: u64) -> u64 {
         oi = oi + 1
     }
     c_us = wmd_chrome.us_of(wmd_chrome.tsc() - tc0)
-    wmd_chrome.clear_mask_rect(px0 as i64 - PTR_REACH as i64, py0 as i64 - PTR_REACH as i64, px0 as i64 + PTR_REACH as i64, py0 as i64 + PTR_REACH as i64)
+    c_ptr = 0
+    if wmd_pointer.soft(wmd_base.tab1[10]) {
+        // nopointer=1 (counter-proof): the arrow stays judged but is not composed, so the judge must see it.
+        if o_nopointer == 0 {
+            c_ptr = wmd_pointer.paint(wmd_base.tab1[10], wmd_base.tab1[11])
+        }
+    } else {
+        wmd_chrome.clear_mask_rect(px0 as i64 - PTR_REACH as i64, py0 as i64 - PTR_REACH as i64, px0 as i64 + PTR_REACH as i64, py0 as i64 + PTR_REACH as i64)
+    }
 
     if !wmd_chrome.read_screen(p_fbb) {
         return 2
@@ -459,6 +475,9 @@ fn run_observe(args: u64) -> u64 {
     var n_hv: [u8; 8] = " hover=\0"
     var n_sy: [u8; 8] = " sympx=\0"
     var l_nochr: [u8; 10] = "nochrome=\0"
+    var l_nopt: [u8; 11] = "nopointer=\0"
+    var l_cyc: [u8; 8] = "cycles=\0"
+    var n_ptr: [u8; 10] = " pointer=\0"
     var l_hvw: [u8; 11] = "hoverwait=\0"
     var n_shw: [u8; 9] = " shadow=\0"
     var n_shp: [u8; 11] = " shadowpx=\0"
@@ -473,8 +492,10 @@ fn run_observe(args: u64) -> u64 {
     hoststart.start(false)
     o_noshadow = arg_num(args, (&l_nosh[0 as usize]) as u64, 0)
     o_nochrome = arg_num(args, (&l_nochr[0 as usize]) as u64, 0)
+    o_nopointer = arg_num(args, (&l_nopt[0 as usize]) as u64, 0)
     o_gpu = arg_num(args, (&l_gpu[0 as usize]) as u64, 0)
     let hover_wait: u64 = arg_num(args, (&l_hvw[0 as usize]) as u64, 0)
+    let want_cycles: u64 = arg_num(args, (&l_cyc[0 as usize]) as u64, DEFAULT_CYCLES)
     var hover_seen: u64 = 0
     p_fba = hostwin.shm_buffer(MAXPX * 4)
     p_fbb = hostwin.shm_buffer(MAXPX * 4)
@@ -588,6 +609,8 @@ fn run_observe(args: u64) -> u64 {
             lineout.add_unum(wmd_base.ch_cap)
             lineout.add_text((&n_sy[0 as usize]) as u64)
             lineout.add_unum(wmd_base.ch_sym)
+            lineout.add_text((&n_ptr[0 as usize]) as u64)
+            lineout.add_unum(c_ptr)
             lineout.add_text((&n_hv[0 as usize]) as u64)
             lineout.add_unum(wmd_base.chr1[22])
             if c_diff != 0 {
@@ -677,7 +700,7 @@ fn run_observe(args: u64) -> u64 {
         if rc == 0 && wmd_base.chr1[22] != 0 {
             hover_seen = hover_seen + 1
         }
-        if cycles >= 70 && (hover_wait == 0 || hover_seen >= 3) {
+        if cycles >= want_cycles && (hover_wait == 0 || hover_seen >= 3) {
             tries = 160
         } else {
             let _s: u64 = clockapi.sleep_ms(1500)
