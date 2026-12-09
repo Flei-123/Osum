@@ -8,11 +8,12 @@ import lib.modes.words_crash
 import lib.cmdword
 import serial
 import diag.safecmos
+import diag.safefilter
 import klog
 import sched.sched
 import fs.fs
 
-export { boot, tick, loop, clean, exhausted, fails, is_safe, fell_back, phase_now, crumb, prev_crumb, panic_extra, MAX_FAILS, status_text }
+export { boot, tick, loop, clean, exhausted, fails, is_safe, fell_back, phase_now, crumb, prev_crumb, panic_extra, MAX_FAILS, status_text, net_off, filter_level }
 
 const MAX_FAILS: u64 = 3
 const WD_TICKS: u64 = 4000
@@ -25,6 +26,7 @@ static mut cur_crumb_step: u64 = 0
 static mut cur_phase: u64 = 0
 static mut auto_on: u64 = 0
 static mut safe_on: u64 = 0
+static mut filter_now: u64 = 0
 static mut fell: u64 = 0
 static mut marked: u64 = 0
 static mut wd_last: u64 = 0
@@ -35,8 +37,6 @@ static mut g_t: u64 = 0
 static mut log_done: u64 = 0
 static mut chunk: [u8; 4096] = [0 as u8; 4096]
 
-static mut block_list: [u8; 141] = "nic nip nsvc nwait dhcp jarvis odb audio iwlboot iwlfwtest usbnet rndisonly i2chid hidpad hidgest wmplug sata ehci netdhot netlauf netvdemo \0"
-static mut block_prefix: [u8; 19] = "vgpu iwl intelgpu \0"
 static mut w_safe: [u8; 5] = "safe\0"
 static mut w_auto: [u8; 9] = "safeauto\0"
 static mut w_nofilter: [u8; 13] = "nosafefilter\0"
@@ -86,22 +86,6 @@ fn prev_crumb() -> u64 {
     return prev_crumb_step
 }
 
-fn tok_end(cmd: u64, i: u64) -> u64 {
-    var j: u64 = i
-    while kstate.get8(cmd + j) != 0 && kstate.get8(cmd + j) != 32 {
-        j = j + 1
-    }
-    return j
-}
-
-fn name_len(cmd: u64, i: u64, e: u64) -> u64 {
-    var j: u64 = i
-    while j < e && kstate.get8(cmd + j) != 61 {
-        j = j + 1
-    }
-    return j - i
-}
-
 fn word_len(w: u64) -> u64 {
     var n: u64 = 0
     while kstate.get8(w + n) != 0 {
@@ -112,87 +96,6 @@ fn word_len(w: u64) -> u64 {
 
 fn has_word(cmd: u64, w: u64) -> bool {
     return cmdword.find(cmd, w, word_len(w)) != 0
-}
-
-fn in_list(cmd: u64, i: u64, n: u64, list: u64) -> bool {
-    var p: u64 = 0
-    while kstate.get8(list + p) != 0 {
-        var q: u64 = p
-        while kstate.get8(list + q) != 0 && kstate.get8(list + q) != 32 {
-            q = q + 1
-        }
-        let l: u64 = q - p
-        if l == n && l > 0 {
-            var k: u64 = 0
-            var same: bool = true
-            while k < l {
-                if kstate.get8(list + p + k) != kstate.get8(cmd + i + k) {
-                    same = false
-                }
-                k = k + 1
-            }
-            if same {
-                return true
-            }
-        }
-        p = q
-        if kstate.get8(list + p) == 32 {
-            p = p + 1
-        }
-    }
-    return false
-}
-
-fn has_prefix(cmd: u64, i: u64, e: u64, list: u64) -> bool {
-    var p: u64 = 0
-    while kstate.get8(list + p) != 0 {
-        var q: u64 = p
-        while kstate.get8(list + q) != 0 && kstate.get8(list + q) != 32 {
-            q = q + 1
-        }
-        let l: u64 = q - p
-        if l > 0 && e - i >= l {
-            var k: u64 = 0
-            var same: bool = true
-            while k < l {
-                if kstate.get8(list + p + k) != kstate.get8(cmd + i + k) {
-                    same = false
-                }
-                k = k + 1
-            }
-            if same {
-                return true
-            }
-        }
-        p = q
-        if kstate.get8(list + p) == 32 {
-            p = p + 1
-        }
-    }
-    return false
-}
-
-fn filter(cmd: u64) -> u64 {
-    var removed: u64 = 0
-    var i: u64 = 0
-    while i < 4096 && kstate.get8(cmd + i) != 0 {
-        if kstate.get8(cmd + i) == 32 {
-            i = i + 1
-        } else {
-            let e: u64 = tok_end(cmd, i)
-            let n: u64 = name_len(cmd, i, e)
-            if in_list(cmd, i, n, (&block_list[0]) as u64) || has_prefix(cmd, i, e, (&block_prefix[0]) as u64) {
-                var k: u64 = i
-                while k < e {
-                    kstate.set8(cmd + k, 32 as u8)
-                    k = k + 1
-                }
-                removed = removed + 1
-            }
-            i = e
-        }
-    }
-    return removed
 }
 
 fn say(state: u64, msg: u64, v: u64) {
@@ -226,6 +129,10 @@ fn boot(state: u64, cmd: u64) {
         kstate.mode_add(state, modeadhoc.M_NOSAFEFILTER)
     }
     var msg_prev: bool = false
+    var level: u64 = safefilter.LEVEL_NONE
+    if explicit {
+        level = safefilter.command_level()
+    }
     if autom {
         auto_on = 1
         kstate.mode_add(state, modeadhoc.M_SAFEAUTO)
@@ -234,38 +141,37 @@ fn boot(state: u64, cmd: u64) {
         let ph: u64 = safecmos.cm_r(safecmos.CM_PHASE)
         let f: u64 = safecmos.cm_r(safecmos.CM_FAILS)
         let phase: u64 = ph & safecmos.PHASE_MASK
-        var valid: bool = m == safecmos.MAGIC && safecmos.cm_r(safecmos.CM_CHECK) == safecmos.check_of(ph, f) && phase <= 2 && f <= 200
+        let valid: bool = m == safecmos.MAGIC && safecmos.cm_r(safecmos.CM_CHECK) == safecmos.check_of(ph, f) && phase <= safecmos.PH_MAX && f <= 200
         if valid {
             prev_crumb_step = ph >> safecmos.CRUMB_SHIFT
         }
         var nf: u64 = 0
-        if valid && phase != 0 {
+        if valid && phase != safecmos.PH_GOOD {
             nf = f + 1
             fell = 1
-            want_safe = true
             msg_prev = true
-        } else if valid {
-            nf = 0
+            if !explicit {
+                level = safefilter.choose(phase, prev_crumb_step, nf)
+            }
         }
-        if explicit {
-            cm_store(2, nf)
-        } else if want_safe {
-            cm_store(2, nf)
+        if level != safefilter.LEVEL_NONE {
+            cm_store(safefilter.phase_of(level), nf)
         } else {
-            cm_store(1, nf)
+            cm_store(safecmos.PH_NORMAL, nf)
         }
         if msg_prev {
             kstate.mode_add(state, modeadhoc.M_SAFEFALL)
         }
     }
-    if want_safe {
+    if level != safefilter.LEVEL_NONE {
         safe_on = 1
+        filter_now = level
         kstate.mode_add(state, modeadhoc.M_SAFE)
         if !nofilter {
-            let _r: u64 = filter(cmd)
+            let _r: u64 = safefilter.apply(cmd, level)
         }
     }
-    if !want_safe {
+    if level == safefilter.LEVEL_NONE {
         return
     }
     if msg_prev {
@@ -278,6 +184,15 @@ fn boot(state: u64, cmd: u64) {
 
 fn is_safe() -> bool {
     return safe_on != 0
+}
+
+// True when this safe boot also switched the minimal remote way off (what iwl asks before it boots the firmware on its own).
+fn net_off() -> bool {
+    return safe_on != 0 && !safefilter.keeps_remote(filter_now)
+}
+
+fn filter_level() -> u64 {
+    return filter_now
 }
 
 fn fell_back() -> bool {
@@ -304,7 +219,7 @@ fn good(state: u64) {
         return
     }
     marked = 1
-    cm_store(0, 0)
+    cm_store(safecmos.PH_GOOD, 0)
 }
 
 fn clean(state: u64) {
