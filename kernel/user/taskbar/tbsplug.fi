@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import shell.hwcaps
+import keymap.kbdnames
+import libc.kcall
+import msg
+import netd.netstatus
+import fuiapp.svcnoti
+import taskbar.tbbase
+import taskbar.tbmetrics
+import taskbar.tbnet
+import traymic
+import fui.trayslots
+import ulib
+import taskbar.tbsbase
+import taskbar.tbsbattery
+import taskbar.tbsdiag
+
+const RM_SYS: u64 = 1843
+
+const RM_INFO: u64 = 0
+
+const RM_RECENT: u64 = 8
+
+const SYS_WM_PLUG_INFO: u64 = 2121
+
+const SYS_WM_PLUG_BARGET: u64 = 2125
+
+const PL_MAXPLUG: u64 = 1
+
+const NG_READY: u64 = 0
+
+const NG_STATE: u64 = 8
+
+const NG_UPKIND: u64 = 24
+
+const NG_HEALTH: u64 = 20
+
+const NET_NO_INTERNET: u64 = 4
+
+const SYS_NETVGET: u64 = 1310
+
+const NV_FALLBACK: u64 = 13
+
+const NV_FBVIEW: u64 = 14
+
+const SYS_KBD: u64 = 1703
+
+const KB_GET: u64 = 0
+
+static mut pb_txt: [u8; 256] = [0 as u8; 256]
+
+static mut pb_slots: u64 = 0
+
+static mut pb_sum: u64 = 0
+
+static mut minute_sum: u64 = 0
+
+static mut k_batt: [u8; 16] = "taskbar.battery\0"
+
+static mut k_nonet: [u8; 19] = "taskbar.no_network\0"
+
+static mut s_pct: [u8; 2] = "%\0"
+
+static mut k_remote: [u8; 15] = "taskbar.remote\0"
+
+static mut s_remote: [u8; 7] = "JARVIS\0"
+
+static mut k_remote_toast: [u8; 21] = "taskbar.remote_toast\0"
+
+static mut s_remote_toast: [u8; 40] = "JARVIS is controlling this computer\0\0\0\0\0"
+
+static mut rem_on: u64 = 0
+
+static mut k_dev: [u8; 13] = "taskbar.dev\0\0"
+
+static mut s_dev: [u8; 4] = "DEV\0"
+
+static mut rem_toasts: u64 = 0
+
+static mut noti_fresh: u64 = 0
+
+static mut s_micuse: [u8; 4] = "mic\0"
+
+static mut s_micmuted: [u8; 5] = "mic!\0"
+
+static mut snd_gen: u64 = 0
+
+fn status_build() -> bool {
+    let s_kN: u64 = tbmetrics.txt((&k_nonet[0 as usize]) as u64,
+        (&k_nonet[0 as usize]) as u64)
+    let s_ak: u64 = tbmetrics.txt((&k_batt[0 as usize]) as u64,
+        (&k_batt[0 as usize]) as u64)
+    tbmetrics.offset_read()
+    tbsbattery.clock_build()
+    let a: u64 = tbmetrics.full_of(tbbase.F_BAT)
+    tbbase.bat_have = 0
+    tbbase.bat_pct = 0
+    tbbase.bat_chg = 0
+    tbbase.bat_ac = 0
+    tbbase.bat_unknown = 0
+    let acv: u64 = tbsbattery.demo_pwr(hwcaps.PG_AC)
+    if !ulib.bad(acv) && acv != 0 {
+        tbbase.bat_ac = 1
+    }
+    let bst: u64 = tbsbattery.demo_pwr(hwcaps.PG_BATSTATE)
+    if !ulib.bad(bst) && (bst & 2) != 0 {
+        tbbase.bat_chg = 1
+    }
+    let pc: u64 = tbsbattery.demo_pwr(hwcaps.PG_BATPERCENT)
+    if !tbsbattery.battery_shown() || ulib.bad(pc) {
+        __mmio_write8((a) as *mut u8, 0 as u8)
+    } else {
+        tbbase.bat_have = 1
+        tbbase.bat_pct = pc
+        tbmetrics.bat_warn_check()
+        var at: u64 = 0
+        if !tbmetrics.glyphs_ok() {
+            at = tbmetrics.text_at_p(a, 0, s_ak)
+        }
+        at = tbmetrics.num_at(a, at, pc)
+        let _q: u64 = tbmetrics.text_at_p(a, at, (&s_pct[0 as usize]) as u64)
+    }
+    tbsbattery.battery_report()
+
+    let sn: u64 = tbmetrics.full_of(tbbase.F_SND)
+    tbbase.snd_da = 0
+    if tbsbattery.demo_aud(hwcaps.A_READY) == 1 {
+        tbbase.snd_da = 1
+        let v: u64 = tbsbattery.demo_aud(hwcaps.A_VOLUME)
+        if !ulib.bad(v) {
+            tbbase.snd_vol = v
+        }
+        tbbase.snd_mute = 0
+        if tbsbattery.demo_aud(tbbase.A_MUTED) == 1 {
+            tbbase.snd_mute = 1
+        }
+        let g2: u64 = ulib.sys(tbbase.SYS_AUDGET, hwcaps.A_VOLGEN, 0, 0)
+        if !ulib.bad(g2) {
+            snd_gen = g2
+        }
+        var at2: u64 = tbmetrics.num_at(sn, 0, tbbase.snd_vol)
+        let _q2: u64 = tbmetrics.text_at_p(sn, at2, (&s_pct[0 as usize]) as u64)
+    } else {
+        __mmio_write8((sn) as *mut u8, 0 as u8)
+    }
+    let ne: u64 = tbmetrics.full_of(tbbase.F_NET)
+
+    let st: u64 = netstatus.ui_state(ulib.sys(tbbase.SYS_NETGET, NG_STATE, 0, 0))
+    let uk: u64 = ulib.sys(tbbase.SYS_NETGET, NG_UPKIND, 0, 0)
+    tbbase.net_kind = 0
+    if !ulib.bad(uk) {
+        tbbase.net_kind = uk
+    }
+    tbnet.sample_level(tbbase.net_kind)
+    tbbase.net_da = 1
+    if ulib.bad(st) {
+        tbbase.net_da = 0
+    }
+    if ulib.bad(st) {
+        tbbase.net_state = 0
+    } else {
+        tbbase.net_state = st
+    }
+    tbbase.net_health = 0
+    if tbbase.net_state == 3 {
+        let nh: u64 = ulib.sys(tbbase.SYS_NETGET, NG_HEALTH, 0, 0)
+        if !ulib.bad(nh) && nh >= 2 && nh <= 4 {
+            tbbase.net_health = nh
+            tbbase.net_state = NET_NO_INTERNET
+        }
+    }
+
+    let fb: u64 = ulib.sys(SYS_NETVGET, 0, NV_FALLBACK, 0)
+    if ulib.bad(fb) {
+        tbbase.nv_fall = 0
+    } else {
+        tbbase.nv_fall = fb
+    }
+    let fv: u64 = ulib.sys(SYS_NETVGET, 0, NV_FBVIEW, 0)
+    if !ulib.bad(fv) && fv == 2 {
+        tbbase.nv_faking = 1
+    } else {
+        tbbase.nv_faking = 0
+    }
+    let rd: u64 = ulib.sys(tbbase.SYS_NETGET, NG_READY, 0, 0)
+    var ip: u64 = 0
+    if !ulib.bad(rd) && rd != 0 {
+        ip = ulib.sys(tbbase.SYS_NETGET, tbbase.NG_IP, 0, 0)
+        if ulib.bad(ip) {
+            ip = 0
+        }
+    }
+    if tbbase.net_da == 0 {
+        __mmio_write8((ne) as *mut u8, 0 as u8)
+    } else if ip == 0 {
+        let _q: u64 = tbmetrics.text_at_p(ne, 0, s_kN)
+    } else {
+        var at: u64 = tbmetrics.num_at(ne, 0, (ip >> 24) & 255)
+        at = tbmetrics.text_at_p(ne, at, (&tbsbase.s_dot[0 as usize]) as u64)
+        at = tbmetrics.num_at(ne, at, (ip >> 16) & 255)
+        at = tbmetrics.text_at_p(ne, at, (&tbsbase.s_dot[0 as usize]) as u64)
+        at = tbmetrics.num_at(ne, at, (ip >> 8) & 255)
+        at = tbmetrics.text_at_p(ne, at, (&tbsbase.s_dot[0 as usize]) as u64)
+        at = tbmetrics.num_at(ne, at, ip & 255)
+    }
+
+    noti_fresh = svcnoti.noti_new()
+    tbbase.noti_count = noti_fresh
+    traymic.refresh()
+    let mb: u64 = tbmetrics.full_of(tbbase.F_MIC)
+    if !traymic.visible() {
+        __mmio_write8((mb) as *mut u8, 0 as u8)
+    } else if traymic.muted() {
+        let _mt: u64 = tbmetrics.text_at_p(mb, 0, (&s_micmuted[0 as usize]) as u64)
+    } else {
+        let _mt2: u64 = tbmetrics.text_at_p(mb, 0, (&s_micuse[0 as usize]) as u64)
+    }
+
+    let lg: u64 = tbmetrics.full_of(tbbase.F_LANG)
+    let lc: u64 = msg.lang()
+    if tbsbase.cf_lang == 0 || lc == 0 || __mmio_read8((lc) as *mut u8) == 0 as u8 {
+        __mmio_write8((lg) as *mut u8, 0 as u8)
+    } else {
+        var u0: u64 = __mmio_read8((lc) as *mut u8) as u64
+        var u1: u64 = __mmio_read8((lc + 1) as *mut u8) as u64
+        if u0 >= 97 && u0 <= 122 {
+            u0 = u0 - 32
+        }
+        if u1 >= 97 && u1 <= 122 {
+            u1 = u1 - 32
+        }
+        __mmio_write8((lg) as *mut u8, u0 as u8)
+        __mmio_write8((lg + 1) as *mut u8, u1 as u8)
+        __mmio_write8((lg + 2) as *mut u8, 0 as u8)
+        let kl: u64 = ulib.sys(SYS_KBD, KB_GET, 0, 0)
+        if !ulib.bad(kl) && kl != 0 && kl < kbdnames.COUNT {
+            var li: u64 = 0
+            while li < kbdnames.NAME_LEN && kbdnames.name_at(kl, li) != 0 {
+                var ch: u64 = kbdnames.name_at(kl, li)
+                if ch >= 97 && ch <= 122 {
+                    ch = ch - 32
+                }
+                __mmio_write8((lg + li) as *mut u8, ch as u8)
+                li = li + 1
+            }
+            __mmio_write8((lg + li) as *mut u8, 0 as u8)
+        }
+    }
+
+    let rm: u64 = tbmetrics.full_of(tbbase.F_REM)
+    let rn: u64 = ulib.sys(RM_SYS, RM_INFO, RM_RECENT, 0)
+    if !ulib.bad(rn) && rn == 1 {
+        let _qr: u64 = tbmetrics.text_at_p(rm, 0, tbmetrics.txt((&k_remote[0 as usize]) as u64,
+            (&s_remote[0 as usize]) as u64))
+        if rem_on == 0 {
+            rem_on = 1
+            rem_toasts = rem_toasts + 1
+            let tp: u64 = tbmetrics.txt((&k_remote_toast[0 as usize]) as u64,
+                (&s_remote_toast[0 as usize]) as u64)
+            let _rt: u64 = svcnoti.noti_post(2, tp, tbmetrics.tlen(tp) + 1)
+        }
+    } else if tbsdiag.dev_marker() {
+        let _qd: u64 = tbmetrics.text_at_p(rm, 0, tbmetrics.txt((&k_dev[0 as usize]) as u64,
+            (&s_dev[0 as usize]) as u64))
+        rem_on = 0
+    } else {
+        __mmio_write8((rm) as *mut u8, 0 as u8)
+        rem_on = 0
+    }
+    var sum: u64 = 1469598103934665603 ^ (tbbase.net_state *% 2654435761)
+
+    sum = sum ^ ((tbbase.nv_faking * 3 + tbbase.nv_fall) *% 40503)
+
+    sum = sum ^ ((tbbase.bat_ac * 5 + tbbase.bat_chg * 11) *% 69069)
+    sum = sum ^ (tbbase.noti_count *% 7919)
+    sum = sum ^ ((trayslots.order_code() * 16 + trayslots.hidden_mask()) *% 104729)
+    sum = sum ^ (tbbase.apps_sig *% 15485863)
+    var q: u64 = 0
+    while q < tbbase.F_N {
+        let p: u64 = tbmetrics.full_of(q)
+        var k: u64 = 0
+        while __mmio_read8((p + k) as *mut u8) != 0 as u8 && k < 31 {
+            let z: u64 = __mmio_read8((p + k) as *mut u8) as u64
+            sum = (sum ^ z) *% 1099511628211
+            k = k + 1
+        }
+        q = q + 1
+    }
+    let changed: bool = sum != minute_sum
+    minute_sum = sum
+    return changed
+}
+
+fn plugbar_read() -> bool {
+    if pb_slots == 0 {
+        let m: u64 = ulib.sys(SYS_WM_PLUG_INFO, 0, PL_MAXPLUG, 0)
+        if ulib.bad(m) || m == 0 {
+            pb_slots = tbbase.PB_MAX + 1
+        } else if m > tbbase.PB_MAX {
+            pb_slots = tbbase.PB_MAX
+        } else {
+            pb_slots = m
+        }
+    }
+    if pb_slots > tbbase.PB_MAX {
+        return false
+    }
+    var sum: u64 = 1469598103934665603
+    var i: u64 = 0
+    while i < pb_slots {
+        let p: u64 = plug_text(i)
+        let n: u64 = kcall.sys4(SYS_WM_PLUG_BARGET, i, p, 31, 0)
+        if ulib.bad(n) || n == 0 {
+            __mmio_write8((p) as *mut u8, 0 as u8)
+        } else {
+            __mmio_write8((p + n) as *mut u8, 0 as u8)
+        }
+        var k: u64 = 0
+        while __mmio_read8((p + k) as *mut u8) != 0 as u8 && k < 31 {
+            let z: u64 = __mmio_read8((p + k) as *mut u8) as u64
+            sum = (sum ^ z) *% 1099511628211
+            k = k + 1
+        }
+        sum = (sum ^ (i + 1)) *% 1099511628211
+        i = i + 1
+    }
+    let changed: bool = sum != pb_sum
+    pb_sum = sum
+    return changed
+}
+
+fn plug_text(i: u64) -> u64 {
+    return (&pb_txt[0 as usize]) as u64 + i * 32
+}
