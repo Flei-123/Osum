@@ -873,16 +873,15 @@ if [ -n "${STONES:-}" ]; then
     ARGS+=($(devstones_spec "$STONES"))
     sagen "stein        curl git (+https helpers) make tcc aus $STONES"
 fi
-# WLAN-8265 (HP EliteBook): bundle Intel's firmware on the test and universal sticks (not public). The blob is never in git: it is taken from a
-# cache file (WLAN_FW_FILE, default /root/fw-cache/iwlwifi-8265-36.ucode), checked against its SHA-256 pin, and copied unmodified to
-# /lib/firmware/intel/iwlwifi/ together with Intel's licence text (docs/WLAN-8265.md section 3). Not bundled in a plain public image.
-WLAN_FW_FILE=${WLAN_FW_FILE:-/root/fw-cache/iwlwifi-8265-36.ucode}
-WLAN_FW_PIN=1336afcd028ed094d1fe33893c84c273bb5711be52970040344a75a12f276d56
-WLAN_FW_LIC=${WLAN_FW_LIC:-/root/fw-cache/LICENCE.iwlwifi_firmware}
-if { [ "$IMAGE_PROFILE" != public ] || [ "$UNIVERSAL" = 1 ]; } && [ -r "$WLAN_FW_FILE" ] && [ "$(sha256sum "$WLAN_FW_FILE" | cut -d' ' -f1)" = "$WLAN_FW_PIN" ]; then
-    ARGS+=(/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ "/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode=$WLAN_FW_FILE")
+# WLAN-8265 (HP EliteBook): bundle Intel's firmware on the test and universal sticks (not public). Pin, cache and licence handling live in
+# tools/usbimg/wlanfw.sh (shared with the OTA dev feed); the blob is copied unmodified to /lib/firmware/intel/iwlwifi/.
+WLAN_FW_ARGS=()
+if [ "$IMAGE_PROFILE" != public ] || [ "$UNIVERSAL" = 1 ]; then
+    mapfile -t WLAN_FW_ARGS < <(bash tools/usbimg/wlanfw.sh)
+fi
+if [ "${#WLAN_FW_ARGS[@]}" -gt 0 ]; then
+    ARGS+=(/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ "${WLAN_FW_ARGS[@]}")
     FW_DIRS_DONE=1
-    [ -r "$WLAN_FW_LIC" ] && ARGS+=("/lib/firmware/intel/iwlwifi/LICENCE.iwlwifi_firmware=$WLAN_FW_LIC")
     sagen "wlan fw     iwlwifi-8265-36.ucode (pinned) to /lib/firmware/intel/iwlwifi/"
 else
     sagen "wlan fw     not bundled (file or SHA pin missing, or plain public image)"
