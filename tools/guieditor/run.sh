@@ -179,7 +179,7 @@ aus = im.crop((115, 170, 1020, 430))
 zaehl = {}
 for p in aus.getdata():
     zaehl[p] = zaehl.get(p, 0) + 1
-farben = [c for c, n in zaehl.items() if n > 120 and sum(c) < 600]
+farben = [c for c, n in zaehl.items() if n > 50 and sum(c) < 600]
 print("farben=%d" % len(farben))
 for c in sorted(farben, key=lambda c: -zaehl[c])[:8]:
     print("  %s %d" % (str(c), zaehl[c]))
