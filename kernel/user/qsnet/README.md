@@ -3,7 +3,8 @@
 Quick-settings network panel. `kernel/user/qsnet.fi` keeps the export block and one-line wrappers.
 
 - `qsnbase`: shared statics.
-- `qsnstate`: network state helpers (SSID, link kind, text, poll watch).
+- `qsnstatus`: network state helpers (SSID, link kind, status text, poll watch, report lines).
+- `qsnlink`: link/row helpers (wired state, row text, text fitting, back/open page).
 - `qsnbuild`: row/footer/header builders and reveal animation.
 - `qsnpanel`: list, password and saved-network panels, `poll`.
 - `qsntrace`: trace boxes for the gate witness.

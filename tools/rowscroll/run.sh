@@ -83,7 +83,7 @@ mutate uw-total-no-gaps "sum = sum + gap" "sum = sum + 0" unitwin.fi $UW
 # Wiring: the remaining scrollers run on a pane (fui.viewport) and no longer keep a whole-row index of their own.
 wired "Wi-Fi list opens a scroll pane" kernel/user/qsnet/qsnpanel.fi 'fuiscene.pane_open_sized(box, qsnbase.PANE_SLOT'
 wired "Wi-Fi list windows its units by the pane offset" kernel/user/qsnetplan.fi 'unitwin.uw_first('
-wired "Wi-Fi list follows the pane offset in poll" kernel/user/qsnet/qsnstate.fi 'window_moved()'
+wired "Wi-Fi list follows the pane offset in poll" kernel/user/qsnet/qsnstatus.fi 'window_moved()'
 if grep -q 'scroll_rows\|wheel_poll' kernel/user/qsnet.fi kernel/user/qsnet/*.fi kernel/user/qsnetplan.fi; then bad "Wi-Fi list still has a row-index wheel scroller"; else ok "Wi-Fi list has no row-index wheel scroller left"; fi
 wired "virtual list opens a scroll pane" kernel/user/rowlist.fi 'fuiscene.pane_open_sized(parent, slot'
 wired "virtual list rebuilds when the built window moves" kernel/user/rowlist.fi 'fn follow('
