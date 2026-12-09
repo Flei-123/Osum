@@ -46,6 +46,20 @@ echo "        book: $(e2_book list | tr '\t\n' ' |')"
 grep -qa 'ENROLLED' "$OUT/server.log" && e2_ok "server log shows ENROLLED" || e2_bad "no ENROLLED line"
 e2_stop_vms
 
+echo "== 2b. same hardware with another MAC = same hw id and name; untouched QEMU MAC is never enrolled"
+HW_IDS_AB=$(e2_book list | awk -F'\t' '$2 ~ /^LIVE-/ {print $5}' | sort)
+[ "$(echo "$HW_IDS_AB" | grep -cE '^[0-9a-f]{8}$')" = 2 ] && [ "$(echo "$HW_IDS_AB" | uniq | wc -l)" = 2 ] \
+    && e2_ok "both VMs report a different hardware id" || e2_bad "hardware ids: '$HW_IDS_AB'"
+e2_live_boot "$STICK" c SERIAL-AAA1 52:54:00:e2:00:03; e2_live_boot "$STICK" d SERIAL-DDD4 52:54:00:12:34:56
+e2_wait_hosts '^LIVE-' 3 900 && e2_ok "the rebooted machine enrolled again (new key)" || e2_bad "no third enrolled device"
+e2_wait_line "$OUT/live-d.txt" '^jarvisd: device name ' 900 || e2_bad "default-MAC VM never started jarvisd"
+sleep 40
+[ "$(e2_book list | awk -F'\t' '$2 ~ /^LIVE-/ {print $5}' | sort -u | wc -l)" = 2 ] \
+    && e2_ok "rebooted machine: same hardware id as before (2 ids for 3 devices)" || e2_bad "hw ids after reboot: $(e2_book list | tr '\t\n' ' |')"
+[ "$(e2_book list | awk -F'\t' '$4 != "-"' | wc -l)" = 3 ] \
+    && e2_ok "VM with the default QEMU MAC got no enrollment owner" || e2_bad "default-MAC VM was enrolled: $(e2_book list | tr '\t\n' ' |')"
+e2_stop_vms
+
 echo "== 3. install twice with the same typed name, restart from the disks"
 bash tools/devname/disk.sh "$OUT/disk" > "$OUT/disk.log" 2>&1 || { e2_bad "foreign disk"; tail -3 "$OUT/disk.log"; }
 cp "$OUT/disk/foreign.img" "$OUT/d1.img"; cp "$OUT/disk/foreign.img" "$OUT/d2.img"
