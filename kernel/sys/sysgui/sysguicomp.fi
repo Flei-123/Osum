@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ipc.cap
+import gfx.cursor
+import lib.errno
+import gfx.fb
+import fs.file
+import fs.fs
+import lib.kstate
+import fs.nidx
+import drv.hid.ps2m
+import sys.sys.sxnumwinfo
+import sys.sys.sxnumwm
+import sys.sysfile
+import sys.sysgpu
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import fs.unixsock
+import gfx.vmode
+import ui.wig
+import ui.wm
+import ui.wm.wmthumb
+import lib.modes.words_vgpu
+import sys.sysgui.sysguidisp
+import sys.sysgui.sysguiwm
+
+static mut trust_buf: [u8; 1040] = [0 as u8; 1040]
+
+static mut start_head: u64 = 0
+
+fn wm_trust(state: u64, me: u64, op: u64, no: u64, p: u64, n: u64) -> u64 {
+    if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
+        return cap.err(cap.E_RIGHTS)
+    }
+    if op == sxnumwm.TR_ASK {
+        if no == 0 || n == 0 || n > 1024 {
+            return cap.err(cap.E_INVALID)
+        }
+        let buf: u64 = (&trust_buf[0]) as u64
+        var k: u64 = 0
+        while k < 1040 {
+            kstate.set8(buf + k, 0 as u8)
+            k = k + 1
+        }
+        if !sysuser.copy_in(state, me, buf, p, n) {
+            return cap.err(cap.E_INVALID)
+        }
+        if !wm.trust_ask(state, no, buf, n) {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return 0
+    }
+    if op == sxnumwm.TR_ICON {
+        return sysguiwm.trust_icon(state, me, no, p, n)
+    }
+    if op == sxnumwm.TR_POLL {
+        return wm.trust_poll(state, no)
+    }
+    if op == sxnumwm.TR_CANCEL {
+        wm.trust_cancel(state, no)
+        return 0
+    }
+    return cap.err(cap.E_INVALID)
+}
+
+fn shm_fd(state: u64, me: u64, k: u64) -> u64 {
+    unixsock.shm_ref(state, k)
+    let of: u64 = file.open_alloc(state, file.K_SHM, k, 0)
+    if of >= file.MAX_OPEN {
+        unixsock.shm_unref(state, k)
+        return cap.err(cap.E_EXHAUSTED)
+    }
+    let fd: u64 = file.fd_alloc(state, me, 0)
+    if fd >= file.MAX_FD {
+        file.open_unref(state, of)
+        unixsock.shm_unref(state, k)
+        return cap.err(cap.E_EXHAUSTED)
+    }
+    file.fd_set(state, me, fd, of)
+    return fd
+}
+
+fn comp_call(state: u64, me: u64, op: u64, a: u64, b: u64) -> u64 {
+    if op == sxnumwm.CP_ATTACH {
+        let r: u64 = wm.cp_attach(state, me)
+        if r == 0 {
+            return 0
+        }
+        if r == 1 {
+            return cap.err(cap.E_UNSUPPORTED)
+        }
+        return cap.err(cap.E_EXHAUSTED)
+    }
+    if op == sxnumwm.CP_WAIT {
+        let r: u64 = wm.cp_wait(state, me, a, b)
+        if r == wm.CP_NOT {
+            return cap.err(cap.E_RIGHTS)
+        }
+        return r
+    }
+    if op == sxnumwm.CP_PRESENT {
+        let r: u64 = wm.cp_present(state, me)
+        if r == wm.CP_NOT {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if r == wm.CP_BUSY {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return r
+    }
+    if op == sxnumwm.CP_PAGE {
+        let k: u64 = wm.cp_page_object(state)
+        if k >= unixsock.USHM_MAX {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return shm_fd(state, me, k)
+    }
+    if op == sxnumwm.CP_DETACH {
+        let r: u64 = wm.cp_detach(state, me)
+        if r == wm.CP_NOT {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if r == wm.CP_BUSY {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return 0
+    }
+    if op == sxnumwm.CP_STAT {
+        return wm.cp_stat(state, a)
+    }
+    if op == sxnumwm.CP_GPU_OPEN {
+        return sysgpu.open(state, a, b)
+    }
+    if op == sxnumwm.CP_GPU_FRAME {
+        return sysgpu.frame(state, me, a, b)
+    }
+    if op == sxnumwm.CP_GPU_READ {
+        return sysgpu.read(state, me, a, b)
+    }
+    if op == sxnumwm.CP_GPU_STAT {
+        return sysgpu.stat(a)
+    }
+    if op == sxnumwm.CP_LOG {
+        let k: u64 = wm.cp_log(state, me, a)
+        if k == wm.CP_NOT {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if k == wm.CP_BUSY {
+            return 0
+        }
+        if k >= unixsock.USHM_MAX {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return shm_fd(state, me, k)
+    }
+    return cap.err(cap.E_INVALID)
+}
+
+fn wm_thumb(state: u64, me: u64, id: u64, out: u64, size: u64) -> u64 {
+    if !sysguiwm.is_taskbar(state, me) || wm.lock_on(state) {
+        return cap.err(cap.E_RIGHTS)
+    }
+    let tw: u64 = size & 0xFFFF
+    let th: u64 = (size >> 16) & 0xFFFF
+    if !wmthumb.dims_ok(tw, th) {
+        return cap.err(cap.E_INVALID)
+    }
+    let w: u64 = wm.by_id(state, id)
+    if w >= wm.MAX_WIN {
+        return cap.err(cap.E_NOTFOUND)
+    }
+    if wm.win_layer(state, w) == wm.L_DESK || !wm.allowed(state, w) {
+        return cap.err(cap.E_RIGHTS)
+    }
+    if !wmthumb.has_pixels(state, w) {
+        return cap.err(cap.E_NOTFOUND)
+    }
+    let row: u64 = sysguidisp.blockb(state)
+    var y: u64 = 0
+    while y < th {
+        wmthumb.fill_row(state, w, y, tw, th, row)
+        if !sysuser.copy_out(state, me, out + y * tw * 4, row, tw * 4) {
+            return cap.err(cap.E_INVALID)
+        }
+        y = y + 1
+    }
+    return 0
+}
+
+const BLIT_STRIDE_MAX: u64 = 0x1000000
+
+fn do_blit(state: u64, me: u64, i: u64, xy: u64, wh: u64, src: u64, stride: u64) -> u64 {
+    if stride > BLIT_STRIDE_MAX || (src & 3) != 0 {
+        return cap.err(cap.E_INVALID)
+    }
+    let x: u64 = (xy >> 16) & 0xFFFF
+    let y: u64 = xy & 0xFFFF
+    let clip: u64 = wm.blit_clip(state, i, x, y, (wh >> 16) & 0xFFFF, wh & 0xFFFF)
+    if clip == 0 {
+        return 0
+    }
+    let bw: u64 = clip >> 16
+    let bh: u64 = clip & 0xFFFF
+    var row: u64 = 0
+    while row < bh {
+        let dst: u64 = wm.blit_row_addr(state, i, x, y + row)
+        if !sysuser.copy_in(state, me, dst, src + row * stride, bw * 4) {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.blit_clear_alpha(dst, bw)
+        row = row + 1
+    }
+    wm.damage_rect(state, i, x, y, bw, bh)
+    wm.compose(state)
+    return 0
+}
+
+fn wm_symbol(state: u64, me: u64, id: u64, src: u64, len: u64) -> u64 {
+    if !sysguiwm.is_taskbar(state, me) || wm.lock_on(state) {
+        return cap.err(cap.E_RIGHTS)
+    }
+    let w: u64 = wm.by_id(state, id)
+    if w >= wm.MAX_WIN {
+        return cap.err(cap.E_NOTFOUND)
+    }
+    if len == 0 {
+        wm.symbol_clear(state, w)
+        return 0
+    }
+    if len != wm.SYMBOL_BYTES {
+        return cap.err(cap.E_INVALID)
+    }
+    let dst: u64 = wm.symbol_begin(state, w)
+    if dst == 0 {
+        return cap.err(cap.E_EXHAUSTED)
+    }
+    if !sysuser.copy_in(state, me, dst, src, len) {
+        wm.symbol_clear(state, w)
+        return cap.err(cap.E_INVALID)
+    }
+    wm.symbol_commit(state, w)
+    wm.compose(state)
+    return 0
+}
+
+fn wig_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
+    a3: u64, a4: u64) -> u64 {
+    if number == sxnumwm.WIG_SCAN {
+        return sysfile.do_scan(state, me, a0, a1, a2)
+    }
+    if number == sxnumwm.WIG_JRNL {
+        return sysfile.do_jrnl(state, me, a0, a1, a2)
+    }
+    if number == sxnumwm.WIG_IDXINFO {
+        if a0 == sxnumwm.WX_INODES {
+            return fs.inode_count(state)
+        }
+        if a0 == sxnumwm.WX_IUSED {
+            return fs.used_inodes(state)
+        }
+        if a0 == sxnumwm.WX_JSEQ {
+            return nidx.seq(state)
+        }
+        if a0 == sxnumwm.WX_JLOST {
+            return nidx.lost(state)
+        }
+        if a0 == sxnumwm.WX_JRING {
+            return nidx.MAXJ
+        }
+        if a0 == sxnumwm.WX_REC {
+            return nidx.REC
+        }
+        if a0 == sxnumwm.WX_ROOT {
+            return fs.root(state)
+        }
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !wm.ready(state) || !wig.ready(state) {
+        return sysuser.neg(errno.E_NODEV)
+    }
+    if number == sxnumwm.WIG_KERN {
+        return wig.kern_of(state, a0, a1, a2, a3) as u64
+    }
+    if number == sxnumwm.WIG_GLYPH {
+        let n: u64 = wig.glyph_into(state, me, a0, a1, a2, a3, a4)
+        if n == 0 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        return n
+    }
+    if number == sxnumwm.WIG_CLIPSET {
+        if a1 > wig.CLIP_MAX {
+            return sysuser.neg(errno.E_RANGE)
+        }
+        return wig.clip_set(state, me, a0, a1)
+    }
+    if number == sxnumwm.WIG_CLIPGET {
+        return wig.clip_get(state, me, a0, a1)
+    }
+    if number == sxnumwm.WIG_SCREEN {
+        if a0 == sxnumwinfo.WS_W {
+            return fb.width(state)
+        }
+        if a0 == sxnumwinfo.WS_H {
+            return fb.height(state)
+        }
+        if a0 == sxnumwinfo.WS_MX {
+            return ps2m.x(state)
+        }
+        if a0 == sxnumwinfo.WS_MY {
+            return ps2m.y(state)
+        }
+        if a0 == sxnumwinfo.WS_BTN {
+            return ps2m.buttons(state)
+        }
+        if a0 == sxnumwinfo.WS_CLIPLEN {
+            return wig.clip_len(state)
+        }
+        if a0 == sxnumwinfo.WS_SCALE {
+            return fb.uiscale(state)
+        }
+        if a0 == sxnumwinfo.WS_SCALEPCT {
+            return wm.hd_scale(state, 0)
+        }
+        if a0 == sxnumwinfo.WS_RECPCT {
+            return vmode.dpi_scale(state, fb.width(state))
+        }
+        if a0 == sxnumwinfo.WS_HEADS {
+            return wm.hd_count(state)
+        }
+        if a0 == sxnumwinfo.WS_STARTHEAD {
+            if a1 == 1 {
+                if a2 >= 8 {
+                    return sysuser.neg(errno.E_INVAL)
+                }
+                start_head = a2
+            }
+            return start_head
+        }
+        if a0 == sxnumwinfo.WS_HEADPOS {
+            if !wm.set_head_position(state, a1, a2 & 0xFFFF, (a2 >> 16) & 0xFFFF) {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            return 0
+        }
+        if a0 == sxnumwinfo.WS_HEADSCALE {
+            if !wm.set_head_scale(state, a1, a2) {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            return 0
+        }
+        if a0 == sxnumwinfo.WS_HEADHOT {
+            if !kstate.mode_on(state, words_vgpu.M_VGPUHEADS) || !wm.hot_toggle_head(state, a1) {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            return 0
+        }
+        if a0 == sxnumwinfo.WS_DISPMODE {
+            if a1 == 1 {
+                if !wm.set_display_mode(state, a2 != 0) {
+                    return sysuser.neg(errno.E_INVAL)
+                }
+            }
+            return wm.display_mode(state)
+        }
+        if a0 == sxnumwinfo.WS_HEAD {
+            if a2 == 4 {
+                if wm.hd_present(state, a1) {
+                    return 1
+                }
+                return 0
+            }
+            if a2 == 5 && a1 == 0 {
+                return wm.hd_scale(state, 0)
+            }
+            if !wm.hd_present(state, a1) {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            if a2 == 0 {
+                return wm.hd_x(state, a1)
+            }
+            if a2 == 1 {
+                return wm.hd_y(state, a1)
+            }
+            if a2 == 2 {
+                return wm.hd_w(state, a1)
+            }
+            if a2 == 3 {
+                return wm.hd_h(state, a1)
+            }
+            if a2 == 5 {
+                return wm.hd_scale(state, a1)
+            }
+            return sysuser.neg(errno.E_INVAL)
+        }
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if number == sxnumwm.WIG_CURSOR {
+        if a0 >= cursor.FORMEN {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        wig.set_shape(state, a0)
+        return 0
+    }
+    let slot: u64 = cap.find(state, me, a0)
+    if slot >= cap.MAX_CAPS {
+        return sysuser.neg(errno.E_BADF)
+    }
+    if cap.kind_at(state, me, slot) != cap.K_CHANNEL {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !cap.rights_contains(cap.rights_at(state, me, slot), cap.R_WRITE) {
+        return sysuser.neg(errno.E_ACCES)
+    }
+    let i: u64 = sysguiwm.win_of(state, cap.object_at(state, me, slot))
+    if i >= wm.MAX_WIN {
+        return sysuser.neg(errno.E_BADF)
+    }
+    var stride: u64 = a4
+    if stride == 0 {
+        stride = (a2 >> 16) & 0xFFFF
+    }
+    return wig.blit(state, me, i, (a1 >> 16) & 0xFFFF, a1 & 0xFFFF,
+        (a2 >> 16) & 0xFFFF, a2 & 0xFFFF, a3, stride)
+}
