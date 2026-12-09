@@ -21,7 +21,7 @@ Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/seti
 
 ## Entry program split (`kernel/user/settings.fi`)
 
-`settings.fi` only holds `u_start` (scene start-up) and the main loop. The rest moved here verbatim, so each module stays under ~300 lines:
+`settings.fi` only holds `u_start` (scene start-up) and the main loop. The rest moved here (the button chain became one `on_<id>` function per button), so each module stays under ~300 lines:
 
 - `setconst` / `setkeys` / `setstate`: former file-level consts, message-key strings and state statics. Loop-local state that handlers share
   (`arr_*`, `net_ahead`, `ping_vor`, `deadline_ahead`) is a static in `setstate` now.
