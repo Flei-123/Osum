@@ -10,6 +10,8 @@
 # parameters in the window table (header words 12 / 13, row word 11 bits 34 / 35 / 40..47, `wmblurpub.fi`); `wmd` reproduces the pixels from
 # the backdrop it composed itself (`wmd_blur.fi`) and the judge compares them with the screen.
 #
+# `blurwin=1` switches the blur windows on (off by default: a frame with them costs 30 - 140 ms).
+#
 # Gates: wmd composed blur-window pixels (`blur=` in the cycle line); NOT ONE judged pixel differs; the PICTURE ALONE shows the grain of the
 # taskbar (no oracle involved). Counter-proofs `noblur=1` (plain backdrop instead of the blurred one) and `noglass=1` (no plate mix): the
 # pixels stay judged but are not reproduced, the judge MUST see differing pixels.
@@ -52,7 +54,7 @@ maxkv() {
 }
 
 echo "== 1. blur and glass composed in ring 3 =="
-run std
+WMDARGS="blurwin=1" run std
 S="$D/std/serial.txt"
 grep -aq '^wmd: ready screen=' "$S" && ok "wmd found the screen and the window table page" || bad "wmd did not start"
 N=$(grep -ac '^wmd: cycle ' "$S")
@@ -77,7 +79,7 @@ fi
 
 for proof in noblur noglass; do
     echo "== counter-proof: $proof =="
-    WMDARGS="$proof=1" run "$proof"
+    WMDARGS="blurwin=1,$proof=1" run "$proof"
     SP="$D/$proof/serial.txt"
     DP=$(sumkv "$SP" differ)
     echo "        differ_sum=$DP"
