@@ -1,0 +1,241 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import msg
+import libc.regio
+import settings.setbase
+import settings.setdevice
+import setroute
+import setside
+import settings.setsyscat
+import settings.settok
+
+static mut pkg_empty: [u8; 2] = [0 as u8; 2]
+
+static mut kwkey: [u8; 16] = "settings.kw\0\0\0\0\0"
+
+static mut srch_word: [u8; 48] = [0 as u8; 48]
+
+fn page_name(p: u64) -> u64 {
+    let title: u64 = setroute.page_title(p)
+    if title != 0 {
+        return title
+    }
+    return ((&setbase.tab_buf[0 as usize]) as u64) + p * 40
+}
+
+fn page_matches(p: u64) -> bool {
+    let q: u64 = (&setbase.e_srch[0 as usize]) as u64
+    if regio.read8_at(q, 0) == 0 {
+        return true
+    }
+    if p < setbase.R_ANZ && setroute.ready() {
+        return setroute.page_shown(p)
+    }
+
+    let kb: u64 = (&kwkey[0 as usize]) as u64
+    if p >= 30 {
+        __mmio_write8((kb + 11) as *mut u8, 51 as u8)
+        __mmio_write8((kb + 12) as *mut u8, (48 + (p - 30)) as u8)
+        __mmio_write8((kb + 13) as *mut u8, 0 as u8)
+    } else if p >= 20 {
+        __mmio_write8((kb + 11) as *mut u8, 50 as u8)
+        __mmio_write8((kb + 12) as *mut u8, (48 + (p - 20)) as u8)
+        __mmio_write8((kb + 13) as *mut u8, 0 as u8)
+    } else if p >= 10 {
+        __mmio_write8((kb + 11) as *mut u8, 49 as u8)
+        __mmio_write8((kb + 12) as *mut u8, (48 + (p - 10)) as u8)
+        __mmio_write8((kb + 13) as *mut u8, 0 as u8)
+    } else {
+        __mmio_write8((kb + 11) as *mut u8, (48 + p) as u8)
+        __mmio_write8((kb + 12) as *mut u8, 0 as u8)
+    }
+    var kw: u64 = (&pkg_empty[0 as usize]) as u64
+    if p < setbase.R_ANZ {
+        kw = msg.get(kb)
+    }
+    let wb: u64 = (&srch_word[0 as usize]) as u64
+    var i: u64 = 0
+    while regio.read8_at(q, i) != 0 {
+        while regio.read8_at(q, i) == 32 {
+            i = i + 1
+        }
+        var n: u64 = 0
+        while regio.read8_at(q, i) != 0 && regio.read8_at(q, i) != 32 && n + 1 < 48 {
+            __mmio_write8((wb + n) as *mut u8, regio.read8_at(q, i) as u8)
+            n = n + 1
+            i = i + 1
+        }
+        __mmio_write8((wb + n) as *mut u8, 0 as u8)
+        if n > 0 {
+            if !setdevice.contains_ci(page_name(p), wb) && !setdevice.contains_ci(setsyscat.cat_name(setsyscat.cat_of(p)), wb)
+                && !setdevice.contains_ci(kw, wb) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn nav_compute() {
+    setbase.nav_n = 0
+    let _qp: u64 = setroute.query_pages((&setbase.e_srch[0 as usize]) as u64)
+    setdevice.res_build()
+    var i: u64 = 0
+    while i < setdevice.pages_all() {
+        if page_matches(i) {
+            setbase.nav_vis[(i) as usize] = 1
+            setbase.nav_n = setbase.nav_n + 1
+        } else {
+            setbase.nav_vis[(i) as usize] = 0
+        }
+        i = i + 1
+    }
+}
+
+fn nav_step(cur: u64, down: bool) -> u64 {
+    var order: [u64; 32] = [0 as u64; 32]
+    var n: u64 = 0
+    var fo: u64 = 0
+    while setroute.ready() && fo < setroute.flat_count() {
+        let fp: u64 = setroute.flat_page(fo)
+        if fp != setroute.NONE && setbase.nav_vis[(fp) as usize] != 0 && n < 32 {
+            order[(n) as usize] = fp
+            n = n + 1
+        }
+        fo = fo + 1
+    }
+    var c: u64 = 0
+    while c < setbase.NCAT + 1 {
+        var p: u64 = 0
+        while p < setdevice.pages_all() {
+            if setsyscat.cat_of(p) == c && setbase.nav_vis[(p) as usize] != 0 && (p >= setbase.R_ANZ || !setroute.ready()) && n < 32 {
+                order[(n) as usize] = p
+                n = n + 1
+            }
+            p = p + 1
+        }
+        c = c + 1
+    }
+    var at: u64 = n
+    var k: u64 = 0
+    while k < n {
+        if order[(k) as usize] == cur {
+            at = k
+        }
+        k = k + 1
+    }
+    if n == 0 {
+        return cur
+    }
+    if at == n {
+        if down {
+            return order[0 as usize]
+        }
+        return order[(n - 1) as usize]
+    }
+    if down && at + 1 < n {
+        return order[(at + 1) as usize]
+    }
+    if !down && at > 0 {
+        return order[(at - 1) as usize]
+    }
+    return cur
+}
+
+const NAV_W: u64 = 640
+
+fn nav_mode() -> bool {
+    return fuiscene.width() < NAV_W
+}
+
+fn nav_list_only() -> bool {
+    return nav_mode() && !setbase.nav_detail
+}
+
+fn nav_page_only() -> bool {
+    return nav_mode() && setbase.nav_detail
+}
+
+fn page_scrolls() -> bool {
+    return true
+}
+
+const SIDE_W_NARROW: u64 = 132
+
+const SIDE_W_MEDIUM: u64 = 190
+
+fn side_w() -> u64 {
+    if nav_list_only() {
+        return fuiscene.sat_sub(fuiscene.width(), settok.edge_inset())
+    }
+    if fuiscene.width() >= 900 {
+        return setbase.SIDE_W
+    }
+    if fuiscene.width() < 700 {
+        return SIDE_W_NARROW
+    }
+    return SIDE_W_MEDIUM
+}
+
+fn side_tab_hidden(n: usize) -> bool {
+    if !setbase.side_scroll {
+        return false
+    }
+    return fuiscene.pane_hides(1, n)
+}
+
+fn group_rows() -> u64 {
+    var heads: u64 = 0
+    var c: u64 = 0
+    while c < setbase.NCAT + 1 {
+        var p: u64 = 0
+        var any: bool = false
+        while p < setdevice.pages_all() {
+            if setsyscat.cat_of(p) == c && setbase.nav_vis[(p) as usize] != 0 && listed_flat(p) {
+                any = true
+            }
+            p = p + 1
+        }
+        if any {
+            heads = heads + 1
+        }
+        c = c + 1
+    }
+    var fg: u64 = 0
+    while setroute.ready() && fg < setroute.flat_count() {
+        if setroute.flat_page(fg) == setroute.NONE && setroute.group_shown(fg) {
+            heads = heads + 1
+        }
+        fg = fg + 1
+    }
+    return heads
+}
+
+fn advanced_listed(fi: u64, pg: u64) -> bool {
+    if !setroute.flat_advanced(fi) {
+        return true
+    }
+    return pg == setbase.active_tab || regio.read8_at((&setbase.e_srch[0 as usize]) as u64, 0) != 0
+}
+
+fn group_first_page(fi: u64) -> u64 {
+    var j: u64 = fi + 1
+    while j < setroute.flat_count() && setroute.flat_depth(j) > 0 {
+        let pg: u64 = setroute.flat_page(j)
+        if pg != setroute.NONE && setbase.nav_vis[(pg) as usize] != 0 && advanced_listed(j, pg) {
+            return pg
+        }
+        j = j + 1
+    }
+    return setroute.NONE
+}
+
+fn listed_flat(p: u64) -> bool {
+    return !setroute.ready() || (p >= setbase.R_ANZ && setside.root_of(p) == setroute.NONE)
+}
+
+fn active_root() -> u64 {
+    return setside.root_of(setbase.active_tab)
+}
