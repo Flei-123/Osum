@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import calpop
+import fuiapp
+import fuiscene
+import fuiapp.hosthead
+import taskbar.tbapps
+import taskbar.tbbase
+import taskbar.tbhtip
+import taskbar.tblayout
+import taskbar.tbmetrics
+import taskbar.tbmotionpaint
+import taskbar.tbmotionwatch
+import taskbar.paint.tbpfield
+import taskbar.paint.tbpframe
+import taskbar.paint.tbphint
+import taskbar.paint.tbpnav
+import taskbar.paint.tbppins
+import taskbar.paint.tbpplug
+import taskbar.paint.tbprun
+import taskbar.paint.tbpstart
+import taskbar.tbsconf
+import taskbar.tbsplug
+import traypop
+import taskbar.tbbarnode
+import taskbar.tbbarbase
+
+const BAND: u64 = 80
+
+fn paint_band(y0: u64, hh: u64, report: bool) {
+    hosthead.set_band(y0)
+    tbpframe.paint(y0, hh)
+    if tbbase.shown == 0 {
+        let _p0: u64 = bar_push(y0, hh)
+        tbbase.ub_px = tbbase.ub_px + _p0
+        tbbase.ub_soll = tbbase.ub_soll + tbbase.win_w * hh
+        if _p0 == 0 {
+            tbbase.ub_null = tbbase.ub_null + 1
+        }
+        return
+    }
+    tbpstart.paint(report)
+    tbpnav.paint(report)
+    tbppins.paint(report)
+    tbprun.paint(report)
+    tbmotionpaint.paint_ghosts()
+    tbpfield.paint_group(report)
+    tbpfield.paint_all(report)
+    tbpplug.paint(report)
+    tbphint.paint(y0, hh, report)
+    let _p: u64 = bar_push(y0, hh)
+    tbbase.ub_px = tbbase.ub_px + _p
+    tbbase.ub_soll = tbbase.ub_soll + tbbase.win_w * hh
+    if _p == 0 {
+        tbbase.ub_null = tbbase.ub_null + 1
+    }
+    tbpstart.trace(report)
+}
+
+fn paint(report: bool) {
+    tbmotionwatch.observe()
+    var y: u64 = 0
+    var first: bool = true
+
+    var band: u64 = BAND
+    let tragf: u64 = hosthead.surf_rows()
+    if tragf != 0 && tragf < band {
+        band = tragf
+    }
+    while y < tbbase.win_h {
+        var hh: u64 = band
+        if y + hh > tbbase.win_h {
+            hh = tbbase.win_h - y
+        }
+        paint_band(y, hh, report && first)
+        first = false
+        y = y + hh
+    }
+    bar_sync()
+    tbbase.paints = tbbase.paints + 1
+    if report {
+        tbmetrics.schild_say()
+    }
+    tbbase.schild_n = 0
+}
+
+const PIN_LIMIT: u64 = 10
+
+fn pin_commit() {
+    let _w: bool = tbsconf.conf_write()
+    let _l: bool = tblayout.list_read()
+    tblayout.layout()
+    paint(true)
+}
+
+fn pin_add(app: u64) {
+    if tbbase.npin >= PIN_LIMIT || tbbarnode.pin_index_of(app) < tbbase.npin {
+        return
+    }
+    let dst: u64 = (&tbbase.pinname[0 as usize]) as u64 + tbbase.npin * tbbarbase.PIN_NAME_BYTES
+    var k: u64 = 0
+    while k < tbbarbase.PIN_NAME_BYTES {
+        __mmio_write8((dst + k) as *mut u8, __mmio_read8((app + k) as *mut u8))
+        k = k + 1
+    }
+    __mmio_write8((dst + tbbarbase.PIN_NAME_BYTES - 1) as *mut u8, 0 as u8)
+    tbbase.npin = tbbase.npin + 1
+    pin_commit()
+}
+
+fn pin_remove(app: u64) {
+    let idx: u64 = tbbarnode.pin_index_of(app)
+    if idx >= tbbase.npin {
+        return
+    }
+    var i: u64 = idx
+    while i + 1 < tbbase.npin {
+        let a: u64 = (&tbbase.pinname[0 as usize]) as u64 + i * tbbarbase.PIN_NAME_BYTES
+        var k: u64 = 0
+        while k < tbbarbase.PIN_NAME_BYTES {
+            __mmio_write8((a + k) as *mut u8, __mmio_read8((a + tbbarbase.PIN_NAME_BYTES + k) as *mut u8))
+            k = k + 1
+        }
+        i = i + 1
+    }
+    tbbase.npin = tbbase.npin - 1
+    __mmio_write8(((&tbbase.pinname[0 as usize]) as u64 + tbbase.npin * tbbarbase.PIN_NAME_BYTES) as *mut u8, 0 as u8)
+    pin_commit()
+}
+
+static mut apps_poll_next: u64 = 0
+
+const APPS_POLL_MS: u64 = 1000
+
+fn apps_poll() {
+    let now: u64 = fuiapp.now_ms()
+    if now < apps_poll_next || tbbase.tdrag != 0 {
+        return
+    }
+    apps_poll_next = now + APPS_POLL_MS
+    if tbapps.refresh() {
+        tblayout.layout()
+        paint(true)
+    }
+}
+
+fn bar_push(y0: u64, hh: u64) -> u64 {
+    if tbbase.bar_r == 0 || hh == 0 || tbbase.win_w == 0 {
+        return 0
+    }
+    if y0 < hosthead.band_y() {
+        return 0
+    }
+    var rows: u64 = hh
+    if y0 + rows > tbbase.win_h {
+        rows = tbbase.win_h - y0
+    }
+    let rr: u64 = y0 - hosthead.band_y()
+    if rr >= hosthead.surf_rows() {
+        return 0
+    }
+    if rr + rows > hosthead.surf_rows() {
+        rows = hosthead.surf_rows() - rr
+    }
+    if (y0 + rows) * tbbase.win_w * 4 > tbbase.bar_cap {
+        return 0
+    }
+    let src: u64 = hosthead.surface() + rr * hosthead.surf_w() * 4
+    var k: u64 = 0
+    while k < rows {
+        tbbarnode.bar_copy(tbbase.bar_r + ((y0 + k) * tbbase.win_w) * 4, src + k * hosthead.surf_w() * 4,
+            tbbase.win_w * 4)
+        k = k + 1
+    }
+    return tbbase.win_w * rows
+}
+
+fn bar_overlay() {
+    let dst: u64 = fuiscene.canvas_px()
+    if dst == 0 || tbbase.bar_r == 0 {
+        return
+    }
+    let cw: u64 = fuiscene.canvas_w()
+    let ch: u64 = fuiscene.canvas_h()
+    if cw != tbbase.win_w {
+        return
+    }
+    var rows: u64 = tbbase.win_h
+    if ch < rows {
+        rows = ch
+    }
+    if rows * tbbase.win_w * 4 > tbbase.bar_cap {
+        return
+    }
+    tbbarnode.bar_copy(dst, tbbase.bar_r, rows * tbbase.win_w * 4)
+}
+
+fn bar_sync() {
+    if tbbase.bar_ready == 0 {
+        return
+    }
+    let _s: bool = fuiscene.win_select(0)
+    fuiscene.refresh()
+}
+
+fn flyout_toggle() {
+    if traypop.is_open() {
+        traypop.shut_now()
+    }
+    tbhtip.tip_close()
+    calpop.toggle(tbbase.bar_x + tbbase.f_x[(tbbase.F_CLK) as usize], tbbase.bar_y + tbbase.f_y[(tbbase.F_CLK) as usize],
+        tbbase.f_w[(tbbase.F_CLK) as usize], tbbase.f_h[(tbbase.F_CLK) as usize])
+}
+
+fn chev_sync() {
+    var open_now: u64 = 0
+    if traypop.is_open() {
+        open_now = 1
+    }
+    if open_now == tbbase.chev_open {
+        return
+    }
+    tbbase.chev_open = open_now
+    let _sb: bool = tbsplug.status_build()
+    tblayout.layout()
+    paint(true)
+}
