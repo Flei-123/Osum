@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Self-test of the partial bar pass (`damage_check=1` in the taskbar config, read only, never
+// written back): after every partial pass `tbbarpass` paints the whole bar once more into a
+// reference buffer and this module compares both pixel by pixel. `damage_check=2` is the
+// counter-proof: partial passes skip the overlay nodes, so the check must report differences.
+
+import std.rt
+import taskbar.tbbase
+import taskbar.tbmetrics
+
+const MODE_OFF: u64 = 0
+
+const MODE_ON: u64 = 1
+
+const MODE_NO_OVERLAYS: u64 = 2
+
+static mut mode: u64 = 0
+
+static mut ref_buf: u64 = 0
+
+static mut checks: u64 = 0
+
+static mut s_chk: [u8; 22] = "taskbar: damage check\0"
+
+static mut s_dif: [u8; 7] = " diff=\0"
+
+static mut s_dx: [u8; 4] = " x=\0"
+
+static mut s_dy: [u8; 4] = " y=\0"
+
+static mut s_dn: [u8; 4] = " n=\0"
+
+fn set_mode(v: u64) {
+    mode = v
+}
+
+fn enabled() -> bool {
+    return mode != MODE_OFF
+}
+
+// Counter-proof switch: a partial pass that forgets the overlay nodes.
+fn skip_overlays() -> bool {
+    return mode == MODE_NO_OVERLAYS
+}
+
+// The reference buffer is allocated on first use so a normal run pays nothing.
+fn ref_buffer() -> u64 {
+    if ref_buf == 0 {
+        ref_buf = rt.heap_alloc(tbbase.bar_cap as usize) as u64
+    }
+    return ref_buf
+}
+
+fn pixel(buf: u64, i: u64) -> u32 {
+    return __mmio_read32((buf + i * 4) as *mut u32)
+}
+
+// Compares the retained bar buffer with the reference pass and prints one line per check.
+fn compare() {
+    let total: u64 = tbbase.win_w * tbbase.win_h
+    var diff: u64 = 0
+    var first: u64 = total
+    var i: u64 = 0
+    while i < total {
+        if pixel(tbbase.bar_r, i) != pixel(ref_buf, i) {
+            diff = diff + 1
+            if first == total {
+                first = i
+            }
+        }
+        i = i + 1
+    }
+    checks = checks + 1
+    tbmetrics.say((&s_chk[0 as usize]) as u64)
+    tbmetrics.say((&s_dn[0 as usize]) as u64)
+    tbmetrics.sayn(checks)
+    tbmetrics.say((&s_dif[0 as usize]) as u64)
+    tbmetrics.sayn(diff)
+    if diff != 0 {
+        tbmetrics.say((&s_dx[0 as usize]) as u64)
+        tbmetrics.sayn(first % tbbase.win_w)
+        tbmetrics.say((&s_dy[0 as usize]) as u64)
+        tbmetrics.sayn(first / tbbase.win_w)
+    }
+    tbmetrics.nl()
+}

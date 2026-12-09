@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Node state of the bar items: hover / pressed as the scene nodes report it, what each
+// node was last painted with, and the damage in between. Painters read `hot` / `down`
+// of the node being painted instead of polling the mouse.
+
+import fuiscene
+import taskbar.tbbase
+import taskbar.tbmetrics
+import uikit.uiscale
+
+const KEY_MAX: u64 = 96
+
+// Only hover and pressed change how an item looks; focus and disabled are drawn by the scene itself.
+const STATE_MASK: u64 = 6
+
+// Pill dashes reach this far (dp) beyond their item rectangle.
+const REACH_DP: u64 = 8
+
+static mut cur: u64 = 0
+
+static mut painted: [u64; 96] = [0 as u64; 96]
+
+static mut dirty: [u8; 96] = [0 as u8; 96]
+
+static mut dirty_count: u64 = 0
+
+static mut s_hotbtn: [u8; 17] = "taskbar: hotbtn \0"
+
+fn masked(st: u64) -> u64 {
+    return st & STATE_MASK
+}
+
+fn begin_node(st: u64) {
+    cur = masked(st)
+}
+
+fn note_painted(key: u64, st: u64) {
+    if key < KEY_MAX {
+        painted[key as usize] = masked(st)
+    }
+}
+
+fn hot() -> bool {
+    return (cur & fuiscene.TS_HOT) != 0
+}
+
+fn down() -> bool {
+    return (cur & fuiscene.TS_DOWN) != 0
+}
+
+// Hover of any tray field of the grouped capsule: the capsule is painted with the frame, before the field nodes.
+fn group_hot() -> bool {
+    var f: u64 = 0
+    while f <= tbbase.F_BAT {
+        if (fuiscene.bar_key_state(tbbase.K_FIELD + f) & fuiscene.TS_HOT) != 0 {
+            return true
+        }
+        f = f + 1
+    }
+    return false
+}
+
+fn mark_dirty(key: u64) {
+    if key < KEY_MAX && dirty[key as usize] == 0 {
+        dirty[key as usize] = 1
+        dirty_count = dirty_count + 1
+    }
+}
+
+fn clear_dirty() {
+    var k: u64 = 0
+    while k < KEY_MAX {
+        dirty[k as usize] = 0
+        k = k + 1
+    }
+    dirty_count = 0
+}
+
+fn trace_hot(key: u64, st: u64) {
+    var code: u64 = 0
+    if (st & fuiscene.TS_HOT) != 0 {
+        code = key * 2 + ((st & fuiscene.TS_DOWN) >> 2)
+    }
+    tbmetrics.say((&s_hotbtn[0 as usize]) as u64)
+    tbmetrics.sayn(code)
+    tbmetrics.nl()
+}
+
+// Compares the live node states with what was painted; every difference becomes damage.
+fn scan() -> u64 {
+    var i: u64 = 0
+    while i < tbbase.bi_n {
+        let key: u64 = tbbase.bi_k[(i) as usize]
+        let st: u64 = masked(fuiscene.bar_key_state(key))
+        if key < KEY_MAX && st != painted[key as usize] {
+            trace_hot(key, st)
+            mark_dirty(key)
+        }
+        i = i + 1
+    }
+    return dirty_count
+}
+
+fn item_of(key: u64) -> u64 {
+    var i: u64 = 0
+    while i < tbbase.bi_n {
+        if tbbase.bi_k[(i) as usize] == key {
+            return i
+        }
+        i = i + 1
+    }
+    return tbbase.bi_n
+}
+
+// Horizontal span a repaint of the dirty items must cover: their rectangles, the dashes beside
+// them, and the group capsule when a grouped tray field is among them. Returns x0 << 32 | x1.
+fn damage_span() -> u64 {
+    var x0: u64 = tbbase.win_w
+    var x1: u64 = 0
+    var k: u64 = 0
+    while k < KEY_MAX {
+        let i: u64 = item_of(k)
+        if dirty[k as usize] != 0 && i < tbbase.bi_n {
+            let ix: u64 = tbbase.bi_x[(i) as usize]
+            if ix < x0 {
+                x0 = ix
+            }
+            if ix + tbbase.bi_w[(i) as usize] > x1 {
+                x1 = ix + tbbase.bi_w[(i) as usize]
+            }
+            if k >= tbbase.K_FIELD && k <= tbbase.K_FIELD + tbbase.F_BAT && tbbase.grp_w != 0 {
+                if tbbase.grp_x < x0 {
+                    x0 = tbbase.grp_x
+                }
+                if tbbase.grp_x + tbbase.grp_w > x1 {
+                    x1 = tbbase.grp_x + tbbase.grp_w
+                }
+            }
+        }
+        k = k + 1
+    }
+    let reach: u64 = uiscale.sp(REACH_DP)
+    if x0 > reach {
+        x0 = x0 - reach
+    } else {
+        x0 = 0
+    }
+    x1 = x1 + reach
+    if x1 > tbbase.win_w {
+        x1 = tbbase.win_w
+    }
+    return (x0 << 32) | x1
+}
+
+// True when the item of `key` overlaps the horizontal span [x0, x1).
+fn touches(key: u64, x0: u64, x1: u64) -> bool {
+    let i: u64 = item_of(key)
+    if i >= tbbase.bi_n {
+        return false
+    }
+    return tbbase.bi_x[(i) as usize] < x1 && tbbase.bi_x[(i) as usize] + tbbase.bi_w[(i) as usize] > x0
+}
