@@ -14,6 +14,13 @@ FRAME_INTERVAL = 333333
 EP_ISO_IN = 0x81
 VS_IF = 1
 ALTS = (128, 512, 1024)
+# HP-like camera (Chicony 05c8:080b): IAD, six alt settings. The usbredir harness did not boot the guest with the
+# high-bandwidth settings of the real camera (wMaxPacketSize 0x0B20 / 0x1380) nor with configurations above ~300 bytes
+# (old and new kernel alike), so those two properties are covered by the host gate (tools/uvc/run.sh) and the
+# `hpbig` variant is opt-in.
+ALTS_HP = (0x0080, 0x0100, 0x0200, 0x0300, 0x0380, 0x0400)
+# extension units of the big variant: configuration 598 bytes, every alt setting behind the 512 byte USB descriptor buffer
+EXT_UNITS_BIG = 13
 PROBE_LEN = 26
 PACKET_GAP_SECS = 0.001
 ISO_INTERVAL = 4
@@ -56,8 +63,16 @@ def frame_desc(index, w, h, nbytes):
             u32(nbytes * 8 * 30) + u32(nbytes) + u32(FRAME_INTERVAL) + bytes([1]) + u32(FRAME_INTERVAL))
 
 
-def uvc_ifaces():
+def ext_unit(unit_id):
+    # vendor extension unit, 27 bytes: the parser must skip what it does not know
+    return bytes([27, 0x24, 6, unit_id]) + bytes(range(16)) + bytes([4, 1, 1, 3])
+
+
+def uvc_ifaces(hp=False, big=False):
     vc = bytes([13, 0x24, 1]) + u16(0x0100) + u16(13) + u32(48000000) + bytes([1, VS_IF])
+    if big:
+        vc += b''.join(ext_unit(4 + k) for k in range(EXT_UNITS_BIG))
+        vc = vc[:5] + u16(len(vc)) + vc[7:]
     fmt = bytes([27, 0x24, 4, 1, 2]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
     frm = frame_desc(1, WIDTH, HEIGHT, FRAME_BYTES) + frame_desc(2, 80, 60, frame_bytes(1, 2))
     mfmt = bytes([11, 0x24, 6, 2, 1, 1, 1, 0, 0, 0, 0])
@@ -65,9 +80,11 @@ def uvc_ifaces():
     mfrm[2] = 7
     body = fmt + frm + mfmt + bytes(mfrm)
     hdr = bytes([14, 0x24, 1, 2]) + u16(14 + len(body)) + bytes([EP_ISO_IN, 0, 3, 0, 0, 0, 1, 0])
-    out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[]),
+    # IAD in front of the VC interface: one camera function made of two interfaces
+    iad = bytes([8, 11, 0, 2, 0x0E, 3, 0, 0]) if hp else b''
+    out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[], pre=iad),
            dict(n=VS_IF, alt=0, cls=0x0E, sub=2, proto=0, extra=hdr + body, eps=[])]
-    for k, mps in enumerate(ALTS):
+    for k, mps in enumerate(ALTS_HP if hp else ALTS):
         out.append(dict(n=VS_IF, alt=k + 1, cls=0x0E, sub=2, proto=0, eps=[(EP_ISO_IN, 1, mps, ISO_INTERVAL)]))
     return out
 
@@ -89,11 +106,12 @@ class UvcModel:
         self.dropped = 0
         self.pixels = frame_pixels()
         self.want = (1, 1)
+        self.alts = ALTS_HP if mode in ('hp', 'hpbig') else ALTS
 
     def payload_size(self):
         if self.mode == 'bigpayload':
             return 3072
-        return ALTS[1]
+        return self.alts[1]
 
     def probe_block(self, req):
         p = bytearray(self.probed or bytes(PROBE_LEN))
@@ -162,7 +180,7 @@ class UvcModel:
         self.log('uvc stream stop frames=%d packets=%d' % (self.frames_sent, self.sent_packets))
 
     def packet(self):
-        mps = ALTS[self.alt - 1] if 0 < self.alt <= len(ALTS) else ALTS[0]
+        mps = self.alts[self.alt - 1] if 0 < self.alt <= len(self.alts) else self.alts[0]
         room = mps - 2
         chunk = self.pixels[self.pos:self.pos + room]
         self.pos += len(chunk)

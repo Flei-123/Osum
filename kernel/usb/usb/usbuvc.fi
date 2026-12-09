@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import drv.usb.xhci
+import drv.video.uvc.uvdiag
 import drv.video.uvc.uvgrab
 import drv.video.uvc.uvstate
 import drv.video.uvc.uvstream
+import klog
 import serial
 import usb.usb.usbbase
 import usb.usb.usbdevclass
@@ -20,6 +23,13 @@ const EP_NUM_MASK: u64 = 0xF
 const DCI_IN: u64 = 1
 const WANT_W: u64 = 640
 const WANT_H: u64 = 480
+const CONFIG_DESC: u64 = 2
+const GET_DESC_IN: u64 = 0x80
+const CFG_TOTAL_AT: u64 = 2
+
+static mut q_uvc: [u8; 8] = "usb-uvc\0"
+static mut m_bind: [u8; 22] = "uvc bind id,step+why:\0"
+static mut m_cfg: [u8; 18] = "uvc cfg read,wire\0"
 
 // Payload bytes the default frame needs per service interval (frame size x interval / frame period),
 // plus room for the payload header. The smallest endpoint setting that carries it is chosen.
@@ -35,8 +45,9 @@ fn need_bytes(state: u64, d: u64, rec: u64, ix: u64) -> u64 {
     return (uvc.frame_max(rec, ix) * unit + period - 1) / period + HEADER_ROOM
 }
 
+// The descriptor numbers only preselect the endpoint setting; PROBE decides whether the stream fits (negotiate).
 fn pick_setting(state: u64, d: u64, rec: u64) -> u64 {
-    let fx: u64 = uvc.pick_frame(rec, WANT_W, WANT_H, 0)
+    let fx: u64 = uvgrab.default_frame(rec)
     if fx == uvc.NO_ALT {
         return uvc.NO_ALT
     }
@@ -45,26 +56,130 @@ fn pick_setting(state: u64, d: u64, rec: u64) -> u64 {
     if ix != uvc.NO_ALT {
         return ix
     }
-    return uvc.pick_alt(rec, 0xFFFF)
+    return uvc.pick_alt_largest(rec)
+}
+
+// Reads the whole configuration descriptor into the driver buffer; returns its length, 0 on failure.
+// bConfigurationValue N is configuration index N-1 on every camera (one configuration).
+fn read_full_config(state: u64, d: u64, dst: u64, wire_total: u64) -> u64 {
+    var want: u64 = wire_total
+    if want > uvstate.CFG_CAP {
+        want = uvstate.CFG_CAP
+    }
+    var index: u64 = usbdevenum.dg(state, d, usbbase.D_CONFIG)
+    if index > 0 {
+        index = index - 1
+    }
+    let got: i64 = xhci.control(state, usbdevenum.dg(state, d, usbbase.D_SLOT), GET_DESC_IN, usbbase.REQ_GET_DESCRIPTOR,
+        (CONFIG_DESC << 8) | index, 0, want, dst, true)
+    if got < (want as i64) {
+        return 0
+    }
+    return want
+}
+
+// One serial line per bind stop: the same facts as /proc/usb "uvc:" lines, for boots without a shell and for the gates.
+fn say_bind(state: u64, e: u64) {
+    var s_h: [u8; 19] = "usb: uvc bind: id=\0"
+    var s_pid: [u8; 6] = " pid=\0"
+    var s_st: [u8; 7] = " step=\0"
+    var s_wh: [u8; 6] = " why=\0"
+    var s_cf: [u8; 6] = " cfg=\0"
+    var s_wi: [u8; 2] = "/\0"
+    var s_al: [u8; 7] = " alts=\0"
+    var s_ax: [u8; 6] = " alt=\0"
+    var s_wm: [u8; 7] = " wmax=\0"
+    serial.puts((&s_h[0]) as u64)
+    serial.hex(uvdiag.id_vid(state, e))
+    serial.puts((&s_pid[0]) as u64)
+    serial.hex(uvdiag.id_pid(state, e))
+    serial.puts((&s_st[0]) as u64)
+    serial.dec(uvdiag.get_step(state, e))
+    serial.puts((&s_wh[0]) as u64)
+    serial.dec(uvdiag.get_why(state, e))
+    serial.puts((&s_cf[0]) as u64)
+    serial.dec(uvdiag.get_cfg_read(state, e))
+    serial.puts((&s_wi[0]) as u64)
+    serial.dec(uvdiag.get_cfg_wire(state, e))
+    serial.puts((&s_al[0]) as u64)
+    serial.dec(uvdiag.get_nalt(state, e))
+    serial.puts((&s_ax[0]) as u64)
+    serial.dec(uvdiag.get_alt(state, e))
+    serial.puts((&s_wm[0]) as u64)
+    serial.hex(uvdiag.get_wmax(state, e))
+    serial.nl()
+}
+
+// Stops the bind at `step` and records it where /proc/usb and klog show it.
+fn stop(state: u64, e: u64, step: u64) {
+    uvdiag.set_step(state, e, step)
+    var level: u64 = klog.L_WARN
+    if step >= uvdiag.ST_ARMED && step != uvdiag.ST_FAILED {
+        level = klog.L_INFO
+    }
+    say_bind(state, e)
+    klog.sayhh(state, level, (&q_uvc[0]) as u64, (&m_bind[0]) as u64,
+        (uvdiag.id_vid(state, e) << 16) | uvdiag.id_pid(state, e), (step << 8) | uvdiag.get_why(state, e))
+}
+
+fn note_pick(state: u64, d: u64, e: u64, rec: u64, ix: u64) {
+    let fx: u64 = uvgrab.default_frame(rec)
+    uvdiag.set_counts(state, e, uvc.r_nfmt(rec), uvc.r_nframes(rec), uvc.r_nalt(rec))
+    if fx != uvc.NO_ALT {
+        uvdiag.set_frame(state, e, fx, uvc.frame_w(rec, fx), uvc.frame_h(rec, fx))
+        uvdiag.set_need(state, e, need_bytes(state, d, rec, fx))
+    }
+    if ix != uvc.NO_ALT {
+        uvdiag.set_alt(state, e, uvc.alt_num(rec, ix), uvc.alt_wmax(rec, ix), uvc.alt_binterval(rec, ix))
+    }
 }
 
 fn data(state: u64, d: u64, buf: u64, total: u64) {
     usbdevenum.s(state, usbdevclass.S_ISOA, 0)
-    if uvgrab.attached(state) || !uvgrab.prepare(state) {
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let e: u64 = uvdiag.claim(state, slot, usbdevenum.dg(state, d, usbbase.D_VID), usbdevenum.dg(state, d, usbbase.D_PID))
+    if uvgrab.attached(state) {
+        stop(state, e, uvdiag.ST_BUSY)
+        return
+    }
+    if !uvgrab.prepare(state) {
+        stop(state, e, uvdiag.ST_NOMEM)
         return
     }
     let rec: u64 = uvgrab.record(state)
-    if !uvc.parse_config(buf, total, rec) {
+    var cfg: u64 = buf
+    var cfg_len: u64 = total
+    let wire_total: u64 = uvc.le16(buf, CFG_TOTAL_AT)
+    if wire_total > total {
+        cfg = uvgrab.cfg_buf(state)
+        cfg_len = read_full_config(state, d, cfg, wire_total)
+    }
+    uvdiag.set_cfg(state, e, cfg_len, wire_total)
+    klog.sayhh(state, klog.L_INFO, (&q_uvc[0]) as u64, (&m_cfg[0]) as u64, cfg_len, wire_total)
+    if cfg_len == 0 {
+        stop(state, e, uvdiag.ST_CFGREAD)
+        return
+    }
+    if !uvc.parse_config(cfg, cfg_len, rec) {
+        note_pick(state, d, e, rec, uvc.NO_ALT)
+        stop(state, e, uvdiag.ST_PARSE)
         return
     }
     let ix: u64 = pick_setting(state, d, rec)
+    note_pick(state, d, e, rec, ix)
+    if uvgrab.default_frame(rec) == uvc.NO_ALT {
+        stop(state, e, uvdiag.ST_NOFORMAT)
+        return
+    }
     if ix == uvc.NO_ALT {
+        stop(state, e, uvdiag.ST_NOALT)
         return
     }
     let dci: u64 = (uvc.alt_ep(rec, ix) & EP_NUM_MASK) * 2 + DCI_IN
     usbdevenum.s(state, usbdevclass.S_ISOA, dci | (uvc.r_vs_if(rec) << 8) | (uvc.alt_num(rec, ix) << 16)
         | (uvc.alt_binterval(rec, ix) << 24) | (uvc.alt_wmax(rec, ix) << 32))
     uvstate.s(state, uvstate.S_MPS, uvc.alt_mps(rec, ix))
+    stop(state, e, uvdiag.ST_ARMED)
 }
 
 fn say_failed(why: u64) {
@@ -99,20 +214,30 @@ fn start(state: u64, d: u64) {
         say_failed(uvstate.W_NOALT)
         return
     }
+    let e: u64 = uvdiag.find(state, usbdevenum.dg(state, d, usbbase.D_SLOT))
     uvgrab.attach(state, usbdevenum.dg(state, d, usbbase.D_SLOT), a & 0xFF, (a >> 8) & 0xFF, (a >> 16) & 0xFF,
         uvstate.g(state, uvstate.S_MPS))
     uvstream.bind_reset(state)
-    if !uvgrab.negotiate(state) || !uvgrab.capture(state) {
+    let ok: bool = uvgrab.negotiate(state) && uvgrab.capture(state)
+    uvdiag.set_payload(state, e, uvstate.g(state, uvstate.S_PAYLOAD))
+    uvdiag.set_why(state, e, uvstate.g(state, uvstate.S_WHY))
+    if !ok {
         say_failed(uvstate.g(state, uvstate.S_WHY))
+        stop(state, e, uvdiag.ST_FAILED)
         return
     }
     say_frame(state)
+    stop(state, e, uvdiag.ST_STREAMED)
 }
 
 fn unplug_slot(state: u64, slot: u64) {
     var s_g: [u8; 18] = "usb: uvc detached\0"
     if uvgrab.unplug_slot(state, slot) {
         uvstream.unplug(state)
+        let e: u64 = uvdiag.find(state, slot)
+        if e != uvdiag.NO_ENTRY {
+            uvdiag.set_step(state, e, uvdiag.ST_UNPLUGGED)
+        }
         serial.puts((&s_g[0]) as u64)
         serial.nl()
     }
