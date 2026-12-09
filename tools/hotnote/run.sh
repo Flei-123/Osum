@@ -24,9 +24,12 @@ PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo l
 cat > "$TMPD/dreh.txt" <<'DEOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
-klick 300,200
-warte 2
+taste meta_l
+warte 5
+tippe terminal
+warte 3
 taste ret
+warte 12
 warte 1
 monitor device_add usb-kbd,id=hk1
 warte 6

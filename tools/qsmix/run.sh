@@ -16,7 +16,12 @@ BASE="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls
 cat > "$TMPD/with.txt" <<'DEOF'
 warteauf 'launcher: ready' || 120
 warte 6
-klick 300,200
+taste meta_l
+warte 5
+tippe terminal
+warte 3
+taste ret
+warte 12
 warte 1
 tippe mixhold
 taste ret

@@ -24,7 +24,7 @@ trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
 run() { # run <name> <extra kernel words>
     local name=$1; shift
-    bash tools/design/eh6.sh "$TMPD/$name" res=$RES accel=kvm uiscale=$SCALE \
+    bash tools/design/eh6.sh "$TMPD/$name" res=$RES accel=kvm uiscale=$SCALE moreprogs=term \
         drehbuch=tools/cursor/script.txt extra="$*" > "$TMPD/$name.log" 2>&1
     grep -a "FEHLGESCHLAGEN\|NICHT DA" "$TMPD/$name.log" | head -3
     if [ -n "${KEEP:-}" ]; then mkdir -p "$KEEP/$name"; cp "$TMPD/$name"/*.ppm "$TMPD/$name"/serial.txt "$TMPD/$name.log" "$KEEP/$name"/ 2>/dev/null; fi

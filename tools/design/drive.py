@@ -1185,11 +1185,11 @@ def main():
                   % (wid, edge, x0, y0, dx, dy, wx, wy, ww, wh, bo, ti))
         elif b == "fahrekante":
             t = arg.split()
-            wid = int(t[0])
+            wid = f.fokus_id() if t[0] == "fokus" else int(t[0])
             edge = t[1]
-            g = f.fenstergeom(wid)
+            g = f.fenstergeom(wid) if wid is not None else None
             if g is None:
-                print("fahrekante %d -> NO GEOMETRY reported" % wid)
+                print("fahrekante %s -> NO GEOMETRY reported" % t[0])
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g

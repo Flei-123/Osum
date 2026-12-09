@@ -25,7 +25,12 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 cat > "$D/dreh.txt" <<'DREH'
 warteauf 'launcher: ready' || 90
 warte 25
-klick 300,200
+taste meta_l
+warte 5
+tippe terminal
+warte 3
+taste ret
+warte 12
 warte 2
 tippe ls /bin
 taste ret

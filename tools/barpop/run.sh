@@ -31,9 +31,12 @@ foto 01-tip
 fahre 600,300
 warte 3
 foto 02-gone
-klick 300,200
-warte 2
+taste meta_l
+warte 5
+tippe terminal
+warte 3
 taste ret
+warte 12
 warte 1
 tippe notify hello toast
 taste ret

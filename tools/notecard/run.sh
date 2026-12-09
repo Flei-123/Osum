@@ -10,9 +10,12 @@ PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo l
 cat > "$TMPD/script.txt" <<'SEOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
-klick 300,200
-warte 2
+taste meta_l
+warte 5
+tippe terminal
+warte 3
 taste ret
+warte 12
 warte 1
 tippe notify ev+ jack
 taste ret

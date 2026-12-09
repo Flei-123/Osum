@@ -39,7 +39,12 @@ warte 4
 foto a1
 warte 4
 foto a2
-klick 300,200
+taste meta_l
+warte 5
+tippe terminal
+warte 3
+taste ret
+warte 12
 warte 1
 tippe ps
 taste ret

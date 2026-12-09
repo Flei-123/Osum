@@ -80,6 +80,11 @@ for a in "$@"; do
     esac
 done
 progs="$progs $moreprogs"
+# A script that opens the Ring-3 terminal through the start menu needs /bin/term in the image.
+if [ -n "$drehbuch" ] && grep -qx 'tippe terminal' "$drehbuch" 2>/dev/null \
+        && ! printf ' %s ' "$progs" | grep -q ' term '; then
+    progs="$progs term"
+fi
 XRES=${res%x*}
 YRES=${res#*x}
 SKAL=""
