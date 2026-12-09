@@ -5,6 +5,7 @@ profile app
 // node was last painted with, and the damage in between. Painters read `hot` / `down`
 // of the node being painted instead of polling the mouse.
 
+import fuiapp.hosthead
 import fuiscene
 import taskbar.tbbase
 import taskbar.tbmetrics
@@ -25,6 +26,8 @@ static mut painted: [u64; 96] = [0 as u64; 96]
 static mut dirty: [u8; 96] = [0 as u8; 96]
 
 static mut dirty_count: u64 = 0
+
+static mut last_at: u64 = 0
 
 static mut s_hotbtn: [u8; 17] = "taskbar: hotbtn \0"
 
@@ -89,18 +92,50 @@ fn trace_hot(key: u64, st: u64) {
 }
 
 // Compares the live node states with what was painted; every difference becomes damage.
+// Returns how many nodes became damaged by this call.
 fn scan() -> u64 {
+    var fresh: u64 = 0
     var i: u64 = 0
     while i < tbbase.bi_n {
         let key: u64 = tbbase.bi_k[(i) as usize]
         let st: u64 = masked(fuiscene.bar_key_state(key))
-        if key < KEY_MAX && st != painted[key as usize] {
+        if key < KEY_MAX && st != painted[key as usize] && dirty[key as usize] == 0 {
             trace_hot(key, st)
             mark_dirty(key)
+            fresh = fresh + 1
         }
         i = i + 1
     }
+    return fresh
+}
+
+fn damaged() -> u64 {
     return dirty_count
+}
+
+fn any_active() -> bool {
+    var k: u64 = 0
+    while k < KEY_MAX {
+        if painted[k as usize] != 0 {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+// The scene does not repaint on hover alone (the bar nodes have no hover style), so the main loop asks:
+// look at the node states when the pointer moved or an item still shows hover / pressed.
+// Returns true when a node changed and the scene must paint.
+fn poll() -> bool {
+    let at: u64 = (hosthead.mouse_x() << 20) | (hosthead.mouse_y() << 2) | (hosthead.mouse_btn() & 3)
+    let moved: bool = at != last_at
+    last_at = at
+    if tbbase.bar_ready == 0 || tbbase.shown == 0 || (!moved && !any_active()) {
+        return false
+    }
+    let _s: bool = fuiscene.win_select(0)
+    return scan() != 0
 }
 
 fn item_of(key: u64) -> u64 {
