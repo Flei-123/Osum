@@ -13,7 +13,7 @@ summary_begin RAMBACK
 export FIRNLIB="$ROOT/lib"
 OUT=${1:-$(mktemp -d)}
 MUT=$(mktemp -d)
-trap 'summary_guard; git worktree remove --force "$MUT/tree" >/dev/null 2>&1; rm -rf "$MUT"; [ -n "${1:-}" ] || rm -rf "$OUT"' EXIT
+trap 'summary_guard; git worktree remove --force "$MUT/tree" >/dev/null 2>&1; git worktree remove --force "$MUT/stall" >/dev/null 2>&1; rm -rf "$MUT"; [ -n "${1:-}" ] || rm -rf "$OUT"' EXIT
 mkdir -p "$OUT"
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -90,8 +90,15 @@ scene "$MUT/tree" desktop_cut desktop
 check login_cut "sign-in screen, no present" few fired rich
 check desktop_cut "desktop, no present" few fired rich
 
+echo "== counter-proof 3: flips stop after the first presents while the WM keeps drawing, watchdog hands back =="
+git worktree add --detach "$MUT/stall" HEAD >/dev/null 2>&1 || bad "stall mutant tree"
+sed -i 's/^        fb.flip(state)$/        if wmlayout.gs(state, wmlayout.S_PRESENTS) < 3 {\n            fb.flip(state)\n        }/' "$MUT/stall/kernel/ui/wm/wmcompose.fi"
+grep -q 'S_PRESENTS) < 3 {' "$MUT/stall/kernel/ui/wm/wmcompose.fi" || bad "stall mutation did not apply"
+scene "$MUT/stall" desktop_stall desktop
+check desktop_stall "desktop, flips stop after the first" few fired rich
+
 echo "== counter-proof 2: no present and no watchdog (what the HP did) =="
-sed -i 's/^fn tick(state: u64) {$/fn tick(state: u64) {\n    return/' "$MUT/tree/kernel/gfx/fb/fbextwatch.fi"
+sed -i 's/^fn tick(state: u64, painted: u64) {$/fn tick(state: u64, painted: u64) {\n    return/' "$MUT/tree/kernel/gfx/fb/fbextwatch.fi"
 grep -q '^    return$' "$MUT/tree/kernel/gfx/fb/fbextwatch.fi" || bad "mutation 2 did not apply"
 # The WMHOLD demo path presents the first frame through wmframe.present; the HP boot has no such present.
 sed -i 's/return wmcompose.present_pending(state)/return 0/' "$MUT/tree/kernel/ui/wm/wmframe.fi"
@@ -99,4 +106,4 @@ grep -q 'return 0$' "$MUT/tree/kernel/ui/wm/wmframe.fi" || bad "mutation 3 did n
 scene "$MUT/tree" login_dead login
 check login_dead "sign-in screen, no present, no watchdog" few quiet poor
 
-summary_emit "$pass" "$fail" 15
+summary_emit "$pass" "$fail" 18
