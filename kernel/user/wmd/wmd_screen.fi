@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fui.comp
+import fuiapp.hostwin
+import libc.io
+import lineout
+import libc.numeric
+import libc.regio
+import uikit.uisys
+import ulib
+import wmd.wmd_base
+
+const WM_BUFFD: u64 = 2143
+
+const SYS_MMAP: u64 = 9
+
+const SYS_MUNMAP: u64 = 11
+
+const PROT_R: u64 = 1
+
+const MAP_SH: u64 = 1
+
+static mut rowbuf: [u8; 8192] = [0 as u8; 8192]
+
+static mut mp_id: [u64; 32] = [0 as u64; 32]
+
+static mut mp_w: [u64; 32] = [0 as u64; 32]
+
+static mut mp_h: [u64; 32] = [0 as u64; 32]
+
+static mut khz: u64 = 0
+
+const SH_SIDE: u64 = 40
+
+static mut sh_corner: [u8; 3200] = [0 as u8; 3200]
+
+static mut sh_edge: [u8; 32] = [0 as u8; 32]
+
+static mut sh_side: u64 = 0
+
+static mut sh_k8: u64 = 0
+
+static mut sh_k9: u64 = 0
+
+static mut s_dev: [u8; 8] = "/dev/fb\0"
+
+fn tsc() -> u64 {
+    return asm("rdtsc\nshl rdx, 32\nor rax, rdx", out("rax"))
+}
+
+fn us_of(cycles: u64) -> u64 {
+    if khz == 0 {
+        return 0
+    }
+    return cycles * 1000 / khz
+}
+
+fn calibrate() {
+    var t: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    let edge: u64 = t
+    while t == edge {
+        t = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    }
+    let c0: u64 = tsc()
+    let t0: u64 = t
+    while t < t0 + 10 {
+        t = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    }
+    let c1: u64 = tsc()
+    khz = (c1 - c0) / 100
+}
+
+fn mmap_fd(fd: u64, bytes: u64) -> u64 {
+    return asm("syscall", out("rax"), in("rax") SYS_MMAP, in("rdi") 0,
+        in("rsi") bytes, in("rdx") PROT_R, in("r10") MAP_SH,
+        in("r8") fd, in("r9") 0, clobber("rcx"), clobber("r11"),
+        clobber("memory"))
+}
+
+fn say_kv(name: u64, v: u64) {
+    lineout.add_text(name)
+    lineout.add_unum(v)
+}
+
+fn snap(t: u64, dst: u64) -> bool {
+    let s0: u64 = __mmio_read64((t + 8) as *mut u64)
+    if (s0 & 1) != 0 {
+        return false
+    }
+    var i: u64 = 0
+    while i < 400 {
+        __mmio_write64((dst + i * 8) as *mut u64, __mmio_read64((t + i * 8) as *mut u64))
+        i = i + 1
+    }
+    return __mmio_read64((t + 8) as *mut u64) == s0
+}
+
+fn same_tab() -> bool {
+    var i: u64 = 0
+    while i < 400 {
+        if i != 1 && i != 5 {
+            if wmd_base.tab1[i as usize] != wmd_base.tab2[i as usize] {
+                wmd_base.diff_at = i
+                return false
+            }
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn read_screen(dst: u64) -> bool {
+    let fd: u64 = io.open((&s_dev[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let rp: u64 = (&rowbuf[0 as usize]) as u64
+    var y: u64 = 0
+    var good: bool = true
+    while y < wmd_base.scr_h && good {
+        if ulib.bad(io.seek(fd, y * wmd_base.pitch, 0)) {
+            good = false
+        } else {
+            let n: u64 = wmd_base.scr_w * wmd_base.bpp
+            if ulib.bad(io.read_full(fd, rp, n)) {
+                good = false
+            } else {
+                if wmd_base.bpp == 4 {
+                    var x: u64 = 0
+                    while x < wmd_base.scr_w {
+                        __mmio_write32((dst + (y * wmd_base.scr_w + x) * 4) as *mut u32, (__mmio_read32((rp + x * 4) as *mut u32) & 0xFFFFFF) as u32)
+                        x = x + 1
+                    }
+                } else {
+                    good = false
+                }
+            }
+        }
+        y = y + 1
+    }
+    io.close(fd)
+    return good
+}
+
+fn buffer_of(k: u64, id: u64, w: u64, h: u64) -> u64 {
+    if mp_id[k as usize] == id && mp_w[k as usize] == w && mp_h[k as usize] == h && wmd_base.mp_ptr[k as usize] != 0 {
+        return wmd_base.mp_ptr[k as usize]
+    }
+    if wmd_base.mp_ptr[k as usize] != 0 {
+        let _u: u64 = ulib.sys(SYS_MUNMAP, wmd_base.mp_ptr[k as usize], mp_w[k as usize] * mp_h[k as usize] * 4, 0)
+        wmd_base.mp_ptr[k as usize] = 0
+    }
+    mp_id[k as usize] = id
+    mp_w[k as usize] = w
+    mp_h[k as usize] = h
+    let fd: u64 = uisys.sys3w(WM_BUFFD, id, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let p: u64 = mmap_fd(fd, w * h * 4)
+    hostwin.shm_close(fd)
+    if ulib.bad(p) || p == 0 {
+        return 0
+    }
+    wmd_base.mp_ptr[k as usize] = p
+    return p
+}
+
+fn fill8(p: u64, v: u64, n: u64) {
+    if n == 0 {
+        return
+    }
+    asm("cld\nrep stosb", in("rdi") p, in("rax") v, in("rcx") n,
+        clobber("rdi"), clobber("rcx"), clobber("memory"))
+}
+
+fn mask_rect(x0: i64, y0: i64, x1: i64, y1: i64, v: u64) {
+    let cx0: i64 = numeric.imax(x0, 0)
+    let cy0: i64 = numeric.imax(y0, 0)
+    let cx1: i64 = numeric.imin(x1, wmd_base.scr_w as i64)
+    let cy1: i64 = numeric.imin(y1, wmd_base.scr_h as i64)
+    if cx1 <= cx0 || cy1 <= cy0 {
+        return
+    }
+    var y: i64 = cy0
+    while y < cy1 {
+        fill8((&wmd_base.mask[0 as usize]) as u64 + y as u64 * wmd_base.scr_w + cx0 as u64, v, (cx1 - cx0) as u64)
+        y = y + 1
+    }
+}
+
+fn clear_mask_rect(x0: i64, y0: i64, x1: i64, y1: i64) {
+    mask_rect(x0, y0, x1, y1, 0)
+}
+
+fn set_mask_rect(x0: i64, y0: i64, x1: i64, y1: i64) {
+    mask_rect(x0, y0, x1, y1, 1)
+}
+
+fn isqrt(n: u64) -> u64 {
+    if n < 2 {
+        return n
+    }
+    var x: u64 = n
+    var y: u64 = (x + 1) / 2
+    while y < x {
+        x = y
+        y = (x + n / x) / 2
+    }
+    return x
+}
+
+fn sh_ramp(strength: u64, reach: u64, d16: u64) -> u64 {
+    let full: u64 = reach * 16 + 16
+    if d16 == 0 || d16 >= full {
+        return 0
+    }
+    return strength * 255 / 100 * (full - d16) / full
+}
+
+fn sh_build(w8: u64, w9: u64) {
+    if sh_k8 == w8 && sh_k9 == w9 && sh_side != 0 {
+        return
+    }
+    let a1: u64 = w8 & 0xFF
+    var r1: u64 = (w8 >> 8) & 0xFF
+    let a2: u64 = (w8 >> 16) & 0xFF
+    var r2: u64 = (w8 >> 24) & 0xFF
+    let r: u64 = (w8 >> 32) & 0xFF
+    if r1 > wmd_base.SH_MAX {
+        r1 = wmd_base.SH_MAX
+    }
+    if r2 > wmd_base.SH_MAX {
+        r2 = wmd_base.SH_MAX
+    }
+    var rmax: u64 = r1
+    if r2 > rmax {
+        rmax = r2
+    }
+    var side: u64 = r + rmax
+    if side > SH_SIDE {
+        side = SH_SIDE
+    }
+    var k: u64 = 0
+    while k < wmd_base.SH_MAX {
+        var v1: u64 = 0
+        var v2: u64 = 0
+        if k < r1 {
+            v1 = sh_ramp(a1, r1, (k + 1) * 16)
+        }
+        if k < r2 {
+            v2 = sh_ramp(a2, r2, (k + 1) * 16)
+        }
+        sh_edge[k as usize] = v1 as u8
+        sh_edge[(wmd_base.SH_MAX + k) as usize] = v2 as u8
+        k = k + 1
+    }
+    let bank: u64 = SH_SIDE * SH_SIDE
+    var j: u64 = 0
+    while j < side {
+        var ii: u64 = 0
+        while ii < side {
+            let dx: u64 = side - ii
+            let dy: u64 = side - j
+            let dist16: u64 = isqrt((dx * dx + dy * dy) * 256)
+            var d16: u64 = 0
+            if dist16 > r * 16 {
+                d16 = dist16 - r * 16
+            }
+            let o: u64 = j * SH_SIDE + ii
+            sh_corner[o as usize] = sh_ramp(a1, r1, d16) as u8
+            sh_corner[(bank + o) as usize] = sh_ramp(a2, r2, d16) as u8
+            ii = ii + 1
+        }
+        j = j + 1
+    }
+    sh_side = side
+    sh_k8 = w8
+    sh_k9 = w9
+}
+
+fn sh_mix(x: i64, y: i64, color: u64, a: u64) {
+    if a == 0 || x < wmd_base.sh_cx0 || y < wmd_base.sh_cy0 || x >= wmd_base.sh_cx1 || y >= wmd_base.sh_cy1 || x < 0 || y < 0 || x >= wmd_base.scr_w as i64 || y >= wmd_base.scr_h as i64 {
+        return
+    }
+    let p: u64 = (&wmd_base.sb[0 as usize]) as u64 + (y as u64 * wmd_base.scr_w + x as u64) * 4
+    let old: u64 = __mmio_read32(p as *mut u32) as u64
+    if (old >> 24) != 255 && wmd_base.mask[(y as u64 * wmd_base.scr_w + x as u64) as usize] != 2 {
+        return
+    }
+    var v: u64 = color
+    if a < 255 {
+        v = comp.blend(old & 16777215, color, a)
+    }
+    __mmio_write32(p as *mut u32, (v | 4278190080) as u32)
+    wmd_base.sh_px = wmd_base.sh_px + 1
+}
+
+fn sh_run_mask(x: i64, y: i64, n: i64, color: u64, m0: u64, step: i64) {
+    var m: u64 = m0
+    var k: i64 = 0
+    while k < n {
+        sh_mix(x + k, y, color, (regio.read8(m)))
+        if step < 0 {
+            m = m - 1
+        } else {
+            m = m + 1
+        }
+        k = k + 1
+    }
+}
+
+fn sh_run_edge(x: i64, y: i64, n: i64, color: u64, a: u64) {
+    if a == 0 {
+        return
+    }
+    var k: i64 = 0
+    while k < n {
+        sh_mix(x + k, y, color, a)
+        k = k + 1
+    }
+}
+
+fn sh_window(wx: i64, wy: i64, ow: i64, oh: i64, reach: u64, bank: u64, color: u64, r: u64) {
+    let side: u64 = sh_side
+    if side == 0 || reach == 0 {
+        return
+    }
+    let base: u64 = (&sh_corner[0 as usize]) as u64 + bank * SH_SIDE * SH_SIDE
+    let ebase: u64 = (&sh_edge[0 as usize]) as u64 + bank * wmd_base.SH_MAX
+    let sy: i64 = wy + 1
+    let si: i64 = side as i64
+    let ri: i64 = r as i64
+    let rc: i64 = reach as i64
+    let lx: i64 = wx - rc
+    let rx: i64 = wx + ow - ri
+    let mx: i64 = wx + ri
+    let mw: i64 = ow - 2 * ri
+    let my: i64 = sy + ri
+    let mh: i64 = oh - 2 * ri
+    var j: i64 = 0
+    while j < si {
+        let y: i64 = sy - rc + j
+        let m: u64 = base + (j * SH_SIDE as i64) as u64
+        sh_run_mask(lx, y, si, color, m, 1)
+        sh_run_mask(rx, y, si, color, m + (side - 1), 0 - 1)
+        if j < rc && mw > 0 {
+            sh_run_edge(mx, y, mw, color, regio.read8(ebase + (rc - 1 - j) as u64))
+        }
+        j = j + 1
+    }
+    j = 0
+    while j < si {
+        let y: i64 = sy + oh + rc - 1 - j
+        let m: u64 = base + (j * SH_SIDE as i64) as u64
+        sh_run_mask(lx, y, si, color, m, 1)
+        sh_run_mask(rx, y, si, color, m + (side - 1), 0 - 1)
+        if j < rc && mw > 0 {
+            sh_run_edge(mx, y, mw, color, regio.read8(ebase + (rc - 1 - j) as u64))
+        }
+        j = j + 1
+    }
+    if mh > 0 && rc > 0 {
+        var q: i64 = 0
+        while q < mh {
+            let y: i64 = my + q
+            sh_run_mask(wx - rc, y, rc, color, ebase + (reach - 1), 0 - 1)
+            sh_run_mask(wx + ow, y, rc, color, ebase, 1)
+            q = q + 1
+        }
+    }
+}
+
+fn fill32(p: u64, v: u64, n: u64) {
+    if n == 0 {
+        return
+    }
+    asm("cld\nrep stosd", in("rdi") p, in("rax") v, in("rcx") n, clobber("rdi"), clobber("rcx"), clobber("memory"))
+}
