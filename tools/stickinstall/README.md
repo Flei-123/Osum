@@ -8,3 +8,4 @@ Boots the real stick image through OVMF (xHCI), drives the GUI installer on a SA
 - Stall knobs: `STALL_TARGET=disk|stick|unplug`, `STALL_S`, `STALL_AFTER_S`, `STALL_BPS` slow a device to a crawl while step 3 runs and release it later.
 - Gate: `stickinstall` in `tools/qa/gates.tsv`; `setcmdline.py` rewrites the kernel command line in `osboot.cfg`.
 - `target.sh` reads files from the installed Osum root partition (used by the account checks); `ACCOUNT_EXPECT=nopass|pass|old` selects the judgement per case.
+- Network: the VMs keep QEMU's default NIC (MAC 52:54:00:12:34:56). jarvisd sends no enrollment token with that MAC (`kernel/app/jarvisd/jdenroll.fi`), so a universal stick tested here never enrolls into a real account; gate `enroll2` proves it.

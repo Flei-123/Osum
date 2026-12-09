@@ -136,7 +136,7 @@ echo
 echo "== 3. the canvas and the single-core rule =="
 grep -q 'const K_CANVAS' kernel/user/fuiapp/host/hbase.fi \
     && ok "kernel/user/fuiapp/host/hbase.fi has the widget K_CANVAS" || bad "K_CANVAS is missing"
-grep -q 'fn canvas_event' kernel/user/fuiapp/host/hwindow.fi \
+grep -q 'fn canvas_event' kernel/user/fuiapp/host/window/*.fi \
     && ok "the canvas has an event ring (canvas_event)" \
     || bad "canvas_event missing"
 grep -aqE 'import libc\.mem([^a-z]|$)' <(cat kernel/user/uitheme/*.fi kernel/user/fuiapp/host/*.fi) \

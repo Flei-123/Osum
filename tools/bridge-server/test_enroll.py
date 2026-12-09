@@ -50,8 +50,8 @@ class Dev:
         self.device_id = "osum-" + self.pub[:12]
         self.sid = secrets.token_hex(8)
 
-    def send(self, header):
-        r = urllib.request.Request(URL + "/bridge/wire", data=(header + " 0\n").encode(), headers={"X-Bridge-Wire": self.sid})
+    def send(self, header, payload=b""):
+        r = urllib.request.Request(URL + "/bridge/wire", data=(header + " %d\n" % len(payload)).encode() + payload, headers={"X-Bridge-Wire": self.sid})
         return urllib.request.urlopen(r, timeout=10).read().decode()
 
     def hello(self, token=""):
@@ -80,6 +80,14 @@ try:
     chk("two devices, two ids", a.device_id != b.device_id)
     chk("enrolled device carries the token owner", entry(a).get("enroll_uid") == UID, entry(a))
     chk("relogin without token works (key is paired)", a.login() == "welcome")
+    a.send("info", b"hw=1A2B3C4D;hostname=LIVE-X-1a2b")
+    chk("info line: machine id is stored (lower-case hex)", entry(a).get("info", {}).get("hw_id") == "1a2b3c4d", entry(a))
+    a.send("info", b"hw=zz;hostname=LIVE-X-1a2b")
+    chk("info line: malformed machine id is ignored", entry(a).get("info", {}).get("hw_id") == "1a2b3c4d")
+    gone = Dev()
+    gone.login(TOKEN)
+    api("/bridge/forget", {"device": gone.device_id})
+    chk("forget drops the enrollment owner (no re-adoption by Jarvis)", entry(gone).get("enroll_uid") == "", entry(gone))
     c = Dev()
     chk("no token: code pairing as before", c.hello()[0] == "pairing-needed")
     chk("no token: no owner", entry(c).get("enroll_uid") == "")
@@ -95,6 +103,7 @@ try:
                            stderr=open(W + "/log.txt", "a"), stdout=subprocess.DEVNULL)
     time.sleep(1.2)
     chk("owner survives a restart", entry(b).get("enroll_uid") == UID)
+    chk("machine id survives a restart", entry(a).get("info", {}).get("hw_id") == "1a2b3c4d")
     log = open(W + "/log.txt").read()
     chk("token never in the log", TOKEN not in log and OTHER not in log)
 finally:

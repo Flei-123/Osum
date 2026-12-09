@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fuib
+import fuiapp.host.hbase
+import fuiapp.host.layout.hlcard
+import fuiapp.hosthead
+import fuiapp.hostwin
+import fuiapp.hostwinp
+import fuiapp.host.window.hwdirty
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwmetric
+import fuiapp.host.window.hwpaint
+import lineout
+import uitheme.thquery
+import uikit.uiradius
+import uikit.uiscale
+import uikit.uisys
+import ulib
+import fuiapp.host.event.hevbase
+import fuiapp.host.event.hevkey
+
+static mut s_zugw: u64 = 0
+
+static mut s_zugh: u64 = 0
+
+static mut s_thstale: u64 = 0
+
+fn window(x: u64, y: u64, w: u64, h: u64, title: u64) -> u64 {
+    var bw: u64 = uiscale.sp(w)
+    var bh: u64 = uiscale.sp(h)
+    let sw: u64 = hosthead.screen_w()
+    let sh: u64 = hosthead.screen_h()
+    var bx: u64 = uiscale.sp(x)
+    var by: u64 = uiscale.sp(y)
+    if sw != 0 && sh != 0 {
+        if bw > sw {
+            bw = sw
+        }
+        if bh > sh {
+            bh = sh
+        }
+        if bx + bw > sw {
+            bx = hwcore.sub(sw, bw)
+        }
+        if by + bh > sh {
+            by = hwcore.sub(sh, bh)
+        }
+    }
+    return new_win(bx, by, bw, bh, title, hbase.NK_MAIN)
+}
+
+fn window_opts(x: u64, y: u64, w: u64, h: u64, title: u64, frameless: bool, keys: bool, opac: u64) -> u64 {
+    s_win_opts = hostwin.win_opts(frameless, keys, opac)
+    let i: u64 = new_win(x, y, w, h, title, hbase.NK_MAIN)
+    s_win_opts = 0
+    return i
+}
+
+fn window_float(x: u64, y: u64, w: u64, h: u64, title: u64, opac: u64) -> u64 {
+    s_win_opts = hostwin.win_opts(true, true, opac)
+    let i: u64 = new_win(x, y, w, h, title, hbase.NK_MAIN)
+    s_win_opts = 0
+    if i >= hbase.MAXWN {
+        return hbase.MAXWN
+    }
+    if ulib.bad(hostwin.win_state(hwcore.ng(i, hbase.N_H), hostwinp.WS_LAYER, hostwinp.L_FLOAT)) {
+        hwcore.close(i)
+        return hbase.MAXWN
+    }
+    hwpaint.say_window(i)
+    return i
+}
+
+fn window_plain(x: u64, y: u64, w: u64, h: u64, title: u64,
+    ebene: u64) -> u64 {
+    s_plain_open = 1
+    let i: u64 = new_win(x, y, w, h, title, hbase.NK_MAIN)
+    s_plain_open = 0
+    if i >= hbase.MAXWN {
+        return hbase.MAXWN
+    }
+    let hh: u64 = hwcore.ng(i, hbase.N_H)
+    if ulib.bad(hostwin.win_state(hh, hostwinp.WS_DECO, 0)) {
+        hwcore.close(i)
+        return hbase.MAXWN
+    }
+    if ebene != hostwinp.L_NORMAL {
+        if ulib.bad(hostwin.win_state(hh, hostwinp.WS_LAYER, ebene)) {
+            hwcore.close(i)
+            return hbase.MAXWN
+        }
+    }
+    hwpaint.say_window(i)
+    return i
+}
+
+static mut s_win_opts: u64 = 0
+
+static mut s_plain_open: u64 = 0
+
+fn new_win(x: u64, y: u64, w: u64, h: u64, title: u64, kind: u64) -> u64 {
+    if hbase.nwn >= hbase.MAXWN {
+        return hbase.MAXWN
+    }
+    var shp: u64 = 0
+    var shb: u64 = 0
+    var shfd1: u64 = 0
+    if hbase.s_want_shared != 0 && w >= 32 && h >= 16 {
+        shb = w * h * 4
+        shp = hostwin.shm_buffer(shb)
+        if shp != 0 {
+            shfd1 = hostwin.shm_last_fd() + 1
+        }
+    }
+    let hh: u64 = uisys.sys5(hostwinp.WM_CREATE, (x << 16) | y, (w << 16) | h,
+        title, s_win_opts, shfd1)
+
+    if shfd1 != 0 {
+        hostwin.shm_close(shfd1 - 1)
+    }
+    if ulib.bad(hh) || hh == 0 {
+        if shp != 0 {
+            hostwin.shm_unmap(shp, shb)
+        }
+        return hbase.MAXWN
+    }
+    if shp != 0 && !hostwin.win_shared(hh) {
+
+        hostwin.shm_unmap(shp, shb)
+        shp = 0
+        shb = 0
+    }
+    let i: u64 = hbase.nwn
+    hbase.nwn = hbase.nwn + 1
+    hwcore.ns(i, hbase.N_SHP, shp)
+    hwcore.ns(i, hbase.N_SHB, shb)
+    hwcore.ns(i, hbase.N_H, hh)
+    hwcore.ns(i, hbase.N_W, w)
+    hwcore.ns(i, hbase.N_HH, h)
+    hwcore.ns(i, hbase.N_KIND, kind)
+    hwcore.ns(i, hbase.N_VAL, 0)
+    hwcore.ns(i, hbase.N_DATA, 0)
+    hwcore.ns(i, hbase.N_CNT, 0)
+    hwcore.ns(i, hbase.N_OWNER, 0)
+    hwcore.ns(i, hbase.N_X, x)
+    hwcore.ns(i, hbase.N_Y, y)
+    ax_keep_title(i, title)
+    hbase.wncur = i
+    hwdirty.dirty_all(i)
+    if s_plain_open == 0 {
+        hwpaint.say_window(i)
+    }
+    return i
+}
+
+fn tip_win_open(x: u64, y: u64, w: u64, h: u64, title: u64) -> u64 {
+    let i: u64 = new_win(x, y, w, h, title, hbase.NK_TIP)
+    if i >= hbase.MAXWN {
+        return hbase.MAXWN
+    }
+    let _d: u64 = hostwin.win_state(hwcore.ng(i, hbase.N_H), hostwinp.WS_DECO, 0)
+    let _l: u64 = hostwin.win_state(hwcore.ng(i, hbase.N_H), hostwinp.WS_LAYER,
+        hostwinp.L_TIP)
+    hwdirty.dirty_all(i)
+    return i
+}
+
+fn drag_begin(txt: u64, sx: u64, sy: u64) {
+    if hbase.s_zugwin != 0 {
+        return
+    }
+    let bw: u64 = hlcard.run_width(txt)
+    let bh: u64 = hwmetric.lines_height() + 8
+    let i: u64 = tip_win_open(sx + 14, sy + 14, bw, bh, 0)
+    if i >= hbase.MAXWN {
+        return
+    }
+    hbase.s_zugwin = i + 1
+    hevbase.s_zugtext = txt
+    s_zugw = bw
+    s_zugh = bh
+    hbase.s_zugauf = hbase.s_zugauf + 1
+    hwdirty.dirty_all(i)
+    let _g: u64 = hevkey.flush_win(i)
+}
+
+fn drag_end() {
+    if hbase.s_zugwin == 0 {
+        return
+    }
+    let i: u64 = hbase.s_zugwin - 1
+    hbase.s_zugwin = 0
+    hevbase.s_zugtext = 0
+    tip_win_close(i)
+}
+
+fn tip_win_close(i: u64) {
+    if i >= hbase.MAXWN {
+        return
+    }
+    hwcore.close(i)
+    if i + 1 == hbase.nwn {
+        hbase.nwn = hbase.nwn - 1
+    }
+}
+
+fn draw_all() {
+    var w: u64 = 0
+    while w < hbase.nwn {
+        if hwcore.ng(w, hbase.N_H) != 0 {
+            hwdirty.dirty_all(w)
+        }
+        w = w + 1
+    }
+    let _g: u64 = paint_all()
+}
+
+const PT_ON: str = __env_or("FIRN_OSUM_PAINTTIME", "0")
+
+static mut s_pt_n: u64 = 0
+
+static mut s_pt_sum: u64 = 0
+
+static mut s_pt_max: u64 = 0
+
+static mut s_pt_said: u64 = 0
+
+static mut pt_a: [u8; 20] = "wlib: paint frames=\0"
+
+static mut pt_b: [u8; 11] = " avg_kcyc=\0"
+
+static mut pt_c: [u8; 11] = " max_kcyc=\0"
+
+static mut pt_d: [u8; 8] = " prims=\0"
+
+fn paint_all() -> u64 {
+    let t0: u64 = hevkey.pt_tsc()
+    let n: u64 = paint_all_inner()
+    if n != 0 {
+        let dt: u64 = hevkey.pt_tsc() -% t0
+        s_pt_n = s_pt_n + 1
+        s_pt_sum = s_pt_sum + dt
+        if dt > s_pt_max {
+            s_pt_max = dt
+        }
+        if s_pt_n == 32 && s_pt_said == 0 && PT_ON.n == 1
+        && *(PT_ON.p) == 49 as u8 {
+            s_pt_said = 1
+            lineout.add_text((&pt_a[0 as usize]) as u64)
+            lineout.add_num(s_pt_n)
+            lineout.add_text((&pt_b[0 as usize]) as u64)
+            lineout.add_num(s_pt_sum / s_pt_n / 1000)
+            lineout.add_text((&pt_c[0 as usize]) as u64)
+            lineout.add_num(s_pt_max / 1000)
+            lineout.add_text((&pt_d[0 as usize]) as u64)
+            lineout.add_num(fuib.fui_prims())
+            lineout.end_line()
+        }
+    }
+    return n
+}
+
+fn paint_all_inner() -> u64 {
+    uiradius.reset()
+    let before: u64 = thquery.theme_frame_begin()
+    let _v: u64 = before
+    var gemalt: u64 = 0
+    var w: u64 = 0
+    while w < hbase.nwn {
+        if hwcore.ng(w, hbase.N_H) != 0 {
+            gemalt = gemalt + hevkey.flush_win(w)
+        }
+        w = w + 1
+    }
+    if thquery.theme_frame_end() {
+        s_thstale = s_thstale + 1
+        let _v2: u64 = thquery.theme_frame_begin()
+        w = 0
+        while w < hbase.nwn {
+            if hwcore.ng(w, hbase.N_H) != 0 {
+                hwdirty.dirty_all(w)
+                gemalt = gemalt + hevkey.flush_win(w)
+            }
+            w = w + 1
+        }
+        let _e2: bool = thquery.theme_frame_end()
+    }
+    return gemalt
+}
+
+fn win_handle(w: u64) -> u64 {
+    return hwcore.ng(w, hbase.N_H)
+}
+
+fn ax_presses() -> u64 {
+    return hbase.ax_npress
+}
+
+fn ax_keep_title(w: u64, t: u64) {
+    if w >= hbase.MAXWN {
+        return
+    }
+    let d: u64 = (&hbase.ax_wtitle[0 as usize]) as u64 + w * 40
+    var k: u64 = 0
+    while k < 39 {
+        var c: u8 = 0 as u8
+        if t != 0 {
+            c = *((t + k) as *mut u8)
+        }
+        *((d + k) as *mut u8) = c
+        if c == 0 as u8 {
+            k = 39
+        } else {
+            k = k + 1
+        }
+    }
+    *((d + 39) as *mut u8) = 0 as u8
+}

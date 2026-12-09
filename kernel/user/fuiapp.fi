@@ -9,7 +9,7 @@
 //
 //   1. a WINDOW (wlib's window, so the window server, the a11y tree, the
 //      theme watch and the event pump stay the system's),
-//   2. PIXELS that belong to the program: one `hlayout.canvas` widget over
+//   2. PIXELS that belong to the program: one `hlplace.canvas` widget over
 //      the whole client area, its buffer taken from the heap, and fUi
 //      bound to that buffer (`fuib.app_bind`: the system scheme, the
 //      system fonts, its own painter),
@@ -48,14 +48,20 @@ import fui.style
 import fui.textbuf
 import fui.painter
 import libc.numeric
-import fuiapp.host.haxtree
+import fuiapp.host.axtree.haxmove
+import fuiapp.host.axtree.haxrun
 import fuiapp.host.hbase
 import fuiapp.host.hcontrol
 import fuiapp.host.hdraw
 import fuiapp.host.hdrop
-import fuiapp.host.hevent
-import fuiapp.host.hlayout
-import fuiapp.host.hwindow
+import fuiapp.host.event.hevdown
+import fuiapp.host.event.hevkey
+import fuiapp.host.event.hevwin
+import fuiapp.host.layout.hlplace
+import fuiapp.host.window.hwdirty
+import fuiapp.host.window.hwring
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwmetric
 import uikit.uiglyph
 
 export {
@@ -267,9 +273,9 @@ fn nostep(on: bool) {
 }
 
 fn step_once() {
-    hevent.idle_sleep_on()
-    let sid: u64 = haxtree.step()
-    if sid < hbase.MAXWD && hwindow.fired_kind() == haxtree.K_DROP {
+    hevkey.idle_sleep_on()
+    let sid: u64 = haxrun.step()
+    if sid < hbase.MAXWD && hwmetric.fired_kind() == haxmove.K_DROP {
         s_pend_drop = 1
         s_pend_x = hdrop.drop_x()
         s_pend_y = hdrop.drop_y()
@@ -300,7 +306,7 @@ fn attach(w: u64, bw: u64, bh: u64) -> bool {
     let n: u64 = bw * bh * 4
     // COMPOSITOR S3: when the window got a shared buffer (docs/COMPOSITOR.md), fUi paints INTO it: the window server composes from
     // the very same frames and nothing is copied per frame. Otherwise the pixels are the program's own, as before.
-    var px: u64 = hwindow.win_shared_ptr(w)
+    var px: u64 = hwcore.win_shared_ptr(w)
     s_shpx = 0
     if px != 0 && atomic_on() {
         let pv: u64 = rt.heap_alloc(n as usize) as u64
@@ -318,19 +324,19 @@ fn attach(w: u64, bw: u64, bh: u64) -> bool {
         lineout.end_line()
         return false
     }
-    s_box = hwindow.box_v(w, 0, 0, bw, bh, 0, 0)
-    hwindow.size(bw, bh)
+    s_box = hwdirty.box_v(w, 0, 0, bw, bh, 0, 0)
+    hwdirty.size(bw, bh)
     var cvpx: u64 = px
     if s_shpx != 0 {
         cvpx = s_shpx
     }
-    s_cv = hlayout.canvas(cvpx, bw, bh)
-    hwindow.box_end()
-    hwindow.set_focus(s_cv)
+    s_cv = hlplace.canvas(cvpx, bw, bh)
+    hwdirty.box_end()
+    hwmetric.set_focus(s_cv)
     s_px = px
     s_w = bw
     s_h = bh
-    hevent.draw_all()
+    hevwin.draw_all()
     if !fuib.app_bind(px, bw, bh) {
         lineout.add_text((&m_nobind[0 as usize]) as u64)
         lineout.end_line()
@@ -353,14 +359,14 @@ fn resize_detached(nw: u64, nh: u64, n: u64, old: u64, oldn: u64) -> bool {
     s_shpx = 0
     let pv: u64 = rt.heap_alloc(n as usize) as u64
     if pv == 0 {
-        hwindow.canvas_set(s_cv, 0, 0, 0, 0)
+        hwdirty.canvas_set(s_cv, 0, 0, 0, 0)
         return false
     }
-    hwindow.box_at(s_box, 0, 0, nw, nh)
-    hwindow.set_size(s_cv, nw, nh)
-    hwindow.canvas_set(s_cv, pv, nw, nh, nw)
+    hwdirty.box_at(s_box, 0, 0, nw, nh)
+    hwdirty.set_size(s_cv, nw, nh)
+    hwdirty.canvas_set(s_cv, pv, nw, nh, nw)
     if !fuib.app_bind(pv, nw, nh) {
-        hwindow.canvas_set(s_cv, 0, 0, 0, 0)
+        hwdirty.canvas_set(s_cv, 0, 0, 0, 0)
         rt.heap_free(pv, n as usize)
         return false
     }
@@ -368,7 +374,7 @@ fn resize_detached(nw: u64, nh: u64, n: u64, old: u64, oldn: u64) -> bool {
     s_w = nw
     s_h = nh
     s_force_full = 1
-    hlayout.relayout()
+    hlplace.relayout()
     if old != 0 {
         rt.heap_free(old, oldn as usize)
     }
@@ -382,7 +388,7 @@ fn resize_private(nw: u64, nh: u64) -> bool {
     let n: u64 = nw * nh * 4
     let old: u64 = s_px
     let oldn: u64 = s_w * s_h * 4
-    let sh: u64 = hwindow.win_reshare(s_win, nw, nh)
+    let sh: u64 = hwcore.win_reshare(s_win, nw, nh)
     if sh == 0 {
         return resize_detached(nw, nh, n, old, oldn)
     }
@@ -390,9 +396,9 @@ fn resize_private(nw: u64, nh: u64) -> bool {
     if pv == 0 {
         // no memory for a private picture: the shared buffer is already the new one, so paint in place from now on
         s_shpx = 0
-        hwindow.box_at(s_box, 0, 0, nw, nh)
-        hwindow.set_size(s_cv, nw, nh)
-        hwindow.canvas_set(s_cv, sh, nw, nh, nw)
+        hwdirty.box_at(s_box, 0, 0, nw, nh)
+        hwdirty.set_size(s_cv, nw, nh)
+        hwdirty.canvas_set(s_cv, sh, nw, nh, nw)
         if !fuib.app_bind(sh, nw, nh) {
             return false
         }
@@ -400,15 +406,15 @@ fn resize_private(nw: u64, nh: u64) -> bool {
         s_w = nw
         s_h = nh
         s_force_full = 1
-        hlayout.relayout()
+        hlplace.relayout()
         if old != 0 {
             rt.heap_free(old, oldn as usize)
         }
         return true
     }
-    hwindow.box_at(s_box, 0, 0, nw, nh)
-    hwindow.set_size(s_cv, nw, nh)
-    hwindow.canvas_set(s_cv, sh, nw, nh, nw)
+    hwdirty.box_at(s_box, 0, 0, nw, nh)
+    hwdirty.set_size(s_cv, nw, nh)
+    hwdirty.canvas_set(s_cv, sh, nw, nh, nw)
     if !fuib.app_bind(pv, nw, nh) {
         rt.heap_free(pv, n as usize)
         return false
@@ -418,7 +424,7 @@ fn resize_private(nw: u64, nh: u64) -> bool {
     s_w = nw
     s_h = nh
     s_force_full = 1
-    hlayout.relayout()
+    hlplace.relayout()
     if old != 0 {
         rt.heap_free(old, oldn as usize)
     }
@@ -429,12 +435,12 @@ fn resize_private(nw: u64, nh: u64) -> bool {
 // buffer of the new size, the box and the canvas of the same size, fUi bound
 // to the new buffer. false when the size is what it was (or no memory).
 fn resize() -> bool {
-    let nw: u64 = hwindow.win_w(s_win)
-    let nh: u64 = hwindow.win_h(s_win)
+    let nw: u64 = hwcore.win_w(s_win)
+    let nh: u64 = hwcore.win_h(s_win)
     if nw == s_w && nh == s_h {
         // W-C3f: the server can take the shared buffer back although the size did not change (a resize to the same size used to do it).
         // The window would stay on a blank private buffer while this program paints into a mapping nobody composes: attach a new one.
-        if hwindow.win_shared_ptr(s_win) == 0 || hwindow.win_kshared(s_win) {
+        if hwcore.win_shared_ptr(s_win) == 0 || hwcore.win_kshared(s_win) {
             return false
         }
     }
@@ -451,10 +457,10 @@ fn resize() -> bool {
     let oldn: u64 = s_w * s_h * 4
     // COMPOSITOR S3: a shared window got a buffer of its own from the server when it was resized; a new shared one of the new size is
     // attached (the old mapping goes with it), else the program's own pixels as before
-    let was_shared: bool = hwindow.win_shared_ptr(s_win) != 0
+    let was_shared: bool = hwcore.win_shared_ptr(s_win) != 0
     var px: u64 = 0
     if was_shared {
-        px = hwindow.win_reshare(s_win, nw, nh)
+        px = hwcore.win_reshare(s_win, nw, nh)
     }
     if px == 0 {
         px = rt.heap_alloc(n as usize) as u64
@@ -462,63 +468,63 @@ fn resize() -> bool {
     if px == 0 {
         return false
     }
-    hwindow.box_at(s_box, 0, 0, nw, nh)
-    hwindow.set_size(s_cv, nw, nh)
-    hwindow.canvas_set(s_cv, px, nw, nh, nw)
+    hwdirty.box_at(s_box, 0, 0, nw, nh)
+    hwdirty.set_size(s_cv, nw, nh)
+    hwdirty.canvas_set(s_cv, px, nw, nh, nw)
     if !fuib.app_bind(px, nw, nh) {
         return false
     }
     s_px = px
     s_w = nw
     s_h = nh
-    hlayout.relayout()
+    hlplace.relayout()
     if old != 0 && !was_shared {
         rt.heap_free(old, oldn as usize)
     }
     return true
 }
 
-// A frameless window (lock screen, login): `hevent.window_plain`.
+// A frameless window (lock screen, login): `hevwin.window_plain`.
 fn open_plain(x: u64, y: u64, bw: u64, bh: u64, title: u64,
     layer: u64) -> bool {
-    hwindow.want_shared(true)
-    let w: u64 = hevent.window_plain(x, y, bw, bh, title, layer)
-    hwindow.want_shared(false)
+    hwcore.want_shared(true)
+    let w: u64 = hevwin.window_plain(x, y, bw, bh, title, layer)
+    hwcore.want_shared(false)
     if w >= hbase.MAXWN {
         return false
     }
     s_win = w
     s_plain = 1
-    hwindow.canvas_tab(true)
+    hwcore.canvas_tab(true)
     return attach(w, bw, bh)
 }
 
-// W-S5: a frameless window with keys and opacity on the layer L_FLOAT (`hevent.window_float`; the person must have granted `window.float`).
+// W-S5: a frameless window with keys and opacity on the layer L_FLOAT (`hevwin.window_float`; the person must have granted `window.float`).
 fn open_float(x: u64, y: u64, bw: u64, bh: u64, title: u64, opac: u64) -> bool {
-    hwindow.want_shared(true)
-    let w: u64 = hevent.window_float(x, y, bw, bh, title, opac)
-    hwindow.want_shared(false)
+    hwcore.want_shared(true)
+    let w: u64 = hevwin.window_float(x, y, bw, bh, title, opac)
+    hwcore.want_shared(false)
     if w >= hbase.MAXWN {
         return false
     }
     s_win = w
     s_plain = 1
-    hwindow.canvas_tab(true)
+    hwcore.canvas_tab(true)
     return attach(w, bw, bh)
 }
 
 // An ordinary window with a frame: the canvas takes the client area.
 fn open_window(x: u64, y: u64, bw: u64, bh: u64, title: u64) -> bool {
-    hwindow.want_shared(true)
-    let w: u64 = hevent.window(x, y, bw, bh, title)
-    hwindow.want_shared(false)
+    hwcore.want_shared(true)
+    let w: u64 = hevwin.window(x, y, bw, bh, title)
+    hwcore.want_shared(false)
     if w >= hbase.MAXWN {
         return false
     }
     s_win = w
     s_plain = 0
-    hwindow.canvas_tab(true)
-    return attach(w, hwindow.win_w(w), hwindow.win_h(w))
+    hwcore.canvas_tab(true)
+    return attach(w, hwcore.win_w(w), hwcore.win_h(w))
 }
 
 // r383: a program can put its own picture behind everything (the lock screen
@@ -658,8 +664,8 @@ fn frame_end() {
             if s_chg == 0 {
                 s_chg = 1
             }
-            hwindow.canvas_new(s_cv)
-            hevent.draw_all()
+            hwring.canvas_new(s_cv)
+            hevwin.draw_all()
             return
         }
         if s_chg == 0 {
@@ -688,23 +694,23 @@ fn frame_end() {
                 rx0 = 0
                 rx1 = s_w
             }
-            hwindow.canvas_new_part(s_cv, rx0, ry0, rx1, ry1)
+            hwring.canvas_new_part(s_cv, rx0, ry0, rx1, ry1)
             // paint_all, NOT draw_all: draw_all marks every window dirty as a whole and would undo the partial damage just named
-            let _pa: u64 = hevent.paint_all()
+            let _pa: u64 = hevwin.paint_all()
             return
         }
     }
-    hwindow.canvas_new(s_cv)
-    hevent.draw_all()
+    hwring.canvas_new(s_cv)
+    hevwin.draw_all()
 }
 
 fn alive() -> bool {
-    return hwindow.alive()
+    return hwcore.alive()
 }
 
 // One step of the system's event pump, then the next canvas event.
 // false = nothing waiting (the caller repaints if it wants to and calls
-// again; haxtree.step yields while idle).
+// again; haxrun.step yields while idle).
 fn next(e: *mut Ev) -> bool {
     (*e).kind = EV_NONE
     if s_nostep != 0 {
@@ -718,12 +724,12 @@ fn next(e: *mut Ev) -> bool {
             (*e).btn = 0
             return true
         }
-    } else if hwindow.canvas_pending_for(s_cv) == 0 {
-        hevent.idle_sleep_on()
-        let sid: u64 = haxtree.step()
+    } else if hwring.canvas_pending_for(s_cv) == 0 {
+        hevkey.idle_sleep_on()
+        let sid: u64 = haxrun.step()
         // a drop from another window (hdrop.drop_an(true)): wlib fires
         // K_DROP at the canvas and remembers where the pointer came up
-        if sid < hbase.MAXWD && hwindow.fired_kind() == haxtree.K_DROP {
+        if sid < hbase.MAXWD && hwmetric.fired_kind() == haxmove.K_DROP {
             (*e).kind = EV_DROP
             (*e).x = hdrop.drop_x()
             (*e).y = hdrop.drop_y()
@@ -732,13 +738,13 @@ fn next(e: *mut Ev) -> bool {
         }
     }
     let q: u64 = (&s_ring[0 as usize]) as u64
-    if !hwindow.canvas_event_for(s_cv, q) {
+    if !hwring.canvas_event_for(s_cv, q) {
         return false
     }
     let art: u64 = s_ring[1 as usize]
     let a: u64 = s_ring[2 as usize]
     let b: u64 = s_ring[3 as usize]
-    if art == hevent.LE_KEY {
+    if art == hevkey.LE_KEY {
         (*e).kind = EV_KEY
         (*e).key = a
         return true
@@ -763,9 +769,9 @@ fn next(e: *mut Ev) -> bool {
     } else if art == hdraw.LE_SCROLL_END {
         (*e).kind = EV_SCROLL_END
         (*e).btn = 0
-    } else if art == hevent.LE_DOWN {
+    } else if art == hevdown.LE_DOWN {
         (*e).kind = EV_DOWN
-    } else if art == haxtree.LE_UP {
+    } else if art == haxmove.LE_UP {
         (*e).kind = EV_UP
     } else {
         (*e).kind = EV_MOVE

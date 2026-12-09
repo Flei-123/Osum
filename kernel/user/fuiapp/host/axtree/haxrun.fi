@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.clockapi
+import fuiapp.host.hbase
+import fuiapp.host.hdraw
+import fuiapp.host.event.hevdown
+import fuiapp.host.event.hevkey
+import fuiapp.host.event.hevwin
+import fuiapp.host.layout.hlhit
+import fuiapp.host.layout.hlplace
+import fuiapp.hostax
+import fuiapp.hostwinp
+import fuiapp.host.htheme
+import fuiapp.host.window.hwdirty
+import fuiapp.host.window.hwcore
+import uikit.uisys
+import ulib
+import xfer
+import fuiapp.host.axtree.haxbase
+import fuiapp.host.axtree.haxmove
+import fuiapp.host.axtree.haxnode
+
+static mut s_ticks: u64 = 0
+
+static mut ev: [u8; 16] = [0 as u8; 16]
+
+static mut dl_btn: [u64; 4] = [0 as u64; 4]
+
+static mut dl_choice: u64 = 0xFFFF
+
+const IDLE_SPIN: u64 = 200
+
+const IDLE_DEEP: u64 = 300
+
+static mut s_idle_run: u64 = 0
+
+fn step() -> u64 {
+    let _served: u64 = xfer.pump()
+    hbase.s_fired = 0
+    hbase.s_fkind = 0
+    hbase.s_findex = 0
+    s_ticks = s_ticks + 1
+    var etwas: bool = false
+    var w: u64 = 0
+    while w < hbase.nwn {
+        if hwcore.ng(w, hbase.N_H) != 0 {
+            var n: u64 = 0
+            while n < 64 && uisys.sys3w(hostwinp.WM_EVENT, hwcore.ng(w, hbase.N_H),
+                (&ev[0 as usize]) as u64, 0) == 1 {
+                etwas = true
+                n = n + 1
+                let b: u64 = (&ev[0 as usize]) as u64
+                let typ: u64 = __mmio_read64((b) as *mut u64)
+                let d: u64 = __mmio_read64((b + 8) as *mut u64)
+                let ex: u64 = (d >> 32) & 0xFFFF
+                let ey: u64 = (d >> 16) & 0xFFFF
+                let btn: u64 = d & 0xFFFF
+                if typ == hostwinp.EV_DOWN {
+                    hevdown.on_down(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_UP {
+                    haxmove.on_up(w, ex, ey)
+                } else if typ == hostwinp.EV_MOVE {
+                    haxmove.on_move(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_KEY {
+                    hevkey.on_key(w, ex)
+                } else if typ == hostwinp.EV_WHEEL {
+                    hdraw.on_wheel(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_HWHEEL {
+                    hdraw.on_hwheel(w, ex, ey, btn)
+                } else if typ == hostwinp.EV_SCROLL_Y {
+                    hdraw.on_scroll(w, ex, ey, btn, false)
+                } else if typ == hostwinp.EV_SCROLL_X {
+                    hdraw.on_scroll(w, ex, ey, btn, true)
+                } else if typ == hostwinp.EV_SCROLL_END {
+                    hdraw.on_scroll_end(w, ex, ey)
+                } else if typ == hostax.EV_AXPRESS {
+                    ax_on_press(w, ex)
+                } else if typ == hostwinp.EV_CLOSE && w == hbase.mn_win {
+                    hbase.mn_res = 0xFFFF
+                } else if typ == hostwinp.EV_CLOSE {
+                    hwcore.ns(w, hbase.N_H, 0)
+                    if w == hbase.dl_win {
+                        hbase.dl_state = 3
+                    } else if hwcore.ng(w, hbase.N_KIND) == hbase.NK_MAIN {
+                        hbase.s_alive = 0
+                    }
+                } else if typ == hostwinp.EV_RESIZE {
+                    hwcore.ns(w, hbase.N_W, ex)
+                    hwcore.ns(w, hbase.N_HH, ey)
+                    hlplace.relayout()
+                    hwdirty.dirty_all(w)
+                    hbase.s_reseq = hbase.s_reseq + 1
+                }
+            }
+            hevkey.esc_flush(w)
+        }
+        w = w + 1
+    }
+    if hbase.mn_win != 0xFFFFFFFFFFFFFFFF && hbase.s_fired != 0 {
+        if hbase.s_fwin == hbase.mn_win {
+            hbase.mn_res = hbase.s_findex
+            let besitzer: u64 = hbase.s_fired - 1
+            hevkey.menu_close()
+            if hbase.mn_res == 0xFFFF {
+                hbase.s_fired = 0
+            } else {
+                hbase.s_fired = besitzer + 1
+                hbase.s_fkind = hbase.K_MENUBAR
+                hbase.s_findex = hbase.mn_res
+            }
+        }
+    }
+    if hbase.dl_win != 0xFFFFFFFFFFFFFFFF && hbase.s_fired != 0 {
+        let i: u64 = hbase.s_fired - 1
+        var b: u64 = 0
+        while b < hbase.dl_nb {
+            if i == dl_btn[(b) as usize] {
+                dl_choice = b
+                hbase.dl_state = 2
+                hbase.s_fired = 0
+            }
+            b = b + 1
+        }
+        if hbase.dl_nb == 0 {
+            if i == hbase.dl_ok {
+                hbase.dl_state = 2
+                hbase.s_fired = 0
+            } else if i == hbase.dl_no {
+                hbase.dl_state = 3
+                hbase.s_fired = 0
+            } else if i == hbase.dl_ent && hbase.s_fkind == hbase.K_ENTRY {
+                hbase.dl_state = 2
+                hbase.s_fired = 0
+            }
+        }
+    }
+    let gewechselt: bool = htheme.theme_watch()
+    let laufend: u64 = hlhit.anim_tick()
+    hwdirty.blink_tick()
+    let gemalt: u64 = hevwin.paint_all()
+    if gewechselt {
+        hbase.s_thpx = hbase.s_thpx + gemalt
+    }
+
+    ax_tick(etwas || gemalt != 0)
+    if !etwas && gemalt == 0 && laufend == 0 {
+        s_idle_run = s_idle_run + 1
+        if hbase.s_idle_sleep != 0 && s_idle_run > IDLE_SPIN {
+
+            if s_idle_run > IDLE_SPIN + IDLE_DEEP {
+                let _sd: u64 = clockapi.sleep_ms(40)
+            } else {
+                let _sl: u64 = clockapi.sleep_ms(8)
+            }
+        } else {
+            ulib.sys(ulib.SYS_YIELD, 0, 0, 0)
+        }
+    } else {
+        s_idle_run = 0
+    }
+    if hbase.s_fired == 0 {
+        return hbase.MAXWD
+    }
+    return hbase.s_fired - 1
+}
+
+static mut ax_on: u64 = 0
+
+static mut ax_onpoll: u64 = 0
+
+static mut ax_hash: u64 = 0
+
+static mut ax_step: u64 = 0
+
+const AXP_BASE: u64 = hostax.AXP_BASE
+
+fn ax_flush() -> u64 {
+    if ax_on == 0 {
+        return 0
+    }
+    let n: u64 = haxnode.ax_build()
+    let h: u64 = haxnode.ax_sum(n)
+    if h == ax_hash {
+        return n
+    }
+    if ulib.bad(hostax.ax_begin()) {
+        return 0
+    }
+    let b: u64 = (&haxbase.ax_buf[0 as usize]) as u64
+    var k: u64 = 0
+    while k < n {
+        var m: u64 = n - k
+        if m > 32 {
+            m = 32
+        }
+        let _t: u64 = hostax.ax_send(b + k * haxbase.AXN_BYTES, m)
+        k = k + m
+    }
+    let _e: u64 = hostax.ax_end()
+    ax_hash = h
+    hbase.ax_n = n
+    hbase.ax_nflush = hbase.ax_nflush + 1
+    return n
+}
+
+fn ax_tick(changed: bool) {
+    ax_step = ax_step + 1
+    var fresh: bool = false
+    if ax_step >= ax_onpoll {
+
+        ax_onpoll = ax_step + 4
+        var v: u64 = 0
+        if hostax.ax_info(hostax.AXI_ON) == 1 {
+            v = 1
+        }
+        if v != ax_on {
+            ax_on = v
+            ax_hash = 0
+            fresh = v == 1
+        }
+    }
+    if ax_on == 0 {
+        return
+    }
+    if changed || fresh || (ax_step & 15) == 0 {
+        let _n: u64 = ax_flush()
+    }
+}
+
+fn ax_on_press(w: u64, i: u64) {
+    if i >= AXP_BASE {
+        if *(((&haxbase.ax_hooks[0 as usize]) as u64 + 8) as *mut u64) != 0 {
+            hbase.ax_npress = hbase.ax_npress + 1
+            let hp: fn(u64) = *haxnode.ax_hook_press()
+            hp(i)
+        }
+        return
+    }
+    if i >= hbase.nwd || hwcore.g(i, hbase.D_WIN) != w {
+        return
+    }
+    let fl: u64 = hwcore.g(i, hbase.D_FLAGS)
+    if (fl & (hbase.F_OFF | hbase.F_HIDE)) != 0 {
+        return
+    }
+    let k: u64 = hwcore.g(i, hbase.D_KIND)
+    if k == hbase.K_BUTTON || k == hbase.K_TILE {
+        hbase.ax_npress = hbase.ax_npress + 1
+        hwdirty.dirty_wd(i)
+        hdraw.fire(i, k, 0, w)
+        return
+    }
+    if k == hbase.K_CHECK {
+        hbase.ax_npress = hbase.ax_npress + 1
+        hwcore.s(i, hbase.D_VAL, 1 - hwcore.g(i, hbase.D_VAL))
+        hwdirty.dirty_wd(i)
+        hdraw.fire(i, hbase.K_CHECK, hwcore.g(i, hbase.D_VAL), w)
+    }
+}

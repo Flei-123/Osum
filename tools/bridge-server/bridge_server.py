@@ -387,6 +387,11 @@ def device_name_clean(raw):
         return ''
     return name if all(c.isascii() and (c.isalnum() or c == '-') for c in name) else ''
 
+def hw_id_clean(raw):
+    """Stable machine id reported by the device (lower-case hex), or '' when malformed."""
+    v = str(raw).strip().lower()
+    return v if 4 <= len(v) <= 32 and all(c in '0123456789abcdef' for c in v) else ''
+
 def get_device(device_id, create=True):
     with _lock:
         g = _devices.get(device_id)
@@ -1104,6 +1109,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 name = device_name_clean(kv.get('hostname', ''))
                 if name and g.info.get('hostname') != name:
                     g.info['hostname'] = name
+                    book_write()
+                hw_id = hw_id_clean(kv.get('hw', ''))
+                if hw_id and g.info.get('hw_id') != hw_id:
+                    g.info['hw_id'] = hw_id
                     book_write()
             return b''
         if word == 'poll':
