@@ -10,9 +10,11 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 | `tbbandpaint` (+ `paint/`) | band paint loop, `bar_push` into the scene canvas; per-item painters in `paint/` |
 | `tbh{paint,step,tip}` | hover plate, pill, dashes, preview and tooltip logic (was `tbhover`) |
 | `tbbar{node,click,pump}` | scene nodes (`bar_build`), click / drag handling, per-frame pump (was `tbpaint`) |
-| `tbbarpass` | the repaint pass: scene node hook, frame / items / overlay nodes paint into `bar_r` |
+| `tbbarpass` | the repaint pass: scene node hook, frame / items / overlay nodes paint into `bar_r`; full or partial (damage span) |
+| `tbbarstate` | node state of the items: hover / pressed from the scene node (`hot`, `down`), painted state, damage, `poll` |
+| `tbbarcheck` | self-test of the partial pass (`damage_check=1|2` in the taskbar config, read only) |
 | `tbmotion*` | button motion and ghosts |
 | `tbpopup`, `tbpreview`, `tbosd`, `tbinput`, `tbjump`, `tblog` | popups, previews, OSD, input, jump lists, tracing |
 
 Callers: `kernel/ui/kgui/kgsvc.fi` starts the program. Gates: `win11bar`, `barscene`, `barpop`, `barctx`,
-`taskpreview`, `tbhover`, `look`, `desktop`. Design notes: `docs/ui-system.md` section 2c.1.
+`taskpreview`, `tbhover`, `bardamage`, `look`, `desktop`. Design notes: `docs/ui-system.md` section 2c.1.

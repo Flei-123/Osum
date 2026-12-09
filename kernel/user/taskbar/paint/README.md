@@ -21,6 +21,8 @@ Rules: painters never import `tbbandpaint` (it imports them); every serial trace
 string lives next to the code that prints it. The painters write into the retained bar buffer
 (`bar_r`, borrowed through `hosthead.surf_borrow`); `bar_overlay` copies it into the scene canvas.
 
+Hover and pressed come from the node being painted (`tbbarstate.hot/down`), never from the mouse position. A partial pass clips every painter to the damage span (`tbpframe.band_clip`).
+
 Z-order is the node order of `tbbarnode.bar_build`: frame (+ tray group capsule), the `bar_item` nodes in layout order (each calls its painter through `tbbarpass.paint_item`), then the overlay nodes: motion ghosts, hover plate. Group dashes are drawn by the pin / app painter right after its pill (they read the pill geometry).
 
 Caller: `taskbar/tbbarpass.fi`. Gates: `win11bar`, `barscene`, `barpop`, `barctx`,
