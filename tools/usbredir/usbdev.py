@@ -13,7 +13,7 @@ CAP_STREAMS, CAP_CONNECT_VERSION, CAP_EP_MPS, CAP_IDS64, CAP_BULK32 = 0, 1, 4, 5
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True)
 ap.add_argument('--profile', default='ncm')
-ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper')
+ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper; hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration')
 ap.add_argument('--net-local', type=int, default=0)
 ap.add_argument('--net-remote', type=int, default=0)
 ap.add_argument('--trigger', default='')
@@ -84,6 +84,7 @@ def cdc_func(sub, payload):
 def build_cfg(value, ifaces):
     body = b''
     for it in ifaces:
+        body += it.get('pre', b'')
         body += iface(it['n'], it['alt'], len(it['eps']), it['cls'], it['sub'], it['proto'])
         body += it.get('extra', b'')
         for e in it['eps']:
@@ -194,6 +195,8 @@ import uvcmodel
 for _name in hidmodel.SPEC:
     PROFILES['hid-' + _name] = dict(kind='hid', vid=0x10C4, pid=0x0005, dcls=0, multi=1, cfgs=[hidmodel.hid_ifaces(_name)])
 PROFILES['uvc'] = dict(kind='uvc', vid=0x046D, pid=0x0825, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces()])
+PROFILES['uvc-hp'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True)])
+PROFILES['uvc-hpbig'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, big=True)])
 PROF = KIND = CFGS = None
 
 
@@ -386,7 +389,8 @@ class Dev:
                 ty[i] = {1: 1, 2: 2, 3: 3}[attr]
                 iv[i] = ival
                 inf[i] = it['n']
-                mp[i] = mps
+                # usbredir carries the effective size: wMaxPacketSize bits 10-0 times the transactions of bits 12-11
+                mp[i] = (mps & 0x7FF) * (1 + ((mps >> 11) & 3))
         self.tx(T_EPINFO, 0, bytes(ty) + bytes(iv) + bytes(inf) + b''.join(u16(x) for x in mp) + bytes(128))
 
     def ctl_reply(self, rid, h, status, data=b''):

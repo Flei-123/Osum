@@ -195,6 +195,12 @@ start_gadget normal
 run_audit de "$T/de.txt" "$XDEV" lang=de
 stop_gadget
 chk de "German note with umlauts" 't=Kopfh'
+# "Verbinden"/"Koppeln" used to sit in fixed English-sized boxes (68/52) and broke onto two lines (h=46).
+ONE_LINE_MAX_H=30
+for b in btconn btpair; do
+    hs=$(grep -ao "rect name=$b[0-9]* x=[0-9]* y=[0-9]* w=[0-9]* h=[0-9]*" "$T/de.klar" | sed 's/.*h=//' | sort -n | tail -n 1)
+    [ -n "$hs" ] && [ "$hs" -le "$ONE_LINE_MAX_H" ] && ok "de: $b buttons on one line (h=$hs)" || bad "de: $b buttons not on one line (h=${hs:-none})"
+done
 UM=(
   "Kopfhörer, Mäuse, Tastaturen und andere Funkgeräte verbinden."
   "Nach Geräten suchen"

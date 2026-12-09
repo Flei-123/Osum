@@ -24,3 +24,14 @@ Findings for the driver (6.12.):
 - Bind point: `usbdev.parse` picks the first alt-0 interface of the best rank (`iface_rang`); a camera needs its own rank/driver entry in `usbdev.driver_for` + `wanted`, and the whole configuration buffer goes to `uvc.parse_config` in the walk (like `iso_data`).
 - `xhci.iso_event` only sums bytes per endpoint (`ISO_BYTES`); the assembler needs the byte count of each TD, so a per-TD length ring in the isoc record is required before `asm_feed` can run.
 - Test device: a `usbredir` profile in `tools/usbredir/usbdev.py` (descriptors, PROBE/COMMIT answers, iso IN packets) -- no QEMU 7.2 `usb-camera`.
+
+## HP camera bring-up findings (r1355, 9.12.)
+
+- At the HP `/dev/video0` stayed absent while `/proc/drivers` showed `usb-drv16 bound`: the bind stopped silently (serial-only messages). Every
+  bind stop is now visible: `/proc/usb` `uvc:` lines, serial `usb: uvc bind:`, klog `usb-uvc` (see `kernel/drv/video/uvc/README.md`).
+- Proven in code: the shared USB descriptor buffer holds 512 bytes (`walk_configs` clamps `total`), a camera with extension units and many frame
+  sizes (wTotalLength above 512) lists its isochronous alt settings last -> `parse_config` found no endpoint -> no attach. `usbuvc.data` now re-reads
+  the whole descriptor into the driver buffer. Not proven on the HP (its descriptor was never dumped).
+- Also fixed: endpoint-setting fallback was a no-op (`pick_alt(rec, 0xFFFF)`), now the largest setting and PROBE decides; MAX_ALT 8 -> 12;
+  the default frame prefers YUY2, then MJPEG, so a Y8/NV12 IR sensor (05c8:0396) no longer takes the single camera slot with frames the check rejects.
+- Still single camera: the second camera function reports `step=busy`.

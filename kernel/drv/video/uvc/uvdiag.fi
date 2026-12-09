@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvstate
+
+export {
+    claim, find, count, NO_ENTRY, valid, id_vid, id_pid, id_slot, get_step, get_why, get_cfg_read, get_cfg_wire,
+    get_nfmt, get_nframe, get_nalt, get_frame_ix, get_w, get_h, get_alt, get_wmax, get_ivl, get_need, get_payload,
+    set_step, set_why, set_cfg, set_counts, set_frame, set_alt, set_need, set_payload,
+    ST_NONE, ST_BUSY, ST_NOMEM, ST_CFGREAD, ST_PARSE, ST_NOFORMAT, ST_NOALT, ST_ARMED, ST_STREAMED, ST_FAILED, ST_UNPLUGGED
+}
+
+// One record per camera function that reached the UVC bind: where the bind stopped and the numbers it worked with.
+// /proc/usb prints them (fs/procfs/pfuvc.fi), the bind also logs them to klog. Cells live in the audio state page
+// inside the uvstate window; the table is small on purpose, a machine has one or two cameras.
+const ENTRIES: u64 = 4
+const STRIDE: u64 = 0x20
+const BASE: u64 = 0xA0
+
+const C_ID: u64 = 0x00 // valid bit 48 | slot << 32 | vid << 16 | pid
+const C_STATE: u64 = 0x08 // step | why << 8 | cfg bytes read << 16 | cfg bytes on the wire << 32
+const C_COUNTS: u64 = 0x10 // formats | frames << 8 | alt settings << 16 | frame record << 24 | width << 32 | height << 48
+const C_PICK: u64 = 0x18 // alt number | wMaxPacketSize << 8 | bInterval << 24 | bytes needed << 32 | PROBE payload << 48
+
+const VALID_BIT: u64 = 1 << 48
+const NO_ENTRY: u64 = 0xFF
+
+// Where the bind stopped (step), in the order the bind walks.
+const ST_NONE: u64 = 0
+const ST_BUSY: u64 = 1 // another camera already owns the single camera slot
+const ST_NOMEM: u64 = 2 // driver buffer could not be allocated
+const ST_CFGREAD: u64 = 3 // full configuration descriptor could not be read
+const ST_PARSE: u64 = 4 // no VideoStreaming interface with a frame and an IN endpoint in the descriptor
+const ST_NOFORMAT: u64 = 5 // no YUY2 or MJPEG frame
+const ST_NOALT: u64 = 6 // no isochronous or bulk setting at all
+const ST_ARMED: u64 = 7 // endpoint chosen, bind-time capture still to run
+const ST_STREAMED: u64 = 8 // bind-time capture delivered a frame
+const ST_FAILED: u64 = 9 // bind-time capture failed, `why` has the uvstate W_ code
+const ST_UNPLUGGED: u64 = 10
+
+fn cell(state: u64, i: u64, c: u64) -> u64 {
+    return uvstate.g(state, BASE + i * STRIDE + c)
+}
+
+fn put(state: u64, i: u64, c: u64, v: u64) {
+    uvstate.s(state, BASE + i * STRIDE + c, v)
+}
+
+fn field(v: u64, shift: u64, bits: u64) -> u64 {
+    return (v >> shift) & ((1 << bits) - 1)
+}
+
+fn set_field(state: u64, i: u64, c: u64, shift: u64, bits: u64, v: u64) {
+    let mask: u64 = ((1 << bits) - 1) << shift
+    put(state, i, c, (cell(state, i, c) & (mask ^ 0xFFFFFFFFFFFFFFFF)) | ((v << shift) & mask))
+}
+
+fn valid(state: u64, i: u64) -> bool {
+    return i < ENTRIES && (cell(state, i, C_ID) & VALID_BIT) != 0
+}
+
+fn count() -> u64 {
+    return ENTRIES
+}
+
+fn find(state: u64, slot: u64) -> u64 {
+    var i: u64 = 0
+    while i < ENTRIES {
+        if valid(state, i) && id_slot(state, i) == slot {
+            return i
+        }
+        i = i + 1
+    }
+    return NO_ENTRY
+}
+
+// Entry of this slot (a rescan of the same port reuses it), else the first free one, else the last one.
+fn claim(state: u64, slot: u64, vid: u64, pid: u64) -> u64 {
+    var i: u64 = find(state, slot)
+    if i == NO_ENTRY {
+        i = 0
+        while i + 1 < ENTRIES && valid(state, i) {
+            i = i + 1
+        }
+    }
+    put(state, i, C_ID, VALID_BIT | (slot << 32) | (vid << 16) | pid)
+    put(state, i, C_STATE, 0)
+    put(state, i, C_COUNTS, 0)
+    put(state, i, C_PICK, 0)
+    return i
+}
+
+fn id_vid(state: u64, i: u64) -> u64 { return field(cell(state, i, C_ID), 16, 16) }
+fn id_pid(state: u64, i: u64) -> u64 { return field(cell(state, i, C_ID), 0, 16) }
+fn id_slot(state: u64, i: u64) -> u64 { return field(cell(state, i, C_ID), 32, 16) }
+fn get_step(state: u64, i: u64) -> u64 { return field(cell(state, i, C_STATE), 0, 8) }
+fn get_why(state: u64, i: u64) -> u64 { return field(cell(state, i, C_STATE), 8, 8) }
+fn get_cfg_read(state: u64, i: u64) -> u64 { return field(cell(state, i, C_STATE), 16, 16) }
+fn get_cfg_wire(state: u64, i: u64) -> u64 { return field(cell(state, i, C_STATE), 32, 16) }
+fn get_nfmt(state: u64, i: u64) -> u64 { return field(cell(state, i, C_COUNTS), 0, 8) }
+fn get_nframe(state: u64, i: u64) -> u64 { return field(cell(state, i, C_COUNTS), 8, 8) }
+fn get_nalt(state: u64, i: u64) -> u64 { return field(cell(state, i, C_COUNTS), 16, 8) }
+fn get_frame_ix(state: u64, i: u64) -> u64 { return field(cell(state, i, C_COUNTS), 24, 8) }
+fn get_w(state: u64, i: u64) -> u64 { return field(cell(state, i, C_COUNTS), 32, 16) }
+fn get_h(state: u64, i: u64) -> u64 { return field(cell(state, i, C_COUNTS), 48, 16) }
+fn get_alt(state: u64, i: u64) -> u64 { return field(cell(state, i, C_PICK), 0, 8) }
+fn get_wmax(state: u64, i: u64) -> u64 { return field(cell(state, i, C_PICK), 8, 16) }
+fn get_ivl(state: u64, i: u64) -> u64 { return field(cell(state, i, C_PICK), 24, 8) }
+fn get_need(state: u64, i: u64) -> u64 { return field(cell(state, i, C_PICK), 32, 16) }
+fn get_payload(state: u64, i: u64) -> u64 { return field(cell(state, i, C_PICK), 48, 16) }
+
+fn set_step(state: u64, i: u64, step: u64) { set_field(state, i, C_STATE, 0, 8, step) }
+fn set_why(state: u64, i: u64, why: u64) { set_field(state, i, C_STATE, 8, 8, why) }
+
+fn set_cfg(state: u64, i: u64, read: u64, wire: u64) {
+    set_field(state, i, C_STATE, 16, 16, read)
+    set_field(state, i, C_STATE, 32, 16, wire)
+}
+
+fn set_counts(state: u64, i: u64, nfmt: u64, nframe: u64, nalt: u64) {
+    set_field(state, i, C_COUNTS, 0, 8, nfmt)
+    set_field(state, i, C_COUNTS, 8, 8, nframe)
+    set_field(state, i, C_COUNTS, 16, 8, nalt)
+}
+
+fn set_frame(state: u64, i: u64, ix: u64, w: u64, h: u64) {
+    set_field(state, i, C_COUNTS, 24, 8, ix)
+    set_field(state, i, C_COUNTS, 32, 16, w)
+    set_field(state, i, C_COUNTS, 48, 16, h)
+}
+
+fn set_alt(state: u64, i: u64, alt: u64, wmax: u64, ivl: u64) {
+    set_field(state, i, C_PICK, 0, 8, alt)
+    set_field(state, i, C_PICK, 8, 16, wmax)
+    set_field(state, i, C_PICK, 24, 8, ivl)
+}
+
+fn set_need(state: u64, i: u64, need: u64) { set_field(state, i, C_PICK, 32, 16, need) }
+fn set_payload(state: u64, i: u64, payload: u64) { set_field(state, i, C_PICK, 48, 16, payload) }
