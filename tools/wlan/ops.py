@@ -244,7 +244,8 @@ def check_rssi():
     line = [l for l in out if l.startswith("rssi ")][0].split()
     ok(line[1:5] == ["-127", "-60", "-127", "-127"],
        "wlrssi: no PHY -> unknown, own PHY -> -60, PHY used once, zero energy -> unknown: %s" % " ".join(line[1:5]))
-    ok(line[6] == "2" and line[8] == "1" and line[10] == "2", "wlrssi: counters phy/noenergy/nophy: %s" % " ".join(line[5:]))
+    ok(line[6] == "3" and line[8] == "1" and line[10] == "2", "wlrssi: counters phy/noenergy/nophy: %s" % " ".join(line[5:11]))
+    ok(line[12] == "-90", "wlrssi: only chains A and B count (Linux iwl_mvm_get_signal_strength), the third field does not floor weak frames at -83: %s" % line[12])
 
 
 def lq_tables(out):
