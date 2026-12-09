@@ -129,6 +129,22 @@ Counts of programs that use neither are mostly services. Only 3 programs import 
 | **ring-3 compositor** `kernel/user/wmd.fi` (entry) + `wmd/{wmd_base,wmd_chrome,wmd_run}.fi` (~2 200 lines) + `wmdgpu.fi`, started with the boot word `wigapp=/bin/wmd,...` | S3 shared buffers + table page, S4 shadow observer that judges the kernel picture pixel for pixel (`tools/comp/shadow.sh`), S5 `present` (takes scan-out, kernel watchdog falls back), S6a/b shadow + chrome composed in ring 3 | **opt-in**, not started by default (`docs/COMPOSITOR.md` stages S0..S7; S7 "delete the kernel painters" not started) |
 | task bar | ring-3 program `/bin/taskbar` (started by `kernel/ui/kgui/kgsvc.fi`), window 0 of the scene host since r381; its rectangles are scene nodes but 13 of its 23 files import `fuiapp` and 2 import `fuiscene`; the painters draw with `uidraw` / `fui.painter` | the kernel wm does **not** paint the bar; the audit remark "bar bypasses fUi" means these raw painters |
 
+### 2c.1 Task bar on scene nodes (r1328 plan)
+
+State today (counted in `kernel/user/taskbar/`, 21 files + `taskbar.fi`, ~10 000 lines):
+- `tbpaint.bar_build` already creates scene nodes, but only **ghost** nodes (`fuiscene.ghost_button` / `ghost_space`, `fsimage.fi`) from the item table `tbbase.bi_{x,y,w,h,k,l}`. They carry focus and accessibility actions, no pixels.
+- Pixels come from `tbpaint.paint_band` (lines 287-864, one function of ~580 lines): it paints the whole band into a private buffer with `uiicon.icon_*`, `uidraw.clip_set/disc16`, `comp.mix/blend`, then `bar_push` copies the band into the scene canvas.
+- Hover / press / motion (`tbhover` 1019, `tbmotion*`, `tbstatus` 1253 lines) keep their own per-item state outside the scene.
+
+Plan (each step lands alone, pixel-identical, gates below must not get worse):
+1. **Item kind** `bar_item` in the fuiscene kind registry: a real node per bar item (start, pins, tray fields, clock) with the item rectangle; its painter calls the existing per-item paint code. `paint_band` is split into one function per item kind first (pure move, no pixel change); the band buffer stays as the node target.
+2. **Node state**: hover / pressed / focus / running-indicator move into node state; `tbhover` writes node state instead of repainting by hand.
+3. **Damage per node**: a changed node marks only its rectangle; `bar_push` copies the damaged rectangles, not the band (idle cost goes down; check `idlebudget`, `tools/stationaer.sh`).
+4. **Drop direct primitives**: `uidraw.clip_set` and friends are only reachable from the kind painter files; `tbpaint` no longer imports `uikit.uidraw`.
+Not in scope: `kernel/user/fuiapp/host/*` (split in progress by another worker), kernel wm.
+Gates per step: win11bar, barscene, barpop, barctx, taskpreview, launchfocus, menualive, menuflick, alttab, svgicons, design, look, `desktop --level quick`, a11y; baseline on main: barscene 21/8, win11bar 39/5, design 9/1, look 38/3, desktop 110/8 (target: equal or fewer FAIL lines per gate).
+Status: plan only, no code changed yet (step 1 needs the per-item split of `paint_band` first).
+
 Target architecture: `wmd` (ring 3, fUi scene for chrome and effects) is the compositor; the kernel keeps framebuffer / flip,
 input capture, the window policy table, lock seal and trusted dialog; `wm.fi` shrinks to the policy table plus fallback.
 Order of work: see the numbered roadmap items "UI layers" (r1304 follow-ups).
