@@ -137,6 +137,8 @@ ensure_old_tree() { # merge-base worktree, created once even when several jobs a
 
 run_command() { # gate tree logfile -> exit code of the gate
     local cmd minutes
+    # own scratch dir per run: the branch run and the old-main counter run of one gate must not share /tmp/look-run
+    export LOOKTMP; LOOKTMP=$(mktemp -d "$OUT/scratch.XXXXXX")
     cmd=$(runner_command "$1")
     cmd=${cmd//@OUT@/$OUT/$1.dir}
     minutes=$(gate_minutes "$1")
