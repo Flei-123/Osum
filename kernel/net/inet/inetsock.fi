@@ -1,0 +1,392 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.x86_64.apic
+import lib.errno
+import lib.kstate
+import net.netdev
+import net.netmon
+import sched.sched
+import net.stack
+import sched.taskconst
+import sched.taskslot
+import net.tcp
+import net.tcporphan
+import net.tcpreserve
+import net.wire
+import net.inet.inetarp
+import net.inet.inetbase
+import net.inet.inetcard
+
+const S_SOCKS: u64 = 0x390
+
+const SO_KIND: u64 = 0
+
+const SS_USED: u64 = 0
+
+const SS_PEAK: u64 = 1
+
+const SS_REFUSED: u64 = 2
+
+const SS_RESERVE: u64 = 3
+
+const SS_MAX: u64 = 4
+
+const SF_NONBLOCK: u64 = 2
+
+const EPHEMERAL_BASE: u64 = 40000
+
+const EPHEMERAL_MASK: u64 = 4095
+
+fn sock_dbg(state: u64, i: u64, which: u64) -> u64 {
+    if !inetcard.stack_up(state) {
+        return 0
+    }
+    let h: u64 = sock_handle(state, i)
+    if h == inetbase.NOHANDLE {
+        return 0
+    }
+    return tcp.tcp_dbg(stack.net_tcp(inetcard.st(state)), h as i32, (which & 0xFFFFFFFF) as u32)
+}
+
+fn init(state: u64, a: u64, b: u64, c: u64, d: u64, prefix: u64,
+    gateway: u64) -> bool {
+    if !netdev.ready(state) {
+        if !inetcard.loop_only(state) {
+            kstate.set(state, inetcard.sc(inetbase.S_READY), 0)
+        }
+        return false
+    }
+    if inetcard.loop_only(state) {
+        return readdr(state, a, b, c, d, prefix, gateway)
+    }
+    kstate.set(state, inetcard.sc(inetbase.S_READY), 0)
+    if !inetcard.alloc_stack(state) {
+        return false
+    }
+
+    var m: [u8; 6] = [0 as u8; 6]
+    var i: u64 = 0
+    while i < 6 {
+        m[i as usize] = netdev.mac_at(state, i) as u8
+        i = i + 1
+    }
+    let own: u32 = wire.ip4(a as u8, b as u8, c as u8, d as u8)
+    var netmask: u32 = 0
+    if prefix >= 32 {
+        netmask = 0xFFFFFFFF
+    } else if prefix > 0 {
+        netmask = ((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF) as u32
+    }
+    var seed: u64 = apic.tsc()
+    if seed == 0 {
+        seed = 20260825
+    }
+    stack.net_init(inetcard.st(state), own, netmask, (gateway & 0xFFFFFFFF) as u32,
+        &m[0], seed)
+    inetcard.nzp_options(state)
+    kstate.set(state, inetcard.sc(inetbase.S_IP), own as u64)
+    kstate.set(state, inetcard.sc(inetbase.S_MASK), netmask as u64)
+    kstate.set(state, inetcard.sc(inetbase.S_GW), gateway)
+    kstate.set(state, inetcard.sc(inetbase.S_SEQ), 1)
+    kstate.set(state, inetcard.sc(inetbase.S_READY), 1)
+    return true
+}
+
+fn configure(state: u64, a: u64, b: u64, c: u64, d: u64, prefix: u64,
+    gateway: u64) -> bool {
+    return init(state, a, b, c, d, prefix, gateway)
+}
+
+fn readdr(state: u64, a: u64, b: u64, c: u64, d: u64, prefix: u64,
+    gateway: u64) -> bool {
+    if !inetcard.stack_up(state) || (inetcard.loop_only(state) && !netdev.ready(state)) {
+        return false
+    }
+    var m: [u8; 6] = [0 as u8; 6]
+    var i: u64 = 0
+    while i < 6 {
+        m[i as usize] = netdev.mac_at(state, i) as u8
+        i = i + 1
+    }
+    let own: u32 = wire.ip4(a as u8, b as u8, c as u8, d as u8)
+    var netmask: u32 = 0
+    if prefix >= 32 {
+        netmask = 0xFFFFFFFF
+    } else if prefix > 0 {
+        netmask = ((0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF) as u32
+    }
+    if (own as u64) == inetcard.ip(state) && (netmask as u64) == inetcard.mask(state)
+        && (gateway & 0xFFFFFFFF) == inetcard.gw(state) {
+        return true
+    }
+    var seed: u64 = apic.tsc()
+    if seed == 0 {
+        seed = 20260827
+    }
+    let flags: u64 = inetcard.hold(state)
+    stack.net_init(inetcard.st(state), own, netmask, (gateway & 0xFFFFFFFF) as u32,
+        &m[0], seed)
+    inetcard.nzp_options(state)
+    kstate.set(state, inetcard.sc(inetbase.S_IP), own as u64)
+    kstate.set(state, inetcard.sc(inetbase.S_MASK), netmask as u64)
+    kstate.set(state, inetcard.sc(inetbase.S_LOOPONLY), 0)
+    kstate.set(state, inetcard.sc(inetbase.S_GW), gateway)
+    inetbase.in_epoch = (inetbase.in_epoch + 1) & inetbase.H_MASK
+    let rebound: u64 = rebind_all(state)
+    let stale: u64 = inetarp.stale_count(state)
+    let ep: u64 = inetbase.in_epoch
+    inetcard.drop_lock(state, flags)
+    inetcard.say_epoch(ep, rebound, stale)
+    return true
+}
+
+fn rebind_one(state: u64, i: u64) -> i32 {
+    let port: u16 = inetarp.lport_of(state, i) as u16
+    let k: u64 = sock_kind(state, i)
+    if k == inetbase.SK_UDP {
+        return stack.udp_bind(inetcard.st(state), port)
+    }
+    if k == inetbase.SK_TCP && (sock_flags(state, i) & inetbase.SF_LISTEN) != 0 {
+        return stack.net_listen(inetcard.st(state), port)
+    }
+    return -1
+}
+
+fn rebind_all(state: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < inetbase.SOCK_MAX {
+        if kstate.get(state, inetarp.so_at(i) + inetbase.SO_H) != inetbase.NOHANDLE {
+            let h: i32 = rebind_one(state, i)
+            if h >= 0 {
+                h_store(state, i, h as u64, inetbase.in_epoch)
+                n = n + 1
+            }
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn h_store(state: u64, i: u64, h: u64, ep: u64) {
+    if sock_kind(state, i) == inetbase.SK_TCP {
+        tcporphan.forget(h)
+    }
+    kstate.set(state, inetarp.so_at(i) + inetbase.SO_H, (h & inetbase.H_MASK) | (ep << 32))
+}
+
+fn sock_kind(state: u64, i: u64) -> u64 {
+    if i >= inetbase.SOCK_MAX {
+        return inetbase.SK_FREE
+    }
+    return kstate.get(state, inetarp.so_at(i) + SO_KIND) & 0xFF
+}
+
+fn sock_handle(state: u64, i: u64) -> u64 {
+    if i >= inetbase.SOCK_MAX {
+        return inetbase.NOHANDLE
+    }
+    let raw: u64 = kstate.get(state, inetarp.so_at(i) + inetbase.SO_H)
+    if raw == inetbase.NOHANDLE || (raw >> 32) != inetbase.in_epoch {
+        return inetbase.NOHANDLE
+    }
+    return raw & inetbase.H_MASK
+}
+
+fn sock_flags(state: u64, i: u64) -> u64 {
+    return kstate.get(state, inetarp.so_at(i) + inetbase.SO_FLAGS)
+}
+
+fn sock_nonblock(state: u64, i: u64) -> bool {
+    if i >= inetbase.SOCK_MAX {
+        return false
+    }
+    return (kstate.get(state, inetarp.so_at(i) + inetbase.SO_FLAGS) & SF_NONBLOCK) != 0
+}
+
+fn sock_set_nonblock(state: u64, i: u64) {
+    if i >= inetbase.SOCK_MAX {
+        return
+    }
+    kstate.set(state, inetarp.so_at(i) + inetbase.SO_FLAGS,
+        kstate.get(state, inetarp.so_at(i) + inetbase.SO_FLAGS) | SF_NONBLOCK)
+}
+
+fn sock_put_nonblock(state: u64, i: u64, on: bool) {
+    if i >= inetbase.SOCK_MAX {
+        return
+    }
+    let flags: u64 = kstate.get(state, inetarp.so_at(i) + inetbase.SO_FLAGS)
+    if on {
+        kstate.set(state, inetarp.so_at(i) + inetbase.SO_FLAGS, flags | SF_NONBLOCK)
+    } else {
+        kstate.set(state, inetarp.so_at(i) + inetbase.SO_FLAGS, flags & (~SF_NONBLOCK))
+    }
+}
+
+const TMO_MASK: u64 = 0xFFFFFF
+
+const TMO_RCV_SHIFT: u64 = 8
+
+const TMO_SND_SHIFT: u64 = 32
+
+fn sock_tmo(state: u64, i: u64, snd: bool) -> u64 {
+    if i >= inetbase.SOCK_MAX {
+        return 0
+    }
+    var sh: u64 = TMO_RCV_SHIFT
+    if snd {
+        sh = TMO_SND_SHIFT
+    }
+    return (kstate.get(state, inetarp.so_at(i) + SO_KIND) >> sh) & TMO_MASK
+}
+
+fn sock_set_tmo(state: u64, i: u64, snd: bool, ticks: u64) {
+    if i >= inetbase.SOCK_MAX {
+        return
+    }
+    var sh: u64 = TMO_RCV_SHIFT
+    if snd {
+        sh = TMO_SND_SHIFT
+    }
+    var t: u64 = ticks
+    if t > TMO_MASK {
+        t = TMO_MASK
+    }
+    let w: u64 = kstate.get(state, inetarp.so_at(i) + SO_KIND)
+    let keep: u64 = w - (w & (TMO_MASK << sh))
+    kstate.set(state, inetarp.so_at(i) + SO_KIND, keep | (t << sh))
+}
+
+fn sock_used(state: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < inetbase.SOCK_MAX {
+        if (kstate.get(state, inetarp.so_at(i) + SO_KIND) & 0xFF) != inetbase.SK_FREE {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn sock_stat(state: u64, which: u64) -> u64 {
+    if which == SS_USED {
+        return sock_used(state)
+    }
+    if which == SS_PEAK {
+        return netmon.slot_peak(state)
+    }
+    if which == SS_REFUSED {
+        return netmon.refused_total(state)
+    }
+    if which == SS_RESERVE {
+        return tcpreserve.SOCK_RESERVED
+    }
+    if which == SS_MAX {
+        return inetbase.SOCK_MAX
+    }
+    return 0
+}
+
+fn sock_admitted(state: u64, task: u64) -> bool {
+    let used: u64 = sock_used(state)
+    if !tcpreserve.admit_sock(state, inetbase.SOCK_MAX - used, task) {
+        netmon.note_refused(state, task)
+        tcpreserve.say_sock_refused(task, used)
+        return false
+    }
+    netmon.note_used(state, used + 1)
+    return true
+}
+
+fn sock_new(state: u64, kind: u64) -> u64 {
+    if !sock_admitted(state, sched.current(state)) {
+        return inetbase.SOCK_MAX
+    }
+    var i: u64 = 0
+    while i < inetbase.SOCK_MAX {
+        if (kstate.get(state, inetarp.so_at(i) + SO_KIND) & 0xFF) == inetbase.SK_FREE {
+            kstate.set(state, inetarp.so_at(i) + SO_KIND, kind)
+            kstate.set(state, inetarp.so_at(i) + inetbase.SO_H, inetbase.NOHANDLE)
+            kstate.set(state, inetarp.so_at(i) + inetbase.SO_PORT, 0)
+            kstate.set(state, inetarp.so_at(i) + inetbase.SO_FLAGS, 0)
+            netmon.sock_gone(state, i)
+            netmon.sock_open(state, i, sched.current(state),
+                taskslot.tget(state, sched.current(state), taskconst.T_PID), kind)
+            kstate.add(state, inetcard.sc(S_SOCKS), 1)
+            return i
+        }
+        i = i + 1
+    }
+    return inetbase.SOCK_MAX
+}
+
+fn sock_free(state: u64, i: u64) {
+    if i >= inetbase.SOCK_MAX {
+        return
+    }
+    netmon.sock_gone(state, i)
+    kstate.set(state, inetarp.so_at(i) + SO_KIND, inetbase.SK_FREE)
+    kstate.set(state, inetarp.so_at(i) + inetbase.SO_H, inetbase.NOHANDLE)
+    kstate.set(state, inetarp.so_at(i) + inetbase.SO_PORT, 0)
+    kstate.set(state, inetarp.so_at(i) + inetbase.SO_FLAGS, 0)
+}
+
+fn port_in_use(state: u64, port: u64) -> bool {
+    var j: u64 = 0
+    while j < inetbase.SOCK_MAX {
+        if sock_kind(state, j) != inetbase.SK_FREE && inetarp.lport_of(state, j) == port {
+            return true
+        }
+        j = j + 1
+    }
+    return false
+}
+
+fn ephemeral_port(state: u64) -> u64 {
+    var tries: u64 = 0
+    var candidate: u64 = EPHEMERAL_BASE + (kstate.add(state, inetcard.sc(inetbase.S_SEQ), 1) & EPHEMERAL_MASK)
+    while tries < EPHEMERAL_MASK && port_in_use(state, candidate) {
+        candidate = EPHEMERAL_BASE + (kstate.add(state, inetcard.sc(inetbase.S_SEQ), 1) & EPHEMERAL_MASK)
+        tries = tries + 1
+    }
+    return candidate
+}
+
+fn sock_bind(state: u64, i: u64, port: u64) -> u64 {
+    let k: u64 = sock_kind(state, i)
+    if k == inetbase.SK_FREE {
+        return errno.neg(errno.E_BADF)
+    }
+    if port > 65535 {
+        return errno.neg(errno.E_INVAL)
+    }
+    var bound: u64 = port
+    if k == inetbase.SK_TCP && port == 0 {
+        bound = ephemeral_port(state)
+    }
+    if k == inetbase.SK_UDP {
+        let flags: u64 = inetcard.hold(state)
+        var h: i32 = 0 - 1
+        if port == 0 {
+            var tries: u64 = 0
+            while h < 0 && tries < 64 {
+                bound = EPHEMERAL_BASE + (kstate.add(state, inetcard.sc(inetbase.S_SEQ), 1) & EPHEMERAL_MASK)
+                h = stack.udp_bind(inetcard.st(state), (bound & 0xFFFF) as u16)
+                tries = tries + 1
+            }
+        } else {
+            h = stack.udp_bind(inetcard.st(state), (port & 0xFFFF) as u16)
+        }
+        let ep: u64 = inetbase.in_epoch
+        inetcard.drop_lock(state, flags)
+        if h < 0 {
+            return errno.neg(errno.E_ADDRINUSE)
+        }
+        h_store(state, i, h as u64, ep)
+    }
+    inetarp.lport_set(state, i, bound)
+    netmon.sset(state, i, netmon.S_LPORT, bound)
+    return 0
+}
