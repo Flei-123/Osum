@@ -80,6 +80,9 @@ move onto the canonical file (tracked by `tools/uicheck`, ratchet only shrinks).
 | `uikit/uiflyout.fi` (pure placement) | `place(ax, ay, aw, ah, w, h, screen_w, screen_h, s)` then `x()`, `y()`, `side()` (`SIDE_ABOVE` / `SIDE_BELOW`) | centred on the anchor, above it (taskbar) if it fits else below, `SP_2` gap and screen margin |
 
 Usage in a canvas callback: `uisurface.paint_window(uisurface.K_TIP, x, y, w, h)` replaces a hand-made plate.
+A scene that fills a whole frameless window (control panel, own-window menu) builds into `fuiscene.window_plate(root)`,
+never a full-size `fuiscene.card` / `fuiapp.panel`: those use the scaled panel radius inside the server's `win_round` cut
+and draw a second corner arc with a colour seam (gate `tools/aacorner`, mutant red).
 Gate: `bash tools/uicheck/run.sh` (seconds, no QEMU).
 
 Layers: tokens (`lib/fui/tokens.fi`) -> roles (`uitheme.theme`, `fuiscene.R_*`) -> primitives
