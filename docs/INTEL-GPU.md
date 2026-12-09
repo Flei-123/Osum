@@ -109,6 +109,7 @@ Sources: Linux 6.12.101 (`include/drm/intel/i915_pciids.h`, `display/intel_dp_au
 - `kernel/drv/gpu/intel/igback.fi`: hook = back/front addresses from `gpu.intel.backbuf` state; present = `arch.cache_writeback` + `dbuf.present` (`flip_checked`, rollback to the shown surface).
 - `lib/gpu/intel/backbuf.fi`: `commit` returns PRESENTED / RETRY (rolled back, shown unchanged, max 2 retries) / OFF_COPY (3rd miss: restore front, copy the drawn back buffer into the front, `fb.ext_detach`) / OFF / STUCK (restore failed: draw into the shown surface). The WM does a full-frame flush before each flip, so the stale hidden buffer is never reused partially.
 - `/proc/intelgpu`: `back_mode=`, `back_presented=`, `back_last=`, `back_offs=`.
+- First HP run (9.12., build 8021): setup was fine (`flip_status=7`, `back_mode=1`) but `back_presented=0`, `flip_count=0`. Cause: `fb.flip` is only called from the WM's vsync present path (`wmcompose`/`wmframe`); without the `vsync` word the WM flushed partial rects into the hidden page and never flipped. Fix: `kgstage.surface` turns the vsync path on (and queues a full-screen present) as soon as `igback.attach` succeeds; `nopresent` skips the attach. Guard: `tools/intelgpu/kernel_order.py` rule `kgstage.surface turns the vsync present path on after igback.attach` (+ counter-proof). Needs a second HP run.
 - Open: direct writers to `fb.addr` (panic screen, `write_bytes`) bypass the back buffer; not run on the HP.
 
 ### 8.1 Present flush without `wbinvd` (07.11.2026)
