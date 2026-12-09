@@ -10,10 +10,10 @@ unchanged (`hdraw.on_wheel/on_scroll/on_scroll_end`, sub-pixel units, `SCROLL_EN
 | path | what |
 |---|---|
 | `hbase.fi`, `hcontrol.fi`, `hdrop.fi`, `htheme.fi`, `hdraw.fi` | constants and shared state, drop target, theme poll, widget painters and wheel forwarding |
-| `hwindow.fi` + `window/` | widget accessors (`hwcore`), canvas ring + dirty rects (`hwcanvas`), images / graph / control metrics (`hwimage`), text + `say_*` (`hwtext`) |
-| `hlayout.fi` + `layout/` | text helpers + focus ring (`hltext`), widget creation + relayout (`hlplace`), painters (`hlpaint`), hit test + animation (`hlhit`) |
+| `hwindow.fi` + `window/` | widget accessors (`hwcore`), dirty rects + blink (`hwdirty`), canvas ring + graph (`hwring`), control / image metrics (`hwmetric`), window begin + background (`hwpaint`), text + `say_*` (`hwtext`) |
+| `hlayout.fi` + `layout/` | text helpers + focus ring (`hltext`), widget creation + relayout (`hlplace`), separators + tiles + tab strip (`hlsep`), cards + images + `only_decoration` (`hlcard`), hit test + animation (`hlhit`) |
 | `hevent.fi` + `event/` | mouse down (`hevdown`), keys + menus (`hevkey`), windows + frame painting (`hevwin`) |
-| `axtree/` | accessibility tree build (`haxbuild`) and the per-frame pump (`haxrun`) |
+| `axtree/` | pointer moves + drop (`haxmove`), tree nodes (`haxnode`), the per-frame pump (`haxrun`) |
 
 Callers: `kernel/user/fuiapp.fi`, `fuiscene/*`. Gates: `rowscroll`, `overscroll`, `hostscroll`, `hidwheel`, `touchgest`, `a11y`, `layers`.
 Names are global by last path segment: every module here has a unique prefix (`hw*`, `hl*`, `hev*`, `hax*`).

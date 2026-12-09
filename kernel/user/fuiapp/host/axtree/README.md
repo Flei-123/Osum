@@ -1,4 +1,4 @@
 # host/axtree
 
-Accessibility tree split from the former haxtree.fi: haxbuild (tree build + press), haxrun (per-frame step).
-Shared state and constants stay in the small `*base` module and the parent `h*.fi`. See `../README.md` for callers and gates.
+Accessibility tree and pointer handling split from the former haxtree.fi: haxmove (pointer move/up, drop), haxnode (tree nodes), haxrun (per-frame step).
+Shared constants live in `haxbbase`. See `../README.md` for callers and gates.

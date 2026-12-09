@@ -33,9 +33,9 @@ fi
 # =================================================== 1. der Quelltext
 #
 echo "== 1. Quelltext =="
-grep -qE '^const K_DROP: u64 = [0-9]+' kernel/user/fuiapp/host/axtree/haxbuild.fi \
+grep -qE '^const K_DROP: u64 = [0-9]+' kernel/user/fuiapp/host/axtree/haxmove.fi \
     && ok "wlib kennt K_DROP" || bad "wlib knows no K_DROP"
-grep -qE 'fire\(d, K_DROP, hbase.MAXWD, w\)' kernel/user/fuiapp/host/axtree/haxbuild.fi \
+grep -qE 'fire\(d, K_DROP, hbase.MAXWD, w\)' kernel/user/fuiapp/host/axtree/haxmove.fi \
     && ok "on_up feuert K_DROP" || bad "on_up does not fire K_DROP"
 grep -qE 'fn drop_an\(' kernel/user/fuiapp/host/hdrop.fi \
     && ok "wlib has drop_an (a window registers as a target)" \
