@@ -20,6 +20,14 @@
 # FIX: the window is painted in the rim colour, the fill is a rounded plate one
 # point inside (radius - 1); client radius = server radius (`wlibc.win_round`).
 #
+# The control panel (Win+A, `qs.fi`) had the same fault in another dress: a
+# full-size `fuiscene.card` (panel radius 10 points, scaled, plus its own rim and
+# shadow) inside the server cut (window radius, not scaled) -- two concentric
+# arcs per corner with the window colour between them. It now builds into
+# `fuiscene.window_plate` (`uisurface.paint_window_on`, the server radius).
+# COUNTER-PROOF `mut1`: the same scene with a taskbar built from the old line
+# (`fuiscene.card(root)` in `qs.fi`) must be RED on the panel corners.
+#
 # WHAT THIS MEASURES (tools/aacorner/aacorner.py, one line per surface):
 #   For the menu, the tooltip, the toast, at scale 1 and 2: the corner squares
 #   are compared with an ideal rounded corner (8x8 supersampling, rim 1 pixel,
@@ -29,7 +37,8 @@
 #   GATE: bad == 0 ... small, soft > 0 for every surface, and the COUNTER-PROOF
 #   `--harden` (the same pictures with every edge snapped to a staircase) must be RED (bad >> gate).
 #
-# The two VM runs (scale 1 and 2) are two `heavy` jobs of their own.
+# Every VM run (scale 1 dark, scale 2 light, strong transparency, the mutant)
+# is a `heavy` job of its own.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
@@ -55,22 +64,38 @@ GATE_OLD=${AA_GATE_OLD:-12}    # the counter-proof (same pictures, edges hardene
 $HEAVY bash tools/design/eh6.sh "$TMPD/o0" res=1280x800 accel=kvm nurbau=ja extra=vfs progs="$PROGS" > "$TMPD/build.log" 2>&1 \
     || { echo "build failed"; tail -5 "$TMPD/build.log"; exit 1; }
 
-# 2. two runs (scale 1 and 2), each its own heavy job
-run_one() {  # name scale extra
-    $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=$2 tafel=nein extra=vfs progs="$PROGS" \
-        drehbuch="$SCENE" themeextra="$3" > "$TMPD/$1.log" 2>&1
+# the mutant: the same build with a taskbar whose control panel uses the old full-size card
+build_mutant() {
+    local m=$TMPD/mut
+    mkdir -p "$m/kernel" && cp -a kernel/user "$m/kernel/user" && ln -s "$ROOT/lib" "$m/lib" || return 1
+    grep -q 'fuiscene.window_plate(root)' "$m/kernel/user/qs.fi" || { echo "mutant: the fix line is gone from qs.fi"; return 1; }
+    sed -i 's/fuiscene.window_plate(root)/fuiscene.card(root)/' "$m/kernel/user/qs.fi"
+    cp -a "$BUILD" "$BUILD-mut" || return 1
+    (cd "$m" && . "$ROOT/tools/lib/firnenv.sh" \
+        && "$FIRNC" --profile=app -c kernel/user/taskbar.fi -o "$m/taskbar.o" \
+        && ld -T "$ROOT/kernel/user/user.ld" --defsym=USER_ENTRY=_F0.u_start -o "$BUILD-mut/taskbar.elf" "$m/taskbar.o" \
+        && strip --strip-all "$BUILD-mut/taskbar.elf")
 }
-run_one new1 1 "" &
+build_mutant > "$TMPD/mut.log" 2>&1 || { echo "mutant build failed"; tail -5 "$TMPD/mut.log"; exit 1; }
+
+# 2. the runs, each its own heavy job
+run_one() {  # name scale mode extra [build]
+    DESIGNBUILD=${5:-$BUILD} $HEAVY bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=$2 mode=$3 \
+        tafel=nein extra=vfs progs="$PROGS" drehbuch="$SCENE" themeextra="$4" > "$TMPD/$1.log" 2>&1
+}
+run_one new1 1 dark "" &
 p1=$!
-run_one new2 2 "" &
+run_one new2 2 light "" &
 p3=$!
 # strong transparency = lowest window alpha: the translucent (alpha < 100) corner path must cut the same arc
-run_one str1 1 "transparency=strong" &
+run_one str1 1 dark "transparency=strong" &
 p4=$!
-wait $p1 $p3 $p4
+run_one mut1 1 dark "" "$BUILD-mut" &
+p5=$!
+wait $p1 $p3 $p4 $p5
 
 # 3. measure
-[ -n "${AA_OUT:-}" ] && { mkdir -p "$AA_OUT"; for r in new1 new2 str1; do mkdir -p "$AA_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$AA_OUT/$r/" 2>/dev/null; done; }
+[ -n "${AA_OUT:-}" ] && { mkdir -p "$AA_OUT"; for r in new1 new2 str1 mut1; do mkdir -p "$AA_OUT/$r"; cp "$TMPD/$r"/*.ppm "$TMPD/$r/serial.txt" "$AA_OUT/$r/" 2>/dev/null; done; }
 RADIUS=$(grep -E '^radius_window=' assets/shapes/osum.shape | head -1 | cut -d= -f2)
 RADIUS=${RADIUS:-12}
 # fields: name file regexp-for-rectangle corners
@@ -89,6 +114,11 @@ measure() {  # run name [--harden]
     w=$(sed -E 's/.* w=([0-9]+).*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+).*/\1/' <<<"$line")
     w=$(( (w + SC - 1) / SC * SC )); h=$(( (h + SC - 1) / SC * SC ))
     TOAST=$(python3 -I tools/aacorner/aacorner.py "$o/03-toast.ppm" "$x" "$y" "$w" "$h" "$RADIUS" tr $H)
+    # control panel (Win+A): `qs: open x= y= w= h=`, all four corners
+    line=$(grep -aoE 'qs: open x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+' "$s" | tail -1)
+    x=$(sed -E 's/.* x=([0-9]+).*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+).*/\1/' <<<"$line")
+    w=$(sed -E 's/.* w=([0-9]+).*/\1/' <<<"$line"); h=$(sed -E 's/.* h=([0-9]+).*/\1/' <<<"$line")
+    QS=$(python3 -I tools/aacorner/aacorner.py "$o/06-qs.ppm" "$x" "$y" "$w" "$h" "$RADIUS" $H)
     # context menu: the last window with flags 147 (menu plate) the server listed before the picture; the visible menu sits MENU_INSET points inside its shadow plate
     line=$(grep -a 'wm: fen .* fl=147 ' "$s" | tail -1)
     x=$(sed -E 's/.* x=([0-9]+) .*/\1/' <<<"$line"); y=$(sed -E 's/.* y=([0-9]+) .*/\1/' <<<"$line")
@@ -111,24 +141,29 @@ measure() {  # run name [--harden]
         OSD=$(python3 -I tools/aacorner/aacorner.py "$OSD_FRAME" "${osd_args[@]}" $H)
     fi
     echo "$1$H osd   [$OSD]"
-    echo "$1$H tip   [$TIP]"; echo "$1$H toast [$TOAST]"; echo "$1$H menu  [$MENU]"
+    echo "$1$H tip   [$TIP]"; echo "$1$H toast [$TOAST]"; echo "$1$H menu  [$MENU]"; echo "$1$H qs    [$QS]"
 }
 sumbad() { local t=0 v; for v in "$@"; do t=$((t + $(sed -E 's/.*bad=([0-9]+).*/\1/' <<<"$v"))); done; echo $t; }
 field() { sed -E "s/.*$2=([0-9]+).*/\1/" <<<"$1"; }
 
 for run in new1 new2 str1; do
     sc=${run: -1}
-    measure $run; N_TIP=$TIP; N_TOAST=$TOAST; N_MENU=$MENU; N_OSD=$OSD
-    measure $run --harden; O_TIP=$TIP; O_TOAST=$TOAST; O_MENU=$MENU; O_OSD=$OSD
-    for k in TIP TOAST MENU OSD; do
+    measure $run; N_TIP=$TIP; N_TOAST=$TOAST; N_MENU=$MENU; N_OSD=$OSD; N_QS=$QS
+    measure $run --harden; O_TIP=$TIP; O_TOAST=$TOAST; O_MENU=$MENU; O_OSD=$OSD; O_QS=$QS
+    for k in TIP TOAST MENU OSD QS; do
         v=N_$k; v=${!v}
         b=$(field "$v" bad); s=$(field "$v" soft)
         [ "$b" -le "$GATE_BAD" ] && ok "$run $k: bad=$b <= $GATE_BAD" || bad "scale $sc $k: bad=$b > $GATE_BAD ($v)"
         [ "$s" -gt 0 ] && ok "$run $k: arc has coverage alpha (soft=$s)" || bad "scale $sc $k: arc is a staircase (soft=0)"
     done
-    ob=$(sumbad "$O_TIP" "$O_TOAST" "$O_MENU" "$O_OSD")
+    ob=$(sumbad "$O_TIP" "$O_TOAST" "$O_MENU" "$O_OSD" "$O_QS")
     [ "$ob" -ge "$GATE_OLD" ] && ok "$run counter-proof hardened edges: bad=$ob (>= $GATE_OLD, red as it must be)" \
         || bad "$run counter-proof hardened edges: only bad=$ob, the test does not see a staircase"
 done
+# the mutant (old full-size card in the control panel): its corners must be red
+measure mut1; MUT_QS=$QS
+mb=$(field "$MUT_QS" bad)
+[ "$mb" -gt "$GATE_BAD" ] 2>/dev/null && ok "mut1 counter-proof old qs card: bad=$mb (> $GATE_BAD, red as it must be)" \
+    || bad "mut1 counter-proof old qs card: only bad=$mb, the test does not see the double arc ($MUT_QS)"
 echo "AACORNER: $pass passed, $fail failed"
 [ "$fail" = 0 ]
