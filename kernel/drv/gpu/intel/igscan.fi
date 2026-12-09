@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.fb
+import gpu.intel.bits
+import gpu.intel.dispmap
+import drv.gpu.intel.mmio
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igfallback
+
+export { scan_off, draw_off, scan_page, scan_colors, P_NONE, P_FRONT, P_BACK, P_OTHER }
+
+// Scanout proof for /proc/intelgpu. The bridge screenshot reads the WM's buffer, not the panel, so it showed a desktop
+// while the HP panel still scanned the frozen boot log. These values come from the display hardware instead: the
+// live plane surface register, the page the WM draws into, and the colour count of a sample grid read back from
+// exactly the scanned page (boot log text = 2 colours, a presented desktop = many).
+const P_NONE: u64 = 0
+const P_FRONT: u64 = 1
+const P_BACK: u64 = 2
+const P_OTHER: u64 = 3
+const GRID: u64 = 8
+const MAX_COLORS: u64 = 16
+const RGB_MASK: u64 = 0xffffff
+const BYTES_PER_PIXEL: u64 = 4
+
+fn scan_off() -> u64 {
+    if igfallback.is_mmio_dead() || !dispmap.active() {
+        return 0
+    }
+    return mmio.rd(dispmap.plane_surf()) & bits.PLANE_SURF_MASK
+}
+
+fn page_of(off: u64) -> u64 {
+    if igflip.pages() == 0 {
+        return P_NONE
+    }
+    if off == igflip.back_off() {
+        return P_BACK
+    }
+    if off == igflip.front_off() {
+        return P_FRONT
+    }
+    return P_OTHER
+}
+
+fn scan_page() -> u64 {
+    return page_of(scan_off())
+}
+
+fn draw_off() -> u64 {
+    if igflip.draw_is_back() {
+        return igflip.back_off()
+    }
+    return igflip.front_off()
+}
+
+fn page_addr(ks: u64, page: u64) -> u64 {
+    if page == P_BACK {
+        return igflip.back_addr()
+    }
+    if page == P_FRONT {
+        return fb.addr(ks)
+    }
+    return 0
+}
+
+fn remember(seen: *mut [u64; 16], n: u64, rgb: u64) -> u64 {
+    var i: u64 = 0
+    while i < n {
+        if (*seen)[i as usize] == rgb {
+            return n
+        }
+        i = i + 1
+    }
+    if n == MAX_COLORS {
+        return n
+    }
+    (*seen)[n as usize] = rgb
+    return n + 1
+}
+
+// Distinct colours (capped at MAX_COLORS) on a GRID x GRID sample of the page the plane scans; 0 = page unknown.
+fn scan_colors(ks: u64) -> u64 {
+    let base: u64 = page_addr(ks, scan_page())
+    if base == 0 {
+        return 0
+    }
+    var seen: [u64; 16] = [0 as u64; 16]
+    var n: u64 = 0
+    var gy: u64 = 0
+    while gy < GRID {
+        let row: u64 = base + (fb.height(ks) * (2 * gy + 1) / (2 * GRID)) * fb.pitch(ks)
+        var gx: u64 = 0
+        while gx < GRID {
+            let x: u64 = fb.width(ks) * (2 * gx + 1) / (2 * GRID)
+            let px: u64 = __mmio_read32((row + x * BYTES_PER_PIXEL) as *mut u32) as u64
+            n = remember(&seen, n, px & RGB_MASK)
+            gx = gx + 1
+        }
+        gy = gy + 1
+    }
+    return n
+}

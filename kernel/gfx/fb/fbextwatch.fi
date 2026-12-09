@@ -11,11 +11,24 @@ const WATCH_MS: u64 = 2000
 const KHZ_MIN: u64 = 1000
 
 // Watchdog for an external back buffer (Intel GPU, ramback): after attach the picture only reaches the panel through
-// fb.flip. If the window manager composes for WATCH_MS and no flip ever happened, the panel still shows the old front
-// buffer (frozen boot log on the HP) -> ask the hook to hand the screen back. The window starts at the first tick,
-// not at attach, because the stage between attach and the first compose is slow and not the hook's fault.
-fn tick(state: u64) {
-    if !fbdraw.ext_attached(state) || fbdraw.flips(state) != 0 {
+// fb.flip. If the window manager draws for WATCH_MS and no flip follows, the panel still shows an old page (frozen boot
+// log on the HP before the first flip, a stale desktop after it) -> ask the hook to hand the screen back.
+// Before the first flip every compose counts, because nothing but the boot log was ever shown. After it only painted
+// frames start the window (an idle desktop legitimately stops flipping), and any new flip restarts it. The window
+// starts at a tick, not at attach, because the stage between attach and the first compose is slow and not the hook's
+// fault. A flip the hook itself refuses (missed vblank) is the hook's job: backbuf gives up after 3 misses.
+fn tick(state: u64, painted: u64) {
+    if !fbdraw.ext_attached(state) {
+        return
+    }
+    let flips: u64 = fbdraw.flips(state)
+    if flips != kstate.get(state, fbbase.FB_OFF + fbbase.S_EXT_SEEN) {
+        kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_SEEN, flips)
+        kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH, 0)
+        return
+    }
+    let start: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH)
+    if start == 0 && flips != 0 && painted == 0 {
         return
     }
     let khz: u64 = time.khz(state)
@@ -23,7 +36,6 @@ fn tick(state: u64) {
         return
     }
     let now: u64 = time.tsc()
-    let start: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH)
     if start == 0 {
         kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH, now)
         return
