@@ -62,6 +62,13 @@ eq "more than 128 fields (fields=$FIELDS)" 1 "$([ "${FIELDS:-0}" -gt 128 ] && ec
 eq "reset sentinel after 3 NACKed reads (4th read)" 1 "$(count hp0 '^inputdevs: ctrl1 .* fail_step=0 .* reset=4 ')"
 eq "tap code 5 once" 1 "$(count hp0 '^hidev: touch 0x5 ')"
 eq "pen events from the same panel (code 8) >= 2" 1 "$([ "$(count hp0 '^hidev: touch 0x8 ')" -ge 2 ] && echo 1 || echo 0)"
+# The panel stays single-contact until the host writes Device Mode = 2 (multi input); 3 (touchpad PTP) is ignored.
+eq "Device Mode feature (rid 42) written once with 2" 1 "$(count hp0 '^touchdiag: dev=[0-9]* .* modew=1 moderid=42 modeval=2$')"
+eq "two fingers (1 contact per report) scroll: wheel code 7 >= 4" 1 "$([ "$(count hp0 '^hidev: touch 0x7 ')" -ge 4 ] && echo 1 || echo 0)"
+eq "pinch gives zoom steps (zoomrad) >= 1" 1 "$([ "$(count hp0 '^hidev: zoomrad ')" -ge 1 ] && echo 1 || echo 0)"
+eq "three-finger swipe seen once" 1 "$(count hp0 '^hidev: geste wisch ')"
+eq "diag: 3 contacts in one frame, partial frames counted, no palm drops" 1 "$(count hp0 '^touchdiag: dev=[0-9]* .* frames=[0-9]* partial=[1-9][0-9]* maxc=3 .* palm=0 ')"
+eq "diag: wheel, pinch and swipe events counted" 1 "$(count hp0 '^touchdiag: dev=[0-9]* .* wheel=[1-9][0-9]* pinch=[1-9][0-9]* swipe=1 ')"
 echo "== 5. counter-check: THHA=0x20 but the device only answers at register 0"
 RC=$(run hpwrong "touchsim touchhp ecsim nokbd noring3 nofs" HPCF.TPSA=0x0a HPCF.THHA=0x20); eq "run ends cleanly" 21 "$RC"
 eq "no device bound at 0x0a" 0 "$(count hpwrong '^inputdevs: dev[0-9] ctrl=1 adr=0x0a ')"

@@ -7,7 +7,8 @@ one-line wrappers for the exported functions).
 - `i2chid_aml.fi`: ACPI/AML discovery of I2C-HID candidates (`_CRS`, `_DSM` HID descriptor register).
 - `i2chid_scan.fi`: AMD/DesignWare controller scan, simulated devices, self tests.
 - `i2chid_poll.fi`: register transfers, probing, ALPS enable/read and the poll loop.
-- `i2chid_simwacom.fi`: vendor tail of the simulated Wacom AES panel (touchhp gate: >1 KiB descriptor, 43 report IDs, >128 fields).
+- `i2chid_simwacom.fi`: simulated Wacom AES panel pieces (touchhp gate): hybrid-mode touch collection (one finger per report, Contact Count only in the first), Device Mode feature (rid 42), vendor tail (>1 KiB descriptor, 43 report IDs, >128 fields).
+- `i2chid_simgest.fi`: gesture script (two-finger scroll, pinch, three-finger swipe) that `i2chid_poll.play_gestures` feeds to that panel; the panel only reports more than one finger after the host wrote Device Mode 2.
 
 Callers: `kernel/init/stage_device.fi`, `kernel/init/bootusb.fi`, `kernel/drv/hid/inputwire.fi`, `kernel/fs/procfs/pfnode.fi`.
 Gates: `touchhp`, `i2csim`, `touchsim`, `i2camd`, `alps`.

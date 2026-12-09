@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+profile kernel
+
+import touchgest.direct
+import serial
+
+export {
+    MAX_DEV, N_FIELDS, active, say_all, field_value, field_label,
+    note_report, note_partial, note_frame, note_palm, note_event, note_mode
+}
+
+// Per-device touch diagnosis behind /proc/inputdiag: tells at the device whether the panel delivers
+// several contacts (maxc), whether frames complete (frames vs partial) and which gestures fired.
+const MAX_DEV: u64 = 8
+const STRIDE: u64 = 20
+
+const F_TOUCH_REPORTS: u64 = 0
+const F_PEN_REPORTS: u64 = 1
+const F_FRAMES: u64 = 2
+const F_PARTIAL: u64 = 3
+const F_MAX_CONTACTS: u64 = 4
+const F_LAST_COUNT: u64 = 5
+const F_LAST_SLOTS: u64 = 6
+const F_PALM: u64 = 7
+const F_TAP: u64 = 8
+const F_LONG: u64 = 9
+const F_DRAG: u64 = 10
+const F_WHEEL: u64 = 11
+const F_PINCH: u64 = 12
+const F_SWIPE: u64 = 13
+const F_LAST_EVENTS: u64 = 14
+const F_MODE_WRITES: u64 = 15
+const F_MODE_RID: u64 = 16
+const F_MODE_VALUE: u64 = 17
+const N_FIELDS: u64 = 18
+
+// Last events keep 4 bits per event kind (kinds are below 16), newest in the low nibble.
+const EVENT_BITS: u64 = 4
+const EVENT_MASK: u64 = 0xFFFFFFFF
+
+// Labels are NUL-separated in field order, each with its leading space for the proc line.
+static mut labels: [u8; 144] = " treps=\0 preps=\0 frames=\0 partial=\0 maxc=\0 count=\0 slots=\0 palm=\0 tap=\0 long=\0 drag=\0 wheel=\0 pinch=\0 swipe=\0 last=\0 modew=\0 moderid=\0 modeval=\0"
+static mut cells: [u64; 160] = [0; 160]
+
+fn bump(dev: u64, field: u64) {
+    if dev >= MAX_DEV { return }
+    cells[(dev * STRIDE + field) as usize] = cells[(dev * STRIDE + field) as usize] + 1
+}
+
+fn put(dev: u64, field: u64, v: u64) {
+    if dev >= MAX_DEV { return }
+    cells[(dev * STRIDE + field) as usize] = v
+}
+
+fn field_value(dev: u64, field: u64) -> u64 {
+    if dev >= MAX_DEV || field >= N_FIELDS { return 0 }
+    return cells[(dev * STRIDE + field) as usize]
+}
+
+fn active(dev: u64) -> bool {
+    return field_value(dev, F_TOUCH_REPORTS) + field_value(dev, F_PEN_REPORTS) + field_value(dev, F_MODE_WRITES) != 0
+}
+
+// Address of the NUL-terminated label of `field`.
+fn field_label(field: u64) -> u64 {
+    var at: u64 = 0
+    var f: u64 = 0
+    while f < field {
+        while labels[at as usize] != 0 {
+            at = at + 1
+        }
+        at = at + 1
+        f = f + 1
+    }
+    return (&labels[0]) as u64 + at
+}
+
+// pen = true counts a pen report, otherwise a touch report; `reported` is the contact count field.
+fn note_report(dev: u64, pen: bool, slots: u64, reported: u64) {
+    if pen {
+        bump(dev, F_PEN_REPORTS)
+        return
+    }
+    bump(dev, F_TOUCH_REPORTS)
+    put(dev, F_LAST_SLOTS, slots)
+    put(dev, F_LAST_COUNT, reported)
+}
+
+fn note_partial(dev: u64) {
+    bump(dev, F_PARTIAL)
+}
+
+// contacts = all contacts of the completed frame, palm ones included.
+fn note_frame(dev: u64, contacts: u64) {
+    bump(dev, F_FRAMES)
+    if contacts > field_value(dev, F_MAX_CONTACTS) {
+        put(dev, F_MAX_CONTACTS, contacts)
+    }
+}
+
+fn note_palm(dev: u64) {
+    bump(dev, F_PALM)
+}
+
+fn note_mode(dev: u64, rid: u64, value: u64) {
+    bump(dev, F_MODE_WRITES)
+    put(dev, F_MODE_RID, rid)
+    put(dev, F_MODE_VALUE, value)
+}
+
+fn event_field(kind: u64) -> u64 {
+    if kind == direct.EV_TAP { return F_TAP }
+    if kind == direct.EV_LONG { return F_LONG }
+    if kind == direct.EV_DRAG_BEGIN { return F_DRAG }
+    if kind == direct.EV_WHEEL { return F_WHEEL }
+    if kind == direct.EV_PINCH { return F_PINCH }
+    if kind == direct.EV_SWIPE { return F_SWIPE }
+    return N_FIELDS
+}
+
+fn note_event(dev: u64, kind: u64) {
+    let f: u64 = event_field(kind)
+    if f < N_FIELDS {
+        bump(dev, f)
+    }
+    let last: u64 = field_value(dev, F_LAST_EVENTS)
+    put(dev, F_LAST_EVENTS, ((last << EVENT_BITS) | kind) & EVENT_MASK)
+}
+
+// Serial copy of the proc lines for the simulated gates (tools/touchhp/run.sh).
+fn say_all() {
+    var s_p: [u8; 17] = "touchdiag: dev=\0\0"
+    var dev: u64 = 0
+    while dev < MAX_DEV {
+        if active(dev) {
+            serial.puts((&s_p[0]) as u64)
+            serial.dec(dev)
+            var f: u64 = 0
+            while f < N_FIELDS {
+                serial.puts(field_label(f))
+                serial.dec(field_value(dev, f))
+                f = f + 1
+            }
+            serial.nl()
+        }
+        dev = dev + 1
+    }
+}

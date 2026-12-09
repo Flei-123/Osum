@@ -9,6 +9,7 @@ import drv.hid.corpusrun
 import drv.hid.evring
 import drv.hid.hidalps
 import drv.hid.hidin
+import drv.hid.hidtdiag
 import drv.hid.hidmode
 import drv.hid.hidrep
 import drv.hid.hidtest
@@ -28,6 +29,8 @@ import drv.hid.i2chid.i2chid_aml
 import drv.hid.i2chid.i2chid_base
 import drv.hid.i2chid.i2chid_scan
 import drv.hid.i2chid.i2chid_diag
+import drv.hid.i2chid.i2chid_simwacom
+import drv.hid.i2chid.i2chid_simgest
 
 const HDESC_DEFAULT: u64 = 0x0001
 
@@ -604,6 +607,38 @@ fn ts_report(state: u64, d: u64, n: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
     i2chid_scan.sim_push(d, p, 14)
 }
 
+// One finger of a hybrid-mode frame (Wacom shape): `count` is the frame's contact count in the first
+// report and 0 in the continuation reports.
+fn hybrid_report(state: u64, d: u64, tip: u64, id: u64, x: u64, y: u64, count: u64) {
+    let p: u64 = i2chid_scan.cb(i2chid_base.SIM_MM2) + i2chid_base.CS_SCRATCH + 0x200
+    let n: u64 = i2chid_simwacom.touch_report(p, tip, id, x, y, count)
+    i2chid_scan.sim_push(d, p, n)
+}
+
+// Plays the gesture script as hybrid reports: the first finger of a frame carries the contact count.
+fn play_gestures(state: u64, d: u64) {
+    i2chid_simgest.build()
+    var i: u64 = 0
+    while i < i2chid_simgest.count() {
+        var n: u64 = i2chid_simgest.fingers(i)
+        // Until the host selected multi-input mode the panel reports its first finger only.
+        if i2chid_scan.sim_touch_mode(d) != i2chid_simwacom.MULTI_INPUT + 1 && n > 1 {
+            n = 1
+        }
+        var f: u64 = 0
+        while f < n {
+            var count: u64 = 0
+            if f == 0 {
+                count = n
+            }
+            hybrid_report(state, d, i2chid_simgest.tip(i), f, i2chid_simgest.x(i, f), i2chid_simgest.y(i, f), count)
+            sim_step(state, i2chid_simgest.ms(i))
+            f = f + 1
+        }
+        i = i + 1
+    }
+}
+
 fn pen_report(state: u64, d: u64, bits: u64, x: u64, y: u64) {
     let p: u64 = i2chid_scan.cb(i2chid_base.SIM_MM2) + i2chid_base.CS_SCRATCH + 0x100
     kstate.set8(p, 2 as u8)
@@ -711,9 +746,9 @@ fn simrun2(state: u64) {
     sim_step(state, 6040)
     pen_report(state, dpen, 0, 2400, 1200)
     sim_step(state, 6060)
-    ts_report(state, SIM_HP_IDX, 1, 1808, 1092, 0, 0)
+    hybrid_report(state, SIM_HP_IDX, 1, 0, 1808, 1092, 1)
     sim_step(state, 7000)
-    ts_report(state, SIM_HP_IDX, 0, 0, 0, 0, 0)
+    hybrid_report(state, SIM_HP_IDX, 0, 0, 1808, 1092, 1)
     sim_step(state, 7100)
     sim_step(state, 7800)
     pen_report(state, SIM_HP_IDX, 4, 2000, 1000)
@@ -722,6 +757,8 @@ fn simrun2(state: u64) {
     sim_step(state, 8020)
     pen_report(state, SIM_HP_IDX, 0, 2000, 1000)
     sim_step(state, 8040)
+    play_gestures(state, SIM_HP_IDX)
+    hidtdiag.say_all()
     hidin.set_trace(state, false)
     hidin.set_vclk(state, 0)
     serial.puts((&s_g[0]) as u64)

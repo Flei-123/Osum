@@ -3,21 +3,36 @@ profile kernel
 
 import lib.kstate
 
-export { vendor_block, CERT_RID }
+export { vendor_block, touch_block, touch_report, CERT_RID, MODE_RID, TOUCH_RID, TOUCH_REPORT_LEN, MULTI_INPUT }
 
 // Wacom AES panels (HP WCOM481A) follow their pen and touch collections with a vendor collection
 // of many small feature reports plus a 256-byte Windows certification blob. That tail is what
 // pushes the report descriptor past 1 KiB, past 128 fields and past 16 report IDs, the limits
 // the HP probe failed on. Shape only, not a byte copy of a real panel.
 const VENDOR_FIRST_RID: u64 = 3
-const VENDOR_REPORTS: u64 = 40
+const VENDOR_REPORTS: u64 = 39
 const USAGES_PER_REPORT: u64 = 3
 // Usages step by two so every one becomes its own parsed field (consecutive ones merge).
 const USAGE_FIRST: u64 = 0x10
 const USAGE_STEP: u64 = 2
-const CERT_RID: u64 = VENDOR_FIRST_RID + VENDOR_REPORTS
+// Windows "Device Mode" feature (digitizer 0x52): the panel only reports several fingers after the
+// host selected multi-input mode, otherwise it stays in its single-contact mouse-like default.
+const MODE_RID: u64 = VENDOR_FIRST_RID + VENDOR_REPORTS
+const MODE_USAGE: u64 = 0x52
+const MODE_MAX: u64 = 10
+const MULTI_INPUT: u64 = 2
+const CERT_RID: u64 = MODE_RID + 1
 const CERT_USAGE: u64 = 0xC5
 const CERT_BYTES: u64 = 256
+
+// Hybrid-mode touch collection (Windows Precision Touch): ONE finger per report, Contact Count only
+// in the first report of a frame (0 in the continuation reports), like the HP panel reports.
+const TOUCH_RID: u64 = 1
+const TOUCH_X_MAX: u64 = 0x0E20
+const TOUCH_Y_MAX: u64 = 0x0888
+const TOUCH_COUNT_MAX: u64 = 5
+// rid, tip+pad, contact id, x(2), y(2), scan time(2), contact count
+const TOUCH_REPORT_LEN: u64 = 10
 
 fn em(dst: u64, at: u64, b: u64) -> u64 {
     kstate.set8(dst + at, (b & 0xFF) as u8)
@@ -48,6 +63,18 @@ fn vendor_report(dst: u64, at: u64, rid: u64) -> u64 {
     return em2(dst, n, 0xB1, 0x02)
 }
 
+fn mode_report(dst: u64, at: u64) -> u64 {
+    var n: u64 = em3(dst, at, 0x06, 0x0D, 0x00)
+    n = em2(dst, n, 0x85, MODE_RID)
+    n = em2(dst, n, 0x09, MODE_USAGE)
+    n = em2(dst, n, 0x15, 0x00)
+    n = em2(dst, n, 0x25, MODE_MAX)
+    n = em2(dst, n, 0x75, 0x08)
+    n = em2(dst, n, 0x95, 0x01)
+    n = em2(dst, n, 0xB1, 0x02)
+    return em3(dst, n, 0x06, 0x00, 0xFF)
+}
+
 fn cert_report(dst: u64, at: u64) -> u64 {
     var n: u64 = em2(dst, at, 0x85, CERT_RID)
     n = em3(dst, n, 0x0A, CERT_USAGE, 0x00)
@@ -65,6 +92,67 @@ fn vendor_block(dst: u64) -> u64 {
         n = vendor_report(dst, n, VENDOR_FIRST_RID + r)
         r = r + 1
     }
+    n = mode_report(dst, n)
     n = cert_report(dst, n)
     return em(dst, n, 0xC0)
+}
+
+fn touch_finger_fields(dst: u64, at: u64) -> u64 {
+    var n: u64 = em2(dst, at, 0x09, 0x42)
+    n = em2(dst, n, 0x15, 0x00)
+    n = em2(dst, n, 0x25, 0x01)
+    n = em2(dst, n, 0x75, 0x01)
+    n = em2(dst, n, 0x95, 0x01)
+    n = em2(dst, n, 0x81, 0x02)
+    n = em2(dst, n, 0x75, 0x07)
+    n = em2(dst, n, 0x81, 0x03)
+    n = em2(dst, n, 0x09, 0x51)
+    n = em2(dst, n, 0x25, 0x0F)
+    n = em2(dst, n, 0x75, 0x08)
+    n = em2(dst, n, 0x81, 0x02)
+    n = em2(dst, n, 0x05, 0x01)
+    n = em2(dst, n, 0x09, 0x30)
+    n = em3(dst, n, 0x26, TOUCH_X_MAX & 0xFF, TOUCH_X_MAX >> 8)
+    n = em2(dst, n, 0x75, 0x10)
+    n = em2(dst, n, 0x81, 0x02)
+    n = em2(dst, n, 0x09, 0x31)
+    n = em3(dst, n, 0x26, TOUCH_Y_MAX & 0xFF, TOUCH_Y_MAX >> 8)
+    return em2(dst, n, 0x81, 0x02)
+}
+
+// Appends the touch screen application collection (report id TOUCH_RID) at dst and returns its length.
+fn touch_block(dst: u64) -> u64 {
+    var n: u64 = em2(dst, 0, 0x05, 0x0D)
+    n = em2(dst, n, 0x09, 0x04)
+    n = em2(dst, n, 0xA1, 0x01)
+    n = em2(dst, n, 0x85, TOUCH_RID)
+    n = em2(dst, n, 0x09, 0x22)
+    n = em2(dst, n, 0xA1, 0x02)
+    n = touch_finger_fields(dst, n)
+    n = em2(dst, n, 0x05, 0x0D)
+    n = em(dst, n, 0xC0)
+    n = em2(dst, n, 0x09, 0x56)
+    n = em2(dst, n, 0x15, 0x00)
+    n = em3(dst, n, 0x27, 0xFF, 0xFF)
+    n = em2(dst, n, 0x00, 0x00)
+    n = em2(dst, n, 0x75, 0x10)
+    n = em2(dst, n, 0x81, 0x02)
+    n = em2(dst, n, 0x09, 0x54)
+    n = em2(dst, n, 0x25, 0x7F)
+    n = em2(dst, n, 0x75, 0x08)
+    n = em2(dst, n, 0x81, 0x02)
+    n = em2(dst, n, 0x09, 0x55)
+    n = em2(dst, n, 0x25, TOUCH_COUNT_MAX)
+    n = em2(dst, n, 0xB1, 0x02)
+    return em(dst, n, 0xC0)
+}
+
+// Writes one hybrid touch report (one finger) at dst and returns its length. `count` is the
+// contact count of the frame in its first report and 0 in the continuation reports.
+fn touch_report(dst: u64, tip: u64, id: u64, x: u64, y: u64, count: u64) -> u64 {
+    var n: u64 = em2(dst, 0, TOUCH_RID, tip)
+    n = em3(dst, n, id, x & 0xFF, x >> 8)
+    n = em3(dst, n, y & 0xFF, y >> 8, 0)
+    n = em2(dst, n, 0, count)
+    return n
 }

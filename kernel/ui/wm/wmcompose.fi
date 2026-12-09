@@ -747,7 +747,7 @@ fn pg_check(state: u64, painted: u64, cur0: u64) {
     pixelguard.set_last(pixelguard.ST_US, time_us(state, time.since(t0)))
 }
 
-fn compose(state: u64) -> u64 {
+fn compose_frame(state: u64) -> u64 {
     let lk: u64 = state + ksgfx.WM_OFF + wmlayout.S_CLOCK
     let alt: u64 = __atomic_swap(lk as *mut u64, 0 as u64, 1 as u64)
     if alt != 0 {
@@ -769,6 +769,52 @@ fn compose(state: u64) -> u64 {
     cp_kick(state)
     arch.atomic_store(lk, 0)
     return r
+}
+
+// vsync mode only queues damage (S_PEND); the frame is shown here, outside the compose lock, so every caller
+// (login screen, shell loop, apps) reaches fb.flip and with it the Intel back buffer.
+fn compose(state: u64) -> u64 {
+    let painted: u64 = compose_frame(state)
+    if wmlayout.gs(state, wmlayout.S_VSYNC) != 0 {
+        let _shown: u64 = present_pending(state)
+        fb.ext_watch(state)
+    }
+    return painted
+}
+
+fn present_pending(state: u64) -> u64 {
+    if !wmbase.ready(state) || !fb.ready(state) {
+        return 0
+    }
+    if wmlayout.gs(state, wmlayout.S_PEND) == 0 {
+        return 0
+    }
+    let x0: u64 = wmlayout.gs(state, wmlayout.S_PX0)
+    let y0: u64 = wmlayout.gs(state, wmlayout.S_PY0)
+    let x1: u64 = wmlayout.gs(state, wmlayout.S_PX1)
+    let y1: u64 = wmlayout.gs(state, wmlayout.S_PY1)
+    wmlayout.ss(state, wmlayout.S_PEND, 0)
+    if x1 <= x0 || y1 <= y0 {
+        return 0
+    }
+    if cp_on(state) && wmpresent.cp_lock(state) {
+        cp_hand(state, x0, y0, x1, y1)
+        cp_kick(state)
+        wmpresent.cp_unlock(state)
+        return (x1 - x0) * (y1 - y0)
+    }
+    if fb.flip_on(state) {
+        fb.flush_rect(state, 0, 0, wmlayout.gs(state, wmlayout.S_SW), wmlayout.gs(state, wmlayout.S_SH))
+        fb.flip(state)
+    } else {
+        beam.wait(state, x0, y0, x1 - x0, y1 - y0)
+        fb.flush_rect(state, x0, y0, x1 - x0, y1 - y0)
+    }
+    wmlayout.ss(state, wmlayout.S_PRESENTS, wmlayout.gs(state, wmlayout.S_PRESENTS) + 1)
+    fb.frame_done(state)
+    let area: u64 = (x1 - x0) * (y1 - y0)
+    wmlayout.ss(state, wmlayout.S_PXSUM, wmlayout.gs(state, wmlayout.S_PXSUM) +% area)
+    return area
 }
 
 fn time_us(state: u64, cyc: u64) -> u64 {

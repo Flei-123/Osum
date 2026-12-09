@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import lib.tscdelta
+import gfx.fb.fbbase
+import gfx.fb.fbdraw
+import sched.time
+
+const WATCH_MS: u64 = 2000
+const KHZ_MIN: u64 = 1000
+
+// Watchdog for an external back buffer (Intel GPU, ramback): after attach the picture only reaches the panel through
+// fb.flip. If the window manager composes for WATCH_MS and no flip ever happened, the panel still shows the old front
+// buffer (frozen boot log on the HP) -> ask the hook to hand the screen back. The window starts at the first tick,
+// not at attach, because the stage between attach and the first compose is slow and not the hook's fault.
+fn tick(state: u64) {
+    if !fbdraw.ext_attached(state) || fbdraw.flips(state) != 0 {
+        return
+    }
+    let khz: u64 = time.khz(state)
+    if khz < KHZ_MIN {
+        return
+    }
+    let now: u64 = time.tsc()
+    let start: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH)
+    if start == 0 {
+        kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH, now)
+        return
+    }
+    if tscdelta.between(start, now) / khz < WATCH_MS {
+        return
+    }
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH, 0)
+    let _r: u64 = fbdraw.ext_call(state, fbbase.EXT_ABORT)
+}
