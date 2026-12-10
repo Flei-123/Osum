@@ -31,6 +31,10 @@ run_cli() {
     local modules="$OUT/root.img"
     [ -n "$extra" ] && modules="$modules,$extra"
     cp -f "$BAU/root.img" "$OUT/root.img"
+    # Console target, so init runs the script= command instead of the desktop (same trick as tools/hpnokernel).
+    local zblk
+    zblk=$(bash tools/mkfsfi/mkfs.sh where "$OUT/root.img" /etc/ziel 2>/dev/null | sed -n 's/.*first=\([0-9]*\).*/\1/p')
+    [ -n "$zblk" ] && printf 'kons\n\0\0' | dd of="$OUT/root.img" bs=512 seek="$zblk" conv=notrunc status=none
     timeout 900 $QEMU_X86 -m 2048 -kernel "$BAU/osum.mb" -initrd "$modules" \
         -append "osum vfs nokbd nosched noproc noring3 script=dualcli /dev/hdb --source /dev/hda --yes --name hdb;exit" \
         -serial "file:$ser" -display none -no-reboot \
