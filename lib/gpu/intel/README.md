@@ -12,3 +12,6 @@ function pointers, so the same code runs in the kernel and in host oracles.
 Callers: `kernel/drv/gpu/intel/*` (boot words `intelgpu*`).
 Tests: `tools/intelgpu/run.sh` (oracles + mutants), `tools/intelgpukernel/run.sh` (kernel boots).
 Plan for Mesa iris/crocus: `docs/gpu/MESA-INTEL.md`.
+
+- `rc6.fi`: Gen11/Gen12 GT RC6 enable sequence (Linux `gen11_enable_rc6`) plus the register/value allow-list used by
+  `kernel/drv/gpu/intel/mmio.fi`. Oracle: `tools/intelgpu/rc6.fi`.

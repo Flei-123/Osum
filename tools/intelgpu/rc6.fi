@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for gpu.intel.rc6: the Gen11/Gen12 RC6 enable sequence against a fake register file.
+import std.io
+import gpu.intel.rc6
+import gpu.intel.engregs
+
+const GEN_TGL: u64 = 120
+const GEN_SKL: u64 = 90
+const CTL_ENABLE: u64 = 0x88040000
+const MAX_REGS: u64 = 64
+
+static mut reg_off: [u64; 64] = [0; 64]
+static mut reg_val: [u64; 64] = [0; 64]
+static mut reg_n: u64 = 0
+static mut writes: u64 = 0
+static mut denied: u64 = 0
+static mut fw_acks: bool = true
+static mut latch_ctl: bool = true
+static mut fw_held: bool = false
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn slot_of(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_n {
+        if reg_off[i as usize] == off {
+            return i
+        }
+        i = i + 1
+    }
+    reg_off[reg_n as usize] = off
+    reg_val[reg_n as usize] = 0
+    reg_n = reg_n + 1
+    return reg_n - 1
+}
+
+fn peek(off: u64) -> u64 {
+    return reg_val[slot_of(off) as usize]
+}
+
+fn m_rd(off: u64) -> u64 {
+    if off == engregs.FORCEWAKE_ACK_GT {
+        if fw_held {
+            return 1
+        }
+        return 0
+    }
+    return peek(off)
+}
+
+fn m_wr(off: u64, value: u64) -> u64 {
+    if off == engregs.FORCEWAKE_GT {
+        fw_held = fw_acks && (value & 1) != 0 && (value >> 16) != 0
+        if !fw_acks {
+            fw_held = false
+        }
+        return 0
+    }
+    if !rc6.write_ok(off, value) {
+        denied = denied + 1
+        return 0
+    }
+    writes = writes + 1
+    if off == rc6.RC6_CONTROL && !latch_ctl {
+        return 0
+    }
+    reg_val[slot_of(off) as usize] = value
+    return 0
+}
+
+fn m_us(n: u64) -> u64 {
+    return 0
+}
+
+fn reset() {
+    reg_n = 0
+    writes = 0
+    denied = 0
+    fw_acks = true
+    latch_ctl = true
+    fw_held = false
+}
+
+fn test_enable() {
+    reset()
+    chk("Tiger Lake enable returns OK", rc6.enable(m_rd, m_wr, m_us, GEN_TGL) == rc6.R_OK)
+    chk("RC6_CONTROL holds HW_ENABLE|RC6_ENABLE|EI_MODE(1)", peek(rc6.RC6_CONTROL) == CTL_ENABLE)
+    chk("no write left the allow-list", denied == 0)
+    chk("render, blitter, video, video-enhance idle counters programmed", peek(0x2054) == 10 && peek(0x22054) == 10 && peek(0x1C0054) == 10 && peek(0x1C8054) == 10)
+    chk("wake rate limit is 54<<16|85", peek(0xA09C) == 3539029)
+    chk("evaluation interval and idle hysteresis programmed", peek(0xA068) == 125000 && peek(0xA06C) == 25)
+    chk("RC_SLEEP cleared", peek(0xA0B0) == 0)
+    chk("forcewake released at the end", !fw_held)
+}
+
+fn test_guards() {
+    reset()
+    fw_acks = false
+    chk("no forcewake ack: R_FWAKE", rc6.enable(m_rd, m_wr, m_us, GEN_TGL) == rc6.R_FWAKE)
+    chk("no forcewake ack: nothing programmed", writes == 0 && peek(rc6.RC6_CONTROL) == 0)
+    reset()
+    latch_ctl = false
+    chk("RC6_CONTROL does not latch: R_VERIFY", rc6.enable(m_rd, m_wr, m_us, GEN_TGL) == rc6.R_VERIFY)
+    chk("forcewake released after a verify failure", !fw_held)
+    reset()
+    chk("gen 9 is refused with R_GEN", rc6.enable(m_rd, m_wr, m_us, GEN_SKL) == rc6.R_GEN)
+    chk("gen 9: no register touched", writes == 0 && !fw_held)
+}
+
+fn test_allowlist() {
+    chk("RC6_CONTROL: enable word allowed", rc6.write_ok(rc6.RC6_CONTROL, CTL_ENABLE))
+    chk("RC6_CONTROL: zero (disable) allowed", rc6.write_ok(rc6.RC6_CONTROL, 0))
+    chk("RC6_CONTROL: any other value refused", !rc6.write_ok(rc6.RC6_CONTROL, 0xFFFFFFFF))
+    chk("display register refused", !rc6.write_ok(0x70180, 0))
+    chk("GDRST (reset) refused", !rc6.write_ok(0x941C, 1))
+    chk("forcewake: only the masked kernel bit", rc6.write_ok(engregs.FORCEWAKE_GT, 0x10001) && !rc6.write_ok(engregs.FORCEWAKE_GT, 0xFFFF00FF))
+}
+
+fn main() -> i32 {
+    test_enable()
+    test_guards()
+    test_allowlist()
+    return 0
+}

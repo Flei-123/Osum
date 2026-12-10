@@ -4,6 +4,8 @@ import lib.kstate
 import lib.kstate.ksproc
 import lib.modes.modeadhoc
 import lib.modes.words_blk
+import lib.modes.words_idle
+import drv.blk.nvmeapst
 import lib.tscwait
 import block.wlock
 import klog
@@ -22,7 +24,7 @@ export {
     arm_polling, buffer, identify_ctrl,
     ns_count, ns_id, ns_blocks, ns_shift, ns_report, read_block_ns,
     ns_verify, flush,
-    MAX_NS,
+    MAX_NS, apst_state, apst_target,
     F_NONE, F_NO_DEV, F_BAR0, F_MAP, F_CAP, F_MQES,
     F_RESET_OFF, F_ENABLE_RDY, F_IDENTIFY, F_CREATE_CQ, F_CREATE_SQ
 }
@@ -56,6 +58,15 @@ const S_MQES: u64 = 0x1338
 const S_QDEPTH: u64 = 0x1340
 const S_FAIL_STEP: u64 = 0x1348
 const S_NSID: u64 = 0x1350
+const S_APST: u64 = 0x1358
+const S_APST_TARGET: u64 = 0x1360
+
+// S_APST values (/proc/nvme apst=)
+const APST_OFF: u64 = 0
+const APST_ON: u64 = 1
+const APST_UNSUPPORTED: u64 = 2
+const APST_WORD: u64 = 3
+const APST_FAILED: u64 = 4
 
 const F_NONE: u64 = 0
 const F_NO_DEV: u64 = 1
@@ -507,10 +518,46 @@ fn init(state: u64, use_msix: bool, armed: bool) -> bool {
         return false
     }
 
+    apst_enable(state)
     kstate.set(state, sc(S_READY), 1)
     kstate.set(state, sc(S_FAIL_STEP), F_NONE)
     klog.say2(state, klog.L_INFO, lq(), (&l_ok[0]) as u64, blocks(state), qd)
     return true
+}
+
+// Idle power: never fatal, the drive works without it. Controller state, so every (re)init redoes it.
+fn apst_enable(state: u64) {
+    kstate.set(state, sc(S_APST), APST_OFF)
+    kstate.set(state, sc(S_APST_TARGET), 0)
+    if kstate.mode_on(state, words_idle.M_NOAPST) {
+        kstate.set(state, sc(S_APST), APST_WORD)
+        return
+    }
+    let ctrl: u64 = buffer(state, 0)
+    let table: u64 = buffer(state, 1)
+    if !identify_ctrl(state, ctrl) {
+        kstate.set(state, sc(S_APST), APST_FAILED)
+        return
+    }
+    let target: u64 = nvmeapst.plan(ctrl, table)
+    if target == nvmeapst.NO_TARGET {
+        kstate.set(state, sc(S_APST), APST_UNSUPPORTED)
+        return
+    }
+    if admin(state, A_SET_FEATURES, 0, mmframe.phys(table), nvmeapst.FID_APST, 1) != 0 {
+        kstate.set(state, sc(S_APST), APST_FAILED)
+        return
+    }
+    kstate.set(state, sc(S_APST), APST_ON)
+    kstate.set(state, sc(S_APST_TARGET), target)
+}
+
+fn apst_state(state: u64) -> u64 {
+    return kstate.get(state, sc(S_APST))
+}
+
+fn apst_target(state: u64) -> u64 {
+    return kstate.get(state, sc(S_APST_TARGET))
 }
 
 fn rdy_budget_ms(b: u64) -> u64 {

@@ -28,3 +28,6 @@ Scanout proof (`igscan.fi`, shown in `/proc/intelgpu`): the bridge screenshot re
 - `scan_surf`: live `PLANE_SURF`; `scan_page`: 0 none, 1 front, 2 back, 3 foreign page; `draw_surf`: page the WM draws into next.
 - `scan_colors`: distinct colours (max 16) of an 8x8 grid read back from the scanned page; boot log text is about 2, a presented desktop many.
 - `gfx/fb/fbextwatch.fi` falls back to GOP when a painted frame is not followed by a flip for 2 s (also after the first flip). Gate: `tools/ramback/run.sh`.
+
+- `igrc6.fi`: runs `gpu.intel.rc6` once after the driver bound (only when the intelgpu driver is wanted; boot word `norc6`
+  skips it). `/proc/intelgpu`: `rc6=` (0 not run, 1 ok, 2 forcewake, 3 verify, 4 gen), `rc6_residency=`.
