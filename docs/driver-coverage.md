@@ -47,7 +47,7 @@ Real-device facts read on 06.12.2026 (`/bin/cat /proc/drivers`, `/proc/gpu`, `/p
 | NVIDIA | none | missing | none | n/a | basic modeset/GOP only; r1255 |
 | PS/2 | `ps2`, `ps2m`, `kbd` | done | `ps2*` | HP (ps2 seen) | |
 | I2C-HID / LPSS I2C | `lpss-i2c`, `i2c-hid` | done (Surface fix: pciassign) | `i2camd`, `hwprofile` | Surface (09.12.): 3 LPSS controllers up, no I2C-HID device in AML (keyboard/touchpad go over SAM), blind address list leaves ctrl 00:15.0 `hung` (harmless) | touchpad parser work by other worker |
-| Touchscreen / pen (THC, IPTS, WCOM481A, ELAN, Goodix) | none | missing | none | Surface 00:10.6 a0d0, HP ACPI WCOM481A: i2chid binds it through `_DSM` (descriptor register 0, fixed 8.12., not yet seen on the device) | r1257 |
+| Touchscreen / pen (THC, IPTS, WCOM481A, ELAN, Goodix) | `module/store/intelthc.fi` + `lib/thc` (signed store package `intelthc`, polling) | partial: pen only | `thc` (host oracle + 31 mutants, QEMU sim bind) | Surface 00:10.6 a0d0: UNTESTED on the device. Pen (MPP 1.0/1.51 samples) is decoded; finger contacts are NOT (multi-touch mode sends a raw heatmap, needs contact detection). HP ACPI WCOM481A: i2chid binds it through `_DSM` (fixed 8.12., not yet seen on the device) | r1257 |
 | Sensors (ALS, accel/gyro, hinge, ISH 8086:9d35 / a0fc) | none | missing | none | HP ISH 00:13.0 unclaimed | |
 | Fingerprint (Validity 138a:0092, Goodix 27c6:*, Synaptics 06cb:*) | none | missing | none | HP 138a:0092 class 0xff unclaimed | libfprint-style protocol, vendor firmware; r1257 |
 | Gamepad | HID generic only | partial | `usbhid` | unverified | |
@@ -57,6 +57,17 @@ Real-device facts read on 06.12.2026 (`/bin/cat /proc/drivers`, `/proc/gpu`, `/p
 | PCIe bridges / hotplug | `pcie.fi`, `ecam*.fi`, `pciassign.fi` | partial | `pci*` | unclaimed bridges listed | |
 | Thunderbolt / USB4 | only the xHCI function | partial | none | HP TB xHCI ran | no tunnelling |
 | TPM | `lib/tpm` | partial | `tpm` | unverified | |
+
+## Intel THC (Surface Laptop 4 touchscreen/pen): what to check on the device
+
+Install the package (`drvfeed install intelthc` or the feed bundle from `tools/thc/build.sh`), reboot, then:
+
+1. `cat /proc/drivers`: line for `8086:a0d0` must show `drv=intelthc src=store bind=bound`. `bind=failed rc=` means module_init returned that code (2 wrong id, 3 no BAR0, 4 bring-up/rings failed, 5 poll hook denied).
+2. Boot log: `intelthc: bringup rc=0` (any other value is the stage in `lib/thc/thcinit.fi`: 1 quiesce, 2 ready, 3 quiesce release, 4 reset, 5 rx ready, 6 config marker `$TIC` missing, 7 SPI command, 8 ring head not zero, 9 rx enable, 10 tx send), then `intelthc: touch id=<n> mode=<n>`. `touch id=4096` means the descriptor has no IPTS touch report (non-Microsoft touch IC): the driver stays silent on purpose.
+3. Hover and touch the pen on the screen, `cat /proc/inputdiag`: `pen` counters must rise. Check that the pointer follows the pen in the 9600x7200 coordinate space (rotation/orientation of the panel is not handled).
+4. Fingers: expected NOT to work. If pen works, the next step is heatmap contact detection (iptsd) or the single-touch HID mode.
+5. Watch for `Blocked an interrupt request due to source-id verification failure` in the kernel log: the driver polls and does not use the THC interrupt, so it must not appear from this driver.
+6. LTR (`50 us` active, `100 ms` idle) and SPI speed/mode come from ithc-linux defaults and the IC's own config; truncated frames show as `rc=` in the sim line only, on the device check for repeated `rx0` errors.
 
 ## Linux reference ID lists per class (to extend drvreg / usb binding)
 

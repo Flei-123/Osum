@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// THC DMA protocol without any device access: PRD (physical region descriptor) tables, the RX ring
+// head/tail arithmetic, and the framing of the legacy RX/TX messages (ithc-linux ithc-dma.c,
+// ithc-legacy.c). Buffers are plain memory so the host oracle can drive it.
+
+import thc.thcmem
+
+export {
+    NUM_RX_BUF, WRAP_FLAG, PRD_BYTES, PRD_PAGE, PRD_MAX_PAGES, PRD_END, PRD_SIZE_MASK, BAD_SIZE,
+    RX_HDR_BYTES, RX_CODE_INPUT, RX_CODE_FEATURE, RX_CODE_DESCRIPTOR, RX_CODE_RESET,
+    TX_CODE_SET_FEATURE, TX_CODE_GET_FEATURE, TX_CODE_OUTPUT, TX_CODE_GET_DESCRIPTOR,
+    DESCRIPTOR_PAD, ERR_NONE, ERR_SHORT, ERR_LENGTH,
+    prd_table_bytes, prd_fill_rx, prd_fill_tx, prd_rx_size,
+    ring_tail_wrap, ring_empty, rx_frame_check, rx_frame_code, rx_frame_size,
+    tx_encode
+}
+
+// Ring of 16 RX buffers; head/tail are 8-bit registers: bits 0..6 index, bit 7 = lap parity.
+const NUM_RX_BUF: u64 = 16
+const WRAP_FLAG: u64 = 0x80
+
+// PRD = { addr >> 10 (u64), size | flags (u32), unused (u32) }.
+const PRD_BYTES: u64 = 16
+const PRD_PAGE: u64 = 4096
+const PRD_MAX_PAGES: u64 = 16
+const PRD_END: u64 = 0x1000000
+const PRD_SIZE_MASK: u64 = 0xFFFFFF
+const PRD_ADDR_SHIFT: u64 = 10
+const BAD_SIZE: u64 = 0xFFFFFFFFFFFFFFFF
+
+// RX frame: u32 code, u32 data_size, 14 reserved dwords, then data_size bytes (RX data is unpadded).
+const RX_HDR_BYTES: u64 = 64
+const RX_CODE_INPUT: u64 = 3
+const RX_CODE_FEATURE: u64 = 4
+const RX_CODE_DESCRIPTOR: u64 = 5
+const RX_CODE_RESET: u64 = 7
+const TX_CODE_SET_FEATURE: u64 = 3
+const TX_CODE_GET_FEATURE: u64 = 4
+const TX_CODE_OUTPUT: u64 = 5
+const TX_CODE_GET_DESCRIPTOR: u64 = 7
+// The report descriptor answer starts with 8 zero bytes before the HID descriptor proper.
+const DESCRIPTOR_PAD: u64 = 8
+const TX_HDR_BYTES: u64 = 8
+
+const ERR_NONE: u64 = 0
+const ERR_SHORT: u64 = 1
+const ERR_LENGTH: u64 = 2
+
+fn prd_table_bytes(num_bufs: u64, num_pages: u64) -> u64 {
+    return num_bufs * num_pages * PRD_BYTES
+}
+
+// One PRD per page of buffer `idx`; the last one carries the END flag. The THC stores the received
+// size back into the same PRDs, so the table is rewritten for every buffer handed back.
+fn prd_fill_rx(table: u64, idx: u64, num_pages: u64, buf_phys: u64) -> bool {
+    if num_pages == 0 || num_pages > PRD_MAX_PAGES || (buf_phys & (PRD_PAGE - 1)) != 0 {
+        return false
+    }
+    var p: u64 = 0
+    while p < num_pages {
+        let at: u64 = (idx * num_pages + p) * PRD_BYTES
+        thcmem.st64(table, at, (buf_phys + p * PRD_PAGE) >> PRD_ADDR_SHIFT)
+        var size: u64 = PRD_PAGE
+        if p + 1 == num_pages {
+            size = size | PRD_END
+        }
+        thcmem.st32(table, at + 8, size)
+        thcmem.st32(table, at + 12, 0)
+        p = p + 1
+    }
+    return true
+}
+
+// TX buffers are limited to one page (no device seen so far needs more).
+fn prd_fill_tx(table: u64, buf_phys: u64, data_size: u64) -> bool {
+    if data_size > PRD_PAGE || (buf_phys & (PRD_PAGE - 1)) != 0 {
+        return false
+    }
+    thcmem.st64(table, 0, buf_phys >> PRD_ADDR_SHIFT)
+    thcmem.st32(table, 8, data_size | PRD_END)
+    thcmem.st32(table, 12, 0)
+    return true
+}
+
+// Bytes the device wrote into RX buffer `idx`. A PRD that is neither the last one nor a full page
+// means the transfer was cut short (LTR too high): reject instead of parsing garbage.
+fn prd_rx_size(table: u64, idx: u64, num_pages: u64) -> u64 {
+    var total: u64 = 0
+    var p: u64 = 0
+    while p < num_pages {
+        let size: u64 = thcmem.ld32(table, (idx * num_pages + p) * PRD_BYTES + 8)
+        total = total + (size & PRD_SIZE_MASK)
+        if (size & PRD_END) != 0 {
+            return total
+        }
+        if (size & PRD_SIZE_MASK) != PRD_PAGE {
+            return BAD_SIZE
+        }
+        p = p + 1
+    }
+    return BAD_SIZE
+}
+
+// Value for the tail register after `received` buffers were consumed in total. Empty when it equals
+// head with the wrap bit flipped; full when equal to head.
+fn ring_tail_wrap(received: u64) -> u64 {
+    var wrap: u64 = WRAP_FLAG
+    if ((received / NUM_RX_BUF) & 1) != 0 {
+        wrap = 0
+    }
+    return (received % NUM_RX_BUF) | wrap
+}
+
+fn ring_empty(tail_wrap: u64, head_wrap: u64) -> bool {
+    return tail_wrap == (head_wrap ^ WRAP_FLAG)
+}
+
+fn rx_frame_code(buf: u64) -> u64 {
+    return thcmem.ld32(buf, 0)
+}
+
+fn rx_frame_size(buf: u64) -> u64 {
+    return thcmem.ld32(buf, 4)
+}
+
+fn rx_frame_check(buf: u64, len: u64) -> u64 {
+    if len < RX_HDR_BYTES {
+        return ERR_SHORT
+    }
+    if len != RX_HDR_BYTES + rx_frame_size(buf) {
+        return ERR_LENGTH
+    }
+    return ERR_NONE
+}
+
+// TX message: u32 code, u32 size, payload padded with zeros to 4 bytes. Returns the byte count to
+// send, 0 when it does not fit `cap`.
+fn tx_encode(code: u64, src: u64, size: u64, dst: u64, cap: u64) -> u64 {
+    let padded: u64 = (size + 3) & (~3)
+    if TX_HDR_BYTES + padded > cap {
+        return 0
+    }
+    thcmem.st32(dst, 0, code)
+    thcmem.st32(dst, 4, size)
+    var i: u64 = 0
+    while i < padded {
+        if i < size {
+            thcmem.st8(dst, TX_HDR_BYTES + i, thcmem.ld8(src, i))
+        } else {
+            thcmem.st8(dst, TX_HDR_BYTES + i, 0)
+        }
+        i = i + 1
+    }
+    return TX_HDR_BYTES + padded
+}

@@ -5,7 +5,7 @@ ROOT=$(pwd)
 
 OUT=${1:-}
 if [[ -z $OUT ]]; then
-    echo "usage: tools/module/build.sh <out.omod> [--source FILE.fi] [--stage 0|1] [mkomod.py build options]" >&2
+    echo "usage: tools/module/build.sh <out.omod> [--source FILE.fi] [--libdir DIR]... [--stage 0|1] [mkomod.py build options]" >&2
     exit 1
 fi
 shift
@@ -13,10 +13,12 @@ shift
 STAGE=0
 SOURCE=module/ps2mouse.fi
 MKARGS=()
+LIBDIRS=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --stage) STAGE=$2; shift 2 ;;
         --source) SOURCE=$2; shift 2 ;;
+        --libdir) LIBDIRS+=("$2"); shift 2 ;;
         *) MKARGS+=("$1"); shift ;;
     esac
 done
@@ -40,6 +42,11 @@ if [[ $SOURCE_DIR != module && $SOURCE_DIR != module/store && $SOURCE_DIR != . ]
 else
     cp -f "$SOURCE" "$TMP/k/" || exit 1
 fi
+
+# Shared library directories (lib/<name>) the module imports as <name>.<file>.
+for L in "${LIBDIRS[@]}"; do
+    mkdir -p "$TMP/k/$(basename "$L")" && cp -f "$L"/*.fi "$TMP/k/$(basename "$L")/" || exit 1
+done
 
 find_kernel_file() {
     local t; t=$(find kernel -name "$1" -type f -not -path '*/user/*' | head -1)
