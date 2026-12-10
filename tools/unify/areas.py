@@ -70,6 +70,10 @@ METRICS = (
            "literal corner radii (radius_scaled(N), rrect(.., N, ..), RADIUS consts)",
            pattern=(r"radius_scaled\(\s*\d+|\b(?:rrect|rframe|rring)\([^)\n]*,\s*\d+\s*,"
                     r"|const [A-Z0-9_]*(?:RADIUS|CORNER_R)[A-Z0-9_]*\s*:\s*\w+\s*=\s*\d+")),
+    Metric("shape", "focus_ring_painters", "matches", ("kernel/user/*.fi",),
+           ("kernel/user/probe.fi", "fn ring() {\n    fuib.ring(x, y, w, h, 3)\n}\n"),
+           "own focus/selection ring painters instead of fUi (render.focus_ring_around)",
+           pattern=r"\bfocus_ring_at\(|\bround_ring\(|\bcv_ring\(|\bfuib\.ring\(|\brring\("),
     Metric("spacing-type", "spacing_consts", "matches", UI_CODE,
            ("kernel/user/probe.fi", "const ROW_PAD: u64 = 6\n"),
            "private PAD/GAP/MARGIN/INSET constants instead of fUi spacing tokens",
