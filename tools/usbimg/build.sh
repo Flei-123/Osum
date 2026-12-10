@@ -78,6 +78,14 @@ case "$IMAGE_PROFILE" in
 esac
 [ "${IMAGE_ID:-}" != universal ] || [ "$UNIVERSAL" = 1 ] \
     || fehler "IMAGE_ID=universal needs IMAGE_PROFILE=universal (no test account in a delivered image)"
+# r1423: a delivered image trusts only the release module key, so every package it
+# carries is signed with that key too (all signing tools read OSUM_MODULE_SEED).
+KEY_PROFILE=test
+if [ "$IMAGE_PROFILE" = public ]; then
+    KEY_PROFILE=release
+    export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
+    [ -r "$OSUM_MODULE_SEED" ] || fehler "release image needs the release module seed $OSUM_MODULE_SEED (set OSUM_KEY_DIR)"
+fi
 . tools/usbimg/devparts.sh
 . tools/usbimg/presets.sh
 . tools/unterbau/devstones.sh
@@ -150,7 +158,7 @@ done
 # ============================================================ 1. Kern
 : > "$OUT/phases.log"; ph start
 ph firnenv
-bash tools/build-kernel.sh "$OUT/osum.mb" --stufe "$STUFE" --product > "$OUT/k.log" 2>&1 \
+bash tools/build-kernel.sh "$OUT/osum.mb" --stufe "$STUFE" --product --key-profile "$KEY_PROFILE" > "$OUT/k.log" 2>&1 \
     || { tail -20 "$OUT/k.log" >&2; fehler "the kernel cannot be built"; }
 sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 

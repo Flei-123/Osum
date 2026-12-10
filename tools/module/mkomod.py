@@ -11,6 +11,10 @@ import subprocess
 import sys
 import os
 
+# -I (used by most callers) drops the script dir from sys.path.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import signkey  # noqa: E402
+
 KENNUNG = b"OSUMMOD\n"
 FORMAT = 1
 HDR = 64
@@ -112,8 +116,7 @@ def build(argv):
     aus = argv[1]
     name = "unbenannt"
     abi = 1
-    seedpfad = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "verify.seed")
+    seed_path = signkey.default_seed_path()
     kein_sig = False
     sig_rot = False
     nutz_rot = -1
@@ -127,7 +130,7 @@ def build(argv):
         elif a == "--abi":
             abi = int(argv[i + 1]); i += 2
         elif a == "--seed":
-            seedpfad = argv[i + 1]; i += 2
+            seed_path = argv[i + 1]; i += 2
         elif a == "--kein-sig":
             kein_sig = True; i += 1
         elif a == "--sig-dreh":
@@ -141,9 +144,7 @@ def build(argv):
         else:
             sys.exit("mkomod: unbekannte Option " + a)
 
-    seed = open(seedpfad, "rb").read()
-    if len(seed) != 32:
-        sys.exit("mkomod: der Same ist %d Oktette lang, nicht 32" % len(seed))
+    seed = signkey.read_seed(seed_path)
 
     nutz = bytearray(strip_debug(ein))
 
@@ -202,16 +203,15 @@ def show(argv):
     print("nutzlast  %d" % n)
     print("name      %s" % d[32:64].split(b"\0")[0].decode())
     print("laenge    %d (erwartet %d)" % (len(d), HDR + n + SIGLEN))
-    seedpfad = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "verify.seed")
-    if os.path.exists(seedpfad):
-        seed = open(seedpfad, "rb").read()
+    seed_path = signkey.default_seed_path()
+    if os.path.exists(seed_path):
+        seed = signkey.read_seed(seed_path)
         from cryptography.hazmat.primitives.asymmetric.ed25519 import (
             Ed25519PublicKey)
         pk = Ed25519PublicKey.from_public_bytes(pubkey(seed))
         try:
             pk.verify(d[HDR + n:HDR + n + SIGLEN], d[0:HDR + n])
-            print("signatur  gueltig")
+            print("signature valid")
         except Exception:
             print("signature  INVALID")
     return 0

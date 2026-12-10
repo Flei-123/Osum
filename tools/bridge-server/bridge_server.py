@@ -1164,13 +1164,23 @@ class Server(socketserver.ThreadingTCPServer):
     admin_key = None
     wires = {}
 
+def require_ed25519(allow_hmac):
+    if HAS_ED25519:
+        return
+    if not allow_hmac:
+        log('refusing to start: Ed25519 unavailable (python3 cryptography missing); --allow-hmac accepts the HMAC fallback')
+        sys.exit(2)
+    log('WARNING: Ed25519 unavailable, devices authenticate with the HMAC fallback (--allow-hmac)')
+
 def main():
     global _root
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=8090)
     ap.add_argument('--bind', default='127.0.0.1')
     ap.add_argument('--root', *legacy.ARG_ALIASES, dest='root', default='/srv/bruecke')
+    ap.add_argument('--allow-hmac', action='store_true', help='start without Ed25519 (HMAC fallback, weaker)')
     a = ap.parse_args()
+    require_ed25519(a.allow_hmac)
     _root = a.root
     legacy.adopt_legacy_state(_root)
     os.makedirs(os.path.join(_root, 'devices'), exist_ok=True)

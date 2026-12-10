@@ -35,6 +35,10 @@ fi
 [[ -n ${OSUM_GUI:-} ]] && GUI=$OSUM_GUI
 [[ -n ${OSUM_TUNNEL:-} ]] && TUNNEL=$OSUM_TUNNEL
 MODULE_KEYS=${MODULE_KEYS:-}
+# test: trusts the published development key and honours drvstore testmode=1 (gates).
+# release: trusts only keys.release (r1423/r1424); transition: release + old dev key, no
+# testmode (device rollout step). --product defaults to release.
+KEY_PROFILE=${OSUM_KEY_PROFILE:-}
 BAN_FLOOR=${BAN_FLOOR:-}
 OHNE_EXT4=0
 OHNE_NTFS=0
@@ -52,6 +56,7 @@ while [[ $# -gt 0 ]]; do
         --ohne-fremdfs) OHNE_EXT4=1; OHNE_NTFS=1; shift ;;
         --ohne-ps2m) OHNE_PS2M=1; shift ;;
         --module-keys) MODULE_KEYS=$2; shift 2 ;;
+        --key-profile) KEY_PROFILE=$2; shift 2 ;;
         --ban-floor) BAN_FLOOR=$2; shift 2 ;;
         --ohne-bruecke) OHNE_BRUECKE=1; shift ;;
         --ohne-symbole) SYMBOLE=off; shift ;;
@@ -59,12 +64,14 @@ while [[ $# -gt 0 ]]; do
         --gui) GUI=$2; shift 2 ;;
         --stufe) STUFE=$2; shift 2 ;;
         --base) KERNEL_BASE=$2; shift 2 ;;
-        --product) KERNEL_BASE=$OSUM_PRODUCT_KERNEL_BASE; shift ;;
+        --product) KERNEL_BASE=$OSUM_PRODUCT_KERNEL_BASE; PRODUCT=1; shift ;;
         --standard-base) KERNEL_BASE=""; shift ;;
         *) echo "unbekannte Option: $1" >&2; exit 1 ;;
     esac
 done
 case "$KERNEL_BASE" in ""|0x*[0-9a-fA-F]) ;; *) echo "--base takes a hex address like 0x1600000, not '$KERNEL_BASE'" >&2; exit 1 ;; esac
+[[ -n $KEY_PROFILE ]] || KEY_PROFILE=$([[ ${PRODUCT:-0} == 1 ]] && echo release || echo test)
+case "$KEY_PROFILE" in test|transition|release) ;; *) echo "--key-profile takes test, transition or release, not '$KEY_PROFILE'" >&2; exit 1 ;; esac
 case "$GUI" in on|off) ;; *) echo "--gui takes on or off, not '$GUI'" >&2; exit 1 ;; esac
 case "$TESTBED" in on|off) ;; *) echo "testbed takes on or off, not '$TESTBED'" >&2; exit 1 ;; esac
 case "$TUNNEL" in on|off) ;; *) echo "tunnel takes on or off, not '$TUNNEL'" >&2; exit 1 ;; esac
@@ -219,13 +226,15 @@ if [[ $OHNE_PS2M == 1 ]]; then
 fi
 weg ps2m-aus
 KDIR="$TMP/kernel"
-if [[ -n $MODULE_KEYS || -n $BAN_FLOOR ]]; then
+# The checked-in policydata.fi is the release policy; every other policy is generated into a copy.
+if [[ -n $MODULE_KEYS || -n $BAN_FLOOR || $KEY_PROFILE != release ]]; then
     cp -a lib "$TMP/lib" || exit 1
     export FIRNLIB="$TMP/lib"
-    python3 tools/module/mkpolicy.py "$TMP/lib/modpolicy/policydata.fi" \
+    python3 tools/module/mkpolicy.py "$TMP/lib/modpolicy/policydata.fi" --profile "$KEY_PROFILE" \
         ${MODULE_KEYS:+--keys "$MODULE_KEYS"} ${BAN_FLOOR:+--floor "$BAN_FLOOR"} \
         >/dev/null || { echo "mkpolicy failed" >&2; exit 1; }
 fi
+echo "module key profile: $KEY_PROFILE"
 
 KMAIN=$(find "$KDIR" -name kmain.fi -type f | head -1)
 UPROG=$(find "$KDIR" -name uprog.fi -type f | head -1)

@@ -13,7 +13,7 @@ usage() {
 OUTDIR=$1; shift
 VERSION=1
 RANK=10
-SEED="tools/module/verify.seed"
+SEED=$(python3 tools/module/signkey.py default-seed)
 
 while [ $# -gt 0 ]; do
     case "$1" in

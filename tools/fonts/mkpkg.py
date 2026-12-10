@@ -12,11 +12,10 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / ".." / "module"))
-from mkomod import ed25519_sign  # noqa: E402
+from mkomod import ed25519_sign, pubkey  # noqa: E402
+import signkey  # noqa: E402
 import stage  # noqa: E402
 
-SEED_PATH = HERE / ".." / "module" / "verify.seed"
-PUB_PATH = HERE / ".." / "module" / "verify.pub"
 MANIFEST = "font.inf"
 SIGNATURE = "font.inf.sig"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
@@ -63,14 +62,18 @@ def build(entry, source, outdir, seed):
     return pkg
 
 
-def check(pkg, pub_path=PUB_PATH):
+def default_pub():
+    return pubkey(signkey.read_seed(signkey.default_seed_path()))
+
+
+def check(pkg, pub=None):
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
     data = (pkg / MANIFEST).read_bytes()
     sig = (pkg / SIGNATURE).read_bytes()
-    pub = Ed25519PublicKey.from_public_bytes(pub_path.read_bytes())
+    key = Ed25519PublicKey.from_public_bytes(pub or default_pub())
     try:
-        pub.verify(sig, data)
+        key.verify(sig, data)
     except InvalidSignature:
         raise BadPackage("signature invalid")
     fields = parse_manifest(data)
@@ -87,8 +90,8 @@ def check(pkg, pub_path=PUB_PATH):
     return fields
 
 
-def install(pkg, root, pub_path=PUB_PATH):
-    fields = check(pkg, pub_path)
+def install(pkg, root, pub=None):
+    fields = check(pkg, pub)
     target = root / "lib" / "fonts" / fields["id"]
     target.mkdir(parents=True, exist_ok=True)
     for name in ("regular.ttf", "bold.ttf", "LICENSE.txt"):
@@ -109,7 +112,7 @@ def main():
     b.add_argument("catalog", type=pathlib.Path)
     b.add_argument("source", type=pathlib.Path)
     b.add_argument("outdir", type=pathlib.Path)
-    b.add_argument("--seed", type=pathlib.Path, default=SEED_PATH)
+    b.add_argument("--seed", type=pathlib.Path, default=pathlib.Path(signkey.default_seed_path()))
     c = sub.add_parser("check")
     c.add_argument("pkg", type=pathlib.Path)
     i = sub.add_parser("install")
@@ -118,7 +121,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "build":
-            seed = args.seed.read_bytes()
+            seed = signkey.read_seed(str(args.seed))
             for entry in json.loads(args.catalog.read_text()):
                 print(build(entry, args.source, args.outdir, seed))
         elif args.command == "check":
