@@ -19,6 +19,8 @@ static mut k_d_f_none: [u8; 16] = "dual.free.none\0\0"
 
 static mut k_d_f_more: [u8; 16] = "dual.free.more\0\0"
 
+static mut k_d_f_bitlocker: [u8; 21] = "dual.free.bitlocker\0\0"
+
 static mut k_d_esp_found: [u8; 17] = "dual.esp.found\0\0\0"
 
 static mut k_d_esp_none: [u8; 15] = "dual.esp.none\0\0"
@@ -28,6 +30,38 @@ static mut k_d_esp_small: [u8; 16] = "dual.esp.small\0\0"
 static mut k_d_esp_gone: [u8; 14] = "dual.esp.way\0\0"
 
 static mut k_d_gdetail: [u8; 16] = "dual.gpt.detail\0"
+
+fn has_bitlocker() -> bool {
+    var i: u64 = 0
+    while i < dualkern.entry_count() {
+        if dualkern.p_fve(i) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Second line under the partition table when there is no room: why the safe
+// shrink refused, how to make room in Windows, and whether BitLocker is on.
+fn build_space_hint() {
+    insdisk.b_start((&insbase.stat_row[0 as usize]) as u64, insbase.STAT_ROW_MAX)
+    if insbase.d_read == 0 || !dualkern.gpt_verify() || insacctbase.d_free_to > insacctbase.d_free_from
+        || insbase.d_shrink_fail != 0 || insacctbase.d_shrink == shrinkflow.S_OFFER {
+        insdisk.b_end()
+        return
+    }
+    if insacctbase.d_shrink == shrinkflow.S_REFUSED {
+        insdisk.b_s(msg.get(shrinkflow.refusal_key(shrinkflow.refusal())))
+        insdisk.b_c(32)
+    }
+    insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_more[0 as usize]) as u64)))
+    if has_bitlocker() {
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_bitlocker[0 as usize]) as u64)))
+    }
+    insdisk.b_end()
+}
 
 fn build_dual_rows() {
     insdisk.b_start((&insbase.free_row[0 as usize]) as u64, 200)
@@ -70,8 +104,6 @@ fn build_dual_rows() {
     } else if insacctbase.d_free_to <= insacctbase.d_free_from {
         insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_none[0 as usize]) as u64)))
         insptable.b_sizes()
-        insdisk.b_c(32)
-        insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_more[0 as usize]) as u64)))
         insdisk.b_end()
     } else {
         insdisk.b_s(msg.get(insdisk.ptr((&k_d_free[0 as usize]) as u64)))
@@ -84,12 +116,7 @@ fn build_dual_rows() {
         insdisk.b_end()
     }
 
-    insdisk.b_start((&insbase.stat_row[0 as usize]) as u64, 200)
-    if insbase.d_read != 0 && dualkern.gpt_verify() && insacctbase.d_free_to <= insacctbase.d_free_from
-        && insbase.d_shrink_fail == 0 && insacctbase.d_shrink == shrinkflow.S_REFUSED {
-        insdisk.b_s(msg.get(shrinkflow.refusal_key(shrinkflow.refusal())))
-    }
-    insdisk.b_end()
+    build_space_hint()
 
     insdisk.b_start((&insbase.esp_row[0 as usize]) as u64, 200)
     if insbase.d_read == 0 || !dualkern.gpt_verify() {
