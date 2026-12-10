@@ -4,64 +4,34 @@
 //
 // It used to be pre-rasterised bitmaps of 16..64 px that were blown up by an integer factor
 // (pixel replication), so at 250 % scale the ring showed 3 px stair blocks.  Now the SVG below is
-// rendered at the exact edge and cached per (edge, ring colour); a scale change or a theme change
-// renders once, every other frame is a blit.
+// rendered through fUi's SVG seam (`fui.uisvg`) at the exact edge and cached per (edge, ring colour);
+// a scale change or a theme change renders once, every other frame is a blit.
 profile app
 
-import svg.svgdoc
-import ulib
+import fui.uisvg
+import paint.png
 
 export { picture, edge_for, MAX_EDGE }
 
-// svgdoc's coverage buffer is 128 x 128; a bigger bar gets a centred 128 px mark, not a stretched one.
+// The blit buffer below holds at most 128 x 128 words; a bigger bar gets a centred 128 px mark.
 const MAX_EDGE: u64 = 128
 const MIN_EDGE: u64 = 8
 const BAR_AIR: u64 = 4
-const PIC_BYTES: u64 = 65548
-const SVG_BYTES: u64 = 512
-const HEX_TOP_SHIFT: u64 = 20
+const PIC_HEAD: u64 = 12
 const KEY_MIX: u64 = 1099511628211
+const MARK_SVG_LEN: u64 = 292
 
 // Ring: outer r 27.5 / inner r 17.2 of 64 (measured on the original artwork); needle = two
-// triangles over one shared base, light half up-right, dark half down-left.
-static mut svg_head: [u8; 159] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"22.35\" fill=\"none\" stroke-width=\"10.3\" stroke=\"#\0"
+// triangles over one shared base, light half up-right, dark half down-left.  The ring takes the
+// theme foreground through `currentColor`.
+static mut mark_svg: [u8; 293] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\"><circle cx=\"32\" cy=\"32\" r=\"22.35\" fill=\"none\" stroke-width=\"10.3\" stroke=\"currentColor\"/><polygon points=\"41,22.5 27.5,28 36.5,35\" fill=\"#05eefa\"/><polygon points=\"23,41 27.5,28 36.5,35\" fill=\"#0a8098\"/></svg>\0"
 
-static mut svg_tail: [u8; 124] = "\"/><polygon points=\"41,22.5 27.5,28 36.5,35\" fill=\"#05eefa\"/><polygon points=\"23,41 27.5,28 36.5,35\" fill=\"#0a8098\"/></svg>\0"
-
+// Blit layout shared with uiicon.draw_argb: 12-byte head, then edge*edge ARGB words.
 static mut pic: [u8; 65548] = [0 as u8; 65548]
-
-static mut svg: [u8; 512] = [0 as u8; 512]
 
 static mut cached_key: u64 = 0
 
 static mut cached_ok: u64 = 0
-
-fn hex_digit(v: u64) -> u8 {
-    if v < 10 {
-        return (48 + v) as u8
-    }
-    return (87 + v) as u8
-}
-
-fn put_hex(at: u64, rgb: u64) -> u64 {
-    var a: u64 = at
-    var shift: u64 = HEX_TOP_SHIFT
-    while a + 1 < SVG_BYTES {
-        __mmio_write8(((&svg[0 as usize]) as u64 + a) as *mut u8, hex_digit((rgb >> shift) & 15))
-        a = a + 1
-        if shift == 0 {
-            return a
-        }
-        shift = shift - 4
-    }
-    return a
-}
-
-fn build_svg(ring: u64) -> u64 {
-    var a: u64 = ulib.strcpy((&svg[0 as usize]) as u64, (&svg_head[0 as usize]) as u64)
-    a = put_hex(a, ring)
-    return a + ulib.strcpy((&svg[0 as usize]) as u64 + a, (&svg_tail[0 as usize]) as u64)
-}
 
 // Edge of the mark inside a button of w x h device px; 0 = too small for the vector mark.
 fn edge_for(w: u64, h: u64) -> u64 {
@@ -82,20 +52,36 @@ fn key_of(edge: u64, ring: u64) -> u64 {
     return ((edge + 1) *% KEY_MIX) ^ ring
 }
 
-// The rendered picture for (edge, ring colour as 0xRRGGBB), or 0 when svgdoc refuses it.
-// Layout: 12-byte head, then edge*edge ARGB words; the caller blits (see paint/tbpstart.fi).
+fn copy_to_pic(ic: *mut uisvg.Icon, edge: u64) {
+    var y: u64 = 0
+    while y < edge {
+        var x: u64 = 0
+        while x < edge {
+            let v: u32 = png.image_pixel(&(*ic).im, x as usize, y as usize)
+            __mmio_write32(((&pic[0 as usize]) as u64 + PIC_HEAD + (y * edge + x) * 4) as *mut u32, v)
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+// The rendered picture for (edge, ring colour as 0xRRGGBB), or 0 when the SVG renderer refuses it.
 fn picture(edge: u64, ring: u64) -> u64 {
     let key: u64 = key_of(edge, ring)
     if key == cached_key && cached_ok != 0 {
         return (&pic[0 as usize]) as u64
     }
-    let len: u64 = build_svg(ring)
     cached_key = key
     cached_ok = 0
-    let rc: i64 = svgdoc.render((&svg[0 as usize]) as u64, len, (&pic[0 as usize]) as u64, edge as i64, edge as i64)
-    if rc != 0 {
+    // Rasterised only on a cache miss; the pixels live on in `pic`, so the image is freed right away.
+    var ic: uisvg.Icon = uisvg.icon_new()
+    if !uisvg.icon_render(&ic, (&mark_svg[0 as usize]) as u64, MARK_SVG_LEN as usize, edge as usize, edge as usize,
+        ring as u32, 0) {
+        uisvg.icon_free(&ic)
         return 0
     }
+    copy_to_pic(&ic, edge)
+    uisvg.icon_free(&ic)
     cached_ok = 1
     return (&pic[0 as usize]) as u64
 }

@@ -10,7 +10,7 @@
 # 92 px button.  Fix: taskbar/tbstartlogo.fi renders the SVG at the exact edge (cached).
 #
 # Per capture (tools/startlogo/capture.sh: scale 1, 2, 3 and a 60 px bar):
-#   * size   : `taskbar: mark n=` == min(button h, w) - 4, capped at 128 (svgdoc limit)
+#   * size   : `taskbar: mark n=` == min(button h, w) - 4, capped at 128 (blit buffer of tbstartlogo.fi)
 #   * sharp  : measure.py compares the crop with an ideal 8x8-supersampled vector render:
 #              band_mae (error on the antialiased edge band) <= GATE_BAND, hard <= GATE_HARD
 #   * counter-proof 1: the same crop reduced 3-fold and pixel-replicated (--block 3) must exceed GATE_BAND
