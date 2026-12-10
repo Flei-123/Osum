@@ -602,3 +602,24 @@ standard theme has `window_alpha` 100 and every translucent window of the theme 
 backdrop). What the port needs: table words for window alpha, glass key and blur radius (header words 12 / 13 are free), the backdrop mask BEFORE
 `clear_mask_rect` clears the window's rectangle (glass pixels are judged only where the backdrop was composed), `comp.blur_line` for the box blur and the
 grain / tint of `wmblur.blur_mix`.
+
+### r1336 -- S6c: blur and glass windows in `wmd` (9.12.2026)
+
+The taskbar, the desktop widget cards and the start menu are blur windows. The kernel paints one in three steps (`wmchrome.paint_win`): `wmblur.blur_area`
+(backdrop: four box passes with the window cut at the picture edge and a rounded quotient, then tint, grain, rim), for the panel `wmglass.glass_prepare` (three
+`comp.blur_line` passes over that result plus a fixed tint) and the plate mixed over the backdrop with `wmglass.glass_mix` (surface alpha 82 in the standard theme).
+Window alpha 100 would copy the plate over the blur and the blur would never show.
+
+* **Table:** header word 12 = blur radius / tint / grain / rim / shell alpha (bit 63 = valid), word 13 = tint colour and glass key; row word 11 bit 34 = painted with a
+  blurred backdrop (not for animated or dragged windows), bit 35 = the panel, bits 40..47 = surface alpha (`kernel/ui/wm/wmblurpub.fi`).
+* **`wmd`** (`wmd_blur.fi`, pure maths in `wmd_blurmath.fi`): the backdrop mask is saved BEFORE the window clears its rectangle, spread by the reach of the blurs
+  (2r for the window blur, 4r x 3r with the panel's glass blur), and a pixel is composed only when nothing it depends on was unjudged. The four corner squares
+  (corner radius) carry the anti-aliased arc and stay unjudged. Edge case found on the way: the judged area of a window kept 16 points from every edge, so the
+  full-screen desktop under the taskbar was never judged there; the margin now stops at the edge of the screen.
+* **Option `blurwin=1`** switches it on; it is OFF by default because a frame costs 30 ms (taskbar only) to 140 ms (start menu open), against a budget of 8 ms
+  (`shadow.sh`). Next step is a cache keyed by a hash of backdrop and plate (the result is static between two frames), then r1340 can make it the default.
+  `noblur=1` / `noglass=1` are the counter-proofs.
+
+**Measured (KVM, `tools/comp/glass.sh`, standard theme, file manager open, start menu over it, `blurwin=1`):** 61 395 225 pixels judged over 70 cycles, **0 differ**,
+276 096 blur-window pixels composed per cycle, the picture alone shows 586 distinct colours in the taskbar strip (grain). Counter-proof `noblur=1`: 437 232 differing pixels.
+Counter-proof `noglass=1`: NOGLASS_PX differing pixels.

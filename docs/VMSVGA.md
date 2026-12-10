@@ -61,7 +61,7 @@ Everything marked [VBOX?] is from memory of the VirtualBox device and MUST be ch
 
 ## 5. Cursor
 - Shape: ALPHA_CURSOR cap -> DEFINE_ALPHA_CURSOR (same BGRA tile as `vgpu.cursor_bild_fuellen`, built from
-  `cursor.karte_bauen/cursor.deck`); else DEFINE_CURSOR with 32 bit xor image + 1 bit and-mask (QEMU path).
+  `cursor.build_map/cursor.cover`); else DEFINE_CURSOR with 32 bit xor image + 1 bit and-mask (QEMU path).
 - Position/visibility: if CAP_EXTENDED_FIFO and FIFO caps has CURSOR_BYPASS_3 [VBOX?: expected on VirtualBox]:
   write FIFO[CURSOR_ON]=1, FIFO[CURSOR_X], FIFO[CURSOR_Y], then FIFO[CURSOR_COUNT]++ (host polls the counter).
   Else legacy registers: CURSOR_X, CURSOR_Y, then CURSOR_ON = 1 (SHOW) / 0 (HIDE) (QEMU path -> `dpy_mouse_set`).
