@@ -182,7 +182,7 @@ belegen.
 | 800x600 | 1,9 MB | 3,8 MB | 2 | **ja** |
 | 1280x800 | 4,1 MB | 8,2 MB | 4 | **ja** |
 | 1920x1080 | 7,9 MB | 15,8 MB | 8 | nein |
-| 3440x1440 (Justins Brett) | 19,8 MB | 39,6 MB | 20 | nein |
+| 3440x1440 (the Boss's Brett) | 19,8 MB | 39,6 MB | 20 | nein |
 
 Ab 1920x1080 faellt `fb.init` in den Streifenbetrieb, und
 `flip_setup` meldet ehrlich `flip=0`. Dann bleibt es beim Sammeln --
@@ -327,7 +327,7 @@ gesammelt.
 ## 8. WAS OFFEN BLEIBT
 
 1. **Seitenwechsel erst ab 1920x1080 nicht mehr moeglich** (Abschnitt
-   3). Auf Justins 3440x1440 waeren 20 Kacheln noetig. Der Weg dahin
+   3). Auf the Boss's 3440x1440 waeren 20 Kacheln noetig. Der Weg dahin
    ist ein groesseres Abbildungsfenster oder virtio-gpu.
 2. **Die Zerreissprobe braucht zwei Kerne.** Auf einem Kern kann sie
    per Bauart nichts finden. `tools/vsync/run.sh` startet QEMU deshalb

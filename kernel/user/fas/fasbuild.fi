@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.io
+import libc.mem
+import libc.regio
+import ulib
+import fas.fasbase
+import fas.fascmd
+import fas.fasemit
+import fas.fasenc
+
+const SYS_CHMOD: u64 = 90
+
+// ELF
+const EHSIZE: u64 = 64
+
+const PHENTSIZE: u64 = 56
+
+const PHNUM: u64 = 3
+
+const PAGE: u64 = 4096
+
+static mut pos: u64 = 0
+
+fn do_line(a0z: u64, b: u64) {
+    let semi: u64 = fascmd.semicolon_at(a0z, b)
+    if semi < b {
+        do_line(a0z, semi)
+        do_line(semi + 1, b)
+        return
+    }
+    var i: u64 = fasenc.gap_gone(a0z, b)
+    if i >= b {
+        return
+    }
+    let c: u64 = fasemit.at(i)
+    if c == 35 {
+        return
+    }
+    if c == 47 && fasemit.at(i + 1) == 47 {
+        return
+    }
+    let w: u64 = fasenc.word_end(i, b)
+    if w > i {
+        var j: u64 = w
+        if j < b && fasemit.at(j) == 58 {
+            if fasemit.all_digits(i, w) {
+                fasemit.numlabel_def(i, w)
+            } else {
+                if fasbase.durchgang == 1 {
+                    fasemit.label_add(i, w, fasbase.cur, fasemit.cur_len())
+                }
+            }
+            let rest: u64 = fasenc.gap_gone(j + 1, b)
+            if rest < b {
+                do_line(rest, b)
+            }
+            return
+        }
+    }
+    if c == 46 {
+        fascmd.do_directive(i, w, b)
+        return
+    }
+    // RUNDE SOCIAL: the `lock` prefix (F0) in front of an instruction.
+    // firnc1 emits `lock xadd qword ptr [rcx], rax` in the heap of
+    // `profile app` (__gc_alloc_local); every Ring-3 program that uses
+    // std.rt or `str` brings it along.
+    if w == i + 4 && fasemit.at(i) == 108 && fasemit.at(i + 1) == 111 && fasemit.at(i + 2) == 99
+        && fasemit.at(i + 3) == 107 {
+        fasemit.emit(0xF0)
+        let rest2: u64 = fasenc.gap_gone(w, b)
+        if rest2 < b {
+            do_line(rest2, b)
+        }
+        return
+    }
+    if w == i {
+        var t: [u8; 24] = "no word starts here\0\0\0\0\0"
+        fasemit.oops((&t[0]) as u64)
+        return
+    }
+    fascmd.do_cmd(i, w, b)
+}
+
+fn durchlauf() {
+    pos = 0
+    fasbase.line = 1
+    fasbase.nl_idx = 0
+    fasbase.cur = fasbase.SEC_TEXT
+    fasbase.len_t = 0
+    fasbase.len_r = 0
+    fasbase.len_d = 0
+    fasbase.len_b = 0
+    while pos < fasbase.src_n {
+        var e: u64 = pos
+        while e < fasbase.src_n && fasemit.at(e) != 10 {
+            e = e + 1
+        }
+        do_line(pos, e)
+        pos = e + 1
+        fasbase.line = fasbase.line + 1
+    }
+}
+
+// ============================================================== das ELF
+
+fn up4k(v: u64) -> u64 {
+    return (v + PAGE - 1) & 0xFFFFFFFFFFFFF000
+}
+
+fn up8(v: u64) -> u64 {
+    return (v + 7) & 0xFFFFFFFFFFFFFFF8
+}
+
+fn brand_from_text(p: u64) -> u64 {
+    var i: u64 = 0
+    while i < fasbase.lb_n {
+        var q: u64 = fasbase.nm + regio.read64(fasbase.lb_name + i * 8)
+        var r: u64 = p
+        var eq: bool = true
+        while eq && regio.read8(q) != 0 && regio.read8(r) != 0 {
+            if regio.read8(q) != regio.read8(r) {
+                eq = false
+            }
+            q = q + 1
+            r = r + 1
+        }
+        if eq && regio.read8(q) == 0 && regio.read8(r) == 0 {
+            return fasemit.sec_addr(regio.read64(fasbase.lb_sec + i * 8)) + regio.read64(fasbase.lb_off + i * 8)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn k8(off: u64, v: u64) {
+    regio.write8(fasbase.header + off, v & 255)
+}
+
+fn k16(off: u64, v: u64) {
+    regio.write8(fasbase.header + off, v & 255)
+    regio.write8(fasbase.header + off + 1, (v >> 8) & 255)
+}
+
+fn k32(off: u64, v: u64) {
+    k16(off, v & 0xFFFF)
+    k16(off + 2, (v >> 16) & 0xFFFF)
+}
+
+fn k64(off: u64, v: u64) {
+    k32(off, v & 0xFFFFFFFF)
+    k32(off + 4, (v >> 32) & 0xFFFFFFFF)
+}
+
+fn ph(nr: u64, flags: u64, off: u64, vaddr: u64, filesz: u64, memsz: u64) {
+    let a: u64 = EHSIZE + nr * PHENTSIZE
+    k32(a + 0, 1) // PT_LOAD
+    k32(a + 4, flags)
+    k64(a + 8, off)
+    k64(a + 16, vaddr)
+    k64(a + 24, vaddr) // p_paddr
+    k64(a + 32, filesz)
+    k64(a + 40, memsz)
+    k64(a + 48, PAGE)
+}
+
+fn build_header(einsprung: u64, off_r: u64, off_d: u64) {
+    var i: u64 = 0
+    while i < fasbase.HDRS {
+        regio.write8(fasbase.header + i, 0)
+        i = i + 1
+    }
+    k8(0, 0x7F)
+    k8(1, 69) // E
+    k8(2, 76) // L
+    k8(3, 70) // F
+    k8(4, 2) // ELFCLASS64
+    k8(5, 1) // wenig zuerst
+    k8(6, 1) // Version
+    k16(16, 2) // ET_EXEC
+    k16(18, 62) // x86-64
+    k32(20, 1)
+    k64(24, einsprung)
+    k64(32, EHSIZE) // e_phoff
+    k64(40, 0) // e_shoff
+    k32(48, 0)
+    k16(52, EHSIZE)
+    k16(54, PHENTSIZE)
+    k16(56, PHNUM)
+    k16(58, 64) // e_shentsize
+    k16(60, 0)
+    k16(62, 0)
+    ph(0, 5, 0, fasbase.basis, fasbase.HDRS + fasbase.len_t, fasbase.HDRS + fasbase.len_t)
+    ph(1, 4, off_r, fasbase.basis + off_r, fasbase.len_r, fasbase.len_r)
+    let bss_a: u64 = up8(fasbase.basis + off_d + fasbase.len_d)
+    ph(2, 6, off_d, fasbase.basis + off_d, fasbase.len_d, (bss_a + fasbase.len_b) - (fasbase.basis + off_d))
+}
+
+fn write_all(fd: u64, p: u64, n: u64) -> bool {
+    var at2: u64 = 0
+    while at2 < n {
+        let r: u64 = ulib.sys(ulib.SYS_WRITE, fd, p + at2, n - at2)
+        if ulib.bad(r) || r == 0 {
+            return false
+        }
+        at2 = at2 + r
+    }
+    return true
+}
+
+fn fuellen(fd: u64, n: u64) -> bool {
+    var rest: u64 = n
+    var i: u64 = 0
+    while i < 4096 {
+        regio.write8(fasbase.kratz + 256 + i, 0)
+        i = i + 1
+    }
+    while rest > 0 {
+        var k: u64 = rest
+        if k > 4096 {
+            k = 4096
+        }
+        if !write_all(fd, fasbase.kratz + 256, k) {
+            return false
+        }
+        rest = rest - k
+    }
+    return true
+}
+
+fn write_elf(target: u64, off_r: u64, off_d: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, target, ulib.O_MAKE, 493)
+    if ulib.bad(fd) {
+        var t: [u8; 30] = "fas: cannot open target \0\0\0\0\0\0"
+        var t2: [u8; 10] = "anlegen\n\0\0"
+        ulib.eput((&t[0]) as u64)
+        ulib.eput((&t2[0]) as u64)
+        return false
+    }
+    var gut: bool = write_all(fd, fasbase.header, fasbase.HDRS)
+    if gut {
+        gut = write_all(fd, fasbase.buf_t, fasbase.len_t)
+    }
+    if gut {
+        gut = fuellen(fd, off_r - (fasbase.HDRS + fasbase.len_t))
+    }
+    if gut && fasbase.len_r > 0 {
+        gut = write_all(fd, fasbase.buf_r, fasbase.len_r)
+    }
+    if gut {
+        gut = fuellen(fd, off_d - (off_r + fasbase.len_r))
+    }
+    if gut && fasbase.len_d > 0 {
+        gut = write_all(fd, fasbase.buf_d, fasbase.len_d)
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    ulib.sys(SYS_CHMOD, target, 493, 0)
+    return gut
+}
+
+fn anh(p: u64, t: u64) -> u64 {
+    var i: u64 = 0
+    while regio.read8(t + i) != 0 {
+        regio.write8(p + i, regio.read8(t + i))
+        i = i + 1
+    }
+    return p + i
+}
+
+fn crt_text(p: u64, name: u64) -> u64 {
+    var q: u64 = p
+    var a1: [u8; 64] = "\n.text\n.globl _start\n_start:\n    xor rbp, rbp\n    mov rdi, rsp\n\0"
+    var a2: [u8; 27] = "    and rsp, -16\n    call \0"
+    var a3: [u8; 85] = "\n    mov rdi, rax\n    mov rax, 60\n    syscall\n    hlt\n.globl osum_panic\nosum_panic:\n\0"
+    var a4: [u8; 129] = "    mov rdx, rsi\n    mov rsi, rdi\n    mov rdi, 2\n    mov rax, 1\n    syscall\n    mov rdi, 70\n    mov rax, 60\n    syscall\n    hlt\n\0"
+    var a5: [u8; 133] = ".globl osum_sighandler\nosum_sighandler:\n    inc qword ptr [rip + osum_sigcount]\n    mov qword ptr [rip + osum_siglast], rdi\n    ret\n\0"
+    var a6: [u8; 136] = ".globl osum_sighandler2\nosum_sighandler2:\n    inc qword ptr [rip + osum_sigcount2]\n    mov qword ptr [rip + osum_siglast], rdi\n    ret\n\0"
+    var a7: [u8; 171] = ".globl osum_sigexit\nosum_sigexit:\n    inc qword ptr [rip + osum_sigcount]\n    mov qword ptr [rip + osum_siglast], rdi\n    add rdi, 40\n    mov rax, 60\n    syscall\n    hlt\n\0"
+    var a8: [u8; 180] = ".section .bss\n    .p2align 3\n.globl osum_sigcount\nosum_sigcount:\n    .zero 8\n.globl osum_sigcount2\nosum_sigcount2:\n    .zero 8\n.globl osum_siglast\nosum_siglast:\n    .zero 8\n.text\n\0"
+    q = anh(q, (&a1[0]) as u64)
+    q = anh(q, (&a2[0]) as u64)
+    q = anh(q, name)
+    q = anh(q, (&a3[0]) as u64)
+    q = anh(q, (&a4[0]) as u64)
+    q = anh(q, (&a5[0]) as u64)
+    q = anh(q, (&a6[0]) as u64)
+    q = anh(q, (&a7[0]) as u64)
+    q = anh(q, (&a8[0]) as u64)
+    return q
+}
+
+// ================================================================ main
+
+fn hole(n: u64) -> u64 {
+    let p: u64 = mem.map_pages(n)
+    if ulib.bad(p) || p == 0 {
+        var t: [u8; 34] = "fas: out of memory for the\n\0\0\0\0\0\0\0"
+        ulib.eput((&t[0]) as u64)
+        return 0
+    }
+    var i: u64 = 0
+    while i < n {
+        regio.write8(p + i, 0)
+        i = i + 1
+    }
+    return p
+}
+
+fn read_file(file_path: u64) -> bool {
+    let n: u64 = io.size_of(file_path)
+    if ulib.bad(n) {
+        var t: [u8; 30] = "fas: this source is not foun\0\0"
+        var nl: [u8; 3] = "\n\0\0"
+        ulib.eput((&t[0]) as u64)
+        ulib.eput(file_path)
+        ulib.eput((&nl[0]) as u64)
+        return false
+    }
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, file_path, 0, 0)
+    if ulib.bad(fd) {
+        var t2: [u8; 32] = "fas: source cannot be opened\n\0\0\0"
+        ulib.eput((&t2[0]) as u64)
+        return false
+    }
+    fasbase.src = hole(n + 2048)
+    if fasbase.src == 0 {
+        return false
+    }
+    var at2: u64 = 0
+    while at2 < n {
+        let r: u64 = ulib.sys(ulib.SYS_READ, fd, fasbase.src + at2, n - at2)
+        if ulib.bad(r) || r == 0 {
+            at2 = n
+        } else {
+            at2 = at2 + r
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    fasbase.src_n = n
+    return true
+}
+
+fn pow2_over(n: u64) -> u64 {
+    var v: u64 = 1024
+    while v < n {
+        v = v * 2
+    }
+    return v
+}

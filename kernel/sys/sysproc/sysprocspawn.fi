@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sched.ctr
+import ldr.elf
+import lib.errno
+import sys.execargs
+import lib.kstate.ksfs
+import lib.kstate.ksio
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.kstate
+import net.netmon
+import net.netview
+import sched.origin
+import ipc.perm
+import sched.proc.procbase
+import sched.proc.procfault
+import sched.proc.procmap
+import sched.proc.procspace
+import sched.proc.procswap
+import sched.sched
+import serial
+import sys.sysconst
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import sys.trustedexec
+import ipc.uio
+import sys.sysproc.sysprocexec
+
+const EXECAS_PRIV: u64 = 1
+
+fn do_waitid(state: u64, me: u64, idtype: u64, id: u64, info: u64, options: u64) -> u64 {
+    if (options & 4) == 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if info != 0 && !procfault.user_ok(state, me, info, 128) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var want: u64 = 0
+    if idtype == 1 {
+        want = id
+    }
+    var child: u64 = sysprocexec.find_zombie_child(state, me, want)
+    var nowait_rounds: u64 = 0
+    while child >= ksproc.MAX_TASKS && (options & 0x1000000) != 0 && (options & 1) == 0 && nowait_rounds < 100000 && sysprocexec.find_child(state, me, want) < ksproc.MAX_TASKS {
+        sched.wait_sleep(state, want, 0)
+        nowait_rounds = nowait_rounds + 1
+        child = sysprocexec.find_zombie_child(state, me, want)
+    }
+    if child >= ksproc.MAX_TASKS {
+        if sysprocexec.find_child(state, me, want) >= ksproc.MAX_TASKS {
+            return sysuser.neg(errno.E_CHILD)
+        }
+        if info != 0 {
+            var z: u64 = 0
+            while z < 16 {
+                sysuser.put64(state, me, info + z * 8, 0)
+                z = z + 1
+            }
+        }
+        if (options & 1) != 0 {
+            return 0
+        }
+        if info == 0 || (options & 0x1000000) != 0 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        var anyw: u64 = want
+        if want == 0 {
+            anyw = 0 -% 1
+        }
+        let w: u64 = sysprocexec.do_wait4(state, me, anyw, info + 96, 0)
+        if (w >> 63) != 0 {
+            return w
+        }
+        let st: u64 = sysuser.get32(state, me, info + 96)
+        sysuser.put32(state, me, info + 96, 0)
+        sysuser.put32(state, me, info, 17)
+        if (st & 127) != 0 {
+            sysuser.put32(state, me, info + 8, 2)
+            sysuser.put32(state, me, info + 24, st & 127)
+        } else {
+            sysuser.put32(state, me, info + 8, 1)
+            sysuser.put32(state, me, info + 24, (st >> 8) & 255)
+        }
+        sysuser.put32(state, me, info + 16, w)
+        return 0
+    }
+    if info != 0 {
+        let code: u64 = taskslot.tget(state, child, taskconst.T_EXIT)
+        let sl: u64 = taskslot.tget(state, child, taskconst.T_SIGLAST)
+        var z2: u64 = 0
+        while z2 < 16 {
+            sysuser.put64(state, me, info + z2 * 8, 0)
+            z2 = z2 + 1
+        }
+        sysuser.put32(state, me, info, 17)
+        if (sl & 256) != 0 {
+            sysuser.put32(state, me, info + 8, 2)
+            sysuser.put32(state, me, info + 24, sl & 127)
+        } else {
+            sysuser.put32(state, me, info + 8, 1)
+            sysuser.put32(state, me, info + 24, code & 255)
+        }
+        sysuser.put32(state, me, info + 16, taskslot.tget(state, child, taskconst.T_PID))
+    }
+    if (options & 0x1000000) == 0 {
+        procswap.reap(state, child)
+    }
+    return 0
+}
+
+// ------------------------------------------------- the two Osum calls
+
+const P_BUSB_SPAWN: u64 = 61
+
+fn do_spawn(state: u64, me: u64, prog: u64, arg: u64) -> u64 {
+    if prog == 0 || (prog > 16 && prog != P_BUSB_SPAWN) {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let i: u64 = procspace.create(state, prog, arg, 2)
+    if i == 0 {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    netview.inherit(state, me, i)
+    ctr.inherit(state, me, i)
+    origin.inherit(state, me, i)
+    return taskslot.tget(state, i, taskconst.T_PID)
+}
+
+// `exec(path, argv, argc)` -- a program off the disk, in a process of its
+// own, the way round K1 built it. Everything the process will need is
+// copied into the KERNEL before a single frame is taken: the path and
+// every argument. `elf.spawn` builds an address space and pours the file
+// into it, and it may not be holding a pointer of ring 3 while it does
+// that -- the caller could be swapped out, killed, or simply lying.
+fn do_exec(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    if argc > procbase.MAX_EXEC_ARGS {
+        return sysuser.neg(errno.E_2BIG)
+    }
+    let name: u64 = sysuser.nameb(state)
+    let len: u64 = sysuser.fetch_path(state, me, path, name, sysconst.MAX_NAME)
+    if errno.is_error(len) {
+        return len
+    }
+    if len == 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    var arg_state: [u64; 3] = [0 as u64; 3]
+    let ast: u64 = (&arg_state[0]) as u64
+    let fetched: u64 = execargs.fetch_n(state, me, argv, argc, ast)
+    if errno.is_error(fetched) {
+        return fetched
+    }
+    let abuf: u64 = execargs.buf(ast)
+    // ROUND POWERMON does not hook here: `elf.spawn` goes through
+    // `elf.build`, and the naming sits there so that all six ways of
+    // starting a program are covered by one line instead of five.
+    var spawn_reason: u64 = 0
+    let prev_mark: u64 = taskslot.tget(state, me, taskconst.T_EXAS)
+    let trusted: bool = trustedexec.matches(name)
+    if trusted {
+        taskslot.tset(state, me, taskconst.T_EXAS, taskconst.EXAS_ROOT)
+        trustedexec.announce(name)
+    }
+    let t: u64 = elf.spawn_why(state, name, abuf, argc, 2, (&spawn_reason) as u64)
+    taskslot.tset(state, me, taskconst.T_EXAS, prev_mark)
+    execargs.release(state, ast)
+    if t == 0 {
+        let why: u64 = spawn_reason
+        elf.say_reason(why)
+        return sysuser.neg(elf.errno_of(why))
+    }
+    netview.inherit(state, me, t)
+    ctr.inherit(state, me, t)
+    // ROUND NETMON: a new task, a fresh set of counters, and the name
+    // of the program they are counted under.
+    netmon.task_clear(state, t, taskslot.tget(state, t, taskconst.T_PID))
+    netmon.name_set(state, t, name)
+    return taskslot.tget(state, t, taskconst.T_PID)
+}
+
+// ROUND SESSUID: `exec` for the session (see SYS_OSUM_EXECAS above). The
+// mark lives on the caller's own task word for exactly the length of
+// `do_exec`; `sched.create` turns it into the child's identity.
+// Nothing here can raise a privilege: mode 0 only ever LOWERS the child
+// (a non-root caller gets a plain `exec`), mode 1 refuses non-root.
+fn do_exec_as(state: u64, me: u64, path: u64, argv: u64, packed: u64) -> u64 {
+    let argc: u64 = packed & 0xFFFF
+    let mode: u64 = (packed >> 16) & 0xFFFF
+    if mode > EXECAS_PRIV {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let euid: u64 = taskslot.tget(state, me, taskconst.T_EUID)
+    if mode == EXECAS_PRIV {
+        if euid != 0 {
+            var s_no: [u8; 24] = "execas: priv refused\n\0\0\0"
+            serial.puts((&s_no[0]) as u64)
+            return sysuser.neg(errno.E_PERM)
+        }
+        let rp: u64 = do_exec(state, me, path, argv, argc)
+        var s_pv: [u8; 18] = "execas: priv pid=\0"
+        var s_pf: [u8; 19] = "execas: priv fail\n\0"
+        if errno.is_error(rp) {
+            serial.puts((&s_pf[0]) as u64)
+        } else {
+            serial.puts((&s_pv[0]) as u64)
+            serial.dec(rp)
+            serial.nl()
+        }
+        return rp
+    }
+    if euid != 0 || kstate.get(state, ksio.K11_OFF + ksplat.SP_UID) == 0 {
+        return do_exec(state, me, path, argv, argc)
+    }
+    taskslot.tset(state, me, taskconst.T_EXAS, 1)
+    let r: u64 = do_exec(state, me, path, argv, argc)
+    taskslot.tset(state, me, taskconst.T_EXAS, 0)
+    // The trail (gate tools/sessuid): which identity the child really got.
+    if !errno.is_error(r) {
+        let sl: u64 = sched.find_pid(state, r)
+        if sl < ksproc.MAX_TASKS {
+            var s_u: [u8; 18] = "execas: user pid=\0"
+            var s_i: [u8; 6] = " uid=\0"
+            serial.puts((&s_u[0]) as u64)
+            serial.dec(r)
+            serial.puts((&s_i[0]) as u64)
+            serial.dec(taskslot.tget(state, sl, taskconst.T_UID))
+            serial.nl()
+        }
+    }
+    return r
+}
+
+// ============================================================ Runde K11
+
+fn do_setenv(state: u64, me: u64, buf: u64, len: u64) -> u64 {
+    if len > ksproc.ENV_MAX {
+        return sysuser.neg(errno.E_2BIG)
+    }
+    if len != 0 && !procfault.user_ok(state, me, buf, len) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let dst: u64 = state + ksio.K11_OFF + ksproc.ENV_BUF
+    var i: u64 = 0
+    var n: u64 = 0
+    let lk: u64 = elf.lock_enter(state)
+    while i < len {
+        let c: u64 = sysuser.peek(state, me, buf + i)
+        kstate.set8(dst + i, c as u8)
+        if c == 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    kstate.set(state, ksio.K11_OFF + ksproc.ENV_N, n)
+    kstate.set(state, ksio.K11_OFF + ksproc.ENV_LEN, len)
+    elf.lock_leave(state, lk)
+    return n
+}
+
+fn pstat_count(state: u64, index: u64, field: u64) -> u64 {
+    if taskslot.tget(state, index, taskconst.T_STATE) == taskconst.S_FREE {
+        return 0
+    }
+    if field == uio.P_UID {
+        return taskslot.tget(state, index, taskconst.T_UID)
+    }
+    if field == uio.P_DISKR {
+        return taskslot.tget(state, index, taskconst.T_DISKR)
+    }
+    if field == uio.P_DISKW {
+        return taskslot.tget(state, index, taskconst.T_DISKW)
+    }
+    var group: u64 = taskslot.tget(state, index, taskconst.T_TGID)
+    if group == 0 {
+        group = taskslot.tget(state, index, taskconst.T_PID)
+    }
+    if field == uio.P_TGID {
+        return group
+    }
+    var n: u64 = 0
+    var j: u64 = 0
+    let top: u64 = kstate.get(state, ksproc.TASKS)
+    while j < top && j < ksproc.MAX_TASKS {
+        let st: u64 = taskslot.tget(state, j, taskconst.T_STATE)
+        if st != taskconst.S_FREE && st != taskconst.S_ZOMBIE && st != taskconst.S_NEW {
+            var g: u64 = taskslot.tget(state, j, taskconst.T_TGID)
+            if g == 0 {
+                g = taskslot.tget(state, j, taskconst.T_PID)
+            }
+            if g == group {
+                n = n + 1
+            }
+        }
+        j = j + 1
+    }
+    return n
+}
+
+fn do_setprio(state: u64, me: u64, pid: u64, prio: u64) -> u64 {
+    if prio < 1 || prio > 3 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let t: u64 = sched.find_pid(state, pid)
+    if t >= ksproc.MAX_TASKS {
+        return sysuser.neg(errno.E_SRCH)
+    }
+    let st: u64 = taskslot.tget(state, t, taskconst.T_STATE)
+    if st == taskconst.S_FREE || st == taskconst.S_ZOMBIE || taskslot.tget(state, t, taskconst.T_KIND) != taskconst.K_USER {
+        return sysuser.neg(errno.E_SRCH)
+    }
+    if !perm.may_signal(state, me, t) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    taskslot.tset(state, t, taskconst.T_PRIO, prio)
+    return 0
+}
+
+// r146: eight octets of the command line, `word` = 0.. (octets 8*word .. 8*word+7). The command line is
+// argv[0], argv[1] .. joined by one blank, read from the task's argument page like pstat_name. A task
+// without arguments, or whose page is not mapped, has none (0).
+fn pstat_cmd(state: u64, t: u64, word: u64) -> u64 {
+    let frame: u64 = procmap.translate(state, t, procspace.ARGS_BASE)
+    if frame == 0 {
+        return 0
+    }
+    let argc: u64 = __mmio_read64(frame as *mut u64)
+    if argc == 0 || argc > procbase.MAX_ARGS {
+        return 0
+    }
+    let from: u64 = word * 8
+    let upto: u64 = from + 8
+    let lim: u64 = frame + 4096
+    var v: u64 = 0
+    var pos: u64 = 0
+    var a: u64 = 0
+    while a < argc && pos < upto {
+        let ptr: u64 = __mmio_read64((frame + 8 + a * 8) as *mut u64)
+        if ptr < procspace.ARGS_BASE || ptr >= procspace.ARGS_BASE + 4096 {
+            a = argc
+        } else {
+            var at: u64 = frame + (ptr - procspace.ARGS_BASE)
+            while at < lim && kstate.get8(at) != 0 && pos < upto {
+                if pos >= from {
+                    v = v | (kstate.get8(at) << ((pos - from) * 8))
+                }
+                pos = pos + 1
+                at = at + 1
+            }
+            if a + 1 < argc && pos < upto {
+                if pos >= from {
+                    v = v | (32 << ((pos - from) * 8))
+                }
+                pos = pos + 1
+            }
+            a = a + 1
+        }
+    }
+    return v
+}

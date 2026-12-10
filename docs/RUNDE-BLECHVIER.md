@@ -1,6 +1,6 @@
 # RUNDE BLECHVIER -- der Zeitgeber, das Blech unter uns, und ein Kern, der sich selbst misst
 
-Repo `/root/osum-blechhid`. Auslöser: Justins Deep-Research-Ergebnis mit
+Repo `/root/osum-blechhid`. Auslöser: the Boss's Deep-Research-Ergebnis mit
 fünf Befunden. Vier davon haben sich als richtig erwiesen, einer als
 falsch, und beim Nachmessen ist ein sechster aufgetaucht, den niemand
 gesucht hat.
@@ -11,7 +11,7 @@ Bestätigt: `gfx.tafel_tick` lief IM Zeitgeberbehandler, mit `IF=0`. Die
 Rechnung stimmt: 396 531 us Vollbild-Blit bei UC, 10 ms Periode, also
 39,6 aufgelaufene Marken, von denen GENAU EINE gerettet wird (Intel SDM
 Bd. 3, 10.8.4: ein Bit je Vektor in IRR und ISR, alles darüber fällt
-still weg). 1 / 0,3965 = 2,52 Hz gegen Justins gemessene rund 3.
+still weg). 1 / 0,3965 = 2,52 Hz gegen the Boss's gemessene rund 3.
 
 **RICHTIGSTELLUNG zum EOI:** der Bericht sagt, das EOI stehe erst in
 Zeile 391. Das ist der Durchfall am Ende des Behandlers. Der
@@ -46,7 +46,7 @@ Gebaut: der ACPI-Zeitgeber (feste 3,579545 MHz, von SMIs nicht zu
 verfälschen) misst dieselbe Zyklenzahl ein zweites Mal, und die
 Abweichung steht in Promille auf der Tafel. **Gemessen: `9 EICH LSR 60
 PIT 2200 PM 2199 ABW 0`** -- in QEMU stimmen die zwei Uhren überein. Auf
-Justins Ryzen entscheidet genau diese Zahl, ob der Umbau fällig ist. Ihn
+the Boss's Ryzen entscheidet genau diese Zahl, ob der Umbau fällig ist. Ihn
 vorher zu machen wäre eine Behauptung gewesen.
 
 Ein Fehler dabei, gemessen und behoben: die erste Fassung las den
@@ -62,7 +62,7 @@ weiter; er will in EINEM 32-Bit-Zugriff gelesen werden.
 
 **Gemessen: `17 BLECH GPE 16 ST 00 IVR 0000 CTL 0 PMT B008`.** Sechzehn
 GPE-Bits abgeschaltet, im Status stand nichts an, keine IVRS in QEMU.
-Auf Justins Brett wird genau diese Zeile sagen, ob es dort einen
+Auf the Boss's Brett wird genau diese Zeile sagen, ob es dort einen
 GPE-Sturm gegeben hätte und ob seine IOMMU wirklich übersetzt.
 
 ## BEFUND 4 -- MMIO write-back? WIDERLEGT, und zwar gemessen.
@@ -98,7 +98,7 @@ alte hört: `Address Device` wird quittiert, die Aufzählung gilt als
 geglückt, jeder folgende Steuertransfer läuft ins Leere. Und ob die
 Firmware ein Gerät angefasst hat, hängt davon ab, ob im Bootmenü eine
 Taste gedrückt wurde -- **perfektes Flattern bei unveränderter Zahl von
-Unterbrechungen und Ereignissen**, genau Justins Beobachtung.
+Unterbrechungen und Ereignissen**, genau the Boss's Beobachtung.
 
 Jetzt: Rücksetzung bedingungslos, `PSC_PRC` vorher gelöscht (es ist RW1C
 und hätte die Warteschleife sofort zurückkehren lassen), Fehlschläge
@@ -118,7 +118,7 @@ Kern meldet mit SeaBIOS `smp: cpus=1 acpi=1` und über den Lader mit OVMF
 0x100000 -- den Orten, an denen ein PC-BIOS den Zeiger hinterlässt. Eine
 UEFI-Firmware tut das nicht.
 
-**Justins Brett startet UEFI vom Stick. Dieser Kern hat dort noch nie
+**the Boss's Brett startet UEFI vom Stick. Dieser Kern hat dort noch nie
 eine ACPI-Tabelle gesehen:** keine MADT, keine FADT, keine IVRS. Alle
 drei Diagnosen dieser Runde wären auf seinem Rechner leer geblieben.
 

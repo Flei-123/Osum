@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Scene nodes of a painted bar: the owner registers ONE painter hook, every node
+// carries its key in `ud` and the scene calls the hook (key, node state) when it reaches the node.
+
+import fui.render
+import plat.fuiwirt
+import fui.scene
+import fui.widget
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fsdraw
+
+// Overlay nodes need an area: the scene skips nodes with zero size.
+const OVERLAY_PX: u64 = 1
+
+static mut s_hook: [u8; 8] = [0 as u8; 8]
+
+fn hook_slot() -> *mut fn(u64, u64) {
+    return ((&s_hook[0 as usize]) as u64) as *mut fn(u64, u64)
+}
+
+fn set_hook(f: fn(u64, u64)) {
+    *hook_slot() = f
+}
+
+// The scene calls this for every bar node; `ud` is the node key, the state is the plate state (hover / pressed).
+fn draw_bar_node(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
+    let f: fn(u64, u64) = *hook_slot()
+    f(ud, fscore.plate_state(e))
+}
+
+// Plate state of the node with `key` right now; 0 when the node does not exist.
+fn key_state(key: u64) -> u64 {
+    let i: usize = fscore.node_of_key(key)
+    if i == scene.SCENE_NONE {
+        return 0
+    }
+    return fscore.plate_state(scene.node_widget(fscore.sc(), i))
+}
+
+fn bar_item(parent: usize, text: u64, key: u64, w: u64, h: u64) -> usize {
+    let i: usize = fsdraw.button(parent, text, key)
+    if i != fsbase.NONE {
+        scene.node_set_size(fscore.sc(), i, fscore.dpf(w as f64), fscore.dpf(h as f64))
+        scene.node_set_draw(fscore.sc(), i, key, draw_bar_node)
+    }
+    return i
+}
+
+// Node `i` (the scene root) is drawn before all its children: the frame of the bar.
+fn bar_frame(i: usize, key: u64) {
+    scene.node_set_draw(fscore.sc(), i, key, draw_bar_node)
+}
+
+// Drawn after every node created before it: ghosts, strokes, hover plate reach over their item.
+fn bar_overlay(parent: usize, key: u64) -> usize {
+    let i: usize = scene.scene_add(fscore.sc(), parent, scene.N_BOX)
+    if i != scene.SCENE_NONE {
+        scene.node_set_size(fscore.sc(), i, OVERLAY_PX as f64, OVERLAY_PX as f64)
+        scene.node_set_draw(fscore.sc(), i, key, draw_bar_node)
+    }
+    return i
+}
+
+// The window manager sends no pointer moves to the bar window, so the owner feeds the polled pointer
+// (bar-local) into the scene host: its hit test then sets the hover state of the nodes.
+fn pointer_at(x: u64, y: u64) {
+    fsbase.hov_in = true
+    fsbase.S.s_mx = x
+    fsbase.S.s_my = y
+    let _c: u32 = fuiwirt.host_pointer_move(fscore.wirt(), x as f64, y as f64)
+}
+
+fn pointer_left() {
+    fsbase.hov_in = false
+    let _c: u32 = fuiwirt.host_pointer_leave(fscore.wirt())
+}

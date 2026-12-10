@@ -94,6 +94,30 @@ run() {
     wait 2>/dev/null
     tr -cd '\11\12\15\40-\176' < "$T/$n.txt" > "$T/$n.klar"
 }
+switch_after() { sleep "${SWITCH_AFTER:-12}"; : > "$T/$1.switch"; }
+switch_delay_check() {
+    local v
+    v=$(python3 -I - "$T/$1.gadget" <<'PY'
+import sys
+t_conn = t_cfg = None
+for line in open(sys.argv[1], errors='replace'):
+    f = line.split(None, 1)
+    if len(f) < 2:
+        continue
+    if 'device_disconnect for mode switch' in line:
+        t_conn = 0.0
+    elif t_conn == 0.0 and 'device_connect' in line:
+        t_conn = float(f[0])
+    elif t_conn and t_cfg is None and 'set_configuration' in line:
+        t_cfg = float(f[0]) - t_conn
+print('' if t_cfg is None else '%.2f' % t_cfg)
+PY
+)
+    [ -n "$v" ] || { bad "$1: phone was never configured after the mode switch"; return; }
+    echo "        $1: configured $v s after reconnect (limit $2 s)"
+    python3 -I -c "import sys;sys.exit(0 if float(sys.argv[1]) <= float(sys.argv[2]) else 1)" "$v" "$2" \
+        && ok "$1: configured within $2 s of the reconnect ($v)" || bad "$1: configured $v s after the reconnect (limit $2)"
+}
 chk() { grep -aq -- "$3" "$T/$1.klar" && ok "$1: $2" || bad "$1: $2 (missing: $3)"; }
 nochk() { grep -aq -- "$3" "$T/$1.klar" && bad "$1: $2 (found: $3)" || ok "$1: $2"; }
 chkn() { local c; c=$(grep -ac -- "$3" "$T/$1.klar"); [ "$c" -ge "$4" ] && ok "$1: $2 ($c)" || bad "$1: $2 (found $c, want at least $4: $3)"; }

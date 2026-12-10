@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fui.comp
+import msg
+import taskbar.tbbarstate
+import taskbar.tbbase
+import taskbar.tblayout
+import taskbar.tbmetrics
+import taskbar.tbmotion
+import taskbar.tbmotionpaint
+import taskbar.tbsdiag
+import uikit.uiicon
+import uikit.uipaint
+import uikit.uiradius
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+import ulib
+
+const NG_MASK: u64 = 2
+
+const NG_GW: u64 = 3
+
+const HOVER_MAX: u64 = 223
+
+static mut k_h_s0: [u8; 22] = "taskbar.tip.nocarrier\0"
+
+static mut k_h_s1: [u8; 17] = "taskbar.tip.noip\0"
+
+static mut k_h_s2: [u8; 20] = "taskbar.tip.noroute\0"
+
+const KIND_WLAN: u64 = 6
+
+const KIND_USBNET: u64 = 5
+
+static mut k_h_s3: [u8; 19] = "taskbar.tip.online\0"
+
+static mut k_h_s3w: [u8; 24] = "taskbar.tip.online_wlan\0"
+
+static mut k_h_s3u: [u8; 23] = "taskbar.tip.online_usb\0"
+
+static mut k_h_s4a: [u8; 18] = "taskbar.tip.nogw\0\0"
+
+static mut k_h_s4b: [u8; 20] = "taskbar.tip.nodns\0\0\0"
+
+static mut k_h_s4c: [u8; 19] = "taskbar.tip.noinet\0"
+
+static mut k_h_fb1: [u8; 19] = "taskbar.tip.faking\0"
+
+static mut k_h_fb2: [u8; 22] = "taskbar.tip.fb_always\0"
+
+static mut k_h_fb3: [u8; 23] = "taskbar.tip.fb_offline\0"
+
+static mut h_sp2: [u8; 3] = "  \0"
+
+static mut h_msk: [u8; 9] = "  Maske \0"
+
+static mut h_gw: [u8; 6] = "  gw \0"
+
+fn hover_clear() {
+    tbbase.hover_on = 0
+    __mmio_write8(((&tbbase.hover_txt[0 as usize]) as u64) as *mut u8, 0 as u8)
+}
+
+fn hover_set(txt: u64) {
+    tbbase.hover_on = 1
+    let _a: u64 = ulib.strncpy((&tbbase.hover_txt[0 as usize]) as u64, txt, 95)
+}
+
+fn hover_add(at: u64, q: u64) -> u64 {
+    let p: u64 = (&tbbase.hover_txt[0 as usize]) as u64
+    var k: u64 = 0
+    while __mmio_read8((q + k) as *mut u8) != 0 as u8
+        && at + k < HOVER_MAX {
+        __mmio_write8((p + at + k) as *mut u8,
+            __mmio_read8((q + k) as *mut u8))
+        k = k + 1
+    }
+    __mmio_write8((p + at + k) as *mut u8, 0 as u8)
+    return at + k
+}
+
+fn hover_state() {
+    var w: u64 = msg.get((&k_h_s0[0 as usize]) as u64)
+    if tbbase.net_state == 1 {
+        w = msg.get((&k_h_s1[0 as usize]) as u64)
+    } else if tbbase.net_state == 2 {
+        w = msg.get((&k_h_s2[0 as usize]) as u64)
+    } else if tbbase.net_state == 3 {
+        w = msg.get((&k_h_s3[0 as usize]) as u64)
+        if tbbase.net_kind == KIND_WLAN {
+            w = msg.get((&k_h_s3w[0 as usize]) as u64)
+        }
+        if tbbase.net_kind == KIND_USBNET {
+            w = msg.get((&k_h_s3u[0 as usize]) as u64)
+        }
+    } else if tbbase.net_state == 4 {
+        w = msg.get((&k_h_s4c[0 as usize]) as u64)
+        if tbbase.net_health == 2 {
+            w = msg.get((&k_h_s4a[0 as usize]) as u64)
+        }
+        if tbbase.net_health == 3 {
+            w = msg.get((&k_h_s4b[0 as usize]) as u64)
+        }
+    }
+    var at: u64 = ulib.strncpy((&tbbase.hover_txt[0 as usize]) as u64, w, 40)
+    let h: u64 = (&tbbase.hover_txt[0 as usize]) as u64
+    if tbbase.net_state >= 2 {
+        at = hover_add(at, (&h_sp2[0 as usize]) as u64)
+        at = tbsdiag.ip_at(h, at, ulib.sys(tbbase.SYS_NETGET, tbbase.NG_IP, 0, 0))
+        at = hover_add(at, (&h_msk[0 as usize]) as u64)
+        at = tbsdiag.ip_at(h, at, ulib.sys(tbbase.SYS_NETGET, NG_MASK, 0, 0))
+        at = hover_add(at, (&h_gw[0 as usize]) as u64)
+        at = tbsdiag.ip_at(h, at, ulib.sys(tbbase.SYS_NETGET, NG_GW, 0, 0))
+    }
+
+    if tbbase.nv_faking != 0 {
+        at = hover_add(at, msg.get((&k_h_fb1[0 as usize]) as u64))
+        if tbbase.nv_fall == 2 {
+            at = hover_add(at, msg.get((&k_h_fb2[0 as usize]) as u64))
+        } else {
+            at = hover_add(at, msg.get((&k_h_fb3[0 as usize]) as u64))
+        }
+    }
+    tbbase.hover_on = 1
+}
+
+fn hover_plate() -> u64 {
+    return comp.mix(uitheme.theme(uitheme.T_PANEL), uitheme.theme(uitheme.T_BTNHI), 55, 100)
+}
+
+fn button_sym(x: u64, y: u64, w: u64, h: u64, txt: u64, on: bool,
+    dim: bool, mark: u64, sym: u64) -> u64 {
+    let soft: bool = uitheme.radius() != 0
+        || uitheme.metric(uitheme.M_DIVIDER) < 50
+    var fg: u64 = uitheme.theme(uitheme.T_FG)
+    var face: u64 = uitheme.theme(uitheme.C_TASKBAR_BG)
+    let hover: bool = tbbarstate.hot()
+    let pressed: bool = tbbarstate.down()
+    tbmotion.note_press(pressed)
+    if soft {
+        if on {
+            var af: u64 = uitheme.theme(uitheme.C_BUTTON_HOVER)
+            if pressed {
+                af = comp.mix(af, uitheme.theme(uitheme.T_BTNDN), 65, 100)
+            } else if hover {
+                af = comp.mix(af, uitheme.theme(uitheme.T_BTNHI), 40, 100)
+            }
+            uipaint.board(x, y, w, h, uiradius.MR_BUTTON, uitheme.EL_FLAT,
+                af, 0)
+            face = af
+        } else if pressed {
+            uipaint.board(x, y, w, h, uiradius.MR_BUTTON, uitheme.EL_FLAT,
+                uitheme.theme(uitheme.T_BTNDN), 0)
+            face = uitheme.theme(uitheme.T_BTNDN)
+        } else if hover {
+            let dh: u64 = comp.mix(uitheme.theme(uitheme.T_PANEL),
+                uitheme.theme(uitheme.T_BTNHI), 55, 100)
+            uipaint.board(x, y, w, h, uiradius.MR_BUTTON, uitheme.EL_FLAT,
+                dh, 0)
+            face = dh
+        } else if dim {
+            fg = uitheme.theme(uitheme.T_DIM)
+        }
+        if dim {
+            fg = uitheme.theme(uitheme.T_DIM)
+        }
+    } else {
+        var bg: u64 = uitheme.theme(uitheme.C_BUTTON_FACE)
+        if on {
+            bg = uitheme.theme(uitheme.T_SEL)
+        } else if dim {
+            bg = uitheme.theme(uitheme.T_SCROLL)
+        }
+        uipaint.edge3(x, y, w, h, bg, uitheme.theme(uitheme.T_BTNHI),
+            uitheme.theme(uitheme.C_BORDER), on)
+        face = bg
+        if on {
+            fg = uitheme.theme(uitheme.T_SELFG)
+        } else if dim {
+            fg = uitheme.theme(uitheme.T_DIM)
+        }
+    }
+    var room: u64 = 0
+    var symsc: u64 = 0
+    var symw: u64 = 0
+    if sym != 0 {
+        symsc = tblayout.sym_scale(sym, h)
+        symw = tblayout.sym_w(sym, h)
+        room = room + symw + 3
+    }
+    if mark != 0 {
+        room = room + tbmetrics.mk_w() + 3
+    }
+    let n: u64 = tbmetrics.tlen(txt)
+    var tw: u64 = uitext.text_w(uitext.F_UI, uitheme.type_px(uitheme.TY_BODY), txt, n)
+    if tw + 8 + room > w {
+        if w > 8 + room {
+            tw = w - 8 - room
+        } else {
+            tw = 0
+        }
+    }
+    let cur_gap: u64 = uiscale.sp(4)
+    var gruppe: u64 = tw
+    if sym != 0 {
+        gruppe = gruppe + symw
+        if tw != 0 {
+            gruppe = gruppe + cur_gap
+        }
+    }
+    if mark != 0 {
+        gruppe = gruppe + tbmetrics.mk_w() + cur_gap
+    }
+    var gx: u64 = x + 3
+    if w > gruppe + 6 {
+        gx = x + (w - gruppe) / 2
+    }
+    let tx: u64 = gx + gruppe - tw
+    let base: u64 = y + (h + tbbase.asc) / 2 - 1
+    tbbase.lab_tx = tx
+    tbbase.lab_tw = tw
+    tbbase.lab_fg = fg
+    tbbase.lab_bg = face
+    if n == 0 {
+        tbbase.lab_tw = 0
+    }
+    var mx: u64 = gx
+    if sym != 0 {
+        let sh: u64 = tblayout.sym_hh(sym, h)
+        let sy2: u64 = y + tblayout.sym_top(sh, h)
+        tbbase.sym_y = sy2
+        tbbase.sym_sz = sh
+        if uiicon.icon_vec(sym) {
+            let _v: bool = tbmotionpaint.draw_icon(sym, symw, mx, sy2, y)
+        } else {
+            let _s: bool = uiicon.icon_draw_sc(sym, mx, sy2, symsc)
+        }
+        mx = mx + symw
+        if tw != 0 {
+            mx = mx + cur_gap
+        }
+    }
+    tbbase.mk_x = mx
+    tbbase.mk_y = y + (h - tbmetrics.mk_w()) / 2
+    if mark != 0 {
+
+        let _m: bool = uiicon.icon_draw(mark, mx, y + (h - tbmetrics.mk_w()) / 2)
+    }
+    let _e: u64 = tbmetrics.text_mit_schild(tx, base, txt, n, fg, uitheme.TY_BODY,
+        face)
+    return (tx << 32) | base
+}

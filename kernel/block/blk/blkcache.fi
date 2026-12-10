@@ -1,0 +1,308 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import drv.blk.ahci
+import arch.arch
+import block.blkext
+import block.blkindex
+import block.blklazy
+import lib.kstate.ksfs
+import block.blk.blkata
+import block.blk.blkshare
+import block.blk.blkstream
+import block.blk.blkwbio
+
+const C_NEXT: u64 = 0x218
+
+fn cache_drop(state: u64, dev: u64, lba: u64) {
+    blkstream.stream_drop(state)
+    if blkindex.foreign(dev) {
+        blkstream.drop_foreign_ways(state, dev)
+    }
+    let xb: u64 = blkstream.cg(state, blkshare.C_XDATA)
+    var nd: u64 = blkindex.first(dev, lba)
+    while nd != 0 {
+        let w: u64 = blkindex.way_of(nd)
+        if way_holds(state, xb, w, dev, lba) {
+            blkstream.wsx(state, xb, w, blkshare.C_VALID, 0)
+        }
+        nd = blkindex.next(nd)
+    }
+}
+
+fn cache_put(state: u64, dev: u64, lba: u64, src: u64) {
+    var si: u64 = 0
+    while si < blkshare.S_SLOTS {
+        if blkstream.sg(state, si, blkshare.SL_VALID) != 0 && blkstream.sg(state, si, blkshare.SL_DEV) == dev {
+            let s0: u64 = blkstream.sg(state, si, blkshare.SL_LBA)
+            if lba >= s0 && lba < s0 + blkstream.sg(state, si, blkshare.SL_N) {
+                blkata.copy(src, blkstream.sg(state, si, blkshare.SL_DATA) + (lba - s0) * blkshare.BLOCK_SIZE)
+            }
+        }
+        si = si + 1
+    }
+    if blkindex.foreign(dev) {
+        blkstream.drop_foreign_ways(state, dev)
+    }
+    let xb: u64 = blkstream.cg(state, blkshare.C_XDATA)
+    var nd: u64 = blkindex.first(dev, lba)
+    while nd != 0 {
+        let w: u64 = blkindex.way_of(nd)
+        if way_holds(state, xb, w, dev, lba) {
+            blkata.copy(src, blkstream.gone_data(state, w) + (lba - blkstream.wgx(state, xb, w, blkshare.C_LBA)) * blkshare.BLOCK_SIZE)
+        }
+        nd = blkindex.next(nd)
+    }
+    cache_alloc_written(state, dev, lba, src, 1)
+}
+
+fn cache_alloc_written(state: u64, dev: u64, lba: u64, src: u64, n: u64) {
+    if n == 0 || n > ksfs.BLKC_SECTORS || blkstream.cg(state, blkshare.C_XDATA) == 0 || !blkstream.cache_dev_reads(dev) {
+        return
+    }
+    if find_way(state, blkstream.cg(state, blkshare.C_XDATA), dev, lba) != blkshare.NO_WAY {
+        return
+    }
+    let target: u64 = clock_victim(state)
+    if blkstream.wg(state, target, blkshare.C_VALID) != 0 {
+        blkext.note_evict()
+    }
+    blkstream.ws(state, target, blkshare.C_VALID, 0)
+    arch.copy_words(blkstream.gone_data(state, target), src, n * (blkshare.BLOCK_SIZE / 8))
+    blkstream.ws(state, target, blkshare.C_LBA, lba)
+    blkstream.ws(state, target, blkshare.C_N, n)
+    blkstream.ws(state, target, blkshare.C_DEV, dev)
+    blkstream.ws(state, target, blkshare.C_VALID, 1)
+    blkindex.link(target, dev, lba, n)
+    blkindex.note_dev(dev)
+}
+
+fn cache_put_overlap(state: u64, xb: u64, w: u64, dev: u64, lba: u64, src: u64, n: u64) {
+    if blkstream.wgx(state, xb, w, blkshare.C_VALID) == 0 || blkstream.wgx(state, xb, w, blkshare.C_DEV) != dev {
+        return
+    }
+    let c0: u64 = blkstream.wgx(state, xb, w, blkshare.C_LBA)
+    let c1: u64 = c0 + blkstream.wgx(state, xb, w, blkshare.C_N)
+    var lo: u64 = lba
+    var hi: u64 = lba + n
+    if c0 > lo {
+        lo = c0
+    }
+    if c1 < hi {
+        hi = c1
+    }
+    if lo >= hi {
+        return
+    }
+    arch.copy_words(blkstream.gone_data(state, w) + (lo - c0) * blkshare.BLOCK_SIZE, src + (lo - lba) * blkshare.BLOCK_SIZE, (hi - lo) * (blkshare.BLOCK_SIZE / 8))
+}
+
+fn cache_update_span(state: u64, dev: u64, lba: u64, src: u64, n: u64) {
+    var si: u64 = 0
+    while si < blkshare.S_SLOTS {
+        if blkstream.sg(state, si, blkshare.SL_VALID) != 0 && blkstream.sg(state, si, blkshare.SL_DEV) == dev {
+            let s0: u64 = blkstream.sg(state, si, blkshare.SL_LBA)
+            let s1: u64 = s0 + blkstream.sg(state, si, blkshare.SL_N)
+            var lo: u64 = lba
+            var hi: u64 = lba + n
+            if s0 > lo {
+                lo = s0
+            }
+            if s1 < hi {
+                hi = s1
+            }
+            if lo < hi {
+                arch.copy_words(blkstream.sg(state, si, blkshare.SL_DATA) + (lo - s0) * blkshare.BLOCK_SIZE, src + (lo - lba) * blkshare.BLOCK_SIZE, (hi - lo) * (blkshare.BLOCK_SIZE / 8))
+            }
+        }
+        si = si + 1
+    }
+    if blkindex.foreign(dev) {
+        blkstream.drop_foreign_ways(state, dev)
+    }
+    let xb: u64 = blkstream.cg(state, blkshare.C_XDATA)
+    var g: u64 = lba >> 3
+    let last: u64 = (lba + n - 1) >> 3
+    while g <= last {
+        var nd: u64 = blkindex.first(dev, g << 3)
+        while nd != 0 {
+            cache_put_overlap(state, xb, blkindex.way_of(nd), dev, lba, src, n)
+            nd = blkindex.next(nd)
+        }
+        g = g + 1
+    }
+}
+
+fn cache_put_span(state: u64, dev: u64, lba: u64, src: u64, n: u64) {
+    cache_update_span(state, dev, lba, src, n)
+    cache_alloc_written(state, dev, lba, src, n)
+}
+
+const WB_BATCH_MIN: u64 = 2
+
+const WB_BATCH_RUN_MAX: u64 = 32
+
+static mut wb_batch_runs: [u64; 24] = [0 as u64; 24]
+
+static mut wb_batch_sl: [u64; 8] = [0 as u64; 8]
+
+static mut wb_batch_end: [u64; 8] = [0 as u64; 8]
+
+fn wb_batch_add(state: u64, sl: u64, e: u64, lba: u64) {
+    let i: u64 = blkshare.wb_batch_n[0]
+    wb_batch_runs[(i * 3) as usize] = lba
+    wb_batch_runs[(i * 3 + 1) as usize] = blkstream.wb_data(state, sl)
+    wb_batch_runs[(i * 3 + 2) as usize] = e - sl
+    wb_batch_sl[i as usize] = sl
+    wb_batch_end[i as usize] = e
+    blkshare.wb_batch_n[0] = i + 1
+}
+
+fn wb_batch_write_each(state: u64, n: u64) -> bool {
+    var ok: bool = true
+    var i: u64 = 0
+    while i < n {
+        if !blkwbio.wb_ahci_run(state, wb_batch_runs[(i * 3) as usize], wb_batch_runs[(i * 3 + 1) as usize], wb_batch_runs[(i * 3 + 2) as usize]) {
+            ok = false
+        }
+        i = i + 1
+    }
+    return ok
+}
+
+fn wb_batch_commit(state: u64) -> bool {
+    let n: u64 = blkshare.wb_batch_n[0]
+    if n == 0 {
+        return true
+    }
+    blkshare.wb_batch_n[0] = 0
+    var ok: bool = false
+    if n >= WB_BATCH_MIN {
+        ok = ahci.write_batch(state, (&wb_batch_runs[0]) as u64, n)
+    }
+    if !ok {
+        ok = wb_batch_write_each(state, n)
+    }
+    var i: u64 = 0
+    while i < n {
+        blkwbio.wb_run_done(state, wb_batch_sl[i as usize], wb_batch_end[i as usize])
+        i = i + 1
+    }
+    return ok
+}
+
+fn wb_batchable(state: u64, dv: u64, n: u64) -> bool {
+    return dv == blkshare.DEV_AHCI && n <= WB_BATCH_RUN_MAX && ahci.ncq_depth(state) >= WB_BATCH_MIN
+}
+
+fn wb_budget_spent() -> bool {
+    return blkshare.wb_budget[1] != 0 && blkshare.wb_budget[0] == 0
+}
+
+fn wb_budget_take(n: u64) {
+    if blkshare.wb_budget[0] > n {
+        blkshare.wb_budget[0] = blkshare.wb_budget[0] - n
+    } else {
+        blkshare.wb_budget[0] = 0
+    }
+}
+
+fn wb_epoch(state: u64) -> u64 {
+    return blkstream.cg(state, blkshare.W_EPOCH)
+}
+
+fn lazy_holds(state: u64, block: u64, src: u64) -> bool {
+    return blklazy.holds(state, block, src)
+}
+
+fn lazy_drop(state: u64, block: u64, src: u64) {
+    if blklazy.holds(state, block, src) {
+        blklazy.clear()
+    }
+}
+
+fn wb_serve(state: u64, dev: u64, lba: u64, dst: u64) -> bool {
+    if blkstream.cg(state, blkshare.W_BASE) == 0 || blkstream.cg(state, blkshare.W_DIRTY) == 0 {
+        return false
+    }
+    let sl: u64 = lba & (blkstream.wb_slots(state) - 1)
+    if blkstream.wb_plain(blkstream.wb_meta(state, sl)) != blkstream.wb_key(dev, lba) {
+        return false
+    }
+    blkata.copy(blkstream.wb_data(state, sl), dst)
+    return true
+}
+
+fn cache_reset(state: u64) {
+    blkstream.cache_invalidate(state)
+    blkstream.cs(state, blkshare.C_HITS, 0)
+    blkstream.cs(state, blkshare.C_MISSES, 0)
+    blkstream.cs(state, blkshare.C_CMDS, 0)
+    blkstream.cs(state, C_NEXT, 0)
+    blkstream.cs(state, blkshare.C_LAST, 0)
+    blkstream.cs(state, blkshare.C_RUNS, 0)
+}
+
+fn cache_hits(state: u64) -> u64 {
+    return blkstream.cg(state, blkshare.C_HITS)
+}
+
+fn cache_misses(state: u64) -> u64 {
+    return blkstream.cg(state, blkshare.C_MISSES)
+}
+
+fn cache_cmds(state: u64) -> u64 {
+    return blkstream.cg(state, blkshare.C_CMDS)
+}
+
+fn cache_runs(state: u64) -> u64 {
+    return blkstream.cg(state, blkshare.C_RUNS)
+}
+
+fn clock_victim(state: u64) -> u64 {
+    let total: u64 = blkstream.ways(state)
+    var tries: u64 = 0
+    var hand: u64 = blkstream.cg(state, C_NEXT) % total
+    while tries < total * 2 {
+        let v: u64 = blkstream.wg(state, hand, blkshare.C_VALID)
+        let here: u64 = hand
+        hand = (hand + 1) % total
+        if v != 2 {
+            blkstream.cs(state, C_NEXT, hand)
+            return here
+        }
+        blkstream.ws(state, here, blkshare.C_VALID, 1)
+        tries = tries + 1
+    }
+    blkstream.cs(state, C_NEXT, hand)
+    return hand
+}
+
+fn cache_expand(state: u64) {
+    if blkstream.cg(state, blkshare.C_XDATA) == 0 || !blkext.grow_due(state, blkstream.ways(state)) {
+        return
+    }
+    let first_slot: u64 = blkext.grow(state)
+    if first_slot != 0 {
+        blkstream.cs(state, C_NEXT, first_slot)
+    }
+}
+
+fn way_holds(state: u64, xb: u64, w: u64, dev: u64, lba: u64) -> bool {
+    if blkstream.wgx(state, xb, w, blkshare.C_VALID) == 0 || blkstream.wgx(state, xb, w, blkshare.C_DEV) != dev {
+        return false
+    }
+    let c0: u64 = blkstream.wgx(state, xb, w, blkshare.C_LBA)
+    return lba >= c0 && lba < c0 + blkstream.wgx(state, xb, w, blkshare.C_N)
+}
+
+fn find_way(state: u64, xb: u64, dev: u64, lba: u64) -> u64 {
+    var nd: u64 = blkindex.first(dev, lba)
+    while nd != 0 {
+        let w: u64 = blkindex.way_of(nd)
+        if way_holds(state, xb, w, dev, lba) {
+            return w
+        }
+        nd = blkindex.next(nd)
+    }
+    return blkshare.NO_WAY
+}

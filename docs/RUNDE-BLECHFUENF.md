@@ -1,6 +1,6 @@
 # Runde BLECHFUENF -- der Absturz sichtbar machen, die Tastatur messbar machen
 
-Grundlage: Justins Blechfotos vom 04.09.2026, 18:47, Abbild `cdaf446b`,
+Grundlage: the Boss's Blechfotos vom 04.09.2026, 18:47, Abbild `cdaf446b`,
 Commit `67c6047`. Erster funktionierender Schreibtisch auf echter
 Hardware -- und vier Meldungen dazu.
 
@@ -38,11 +38,11 @@ Hardware -- und vier Meldungen dazu.
 
 6. **Der Schliessweg gehaertet**: `S_CAPHOV` wird geloescht, Masse und
    Terminalzustand auf null, `fill` und `term_scroll` weisen einen
-   Nullpuffer ab. Reproduzieren liess sich Justins Absturz in QEMU
+   Nullpuffer ab. Reproduzieren liess sich the Boss's Absturz in QEMU
    NICHT -- weder ueber `destroy` noch ueber einen echten Klick auf das
    Kreuz (`zumachen`). Das ist keine Reparatur, das ist eine Absicherung.
 
-7. **Auswahlfarbe** (`wlibc.theme_selfg`). Gemessen aus Justins
+7. **Auswahlfarbe** (`wlibc.theme_selfg`). Gemessen aus the Boss's
    Diagnosezeile: `sel=3104668 selfg=0` -- schwarze Schrift auf
    dunkelblauem Grund, Kontrast 3,7. Die Auswahl WURDE gesetzt und war
    unsichtbar. Jetzt Zusage 4,5:1, sonst der bessere von Schwarz/Weiss.

@@ -11,9 +11,10 @@
 #                 substitution and stub swaps), lib/ (FIRNLIB), toolchain version, stage, root path,
 #                 FORMAT )
 #
-# The kernel copy contains the git short hash (kernel/version.fi), so across COMMITS the key changes
-# (the version line is part of the image) -- the cache pays off for every further build of the SAME
-# commit/tree: the dozens of gates per branch, retries, and parallel workers sharing one cache dir.
+# The commit hash and the image id are NOT part of the key: tools/build-kernel.sh compiles with fixed
+# placeholders in kernel/lib/version.fi and tools/kernel/stampobj.py swaps in the real values after
+# the compile (same byte size), so only real source changes miss -- across commits, branches and
+# parallel workers sharing one cache dir.
 #
 # CORRECTNESS: the compile runs with cwd = the kernel copy and a RELATIVE root path, so no random
 # mktemp name ends up in the object (before: 13312 occurrences of /tmp/tmp.XXXXXXXXXX in the image,
@@ -22,7 +23,7 @@
 #
 # Env: OSUM_BUILD_CACHE=off      disable (always compile)
 #      OSUM_BUILD_CACHE=<dir>    cache directory (default /root/.osum-bcache, shared by ALL worker dirs)
-#      OSUM_BUILD_CACHE_MAX_MB   prune oldest entries above this size (default 4096)
+#      OSUM_BUILD_CACHE_MAX_MB   prune least recently used entries above this size (default 8192)
 #      OSUM_BUILD_CACHE_VERIFY=1 on a hit ALSO compile and compare (paranoid mode, costs the time)
 # Log lines (stderr): "buildcache: hit|miss <root> key=<12 hex> (<n> ms)".
 
@@ -85,7 +86,7 @@ bc_compile() {
 }
 
 bc_prune() { # dir: drop oldest objects above the size limit
-    local dir=$1 max=${OSUM_BUILD_CACHE_MAX_MB:-4096} kb f
+    local dir=$1 max=${OSUM_BUILD_CACHE_MAX_MB:-8192} kb f
     kb=$(du -sk "$dir" 2>/dev/null | cut -f1)
     [[ ${kb:-0} -le $((max * 1024)) ]] && return 0
     ls -tr "$dir"/*.o "$dir"/p/*.o 2>/dev/null | while read -r f; do

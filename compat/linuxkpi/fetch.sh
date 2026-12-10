@@ -37,4 +37,8 @@ case "$file" in
 		echo "$OUT/src"; exit 0 ;;
 	*) echo "$fsha  $OUT/src/$file" | sha256sum -c --quiet - || { echo "fetch: file sha256 mismatch" >&2; exit 3; } ;;
 esac
+for p in compat/linuxkpi/patches/"$DRIVER"/*.patch; do
+	[ -e "$p" ] || continue
+	patch -s -p1 -d "$OUT/src" <"$p" >&2 || { echo "fetch: patch $p failed" >&2; exit 4; }
+done
 echo "$OUT/src/${file%/}"

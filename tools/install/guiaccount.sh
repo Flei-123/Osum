@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   BAU=<dir with osum.mb + root.img> [GUI_NAME=justin] [GUI_PW=abcd] bash tools/install/guiaccount.sh [outdir]
+#   BAU=<dir with osum.mb + root.img> [GUI_NAME=tester] [GUI_PW=abcd] bash tools/install/guiaccount.sh [outdir]
 #
 # Types the account into the installer window like a person, clicks Install, waits for the
 # end and reads /etc/passwd, /etc/shadow, /etc/group and /users from the OFS partition the
@@ -12,7 +12,7 @@ export BOOT_KERNEL_COPY=1
 OUT=${1:-/tmp/guiaccount}
 mkdir -p "$OUT"
 BAU=${BAU:-}
-GUI_NAME=${GUI_NAME:-justin}
+GUI_NAME=${GUI_NAME:-tester}
 GUI_PW=${GUI_PW:-abcd}
 INSTALL_WAIT=${INSTALL_WAIT:-2400}
 pass=0; fail=0

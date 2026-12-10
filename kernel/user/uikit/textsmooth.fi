@@ -2,31 +2,97 @@
 profile app
 
 import libc.io
+import libc.text
 import ulib
 import fui.painter
+import uikit.smoothenv
 
-export { apply }
+export { apply, reapply, mode, set_mode, subpixel_active, MODE_AUTO, MODE_GREY, MODE_RGB, MODE_BGR }
 
 const CONF_BYTES: u64 = 64
 const NOT_FOUND: u64 = 0xFFFFFFFFFFFFFFFF
+const MODE_AUTO: u64 = 0
+const MODE_GREY: u64 = 1
+const MODE_RGB: u64 = 2
+const MODE_BGR: u64 = 3
 
 static mut CONF_PATH: [u8; 21] = "/etc/textsmooth.conf\0"
-static mut MODE_GREY: [u8; 5] = "grey\0"
+static mut WORD_GREY: [u8; 5] = "grey\0"
+static mut WORD_RGB: [u8; 4] = "rgb\0"
+static mut WORD_LCD: [u8; 4] = "lcd\0"
+static mut WORD_BGR: [u8; 4] = "bgr\0"
+static mut LINE_AUTO: [u8; 6] = "auto\n\0"
+static mut LINE_GREY: [u8; 6] = "grey\n\0"
+static mut LINE_RGB: [u8; 5] = "rgb\n\0"
+static mut LINE_BGR: [u8; 5] = "bgr\n\0"
 static mut applied: bool = false
 static mut conf_buf: [u8; 65] = [0 as u8; 65]
 
-fn grey_requested() -> bool {
+fn has_word(word: u64) -> bool {
+    return ulib.find((&conf_buf[0 as usize]) as u64, word) != NOT_FOUND
+}
+
+fn mode() -> u64 {
     let fd: u64 = io.open((&CONF_PATH[0 as usize]) as u64, 0)
     if ulib.bad(fd) {
-        return false
+        return MODE_AUTO
     }
     let got: u64 = io.read_full(fd, (&conf_buf[0 as usize]) as u64, CONF_BYTES)
     io.close(fd)
     if ulib.bad(got) {
-        return false
+        return MODE_AUTO
     }
     conf_buf[got as usize] = 0 as u8
-    return ulib.find((&conf_buf[0 as usize]) as u64, (&MODE_GREY[0 as usize]) as u64) != NOT_FOUND
+    if has_word((&WORD_GREY[0 as usize]) as u64) {
+        return MODE_GREY
+    }
+    if has_word((&WORD_BGR[0 as usize]) as u64) {
+        return MODE_BGR
+    }
+    if has_word((&WORD_RGB[0 as usize]) as u64) || has_word((&WORD_LCD[0 as usize]) as u64) {
+        return MODE_RGB
+    }
+    return MODE_AUTO
+}
+
+fn line_of(m: u64) -> u64 {
+    if m == MODE_GREY {
+        return (&LINE_GREY[0 as usize]) as u64
+    }
+    if m == MODE_RGB {
+        return (&LINE_RGB[0 as usize]) as u64
+    }
+    if m == MODE_BGR {
+        return (&LINE_BGR[0 as usize]) as u64
+    }
+    return (&LINE_AUTO[0 as usize]) as u64
+}
+
+fn set_mode(m: u64) -> bool {
+    let fd: u64 = io.create((&CONF_PATH[0 as usize]) as u64)
+    if ulib.bad(fd) {
+        return false
+    }
+    let line: u64 = line_of(m)
+    let n: u64 = text.length(line)
+    let wrote: u64 = io.write_all(fd, line, n)
+    io.close(fd)
+    return !ulib.bad(wrote) && wrote == n
+}
+
+fn subpixel_active(m: u64) -> bool {
+    if m == MODE_GREY {
+        return false
+    }
+    if m == MODE_AUTO {
+        return smoothenv.subpixel_safe()
+    }
+    return true
+}
+
+fn apply_mode(m: u64) {
+    painter.painter_set_lcd_flip(m != MODE_BGR)
+    painter.painter_set_lcd(subpixel_active(m))
 }
 
 fn apply() {
@@ -34,6 +100,10 @@ fn apply() {
         return
     }
     applied = true
-    painter.painter_set_lcd_flip(true)
-    painter.painter_set_lcd(!grey_requested())
+    apply_mode(mode())
+}
+
+fn reapply() {
+    applied = false
+    apply()
 }

@@ -14,8 +14,8 @@ D=$(mktemp -d); [ -z "${DRVHW_KEEP:-}" ] && trap 'rm -rf "$D"' EXIT
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
 . tools/lib/firnenv.sh
 fin() { echo "DRVHW: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
-bash tools/module/build.sh "$D/hwdemo.omod" --quelle module/store/hwdemo.fi > "$D/m.txt" 2>&1 && ok "hwdemo module builds and is signed" || { bad "hwdemo module"; tail -5 "$D/m.txt"; fin; }
-bash tools/module/build.sh "$D/hwleak.omod" --quelle module/store/hwleak.fi > "$D/ml.txt" 2>&1 && ok "hwleak module builds and is signed" || { bad "hwleak module"; tail -5 "$D/ml.txt"; fin; }
+bash tools/module/build.sh "$D/hwdemo.omod" --source module/store/hwdemo.fi > "$D/m.txt" 2>&1 && ok "hwdemo module builds and is signed" || { bad "hwdemo module"; tail -5 "$D/m.txt"; fin; }
+bash tools/module/build.sh "$D/hwleak.omod" --source module/store/hwleak.fi > "$D/ml.txt" 2>&1 && ok "hwleak module builds and is signed" || { bad "hwleak module"; tail -5 "$D/ml.txt"; fin; }
 PROGS="sh cat echo drvctl"
 mkdir -p "$D/bin" "$D/pk"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; fin; }

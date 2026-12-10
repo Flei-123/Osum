@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/lockflicker/run.sh -- W-LOCK2: the lock screen and the login screen are laid out ONCE-scaled at interface scale 1 and 2, and a burst of
+# tools/lockflicker/run.sh -- W-LOCK2: the lock screen and the login screen are laid out ONCE-scaled at interface scale 1, 2 and 3, and a burst of
 # frames after a click into the empty screen shows no flicker.
 #
 #   /root/jarvis/bin/heavy bash tools/lockflicker/run.sh                 all cases (each one VM boot, about 3-6 min)
@@ -29,12 +29,12 @@ d = sys.argv[1]
 it, salt = 1024, bytes(range(8))
 dk = hashlib.pbkdf2_hmac("sha256", b"geheim12", salt, it, 32)
 rec = "$osum1$%d$%s$%s" % (it, binascii.hexlify(salt).decode(), binascii.hexlify(dk).decode())
-open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\njustin:%s:1000:1000:99999:7:::\n" % (rec, rec))
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/shadow", "w").write("root:%s:0:0:99999:7:::\ntester:%s:1000:1000:99999:7:::\n" % (rec, rec))
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 open(d + "/old", "w").write("1\n")
 PY
 
-for c in ${CASES:-lock-1920x1080-s1 glogin-1920x1080-s1 lock-3440x1440-s2 glogin-3440x1440-s2 lock-1280x800-s2 glogin-1280x800-s2 glogin-2336x1412-s2 lock-3440x1440-s2-old glogin-3440x1440-s2-old}; do
+for c in ${CASES:-lock-1920x1080-s1 glogin-1920x1080-s1 lock-3440x1440-s2 glogin-3440x1440-s2 lock-1280x800-s2 glogin-1280x800-s2 glogin-2336x1412-s2 lock-3840x2160-s3 glogin-3840x2160-s3 lock-3440x1440-s2-old glogin-3440x1440-s2-old}; do
     app=${c%%-*}; rest=${c#*-}; res=${rest%%-*}; rest=${rest#*-}; sc=${rest%%-*}; sc=${sc#s}
     old=0; tcg=0; blink=0
     case "$c" in *-blink*) blink=1 ;; esac

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.words_power
+import arch.cpu
+import arch.machine
+import arch.x86_64.apic
+import pwr.idlestat
+
+export {
+    MAX_STATES, EM_HLT, EM_MWAIT, EM_IO,
+    reset, add, count, ready, set_type_cap, type_cap, pick_for, enter, enter_state,
+    usage, state_type, state_method, state_addr, state_latency
+}
+
+const MAX_CPUS: u64 = ksproc.MAX_CPUS
+// _CST may list more than C1..C3 (several C3-type entries on Intel); four
+// slots cover every table seen so far, extras are dropped at parse time.
+const MAX_STATES: u64 = 4
+
+const EM_HLT: u64 = 1
+const EM_MWAIT: u64 = 2
+const EM_IO: u64 = 3
+
+const TYPE_C1: u64 = 1
+const TYPE_ANY: u64 = 3
+// Linux acpi_idle: target residency = exit latency * latency_factor (2).
+const RESIDENCY_FACTOR: u64 = 2
+const CYCLES_PER_US_DIV: u64 = 1000000
+// Prediction = EWMA of the measured sleep, weight 1/4 for the newest sample.
+const PREDICT_OLD_WEIGHT: u64 = 3
+const PREDICT_DIVISOR: u64 = 4
+const ENTRY_MWAIT_UNIT: u64 = 4294967296
+const MWAIT_BREAK_ON_IRQ: u64 = 1
+
+static mut st_n: u64 = 0
+static mut st_type: [u64; 4] = [0 as u64; 4]
+static mut st_method: [u64; 4] = [0 as u64; 4]
+static mut st_addr: [u64; 4] = [0 as u64; 4]
+static mut st_latency: [u64; 4] = [0 as u64; 4]
+// C1 until pwr.apply has seen ARAT (`nopwr` never gets there).
+static mut cap: u64 = TYPE_C1
+static mut predicted: [u64; 8] = [0 as u64; 8]
+static mut used: [u64; 32] = [0 as u64; 32]
+
+fn reset() {
+    st_n = 0
+}
+
+// Entries must arrive ordered shallow -> deep (the _CST order); the parser
+// guarantees state 0 is a C1.
+fn add(kind: u64, method: u64, addr: u64, latency_us: u64) -> bool {
+    if st_n >= MAX_STATES {
+        return false
+    }
+    st_type[st_n as usize] = kind
+    st_method[st_n as usize] = method
+    st_addr[st_n as usize] = addr
+    st_latency[st_n as usize] = latency_us
+    st_n = st_n + 1
+    return true
+}
+
+fn count() -> u64 {
+    return st_n
+}
+
+fn ready(state: u64) -> bool {
+    return st_n != 0 && !kstate.mode_on(state, words_power.M_NOCSTATES)
+}
+
+fn set_type_cap(kind: u64) {
+    cap = kind
+    if cap < TYPE_C1 {
+        cap = TYPE_C1
+    }
+    if cap > TYPE_ANY {
+        cap = TYPE_ANY
+    }
+}
+
+fn type_cap() -> u64 {
+    return cap
+}
+
+fn state_type(i: u64) -> u64 {
+    return st_type[i as usize]
+}
+
+fn state_method(i: u64) -> u64 {
+    return st_method[i as usize]
+}
+
+fn state_addr(i: u64) -> u64 {
+    return st_addr[i as usize]
+}
+
+fn state_latency(i: u64) -> u64 {
+    return st_latency[i as usize]
+}
+
+fn usage(me: u64, i: u64) -> u64 {
+    if me >= MAX_CPUS || i >= MAX_STATES {
+        return 0
+    }
+    return used[(me * MAX_STATES + i) as usize]
+}
+
+// Deepest state whose target residency fits the predicted idle time.
+fn pick_for(expected_cycles: u64, per_us: u64) -> u64 {
+    var best: u64 = 0
+    var i: u64 = 1
+    while i < st_n {
+        let residency: u64 = st_latency[i as usize] * RESIDENCY_FACTOR * per_us
+        if st_type[i as usize] <= cap && residency <= expected_cycles {
+            best = i
+        }
+        i = i + 1
+    }
+    return best
+}
+
+// Runs with IF=0 and returns with IF=1.
+fn enter_state(i: u64, line: u64) {
+    let method: u64 = st_method[i as usize]
+    if method == EM_MWAIT {
+        asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0, clobber("memory"))
+        asm("mwait", in("rax") st_addr[i as usize], in("rcx") MWAIT_BREAK_ON_IRQ)
+        asm("sti")
+        return
+    }
+    if method == EM_IO {
+        // The port read is the C-state request (Zen: CC6); the core wakes on a
+        // masked interrupt. The trailing HLT costs nothing after a real wake
+        // (the IRQ is pending), but keeps the core asleep where the read is a
+        // no-op (hypervisors, firmware with C-states disabled).
+        let _ignored: u8 = machine.in8(st_addr[i as usize] as u16)
+    }
+    asm("sti\nhlt")
+}
+
+// Idle entry for every CPU. Returns false when no _CST table is active; the
+// caller then keeps its legacy HLT/MWAIT path.
+fn enter(state: u64, me: u64, line: u64) -> bool {
+    if me >= MAX_CPUS || !ready(state) {
+        return false
+    }
+    let per_us: u64 = apic.tsc_hz(state) / CYCLES_PER_US_DIV
+    let i: u64 = pick_for(predicted[me as usize], per_us)
+    asm("cli")
+    let began: u64 = idlestat.sleep_begin()
+    enter_state(i, line)
+    let slept: u64 = idlestat.sleep_begin() -% began
+    idlestat.sleep_end(me, began)
+    let old: u64 = predicted[me as usize]
+    predicted[me as usize] = (old * PREDICT_OLD_WEIGHT + slept) / PREDICT_DIVISOR
+    used[(me * MAX_STATES + i) as usize] = used[(me * MAX_STATES + i) as usize] + 1
+    if st_method[i as usize] == EM_MWAIT {
+        cpu.x_add(state, me, cpu.X_IDLEENT, ENTRY_MWAIT_UNIT)
+    } else {
+        cpu.x_add(state, me, cpu.X_IDLEENT, 1)
+    }
+    return true
+}

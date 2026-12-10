@@ -1,6 +1,9 @@
 
 import serial
 import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.modeadhoc
+import lib.modes.words_blk
 import lib.tscwait
 import block.wlock
 import klog
@@ -13,12 +16,15 @@ import mm.mmframe
 import libc.regio
 
 export {
-    resume, kill, init, present, read_block, write_block, write_many, read_many, read_run,
-    irq, drain, blocks, block_shift, bdf, irqs, waits,
+    resume, kill, init, present, ready, read_block, write_block, write_many, read_many, read_run,
+    irq, drain, blocks, block_shift, bdf, bar0, cap_reg, csts_reg, mqes, qdepth,
+    msix_on, poll_mode, active_nsid, fail_step, last_status, irqs, waits,
     arm_polling, buffer, identify_ctrl,
     ns_count, ns_id, ns_blocks, ns_shift, ns_report, read_block_ns,
     ns_verify, flush,
-    MAX_NS
+    MAX_NS,
+    F_NONE, F_NO_DEV, F_BAR0, F_MAP, F_CAP, F_MQES,
+    F_RESET_OFF, F_ENABLE_RDY, F_IDENTIFY, F_CREATE_CQ, F_CREATE_SQ
 }
 
 const S_BASE: u64 = 0x100
@@ -43,6 +49,25 @@ const S_MSIX: u64 = 0x190
 const S_IDX: u64 = 0x198
 const S_NSN: u64 = 0x1A0
 const S_NSLIST: u64 = 0x1A8
+const S_BAR0: u64 = 0x1320
+const S_CAP: u64 = 0x1328
+const S_CSTS: u64 = 0x1330
+const S_MQES: u64 = 0x1338
+const S_QDEPTH: u64 = 0x1340
+const S_FAIL_STEP: u64 = 0x1348
+const S_NSID: u64 = 0x1350
+
+const F_NONE: u64 = 0
+const F_NO_DEV: u64 = 1
+const F_BAR0: u64 = 2
+const F_MAP: u64 = 3
+const F_CAP: u64 = 4
+const F_MQES: u64 = 5
+const F_RESET_OFF: u64 = 6
+const F_ENABLE_RDY: u64 = 7
+const F_IDENTIFY: u64 = 8
+const F_CREATE_CQ: u64 = 9
+const F_CREATE_SQ: u64 = 10
 const S_WANT_CID: u64 = 0x1300
 const S_GOT: u64 = 0x1308
 const S_TIMEOUTS: u64 = 0x1310
@@ -142,6 +167,50 @@ fn poll_mode(state: u64) -> bool {
     return kstate.get(state, sc(S_POLL)) != 0
 }
 
+fn bar0(state: u64) -> u64 {
+    return kstate.get(state, sc(S_BAR0))
+}
+
+fn cap_reg(state: u64) -> u64 {
+    return kstate.get(state, sc(S_CAP))
+}
+
+fn csts_reg(state: u64) -> u64 {
+    let b: u64 = base(state)
+    if b != 0 {
+        return regio.read32_at(b, R_CSTS)
+    }
+    return kstate.get(state, sc(S_CSTS))
+}
+
+fn mqes(state: u64) -> u64 {
+    return kstate.get(state, sc(S_MQES))
+}
+
+fn qdepth(state: u64) -> u64 {
+    let qd: u64 = kstate.get(state, sc(S_QDEPTH))
+    if qd >= 2 && qd <= QDEPTH {
+        return qd
+    }
+    return QDEPTH
+}
+
+fn msix_on(state: u64) -> bool {
+    return kstate.get(state, sc(S_MSIX)) != 0
+}
+
+fn fail_step(state: u64) -> u64 {
+    return kstate.get(state, sc(S_FAIL_STEP))
+}
+
+fn active_nsid(state: u64) -> u64 {
+    let id: u64 = kstate.get(state, sc(S_NSID))
+    if id != 0 {
+        return id
+    }
+    return 1
+}
+
 fn buffer(state: u64, which: u64) -> u64 {
     if which == 1 {
         return state + BUF_B
@@ -190,13 +259,14 @@ fn prp2_of(addr: u64, len: u64) -> u64 {
 
 fn admin(state: u64, opcode: u64, nsid: u64, prp1: u64,
     cdw10: u64, cdw11: u64) -> u64 {
+    let qd: u64 = qdepth(state)
     let sq: u64 = state + ASQ_OFF
     let cq: u64 = state + ACQ_OFF
     var tail: u64 = kstate.get(state, sc(S_ASQ_TAIL))
     let cid: u64 = next_cid(state)
     command(sq, tail, opcode, cid, nsid, prp1, 0, cdw10, cdw11, 0)
     tail = tail + 1
-    if tail >= QDEPTH {
+    if tail >= qd {
         tail = 0
     }
     kstate.set(state, sc(S_ASQ_TAIL), tail)
@@ -211,7 +281,7 @@ fn admin(state: u64, opcode: u64, nsid: u64, prp1: u64,
         if ((d3 >> 16) & 1) == phase {
             let status: u64 = (d3 >> 17) & 0x7FF
             head = head + 1
-            if head >= QDEPTH {
+            if head >= qd {
                 head = 0
                 kstate.set(state, sc(S_APHASE), 1 - phase)
             }
@@ -242,55 +312,131 @@ fn lq() -> u64 {
     return (&q_nvme[0]) as u64
 }
 
+fn wait_ms(state: u64, ms: u64) {
+    var spin: u64 = 0
+    let limit: u64 = tscwait.deadline_ms(state, ms)
+    while !tscwait.passed(limit, spin, 50000) {
+        spin = spin + 1
+    }
+}
+
+fn setup_irqs(state: u64, idx: u64, d: u64, use_msix: bool, armed: bool) {
+    var l_msix_fb: [u8; 32] = "msix unavailable, fallback bdf=\0"
+    var l_poll_fb: [u8; 38] = "intx unavailable, using polling, bdf=\0"
+    if use_msix {
+        if msix_arm(state, idx, VEC_NVME, armed) {
+            kstate.set(state, sc(S_MSIX), 1)
+            return
+        }
+        kstate.set(state, sc(S_MSIX), 0)
+        klog.sayh(state, klog.L_WARN, lq(), (&l_msix_fb[0]) as u64, d)
+    } else {
+        kstate.set(state, sc(S_MSIX), 0)
+    }
+    if !intx_arm(state, idx, VEC_NVME, armed) {
+        arm_polling(state)
+        klog.sayh(state, klog.L_WARN, lq(), (&l_poll_fb[0]) as u64, d)
+    }
+}
+
 fn init(state: u64, use_msix: bool, armed: bool) -> bool {
-    var l_kein: [u8; 33] = "no NVMe controller on this bus\0\0\0"
-    var l_bar: [u8; 30] = "BAR0 unbrauchbar, phys \0\0\0\0\0\0\0"
-    var l_los: [u8; 26] = "controller found, BAR0 \0\0\0"
+    var l_none: [u8; 31] = "no NVMe controller on this bus\0"
+    var l_bar: [u8; 27] = "init failed at bar0, phys=\0"
+    var l_found: [u8; 24] = "controller found, BAR0 \0"
+    var l_map: [u8; 31] = "init failed at map_bar0, phys=\0"
+    var l_cap: [u8; 30] = "init failed at cap, cap/csts=\0"
+    var l_mqes: [u8; 31] = "init failed at mqes, cap/mqes=\0"
+    var l_dis: [u8; 37] = "init failed at cc_disable, cap/csts=\0"
+    var l_en: [u8; 36] = "init failed at cc_enable, cap/csts=\0"
+    var l_id: [u8; 34] = "init failed at identify, csts/st=\0"
+    var l_cq: [u8; 35] = "init failed at create_cq, csts/st=\0"
+    var l_sq: [u8; 35] = "init failed at create_sq, csts/st=\0"
+    var l_ok: [u8; 22] = "ready, blocks/qdepth=\0"
     kstate.set(state, sc(S_READY), 0)
+    kstate.set(state, sc(S_FAIL_STEP), F_NONE)
+    kstate.set(state, sc(S_NSZE), 0)
+    kstate.set(state, sc(S_LBADS), 0)
+    kstate.set(state, sc(S_NSID), 0)
+    kstate.set(state, sc(S_NSN), 0)
+    kstate.set(state, sc(S_NSLIST), 0)
+    kstate.set(state, sc(S_CAP), 0)
+    kstate.set(state, sc(S_CSTS), 0)
+    kstate.set(state, sc(S_MQES), 0)
+    kstate.set(state, sc(S_QDEPTH), 0)
+    kstate.set(state, sc(S_STATUS), 0)
     let idx: u64 = drvreg.find(state, drvreg.D_NVME, 0)
     if idx >= pci.MAX_DEV {
-        klog.say(state, klog.L_INFO, lq(), (&l_kein[0]) as u64)
+        kstate.set(state, sc(S_FAIL_STEP), F_NO_DEV)
+        klog.say(state, klog.L_INFO, lq(), (&l_none[0]) as u64)
         return false
     }
+    let d: u64 = pci.get(state, idx, pci.E_BDF)
     let phys: u64 = pci.bar(state, idx, 0)
+    kstate.set(state, sc(S_IDX), idx)
+    kstate.set(state, sc(S_BDF), d)
+    kstate.set(state, sc(S_BAR0), phys)
     if phys == 0 || pci.bar_is_io(state, idx, 0) {
+        kstate.set(state, sc(S_FAIL_STEP), F_BAR0)
         klog.sayh(state, klog.L_ERROR, lq(), (&l_bar[0]) as u64, phys)
         return false
     }
-    klog.sayh(state, klog.L_INFO, lq(), (&l_los[0]) as u64, phys)
+    klog.sayh(state, klog.L_INFO, lq(), (&l_found[0]) as u64, phys)
+    // Bring device to D0 and enable MSE + Bus Master before reading BAR0 registers:
+    // UEFI may leave an unused NVMe controller with MSE=0 (R_CAP then reads all-ones).
+    if kstate.mode_on(state, words_blk.M_NVMECLEARMSE) {
+        pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) & (~6) & 0xFFFF)
+    }
+    if pci.force_d0(d) {
+        wait_ms(state, 10)
+    }
+    pci.enable_master_upstream(state, d)
+    pci.enable_master(d)
     let b: u64 = apic.map_device(state, phys)
     if b == 0 {
+        kstate.set(state, sc(S_FAIL_STEP), F_MAP)
+        klog.sayh(state, klog.L_ERROR, lq(), (&l_map[0]) as u64, phys)
         return false
     }
-    kstate.set(state, sc(S_IDX), idx)
     kstate.set(state, sc(S_BASE), b)
-    kstate.set(state, sc(S_BDF), pci.get(state, idx, pci.E_BDF))
 
-    let cap: u64 = regio.read64_at(b, R_CAP)
+    var cap: u64 = regio.read64_at(b, R_CAP)
+    if kstate.mode_on(state, words_blk.M_NVMEBADCAP) {
+        cap = 0xFFFFFFFFFFFFFFFF
+    }
+    let csts0: u64 = regio.read32_at(b, R_CSTS)
+    kstate.set(state, sc(S_CAP), cap)
+    kstate.set(state, sc(S_CSTS), csts0)
     if cap == 0 || cap == 0xFFFFFFFFFFFFFFFF {
+        kstate.set(state, sc(S_FAIL_STEP), F_CAP)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_cap[0]) as u64, cap, csts0)
         return false
     }
     let dstrd: u64 = (cap >> 32) & 0xF
     kstate.set(state, sc(S_STRIDE), 4 << dstrd)
-    let mqes: u64 = (cap & 0xFFFF) + 1
-    if mqes < QDEPTH {
+    var mq: u64 = (cap & 0xFFFF) + 1
+    if kstate.mode_on(state, words_blk.M_NVMESMALLMQES) && mq > 16 {
+        mq = 16
+    }
+    kstate.set(state, sc(S_MQES), mq)
+    if mq < 2 {
+        kstate.set(state, sc(S_FAIL_STEP), F_MQES)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_mqes[0]) as u64, cap, mq)
         return false
     }
-
-    pci.enable_master(bdf(state))
-
-    if use_msix {
-        if !msix_arm(state, idx, VEC_NVME, armed) {
-            return false
-        }
-        kstate.set(state, sc(S_MSIX), 1)
-    } else {
-        intx_arm(state, idx, VEC_NVME, armed)
-        kstate.set(state, sc(S_MSIX), 0)
+    var qd: u64 = QDEPTH
+    if mq < qd {
+        qd = mq
     }
+    kstate.set(state, sc(S_QDEPTH), qd)
+
+    setup_irqs(state, idx, d, use_msix, armed)
 
     regio.write32_at(b, R_CC, 0)
     if !await_rdy(state, b, 0) {
+        let cs: u64 = regio.read32_at(b, R_CSTS)
+        kstate.set(state, sc(S_CSTS), cs)
+        kstate.set(state, sc(S_FAIL_STEP), F_RESET_OFF)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_dis[0]) as u64, cap, cs)
         return false
     }
 
@@ -311,31 +457,59 @@ fn init(state: u64, use_msix: bool, armed: bool) -> bool {
     regio.zero64(state + IOSQ_OFF, PAGE)
     regio.zero64(state + IOCQ_OFF, PAGE)
 
-    regio.write32_at(b, R_AQA, ((QDEPTH - 1) << 16) | (QDEPTH - 1))
-    regio.write64_at(b, R_ASQ, state + ASQ_OFF)
-    regio.write64_at(b, R_ACQ, state + ACQ_OFF)
+    regio.write32_at(b, R_AQA, ((qd - 1) << 16) | (qd - 1))
+    regio.write64_at(b, R_ASQ, mmframe.phys(state + ASQ_OFF))
+    regio.write64_at(b, R_ACQ, mmframe.phys(state + ACQ_OFF))
+    // CC: EN=1, CSS=0 (NVM), MPS=0 (4K pages), IOSQES=6 (64B), IOCQES=4 (16B)
     regio.write32_at(b, R_CC, CC_ENABLE | (6 << 16) | (4 << 20))
     if !await_rdy(state, b, 1) {
+        let cs: u64 = regio.read32_at(b, R_CSTS)
+        kstate.set(state, sc(S_CSTS), cs)
+        kstate.set(state, sc(S_FAIL_STEP), F_ENABLE_RDY)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_en[0]) as u64, cap, cs)
         return false
+    }
+    kstate.set(state, sc(S_CSTS), regio.read32_at(b, R_CSTS))
+    if poll_mode(state) {
+        regio.write32_at(b, R_INTMS, 0xFFFFFFFF)
     }
 
-    if !identify(state) {
+    ns_scan(state)
+    if !pick_primary_ns(state) {
+        let cs: u64 = regio.read32_at(b, R_CSTS)
+        kstate.set(state, sc(S_CSTS), cs)
+        kstate.set(state, sc(S_FAIL_STEP), F_IDENTIFY)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_id[0]) as u64, cs, last_status(state))
         return false
     }
-    ns_scan(state)
     if admin(state, A_SET_FEATURES, 0, 0, 0x07, 0) > 1 {
     }
-    let cq_cdw11: u64 = 1 | (1 << 1) | (0 << 16)
-    if admin(state, A_CREATE_CQ, 0, state + IOCQ_OFF,
-        ((QDEPTH - 1) << 16) | 1, cq_cdw11) != 0 {
+    var cq_cdw11: u64 = 1
+    if !poll_mode(state) {
+        cq_cdw11 = cq_cdw11 | (1 << 1)
+    }
+    let cq_st: u64 = admin(state, A_CREATE_CQ, 0, mmframe.phys(state + IOCQ_OFF),
+        ((qd - 1) << 16) | 1, cq_cdw11)
+    if cq_st != 0 {
+        let cs: u64 = regio.read32_at(b, R_CSTS)
+        kstate.set(state, sc(S_CSTS), cs)
+        kstate.set(state, sc(S_FAIL_STEP), F_CREATE_CQ)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_cq[0]) as u64, cs, cq_st)
         return false
     }
-    if admin(state, A_CREATE_SQ, 0, state + IOSQ_OFF,
-        ((QDEPTH - 1) << 16) | 1, 1 | (1 << 16)) != 0 {
+    let sq_st: u64 = admin(state, A_CREATE_SQ, 0, mmframe.phys(state + IOSQ_OFF),
+        ((qd - 1) << 16) | 1, 1 | (1 << 16))
+    if sq_st != 0 {
+        let cs: u64 = regio.read32_at(b, R_CSTS)
+        kstate.set(state, sc(S_CSTS), cs)
+        kstate.set(state, sc(S_FAIL_STEP), F_CREATE_SQ)
+        klog.sayhh(state, klog.L_ERROR, lq(), (&l_sq[0]) as u64, cs, sq_st)
         return false
     }
 
     kstate.set(state, sc(S_READY), 1)
+    kstate.set(state, sc(S_FAIL_STEP), F_NONE)
+    klog.say2(state, klog.L_INFO, lq(), (&l_ok[0]) as u64, blocks(state), qd)
     return true
 }
 
@@ -366,9 +540,9 @@ fn await_rdy(state: u64, b: u64, want: u64) -> bool {
     return false
 }
 
-fn identify(state: u64) -> bool {
+fn identify_ns(state: u64, nsid: u64) -> bool {
     regio.zero64(state + ID_OFF, PAGE)
-    if admin(state, A_IDENTIFY, 1, state + ID_OFF, 0, 0) != 0 {
+    if admin(state, A_IDENTIFY, nsid, mmframe.phys(state + ID_OFF), 0, 0) != 0 {
         return false
     }
     let nsze: u64 = __mmio_read64((state + ID_OFF) as *mut u64)
@@ -378,16 +552,38 @@ fn identify(state: u64) -> bool {
     if nsze == 0 || lbads < 9 || lbads > 16 {
         return false
     }
+    kstate.set(state, sc(S_NSID), nsid)
     kstate.set(state, sc(S_NSZE), nsze)
     kstate.set(state, sc(S_LBADS), lbads)
     return true
+}
+
+fn pick_primary_ns(state: u64) -> bool {
+    let n: u64 = ns_count(state)
+    var i: u64 = 0
+    while i < n {
+        if ns_id(state, i) == 1 && ns_blocks(state, i) != 0 {
+            kstate.set(state, sc(S_NSID), 1)
+            kstate.set(state, sc(S_NSZE), ns_blocks(state, i))
+            kstate.set(state, sc(S_LBADS), ns_shift(state, i))
+            return true
+        }
+        i = i + 1
+    }
+    if n > 0 && ns_blocks(state, 0) != 0 {
+        kstate.set(state, sc(S_NSID), ns_id(state, 0))
+        kstate.set(state, sc(S_NSZE), ns_blocks(state, 0))
+        kstate.set(state, sc(S_LBADS), ns_shift(state, 0))
+        return true
+    }
+    return identify_ns(state, 1)
 }
 
 fn ns_scan(state: u64) -> u64 {
     kstate.set(state, sc(S_NSN), 0)
     kstate.set(state, sc(S_NSLIST), 0)
     regio.zero64(state + ID_OFF, PAGE)
-    if admin(state, A_IDENTIFY, 0, state + ID_OFF, 2, 0) != 0 {
+    if admin(state, A_IDENTIFY, 0, mmframe.phys(state + ID_OFF), 2, 0) != 0 {
         return 0
     }
     var found: u64 = 0
@@ -416,15 +612,16 @@ fn ns_scan(state: u64) -> u64 {
     while k < n {
         let id: u64 = kstate.get(state, sc(NS_TAB + k * 32 + N_ID))
         regio.zero64(state + ID_OFF, PAGE)
-        if admin(state, A_IDENTIFY, id, state + ID_OFF, 0, 0) == 0 {
+        if admin(state, A_IDENTIFY, id, mmframe.phys(state + ID_OFF), 0, 0) == 0 {
             let nsze: u64 = __mmio_read64((state + ID_OFF) as *mut u64)
             let flbas: u64 = __mmio_read8((state + ID_OFF + 26) as *mut u8) as u64
             let fmt: u64 = flbas & 0xF
             let lbads: u64 = __mmio_read8(
                 (state + ID_OFF + 128 + fmt * 4 + 2) as *mut u8) as u64
             if nsze != 0 && lbads >= 9 && lbads <= 16 {
-                kstate.set(state, sc(NS_TAB + k * 32 + N_BLOCKS), nsze)
-                kstate.set(state, sc(NS_TAB + k * 32 + N_LBADS), lbads)
+                kstate.set(state, sc(NS_TAB + ok * 32 + N_ID), id)
+                kstate.set(state, sc(NS_TAB + ok * 32 + N_BLOCKS), nsze)
+                kstate.set(state, sc(NS_TAB + ok * 32 + N_LBADS), lbads)
                 ok = ok + 1
             }
         }
@@ -540,16 +737,23 @@ fn identify_ctrl(state: u64, dst: u64) -> bool {
         return false
     }
     regio.zero64(dst, PAGE)
-    if admin(state, A_IDENTIFY, 0, dst, 1, 0) != 0 {
+    if admin(state, A_IDENTIFY, 0, mmframe.phys(dst), 1, 0) != 0 {
         return false
     }
     return true
 }
 
 fn msix_arm(state: u64, idx: u64, vector: u64, armed: bool) -> bool {
+    if kstate.mode_on(state, words_blk.M_NVMENOMSIX) {
+        return false
+    }
     let d: u64 = pci.get(state, idx, pci.E_BDF)
     let cap: u64 = pci.get(state, idx, pci.E_MSIX)
     if cap == 0 {
+        return false
+    }
+    let lapic: u64 = apic.lapic_phys(state)
+    if lapic == 0 {
         return false
     }
     let table: u64 = pci.cfg_read32(d, cap + 4)
@@ -562,7 +766,7 @@ fn msix_arm(state: u64, idx: u64, vector: u64, armed: bool) -> bool {
     if tbase == 0 {
         return false
     }
-    regio.write32_at(tbase, 0, apic.lapic_phys(state) | ((apic.id(state) & 0xFF) << 12))
+    regio.write32_at(tbase, 0, lapic | ((apic.id(state) & 0xFF) << 12))
     regio.write32_at(tbase, 4, 0)
     regio.write32_at(tbase, 8, vector & 0xFF)
     var ctrl: u64 = 1
@@ -576,19 +780,25 @@ fn msix_arm(state: u64, idx: u64, vector: u64, armed: bool) -> bool {
     return true
 }
 
-fn intx_arm(state: u64, idx: u64, vector: u64, armed: bool) {
+fn intx_arm(state: u64, idx: u64, vector: u64, armed: bool) -> bool {
     let d: u64 = pci.get(state, idx, pci.E_BDF)
-    pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) & 0xFBFF)
+    if kstate.mode_on(state, words_blk.M_NVMENOMSIX) {
+        pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) | 0x400)
+        return false
+    }
     let gsi: u64 = aml.gsi_or_line(state, idx)
     if gsi == 0 || gsi > 23 {
-        return
+        pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) | 0x400)
+        return false
     }
+    pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) & 0xFBFF)
     if armed {
         apic.route(state, gsi, vector, apic.id(state), true, true)
     } else {
         apic.route(state, gsi, vector, apic.id(state), true, true)
         apic.mask_gsi(state, gsi)
     }
+    return true
 }
 
 fn irq(state: u64) {
@@ -597,11 +807,12 @@ fn irq(state: u64) {
 }
 
 fn drain(state: u64) -> u64 {
+    let qd: u64 = qdepth(state)
     let cq: u64 = state + IOCQ_OFF
     var head: u64 = kstate.get(state, sc(S_CQ_HEAD))
     var phase: u64 = kstate.get(state, sc(S_PHASE))
     var got: u64 = 0
-    while got < QDEPTH {
+    while got < qd {
         let d3: u64 = cqe(cq, head, 3)
         if ((d3 >> 16) & 1) != phase {
             break
@@ -611,7 +822,7 @@ fn drain(state: u64) -> u64 {
             kstate.set(state, sc(S_GOT), 1)
         }
         head = head + 1
-        if head >= QDEPTH {
+        if head >= qd {
             head = 0
             phase = 1 - phase
         }
@@ -631,7 +842,7 @@ fn arm_polling(state: u64) {
 }
 
 fn run_io(state: u64, opcode: u64, lba: u64, count: u64, addr: u64, len: u64) -> bool {
-    return run_io_ns(state, opcode, 1, lba, count, addr, len)
+    return run_io_ns(state, opcode, active_nsid(state), lba, count, addr, len)
 }
 
 fn run_io_ns(state: u64, opcode: u64, nsid: u64, lba: u64, count: u64,
@@ -667,7 +878,7 @@ fn submit(state: u64, opcode: u64, nsid: u64, lba: u64, count: u64,
     command(sq, tail, opcode, cid, nsid, bus, prp2_of(bus, len),
         lba & 0xFFFFFFFF, lba >> 32, (count - 1) & 0xFFFF)
     tail = tail + 1
-    if tail >= QDEPTH {
+    if tail >= qdepth(state) {
         tail = 0
     }
     kstate.set(state, sc(S_SQ_TAIL), tail)
@@ -678,7 +889,7 @@ fn submit(state: u64, opcode: u64, nsid: u64, lba: u64, count: u64,
 }
 
 fn lose_doorbell(state: u64, cid: u64) -> bool {
-    return kstate.mode_on(state, kstate.M_NVMELOST) && cid == LOST_CID
+    return kstate.mode_on(state, words_blk.M_NVMELOST) && cid == LOST_CID
         && kstate.get(state, sc(S_RESETS)) == 0
 }
 
@@ -700,7 +911,7 @@ fn timed_out(state: u64) -> bool {
 }
 
 fn reset_controller(state: u64) {
-    if kstate.mode_on(state, kstate.M_NVMENORESET) {
+    if kstate.mode_on(state, modeadhoc.M_NVMENORESET) {
         return
     }
     kstate.set(state, sc(S_READY), 0)
@@ -728,7 +939,7 @@ fn waiting_over(state: u64, limit: u64, start: u64) -> bool {
     if limit != 0 {
         return tscwait.passed(limit, 0, 0)
     }
-    return kstate.get(state, kstate.TICKS) - start > TICK_LIMIT
+    return kstate.get(state, ksproc.TICKS) - start > TICK_LIMIT
 }
 
 fn await(state: u64) -> bool {
@@ -744,7 +955,7 @@ fn await(state: u64) -> bool {
         }
         return timed_out(state)
     }
-    let start: u64 = kstate.get(state, kstate.TICKS)
+    let start: u64 = kstate.get(state, ksproc.TICKS)
     while kstate.get(state, sc(S_GOT)) == 0 {
         if waiting_over(state, limit, start) {
             return timed_out(state)
@@ -755,11 +966,58 @@ fn await(state: u64) -> bool {
     return kstate.get(state, sc(S_STATUS)) == 0
 }
 
+fn copy_sector(dst: u64, src: u64) {
+    var i: u64 = 0
+    while i < SECTOR {
+        __mmio_write64((dst + i) as *mut u64, __mmio_read64((src + i) as *mut u64))
+        i = i + 8
+    }
+}
+
+// Translate 512-byte logical sectors onto 4K-native (or 1K/2K) NVMe namespaces
+// via the page-aligned bounce buffer BUF_B so 512B callers never overrun memory.
+fn read_block_wide(state: u64, lba512: u64, dst: u64, sh: u64) -> bool {
+    let ratio: u64 = 1 << (sh - 9)
+    let lba_bytes: u64 = 1 << sh
+    let nlba: u64 = lba512 / ratio
+    let off: u64 = (lba512 % ratio) * SECTOR
+    let bounce: u64 = state + BUF_B
+    if !run_io(state, IO_READ, nlba, 1, bounce, lba_bytes) {
+        return false
+    }
+    copy_sector(dst, bounce + off)
+    return true
+}
+
+fn write_block_wide(state: u64, lba512: u64, src: u64, sh: u64) -> bool {
+    let ratio: u64 = 1 << (sh - 9)
+    let lba_bytes: u64 = 1 << sh
+    let nlba: u64 = lba512 / ratio
+    let off: u64 = (lba512 % ratio) * SECTOR
+    let bounce: u64 = state + BUF_B
+    if !run_io(state, IO_READ, nlba, 1, bounce, lba_bytes) {
+        return false
+    }
+    copy_sector(bounce + off, src)
+    return run_io(state, IO_WRITE, nlba, 1, bounce, lba_bytes)
+}
+
 fn read_block(state: u64, lba: u64, dst: u64) -> bool {
+    let sh: u64 = block_shift(state)
+    if sh > 9 && sh <= 12 {
+        return read_block_wide(state, lba, dst, sh)
+    }
     return run_io(state, IO_READ, lba, 1, dst, SECTOR)
 }
 
 fn write_block(state: u64, lba: u64, src: u64) -> bool {
+    let sh: u64 = block_shift(state)
+    if sh > 9 && sh <= 12 {
+        if !write_block_wide(state, lba, src, sh) {
+            return false
+        }
+        return flush(state)
+    }
     if !run_io(state, IO_WRITE, lba, 1, src, SECTOR) {
         return false
     }
@@ -767,6 +1025,20 @@ fn write_block(state: u64, lba: u64, src: u64) -> bool {
 }
 
 fn write_many(state: u64, lba: u64, count: u64, src: u64) -> bool {
+    let sh: u64 = block_shift(state)
+    if sh > 9 && sh <= 12 {
+        if count == 0 {
+            return false
+        }
+        var i: u64 = 0
+        while i < count {
+            if !write_block_wide(state, lba + i, src + i * SECTOR, sh) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
     let len: u64 = count * SECTOR
     if count == 0 || len > 2 * PAGE || (src & (PAGE - 1)) + len > 2 * PAGE {
         return false
@@ -775,6 +1047,17 @@ fn write_many(state: u64, lba: u64, count: u64, src: u64) -> bool {
 }
 
 fn read_many(state: u64, lba: u64, count: u64, dst: u64) -> bool {
+    let sh: u64 = block_shift(state)
+    if sh > 9 && sh <= 12 {
+        var i: u64 = 0
+        while i < count {
+            if !read_block_wide(state, lba + i, dst + i * SECTOR, sh) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
     let len: u64 = count * SECTOR
     if len > 2 * PAGE {
         return false
@@ -785,6 +1068,17 @@ fn read_many(state: u64, lba: u64, count: u64, dst: u64) -> bool {
 const RUN_SECTORS: u64 = 8
 
 fn read_run(state: u64, lba: u64, count: u64, dst: u64) -> bool {
+    let sh: u64 = block_shift(state)
+    if sh > 9 && sh <= 12 {
+        var i: u64 = 0
+        while i < count {
+            if !read_block_wide(state, lba + i, dst + i * SECTOR, sh) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
     var done: u64 = 0
     while done < count {
         var n: u64 = count - done

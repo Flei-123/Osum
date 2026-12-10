@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvstream
+import drv.video.v4l2.v4l2buf
+import drv.video.v4l2.v4l2fmt
+import drv.video.v4l2.v4l2uapi
+import lib.errno
+import sched.signal
+import sys.sysuser
+
+export { run, dispatch }
+
+const DIR_WRITE: u64 = 1
+const DIR_READ: u64 = 2
+const WAIT_SPIN_US: u64 = 250
+const WAIT_SPINS: u64 = 20000 // about 5 s, then DQBUF gives up with EIO instead of hanging a task for ever
+
+fn expected_size(nr: u64) -> u64 {
+    if nr == v4l2uapi.NR_QUERYCAP {
+        return v4l2uapi.SIZE_QUERYCAP
+    }
+    if nr == v4l2uapi.NR_ENUM_FMT {
+        return v4l2uapi.SIZE_FMTDESC
+    }
+    if nr == v4l2uapi.NR_G_FMT || nr == v4l2uapi.NR_S_FMT || nr == v4l2uapi.NR_TRY_FMT {
+        return v4l2uapi.SIZE_FORMAT
+    }
+    if nr == v4l2uapi.NR_REQBUFS {
+        return v4l2uapi.SIZE_REQBUFS
+    }
+    if nr == v4l2uapi.NR_QUERYBUF || nr == v4l2uapi.NR_QBUF || nr == v4l2uapi.NR_DQBUF {
+        return v4l2uapi.SIZE_BUFFER
+    }
+    if nr == v4l2uapi.NR_STREAMON || nr == v4l2uapi.NR_STREAMOFF || nr == v4l2uapi.NR_G_INPUT
+        || nr == v4l2uapi.NR_S_INPUT {
+        return v4l2uapi.SIZE_INT
+    }
+    if nr == v4l2uapi.NR_G_PARM || nr == v4l2uapi.NR_S_PARM {
+        return v4l2uapi.SIZE_STREAMPARM
+    }
+    if nr == v4l2uapi.NR_ENUMINPUT {
+        return v4l2uapi.SIZE_INPUT
+    }
+    if nr == v4l2uapi.NR_ENUM_FRAMESIZES {
+        return v4l2uapi.SIZE_FRMSIZE
+    }
+    if nr == v4l2uapi.NR_ENUM_FRAMEINTERVALS {
+        return v4l2uapi.SIZE_FRMIVAL
+    }
+    return 0
+}
+
+fn run_format(state: u64, nr: u64, a: u64) -> u64 {
+    if nr == v4l2uapi.NR_G_FMT {
+        return v4l2fmt.get_fmt(state, a)
+    }
+    if nr == v4l2uapi.NR_S_FMT {
+        return v4l2fmt.set_fmt(state, a, true)
+    }
+    if nr == v4l2uapi.NR_TRY_FMT {
+        return v4l2fmt.set_fmt(state, a, false)
+    }
+    if nr == v4l2uapi.NR_ENUM_FMT {
+        return v4l2fmt.enum_fmt(state, a)
+    }
+    if nr == v4l2uapi.NR_ENUM_FRAMESIZES {
+        return v4l2fmt.enum_framesizes(state, a)
+    }
+    if nr == v4l2uapi.NR_ENUM_FRAMEINTERVALS {
+        return v4l2fmt.enum_frameintervals(state, a)
+    }
+    if nr == v4l2uapi.NR_G_PARM || nr == v4l2uapi.NR_S_PARM {
+        return v4l2fmt.get_parm(state, a)
+    }
+    return errno.E_NOTTY
+}
+
+fn run_input(state: u64, nr: u64, a: u64) -> u64 {
+    if nr == v4l2uapi.NR_ENUMINPUT {
+        return v4l2fmt.enum_input(a)
+    }
+    if nr == v4l2uapi.NR_G_INPUT {
+        return 0
+    }
+    if nr == v4l2uapi.NR_S_INPUT && v4l2uapi.rd32(a, 0) == 0 {
+        return 0
+    }
+    return errno.E_INVAL
+}
+
+// One ioctl on a kernel argument buffer; returns 0 or a positive errno. DQBUF reports E_AGAIN when nothing is ready.
+fn run(state: u64, req: u64, a: u64) -> u64 {
+    let nr: u64 = v4l2uapi.ioc_nr(req)
+    if v4l2uapi.ioc_type(req) != v4l2uapi.IOC_TYPE || expected_size(nr) == 0 || v4l2uapi.ioc_size(req) != expected_size(nr) {
+        return errno.E_NOTTY
+    }
+    if nr == v4l2uapi.NR_QUERYCAP {
+        return v4l2fmt.query_cap(a)
+    }
+    if nr == v4l2uapi.NR_REQBUFS {
+        return v4l2buf.reqbufs(state, a)
+    }
+    if nr == v4l2uapi.NR_QUERYBUF {
+        return v4l2buf.querybuf(state, a)
+    }
+    if nr == v4l2uapi.NR_QBUF {
+        return v4l2buf.qbuf(state, a)
+    }
+    if nr == v4l2uapi.NR_DQBUF {
+        return v4l2buf.dqbuf(state, a)
+    }
+    if nr == v4l2uapi.NR_STREAMON {
+        return v4l2buf.streamon(state, a)
+    }
+    if nr == v4l2uapi.NR_STREAMOFF {
+        return v4l2buf.streamoff(state, a)
+    }
+    if nr == v4l2uapi.NR_ENUMINPUT || nr == v4l2uapi.NR_G_INPUT || nr == v4l2uapi.NR_S_INPUT {
+        return run_input(state, nr, a)
+    }
+    return run_format(state, nr, a)
+}
+
+fn wait_dqbuf(state: u64, me: u64, a: u64) -> u64 {
+    var spins: u64 = 0
+    while spins < WAIT_SPINS {
+        uvstream.pump_wait(state, WAIT_SPIN_US)
+        let r: u64 = v4l2buf.dqbuf(state, a)
+        if r != errno.E_AGAIN {
+            return r
+        }
+        if signal.interrupted(state, me) {
+            return errno.E_INTR
+        }
+        spins = spins + 1
+    }
+    return errno.E_IO
+}
+
+fn dispatch(state: u64, me: u64, req: u64, arg: u64, nonblock: bool) -> u64 {
+    let size: u64 = v4l2uapi.ioc_size(req)
+    if size > v4l2uapi.ARG_MAX {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    var kbuf: [u8; 256] = [0 as u8; 256]
+    let a: u64 = (&kbuf[0]) as u64
+    let dir: u64 = req >> 30
+    if (dir & DIR_WRITE) != 0 && size != 0 && !sysuser.copy_in(state, me, a, arg, size) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var r: u64 = run(state, req, a)
+    if r == errno.E_AGAIN && v4l2uapi.ioc_nr(req) == v4l2uapi.NR_DQBUF && !nonblock {
+        r = wait_dqbuf(state, me, a)
+    }
+    if r != 0 {
+        return sysuser.neg(r)
+    }
+    if (dir & DIR_READ) != 0 && size != 0 && !sysuser.copy_out(state, me, arg, a, size) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}

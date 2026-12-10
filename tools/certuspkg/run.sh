@@ -13,6 +13,7 @@ OPK=${OPK:-$(python3 tools/lib/opkpfad.py)}
 PROGS="sh ls cat echo opk apprights"
 finish() { echo "CERTUSPKG: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit $?; }
 
+grep -qx 'version=0.0.0' assets/apps/certus.osp/INFO && ok "placeholder bundle is version 0.0.0 (the Store offers the package as an update)" || bad "placeholder bundle is not version 0.0.0"
 [ -f assets/apps/certus.osp/STORE_ONLY ] && ok "bundle is STORE_ONLY" || bad "bundle is not STORE_ONLY"
 grep -q 'apps/certus.osp/start' etc/handlers.conf && ! grep -q '/bin/certus' etc/handlers.conf && ok "handlers.conf points at the package path" || bad "handlers.conf still names /bin/certus"
 grep -E '^ *pdfview open ' tools/usbimg/build.sh | grep -qw certus && bad "base image PROGS still holds certus" || ok "base image PROGS has no certus"

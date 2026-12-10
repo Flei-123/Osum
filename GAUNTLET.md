@@ -1,5 +1,5 @@
 # Gauntlet-Log — osum-glas
-**Ziel:** ZIEL: Das Aussehen von OrientOS/Osum frei einstellbar machen — Justin will in den Einstellungen die ECKENRUNDUNG stufenlos regeln und die TASKLEISTE (und Fenster) TRANSPARENT bzw. als Milchglas haben. Repo /root/osum-glas, Zweig glas, Sprache Firn (.fi), alles ohne C/Rust/JS, ohne libc.
+**Ziel:** ZIEL: Das Aussehen von OrientOS/Osum frei einstellbar machen — the Boss will in den Einstellungen die ECKENRUNDUNG stufenlos regeln und die TASKLEISTE (und Fenster) TRANSPARENT bzw. als Milchglas haben. Repo /root/osum-glas, Zweig glas, Sprache Firn (.fi), alles ohne C/Rust/JS, ohne libc.
 
 AUSGANGSLAGE, GENAU SO VORGEFUNDEN:
 - Es gibt bereits ein Theme-System (Runde THEMESTORE): /etc/theme.conf, assets/themes/*.preset (10 Vorlagen), kernel/user/template.fi mit `parse_key`, das GENAU SIEBEN Schluessel kennt (name, scheme, mode, shape, accent, edge, align) und jeden anderen als schlecht zaehlt — das ist die Sicherheitszusage "in einer Vorlage steckt kein Pfad, kein Befehl, kein Kennwort". Diese Zusage MUSS erhalten bleiben; die Schluesselliste darf waechst, aber jeder neue Schluessel ist eine ZAHL oder ein Wort aus einer festen Menge, niemals Text freier Form.

@@ -1,0 +1,343 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import bootcfg
+import bootdual
+import busy
+import devnameio
+import dualkern
+import editionio
+import fuiscene
+import instaccount
+import instaccstash
+import instfail
+import instkern
+import instlog
+import instrun
+import libc.io
+import kbdconf
+import lineout
+import libc.text
+import ulib
+import wunlock
+import installer.insdual
+import installer.insptable
+import installer.insacctio
+import installer.insbase
+import installer.insdisk
+import installer.insstep
+
+static mut m_account: [u8; 20] = "installer: account=\0"
+
+static mut m_re_del: [u8; 23] = "installer: delete part\0"
+
+static mut PHASE_START_PCT: [u64; 6] = [0, 0, 3, 8, 82, 96]
+
+static mut m_step: [u8; 18] = "installer: step=\0\0"
+
+static mut m_at: [u8; 15] = "installer: at=\0"
+
+static mut m_d_menu: [u8; 17] = "installer: menu=\0"
+
+fn account_write() -> bool {
+    let _kbd_saved: bool = kbdconf.save(kbdconf.current())
+    if insbase.account_on == 0 {
+        return true
+    }
+    insdisk.say(insdisk.ptr((&m_account[0 as usize]) as u64))
+    lineout.end_line()
+    var succeeded: bool = instaccstash.save(insdual.acct_name())
+    if succeeded {
+        instaccstash.drop_identity()
+        succeeded = instaccount.create(insdual.acct_name(), insdual.acct_name(), insacctio.acct_pw1())
+        if succeeded && devnameio.write_name(insdual.dev_name()) != devnameio.F_NONE {
+            succeeded = false
+            instaccount.fail_with(instaccount.F_WRITE, 0)
+        }
+        if succeeded && editionio.activate(insdual.edition_id()) != editionio.E_NONE {
+            succeeded = false
+            instaccount.fail_with(instaccount.F_WRITE, 0)
+        }
+    } else {
+        instaccount.fail_with(instaccount.F_STASH, 0)
+    }
+    if !succeeded {
+        instfail.note(instfail.R_ACCOUNT, 0, instaccount.fail_detail())
+        report_at(90 + instaccount.fail_reason())
+        insacctio.account_restore()
+    } else {
+        ulib.strcpy(insdisk.ptr((&insbase.done_name[0 as usize]) as u64), insdual.acct_name())
+    }
+    fuiscene.entry_set(insbase.K_ACCT_PW1, (&insbase.a_empty[0 as usize]) as u64)
+    fuiscene.entry_set(insbase.K_ACCT_PW2, (&insbase.a_empty[0 as usize]) as u64)
+    return succeeded
+}
+
+fn install_beside(dev: u64, wstat: u64, w_step: u64) -> bool {
+    if wunlock.protected(dev) {
+        return false
+    }
+    if !wunlock.unlock(dev) {
+        return false
+    }
+    let ok: bool = install_beside_raw(dev, wstat, w_step)
+    insacctio.account_restore()
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    wunlock.relock()
+    return ok
+}
+
+fn install_beside_raw(dev: u64, wstat: u64, w_step: u64) -> bool {
+
+    let src_fd: u64 = ulib.sys(ulib.SYS_OPEN,
+        insdisk.ptr((&insbase.d_source[0 as usize]) as u64), 0, 0)
+    if ulib.bad(src_fd) {
+        report_at(70)
+        return false
+    }
+    if instkern.check_source(src_fd) == 0 {
+        report_at(71)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if !instkern.kernel_ready() {
+        report_at(90)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    let src_sect: u64 = io.size_of(insdisk.ptr((&insbase.d_source[0 as usize]) as u64))
+        / instkern.BS
+
+    insacctio.hardware_stage()
+    if !account_write() {
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    let dst_fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, ulib.O_RDWR, 0)
+    if ulib.bad(dst_fd) {
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        report_at(72)
+        return false
+    }
+    let sect_count: u64 = io.size_of(dev) / instkern.BS
+
+    let n: u64 = dualkern.read_table(dst_fd, sect_count)
+    if n == 0 || !dualkern.gpt_verify() {
+        report_at(73)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if !dualkern.find_gap(65536) {
+        report_at(74)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    let from_pos: u64 = dualkern.gap_start()
+    let to_pos: u64 = dualkern.gap_end()
+    let espi: u64 = dualkern.find_esp()
+    if espi >= dualkern.entry_count() {
+        report_at(75)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    if !dualkern.esp_big_enough(espi) {
+        report_at(76)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    if to_pos - from_pos + 1 < src_sect {
+        report_at(77)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    report_step(w_step, instkern.S_GPT)
+    let nr: u64 = dualkern.write_beside(dst_fd, from_pos, to_pos)
+    if nr == 0 {
+        report_at(78)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    insbase.d_new_nr = nr
+    let _lg: bool = instlog.open(dst_fd, sect_count, insstep.first_start())
+    insdisk.say(insdisk.ptr((&insbase.m_d_new[0 as usize]) as u64))
+    insdisk.say_space()
+    lineout.add_unum(nr)
+    insdisk.say_space()
+    lineout.add_unum(from_pos)
+    insdisk.say_space()
+    lineout.add_unum(to_pos)
+    lineout.end_line()
+
+    report_step(w_step, instkern.S_COPY)
+    if !instrun.copy_pumped(dst_fd, src_fd, from_pos, src_sect) {
+        busy.close()
+        report_at(79)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+
+    report_step(w_step, instkern.S_GROW)
+    if instrun.grow_pumped(dst_fd, from_pos, to_pos - from_pos + 1) == 0 {
+        busy.close()
+        report_at(80)
+        ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+        return false
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    instlog.close()
+    ulib.sys(ulib.SYS_CLOSE, dst_fd, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, src_fd, 0, 0)
+
+    report_step(w_step, instkern.S_BOOT)
+    instrun.show_boot()
+
+    esp_name_nr(dev, espi + 1)
+    insdisk.say(insdisk.ptr((&insbase.m_esp[0 as usize]) as u64))
+    insdisk.say(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64))
+    lineout.end_line()
+    if !bootloader_dual() {
+        busy.close()
+        return false
+    }
+    busy.close()
+    return true
+}
+
+fn find_target() -> u64 {
+    var i: u64 = 0
+    while i < dualkern.entry_count() {
+        if dualkern.p_start(i) == insbase.sel_start && dualkern.p_end(i) == insbase.sel_end && dualkern.osum_target(i) {
+            return i
+        }
+        i = i + 1
+    }
+    return 0xFFFFFFFFFFFFFFFF
+}
+
+fn close_two(a: u64, b: u64) {
+    ulib.sys(ulib.SYS_CLOSE, a, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, b, 0, 0)
+}
+
+fn delete_leftover(dev: u64) -> bool {
+    if wunlock.protected(dev) {
+        return false
+    }
+    if !wunlock.unlock(dev) {
+        return false
+    }
+    insdisk.say(insdisk.ptr((&m_re_del[0 as usize]) as u64))
+    lineout.end_line()
+    var ok: bool = false
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, ulib.O_RDWR, 0)
+    if !ulib.bad(fd) {
+        let sect_count: u64 = io.size_of(dev) / instkern.BS
+        if dualkern.read_table(fd, sect_count) != 0 && dualkern.gpt_verify() {
+            let ti: u64 = find_target_any()
+            if ti < dualkern.entry_count() {
+                ok = dualkern.delete_entry(fd, ti)
+            }
+        }
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+        ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    }
+    wunlock.relock()
+    insptable.fetch_table(dev)
+    return ok
+}
+
+fn find_target_any() -> u64 {
+    var i: u64 = 0
+    while i < dualkern.entry_count() {
+        if dualkern.p_start(i) == insbase.sel_start && dualkern.p_end(i) == insbase.sel_end && dualkern.p_typ(i) == dualkern.T_OSUM {
+            return i
+        }
+        i = i + 1
+    }
+    return 0xFFFFFFFFFFFFFFFF
+}
+
+fn report_at(n: u64) {
+    insdisk.say(insdisk.ptr((&m_at[0 as usize]) as u64))
+    lineout.add_unum(n)
+    lineout.end_line()
+}
+
+fn overall_pct(nr: u64) -> u64 {
+    if nr == 0 || nr > 5 {
+        return 0
+    }
+    let from: u64 = PHASE_START_PCT[nr as usize]
+    if nr == instkern.S_COPY {
+        return from + (PHASE_START_PCT[4] - from) * instkern.progress_permille() / 1000
+    }
+    return from
+}
+
+fn report_step(w_step: u64, nr: u64) {
+    insbase.st_show = nr
+    insbase.st_pct = overall_pct(nr)
+    instfail.log_step(nr, instkern.progress_permille())
+    insstep.build_step()
+    fuiscene.refresh()
+    fuiscene.repaint_now()
+    insdisk.say(insdisk.ptr((&m_step[0 as usize]) as u64))
+    lineout.add_unum(nr)
+    insdisk.say_space()
+    lineout.add_unum(instkern.progress_permille())
+    lineout.end_line()
+}
+
+fn esp_name_nr(dev: u64, nr: u64) {
+    ulib.strcpy(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64), dev)
+    let n: u64 = text.length(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64))
+    if n + 2 < 24 && nr >= 1 && nr <= 9 {
+        __mmio_write8((insdisk.ptr((&insbase.d_esp[0 as usize]) as u64) + n) as *mut u8,
+            (48 + nr) as u8)
+        __mmio_write8((insdisk.ptr((&insbase.d_esp[0 as usize]) as u64) + n + 1) as *mut u8,
+            0 as u8)
+    }
+}
+
+fn esp_name(dev: u64) {
+    ulib.strcpy(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64), dev)
+    let n: u64 = text.length(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64))
+    if n + 2 < 24 {
+        __mmio_write8((insdisk.ptr((&insbase.d_esp[0 as usize]) as u64) + n) as *mut u8, 49 as u8)
+        __mmio_write8((insdisk.ptr((&insbase.d_esp[0 as usize]) as u64) + n + 1) as *mut u8, 0 as u8)
+    }
+}
+
+fn bootloader_dual() -> bool {
+    if !bootdual.mount(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64)) {
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, 60)
+        report_at(60)
+        return false
+    }
+    var code: u64 = bootdual.place_files(bootcfg.KIND_INSTALLER)
+    insdisk.say(insdisk.ptr((&m_d_menu[0 as usize]) as u64))
+    lineout.add_unum(bootdual.menu_entries())
+    lineout.end_line()
+    if code == bootdual.E_NONE {
+        code = bootdual.commit(insdisk.ptr((&insbase.d_esp[0 as usize]) as u64))
+    } else {
+        bootdual.unmount()
+    }
+    if code != bootdual.E_NONE {
+        instfail.note(instfail.R_BOOT, instkern.S_BOOT, code)
+        report_at(code)
+        return false
+    }
+    return true
+}

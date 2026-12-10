@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import fs.unixsock
+import mm.mmframe
+import gfx.drm.drmuapi
+import gfx.drm.drmgem
+import gfx.drm.gpucore.gcuapi
+import gfx.drm.gpucore.gcdev
+
+export { NONE, create, destroy, bind, lookup, translate, client_gone, live_vms, live_binds }
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const MAX_VM: u64 = 32
+const MAX_BIND: u64 = 128
+const PAGE: u64 = 4096
+
+static mut vm_owner: [u64; 32] = [0 as u64; 32]
+// bind_vm holds vm index + 1 (0 = free entry). A binding holds its own shm reference, so closing
+// the GEM handle while it is still mapped keeps the pages alive until UNMAP (like a VMA on Linux).
+static mut bind_vm: [u64; 128] = [0 as u64; 128]
+static mut bind_va: [u64; 128] = [0 as u64; 128]
+static mut bind_len: [u64; 128] = [0 as u64; 128]
+static mut bind_shm: [u64; 128] = [0 as u64; 128]
+static mut bind_off: [u64; 128] = [0 as u64; 128]
+
+fn lookup(c: u64, id: u64) -> u64 {
+    if id == 0 || id > MAX_VM || vm_owner[(id - 1) as usize] != c {
+        return NONE
+    }
+    return id - 1
+}
+
+fn create(c: u64, a: u64) -> u64 {
+    if drmuapi.r32(a) != 0 {
+        return errno.E_INVAL
+    }
+    var i: u64 = 0
+    while i < MAX_VM {
+        if vm_owner[i as usize] == 0 {
+            vm_owner[i as usize] = c
+            drmuapi.w32(a + 4, i + 1)
+            return 0
+        }
+        i = i + 1
+    }
+    return errno.E_NOSPC
+}
+
+fn drop_bind(state: u64, b: u64) {
+    unixsock.shm_unref(state, bind_shm[b as usize])
+    bind_vm[b as usize] = 0
+}
+
+fn release(state: u64, vm: u64) {
+    var b: u64 = 0
+    while b < MAX_BIND {
+        if bind_vm[b as usize] == vm + 1 {
+            drop_bind(state, b)
+        }
+        b = b + 1
+    }
+    vm_owner[vm as usize] = 0
+}
+
+fn destroy(state: u64, vm: u64) {
+    release(state, vm)
+}
+
+fn overlaps(vm: u64, va: u64, len: u64) -> bool {
+    var b: u64 = 0
+    while b < MAX_BIND {
+        if bind_vm[b as usize] == vm + 1 && va < bind_va[b as usize] + bind_len[b as usize] && bind_va[b as usize] < va + len {
+            return true
+        }
+        b = b + 1
+    }
+    return false
+}
+
+fn find_exact(vm: u64, va: u64, len: u64) -> u64 {
+    var b: u64 = 0
+    while b < MAX_BIND {
+        if bind_vm[b as usize] == vm + 1 && bind_va[b as usize] == va && bind_len[b as usize] == len {
+            return b
+        }
+        b = b + 1
+    }
+    return NONE
+}
+
+fn free_bind() -> u64 {
+    var b: u64 = 0
+    while b < MAX_BIND {
+        if bind_vm[b as usize] == 0 {
+            return b
+        }
+        b = b + 1
+    }
+    return NONE
+}
+
+fn range_ok(va: u64, off: u64, len: u64) -> bool {
+    let top: u64 = 1 << gcdev.va_bits()
+    return len != 0 && ((va | off | len) & (PAGE - 1)) == 0 && va < top && len <= top - va
+}
+
+fn map(state: u64, c: u64, vm: u64, a: u64) -> u64 {
+    let off: u64 = drmuapi.r64(a + 16)
+    let va: u64 = drmuapi.r64(a + 24)
+    let len: u64 = drmuapi.r64(a + 32)
+    let slot: u64 = drmgem.lookup(c, drmuapi.r32(a + 8))
+    if slot == drmgem.NONE {
+        return errno.E_NOENT
+    }
+    if !range_ok(va, off, len) || off + len > drmgem.size_of(slot) || overlaps(vm, va, len) {
+        return errno.E_INVAL
+    }
+    let b: u64 = free_bind()
+    if b == NONE {
+        return errno.E_NOSPC
+    }
+    unixsock.shm_ref(state, drmgem.shm_of(slot))
+    bind_shm[b as usize] = drmgem.shm_of(slot)
+    bind_off[b as usize] = off
+    bind_va[b as usize] = va
+    bind_len[b as usize] = len
+    bind_vm[b as usize] = vm + 1
+    return 0
+}
+
+fn bind(state: u64, c: u64, a: u64) -> u64 {
+    let vm: u64 = lookup(c, drmuapi.r32(a))
+    if vm == NONE {
+        return errno.E_NOENT
+    }
+    let op: u64 = drmuapi.r32(a + 4)
+    if op == gcuapi.BIND_OP_MAP {
+        return map(state, c, vm, a)
+    }
+    if op != gcuapi.BIND_OP_UNMAP {
+        return errno.E_INVAL
+    }
+    let b: u64 = find_exact(vm, drmuapi.r64(a + 24), drmuapi.r64(a + 32))
+    if b == NONE {
+        return errno.E_NOENT
+    }
+    drop_bind(state, b)
+    return 0
+}
+
+// Kernel address of one aligned dword at a GPU virtual address, or 0 when the address is not bound
+// (the backend turns 0 into a GPU page fault).
+fn translate(state: u64, vm: u64, va: u64) -> u64 {
+    if (va & 3) != 0 {
+        return 0
+    }
+    var b: u64 = 0
+    while b < MAX_BIND {
+        if bind_vm[b as usize] == vm + 1 && va >= bind_va[b as usize] && va - bind_va[b as usize] < bind_len[b as usize] {
+            let at: u64 = bind_off[b as usize] + (va - bind_va[b as usize])
+            let frame: u64 = unixsock.shm_frame_demand(state, bind_shm[b as usize], at / PAGE)
+            if frame == 0 {
+                return 0
+            }
+            return mmframe.kva(frame) + at % PAGE
+        }
+        b = b + 1
+    }
+    return 0
+}
+
+fn client_gone(state: u64, c: u64) {
+    var i: u64 = 0
+    while i < MAX_VM {
+        if vm_owner[i as usize] == c {
+            release(state, i)
+        }
+        i = i + 1
+    }
+}
+
+fn live_vms() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_VM {
+        if vm_owner[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn live_binds() -> u64 {
+    var n: u64 = 0
+    var b: u64 = 0
+    while b < MAX_BIND {
+        if bind_vm[b as usize] != 0 {
+            n = n + 1
+        }
+        b = b + 1
+    }
+    return n
+}

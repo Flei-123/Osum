@@ -16,7 +16,7 @@ else
     trap 'rm -rf "$OUT"' EXIT
 fi
 CASES=${CASES:-ABCD}
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
+SHIPPED_LOADER="$BAU/osboot.efi"
 
 ok=0; bad=0
 pass() { printf '  [ ok ] %s\n' "$*"; ok=$((ok+1)); }
@@ -25,7 +25,7 @@ title() { printf '\n=== %s\n' "$*"; }
 check() { local what=$1; shift; if "$@"; then pass "$what"; else fail "$what"; fi }
 
 [ -f "$BAU/osum.mb" ] && [ -f "$BAU/root.img" ] || { echo "== $BAU lacks osum.mb or root.img" >&2; exit 1; }
-[ -f "$LIMINE/BOOTX64.EFI" ] || { echo "== $LIMINE/BOOTX64.EFI missing" >&2; exit 1; }
+[ -f "$SHIPPED_LOADER" ] || { echo "== $SHIPPED_LOADER missing" >&2; exit 1; }
 
 DISK_MIB=280
 ESP_MIB=100
@@ -117,21 +117,20 @@ assert_common() {
     local slug=$BRAND_SLUG product=$BRAND_PRODUCT
     local text conf
     text=$(serial_text "$ser")
-    conf=$OUT/limine.out
+    conf=$OUT/boot-cfg.out
     check "installer reports done" grep -q 'dual: done' <<< "$text"
-    check "menu has two entries" grep -q 'dual: menu=2' <<< "$text"
+    check "menu has the product entry" grep -q 'dual: menu=1' <<< "$text"
     check "readback verification passed" grep -q 'boot: verified' <<< "$text"
     check "no boot error" bash -c '! grep -q "boot-error" <<< "$1"' _ "$text"
     check "log names the exact ESP path \\EFI\\$slug\\BOOTX64.EFI" grep -qF "installer: boot file \\EFI\\$slug\\BOOTX64.EFI" <<< "$text"
     check "log names the stick menu entry" grep -qF "installer: register entry Register $product in firmware boot menu" <<< "$text"
     esp_get "$img" "/EFI/$slug/BOOTX64.EFI" "$OUT/slug-loader.out"
-    check "Limine at \\EFI\\$slug\\BOOTX64.EFI equals the shipped loader" cmp -s "$OUT/slug-loader.out" "$LIMINE/BOOTX64.EFI"
+    check "osboot at \\EFI\\$slug\\BOOTX64.EFI equals the shipped loader" cmp -s "$OUT/slug-loader.out" "$SHIPPED_LOADER"
     esp_get "$img" "/EFI/$slug/osum.mb" "$OUT/kernel.out"
     check "kernel at \\EFI\\$slug\\osum.mb equals the image kernel" cmp -s "$OUT/kernel.out" "$BAU/osum.mb"
-    esp_get "$img" /limine.conf "$conf"
-    check "limine.conf has the product entry" grep -qF "/$product" "$conf"
-    check "limine.conf points at the slug kernel" grep -qF "boot():/EFI/$slug/osum.mb" "$conf"
-    check "limine.conf chainloads the Windows boot manager" grep -qF "boot():/EFI/Microsoft/Boot/bootmgfw.efi" "$conf"
+    esp_get "$img" /osboot.cfg "$conf"
+    check "osboot.cfg has the product entry" grep -qF "entry $product" "$conf"
+    check "osboot.cfg points at the slug kernel" grep -qF "kernel /EFI/$slug/osum.mb" "$conf"
     esp_get "$img" /EFI/Microsoft/Boot/bootmgfw.efi "$OUT/bm.out"
     check "bootmgfw.efi unchanged" cmp -s "$OUT/bm.out" tools/dual/beweis.efi
     esp_get "$img" /EFI/Microsoft/Boot/BCD "$OUT/bcd.out"
@@ -158,7 +157,7 @@ check "precondition: no fallback loader" bash -c '! mdir -i "$1@@$2" ::/EFI/BOOT
 install_into "$OUT/b.img" "$OUT/ser-b.txt" "$BAU"
 assert_common "$OUT/b.img" "$OUT/ser-b.txt" "$BEFORE_B"
 esp_get "$OUT/b.img" /EFI/BOOT/BOOTX64.EFI "$OUT/created.out"
-check "\\EFI\\BOOT\\BOOTX64.EFI created and equals Limine" cmp -s "$OUT/created.out" "$LIMINE/BOOTX64.EFI"
+check "\\EFI\\BOOT\\BOOTX64.EFI created and equals osboot" cmp -s "$OUT/created.out" "$SHIPPED_LOADER"
 }
 
 case_enabled C && {

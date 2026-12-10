@@ -29,6 +29,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from mkomod import ed25519_sign  # noqa: E402
+import signkey  # noqa: E402
 
 MAGIC = b"OSUMSPR\n"
 FORMAT = 1
@@ -40,8 +41,7 @@ def main(argv):
     if not argv:
         sys.exit(__doc__)
     out = argv[0]
-    seed_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             "verify.seed")
+    seed_path = signkey.default_seed_path()
     flip = False
     count_override = None
     mods = []
@@ -56,9 +56,7 @@ def main(argv):
             count_override = int(argv[i + 1]); i += 2
         else:
             mods.append(a); i += 1
-    seed = open(seed_path, "rb").read()
-    if len(seed) != 32:
-        sys.exit("mksperre: seed is %d bytes, not 32" % len(seed))
+    seed = signkey.read_seed(seed_path)
     if len(mods) > MAX:
         sys.exit("mksperre: at most %d entries" % MAX)
     entries = []

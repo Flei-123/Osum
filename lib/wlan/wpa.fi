@@ -6,6 +6,7 @@ import crypto.pbkdf2_job
 import crypto.sha256
 import crypto.aes
 import libc.octets
+import wlan.kdf
 
 export {
     Eapol, eapol_new, eapol_zerlege, eapol_mic_offset,
@@ -183,46 +184,6 @@ fn pmk_job_start(j: *mut pbkdf2_job.Pbkdf2Job, pw: u64, pwlen: usize, ssid: u64,
     return pbkdf2_job.pbkdf2_job_start(j, pw, pwlen, ssid, ssidlen, 4096, out, 32)
 }
 
-fn kdf_sha256(key: u64, klen: usize, label: u64, llen: usize,
-    data: u64, dlen: usize, out: u64, outlen: usize) -> bool {
-    if outlen > 128 || llen > 64 || dlen > 256 {
-        return false
-    }
-    var buf: [u8; 326] = [0 as u8; 326]
-    let gesamt: usize = 2 + llen + dlen + 2
-    var i: usize = 0
-    while i < llen {
-        buf[2 + i] = octets.load_byte(label, i)
-        i = i + 1
-    }
-    i = 0
-    while i < dlen {
-        buf[2 + llen + i] = octets.load_byte(data, i)
-        i = i + 1
-    }
-    let bits: u64 = (outlen as u64) * 8
-    buf[2 + llen + dlen] = (bits & 255) as u8
-    buf[2 + llen + dlen + 1] = ((bits >> 8) & 255) as u8
-
-    var blk: [u8; 32] = [0 as u8; 32]
-    var pos: usize = 0
-    var c: u64 = 1
-    while pos < outlen {
-        buf[0] = (c & 255) as u8
-        buf[1] = ((c >> 8) & 255) as u8
-        sha256.hmac(key, klen, (&buf[0]) as u64, gesamt,
-            (&blk[0]) as u64)
-        var j: usize = 0
-        while j < 32 && pos + j < outlen {
-            octets.store_byte(out, pos + j, blk[j])
-            j = j + 1
-        }
-        pos = pos + 32
-        c = c + 1
-    }
-    return true
-}
-
 fn ist_sha256_akm(akm: u64) -> bool {
     return akm == 5 || akm == 6 || akm == 8 || akm == 9 || akm == 18
 }
@@ -295,7 +256,7 @@ fn ptk_ableiten(pmk: u64, pmklen: usize, aa: u64, spa: u64,
 
     var tag: [u8; 23] = "Pairwise key expansion\0"
     if ist_sha256_akm(akm) {
-        return kdf_sha256(pmk, pmklen, (&tag[0]) as u64, 22,
+        return kdf.kdf_sha256(sha256.hmac, pmk, pmklen, (&tag[0]) as u64, 22,
             (&data[0]) as u64, 76, out, outlen)
     }
     return sha1.prf(pmk, pmklen, (&tag[0]) as u64, 22,

@@ -1,6 +1,6 @@
 # VMSVGA (VMware SVGA II) -- research note + integration map for the OrientOS driver
 
-Status 16.10.2026: research done, driver `kernel/drv/gpu/vmsvga.fi` NOT written yet.
+Status 16.10.2026: research done, driver `kernel/drv/gpu/vmsvga/vmsvga.fi` NOT written yet.
 Goal: VirtualBox 7 with graphics controller "VMSVGA" (PCI 15ad:0405) and NO guest additions:
 free resolution, update rectangles instead of full refresh, hardware cursor. VBoxVGA = Bochs VBE
 (`kernel/gfx/vmode.fi`) stays the fallback.
@@ -61,7 +61,7 @@ Everything marked [VBOX?] is from memory of the VirtualBox device and MUST be ch
 
 ## 5. Cursor
 - Shape: ALPHA_CURSOR cap -> DEFINE_ALPHA_CURSOR (same BGRA tile as `vgpu.cursor_bild_fuellen`, built from
-  `cursor.karte_bauen/cursor.deck`); else DEFINE_CURSOR with 32 bit xor image + 1 bit and-mask (QEMU path).
+  `cursor.build_map/cursor.cover`); else DEFINE_CURSOR with 32 bit xor image + 1 bit and-mask (QEMU path).
 - Position/visibility: if CAP_EXTENDED_FIFO and FIFO caps has CURSOR_BYPASS_3 [VBOX?: expected on VirtualBox]:
   write FIFO[CURSOR_ON]=1, FIFO[CURSOR_X], FIFO[CURSOR_Y], then FIFO[CURSOR_COUNT]++ (host polls the counter).
   Else legacy registers: CURSOR_X, CURSOR_Y, then CURSOR_ON = 1 (SHOW) / 0 (HIDE) (QEMU path -> `dpy_mouse_set`).
@@ -102,7 +102,7 @@ Everything marked [VBOX?] is from memory of the VirtualBox device and MUST be ch
   behind the same functions.
 - Mode switch: `vmode.fi` `switch_to` is Bochs-only (`vbe_set`, `S_LFB`); give it a backend switch to `vmsvga.set_mode`.
   Branch `staff/orientos-vmode-shadow` (shadow reallocated on bigger mode) must stay compatible.
-- Build: `kernel/gfx/gfx.fi` + `gfx-aus.fi` (`--gui off` stub) import the driver like `drv.gpu.vgpu`.
+- Build: `kernel/gfx/gfx.fi` + `gfx-off.fi` (`--gui off` stub) import the driver like `drv.gpu.vgpu.vgpu`.
 
 ## 8. Gate plan (`tools/vmsvga/run.sh`, patterns: tools/vgpuheads, tools/vgpuext, tools/vboxlag)
 1. Detection line `vmsvga: bdf=.. id=0x90000002 caps=.. fifo=.. vram=..` in `-vga vmware` / `-device vmware-svga`.

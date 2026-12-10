@@ -26,9 +26,9 @@ Stand 02.10.2026, Zweig `daily-driver`. Aufbauend auf `docs/WLAN-BEFUND.md`,
 
 Welcher WLAN-Chip in welchem Gerät des Boss steckt, steht **nirgends**:
 
-* **[Quelle]** Justins PC ist ein Desktop (Ryzen 7 3800X, Gigabyte B450M S2H, RTX 3060) —
+* **[Quelle]** the Boss's PC ist ein Desktop (Ryzen 7 3800X, Gigabyte B450M S2H, RTX 3060) —
   ohne bekannte WLAN-Karte; der Dell 9020 ist ein OptiPlex-Desktop (nur Ethernet).
-* **[Quelle]** `lib/wlan/usbchip.fi` sagt: „In Justins Rechner steckt ein USB-WLAN-Stick,
+* **[Quelle]** `lib/wlan/usbchip.fi` sagt: „In the Boss's Rechner steckt ein USB-WLAN-Stick,
   dessen Chip niemand kennt."
 * **[unbekannt]** ob ein Laptop (und welcher) als Alltagsgerät gemeint ist.
 

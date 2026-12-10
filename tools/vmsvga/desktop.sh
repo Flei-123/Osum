@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/brand-env.sh"
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/vmsvga/desktop.sh -- VMSVGA driver on the REAL desktop (stick image, Limine, -smp 4, -vga vmware), 16.10.2026.
+# tools/vmsvga/desktop.sh -- VMSVGA driver on the REAL desktop (stick image, osboot, -smp 4, -vga vmware), 16.10.2026.
 #
 # The testbed of tools/vmsvga/run.sh only paints its own test picture. VirtualBox showed broken rectangles on the real desktop, so
 # this gate boots the real stick image, logs in and plays random mouse / key sequences (desktop.py). A tiny VNC client applies ONLY
@@ -39,11 +39,11 @@ run_case() {
     local D=$T/$tag; mkdir -p "$D"
     cp -f "$IMG" "$D/stick.img"
     local off=$((2048 * 512))
-    mcopy -o -i "$D/stick.img@@$off" ::/limine.conf "$D/l.conf" || return 1
-    sed -i 's/^timeout: .*/timeout: 1/' "$D/l.conf"
+    mcopy -o -i "$D/stick.img@@$off" ::/osboot.cfg "$D/l.conf" || return 1
+    sed -i 's/^timeout .*/timeout 1/' "$D/l.conf"
     # the first (default) entry gets the extra words
-    awk -v w="$words" 'BEGIN{d=0} /^ *cmdline:/ && d==0 { d=1; print $0 " " w; next } { print }' "$D/l.conf" >"$D/l2.conf"
-    mcopy -o -i "$D/stick.img@@$off" "$D/l2.conf" ::/limine.conf
+    awk -v w="$words" 'BEGIN{d=0} /^cmdline / && d==0 { d=1; print $0 " " w; next } { print }' "$D/l.conf" >"$D/l2.conf"
+    mcopy -o -i "$D/stick.img@@$off" "$D/l2.conf" ::/osboot.cfg
     timeout 700 qemu-system-x86_64 "${KVM[@]}" -m 2048 -smp 4 \
         -device qemu-xhci,id=xhci \
         -drive if=none,id=stick,format=raw,file="$D/stick.img" \

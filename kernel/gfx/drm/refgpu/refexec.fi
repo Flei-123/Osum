@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.drm.gpucore.gcuapi
+import gfx.drm.gpucore.gcvm
+import gfx.drm.gpucore.gcqueue
+import gfx.drm.gpucore.gcjob
+
+export { run, OP_NOP, OP_STORE, OP_FILL, OP_COPY, OP_HANG, OP_END }
+
+// refgpu command stream: dwords, low byte of the header = opcode. Addresses are 64-bit GPU virtual
+// addresses (lo, hi) resolved through the queue's VM, so an unbound address is a GPU page fault.
+const OP_NOP: u64 = 0x00
+const OP_STORE: u64 = 0x01
+const OP_FILL: u64 = 0x02
+const OP_COPY: u64 = 0x03
+const OP_HANG: u64 = 0x04
+const OP_END: u64 = 0x0F
+const COUNT_MAX: u64 = 1048576
+const FAULT: u64 = 0xFFFFFFFFFFFFFFFF
+
+static mut cur_vm: u64 = 0
+static mut cur_va: u64 = 0
+static mut cur_end: u64 = 0
+
+fn load(state: u64, va: u64) -> u64 {
+    let p: u64 = gcvm.translate(state, cur_vm, va)
+    if p == 0 {
+        return FAULT
+    }
+    return (*(p as *mut u32)) as u64
+}
+
+fn store(state: u64, va: u64, v: u64) -> bool {
+    let p: u64 = gcvm.translate(state, cur_vm, va)
+    if p == 0 {
+        return false
+    }
+    *(p as *mut u32) = v as u32
+    return true
+}
+
+// Next command dword, or FAULT past the end of the buffer or on an unbound address.
+fn next(state: u64) -> u64 {
+    if cur_va >= cur_end {
+        return FAULT
+    }
+    let v: u64 = load(state, cur_va)
+    cur_va = cur_va + 4
+    return v
+}
+
+fn next_addr(state: u64) -> u64 {
+    let lo: u64 = next(state)
+    let hi: u64 = next(state)
+    if lo == FAULT || hi == FAULT {
+        return FAULT
+    }
+    return lo | (hi << 32)
+}
+
+fn op_fill(state: u64) -> u64 {
+    let dst: u64 = next_addr(state)
+    let count: u64 = next(state)
+    let v: u64 = next(state)
+    if dst == FAULT || count == FAULT || v == FAULT || count > COUNT_MAX {
+        return gcuapi.STATUS_FAULT
+    }
+    var i: u64 = 0
+    while i < count {
+        if !store(state, dst + i * 4, v) {
+            return gcuapi.STATUS_FAULT
+        }
+        i = i + 1
+    }
+    return gcuapi.STATUS_DONE
+}
+
+fn op_copy(state: u64) -> u64 {
+    let dst: u64 = next_addr(state)
+    let src: u64 = next_addr(state)
+    let count: u64 = next(state)
+    if dst == FAULT || src == FAULT || count == FAULT || count > COUNT_MAX {
+        return gcuapi.STATUS_FAULT
+    }
+    var i: u64 = 0
+    while i < count {
+        let v: u64 = load(state, src + i * 4)
+        if v == FAULT || !store(state, dst + i * 4, v) {
+            return gcuapi.STATUS_FAULT
+        }
+        i = i + 1
+    }
+    return gcuapi.STATUS_DONE
+}
+
+fn op_store(state: u64) -> u64 {
+    let dst: u64 = next_addr(state)
+    let v: u64 = next(state)
+    if dst == FAULT || v == FAULT || !store(state, dst, v) {
+        return gcuapi.STATUS_FAULT
+    }
+    return gcuapi.STATUS_DONE
+}
+
+fn step(state: u64, op: u64) -> u64 {
+    if op == OP_NOP {
+        return gcuapi.STATUS_DONE
+    }
+    if op == OP_STORE {
+        return op_store(state)
+    }
+    if op == OP_FILL {
+        return op_fill(state)
+    }
+    if op == OP_COPY {
+        return op_copy(state)
+    }
+    if op == OP_HANG {
+        return gcuapi.STATUS_HUNG
+    }
+    return gcuapi.STATUS_BAD_CMD
+}
+
+// Executes one job synchronously on the CPU. A HANG command models a stuck engine: the job stays
+// running until the core scheduler times it out and calls the reset hook.
+fn run(state: u64, job: u64) -> u64 {
+    cur_vm = gcqueue.vm_of(gcjob.queue_of(job))
+    cur_va = gcjob.cmd_va(job)
+    cur_end = cur_va + gcjob.cmd_dwords(job) * 4
+    while cur_va < cur_end {
+        let head: u64 = next(state)
+        if head == FAULT {
+            return gcuapi.STATUS_FAULT
+        }
+        if (head & 0xFF) == OP_END {
+            return gcuapi.STATUS_DONE
+        }
+        let status: u64 = step(state, head & 0xFF)
+        if status != gcuapi.STATUS_DONE {
+            return status
+        }
+    }
+    return gcuapi.STATUS_DONE
+}

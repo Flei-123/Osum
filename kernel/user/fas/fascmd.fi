@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fas.fasbase
+import fas.fascode
+import fas.fasemit
+import fas.fasenc
+import fas.fasops
+
+const SEC_NONE: u64 = 4
+
+fn do_cmd(a: u64, m: u64, b: u64) {
+    // a..m = Mnemonik, m..b = die Operanden
+    fasbase.k0 = fasbase.K_NONE
+    fasbase.k1 = fasbase.K_NONE
+    fasbase.k2 = fasbase.K_NONE
+    fasbase.k2_taken = false
+    fasbase.seg_fs = false
+    var i: u64 = fasenc.gap_gone(m, b)
+    if i < b {
+        var repw: [u8; 4] = "rep\0"
+        if fasops.ist(a, m, (&repw[0]) as u64) {
+            let we: u64 = fasenc.word_end(i, b)
+            var msb: [u8; 6] = "movsb\0"
+            var stb: [u8; 6] = "stosb\0"
+            if fasops.ist(i, we, (&msb[0]) as u64) {
+                fasemit.emit(0xF3)
+                fasemit.emit(0xA4)
+                return
+            }
+            if fasops.ist(i, we, (&stb[0]) as u64) {
+                fasemit.emit(0xF3)
+                fasemit.emit(0xAA)
+                return
+            }
+            // 14.10.2026: `rep movsq` / `rep stosd` (compbench, compdiff, wmd, lib/fui/comp.fi).
+            var msq: [u8; 6] = "movsq\0"
+            var std: [u8; 6] = "stosd\0"
+            var stq: [u8; 6] = "stosq\0"
+            if fasops.ist(i, we, (&msq[0]) as u64) {
+                fasemit.emit(0xF3)
+                fasemit.emit(0x48)
+                fasemit.emit(0xA5)
+                return
+            }
+            if fasops.ist(i, we, (&std[0]) as u64) {
+                fasemit.emit(0xF3)
+                fasemit.emit(0xAB)
+                return
+            }
+            if fasops.ist(i, we, (&stq[0]) as u64) {
+                fasemit.emit(0xF3)
+                fasemit.emit(0x48)
+                fasemit.emit(0xAB)
+                return
+            }
+            var t: [u8; 24] = "unknown after 'rep'\0\0\0\0\0"
+            fasemit.oops_word((&t[0]) as u64, i, we)
+            return
+        }
+        var komma: u64 = b
+        var j: u64 = i
+        while j < b {
+            if fasemit.at(j) == 44 {
+                komma = j
+                j = b
+            } else {
+                j = j + 1
+            }
+        }
+        if komma < b {
+            var komma2: u64 = b
+            var j2: u64 = komma + 1
+            while j2 < b {
+                if fasemit.at(j2) == 44 {
+                    komma2 = j2
+                    j2 = b
+                } else {
+                    j2 = j2 + 1
+                }
+            }
+            fasenc.operand(i, komma, 0)
+            fasenc.operand(komma + 1, komma2, 1)
+            if komma2 < b {
+                fasops.third_operand(komma2 + 1, b)
+            }
+        } else {
+            fasenc.operand(i, b, 0)
+        }
+    }
+    if fasbase.err != 0 {
+        return
+    }
+    if fasbase.seg_fs {
+        fasemit.emit(0x64)
+    }
+    fascode.kodiere(a, m)
+    if fasbase.err == 0 && fasbase.k2 != fasbase.K_NONE && !fasbase.k2_taken {
+        var t4: [u8; 36] = "this instruction has no third part\0\0"
+        fasemit.oops_word((&t4[0]) as u64, a, m)
+    }
+}
+
+// ====================================================== die Direktiven
+
+fn align_off(n: u64) {
+    let mask: u64 = n - 1
+    var l: u64 = fasemit.cur_len()
+    while (l & mask) != 0 {
+        if fasbase.cur == fasbase.SEC_TEXT {
+            fasemit.emit(0x90)
+        } else {
+            fasemit.emit(0)
+        }
+        l = fasemit.cur_len()
+    }
+}
+
+fn do_directive(a: u64, w: u64, b: u64) {
+    var d_text: [u8; 6] = ".text\0"
+    if fasops.ist(a, w, (&d_text[0]) as u64) {
+        fasbase.cur = fasbase.SEC_TEXT
+        return
+    }
+    var d_data: [u8; 6] = ".data\0"
+    if fasops.ist(a, w, (&d_data[0]) as u64) {
+        fasbase.cur = fasbase.SEC_DATA
+        return
+    }
+    var d_bss: [u8; 5] = ".bss\0"
+    if fasops.ist(a, w, (&d_bss[0]) as u64) {
+        fasbase.cur = fasbase.SEC_BSS
+        return
+    }
+    var d_ro: [u8; 8] = ".rodata\0"
+    if fasops.ist(a, w, (&d_ro[0]) as u64) {
+        fasbase.cur = fasbase.SEC_RODATA
+        return
+    }
+    var d_sec: [u8; 9] = ".section\0"
+    if fasops.ist(a, w, (&d_sec[0]) as u64) {
+        var i: u64 = fasenc.gap_gone(w, b)
+        let e: u64 = fasenc.word_end(i, b)
+        if fasops.ist(i, e, (&d_text[0]) as u64) {
+            fasbase.cur = fasbase.SEC_TEXT
+            return
+        }
+        if fasops.ist(i, e, (&d_data[0]) as u64) {
+            fasbase.cur = fasbase.SEC_DATA
+            return
+        }
+        if fasops.ist(i, e, (&d_bss[0]) as u64) {
+            fasbase.cur = fasbase.SEC_BSS
+            return
+        }
+        if fasops.ist(i, e, (&d_ro[0]) as u64) {
+            fasbase.cur = fasbase.SEC_RODATA
+            return
+        }
+        fasbase.cur = SEC_NONE
+        return
+    }
+    var d_glob: [u8; 7] = ".globl\0"
+    if fasops.ist(a, w, (&d_glob[0]) as u64) {
+        return
+    }
+    var d_glob2: [u8; 8] = ".global\0"
+    if fasops.ist(a, w, (&d_glob2[0]) as u64) {
+        return
+    }
+    var d_int: [u8; 14] = ".intel_syntax\0"
+    if fasops.ist(a, w, (&d_int[0]) as u64) {
+        return
+    }
+    var d_type: [u8; 6] = ".type\0"
+    if fasops.ist(a, w, (&d_type[0]) as u64) {
+        return
+    }
+    var d_size: [u8; 6] = ".size\0"
+    if fasops.ist(a, w, (&d_size[0]) as u64) {
+        return
+    }
+    var d_file: [u8; 6] = ".file\0"
+    if fasops.ist(a, w, (&d_file[0]) as u64) {
+        return
+    }
+    var d_p2: [u8; 9] = ".p2align\0"
+    if fasops.ist(a, w, (&d_p2[0]) as u64) {
+        let i: u64 = fasenc.gap_gone(w, b)
+        let e: u64 = fasenc.word_end(i, b)
+        let n: u64 = fasemit.num_from(i, e)
+        if n > 12 {
+            var t: [u8; 20] = "p2align too big\0\0\0\0\0"
+            fasemit.oops((&t[0]) as u64)
+            return
+        }
+        align_off(1 << n)
+        return
+    }
+    var d_align: [u8; 7] = ".align\0"
+    if fasops.ist(a, w, (&d_align[0]) as u64) {
+        let i: u64 = fasenc.gap_gone(w, b)
+        let e: u64 = fasenc.word_end(i, b)
+        let n: u64 = fasemit.num_from(i, e)
+        if n != 0 {
+            align_off(n)
+        }
+        return
+    }
+    var d_zero: [u8; 6] = ".zero\0"
+    var d_skip: [u8; 6] = ".skip\0"
+    if fasops.ist(a, w, (&d_zero[0]) as u64) || fasops.ist(a, w, (&d_skip[0]) as u64) {
+        let i: u64 = fasenc.gap_gone(w, b)
+        let e: u64 = fasenc.word_end(i, b)
+        var n: u64 = fasemit.num_from(i, e)
+        while n > 0 {
+            fasemit.emit(0)
+            n = n - 1
+        }
+        return
+    }
+    var d_byte: [u8; 6] = ".byte\0"
+    if fasops.ist(a, w, (&d_byte[0]) as u64) {
+        list(w, b, 1)
+        return
+    }
+    var d_word: [u8; 6] = ".word\0"
+    var d_short: [u8; 7] = ".short\0"
+    if fasops.ist(a, w, (&d_word[0]) as u64) || fasops.ist(a, w, (&d_short[0]) as u64) {
+        list(w, b, 2)
+        return
+    }
+    var d_long: [u8; 6] = ".long\0"
+    if fasops.ist(a, w, (&d_long[0]) as u64) {
+        list(w, b, 4)
+        return
+    }
+    var d_quad: [u8; 6] = ".quad\0"
+    if fasops.ist(a, w, (&d_quad[0]) as u64) {
+        list(w, b, 8)
+        return
+    }
+    var d_asc: [u8; 7] = ".ascii\0"
+    var d_ascz: [u8; 8] = ".asciz\0\0"
+    let asc: bool = fasops.ist(a, w, (&d_asc[0]) as u64)
+    let ascz: bool = fasops.ist(a, w, (&d_ascz[0]) as u64)
+    if asc || ascz {
+        zeichenkette(w, b)
+        if ascz {
+            fasemit.emit(0)
+        }
+        return
+    }
+    var t2: [u8; 34] = "fas does not know this directive\0\0"
+    fasemit.oops_word((&t2[0]) as u64, a, w)
+}
+
+fn list(a: u64, b: u64, width: u64) {
+    var i: u64 = fasenc.gap_gone(a, b)
+    while i < b {
+        var neg: bool = false
+        if fasemit.at(i) == 45 {
+            neg = true
+        }
+        var e: u64 = i
+        if neg {
+            e = fasenc.word_end(i + 1, b)
+        } else {
+            e = fasenc.word_end(i, b)
+        }
+        if e == i {
+            return
+        }
+        let v: u64 = fasenc.imm_von(i, e)
+        if width == 1 {
+            fasemit.emit(v & 255)
+        } else {
+            if width == 2 {
+                fasemit.emit16(v & 0xFFFF)
+            } else {
+                if width == 4 {
+                    fasemit.emit32(v & 0xFFFFFFFF)
+                } else {
+                    fasemit.emit64(v)
+                }
+            }
+        }
+        i = fasenc.gap_gone(e, b)
+        if i < b && fasemit.at(i) == 44 {
+            i = fasenc.gap_gone(i + 1, b)
+        } else {
+            i = b
+        }
+    }
+}
+
+fn zeichenkette(a: u64, b: u64) {
+    var i: u64 = fasenc.gap_gone(a, b)
+    if i >= b || fasemit.at(i) != 34 {
+        var t: [u8; 30] = "a string is missing here\0\0\0\0\0\0"
+        fasemit.oops((&t[0]) as u64)
+        return
+    }
+    i = i + 1
+    while i < b {
+        let c: u64 = fasemit.at(i)
+        if c == 34 {
+            return
+        }
+        if c == 92 {
+            i = i + 1
+            let e: u64 = fasemit.at(i)
+            if e == 110 {
+                fasemit.emit(10)
+            } else {
+                if e == 116 {
+                    fasemit.emit(9)
+                } else {
+                    if e == 114 {
+                        fasemit.emit(13)
+                    } else {
+                        if e == 48 {
+                            fasemit.emit(0)
+                        } else {
+                            fasemit.emit(e)
+                        }
+                    }
+                }
+            }
+            i = i + 1
+        } else {
+            fasemit.emit(c)
+            i = i + 1
+        }
+    }
+    var t2: [u8; 29] = "string without end\0\0\0\0\0\0\0\0\0\0\0"
+    fasemit.oops((&t2[0]) as u64)
+}
+
+// ========================================================= eine Zeile
+
+// K16/A-007 (25.09.2026): `;` separates statements, as in GNU as for
+// x86 -- lib/crypto/sha256.fi writes `push rbx; mov eax, 7; ...; cpuid`
+// on ONE line. Before this, fas took `push rbx` and dropped the rest
+// without a word. Not inside "..." and not behind a `#` comment.
+fn semicolon_at(a: u64, b: u64) -> u64 {
+    var i: u64 = a
+    var quoted: bool = false
+    while i < b {
+        let c: u64 = fasemit.at(i)
+        if quoted {
+            if c == 92 {
+                i = i + 1
+            } else {
+                if c == 34 {
+                    quoted = false
+                }
+            }
+        } else {
+            if c == 34 {
+                quoted = true
+            }
+            if c == 35 {
+                return b
+            }
+            if c == 59 {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return b
+}

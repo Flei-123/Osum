@@ -15,7 +15,7 @@
 # network) and /bin/soclocal (contacts kept on the device). The client
 # is /bin/act -- the same every caller uses. On the host, tools/social/
 # host.py plays the friends: it watches the guest's output and checks at
-# markers what they see of justin.
+# markers what they see of tester.
 #
 # Sections:
 #   1. build: kernel, programs, the manifest (host reader)
@@ -33,12 +33,12 @@
 #   9. accounts: three lines in /etc/social/providers = three accounts
 #      (fleitec, local, lan2 -- the same local program twice, two bases),
 #      each says what it can; the Fleitec account pairs THIS device by a
-#      code the host types into justin's profile
+#      code the host types into tester's profile
 #  10. chat: OrientOS -> anna's FirnChat client (end to end, over the real
 #      relay) and back; the message, the unread count, the event, the bell;
 #      the local accounts keep their messages apart
 #  11. invites: OrientOS invites anna (she says yes on the server); anna
-#      invites justin, the guest accepts by `from=` and gets the target
+#      invites tester, the guest accepts by `from=` and gets the target
 #  12. the bar opens a chat and writes into it (the service's actions)
 #  15. a slow call of a person or a search does not block the service: status is answered
 #      meanwhile, the call under its saved id; a second call waits in the queue
@@ -137,7 +137,7 @@ SOCIAL_TOKEN_FORMAT=${SOCIAL_TOKEN_FORMAT:-fkt1}
 export SOCIAL_TOKEN_FORMAT
 TOKEN=$(SOCIAL_TOKEN_FORMAT=${SOCIAL_TOKEN_FORMAT:-fkt1} python3 tools/social/host.py setup "$PORT" "$SECRET")
 TFMT=${SOCIAL_TOKEN_FORMAT:-fkt1}
-case "$TOKEN" in "$TFMT".u_JUSTIN.*) ok "justin's device access token made on the host ($TFMT)";;
+case "$TOKEN" in "$TFMT".u_TESTER.*) ok "tester's device access token made on the host ($TFMT)";;
     *) bad "no device access token: '$TOKEN'"; fin;; esac
 
 mkdir -p "$TMPD/etc"
@@ -375,8 +375,8 @@ part "$A" ALL ONLINE > "$TMPD/p.txt"
 has "$TMPD/p.txt" "total=7" "list: 7 contacts (the same person at two providers is one)"
 hasnot "$TMPD/p.txt" "=lan2:peterx|" "r37: lan2:peterx is not a contact of its own"
 has "$TMPD/p.txt" "fleitec:u_ANNA|friend|online|Anna Berger|anna_berger||Counter-Strike 2|" "anna: friend, online, plays Counter-Strike 2"
-has "$TMPD/p.txt" "fleitec:u_CARLA|incoming|" "carla asks justin (incoming)"
-has "$TMPD/p.txt" "fleitec:u_DORA|outgoing|" "justin asked dora (outgoing)"
+has "$TMPD/p.txt" "fleitec:u_CARLA|incoming|" "carla asks tester (incoming)"
+has "$TMPD/p.txt" "fleitec:u_DORA|outgoing|" "tester asked dora (outgoing)"
 has "$TMPD/p.txt" "local:peter|friend|online|Peter (LAN)|peter|im Keller|Minecraft|" "a contact of the local provider in the same book"
 has "$TMPD/p.txt" "|lan2:peterx" "r37: local:peter carries the other provider's id in the last column"
 part "$A" ONLINE ACTIVE > "$TMPD/p.txt"
@@ -477,16 +477,16 @@ has "$TMPD/p.txt" "client=app:game" "... and which app set the activity"
 echo "== 9. accounts"
 part "$A" ACCOUNTS PAIR > "$TMPD/p.txt"
 has "$TMPD/p.txt" "count=3" "three accounts"
-grep -aq "^account.1=fleitec|ok|u_JUSTIN|contacts .*send inbox invite invites answer" "$TMPD/p.txt" \
-    && ok "fleitec: ok, u_JUSTIN, it can chat and invite (its own caps)" || bad "fleitec account line: $(grep -a '^account.1' "$TMPD/p.txt")"
+grep -aq "^account.1=fleitec|ok|u_TESTER|contacts .*send inbox invite invites answer" "$TMPD/p.txt" \
+    && ok "fleitec: ok, u_TESTER, it can chat and invite (its own caps)" || bad "fleitec account line: $(grep -a '^account.1' "$TMPD/p.txt")"
 grep -aq "^account.3=lan2|ok||contacts" "$TMPD/p.txt" && ok "lan2 is an account of its own" || bad "lan2 account line"
 part "$A" PAIR PAIRWAIT > "$TMPD/p.txt"
 grep -aq "^confirm [0-9]* social.accounts.login" "$TMPD/p.txt" && ok "signing in is critical: asked even for the user" || bad "login was not asked"
 grep -aq "^state=pending" "$TMPD/p.txt" && grep -aq "^code=[0-9]\{4\} [0-9]\{4\}" "$TMPD/p.txt" \
     && ok "not paired yet: a code to type in (pending)" || bad "no pairing code: $(head -5 "$TMPD/p.txt")"
 part "$A" PAIR2 KEY > "$TMPD/p.txt"
-grep -aq "^state=ok" "$TMPD/p.txt" && grep -aq "^account=u_JUSTIN" "$TMPD/p.txt" \
-    && ok "after the host typed the code in: signed in as u_JUSTIN, with this device's own token" || bad "second login: $(head -6 "$TMPD/p.txt")"
+grep -aq "^state=ok" "$TMPD/p.txt" && grep -aq "^account=u_TESTER" "$TMPD/p.txt" \
+    && ok "after the host typed the code in: signed in as u_TESTER, with this device's own token" || bad "second login: $(head -6 "$TMPD/p.txt")"
 
 echo "== 10. chat"
 part "$A" SEND MSG1 > "$TMPD/p.txt"
@@ -494,12 +494,12 @@ grep -aq "^devices=1" "$TMPD/p.txt" && ok "${BRAND_PRODUCT} -> anna: sealed for 
 grep -aq "^confirm [0-9]* social.messages.send" "$TMPD/p.txt" && ok "an app writing in my name is parked for the user" || bad "app send was not parked"
 part "$A" GOT READ > "$TMPD/p.txt"
 grep -aq "|out|1|Hallo Anna, vom Gast" "$TMPD/p.txt" && ok "the conversation keeps what I wrote (out)" || bad "no out line"
-grep -aq "|in|0|Servus Justin, hier Anna" "$TMPD/p.txt" && ok "anna's answer from her FirnChat client came in (in, unread)" || bad "no answer: $(grep -a message "$TMPD/p.txt" | head)"
+grep -aq "|in|0|Servus Tester, hier Anna" "$TMPD/p.txt" && ok "anna's answer from her FirnChat client came in (in, unread)" || bad "no answer: $(grep -a message "$TMPD/p.txt" | head)"
 grep -aq "^contact.[0-9]=fleitec:u_ANNA|1" "$TMPD/p.txt" && ok "unread: 1 from anna" || bad "unread: $(grep -a contact "$TMPD/p.txt")"
 part "$A" READ BELL > "$TMPD/p.txt"
 grep -aq "^marked=1" "$TMPD/p.txt" && ! grep -aq "=fleitec:u_ANNA|" "$TMPD/p.txt" && ok "marked read: nothing unread from anna" || bad "read: $(grep -av '^elf' "$TMPD/p.txt" | head)"
 part "$A" BELL LOCALCHAT > "$TMPD/p.txt"
-grep -aq "^glocke: Anna Berger: Servus Justin, hier Anna" "$TMPD/p.txt" && ok "the bell rang with name and text" || bad "bell: $(head -3 "$TMPD/p.txt")"
+grep -aq "^glocke: Anna Berger: Servus Tester, hier Anna" "$TMPD/p.txt" && ok "the bell rang with name and text" || bad "bell: $(head -3 "$TMPD/p.txt")"
 grep -aq "^glocke: Peter (LAN): Hallo von Peter aus dem Keller" "$TMPD/p.txt" && ok "... and for the local account's message" || bad "no bell for peter"
 part "$A" LOCALCHAT OUTBOX > "$TMPD/p.txt"
 grep -aq "|in|0|Hallo von Peter aus dem Keller" "$TMPD/p.txt" && ok "the local account: a message from its inbox" || bad "local inbox"
@@ -516,14 +516,14 @@ part "$A" INVLIST ANSWER > "$TMPD/p.txt"
 grep -aq "|fleitec:u_ANNA|out|invite|accepted|[0-9]*|mc://10.0.2.15:25565|Minecraft" "$TMPD/p.txt" \
     && ok "anna said yes on the server: accepted" || bad "invite list: $(grep -a invite "$TMPD/p.txt" | head)"
 grep -aq "|fleitec:u_ANNA|in|invite|open|[0-9]*||Counter-Strike 2" "$TMPD/p.txt" \
-    && ok "anna's invite to justin: in, open, no target before yes" || bad "incoming invite"
+    && ok "anna's invite to tester: in, open, no target before yes" || bad "incoming invite"
 part "$A" ANSWER BELL2 > "$TMPD/p.txt"
 grep -aq "^state=accepted" "$TMPD/p.txt" && grep -aq "^target=steam://connect/10.0.2.2:27015" "$TMPD/p.txt" \
     && ok "accepted by from=fleitec:u_ANNA: the target comes with the yes" || bad "answer: $(head -5 "$TMPD/p.txt")"
 part "$A" BELL2 TOKFORMS > "$TMPD/p.txt"
 grep -aq "^glocke: Anna Berger l[^ ]*dt dich ein: Counter-Strike 2" "$TMPD/p.txt" && ok "the bell for the invite, in the system's language" || bad "invite bell: $(head -3 "$TMPD/p.txt")"
 part "$A" EVENTS LOG > "$TMPD/p.txt"
-grep -aq "event social.message @app=social id=fleitec:u_ANNA text=Servus Justin" "$TMPD/p.txt" && ok "an event social.message went out" || bad "no social.message event"
+grep -aq "event social.message @app=social id=fleitec:u_ANNA text=Servus Tester" "$TMPD/p.txt" && ok "an event social.message went out" || bad "no social.message event"
 grep -aq "event social.invite @app=social id=fleitec:[0-9a-f]* from=fleitec:u_ANNA kind=invite name=Counter-Strike 2" "$TMPD/p.txt" && ok "an event social.invite went out" || bad "no social.invite event"
 fi
 
@@ -538,11 +538,11 @@ freunde --schuss --annehmen 0
 freunde --schuss --tab 3 --search carla
 freunde --frames 900 --chat 0 --sende "aus der Leiste"
 EOS
-# r38: dora asks justin -- the bar's "Ausstehend" answers it
+# r38: dora asks tester -- the bar's "Ausstehend" answers it
 python3 - "$PORT" "$SECRET" <<'PY'
 import sys; sys.path.insert(0, 'tools/social'); import host
 t = host.people(sys.argv[2])
-host.api(int(sys.argv[1]), t["dora"], "/api/kontakte/anfragen", {"konto": "u_JUSTIN"})
+host.api(int(sys.argv[1]), t["dora"], "/api/kontakte/anfragen", {"konto": "u_TESTER"})
 PY
 A2_=(); for x in "${A_[@]}"; do A2_+=("${x/$TMPD\/A.img/$TMPD/B.img}"); done
 A3_=(); for x in "${A2_[@]}"; do A3_+=("${x/s1.sh/s2.sh}"); done
@@ -572,15 +572,15 @@ tr -cd '\11\12\15\40-\176' < "$TMPD/b.txt" > "$TMPD/b.klar"
 B="$TMPD/b.klar"
 has "$B" "source=bus" "the bar found orient-bus and the social service"
 EIN=$(grep -a 'freunde: eintraege=.*angemeldet=' "$B" | tail -1 | sed 's/.*eintraege=\([0-9]*\).*/\1/')
-# as many as justin has friends at fleikontakte right now, plus peter
+# as many as tester has friends at fleikontakte right now, plus peter
 # (local) and zoe (lan2) on the device
 WANT=$(python3 - "$PORT" "$SECRET" <<'PY'
 import sys; sys.path.insert(0, 'tools/social'); import host
-st, j = host.api(int(sys.argv[1]), host.people(sys.argv[2])["justin"], "/api/kontakte/liste")
+st, j = host.api(int(sys.argv[1]), host.people(sys.argv[2])["tester"], "/api/kontakte/liste")
 print(2 + sum(1 for i in j.get("items", []) if i.get("status") == "freunde"))
 PY
 )
-[ "${EIN:-x}" = "$WANT" ] && ok "the bar shows justin's $WANT friends (fleitec + the device's own), from the service" \
+[ "${EIN:-x}" = "$WANT" ] && ok "the bar shows tester's $WANT friends (fleitec + the device's own), from the service" \
     || { bad "the bar shows ${EIN:-no} entries instead of $WANT"; grep -a "freunde:\|social:" "$B" | head -5 | sed 's/^/        /'; }
 # r38: the tabs like Discord's friends view
 grep -aq "freunde: tab=2 list=[0-9]* ausstehend=2 ein=2 " "$B" \
@@ -590,11 +590,11 @@ grep -aq "freunde: tab=3 list=[0-9]* ausstehend=[0-9]* ein=[0-9]* treffer=[1-9]"
     && ok "tab Hinzufuegen: the search finds people at the providers" || bad "Hinzufuegen: $(grep -a 'freunde: tab=3' "$B" | head -2)"
 DREL=$(python3 - "$PORT" "$SECRET" <<'PY'
 import sys; sys.path.insert(0, 'tools/social'); import host
-st, j = host.api(int(sys.argv[1]), host.people(sys.argv[2])["justin"], "/api/kontakte/liste")
+st, j = host.api(int(sys.argv[1]), host.people(sys.argv[2])["tester"], "/api/kontakte/liste")
 print(next((i.get("status") for i in j.get("items", []) if i.get("konto") == "u_DORA"), "none"))
 PY
 )
-[ "$DREL" = freunde ] && ok "on the server dora is justin's friend now (accepted on ${BRAND_PRODUCT})" || bad "dora on the server: $DREL"
+[ "$DREL" = freunde ] && ok "on the server dora is tester's friend now (accepted on ${BRAND_PRODUCT})" || bad "dora on the server: $DREL"
 [ "$(grep -a 'freunde: tab=' "$B" | tail -1 | sed 's/.*tab=\([0-9]\).* ein=\([0-9]*\).*/\1 \2/')" = "0 1" ] \
     && ok "the bar starts on Online (anna is there), one request left (oma, local)" || bad "start tab: $(grep -a 'freunde: tab=' "$B" | tail -1)"
 grep -aq "freunde: sent=1" "$B" && ok "the bar wrote into the chat (social.messages.send)" || bad "the bar did not send: $(grep -a 'freunde:' "$B" | head -4)"

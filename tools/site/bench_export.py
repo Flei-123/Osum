@@ -12,8 +12,8 @@ import bench_status
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-DEFAULT_RAW = "/root/jarvis/data/projects_kb/orientos/reports/bench-raw-20261122-smp4real"
-DEFAULT_REPORT = "/root/jarvis/data/projects_kb/orientos/reports/bench-raw-20261122-smp4real/report.md"
+DEFAULT_RAW = "/root/jarvis/data/projects_kb/orientos/reports/bench-raw-20261130-1c7b"
+DEFAULT_REPORT = "/root/jarvis/data/projects_kb/orientos/reports/bench-raw-20261130-1c7b/report.md"
 DEFAULT_OUT = "/root/projects/osum-site/src/data"
 SMP_KEYS = ("smp1", "smp4")
 DESKTOP_TIMEOUT_MS = 120000

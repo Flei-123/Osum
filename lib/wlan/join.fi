@@ -9,7 +9,7 @@ import wlan.macsel
 
 export {
     Join, join_new, join_idle_set, join_clock_set, join_scan_waiting, join_ssid_set, join_pmk_set, join_snonce_set,
-    join_scan, join_connect, join_run, join_detail, join_net_bssid, join_last_status,
+    frame_deadline, frame_expired, join_scan, join_connect, join_run, join_detail, join_net_bssid, join_last_status,
     J_OK, J_SETUP, J_SCAN, J_NO_NET, J_CHOOSE, J_PEER, J_AUTH_TIMEOUT, J_ASSOC_TIMEOUT,
     J_M1_TIMEOUT, J_M3_TIMEOUT, J_BUILD, J_SEND, J_REJECTED, J_AUTH_DENIED, J_ASSOC_DENIED,
     J_KEYS
@@ -35,6 +35,8 @@ const J_KEYS: i64 = -114
 const AKM_PSK: u64 = 2
 const MAX_WAIT: u64 = 3000
 const AUTH_WAIT: u64 = 3000
+const FRAME_WAIT_MS: u64 = 3000
+const AUTH_WAIT_MS: u64 = 1000
 const AUTH_TRIES: u64 = 3
 const SCAN_WAIT: u64 = 2000
 const SCAN_WAIT_MS: u64 = 10000
@@ -61,7 +63,7 @@ struct Join {
     ssid_len: usize,
     pmk: [u8; 32],
     snonce: [u8; 32],
-    bssids: [u8; 48],
+    bssids: [u8; 96],
     setup_done: bool,
     detail: u64,
     last_status: i64,
@@ -74,7 +76,7 @@ fn join_new() -> Join {
     var j: Join = Join {
         idle: noop_idle, idle_ctx: 0, clock: noop_clock, scan_wait: false,
         ssid: [0; 32], ssid_len: 0, pmk: [0; 32], snonce: [0; 32],
-        bssids: [0; 48], setup_done: false, detail: 0, last_status: 0,
+        bssids: [0; 96], setup_done: false, detail: 0, last_status: 0,
         rx: [0; 2400], tx: [0; 2400], key: [0; 256]
     }
     return j
@@ -104,6 +106,17 @@ fn scan_deadline(j: *mut Join) -> u64 {
 
 fn scan_expired(j: *mut Join, deadline: u64, tries: u64) -> bool {
     if deadline == 0 { return tries >= SCAN_WAIT }
+    return now_ms(j) >= deadline
+}
+
+fn frame_deadline(j: *mut Join, span_ms: u64) -> u64 {
+    let t: u64 = now_ms(j)
+    if t == 0 { return 0 }
+    return t + span_ms
+}
+
+fn frame_expired(j: *mut Join, deadline: u64, tries: u64, limit: u64) -> bool {
+    if deadline == 0 { return tries >= limit }
     return now_ms(j) >= deadline
 }
 
@@ -249,12 +262,13 @@ fn matches_kind(j: *mut Join, kind: u64, n: usize, bssid: u64) -> bool {
 }
 
 fn wait_frame(j: *mut Join, g: *mut device.Device, kind: u64, bssid: u64) -> i64 {
-    return wait_frame_for(j, g, kind, bssid, MAX_WAIT)
+    return wait_frame_for(j, g, kind, bssid, MAX_WAIT, FRAME_WAIT_MS)
 }
 
-fn wait_frame_for(j: *mut Join, g: *mut device.Device, kind: u64, bssid: u64, limit: u64) -> i64 {
+fn wait_frame_for(j: *mut Join, g: *mut device.Device, kind: u64, bssid: u64, limit: u64, span_ms: u64) -> i64 {
     var tries: u64 = 0
-    while tries < limit {
+    let deadline: u64 = frame_deadline(j, span_ms)
+    while !frame_expired(j, deadline, tries, limit) {
         let n: i64 = device.receive(g, rx_addr(j), RX_ROOM)
         if n > 0 {
             if matches_kind(j, kind, n as usize, bssid) { return n }
@@ -288,7 +302,7 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
     while attempt < AUTH_TRIES && !answered {
         let al: usize = mgmt.auth_build(tx_addr(j), (&mac[0]) as u64, bssid)
         if device.send(g, tx_addr(j), al) < 0 { return J_SEND }
-        if wait_frame_for(j, g, KIND_AUTH, bssid, AUTH_WAIT) >= 0 { answered = true }
+        if wait_frame_for(j, g, KIND_AUTH, bssid, AUTH_WAIT, AUTH_WAIT_MS) >= 0 { answered = true }
         attempt = attempt + 1
     }
     if !answered { return J_AUTH_TIMEOUT }
@@ -313,6 +327,7 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
         return J_ASSOC_DENIED
     }
     let aid: u64 = mgmt.assoc_aid(rx_addr(j), an as usize)
+    macsel.peer_ies(g, o, rx_addr(j), an as usize)
     if macsel.associated(g, o, aid) < 0 { return J_PEER }
     connect.assoz_angenommen(s, true)
 

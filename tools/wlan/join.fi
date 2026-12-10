@@ -14,6 +14,8 @@ const LOG_SLOT: usize = 2700
 const RXS: usize = 512
 const RX_MAX: usize = 12
 const XID: u64 = 0x12345678
+const LATE_OFFER_IDLES: u64 = 30000
+const IDLES_PER_MS: u64 = 10
 
 static mut log: [u8; 86400] = [0; 86400]
 static mut log_len: [usize; 32] = [0; 32]
@@ -39,6 +41,10 @@ static mut l_m1: usize = 0
 static mut l_m3: usize = 0
 static mut l_offer: usize = 0
 static mut stale_offer: bool = false
+static mut late_offer: bool = false
+static mut late_pending: bool = false
+static mut offer_due: u64 = 0
+static mut idles: u64 = 0
 static mut s_flag: [u8; 4] = [0; 4]
 static mut l_ack: usize = 0
 static mut data_n: usize = 0
@@ -197,7 +203,14 @@ fn react(cmd: u64) {
         return
     }
     data_n = data_n + 1
-    if data_n == 1 { rx_mpdu((&s_offer[0]) as u64, l_offer) }
+    if data_n == 1 {
+        if late_offer {
+            late_pending = true
+            offer_due = idles + LATE_OFFER_IDLES
+        } else {
+            rx_mpdu((&s_offer[0]) as u64, l_offer)
+        }
+    }
     if data_n == 2 {
         if stale_offer { rx_mpdu((&s_offer[0]) as u64, l_offer) }
         rx_mpdu((&s_ack[0]) as u64, l_ack)
@@ -227,7 +240,16 @@ fn dump_log() {
     }
 }
 
-fn idle(ctx: u64) -> u64 { return 0 }
+fn idle(ctx: u64) -> u64 {
+    idles = idles + 1
+    if late_pending && idles >= offer_due {
+        late_pending = false
+        rx_mpdu((&s_offer[0]) as u64, l_offer)
+    }
+    return 0
+}
+
+fn clock(ctx: u64) -> u64 { return idles / IDLES_PER_MS + 1 }
 
 fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     var sl: i64 = 1
@@ -251,6 +273,9 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     s_flag[0] = 0
     field_hex(line, len, at, (&s_flag[0]) as u64)
     stale_offer = s_flag[0] == 1
+    late_offer = s_flag[0] == 2
+    late_pending = false
+    idles = 0
     if sl <= 0 || pl != 32 || nl != 32 { tlit("fail args"); temit(); return }
     log_n = 0
     rxq_n = 0
@@ -264,6 +289,7 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     iwl_ops.ops_set_address(&o, (&mac[0]) as u64)
     if !iwl_ops.ops_attach(&g, &o, 0, t_submit, t_poll) { tlit("fail attach"); temit(); return }
     join.join_idle_set(&j, 0, idle)
+    if late_offer { join.join_clock_set(&j, clock) }
     join.join_snonce_set(&j, (&snonce[0]) as u64)
     if !conf_mode {
         join.join_ssid_set(&j, (&ssid[0]) as u64, sl as usize)
@@ -315,7 +341,7 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     }
     if rc == 0 {
         if !conf_mode {
-            dr = dhcp_link.dhcp_acquire(&s, &g, idle, 0, XID, &lease)
+            dr = dhcp_link.dhcp_acquire(&s, &g, &j, idle, 0, XID, &lease)
         }
         tlit("dhcp rc ")
         tsigned(dr)

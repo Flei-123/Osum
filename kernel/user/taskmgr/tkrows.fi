@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import msg
+import libc.text
+import tmfmt
+import tmfps
+import tmgpu
+import tmhist
+import tmio
+import tmname
+import tmview
+import ulib
+import taskmgr.tkbase
+import taskmgr.tkfamily
+import taskmgr.tkhead
+import taskmgr.tkutil
+
+static mut p_last: [u64; 512] = [0 as u64; 512]
+
+static mut c_cyc: [u64; 8] = [0 as u64; 8]
+
+static mut c_icyc: [u64; 8] = [0 as u64; 8]
+
+static mut net_ltx: u64 = 0
+
+static mut net_lrx: u64 = 0
+
+static mut k_cols: [u8; 13] = "taskmgr.cols\0"
+
+static mut u_arrow_up: [u8; 3] = " ^\0"
+
+static mut u_arrow_dn: [u8; 3] = " v\0"
+
+fn sample(first: bool) {
+    var n: u64 = tkutil.cpustat(0, ulib.CS_COUNT)
+    if n == 0 || n > tkbase.MAXCPU {
+        n = 1
+    }
+    tkbase.ncpu = n
+    var sum_pm: u64 = 0
+    var n_on: u64 = 0
+    var d_all: u64 = 0
+    var i: u64 = 0
+    while i < tkbase.ncpu {
+        let up: u64 = tkutil.cpustat(i, ulib.CS_UP)
+        tkbase.c_up[(i) as usize] = up
+        let cy: u64 = tkutil.cpustat(i, ulib.CS_CYC)
+        let icy: u64 = tkutil.cpustat(i, ulib.CS_IDLECYC)
+        let dc: u64 = tkutil.sub(cy, c_cyc[(i) as usize])
+        var dic: u64 = tkutil.sub(icy, c_icyc[(i) as usize])
+        if dic > dc {
+            dic = dc
+        }
+        c_cyc[(i) as usize] = cy
+        c_icyc[(i) as usize] = icy
+        let t: u64 = tkutil.cpustat(i, ulib.CS_TICKS)
+        let idl: u64 = tkutil.cpustat(i, ulib.CS_IDLE)
+        let dt: u64 = tkutil.sub(t, tkbase.c_ticks[(i) as usize])
+        var di: u64 = tkutil.sub(idl, tkbase.c_idle[(i) as usize])
+        if di > dt {
+            di = dt
+        }
+        tkbase.c_ticks[(i) as usize] = t
+        tkbase.c_idle[(i) as usize] = idl
+        d_all = d_all + dt
+        if up == 0 {
+            tkbase.c_pm[(i) as usize] = 0
+        } else {
+            n_on = n_on + 1
+            if !first && dc > 0 {
+                tkbase.c_pm[(i) as usize] = (dc - dic) * 1000 / dc
+            } else if !first && dt > 0 {
+                tkbase.c_pm[(i) as usize] = (dt - di) * 1000 / dt
+            }
+            sum_pm = sum_pm + tkbase.c_pm[(i) as usize]
+        }
+        i = i + 1
+    }
+    tkbase.ncpu_on = n_on
+    if !first && n_on > 0 {
+        tkbase.cpu_pm = sum_pm / n_on
+    }
+
+    tkbase.mem_all = ulib.mem_total_frames()
+    let free: u64 = tkutil.info(ulib.I_FRAMES_FREE)
+    tkbase.mem_used = tkutil.sub(tkbase.mem_all, free)
+    if tkbase.mem_all > 0 {
+        tkbase.mem_pm = tkbase.mem_used * 1000 / tkbase.mem_all
+    }
+    tkbase.disk_all = tkutil.info(ulib.I_BLOCKS)
+    tkbase.disk_used = tkutil.sub(tkbase.disk_all, tkutil.info(ulib.I_BFREE))
+    if tkbase.disk_all > 0 {
+        tkbase.disk_pm = tkbase.disk_used * 1000 / tkbase.disk_all
+    }
+    let now_ms: u64 = tkutil.info(ulib.I_UPTIME)
+    tkbase.io_dt = 0
+    if !first {
+        tkbase.io_dt = tkutil.sub(now_ms, tkbase.up_ms)
+    }
+    tkbase.up_ms = now_ms
+
+    tmgpu.refresh()
+    tmfps.refresh(now_ms)
+
+    tkbase.net_ok = tkutil.netmon(ulib.NM_ON)
+    let tx: u64 = tkutil.netmon(ulib.NM_SYSTX)
+    let rx: u64 = tkutil.netmon(ulib.NM_SYSRX)
+    if !first {
+        tkbase.net_tx = tkutil.sub(tx, net_ltx)
+        tkbase.net_rx = tkutil.sub(rx, net_lrx)
+    }
+    net_ltx = tx
+    net_lrx = rx
+
+    tmhist.begin(first)
+    tkbase.nlive = 0
+    tkbase.thr_n = 0
+    var s: u64 = 0
+    while s < tkbase.SLOTS {
+        let st: u64 = ulib.sys(ulib.SYS_PSTAT, s, ulib.P_STATE, 0)
+        if ulib.bad(st) || st == 0 {
+            p_last[(s) as usize] = 0
+            tkbase.p_lastpid[(s) as usize] = 0
+            tmio.clear(s)
+        } else {
+            let pid: u64 = tkutil.pstat(s, ulib.P_PID)
+            let tk: u64 = tkutil.pstat(s, ulib.P_TICKS)
+            let fresh: bool = tkbase.p_lastpid[(s) as usize] != pid
+            var d: u64 = 0
+            if tkbase.p_lastpid[(s) as usize] == pid && tk > p_last[(s) as usize] {
+                d = tk - p_last[(s) as usize]
+            }
+            p_last[(s) as usize] = tk
+            tkbase.p_lastpid[(s) as usize] = pid
+            tkbase.p_pid[(s) as usize] = pid
+            tkbase.p_ppid[(s) as usize] = tkutil.pstat(s, ulib.P_PPID)
+            tkbase.p_state[(s) as usize] = st
+            tkbase.p_kind[(s) as usize] = tkutil.pstat(s, ulib.P_KIND)
+            tkbase.p_pages[(s) as usize] = tkutil.pstat(s, ulib.P_PAGES)
+            tkbase.p_core[(s) as usize] = tkutil.pstat(s, ulib.P_CPU)
+            tkbase.p_ticks[(s) as usize] = tk
+            if first || d_all == 0 {
+                tkbase.p_pm[(s) as usize] = 0
+            } else {
+                tkbase.p_pm[(s) as usize] = d * 1000 / d_all
+            }
+            let leader_pid: u64 = tkutil.pstat(s, ulib.P_TGID)
+            if leader_pid != 0 && leader_pid != pid {
+                tkbase.thr_slot[(tkbase.thr_n) as usize] = s
+                tkbase.thr_group[(tkbase.thr_n) as usize] = leader_pid
+                tkbase.thr_n = tkbase.thr_n + 1
+                s = s + 1
+                continue
+            }
+            tkutil.io_sample(s, pid)
+            tkutil.read_name(s)
+            if fresh {
+                tmview.fam_reset(s)
+                tkbase.p_role[(s) as usize] = 0
+                if tmname.is_browser((&tkbase.p_name[0]) as u64 + s * tkbase.NAMEW) {
+                    tkbase.p_role[(s) as usize] = tmname.browser_role(s)
+                }
+            }
+            tmhist.note(s, pid, tkutil.name_of(s), tk, tkbase.p_pages[(s) as usize], tmio.net_tx(s), tmio.net_rx(s))
+            tkbase.ord[(tkbase.nlive) as usize] = s
+            tkbase.nlive = tkbase.nlive + 1
+        }
+        s = s + 1
+    }
+    tmhist.finish()
+    tkfamily.settle_threads()
+    tkfamily.settle_names()
+    tkutil.sort_rows()
+}
+
+fn build_rows() {
+    let d: u64 = (&tkbase.blob[0]) as u64
+    var a: u64 = 0
+    let header: u64 = msg.get(tkutil.ptr((&k_cols[0]) as u64))
+    let kn: u64 = text.length(header)
+    var i: u64 = 0
+    var column_idx: u64 = 0
+    while i < kn {
+        let ch: u64 = __mmio_read8((header + i) as *mut u8) as u64
+        if ch == 9 {
+            a = tkhead.head_sum(d, a, column_idx)
+            if column_idx == tkbase.sort_col {
+                a = tmfmt.put_str(d, a, pfeil())
+            }
+            column_idx = column_idx + 1
+        }
+        __mmio_write8((d + a) as *mut u8, ch as u8)
+        a = a + 1
+        i = i + 1
+    }
+    a = tkhead.head_sum(d, a, column_idx)
+    if column_idx == tkbase.sort_col {
+        a = tmfmt.put_str(d, a, pfeil())
+    }
+    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_nl[0]) as u64))
+
+    tkfamily.view_build()
+    var r: u64 = 0
+    let nr: u64 = tmview.rows()
+    while r < nr {
+        let s: u64 = tmview.slot_at(r)
+        if s == tmview.NONE && tmview.fam_at(r) != tmview.NONE {
+            let lead: u64 = tmview.fam_at(r)
+            tkbase.row_icons[(r) as usize] = 0
+            if tkbase.p_kind[(lead) as usize] == 3 {
+                tkbase.row_icons[(r) as usize] = tkfamily.kind_icon(tkbase.p_kind[(lead) as usize])
+                let pic: u64 = tkhead.proc_icon(tkutil.name_of(lead))
+                if pic != 0 {
+                    tkbase.row_icons[(r) as usize] = pic
+                }
+            }
+            a = tmfmt.put_str(d, a, tkhead.family_name(lead))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            a = tmfmt.put_pm(d, a, tkfamily.fam_pm(lead))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_pct[0]) as u64))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            a = tmfmt.put_size(d, a, tkfamily.fam_pages(lead) * 4)
+            var t: u64 = 4
+            while t < tkbase.NCOL {
+                a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+                t = t + 1
+            }
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_nl[0]) as u64))
+            fuiscene.heat_set(r, 0, 0)
+            fuiscene.heat_set(r, 1, 0)
+        } else if s == tmview.NONE {
+            let g: u64 = tmview.group_at(r)
+            tkbase.row_icons[(r) as usize] = 0
+            a = tmfmt.put_str(d, a, msg.get(tkfamily.group_key(g)))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_op[0]) as u64))
+            a = tmfmt.put_num(d, a, tmview.group_size(g))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_cl[0]) as u64))
+            var t: u64 = 1
+            while t < tkbase.NCOL {
+                a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+                t = t + 1
+            }
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_nl[0]) as u64))
+            fuiscene.heat_set(r, 0, 0)
+            fuiscene.heat_set(r, 1, 0)
+        } else {
+            tkbase.row_icons[(r) as usize] = tkfamily.kind_icon(tkbase.p_kind[(s) as usize])
+            if tkbase.p_kind[(s) as usize] == 3 {
+                let pic: u64 = tkhead.proc_icon(tkutil.name_of(s))
+                if pic != 0 {
+                    tkbase.row_icons[(r) as usize] = pic
+                }
+            }
+            a = tmfmt.put_str(d, a, tkhead.shown_name(s))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            a = tmfmt.put_str(d, a, tkutil.state_word(tkbase.p_state[(s) as usize]))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            a = tmfmt.put_pm(d, a, tkbase.p_pm[(s) as usize])
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_pct[0]) as u64))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            if tkbase.p_pages[(s) as usize] == 0 {
+                a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_dash[0]) as u64))
+            } else {
+                a = tmfmt.put_size(d, a, tkbase.p_pages[(s) as usize] * 4)
+            }
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            a = tmfmt.put_rate(d, a, tmio.disk_rate(s))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_tab[0]) as u64))
+            if tmio.net_known(s) {
+                a = tmfmt.put_rate(d, a, tmio.net_rate(s))
+            } else {
+                a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_dash[0]) as u64))
+            }
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_nl[0]) as u64))
+            fuiscene.heat_set(r, 0, tkbase.p_pm[(s) as usize] * 4)
+            var mh: u64 = 0
+            if tkbase.mem_all > 0 {
+                mh = tkbase.p_pages[(s) as usize] * 4000 / tkbase.mem_all
+            }
+            fuiscene.heat_set(r, 1, mh * 8)
+        }
+        r = r + 1
+    }
+    __mmio_write8((d + a) as *mut u8, 0 as u8)
+}
+
+fn pfeil() -> u64 {
+    if tkbase.sort_ab != 0 {
+        return tkutil.ptr((&u_arrow_dn[0]) as u64)
+    }
+    return tkutil.ptr((&u_arrow_up[0]) as u64)
+}
+
+fn row_of_pid(pid: u64) -> u64 {
+    let sl: u64 = tkfamily.slot_of_pid(pid)
+    if sl >= tkbase.SLOTS {
+        return tkbase.SLOTS
+    }
+    let r: u64 = tmview.row_of_slot(sl)
+    if r == tmview.NONE {
+        return tkbase.SLOTS
+    }
+    return r
+}

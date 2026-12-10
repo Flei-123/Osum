@@ -22,9 +22,9 @@ def main():
     for h, db in zip(real, dbs):
         lines.append('%d %s' % (-db, h))
     expect.append('Coherer ch=1 sec=wpa2 rssi=-%d' % min(dbs))
-    # open network (caps ESS only), SSID with a forged newline + space -> sanitised
+    # open network (caps ESS only), SSID with a forged newline -> sanitised, the space stays
     lines.append('-61 ' + mgmt_beacon(b'Caf\nE x', 6, 0x0001).hex())
-    expect.append('Caf?E?x ch=6 sec=open rssi=-61')
+    expect.append('Caf?E x ch=6 sec=open rssi=-61')
     # WEP (privacy bit)
     lines.append('-70 ' + mgmt_beacon(b'oldwep', 11, 0x0011, bssid=b'\x02\x00\x00\x00\x00\x02').hex())
     expect.append('oldwep ch=11 sec=wep rssi=-70')
@@ -32,10 +32,11 @@ def main():
     lines.append('-50 ' + mgmt_beacon(b'', 3, 0x0001, bssid=b'\x02\x00\x00\x00\x00\x03').hex())
     # stronger duplicate of the open network wins
     lines.append('-40 ' + mgmt_beacon(b'Caf\nE x', 6, 0x0001).hex())
-    expect[1] = 'Caf?E?x ch=6 sec=open rssi=-40'
+    expect[1] = 'Caf?E x ch=6 sec=open rssi=-40'
     # truncated frame: ignored
     lines.append('-30 ' + mgmt_beacon(b'cut', 1, 0x0001).hex()[:40])
     open(inp, 'w').write('\n'.join(lines) + '\n')
     open(exp, 'w').write('\n'.join(expect) + '\n')
 
-main()
+if __name__ == "__main__":
+    main()

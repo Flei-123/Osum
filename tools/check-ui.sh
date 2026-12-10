@@ -1,185 +1,152 @@
 #!/usr/bin/env bash
 #
+# tools/check-ui.sh          check
+# tools/check-ui.sh --list   also print the offending lines
 #
-#
-#   tools/check-ui.sh          check
-#   tools/check-ui.sh --list  zusaetzlich show, wer was benutzt
-#
-# ================================================== WAS GEMESSEN WIRD
-#
-#
-#
-#
-#
-#
-#
-#
-# ================================================== DIE AUSNAHMEN
-#
+# Rule (docs/ui-system.md): fUi is the only way to draw UI. Programs may
+# import lib/fui and the fuiscene/fuiapp stack directly; what they may not do
+# is draw controls with raw primitives next to it. Checked recursively over
+# every .fi file under kernel/user:
+#   1. no raw uitextat drawing calls (a program painting its own control);
+#   2. the legacy raw-draw module uikit.uidraw only in its known users
+#      (ratchet: the list below may only shrink, a new importer is red);
+#   3. kernel/user/fuiapp/host/hdraw.fi has no second implementation that
+#      paints around fuib;
+#   4. the window server (kernel/ui/wm.fi) draws its caption glyphs with
+#      fui.core, never with its own pixel setters.
 set -u
 cd "$(dirname "$0")/.."
 
+LIST=0
+[[ ${1:-} == --list ]] && LIST=1
+
 ALLOWED_RAW="kernel/user/fuiapp/host/hdraw.fi kernel/user/icont.fi kernel/user/fuib.fi"
+RAW_CALL='uitextat\.(rect|hline|vline|frame|frame3|px|rrect|rframe|rring|vrect|vkreis|divider|drop_shadow)\('
 
-ERLAUBT_FUI="kernel/user/fuib.fi kernel/user/fuiapp.fi kernel/user/fuiscene.fi kernel/user/fuied.fi kernel/user/lock.fi kernel/user/fuiapp/host/hdraw.fi kernel/user/signin.fi kernel/user/traypop.fi kernel/user/calpop.fi kernel/user/wmd.fi kernel/user/compdiff.fi"
+# Known importers of uikit.uidraw (raw rect/disc drawing taken over from
+# wlibc). Remove a line when its file moves to fUi; never add one.
+KNOWN_UIDRAW="
+kernel/user/desktop.fi
+kernel/user/fuiapp/host/event/hevkey.fi
+kernel/user/fuiapp/host/layout/hlcard.fi
+kernel/user/fuiapp/host/layout/hlsep.fi
+kernel/user/fuiapp/host/window/hwring.fi
+kernel/user/fuib.fi
+kernel/user/icont.fi
+kernel/user/taskbar/paint/tbpframe.fi
+kernel/user/taskbar/paint/tbphint.fi
+kernel/user/uikit/uiglyph.fi
+kernel/user/uikit/uiicon.fi
+kernel/user/uikit/uitextat.fi
+kernel/user/uikit/uiwallpaper.fi
+kernel/user/uitheme/thengine.fi
+"
 
-ROH='uitextat\.(rect|hline|vline|frame|frame3|px|rrect|rframe|rring|vrect|vkreis|divider|drop_shadow)\('
-
-fehler=0
-treffer=""
-
-# ---------------------------------------------------------------- 1.
-for f in kernel/user/*.fi; do
-    ok=0
-    for e in $ALLOWED_RAW; do
-        [[ $f == "$e" ]] && ok=1
-    done
-    [[ $ok == 1 ]] && continue
-
-    n=$(grep -acE "$ROH" <(bash tools/structure/srcview.sh "$f") 2>/dev/null || true)
-    if [[ ${n:-0} -gt 0 ]]; then
-        fehler=$((fehler + 1))
-        treffer+="  $f: $n rohe Mal-Aufrufe (malt sich sein Element selbst)"$'\n'
-        if [[ ${1:-} == --liste ]]; then
-            grep -anE "$ROH" <(bash tools/structure/srcview.sh "$f") | head -10 | sed 's/^/      /'
-        fi
-    fi
-done
-
-# ---------------------------------------------------------------- 3.
-for f in kernel/user/*.fi; do
-    ok=0
-    for e in $ERLAUBT_FUI; do
-        [[ $f == "$e" ]] && ok=1
-    done
-    [[ $ok == 1 ]] && continue
-    # r442: the gallery parts (lib/fui/navnum, navkit, cmdbar, region) are LIBRARY code for programs -- sizes, geometry, the command
-    # bar's model, r71: pagegrid = integer geometry of a tile grid, no widgets (Store); L-006: traypower = state + tooltip text of the battery item (powerd status), no widgets -- not a second surface; backlum = luminance/text-colour decider (integers, W-WINOPTS S4) shared by the window server, jarvismini and programs, paints nothing; lockidle = the seven idle-lock choices of Settings (seconds table), paints nothing; speaktext/speakwords = the screen reader's text builder (role, state, name to spoken words), no widgets; every other fUi module stays the host's business
-    n=$(grep -aE '^import fui\.' <(bash tools/structure/srcview.sh "$f") 2>/dev/null | grep -avE '^import fui\.(navnum|navkit|cmdbar|region|tokens|pagegrid|speaktext|speakwords|traypower|backlum|lockidle|searchrank|trayslots)$' | grep -ac . || true)
-    if [[ ${n:-0} -gt 0 ]]; then
-        fehler=$((fehler + 1))
-        treffer+="  $f: greift direkt auf fUi zu (eigene Oberflaeche daneben)"$'\n'
-    fi
-done
-
-zweite=$(awk '
-/^fn /   { if (name != "" && roh > 0 && br == 0) print "  " name;
-           name = $2; sub(/\(.*/, "", name); roh = 0; br = 0; next }
-/uitextat\.(rect|hline|vline|frame|frame3|px|rrect|rframe|rring|vrect|vkreis|divider|drop_shadow)\(/ { roh++ }
-/fuib\./ { br++ }
-END      { if (name != "" && roh > 0 && br == 0) print "  " name }
-' kernel/user/fuiapp/host/hdraw.fi)
-
-#
-#
-#
-#
-#
+# hdraw.fi functions that are rightly raw (canvas background, diagrams,
+# separators, image blits): they have no fUi control counterpart.
 EXCEPTIONS_LIB="paint_bg paint_canvas paint_curve paint_graph draw_line paint_image image_paint draw_point draw_separator paint_sep draw_icon draw_edge3 draw_frame say_rects"
 
-uebrig=""
-while read -r fn; do
-    [[ -z ${fn// /} ]] && continue
-    nm=${fn// /}
-    ist_ausnahme=0
-    for a in $EXCEPTIONS_LIB; do
-        [[ $nm == "$a" ]] && ist_ausnahme=1
+# Kernel caption shape functions that must not set pixels themselves.
+KERNEL_SHAPES="cg_mal"
+
+. tools/lib/summary.sh
+summary_begin CHECK-UI
+failures=0
+findings=""
+
+fail() {
+    failures=$((failures + 1))
+    findings+="  $1"$'\n'
+}
+
+in_list() {
+    local item=$1 list=$2 e
+    for e in $list; do
+        [[ $item == "$e" ]] && return 0
     done
-    [[ $ist_ausnahme == 1 ]] && continue
-    uebrig+="  $nm"$'\n'
-done <<< "$zweite"
+    return 1
+}
 
-if [[ -n ${uebrig//[$'\n' ]/} ]]; then
-    fehler=$((fehler + 1))
-    treffer+="  kernel/user/fuiapp/host/hdraw.fi: malt an fUi vorbei (zweite Umsetzung):"$'\n'
-    treffer+="$uebrig"
-fi
+FILES=$(find kernel/user -name '*.fi' | sort)
 
-#
-#
-#
-#     Minimieren  uisc 2:  40 Bildpunkte anders   (Justins Schirm!)
-#     Schliessen  uisc 3: 112 Bildpunkte anders
-#     Minimieren  uisc 4: 160 Bildpunkte anders
-#
-#
-#
-#
-KERN_ZEICHNER="cg_mal"
+check_raw_calls() {
+    local f n
+    for f in $FILES; do
+        in_list "$f" "$ALLOWED_RAW" && continue
+        n=$(grep -acE "$RAW_CALL" "$f" || true)
+        [[ ${n:-0} -eq 0 ]] && continue
+        fail "$f: $n raw draw calls (paints its own control)"
+        [[ $LIST == 1 ]] && grep -anE "$RAW_CALL" "$f" | head -10 | sed 's/^/      /'
+    done
+}
 
-if [[ -f kernel/ui/wm.fi ]]; then
-    # 4a: bindet der Fensterserver fUi ueberhaupt?
-    if ! grep -qE '^import fui\.core' kernel/ui/wm.fi; then
-        fehler=$((fehler + 1))
-        treffer+="  kernel/ui/wm.fi: bindet fui.core NICHT (malt seine Fensterzeichen selbst)"$'\n'
-    fi
+check_uidraw_ratchet() {
+    local users f
+    users=$(grep -rlaE '^import uikit\.uidraw$' kernel/user --include='*.fi' | sort)
+    for f in $users; do
+        in_list "$f" "$KNOWN_UIDRAW" || fail "$f: new importer of uikit.uidraw (draw with fUi instead)"
+    done
+    for f in $KNOWN_UIDRAW; do
+        in_list "$f" "$users" || fail "$f: no longer imports uikit.uidraw, remove it from KNOWN_UIDRAW"
+    done
+}
 
-    #
-    kroh=$(awk -v liste="$KERN_ZEICHNER" '
-        BEGIN { n = split(liste, L, " "); for (k = 1; k <= n; k++) W[L[k]] = 1 }
-        /^fn / { if (name != "" && W[name] && roh > 0) print "  " name " (" roh " rohe Setzer -- eine Form-Funktion setzt keine Bildpunkte)";
-                 name = $2; sub(/\(.*/, "", name); roh = 0; fui = 0; next }
+check_hdraw() {
+    local fns fn rest=""
+    fns=$(awk '
+        /^fn /   { if (name != "" && raw > 0 && lib == 0) print name;
+                   name = $2; sub(/\(.*/, "", name); raw = 0; lib = 0; next }
+        /uitextat\.(rect|hline|vline|frame|frame3|px|rrect|rframe|rring|vrect|vkreis|divider|drop_shadow)\(/ { raw++ }
+        /fuib\./ { lib++ }
+        END      { if (name != "" && raw > 0 && lib == 0) print name }
+    ' kernel/user/fuiapp/host/hdraw.fi)
+    for fn in $fns; do
+        in_list "$fn" "$EXCEPTIONS_LIB" || rest+=" $fn"
+    done
+    [[ -n $rest ]] && fail "kernel/user/fuiapp/host/hdraw.fi paints around fUi (second implementation):$rest"
+}
+
+check_kernel_wm() {
+    [[ -f kernel/ui/wm.fi ]] || return 0
+    grep -qE '^import fui\.core' kernel/ui/wm.fi \
+        || fail "kernel/ui/wm.fi does not import fui.core (draws its caption glyphs itself)"
+    local raw
+    raw=$(awk -v list="$KERNEL_SHAPES" '
+        BEGIN { n = split(list, L, " "); for (k = 1; k <= n; k++) W[L[k]] = 1 }
+        /^fn / { if (name != "" && W[name] && raw > 0) print name " (" raw " raw pixel setters)";
+                 name = $2; sub(/\(.*/, "", name); raw = 0; next }
         /^[[:space:]]*\/\// { next }
-        /cap_px\(|cap_h\(|cap_box\(|cap_box_thick\(|fb\.pixel\(/ { roh++ }
-        /core\.[a-z_]+\(/ { fui++ }
-        END { if (name != "" && W[name] && roh > 0) print "  " name " (" roh " rohe Setzer -- eine Form-Funktion setzt keine Bildpunkte)" }
+        /cap_px\(|cap_h\(|cap_box\(|cap_box_thick\(|fb\.pixel\(/ { raw++ }
+        END { if (name != "" && W[name] && raw > 0) print name " (" raw " raw pixel setters)" }
     ' kernel/ui/wm.fi kernel/ui/wm/wmcaption.fi)
-
-    if [[ -n ${kroh//[$'\n' ]/} ]]; then
-        fehler=$((fehler + 1))
-        treffer+="  kernel/ui/wm.fi: malt Fensterzeichen selbst statt mit fui.core:"$'\n'
-        treffer+="$kroh"$'\n'
+    [[ -n $raw ]] && fail "kernel/ui/wm.fi caption shapes set pixels instead of using fui.core: $raw"
+    # One offset for both axes centred the close cross wrongly (tools/fui/kernvergleich.py).
+    if grep -vE '^[[:space:]]*//' kernel/ui/wm.fi | grep -qE 'let off: i64 = \(d - \(kn \+ sb - 1\)\) / 2'; then
+        fail "kernel/ui/wm.fi: the private close-cross offset is back"
     fi
+}
 
-    if grep -vE '^[[:space:]]*//' kernel/ui/wm.fi \
-        | grep -qE 'let off: i64 = \(d - \(kn \+ sb - 1\)\) / 2'; then
-        fehler=$((fehler + 1))
-        treffer+="  kernel/ui/wm.fi: die eigene Kreuzberechnung ist zurueck"$'\n'
-        treffer+="    (eine Verschiebung fuer beide Achsen -- vertikal falsch,"$'\n'
-        treffer+="     siehe tools/fui/kernvergleich.py)"$'\n'
-    fi
-fi
+CHECK_COUNT=4
+check_raw_calls
+check_uidraw_ratchet
+check_hdraw
+check_kernel_wm
 
-echo "== CONTROLS COME FROM THE LIBRARY THAT DRAWS WITH fUi =="
-echo "   (and the window server in the kernel draws its glyphs with the same file)"
-if [[ $fehler -gt 0 ]]; then
+echo "== UI IS DRAWN WITH fUi (kernel/user, recursive) =="
+if [[ $failures -gt 0 ]]; then
     echo
-    echo "FAILED: $fehler finding(e):"
+    echo "FAILED: $failures finding(s):"
+    printf '%s' "$findings"
     echo
-    printf '%s' "$treffer"
-    echo
-    echo "Abhilfe:"
-    echo "  * A PROGRAM takes the element from kernel/user/fuiapp/host/hdraw.fi"
-    echo "    (label, button, check, entry, list, table, tabs, choice,"
-    echo "     tile, card, slider, sep, scrollarea, menubar, dlg_*) oder"
-    echo "    die Malschicht (draw_board, draw_area, draw_bar)."
-    echo "  * The LIBRARY has fUi draw: fuib.mal / fuib.tafel /"
-    echo "    fuib.flaeche / fuib.ring, and raw drawing only as"
-    echo "    Rueckfall DAHINTER."
-    echo "  * The KERNEL (kernel/ui/wm.fi) has fUi draw the SHAPE:"
-    echo "    core.cap_close / core.cap_maximize / core.cap_minimize /"
-    echo "    core.cap_restore into an intermediate buffer, and carries it"
-    echo "    afterwards with cap_px onto the screen (clip, band,"
-    echo "    Farbreihenfolge bleiben Sache des Servers)."
-    echo "  * If the element is missing in fUi, it belongs in lib/fui -- there"
-    echo "    all three trees have it, because they share the same commit"
-    echo "    pin it (firn.toolchain)."
-    echo
-    echo "If a file or function is rightly raw (test bench, the"
-    echo "background of a window, a diagram), its name belongs with"
-    echo "REASON in ALLOWED_RAW or EXCEPTIONS_LIB in this script."
+    echo "Fix: draw controls and symbols with fUi (lib/fui, fuiscene, fuiapp host;"
+    echo "status symbols with fui.ds_symbol). A missing element belongs in Firn"
+    echo "lib/fui, pinned through firn.toolchain. A rightly raw file or function"
+    echo "goes into ALLOWED_RAW / EXCEPTIONS_LIB above, with its reason."
+    summary_emit 0 "$failures"
     exit 1
 fi
 
-geprueft=$(ls kernel/user/*.fi | wc -l)
-echo "  $checked files checked"
-echo "  0 programs draw a control themselves"
-echo "  0 programs bypass the library and reach into fUi"
-echo "  0 Funktionen in hdraw.fi malen an fUi vorbei"
-if [[ -f kernel/ui/wm.fi ]]; then
-    echo "  kernel/ui/wm.fi bindet fui.core -- der Kern malt dieselben Formen"
-    echo "  0 drawing functions in the kernel draw around fUi"
-fi
-echo "  Exceptions: $(echo $ALLOWED_RAW | wc -w) files, $(echo $EXCEPTIONS_LIB | wc -w) functions -- all justified"
-echo
-echo "CHECK-UI PASSED."
+echo "  $(echo "$FILES" | wc -l) files checked"
+echo "  0 raw control drawing, uikit.uidraw users $(echo $KNOWN_UIDRAW | wc -w) (known, only shrink)"
+echo "  hdraw.fi and kernel/ui/wm.fi draw through fUi"
+summary_emit "$CHECK_COUNT" 0

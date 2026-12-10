@@ -74,7 +74,7 @@ if [ -z "${NOMUTANT:-}" ] && [ -z "${KERNEL:-}" ]; then
         if python3 -I tools/diskfault/check.py "$D/$tag.txt"; then fail=$((fail+1)); echo "  FAIL  counter-probe passes"; else pass=$((pass+1)); echo "  OK    counter-probe is rejected"; fi
     }
     run_mutant "ahci limited to 32 KiB per command" kernel/drv/blk/ahci/ahci_defs.fi "const MAX_TRANSFER: u64 = 1048576" "const MAX_TRANSFER: u64 = 28672" mutant
-    run_mutant "stream window growth off" kernel/block/blk.fi "const S_SECTORS_SEQ: u64 = 512" "const S_SECTORS_SEQ: u64 = 128" nogrow
+    run_mutant "stream window growth off" kernel/block/blk/blkshare.fi "const S_SECTORS_SEQ: u64 = 512" "const S_SECTORS_SEQ: u64 = 128" nogrow
 fi
 echo "load: $(cut -d' ' -f1-3 /proc/loadavg)"
 echo "DISKFAULT: $pass passed, $fail failed"

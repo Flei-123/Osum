@@ -117,28 +117,9 @@ AUF
 
 eintrag_conf() { # <img> <title substring>
     local img=$1 titel=$2 off=$((2048 * 512)) c="$TMPD/eintrag.conf"
-    mcopy -o -i "$img@@$off" ::/limine.conf "$c.orig" >/dev/null 2>&1 || return 1
-    python3 - "$c.orig" "$c" "$titel" <<'PY' || return 1
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-want = sys.argv[3]
-start = None
-for i, l in enumerate(lines):
-    if l.startswith("/") and not l.startswith("//") and want in l:
-        start = i
-        break
-if start is None:
-    sys.exit(1)
-end = len(lines)
-for j in range(start + 1, len(lines)):
-    if lines[j].startswith("/"):
-        end = j
-        break
-open(sys.argv[2], "w", encoding="utf-8").write(
-    "timeout: 0\ndefault_entry: 1\n\n" + "\n".join(lines[start:end]) + "\n")
-PY
-    mcopy -o -i "$img@@$off" "$c" ::/limine.conf >/dev/null 2>&1 || return 1
-    mcopy -o -i "$img@@$off" "$c" ::/boot/limine.conf >/dev/null 2>&1 || return 1
+    mcopy -o -i "$img@@$off" ::/osboot.cfg "$c.orig" >/dev/null 2>&1 || return 1
+    python3 -I tools/usbimg/oneentry.py "$c.orig" "$c" "$titel" || return 1
+    mcopy -o -i "$img@@$off" "$c" ::/osboot.cfg >/dev/null 2>&1 || return 1
 }
 
 stick_lauf() { # <name> <bios|uefi> <mit-gegenstelle:0|1> <console.py-args...>

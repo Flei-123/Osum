@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fui.ds_symbol
+import fui.traypower
+import fuib
+import netsym.symbols
+import netsym.statussym
+import taskbar.tbbase
+import taskbar.tbmetrics
+import taskbar.paint.tbpnet
+import traymic
+import uikit.uiicon
+
+static mut lk_ic: [u8; 21] = "taskbar: icon field=\0"
+
+static mut lk_no: [u8; 24] = "taskbar: noglyph field=\0"
+
+static mut lk_bat: [u8; 4] = "bat\0"
+
+static mut lk_snd: [u8; 4] = "snd\0"
+
+static mut lk_mic: [u8; 4] = "mic\0"
+
+static mut lk_net: [u8; 4] = "net\0"
+
+static mut lk_id: [u8; 6] = " id=\0\0"
+
+static mut lk_px: [u8; 6] = " px=\0\0"
+
+static mut lk_ink: [u8; 9] = " inkbox=\0"
+
+static mut lk_st: [u8; 8] = " state=\0"
+
+static mut s_ic: [u8; 18] = "taskbar: state s=\0"
+
+static mut s_fk: [u8; 21] = "taskbar: faking fb=\0\0"
+
+static mut s_fkno: [u8; 24] = "taskbar: notfaking fb=\0\0"
+
+static mut st_said: u64 = 99
+
+static mut fk_said: u64 = 99
+
+static mut fk_x_said: u64 = 0
+
+const PCT_MAX: u64 = 100
+
+fn bat_level() -> i64 {
+    if tbbase.bat_have == 0 || tbbase.bat_unknown != 0 {
+        return 0
+    }
+    if tbbase.bat_pct > PCT_MAX {
+        return PCT_MAX as i64
+    }
+    return tbbase.bat_pct as i64
+}
+
+fn bat_state_flags() -> u32 {
+    if tbbase.bat_unknown != 0 {
+        return 0 as u32
+    }
+    return statussym.battery_flags(traypower.state(tbbase.bat_have, tbbase.bat_pct, tbbase.bat_chg, tbbase.bat_ac))
+}
+
+fn mute_flag(muted: bool) -> u32 {
+    if muted {
+        return ds_symbol.MUTED
+    }
+    return 0 as u32
+}
+
+fn say_no_glyph(tag: u64, report: bool) -> u64 {
+    if report {
+        tbmetrics.say((&lk_no[0 as usize]) as u64)
+        tbmetrics.say(tag)
+        tbmetrics.nl()
+    }
+    return 0
+}
+
+// One status symbol, box-centred in its field: fUi's glyphs share one optical centre in the box,
+// so centring the box keeps every tray symbol on the same mid-line.
+fn status_symbol(f: u64, kind: i64, level: i64, flags: u32, colour: u64, tag: u64, report: bool) -> u64 {
+    if !fuib.ready() {
+        return say_no_glyph(tag, report)
+    }
+    let size: u64 = tbmetrics.gl_w()
+    let gx: u64 = tbbase.f_x[(f) as usize] + tbmetrics.tr_pad()
+    let gy: u64 = tbbase.f_y[(f) as usize] + (tbbase.f_h[(f) as usize] - size) / 2
+    fuib.clip_sync()
+    if !statussym.draw(fuib.pz(), kind, level, flags, gx as f64, fuib.fy(gy), size as f64, colour, colour, colour) {
+        return say_no_glyph(tag, report)
+    }
+    if report {
+        tbmetrics.say((&lk_ic[0 as usize]) as u64)
+        tbmetrics.say(tag)
+        tbmetrics.say((&lk_id[0 as usize]) as u64)
+        tbmetrics.sayn(ds_symbol.glyph_of(kind, level, flags) as u64)
+        tbmetrics.say((&tbbase.s_tX[0 as usize]) as u64)
+        tbmetrics.sayn(gx)
+        tbmetrics.say((&tbbase.s_gy[0 as usize]) as u64)
+        tbmetrics.sayn(gy)
+        tbmetrics.say((&lk_px[0 as usize]) as u64)
+        tbmetrics.sayn(size)
+        tbmetrics.nl()
+    }
+    return tbmetrics.tr_icx()
+}
+
+fn paint_status(f: u64, report: bool) -> u64 {
+    if f == tbbase.F_BAT {
+        return status_symbol(f, ds_symbol.BATTERY, bat_level(), bat_state_flags(), tbmetrics.bat_colour(),
+            (&lk_bat[0 as usize]) as u64, report)
+    }
+    if f == tbbase.F_SND {
+        return status_symbol(f, ds_symbol.VOLUME, tbbase.snd_vol as i64, mute_flag(tbbase.snd_mute != 0),
+            tbmetrics.snd_colour(), (&lk_snd[0 as usize]) as u64, report)
+    }
+    if f == tbbase.F_MIC {
+        return status_symbol(f, ds_symbol.MIC, 0, mute_flag(traymic.muted()), tbmetrics.mic_colour(),
+            (&lk_mic[0 as usize]) as u64, report)
+    }
+    return 0
+}
+
+fn paint_net(f: u64, report: bool) -> u64 {
+    var icx: u64 = 0
+
+    let sy: u64 = tbmetrics.sys_icon()
+    if sy != 0 {
+        let _s: bool = uiicon.icon_draw(sy, tbbase.f_x[(f) as usize] + 2,
+            tbbase.f_y[(f) as usize] + (tbbase.f_h[(f) as usize] - tbmetrics.mk_w()) / 2)
+        icx = tbmetrics.mk_w() + 2
+        if report && (tbbase.nv_faking != fk_said || tbbase.f_x[(f) as usize] != fk_x_said) {
+            fk_said = tbbase.nv_faking
+            fk_x_said = tbbase.f_x[(f) as usize]
+            tbmetrics.say((&s_fk[0 as usize]) as u64)
+            tbmetrics.sayn(tbbase.nv_fall)
+            tbmetrics.say((&tbbase.s_tX[0 as usize]) as u64)
+            tbmetrics.sayn(tbbase.f_x[(f) as usize] + 2)
+            tbmetrics.say((&tbbase.s_gy[0 as usize]) as u64)
+            tbmetrics.sayn(tbbase.f_y[(f) as usize]
+                + (tbbase.f_h[(f) as usize] - tbmetrics.mk_w()) / 2)
+            tbmetrics.nl()
+        }
+    } else if report && tbbase.nv_faking != fk_said {
+        fk_said = tbbase.nv_faking
+        tbmetrics.say((&s_fkno[0 as usize]) as u64)
+        tbmetrics.sayn(tbbase.nv_fall)
+        tbmetrics.nl()
+    }
+    let ic: u64 = tbmetrics.net_pic()
+    let net_cls: u64 = symbols.class_of(tbbase.net_state, tbbase.net_kind)
+    if ic == 0 && symbols.is_bars(net_cls) {
+        icx = icx + tbpnet.paint_wlan(f, net_cls, icx, report)
+    } else if ic == 0 && tbmetrics.glyphs_ok() {
+        let nid: u64 = symbols.glyph_of(net_cls)
+        let nx: u64 = tbbase.f_x[(f) as usize] + tbmetrics.tr_pad() + icx
+        let ny: u64 = tbbase.f_y[(f) as usize]
+        if uiicon.icon_mid_ink(nid, nx, ny, tbmetrics.gl_w(), tbbase.f_h[(f) as usize], tbmetrics.gl_w(),
+            tbmetrics.net_colour(tbbase.net_state)) {
+            icx = icx + tbmetrics.tr_icx()
+            if report {
+                tbmetrics.say((&lk_ic[0 as usize]) as u64)
+                tbmetrics.say((&lk_net[0 as usize]) as u64)
+                tbmetrics.say((&lk_id[0 as usize]) as u64)
+                tbmetrics.sayn(nid)
+                tbmetrics.say((&tbbase.s_tX[0 as usize]) as u64)
+                tbmetrics.sayn(nx)
+                tbmetrics.say((&tbbase.s_gy[0 as usize]) as u64)
+                tbmetrics.sayn(ny)
+                tbmetrics.say((&lk_px[0 as usize]) as u64)
+                tbmetrics.sayn(tbmetrics.gl_w())
+                tbmetrics.say((&lk_ink[0 as usize]) as u64)
+                tbmetrics.sayn(uiicon.icon_ink_w(nid, tbmetrics.gl_w())
+                    * uiicon.icon_ink_h(nid, tbmetrics.gl_w()))
+                tbmetrics.say((&lk_st[0 as usize]) as u64)
+                tbmetrics.sayn(tbbase.net_state)
+                tbmetrics.nl()
+            }
+        } else if report {
+            tbmetrics.say((&lk_no[0 as usize]) as u64)
+            tbmetrics.say((&lk_net[0 as usize]) as u64)
+            tbmetrics.nl()
+        }
+    }
+    if ic != 0 {
+        let ix: u64 = tbbase.f_x[(f) as usize] + 2 + icx
+        let ihh: u64 = uiicon.icon_ink_hgt(ic)
+        let itop: u64 = uiicon.icon_ink_top(ic)
+        var icy: u64 = tbbase.f_y[(f) as usize]
+        if tbbase.f_h[(f) as usize] > ihh {
+            icy = tbbase.f_y[(f) as usize]
+                + (tbbase.f_h[(f) as usize] - ihh) / 2
+        }
+        if icy >= itop {
+            icy = icy - itop
+        } else {
+            icy = tbbase.f_y[(f) as usize]
+        }
+        let ilf: u64 = uiicon.icon_ink_lft(ic)
+        var ixx: u64 = ix
+        if ixx >= ilf {
+            ixx = ixx - ilf
+        }
+        let _i: bool = uiicon.icon_draw(ic, ixx, icy)
+        var iwd: u64 = uiicon.icon_ink_wid(ic)
+        if iwd == 0 {
+            iwd = uiicon.icon_draw_w(ic)
+        }
+        icx = icx + iwd + 2
+        if report && tbbase.net_state != st_said {
+            st_said = tbbase.net_state
+            tbmetrics.say((&s_ic[0 as usize]) as u64)
+            tbmetrics.sayn(tbbase.net_state)
+            tbmetrics.say((&tbbase.s_tX[0 as usize]) as u64)
+            tbmetrics.sayn(ixx)
+            tbmetrics.say((&tbbase.s_gy[0 as usize]) as u64)
+            tbmetrics.sayn(icy)
+            tbmetrics.say((&lk_px[0 as usize]) as u64)
+            tbmetrics.sayn(ihh)
+            tbmetrics.nl()
+        }
+    }
+    return icx
+}

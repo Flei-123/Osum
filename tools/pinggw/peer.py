@@ -97,13 +97,16 @@ def main():
     ap.add_argument("--no-icmp", action="store_true")
     ap.add_argument("--no-arp", action="store_true")
     ap.add_argument("--die-after", type=int, default=0)
+    # Busy-link model: unsolicited broadcast frames keep arriving while the
+    # gateway ignores pings, like a loaded WLAN whose AP drops ICMP.
+    ap.add_argument("--chatter", action="store_true")
     ap.add_argument("--tls-cert")
     ap.add_argument("--tls-key")
     a = ap.parse_args()
     mask = bytes(int(x) for x in a.mask.split("."))
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("127.0.0.1", a.local))
-    sock.settimeout(0.5)
+    sock.settimeout(0.05 if a.chatter else 0.5)
     out = ("127.0.0.1", a.remote)
     log = open(a.log, "w", buffering=1)
     start = time.time()
@@ -113,7 +116,12 @@ def main():
         from tlsserve import TlsServer
         tls = TlsServer(a.tls_cert, a.tls_key, 443, GW_MAC, (ip_packet, eth, pseudo_checksum),
                         lambda f: sock.sendto(f, out), log)
+    next_chatter = start
     while time.time() < end:
+        if a.chatter and time.time() >= next_chatter:
+            next_chatter = time.time() + 0.1
+            udp = struct.pack("!HHHH", 9, 9, 12, 0) + b"busy"
+            sock.sendto(eth(b"\xff" * 6, GW_MAC, 0x0800, ip_packet(GW_IP, b"\xff" * 4, 17, udp)), out)
         try:
             frame, _ = sock.recvfrom(2048)
         except socket.timeout:

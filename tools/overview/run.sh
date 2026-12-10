@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/overview/run.sh -- THE FILE MANAGER'S OVERVIEW OF ALL DRIVES ("This computer", Justin's order A, 07.10.2026).
+# tools/overview/run.sh -- THE FILE MANAGER'S OVERVIEW OF ALL DRIVES ("This computer", the Boss's order A, 07.10.2026).
 #
 #   bash tools/overview/run.sh        (start it through /root/jarvis/bin/heavy)
 #

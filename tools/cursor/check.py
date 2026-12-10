@@ -90,7 +90,7 @@ TARGETS = [("01-desktop", "aussen", 0), ("02-terminal", "mitte", 1), ("03-title"
            ("04-edge-r", "r", 3), ("05-corner-ru", "ru", 5), ("06-edge-b", "u", 4), ("07-corner-lo", "lo", 5)]
 txt = open(log, "rb").read().decode("latin1")
 spots = [(m.group(1), int(m.group(2)), int(m.group(3))) for m in
-         re.finditer(r"fahrekante id=7 (\S+) -> (\d+),(\d+)", txt)]
+         re.finditer(r"fahrekante id=\d+ (\S+) -> (\d+),(\d+)", txt)]
 g = 24 * scale
 seen = {}
 bases = []

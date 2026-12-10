@@ -373,7 +373,7 @@ gleichen Kennung, und die lange Form fällt nachweislich durch.
 
 ## 7. Datenschutz und Recht — die ehrliche Liste (keine Rechtsberatung)
 
-Xoffi gehört einer anderen Firma. Solange **Justin selbst** sein eigenes
+Xoffi gehört einer anderen Firma. Solange **the Boss selbst** sein eigenes
 Konto benutzt, ist das seine Sache. Sobald **fremde Nutzer** OrientOS
 mit einem Xoffi-Konto verwenden, steht das an:
 
@@ -426,7 +426,7 @@ Anmeldeversuche, keine Last.
    * `[turbopack]_browser_dev_hmr-client_hmr-client_ts_…` — der
      **Hot-Module-Reload-Client**, der in einem Produktionsbau gar nicht
      vorkommt.
-   Justins eigener Befund (20 Bündel, 9 849 387 Oktette) ist damit
+   the Boss's eigener Befund (20 Bündel, 9 849 387 Oktette) ist damit
    bestätigt und inzwischen eher noch größer.
    **Ein `next build` statt `next dev` würde beides beheben** und die
    Anmeldeseite vermutlich um eine Größenordnung verkleinern.

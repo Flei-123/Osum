@@ -6,13 +6,16 @@ import sched.time
 import arch.arch
 import arch.x86_64.apic
 import gpu.intel.regs
+import gpu.intel.dispmap
+import gpu.intel.hwcursor
 import gpu.intel.ggtt
 import gpu.intel.blitpool
 import gpu.intel.ppat
+import gpu.intel.spin
 
 export {
-    attach, attach_ggtt, attached, ggtt_attached, rd, wr, rd64, wr64, us, writes_done, writes_denied,
-    permit_plane, permit_timing, permit_ggtt, permit_engine, permit_cache, ptes_written, WINDOW_BYTES, GGTT_WINDOW_BYTES
+    attach, attach_ggtt, attached, ggtt_attached, rd, wr, rd64, wr64, us, clock_stalls, writes_done, writes_denied,
+    permit_plane, permit_cursor, permit_timing, permit_ggtt, permit_engine, permit_cache, ptes_written, WINDOW_BYTES, GGTT_WINDOW_BYTES
 }
 
 const WINDOW_BYTES: u64 = 0x200000
@@ -29,12 +32,14 @@ static mut g_writes: u64 = 0
 static mut g_denied: u64 = 0
 static mut g_ggtt_va: u64 = 0
 static mut g_allow_plane: bool = false
+static mut g_allow_cursor: bool = false
 static mut g_allow_timing: bool = false
 static mut g_allow_engine: bool = false
 static mut g_allow_cache: bool = false
 static mut g_pte_lo: u64 = 0
 static mut g_pte_hi: u64 = 0
 static mut g_ptes: u64 = 0
+static mut g_clock_stalls: u64 = 0
 
 fn attach(ks: u64, phys: u64) -> bool {
     if phys == 0 {
@@ -75,6 +80,10 @@ fn permit_plane() {
     g_allow_plane = true
 }
 
+fn permit_cursor() {
+    g_allow_cursor = true
+}
+
 fn permit_engine() {
     g_allow_engine = true
 }
@@ -93,20 +102,28 @@ fn permit_ggtt(first_off: u64, pages: u64) {
 }
 
 fn is_timing_reg(off: u64) -> bool {
-    let base: u64 = regs.TRANS_EDP
+    let base: u64 = dispmap.trans_base()
     return off == base + regs.T_HTOTAL || off == base + regs.T_HSYNC || off == base + regs.T_VTOTAL
         || off == base + regs.T_VSYNC
 }
 
 fn cache_write_ok(off: u64, value: u64) -> bool {
-    return ppat.write_ok(off, value) || (off == ggtt.FLUSH_CNTL && value == ggtt.FLUSH_EN)
+    return g_allow_cache && ppat.write_ok(off, value)
+}
+
+// A permitted PTE range is useless without the GGTT flush, so permitting PTEs also permits the flush.
+fn flush_write_ok(off: u64, value: u64) -> bool {
+    return (g_allow_cache || g_pte_hi != 0) && off == ggtt.FLUSH_CNTL && value == ggtt.FLUSH_EN
 }
 
 fn write_allowed(off: u64) -> bool {
     if off >= AUX_FIRST && off < AUX_END {
         return true
     }
-    if g_allow_plane && off == regs.PLANE_SURF_1_A {
+    if g_allow_plane && off == dispmap.plane_surf() {
+        return true
+    }
+    if g_allow_cursor && hwcursor.write_ok(off) {
         return true
     }
     return g_allow_timing && is_timing_reg(off)
@@ -121,7 +138,7 @@ fn rd(off: u64) -> u64 {
 }
 
 fn wr(off: u64, value: u64) -> u64 {
-    if g_base == 0 || (off & 3) != 0 || !(write_allowed(off) || (g_allow_engine && blitpool.engine_write_ok(off, value)) || (g_allow_cache && cache_write_ok(off, value))) {
+    if g_base == 0 || (off & 3) != 0 || !(write_allowed(off) || (g_allow_engine && blitpool.engine_write_ok(off, value)) || cache_write_ok(off, value) || flush_write_ok(off, value)) {
         g_denied = g_denied + 1
         return 0
     }
@@ -156,12 +173,19 @@ fn wr64(off: u64, value: u64) -> u64 {
     return 0
 }
 
+fn now_ns() -> u64 {
+    return time.mono_ns(g_state)
+}
+
 fn us(n: u64) -> u64 {
-    let until_ns: u64 = time.mono_ns(g_state) +% n * NS_PER_US
-    while time.mono_ns(g_state) < until_ns {
-        arch.pause()
+    if spin.wait_ns(now_ns, arch.pause, now_ns(), n * NS_PER_US, n) == spin.W_CLOCK_STALLED {
+        g_clock_stalls = g_clock_stalls + 1
     }
     return 0
+}
+
+fn clock_stalls() -> u64 {
+    return g_clock_stalls
 }
 
 fn ptes_written() -> u64 {

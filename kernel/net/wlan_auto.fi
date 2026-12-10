@@ -3,6 +3,9 @@ profile kernel
 
 import serial
 import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.words_iwl
+import lib.modes.words_wlan
 import mm.mmframe
 import sched.sched
 import sched.taskconst
@@ -27,12 +30,15 @@ import net.wlan_net
 import net.lkwifi
 import net.wlan_port
 import net.wlan_count
-import drv.net.iwl
-import drv.net.iwl_xport
+import net.wlan_rekey
+import net.wlan_say
+import lib.modes.words_net
+import drv.net.wlan.iwl.iwl
+import drv.net.wlan.iwl.iwl_xport
 import net.wlan_diag
 import net.wltrace
-import drv.net.iwl_heldcaps
-import drv.net.iwl_heldmac
+import drv.net.wlan.iwl.iwl_heldcaps
+import drv.net.wlan.iwl.iwl_heldmac
 
 export {
     start, task_step, mac_ptr, pump, is_up, bind, unbind, driver_ready, state_code, rc_get, tries_get, name_copy,
@@ -300,7 +306,7 @@ fn idle_yield(ctx: u64) -> u64 {
         let gap: u64 = time.since(wa_resume)
         if gap > wa_pmk_max { wa_pmk_max = gap }
     }
-    if wa_obj != 0 && join.join_scan_waiting(join_of()) {
+    if wa_obj != 0 && (join.join_scan_waiting(join_of()) || autojoin.auto_state(auto_of()) == autojoin.AS_DHCP) {
         sched.sleep_ticks(ctx, 1)
     } else {
         sched.yield_now(ctx)
@@ -317,7 +323,7 @@ fn clock_ms(ctx: u64) -> u64 {
 }
 
 fn pmk_chunk_for(state: u64) -> u64 {
-    if kstate.mode_on(state, kstate.M_IWLOLDPBKDF) { return 1000000 }
+    if kstate.mode_on(state, words_iwl.M_IWLOLDPBKDF) { return 1000000 }
     return autojoin.PMK_CHUNK_DEFAULT
 }
 
@@ -334,7 +340,7 @@ fn log_pmk(state: u64) {
 }
 
 fn now_sec(state: u64) -> u64 {
-    return kstate.get(state, kstate.TICKS) / TICKS_PER_SEC
+    return kstate.get(state, ksproc.TICKS) / TICKS_PER_SEC
 }
 
 fn log_state(rc: i64) {
@@ -372,6 +378,7 @@ fn attempt(state: u64) {
     conf_wipe()
     log_pmk(state)
     log_state(rc)
+    wlan_say.attempt(state, rc, autojoin.auto_state(auto_of()))
 }
 
 fn diag_text(dst: u64, cap: u64) -> u64 { return wlan_diag.render(dst, cap, mvm_of(), xctx_of()) }
@@ -398,8 +405,9 @@ fn radio_set(off: bool) {
     serial.nl()
 }
 
-fn radio_down() {
+fn radio_down(state: u64) {
     if autojoin.auto_up(auto_of()) {
+        wlan_say.leave(state, wlan_say.LEAVE_RADIO, autojoin.auto_state(auto_of()))
         connect.trennen(session_of(), (wa_dev) as *mut device.Device)
         autojoin.auto_link_lost(auto_of(), wa_now)
     }
@@ -528,6 +536,7 @@ fn pump_rx(state: u64) -> u64 {
             }
             let m: i64 = ethconv.wlan_to_eth((&wa_plain[0]) as u64, n as u64, (&wa_eth[0]) as u64, 1536)
             if m > 0 {
+                if !kstate.mode_on(state, words_net.M_WLNOREKEY) && wlan_rekey.consume(session_of(), (wa_dev) as *mut device.Device, mac_ptr(), (&wa_eth[0]) as u64, m as u64) { continue }
                 wlan_count.note_rx((&wa_eth[0]) as u64, m as u64)
                 let _o: bool = wlan_port.rx_offer(state, (&wa_eth[0]) as u64, m as u64)
             }
@@ -554,7 +563,7 @@ fn log_link(msg: u64) {
 }
 
 fn link_watch(state: u64) {
-    if kstate.mode_on(state, kstate.M_WLANNOLOSS) || kstate.mode_on(state, kstate.M_IWLOLDLOSS) || lease_gateway() == 0 { return }
+    if kstate.mode_on(state, words_wlan.M_WLANNOLOSS) || kstate.mode_on(state, words_iwl.M_IWLOLDLOSS) || lease_gateway() == 0 { return }
     let r: u64 = autojoin.auto_link_check(auto_of(), wa_now)
     if r == autojoin.LC_PROBE {
         var s_p: [u8; 18] = "wlan: link probe  "
@@ -563,6 +572,7 @@ fn link_watch(state: u64) {
     }
     if r == autojoin.LC_LOST {
         var s_l: [u8; 17] = "wlan: link lost  "
+        wlan_say.leave(state, wlan_say.LEAVE_LOST, losses_get())
         autojoin.auto_link_lost(auto_of(), wa_now)
         connect.trennen(session_of(), (wa_dev) as *mut device.Device)
         wa_scan_at = 0
@@ -583,7 +593,7 @@ fn hot_say(text: u64) {
 fn hot_blocked(state: u64) -> bool {
     var s_appear: [u8; 16] = "wlanhot: appear\0"
     var s_gone: [u8; 14] = "wlanhot: gone\0"
-    if !kstate.mode_on(state, kstate.M_WLANHOT) { return false }
+    if !kstate.mode_on(state, words_wlan.M_WLANHOT) { return false }
     let t: u64 = now_sec(state)
     if t < HOT_APPEAR_SEC { return true }
     if t >= HOT_VANISH_SEC {
@@ -604,9 +614,9 @@ fn hot_blocked(state: u64) -> bool {
 fn task_step(state: u64) -> bool {
     wa_now = now_sec(state)
     wa_txwait = 1
-    if kstate.mode_on(state, kstate.M_WLNOTXWAIT) { wa_txwait = 0 }
+    if kstate.mode_on(state, words_wlan.M_WLNOTXWAIT) { wa_txwait = 0 }
     wa_old_rx = 0
-    if kstate.mode_on(state, kstate.M_IWLOLDRX) {
+    if kstate.mode_on(state, words_iwl.M_IWLOLDRX) {
         wa_old_rx = 1
         wlan_net.set_rx_depth(8)
     }
@@ -623,11 +633,12 @@ fn task_step(state: u64) -> bool {
         }
         sched.sleep_ticks(state, POLL_TICKS)
     } else if wa_radio_off != 0 {
-        radio_down()
+        radio_down(state)
         sched.sleep_ticks(state, POLL_TICKS)
     } else if wa_rejoin != 0 {
         wa_rejoin = 0
         if autojoin.auto_up(auto_of()) {
+            wlan_say.leave(state, wlan_say.LEAVE_REJOIN, autojoin.auto_state(auto_of()))
             connect.trennen(session_of(), (wa_dev) as *mut device.Device)
         }
         autojoin.auto_kick(auto_of())
@@ -641,7 +652,7 @@ fn task_step(state: u64) -> bool {
         scan_pass(state)
         wa_scan_at = now_sec(state)
         sched.sleep_ticks(state, 1)
-    } else if autojoin.auto_due(auto_of(), now_sec(state)) && !(kstate.mode_on(state, kstate.M_WLTRACE) && (wa_hold_armed == 0 || autojoin.auto_tries(auto_of()) > wa_hold_base)) {
+    } else if autojoin.auto_due(auto_of(), now_sec(state)) && !(kstate.mode_on(state, words_wlan.M_WLTRACE) && (wa_hold_armed == 0 || autojoin.auto_tries(auto_of()) > wa_hold_base)) {
         attempt(state)
         sched.sleep_ticks(state, 1)
     } else {

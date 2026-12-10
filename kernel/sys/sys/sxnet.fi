@@ -1,0 +1,335 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.x86_64.hv
+import ipc.cap
+import ipc.perm
+import lib.errno
+import net.inet
+import net.netdev
+import net.nethealth
+import net.netmon
+import net.netnoview
+import net.netview
+import net.upstat
+import net.wlan_link
+import sched.taskconst
+import sched.taskslot
+import sys.sys.sxbase
+import sys.sys.sxnetnum
+import sys.sysconst
+import sys.sysnet
+import sys.syssvc
+import sys.sysuser
+
+fn net_call(state: u64, me: u64, number: u64, a0: u64, a1: u64,
+    a2: u64) -> u64 {
+    // ======================================================= RUNDE O-EBPF
+    if number == sxbase.SYS_OSUM_EBPFLOAD {
+        return sysnet.do_ebpf_load(state, me, a0, a1, a2)
+    }
+    if number == sxnetnum.SYS_OSUM_EBPFATTACH {
+        return sysnet.do_ebpf_attach(state, me, a0, a1, a2)
+    }
+    if number == sxnetnum.SYS_OSUM_EBPFMAP {
+        return sysnet.do_ebpf_map(state, me, a0, a1, a2)
+    }
+    if number == sxnetnum.SYS_OSUM_EBPFSTAT {
+        return sysnet.do_ebpf_stat(state, me, a0)
+    }
+    if number == sxbase.SYS_OSUM_EBPFPROG {
+        return sysnet.do_ebpf_prog(state, me, a0, a1)
+    }
+    // ======================================================= ROUND NETMON
+    if number == sxnetnum.SYS_OSUM_NETMON {
+        return sysnet.do_netmon(state, me, a0, a1, a2)
+    }
+    if number == sxnetnum.SYS_OSUM_SHARE {
+        return sysnet.do_share(state, me, a0, a1)
+    }
+    if number == sxnetnum.SYS_OSUM_NETMONROLL {
+        if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
+            return sysuser.neg(errno.E_PERM)
+        }
+        if a0 >= netmon.NPROG || a1 >= netmon.T_FIELDS {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        return netmon.roll(state, a0, a1)
+    }
+    // ================================================= RUNDE O-CONTAINER
+    if number == sxnetnum.SYS_OSUM_CTRGET {
+        return syssvc.do_ctrget(state, me, a0, a1, a2)
+    }
+    if number == sxnetnum.SYS_OSUM_CTRSET {
+        return syssvc.do_ctrset(state, me, a0, a1, a2)
+    }
+    if number == sxnetnum.SYS_OSUM_CTRNEW {
+        return syssvc.do_ctrnew(state, me, a0, a1)
+    }
+    if number == sxbase.SYS_OSUM_CTRENTER {
+        return syssvc.do_ctrenter(state, me, a0)
+    }
+    // ====================================================== RUNDE NETVIEW
+    if number == sxnetnum.SYS_OSUM_NETVFB {
+        return sysnet.do_netvfb(state, me, a0)
+    }
+    if number == sxnetnum.SYS_OSUM_NETVGET {
+        return sysnet.do_netvget(state, me, a0, a1)
+    }
+    if number == sxnetnum.SYS_OSUM_NETVSET {
+        return sysnet.do_netvset(state, me, a0, a1)
+    }
+    if number == sxnetnum.SYS_OSUM_NETVALLOW {
+        return sysnet.do_netvallow(state, me, a0, a1, a2)
+    }
+    if number == sxbase.SYS_OSUM_NETGET {
+        let v: u64 = netview.view_of(state, me)
+        if v == netview.V_NONE {
+            netnoview.note(state, me)
+            if a0 == sxnetnum.NG_READY {
+                return 0
+            }
+            if a0 == sxnetnum.NG_STATE {
+                return netview.NS_NOCARRIER
+            }
+            return errno.neg(errno.E_NODEV)
+        }
+        if v == netview.V_FAKED {
+            if a0 == sxnetnum.NG_READY {
+                return 1
+            }
+            if a0 == sxnetnum.NG_IP {
+                return netview.FAKE_IP
+            }
+            if a0 == sxnetnum.NG_MASK {
+                return netview.FAKE_MASK
+            }
+            if a0 == sxnetnum.NG_GW {
+                return netview.FAKE_GW
+            }
+            if a0 == sxnetnum.NG_MAC0 {
+                return netview.FAKE_MAC0
+            }
+            if a0 == sxnetnum.NG_MAC1 {
+                return netview.FAKE_MAC1
+            }
+            if a0 == sxnetnum.NG_IN || a0 == sxnetnum.NG_OUT {
+                return 0
+            }
+            if a0 == sxnetnum.NG_STATE {
+                return netview.NS_ONLINE
+            }
+            if a0 == sxnetnum.NG_HEALTH {
+                return nethealth.H_OK
+            }
+            if a0 == sxnetnum.NG_LINK {
+                return 1
+            }
+            if a0 == sxnetnum.NG_SPEED {
+                return 0
+            }
+            if a0 == sxnetnum.NG_CARDTX || a0 == sxnetnum.NG_CARDRX {
+                return 0
+            }
+            return errno.neg(errno.E_INVAL)
+        }
+        if a0 == sxnetnum.NG_READY {
+            if inet.ready(state) {
+                return 1
+            }
+            return 0
+        }
+        if a0 == sxnetnum.NG_STATE {
+            return netview.link_state(state)
+        }
+        if a0 == sxnetnum.NG_LINK {
+            if inet.carrier(state) {
+                return 1
+            }
+            return 0
+        }
+        if a0 == sxnetnum.NG_HW {
+            return inet.hwstat(state, a1)
+        }
+        if a0 == sxnetnum.NG_UPGEN {
+            return netdev.uplink_gen()
+        }
+        if a0 == sxnetnum.NG_HEALTH {
+            if netview.link_state(state) != netview.NS_ONLINE {
+                return nethealth.H_UNKNOWN
+            }
+            return nethealth.stage(state)
+        }
+        if a0 == sxnetnum.NG_HEALTH_HEALS {
+            return nethealth.heals()
+        }
+        if a0 == sxnetnum.NG_HEALTH_RUNG {
+            return nethealth.rung()
+        }
+        if a0 == sxnetnum.NG_LEASE {
+            return wlan_link.lease_of(state, a1)
+        }
+        if a0 == sxnetnum.NG_UPKIND {
+            return netdev.kind_on(state, netdev.uplink(state))
+        }
+        if a0 == sxnetnum.NG_CONN {
+            if a1 >= netdev.MAX_CARDS {
+                return upstat.status(netdev.uplink(state))
+            }
+            return upstat.status(a1)
+        }
+        if a0 == sxnetnum.NG_SPEED {
+            return inet.link_speed(state)
+        }
+        if a0 == sxnetnum.NG_SOCKS {
+            return inet.sock_stat(state, a1)
+        }
+        if !inet.ready(state) {
+            return errno.neg(errno.E_NODEV)
+        }
+        if a0 == sxnetnum.NG_IP {
+            return inet.ip(state)
+        }
+        if a0 == sxnetnum.NG_MASK {
+            return inet.mask(state)
+        }
+        if a0 == sxnetnum.NG_GW {
+            return inet.gw(state)
+        }
+        if a0 == sxnetnum.NG_MAC0 {
+            return (inet.mac_at(state, 0) << 24) | (inet.mac_at(state, 1) << 16)
+                | (inet.mac_at(state, 2) << 8) | inet.mac_at(state, 3)
+        }
+        if a0 == sxnetnum.NG_MAC1 {
+            return (inet.mac_at(state, 4) << 8) | inet.mac_at(state, 5)
+        }
+        if a0 == sxnetnum.NG_IN {
+            return inet.frames_in(state)
+        }
+        if a0 == sxnetnum.NG_OUT {
+            return inet.frames_out(state)
+        }
+        if a0 == sxnetnum.NG_CARDTX {
+            return inet.card_octets(state, 0)
+        }
+        if a0 == sxnetnum.NG_CARDRX {
+            return inet.card_octets(state, 1)
+        }
+        if a0 >= sxnetnum.NG_DHCPST && a0 <= sxnetnum.NG_DHCPTRY {
+            return inet.dhcp_get(a0 - sxnetnum.NG_DHCPST)
+        }
+        return errno.neg(errno.E_INVAL)
+    }
+    if number == sxnetnum.SYS_OSUM_NETHEAL {
+        if !perm.is_root(state, me) {
+            return errno.neg(errno.E_PERM)
+        }
+        if a0 == sxnetnum.HEAL_PUBLISH {
+            if nethealth.publish(state, a1, a2 & 0xFFFFFFFF, a2 >> 32) == 0 {
+                return errno.neg(errno.E_INVAL)
+            }
+            upstat.record(state, netdev.uplink(state), a1)
+            let _switched: bool = netdev.uplink_refresh(state)
+            return 0
+        }
+        if a0 == sxnetnum.HEAL_ARP_FLUSH {
+            inet.arp_flush(state)
+            return 0
+        }
+        if a0 == sxnetnum.HEAL_NIC_RESET {
+            let reset: u64 = netdev.reset_cards(state)
+            inet.arp_flush(state)
+            let _switched: bool = netdev.uplink_refresh(state)
+            return reset
+        }
+        return errno.neg(errno.E_INVAL)
+    }
+    if number == sxnetnum.SYS_OSUM_DHCPST {
+        if !perm.is_root(state, me) {
+            return errno.neg(errno.E_PERM)
+        }
+        if a0 > 6 {
+            return errno.neg(errno.E_INVAL)
+        }
+        inet.dhcp_set(a0, a1)
+        return 0
+    }
+    if number != sxnetnum.SYS_OSUM_NETSET {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    if !perm.is_root(state, me) {
+        return errno.neg(errno.E_PERM)
+    }
+    if !inet.ready(state) {
+        return errno.neg(errno.E_NODEV)
+    }
+    if a0 == 0 {
+        if a1 != 0 || (a2 & 0xFFFFFFFF) != 0 {
+            return errno.neg(errno.E_INVAL)
+        }
+        if !inet.readdr(state, 0, 0, 0, 0, 0, 0) {
+            return errno.neg(errno.E_IO)
+        }
+        return 0
+    }
+    var praefix: u64 = 0
+    var bit: u64 = 32
+    var seen_zero: bool = false
+    while bit > 0 {
+        bit = bit - 1
+        if ((a1 >> bit) & 1) != 0 {
+            if seen_zero {
+                return errno.neg(errno.E_INVAL)
+            }
+            praefix = praefix + 1
+        } else {
+            seen_zero = true
+        }
+    }
+    if !inet.readdr(state, (a0 >> 24) & 255, (a0 >> 16) & 255,
+        (a0 >> 8) & 255, a0 & 255, praefix, a2 & 0xFFFFFFFF) {
+        return errno.neg(errno.E_IO)
+    }
+    return 0
+}
+fn vm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64) -> u64 {
+    if number == sxbase.SYS_VM_CREATE {
+        return syssvc.do_vm_create(state, me, a0, a1)
+    }
+    if number == sxnetnum.SYS_VM_RUN {
+        let s: u64 = syssvc.vm_of(state, me, a0, cap.R_WRITE)
+        if s >= hv.MAX_VMS {
+            return syssvc.vm_error(s)
+        }
+        return hv.vm_run(state, s)
+    }
+    if number == sxnetnum.SYS_VM_STAT {
+        return syssvc.do_vm_stat(state, me, a0, a1)
+    }
+    if number == sxnetnum.SYS_VM_KILL {
+        let s: u64 = syssvc.vm_of(state, me, a0, cap.R_MANAGE)
+        if s >= hv.MAX_VMS {
+            return syssvc.vm_error(s)
+        }
+        hv.vm_destroy(state, s)
+        cap.close(state, me, a0)
+        return 0
+    }
+    if number == sxbase.SYS_VM_VALUE {
+        let s: u64 = syssvc.vm_of(state, me, a0, cap.R_READ)
+        if s >= hv.MAX_VMS {
+            return syssvc.vm_error(s)
+        }
+        return hv.value_of(state, a1)
+    }
+    return cap.err(cap.E_INVALID)
+}
+fn lc_is_at(number: u64) -> bool {
+    if number >= sysconst.LC_OPENAT && number <= sysconst.LC_READLINKAT {
+        if number == 260 || number == 261 {
+            return false // fchownat (existing), futimesat
+        }
+        return true
+    }
+    return number == sysconst.LC_RENAMEAT2
+}
+

@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sched.ctr
+import lib.errno
+import arch.x86_64.guard
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.kstate
+import net.netview
+import ipc.perm
+import pwr.power
+import sched.proc.procbase
+import sched.proc.procfault
+import sched.proc.procmap
+import sched.proc.procpt
+import sched.proc.procspace
+import sched.randseed
+import pwr.s3
+import diag.safe
+import sched.sched
+import serial
+import pwr.sleepmode
+import fs.syncall
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import sched.time
+import ipc.uio
+import drv.wdt.wdt
+import lib.modes.words_acpi
+import sys.sysproc.sysprocspawn
+
+const MS_WALKS: u64 = 0
+
+const MS_WALKDENY: u64 = 1
+
+const MS_GRPHITS: u64 = 2
+
+const MS_SUPPSET: u64 = 3
+
+const MS_NODECHK: u64 = 4
+
+const RB_POWEROFF: u64 = 0x4321FEDC
+
+const RB_HALT: u64 = 0xCDEF0123
+
+const RB_RESTART: u64 = 0x01234567
+
+// K-004: Osum's own command -- suspend to RAM (ACPI S3) and come back.
+// Linux has no reboot() command for this (it goes through
+// /sys/power/state); the number is ours and spells S3 twice.
+const RB_SUSPEND: u64 = 0x53335333
+
+fn do_pstat(state: u64, me: u64, index: u64, field: u64) -> u64 {
+    if index >= ksproc.MAX_TASKS {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if index >= kstate.get(state, ksproc.TASKS) {
+        return 0
+    }
+    if !ctr.visible(state, me, index) {
+        return 0
+    }
+    if field == uio.P_CPU || field == uio.P_PAGES {
+        if taskslot.tget(state, index, taskconst.T_STATE) == taskconst.S_FREE {
+            return 0
+        }
+        if field == uio.P_CPU {
+            return sched.cpu_of(state, index)
+        }
+        return procpt.space_pages(state, index)
+    }
+    if field == uio.P_NAME0 || field == uio.P_NAME1 {
+        if taskslot.tget(state, index, taskconst.T_STATE) == taskconst.S_FREE
+            || taskslot.tget(state, index, taskconst.T_KIND) != taskconst.K_USER {
+            return 0
+        }
+        guard.stac(state)
+        let name: u64 = pstat_name(state, index, field == uio.P_NAME1)
+        guard.clac(state)
+        return name
+    }
+    // r146: age (ms) and command line (octets, 8 per number)
+    if field == uio.P_AGE {
+        if taskslot.tget(state, index, taskconst.T_STATE) == taskconst.S_FREE {
+            return 0
+        }
+        let born: u64 = taskslot.tget(state, index, taskconst.T_BORN)
+        let now: u64 = kstate.get(state, ksproc.TICKS)
+        if now < born {
+            return 0
+        }
+        return (now - born) * 1000 / time.TICK_HZ
+    }
+    if field == uio.P_UID || field == uio.P_THREADS || field == uio.P_TGID || field == uio.P_DISKR || field == uio.P_DISKW {
+        return sysprocspawn.pstat_count(state, index, field)
+    }
+    if field >= uio.P_CMD0 && field < uio.P_CMD0 + uio.P_CMD_WORDS {
+        if taskslot.tget(state, index, taskconst.T_STATE) == taskconst.S_FREE
+            || taskslot.tget(state, index, taskconst.T_KIND) != taskconst.K_USER {
+            return 0
+        }
+        guard.stac(state)
+        let cmd: u64 = sysprocspawn.pstat_cmd(state, index, field - uio.P_CMD0)
+        guard.clac(state)
+        return cmd
+    }
+    return uio.pstat(state, index, field)
+}
+
+// ROADMAP-7 (r191): the basename of argv[0], eight octets of it. Read
+// from the task's own argument page the way /proc/<pid>/cmdline reads it
+// (procfs.make_cmdline): the page at procspace.ARGS_BASE holds argc, then the
+// pointers, then the strings -- all inside that one page.
+fn pstat_name(state: u64, t: u64, second: bool) -> u64 {
+    let frame: u64 = procmap.translate(state, t, procspace.ARGS_BASE)
+    if frame == 0 {
+        return 0
+    }
+    let argc: u64 = __mmio_read64(frame as *mut u64)
+    if argc == 0 || argc > procbase.MAX_ARGS {
+        return 0
+    }
+    let ptr: u64 = __mmio_read64((frame + 8) as *mut u64)
+    if ptr < procspace.ARGS_BASE || ptr >= procspace.ARGS_BASE + 4096 {
+        return 0
+    }
+    let s0: u64 = frame + (ptr - procspace.ARGS_BASE)
+    let lim: u64 = frame + 4096
+    // the basename: after the last '/'
+    var at: u64 = s0
+    var base: u64 = s0
+    while at < lim && kstate.get8(at) != 0 {
+        if kstate.get8(at) == 47 {
+            base = at + 1
+        }
+        at = at + 1
+    }
+    var from: u64 = base
+    if second {
+        from = base + 8
+    }
+    var v: u64 = 0
+    var k: u64 = 0
+    var going: bool = from < at
+    while going && k < 8 {
+        let q: u64 = from + k
+        if q >= at {
+            going = false
+        } else {
+            v = v | (kstate.get8(q) << (k * 8))
+            k = k + 1
+        }
+    }
+    return v
+}
+
+fn do_getid(state: u64, me: u64, which: u64) -> u64 {
+    return taskslot.tget(state, me, which)
+}
+
+fn do_getres(state: u64, me: u64, a: u64, b: u64, c: u64,
+    fr: u64, fe: u64, fs_: u64) -> u64 {
+    if a != 0 {
+        if !sysuser.put32(state, me, a, taskslot.tget(state, me, fr)) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    if b != 0 {
+        if !sysuser.put32(state, me, b, taskslot.tget(state, me, fe)) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    if c != 0 {
+        if !sysuser.put32(state, me, c, taskslot.tget(state, me, fs_)) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    return 0
+}
+
+fn do_umask(state: u64, me: u64, m: u64) -> u64 {
+    let old: u64 = taskslot.tget(state, me, taskconst.T_UMASK) & 4095
+    taskslot.tset(state, me, taskconst.T_UMASK, m & 4095)
+    return old
+}
+
+fn ids_ok(state: u64, me: u64, want: u64, real_f: u64, eff_f: u64,
+    sav_f: u64) -> bool {
+    if want == (0 -% 1) {
+        return true // -1: unveraendert
+    }
+    if perm.is_root(state, me) {
+        return true
+    }
+    if want == taskslot.tget(state, me, real_f) {
+        return true
+    }
+    if want == taskslot.tget(state, me, eff_f) {
+        return true
+    }
+    return want == taskslot.tget(state, me, sav_f)
+}
+
+fn ids_set(state: u64, me: u64, f: u64, v: u64) {
+    if v != (0 -% 1) {
+        taskslot.tset(state, me, f, v)
+    }
+}
+
+fn do_setres(state: u64, me: u64, r: u64, e: u64, sv: u64,
+    real_f: u64, eff_f: u64, sav_f: u64) -> u64 {
+    if !ids_ok(state, me, r, real_f, eff_f, sav_f) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    if !ids_ok(state, me, e, real_f, eff_f, sav_f) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    if !ids_ok(state, me, sv, real_f, eff_f, sav_f) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    ids_set(state, me, real_f, r)
+    ids_set(state, me, eff_f, e)
+    ids_set(state, me, sav_f, sv)
+    kstate.add(state, ksmem.K13_OFF + kssec.U_SETIDS, 1)
+    return 0
+}
+
+fn do_setuid(state: u64, me: u64, u: u64) -> u64 {
+    if perm.is_root(state, me) {
+        taskslot.tset(state, me, taskconst.T_UID, u)
+        taskslot.tset(state, me, taskconst.T_EUID, u)
+        taskslot.tset(state, me, taskconst.T_SUID, u)
+        kstate.add(state, ksmem.K13_OFF + kssec.U_SETIDS, 1)
+        return 0
+    }
+    if !ids_ok(state, me, u, taskconst.T_UID, taskconst.T_EUID, taskconst.T_SUID) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    taskslot.tset(state, me, taskconst.T_EUID, u)
+    kstate.add(state, ksmem.K13_OFF + kssec.U_SETIDS, 1)
+    return 0
+}
+
+fn do_setgid(state: u64, me: u64, g: u64) -> u64 {
+    if perm.is_root(state, me) {
+        taskslot.tset(state, me, taskconst.T_GID, g)
+        taskslot.tset(state, me, taskconst.T_EGID, g)
+        taskslot.tset(state, me, taskconst.T_SGID, g)
+        kstate.add(state, ksmem.K13_OFF + kssec.U_SETIDS, 1)
+        return 0
+    }
+    if !ids_ok(state, me, g, taskconst.T_GID, taskconst.T_EGID, taskconst.T_SGID) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    taskslot.tset(state, me, taskconst.T_EGID, g)
+    kstate.add(state, ksmem.K13_OFF + kssec.U_SETIDS, 1)
+    return 0
+}
+
+fn do_setre(state: u64, me: u64, r: u64, e: u64,
+    real_f: u64, eff_f: u64, sav_f: u64) -> u64 {
+    if !ids_ok(state, me, r, real_f, eff_f, sav_f) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    if !ids_ok(state, me, e, real_f, eff_f, sav_f) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    let old_real: u64 = taskslot.tget(state, me, real_f)
+    ids_set(state, me, real_f, r)
+    ids_set(state, me, eff_f, e)
+    if r != (0 -% 1) || (e != (0 -% 1) && e != old_real) {
+        taskslot.tset(state, me, sav_f, taskslot.tget(state, me, eff_f))
+    }
+    kstate.add(state, ksmem.K13_OFF + kssec.U_SETIDS, 1)
+    return 0
+}
+
+fn do_reboot(state: u64, me: u64, cmd: u64, wake_secs: u64) -> u64 {
+    if !perm.is_root(state, me) {
+        kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
+        return sysuser.neg(errno.E_PERM)
+    }
+    let _synced: bool = syncall.sync_all(state)
+    if cmd == RB_SUSPEND {
+        // K-004: the machine sleeps INSIDE this call and returns from it
+        // when it wakes up. 0 = it slept and came back.
+        let r: u64 = sleepmode.suspend(state, wake_secs)
+        if r == s3.R_OK_S3 || r == s3.R_RESUME {
+            return 0
+        }
+        if r == s3.R_SMP || r == s3.R_PARK {
+            return sysuser.neg(errno.E_BUSY)
+        }
+        if r == s3.R_NOMEM_S3 {
+            return sysuser.neg(errno.E_NOMEM)
+        }
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    var s_off: [u8; 21] = "power: init declines\0"
+    let _seed_saved: bool = randseed.save(state)
+    perm.report(state)
+    netview.report(state)
+    safe.clean(state)
+    wdt.mark_clean()
+    serial.puts((&s_off[0]) as u64)
+    serial.nl()
+    if cmd == RB_POWEROFF {
+        if !kstate.mode_on(state, words_acpi.M_NOACPI) {
+            power.acpi_off(state)
+        }
+        power.shutdown(power.EXIT_OK)
+        return 0
+    }
+    if cmd == RB_HALT {
+        power.halt_forever()
+        return 0
+    }
+    if cmd == RB_RESTART {
+        if !kstate.mode_on(state, words_acpi.M_NOACPI) {
+            power.acpi_reset(state)
+        }
+        power.shutdown(power.EXIT_OK)
+        return 0
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
+// ================================== RUNDE MULTIUSER: DIE ZUSATZGRUPPEN
+fn do_getgroups(state: u64, me: u64, n: u64, out: u64) -> u64 {
+    let have: u64 = sched.groups_count(state, me)
+    if n == 0 {
+        return have
+    }
+    if n < have {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !procfault.user_ok(state, me, out, have * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let w: u64 = state + kssec.MU_OFF + 0x800
+    var k: u64 = 0
+    while k < have {
+        kstate.set(state, kssec.MU_OFF + 0x800 + k * 8,
+            sched.groups_at(state, me, k))
+        k = k + 1
+    }
+    if have > 0 {
+        if !sysuser.copy_out(state, me, out, w, have * 8) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    return have
+}
+
+fn do_setgroups(state: u64, me: u64, n: u64, src: u64) -> u64 {
+    if !perm.is_root(state, me) {
+        kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
+        return sysuser.neg(errno.E_PERM)
+    }
+    if n > taskconst.GROUPS_MAX {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if n == 0 {
+        sched.groups_clear(state, me)
+        kstate.add(state, kssec.MU_OFF + kssec.MU_SUPPSET, 1)
+        return 0
+    }
+    if !procfault.user_ok(state, me, src, n * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let w: u64 = state + kssec.MU_OFF + 0x800
+    if !sysuser.copy_in(state, me, w, src, n * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if !sched.groups_set(state, me, w, n) {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    kstate.add(state, kssec.MU_OFF + kssec.MU_SUPPSET, 1)
+    return 0
+}
+
+fn do_mustat(state: u64, me: u64, was: u64) -> u64 {
+    if was == MS_WALKS {
+        return perm.walk_stat(state, kssec.MU_WALKS)
+    }
+    if was == MS_WALKDENY {
+        return perm.walk_stat(state, kssec.MU_WALKDENY)
+    }
+    if was == MS_GRPHITS {
+        return perm.walk_stat(state, kssec.MU_GRPHITS)
+    }
+    if was == MS_SUPPSET {
+        return perm.walk_stat(state, kssec.MU_SUPPSET)
+    }
+    if was == MS_NODECHK {
+        return perm.walk_stat(state, kssec.MU_NODECHK)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}

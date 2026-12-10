@@ -40,7 +40,6 @@ Totals (KiB): base 39119, dev 1234, package 15958
 | vaultprompt | 1000 | base | keep | login keys and unlock (vaultd is an init service) |
 | cliphist | 996 | package | plan | optional desktop tools, 1 MB each with the fUi runtime |
 | widgetdemo | 996 | dev | done | dev profile only (tools/usbimg/devparts.conf), not in the public image |
-| termfull | 992 | base | keep | boot, login, lock, power |
 | certus | 984 | package | plan | browser: needs real build 29 MB, package route open (r4) |
 | massren | 565 | package | plan | optional desktop tools, 1 MB each with the fUi runtime |
 | jarvisd | 357 | package | built | package pakete/jarvisd (INITTAB service) works; base copy stays until the Boss decides |

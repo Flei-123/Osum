@@ -4,7 +4,7 @@
 #
 #   bash tools/fourbugs/run.sh [uiscale]
 #
-# Justin's Dell: (2) the title sits closer to the top edge than the bottom
+# the Boss's Dell: (2) the title sits closer to the top edge than the bottom
 # edge, (3) a window pushed a little over the screen edge jumps back at once,
 # (4) the resize cursor shows only at the right and bottom edge. Run on the
 # stick's machine (tools/design/eh6.sh). Checks (tools/fourbugs/check.py):

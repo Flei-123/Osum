@@ -1,69 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-import arch.arch
-import drv.gpu.beam
 import gfx.fb
 import lib.kstate
+import lib.kstate.ksgfx
 import ui.wm.wmbase
 import ui.wm.wmcompose
 import ui.wm.wmcore
 import ui.wm.wmlayout
 import ui.wm.wmpresent
 
-fn cp_lock(state: u64) -> bool {
-    let lk: u64 = state + kstate.WM_OFF + wmlayout.S_CLOCK
-    var n: u64 = 0
-    while n < 200000 {
-        let was: u64 = __atomic_swap(lk as *mut u64, 0 as u64, 1 as u64)
-        if was == 0 {
-            return true
-        }
-        n = n + 1
-    }
-    return false
-}
-
-fn cp_unlock(state: u64) {
-    arch.atomic_store(state + kstate.WM_OFF + wmlayout.S_CLOCK, 0)
-}
-
 fn present(state: u64) -> u64 {
-    if !wmbase.ready(state) || !fb.ready(state) {
-        return 0
-    }
-    if wmlayout.gs(state, wmlayout.S_PEND) == 0 {
-        return 0
-    }
-    let x0: u64 = wmlayout.gs(state, wmlayout.S_PX0)
-    let y0: u64 = wmlayout.gs(state, wmlayout.S_PY0)
-    let x1: u64 = wmlayout.gs(state, wmlayout.S_PX1)
-    let y1: u64 = wmlayout.gs(state, wmlayout.S_PY1)
-    wmlayout.ss(state, wmlayout.S_PEND, 0)
-    if x1 <= x0 || y1 <= y0 {
-        return 0
-    }
-
-    if wmcompose.cp_on(state) && cp_lock(state) {
-        wmcompose.cp_hand(state, x0, y0, x1, y1)
-        wmcompose.cp_kick(state)
-        cp_unlock(state)
-        return (x1 - x0) * (y1 - y0)
-    }
-
-    if fb.flip_on(state) {
-        fb.flush_rect(state, 0, 0, wmlayout.gs(state, wmlayout.S_SW), wmlayout.gs(state, wmlayout.S_SH))
-        fb.flip(state)
-    } else {
-        beam.wait(state, x0, y0, x1 - x0, y1 - y0)
-        fb.flush_rect(state, x0, y0, x1 - x0, y1 - y0)
-    }
-    wmlayout.ss(state, wmlayout.S_PRESENTS, wmlayout.gs(state, wmlayout.S_PRESENTS) + 1)
-
-    fb.frame_done(state)
-    let area: u64 = (x1 - x0) * (y1 - y0)
-    wmlayout.ss(state, wmlayout.S_PXSUM, wmlayout.gs(state, wmlayout.S_PXSUM) +% area)
-    return area
+    return wmcompose.present_pending(state)
 }
 
 fn leser_tick(state: u64) {
@@ -90,7 +38,7 @@ fn leser_tick(state: u64) {
     let y0: u64 = (wy + 1) as u64
     let y1: u64 = (wy + oh - 2) as u64
 
-    let buffer: u64 = state + kstate.WM_OFF + wmlayout.S_LPAAR
+    let buffer: u64 = state + ksgfx.WM_OFF + wmlayout.S_LPAAR
 
     var versuch: u64 = 0
     var gut: bool = false
@@ -102,8 +50,8 @@ fn leser_tick(state: u64) {
         wmlayout.ss(state, wmlayout.S_VERWORF, wmlayout.gs(state, wmlayout.S_VERWORF) + 1)
         return
     }
-    let a: u64 = kstate.get(state, kstate.WM_OFF + wmlayout.S_LPAAR)
-    let b: u64 = kstate.get(state, kstate.WM_OFF + wmlayout.S_LPAAR + 8)
+    let a: u64 = kstate.get(state, ksgfx.WM_OFF + wmlayout.S_LPAAR)
+    let b: u64 = kstate.get(state, ksgfx.WM_OFF + wmlayout.S_LPAAR + 8)
     let ka: u64 = wmpresent.sig_nr(a)
     let kb: u64 = wmpresent.sig_nr(b)
     wmlayout.ss(state, wmlayout.S_LIEST, wmlayout.gs(state, wmlayout.S_LIEST) + 1)

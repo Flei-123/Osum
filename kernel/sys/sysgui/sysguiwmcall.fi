@@ -1,0 +1,615 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ipc.cap
+import lib.kstate
+import mm.mmframe
+import sched.origin
+import ipc.perm
+import apprights.policy
+import sched.proc.procfault
+import sys.sys.sxnumwinfo
+import sys.sys.sxnumwm
+import sys.sysnet
+import sys.sysuser
+import fs.unixsock
+import ui.wm
+import sys.sysgui.sysguiact
+import sys.sysgui.sysguicomp
+import sys.sysgui.sysguidisp
+import sys.sysgui.sysguiwm
+
+fn wm_call(state: u64, me: u64, number: u64, a0: u64, a1: u64, a2: u64,
+    a3: u64, a4: u64) -> u64 {
+    if number > sxnumwm.WM_MAXNR {
+        return cap.err(cap.E_INVALID)
+    }
+    if !wm.ready(state) {
+        return cap.err(cap.E_UNSUPPORTED)
+    }
+    if number == sxnumwm.WM_CREATE {
+        if (a3 & ~sxnumwinfo.WO_KNOWN) != 0 {
+            return cap.err(cap.E_INVALID)
+        }
+        let x: u64 = (a0 >> 16) & 0xFFFF
+        let y: u64 = a0 & 0xFFFF
+        let w: u64 = (a1 >> 16) & 0xFFFF
+        let h: u64 = a1 & 0xFFFF
+        let title: u64 = sysguidisp.blockb(state) + 3072
+        var k: u64 = 0
+        while k < 31 {
+            var c: u64 = 0
+            if a2 != 0 {
+                if !procfault.user_ok(state, me, a2 + k, 1) {
+                    return cap.err(cap.E_INVALID)
+                }
+                c = sysuser.peek(state, me, a2 + k)
+            }
+            kstate.set8(title + k, c as u8)
+            if c == 0 {
+                k = 31
+            } else {
+                k = k + 1
+            }
+        }
+        kstate.set8(title + 31, 0 as u8)
+        var sbase: u64 = 0
+        var sbytes: u64 = 0
+        var sidx: u64 = 0
+        if a4 != 0 && wm.shared_ok(state) {
+            let si: u64 = sysnet.shm_of(state, me, a4 - 1)
+            if si < unixsock.USHM_MAX && unixsock.shm_contig(state, si) {
+                sbase = unixsock.shm_base(state, si)
+                sbytes = unixsock.shm_pages(state, si) * mmframe.FRAME_SIZE
+                sidx = si
+            }
+        }
+        let i: u64 = wm.create_ex(state, me, x as i64, y as i64, w, h,
+            a3 & 1, title, sbase, sbytes, sidx)
+        if i >= wm.MAX_WIN {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        let rechte: u64 = cap.R_READ | cap.R_WRITE | cap.R_MANAGE
+            | cap.R_INSPECT | cap.R_DUPLICATE
+        let hh: u64 = cap.insert(state, me, cap.K_CHANNEL, rechte,
+            i | (wm.win_id(state, i) << 8))
+        if hh == cap.HANDLE_NONE {
+            wm.destroy(state, i)
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        if (a3 & sxnumwinfo.WO_FRAMELESS) != 0 {
+            wm.set_deco(state, i, false)
+        }
+        if (a3 & sxnumwinfo.WO_KEYS) != 0 {
+            wm.set_keys(state, i, true)
+        }
+        if (a3 & sxnumwinfo.WO_OPAC) != 0 {
+            let _po: bool = wm.set_opac(state, i, (a3 >> sxnumwinfo.WO_SHIFT) & 0xFF)
+        }
+        if (a3 & (sxnumwinfo.WO_FRAMELESS | sxnumwinfo.WO_OPAC)) != 0 {
+            wm.compose(state)
+        }
+        let _oa: bool = wm.open_anim(state, i)
+        return hh
+    }
+    if number == sxnumwm.WM_TABLE {
+        if a0 == 2 {
+            if !perm.is_root(state, me) {
+                return cap.err(cap.E_RIGHTS)
+            }
+            let ks: u64 = wm.symbol_object(state)
+            if ks >= unixsock.USHM_MAX {
+                return cap.err(cap.E_EXHAUSTED)
+            }
+            return sysguicomp.shm_fd(state, me, ks)
+        }
+        if a0 == 1 {
+            if !perm.is_root(state, me) {
+                return cap.err(cap.E_RIGHTS)
+            }
+            let kc: u64 = wm.chrome_object(state)
+            if kc >= unixsock.USHM_MAX {
+                return cap.err(cap.E_EXHAUSTED)
+            }
+            return sysguicomp.shm_fd(state, me, kc)
+        }
+        let k: u64 = wm.tab_object(state)
+        if k >= unixsock.USHM_MAX {
+            return cap.err(cap.E_EXHAUSTED)
+        }
+        return sysguicomp.shm_fd(state, me, k)
+    }
+    if number == sxnumwm.WM_BUFFD {
+        if !perm.is_root(state, me) || wm.lock_on(state) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        let wb: u64 = wm.by_id(state, a0)
+        if wb >= wm.MAX_WIN {
+            return cap.err(cap.E_NOTFOUND)
+        }
+        let sh: u64 = wm.win_shm(state, wb)
+        if sh == 0 {
+            return cap.err(cap.E_INVALID)
+        }
+        return sysguicomp.shm_fd(state, me, sh - 1)
+    }
+    if number == sxnumwm.WM_COMP {
+        if !perm.is_root(state, me) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        return sysguicomp.comp_call(state, me, a0, a1, a2)
+    }
+    if number == sxnumwm.WM_LIST {
+        return sysguiwm.wm_list(state, me, a0, a1, a2)
+    }
+    if number == sxnumwm.WM_FWIN {
+        return sysguiwm.wm_fwin(state, me, a0, a1, a2, a3)
+    }
+    if number == sxnumwm.WM_TRUST {
+        return sysguicomp.wm_trust(state, me, a0, a1, a2, a3)
+    }
+    if number == sxnumwm.WM_DECO {
+        if !sysguiwm.is_taskbar(state, me) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if !wm.set_deco_colour(state, a0, a1) {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.damage_all(state)
+        return 0
+    }
+    if number == sxnumwm.WM_FORM {
+        if !sysguiwm.is_taskbar(state, me) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if !wm.set_form(state, a0, a1) {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.damage_all(state)
+        return 0
+    }
+    if number == sxnumwm.WM_THUMB {
+        return sysguicomp.wm_thumb(state, me, a0, a1, a2)
+    }
+    if number == sxnumwm.WM_SYMBOL {
+        return sysguicomp.wm_symbol(state, me, a0, a1, a2)
+    }
+    if number == sxnumwm.WM_MINRECT {
+        if !sysguiwm.is_taskbar(state, me) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        let w2: u64 = wm.by_id(state, a0)
+        if w2 >= wm.MAX_WIN {
+            return cap.err(cap.E_NOTFOUND)
+        }
+        if wm.win_layer(state, w2) == wm.L_DESK {
+            return cap.err(cap.E_RIGHTS)
+        }
+        let rx: i64 = (a1 & 0xFFFFFFFF) as i64
+        let ry: i64 = ((a1 >> 32) & 0xFFFFFFFF) as i64
+        let rw: u64 = a2 & 0xFFFFFFFF
+        let rh: u64 = (a2 >> 32) & 0xFFFFFFFF
+        let _sr: bool = wm.set_min_rect(state, w2, rx, ry, rw, rh)
+        return 0
+    }
+    if number == sxnumwm.WM_ACT {
+        if !sysguiwm.is_taskbar(state, me) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a1 == sxnumwinfo.WA_UNPEEK {
+            wm.peek_clear(state)
+            wm.compose(state)
+            return 0
+        }
+        let w: u64 = wm.by_id(state, a0)
+        if w >= wm.MAX_WIN {
+            return cap.err(cap.E_NOTFOUND)
+        }
+        if wm.win_layer(state, w) == wm.L_DESK {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if wm.win_owner(state, w) == me {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a1 == sxnumwinfo.WA_PEEK {
+            wm.peek_set(state, w)
+        } else if a1 == sxnumwinfo.WA_HIDE {
+            let _ma: bool = wm.minimize_anim(state, w)
+        } else if a1 == sxnumwinfo.WA_RAISE {
+            wm.set_hidden(state, w, false)
+            wm.raise_win(state, w)
+            wm.set_focus(state, w)
+        } else if a1 == sxnumwinfo.WA_TOGGLE {
+            var is_open: bool = !wm.win_hidden(state, w)
+            if wm.win_layer(state, w) == wm.L_NORMAL {
+                is_open = is_open && wm.focus(state) == w
+            }
+            if !is_open {
+                wm.set_hidden(state, w, false)
+                wm.raise_win(state, w)
+                wm.set_focus(state, w)
+            } else {
+                wm.set_hidden(state, w, true)
+            }
+        } else if a1 == sxnumwinfo.WA_CLOSE {
+            wm.ev_push(state, w, wm.E_CLOSE, 0, 0, 0)
+            return 0
+        } else {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.compose(state)
+        return 0
+    }
+    if number >= sxnumwm.WM_PLUG_REG && number <= sxnumwm.WM_PLUG_GRANT {
+        return sysguiact.plug_call(state, me, number, a0, a1, a2, a3)
+    }
+    let slot: u64 = cap.find(state, me, a0)
+    if slot >= cap.MAX_CAPS {
+        return cap.err(cap.E_BADHANDLE)
+    }
+    if cap.kind_at(state, me, slot) != cap.K_CHANNEL {
+        return cap.err(cap.E_WRONGTYPE)
+    }
+    let rights: u64 = cap.rights_at(state, me, slot)
+    let i: u64 = sysguiwm.win_of(state, cap.object_at(state, me, slot))
+    if i >= wm.MAX_WIN {
+        return cap.err(cap.E_CLOSED)
+    }
+    if number == sxnumwm.WM_FILL {
+        if !cap.rights_contains(rights, cap.R_WRITE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        wm.fill(state, i, (a1 >> 16) & 0xFFFF, a1 & 0xFFFF,
+            (a2 >> 16) & 0xFFFF, a2 & 0xFFFF, a3)
+        return 0
+    }
+    if number == sxnumwm.WM_BLIT {
+        if !cap.rights_contains(rights, cap.R_WRITE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        return sysguicomp.do_blit(state, me, i, a1, a2, a3, a4)
+    }
+    if number == sxnumwm.WM_TEXT {
+        if !cap.rights_contains(rights, cap.R_WRITE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        var n: u64 = a3
+        if n > 256 {
+            n = 256
+        }
+        if !procfault.user_ok(state, me, a2, n) {
+            return cap.err(cap.E_INVALID)
+        }
+        let buffer: u64 = sysguidisp.blockb(state) + 3200
+        if !sysuser.copy_in(state, me, buffer, a2, n) {
+            return cap.err(cap.E_INVALID)
+        }
+        let f: u64 = wm.font_ui(state)
+        return wm.text(state, i, f, wm.px_ui(state),
+            ((a1 >> 16) & 0xFFFF) as i64, (a1 & 0xFFFF) as i64,
+            buffer, n, a4) as u64
+    }
+    if number == sxnumwm.WM_EVENT {
+        if !cap.rights_contains(rights, cap.R_READ) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if wm.ev_waiting(state, i) == 0 {
+            return 0
+        }
+        let buffer: u64 = sysguidisp.blockb(state) + 3520
+        if !wm.ev_pop(state, i, buffer) {
+            return 0
+        }
+        if !procfault.user_ok(state, me, a1, 16) {
+            return cap.err(cap.E_INVALID)
+        }
+        if !sysuser.copy_out(state, me, a1, buffer, 16) {
+            return cap.err(cap.E_INVALID)
+        }
+        return 1
+    }
+    if number == sxnumwm.WM_INFO {
+        if a1 == sxnumwinfo.WI_W {
+            return wm.win_w(state, i)
+        }
+        if a1 == sxnumwinfo.WI_H {
+            return wm.win_h(state, i)
+        }
+        if a1 == sxnumwinfo.WI_X {
+            return wm.win_x(state, i) as u64
+        }
+        if a1 == sxnumwinfo.WI_Y {
+            return wm.win_y(state, i) as u64
+        }
+        if a1 == sxnumwinfo.WI_ID {
+            return wm.win_id(state, i)
+        }
+        if a1 == sxnumwinfo.WI_EVENTS {
+            return wm.ev_waiting(state, i)
+        }
+        if a1 == sxnumwinfo.WI_FOCUS {
+            if wm.focus(state) == i {
+                return 1
+            }
+            return 0
+        }
+        if a1 == sxnumwinfo.WI_WORKX {
+            if wm.hd_multi(state) {
+                return wm.hw_x(wm.head_work(state, wm.win_head(state, i)))
+            }
+            return wm.work_x(state)
+        }
+        if a1 == sxnumwinfo.WI_WORKY {
+            if wm.hd_multi(state) {
+                return wm.hw_y(wm.head_work(state, wm.win_head(state, i)))
+            }
+            return wm.work_y(state)
+        }
+        if a1 == sxnumwinfo.WI_WORKW {
+            if wm.hd_multi(state) {
+                return wm.hw_w(wm.head_work(state, wm.win_head(state, i)))
+            }
+            return wm.work_w(state)
+        }
+        if a1 == sxnumwinfo.WI_WORKH {
+            if wm.hd_multi(state) {
+                return wm.hw_h(wm.head_work(state, wm.win_head(state, i)))
+            }
+            return wm.work_h(state)
+        }
+        if a1 == sxnumwinfo.WI_INX {
+            let _s: bool = wm.frame_scale_sync(state, i)
+            return wm.inx(state, i)
+        }
+        if a1 == sxnumwinfo.WI_INY {
+            let _s: bool = wm.frame_scale_sync(state, i)
+            return wm.iny(state, i)
+        }
+        if a1 == sxnumwinfo.WI_TB_ALPHA_IST {
+            return wm.tb_alpha_ist(state)
+        }
+        if a1 == sxnumwinfo.WI_STRIPH {
+            return wm.strip_h(state, i)
+        }
+        if a1 == sxnumwinfo.WI_CAPW {
+            let _s: bool = wm.frame_scale_sync(state, i)
+            return wm.cap_strip_w(state, i)
+        }
+        if a1 == sxnumwinfo.WI_OPAC {
+            return wm.win_opac(state, i)
+        }
+        if a1 == sxnumwinfo.WI_BACKLUM {
+            return wm.backlum(state, i, wm.BL_MEAN)
+        }
+        if a1 == sxnumwinfo.WI_BACKLUM_HI {
+            return wm.backlum(state, i, wm.BL_HI)
+        }
+        if a1 == sxnumwinfo.WI_BACKLUM_LO {
+            return wm.backlum(state, i, wm.BL_LO)
+        }
+        if a1 == sxnumwinfo.WI_BACKLUM_RUNS {
+            return wm.backlum(state, i, wm.BL_RUNS)
+        }
+        if a1 == sxnumwinfo.WI_BACKLUM_HITS {
+            return wm.backlum(state, i, wm.BL_HITS)
+        }
+        if a1 == sxnumwinfo.WI_SCALEPCT {
+            return wm.client_scale_pct(state, i)
+        }
+        if a1 == sxnumwinfo.WI_SHARED {
+            if wm.win_shm(state, i) != 0 {
+                return 1
+            }
+            return 0
+        }
+        if a1 == sxnumwinfo.WI_MAXIMIZED {
+            if wm.is_max(state, i) {
+                return 1
+            }
+            return 0
+        }
+        if a1 == sxnumwinfo.WI_LAYER {
+            return wm.win_layer(state, i)
+        }
+        if a1 == sxnumwinfo.WI_HIDDEN {
+            if wm.win_hidden(state, i) {
+                return 1
+            }
+            return 0
+        }
+        return cap.err(cap.E_INVALID)
+    }
+    if number == sxnumwm.WM_FLUSH {
+        if !cap.rights_contains(rights, cap.R_WRITE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        wm.flush_win(state, i)
+        wm.compose(state)
+        return 0
+    }
+    if number == sxnumwm.WM_SETBUF {
+        if !cap.rights_contains(rights, cap.R_WRITE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if !wm.shared_ok(state) {
+            return cap.err(cap.E_UNSUPPORTED)
+        }
+        let si: u64 = sysnet.shm_of(state, me, a1)
+        if si >= unixsock.USHM_MAX || !unixsock.shm_contig(state, si) {
+            return cap.err(cap.E_INVALID)
+        }
+        if !wm.attach_buf(state, i, unixsock.shm_base(state, si), unixsock.shm_pages(state, si) * mmframe.FRAME_SIZE, si) {
+            return cap.err(cap.E_INVALID)
+        }
+        return 0
+    }
+    if number == sxnumwm.WM_DAMAGE {
+        if !cap.rights_contains(rights, cap.R_WRITE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if wm.win_shm(state, i) == 0 {
+            return cap.err(cap.E_INVALID)
+        }
+        return wm.damage_rect(state, i, (a1 >> 16) & 0xFFFF, a1 & 0xFFFF, (a2 >> 16) & 0xFFFF, a2 & 0xFFFF)
+    }
+    if number == sxnumwm.WM_MOVE {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        wm.move_win(state, i, ((a1 >> 16) & 0xFFFF) as i64,
+            (a1 & 0xFFFF) as i64)
+        return 0
+    }
+    if number == sxnumwm.WM_CLOSE {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        wm.destroy(state, i)
+        cap.close(state, me, a0)
+        return 0
+    }
+    if number == sxnumwm.WM_STATE {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a1 == sxnumwinfo.WS_LAYER {
+            if a2 > wm.L_MAX {
+                return cap.err(cap.E_INVALID)
+            }
+            if a2 == wm.L_FLOAT {
+                if !perm.is_root(state, me) && !policy.label_allows(origin.at(state, me), policy.P_WINDOW_FLOAT) {
+                    return cap.err(cap.E_RIGHTS)
+                }
+            } else if a2 != wm.L_NORMAL && a2 != wm.L_DESK {
+                if !perm.is_root(state, me) {
+                    return cap.err(cap.E_RIGHTS)
+                }
+            }
+            wm.set_layer(state, i, a2)
+            wm.compose(state)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_HIDDEN {
+            wm.set_hidden(state, i, a2 != 0)
+            wm.compose(state)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_DECO {
+            wm.set_deco(state, i, a2 != 0)
+            wm.compose(state)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_KEYS {
+            wm.set_keys(state, i, a2 != 0)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_NOBLUR {
+            wm.set_noblur(state, i, a2 != 0)
+            wm.compose(state)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_CAPSTRIP {
+            if !wm.set_cap_client(state, i, a2 != 0) {
+                return cap.err(cap.E_INVALID)
+            }
+            wm.compose(state)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_OPAC {
+            if a2 > 255 {
+                return cap.err(cap.E_INVALID)
+            }
+            if !wm.set_opac(state, i, a2) {
+                return cap.err(cap.E_INVALID)
+            }
+            wm.compose(state)
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_DRAGX {
+            if !wm.set_strip_drag(state, i, a2 & 0xFFFFFFFF, a2 >> 32) {
+                return cap.err(cap.E_INVALID)
+            }
+            return 0
+        }
+        if a1 == sxnumwinfo.WS_MAXIMIZED {
+            if !wm.maximize(state, i, a2 != 0) {
+                return cap.err(cap.E_INVALID)
+            }
+            wm.compose(state)
+            return 0
+        }
+        return cap.err(cap.E_INVALID)
+    }
+    if number == sxnumwm.WM_SIZE {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if !wm.resize_win(state, i, (a1 >> 16) & 0xFFFF, a1 & 0xFFFF) {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.compose(state)
+        return 0
+    }
+    if number == sxnumwm.WM_APP {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a2 == 0 || a2 > wm.APP_LEN {
+            return cap.err(cap.E_INVALID)
+        }
+        let buffer: u64 = sysguidisp.blockb(state) + 3760
+        var k: u64 = 0
+        while k < wm.APP_LEN {
+            kstate.set8(buffer + k, 0 as u8)
+            k = k + 1
+        }
+        if !sysuser.copy_in(state, me, buffer, a1, a2) {
+            return cap.err(cap.E_INVALID)
+        }
+        kstate.set8(buffer + wm.APP_LEN - 1, 0 as u8)
+        if !wm.set_app(state, i, buffer) {
+            return cap.err(cap.E_INVALID)
+        }
+        return 0
+    }
+    if number == sxnumwm.WM_TITLE {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a2 == 0 || a2 > 32 {
+            return cap.err(cap.E_INVALID)
+        }
+        let tbuf: u64 = sysguidisp.blockb(state) + 3760
+        var tk: u64 = 0
+        while tk < 32 {
+            kstate.set8(tbuf + tk, 0 as u8)
+            tk = tk + 1
+        }
+        if !sysuser.copy_in(state, me, tbuf, a1, a2) {
+            return cap.err(cap.E_INVALID)
+        }
+        kstate.set8(tbuf + 31, 0 as u8)
+        if !wm.retitle(state, i, tbuf) {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.compose(state)
+        return 0
+    }
+    if number == sxnumwm.WM_STRUT {
+        if !cap.rights_contains(rights, cap.R_MANAGE) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if !perm.is_root(state, me) {
+            return cap.err(cap.E_RIGHTS)
+        }
+        if a1 > sxnumwm.WE_RIGHT {
+            return cap.err(cap.E_INVALID)
+        }
+        if !wm.set_strut(state, i, a1, a2) {
+            return cap.err(cap.E_INVALID)
+        }
+        wm.compose(state)
+        return 0
+    }
+    return cap.err(cap.E_UNSUPPORTED)
+}

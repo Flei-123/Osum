@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import arch.arch
+import cursor
+import gfx.fb
+import lib.kstate
+import mm.mmframe
+import libc.regio
+import drv.gpu.vgarrange
+import sync.vgpulock
+import lib.modes.words_vgpu
+import drv.gpu.vgpu.vgpubase
+import drv.gpu.vgpu.vgpucmd
+
+const S_POSOLD: u64 = 0x680
+
+const S_CAND: u64 = 0x700
+
+const S_CURPIX: u64 = 0x100
+
+const S_CURFORM: u64 = 0x110 // welche Form zuletzt hochgeladen wurde
+
+const S_CURGR: u64 = 0x118 // in welcher Groesse
+
+const S_CURX: u64 = 0x130
+
+const S_CURY: u64 = 0x138
+
+const CCMD_OFF: u64 = 0x3000
+
+const CRSP_OFF: u64 = 0x4000
+
+const G_EVENTS_READ: u64 = 0
+
+const G_EVENTS_CLEAR: u64 = 4
+
+const EVENT_DISPLAY: u64 = 1
+
+const CMD_RESOURCE_CREATE_2D: u64 = 0x0101
+
+const CMD_RESOURCE_FLUSH: u64 = 0x0104
+
+const CMD_TRANSFER_TO_HOST_2D: u64 = 0x0105
+
+const CMD_RESOURCE_ATTACH_BACKING: u64 = 0x0106
+
+const CMD_UPDATE_CURSOR: u64 = 0x0300
+
+const CMD_MOVE_CURSOR: u64 = 0x0301
+
+const FMT_B8G8R8X8: u64 = 2
+
+const FMT_B8G8R8A8: u64 = 1
+
+const CUR_RES_ID: u64 = 2
+
+const CUR_W: u64 = 64
+
+const CUR_H: u64 = 64
+
+const CUR_BYTES: u64 = CUR_W * CUR_H * 4
+
+fn ext_place_mirror(state: u64, bw: u64, bh: u64) -> u64 {
+    var placed: u64 = 0
+    var mw: u64 = 0
+    var mh: u64 = 0
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        let tb: u64 = vgpubase.S_EXTTAB + hd * vgpubase.EXT_STRIDE
+        kstate.set(state, vgpucmd.s(tb + 16), 0)
+        if vgpucmd.head_connected(state, hd) {
+            if mw == 0 {
+                mw = vgpucmd.head_w(state, hd)
+                mh = vgpucmd.head_h(state, hd)
+                if mw > bw {
+                    mw = bw
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTCLIP), 1)
+                }
+                if mh > bh {
+                    mh = bh
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTCLIP), 1)
+                }
+                if mw != 0 && vgpucmd.set_scanout_rect(state, hd, 0, 0, mw, mh) {
+                    kstate.set(state, vgpucmd.s(tb), 0)
+                    kstate.set(state, vgpucmd.s(tb + 8), 0)
+                    kstate.set(state, vgpucmd.s(tb + 16), mw)
+                    kstate.set(state, vgpucmd.s(tb + 24), mh)
+                    placed = placed + 1
+                } else {
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTERR), 1)
+                }
+            } else if mw != 0 {
+                if !vgpucmd.set_scanout_rect(state, hd, 0, 0, mw, mh) {
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTERR), 1)
+                }
+            }
+        }
+        hd = hd + 1
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_EXTPLACED), placed)
+    return placed
+}
+
+fn ext_place(state: u64, bw: u64, bh: u64) -> u64 {
+    if vgpucmd.mirror_active(state) {
+        return ext_place_mirror(state, bw, bh)
+    }
+    if head_position_fixed(state) {
+        if overrides_valid(state, bw, bh) {
+            return ext_place_fixed(state)
+        }
+        vgpucmd.pos_clear(state)
+    }
+    var x: u64 = 0
+    var placed: u64 = 0
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        let tb: u64 = vgpubase.S_EXTTAB + hd * vgpubase.EXT_STRIDE
+        kstate.set(state, vgpucmd.s(tb + 16), 0)
+        if vgpucmd.head_connected(state, hd) {
+            var w: u64 = vgpucmd.head_w(state, hd)
+            var h: u64 = vgpucmd.head_h(state, hd)
+            if x < bw && w != 0 && h != 0 {
+                if x + w > bw {
+                    w = bw - x
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTCLIP), 1)
+                }
+                if h > bh {
+                    h = bh
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTCLIP), 1)
+                }
+                if vgpucmd.set_scanout_rect(state, hd, x, 0, w, h) {
+                    kstate.set(state, vgpucmd.s(tb), x)
+                    kstate.set(state, vgpucmd.s(tb + 8), 0)
+                    kstate.set(state, vgpucmd.s(tb + 16), w)
+                    kstate.set(state, vgpucmd.s(tb + 24), h)
+                    placed = placed + 1
+                } else {
+                    kstate.add(state, vgpucmd.s(vgpubase.S_EXTERR), 1)
+                }
+                x = x + vgpucmd.head_w(state, hd)
+            } else {
+                kstate.add(state, vgpucmd.s(vgpubase.S_EXTCLIP), 1)
+            }
+        }
+        hd = hd + 1
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_EXTPLACED), placed)
+    return placed
+}
+
+fn head_position_fixed(state: u64) -> bool {
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        if vgpucmd.pos_active(state, hd) {
+            return true
+        }
+        hd = hd + 1
+    }
+    return false
+}
+
+fn cand_build(state: u64, bw: u64, bh: u64) -> bool {
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        let c: u64 = S_CAND + hd * vgarrange.STRIDE
+        kstate.set(state, vgpucmd.s(c + 16), 0)
+        if vgpucmd.head_connected(state, hd) {
+            if !vgpucmd.pos_active(state, hd) {
+                return false
+            }
+            kstate.set(state, vgpucmd.s(c), vgpucmd.pos_x(state, hd))
+            kstate.set(state, vgpucmd.s(c + 8), vgpucmd.pos_y(state, hd))
+            kstate.set(state, vgpucmd.s(c + 16), vgpucmd.head_w(state, hd))
+            kstate.set(state, vgpucmd.s(c + 24), vgpucmd.head_h(state, hd))
+        }
+        hd = hd + 1
+    }
+    return true
+}
+
+fn overrides_valid(state: u64, bw: u64, bh: u64) -> bool {
+    if !cand_build(state, bw, bh) {
+        return false
+    }
+    return vgarrange.arrangement_ok(state, vgpucmd.s(S_CAND), vgpubase.OUT_MAX, bw, bh)
+}
+
+fn ext_place_fixed(state: u64) -> u64 {
+    var placed: u64 = 0
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        let tb: u64 = vgpubase.S_EXTTAB + hd * vgpubase.EXT_STRIDE
+        kstate.set(state, vgpucmd.s(tb + 16), 0)
+        if vgpucmd.head_connected(state, hd) {
+            let x: u64 = vgpucmd.pos_x(state, hd)
+            let y: u64 = vgpucmd.pos_y(state, hd)
+            let w: u64 = vgpucmd.head_w(state, hd)
+            let h: u64 = vgpucmd.head_h(state, hd)
+            if vgpucmd.set_scanout_rect(state, hd, x, y, w, h) {
+                kstate.set(state, vgpucmd.s(tb), x)
+                kstate.set(state, vgpucmd.s(tb + 8), y)
+                kstate.set(state, vgpucmd.s(tb + 16), w)
+                kstate.set(state, vgpucmd.s(tb + 24), h)
+                placed = placed + 1
+            } else {
+                kstate.add(state, vgpucmd.s(vgpubase.S_EXTERR), 1)
+            }
+        }
+        hd = hd + 1
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_EXTPLACED), placed)
+    return placed
+}
+
+fn pos_save(state: u64) {
+    var i: u64 = 0
+    while i < vgpubase.OUT_MAX * 2 {
+        kstate.set(state, vgpucmd.s(S_POSOLD + i * 8), kstate.get(state, vgpucmd.s(vgpubase.S_POSTAB + i * 8)))
+        i = i + 1
+    }
+}
+
+fn pos_restore(state: u64) {
+    var i: u64 = 0
+    while i < vgpubase.OUT_MAX * 2 {
+        kstate.set(state, vgpucmd.s(vgpubase.S_POSTAB + i * 8), kstate.get(state, vgpucmd.s(S_POSOLD + i * 8)))
+        i = i + 1
+    }
+}
+
+fn head_position_set(state: u64, hd: u64, x: u64, y: u64) -> bool {
+    if !vgpucmd.usable(state) || kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) == 0 || vgpucmd.mirror_active(state) {
+        return false
+    }
+    if hd >= vgpubase.OUT_MAX || !vgpucmd.head_connected(state, hd) || x > 65535 || y > 65535 {
+        return false
+    }
+    let bw: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SW))
+    let bh: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SH))
+    pos_save(state)
+    var i: u64 = 0
+    while i < vgpubase.OUT_MAX {
+        if vgpucmd.head_connected(state, i) && !vgpucmd.pos_active(state, i) {
+            vgpucmd.pos_store(state, i, vgpucmd.ext_x(state, i), vgpucmd.ext_y(state, i))
+        }
+        i = i + 1
+    }
+    vgpucmd.pos_store(state, hd, x, y)
+    if !overrides_valid(state, bw, bh) {
+        pos_restore(state)
+        return false
+    }
+    if relayout(state) {
+        return true
+    }
+    pos_restore(state)
+    let _r: bool = relayout(state)
+    return false
+}
+
+fn scanout_off(state: u64, id: u64) -> bool {
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, vgpubase.CMD_SET_SCANOUT)
+    regio.write32_at(cmd, 24, 0)
+    regio.write32_at(cmd, 28, 0)
+    regio.write32_at(cmd, 32, 0)
+    regio.write32_at(cmd, 36, 0)
+    regio.write32_at(cmd, 40, id)
+    regio.write32_at(cmd, 44, 0)
+    return vgpucmd.command(state, 48, vgpubase.RESP_OK_NODATA)
+}
+
+fn relayout(state: u64) -> bool {
+    if !vgpucmd.usable(state) || kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) == 0 {
+        return false
+    }
+    let bw: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SW))
+    let bh: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SH))
+    if !vgpucmd.display_info(state) {
+        kstate.set(state, vgpucmd.s(vgpubase.S_SW), bw)
+        kstate.set(state, vgpucmd.s(vgpubase.S_SH), bh)
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_SW), bw)
+    kstate.set(state, vgpucmd.s(vgpubase.S_SH), bh)
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        if vgpucmd.ext_w(state, hd) != 0 && !vgpucmd.head_connected(state, hd) {
+            if !scanout_off(state, hd) {
+                kstate.add(state, vgpucmd.s(vgpubase.S_EXTERR), 1)
+            }
+        }
+        hd = hd + 1
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_EXTCLIP), 0)
+    let placed: u64 = ext_place(state, bw, bh)
+    kstate.add(state, vgpucmd.s(vgpubase.S_HOTS), 1)
+    kstate.add(state, vgpucmd.s(vgpubase.S_HOTGEN), 1)
+    if placed == 0 {
+        return false
+    }
+    if !transfer(state, 0, 0, bw, bh, 0) {
+        return false
+    }
+    return resource_flush(state, 0, 0, bw, bh)
+}
+
+fn set_mirror(state: u64, on: bool) -> bool {
+    if !vgpucmd.usable(state) || kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) == 0 {
+        return false
+    }
+    if on && kstate.get(state, vgpucmd.s(vgpubase.S_HEADS)) < 2 {
+        return false
+    }
+    var want: u64 = 0
+    if on {
+        want = 1
+    }
+    let was: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_MIRRORRT))
+    kstate.set(state, vgpucmd.s(vgpubase.S_MIRRORRT), want)
+    if relayout(state) {
+        return true
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_MIRRORRT), was)
+    return false
+}
+
+fn hot_toggle(state: u64, hd: u64) -> bool {
+    if hd == 0 || hd >= vgpubase.OUT_MAX {
+        return false
+    }
+    let m: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_HOTMASK))
+    kstate.set(state, vgpucmd.s(vgpubase.S_HOTMASK), m ^ (1 << hd))
+    return relayout(state)
+}
+
+fn hot_count(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_HOTS)) }
+
+fn hot_gen(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_HOTGEN)) }
+
+fn ext_testimage(state: u64) {
+    if !vgpucmd.ext_active(state) { return }
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        let w: u64 = vgpucmd.ext_w(state, hd)
+        if w >= 160 && vgpucmd.ext_h(state, hd) >= 160 {
+            var r: u64 = 0xFF
+            var g: u64 = 0
+            var b: u64 = 0xFF
+            if hd == 1 { r = 0; g = 0xFF; b = 0xFF }
+            if hd == 2 { r = 0xFF; g = 0xFF; b = 0 }
+            if hd >= 3 { r = 0x80; g = 0x80; b = 0xFF }
+            fb.fill(state, vgpucmd.ext_x(state, hd) + 100, 120, 160, 160, fb.rgb(state, r, g, b))
+        }
+        hd = hd + 1
+    }
+    if kstate.mode_on(state, words_vgpu.M_VGPURTMIR) {
+        let _m: bool = set_mirror(state, true)
+    }
+}
+
+fn resource_create(state: u64, w: u64, h: u64) -> bool {
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_RESOURCE_CREATE_2D)
+    regio.write32_at(cmd, 24, vgpubase.RES_ID)
+    regio.write32_at(cmd, 28, FMT_B8G8R8X8)
+    regio.write32_at(cmd, 32, w)
+    regio.write32_at(cmd, 36, h)
+    return vgpucmd.command(state, 40, vgpubase.RESP_OK_NODATA)
+}
+
+fn attach_backing(state: u64, phys: u64, bytes: u64) -> bool {
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_RESOURCE_ATTACH_BACKING)
+    regio.write32_at(cmd, 24, vgpubase.RES_ID)
+    regio.write32_at(cmd, 28, 1)
+    vgpucmd.wr64(cmd, 32, phys)
+    regio.write32_at(cmd, 40, bytes)
+    regio.write32_at(cmd, 44, 0)
+    return vgpucmd.command(state, 48, vgpubase.RESP_OK_NODATA)
+}
+
+fn transfer(state: u64, x: u64, y: u64, w: u64, h: u64, offset: u64) -> bool {
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_TRANSFER_TO_HOST_2D)
+    regio.write32_at(cmd, 24, x)
+    regio.write32_at(cmd, 28, y)
+    regio.write32_at(cmd, 32, w)
+    regio.write32_at(cmd, 36, h)
+    vgpucmd.wr64(cmd, 40, offset)
+    regio.write32_at(cmd, 48, vgpubase.RES_ID)
+    regio.write32_at(cmd, 52, 0)
+    return vgpucmd.command(state, 56, vgpubase.RESP_OK_NODATA)
+}
+
+fn resource_flush(state: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_RESOURCE_FLUSH)
+    regio.write32_at(cmd, 24, x)
+    regio.write32_at(cmd, 28, y)
+    regio.write32_at(cmd, 32, w)
+    regio.write32_at(cmd, 36, h)
+    regio.write32_at(cmd, 40, vgpubase.RES_ID)
+    regio.write32_at(cmd, 44, 0)
+    return vgpucmd.command(state, 48, vgpubase.RESP_OK_NODATA)
+}
+
+fn cursor_command(state: u64, typ: u64, x: u64, y: u64, res: u64,
+    hx: u64, hy: u64) -> bool {
+    let cr: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_CRING))
+    if cr == 0 {
+        return false
+    }
+    let desc: u64 = cr + vgpubase.CDESC_OFF
+    let avail: u64 = cr + vgpubase.CAVAIL_OFF
+    let cmd: u64 = cr + CCMD_OFF
+
+    var z: u64 = 0
+    while z < 64 {
+        __mmio_write64((cmd + z) as *mut u64, 0)
+        z = z + 8
+    }
+    regio.write32_at(cmd, 0, typ)
+    regio.write32_at(cmd, 24, 0) // scanout_id
+    regio.write32_at(cmd, 28, x)
+    regio.write32_at(cmd, 32, y)
+    regio.write32_at(cmd, 36, 0) // Fuellung
+    regio.write32_at(cmd, 40, res)
+    regio.write32_at(cmd, 44, hx)
+    regio.write32_at(cmd, 48, hy)
+    regio.write32_at(cmd, 52, 0) // Fuellung
+
+    var ai: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_CAVAIL))
+    let slot: u64 = (ai % (vgpubase.QSIZE / 2)) * 2
+    vgpucmd.desc_set(desc, slot, cmd, 56, vgpubase.D_NEXT, slot + 1)
+    vgpucmd.desc_set(desc, slot + 1, cr + CRSP_OFF, vgpubase.RSP_MAX, vgpubase.D_WRITE, 0)
+    vgpucmd.avail_put(avail, ai % vgpubase.QSIZE, slot)
+    arch.barrier_write()
+    ai = ai + 1
+    vgpucmd.avail_publish(avail, ai)
+    kstate.set(state, vgpucmd.s(vgpubase.S_CAVAIL), ai)
+    arch.barrier_write()
+    let door: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_CDOOR))
+    if door != 0 {
+        vgpucmd.wr16(door, 0, 0)
+    }
+    return true
+}
+
+fn cursor_fill_image(state: u64, form: u64, g: u64, rq: u64) {
+    let pix: u64 = kstate.get(state, vgpucmd.s(S_CURPIX))
+    if pix == 0 {
+        return
+    }
+    var z: u64 = 0
+    while z < CUR_BYTES {
+        __mmio_write64((pix + z) as *mut u64, 0)
+        z = z + 8
+    }
+    if g == 0 || g > CUR_W {
+        return
+    }
+    cursor.build_map(form, g)
+    var r: u64 = 0
+    while r < g {
+        var c: u64 = 0
+        while c < g {
+            let v: u64 = cursor.cover_rot(g, rq, c, r)
+            if v != 0 {
+                let ak: u64 = (v >> 16) & 255
+                let ar: u64 = (v >> 8) & 255
+                let asch: u64 = v & 255
+                var rr: u64 = 0
+                var gg: u64 = 0
+                var bb: u64 = 0
+                var aa: u64 = 0
+                if asch != 0 && ak == 0 && ar == 0 {
+                    let a1: u64 = asch * 90 / 255
+                    aa = a1
+                    rr = 0
+                    gg = 0
+                    bb = 0
+                }
+                if ar != 0 {
+                    // weiss darueber
+                    rr = rr + (255 - rr) * ar / 255
+                    gg = gg + (255 - gg) * ar / 255
+                    bb = bb + (255 - bb) * ar / 255
+                    aa = aa + (255 - aa) * ar / 255
+                }
+                if ak != 0 {
+                    rr = rr - rr * ak / 255
+                    gg = gg - gg * ak / 255
+                    bb = bb - bb * ak / 255
+                    aa = aa + (255 - aa) * ak / 255
+                }
+                if aa > 255 {
+                    aa = 255
+                }
+                let o: u64 = (r * CUR_W + c) * 4
+                regio.write8_at(pix, o, bb)
+                regio.write8_at(pix, o + 1, gg)
+                regio.write8_at(pix, o + 2, rr)
+                regio.write8_at(pix, o + 3, aa)
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+}
+
+fn cursor_create_resource(state: u64) -> bool {
+    let pix: u64 = mmframe.frame_run(state, (CUR_BYTES + mmframe.FRAME_SIZE - 1)
+        / mmframe.FRAME_SIZE)
+    if pix == 0 {
+        return false
+    }
+    kstate.set(state, vgpucmd.s(S_CURPIX), pix)
+    var z: u64 = 0
+    while z < CUR_BYTES {
+        __mmio_write64((pix + z) as *mut u64, 0)
+        z = z + 8
+    }
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_RESOURCE_CREATE_2D)
+    regio.write32_at(cmd, 24, CUR_RES_ID)
+    regio.write32_at(cmd, 28, FMT_B8G8R8A8)
+    regio.write32_at(cmd, 32, CUR_W)
+    regio.write32_at(cmd, 36, CUR_H)
+    if !vgpucmd.command(state, 40, vgpubase.RESP_OK_NODATA) {
+        return false
+    }
+    vgpucmd.header(cmd, CMD_RESOURCE_ATTACH_BACKING)
+    regio.write32_at(cmd, 24, CUR_RES_ID)
+    regio.write32_at(cmd, 28, 1)
+    vgpucmd.wr64(cmd, 32, pix)
+    regio.write32_at(cmd, 40, CUR_BYTES)
+    regio.write32_at(cmd, 44, 0)
+    return vgpucmd.command(state, 48, vgpubase.RESP_OK_NODATA)
+}
+
+fn cursor_upload_image(state: u64, form: u64, g: u64) -> bool {
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_TRANSFER_TO_HOST_2D)
+    regio.write32_at(cmd, 24, 0)
+    regio.write32_at(cmd, 28, 0)
+    regio.write32_at(cmd, 32, CUR_W)
+    regio.write32_at(cmd, 36, CUR_H)
+    vgpucmd.wr64(cmd, 40, 0)
+    regio.write32_at(cmd, 48, CUR_RES_ID)
+    regio.write32_at(cmd, 52, 0)
+    return vgpucmd.command(state, 56, vgpubase.RESP_OK_NODATA)
+}
+
+fn cursor_usable(state: u64) -> bool {
+    return vgpucmd.usable(state) && kstate.get(state, vgpucmd.s(vgpubase.S_CRING)) != 0
+        && kstate.get(state, vgpucmd.s(S_CURPIX)) != 0
+}
+
+fn cursor_displayed(state: u64, form: u64, g: u64, x: u64, y: u64,
+    hx0: u64, hy0: u64, rq: u64) -> bool {
+    if !cursor_usable(state) {
+        return false
+    }
+    let hx: u64 = cursor.rot_hot_x(g, rq, hx0, hy0)
+    let hy: u64 = cursor.rot_hot_y(g, rq, hx0, hy0)
+    let key: u64 = form + 1 + (rq << 16)
+    if kstate.get(state, vgpucmd.s(S_CURFORM)) != key
+        || kstate.get(state, vgpucmd.s(S_CURGR)) != g {
+        cursor_fill_image(state, form, g, rq)
+        if !cursor_upload_image(state, form, g) {
+            kstate.add(state, vgpucmd.s(vgpubase.S_CURERR), 1)
+            return false
+        }
+        kstate.set(state, vgpucmd.s(S_CURFORM), key)
+        kstate.set(state, vgpucmd.s(S_CURGR), g)
+    }
+    if !cursor_command(state, CMD_UPDATE_CURSOR, x, y, CUR_RES_ID, hx, hy) {
+        kstate.add(state, vgpucmd.s(vgpubase.S_CURERR), 1)
+        return false
+    }
+    kstate.add(state, vgpucmd.s(vgpubase.S_CURDEF), 1)
+    kstate.set(state, vgpucmd.s(vgpubase.S_CURON), 1)
+    kstate.set(state, vgpucmd.s(S_CURX), x)
+    kstate.set(state, vgpucmd.s(S_CURY), y)
+    return true
+}
+
+fn cursor_bewegen(state: u64, x: u64, y: u64) -> bool {
+    if !cursor_usable(state) || kstate.get(state, vgpucmd.s(vgpubase.S_CURON)) == 0 {
+        return false
+    }
+    if kstate.get(state, vgpucmd.s(S_CURX)) == x
+        && kstate.get(state, vgpucmd.s(S_CURY)) == y {
+        return true
+    }
+    if !cursor_command(state, CMD_MOVE_CURSOR, x, y, CUR_RES_ID, 0, 0) {
+        kstate.add(state, vgpucmd.s(vgpubase.S_CURERR), 1)
+        return false
+    }
+    kstate.add(state, vgpucmd.s(vgpubase.S_CURMOVE), 1)
+    kstate.set(state, vgpucmd.s(S_CURX), x)
+    kstate.set(state, vgpucmd.s(S_CURY), y)
+    return true
+}
+
+fn cursor_aus(state: u64) -> bool {
+    if !cursor_usable(state) || kstate.get(state, vgpucmd.s(vgpubase.S_CURON)) == 0 {
+        return false
+    }
+    if !cursor_command(state, CMD_UPDATE_CURSOR, 0, 0, 0, 0, 0) {
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_CURON), 0)
+    return true
+}
+
+fn cursor_an(state: u64) -> bool {
+    return kstate.get(state, vgpucmd.s(vgpubase.S_CURON)) != 0
+}
+
+fn cursor_defs(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_CURDEF)) }
+
+fn cursor_moves(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_CURMOVE)) }
+
+fn cursor_error(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_CURERR)) }
+
+fn present(state: u64) -> bool {
+    let held: u64 = vgpulock.enter(state)
+    let ok: bool = present_locked(state)
+    vgpulock.leave(state, held)
+    return ok
+}
+
+fn present_locked(state: u64) -> bool {
+    if !vgpucmd.usable(state) {
+        return false
+    }
+    var x0: u64 = 0
+    var y0: u64 = 0
+    var x1: u64 = 0
+    var y1: u64 = 0
+    if !fb.rect_take(state, &x0, &y0, &x1, &y1) {
+        return true
+    }
+    let sw: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SW))
+    let sh: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SH))
+    if x1 > sw {
+        x1 = sw
+    }
+    if y1 > sh {
+        y1 = sh
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return true
+    }
+    let w: u64 = x1 - x0
+    let h: u64 = y1 - y0
+    let pitch: u64 = sw *% 4
+    let offset: u64 = y0 *% pitch +% x0 *% 4
+
+    let r: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING))
+    let c1: u64 = r + vgpubase.CMD_OFF
+    let c2: u64 = r + vgpubase.CMD2_OFF
+
+    vgpucmd.header(c1, CMD_TRANSFER_TO_HOST_2D)
+    regio.write32_at(c1, 24, x0)
+    regio.write32_at(c1, 28, y0)
+    regio.write32_at(c1, 32, w)
+    regio.write32_at(c1, 36, h)
+    vgpucmd.wr64(c1, 40, offset)
+    regio.write32_at(c1, 48, vgpubase.RES_ID)
+    regio.write32_at(c1, 52, 0)
+
+    vgpucmd.header(c2, CMD_RESOURCE_FLUSH)
+    regio.write32_at(c2, 24, x0)
+    regio.write32_at(c2, 28, y0)
+    regio.write32_at(c2, 32, w)
+    regio.write32_at(c2, 36, h)
+    regio.write32_at(c2, 40, vgpubase.RES_ID)
+    regio.write32_at(c2, 44, 0)
+
+    if !vgpucmd.command_pair(state, 56, 48) {
+        return false
+    }
+    kstate.add(state, vgpucmd.s(vgpubase.S_TRANSFERS), 1)
+    kstate.add(state, vgpucmd.s(vgpubase.S_FLUSHES), 1)
+    kstate.add(state, vgpucmd.s(vgpubase.S_OKT), w *% h *% 4)
+    fb.tx_add(state, w *% h *% 4)
+    return true
+}
+
+fn event_force(state: u64) -> bool {
+    if !vgpucmd.usable(state) {
+        return false
+    }
+    kstate.add(state, vgpucmd.s(vgpubase.S_EREIG), 1)
+    let altw: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SW))
+    let alth: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SH))
+    if !vgpucmd.display_info(state) {
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_NEUW), kstate.get(state, vgpucmd.s(vgpubase.S_SW)))
+    kstate.set(state, vgpucmd.s(vgpubase.S_NEUH), kstate.get(state, vgpucmd.s(vgpubase.S_SH)))
+    kstate.set(state, vgpucmd.s(vgpubase.S_SW), altw)
+    kstate.set(state, vgpucmd.s(vgpubase.S_SH), alth)
+    return true
+}
+
+fn event_check(state: u64) -> bool {
+    if !vgpucmd.usable(state) {
+        return false
+    }
+    let cfg: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_DEVCFG))
+    if cfg == 0 {
+        return false
+    }
+    let ev: u64 = regio.read32_at(cfg, G_EVENTS_READ)
+    if (ev & EVENT_DISPLAY) == 0 {
+        return false
+    }
+    regio.write32_at(cfg, G_EVENTS_CLEAR, EVENT_DISPLAY)
+    kstate.add(state, vgpucmd.s(vgpubase.S_EREIG), 1)
+    // r816: in extend the event re-lays the heads out (a head came or went) instead of comparing one size.
+    if kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) != 0 {
+        return relayout(state)
+    }
+    let altw: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SW))
+    let alth: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SH))
+    if vgpucmd.display_info(state) {
+        let w: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SW))
+        let h: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_SH))
+        kstate.set(state, vgpucmd.s(vgpubase.S_NEUW), w)
+        kstate.set(state, vgpucmd.s(vgpubase.S_NEUH), h)
+        if w != altw || h != alth {
+            kstate.add(state, vgpucmd.s(vgpubase.S_UMGESTELLT), 1)
+            kstate.set(state, vgpucmd.s(vgpubase.S_SW), altw)
+            kstate.set(state, vgpucmd.s(vgpubase.S_SH), alth)
+        }
+        return true
+    }
+    return false
+}
+
+fn resizes(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_RESIZES)) }
+
+fn resize_errors(state: u64) -> u64 { return kstate.get(state, vgpucmd.s(vgpubase.S_RSZERR)) }
+
+fn host_pending(state: u64) -> u64 {
+    if !vgpucmd.usable(state) {
+        return 0
+    }
+    if kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) != 0 {
+        return 0
+    }
+    let w: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_NEUW))
+    let h: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_NEUH))
+    if w == 0 || h == 0 {
+        return 0
+    }
+    if w == kstate.get(state, vgpucmd.s(vgpubase.S_SW)) && h == kstate.get(state, vgpucmd.s(vgpubase.S_SH)) {
+        return 0
+    }
+    return w * 65536 + h
+}

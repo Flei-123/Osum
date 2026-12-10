@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank ppgtt flipdone pace modelist outputs rcsbatch rcsrun; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback spin; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -99,8 +99,19 @@ run_oracle rcs tools/intelgpu/rcs.fi 36
 run_oracle vblank tools/intelgpu/vblank.fi 33
 run_oracle ppgtt tools/intelgpu/ppgtt.fi 91
 run_oracle display tools/intelgpu/display.fi 140
-run_oracle rcsrun tools/intelgpu/rcsrun.fi 68
+run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
+run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
+run_oracle gen12 tools/intelgpu/gen12.fi 55
+run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
+run_oracle spin tools/intelgpu/spin.fi 7
+
+if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
+    ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
+else
+    bad "kernel order checks failed"
+    sed -n 's/^FAIL /  FAIL  order: /p' "$T/order.txt"
+fi
 
 ORACLE=tools/intelgpu/oracle.fi
 
@@ -180,7 +191,7 @@ mutate flip_align   flip   's/(surf \& PAGE_OFFSET_MASK) == 0/true/'
 mutate flip_wide    flip   's/ \&\& surf <= bits.PLANE_SURF_MASK//'
 mutate flip_nowait  flip   's/while n < LIVE_POLLS {/while n < 0 {/'
 mutate flip_always  flip   's/    return F_TIMEOUT$/    return F_OK/'
-mutate flip_nofall  flip   's/    wr(regs.PLANE_SURF_1_A, fallback)//'
+mutate flip_nofall  flip   's/    wr(dispmap.plane_surf(), fallback)//'
 mutate flip_rb_ok   flip   's/    return F_ROLLED_BACK/    return F_TIMEOUT/'
 mutate flip_reg     regs   's/PLANE_SURFLIVE_1_A: u64 = 0x701ac/PLANE_SURFLIVE_1_A: u64 = 0x701a8/'
 
@@ -217,7 +228,7 @@ mutate ms_pack       modeset 's/((low - 1) \& LOW16)/(low \& LOW16)/'
 mutate ms_shift      modeset 's/HIGH_SHIFT: u64 = 16/HIGH_SHIFT: u64 = 15/'
 mutate ms_nosave     modeset 's/    (\*s).valid = true//'
 mutate ms_vsync      modeset 's/rd(base + regs.T_VSYNC)$/rd(base + regs.T_VBLANK)/'
-mutate ms_planeck    modeset 's/ \&\& (rd(regs.PLANE_CTL_1_A) \& bits.ENABLE) != 0//'
+mutate ms_planeck    modeset 's/ \&\& (rd(dispmap.plane_ctl()) \& bits.ENABLE) != 0//'
 mutate bb_noarm      backbuf 's/    (\*b).mode = B_DOUBLE$/    (*b).mode = B_OFF/'
 mutate bb_drawshown  backbuf 's/return dbuf.hidden(d) == (\*d).back_off/return dbuf.shown(d) == (*d).back_off/'
 mutate bb_noreset    backbuf 's/^        (\*b).misses = 0$//'
@@ -307,7 +318,7 @@ mutate en_align       engine  's/return ((\*l).ring_ggtt \& PAGE_MASK) == 0 \&\&
 mutate en_skip_head   submit  's/lrc.set_head(engine.state_page(e), (\*e).ring.tail)//'
 mutate en_reenable    submit  's/if !engine.enable_execlists(rd, wr, e) {/if false {/'
 mutate en_dead_guard  submit  's/if (\*e).status != engine.E_READY {/if false {/'
-mutate en_fw_put      submit  's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)$//'
+mutate en_fw_put      submit  's/^    fwake.put(rd, wr, us, (\*e).lay.fw_req, (\*e).lay.fw_ack)$//'
 mutate en_wait_long   submit  's/WAIT_POLLS: u64 = 100/WAIT_POLLS: u64 = 1000000/'
 mutate en_fits        submit  's/if !ring.fits(/if false \&\& !ring.fits(/'
 mutate en_size_cap    submit  's/if n > MAX_USER_DWORDS {/if false {/'
@@ -430,9 +441,18 @@ mutate rb_cap       rcsbatch 's/MAX_BATCH_DWORDS: u64 = 32/MAX_BATCH_DWORDS: u64
 mutate rr_walk      rcsrun   's/    if rcsparse.walk((\*b).cpu, (\*b).dwords, rcsparse.MODE_CLIENT, (\*b).walk) != rcsparse.W_OK {/    if false {/'
 mutate rr_align     rcsrun   's/    if ((\*b).ggtt \& ADDR_ALIGN_MASK) != 0 {/    if false {/'
 mutate rr_op        rcsrun   's/OP_BATCH_BUFFER_START: u64 = 0x31/OP_BATCH_BUFFER_START: u64 = 0x30/'
-mutate rr_fw        rcsrun   's/^    fwake.put(rd, wr, us, engregs.FORCEWAKE_RENDER, engregs.FORCEWAKE_ACK_RENDER)$//'
+mutate rr_fw        engclass 's/fw_req: engregs.FORCEWAKE_RENDER, fw_ack: engregs.FORCEWAKE_ACK_RENDER/fw_req: engregs.FORCEWAKE_GT, fw_ack: engregs.FORCEWAKE_ACK_GT/'
+mutate rr_fw_put    submit   's/^    fwake.put(rd, wr, us, (\*e).lay.fw_req, (\*e).lay.fw_ack)$//'
+mutate rr_rcs_image engclass 's/image: lrc.IMAGE_RCS/image: lrc.IMAGE_XCS/'
 mutate rr_hi        rcsrun   's/octets.st32(out, 8, ggtt >> ADDR_HIGH_SHIFT)/octets.st32(out, 8, 0)/'
 mutate rr_rcs_base  engregs  's/RCS_BASE: u64 = 0x2000/RCS_BASE: u64 = 0x2400/'
+ORACLE=tools/intelgpu/rcsctx.fi
+mutate rc_pwr_reg   lrc      's/RCS_BLOCK3_REGS: \[u64; 1\] = \[0xc8\]/RCS_BLOCK3_REGS: [u64; 1] = [0x200]/'
+mutate rc_posted    lrc      's/BLOCK3_COUNT, base, false)/BLOCK3_COUNT, base, true)/'
+mutate rc_block4    lrc      's/RCS_BLOCK4_NOPS_BEFORE: u64 = 13/RCS_BLOCK4_NOPS_BEFORE: u64 = 12/'
+mutate rc_ctx_size  lrc      's/RCS_CTX_BYTES: u64 = 0x16000/RCS_CTX_BYTES: u64 = 0x2000/'
+mutate rc_pool_ctx  rcspool  's/CTX_AT: u64 = 0x2000/CTX_AT: u64 = 0x1000/'
+mutate rc_dispatch  lrc      's/    if kind == IMAGE_RCS {/    if false {/'
 ORACLE=tools/intelgpu/probe.fi
 mutate pat_lo ppat 's/BDW_LO: u64 = 0x000e0d07/BDW_LO: u64 = 0x000e0d06/'
 mutate pat_hi ppat 's/BDW_HI: u64 = 0x3f2f1f0f/BDW_HI: u64 = 0x3f2f1f0e/'
@@ -448,6 +468,8 @@ mutate gtattr_attr_uc ggtt 's/ATTR_UNCACHED: u64 = 0x18/ATTR_UNCACHED: u64 = 0x0
 mutate gtattr_attr_wb ggtt 's/ATTR_WRITE_BACK: u64 = 0x80/ATTR_WRITE_BACK: u64 = 0x20/'
 mutate gtattr_flush_reg ggtt 's/FLUSH_CNTL: u64 = 0x101008/FLUSH_CNTL: u64 = 0x101004/'
 mutate gtattr_flush_en ggtt 's/FLUSH_EN: u64 = 1/FLUSH_EN: u64 = 0/'
+mutate gtattr_flush_gen ggtt 's/return gen_x10 == ids.GEN_SKL || gen_x10 == ids.GEN_KBL/return gen_x10 != 0/'
+mutate gtattr_flush_post ggtt 's/    let _r: u64 = rd(FLUSH_CNTL)//'
 mutate gtattr_default ggtt 's/    return pte_encode_attr(phys, ATTR_DEFAULT)/    return pte_encode_attr(phys, ATTR_UNCACHED)/'
 mutate bprobe_attr_uc blitprobe 's/        return ggtt.ATTR_UNCACHED/        return ggtt.ATTR_WRITE_THROUGH/'
 mutate bprobe_tile_rgb blitprobe 's/TILE_RGB: u64 = 0x00ffff/TILE_RGB: u64 = 0x00fffe/'
@@ -464,6 +486,50 @@ mutate bprobe_pick_pref blitprobe 's/    if mask_a == full {/    if mask_a == fu
 mutate bprobe_variants blitprobe 's/VARIANTS: u64 = 4/VARIANTS: u64 = 3/'
 mutate bprobe_tile_w blitprobe 's/TILE_WIDTH: u64 = 96/TILE_WIDTH: u64 = 95/'
 mutate bprobe_rows blitprobe 's/MARK_ROWS: u64 = 48/MARK_ROWS: u64 = 47/'
+ORACLE=tools/intelgpu/oracle.fi
+
+ORACLE=tools/intelgpu/gen12.fi
+mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'
+mutate g12_icl_id      idsgen12     's/d == 0x8a52 ||/d == 0x8a55 ||/'
+mutate g12_adl_id      idsgen12     's/d == 0x46a6 ||/d == 0x46a7 ||/'
+mutate g12_trans_stride dispmap     's/PIPE_STRIDE: u64 = 0x1000/PIPE_STRIDE: u64 = 0x2000/'
+mutate g12_edp_base    dispmap      's/return regs.TRANS_EDP/return regs.TRANS_A/'
+mutate g12_plane_surf  dispmap      's/return regs.PLANE_SURF_1_A + g_pipe/return regs.PLANE_SURF_1_A + 0 * g_pipe/'
+mutate g12_pipe_scan   dispmap      's/while p < PIPE_COUNT {/while p < 1 {/'
+mutate g12_plane_gate  dispmap      's/ \&\& (rd(regs.PLANE_CTL_1_A + off) \& bits.ENABLE) != 0//'
+mutate g12_tiling      scanout      's/\& bits.PLANE_TILING_MASK) != 0/\& 0) != 0/'
+mutate g12_rotate      scanout      's/ROTATE_MASK | //'
+mutate g12_format      scanout      's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 4/'
+mutate g12_proven      nativepolicy 's/PROVEN_COUNT: u64 = 0/PROVEN_COUNT: u64 = 1/'
+mutate g12_engines     nativepolicy 's/return ids.uses_gen9_engines(gen)/return true/'
+ORACLE=tools/intelgpu/cursor_fallback.fi
+mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
+mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'
+mutate cur_pos_off     regs         's/CUR_POS_A: u64 = 0x70088/CUR_POS_A: u64 = 0x7008c/'
+mutate cur_ddb_off     regs         's/CUR_BUF_CFG_A: u64 = 0x7017c/CUR_BUF_CFG_A: u64 = 0x70140/'
+mutate cur_ddb_zero    hwcursor     's/if end == 0 || end < start {/if end < start {/'
+mutate cur_ddb_shift   hwcursor     's/DDB_END_SHIFT: u64 = 16/DDB_END_SHIFT: u64 = 15/'
+mutate cur_ddb_dead    hwcursor     's/    if raw == regs.MMIO_DEAD {/    if false {/'
+mutate cur_pipe_stride dispmap      's/return regs.CUR_CTL_A + g_pipe \* PIPE_STRIDE/return regs.CUR_CTL_A/'
+mutate cur_dead_pipe   dispmap      's/if rd(PIPECONF_BASE + off) == regs.MMIO_DEAD || rd(regs.PLANE_CTL_1_A + off) == regs.MMIO_DEAD {/if false {/'
+mutate cur_mode        hwcursor     's/MODE_64_ARGB: u64 = 0x27/MODE_64_ARGB: u64 = 0x07/'
+mutate cur_x_sign      hwcursor     's/POS_X_SIGN: u64 = 0x8000/POS_X_SIGN: u64 = 0x4000/'
+mutate cur_y_sign      hwcursor     's/POS_Y_SIGN: u64 = 0x80000000/POS_Y_SIGN: u64 = 0x40000000/'
+mutate cur_clamp       hwcursor     's/if m > POS_MAG_MASK {/if false {/'
+mutate cur_align       hwcursor     's/(ggtt_off \& BASE_ALIGN_MASK) == 0/true/'
+mutate cur_arm_order   hwcursor     's/wr(dispmap.cur_pos(), encode_pos(x, y))/wr(dispmap.cur_base(), ggtt_off)/'
+mutate cur_verify      hwcursor     's/if (ctl \& MODE_MASK) != MODE_64_ARGB || (base \& BASE_ADDR_MASK) != ggtt_off {/if false {/'
+mutate cur_dead_pre    hwcursor     's/if rd(dispmap.cur_ctl()) == regs.MMIO_DEAD {/if false {/'
+mutate cur_allowlist   hwcursor     's/return off == dispmap.cur_ctl() || off == dispmap.cur_base() || off == dispmap.cur_pos()/return true/'
+mutate flip_dead_pre   flip         's/if rd(dispmap.plane_surflive()) == MMIO_DEAD {/if false {/'
+mutate flip_dead_poll  flip         's/if raw == MMIO_DEAD {/if false {/'
+mutate dbuf_dead_setup dbuf         's/if raw == flip.MMIO_DEAD {/if false {/'
+mutate bb_dead_fast    backbuf      's/if r == dbuf.D_MMIO_DEAD {/if false {/'
+mutate fb_dead_chk     fallback     's/return val == regs.MMIO_DEAD/return false/'
+mutate fb_cur_map      fallback     's/if code == hwcursor.C_MMIO_DEAD {/if false {/'
+ORACLE=tools/intelgpu/spin.fi
+mutate spin_cap_loose  spin         's/if spins >= cap {/if spins >= cap + 7 {/'
+mutate spin_wrong_code spin         's/            return W_CLOCK_STALLED/            return W_ELAPSED/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}

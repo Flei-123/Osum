@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import sync.atomic
+import arch.cpu
+import sys.seccomp.filter
+import arch.x86_64.fpu
+import lib.kstate.ksio
+import lib.kstate.ksmem
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.kstate
+import sched.proc.prochooks
+import sched.prstate
+import sched.ptstate
+import serial
+import sched.taskconst
+import sched.taskslot
+import sched.sched.schedcpu
+import sched.sched.schedpoll
+import sched.sched.schedrun
+import sched.sched.schedtask
+
+fn reap_all(state: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 1
+    var c: u64 = 0
+    while i < n {
+        if reap(state, i) {
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return c
+}
+
+fn wait_sleep(state: u64, want: u64, untraced: u64) {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    let cur: u64 = schedcpu.current(state)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_ZOMBIE && taskslot.tget(state, i, taskconst.T_PARENT) == cur
+            && (want == 0 || taskslot.tget(state, i, taskconst.T_PID) == want) && !group_live(state, i) {
+            atomic.lock_give(state, atomic.L_SCHED)
+            schedtask.irq_restore(flags)
+            return
+        }
+        if ptstate.get(i, ptstate.F_TRACER) == cur + 1 && ptstate.reportable(i)
+            && (want == 0 || taskslot.tget(state, i, taskconst.T_PID) == want) {
+            atomic.lock_give(state, atomic.L_SCHED)
+            schedtask.irq_restore(flags)
+            return
+        }
+        if untraced != 0 && taskslot.tget(state, i, taskconst.T_PARENT) == cur && (want == 0 || taskslot.tget(state, i, taskconst.T_PID) == want)
+            && schedpoll.stop_unreported(taskslot.tget(state, i, taskconst.T_STOPSIG)) {
+            atomic.lock_give(state, atomic.L_SCHED)
+            schedtask.irq_restore(flags)
+            return
+        }
+        i = i + 1
+    }
+    taskslot.tset(state, cur, taskconst.T_WAITPID, want)
+    taskslot.tset(state, cur, taskconst.T_STATE, taskconst.S_WAIT)
+    schedrun.schedule_locked(state)
+    schedtask.irq_restore(flags)
+}
+
+fn find_pid(state: u64, pid: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE && taskslot.tget(state, i, taskconst.T_PID) == pid {
+            return i
+        }
+        i = i + 1
+    }
+    return ksproc.MAX_TASKS
+}
+
+const LOCK_NOSLOT: u64 = 0xFFFF
+
+fn lock_gone(state: u64, task: u64) {
+    let sp: u64 = ksio.K11_OFF
+    if kstate.get(state, sp + ksplat.SP_ON) == 0 {
+        return
+    }
+    if kstate.get(state, sp + ksplat.SP_SLOT) != task {
+        return
+    }
+    kstate.set(state, sp + ksplat.SP_PID, 0)
+    kstate.set(state, sp + ksplat.SP_SLOT, LOCK_NOSLOT)
+}
+
+fn exit_task(state: u64, code: u64) {
+    release_before_zombie(state, schedcpu.current(state))
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    let cur: u64 = schedcpu.current(state)
+    taskslot.tset(state, cur, taskconst.T_EXIT, code)
+    taskslot.tset(state, cur, taskconst.T_END, kstate.get(state, ksproc.TICKS))
+    lock_gone(state, cur)
+    schedpoll.ptrace_gone(state, cur)
+    taskslot.tset(state, cur, taskconst.T_STATE, taskconst.S_ZOMBIE)
+    reparent(state, cur)
+    schedpoll.wake_pid(state, taskslot.tget(state, cur, taskconst.T_PID))
+    schedpoll.wake_pid(state, group_of(state, cur))
+    wake_vfork_owner(state, cur)
+    schedrun.schedule_locked(state)
+    schedtask.irq_restore(flags)
+    while true {
+        asm("hlt")
+    }
+}
+
+fn release_before_zombie(state: u64, i: u64) {
+    if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER {
+        prochooks.task_zombie(state, i)
+    }
+}
+
+fn kill_other(state: u64, i: u64, pid: u64, code: u64) -> u64 {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    if i >= ksproc.MAX_TASKS || taskslot.tget(state, i, taskconst.T_PID) != pid {
+        atomic.lock_give(state, atomic.L_SCHED)
+        schedtask.irq_restore(flags)
+        return taskconst.KILL_GONE
+    }
+    let st: u64 = taskslot.tget(state, i, taskconst.T_STATE)
+    if st == taskconst.S_FREE || st == taskconst.S_ZOMBIE || st == taskconst.S_REAPING || st == taskconst.S_NEW {
+        atomic.lock_give(state, atomic.L_SCHED)
+        schedtask.irq_restore(flags)
+        return taskconst.KILL_GONE
+    }
+    if st == taskconst.S_RUN || i == schedcpu.current(state) {
+        taskslot.tset(state, i, taskconst.T_KILLCODE, code | taskconst.KILL_SET)
+        atomic.lock_give(state, atomic.L_SCHED)
+        schedtask.irq_restore(flags)
+        return taskconst.KILL_LATER
+    }
+    taskslot.tset(state, i, taskconst.T_KILLCODE, 0)
+    let plain: bool = (code & taskconst.KILL_PLAIN) != 0
+    let ecode: u64 = code & (0xFFFFFFFFFFFFFFFF -% taskconst.KILL_PLAIN)
+    taskslot.tset(state, i, taskconst.T_EXIT, ecode)
+    if !plain && ecode > 128 && ecode < 192 {
+        taskslot.tset(state, i, taskconst.T_SIGLAST, ((ecode - 128) & 127) | 256)
+    }
+    taskslot.tset(state, i, taskconst.T_END, kstate.get(state, ksproc.TICKS))
+    lock_gone(state, i)
+    schedpoll.ptrace_gone(state, i)
+    taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_ZOMBIE)
+    reparent(state, i)
+    schedpoll.wake_pid(state, pid)
+    schedpoll.wake_pid(state, group_of(state, i))
+    wake_vfork_owner(state, i)
+    atomic.lock_give(state, atomic.L_SCHED)
+    schedtask.irq_restore(flags)
+    release_before_zombie(state, i)
+    return taskconst.KILL_DONE
+}
+
+fn group_of(state: u64, i: u64) -> u64 {
+    let g: u64 = taskslot.tget(state, i, taskconst.T_TGID)
+    if g == 0 {
+        return taskslot.tget(state, i, taskconst.T_PID)
+    }
+    return g
+}
+
+fn slot_live(state: u64, j: u64) -> bool {
+    let st: u64 = taskslot.tget(state, j, taskconst.T_STATE)
+    return st != taskconst.S_FREE && st != taskconst.S_ZOMBIE && st != taskconst.S_REAPING
+}
+
+fn is_group_member(state: u64, i: u64, j: u64, g: u64) -> bool {
+    if j == i || taskslot.tget(state, j, taskconst.T_KIND) != taskconst.K_USER || taskslot.tget(state, j, taskconst.T_TGID) != g {
+        return false
+    }
+    return slot_live(state, j)
+}
+
+fn vfork_child_live(state: u64, i: u64, j: u64) -> bool {
+    return taskslot.tget(state, j, taskconst.T_MMOWN) == i + 1 && slot_live(state, j)
+}
+
+fn vfork_held(state: u64, child: u64, pid: u64) -> bool {
+    return taskslot.tget(state, child, taskconst.T_PID) == pid && taskslot.tget(state, child, taskconst.T_MMOWN) != 0
+        && slot_live(state, child)
+}
+
+fn vfork_wait(state: u64, child: u64, pid: u64) {
+    while true {
+        let flags: u64 = schedtask.irq_save()
+        atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+        let cur: u64 = schedcpu.current(state)
+        let killed: bool = schedcpu.kill_requested(state, cur) || (taskslot.tget(state, cur, taskconst.T_SIGPEND) & ptstate.KILL_BIT) != 0
+        if killed || !vfork_held(state, child, pid) {
+            atomic.lock_give(state, atomic.L_SCHED)
+            schedtask.irq_restore(flags)
+            return
+        }
+        taskslot.tset(state, cur, taskconst.T_WAITPID, pid)
+        taskslot.tset(state, cur, taskconst.T_STATE, taskconst.S_WAIT)
+        schedrun.schedule_locked(state)
+        schedtask.irq_restore(flags)
+    }
+}
+
+fn wake_vfork_owner(state: u64, i: u64) {
+    let owner: u64 = taskslot.tget(state, i, taskconst.T_MMOWN)
+    if owner != 0 && owner <= ksproc.MAX_TASKS {
+        schedpoll.wake_pid(state, taskslot.tget(state, owner - 1, taskconst.T_PID))
+    }
+}
+
+fn vfork_release(state: u64, me: u64) {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    wake_vfork_owner(state, me)
+    taskslot.tset(state, me, taskconst.T_MMOWN, 0)
+    schedpoll.wake_pid(state, taskslot.tget(state, me, taskconst.T_PID))
+    atomic.lock_give(state, atomic.L_SCHED)
+    schedtask.irq_restore(flags)
+}
+
+fn group_live(state: u64, i: u64) -> bool {
+    let g: u64 = group_of(state, i)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var j: u64 = 0
+    while j < n {
+        if is_group_member(state, i, j, g) || vfork_child_live(state, i, j) {
+            return true
+        }
+        j = j + 1
+    }
+    return false
+}
+
+fn kill_group(state: u64, i: u64, code: u64) {
+    let g: u64 = group_of(state, i)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var j: u64 = 0
+    while j < n {
+        if is_group_member(state, i, j, g) {
+            let _r: u64 = kill_other(state, j, taskslot.tget(state, j, taskconst.T_PID), code)
+        }
+        j = j + 1
+    }
+}
+
+fn reparent(state: u64, dying: u64) {
+    let slot: u64 = kstate.get(state, ksmem.K13_OFF + kssec.U_INITSLOT)
+    var init_slot: u64 = ksproc.MAX_TASKS
+    if slot != 0 {
+        init_slot = slot - 1
+    }
+    if init_slot == dying {
+        return
+    }
+    let heir: u64 = prstate.subreaper_for(state, dying, init_slot)
+    if heir >= ksproc.MAX_TASKS {
+        return
+    }
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE {
+            if taskslot.tget(state, i, taskconst.T_PARENT) == dying && i != dying {
+                taskslot.tset(state, i, taskconst.T_PARENT, heir)
+                kstate.add(state, ksmem.K13_OFF + kssec.U_ORPHANS, 1)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn on_a_core(state: u64, i: u64) -> bool {
+    let n: u64 = cpu.count(state)
+    var c: u64 = 0
+    while c < n {
+        if cpu.get(state, c, cpu.C_CUR) == i {
+            return true
+        }
+        c = c + 1
+    }
+    return false
+}
+
+fn claim_zombie(state: u64, i: u64) -> bool {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_ZOMBIE || on_a_core(state, i) {
+        atomic.lock_give(state, atomic.L_SCHED)
+        schedtask.irq_restore(flags)
+        return false
+    }
+    taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_REAPING)
+    atomic.lock_give(state, atomic.L_SCHED)
+    schedtask.irq_restore(flags)
+    return true
+}
+
+fn reap(state: u64, i: u64) -> bool {
+    return reap_in(state, i, taskconst.S_ZOMBIE)
+}
+
+fn reap_claimed(state: u64, i: u64) -> bool {
+    return reap_in(state, i, taskconst.S_REAPING)
+}
+
+fn reap_in(state: u64, i: u64, want: u64) -> bool {
+    let flags: u64 = schedtask.irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    if taskslot.tget(state, i, taskconst.T_STATE) != want || on_a_core(state, i) {
+        atomic.lock_give(state, atomic.L_SCHED)
+        schedtask.irq_restore(flags)
+        return false
+    }
+    let stack: u64 = taskslot.tget(state, i, taskconst.T_KSTACK)
+    let vec_area: u64 = taskslot.tget(state, i, taskconst.T_FPU)
+    let seccomp_head: u64 = taskslot.tget(state, i, taskconst.T_SECCOMP)
+    taskslot.tset(state, i, taskconst.T_FPU, 0)
+    taskslot.tset(state, i, taskconst.T_KSTACK, 0)
+    taskslot.tset(state, i, taskconst.T_SECCOMP, 0)
+    taskslot.tset(state, i, taskconst.T_STATE, taskconst.S_FREE)
+    atomic.lock_give(state, atomic.L_SCHED)
+    schedtask.irq_restore(flags)
+    filter.release(state, seccomp_head)
+    if stack != 0 {
+        schedtask.free_stack(state, stack)
+    }
+    if vec_area != 0 {
+        fpu.drop_owner(state, vec_area)
+        fpu.area_free(state, vec_area)
+    }
+    return true
+}
+
+fn kill_current(state: u64, pid_vector: u64, err: u64, cr2: u64, rip: u64) {
+    var s_kill: [u8; 13] = "user fault: \0"
+    var s_pid: [u8; 6] = "pid=\0\0"
+    var s_vec: [u8; 10] = "  vector=\0"
+    var s_err: [u8; 7] = "  err=\0"
+    var s_cr2: [u8; 7] = "  cr2=\0"
+    var s_rip: [u8; 7] = "  rip=\0"
+    var s_dead: [u8; 20] = "  -- process killed\0"
+    let cur: u64 = schedcpu.current(state)
+    serial.puts((&s_kill[0]) as u64)
+    serial.puts((&s_pid[0]) as u64)
+    serial.dec(taskslot.tget(state, cur, taskconst.T_PID))
+    serial.puts((&s_vec[0]) as u64)
+    serial.dec(pid_vector)
+    serial.puts((&s_err[0]) as u64)
+    serial.hex(err)
+    serial.puts((&s_cr2[0]) as u64)
+    serial.hex(cr2)
+    serial.puts((&s_rip[0]) as u64)
+    serial.hex(rip)
+    serial.puts((&s_dead[0]) as u64)
+    serial.nl()
+    kstate.add(state, ksproc.KILLED, 1)
+    taskslot.tset(state, cur, taskconst.T_FAULTS, taskslot.tget(state, cur, taskconst.T_FAULTS) + 1)
+    exit_task(state, 128 + pid_vector)
+}

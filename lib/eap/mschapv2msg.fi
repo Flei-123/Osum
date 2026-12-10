@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/eap/mschapv2msg.fi -- EAP-MSCHAPv2 message layer (EAP type 26, draft-kamath-pppext-eap-mschapv2):
+// the type data inside an EAP Request/Response. All functions work on the type data only (after the
+// EAP type octet); lib/eap/packet.fi adds the EAP header. The math lives in lib/eap/mschapv2.fi.
+//
+// type data: OpCode(1) MS-CHAPv2-ID(1) MS-Length(2, big endian, = whole type data) then per OpCode:
+//   1 Challenge  Value-Size(1)=16, challenge(16), server name
+//   2 Response   Value-Size(1)=49, peer challenge(16), reserved(8)=0, NT-Response(24), flags(1)=0, user
+//   3 Success    "S=<40 hex> M=<text>" (request); the peer answers with the lone OpCode 3
+//   4 Failure    "E=<code> R=<0|1> C=<32 hex> V=3 M=<text>" (request); the peer answers with OpCode 4
+
+import libc.octets
+
+export {
+    parse_challenge, build_response, success_ok, failure_code, build_ack, opcode_of,
+    OP_CHALLENGE, OP_RESPONSE, OP_SUCCESS, OP_FAILURE, ERR_AUTH_FAILURE, ERR_NONE
+}
+
+const OP_CHALLENGE: u64 = 1
+const OP_RESPONSE: u64 = 2
+const OP_SUCCESS: u64 = 3
+const OP_FAILURE: u64 = 4
+const ERR_NONE: u64 = 0
+const ERR_AUTH_FAILURE: u64 = 691 // wrong user name or password
+
+const MS_HEADER_LEN: usize = 4
+const CHALLENGE_LEN: usize = 16
+const RESPONSE_VALUE_LEN: usize = 49
+const RESERVED_LEN: usize = 8
+const NT_RESPONSE_LEN: usize = 24
+const AUTH_RESPONSE_LEN: usize = 20
+const AUTH_HEX_LEN: usize = 40
+const ERR_DIGITS_MAX: usize = 5
+
+// OpCode with the MS-Length checked against the buffer; 0 for a malformed message.
+fn opcode_of(p: u64, n: usize) -> u64 {
+    if n < MS_HEADER_LEN { return 0 }
+    let ms_len: usize = octets.ld16_be(p, 2) as usize
+    if ms_len < MS_HEADER_LEN || ms_len > n { return 0 }
+    return octets.ld8(p, 0)
+}
+
+// Challenge request -> 16-octet authenticator challenge + MS-CHAPv2-ID (needed for the response).
+fn parse_challenge(p: u64, n: usize, auth16: u64, ms_id: *mut u64) -> bool {
+    if opcode_of(p, n) != OP_CHALLENGE { return false }
+    let ms_len: usize = octets.ld16_be(p, 2) as usize
+    if ms_len < MS_HEADER_LEN + 1 + CHALLENGE_LEN { return false }
+    if octets.ld8(p, 4) != CHALLENGE_LEN as u64 { return false }
+    octets.copy(auth16, p + (MS_HEADER_LEN + 1) as u64, CHALLENGE_LEN as u64)
+    *ms_id = octets.ld8(p, 1)
+    return true
+}
+
+// Response type data; returns its length, 0 when `cap` is too small.
+fn build_response(ms_id: u64, peer16: u64, nt24: u64, user: u64, ulen: usize, out: u64, cap: usize) -> usize {
+    let total: usize = MS_HEADER_LEN + 1 + RESPONSE_VALUE_LEN + ulen
+    if total > cap || total > 65535 { return 0 }
+    octets.zero(out, total as u64)
+    octets.st8(out, 0, OP_RESPONSE)
+    octets.st8(out, 1, ms_id & 255)
+    octets.st16_be(out, 2, total as u64)
+    octets.st8(out, 4, RESPONSE_VALUE_LEN as u64)
+    let value: u64 = out + (MS_HEADER_LEN + 1) as u64
+    octets.copy(value, peer16, CHALLENGE_LEN as u64)
+    octets.copy(value + (CHALLENGE_LEN + RESERVED_LEN) as u64, nt24, NT_RESPONSE_LEN as u64)
+    octets.copy(value + RESPONSE_VALUE_LEN as u64, user, ulen as u64)
+    return total
+}
+
+fn hex_nibble(c: u64) -> u64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    return 16
+}
+
+// Success request: true only if it carries "S=" + 40 hex equal to the expected authenticator response.
+// This is the server proving it knows the password; without it a rogue AP could accept anyone.
+fn success_ok(p: u64, n: usize, expected20: u64) -> bool {
+    if opcode_of(p, n) != OP_SUCCESS { return false }
+    let ms_len: usize = octets.ld16_be(p, 2) as usize
+    if ms_len < MS_HEADER_LEN + 2 + AUTH_HEX_LEN { return false }
+    let m: u64 = p + MS_HEADER_LEN as u64
+    if octets.ld8(m, 0) != 83 || octets.ld8(m, 1) != 61 { return false } // "S="
+    var diff: u64 = 0
+    var i: usize = 0
+    while i < AUTH_RESPONSE_LEN {
+        let hi: u64 = hex_nibble(octets.ld8(m, (2 + 2 * i) as u64))
+        let lo: u64 = hex_nibble(octets.ld8(m, (3 + 2 * i) as u64))
+        // no early exit: the comparison time must not tell how many octets matched
+        diff = diff | (hi >> 4) | (lo >> 4) | (((hi << 4) | lo) ^ octets.ld8(expected20, i as u64))
+        i = i + 1
+    }
+    return diff == 0
+}
+
+// Failure request: the E= code (691 = wrong credentials), ERR_NONE when absent or malformed.
+fn failure_code(p: u64, n: usize) -> u64 {
+    if opcode_of(p, n) != OP_FAILURE { return ERR_NONE }
+    let ms_len: usize = octets.ld16_be(p, 2) as usize
+    if ms_len < MS_HEADER_LEN + 3 { return ERR_NONE }
+    let m: u64 = p + MS_HEADER_LEN as u64
+    if octets.ld8(m, 0) != 69 || octets.ld8(m, 1) != 61 { return ERR_NONE } // "E="
+    var code: u64 = 0
+    var i: usize = 2
+    while i < ms_len - MS_HEADER_LEN && i < 2 + ERR_DIGITS_MAX {
+        let c: u64 = octets.ld8(m, i as u64)
+        if c < 48 || c > 57 { return code }
+        code = code * 10 + (c - 48)
+        i = i + 1
+    }
+    return code
+}
+
+// The peer's answer to a Success or Failure request: just the OpCode.
+fn build_ack(op: u64, out: u64, cap: usize) -> usize {
+    if cap < 1 { return 0 }
+    octets.st8(out, 0, op)
+    return 1
+}

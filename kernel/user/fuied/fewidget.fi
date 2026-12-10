@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import paint.canvas
+import fui.comp
+import fuiapp
+import fuiglyph
+import fuiapp.hosthead
+import fuiapp.hosttext
+import fuiapp.hostkey
+import fui.painter
+import fui.render
+import fuiapp.svcclip
+import fui.theme
+import uikit.uitext
+import uitheme
+import ulib
+import xfer
+import fuied.febase
+import fuied.fecore
+import fuied.feline
+import fuied.feops
+
+// Which language gets coloured.
+fn ta_lang(i: u64, lang: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    feline.tas(t, febase.TS_LANG, lang)
+}
+
+fn ta_readonly(i: u64, an: bool) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    var v: u64 = 0
+    if an {
+        v = 1
+    }
+    feline.tas(t, febase.TS_RO, v)
+}
+
+fn ta_goto(i: u64, line: u64, column: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    var y: u64 = line
+    if y >= feline.tag(t, febase.TS_NL) {
+        y = feline.tag(t, febase.TS_NL) - 1
+    }
+    feline.tas(t, febase.TS_CY, y)
+    feline.tas(t, febase.TS_CX, column)
+    feline.ta_clamp(t)
+    fecore.ta_sel_clear(t)
+    feline.ta_follow(t)
+}
+
+fn ta_select_range(i: u64, ay: u64, ax: u64, by: u64, bx: u64) {
+    let t: u64 = fecore.ta_of(i)
+    if t >= febase.TA_MAX {
+        return
+    }
+    feline.tas(t, febase.TS_AY, ay)
+    feline.tas(t, febase.TS_AX, ax)
+    feline.tas(t, febase.TS_CY, by)
+    feline.tas(t, febase.TS_CX, bx)
+    feline.ta_clamp(t)
+    feline.ta_follow(t)
+}
+
+// ------------------------------------------------------------- new here
+
+fn ed_new() -> u64 {
+    if febase.ta_n >= febase.TA_MAX {
+        return febase.TA_MAX
+    }
+    let t: u64 = febase.ta_n
+    febase.ta_n = febase.ta_n + 1
+    feline.tas(t, febase.TS_TAB, 4)
+    feline.tas(t, febase.TS_LANG, febase.LANG_NONE)
+    feline.tas(t, febase.TS_WANT, 0xFFFFFFFFFFFFFFFF)
+    fecore.ta_clear(t)
+    return t
+}
+
+// The node is `w` x `h` pixels: how many rows and columns fit.
+fn ed_size(t: u64, w: u64, h: u64) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    let lh: u64 = feline.ta_lh()
+    var rows: u64 = 1
+    if h > 4 && lh > 0 {
+        rows = (h - 4) / lh
+        if rows == 0 {
+            rows = 1
+        }
+    }
+    let gut: u64 = feline.ta_gutter(t)
+    var cols: u64 = 1
+    if w > gut + feline.ED_SB() + 4 && hosttext.cell_width() > 0 {
+        cols = (w - gut - feline.ED_SB() - 4) / hosttext.cell_width()
+        if cols == 0 {
+            cols = 1
+        }
+    }
+    feline.tas(t, febase.TS_ROWS, rows)
+    feline.tas(t, febase.TS_FITC, cols)
+}
+
+fn ed_key(t: u64, k: u64) {
+    feops.ta_key(t, k)
+}
+
+// A key with a modifier (2 = Shift) fed by the program itself.
+fn ed_key_mod(t: u64, k: u64, m: u64) {
+    hostkey.set_keymod(m)
+    feops.ta_key(t, k)
+    hostkey.set_keymod(0)
+}
+
+fn hl_col(art: u64, th: *mut theme.Colors) -> u32 {
+    if art == febase.HL_KEY {
+        return (*th).accent
+    }
+    if art == febase.HL_STR {
+        return comp.mix((*th).text as u64, 3174592, 6, 8) as u32 // orange-brown (painter order)
+    }
+    if art == febase.HL_COM {
+        return (*th).text_muted
+    }
+    if art == febase.HL_NUM {
+        return comp.mix((*th).text as u64, 9461792, 6, 8) as u32 // blue
+    }
+    return (*th).text
+}
+
+fn solid(z: *mut painter.Painter, x: u64, y: u64, w: u64, h: u64, col: u32) {
+    if w == 0 || h == 0 {
+        return
+    }
+    painter.round_rect(z, x as f64, y as f64, w as f64, h as f64, 0.0,
+        col | 4278190080 as u32)
+}
+
+// Draw `n` bytes of text at (x, base) in the mono font.
+fn mono_text(z: *mut painter.Painter, x: u64, base: u64, w: u64, p: u64,
+    n: u64, col: u32) {
+    if n == 0 || w == 0 {
+        return
+    }
+    let _r: f64 = painter.text(z, x as f64, base as f64, w as f64,
+        hosttext.mono_px() as f64, col | 4278190080 as u32, p, n as usize,
+        painter.TEXT_L)
+}
+
+fn ed_paint(t: u64, x: u64, y: u64, bw: u64, bh: u64, focus: bool,
+    caret_on: bool) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    let z: *mut painter.Painter = render.ctx_painter(fuiapp.ctx())
+    let th: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
+    let lh: u64 = feline.ta_lh()
+    let cw: u64 = hosttext.cell_width()
+    let gut: u64 = feline.ta_gutter(t)
+    let rows: u64 = feline.ta_rows(t)
+    let top: u64 = feline.tag(t, febase.TS_TOP)
+    let left: u64 = feline.tag(t, febase.TS_LEFT)
+    let nl: u64 = feline.tag(t, febase.TS_NL)
+    let fit: u64 = feline.ta_cols_fit(t)
+    painter.round_rect(z, x as f64, y as f64, bw as f64, bh as f64, uitheme.radius_scaled(8) as f64,
+        (*th).field | 4278190080 as u32)
+    if gut != 0 {
+        solid(z, x + 1, y + 1, gut, bh - 2, (*th).surface)
+        solid(z, x + gut, y + 1, 1, bh - 2, (*th).separator)
+    }
+    let sel: bool = fecore.ta_has_sel(t)
+    let sa: u64 = fecore.ta_sel_first(t)
+    let sb: u64 = fecore.ta_sel_last(t)
+    let say: u64 = sa >> 32
+    let sax: u64 = sa & 0xFFFFFFFF
+    let sby: u64 = sb >> 32
+    let sbx: u64 = sb & 0xFFFFFFFF
+    let mono: u64 = fuiglyph.fontset(fuiglyph.ROLE_MONO)
+    let oldf: u64 = painter.painter_font(z)
+    if mono != 0 {
+        painter.painter_set_font(z, mono)
+    }
+    let tx0: u64 = x + gut + 2
+    let tw: u64 = fit * cw
+    let org: i64 = feline.tag(t, febase.TS_ORG) as i64
+    let cv: *mut canvas.Canvas = painter.painter_canvas(z)
+    // Lines move by pixels, so the line cut by an edge is painted too and the text area clips it.
+    let clipped: bool = canvas.clip_push_rect(cv, (x + 1) as f64, (y + 1) as f64, (x + bw - 1) as f64, (y + bh - 1) as f64)
+    var r: u64 = 0
+    while r <= rows {
+        let ln: u64 = top + r
+        let line_y: i64 = (y as i64) + 2 + org + ((r * lh) as i64)
+        if ln >= nl {
+            r = rows + 1
+        } else if line_y < 0 {
+            r = r + 1
+        } else {
+            let ty: u64 = line_y as u64
+            let reason: u64 = ty + uitext.ascent_of(uitext.F_MONO, hosttext.mono_px())
+            if gut != 0 {
+                var num: [u8; 12] = [0 as u8; 12]
+                let nn: u64 = hosttext.decimal_text(ln + 1, (&num[0 as usize]) as u64)
+                var color: u32 = (*th).text_muted
+                if ln == feline.tag(t, febase.TS_CY) {
+                    color = (*th).text
+                }
+                mono_text(z, x + gut - 6 - nn * cw, reason, nn * cw + 2,
+                    (&num[0 as usize]) as u64, nn, color)
+            }
+            if ln == feline.tag(t, febase.TS_CY) && !sel {
+                solid(z, x + gut + 1, ty, tw + 2, lh,
+                    comp.mix((*th).field as u64, (*th).selection as u64, 1, 8) as u32)
+            }
+            let p: u64 = feline.lg(t, ln, febase.LN_P)
+            let n: u64 = feline.lg(t, ln, febase.LN_N)
+            if sel && ln >= say && ln <= sby {
+                var von: u64 = 0
+                var bis: u64 = n
+                if ln == say {
+                    von = sax
+                }
+                if ln == sby {
+                    bis = sbx
+                }
+                var c0: u64 = feline.ta_cols(t, ln, von)
+                var c1: u64 = feline.ta_cols(t, ln, bis)
+                if ln < sby {
+                    c1 = c1 + 1
+                }
+                if c0 < left {
+                    c0 = left
+                }
+                if c1 > left + fit {
+                    c1 = left + fit
+                }
+                if c1 > c0 {
+                    solid(z, tx0 + (c0 - left) * cw, ty, (c1 - c0) * cw, lh,
+                        (*th).selection)
+                }
+            }
+            var q: u64 = feline.ta_at_col(t, ln, left)
+            var col: u64 = left
+            let maxc: u64 = left + fit
+            while q < n && col < maxc {
+                let run: u64 = fecore.hl_run(t, ln, q)
+                var length: u64 = run >> 8
+                let art: u64 = run & 0xFF
+                if length == 0 {
+                    length = 1
+                }
+                if q + length > n {
+                    length = n - q
+                }
+                // cut the run where the columns end
+                let c_start: u64 = col
+                var cut: u64 = length
+                while cut > 0 && c_start + feline.ta_cols(t, ln, q + cut) - feline.ta_cols(t, ln, q) > maxc {
+                    cut = cut - 1
+                    while cut > 0 && (__mmio_read8((p + q + cut) as *mut u8) & 192 as u8) == 128 as u8 {
+                        cut = cut - 1
+                    }
+                }
+                var fg: u32 = hl_col(art, th)
+                if sel && ln >= say && ln <= sby {
+                    var iv: bool = true
+                    if ln == say && q < sax {
+                        iv = false
+                    }
+                    if ln == sby && q >= sbx {
+                        iv = false
+                    }
+                    if iv {
+                        fg = (*th).selection_text
+                    }
+                }
+                mono_text(z, tx0 + (col - left) * cw, reason, tw + cw, p + q,
+                    cut, fg)
+                col = col + feline.ta_cols(t, ln, q + length) - feline.ta_cols(t, ln, q)
+                q = q + length
+            }
+            r = r + 1
+        }
+    }
+    if mono != 0 {
+        painter.painter_set_font(z, oldf)
+    }
+    if focus && caret_on && feline.tag(t, febase.TS_CY) >= top && feline.tag(t, febase.TS_CY) <= top + rows {
+        let ccol: u64 = feline.ta_cols(t, feline.tag(t, febase.TS_CY), feline.tag(t, febase.TS_CX))
+        let caret_y: i64 = (y as i64) + 2 + org + (((feline.tag(t, febase.TS_CY) - top) * lh) as i64)
+        if ccol >= left && ccol <= left + fit && caret_y >= 0 {
+            solid(z, tx0 + (ccol - left) * cw, caret_y as u64, 2, lh, (*th).accent)
+        }
+    }
+    if clipped {
+        canvas.clip_pop(cv)
+    }
+    // the scroll bars
+    let sw: u64 = feline.ED_SB()
+    if nl > rows {
+        let th2: u64 = bh - 2 - sw
+        var bar: u64 = th2 * rows / nl
+        if bar < 16 {
+            bar = 16
+        }
+        if bar > th2 {
+            bar = th2
+        }
+        var bo: u64 = 0
+        if nl > rows {
+            bo = (th2 - bar) * top / (nl - rows)
+        }
+        solid(z, x + bw - sw - 1, y + 1, sw, th2, (*th).base)
+        painter.round_rect(z, (x + bw - sw + 1) as f64, (y + 1 + bo) as f64,
+            (sw - 4) as f64, bar as f64, uitheme.radius_scaled(3) as f64,
+            (*th).text_muted | 4278190080 as u32)
+    }
+    let wide: u64 = fecore.ta_longest(t)
+    if wide > fit {
+        let hw: u64 = bw - gut - 2 - sw
+        var hb: u64 = hw * fit / wide
+        if hb < 16 {
+            hb = 16
+        }
+        if hb > hw {
+            hb = hw
+        }
+        var ho: u64 = 0
+        if wide > fit {
+            ho = (hw - hb) * left / (wide - fit)
+        }
+        solid(z, x + gut + 1, y + bh - sw - 1, hw, sw, (*th).base)
+        painter.round_rect(z, (x + gut + 1 + ho) as f64, (y + bh - sw + 1) as f64,
+            hb as f64, (sw - 4) as f64, uitheme.radius_scaled(3) as f64, (*th).text_muted | 4278190080 as u32)
+    }
+    painter.round_ring(z, x as f64, y as f64, bw as f64, bh as f64, uitheme.radius_scaled(8) as f64, 1.0,
+        (*th).border_col | 4278190080 as u32)
+}
+
+// The caret goes where the pointer is (node at nx, ny; pointer mx, my).
+fn ed_hit(t: u64, nx: u64, ny: u64, mx: u64, my: u64) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    let lh: u64 = feline.ta_lh()
+    let cw: u64 = hosttext.cell_width()
+    let gut: u64 = feline.ta_gutter(t)
+    let x0: u64 = nx + gut + 2
+    // The first line starts `org` pixels off the top of the text area while the view sits between two lines.
+    let rel: i64 = (my as i64) - ((ny as i64) + 2) - (feline.tag(t, febase.TS_ORG) as i64)
+    var r: u64 = 0
+    if rel > 0 {
+        r = (rel as u64) / lh
+    }
+    var ln: u64 = feline.tag(t, febase.TS_TOP) + r
+    if ln >= feline.tag(t, febase.TS_NL) {
+        ln = feline.tag(t, febase.TS_NL) - 1
+    }
+    var col: u64 = feline.tag(t, febase.TS_LEFT)
+    if mx > x0 {
+        col = col + (mx - x0 + cw / 2) / cw
+    }
+    feline.tas(t, febase.TS_CY, ln)
+    feline.tas(t, febase.TS_CX, feline.ta_at_col(t, ln, col))
+    feline.tas(t, febase.TS_WANT, 0xFFFFFFFFFFFFFFFF)
+    feline.ta_follow(t)
+}
+
+// A press: the caret, and a new anchor unless Shift extends the selection.
+fn ed_press(t: u64, nx: u64, ny: u64, mx: u64, my: u64, shift: bool) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    if shift {
+        ed_hit(t, nx, ny, mx, my)
+        return
+    }
+    ed_hit(t, nx, ny, mx, my)
+    fecore.ta_sel_clear(t)
+}
+
+// Dragging with the button down extends the selection from the anchor.
+fn ed_drag(t: u64, nx: u64, ny: u64, mx: u64, my: u64) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    let ay: u64 = feline.tag(t, febase.TS_AY)
+    let ax: u64 = feline.tag(t, febase.TS_AX)
+    ed_hit(t, nx, ny, mx, my)
+    feline.tas(t, febase.TS_AY, ay)
+    feline.tas(t, febase.TS_AX, ax)
+}
+
+// The button went up: a standing selection becomes the primary selection.
+fn ed_release(t: u64) {
+    if t >= febase.TA_MAX {
+        return
+    }
+    feops.ta_primary_put(t)
+}
+
+// Middle click: the caret goes to the click and the primary selection (else the clipboard) is inserted there.
+fn ed_middle(t: u64, nx: u64, ny: u64, mx: u64, my: u64) {
+    if t >= febase.TA_MAX || feline.tag(t, febase.TS_RO) != 0 {
+        return
+    }
+    if febase.ta_clipbuf == 0 {
+        febase.ta_clipbuf = hosthead.map_surface(febase.TA_CLIP)
+        if ulib.bad(febase.ta_clipbuf) {
+            febase.ta_clipbuf = 0
+            return
+        }
+    }
+    var n: u64 = 0
+    if xfer.count(xfer.SEL_PRIMARY) != 0 {
+        n = xfer.get_text(xfer.SEL_PRIMARY, 0, febase.ta_clipbuf, febase.TA_CLIP - 1)
+        if ulib.bad(n) || n > febase.TA_CLIP - 1 {
+            n = 0
+        }
+    }
+    if n == 0 {
+        n = svcclip.clip_take(febase.ta_clipbuf, febase.TA_CLIP - 1)
+    }
+    if n == 0 {
+        return
+    }
+    ed_hit(t, nx, ny, mx, my)
+    fecore.ta_sel_clear(t)
+    feline.ta_push_undo(t)
+    feops.ta_insert(t, febase.ta_clipbuf, n)
+    feline.tas(t, febase.TS_DIRTY, 1)
+    feline.ta_follow(t)
+}

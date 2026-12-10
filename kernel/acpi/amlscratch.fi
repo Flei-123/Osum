@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import acpi.amlns
+import acpi.amlev
+
+export { begin, finish }
+
+// The result of a public evaluation (`_BST`/`_BIF` package, `_CRS` buffer, ...)
+// lives on the namespace heap, and `amlev.call_method` only gives the heap back
+// for number results. Callers poll these methods for the whole uptime, so the
+// 1 MiB heap would fill up and the held namespace would stop answering.
+//
+// Rule: the result stays valid until the NEXT public evaluation. `begin` then
+// drops what the previous one took, but only if nothing else has been
+// allocated since (same heap top) and the evaluation neither created nodes
+// nor persisted a value.
+
+static mut begin_mark: u64 = 0
+static mut begin_nodes: u64 = 0
+static mut begin_persist: u64 = 0
+static mut armed_end: u64 = 0 // heap top after the last transient evaluation, 0 = nothing to drop
+static mut armed_mark: u64 = 0
+static mut armed_arena: u64 = 0
+
+fn reclaim(state: u64) {
+    if armed_end == 0 {
+        return
+    }
+    let untouched: bool = armed_end == amlns.heap_mark(state)
+        && armed_arena == amlns.arena(state)
+        && begin_nodes == amlns.nodes(state)
+        && begin_persist == amlev.persist_count(state)
+    if untouched {
+        amlns.heap_reset(state, armed_mark)
+    }
+    armed_end = 0
+}
+
+// Call right after taking the evaluation guard.
+fn begin(state: u64) {
+    reclaim(state)
+    begin_mark = amlns.heap_mark(state)
+    begin_nodes = amlns.nodes(state)
+    begin_persist = amlev.persist_count(state)
+}
+
+// Call right before releasing the guard.
+fn finish(state: u64) {
+    armed_end = 0
+    if amlns.nodes(state) != begin_nodes || amlev.persist_count(state) != begin_persist {
+        return
+    }
+    armed_mark = begin_mark
+    armed_arena = amlns.arena(state)
+    armed_end = amlns.heap_mark(state)
+}

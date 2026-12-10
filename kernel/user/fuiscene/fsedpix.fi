@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pixel scrolling for the multi-line text areas (fuied): one fui.viewport per editor slot via lib/fui/rowscroll.fi.
+// The viewport offset is the single truth while the user scrolls. fuied keeps the first line (`TS_TOP`, moved by the caret and
+// the scroll bar click) plus the pixel offset of that line (`TS_ORG`, read by ed_paint and ed_hit); an outside change of the
+// first line snaps the viewport to it on the next `sync`.
+
+import fui.rowscroll
+import fui.viewport
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuied
+
+const SLOT_BYTES: u64 = 1024
+const SLOTS: u64 = 2
+
+static mut vp_mem: [u8; 2048] = [0 as u8; 2048]
+static mut vp_ready: [bool; 2] = [false; 2]
+
+fn vp(k: u64) -> *mut viewport.Viewport {
+    return (((&vp_mem[0 as usize]) as u64) + k * SLOT_BYTES) as *mut viewport.Viewport
+}
+
+fn usable(k: u64) -> bool {
+    return k < SLOTS && k < fsbase.S.s_ed_n && fuied.ed_lines(fsbase.S.s_ed_t[(k) as usize]) != 0
+}
+
+// Hands the viewport state to fuied: first line plus the pixel offset of that line against the top of the text area.
+fn publish(k: u64) {
+    let t: u64 = fsbase.S.s_ed_t[(k) as usize]
+    let lh: u64 = fuied.ed_line_h()
+    let top: u64 = rowscroll.rs_top_row(vp(k), lh)
+    fuied.ed_view_set(t, top, rowscroll.rs_origin_px(vp(k)) + ((top * lh) as i64))
+}
+
+// Reconciles geometry and the first line; the draw calls it first so paint and hit test share one offset.
+fn sync(k: u64) {
+    if !usable(k) {
+        return
+    }
+    let t: u64 = fsbase.S.s_ed_t[(k) as usize]
+    let lh: u64 = fuied.ed_line_h()
+    if !vp_ready[(k) as usize] {
+        rowscroll.rs_init(vp(k))
+        vp_ready[(k) as usize] = true
+    }
+    rowscroll.rs_set_geometry(vp(k), fuied.ed_rows(t) * lh, fuied.ed_lines(t), lh)
+    if fuied.ed_top(t) != rowscroll.rs_top_row(vp(k), lh) {
+        rowscroll.rs_set_top_row(vp(k), fuied.ed_top(t), lh)
+    }
+    publish(k)
+}
+
+fn scroll(k: u64, dy: f64, now_ms: i64) -> bool {
+    sync(k)
+    if !usable(k) {
+        return false
+    }
+    rowscroll.rs_scroll_px(vp(k), dy, now_ms)
+    publish(k)
+    fscore.touch()
+    return true
+}
+
+// Discrete mouse wheel: whole lines, expressed in pixels so it shares the viewport (and its clamp) with the touchpad.
+fn scroll_lines(k: u64, lines: i64, now_ms: i64) -> bool {
+    return scroll(k, (lines * (fuied.ed_line_h() as i64)) as f64, now_ms)
+}
+
+fn scroll_end(now_ms: i64) -> bool {
+    var any: bool = false
+    var k: u64 = 0
+    while k < SLOTS && k < fsbase.S.s_ed_n {
+        if vp_ready[(k) as usize] && rowscroll.rs_scroll_end(vp(k), now_ms) {
+            any = true
+        }
+        k = k + 1
+    }
+    return any
+}
+
+// Runs once per pump; true while a spring or fling is moving so the caller keeps repainting.
+fn tick(now_ms: i64) -> bool {
+    var any: bool = false
+    var k: u64 = 0
+    while k < SLOTS && k < fsbase.S.s_ed_n {
+        if vp_ready[(k) as usize] && usable(k) {
+            let moved: bool = rowscroll.rs_tick(vp(k), now_ms)
+            // Idle fields must not publish: the caret may have moved TS_TOP and the next sync snaps the viewport to it.
+            if moved || rowscroll.rs_moving(vp(k)) {
+                publish(k)
+                any = true
+            }
+        }
+        k = k + 1
+    }
+    return any
+}

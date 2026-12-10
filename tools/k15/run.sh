@@ -188,21 +188,21 @@ fi
 wo=$(printf '%s\n' "$kartv" | grep ' WIG ' | grep -oE '0x[0-9A-Fa-f]+' | head -2 | tr '\n' ' ')
 gleich "the area lies in the allotted reserve" "0x46000 0x49000 " "$wo"
 for n in 1800 1806 1807 1808 1809; do
-    grep -qE "= $n( |$)" kernel/sys/sys.fi && ok "call number $n is in kernel/sys/sys.fi" \
+    grep -qE "= $n( |$)" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) && ok "call number $n is in kernel/sys/sys.fi" \
         || bad "call number $n is missing"
 done
-grep -q 'const WIG_MAXNR: u64 = 1809' kernel/sys/sys.fi \
+grep -q 'const WIG_MAXNR: u64 = 1809' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     && ok "and 1809 is the highest" \
     || bad "WIG_MAXNR does not match the calls"
-if grep -qE 'WIG_(BASE|MAXNR)' kernel/sys/sys.fi && \
-   ! grep -qE 'const WIG_[A-Z]+: u64 = (19[0-9][0-9]|17[0-9][0-9])' kernel/sys/sys.fi; then
+if grep -qE 'WIG_(BASE|MAXNR)' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) && \
+   ! grep -qE 'const WIG_[A-Z]+: u64 = (19[0-9][0-9]|17[0-9][0-9])' <(bash tools/structure/srcview.sh kernel/sys/sys.fi); then
     ok "all calls of this round lie between 1800 and 1899"
 else
     bad "a call number of this round lies outside 1800..1899"
 fi
 GG="$TMPD/kernel-gg"; mkdir -p "$GG"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$GG/" \; )
-sed -i 's/^const WIG_OFF: u64 = 0x46000/const WIG_OFF: u64 = 0x1E000/' "$GG/lib/kstate.fi"
+sed -i 's/^const WIG_OFF: u64 = 0x46000/const WIG_OFF: u64 = 0x1E000/' "$GG/lib/"kstate/*.fi
 gg=$(python3 tools/kernel/memmap.py "$GG" 2>&1)
 if [ $? -ne 0 ] && printf '%s' "$gg" | grep -q 'COLLISION'; then
     ok "with WIG_OFF at 0x1E000 the checker finds the collision with WM"

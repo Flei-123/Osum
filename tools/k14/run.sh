@@ -75,7 +75,7 @@ done
 echo "== 1. the numbers, the kdata map and the number pools =="
 check() { # name soll grund
     local got
-    got=$(number_in kernel/sys/sys.fi "SYS_$1")
+    got=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 ($3)"
     else bad "SYS_$1 = ${got:-missing}, expected $2"; fi
 }
@@ -84,7 +84,7 @@ check UMOUNT2 166 "Linux' Nummer"
 check RENAME 82 "Linux' Nummer"
 check OSUM_MNTSTAT 1700 "der Block dieser Runde"
 
-mnt_nr=$(number_in kernel/sys/sys.fi "SYS_OSUM_MNTSTAT")
+mnt_nr=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_OSUM_MNTSTAT")
 if [ "${mnt_nr:-0}" -ge 1700 ] && [ "${mnt_nr:-0}" -le 1799 ]; then
     ok "the own call number lies in the pool 1700..1799: $mnt_nr"
 else
@@ -102,7 +102,7 @@ else
 fi
 hat "$TMPD/karte.txt" "0 collisions" "keine zwei Bereiche ueberschneiden sich"
 for r in K14_OFF FAT_OFF PROCFS_OFF; do
-    v=$(grep -aE "^const $r: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi | head -1 | grep -oE '0x[0-9A-Fa-f]+')
+    v=$(grep -aE "^const $r: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi | head -1 | grep -oE '0x[0-9A-Fa-f]+')
     d=$((v))
     if [ "$d" -ge $((0x43000)) ] && [ "$d" -lt $((0x46000)) ]; then
         ok "$r = $v lies in the allotted range 0x43000..0x46000"
@@ -112,7 +112,7 @@ for r in K14_OFF FAT_OFF PROCFS_OFF; do
 done
 mkdir -p "$TMPD/kollision"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kollision/" \; )
-sed -i 's/^const PROCFS_OFF: u64 = 0x45000$/const PROCFS_OFF: u64 = 0x3C000/' "$TMPD/kollision/lib/kstate.fi"
+sed -i 's/^const PROCFS_OFF: u64 = 0x45000$/const PROCFS_OFF: u64 = 0x3C000/' "$TMPD/kollision/lib/"kstate/*.fi
 if python3 tools/kernel/memmap.py "$TMPD/kollision" > "$TMPD/karte2.txt" 2>&1; then
     bad "NEGATIVE: PROCFS_OFF at 0x3C000 (= FB_OFF) and the checker stays silent"
 else

@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import thc_regs
+import thc_dma
+import thc_hid
+
+extern fn k_abi() -> u64;
+extern fn k_puts(p: u64);
+extern fn k_dec(v: u64);
+extern fn k_hex(v: u64);
+extern fn k_nl();
+extern fn k_pcicfg_read(off: u64) -> u64;
+extern fn k_pcicfg_write(off: u64, value: u64) -> u64;
+extern fn k_pcibar(n: u64, out: u64) -> u64;
+extern fn k_ioremap(phys: u64, size: u64) -> u64;
+extern fn k_input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64;
+extern fn k_poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64;
+extern fn k_poll_unreg(tag: u64) -> u64;
+
+const BUILT_FOR: u64 = 1
+const TAG_THC: u64 = 0x54484331
+const POLL_MS_HW: u64 = 8
+const POLL_MS_SIM: u64 = 0
+const MAP_CAP: u64 = 0x4000
+const PCI_CMD_MEM_BM: u64 = 0x6
+
+struct Fn1u { f: fn(u64) -> u64 }
+
+static mut g_mmio: u64 = 0
+static mut g_sim: bool = false
+static mut g_mode: u64 = 0
+static mut g_polls: u64 = 0
+static mut g_logged_sim: bool = false
+static mut bar_info: [u64; 3] = [0 as u64; 3]
+
+fn fn_addr(g: fn(u64) -> u64) -> u64 {
+    var t: Fn1u = Fn1u { f: g }
+    let d: u64 = __mmio_read64(((&t) as u64) as *mut u64)
+    if d == 0 {
+        return 0
+    }
+    return __mmio_read64(d as *mut u64)
+}
+
+fn log_mode(vid: u64, did: u64, bar0: u64, ctrl: u64) {
+    var s_pre: [u8; 15] = "intelthc: pci=\0"
+    var s_col: [u8; 2] = ":\0"
+    var s_bar: [u8; 7] = " bar0=\0"
+    var s_ctl: [u8; 7] = " ctrl=\0"
+    var s_spi: [u8; 10] = " mode=spi\0"
+    var s_i2c: [u8; 10] = " mode=i2c\0"
+    var s_sim: [u8; 10] = " mode=sim\0"
+    k_puts((&s_pre[0]) as u64)
+    k_hex(vid)
+    k_puts((&s_col[0]) as u64)
+    k_hex(did)
+    k_puts((&s_bar[0]) as u64)
+    k_hex(bar0)
+    k_puts((&s_ctl[0]) as u64)
+    k_hex(ctrl)
+    if g_sim {
+        k_puts((&s_sim[0]) as u64)
+    } else if g_mode == thc_regs.MODE_I2C {
+        k_puts((&s_i2c[0]) as u64)
+    } else {
+        k_puts((&s_spi[0]) as u64)
+    }
+    k_nl()
+}
+
+fn seed_demo_frames() {
+    // Frame 1: two-finger touch down (HID Usage Page 0x0D report ID 1).
+    var f1: [u8; 14] = [
+        0x01 as u8, 0x02 as u8,
+        0x01 as u8, 0x00 as u8, 0xE8 as u8, 0x03 as u8, 0xF4 as u8, 0x01 as u8,
+        0x01 as u8, 0x01 as u8, 0xD0 as u8, 0x07 as u8, 0xE8 as u8, 0x03 as u8
+    ]
+    // Frame 2: two-finger move.
+    var f2: [u8; 14] = [
+        0x01 as u8, 0x02 as u8,
+        0x01 as u8, 0x00 as u8, 0x4C as u8, 0x04 as u8, 0x26 as u8, 0x02 as u8,
+        0x01 as u8, 0x01 as u8, 0x34 as u8, 0x08 as u8, 0x1A as u8, 0x04 as u8
+    ]
+    // Frame 3: two-finger lift (tip=0).
+    var f3: [u8; 14] = [
+        0x01 as u8, 0x02 as u8,
+        0x00 as u8, 0x00 as u8, 0x4C as u8, 0x04 as u8, 0x26 as u8, 0x02 as u8,
+        0x00 as u8, 0x01 as u8, 0x34 as u8, 0x08 as u8, 0x1A as u8, 0x04 as u8
+    ]
+    // Frame 4: stylus tip contact with pressure (report ID 2, HIDI2C 2-byte length prefix).
+    var f4: [u8; 10] = [
+        0x0A as u8, 0x00 as u8,
+        0x02 as u8, 0x21 as u8, 0x00 as u8, 0x08 as u8, 0x00 as u8, 0x06 as u8, 0x00 as u8, 0x40 as u8
+    ]
+    let _a: bool = thc_dma.seed_slot((&f1[0]) as u64, 14)
+    let _b: bool = thc_dma.seed_slot((&f2[0]) as u64, 14)
+    let _c: bool = thc_dma.seed_slot((&f3[0]) as u64, 14)
+    let _d: bool = thc_dma.seed_slot((&f4[0]) as u64, 10)
+}
+
+fn thc_poll(state: u64) -> u64 {
+    g_polls = g_polls + 1
+    var len: u64 = 0
+    var drained: u64 = 0
+    while drained < thc_dma.RING_SLOTS && thc_dma.has_pending(g_mmio, g_sim) {
+        let buf: u64 = thc_dma.consume_next(g_mmio, g_sim, (&len) as u64)
+        if buf != 0 && len != 0 {
+            let _rc: u64 = thc_hid.parse_report(buf, len)
+        }
+        drained = drained + 1
+    }
+    if g_sim && !g_logged_sim && thc_hid.parsed_frames() > 0 {
+        var s_done: [u8; 29] = "intelthc: dispatched frames=\0"
+        var s_rc: [u8; 5] = " rc=\0"
+        g_logged_sim = true
+        k_puts((&s_done[0]) as u64)
+        k_dec(thc_hid.parsed_frames())
+        k_puts((&s_rc[0]) as u64)
+        k_dec(thc_hid.last_rc())
+        k_nl()
+    }
+    return 0
+}
+
+fn probe_bounds() {
+    var s_b: [u8; 20] = "intelthc: bounds s=\0"
+    var s_x: [u8; 4] = " x=\0"
+    var s_z: [u8; 4] = " z=\0"
+    let bad_slot: u64 = k_input_touch(99, 10, 10, 1000, 1000, thc_hid.TOUCH_TIP | thc_hid.TOUCH_FLUSH)
+    let bad_x: u64 = k_input_touch(0, 1001, 10, 1000, 1000, thc_hid.TOUCH_TIP | thc_hid.TOUCH_FLUSH)
+    let bad_max: u64 = k_input_touch(0, 0, 0, 0, 1000, thc_hid.TOUCH_TIP | thc_hid.TOUCH_FLUSH)
+    k_puts((&s_b[0]) as u64)
+    k_dec(bad_slot)
+    k_puts((&s_x[0]) as u64)
+    k_dec(bad_x)
+    k_puts((&s_z[0]) as u64)
+    k_dec(bad_max)
+    k_nl()
+}
+
+#[export_c]
+fn module_init(state: u64) -> u64 {
+    var s_abi: [u8; 24] = "intelthc: wrong kernel\n\0"
+    var s_bar: [u8; 21] = "intelthc: bar0 fail\n\0"
+    var s_dma: [u8; 20] = "intelthc: dma fail\n\0"
+    var s_pol: [u8; 20] = "intelthc: poll_reg=\0"
+    var s_trc: [u8; 11] = " touch_rc=\0"
+    var s_ok: [u8; 17] = "intelthc: ready\n\0"
+    if k_abi() != BUILT_FOR {
+        k_puts((&s_abi[0]) as u64)
+        return 1
+    }
+    let id: u64 = k_pcicfg_read(0)
+    let vid: u64 = id & 0xFFFF
+    let did: u64 = (id >> 16) & 0xFFFF
+    g_sim = thc_regs.is_edu_test(vid, did)
+    if !g_sim && !thc_regs.is_intel_thc(vid, did) {
+        return 2
+    }
+    if k_pcibar(0, (&bar_info[0]) as u64) != 0 || bar_info[0] == 0 || bar_info[1] == 0 {
+        k_puts((&s_bar[0]) as u64)
+        return 3
+    }
+    let cmd: u64 = k_pcicfg_read(4)
+    let _w: u64 = k_pcicfg_write(4, cmd | PCI_CMD_MEM_BM)
+    var map_len: u64 = bar_info[1]
+    if map_len > MAP_CAP {
+        map_len = MAP_CAP
+    }
+    g_mmio = k_ioremap(bar_info[0], map_len)
+    if g_mmio == 0 {
+        k_puts((&s_bar[0]) as u64)
+        return 3
+    }
+    var ctrl: u64 = 0
+    if !g_sim {
+        g_mode = thc_regs.detect_mode(g_mmio)
+        ctrl = thc_regs.rd32(g_mmio, thc_regs.REG_PRT_CONTROL)
+        let _q: bool = thc_regs.quiesce(g_mmio, true)
+        thc_regs.clear_status(g_mmio)
+        thc_regs.config_ltr(g_mmio)
+    } else {
+        ctrl = thc_regs.rd32(g_mmio, 0)
+    }
+    log_mode(vid, did, bar_info[0], ctrl)
+    if !thc_dma.alloc() {
+        k_puts((&s_dma[0]) as u64)
+        return 4
+    }
+    var interval: u64 = POLL_MS_HW
+    if g_sim {
+        interval = POLL_MS_SIM
+        seed_demo_frames()
+    } else {
+        thc_dma.program_rxdma2(g_mmio)
+        let _u: bool = thc_regs.quiesce(g_mmio, false)
+    }
+    let prc: u64 = k_poll_reg(fn_addr(thc_poll), TAG_THC, interval)
+    if prc != 0 {
+        let trc: u64 = k_input_touch(0, 100, 100, 1000, 1000, thc_hid.TOUCH_TIP | thc_hid.TOUCH_FLUSH)
+        k_puts((&s_pol[0]) as u64)
+        k_dec(prc)
+        k_puts((&s_trc[0]) as u64)
+        k_dec(trc)
+        k_nl()
+        if !g_sim {
+            thc_dma.stop_rxdma2(g_mmio)
+        }
+        thc_dma.release()
+        return 5
+    }
+    if g_sim {
+        probe_bounds()
+    }
+    k_puts((&s_ok[0]) as u64)
+    return 0
+}
+
+#[export_c]
+fn module_exit(state: u64) -> u64 {
+    var s_ex: [u8; 22] = "intelthc: exit unreg=\0"
+    var s_p: [u8; 8] = " polls=\0"
+    let urc: u64 = k_poll_unreg(TAG_THC)
+    if !g_sim && g_mmio != 0 {
+        thc_dma.stop_rxdma2(g_mmio)
+        let _q: bool = thc_regs.quiesce(g_mmio, true)
+    }
+    thc_dma.release()
+    k_puts((&s_ex[0]) as u64)
+    k_dec(urc)
+    k_puts((&s_p[0]) as u64)
+    k_dec(g_polls)
+    k_nl()
+    return 0
+}

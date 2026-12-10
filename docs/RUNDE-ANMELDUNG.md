@@ -28,7 +28,7 @@ gefunden hat** — das war die eigentliche Lücke:
 
 **Es gab kein `/etc/shadow` im Abbild, und weder `login`, `lock`,
 `passwd`, `su` noch `chown` lagen darin.** `/etc/passwd` war da (zwei
-Zeilen, `root` und `justin`), aber ohne einen einzigen Kennworteintrag.
+Zeilen, `root` und `tester`), aber ohne einen einzigen Kennworteintrag.
 Die Programme waren gebaut und gemessen — sie standen nur nicht in der
 Programmzeile von `tools/usbimg/build.sh`.
 
@@ -74,8 +74,8 @@ Ein Lauf, ein Abbild, vier Fotos. Kernelzeile:
 | Schritt | Bild | was der Bericht sagt |
 |---|---|---|
 | Boot → Anmeldung | `10-login.png` | `desk: anmeldung vor schreibtisch` · `desk: start /bin/glogin pid=2` · `glogin: ready n=1` |
-| falsches Kennwort | `20-falsch.png` | `glogin: abgewiesen, name=justin` · `glogin: gewartet 1257 ms` |
-| richtiges Kennwort → Schreibtisch | `50-voll-a-schreibtisch.png` | `glogin: angemeldet als justin` · **`glogin: uid=1000`** · `glogin: desktop pid=7` |
+| falsches Kennwort | `20-falsch.png` | `glogin: abgewiesen, name=tester` · `glogin: gewartet 1257 ms` |
+| richtiges Kennwort → Schreibtisch | `50-voll-a-schreibtisch.png` | `glogin: angemeldet als tester` · **`glogin: uid=1000`** · `glogin: desktop pid=7` |
 | Super+L → Sperre | `50-voll-b-gesperrt.png` | `sperre: an (Win+L)` · `sperre: Sperrer neu, pid=8` · `sperre: bereit` |
 | entsperren → Schreibtisch | `50-voll-c-entsperrt.png` | `sperre: aufgesperrt` |
 | Leerlauf (`leerlauf=25`, nichts angefasst) | `99-leerlauf-b-selbst-gesperrt.png` | `sperrwache: an, Leerlauf ab 25 s` · `idle=3018 … 24619` · `Leerlauf abgelaufen, sperre` |
@@ -118,7 +118,7 @@ Mittelzeile des Feldes, bei 13 getippten Zeichen:
 
 Dreizehn gleich breite Punkte (plus die 2 Punkt breite Einfügemarke),
 gleichmäßig verteilt. Zum Vergleich dasselbe Maß im Namensfeld, in dem
-`justin` im Klartext steht: Breiten `[4, 15, 6, 2, 8]` — ungleich, weil
+`tester` im Klartext steht: Breiten `[4, 15, 6, 2, 8]` — ungleich, weil
 Buchstaben ungleich breit sind.
 
 **Die Sperre gibt den Schreibtisch nicht preis.** Der Schreibtisch malt
@@ -139,7 +139,7 @@ Das Salz kommt je Konto aus `os.urandom` — ein festes Salz wäre in jedem
 Abbild dasselbe, und genau dagegen ist ein Salz da.
 
 **Keine Hintertür, kein eingebautes Notfallkennwort.** Die Gegenprobe
-dazu ist gemessen: root's Kennwort auf justins gesperrtem Schirm →
+dazu ist gemessen: root's Kennwort auf testers gesperrtem Schirm →
 
     sperre: falsches Kennwort, bleibt zu
 
@@ -190,7 +190,7 @@ geendet hat; nach der Anmeldung laufen sie auseinander.
 **4.4 Gesperrt wurde der falsche Mensch.** `/bin/lock` wird vom Kern
 gestartet (es muss, sonst könnte ein Absturz es nicht neu starten),
 läuft also mit uid 0 und prüfte per `getuid` immer **roots** Eintrag.
-Gemessen: nach der Anmeldung als `justin` sperrte Super+L, und
+Gemessen: nach der Anmeldung als `tester` sperrte Super+L, und
 aufgesperrt hat `osumroot`. Damit entsperrt jeder, der das
 Verwalterkennwort kennt, **jede fremde Sitzung**, und der angemeldete
 Mensch kommt nicht hinein — beides falsch herum. Neu sagt `SP_UID`, wem
@@ -248,7 +248,7 @@ das wäre ein Eingriff in Übersetzer oder Binder und ein eigener
 Auftrag. Wer ihn nimmt, findet die Messung in `sperrwache.fi`.
 
 **5.4 Die Heimatverzeichnisse fehlen.** `/etc/passwd` verspricht
-`justin` das Verzeichnis `/users/justin`; im Abbild gibt es nur
+`tester` das Verzeichnis `/users/tester`; im Abbild gibt es nur
 `/users/root`. Der Schreibtisch braucht es heute nicht (er schreibt
 nichts), die Einstellungen und `explorer` werden es brauchen.
 
@@ -269,7 +269,7 @@ Neu in der Programmzeile von `tools/usbimg/build.sh`:
 Neu in `/etc/`: `shadow` (0600), `group`, `login.conf`, `sperre.conf`.
 
 Anfangskennwörter, auf der Bauausgabe genannt und mit `passwd` zu
-ändern: `justin` = `startkennwort`, `root` = `osumroot`. Ein Abbild ohne
+ändern: `tester` = `startkennwort`, `root` = `osumroot`. Ein Abbild ohne
 bekanntes Anfangskennwort wäre eines, an dem sich niemand anmelden kann.
 
 ---

@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/eap/oracle.fi -- host program for tools/eap/run.sh: runs lib/crypto/des.fi and
+// lib/eap/mschapv2.fi on the command-line inputs and prints the results as hex.
+//   oracle des <key 16 hex> <block 16 hex>
+//   oracle chap <user> <password> <authenticator challenge 32 hex> <peer challenge 32 hex>
+//   oracle pkt <eap packet hex> x            -> code id len type body-offset
+//   oracle ident <id> <text> | nak <id> <type>  -> response packet hex
+//   oracle mschal <type data hex> x          -> ms-id authenticator-challenge
+//   oracle msresp <ms-id> <peer 32 hex> <nt 48 hex> <user>  -> response type data hex
+//   oracle mssucc <type data hex> <expected 40 hex>  -> 1/0;  oracle msfail <type data hex> x -> code
+import std.io
+import std.rt
+import crypto.des
+import eap.mschapv2
+import eap.packet
+import eap.mschapv2msg
+
+fn nibble(c: u64) -> u64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return 16
+}
+
+// Parses exactly `n` octets of hex; false on a wrong length or a non-hex digit.
+fn unhex(s: u64, out: u64, n: usize) -> bool {
+    if rt.c_length(s) != n * 2 { return false }
+    var i: usize = 0
+    while i < n {
+        let hi: u64 = nibble(rt.ld8(s, 2 * i) as u64)
+        let lo: u64 = nibble(rt.ld8(s, 2 * i + 1) as u64)
+        if hi > 15 || lo > 15 { return false }
+        rt.st8(out, i, ((hi << 4) | lo) as u8)
+        i = i + 1
+    }
+    return true
+}
+
+const HEX_CAP: usize = 600
+
+// Parses any even number of hex digits up to `cap` octets; returns the octet count or -1.
+fn unhex_any(s: u64, out: u64, cap: usize) -> i64 {
+    let n: usize = rt.c_length(s) / 2
+    if n > cap || rt.c_length(s) % 2 != 0 { return -1 }
+    if !unhex(s, out, n) { return -1 }
+    return n as i64
+}
+
+fn decimal(s: u64) -> u64 {
+    var v: u64 = 0
+    var i: usize = 0
+    while i < rt.c_length(s) {
+        v = v * 10 + (rt.ld8(s, i) as u64 - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn num(out: *mut rt.Buf, v: u64) {
+    if rt.buf_len(out) > 0 { rt.buf_push(out, 32 as u8) }
+    rt.buf_push_dec_u64(out, v)
+}
+
+// Fields are printed space-separated in a fixed order (run.sh knows it).
+fn field(out: *mut rt.Buf, p: u64, n: usize) {
+    if rt.buf_len(out) > 0 { rt.buf_push(out, 32 as u8) }
+    var i: usize = 0
+    while i < n {
+        rt.buf_push_hex_u64(out, rt.ld8(p, i) as u64, 2)
+        i = i + 1
+    }
+}
+
+fn run_des(start: u64, out: *mut rt.Buf) -> bool {
+    var key: [u8; 8] = [0; 8]
+    var blk: [u8; 8] = [0; 8]
+    if !unhex(rt.arg_ptr(start, 2), (&key[0]) as u64, 8) { return false }
+    if !unhex(rt.arg_ptr(start, 3), (&blk[0]) as u64, 8) { return false }
+    des.encrypt_block((&key[0]) as u64, (&blk[0]) as u64, (&blk[0]) as u64)
+    field(out, (&blk[0]) as u64, 8)
+    return true
+}
+
+fn run_chap(start: u64, out: *mut rt.Buf) -> bool {
+    let user: u64 = rt.arg_ptr(start, 2)
+    let pw: u64 = rt.arg_ptr(start, 3)
+    var auth: [u8; 16] = [0; 16]
+    var peer: [u8; 16] = [0; 16]
+    var h: [u8; 16] = [0; 16]
+    var nt: [u8; 24] = [0; 24]
+    var resp: [u8; 20] = [0; 20]
+    var mk: [u8; 16] = [0; 16]
+    var key: [u8; 32] = [0; 32]
+    if !unhex(rt.arg_ptr(start, 4), (&auth[0]) as u64, 16) { return false }
+    if !unhex(rt.arg_ptr(start, 5), (&peer[0]) as u64, 16) { return false }
+    let ul: usize = rt.c_length(user)
+    let pl: usize = rt.c_length(pw)
+    if !mschapv2.nt_password_hash(pw, pl, (&h[0]) as u64) { return false }
+    let _n: bool = mschapv2.nt_response((&auth[0]) as u64, (&peer[0]) as u64, user, ul, pw, pl, (&nt[0]) as u64)
+    let _a: bool = mschapv2.authenticator_response(pw, pl, (&nt[0]) as u64, (&peer[0]) as u64, (&auth[0]) as u64,
+        user, ul, (&resp[0]) as u64)
+    let _m: bool = mschapv2.master_key(pw, pl, (&nt[0]) as u64, (&mk[0]) as u64)
+    mschapv2.msk((&mk[0]) as u64, (&key[0]) as u64)
+    field(out, (&h[0]) as u64, 16)
+    field(out, (&nt[0]) as u64, 24)
+    field(out, (&resp[0]) as u64, 20)
+    field(out, (&mk[0]) as u64, 16)
+    field(out, (&key[0]) as u64, 32)
+    return true
+}
+
+fn run_pkt(start: u64, out: *mut rt.Buf) -> bool {
+    var b: [u8; 600] = [0; 600]
+    let n: i64 = unhex_any(rt.arg_ptr(start, 2), (&b[0]) as u64, HEX_CAP)
+    if n < 0 { return false }
+    var h: packet.Header = packet.header_new()
+    if !packet.parse(&h, (&b[0]) as u64, n as usize) { return false }
+    num(out, h.code)
+    num(out, h.id)
+    num(out, h.len as u64)
+    num(out, h.kind)
+    num(out, h.body as u64)
+    return true
+}
+
+fn run_build(start: u64, out: *mut rt.Buf, is_nak: bool) -> bool {
+    var b: [u8; 600] = [0; 600]
+    let id: u64 = decimal(rt.arg_ptr(start, 2))
+    let arg: u64 = rt.arg_ptr(start, 3)
+    var n: usize = 0
+    if is_nak {
+        n = packet.build_nak(id, decimal(arg), (&b[0]) as u64, HEX_CAP)
+    } else {
+        n = packet.build_identity(id, arg, rt.c_length(arg), (&b[0]) as u64, HEX_CAP)
+    }
+    if n == 0 { return false }
+    field(out, (&b[0]) as u64, n)
+    return true
+}
+
+fn run_ms(start: u64, out: *mut rt.Buf, which: u64) -> bool {
+    var b: [u8; 600] = [0; 600]
+    var x: [u8; 24] = [0; 24]
+    let n: i64 = unhex_any(rt.arg_ptr(start, 2), (&b[0]) as u64, HEX_CAP)
+    if n < 0 { return false }
+    if which == 99 {
+        var msid: u64 = 0
+        if !mschapv2msg.parse_challenge((&b[0]) as u64, n as usize, (&x[0]) as u64, &msid) { return false }
+        num(out, msid)
+        field(out, (&x[0]) as u64, 16)
+    } else if which == 115 {
+        if !unhex(rt.arg_ptr(start, 3), (&x[0]) as u64, 20) { return false }
+        var ok: u64 = 0
+        if mschapv2msg.success_ok((&b[0]) as u64, n as usize, (&x[0]) as u64) { ok = 1 }
+        num(out, ok)
+    } else {
+        num(out, mschapv2msg.failure_code((&b[0]) as u64, n as usize))
+    }
+    return true
+}
+
+fn run_msresp(start: u64, out: *mut rt.Buf) -> bool {
+    var peer: [u8; 16] = [0; 16]
+    var nt: [u8; 24] = [0; 24]
+    var b: [u8; 600] = [0; 600]
+    if !unhex(rt.arg_ptr(start, 3), (&peer[0]) as u64, 16) { return false }
+    if !unhex(rt.arg_ptr(start, 4), (&nt[0]) as u64, 24) { return false }
+    let user: u64 = rt.arg_ptr(start, 5)
+    let n: usize = mschapv2msg.build_response(decimal(rt.arg_ptr(start, 2)), (&peer[0]) as u64, (&nt[0]) as u64,
+        user, rt.c_length(user), (&b[0]) as u64, HEX_CAP)
+    if n == 0 { return false }
+    field(out, (&b[0]) as u64, n)
+    return true
+}
+
+// First three letters of the command word, so "mschal"/"mssucc"/"msfail" stay apart.
+fn command_of(kind: u64) -> u64 {
+    if rt.c_length(kind) < 3 { return 0 }
+    return (rt.ld8(kind, 0) as u64 << 16) | (rt.ld8(kind, 1) as u64 << 8) | rt.ld8(kind, 2) as u64
+}
+
+fn dispatch(start: u64, argc: usize, out: *mut rt.Buf) -> bool {
+    let c: u64 = command_of(rt.arg_ptr(start, 1))
+    if c == 6579571 { return run_des(start, out) }          // des
+    if c == 6514785 && argc >= 6 { return run_chap(start, out) }  // cha
+    if c == 7367540 { return run_pkt(start, out) }          // pkt
+    if c == 6906981 { return run_build(start, out, false) }  // ide
+    if c == 7233899 { return run_build(start, out, true) }   // nak
+    if c == 7172963 { return run_ms(start, out, 99) }        // msc
+    if c == 7172979 { return run_ms(start, out, 115) }       // mss
+    if c == 7172966 { return run_ms(start, out, 102) }       // msf
+    if c == 7172978 && argc >= 6 { return run_msresp(start, out) }  // msr
+    return false
+}
+
+fn main(start: u64) -> i32 {
+    let argc: usize = rt.arg_count(start)
+    if argc < 4 { return 2 }
+    var out: rt.Buf = rt.buf_new()
+    if !dispatch(start, argc, &out) {
+        var fail: [u8; 5] = "FAIL\0"
+        rt.buf_push_bytes(&out, (&fail[0]) as u64, 4)
+    }
+    rt.buf_push(&out, 10 as u8)
+    io.print_bytes(rt.buf_ptr(&out), rt.buf_len(&out))
+    return 0
+}

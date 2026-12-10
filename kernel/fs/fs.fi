@@ -39,37 +39,25 @@
 // is what makes the same file system work on the RAM disk and on a real
 // ATA disk without a line of difference -- and `tools/kernel/run.sh`
 // runs it on both.
-// The scratch blocks lie in the kernel data area (`kstate.FS_OFF`), not
+// The scratch blocks lie in the kernel data area (`ksfs.FS_OFF`), not
 // on the stack: a kernel stack is 8 KiB, and six blocks of 512 octets on
 // it would be a third of it. Every entry point takes the interrupt flag
 // down while it works with them -- on one processor that is the whole
 // locking a file system needs, and it is honest about being exactly that.
 
-import lib.bitcount
-import serial
-import lib.kstate
-import klog
-import sched.sched
-import sched.ctr
-import block.blk
 import sync.atomic
-import sync.fslock
-import arch.arch
-import fs.nidx
-import fs.dcache
-import fs.dirscan
-import fs.dirindex
-import fs.iattr
-import fs.pcache
-import mm.fileshare
-import fs.ofsj
-import fs.wbscope
-import fs.deferfree
-import fs.freecount
-import fs.ofsext
-import sched.time
-import libc.regio
-import libc.octets
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscdirop
+import fs.fs.fscwritescan
+import fs.fs.fscentry
+import fs.fs.fscfree
+import fs.fs.fscgeom
+import fs.fs.fscmount
+import fs.fs.fscops
+import fs.fs.fscpath
+import fs.fs.fscread
 
 export {
     block_of, buf_sb, buf_zz, geom_ext, geom_total, base_cover,
@@ -101,4167 +89,510 @@ export {
     buf_in, put_attrs, I_TYPE, I_SIZE, I_MODE, I_UID, I_GID, I_MTIME, I_CTIME, I_ATIME, FIFO_BIT, NODE_BITS
 }
 
-const BS: u64 = 512 // one block
-const MAGIC: u64 = 0x4F53554D2D4F4653 // "OSUM-OFS"
-const INODE_SIZE: u64 = 128
-const INODES_PER_BLOCK: u64 = 4
-const INODE_COUNT: u64 = 128
-const BITMAP_BLOCK: u64 = 1
-const INODE_START: u64 = 2
 const INODE_BLOCKS: u64 = 32
-const DATA_START: u64 = 34
-const DIRENT: u64 = 32
-const NAME_LEN: u64 = 24
-const INODE_SIZE_V3: u64 = 256
-const IPB_V3: u64 = 2 // 512 / 256
-const DIRENT_V3: u64 = 264 // 8 Oktette Inodenummer + 256 Oktette Name
-const ENTRY_MAX: u64 = 264
-const NAME_V3: u64 = 256
-const BITS_PER_BLOCK: u64 = 4096
-const DIRECT_V1: u64 = 11
-const DIRECT_V2: u64 = 8
-const PER_BLOCK: u64 = BS / 8 // pointers in one block: 64
-const PER_BLOCK_SHIFT: u64 = 6
 
-const T_FREE: u64 = 0
-const T_FILE: u64 = 1
-const T_DIR: u64 = 2
-const NO_SLOT: u64 = 0xFFFFFFFFFFFFFFFF
-const T_LINK: u64 = 3
-const RENAME_NOREPLACE: u64 = 1
-const RENAME_EXCHANGE: u64 = 2
-const ENOENT: u64 = 2
-const EEXIST: u64 = 17
-const ENOTDIR: u64 = 20
-const EISDIR: u64 = 21
-const EINVAL: u64 = 22
-const ENOSPC: u64 = 28
-const ENOTEMPTY: u64 = 39
-const MAX_DEPTH: u64 = 64
-const MAX_HOPS: u64 = 8
-
-// ------------------------------------- ROUND K15, ZWEITER NACHTRAG
-const G_INODES: u64 = 0
-const G_DATA: u64 = 8
-const G_BMSTART: u64 = 16
-const G_BMBLOCKS: u64 = 24
-const G_ITABLE: u64 = 32
-const G_ISIZE: u64 = 40 // Oktette je Inode
-const G_IHINT: u64 = 48
-const G_DIRENT: u64 = 56 // Oktette je Verzeichniseintrag
-const G_NAMELEN: u64 = 64
-const G_HINT: u64 = 72
-const G_TOTAL: u64 = 80
-const G_JSTART: u64 = 88
-const G_JBLOCKS: u64 = 96
-const G_XBM: u64 = 104
-const G_XIT: u64 = 112
-const G_XIN: u64 = 120
-
-#[inline]
-fn base_inodes(state: u64) -> u64 {
-    let n: u64 = kstate.get(state, kstate.FSG_OFF + G_INODES)
-    if n == 0 {
-        return INODE_COUNT
-    }
-    return n
-}
-
-fn ext_inodes(state: u64) -> u64 {
-    return kstate.get(state, kstate.FSG_OFF + G_XIN)
-}
-
-fn ext_itable(state: u64) -> u64 {
-    return kstate.get(state, kstate.FSG_OFF + G_XIT)
-}
-
-fn inode_count(state: u64) -> u64 {
-    return base_inodes(state) + ext_inodes(state)
-}
-
-fn geom_ext(state: u64, xbm: u64, xit: u64, xin: u64) {
-    freecount.invalidate()
-    kstate.set(state, kstate.FSG_OFF + G_XBM, xbm)
-    kstate.set(state, kstate.FSG_OFF + G_XIT, xit)
-    kstate.set(state, kstate.FSG_OFF + G_XIN, xin)
-}
-
-fn ext_bm_blocks(state: u64) -> u64 {
-    if kstate.get(state, kstate.FSG_OFF + G_XBM) == 0 {
-        return 0
-    }
-    let total: u64 = kstate.get(state, kstate.FSG_OFF + G_TOTAL)
-    let cover: u64 = base_cover(state)
-    if total <= cover {
-        return 0
-    }
-    return ofsext.bm_blocks_for(total - cover)
-}
-
-fn data_start(state: u64) -> u64 {
-    let d: u64 = kstate.get(state, kstate.FSG_OFF + G_DATA)
-    if d == 0 {
-        return DATA_START
-    }
-    return d
-}
-
-fn geom(state: u64, inodes: u64, data: u64) {
-    freecount.invalidate()
-    kstate.set(state, kstate.FSG_OFF + G_INODES, inodes)
-    kstate.set(state, kstate.FSG_OFF + G_DATA, data)
-}
-
-// ---------------------------------------------------------- RUNDE OFS3
-fn bm_start(state: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.FSG_OFF + G_BMSTART)
-    if v == 0 {
-        return BITMAP_BLOCK
-    }
-    return v
-}
-
-fn bm_blocks(state: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.FSG_OFF + G_BMBLOCKS)
-    if v == 0 {
-        return 1
-    }
-    return v
-}
-
-fn bitmap_blocks(state: u64) -> u64 {
-    return bm_blocks(state)
-}
-
-fn bitmap_needed(n: u64) -> u64 {
-    return (n + BITS_PER_BLOCK - 1) / BITS_PER_BLOCK
-}
-
-fn geom_j(state: u64, js: u64, jb: u64) {
-    kstate.set(state, kstate.FSG_OFF + G_JSTART, js)
-    kstate.set(state, kstate.FSG_OFF + G_JBLOCKS, jb)
-}
-
-fn geom_total(state: u64, n: u64) {
-    freecount.invalidate()
-    kstate.set(state, kstate.FSG_OFF + G_TOTAL, n)
-}
-
-fn total_blocks(state: u64) -> u64 {
-    let dev: u64 = blk.blocks(state)
-    let n: u64 = kstate.get(state, kstate.FSG_OFF + G_TOTAL)
-    if n == 0 || n > dev {
-        return dev
-    }
-    return n
-}
-
-fn itable(state: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.FSG_OFF + G_ITABLE)
-    if v == 0 {
-        return INODE_START
-    }
-    return v
-}
-
-#[inline]
-fn inode_bytes(state: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.FSG_OFF + G_ISIZE)
-    if v == 0 {
-        return INODE_SIZE
-    }
-    return v
-}
-
-#[inline]
-fn inodes_per_block(state: u64) -> u64 {
-    return BS / inode_bytes(state)
-}
-
-fn dirent_size(state: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.FSG_OFF + G_DIRENT)
-    if v == 0 {
-        return DIRENT
-    }
-    return v
-}
-
-fn name_len(state: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.FSG_OFF + G_NAMELEN)
-    if v == 0 {
-        return NAME_LEN
-    }
-    return v
-}
-
-fn geom3(state: u64, bms: u64, bmb: u64, itab: u64, isz: u64,
-    dent: u64, nlen: u64) {
-    kstate.set(state, kstate.FSG_OFF + G_BMSTART, bms)
-    kstate.set(state, kstate.FSG_OFF + G_BMBLOCKS, bmb)
-    kstate.set(state, kstate.FSG_OFF + G_ITABLE, itab)
-    kstate.set(state, kstate.FSG_OFF + G_ISIZE, isz)
-    kstate.set(state, kstate.FSG_OFF + G_IHINT, 0)
-    geom_ext(state, 0, 0, 0)
-    kstate.set(state, kstate.FSG_OFF + G_DIRENT, dent)
-    kstate.set(state, kstate.FSG_OFF + G_NAMELEN, nlen)
-    kstate.set(state, kstate.FSG_OFF + G_HINT, 0)
-    dir_cursor = 0
-}
-
-fn base_cover(state: u64) -> u64 {
-    return bm_blocks(state) * BITS_PER_BLOCK
-}
-
-fn max_blocks(state: u64) -> u64 {
-    return (bm_blocks(state) + ext_bm_blocks(state)) * BITS_PER_BLOCK
-}
-
-fn max_file(state: u64) -> u64 {
-    var n: u64 = directs(state) + PER_BLOCK + PER_BLOCK * PER_BLOCK
-    if version(state) >= OFS_V3 {
-        n = n + PER_BLOCK * PER_BLOCK * PER_BLOCK
-        n = n + PER_BLOCK * PER_BLOCK * PER_BLOCK * PER_BLOCK
-    }
-    return n * BS
-}
-
-fn follows_symlinks(state: u64) -> bool {
-    return !kstate.mode_on(state, kstate.O_NOLINKS)
-}
-
-// The fields of an inode.
-const I_TYPE: u64 = 0
-const I_SIZE: u64 = 8
-const I_NLINK: u64 = 16
-const I_DIRECT: u64 = 24 // eight of them from OFS 2 on, eleven before
-const I_INDIRECT: u64 = 112
-const I_DINDIRECT: u64 = 120 // round K4: 64 blocks of 64 pointers
-const I_TINDIRECT: u64 = 128 // dreifach indirekt: 64 * 64 * 64 Bloecke
-const I_CTIME: u64 = 136
-const I_MTIME: u64 = 144 // zuletzt geschrieben
-const I_ATIME: u64 = 152 // zuletzt gelesen
-const I_QINDIRECT: u64 = 160 // quad indirect: 64^4 blocks, OFS 3 only
-const I_MODE: u64 = 88
-const I_UID: u64 = 96
-const I_GID: u64 = 104
-
-const FIFO_BIT: u64 = 4096
-const SOCK_BIT: u64 = 8192
-const NODE_BITS: u64 = 12288
 const S_ISUID: u64 = 2048
+
 const S_ISGID: u64 = 1024 // 0o2000
+
 const S_ISVTX: u64 = 512 // 0o1000
 
-// The fields of the superblock.
-const SB_MAGIC: u64 = 0
-const SB_BSIZE: u64 = 8
-const SB_BLOCKS: u64 = 16
-const SB_INODES: u64 = 24
-const SB_BITMAP: u64 = 32
-const SB_ITABLE: u64 = 40
-const SB_DATA: u64 = 48
-const SB_ROOT: u64 = 56
-const SB_VERSION: u64 = 64
-const SB_BMBLOCKS: u64 = 72
-const SB_ISIZE: u64 = 80
-const SB_DIRENT: u64 = 88
-const SB_NAMELEN: u64 = 96
 const SB_BITBLOCKS: u64 = 72
-// ------------------------------------------------------ RUNDE FSROBUST
-const SB_JSTART: u64 = 104
-const SB_JBLOCKS: u64 = 112
-const OFS_V1: u64 = 1
-const OFS_V2: u64 = 2
-const OFS_V3: u64 = 3
 
-// ------------------------------------------------------ the scratch area
+const EPB: u64 = 16
 
-// ------------------------------------------------------------ round K5
-//
-// EVERY CRITICAL SECTION OF THIS FILE GETS A LOCK. Up to round K2 the six
-// places below made do with `sched.irq_save` -- turning interrupts off,
-// which keeps this core's own handlers out of a half-written superblock
-// and keeps NOTHING out on a machine with four cores. The pairs were
-// already there and already correct, so the change is one word each: the
-// same places now take `atomic.L_FS` as well.
-//
-// The lock is never held while another lock is taken. `blk.fi` and the
-// two drivers under it have none of their own, and nothing in this file
-// calls the scheduler between `enter` and `leave` -- which is the rule
-// that makes this kernel's locks unable to deadlock (see
-// sched.fi::create).
-//
-// IT IS HELD WHILE THE SAME LOCK IS TAKEN AGAIN, THOUGH, and the first
-// version of this round deadlocked on exactly that: `format` writes the
-// root directory through `dir_init`, which writes through `write_at`,
-// which is one of the six entry points that take the lock. The core sat
-// waiting for a lock it was holding itself, with interrupts off, and the
-// machine went quiet at "fs: format ".
-//
-// So the pair below is RE-ENTRANT on the same core: if the lock already
-// belongs to this core, the nested call only notes that it must not give
-// it back. That is safe to decide by reading the owner word, because
-// interrupts are off from the line above -- no other core can have
-// written THIS core's number into it. Bit 63 of the saved flags carries
-// the note; the processor never sets it, and `sched.irq_restore` only
-// looks at bit 9.
-fn free(state: u64) -> bool {
-    return !fslock.mine(state)
+fn block_of(state: u64, ino: u64, index: u64) -> u64 {
+    return fscread.block_of(state, ino, index)
 }
 
-fn ready(state: u64) -> bool {
-    return kstate.get(state, kstate.FS_READY) != 0
-}
-
-fn enter(state: u64) -> u64 {
-    let flags: u64 = fslock.enter(state)
-    ofsj.begin(state)
-    return flags
-}
-
-fn leave(state: u64, flags: u64) {
-    let _ok: bool = ofsj.commit_lazy(state)
-    fslock.leave(state, flags)
-}
-
-fn lock_only(state: u64) -> u64 {
-    return fslock.enter(state)
-}
-
-fn unlock_only(state: u64, flags: u64) {
-    fslock.leave(state, flags)
-}
-
-fn flags_nested(flags: u64) -> bool {
-    return fslock.nested(flags)
-}
-
-#[inline]
 fn buf_sb(state: u64) -> u64 {
-    return state + kstate.FS_OFF
-}
-
-#[inline]
-fn buf_in(state: u64) -> u64 {
-    return state + kstate.FS_INODE_BUF
-}
-
-#[inline]
-fn inode_block_load(state: u64, lba: u64) -> bool {
-    if ofsj.held(state, lba) {
-        ofsj.held_drop()
-        return true
-    }
-    return ofsj.read(state, lba, buf_in(state))
-}
-
-#[inline]
-fn inode_block_peek(state: u64, lba: u64) -> bool {
-    if ofsj.held(state, lba) {
-        return true
-    }
-    if !ofsj.read(state, lba, buf_in(state)) {
-        return false
-    }
-    ofsj.hold(state, lba)
-    return true
-}
-
-#[inline]
-fn buf_dt(state: u64) -> u64 {
-    return state + kstate.FS_OFF + 1024
-}
-
-#[inline]
-fn buf_bm(state: u64) -> u64 {
-    return state + kstate.FS_OFF + 1536
-}
-
-#[inline]
-fn buf_ib(state: u64) -> u64 {
-    return state + kstate.FS_OFF + 2048
-}
-
-#[inline]
-fn buf_nm(state: u64) -> u64 {
-    return state + kstate.FS_OFF + 2560
+    return fscgeom.buf_sb(state)
 }
 
 fn buf_zz(state: u64) -> u64 {
-    return state + kstate.FS_OFF + 3072
+    return fscgeom.buf_zz(state)
 }
 
-// Round K4: the SECOND level of the double indirect block. It cannot share
-// a buffer with `buf_ib` -- walking two levels means holding both -- and it
-// cannot be `buf_zz` either, because `block_alloc` writes into that one to
-// zero a fresh block.
-#[inline]
-fn buf_i2(state: u64) -> u64 {
-    return state + kstate.FS_OFF + 3584
+fn geom_ext(state: u64, xbm: u64, xit: u64, xin: u64) {
+    fscgeom.geom_ext(state, xbm, xit, xin)
 }
 
-fn copy(from: u64, to: u64, n: u64) {
-    arch.copy_octets(to, from, n)
+fn geom_total(state: u64, n: u64) {
+    fscgeom.geom_total(state, n)
 }
 
-fn root(state: u64) -> u64 {
-    return kstate.get(state, kstate.FS_ROOT)
+fn base_cover(state: u64) -> u64 {
+    return fscgeom.base_cover(state)
 }
 
-// ---------------------------------------------------------- Runde K13
-
-fn version(state: u64) -> u64 {
-    if kstate.mode_on(state, kstate.M_FORCEV2) {
-        return OFS_V2
-    }
-    let v: u64 = kstate.get(state, kstate.K13_OFF + kstate.U_FSVER)
-    if v == 0 {
-        return OFS_V1
-    }
-    return v
-}
-
-fn directs(state: u64) -> u64 {
-    if version(state) >= OFS_V2 {
-        return DIRECT_V2
-    }
-    return DIRECT_V1
-}
-
-// ---------------------------------------------------------- RUNDE OFS3
-fn inode_ctime(state: u64, ino: u64) -> u64 {
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    return inode_get(state, ino, I_CTIME)
-}
-
-fn inode_mtime(state: u64, ino: u64) -> u64 {
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    return inode_get(state, ino, I_MTIME)
-}
-
-fn inode_atime(state: u64, ino: u64) -> u64 {
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    return inode_get(state, ino, I_ATIME)
-}
-
-fn set_times(state: u64, ino: u64, c: u64, m: u64, a: u64) -> bool {
-    if version(state) < OFS_V3 {
-        return false
-    }
-    if ino == 0 || ino > inode_count(state) {
-        return false
-    }
-    let flags: u64 = enter(state)
-    if !inode_block_load(state, inode_block_of(state, ino)) {
-        leave(state, flags)
-        return false
-    }
-    let at: u64 = buf_in(state) + inode_off(state, ino)
-    if c != 0 {
-        regio.write64(at + I_CTIME, c)
-    }
-    if m != 0 {
-        regio.write64(at + I_MTIME, m)
-    }
-    if a != 0 {
-        regio.write64(at + I_ATIME, a)
-    }
-    let r: bool = ofsj.write(state, inode_block_of(state, ino), buf_in(state))
-    leave(state, flags)
-    return r
-}
-
-fn touch_atime(state: u64, ino: u64) {
-    if version(state) < OFS_V3 {
-        return
-    }
-    if kstate.mode_on(state, kstate.O_NOATIME) {
-        return
-    }
-    let nun: u64 = time.now_sec(state)
-    if nun == 0 {
-        return
-    }
-    // r1181: RELATIME. The old rule (write whenever the second changed) made every poller that opens a config file once a
-    // second cost one journalled inode write per file and second (measured: the taskbar alone, ~4.4 sector writes/s = 1139
-    // outw/s of PIO in an idle desktop). Like Linux `relatime`: write only when the access time is not newer than the
-    // modification/creation time (the first read after a change) or is older than a day. A stamp from the FUTURE (image
-    // built on a host whose clock is ahead, RTC zone not known yet) says nothing about "changed since" and is ignored.
-    let at: u64 = inode_get(state, ino, I_ATIME)
-    let mt: u64 = inode_get(state, ino, I_MTIME)
-    let ct: u64 = inode_get(state, ino, I_CTIME)
-    if at == nun {
-        return
-    }
-    if at != 0 && at <= nun && nun - at < ATIME_STALE && (mt > nun || at > mt) && (ct > nun || at > ct) {
-        return
-    }
-    set_times(state, ino, 0, 0, nun)
-}
-const ATIME_STALE: u64 = 86400
-
-fn touch_mtime(state: u64, ino: u64) {
-    if version(state) < OFS_V3 {
-        return
-    }
-    let nun: u64 = time.now_sec(state)
-    if nun == 0 || inode_get(state, ino, I_MTIME) == nun {
-        return
-    }
-    set_times(state, ino, 0, nun, 0)
-}
-
-fn inode_mode(state: u64, ino: u64) -> u64 {
-    if version(state) < OFS_V2 {
-        return 493 // 0o755
-    }
-    return inode_get(state, ino, I_MODE) & 4095
-}
-
-fn inode_uid(state: u64, ino: u64) -> u64 {
-    if version(state) < OFS_V2 {
-        return 0
-    }
-    return inode_get(state, ino, I_UID)
-}
-
-fn inode_gid(state: u64, ino: u64) -> u64 {
-    if version(state) < OFS_V2 {
-        return 0
-    }
-    return inode_get(state, ino, I_GID)
-}
-
-fn inode_is_fifo(state: u64, ino: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    return (inode_get(state, ino, I_MODE) & FIFO_BIT) != 0
-}
-
-fn inode_is_sock(state: u64, ino: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    return (inode_get(state, ino, I_MODE) & SOCK_BIT) != 0
-}
-
-fn mark_sock(state: u64, ino: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    let flags: u64 = enter(state)
-    let r: bool = inode_set(state, ino, I_MODE, inode_get(state, ino, I_MODE) | SOCK_BIT)
-    leave(state, flags)
-    return r
-}
-
-fn mark_fifo(state: u64, ino: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    let flags: u64 = enter(state)
-    let r: bool = inode_set(state, ino, I_MODE, inode_get(state, ino, I_MODE) | FIFO_BIT)
-    leave(state, flags)
-    return r
-}
-
-fn set_mode(state: u64, ino: u64, mode: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    let flags: u64 = enter(state)
-    let r: bool = inode_set(state, ino, I_MODE, (mode & 4095) | (inode_get(state, ino, I_MODE) & NODE_BITS))
-    leave(state, flags)
-    return r
-}
-
-fn set_owner(state: u64, ino: u64, uid: u64, gid: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    let flags: u64 = enter(state)
-    var r: bool = true
-    if uid != (0 -% 1) {
-        r = inode_set(state, ino, I_UID, uid)
-    }
-    if r && gid != (0 -% 1) {
-        r = inode_set(state, ino, I_GID, gid)
-    }
-    leave(state, flags)
-    return r
-}
-
-fn set_meta(state: u64, ino: u64, mode: u64, uid: u64, gid: u64) -> bool {
-    if version(state) < OFS_V2 {
-        return false
-    }
-    let flags: u64 = enter(state)
-    var r: bool = inode_set(state, ino, I_MODE, (mode & 4095) | (inode_get(state, ino, I_MODE) & NODE_BITS))
-    if r {
-        r = inode_set(state, ino, I_UID, uid)
-    }
-    if r {
-        r = inode_set(state, ino, I_GID, gid)
-    }
-    leave(state, flags)
-    return r
-}
-
-// ---------------------------------------------------------- the inodes
-
-fn inode_slot(state: u64, ino: u64) -> u64 {
-    let base: u64 = base_inodes(state)
-    if ino <= base {
-        return ino - 1
-    }
-    return ino - 1 - base
-}
-
-fn inode_block_of(state: u64, ino: u64) -> u64 {
-    let slot: u64 = inode_slot(state, ino) / inodes_per_block(state)
-    if ino <= base_inodes(state) {
-        return itable(state) + slot
-    }
-    return kstate.get(state, kstate.FSG_OFF + G_XIT) + slot
-}
-
-fn inode_off(state: u64, ino: u64) -> u64 {
-    return (inode_slot(state, ino) % inodes_per_block(state)) * inode_bytes(state)
-}
-
-//     desk: start /bin/taskbar  pid=0
-//     elf: refused, reason 1  no such file
-//     desk: start /bin/launcher pid=0
-//     elf: refused, reason 2  not a plain file
-fn put_attrs(state: u64, lba: u64, idx: u64, at: u64) {
-    var mtime: u64 = 0
-    var ctime: u64 = 0
-    var atime: u64 = 0
-    if version(state) >= OFS_V3 {
-        mtime = kstate.get(at, I_MTIME)
-        ctime = kstate.get(at, I_CTIME)
-        atime = kstate.get(at, I_ATIME)
-    }
-    iattr.put(state, lba, idx, kstate.get(at, I_TYPE), kstate.get(at, I_SIZE), kstate.get(at, I_MODE),
-        kstate.get(at, I_UID), kstate.get(at, I_GID), mtime, ctime, atime)
-    iattr.put_pointers(lba, idx, at)
-}
-
-fn inode_get(state: u64, ino: u64, field: u64) -> u64 {
-    if ino == 0 || ino > inode_count(state) {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    var v: u64 = 0
-    let which: u64 = iattr.which_of(field)
-    let lba: u64 = inode_block_of(state, ino)
-    let off: u64 = inode_off(state, ino)
-    if which != iattr.MISS {
-        v = iattr.get(state, lba, off / inode_bytes(state), which)
-        if v != iattr.MISS {
-            leave(state, flags)
-            return v
-        }
-        v = 0
-    }
-    if inode_block_peek(state, lba) {
-        let at: u64 = buf_in(state) + off
-        v = kstate.get(at, field)
-        if which != iattr.MISS {
-            put_attrs(state, lba, off / inode_bytes(state), at)
-        }
-    }
-    leave(state, flags)
-    return v
-}
-
-fn inode_perm_slow(state: u64, ino: u64, out: u64) {
-    *(out as *mut u64) = inode_type(state, ino)
-    *((out + 8) as *mut u64) = inode_mode(state, ino)
-    *((out + 16) as *mut u64) = inode_uid(state, ino)
-    *((out + 24) as *mut u64) = inode_gid(state, ino)
-}
-
-fn inode_perm(state: u64, ino: u64, out: u64) {
-    if ino == 0 || ino > inode_count(state) || version(state) < OFS_V2 {
-        inode_perm_slow(state, ino, out)
-        return
-    }
-    let flags: u64 = enter(state)
-    inode_perm_locked(state, ino, out)
-    leave(state, flags)
-}
-
-fn inode_perm_locked(state: u64, ino: u64, out: u64) {
-    if ino == 0 || ino > inode_count(state) || version(state) < OFS_V2 {
-        inode_perm_slow(state, ino, out)
-        return
-    }
-    let lba: u64 = inode_block_of(state, ino)
-    let idx: u64 = inode_slot(state, ino) % inodes_per_block(state)
-    if !iattr.perm_get(state, lba, idx, out) {
-        inode_perm_slow(state, ino, out)
-        return
-    }
-    *((out + 8) as *mut u64) = kstate.get(out, 8) & 4095
-}
-
-fn inode_set(state: u64, ino: u64, field: u64, v: u64) -> bool {
-    if ino == 0 || ino > inode_count(state) {
-        return false
-    }
-    let flags: u64 = enter(state)
-    var ok: bool = false
-    if inode_block_load(state, inode_block_of(state, ino)) {
-        regio.write64(buf_in(state) + inode_off(state, ino) + field, v)
-        ok = ofsj.write(state, inode_block_of(state, ino), buf_in(state))
-    }
-    leave(state, flags)
-    return ok
-}
-
-fn inode_type(state: u64, ino: u64) -> u64 {
-    return inode_get(state, ino, I_TYPE)
-}
-
-fn inode_size(state: u64, ino: u64) -> u64 {
-    return inode_get(state, ino, I_SIZE)
-}
-
-fn inode_get_blind(state: u64, ino: u64, field: u64) -> u64 {
-    if ino == 0 || ino > inode_count(state) {
-        return 0
-    }
-    if !inode_block_peek(state, inode_block_of(state, ino)) {
-        return 0
-    }
-    return regio.read64(buf_in(state) + inode_off(state, ino) + field)
-}
-
-fn race_ino(state: u64, index: u64) -> u64 {
-    let ipb: u64 = inodes_per_block(state)
-    if ipb == 0 {
-        return 1
-    }
-    let ino: u64 = 1 + index * ipb
-    if ino == 0 || ino > inode_count(state) {
-        return 1
-    }
-    return ino
-}
-
-fn race_soll(state: u64, index: u64) -> u64 {
-    return inode_get(state, race_ino(state, index), I_TYPE)
-}
-
-fn race_core(state: u64, index: u64, soll: u64, runden: u64,
-    blind: bool) -> u64 {
-    let ino: u64 = race_ino(state, index)
-    var errors: u64 = 0
-    var i: u64 = 0
-    while i < runden {
-        var v: u64 = 0
-        if blind {
-            v = inode_get_blind(state, ino, I_TYPE)
-        } else {
-            v = inode_get(state, ino, I_TYPE)
-        }
-        if v != soll {
-            errors = errors + 1
-        }
-        i = i + 1
-    }
-    return errors
-}
-
-// A whole inode at once: cheaper than eighteen single writes, and it is
-// the only way a new inode gets a clean state.
-fn inode_init(state: u64, ino: u64, kind: u64) -> bool {
-    let flags: u64 = enter(state)
-    dirindex.touch(state, ino)
-    if !inode_block_load(state, inode_block_of(state, ino)) {
-        leave(state, flags)
-        return false
-    }
-    let at: u64 = buf_in(state) + inode_off(state, ino)
-    octets.zero(at, inode_bytes(state))
-    regio.write64(at + I_TYPE, kind)
-    regio.write64(at + I_NLINK, 1)
-    if version(state) >= OFS_V3 {
-        let nun: u64 = time.now_sec(state)
-        regio.write64(at + I_CTIME, nun)
-        regio.write64(at + I_MTIME, nun)
-        regio.write64(at + I_ATIME, nun)
-    }
-    let ok: bool = ofsj.write(state, inode_block_of(state, ino),
-        buf_in(state))
-    leave(state, flags)
-    return ok
-}
-
-fn inode_zap(state: u64, ino: u64) -> bool {
-    if ino == 0 || ino > inode_count(state) {
-        return false
-    }
-    let flags: u64 = enter(state)
-    if !inode_block_load(state, inode_block_of(state, ino)) {
-        leave(state, flags)
-        return false
-    }
-    let at: u64 = buf_in(state) + inode_off(state, ino)
-    octets.zero(at, inode_bytes(state))
-    regio.write64(at + I_TYPE, T_FILE)
-    regio.write64(at + I_NLINK, 1)
-    if version(state) >= OFS_V2 {
-        regio.write64(at + I_MODE, 420)
-    }
-    if version(state) >= OFS_V3 {
-        let t: u64 = time.now_sec(state)
-        regio.write64(at + I_CTIME, t)
-        regio.write64(at + I_MTIME, t)
-        regio.write64(at + I_ATIME, t)
-    }
-    let ok: bool = ofsj.write(state, inode_block_of(state, ino), buf_in(state))
-    leave(state, flags)
-    return ok
-}
-
-fn inode_scan_free(state: u64, from: u64, to: u64) -> u64 {
-    var ino: u64 = from
-    while ino <= to {
-        if inode_get(state, ino, I_TYPE) == T_FREE {
-            return ino
-        }
-        ino = ino + 1
-    }
-    return 0
-}
-
-fn inode_alloc(state: u64, kind: u64) -> u64 {
-    wbscope.before_alloc(state)
-    let last: u64 = inode_count(state)
-    var start: u64 = kstate.get(state, kstate.FSG_OFF + G_IHINT)
-    if start < 1 || start > last {
-        start = 1
-    }
-    var ino: u64 = inode_scan_free(state, start, last)
-    if ino == 0 && start > 1 {
-        ino = inode_scan_free(state, 1, start - 1)
-    }
-    if ino == 0 && reclaim_for_space(state) {
-        ino = inode_scan_free(state, 1, last)
-    }
-    if ino == 0 {
-        return 0
-    }
-    if !inode_init(state, ino, kind) {
-        return 0
-    }
-    kstate.set(state, kstate.FSG_OFF + G_IHINT, ino + 1)
-    return ino
-}
-
-fn inode_release(state: u64, ino: u64) -> bool {
-    wbscope.mark_freed(state)
-    return inode_free_now(state, ino)
-}
-
-fn inode_free_now(state: u64, ino: u64) -> bool {
-    let hint: u64 = kstate.get(state, kstate.FSG_OFF + G_IHINT)
-    if hint != 0 && ino < hint {
-        kstate.set(state, kstate.FSG_OFF + G_IHINT, ino)
-    }
-    pcache.drop_ino(state, ino)
-    fileshare.drop_ino(state, ino)
-    return inode_set(state, ino, I_TYPE, T_FREE)
-}
-
-fn used_in_region(state: u64, first: u64, count: u64) -> u64 {
-    var n: u64 = 0
-    var b: u64 = 0
-    let ipb: u64 = inodes_per_block(state)
-    let isz: u64 = inode_bytes(state)
-    while b * ipb < count {
-        if ofsj.read(state, first + b, buf_in(state)) {
-            var k: u64 = 0
-            while k < ipb && b * ipb + k < count {
-                if regio.read64(buf_in(state) + k * isz + I_TYPE) != T_FREE {
-                    n = n + 1
-                }
-                k = k + 1
-            }
-        }
-        b = b + 1
-    }
-    return n
-}
-
-fn used_inodes(state: u64) -> u64 {
-    let flags: u64 = enter(state)
-    let n: u64 = used_in_region(state, itable(state), base_inodes(state))
-        + used_in_region(state, kstate.get(state, kstate.FSG_OFF + G_XIT),
-            ext_inodes(state))
-    leave(state, flags)
-    return n - deferfree.queued_inodes(state)
-}
-
-// ---------------------------------------------------------- the bitmap
-
-// ---------------------------------------------------------- RUNDE OFS3
-fn bm_block_of(state: u64, b: u64) -> u64 {
-    let cover: u64 = base_cover(state)
-    if b < cover {
-        return bm_start(state) + b / BITS_PER_BLOCK
-    }
-    return kstate.get(state, kstate.FSG_OFF + G_XBM) + (b - cover) / BITS_PER_BLOCK
-}
-
-fn bm_byte(b: u64) -> u64 {
-    return (b % BITS_PER_BLOCK) / 8
-}
-
-static mut data_overwrite: u64 = 0
-static mut leaf_alloc: u64 = 0
-static mut dir_zone: u64 = 0
-static mut dir_cursor: u64 = 0
-static mut zeroed_block: u64 = 0
-
-fn leaf_overwrite_pending() -> bool {
-    return data_overwrite != 0 && leaf_alloc != 0
-}
-
-fn block_alloc_leaf(state: u64) -> u64 {
-    leaf_alloc = 1
-    let b: u64 = block_alloc(state)
-    leaf_alloc = 0
-    return b
-}
-
-fn block_alloc_for(state: u64, ino: u64, index: u64) -> u64 {
-    if index != 0 && inode_type(state, ino) == T_DIR {
-        dir_zone = 1
-    }
-    let b: u64 = block_alloc_leaf(state)
-    dir_zone = 0
-    return b
-}
-
-fn walk_leaf(state: u64, block: u64, k: u64, grow: bool) -> u64 {
-    leaf_alloc = 1
-    let b: u64 = walk_level(state, block, k, grow)
-    leaf_alloc = 0
-    return b
-}
-
-static mut run_left: u64 = 0
-static mut reserve_next: u64 = 0
-static mut reserve_left: u64 = 0
-
-fn reserve_take() -> u64 {
-    let b: u64 = reserve_next
-    reserve_next = b + 1
-    reserve_left = reserve_left - 1
-    return b
-}
-
-fn reserve_release(state: u64) {
-    run_left = 0
-    while reserve_left != 0 {
-        block_clear_bit(state, reserve_take())
-    }
-}
-
-fn claim_run(state: u64) {
-    wbscope.before_alloc(state)
-    var lim: u64 = max_blocks(state)
-    if total_blocks(state) < lim {
-        lim = total_blocks(state)
-    }
-    let von: u64 = data_start(state)
-    var b: u64 = kstate.get(state, kstate.FSG_OFF + G_HINT)
-    if b < von || b >= lim {
-        b = von
-    }
-    var kb: u64 = 0
-    var first: u64 = 0
-    var count: u64 = 0
-    while b < lim && count == 0 {
-        kb = bm_block_of(state, b)
-        if !bm_load(state, kb) {
-            return
-        }
-        var ende: u64 = (b / BITS_PER_BLOCK + 1) * BITS_PER_BLOCK
-        if ende > lim {
-            ende = lim
-        }
-        while b < ende && (kstate.get8(buf_bm(state) + bm_byte(b)) & (1 << (b % 8))) != 0 {
-            b = b + 1
-        }
-        first = b
-        while b < ende && count < run_left {
-            let p: u64 = buf_bm(state) + bm_byte(b)
-            let bit: u64 = 1 << (b % 8)
-            if (kstate.get8(p) & bit) != 0 {
-                break
-            }
-            if bit == 1 && ende - b >= 8 && run_left - count >= 8 && kstate.get8(p) == 0 {
-                kstate.set8(p, 255)
-                b = b + 8
-                count = count + 8
-            } else {
-                kstate.set8(p, (kstate.get8(p) | bit) as u8)
-                b = b + 1
-                count = count + 1
-            }
-        }
-    }
-    if count == 0 {
-        return
-    }
-    wbscope.mark_struct(state)
-    if !bm_store(state, kb) {
-        freecount.invalidate()
-        return
-    }
-    var i: u64 = 0
-    while i < count {
-        freecount.claimed()
-        i = i + 1
-    }
-    kstate.set(state, kstate.FSG_OFF + G_HINT, first + count - 1)
-    reserve_next = first
-    reserve_left = count
-}
-
-fn block_alloc(state: u64) -> u64 {
-    if run_left != 0 && leaf_overwrite_pending() {
-        if reserve_left == 0 {
-            claim_run(state)
-        }
-        if reserve_left != 0 {
-            return reserve_take()
-        }
-    }
-    wbscope.before_alloc(state)
-    let last: u64 = total_blocks(state)
-    var lim: u64 = max_blocks(state)
-    if last < lim {
-        lim = last
-    }
-    let von: u64 = data_start(state)
-    if von >= lim {
-        return 0
-    }
-    if dir_zone != 0 {
-        let top: u64 = search_free_down(state, von, lim)
-        if top != 0 {
-            return top
-        }
-    }
-    var start: u64 = kstate.get(state, kstate.FSG_OFF + G_HINT)
-    if start < von || start >= lim {
-        start = von
-    }
-    let got: u64 = search_free(state, start, lim)
-    if got != 0 {
-        return got
-    }
-    let wrapped: u64 = search_free(state, von, start)
-    if wrapped != 0 || !reclaim_for_space(state) {
-        return wrapped
-    }
-    return search_free(state, von, lim)
-}
-
-fn search_free(state: u64, von: u64, bis: u64) -> u64 {
-    var b: u64 = von
-    while b < bis {
-        let kb: u64 = bm_block_of(state, b)
-        if !bm_load(state, kb) {
-            return 0
-        }
-        var ende: u64 = (b / BITS_PER_BLOCK + 1) * BITS_PER_BLOCK
-        if ende > bis {
-            ende = bis
-        }
-        var fund: u64 = 0
-        while b < ende && fund == 0 {
-            let p: u64 = buf_bm(state) + bm_byte(b)
-            if (kstate.get8(p) & (1 << (b % 8))) == 0 {
-                kstate.set8(p, (kstate.get8(p) | (1 << (b % 8))) as u8)
-                fund = b
-            } else {
-                b = b + 1
-            }
-        }
-        if fund != 0 {
-            let got: u64 = claim_block(state, kb, fund)
-            if got != 0 {
-                kstate.set(state, kstate.FSG_OFF + G_HINT, got)
-            }
-            return got
-        }
-    }
-    return 0
-}
-
-fn claim_block(state: u64, kb: u64, fund: u64) -> u64 {
-    wbscope.mark_struct(state)
-    if !bm_store(state, kb) {
-        freecount.invalidate()
-        return 0
-    }
-    freecount.claimed()
-    if !leaf_overwrite_pending() {
-        octets.zero(buf_zz(state), BS)
-        if ofsj.write(state, fund, buf_zz(state)) {
-            zeroed_block = fund
-        }
-    }
-    return fund
-}
-
-fn search_free_down(state: u64, von: u64, bis: u64) -> u64 {
-    var top: u64 = bis
-    if dir_cursor != 0 && dir_cursor < bis {
-        top = dir_cursor
-    }
-    while top > von {
-        let kb: u64 = bm_block_of(state, top - 1)
-        if !bm_load(state, kb) {
-            return 0
-        }
-        var floor: u64 = ((top - 1) / BITS_PER_BLOCK) * BITS_PER_BLOCK
-        if floor < von {
-            floor = von
-        }
-        while top > floor {
-            let b: u64 = top - 1
-            let p: u64 = buf_bm(state) + bm_byte(b)
-            if (kstate.get8(p) & (1 << (b % 8))) == 0 {
-                kstate.set8(p, (kstate.get8(p) | (1 << (b % 8))) as u8)
-                let got: u64 = claim_block(state, kb, b)
-                if got != 0 {
-                    dir_cursor = got
-                }
-                return got
-            }
-            top = b
-        }
-    }
-    return 0
-}
-
-const FB_NONE: u64 = 0xFFFFFFFFFFFFFFFF
-
-static mut fb_on: u64 = 0
-static mut fb_kb: u64 = 0xFFFFFFFFFFFFFFFF
-
-fn free_flush(state: u64) -> bool {
-    if fb_kb == FB_NONE {
-        return true
-    }
-    let kb: u64 = fb_kb
-    fb_kb = FB_NONE
-    if !ofsj.enabled(state) && blk.lazy_hold(state, kb, buf_bm(state)) {
-        return true
-    }
-    return ofsj.write(state, kb, buf_bm(state))
-}
-
-fn bm_read(state: u64, kb: u64) -> bool {
-    if blk.lazy_holds(state, kb, buf_bm(state)) {
-        return true
-    }
-    if !blk.lazy_settle(state) {
-        return false
-    }
-    return ofsj.read(state, kb, buf_bm(state))
-}
-
-fn free_batch_begin() {
-    fb_on = 1
-    fb_kb = FB_NONE
-}
-
-fn free_batch_end(state: u64) {
-    let _ok: bool = free_flush(state)
-    fb_on = 0
-}
-
-fn bm_load(state: u64, kb: u64) -> bool {
-    if fb_on == 0 {
-        return bm_read(state, kb)
-    }
-    if fb_kb == kb {
-        return true
-    }
-    if !free_flush(state) || !bm_read(state, kb) {
-        return false
-    }
-    fb_kb = kb
-    return true
-}
-
-fn bm_store(state: u64, kb: u64) -> bool {
-    if fb_on != 0 {
-        return true
-    }
-    blk.lazy_drop(state, kb, buf_bm(state))
-    return ofsj.write(state, kb, buf_bm(state))
-}
-
-fn block_free(state: u64, b: u64) {
-    iattr.leaf_drop()
-    if b < data_start(state) || b >= total_blocks(state) {
-        return
-    }
-    if b >= max_blocks(state) {
-        return
-    }
-    if deferfree.active() && deferfree.push_block(state, b) {
-        return
-    }
-    wbscope.mark_freed(state)
-    block_clear_bit(state, b)
-}
-
-fn block_clear_bit(state: u64, b: u64) {
-    let kb: u64 = bm_block_of(state, b)
-    if !bm_load(state, kb) {
-        return
-    }
-    let p: u64 = buf_bm(state) + bm_byte(b)
-    let was_set: bool = (kstate.get8(p) & (1 << (b % 8))) != 0
-    kstate.set8(p, (kstate.get8(p) & (255 ^ (1 << (b % 8)))) as u8)
-    if !bm_store(state, kb) {
-        freecount.invalidate()
-    } else if was_set {
-        freecount.released()
-    }
-    if b < kstate.get(state, kstate.FSG_OFF + G_HINT) {
-        kstate.set(state, kstate.FSG_OFF + G_HINT, b)
-    }
-    if dir_cursor != 0 && b >= dir_cursor {
-        dir_cursor = b + 1
-    }
-}
-
-fn free_blocks(state: u64) -> u64 {
-    let flags: u64 = enter(state)
-    var n: u64 = 0
-    if freecount.known() {
-        n = freecount.value()
-    } else {
-        n = scan_free_blocks(state)
-    }
-    leave(state, flags)
-    return n + deferfree.queued_blocks(state)
-}
-
-fn scan_free_blocks(state: u64) -> u64 {
-    let last: u64 = total_blocks(state)
-    var lim: u64 = max_blocks(state)
-    if last < lim {
-        lim = last
-    }
-    var n: u64 = 0
-    var b: u64 = 0
-    while b < lim {
-        let kb: u64 = bm_block_of(state, b)
-        if !bm_read(state, kb) {
-            return n
-        }
-        var ende: u64 = (b / BITS_PER_BLOCK + 1) * BITS_PER_BLOCK
-        if ende > lim {
-            ende = lim
-        }
-        while b < ende {
-            let rest: u64 = ende - b
-            if (b % 64) == 0 && rest >= 64 {
-                n = n + 64 - bitcount.popcount64(kstate.get(state, buf_bm(state) - state + bm_byte(b)))
-                b = b + 64
-            } else {
-                if (kstate.get8(buf_bm(state) + bm_byte(b))
-                    & (1 << (b % 8))) == 0 {
-                    n = n + 1
-                }
-                b = b + 1
-            }
-        }
-    }
-    freecount.store(n)
-    return n
-}
-
-// The `index`-th block of a file. With `grow` a missing one is created --
-// that is what makes a file grow.
-fn block_of(state: u64, ino: u64, index: u64) -> u64 {
-    let flags: u64 = enter(state)
-    let b: u64 = file_block(state, ino, index, false)
-    leave(state, flags)
-    return b
-}
-
-fn file_block(state: u64, ino: u64, index: u64, grow: bool) -> u64 {
-    let dn: u64 = directs(state)
-    if index < dn {
-        let b: u64 = inode_get(state, ino, I_DIRECT + index * 8)
-        if b != 0 || !grow {
-            return b
-        }
-        let fresh: u64 = block_alloc_for(state, ino, index)
-        if fresh == 0 {
-            return 0
-        }
-        inode_set(state, ino, I_DIRECT + index * 8, fresh)
-        return fresh
-    }
-    let k: u64 = index - dn
-    if k < PER_BLOCK {
-        return single_block(state, ino, k, grow)
-    }
-    let d: u64 = k - PER_BLOCK
-    if d < PER_BLOCK * PER_BLOCK {
-        return double_block(state, ino, d, grow)
-    }
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    let t: u64 = d - PER_BLOCK * PER_BLOCK
-    if t < PER_BLOCK * PER_BLOCK * PER_BLOCK {
-        return triple_block(state, ino, t, grow)
-    }
-    let q: u64 = t - PER_BLOCK * PER_BLOCK * PER_BLOCK
-    if q >= PER_BLOCK * PER_BLOCK * PER_BLOCK * PER_BLOCK {
-        return 0
-    }
-    return quad_block(state, ino, q, grow)
-}
-
-fn quad_block(state: u64, ino: u64, q: u64, grow: bool) -> u64 {
-    var l1: u64 = inode_get(state, ino, I_QINDIRECT)
-    if l1 == 0 {
-        if !grow {
-            return 0
-        }
-        l1 = block_alloc(state)
-        if l1 == 0 {
-            return 0
-        }
-        inode_set(state, ino, I_QINDIRECT, l1)
-    }
-    let l2: u64 = walk_level(state, l1, q / (PER_BLOCK * PER_BLOCK * PER_BLOCK), grow)
-    if l2 == 0 {
-        return 0
-    }
-    let l3: u64 = walk_level(state, l2, (q / (PER_BLOCK * PER_BLOCK)) % PER_BLOCK, grow)
-    if l3 == 0 {
-        return 0
-    }
-    let l4: u64 = walk_level(state, l3, (q / PER_BLOCK) % PER_BLOCK, grow)
-    if l4 == 0 {
-        return 0
-    }
-    return walk_leaf(state, l4, q % PER_BLOCK, grow)
-}
-
-fn ptr_at(state: u64, block: u64, k: u64) -> u64 {
-    if !ofsj.read(state, block, buf_ib(state)) {
-        return 0
-    }
-    return regio.read64(buf_ib(state) + k * 8)
-}
-
-fn free_quad(state: u64, q1: u64) {
-    var k1: u64 = 0
-    while k1 < PER_BLOCK {
-        let q2: u64 = ptr_at(state, q1, k1)
-        if q2 != 0 {
-            var k2: u64 = 0
-            while k2 < PER_BLOCK {
-                let q3: u64 = ptr_at(state, q2, k2)
-                if q3 != 0 {
-                    var k3: u64 = 0
-                    while k3 < PER_BLOCK {
-                        let q4: u64 = ptr_at(state, q3, k3)
-                        if q4 != 0 {
-                            free_dt(state, q4)
-                            block_free(state, q4)
-                        }
-                        k3 = k3 + 1
-                    }
-                    block_free(state, q3)
-                }
-                k2 = k2 + 1
-            }
-            block_free(state, q2)
-        }
-        k1 = k1 + 1
-    }
-    block_free(state, q1)
-}
-
-// The block behind the ONE indirect pointer of the inode: 64 of them.
-fn single_block(state: u64, ino: u64, k: u64, grow: bool) -> u64 {
-    var ib: u64 = inode_get(state, ino, I_INDIRECT)
-    if ib == 0 {
-        if !grow {
-            return 0
-        }
-        ib = block_alloc(state)
-        if ib == 0 {
-            return 0
-        }
-        inode_set(state, ino, I_INDIRECT, ib)
-    }
-    if !ofsj.read(state, ib, buf_ib(state)) {
-        return 0
-    }
-    let b: u64 = regio.read64(buf_ib(state) + k * 8)
-    if b != 0 || !grow {
-        return b
-    }
-    let fresh: u64 = block_alloc_for(state, ino, 1)
-    if fresh == 0 {
-        return 0
-    }
-    if !ofsj.read(state, ib, buf_ib(state)) {
-        return 0
-    }
-    regio.write64(buf_ib(state) + k * 8, fresh)
-    ofsj.write(state, ib, buf_ib(state))
-    return fresh
-}
-
-// ROUND K4: two levels. The block of the inode holds 64 pointers to
-// blocks, and each of THOSE holds 64 pointers to data -- 4096 blocks, and
-// with them the ceiling that made this round necessary is gone. Every
-// allocation happens BEFORE the buffer it belongs in is read: `block_alloc`
-// writes a block of its own, and a buffer held across it would come back
-// changed.
-fn double_block(state: u64, ino: u64, d: u64, grow: bool) -> u64 {
-    var l1: u64 = inode_get(state, ino, I_DINDIRECT)
-    if l1 == 0 {
-        if !grow {
-            return 0
-        }
-        l1 = block_alloc(state)
-        if l1 == 0 {
-            return 0
-        }
-        inode_set(state, ino, I_DINDIRECT, l1)
-    }
-    if !ofsj.read(state, l1, buf_ib(state)) {
-        return 0
-    }
-    let slot: u64 = d / PER_BLOCK
-    var l2: u64 = regio.read64(buf_ib(state) + slot * 8)
-    if l2 == 0 {
-        if !grow {
-            return 0
-        }
-        l2 = block_alloc(state)
-        if l2 == 0 {
-            return 0
-        }
-        if !ofsj.read(state, l1, buf_ib(state)) {
-            return 0
-        }
-        regio.write64(buf_ib(state) + slot * 8, l2)
-        ofsj.write(state, l1, buf_ib(state))
-    }
-    if !ofsj.read(state, l2, buf_i2(state)) {
-        return 0
-    }
-    let at: u64 = d % PER_BLOCK
-    let b: u64 = regio.read64(buf_i2(state) + at * 8)
-    if b != 0 || !grow {
-        return b
-    }
-    let fresh: u64 = block_alloc_for(state, ino, 1)
-    if fresh == 0 {
-        return 0
-    }
-    if !ofsj.read(state, l2, buf_i2(state)) {
-        return 0
-    }
-    regio.write64(buf_i2(state) + at * 8, fresh)
-    ofsj.write(state, l2, buf_i2(state))
-    return fresh
-}
-
-// ---------------------------------------------------------- RUNDE OFS3
-fn triple_block(state: u64, ino: u64, t: u64, grow: bool) -> u64 {
-    var l1: u64 = inode_get(state, ino, I_TINDIRECT)
-    if l1 == 0 {
-        if !grow {
-            return 0
-        }
-        l1 = block_alloc(state)
-        if l1 == 0 {
-            return 0
-        }
-        inode_set(state, ino, I_TINDIRECT, l1)
-    }
-    let i1: u64 = t / (PER_BLOCK * PER_BLOCK)
-    let l2: u64 = walk_level(state, l1, i1, grow)
-    if l2 == 0 {
-        return 0
-    }
-    let i2: u64 = (t / PER_BLOCK) % PER_BLOCK
-    let l3: u64 = walk_level(state, l2, i2, grow)
-    if l3 == 0 {
-        return 0
-    }
-    return walk_leaf(state, l3, t % PER_BLOCK, grow)
-}
-
-fn walk_level(state: u64, block: u64, k: u64, grow: bool) -> u64 {
-    if !ofsj.read(state, block, buf_ib(state)) {
-        return 0
-    }
-    let b: u64 = regio.read64(buf_ib(state) + k * 8)
-    if b != 0 || !grow {
-        return b
-    }
-    let fresh: u64 = block_alloc(state)
-    if fresh == 0 {
-        return 0
-    }
-    if !ofsj.read(state, block, buf_ib(state)) {
-        return 0
-    }
-    regio.write64(buf_ib(state) + k * 8, fresh)
-    if !ofsj.write(state, block, buf_ib(state)) {
-        return 0
-    }
-    return fresh
-}
-
-// Every block of a file back to the bitmap.
-fn file_truncate(state: u64, ino: u64) {
-    let flags: u64 = lock_only(state)
-    let scoped: bool = wbscope.begin(state)
-    file_truncate_run(state, ino)
-    let _flushed: bool = wbscope.finish(state, scoped)
-    unlock_only(state, flags)
-    pcache.drop_ino(state, ino)
-    fileshare.drop_ino(state, ino)
-    dirindex.touch(state, ino)
-}
-
-fn truncate_directs(state: u64, ino: u64) -> bool {
-    if ino == 0 || ino > inode_count(state) {
-        return false
-    }
-    let count: u64 = directs(state)
-    let lba: u64 = inode_block_of(state, ino)
-    var ptrs: [u64; 16] = [0 as u64; 16]
-    if !ofsj.read(state, lba, buf_in(state)) {
-        return false
-    }
-    let base: u64 = buf_in(state) + inode_off(state, ino)
-    let at: u64 = base + I_DIRECT
-    var more: bool = regio.read64(base + I_INDIRECT) != 0 || regio.read64(base + I_DINDIRECT) != 0
-    if version(state) >= OFS_V3 {
-        more = more || regio.read64(base + I_TINDIRECT) != 0 || regio.read64(base + I_QINDIRECT) != 0
-    }
-    var used: bool = false
-    var i: u64 = 0
-    while i < count {
-        let b: u64 = regio.read64(at + i * 8)
-        ptrs[i as usize] = b
-        if b != 0 {
-            used = true
-        }
-        i = i + 1
-    }
-    if !used {
-        return more
-    }
-    i = 0
-    while i < count {
-        if ptrs[i as usize] != 0 {
-            block_free(state, ptrs[i as usize])
-        }
-        i = i + 1
-    }
-    if !inode_block_load(state, lba) {
-        return more
-    }
-    i = 0
-    while i < count {
-        regio.write64(at + i * 8, 0)
-        i = i + 1
-    }
-    let _ok: bool = ofsj.write(state, lba, buf_in(state))
-    return more
-}
-
-fn truncate_indirects(state: u64, ino: u64) {
-    let ib: u64 = inode_get(state, ino, I_INDIRECT)
-    if ib != 0 {
-        free_pointers(state, ib)
-        block_free(state, ib)
-        inode_set(state, ino, I_INDIRECT, 0)
-    }
-    // ROUND K4: and the two levels under the double indirect pointer.
-    let l1: u64 = inode_get(state, ino, I_DINDIRECT)
-    if l1 != 0 {
-        if ofsj.read(state, l1, buf_ib(state)) {
-            var k: u64 = 0
-            while k < PER_BLOCK {
-                let l2: u64 = regio.read64(buf_ib(state) + k * 8)
-                if l2 != 0 {
-                    free_pointers(state, l2)
-                    block_free(state, l2)
-                    // `free_pointers` read over the buffer this loop walks.
-                    if !ofsj.read(state, l1, buf_ib(state)) {
-                        k = PER_BLOCK
-                    }
-                }
-                k = k + 1
-            }
-        }
-        block_free(state, l1)
-        inode_set(state, ino, I_DINDIRECT, 0)
-    }
-    if version(state) >= OFS_V3 {
-        let t1: u64 = inode_get(state, ino, I_TINDIRECT)
-        if t1 != 0 {
-            var k1: u64 = 0
-            while k1 < PER_BLOCK {
-                if !ofsj.read(state, t1, buf_ib(state)) {
-                    k1 = PER_BLOCK
-                } else {
-                    let t2: u64 = regio.read64(buf_ib(state) + k1 * 8)
-                    if t2 != 0 {
-                        var k2: u64 = 0
-                        while k2 < PER_BLOCK {
-                            if !ofsj.read(state, t2, buf_i2(state)) {
-                                k2 = PER_BLOCK
-                            } else {
-                                let t3: u64 = regio.read64(buf_i2(state) + k2 * 8)
-                                if t3 != 0 {
-                                    free_dt(state, t3)
-                                    block_free(state, t3)
-                                }
-                                k2 = k2 + 1
-                            }
-                        }
-                        block_free(state, t2)
-                    }
-                    k1 = k1 + 1
-                }
-            }
-            block_free(state, t1)
-            inode_set(state, ino, I_TINDIRECT, 0)
-        }
-        let qr: u64 = inode_get(state, ino, I_QINDIRECT)
-        if qr != 0 {
-            free_quad(state, qr)
-            inode_set(state, ino, I_QINDIRECT, 0)
-        }
-    }
-}
-
-fn file_truncate_run(state: u64, ino: u64) {
-    let vk_flags: u64 = enter(state)
-    reclaim_due(state)
-    deferfree.scope_begin(state)
-    free_batch_begin()
-    if truncate_directs(state, ino) {
-        truncate_indirects(state, ino)
-    }
-    free_batch_end(state)
-    size_write(state, ino, 0, false)
-    deferfree.scope_end()
-    deferfree.seal(state, blk.wb_epoch(state))
-    leave(state, vk_flags)
-}
-
-fn free_dt(state: u64, block: u64) {
-    if !ofsj.read(state, block, buf_dt(state)) {
-        return
-    }
-    var k: u64 = 0
-    while k < PER_BLOCK {
-        let b: u64 = regio.read64(buf_dt(state) + k * 8)
-        if b != 0 {
-            block_free(state, b)
-        }
-        k = k + 1
-    }
-}
-
-// Every block a pointer block points at, back to the bitmap. Reads through
-// `buf_i2`, so that a caller walking `buf_ib` keeps what it is holding.
-fn free_pointers(state: u64, block: u64) {
-    if !ofsj.read(state, block, buf_i2(state)) {
-        return
-    }
-    var k: u64 = 0
-    while k < PER_BLOCK {
-        let b: u64 = regio.read64(buf_i2(state) + k * 8)
-        if b != 0 {
-            block_free(state, b)
-        }
-        k = k + 1
-    }
-}
-
-// ------------------------------------------------------ reading, writing
-
-// Both take KERNEL addresses. What comes out of ring 3 is copied into the
-// data area by `sys.fi` beforehand and checked there -- a file system
-// that followed a pointer of a process would be a hole.
-// LA-9: the lowest-level pointer block that covers file block `index` (index >= directs), 0 for a hole. Mirrors `file_block`, grow = false; clobbers `buf_ib`.
-fn leaf_of(state: u64, ino: u64, index: u64, dn: u64) -> u64 {
-    let k: u64 = index - dn
-    if k < PER_BLOCK {
-        return inode_get(state, ino, I_INDIRECT)
-    }
-    let d: u64 = k - PER_BLOCK
-    if d < PER_BLOCK * PER_BLOCK {
-        let l1: u64 = inode_get(state, ino, I_DINDIRECT)
-        if l1 == 0 {
-            return 0
-        }
-        return walk_level(state, l1, d / PER_BLOCK, false)
-    }
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    let t: u64 = d - PER_BLOCK * PER_BLOCK
-    if t < PER_BLOCK * PER_BLOCK * PER_BLOCK {
-        let t1: u64 = inode_get(state, ino, I_TINDIRECT)
-        if t1 == 0 {
-            return 0
-        }
-        let t2: u64 = walk_level(state, t1, t / (PER_BLOCK * PER_BLOCK), false)
-        if t2 == 0 {
-            return 0
-        }
-        return walk_level(state, t2, (t / PER_BLOCK) % PER_BLOCK, false)
-    }
-    let q: u64 = t - PER_BLOCK * PER_BLOCK * PER_BLOCK
-    if q >= PER_BLOCK * PER_BLOCK * PER_BLOCK * PER_BLOCK {
-        return 0
-    }
-    let q1: u64 = inode_get(state, ino, I_QINDIRECT)
-    if q1 == 0 {
-        return 0
-    }
-    let q2: u64 = walk_level(state, q1, q / (PER_BLOCK * PER_BLOCK * PER_BLOCK), false)
-    if q2 == 0 {
-        return 0
-    }
-    let q3: u64 = walk_level(state, q2, (q / (PER_BLOCK * PER_BLOCK)) % PER_BLOCK, false)
-    if q3 == 0 {
-        return 0
-    }
-    return walk_level(state, q3, (q / PER_BLOCK) % PER_BLOCK, false)
-}
-
-fn read_at(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
-    return read_blocks(state, ino, off, dst, len, blk.S_SECTORS)
-}
-
-fn read_failed(state: u64, ino: u64, off: u64, len: u64, got: u64) -> bool {
-    return got == 0 && len != 0 && off < inode_size(state, ino)
-}
-
-fn read_at_wide(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
-    return read_blocks(state, ino, off, dst, len, blk.S_SECTORS_WIDE)
-}
-
-fn read_at_cached(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
-    return read_blocks(state, ino, off, dst, len, 0)
+fn base_inodes(state: u64) -> u64 {
+    return fscgeom.base_inodes(state)
 }
 
-fn read_pointer_block(state: u64, lba: u64, span: u64) -> bool {
-    if span != 0 {
-        return ofsj.read_stream_span(state, lba, buf_i2(state), span)
-    }
-    return ofsj.read(state, lba, buf_i2(state))
+fn ext_inodes(state: u64) -> u64 {
+    return fscgeom.ext_inodes(state)
 }
 
-fn read_blocks(state: u64, ino: u64, off: u64, dst: u64, len: u64, span: u64) -> u64 {
-    let flags: u64 = enter(state)
-    let size: u64 = inode_get(state, ino, I_SIZE)
-    var want: u64 = len
-    if off >= size {
-        want = 0
-    } else {
-        if off + want > size {
-            want = size - off
-        }
-    }
-    let dn: u64 = directs(state)
-    // LA-9: the pointer block of the current group of 64 file blocks is read ONCE into `buf_i2` (was: inode + two pointer blocks per 512-byte block)
-    var grp: u64 = 0xFFFFFFFFFFFFFFFF
-    var leaf: u64 = 0
-    var n: u64 = 0
-    while n < want {
-        let pos: u64 = off + n
-        let inb: u64 = pos % BS
-        var chunk: u64 = BS - inb
-        if chunk > want - n {
-            chunk = want - n
-        }
-        let index: u64 = pos / BS
-        var b: u64 = 0
-        if index < dn {
-            b = file_block(state, ino, index, false)
-        } else {
-            let g: u64 = (index - dn) / PER_BLOCK
-            if g != grp {
-                grp = g
-                leaf = leaf_of(state, ino, index, dn)
-                if leaf != 0 {
-                    if !read_pointer_block(state, leaf, span) {
-                        leaf = 0
-                    }
-                }
-            }
-            if leaf != 0 {
-                b = regio.read64(buf_i2(state) + ((index - dn) % PER_BLOCK) * 8)
-            }
-        }
-        if b == 0 {
-            octets.zero(dst + n, chunk) // a hole reads as zeros
-        } else {
-            if inb == 0 && chunk == BS {
-                var got: bool = false
-                if span != 0 {
-                    got = ofsj.read_stream_span(state, b, dst + n, span | blk.S_SEQ)
-                } else {
-                    got = ofsj.read(state, b, dst + n)
-                }
-                if !got {
-                    leave(state, flags)
-                    return n
-                }
-            } else {
-                if !ofsj.read(state, b, buf_dt(state)) {
-                    leave(state, flags)
-                    return n
-                }
-                copy(buf_dt(state) + inb, dst + n, chunk)
-            }
-        }
-        n = n + chunk
-    }
-    leave(state, flags)
-    return n
+fn inodes_per_block(state: u64) -> u64 {
+    return fscgeom.inodes_per_block(state)
 }
 
-// ------------------------------------------------ RUNDE SPEICHER
-fn size_write(state: u64, ino: u64, new_size: u64, only_grow: bool) -> bool {
-    if ino == 0 || ino > inode_count(state) {
-        return false
-    }
-    let known: u64 = inode_get(state, ino, I_SIZE)
-    if known == new_size || (only_grow && new_size < known) {
-        return true
-    }
-    if only_grow && size_defer(state, ino, new_size) {
-        return true
-    }
-    if !inode_block_load(state, inode_block_of(state, ino)) {
-        return false
-    }
-    let at: u64 = buf_in(state) + inode_off(state, ino)
-    let alt: u64 = regio.read64(at + I_SIZE)
-    if alt == new_size {
-        return true
-    }
-    if only_grow && new_size < alt {
-        return true
-    }
-    let kind: u64 = regio.read64(at + I_TYPE)
-    wbscope.mark_struct(state)
-    regio.write64(at + I_SIZE, new_size)
-    if !ofsj.write(state, inode_block_of(state, ino), buf_in(state)) {
-        return false
-    }
-    if kind == T_FILE {
-        nidx.note(state, nidx.OP_SIZE, 0, ino, kind, new_size, 0)
-    }
-    return true
+fn bm_blocks(state: u64) -> u64 {
+    return fscgeom.bm_blocks(state)
 }
 
-// ROUND UNTERBAU: ftruncate() to any size. Growing leaves a hole (a hole reads as zeros). Shrinking first zeroes what lies beyond the
-// new end in the blocks that exist -- otherwise a later growth (or a write past the end) would show the old content again.
 fn set_size(state: u64, ino: u64, new_size: u64) -> bool {
-    let flags: u64 = lock_only(state)
-    blk.wb_begin(state)
-    var ok: bool = true
-    let held: u64 = enter(state)
-    let had_data: bool = new_size == 0 && inode_size(state, ino) != 0
-    if had_data {
-        file_truncate_run(state, ino)
-        touch_mtime(state, ino)
-        leave(state, held)
-    } else {
-        leave(state, held)
-        ok = set_size_run(state, ino, new_size)
-    }
-    let flushed: bool = blk.wb_end(state)
-    unlock_only(state, flags)
-    pcache.drop_ino(state, ino)
-    fileshare.drop_ino(state, ino)
-    dirindex.touch(state, ino)
-    return ok && flushed
+    return fscread.set_size(state, ino, new_size)
 }
-
-fn free_direct_tail(state: u64, ino: u64, first: u64, last: u64) {
-    let dn: u64 = directs(state)
-    var i: u64 = first
-    free_batch_begin()
-    while i < last && i < dn {
-        let b: u64 = inode_get(state, ino, I_DIRECT + i * 8)
-        if b != 0 {
-            block_free(state, b)
-            inode_set(state, ino, I_DIRECT + i * 8, 0)
-        }
-        i = i + 1
-    }
-    free_batch_end(state)
-}
-
-fn set_size_run(state: u64, ino: u64, new_size: u64) -> bool {
-    let flags: u64 = enter(state)
-    let old: u64 = inode_get(state, ino, I_SIZE)
-    if new_size < old {
-        var bi: u64 = new_size / BS
-        let inb: u64 = new_size % BS
-        let last: u64 = (old + BS - 1) / BS
-        if inb != 0 {
-            let b: u64 = file_block(state, ino, bi, false)
-            if b != 0 {
-                if !ofsj.read(state, b, buf_dt(state)) {
-                    leave(state, flags)
-                    return false
-                }
-                octets.zero(buf_dt(state) + inb, BS - inb)
-                if !ofsj.write(state, b, buf_dt(state)) {
-                    leave(state, flags)
-                    return false
-                }
-            }
-            bi = bi + 1
-        }
-        while bi < last {
-            if ofsj.enabled(state) && ofsj.room(state) < 8 {
-                ofsj.chunk(state)
-            }
-            let b: u64 = file_block(state, ino, bi, false)
-            if b != 0 && bi >= directs(state) {
-                octets.zero(buf_dt(state), BS)
-                if !ofsj.write(state, b, buf_dt(state)) {
-                    leave(state, flags)
-                    return false
-                }
-            }
-            bi = bi + 1
-        }
-        free_direct_tail(state, ino, (new_size + BS - 1) / BS, last)
-    }
-    let ok: bool = size_write(state, ino, new_size, false)
-    if ok {
-        touch_mtime(state, ino)
-    }
-    leave(state, flags)
-    return ok
-}
-
-// r728: the whole call is one write-behind scope; everything it wrote is on
-// the drive when it returns (blk.wb_end flushes), so the crash window is the
-// same system call as before.
-fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
-    let flags: u64 = lock_only(state)
-    let scoped: bool = !ofsj.group_on(state)
-    if scoped {
-        wbscope.begin_data(state)
-    }
-    var n: u64 = write_overwrite(state, ino, off, src, len)
-    if n < len {
-        n = n + write_at_scoped(state, ino, off + n, src + n, len - n)
-    }
-    var flushed: bool = true
-    if scoped {
-        flushed = blk.wb_end(state)
-    }
-    unlock_only(state, flags)
-    fileshare.drop_ino(state, ino)
-    dirindex.touch(state, ino)
-    if !flushed {
-        return 0
-    }
-    return n
-}
-
-fn overwrite_block(state: u64, ino: u64, index: u64) -> u64 {
-    let dn: u64 = directs(state)
-    if index < dn {
-        return inode_get(state, ino, I_DIRECT + index * 8)
-    }
-    let k: u64 = index - dn
-    if k >= PER_BLOCK + PER_BLOCK * PER_BLOCK {
-        return file_block(state, ino, index, false)
-    }
-    if lp_lba == 0 || lp_ino != ino || lp_group != (k >> PER_BLOCK_SHIFT) {
-        let lba: u64 = leaf_ptr_block(state, ino, k, false)
-        if lba == 0 || !ofsj.read(state, lba, lp_data()) {
-            return 0
-        }
-        lp_ino = ino
-        lp_group = k >> PER_BLOCK_SHIFT
-        lp_lba = lba
-        iattr.leaf_hold(lba)
-    }
-    return regio.read64(lp_data() + (k & (PER_BLOCK - 1)) * 8)
-}
-
-fn write_overwrite_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u64 {
-    var cap: u64 = want
-    if cap > WRITE_RUN_BLOCKS {
-        cap = WRITE_RUN_BLOCKS
-    }
-    let dn: u64 = directs(state)
-    let first_index: u64 = pos / BS
-    let first: u64 = overwrite_block(state, ino, first_index)
-    if first == 0 {
-        return 0
-    }
-    var count: u64 = 1
-    var scan: bool = true
-    while count < cap {
-        if scan {
-            let run: u64 = leaf_run(ino, dn, first_index + count, first + count, cap - count)
-            scan = run != 0
-            count = count + run
-            if count >= cap {
-                break
-            }
-        }
-        let b: u64 = overwrite_block(state, ino, first_index + count)
-        if b != first + count {
-            break
-        }
-        count = count + 1
-    }
-    if !ofsj.write_blocks(state, first, src, count) {
-        return 0
-    }
-    return count * BS
-}
-
-fn write_overwrite(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
-    if len == 0 || ((off | len) & (BS - 1)) != 0 || ofsj.enabled(state) {
-        return 0
-    }
-    if ino == 0 || ino > inode_count(state) || inode_get(state, ino, I_SIZE) < off + len {
-        return 0
-    }
-    lp_revive()
-    var n: u64 = 0
-    while n < len {
-        let run: u64 = write_overwrite_run(state, ino, off + n, src + n, (len - n) / BS)
-        if run == 0 {
-            break
-        }
-        n = n + run
-    }
-    if n != 0 {
-        touch_mtime(state, ino)
-    }
-    return n
-}
-
-fn write_at(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
-    let n: u64 = write_at_keep_pages(state, ino, off, src, len)
-    pcache.drop_pages(state, ino, off, len)
-    return n
-}
-
-static mut lp_ino: u64 = 0
-static mut lp_group: u64 = 0
-static mut lp_lba: u64 = 0
-static mut lp_dirty: u64 = 0
-static mut lp_buf: [u64; 64] = [0 as u64; 64]
-
-fn lp_data() -> u64 {
-    return (&lp_buf[0 as usize]) as u64
-}
-
-fn lp_flush(state: u64) -> bool {
-    if lp_dirty == 0 {
-        return true
-    }
-    lp_dirty = 0
-    return ofsj.write(state, lp_lba, lp_data())
-}
-
-fn lp_end(state: u64) -> bool {
-    let ok: bool = lp_flush(state)
-    if ok && lp_lba != 0 {
-        iattr.leaf_hold(lp_lba)
-        return true
-    }
-    lp_lba = 0
-    return ok
-}
-
-fn lp_revive() {
-    if lp_lba != 0 && !iattr.leaf_valid(lp_lba) {
-        lp_lba = 0
-    }
-}
-
-fn lp_drop(state: u64) -> bool {
-    let ok: bool = lp_flush(state)
-    lp_lba = 0
-    return ok
-}
-
-fn leaf_ptr_block(state: u64, ino: u64, k: u64, grow: bool) -> u64 {
-    if k < PER_BLOCK {
-        var ib: u64 = inode_get(state, ino, I_INDIRECT)
-        if ib == 0 && grow {
-            ib = block_alloc(state)
-            if ib != 0 {
-                inode_set(state, ino, I_INDIRECT, ib)
-            }
-        }
-        return ib
-    }
-    let d: u64 = k - PER_BLOCK
-    if d < PER_BLOCK * PER_BLOCK {
-        var l1: u64 = inode_get(state, ino, I_DINDIRECT)
-        if l1 == 0 && grow {
-            l1 = block_alloc(state)
-            if l1 != 0 {
-                inode_set(state, ino, I_DINDIRECT, l1)
-            }
-        }
-        if l1 == 0 {
-            return 0
-        }
-        return walk_level(state, l1, d / PER_BLOCK, grow)
-    }
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    let t: u64 = d - PER_BLOCK * PER_BLOCK
-    var t1: u64 = inode_get(state, ino, I_TINDIRECT)
-    if t1 == 0 && grow {
-        t1 = block_alloc(state)
-        if t1 != 0 {
-            inode_set(state, ino, I_TINDIRECT, t1)
-        }
-    }
-    if t1 == 0 {
-        return 0
-    }
-    let t2: u64 = walk_level(state, t1, t / (PER_BLOCK * PER_BLOCK), grow)
-    if t2 == 0 {
-        return 0
-    }
-    return walk_level(state, t2, (t / PER_BLOCK) % PER_BLOCK, grow)
-}
-
-static mut dp_active: u64 = 0
-static mut dp_loaded: u64 = 0
-static mut dp_ino: u64 = 0
-static mut dp_dirty: u64 = 0
-static mut dp_size_new: u64 = 0
-static mut dp_ptr: [u64; 16] = [0 as u64; 16]
-
-fn dp_flush(state: u64) -> bool {
-    if dp_dirty == 0 {
-        return true
-    }
-    dp_dirty = 0
-    let grown_to: u64 = dp_size_new
-    dp_size_new = 0
-    let lba: u64 = inode_block_of(state, dp_ino)
-    if !inode_block_load(state, lba) {
-        return false
-    }
-    let off: u64 = inode_off(state, dp_ino)
-    let at: u64 = buf_in(state) + off
-    let count: u64 = directs(state)
-    var i: u64 = 0
-    while i < count {
-        regio.write64(at + I_DIRECT + i * 8, dp_ptr[i as usize])
-        i = i + 1
-    }
-    let grew: bool = grown_to > regio.read64(at + I_SIZE)
-    if grew {
-        wbscope.mark_struct(state)
-        regio.write64(at + I_SIZE, grown_to)
-    }
-    if !ofsj.write(state, lba, buf_in(state)) {
-        return false
-    }
-    if grew && regio.read64(at + I_TYPE) == T_FILE {
-        nidx.note(state, nidx.OP_SIZE, 0, dp_ino, T_FILE, grown_to, 0)
-    }
-    put_attrs(state, lba, off / inode_bytes(state), at)
-    return true
-}
-
-fn size_defer(state: u64, ino: u64, new_size: u64) -> bool {
-    if dp_active == 0 || ofsj.enabled(state) || !dp_load(state, ino) {
-        return false
-    }
-    if new_size <= dp_size_new || new_size <= inode_get(state, ino, I_SIZE) {
-        return true
-    }
-    dp_size_new = new_size
-    dp_dirty = 1
-    return true
-}
-
-fn dp_load(state: u64, ino: u64) -> bool {
-    if dp_loaded != 0 && dp_ino == ino {
-        return true
-    }
-    if !dp_flush(state) {
-        return false
-    }
-    dp_loaded = 0
-    let lba: u64 = inode_block_of(state, ino)
-    let off: u64 = inode_off(state, ino)
-    let count: u64 = directs(state)
-    if iattr.direct_get(state, lba, off / inode_bytes(state), count, (&dp_ptr[0]) as u64) {
-        dp_ino = ino
-        dp_loaded = 1
-        return true
-    }
-    if !inode_block_peek(state, lba) {
-        return false
-    }
-    let at: u64 = buf_in(state) + off
-    var i: u64 = 0
-    while i < count {
-        dp_ptr[i as usize] = regio.read64(at + I_DIRECT + i * 8)
-        i = i + 1
-    }
-    put_attrs(state, lba, off / inode_bytes(state), at)
-    dp_ino = ino
-    dp_loaded = 1
-    return true
-}
-
-fn dp_block(state: u64, ino: u64, index: u64) -> u64 {
-    if !dp_load(state, ino) {
-        return 0
-    }
-    let b: u64 = dp_ptr[index as usize]
-    if b != 0 {
-        return b
-    }
-    if dp_dirty != 0 && blk.wb_freed_pending(state) && !dp_flush(state) {
-        return 0
-    }
-    let fresh: u64 = block_alloc_for(state, ino, index)
-    if fresh == 0 {
-        return 0
-    }
-    dp_ptr[index as usize] = fresh
-    dp_dirty = 1
-    return fresh
-}
-
-fn file_block_cached(state: u64, ino: u64, index: u64) -> u64 {
-    let dn: u64 = directs(state)
-    if index < dn {
-        if dp_active != 0 && !ofsj.enabled(state) && ino != 0 && ino <= inode_count(state) {
-            return dp_block(state, ino, index)
-        }
-        return file_block(state, ino, index, true)
-    }
-    let k: u64 = index - dn
-    if k >= PER_BLOCK + PER_BLOCK * PER_BLOCK + PER_BLOCK * PER_BLOCK * PER_BLOCK {
-        return file_block(state, ino, index, true)
-    }
-    let group: u64 = k / PER_BLOCK
-    if lp_lba == 0 || lp_ino != ino || lp_group != group {
-        if !lp_drop(state) {
-            return 0
-        }
-        let lba: u64 = leaf_ptr_block(state, ino, k, true)
-        if lba == 0 || !ofsj.read(state, lba, lp_data()) {
-            return 0
-        }
-        lp_ino = ino
-        lp_group = group
-        lp_lba = lba
-    }
-    let at: u64 = (k % PER_BLOCK) * 8
-    let b: u64 = regio.read64(lp_data() + at)
-    if b != 0 {
-        return b
-    }
-    let fresh: u64 = block_alloc_for(state, ino, 1)
-    if fresh == 0 {
-        return 0
-    }
-    regio.write64(lp_data() + at, fresh)
-    lp_dirty = 1
-    return fresh
-}
-
-fn write_at_scoped(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
-    let flags: u64 = enter(state)
-    free_batch_begin()
-    lp_revive()
-    lp_dirty = 0
-    let outer: bool = dp_active == 0
-    if outer {
-        dp_active = 1
-        dp_loaded = 0
-        dp_dirty = 0
-        dp_size_new = 0
-    }
-    var n: u64 = write_at_blocks(state, ino, off, src, len)
-    if outer {
-        if !dp_flush(state) {
-            n = 0
-        }
-        dp_active = 0
-        dp_loaded = 0
-    }
-    if !lp_end(state) {
-        n = 0
-    }
-    free_batch_end(state)
-    leave(state, flags)
-    return n
-}
-
-const WRITE_RUN_BLOCKS: u64 = 256
-
-fn leaf_run(ino: u64, dn: u64, index: u64, expect: u64, limit: u64) -> u64 {
-    if lp_lba == 0 || lp_ino != ino || index < dn {
-        return 0
-    }
-    let k: u64 = index - dn
-    if lp_group != (k >> PER_BLOCK_SHIFT) {
-        return 0
-    }
-    let at: u64 = k & (PER_BLOCK - 1)
-    var room: u64 = PER_BLOCK - at
-    if room > limit {
-        room = limit
-    }
-    let from: u64 = lp_data() + at * 8
-    var n: u64 = 0
-    while n < room && regio.read64(from + n * 8) == expect + n {
-        n = n + 1
-    }
-    return n
-}
-
-fn write_full_run(state: u64, ino: u64, pos: u64, src: u64, want: u64) -> u64 {
-    var count: u64 = 0
-    var first: u64 = 0
-    var cap: u64 = want
-    if cap > WRITE_RUN_BLOCKS {
-        cap = WRITE_RUN_BLOCKS
-    }
-    let dn: u64 = directs(state)
-    var scan: bool = true
-    var stop: bool = false
-    data_overwrite = 1
-    while count < cap && !stop {
-        let index: u64 = pos / BS + count
-        run_left = cap - count
-        let b: u64 = file_block_cached(state, ino, index)
-        if b == 0 || (count > 0 && b != first + count) {
-            stop = true
-        } else {
-            if count == 0 {
-                first = b
-            }
-            count = count + 1
-            if scan {
-                let run: u64 = leaf_run(ino, dn, index + 1, b + 1, cap - count)
-                scan = run != 0
-                count = count + run
-            }
-        }
-    }
-    data_overwrite = 0
-    reserve_release(state)
-    if count == 0 || !ofsj.write_blocks(state, first, src, count) {
-        return 0
-    }
-    return count * BS
-}
-
-fn write_at_blocks(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
-    var n: u64 = 0
-    // A full disk stops the writing and is REPORTED as the number of
-    // octets that really went in -- a file system that answered with the
-    // asked-for length here would be lying about a lost file.
-    var stop: bool = false
-    while n < len && !stop {
-        let pos: u64 = off + n
-        let inb: u64 = pos % BS
-        var chunk: u64 = BS - inb
-        if chunk > len - n {
-            chunk = len - n
-        }
-        if chunk == BS && len - n >= 2 * BS && !ofsj.enabled(state) {
-            let run: u64 = write_full_run(state, ino, pos, src + n, (len - n) / BS)
-            if run != 0 {
-                n = n + run
-                continue
-            }
-        }
-        // ------------------------------------------- RUNDE FSROBUST
-        if ofsj.enabled(state) && ofsj.room(state) < 8 {
-            if !free_flush(state) || !lp_drop(state) {
-                return n
-            }
-            if n > 0 {
-                size_write(state, ino, off + n, true)
-                touch_mtime(state, ino)
-            }
-            ofsj.chunk(state)
-        }
-        data_overwrite = 0
-        if chunk == BS {
-            data_overwrite = 1
-        }
-        zeroed_block = 0
-        let b: u64 = file_block_cached(state, ino, pos / BS)
-        data_overwrite = 0
-        if b == 0 {
-            stop = true
-        } else {
-            // r728: a WHOLE block needs no read of the old contents.
-            if chunk != BS {
-                if b == zeroed_block {
-                    octets.zero(buf_dt(state), BS)
-                } else if !ofsj.read(state, b, buf_dt(state)) {
-                    return n
-                }
-                copy(src + n, buf_dt(state) + inb, chunk)
-                if !ofsj.write(state, b, buf_dt(state)) {
-                    return n
-                }
-            } else if !ofsj.write(state, b, src + n) {
-                return n
-            }
-            n = n + chunk
-        }
-    }
-    // Only what really went in counts. A write that could not place a
-    // single octet must not push the size up -- the file would then claim
-    // a length whose blocks do not exist.
-    if n > 0 {
-        size_write(state, ino, off + n, true)
-    }
-    if n > 0 {
-        touch_mtime(state, ino)
-    }
-    return n
-}
-
-// ------------------------------------------------------- the directories
-
-fn name_eq(state: u64, a: u64, b: u64) -> bool {
-    var i: u64 = 0
-    let nl: u64 = name_len(state)
-    while i < nl {
-        let x: u64 = kstate.get8(a + i)
-        let y: u64 = kstate.get8(b + i)
-        if x != y {
-            return false
-        }
-        if x == 0 {
-            return true
-        }
-        i = i + 1
-    }
-    return true
-}
-
-fn entry_read(state: u64, dir: u64, i: u64, out: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    if read_at(state, dir, i * de, out, de) != de {
-        return 0
-    }
-    return regio.read64(out)
-}
-
-fn dir_entries(state: u64, dir: u64) -> u64 {
-    return inode_get(state, dir, I_SIZE) / dirent_size(state)
-}
-
-fn dir_chunk(state: u64, dir: u64, first: u64, total: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    var count: u64 = dirscan.per_chunk(de)
-    if total - first < count {
-        count = total - first
-    }
-    return read_at_cached(state, dir, first * de, dirscan.buffer(), count * de) / de
-}
-
-fn dir_scan_slot(state: u64, dir: u64, name: u64, n: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    var i: u64 = 0
-    while i < n {
-        let got: u64 = dir_chunk(state, dir, i, n)
-        if got == 0 {
-            return NO_SLOT
-        }
-        var k: u64 = 0
-        while k < got {
-            let e: u64 = dirscan.entry(k, de)
-            if regio.read64(e) != 0 && name_eq(state, e + 8, name) {
-                copy(e, buf_nm(state), de)
-                return i + k
-            }
-            k = k + 1
-        }
-        i = i + got
-    }
-    return NO_SLOT
-}
-
-fn dir_index_build(state: u64, dir: u64, n: u64) {
-    let de: u64 = dirent_size(state)
-    let nl: u64 = name_len(state)
-    let rec: u64 = dirindex.begin(state, dir)
-    var first_free: u64 = n
-    var i: u64 = 0
-    while i < n {
-        let got: u64 = dir_chunk(state, dir, i, n)
-        if got == 0 {
-            return
-        }
-        var k: u64 = 0
-        while k < got {
-            let e: u64 = dirscan.entry(k, de)
-            if regio.read64(e) != 0 {
-                dirindex.put(rec, dirindex.name_hash(e + 8, nl), i + k)
-            } else if first_free == n {
-                first_free = i + k
-            }
-            k = k + 1
-        }
-        i = i + got
-    }
-    dirindex.finish(rec, first_free)
-}
-
-fn dir_verify_slot(state: u64, dir: u64, slot: u64, name: u64) -> bool {
-    let ino: u64 = entry_read(state, dir, slot, buf_nm(state))
-    return ino != 0 && name_eq(state, buf_nm(state) + 8, name)
-}
-
-fn dir_slot_of(state: u64, dir: u64, name: u64) -> u64 {
-    let n: u64 = dir_entries(state, dir)
-    var claimed_absent: bool = false
-    if n >= dirindex.INDEX_MIN && n <= dirindex.INDEX_MAX {
-        let h: u64 = dirindex.name_hash(name, name_len(state))
-        var slot: u64 = dirindex.lookup(state, dir, h)
-        if slot == dirindex.NOT_INDEXED {
-            dir_index_build(state, dir, n)
-            slot = dirindex.lookup(state, dir, h)
-        }
-        if slot == dirindex.ABSENT {
-            if !kstate.mode_on(state, kstate.M_DIRIDXAUDIT) {
-                return NO_SLOT
-            }
-            claimed_absent = true
-        } else if slot != dirindex.NOT_INDEXED {
-            if dir_verify_slot(state, dir, slot, name) {
-                return slot
-            }
-            dirindex.touch(state, dir)
-        }
-    }
-    let found: u64 = dir_scan_slot(state, dir, name, n)
-    if claimed_absent && found != NO_SLOT {
-        dirindex.touch(state, dir)
-    }
-    return found
-}
-
-fn dir_find(state: u64, dir: u64, name: u64) -> u64 {
-    if dir_slot_of(state, dir, name) == NO_SLOT {
-        return 0
-    }
-    return regio.read64(buf_nm(state))
-}
-
-fn step_dir(state: u64, dir: u64, w: u64, from: u64, to: u64) -> u64 {
-    let nl: u64 = name_len(state)
-    var n: u64 = 0
-    var i: u64 = from
-    while i < to {
-        if n + 1 < nl {
-            kstate.set8(p_name(state) + n, kstate.get8(w + i) as u8)
-            n = n + 1
-        }
-        i = i + 1
-    }
-    kstate.set8(p_name(state) + n, 0 as u8)
-    return dir_find(state, dir, p_name(state))
-}
-
-// The `index`-th LIVE entry. `out` gets the 32 octets of the entry:
-// inode number and name. 0 = there is no such entry.
-// ------------------------------------------- ROUND K15, ZWEITER NACHTRAG
-fn entry_slot(state: u64, dir: u64, slot: u64, out: u64, cap: u64) -> u64 {
-    if dirent_size(state) > cap {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    if slot >= dir_entries(state, dir) {
-        leave(state, flags)
-        return 0
-    }
-    let ino: u64 = entry_read(state, dir, slot, out)
-    leave(state, flags)
-    return ino
-}
-
-const ENTRY_FIFO: u64 = 0xFF
-const ENTRY_SOCK: u64 = 0xFE
-
-fn entry_batch(state: u64, dir: u64, first: u64, out: u64, cap: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    if de > cap {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    let total: u64 = dir_entries(state, dir)
-    var count: u64 = 0
-    if first < total {
-        count = total - first
-        if count > cap / de {
-            count = cap / de
-        }
-        count = read_at_cached(state, dir, first * de, out, count * de) / de
-        var k: u64 = 0
-        while k < count {
-            entry_tag(state, out + k * de)
-            k = k + 1
-        }
-    }
-    leave(state, flags)
-    return count
-}
-
-const ENTRY_KIND_SHIFT: u64 = 56
-const ENTRY_INO_MASK: u64 = 0x00FFFFFFFFFFFFFF
-
-fn entry_ino(word: u64) -> u64 {
-    return word & ENTRY_INO_MASK
-}
-
-fn entry_kind(word: u64) -> u64 {
-    return word >> ENTRY_KIND_SHIFT
-}
-
-fn entry_kind_slow(state: u64, ino: u64) -> u64 {
-    let kind: u64 = inode_get(state, ino, I_TYPE)
-    if kind == T_DIR || kind == T_LINK || version(state) < OFS_V2 {
-        return kind
-    }
-    return kind_with_mode(kind, inode_get(state, ino, I_MODE))
-}
-
-fn kind_with_mode(kind: u64, mode: u64) -> u64 {
-    if kind == T_DIR || kind == T_LINK {
-        return kind
-    }
-    if (mode & SOCK_BIT) != 0 {
-        return ENTRY_SOCK
-    }
-    if (mode & FIFO_BIT) != 0 {
-        return ENTRY_FIFO
-    }
-    return kind
-}
-
-fn entry_kind_held(state: u64, ino: u64) -> u64 {
-    if ino == 0 || ino > inode_count(state) || version(state) < OFS_V2 {
-        return entry_kind_slow(state, ino)
-    }
-    let packed: u64 = iattr.kind_get(state, inode_block_of(state, ino),
-        inode_slot(state, ino) % inodes_per_block(state))
-    if packed == iattr.MISS {
-        return entry_kind_slow(state, ino)
-    }
-    return kind_with_mode(packed & iattr.KIND_TYPE_MASK, packed >> iattr.KIND_MODE_SHIFT)
-}
-
-fn entry_tag(state: u64, at: u64) {
-    let ino: u64 = regio.read64(at)
-    if ino == 0 {
-        return
-    }
-    regio.write64(at, ino | (entry_kind_held(state, ino) << ENTRY_KIND_SHIFT))
-}
-
-fn slot_count(state: u64, dir: u64) -> u64 {
-    let flags: u64 = enter(state)
-    let n: u64 = dir_entries(state, dir)
-    leave(state, flags)
-    return n
-}
-
-fn entry_at(state: u64, dir: u64, index: u64, out: u64, cap: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    if de > cap {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    let n: u64 = dir_entries(state, dir)
-    var i: u64 = 0
-    var seen: u64 = 0
-    var got: u64 = 0
-    let resume: u64 = dirindex.cursor_slot(state, dir, index)
-    if resume != dirindex.NO_CURSOR && resume <= n {
-        i = resume
-        seen = index
-    }
-    while i < n && got == 0 {
-        let count: u64 = dir_chunk(state, dir, i, n)
-        if count == 0 {
-            i = n
-        }
-        var k: u64 = 0
-        while k < count && got == 0 {
-            let e: u64 = dirscan.entry(k, de)
-            let ino: u64 = regio.read64(e)
-            if ino != 0 {
-                if seen == index {
-                    copy(e, out, de)
-                    got = ino
-                    dirindex.cursor_save(state, dir, index + 1, i + k + 1)
-                }
-                seen = seen + 1
-            }
-            k = k + 1
-        }
-        i = i + count
-    }
-    leave(state, flags)
-    return got
-}
-
-fn entry_run(state: u64, dir: u64, index: u64, out: u64, cap: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    let max: u64 = cap / de
-    if max == 0 {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    let n: u64 = dir_entries(state, dir)
-    var i: u64 = 0
-    var seen: u64 = 0
-    var got: u64 = 0
-    var next_slot: u64 = 0
-    let resume: u64 = dirindex.cursor_slot(state, dir, index)
-    if resume != dirindex.NO_CURSOR && resume <= n {
-        i = resume
-        seen = index
-    }
-    while i < n && got < max {
-        let count: u64 = dir_chunk(state, dir, i, n)
-        if count == 0 {
-            i = n
-        }
-        var k: u64 = 0
-        while k < count && got < max {
-            let e: u64 = dirscan.entry(k, de)
-            if regio.read64(e) != 0 {
-                if seen >= index {
-                    copy(e, out + got * de, de)
-                    entry_tag(state, out + got * de)
-                    got = got + 1
-                    next_slot = i + k + 1
-                }
-                seen = seen + 1
-            }
-            k = k + 1
-        }
-        i = i + count
-    }
-    if got != 0 {
-        dirindex.cursor_save(state, dir, index + got, next_slot)
-    }
-    leave(state, flags)
-    return got
-}
-
-static mut added_slot: u64 = 0xFFFFFFFFFFFFFFFF
-
-fn entry_block(state: u64, slot: u64) -> u64 {
-    let de: u64 = dirent_size(state)
-    let first: u64 = slot * de / BS
-    if (slot + 1) * de - 1 >= (first + 1) * BS {
-        return NO_SLOT
-    }
-    return first
-}
-
-fn rename_needs_barrier(state: u64, odir: u64, ndir: u64, oldname: u64) -> bool {
-    if odir != ndir {
-        return true
-    }
-    let old_slot: u64 = dir_slot_of(state, odir, oldname)
-    if old_slot == NO_SLOT || added_slot == NO_SLOT {
-        return true
-    }
-    let a: u64 = entry_block(state, old_slot)
-    return a == NO_SLOT || a != entry_block(state, added_slot)
-}
-
-fn dir_add(state: u64, dir: u64, name: u64, ino: u64) -> bool {
-    let de: u64 = dirent_size(state)
-    let nl: u64 = name_len(state)
-    let n: u64 = dir_entries(state, dir)
-    var slot: u64 = n
-    var i: u64 = 0
-    let start: u64 = dirindex.hint(state, dir, n)
-    if start != dirindex.NO_HINT {
-        i = start
-    }
-    while i < n {
-        let got: u64 = dir_chunk(state, dir, i, n)
-        if got == 0 {
-            i = n
-        }
-        var k: u64 = 0
-        while k < got {
-            if regio.read64(dirscan.entry(k, de)) == 0 {
-                slot = i + k
-                k = got
-                i = n
-            } else {
-                k = k + 1
-            }
-        }
-        if i < n {
-            i = i + got
-        }
-    }
-    octets.zero(buf_nm(state), de)
-    regio.write64(buf_nm(state), ino)
-    var k: u64 = 0
-    while k < nl - 1 && kstate.get8(name + k) != 0 {
-        kstate.set8(buf_nm(state) + 8 + k, kstate.get8(name + k) as u8)
-        k = k + 1
-    }
-    dirindex.hold(true)
-    let wrote: u64 = write_at(state, dir, slot * de, buf_nm(state), de)
-    dirindex.hold(false)
-    if wrote != de {
-        dirindex.touch(state, dir)
-        return false
-    }
-    added_slot = slot
-    dirindex.note_add(state, dir, dirindex.name_hash(name, nl), slot)
-    if inode_type(state, ino) == T_FILE {
-        dcache.forget_name(state, name)
-    } else {
-        dcache.bump_add(state)
-    }
-    if !punktname(name) {
-        nidx.note(state, nidx.OP_ADD, dir, ino, inode_type(state, ino), inode_size(state, ino), name)
-    }
-    return true
-}
-
-fn name_octets(state: u64, name: u64) -> u64 {
-    let limit: u64 = name_len(state) - 1
-    var n: u64 = 0
-    while n < limit && kstate.get8(name + n) != 0 {
-        n = n + 1
-    }
-    return n
-}
-
-fn rename_changes_one_sector(state: u64, slot: u64, newname: u64) -> bool {
-    let de: u64 = dirent_size(state)
-    let newlen: u64 = name_octets(state, newname)
-    var first: u64 = NO_SLOT
-    var last: u64 = 0
-    var i: u64 = 8
-    while i < de {
-        var want: u64 = 0
-        if i - 8 < newlen {
-            want = kstate.get8(newname + i - 8)
-        }
-        if kstate.get8(buf_nm(state) + i) != want {
-            if first == NO_SLOT {
-                first = i
-            }
-            last = i
-        }
-        i = i + 1
-    }
-    if first == NO_SLOT {
-        return true
-    }
-    return (slot * de + first) / BS == (slot * de + last) / BS
-}
-
-fn dir_rename_inplace(state: u64, dir: u64, oldname: u64, newname: u64) -> bool {
-    let slot: u64 = dir_slot_of(state, dir, oldname)
-    if slot == NO_SLOT || !rename_changes_one_sector(state, slot, newname) {
-        return false
-    }
-    let de: u64 = dirent_size(state)
-    let nl: u64 = name_len(state)
-    let ino: u64 = regio.read64(buf_nm(state))
-    let old_hash: u64 = dirindex.name_hash(oldname, nl)
-    octets.zero(buf_nm(state), de)
-    regio.write64(buf_nm(state), ino)
-    var k: u64 = 0
-    while k < nl - 1 && kstate.get8(newname + k) != 0 {
-        kstate.set8(buf_nm(state) + 8 + k, kstate.get8(newname + k) as u8)
-        k = k + 1
-    }
-    dirindex.hold(true)
-    let wrote: u64 = write_at(state, dir, slot * de, buf_nm(state), de)
-    dirindex.hold(false)
-    if wrote != de {
-        dirindex.touch(state, dir)
-        return false
-    }
-    dirindex.note_remove(state, dir, old_hash, slot)
-    dirindex.note_add(state, dir, dirindex.name_hash(newname, nl), slot)
-    let kind: u64 = inode_type(state, ino)
-    let sz: u64 = inode_size(state, ino)
-    if kind == T_FILE {
-        dcache.forget_node(state, ino)
-        dcache.forget_name(state, newname)
-    } else {
-        dcache.bump(state)
-        dcache.bump_add(state)
-    }
-    if !punktname(oldname) {
-        nidx.note(state, nidx.OP_DEL, dir, ino, kind, sz, oldname)
-    }
-    if !punktname(newname) {
-        nidx.note(state, nidx.OP_ADD, dir, ino, kind, sz, newname)
-    }
-    return true
-}
-
-fn punktname(p: u64) -> bool {
-    if kstate.get8(p) != 46 {
-        return false
-    }
-    if kstate.get8(p + 1) == 0 {
-        return true
-    }
-    if kstate.get8(p + 1) != 46 {
-        return false
-    }
-    return kstate.get8(p + 2) == 0
-}
-
-fn dir_remove(state: u64, dir: u64, name: u64) -> u64 {
-    return dir_remove_kind(state, dir, name, T_FREE)
-}
-
-fn dir_remove_kind(state: u64, dir: u64, name: u64, known_kind: u64) -> u64 {
-    let slot: u64 = dir_slot_of(state, dir, name)
-    if slot == NO_SLOT {
-        return 0
-    }
-    let de: u64 = dirent_size(state)
-    let ino: u64 = regio.read64(buf_nm(state))
-    let hash: u64 = dirindex.name_hash(name, name_len(state))
-    octets.zero(buf_nm(state), de)
-    dirindex.hold(true)
-    write_at(state, dir, slot * de, buf_nm(state), de)
-    dirindex.hold(false)
-    dirindex.note_remove(state, dir, hash, slot)
-    let kind: u64 = inode_type(state, ino)
-    let sz: u64 = inode_size(state, ino)
-    var drop_kind: u64 = known_kind
-    if drop_kind == T_FREE {
-        drop_kind = kind
-    }
-    if drop_kind == T_FILE {
-        dcache.forget_node(state, ino)
-    } else {
-        dcache.bump(state)
-    }
-    if !punktname(name) {
-        nidx.note(state, nidx.OP_DEL, dir, ino, kind, sz, name)
-    }
-    return ino
-}
-
-// --------------------------------------------------------- the paths
-
-fn p_name(state: u64) -> u64 {
-    return state + kstate.OFS3_OFF + kstate.OP_NAME
-}
-
-fn p_work(state: u64) -> u64 {
-    return state + kstate.OFS3_OFF + kstate.OP_WORK
-}
-
-fn p_build(state: u64) -> u64 {
-    return state + kstate.OFS3_OFF + kstate.OP_BUILD
-}
-
-fn p_link(state: u64) -> u64 {
-    return state + kstate.OFS3_OFF + kstate.OP_LINK
-}
-
-const PATHBUF: u64 = 1024
-
-fn strlen(p: u64) -> u64 {
-    var n: u64 = 0
-    while kstate.get8(p + n) != 0 {
-        n = n + 1
-    }
-    return n
-}
-
-fn strcopy(from: u64, to: u64, max: u64) -> u64 {
-    var n: u64 = 0
-    while n + 1 < max && kstate.get8(from + n) != 0 {
-        kstate.set8(to + n, kstate.get8(from + n) as u8)
-        n = n + 1
-    }
-    kstate.set8(to + n, 0 as u8)
-    return n
-}
-
-// `/a/b/c` -> inode, 0 = not there. A leading slash is optional; without
-// one it starts at the root as well, because a process has no working
-// directory of its own yet.
-//
-// ---------------------------------------------------------- RUNDE OFS3
-fn path(state: u64, p: u64) -> u64 {
-    return resolve(state, p, true)
-}
-
-fn path_nofollow(state: u64, p: u64) -> u64 {
-    return resolve(state, p, false)
-}
-
-fn child_nofollow(state: u64, dir: u64, path: u64) -> u64 {
-    let end: u64 = strlen(path)
-    var start: u64 = end
-    while start > 0 && kstate.get8(path + start - 1) != 47 {
-        start = start - 1
-    }
-    if start == end {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    let ino: u64 = step_dir(state, dir, path, start, end)
-    leave(state, flags)
-    return ino
-}
-
-fn child_follow(state: u64, dir: u64, path: u64) -> u64 {
-    let ino: u64 = child_nofollow(state, dir, path)
-    if ino != 0 && inode_type(state, ino) == T_LINK {
-        return resolve(state, path, true)
-    }
-    return ino
-}
-
-fn resolve(state: u64, p: u64, follow_last: bool) -> u64 {
-    let flags: u64 = enter(state)
-    let w: u64 = p_work(state)
-    strcopy(p, w, PATHBUF)
-    let nl: u64 = name_len(state)
-    var ino: u64 = root(state)
-    var i: u64 = 0
-    var spruenge: u64 = 0
-    var going: bool = true
-    var ergebnis: u64 = 0
-    while going {
-        while kstate.get8(w + i) == 47 {
-            i = i + 1
-        }
-        if kstate.get8(w + i) == 0 {
-            going = false
-            ergebnis = ino
-        } else {
-            let von: u64 = i
-            var n: u64 = 0
-            while kstate.get8(w + i) != 0 && kstate.get8(w + i) != 47 {
-                if n + 1 < nl {
-                    kstate.set8(p_name(state) + n, kstate.get8(w + i) as u8)
-                    n = n + 1
-                }
-                i = i + 1
-            }
-            kstate.set8(p_name(state) + n, 0 as u8)
-            if inode_type(state, ino) != T_DIR {
-                going = false
-            } else {
-                let naechst: u64 = dir_find(state, ino, p_name(state))
-                if naechst == 0 {
-                    going = false
-                } else {
-                    var j: u64 = i
-                    while kstate.get8(w + j) == 47 {
-                        j = j + 1
-                    }
-                    let mehr: bool = kstate.get8(w + j) != 0
-                    if inode_type(state, naechst) == T_LINK
-                        && (mehr || follow_last) && follows_symlinks(state) {
-                        if spruenge >= MAX_HOPS {
-                            going = false // ELOOP
-                        } else {
-                            spruenge = spruenge + 1
-                            if !seq(state, w, von, i, naechst) {
-                                going = false
-                            } else {
-                                ino = root(state)
-                                i = 0
-                            }
-                        }
-                    } else {
-                        ino = naechst
-                    }
-                }
-            }
-        }
-    }
-    leave(state, flags)
-    return ergebnis
-}
-
-fn seq(state: u64, w: u64, von: u64, bis: u64, link: u64) -> bool {
-    let target: u64 = p_link(state)
-    let n: u64 = inode_get(state, link, I_SIZE)
-    if n == 0 || n >= PATHBUF {
-        return false
-    }
-    if read_at(state, link, 0, target, n) != n {
-        return false
-    }
-    kstate.set8(target + n, 0 as u8)
-    let b: u64 = p_build(state)
-    var at: u64 = 0
-    // W-MG3 (chroot): a jailed task resolves symlink targets from ITS root. `w` starts with the jail root (it went through
-    // `ctr.jail`), the target is folded inside the jail (so `..` stops at the root) and the root goes in front again.
-    let jt: u64 = sched.current(state)
-    let jrl: u64 = ctr.prefix_len(state, jt, w)
-    if jrl > 0 && von > jrl && jrl + n + von + 4 < PATHBUF {
-        var q: u64 = 0
-        while q < jrl {
-            kstate.set8(b + q, kstate.get8(w + q) as u8)
-            q = q + 1
-        }
-        var m: u64 = 0
-        if kstate.get8(target) != 47 {
-            while jrl + m < von {
-                kstate.set8(b + jrl + m, kstate.get8(w + jrl + m) as u8)
-                m = m + 1
-            }
-        }
-        var z: u64 = 0
-        while z < n {
-            kstate.set8(b + jrl + m + z, kstate.get8(target + z) as u8)
-            z = z + 1
-        }
-        m = m + n
-        if m == 0 || kstate.get8(b + jrl) != 47 {
-            // not reachable for a valid path; keep the fold's precondition (leading slash)
-            return false
-        }
-        let fl: u64 = ctr.fold(b + jrl, m)
-        at = jrl + fl
-        var rest2: u64 = bis
-        if kstate.get8(w + rest2) != 0 {
-            if kstate.get8(b + at - 1) != 47 {
-                kstate.set8(b + at, 47 as u8)
-                at = at + 1
-            }
-            while kstate.get8(w + rest2) == 47 {
-                rest2 = rest2 + 1
-            }
-            while kstate.get8(w + rest2) != 0 && at + 1 < PATHBUF {
-                kstate.set8(b + at, kstate.get8(w + rest2) as u8)
-                at = at + 1
-                rest2 = rest2 + 1
-            }
-        }
-        kstate.set8(b + at, 0 as u8)
-        strcopy(b, w, PATHBUF)
-        return true
-    }
-    if kstate.get8(target) != 47 {
-        var k: u64 = 0
-        while k < von && at + 1 < PATHBUF {
-            kstate.set8(b + at, kstate.get8(w + k) as u8)
-            at = at + 1
-            k = k + 1
-        }
-    }
-    var k2: u64 = 0
-    while k2 < n && at + 1 < PATHBUF {
-        kstate.set8(b + at, kstate.get8(target + k2) as u8)
-        at = at + 1
-        k2 = k2 + 1
-    }
-    var rest: u64 = bis
-    if kstate.get8(w + rest) != 0 {
-        if at + 1 < PATHBUF && kstate.get8(b + at - 1) != 47 {
-            kstate.set8(b + at, 47 as u8)
-            at = at + 1
-        }
-        while kstate.get8(w + rest) == 47 {
-            rest = rest + 1
-        }
-        while kstate.get8(w + rest) != 0 && at + 1 < PATHBUF {
-            kstate.set8(b + at, kstate.get8(w + rest) as u8)
-            at = at + 1
-            rest = rest + 1
-        }
-    }
-    kstate.set8(b + at, 0 as u8)
-    strcopy(b, w, PATHBUF)
-    return true
-}
-
-fn parent_of(state: u64, p: u64, out_name: u64) -> u64 {
-    let buf: u64 = state + kstate.OFS3_OFF + kstate.OP_PATH
-    var len: u64 = strcopy(p, buf, PATHBUF)
-    if len == 0 {
-        return 0
-    }
-    while len > 1 && kstate.get8(buf + len - 1) == 47 {
-        len = len - 1
-        kstate.set8(buf + len, 0 as u8)
-    }
-    var cut: u64 = len
-    var found: bool = false
-    while cut > 0 && !found {
-        cut = cut - 1
-        if kstate.get8(buf + cut) == 47 {
-            found = true
-        }
-    }
-    var dir: u64 = root(state)
-    var start: u64 = 0
-    if found {
-        kstate.set8(buf + cut, 0 as u8)
-        start = cut + 1
-        if cut > 0 {
-            dir = path(state, buf)
-        }
-    }
-    if dir == 0 || inode_type(state, dir) != T_DIR {
-        return 0
-    }
-    let nl: u64 = name_len(state)
-    var k: u64 = 0
-    while k + 1 < nl && kstate.get8(buf + start + k) != 0 {
-        kstate.set8(out_name + k, kstate.get8(buf + start + k) as u8)
-        k = k + 1
-    }
-    kstate.set8(out_name + k, 0 as u8)
-    if k == 0 {
-        return 0
-    }
-    return dir
-}
-
-fn parent_ino(state: u64, p: u64) -> u64 {
-    let flags: u64 = enter(state)
-    let dir: u64 = parent_of(state, p,
-        state + kstate.OFS3_OFF + kstate.OP_NAME2)
-    leave(state, flags)
-    return dir
-}
-
-fn order_dir_blocks(state: u64, dir: u64) {
-    let count: u64 = (2 * dirent_size(state) + BS - 1) / BS
-    var i: u64 = 0
-    while i < count {
-        let b: u64 = block_of(state, dir, i)
-        if b != 0 {
-            wbscope.mark_pre(state, b)
-        }
-        i = i + 1
-    }
-}
-
-fn create_path_run(state: u64, p: u64, kind: u64) -> u64 {
-    let flags: u64 = enter(state)
-    reclaim_due(state)
-    let name: u64 = state + kstate.OFS3_OFF + kstate.OP_OLD
-    let dir: u64 = parent_of(state, p, name)
-    if dir == 0 {
-        leave(state, flags)
-        return 0
-    }
-    if dir_find(state, dir, name) != 0 {
-        leave(state, flags)
-        return 0
-    }
-    let ino: u64 = inode_alloc(state, kind)
-    if ino == 0 {
-        leave(state, flags)
-        return 0
-    }
-    if kind == T_DIR {
-        if !dir_init(state, ino, dir) {
-            inode_release(state, ino)
-            leave(state, flags)
-            return 0
-        }
-    }
-    wbscope.order_create(state, inode_block_of(state, ino), data_start(state))
-    if kind == T_DIR {
-        order_dir_blocks(state, ino)
-    }
-    if !dir_add(state, dir, name, ino) {
-        inode_release(state, ino)
-        leave(state, flags)
-        return 0
-    }
-    leave(state, flags)
-    return ino
-}
-
-const EIO: u64 = 5
-
-fn create_path(state: u64, p: u64, kind: u64) -> u64 {
-    let flags: u64 = lock_only(state)
-    let scoped: bool = wbscope.begin(state)
-    let ino: u64 = create_path_run(state, p, kind)
-    let flushed: bool = wbscope.finish(state, scoped)
-    unlock_only(state, flags)
-    if !flushed {
-        return 0
-    }
-    return ino
-}
-
-fn unlink_path(state: u64, p: u64) -> bool {
-    let flags: u64 = lock_only(state)
-    let scoped: bool = wbscope.begin(state)
-    let ok: bool = unlink_path_run(state, p)
-    let flushed: bool = wbscope.finish(state, scoped)
-    unlock_only(state, flags)
-    return ok && flushed
-}
-
-fn rename_path(state: u64, from: u64, to: u64) -> u64 {
-    return rename_path_mode(state, from, to, 0)
-}
-
-fn rename_path_mode(state: u64, from: u64, to: u64, mode: u64) -> u64 {
-    let flags: u64 = lock_only(state)
-    let scoped: bool = wbscope.begin(state)
-    let r: u64 = rename_path_run(state, from, to, mode)
-    let flushed: bool = wbscope.finish(state, scoped)
-    unlock_only(state, flags)
-    if r == 0 && !flushed {
-        return EIO
-    }
-    return r
-}
-
-// ---------------------------------------------------------- RUNDE OFS3
-fn symlink_path(state: u64, target: u64, wo: u64) -> u64 {
-    if version(state) < OFS_V3 {
-        return 0
-    }
-    let n: u64 = strlen(target)
-    if n == 0 || n >= PATHBUF {
-        return 0
-    }
-    let flags: u64 = enter(state)
-    let t: u64 = state + kstate.OFS3_OFF + kstate.OP_TMP
-    strcopy(target, t, PATHBUF)
-    var ino: u64 = create_path(state, wo, T_LINK)
-    if ino != 0 {
-        if write_at(state, ino, 0, t, n) != n {
-            unlink_path(state, wo)
-            ino = 0
-        }
-    }
-    leave(state, flags)
-    return ino
-}
-
-fn readlink_at(state: u64, ino: u64, dst: u64, max: u64) -> u64 {
-    if inode_type(state, ino) != T_LINK {
-        return 0
-    }
-    var n: u64 = inode_get(state, ino, I_SIZE)
-    if n >= max {
-        n = max - 1
-    }
-    let got: u64 = read_at(state, ino, 0, dst, n)
-    kstate.set8(dst + got, 0 as u8)
-    return got
-}
-
-fn link_target_len(state: u64, ino: u64) -> u64 {
-    if inode_type(state, ino) != T_LINK {
-        return 0
-    }
-    return inode_get(state, ino, I_SIZE)
-}
-
-// A fresh directory gets `.` and `..` -- without them it would not be one.
-fn dir_init(state: u64, ino: u64, parent: u64) -> bool {
-    var dot: [u8; 2] = ".\0"
-    var dotdot: [u8; 3] = "..\0"
-    if !dir_add(state, ino, (&dot[0]) as u64, ino) {
-        return false
-    }
-    return dir_add(state, ino, (&dotdot[0]) as u64, parent)
-}
-
-fn dir_live_entries(state: u64, ino: u64) -> u64 {
-    var live: u64 = 0
-    let n: u64 = dir_entries(state, ino)
-    var i: u64 = 0
-    while i < n {
-        if entry_read(state, ino, i, buf_nm(state)) != 0 {
-            live = live + 1
-        }
-        i = i + 1
-    }
-    return live
-}
-
-fn unlink_path_run(state: u64, p: u64) -> bool {
-    let flags: u64 = enter(state)
-    reclaim_due(state)
-    let name: u64 = state + kstate.OFS3_OFF + kstate.OP_OLD
-    let dir: u64 = parent_of(state, p, name)
-    if dir == 0 {
-        leave(state, flags)
-        return false
-    }
-    let ino: u64 = dir_find(state, dir, name)
-    if ino == 0 {
-        leave(state, flags)
-        return false
-    }
-    // A directory only goes when nothing is in it any more -- apart from
-    // `.` and `..`, which are itself and its parent.
-    if inode_type(state, ino) == T_DIR && dir_live_entries(state, ino) > 2 {
-        leave(state, flags)
-        return false
-    }
-    let nl: u64 = inode_get(state, ino, I_NLINK)
-    let kind: u64 = inode_type(state, ino)
-    if nl > 1 && kind == T_FILE {
-        inode_set(state, ino, I_NLINK, nl - 1)
-        dir_remove_kind(state, dir, name, kind)
-        leave(state, flags)
-        return true
-    }
-    if deferfree.enabled(state) {
-        dir_remove_kind(state, dir, name, kind)
-        orphan_release(state, ino)
-        leave(state, flags)
-        return true
-    }
-    file_truncate(state, ino)
-    inode_release(state, ino)
-    inode_set(state, ino, I_NLINK, 0)
-    dir_remove_kind(state, dir, name, kind)
-    leave(state, flags)
-    return true
-}
-
-fn orphan_release(state: u64, ino: u64) {
-    file_truncate(state, ino)
-    inode_set(state, ino, I_NLINK, 0)
-    if deferfree.push_inode(state, ino) {
-        deferfree.seal(state, blk.wb_epoch(state))
-        return
-    }
-    inode_release(state, ino)
-}
-
-fn reclaim_apply(state: u64) {
-    let epoch: u64 = blk.wb_epoch(state)
-    let batched: bool = fb_on != 0
-    if !batched {
-        free_batch_begin()
-    }
-    while deferfree.take_run(state, epoch) {
-        let first: u64 = deferfree.took_start()
-        let count: u64 = deferfree.took_len()
-        var i: u64 = 0
-        while i < count {
-            block_clear_bit(state, first + i)
-            i = i + 1
-        }
-    }
-    if !batched {
-        free_batch_end(state)
-    }
-    while deferfree.take_inode(state, epoch) {
-        let _freed: bool = inode_free_now(state, deferfree.took_ino())
-    }
-}
-
-fn reclaim_due(state: u64) {
-    if !deferfree.pending() {
-        return
-    }
-    if deferfree.due_pressure() {
-        wbscope.barrier(state)
-    }
-    reclaim_apply(state)
-}
-
-fn reclaim_for_space(state: u64) -> bool {
-    if !deferfree.pending() {
-        return false
-    }
-    wbscope.barrier(state)
-    reclaim_apply(state)
-    return true
-}
-
-fn reclaim_locked(state: u64) -> bool {
-    if !deferfree.pending() {
-        return false
-    }
-    let flags: u64 = enter(state)
-    let scoped: bool = wbscope.begin(state)
-    reclaim_apply(state)
-    let _flushed: bool = wbscope.finish(state, scoped)
-    leave(state, flags)
-    return true
-}
-
-// ------------------------------------------------- Runde K14: umbenennen
-fn dir_inside(state: u64, start: u64, ancestor: u64) -> bool {
-    var dotdot: [u8; 3] = "..\0"
-    var cur: u64 = start
-    var hops: u64 = 0
-    while hops < MAX_DEPTH {
-        if cur == ancestor {
-            return true
-        }
-        let up: u64 = dir_find(state, cur, (&dotdot[0]) as u64)
-        if up == 0 || up == cur {
-            return false
-        }
-        cur = up
-        hops = hops + 1
-    }
-    return false
-}
-
-fn replace_check(state: u64, ino: u64, ex: u64) -> u64 {
-    let exkind: u64 = inode_type(state, ex)
-    if inode_type(state, ino) == T_DIR {
-        if exkind != T_DIR {
-            return ENOTDIR
-        }
-        if dir_live_entries(state, ex) > 2 {
-            return ENOTEMPTY
-        }
-        return 0
-    }
-    if exkind == T_DIR {
-        return EISDIR
-    }
-    return 0
-}
-
-fn replace_remove(state: u64, ndir: u64, newname: u64, ex: u64) {
-    let exkind: u64 = inode_type(state, ex)
-    let exnl: u64 = inode_get(state, ex, I_NLINK)
-    if exnl > 1 && exkind == T_FILE {
-        inode_set(state, ex, I_NLINK, exnl - 1)
-        dir_remove_kind(state, ndir, newname, exkind)
-    } else if exkind != T_DIR && deferfree.enabled(state) {
-        dir_remove_kind(state, ndir, newname, exkind)
-        orphan_release(state, ex)
-    } else {
-        file_truncate(state, ex)
-        inode_release(state, ex)
-        inode_set(state, ex, I_NLINK, 0)
-        dir_remove_kind(state, ndir, newname, exkind)
-    }
-}
-
-fn reparent_dir(state: u64, dir: u64, parent: u64) {
-    var dotdot: [u8; 3] = "..\0"
-    dir_remove(state, dir, (&dotdot[0]) as u64)
-    dir_add(state, dir, (&dotdot[0]) as u64, parent)
-}
-
-fn rename_exchange(state: u64, odir: u64, oldname: u64, ino: u64, ndir: u64, newname: u64, ex: u64) -> u64 {
-    if ex == 0 {
-        return ENOENT
-    }
-    if ex == ino {
-        return 0
-    }
-    if inode_type(state, ino) == T_DIR && dir_inside(state, ndir, ino) {
-        return EINVAL
-    }
-    if inode_type(state, ex) == T_DIR && dir_inside(state, odir, ex) {
-        return EINVAL
-    }
-    dir_remove(state, odir, oldname)
-    dir_remove(state, ndir, newname)
-    if !dir_add(state, odir, oldname, ex) || !dir_add(state, ndir, newname, ino) {
-        dir_remove(state, odir, oldname)
-        dir_remove(state, ndir, newname)
-        dir_add(state, odir, oldname, ino)
-        dir_add(state, ndir, newname, ex)
-        return ENOSPC
-    }
-    if odir != ndir {
-        if inode_type(state, ino) == T_DIR {
-            reparent_dir(state, ino, ndir)
-        }
-        if inode_type(state, ex) == T_DIR {
-            reparent_dir(state, ex, odir)
-        }
-    }
-    return 0
-}
-
-fn rename_path_run(state: u64, from: u64, to: u64, mode: u64) -> u64 {
-    let oldname: u64 = state + kstate.OFS3_OFF + kstate.OP_OLD
-    let newname: u64 = state + kstate.OFS3_OFF + kstate.OP_NEW
-    let flags: u64 = enter(state)
-    reclaim_due(state)
-    let odir: u64 = parent_of(state, from, oldname)
-    if odir == 0 {
-        leave(state, flags)
-        return ENOENT
-    }
-    let ino: u64 = dir_find(state, odir, oldname)
-    if ino == 0 {
-        leave(state, flags)
-        return ENOENT
-    }
-    let ndir: u64 = parent_of(state, to, newname)
-    if ndir == 0 {
-        leave(state, flags)
-        return ENOENT
-    }
-    let ex: u64 = dir_find(state, ndir, newname)
-    if mode == RENAME_EXCHANGE {
-        let xr: u64 = rename_exchange(state, odir, oldname, ino, ndir, newname, ex)
-        leave(state, flags)
-        return xr
-    }
-    if ex != 0 {
-        if ex == ino {
-            leave(state, flags)
-            return 0
-        }
-        if (mode & RENAME_NOREPLACE) != 0 {
-            leave(state, flags)
-            return EEXIST
-        }
-    }
-    if inode_type(state, ino) == T_DIR && dir_inside(state, ndir, ino) {
-        leave(state, flags)
-        return EINVAL
-    }
-    if ex != 0 {
-        let bad: u64 = replace_check(state, ino, ex)
-        if bad != 0 {
-            leave(state, flags)
-            return bad
-        }
-        replace_remove(state, ndir, newname, ex)
-    }
-    if odir == ndir && dir_rename_inplace(state, odir, oldname, newname) {
-        leave(state, flags)
-        return 0
-    }
-    if !dir_add(state, ndir, newname, ino) {
-        leave(state, flags)
-        return ENOSPC
-    }
-    if rename_needs_barrier(state, odir, ndir, oldname) {
-        wbscope.barrier(state)
-    }
-    if dir_remove(state, odir, oldname) == 0 {
-        dir_remove(state, ndir, newname)
-        leave(state, flags)
-        return ENOENT
-    }
-    if inode_type(state, ino) == T_DIR && odir != ndir {
-        reparent_dir(state, ino, ndir)
-    }
-    leave(state, flags)
-    return 0
-}
-
-// ============================================== RUNDE INSTALL: link
-fn link_path(state: u64, from: u64, to: u64) -> u64 {
-    let newname: u64 = state + kstate.OFS3_OFF + kstate.OP_NEW
-    let flags: u64 = enter(state)
-    let ino: u64 = path(state, from)
-    if ino == 0 {
-        leave(state, flags)
-        return 2 // ENOENT
-    }
-    if inode_type(state, ino) != T_FILE {
-        leave(state, flags)
-        return 1
-    }
-    let ndir: u64 = parent_of(state, to, newname)
-    if ndir == 0 {
-        leave(state, flags)
-        return 2
-    }
-    if dir_find(state, ndir, newname) != 0 {
-        leave(state, flags)
-        return 17 // EEXIST
-    }
-    if !dir_add(state, ndir, newname, ino) {
-        leave(state, flags)
-        return 28 // ENOSPC
-    }
-    inode_set(state, ino, I_NLINK, inode_get(state, ino, I_NLINK) + 1)
-    leave(state, flags)
-    return 0
-}
-
-// ------------------------------------------------------ format and mount
 
 fn format(state: u64) -> bool {
-    var v: u64 = OFS_V2
-    if kstate.mode_on(state, kstate.O_OFS3FMT) {
-        v = OFS_V3
-    }
-    return format_as(state, v, INODE_COUNT)
-}
-
-fn format_as(state: u64, v: u64, inodes: u64) -> bool {
-    ofsj.disable(state)
-    let flags: u64 = enter(state)
-    dirindex.reset()
-    iattr.flush()
-    deferfree.reset(state)
-    freecount.invalidate()
-    kstate.set(state, kstate.K13_OFF + kstate.U_FSVER, v)
-    let total: u64 = blk.blocks(state)
-    var isz: u64 = INODE_SIZE
-    var ipb: u64 = INODES_PER_BLOCK
-    var dent: u64 = DIRENT
-    var nlen: u64 = NAME_LEN
-    if v >= OFS_V3 {
-        isz = INODE_SIZE_V3
-        ipb = IPB_V3
-        dent = DIRENT_V3
-        nlen = NAME_V3
-    }
-    var bmb: u64 = 1
-    if v >= OFS_V3 {
-        bmb = (total + BITS_PER_BLOCK - 1) / BITS_PER_BLOCK
-        if bmb == 0 {
-            bmb = 1
-        }
-    }
-    let bms: u64 = BITMAP_BLOCK
-    let itab: u64 = bms + bmb
-    let itb: u64 = (inodes + ipb - 1) / ipb
-    var jb: u64 = 0
-    if v >= OFS_V3 && kstate.mode_on(state, kstate.O_JRNLFMT) {
-        jb = ofsj.BLOCKS_NEEDED
-    }
-    let js: u64 = itab + itb
-    let ds: u64 = js + jb
-    if total < ds + 8 {
-        leave(state, flags)
-        return false
-    }
-    geom3(state, bms, bmb, itab, isz, dent, nlen)
-    geom(state, inodes, ds)
-    geom_j(state, js, jb)
-    geom_total(state, total)
-    // The superblock.
-    octets.zero(buf_sb(state), BS)
-    regio.write64(buf_sb(state) + SB_MAGIC, MAGIC)
-    regio.write64(buf_sb(state) + SB_BSIZE, BS)
-    regio.write64(buf_sb(state) + SB_BLOCKS, total)
-    regio.write64(buf_sb(state) + SB_INODES, inodes)
-    regio.write64(buf_sb(state) + SB_BITMAP, bms)
-    regio.write64(buf_sb(state) + SB_ITABLE, itab)
-    regio.write64(buf_sb(state) + SB_DATA, ds)
-    regio.write64(buf_sb(state) + SB_ROOT, 1)
-    regio.write64(buf_sb(state) + SB_VERSION, v)
-    if v >= OFS_V3 {
-        regio.write64(buf_sb(state) + SB_BMBLOCKS, bmb)
-        regio.write64(buf_sb(state) + SB_ISIZE, isz)
-        regio.write64(buf_sb(state) + SB_DIRENT, dent)
-        regio.write64(buf_sb(state) + SB_NAMELEN, nlen)
-    }
-    if jb != 0 {
-        regio.write64(buf_sb(state) + SB_JSTART, js)
-        regio.write64(buf_sb(state) + SB_JBLOCKS, jb)
-    }
-    var kb: u64 = 0
-    while kb < bmb {
-        octets.zero(buf_bm(state), BS)
-        var b: u64 = kb * BITS_PER_BLOCK
-        let ende: u64 = (kb + 1) * BITS_PER_BLOCK
-        while b < ende && b < ds {
-            let p: u64 = buf_bm(state) + bm_byte(b)
-            kstate.set8(p, (kstate.get8(p) | (1 << (b % 8))) as u8)
-            b = b + 1
-        }
-        var t: u64 = kb * BITS_PER_BLOCK
-        if t < total {
-            t = total
-        }
-        while t < ende {
-            let p2: u64 = buf_bm(state) + bm_byte(t)
-            kstate.set8(p2, (kstate.get8(p2) | (1 << (t % 8))) as u8)
-            t = t + 1
-        }
-        if !blk.write(state, bms + kb, buf_bm(state)) {
-            leave(state, flags)
-            return false
-        }
-        kb = kb + 1
-    }
-    // The inode table: empty.
-    ofsj.held_drop()
-    octets.zero(buf_in(state), BS)
-    var k: u64 = 0
-    while k < itb {
-        blk.write(state, itab + k, buf_in(state))
-        k = k + 1
-    }
-    kstate.set(state, kstate.FS_ROOT, 1)
-    kstate.set(state, kstate.FS_READY, 1)
-    // The root directory.
-    if inode_alloc(state, T_DIR) != 1 {
-        kstate.set(state, kstate.FS_READY, 0)
-        leave(state, flags)
-        return false
-    }
-    if !dir_init(state, 1, 1) {
-        kstate.set(state, kstate.FS_READY, 0)
-        leave(state, flags)
-        return false
-    }
-    set_meta(state, 1, 493, 0, 0)
-    if jb != 0 {
-        ofsj.clear(state, js, jb)
-    }
-    if !blk.write(state, 0, buf_sb(state)) {
-        kstate.set(state, kstate.FS_READY, 0)
-        leave(state, flags)
-        return false
-    }
-    blk.flush(state)
-    leave(state, flags)
-    if jb != 0 {
-        ofsj.setup(state, js, jb)
-    }
-    return true
-}
-
-fn journal_start(state: u64) -> u64 {
-    return kstate.get(state, kstate.FSG_OFF + G_JSTART)
-}
-
-fn journal_blocks(state: u64) -> u64 {
-    return kstate.get(state, kstate.FSG_OFF + G_JBLOCKS)
-}
-
-fn journal_on(state: u64) -> bool {
-    return ofsj.enabled(state)
-}
-
-static mut q_fs: [u8; 3] = "fs\0"
-
-fn lq() -> u64 {
-    return (&q_fs[0]) as u64
+    return fscops.format(state)
 }
 
 fn mount(state: u64) -> bool {
-    var log_superblock_unreadable: [u8; 36] = "superblock unreadable, not mounting\0"
-    var l_magie: [u8; 37] = "wrong signature in the superblock, \0\0"
-    var l_ok: [u8; 25] = "mounted, version/blocks \0"
-    ofsj.disable(state)
-    let flags: u64 = enter(state)
-    dirindex.reset()
-    iattr.flush()
-    deferfree.reset(state)
-    freecount.invalidate()
-    kstate.set(state, kstate.FS_READY, 0)
-    geom_j(state, 0, 0)
-    if !blk.read(state, 0, buf_sb(state)) {
-        klog.say(state, klog.L_INFO, lq(), (&log_superblock_unreadable[0]) as u64)
-        leave(state, flags)
-        return false
-    }
-    if regio.read64(buf_sb(state) + SB_MAGIC) != MAGIC {
-        klog.sayh(state, klog.L_INFO, lq(), (&l_magie[0]) as u64,
-            regio.read64(buf_sb(state) + SB_MAGIC))
-        leave(state, flags)
-        return false
-    }
-    // ------------------------------------------------ RUNDE FSROBUST
-    let js0: u64 = regio.read64(buf_sb(state) + SB_JSTART)
-    let jb0: u64 = regio.read64(buf_sb(state) + SB_JBLOCKS)
-    if js0 != 0 && jb0 >= ofsj.BLOCKS_NEEDED
-        && js0 + jb0 <= blk.blocks(state) {
-        let move_to: u64 = ofsj.replay(state, js0, jb0)
-        if move_to != 0 {
-            var s_n: [u8; 20] = "ofsj: nachgetragen=\0"
-            serial.puts((&s_n[0]) as u64)
-            serial.dec(move_to)
-            serial.nl()
-        }
-        if move_to != 0 {
-            if !blk.read(state, 0, buf_sb(state)) {
-                leave(state, flags)
-                return false
-            }
-            if regio.read64(buf_sb(state) + SB_MAGIC) != MAGIC {
-                leave(state, flags)
-                return false
-            }
-        }
-    }
-    if regio.read64(buf_sb(state) + SB_BSIZE) != BS {
-        leave(state, flags)
-        return false
-    }
-    var ver: u64 = regio.read64(buf_sb(state) + SB_VERSION)
-    if ver == 0 {
-        ver = OFS_V1
-    }
-    if ver > OFS_V3 {
-        leave(state, flags)
-        return false
-    }
-    kstate.set(state, kstate.K13_OFF + kstate.U_FSVER, ver)
-    // ------------------------------------------------------ RUNDE OFS3
-    var bmb: u64 = regio.read64(buf_sb(state) + SB_BMBLOCKS)
-    var isz: u64 = regio.read64(buf_sb(state) + SB_ISIZE)
-    var dent: u64 = regio.read64(buf_sb(state) + SB_DIRENT)
-    var nlen: u64 = regio.read64(buf_sb(state) + SB_NAMELEN)
-    if bmb == 0 {
-        bmb = 1
-    }
-    if isz == 0 {
-        isz = INODE_SIZE
-    }
-    if dent == 0 {
-        dent = DIRENT
-    }
-    if nlen == 0 {
-        nlen = NAME_LEN
-    }
-    if isz < INODE_SIZE || isz > BS || (BS % isz) != 0 {
-        leave(state, flags)
-        return false
-    }
-    if dent > ENTRY_MAX && dent <= BS {
-        var l_dent: [u8; 54] = "mount refused: directory entry size exceeds ENTRY_MAX\0"
-        klog.sayh(state, klog.L_INFO, lq(), (&l_dent[0]) as u64, dent)
-        leave(state, flags)
-        return false
-    }
-    if dent < DIRENT || dent > ENTRY_MAX || nlen < NAME_LEN || nlen + 8 > dent {
-        leave(state, flags)
-        return false
-    }
-    let bms2: u64 = regio.read64(buf_sb(state) + SB_BITMAP)
-    if bms2 == 0 || bmb == 0 {
-        leave(state, flags)
-        return false
-    }
-    if bmb * BITS_PER_BLOCK < blk.blocks(state)
-        && bmb * BITS_PER_BLOCK < regio.read64(buf_sb(state) + SB_BLOCKS) {
-        leave(state, flags)
-        return false
-    }
-    let ipb2: u64 = BS / isz
-    geom3(state, bms2, bmb, regio.read64(buf_sb(state) + SB_ITABLE), isz,
-        dent, nlen)
-    var ni: u64 = regio.read64(buf_sb(state) + SB_INODES)
-    var ds: u64 = regio.read64(buf_sb(state) + SB_DATA)
-    if ni == 0 {
-        ni = INODE_COUNT
-    }
-    if ds == 0 {
-        ds = DATA_START
-    }
-    let itab: u64 = regio.read64(buf_sb(state) + SB_ITABLE)
-    let noetig: u64 = (ni + ipb2 - 1) / ipb2
-    if itab < bms2 + bmb || ds < itab + noetig
-        || ds >= blk.blocks(state) {
-        leave(state, flags)
-        return false
-    }
-    geom(state, ni, ds)
-    var tot: u64 = regio.read64(buf_sb(state) + SB_BLOCKS)
-    if tot == 0 || tot > blk.blocks(state) {
-        tot = blk.blocks(state)
-    }
-    if regio.read64(buf_sb(state) + ofsext.SB_XVER) != 0 {
-        let xblocks: u64 = regio.read64(buf_sb(state) + ofsext.SB_XBLOCKS)
-        let xbm: u64 = regio.read64(buf_sb(state) + ofsext.SB_XBMSTART)
-        let xit: u64 = regio.read64(buf_sb(state) + ofsext.SB_XITSTART)
-        let xin: u64 = regio.read64(buf_sb(state) + ofsext.SB_XINODES)
-        if !ofsext.valid(bmb * BITS_PER_BLOCK, regio.read64(buf_sb(state) + SB_BLOCKS),
-            blk.blocks(state), ipb2, xblocks, xbm, xit, xin) {
-            geom3(state, BITMAP_BLOCK, 1, INODE_START, INODE_SIZE, DIRENT, NAME_LEN)
-            leave(state, flags)
-            return false
-        }
-        geom_ext(state, xbm, xit, xin)
-        tot = xblocks
-    }
-    geom_total(state, tot)
-    let r: u64 = regio.read64(buf_sb(state) + SB_ROOT)
-    if inode_get(state, r, I_TYPE) != T_DIR {
-        geom(state, INODE_COUNT, DATA_START)
-        geom_total(state, 0)
-        geom3(state, BITMAP_BLOCK, 1, INODE_START, INODE_SIZE,
-            DIRENT, NAME_LEN)
-        leave(state, flags)
-        return false
-    }
-    kstate.set(state, kstate.FS_ROOT, r)
-    klog.say2(state, klog.L_INFO, lq(), (&l_ok[0]) as u64,
-        version(state), total_blocks(state))
-    kstate.set(state, kstate.FS_READY, 1)
-    dcache.bump(state)
-    pcache.drop_all(state)
-    leave(state, flags)
-    let js: u64 = regio.read64(buf_sb(state) + SB_JSTART)
-    let jb: u64 = regio.read64(buf_sb(state) + SB_JBLOCKS)
-    if js != 0 && jb >= ofsj.BLOCKS_NEEDED && js >= itab + noetig
-        && js + jb <= ds && js + jb <= blk.blocks(state) {
-        geom_j(state, js, jb)
-        ofsj.setup(state, js, jb)
-    }
-    return true
+    return fscmount.mount(state)
 }
 
-// ------------------------------------------- ROUND K15: DER TABELLENLAUF
-const SCAN_SHIFT: u64 = 20
-const SCAN_MASK: u64 = 1048575
-const EPB: u64 = 16
+fn path(state: u64, p: u64) -> u64 {
+    return fscpath.path(state, p)
+}
+
+fn create_path(state: u64, p: u64, kind: u64) -> u64 {
+    return fscpath.create_path(state, p, kind)
+}
+
+fn unlink_path(state: u64, p: u64) -> bool {
+    return fscpath.unlink_path(state, p)
+}
+
+fn entry_at(state: u64, dir: u64, index: u64, out: u64, cap: u64) -> u64 {
+    return fscwritescan.entry_at(state, dir, index, out, cap)
+}
+
+const ENTRY_MAX: u64 = fscmount.ENTRY_MAX
+
+fn dir_entries(state: u64, dir: u64) -> u64 {
+    return fscentry.dir_entries(state, dir)
+}
+
+fn step_dir(state: u64, dir: u64, w: u64, from: u64, to: u64) -> u64 {
+    return fscwritescan.step_dir(state, dir, w, from, to)
+}
+
+fn inode_type(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_type(state, ino)
+}
+
+fn inode_size(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_size(state, ino)
+}
+
+fn inode_perm(state: u64, ino: u64, out: u64) {
+    fscattr.inode_perm(state, ino, out)
+}
+
+fn inode_perm_locked(state: u64, ino: u64, out: u64) {
+    fscattr.inode_perm_locked(state, ino, out)
+}
+
+fn read_failed(state: u64, ino: u64, off: u64, len: u64, got: u64) -> bool {
+    return fscfree.read_failed(state, ino, off, len, got)
+}
+
+fn read_at(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
+    return fscread.read_at(state, ino, off, dst, len)
+}
+
+fn read_at_wide(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
+    return fscread.read_at_wide(state, ino, off, dst, len)
+}
+
+fn read_at_cached(state: u64, ino: u64, off: u64, dst: u64, len: u64) -> u64 {
+    return fscread.read_at_cached(state, ino, off, dst, len)
+}
+
+fn write_at(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    return fscwritescan.write_at(state, ino, off, src, len)
+}
+
+fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    return fscwritescan.write_at_keep_pages(state, ino, off, src, len)
+}
+
+fn file_truncate(state: u64, ino: u64) {
+    fscentry.file_truncate(state, ino)
+}
+
+fn root(state: u64) -> u64 {
+    return fscgeom.root(state)
+}
+
+fn free_blocks(state: u64) -> u64 {
+    return fscfree.free_blocks(state)
+}
+
+fn used_inodes(state: u64) -> u64 {
+    return fscalloc.used_inodes(state)
+}
+
+const MAGIC: u64 = fscbase.MAGIC
+
+const T_FILE: u64 = fscbase.T_FILE
+
+const T_DIR: u64 = fscbase.T_DIR
+
+const DIRENT: u64 = fscbase.DIRENT
+
+const NAME_LEN: u64 = fscbase.NAME_LEN
+
+const INODE_COUNT: u64 = fscbase.INODE_COUNT
+
+fn version(state: u64) -> u64 {
+    return fscgeom.version(state)
+}
+
+fn directs(state: u64) -> u64 {
+    return fscgeom.directs(state)
+}
+
+fn inode_mode(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_mode(state, ino)
+}
+
+fn inode_uid(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_uid(state, ino)
+}
+
+fn inode_gid(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_gid(state, ino)
+}
+
+fn set_mode(state: u64, ino: u64, mode: u64) -> bool {
+    return fscattr.set_mode(state, ino, mode)
+}
+
+fn set_owner(state: u64, ino: u64, uid: u64, gid: u64) -> bool {
+    return fscattr.set_owner(state, ino, uid, gid)
+}
+
+fn set_meta(state: u64, ino: u64, mode: u64, uid: u64, gid: u64) -> bool {
+    return fscattr.set_meta(state, ino, mode, uid, gid)
+}
+
+fn parent_ino(state: u64, p: u64) -> u64 {
+    return fscpath.parent_ino(state, p)
+}
+
+const OFS_V1: u64 = fscbase.OFS_V1
+
+const OFS_V2: u64 = fscbase.OFS_V2
+
+fn inode_is_fifo(state: u64, ino: u64) -> bool {
+    return fscattr.inode_is_fifo(state, ino)
+}
+
+fn mark_fifo(state: u64, ino: u64) -> bool {
+    return fscattr.mark_fifo(state, ino)
+}
+
+fn inode_is_sock(state: u64, ino: u64) -> bool {
+    return fscattr.inode_is_sock(state, ino)
+}
+
+fn mark_sock(state: u64, ino: u64) -> bool {
+    return fscattr.mark_sock(state, ino)
+}
+
+const SOCK_BIT: u64 = fscbase.SOCK_BIT
+
+const DIRECT_V1: u64 = fscgeom.DIRECT_V1
+
+const DIRECT_V2: u64 = fscgeom.DIRECT_V2
+
+fn rename_path(state: u64, from: u64, to: u64) -> u64 {
+    return fscops.rename_path(state, from, to)
+}
+
+fn rename_path_mode(state: u64, from: u64, to: u64, mode: u64) -> u64 {
+    return fscops.rename_path_mode(state, from, to, mode)
+}
+
+const RENAME_NOREPLACE: u64 = fscops.RENAME_NOREPLACE
+
+const RENAME_EXCHANGE: u64 = fscops.RENAME_EXCHANGE
+
+fn reclaim_locked(state: u64) -> bool {
+    return fscpath.reclaim_locked(state)
+}
+
+fn enter(state: u64) -> u64 {
+    return fscgeom.enter(state)
+}
+
+fn leave(state: u64, flags: u64) {
+    fscgeom.leave(state, flags)
+}
+
+fn lock_only(state: u64) -> u64 {
+    return fscgeom.lock_only(state)
+}
+
+fn unlock_only(state: u64, flags: u64) {
+    fscgeom.unlock_only(state, flags)
+}
+
+fn flags_nested(flags: u64) -> bool {
+    return fscgeom.flags_nested(flags)
+}
+
+fn free(state: u64) -> bool {
+    return fscgeom.free(state)
+}
+
+fn ready(state: u64) -> bool {
+    return fscgeom.ready(state)
+}
+
+fn inode_count(state: u64) -> u64 {
+    return fscgeom.inode_count(state)
+}
+
+fn data_start(state: u64) -> u64 {
+    return fscgeom.data_start(state)
+}
 
 fn scan(state: u64, cur: u64, out: u64, max: u64) -> u64 {
-    let flags: u64 = enter(state)
-    let c: u64 = regio.read64(cur)
-    var ino: u64 = c >> SCAN_SHIFT
-    var idx: u64 = c & SCAN_MASK
-    if ino < 1 {
-        ino = 1
-    }
-    let last_inode: u64 = inode_count(state)
-    var n: u64 = 0
-    var full: bool = false
-    while ino <= last_inode && !full {
-        if inode_get(state, ino, I_TYPE) == T_DIR {
-            let cnt: u64 = dir_entries(state, ino)
-            let epb: u64 = BS / dirent_size(state)
-            while idx < cnt && !full {
-                var got: u64 = 0
-                var bis: u64 = 0
-                var chunk: u64 = 0
-                if epb >= 1 && (BS % dirent_size(state)) == 0 {
-                    chunk = idx / epb
-                    got = read_at(state, ino, chunk * BS, buf_zz(state), BS)
-                    bis = (chunk + 1) * epb
-                    if bis > cnt {
-                        bis = cnt
-                    }
-                    if bis > chunk * epb + got / dirent_size(state) {
-                        bis = chunk * epb + got / dirent_size(state)
-                    }
-                } else {
-                    got = entry_read(state, ino, idx, buf_zz(state))
-                    if got == 0 {
-                        got = 1
-                    }
-                    chunk = idx
-                    bis = idx + 1
-                }
-                if got == 0 {
-                    idx = cnt
-                } else {
-                    while idx < bis && !full {
-                        var p: u64 = buf_zz(state)
-                        if (BS % dirent_size(state)) == 0 {
-                            p = buf_zz(state) + (idx % epb) * dirent_size(state)
-                        }
-                        let child: u64 = regio.read64(p)
-                        if child != 0 && !punktname(p + 8) {
-                            if n >= max {
-                                full = true
-                            } else {
-                                let rec: u64 = out + n * nidx.REC
-                                regio.write64(rec + nidx.R_INO, child)
-                                regio.write64(rec + nidx.R_PARENT, ino)
-                                if ofsj.read(state,
-                                    inode_block_of(state, child),
-                                    buf_in(state)) {
-                                    let at2: u64 = buf_in(state)
-                                        + inode_off(state, child)
-                                    regio.write64(rec + nidx.R_SIZE,
-                                        regio.read64(at2 + I_SIZE))
-                                    regio.write64(rec + nidx.R_KIND,
-                                        regio.read64(at2 + I_TYPE))
-                                } else {
-                                    regio.write64(rec + nidx.R_SIZE, 0)
-                                    regio.write64(rec + nidx.R_KIND, 0)
-                                }
-                                regio.write64(rec + nidx.R_OP, idx)
-                                copy(p + 8, rec + nidx.R_NAME, nidx.NAMEJ)
-                                n = n + 1
-                            }
-                        }
-                        if !full {
-                            idx = idx + 1
-                        }
-                    }
-                }
-            }
-        }
-        if !full {
-            ino = ino + 1
-            idx = 0
-        }
-    }
-    regio.write64(cur, (ino << SCAN_SHIFT) | idx)
-    leave(state, flags)
-    return n
+    return fscmount.scan(state, cur, out, max)
 }
+
+fn geom(state: u64, inodes: u64, data: u64) {
+    fscgeom.geom(state, inodes, data)
+}
+
+fn entry_slot(state: u64, dir: u64, slot: u64, out: u64, cap: u64) -> u64 {
+    return fscwritescan.entry_slot(state, dir, slot, out, cap)
+}
+
+fn slot_count(state: u64, dir: u64) -> u64 {
+    return fscentry.slot_count(state, dir)
+}
+
+fn entry_batch(state: u64, dir: u64, first: u64, out: u64, cap: u64) -> u64 {
+    return fscwritescan.entry_batch(state, dir, first, out, cap)
+}
+
+fn entry_run(state: u64, dir: u64, index: u64, out: u64, cap: u64) -> u64 {
+    return fscdirop.entry_run(state, dir, index, out, cap)
+}
+
+fn entry_ino(word: u64) -> u64 {
+    return fscentry.entry_ino(word)
+}
+
+fn entry_kind(word: u64) -> u64 {
+    return fscentry.entry_kind(word)
+}
+
+const ENTRY_FIFO: u64 = fscentry.ENTRY_FIFO
+
+const ENTRY_SOCK: u64 = fscentry.ENTRY_SOCK
+
+fn dirent_size(state: u64) -> u64 {
+    return fscgeom.dirent_size(state)
+}
+
+const OFS_V3: u64 = fscbase.OFS_V3
+
+const T_LINK: u64 = fscbase.T_LINK
+
+const DIRENT_V3: u64 = fscops.DIRENT_V3
+
+const NAME_V3: u64 = fscops.NAME_V3
+
+const INODE_SIZE: u64 = fscbase.INODE_SIZE
+
+const INODE_SIZE_V3: u64 = fscops.INODE_SIZE_V3
+
+fn name_len(state: u64) -> u64 {
+    return fscgeom.name_len(state)
+}
+
+fn inode_bytes(state: u64) -> u64 {
+    return fscgeom.inode_bytes(state)
+}
+
+fn bm_start(state: u64) -> u64 {
+    return fscgeom.bm_start(state)
+}
+
+fn itable(state: u64) -> u64 {
+    return fscgeom.itable(state)
+}
+
+fn inode_ctime(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_ctime(state, ino)
+}
+
+fn inode_mtime(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_mtime(state, ino)
+}
+
+fn inode_atime(state: u64, ino: u64) -> u64 {
+    return fscattr.inode_atime(state, ino)
+}
+
+fn set_times(state: u64, ino: u64, c: u64, m: u64, a: u64) -> bool {
+    return fscattr.set_times(state, ino, c, m, a)
+}
+
+fn touch_atime(state: u64, ino: u64) {
+    fscattr.touch_atime(state, ino)
+}
+
+fn max_file(state: u64) -> u64 {
+    return fscgeom.max_file(state)
+}
+
+fn max_blocks(state: u64) -> u64 {
+    return fscgeom.max_blocks(state)
+}
+
+fn format_as(state: u64, v: u64, inodes: u64) -> bool {
+    return fscops.format_as(state, v, inodes)
+}
+
+fn path_nofollow(state: u64, p: u64) -> u64 {
+    return fscpath.path_nofollow(state, p)
+}
+
+fn child_nofollow(state: u64, dir: u64, path: u64) -> u64 {
+    return fscdirop.child_nofollow(state, dir, path)
+}
+
+fn child_follow(state: u64, dir: u64, path: u64) -> u64 {
+    return fscpath.child_follow(state, dir, path)
+}
+
+fn symlink_path(state: u64, target: u64, wo: u64) -> u64 {
+    return fscpath.symlink_path(state, target, wo)
+}
+
+fn readlink_at(state: u64, ino: u64, dst: u64, max: u64) -> u64 {
+    return fscpath.readlink_at(state, ino, dst, max)
+}
+
+fn link_target_len(state: u64, ino: u64) -> u64 {
+    return fscentry.link_target_len(state, ino)
+}
+
+fn follows_symlinks(state: u64) -> bool {
+    return fscgeom.follows_symlinks(state)
+}
+
+fn bitmap_blocks(state: u64) -> u64 {
+    return fscgeom.bitmap_blocks(state)
+}
+
+fn bitmap_needed(n: u64) -> u64 {
+    return fscgeom.bitmap_needed(n)
+}
+
+fn total_blocks(state: u64) -> u64 {
+    return fscgeom.total_blocks(state)
+}
+
+const SB_BLOCKS: u64 = fscbase.SB_BLOCKS
+
+const SB_MAGIC: u64 = fscbase.SB_MAGIC
+
+const SB_DATA: u64 = fscbase.SB_DATA
+
+const SB_ITABLE: u64 = fscbase.SB_ITABLE
+
+const SB_INODES: u64 = fscbase.SB_INODES
+
+const SB_VERSION: u64 = fscbase.SB_VERSION
+
+fn link_path(state: u64, from: u64, to: u64) -> u64 {
+    return fscops.link_path(state, from, to)
+}
+
+const SB_JSTART: u64 = fscbase.SB_JSTART
+
+const SB_JBLOCKS: u64 = fscbase.SB_JBLOCKS
+
+fn journal_start(state: u64) -> u64 {
+    return fscops.journal_start(state)
+}
+
+fn journal_blocks(state: u64) -> u64 {
+    return fscops.journal_blocks(state)
+}
+
+fn journal_on(state: u64) -> bool {
+    return fscops.journal_on(state)
+}
+
+fn race_ino(state: u64, index: u64) -> u64 {
+    return fscattr.race_ino(state, index)
+}
+
+fn race_soll(state: u64, index: u64) -> u64 {
+    return fscattr.race_soll(state, index)
+}
+
+fn race_core(state: u64, index: u64, soll: u64, runden: u64, blind: bool) -> u64 {
+    return fscattr.race_core(state, index, soll, runden, blind)
+}
+
+fn inode_block_of(state: u64, ino: u64) -> u64 {
+    return fscgeom.inode_block_of(state, ino)
+}
+
+fn inode_off(state: u64, ino: u64) -> u64 {
+    return fscgeom.inode_off(state, ino)
+}
+
+fn bm_block_of(state: u64, b: u64) -> u64 {
+    return fscalloc.bm_block_of(state, b)
+}
+
+fn bm_byte(b: u64) -> u64 {
+    return fscalloc.bm_byte(b)
+}
+
+fn ext_itable(state: u64) -> u64 {
+    return fscgeom.ext_itable(state)
+}
+
+fn inode_zap(state: u64, ino: u64) -> bool {
+    return fscalloc.inode_zap(state, ino)
+}
+
+fn buf_in(state: u64) -> u64 {
+    return fscgeom.buf_in(state)
+}
+
+fn put_attrs(state: u64, lba: u64, idx: u64, at: u64) {
+    fscattr.put_attrs(state, lba, idx, at)
+}
+
+const I_TYPE: u64 = fscbase.I_TYPE
+
+const I_SIZE: u64 = fscbase.I_SIZE
+
+const I_MODE: u64 = fscbase.I_MODE
+
+const I_UID: u64 = fscattr.I_UID
+
+const I_GID: u64 = fscattr.I_GID
+
+const I_MTIME: u64 = fscbase.I_MTIME
+
+const I_CTIME: u64 = fscbase.I_CTIME
+
+const I_ATIME: u64 = fscbase.I_ATIME
+
+const FIFO_BIT: u64 = fscbase.FIFO_BIT
+
+const NODE_BITS: u64 = fscattr.NODE_BITS

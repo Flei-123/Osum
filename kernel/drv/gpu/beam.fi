@@ -27,6 +27,7 @@
 import lib.tscdelta
 import serial
 import lib.kstate
+import lib.kstate.ksproc
 import klog
 import bus.pci
 import arch.arch
@@ -57,6 +58,13 @@ const PROBE_MS: u64 = 80
 const RATE_START: u64 = 200 * 64
 
 static mut q_beam: [u8; 5] = "beam\0"
+
+// The window manager calls `say` every stats period; unchanged state is
+// repeated only every 5 minutes (100 Hz ticks) so it cannot flush boot lines out of the klog ring.
+const SAY_REPEAT_TICKS: u64 = 30000
+
+static mut said_key: u64 = 0xFFFFFFFFFFFFFFFF
+static mut said_tick: u64 = 0
 
 fn src() -> u64 {
     return (&q_beam[0]) as u64
@@ -367,6 +375,16 @@ fn note(state: u64, us: u64, octets: u64) {
     fb.bm_set(state, fb.S_BM_RATE, (old * 3 + sample) / 4)
 }
 
+fn say_due(state: u64, key: u64) -> bool {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if key == said_key && now < said_tick + SAY_REPEAT_TICKS {
+        return false
+    }
+    said_key = key
+    said_tick = now
+    return true
+}
+
 // Live counters into the log (`grep beam /proc/klog`).
 fn say(state: u64) {
     var l_live1: [u8; 29] = "live: state (1 = on), pipe: \0"
@@ -374,6 +392,9 @@ fn say(state: u64) {
     var l_live3: [u8; 40] = "live: copies, copies too tall to hide: \0"
     var l_live4: [u8; 32] = "live: wait us summed, longest: \0"
     var l_live5: [u8; 42] = "live: copy speed octets/us, refresh mHz: \0"
+    if !say_due(state, (fb.bm(state, fb.S_BM_ON) << 8) | fb.bm(state, fb.S_BM_PIPE)) {
+        return
+    }
     klog.say2(state, klog.L_INFO, src(), (&l_live1[0]) as u64, fb.bm(state, fb.S_BM_ON), fb.bm(state, fb.S_BM_PIPE))
     if fb.bm(state, fb.S_BM_ON) != 1 {
         return

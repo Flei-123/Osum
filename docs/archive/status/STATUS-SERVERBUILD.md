@@ -48,7 +48,7 @@ so glatt.
 | Datei | Zeilen | was |
 |---|---:|---|
 | `kernel/gfx.fi` | 270 | DIE NAHT. 37 Symbole. Das einzige Modul, das `fb`, `wm`, `wig`, `font`, `ttf`, `tile`, `vmode`, `ansi`, `ps2m` einbindet. |
-| `kernel/gfx-aus.fi` | 181 | dieselben 37 Symbole, leer. `ready` sagt `false`, die vier Aufrufbereiche geben -ENOSYS. |
+| `kernel/gfx-off.fi` | 181 | dieselben 37 Symbole, leer. `ready` sagt `false`, die vier Aufrufbereiche geben -ENOSYS. |
 | `kernel/kgui.fi` | 2635 | die 41 Grafikfunktionen aus `kmain.fi` |
 | `kernel/sysgui.fi` | 1206 | die 15 Grafik-Aufrufnummern aus `sys.fi` (wm, wig, tile, disp) |
 | `kernel/kutil.fi` | 92 | die fuenf Helfer, die `kmain.fi` und `kgui.fi` sich teilen |
@@ -61,9 +61,9 @@ so glatt.
 | `tools/server/moved.py` | 108 | rechnet nach, dass der Umzug ein Umzug war |
 
 Kein `#ifdef`, keine Verzweigung zur Laufzeit. `--gui off` LOESCHT elf
-Dateien aus dem Uebersetzungsbaum und legt `gfx-aus.fi` an die Stelle
+Dateien aus dem Uebersetzungsbaum und legt `gfx-off.fi` an die Stelle
 von `gfx.fi` -- derselbe Griff, mit dem `--ohne-tunnel` seit Runde
-TUNNEL `wg.fi` durch `wg-aus.fi` ersetzt.
+TUNNEL `wg.fi` durch `wg-off.fi` ersetzt.
 
 **Der Umzug ist ein Umzug, und das ist nachgerechnet**
 (`tools/server/moved.py 4f844b5`, laeuft als Zusage im Abschnitt mit):
@@ -205,7 +205,7 @@ ist gruen.
 - [x] 2. `kernel/gfx.fi` -- die Naht fuer die 25 Stellen ausserhalb kmain/sys
 - [x] 3. `kernel/kgui.fi` + `kernel/kutil.fi` -- die Oberflaeche aus `kmain.fi`
 - [x] 4. `kernel/sysgui.fi` -- die Aufrufnummern aus `sys.fi`
-- [x] 5. `kernel/gfx-aus.fi` + `tools/config` + `--gui on|off`
+- [x] 5. `kernel/gfx-off.fi` + `tools/config` + `--gui on|off`
 - [x] 6. `kernel/sercon.fi` -- Eingabe, Zeilenbearbeitung, `console=ttyS0`
 - [x] 7. `tools/server/build.sh` -- ein Serverabbild bis zur Shell
 - [x] 8. `tools/server/run.sh` als Abschnitt 30 von `./test.sh`

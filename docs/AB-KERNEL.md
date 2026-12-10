@@ -12,15 +12,15 @@ Needs a boot counter that lives OUTSIDE the kernel being tried. Checked 15.10.20
 
 ## Options (ranked)
 1. Tiny EFI selector app as the first Limine/firmware entry: reads `\EFI\orientos\AB` (counter + slot), increments, chainloads Limine with `limine-a.conf` or `limine-b.conf` (two Limine copies, each with its own kernel file `osum-a.mb` / `osum-b.mb`). Kernel clears the counter after a healthy boot (needs FAT write from ring 3 = installer code path). UEFI only; BIOS keeps userland-only rollback.
-2. Kernel-side flip: the trial kernel (slot B) writes `default_entry` back to A in the ESP `limine.conf` when `ab_boot` sees 3 failed tries. Covers kernels that reach `ab_boot` only (same limit as today, but for kernel changes).
+2. Kernel-side flip: the trial kernel (slot B) writes `default` back to A in the ESP `osboot.cfg` when `ab_boot` sees 3 failed tries. Covers kernels that reach `ab_boot` only (same limit as today, but for kernel changes).
 3. BootNext via UEFI runtime variables (needs runtime services in kernel).
 
 Recommendation: 2 first (small, KVM-testable: broken kernel that panics after ab_boot), 1 for the early-death case.
 Not started: both need ESP writes from the running system and a two-slot installer layout.
 
 ## Status 15.10.2026 (W-UPDATE2): option 2 built
-- `ab.esp_flip` (kernel/lib/ab.fi): when `ab_boot` rolls the generation back (attempts used up), the kernel mounts the ESP of its boot disk on `/mnt` (first GPT EFI/FAT32 partition of the root device), looks for a line `default_entry: N` at a line start in `/limine.conf` and rewrites the digit to `1` (ONE byte = one sector write), then unmounts (FAT sync). Serial: `ab: esp: default_entry set to 1`; other outcomes: `no gpt`, `mount failed`, `no limine.conf`, `no default_entry`, `default_entry is 1`.
-- Arming a slot B is NOT automated yet: nothing writes `osum-b.mb` / `default_entry: 2` / the matching `/system/ERPROBUNG` (that is the OTA kernel-update path, ring 3 needs an ESP write). The kernel half is measured with a hand-armed disk: `tools/abkern/run.sh`.
+- `ab.esp_flip` (kernel/lib/ab.fi): when `ab_boot` rolls the generation back (attempts used up), the kernel mounts the ESP of its boot disk on `/mnt` (first GPT EFI/FAT32 partition of the root device), looks for a line `default N` at a line start in `/osboot.cfg` and rewrites the digit to `1` (ONE byte = one sector write), then unmounts (FAT sync). Serial: `ab: esp: default_entry set to 1`; other outcomes: `no gpt`, `mount failed`, `no limine.conf`, `no default_entry`, `default_entry is 1`.
+- Arming a slot B is NOT automated yet: nothing writes `osum-b.mb` / `default 2` / the matching `/system/ERPROBUNG` (that is the OTA kernel-update path, ring 3 needs an ESP write). The kernel half is measured with a hand-armed disk: `tools/abkern/run.sh`.
 - Limits unchanged: only kernels that reach `ab_boot` are caught (a kernel that dies earlier still needs option 1, the EFI selector). Single-digit `default_entry` only.
 
 ## Status 14.11.2026 (W-HP-FALLBACK9): option 1 built inside osboot
@@ -30,3 +30,10 @@ Not started: both need ESP writes from the running system and a two-slot install
 - `ota boot` health: `desktop` running needs `taskbar` too (when `/bin/taskbar` exists).
 - Gate: `tools/abkernel/run.sh`. Limit: UEFI only; BIOS loader has no counter.
 
+
+## Status 10.12.2026: trial guard independent of the desktop
+- Finding (HP 8108): the kernel trial was promoted without `ota confirm` by the health check: `ota boot` (spawned by `kgui.desk_start`) -> `cmd_boot` -> `cmd_bestaetigen` -> `su_finish(false)` after `healthy=` s (60) with desktop+taskbar (+ bridge answered when paired). `opk trial ok` prints `trial confirmed for <gen>` even when the trial was confirmed already, so a later manual `ota confirm` looks like it did something.
+- Gap: `ota boot` is the only thing that restarts an unhealthy trial, and it only exists once the desktop starts. A trial kernel that boots but never brings up the desktop stayed on slot B until someone power-cycled.
+- Fix: `kernel/init/bootguard.fi` spawns `/bin/ota trialguard` right after init/the first shell whenever `/system/SYSPENDING` exists. `ota/apply/oaguard.fi` ends as soon as the pending note is gone or the running kernel is not the pending one; otherwise it restarts after `guard=` s (`ota set guard N`, default 600, min 20). The restart is a normal boot attempt: osboot counts it, `ab_boot` counts it, the limit puts slot 1 back.
+- Gate: `tools/osupdate/run.sh` section 27 (OSU_SECS=27), counter-proof = the same section on the tree before the guard (the unconfirmed trial stays up).
+- Limit: the guard restarts even in the middle of a late manual `ota confirm` (kernel copy B->A) if that starts just before the deadline; with the default 600 s this needs a confirm after ~9.5 minutes.

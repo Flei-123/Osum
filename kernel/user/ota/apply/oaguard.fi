@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.clockapi
+import libc.regio
+import ota.otabase
+import ota.otacmd
+import ota.apply.oabase
+import ota.apply.oafetch
+
+static mut S_ARMED: [u8; 41] = "ota: system trial guard armed, seconds: \0"
+
+static mut S_IDLE: [u8; 40] = "ota: system trial guard: nothing to do\n\0"
+
+static mut S_EXPIRED: [u8; 81] = "ota: system trial NOT confirmed in time -- restart, the loader counts, seconds: \0"
+
+const COMMIT_LEN: u64 = 7
+
+// Longer than `ota boot` needs to confirm a healthy start (60 s) or to give up on an unhealthy
+// one (timeout, 240 s for a paired device), so the guard only fires when `ota boot` never ran.
+const DEFAULT_GUARD_S: u64 = 600
+
+// A tiny configured value would restart every trial boot before anyone could confirm it.
+const MIN_GUARD_S: u64 = 20
+
+// True while a system update is pending AND this boot runs its kernel (= an unconfirmed trial).
+fn trial_running() -> bool {
+    let a: u64 = (&otabase.SYSB3[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_PEND[0 as usize]) as u64, a, 300)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return false
+    }
+    regio.write8(a + n, 0)
+    let ik: u64 = ulib.find(a, (&oabase.W_SU_PC[0 as usize]) as u64)
+    if ik == oabase.NOTFOUND {
+        return false
+    }
+    var com: [u8; 8] = [0 as u8; 8]
+    var j: u64 = 0
+    while j < COMMIT_LEN {
+        com[j as usize] = otacmd.g8(a + ik + 7 + j) as u8
+        j = j + 1
+    }
+    return oafetch.su_running_is((&com[0 as usize]) as u64)
+}
+
+fn guard_seconds() -> u64 {
+    otacmd.conf_load()
+    let s: u64 = otacmd.conf_num((&otabase.K_GUARD[0 as usize]) as u64, DEFAULT_GUARD_S)
+    if s < MIN_GUARD_S {
+        return MIN_GUARD_S
+    }
+    return s
+}
+
+// `ota trialguard`, started by the kernel (init/bootguard.fi) when /system/SYSPENDING exists.
+// Ends quietly as soon as the trial is confirmed (`ota confirm` / `ota boot` promote and drop
+// the pending note) or lost; restarts the machine when it is still unconfirmed at the deadline.
+fn run() -> u64 {
+    if !trial_running() {
+        ulib.say((&S_IDLE[0 as usize]) as u64)
+        return 0
+    }
+    let limit: u64 = guard_seconds()
+    otacmd.sagn((&S_ARMED[0 as usize]) as u64, limit)
+    var s: u64 = 0
+    while s < limit {
+        clockapi.sleep_ms(1000)
+        s = s + 1
+        if !trial_running() {
+            return 0
+        }
+    }
+    otacmd.sagn((&S_EXPIRED[0 as usize]) as u64, limit)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.sys(otabase.SYS_REBOOT, otabase.RB_RESTART, 0, 0)
+    return 1
+}

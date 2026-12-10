@@ -5,9 +5,12 @@ import libc.proc
 import netdiag.healprobe
 import netdiag.helperstate
 import netdiag.netlog
+import netd.netedit
+import netconf.conf
 
 const SYS_NETHEAL: u64 = 1303
 const NG_GW: u64 = 3
+const NG_IN: u64 = 6
 const NG_STATE: u64 = 8
 const NG_HEALTH: u64 = 20
 const NG_HEALTH_HEALS: u64 = 22
@@ -19,8 +22,12 @@ const NS_NOROUTE: u64 = 2
 const KIND_WLAN: u64 = 6
 const OP_PUBLISH: u64 = 0
 const OP_ARP_FLUSH: u64 = 1
+const OP_NIC_RESET: u64 = 2
 const DBG_WLAN_REJOIN: u64 = 14
 const RUNG_MAX: u64 = 4
+const RUNG_LOOP_FROM: u64 = 2
+const RUNG_FORGET_FROM: u64 = 3
+const BACKOFF_CAP_S: u64 = 120
 const BAD: u64 = 0xFFFFFFFFFFFFF000
 const BAD_STREAK_PUBLISH: u64 = 2
 const PERIOD_OK_S: u64 = 20
@@ -28,6 +35,9 @@ const PERIOD_BAD_S: u64 = 5
 const BRIDGE_STALE_S: u64 = 300
 const STALE_MIN_RUNG: u64 = 2
 const INFO_UPTIME: u64 = 1
+// A busy link can drop the gateway ping (TX queue full, AP rate-limits ICMP).
+// Frames still arriving prove the link is alive, so a rejoin would only hurt.
+const RX_ALIVE_MIN: u64 = 8
 
 static mut S_TAG: [u8; 9] = "netcheck\0"
 static mut S_STAGE: [u8; 6] = "stage\0"
@@ -60,7 +70,29 @@ fn backoff_s(rung: u64, base: u64) -> u64 {
     if rung == 3 {
         return base * 6
     }
-    return base * 12
+    var long: u64 = base * 12
+    if long > BACKOFF_CAP_S {
+        long = BACKOFF_CAP_S
+    }
+    return long
+}
+
+fn next_rung(rung: u64) -> u64 {
+    if rung >= RUNG_MAX {
+        return RUNG_LOOP_FROM
+    }
+    return rung + 1
+}
+
+fn forget_address() {
+    if netedit.mode() == conf.MODE_STATIC {
+        return
+    }
+    kcall.sys3(kcall.SYS_OSUM_NETSET, 0, 0, 0)
+}
+
+fn reset_nic() {
+    kcall.sys3(SYS_NETHEAL, OP_NIC_RESET, 0, 0)
 }
 
 fn run_dhcp() {
@@ -73,7 +105,7 @@ fn rejoin_wlan() {
     kcall.sys4(kcall.SYS_OSUM_DBG, DBG_WLAN_REJOIN, 0, 0, 0)
 }
 
-fn heal(rung: u64, kind: u64) {
+fn heal(rung: u64, kind: u64, hard: bool) {
     if rung == 1 {
         kcall.sys3(SYS_NETHEAL, OP_ARP_FLUSH, 0, 0)
         return
@@ -85,7 +117,17 @@ fn heal(rung: u64, kind: u64) {
         }
         return
     }
+    if hard {
+        reset_nic()
+        if rung >= RUNG_FORGET_FROM {
+            forget_address()
+        }
+    }
     run_dhcp()
+}
+
+fn rx_alive(last_in: u64) -> bool {
+    return netget(NG_IN) >= last_in + RX_ALIVE_MIN
 }
 
 fn bridge_stale() -> bool {
@@ -171,6 +213,7 @@ fn main(start: u64) -> i32 {
     var wait_s: u64 = 0
     var shown: u64 = 99
     var seen_gen: u64 = netget(NG_UPGEN)
+    var last_in: u64 = netget(NG_IN)
     while count == 0 || done < count {
         done = done + 1
         var sleep_s: u64 = period_ok
@@ -190,13 +233,13 @@ fn main(start: u64) -> i32 {
                 sleep_s = 1
             } else if stage == healprobe.H_OK && bridge_stale() {
                 sleep_s = period_bad
-                if wait_s <= sleep_s && rung < RUNG_MAX {
-                    rung = rung + 1
+                if wait_s <= sleep_s {
+                    rung = next_rung(rung)
                     if rung < STALE_MIN_RUNG {
                         rung = STALE_MIN_RUNG
                     }
                     heals = heals + 1
-                    heal(rung, kind)
+                    heal(rung, kind, false)
                     log_heal(rung, kind, heals)
                     wait_s = backoff_s(rung, base)
                 } else if wait_s > sleep_s {
@@ -207,15 +250,18 @@ fn main(start: u64) -> i32 {
                 rung = 0
                 wait_s = 0
                 publish(stage, heals, rung)
+            } else if rx_alive(last_in) {
+                streak = 0
+                sleep_s = period_bad
             } else {
                 streak = streak + 1
                 sleep_s = period_bad
                 if streak >= BAD_STREAK_PUBLISH {
                     publish(stage, heals, rung)
-                    if wait_s <= sleep_s && rung < RUNG_MAX {
-                        rung = rung + 1
+                    if wait_s <= sleep_s {
+                        rung = next_rung(rung)
                         heals = heals + 1
-                        heal(rung, kind)
+                        heal(rung, kind, true)
                         log_heal(rung, kind, heals)
                         wait_s = backoff_s(rung, base)
                     } else if wait_s > sleep_s {
@@ -223,6 +269,7 @@ fn main(start: u64) -> i32 {
                     }
                 }
             }
+            last_in = netget(NG_IN)
             if stage != shown {
                 shown = stage
                 log_stage(stage, gw, kind)

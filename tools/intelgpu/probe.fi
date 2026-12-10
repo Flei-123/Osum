@@ -2,6 +2,7 @@
 
 import std.io
 import gpu.intel.ggtt
+import gpu.intel.ids
 import gpu.intel.ppat
 import gpu.intel.blitprobe
 
@@ -20,6 +21,7 @@ static mut surf: [u8; 98304] = [0; 98304]
 static mut fake: [u64; 512] = [0; 512]
 static mut flush_reg: u64 = 0
 static mut flush_val: u64 = 0
+static mut flush_reads: u64 = 0
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -114,6 +116,33 @@ fn reg_wr(off: u64, v: u64) -> u64 {
     return 0
 }
 
+fn reg_rd(off: u64) -> u64 {
+    if off == ggtt.FLUSH_CNTL {
+        flush_reads = flush_reads + 1
+    }
+    return 0
+}
+
+fn clear_flush() {
+    flush_reg = 0
+    flush_val = 0
+    flush_reads = 0
+}
+
+fn invalidate_checks() {
+    clear_flush()
+    chk("gen9 invalidate reports a flush", ggtt.invalidate(reg_rd, reg_wr, ids.GEN_KBL))
+    chk("invalidate writes the flush register", flush_reg == ggtt.FLUSH_CNTL && flush_val == 1)
+    chk("invalidate posting-reads the flush register", flush_reads == 1)
+    clear_flush()
+    chk("skl needs the ggtt flush", ggtt.needs_flush(ids.GEN_SKL) && ggtt.invalidate(reg_rd, reg_wr, ids.GEN_SKL))
+    clear_flush()
+    chk("gen11+ skips the flush (uncached gsm)", !ggtt.invalidate(reg_rd, reg_wr, ids.GEN_ICL) && !ggtt.needs_flush(ids.GEN_TGL) && !ggtt.needs_flush(ids.GEN_ADL))
+    chk("gen11+ writes and reads nothing", flush_reg == 0 && flush_reads == 0)
+    chk("unknown gen skips the flush", !ggtt.needs_flush(ids.GEN_NONE))
+    chk("flush register offset", ggtt.FLUSH_CNTL == 0x101008)
+}
+
 fn clear_fake() {
     var i: u64 = 0
     while i < FAKE_PTES {
@@ -200,9 +229,7 @@ fn ggtt_checks() {
     chk("default map still works", ggtt.map_linear(fake_rd, fake_wr, GGTT_OFF, PHYS, PAGES) == ggtt.G_OK && ggtt.mapped_linear(fake_rd, GGTT_OFF, PHYS, PAGES))
     chk("map_linear_attr refuses unaligned offset", ggtt.map_linear_attr(fake_rd, fake_wr, GGTT_OFF + 1, PHYS, PAGES, ggtt.ATTR_UNCACHED) == ggtt.G_ARG)
     chk("map_linear_attr refuses zero pages", ggtt.map_linear_attr(fake_rd, fake_wr, GGTT_OFF, PHYS, 0, ggtt.ATTR_UNCACHED) == ggtt.G_ARG)
-    ggtt.invalidate(reg_wr)
-    chk("invalidate writes the flush register", flush_reg == ggtt.FLUSH_CNTL && flush_val == 1)
-    chk("flush register offset", ggtt.FLUSH_CNTL == 0x101008)
+    invalidate_checks()
 }
 
 fn variant_checks() {

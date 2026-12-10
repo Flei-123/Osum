@@ -215,7 +215,7 @@ line:
 |---|---|---|
 | `system_manufacturer` | `QEMU` | `Flei` |
 | `system_product` | `Standard PC (i440FX + PIIX, 1996)` | `FLEI-ONE` |
-| `system_serial` | *(empty)* | `SN-JUSTIN-0001` |
+| `system_serial` | *(empty)* | `SN-TESTER-0001` |
 | `uuid` | sixteen zero octets | `11111111-2222-3333-4444-555555555555` |
 | `uuid_valid` | `0` | `1` |
 | baseboard structure | **absent entirely** | present, serial `BOARD-9999` |

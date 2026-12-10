@@ -4,7 +4,7 @@
 #
 #   bash tools/zreap/run.sh [cycles]
 #
-# Justin's Dell: after a few programs nothing more could be started (even the
+# the Boss's Dell: after a few programs nothing more could be started (even the
 # bridge answered `fork failed`). Cause, measured with the Dell's own image:
 # the task table has 32 slots, the system itself holds ~20, and every program
 # that ENDS stayed in its slot as a corpse because nobody called wait4 (the
@@ -21,16 +21,22 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 CYC=${1:-34}
+TERMINAL_BUTTON=153,1059
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 export DESIGNBUILD="$TMPD/build"
+: > "$TMPD/flag"
 pass=0; fail=0
 . "${FIRN:-/root/firn}/tools/testkit/testkit.sh"
 {
     echo "warteauf 'launcher: ready' || 120"
     echo "warte 8"
-    echo "klick 40,600"
-    echo "warte 1"
+    echo "taste meta_l"
+    echo "warte 5"
+    echo "tippe terminal"
+    echo "warte 3"
+    echo "taste ret"
+    echo "warte 12"
     echo "tippe ps"
     echo "taste ret"
     echo "warte 3"
@@ -44,7 +50,7 @@ pass=0; fail=0
         echo "warteneu launcher: start /[^ ]* pid=[0-9]+ || 25"
         echo "warte 3"
         [ "$i" = 1 ] || [ "$i" = "$CYC" ] && echo "foto c$i"
-        echo "klick 40,600"
+        echo "klick $TERMINAL_BUTTON"
         echo "warte 1"
         echo "killlast"
         echo "taste ret"
@@ -56,8 +62,9 @@ pass=0; fail=0
 } > "$TMPD/dreh.txt"
 run() { # run <name> <extra kernel words>
     local name=$1; shift
-    bash tools/design/eh6.sh "$TMPD/$name" res=1920x1080 accel=kvm progs="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat" \
-        drehbuch="$TMPD/dreh.txt" extra="$*" > "$TMPD/$name.log" 2>&1
+    bash tools/design/eh6.sh "$TMPD/$name" res=1920x1080 accel=kvm progs="desktop taskbar settings launcher explorer netview taskmgr edit sh echo term ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat" \
+        drehbuch="$TMPD/dreh.txt" "xfile=/etc/termdump=$TMPD/flag" extra="$*" > "$TMPD/$name.log" 2>&1
+    python3 tools/lib/termlegacy.py "$TMPD/$name/serial.txt"
     grep -a "FEHLGESCHLAGEN\|NICHT DA" "$TMPD/$name.log" | head -3
     [ -n "${KEEP:-}" ] && { mkdir -p "$KEEP/$name"; cp "$TMPD/$name/serial.txt" "$KEEP/$name"/; }
 }

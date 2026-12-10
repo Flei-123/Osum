@@ -17,7 +17,7 @@ dann jedem roten Laeufer nachgegangen, bis die Ursache feststand.
 | `module` | baute nicht | **74/0** | A-030 |
 | `ota` | brach vor der Messung ab (~80 rot) | **107/0** | A-026, O-010 |
 | `alltag` | 41/4, Abschnitt 8 STILL uebersprungen | **45/0** | A-026, P-024, Mitschnitt aus |
-| `loader` | baute nicht | 19/12 | Rest: der Live-Store (siehe "braucht Justin") |
+| `loader` | baute nicht | 19/12 | Rest: der Live-Store (siehe "braucht the Boss") |
 | `audio/mischer` | -- | 25/0 | A-025 (`systemklaenge`) |
 | `build-kernel.sh --gui off` | rc=1 | rc=0 | A-027 |
 
@@ -75,7 +75,7 @@ traegt (mit Gegenprobe).
 - **A-029** -- `/bin/speicher` ist seit `profile app` 1,26 MB gross und
   passt nicht mehr auf das 2-MB-OFS-Abbild von `tools/storage`.
 
-## Braucht Justin
+## Braucht the Boss
 
 - der Live-Store (Fassung 3) traegt keine Plattformangabe; jedes aktuelle
   Geraet blendet alle acht Pakete aus.

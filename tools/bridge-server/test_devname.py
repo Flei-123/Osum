@@ -13,5 +13,14 @@ class DeviceNameClean(unittest.TestCase):
             self.assertEqual(server.device_name_clean(bad), '', bad)
 
 
+class HwIdClean(unittest.TestCase):
+    def test_accepts_hex(self):
+        self.assertEqual(server.hw_id_clean('1A2b3c4D'), '1a2b3c4d')
+
+    def test_rejects_malformed(self):
+        for bad in ('', 'abc', 'xyz12345', '12;34567', 'a' * 33):
+            self.assertEqual(server.hw_id_clean(bad), '', bad)
+
+
 if __name__ == '__main__':
     unittest.main()

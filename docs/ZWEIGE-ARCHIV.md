@@ -72,7 +72,7 @@ Deshalb wird bei jedem Merge in diesem Repo **vorher gezählt**:
 | Zähler | `main` | wofür er steht |
 |---|---:|---|
 | `grep -c anim kernel/ui/wm.fi` | **43** | die Fensteranimationen |
-| `grep -c zug_ kernel/user/wlib.fi` | **13** | Justins Zieh-Aufhebung |
+| `grep -c zug_ kernel/user/wlib.fi` | **13** | the Boss's Zieh-Aufhebung |
 | `grep -c blur kernel/ui/wm.fi` | **65** | der Weichzeichner |
 
 Für `a11y` sieht das so aus — und das ist der Grund, warum er trotz

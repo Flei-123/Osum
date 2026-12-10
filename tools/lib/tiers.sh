@@ -40,4 +40,9 @@ tiers_stage_args() {
             [ -f "$f" ] && echo "/lib/drivers/$name/$(basename "$f")=$f"
         done
     done
+    [ -d "$COMPAT_PACKAGES/firmware" ] || return 0
+    echo /lib/firmware/
+    for f in "$COMPAT_PACKAGES"/firmware/*; do
+        [ -f "$f" ] && echo "/lib/firmware/$(basename "$f")=$f"
+    done
 }

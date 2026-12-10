@@ -11,12 +11,22 @@ import ui.frameprof
 import fs.fs
 import drv.hid.kbd
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksio
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.modes.modeadhoc
+import lib.modes.words_boot
+import lib.modes.words_diag
+import lib.modes.words_vfs
+import lib.modes.words_wm
 import ui.pixelguard
 import pwr.pmon
 import pwr.pwr
 import sched.proc.procswap
 import drv.hid.ps2m
 import pwr.s3
+import pwr.sleepmode
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -37,8 +47,6 @@ import ui.wm.wmgate
 import ui.wm.wminput
 import ui.wm.wmkeys
 import ui.wm.wmlatency
-import ui.wm.wmtabs
-import ui.wm.wmterm
 import drv.usb.xhci
 import ui.kgui.kgbase
 import ui.kgui.kgdisp
@@ -53,7 +61,7 @@ fn halt_secs(state: u64) -> u64 {
     if h != 0 {
         return h
     }
-    if kstate.mode_on(state, kstate.M_WIGLONG) {
+    if kstate.mode_on(state, words_wm.M_WIGLONG) {
         return 20
     }
     return 5
@@ -143,19 +151,19 @@ static mut jv_born: u64 = 0
 
 static mut jv_next: u64 = 0
 
-static mut sv2_slot: [u64; 2] = [0 as u64; 2]
+static mut sv2_slot: [u64; 3] = [0 as u64; 3]
 
-static mut sv2_tpid: [u64; 2] = [0 as u64; 2]
+static mut sv2_tpid: [u64; 3] = [0 as u64; 3]
 
-static mut sv2_born: [u64; 2] = [0 as u64; 2]
+static mut sv2_born: [u64; 3] = [0 as u64; 3]
 
-static mut sv2_next: [u64; 2] = [0 as u64; 2]
+static mut sv2_next: [u64; 3] = [0 as u64; 3]
 
-static mut sv2_wait: [u64; 2] = [0 as u64; 2]
+static mut sv2_wait: [u64; 3] = [0 as u64; 3]
 
-static mut sv2_armed: [u64; 2] = [0 as u64; 2]
+static mut sv2_armed: [u64; 3] = [0 as u64; 3]
 
-static mut sv2_n: [u64; 2] = [0 as u64; 2]
+static mut sv2_n: [u64; 3] = [0 as u64; 3]
 
 static mut so_killafter: u64 = 0
 
@@ -204,7 +212,7 @@ fn log_open_get(state: u64, svc: bool, sid: u64) -> u64 {
             return 0
         }
         log_open = of
-        kstate.set(state, kstate.LOGOPEN, of)
+        kstate.set(state, ksfs.LOGOPEN, of)
         var s_p: [u8; 21] = "desk: protokoll tty=\0"
         var s_o: [u8; 5] = " of=\0"
         let zl2: u64 = serial.line_at()
@@ -222,7 +230,7 @@ fn protokoll_binden(state: u64, task: u64) {
     if task == 0 {
         return
     }
-    let svc: bool = svc_mode != 0 && !kstate.mode_on(state, kstate.M_SVCCON)
+    let svc: bool = svc_mode != 0 && !kstate.mode_on(state, words_vfs.M_SVCCON)
     var sid: u64 = 0
     if svc {
         sid = svc_mode - 1
@@ -351,10 +359,10 @@ fn svc_append(state: u64, sid: u64, src: u64, n: u64) {
 }
 
 fn svc_flush(state: u64) {
-    if svc_max == 0 || kstate.get(state, kstate.FS_READY) == 0 {
+    if svc_max == 0 || kstate.get(state, ksfs.FS_READY) == 0 {
         return
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if now < svc_next {
         return
     }
@@ -533,7 +541,7 @@ fn mausflut_schritt(state: u64) {
     if mausflut_hz == 0 || !wmbase.ready(state) {
         return
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if mouseflood_mark == 0 {
         ps2m.adopt(state, fb.width(state), fb.height(state))
         ps2m.set_pos(state, fb.width(state) / 2, fb.height(state) * 2 / 3)
@@ -602,7 +610,7 @@ fn desk_spawn_n(state: u64, path: u64, arg: u64, n: u64,
     let pid: u64 = elf.spawn(state, path, abuf, argc, 2)
     sched.irq_restore(eflags)
     if pid != 0 {
-        if pid < kstate.MAX_TASKS {
+        if pid < ksproc.MAX_TASKS {
             taskslot.tset(state, pid, taskconst.T_OOMSAFE, 1)
         }
     }
@@ -620,7 +628,7 @@ fn desk_spawn_n(state: u64, path: u64, arg: u64, n: u64,
     serial.nl()
     serial.line_clear(z)
     if pid == 0 {
-        elf.say_reason(kstate.get(state, kstate.ELF_ERR))
+        elf.say_reason(kstate.get(state, ksproc.ELF_ERR))
     }
     return pid
 }
@@ -712,8 +720,8 @@ fn tastatur_zur_sprache(state: u64, en: bool) {
 }
 
 fn locale_set(state: u64) {
-    let en: bool = kstate.mode_on(state, kstate.M_LANGEN)
-    let de: bool = kstate.mode_on(state, kstate.M_LANGDE)
+    let en: bool = kstate.mode_on(state, words_boot.M_LANGEN)
+    let de: bool = kstate.mode_on(state, words_boot.M_LANGDE)
     tastatur_zur_sprache(state, en)
     if !en && !de {
         return
@@ -769,8 +777,8 @@ fn desk_start(state: u64) -> u64 {
     var a_glog: [u8; 8] = "glogin\0\0"
     var s_anm: [u8; 33] = "desk: sign-in before desktop\0\0\0\0\0"
     var s_root: [u8; 35] = "desk: WITHOUT sign-in -- uid stays\0"
-    var do_login: bool = kstate.mode_on(state, kstate.M_LOGIN)
-        && !kstate.mode_on(state, kstate.M_NOANMELDUNG)
+    var do_login: bool = kstate.mode_on(state, modeadhoc.M_LOGIN)
+        && !kstate.mode_on(state, modeadhoc.M_NOANMELDUNG)
     var pid: u64 = 0
 
     var p_bus: [u8; 15] = "/bin/orientbus\0"
@@ -869,6 +877,14 @@ fn desk_start(state: u64) -> u64 {
     if fs.path(state, (&p_nc[0]) as u64) != 0 {
         let _nc: u64 = desk_spawn_n(state, (&p_nc[0]) as u64,
             (&a_nc[0]) as u64, 9, 1)
+        sv2_arm(state, 2, _nc)
+        var s_ncp: [u8; 19] = "desk: netcheck pid\0"
+        let zn: u64 = serial.line_at()
+        serial.puts((&s_ncp[0]) as u64)
+        serial.put(61 as u8)
+        serial.dec(_nc)
+        serial.nl()
+        serial.line_clear(zn)
     }
 
     var p_ar: [u8; 15] = "/bin/apprights\0"
@@ -883,7 +899,7 @@ fn desk_start(state: u64) -> u64 {
     var a_odb: [u8; 5] = "odbd\0"
     var c_odb: [u8; 14] = "/etc/odb.conf\0"
 
-    if (fs.path(state, (&c_odb[0]) as u64) != 0 || kstate.mode_on(state, kstate.M_ODB)) && fs.path(state, (&p_odb[0]) as u64) != 0 {
+    if (fs.path(state, (&c_odb[0]) as u64) != 0 || kstate.mode_on(state, words_diag.M_ODB)) && fs.path(state, (&p_odb[0]) as u64) != 0 {
         let _od: u64 = desk_spawn(state, (&p_odb[0]) as u64,
             (&a_odb[0]) as u64, 5)
     }
@@ -919,8 +935,8 @@ fn desk_start(state: u64) -> u64 {
         sched.sleep_ticks(state, 1)
         runden = runden + 1
     }
-    if !kstate.mode_on(state, kstate.M_NOSTART) {
-        if kstate.mode_on(state, kstate.M_LAUNCHERVIS) {
+    if !kstate.mode_on(state, words_wm.M_NOSTART) {
+        if kstate.mode_on(state, words_wm.M_LAUNCHERVIS) {
 
             pid = desk_spawn_n(state, (&p_star[0]) as u64,
                 (&a_star[0]) as u64, 8, 1)
@@ -935,13 +951,13 @@ fn desk_start(state: u64) -> u64 {
         pid = desk_spawn_n(state, (&wg_path[0]) as u64,
             (&wg_args[0]) as u64, wg_len, wg_argc)
     }
-    if kstate.mode_on(state, kstate.M_SETTINGS) {
+    if kstate.mode_on(state, modeadhoc.M_SETTINGS) {
         pid = desk_spawn(state, (&p_set[0]) as u64,
             (&a_set[0]) as u64, 9)
     }
-    if kstate.mode_on(state, kstate.M_THEMEGUI)
-       || kstate.mode_on(state, kstate.M_THEMESHOT) {
-        if kstate.mode_on(state, kstate.M_THEMEGUI) {
+    if kstate.mode_on(state, words_wm.M_THEMEGUI)
+       || kstate.mode_on(state, words_wm.M_THEMESHOT) {
+        if kstate.mode_on(state, words_wm.M_THEMEGUI) {
             var p_ex: [u8; 14] = "/bin/explorer\0"
             var a_ex: [u8; 9] = "explorer\0"
             let _e: u64 = desk_spawn(state, (&p_ex[0]) as u64,
@@ -950,7 +966,7 @@ fn desk_start(state: u64) -> u64 {
         var p_tg: [u8; 15] = "/bin/themetest\0"
         var a_tg: [u8; 14] = "themetest\0gui\0"
         var a_ts: [u8; 15] = "themetest\0shot\0"
-        if kstate.mode_on(state, kstate.M_THEMESHOT) {
+        if kstate.mode_on(state, words_wm.M_THEMESHOT) {
             pid = desk_spawn_n(state, (&p_tg[0]) as u64,
                 (&a_ts[0]) as u64, 15, 2)
         } else {
@@ -963,12 +979,12 @@ fn desk_start(state: u64) -> u64 {
             (&a_dhcp[0]) as u64, 5, 1)
         shellsup.arm(state, shellsup.W_DHCP, _d)
     }
-    if kstate.mode_on(state, kstate.M_JARVIS) {
+    if kstate.mode_on(state, modeadhoc.M_JARVIS) {
         let _j: u64 = desk_spawn_svc(state, 3, (&p_jv[0]) as u64,
             (&a_jv[0]) as u64, 8, 1)
         jv_pid = _j
         jv_tpid = jv_stamp(state, _j)
-        jv_born = kstate.get(state, kstate.TICKS)
+        jv_born = kstate.get(state, ksproc.TICKS)
         if fs.path(state, (&p_jv[0]) as u64) != 0 {
             jv_armed = 1
             var s_a: [u8; 27] = "desk: jarvisd watch armed=\0"
@@ -983,7 +999,7 @@ fn desk_start(state: u64) -> u64 {
         }
     }
 
-    if kstate.mode_on(state, kstate.M_NETVDEMO) {
+    if kstate.mode_on(state, words_wm.M_NETVDEMO) {
         netv_demo(state)
     }
     runden = 0
@@ -1049,27 +1065,27 @@ fn k15_start(state: u64) -> u64 {
     var a_nokeys: [u8; 7] = "nokeys\0"
     var a_noidx: [u8; 6] = "noidx\0"
     var a_list: [u8; 5] = "list\0"
-    let abuf: u64 = state + kstate.EARG_OFF
+    let abuf: u64 = state + ksproc.EARG_OFF
     var path: u64 = (&p_demo[0]) as u64
     var arg0: u64 = (&a_demo[0]) as u64
     var n0: u64 = 11
-    if kstate.mode_on(state, kstate.M_WIGFILES) {
+    if kstate.mode_on(state, words_wm.M_WIGFILES) {
         path = (&p_files[0]) as u64
         arg0 = (&a_files[0]) as u64
         n0 = 9
     }
-    if kstate.mode_on(state, kstate.M_WIGSTART) {
+    if kstate.mode_on(state, words_wm.M_WIGSTART) {
         path = (&p_start[0]) as u64
         arg0 = (&a_start[0]) as u64
         n0 = 9
     }
-    if kstate.mode_on(state, kstate.M_WIGSPEICHER) {
+    if kstate.mode_on(state, words_wm.M_WIGSPEICHER) {
         path = (&p_spei[0]) as u64
         arg0 = (&a_spei[0]) as u64
         n0 = 9
     }
 
-    if kstate.mode_on(state, kstate.M_WIGICONS) {
+    if kstate.mode_on(state, words_wm.M_WIGICONS) {
         path = (&p_icons[0]) as u64
         arg0 = (&a_icons[0]) as u64
         n0 = 6
@@ -1092,7 +1108,7 @@ fn k15_start(state: u64) -> u64 {
     if wg_da != 0 {
         argc = wg_argc
     }
-    if kstate.mode_on(state, kstate.M_WIGNOHIT) {
+    if kstate.mode_on(state, words_wm.M_WIGNOHIT) {
         k = 0
         while k < 6 {
             kstate.set8(abuf + at, a_nohit[k as usize])
@@ -1101,7 +1117,7 @@ fn k15_start(state: u64) -> u64 {
         }
         argc = argc + 1
     }
-    if kstate.mode_on(state, kstate.M_WIGNOCLIP) {
+    if kstate.mode_on(state, words_wm.M_WIGNOCLIP) {
         k = 0
         while k < 7 {
             kstate.set8(abuf + at, a_noclip[k as usize])
@@ -1110,7 +1126,7 @@ fn k15_start(state: u64) -> u64 {
         }
         argc = argc + 1
     }
-    if kstate.mode_on(state, kstate.M_WIGNOKEYS) {
+    if kstate.mode_on(state, words_wm.M_WIGNOKEYS) {
         k = 0
         while k < 7 {
             kstate.set8(abuf + at, a_nokeys[k as usize])
@@ -1119,7 +1135,7 @@ fn k15_start(state: u64) -> u64 {
         }
         argc = argc + 1
     }
-    if kstate.mode_on(state, kstate.M_WIGNOIDX) {
+    if kstate.mode_on(state, words_wm.M_WIGNOIDX) {
         k = 0
         while k < 6 {
             kstate.set8(abuf + at, a_noidx[k as usize])
@@ -1129,7 +1145,7 @@ fn k15_start(state: u64) -> u64 {
         argc = argc + 1
     }
 
-    if kstate.mode_on(state, kstate.M_WIGSTART) {
+    if kstate.mode_on(state, words_wm.M_WIGSTART) {
         k = 0
         while k < 5 {
             kstate.set8(abuf + at, a_list[k as usize])
@@ -1162,7 +1178,7 @@ fn k15_start(state: u64) -> u64 {
     serial.nl()
     serial.line_clear(zl13)
     if pid == 0 {
-        elf.say_reason(kstate.get(state, kstate.ELF_ERR))
+        elf.say_reason(kstate.get(state, ksproc.ELF_ERR))
     }
     var runden: u64 = 0
     while runden < 400 {
@@ -1181,11 +1197,11 @@ static mut sp_startet: u64 = 0
 static mut lo_startet: u64 = 0
 
 fn standby_wache(state: u64) {
-    let sp: u64 = kstate.K11_OFF
-    if kstate.get(state, sp + kstate.SP_STANDBY) == 0 {
+    let sp: u64 = ksio.K11_OFF
+    if kstate.get(state, sp + ksplat.SP_STANDBY) == 0 {
         return
     }
-    kstate.set(state, sp + kstate.SP_STANDBY, 0)
+    kstate.set(state, sp + ksplat.SP_STANDBY, 0)
     var s_w: [u8; 18] = "standby: wunsch\0\0\0"
     var s_z: [u8; 18] = "standby: reply=\0\0\0"
     let zl14: u64 = serial.line_at()
@@ -1193,23 +1209,24 @@ fn standby_wache(state: u64) {
     serial.nl()
     serial.line_clear(zl14)
     let _f: bool = blk.flush(state)
-    if kstate.get(state, sp + kstate.SP_ON) == 0 {
-        kstate.set(state, sp + kstate.SP_ON, 1)
-        kstate.add(state, sp + kstate.SP_LOCKS, 1)
+    if kstate.get(state, sp + ksplat.SP_ON) == 0 {
+        kstate.set(state, sp + ksplat.SP_ON, 1)
+        kstate.add(state, sp + ksplat.SP_LOCKS, 1)
     }
-    let r: u64 = s3.suspend(state, 0)
+    let r: u64 = sleepmode.suspend(state, 0)
     var rc: u64 = 4
     if r == s3.R_OK_S3 || r == s3.R_RESUME {
         rc = 1
-        kstate.add(state, sp + kstate.SP_STANDBYS, 1)
+        kstate.add(state, sp + ksplat.SP_STANDBYS, 1)
 
         wmbase.damage_all(state)
     } else if r == s3.R_SMP || r == s3.R_PARK {
         rc = 2
     } else if r == s3.R_NOS3 {
-        rc = 3
+        pwr.blank(state)
+        rc = 5
     }
-    kstate.set(state, sp + kstate.SP_STANDBYRC, rc)
+    kstate.set(state, sp + ksplat.SP_STANDBYRC, rc)
     let zl15: u64 = serial.line_at()
     serial.puts((&s_z[0]) as u64)
     serial.dec(rc)
@@ -1219,16 +1236,16 @@ fn standby_wache(state: u64) {
 
 #[allow_escape]
 fn abmelde_wache(state: u64) {
-    let sp: u64 = kstate.K11_OFF
-    if kstate.get(state, sp + kstate.SP_LOGOUT) == 0 {
+    let sp: u64 = ksio.K11_OFF
+    if kstate.get(state, sp + ksplat.SP_LOGOUT) == 0 {
         return
     }
     if lo_startet != 0 {
         return
     }
     lo_startet = 1
-    kstate.set(state, sp + kstate.SP_LOGOUT, 0)
-    let uid: u64 = kstate.get(state, sp + kstate.SP_UID)
+    kstate.set(state, sp + ksplat.SP_LOGOUT, 0)
+    let uid: u64 = kstate.get(state, sp + ksplat.SP_UID)
     var s_a: [u8; 24] = "logout: session uid=\0\0\0\0"
     let z_lo: u64 = serial.line_at()
     serial.puts((&s_a[0]) as u64)
@@ -1240,7 +1257,7 @@ fn abmelde_wache(state: u64) {
     var getroffen: u64 = 0
     if uid != 0 {
         var i: u64 = 0
-        while i < kstate.MAX_TASKS {
+        while i < ksproc.MAX_TASKS {
             let z: u64 = taskslot.tget(state, i, taskconst.T_STATE)
             if z != taskconst.S_FREE && z != taskconst.S_ZOMBIE
                && taskslot.tget(state, i, taskconst.T_UID) == uid {
@@ -1260,19 +1277,19 @@ fn abmelde_wache(state: u64) {
     serial.dec(getroffen)
     serial.nl()
     serial.line_clear(zl16)
-    kstate.set(state, sp + kstate.SP_ON, 0)
-    kstate.set(state, sp + kstate.SP_PID, 0)
-    kstate.set(state, sp + kstate.SP_SLOT, 0)
-    kstate.set(state, sp + kstate.SP_UID, 0)
+    kstate.set(state, sp + ksplat.SP_ON, 0)
+    kstate.set(state, sp + ksplat.SP_PID, 0)
+    kstate.set(state, sp + ksplat.SP_SLOT, 0)
+    kstate.set(state, sp + ksplat.SP_UID, 0)
     var p_glog: [u8; 13] = "/bin/glogin\0\0"
     var a_glog: [u8; 8] = "glogin\0\0"
     let space: u64 = desk_spawn(state, (&p_glog[0]) as u64,
         (&a_glog[0]) as u64, 8)
     var fresh: u64 = 0
-    if space < kstate.MAX_TASKS {
+    if space < ksproc.MAX_TASKS {
         fresh = taskslot.tget(state, space, taskconst.T_PID)
     }
-    kstate.add(state, sp + kstate.SP_LOGOUTS, 1)
+    kstate.add(state, sp + ksplat.SP_LOGOUTS, 1)
     var s_n: [u8; 29] = "logout: login restarted pid=\0"
     let zl17: u64 = serial.line_at()
     serial.puts((&s_n[0]) as u64)
@@ -1288,7 +1305,7 @@ fn window_watch(state: u64) {
     if wmgate.lock_active(state) || fb.sweep_aus(state) {
         return
     }
-    let tasks: u64 = kstate.get(state, kstate.TASKS)
+    let tasks: u64 = kstate.get(state, ksproc.TASKS)
     var i: u64 = 0
     while i < wm.MAX_WIN {
         if wmbase.valid(state, i) {
@@ -1314,107 +1331,6 @@ fn window_watch(state: u64) {
     }
 }
 
-static mut winch_c: [u64; 32] = [0 as u64; 32]
-
-static mut winch_r: [u64; 32] = [0 as u64; 32]
-
-fn winch_wache(state: u64) {
-    var i: u64 = 0
-    while i < wm.MAX_WIN {
-        let sz: u64 = wmterm.term_size(state, i)
-        if sz == 0 {
-            winch_c[(i) as usize] = 0
-            winch_r[(i) as usize] = 0
-        } else {
-            let c: u64 = sz & 0xFFFF
-            let r: u64 = sz >> 16
-            if winch_c[(i) as usize] == 0 {
-                winch_c[(i) as usize] = c
-                winch_r[(i) as usize] = r
-            } else if winch_c[(i) as usize] != c || winch_r[(i) as usize] != r {
-                winch_c[(i) as usize] = c
-                winch_r[(i) as usize] = r
-                let t: u64 = wmterm.tty_of(state, i)
-                if t < tty.MAX_TTY && tty.valid(state, t) {
-                    let grp: u64 = tty.pgrp(state, t)
-                    var hit: u64 = 0
-                    if grp != 0 {
-                        hit = signal.send_pgid(state, grp, signal.SIGWINCH)
-                    } else {
-                        hit = signal.send_tty(state, t, t == tty.console(), signal.SIGWINCH)
-                    }
-                    var s_w: [u8; 17] = "kgui: winch win=\0"
-                    var s_g: [u8; 6] = " grp=\0"
-                    var s_h: [u8; 6] = " hit=\0"
-                    let zl19: u64 = serial.line_at()
-                    serial.puts((&s_w[0]) as u64)
-                    serial.dec(i)
-                    serial.puts((&s_g[0]) as u64)
-                    serial.dec(grp)
-                    serial.puts((&s_h[0]) as u64)
-                    serial.dec(hit)
-                    var s_c: [u8; 7] = " cols=\0"
-                    var s_r: [u8; 7] = " rows=\0"
-                    serial.puts((&s_c[0]) as u64)
-                    serial.dec(c)
-                    serial.puts((&s_r[0]) as u64)
-                    serial.dec(r)
-                    serial.nl()
-                    serial.line_clear(zl19)
-                }
-            }
-        }
-        i = i + 1
-    }
-}
-
-static mut hup_t: [u64; 32] = [0 as u64; 32]
-
-static mut hup_said: u64 = 0
-
-fn hup_in_use(state: u64, t: u64, skip: u64) -> bool {
-    var j: u64 = 0
-    while j < wm.MAX_WIN {
-        if j != skip && wmterm.tty_of(state, j) == t && wm.win_kind(state, j) == wm.K_TERM {
-            return true
-        }
-        j = j + 1
-    }
-    return false
-}
-
-fn hup_wache(state: u64) {
-    var i: u64 = 0
-    while i < wm.MAX_WIN {
-        let t: u64 = wmterm.tty_of(state, i)
-        let seen: u64 = hup_t[(i) as usize]
-        if seen != 0 && (t == wmterm.NO_TTY || t + 1 != seen) {
-            let old: u64 = seen - 1
-            hup_t[(i) as usize] = 0
-
-            if old < tty.MAX_TTY && tty.valid(state, old) && old != tty.console() && !hup_in_use(state, old, i) {
-                let hit: u64 = signal.send_tty(state, old, false, signal.SIGHUP)
-                if hup_said < 40 {
-                    hup_said = hup_said + 1
-                    var s_h: [u8; 18] = "kgui: hangup tty=\0"
-                    var s_n: [u8; 6] = " hit=\0"
-                    let zl20: u64 = serial.line_at()
-                    serial.puts((&s_h[0]) as u64)
-                    serial.dec(old)
-                    serial.puts((&s_n[0]) as u64)
-                    serial.dec(hit)
-                    serial.nl()
-                    serial.line_clear(zl20)
-                }
-            }
-        }
-        if t != wmterm.NO_TTY && t < tty.MAX_TTY && t != tty.console() && wm.win_kind(state, i) == wm.K_TERM {
-            hup_t[(i) as usize] = t + 1
-        }
-        i = i + 1
-    }
-}
-
 const ZOMBIE_MAX_AGE: u64 = 3000
 
 static mut zs_tick: u64 = 0
@@ -1430,8 +1346,8 @@ fn zombie_sweep(state: u64) {
         return
     }
     let me: u64 = sched.current(state)
-    let n: u64 = kstate.get(state, kstate.TASKS)
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     var i: u64 = 1
     while i < n {
         if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_ZOMBIE && i != me {
@@ -1503,7 +1419,7 @@ fn lock_watch(state: u64) {
     let pid: u64 = wmgate.sperrer(state)
     if pid != 0 {
         let t: u64 = sched.find_pid(state, pid)
-        if t < kstate.MAX_TASKS {
+        if t < ksproc.MAX_TASKS {
             let z: u64 = taskslot.tget(state, t, taskconst.T_STATE)
             if z != taskconst.S_ZOMBIE && z != taskconst.S_FREE {
                 return
@@ -1516,13 +1432,13 @@ fn lock_watch(state: u64) {
 
     let space: u64 = desk_spawn(state, (&p_lock[0]) as u64,
         (&a_lock[0]) as u64, 5)
-    kstate.set(state, kstate.K11_OFF + kstate.SP_SLOT, space)
+    kstate.set(state, ksio.K11_OFF + ksplat.SP_SLOT, space)
     var fresh: u64 = 0
-    if space < kstate.MAX_TASKS {
+    if space < ksproc.MAX_TASKS {
         fresh = taskslot.tget(state, space, taskconst.T_PID)
     }
-    kstate.set(state, kstate.K11_OFF + kstate.SP_PID, fresh)
-    kstate.add(state, kstate.K11_OFF + kstate.SP_SPAWNS, 1)
+    kstate.set(state, ksio.K11_OFF + ksplat.SP_PID, fresh)
+    kstate.add(state, ksio.K11_OFF + ksplat.SP_SPAWNS, 1)
     var s_w: [u8; 29] = "lock: locker restarted, pid=\0"
     let zl22: u64 = serial.line_at()
     serial.puts((&s_w[0]) as u64)
@@ -1542,7 +1458,7 @@ fn shell_start(state: u64) -> u64 {
     if fs.path(state, (&p_osh[0]) as u64) != 0 {
         p_run = (&p_osh[0]) as u64
     }
-    let abuf: u64 = state + kstate.EARG_OFF
+    let abuf: u64 = state + ksproc.EARG_OFF
     var k: u64 = 0
     while k < 3 {
         kstate.set8(abuf + k, a_sh[k as usize])
@@ -1557,58 +1473,7 @@ fn shell_start(state: u64) -> u64 {
     return elf.spawn(state, p_run, abuf, 1, 2)
 }
 
-static mut tab_kid: [u64; 32] = [0 as u64; 32]
-
-static mut tab_kpid: [u64; 32] = [0 as u64; 32]
-
 #[allow_escape]
-fn tabs_spawn(state: u64) {
-    var p_t: [u8; 10] = "/bin/term\0"
-    var a_t: [u8; 5] = "term\0"
-    let abuf: u64 = state + kstate.EARG_OFF
-    var k: u64 = 0
-    while k < 5 {
-        kstate.set8(abuf + k, a_t[k as usize])
-        k = k + 1
-    }
-    let slot: u64 = elf.spawn(state, (&p_t[0]) as u64, abuf, 1, 2)
-    var s_ts: [u8; 24] = "wm: tab shell started: \0"
-    let zl24: u64 = serial.line_at()
-    serial.puts((&s_ts[0]) as u64)
-    serial.dec(slot)
-    serial.nl()
-    serial.line_clear(zl24)
-    if slot == 0 {
-        wmtabs.tt_cancel(state)
-        return
-    }
-    var j: u64 = 0
-    while j < 32 {
-        if tab_kid[j as usize] == 0 {
-            tab_kid[j as usize] = slot
-            tab_kpid[j as usize] = taskslot.tget(state, slot, taskconst.T_PID)
-            return
-        }
-        j = j + 1
-    }
-}
-
-fn tabs_reap(state: u64) {
-    var j: u64 = 0
-    while j < 32 {
-        let sl: u64 = tab_kid[j as usize]
-        if sl != 0 {
-            if taskslot.tget(state, sl, taskconst.T_PID) != tab_kpid[j as usize] {
-                tab_kid[j as usize] = 0
-            } else if taskslot.tget(state, sl, taskconst.T_STATE) == taskconst.S_ZOMBIE {
-                procswap.reap(state, sl)
-                tab_kid[j as usize] = 0
-            }
-        }
-        j = j + 1
-    }
-}
-
 fn jv_backoff(state: u64, now: u64) {
     jv_next = now + jv_wait
     var s_b: [u8; 30] = "desk: jarvisd restart in (s)=\0"
@@ -1624,7 +1489,7 @@ fn jv_backoff(state: u64, now: u64) {
 }
 
 fn jv_stamp(state: u64, slot: u64) -> u64 {
-    if slot == 0 || slot >= kstate.MAX_TASKS {
+    if slot == 0 || slot >= ksproc.MAX_TASKS {
         return 0
     }
     return taskslot.tget(state, slot, taskconst.T_PID)
@@ -1661,6 +1526,11 @@ fn sv2_spawn(state: u64, w: u64) -> u64 {
         var a_so: [u8; 13] = "social\0serve\0"
         return desk_spawn_n(state, (&p_so[0]) as u64, (&a_so[0]) as u64, 13, 2)
     }
+    if w == 2 {
+        var p_nc: [u8; 14] = "/bin/netcheck\0"
+        var a_nc: [u8; 9] = "netcheck\0"
+        return desk_spawn_n(state, (&p_nc[0]) as u64, (&a_nc[0]) as u64, 9, 1)
+    }
     var p_me: [u8; 12] = "/bin/melder\0"
     var a_me: [u8; 13] = "melder\0serve\0"
     return desk_spawn_n(state, (&p_me[0]) as u64, (&a_me[0]) as u64, 13, 2)
@@ -1669,7 +1539,7 @@ fn sv2_spawn(state: u64, w: u64) -> u64 {
 fn sv2_arm(state: u64, w: u64, slot: u64) {
     sv2_slot[w as usize] = slot
     sv2_tpid[w as usize] = jv_stamp(state, slot)
-    sv2_born[w as usize] = kstate.get(state, kstate.TICKS)
+    sv2_born[w as usize] = kstate.get(state, ksproc.TICKS)
     sv2_n[w as usize] = sv2_n[w as usize] + 1
     if sv2_wait[w as usize] == 0 {
         sv2_wait[w as usize] = 500
@@ -1680,13 +1550,16 @@ fn sv2_arm(state: u64, w: u64, slot: u64) {
 fn sv2_say(state: u64, w: u64, tail: u64, v: u64) {
     var s_s: [u8; 13] = "desk: social\0"
     var s_m: [u8; 13] = "desk: melder\0"
+    var s_n: [u8; 15] = "desk: netcheck\0"
     var s_e: [u8; 12] = " ended slot\0"
     var s_r: [u8; 13] = " respawn pid\0"
     let z: u64 = serial.line_at()
     if w == 0 {
         serial.puts((&s_s[0]) as u64)
-    } else {
+    } else if w == 1 {
         serial.puts((&s_m[0]) as u64)
+    } else {
+        serial.puts((&s_n[0]) as u64)
     }
     if tail == 0 {
         serial.puts((&s_e[0]) as u64)
@@ -1704,16 +1577,16 @@ fn sv2_watch_one(state: u64, w: u64) {
     if sv2_armed[wi] == 0 {
         return
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let sl: u64 = sv2_slot[wi]
     if sl != 0 {
         var dead: bool = false
-        if sl >= kstate.MAX_TASKS {
+        if sl >= ksproc.MAX_TASKS {
             dead = true
         } else {
             let stt: u64 = taskslot.tget(state, sl, taskconst.T_STATE)
             let stamp_now: u64 = taskslot.tget(state, sl, taskconst.T_PID)
-            if w == 0 && so_killafter != 0 && stt != taskconst.S_ZOMBIE && stt != taskconst.S_FREE
+            if (w == 0 || w == 2) && so_killafter != 0 && stt != taskconst.S_ZOMBIE && stt != taskconst.S_FREE
                 && stamp_now == sv2_tpid[wi] && now - sv2_born[wi] >= so_killafter {
                 let _k: u64 = sched.kill_other(state, sl, sv2_tpid[wi], 9)
                 sv2_born[wi] = now
@@ -1762,10 +1635,11 @@ fn sv2_watch_one(state: u64, w: u64) {
 fn sv2_watch(state: u64) {
     sv2_watch_one(state, 0)
     sv2_watch_one(state, 1)
+    sv2_watch_one(state, 2)
 }
 
 fn netd_wanted(state: u64) -> bool {
-    if kstate.mode_on(state, words_net.M_NETOFF) || kstate.mode_on(state, kstate.M_SAFE) {
+    if kstate.mode_on(state, words_net.M_NETOFF) || kstate.mode_on(state, modeadhoc.M_SAFE) {
         return false
     }
     return hw.on(state, hw.M_NIC)
@@ -1786,7 +1660,7 @@ fn shell_respawn(state: u64, w: u64) -> u64 {
     if w == shellsup.W_TASKBAR {
         return desk_spawn(state, (&p_task[0]) as u64, (&a_task[0]) as u64, 8)
     }
-    if kstate.mode_on(state, kstate.M_LAUNCHERVIS) {
+    if kstate.mode_on(state, words_wm.M_LAUNCHERVIS) {
         return desk_spawn_n(state, (&p_star[0]) as u64, (&a_vis[0]) as u64, 8, 1)
     }
     return desk_spawn_n(state, (&p_star[0]) as u64, (&a_star[0]) as u64, 15, 2)
@@ -1815,7 +1689,7 @@ fn jarvis_watch(state: u64) {
     if jv_armed == 0 {
         return
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if jv_pid != 0 {
         var sl: u64 = jv_pid
         if jv_noname != 0 {
@@ -1823,7 +1697,7 @@ fn jarvis_watch(state: u64) {
             sl = sched.find_pid(state, jv_pid)
         }
         var dead: bool = false
-        if sl >= kstate.MAX_TASKS {
+        if sl >= ksproc.MAX_TASKS {
             dead = true
         } else {
             let stt: u64 = taskslot.tget(state, sl, taskconst.T_STATE)
@@ -1898,7 +1772,7 @@ fn lj_wait(state: u64) -> bool {
 
 fn quiet_seq(state: u64) -> u64 {
     return usb.reports(state) + xhci.events(state) + ps2m.packets(state) + usb.hid_keys(state)
-        + kstate.get(state, kstate.KEYLEN) + kstate.get(state, kstate.K11_OFF + kstate.KB_HHEAD)
+        + kstate.get(state, ksio.KEYLEN) + kstate.get(state, ksio.K11_OFF + ksio.KB_HHEAD)
 }
 
 fn quiet_wake(state: u64, seq: u64) -> bool {
@@ -1914,11 +1788,12 @@ fn quiet_wake(state: u64, seq: u64) -> bool {
 
 fn quiet_more(state: u64, goal: u64, seq: u64) {
     var n: u64 = 0
-    while n < 8 && kstate.get(state, kstate.TICKS) < goal {
+    while n < 8 && kstate.get(state, ksproc.TICKS) < goal {
+        let seen_in: u64 = sched.input_seq()
         if quiet_wake(state, seq) {
             return
         }
-        sched.idle_wait(state, pwr.idle_hint(state), pwr.idle_line(state))
+        sched.quiet_wait(state, pwr.idle_hint(state), pwr.idle_hint_long(state), pwr.idle_line(state), seen_in)
         n = n + 1
     }
 }

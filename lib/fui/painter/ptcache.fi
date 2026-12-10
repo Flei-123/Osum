@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import paint.canvas
+import fui.gpu
+import font.raster
+import std.rt
+import fui.painter.ptbase
+import fui.painter.ptclip
+import fui.painter.ptstate
+
+#[no_gc]
+fn band_rows(x: f64, y: f64, w: f64, h: f64, r0: f64, wy: f64,
+    b0: *mut usize, b1: *mut usize) {
+    *b0 = 0
+    *b1 = 0
+    if ptbase.G_NO_BAND {
+        return
+    }
+    var r: f64 = r0
+    var m: f64 = w
+    if h < m {
+        m = h
+    }
+    if r > m / 2.0 {
+        r = m / 2.0
+    }
+    if r < 0.0 {
+        r = 0.0
+    }
+    let y1: f64 = y + h
+    let ta: f64 = (y + r) - wy
+    let tb: f64 = (y1 - r) - wy
+    if !(ta > -1.0e9 && ta < 1.0e9 && tb > -1.0e9 && tb < 1.0e9) {
+        return
+    }
+    // first row: floor(ta) + 1, last row + 1: ceil(tb) - 1
+    var lo: i64 = (ptstate.floor_px(ta) as i64) + 1
+    var hi: i64 = (ptstate.floor_px(tb) as i64)
+    if (hi as f64) < tb {
+        hi = hi + 1
+    }
+    hi = hi - 1
+    if lo < 0 {
+        lo = 0
+    }
+    if hi <= lo + 1 {
+        return
+    }
+    *b0 = lo as usize
+    *b1 = hi as usize
+}
+
+// THE OUTLINE. A ring and not a filled area: it lies ON an already
+// painted widget. It is made as two paths in ONE raster run -- outside
+// clockwise, inside against it. The rasteriser counts windings, so
+// exactly the border stays.
+//
+// That is the focus ring, and it is the only thing somebody working by
+// keyboard relies on. Therefore it is two pixels wide
+// (theme.Shape.focus_w) and not one: one disappears on every screen
+// with scaling.
+fn round_ring(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, r: f64,
+    st: f64, col: u32) {
+    if (*z).ok == 0 || w <= 0.0 || h <= 0.0 || st <= 0.0 {
+        return
+    }
+    let g: *mut gpu.Gpu = gpu.gpu_of(ptstate.painter_canvas(z))
+    if g as u64 != 0 {
+        gpu.gpu_round(g, x, y, w, h, r, st, ptclip.mit_alpha(col), ptclip.mit_alpha(col), false,
+            0.0, 0.0)
+        return
+    }
+    var wx: f64 = 0.0
+    var wy: f64 = 0.0
+    // r461: between the corners of BOTH paths a ring has only horizontal edges (and vertical ones wholly outside the cut): cut the
+    // window to the clip in x. The inner path's corners start at x + max(r, st) at the latest.
+    var rr: f64 = r
+    if rr > w / 2.0 { rr = w / 2.0 }
+    if rr > h / 2.0 { rr = h / 2.0 }
+    if rr < st { rr = st }
+    if !ptclip.raster_window_xc(z, x, y, w, h, 1.0, &wx, &wy, true, x + rr + 1.0, x + w - rr - 1.0) {
+        return
+    }
+    ptclip.path_round(&(*z).ra, x, y, w, h, r)
+    // inside, counter-running -- hence the points in reverse order
+    let ix: f64 = x + st
+    let iy: f64 = y + st
+    let iw: f64 = w - 2.0 * st
+    let ih: f64 = h - 2.0 * st
+    if iw > 0.0 && ih > 0.0 {
+        var ir: f64 = r - st
+        if ir < 0.0 {
+            ir = 0.0
+        }
+        ptclip.path_round_ccw(&(*z).ra, ix, iy, iw, ih, ir)
+    }
+    // the band has to lie between the corners of BOTH paths (the inner
+    // one's sides run from iy + ir to iy + ih - ir, clamped the same way)
+    var b0: usize = 0
+    var b1: usize = 0
+    band_rows(x, y, w, h, r, wy, &b0, &b1)
+    if iw > 0.0 && ih > 0.0 {
+        var ir2: f64 = r - st
+        if ir2 < 0.0 {
+            ir2 = 0.0
+        }
+        var c0: usize = 0
+        var c1: usize = 0
+        band_rows(ix, iy, iw, ih, ir2, wy, &c0, &c1)
+        if c0 > b0 {
+            b0 = c0
+        }
+        if c1 < b1 {
+            b1 = c1
+        }
+    }
+    raster.raster_finish_band(&(*z).ra, b0, b1)
+    canvas.canvas_fill_raster(ptstate.painter_canvas(z), &(*z).ra,
+        wx as usize, wy as usize, ptclip.mit_alpha(col))
+}
+
+static mut BG_ST: [i64; 4] = [0; 4] // 0 hit, 1 miss, 2 refused because the canvas is GPU-backed, 3 refused otherwise
+
+// Counters of the lit-ground cache since process start (diagnostics): hit, miss, GPU refusal, other refusal.
+fn bgcache_stat(k: usize) -> i64 {
+    if k >= 4 { return 0 }
+    return BG_ST[k]
+}
+
+// A frame (or a partial repaint) begins: the chain of lit grounds starts over.
+fn bgcache_frame() {
+    ptbase.BG_CHAIN = 0
+}
+
+fn bgcache_reset() {
+    var i: usize = 0
+    while i < 4 {
+        if ptbase.BG_SLOTS[i].px != 0 {
+            rt.heap_free(ptbase.BG_SLOTS[i].px, ptbase.BG_SLOTS[i].cap)
+        }
+        ptbase.BG_SLOTS[i] = ptbase.BgSlot { px: 0, cap: 0, x: 0, y: 0, w: 0, h: 0, key: 0 }
+        i = i + 1
+    }
+}
+
+// The integer pixel box of (x, y, w, h) on the canvas; false = nothing to cache (empty, GPU canvas, or a clip mask is active).
+fn bgcache_box(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, x0: *mut usize, y0: *mut usize, x1: *mut usize, y1: *mut usize) -> bool {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    if canvas.canvas_gpu(cv) != 0 {
+        BG_ST[2] = BG_ST[2] + 1
+        return false
+    }
+    if (*z).ok == 0 {
+        BG_ST[3] = BG_ST[3] + 1
+        return false
+    }
+    if !px_span(cv, x, y, w, h, x0, y0, x1, y1) {
+        BG_ST[3] = BG_ST[3] + 1
+        return false
+    }
+    if canvas.canvas_clip_masked(cv) {
+        BG_ST[3] = BG_ST[3] + 1
+        return false
+    }
+    return true
+}
+
+// Copy the cached picture of this box (same key and place) onto the canvas, inside the clip. true = done, nothing to paint.
+fn bgcache_blit(z: *mut ptbase.Painter, x: f64, y: f64, w: f64, h: f64, key0: u64) -> bool {
+    let key: u64 = (key0 ^ ptbase.BG_CHAIN) *% (1099511628211 as u64)
+    ptbase.BG_PEND = key
+    var x0: usize = 0
+    var y0: usize = 0
+    var x1: usize = 0
+    var y1: usize = 0
+    if !bgcache_box(z, x, y, w, h, &x0, &y0, &x1, &y1) {
+        return false
+    }
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    var i: usize = 0
+    while i < 4 {
+        let sl: *mut ptbase.BgSlot = &ptbase.BG_SLOTS[i]
+        if (*sl).px != 0 && (*sl).key == key && (*sl).x == x0 && (*sl).y == y0 && (*sl).w == x1 - x0 && (*sl).h == y1 - y0 {
+            // inside the clip only (whole pixels)
+            var cx0: usize = x0
+            var cy0: usize = y0
+            var cx1: usize = x1
+            var cy1: usize = y1
+            canvas.canvas_clip_pixels(cv, &cx0, &cy0, &cx1, &cy1)
+            ptbase.BG_CHAIN = key
+            BG_ST[0] = BG_ST[0] + 1
+            if cx1 > cx0 && cy1 > cy0 {
+                let cw: usize = canvas.canvas_width(cv)
+                let row: usize = cx1 - cx0
+                var yy: usize = cy0
+                while yy < cy1 {
+                    let dst: u64 = canvas.canvas_pixels(cv) as u64 + ((yy * cw + cx0) * 4) as u64
+                    let src: u64 = (*sl).px + (((yy - y0) * (*sl).w + (cx0 - x0)) * 4) as u64
+                    rt.mem_copy(dst, src, row * 4)
+                    yy = yy + 1
+                }
+            }
+            return true
+        }
+        i = i + 1
+    }
+    BG_ST[1] = BG_ST[1] + 1
+    // a miss: keep the other slots. Several lit grounds (the window root, the main column on it) live side by side, each found by its key.
+    // A picture holds everything painted below it (the column's glow lies over the root's ramp), so its key is mixed with the chain of
+    // the grounds that came before it in this frame (BG_CHAIN): a changed ground below changes every key above it.
+    return false
+}
+
+static mut RK_NEXT: usize = 0
+
+fn rk_mix(k: u64, v: f64) -> u64 {
+    return (k ^ ((v * 64.0) as i64 as u64)) *% (1099511628211 as u64)
+}
+
+// THE LIGHT OF A SQUARE PAGE GROUND ON A GPU CANVAS: the picture (premultiplied RGBA of the box, computed once in memory, no
+// read-back of the GPU) is kept in a texture slot and laid over the ground with one quad per frame. The software fallback below
+// read the band back from the GPU and painted it per pixel EVERY frame (~150 ms a frame on a phone). false = not handled.
+fn radial_gpu_kept(g: *mut gpu.Gpu, cv: *mut canvas.Canvas, x: f64, y: f64, w: f64, h: f64, col: u32,
+    cx: f64, cy: f64, rx: f64, ry: f64) -> bool {
+    if canvas.canvas_clip_masked(cv) {
+        return false
+    }
+    let cw: f64 = canvas.canvas_width(cv) as f64
+    let ch: f64 = canvas.canvas_height(cv) as f64
+    let b0: i32 = ptstate.floor_px(ptstate.clamp(x, 0.0, cw)) as i32
+    let b1: i32 = ptstate.floor_px(ptstate.clamp(y, 0.0, ch)) as i32
+    var b2: i32 = (ptstate.clamp(x + w, 0.0, cw)) as i32
+    var b3: i32 = (ptstate.clamp(y + h, 0.0, ch)) as i32
+    if (b2 as f64) < ptstate.clamp(x + w, 0.0, cw) { b2 = b2 + 1 }
+    if (b3 as f64) < ptstate.clamp(y + h, 0.0, ch) { b3 = b3 + 1 }
+    if b2 <= b0 || b3 <= b1 {
+        return true
+    }
+    let base: u32 = ptclip.mit_alpha(col)
+    var key: u64 = 1469598103934665603 as u64
+    key = rk_mix(key, x)
+    key = rk_mix(key, y)
+    key = rk_mix(key, w)
+    key = rk_mix(key, h)
+    key = rk_mix(key, cx)
+    key = rk_mix(key, cy)
+    key = rk_mix(key, rx)
+    key = rk_mix(key, ry)
+    key = (key ^ (base as u64)) *% (1099511628211 as u64)
+    key = (key ^ ((b2 - b0) as u64 * 65536 as u64 + (b3 - b1) as u64)) *% (1099511628211 as u64)
+    if key == 0 as u64 { key = 1 as u64 }
+    var sl: i32 = gpu.gpu_slot_find(g, key)
+    if sl >= 0 {
+        BG_ST[0] = BG_ST[0] + 1
+        gpu.gpu_draw_photo_slot(g, sl, key, 0, b2 - b0, b3 - b1, b0 as f64, b1 as f64)
+        return true
+    }
+    let iw: usize = (b2 - b0) as usize
+    let ih: usize = (b3 - b1) as usize
+    let buf: u64 = rt.heap_alloc(iw * ih * 4)
+    if buf == 0 {
+        return false
+    }
+    BG_ST[1] = BG_ST[1] + 1
+    let a0: f64 = ((base >> 24) & 255 as u32) as f64
+    let cr: u32 = (base >> 16) & 255 as u32
+    let cg: u32 = (base >> 8) & 255 as u32
+    let cb: u32 = base & 255 as u32
+    let irx: f64 = 1.0 / (rx * rx)
+    let iry: f64 = 1.0 / (ry * ry)
+    var yy: usize = 0
+    while yy < ih {
+        let py: f64 = (b1 as f64) + (yy as f64) + 0.5
+        let inside_y: bool = py >= y && py <= y + h
+        let dy: f64 = py - cy
+        let qy: f64 = dy * dy * iry
+        var xx: usize = 0
+        while xx < iw {
+            let o: u64 = buf + ((yy * iw + xx) * 4) as u64
+            var v: u32 = 0 as u32
+            let pxc: f64 = (b0 as f64) + (xx as f64) + 0.5
+            if inside_y && qy < 1.0 && pxc >= x && pxc <= x + w {
+                let dx: f64 = pxc - cx
+                let d2: f64 = dx * dx * irx + qy
+                if d2 < 1.0 {
+                    let u: f64 = 1.0 - d2
+                    let a: u32 = (a0 * u * u + 0.5) as u32
+                    if a > 0 as u32 {
+                        // bytes R, G, B, A (little endian word: A B G R), premultiplied
+                        let pr: u32 = (cr * a + 127 as u32) / 255 as u32
+                        let pg: u32 = (cg * a + 127 as u32) / 255 as u32
+                        let pb: u32 = (cb * a + 127 as u32) / 255 as u32
+                        v = pr | (pg << 8) | (pb << 16) | (a << 24)
+                    }
+                }
+            }
+            *(o as *mut u32) = v
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+    sl = RK_NEXT as i32
+    RK_NEXT = (RK_NEXT + 1) % 4
+    gpu.gpu_draw_photo_slot(g, sl, key, buf, iw as i32, ih as i32, b0 as f64, b1 as f64)
+    rt.heap_free(buf, iw * ih * 4)
+    return true
+}
+
+// The pixel rows of (x, y, w, h) clipped to the canvas: *y0..*y1,
+// *x0..*x1. False when nothing is left.
+fn px_span(cv: *mut canvas.Canvas, x: f64, y: f64, w: f64, h: f64,
+    x0: *mut usize, y0: *mut usize, x1: *mut usize, y1: *mut usize) -> bool {
+    let cw: f64 = canvas.canvas_width(cv) as f64
+    let ch: f64 = canvas.canvas_height(cv) as f64
+    let a: f64 = ptstate.clamp(x + 0.5, 0.0, cw)
+    let b: f64 = ptstate.clamp(y + 0.5, 0.0, ch)
+    let c: f64 = ptstate.clamp(x + w + 0.5, 0.0, cw)
+    let d: f64 = ptstate.clamp(y + h + 0.5, 0.0, ch)
+    *x0 = a as usize
+    *y0 = b as usize
+    *x1 = c as usize
+    *y1 = d as usize
+    return *x1 > *x0 && *y1 > *y0
+}

@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// HCI event routing: inquiry rows, connection complete, disconnect, LE meta events.
+
+import bt.ble
+import drv.bt.btlink
+import bt.hci
+import bt.intel
+import bt.intelload
+import libc.octets
+import libc.regio
+import serial
+import drv.bt.btbase
+import drv.bt.btstate
+
+const EIR_AT: u64 = 17
+const SUB_OFFSET: u64 = 2
+const VER_CAP: u64 = 256
+static mut bt_name: [u8; 24] = [0 as u8; 24]
+static mut t_done: [u8; 20] = "bt: inquiry done n=\0"
+
+fn copy_res(ev: u64, n: u64) {
+    var m: u64 = n
+    if m > btbase.F_RES_LEN {
+        m = btbase.F_RES_LEN
+    }
+    var i: u64 = 0
+    while i < m {
+        regio.write8_at(btstate.frame(), btbase.F_RES + i, regio.read8_at(ev, i))
+        i = i + 1
+    }
+}
+
+fn on_inquiry_rows(ev: u64) {
+    if !hci.inq_ok(ev) {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+        return
+    }
+    var i: u64 = 0
+    let n: u64 = hci.inq_count(ev)
+    while i < n {
+        let _r: u64 = hci.tab_add(btstate.table(), btbase.TAB_CAP, hci.inq_addr(ev, i), hci.inq_cod(ev, i), hci.inq_rssi(ev, i), 0, 0)
+        i = i + 1
+    }
+}
+
+fn on_extended(ev: u64, n: u64) {
+    if !hci.inq_ok(ev) {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+        return
+    }
+    var m: u64 = 0
+    if n > EIR_AT {
+        m = hci.eir_name(hci.inq_eir(ev), n - EIR_AT, (&bt_name[0]) as u64, hci.NAME_MAX)
+    }
+    let _r: u64 = hci.tab_add(btstate.table(), btbase.TAB_CAP, hci.inq_addr(ev, 0), hci.inq_cod(ev, 0), hci.inq_rssi(ev, 0),
+        (&bt_name[0]) as u64, m)
+}
+
+fn on_conn_complete(ev: u64, n: u64) {
+    if !ble.conn_ok(ev, n) {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+        return
+    }
+    if ble.conn_status(ev) != 0 {
+        btstate.cs(btbase.C_LINK, btbase.LINK_NONE)
+        btstate.cs(btbase.C_LINKFAIL, btstate.cg(btbase.C_LINKFAIL) + 1)
+        return
+    }
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < 6 {
+        v = v | (regio.read8_at(ble.conn_addr(ev), i) << (i * 8))
+        i = i + 1
+    }
+    btstate.cs(btbase.C_PEER, v)
+    btstate.cs(btbase.C_PEERTYPE, regio.read8_at(ev, 7))
+    btstate.cs(btbase.C_HANDLE, ble.conn_handle(ev))
+    btstate.cs(btbase.C_LINK, btbase.LINK_UP)
+    btstate.cs(btbase.C_CONNS, btstate.cg(btbase.C_CONNS) + 1)
+}
+
+fn on_disconnect(ev: u64, n: u64) {
+    if !ble.disc_ok(ev, n) {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+        return
+    }
+    if btstate.cg(btbase.C_LINK) == btbase.LINK_UP && ble.disc_handle(ev) == btstate.cg(btbase.C_HANDLE) && ble.disc_status(ev) == 0 {
+        btstate.cs(btbase.C_LINK, btbase.LINK_NONE)
+        btlink.on_link_down()
+    }
+}
+
+fn on_le_meta(ev: u64, n: u64) {
+    let sub: u64 = regio.read8_at(ev, SUB_OFFSET)
+    if sub == ble.SUB_CONN_COMPLETE {
+        on_conn_complete(ev, n)
+        return
+    }
+    if sub != ble.SUB_ADV_REPORT {
+        return
+    }
+    if !ble.report_ok(ev, n) {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+        return
+    }
+    var i: u64 = 0
+    let count: u64 = ble.report_count(ev)
+    while i < count {
+        let _r: u64 = ble.add_report(btstate.table(), btbase.TAB_CAP, ev, i, (&bt_name[0]) as u64, hci.NAME_MAX)
+        btstate.cs(btbase.C_LEREPS, btstate.cg(btbase.C_LEREPS) + 1)
+        i = i + 1
+    }
+}
+
+fn handle_event(ev: u64, n: u64) {
+    if !hci.event_ok(ev, n) {
+        btstate.cs(btbase.C_ERRS, btstate.cg(btbase.C_ERRS) + 1)
+        return
+    }
+    btstate.cs(btbase.C_EVENTS, btstate.cg(btbase.C_EVENTS) + 1)
+    let code: u64 = hci.event_code(ev)
+    btlink.on_event(ev, n)
+    if btstate.cg(btbase.C_LOAD) != 0 {
+        intelload.on_event((&btbase.bt_ld[0]) as u64, ev, n, btstate.cg(btbase.C_FW), btstate.cg(btbase.C_FWLEN))
+    }
+    if code == hci.EV_COMMAND_COMPLETE {
+        keep_version(ev, n)
+        copy_res(ev, n)
+        btstate.cs(btbase.C_CCOP, hci.cc_opcode(ev))
+        btstate.cs(btbase.C_CCST, hci.cc_status(ev))
+        btstate.cs(btbase.C_CCSEQ, btstate.cg(btbase.C_CCSEQ) + 1)
+    } else if code == hci.EV_COMMAND_STATUS {
+        let op: u64 = hci.cs_opcode(ev)
+        let st: u64 = hci.cs_status(ev)
+        btstate.cs(btbase.C_CSOP, op)
+        btstate.cs(btbase.C_CSST, st)
+        btstate.cs(btbase.C_CSSEQ, btstate.cg(btbase.C_CSSEQ) + 1)
+        if op == hci.OP_INQUIRY && st != 0 {
+            btstate.cs(btbase.C_SCAN, 0)
+        }
+    } else if code == hci.EV_INQUIRY_RESULT || code == hci.EV_INQUIRY_RSSI {
+        on_inquiry_rows(ev)
+    } else if code == hci.EV_EXTENDED_INQUIRY {
+        on_extended(ev, n)
+    } else if code == ble.EV_DISCONNECT_COMPLETE {
+        on_disconnect(ev, n)
+    } else if code == ble.EV_LE_META {
+        on_le_meta(ev, n)
+    } else if code == hci.EV_INQUIRY_COMPLETE {
+        btstate.cs(btbase.C_SCAN, 0)
+        btstate.cs(btbase.C_DONE, btstate.cg(btbase.C_DONE) + 1)
+        serial.puts((&t_done[0]) as u64)
+        serial.dec(hci.tab_count(btstate.table()))
+        serial.nl()
+    }
+}
+
+fn keep_version(ev: u64, n: u64) {
+    if hci.cc_opcode(ev) != intel.OP_READ_VERSION {
+        return
+    }
+    var m: u64 = n
+    if m > VER_CAP {
+        m = VER_CAP
+    }
+    octets.copy((&btbase.bt_ver[0]) as u64, ev, m)
+    btstate.cs(btbase.C_VERLEN, m)
+}

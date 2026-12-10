@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import icons
+import lineout
+import msg
+import netd.netstatus
+import netui.netui
+import qsnet.qsnbase
+import qsnetfake
+import qsnetplan
+import ulib
+import welcome_net
+import wlanconf
+import qsnet.qsnstbase
+
+const SYS_NETGET: u64 = 1300
+
+const NG_STATE: u64 = 8
+
+const NG_HEALTH: u64 = 20
+
+const NG_UPKIND: u64 = 24
+
+const ST_LIMITED: u64 = 1
+
+const ST_NO_ROUTE: u64 = 2
+
+const ST_NO_GATEWAY: u64 = 4
+
+const ST_NO_DNS: u64 = 5
+
+const ST_NO_INTERNET: u64 = 6
+
+const HEALTH_NO_GATEWAY: u64 = 2
+
+const HEALTH_NO_DNS: u64 = 3
+
+const HEALTH_NO_INTERNET: u64 = 4
+
+static mut was_stretched: bool = false
+
+static mut ssid_now: [u8; 40] = [0 as u8; 40]
+
+static mut title_buf: [u8; 72] = [0 as u8; 72]
+
+static mut k_net: [u8; 7] = "qs.net\0"
+
+static mut k_wifi: [u8; 12] = "qs.net.wifi\0"
+
+static mut k_sh_on: [u8; 16] = "qs.net.short.on\0"
+
+static mut k_sh_off: [u8; 17] = "qs.net.short.off\0"
+
+static mut k_sh_cable: [u8; 19] = "qs.net.short.cable\0"
+
+static mut k_sh_limited: [u8; 21] = "qs.net.short.limited\0"
+
+static mut k_st_unplugged: [u8; 20] = "qs.net.st.unplugged\0"
+
+static mut k_st_limited: [u8; 18] = "qs.net.st.limited\0"
+
+static mut k_st_noroute: [u8; 18] = "qs.net.st.noroute\0"
+
+static mut k_st_ok: [u8; 13] = "qs.net.st.ok\0"
+
+static mut k_st_nogw: [u8; 15] = "qs.net.st.nogw\0"
+
+static mut k_st_nodns: [u8; 16] = "qs.net.st.nodns\0"
+
+static mut k_st_noinet: [u8; 17] = "qs.net.st.noinet\0"
+
+static mut k_w_secured: [u8; 27] = "settings.wifi.word.secured\0"
+
+static mut s_line_page: [u8; 17] = "qsnet: page open\0"
+
+static mut s_line_back: [u8; 12] = "qsnet: back\0"
+
+static mut s_line_state: [u8; 14] = "qsnet: state=\0"
+
+static mut s_line_kind: [u8; 7] = " kind=\0"
+
+static mut s_line_rows: [u8; 7] = " rows=\0"
+
+static mut s_line_scroll: [u8; 21] = "qsnet: scroll first=\0"
+
+static mut s_line_units: [u8; 8] = " units=\0"
+
+static mut s_line_gone: [u8; 17] = "qsnet: no signal\0"
+
+fn text_of(key: u64) -> u64 {
+    return msg.get(key)
+}
+
+fn sys_net(what: u64) -> u64 {
+    let v: u64 = ulib.sys(SYS_NETGET, what, 0, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn up_kind() -> u64 {
+    return sys_net(NG_UPKIND)
+}
+
+fn is_wifi_up() -> bool {
+    return up_kind() == qsnstbase.KIND_WLAN
+}
+
+fn state_code() -> u64 {
+    var st: u64 = netstatus.ui_state(sys_net(NG_STATE))
+    let hl: u64 = sys_net(NG_HEALTH)
+    if st == qsnbase.ST_OK && hl >= HEALTH_NO_GATEWAY && hl <= HEALTH_NO_INTERNET {
+        if hl == HEALTH_NO_GATEWAY {
+            return ST_NO_GATEWAY
+        }
+        if hl == HEALTH_NO_DNS {
+            return ST_NO_DNS
+        }
+        return ST_NO_INTERNET
+    }
+    if st == 4 {
+        if hl == HEALTH_NO_GATEWAY {
+            return ST_NO_GATEWAY
+        }
+        if hl == HEALTH_NO_DNS {
+            return ST_NO_DNS
+        }
+        return ST_NO_INTERNET
+    }
+    return st
+}
+
+fn has_wifi() -> bool {
+    return welcome_net.link_state() != welcome_net.LINK_NO_DRIVER
+}
+
+fn is_online() -> bool {
+    return state_code() == qsnbase.ST_OK
+}
+
+fn current_ssid() -> u64 {
+    ssid_now[0 as usize] = 0 as u8
+    if is_wifi_up() || (welcome_net.link_state() == welcome_net.LINK_UP && state_code() == qsnbase.ST_OFF) {
+        let _s: bool = wlanconf.saved_ssid((&ssid_now[0 as usize]) as u64, 33)
+    }
+    return (&ssid_now[0 as usize]) as u64
+}
+
+fn title() -> u64 {
+    let st: u64 = state_code()
+    if st == qsnbase.ST_OFF {
+        return text_of((&k_net[0 as usize]) as u64)
+    }
+    if is_wifi_up() {
+        let s: u64 = current_ssid()
+        if *(s as *mut u8) != 0 as u8 {
+            let _n: u64 = ulib.strncpy((&title_buf[0 as usize]) as u64, s, 40)
+            return (&title_buf[0 as usize]) as u64
+        }
+        return text_of((&k_wifi[0 as usize]) as u64)
+    }
+    return text_of((&qsnbase.k_eth[0 as usize]) as u64)
+}
+
+fn status_text() -> u64 {
+    let st: u64 = state_code()
+    if st == qsnbase.ST_OFF {
+        if !is_wifi_up() && up_kind() != 0 && up_kind() != qsnstbase.KIND_WLAN && sys_net(qsnstbase.NG_READY) == 0 {
+            return text_of((&k_st_unplugged[0 as usize]) as u64)
+        }
+        return text_of((&qsnstbase.k_st_off[0 as usize]) as u64)
+    }
+    if st == ST_LIMITED {
+        return text_of((&k_st_limited[0 as usize]) as u64)
+    }
+    if st == ST_NO_ROUTE {
+        return text_of((&k_st_noroute[0 as usize]) as u64)
+    }
+    if st == ST_NO_GATEWAY {
+        return text_of((&k_st_nogw[0 as usize]) as u64)
+    }
+    if st == ST_NO_DNS {
+        return text_of((&k_st_nodns[0 as usize]) as u64)
+    }
+    if st == ST_NO_INTERNET {
+        return text_of((&k_st_noinet[0 as usize]) as u64)
+    }
+    return text_of((&k_st_ok[0 as usize]) as u64)
+}
+
+fn short_status() -> u64 {
+    let st: u64 = state_code()
+    if st == qsnbase.ST_OK {
+        return text_of((&k_sh_on[0 as usize]) as u64)
+    }
+    if st == qsnbase.ST_OFF {
+        if !is_wifi_up() && up_kind() != 0 && up_kind() != qsnstbase.KIND_WLAN && sys_net(qsnstbase.NG_READY) == 0 {
+            return text_of((&k_sh_cable[0 as usize]) as u64)
+        }
+        return text_of((&k_sh_off[0 as usize]) as u64)
+    }
+    return text_of((&k_sh_limited[0 as usize]) as u64)
+}
+
+fn glyph() -> u64 {
+    let st: u64 = state_code()
+    if st == qsnbase.ST_OFF {
+        return icons.NETWORK_OFFLINE
+    }
+    if st != qsnbase.ST_OK {
+        return icons.NETWORK_NO_INTERNET
+    }
+    if is_wifi_up() {
+        return icons.PAGE_WIFI
+    }
+    return icons.NETWORK_WIRED
+}
+
+fn signature() -> u64 {
+    var h: u64 = 1469598103934665603
+    h = (h ^ state_code()) *% 1099511628211
+    h = (h ^ up_kind()) *% 1099511628211
+    h = (h ^ sys_net(qsnstbase.NG_IP)) *% 1099511628211
+    h = (h ^ welcome_net.link_state()) *% 1099511628211
+    h = (h ^ netui.list_count()) *% 1099511628211
+    h = (h ^ qsnbase.page) *% 1099511628211
+    h = (h ^ qsnbase.msg_kind) *% 1099511628211
+    h = (h ^ qsnbase.exp_kind) *% 1099511628211
+    h = (h ^ qsnbase.win_first) *% 1099511628211
+    h = (h ^ qsnbase.win_end) *% 1099511628211
+    return h
+}
+
+fn refresh_list() {
+    welcome_net.refresh((&qsnbase.k_w_open[0 as usize]) as u64, (&k_w_secured[0 as usize]) as u64,
+        (&qsnstbase.k_w_saved[0 as usize]) as u64)
+    qsnetfake.append()
+    drop_vanished_target()
+}
+
+fn drop_vanished_target() {
+    if qsnbase.exp_kind == qsnbase.EXP_NONE || rank_of_target() != qsnbase.NONE_PICK {
+        return
+    }
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    qsnbase.msg_kind = qsnstbase.MSG_NO_SIGNAL
+    report_line((&s_line_gone[0 as usize]) as u64)
+}
+
+fn report_scroll() {
+    let _a: u64 = lineout.add_text((&s_line_scroll[0 as usize]) as u64)
+    lineout.add_num(qsnbase.win_first)
+    let _b: u64 = lineout.add_text((&s_line_units[0 as usize]) as u64)
+    lineout.add_num(qsnetplan.units())
+    lineout.end_line()
+}
+
+// The pane scrolls by pixels on its own; this only notices when the built window of units has to change.
+fn window_moved() -> bool {
+    if !qsnetplan.scrollable() {
+        return false
+    }
+    let off: u64 = fuiscene.pane_offset_pt(qsnbase.PANE_SLOT)
+    return qsnetplan.window_first(off) != qsnbase.win_first || qsnetplan.window_end(off) != qsnbase.win_end
+}
+
+// The rubber band shifts every node of the pane; once it has sprung back the layout must be reported again,
+// otherwise the traced boxes (used by the click harness) keep the stretched positions.
+fn stretch_settled() -> bool {
+    let stretched: bool = fuiscene.pane_over_y(qsnbase.PANE_SLOT) != 0
+    let settled: bool = was_stretched && !stretched
+    was_stretched = stretched
+    return settled
+}
+
+fn linked_to_target() -> bool {
+    if !is_wifi_up() || state_code() == qsnbase.ST_OFF {
+        return false
+    }
+    return ulib.streq(current_ssid(), (&qsnbase.conn_ssid[0 as usize]) as u64)
+}
+
+fn rank_of_target() -> u64 {
+    var r: u64 = 0
+    while r < netui.list_count() {
+        if ulib.streq(welcome_net.ssid_at(r), (&qsnbase.conn_ssid[0 as usize]) as u64) {
+            return r
+        }
+        r = r + 1
+    }
+    return qsnbase.NONE_PICK
+}
+
+fn report_state() {
+    let _a: u64 = lineout.add_text((&s_line_state[0 as usize]) as u64)
+    lineout.add_num(state_code())
+    let _b: u64 = lineout.add_text((&s_line_kind[0 as usize]) as u64)
+    lineout.add_num(up_kind())
+    let _c: u64 = lineout.add_text((&s_line_rows[0 as usize]) as u64)
+    lineout.add_num(netui.list_count())
+    lineout.end_line()
+}
+
+fn report_line(p: u64) {
+    let _a: u64 = lineout.add_text(p)
+    lineout.end_line()
+}
+
+fn is_page() -> bool {
+    return qsnbase.page != 0
+}
+
+fn open_page() {
+    qsnbase.page = 1
+    qsnbase.win_first = 0
+    qsnbase.win_end = 0
+    qsnbase.reveal_want = false
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    qsnbase.msg_kind = qsnbase.MSG_NONE
+    qsnbase.show_pw = false
+    qsnetplan.begin()
+    refresh_list()
+    qsnbase.sig_last = signature()
+    report_line((&s_line_page[0 as usize]) as u64)
+    report_state()
+}
+
+fn back() {
+    qsnbase.page = 0
+    qsnbase.reveal_want = false
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    qsnbase.msg_kind = qsnbase.MSG_NONE
+    qsnbase.sig_last = signature()
+    report_line((&s_line_back[0 as usize]) as u64)
+}

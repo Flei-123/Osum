@@ -7,6 +7,7 @@
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
 #include <linux/mod_devicetable.h>
+#include <linux/interrupt.h>
 
 #define PCI_SUBVENDOR_ID_REDHAT_QUMRANET 0x1af4
 #define PCI_SUBDEVICE_ID_QEMU 0x1100
@@ -38,6 +39,14 @@ typedef int pci_power_t;
 #define PCI_EXP_DEVCTL2 40
 #define PCI_EXP_DEVCTL2_LTR_EN 0x0400
 #define PCI_VENDOR_ID_INTEL 0x8086
+#define PCI_VENDOR_ID_REALTEK 0x10ec
+#define PCI_VENDOR_ID_ASMEDIA 0x1b21
+#define PCI_EXP_LNKCTL_CLKREQ_EN 0x0100
+#define PCI_EXT_CAP_ID_L1SS 0x1e
+#define PCI_L1SS_CTL1 0x08
+#define PCI_L1SS_CTL1_L1SS_MASK 0x0000000f
+#define PCI_IRQ_INTX 0x01
+#define PCI_IRQ_MSI 0x02
 #define PCI_ERR_ROOT_COMMAND 0x2c
 #define PCI_ERR_ROOT_STATUS 0x30
 #define PCI_ERR_ROOT_ERR_SRC 0x34
@@ -79,6 +88,11 @@ struct pci_driver {
 #define pci_resource_len(dev, bar) \
 	((dev)->resource[(bar)].flags ? \
 	 (dev)->resource[(bar)].end - (dev)->resource[(bar)].start + 1 : 0)
+#define module_pci_driver(drv) \
+	int drv##_init(void) { return pci_register_driver(&drv); } \
+	void drv##_exit(void) { pci_unregister_driver(&drv); } \
+	module_init(drv##_init); \
+	module_exit(drv##_exit)
 #define pci_register_driver(driver) __pci_register_driver((driver), THIS_MODULE, #driver)
 
 int __pci_register_driver(struct pci_driver *driver, struct module *owner, const char *name);
@@ -89,6 +103,15 @@ void pci_release_regions(struct pci_dev *dev);
 
 int pci_read_config_dword(struct pci_dev *dev, int where, u32 *val);
 int pci_read_config_word(struct pci_dev *dev, int where, u16 *val);
+int pci_read_config_byte(struct pci_dev *dev, int where, u8 *val);
+int pci_enable_device(struct pci_dev *dev);
+void pci_disable_device(struct pci_dev *dev);
+int pci_request_regions(struct pci_dev *dev, const char *name);
+void __iomem *pci_iomap(struct pci_dev *dev, int bar, unsigned long max_len);
+void pci_iounmap(struct pci_dev *dev, void __iomem *addr);
+int pci_alloc_irq_vectors(struct pci_dev *dev, unsigned int min_vecs, unsigned int max_vecs, unsigned int flags);
+void pci_free_irq_vectors(struct pci_dev *dev);
+struct pci_dev *pci_upstream_bridge(struct pci_dev *dev);
 int pci_write_config_word(struct pci_dev *dev, int where, u16 val);
 int pci_write_config_byte(struct pci_dev *dev, int where, u8 val);
 void pci_set_master(struct pci_dev *dev);

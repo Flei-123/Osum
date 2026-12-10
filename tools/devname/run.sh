@@ -12,10 +12,19 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 NAME=GATE-PC-7
+echo "== 0. live name rule (host)"
+. tools/lib/firnenv.sh
+if FIRNLIB="$PWD/lib" "$FIRNC" --profile=app tools/devname/host.fi -o "$OUT/host" > "$OUT/host.build" 2>&1; then
+    "$OUT/host" > "$OUT/host.out"; hrc=$?
+    sed 's/^/    /' "$OUT/host.out"
+    [ "$hrc" -eq 0 ] && ok "live name rule host checks" || bad "live name rule host checks"
+else
+    bad "live name host build"; grep -v '^warning' "$OUT/host.build" | head -5
+fi
 BAU=${BAU:-}
 if [ -z "$BAU" ]; then
     BAU="$OUT/bau"
-    BOOT_KERNEL_COPY=1 IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/rechte-hp.conf bash tools/usbimg/build.sh "$BAU" > "$OUT/bau.log" 2>&1 \
+    BOOT_KERNEL_COPY=1 IMAGE_PROFILE=test JARVIS_CONF=assets/jarvis/permissions-hp.conf bash tools/usbimg/build.sh "$BAU" > "$OUT/bau.log" 2>&1 \
         || { echo "DEVNAME: build failed"; tail -5 "$OUT/bau.log"; exit 1; }
 fi
 STICK=$(ls "$BAU"/*usb*.img | head -1)
@@ -40,13 +49,13 @@ wait_line() {
 
 live_name() { grep -aoE '^jarvisd: device name [A-Za-z0-9-]+' "$OUT/live-$1.txt" | head -1 | awk '{print $4}'; }
 
-echo "== 1. live stick reports USB-<hardware id>"
+echo "== 1. live stick reports LIVE-<vendor>-<model>-<hw4>"
 live_boot a1 SERIAL-AAA1; live_boot b2 SERIAL-BBB2; live_boot a3 SERIAL-AAA1
 wait_line "$OUT/live-a1.txt" "^jarvisd: device name " 600
 for t in b2 a3; do wait_line "$OUT/live-$t.txt" "^jarvisd: device name " 120; done
 NA1=$(live_name a1); NB2=$(live_name b2); NA3=$(live_name a3)
 echo "        names: $NA1 $NB2 $NA3"
-echo "$NA1" | grep -qE '^USB-[0-9a-f]{8}$' && ok "live name has the form USB-<8 hex>" || bad "live name malformed: '$NA1'"
+echo "$NA1" | grep -qE '^LIVE-Gate-Stick-[0-9a-f]{4}$' && ok "live name has the form LIVE-Gate-Stick-<4 hex>" || bad "live name malformed: '$NA1'"
 [ -n "$NA1" ] && [ "$NA1" = "$NA3" ] && ok "same hardware, same name" || bad "name not stable"
 [ -n "$NA1" ] && [ "$NA1" != "$NB2" ] && ok "other hardware, other name" || bad "name not hardware dependent"
 kill $(jobs -p) 2>/dev/null; wait 2>/dev/null

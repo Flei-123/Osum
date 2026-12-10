@@ -44,6 +44,13 @@ int pci_read_config_word(struct pci_dev *dev, int where, u16 *val)
 	return 0;
 }
 
+int pci_read_config_byte(struct pci_dev *dev, int where, u8 *val)
+{
+	(void)dev;
+	*val = (u8)(cfg_dword(where) >> ((where & PCI_DWORD_MASK) * 8));
+	return 0;
+}
+
 int pci_write_config_word(struct pci_dev *dev, int where, u16 val)
 {
 	(void)dev;
@@ -213,4 +220,68 @@ void __iomem *const *pcim_iomap_table(struct pci_dev *dev)
 {
 	(void)dev;
 	return iomap_table;
+}
+
+int pci_enable_device(struct pci_dev *dev)
+{
+	(void)dev;
+	return 0;
+}
+
+void pci_disable_device(struct pci_dev *dev)
+{
+	(void)dev;
+}
+
+int pci_request_regions(struct pci_dev *dev, const char *name)
+{
+	int bar;
+
+	for (bar = 0; bar < PCI_NUM_RESOURCES; bar++) {
+		if (!dev->resource[bar].flags)
+			continue;
+		if (pci_request_region(dev, bar, name))
+			return -EBUSY;
+	}
+	return 0;
+}
+
+void __iomem *pci_iomap(struct pci_dev *dev, int bar, unsigned long max_len)
+{
+	u64 length = pci_resource_len(dev, bar);
+	void __iomem *mapped;
+
+	if (bar < 0 || bar >= PCI_NUM_RESOURCES || !length)
+		return NULL;
+	if (max_len && max_len < length)
+		length = max_len;
+	mapped = (void __iomem *)k_ioremap(pci_resource_start(dev, bar), length);
+	if (mapped)
+		lkpi_mmio_note_mapping((u64)(unsigned long)mapped);
+	return mapped;
+}
+
+void pci_iounmap(struct pci_dev *dev, void __iomem *addr)
+{
+	(void)dev;
+	(void)addr;
+}
+
+int pci_alloc_irq_vectors(struct pci_dev *dev, unsigned int min_vecs, unsigned int max_vecs, unsigned int flags)
+{
+	(void)dev;
+	(void)max_vecs;
+	(void)flags;
+	return min_vecs > 1 ? -ENOSPC : 1;
+}
+
+void pci_free_irq_vectors(struct pci_dev *dev)
+{
+	(void)dev;
+}
+
+struct pci_dev *pci_upstream_bridge(struct pci_dev *dev)
+{
+	(void)dev;
+	return NULL;
 }

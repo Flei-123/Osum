@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+export { build, count, ms, fingers, tip, x, y }
+
+// Gesture script for the simulated Wacom panel (touchhp gate): frames of up to three fingers that
+// the sim delivers as hybrid reports (one finger per report). Panel units, 0..0x0E20 x 0..0x0888.
+const MAX_FRAMES: u64 = 40
+const FIELDS: u64 = 9
+const F_MS: u64 = 0
+const F_N: u64 = 1
+const F_TIP: u64 = 2
+const F_X0: u64 = 3
+
+const T_START_MS: u64 = 9000
+const T_STEP_MS: u64 = 20
+const T_GAP_MS: u64 = 400
+
+const SCROLL_FRAMES: u64 = 6
+const SCROLL_STEP: u64 = 200
+const SCROLL_X: u64 = 1000
+const SCROLL_Y: u64 = 800
+const FINGER_GAP: u64 = 400
+
+const PINCH_FRAMES: u64 = 6
+const PINCH_STEP: u64 = 100
+const PINCH_X: u64 = 1500
+const PINCH_Y: u64 = 1000
+
+const SWIPE_FRAMES: u64 = 5
+const SWIPE_STEP: u64 = 200
+const SWIPE_X: u64 = 2400
+const SWIPE_Y: u64 = 1200
+const SWIPE_GAP: u64 = 300
+
+static mut frames: [u64; 360] = [0; 360]
+static mut n_frames: u64 = 0
+static mut t_now: u64 = 0
+
+fn count() -> u64 { return n_frames }
+fn ms(i: u64) -> u64 { return frames[(i * FIELDS + F_MS) as usize] }
+fn fingers(i: u64) -> u64 { return frames[(i * FIELDS + F_N) as usize] }
+fn tip(i: u64) -> u64 { return frames[(i * FIELDS + F_TIP) as usize] }
+fn x(i: u64, f: u64) -> u64 { return frames[(i * FIELDS + F_X0 + f * 2) as usize] }
+fn y(i: u64, f: u64) -> u64 { return frames[(i * FIELDS + F_X0 + f * 2 + 1) as usize] }
+
+fn add(n: u64, tip_on: u64, x0: u64, y0: u64, x1: u64, y1: u64, x2: u64, y2: u64) {
+    if n_frames >= MAX_FRAMES { return }
+    let b: u64 = n_frames * FIELDS
+    frames[b as usize] = t_now
+    frames[(b + F_N) as usize] = n
+    frames[(b + F_TIP) as usize] = tip_on
+    frames[(b + F_X0) as usize] = x0
+    frames[(b + F_X0 + 1) as usize] = y0
+    frames[(b + F_X0 + 2) as usize] = x1
+    frames[(b + F_X0 + 3) as usize] = y1
+    frames[(b + F_X0 + 4) as usize] = x2
+    frames[(b + F_X0 + 5) as usize] = y2
+    n_frames = n_frames + 1
+    t_now = t_now + T_STEP_MS
+}
+
+// Two fingers move down together: the gesture machine must turn this into wheel steps.
+fn scroll() {
+    var k: u64 = 0
+    while k <= SCROLL_FRAMES {
+        let y: u64 = SCROLL_Y + k * SCROLL_STEP
+        add(2, 1, SCROLL_X, y, SCROLL_X + FINGER_GAP, y, 0, 0)
+        k = k + 1
+    }
+    add(2, 0, SCROLL_X, SCROLL_Y + SCROLL_FRAMES * SCROLL_STEP, SCROLL_X + FINGER_GAP,
+        SCROLL_Y + SCROLL_FRAMES * SCROLL_STEP, 0, 0)
+    t_now = t_now + T_GAP_MS
+}
+
+// Two fingers spread apart: pinch (zoom) steps.
+fn pinch() {
+    var k: u64 = 0
+    while k <= PINCH_FRAMES {
+        add(2, 1, PINCH_X - k * PINCH_STEP, PINCH_Y, PINCH_X + FINGER_GAP + k * PINCH_STEP, PINCH_Y, 0, 0)
+        k = k + 1
+    }
+    add(2, 0, PINCH_X, PINCH_Y, PINCH_X + FINGER_GAP, PINCH_Y, 0, 0)
+    t_now = t_now + T_GAP_MS
+}
+
+// Three fingers move left together: swipe.
+fn swipe() {
+    var k: u64 = 0
+    while k <= SWIPE_FRAMES {
+        let sx: u64 = SWIPE_X - k * SWIPE_STEP
+        add(3, 1, sx, SWIPE_Y, sx + SWIPE_GAP, SWIPE_Y, sx + 2 * SWIPE_GAP, SWIPE_Y)
+        k = k + 1
+    }
+    add(3, 0, SWIPE_X, SWIPE_Y, SWIPE_X + SWIPE_GAP, SWIPE_Y, SWIPE_X + 2 * SWIPE_GAP, SWIPE_Y)
+}
+
+fn build() {
+    n_frames = 0
+    t_now = T_START_MS
+    scroll()
+    pinch()
+    swipe()
+}

@@ -47,7 +47,7 @@ import libc.numeric
 
 export {
     MAX_DEV, MAX_CONTACT, MAX_EV,
-    EV_MOVE, EV_CLICK, EV_SCROLL, EV_SWIPE, EV_ZOOM, EV_DRAG,
+    EV_MOVE, EV_CLICK, EV_SCROLL, EV_SWIPE, EV_ZOOM, EV_DRAG, EV_SCROLL_END,
     O_TAP, O_TAP2, O_DRAG, O_CORNER, O_NATURAL, O_SCROLL_PCT, O_MOMENTUM, O_PINCH, O_SCROLL, O_DRAG_MS, O_TYPING, O_ENABLED, O_EDGE, O_DRAG_LOCK,
     A_NONE, A_NEXT_WIN, A_PREV_WIN, A_TASKVIEW, A_SHOW_DESKTOP, A_RESTORE_DESKTOP, A_DESK_PREV, A_DESK_NEXT,
     M_OFF, M_APPS, M_DESKTOPS,
@@ -68,6 +68,7 @@ const EV_SCROLL: u64 = 3
 const EV_SWIPE: u64 = 4
 const EV_ZOOM: u64 = 5
 const EV_DRAG: u64 = 6
+const EV_SCROLL_END: u64 = 7
 
 const O_TAP: u64 = 1
 const O_TAP2: u64 = 2
@@ -452,10 +453,13 @@ fn tick(dev: u64, now: u64) -> u64 {
     d_mry[d] = ty - qy * 256
     d_vx[d] = d_vx[d] - geom.sdiv(d_vx[d] * dt, MOM_TAU_MS)
     d_vy[d] = d_vy[d] - geom.sdiv(d_vy[d] * dt, MOM_TAU_MS)
+    var ended: bool = false
     if numeric.iabs(d_vx[d]) < MOM_MIN && numeric.iabs(d_vy[d]) < MOM_MIN {
         d_mom[d] = 0
+        ended = true
     }
     out_scroll(dev, qx, qy)
+    if ended { emit(EV_SCROLL_END, 0, 0) }
     return e_n
 }
 
@@ -564,6 +568,10 @@ fn land(dev: u64, s: u64, id: u64, x: i64, y: i64, size: u64) {
 // start a new phase (the finger count changed): anchors, locks, fired
 fn rephase(dev: u64, n: u64, cx: i64, cy: i64, dist: i64) {
     let d: usize = dev as usize
+    if d_scrolling[d] != 0 {
+        d_scrolling[d] = 0
+        emit(EV_SCROLL_END, 0, 0)
+    }
     d_phase[d] = n
     d_lock[d] = 0
     d_fired[d] = 0
@@ -709,15 +717,19 @@ fn end(dev: u64, pressed: u64) {
                     if get_opt(dev, O_TAP) != 0 { emit(EV_CLICK, 4, 0) }
                 }
             }
-            if d_scrolling[d] != 0 && get_opt(dev, O_MOMENTUM) != 0 && get_opt(dev, O_SCROLL) != 0
-                && now >= d_scroll_t[d] && now - d_scroll_t[d] <= MOM_WINDOW_MS
-                && (numeric.iabs(d_vx[d]) >= MOM_MIN || numeric.iabs(d_vy[d]) >= MOM_MIN) {
-                d_mom[d] = 1
-                d_mom_t[d] = now
-                d_mrx[d] = 0
-                d_mry[d] = 0
+            if d_scrolling[d] != 0 {
+                if get_opt(dev, O_MOMENTUM) != 0 && get_opt(dev, O_SCROLL) != 0
+                    && now >= d_scroll_t[d] && now - d_scroll_t[d] <= MOM_WINDOW_MS
+                    && (numeric.iabs(d_vx[d]) >= MOM_MIN || numeric.iabs(d_vy[d]) >= MOM_MIN) {
+                    d_mom[d] = 1
+                    d_mom_t[d] = now
+                    d_mrx[d] = 0
+                    d_mry[d] = 0
+                } else {
+                    emit(EV_SCROLL_END, 0, 0)
+                }
+                d_scrolling[d] = 0
             }
-            d_scrolling[d] = 0
         }
         d_phase[d] = 0
         return
@@ -739,7 +751,10 @@ fn end(dev: u64, pressed: u64) {
 
     if d_sess[d] == 0 {
         d_sess[d] = 1
-        d_mom[d] = 0
+        if d_mom[d] != 0 {
+            d_mom[d] = 0
+            emit(EV_SCROLL_END, 0, 0)
+        }
         d_em[d] = 0
         d_scrolling[d] = 0
         d_cand[d] = 0

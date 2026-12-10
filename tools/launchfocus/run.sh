@@ -20,7 +20,7 @@ cleanup() { git worktree remove --force "$BT" >/dev/null 2>&1; rm -rf "$TMPD"; }
 trap cleanup EXIT
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq rmdir theme locate dhcp host ping netstat notify"
 . tools/lib/mutant.sh
-mutant_tree_move "$BT" kernel/user/uikit/uipopmenu.fi "hostwinp.WM_MOVE, pm_handle" "fuiscene.win_size(pm_w, pm_h)" || { echo "mutant tree failed"; exit 1; }
+mutant_tree_move "$BT" kernel/user/fuiscene/uipopmenu.fi "hostwinp.WM_MOVE, pm_handle" "fuiscene.win_size(pm_w, pm_h)" || { echo "mutant tree failed"; exit 1; }
 run_tree() {
     (cd "$1" && DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" res=1280x800 accel=kvm moreprogs=term progs="$PROGS" tafel=nein drehbuch="$ROOT/tools/launchfocus/script.txt" > "$2/run.log" 2>&1)
 }

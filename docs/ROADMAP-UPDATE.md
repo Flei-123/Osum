@@ -12,7 +12,7 @@ verlässlich getroffen haben.
 
 ## 0. ZUERST: WO DIE RUNDE PLAN2 GELANDET IST
 
-Justins Beobachtung war richtig: im Osum-Baum gibt es keine PLAN-Dateien
+the Boss's Beobachtung war richtig: im Osum-Baum gibt es keine PLAN-Dateien
 und keine `docs/UPDATE.md`. Der Grund ist, dass **die ganze Paket- und
 Generationenmaschinerie nicht in Osum liegt, sondern in OrientOS**:
 
@@ -116,7 +116,7 @@ zurückrollen, neu starten, prüfen dass der alte Kernel läuft.
 **Fehlt:** ein Zähler, den der Lader hochzählt und ein erfolgreicher
 Start zurücksetzt (das, was andere Systeme „A/B-Boot" nennen). Ohne ihn
 verwandelt ein misslungenes Update ein Gerät im Nebenzimmer in einen
-Ziegel, und genau das ist der Fall, für den Justin den Helfer will.
+Ziegel, und genau das ist der Fall, für den the Boss den Helfer will.
 **Kostet:** eine Datei auf der EFI-Partition, drei Zeilen im
 Limine-Eintrag, ~80 Zeilen im Kern (beim erfolgreichen Hochlauf
 zurücksetzen).
@@ -248,7 +248,7 @@ ein Terminalprogramm und jeder Server brauchen es auch.
 
 ## DIE KÜRZESTE STRECKE ZUM ZIEL
 
-Wenn das Ziel ist „OrientOS läuft auf einem echten Brett bei Justin und
+Wenn das Ziel ist „OrientOS läuft auf einem echten Brett bei the Boss und
 der Helfer redet mit JARVIS", dann in dieser Reihenfolge:
 
 1. **Ein Brett aussuchen und die serielle Ausgabe ablesen.** Sagt der

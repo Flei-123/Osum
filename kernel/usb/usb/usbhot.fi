@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import drv.usb.usbwin
 import drv.usb.chdiag
 import klog
 import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.modeadhoc
 import drv.usb.usbdiag
 import drv.usb.xhci
 import usb.usb.usbbase
 import usb.usb.usbbind
-import usb.usb.usbdev
+import usb.usb.usbdevenum
+import usb.usb.usblink
 import usb.usb.usbwatch
 
 const S_PEND: u64 = 0x128
@@ -19,13 +23,13 @@ const S_HUBHITS: u64 = 0xE8
 
 const HUB_TRY_MAX: u64 = 48
 
-const S_WACHN: u64 = 0x168
+const S_WATCHED: u64 = 0x168
 
-const S_WIEDERN: u64 = 0x170 // neu bestueckte stumme Endpunkte
+const S_REARMED: u64 = 0x170
 
-const D_WACH: u64 = 312
+const D_WATCH_TICK: u64 = 312
 
-const D_STUMM: u64 = 320
+const D_SILENT: u64 = 320
 
 const D_AGAIN: u64 = 328
 
@@ -33,65 +37,88 @@ const WATCH_LIMIT: u64 = 20
 
 const AGAIN_MAX: u64 = 3
 
-// ------------------------------------------------------ abziehen
-
 const PSC_CSC_BIT: u64 = 131072
 
 const RETRY_MAX: u64 = 3
 
+const RETRY_MAX_CNVI: u64 = 30
+
+const VENDOR_INTEL: u64 = 0x8087
+
 const RETRY_TICKS: u64 = 100
 
-static mut csc_mask: u64 = 0
+static mut csc_mask: [u64; 4] = [0 as u64; 4]
 
-static mut retry_mask: u64 = 0
+static mut retry_mask: [u64; 4] = [0 as u64; 4]
 
-static mut retry_due: u64 = 0
+static mut retry_due: [u64; 4] = [0 as u64; 4]
 
-static mut retry_n: [u64; 64] = [0 as u64; 64]
+static mut retry_n: [u64; 256] = [0 as u64; 256]
+
+static mut vendor_seen: [u64; 256] = [0 as u64; 256]
 
 const QUARANTINE_BASE_TICKS: u64 = 3000
 
 const QUARANTINE_MAX_SHIFT: u64 = 3
 
-const QUARANTINE_UNPLUG_TICKS: u64 = 300
+static mut quarantine_until: [u64; 256] = [0 as u64; 256]
 
-static mut quarantine_until: [u64; 64] = [0 as u64; 64]
-
-static mut quarantine_level: [u64; 64] = [0 as u64; 64]
+static mut quarantine_level: [u64; 256] = [0 as u64; 256]
 
 static mut q_hot: [u8; 8] = "usb hot\0"
 
 static mut l_parked: [u8; 39] = "port parked after repeated attach fail\0"
 
+static mut l_attach_fail: [u8; 25] = "attach failed, step,rc: \0"
+
 fn quarantine(state: u64, p: u64) {
-    var shift: u64 = quarantine_level[p as usize]
+    var shift: u64 = quarantine_level[(usbwin.kcur() * 64 + p) as usize]
     if shift > QUARANTINE_MAX_SHIFT {
         shift = QUARANTINE_MAX_SHIFT
     }
-    quarantine_until[p as usize] = kstate.get(state, kstate.TICKS) + (QUARANTINE_BASE_TICKS << shift)
-    quarantine_level[p as usize] = quarantine_level[p as usize] + 1
+    quarantine_until[(usbwin.kcur() * 64 + p) as usize] = kstate.get(state, ksproc.TICKS) + (QUARANTINE_BASE_TICKS << shift)
+    quarantine_level[(usbwin.kcur() * 64 + p) as usize] = quarantine_level[(usbwin.kcur() * 64 + p) as usize] + 1
     klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_parked[0]) as u64, p)
 }
 
-fn quarantine_clear(p: u64) {
-    quarantine_until[p as usize] = 0
-    quarantine_level[p as usize] = 0
-}
-
-fn quarantine_decay(state: u64, p: u64) {
-    let limit: u64 = kstate.get(state, kstate.TICKS) + QUARANTINE_UNPLUG_TICKS
-    if quarantine_until[p as usize] > limit {
-        quarantine_until[p as usize] = limit
+fn remember_vendor(state: u64, p: u64) {
+    var d: u64 = 0
+    while d < usbbase.MAX_DEV {
+        if usbdevenum.dg(state, d, usbbase.D_USED) != 0 && usbdevenum.dg(state, d, usbbase.D_PORT) == p && usbdevenum.dg(state, d, usbbase.D_ROUTE) == 0 {
+            vendor_seen[(usbwin.kcur() * 64 + p) as usize] = usbdevenum.dg(state, d, usbbase.D_VID)
+        }
+        d = d + 1
     }
 }
 
+fn retry_limit(p: u64) -> u64 {
+    if vendor_seen[(usbwin.kcur() * 64 + p) as usize] == VENDOR_INTEL {
+        return RETRY_MAX_CNVI
+    }
+    return RETRY_MAX
+}
+
+fn note_attach_failure(state: u64, p: u64) {
+    let hc: u64 = usbdiag.cur_hc()
+    klog.say2(state, klog.L_INFO, (&q_hot[0]) as u64, (&l_attach_fail[0]) as u64, usbdiag.fail_step(hc, p), usbdiag.fail_value(hc, p))
+}
+
+fn quarantine_clear(p: u64) {
+    quarantine_until[(usbwin.kcur() * 64 + p) as usize] = 0
+    quarantine_level[(usbwin.kcur() * 64 + p) as usize] = 0
+}
+
+fn quarantine_release(p: u64) {
+    quarantine_until[(usbwin.kcur() * 64 + p) as usize] = 0
+}
+
 fn quarantined(state: u64, p: u64) -> bool {
-    return kstate.get(state, kstate.TICKS) < quarantine_until[p as usize]
+    return kstate.get(state, ksproc.TICKS) < quarantine_until[(usbwin.kcur() * 64 + p) as usize]
 }
 
 fn note_change(state: u64, p: u64) {
     if (xhci.portsc(state, p) & PSC_CSC_BIT) != 0 {
-        csc_mask = csc_mask | (1 << p)
+        csc_mask[usbwin.kcur() as usize] = csc_mask[usbwin.kcur() as usize] | (1 << p)
     }
 }
 
@@ -99,35 +126,40 @@ fn attach_port(state: u64, p: u64) {
     if quarantined(state, p) {
         return
     }
-    usbdev.s(state, usbbase.S_HOTPLUGS, usbdev.g(state, usbbase.S_HOTPLUGS) + 1)
-    usbdev.s(state, S_HUBTRY, 0)
-    usbdev.mark(state, p)
+    usbdevenum.s(state, usbbase.S_HOTPLUGS, usbdevenum.g(state, usbbase.S_HOTPLUGS) + 1)
+    usbdevenum.s(state, S_HUBTRY, 0)
+    usbdevenum.mark(state, p)
     if usbbind.attach(state, p) {
-        retry_n[p as usize] = 0
+        retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
         quarantine_clear(p)
+        remember_vendor(state, p)
         return
     }
-    usbdev.unmark(state, p)
-    if retry_n[p as usize] < RETRY_MAX {
-        retry_n[p as usize] = retry_n[p as usize] + 1
-        retry_mask = retry_mask | (1 << p)
-        retry_due = kstate.get(state, kstate.TICKS) + RETRY_TICKS
+    usbdevenum.unmark(state, p)
+    note_attach_failure(state, p)
+    if retry_n[(usbwin.kcur() * 64 + p) as usize] < retry_limit(p) {
+        retry_n[(usbwin.kcur() * 64 + p) as usize] = retry_n[(usbwin.kcur() * 64 + p) as usize] + 1
+        retry_mask[usbwin.kcur() as usize] = retry_mask[usbwin.kcur() as usize] | (1 << p)
+        retry_due[usbwin.kcur() as usize] = kstate.get(state, ksproc.TICKS) + RETRY_TICKS
     } else {
-        retry_n[p as usize] = 0
+        retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
         quarantine(state, p)
     }
 }
 
 fn sync_port(state: u64, p: u64) {
-    let now: bool = xhci.port_connected(state, p)
-    var there: bool = usbdev.was_there(state, p)
-    let replug: bool = (csc_mask & (1 << p)) != 0
-    csc_mask = csc_mask & (~(1 << p))
+    var now: bool = xhci.port_connected(state, p)
+    var there: bool = usbdevenum.was_there(state, p)
+    if !now && !there && xhci.port_link_pending(state, p) {
+        now = xhci.settle_usb3(state, p)
+    }
+    let replug: bool = (csc_mask[usbwin.kcur() as usize] & (1 << p)) != 0
+    csc_mask[usbwin.kcur() as usize] = csc_mask[usbwin.kcur() as usize] & (~(1 << p))
     if !now {
-        quarantine_decay(state, p)
+        quarantine_release(p)
     }
     if there && (!now || replug) {
-        usbdev.s(state, S_HUBTRY, 0)
+        usbdevenum.s(state, S_HUBTRY, 0)
         usbbind.gone(state, p)
         there = false
     }
@@ -137,16 +169,16 @@ fn sync_port(state: u64, p: u64) {
 }
 
 fn retry_pending(state: u64) -> u64 {
-    if retry_mask != 0 && kstate.get(state, kstate.TICKS) >= retry_due {
-        let m: u64 = retry_mask
-        retry_mask = 0
+    if retry_mask[usbwin.kcur() as usize] != 0 && kstate.get(state, ksproc.TICKS) >= retry_due[usbwin.kcur() as usize] {
+        let m: u64 = retry_mask[usbwin.kcur() as usize]
+        retry_mask[usbwin.kcur() as usize] = 0
         return m
     }
     return 0
 }
 
 fn unplug_check(state: u64) {
-    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_BUSY) != 0 {
+    if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
         return
     }
     let n: u64 = xhci.ports(state)
@@ -166,10 +198,10 @@ fn hub_rescan(state: u64) -> u64 {
     var found: u64 = 0
     var d: u64 = 0
     while d < usbbase.MAX_DEV {
-        if usbdev.dg(state, d, usbbase.D_USED) != 0 && usbdev.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_HUB {
-            if usbdev.dg(state, d, usbbase.D_PORTS) == 0 {
-                if usbdev.g(state, S_HUBTRY) < HUB_TRY_MAX {
-                    usbdev.s(state, S_HUBTRY, usbdev.g(state, S_HUBTRY) + 1)
+        if usbdevenum.dg(state, d, usbbase.D_USED) != 0 && usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_HUB {
+            if usbdevenum.dg(state, d, usbbase.D_PORTS) == 0 {
+                if usbdevenum.g(state, S_HUBTRY) < HUB_TRY_MAX {
+                    usbdevenum.s(state, S_HUBTRY, usbdevenum.g(state, S_HUBTRY) + 1)
                     usbbind.hub_start(state, d)
                 }
             } else {
@@ -183,7 +215,7 @@ fn hub_rescan(state: u64) -> u64 {
 
 fn hub_rescan_ports(state: u64, d: u64) -> u64 {
     var found: u64 = 0
-    let n: u64 = usbdev.dg(state, d, usbbase.D_PORTS)
+    let n: u64 = usbdevenum.dg(state, d, usbbase.D_PORTS)
     let hidx: u64 = usbdiag.info(xhci.unit(state), usbdiag.I_HUBS) - 1
     var p: u64 = 1
     while p <= n {
@@ -196,12 +228,12 @@ fn hub_rescan_ports(state: u64, d: u64) -> u64 {
                 if (live & (1 << 16)) != 0 {
                     usbbind.hub_feature(state, d, false, usbbase.PF_C_CONNECTION, p)
                 }
-                usbdev.s(state, S_HUBTRY, 0)
+                usbdevenum.s(state, S_HUBTRY, 0)
                 usbbind.hub_child_gone(state, d, p)
                 found = found + 1
             }
         }
-        if !usbbind.hub_child_present(state, d, p) && usbdev.g(state, S_HUBTRY) < HUB_TRY_MAX {
+        if !usbbind.hub_child_present(state, d, p) && usbdevenum.g(state, S_HUBTRY) < HUB_TRY_MAX {
             let st: u64 = usbbind.hub_port_status(state, d, p)
             found = found + usbbind.hub_ack(state, d, p, st)
             if (st & (1 << 16)) != 0 {
@@ -210,8 +242,8 @@ fn hub_rescan_ports(state: u64, d: u64) -> u64 {
             }
             if (st & 1) != 0 {
                 found = found + 1
-                usbdev.s(state, S_HUBTRY, usbdev.g(state, S_HUBTRY) + 1)
-                usbdev.s(state, S_HUBHITS, usbdev.g(state, S_HUBHITS) + 1)
+                usbdevenum.s(state, S_HUBTRY, usbdevenum.g(state, S_HUBTRY) + 1)
+                usbdevenum.s(state, S_HUBHITS, usbdevenum.g(state, S_HUBHITS) + 1)
                 usbbind.hub_probe_port(state, d, p, hidx, st)
             }
         }
@@ -223,13 +255,13 @@ fn hub_rescan_ports(state: u64, d: u64) -> u64 {
 const HUB_MISS_MAX: u64 = 3
 
 fn hubs_covered(state: u64) -> bool {
-    if usbdev.g(state, usbbase.S_HUBMISS) >= HUB_MISS_MAX || usbbind.hub_int_disabled() {
+    if usbdevenum.g(state, usbbase.S_HUBMISS) >= HUB_MISS_MAX || usbbind.hub_int_disabled() {
         return false
     }
     var live: u64 = 0
     var d: u64 = 0
     while d < usbbase.MAX_DEV {
-        if usbdev.dg(state, d, usbbase.D_USED) != 0 && usbdev.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_HUB {
+        if usbdevenum.dg(state, d, usbbase.D_USED) != 0 && usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_HUB {
             live = live + 1
             if !usbbind.hub_int_armed(state, d) {
                 return false
@@ -241,115 +273,118 @@ fn hubs_covered(state: u64) -> bool {
 }
 
 fn port_watch(state: u64) {
-    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_BUSY) != 0 {
+    if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
         return
     }
-    if kstate.mode_on(state, kstate.M_USBSAFE) {
+    if kstate.mode_on(state, modeadhoc.M_USBSAFE) {
         return
     }
-    if usbwatch.check(state) {
+    if usbwin.kcur() == 0 && usbwatch.check(state) {
         return
     }
     let n: u64 = xhci.ports(state)
-    let due: u64 = usbdiag.timed_due(kstate.get(state, kstate.TICKS))
+    let due: u64 = usbdiag.timed_due(kstate.get(state, ksproc.TICKS))
     if due != 0 {
-        usbdev.usbdiag_snap_all(state, xhci.unit(state), due)
+        usbdevenum.usbdiag_snap_all(state, xhci.unit(state), due)
     }
-    var rescan: bool = usbdiag.rescan_due(kstate.get(state, kstate.TICKS), usbdev.g(state, usbbase.S_HUBS), hubs_covered(state))
-    if kstate.mode_on(state, kstate.M_NOUSBRESCAN) {
+    var rescan: bool = usbdiag.rescan_due(kstate.get(state, ksproc.TICKS), usbdevenum.g(state, usbbase.S_HUBS), hubs_covered(state))
+    if kstate.mode_on(state, modeadhoc.M_NOUSBRESCAN) {
         rescan = false
     }
-    if rescan && usbdev.g(state, usbbase.S_HUBS) != 0 {
-        usbdev.s(state, usbbase.S_HUBDUE, 1)
+    if rescan && usbdevenum.g(state, usbbase.S_HUBS) != 0 {
+        usbdevenum.s(state, usbbase.S_HUBDUE, 1)
     }
     var p: u64 = 1
     while p <= n && p < 64 {
-        if rescan && xhci.port_connected(state, p) && !usbdev.was_there(state, p) {
-            usbdev.s(state, S_PEND, usbdev.g(state, S_PEND) | (1 << p))
+        if rescan && xhci.port_connected(state, p) && !usbdevenum.was_there(state, p) {
+            usbdevenum.s(state, S_PEND, usbdevenum.g(state, S_PEND) | (1 << p))
+        }
+        if usblink.watch(state, p, usbdevenum.was_there(state, p)) {
+            usbdevenum.s(state, S_PEND, usbdevenum.g(state, S_PEND) | (1 << p))
         }
         let hot: bool = xhci.psc_take(state, p)
         if hot || xhci.port_has_change(state, p) {
             note_change(state, p)
             usbdiag.event(p, xhci.portsc(state, p))
             xhci.ev(state, usbdiag.EK_PSC_POLL, p << 20, 0)
-            usbdiag.log(kstate.get(state, kstate.TICKS), usbdiag.LK_PSC, p, xhci.portsc(state, p))
+            usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_PSC, p, xhci.portsc(state, p))
             xhci.port_clear_changes(state, p)
-            usbdev.s(state, S_PEND, usbdev.g(state, S_PEND) | (1 << p))
-            usbdev.s(state, usbbase.S_PENDN, usbdev.g(state, usbbase.S_PENDN) + 1)
+            usbdevenum.s(state, S_PEND, usbdevenum.g(state, S_PEND) | (1 << p))
+            usbdevenum.s(state, usbbase.S_PENDN, usbdevenum.g(state, usbbase.S_PENDN) + 1)
         }
         p = p + 1
     }
 }
 
 fn silence_check(state: u64) {
-    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_BUSY) != 0 {
+    if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
         return
     }
     var still: bool = false
     var d: u64 = 0
     while d < usbbase.MAX_DEV {
-        if usbdev.dg(state, d, usbbase.D_USED) != 0 && usbdev.dg(state, d, usbbase.D_INTDCI) != 0
-            && usbdev.dg(state, d, usbbase.D_DRIVER) != usbbase.DRV_HUB {
-            let now: u64 = usbdev.dg(state, d, usbbase.D_REPS)
-            if now == usbdev.dg(state, d, D_WACH) {
+        if usbdevenum.dg(state, d, usbbase.D_USED) != 0 && usbdevenum.dg(state, d, usbbase.D_INTDCI) != 0
+            && usbdevenum.dg(state, d, usbbase.D_DRIVER) != usbbase.DRV_HUB {
+            let now: u64 = usbdevenum.dg(state, d, usbbase.D_REPS)
+            if now == usbdevenum.dg(state, d, D_WATCH_TICK) {
                 still = true
             }
-            usbdev.ds(state, d, D_WACH, now)
+            usbdevenum.ds(state, d, D_WATCH_TICK, now)
         }
         d = d + 1
     }
     if still {
-        usbdev.s(state, S_WACHN, usbdev.g(state, S_WACHN) + 1)
+        usbdevenum.s(state, S_WATCHED, usbdevenum.g(state, S_WATCHED) + 1)
         xhci.drain(state)
         usbbind.service(state)
     }
     var e: u64 = 0
     while e < usbbase.MAX_DEV {
-        if usbdev.dg(state, e, usbbase.D_USED) != 0 && usbdev.dg(state, e, usbbase.D_INTDCI) != 0
-            && usbdev.dg(state, e, usbbase.D_DRIVER) != usbbase.DRV_HUB
-            && usbdev.dg(state, e, usbbase.D_REPS) == 0 {
-            usbdev.ds(state, e, D_STUMM, usbdev.dg(state, e, D_STUMM) + 1)
-            if usbdev.dg(state, e, D_STUMM) >= WATCH_LIMIT
-                && usbdev.dg(state, e, D_AGAIN) < AGAIN_MAX {
+        if usbdevenum.dg(state, e, usbbase.D_USED) != 0 && usbdevenum.dg(state, e, usbbase.D_INTDCI) != 0
+            && usbdevenum.dg(state, e, usbbase.D_DRIVER) != usbbase.DRV_HUB
+            && usbdevenum.dg(state, e, usbbase.D_REPS) == 0 {
+            usbdevenum.ds(state, e, D_SILENT, usbdevenum.dg(state, e, D_SILENT) + 1)
+            if usbdevenum.dg(state, e, D_SILENT) >= WATCH_LIMIT
+                && usbdevenum.dg(state, e, D_AGAIN) < AGAIN_MAX {
                 if usbbind.refill(state, e) {
-                    usbdev.ds(state, e, D_AGAIN, usbdev.dg(state, e, D_AGAIN) + 1)
-                    usbdev.ds(state, e, D_STUMM, 0)
-                    usbdev.s(state, S_WIEDERN, usbdev.g(state, S_WIEDERN) + 1)
+                    usbdevenum.ds(state, e, D_AGAIN, usbdevenum.dg(state, e, D_AGAIN) + 1)
+                    usbdevenum.ds(state, e, D_SILENT, 0)
+                    usbdevenum.s(state, S_REARMED, usbdevenum.g(state, S_REARMED) + 1)
                 }
             }
         } else {
-            usbdev.ds(state, e, D_STUMM, 0)
+            usbdevenum.ds(state, e, D_SILENT, 0)
         }
         e = e + 1
     }
 }
 
 fn wiedern(state: u64) -> u64 {
-    return usbdev.g(state, S_WIEDERN)
+    return usbdevenum.g(state, S_REARMED)
 }
 
 fn wachen(state: u64) -> u64 {
-    return usbdev.g(state, S_WACHN)
+    return usbdevenum.g(state, S_WATCHED)
 }
 
 fn hotplug_work(state: u64) {
-    if usbwatch.retry_due(state) {
+    if usbwin.kcur() == 0 && usbwatch.retry_due(state) {
         let _r: bool = reinit(state)
     }
-    if usbdev.g(state, usbbase.S_READY) == 0 || usbdev.g(state, usbbase.S_BUSY) != 0 {
+    if usbdevenum.g(state, usbbase.S_READY) == 0 || usbdevenum.g(state, usbbase.S_BUSY) != 0 {
         return
     }
-    let is_open: u64 = usbdev.g(state, S_PEND) | retry_pending(state)
-    let hubdue: u64 = usbdev.g(state, usbbase.S_HUBDUE)
+    let is_open: u64 = usbdevenum.g(state, S_PEND) | retry_pending(state)
+    let hubdue: u64 = usbdevenum.g(state, usbbase.S_HUBDUE)
     if is_open == 0 && hubdue == 0 {
         return
     }
-    usbdev.s(state, S_PEND, 0)
-    usbdev.s(state, usbbase.S_HUBDUE, 0)
+    usbdevenum.s(state, S_PEND, 0)
+    usbdevenum.s(state, usbbase.S_HUBDUE, 0)
     if is_open != 0 {
         chdiag.bump(state, chdiag.F_PASSES)
     }
-    usbdev.s(state, usbbase.S_BUSY, 1)
+    usbdevenum.s(state, usbbase.S_BUSY, 1)
     let n: u64 = xhci.ports(state)
     var p: u64 = 1
     while p <= n && p < 64 {
@@ -364,10 +399,10 @@ fn hotplug_work(state: u64) {
         if waiting != 0 {
             usbbind.hub_rearm(state, found)
         } else if found != 0 {
-            usbdev.s(state, usbbase.S_HUBMISS, usbdev.g(state, usbbase.S_HUBMISS) + 1)
+            usbdevenum.s(state, usbbase.S_HUBMISS, usbdevenum.g(state, usbbase.S_HUBMISS) + 1)
         }
     }
-    usbdev.s(state, usbbase.S_BUSY, 0)
+    usbdevenum.s(state, usbbase.S_BUSY, 0)
 }
 
 // ===================================================== DD-12: AFTER S3
@@ -376,16 +411,22 @@ fn hotplug_work(state: u64) {
 // (keyboard, mouse, sticks come back as new devices). False if there was
 // no controller up before.
 fn resume(state: u64) -> bool {
-    if !usbdev.ready(state) {
+    if !usbdevenum.ready(state) {
         return false
     }
     return reinit(state)
 }
 
 fn reinit(state: u64) -> bool {
-    let armed: bool = !kstate.mode_on(state, kstate.M_NOUSBIRQ)
-    let _p: u64 = usbbind.versuch(state, usbdev.g(state, usbbase.S_CHOICE), armed)
-    let ok: bool = usbdev.ready(state)
-    usbwatch.reinit_done(state, ok)
+    let armed: bool = !kstate.mode_on(state, modeadhoc.M_NOUSBIRQ)
+    var unit: u64 = usbdevenum.g(state, usbbase.S_CHOICE)
+    if usbwin.kcur() != 0 {
+        unit = xhci.unit(state)
+    }
+    let _p: u64 = usbbind.versuch(state, unit, armed)
+    let ok: bool = usbdevenum.ready(state)
+    if usbwin.kcur() == 0 {
+        usbwatch.reinit_done(state, ok)
+    }
     return ok
 }

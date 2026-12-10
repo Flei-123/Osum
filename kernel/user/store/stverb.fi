@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import lineout
+import msg
+import store.stbase
+import store.stcat
+import store.stlist
+import storetabs
+import ulib
+import store.stnavbase
+import store.stplan
+
+static mut T_BUSY: [u8; 11] = "store.busy\0"
+
+static mut T_DONE: [u8; 11] = "store.done\0"
+
+static mut T_FAIL: [u8; 11] = "store.fail\0"
+
+static mut T_SENT: [u8; 11] = "store.sent\0"
+
+static mut T_ASKSYS: [u8; 13] = "store.asksys\0"
+
+static mut s_fail_noticed: bool = true
+
+static mut T_SP: [u8; 2] = " \0"
+
+static mut V_STATUS: [u8; 18] = "call store.status\0"
+
+static mut K_NAMEARG: [u8; 5] = "name\0"
+
+static mut K_VALUEARG: [u8; 6] = "value\0"
+
+static mut V_AUTOSET: [u8; 19] = "call store.autoset\0"
+
+static mut V_ON: [u8; 3] = "on\0"
+
+static mut V_OFF: [u8; 4] = "off\0"
+
+static mut S_PH: [u8; 7] = "phase=\0"
+
+static mut S_BZ: [u8; 6] = "busy=\0"
+
+static mut S_MS: [u8; 5] = "msg=\0"
+
+static mut S_VB: [u8; 6] = "verb=\0"
+
+static mut S_NM: [u8; 6] = "name=\0"
+
+static mut S_PC: [u8; 5] = "pct=\0"
+
+static mut S_ST: [u8; 15] = "store: status \0"
+
+static mut S_ASK: [u8; 17] = "store: asked rc=\0"
+
+static mut s_verb: [u8; 16] = [0 as u8; 16]
+
+fn load_status() {
+    if !actcli.open() {
+        return
+    }
+    actcli.req((&V_STATUS[0 as usize]) as u64)
+    if actcli.send(300) != actcli.R_OK {
+        return
+    }
+    var ln: [u8; 160] = [0 as u8; 160]
+    let lp: u64 = (&ln[0 as usize]) as u64
+    var ph: [u8; 16] = [0 as u8; 16]
+    var ms: [u8; 160] = [0 as u8; 160]
+    var vb: [u8; 16] = [0 as u8; 16]
+    var nm: [u8; 64] = [0 as u8; 64]
+    var bz: [u8; 8] = [0 as u8; 8]
+    var pc: [u8; 8] = [0 as u8; 8]
+    var n: u64 = 1
+    while actcli.line(n, lp, 160) {
+        let _a: bool = stcat.kv(lp, (&S_PH[0 as usize]) as u64, (&ph[0 as usize]) as u64, 16)
+        let _b: bool = stcat.kv(lp, (&S_MS[0 as usize]) as u64, (&ms[0 as usize]) as u64, 160)
+        let _c: bool = stcat.kv(lp, (&S_VB[0 as usize]) as u64, (&vb[0 as usize]) as u64, 16)
+        let _d: bool = stcat.kv(lp, (&S_NM[0 as usize]) as u64, (&nm[0 as usize]) as u64, 64)
+        let _e: bool = stcat.kv(lp, (&S_BZ[0 as usize]) as u64, (&bz[0 as usize]) as u64, 8)
+        let _f: bool = stcat.kv(lp, (&S_PC[0 as usize]) as u64, (&pc[0 as usize]) as u64, 8)
+        n = n + 1
+    }
+    stbase.s_busy = (*((&bz[0 as usize]) as *mut u8)) == 49 as u8
+    ulib.strcpy((&stbase.s_phase[0 as usize]) as u64, (&ph[0 as usize]) as u64)
+    ulib.strcpy((&s_verb[0 as usize]) as u64, (&vb[0 as usize]) as u64)
+    ulib.strcpy((&stnavbase.s_job[0 as usize]) as u64, (&nm[0 as usize]) as u64)
+    stbase.s_pct_srv = stcat.parse_num((&pc[0 as usize]) as u64)
+    if stbase.s_pct_srv > 100 {
+        stbase.s_pct_srv = 100
+    }
+    if stbase.s_busy && storetabs.plan_total() > 1 {
+        stcat.set_status((&stbase.b_step[0 as usize]) as u64, 0)
+    } else if stbase.s_busy {
+        stcat.set_status(msg.get((&T_BUSY[0 as usize]) as u64), 0)
+    } else if stlist.phase_is_done((&ph[0 as usize]) as u64) {
+        stcat.set_status(msg.get((&T_DONE[0 as usize]) as u64), (&ms[0 as usize]) as u64)
+    } else if stlist.phase_is_failed((&ph[0 as usize]) as u64) {
+        stcat.set_status(msg.get((&T_FAIL[0 as usize]) as u64), (&ms[0 as usize]) as u64)
+        if !s_fail_noticed {
+            s_fail_noticed = true
+            stplan.notice(msg.get((&T_FAIL[0 as usize]) as u64), (&ms[0 as usize]) as u64)
+        }
+    }
+    lineout.add_text((&S_ST[0 as usize]) as u64)
+    lineout.add_text((&ph[0 as usize]) as u64)
+    if ms[0 as usize] != 0 as u8 {
+        lineout.add_text((&T_SP[0 as usize]) as u64)
+        lineout.add_text((&ms[0 as usize]) as u64)
+    }
+    lineout.end_line()
+}
+
+fn call_verb(verb: u64, name: u64) -> bool {
+    if !actcli.open() {
+        stplan.notice(msg.get((&stbase.T_NOBUS[0 as usize]) as u64), 0)
+        return false
+    }
+    actcli.req(verb)
+    if name != 0 {
+        actcli.arg((&K_NAMEARG[0 as usize]) as u64, name)
+    }
+    var rc: u64 = actcli.send(300)
+    if rc == actcli.R_CONFIRM {
+        lineout.add_text((&S_ASK[0 as usize]) as u64)
+        lineout.add_unum(rc)
+        lineout.end_line()
+        stcat.set_status(msg.get((&T_ASKSYS[0 as usize]) as u64), 0)
+        var cl: [u8; 40] = [0 as u8; 40]
+        let cp: u64 = (&cl[0 as usize]) as u64
+        stbase.s_askno = 0
+        stbase.s_grace = 0
+        if actcli.line(0, cp, 40) {
+            var q: u64 = 0
+            while (*((cp + q) as *mut u8)) != 0 as u8 && (*((cp + q) as *mut u8)) != 32 as u8 {
+                q = q + 1
+            }
+            stbase.s_askno = stcat.parse_num(cp + q + 1)
+        }
+        stbase.s_pct = 2
+        stbase.s_pct_srv = 0
+        s_fail_noticed = false
+        return true
+    }
+    lineout.add_text((&S_ASK[0 as usize]) as u64)
+    lineout.add_unum(rc)
+    lineout.end_line()
+    if rc == actcli.R_OK {
+        s_fail_noticed = false
+        stcat.set_status(msg.get((&T_SENT[0 as usize]) as u64), 0)
+        stbase.s_pct = 2
+        stbase.s_pct_srv = 0
+        return true
+    }
+    var ln2: [u8; 160] = [0 as u8; 160]
+    let lp2: u64 = (&ln2[0 as usize]) as u64
+    let _l2: bool = actcli.line(0, lp2, 160)
+    var denied: [u8; 12] = "not_allowed\0"
+    if ulib.find(lp2, (&denied[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+        stplan.notice(msg.get((&stbase.T_DENIED[0 as usize]) as u64), 0)
+    } else if ulib.find(lp2, (&stbase.K_USEDLG[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+        stcat.set_status(msg.get((&T_ASKSYS[0 as usize]) as u64), 0)
+    } else {
+        stplan.notice(msg.get((&T_FAIL[0 as usize]) as u64), lp2)
+    }
+    return false
+}
+
+fn set_auto(name: u64, on: bool) {
+    if !actcli.open() {
+        stplan.notice(msg.get((&stbase.T_NOBUS[0 as usize]) as u64), 0)
+        return
+    }
+    actcli.req((&V_AUTOSET[0 as usize]) as u64)
+    if on {
+        actcli.arg((&K_VALUEARG[0 as usize]) as u64, (&V_ON[0 as usize]) as u64)
+    } else {
+        actcli.arg((&K_VALUEARG[0 as usize]) as u64, (&V_OFF[0 as usize]) as u64)
+    }
+    if name != 0 {
+        actcli.arg((&K_NAMEARG[0 as usize]) as u64, name)
+    }
+    if actcli.send(300) != actcli.R_OK {
+        stplan.notice(msg.get((&stbase.T_DENIED[0 as usize]) as u64), 0)
+        return
+    }
+    stlist.load_list()
+}

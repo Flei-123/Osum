@@ -4,6 +4,9 @@ profile kernel
 
 import lib.cmdword
 import lib.kstate
+import lib.kstate.ksgfx
+import lib.kstate.ksproc
+import lib.modes.words_wm
 import serial
 
 export {
@@ -131,15 +134,15 @@ const C_ON: u64 = 3
 const C_FIELDS: u64 = 4
 
 fn base(state: u64) -> u64 {
-    return state + kstate.AX_OFF
+    return state + ksgfx.AX_OFF
 }
 
 fn gs(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.AX_OFF + off)
+    return kstate.get(state, ksgfx.AX_OFF + off)
 }
 
 fn ss(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.AX_OFF + off, v)
+    kstate.set(state, ksgfx.AX_OFF + off, v)
 }
 
 fn ready(state: u64) -> bool {
@@ -152,7 +155,7 @@ fn on(state: u64) -> bool {
 
 fn init(state: u64) {
     var i: u64 = 0
-    while i < kstate.AX_MAX {
+    while i < ksgfx.AX_MAX {
         kstate.set8(base(state) + i, 0 as u8)
         i = i + 1
     }
@@ -163,24 +166,16 @@ fn parse(state: u64, cmd: u64) {
     if cmd == 0 {
         return
     }
-    var w_mag: [u8; 8] = "a11ymag\0"
-    var w_high: [u8; 9] = "a11yhigh\0"
-    var w_st: [u8; 11] = "a11ysticky\0"
-    var w_on: [u8; 5] = "a11y\0"
-    if cmdword.find(cmd, (&w_mag[0]) as u64, 7) != 0 {
-        kstate.mode_add(state, kstate.M_A11YMAG)
+    if kstate.mode_on(state, words_wm.M_A11YMAG) {
         ss(state, A_MAG, 1)
     }
-    if cmdword.find(cmd, (&w_high[0]) as u64, 8) != 0 {
-        kstate.mode_add(state, kstate.M_A11YHIGH)
+    if kstate.mode_on(state, words_wm.M_A11YHIGH) {
         ss(state, A_HIGH, 1)
     }
-    if cmdword.find(cmd, (&w_st[0]) as u64, 10) != 0 {
-        kstate.mode_add(state, kstate.M_A11YSTICKY)
+    if kstate.mode_on(state, words_wm.M_A11YSTICKY) {
         ss(state, A_STICKY, 1)
     }
-    if cmdword.find(cmd, (&w_on[0]) as u64, 4) != 0 {
-        kstate.mode_add(state, kstate.M_A11Y)
+    if kstate.mode_on(state, words_wm.M_A11Y) {
         ss(state, A_ON, 1)
     }
 }
@@ -201,12 +196,12 @@ fn node_word(state: u64, n: u64, w: u64) -> u64 {
     if n >= MAX_NODES || w >= 3 {
         return 0
     }
-    return kstate.get(state, kstate.AX_OFF + NODES_OFF + n * NODE_BYTES
+    return kstate.get(state, ksgfx.AX_OFF + NODES_OFF + n * NODE_BYTES
         + w * 8)
 }
 
 fn nw_set(state: u64, n: u64, w: u64, v: u64) {
-    kstate.set(state, kstate.AX_OFF + NODES_OFF + n * NODE_BYTES + w * 8, v)
+    kstate.set(state, ksgfx.AX_OFF + NODES_OFF + n * NODE_BYTES + w * 8, v)
 }
 
 fn node_count(state: u64) -> u64 {
@@ -233,7 +228,7 @@ fn node_task(state: u64, n: u64) -> u64 {
     if n >= MAX_NODES {
         return 0
     }
-    return kstate.get(state, kstate.AX_OFF + NTASK_OFF + n * 8)
+    return kstate.get(state, ksgfx.AX_OFF + NTASK_OFF + n * 8)
 }
 
 fn node_slot(state: u64, n: u64) -> u64 {
@@ -281,13 +276,13 @@ fn node_act_at(state: u64, n: u64, k: u64) -> u64 {
 fn node_copy(state: u64, to: u64, from: u64) {
     var k: u64 = 0
     while k < NODE_BYTES {
-        kstate.set(state, kstate.AX_OFF + NODES_OFF + to * NODE_BYTES + k,
-            kstate.get(state, kstate.AX_OFF + NODES_OFF + from * NODE_BYTES
+        kstate.set(state, ksgfx.AX_OFF + NODES_OFF + to * NODE_BYTES + k,
+            kstate.get(state, ksgfx.AX_OFF + NODES_OFF + from * NODE_BYTES
                 + k))
         k = k + 8
     }
-    kstate.set(state, kstate.AX_OFF + NTASK_OFF + to * 8,
-        kstate.get(state, kstate.AX_OFF + NTASK_OFF + from * 8))
+    kstate.set(state, ksgfx.AX_OFF + NTASK_OFF + to * 8,
+        kstate.get(state, ksgfx.AX_OFF + NTASK_OFF + from * 8))
 }
 
 fn drop_task(state: u64, task: u64) -> u64 {
@@ -326,7 +321,7 @@ fn clear_task(state: u64, task: u64) {
 }
 
 fn drop_perm(state: u64, task: u64) {
-    if task < kstate.MAX_TASKS {
+    if task < ksproc.MAX_TASKS {
         ss(state, PERM_OFF + task * 8, 0)
     }
 }
@@ -404,7 +399,7 @@ fn push_node(state: u64, task: u64, w0: u64, w1: u64, w2: u64,
     }
     nw_set(state, n, 0, role | (st << 8) | (win << 16) | (parent << 24)
         | ((task & 0xFF) << 32) | ((slot & 0xFF) << 40) | (wid << 48))
-    kstate.set(state, kstate.AX_OFF + NTASK_OFF + n * 8, task)
+    kstate.set(state, ksgfx.AX_OFF + NTASK_OFF + n * 8, task)
     nw_set(state, n, 1, w1)
     nw_set(state, n, 2, value)
     let dst: u64 = node_addr(state, n)
@@ -486,7 +481,7 @@ fn push_end(state: u64, task: u64) -> u64 {
 
 
 fn ev_addr(state: u64, k: u64) -> u64 {
-    return kstate.AX_OFF + EV_OFF + (k % EV_SLOTS) * EV_BYTES
+    return ksgfx.AX_OFF + EV_OFF + (k % EV_SLOTS) * EV_BYTES
 }
 
 fn ev_push(state: u64, typ: u64, win: u64, node: u64, value: u64) {
@@ -520,7 +515,7 @@ fn ev_pop(state: u64, dst: u64) -> u64 {
 
 
 fn perm_of(state: u64, task: u64) -> u64 {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return 0
     }
     return gs(state, PERM_OFF + task * 8)
@@ -531,7 +526,7 @@ fn allowed(state: u64, task: u64, bit: u64) -> bool {
 }
 
 fn allow(state: u64, task: u64, bits: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
     ss(state, PERM_OFF + task * 8,
@@ -539,7 +534,7 @@ fn allow(state: u64, task: u64, bits: u64) {
 }
 
 fn deny(state: u64, task: u64, bits: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
     ss(state, PERM_OFF + task * 8, perm_of(state, task) & ~bits)
@@ -548,7 +543,7 @@ fn deny(state: u64, task: u64, bits: u64) {
 fn granted(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < kstate.MAX_TASKS {
+    while i < ksproc.MAX_TASKS {
         if perm_of(state, i) != 0 {
             n = n + 1
         }
@@ -697,7 +692,7 @@ fn selftest(state: u64) -> u64 {
     let sec0: u64 = gs(state, A_SECRETS)
     ss(state, A_ON, 1)
     var ok: u64 = 0
-    let t: u64 = kstate.MAX_TASKS - 1
+    let t: u64 = ksproc.MAX_TASKS - 1
     var nb: [u8; 96] = [0 as u8; 96]
     let np: u64 = (&nb[0]) as u64
     nb[24 as usize] = 75 as u8

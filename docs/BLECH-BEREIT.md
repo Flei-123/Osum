@@ -11,7 +11,7 @@ diesem Projekt, auf einem echten Rechner.**
 das kommt. „GEHT" heißt: es ist gelaufen und die Zahl steht in einem
 Protokoll. **„UNGEMESSEN" heißt ausdrücklich: nur QEMU, nie auf echtem
 Blech gelaufen.** Neu seit dieser Runde: **„GEHT (BLECH)"** heißt, dass
-es auf Justins Rechner gelaufen ist und die Zeile aus einem Foto seines
+es auf the Boss's Rechner gelaufen ist und die Zeile aus einem Foto seines
 Bildschirms stammt.
 
 ---
@@ -48,7 +48,7 @@ BLECH-HID bearbeitet; was daran gemessen ist und was nicht, steht in
 
 ### 0.1 DIE ZWEITE MESSUNG AUF BLECH — der USB-Baum ist grün
 
-Mit dem Abbild aus BLECH-HID hat Justin am selben Tag die **USB-Diagnose
+Mit dem Abbild aus BLECH-HID hat the Boss am selben Tag die **USB-Diagnose
 (Menü 2)** fotografiert. Damit ist der ganze untere Eingabeweg auf
 echtem Silizium belegt:
 
@@ -89,7 +89,7 @@ Gegenproben in beide Richtungen.
 
 ### ZWEITER BLECH-LAUF, 03.09.2026 18:53 — Abbild `46df9d4c`
 
-Justin hat das Abbild der Runde HIDWEG gestartet. **Zwei Zusagen haben
+the Boss hat das Abbild der Runde HIDWEG gestartet. **Zwei Zusagen haben
 gehalten, vier Fehler standen weiter da:**
 
 | | Beleg vom Bildschirm |
@@ -103,7 +103,7 @@ gehalten, vier Fehler standen weiter da:**
 
 Runde HIDPUNKTE hat die vier nachgestellt und behoben. Der Eingabefehler
 war **eine Nebenwirkung der Runde davor**: seit HIDWEG bindet der Kern
-HID auch ohne Boot-Protokoll, und damit zählte Justins Kingston
+HID auch ohne Boot-Protokoll, und damit zählte the Boss's Kingston
 (`0951:16df`, `class=03:00:00`) an hc0 als Zeigegerät. `usb.stage`
 behielt den **ersten** Regler mit irgendeinem Eingabegerät — also hc0,
 mit einem Gerät, das keine Taste liefert. hc1 mit Tastatur und Maus
@@ -127,7 +127,7 @@ gemessen von `tools/hidpunkte/run.sh` (**19 gehalten, 0 gefallen**).
 
 ### DIE FASSUNGSNUMMER — PFLICHT IN JEDER ABNAHME
 
-Am 03.09.2026 hat Justin ein Abbild gebrannt und „kein Unterschied"
+Am 03.09.2026 hat the Boss ein Abbild gebrannt und „kein Unterschied"
 gemeldet. Ob die Runde darin war, liess sich **nur** mit Zeitstempeln,
 Prüfsummen und einem QEMU-Lauf klären — der Kern selbst sagte es nicht.
 (Er enthielt sie; die Zeichenketten der neuen Ausgaben stehen nur nicht
@@ -182,7 +182,7 @@ Datei meint, meint ihren SHA.
 | Partitionierung, die eine fremde Firmware akzeptiert | **GEHT** | GPT, EFI-Partition (EF00) mit `EFI/BOOT/BOOTX64.EFI`, `limine.conf`, `osum.mb`, `root.img`, `limine-bios.sys`; BIOS-Startteil im MBR-Bereich |
 | **Eine Kommandozeile auf dem Stick** | **GEHT** | Runde STICK: Menüeintrag 5 *„Kommandozeile mit Netz“*. `console=ttyS0` macht COM1 zu einem Terminal, `vfs` gibt die Einhängetafel, `nic` die Karte. Gemessen unter BIOS **und** UEFI, vom Abbild über Limine: `tools/stick/run.sh`, **42 bestanden, 0 gescheitert** |
 | Ein zweiter Datenträger (FAT32) | **GEHT** | mit `vfs` hängt der Kern die FAT-Partition der zweiten Platte beim Start selbst unter `/mnt` ein — gemessen im Lauf `sbr` der Runde STICK. **OFS lässt sich nicht zweimal einhängen** (`tools/e2e/run.sh`), für einen zweiten Datenträger also FAT |
-| **Auf einem echten Rechner starten** | **GEHT (BLECH)** | **03.09.2026, Justins AMD-Brett, UEFI vom USB-Stick.** Der Kern startete, die Diagnose lief vollständig durch, der Schreibtisch kam hoch und füllte einen Ultrawide-Schirm. Kein Absturz, keine unbekannte Hardware |
+| **Auf einem echten Rechner starten** | **GEHT (BLECH)** | **03.09.2026, the Boss's AMD-Brett, UEFI vom USB-Stick.** Der Kern startete, die Diagnose lief vollständig durch, der Schreibtisch kam hoch und füllte einen Ultrawide-Schirm. Kein Absturz, keine unbekannte Hardware |
 | **Ein Menüeintrag, der ohne Tastatur etwas TUT** | **GEHT** | Runde BLECH-HID: *„Netz-Selbstlauf ohne Tastatur"*. Kernwort `netlauf` gibt `/bin/sh` das Skript `/etc/netlauf.sh` mit, danach hält der Schirm an. Gemessen gegen den echten Server: `dhcp: ack ip=…` → `host store.fleitec.com` → `fetch: verify OK`, `code 200` → `ota: NEUE FASSUNG verfuegbar`, ohne eine einzige Taste |
 
 ---
@@ -211,7 +211,7 @@ Datei meint, meint ihren SHA.
 | **IDE/ATA-PIO** | **GEHT** | `disk IDE bdf=0x9 8086:7010` |
 | **Die Wurzel finden statt raten** | **GEHT** | `kernel/rootsel.fi`: NVMe, AHCI, USB, IDE der Reihe nach, und der erste, der wirklich trägt, gewinnt. Gegenprobe: mit einer IDE-Wurzel läuft die neue Suche **null** Mal |
 | USB-Stick als Platte (EHCI/xHCI) | **GEHT** (QEMU) | EHCI als zweiter Regler neben xHCI, Blöcke vom Wirt nachgerechnet |
-| **Zwei xHCI-Regler in einem Rechner** | **GEHT** (seit BLECH-HID) / **GEFUNDEN (BLECH)** | Auf Justins Brett stehen zwei (`1022:43d5` und `1022:149c`), und bis BLECH-HID sah der Treiber nur den ersten. Gemessen mit zwei Reglern und HID am zweiten: `main` 4609ec9 → `usb: devices=0`, diese Runde → `usb: devices=2 kbd=1 mouse=1` |
+| **Zwei xHCI-Regler in einem Rechner** | **GEHT** (seit BLECH-HID) / **GEFUNDEN (BLECH)** | Auf the Boss's Brett stehen zwei (`1022:43d5` und `1022:149c`), und bis BLECH-HID sah der Treiber nur den ersten. Gemessen mit zwei Reglern und HID am zweiten: `main` 4609ec9 → `usb: devices=0`, diese Runde → `usb: devices=2 kbd=1 mouse=1` |
 
 ---
 
@@ -220,12 +220,12 @@ Datei meint, meint ihren SHA.
 | Was | Urteil | Beleg |
 |---|---|---|
 | Rahmenpuffer von der Firmware (UEFI-GOP über Limine) | **GEHT** (QEMU) / **GEHT (BLECH)** | `hwdiag: fb 1280x800 bpp=32 pitch=5120 src=multiboot` — die Auflösung kommt vom Lader, nicht geraten. **Auf Blech, 03.09.2026:** über UEFI gestartet, Bild auf einem Ultrawide-Schirm, ganze Fläche bemalt |
-| **Der Mauszeiger ist ein Pfeil** | **GEHT** (seit BLECH-HID) | Er war bis dahin **keiner**: `innen[11] = 0x0400` ist EIN Bildpunkt, `innen[12..16]` sind je zwei getrennte Blöcke — auf Justins Foto ein Dreieck, eine Lücke und zwei Stummel. Neu gemalt als Erosion einer Silhouette; `tools/wm/cursor.py` malt die Masken als Bild und prüft sechs Zusagen, der alte Zeiger fällt mit sieben Beanstandungen durch dieselbe Prüfung |
+| **Der Mauszeiger ist ein Pfeil** | **GEHT** (seit BLECH-HID) | Er war bis dahin **keiner**: `innen[11] = 0x0400` ist EIN Bildpunkt, `innen[12..16]` sind je zwei getrennte Blöcke — auf the Boss's Foto ein Dreieck, eine Lücke und zwei Stummel. Neu gemalt als Erosion einer Silhouette; `tools/wm/cursor.py` malt die Masken als Bild und prüft sechs Zusagen, der alte Zeiger fällt mit sieben Beanstandungen durch dieselbe Prüfung |
 | Rahmenpuffer ohne Lader (Bochs/VBE-Register) | **GEHT** | `src=vbe`, `fb: selftest 13 / 13` |
 | **Die Oberfläche füllt einen großen Schirm** | **GEHT** (QEMU) / **GEHT (BLECH)** | **03.09.2026 auf einem Huawei-Ultrawide bestätigt: der blaue Hintergrund füllt den ganzen Schirm, das Fenster „Terminal -- sh" ist mit Rahmen, Titel und Schließknopf korrekt gezeichnet.** Der 1024-Wand-Fix aus Runde STICK trägt auf Blech. |
 | dieselbe Frage in QEMU | **GEHT** | **Behoben in Runde STICK, gemessen 03.09.2026.** Der gezeichnete Inhalt füllt **100 % × 100 %** bei 800x600, 1280x800, 1920x1080 und 2048x1152, die Taskleiste ist sichtbar (Bilder: `docs/shots/schirm-nach-*.png`, vorher `schirm-vor-1280x800.png` mit 49 % × 50 %). Ursache war **nicht** die Auflösung: `wig.blit` hat jede Bildpunktzeile breiter als 1024 (`MAX_ROW`) stillschweigend abgelehnt, und Schreibtisch und Taskleiste sind so breit wie der Schirm. Jetzt wird sie zerlegt statt abgelehnt — `docs/RUNDE-STICK.md`, Teil 1 |
 | Auflösung des Bildschirms erkennen (EDID) | **GEHT** (QEMU) | Zweig `schirm`, jetzt in `main`: alle vier Zeitlagensätze, CTA-Erweiterungen, Kurzsatz-Rückfall. 1024x768, 1920x1080, 2560x1440 übernommen; auf einem 4K-Schirm meldet QEMU keine Zeitlage, dann 2048x1152. **Unter einem Lader bestimmt der Lader** — dafür hat `limine.conf` Einträge für WQHD und 4K |
-| **Die Taskleiste ist auf dem Schirm** | **GEHT** (QEMU) / **auf Blech OFFEN** | In QEMU gemessen, auch ohne jede Bilddatei (`nvicons=no icons=no`: die Leiste steht, malt zwei Fensterknöpfe, „Start", „kein Netz" und die Uhr). **Auf Justins Blech war sie am 03.09.2026 unsichtbar, und die Ausgabe brach mitten im Wort ab** (`taskbar: icons=`). Behoben ist der Konstruktionsfehler dahinter: das Programm hat ZUERST über sich berichtet und ERST DANACH seine Leiste gebaut — jetzt umgekehrt, mit einem stillen ersten Malen und der Zeile `taskbar: STEHT x= y= w= h=` danach. Ein `L_TOP`, das nicht zu bekommen ist, schließt die Leiste nicht mehr, sondern macht sie zu einer gewöhnlichen. Ob damit die URSACHE oder nur die Wirkung behoben ist, entscheidet der nächste Lauf auf Justins Rechner |
+| **Die Taskleiste ist auf dem Schirm** | **GEHT** (QEMU) / **auf Blech OFFEN** | In QEMU gemessen, auch ohne jede Bilddatei (`nvicons=no icons=no`: die Leiste steht, malt zwei Fensterknöpfe, „Start", „kein Netz" und die Uhr). **Auf the Boss's Blech war sie am 03.09.2026 unsichtbar, und die Ausgabe brach mitten im Wort ab** (`taskbar: icons=`). Behoben ist der Konstruktionsfehler dahinter: das Programm hat ZUERST über sich berichtet und ERST DANACH seine Leiste gebaut — jetzt umgekehrt, mit einem stillen ersten Malen und der Zeile `taskbar: STEHT x= y= w= h=` danach. Ein `L_TOP`, das nicht zu bekommen ist, schließt die Leiste nicht mehr, sondern macht sie zu einer gewöhnlichen. Ob damit die URSACHE oder nur die Wirkung behoben ist, entscheidet der nächste Lauf auf the Boss's Rechner |
 | Echter GPU-Treiber, Beschleunigung | **GEHT NICHT** | und ist auch nicht geplant: der Weg über den Firmware-Rahmenpuffer trägt auf Intel, AMD und Nvidia gleichermaßen |
 
 ---
@@ -234,11 +234,11 @@ Datei meint, meint ihren SHA.
 
 | Klasse | Urteil | Beleg / was fehlt |
 |---|---|---|
-| **PS/2-Tastatur und -Maus** | **GEHT** (QEMU) | `kernel/kbd.fi`, `kernel/ps2m.fi`; auf Desktops meist noch vorhanden, **auf modernen AMD-Brettern und Laptops nicht** — Justins Rechner hat keinen |
-| **USB-Tastatur/Maus, Boot-Protokoll** | **AUFGEZÄHLT UND GEBUNDEN (BLECH)**, Weg bis zum Fenster **GEHT** (QEMU, Ende zu Ende vom Stick) | `-device usb-kbd`, Oktett für Oktett gegen den PS/2-Lauf. **Auf Justins Blech kam am 03.09.2026 nichts an, und die Ursachen sind gefunden:** (1) die Schreibtisch-Einträge des Sticks hatten **kein `usb`** auf der Kommandozeile — `usb.stage` druckte `usb: skipped` und der ganze Baum lief nie; (2) `xhci.fi` hatte **keine Zeile zum USB Legacy Support** (xECP-Kennung 1) und schrieb in einen Regler, den die Firmware noch besaß — genau das Bild „im Startmenü geht die Tastatur, danach nicht mehr"; (3) es wurde nur der **erste** von zwei xHCI-Reglern aufgesetzt. Dazu echte Wartezeiten statt Zählschleifen (200 ms Anschlussstrom, 100 ms Prellzeit, 20 ms Erholung). Die Übernahme ist an einer **gebauten** Fähigkeitsliste geprüft (`usbleg`, 2 Fälle, 0 Fehler), weil QEMU keinen Legacy-Abschnitt hat. **Am 03.09.2026 auf Blech nachgemessen:** `usbleg: gut=2 schlecht=0`, `driver=kbd` und `driver=mouse` an `1022:149c`, `devices=2 kbd=1 mouse=1`, `irqs=23` — der ganze untere Weg ist grün. Was danach noch fehlte, lag **oberhalb** des Treibers und steht in der nächsten Zeile |
+| **PS/2-Tastatur und -Maus** | **GEHT** (QEMU) | `kernel/kbd.fi`, `kernel/ps2m.fi`; auf Desktops meist noch vorhanden, **auf modernen AMD-Brettern und Laptops nicht** — the Boss's Rechner hat keinen |
+| **USB-Tastatur/Maus, Boot-Protokoll** | **AUFGEZÄHLT UND GEBUNDEN (BLECH)**, Weg bis zum Fenster **GEHT** (QEMU, Ende zu Ende vom Stick) | `-device usb-kbd`, Oktett für Oktett gegen den PS/2-Lauf. **Auf the Boss's Blech kam am 03.09.2026 nichts an, und die Ursachen sind gefunden:** (1) die Schreibtisch-Einträge des Sticks hatten **kein `usb`** auf der Kommandozeile — `usb.stage` druckte `usb: skipped` und der ganze Baum lief nie; (2) `xhci.fi` hatte **keine Zeile zum USB Legacy Support** (xECP-Kennung 1) und schrieb in einen Regler, den die Firmware noch besaß — genau das Bild „im Startmenü geht die Tastatur, danach nicht mehr"; (3) es wurde nur der **erste** von zwei xHCI-Reglern aufgesetzt. Dazu echte Wartezeiten statt Zählschleifen (200 ms Anschlussstrom, 100 ms Prellzeit, 20 ms Erholung). Die Übernahme ist an einer **gebauten** Fähigkeitsliste geprüft (`usbleg`, 2 Fälle, 0 Fehler), weil QEMU keinen Legacy-Abschnitt hat. **Am 03.09.2026 auf Blech nachgemessen:** `usbleg: gut=2 schlecht=0`, `driver=kbd` und `driver=mouse` an `1022:149c`, `devices=2 kbd=1 mouse=1`, `irqs=23` — der ganze untere Weg ist grün. Was danach noch fehlte, lag **oberhalb** des Treibers und steht in der nächsten Zeile |
 | **Ein Tastendruck kommt im Fenster an** | **GEHT** (seit HIDWEG), auf Blech **NOCH UNGEMESSEN** | Drei Fehler über dem Treiber, jeder für sich tödlich: (1) der Schreibtisch hatte eine **Rundengrenze** und hörte nach **9,4 s** auf — danach ein Standbild; (2) `ring3` kam mit **abgeschalteten Unterbrechungen** zurück (`if=1` vor, `if=0` nach), also kein Zeitgeber und keine Meldung mehr; (3) im Schreibtisch fragte **niemand** den Ereignisring ab. `tools/hidweg/run.sh`: **31 gehalten, 0 gefallen** — Zeiger wandert (`639,399 → 799,539`), Klick kommt an (`kl=1`), Marken laufen (`mk 434 → 4406`), Meldungen kommen an (`irq 40 → 47`). Ende zu Ende **vom fertigen Abbild über UEFI** nachgefahren, mit zwei Reglern und HID am zweiten |
 | **Sehen, ob Eingabe ankommt — ohne serielles Kabel** | **GEHT** (seit HIDWEG) | Der Kern schreibt alle fünf Sekunden eine Zeile **ins Terminalfenster**: `eingabe: ber= irq= ev= sts= iman= mk= if= ta= lo= bew= pk= xy= wm= kl= sh=`. Von unten nach oben lesbar: `ber=0` heißt „gar nichts kommt an", `ber` hoch und `pk=0` heißt „hängt zwischen Bericht und Zeiger", `pk` hoch und `wm=0` heißt „hängt im Fensterserver". `mk` still heißt: die Unterbrechungen sind aus |
-| **Die Meldeart des Reglers** | **GEHT** (seit HIDWEG) | `usb: hcN melde=msi-x\|msi\|intx`. MSI fehlte bis dahin **ganz** — nur MSI-X und der Stift durch den I/O-APIC waren da, und der Stift gibt auf, wenn die Anschlussleitung im PCI-Kopf 0 oder über 23 ist. Genau das erklärt `hc0: events=50 irqs=0` auf Justins Brett. Der MSI-Weg ist geschrieben, aber **auf Blech ungemessen** — QEMUs beide xHCI haben MSI-X |
+| **Die Meldeart des Reglers** | **GEHT** (seit HIDWEG) | `usb: hcN melde=msi-x\|msi\|intx`. MSI fehlte bis dahin **ganz** — nur MSI-X und der Stift durch den I/O-APIC waren da, und der Stift gibt auf, wenn die Anschlussleitung im PCI-Kopf 0 oder über 23 ist. Genau das erklärt `hc0: events=50 irqs=0` auf the Boss's Brett. Der MSI-Weg ist geschrieben, aber **auf Blech ungemessen** — QEMUs beide xHCI haben MSI-X |
 | **Die richtige Schnittstelle eines Geräts nehmen** | **GEHT** (seit HIDWEG) | Eine Spieletastatur hat drei: NKRO, Boot-Tastatur, Verbrauchersteuerung. `parse` nahm die **erste**; bei `0951:16df` war das die Verbrauchersteuerung (`top=0xc0001`) — Lautstärketasten statt Buchstaben. Jetzt zwei Durchgänge mit Rangfolge. QEMU hat kein zusammengesetztes HID-Gerät, also wird der Konfigurationsdeskriptor im Kern **gebaut**: `usb: rang ok=6 / 6` |
 | **Sehen, WARUM keine Eingabe ankommt** | **GEHT** (seit BLECH-HID) | `xhci.uebersicht` (lesend, in Menü 1): `usb: regler=N`, je Regler `besitz=BIOS|OS|frei`, `strom=`, `verbunden=`. `xhci.bericht` (Menüeintrag *„USB-Diagnose"*): Semaphore vor/nach der Übernahme, HCRST, und jeder Anschluss mit `pp/ccs/ped/pr/spd`, vier je Zeile — ein Foto reicht |
 | **USB-Nabenchip (Hub)** | **GEHT NICHT** | es gibt keinen Hub-Treiber. Ein Hub wird aufgezählt und mit `class=09:…  driver=none` benannt; was DAHINTER steckt, sieht dieses System nicht. Tastatur und Maus gehören direkt in eine Buchse am Gehäuse |
@@ -321,7 +321,7 @@ ist in Runde HIDWEG behoben — der Schreibtisch hörte nach 9,4 Sekunden
 auf, die Unterbrechungen waren seit dem Ring-3-Ausflug abgeschaltet, und
 niemand fragte den Ereignisring ab. In QEMU geht der Weg jetzt **Ende zu
 Ende vom fertigen Abbild über UEFI**, mit zwei Reglern und HID am
-zweiten; auf Justins Brett ist er **noch ungemessen**. Wenn es hakt,
+zweiten; auf the Boss's Brett ist er **noch ungemessen**. Wenn es hakt,
 sagt die Zeile `eingabe:` im Terminalfenster, an welcher Stelle. Und es
 bleibt der Menüeintrag *„Netz-Selbstlauf ohne Tastatur"*, der ohne eine
 einzige Taste `dhcp`, `host`, `fetch` und `ota suchen` fährt.

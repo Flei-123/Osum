@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/sae_field.fi -- P-256 field arithmetic for SAE (group 19).
+//
+// Values handed between these functions live in the Montgomery domain of p
+// unless a name says otherwise. Everything that touches a password-derived
+// value is branch free: choices are masks for `big.select_into`, and
+// `big.mont_pow` is only called with PUBLIC exponents (p-2, (p-1)/2,
+// (p+1)/4), where it branches on the exponent alone.
+import crypto.big
+import std.crypto.p256
+
+export {
+    Field, field_new, field_init, field_in, field_out, field_mul, field_add,
+    field_sub, field_neg, field_inv, field_rhs, field_is_square, field_sqrt,
+    field_lsb, field_reduce48, field_below_p, field_select, eq_mask,
+    FIELD_LIMBS, FIELD_LEN,
+}
+
+const FIELD_LIMBS: usize = 8
+const FIELD_LEN: usize = 32
+
+struct Field {
+    mp: big.Mont,
+    p: big.Big,
+    pm2: big.Big, // p - 2: the inverse is a^(p-2)
+    euler: big.Big, // (p - 1) / 2: Euler's criterion
+    root: big.Big, // (p + 1) / 4: the square root, valid because p = 3 mod 4
+    am: big.Big, // a = -3, Montgomery domain
+    bm: big.Big,
+    ok: bool,
+}
+
+fn field_new() -> Field {
+    return Field { mp: big.mont_new(), p: big.big_new(), pm2: big.big_new(),
+        euler: big.big_new(), root: big.big_new(), am: big.big_new(),
+        bm: big.big_new(), ok: false }
+}
+
+fn field_init(f: *mut Field) -> bool {
+    p256.from_hex(&(*f).p, "ffffffff00000001000000000000000000000000ffffffffffffffffffffffff")
+    p256.from_hex(&(*f).pm2, "ffffffff00000001000000000000000000000000fffffffffffffffffffffffd")
+    p256.from_hex(&(*f).euler, "7fffffff800000008000000000000000000000007fffffffffffffffffffffff")
+    p256.from_hex(&(*f).root, "3fffffffc0000000400000000000000000000000400000000000000000000000")
+    if !big.mont_init(&(*f).mp, &(*f).p) { return false }
+    var t: big.Big = big.big_new()
+    p256.from_hex(&t, "ffffffff00000001000000000000000000000000fffffffffffffffffffffffc")
+    big.mont_to(&(*f).mp, &(*f).am, &t)
+    p256.from_hex(&t, "5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b")
+    big.mont_to(&(*f).mp, &(*f).bm, &t)
+    (*f).ok = true
+    return true
+}
+
+// 32 big-endian octets (must be below p) -> Montgomery domain.
+fn field_in(f: *mut Field, r: *mut big.Big, p: u64) {
+    var t: big.Big = big.big_new()
+    big.big_from_be(&t, p, FIELD_LEN)
+    big.big_set_len(&t, FIELD_LIMBS)
+    big.mont_to(&(*f).mp, r, &t)
+}
+
+fn field_out(f: *mut Field, a: *mut big.Big, out: u64) {
+    var t: big.Big = big.big_new()
+    big.mont_from(&(*f).mp, &t, a)
+    big.big_to_be(&t, out, FIELD_LEN)
+}
+
+fn field_mul(f: *mut Field, r: *mut big.Big, a: *mut big.Big, b: *mut big.Big) {
+    big.mont_mul(&(*f).mp, r, a, b)
+}
+
+fn field_add(f: *mut Field, r: *mut big.Big, a: *mut big.Big, b: *mut big.Big) {
+    big.big_add_mod(r, a, b, &(*f).p)
+}
+
+fn field_sub(f: *mut Field, r: *mut big.Big, a: *mut big.Big, b: *mut big.Big) {
+    big.big_sub_mod(r, a, b, &(*f).p)
+}
+
+fn field_neg(f: *mut Field, r: *mut big.Big, a: *mut big.Big) {
+    var zero: big.Big = big.big_new()
+    big.big_set_len(&zero, FIELD_LIMBS)
+    big.big_sub_mod(r, &zero, a, &(*f).p)
+}
+
+// a^-1, and 0 for a = 0 (the inv0 of RFC 9380, which SSWU relies on).
+fn field_inv(f: *mut Field, r: *mut big.Big, a: *mut big.Big) {
+    big.mont_pow(&(*f).mp, r, a, &(*f).pm2)
+}
+
+// x^3 + a*x + b, the right-hand side of the curve equation.
+fn field_rhs(f: *mut Field, r: *mut big.Big, x: *mut big.Big) {
+    var t: big.Big = big.big_new()
+    field_mul(f, &t, x, x)
+    field_add(f, &t, &t, &(*f).am)
+    field_mul(f, &t, &t, x)
+    field_add(f, r, &t, &(*f).bm)
+}
+
+// All ones when a equals b, zero otherwise; no branch on the limbs.
+fn eq_mask(a: *mut big.Big, b: *mut big.Big) -> u64 {
+    var acc: u64 = 0
+    var i: usize = 0
+    while i < FIELD_LIMBS {
+        acc = acc | (((*a).d[i] ^ (*b).d[i]) as u64)
+        i = i + 1
+    }
+    // acc < 2^32, so acc - 1 sets bit 63 only for acc = 0.
+    return (0 as u64) -% (((acc -% 1 as u64) >> 63) & 1 as u64)
+}
+
+// All ones when a is a square (zero included), by Euler's criterion.
+fn field_is_square(f: *mut Field, a: *mut big.Big) -> u64 {
+    var e: big.Big = big.big_new()
+    big.mont_pow(&(*f).mp, &e, a, &(*f).euler)
+    var zero: big.Big = big.big_new()
+    big.big_set_len(&zero, FIELD_LIMBS)
+    return eq_mask(&e, &(*f).mp.one) | eq_mask(a, &zero)
+}
+
+// One square root of a square a; the caller fixes the sign.
+fn field_sqrt(f: *mut Field, r: *mut big.Big, a: *mut big.Big) {
+    big.mont_pow(&(*f).mp, r, a, &(*f).root)
+}
+
+// The low bit of the ordinary (not Montgomery) value, as 0 or 1.
+fn field_lsb(f: *mut Field, a: *mut big.Big) -> u64 {
+    var t: big.Big = big.big_new()
+    big.mont_from(&(*f).mp, &t, a)
+    return (t.d[0] as u64) & 1 as u64
+}
+
+fn field_select(r: *mut big.Big, t: *mut big.Big, s: *mut big.Big, mask: u64) {
+    big.select_into(r, t, s, mask, FIELD_LIMBS)
+}
+
+// All ones when the 32 big-endian octets are below p, from the borrow of
+// value - p, so the test does not branch on a password-derived value.
+fn field_below_p(f: *mut Field, p: u64) -> u64 {
+    var v: big.Big = big.big_new()
+    big.big_from_be(&v, p, FIELD_LEN)
+    big.big_set_len(&v, FIELD_LIMBS)
+    var t: big.Big = big.big_new()
+    let borrow: u64 = big.big_sub(&t, &v, &(*f).p, FIELD_LIMBS)
+    return (0 as u64) -% (borrow & 1 as u64)
+}
+
+// A 48-octet big-endian value mod p, into the Montgomery domain. Split as
+// hi * 2^256 + lo: mont_mul(hi, R^2) = hi * R = hi * 2^256 mod p, and lo
+// needs at most one subtraction of p. big.big_mod would branch on every
+// bit of a password-derived value.
+fn field_reduce48(f: *mut Field, r: *mut big.Big, p: u64) {
+    var hi: big.Big = big.big_new()
+    big.big_from_be(&hi, p, 16)
+    big.big_set_len(&hi, FIELD_LIMBS)
+    var hr: big.Big = big.big_new()
+    big.mont_mul(&(*f).mp, &hr, &hi, &(*f).mp.rr)
+    var lo: big.Big = big.big_new()
+    big.big_from_be(&lo, p + 16, FIELD_LEN)
+    big.big_set_len(&lo, FIELD_LIMBS)
+    var lo_sub: big.Big = big.big_new()
+    let borrow: u64 = big.big_sub(&lo_sub, &lo, &(*f).p, FIELD_LIMBS)
+    field_select(&lo, &lo_sub, &lo, (0 as u64) -% (borrow & 1 as u64))
+    var sum: big.Big = big.big_new()
+    big.big_add_mod(&sum, &hr, &lo, &(*f).p)
+    big.mont_to(&(*f).mp, r, &sum)
+}

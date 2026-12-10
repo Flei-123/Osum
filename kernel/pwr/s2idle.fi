@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/s2idle.fi -- suspend-to-idle ("Modern Standby", S0ix) after Linux acpi/x86/s2idle.c.
+//
+// For firmware without ACPI S3 (Surface): memory and CPU contexts stay, the
+// machine just idles as deep as it can.
+//   enter: flush, screen blank, LPS0 screen-off/entry (_DSM), devices into D3,
+//          other cores parked (deepest MWAIT state, see smp.park_here),
+//          tick stopped, RTC alarm armed if asked
+//   idle : boot core waits in the deepest MWAIT state; every wake is checked
+//          against the wake sources (s2wake.fi), anything else sleeps again
+//   leave: reverse order, devices come back through the S3 resume hooks
+// The return codes are the ones of s3.suspend so callers treat both alike.
+profile kernel
+
+import serial
+import lib.kstate
+import lib.modes.words_sleep
+import sched.susp
+import sched.time
+import drv.wdt.wdt
+import arch.arch
+import arch.msr
+import arch.cpu
+import arch.x86_64.apic
+import arch.x86_64.smp
+import mm.mmframe
+import libc.regio
+import pwr.s3
+import pwr.s3dev
+import pwr.s3rtc
+import pwr.s2rec
+import pwr.s2dev
+import pwr.s2wake
+import pwr.lps0
+import pwr.pwr
+import pwr.mwaitcaps
+import libc.numeric
+
+export { suspend }
+
+const SAFETY_SECS: u64 = 30
+const NOWAKE_PROOF_SECS: u64 = 3
+const POLL_HZ: u64 = 10
+const MSR_PKG_C6: u64 = 0x3F9
+const MSR_PKG_C10: u64 = 0x632
+const TIMER_SAVE_FRAMES: u64 = 1
+
+static mut line: [u64; 16] = [0 as u64; 16]
+
+fn msr_or_zero(state: u64, index: u64) -> u64 {
+    var v: [u64; 1] = [0 as u64; 1]
+    if !msr.rd(state, index, (&v[0]) as u64) {
+        return 0
+    }
+    return v[0]
+}
+
+// One idle step with interrupts open only inside MWAIT/HLT. `sti` has a
+// one-instruction shadow: no wake-up can slip in between it and `mwait`.
+fn idle_step() {
+    if mwaitcaps.usable() {
+        let hint: u64 = mwaitcaps.hint_of_state(mwaitcaps.deepest_state())
+        asm("mov rax, rdi\nxor ecx, ecx\nxor edx, edx\nmonitor\nmov rax, rsi\nsti\nmwait\ncli",
+            in("rdi") ((&line[0]) as u64), in("rsi") hint, clobber("rax"), clobber("rcx"), clobber("rdx"), clobber("memory"))
+        return
+    }
+    asm("sti\nhlt\ncli", clobber("memory"))
+}
+
+// Idle until a wake source fires. With s2nowake every event is ignored, so
+// the safety timeout must end the sleep (counter-check of the wake logic).
+fn idle_until_wake(state: u64, deaf: bool) -> u64 {
+    let hz: u64 = apic.tsc_hz(state)
+    let t0: u64 = apic.tsc()
+    var limit: u64 = SAFETY_SECS
+    if deaf {
+        limit = NOWAKE_PROOF_SECS
+    }
+    while true {
+        let why: u64 = s2wake.cause(state)
+        if why != s2wake.W_NONE && !deaf {
+            return why
+        }
+        if hz != 0 && time.expired(t0, hz * limit) {
+            return s2wake.W_TIMEOUT
+        }
+        if why == s2wake.W_NONE {
+            s2rec.add(s2rec.SPURIOUS, 1)
+        }
+        idle_step()
+    }
+    return s2wake.W_TIMEOUT
+}
+
+fn log_sleep(nr: u64, d3: u64) {
+    var s_a: [u8; 21] = "s2idle: sleep cycle=\0"
+    var s_b: [u8; 5] = " d3=\0"
+    var s_c: [u8; 7] = " lps0=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(nr)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(d3)
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(numeric.yes(lps0.present()))
+    serial.nl()
+}
+
+fn log_wake(nr: u64, why: u64, ms: u64, d3_back: u64) {
+    var s_a: [u8; 20] = "s2idle: wake cycle=\0"
+    var s_b: [u8; 8] = " cause=\0"
+    var s_c: [u8; 5] = " ms=\0"
+    var s_d: [u8; 9] = " d3back=\0"
+    var s_e: [u8; 11] = " spurious=\0"
+    var name: [u8; 16] = [0 as u8; 16]
+    s2wake.name(why, (&name[0]) as u64)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(nr)
+    serial.puts((&s_b[0]) as u64)
+    serial.puts((&name[0]) as u64)
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(ms)
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(d3_back)
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(s2rec.get(s2rec.SPURIOUS))
+    serial.nl()
+}
+
+// One sleep with the other cores already parked. Returns the wake cause.
+fn cycle(state: u64, nr: u64, wake_secs: u64) -> u64 {
+    let fadt: u64 = susp.fadt(state)
+    let timer_buf: u64 = mmframe.frame_run(state, TIMER_SAVE_FRAMES)
+    if timer_buf == 0 {
+        return s2wake.W_TIMEOUT
+    }
+    let deaf: bool = kstate.mode_on(state, words_sleep.M_S2NOWAKE)
+    s2rec.add(s2rec.ATTEMPTS, 1)
+    s2rec.set(s2rec.SPURIOUS, 0)
+    let rtc_on: bool = wake_secs != 0 && s3rtc.arm(fadt, wake_secs)
+    s3dev.prepare(state)
+    time.suspend_mark(state)
+    pwr.blank(state)
+    lps0.probe(state)
+    lps0.enter(state)
+    var d3: u64 = 0
+    if !kstate.mode_on(state, words_sleep.M_S2NOD3) {
+        d3 = s2dev.enter(state)
+    }
+    s2rec.set(s2rec.D3_IN, d3)
+    log_sleep(nr, d3)
+    let _saved: u64 = apic.s3_save(state, timer_buf)
+    s2wake.arm(state)
+    let pc6: u64 = msr_or_zero(state, MSR_PKG_C6)
+    let pc10: u64 = msr_or_zero(state, MSR_PKG_C10)
+    // Tickless like Linux (timekeeping suspended); a slow poll tick only
+    // when nothing else can end the sleep, so the safety timeout can run, or
+    // with `s2poll`, where QEMU's fake lid changes without raising an SCI.
+    let poll: bool = kstate.mode_on(state, words_sleep.M_S2POLL)
+    if rtc_on || deaf || poll {
+        apic.timer_start(state, POLL_HZ)
+    } else {
+        apic.timer_stop(state)
+    }
+    let t0: u64 = apic.tsc()
+    let why: u64 = idle_until_wake(state, deaf)
+    let t1: u64 = apic.tsc()
+    let _restored: u64 = apic.s3_restore(state, timer_buf)
+    s2rec.set(s2rec.PC6_DELTA, msr_or_zero(state, MSR_PKG_C6) - pc6)
+    s2rec.set(s2rec.PC10_DELTA, msr_or_zero(state, MSR_PKG_C10) - pc10)
+    s3rtc.disarm(fadt)
+    let back: u64 = s2dev.leave(state)
+    s2rec.set(s2rec.D3_BACK, back)
+    lps0.leave(state)
+    s2rec.set(s2rec.LPS0_CALLS, lps0.calls())
+    s2rec.set(s2rec.LPS0_FAIL, lps0.failures())
+    let hz: u64 = apic.tsc_hz(state)
+    var ms: u64 = 0
+    if hz >= 1000 && t1 > t0 {
+        ms = (t1 - t0) / (hz / 1000)
+    }
+    s2rec.set(s2rec.DURATION_MS, ms)
+    let _slept: u64 = time.resume_fix(state)
+    s3dev.resume(state, false)
+    pwr.unblank(state)
+    mmframe.frame_free_run(state, timer_buf, TIMER_SAVE_FRAMES)
+    log_wake(nr, why, ms, back)
+    return why
+}
+
+fn msr_probe(state: u64) {
+    var probe: [u64; 1] = [0 as u64; 1]
+    s2rec.set(s2rec.MSR_OK, numeric.yes(msr.rd(state, MSR_PKG_C6, (&probe[0]) as u64)))
+}
+
+fn log_cores(tag: u64, online: u64) {
+    var s_a: [u8; 15] = "s2idle: cores \0"
+    var s_b: [u8; 9] = " online=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.puts(tag)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(online)
+    serial.nl()
+}
+
+fn park_cores(state: u64) -> u64 {
+    var s_parked: [u8; 7] = "parked\0"
+    s2rec.set(s2rec.CORES_BEFORE, cpu.online_count(state))
+    if cpu.online_count(state) <= 1 {
+        return s3.R_OK_S3
+    }
+    if !smp.park_all(state) {
+        return s3.R_PARK
+    }
+    log_cores((&s_parked[0]) as u64, cpu.online_count(state))
+    return s3.R_OK_S3
+}
+
+fn suspend(state: u64, wake_secs: u64) -> u64 {
+    if !susp.ready(state) {
+        susp.measure(state)
+    }
+    if susp.fadt(state) == 0 {
+        return s3.R_NOS3
+    }
+    let multi: bool = cpu.online_count(state) > 1
+    let cores: u64 = cpu.count(state)
+    let parked: u64 = park_cores(state)
+    if parked != s3.R_OK_S3 {
+        return parked
+    }
+    msr_probe(state)
+    wdt.pause(state)
+    let why: u64 = cycle(state, s2rec.get(s2rec.ATTEMPTS) + 1, wake_secs)
+    wdt.resume(state)
+    s2rec.set(s2rec.CAUSE, why)
+    var res: u64 = s3.R_OK_S3
+    if why == s2wake.W_TIMEOUT {
+        res = s3.R_NOWAKE
+    } else {
+        s2rec.add(s2rec.CYCLES, 1)
+    }
+    if multi {
+        var s_back: [u8; 5] = "back\0"
+        let up: u64 = smp.unpark_all(state)
+        log_cores((&s_back[0]) as u64, up)
+        if res == s3.R_OK_S3 && up != cores {
+            res = s3.R_RESUME
+        }
+    }
+    s2rec.set(s2rec.CORES_AFTER, cpu.online_count(state))
+    s2rec.set(s2rec.RESULT, res + 1)
+    return res
+}

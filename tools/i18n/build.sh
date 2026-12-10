@@ -60,7 +60,7 @@ line=4A515C
 EOF
 cat > "$OUT/passwd" <<'EOF'
 root:x:0:0:root:/:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf 'en\n' > "$OUT/locale-en"
 printf 'de\n' > "$OUT/locale-de"

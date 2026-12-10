@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import gfx.drm.drmuapi
+import gfx.drm.drmgem
+import gfx.drm.gpucore.gcuapi
+
+export { create, placement_of, sweep, live }
+
+// BOs are ordinary GEM objects (shm pages, PRIME/dma-buf for free); the core only adds the placement.
+// A record is valid while the GEM slot still belongs to the client that created it, so a closed and
+// reused slot never inherits a stale placement.
+static mut place: [u64; 256] = [0 as u64; 256]
+static mut place_owner: [u64; 256] = [0 as u64; 256]
+
+fn valid(slot: u64) -> bool {
+    return place[slot as usize] != 0 && drmgem.owner_of(slot) == place_owner[slot as usize]
+}
+
+fn placement_of(slot: u64) -> u64 {
+    if slot >= drmgem.MAX_GEM || !valid(slot) {
+        return gcuapi.PLACE_SYSTEM
+    }
+    return place[slot as usize]
+}
+
+fn create(state: u64, c: u64, a: u64) -> u64 {
+    let want: u64 = drmuapi.r64(a)
+    let region: u64 = drmuapi.r32(a + 8)
+    if region == 0 || (region & ~gcuapi.PLACE_KNOWN) != 0 || drmuapi.r32(a + 12) != 0 {
+        return errno.E_INVAL
+    }
+    let handle: u64 = drmgem.create_bytes(state, c, want)
+    if handle == 0 {
+        return errno.E_NOMEM
+    }
+    place[(handle - 1) as usize] = region
+    place_owner[(handle - 1) as usize] = c
+    drmuapi.w32(a + 16, handle)
+    drmuapi.w64(a + 24, drmgem.mmap_offset(handle - 1))
+    return 0
+}
+
+fn sweep() {
+    var i: u64 = 0
+    while i < drmgem.MAX_GEM {
+        if place[i as usize] != 0 && !valid(i) {
+            place[i as usize] = 0
+            place_owner[i as usize] = 0
+        }
+        i = i + 1
+    }
+}
+
+fn live() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < drmgem.MAX_GEM {
+        if valid(i) {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}

@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import libc.io
+import ulib
+
+export { load, count, name_of, regular_of, bold_of, KIND_SANS, KIND_MONO }
+
+const KIND_SANS: u64 = 0
+const KIND_MONO: u64 = 1
+const INDEX_BYTES: u64 = 1500
+const FIELD_MAX: u64 = 96
+const NEWLINE: u8 = 10 as u8
+const BAR: u8 = 124 as u8
+
+static mut INDEX_PATH: [u8; 17] = "/lib/fonts/index\0"
+static mut KIND_WORDS: [u8; 11] = "sans\0mono\0\0"
+static mut index_buf: [u8; 1501] = [0 as u8; 1501]
+static mut field_buf: [u8; 97] = [0 as u8; 97]
+static mut index_ready: bool = false
+
+fn load() {
+    if index_ready {
+        return
+    }
+    index_ready = true
+    index_buf[0 as usize] = 0 as u8
+    let fd: u64 = io.open((&INDEX_PATH[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let got: u64 = io.read_full(fd, (&index_buf[0 as usize]) as u64, INDEX_BYTES)
+    io.close(fd)
+    if ulib.bad(got) {
+        index_buf[0 as usize] = 0 as u8
+        return
+    }
+    index_buf[got as usize] = 0 as u8
+}
+
+fn byte(at: u64) -> u8 {
+    return index_buf[at as usize]
+}
+
+fn kind_matches(line: u64, kind: u64) -> bool {
+    let word: u64 = (&KIND_WORDS[0 as usize]) as u64 + kind * 5
+    var i: u64 = 0
+    while i < 4 {
+        if byte(line + i) != *((word + i) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return byte(line + 4) == BAR
+}
+
+fn next_line(at: u64) -> u64 {
+    var p: u64 = at
+    while byte(p) != NEWLINE && byte(p) != 0 as u8 {
+        p = p + 1
+    }
+    if byte(p) == NEWLINE {
+        p = p + 1
+    }
+    return p
+}
+
+fn line_of(kind: u64, n: u64) -> u64 {
+    load()
+    var p: u64 = 0
+    var seen: u64 = 0
+    while byte(p) != 0 as u8 {
+        if kind_matches(p, kind) {
+            if seen == n {
+                return p
+            }
+            seen = seen + 1
+        }
+        p = next_line(p)
+    }
+    return 0xFFFFFFFFFFFFFFFF
+}
+
+fn count(kind: u64) -> u64 {
+    load()
+    var p: u64 = 0
+    var seen: u64 = 0
+    while byte(p) != 0 as u8 {
+        if kind_matches(p, kind) {
+            seen = seen + 1
+        }
+        p = next_line(p)
+    }
+    return seen
+}
+
+fn field_ptr(line: u64, field: u64) -> u64 {
+    var p: u64 = line
+    var f: u64 = 0
+    while f < field && byte(p) != NEWLINE && byte(p) != 0 as u8 {
+        if byte(p) == BAR {
+            f = f + 1
+        }
+        p = p + 1
+    }
+    var n: u64 = 0
+    while n < FIELD_MAX && byte(p + n) != BAR && byte(p + n) != NEWLINE && byte(p + n) != 0 as u8 {
+        field_buf[n as usize] = byte(p + n)
+        n = n + 1
+    }
+    field_buf[n as usize] = 0 as u8
+    return (&field_buf[0 as usize]) as u64
+}
+
+fn name_of(kind: u64, n: u64) -> u64 {
+    let line: u64 = line_of(kind, n)
+    if line == 0xFFFFFFFFFFFFFFFF {
+        return 0
+    }
+    return field_ptr(line, 1)
+}
+
+fn regular_of(kind: u64, n: u64) -> u64 {
+    let line: u64 = line_of(kind, n)
+    if line == 0xFFFFFFFFFFFFFFFF {
+        return 0
+    }
+    return field_ptr(line, 2)
+}
+
+fn bold_of(kind: u64, n: u64) -> u64 {
+    let line: u64 = line_of(kind, n)
+    if line == 0xFFFFFFFFFFFFFFFF {
+        return 0
+    }
+    return field_ptr(line, 3)
+}

@@ -126,7 +126,7 @@ chk("spacing xs/s/m/l = space(1,2,4,5)", [int(shape[k]) for k in ("spacing_xs", 
     [rows[(2, i, 1)] for i in (1, 2, 4, 5)])
 chk("font = type body", int(shape["font"]) == rows[(6, 1, 1)])
 chk("motion = D_NORMAL", int(shape["motion"]) == rows[(20, 1, 0)])
-chk("radius_button = R_MEDIUM, radius_window = R_LARGE", int(shape["radius_button"]) == rows[(1, 1, 1)]
+chk("radius_button = R_SMALL (WinUI ControlCornerRadius 4), radius_window = R_LARGE", int(shape["radius_button"]) == rows[(1, 0, 1)]
     and int(shape["radius_window"]) == rows[(1, 2, 1)])
 
 print("tokens: %d ok, %d fail" % (ok, bad))

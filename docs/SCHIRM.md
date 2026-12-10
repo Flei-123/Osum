@@ -271,7 +271,7 @@ Vorgabe zurueck; es bleibt also immer ein Bild.
 
 ---
 
-## 6. Was Justin auf echtem Blech pruefen soll
+## 6. Was the Boss auf echtem Blech pruefen soll
 
 1. **Abbild schreiben.**
    `sudo dd if=osum-usb.img of=/dev/sdX bs=4M conv=fsync status=progress`

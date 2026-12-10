@@ -2,7 +2,7 @@
 # pruef/db-theme.py -- PUNKT 2: ERREICHT EIN THEMENWECHSEL WIRKLICH JEDES
 # PROGRAMM?
 #
-# Die Frage aus Justins Liste ist nicht "wie viele harte Farben stehen
+# Die Frage aus the Boss's Liste ist nicht "wie viele harte Farben stehen
 # im Quelltext" -- das ist ein Hilfsmass. Die Frage ist:
 #
 #     Wenn ich das Schema wechsle, aendert sich DANN AUCH der Editor,
