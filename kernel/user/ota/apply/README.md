@@ -10,9 +10,10 @@ Implementation of `ota system apply` and the other `ota` commands, split out of 
 - `oaoverlay`: overlay journal (stage, swap, restore, drop).
 - `oakernel`: kernel image fetch, predownload, root apply, auto-check.
 - `oaapply`: live apply, trial boot/service commands, apply report.
+- `oaguard`: `ota trialguard`, restarts an unconfirmed kernel trial after `guard=` s (spawned by `kernel/init/bootguard.fi`).
 - `oasystem`: `ota system search|apply|status` command handlers.
 
-Layering is strictly downward (`oabase` < `oaesp` < `oafiles` < `oafetch` < `oaoverlay` < `oakernel` < `oaapply` < `oasystem`).
+Layering is strictly downward (`oabase` < `oaesp` < `oafiles` < `oafetch` < `oaoverlay` < `oakernel` < `oaguard` < `oaapply` < `oasystem`).
 Pure move: the kernel disassembly equals the pre-split one modulo symbol names.
 
 Gates: `osupdate`, `abkernel`, `jsigheal`, `ota` (see `tools/qa/gates.tsv`).

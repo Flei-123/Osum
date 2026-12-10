@@ -30,3 +30,10 @@ Not started: both need ESP writes from the running system and a two-slot install
 - `ota boot` health: `desktop` running needs `taskbar` too (when `/bin/taskbar` exists).
 - Gate: `tools/abkernel/run.sh`. Limit: UEFI only; BIOS loader has no counter.
 
+
+## Status 10.12.2026: trial guard independent of the desktop
+- Finding (HP 8108): the kernel trial was promoted without `ota confirm` by the health check: `ota boot` (spawned by `kgui.desk_start`) -> `cmd_boot` -> `cmd_bestaetigen` -> `su_finish(false)` after `healthy=` s (60) with desktop+taskbar (+ bridge answered when paired). `opk trial ok` prints `trial confirmed for <gen>` even when the trial was confirmed already, so a later manual `ota confirm` looks like it did something.
+- Gap: `ota boot` is the only thing that restarts an unhealthy trial, and it only exists once the desktop starts. A trial kernel that boots but never brings up the desktop stayed on slot B until someone power-cycled.
+- Fix: `kernel/init/bootguard.fi` spawns `/bin/ota trialguard` right after init/the first shell whenever `/system/SYSPENDING` exists. `ota/apply/oaguard.fi` ends as soon as the pending note is gone or the running kernel is not the pending one; otherwise it restarts after `guard=` s (`ota set guard N`, default 600, min 20). The restart is a normal boot attempt: osboot counts it, `ab_boot` counts it, the limit puts slot 1 back.
+- Gate: `tools/osupdate/run.sh` section 27 (OSU_SECS=27), counter-proof = the same section on the tree before the guard (the unconfirmed trial stays up).
+- Limit: the guard restarts even in the middle of a late manual `ota confirm` (kernel copy B->A) if that starts just before the deadline; with the default 600 s this needs a confirm after ~9.5 minutes.

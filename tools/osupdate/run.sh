@@ -36,6 +36,10 @@
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
 #  21. loader switch: ota system loader osboot|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
 #  22. update UX: `ota system fetch` pre-downloads (phase downloaded, size/done in sys.stand), apply uses the cache, `ota system restart` reboots into the trial; service pre-download; broken pre-downloaded kernel rolls back
+#  27. system trial guard: (a) HP flow, `ota boot` promotes a healthy trial without `ota confirm`;
+#      (b) a trial kernel nobody confirms (no desktop, so no `ota boot`) restarts by itself and is
+#      back on the old kernel after the trial limit; (c) a confirmed trial is left alone.
+#      Counter-proof: old tree without the guard stays up on the unconfirmed trial kernel.
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -1059,6 +1063,52 @@ hatnicht "$OUT/nr2.txt" "error 13" "installed disk: no raw error 13"
 esp_has osum-b.mb && bad "slot B on the ESP after a refused apply (installed disk)" || ok "no slot B on the ESP (installed disk)"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
 dienst_aus
+fi
+
+if want 27; then
+echo "== 27. system trial guard: unconfirmed trial kernel restarts by itself and falls back =="
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf w1 "ota set healthy 2;ota system apply;exit")
+hat "$OUT/w1.txt" "system: staged in slot B" "(a) staged"
+rc=$(lauf w2 "ota system status;ota boot sh;ota system status;cat /system/SYSVERSION;exit" keep)
+gleich "(a) trial boot runs the NEW kernel" "$(commit_of "$OUT/w2.txt")" "$NEW"
+hat "$OUT/w2.txt" "system: pending trial of build" "(a) before the health check the trial is pending"
+hat "$OUT/w2.txt" "ota: start healthy, trial confirmed" "(a) ota boot (health check) confirms without ota confirm"
+hat "$OUT/w2.txt" "system: new kernel confirmed and promoted to slot A" "(a) the health check promotes the kernel (HP 8108)"
+hat "$OUT/w2.txt" "00000200" "(a) SYSVERSION 200 without ota confirm"
+dienst_aus
+echo "-- 27b. trial kernel without health: nobody confirms, the boot only waits"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf x1 "cp /gate-seed /users/gate3.txt;ota set guard 25;ota system apply;exit")
+hat "$OUT/x1.txt" "system: staged in slot B" "(b) staged"
+dienst_aus
+for b in 2 3 4; do
+    rc=$(lauf "x$b" "ota system status;sleep 150;cat /gate-seed;exit" keep)
+    gleich "(b) trial boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/x$b.txt")" "$NEW"
+    hat "$OUT/x$b.txt" "system trial NOT confirmed in time" "(b) trial boot $((b-1)): the guard restarts the unconfirmed trial"
+    hatnicht "$OUT/x$b.txt" "$SEED" "(b) trial boot $((b-1)): the unconfirmed kernel did not stay up"
+done
+hat "$OUT/x2.txt" "system: pending trial of build" "(b) status shows the pending trial"
+hat "$OUT/x4.txt" "ab: TRIAL failed" "(b) third attempt: trial declared failed"
+gleich "(b) ESP reads default_entry 1 again" "$(conf_default)" "1"
+rc=$(lauf x5 "cat /users/gate3.txt;ota system confirm;ota system status;cat /system/SYSVERSION;exit" keep)
+gleich "(b) after the fallback the OLD kernel runs" "$(commit_of "$OUT/x5.txt")" "$OLD"
+hat "$OUT/x5.txt" "system trial guard: nothing to do" "(b) the guard leaves the old kernel alone"
+hat "$OUT/x5.txt" "system: trial kernel was rolled back, update dropped" "(b) update dropped"
+hat "$OUT/x5.txt" "$SEED" "(b) user file survived"
+hat "$OUT/x5.txt" "00000100" "(b) SYSVERSION unchanged (100)"
+gleich "(b) slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
+echo "-- 27c. control: a confirmed trial is not restarted by the guard"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf y1 "ota set guard 90;ota system apply;exit")
+dienst_aus
+rc=$(lauf y2 "ota system confirm;sleep 120;cat /gate-seed;exit" keep)
+hat "$OUT/y2.txt" "system: new kernel confirmed and promoted to slot A" "(c) confirm promotes"
+hat "$OUT/y2.txt" "$SEED" "(c) the confirmed boot stays up past the guard deadline"
+hatnicht "$OUT/y2.txt" "system trial NOT confirmed in time" "(c) and the guard did not restart it"
 fi
 
 echo

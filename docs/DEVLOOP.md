@@ -295,7 +295,7 @@ QEMU stays for quick regression and parallel runs; features are tried on the HP 
 2. On the HP: `ota system apply` (slot B + `default_entry: 2` + `/osboot.try` = 0, trial armed), then restart.
 3. Trial boot: osboot counts the start in `/osboot.try` (ESP) BEFORE it loads slot 2. After 2 starts without confirm the third start boots slot 1.
 4. Health: `ota boot` (started by the desktop) confirms after 60 s when `desktop` AND `taskbar` run (or `glogin`). Confirm promotes slot B to slot A and resets the counter.
-5. Failure: hang (NMI detector resets after 10 s), panic (trial boots set `crashrestart`, reset after 20 s), reset loop, dead desktop (`ota boot` reboots after 120 s): all end on slot 1 without a person at the boot menu. `ota boot` there writes `/var/log/ota-rollback.log` and the Updates state `failed`.
+5. Failure: hang (NMI detector resets after 10 s), panic (trial boots set `crashrestart`, reset after 20 s), reset loop, dead desktop (`ota boot` reboots after 120 s), no desktop at all (`ota trialguard`, started by the kernel, reboots after `guard=` s, default 600): all end on slot 1 without a person at the boot menu. `ota boot` there writes `/var/log/ota-rollback.log` and the Updates state `failed`.
 
 ### 9.1a Helper reachability is part of the trial (15.11.2026)
 - `/bin/jarvisd` logs WHY `/bin/jsig` failed (`jarvisd: heal: signing failed, reason <1 work file, 2 fork, 3 timeout, 4 exit status, 5 signal, 6 result> detail <errno/code>`) and writes `/var/jarvis/signfail`.
