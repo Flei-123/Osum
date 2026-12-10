@@ -85,5 +85,23 @@ echo "== 8. counter-check: panel never sends the reset sentinel"
 RC=$(run stuck "touchsim touchhp ecsim nokbd noring3 nofs" HPCF.TPSA=0x0c HPCF.THHA=0x0); eq "run ends cleanly" 21 "$RC"
 eq "reset wait gives up (bounded)" 1 "$(count stuck '^inputdevs: ctrl1 .* reset=timeout ')"
 eq "no device bound at 0x0c" 0 "$(count stuck '^inputdevs: dev[0-9] ctrl=1 adr=0x0c ')"
+echo "== 9. real Surface Laptop 4 tables: no PNP0C50 device, raw I2cSerialBus descriptors must not be probed (r1375)"
+SL4=tools/acpi/real/surface-laptop-4
+python3 -I tools/acpi/prep_corpus.py "$SL4" "$TMPD/prep-sl4" > /dev/null
+SL4_TABLES=""
+for f in "$TMPD"/prep-sl4/*.aml; do SL4_TABLES="$SL4_TABLES -acpitable file=$f"; done
+sl4run() {
+    local name=$1 words=$2
+    timeout 120 $QEMU_X86 -machine pc,max-ram-below-4g=3G -kernel "$IMG" -m 4096 -append "$words" \
+        -serial "file:$TMPD/$name.txt" -display none -no-reboot $SL4_TABLES \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 > /dev/null 2>&1
+    echo $?
+}
+RC=$(sl4run sl4 "ecsim nokbd noring3 nofs"); eq "run ends cleanly" 21 "$RC"
+eq "no AML candidate (MSHW0125/MSHW0184/MSBT are not PNP0C50)" 0 "$(count sl4 '^i2chid: aml cand=')"
+eq "raw table scan sees descriptors but the fallback is skipped" 1 "$(count sl4 '^i2chid: raw fallback=skipped slaves=[1-9]')"
+echo "== 10. counter-check: i2cnoaml keeps the raw fallback"
+RC=$(sl4run sl4old "ecsim nokbd noring3 nofs i2cnoaml"); eq "run ends cleanly" 21 "$RC"
+eq "fallback used without the AML namespace walk" 1 "$(count sl4old '^i2chid: raw fallback=used slaves=')"
 echo "touchhp: $OK ok, $FAIL fail"
 [ "$FAIL" -eq 0 ]

@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Device bring-up for the THC in legacy mode (ithc-linux ithc_init_device / ithc_legacy_init):
+// quiesce, LTR, reset, read the touch IC configuration over SPI, then the RX/TX DMA rings.
+// Every wait is a bounded MMIO poll (one read is roughly a microsecond), never a sleep.
+
+import thc.thcmem
+import thc.thcregs
+import thc.thccfg
+import thc.thcdma
+
+export {
+    E_OK, E_QUIESCE, E_READY, E_RELEASE, E_RESET, E_RX_READY, E_CONFIG, E_SPI_CMD, E_RING, E_RX_ENABLE, E_TX,
+    bring_up, shutdown, spi_command, rx_init, rx_enable, rx_stop, tx_init, tx_send
+}
+
+const E_OK: u64 = 0
+const E_QUIESCE: u64 = 1
+const E_READY: u64 = 2
+const E_RELEASE: u64 = 3
+const E_RESET: u64 = 4
+const E_RX_READY: u64 = 5
+const E_CONFIG: u64 = 6
+const E_SPI_CMD: u64 = 7
+const E_RING: u64 = 8
+const E_RX_ENABLE: u64 = 9
+const E_TX: u64 = 10
+
+// ~100 ms of MMIO reads; the touch IC can take that long to answer after reset.
+const SPINS_LONG: u64 = 100000
+const SPINS_SHORT: u64 = 10000
+const RESET_RETRIES: u64 = 6
+const CONFIG_RETRIES: u64 = 10
+const LTR_ACTIVE_NS: u64 = 50000
+const LTR_IDLE_NS: u64 = 100000000
+// Speed used to read the configuration before the IC tells which one it supports.
+const BOOT_CLKDIV: u64 = 2
+
+static mut touch_word: [u8; 4] = [0; 4]
+
+const SPI_CMD_IRQ: u64 = 1 << 1
+const RX_IRQ_BITS: u64 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5)
+const TX_IRQ_BIT: u64 = 1 << 3
+const RX_STATUS_CLEAR: u64 = (1 << 3) | (1 << 4) | (1 << 5)
+
+fn rx_reg(ch: u64, field: u64) -> u64 {
+    return thcregs.OFF_DMA_RX + ch * thcregs.RX_STRIDE + field
+}
+
+fn mask_irqs(mmio: u64) {
+    thcregs.wr32(mmio, thcregs.OFF_ERROR_CONTROL, 0)
+    thcregs.bits8(mmio, thcregs.OFF_SPI_CMD, SPI_CMD_IRQ, 0)
+    thcregs.bits8(mmio, rx_reg(0, thcregs.RX_CONTROL), RX_IRQ_BITS, 0)
+    thcregs.bits8(mmio, rx_reg(1, thcregs.RX_CONTROL), RX_IRQ_BITS, 0)
+    thcregs.bits8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_CONTROL, TX_IRQ_BIT, 0)
+}
+
+fn clear_status(mmio: u64) {
+    thcregs.wr32(mmio, thcregs.OFF_ERROR_FLAGS, 0xFFFFFFFF)
+    thcregs.wr32(mmio, thcregs.OFF_ERROR_STATUS, thcregs.ERR_STATUS_DMA | thcregs.ERR_STATUS_SPI)
+    thcregs.wr32(mmio, thcregs.OFF_SPI_CMD_STATUS, thcregs.SPI_STATUS_DONE | thcregs.SPI_STATUS_ERROR)
+    thcregs.wr32(mmio, rx_reg(0, thcregs.RX_STATUS), RX_STATUS_CLEAR)
+    thcregs.wr32(mmio, rx_reg(1, thcregs.RX_STATUS), RX_STATUS_CLEAR)
+    thcregs.wr32(mmio, thcregs.OFF_DMA_TX_STATUS, 7)
+}
+
+// Stops the touch IC and all DMA, masks interrupts. Safe on a controller in any state.
+fn shutdown(mmio: u64) -> bool {
+    thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_QUIESCE, thcregs.CONTROL_QUIESCE)
+    let quiet: bool = thcregs.wait32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_IS_QUIESCED, thcregs.CONTROL_IS_QUIESCED, SPINS_LONG)
+    thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_NRESET, 0)
+    thcregs.bits8(mmio, thcregs.OFF_SPI_CMD, thcregs.SPI_CMD_SEND, 0)
+    thcregs.bits8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_CONTROL, thcregs.TX_SEND, 0)
+    thcregs.bits8(mmio, rx_reg(0, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+    thcregs.bits8(mmio, rx_reg(1, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+    mask_irqs(mmio)
+    clear_status(mmio)
+    return quiet
+}
+
+// One SPI transaction with the touch IC. `data` is read (write) or filled (read), at most 64 bytes.
+fn spi_command(mmio: u64, code: u64, offset: u64, size: u64, data: u64) -> bool {
+    if size > thcregs.SPI_CMD_DATA_BYTES {
+        return false
+    }
+    if !thcregs.wait32(mmio, thcregs.OFF_SPI_CMD_STATUS, thcregs.SPI_STATUS_BUSY, 0, SPINS_LONG) {
+        return false
+    }
+    thcregs.wr32(mmio, thcregs.OFF_SPI_CMD_STATUS, thcregs.SPI_STATUS_DONE | thcregs.SPI_STATUS_ERROR)
+    thcregs.wr8(mmio, thcregs.OFF_SPI_CMD + 1, code)
+    thcregs.wr8(mmio, thcregs.OFF_SPI_CMD + 2, size & 0xFF)
+    thcregs.wr8(mmio, thcregs.OFF_SPI_CMD + 3, size >> 8)
+    thcregs.wr32(mmio, thcregs.OFF_SPI_CMD_OFFSET, offset)
+    var i: u64 = 0
+    if code == thcregs.SPI_CMD_WRITE {
+        while i < (size + 3) / 4 {
+            thcregs.wr32(mmio, thcregs.OFF_SPI_CMD_DATA + i * 4, thcmem.ld32(data, i * 4))
+            i = i + 1
+        }
+    }
+    thcregs.bits8(mmio, thcregs.OFF_SPI_CMD, thcregs.SPI_CMD_SEND, thcregs.SPI_CMD_SEND)
+    if !thcregs.wait32(mmio, thcregs.OFF_SPI_CMD_STATUS, thcregs.SPI_STATUS_BUSY, 0, SPINS_LONG) {
+        return false
+    }
+    let status: u64 = thcregs.rd32(mmio, thcregs.OFF_SPI_CMD_STATUS)
+    if (status & (thcregs.SPI_STATUS_DONE | thcregs.SPI_STATUS_ERROR)) != thcregs.SPI_STATUS_DONE {
+        return false
+    }
+    if (thcregs.rd8(mmio, thcregs.OFF_SPI_CMD + 2) | (thcregs.rd8(mmio, thcregs.OFF_SPI_CMD + 3) << 8)) != size {
+        return false
+    }
+    i = 0
+    if code == thcregs.SPI_CMD_READ {
+        while i < (size + 3) / 4 {
+            thcmem.st32(data, i * 4, thcregs.rd32(mmio, thcregs.OFF_SPI_CMD_DATA + i * 4))
+            i = i + 1
+        }
+    }
+    thcregs.wr32(mmio, thcregs.OFF_SPI_CMD_STATUS, thcregs.SPI_STATUS_DONE | thcregs.SPI_STATUS_ERROR)
+    return true
+}
+
+fn set_spi(mmio: u64, clkdiv: u64, clkdiv8: bool, read_mode: u64) {
+    let cur: u64 = thcregs.rd32(mmio, thcregs.OFF_SPI_CONFIG)
+    thcregs.wr32(mmio, thcregs.OFF_SPI_CONFIG, thcregs.spi_config_word(cur, clkdiv, clkdiv8, read_mode, thcregs.SPI_MODE_SINGLE))
+}
+
+fn release_reset(mmio: u64) -> u64 {
+    var tries: u64 = 0
+    while tries < RESET_RETRIES {
+        thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_NRESET, thcregs.CONTROL_NRESET)
+        if thcregs.wait32(mmio, thcregs.OFF_IRQ_CAUSE, thcregs.IRQ_CAUSE_MASK, thcregs.IRQ_CAUSE_RESET_OK, SPINS_LONG) {
+            return E_OK
+        }
+        thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_NRESET, 0)
+        tries = tries + 1
+    }
+    return E_RESET
+}
+
+fn fetch_device_cfg(mmio: u64, cfg: u64) -> u64 {
+    var tries: u64 = 0
+    while tries < CONFIG_RETRIES {
+        if !spi_command(mmio, thcregs.SPI_CMD_READ, 0, thccfg.CFG_BYTES, cfg) {
+            return E_SPI_CMD
+        }
+        if thccfg.cfg_valid(cfg) {
+            return E_OK
+        }
+        tries = tries + 1
+    }
+    return E_CONFIG
+}
+
+// Full bring-up. On success `cfg` (64 bytes) holds the touch IC configuration and the IC is enabled.
+// Returns E_OK or the first failing stage.
+fn bring_up(mmio: u64, cfg: u64) -> u64 {
+    if !shutdown(mmio) {
+        return E_QUIESCE
+    }
+    if !thcregs.wait32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_READY, thcregs.CONTROL_READY, SPINS_LONG) {
+        return E_READY
+    }
+    thcregs.wr32(mmio, thcregs.OFF_LTR, thcregs.ltr_word(LTR_ACTIVE_NS, LTR_IDLE_NS))
+    set_spi(mmio, BOOT_CLKDIV, true, thcregs.SPI_MODE_SINGLE)
+    thcregs.bits32(mmio, rx_reg(0, thcregs.RX_INIT), thcregs.RX_INIT_BIT31, thcregs.RX_INIT_BIT31)
+    thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_QUIESCE, 0)
+    if !thcregs.wait32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_IS_QUIESCED, 0, SPINS_LONG) {
+        return E_RELEASE
+    }
+    let rst: u64 = release_reset(mmio)
+    if rst != E_OK {
+        return rst
+    }
+    if !thcregs.wait32(mmio, rx_reg(0, thcregs.RX_STATUS), thcregs.RX_STATUS_READY, thcregs.RX_STATUS_READY, SPINS_LONG) {
+        return E_RX_READY
+    }
+    let got: u64 = fetch_device_cfg(mmio, cfg)
+    if got != E_OK {
+        return got
+    }
+    set_spi(mmio, thccfg.cfg_spi_clkdiv(cfg), thccfg.cfg_spi_clkdiv8(cfg), thccfg.cfg_spi_read_mode(cfg))
+    thcmem.st32((&touch_word[0]) as u64, 0, thccfg.touch_cfg_word(thccfg.cfg_touch(cfg), true))
+    if !spi_command(mmio, thcregs.SPI_CMD_WRITE, thccfg.CFG_OFF_TOUCH_CFG, 4, (&touch_word[0]) as u64) {
+        return E_SPI_CMD
+    }
+    return E_OK
+}
+
+// RX ring `ch`: reset indices, point the THC at the PRD table, leave the ring empty. PRDs of all
+// buffers must be filled already.
+fn rx_init(mmio: u64, ch: u64, prd_phys: u64, num_pages: u64) -> u64 {
+    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_CONTROL2), thcregs.RX_CTRL2_RESET)
+    thcregs.wr64_lohi(mmio, rx_reg(ch, thcregs.RX_ADDR), prd_phys)
+    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_NUM_BUFS), thcdma.NUM_RX_BUF - 1)
+    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_NUM_PRDS), num_pages - 1)
+    let head: u64 = thcregs.rd8(mmio, rx_reg(ch, thcregs.RX_HEAD))
+    if head != 0 {
+        return E_RING
+    }
+    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_TAIL), head ^ thcdma.WRAP_FLAG)
+    return E_OK
+}
+
+fn rx_enable(mmio: u64, ch: u64) -> u64 {
+    thcregs.bits8(mmio, rx_reg(ch, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE | thcregs.RX_CTRL_IRQ_ERROR | thcregs.RX_CTRL_IRQ_DATA,
+        thcregs.RX_CTRL_ENABLE | thcregs.RX_CTRL_IRQ_ERROR | thcregs.RX_CTRL_IRQ_DATA)
+    if !thcregs.wait32(mmio, rx_reg(ch, thcregs.RX_STATUS), thcregs.RX_STATUS_ENABLED, thcregs.RX_STATUS_ENABLED, SPINS_LONG) {
+        return E_RX_ENABLE
+    }
+    return E_OK
+}
+
+fn rx_stop(mmio: u64, ch: u64) {
+    thcregs.bits8(mmio, rx_reg(ch, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+}
+
+fn tx_init(mmio: u64, prd_phys: u64) {
+    thcregs.wr64_lohi(mmio, thcregs.OFF_DMA_TX, prd_phys)
+    thcregs.wr8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_NUM_PRDS, 0)
+}
+
+// Starts the transmission of the (already filled) TX buffer and waits until the THC took it.
+fn tx_send(mmio: u64) -> u64 {
+    thcregs.bits8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_CONTROL, thcregs.TX_SEND, thcregs.TX_SEND)
+    if !thcregs.wait8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_CONTROL, thcregs.TX_SEND, 0, SPINS_SHORT) {
+        return E_TX
+    }
+    thcregs.wr32(mmio, thcregs.OFF_DMA_TX_STATUS, thcregs.TX_STATUS_DONE)
+    return E_OK
+}

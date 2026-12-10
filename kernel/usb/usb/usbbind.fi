@@ -35,6 +35,7 @@ import usb.usb.usbdevbase
 import usb.usb.usbdevclass
 import usb.usb.usbdevenum
 import usb.usb.usbgone
+import usb.usb.mscreg
 import libc.regio
 import libc.numeric
 
@@ -110,9 +111,7 @@ const S_HEAL: u64 = 0x150
 
 const S_SVCBUSY: u64 = 0x158
 
-const S_MSCTAB: u64 = 0x188
-
-const MAX_MSC: u64 = 4
+const MAX_MSC: u64 = mscreg.MAX_MSC
 
 const D_PARENT: u64 = 200
 
@@ -314,6 +313,7 @@ fn versuch(state: u64, einheit: u64, armed: bool) -> u64 {
     var s_msix: [u8; 7] = "  irq=\0"
     var s_hcn: [u8; 6] = "  hc=\0"
     btusb.unplug_ctl(state, usbwin.cur(state))
+    usbuvc.window_reset(state)
     xhci.teardown(state)
     usbdevclass.hid_slots_reset()
     chdiag.bump(state, chdiag.F_PASSES)
@@ -324,11 +324,7 @@ fn versuch(state: u64, einheit: u64, armed: bool) -> u64 {
     usbdevenum.s(state, usbbase.S_NDEV, 0)
     usbdevenum.s(state, usbbase.S_KBD, 0)
     usbdevenum.s(state, usbbase.S_MOUSE, 0)
-    var mi: u64 = 0
-    while mi < MAX_MSC {
-        msc_slot_set(state, mi, 0)
-        mi = mi + 1
-    }
+    mscreg.clear_window()
     usbdevenum.s(state, usbbase.S_ATTACHED, 0)
     if !xhci.init_at(state, einheit, armed) {
         usbdiag.set_info(einheit, usbdiag.I_STATE, 2)
@@ -766,14 +762,14 @@ fn bind(state: u64, d: u64) {
     }
     if k == usbbase.DRV_MSC {
         if msc_start(state, d) {
-            let mi: u64 = msc_alloc(state)
+            let mi: u64 = mscreg.alloc()
             if mi >= MAX_MSC {
                 var s_voll: [u8; 27] = "usb: msc no free slot left\0"
                 serial.puts((&s_voll[0]) as u64)
                 serial.nl()
                 return
             }
-            msc_slot_set(state, mi, d + 1)
+            mscreg.set(mi, d + 1)
             usbdevenum.s(state, usbbase.S_MSCGEN, usbdevenum.g(state, usbbase.S_MSCGEN) + 1)
         }
         return
@@ -910,16 +906,7 @@ const CBW_SIG: u64 = 0x43425355
 const CSW_SIG: u64 = 0x53425355
 
 fn msc_slot(state: u64, i: u64) -> u64 {
-    if i >= MAX_MSC {
-        return 0
-    }
-    return usbdevenum.g(state, S_MSCTAB + i * 8)
-}
-
-fn msc_slot_set(state: u64, i: u64, v: u64) {
-    if i < MAX_MSC {
-        usbdevenum.s(state, S_MSCTAB + i * 8, v)
-    }
+    return mscreg.slot(i)
 }
 
 fn msc_ready_at(state: u64, i: u64) -> bool {
@@ -934,59 +921,28 @@ fn msc_blocks_at(state: u64, i: u64) -> u64 {
     if !msc_ready_at(state, i) {
         return 0
     }
-    return usbdevenum.dg(state, msc_dev_at(state, i), D_MSCBLK)
+    let prev: u64 = mscreg.enter(state, i)
+    let blocks: u64 = usbdevenum.dg(state, msc_dev_at(state, i), D_MSCBLK)
+    usbwin.restore(state, prev)
+    return blocks
 }
 
 fn msc_bsize_at(state: u64, i: u64) -> u64 {
     if !msc_ready_at(state, i) {
         return 0
     }
-    return usbdevenum.dg(state, msc_dev_at(state, i), D_MSCBS)
+    let prev: u64 = mscreg.enter(state, i)
+    let bsize: u64 = usbdevenum.dg(state, msc_dev_at(state, i), D_MSCBS)
+    usbwin.restore(state, prev)
+    return bsize
 }
 
 fn msc_count(state: u64) -> u64 {
-    var n: u64 = 0
-    var i: u64 = 0
-    while i < MAX_MSC {
-        if msc_slot(state, i) != 0 {
-            n = n + 1
-        }
-        i = i + 1
-    }
-    return n
-}
-
-fn msc_alloc(state: u64) -> u64 {
-    var i: u64 = 0
-    while i < MAX_MSC - 1 {
-        if msc_slot(state, i) == 0 {
-            return i
-        }
-        i = i + 1
-    }
-    return MAX_MSC
-}
-
-fn msc_slot_of_dev(state: u64, d: u64) -> u64 {
-    var i: u64 = 0
-    while i < MAX_MSC {
-        if msc_slot(state, i) == d + 1 {
-            return i
-        }
-        i = i + 1
-    }
-    return MAX_MSC
+    return mscreg.count()
 }
 
 fn msc_first(state: u64) -> u64 {
-    var i: u64 = 0
-    while i < MAX_MSC {
-        if msc_slot(state, i) != 0 {
-            return i
-        }
-        i = i + 1
-    }
-    return MAX_MSC
+    return mscreg.first()
 }
 
 fn msc_ready(state: u64) -> bool {
@@ -1265,6 +1221,13 @@ fn sense(state: u64, d: u64) -> u64 {
 }
 
 fn msc_sync_at(state: u64, i: u64) -> bool {
+    let prev: u64 = mscreg.enter(state, i)
+    let ok: bool = msc_sync_at_owned(state, i)
+    usbwin.restore(state, prev)
+    return ok
+}
+
+fn msc_sync_at_owned(state: u64, i: u64) -> bool {
     var s_sync: [u8; 18] = "usb: msc sync ok=\0"
     if !msc_ready_at(state, i) {
         return false
@@ -1282,6 +1245,13 @@ fn msc_sync_at(state: u64, i: u64) -> bool {
 }
 
 fn msc_read_at(state: u64, i: u64, lba: u64, dst: u64) -> bool {
+    let prev: u64 = mscreg.enter(state, i)
+    let ok: bool = msc_read_at_owned(state, i, lba, dst)
+    usbwin.restore(state, prev)
+    return ok
+}
+
+fn msc_read_at_owned(state: u64, i: u64, lba: u64, dst: u64) -> bool {
     if !msc_ready_at(state, i) {
         return false
     }
@@ -1303,6 +1273,13 @@ fn msc_blk_dev(i: u64) -> u64 {
 }
 
 fn msc_write_at(state: u64, i: u64, lba: u64, src: u64) -> bool {
+    let prev: u64 = mscreg.enter(state, i)
+    let ok: bool = msc_write_at_owned(state, i, lba, src)
+    usbwin.restore(state, prev)
+    return ok
+}
+
+fn msc_write_at_owned(state: u64, i: u64, lba: u64, src: u64) -> bool {
     if !wlock.allowed(msc_blk_dev(i)) {
         return false
     }
@@ -1392,9 +1369,9 @@ fn unplug_dev(state: u64, d: u64) {
     if usbdevenum.g(state, usbbase.S_MOUSE) == d + 1 {
         usbdevenum.s(state, usbbase.S_MOUSE, 0)
     }
-    let mi: u64 = msc_slot_of_dev(state, d)
+    let mi: u64 = mscreg.of_dev(d)
     if mi < MAX_MSC {
-        msc_slot_set(state, mi, 0)
+        mscreg.set(mi, 0)
         usbdevenum.ds(state, d, D_MSCBLK, 0)
         usbdevenum.ds(state, d, D_MSCBS, 0)
         usbdevenum.s(state, usbbase.S_MSCWEG, usbdevenum.g(state, usbbase.S_MSCWEG) + 1)

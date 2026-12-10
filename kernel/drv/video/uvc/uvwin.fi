@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.usbwin
+import drv.usb.xhci
+import drv.video.uvc.uvstate
+
+export { claim, owned_by, control, isoc_queue, isoc_lencell, isoc_flush, drain }
+
+// The camera may sit on any xHCI. Its state is global (one camera), but every xHCI call has to run in the window of the
+// controller that owns the camera: slot numbers and rings exist per controller. The V4L2 half calls in from the idle
+// loop and from user ioctls where no window is selected, so each call selects the owner and restores the caller's.
+
+// Called at bind time, inside the window that found the camera.
+fn claim(state: u64) {
+    uvstate.s(state, uvstate.S_CTL, usbwin.cur(state))
+}
+
+// Unplug of slot N on controller C must not detach a camera that has slot N on another controller.
+fn owned_by(state: u64, slot: u64) -> bool {
+    return uvstate.g(state, uvstate.S_SLOT) == slot && uvstate.g(state, uvstate.S_CTL) == usbwin.cur(state)
+}
+
+fn enter(state: u64) -> u64 {
+    return usbwin.select(state, uvstate.g(state, uvstate.S_CTL))
+}
+
+fn control(state: u64, bmreq: u64, req: u64, wvalue: u64, windex: u64, len: u64, dst: u64, in_dir: bool) -> i64 {
+    let prev: u64 = enter(state)
+    let r: i64 = xhci.control(state, uvstate.g(state, uvstate.S_SLOT), bmreq, req, wvalue, windex, len, dst, in_dir)
+    usbwin.restore(state, prev)
+    return r
+}
+
+fn isoc_queue(state: u64, buf: u64, len: u64) -> bool {
+    let prev: u64 = enter(state)
+    let ok: bool = xhci.isoc_queue(state, uvstate.g(state, uvstate.S_SLOT), uvstate.g(state, uvstate.S_DCI), buf, len)
+    usbwin.restore(state, prev)
+    return ok
+}
+
+fn isoc_lencell(state: u64) {
+    let prev: u64 = enter(state)
+    let _r: bool = xhci.isoc_lencell(state, uvstate.g(state, uvstate.S_SLOT), uvstate.g(state, uvstate.S_DCI))
+    usbwin.restore(state, prev)
+}
+
+fn isoc_flush(state: u64) {
+    let prev: u64 = enter(state)
+    let _r: bool = xhci.isoc_flush(state, uvstate.g(state, uvstate.S_SLOT), uvstate.g(state, uvstate.S_DCI))
+    usbwin.restore(state, prev)
+}
+
+fn drain(state: u64) {
+    let prev: u64 = enter(state)
+    let _n: u64 = xhci.drain(state)
+    usbwin.restore(state, prev)
+}

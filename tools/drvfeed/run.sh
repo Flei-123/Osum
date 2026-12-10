@@ -26,7 +26,7 @@ PORT=${DRVFEED_PORT:-$(( 21000 + ($$ % 900) ))}
 echo "== 1. build =="
 bash tools/module/build.sh "$D/fwdemo.omod" --source module/store/fwdemo.fi > "$D/m.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -3 "$D/m.txt"; }
 bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m2.txt" 2>&1 && ok "edudemo module builds and is signed" || bad "edudemo module"
-bash tools/module/build.sh "$D/intelthc.omod" --source module/thc/intelthc.fi --name intelthc > "$D/m3.txt" 2>&1 && ok "intelthc module builds and is signed" || { bad "intelthc module"; tail -5 "$D/m3.txt"; }
+bash tools/module/build.sh "$D/intelthc.omod" --source module/store/intelthc.fi --libdir lib/thc --libdir module/store/thcmod --name intelthc > "$D/m3.txt" 2>&1 && ok "intelthc module builds and is signed" || { bad "intelthc module"; tail -5 "$D/m3.txt"; }
 PROGS="sh cat echo ls cp rm mkdir sleep drvctl drvfeed ota"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build ($PROGS)" || { bad "programs"; head -10 "$D/b.txt"; echo "DRVFEED: $pass passed, $fail failed"; exit 1; }
@@ -287,12 +287,12 @@ has "$D/p.thcok" "drvfeed: installed intelthc" "thc with input right: installed 
 has "$D/p.thcok" "drvfeed: bound now" "thc with input right: bound live via drvstore"
 has "$T" "intelthc: bounds s=3 x=3 z=3" "thc: k_input_touch bounds checks reject bad slot/coord/max"
 has "$T" "intelthc: ready" "thc: module initialized and registered poll hook"
-has "$T" "intelthc: dispatched frames=4 rc=0" "thc: poll hook drained DMA ring and parsed 4 HID 0x0D frames"
+has "$T" "intelthc: dispatched frames=3 rc=0 events=3" "thc: poll hook drained the RX ring: descriptor + 2 reports, 3 pen events decoded"
 has "$D/p.thcok" "drv=intelthc src=store bind=bound" "thc: /proc/drivers shows intelthc bound"
-has "$D/p.thcok" "touches=2 reports=4 drops=0" "thc: synthetic multi-touch and stylus events reached hidin"
+has "$D/p.thcok" "moves=2 wheels=0 touches=0 reports=3 drops=0" "thc: synthetic pen events reached hidin"
 part "$T" THCUNLOAD END > "$D/p.thcunload"
 has "$T" "intelthc: exit unreg=0" "thc: unload cleanly unregistered poll hook"
-has "$T" "drvstore: frames reclaimed intelthc 2" "thc: unload cleanly reclaimed both DMA frame runs (PRD + RX ring)"
+has "$T" "drvstore: frames reclaimed intelthc 3" "thc: unload cleanly reclaimed all DMA frame runs (RX PRD, RX buffers, TX)"
 hasnot "$T" "EXCEPTION" "thc: no kernel exception"
 echo "DRVFEED: $pass passed, $fail failed"
 [ "$fail" = 0 ]
