@@ -116,6 +116,7 @@ chk "network back after the last wake: DHCP lease and ping replies" 1 "$(section
 chk "/proc/sleep: cycles=$CYCLES" 1 "$(section lid SLEEP END | grep -ac "^cycles $CYCLES\$")"
 chk "/proc/sleep right after boot: lid open (1), not unknown (2)" 1 "$(section lid BOOTSLEEP BOOTEND | grep -ac '^lid 1$')"
 chk "/proc/sleep: no failed _LID evaluation" 1 "$(section lid SLEEP END | grep -ac '^lid_errors 0$')"
+chk "/proc/sleep: no AML error recorded for _LID" 1 "$(section lid SLEEP END | grep -ac '^lid_aml_error 0$')"
 chk "/proc/sleep: lid open (1) at the end" 1 "$(section lid SLEEP END | grep -ac '^lid 1$')"
 
 echo "== 2. default: standby only turns the screen and backlight off =="
