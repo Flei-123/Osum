@@ -21,15 +21,18 @@ DONE_TEXT="t=Fertig. ${BRAND_PRODUCT} liegt auf der Platte."
 # Window origin of the wig app inside the 1280x800 screen (same offsets as tools/install/guistick.sh).
 WIN_X=42
 WIN_Y=62
-TAB_BESIDE_ID=11
+# The installer reports its rects once at start (rect id = scene node index, not the key); kind 7 = tab,
+# in order whole / beside / reuse.
+TAB_KIND=7
+TAB_BESIDE_NTH=2
 
 build() {
     mkdir -p "$2"
     ( cd "$1" && bash tools/usbimg/build.sh "$2" > "$2.log" 2>&1 )
 }
 clean() { tr -d '\000' < "$1"; }
-rect_center() {
-    clean "$1" | grep -aoE "installer: rect id=$2 kind=[0-9]+ x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" | tail -n 1 \
+nth_rect_center() {
+    clean "$1" | grep -aoE "installer: rect id=[0-9]+ kind=$2 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" | sed -n "$3p" \
         | awk -v ox="$WIN_X" -v oy="$WIN_Y" '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", ox + a[2] + c[2]/2, oy + b[2] + d[2]/2 }'
 }
 wait_for() {
@@ -56,13 +59,15 @@ run_case() {
     wait_for "$ser" '^installer: \(done\|ERROR\|reason=\)' 300
     sleep 3
     local at
-    at=$(rect_center "$ser" "$TAB_BESIDE_ID")
+    at=$(nth_rect_center "$ser" "$TAB_KIND" "$TAB_BESIDE_NTH")
     clean "$ser" | wc -l > "$ser.mark"
     if [ -n "$at" ]; then
         python3 tools/themestore/click.py "$at" > "$OUT/c.txt"
         python3 tools/wm/monitor.py "$sock" "$OUT/c.txt" > "$OUT/c.log" 2>&1
         wait_for "$ser" '^installer: gone=1' 30
         sleep 3
+    else
+        echo "        no tab rect in the serial log"
     fi
     kill $QP 2>/dev/null; wait $QP 2>/dev/null; QP=""
 }
