@@ -10,5 +10,5 @@ Counter-proof: the build before the fix only tried `/dev/nvme01` (never resolved
 - Entry point: `run.sh` (registered as `otaesp` in `tools/qa/gates.tsv`); run under `/root/jarvis/bin/heavy`.
 - Reuse builds with `NEW=<dir> OLD=<dir>` (output dirs of `tools/usbimg/build.sh`); `OTAESP_OLD_REF` picks the
   counter-proof commit (default b704734d5, the last main before the fix).
-- The guest boots with the `nvme` word: without it the controller is only brought up on demand and `/dev/nvme0`
-  cannot be opened before the first mount (an installed Surface boots from the NVMe, so it is always up there).
+- The guest must NOT boot with the `nvme` word: that runs the NVMe self-test, which formats the disk and destroys the GPT.
+  The controller of a data disk is brought up by `ota` itself (`diskup.bring_up` in `espspace.esp_number`).

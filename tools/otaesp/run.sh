@@ -55,7 +55,7 @@ run_guest() {
     local bau=$1 disk=$2 ser=$3 limit=$4
     : > "$ser"
     timeout 900 $QEMU_X86 -m 512 -kernel "$bau/osum.mb" -initrd "$bau/root.img" \
-        -append "modfs osum vfs gfx wm wig wmhold wmdauer wighalt=1800 nvme nokbd nosched noproc nofs lang=en uiscale=1 wigapp=/bin/ota,system,esp" \
+        -append "modfs osum vfs gfx wm wig wmhold wmdauer wighalt=1800 nokbd nosched noproc nofs lang=en uiscale=1 wigapp=/bin/ota,system,esp" \
         -serial "file:$ser" -display none -no-reboot -device VGA,edid=on,xres=1280,yres=800,vgamem_mb=32 \
         -drive "file=$disk,format=raw,if=none,id=nv0" -device nvme,drive=nv0,serial=otaesp > "$ser.qemu" 2>&1 &
     QP=$!
