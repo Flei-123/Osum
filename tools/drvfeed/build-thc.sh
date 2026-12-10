@@ -29,7 +29,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 OMOD="$WORK/intelthc.omod"
-bash tools/module/build.sh "$OMOD" --quelle module/thc/intelthc.fi --name intelthc --seed "$SEED"
+bash tools/module/build.sh "$OMOD" --source module/thc/intelthc.fi --name intelthc --seed "$SEED"
 
 python3 tools/drvstore/mkpkg.py build "$OUTDIR" \
     --name intelthc \

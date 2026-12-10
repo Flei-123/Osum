@@ -4,8 +4,8 @@ Purpose: build and sign `.omod` files, build the signed revocation list, and gen
 trusted-key policy compiled into every kernel (`lib/modpolicy/policydata.fi`).
 
 ## Entry points
-- `build.sh <out.omod> --source <file.fi> [--seed FILE]` — compile one module and sign it (`mkomod.py bauen`).
-- `mkomod.py` — `.omod` container + Ed25519 signature; `zeigen` prints a file.
+- `build.sh <out.omod> --source <file.fi> [--seed FILE]` — compile one module and sign it (`mkomod.py build`; extra options go to it, e.g. `--flip-sig`).
+- `mkomod.py` — `.omod` container + Ed25519 signature; `show` prints a file.
 - `mksperre.py` — signed `/lib/omod.sperre` revocation list.
 - `mkpolicy.py <out> --profile release|transition|test` — trusted keys (`keys.<profile>`) + `banfloor.txt` -> policy. Release refuses keys from `keys.revoked`. Called by `tools/build-kernel.sh` (`--key-profile`).
 - `signkey.py seed dev|release | default-seed | pub <seed>` — where the private seeds live.

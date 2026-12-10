@@ -38,7 +38,7 @@ herunterladen."*
 | `kernel/ps2m-aus.fi` | 346 | **der Stummel.** Dieselben 31 Ausfuhren wie `ps2m.fi`, kein Treiber darin |
 | `module/ps2maus.fi` | 219 | **das Modul.** Enthält eine Zeile Treiber: `import ps2m` |
 | `module/ps2maus-fremd.fi` | 187 | die Gegenprobe mit einem Namen, den der Kern nicht anbietet |
-| `tools/module/mkomod.py` | 257 | `.omod` bauen und signieren, samt allen kaputten Fassungen |
+| `tools/module/mkomod.py` | 257 | `.omod` bauen und signieren (`build`/`show`), samt allen kaputten Fassungen |
 | `tools/module/build.sh` | 95 | den Modulbaum zusammenstellen und übersetzen |
 | `tools/module/run.sh` | 381 | die Abnahme, zehn Abschnitte |
 | `tools/module/package.sh` | 117 | `.omod` → `.opk` → Speicher → Platte |
