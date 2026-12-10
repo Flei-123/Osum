@@ -307,7 +307,18 @@ xe/Arc 99-162 pw; ARM and the own GPU come on top.
 - Nova: https://rust-for-linux.com/nova-gpu-driver , https://www.phoronix.com/news/Nova-Driver-LPC-2026
 - Intel xe force_probe on Tiger Lake: https://github.com/NixOS/nixos-hardware/issues/1278 , https://dgpu-docs.intel.com/overview/supported-hardware/xe-driver-gpus.html
 
-## 15. Roadmap mapping (group GPU/Grafik)
+## 15. Roadmap mapping (group GPU/Grafik, clean-up 10.12.2026)
 
-Filled in by the roadmap clean-up of 10.12.2026: every open item carries its stage tag (G1..G10) in the
-text; superseded native-engine items are closed with a pointer to G4.
+- New stage items: r1411 G1, r1412 G2, r1413 G3, r1414 G4a, r1415 G4b, r1416 G4c, r1417 G5, r1418 G6, r1419 G7,
+  r1420 G8, r1421 G9, r1422 G10. Each note lists the older items it absorbs (e.g. G1: r31, r958, r964, r963,
+  r951, r1032, r1039, r987; G2: r33, r34, r35, r974, r933, r993; G6: r927; G8: r809).
+- Closed as done (already on main): r921 (virtio-gpu uAPI), r924 (Mesa virgl + EGL + wayd dmabuf), r957 (Mesa build).
+- Merged: r32 (old stage 3-6 umbrella) and r928 (own Haswell port) removed, replaced by G3-G7 / G4c.
+- Parked in group "GPU/Grafik geparkt" until the Boss decides need 1 (section 12): native Intel engine work
+  r27 r28 r119 r433 r608 r611 r805 r806 r808 r925 r1120-r1123 r610, and the kernel-internal virgl compositor
+  r922 r923 r932 r938 r950 r952 r953.
+- Stays as native display / prerequisite: r29 r30 r609 r612 r694 r889 r1259 r1350 (native Intel display is the
+  safe fallback), dEQP items r1014-r1041, r960, r962, r973, r992.
+- Moved out of the group (not GPU): WLAN r465-r473 -> Netz/WLAN; r223 r253 r265 r389 r488 r599 r673 r674 -> UI;
+  r425 -> Store; r510 -> Speed; r840 r842 -> Store/OTA.
+- Boss needs: Intel via i915/linuxkpi, AMD test device, Zink exceptions, own-GPU userspace (section 12).
