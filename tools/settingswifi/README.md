@@ -6,4 +6,4 @@ Gate `settingswifi` (QEMU): the Settings Wi-Fi page with and without a (fake, `i
 - `check.py` — OCR judge for one screenshot (message / Refresh / Connect visible).
 - `ids.py` — the page's binding ids/buffers must line up with the adapter tables.
 
-Password field width: with an adapter the field must fill its row (`settings: rect name=wpw ... w=` >= 200 at 1280x800); the no-`fill_row` mutant (`mutwpw1`) must stay narrower.
+Password field width: once the adapter appears on the open page (hotplug runs `hot1`/`hot2`) the field must fill its row (`settings: rect name=wpw ... w=` >= 200); the no-`fill_row` mutant (`mutwpw1`, also a hotplug run) must stay narrower.

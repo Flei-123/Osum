@@ -148,7 +148,7 @@ SLOW=(
     "hot1 1 $NARROW_RES $DESIGNBUILD hot"
     "hot2 2 $WIDE_RES $DESIGNBUILD hot"
     "muthot1 1 $NARROW_RES $HOT_MUT_BUILD hot"
-    "mutwpw1 1 $NARROW_RES $WPW_MUT_BUILD yes"
+    "mutwpw1 1 $NARROW_RES $WPW_MUT_BUILD hot"
 )
 running=0
 for spec in "${SLOW[@]}"; do
@@ -183,12 +183,14 @@ judge hot2 noadapter "hotplug scale 2, before the adapter appears: message shown
 judge hot2 adapter "hotplug scale 2, adapter appeared while the page is open: buttons shown, message gone" green hot1
 judge hot2 noadapter "hotplug scale 2, adapter vanished while the page is open: message back, buttons hidden" green hot2
 judge muthot1 adapter "counter-probe: page without the Wi-Fi poll never shows the appeared adapter" red hot1
-# Password field width from the settings rect report (`rect name=wpw ... w=`); the last layout wins.
+# Password field width from the settings rect report (`rect name=wpw ... w=`), taken from the hotplug runs:
+# the report right after a page switch still carries the previous page's nodes, only the adapter
+# appearing on the open page re-reports the final layout. The last wpw line is from before "gone".
 FIELD_MIN_W=200
 field_w() {
     grep -ao "rect name=wpw x=[0-9]* y=[0-9]* w=[0-9]*" "$OUT/$1/serial.txt" 2>/dev/null | tail -n 1 | sed 's/.*w=//'
 }
-for n in adapter1 adapter2; do
+for n in hot1 hot2; do
     w=$(field_w $n)
     [ -n "$w" ] && [ "$w" -ge "$FIELD_MIN_W" ] && ok "$n: password field fills its row (w=$w)" || bad "$n: password field too narrow (w=${w:-none})"
 done
