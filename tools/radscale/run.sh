@@ -11,9 +11,11 @@
 # scaled uitheme.metric() into fUi (the bug that turned every row into a pill) must fail.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/summary.sh; summary_begin RADSCALE
 D=$(mktemp -d); CP="$D/counter"
 cleanup() { git worktree remove --force "$CP" >/dev/null 2>&1; rm -rf "$D"; }
-trap cleanup EXIT
+trap 'summary_guard; cleanup; summary_exit_status || exit 1' EXIT
+CHECKS_MIN=43   # 14 per scale (4 theme radii, row radius, contrast, 8 corner pixels) + counter-proof
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -26,9 +28,9 @@ shoot() {
     # running until the trace line says a selected row was painted. shape=osum is the product
     # default (preset tageslicht); alltag alone would boot modern.shape. The trace is written when
     # the row is painted into the window buffer, not when it reaches the screen: under TCG a
-    # 3 s wait still caught an empty window, so kvm + 8 s.
+    # 3 s wait still caught an empty window (and accel=kvm took no screenshot at all).
     (cd "$1" && bash tools/alltag/build.sh "$2" mode=light shape=osum res="$4" uiscale="$3" uitrace=yes hold=no \
-        accel=kvm "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=8 \
+        "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=10 \
         extra="wigapp=/bin/taskmgr") > "$2.log" 2>&1
 }
 
@@ -65,5 +67,4 @@ else
     [ "$nred" -ge 3 ] && ok "counter-proof: old radius copy fails $nred checks (the gate measures the fix)" \
         || bad "counter-proof: old radius copy fails only $nred checks"
 fi
-echo "RADSCALE: $pass passed, $fail failed"
-[ "$fail" = 0 ]
+summary_emit "$pass" "$fail" "$CHECKS_MIN"
