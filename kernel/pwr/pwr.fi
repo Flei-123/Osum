@@ -14,9 +14,10 @@ import arch.cpu
 import gfx.gfx
 import pwr.idlestat
 import pwr.mwaitcaps
+import pwr.cstate
 
 export {
-    probe, ready, cpuid_ecx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
+    probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
     idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, tick,
     set_bright, set_blank_after, blank, unblank, screen_tick, screen_work, scale_rgb,
     PW_BLANKED, PW_BLANKS, PW_LASTACT, PW_BLANKAFTER,
@@ -335,6 +336,16 @@ fn apply_here(state: u64) {
     write_thread(state, g(state, PW_PROFILE))
 }
 
+// Performance keeps the old "C1 only" promise; otherwise the _CST governor
+// picks by residency like Linux acpi_idle. Without ARAT the LAPIC timer stops
+// in C2/C3 and there is no broadcast tick, so those states are off limits.
+fn cstate_cap_of(state: u64, prof: u64) -> u64 {
+    if prof == PROF_PERF || (g(state, PW_CAPS) & C_ARAT) == 0 {
+        return 1
+    }
+    return 3
+}
+
 fn apply(state: u64) {
     let prof: u64 = g(state, PW_PROFILE)
 
@@ -344,6 +355,7 @@ fn apply(state: u64) {
     s(state, PW_MISCBACK, rdmsr(state, IA32_MISC_ENABLE))
 
     write_thread(state, prof)
+    cstate.set_type_cap(cstate_cap_of(state, prof))
     if (g(state, PW_CAPS) & C_HWP) != 0 {
         s(state, PW_HWPREQ, hwp_word(state, prof))
         s(state, PW_HWPBACK, rdmsr(state, IA32_HWP_REQUEST))
@@ -481,6 +493,9 @@ fn idle_wait(state: u64, allow: bool) {
     bump(state, PW_IDLERUNS)
     tick(state)
     let me: u64 = cpu.here(state)
+    if allow && cstate.enter(state, me, idle_line(state)) {
+        return
+    }
     if allow && (g(state, PW_CAPS) & C_MONITOR) != 0 {
         let line: u64 = state + ksgfx.K18_OFF + PW_MONLINE + me * 64
         let hint: u64 = mwait_hint(state, false)
