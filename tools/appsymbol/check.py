@@ -22,11 +22,18 @@ def literal(src, name):
     return m.group(1) if m else None
 
 
+def registry_dirs(app):
+    """Symbol folders the image build registers under /usr/share/appreg/<app> (appreg.symbol_for reads them first)."""
+    for table in ("tools/svg/apps.tsv", "tools/appreg/alias.tsv"):
+        for line in (ROOT / table).read_text().splitlines():
+            cols = line.split("\t")
+            if cols[0] == app and not line.startswith("#"):
+                yield ROOT / cols[-1]
+
+
 def bundle_has_symbol(app):
-    for d in (ROOT / "assets/apps" / (app + ".osp"), ROOT / "pakete" / app):
-        if any((d / f).is_file() for f in SYMBOL_FILES):
-            return True
-    return False
+    dirs = (ROOT / "assets/apps" / (app + ".osp"), ROOT / "pakete" / app, *registry_dirs(app))
+    return any((d / f).is_file() for d in dirs for f in SYMBOL_FILES)
 
 
 def offenders():

@@ -108,7 +108,7 @@ check_hdraw() {
 
 check_kernel_wm() {
     [[ -f kernel/ui/wm.fi ]] || return 0
-    grep -qE '^import fui\.core' kernel/ui/wm.fi \
+    grep -qE '^import fui[.]core' kernel/ui/wm.fi \
         || fail "kernel/ui/wm.fi does not import fui.core (draws its caption glyphs itself)"
     local raw
     raw=$(awk -v list="$KERNEL_SHAPES" '
