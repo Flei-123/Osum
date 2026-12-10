@@ -12,6 +12,9 @@ MIN_FAN_WIDTH_PCT = 70
 INK_DISTANCE = 90
 # A 1 px gap between two 2 px arcs keeps about a quarter of the ink after anti-aliasing (distance ~150): count only solid pixels as run ink.
 FAN_INK_DISTANCE = 200
+# Columns either side of the dot column searched for an arc's ink: a 16 px Fluent arc meets that column
+# at a half pixel, so its antialiased apex there is grey although the arc is fully lit.
+ARC_INK_REACH = 2
 # Lit parts differ by anti-aliasing only (a 1.5 px stroke peaks at 60..100 % coverage); unlit ones are far lighter.
 SAME_COLOUR_DISTANCE = 120
 # Tray icon cell in points; the battery field continues with the percentage text behind it.
@@ -55,8 +58,10 @@ def fan_runs(image, x, y, size):
             runs.append({"colour": pixels[column, j], "top": j, "bottom": j})
         elif ink:
             runs[-1]["top"] = j
-            if distance(pixels[column, j], background) > distance(runs[-1]["colour"], background):
-                runs[-1]["colour"] = pixels[column, j]
+        if ink:
+            for i in range(column - ARC_INK_REACH, column + ARC_INK_REACH + 1):
+                if distance(pixels[i, j], background) > distance(runs[-1]["colour"], background):
+                    runs[-1]["colour"] = pixels[i, j]
         inside = ink
     return runs, ink_width(pixels, x, y, size, background)
 
