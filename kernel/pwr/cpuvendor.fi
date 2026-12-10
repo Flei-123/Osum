@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+export {
+    VENDOR_OTHER, VENDOR_INTEL, VENDOR_AMD, VENDOR_HYGON,
+    vendor, family, mwait_usable, mwait_hint_supported, AMD_ZEN_FAMILY
+}
+
+const VENDOR_OTHER: u64 = 0
+const VENDOR_INTEL: u64 = 1
+const VENDOR_AMD: u64 = 2
+const VENDOR_HYGON: u64 = 3
+
+// CPUID(0).EBX: first four bytes of the vendor string ("Genu", "Auth", "Hygo").
+const EBX_INTEL: u64 = 0x756E6547
+const EBX_AMD: u64 = 0x68747541
+const EBX_HYGON: u64 = 0x6F677948
+
+const AMD_ZEN_FAMILY: u64 = 0x17
+const EXTENDED_FAMILY_BASE: u64 = 0xF
+const CPUID1_ECX_MONITOR: u64 = 8
+const CPUID5_ECX_EXTENSIONS: u64 = 1
+const CPUID5_ECX_IRQ_BREAK: u64 = 2
+const SUBSTATE_BITS: u64 = 4
+const SUBSTATE_MASK: u64 = 0xF
+
+fn cpuid_eax(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rax\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & 0xFFFFFFFF
+}
+
+fn cpuid_ebx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rbx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & 0xFFFFFFFF
+}
+
+fn cpuid_ecx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rcx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & 0xFFFFFFFF
+}
+
+fn cpuid_edx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rdx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & 0xFFFFFFFF
+}
+
+fn vendor() -> u64 {
+    let b: u64 = cpuid_ebx(0)
+    if b == EBX_INTEL {
+        return VENDOR_INTEL
+    }
+    if b == EBX_AMD {
+        return VENDOR_AMD
+    }
+    if b == EBX_HYGON {
+        return VENDOR_HYGON
+    }
+    return VENDOR_OTHER
+}
+
+fn family() -> u64 {
+    let a: u64 = cpuid_eax(1)
+    let base: u64 = (a >> 8) & 0xF
+    if base != EXTENDED_FAMILY_BASE {
+        return base
+    }
+    return base + ((a >> 20) & 0xFF)
+}
+
+// MWAIT may only serve as an idle entry when it wakes on a masked interrupt
+// (ECX bit 0 of MWAIT); otherwise the idle path would need IF=1 and race.
+fn mwait_usable() -> bool {
+    if (cpuid_ecx(1) & CPUID1_ECX_MONITOR) == 0 || cpuid_eax(0) < 5 {
+        return false
+    }
+    let c: u64 = cpuid_ecx(5)
+    return (c & CPUID5_ECX_EXTENSIONS) != 0 && (c & CPUID5_ECX_IRQ_BREAK) != 0
+}
+
+// Same check as Linux acpi_processor_ffh_cstate_probe_cpu: CPUID(5).EDX holds
+// one sub-state count nibble per MWAIT C-state; zero means the firmware hint
+// is not backed by hardware (Zen reports zero here, so FFH C1 becomes HLT).
+fn mwait_hint_supported(hint: u64) -> bool {
+    if !mwait_usable() {
+        return false
+    }
+    let cstate: u64 = ((hint >> SUBSTATE_BITS) & SUBSTATE_MASK) + 1
+    let substates: u64 = (cpuid_edx(5) >> (cstate * SUBSTATE_BITS)) & SUBSTATE_MASK
+    return substates != 0 && substates >= (hint & SUBSTATE_MASK)
+}
