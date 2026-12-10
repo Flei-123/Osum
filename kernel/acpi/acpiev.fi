@@ -36,7 +36,7 @@ import libc.numeric
 
 export {
     stage, pump, irq, shared, ready, why, sci_gsi, gpe_armed, events, wakeups,
-    lid_state, lid_present, lid_errors, batt_percent, batt_valid, batt_raw_full, batt_raw_rem, batt_full, batt_bif_status, batt_bst_status, batt_bif_error, batt_bst_error, batt_state, batt_present,
+    lid_state, lid_present, lid_errors, lid_aml_error, lid_aml_ctx, batt_percent, batt_valid, batt_raw_full, batt_raw_rem, batt_full, batt_bif_status, batt_bst_status, batt_bif_error, batt_bst_error, batt_state, batt_present,
     ac_online, button_pending, button_take, take_change, changed,
     EV_NONE, EV_BUTTON, EV_LID, EV_BATT, EV_AC,
     LID_OPEN, LID_CLOSED, LID_UNKNOWN,
@@ -105,6 +105,8 @@ const E_BIFERR: u64 = 1368
 const E_BSTERR: u64 = 1376
 const E_LIDPOLL: u64 = 1384
 const E_LIDERR: u64 = 1392
+const E_LIDAML: u64 = 1400
+const E_LIDCTX: u64 = 1408
 const LID_POLL_MS: u64 = 500
 const BONLY_STORM: u64 = 64
 const E_BTNN: u64 = 1144
@@ -218,6 +220,15 @@ fn lid_state(state: u64) -> u64 {
 // Failed `_LID` evaluations since boot; `lid_state` stays LID_UNKNOWN until one succeeds.
 fn lid_errors(state: u64) -> u64 {
     return g(state, E_LIDERR)
+}
+
+// AML error code and context (opcode or CTX_REGION|space) of the latest failed `_LID` evaluation.
+fn lid_aml_error(state: u64) -> u64 {
+    return g(state, E_LIDAML)
+}
+
+fn lid_aml_ctx(state: u64) -> u64 {
+    return g(state, E_LIDCTX)
 }
 
 fn lid_present(state: u64) -> bool {
@@ -1231,7 +1242,11 @@ fn read_lid(state: u64) {
         return
     }
     var r: [u64; 3] = [0 as u64; 3]
+    // The Surface never answers `_LID`: keep why, or the failure is invisible after err_clear.
+    amlns.err_ctx_clear(state)
     if !aml.eval_node(state, m, (&r[0]) as u64) {
+        s(state, E_LIDAML, amlns.err(state))
+        s(state, E_LIDCTX, amlns.err_ctx(state))
         amlns.err_clear(state)
         s(state, E_LIDERR, g(state, E_LIDERR) + 1)
         return
