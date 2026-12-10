@@ -13,6 +13,8 @@ GRID = 24.0
 BODY_X0, BODY_X1 = 17.0, 19.5
 # Where the marks reach above the body: bolt/plug in the middle, leaf on the left.
 MARK_COLUMNS = {"charging": (7.0, 16.0), "plugged": (7.0, 16.0), "low": (1.5, 11.0)}
+# Minimum ink above the body per scale^2: the leaf tip clears the top by only 1.6 grid units (1 px at 16 px).
+MARK_MIN = {"charging": 3, "plugged": 3, "low": 1}
 # fUi battery glyph names per state (ds_symbol.battery_glyph); the discharging one by percent.
 STATE_GLYPH = {"charging": "battery_charge", "plugged": "battery_plug", "low": "battery_saver"}
 
@@ -119,5 +121,5 @@ if state == "discharging":
 else:
     lo, hi = MARK_COLUMNS[state]
     above = sum(1 for x, y in ink if y < top and col(lo) <= x < col(hi))
-    say(above >= 3 * scale * scale, "%s: the mark reaches above the battery top (%d px)" % (state, above))
+    say(above >= MARK_MIN[state] * scale * scale, "%s: the mark reaches above the battery top (%d px)" % (state, above))
 finish()
