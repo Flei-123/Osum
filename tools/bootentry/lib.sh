@@ -35,6 +35,19 @@ be_orientos_esp() {
     mcopy -i "$img@@$BE_PART_OFF" "$dir/osboot.cfg" ::osboot.cfg
 }
 
+# be_stick_esp <img> <osboot.efi>: live stick layout (kernel at the root), menu shown so the
+# "installed" entry can be picked; default entry 1 boots the stick itself.
+be_stick_esp() {
+    local img=$1 efi=$2 dir
+    dir=$(dirname "$img")
+    be_disk "$img"
+    mmd -i "$img@@$BE_PART_OFF" ::EFI ::EFI/BOOT
+    mcopy -i "$img@@$BE_PART_OFF" "$efi" ::EFI/BOOT/BOOTX64.EFI
+    mcopy -i "$img@@$BE_PART_OFF" "$dir/osum.mb" ::osum.mb
+    printf 'timeout 3\nmenu shown\nkeywait 0\nentry Live\nkernel /osum.mb\ncmdline livestick\n' > "$dir/stick.cfg"
+    mcopy -i "$img@@$BE_PART_OFF" "$dir/stick.cfg" ::osboot.cfg
+}
+
 be_add_windows() {
     local img=$1 dir
     dir=$(dirname "$img")
@@ -43,12 +56,16 @@ be_add_windows() {
     mcopy -i "$img@@$BE_PART_OFF" "$dir/bootmgfw.efi" ::EFI/Microsoft/Boot/bootmgfw.efi
 }
 
-# be_start <dir> <name> <vars> <esp-bus nvme|usb> [extra disk image]
+# be_start <dir> <name> <vars> <esp-bus nvme|usb> [extra NVMe disk image]
 be_start() {
     local dir=$1 name=$2 vars=$3 bus=$4 extra=${5:-} dev
     dev="-device nvme,drive=esp,serial=beesp"
-    [ "$bus" = usb ] && dev="-device qemu-xhci -device usb-storage,drive=esp"
-    [ -n "$extra" ] && dev="$dev -drive file=$extra,format=raw,if=none,id=win -device nvme,drive=win,serial=bewin"
+    # bootindex keeps the stick first even after osboot put "OrientOS" in front of BootOrder,
+    # like a user picking the stick in the firmware boot menu. OVMF then rebuilds BootOrder from
+    # the bootindex list and deletes options on unlisted disks, so the extra disk is listed too.
+    local idx=""
+    [ "$bus" = usb ] && dev="-device qemu-xhci -device usb-storage,drive=esp,bootindex=0" && idx=",bootindex=1"
+    [ -n "$extra" ] && dev="$dev -drive file=$extra,format=raw,if=none,id=win -device nvme,drive=win,serial=bewin$idx"
     rm -f "$dir/$name.txt" "$dir/$name.mon"
     qemu-system-x86_64 "${BE_KVM[@]}" -machine q35 -m 1024 -net none \
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$BE_CODE" \
