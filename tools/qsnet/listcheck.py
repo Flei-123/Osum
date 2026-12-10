@@ -29,7 +29,7 @@ def snapshots(lines):
 
 def main():
     serial = open(sys.argv[1], "rb").read().decode("latin1")
-    sc = int(sys.argv[2])
+    sc = 1.5 if sys.argv[2] == "15" else int(sys.argv[2])
     lines = serial.splitlines()
     out = []
 

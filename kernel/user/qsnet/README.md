@@ -11,4 +11,6 @@ Quick-settings network panel. `kernel/user/qsnet.fi` keeps the export block and 
 - `qsnpanel`: list, password and saved-network panels, `poll`.
 - `qsntrace`: trace boxes for the gate witness.
 
-Siblings `qsnetplan`, `qsnetdraw`, `qsnetfake` stay in `kernel/user/`. Gates: `qsnet`, `settingswifi`, `rowscroll`.
+Siblings `qsnetplan`, `qsnetdraw`, `qsnetfake` stay in `kernel/user/`. Gates: `qsnet`, `qsnetwifi`, `qsnetlist` (scales 1, 150 %, 2), `settingswifi`, `rowscroll`.
+
+Rules: rows, the current-network tile and the switch are `flat_tile`s that paint everything themselves, so they get no widget label (it showed through the hover plate and drew every name twice). The list pane is sized in device pixels via `fuiscene.pane_open_sized`.

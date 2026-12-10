@@ -10,8 +10,10 @@ pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
-SCALE=${1:-1}
+SCALE=${1:-1}   # 1, 2 or 15 (= 150 percent, picked by the kernel from a 293x165 mm EDID)
 RES=1280x800; [ "$SCALE" != 1 ] && RES=1920x1080
+SCALE_ARG="uiscale=$SCALE"; EDID_ARG=""
+if [ "$SCALE" = 15 ]; then SCALE_ARG=""; EDID_ARG=" edid=$(python3 -I tools/fracscale/edid.py 293 165)"; fi
 HALT=400; [ "$SCALE" != 1 ] && HALT=800
 FAKE_COUNT=${QSNETLIST_FAKE:-14}
 
@@ -51,7 +53,7 @@ printf 'P\t1\tFake-01\tsecretpass1\nP\t0\tFake-02\tsecretpass2\n' > "$TMPD/profi
 D="$TMPD/out"
 mkdir -p "$D"
 AUDIT_PROC=1 AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$TMPD/blobs/v7.bin /etc/qsnetfake=$TMPD/fakecount /etc/wlan.profiles=$TMPD/profiles" \
-    bash tools/design/audit.sh "$D" accel=kvm uitrace=yes fs=an extra="iwlfhtest iwlfhbind" uiscale="$SCALE" res="$RES" halt=$HALT \
+    bash tools/design/audit.sh "$D" accel=kvm uitrace=yes fs=an extra="iwlfhtest iwlfhbind$EDID_ARG" $SCALE_ARG res="$RES" halt=$HALT \
     drehbuch="$TMPD/script.txt" > "$TMPD/audit.log" 2>&1
 S="$D/serial.txt"
 if [ -n "${QSNET_OUT:-}" ]; then mkdir -p "$QSNET_OUT/l$SCALE"; cp "$D"/*.ppm "$S" "$QSNET_OUT/l$SCALE/" 2>/dev/null; fi
@@ -82,10 +84,25 @@ printf '%s\n' "$r" | sed "s/^/  scale $SCALE: /"
 if [ "$nfail" -eq 0 ] && [ "$nok" -ge 20 ]; then ok "scale $SCALE: list model -- $nok points hold"
 else bad "scale $SCALE: list model: $nfail failed, $nok ok"; fi
 
+ocr_words() {
+    python3 -I -c "
+import sys
+from PIL import Image
+im = Image.open(sys.argv[1]).convert('L')
+im.resize((im.width * 2, im.height * 2)).save(sys.argv[2])" "$1" "$TMPD/words.png" \
+        && tesseract "$TMPD/words.png" - --psm 11 2>/dev/null | tr -s ' \n' '\n\n' | sed '/^$/d'
+}
+ocr_words "$D/list0.ppm" > "$TMPD/words.txt"
+r=$(python3 -I tools/qsnet/rowcheck.py "$S" "$SCALE" "$TMPD/words.txt" 2>&1)
+printf '%s\n' "$r" | sed "s/^/  scale $SCALE: /"
+if printf '%s\n' "$r" | grep -q '^FAIL'; then bad "scale $SCALE: rows -- geometry or duplicate names"; else ok "scale $SCALE: rows -- geometry holds, every name drawn once"; fi
+
 a=$(diff_px "$D/list1.ppm" "$D/list2.ppm")
 if [ "${a:--1}" -gt 3000 ]; then ok "scale $SCALE: scrolled and unscrolled pictures differ ($a pixels)"; else bad "scale $SCALE: the picture did not change between the scrolled and the top state (${a:--1})"; fi
 c=$(diff_px "$D/list2.ppm" "$D/pw0.ppm")
 if [ "${c:--1}" -gt 3000 ]; then ok "scale $SCALE: a click opens the inline panel ($c pixels differ)"; else bad "scale $SCALE: no visible panel (${c:--1})"; fi
 if grep -aqE 'CRASH|EXCEPTION' "$S"; then bad "scale $SCALE: crash lines in serial"; else ok "scale $SCALE: no crash lines"; fi
+if python3 -I tools/qsnet/rowcheck.py --selftest > "$TMPD/selftest.txt" 2>&1; then ok "row checker rejects shifted rows, a double-scaled pane and a name drawn twice"
+else bad "row checker selftest"; cat "$TMPD/selftest.txt"; fi
 echo "QSNETLIST: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
