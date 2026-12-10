@@ -23,6 +23,9 @@ ALTS_HP = (0x0080, 0x0100, 0x0200, 0x0300, 0x0380, 0x0400)
 # armed) and PROBE asks for more than any setting carries; the driver must fall back to the computed payload (r1376).
 FAT_BUFFER_BYTES = 640 * 480 * 2
 OVERASK_PAYLOAD = 3072
+# `hpslow`: hpfat that answers SET_INTERFACE to a streaming alt late (the real HP bind failed ~409 ms after arming); longer than the
+# kernel's 400 ms default control wait, shorter than the 5 s SET_INTERFACE wait.
+SLOW_SETALT_S = 1.0
 # extension units of the big variant: configuration 598 bytes, every alt setting behind the 512 byte USB descriptor buffer
 EXT_UNITS_BIG = 13
 PROBE_LEN = 26
@@ -110,10 +113,10 @@ class UvcModel:
         self.dropped = 0
         self.pixels = frame_pixels()
         self.want = (1, 1)
-        self.alts = ALTS_HP if mode in ('hp', 'hpbig', 'hpfat') else ALTS
+        self.alts = ALTS_HP if mode in ('hp', 'hpbig', 'hpfat', 'hpslow') else ALTS
 
     def payload_size(self):
-        if self.mode in ('bigpayload', 'hpfat'):
+        if self.mode in ('bigpayload', 'hpfat', 'hpslow'):
             return OVERASK_PAYLOAD
         return self.alts[1]
 
@@ -161,6 +164,11 @@ class UvcModel:
         self.committed = bytes(data)
         self.log('uvc commit payload=%d' % struct.unpack_from('<I', data, 22)[0])
         return b''
+
+    def set_alt_delay(self, iface, alt):
+        if self.mode == 'hpslow' and iface == VS_IF and alt:
+            return SLOW_SETALT_S
+        return 0.0
 
     def set_alt(self, iface, alt):
         if iface != VS_IF:

@@ -13,7 +13,7 @@ CAP_STREAMS, CAP_CONNECT_VERSION, CAP_EP_MPS, CAP_IDS64, CAP_BULK32 = 0, 1, 4, 5
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True)
 ap.add_argument('--profile', default='ncm')
-ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper; hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration, hpfat = HP-like with an over-asking PROBE answer')
+ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper; hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration, hpfat = HP-like with an over-asking PROBE answer, hpslow = hpfat answering SET_INTERFACE late')
 ap.add_argument('--net-local', type=int, default=0)
 ap.add_argument('--net-remote', type=int, default=0)
 ap.add_argument('--trigger', default='')
@@ -660,6 +660,7 @@ class Dev:
         if typ == T_SETALT:
             self.alt[p[0]] = p[1]
             if UVC is not None:
+                time.sleep(UVC.set_alt_delay(p[0], p[1]))
                 UVC.set_alt(p[0], p[1])
             self.tx(T_ALTSTAT, rid, bytes([0, p[0], p[1]]))
             self.send_info()
