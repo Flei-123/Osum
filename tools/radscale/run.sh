@@ -4,7 +4,7 @@
 #
 #   /root/jarvis/bin/heavy bash tools/radscale/run.sh
 #
-# Boots the installer (tools/alltag/build.sh, uitrace) at scale 1/2/3 and checks the
+# Boots the task manager (tools/alltag/build.sh, uitrace) at scale 1/2/3 and checks the
 # `fuiscene: table-sel` line: theme radii 4 pt (button, field) / 8 pt (panel, window), the
 # selected row painted with 4 pt in pixels, and that row's corner pixels in the picture.
 # COUNTER-PROOF: the scale-3 run from a copy where kernel/user/fuib.fi copies the already
@@ -15,22 +15,18 @@ D=$(mktemp -d); CP="$D/counter"
 cleanup() { git worktree remove --force "$CP" >/dev/null 2>&1; rm -rf "$D"; }
 trap cleanup EXIT
 pass=0; fail=0
-TARGET_MIB=8192   # sparse empty target disk, large enough to be offered
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 # shoot <tree> <outdir> <scale> <resolution>
 shoot() {
     mkdir -p "$2"
-    dd if=/dev/null of="$2.target" bs=1M seek="$TARGET_MIB" count=0 status=none
-    # The default program list has no installer (desk: start ... pid=0); hold=no keeps the
-    # desktop running until the trace line says a selected row was painted. The installer finds
-    # disks through /dev, which needs `vfs`; the empty AHCI disk gives the disk table its
-    # preselected row.
+    # The task manager's navigation table always has its current page selected (the installer
+    # needs a target disk, which this kernel does not bring up). hold=no keeps the desktop
+    # running until the trace line says a selected row was painted.
     (cd "$1" && bash tools/alltag/build.sh "$2" mode=light res="$4" uiscale="$3" uitrace=yes hold=no \
-        "progs=desktop taskbar installer" "waitfor=fuiscene: table-sel" warten=3 \
-        "qemu=-device ich9-ahci,id=ahci0 -drive if=none,id=hd0,file=$2.target,format=raw -device ide-hd,drive=hd0,bus=ahci0.0" \
-        extra="vfs wigapp=/bin/installer") > "$2.log" 2>&1
+        "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=3 \
+        extra="wigapp=/bin/taskmgr") > "$2.log" 2>&1
 }
 
 # judge <outdir> -> counts OK/FAIL lines of check.py into the totals
