@@ -7,6 +7,7 @@ import libc.octets
 import lib.kstate
 import mm.mmframe
 import uvc.uvc
+import uvc.uvcbw
 
 export { prepare, cfg_buf, default_frame, attach, detach, attached, record, buf, unplug_slot, negotiate, negotiate_frame, capture, set_alt,
     pkt_cell, queue_slot, take_packet, frame_sane, fnv, WANT_W, WANT_H }
@@ -18,6 +19,8 @@ const HASH_PRIME: u64 = 0x100000001B3
 const SET_INTERFACE: u64 = 0x0B
 const REQT_IF_OUT: u64 = 0x01
 const PROBE_GET_AT: u64 = 32
+// dwMaxPayloadTransferSize inside the 26 byte probe block
+const PROBE_PAYLOAD_AT: u64 = 22
 const WANT_W: u64 = 640
 const WANT_H: u64 = 480
 
@@ -111,10 +114,12 @@ fn negotiate_frame(state: u64, ix: u64) -> bool {
     let frame: u64 = uvc.frame_idx(rec, ix)
     uvstate.s(state, uvstate.S_FMT, fmt)
     uvstate.s(state, uvstate.S_FRAME, ix)
+    var fourcc: u64 = 0
     var k: u64 = 0
     while k < uvc.r_nfmt(rec) {
         if uvc.fmt_idx(rec, k) == fmt {
             uvstate.s(state, uvstate.S_KIND, uvc.fmt_kind(rec, k))
+            fourcc = uvc.fmt_fourcc(rec, k)
         }
         k = k + 1
     }
@@ -132,7 +137,7 @@ fn negotiate_frame(state: u64, ix: u64) -> bool {
     }
     uvstate.s(state, uvstate.S_PAYLOAD, uvc.probe_max_payload(got))
     uvstate.s(state, uvstate.S_INTERVAL, uvc.probe_interval(got))
-    if uvc.probe_max_payload(got) > uvstate.g(state, uvstate.S_MPS) {
+    if !fit_payload(state, ix, fourcc, got) {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_BANDWIDTH)
         return false
     }
@@ -140,6 +145,24 @@ fn negotiate_frame(state: u64, ix: u64) -> bool {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_COMMIT)
         return false
     }
+    return true
+}
+
+// The device answer must fit the largest endpoint setting. When it does not, an uncompressed stream falls back to
+// the computed need (Linux UVC_QUIRK_FIX_BANDWIDTH) and COMMIT carries that value, as Linux does.
+fn fit_payload(state: u64, ix: u64, fourcc: u64, got: u64) -> bool {
+    let mps: u64 = uvstate.g(state, uvstate.S_MPS)
+    if uvc.probe_max_payload(got) <= mps {
+        return true
+    }
+    let rec: u64 = record(state)
+    let need: u64 = uvcbw.estimate_payload(uvc.frame_w(rec, ix), uvc.frame_h(rec, ix), fourcc,
+        uvc.probe_interval(got), uvc.frame_interval(rec, ix))
+    if need == 0 || need > mps {
+        return false
+    }
+    uvc.put32(got, PROBE_PAYLOAD_AT, need)
+    uvstate.s(state, uvstate.S_PAYLOAD, need)
     return true
 }
 

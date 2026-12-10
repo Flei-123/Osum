@@ -28,7 +28,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-printf 'import uvc.uvc\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import uvc.uvc\nimport uvc.uvcbw\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" \
     && ok "lib compiles with --profile=kernel" \
     || { bad "lib does not compile with --profile=kernel"; head -5 "$T/k.err"; }
@@ -47,15 +47,18 @@ if [ -x "$T/oracle" ]; then
     pass=$((pass+nok))
 fi
 
-mutate() { # name sed-expression
-    local name=$1 expr=$2
+mutate() { # name sed-expression [file in lib/uvc, default uvc.fi]
+    local name=$1 expr=$2 file=${3:-uvc.fi}
     local L="$T/lib-$name"
     mkdir -p "$L/uvc"
     for d in lib/*; do
         [ "$(basename "$d")" = uvc ] || ln -s "$ROOT/$d" "$L/$(basename "$d")"
     done
-    sed -e "$expr" lib/uvc/uvc.fi > "$L/uvc/uvc.fi"
-    if cmp -s lib/uvc/uvc.fi "$L/uvc/uvc.fi"; then
+    for f in lib/uvc/*.fi; do
+        [ "$(basename "$f")" = "$file" ] || ln -s "$ROOT/$f" "$L/uvc/$(basename "$f")"
+    done
+    sed -e "$expr" "lib/uvc/$file" > "$L/uvc/$file"
+    if cmp -s "lib/uvc/$file" "$L/uvc/$file"; then
         bad "control $name: the mutation did not change the file"
         return
     fi
@@ -87,6 +90,8 @@ mutate bulk_first    's/if alt_type(r, i) == 2 {/if false {/'
 mutate retarget_dst '/^fn asm_retarget/,/^}/ s/    cs(st, S_DST, dst)//'
 mutate retarget_cap '/^fn asm_retarget/,/^}/ s/    cs(st, S_CAP, cap)//'
 mutate frame_cap     's/if n < MAX_FRAME {/if n < 1000 {/'
+mutate bw_floor      's/if need < MIN_PAYLOAD {/if false {/' uvcbw.fi
+mutate bw_compressed 's/^    if bpp == 0 || interval == 0 {/    if interval == 0 {/' uvcbw.fi
 
 # test-bed facts
 if command -v qemu-system-x86_64 >/dev/null 2>&1; then
