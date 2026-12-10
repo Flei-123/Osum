@@ -1084,18 +1084,21 @@ dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf x1 "cp /gate-seed /users/gate3.txt;ota set guard 25;ota system apply;exit")
 hat "$OUT/x1.txt" "system: staged in slot B" "(b) staged"
 dienst_aus
-for b in 2 3 4; do
+for b in 2 3; do
     rc=$(lauf "x$b" "ota system status;sleep 150;cat /gate-seed;exit" keep)
     gleich "(b) trial boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/x$b.txt")" "$NEW"
     hat "$OUT/x$b.txt" "system trial NOT confirmed in time" "(b) trial boot $((b-1)): the guard restarts the unconfirmed trial"
     hatnicht "$OUT/x$b.txt" "$SEED" "(b) trial boot $((b-1)): the unconfirmed kernel did not stay up"
 done
 hat "$OUT/x2.txt" "system: pending trial of build" "(b) status shows the pending trial"
-hat "$OUT/x4.txt" "ab: TRIAL failed" "(b) third attempt: trial declared failed"
-gleich "(b) ESP reads default_entry 1 again" "$(conf_default)" "1"
+# osboot's try counter allows two tries of slot B: the third boot already starts slot A
+rc=$(lauf x4 "ota system status;exit" keep)
+gleich "(b) third boot is back on the OLD kernel" "$(commit_of "$OUT/x4.txt")" "$OLD"
+hat "$OUT/x4.txt" "ab: TRIAL failed" "(b) third boot: trial declared failed"
+hat "$OUT/x4.txt" "system trial guard: nothing to do" "(b) the guard leaves the old kernel alone"
+gleich "(b) ESP reads default 1 again" "$(conf_default)" "1"
 rc=$(lauf x5 "cat /users/gate3.txt;ota system confirm;ota system status;cat /system/SYSVERSION;exit" keep)
 gleich "(b) after the fallback the OLD kernel runs" "$(commit_of "$OUT/x5.txt")" "$OLD"
-hat "$OUT/x5.txt" "system trial guard: nothing to do" "(b) the guard leaves the old kernel alone"
 hat "$OUT/x5.txt" "system: trial kernel was rolled back, update dropped" "(b) update dropped"
 hat "$OUT/x5.txt" "$SEED" "(b) user file survived"
 hat "$OUT/x5.txt" "00000100" "(b) SYSVERSION unchanged (100)"
