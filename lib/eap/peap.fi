@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MPL-2.0
+// PEAPv0 phase 2 (draft-kamath-pppext-peapv0, MS-PEAP): the inner EAP conversation
+// that runs inside the TLS tunnel -- Identity, EAP-MSCHAPv2, and the closing
+// Result TLV (EAP type 33). Input/output are the decrypted tunnel payloads.
+import std.rt
+import std.crypto.random
+import libc.octets
+import eap.packet
+import eap.mschapv2
+import eap.mschapv2msg
+
+export {
+    Peap, Creds, peap_new, peap_inner,
+}
+
+const TYPE_TLV: u64 = 33
+const TLV_RESULT: u64 = 3
+const TLV_MANDATORY: u64 = 32768
+const TLV_HEADER_LEN: usize = 4
+const RESULT_SUCCESS: u64 = 1
+const RESULT_FAILURE: u64 = 2
+const INNER_CAP: usize = 1024
+
+struct Peap {
+    auth16: [u8; 16],
+    peer16: [u8; 16],
+    nt24: [u8; 24],
+    chap_ok: bool, // the server proved the password ("S=" matched)
+    result_ok: bool, // both sides closed with Result TLV success
+    fail_code: u64, // MSCHAPv2 E= code (691 = wrong user name or password)
+}
+
+struct Creds {
+    user: u64,
+    ulen: usize,
+    pw: u64,
+    pwlen: usize,
+}
+
+fn peap_new() -> Peap {
+    return Peap { auth16: [0; 16], peer16: [0; 16], nt24: [0; 24], chap_ok: false,
+        result_ok: false, fail_code: 0 }
+}
+
+// PEAPv0 strips code/id/length from inner packets, except Result TLV requests and
+// (FreeRADIUS) a full-header Identity request -- the same test wpa_supplicant uses.
+fn has_full_header(p: u64, n: usize) -> bool {
+    if n < 5 || octets.ld8(p, 0) != packet.CODE_REQUEST { return false }
+    if octets.ld16_be(p, 2) as usize != n { return false }
+    let kind: u64 = octets.ld8(p, 4)
+    return kind == TYPE_TLV || (n == 5 && kind == packet.TYPE_IDENTITY)
+}
+
+// Handles one decrypted inner message; appends the inner reply to `out`.
+// False = abort (malformed, or the server did not prove the password).
+fn peap_inner(s: *mut Peap, c: *mut Creds, outer_id: u64, p: u64, n: usize,
+    out: *mut rt.Buf) -> bool {
+    var pkt: [u8; 1024] = [0; 1024]
+    var len: usize = n
+    if has_full_header(p, n) {
+        if n > INNER_CAP { return false }
+        octets.copy((&pkt[0]) as u64, p, n as u64)
+    } else {
+        len = n + packet.HEADER_LEN
+        if len > INNER_CAP { return false }
+        octets.st8((&pkt[0]) as u64, 0, packet.CODE_REQUEST)
+        octets.st8((&pkt[0]) as u64, 1, outer_id & 255)
+        octets.st16_be((&pkt[0]) as u64, 2, len as u64)
+        octets.copy((&pkt[packet.HEADER_LEN]) as u64, p, n as u64)
+    }
+    var h: packet.Header = packet.header_new()
+    if !packet.parse(&h, (&pkt[0]) as u64, len) || h.code != packet.CODE_REQUEST { return false }
+    let body: u64 = (&pkt[h.body]) as u64
+    let blen: usize = h.len - h.body
+    var reply: [u8; 1024] = [0; 1024]
+    var rlen: usize = 0
+    if h.kind == packet.TYPE_IDENTITY {
+        rlen = packet.build_identity(h.id, (*c).user, (*c).ulen, (&reply[0]) as u64, INNER_CAP)
+    } else if h.kind == packet.TYPE_MSCHAPV2 {
+        rlen = mschap_step(s, c, h.id, body, blen, (&reply[0]) as u64)
+    } else if h.kind == TYPE_TLV {
+        rlen = result_reply(s, h.id, body, blen, (&reply[0]) as u64)
+        rt.buf_push_bytes(out, (&reply[0]) as u64, rlen)
+        return rlen > 0
+    } else {
+        rlen = packet.build_nak(h.id, packet.TYPE_MSCHAPV2, (&reply[0]) as u64, INNER_CAP)
+    }
+    if rlen <= packet.HEADER_LEN { return false }
+    // compressed reply: type + data only
+    rt.buf_push_bytes(out, (&reply[packet.HEADER_LEN]) as u64, rlen - packet.HEADER_LEN)
+    return true
+}
+
+// One EAP-MSCHAPv2 request -> full response packet in `out`; 0 = abort.
+fn mschap_step(s: *mut Peap, c: *mut Creds, id: u64, p: u64, n: usize, out: u64) -> usize {
+    var data: [u8; 600] = [0; 600]
+    var dlen: usize = 0
+    let op: u64 = mschapv2msg.opcode_of(p, n)
+    if op == mschapv2msg.OP_CHALLENGE {
+        dlen = chap_response(s, c, p, n, (&data[0]) as u64)
+    } else if op == mschapv2msg.OP_SUCCESS {
+        if !chap_success(s, c, p, n) { return 0 }
+        dlen = mschapv2msg.build_ack(op, (&data[0]) as u64, 600)
+    } else if op == mschapv2msg.OP_FAILURE {
+        (*s).fail_code = mschapv2msg.failure_code(p, n)
+        dlen = mschapv2msg.build_ack(op, (&data[0]) as u64, 600)
+    }
+    if dlen == 0 { return 0 }
+    return packet.build_response(id, packet.TYPE_MSCHAPV2, (&data[0]) as u64, dlen, out, INNER_CAP)
+}
+
+fn chap_response(s: *mut Peap, c: *mut Creds, p: u64, n: usize, out: u64) -> usize {
+    var ms_id: u64 = 0
+    if !mschapv2msg.parse_challenge(p, n, (&(*s).auth16[0]) as u64, &ms_id) { return 0 }
+    if !random.random_bytes((&(*s).peer16[0]) as u64, 16) { return 0 }
+    if !mschapv2.nt_response((&(*s).auth16[0]) as u64, (&(*s).peer16[0]) as u64, (*c).user,
+        (*c).ulen, (*c).pw, (*c).pwlen, (&(*s).nt24[0]) as u64) { return 0 }
+    return mschapv2msg.build_response(ms_id, (&(*s).peer16[0]) as u64, (&(*s).nt24[0]) as u64,
+        (*c).user, (*c).ulen, out, 600)
+}
+
+fn chap_success(s: *mut Peap, c: *mut Creds, p: u64, n: usize) -> bool {
+    // success_ok reads ms_len octets; never let that run past the received data
+    if n < 4 || octets.ld16_be(p, 2) as usize > n { return false }
+    var expect: [u8; 20] = [0; 20]
+    if !mschapv2.authenticator_response((*c).pw, (*c).pwlen, (&(*s).nt24[0]) as u64,
+        (&(*s).peer16[0]) as u64, (&(*s).auth16[0]) as u64, (*c).user, (*c).ulen,
+        (&expect[0]) as u64) { return false }
+    (*s).chap_ok = mschapv2msg.success_ok(p, n, (&expect[0]) as u64)
+    return (*s).chap_ok
+}
+
+// Result TLV request -> Result TLV response (full header). Other TLVs (crypto
+// binding) are ignored: hostapd treats binding as optional and FreeRADIUS never sends it.
+fn result_reply(s: *mut Peap, id: u64, p: u64, n: usize, out: u64) -> usize {
+    var status: u64 = 0
+    var at: usize = 0
+    while at + TLV_HEADER_LEN <= n {
+        let kind: u64 = octets.ld16_be(p, at as u64) & (TLV_MANDATORY - 1)
+        let tlen: usize = octets.ld16_be(p, (at + 2) as u64) as usize
+        if at + TLV_HEADER_LEN + tlen > n { return 0 }
+        if kind == TLV_RESULT && tlen == 2 {
+            status = octets.ld16_be(p, (at + TLV_HEADER_LEN) as u64)
+        }
+        at = at + TLV_HEADER_LEN + tlen
+    }
+    if status != RESULT_SUCCESS && status != RESULT_FAILURE { return 0 }
+    var answer: u64 = RESULT_FAILURE
+    if status == RESULT_SUCCESS && (*s).chap_ok { answer = RESULT_SUCCESS }
+    (*s).result_ok = answer == RESULT_SUCCESS
+    var tlv: [u8; 6] = [0; 6]
+    octets.st16_be((&tlv[0]) as u64, 0, TLV_MANDATORY | TLV_RESULT)
+    octets.st16_be((&tlv[0]) as u64, 2, 2)
+    octets.st16_be((&tlv[0]) as u64, 4, answer)
+    return packet.build_response(id, TYPE_TLV, (&tlv[0]) as u64, 6, out, INNER_CAP)
+}

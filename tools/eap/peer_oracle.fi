@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/eap/peer_oracle.fi -- runs lib/eap/peer.fi as a line-based supplicant for
+// tools/eap/radius_relay.py: each stdin line is one EAP packet (hex) from the
+// authenticator; each answer line is
+//   SEND <hex>  |  SILENT  |  SUCCESS <msk 128 hex>  |  FAILURE <reason> <x509 verdict>
+// usage: peer_oracle <peap|ttls> <user> <password> <anon|-> <verify 0|1> <unix now>
+//        <ca.pem|-> <server name|->
+import std.io
+import std.rt
+import std.fs
+import tls.x509
+import eap.packet
+import eap.peer
+
+const LINE_MAX: usize = 8192
+const PACKET_MAX: usize = 4096
+
+fn nibble(c: u64) -> u64 {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return 16
+}
+
+// Hex text -> octets; returns the count or PACKET_MAX + 1 on bad input.
+fn unhex(s: u64, n: usize, out: u64) -> usize {
+    if n % 2 != 0 || n / 2 > PACKET_MAX { return PACKET_MAX + 1 }
+    var i: usize = 0
+    while i < n / 2 {
+        let hi: u64 = nibble(rt.ld8(s, 2 * i) as u64)
+        let lo: u64 = nibble(rt.ld8(s, 2 * i + 1) as u64)
+        if hi > 15 || lo > 15 { return PACKET_MAX + 1 }
+        rt.st8(out, i, ((hi << 4) | lo) as u8)
+        i = i + 1
+    }
+    return n / 2
+}
+
+fn push_hex(out: *mut rt.Buf, p: u64, n: usize) {
+    var digits: [u8; 16] = "0123456789abcdef"
+    var i: usize = 0
+    while i < n {
+        let b: u8 = rt.ld8(p, i)
+        rt.buf_push(out, digits[(b >> 4) as usize])
+        rt.buf_push(out, digits[(b & 15) as usize])
+        i = i + 1
+    }
+}
+
+// Answer words: "SEND ", "SUCCESS ", "FAILURE ", "SILENT" (by first letter).
+fn push_word(out: *mut rt.Buf, which: u8) {
+    var send: [u8; 5] = "SEND "
+    var succ: [u8; 8] = "SUCCESS "
+    var fail: [u8; 8] = "FAILURE "
+    var silent: [u8; 6] = "SILENT"
+    if which == 69 as u8 { rt.buf_push_bytes(out, (&send[0]) as u64, 5) }
+    if which == 85 as u8 { rt.buf_push_bytes(out, (&succ[0]) as u64, 8) }
+    if which == 70 as u8 { rt.buf_push_bytes(out, (&fail[0]) as u64, 8) }
+    if which == 73 as u8 { rt.buf_push_bytes(out, (&silent[0]) as u64, 6) }
+}
+
+fn push_num(out: *mut rt.Buf, v: u64) {
+    var d: [u8; 20] = [0; 20]
+    var n: usize = 0
+    var x: u64 = v
+    while n == 0 || x > 0 {
+        d[n] = (48 + x % 10) as u8
+        x = x / 10
+        n = n + 1
+    }
+    while n > 0 {
+        n = n - 1
+        rt.buf_push(out, d[n])
+    }
+}
+
+fn decimal(s: u64) -> u64 {
+    var v: u64 = 0
+    var i: usize = 0
+    while i < rt.c_length(s) {
+        v = v * 10 + (rt.ld8(s, i) as u64 - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn is_dash(s: u64) -> bool {
+    return rt.c_length(s) == 1 && rt.ld8(s, 0) == 45 as u8
+}
+
+fn setup(pr: *mut peer.Peer, store: *mut x509.Store, start: u64) -> bool {
+    let anon: u64 = rt.arg_ptr(start, 4)
+    var anonlen: usize = rt.c_length(anon)
+    if is_dash(anon) { anonlen = 0 }
+    if !peer.peer_set_creds(pr, rt.arg_ptr(start, 2), rt.c_length(rt.arg_ptr(start, 2)),
+        rt.arg_ptr(start, 3), rt.c_length(rt.arg_ptr(start, 3)), anon, anonlen) { return false }
+    let ca: u64 = rt.arg_ptr(start, 7)
+    if !is_dash(ca) {
+        var pem: rt.Buf = rt.buf_new()
+        if !io.read_file(ca, &pem) { return false }
+        let _n: usize = x509.store_load_pem(store, pem.ptr, pem.len)
+        rt.buf_free(&pem)
+    }
+    let name: u64 = rt.arg_ptr(start, 8)
+    var nlen: usize = rt.c_length(name)
+    if is_dash(name) { nlen = 0 }
+    let verify: bool = decimal(rt.arg_ptr(start, 5)) == 1
+    return peer.peer_set_server(pr, store, name, nlen, verify, decimal(rt.arg_ptr(start, 6)))
+}
+
+// One packet line -> one answer line; false once the conversation is over.
+fn answer(pr: *mut peer.Peer, line: u64, n: usize) -> bool {
+    var pkt: [u8; 4096] = [0; 4096]
+    var out: rt.Buf = rt.buf_new()
+    var resp: rt.Buf = rt.buf_new()
+    let plen: usize = unhex(line, n, (&pkt[0]) as u64)
+    var rx: u64 = peer.RX_SILENT
+    if plen <= PACKET_MAX { rx = peer.peer_receive(pr, (&pkt[0]) as u64, plen, &resp) }
+    if rx == peer.RX_SEND {
+        push_word(&out, 69 as u8)
+        push_hex(&out, resp.ptr, resp.len)
+    } else if rx == peer.RX_SUCCESS {
+        var msk: [u8; 64] = [0; 64]
+        let _ok: bool = peer.peer_msk(pr, (&msk[0]) as u64)
+        push_word(&out, 85 as u8)
+        push_hex(&out, (&msk[0]) as u64, 64)
+    } else if rx == peer.RX_FAILURE {
+        push_word(&out, 70 as u8)
+        push_num(&out, peer.peer_fail_reason(pr))
+        rt.buf_push(&out, 32 as u8)
+        push_num(&out, peer.peer_verify_reason(pr) as u64)
+    } else {
+        push_word(&out, 73 as u8)
+    }
+    rt.buf_push(&out, 10 as u8)
+    io.print_bytes(out.ptr, out.len)
+    rt.buf_free(&out)
+    rt.buf_free(&resp)
+    return rx == peer.RX_SEND || rx == peer.RX_SILENT
+}
+
+// Reads stdin chunk-wise and answers every complete line.
+fn serve(pr: *mut peer.Peer) {
+    var acc: rt.Buf = rt.buf_new()
+    var chunk: [u8; 4096] = [0; 4096]
+    var running: bool = true
+    while running {
+        let k: usize = fs.read_fd(0, (&chunk[0]) as u64, 4096) catch 0
+        if k == 0 { running = false }
+        rt.buf_push_bytes(&acc, (&chunk[0]) as u64, k)
+        var from: usize = 0
+        var at: usize = 0
+        while running && at < acc.len {
+            if rt.ld8(acc.ptr, at) == 10 as u8 {
+                running = answer(pr, acc.ptr + from as u64, at - from)
+                from = at + 1
+            }
+            at = at + 1
+        }
+        compact(&acc, from)
+        if acc.len > LINE_MAX { running = false }
+    }
+    rt.buf_free(&acc)
+}
+
+fn compact(b: *mut rt.Buf, from: usize) {
+    let left: usize = (*b).len - from
+    var i: usize = 0
+    while i < left {
+        rt.st8((*b).ptr, i, rt.ld8((*b).ptr, from + i))
+        i = i + 1
+    }
+    rt.buf_set_len(b, left)
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 9 { return 2 }
+    var method: u64 = packet.TYPE_PEAP
+    if rt.ld8(rt.arg_ptr(start, 1), 0) == 116 as u8 { method = packet.TYPE_TTLS } // 't'
+    var pr: peer.Peer = peer.peer_new(method)
+    var store: x509.Store = x509.store_new()
+    if !setup(&pr, &store, start) { return 3 }
+    serve(&pr)
+    peer.peer_free(&pr)
+    return 0
+}
