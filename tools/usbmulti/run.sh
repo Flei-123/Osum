@@ -39,13 +39,15 @@ launch oh_ba "usb hidgen" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device 
 launch oh_one_ab "usb hidgen onehc" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-kbd,bus=o1.0 -device usb-mouse,bus=o2.0
 launch oh_one_ba "usb hidgen onehc" -device pci-ohci,id=o1 -device pci-ohci,id=o2 -device usb-mouse,bus=o1.0 -device usb-kbd,bus=o2.0
 sleep 2; drive oh_ab both; drive oh_ba both; drive oh_one_ab both; drive oh_one_ba both; wait
-EHU="-drive file=$T/u.img,if=none,id=u,format=raw"
+# Four machines share this image at the same time: no write lock, or the later ones fail to start.
+EHU="-drive file=$T/u.img,if=none,id=u,format=raw,file.locking=off"
+XHU=$EHU
 launch eh_two "usb hidgen ehci" -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-mouse,bus=e1.0 -device usb-kbd,bus=e2.0
 launch eh_onehc "usb hidgen ehci onehc" -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-mouse,bus=e1.0 -device usb-kbd,bus=e2.0
 launch eh_msc "usb hidgen ehci" $EHU -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-storage,bus=e2.0,drive=u
 launch eh_msc_onehc "usb hidgen ehci onehc" $EHU -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-storage,bus=e2.0,drive=u
-launch xh_msc "usb hidgen" $EHU -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c1.0 -device usb-storage,bus=c2.0,drive=u
-launch xh_msc_onehc "usb hidgen onehc" $EHU -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c1.0 -device usb-storage,bus=c2.0,drive=u
+launch xh_msc "usb hidgen" $XHU -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c1.0 -device usb-storage,bus=c2.0,drive=u
+launch xh_msc_onehc "usb hidgen onehc" $XHU -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c1.0 -device usb-storage,bus=c2.0,drive=u
 sleep 2; drive eh_two both; drive eh_onehc both; wait
 
 chk() {
