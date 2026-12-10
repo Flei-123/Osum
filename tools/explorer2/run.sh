@@ -78,8 +78,8 @@ if grep -qE '^\s*static mut t_(zur|vor|auf):' <(bash tools/structure/srcview.sh 
 else
     ok "item 12: the text characters < > ^ are gone"
 fi
-grep -qE 'fuiscene\.icon_button\([a-z]+, icons\.NAV_BACK' <(bash tools/structure/srcview.sh kernel/user/explorer.fi) \
-    && ok "Punkt 12: die Werkzeugleiste ruft icon_button(NAV_BACK)" \
+grep -qE 'fuiscene\.icon_button\([a-z]+, dsword\.word\(ds_icons_names\.BACK\)' <(bash tools/structure/srcview.sh kernel/user/explorer.fi) \
+    && ok "item 12: the toolbar calls icon_button with the fUi BACK symbol" \
     || bad "item 12: no symbol buttons in the toolbar"
 
 grep -qE 'io\.rename' kernel/user/expakt.fi \

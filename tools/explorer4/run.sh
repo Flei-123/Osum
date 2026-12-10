@@ -223,8 +223,13 @@ import re, sys
 t = open("kernel/user/expmodell.fi", encoding="latin1").read()
 b = t[t.index("fn icon_for("):]
 b = b[:b.index("\n}\n")]
-pairs = re.findall(r"icon_tint\(\w+\.icon_id\(icons\.(\w+)\), (\d+)\)", b)
-sys.exit(0 if len(pairs) == 9 and len(set(pairs)) == 9 else 1)
+kinds = re.findall(r"expsym\.(\w+)\(\)", b)
+sym = open("kernel/user/explorer/expsym.fi", encoding="latin1").read()
+rgb = dict(re.findall(r"const (\w+_RGB): u64 = (\d+)", sym))
+tinted = dict((f, (n, rgb.get(c))) for f, n, c in
+              re.findall(r"fn (\w+)\(\) -> u64 \{\s*return dsword\.tinted\(ds_icons_names\.(\w+), (\w+)\)", sym))
+pairs = [tinted.get(k) for k in kinds]
+sys.exit(0 if len(pairs) == 9 and None not in pairs and len(set(pairs)) == 9 else 1)
 PY
 
 echo "== 7. W-G2: folder menu, view sizes, Type/Size columns =="

@@ -15,7 +15,8 @@ bool lkpi_driver_released(void);
 #define LKPI_WIFI_PRIV_MAX 16384
 #define LKPI_WIFI_OBJ_PRIV_MAX 6144
 
-#define LKPI_SCAN_CHANNELS 24
+/* 2.4 GHz (14) + 5 GHz (up to 37 in the iwlwifi NVM channel map) fit with room to spare. */
+#define LKPI_SCAN_CHANNELS 64
 #define LKPI_KEY_DATA_MAX 32
 
 union lkpi_wifi_key {

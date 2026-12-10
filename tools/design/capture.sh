@@ -165,7 +165,10 @@ tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
-ARGS=(build "$OUT/disk.img" 49152 --v3 "--time=${CAPTURE_TIME:-$(date +%s)}" /lib/
+# 65536 blocks (32 MiB): programs that draw fUi symbols carry the full glyph set (~0.6 MB each,
+# fui.ds_icons_full); with explorer and taskmgr on it the 24 MiB image ran full ("mkfs: the disk is full").
+CAPTURE_BLOCKS=65536
+ARGS=(build "$OUT/disk.img" "$CAPTURE_BLOCKS" --v3 "--time=${CAPTURE_TIME:-$(date +%s)}" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" "/lib/bold.ttf=assets/osum-sans-bold.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
 for p in $progs; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
