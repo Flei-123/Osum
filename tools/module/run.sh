@@ -51,7 +51,7 @@ bash tools/module/build.sh "$TMPD/ps2maus.omod" --name ps2maus --abi 1 \
     > "$TMPD/mb.txt" 2>&1 \
     && ok "Modul gebaut ($(stat -c%s "$TMPD/ps2maus.omod") Oktette)" \
     || { bad "Modulbau"; sed 's/^/        /' "$TMPD/mb.txt" | head -8; }
-UNDEF=$(grep -o 'undefinierte Symbole:.*' "$TMPD/mb.txt" | sed 's/undefinierte Symbole: //')
+UNDEF=$(grep -o 'undefined symbols:.*' "$TMPD/mb.txt" | sed 's/undefined symbols: //')
 echo "        open names in the module: $UNDEF"
 for n in k_abi k_bind k_dec k_puts kdata osum_panic; do
     case " $UNDEF " in *" $n "*) ;; *) bad "does the module no longer require $n?" ;; esac
