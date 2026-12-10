@@ -93,7 +93,7 @@ im.resize((im.width * 2, im.height * 2)).save(sys.argv[2])" "$1" "$TMPD/words.pn
         && tesseract "$TMPD/words.png" - --psm 11 2>/dev/null | tr -s ' \n' '\n\n' | sed '/^$/d'
 }
 ocr_words "$D/list0.ppm" > "$TMPD/words.txt"
-r=$(python3 -I tools/qsnet/rowcheck.py "$S" "$SCALE" "$TMPD/words.txt" 2>&1)
+r=$(python3 -I tools/qsnet/rowcheck.py "$S" "$TMPD/words.txt" 2>&1)
 printf '%s\n' "$r" | sed "s/^/  scale $SCALE: /"
 if printf '%s\n' "$r" | grep -q '^FAIL'; then bad "scale $SCALE: rows -- geometry or duplicate names"; else ok "scale $SCALE: rows -- geometry holds, every name drawn once"; fi
 
@@ -102,7 +102,7 @@ if [ "${a:--1}" -gt 3000 ]; then ok "scale $SCALE: scrolled and unscrolled pictu
 c=$(diff_px "$D/list2.ppm" "$D/pw0.ppm")
 if [ "${c:--1}" -gt 3000 ]; then ok "scale $SCALE: a click opens the inline panel ($c pixels differ)"; else bad "scale $SCALE: no visible panel (${c:--1})"; fi
 if grep -aqE 'CRASH|EXCEPTION' "$S"; then bad "scale $SCALE: crash lines in serial"; else ok "scale $SCALE: no crash lines"; fi
-if python3 -I tools/qsnet/rowcheck.py --selftest > "$TMPD/selftest.txt" 2>&1; then ok "row checker rejects shifted rows, a double-scaled pane and a name drawn twice"
+if python3 -I tools/qsnet/rowcheck.py --selftest > "$TMPD/selftest.txt" 2>&1; then ok "row checker rejects shifted rows, a list slid under the header and a name drawn twice"
 else bad "row checker selftest"; cat "$TMPD/selftest.txt"; fi
 echo "QSNETLIST: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
