@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import cursor
+import libc.regio
+
+export { fill_argb64 }
+
+const CUR_SIZE: u64 = 64
+const CUR_BYTES: u64 = 16384
+const ZERO_STEP: u64 = 8
+const SHADOW_ALPHA: u64 = 90
+const MAX_ALPHA: u64 = 255
+
+// Rasterizes the rotated cursor shape into a 64x64 premultiplied BGRA (Intel ARGB32) surface.
+fn fill_argb64(buf: u64, shape: u64, size: u64, rot_q: u64) {
+    var z: u64 = 0
+    while z < CUR_BYTES {
+        __mmio_write64((buf + z) as *mut u64, 0)
+        z = z + ZERO_STEP
+    }
+    cursor.build_map(shape, size)
+    var lim: u64 = size
+    if lim > CUR_SIZE {
+        lim = CUR_SIZE
+    }
+    var r: u64 = 0
+    while r < lim {
+        var c: u64 = 0
+        while c < lim {
+            let v: u64 = cursor.cover_rot(size, rot_q, c, r)
+            if v != 0 {
+                let a_core: u64 = (v >> 16) & MAX_ALPHA
+                let a_border: u64 = (v >> 8) & MAX_ALPHA
+                let a_shadow: u64 = v & MAX_ALPHA
+                var rr: u64 = 0
+                var gg: u64 = 0
+                var bb: u64 = 0
+                var aa: u64 = 0
+                if a_shadow != 0 && a_core == 0 && a_border == 0 {
+                    aa = a_shadow * SHADOW_ALPHA / MAX_ALPHA
+                }
+                if a_border != 0 {
+                    rr = rr + (MAX_ALPHA - rr) * a_border / MAX_ALPHA
+                    gg = gg + (MAX_ALPHA - gg) * a_border / MAX_ALPHA
+                    bb = bb + (MAX_ALPHA - bb) * a_border / MAX_ALPHA
+                    aa = aa + (MAX_ALPHA - aa) * a_border / MAX_ALPHA
+                }
+                if a_core != 0 {
+                    rr = rr - rr * a_core / MAX_ALPHA
+                    gg = gg - gg * a_core / MAX_ALPHA
+                    bb = bb - bb * a_core / MAX_ALPHA
+                    aa = aa + (MAX_ALPHA - aa) * a_core / MAX_ALPHA
+                }
+                if aa > MAX_ALPHA {
+                    aa = MAX_ALPHA
+                }
+                let o: u64 = (r * CUR_SIZE + c) * 4
+                regio.write8_at(buf, o, bb)
+                regio.write8_at(buf, o + 1, gg)
+                regio.write8_at(buf, o + 2, rr)
+                regio.write8_at(buf, o + 3, aa)
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+}

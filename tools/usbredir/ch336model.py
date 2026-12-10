@@ -26,6 +26,8 @@ class Ch336Model:
         self.kicks = 0
         self.regs = {}
         self.span_start = None
+        self.wedged = False
+        self.muted = False
 
     def start_phy(self, how):
         self.kicks += 1
@@ -73,6 +75,27 @@ class Ch336Model:
             else:
                 self.bmcr = val
 
+    def set_fault(self, word):
+        if word == 'wedge':
+            self.wedged = True
+            self.log('nic wedged until bring-up')
+        elif word == 'mute':
+            self.muted = True
+            self.log('dhcp server muted')
+        elif word == 'unmute':
+            self.muted = False
+            self.log('dhcp server answers again')
+
+    @staticmethod
+    def is_dhcp_request(frame):
+        if len(frame) < 38 or frame[12:14] != b'\x08\x00' or frame[23] != 17:
+            return False
+        udp = 14 + (frame[14] & 15) * 4
+        return int.from_bytes(frame[udp + 2:udp + 4], 'big') == 67
+
+    def drops_out(self, frame):
+        return self.wedged or (self.muted and self.is_dhcp_request(frame))
+
     def end_span(self):
         if self.span_start is not None:
             self.log('bringup span=%.3f' % (time.time() - self.span_start))
@@ -84,6 +107,9 @@ class Ch336Model:
         if reg == REG_MAC_H:
             return self.mac[4:6] + b'\0\0'
         if reg == REG_MAC_CFG:
+            if self.wedged:
+                self.wedged = False
+                self.log('wedge cleared by bring-up')
             if self.span_start is None:
                 self.span_start = time.time()
             return struct.pack('<I', self.maccfg)

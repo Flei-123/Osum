@@ -134,10 +134,10 @@ void ieee80211_iter_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
 
-	if (w->pairwise.keylen)
-		iter(hw, vif, &w->sta.sta, &w->pairwise, iter_data);
-	if (w->group.keylen)
-		iter(hw, vif, NULL, &w->group, iter_data);
+	if (w->pairwise.conf.keylen)
+		iter(hw, vif, &w->sta.sta, &w->pairwise.conf, iter_data);
+	if (w->group.conf.keylen)
+		iter(hw, vif, NULL, &w->group.conf, iter_data);
 }
 
 void ieee80211_iter_keys_rcu(struct ieee80211_hw *hw, struct ieee80211_vif *vif,

@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pixel scrolling for table (ct) slots: one fui.viewport per slot via lib/fui/rowscroll.fi.
+// The viewport offset is the single truth. `s_ct_top` stays as a cache of its first row for the row-index code
+// (reveal, keyboard, explorer); an outside write to it snaps the viewport to that row on the next `sync`.
+
+import fui.rowscroll
+import fui.viewport
+import fuiscene.fsbase
+import fuiscene.fscore
+
+const SLOT_BYTES: u64 = 1024
+const SLOTS: u64 = 8
+const BODY_PAD: u64 = 2
+
+static mut vp_mem: [u8; 8192] = [0 as u8; 8192]
+static mut vp_ready: [bool; 8] = [false; 8]
+
+fn vp(k: u64) -> *mut viewport.Viewport {
+    return (((&vp_mem[0 as usize]) as u64) + k * SLOT_BYTES) as *mut viewport.Viewport
+}
+
+fn body_off(k: u64) -> u64 {
+    if fsbase.S.s_ct_head[(k) as usize] {
+        return fscore.HEAD_H() + BODY_PAD
+    }
+    return BODY_PAD
+}
+
+fn body_h(k: u64) -> u64 {
+    let h: u64 = fscore.node_h(fsbase.S.s_ct_node[(k) as usize])
+    let used: u64 = body_off(k) + BODY_PAD
+    if h <= used {
+        return 0
+    }
+    return h - used
+}
+
+fn usable(k: u64) -> bool {
+    return k < SLOTS && k < fsbase.S.s_ct_n && fsbase.S.s_ct_node[(k) as usize] != fsbase.NONE
+        && fsbase.S.s_ct_rh[(k) as usize] != 0
+}
+
+// Reconciles geometry and the row cache; every draw and hit test calls it first so they share one offset.
+fn sync(k: u64) {
+    if !usable(k) {
+        return
+    }
+    if !vp_ready[(k) as usize] {
+        rowscroll.rs_init(vp(k))
+        vp_ready[(k) as usize] = true
+    }
+    let rh: u64 = fsbase.S.s_ct_rh[(k) as usize]
+    rowscroll.rs_set_geometry(vp(k), body_h(k), fsbase.S.s_ct_rows[(k) as usize], rh)
+    if fsbase.S.s_ct_top[(k) as usize] != rowscroll.rs_top_row(vp(k), rh) {
+        rowscroll.rs_set_top_row(vp(k), fsbase.S.s_ct_top[(k) as usize], rh)
+    }
+    fsbase.S.s_ct_top[(k) as usize] = rowscroll.rs_top_row(vp(k), rh)
+}
+
+fn set_top(k: u64, top: u64) {
+    if k >= SLOTS || k >= fsbase.S.s_ct_n {
+        return
+    }
+    fsbase.S.s_ct_top[(k) as usize] = top
+    sync(k)
+    fscore.touch()
+}
+
+// y of a row relative to the table body; negative while the row is partly above the body.
+fn row_y(k: u64, row: u64) -> i64 {
+    sync(k)
+    if !usable(k) {
+        return 0
+    }
+    return rowscroll.rs_row_y(vp(k), fsbase.S.s_ct_rh[(k) as usize], row)
+}
+
+// Screen y of a body-relative offset; clamps at the canvas top so a row cut off by the window edge never wraps around.
+fn abs_y(body_top: u64, off: i64) -> u64 {
+    let y: i64 = (body_top as i64) + off
+    if y < 0 {
+        return 0
+    }
+    return y as u64
+}
+
+fn first_row(k: u64) -> u64 {
+    sync(k)
+    if !usable(k) {
+        return 0
+    }
+    return rowscroll.rs_first_row(vp(k), fsbase.S.s_ct_rh[(k) as usize])
+}
+
+// Row under y (relative to the body); -1 above the first row. The caller compares with the row count.
+fn row_at(k: u64, y_rel: i64) -> i64 {
+    sync(k)
+    if !usable(k) {
+        return 0 - 1
+    }
+    return rowscroll.rs_row_at(vp(k), fsbase.S.s_ct_rh[(k) as usize], y_rel)
+}
+
+// Row under an absolute y (-1 above the first row or outside the table); the caller compares with the row count.
+fn row_at_y(k: u64, y: u64) -> i64 {
+    sync(k)
+    if !usable(k) {
+        return 0 - 1
+    }
+    let top: u64 = fscore.node_y(fsbase.S.s_ct_node[(k) as usize]) + body_off(k)
+    if y < top || y >= top + body_h(k) {
+        return 0 - 1
+    }
+    return row_at(k, (y - top) as i64)
+}
+
+fn scroll(k: u64, dy: f64, now_ms: i64) -> bool {
+    sync(k)
+    if !usable(k) {
+        return false
+    }
+    rowscroll.rs_scroll_px(vp(k), dy, now_ms)
+    fsbase.S.s_ct_top[(k) as usize] = rowscroll.rs_top_row(vp(k), fsbase.S.s_ct_rh[(k) as usize])
+    fscore.touch()
+    return true
+}
+
+// Discrete mouse wheel: whole rows, expressed in pixels so it shares the viewport (and its clamp) with the touchpad.
+fn scroll_rows(k: u64, rows: i64, now_ms: i64) -> bool {
+    if k >= SLOTS || k >= fsbase.S.s_ct_n {
+        return false
+    }
+    return scroll(k, (rows * (fsbase.S.s_ct_rh[(k) as usize] as i64)) as f64, now_ms)
+}
+
+fn scroll_end(now_ms: i64) -> bool {
+    var any: bool = false
+    var k: u64 = 0
+    while k < SLOTS && k < fsbase.S.s_ct_n {
+        if vp_ready[(k) as usize] && rowscroll.rs_scroll_end(vp(k), now_ms) {
+            any = true
+        }
+        k = k + 1
+    }
+    return any
+}
+
+// Runs once per pump; true while a spring or fling is moving so the caller keeps repainting.
+fn tick(now_ms: i64) -> bool {
+    var any: bool = false
+    var k: u64 = 0
+    while k < SLOTS && k < fsbase.S.s_ct_n {
+        if vp_ready[(k) as usize] && usable(k) {
+            let moved: bool = rowscroll.rs_tick(vp(k), now_ms)
+            fsbase.S.s_ct_top[(k) as usize] = rowscroll.rs_top_row(vp(k), fsbase.S.s_ct_rh[(k) as usize])
+            if moved || rowscroll.rs_moving(vp(k)) {
+                any = true
+            }
+        }
+        k = k + 1
+    }
+    return any
+}

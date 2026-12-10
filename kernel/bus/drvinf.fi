@@ -8,12 +8,16 @@ export {
     parse, rec_name, rec_module, rec_fwname, rec_fwhash, rec_version, rec_abi, rec_rank,
     rec_slot, rec_tier, rec_requires, rec_hasreq, rec_nmatch, rec_hasfw, rec_rights, rec_kind, rec_a, rec_b, rec_c,
     spec_of, pack_hid, text_eq,
-    REC_BYTES, MAXMATCH, T_NATIVE, T_COMPAT, K_PCI, K_PCICLASS, K_USB, K_ACPI, NO_SUB, NO_PROG,
+    REC_BYTES, MAXMATCH, MAX_FW, T_NATIVE, T_COMPAT, K_PCI, K_PCICLASS, K_USB, K_ACPI, NO_SUB, NO_PROG,
     E_OK, E_SYNTAX, E_KEY, E_DUP, E_NAME, E_NAMEDIR, E_NUM, E_MODULE, E_RIGHT, E_FW,
-    E_SLOT, E_MISSING, E_MATCH, E_NOMATCH, E_TOOMANY, E_TOOBIG, E_TIER, E_REQUIRES
+    E_SLOT, E_MISSING, E_MATCH, E_NOMATCH, E_TOOMANY, E_TOOBIG, E_TIER, E_REQUIRES,
+    RIGHT_INPUT
 }
 
-const REC_BYTES: u64 = 472
+const MAX_FW: u64 = 4
+const FW_SLOT_BYTES: u64 = 64
+const O_FWEXTRA: u64 = 472
+const REC_BYTES: u64 = 664
 const MAXMATCH: u64 = 8
 const MAX_INF: u64 = 1536
 
@@ -39,6 +43,7 @@ const K_PCI: u64 = 1
 const K_PCICLASS: u64 = 2
 const K_USB: u64 = 3
 const K_ACPI: u64 = 4
+const RIGHT_INPUT: u64 = 256
 const NO_SUB: u64 = 0x100000000
 const NO_PROG: u64 = 0x1FF
 
@@ -67,7 +72,6 @@ const SEEN_ABI: u64 = 4
 const SEEN_RANK: u64 = 8
 const SEEN_MODULE: u64 = 16
 const SEEN_RIGHTS: u64 = 32
-const SEEN_FW: u64 = 64
 const SEEN_SLOT: u64 = 128
 const SEEN_TIER: u64 = 256
 const SEEN_REQUIRES: u64 = 512
@@ -82,8 +86,15 @@ fn st(p: u64, v: u64) {
 
 fn rec_name(rec: u64) -> u64 { return rec + O_NAME }
 fn rec_module(rec: u64) -> u64 { return rec + O_MODULE }
-fn rec_fwname(rec: u64) -> u64 { return rec + O_FWNAME }
-fn rec_fwhash(rec: u64) -> u64 { return rec + O_FWHASH }
+fn fw_slot(rec: u64, k: u64) -> u64 {
+    if k == 0 { return rec + O_FWNAME }
+    return rec + O_FWEXTRA + (k - 1) * FW_SLOT_BYTES
+}
+fn rec_fwname(rec: u64, k: u64) -> u64 { return fw_slot(rec, k) }
+fn rec_fwhash(rec: u64, k: u64) -> u64 {
+    if k == 0 { return rec + O_FWHASH }
+    return fw_slot(rec, k) + 32
+}
 fn rec_version(rec: u64) -> u64 { return ld(rec + O_VERSION) }
 fn rec_abi(rec: u64) -> u64 { return ld(rec + O_ABI) }
 fn rec_rank(rec: u64) -> u64 { return ld(rec + O_RANK) }
@@ -229,6 +240,7 @@ fn right_bit(p: u64, n: u64) -> u64 {
     var r5: [u8; 4] = "usb\0"
     var r6: [u8; 5] = "acpi\0"
     var r7: [u8; 12] = "mouse-slot\0\0"
+    var r8: [u8; 6] = "input\0"
     if key_is(p, n, (&r0[0]) as u64) { return 1 }
     if key_is(p, n, (&r1[0]) as u64) { return 2 }
     if key_is(p, n, (&r2[0]) as u64) { return 4 }
@@ -237,6 +249,7 @@ fn right_bit(p: u64, n: u64) -> u64 {
     if key_is(p, n, (&r5[0]) as u64) { return 32 }
     if key_is(p, n, (&r6[0]) as u64) { return 64 }
     if key_is(p, n, (&r7[0]) as u64) { return 128 }
+    if key_is(p, n, (&r8[0]) as u64) { return RIGHT_INPUT }
     return 0
 }
 
@@ -258,7 +271,7 @@ fn parse_rights(p: u64, n: u64) -> u64 {
     return mask
 }
 
-fn parse_fw(rec: u64, p: u64, n: u64) -> bool {
+fn parse_fw(rec: u64, slot: u64, p: u64, n: u64) -> bool {
     if n < 66 {
         return false
     }
@@ -282,10 +295,10 @@ fn parse_fw(rec: u64, p: u64, n: u64) -> bool {
         if hi > 15 || lo > 15 {
             return false
         }
-        kstate.set8(rec + O_FWHASH + k, (hi * 16 + lo) as u8)
+        kstate.set8(rec_fwhash(rec, slot) + k, (hi * 16 + lo) as u8)
         k = k + 1
     }
-    copy_text(rec + O_FWNAME, p, nl)
+    copy_text(rec_fwname(rec, slot), p, nl)
     return true
 }
 
@@ -499,10 +512,10 @@ fn parse(buf: u64, len: u64, dirname: u64, rec: u64) -> u64 {
                 if mask == NO_SUB { return E_RIGHT }
                 st(rec + O_RIGHTS, mask)
             } else if key_is(p, eq, (&k6[0]) as u64) {
-                if (seen & SEEN_FW) != 0 { return E_DUP }
-                seen = seen | SEEN_FW
-                if !parse_fw(rec, vp, vn) { return E_FW }
-                st(rec + O_HASFW, 1)
+                let have_fw: u64 = ld(rec + O_HASFW)
+                if have_fw >= MAX_FW { return E_DUP }
+                if !parse_fw(rec, have_fw, vp, vn) { return E_FW }
+                st(rec + O_HASFW, have_fw + 1)
             } else if key_is(p, eq, (&k7[0]) as u64) {
                 if (seen & SEEN_SLOT) != 0 { return E_DUP }
                 seen = seen | SEEN_SLOT

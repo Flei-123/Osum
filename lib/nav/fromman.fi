@@ -3,7 +3,7 @@ import nav.route
 import libc.octets
 import libc.ascii
 
-export { convert, pages, NONE }
+export { convert, convert_mounted, pages, NONE }
 
 const NONE: u64 = 4294967295
 const WORD: u64 = 48
@@ -23,6 +23,9 @@ static mut p_open: u64 = 0
 static mut n_pages: u64 = 0
 static mut o: u64 = 0
 static mut full: u64 = 0
+static mut mount_pfx: u64 = 0
+static mut mount_dir: u64 = 0
+const MOUNT_ORDER_BASE: u64 = 100
 
 fn split(p: u64, n: u64) {
     nw = 0
@@ -115,12 +118,14 @@ fn emit_cstr(out: u64, cap: u64, p: u64) {
     emit(out, cap, p, octets.cstr_len(p))
 }
 
-fn flush(out: u64, cap: u64) {
-    if p_open == 0 {
-        return
+fn mount_order_base() -> u64 {
+    if mount_pfx != 0 {
+        return MOUNT_ORDER_BASE
     }
-    p_open = 0
-    emit_lit(out, cap, "route ")
+    return 0
+}
+
+fn emit_own_uri(out: u64, cap: u64) {
     emit_cstr(out, cap, (&app[0]) as u64)
     emit_lit(out, cap, "://")
     if p_parent[0] != 0 {
@@ -128,12 +133,34 @@ fn flush(out: u64, cap: u64) {
         emit_lit(out, cap, "/")
     }
     emit_cstr(out, cap, (&p_id[0]) as u64)
+}
+
+fn emit_mount_uri(out: u64, cap: u64) {
+    emit_cstr(out, cap, mount_pfx)
+    emit_cstr(out, cap, (&app[0]) as u64)
+    if n_pages > 1 {
+        emit_lit(out, cap, ".")
+        emit_cstr(out, cap, (&p_id[0]) as u64)
+    }
+}
+
+fn flush(out: u64, cap: u64) {
+    if p_open == 0 {
+        return
+    }
+    p_open = 0
+    emit_lit(out, cap, "route ")
+    if mount_pfx != 0 {
+        emit_mount_uri(out, cap)
+    } else {
+        emit_own_uri(out, cap)
+    }
     emit_lit(out, cap, " ")
     emit_cstr(out, cap, (&p_title[0]) as u64)
     emit_lit(out, cap, " ")
     emit_cstr(out, cap, (&p_icon[0]) as u64)
     emit_lit(out, cap, " ")
-    emit_num(out, cap, n_pages * 10)
+    emit_num(out, cap, mount_order_base() + n_pages * 10)
     emit_lit(out, cap, "\ncontrols ")
     emit_num(out, cap, p_fields)
     emit_lit(out, cap, "\n")
@@ -155,7 +182,7 @@ fn page_line(line: u64, out: u64, cap: u64) -> bool {
             return false
         }
     }
-    if n_pages == 0 {
+    if n_pages == 0 && mount_pfx == 0 {
         emit_lit(out, cap, "app ")
         emit_cstr(out, cap, (&app[0]) as u64)
         emit_lit(out, cap, " ")
@@ -167,6 +194,24 @@ fn page_line(line: u64, out: u64, cap: u64) -> bool {
     n_pages = n_pages + 1
     p_fields = 0
     p_open = 1
+    return true
+}
+
+fn app_is_mount_dir() -> bool {
+    if mount_dir == 0 {
+        return true
+    }
+    let n: u64 = octets.cstr_len(mount_dir)
+    if octets.cstr_len((&app[0]) as u64) != n {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        if app[(i) as usize] as u64 != octets.ld8(mount_dir, i) {
+            return false
+        }
+        i = i + 1
+    }
     return true
 }
 
@@ -192,7 +237,7 @@ fn convert(src: u64, len: u64, out: u64, cap: u64) -> u64 {
         split(line, e - at)
         if nw > 0 {
             if word_is(line, 0, "app") && nw == 2 {
-                if app_n != 0 || !copy_word(line, 1, (&app[0]) as u64) {
+                if app_n != 0 || !copy_word(line, 1, (&app[0]) as u64) || !app_is_mount_dir() {
                     return NONE
                 }
                 app_n = wlen[1]
@@ -213,4 +258,13 @@ fn convert(src: u64, len: u64, out: u64, cap: u64) -> u64 {
     }
     octets.st8(out, o, 0)
     return o
+}
+
+fn convert_mounted(src: u64, len: u64, out: u64, cap: u64, dir: u64, prefix: u64) -> u64 {
+    mount_pfx = prefix
+    mount_dir = dir
+    let n: u64 = convert(src, len, out, cap)
+    mount_pfx = 0
+    mount_dir = 0
+    return n
 }

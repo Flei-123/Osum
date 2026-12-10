@@ -13,6 +13,15 @@ const SUB_USB_CLASS: u64 = 15
 const SUB_SATA: u64 = 18
 const SUB_NVME: u64 = 23
 const MAX_NODES: u64 = 32
+const TYPE_MEDIA: u64 = 4
+const SUB_HARD_DRIVE: u64 = 1
+const SIG_GUID: u64 = 2
+const HD_SIGNATURE_OFFSET: u64 = 24
+const HD_SIGNATURE_TYPE_OFFSET: u64 = 41
+const GUID_BYTES: u64 = 16
+const WORD_PART_PREFIX_LEN: u64 = 10
+const ASCII_ZERO: u64 = 48
+const ASCII_A_OFFSET: u64 = 87
 const LOADED_IMAGE_DEVICE: u64 = 24
 
 fn device_path(c: u64) -> u64 {
@@ -61,6 +70,54 @@ fn kind_of(path: u64) -> u64 {
     return 0
 }
 
+fn partition_node(path: u64) -> u64 {
+    var node: u64 = path
+    var i: u64 = 0
+    while i < MAX_NODES {
+        let t: u64 = mem.get8(node)
+        if t == NODE_END {
+            return 0
+        }
+        if t == TYPE_MEDIA && mem.get8(node + 1) == SUB_HARD_DRIVE {
+            if mem.get8(node + HD_SIGNATURE_TYPE_OFFSET) == SIG_GUID {
+                return node
+            }
+        }
+        let len: u64 = mem.get8(node + 2) | (mem.get8(node + 3) << 8)
+        if len < 4 {
+            return 0
+        }
+        node = node + len
+        i = i + 1
+    }
+    return 0
+}
+
+fn hex_digit(v: u64) -> u64 {
+    if v < 10 {
+        return ASCII_ZERO + v
+    }
+    return ASCII_A_OFFSET + v
+}
+
+fn append_part_word(mbi: u64, node: u64) {
+    var buf: [u8; 48] = [0 as u8; 48]
+    var pre: [u8; 11] = " bootpart=\0"
+    let at: u64 = (&buf[0]) as u64
+    mem.copy(at, (&pre[0]) as u64, WORD_PART_PREFIX_LEN)
+    var n: u64 = WORD_PART_PREFIX_LEN
+    var i: u64 = 0
+    while i < GUID_BYTES {
+        let b: u64 = mem.get8(node + HD_SIGNATURE_OFFSET + i)
+        mem.set8(at + n, hex_digit(b >> 4))
+        mem.set8(at + n + 1, hex_digit(b & 15))
+        n = n + 2
+        i = i + 1
+    }
+    mem.set8(at + n, 0)
+    mbcore.append_cmdline(mbi, at)
+}
+
 fn append_word(c: u64, mbi: u64) {
     var w_nvme: [u8; 14] = " bootdev=nvme\0"
     var w_sata: [u8; 14] = " bootdev=sata\0"
@@ -69,6 +126,10 @@ fn append_word(c: u64, mbi: u64) {
     let path: u64 = device_path(c)
     if path == 0 {
         return
+    }
+    let node: u64 = partition_node(path)
+    if node != 0 {
+        append_part_word(mbi, node)
     }
     let kind: u64 = kind_of(path)
     if kind == 1 {

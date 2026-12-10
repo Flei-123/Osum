@@ -1,0 +1,354 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import arch.x86_64.apic
+import lib.cmdword
+import gfx.dispscale
+import gfx.fb
+import lib.kstate.ksgfx
+import lib.kstate
+import gfx.vmode.vmodebase
+import gfx.vmode.vmodecand
+
+const EDID_BYTES: u64 = 384
+
+const E_VRAM: u64 = 7
+
+const E_LIMIT: u64 = 8
+
+fn probe_depths() -> u64 {
+    var m: u64 = 0
+    if vmodecand.accepts(vmodebase.VBE_BPP, 32, 4) {
+        m = m | (1 << 4)
+    }
+    if vmodecand.accepts(vmodebase.VBE_BPP, 32, 8) {
+        m = m | (1 << 8)
+    }
+    if vmodecand.accepts(vmodebase.VBE_BPP, 32, 15) {
+        m = m | (1 << 15)
+    }
+    if vmodecand.accepts(vmodebase.VBE_BPP, 32, 16) {
+        m = m | (1 << 16)
+    }
+    if vmodecand.accepts(vmodebase.VBE_BPP, 32, 24) {
+        m = m | (1 << 24)
+    }
+    if vmodecand.accepts(vmodebase.VBE_BPP, 8, 32) {
+        m = m | (1 << 32)
+    }
+    return m
+}
+
+fn why_to_e(why: u64) -> u64 {
+    if why == vmodebase.CW_REGS {
+        return vmodebase.E_SETFAIL
+    }
+    if why == vmodebase.CW_VRAM {
+        return E_VRAM
+    }
+    if why == vmodebase.CW_LIMIT {
+        return E_LIMIT
+    }
+    if why == vmodebase.CW_DEPTH {
+        return vmodebase.E_DEPTH
+    }
+    if why == vmodebase.CW_NOCARD {
+        return vmodebase.E_NOCARD
+    }
+    return vmodebase.E_NOMODE
+}
+
+fn list_insert(state: u64, w: u64, h: u64) -> bool {
+    if vmodecand.find_mode(state, w, h, 32) < vmodebase.MAX_MODES {
+        return false
+    }
+    let n: u64 = vmodecand.g(state, vmodebase.S_COUNT)
+    if n >= vmodebase.MAX_MODES {
+        return false
+    }
+    let key: u64 = (w << 16) | h
+    var i: u64 = 0
+    var slot: u64 = n
+    while i < n {
+        let k: u64 = (vmodecand.mode_w(state, i) << 16) | vmodecand.mode_h(state, i)
+        if k > key && slot == n {
+            slot = i
+        }
+        i = i + 1
+    }
+    var j: u64 = n
+    while j > slot {
+        kstate.set(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + j * 8,
+            kstate.get(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + (j - 1) * 8))
+        j = j - 1
+    }
+    kstate.set(state, ksgfx.DISP_OFF + vmodebase.LIST_OFF + slot * 8,
+        (w << 32) | (h << 16) | 32)
+    vmodecand.s(state, vmodebase.S_COUNT, n + 1)
+    return true
+}
+
+fn dtd_scan(basis: u64, start: u64, cur_count: u64, bisher: u64) -> u64 {
+    var best: u64 = bisher
+    var d: u64 = 0
+    while d < cur_count {
+        let p: u64 = basis + start + d * 18
+        if (kstate.get8(p) | kstate.get8(p + 1)) != 0 {
+            let hw: u64 = kstate.get8(p + 2) | ((kstate.get8(p + 4) >> 4) << 8)
+            let vh: u64 = kstate.get8(p + 5) | ((kstate.get8(p + 7) >> 4) << 8)
+            if hw >= 640 && vh >= 400 && hw <= 8192 && vh <= 4608 {
+                if hw * vh > (best >> 16) * (best & 0xFFFF) {
+                    best = (hw << 16) | vh
+                }
+            }
+        }
+        d = d + 1
+    }
+    return best
+}
+
+fn std_scan(dst: u64) -> u64 {
+    var best: u64 = 0
+    var i: u64 = 0
+    while i < 8 {
+        let b0: u64 = kstate.get8(dst + 38 + i * 2)
+        let b1: u64 = kstate.get8(dst + 39 + i * 2)
+        if b0 != 0x01 || b1 != 0x01 {
+            let w: u64 = (b0 + 31) * 8
+            let a: u64 = b1 >> 6
+            var h: u64 = 0
+            if a == 0 {
+                h = w * 10 / 16
+            }
+            if a == 1 {
+                h = w * 3 / 4
+            }
+            if a == 2 {
+                h = w * 4 / 5
+            }
+            if a == 3 {
+                h = w * 9 / 16
+            }
+            if w >= 640 && h >= 400 && w <= 8192 && h <= 4608 {
+                if w * h > (best >> 16) * (best & 0xFFFF) {
+                    best = (w << 16) | h
+                }
+            }
+        }
+        i = i + 1
+    }
+    return best
+}
+
+fn edid_check(dst: u64) -> u64 {
+    if kstate.get8(dst) != 0 || kstate.get8(dst + 7) != 0 {
+        return 3
+    }
+    var i: u64 = 1
+    while i < 7 {
+        if kstate.get8(dst + i) != 0xFF {
+            return 3
+        }
+        i = i + 1
+    }
+    var sum: u64 = 0
+    i = 0
+    while i < 128 {
+        sum = (sum + kstate.get8(dst + i)) & 0xFF
+        i = i + 1
+    }
+    if sum != 0 {
+        return 4
+    }
+    return 0
+}
+
+fn edid_digest(state: u64, dst: u64) {
+    vmodecand.s(state, vmodebase.S_EDIDWHY, 0)
+    vmodecand.s(state, vmodebase.S_EDID, 1)
+    var best: u64 = 0
+    best = dtd_scan(dst, 54, 4, best)
+    var ext: u64 = kstate.get8(dst + 126)
+    if ext > 2 {
+        ext = 2
+    }
+    var e: u64 = 0
+    while e < ext {
+        let base: u64 = dst + 128 + e * 128
+        var sum2: u64 = 0
+        var k: u64 = 0
+        while k < 128 {
+            sum2 = (sum2 + kstate.get8(base + k)) & 0xFF
+            k = k + 1
+        }
+        if sum2 == 0 && kstate.get8(base) == 0x02 {
+            let doff: u64 = kstate.get8(base + 2)
+            if doff >= 4 && doff < 127 {
+                best = dtd_scan(base, doff, (127 - doff) / 18, best)
+            }
+        }
+        e = e + 1
+    }
+    if best == 0 {
+        best = std_scan(dst)
+    }
+    vmodecand.s(state, vmodebase.S_NATW, best >> 16)
+    vmodecand.s(state, vmodebase.S_NATH, best & 0xFFFF)
+}
+
+fn hex_nibble(c: u64) -> u64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    if c >= 65 && c <= 70 {
+        return c - 55
+    }
+    return 16
+}
+
+fn hex_block(at: u64, dst: u64) -> bool {
+    var i: u64 = 0
+    while i < 128 {
+        let hi: u64 = hex_nibble(kstate.get8(at + i * 2))
+        let lo: u64 = hex_nibble(kstate.get8(at + 1 + i * 2))
+        if hi > 15 || lo > 15 {
+            return false
+        }
+        kstate.set8(dst + i, ((hi << 4) | lo) as u8)
+        i = i + 1
+    }
+    return true
+}
+
+fn boot_edid_take(state: u64, cmd: u64) {
+    var w_edid: [u8; 6] = "edid=\0"
+    vmodecand.s(state, vmodebase.S_BOOTEDID, 0)
+    if cmd == 0 {
+        return
+    }
+    let at: u64 = cmdword.find(cmd, (&w_edid[0]) as u64, 5)
+    if at == 0 {
+        return
+    }
+    let dst: u64 = state + ksgfx.DLUT_OFF + vmodebase.EDID_OFF
+    if !hex_block(at + 5, dst) {
+        return
+    }
+    if edid_check(dst) != 0 {
+        return
+    }
+    vmodecand.s(state, vmodebase.S_BOOTEDID, 1)
+    edid_digest(state, dst)
+}
+
+fn edid_give(state: u64, src: u64) -> bool {
+    let dst: u64 = state + ksgfx.DLUT_OFF + vmodebase.EDID_OFF
+    var i: u64 = 0
+    while i < 128 {
+        kstate.set8(dst + i, kstate.get8(src + i) as u8)
+        i = i + 1
+    }
+    if edid_check(dst) != 0 {
+        return false
+    }
+    vmodecand.s(state, vmodebase.S_BOOTEDID, 1)
+    edid_digest(state, dst)
+    return true
+}
+
+fn edid_probe(state: u64) {
+    vmodecand.s(state, vmodebase.S_EDID, 0)
+    vmodecand.s(state, vmodebase.S_NATW, 0)
+    vmodecand.s(state, vmodebase.S_NATH, 0)
+    let dst: u64 = state + ksgfx.DLUT_OFF + vmodebase.EDID_OFF
+    if vmodecand.g(state, vmodebase.S_BOOTEDID) != 0 {
+        edid_digest(state, dst)
+        return
+    }
+    let mmio: u64 = vmodecand.g(state, vmodebase.S_MMIO)
+    if mmio == 0 {
+        vmodecand.s(state, vmodebase.S_EDIDWHY, 1)
+        return
+    }
+    let shared: bool = apic.device_mapped(state, mmio)
+    let v: u64 = apic.map_device(state, mmio)
+    if v == 0 {
+        vmodecand.s(state, vmodebase.S_EDIDWHY, 2)
+        return
+    }
+    var i: u64 = 0
+    while i < EDID_BYTES {
+        let w32: u64 = __mmio_read32((v +% i) as *mut u32) as u64
+        kstate.set8(dst + i, (w32 & 0xFF) as u8)
+        kstate.set8(dst + i + 1, ((w32 >> 8) & 0xFF) as u8)
+        kstate.set8(dst + i + 2, ((w32 >> 16) & 0xFF) as u8)
+        kstate.set8(dst + i + 3, ((w32 >> 24) & 0xFF) as u8)
+        i = i + 4
+    }
+    if !shared {
+        fb.unmap_slot(state, v)
+    }
+    let why: u64 = edid_check(dst)
+    if why != 0 {
+        vmodecand.s(state, vmodebase.S_EDIDWHY, why)
+        return
+    }
+    edid_digest(state, dst)
+}
+
+fn native(state: u64) -> u64 {
+    if !vmodecand.find_card(state) {
+        return 0
+    }
+    edid_probe(state)
+    if !edid_ok(state) {
+        return 0
+    }
+    let w: u64 = vmodecand.g(state, vmodebase.S_NATW)
+    let h: u64 = vmodecand.g(state, vmodebase.S_NATH)
+    if w < 640 || h < 400 || w > 8192 || h > 4608 {
+        return 0
+    }
+    return (w << 16) | h
+}
+
+fn edid_mm_w(state: u64) -> u64 {
+    if !edid_ok(state) {
+        return 0
+    }
+    return kstate.get8(state + ksgfx.DLUT_OFF + vmodebase.EDID_OFF + 21) * 10
+}
+
+fn edid_mm_h(state: u64) -> u64 {
+    if !edid_ok(state) {
+        return 0
+    }
+    return kstate.get8(state + ksgfx.DLUT_OFF + vmodebase.EDID_OFF + 22) * 10
+}
+
+fn dpi_scale(state: u64, w: u64) -> u64 {
+    let mm: u64 = edid_mm_w(state)
+    if mm < 100 || mm > 2000 || w == 0 {
+        return 0
+    }
+    return dispscale.pct_for_dpi(w * 254 / (mm * 10))
+}
+
+fn boot_edid_given(state: u64) -> bool {
+    return vmodecand.g(state, vmodebase.S_BOOTEDID) != 0
+}
+
+fn scale_pct(state: u64) -> u64 {
+    return vmodecand.g(state, vmodebase.S_SCALEPCT)
+}
+
+fn set_scale_pct(state: u64, pct: u64) {
+    vmodecand.s(state, vmodebase.S_SCALEPCT, pct)
+}
+
+fn edid_ok(state: u64) -> bool {
+    return vmodecand.g(state, vmodebase.S_EDID) != 0
+}

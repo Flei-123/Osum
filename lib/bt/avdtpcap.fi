@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// AVDTP service capabilities: find the SBC codec capability in a Get Capabilities response and pick a
+// configuration both sides support (A2DP 1.3 section 4.3.2, SBC codec information element).
+import libc.octets
+import bt.avdtp
+
+export {
+    NONE, FREQ_44100, FREQ_48000, FREQ_32000, FREQ_16000, MODE_JOINT, MODE_STEREO, MODE_DUAL, MODE_MONO,
+    BLOCKS_16, BLOCKS_12, BLOCKS_8, BLOCKS_4, SUBBANDS_8, SUBBANDS_4, ALLOC_LOUDNESS, ALLOC_SNR, BITPOOL_CAP,
+    sbc_caps_at, pick_sbc
+}
+
+const NONE: u64 = 0xFFFFFFFF
+const FREQ_16000: u64 = 0x80
+const FREQ_32000: u64 = 0x40
+const FREQ_44100: u64 = 0x20
+const FREQ_48000: u64 = 0x10
+const MODE_MONO: u64 = 0x08
+const MODE_DUAL: u64 = 0x04
+const MODE_STEREO: u64 = 0x02
+const MODE_JOINT: u64 = 0x01
+const BLOCKS_4: u64 = 0x80
+const BLOCKS_8: u64 = 0x40
+const BLOCKS_12: u64 = 0x20
+const BLOCKS_16: u64 = 0x10
+const SUBBANDS_4: u64 = 0x08
+const SUBBANDS_8: u64 = 0x04
+const ALLOC_SNR: u64 = 0x02
+const ALLOC_LOUDNESS: u64 = 0x01
+// Highest bitpool of the "high quality" SBC profile at 44.1 kHz joint stereo (328 kbit/s); a sane ceiling for both rates.
+const BITPOOL_CAP: u64 = 53
+const BITPOOL_MIN_FLOOR: u64 = 2
+const HDR_LEN: u64 = 2
+const CAP_HDR: u64 = 2
+
+// Offset of the 4-octet SBC codec information inside `buf` (an AVDTP message of n octets), or NONE.
+fn sbc_caps_at(buf: u64, n: u64) -> u64 {
+    var at: u64 = HDR_LEN
+    while at + CAP_HDR <= n {
+        let cat: u64 = octets.ld8(buf, at)
+        let len: u64 = octets.ld8(buf, at + 1)
+        if at + CAP_HDR + len > n {
+            return NONE
+        }
+        let is_sbc: bool = len >= 2 + avdtp.SBC_INFO_LEN && (octets.ld8(buf, at + CAP_HDR) >> 4) == avdtp.MEDIA_AUDIO && octets.ld8(buf, at + CAP_HDR + 1) == avdtp.CODEC_SBC
+        if cat == avdtp.CAT_MEDIA_CODEC && is_sbc {
+            return at + CAP_HDR + 2
+        }
+        at = at + CAP_HDR + len
+    }
+    return NONE
+}
+
+// Highest-priority bit of `have` among `order` (passed as a small descending-preference list of masks).
+fn first_of(have: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
+    if (have & a) != 0 {
+        return a
+    }
+    if (have & b) != 0 {
+        return b
+    }
+    if (have & c) != 0 {
+        return c
+    }
+    return have & d
+}
+
+// Chooses one value per field from the sink's capability octets `caps` (4 octets) and writes the 4-octet
+// configuration to `out`. Preference: 44.1 kHz, joint stereo, 16 blocks, 8 subbands, loudness, bitpool up to 53.
+// Returns false when the sink offers no usable combination.
+fn pick_sbc(caps: u64, out: u64) -> bool {
+    let b0: u64 = octets.ld8(caps, 0)
+    let b1: u64 = octets.ld8(caps, 1)
+    let freq: u64 = first_of(b0 & 0xF0, FREQ_44100, FREQ_48000, FREQ_32000, FREQ_16000)
+    let mode: u64 = first_of(b0 & 0x0F, MODE_JOINT, MODE_STEREO, MODE_DUAL, MODE_MONO)
+    let blocks: u64 = first_of(b1 & 0xF0, BLOCKS_16, BLOCKS_12, BLOCKS_8, BLOCKS_4)
+    let sub: u64 = first_of(b1 & 0x0C, SUBBANDS_8, SUBBANDS_4, 0, 0)
+    let alloc: u64 = first_of(b1 & 0x03, ALLOC_LOUDNESS, ALLOC_SNR, 0, 0)
+    if freq == 0 || mode == 0 || blocks == 0 || sub == 0 || alloc == 0 {
+        return false
+    }
+    var lo: u64 = octets.ld8(caps, 2)
+    var hi: u64 = octets.ld8(caps, 3)
+    if hi > BITPOOL_CAP {
+        hi = BITPOOL_CAP
+    }
+    if lo < BITPOOL_MIN_FLOOR || lo > hi {
+        return false
+    }
+    octets.st8(out, 0, freq | mode)
+    octets.st8(out, 1, blocks | sub | alloc)
+    octets.st8(out, 2, lo)
+    octets.st8(out, 3, hi)
+    return true
+}

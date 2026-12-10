@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -uo pipefail
+export HOME=${HOME:-/root}
 REPO=${OSUM_REPO:-/root/jarvis/projects/u_DiS4in7esMF1/osum}
 REPORTS=${QA_REPORT_DIR:-/root/jarvis/data/projects_kb/orientos/reports}
 EXTRA=${NIGHTLY_EXTRA:-}

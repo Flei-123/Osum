@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// One repaint pass of the bar, driven by the scene nodes: the root node draws the
+// frame, each `bar_item` node draws its own item, the overlay nodes draw what reaches
+// over neighbours. Everything lands in the retained bar buffer (`bar_r`); `bar_overlay`
+// copies it over the canvas after the scene ran.
+//
+// A pass is FULL (someone called `request`) or PARTIAL: the node states (hover, pressed)
+// changed, only the damaged span is repainted -- every item that touches it, then the
+// overlays, all clipped to the span. `tbbarcheck` compares the result with a full pass.
+
+import fuiapp.hosthead
+import fuiscene
+import taskbar.paint.tbpfield
+import taskbar.paint.tbpframe
+import taskbar.paint.tbphint
+import taskbar.paint.tbpnav
+import taskbar.paint.tbppins
+import taskbar.paint.tbpplug
+import taskbar.paint.tbprun
+import taskbar.paint.tbpstart
+import taskbar.tbbarcheck
+import taskbar.tbbarstate
+import taskbar.tbbase
+import taskbar.tbmetrics
+import taskbar.tbmotionpaint
+import taskbar.tbpopup
+
+const KEY_FRAME: u64 = 199
+
+const KEY_GHOSTS: u64 = 200
+
+const KEY_HINT: u64 = 201
+
+static mut pending: u64 = 0
+
+static mut report_on: u64 = 0
+
+const PASS_NONE: u64 = 0
+
+const PASS_FULL: u64 = 1
+
+const PASS_PARTIAL: u64 = 2
+
+// A pass is open from the frame node until `settle`; the painters write into `bar_r` meanwhile.
+static mut open: u64 = PASS_NONE
+
+static mut span_x0: u64 = 0
+
+static mut span_x1: u64 = 0
+
+static mut pass_report: bool = false
+
+// `paints` counts requests, like the synchronous paint it replaced: the health line prints it right after the first one.
+fn request(report: bool) {
+    tbbase.paints = tbbase.paints + 1
+    pending = 1
+    if report {
+        report_on = 1
+    }
+}
+
+fn buffer_fits() -> bool {
+    return tbbase.bar_r != 0 && tbbase.win_w != 0 && tbbase.win_h != 0
+        && tbbase.win_w * tbbase.win_h * 4 <= tbbase.bar_cap
+}
+
+fn account_pass(pixels: u64) {
+    tbbase.ub_px = tbbase.ub_px + pixels
+    tbbase.ub_soll = tbbase.ub_soll + tbbase.win_w * tbbase.win_h
+    if pixels == 0 {
+        tbbase.ub_null = tbbase.ub_null + 1
+    }
+}
+
+// Frame and group capsule: the first thing every pass paints, inside the current pass span.
+fn paint_frame() {
+    tbpframe.paint(0, tbbase.win_h)
+    if tbbase.shown != 0 {
+        tbpfield.paint_group(pass_report)
+    }
+}
+
+fn begin_full() {
+    pending = 0
+    pass_report = report_on != 0
+    report_on = 0
+    if !buffer_fits() {
+        account_pass(0)
+        return
+    }
+    open = PASS_FULL
+    tbbarstate.clear_dirty()
+    tbpframe.span_full()
+    hosthead.surf_borrow(tbbase.bar_r, tbbase.win_w, tbbase.win_h)
+    paint_frame()
+}
+
+fn begin_partial() {
+    pass_report = false
+    let span: u64 = tbbarstate.damage_span()
+    span_x0 = span >> 32
+    span_x1 = span & 0xFFFFFFFF
+    open = PASS_PARTIAL
+    tbpframe.span_set(span_x0, span_x1)
+    hosthead.surf_borrow(tbbase.bar_r, tbbase.win_w, tbbase.win_h)
+    if tbbarcheck.skip_frame() {
+        return
+    }
+    paint_frame()
+}
+
+// Frame node reached: a requested pass is full, node state changes alone make it partial.
+fn start_pass() {
+    if tbbase.shown != 0 {
+        let _n: u64 = tbbarstate.scan()
+    }
+    if pending != 0 {
+        begin_full()
+    } else if tbbarstate.damaged() != 0 && buffer_fits() {
+        begin_partial()
+    }
+}
+
+// Ends the open pass; runs from `bar_overlay` so the painter target is always handed back,
+// even when a node was culled and never drew.
+fn settle() {
+    if open == PASS_NONE {
+        return
+    }
+    let was: u64 = open
+    open = PASS_NONE
+    hosthead.surf_return()
+    if was == PASS_PARTIAL {
+        account_pass((span_x1 - span_x0) * tbbase.win_h)
+        tbbarstate.clear_dirty()
+        if tbbarcheck.enabled() {
+            check_partial()
+        }
+        tbpframe.span_full()
+        return
+    }
+    account_pass(tbbase.win_w * tbbase.win_h)
+    if tbbase.shown != 0 {
+        tbpstart.trace(pass_report)
+    }
+    if pass_report {
+        tbmetrics.schild_say()
+    }
+    tbbase.schild_n = 0
+}
+
+// A node can outlive its item for one frame (tree rebuilt after the layout): skip dead slots.
+fn paint_item(key: u64) {
+    let rep: bool = pass_report
+    if key == tbbase.K_START {
+        tbpstart.paint(rep)
+    } else if key == tbbase.K_TV {
+        tbpnav.paint_task_view(rep)
+    } else if key == tbbase.K_CHEV {
+        tbpnav.paint_chevron(rep)
+    } else if key < tbpopup.K_TASK {
+        let pin: u64 = key - tbbase.K_PIN
+        if pin < tbbase.npin && tbbase.pw_[(pin) as usize] != 0 {
+            tbppins.paint_pin(pin, rep)
+        }
+    } else if key < tbbase.K_FIELD {
+        let app: u64 = key - tbpopup.K_TASK
+        if app < tbbase.nk && tbbase.kw[(app) as usize] != 0 {
+            tbprun.paint_app(app, rep)
+        }
+    } else if key < tbpopup.K_PLUG {
+        let field: u64 = key - tbbase.K_FIELD
+        if field < tbbase.F_N && tbbase.f_w[(field) as usize] != 0 {
+            tbpfield.paint_field(field, rep)
+        }
+    } else {
+        let board: u64 = key - tbpopup.K_PLUG
+        if board < tbbase.PB_MAX && tbbase.pb_w[(board) as usize] != 0 {
+            tbpplug.paint_one(board, rep)
+        }
+    }
+}
+
+fn paint_overlay(key: u64) {
+    if key == KEY_GHOSTS {
+        tbmotionpaint.paint_ghosts()
+    } else {
+        tbphint.paint(0, tbbase.win_h, pass_report)
+    }
+}
+
+// The self-test: the whole bar painted again into the reference buffer, in node order, must equal the partial result.
+fn check_partial() {
+    let keep: bool = pass_report
+    pass_report = false
+    hosthead.surf_borrow(tbbarcheck.ref_buffer(), tbbase.win_w, tbbase.win_h)
+    tbpframe.span_full()
+    paint_frame()
+    var i: u64 = 0
+    while i < tbbase.bi_n {
+        let key: u64 = tbbase.bi_k[(tbbase.bi_o[(i) as usize]) as usize]
+        tbbarstate.begin_node(fuiscene.bar_key_state(key))
+        paint_item(key)
+        i = i + 1
+    }
+    paint_overlay(KEY_GHOSTS)
+    paint_overlay(KEY_HINT)
+    hosthead.surf_return()
+    tbbarcheck.compare()
+    pass_report = keep
+}
+
+// Scene hook: `key` is the `ud` of the node that the scene reached, `st` its hover / pressed state.
+fn draw_node(key: u64, st: u64) {
+    if key == KEY_FRAME {
+        settle()
+        start_pass()
+        return
+    }
+    if open == PASS_NONE || tbbase.shown == 0 {
+        return
+    }
+    if key == KEY_GHOSTS || key == KEY_HINT {
+        if open == PASS_PARTIAL && tbbarcheck.skip_overlays() {
+            return
+        }
+        paint_overlay(key)
+        return
+    }
+    if open == PASS_FULL || tbbarstate.touches(key, span_x0, span_x1) {
+        tbbarstate.begin_node(st)
+        paint_item(key)
+        tbbarstate.note_painted(key, st)
+    }
+}

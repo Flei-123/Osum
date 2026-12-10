@@ -15,7 +15,7 @@ guest() {
     local tree=$1 out=$2
     ( cd "$tree" && firnenv_prepare_old_tree . >/dev/null 2>&1
       DESIGNREBUILD=1 DESIGNBUILD="$out.build" bash tools/design/eh6.sh "$out" res=1920x1080 accel=kvm \
-        mode="$MODE" uiscale=1 lang=en drehbuch="$ROOT/tools/svcconf/script.txt" moreprogs="dialogd svcconf" ) > "$out.log" 2>&1
+        mode="$MODE" uiscale=1 lang=en extra="wigapp=/bin/svcconf" drehbuch="$ROOT/tools/svcconf/script.txt" moreprogs="dialogd svcconf" ) > "$out.log" 2>&1
     rm -rf "$out.build"
     [ -s "$out/serial.txt" ] && grep -aq "svcconf: wait-open" "$out/serial.txt"
 }

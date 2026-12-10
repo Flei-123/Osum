@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.kcall
+import wlproto
+import wayd.wd_sysno
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+
+export { on_shm, on_shm_pool }
+
+fn on_shm(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
+    if op != wlproto.RQ_WL_SHM_CREATE_POOL {
+        wd_errors.send_error(c, id, 1)
+        return
+    }
+    let pid: u64 = wd_wire.rd32(argp)
+    let size: u64 = wd_wire.rd32(argp + 4)
+    if fd == 0 || size == 0 {
+        wd_errors.send_error(c, id, 2)
+        return
+    }
+    let addr: u64 = kcall.map_fd(size, wd_sysno.PROT_READ | wd_sysno.PROT_WRITE,
+        wd_sysno.MAP_SHARED, fd, 0)
+    if addr == 0 || addr > 0xFFFFFFFFFFFF0000 {
+        ulib.sys(wd_sysno.SYS_CLOSE, fd, 0, 0)
+        wd_errors.send_error(c, id, 2)
+        return
+    }
+    if wd_objtab.obj_new(c, pid, wlproto.IF_WL_SHM_POOL) >= wd_state.MAX_OBJ {
+        ulib.sys(wd_sysno.SYS_MUNMAP, addr, size, 0)
+        ulib.sys(wd_sysno.SYS_CLOSE, fd, 0, 0)
+        wd_errors.send_error(c, id, 0)
+        return
+    }
+    wd_objtab.obj_set(c, pid, wd_state.O_A, addr)
+    wd_objtab.obj_set(c, pid, wd_state.O_B, size)
+    wd_objtab.obj_set(c, pid, wd_state.O_C, fd)
+    wd_state.n_fds = wd_state.n_fds + 1
+}
+
+fn on_shm_pool(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WL_SHM_POOL_CREATE_BUFFER {
+        let bid: u64 = wd_wire.rd32(argp)
+        let off: u64 = wd_wire.rd32(argp + 4)
+        let w: u64 = wd_wire.rd32(argp + 8)
+        let h: u64 = wd_wire.rd32(argp + 12)
+        let stride: u64 = wd_wire.rd32(argp + 16)
+        let format: u64 = wd_wire.rd32(argp + 20)
+        let base: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+        let size: u64 = wd_objtab.obj_get(c, id, wd_state.O_B)
+        if base == 0 {
+            wd_errors.send_error(c, id, 2)
+            return
+        }
+        if format > 1 {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        if h == 0 || w == 0 || stride < w * 4 {
+            wd_errors.send_error(c, id, 1)
+            return
+        }
+        if h > 4096 || stride > 65536 {
+            wd_errors.send_error(c, id, 1)
+            return
+        }
+        if w == 0 || w > 16384 || w * 4 > stride {
+            wd_errors.send_error(c, id, 1)
+            return
+        }
+        if off > size || (h * stride) > (size - off) {
+            wd_errors.err_note(off, size, h * stride)
+            wd_errors.send_error(c, id, 1)
+            return
+        }
+        if wd_objtab.obj_new(c, bid, wlproto.IF_WL_BUFFER) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_objtab.obj_set(c, bid, wd_state.O_A, base + off)
+        wd_objtab.obj_set(c, bid, wd_state.O_B, w)
+        wd_objtab.obj_set(c, bid, wd_state.O_C, h)
+        wd_objtab.obj_set(c, bid, wd_state.O_D, stride)
+        wd_objtab.obj_set(c, bid, wd_state.O_E, base)
+        wd_objtab.obj_set(c, bid, wd_state.O_F, size)
+        wd_objtab.aux_set(c, bid, format)
+        return
+    }
+    if op == wlproto.RQ_WL_SHM_POOL_DESTROY {
+        let pbase: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+        let psize: u64 = wd_objtab.obj_get(c, id, wd_state.O_B)
+        let pfd: u64 = wd_objtab.obj_get(c, id, wd_state.O_C)
+        wd_objtab.obj_drop(c, id)
+        if pfd != 0 {
+            ulib.sys(wd_sysno.SYS_CLOSE, pfd, 0, 0)
+        }
+        wd_objtab.map_release(c, pbase, psize)
+        return
+    }
+    if op == wlproto.RQ_WL_SHM_POOL_RESIZE {
+        let nsize: u64 = wd_wire.rd32(argp)
+        let osize: u64 = wd_objtab.obj_get(c, id, wd_state.O_B)
+        let fd: u64 = wd_objtab.obj_get(c, id, wd_state.O_C)
+        if nsize <= osize {
+            if nsize < osize {
+                wd_errors.err_note(nsize, osize, 0)
+                wd_errors.send_error(c, id, 2)
+            }
+            return
+        }
+        let naddr: u64 = kcall.map_fd(nsize, wd_sysno.PROT_READ | wd_sysno.PROT_WRITE, wd_sysno.MAP_SHARED, fd, 0)
+        if naddr == 0 || naddr > 0xFFFFFFFFFFFF0000 {
+            wd_errors.err_note(nsize, osize, 0)
+            wd_errors.send_error(c, id, 2)
+            return
+        }
+        let oaddr: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+        wd_objtab.obj_set(c, id, wd_state.O_A, naddr)
+        wd_objtab.obj_set(c, id, wd_state.O_B, nsize)
+        wd_objtab.map_release(c, oaddr, osize)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}

@@ -12,6 +12,8 @@ GROUP_OF_TEST_GROUP = {
     "proc": "process",
     "ipc": "ipc",
     "net": "net",
+    "cpu": "cpu",
+    "tlb": "cpu",
 }
 
 FIREFOX_CASES = [

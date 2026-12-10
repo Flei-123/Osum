@@ -53,7 +53,7 @@ case $MODE in
             ABB=${ABB:-/root/abbilder}; TOKEN=${ODB_TOKEN_FILE:-$ABB/odb.token}
             [ -s "$TOKEN" ] || bash tools/vbox/run.sh odb-token >/dev/null 2>&1
             python3 -I -c 'import secrets; print(secrets.token_hex(32))' > "$D/device.key"; chmod 600 "$D/device.key"
-            ( export ODB=1 PARTTAB=mbr JARVIS_DEVICE_KEY=$D/device.key JARVIS_CONF=${BENCH_JARVIS_CONF:-$ROOT/assets/jarvis/permissions-justin.conf} \
+            ( export ODB=1 PARTTAB=mbr JARVIS_DEVICE_KEY=$D/device.key JARVIS_CONF=${BENCH_JARVIS_CONF:-$ROOT/assets/jarvis/permissions-dev.conf} \
                      IMAGE_ID="bench-$$" ODB_TOKEN_FILE=$TOKEN
               bash tools/usbimg/build.sh "$D/img" > "$D/build.log" 2>&1 ) || { tail -10 "$D/build.log"; bad "ODB=1 image build"; fin; }
             IMG=$D/img/"${BRAND_FILE}-usb".img

@@ -1,0 +1,30 @@
+# kernel/drv/gpu/intel
+
+Kernel side of the native Intel display driver (MMIO is write-allowlisted in `mmio.fi`).
+
+- `probe.fi`: PCI bind, generation, display map selection, boot-word and default policy (`intelgpuoff` always wins).
+- `igflip.fi` / `igback.fi`: double buffer and fb hook; refuses unless the firmware plane is linear XRGB8888 and the front buffer is proven through GGTT readback.
+- `igcursor.fi`: 64x64 ARGB32 hardware cursor plane (`CUR_CTL`/`CUR_BASE`/`CUR_POS`, wired to WM and `/proc/gpu` `hw_cursor`); falls back cleanly to software cursor on error or `nohwcur`.
+- `igfallback.fi`: automatic GOP framebuffer fallback state and reason reporting (`fallback_reason=...` in `/proc/intelgpu`) on `0xFFFFFFFF` MMIO reads or flip/vblank timeouts.
+- `igmode.fi`, `igvblank.fi`, `igblit.fi`, `igppgtt.fi`, `view.fi` (`/proc/intelgpu`): same-mode apply (gen 9 only), frame counter, blitter (gen 9 engines only), status and diagnostics (`gen`, `pci_id`, `pipe`, `plane_ctl`, `flip_status`, `hw_cursor`, `vblank_count`, `fallback_reason`).
+- Gen 11/12 (ids in `lib/gpu/intel/idsgen12.fi`): display flip + hardware cursor; no engines, no EDID/AUX unless `intelgpuedid` is set.
+
+Defaults: `lib/gpu/intel/nativepolicy.fi` lists the ids proven on silicon; empty until a real device has run the back-buffer path. Opt in with `intelgpuback`, force the UEFI framebuffer with `intelgpuoff`.
+Tests: `tools/intelgpu/run.sh` (host oracles), `tools/intelgpukernel/run.sh` (QEMU boots, no Intel GPU there).
+
+Hang protection and diagnosis (HP 8086:5916 `intelgpuback` hang, 9.12.2026):
+- `mmio.us` waits through `lib/gpu/intel/spin.fi`: a stalled time source ends the wait after a spin cap instead of looping forever (`mmio.clock_stalls()`). Oracle `tools/intelgpu/spin.fi`.
+- `igcrumb.fi` records the step about to run (`lib/gpu/intel/steps.fi`: bind, edid, vblank, flip alloc/copy/ggtt, cursor, blit, mode, attach, first present, running) in the CMOS phase byte (`diag/safe.fi`, only with `safeauto`) and as a klog line. After a hang plus hard reset `/proc/safe` shows `crumb=<step>` of the previous boot.
+- A boot that never reached "good" makes the next boot a safe boot; `diag/safe.fi` now strips `intelgpu*` words there, so one hard reset is enough to get back to a working GPU path.
+
+GGTT, front buffer and cursor guards (r1345):
+- Every batch of GGTT PTE writes (`dbuf.setup` in `igflip.stage`, cursor in `igcursor.stage`, blit pool in `igblit.stage`, `igprobe.remap`) is followed by `ggtt.invalidate(rd, wr, gen)`: `GFX_FLSH_CNTL` (0x101008) plus posting read on Gen9 SKL/KBL only, skipped on Gen11+ like i915 (`needs_wc_ggtt_mapping`). A permitted PTE range also permits the flush write in `mmio.fi`.
+- `igflip.stage` refuses a striped front buffer (`fb.stripe`, `flip_status=2`): only one window of it is mapped, `copy_front` would read past it.
+- `igcursor.stage` reads `CUR_BUF_CFG` (0x7017c + pipe stride) and keeps the software cursor when the firmware assigned no DDB blocks (`cursor_status=6`, raw value in `cursor_ddb=`).
+- Present waits are bounded: `flip.wait_live` polls 40 x 1 ms, a timeout rolls back, 3 misses fall back to GOP. `back_alias=` shows why the back buffer is or is not a WC alias (0 unused, 1 active, 2 front not WC, 3 no 2 MiB run, 4 no window).
+- Source-order guards and counter-proofs: `tools/intelgpu/kernel_order.py` (run by `tools/intelgpu/run.sh`).
+
+Scanout proof (`igscan.fi`, shown in `/proc/intelgpu`): the bridge screenshot reads the WM buffer, not the panel, so these values come from the display hardware.
+- `scan_surf`: live `PLANE_SURF`; `scan_page`: 0 none, 1 front, 2 back, 3 foreign page; `draw_surf`: page the WM draws into next.
+- `scan_colors`: distinct colours (max 16) of an 8x8 grid read back from the scanned page; boot log text is about 2, a presented desktop many.
+- `gfx/fb/fbextwatch.fi` falls back to GOP when a painted frame is not followed by a flip for 2 s (also after the first flip). Gate: `tools/ramback/run.sh`.

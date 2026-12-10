@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.snd.audioclass
+import drv.snd.usb.uastate
+import drv.snd.usb.uactl
+import drv.snd.usb.uapump
+import mm.mmframe
+import uac.uac
+import libc.regio
+
+export { ops, prepare, rate_controllable, attach, detach, unplug_slot, record, attached, slot_of, has_volume, TAG }
+
+const TAG: u64 = 0x75616431
+const FRAMES_PER_SECOND: u64 = 1000
+
+fn record(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_BUF) + uastate.REC_OFF
+}
+
+fn attached(state: u64) -> bool {
+    return uastate.g(state, uastate.S_READY) != 0
+}
+
+fn has_volume(state: u64) -> bool {
+    return attached(state) && uactl.has_volume(state)
+}
+
+fn slot_of(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_SLOT)
+}
+
+fn ensure_buffer(state: u64) -> bool {
+    if uastate.g(state, uastate.S_BUF) != 0 {
+        return true
+    }
+    let base: u64 = mmframe.frame_run(state, uastate.BUF_PAGES)
+    if base == 0 {
+        uastate.s(state, uastate.S_WHY, uastate.W_NORING)
+        return false
+    }
+    uastate.s(state, uastate.S_BUF, base)
+    return true
+}
+
+fn prepare(state: u64) -> bool {
+    return ensure_buffer(state)
+}
+
+fn attach(state: u64, slot: u64, dci: u64, iface: u64, alt: u64, altix: u64, mps: u64, hz: u64) -> bool {
+    if !ensure_buffer(state) {
+        return false
+    }
+    regio.zero(uastate.g(state, uastate.S_BUF), uastate.RING_OCTETS)
+    uapump.reset_stream(state)
+    uastate.s(state, uastate.S_SLOT, slot)
+    uastate.s(state, uastate.S_DCI, dci)
+    uastate.s(state, uastate.S_IFACE, iface)
+    uastate.s(state, uastate.S_ALT, alt)
+    uastate.s(state, uastate.S_ALTIX, altix)
+    uastate.s(state, uastate.S_MPS, mps)
+    uastate.s(state, uastate.S_RATE, hz)
+    uastate.s(state, uastate.S_RUNNING, 0)
+    uastate.s(state, uastate.S_WHY, uastate.W_OK)
+    uastate.s(state, uastate.S_ATTACHES, uastate.g(state, uastate.S_ATTACHES) + 1)
+    uastate.s(state, uastate.S_READY, 1)
+    return true
+}
+
+fn detach(state: u64) {
+    uastate.s(state, uastate.S_READY, 0)
+    uastate.s(state, uastate.S_RUNNING, 0)
+    uastate.s(state, uastate.S_WHY, uastate.W_NODEV)
+    uastate.s(state, uastate.S_DETACHES, uastate.g(state, uastate.S_DETACHES) + 1)
+}
+
+fn unplug_slot(state: u64, slot: u64) -> bool {
+    if !attached(state) || uastate.g(state, uastate.S_SLOT) != slot {
+        return false
+    }
+    detach(state)
+    return true
+}
+
+fn op_init(state: u64) -> bool {
+    return attached(state)
+}
+
+fn op_ready(state: u64) -> bool {
+    return attached(state)
+}
+
+fn op_running(state: u64) -> bool {
+    return uastate.g(state, uastate.S_RUNNING) != 0
+}
+
+fn op_why(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_WHY)
+}
+
+fn op_ring_base(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_BUF)
+}
+
+fn op_ring_frames(state: u64) -> u64 {
+    return uastate.RING_FRAMES
+}
+
+fn op_entries(state: u64) -> u64 {
+    return uastate.ENTRIES
+}
+
+fn op_entry_frames(state: u64) -> u64 {
+    return uastate.ENTRY_FRAMES
+}
+
+fn op_submit(state: u64) -> bool {
+    if !attached(state) {
+        return false
+    }
+    uastate.s(state, uastate.S_SUBMITTED, uastate.g(state, uastate.S_SUBMITTED) + uastate.ENTRY_FRAMES)
+    return true
+}
+
+fn op_start(state: u64) -> bool {
+    if !attached(state) {
+        return false
+    }
+    uastate.s(state, uastate.S_RUNNING, 1)
+    uastate.s(state, uastate.S_STARTS, uastate.g(state, uastate.S_STARTS) + 1)
+    uapump.pump(state)
+    return true
+}
+
+fn op_stop(state: u64) {
+    uastate.s(state, uastate.S_RUNNING, 0)
+    uastate.s(state, uastate.S_STOPS, uastate.g(state, uastate.S_STOPS) + 1)
+}
+
+fn op_position(state: u64) -> u64 {
+    uapump.pump(state)
+    return uastate.g(state, uastate.S_POS)
+}
+
+fn op_submitted(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_SUBMITTED)
+}
+
+fn op_underruns(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_UNDER)
+}
+
+fn op_rate(state: u64) -> u64 {
+    return uastate.g(state, uastate.S_RATE)
+}
+
+fn rate_fits(state: u64, hz: u64) -> bool {
+    if !uac.alt_has_rate(record(state), uastate.g(state, uastate.S_ALTIX), hz) {
+        return false
+    }
+    let need: u64 = ((hz + FRAMES_PER_SECOND - 1) / FRAMES_PER_SECOND) * uastate.FRAME_OCTETS
+    return need <= uastate.g(state, uastate.S_MPS)
+}
+
+fn rate_controllable(state: u64) -> bool {
+    return uac.alt_nrates(record(state), uastate.g(state, uastate.S_ALTIX)) != 1
+}
+
+fn op_set_rate(state: u64, hz: u64) -> bool {
+    if !attached(state) || uastate.g(state, uastate.S_RUNNING) != 0 || !rate_fits(state, hz) {
+        return false
+    }
+    if hz == uastate.g(state, uastate.S_RATE) {
+        return true
+    }
+    if rate_controllable(state) && !uactl.set_rate_ep(state, hz) {
+        return false
+    }
+    uastate.s(state, uastate.S_RATE, hz)
+    return true
+}
+
+fn op_set_volume(state: u64, pct: u64) {
+    var v: u64 = pct
+    if v > 100 {
+        v = 100
+    }
+    uastate.s(state, uastate.S_VOL, v)
+    if attached(state) {
+        uactl.set_volume(state, v)
+    }
+}
+
+fn op_set_muted(state: u64, on: bool) {
+    var m: u64 = 0
+    if on {
+        m = 1
+    }
+    uastate.s(state, uastate.S_MUTE, m)
+    if attached(state) {
+        uactl.set_mute(state, on)
+    }
+}
+
+fn op_reset(state: u64) {
+    uapump.reset_stream(state)
+}
+
+fn ops() -> audioclass.AudioOps {
+    var o: audioclass.AudioOps = audioclass.null_ops()
+    o.init = op_init
+    o.ready = op_ready
+    o.running = op_running
+    o.why = op_why
+    o.ring_base = op_ring_base
+    o.ring_frames = op_ring_frames
+    o.entries = op_entries
+    o.entry_frames = op_entry_frames
+    o.submit = op_submit
+    o.start = op_start
+    o.stop = op_stop
+    o.position_frames = op_position
+    o.submitted_frames = op_submitted
+    o.underruns = op_underruns
+    o.rate = op_rate
+    o.set_rate = op_set_rate
+    o.set_volume = op_set_volume
+    o.set_muted = op_set_muted
+    o.pump = uapump.pump
+    o.reset_box = op_reset
+    o.tag = TAG
+    return o
+}

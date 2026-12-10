@@ -2,6 +2,10 @@
 
 import gfx.gfx
 import lib.kstate
+import lib.kstate.ksio
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.modes.words_crash
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -17,10 +21,11 @@ import ipc.cap
 import ipc.handle
 import arch.x86_64.hv
 import pwr.pmon
+import sched.susp
 import sched.time
 import net.netview
 import bus.pcidbg
-import drv.net.iwl_dbg
+import drv.net.wlan.iwl.iwl_dbg
 import net.wlan_reload
 import net.wlan_knobs
 import ipc.perm
@@ -184,7 +189,8 @@ const PG_BTN: u64 = 54
 // it. /bin/powerd writes it per power source (battery / mains) from /etc/power.conf.
 const PG_BLANKAFTER: u64 = 55
 const PG_BATVALID: u64 = 56
-const PG_COUNT: u64 = 57
+const PG_S3OK: u64 = 57
+const PG_COUNT: u64 = 58
 
 const PS_PROFILE: u64 = 0
 const PS_BRIGHT: u64 = 1
@@ -195,38 +201,38 @@ const PS_INJECT: u64 = 4
 
 fn do_session_lock(state: u64, me: u64, op: u64, arg: u64) -> u64 {
     let own_pid: u64 = taskslot.tget(state, me, taskconst.T_PID)
-    let sp: u64 = kstate.K11_OFF
+    let sp: u64 = ksio.K11_OFF
     if op == 0 {
-        return kstate.get(state, sp + kstate.SP_ON)
+        return kstate.get(state, sp + ksplat.SP_ON)
     }
     if op == 1 {
-        if kstate.get(state, sp + kstate.SP_ON) == 0 {
-            kstate.set(state, sp + kstate.SP_ON, 1)
-            kstate.add(state, sp + kstate.SP_LOCKS, 1)
+        if kstate.get(state, sp + ksplat.SP_ON) == 0 {
+            kstate.set(state, sp + ksplat.SP_ON, 1)
+            kstate.add(state, sp + ksplat.SP_LOCKS, 1)
             // r382 LOCK SEAL: whoever turns the lock on from a program is
             // the one program that may claim it (op 4) -- nobody else can
             // step in between and become the locker.
-            kstate.set(state, sp + kstate.SP_SLOT, me)
+            kstate.set(state, sp + ksplat.SP_SLOT, me)
         }
         return 0
     }
     if op == 2 {
-        if kstate.get(state, sp + kstate.SP_PID) != own_pid
-            || kstate.get(state, sp + kstate.SP_SLOT) != me {
+        if kstate.get(state, sp + ksplat.SP_PID) != own_pid
+            || kstate.get(state, sp + ksplat.SP_SLOT) != me {
             return sysuser.neg(errno.E_PERM)
         }
-        kstate.set(state, sp + kstate.SP_ON, 0)
-        kstate.set(state, sp + kstate.SP_PID, 0)
-        kstate.set(state, sp + kstate.SP_SLOT, 0)
-        kstate.add(state, sp + kstate.SP_UNLOCKS, 1)
-        kstate.set(state, sp + kstate.SP_LAST, time.mono_ns(state))
+        kstate.set(state, sp + ksplat.SP_ON, 0)
+        kstate.set(state, sp + ksplat.SP_PID, 0)
+        kstate.set(state, sp + ksplat.SP_SLOT, 0)
+        kstate.add(state, sp + ksplat.SP_UNLOCKS, 1)
+        kstate.set(state, sp + ksplat.SP_LAST, time.mono_ns(state))
         return 0
     }
     if op == 3 {
-        var l: u64 = kstate.get(state, sp + kstate.SP_LAST)
+        var l: u64 = kstate.get(state, sp + ksplat.SP_LAST)
         let now_ticks: u64 = time.mono_ns(state)
         if l == 0 {
-            kstate.set(state, sp + kstate.SP_LAST, now_ticks)
+            kstate.set(state, sp + ksplat.SP_LAST, now_ticks)
             l = now_ticks
         }
         if now_ticks < l {
@@ -235,41 +241,41 @@ fn do_session_lock(state: u64, me: u64, op: u64, arg: u64) -> u64 {
         return (now_ticks - l) / 1000000
     }
     if op == 4 {
-        if kstate.get(state, sp + kstate.SP_ON) == 0
-            || kstate.get(state, sp + kstate.SP_SLOT) != me {
+        if kstate.get(state, sp + ksplat.SP_ON) == 0
+            || kstate.get(state, sp + ksplat.SP_SLOT) != me {
             return sysuser.neg(errno.E_PERM)
         }
-        let alt: u64 = kstate.get(state, sp + kstate.SP_PID)
+        let alt: u64 = kstate.get(state, sp + ksplat.SP_PID)
         if alt != 0 && alt != own_pid {
-            if sched.find_pid(state, alt) < kstate.MAX_TASKS {
+            if sched.find_pid(state, alt) < ksproc.MAX_TASKS {
                 return sysuser.neg(errno.E_PERM)
             }
         }
-        kstate.set(state, sp + kstate.SP_PID, own_pid)
-        kstate.set(state, sp + kstate.SP_SLOT, me)
+        kstate.set(state, sp + ksplat.SP_PID, own_pid)
+        kstate.set(state, sp + ksplat.SP_SLOT, me)
         return 0
     }
     if op == 5 {
-        return kstate.add(state, sp + kstate.SP_TRIES, 1)
+        return kstate.add(state, sp + ksplat.SP_TRIES, 1)
     }
     if op == 7 {
         if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
             return sysuser.neg(errno.E_PERM)
         }
-        kstate.set(state, sp + kstate.SP_UID, arg)
-        kstate.set(state, sp + kstate.SP_LAST, time.mono_ns(state))
+        kstate.set(state, sp + ksplat.SP_UID, arg)
+        kstate.set(state, sp + ksplat.SP_LAST, time.mono_ns(state))
         return 0
     }
     if op == 8 {
-        return kstate.get(state, sp + kstate.SP_UID)
+        return kstate.get(state, sp + ksplat.SP_UID)
     }
     // ============================================== RUNDE LOGIND
     if op == 9 {
-        kstate.set(state, sp + kstate.SP_LOGOUT, 1)
+        kstate.set(state, sp + ksplat.SP_LOGOUT, 1)
         return 0
     }
     if op == 10 {
-        return kstate.get(state, sp + kstate.SP_LOGOUTS)
+        return kstate.get(state, sp + ksplat.SP_LOGOUTS)
     }
     // DAILY-DRIVER (r143): THE STANDBY WISH. Same rule as op 9: anyone who
     // sits at the keyboard may put the machine to sleep -- and for the same
@@ -277,30 +283,30 @@ fn do_session_lock(state: u64, me: u64, op: u64, arg: u64) -> u64 {
     // (the window server's loop does it, `kgui.standby_wache`), not a call in
     // the middle of somebody's drawing.
     if op == 11 {
-        kstate.set(state, sp + kstate.SP_STANDBYRC, 0)
-        kstate.set(state, sp + kstate.SP_STANDBY, 1)
+        kstate.set(state, sp + ksplat.SP_STANDBYRC, 0)
+        kstate.set(state, sp + ksplat.SP_STANDBY, 1)
         return 0
     }
     if op == 12 {
-        return kstate.get(state, sp + kstate.SP_STANDBYRC)
+        return kstate.get(state, sp + ksplat.SP_STANDBYRC)
     }
     if op == 13 {
-        return kstate.get(state, sp + kstate.SP_STANDBYS)
+        return kstate.get(state, sp + ksplat.SP_STANDBYS)
     }
     if op == 6 {
         if arg == 0 {
-            return kstate.get(state, sp + kstate.SP_LOCKS)
+            return kstate.get(state, sp + ksplat.SP_LOCKS)
         }
         if arg == 1 {
-            return kstate.get(state, sp + kstate.SP_UNLOCKS)
+            return kstate.get(state, sp + ksplat.SP_UNLOCKS)
         }
         if arg == 2 {
-            return kstate.get(state, sp + kstate.SP_TRIES)
+            return kstate.get(state, sp + ksplat.SP_TRIES)
         }
         if arg == 3 {
-            return kstate.get(state, sp + kstate.SP_SPAWNS)
+            return kstate.get(state, sp + ksplat.SP_SPAWNS)
         }
-        return kstate.get(state, sp + kstate.SP_PID)
+        return kstate.get(state, sp + ksplat.SP_PID)
     }
     return sysuser.neg(errno.E_INVAL)
 }
@@ -312,7 +318,7 @@ fn do_cpustat(state: u64, index: u64, field: u64) -> u64 {
     if field == CS_ONLINE {
         return cpu.online_count(state)
     }
-    if index >= kstate.MAX_CPUS || index >= cpu.count(state) {
+    if index >= ksproc.MAX_CPUS || index >= cpu.count(state) {
         return sysuser.neg(errno.E_INVAL)
     }
     if field == CS_UP {
@@ -344,7 +350,7 @@ fn do_cpustat(state: u64, index: u64, field: u64) -> u64 {
     }
     if field == CS_CURPID {
         let t: u64 = cpu.get(state, index, cpu.C_CUR)
-        if t >= kstate.MAX_TASKS {
+        if t >= ksproc.MAX_TASKS {
             return 0
         }
         return taskslot.tget(state, t, taskconst.T_PID)
@@ -442,7 +448,7 @@ fn do_klog(state: u64, me: u64, was: u64, arg: u64, ptr: u64,
 }
 
 fn do_krach(state: u64, me: u64, art: u64) -> u64 {
-    if !kstate.mode_on(state, kstate.M_KRACH) {
+    if !kstate.mode_on(state, words_crash.M_KRACH) {
         return sysuser.neg(errno.E_PERM)
     }
     if perm.euid(state, me) != 0 {
@@ -583,7 +589,7 @@ fn do_pmon(state: u64, me: u64, kind: u64, index: u64, field: u64) -> u64 {
         return pmon.scalar(state, field)
     }
     if kind == 1 {
-        if index >= kstate.MAX_TASKS {
+        if index >= ksproc.MAX_TASKS {
             return sysuser.neg(errno.E_SRCH)
         }
         if field < pmon.PT_FIELDS {
@@ -610,7 +616,7 @@ fn do_pmon(state: u64, me: u64, kind: u64, index: u64, field: u64) -> u64 {
         return sysuser.neg(errno.E_INVAL)
     }
     if kind == 2 {
-        if index >= kstate.MAX_TASKS {
+        if index >= ksproc.MAX_TASKS {
             return sysuser.neg(errno.E_SRCH)
         }
         return pmon.name_at(state, index, field)
@@ -682,6 +688,15 @@ fn do_pmon(state: u64, me: u64, kind: u64, index: u64, field: u64) -> u64 {
 fn do_pwrget(state: u64, field: u64) -> u64 {
     if field == PG_COUNT {
         return PG_COUNT
+    }
+    if field == PG_S3OK {
+        if !susp.ready(state) {
+            susp.measure(state)
+        }
+        if susp.s3_ok(state) && susp.facs(state) != 0 && susp.pm1a(state) != 0 {
+            return 1
+        }
+        return 0
     }
     if field == PG_READY {
         if pwr.ready(state) {
@@ -1068,7 +1083,7 @@ fn do_origin(state: u64, me: u64, op: u64, a1: u64, a2: u64) -> u64 {
         var t: u64 = me
         if a1 != 0 {
             t = sched.find_pid(state, a1)
-            if t >= kstate.MAX_TASKS {
+            if t >= ksproc.MAX_TASKS {
                 return sysuser.neg(errno.E_SRCH)
             }
         }

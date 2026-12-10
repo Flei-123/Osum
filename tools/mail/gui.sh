@@ -54,7 +54,7 @@ run_guest() {
         : > "$O/ca.pem"
     fi
     local IPORT SPORT; read -r IPORT SPORT < "$O/stub/ports"
-    echo "10.0.2.2 $IPORT $SPORT $mode justin $pw mail.test" > "$O/mail.test"
+    echo "10.0.2.2 $IPORT $SPORT $mode tester $pw mail.test" > "$O/mail.test"
     cat > "$O/script.txt" <<SCR
 warteauf 'launcher: ready' || 90
 warte 4

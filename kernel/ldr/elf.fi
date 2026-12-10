@@ -4,6 +4,11 @@ import serial
 import arch.arch
 import lib.errno
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksproc
+import lib.modes.words_diag
+import lib.modes.words_mm
+import lib.modes.words_sched
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -112,7 +117,7 @@ const PAGE_MASK: u64 = 4095
 const POISON: u64 = 0xAAAAAAAAAAAAAAAA
 
 fn head(state: u64) -> u64 {
-    return state + kstate.ELF_OFF
+    return state + ksproc.ELF_OFF
 }
 
 fn fill(p: u64, n: u64, v: u64) {
@@ -124,11 +129,11 @@ fn copy(from: u64, to: u64, n: u64) {
 }
 
 fn last_reason(state: u64) -> u64 {
-    return kstate.get(state, kstate.ELF_ERR)
+    return kstate.get(state, ksproc.ELF_ERR)
 }
 
 fn fail(state: u64, r: u64) -> u64 {
-    kstate.set(state, kstate.ELF_ERR, r)
+    kstate.set(state, ksproc.ELF_ERR, r)
     return r
 }
 
@@ -257,8 +262,8 @@ fn segment(state: u64, t: u64, ino: u64, ph: u64, size: u64,
     let file_first: u64 = off - (off & PAGE_MASK)
     let writable: bool = (flags & PF_W) != 0
     let runnable: bool = (flags & PF_X) != 0
-    let zeroing: bool = !kstate.mode_on(state, kstate.M_NOBSS)
-    let lazy_bss: bool = !kstate.mode_on(state, kstate.M_NOLAZY)
+    let zeroing: bool = !kstate.mode_on(state, words_sched.M_NOBSS)
+    let lazy_bss: bool = !kstate.mode_on(state, words_mm.M_NOLAZY)
     let share_pages: bool = lazy_bss
     let data_end: u64 = filesz + offset
     var done: u64 = 0
@@ -318,7 +323,7 @@ fn segment(state: u64, t: u64, ino: u64, ph: u64, size: u64,
         }
         if bis > von {
             let nimm: u64 = bis - von
-            let sc: u64 = state + kstate.LOAD_OFF
+            let sc: u64 = state + ksproc.LOAD_OFF
             if fs.read_at_cached(state, ino, file_first + done + von, sc,
                     nimm) != nimm {
                 return R_READ
@@ -475,19 +480,19 @@ fn load_at(state: u64, t: u64, ino: u64, bias: u64) -> u64 {
     if !entry_runnable(state, t, h, n, bias) {
         return R_ENTRY
     }
-    kstate.set(state, kstate.ELF_BYTES, bytes)
-    kstate.set(state, kstate.ELF_PAGES, pages)
-    kstate.set(state, kstate.ELF_LOADS, loads)
-    kstate.set(state, kstate.K16_OFF + kstate.FT_SCALARS + DYN_PHDR, phdr)
-    kstate.set(state, kstate.K16_OFF + kstate.FT_SCALARS + DYN_PHNUM, n)
-    kstate.set(state, kstate.K16_OFF + kstate.FT_SCALARS + DYN_ENTRY,
+    kstate.set(state, ksproc.ELF_BYTES, bytes)
+    kstate.set(state, ksproc.ELF_PAGES, pages)
+    kstate.set(state, ksproc.ELF_LOADS, loads)
+    kstate.set(state, ksfs.K16_OFF + ksfs.FT_SCALARS + DYN_PHDR, phdr)
+    kstate.set(state, ksfs.K16_OFF + ksfs.FT_SCALARS + DYN_PHNUM, n)
+    kstate.set(state, ksfs.K16_OFF + ksfs.FT_SCALARS + DYN_ENTRY,
         regio.read64(h + E_ENTRY) + bias)
-    kstate.set(state, kstate.K16_OFF + kstate.FT_SCALARS + DYN_TOP, top)
+    kstate.set(state, ksfs.K16_OFF + ksfs.FT_SCALARS + DYN_TOP, top)
     return R_OK
 }
 
 fn say_segment(state: u64, t: u64, ph: u64, bias: u64) {
-    if !kstate.mode_on(state, kstate.M_EXECLOG) {
+    if !kstate.mode_on(state, words_diag.M_EXECLOG) {
         return
     }
     var s_seg: [u8; 10] = "elf: seg \0"
@@ -622,9 +627,9 @@ fn aufloesen(state: u64, path: u64, args: u64, argc: u64) -> u64 {
             fail(state, R_ISDIR)
             return errno.neg(errno.E_ISDIR)
         }
-        let k16: u64 = state + kstate.K16_OFF
-        let ip: u64 = k16 + kstate.FT_IPATH + page * shebang.IPATH_MAX
-        let ia: u64 = k16 + kstate.FT_IPATH + 2 * shebang.IPATH_MAX + page * shebang.IPATH_MAX
+        let k16: u64 = state + ksfs.K16_OFF
+        let ip: u64 = k16 + ksfs.FT_IPATH + page * shebang.IPATH_MAX
+        let ia: u64 = k16 + ksfs.FT_IPATH + 2 * shebang.IPATH_MAX + page * shebang.IPATH_MAX
         let w: u64 = shebang.parse(state, ino, ip, ia)
         if w == shebang.NOT_SCRIPT {
             search = false
@@ -652,8 +657,8 @@ fn aufloesen(state: u64, path: u64, args: u64, argc: u64) -> u64 {
                 return errno.neg(errno.E_NOMEM)
             }
             shebang.commit(state)
-            let z: u64 = kstate.K16_OFF + kstate.FT_SCALARS
-                + kstate.FT_SHEBANGS
+            let z: u64 = ksfs.K16_OFF + ksfs.FT_SCALARS
+                + ksfs.FT_SHEBANGS
             kstate.set(state, z, kstate.get(state, z) + 1)
             if !jail_ipath(state, ip) {
                 fail(state, R_INTERP)
@@ -666,8 +671,8 @@ fn aufloesen(state: u64, path: u64, args: u64, argc: u64) -> u64 {
             level = level + 1
         }
     }
-    kstate.set(state, kstate.K16_OFF + kstate.FT_SCALARS + IPATH_SLOT, p)
-    kstate.set(state, kstate.K16_OFF + kstate.FT_SCALARS + IARGS_SLOT, a)
+    kstate.set(state, ksfs.K16_OFF + ksfs.FT_SCALARS + IPATH_SLOT, p)
+    kstate.set(state, ksfs.K16_OFF + ksfs.FT_SCALARS + IARGS_SLOT, a)
     return n
 }
 
@@ -680,7 +685,7 @@ fn lock_enter(state: u64) -> u64 {
     if kstate.mode_on(state, words_locks.M_NOELFLOCK) {
         return flags
     }
-    let cell: u64 = state + kstate.ELF_OFF + LK_CELL
+    let cell: u64 = state + ksproc.ELF_OFF + LK_CELL
     var spins: u64 = 0
     while atomic.cas(cell, 0, 1) != 0 {
         atomic.pause()
@@ -690,13 +695,13 @@ fn lock_enter(state: u64) -> u64 {
         }
     }
     if spins > 0 {
-        atomic.fetch_add(state + kstate.ELF_OFF + LK_SPINS, spins)
+        atomic.fetch_add(state + ksproc.ELF_OFF + LK_SPINS, spins)
     }
     return flags
 }
 
 fn lock_leave(state: u64, flags: u64) {
-    atomic.store(state + kstate.ELF_OFF + LK_CELL, 0)
+    atomic.store(state + ksproc.ELF_OFF + LK_CELL, 0)
     sched.irq_restore(flags)
 }
 
@@ -713,7 +718,7 @@ fn build(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
 
 fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
     fail(state, R_OK)
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         fail(state, R_NOFILE)
         return 0
     }
@@ -724,9 +729,9 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
         }
         return 0
     }
-    let p: u64 = kstate.get(state, kstate.K16_OFF + kstate.FT_SCALARS
+    let p: u64 = kstate.get(state, ksfs.K16_OFF + ksfs.FT_SCALARS
         + IPATH_SLOT)
-    let a: u64 = kstate.get(state, kstate.K16_OFF + kstate.FT_SCALARS
+    let a: u64 = kstate.get(state, ksfs.K16_OFF + ksfs.FT_SCALARS
         + IARGS_SLOT)
     let ino: u64 = fs.path(state, p)
     if ino == 0 {
@@ -758,7 +763,7 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
     }
     let h0: u64 = head(state)
     let ist_dyn: bool = regio.read16(h0 + E_TYPE) == ET_DYN
-    let ipath: u64 = state + kstate.K16_OFF + kstate.FT_IPATH
+    let ipath: u64 = state + ksfs.K16_OFF + ksfs.FT_IPATH
         + 3 * shebang.IPATH_MAX
     let ir: u64 = read_interp(state, ino, ipath)
     if ir != R_KEINER {
@@ -798,13 +803,13 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
         fail(state, r)
         return 0
     }
-    let sc: u64 = state + kstate.K16_OFF + kstate.FT_SCALARS
-    let at_phdr: u64 = kstate.get(state, kstate.K16_OFF
-        + kstate.FT_SCALARS + DYN_PHDR)
-    let at_phnum: u64 = kstate.get(state, kstate.K16_OFF
-        + kstate.FT_SCALARS + DYN_PHNUM)
-    let at_entry: u64 = kstate.get(state, kstate.K16_OFF
-        + kstate.FT_SCALARS + DYN_ENTRY)
+    let sc: u64 = state + ksfs.K16_OFF + ksfs.FT_SCALARS
+    let at_phdr: u64 = kstate.get(state, ksfs.K16_OFF
+        + ksfs.FT_SCALARS + DYN_PHDR)
+    let at_phnum: u64 = kstate.get(state, ksfs.K16_OFF
+        + ksfs.FT_SCALARS + DYN_PHNUM)
+    let at_entry: u64 = kstate.get(state, ksfs.K16_OFF
+        + ksfs.FT_SCALARS + DYN_ENTRY)
     var start_ip: u64 = at_entry
     var at_base: u64 = 0
     uio.interp_set(state, t, 0)
@@ -833,7 +838,7 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
             fail(state, R_IFORM)
             return 0
         }
-        let chain: u64 = state + kstate.K16_OFF + kstate.FT_IPATH
+        let chain: u64 = state + ksfs.K16_OFF + ksfs.FT_IPATH
             + 4 * shebang.IPATH_MAX
         if read_interp(state, iino, chain) != R_KEINER {
             procswap.discard(state, t)
@@ -850,8 +855,8 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
         }
         at_base = INTERP_BASE
         uio.interp_set(state, t, ipath)
-        start_ip = kstate.get(state, kstate.K16_OFF
-            + kstate.FT_SCALARS + DYN_ENTRY)
+        start_ip = kstate.get(state, ksfs.K16_OFF
+            + ksfs.FT_SCALARS + DYN_ENTRY)
     }
     perm.apply_exec(state, t, ino)
     var ustack: u64 = argpage.write(state, t, a, n, braucht_lader || ist_dyn || low_exec)
@@ -863,7 +868,7 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
     }
     let h: u64 = head(state)
     var eentry: u64 = start_ip
-    if kstate.mode_on(state, kstate.M_EINSPRUNG) {
+    if kstate.mode_on(state, words_sched.M_EINSPRUNG) {
         eentry = 0xDEAD000000000000
     }
     if eentry == 0 || (eentry >> 47) != 0 {
@@ -888,8 +893,8 @@ fn build_image(state: u64, path: u64, args: u64, argc: u64, prio: u64) -> u64 {
     taskslot.tset(state, t, taskconst.T_USTACK, ustack)
     taskslot.tset(state, t, taskconst.T_ARG, 0)
     taskslot.tset(state, t, taskconst.T_WORK, procspace.ARGS_BASE)
-    kstate.add(state, kstate.SPAWNS, 1)
-    kstate.add(state, kstate.EXECS, 1)
+    kstate.add(state, ksproc.SPAWNS, 1)
+    kstate.add(state, ksproc.EXECS, 1)
     pmon.task_clear(state, t, taskslot.tget(state, t, taskconst.T_PID))
     pmon.name_set(state, t, path)
     uio.exe_set(state, t, path)
@@ -907,7 +912,7 @@ fn say_badentry(state: u64, e: u64) {
 }
 
 fn say_start(state: u64, t: u64) {
-    if !kstate.mode_on(state, kstate.M_EXECLOG) {
+    if !kstate.mode_on(state, words_diag.M_EXECLOG) {
         return
     }
     var s_go: [u8; 12] = "elf: start \0"
@@ -925,9 +930,9 @@ fn say_start(state: u64, t: u64) {
     serial.puts((&s_k[0]) as u64)
     serial.hex(taskslot.tget(state, t, taskconst.T_KSTACK))
     serial.puts((&s_b[0]) as u64)
-    serial.dec(kstate.get(state, kstate.ELF_BYTES))
+    serial.dec(kstate.get(state, ksproc.ELF_BYTES))
     serial.puts((&s_p[0]) as u64)
-    serial.dec(kstate.get(state, kstate.ELF_PAGES))
+    serial.dec(kstate.get(state, ksproc.ELF_PAGES))
     serial.nl()
 }
 
@@ -1157,7 +1162,7 @@ fn say_text_f(r: u64) {
 }
 
 fn say_interp(state: u64, p: u64) {
-    if !kstate.mode_on(state, kstate.M_EXECLOG) {
+    if !kstate.mode_on(state, words_diag.M_EXECLOG) {
         return
     }
     var s_i: [u8; 14] = "elf: interp \0\0"

@@ -38,7 +38,7 @@ else
 fi
 if grep -qa 'kein .server = ' "$W/a.txt"; then
     ok "it STOPS BY DEFAULT and says why (no server address) -- intended"
-    echo "        -> on Justin's machine `jarvisctl` must set the address ONCE"
+    echo "        -> on Tester's machine `jarvisctl` must set the address ONCE"
 elif grep -qa 'keine Adresse\|DHCP hat nichts gebracht\|KEIN TOR' "$W/a.txt"; then
     ok "it SAYS that there is no address/no gateway -- instead of hanging silently"
 else

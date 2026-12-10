@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import gpu.intel.regs
+import gpu.intel.dispmap
+
+export {
+    encode_pos, base_aligned, write_ok, ddb_blocks, enable, move_to, disable,
+    CUR_SIZE, CUR_BYTES, CUR_PAGES, MODE_DISABLED, MODE_64_ARGB,
+    POS_MAG_MASK, POS_X_SIGN, POS_Y_SHIFT, POS_Y_SIGN,
+    C_OK, C_ARG, C_NO_PIPE, C_MMIO_DEAD, C_VERIFY
+}
+
+const CUR_SIZE: u64 = 64
+const CUR_BYTES: u64 = 16384
+const CUR_PAGES: u64 = 4
+// Intel PRM Gen9 & Gen11/12 CUR_CTL bits 5:0: 0x00 disabled, 0x27 64x64 32bpp premultiplied ARGB.
+const MODE_DISABLED: u64 = 0x00
+const MODE_64_ARGB: u64 = 0x27
+const MODE_MASK: u64 = 0x3f
+// Sign-magnitude encoding in CUR_POS; 13-bit magnitude fits both Gen9 (12:0) and Gen12 (14:0).
+const POS_MAG_MASK: u64 = 0x1fff
+const POS_X_SIGN: u64 = 0x8000
+const POS_Y_SHIFT: u64 = 16
+const POS_Y_SIGN: u64 = 0x80000000
+const BASE_ALIGN_MASK: u64 = 0xfff
+const BASE_ADDR_MASK: u64 = 0xfffff000
+// CUR_BUF_CFG fields (Linux i915 CUR_BUF_START_MASK 12:0, CUR_BUF_END_MASK 28:16); END is inclusive when non-zero.
+const DDB_FIELD_MASK: u64 = 0x1fff
+const DDB_END_SHIFT: u64 = 16
+
+const C_OK: u64 = 0
+const C_ARG: u64 = 1
+const C_NO_PIPE: u64 = 2
+const C_MMIO_DEAD: u64 = 3
+const C_VERIFY: u64 = 4
+
+fn clamp_mag(v: i64) -> u64 {
+    var m: u64 = 0
+    if v < 0 {
+        m = (0 - v) as u64
+    } else {
+        m = v as u64
+    }
+    if m > POS_MAG_MASK {
+        return POS_MAG_MASK
+    }
+    return m
+}
+
+fn encode_pos(x: i64, y: i64) -> u64 {
+    var low: u64 = clamp_mag(x)
+    if x < 0 {
+        low = low | POS_X_SIGN
+    }
+    var high: u64 = clamp_mag(y) << POS_Y_SHIFT
+    if y < 0 {
+        high = high | POS_Y_SIGN
+    }
+    return high | low
+}
+
+fn base_aligned(ggtt_off: u64) -> bool {
+    return (ggtt_off & BASE_ALIGN_MASK) == 0 && ggtt_off <= BASE_ADDR_MASK
+}
+
+// DDB blocks the firmware gave the cursor plane. Zero means the GOP never set up cursor buffering: enabling
+// CUR_CTL then starves the plane FIFO (underrun, on SKL/KBL possibly a display hang), so the caller keeps the
+// software cursor. Same decoding as i915 skl_ddb_entry_init_from_hw().
+fn ddb_blocks(raw: u64) -> u64 {
+    if raw == regs.MMIO_DEAD {
+        return 0
+    }
+    let start: u64 = raw & DDB_FIELD_MASK
+    let end: u64 = (raw >> DDB_END_SHIFT) & DDB_FIELD_MASK
+    if end == 0 || end < start {
+        return 0
+    }
+    return end + 1 - start
+}
+
+fn write_ok(off: u64) -> bool {
+    if !dispmap.active() {
+        return false
+    }
+    return off == dispmap.cur_ctl() || off == dispmap.cur_base() || off == dispmap.cur_pos()
+}
+
+fn enable(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, ggtt_off: u64, x: i64, y: i64) -> u64 {
+    if !dispmap.active() {
+        return C_NO_PIPE
+    }
+    if !base_aligned(ggtt_off) {
+        return C_ARG
+    }
+    if rd(dispmap.cur_ctl()) == regs.MMIO_DEAD {
+        return C_MMIO_DEAD
+    }
+    // Intel PRM: CUR_BASE is the arming register; write CUR_CTL and CUR_POS before CUR_BASE.
+    wr(dispmap.cur_ctl(), MODE_64_ARGB)
+    wr(dispmap.cur_pos(), encode_pos(x, y))
+    wr(dispmap.cur_base(), ggtt_off)
+    let ctl: u64 = rd(dispmap.cur_ctl())
+    let base: u64 = rd(dispmap.cur_base())
+    if ctl == regs.MMIO_DEAD || base == regs.MMIO_DEAD {
+        return C_MMIO_DEAD
+    }
+    if (ctl & MODE_MASK) != MODE_64_ARGB || (base & BASE_ADDR_MASK) != ggtt_off {
+        return C_VERIFY
+    }
+    return C_OK
+}
+
+fn move_to(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, ggtt_off: u64, x: i64, y: i64) -> u64 {
+    if !dispmap.active() {
+        return C_NO_PIPE
+    }
+    if !base_aligned(ggtt_off) {
+        return C_ARG
+    }
+    let pos: u64 = encode_pos(x, y)
+    wr(dispmap.cur_pos(), pos)
+    // Re-arming CUR_BASE guarantees the new CUR_POS latches on the next vblank on Gen9 & Gen12.
+    wr(dispmap.cur_base(), ggtt_off)
+    let rb: u64 = rd(dispmap.cur_pos())
+    if rb == regs.MMIO_DEAD {
+        return C_MMIO_DEAD
+    }
+    return C_OK
+}
+
+fn disable(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64) -> u64 {
+    if !dispmap.active() {
+        return C_NO_PIPE
+    }
+    if rd(dispmap.cur_ctl()) == regs.MMIO_DEAD {
+        return C_MMIO_DEAD
+    }
+    wr(dispmap.cur_ctl(), MODE_DISABLED)
+    wr(dispmap.cur_base(), 0)
+    if rd(dispmap.cur_ctl()) == regs.MMIO_DEAD {
+        return C_MMIO_DEAD
+    }
+    return C_OK
+}

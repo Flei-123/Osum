@@ -10,7 +10,7 @@ ZERO_ARRAY = re.compile(r"^static mut (\w+): \[u64; (\d+)\] = \[0 as u64; (\d+)\
 
 
 def kernel_limits():
-    text = (ROOT / "kernel/lib/kstate.fi").read_text()
+    text = "".join(p.read_text() for p in sorted((ROOT / "kernel/lib/kstate").glob("*.fi")))
     values = {}
     for name in LIMIT_NAMES:
         match = re.search(r"^const %s: u64 = (\d+)" % name, text, re.M)
@@ -33,7 +33,7 @@ def evaluate(expr, limits):
 
 
 def check_const(text, name, expr):
-    return re.search(r"^const %s: u64 = kstate\.%s\s*$" % (name, expr), text, re.M) is not None
+    return re.search(r"^const %s: u64 = (?:ks[a-z]+|kstate)\.%s\s*$" % (name, expr), text, re.M) is not None
 
 
 def check_array(text, name, expected):
@@ -51,7 +51,7 @@ def check_file(path, rows, limits, problems):
     for _, kind, name, expr in rows:
         covered.add(name)
         if kind == "const" and not check_const(text, name, expr):
-            problems.append("%s: const %s must be 'kstate.%s'" % (path, name, expr))
+            problems.append("%s: const %s must be 'ks<group>.%s'" % (path, name, expr))
         if kind == "array":
             error = check_array(text, name, evaluate(expr, limits))
             if error:
@@ -69,7 +69,7 @@ def check_literal_cpus(problems):
     baseline = set((ROOT / "tools/limits/cpu_baseline.txt").read_text().split())
     for path in sorted((ROOT / "kernel").rglob("*.fi")):
         rel = str(path.relative_to(ROOT))
-        if rel.startswith("kernel/user/") or rel == "kernel/lib/kstate.fi":
+        if rel.startswith("kernel/user/") or rel.startswith("kernel/lib/kstate"):
             continue
         for name, _ in LITERAL_CPU_CONST.findall(path.read_text(errors="ignore")):
             if name == "MAX_CPUS" or rel + ":" + name not in baseline:

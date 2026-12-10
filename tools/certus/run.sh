@@ -128,7 +128,7 @@ grep -q 'CR4_OSFXSR' kernel/arch/x86_64/fpu.fi \
 grep -q 'fpu.apply_here' kernel/arch/x86_64/smp.fi \
     && ok "and every further core too (fpu.apply_here in ap_main)" \
     || bad "the APs get no SSE"
-grep -q 'fpu.switch' kernel/sched/sched.fi \
+grep -q 'fpu.switch' kernel/sched/sched.fi kernel/sched/sched/*.fi \
     && ok "sched.fi rettet die Vektorregister beim Umschalten (fpu.switch)" \
     || bad "the vector registers are not saved on switching"
 
@@ -136,7 +136,7 @@ echo
 echo "== 3. the canvas and the single-core rule =="
 grep -q 'const K_CANVAS' kernel/user/fuiapp/host/hbase.fi \
     && ok "kernel/user/fuiapp/host/hbase.fi has the widget K_CANVAS" || bad "K_CANVAS is missing"
-grep -q 'fn canvas_event' kernel/user/fuiapp/host/hwindow.fi \
+grep -q 'fn canvas_event' kernel/user/fuiapp/host/window/*.fi \
     && ok "the canvas has an event ring (canvas_event)" \
     || bad "canvas_event missing"
 grep -aqE 'import libc\.mem([^a-z]|$)' <(cat kernel/user/uitheme/*.fi kernel/user/fuiapp/host/*.fi) \

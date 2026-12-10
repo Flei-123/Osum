@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/vboxlag/run.sh -- pointer-move lag measurement (16.10.2026, boss: VirtualBox desktop lags/flickers when the mouse moves).
 #
-#   IMG=<personal image> [RES=1920x1080] [EXTRA="words"] [OUT=<dir>] bash tools/vboxlag/run.sh
+#   IMG=<test image> [RES=1920x1080] [EXTRA="words"] [OUT=<dir>] bash tools/vboxlag/run.sh
 #
 # Boots the image like VirtualBox sees it (pc/BIOS/Limine, VGA std, 3 CPUs, PS/2 mouse), adds the kernel word `phases`, logs in,
 # and prints per phase (idle / pointer over desktop / pointer over taskbar / 1 px moves) the composed frames, the frame time
@@ -10,31 +10,18 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 HERE=$(pwd)/tools/vboxlag
-IMG=${IMG:?set IMG=<personal image>}
+IMG=${IMG:?set IMG=<test image>}
 RES=${RES:-1920x1080}
 EXTRA="${EXTRA-phases}"
 if [ -n "${OUT:-}" ]; then mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 D="$OUT/m"; mkdir -p "$D"
 cp "$IMG" "$D/s.img"
 off=$((2048*512))
-mcopy -o -i "$D/s.img@@$off" ::/limine.conf "$D/l.orig" || exit 1
-python3 - "$D/l.orig" "$D/l.conf" "$RES" "$EXTRA" <<'PY'
-import sys
-L=open(sys.argv[1]).read().splitlines()
-st=[i for i,l in enumerate(L) if l.startswith('/') and not l.startswith('//')][0]
-en=next((j for j in range(st+1,len(L)) if L[j].startswith('/')),len(L))
-blk=L[st:en]
-out=[]
-for l in blk:
-    out.append(l)
-    if l.strip().startswith('module_path'):
-        out.append('    resolution: '+sys.argv[3])
-    if l.strip().startswith('cmdline:'):
-        out[-1]=l+' '+sys.argv[4]
-open(sys.argv[2],'w').write('timeout: 0\ndefault_entry: 1\n\n'+'\n'.join(out)+'\n')
-PY
-mcopy -o -i "$D/s.img@@$off" "$D/l.conf" ::/limine.conf
-mcopy -o -i "$D/s.img@@$off" "$D/l.conf" ::/boot/limine.conf
+mcopy -o -i "$D/s.img@@$off" ::/osboot.cfg "$D/l.orig" || exit 1
+python3 -I tools/usbimg/oneentry.py "$D/l.orig" "$D/l.one" "" || exit 1
+sed -i "s/^\\(cmdline .*\\)\$/\\1 $EXTRA/" "$D/l.one"
+python3 -I tools/bootloader/mkcfg.py "$D/l.one" "$D/l.conf" --resolution "$RES" > /dev/null || exit 1
+mcopy -o -i "$D/s.img@@$off" "$D/l.conf" ::/osboot.cfg
 accel=()
 [ -w /dev/kvm ] && accel=(-accel kvm -cpu host)
 qemu-system-x86_64 -m 2048 "${accel[@]}" -smp 3 -M pc -vga std \

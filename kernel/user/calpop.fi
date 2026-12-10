@@ -39,12 +39,12 @@ import notify.notifc
 import notify.notecard
 import qs
 import fuiapp.hostkey
-import fuiapp.host.haxtree
+import fuiapp.host.axtree.haxrun
 
 export { init, toggle, step, is_open, hit, shut_now, days_in_month, weekday_mon0, leap }
 
 const NONE: u64 = 0xFFFFFFFFFFFFFFFF
-const CARD_W: u64 = 376 // design points: the notification card (360) + the card padding
+const CARD_W: u64 = 384 // design points: the notification card (360) + the card padding + the scroll bar lane of the list pane
 const PADP: u64 = 10
 const GAPP: u64 = 4
 const CELL: u64 = 51 // one day cell, design points
@@ -64,12 +64,11 @@ const CT_H: u64 = 26
 const CT_SHOW: u64 = 3
 const K_NCLEAR: u64 = 610
 const K_DND: u64 = 611
-const K_NROW: u64 = 612
-const K_NSPACE: u64 = 628
-const SCROLL_W_PT: u64 = 3
-const SCROLL_INSET_PT: u64 = 6
-const SCROLL_HIT_PT: u64 = 14
-const SCROLL_MIN_THUMB_PT: u64 = 16
+// 16 keys: one per notification card; clear of the weekday (620..) and day (640..) cells
+const K_NROW: u64 = 700
+const NOTI_PANE_SLOT: u64 = 1 // fuiscene pane that scrolls the cards by pixels (qsnet uses slot 0)
+const NOTI_KEY_STEP_PT: u64 = 40
+const NOTI_BAR_LANE_PT: u64 = 8 // the pane reserves its scroll bar width (fsctl.PANE_BAR) next to the 360 pt cards
 const NHEAD_H: u64 = 30
 const NEMPTY_H: u64 = 28
 const NOTI_MAX_PT: u64 = 300
@@ -94,7 +93,7 @@ static mut aw_: u64 = 0
 static mut ah_: u64 = 0
 static mut btn_last: u64 = 0
 static mut key_last: u64 = 0
-static mut wheel_seen: u64 = 0
+static mut scroll_seen: u64 = 0 // last pane offset (design points) that was reported on the serial line
 static mut t_y: u64 = 0 // today
 static mut t_m: u64 = 0
 static mut t_d: u64 = 0
@@ -327,57 +326,9 @@ fn build_head() {
 
 // ------------------------------------------------------------------ the scene
 
-fn scroll_track_y() -> u64 {
-    let n: usize = fuiscene.node_of_key(K_NROW)
-    if n == fuiscene.NONE {
-        return 0
-    }
-    return fuiscene.node_y(n)
-}
-
-fn draw_scrollbar(x: u64, y: u64, w: u64, h: u64) {
-    if !notifc.scrollable() || notifc.total_rows() == 0 {
-        return
-    }
-    let top: u64 = scroll_track_y()
-    let body: u64 = uiscale.sp(notifc.cap_pt())
-    let total: u64 = notifc.total_rows()
-    var th: u64 = body * notifc.rows() / total
-    if th < uiscale.sp(SCROLL_MIN_THUMB_PT) {
-        th = uiscale.sp(SCROLL_MIN_THUMB_PT)
-    }
-    var t0: u64 = top + body * notifc.first_row() / total
-    if t0 + th > top + body {
-        t0 = top + body - th
-    }
-    let bx: u64 = x + w - uiscale.sp(SCROLL_INSET_PT)
-    paint_segment(bx, y, h, top, top + body, uiscale.sp(SCROLL_W_PT), uitheme.theme(uitheme.T_LINE))
-    paint_segment(bx, y, h, t0, t0 + th, uiscale.sp(SCROLL_W_PT), uitheme.theme(uitheme.T_DIM))
-}
-
-fn paint_segment(bx: u64, y: u64, h: u64, from: u64, to: u64, bw: u64, col: u64) {
-    var a: u64 = from
-    if a < y {
-        a = y
-    }
-    var b: u64 = to
-    if b > y + h {
-        b = y + h
-    }
-    if b <= a {
-        return
-    }
-    fuiscene.cv_round_rgb(bx, a, bw, b - a, 0, col)
-}
-
 fn draw_cv(key: u64, x: u64, y: u64, w: u64, h: u64) {
     if key >= K_NROW && key < K_NROW + notifc.NC_MAXR {
         notecard.draw_card(x, y, w, h, key - K_NROW + 1)
-        draw_scrollbar(x, y, w, h)
-        return
-    }
-    if key == K_NSPACE {
-        draw_scrollbar(x, y, w, h)
         return
     }
     let px: u64 = uiscale.px_ui()
@@ -518,13 +469,15 @@ fn build_notis(r: usize) {
         fuiscene.set_size(ne, 7 * CELL, NEMPTY_H)
         return
     }
+    let list: usize = fuiscene.pane_open_sized(r, NOTI_PANE_SLOT, uiscale.sp(notecard.CARD_W + NOTI_BAR_LANE_PT), uiscale.sp(notifc.pane_h_pt()))
+    if list == fuiscene.NONE {
+        return
+    }
+    fuiscene.set_gap(list, GAPP)
     var i: u64 = 0
     while i < notifc.rows() {
-        let _c: usize = fuiscene.canvas2(r, K_NROW + i, notecard.CARD_W, notecard.card_h_pt(i + 1), draw_cv)
+        let _c: usize = fuiscene.canvas2(list, K_NROW + i, notecard.CARD_W, notecard.card_h_pt(i + 1), draw_cv)
         i = i + 1
-    }
-    if notifc.scrollable() && notifc.cap_pt() > notifc.list_h_pt() + GAPP {
-        let _p: usize = fuiscene.canvas2_flat(r, K_NSPACE, notecard.CARD_W, notifc.cap_pt() - notifc.list_h_pt() - GAPP, draw_cv)
     }
 }
 
@@ -629,10 +582,7 @@ fn noti_body_h() -> u64 {
     if notifc.rows() == 0 {
         return NEMPTY_H + GAPP
     }
-    if notifc.scrollable() {
-        return notifc.cap_pt() + GAPP
-    }
-    return notifc.list_h_pt()
+    return notifc.pane_h_pt() + GAPP
 }
 
 fn card_h() -> u64 {
@@ -645,7 +595,6 @@ fn load_notis() {
     lineout.add_num(n)
     lineout.end_line()
     notifc.report()
-    notifc.report_scroll()
 }
 
 fn paint_now() {
@@ -765,10 +714,10 @@ fn open_now() {
         return
     }
     read_today()
-    notifc.scroll_reset()
     calev.load()
     contactdb.load()
     load_notis()
+    scroll_seen = 0
     v_y = t_y
     v_m = t_m
     s_y = 0
@@ -921,51 +870,57 @@ fn g_h(key: u64) -> u64 {
     return g & 65535
 }
 
-fn scroll_notis(down: bool, step: u64) {
-    if notifc.scroll_by(down, step) {
-        relayout()
-    }
+// Keyboard scroll of the list pane; the mouse wheel and touchpad scroll the pane by themselves (fuiscene runtime).
+fn scroll_to_pt(y: u64) {
+    let _s: bool = fuiscene.win_select(cp_win)
+    fuiscene.pane_scroll_to_pt(NOTI_PANE_SLOT, y)
+    let _u: bool = fuiscene.win_select(0)
 }
 
-fn poll_wheel() {
+fn pane_offset_pt() -> u64 {
     let _s: bool = fuiscene.win_select(cp_win)
-    let sq: u64 = fuiscene.wheel_seq()
-    let wy: u64 = fuiscene.wheel_y()
-    let d: i64 = fuiscene.wheel_n()
-    let head: usize = fuiscene.node_of_key(K_PREV)
-    var limit: u64 = 0
-    if head != fuiscene.NONE {
-        limit = fuiscene.node_y(head)
-    }
+    let off: u64 = fuiscene.pane_offset_pt(NOTI_PANE_SLOT)
     let _u: bool = fuiscene.win_select(0)
-    if sq == wheel_seen {
-        return
-    }
-    wheel_seen = sq
-    if wy >= limit || d == 0 {
-        return
-    }
-    if d > 0 {
-        scroll_notis(false, d as u64)
+    return off
+}
+
+fn scroll_by_pt(down: bool, step: u64) {
+    let off: u64 = pane_offset_pt()
+    if down {
+        scroll_to_pt(off + step)
+    } else if step > off {
+        scroll_to_pt(0)
     } else {
-        scroll_notis(true, (0 - d) as u64)
+        scroll_to_pt(off - step)
     }
 }
 
 fn scroll_key(lk: u64) {
+    let page: u64 = notifc.pane_h_pt()
     if lk == hostkey.KEY_UP {
-        scroll_notis(false, 1)
+        scroll_by_pt(false, NOTI_KEY_STEP_PT)
     } else if lk == hostkey.KEY_DOWN {
-        scroll_notis(true, 1)
+        scroll_by_pt(true, NOTI_KEY_STEP_PT)
     } else if lk == hostkey.KEY_PGUP {
-        scroll_notis(false, notifc.scroll_pages())
+        scroll_by_pt(false, page)
     } else if lk == hostkey.KEY_PGDN {
-        scroll_notis(true, notifc.scroll_pages())
+        scroll_by_pt(true, page)
     } else if lk == hostkey.KEY_HOME {
-        scroll_notis(false, notifc.total_rows())
+        scroll_to_pt(0)
     } else if lk == hostkey.KEY_END {
-        scroll_notis(true, notifc.total_rows())
+        scroll_to_pt(notifc.list_h_pt())
     }
+}
+
+// Serial line for the gates whenever the pane offset changed (keys, wheel, touchpad, bar drag).
+fn report_scroll_change() {
+    let off: u64 = pane_offset_pt()
+    if off == scroll_seen {
+        return
+    }
+    scroll_seen = off
+    notifc.report_scroll(off)
+    redraw()
 }
 
 fn click_noti_row(i: u64) {
@@ -983,13 +938,6 @@ fn click_noti_row(i: u64) {
     }
     if my > oy {
         ly = my - oy
-    }
-    if notifc.scrollable() && lx + uiscale.sp(SCROLL_HIT_PT) >= uiscale.sp(notecard.CARD_W) {
-        let down: bool = ly * 2 >= g_h(K_NROW + i)
-        if notifc.scroll_by(down, notifc.scroll_pages()) {
-            relayout()
-        }
-        return
     }
     let r: u64 = notifc.click(i, lx, ly)
     if r == notifc.CLICK_CLOSE {
@@ -1067,7 +1015,7 @@ fn step() -> bool {
     if open_ == 0 {
         return false
     }
-    let _st: u64 = haxtree.step()
+    let _st: u64 = haxrun.step()
     let key: u64 = fuiscene.pump_aux(cp_win)
     if key != 0 && on_key(key) {
         return true
@@ -1090,7 +1038,7 @@ fn step() -> bool {
         }
         scroll_key(lk)
     }
-    poll_wheel()
+    report_scroll_change()
     // a press outside the card closes it -- except on the clock, which is the bar's own toggle
     let btn: u64 = hosthead.mouse_btn() & 1
     if btn != 0 && btn_last == 0 {

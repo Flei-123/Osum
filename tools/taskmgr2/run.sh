@@ -129,7 +129,7 @@ if git worktree add --detach "$BWT" "$BASE" >/dev/null 2>&1; then
     mkdir -p "$BWT/tools/taskmgr2"
     ( cd tools && tar cf - --exclude=build-kernel.sh --exclude=taskmgr2 . ) | ( cd "$BWT/tools" && tar xf - )
     printf '#!/usr/bin/env bash\nexec bash %s/tools/mkfsfi/mkfs.sh "$@"\n' "$ROOT" > "$BWT/tools/mkfsfi/mkfs.sh"
-    cp tools/taskmgr2/ctx.txt tools/taskmgr2/search.txt tools/taskmgr2/perf.txt tools/taskmgr2/eff.txt tools/taskmgr2/users.txt tools/taskmgr2/del.txt tools/taskmgr2/history.txt tools/taskmgr2/services.txt tools/taskmgr2/svc.state "$BWT/tools/taskmgr2/"
+    cp tools/taskmgr2/ctx.txt tools/taskmgr2/search.txt tools/taskmgr2/perf.txt tools/taskmgr2/eff.txt tools/taskmgr2/users.txt tools/taskmgr2/del.txt tools/taskmgr2/history.txt tools/taskmgr2/services.txt tools/taskmgr2/network.txt tools/taskmgr2/svc.state "$BWT/tools/taskmgr2/"
     drive "$BWT" "$TMPD/bc" "$BWT/tools/taskmgr2/ctx.txt" || true
     drive "$BWT" "$TMPD/bs" "$BWT/tools/taskmgr2/search.txt" || true
     num "BASE $BASE: no context menu opens" "$(cnt "$TMPD/bc/serial.txt" '^taskmgr: ctx n=')" eq 0
@@ -231,6 +231,12 @@ drive_svc() {
         app=/bin/taskmgr,report,takt,500,services wait=14 last=400 extra="wighalt=120" \
         plan="$tree/tools/taskmgr2/services.txt" > "$out.log" 2>&1 )
 }
+drive_net() {
+    local tree=$1 out=$2
+    ( cd "$tree" && FIRNLIB="$tree/lib" bash tools/toolbench/build.sh "$out" desk=yes \
+        app=/bin/taskmgr,report,takt,500,network wait=14 last=400 extra="wighalt=120" \
+        plan="$tree/tools/taskmgr2/network.txt" > "$out.log" 2>&1 )
+}
 drive_hist "$ROOT" "$TMPD/h" || bad "build history"
 SH="$TMPD/h/serial.txt"
 num "history plan targets not found" "$(cnt "$TMPD/h/plan.log" 'TARGET NOT FOUND')" eq 0
@@ -245,11 +251,18 @@ num "services plan targets not found" "$(cnt "$TMPD/v/plan.log" 'TARGET NOT FOUN
 num "services page lists the 3 rows of /run/svc.state" "$(grep -a '^taskmgr: services n=' "$SV" | tail -1 | sed -E 's/.*n=([0-9]+).*/\1/')" eq 3
 num "running service carries pid 7, 2 starts" "$(grep -a '^taskmgr: svc r=' "$SV" | grep -a 'name=blink' | grep -ac ' pid=7 starts=2 fails=0 state=running')" ge 1
 num "failed service carries 2 failures" "$(grep -a '^taskmgr: svc r=' "$SV" | grep -a 'name=sshd' | grep -ac ' fails=2 state=failed')" ge 1
+drive_net "$ROOT" "$TMPD/w" || bad "build network"
+SW="$TMPD/w/serial.txt"
+num "network plan targets not found" "$(cnt "$TMPD/w/plan.log" 'TARGET NOT FOUND')" eq 0
+num "network page opens from taskmgr://network and reports its rows" "$(grep -a '^taskmgr: network n=' "$SW" | tail -1 | sed -E 's/.*n=([0-9]+).*/\1/' | grep -c .)" ge 1
+num "every network row names protocol, state and program" "$(grep -a '^taskmgr: conn r=' "$SW" | grep -avc ' proto=.* state=.* name=')" eq 0
 if [ -n "$BWT" ] && [ -d "$BWT" ]; then
     drive_hist "$BWT" "$TMPD/bh" || true
     num "BASE $BASE: no history report" "$(cnt "$TMPD/bh/serial.txt" '^taskmgr: history n=')" eq 0
     drive_svc "$BWT" "$TMPD/bv" || true
     num "BASE $BASE: no services report" "$(cnt "$TMPD/bv/serial.txt" '^taskmgr: services n=')" eq 0
+    drive_net "$BWT" "$TMPD/bw" || true
+    num "BASE $BASE: no network report" "$(cnt "$TMPD/bw/serial.txt" '^taskmgr: network n=')" eq 0
 fi
 
 echo

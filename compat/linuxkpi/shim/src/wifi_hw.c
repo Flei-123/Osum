@@ -105,7 +105,7 @@ int lkpi80211_tx(struct ieee80211_hw *hw, struct sk_buff *skb)
 	struct ieee80211_tx_control control = { 0 };
 	struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
 
-	if (!w->state.started)
+	if (!w->state.started || w->restart_pending || w->plan_stale)
 		return LKPI80211_EPROTO;
 	memset(info, 0, sizeof(*info));
 	info->band = w->join_band;

@@ -50,8 +50,8 @@ Abschnitt 6.
 | `tools/fremdfs/run.sh` | ~550 | die Abnahme: 110 Zusagen |
 | `tools/fremdfs/tempo.sh` | ~130 | die Zeitmessung gegen OFS |
 | `tools/fremdfs/einzeln.sh` | ~85 | ein einzelner Lauf zum Nachsehen |
-| `kernel/ext4-aus.fi` | ~115 | die Leerfassung für `--ohne-ext4` |
-| `kernel/ntfs-aus.fi` | ~110 | die Leerfassung für `--ohne-ntfs` |
+| `kernel/ext4-off.fi` | ~115 | die Leerfassung für `--ohne-ext4` |
+| `kernel/ntfs-off.fi` | ~110 | die Leerfassung für `--ohne-ntfs` |
 | `tools/fremdfs/image-explorer.sh` | ~120 | die Bilder vom Dateimanager |
 
 Angebunden wie FAT32: `kernel/vfsops.fi` (`FS_EXT4`, `FS_NTFS`),
@@ -297,7 +297,7 @@ auch `readlink` zuerst die Einhängetafel.
 
 ## 8. Abschaltbar, einzeln — und was jedes kostet
 
-Justins Zusatzvorgabe vom 14.09.2026: die zwei Dateisysteme sollen sich
+the Boss's Zusatzvorgabe vom 14.09.2026: die zwei Dateisysteme sollen sich
 **einzeln** aus dem Abbild nehmen lassen, das System muss ohne sie
 unverändert laufen, ein Einhängeversuch muss einen klaren Fehler geben
 statt zu hängen — und der Standardzustand ist zu **begründen**, mit
@@ -309,7 +309,7 @@ Kein Schalter zur Laufzeit, kein `#ifdef`, kein ladbares Modul,
 sondern der Griff, den dieser Baum für so etwas schon hat: eine
 **Leerfassung** tritt an die Stelle des Treibers, und danach steht im
 Baum, aus dem der Übersetzer liest, keine Zeile des Dateisystems mehr.
-Genau so arbeiten `wg-aus.fi` (Tunnel), `gfx-aus.fi` (die GUI-lose
+Genau so arbeiten `wg-off.fi` (Tunnel), `gfx-off.fi` (die GUI-lose
 Fassung) und `ps2m-aus.fi` (Zeigegerät).
 
 ```sh
@@ -335,7 +335,7 @@ nicht. Sie nimmt den Treiber **vollständig** heraus, statt ihn zur
 Laufzeit schlafen zu legen, und das ist genau das, was die Vorgabe
 verlangt („aus dem Abbild nehmen").
 
-`kernel/ext4-aus.fi` und `kernel/ntfs-aus.fi` exportieren **dieselben**
+`kernel/ext4-off.fi` und `kernel/ntfs-off.fi` exportieren **dieselben**
 Namen und dieselbe `ops`-Tafel mit leeren Rümpfen; `mask` ist **0**, und
 `mount_probe` gibt **0** zurück. `vfs.mount_at` nimmt die Einhängung
 daraufhin zurück, und `mount` antwortet **-ENODEV** — „Dateisystem nicht
@@ -374,7 +374,7 @@ arbeitet auf der eigenen Platte unverändert weiter (Abschnitt 7b).
 
 ### 8.3 Der Standard: **an**
 
-Justins Vorgabe war „an, wenn der Platzkostenpunkt vertretbar ist; die
+the Boss's Vorgabe war „an, wenn der Platzkostenpunkt vertretbar ist; die
 gemessene Größe entscheidet". Die gemessene Größe ist **107,4 KiB von
 5,25 MB**, also **2,1 %** — und dafür gibt es die eine Sache, wegen der
 diese Runde überhaupt stattfand: wer nach einer Dual-Boot-Installation

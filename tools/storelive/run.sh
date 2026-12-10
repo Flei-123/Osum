@@ -31,8 +31,8 @@ fi
     -o "$WORK/setsess" tools/foreign/start.s tools/foreign/osum_main.c tools/actionbus/setsess.c || exit 1
 python3 tools/hwnet/mkroots.py "$WORK/roots.pem" > "$WORK/roots.log" 2>&1 || { cat "$WORK/roots.log"; exit 1; }
 
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\n' > "$WORK/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$WORK/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\n' > "$WORK/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$WORK/group"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautoapps=nein\n' > "$WORK/store.conf"
 printf 'dryfirst jarvis\n' > "$WORK/policy"
 printf 'nameserver 10.0.2.3\n' > "$WORK/resolv.conf"
@@ -40,7 +40,7 @@ printf 'source=%s\ninterval=3600\nauto=false\ntimeout=120\n' "$SOURCE" > "$WORK/
 
 poll() { local n=$1 i; for i in $(seq 1 "$n"); do echo "sleep 30"; echo "act call store.status"; done; }
 {
-    echo "mkdir /users/justin"
+    echo "mkdir /users/tester"
     echo "orientbus serve 24000 &"
     echo "sleep -m 300"
     echo "stored serve 24000 &"
@@ -78,7 +78,7 @@ poll() { local n=$1 i; for i in $(seq 1 "$n"); do echo "sleep 30"; echo "act cal
 
 ARGS=(build "$WORK/g.img" "$BLOCKS" --v3 --inodes=4096 --karten=64 /lib/
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
-    /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/ /users/ /var/ /var/log/ /run/ /usr/ /usr/share/ /usr/share/xfx/ /home/@755:0:0 /home/justin/@700:1000:1000)
+    /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/ /users/ /var/ /var/log/ /run/ /usr/ /usr/share/ /usr/share/xfx/ /home/@755:0:0 /home/tester/@700:1000:1000)
 for p in $PROGS fetch; do ARGS+=("/bin/$p=$WORK/bin/$p.elf"); done
 ARGS+=("/bin/setsess=$WORK/setsess" "/etc/passwd=$WORK/passwd" "/etc/group=$WORK/group"
     "/etc/actions.d/store.actions=etc/actions.d/store.actions" "/etc/orientbus/policy=$WORK/policy"

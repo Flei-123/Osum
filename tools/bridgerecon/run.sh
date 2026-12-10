@@ -202,6 +202,17 @@ sleep 2
 grep -aq ' net recovered ' "$W/s-down.txt" && ok "recovery after the outage is logged" || bad "no recovery log line"
 kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
 
+echo "== 7. control channel: a pending 'off' request keeps the device away from the server =="
+printf 'off' > "$W/control.txt"
+bash tools/mkfsfi/mkfs.sh build "$W/probe.img" 16384 $SPEC "/var/jarvis/control=$W/control.txt" >"$W/mkfs-off.txt" 2>&1 || {
+    echo "mkfs failed"; tail -4 "$W/mkfs-off.txt"; exit 1; }
+: > "$W/peer.log"
+start_guest "$W/s-off.txt" "" 40000
+sleep 30
+grep -aq 'jarvisd: control: bridge off' "$W/s-off.txt" && ok "the control request is applied and logged" || bad "no control log line"
+if grep -aq 'ANSWER welcome' "$W/peer.log"; then bad "the device signed in although the bridge is switched off"; else ok "no sign-in while the bridge is switched off (sections 3 and 6 are the counter-proof: same image without the request signs in)"; fi
+kill $QPID 2>/dev/null; wait $QPID 2>/dev/null
+
 echo
 echo "BRIDGERECON: $pass passed, $fail failed"
 [ "$fail" -eq 0 ] || exit 1

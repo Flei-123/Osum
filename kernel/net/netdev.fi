@@ -42,23 +42,27 @@
 // round NETMON decided), and no ordering promise beyond bus order.
 
 import lib.kstate
+import lib.kstate.ksnet
+import lib.modes.words_idle
+import lib.modes.words_net
 import serial
 import bus.pci
 import bus.drvreg
 import lib.chipname
-import drv.net.virtio
-import drv.net.e1000
-import drv.net.r8169
+import drv.net.virtio.virtio
+import drv.net.e1000.e1000
+import drv.net.r8169.r8169
+import drv.net.pcnet.pcnet
 import drv.net.netclass
 import drv.net.ethreg
-import drv.net.usbnet
+import drv.net.usbnet.usbnet
 import net.wlan_net
 import net.upstat
 
 export {
     resume_cards, kill_cards, probe, late_usb, kind_on, print_kind, MAX_CARDS,
-    KIND_NONE, KIND_VIRTIO, KIND_E1000, KIND_R8169, KIND_I219, KIND_USBNET, KIND_WLAN, wlan_late, uplink, uplink_prefer, uplink_kind, uplink_refresh, uplink_gen, card_of_kind, alt_alive, alive,
-    sync_cards, usb_rearm, house_idle, probed, SYNC_NONE, SYNC_ADDED, SYNC_REMOVED,
+    KIND_NONE, KIND_VIRTIO, KIND_E1000, KIND_R8169, KIND_I219, KIND_USBNET, KIND_WLAN, KIND_PCNET, wlan_late, uplink, uplink_prefer, uplink_kind, uplink_refresh, uplink_gen, card_of_kind, alt_alive, alive,
+    sync_cards, usb_rearm, reset_cards, house_idle, probed, SYNC_NONE, SYNC_ADDED, SYNC_REMOVED,
     MAX_CARDS, IRQ_CARDS, polled_on,
     driver_for, reason_for, print_table, selftest, print_inventory,
     rx_errors, oversize, rx_overflow,
@@ -78,7 +82,7 @@ export {
 
 // ------------------------------------------------------ the data area
 //
-// `kstate.NETDEV_OFF` (0x7A000), the first page of what `kstate.fi` still
+// `ksnet.NETDEV_OFF` (0x7A000), the first page of what `kstate.fi` still
 // lists as free. NOT `pci.K2_SCALARS`: that page pair is cut up by nine
 // rounds and round NETVIEW spent a day on two of them landing on the
 // same eight octets. Entered in `tools/kernel/memmap.py`.
@@ -103,7 +107,8 @@ const KIND_VIRTIO: u64 = ethreg.KIND_VIRTIO
 const KIND_E1000: u64 = ethreg.KIND_E1000
 const KIND_R8169: u64 = ethreg.KIND_R8169
 const KIND_WLAN: u64 = ethreg.KIND_WLAN // W-WLAN11: Intel WLAN wlan0 (kernel/net/wlan_net.fi, ring buffers pumped by the K_WLAN task)
-const KIND_USBNET: u64 = ethreg.KIND_USBNET // L-015: USB CDC-ECM function (kernel/drv/net/usbnet.fi)
+const KIND_USBNET: u64 = ethreg.KIND_USBNET // L-015: USB CDC-ECM function (kernel/drv/net/usbnet/usbnet.fi)
+const KIND_PCNET: u64 = ethreg.KIND_PCNET
 const KIND_I219: u64 = ethreg.KIND_I219 // Runde RTL: kernel/e1000.fi, PCH-Zweig
 
 const WHY_UNKNOWN: u64 = 0
@@ -143,7 +148,7 @@ fn card_of_kind(state: u64, k: u64) -> u64 {
 }
 
 fn probed(state: u64) -> bool {
-    return kstate.get(state, kstate.NETDEV_OFF + S_PROBED) != 0
+    return kstate.get(state, ksnet.NETDEV_OFF + S_PROBED) != 0
 }
 
 fn free_slot(state: u64) -> u64 {
@@ -155,7 +160,7 @@ fn uplink_kind() -> u64 { return nd_uplink_kind }
 fn uplink_gen() -> u64 { return nd_uplink_gen }
 
 fn uplink_prefer(state: u64, k: u64) {
-    if kstate.mode_on(state, kstate.M_NOUPPREFER) { return }
+    if kstate.mode_on(state, words_net.M_NOUPPREFER) { return }
     nd_uplink_kind = k
     let _c: bool = uplink_refresh(state)
 }
@@ -168,7 +173,7 @@ fn alive(state: u64, c: u64) -> bool {
 }
 
 fn health_on(state: u64) -> bool {
-    return !kstate.mode_on(state, kstate.M_NOUPHEALTH)
+    return !kstate.mode_on(state, words_net.M_NOUPHEALTH)
 }
 
 fn good(state: u64, c: u64, strict: bool) -> bool {
@@ -187,7 +192,7 @@ fn watch_edges(state: u64) {
 }
 
 fn is_pci_kind(k: u64) -> bool {
-    return k == KIND_VIRTIO || k == KIND_E1000 || k == KIND_I219 || k == KIND_R8169
+    return k == KIND_VIRTIO || k == KIND_E1000 || k == KIND_I219 || k == KIND_R8169 || k == KIND_PCNET
 }
 
 fn first_alive(state: u64, tier: u64, strict: bool) -> u64 {
@@ -271,8 +276,21 @@ fn uplink_refresh(state: u64) -> bool {
     return true
 }
 
+fn reset_cards(state: u64) -> u64 {
+    var done: u64 = 0
+    var c: u64 = 0
+    while c < MAX_CARDS {
+        if kind_on(state, c) == KIND_USBNET && usbnet.hard_reset(state) {
+            upstat.forget(c)
+            done = done + 1
+        }
+        c = c + 1
+    }
+    return done
+}
+
 fn house_idle(state: u64) {
-    if kstate.mode_on(state, kstate.M_NOIDLEHOUSE) { return }
+    if kstate.mode_on(state, words_idle.M_NOIDLEHOUSE) { return }
     let up: u64 = nd_uplink_card
     var c: u64 = 0
     while c < MAX_CARDS {
@@ -294,7 +312,7 @@ fn usb_rearm() {
 }
 
 fn sync_cards(state: u64) -> u64 {
-    if kstate.get(state, kstate.NETDEV_OFF + S_PROBED) == 0 { return SYNC_NONE }
+    if kstate.get(state, ksnet.NETDEV_OFF + S_PROBED) == 0 { return SYNC_NONE }
     let c: u64 = card_of_kind(state, KIND_USBNET)
     if usbnet.exists(state) {
         let slot: u64 = usbnet.owner_slot(state)
@@ -318,14 +336,14 @@ fn sync_cards(state: u64) -> u64 {
 }
 
 fn sc(c: u64, off: u64) -> u64 {
-    return kstate.NETDEV_OFF + c * CARD_SPAN + off
+    return ksnet.NETDEV_OFF + c * CARD_SPAN + off
 }
 
 fn kind_on(state: u64, c: u64) -> u64 {
     if c >= MAX_CARDS {
         return KIND_NONE
     }
-    if kstate.get(state, kstate.NETDEV_OFF + S_PROBED) == 0 {
+    if kstate.get(state, ksnet.NETDEV_OFF + S_PROBED) == 0 {
         probe(state)
     }
     return kstate.get(state, sc(c, S_KIND))
@@ -347,6 +365,11 @@ fn print_kind(k: u64) {
     var s_none: [u8; 5] = "none\0"
     var s_usb: [u8; 7] = "usbnet\0"
     var s_wlan: [u8; 5] = "wlan\0"
+    var s_pcnet: [u8; 6] = "pcnet\0"
+    if k == KIND_PCNET {
+        serial.puts((&s_pcnet[0]) as u64)
+        return
+    }
     if k == KIND_USBNET {
         serial.puts((&s_usb[0]) as u64)
         return
@@ -386,8 +409,8 @@ fn print_kind(k: u64) {
 // That is what makes "card 1" mean the same card on every boot -- round
 // NETMON's `share=1` depends on it.
 fn probe(state: u64) {
-    kstate.set(state, kstate.NETDEV_OFF + S_PROBED, 1)
-    kstate.set(state, kstate.NETDEV_OFF + S_UNSUP_N, 0)
+    kstate.set(state, ksnet.NETDEV_OFF + S_PROBED, 1)
+    kstate.set(state, ksnet.NETDEV_OFF + S_UNSUP_N, 0)
     var c: u64 = 0
     while c < MAX_CARDS {
         kstate.set(state, sc(c, S_KIND), KIND_NONE)
@@ -401,6 +424,7 @@ fn probe(state: u64) {
     var virtio_units: u64 = 0
     var e1000_units: u64 = 0
     var r8169_units: u64 = 0
+    var pcnet_units: u64 = 0
     while i < n {
         if pci.get(state, i, pci.E_CLASS) == CLASS_NET {
             if pci.get(state, i, pci.E_SUBCLASS) == SUB_ETHERNET {
@@ -418,6 +442,9 @@ fn probe(state: u64) {
                 if k == KIND_R8169 {
                     unit = r8169_units
                 }
+                if k == KIND_PCNET {
+                    unit = pcnet_units
+                }
                 if k == KIND_NONE {
                     note_unsupported(state, ven, dev, reason_for(ven, dev, rev))
                 } else {
@@ -433,6 +460,9 @@ fn probe(state: u64) {
                         if k == KIND_R8169 && unit >= r8169.MAX_UNITS {
                             room = false
                         }
+                        if k == KIND_PCNET && unit >= pcnet.MAX_UNITS {
+                            room = false
+                        }
                         if room {
                             kstate.set(state, sc(cards, S_KIND), k)
                             kstate.set(state, sc(cards, S_UNIT), unit)
@@ -446,6 +476,9 @@ fn probe(state: u64) {
                             }
                             if k == KIND_R8169 {
                                 r8169_units = r8169_units + 1
+                            }
+                            if k == KIND_PCNET {
+                                pcnet_units = pcnet_units + 1
                             }
                         }
                     }
@@ -518,6 +551,12 @@ fn driver_for(ven: u64, dev: u64, rev: u64) -> u64 {
                 return KIND_NONE
             }
             return KIND_R8169
+        }
+        return KIND_NONE
+    }
+    if ven == pcnet.VENDOR_AMD {
+        if pcnet.supports(dev) {
+            return KIND_PCNET
         }
         return KIND_NONE
     }
@@ -671,6 +710,7 @@ fn print_table(state: u64) {
     tab_line(0x8086, 0x15B7, 0x00) // I219-LM
     tab_line(0x8086, 0x15B8, 0x00) // I219-V
     tab_line(0x8086, 0x0D4E, 0x00) // I219-LM, Tiger Lake
+    tab_line(0x1022, 0x2000, 0x10) // PCnet-PCI II -- QEMU -device pcnet, VirtualBox
     tab_line(0x10EC, 0x8139, 0x20) // RTL8139C+ -- mit C+-Modus
     tab_line(0x10EC, 0x8139, 0x10)
     tab_line(0x10EC, 0x8168, 0x00) // RTL8168/8111
@@ -709,33 +749,33 @@ fn selftest(state: u64) {
 }
 
 fn note_unsupported(state: u64, ven: u64, dev: u64, why: u64) {
-    let n: u64 = kstate.get(state, kstate.NETDEV_OFF + S_UNSUP_N)
+    let n: u64 = kstate.get(state, ksnet.NETDEV_OFF + S_UNSUP_N)
     if n >= MAX_UNSUP {
         return
     }
-    kstate.set(state, kstate.NETDEV_OFF + S_UNSUP + n * 24, ven)
-    kstate.set(state, kstate.NETDEV_OFF + S_UNSUP + n * 24 + 8, dev)
-    kstate.set(state, kstate.NETDEV_OFF + S_UNSUP + n * 24 + 16, why)
-    kstate.set(state, kstate.NETDEV_OFF + S_UNSUP_N, n + 1)
+    kstate.set(state, ksnet.NETDEV_OFF + S_UNSUP + n * 24, ven)
+    kstate.set(state, ksnet.NETDEV_OFF + S_UNSUP + n * 24 + 8, dev)
+    kstate.set(state, ksnet.NETDEV_OFF + S_UNSUP + n * 24 + 16, why)
+    kstate.set(state, ksnet.NETDEV_OFF + S_UNSUP_N, n + 1)
 }
 
 fn unsupported_count(state: u64) -> u64 {
-    if kstate.get(state, kstate.NETDEV_OFF + S_PROBED) == 0 {
+    if kstate.get(state, ksnet.NETDEV_OFF + S_PROBED) == 0 {
         probe(state)
     }
-    return kstate.get(state, kstate.NETDEV_OFF + S_UNSUP_N)
+    return kstate.get(state, ksnet.NETDEV_OFF + S_UNSUP_N)
 }
 
 fn unsupported_vendor(state: u64, i: u64) -> u64 {
-    return kstate.get(state, kstate.NETDEV_OFF + S_UNSUP + i * 24)
+    return kstate.get(state, ksnet.NETDEV_OFF + S_UNSUP + i * 24)
 }
 
 fn unsupported_device(state: u64, i: u64) -> u64 {
-    return kstate.get(state, kstate.NETDEV_OFF + S_UNSUP + i * 24 + 8)
+    return kstate.get(state, ksnet.NETDEV_OFF + S_UNSUP + i * 24 + 8)
 }
 
 fn unsupported_reason(state: u64, i: u64) -> u64 {
-    return kstate.get(state, kstate.NETDEV_OFF + S_UNSUP + i * 24 + 16)
+    return kstate.get(state, ksnet.NETDEV_OFF + S_UNSUP + i * 24 + 16)
 }
 
 // WHAT THE MACHINE SAYS ABOUT ITS OWN NETWORK. One line per card that
@@ -749,7 +789,7 @@ fn print_cards(state: u64) {
     var s_no: [u8; 22] = "netdev: no driver for\0"
     var s_col: [u8; 2] = ":\0"
     var s_sp: [u8; 2] = " \0"
-    if kstate.get(state, kstate.NETDEV_OFF + S_PROBED) == 0 {
+    if kstate.get(state, ksnet.NETDEV_OFF + S_PROBED) == 0 {
         probe(state)
     }
     var s_vec: [u8; 7] = "  vec=\0"
@@ -781,7 +821,7 @@ fn print_cards(state: u64) {
         }
         c = c + 1
     }
-    let m: u64 = kstate.get(state, kstate.NETDEV_OFF + S_UNSUP_N)
+    let m: u64 = kstate.get(state, ksnet.NETDEV_OFF + S_UNSUP_N)
     var j: u64 = 0
     while j < m {
         let uven: u64 = unsupported_vendor(state, j)
@@ -822,7 +862,7 @@ fn print_inventory(state: u64) {
     var s_ge: [u8; 11] = " devices, \0"
     var s_mt: [u8; 15] = " with driver, \0"
     var s_oh: [u8; 9] = " without\0"
-    if kstate.get(state, kstate.NETDEV_OFF + S_PROBED) == 0 {
+    if kstate.get(state, ksnet.NETDEV_OFF + S_PROBED) == 0 {
         probe(state)
     }
     let n: u64 = pci.count(state)
@@ -923,6 +963,9 @@ fn registry_row(k: u64) -> u64 {
     }
     if k == KIND_R8169 {
         return drvreg.D_R8169
+    }
+    if k == KIND_PCNET {
+        return drvreg.D_PCNET
     }
     if k == KIND_USBNET {
         return drvreg.D_USB_NET

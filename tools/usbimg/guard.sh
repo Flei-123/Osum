@@ -7,7 +7,7 @@
 #
 # release.sh is the one way INTO /srv/store/abbilder. But the folder is a
 # folder: on 25.09.2026, half an hour after the public live image went
-# up, a personal test stick (accounts root + justin) was copied there by
+# up, a personal test stick (accounts root + tester) was copied there by
 # hand by another round. This script runs on every change of the folder
 # (systemd path unit `osum-abbilder-guard.path`) and every ten minutes:
 # each stick image in it is unpacked and checked with pubcheck.py; one

@@ -3,7 +3,7 @@
 # tools/hda/cap.sh -- MICROPHONE GATE (W-TRAY6 follow-up, 13.10.2026).
 #
 # QEMU: `-device intel-hda -device hda-micro` with `-audiodev none` (no sound needed, the codec still
-# runs the input DMA). The kernel word `audcap` runs kernel/drv/snd/captest.fi and prints `aud: <name>=<n>`.
+# runs the input DMA). The kernel word `audcap` runs kernel/drv/snd/hda/captest.fi and prints `aud: <name>=<n>`.
 #
 # CLAIMS (and how each is measured):
 #   (a) DMA really writes   the ring is 0x5A-filled before the start (pre5a = all words, proves the checker

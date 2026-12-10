@@ -11,6 +11,7 @@ import ui.wm.wmdraw
 import ui.wm.wmgeom
 import ui.wm.wmlayout
 import fui.comp
+import fui.pixmath
 
 const SCHLEIER: u64 = 0
 
@@ -76,8 +77,8 @@ fn glass_mix(alt: u64, updated: u64, key: u64, alpha: u64,
     }
     var a: u64 = alpha + (100 - alpha) * d / 96
 
-    let lg: u64 = bright_of(alt)
-    let lk: u64 = bright_of(key)
+    let lg: u64 = pixmath.bright_of(alt)
+    let lk: u64 = pixmath.bright_of(key)
     var dl: u64 = 0
     if lg > lk {
         dl = lg - lk
@@ -159,6 +160,26 @@ fn fb_row_a(state: u64, x: u64, y: u64, src: u64, n: u64, alpha: u64,
             glass_mix(alt, updated, key, alpha, schleier) as u32)
         i = i + 1
     }
+}
+
+// One glass pixel blended into the frame buffer with corner coverage `cov`
+// (0..255): the glass result is computed against the same backdrop as in
+// fb_row_a, then faded over what is already on screen so the arc of a
+// rounded frameless window stays anti-aliased.
+fn fb_px_cov(state: u64, x: u64, y: u64, src: u64, alpha: u64,
+    key: u64, base: u64, schleier: u64, cov: u64) {
+    if y < fb.band_lo(state) {
+        return
+    }
+    let target: u64 = fb.draw_at(state) +% y *% fb.pitch(state) +% x *% 4
+    let shown: u64 = __mmio_read32(target as *mut u32) as u64
+    var alt: u64 = shown
+    if base != 0 {
+        alt = __mmio_read32(base as *mut u32) as u64
+    }
+    let updated: u64 = __mmio_read32(src as *mut u32) as u64
+    let mixed: u64 = glass_mix(alt, updated, key, alpha, schleier)
+    __mmio_write32(target as *mut u32, comp.blend(shown, mixed, cov) as u32)
 }
 
 const GLASS_W: u64 = 3840
@@ -246,11 +267,6 @@ fn glass_blur(a: u64, b: u64, w: u64, h: u64, r: u64) {
     }
 }
 
-fn bright_of(c: u64) -> u64 {
-    return (((c >> 16) & 0xFF) * 299 + ((c >> 8) & 0xFF) * 587
-        + (c & 0xFF) * 114) / 1000
-}
-
 fn glass_source_hash(state: u64, gx: u64, gy: u64, w: u64, h: u64,
     key: u64) -> u64 {
     var acc: u64 = key ^ 0x9E3779B97F4A7C15
@@ -309,29 +325,15 @@ fn glass_tint(v: u64, dark: bool) -> u64 {
     var cg: u64 = (v >> 8) & 0xFF
     var cb: u64 = v & 0xFF
     if dark {
-        cr = sat_sub(cr, GLASS_TINT)
-        cg = sat_sub(cg, GLASS_TINT)
-        cb = sat_sub(cb, GLASS_TINT)
+        cr = pixmath.sat_sub(cr, GLASS_TINT)
+        cg = pixmath.sat_sub(cg, GLASS_TINT)
+        cb = pixmath.sat_sub(cb, GLASS_TINT)
     } else {
-        cr = sat_add(cr, GLASS_TINT)
-        cg = sat_add(cg, GLASS_TINT)
-        cb = sat_add(cb, GLASS_TINT)
+        cr = pixmath.sat_add(cr, GLASS_TINT)
+        cg = pixmath.sat_add(cg, GLASS_TINT)
+        cb = pixmath.sat_add(cb, GLASS_TINT)
     }
     return (cr << 16) | (cg << 8) | cb
-}
-
-fn sat_sub(c: u64, d: u64) -> u64 {
-    if c > d {
-        return c - d
-    }
-    return 0
-}
-
-fn sat_add(c: u64, d: u64) -> u64 {
-    if c + d > 255 {
-        return 255
-    }
-    return c + d
 }
 
 fn glass_rebuild(state: u64, gx: u64, gy: u64, w: u64, h: u64, r: u64,
@@ -362,7 +364,7 @@ fn glass_rebuild(state: u64, gx: u64, gy: u64, w: u64, h: u64, r: u64,
         row = row + 1
     }
     glass_blur(src, dst, sw, h, r)
-    let dark: bool = bright_of(wmgeom.form(state, wmlayout.FM_GLASS_KEY)) < 128
+    let dark: bool = pixmath.bright_of(wmgeom.form(state, wmlayout.FM_GLASS_KEY)) < 128
     row = 0
     while row < h {
         var x: u64 = o0

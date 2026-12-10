@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Syscall dispatch handler: start-up helpers, wait/event calls, memory and process lifecycle (middle of the dispatch chain).
+// Returns sxbase.UNHANDLED when the number is not in this chunk; the chunks are
+// tried in the original order, so the first match wins exactly as before the split.
+
+import diag.mmaptrace
+import fs.file
+import fs.statxconv
+import ipc.async
+import ipc.uio
+import lib.errno
+import mm.mmlock
+import pwr.pmon
+import sched.proc.procfault
+import sched.ptrace
+import sched.sched
+import sched.sigchldinfo
+import sched.signal
+import sched.taskconst
+import sched.taskslot
+import sys.fcntllock
+import sys.fdscope
+import sys.sys.sxbase
+import sys.sys.sxnet
+import sys.sys.sxnumosum
+import sys.sys.sxnumsys
+import sys.sys.sxtrace
+import sys.sysconst
+import sys.sysevent
+import sys.sysfd
+import sys.sysfile
+import sys.sysmem
+import sys.sysnet
+import sys.sysprctl
+import sys.sysproc
+import sys.sysuser
+
+fn handle(number: u64, frame: u64, state: u64, me: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {
+    // RUNDE UNTERBAU: the small calls a big program makes at start-up (docs/RUNDE-UNTERBAU-FIREFOX.md). Each answers with what this
+    // kernel really is -- a limit that exists, a count of cores it really has, "nothing to do" where there is nothing -- and none of
+    // them pretends to an effect it does not have.
+    // RUNDE UNTERBAU: select / pselect6 / ppoll -- the other ways to wait for descriptors, on the same readiness test and the same wake-up as `poll`.
+    // RUNDE EVENTS: epoll, eventfd, timerfd, signalfd, inotify (state in fs/evfd.fi, the calls at the end of this file).
+    if sysevent.ev_number(number) {
+        return sysevent.do_events(state, me, number, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.UB_SOCKETPAIR {
+        return sysfd.cx_pair(state, me, sysnet.do_socketpair(state, me, a0, a1, a2, a3), a3, a1)
+    }
+    if number == sxnumsys.UB_SELECT {
+        return sysevent.do_select(state, me, a0, a1, a2, a3, a4, 0)
+    }
+    if number == sxnumsys.UB_PSELECT6 {
+        return sysevent.do_pselect(state, me, a0, a1, a2, a3, a4, a5)
+    }
+    if number == sxnumsys.UB_PPOLL {
+        // timespec* -> milliseconds (rounded up); a NULL pointer is "no limit"; the signal mask (a3) is swapped in for the wait
+        var tmo: u64 = 0xFFFFFFFF
+        if a2 != 0 {
+            if !procfault.user_ok(state, me, a2, 16) {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            let psec: u64 = sysuser.user_word(state, me, a2)
+            let pns: u64 = sysuser.user_word(state, me, a2 + 8)
+            if pns >= 1000000000 {
+                return sysuser.neg(errno.E_INVAL)
+            }
+            if psec > 2000000 {
+                tmo = 0xFFFFFFFF
+            } else {
+                tmo = psec * 1000 + (pns + 999999) / 1000000
+            }
+        }
+        return sysevent.do_ppoll_masked(state, me, a0, a1, tmo, a3)
+    }
+    if number == sxnumsys.UB_MADVISE {
+        mmlock.vm_lock(state, me)
+        let mar: u64 = sysmem.do_madvise(state, me, a0, a1, a2)
+        mmlock.vm_unlock(state, me)
+        return mar
+    }
+    if number == sxnumsys.UB_READAHEAD || number == sxnumsys.UB_FADVISE64 {
+        return 0
+    }
+    if number == sxnumsys.UB_MREMAP {
+        mmlock.vm_lock(state, me)
+        let mrr: u64 = sysmem.do_mremap(state, me, a0, a1, a2, a3)
+        mmlock.vm_unlock(state, me)
+        return mrr
+    }
+    if number == sxnumsys.UB_MSYNC {
+        // LCSH: write back the file pages of every shared file mapping that overlaps [a0, a0 + a1)
+        sysmem.file_shm_flush_maps(state, me, a0, a1, false)
+        return 0
+    }
+    if number == sxnumsys.UB_MLOCK || number == sxnumsys.UB_MUNLOCK || number == sxnumsys.UB_MLOCKALL || number == sxnumsys.UB_MUNLOCKALL {
+        // no swap: nothing that could be paged out -- the honest answer is "done"
+        return 0
+    }
+    if number == sxnumsys.UB_GETRLIMIT {
+        return sysproc.do_rlimit(state, me, a0, 0, a1)
+    }
+    if number == sxnumsys.UB_SETRLIMIT {
+        return sysproc.do_rlimit(state, me, a0, a1, 0)
+    }
+    if number == sxnumsys.UB_PRLIMIT64 {
+        if a0 != 0 && a0 != taskslot.tget(state, me, taskconst.T_PID) {
+            return sysuser.neg(errno.E_PERM)
+        }
+        return sysproc.do_rlimit(state, me, a1, a2, a3)
+    }
+    if number == sxnumsys.UB_SYSINFO {
+        return sysproc.do_sysinfo_linux(state, me, a0)
+    }
+    if number == sxnumsys.UB_GETRUSAGE {
+        return sysproc.do_getrusage(state, me, a0, a1)
+    }
+    if number == sxnumsys.UB_SCHED_GETAFFINITY {
+        return sysproc.do_getaffinity(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.UB_SCHED_SETAFFINITY {
+        return 0
+    }
+    if number == sxnumsys.UB_GETCPU {
+        return sysproc.do_getcpu(state, me, a0)
+    }
+    if number == sxnumsys.UB_SCHED_GETSCHEDULER {
+        return 0
+    }
+    if number == sxnumsys.UB_SCHED_GETPARAM {
+        if !sysuser.put32(state, me, a1, 0) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        return 0
+    }
+    if number == sxnumsys.UB_SCHED_SETSCHEDULER {
+        // only the ordinary policy exists: SCHED_OTHER (0), SCHED_BATCH (3), SCHED_IDLE (5) are accepted as "the same", real-time is refused
+        if a1 == 1 || a1 == 2 {
+            return sysuser.neg(errno.E_PERM)
+        }
+        return 0
+    }
+    if number == sxnumsys.UB_SCHED_SETPARAM {
+        return 0
+    }
+    if number == sxnumsys.UB_SCHED_GET_PRIORITY_MAX {
+        if a0 == 1 || a0 == 2 {
+            return 99
+        }
+        return 0
+    }
+    if number == sxnumsys.UB_SCHED_GET_PRIORITY_MIN {
+        if a0 == 1 || a0 == 2 {
+            return 1
+        }
+        return 0
+    }
+    if number == sxnumsys.UB_SET_ROBUST_LIST {
+        return 0
+    }
+    if number == sxnumsys.UB_GETPRIORITY {
+        return 20
+    }
+    if number == sxnumsys.UB_SETPRIORITY {
+        return 0
+    }
+    if number == sxnumsys.UB_FDATASYNC {
+        return sysfd.do_fsync(state, me, a0)
+    }
+    if number == sxnumsys.UB_FLOCK {
+        let of: u64 = sysuser.of_of(state, me, a0)
+        if of >= file.MAX_OPEN {
+            return sysuser.neg(errno.E_BADF)
+        }
+        return fcntllock.do_flock(state, me, of, a1)
+    }
+    if number == sxnumsys.UB_STATFS {
+        return sysfile.do_statfs_path(state, me, a0, a1)
+    }
+    if number == sxnumsys.UB_FSTATFS {
+        return sysfile.do_fstatfs(state, me, a0, a1)
+    }
+    if number == sxnumsys.LC_CHROOT {
+        return sysfile.do_chroot(state, me, a0)
+    }
+    if number == sxnumsys.UB_DUP3 {
+        if a0 == a1 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        return sysfd.cx_result(state, me, sysfd.do_dup2(state, me, a0, a1), a2)
+    }
+    if number == sxnumsys.UB_PIPE2 {
+        // TOCTOU (docs/SECURITY-TOCTOU-KERNEL.md K-01): the flags are applied to the descriptors the kernel
+        // allocated, never to numbers read back from the user's int[2] (another thread can rewrite them).
+        return sysfd.do_pipe_flags(state, me, a0, a1)
+    }
+    // RUNDE LC4 (W-LC4): the `*at` family of the x86-64 table (openat 257 ... renameat2 316). glibc, Go and newer musl use these
+    // instead of open/stat/unlink/mkdir/rename/readlink. This kernel has no directory descriptors, so -- like fchmodat/faccessat above --
+    // the directory argument is honoured only as AT_FDCWD or when the path is absolute; a relative path with a real dirfd answers -ENOSYS.
+    if number == statxconv.SYS_STATX {
+        return sysfile.do_statx(state, me, a0, a1, a2, a4)
+    }
+    if sxnet.lc_is_at(number) {
+        return sysfile.lc_at(state, me, number, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumsys.SYS_MMAP {
+        if (a3 & sysconst.MAP_ANONYMOUS) != 0 {
+            // r721 follow-up: anonymous maps take the address-space lock; a file map may sleep (disk read) and does not
+            mmlock.vm_lock(state, me)
+            let mar: u64 = sysmem.do_map(state, me, a0, a1, a2, a3, a4, a5)
+            mmlock.vm_unlock(state, me)
+            sxtrace.trace_site(state, me, frame, mmaptrace.KIND_MAP, a1)
+            sysmem.vm_oom_after(state)
+            return mar
+        }
+        return sysmem.do_map(state, me, a0, a1, a2, a3, a4, a5)
+    }
+    if number == sxnumsys.SYS_MUNMAP {
+        // r721 follow-up: one address-space change at a time (see `mmlock.vm_lock`)
+        mmlock.vm_lock(state, me)
+        let umr: u64 = sysmem.do_unmap(state, me, a0, a1)
+        mmlock.vm_unlock(state, me)
+        sxtrace.trace_site(state, me, frame, mmaptrace.KIND_UNMAP, a1)
+        return umr
+    }
+    if number == sxnumsys.SYS_YIELD {
+        sched.yield_now(state)
+        return 0
+    }
+    if number == sxnumsys.SYS_NANOSLEEP {
+        return sysproc.do_nanosleep(state, me, a0)
+    }
+    if number == sxnumsys.SYS_VFORK {
+        return sysproc.do_vfork(state, me, frame, 0)
+    }
+    if number == sxnumsys.SYS_FORK {
+        return sysproc.do_fork(state, me, frame, 0)
+    }
+    if number == sxnumsys.SYS_EXECVE {
+        return sysproc.do_execve(state, me, frame, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_EXECVEAT {
+        // r820: execveat(dirfd, path, argv, envp, flags). A relative path is completed against the directory descriptor (or the
+        // cwd); an empty path with AT_EMPTY_PATH (fexecve) needs the path of a FILE descriptor, which is not kept -> -ENOSYS
+        // (musl then falls back to /proc/self/fd/N, which does not exist either: ENOENT, the same as before).
+        if procfault.user_ok(state, me, a1, 1) && sysuser.peek(state, me, a1) == 0 {
+            return sysuser.neg(errno.E_NOSYS)
+        }
+        let xe: u64 = sysfile.at_enter1(state, me, a0, a1)
+        if errno.is_error(xe) {
+            return xe
+        }
+        let xr: u64 = sysproc.do_execve(state, me, frame, a1, a2, a3)
+        uio.set_atbase(state, me, 0)
+        return xr
+    }
+    if number == sxnumsys.SYS_WAIT4 {
+        return sysproc.do_wait4(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_EXIT || number == sxnumsys.SYS_EXIT_GROUP {
+        ptrace.exit_event(state, me, frame, a0)
+        if number == sxnumsys.SYS_EXIT_GROUP {
+            sched.kill_group(state, me, (a0 & 255) | taskconst.KILL_PLAIN)
+        }
+        async.abandon(state, me)
+        // LC-001: a thread of a group that shares its descriptor table (CLONE_FILES) only lets go of it;
+        // the sockets and the descriptors go with the LAST user (the leader may end before its threads).
+        fdscope.drain(state, me)
+        let last_use: bool = file.release_use(state, me)
+        sysnet.sock_close_all(state, me)
+        if last_use {
+            fdscope.release_table(state, file.owner(state, me))
+        }
+        signal.exiting(state, me, sigchldinfo.CLD_EXITED, a0)
+        sysprctl.parent_exited(state, me)
+        sysmem.clear_child_tid(state, me)
+        pmon.flush(state, me)
+        sched.exit_task(state, a0)
+        return 0 // not reached
+    }
+    if number == sxnumosum.SYS_OSUM_SPAWN {
+        return sysproc.do_spawn(state, me, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_EXEC {
+        return sysproc.do_exec(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_EXECAS {
+        return sysproc.do_exec_as(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_SETENV {
+        return sysproc.do_setenv(state, me, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_MOUNT {
+        return sysfile.do_mount(state, a0)
+    }
+    return sxbase.UNHANDLED
+}

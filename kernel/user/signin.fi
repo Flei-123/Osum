@@ -20,15 +20,19 @@ import libc.text
 import uitheme
 import fuiapp
 import fuiscene
-import icons
+import netsym.lansym
+import netsym.statussym
+import fui.render
 import backdrop
 import fui.theme
+import fui.style
+import fui.ds_tokens_signin
 import fuiapp.host.hcontrol
 
 export {
     AV_D, AV_MIN, GAP_N, COL_W, FIELD_H, MARGIN, BOT_S, WHITE, SOFT, AVATAR_RGB,
     big_c, big_ink, circle, initial_of, paint_avatar, paint_name, paint_status,
-    paint_hint, paint_chip, paint_deu, paint_net, glyph_tile, net_glyph, glass_plate, glass_glyph,
+    paint_hint, paint_chip, paint_deu, glyph_tile, glass_plate, glass_glyph, glass_lan, glass_chip, dim_ink,
     SYS_NETGET, NG_STATE,
     fit_av, fit_av_c, lay_mul, lay_space, lay_set_size, lay_canvas, lay_entry, lay_tile, lay_glass_tile, lay_btn,
     glass_on, glass_install, glass_panel, glass_ink, flat_backdrop,
@@ -45,11 +49,13 @@ const MARGIN: u64 = 32
 const BOT_S: u64 = 16
 const RGB_MASK: u64 = 0xFFFFFF
 const WHITE: u64 = RGB_MASK
-const FLAT_TOP: u64 = 0x2A4468
-const FLAT_BOTTOM: u64 = 0x0B1424
-const SOFT: u64 = 0xDCE6F5
-const AVATAR_RGB: u64 = 0x4C6A92
+const FLAT_TOP: u64 = ds_tokens_signin.SIGNIN_FLAT_TOP as u64
+const FLAT_BOTTOM: u64 = ds_tokens_signin.SIGNIN_FLAT_BOTTOM as u64
+const SOFT: u64 = ds_tokens_signin.SIGNIN_SOFT_INK as u64
+const AVATAR_RGB: u64 = ds_tokens_signin.SIGNIN_AVATAR as u64
 const SYS_NETGET: u64 = 1300
+// Halving every channel without carrying into the next one dims a colour word to half its ink.
+const DIM_MASK: u64 = 0xFEFEFE
 const NG_STATE: u64 = 8
 
 static mut T_DEU: [u8; 4] = "DEU\0"
@@ -225,31 +231,16 @@ fn paint_deu(x: u64, y: u64, w: u64, h: u64) {
     big_c(x, y, w, h, (&T_DEU[(0) as usize]) as u64, fuiscene.sp(12), false, WHITE)
 }
 
-// The icon for the kernel's four network states.
-fn net_glyph(st: u64) -> u64 {
-    if st == 3 {
-        return icons.NETWORK_WIRED
-    }
-    if st == 2 {
-        return icons.NETWORK_NO_INTERNET
-    }
-    if st == 1 {
-        return icons.NETWORK_BLOCKED
-    }
-    return icons.NETWORK_OFFLINE
+const ICON_PT: u64 = 20
+
+// fUi glyph `id` (fui.ds_icons_names) centred in a box, ICON_PT points high; `argb` in painter order.
+fn glyph_tile(id: i64, x: u64, y: u64, w: u64, h: u64, argb: u32) {
+    let s: u64 = fuiscene.sp(ICON_PT)
+    let _drawn: bool = statussym.draw_icon(render.ctx_painter(fuiapp.ctx()), id,
+        (x + (w - s) / 2) as f64, (y + (h - s) / 2) as f64, s as f64, argb)
 }
 
-fn paint_net(x: u64, y: u64, w: u64, h: u64, st: u64) {
-    glyph_tile(net_glyph(st), x, y, w, h, 0xFFFFFFFF)
-}
-
-// An icon of the icon font, centred in a box, 20 points high.
-fn glyph_tile(cp: u64, x: u64, y: u64, w: u64, h: u64, col: u64) {
-    let s: u64 = fuiscene.sp(20)
-    fuiapp.glyph(cp, x + (w - s) / 2, y + (h - s) / 2, s, col as u32)
-}
-
-// MILK GLASS (Justin, Dell photo 07.10.2026: the language/network/power
+// MILK GLASS (the Boss, Dell photo 07.10.2026: the language/network/power
 // buttons had a pale solid box). A translucent white plate over the blurred
 // wallpaper, a thin lighter rim, white glyph; hover and press make it
 // stronger, the keyboard focus gets the halo. `st` bits as fuiscene.tile.
@@ -281,7 +272,7 @@ fn glass_plate(x: u64, y: u64, w: u64, h: u64, st: u64, lit: bool) {
 }
 
 // ============================================================ W-GLASS: FROSTED PLATES
-// Justin: "please make the text field frosted glass on the lock screen too". One plate for the password and name
+// the Boss: "please make the text field frosted glass on the lock screen too". One plate for the password and name
 // fields, the eye, the arrow, "Anderer Benutzer" and the info/power cards of both screens:
 //   soft shadow -> blurred slab of the wallpaper (backdrop.glass_slab, cached) -> translucent tint -> 1 px
 //   light rim and a fine highlight on the top edge; keyboard focus = the accent ring of fUi on top.
@@ -324,7 +315,7 @@ fn glass_panel(x: u64, y: u64, w: u64, h: u64, st: u64, kind: u64) {
     }
     var g: u64 = sh
     while g > 0 {
-        fuiscene.cv_round_a(x - g, y - g + 2, w + 2 * g, h + 2 * g, r + g, 0x000000, sha)
+        fuiscene.cv_round_a(x - g, y - g + 2, w + 2 * g, h + 2 * g, r + g, ds_tokens_signin.SIGNIN_SHADOW as u64, sha)
         g = g - 1
     }
     var ok: bool = false
@@ -403,13 +394,8 @@ fn glass_panel(x: u64, y: u64, w: u64, h: u64, st: u64, kind: u64) {
         fuiscene.cv_round_a(x + r, y + 1, w - 2 * r, 1, 0, WHITE, hi)
     }
     if st & 8 != 0 {
-        // keyboard focus: the accent ring of fUi ON the plate edge (a white inner halo vanishes on milk glass)
-        var ac: u32 = (*theme.theme_colors(fuiapp.theme())).accent | (0xFF000000 as u32)
-        if dark {
-            let rc: u64 = uitheme.theme(uitheme.T_FOCUS)
-            ac = ((((rc & 255) << 16) | (rc & 0xFF00) | ((rc >> 16) & 255)) | 4278190080) as u32
-        }
-        fuiscene.cv_ring_raw(x, y, w, h, r, 2, ac)
+        // keyboard focus: the fUi focus border ON the plate edge (a white inner halo vanishes on milk glass)
+        fuiscene.cv_ring_raw(x, y, w, h, r, 2, theme.opaque(theme.border_for(fuiapp.theme(), style.STATE_FOCUS)))
     }
 }
 
@@ -433,17 +419,33 @@ fn lay_btn(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64
     return lay_tile(parent, key, name, w, h, on, ud, cb)
 }
 
-fn glass_glyph(cp: u64, x: u64, y: u64, w: u64, h: u64, st: u64, lit: bool) {
+fn glass_chip(x: u64, y: u64, w: u64, h: u64, st: u64, lit: bool) -> u64 {
     if glass_on() {
         var gs: u64 = st
         if lit {
             gs = gs | 2
         }
         glass_panel(x, y, w, h, gs, 0)
-        let gi: u64 = glass_ink()
-        glyph_tile(cp, x, y, w, h, 0xFF000000 | ((gi & 255) << 16) | (gi & 65280) | ((gi >> 16) & 255))
-        return
+        return glass_ink()
     }
     glass_plate(x, y, w, h, st, lit)
-    glyph_tile(cp, x, y, w, h, 0xFFFFFFFF)
+    return WHITE
+}
+
+fn glass_glyph(id: i64, x: u64, y: u64, w: u64, h: u64, st: u64, lit: bool) {
+    let ink: u64 = glass_chip(x, y, w, h, st, lit)
+    glyph_tile(id, x, y, w, h, statussym.argb_of(ink))
+}
+
+// A glass chip with the wired network symbol of class `cls` (netsym.symbols C_LAN_*).
+fn glass_lan(cls: u64, x: u64, y: u64, w: u64, h: u64, st: u64, lit: bool) {
+    let ink: u64 = glass_chip(x, y, w, h, st, lit)
+    let s: u64 = fuiscene.sp(ICON_PT)
+    let _drawn: bool = lansym.draw(render.ctx_painter(fuiapp.ctx()), cls, (x + (w - s) / 2) as f64,
+        (y + (h - s) / 2) as f64, s as f64, ink)
+}
+
+// Half the ink of colour word `rgb` (the unlit Wi-Fi arcs on the lock screen).
+fn dim_ink(rgb: u64) -> u64 {
+    return (rgb & DIM_MASK) >> 1
 }

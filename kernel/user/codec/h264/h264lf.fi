@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264refs
+import codec.h264tab
+import libc.octets
+import libc.regio
+import codec.h264.h264base
+import codec.h264.h264core
+import codec.h264.h264dec
+import codec.h264.h264pred
+
+const PF_DEBLOCK: u64 = 3   // Entblockungsfilter
+
+fn filter_line(plane: u64, base: u64, st: u64, strength: u64,
+               alpha: i64, beta: i64, tc0: i64, chroma: bool) {
+    let p0: i64 = octets.ld8(plane, base - st) as i64
+    let q0: i64 = octets.ld8(plane, base) as i64
+    let p1: i64 = octets.ld8(plane, base - 2 * st) as i64
+    let q1: i64 = octets.ld8(plane, base + st) as i64
+    var d0: i64 = p0 - q0
+    if d0 < 0 { d0 = 0 - d0 }
+    var d1: i64 = p1 - p0
+    if d1 < 0 { d1 = 0 - d1 }
+    var d2: i64 = q1 - q0
+    if d2 < 0 { d2 = 0 - d2 }
+    if !(d0 < alpha && d1 < beta && d2 < beta) { return }
+    if strength < 4 {
+        if chroma {
+            let tc: i64 = tc0 + 1
+            let delta: i64 = h264pred.clip3(0 - tc, tc, (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3)
+            regio.write8_at(plane, base - st, h264pred.klemm(p0 + delta))
+            regio.write8_at(plane, base, h264pred.klemm(q0 - delta))
+        } else {
+            let p2: i64 = octets.ld8(plane, base - 3 * st) as i64
+            let q2: i64 = octets.ld8(plane, base + 2 * st) as i64
+            var ap: i64 = p2 - p0
+            if ap < 0 { ap = 0 - ap }
+            var aq: i64 = q2 - q0
+            if aq < 0 { aq = 0 - aq }
+            var tc: i64 = tc0
+            if ap < beta { tc = tc + 1 }
+            if aq < beta { tc = tc + 1 }
+            let delta: i64 = h264pred.clip3(0 - tc, tc, (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3)
+            if ap < beta {
+                regio.write8_at(plane, base - 2 * st,
+                    (p1 + h264pred.clip3(0 - tc0, tc0, (p2 + ((p0 + q0 + 1) >> 1) - 2 * p1) >> 1)) as u64)
+            }
+            if aq < beta {
+                regio.write8_at(plane, base + st,
+                    (q1 + h264pred.clip3(0 - tc0, tc0, (q2 + ((p0 + q0 + 1) >> 1) - 2 * q1) >> 1)) as u64)
+            }
+            regio.write8_at(plane, base - st, h264pred.klemm(p0 + delta))
+            regio.write8_at(plane, base, h264pred.klemm(q0 - delta))
+        }
+    } else {
+        if chroma {
+            regio.write8_at(plane, base - st, ((2 * p1 + p0 + q1 + 2) >> 2) as u64)
+            regio.write8_at(plane, base, ((2 * q1 + q0 + p1 + 2) >> 2) as u64)
+        } else {
+            let p2: i64 = octets.ld8(plane, base - 3 * st) as i64
+            let q2: i64 = octets.ld8(plane, base + 2 * st) as i64
+            let p3: i64 = octets.ld8(plane, base - 4 * st) as i64
+            let q3: i64 = octets.ld8(plane, base + 3 * st) as i64
+            var ap: i64 = p2 - p0
+            if ap < 0 { ap = 0 - ap }
+            var aq: i64 = q2 - q0
+            if aq < 0 { aq = 0 - aq }
+            let small: bool = d0 < ((alpha >> 2) + 2)
+            if ap < beta && small {
+                regio.write8_at(plane, base - st, ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3) as u64)
+                regio.write8_at(plane, base - 2 * st, ((p2 + p1 + p0 + q0 + 2) >> 2) as u64)
+                regio.write8_at(plane, base - 3 * st, ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3) as u64)
+            } else {
+                regio.write8_at(plane, base - st, ((2 * p1 + p0 + q1 + 2) >> 2) as u64)
+            }
+            if aq < beta && small {
+                regio.write8_at(plane, base, ((q2 + 2 * q1 + 2 * q0 + 2 * p0 + p1 + 4) >> 3) as u64)
+                regio.write8_at(plane, base + st, ((q2 + q1 + q0 + p0 + 2) >> 2) as u64)
+                regio.write8_at(plane, base + 2 * st, ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3) as u64)
+            } else {
+                regio.write8_at(plane, base, ((2 * q1 + q0 + p1 + 2) >> 2) as u64)
+            }
+        }
+    }
+}
+
+fn deblock() {
+    let pt0: u64 = h264core.rdtsc()
+    deblock_inner()
+    h264core.prof_add(PF_DEBLOCK, pt0)
+}
+
+fn mb_innen_glatt(m: u64) -> bool {
+    if h264base.mb_intra[(m) as usize] == (1 as u8) { return false }
+    if h264base.mb_cbp[(m) as usize] != 0 { return false }
+    var i: u64 = 0
+    while i < 24 {
+        if h264base.b_nz[((m * 24 + i)) as usize] > 0 { return false }
+        i = i + 1
+    }
+    let r0: i64 = h264base.b_ref[((m * 16)) as usize]
+    let x0: i64 = h264base.b_mvx[((m * 16)) as usize]
+    let y0: i64 = h264base.b_mvy[((m * 16)) as usize]
+    let r1: i64 = h264base.b_ref1[((m * 16)) as usize]
+    let x1: i64 = h264base.b_mvx1[((m * 16)) as usize]
+    let y1: i64 = h264base.b_mvy1[((m * 16)) as usize]
+    var k: u64 = 1
+    while k < 16 {
+        if h264base.b_ref1[((m * 16 + k)) as usize] != r1 { return false }
+        if h264base.b_mvx1[((m * 16 + k)) as usize] != x1 { return false }
+        if h264base.b_mvy1[((m * 16 + k)) as usize] != y1 { return false }
+        if h264base.b_ref[((m * 16 + k)) as usize] != r0 { return false }
+        if h264base.b_mvx[((m * 16 + k)) as usize] != x0 { return false }
+        if h264base.b_mvy[((m * 16 + k)) as usize] != y0 { return false }
+        k = k + 1
+    }
+    return true
+}
+
+fn deblock_inner() {
+    if h264base.sl_nodeblock == 1 { return }
+    let py: u64 = h264core.h264_plane_y(h264base.cur_slot)
+    let pu: u64 = h264core.h264_plane_u(h264base.cur_slot)
+    let pv: u64 = h264core.h264_plane_v(h264base.cur_slot)
+    let cw: u64 = h264base.s_w >> 1
+    var mby: u64 = 0
+    while mby < h264base.s_mbh {
+        var mbx: u64 = 0
+        while mbx < h264base.s_mbw {
+            let mQ: u64 = h264pred.mb_at(mbx, mby)
+            // ---- senkrechte Kanten
+            let glatt: bool = mb_innen_glatt(mQ)
+            var e: u64 = 0
+            while e < 4 {
+                var mP: u64 = mQ
+                var keep_going: bool = true
+                if e == 0 {
+                    if mbx == 0 { keep_going = false }
+                    else { mP = h264pred.mb_at(mbx - 1, mby) }
+                } else {
+                    if glatt { keep_going = false }
+                }
+                if keep_going {
+                    let qav: i64 = (h264base.mb_qp[(mP) as usize] + h264base.mb_qp[(mQ) as usize] + 1) >> 1
+                    let ia: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_alpha) + 52) as u64
+                    let ib: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_beta) + 52) as u64
+                    let alpha: i64 = h264tab.ALPHA[(ia) as usize] as i64
+                    let beta: i64 = h264tab.BETA[(ib) as usize] as i64
+                    if alpha > 0 && beta > 0 {
+                        var by: u64 = 0
+                        while by < 4 {
+                            let iQ: u64 = by * 4 + e
+                            var iP: u64 = by * 4 + 3
+                            if e > 0 { iP = by * 4 + e - 1 }
+                            let s: u64 = h264dec.bs_of(mP, iP, mQ, iQ, e == 0)
+                            if s > 0 {
+                                var tc0: i64 = 0
+                                if s < 4 { tc0 = h264tab.TC0[((ia * 4 + s)) as usize] as i64 }
+                                var yy: u64 = 0
+                                while yy < 4 {
+                                    filter_line(py, (mby * 16 + by * 4 + yy) * h264base.s_w + mbx * 16 + e * 4,
+                                                1, s, alpha, beta, tc0, false)
+                                    yy = yy + 1
+                                }
+                            }
+                            by = by + 1
+                        }
+                    }
+                    if (e & 1) == 0 {
+                        var by2: u64 = 0
+                        while by2 < 4 {
+                            let iQ: u64 = by2 * 4 + e
+                            var iP: u64 = by2 * 4 + 3
+                            if e > 0 { iP = by2 * 4 + e - 1 }
+                            let s: u64 = h264dec.bs_of(mP, iP, mQ, iQ, e == 0)
+                            if s > 0 {
+                                let qav: i64 = (h264pred.qpc_of(h264base.mb_qp[(mP) as usize] + h264base.p_cqpoff)
+                                              + h264pred.qpc_of(h264base.mb_qp[(mQ) as usize] + h264base.p_cqpoff) + 1) >> 1
+                                let ia: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_alpha) + 52) as u64
+                                let ib: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_beta) + 52) as u64
+                                let alpha: i64 = h264tab.ALPHA[(ia) as usize] as i64
+                                let beta: i64 = h264tab.BETA[(ib) as usize] as i64
+                                if alpha > 0 && beta > 0 {
+                                    var tc0: i64 = 0
+                                    if s < 4 { tc0 = h264tab.TC0[((ia * 4 + s)) as usize] as i64 }
+                                    var yy2: u64 = 0
+                                    while yy2 < 2 {
+                                        let base: u64 = (mby * 8 + by2 * 2 + yy2) * cw + mbx * 8 + e * 2
+                                        filter_line(pu, base, 1, s, alpha, beta, tc0, true)
+                                        filter_line(pv, base, 1, s, alpha, beta, tc0, true)
+                                        yy2 = yy2 + 1
+                                    }
+                                }
+                            }
+                            by2 = by2 + 1
+                        }
+                    }
+                }
+                e = e + 1
+            }
+            // ---- waagerechte Kanten
+            var e2: u64 = 0
+            while e2 < 4 {
+                var mP2: u64 = mQ
+                var keep_going2: bool = true
+                if e2 == 0 {
+                    if mby == 0 { keep_going2 = false }
+                    else { mP2 = h264pred.mb_at(mbx, mby - 1) }
+                } else {
+                    if glatt { keep_going2 = false }
+                }
+                if keep_going2 {
+                    let qav: i64 = (h264base.mb_qp[(mP2) as usize] + h264base.mb_qp[(mQ) as usize] + 1) >> 1
+                    let ia: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_alpha) + 52) as u64
+                    let ib: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_beta) + 52) as u64
+                    let alpha: i64 = h264tab.ALPHA[(ia) as usize] as i64
+                    let beta: i64 = h264tab.BETA[(ib) as usize] as i64
+                    if alpha > 0 && beta > 0 {
+                        var bx: u64 = 0
+                        while bx < 4 {
+                            let iQ: u64 = e2 * 4 + bx
+                            var iP: u64 = 12 + bx
+                            if e2 > 0 { iP = (e2 - 1) * 4 + bx }
+                            let s: u64 = h264dec.bs_of(mP2, iP, mQ, iQ, e2 == 0)
+                            if s > 0 {
+                                var tc0: i64 = 0
+                                if s < 4 { tc0 = h264tab.TC0[((ia * 4 + s)) as usize] as i64 }
+                                var xx: u64 = 0
+                                while xx < 4 {
+                                    filter_line(py, (mby * 16 + e2 * 4) * h264base.s_w + mbx * 16 + bx * 4 + xx,
+                                                h264base.s_w, s, alpha, beta, tc0, false)
+                                    xx = xx + 1
+                                }
+                            }
+                            bx = bx + 1
+                        }
+                    }
+                    if (e2 & 1) == 0 {
+                        var bx2: u64 = 0
+                        while bx2 < 4 {
+                            let iQ: u64 = e2 * 4 + bx2
+                            var iP: u64 = 12 + bx2
+                            if e2 > 0 { iP = (e2 - 1) * 4 + bx2 }
+                            let s: u64 = h264dec.bs_of(mP2, iP, mQ, iQ, e2 == 0)
+                            if s > 0 {
+                                let qav: i64 = (h264pred.qpc_of(h264base.mb_qp[(mP2) as usize] + h264base.p_cqpoff)
+                                              + h264pred.qpc_of(h264base.mb_qp[(mQ) as usize] + h264base.p_cqpoff) + 1) >> 1
+                                let ia: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_alpha) + 52) as u64
+                                let ib: u64 = (h264pred.clip3(0, 51, qav + h264base.sl_beta) + 52) as u64
+                                let alpha: i64 = h264tab.ALPHA[(ia) as usize] as i64
+                                let beta: i64 = h264tab.BETA[(ib) as usize] as i64
+                                if alpha > 0 && beta > 0 {
+                                    var tc0: i64 = 0
+                                    if s < 4 { tc0 = h264tab.TC0[((ia * 4 + s)) as usize] as i64 }
+                                    var xx2: u64 = 0
+                                    while xx2 < 2 {
+                                        let base: u64 = (mby * 8 + e2 * 2) * cw + mbx * 8 + bx2 * 2 + xx2
+                                        filter_line(pu, base, cw, s, alpha, beta, tc0, true)
+                                        filter_line(pv, base, cw, s, alpha, beta, tc0, true)
+                                        xx2 = xx2 + 1
+                                    }
+                                }
+                            }
+                            bx2 = bx2 + 1
+                        }
+                    }
+                }
+                e2 = e2 + 1
+            }
+            mbx = mbx + 1
+        }
+        mby = mby + 1
+    }
+}
+
+fn parse_list_mod(list: u64) -> bool {
+    if h264core.u1() == 0 { return true }
+    var n: u64 = 0
+    while n < 64 {
+        let op: u64 = h264core.ue()
+        if op == 3 { return true }
+        if op > 1 { h264base.h_err = h264base.E_ART; return false }
+        let v: u64 = h264core.ue()
+        if !h264refs.refs_mod_add(list, op, v) { h264base.h_err = h264base.E_ART; return false }
+        n = n + 1
+    }
+    h264base.h_err = h264base.E_ART
+    return false
+}

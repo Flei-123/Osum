@@ -15,7 +15,21 @@ bool lkpi_driver_released(void);
 #define LKPI_WIFI_PRIV_MAX 16384
 #define LKPI_WIFI_OBJ_PRIV_MAX 6144
 
-#define LKPI_SCAN_CHANNELS 24
+/* 2.4 GHz (14) + 5 GHz (up to 37 in the iwlwifi NVM channel map) fit with room to spare. */
+#define LKPI_SCAN_CHANNELS 64
+#define LKPI_KEY_DATA_MAX 32
+
+union lkpi_wifi_key {
+	struct ieee80211_key_conf conf;
+	u8 raw[sizeof(struct ieee80211_key_conf) + LKPI_KEY_DATA_MAX];
+};
+
+struct lkpi_key_stage {
+	u8 key[LKPI_KEY_DATA_MAX];
+	u8 len;
+	s8 keyidx;
+	u8 valid;
+};
 
 struct lkpi_wifi_hw {
 	struct ieee80211_hw hw;
@@ -30,6 +44,9 @@ struct lkpi_wifi_hw {
 	struct lkpi80211_upcalls upcalls;
 	void *upcall_ctx;
 	u8 used;
+	u8 restart_pending;
+	u8 restart_failures;
+	u8 plan_stale;
 	u8 priv[LKPI_WIFI_PRIV_MAX] __attribute__((aligned(16)));
 	struct {
 		struct ieee80211_vif vif;
@@ -48,8 +65,12 @@ struct lkpi_wifi_hw {
 		struct ieee80211_channel *channels[LKPI_SCAN_CHANNELS];
 	} scan;
 	struct sk_buff_head txq_queue[IEEE80211_NUM_TIDS + 1];
-	struct ieee80211_key_conf pairwise;
-	struct ieee80211_key_conf group;
+	u8 txq_cursor[IEEE80211_NUM_ACS];
+	union lkpi_wifi_key pairwise;
+	union lkpi_wifi_key group;
+	struct lkpi_key_stage staged_pairwise;
+	struct lkpi_key_stage staged_group;
+	struct netdev_hw_addr_list mc_list;
 };
 
 struct lkpi_wifi_hw *lkpi_wifi_of(const struct ieee80211_hw *hw);
@@ -58,6 +79,9 @@ struct lkpi_wifi_hw *lkpi_wifi_of_sta(const struct ieee80211_sta *sta);
 int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg);
 int lkpi_txq_attach(struct lkpi_wifi_hw *w);
 void lkpi_txq_release(struct lkpi_wifi_hw *w);
+void lkpi_txq_reset(struct lkpi_wifi_hw *w);
+void lkpi_wifi_restart_request(struct lkpi_wifi_hw *w);
+bool lkpi_wifi_plan_stale_swallows(struct lkpi_wifi_hw *w, u32 op);
 bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);
@@ -68,6 +92,7 @@ void lkpi_time_tick(void);
 u64 lkpi_time_ns(void);
 void lkpi_napi_run(void);
 void lkpi_irq_poll(void);
+bool lkpi_irq_poll_active(void);
 int lkpi_firmware_register(const char *name, const void *data, size_t size);
 void lkpi_firmware_clear(void);
 int lkpi_firmware_load(const char *name, const unsigned char *hash, size_t cap);

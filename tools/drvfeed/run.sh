@@ -24,9 +24,10 @@ export OSUM_CPU=${OSUM_CPU:-Haswell}
 PORT=${DRVFEED_PORT:-$(( 21000 + ($$ % 900) ))}
 
 echo "== 1. build =="
-bash tools/module/build.sh "$D/fwdemo.omod" --quelle module/store/fwdemo.fi > "$D/m.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -3 "$D/m.txt"; }
-bash tools/module/build.sh "$D/edudemo.omod" --quelle module/store/edudemo.fi > "$D/m2.txt" 2>&1 && ok "edudemo module builds and is signed" || bad "edudemo module"
-PROGS="sh cat echo ls cp rm mkdir drvctl drvfeed ota"
+bash tools/module/build.sh "$D/fwdemo.omod" --source module/store/fwdemo.fi > "$D/m.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -3 "$D/m.txt"; }
+bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m2.txt" 2>&1 && ok "edudemo module builds and is signed" || bad "edudemo module"
+bash tools/module/build.sh "$D/intelthc.omod" --source module/thc/intelthc.fi --name intelthc > "$D/m3.txt" 2>&1 && ok "intelthc module builds and is signed" || { bad "intelthc module"; tail -5 "$D/m3.txt"; }
+PROGS="sh cat echo ls cp rm mkdir sleep drvctl drvfeed ota"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build ($PROGS)" || { bad "programs"; head -10 "$D/b.txt"; echo "DRVFEED: $pass passed, $fail failed"; exit 1; }
 if "$FIRNC" -c --profile=app -o "$D/fetch.o" kernel/app/fetch.fi > "$D/fe.txt" 2>&1 && ld -T kernel/user/user.ld -o "$D/bin/fetch.elf" "$D/fetch.o" 2>>"$D/fe.txt"; then
@@ -43,6 +44,8 @@ mkpkg "$D/fwdemo.omod" --name fwdemo --match "pci 1234:11e8" --rights mmio,fw --
 mkpkg "$D/edudemo.omod" --name lkpitest --match "pci 1234:11e8" --rights mmio --tier compat --rank 9
 mkpkg "$D/edudemo.omod" --name unrelated --match "pci 8086:ffff" --rights mmio
 mkpkg "$D/fwdemo.omod" --name badsigpkg --match "pci 1234:11e8" --rights mmio,fw --fw "fwdemo.bin:$FWHASH" --bad-sig
+mkpkg "$D/intelthc.omod" --name thcnoright --match "pci 1234:11e8" --rights pci-cfg,mmio,dma --rank 10
+mkpkg "$D/intelthc.omod" --name intelthc --match "pci 1234:11e8" --rights pci-cfg,mmio,dma,input --rank 20
 python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(32))' > "$D/cat.seed"
 python3 -c 'import os,sys; sys.stdout.buffer.write(os.urandom(32))' > "$D/foreign.seed"
 python3 - "$D/cat.seed" "$D/cat.pub" <<'PY'
@@ -59,6 +62,7 @@ SEED="$D/foreign.seed" feed foreign
 feed badcat --tamper-catalog
 feed badfw --tamper-fw
 feed badbundle
+python3 tools/drvfeed/mkfeed.py "$D/srv/thc" --seed "$D/cat.seed" --pkg "$D/pk/thcnoright" --pkg "$D/pk/intelthc" --title "intelthc=Intel THC Touchscreen" > "$D/feed-thc.txt" 2>&1 && ok "thc feed: $(cat "$D/feed-thc.txt")" || { bad "thc feed"; cat "$D/feed-thc.txt"; }
 python3 - "$D/srv/badbundle/drv-fwdemo-1.drv" <<'PY'
 import sys
 d = bytearray(open(sys.argv[1], "rb").read()); d[-3] ^= 1; open(sys.argv[1], "wb").write(d)
@@ -76,7 +80,7 @@ open(sys.argv[1], "wb").write(d)
 PY
 python3 tools/ota/mkcerts.py "$D/certs" ota.test 10.0.2.2 > "$D/certs.log" 2>&1 && ok "certificates" || bad "mkcerts"
 i=0
-for n in good foreign badcat badfw badbundle; do
+for n in good foreign badcat badfw badbundle thc; do
     python3 tools/ota/server.py --wurzel "$D/srv/$n" --port $((PORT+i)) --cert "$D/certs/srv.pem" --key "$D/certs/srv.key" --log "$D/srv-$n.log" > "$D/srv-$n.out" 2>&1 &
     SRVPIDS="$SRVPIDS $!"
     i=$((i+1))
@@ -84,9 +88,9 @@ done
 sleep 2
 CV=$(curl -s --cacert "$D/certs/ca.pem" --resolve "ota.test:$PORT:127.0.0.1" -o /dev/null -w '%{http_code}' "https://ota.test:$PORT/drivers.tsv" 2>/dev/null)
 [ "$CV" = 200 ] && ok "curl reads the good catalog: 200" || bad "curl: '$CV'"
-for n in good foreign badcat badfw badbundle; do :; done
+for n in good foreign badcat badfw badbundle thc; do :; done
 idx=0
-for n in good foreign badcat badfw badbundle; do
+for n in good foreign badcat badfw badbundle thc; do
     printf 'source=https://10.0.2.2:%s\nname=ota.test\nabstand=3600\nauto=nein\nfrist=15\n' $((PORT+idx)) > "$D/ota.$n"
     idx=$((idx+1))
 done
@@ -159,6 +163,28 @@ echo rc=$?
 drvctl list
 echo ==END==
 EOS
+cat > "$D/d.sh" <<'EOS'
+sleep 3
+cp /etc/ota.thc /etc/ota.conf
+drvfeed refresh
+echo rc=$?
+echo ==THCDENY==
+drvfeed install thcnoright
+echo rc=$?
+sleep 1
+cat /proc/inputdiag
+drvctl remove thcnoright
+echo ==THCOK==
+drvfeed install intelthc
+echo rc=$?
+sleep 1
+cat /proc/drivers
+cat /proc/inputdiag
+echo ==THCUNLOAD==
+drvctl unload intelthc
+cat /proc/drivers
+echo ==END==
+EOS
 cat > "$D/c.sh" <<'EOS'
 sleep 3
 echo ==AUTO==
@@ -179,7 +205,7 @@ image() {
     local p
     for p in $PROGS fetch; do A+=("/bin/$p=$D/bin/$p.elf"); done
     A+=("/etc/ota.conf=$D/ota.good" "/etc/ota.good=$D/ota.good" "/etc/ota.foreign=$D/ota.foreign" "/etc/ota.badcat=$D/ota.badcat"
-        "/etc/ota.badfw=$D/ota.badfw" "/etc/ota.badbundle=$D/ota.badbundle" "/etc/ssl/roots.pem=$D/certs/ca.pem"
+        "/etc/ota.badfw=$D/ota.badfw" "/etc/ota.badbundle=$D/ota.badbundle" "/etc/ota.thc=$D/ota.thc" "/etc/ssl/roots.pem=$D/certs/ca.pem"
         "/etc/store.catalog.pub=$D/cat.pub" "/t/s.sh=$script"
         "/t/badsig.drv=$D/badsig.drv" "/t/tfw.drv=$D/tfw.drv" "/t/fwdemo-local.drv=$D/fwdemo-local.drv")
     bash tools/mkfsfi/mkfs.sh "${A[@]}" > "$D/mkfs.txt" 2>&1 || { echo "mkfs failed"; tail -3 "$D/mkfs.txt"; }
@@ -194,11 +220,12 @@ runvm() {
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 "$@" >/dev/null 2>&1
     tr -cd '\11\12\15\40-\176' < "$D/$nm.txt" > "$D/$nm.klar" 2>/dev/null || true
 }
-image "$D/ia.img" "$D/a.sh"; image "$D/ib.img" "$D/b.sh"; image "$D/ic.img" "$D/c.sh"
+image "$D/ia.img" "$D/a.sh"; image "$D/ib.img" "$D/b.sh"; image "$D/ic.img" "$D/c.sh"; image "$D/id.img" "$D/d.sh"
 runvm "$D/ia.img" a -device edu
 runvm "$D/ib.img" b
 runvm "$D/ic.img" c -device edu
-for n in a b c; do has "$D/$n.klar" "==END==" "$n: script reached its end"; done
+runvm "$D/id.img" d -device edu
+for n in a b c d; do has "$D/$n.klar" "==END==" "$n: script reached its end"; done
 
 echo "== 4. checks =="
 S="$D/a.klar"
@@ -250,5 +277,22 @@ has "$D/p.auto" "mode=auto" "auto mode switch is stored"
 has "$D/p.auto" "drvfeed: installed fwdemo" "auto mode: installs the offered package"
 has "$D/p.auto" "drv=fwdemo src=store bind=bound" "auto mode: device bound"
 hasnot "$D/c.klar" "EXCEPTION" "no kernel exception"
+T="$D/d.klar"
+part "$T" THCDENY THCOK > "$D/p.thcdeny"
+has "$T" "intelthc: poll_reg=1 touch_rc=1" "thc without input right: k_poll_reg and k_input_touch denied (rc=1)"
+has "$T" "drvstore: bind thcnoright -> " "thc without input right: bind attempted"
+has "$D/p.thcdeny" "hid keys=0 moves=0 wheels=0 touches=0 reports=0 drops=0" "thc without input right: zero touch events reach hidin"
+part "$T" THCOK THCUNLOAD > "$D/p.thcok"
+has "$D/p.thcok" "drvfeed: installed intelthc" "thc with input right: installed from HTTPS feed"
+has "$D/p.thcok" "drvfeed: bound now" "thc with input right: bound live via drvstore"
+has "$T" "intelthc: bounds s=3 x=3 z=3" "thc: k_input_touch bounds checks reject bad slot/coord/max"
+has "$T" "intelthc: ready" "thc: module initialized and registered poll hook"
+has "$T" "intelthc: dispatched frames=4 rc=0" "thc: poll hook drained DMA ring and parsed 4 HID 0x0D frames"
+has "$D/p.thcok" "drv=intelthc src=store bind=bound" "thc: /proc/drivers shows intelthc bound"
+has "$D/p.thcok" "touches=2 reports=4 drops=0" "thc: synthetic multi-touch and stylus events reached hidin"
+part "$T" THCUNLOAD END > "$D/p.thcunload"
+has "$T" "intelthc: exit unreg=0" "thc: unload cleanly unregistered poll hook"
+has "$T" "drvstore: frames reclaimed intelthc 2" "thc: unload cleanly reclaimed both DMA frame runs (PRD + RX ring)"
+hasnot "$T" "EXCEPTION" "thc: no kernel exception"
 echo "DRVFEED: $pass passed, $fail failed"
 [ "$fail" = 0 ]

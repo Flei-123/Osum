@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import libc.clockabi
+import sched.clockstate
+import lib.errno
+import fs.fszap
+import sched.hrt
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.kstate
+import ipc.perm
+import sched.proc.procfault
+import sched.sched
+import sched.signal
+import diag.svcwatch
+import sys.sysprctl
+import sys.seccomp.sysseccomp
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import sched.time
+import sys.utsinfo
+
+const ARCH_SET_FS: u64 = 0x1002
+
+const ARCH_GET_FS: u64 = 0x1003
+
+const ARCH_SET_GS: u64 = 0x1001
+
+const ARCH_GET_GS: u64 = 0x1004
+
+const UTS_FIELD: u64 = 65
+
+const UTS_BYTES: u64 = 390
+
+fn do_uname(state: u64, me: u64, aus: u64) -> u64 {
+    var buffer: [u8; 390] = [0; 390]
+    let p: u64 = (&buffer[0]) as u64
+    var i: u64 = 0
+    while i < UTS_BYTES {
+        kstate.set8(p + i, 0)
+        i = i + 1
+    }
+    var field: u64 = 0
+    while field < utsinfo.FIELD_COUNT {
+        utsinfo.copy_field(field, p + field * UTS_FIELD)
+        field = field + 1
+    }
+    if !sysuser.copy_out(state, me, aus, p, UTS_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+// RUNDE LC1: the process name (comm) -- 15 characters in T_COMMA (0..7) and T_COMMB (8..14); `buf` is a kernel buffer of >= 16 octets.
+fn comm_store(state: u64, t: u64, buf: u64) {
+    var a: u64 = 0
+    var b: u64 = 0
+    var i: u64 = 0
+    while i < 8 {
+        a = a | (kstate.get8(buf + i) << (i * 8))
+        i = i + 1
+    }
+    i = 0
+    while i < 7 {
+        b = b | (kstate.get8(buf + 8 + i) << (i * 8))
+        i = i + 1
+    }
+    taskslot.tset(state, t, taskconst.T_COMMA, a)
+    taskslot.tset(state, t, taskconst.T_COMMB, b)
+}
+
+fn comm_load(state: u64, t: u64, buf: u64) {
+    let a: u64 = taskslot.tget(state, t, taskconst.T_COMMA)
+    let b: u64 = taskslot.tget(state, t, taskconst.T_COMMB)
+    var i: u64 = 0
+    while i < 8 {
+        kstate.set8(buf + i, ((a >> (i * 8)) & 255) as u8)
+        i = i + 1
+    }
+    i = 0
+    while i < 7 {
+        kstate.set8(buf + 8 + i, ((b >> (i * 8)) & 255) as u8)
+        i = i + 1
+    }
+    kstate.set8(buf + 15, 0 as u8)
+}
+
+fn comm_inherit(state: u64, from: u64, to: u64) {
+    taskslot.tset(state, to, taskconst.T_COMMA, taskslot.tget(state, from, taskconst.T_COMMA))
+    taskslot.tset(state, to, taskconst.T_COMMB, taskslot.tget(state, from, taskconst.T_COMMB))
+}
+
+// exec: comm = the last component of the path, cut to 15 characters (what Linux does)
+fn comm_from_path(state: u64, t: u64, path: u64) {
+    var start: u64 = 0
+    var i: u64 = 0
+    while kstate.get8(path + i) != 0 {
+        if kstate.get8(path + i) == 47 {
+            start = i + 1
+        }
+        i = i + 1
+    }
+    var nb: [u8; 17] = [0 as u8; 17]
+    let np: u64 = (&nb[0]) as u64
+    var k: u64 = 0
+    while k < 15 && kstate.get8(path + start + k) != 0 {
+        kstate.set8(np + k, kstate.get8(path + start + k) as u8)
+        k = k + 1
+    }
+    comm_store(state, t, np)
+}
+
+const PR_SET_NAME: u64 = 15
+
+const PR_GET_NAME: u64 = 16
+
+const PR_GET_DUMPABLE: u64 = 3
+
+const PR_SET_DUMPABLE: u64 = 4
+
+fn do_prctl(state: u64, me: u64, was: u64, arg: u64, a3: u64, a4: u64, a5: u64) -> u64 {
+    if was == svcwatch.PR_WATCH {
+        return svcwatch.watch(state, me, arg)
+    }
+    if was == svcwatch.PR_FAULT {
+        return svcwatch.fault(state, me, arg)
+    }
+    if was == fszap.PR_ZAP {
+        let e: u64 = fszap.zap(state, me, arg)
+        if e != 0 {
+            return sysuser.neg(e)
+        }
+        return fszap.PR_ZAP
+    }
+    if was == PR_SET_NAME {
+        var nb: [u8; 17] = [0 as u8; 17]
+        let np: u64 = (&nb[0]) as u64
+        var k: u64 = 0
+        var more: bool = true
+        while k < 15 && more {
+            if !procfault.user_ok(state, me, arg + k, 1) {
+                return sysuser.neg(errno.E_FAULT)
+            }
+            let c: u64 = sysuser.peek(state, me, arg + k)
+            if c == 0 {
+                more = false
+            } else {
+                kstate.set8(np + k, c as u8)
+                k = k + 1
+            }
+        }
+        comm_store(state, me, np)
+        return 0
+    }
+    if was == PR_GET_NAME {
+        var gb: [u8; 17] = [0 as u8; 17]
+        let gp: u64 = (&gb[0]) as u64
+        comm_load(state, me, gp)
+        if !sysuser.copy_out(state, me, arg, gp, 16) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        return 0
+    }
+    if was == PR_GET_DUMPABLE {
+        return 0
+    }
+    if was == PR_SET_DUMPABLE {
+        return 0
+    }
+    if sysprctl.handles(was) {
+        return sysprctl.do_prctl(state, me, was, arg, a3, a4, a5)
+    }
+    if sysseccomp.prctl_handles(was) {
+        return sysseccomp.do_prctl(state, me, was, arg, a3, a4, a5)
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
+fn do_arch_prctl(state: u64, me: u64, code: u64, addr: u64) -> u64 {
+    if code == ARCH_SET_FS {
+        if (addr >> 47) != 0 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        taskslot.tset(state, me, taskconst.T_FSBASE, addr)
+        sched.fsbase_apply(state, me)
+        return 0
+    }
+    if code == ARCH_GET_FS {
+        if !procfault.user_ok(state, me, addr, 8) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        sysuser.put64(state, me, addr, taskslot.tget(state, me, taskconst.T_FSBASE))
+        return 0
+    }
+    if code == ARCH_SET_GS {
+        if (addr >> 47) != 0 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        taskslot.tset(state, me, taskconst.T_GSBASE, addr)
+        sched.fsbase_apply(state, me)
+        return 0
+    }
+    if code == ARCH_GET_GS {
+        if !procfault.user_ok(state, me, addr, 8) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        sysuser.put64(state, me, addr, taskslot.tget(state, me, taskconst.T_GSBASE))
+        return 0
+    }
+    return sysuser.neg(errno.E_INVAL)
+}
+
+// ------------------------------------------------------------ the clock
+
+// `nanosleep(request, remainder)`, and the request is a `struct timespec`:
+// eight octets of seconds, eight of nanoseconds. The timer runs at 100 Hz,
+// so ten milliseconds are the grain -- anything shorter is a yield.
+const MAX_SLEEP_SEC: u64 = 4294967296
+
+const FINE_SLEEP_ROUNDS: u64 = 4096
+
+fn sleep_until_fine(state: u64, me: u64, fine: u64) -> u64 {
+    var rounds: u64 = 0
+    while rounds < FINE_SLEEP_ROUNDS {
+        if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        }
+        if hrt.expired(state, 0, fine) {
+            return 0
+        }
+        sched.sleep_fine(state, fine)
+        rounds = rounds + 1
+    }
+    return 0
+}
+
+fn do_nanosleep(state: u64, me: u64, req: u64) -> u64 {
+    if !procfault.user_ok(state, me, req, 16) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let sec: u64 = sysuser.user_word(state, me, req)
+    let nsec: u64 = sysuser.user_word(state, me, req + 8)
+    if nsec >= 1000000000 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if (sec >> 63) != 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if sec == 0 && nsec != 0 {
+        let fine: u64 = hrt.deadline_after(state, nsec)
+        if fine != 0 {
+            return sleep_until_fine(state, me, fine)
+        }
+    }
+    var capped: u64 = sec
+    if capped > MAX_SLEEP_SEC {
+        capped = MAX_SLEEP_SEC
+    }
+    var ticks: u64 = capped * 100 + (nsec + 9999999) / 10000000
+    // RUNDE UNTERBAU: ONE TICK MORE, as `poll` does it. The counter stands in the middle of the running tick when the call reads it, so a
+    // sleep of N ticks lasted between N-1 and N ticks: `usleep(30000)` measured 24.7 ms (t_misc `monotonic_advances_with_sleep`), and a sleep
+    // must never return EARLY (POSIX). A request of zero stays zero.
+    if ticks != 0 {
+        ticks = ticks + 1
+    }
+    let t0: u64 = kstate.get(state, ksproc.TICKS)
+    var spin_left: u64 = ticks + 8
+    while spin_left > 0 {
+        if signal.interrupted(state, me) {
+            return sysuser.neg(errno.E_INTR)
+        }
+        let now: u64 = kstate.get(state, ksproc.TICKS)
+        if now < t0 || now - t0 >= ticks {
+            break
+        }
+        sched.sleep_ticks(state, ticks - (now - t0))
+        spin_left = spin_left - 1
+    }
+    return 0
+}
+
+fn do_clock_settime(state: u64, me: u64, clk: u64, tp: u64) -> u64 {
+    if clk != time.CLOCK_REALTIME {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !perm.is_root(state, me) {
+        return sysuser.neg(errno.E_PERM)
+    }
+    if !procfault.user_ok(state, me, tp, 16) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let sec: u64 = sysuser.user_word(state, me, tp)
+    let nsec: u64 = sysuser.user_word(state, me, tp + 8)
+    if nsec >= 1000000000 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if !time.set_utc_ns(state, sec, nsec) {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let _w: bool = time.rtc_write(state)
+    return 0
+}
+
+const NS_PER_USEC: u64 = 1000
+
+// adjtimex(2), the part adjtime(3) needs: ADJ_OFFSET_SINGLESHOT slews the
+// clock by `offset` microseconds (root only); mode 0 only reads. The rest of
+// the structure is left alone.
+fn do_adjtimex(state: u64, me: u64, tx: u64) -> u64 {
+    if !procfault.user_ok(state, me, tx, clockabi.TIMEX_BYTES) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let modes: u64 = sysuser.user_word32(state, me, tx + clockabi.TIMEX_MODES)
+    if modes != 0 {
+        if !perm.is_root(state, me) {
+            return sysuser.neg(errno.E_PERM)
+        }
+        if modes != clockabi.ADJ_OFFSET_SINGLESHOT {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        let offset_us: u64 = sysuser.user_word(state, me, tx + clockabi.TIMEX_OFFSET)
+        if !time.slew_by(state, offset_us *% NS_PER_USEC) {
+            return sysuser.neg(errno.E_INVAL)
+        }
+    }
+    let left_ns: u64 = time.slew_remaining(state)
+    var left_us: u64 = left_ns / NS_PER_USEC
+    if left_ns > 0x7FFFFFFFFFFFFFFF {
+        left_us = 0 -% ((0 -% left_ns) / NS_PER_USEC)
+    }
+    let now_ns: u64 = time.real_ns(state)
+    if !sysuser.put64(state, me, tx + clockabi.TIMEX_OFFSET, left_us)
+        || !sysuser.put64(state, me, tx + clockabi.TIMEX_TIME_SEC, now_ns / time.NS_PER_SEC)
+        || !sysuser.put64(state, me, tx + clockabi.TIMEX_TIME_USEC, (now_ns % time.NS_PER_SEC) / NS_PER_USEC) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if clockstate.state_of(state) == clockstate.CS_SET {
+        return 0
+    }
+    return clockabi.TIME_ERROR
+}
+
+fn do_clock_gettime(state: u64, me: u64, clk_arg: u64, tp: u64) -> u64 {
+    var clk: u64 = clk_arg
+    if clk == clockabi.CLOCK_CHECKED {
+        if !clockstate.trusted(state) {
+            return sysuser.neg(errno.E_NODATA)
+        }
+        clk = time.CLOCK_REALTIME
+    }
+    if clk > time.CLOCK_MAX {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    kstate.add(state, kssec.TIME_CALLS, 1)
+    var ns: u64 = 0
+    if clk == time.CLOCK_REALTIME || clk == time.CLOCK_REALTIME_COARSE {
+        time.vdso_refresh(state)
+        ns = time.real_ns(state)
+    } else {
+        ns = time.mono_ns(state)
+    }
+    if sysuser.put_pair64(state, me, tp, ns / time.NS_PER_SEC, ns % time.NS_PER_SEC) {
+        return 0
+    }
+    if !procfault.user_ok(state, me, tp, 16) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if !sysuser.put64(state, me, tp, ns / time.NS_PER_SEC) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if !sysuser.put64(state, me, tp + 8, ns % time.NS_PER_SEC) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+fn do_clock_getres(state: u64, me: u64, clk: u64, tp: u64) -> u64 {
+    if clk > time.CLOCK_MAX {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if tp == 0 {
+        return 0
+    }
+    if !procfault.user_ok(state, me, tp, 16) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var res: u64 = time.TICK_NS
+    if time.khz(state) != 0 {
+        res = 1
+    }
+    sysuser.put64(state, me, tp, 0)
+    sysuser.put64(state, me, tp + 8, res)
+    return 0
+}

@@ -56,6 +56,39 @@ unsigned long find_next_bit(const unsigned long *addr, unsigned long size, unsig
 	return size;
 }
 
+unsigned long find_next_zero_bit(const unsigned long *addr, unsigned long size, unsigned long offset)
+{
+	for (; offset < size; offset++) {
+		if (!(addr[offset / BITS_PER_WORD] & (1UL << (offset % BITS_PER_WORD))))
+			return offset;
+	}
+	return size;
+}
+
+void *memchr_inv(const void *start, int c, size_t bytes)
+{
+	const u8 *p = start;
+	size_t i;
+
+	for (i = 0; i < bytes; i++) {
+		if (p[i] != (u8)c)
+			return (void *)(p + i);
+	}
+	return NULL;
+}
+
+void seq_printf(struct seq_file *m, const char *fmt, ...)
+{
+	(void)m;
+	(void)fmt;
+}
+
+void seq_puts(struct seq_file *m, const char *s)
+{
+	(void)m;
+	(void)s;
+}
+
 lkpi_u128 __udivti3(lkpi_u128 numerator, lkpi_u128 denominator)
 {
 	lkpi_u128 quotient = 0;

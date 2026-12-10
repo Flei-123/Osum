@@ -23,11 +23,13 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq notify segv"
 cat > "$TMPD/dreh.txt" <<'DEOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
-warte 6
-klick 300,200
-warte 2
+warte 4
+taste meta_l
+warte 5
+tippe terminal
+warte 3
 taste ret
-warte 1
+warte 12
 monitor device_add usb-kbd,id=hk1
 warte 6
 foto 01-plug
@@ -91,7 +93,7 @@ klickauf ncsec0
 warte 5
 foto 07-eject
 DEOF
-bash tools/design/eh6.sh "$TMPD/o" res=1280x800 accel=kvm progs="$PROGS" \
+bash tools/design/eh6.sh "$TMPD/o" res=1280x800 accel=kvm progs="$PROGS" moreprogs=term \
     drehbuch="$TMPD/dreh.txt" > "$TMPD/o.log" 2>&1
 S="$TMPD/o/serial.txt"
 if [ -n "${HOTNOTE_OUT:-}" ]; then mkdir -p "$HOTNOTE_OUT"; cp "$TMPD"/o/*.ppm "$S" "$HOTNOTE_OUT/" 2>/dev/null; fi

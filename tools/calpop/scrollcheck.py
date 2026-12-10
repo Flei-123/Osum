@@ -32,19 +32,22 @@ def load_ppm(path):
 
 
 ser = open(os.path.join(out, "serial.txt"), "rb").read().decode("latin1").replace("\r", "")
-scrolls = [tuple(int(v) for v in m) for m in re.findall(r"notifc: scroll first=(\d+) of=(\d+) n=(\d+)", ser)]
-say(len(scrolls) >= 5, "scroll reports present (%d)" % len(scrolls))
+scrolls = [tuple(int(v) for v in m) for m in re.findall(r"notifc: scroll off=(\d+) content=(\d+) view=(\d+)", ser)]
+say(len(scrolls) >= 4, "scroll reports present (%d)" % len(scrolls))
 if not scrolls:
     print("RESULT ok=%d fail=%d" % (ok, fail))
     sys.exit(1)
-first0, total, shown0 = scrolls[0]
-say(first0 == 0 and total >= 12, "opening lists from the top, %d notifications reachable (>= 12)" % total)
-say(0 < shown0 < total, "not all fit at once (%d of %d shown), so scrolling is needed" % (shown0, total))
-firsts = [s[0] for s in scrolls]
-say(max(firsts) > 0, "keys/wheel move the window (first rows %s)" % firsts)
-last_page = [s for s in scrolls if s[0] + s[2] >= s[1]]
-say(bool(last_page), "the last notification is reached (window end >= total)")
-say(any(s[0] == 0 for s in scrolls[1:]), "Home returns to the top")
+_, content, view = scrolls[0]
+say(content > view > 0, "not all cards fit at once (view %d pt of content %d pt), so the pane scrolls" % (view, content))
+offs = [s[0] for s in scrolls]
+say(max(offs) > 0, "keys/wheel move the pane (offsets %s)" % offs)
+say(any(0 < o < content - view for o in offs), "the pane rests at a pixel offset between top and end (offsets %s)" % offs)
+say(any(o >= content - view for o in offs), "the last card is reached (offset >= content - view)")
+say(any(o == 0 for o in offs[1:]), "Home returns to the top")
+home = offs.index(0, 1) if 0 in offs[1:] else -1
+after_home = offs[home + 1:] if home >= 0 else []
+say(len(after_home) >= 2 and after_home[0] > 0, "the wheel over the list moves the pane (offsets after Home %s)" % after_home)
+say(len(after_home) >= 3 and after_home[1] != after_home[0], "dragging the scroll bar moves the pane (offsets after Home %s)" % after_home)
 opens = re.findall(r"calpop: open today=\d+-\d+-\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", ser)
 if opens:
     x, y, w, h = [int(v) for v in opens[0]]

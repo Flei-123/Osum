@@ -11,7 +11,7 @@ Goal (ecosystem roadmap L3 + M9): file manager, settings, notes (and later the t
 | svcedit (editor) | `svcedit.fi` + `svcedit/*.fi` | yes (`fuiscene.editor`, `fuied`) | open, save, confirm, store (recent) | first services app, gate `svcedit` |
 | nedit (old editor) | `nedit.fi`, 1.2k lines, latin-1 binary | yes | none | to be retired in favour of svcedit once Open-with and shortcuts match |
 | notepad (new) | `notepad.fi` + `notepad/np*.fi` | yes (`table_list`, `fuiscene.editor`) | store (index + note per key), confirm | gate `notepad`; `notes.fi` is the action-bus demo, not an app |
-| terminal | `term.fi` (spawner), `termfull.fi` (error window), kernel tty window | error window only | n/a | stays a kernel tty window until a fUi terminal widget exists (ecosystem M10) |
+| terminal | `term.fi` (spawner), `terminal/*` (ring 3 terminal) | n/a | n/a | ring 3 terminal |
 
 ## Services gaps found
 

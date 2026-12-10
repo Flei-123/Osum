@@ -11,7 +11,8 @@ import terminal.cellpaint
 import terminal.viewstate
 import term.term
 import term.termback
-import fuiapp.host.hwindow
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwpaint
 
 export { run }
 
@@ -31,10 +32,10 @@ static mut s_dump_on: bool = false
 static mut s_dump_ms: u64 = 0
 
 fn resize_if_needed() {
-    if hwindow.resize_seq() == s_rseq {
+    if hwcore.resize_seq() == s_rseq {
         return
     }
-    s_rseq = hwindow.resize_seq()
+    s_rseq = hwcore.resize_seq()
     if fuiapp.resize() {
         tabs.layout()
         s_dirty = true
@@ -66,6 +67,24 @@ fn dump_tick(tw: *mut viewstate.TermWidget) {
     dump.rows(tw)
 }
 
+const TERM_SCROLL_STEP_Q16: i64 = 384 // 24 px per terminal scroll step
+static mut s_scroll_rem: i64 = 0
+
+fn on_scroll_y(tw: *mut viewstate.TermWidget, x: f64, y: f64, q16: i64) -> bool {
+    s_scroll_rem = s_scroll_rem + q16
+    var notches: i64 = 0
+    while s_scroll_rem >= TERM_SCROLL_STEP_Q16 {
+        s_scroll_rem = s_scroll_rem - TERM_SCROLL_STEP_Q16
+        notches = notches - 1
+    }
+    while s_scroll_rem <= 0 - TERM_SCROLL_STEP_Q16 {
+        s_scroll_rem = s_scroll_rem + TERM_SCROLL_STEP_Q16
+        notches = notches + 1
+    }
+    if notches == 0 { return false }
+    return interact.on_wheel(tw, x, y, notches)
+}
+
 fn on_pointer(tw: *mut viewstate.TermWidget, ev: *mut fuiapp.Ev) -> bool {
     if (*ev).kind == fuiapp.EV_DOWN {
         if (*ev).y as f64 < tabstrip.STRIP_H { return tabs.handle_strip_down((*ev).x as f64, (*ev).y as f64) }
@@ -74,6 +93,8 @@ fn on_pointer(tw: *mut viewstate.TermWidget, ev: *mut fuiapp.Ev) -> bool {
     if (*ev).kind == fuiapp.EV_UP { return interact.on_up(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
     if (*ev).kind == fuiapp.EV_MOVE { return interact.on_move(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
     if (*ev).kind == fuiapp.EV_WHEEL { return interact.on_wheel(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn as i64) }
+    if (*ev).kind == fuiapp.EV_SCROLL_Y { return on_scroll_y(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn as i64) }
+    if (*ev).kind == fuiapp.EV_SCROLL_END { s_scroll_rem = 0; return false }
     return false
 }
 
@@ -107,20 +128,20 @@ fn draw() {
 
 fn run(title: u64, l: launch.Launch) -> u64 {
     let _m: u64 = msg.init()
-    if !hwindow.begin(false, false) {
+    if !hwpaint.begin(false, false) {
         return SHELL_FAILED
     }
     if !fuiapp.open_window(WIN_X, WIN_Y, WIN_W, WIN_H, title) {
         return SHELL_FAILED
     }
-    hwindow.window_app(fuiapp.win(), (&k_app[0 as usize]) as u64)
+    hwcore.window_app(fuiapp.win(), (&k_app[0 as usize]) as u64)
     s_title = title
-    s_rseq = hwindow.resize_seq()
+    s_rseq = hwcore.resize_seq()
     s_dump_on = dump.wanted()
     if !tabs.open_tab(l) {
         return SHELL_FAILED
     }
-    while hwindow.alive() && tabs.count() > 0 {
+    while hwcore.alive() && tabs.count() > 0 {
         resize_if_needed()
         handle_events()
         if tabs.pump() {
@@ -136,7 +157,7 @@ fn run(title: u64, l: launch.Launch) -> u64 {
         }
     }
     if s_dump_on {
-        dump.exit_reason(hwindow.alive(), tabs.count() == 0)
+        dump.exit_reason(hwcore.alive(), tabs.count() == 0)
     }
     while tabs.count() > 0 {
         tabs.close_tab(0)

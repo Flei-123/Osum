@@ -129,7 +129,7 @@ def main():
     merke("4.1", "Kontrollzentrum reagiert", "gemessen",
           [z for z in renewed.splitlines() if "qs" in z or "kachel" in z][:3])
 
-    # jede Kachel anklicken -- Justins "danach geht gar nichts mehr"
+    # jede Kachel anklicken -- the Boss's "danach geht gar nichts mehr"
     kachel_panics = []
     for k in range(6):
         vor = len(serial())

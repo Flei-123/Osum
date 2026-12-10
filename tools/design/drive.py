@@ -7,6 +7,7 @@
     warteneu <regex> [|| deadline] wait until the regex is on the serial line more often than at the last `mark`
     doppelauf <name>            dasselbe, zweimal
     key <name>                sendkey
+    taste_halten <name> <ms>  sendkey with a hold time (key repeat gates)
     photo <name>                 screendump nach <output>/<name>.ppm
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
     jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=)
@@ -309,6 +310,11 @@ class Fahrer:
     def key_2(self, name):
         self.cmd("sendkey %s" % name)
         time.sleep(0.4)
+
+    def key_hold(self, name, hold_ms):
+        # QEMU holds the key down for hold_ms and then releases it; the guest must repeat it by itself
+        self.cmd("sendkey %s %d" % (name, hold_ms))
+        time.sleep(hold_ms / 1000.0 + 0.6)
 
     def warteauf(self, muster, deadline=25.0):
         r = re.compile(muster)
@@ -1185,11 +1191,11 @@ def main():
                   % (wid, edge, x0, y0, dx, dy, wx, wy, ww, wh, bo, ti))
         elif b == "fahrekante":
             t = arg.split()
-            wid = int(t[0])
+            wid = f.fokus_id() if t[0] == "fokus" else int(t[0])
             edge = t[1]
-            g = f.fenstergeom(wid)
+            g = f.fenstergeom(wid) if wid is not None else None
             if g is None:
-                print("fahrekante %d -> NO GEOMETRY reported" % wid)
+                print("fahrekante %s -> NO GEOMETRY reported" % t[0])
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1431,6 +1437,9 @@ def main():
                 error += 1
         elif b == "taste":
             f.key_2(arg)
+        elif b == "taste_halten":
+            name, hold_ms = arg.split()
+            f.key_hold(name, int(hold_ms))
         elif b == "tippe":
             names = {" ": "spc", "-": "minus", ".": "dot",
                      ",": "comma", "/": "slash", "_": "shift-minus",

@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.procw
+import bus.pci
+import bus.drvreg
+import drv.blk.nvme
+
+export { render }
+
+static mut k_present: [u8; 9] = "present=\0"
+static mut k_ready: [u8; 7] = "ready=\0"
+static mut k_fail: [u8; 11] = "fail_step=\0"
+static mut k_bdf: [u8; 5] = "bdf=\0"
+static mut k_bar0: [u8; 6] = "bar0=\0"
+static mut k_cap: [u8; 5] = "cap=\0"
+static mut k_csts: [u8; 6] = "csts=\0"
+static mut k_mqes: [u8; 6] = "mqes=\0"
+static mut k_qdepth: [u8; 8] = "qdepth=\0"
+static mut k_msix: [u8; 6] = "msix=\0"
+static mut k_poll: [u8; 6] = "poll=\0"
+static mut k_nsc: [u8; 10] = "ns_count=\0"
+static mut k_nsid: [u8; 6] = "nsid=\0"
+static mut k_blocks: [u8; 8] = "blocks=\0"
+static mut k_lbads: [u8; 7] = "lbads=\0"
+static mut k_status: [u8; 8] = "status=\0"
+static mut s_none: [u8; 5] = "none\0"
+static mut f_no_dev: [u8; 7] = "no_dev\0"
+static mut f_bar0: [u8; 5] = "bar0\0"
+static mut f_map: [u8; 9] = "map_bar0\0"
+static mut f_cap: [u8; 4] = "cap\0"
+static mut f_mqes: [u8; 5] = "mqes\0"
+static mut f_dis: [u8; 11] = "cc_disable\0"
+static mut f_en: [u8; 10] = "cc_enable\0"
+static mut f_id: [u8; 9] = "identify\0"
+static mut f_cq: [u8; 10] = "create_cq\0"
+static mut f_sq: [u8; 10] = "create_sq\0"
+
+fn fail_name(step: u64) -> u64 {
+    if step == nvme.F_NO_DEV { return (&f_no_dev[0]) as u64 }
+    if step == nvme.F_BAR0 { return (&f_bar0[0]) as u64 }
+    if step == nvme.F_MAP { return (&f_map[0]) as u64 }
+    if step == nvme.F_CAP { return (&f_cap[0]) as u64 }
+    if step == nvme.F_MQES { return (&f_mqes[0]) as u64 }
+    if step == nvme.F_RESET_OFF { return (&f_dis[0]) as u64 }
+    if step == nvme.F_ENABLE_RDY { return (&f_en[0]) as u64 }
+    if step == nvme.F_IDENTIFY { return (&f_id[0]) as u64 }
+    if step == nvme.F_CREATE_CQ { return (&f_cq[0]) as u64 }
+    if step == nvme.F_CREATE_SQ { return (&f_sq[0]) as u64 }
+    return (&s_none[0]) as u64
+}
+
+fn put_hex_n(v: u64, digits: u64) {
+    var i: u64 = digits
+    while i > 0 {
+        i = i - 1
+        let d: u64 = (v >> (i * 4)) & 15
+        if d < 10 {
+            procw.put_c(48 + d)
+        } else {
+            procw.put_c(87 + d)
+        }
+    }
+}
+
+fn kv_dec(key: u64, v: u64) {
+    procw.put_s(key)
+    procw.put_dec(v)
+    procw.put_c(10)
+}
+
+fn kv_hex(key: u64, v: u64, digits: u64) {
+    procw.put_s(key)
+    procw.put_hex(v, digits)
+    procw.put_c(10)
+}
+
+fn kv_str(key: u64, v: u64) {
+    procw.put_s(key)
+    procw.put_s(v)
+    procw.put_c(10)
+}
+
+fn kv_bdf(has_dev: bool, bdf: u64) {
+    procw.put_s((&k_bdf[0]) as u64)
+    if !has_dev {
+        procw.put_s((&s_none[0]) as u64)
+        procw.put_c(10)
+        return
+    }
+    put_hex_n(pci.bdf_bus(bdf), 2)
+    procw.put_c(58)
+    put_hex_n(pci.bdf_dev(bdf), 2)
+    procw.put_c(46)
+    put_hex_n(pci.bdf_fn(bdf), 1)
+    procw.put_c(10)
+}
+
+fn flag(b: bool) -> u64 {
+    if b { return 1 }
+    return 0
+}
+
+fn render(state: u64, out: u64, cap: u64) -> u64 {
+    procw.begin(out, cap)
+    let pres: bool = nvme.present(state)
+    let rdy: bool = nvme.ready(state)
+    var bdf: u64 = nvme.bdf(state)
+    var bar: u64 = nvme.bar0(state)
+    if pres && bdf == 0 {
+        let idx: u64 = drvreg.find(state, drvreg.D_NVME, 0)
+        if idx < pci.MAX_DEV {
+            bdf = pci.get(state, idx, pci.E_BDF)
+            bar = pci.bar(state, idx, 0)
+        }
+    }
+    let mq: u64 = nvme.mqes(state)
+    var qd: u64 = 0
+    if mq != 0 {
+        qd = nvme.qdepth(state)
+    }
+    var nsid: u64 = 0
+    if rdy || nvme.blocks(state) != 0 {
+        nsid = nvme.active_nsid(state)
+    }
+    kv_dec((&k_present[0]) as u64, flag(pres))
+    kv_dec((&k_ready[0]) as u64, flag(rdy))
+    kv_str((&k_fail[0]) as u64, fail_name(nvme.fail_step(state)))
+    kv_bdf(pres, bdf)
+    kv_hex((&k_bar0[0]) as u64, bar, 16)
+    kv_hex((&k_cap[0]) as u64, nvme.cap_reg(state), 16)
+    kv_hex((&k_csts[0]) as u64, nvme.csts_reg(state), 8)
+    kv_dec((&k_mqes[0]) as u64, mq)
+    kv_dec((&k_qdepth[0]) as u64, qd)
+    kv_dec((&k_msix[0]) as u64, flag(nvme.msix_on(state)))
+    kv_dec((&k_poll[0]) as u64, flag(nvme.poll_mode(state)))
+    kv_dec((&k_nsc[0]) as u64, nvme.ns_count(state))
+    kv_dec((&k_nsid[0]) as u64, nsid)
+    kv_dec((&k_blocks[0]) as u64, nvme.blocks(state))
+    kv_dec((&k_lbads[0]) as u64, nvme.block_shift(state))
+    kv_hex((&k_status[0]) as u64, nvme.last_status(state), 4)
+    return procw.used()
+}

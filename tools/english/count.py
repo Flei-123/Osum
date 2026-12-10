@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """tools/english/count.py -- COUNT THE GERMAN LEFT IN THE CODE, AND GUARD IT.
 
-Rule (Justin, 07.10.2026): code is English -- identifiers, file names, program names, comments, log and
+Rule (Tester, 07.10.2026): code is English -- identifiers, file names, program names, comments, log and
 error texts, test names, commit messages. German lives in the user-facing catalogs (locale/) only.
 
 What is counted, per file (tracked files only):
@@ -340,7 +340,8 @@ def update(res, force):
 
 
 def diff_guard(base):
-    out = subprocess.run(["git", "diff", "-U0", base, "--", "."], cwd=ROOT, capture_output=True, text=True).stdout
+    # A tracked binary file in the diff (e.g. a removed seed) is not UTF-8.
+    out = subprocess.run(["git", "diff", "-U0", base, "--", "."], cwd=ROOT, capture_output=True, text=True, errors="replace").stdout
     cur = None
     bad = []
     allow = load_allow()

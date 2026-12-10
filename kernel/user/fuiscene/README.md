@@ -1,0 +1,15 @@
+# kernel/user/fuiscene
+
+Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `plat.fuiwirt`.
+
+- `fsrun.fi` event pump, layout/paint lifecycle, discrete wheel handling (`host_set_overscroll(true)`), sub-pixel touchpad scroll (`EV_SCROLL_X`/`EV_SCROLL_Y`), and `EV_SCROLL_END` handling.
+- `fswin.fi` window open/close and `pump_all`/`pump_win` (window table `fsrunbase.w_n`).
+- `fsctl.fi` scrollable panes (`viewport_set_wheel_overscroll(true)`, `pane_scroll` via `viewport_drag`, immediate `pane_scroll_end` spring release), dialogs, and editor hooks.
+- `fsctpix.fi` pixel scrolling for table (ct) slots: one `fui.viewport` per slot through `lib/fui/rowscroll.fi`; `s_ct_top` is only a cache of its first row. Draw, hit test, wheel, touchpad and SCROLL_END all go through it.
+- `fsedpix.fi` the same for the multi-line text areas (`fuied`): one viewport per editor slot; it publishes the first line (`TS_TOP`) and the pixel offset of that line (`TS_ORG`), which `ed_paint` and `ed_hit` read.
+- Panes (`fsctl.pane_*`) also carry the Wi-Fi list (`qsnet.fi`, windowed by `lib/fui/unitwin.fi`) and the virtual list `rowlist.fi`: they build only the units that intersect the view and stand in spacers for the rest; `pane_offset_pt` / `pane_ensure_pt` / `pane_scroll_to_pt` work in design points.
+- `fssize.fi` control sizing: `button_fit`/`button_size` (width = label + padding, min_w is only a floor, two lines only when the card itself is too narrow), `fill_row` (field takes the free row width, min_w makes a `row_wrap` row move the next controls below).
+- `fsbarnode.fi` (nodes of a painted bar: frame, `bar_item`, overlay, one registered hook `(key, plate state)`, `key_state`), `fscore.fi`, `fsbase.fi`, `fsdraw.fi`, `fsedit.fi`, `fsfield.fi`, `fsfit.fi`, `fsfocus.fi`, `fsimage.fi`, `fslang.fi`, `fspop.fi`, `fstile.fi`, `fstoggle.fi` supporting scene/widget modules.
+- `fsplate.fi` `window_plate`: the column that fills a frameless window (control panel) and paints the window's rim and fill with the server radius (`uitheme.win_round`), so the client never draws a second arc inside the server's corner cut. Gate: `tools/aacorner` (qs corners + mutant).
+- Entry point: `kernel/user/fuiscene.fi`.
+- Gates: `tools/overscroll`, `tools/rowscroll`, `tools/fuisurface`, `tools/a11y/scene.sh`.

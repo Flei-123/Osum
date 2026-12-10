@@ -225,7 +225,7 @@ printf '# /etc/locale.conf -- the system default language.\n# A user who has cho
     "$lang" > "$OUT/locale.conf"
 cat > "$OUT/passwd" <<'EOF'
 root:x:0:0:root:/:/bin/sh
-justin:x:1000:1000:Justin:/users/justin:/bin/sh
+tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 
 # 8192 blocks (4 MiB) held these programs with 4 per cent to spare

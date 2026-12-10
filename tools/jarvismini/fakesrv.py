@@ -85,8 +85,8 @@ def handle(c):
                 j = json.loads(body.decode("utf8"))
             except Exception:
                 j = {}
-            if j.get("username") == "justin" and j.get("password") == "geheim":
-                log("login ok user=justin")
+            if j.get("username") == "tester" and j.get("password") == "geheim":
+                log("login ok user=tester")
                 out = json.dumps({"token": TOKEN}, separators=(",", ":")).encode()
                 c.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(out) + out)
             else:

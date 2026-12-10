@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import lib.kstate
+import lib.modes.words_wm
+import mm.mmframe
+import gpu.intel.regs
+import gpu.intel.dispmap
+import gpu.intel.hwcursor
+import gpu.intel.fallback
+import gpu.intel.ggtt
+import drv.gpu.intel.mmio
+import drv.gpu.intel.probe
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igflush
+import drv.gpu.intel.igfallback
+import drv.gpu.intel.igcrumb
+import gpu.intel.steps
+
+export {
+    stage, usable, active, buf_va, shape_key, set_shape_key, show, move_to, hide, shutdown_on_fallback,
+    status, defs, moves, errors, ggtt_off, ddb_raw,
+    S_OFF, S_NO_MEM, S_NO_MAP, S_MMIO_DEAD, S_ERROR, S_READY, S_NO_DDB
+}
+
+const S_OFF: u64 = 0
+const S_NO_MEM: u64 = 1
+const S_NO_MAP: u64 = 2
+const S_MMIO_DEAD: u64 = 3
+const S_ERROR: u64 = 4
+const S_READY: u64 = 5
+const S_NO_DDB: u64 = 6
+const ZERO_STEP: u64 = 8
+
+static mut g_status: u64 = 0
+static mut g_ready: bool = false
+static mut g_active: bool = false
+static mut g_phys: u64 = 0
+static mut g_ggtt_off: u64 = 0
+static mut g_x: u64 = 0
+static mut g_y: u64 = 0
+static mut g_hot_x: u64 = 0
+static mut g_hot_y: u64 = 0
+static mut g_shape_key: u64 = 0
+static mut g_defs: u64 = 0
+static mut g_moves: u64 = 0
+static mut g_errors: u64 = 0
+static mut g_ddb_raw: u64 = 0
+
+static mut s_ok: [u8; 16] = "intelgpucur: ok\0"
+static mut s_fail: [u8; 21] = "intelgpucur: failed \0"
+static mut s_no_ddb: [u8; 50] = "intelgpucur: no cursor ddb, using software cursor\0"
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn defs() -> u64 {
+    return g_defs
+}
+
+fn moves() -> u64 {
+    return g_moves
+}
+
+fn errors() -> u64 {
+    return g_errors
+}
+
+fn ggtt_off() -> u64 {
+    return g_ggtt_off
+}
+
+fn ddb_raw() -> u64 {
+    return g_ddb_raw
+}
+
+fn usable() -> bool {
+    return g_ready && !igfallback.active()
+}
+
+fn active() -> bool {
+    return g_active && usable()
+}
+
+fn buf_va() -> u64 {
+    if g_phys == 0 {
+        return 0
+    }
+    return mmframe.kva(g_phys)
+}
+
+fn shape_key() -> u64 {
+    return g_shape_key
+}
+
+fn set_shape_key(k: u64) {
+    g_shape_key = k
+}
+
+fn zero_buf(va: u64) {
+    var i: u64 = 0
+    while i < hwcursor.CUR_BYTES {
+        __mmio_write64((va + i) as *mut u64, 0)
+        i = i + ZERO_STEP
+    }
+}
+
+fn fail(code: u64) {
+    g_status = code
+    g_ready = false
+    g_active = false
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(code)
+    serial.nl()
+}
+
+fn fault_mmio(state: u64) {
+    g_errors = g_errors + 1
+    g_ready = false
+    g_active = false
+    g_status = S_MMIO_DEAD
+    igfallback.trigger_with_state(state, fallback.R_CURSOR_MMIO)
+}
+
+fn fault_soft() {
+    g_errors = g_errors + 1
+    g_ready = false
+    g_active = false
+    g_status = S_ERROR
+    let _d: u64 = hwcursor.disable(mmio.rd, mmio.wr)
+}
+
+// Not an error: the software cursor stays, /proc/intelgpu shows cursor_status=6 and the raw cursor_ddb.
+fn ddb_assigned() -> bool {
+    g_ddb_raw = mmio.rd(dispmap.cur_buf_cfg())
+    if hwcursor.ddb_blocks(g_ddb_raw) != 0 {
+        return true
+    }
+    g_status = S_NO_DDB
+    serial.puts((&s_no_ddb[0]) as u64)
+    serial.nl()
+    return false
+}
+
+fn stage(ks: u64) {
+    if !probe.back_wanted(ks) || !igflip.ready() || igfallback.active() {
+        return
+    }
+    if kstate.mode_on(ks, words_wm.M_NOHWCUR) {
+        return
+    }
+    if fallback.is_dead_mmio(mmio.rd(dispmap.cur_ctl())) {
+        fail(S_MMIO_DEAD)
+        igfallback.trigger(fallback.R_CURSOR_MMIO)
+        return
+    }
+    if !ddb_assigned() {
+        return
+    }
+    igcrumb.step(ks, steps.S_CURSOR)
+    g_phys = mmframe.frame_run(ks, hwcursor.CUR_PAGES)
+    if g_phys == 0 {
+        fail(S_NO_MEM)
+        return
+    }
+    let va: u64 = mmframe.kva(g_phys)
+    zero_buf(va)
+    igflush.settle(va, hwcursor.CUR_BYTES, true)
+    g_ggtt_off = igflip.cursor_ggtt_offset()
+    if ggtt.map_linear(mmio.rd64, mmio.wr64, g_ggtt_off, g_phys, hwcursor.CUR_PAGES) != ggtt.G_OK {
+        fail(S_NO_MAP)
+        return
+    }
+    let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
+    mmio.permit_cursor()
+    g_ready = true
+    g_active = false
+    g_shape_key = 0
+    g_status = S_READY
+    serial.puts((&s_ok[0]) as u64)
+    serial.nl()
+}
+
+fn show(state: u64, x: u64, y: u64, hx: u64, hy: u64) -> bool {
+    if !usable() {
+        return false
+    }
+    // Display scanout reads cursor RAM through GGTT without CPU cache snooping.
+    igflush.sync(buf_va(), hwcursor.CUR_BYTES, true)
+    let px: i64 = x as i64 - hx as i64
+    let py: i64 = y as i64 - hy as i64
+    let r: u64 = hwcursor.enable(mmio.rd, mmio.wr, g_ggtt_off, px, py)
+    if r == hwcursor.C_OK {
+        g_active = true
+        g_x = x
+        g_y = y
+        g_hot_x = hx
+        g_hot_y = hy
+        g_defs = g_defs + 1
+        return true
+    }
+    if r == hwcursor.C_MMIO_DEAD {
+        fault_mmio(state)
+        return false
+    }
+    fault_soft()
+    return false
+}
+
+fn move_to(state: u64, x: u64, y: u64) -> bool {
+    if !usable() || !g_active {
+        return false
+    }
+    if x == g_x && y == g_y {
+        return true
+    }
+    let px: i64 = x as i64 - g_hot_x as i64
+    let py: i64 = y as i64 - g_hot_y as i64
+    let r: u64 = hwcursor.move_to(mmio.rd, mmio.wr, g_ggtt_off, px, py)
+    if r == hwcursor.C_OK {
+        g_x = x
+        g_y = y
+        g_moves = g_moves + 1
+        return true
+    }
+    if r == hwcursor.C_MMIO_DEAD {
+        fault_mmio(state)
+        return false
+    }
+    fault_soft()
+    return false
+}
+
+fn hide() {
+    if !g_active {
+        return
+    }
+    if !igfallback.is_mmio_dead() {
+        let _d: u64 = hwcursor.disable(mmio.rd, mmio.wr)
+    }
+    g_active = false
+}
+
+fn shutdown_on_fallback(mmio_dead: bool) {
+    if !mmio_dead && g_active {
+        let _d: u64 = hwcursor.disable(mmio.rd, mmio.wr)
+    }
+    g_active = false
+    g_ready = false
+}

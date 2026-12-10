@@ -1,0 +1,181 @@
+profile kernel
+
+import lib.kstate
+import lib.modes.words_vgpu
+import libc.regio
+import drv.gpu.vgpu.vgpu3dscene
+import drv.gpu.vgpu.vgpu3dwm
+import drv.gpu.vgpu.vgpu3dwmtest
+
+export { run, repaint_seeded, DMG_FIRST_SLOT, DMG_FIRST_X, DMG_FIRST_Y, DMG_FIRST_W, DMG_FIRST_H, DMG_SECOND_SLOT, DMG_SECOND_X, DMG_SECOND_Y, DMG_SECOND_W, DMG_SECOND_H }
+
+const DMG_SEED: u64 = 7
+const DMG_FIRST_SLOT: u64 = 1
+const DMG_FIRST_X: u64 = 11
+const DMG_FIRST_Y: u64 = 7
+const DMG_FIRST_W: u64 = 53
+const DMG_FIRST_H: u64 = 41
+const DMG_SECOND_SLOT: u64 = 2
+const DMG_SECOND_X: u64 = 131
+const DMG_SECOND_Y: u64 = 89
+const DMG_SECOND_W: u64 = 77
+const DMG_SECOND_H: u64 = 33
+const ALPHA_SLOT: u64 = 2
+const ALPHA_MAX: u64 = 255
+const ALPHA_SHIFT: u64 = 24
+const RGB_MASK: u64 = 0xFFFFFF
+const ALPHA_TOLERANCE: u64 = 2
+const EXACT: u64 = 0
+
+fn repaint_seeded(slot: u64, seed: u64, x: u64, y: u64, w: u64, h: u64) {
+    let buf: u64 = vgpu3dwmtest.buffer_of(slot)
+    let stride: u64 = vgpu3dwmtest.geo_of(slot, 2)
+    var j: u64 = 0
+    while j < h {
+        var i: u64 = 0
+        while i < w {
+            regio.write32_at(buf, ((y + j) * stride + x + i) * vgpu3dwmtest.PIXEL_BYTES, vgpu3dwmtest.layer_pixel(slot + seed, x + i, y + j))
+            i = i + 1
+        }
+        j = j + 1
+    }
+}
+
+fn push_rect(state: u64, slot: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    repaint_seeded(slot, DMG_SEED, x, y, w, h)
+    if kstate.mode_on(state, words_vgpu.M_WMDGPUNODMG) {
+        return true
+    }
+    return vgpu3dwm.upload_rect(state, slot, x, y, w, h)
+}
+
+fn layer_bytes(slot: u64) -> u64 {
+    return vgpu3dwmtest.geo_of(slot, 2) * vgpu3dwmtest.geo_of(slot, 3) * vgpu3dwmtest.PIXEL_BYTES
+}
+
+fn settle(state: u64, items: u64, reference: u64) -> bool {
+    vgpu3dwmtest.fill_items(items, vgpu3dwmtest.FRAMES)
+    if !vgpu3dwm.compose(state, items, vgpu3dwmtest.LAYERS) || !vgpu3dwm.sync(state) {
+        return false
+    }
+    vgpu3dwmtest.ref_fill(reference)
+    return true
+}
+
+fn run_damage(state: u64, items: u64, reference: u64) {
+    var l_bad: [u8; 20] = "vgpu3d: wm dmg bad=\0"
+    var l_rb: [u8; 27] = "vgpu3d: wm dmg rect bytes=\0"
+    var l_fb: [u8; 27] = "vgpu3d: wm dmg full bytes=\0"
+    var l_rc: [u8; 25] = "vgpu3d: wm dmg rect cyc=\0"
+    var l_fc: [u8; 25] = "vgpu3d: wm dmg full cyc=\0"
+    let bytes0: u64 = vgpu3dwm.stat(vgpu3dwm.ST_UP_BYTES)
+    let cyc0: u64 = vgpu3dwm.stat(vgpu3dwm.ST_UP_CYCLES)
+    if !push_rect(state, DMG_FIRST_SLOT, DMG_FIRST_X, DMG_FIRST_Y, DMG_FIRST_W, DMG_FIRST_H) {
+        return
+    }
+    if !push_rect(state, DMG_SECOND_SLOT, DMG_SECOND_X, DMG_SECOND_Y, DMG_SECOND_W, DMG_SECOND_H) {
+        return
+    }
+    let rect_bytes: u64 = vgpu3dwm.stat(vgpu3dwm.ST_UP_BYTES) - bytes0
+    let rect_cyc: u64 = vgpu3dwm.stat(vgpu3dwm.ST_UP_CYCLES) - cyc0
+    if !settle(state, items, reference) {
+        return
+    }
+    vgpu3dwmtest.ref_layers(reference, vgpu3dwmtest.FRAMES)
+    let _cmp: bool = vgpu3dwmtest.compare(state, reference, EXACT, (&l_bad[0]) as u64, 0)
+    let full0: u64 = vgpu3dwm.stat(vgpu3dwm.ST_UP_CYCLES)
+    if !vgpu3dwm.upload(state, DMG_FIRST_SLOT) || !vgpu3dwm.upload(state, DMG_SECOND_SLOT) {
+        return
+    }
+    vgpu3dwmtest.emit((&l_rb[0]) as u64, rect_bytes)
+    vgpu3dwmtest.emit((&l_fb[0]) as u64, layer_bytes(DMG_FIRST_SLOT) + layer_bytes(DMG_SECOND_SLOT))
+    vgpu3dwmtest.emit((&l_rc[0]) as u64, rect_cyc)
+    vgpu3dwmtest.emit((&l_fc[0]) as u64, vgpu3dwm.stat(vgpu3dwm.ST_UP_CYCLES) - full0)
+}
+
+fn alpha_pixel(x: u64, y: u64, w: u64) -> u64 {
+    let rgb: u64 = vgpu3dwmtest.layer_pixel(ALPHA_SLOT, x, y) & RGB_MASK
+    return (((x * ALPHA_MAX) / w) << ALPHA_SHIFT) | rgb
+}
+
+fn repaint_alpha() {
+    let buf: u64 = vgpu3dwmtest.buffer_of(ALPHA_SLOT)
+    let w: u64 = vgpu3dwmtest.geo_of(ALPHA_SLOT, 2)
+    let h: u64 = vgpu3dwmtest.geo_of(ALPHA_SLOT, 3)
+    var y: u64 = 0
+    while y < h {
+        var x: u64 = 0
+        while x < w {
+            regio.write32_at(buf, (y * w + x) * vgpu3dwmtest.PIXEL_BYTES, alpha_pixel(x, y, w))
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn ref_blend_layer(target: u64, slot: u64) {
+    let buf: u64 = vgpu3dwmtest.buffer_of(slot)
+    let lx: u64 = vgpu3dwmtest.geo_of(slot, 0)
+    let ly: u64 = vgpu3dwmtest.geo_of(slot, 1)
+    let lw: u64 = vgpu3dwmtest.geo_of(slot, 2)
+    let lh: u64 = vgpu3dwmtest.geo_of(slot, 3)
+    var y: u64 = 0
+    while y < lh {
+        var x: u64 = 0
+        while x < lw {
+            let at: u64 = ((ly + y) * vgpu3dwmtest.SCREEN_W + lx + x) * vgpu3dwmtest.PIXEL_BYTES
+            let src: u64 = regio.read32_at(buf, (y * lw + x) * vgpu3dwmtest.PIXEL_BYTES)
+            regio.write32_at(target, at, vgpu3dscene.blend_pixel(src, regio.read32_at(target, at)))
+            x = x + 1
+        }
+        y = y + 1
+    }
+}
+
+fn ref_layers_alpha(target: u64) {
+    var slot: u64 = 0
+    while slot < vgpu3dwmtest.LAYERS {
+        if slot == ALPHA_SLOT {
+            ref_blend_layer(target, slot)
+        } else {
+            vgpu3dwmtest.ref_layer(target, slot, vgpu3dwmtest.FRAMES)
+        }
+        slot = slot + 1
+    }
+}
+
+fn alpha_frame(state: u64, items: u64, flagged: bool) -> bool {
+    vgpu3dwmtest.fill_items(items, vgpu3dwmtest.FRAMES)
+    if flagged {
+        regio.write64_at(items, ALPHA_SLOT * vgpu3dwm.ITEM_BYTES, ALPHA_SLOT | vgpu3dwm.ITEM_ALPHA)
+    }
+    return vgpu3dwm.compose(state, items, vgpu3dwmtest.LAYERS) && vgpu3dwm.sync(state)
+}
+
+fn run_alpha(state: u64, items: u64, reference: u64) {
+    var l_bad: [u8; 22] = "vgpu3d: wm alpha bad=\0"
+    var l_max: [u8; 22] = "vgpu3d: wm alpha max=\0"
+    var l_off: [u8; 26] = "vgpu3d: wm alpha off bad=\0"
+    repaint_alpha()
+    if !vgpu3dwm.upload(state, ALPHA_SLOT) {
+        return
+    }
+    vgpu3dwmtest.ref_fill(reference)
+    ref_layers_alpha(reference)
+    if !alpha_frame(state, items, true) {
+        return
+    }
+    let _blended: bool = vgpu3dwmtest.compare(state, reference, ALPHA_TOLERANCE, (&l_bad[0]) as u64, (&l_max[0]) as u64)
+    if !alpha_frame(state, items, false) {
+        return
+    }
+    let _plain: bool = vgpu3dwmtest.compare(state, reference, ALPHA_TOLERANCE, (&l_off[0]) as u64, 0)
+}
+
+fn run(state: u64, items: u64, reference: u64) {
+    if !vgpu3dwm.is_open() {
+        return
+    }
+    run_damage(state, items, reference)
+    run_alpha(state, items, reference)
+}

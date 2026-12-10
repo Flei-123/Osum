@@ -3,10 +3,13 @@ profile kernel
 
 import lib.cmdword
 import lib.kstate
+import lib.kstate.ksnet
+import lib.kstate.ksproc
 import sched.taskconst
 import sched.taskslot
 import pwr.batt
 import pwr.idlecpu
+import pwr.pmonname
 import pwr.pwbright
 import sched.time
 import serial
@@ -32,9 +35,9 @@ export {
 }
 
 const SCAL: u64 = 0x0000
-const TASKS: u64 = 0x0200
-const TBYTES: u64 = 96
-const BUCKETS: u64 = TASKS + kstate.MAX_TASKS * TBYTES
+const TASKS: u64 = pmonname.TASKS
+const TBYTES: u64 = pmonname.TBYTES
+const BUCKETS: u64 = TASKS + ksproc.MAX_TASKS * TBYTES
 const BBYTES: u64 = 24
 const NBUCKET: u64 = 11
 const WAPP: u64 = BUCKETS + 0x140
@@ -97,8 +100,8 @@ const PT_FIELDS: u64 = 6
 
 const PT_ROW: u64 = 80
 const PT_PIDOF: u64 = 48
-const PT_NAME: u64 = 56
-const NAME_MAX: u64 = 24
+const PT_NAME: u64 = pmonname.PT_NAME
+const NAME_MAX: u64 = pmonname.NAME_MAX
 const BUNDLE_SUFFIX_LEN: u64 = 4
 const BUNDLE_ENTRY_LEN: u64 = 5
 
@@ -116,7 +119,7 @@ const PB_SUM: u64 = 1
 const PB_LEVEL: u64 = 2
 
 fn pm(off: u64) -> u64 {
-    return kstate.PMON_OFF + off
+    return ksnet.PMON_OFF + off
 }
 
 fn tat(t: u64) -> u64 {
@@ -229,7 +232,7 @@ fn parse(state: u64, cmd: u64) {
 
 fn init(state: u64, mode: u64) {
     var i: u64 = 0
-    while i < kstate.PMON_MAX / 8 {
+    while i < ksnet.PMON_MAX / 8 {
         kstate.set(state, pm(i * 8), 0)
         i = i + 1
     }
@@ -254,8 +257,8 @@ fn arm(state: u64) {
         return
     }
     kstate.set(state, pm(PM_ON), 1)
-    kstate.set(state, pm(PM_LASTTICK), kstate.get(state, kstate.TICKS))
-    kstate.set(state, pm(PM_DAYSTART), kstate.get(state, kstate.TICKS))
+    kstate.set(state, pm(PM_LASTTICK), kstate.get(state, ksproc.TICKS))
+    kstate.set(state, pm(PM_DAYSTART), kstate.get(state, ksproc.TICKS))
 }
 
 fn on(state: u64) -> bool {
@@ -285,42 +288,42 @@ fn set_scalar(state: u64, which: u64, v: u64) {
 }
 
 fn tget(state: u64, t: u64, field: u64) -> u64 {
-    if t >= kstate.MAX_TASKS || field >= PT_FIELDS {
+    if t >= ksproc.MAX_TASKS || field >= PT_FIELDS {
         return 0
     }
     return kstate.get(state, tat(t) + field * 8)
 }
 
 fn tadd(state: u64, t: u64, field: u64, n: u64) {
-    if t >= kstate.MAX_TASKS || field >= PT_FIELDS {
+    if t >= ksproc.MAX_TASKS || field >= PT_FIELDS {
         return
     }
     kstate.add(state, tat(t) + field * 8, n)
 }
 
 fn tset(state: u64, t: u64, field: u64, v: u64) {
-    if t >= kstate.MAX_TASKS || field >= PT_FIELDS {
+    if t >= ksproc.MAX_TASKS || field >= PT_FIELDS {
         return
     }
     kstate.set(state, tat(t) + field * 8, v)
 }
 
 fn task_pid(state: u64, t: u64) -> u64 {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return 0
     }
     return kstate.get(state, tat(t) + PT_PIDOF)
 }
 
 fn task_alive(state: u64, t: u64) -> bool {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return false
     }
     return taskslot.tget(state, t, taskconst.T_STATE) != taskconst.S_FREE
 }
 
 fn task_clear(state: u64, t: u64, pid: u64) {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return
     }
     var i: u64 = 0
@@ -335,10 +338,7 @@ fn task_clear(state: u64, t: u64, pid: u64) {
 }
 
 fn name_at(state: u64, t: u64, i: u64) -> u64 {
-    if t >= kstate.MAX_TASKS || i >= NAME_MAX {
-        return 0
-    }
-    return kstate.get8(state + tat(t) + PT_NAME + i)
+    return pmonname.name_at(state, t, i)
 }
 
 fn has_text_at(path: u64, at: u64, lit: u64) -> bool {
@@ -368,7 +368,7 @@ fn is_bundle_start(path: u64, parent: u64, start: u64, end: u64) -> bool {
 }
 
 fn name_set(state: u64, t: u64, path: u64) {
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return
     }
     kstate.set(state, tat(t) + PT_ROW, 0)
@@ -515,7 +515,7 @@ fn bucket_at(state: u64, b: u64, which: u64) -> u64 {
 }
 
 fn sample(state: u64) {
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let last: u64 = kstate.get(state, pm(PM_LASTTICK))
     var dt: u64 = 0
     if now > last {
@@ -582,7 +582,7 @@ fn sample(state: u64) {
     var busy: u64 = 0
     var idle: u64 = 0
     var t: u64 = 0
-    while t < kstate.MAX_TASKS {
+    while t < ksproc.MAX_TASKS {
         if taskslot.tget(state, t, taskconst.T_STATE) != taskconst.S_FREE {
             let pid: u64 = taskslot.tget(state, t, taskconst.T_PID)
             if task_pid(state, t) != pid {
@@ -644,7 +644,7 @@ fn sample(state: u64) {
         if busy != 0 {
             kstate.add(state, pm(PM_WINDOWS), 1)
             var k: u64 = 0
-            while k < kstate.MAX_TASKS {
+            while k < ksproc.MAX_TASKS {
                 let d: u64 = tget(state, k, PT_NOW)
                 if d != 0 {
                     tadd(state, k, PT_TICKS, d)
@@ -677,14 +677,14 @@ fn sample(state: u64) {
         }
     }
     var z: u64 = 0
-    while z < kstate.MAX_TASKS {
+    while z < ksproc.MAX_TASKS {
         tset(state, z, PT_NOW, 0)
         z = z + 1
     }
 }
 
 fn flush(state: u64, t: u64) {
-    if t >= kstate.MAX_TASKS || kstate.get(state, pm(PM_ON)) == 0 {
+    if t >= ksproc.MAX_TASKS || kstate.get(state, pm(PM_ON)) == 0 {
         return
     }
     if taskslot.tget(state, t, taskconst.T_KIND) == taskconst.K_IDLE {
@@ -707,7 +707,7 @@ fn tick(state: u64) {
     if kstate.get(state, pm(PM_ON)) == 0 {
         return
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     let last: u64 = kstate.get(state, pm(PM_LASTTICK))
     let every: u64 = kstate.get(state, pm(PM_EVERY))
     if now < last + every {
@@ -724,7 +724,7 @@ fn tick(state: u64) {
 
 fn roll_day(state: u64) {
     var t: u64 = 0
-    while t < kstate.MAX_TASKS {
+    while t < ksproc.MAX_TASKS {
         tset(state, t, PT_DAYT, 0)
         tset(state, t, PT_DAYE, 0)
         t = t + 1
@@ -735,13 +735,13 @@ fn roll_day(state: u64) {
         kstate.set(state, prat(r) + PR_DAYE * 8, 0)
         r = r + 1
     }
-    kstate.set(state, pm(PM_DAYSTART), kstate.get(state, kstate.TICKS))
+    kstate.set(state, pm(PM_DAYSTART), kstate.get(state, ksproc.TICKS))
     kstate.add(state, pm(PM_DAYS), 1)
 }
 
 fn reset_window(state: u64) {
     var t: u64 = 0
-    while t < kstate.MAX_TASKS {
+    while t < ksproc.MAX_TASKS {
         tset(state, t, PT_TICKS, 0)
         tset(state, t, PT_ENERGY, 0)
         tset(state, t, PT_DAYT, 0)
@@ -758,7 +758,7 @@ fn reset_window(state: u64) {
         r = r + 1
     }
     var q: u64 = 0
-    while q < kstate.MAX_TASKS {
+    while q < ksproc.MAX_TASKS {
         kstate.set(state, tat(q) + PT_ROW, 0)
         q = q + 1
     }
@@ -828,7 +828,7 @@ fn report(state: u64) {
     say((&n_or[0]) as u64, kstate.get(state, pm(PM_ORPHANS)))
     say((&n_un[0]) as u64, kstate.get(state, pm(PM_UNIT)))
     var t: u64 = 0
-    while t < kstate.MAX_TASKS {
+    while t < ksproc.MAX_TASKS {
         if tget(state, t, PT_TICKS) != 0 {
             var pre: [u8; 8] = "pmon: t\0"
             var sep: [u8; 2] = " \0"

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ctxreg
+import deeplink
+import fuiscene
+import uikit.menuicons
+import msg
+import tmfmt
+import tmio
+import tmpages
+import tmview
+import ulib
+import taskmgr.tkbase
+import taskmgr.tkbuild
+import taskmgr.tkfamily
+import taskmgr.tkkpi
+import taskmgr.tkrows
+import taskmgr.tkutil
+
+static mut ask: [u8; 128] = [0 as u8; 128]
+
+static mut k_asktitle: [u8; 18] = "taskmgr.ask.title\0"
+
+static mut k_asktext: [u8; 17] = "taskmgr.ask.text\0"
+
+static mut k_cx_eff: [u8; 16] = "taskmgr.ctx.eff\0"
+
+static mut k_cx_norm: [u8; 17] = "taskmgr.ctx.norm\0"
+
+static mut m_prio: [u8; 19] = "taskmgr: prio pid=\0"
+
+static mut m_old: [u8; 6] = " old=\0"
+
+static mut m_new: [u8; 6] = " new=\0"
+
+static mut u_q: [u8; 2] = "?\0"
+
+static mut m_ask: [u8; 18] = "taskmgr: ask pid=\0"
+
+static mut m_dlg: [u8; 22] = "taskmgr: dialog ok x=\0"
+
+static mut m_kill: [u8; 21] = "taskmgr: beende pid=\0"
+
+static mut m_rc: [u8; 5] = " rc=\0"
+
+static mut search_last: [u8; 64] = [0 as u8; 64]
+
+static mut cx_open: u64 = 0
+
+static mut k_cx_end: [u8; 16] = "taskmgr.ctx.end\0"
+
+static mut k_cx_det: [u8; 20] = "taskmgr.ctx.details\0"
+
+static mut m_findline: [u8; 19] = "taskmgr: search n=\0"
+
+static mut m_ctx: [u8; 16] = "taskmgr: ctx n=\0"
+
+static mut m_ctxrect: [u8; 20] = "taskmgr: ctxrect x=\0"
+
+static mut m_ctxa: [u8; 23] = "taskmgr: ctx pick act=\0"
+
+static mut t_ok: [u8; 10] = "dialog.ok\0"
+
+static mut t_abbr: [u8; 14] = "dialog.cancel\0"
+
+fn page_of_target(args: u64) -> u64 {
+    var uri: [u8; 96] = [0 as u8; 96]
+    let n: u64 = deeplink.target_of(args, (&uri[0]) as u64, deeplink.URI_CAP)
+    if n == 0 {
+        return 0
+    }
+    return tmpages.page_of_uri((&uri[0]) as u64)
+}
+
+fn search_poll() {
+    let t: u64 = fuiscene.entry_text(tkbase.K_SEARCH)
+    if t == 0 || ulib.streq(t, (&search_last[0]) as u64) {
+        return
+    }
+    ulib.strncpy((&search_last[0]) as u64, t, 60)
+    ulib.strncpy((&tkbase.search_buf[0]) as u64, t, 60)
+    tkrows.build_rows()
+    fuiscene.table_set_blob(tkbase.K_TAB, tkutil.ptr((&tkbase.blob[0]) as u64))
+    tkbuild.show_sel()
+    tkutil.z_new(tkutil.ptr((&m_findline[0]) as u64))
+    tkutil.z_num(tmview.rows())
+    tkutil.z_end()
+    fuiscene.refresh()
+}
+
+fn ctx_rows() -> u64 {
+    ctxreg.addi(ctxreg.CTX_TASKMGR_ITEM, tkutil.ptr((&k_cx_end[0]) as u64), 1, 0, menuicons.END_TASK, 0)
+    ctxreg.addi(ctxreg.CTX_TASKMGR_ITEM, tkutil.ptr((&k_cx_det[0]) as u64), 2, 0, menuicons.INFO, 0)
+    ctxreg.add(ctxreg.CTX_TASKMGR_ITEM, tkutil.ptr((&k_cx_eff[0]) as u64), 3, 1)
+    ctxreg.add(ctxreg.CTX_TASKMGR_ITEM, tkutil.ptr((&k_cx_norm[0]) as u64), 3, 2)
+    var flags: u64 = 0
+    let sl: u64 = tkfamily.slot_of_pid(tkbase.sel_pid)
+    if sl < tkbase.SLOTS && tkbase.p_kind[(sl) as usize] == 3 {
+        if tmio.prio(sl) == 1 {
+            flags = 2
+        } else {
+            flags = 1
+        }
+    }
+    return ctxreg.build(ctxreg.CTX_TASKMGR_ITEM, flags)
+}
+
+fn ctx_open() {
+    if tkbase.page != 0 {
+        return
+    }
+    let rx: u64 = fuiscene.right_x()
+    let ry: u64 = fuiscene.right_y()
+    if fuiscene.key_at(rx, ry) != tkbase.K_TAB {
+        return
+    }
+    let row: u64 = fuiscene.table_row_at(tkbase.K_TAB, rx, ry)
+    if row == fuiscene.HEAD_ROW {
+        return
+    }
+    let sl: u64 = tmview.slot_at(row)
+    if sl == tmview.NONE {
+        return
+    }
+    tkbase.sel_pid = tkbase.p_pid[(sl) as usize]
+    fuiscene.table_set_sel(tkbase.K_TAB, row)
+    tkkpi.build_sel()
+    let n: u64 = ctx_rows()
+    fuiscene.menu_open(rx, ry, 200, ctxreg.text_nul(), n)
+    cx_open = 1
+    tkutil.z_new(tkutil.ptr((&m_ctx[0]) as u64))
+    tkutil.z_num(n)
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_pid[0]) as u64), tkbase.sel_pid)
+    tkutil.z_end()
+    tkutil.z_new(tkutil.ptr((&m_ctxrect[0]) as u64))
+    tkutil.z_num(fuiscene.menu_x())
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_y[0]) as u64), fuiscene.menu_y())
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_w[0]) as u64), fuiscene.menu_w())
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_h[0]) as u64), fuiscene.menu_h())
+    tkutil.z_end()
+    fuiscene.refresh()
+}
+
+fn ctx_pick() {
+    let pick: u64 = fuiscene.menu_pick()
+    if cx_open == 0 || pick < 1 {
+        cx_open = 0
+        return
+    }
+    cx_open = 0
+    let act: u64 = ctxreg.act_at(pick - 1)
+    tkutil.z_new(tkutil.ptr((&m_ctxa[0]) as u64))
+    tkutil.z_num(act)
+    tkutil.z_end()
+    if ctxreg.is_ext(act) {
+        let _p: u64 = ctxreg.run_ext(act)
+    } else if act == 1 {
+        ask()
+    } else if act == 2 {
+        tkbase.page = 3
+        fuiscene.refresh()
+    } else if act == 3 {
+        toggle_prio()
+    }
+}
+
+fn toggle_prio() {
+    let sl: u64 = tkfamily.slot_of_pid(tkbase.sel_pid)
+    if sl >= tkbase.SLOTS {
+        return
+    }
+    let old: u64 = tmio.prio(sl)
+    var want: u64 = 1
+    if old == 1 {
+        want = 2
+    }
+    let rc: u64 = ulib.sys(ulib.SYS_SETPRIO, tkbase.sel_pid, want, 0)
+    tkutil.z_new(tkutil.ptr((&m_prio[0]) as u64))
+    tkutil.z_num(tkbase.sel_pid)
+    tkutil.z_kv(tkutil.ptr((&m_old[0]) as u64), old)
+    tkutil.z_kv(tkutil.ptr((&m_new[0]) as u64), want)
+    tkutil.z_kv(tkutil.ptr((&m_rc[0]) as u64), rc)
+    tkutil.z_end()
+}
+
+fn ask() {
+    if tkbase.sel_pid == 0 || tkbase.ask_pid != 0 {
+        return
+    }
+    let d: u64 = (&ask[0]) as u64
+    var a: u64 = 0
+    a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_asktext[0]) as u64)))
+    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+    let sl: u64 = tkfamily.slot_of_pid(tkbase.sel_pid)
+    if sl < tkbase.SLOTS {
+        a = tmfmt.put_str(d, a, tkutil.name_of(sl))
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+    }
+    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_op[0]) as u64))
+    a = tmfmt.put_num(d, a, tkbase.sel_pid)
+    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_cl[0]) as u64))
+    a = tmfmt.put_str(d, a, tkutil.ptr((&u_q[0]) as u64))
+    fuiscene.dialog_open(msg.get(tkutil.ptr((&k_asktitle[0]) as u64)), d,
+        tkutil.ptr(msg.get((&t_ok[0]) as u64)), tkutil.ptr(msg.get((&t_abbr[0]) as u64)))
+    tkbase.ask_pid = tkbase.sel_pid
+    tkutil.z_new(tkutil.ptr((&m_ask[0]) as u64))
+    tkutil.z_num(tkbase.ask_pid)
+    tkutil.z_end()
+    tkutil.z_new(tkutil.ptr((&m_dlg[0]) as u64))
+    tkutil.z_num(fuiscene.dialog_ok_x())
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_y[0]) as u64), fuiscene.dialog_ok_y())
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_w[0]) as u64), fuiscene.dialog_ok_w())
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_h[0]) as u64), fuiscene.dialog_ok_h())
+    tkutil.z_end()
+}
+
+fn toeten() {
+    let rc: u64 = ulib.sys(ulib.SYS_KILL, tkbase.ask_pid, 137, 0)
+    tkutil.z_new(tkutil.ptr((&m_kill[0]) as u64))
+    tkutil.z_num(tkbase.ask_pid)
+    tkutil.z_kv(tkutil.ptr((&m_rc[0]) as u64), rc)
+    tkutil.z_end()
+    if tkbase.sel_pid == tkbase.ask_pid {
+        tkbase.sel_pid = 0
+    }
+}

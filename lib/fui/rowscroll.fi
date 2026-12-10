@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MPL-2.0
+// lib/fui/rowscroll.fi -- PIXEL SCROLL MODEL FOR ROW LISTS ON TOP OF fui.viewport (r1302 part 2).
+//
+// Row lists (tables, menus, notification and Wi-Fi lists) used to keep a whole-row `top` index, so the touchpad could only jump by
+// rows and nothing could spring at the ends. This module keeps ONE fui.viewport per list instead: its pixel offset is the single
+// truth, the old row index is derived from it (`rs_top_row`). Drawing and hit-testing both go through `rs_row_y` / `rs_row_at`, so
+// they can never disagree about where a row is -- including while the rubber band is stretched (viewport_content_y adds it).
+//
+// The caller owns the Viewport memory (>= 1024 bytes are reserved per slot in fuiscene) and calls `rs_tick` once per frame.
+
+import fui.viewport
+
+export {
+    rs_init, rs_set_geometry, rs_scroll_px, rs_can_scroll, rs_scroll_end, rs_tick, rs_moving, rs_set_top_row, rs_top_row, rs_origin_px,
+    rs_first_row, rs_row_y, rs_row_at, rs_over_px, RELEASE_HOLD_MS,
+}
+
+// viewport_tick keeps a pulled band for 60 ms after the last pull; SCROLL_END back-dates the pull by this much to release it at once.
+const RELEASE_HOLD_MS: i64 = 60
+
+fn rs_init(v: *mut viewport.Viewport) {
+    *v = viewport.viewport_new(0.0, 0.0, 1.0, 1.0, 1.0, 1.0)
+    viewport.viewport_set_bar(v, 0)
+    viewport.viewport_set_wheel_overscroll(v, true)
+}
+
+// Width stays 1 px on purpose: the list never scrolls sideways, so the viewport must not ask for a horizontal bar.
+fn rs_set_geometry(v: *mut viewport.Viewport, view_h: u64, rows: u64, row_h: u64) {
+    viewport.viewport_set_rect(v, 0.0, 0.0, 1.0, view_h as f64)
+    viewport.viewport_set_content(v, 1.0, (rows * row_h) as f64)
+}
+
+fn rs_scroll_px(v: *mut viewport.Viewport, dy: f64, now_ms: i64) {
+    viewport.viewport_drag(v, 0.0, dy, now_ms)
+}
+
+// True while a scroll by dy (> 0 = down) still moves the list; at its end the caller hands the wheel to the outer pane.
+fn rs_can_scroll(v: *mut viewport.Viewport, dy: f64) -> bool {
+    if dy > 0.0 {
+        return viewport.viewport_off_y(v) < viewport.viewport_max_y(v)
+    }
+    if dy < 0.0 {
+        return viewport.viewport_off_y(v) > 0.0
+    }
+    return false
+}
+
+fn rs_scroll_end(v: *mut viewport.Viewport, now_ms: i64) -> bool {
+    if viewport.viewport_over_y(v) == 0.0 {
+        return false
+    }
+    (*v).os_pull_t = now_ms - RELEASE_HOLD_MS
+    return true
+}
+
+fn rs_tick(v: *mut viewport.Viewport, now_ms: i64) -> bool {
+    return viewport.viewport_tick(v, now_ms)
+}
+
+fn rs_moving(v: *mut viewport.Viewport) -> bool {
+    return viewport.viewport_moving(v)
+}
+
+fn rs_set_top_row(v: *mut viewport.Viewport, row: u64, row_h: u64) {
+    viewport.viewport_set_offset(v, 0.0, (row * row_h) as f64)
+}
+
+fn rs_top_row(v: *mut viewport.Viewport, row_h: u64) -> u64 {
+    if row_h == 0 {
+        return 0
+    }
+    return (viewport.viewport_off_y(v) as u64) / row_h
+}
+
+// Where row 0 starts relative to the top of the list body (<= 0 when scrolled, > 0 while the top band is stretched).
+fn rs_origin_px(v: *mut viewport.Viewport) -> i64 {
+    let y: f64 = viewport.viewport_content_y(v) - viewport.viewport_y(v)
+    if y < 0.0 {
+        return 0 - ((0.0 - y + 0.5) as i64)
+    }
+    return (y + 0.5) as i64
+}
+
+fn rs_over_px(v: *mut viewport.Viewport) -> i64 {
+    return viewport.viewport_over_y(v) as i64
+}
+
+fn rs_first_row(v: *mut viewport.Viewport, row_h: u64) -> u64 {
+    let o: i64 = rs_origin_px(v)
+    if o >= 0 || row_h == 0 {
+        return 0
+    }
+    return ((0 - o) as u64) / row_h
+}
+
+fn rs_row_y(v: *mut viewport.Viewport, row_h: u64, row: u64) -> i64 {
+    return rs_origin_px(v) + (row * row_h) as i64
+}
+
+// Row under a y relative to the list body; negative above the first row. Callers compare against the row count themselves.
+fn rs_row_at(v: *mut viewport.Viewport, row_h: u64, y_rel: i64) -> i64 {
+    let n: i64 = y_rel - rs_origin_px(v)
+    if n < 0 || row_h == 0 {
+        return 0 - 1
+    }
+    return n / (row_h as i64)
+}

@@ -6,6 +6,8 @@
 #include <linux/firmware.h>
 #include <linux/delay.h>
 #include <linux/timekeeping.h>
+#include <linux/completion.h>
+#include <linux/interrupt.h>
 #include <osum/osum_if.h>
 
 #define SYS_WRITE 1
@@ -17,13 +19,24 @@
 #define TEST_FW_BYTES 64
 #define TEST_NS_PER_MS 1000000ULL
 #define TEST_ABSORBED_JIFFIES 9
+#define NESTED_DELAY_MS 20
+#define NESTED_SLEEP_MS 8
 #define LKPI_REAL_EPOCH_SECONDS_MIN 1700000000LL
+#define TEST_CLOCK_STEP_NS 1000ULL
+#define TEST_WALL_MS 5
+#define TEST_WALL_US 300
+#define TEST_WAIT_JIFFIES 2
+#define TEST_POLL_ROUNDS 5000
+#define TEST_CATCHUP_JIFFIES 3
+#define TEST_IRQ_LINE 7
 
 int __popcountdi2(long long value);
 int __popcountsi2(int value);
 
 static u32 checks, failures, work_runs, timer_runs, devres_released, fw_requests, fw_frees;
 static u64 fake_clock_ns;
+static u64 clock_step_ns;
+static unsigned long nested_jiffies;
 static u8 fw_frame[TEST_FRAME_BYTES] __attribute__((aligned(TEST_FRAME_BYTES)));
 static const u8 fw_payload[TEST_FW_BYTES] = { 0xde, 0xad, 0xbe, 0xef };
 static const u8 fw_hash[32] = { 1 };
@@ -74,6 +87,7 @@ static void check(bool ok, const char *what)
 
 u64 k_clock_ns(void)
 {
+	fake_clock_ns += clock_step_ns;
 	return fake_clock_ns;
 }
 
@@ -131,6 +145,15 @@ static void count_work(struct work_struct *work)
 {
 	(void)work;
 	work_runs++;
+}
+
+static void nested_delay_work(struct work_struct *work)
+{
+	unsigned long start = jiffies;
+
+	(void)work;
+	mdelay(NESTED_DELAY_MS);
+	nested_jiffies = jiffies - start;
 }
 
 static void count_timer(struct timer_list *timer)
@@ -279,6 +302,17 @@ static void skb_paths(void)
 	kfree_skb(skb);
 }
 
+static void nested_delay_paths(void)
+{
+	struct work_struct work;
+
+	INIT_WORK(&work, nested_delay_work);
+	queue_work(system_wq, &work);
+	msleep(NESTED_SLEEP_MS);
+	check(nested_jiffies >= msecs_to_jiffies(NESTED_DELAY_MS) - 1,
+	      "a delay inside a work item advances jiffies so jiffies-bounded poll loops end");
+}
+
 static void time_paths(void)
 {
 	u64 before;
@@ -302,6 +336,7 @@ static void time_paths(void)
 	check(ktime_get_ns() >= before + 10 * TEST_NS_PER_MS, "delay advances virtual time without kernel time");
 	before = ktime_get_ns();
 	check(ktime_get_ns() >= before, "time never runs backwards");
+	nested_delay_paths();
 }
 
 static void sg_paths(void)
@@ -372,6 +407,89 @@ static void bit_paths(void)
 	check(__popcountdi2(0) == 0 && __popcountdi2(-1) == 64 && __popcountsi2(0xf0f0) == 8, "popcount helpers");
 }
 
+static void wall_clock_paths(void)
+{
+	struct completion done;
+	u64 before;
+
+	clock_step_ns = TEST_CLOCK_STEP_NS;
+	before = fake_clock_ns;
+	mdelay(TEST_WALL_MS);
+	check(fake_clock_ns - before >= TEST_WALL_MS * TEST_NS_PER_MS, "mdelay waits for wall-clock time");
+	before = fake_clock_ns;
+	udelay(TEST_WALL_US);
+	check(fake_clock_ns - before >= TEST_WALL_US * NSEC_PER_USEC, "udelay waits for wall-clock time");
+	before = fake_clock_ns;
+	msleep(TEST_WALL_MS);
+	check(fake_clock_ns - before >= TEST_WALL_MS * TEST_NS_PER_MS, "msleep waits for wall-clock time");
+	init_completion(&done);
+	before = fake_clock_ns;
+	check(!wait_for_completion_timeout(&done, TEST_WAIT_JIFFIES), "an unfinished completion times out");
+	check(fake_clock_ns - before >= TEST_WAIT_JIFFIES * LKPI_NS_PER_JIFFY,
+	      "a wait timeout lasts its wall-clock time like the ucode ALIVE wait");
+	clock_step_ns = 0;
+	before = fake_clock_ns;
+	mdelay(TEST_WALL_MS);
+	check(fake_clock_ns == before, "a stopped kernel clock ends the wait instead of hanging");
+}
+
+static void poll_tick_paths(void)
+{
+	unsigned long j0;
+	int i;
+
+	clock_step_ns = 0;
+	j0 = jiffies;
+	for (i = 0; i < TEST_POLL_ROUNDS; i++)
+		lkpi_time_tick();
+	check(jiffies == j0, "polling ticks never run jiffies ahead of a stopped kernel clock");
+	fake_clock_ns = ktime_get_ns() + TEST_CATCHUP_JIFFIES * LKPI_NS_PER_JIFFY;
+	lkpi_time_tick();
+	check(jiffies >= j0 + TEST_CATCHUP_JIFFIES - 1 && jiffies <= j0 + TEST_CATCHUP_JIFFIES + 1,
+	      "a polling tick catches jiffies up with the kernel clock and no further");
+}
+
+static unsigned int sleep_irq_hits;
+static unsigned int sleep_irq_reads_while_down;
+static bool sleep_device_up;
+
+static irqreturn_t count_sleep_irq(int irq, void *dev)
+{
+	(void)irq;
+	(void)dev;
+	sleep_irq_hits++;
+	if (!sleep_device_up)
+		sleep_irq_reads_while_down++;
+	return IRQ_HANDLED;
+}
+
+static void sleep_paths(void)
+{
+	unsigned int before;
+
+	clock_step_ns = TEST_CLOCK_STEP_NS;
+	check(request_threaded_irq(TEST_IRQ_LINE, count_sleep_irq, NULL, 0, "sleep", &sleep_irq_hits) == 0,
+	      "interrupt line registered for the sleep check");
+	usleep_range(TEST_WALL_US, 2 * TEST_WALL_US);
+	msleep(TEST_WALL_MS);
+	check(sleep_irq_hits == 0 && sleep_irq_reads_while_down == 0,
+	      "sleeping during power-up, before the driver enabled interrupts, never reaches the handler");
+	lkpi_irq_set_active(&sleep_irq_hits, true);
+	sleep_device_up = true;
+	before = sleep_irq_hits;
+	usleep_range(TEST_WALL_US, 2 * TEST_WALL_US);
+	check(sleep_irq_hits > before, "usleep_range services the interrupt line once the driver enabled interrupts");
+	before = sleep_irq_hits;
+	msleep(TEST_WALL_MS);
+	check(sleep_irq_hits - before >= 2, "msleep services the interrupt line on every jiffy");
+	lkpi_irq_set_active(&sleep_irq_hits, false);
+	sleep_device_up = false;
+	msleep(TEST_WALL_MS);
+	check(sleep_irq_reads_while_down == 0, "sleeping after the driver disabled interrupts again stops the polling");
+	free_irq(TEST_IRQ_LINE, &sleep_irq_hits);
+	clock_step_ns = 0;
+}
+
 int main_entry(void)
 {
 	dma_paths();
@@ -382,6 +500,9 @@ int main_entry(void)
 	skb_paths();
 	bit_paths();
 	time_paths();
+	wall_clock_paths();
+	poll_tick_paths();
+	sleep_paths();
 	sg_paths();
 	devres_paths();
 	firmware_paths();

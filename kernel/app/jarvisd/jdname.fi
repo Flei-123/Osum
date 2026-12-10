@@ -3,14 +3,17 @@
 import std.rt
 import devname.devid
 
-export { push_current }
+export { push_current, push_hw_id }
 
 const HWID_CAP: usize = 2048
+const CH_SEMICOLON: u8 = 59
 
 static mut P_HOSTNAME: [u8; 14] = "/etc/hostname\0"
 static mut P_INSTALLED: [u8; 15] = "/etc/installed\0"
 static mut P_HWID: [u8; 11] = "/proc/hwid\0"
 static mut name_out: [u8; 64] = [0 as u8; 64]
+static mut P_HW_KEY: [u8; 4] = "hw=\0"
+static mut hw_hex: [u8; 9] = [0 as u8; 9]
 
 fn load(path: u64) -> rt.Buf {
     var b: rt.Buf = rt.buf_new()
@@ -34,4 +37,25 @@ fn push_current(out: *mut rt.Buf) {
     rt.buf_free(&file)
     rt.buf_free(&mark)
     rt.buf_free(&hw)
+}
+
+// Appends `hw=<hex8>;` (nothing without identity values in /proc/hwid).
+// Unlike the pairing key (new on every live boot) and the MAC (random on some
+// sticks) it survives reboots, so JARVIS can tell "same machine again" from
+// "new machine".
+fn push_hw_id(out: *mut rt.Buf) {
+    var hw: rt.Buf = load((&P_HWID[0]) as u64)
+    var hw_n: usize = hw.len
+    if hw_n > HWID_CAP {
+        hw_n = HWID_CAP
+    }
+    let h: u64 = devid.hw_hash(hw.ptr, hw_n as u64)
+    rt.buf_free(&hw)
+    if h == devid.HW_HASH_NONE {
+        return
+    }
+    devid.hex8(h, (&hw_hex[0]) as u64)
+    rt.buf_push_bytes(out, (&P_HW_KEY[0]) as u64, 3)
+    rt.buf_push_bytes(out, (&hw_hex[0]) as u64, 8)
+    rt.buf_push(out, CH_SEMICOLON)
 }

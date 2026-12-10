@@ -39,7 +39,7 @@ PARTS = [
     ("tooltip + toast", ["barpop"], None),
     ("desktop", ["desktop"], None),
     ("calculator", ["calc"], None),
-    ("other small (netmon, powermon, storage/disks, friends, trash, certus, demos)", ["netmon", "powermon", "storage", "disks", "freunde", "trashbin", "certus", "a11ydemo", "themetest", "scenedemo", "termfull"], None),
+    ("other small (powermon, storage/disks, friends, trash, certus, demos)", ["powermon", "storage", "disks", "freunde", "trashbin", "certus", "a11ydemo", "themetest", "scenedemo"], None),
     ("widget demo (K15 anchor)", ["widgetdemo"], None),
 ]
 OWN_WINDOW = {"taskbar", "desktop", "widgetdemo"}

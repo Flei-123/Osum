@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ipc.cap
+import lib.errno
+import gfx.fb
+import drv.hid.kbd
+import lib.kstate.ksio
+import lib.kstate
+import sched.origin
+import ipc.perm
+import drv.hid.ps2m
+import sched.sched
+import sys.sys.sxnumosum
+import sys.sysfast
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import ipc.tip
+import ui.wmplug
+import sys.sysgui.sysguidisp
+import sys.sysgui.sysguitile
+import sys.sysgui.sysguiwm
+
+fn keyfor(state: u64, arg: u64) -> u64 {
+    let cp: u64 = arg & 0xFFFFFF
+    var lay: u64 = kbd.layout(state)
+    if (arg >> 24) != 0 {
+        lay = (arg >> 24) - 1
+        if lay >= kbd.LAYOUTS {
+            return 0
+        }
+    }
+    var combo: u64 = 0
+    while combo < 4 {
+        var sc: u64 = 2
+        while sc <= 0x56 {
+            if sc != 14 && sc != 15 && sc != 72 {
+                if kbd.code_of(lay, sc, (combo & 1) != 0, (combo & 2) != 0) == cp {
+                    var found: u64 = sc
+                    if (combo & 1) != 0 {
+                        found = found | 0x200
+                    }
+                    if (combo & 2) != 0 {
+                        found = found | 0x400
+                    }
+                    return found
+                }
+            }
+            sc = sc + 1
+        }
+        combo = combo + 1
+    }
+    return 0
+}
+
+fn tipp_call(state: u64, me: u64, what: u64, a1: u64, a2: u64) -> u64 {
+    if !tip.gebaut() {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    if what == sxnumosum.TI_INFO {
+        if a1 == sxnumosum.TQ_ARMED {
+            return tip.active(state)
+        }
+        if a1 == sxnumosum.TQ_ARMPID {
+            if tip.armed(state) {
+                return tip.arm_pid(state)
+            }
+            return 0
+        }
+        if a1 == sxnumosum.TQ_USED {
+            return kstate.get(state, ksio.TIPP_OFF + 0x18)
+        }
+        if a1 == sxnumosum.TQ_TOTAL {
+            return tip.eingespeist(state)
+        }
+        if a1 == sxnumosum.TQ_DENIED {
+            return tip.denied(state)
+        }
+        if a1 == sxnumosum.TQ_ARMS {
+            return tip.arms(state)
+        }
+        if a1 == sxnumosum.TQ_LASTPID {
+            return tip.last_pid(state)
+        }
+        if a1 == sxnumosum.TQ_MAX {
+            return tip.MAX_ANSCHLAEGE
+        }
+        if a1 == sxnumosum.TQ_RECENT {
+            return tip.recent(state)
+        }
+        if a1 == sxnumosum.TQ_LOCKED {
+            return tip.is_locked(state)
+        }
+        if a1 == sxnumosum.TQ_LAYOUT {
+            return kbd.layout(state)
+        }
+        if a1 == sxnumosum.TQ_KEYFOR {
+            return keyfor(state, a2)
+        }
+        if a1 == sxnumosum.TQ_CODEOF {
+            return kbd.code_of(kbd.layout(state), a2 & 0xFF, (a2 & 0x100) != 0, (a2 & 0x200) != 0)
+        }
+        if a1 == sxnumosum.TQ_POINTER {
+            return ps2m.x(state) | (ps2m.y(state) << 32)
+        }
+        if a1 == sxnumosum.TQ_WHEEL {
+            return ps2m.wheel(state)
+        }
+        if a1 == sxnumosum.TQ_HWHEEL {
+            return ps2m.hwheel(state)
+        }
+        if a1 == sxnumosum.TQ_BUTTONS {
+            return ps2m.buttons(state)
+        }
+        return sysuser.neg(errno.E_INVAL)
+    }
+
+    if what == sxnumosum.TI_ARM {
+        if tip.locked(state) {
+            tip.deny(state)
+            return sysuser.neg(errno.E_PERM)
+        }
+        if !sysguitile.shot_may_arm(state, me) {
+            tip.deny(state)
+            return sysuser.neg(errno.E_PERM)
+        }
+        tip.arm(state, me)
+        return 0
+    }
+
+    if what == sxnumosum.TI_LOCK {
+        if a1 != 0 {
+            tip.lock(state)
+            return 0
+        }
+        if taskslot.tget(state, me, taskconst.T_EUID) == 0 {
+            tip.unlock(state)
+            return 0
+        }
+        return sysuser.neg(errno.E_PERM)
+    }
+
+    if what == sxnumosum.TI_OSK {
+        if a1 > 0xFF {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        if !perm.is_root(state, me) && !sysguiwm.is_taskbar(state, me) && !origin.is_empty(state, me) {
+            return sysuser.neg(errno.E_PERM)
+        }
+        tip.mark(state)
+        let fl: u64 = sched.irq_save()
+        kbd.on_code(state, a1)
+        sched.irq_restore(fl)
+        return 0
+    }
+
+    if what == sxnumosum.TI_REMOTE {
+        if taskslot.tget(state, me, taskconst.T_EUID) != 0 || a2 > tip.REMOTE_ADMIN {
+            tip.deny(state)
+            return sysuser.neg(errno.E_PERM)
+        }
+        tip.remote_set(state, a1, a2)
+        return 0
+    }
+
+    if what == sxnumosum.TI_DROP {
+        if tip.arm_pid(state) == me
+            || taskslot.tget(state, me, taskconst.T_EUID) == 0 {
+            tip.drop(state)
+            return 0
+        }
+        return sysuser.neg(errno.E_PERM)
+    }
+
+    if !tip.may_inject(state, me) {
+        tip.deny(state)
+        return sysuser.neg(errno.E_PERM)
+    }
+
+    if what == sxnumosum.TI_KEY {
+        tip.mark_by(state, sysfast.pid_of(state, me))
+        if a1 > 0xFF || a2 > 0xFF {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        kbd.push_hot(state, a1, a2)
+        tip.note_by(state, sysfast.pid_of(state, me))
+        return 0
+    }
+
+    if what == sxnumosum.TI_MOVE {
+        tip.mark_by(state, sysfast.pid_of(state, me))
+        if !ps2m.present(state) {
+            ps2m.adopt(state, fb.width(state), fb.height(state))
+        }
+        ps2m.set_pos(state, a1, a2)
+        tip.note_by(state, sysfast.pid_of(state, me))
+        return 0
+    }
+
+    if what == sxnumosum.TI_SCAN {
+        tip.mark_by(state, sysfast.pid_of(state, me))
+        if a1 > 0xFF {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        let fl: u64 = sched.irq_save()
+        kbd.on_code(state, a1)
+        sched.irq_restore(fl)
+        tip.note_by(state, sysfast.pid_of(state, me))
+        return 0
+    }
+
+    if what == sxnumosum.TI_WHEEL {
+        tip.mark_by(state, sysfast.pid_of(state, me))
+        let down: bool = (a1 >> 63) == 0
+        var steps: u64 = a1
+        if !down {
+            steps = (~a1) + 1
+        }
+        if steps > 64 || a2 > 1 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        while steps > 0 {
+            var chunk: u64 = steps
+            if chunk > 7 {
+                chunk = 7
+            }
+            if a2 == 1 {
+                var unit: i64 = 1
+                if !down {
+                    unit = 0 - 1
+                }
+                var k: u64 = 0
+                while k < chunk {
+                    ps2m.hwheel_add(state, unit)
+                    k = k + 1
+                }
+            } else {
+                var code: u64 = chunk
+                if !down {
+                    code = 16 - chunk
+                }
+                ps2m.usb_packet(state, ps2m.buttons(state), 0, 0, code, true)
+            }
+            steps = steps - chunk
+        }
+        tip.note_by(state, sysfast.pid_of(state, me))
+        return 0
+    }
+
+    if what == sxnumosum.TI_BUTTON {
+        tip.mark_by(state, sysfast.pid_of(state, me))
+        if a1 > 7 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        var maske: u64 = 0
+        if a2 != 0 {
+            maske = a1
+        }
+        ps2m.usb_packet(state, maske, 0, 0, 0, false)
+        tip.note_by(state, sysfast.pid_of(state, me))
+        return 0
+    }
+
+    return sysuser.neg(errno.E_INVAL)
+}
+
+fn do_plugreg(state: u64, me: u64, abi: u64, name: u64, maske: u64,
+    deadline: u64) -> u64 {
+    let buffer: u64 = sysguidisp.blockb(state) + 3904
+    var k: u64 = 0
+    while k < 16 {
+        kstate.set8(buffer + k, 0 as u8)
+        k = k + 1
+    }
+    if name != 0 && !sysuser.copy_in(state, me, buffer, name, 15) {
+        return cap.err(cap.E_INVALID)
+    }
+    let i: u64 = wmplug.reg(state, me, abi, buffer, maske, deadline)
+    if i >= wmplug.MAX_PLUG {
+        if abi != wmplug.WMP_ABI {
+            return cap.err(cap.E_UNSUPPORTED)
+        }
+        return cap.err(cap.E_EXHAUSTED)
+    }
+    return i
+}
+
+fn do_pluggrant(state: u64, me: u64, name: u64, rechte: u64) -> u64 {
+    if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
+        return cap.err(cap.E_RIGHTS)
+    }
+    let buffer: u64 = sysguidisp.blockb(state) + 3936
+    var k: u64 = 0
+    while k < 16 {
+        kstate.set8(buffer + k, 0 as u8)
+        k = k + 1
+    }
+    if !sysuser.copy_in(state, me, buffer, name, 15) {
+        return cap.err(cap.E_INVALID)
+    }
+    if !wmplug.grant(state, buffer, rechte) {
+        return cap.err(cap.E_EXHAUSTED)
+    }
+    let rights_only: u64 = rechte & 0xFFFFFFFF
+    if rights_only == 0 {
+        var i: u64 = 0
+        while i < wmplug.MAX_PLUG {
+            if wmplug.valid(state, i) && names_equal(wmplug.name_at(state, i), buffer) {
+                wmplug.unreg(state, i, wmplug.G_USER)
+            }
+            i = i + 1
+        }
+        return 0
+    }
+    var j: u64 = 0
+    while j < wmplug.MAX_PLUG {
+        if wmplug.valid(state, j) && names_equal(wmplug.name_at(state, j), buffer) {
+            wmplug.set_rights(state, j, rechte)
+        }
+        j = j + 1
+    }
+    return 0
+}
+
+fn names_equal(a: u64, b: u64) -> bool {
+    var k: u64 = 0
+    while k < 15 {
+        let ca: u64 = kstate.get8(a + k) as u64
+        let cb: u64 = kstate.get8(b + k) as u64
+        if ca != cb {
+            return false
+        }
+        if ca == 0 {
+            return true
+        }
+        k = k + 1
+    }
+    return true
+}

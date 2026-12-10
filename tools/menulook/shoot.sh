@@ -2,7 +2,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 OUT=${1:?out dir}
-PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
+PROGS="term desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 TMPD=$(mktemp -d)
 trap 'rm -rf "$TMPD"' EXIT
 mkdir -p "$OUT"

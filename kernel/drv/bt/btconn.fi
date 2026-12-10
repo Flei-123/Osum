@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// LE connect, disconnect and forget commands with link-state waits.
+
+import bt.ble
+import drv.bt.btlink
+import bt.hci
+import drv.usb.xhci
+import drv.bt.btbase
+import drv.bt.btpump
+import drv.bt.btscan
+import drv.bt.btstate
+
+const LINK_CONNECTING: u64 = 1
+const CONN_WAIT_TRIES: u64 = 3000
+const NOT_FOUND: u64 = 0xFFFFFFFF
+
+fn wait_link_change(state: u64, from: u64) -> bool {
+    var tries: u64 = 0
+    while tries < CONN_WAIT_TRIES {
+        btpump.pump_wait(state)
+        if btstate.cg(btbase.C_LINK) != from {
+            return true
+        }
+        xhci.udelay(state, 1000)
+        tries = tries + 1
+    }
+    return false
+}
+
+fn connect(state: u64, p: u64, n: u64, at: u64, pair: bool) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
+        return btbase.CMD_NONE
+    }
+    if btstate.cg(btbase.C_POWER) == 0 {
+        return btbase.CMD_OFF
+    }
+    var raw: [u8; 8] = [0 as u8; 8]
+    let pr: u64 = (&raw[0]) as u64
+    if btstate.cg(btbase.C_LINK) != btbase.LINK_NONE || !ble.parse_addr(p, at, n, pr) {
+        return btbase.CMD_BAD
+    }
+    let idx: u64 = hci.tab_find(btstate.table(), pr)
+    if idx == NOT_FOUND {
+        return btbase.CMD_BAD
+    }
+    let flags: u64 = hci.rec_flags(hci.tab_rec(btstate.table(), idx))
+    if flags & hci.FLAG_LE == 0 {
+        return btbase.CMD_BAD
+    }
+    btstate.cs(btbase.C_LEAUTO, 0)
+    let _s: u64 = btscan.stop_le_scan(state)
+    let rnd: u64 = (flags & hci.FLAG_RANDOM) >> 1
+    btlink.want(pair || btlink.is_bonded(state, rnd, pr))
+    let len: u64 = ble.build_create_conn(btstate.frame() + btbase.F_CMD, pr, (flags & hci.FLAG_RANDOM) >> 1, btbase.LE_INTERVAL, btbase.LE_WINDOW)
+    let seq0: u64 = btstate.cg(btbase.C_CSSEQ)
+    btstate.cs(btbase.C_LINK, LINK_CONNECTING)
+    if !btpump.send(state, len) || btpump.wait_cs(state, ble.OP_LE_CREATE_CONN, seq0) != 0 {
+        btstate.cs(btbase.C_LINK, btbase.LINK_NONE)
+        return btbase.CMD_FAIL
+    }
+    if !wait_link_change(state, LINK_CONNECTING) {
+        let nc: u64 = ble.build_create_conn_cancel(btstate.frame() + btbase.F_CMD)
+        let _c: u64 = btscan.le_command(state, nc, ble.OP_LE_CREATE_CONN_CANCEL)
+        btstate.cs(btbase.C_LINK, btbase.LINK_NONE)
+        btstate.cs(btbase.C_LINKFAIL, btstate.cg(btbase.C_LINKFAIL) + 1)
+        return btbase.CMD_FAIL
+    }
+    if btstate.cg(btbase.C_LINK) != btbase.LINK_UP {
+        return btbase.CMD_FAIL
+    }
+    return btbase.CMD_OK
+}
+
+fn disconnect(state: u64) -> u64 {
+    if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
+        return btbase.CMD_NONE
+    }
+    if btstate.cg(btbase.C_LINK) != btbase.LINK_UP {
+        return btbase.CMD_OK
+    }
+    let len: u64 = ble.build_disconnect(btstate.frame() + btbase.F_CMD, btstate.cg(btbase.C_HANDLE))
+    let seq0: u64 = btstate.cg(btbase.C_CSSEQ)
+    if !btpump.send(state, len) || btpump.wait_cs(state, ble.OP_DISCONNECT, seq0) != 0 {
+        return btbase.CMD_FAIL
+    }
+    if !wait_link_change(state, btbase.LINK_UP) {
+        return btbase.CMD_FAIL
+    }
+    return btbase.CMD_OK
+}
+
+fn forget(state: u64, p: u64, n: u64) -> u64 {
+    var raw: [u8; 8] = [0 as u8; 8]
+    if !ble.parse_addr(p, 7, n, (&raw[0]) as u64) {
+        return btbase.CMD_BAD
+    }
+    if !btlink.forget(state, (&raw[0]) as u64) {
+        return btbase.CMD_BAD
+    }
+    return btbase.CMD_OK
+}

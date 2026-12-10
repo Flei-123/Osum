@@ -19,8 +19,9 @@ done
 DEVICE_BASES_FILE=tools/ota/device-bases.txt
 export HP_BASE=${HP_BASE:-$(grep -v '^$' "$DEVICE_BASES_FILE" | tr '\n' ' ')}
 export HP_REF=${HP_REF:-origin/main}
-export HP_SKIP_EXTRAS="/etc/jarvis/permissions.conf ${HP_SKIP_EXTRAS:-}"
-unset FEED_ROOT HP_DEV
+export HP_SKIP_EXTRAS=${HP_SKIP_EXTRAS:-}
+unset FEED_ROOT
+export HP_DEV=1
 export HEAVY_TIMELIMIT=${HEAVY_TIMELIMIT:-90}
 FEED_URL=${FEED_URL:-$BRAND_FEED}
 MIN_BASE_PROGRAMS=100
@@ -40,7 +41,7 @@ LOG=$(mktemp)
 trap 'rm -f "$LOG"' EXIT
 echo "publish-dev: bases ${#BASES[@]} (primary $PRIMARY_BASE, $PROGRAMS programs), ref $HP_REF $DRY"
 HEAVY=${HEAVY_BIN:-/root/jarvis/bin/heavy}
-"$HEAVY" bash tools/ota/republish-hp.sh "$NOTES" $DRY 2>&1 | tee "$LOG" | grep -E '^(republish-hp|verify OK|VERZEICHNIS|package feed|published|\(dry|publish)' || true
+"$HEAVY" bash tools/ota/republish-hp.sh "$NOTES" $DRY 2>&1 | tee "$LOG" | grep -E '^(republish-hp|stage-firmware|verify OK|VERZEICHNIS|package feed|published|\(dry|publish)' || true
 grep -q '^verify OK' "$LOG" || { tail -20 "$LOG"; fail "no 'verify OK' from the publisher (see output above)"; }
 grep -q '^package feed unchanged' "$LOG" || fail "package feed check missing"
 if [ -n "$DRY" ]; then

@@ -328,7 +328,7 @@ unten in der Lückenliste.
 
 **Rechte und Eigentümer werden von der alten Datei übernommen.** Der
 erste Lauf dieser Runde produzierte sonst `/etc/shadow 600 0 1000`, also
-`root:justin`: das setuid-Bit setzt die wirksame **Benutzer**kennung auf
+`root:tester`: das setuid-Bit setzt die wirksame **Benutzer**kennung auf
 0, die wirksame **Gruppe** bleibt die des Menschen davor, und
 `perm.on_create` nimmt beide. Mit `0600` ist das nicht ausnutzbar — beim
 nächsten `chmod 0640` wäre es eine offene Tür.
@@ -461,8 +461,8 @@ Ehrlich und einzeln, so wie K13 es vorgemacht hat:
 7. **Kein `newgrp`, kein Gruppenpasswort**, kein `usermod`/`groupadd`.
    Benutzer und Gruppen entstehen im Abbild (`mkfs.py`) oder mit einem
    Editor.
-8. **`su -c` nimmt keine Zeichenkette mit Shell-Syntax.** `su justin -c
-   /bin/id` läuft, `su justin -c "a | b"` nicht — die Shell dieses
+8. **`su -c` nimmt keine Zeichenkette mit Shell-Syntax.** `su tester -c
+   /bin/id` läuft, `su tester -c "a | b"` nicht — die Shell dieses
    Systems kennt kein `-c`, an das man sie weiterreichen könnte.
 9. **Argon2id fehlt**, siehe Abschnitt 4. Der Kostenfaktor ist die
    richtige Bauart mit einer Zahl, die zu dieser Maschine passt, und

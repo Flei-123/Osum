@@ -22,9 +22,9 @@ O="python3 -I tools/odbc/odbc.py --port unix:$T/odb.sock --token-file ${ODB_TOKE
 
 desktop_copy() {
     cp --reflink=auto "$1" "$T/disk.img"
-    mcopy -n -i "$T/disk.img@@1M" ::limine.conf "$T/limine.conf" || return 1
-    sed -i 's/ anmeldung//' "$T/limine.conf"
-    mcopy -D o -i "$T/disk.img@@1M" "$T/limine.conf" ::limine.conf
+    mcopy -n -i "$T/disk.img@@1M" ::osboot.cfg "$T/osboot.cfg" || return 1
+    sed -i 's/ anmeldung//' "$T/osboot.cfg"
+    mcopy -D o -i "$T/disk.img@@1M" "$T/osboot.cfg" ::osboot.cfg
 }
 
 measure() {

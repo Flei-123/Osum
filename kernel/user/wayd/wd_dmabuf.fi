@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.errno
+import libc.kcall
+import wlproto
+import wl_msg
+import wayd.wd_sysno
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_errors
+import wayd.wd_netio
+import wayd.wd_gem
+import wayd.wd_trace
+import wayd.wd_paint
+
+export { enable, enabled, on_bound, on_dmabuf, on_params, on_feedback, buffer_gone, sync_buffer }
+
+const FORMAT_ARGB8888: u64 = 0x34325241
+const FORMAT_XRGB8888: u64 = 0x34325258
+const SHM_ARGB8888: u64 = 0
+const SHM_XRGB8888: u64 = 1
+const MODIFIER_INVALID_HI: u64 = 0x00FFFFFF
+const MODIFIER_INVALID_LO: u64 = 0xFFFFFFFF
+const TABLE_BYTES: u64 = 32
+const ENTRY_BYTES: u64 = 16
+const RENDER_DEVICE: u64 = 0xE280
+const DEVICE_BYTES: u64 = 8
+const FORMAT_INDICES: u64 = 0x00010000
+const INDICES_BYTES: u64 = 4
+const VERSION_FEEDBACK: u64 = 4
+const SERVER_ID_BASE: u64 = 0xFF000000
+const MAX_WIDTH: u64 = 16384
+const MAX_HEIGHT: u64 = 4096
+const MAX_STRIDE: u64 = 65536
+const BYTES_PER_PIXEL: u64 = 4
+const PARAM_USED: u64 = 1
+const PARAM_PLANE_SET: u64 = 2
+const PARAM_MODIFIER_BAD: u64 = 4
+const MAP_FAILED_FLOOR: u64 = 0xFFFFFFFFFFFF0000
+
+static mut active: bool = false
+static mut table_fd: u64 = 0
+static mut table_tried: bool = false
+static mut table_name: [u8; 8] = "dmabuf\0\0"
+static mut table_data: [u8; 32] = [0 as u8; 32]
+static mut message: [u8; 16] = [0 as u8; 16]
+static mut next_server_id: u64 = 0
+
+fn enable() {
+    active = true
+}
+
+fn enabled() -> bool {
+    return active
+}
+
+fn close_fd(fd: u64) {
+    if fd != 0 {
+        ulib.sys(wd_sysno.SYS_CLOSE, fd, 0, 0)
+    }
+}
+
+fn fill_table() {
+    wl_msg.put32((&table_data[0 as usize]) as u64, FORMAT_ARGB8888)
+    wl_msg.put32((&table_data[ENTRY_BYTES as usize]) as u64, FORMAT_XRGB8888)
+}
+
+fn make_table_fd() -> u64 {
+    let fd: u64 = ulib.sys(wd_sysno.SYS_MEMFD_CREATE, (&table_name[0 as usize]) as u64, 0, 0)
+    if errno.is_error(fd) {
+        return 0
+    }
+    fill_table()
+    let wrote: u64 = ulib.sys(wd_sysno.SYS_WRITE, fd, (&table_data[0 as usize]) as u64, TABLE_BYTES)
+    if errno.is_error(wrote) || wrote != TABLE_BYTES {
+        close_fd(fd)
+        return 0
+    }
+    return fd
+}
+
+fn table() -> u64 {
+    if table_fd == 0 && !table_tried {
+        table_tried = true
+        table_fd = make_table_fd()
+    }
+    return table_fd
+}
+
+fn send_table(c: u64, fid: u64) {
+    let fd: u64 = table()
+    if fd == 0 {
+        return
+    }
+    let base: u64 = (&message[0 as usize]) as u64
+    let _b: u64 = wl_msg.begin(base, 0, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_FORMAT_TABLE)
+    wl_msg.arg(TABLE_BYTES)
+    wd_netio.send_fd_msg(c, base, wl_msg.end(), fd)
+}
+
+fn send_device(c: u64, fid: u64, op: u64) {
+    let p: u64 = wd_wire.ev_begin(c, fid, op)
+    wd_wire.ev_arg(c, p, 0, DEVICE_BYTES)
+    wd_wire.ev_arg(c, p, 1, RENDER_DEVICE)
+    wd_wire.ev_arg(c, p, 2, 0)
+    wd_wire.ev_end(c, p, 3)
+}
+
+fn send_plain(c: u64, fid: u64, op: u64, v: u64, args: u64) {
+    let p: u64 = wd_wire.ev_begin(c, fid, op)
+    if args != 0 {
+        wd_wire.ev_arg(c, p, 0, v)
+    }
+    wd_wire.ev_end(c, p, args)
+}
+
+fn send_feedback(c: u64, fid: u64) {
+    send_table(c, fid)
+    send_device(c, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_MAIN_DEVICE)
+    send_device(c, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_TARGET_DEVICE)
+    send_plain(c, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FLAGS, 0, 1)
+    let p: u64 = wd_wire.ev_begin(c, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_FORMATS)
+    wd_wire.ev_arg(c, p, 0, INDICES_BYTES)
+    wd_wire.ev_arg(c, p, 1, FORMAT_INDICES)
+    wd_wire.ev_end(c, p, 2)
+    send_plain(c, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_TRANCHE_DONE, 0, 0)
+    send_plain(c, fid, wlproto.EV_ZWP_LINUX_DMABUF_FEEDBACK_V1_DONE, 0, 0)
+}
+
+fn send_legacy_format(c: u64, nid: u64, format: u64) {
+    let pf: u64 = wd_wire.ev_begin(c, nid, wlproto.EV_ZWP_LINUX_DMABUF_V1_FORMAT)
+    wd_wire.ev_arg(c, pf, 0, format)
+    wd_wire.ev_end(c, pf, 1)
+    let pm: u64 = wd_wire.ev_begin(c, nid, wlproto.EV_ZWP_LINUX_DMABUF_V1_MODIFIER)
+    wd_wire.ev_arg(c, pm, 0, format)
+    wd_wire.ev_arg(c, pm, 1, 0)
+    wd_wire.ev_arg(c, pm, 2, 0)
+    wd_wire.ev_end(c, pm, 3)
+}
+
+fn on_bound(c: u64, nid: u64, version: u64) {
+    if version >= VERSION_FEEDBACK {
+        return
+    }
+    send_legacy_format(c, nid, FORMAT_ARGB8888)
+    send_legacy_format(c, nid, FORMAT_XRGB8888)
+}
+
+fn on_dmabuf(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_ZWP_LINUX_DMABUF_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_ZWP_LINUX_DMABUF_V1_CREATE_PARAMS {
+        if wd_objtab.obj_new(c, wd_wire.rd32(argp), wlproto.IF_ZWP_LINUX_BUFFER_PARAMS_V1) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+        }
+        return
+    }
+    if op == wlproto.RQ_ZWP_LINUX_DMABUF_V1_GET_DEFAULT_FEEDBACK || op == wlproto.RQ_ZWP_LINUX_DMABUF_V1_GET_SURFACE_FEEDBACK {
+        let fid: u64 = wd_wire.rd32(argp)
+        if wd_objtab.obj_new(c, fid, wlproto.IF_ZWP_LINUX_DMABUF_FEEDBACK_V1) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        send_feedback(c, fid)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_feedback(c: u64, id: u64, op: u64) {
+    if op == wlproto.RQ_ZWP_LINUX_DMABUF_FEEDBACK_V1_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn modifier_is_usable(hi: u64, lo: u64) -> bool {
+    return (hi == 0 && lo == 0) || (hi == MODIFIER_INVALID_HI && lo == MODIFIER_INVALID_LO)
+}
+
+fn param_add(c: u64, id: u64, argp: u64, fd: u64) {
+    let flags: u64 = wd_objtab.obj_get(c, id, wd_state.O_D)
+    if fd == 0 {
+        wd_errors.send_error(c, id, wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_INCOMPLETE)
+        return
+    }
+    if wd_wire.rd32(argp) != 0 {
+        close_fd(fd)
+        wd_errors.send_error(c, id, wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_PLANE_IDX)
+        return
+    }
+    if (flags & PARAM_PLANE_SET) != 0 {
+        close_fd(fd)
+        wd_errors.send_error(c, id, wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_PLANE_SET)
+        return
+    }
+    var next: u64 = flags | PARAM_PLANE_SET
+    if !modifier_is_usable(wd_wire.rd32(argp + 12), wd_wire.rd32(argp + 16)) {
+        next = next | PARAM_MODIFIER_BAD
+    }
+    wd_objtab.obj_set(c, id, wd_state.O_A, fd)
+    wd_objtab.obj_set(c, id, wd_state.O_B, wd_wire.rd32(argp + 4))
+    wd_objtab.obj_set(c, id, wd_state.O_C, wd_wire.rd32(argp + 8))
+    wd_objtab.obj_set(c, id, wd_state.O_D, next)
+}
+
+fn shm_format_of(format: u64) -> u64 {
+    if format == FORMAT_ARGB8888 {
+        return SHM_ARGB8888
+    }
+    return SHM_XRGB8888
+}
+
+fn geometry_error(w: u64, h: u64, format: u64, stride: u64) -> u64 {
+    if w == 0 || h == 0 || w > MAX_WIDTH || h > MAX_HEIGHT {
+        return wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_INVALID_DIMENSIONS
+    }
+    if format != FORMAT_ARGB8888 && format != FORMAT_XRGB8888 {
+        return wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_INVALID_FORMAT
+    }
+    if stride < w * BYTES_PER_PIXEL || stride > MAX_STRIDE {
+        return wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_OUT_OF_BOUNDS
+    }
+    return 0
+}
+
+fn make_buffer(c: u64, id: u64, bid: u64, w: u64, h: u64, format: u64) -> bool {
+    let fd: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+    let offset: u64 = wd_objtab.obj_get(c, id, wd_state.O_B)
+    let stride: u64 = wd_objtab.obj_get(c, id, wd_state.O_C)
+    let len: u64 = offset + stride * h
+    let addr: u64 = kcall.map_fd(len, wd_sysno.PROT_READ, wd_sysno.MAP_SHARED, fd, 0)
+    if addr == 0 || addr > MAP_FAILED_FLOOR {
+        return false
+    }
+    let handle: u64 = wd_gem.import_fd(fd)
+    if handle == 0 || wd_objtab.obj_new(c, bid, wlproto.IF_WL_BUFFER) >= wd_state.MAX_OBJ {
+        ulib.sys(wd_sysno.SYS_MUNMAP, addr, len, 0)
+        return false
+    }
+    wd_objtab.obj_set(c, bid, wd_state.O_A, addr + offset)
+    wd_objtab.obj_set(c, bid, wd_state.O_B, w)
+    wd_objtab.obj_set(c, bid, wd_state.O_C, h)
+    wd_objtab.obj_set(c, bid, wd_state.O_D, stride)
+    wd_objtab.obj_set(c, bid, wd_state.O_E, addr)
+    wd_objtab.obj_set(c, bid, wd_state.O_F, len)
+    wd_objtab.aux_set(c, bid, shm_format_of(format))
+    wd_gem.bind_slot(c, wd_objtab.obj_find(c, bid), handle)
+    return true
+}
+
+fn finish_param(c: u64, id: u64) {
+    close_fd(wd_objtab.obj_get(c, id, wd_state.O_A))
+    wd_objtab.obj_set(c, id, wd_state.O_A, 0)
+}
+
+fn server_id() -> u64 {
+    next_server_id = next_server_id + 1
+    return SERVER_ID_BASE + next_server_id
+}
+
+fn param_create(c: u64, id: u64, argp: u64, immediate: bool) {
+    var a: u64 = argp
+    var bid: u64 = 0
+    if immediate {
+        bid = wd_wire.rd32(argp)
+        a = argp + 4
+    }
+    let flags: u64 = wd_objtab.obj_get(c, id, wd_state.O_D)
+    wd_objtab.obj_set(c, id, wd_state.O_D, flags | PARAM_USED)
+    if (flags & PARAM_PLANE_SET) == 0 {
+        wd_errors.send_error(c, id, wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_INCOMPLETE)
+        return
+    }
+    let w: u64 = wd_wire.rd32(a)
+    let h: u64 = wd_wire.rd32(a + 4)
+    let format: u64 = wd_wire.rd32(a + 8)
+    let bad: u64 = geometry_error(w, h, format, wd_objtab.obj_get(c, id, wd_state.O_C))
+    if bad != 0 {
+        wd_errors.send_error(c, id, bad)
+        return
+    }
+    if !immediate {
+        bid = server_id()
+    }
+    let ok: bool = (flags & PARAM_MODIFIER_BAD) == 0 && make_buffer(c, id, bid, w, h, format)
+    finish_param(c, id)
+    if immediate && !ok {
+        wd_errors.send_error(c, id, wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_INVALID_WL_BUFFER)
+        return
+    }
+    if immediate {
+        return
+    }
+    if ok {
+        let p: u64 = wd_wire.ev_begin(c, id, wlproto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_CREATED)
+        wd_wire.ev_arg(c, p, 0, bid)
+        wd_wire.ev_end(c, p, 1)
+        return
+    }
+    send_plain(c, id, wlproto.EV_ZWP_LINUX_BUFFER_PARAMS_V1_FAILED, 0, 0)
+}
+
+fn on_params(c: u64, id: u64, op: u64, argp: u64, fd: u64) {
+    if op == wlproto.RQ_ZWP_LINUX_BUFFER_PARAMS_V1_DESTROY {
+        finish_param(c, id)
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if (wd_objtab.obj_get(c, id, wd_state.O_D) & PARAM_USED) != 0 {
+        close_fd(fd)
+        wd_errors.send_error(c, id, wlproto.ERR_ZWP_LINUX_BUFFER_PARAMS_V1_ALREADY_USED)
+        return
+    }
+    if op == wlproto.RQ_ZWP_LINUX_BUFFER_PARAMS_V1_ADD {
+        param_add(c, id, argp, fd)
+        return
+    }
+    if op == wlproto.RQ_ZWP_LINUX_BUFFER_PARAMS_V1_CREATE {
+        param_create(c, id, argp, false)
+        return
+    }
+    if op == wlproto.RQ_ZWP_LINUX_BUFFER_PARAMS_V1_CREATE_IMMED {
+        param_create(c, id, argp, true)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn buffer_gone(c: u64, bid: u64) {
+    wd_gem.release_slot(c, wd_objtab.obj_find(c, bid))
+}
+
+fn sync_buffer(c: u64, bid: u64) {
+    if bid == 0 {
+        return
+    }
+    let slot: u64 = wd_objtab.obj_find(c, bid)
+    let handle: u64 = wd_gem.handle_of(c, slot)
+    if handle == 0 {
+        return
+    }
+    let ok: bool = wd_gem.pull(handle, wd_objtab.obj_get(c, bid, wd_state.O_B), wd_objtab.obj_get(c, bid, wd_state.O_C), wd_objtab.obj_get(c, bid, wd_state.O_D))
+    if !ok {
+        wd_state.n_bad = wd_state.n_bad + 1
+        return
+    }
+    trace_sample(c, bid, handle)
+}
+
+fn trace_sample(c: u64, bid: u64, handle: u64) {
+    if !wd_state.trace_on {
+        return
+    }
+    var tag: [u8; 5] = "dmpx\0"
+    let base: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
+    let w: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let h: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let stride: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
+    wd_trace.trace_line((&tag[0 as usize]) as u64, c, bid, handle, wd_paint.rd32_at(base + (h / 2) * stride + (w / 2) * BYTES_PER_PIXEL))
+}

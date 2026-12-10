@@ -4,10 +4,11 @@ profile app
 import ulib
 import libc.text
 import netui.netui
-import wlanconf
+import wlanprofstore
+import wlanprof.scanline
 
 export {
-    refresh, probe, link_state, blob, ssid_at, needs_password, seed_fake,
+    refresh, probe, link_state, blob, ssid_at, needs_password, needs_eap, seed_fake,
     LINK_NO_DRIVER, LINK_IDLE, LINK_UP
 }
 
@@ -21,10 +22,11 @@ static mut p_proc: [u8; 11] = "/proc/wlan\0"
 static mut raw: [u8; 3008] = [0 as u8; 3008]
 static mut out: [u8; 904] = [0 as u8; 904]
 static mut ssid_buf: [u8; 40] = [0 as u8; 40]
-static mut saved: [u8; 40] = [0 as u8; 40]
 static mut word_open: [u8; 8] = "Open\0\0\0\0"
 static mut word_secured: [u8; 8] = "Secured\0"
 static mut word_saved: [u8; 8] = "Saved\0\0\0"
+// Same word in every UI language (Windows and Android show it untranslated too).
+static mut word_enterprise: [u8; 11] = "Enterprise\0"
 static mut link: u64 = 0
 
 fn read_proc() -> u64 {
@@ -82,6 +84,9 @@ fn sec_of(at: u64, n: u64) -> u64 {
             if c0 == 119 as u8 && c1 == 101 as u8 {
                 return netui.SC_WEP
             }
+            if c0 == 101 as u8 && c1 == 97 as u8 && c2 == 112 as u8 {
+                return netui.SC_ENTERPRISE
+            }
             if c0 == 119 as u8 && c1 == 112 as u8 && c2 == 97 as u8 {
                 let c3: u8 = raw[(i + 7) as usize]
                 if c3 == 50 as u8 && raw[(i + 8) as usize] == 43 as u8 {
@@ -103,30 +108,7 @@ fn sec_of(at: u64, n: u64) -> u64 {
 }
 
 fn rssi_of(at: u64, n: u64) -> i64 {
-    var i: u64 = at
-    while i + 6 < n && raw[(i) as usize] != 10 as u8 {
-        if raw[(i) as usize] == 114 as u8 && raw[(i + 1) as usize] == 115 as u8
-            && raw[(i + 2) as usize] == 115 as u8 && raw[(i + 3) as usize] == 105 as u8
-            && raw[(i + 4) as usize] == 61 as u8 {
-            var j: u64 = i + 5
-            var neg: bool = false
-            if raw[(j) as usize] == 45 as u8 {
-                neg = true
-                j = j + 1
-            }
-            var v: i64 = 0
-            while j < n && raw[(j) as usize] >= 48 as u8 && raw[(j) as usize] <= 57 as u8 {
-                v = v * 10 + (raw[(j) as usize] as i64 - 48)
-                j = j + 1
-            }
-            if neg {
-                return 0 - v
-            }
-            return v
-        }
-        i = i + 1
-    }
-    return 0 - 90
+    return scanline.rssi_of((&raw[0 as usize]) as u64, at, n)
 }
 
 fn link_state() -> u64 {
@@ -152,20 +134,43 @@ fn needs_password(rank: u64) -> bool {
     return netui.sec_needs_password(netui.sec_class(netui.list_sec(rank)))
 }
 
+fn needs_eap(rank: u64) -> bool {
+    return netui.sec_needs_eap(netui.sec_class(netui.list_sec(rank)))
+}
+
+// Start of the fields part of a scan line: the LAST " ch=" before the line end. SSIDs may contain spaces
+// (and even " ch=" or " sec="), the fields written by lib/wlan/scanfmt.fi always come after the SSID.
+fn fields_at(at: u64, n: u64) -> u64 {
+    var end: u64 = at
+    while end < n && raw[(end) as usize] != 10 as u8 {
+        end = end + 1
+    }
+    var i: u64 = end
+    while i >= at + 4 {
+        let k: u64 = i - 4
+        if raw[(k) as usize] == 32 as u8 && raw[(k + 1) as usize] == 99 as u8
+            && raw[(k + 2) as usize] == 104 as u8 && raw[(k + 3) as usize] == 61 as u8 {
+            return k
+        }
+        i = i - 1
+    }
+    return end
+}
 fn add_ssid(at: u64, n: u64) {
     var s: [u8; 40] = [0 as u8; 40]
+    let fields: u64 = fields_at(at, n)
     var l: u64 = 0
     var i: u64 = at
-    while i < n && raw[(i) as usize] != 32 as u8 && raw[(i) as usize] != 10 as u8 && l < 32 {
+    while i < fields && l < 32 {
         s[(l) as usize] = raw[(i) as usize]
         l = l + 1
         i = i + 1
     }
     var known: u64 = 0
-    if saved[0 as usize] != 0 as u8 && ulib.streq((&s[0 as usize]) as u64, (&saved[0 as usize]) as u64) {
+    if wlanprofstore.known((&s[0 as usize]) as u64) {
         known = 1
     }
-    let _a: bool = netui.list_add((&s[0 as usize]) as u64, l, rssi_of(at, n), sec_of(at, n), known)
+    let _a: bool = netui.list_add((&s[0 as usize]) as u64, l, rssi_of(fields, n), sec_of(fields, n), known)
 }
 
 fn put_out(o: u64, c: u8) -> u64 {
@@ -194,6 +199,8 @@ fn build_blob(w_open: u64, w_sec: u64, w_saved: u64) {
         o = put_out(o, 9 as u8)
         if netui.list_known(r) {
             o = put_word(o, w_saved)
+        } else if needs_eap(r) {
+            o = put_word(o, (&word_enterprise[0 as usize]) as u64)
         } else if needs_password(r) {
             o = put_word(o, w_sec)
         } else {
@@ -229,7 +236,7 @@ fn probe() -> u64 {
 
 fn refresh(w_open: u64, w_sec: u64, w_saved: u64) {
     let n: u64 = read_proc()
-    let _s: bool = wlanconf.saved_ssid((&saved[0 as usize]) as u64, 33)
+    let _p: u64 = wlanprofstore.load()
     netui.list_clear()
     link = link_of(n)
     var i: u64 = 0

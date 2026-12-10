@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import fs.deferfree
+import fs.dirindex
+import fs.freecount
+import fs.iattr
+import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.kssec
+import libc.octets
+import fs.ofsj
+import libc.regio
+import fs.wbscope
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscdirop
+import fs.fs.fscwritescan
+import fs.fs.fscentry
+import fs.fs.fscgeom
+import fs.fs.fscpath
+
+const INODES_PER_BLOCK: u64 = 4
+
+const INODE_SIZE_V3: u64 = 256
+
+const IPB_V3: u64 = 2 // 512 / 256
+
+const DIRENT_V3: u64 = 264 // 8 Oktette Inodenummer + 256 Oktette Name
+
+const NAME_V3: u64 = 256
+
+const RENAME_NOREPLACE: u64 = 1
+
+const RENAME_EXCHANGE: u64 = 2
+
+const EEXIST: u64 = 17
+
+const EIO: u64 = 5
+
+fn rename_path(state: u64, from: u64, to: u64) -> u64 {
+    return rename_path_mode(state, from, to, 0)
+}
+
+fn rename_path_mode(state: u64, from: u64, to: u64, mode: u64) -> u64 {
+    let flags: u64 = fscgeom.lock_only(state)
+    let scoped: bool = wbscope.begin(state)
+    let r: u64 = rename_path_run(state, from, to, mode)
+    let flushed: bool = wbscope.finish(state, scoped)
+    fscgeom.unlock_only(state, flags)
+    if r == 0 && !flushed {
+        return EIO
+    }
+    return r
+}
+
+fn rename_path_run(state: u64, from: u64, to: u64, mode: u64) -> u64 {
+    let oldname: u64 = state + ksfs.OFS3_OFF + ksfs.OP_OLD
+    let newname: u64 = state + ksfs.OFS3_OFF + ksfs.OP_NEW
+    let flags: u64 = fscgeom.enter(state)
+    fscentry.reclaim_due(state)
+    let odir: u64 = fscpath.parent_of(state, from, oldname)
+    if odir == 0 {
+        fscgeom.leave(state, flags)
+        return fscbase.ENOENT
+    }
+    let ino: u64 = fscwritescan.dir_find(state, odir, oldname)
+    if ino == 0 {
+        fscgeom.leave(state, flags)
+        return fscbase.ENOENT
+    }
+    let ndir: u64 = fscpath.parent_of(state, to, newname)
+    if ndir == 0 {
+        fscgeom.leave(state, flags)
+        return fscbase.ENOENT
+    }
+    let ex: u64 = fscwritescan.dir_find(state, ndir, newname)
+    if mode == RENAME_EXCHANGE {
+        let xr: u64 = fscpath.rename_exchange(state, odir, oldname, ino, ndir, newname, ex)
+        fscgeom.leave(state, flags)
+        return xr
+    }
+    if ex != 0 {
+        if ex == ino {
+            fscgeom.leave(state, flags)
+            return 0
+        }
+        if (mode & RENAME_NOREPLACE) != 0 {
+            fscgeom.leave(state, flags)
+            return EEXIST
+        }
+    }
+    if fscattr.inode_type(state, ino) == fscbase.T_DIR && fscpath.dir_inside(state, ndir, ino) {
+        fscgeom.leave(state, flags)
+        return fscbase.EINVAL
+    }
+    if ex != 0 {
+        let bad: u64 = fscpath.replace_check(state, ino, ex)
+        if bad != 0 {
+            fscgeom.leave(state, flags)
+            return bad
+        }
+        fscpath.replace_remove(state, ndir, newname, ex)
+    }
+    if odir == ndir && fscdirop.dir_rename_inplace(state, odir, oldname, newname) {
+        fscgeom.leave(state, flags)
+        return 0
+    }
+    if !fscdirop.dir_add(state, ndir, newname, ino) {
+        fscgeom.leave(state, flags)
+        return fscbase.ENOSPC
+    }
+    if fscdirop.rename_needs_barrier(state, odir, ndir, oldname) {
+        wbscope.barrier(state)
+    }
+    if fscdirop.dir_remove(state, odir, oldname) == 0 {
+        fscdirop.dir_remove(state, ndir, newname)
+        fscgeom.leave(state, flags)
+        return fscbase.ENOENT
+    }
+    if fscattr.inode_type(state, ino) == fscbase.T_DIR && odir != ndir {
+        fscpath.reparent_dir(state, ino, ndir)
+    }
+    fscgeom.leave(state, flags)
+    return 0
+}
+
+// ============================================== RUNDE INSTALL: link
+fn link_path(state: u64, from: u64, to: u64) -> u64 {
+    let newname: u64 = state + ksfs.OFS3_OFF + ksfs.OP_NEW
+    let flags: u64 = fscgeom.enter(state)
+    let ino: u64 = fscpath.path(state, from)
+    if ino == 0 {
+        fscgeom.leave(state, flags)
+        return 2 // ENOENT
+    }
+    if fscattr.inode_type(state, ino) != fscbase.T_FILE {
+        fscgeom.leave(state, flags)
+        return 1
+    }
+    let ndir: u64 = fscpath.parent_of(state, to, newname)
+    if ndir == 0 {
+        fscgeom.leave(state, flags)
+        return 2
+    }
+    if fscwritescan.dir_find(state, ndir, newname) != 0 {
+        fscgeom.leave(state, flags)
+        return 17 // EEXIST
+    }
+    if !fscdirop.dir_add(state, ndir, newname, ino) {
+        fscgeom.leave(state, flags)
+        return 28 // ENOSPC
+    }
+    fscattr.inode_set(state, ino, fscbase.I_NLINK, fscattr.inode_get(state, ino, fscbase.I_NLINK) + 1)
+    fscgeom.leave(state, flags)
+    return 0
+}
+
+// ------------------------------------------------------ format and mount
+
+fn format(state: u64) -> bool {
+    var v: u64 = fscbase.OFS_V2
+    if kstate.mode_on(state, ksfs.O_OFS3FMT) {
+        v = fscbase.OFS_V3
+    }
+    return format_as(state, v, fscbase.INODE_COUNT)
+}
+
+fn format_as(state: u64, v: u64, inodes: u64) -> bool {
+    ofsj.disable(state)
+    let flags: u64 = fscgeom.enter(state)
+    dirindex.reset()
+    iattr.flush()
+    deferfree.reset(state)
+    freecount.invalidate()
+    kstate.set(state, ksmem.K13_OFF + kssec.U_FSVER, v)
+    let total: u64 = blk.blocks(state)
+    var isz: u64 = fscbase.INODE_SIZE
+    var ipb: u64 = INODES_PER_BLOCK
+    var dent: u64 = fscbase.DIRENT
+    var nlen: u64 = fscbase.NAME_LEN
+    if v >= fscbase.OFS_V3 {
+        isz = INODE_SIZE_V3
+        ipb = IPB_V3
+        dent = DIRENT_V3
+        nlen = NAME_V3
+    }
+    var bmb: u64 = 1
+    if v >= fscbase.OFS_V3 {
+        bmb = (total + fscbase.BITS_PER_BLOCK - 1) / fscbase.BITS_PER_BLOCK
+        if bmb == 0 {
+            bmb = 1
+        }
+    }
+    let bms: u64 = fscbase.BITMAP_BLOCK
+    let itab: u64 = bms + bmb
+    let itb: u64 = (inodes + ipb - 1) / ipb
+    var jb: u64 = 0
+    if v >= fscbase.OFS_V3 && kstate.mode_on(state, ksfs.O_JRNLFMT) {
+        jb = ofsj.BLOCKS_NEEDED
+    }
+    let js: u64 = itab + itb
+    let ds: u64 = js + jb
+    if total < ds + 8 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    fscgeom.geom3(state, bms, bmb, itab, isz, dent, nlen)
+    fscgeom.geom(state, inodes, ds)
+    fscgeom.geom_j(state, js, jb)
+    fscgeom.geom_total(state, total)
+    // The superblock.
+    octets.zero(fscgeom.buf_sb(state), fscbase.BS)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_MAGIC, fscbase.MAGIC)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_BSIZE, fscbase.BS)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_BLOCKS, total)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_INODES, inodes)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_BITMAP, bms)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_ITABLE, itab)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_DATA, ds)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_ROOT, 1)
+    regio.write64(fscgeom.buf_sb(state) + fscbase.SB_VERSION, v)
+    if v >= fscbase.OFS_V3 {
+        regio.write64(fscgeom.buf_sb(state) + fscbase.SB_BMBLOCKS, bmb)
+        regio.write64(fscgeom.buf_sb(state) + fscbase.SB_ISIZE, isz)
+        regio.write64(fscgeom.buf_sb(state) + fscbase.SB_DIRENT, dent)
+        regio.write64(fscgeom.buf_sb(state) + fscbase.SB_NAMELEN, nlen)
+    }
+    if jb != 0 {
+        regio.write64(fscgeom.buf_sb(state) + fscbase.SB_JSTART, js)
+        regio.write64(fscgeom.buf_sb(state) + fscbase.SB_JBLOCKS, jb)
+    }
+    var kb: u64 = 0
+    while kb < bmb {
+        octets.zero(fscgeom.buf_bm(state), fscbase.BS)
+        var b: u64 = kb * fscbase.BITS_PER_BLOCK
+        let ende: u64 = (kb + 1) * fscbase.BITS_PER_BLOCK
+        while b < ende && b < ds {
+            let p: u64 = fscgeom.buf_bm(state) + fscalloc.bm_byte(b)
+            kstate.set8(p, (kstate.get8(p) | (1 << (b % 8))) as u8)
+            b = b + 1
+        }
+        var t: u64 = kb * fscbase.BITS_PER_BLOCK
+        if t < total {
+            t = total
+        }
+        while t < ende {
+            let p2: u64 = fscgeom.buf_bm(state) + fscalloc.bm_byte(t)
+            kstate.set8(p2, (kstate.get8(p2) | (1 << (t % 8))) as u8)
+            t = t + 1
+        }
+        if !blk.write(state, bms + kb, fscgeom.buf_bm(state)) {
+            fscgeom.leave(state, flags)
+            return false
+        }
+        kb = kb + 1
+    }
+    // The inode table: empty.
+    ofsj.held_drop()
+    octets.zero(fscgeom.buf_in(state), fscbase.BS)
+    var k: u64 = 0
+    while k < itb {
+        blk.write(state, itab + k, fscgeom.buf_in(state))
+        k = k + 1
+    }
+    kstate.set(state, ksfs.FS_ROOT, 1)
+    kstate.set(state, ksfs.FS_READY, 1)
+    // The root directory.
+    if fscentry.inode_alloc(state, fscbase.T_DIR) != 1 {
+        kstate.set(state, ksfs.FS_READY, 0)
+        fscgeom.leave(state, flags)
+        return false
+    }
+    if !fscpath.dir_init(state, 1, 1) {
+        kstate.set(state, ksfs.FS_READY, 0)
+        fscgeom.leave(state, flags)
+        return false
+    }
+    fscattr.set_meta(state, 1, 493, 0, 0)
+    if jb != 0 {
+        ofsj.clear(state, js, jb)
+    }
+    if !blk.write(state, 0, fscgeom.buf_sb(state)) {
+        kstate.set(state, ksfs.FS_READY, 0)
+        fscgeom.leave(state, flags)
+        return false
+    }
+    blk.flush(state)
+    fscgeom.leave(state, flags)
+    if jb != 0 {
+        ofsj.setup(state, js, jb)
+    }
+    return true
+}
+
+fn journal_start(state: u64) -> u64 {
+    return kstate.get(state, ksfs.FSG_OFF + fscbase.G_JSTART)
+}
+
+fn journal_blocks(state: u64) -> u64 {
+    return kstate.get(state, ksfs.FSG_OFF + fscbase.G_JBLOCKS)
+}
+
+fn journal_on(state: u64) -> bool {
+    return ofsj.enabled(state)
+}
+
+static mut q_fs: [u8; 3] = "fs\0"
+
+fn lq() -> u64 {
+    return (&q_fs[0]) as u64
+}

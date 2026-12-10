@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.hid.hidbits
+import drv.hid.kbd
+import drv.hid.kbdmedia
+
+export { field_mask, apply }
+
+const US_MUTE: u64 = 0xE2
+const US_VOLUME_UP: u64 = 0xE9
+const US_VOLUME_DOWN: u64 = 0xEA
+const US_BRIGHTNESS_UP: u64 = 0x6F
+const US_BRIGHTNESS_DOWN: u64 = 0x70
+const EXT_BRIGHTNESS_UP: u64 = 0x6F
+const EXT_BRIGHTNESS_DOWN: u64 = 0x6E
+const BIT_COUNT: u64 = 5
+const EXT_PREFIX: u64 = 0xE0
+const RELEASE_BIT: u64 = 0x80
+
+static mut held: u64 = 0
+
+fn bit_of_usage(usage: u64) -> u64 {
+    if usage == US_MUTE {
+        return 1
+    }
+    if usage == US_VOLUME_UP {
+        return 2
+    }
+    if usage == US_VOLUME_DOWN {
+        return 4
+    }
+    if usage == US_BRIGHTNESS_UP {
+        return 8
+    }
+    if usage == US_BRIGHTNESS_DOWN {
+        return 16
+    }
+    return 0
+}
+
+fn field_mask(p: u64, off: u64, size: u64, count: u64, usage_base: u64, is_var: bool) -> u64 {
+    var mask: u64 = 0
+    var i: u64 = 0
+    while i < count {
+        let value: u64 = hidbits.bits(p, off + i * size, size)
+        if is_var {
+            if value != 0 {
+                mask = mask | bit_of_usage(usage_base + i)
+            }
+        } else {
+            mask = mask | bit_of_usage(value)
+        }
+        i = i + 1
+    }
+    return mask
+}
+
+fn ext_code_of_bit(bit: u64) -> u64 {
+    if bit == 1 {
+        return kbdmedia.EXT_MUTE
+    }
+    if bit == 2 {
+        return kbdmedia.EXT_VOLUME_UP
+    }
+    if bit == 4 {
+        return kbdmedia.EXT_VOLUME_DOWN
+    }
+    if bit == 8 {
+        return EXT_BRIGHTNESS_UP
+    }
+    return EXT_BRIGHTNESS_DOWN
+}
+
+fn tap(state: u64, code: u64) {
+    kbd.on_code(state, EXT_PREFIX)
+    kbd.on_code(state, code)
+    kbd.on_code(state, EXT_PREFIX)
+    kbd.on_code(state, code | RELEASE_BIT)
+}
+
+fn apply(state: u64, mask: u64) {
+    let pressed: u64 = mask & (mask ^ held)
+    held = mask
+    var i: u64 = 0
+    while i < BIT_COUNT {
+        let bit: u64 = 1 << i
+        if (pressed & bit) != 0 {
+            tap(state, ext_code_of_bit(bit))
+        }
+        i = i + 1
+    }
+}

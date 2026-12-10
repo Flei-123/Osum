@@ -42,12 +42,15 @@
 
 import serial
 import lib.kstate
+import lib.kstate.ksplat
+import lib.modes.words_acpi
 import mm.mmframe
 import bus.pci
 import acpi.acpi
 import arch.x86_64.apic
 import acpi.amlns
 import acpi.amlobj
+import acpi.amlscratch
 import acpi.amlev
 import acpi.amlfail
 import acpi.amlskip
@@ -126,11 +129,11 @@ const ROUTE_MAX: u64 = 128
 const BUDGET: u64 = 400000
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.AML_OFF + off)
+    return kstate.get(state, ksplat.AML_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.AML_OFF + off, v)
+    kstate.set(state, ksplat.AML_OFF + off, v)
 }
 
 fn ready(state: u64) -> bool {
@@ -175,7 +178,7 @@ fn route_add(state: u64, bus: u64, dev: u64, pin: u64, gsi: u64) {
     if n >= ROUTE_MAX {
         return
     }
-    let at: u64 = kstate.AML_OFF + A_ROUTES + n * ROUTE_BYTES
+    let at: u64 = ksplat.AML_OFF + A_ROUTES + n * ROUTE_BYTES
     kstate.set(state, at, route_key(bus, dev, pin))
     kstate.set(state, at + 8, gsi)
     s(state, A_ROUTEN, n + 1)
@@ -190,7 +193,7 @@ fn gsi_for(state: u64, bus: u64, dev: u64, pin: u64) -> u64 {
     let n: u64 = g(state, A_ROUTEN)
     var i: u64 = 0
     while i < n {
-        let at: u64 = kstate.AML_OFF + A_ROUTES + i * ROUTE_BYTES
+        let at: u64 = ksplat.AML_OFF + A_ROUTES + i * ROUTE_BYTES
         if kstate.get(state, at) == want {
             return kstate.get(state, at + 8)
         }
@@ -222,7 +225,7 @@ fn gsi_or_line(state: u64, idx: u64) -> u64 {
     // entered shifted by one. If the vector still arrives then, the
     // measurement measured nothing -- then it is something else, just not
     // `_PRT`.
-    if kstate.mode_on(state, kstate.M_AMLWRONG) {
+    if kstate.mode_on(state, words_acpi.M_AMLWRONG) {
         return (from_aml + 1) % 24
     }
     return from_aml
@@ -668,14 +671,25 @@ fn call0(state: u64, node: u64, dst: u64) -> bool {
         amlev.call_method(state, node, 0, (&none[0]) as u64, dst)
         return amlns.err(state) == amlns.ERR_OK
     }
+    // THE FRAME GOES BACK. This path runs on every read of a Name (`_HID`
+    // in every /proc/drivers poll, `_STA`, ...); without the reset each read
+    // keeps a 400-byte frame, and the held namespace's 1 MiB heap was full
+    // after about a minute -- then `ERR_HEAP` made every later walk return
+    // nothing (the ACPI lines of /proc/drivers vanished). A read that
+    // allocated more than the frame (first read: the node caches its value)
+    // keeps everything, because that value lives above the frame.
+    let mark: u64 = amlns.heap_mark(state)
     let f: u64 = amlev.frame_new(state)
     if f == 0 {
         return false
     }
+    let after_frame: u64 = amlns.heap_mark(state)
     amlev.frame_scope_set(f, amlns.node_parent(state, node))
-    var o: [u64; 3] = [0 as u64; 3]
     amlobj.oset(dst, amlobj.OT_REF_NODE, node, 0)
     amlev.deref(state, dst)
+    if amlns.heap_mark(state) == after_frame {
+        amlns.heap_reset(state, mark)
+    }
     return amlns.err(state) == amlns.ERR_OK
 }
 
@@ -683,8 +697,8 @@ fn link_cached(state: u64, link: u64) -> u64 {
     let n: u64 = g(state, A_LINKN)
     var i: u64 = 0
     while i < n {
-        if kstate.get(state, kstate.AML_OFF + A_LINK_CACHE + i * 16) == link + 1 {
-            return kstate.get(state, kstate.AML_OFF + A_LINK_CACHE + i * 16 + 8)
+        if kstate.get(state, ksplat.AML_OFF + A_LINK_CACHE + i * 16) == link + 1 {
+            return kstate.get(state, ksplat.AML_OFF + A_LINK_CACHE + i * 16 + 8)
         }
         i = i + 1
     }
@@ -696,8 +710,8 @@ fn link_cache(state: u64, link: u64, gsi: u64) {
     if n >= LINK_MAX {
         return
     }
-    kstate.set(state, kstate.AML_OFF + A_LINK_CACHE + n * 16, link + 1)
-    kstate.set(state, kstate.AML_OFF + A_LINK_CACHE + n * 16 + 8, gsi)
+    kstate.set(state, ksplat.AML_OFF + A_LINK_CACHE + n * 16, link + 1)
+    kstate.set(state, ksplat.AML_OFF + A_LINK_CACHE + n * 16 + 8, gsi)
     s(state, A_LINKN, n + 1)
 }
 
@@ -1018,7 +1032,7 @@ fn load_all(state: u64, loud: bool) {
                 var start: u64 = t
                 var len: u64 = regio.read32(t + 4)
                 amlfail.begin(t, sig, len)
-                if kstate.mode_on(state, kstate.M_AMLBAD)
+                if kstate.mode_on(state, words_acpi.M_AMLBAD)
                     && sig == amlns.seg_of((&w_dsdt[0]) as u64) {
                     let cp: u64 = broken_copy(state, t)
                     if cp != 0 {
@@ -1431,7 +1445,7 @@ fn ns_hold(state: u64) -> u64 {
     if g(state, A_HOLD) != 0 {
         return g(state, A_HOLD)
     }
-    if kstate.mode_on(state, kstate.M_NOAML) {
+    if kstate.mode_on(state, words_acpi.M_NOAML) {
         return 0
     }
     amlev.stack_base(state)
@@ -1445,7 +1459,7 @@ fn ns_hold(state: u64) -> u64 {
     load_tolerant = 1
     load_all(state, false)
     load_tolerant = 0
-    if kstate.mode_on(state, kstate.M_AML) {
+    if kstate.mode_on(state, words_acpi.M_AML) {
         hold_report(state)
     }
     if amlns.err(state) != amlns.ERR_OK || amlns.nodes(state) < HOLD_MIN_NODES {
@@ -1519,7 +1533,9 @@ fn eval_node(state: u64, node: u64, dst: u64) -> bool {
     amlev.depth_reset(state)
     amlev.stack_base(state)
     amlns.err_clear(state)
+    amlscratch.begin(state)
     let ok: bool = call0(state, node, dst)
+    amlscratch.finish(state)
     release()
     return ok
 }
@@ -1573,7 +1589,9 @@ fn eval_node_arg(state: u64, node: u64, arg: u64, dst: u64) -> bool {
     amlev.depth_reset(state)
     amlev.stack_base(state)
     amlns.err_clear(state)
+    amlscratch.begin(state)
     amlev.call_method(state, node, 1, arg, dst)
+    amlscratch.finish(state)
     let ok: bool = amlns.err(state) == amlns.ERR_OK
     release()
     return ok
@@ -1595,7 +1613,9 @@ fn eval_node_args(state: u64, node: u64, argc: u64, argsrc: u64, dst: u64) -> bo
     amlev.depth_reset(state)
     amlev.stack_base(state)
     amlns.err_clear(state)
+    amlscratch.begin(state)
     amlev.call_method(state, node, argc, argsrc, dst)
+    amlscratch.finish(state)
     let ok: bool = amlns.err(state) == amlns.ERR_OK
     release()
     return ok
@@ -1660,10 +1680,10 @@ fn stage(state: u64) {
     var s_leak: [u8; 20] = "aml: frames before=\0"
     var s_leak2: [u8; 8] = " after=\0"
     snapshot_boot(state)
-    if kstate.mode_on(state, kstate.M_AMLDUMP) {
+    if kstate.mode_on(state, words_acpi.M_AMLDUMP) {
         dump(state)
     }
-    if kstate.mode_on(state, kstate.M_NOAML) {
+    if kstate.mode_on(state, words_acpi.M_NOAML) {
         serial.puts((&s_off[0]) as u64)
         serial.nl()
         return
@@ -1683,10 +1703,10 @@ fn stage(state: u64) {
     amlev.stack_clear(state)
     s(state, A_NODESUSED, amlns.nodes(state))
     if amlns.err(state) == amlns.ERR_OK {
-        if kstate.mode_on(state, kstate.M_AMLPRT) {
+        if kstate.mode_on(state, words_acpi.M_AMLPRT) {
             report_ns(state)
         }
-        eval_prt(state, kstate.mode_on(state, kstate.M_AMLPRT))
+        eval_prt(state, kstate.mode_on(state, words_acpi.M_AMLPRT))
     }
     let t2: u64 = apic.tsc()
     let hz: u64 = apic.tsc_hz(state)
@@ -1697,15 +1717,15 @@ fn stage(state: u64) {
     s(state, A_HEAPUSED, amlns.heap_high(state))
     s(state, A_READY, 1)
     report(state)
-    if kstate.mode_on(state, kstate.M_AML) {
+    if kstate.mode_on(state, words_acpi.M_AML) {
         report_devices(state)
         report_ops(state)
         report_can(state)
     }
-    if kstate.mode_on(state, kstate.M_AMLLOOP) {
+    if kstate.mode_on(state, words_acpi.M_AMLLOOP) {
         selftest_loop(state)
     }
-    if kstate.mode_on(state, kstate.M_AMLDEEP) {
+    if kstate.mode_on(state, words_acpi.M_AMLDEEP) {
         selftest_deep(state)
     }
     // THE NAMESPACE IS DISCARDED. Everything that is still needed afterwards
@@ -1714,7 +1734,7 @@ fn stage(state: u64) {
     arena_put(state, run)
     let free1: u64 = mmframe.frames_free(state)
     s(state, A_FRAMES1, free1)
-    if kstate.mode_on(state, kstate.M_AMLLEAK) {
+    if kstate.mode_on(state, words_acpi.M_AMLLEAK) {
         serial.puts((&s_leak[0]) as u64)
         serial.dec(free0)
         serial.puts((&s_leak2[0]) as u64)

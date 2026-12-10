@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blkext
+import block.blkindex
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate
+import mm.mmframe
+import serial
+import block.wlock
+import block.blk.blkata
+import block.blk.blkdma
+import block.blk.blkshare
+
+const ATA_WRITE: u8 = 0x30
+
+const ATA_SET_MULTIPLE: u8 = 0xC6
+
+const ATA_WRITE_MULTIPLE: u8 = 0xC5
+
+fn ata_write_on(lba: u64, src: u64, slave: bool) -> bool {
+    if !wlock.allowed(blkata.ata_dev(slave)) {
+        return false
+    }
+    blkata.ata_select_on(lba, slave)
+    serial.out8(blkshare.ATA_CMD, ATA_WRITE)
+    if !blkata.ata_wait(true) {
+        blkata.ata_report(lba, true)
+        blkata.ata_recover(slave)
+        return false
+    }
+    blkata.outsw(blkshare.ATA_DATA, src, blkshare.BLOCK_SIZE / 2)
+    return blkata.ata_wait(false)
+}
+
+fn ata_write_twice(lba: u64, src: u64, slave: bool) -> bool {
+    if !wlock.allowed(blkata.ata_dev(slave)) {
+        return false
+    }
+    if blkdma.dma_ready(src, 1) && blkdma.dma_run(lba, src, 1, slave, true) {
+        return true
+    }
+    if ata_write_on(lba, src, slave) {
+        return true
+    }
+    blkata.ata_recover(slave)
+    return ata_write_on(lba, src, slave)
+}
+
+// r728: WRITE SECTORS with a sector count. ONE command carries n sectors
+// (n <= 128): the drive raises DRQ again after each sector, and we wait for
+// it again, exactly like ata_read_run. The command latency (about 17 ms per
+// command in QEMU) is paid once per run instead of once per sector.
+fn ata_write_run(lba: u64, src: u64, n: u64, slave: bool) -> bool {
+    if !wlock.allowed(blkata.ata_dev(slave)) {
+        return false
+    }
+    if blkdma.dma_ready(src, n) && blkdma.dma_run(lba, src, n, slave, true) {
+        return true
+    }
+    // WRITE MULTIPLE (0xC5) after SET MULTIPLE MODE (0xC6, 16 sectors): the
+    // drive takes a whole block of 16 sectors per DRQ and writes it with ONE
+    // host operation. With plain WRITE SECTORS QEMU does one host write per
+    // sector. If the drive refuses the mode, fall back to WRITE SECTORS.
+    var per: u64 = 1
+    if n > 1 {
+        var top: u64 = 0xE0
+        if slave {
+            top = 0xF0
+        }
+        serial.out8(blkshare.ATA_DRIVE, top as u8)
+        serial.out8(blkshare.ATA_COUNT, 16 as u8)
+        serial.out8(blkshare.ATA_CMD, ATA_SET_MULTIPLE)
+        if blkata.ata_wait(false) {
+            per = 16
+        }
+    }
+    blkata.ata_select_n(lba, slave, n)
+    if per == 16 {
+        serial.out8(blkshare.ATA_CMD, ATA_WRITE_MULTIPLE)
+    } else {
+        serial.out8(blkshare.ATA_CMD, ATA_WRITE)
+    }
+    var k: u64 = 0
+    while k < n {
+        var c: u64 = n - k
+        if c > per {
+            c = per
+        }
+        if !blkata.ata_wait(true) {
+            blkata.ata_report(lba + k, true)
+            blkata.ata_recover(slave)
+            return false
+        }
+        blkata.outsw(blkshare.ATA_DATA, src + k * blkshare.BLOCK_SIZE, c * (blkshare.BLOCK_SIZE / 2))
+        k = k + c
+        if k < n {
+            // 400 ns: the drive needs this long to raise BSY for the
+            // block just sent (same four reads as ata_read_run).
+            serial.in8(blkshare.ATA_CTRL)
+            serial.in8(blkshare.ATA_CTRL)
+            serial.in8(blkshare.ATA_CTRL)
+            serial.in8(blkshare.ATA_CTRL)
+        }
+    }
+    return blkata.ata_wait(false)
+}
+
+fn ata_write_run_twice(lba: u64, src: u64, n: u64, slave: bool) -> bool {
+    if !wlock.allowed(blkata.ata_dev(slave)) {
+        return false
+    }
+    if ata_write_run(lba, src, n, slave) {
+        return true
+    }
+    blkata.ata_recover(slave)
+    return ata_write_run(lba, src, n, slave)
+}
+
+const C_STRIDE: u64 = 0x20 // Woerter je Weg
+
+const C_XTRIED: u64 = 0x260 // 1 once an allocation was tried (no retry storm when memory is short)
+
+const XWAYS: u64 = 248
+
+const INLINE_WAYS: u64 = 16
+
+const XMETA_BYTES: u64 = 8192
+
+#[inline]
+
+fn cg(state: u64, off: u64) -> u64 {
+    return *((state + ksfs.BLKC_OFF + off) as *mut u64)
+}
+
+#[inline]
+
+fn cs(state: u64, off: u64, v: u64) {
+    __mmio_write64((state + ksfs.BLKC_OFF + off) as *mut u64, v)
+}
+
+fn way_cell(state: u64, way: u64, off: u64) -> *mut u64 {
+    if way < INLINE_WAYS {
+        return (state + ksfs.BLKC_OFF + way * C_STRIDE + off) as *mut u64
+    }
+    if way >= blkext.BASE_WAYS {
+        return blkext.cell_of(way, off) as *mut u64
+    }
+    return (cg(state, blkshare.C_XDATA) + XWAYS * ksfs.BLKC_SECTORS * blkshare.BLOCK_SIZE + (way - INLINE_WAYS) * C_STRIDE + off) as *mut u64
+}
+
+#[inline]
+
+fn cell_at(state: u64, xbase: u64, way: u64, off: u64) -> *mut u64 {
+    if way < INLINE_WAYS {
+        return (state + ksfs.BLKC_OFF + way * C_STRIDE + off) as *mut u64
+    }
+    if way >= blkext.BASE_WAYS {
+        return blkext.cell_of(way, off) as *mut u64
+    }
+    return (xbase + XWAYS * ksfs.BLKC_SECTORS * blkshare.BLOCK_SIZE + (way - INLINE_WAYS) * C_STRIDE + off) as *mut u64
+}
+
+#[inline]
+
+fn wgx(state: u64, xbase: u64, way: u64, off: u64) -> u64 {
+    return *cell_at(state, xbase, way, off)
+}
+
+fn wsx(state: u64, xbase: u64, way: u64, off: u64, v: u64) {
+    __mmio_write64(cell_at(state, xbase, way, off), v)
+}
+
+fn wg(state: u64, way: u64, off: u64) -> u64 {
+    return __mmio_read64(way_cell(state, way, off))
+}
+
+fn ws(state: u64, way: u64, off: u64, v: u64) {
+    __mmio_write64(way_cell(state, way, off), v)
+}
+
+fn gone_data(state: u64, way: u64) -> u64 {
+    if way >= blkext.BASE_WAYS {
+        return blkext.data_of(way)
+    }
+    if way >= ksfs.BLKC_WAYS {
+        return cg(state, blkshare.C_XDATA) + (way - ksfs.BLKC_WAYS) * ksfs.BLKC_SECTORS * blkshare.BLOCK_SIZE
+    }
+    return state + ksfs.BLKD_OFF + way * ksfs.BLKC_SECTORS * blkshare.BLOCK_SIZE
+}
+
+// r1181: HOW MANY WAYS THE CACHE HAS RIGHT NOW. Measured in an idle desktop: the taskbar keeps re-reading ten different
+// chunks (superblock, journal, root directory, ~13 config files); a round-robin cache of eight ways with ten chunks in
+// a cycle misses on EVERY lookup (20-30 DMA commands/s for nothing). Sixteen ways hold the whole cycle. The second eight
+// come from the frame allocator on first use; if that fails, the cache stays at eight ways exactly as before.
+fn ways(state: u64) -> u64 {
+    if cg(state, blkshare.C_XDATA) != 0 {
+        return ksfs.BLKC_WAYS + XWAYS + blkext.ext_ways()
+    }
+    return ksfs.BLKC_WAYS
+}
+
+// LA-9: STREAM BUFFER. File data read by `fs.read_at` goes through ONE read-ahead buffer of S_SECTORS sectors (one DMA command per 16 KiB instead of one
+// per 4 KiB way). Allocated lazily; any write drops it (`cache_drop`/`cache_invalidate`). ATA and AHCI only, everything else reads as before.
+const S_TRIED: u64 = 0x270
+
+const SL_BASE: u64 = 0x300
+
+const SL_STRIDE: u64 = 0x30
+
+const SL_USED: u64 = 0x28
+
+const SL_CLOCK: u64 = 0x2E0
+
+#[inline]
+
+fn sg(state: u64, slot: u64, off: u64) -> u64 {
+    return cg(state, SL_BASE + slot * SL_STRIDE + off)
+}
+
+#[inline]
+
+fn ss(state: u64, slot: u64, off: u64, v: u64) {
+    cs(state, SL_BASE + slot * SL_STRIDE + off, v)
+}
+
+fn stream_grow(state: u64) {
+    if cg(state, S_TRIED) != 0 || kstate.get(state, ksmem.BITMAP) == 0 {
+        return
+    }
+    cs(state, S_TRIED, 1)
+    var i: u64 = 0
+    while i < blkshare.S_SLOTS {
+        let b: u64 = mmframe.frame_run(state, blkshare.S_SECTORS_SEQ * blkshare.BLOCK_SIZE / 4096)
+        if b != 0 {
+            ss(state, i, blkshare.SL_DATA, b)
+        }
+        i = i + 1
+    }
+}
+
+fn stream_drop(state: u64) {
+    var i: u64 = 0
+    while i < blkshare.S_SLOTS {
+        ss(state, i, blkshare.SL_VALID, 0)
+        i = i + 1
+    }
+}
+
+fn stream_find(state: u64, dev: u64, abs: u64) -> u64 {
+    var i: u64 = 0
+    while i < blkshare.S_SLOTS {
+        if sg(state, i, blkshare.SL_VALID) == 1 && sg(state, i, blkshare.SL_DEV) == dev {
+            let c0: u64 = sg(state, i, blkshare.SL_LBA)
+            if abs >= c0 && abs < c0 + sg(state, i, blkshare.SL_N) {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return blkshare.S_SLOTS
+}
+
+fn stream_follows(state: u64, slot: u64, dev: u64, abs: u64) -> bool {
+    return sg(state, slot, blkshare.SL_VALID) == 1 && sg(state, slot, blkshare.SL_DEV) == dev && sg(state, slot, blkshare.SL_LBA) + sg(state, slot, blkshare.SL_N) == abs
+}
+
+fn stream_victim(state: u64, dev: u64, abs: u64) -> u64 {
+    var best: u64 = blkshare.S_SLOTS
+    var best_used: u64 = 0
+    var i: u64 = 0
+    while i < blkshare.S_SLOTS {
+        if sg(state, i, blkshare.SL_DATA) != 0 {
+            if stream_follows(state, i, dev, abs) {
+                return i
+            }
+            let used: u64 = sg(state, i, SL_USED)
+            if best == blkshare.S_SLOTS || used < best_used {
+                best = i
+                best_used = used
+            }
+        }
+        i = i + 1
+    }
+    return best
+}
+
+fn stream_touch(state: u64, slot: u64) {
+    let c: u64 = cg(state, SL_CLOCK) + 1
+    cs(state, SL_CLOCK, c)
+    ss(state, slot, SL_USED, c)
+}
+
+fn cache_grow(state: u64) {
+    stream_grow(state) // allocated with the cache, early, so the frame count is stable afterwards
+    if cg(state, C_XTRIED) != 0 || kstate.get(state, ksmem.BITMAP) == 0 {
+        return
+    }
+    cs(state, C_XTRIED, 1)
+    let b: u64 = mmframe.frame_run(state, (XWAYS * ksfs.BLKC_SECTORS * blkshare.BLOCK_SIZE + XMETA_BYTES) / 4096)
+    if b == 0 {
+        return
+    }
+    cs(state, blkshare.C_XDATA, b)
+    var w: u64 = ksfs.BLKC_WAYS
+    while w < ksfs.BLKC_WAYS + XWAYS {
+        ws(state, w, blkshare.C_VALID, 0)
+        w = w + 1
+    }
+}
+
+fn cache_invalidate(state: u64) {
+    stream_drop(state)
+    blkindex.reset_devs()
+    let total: u64 = ways(state)
+    let xb: u64 = cg(state, blkshare.C_XDATA)
+    var w: u64 = 0
+    while w < total {
+        wsx(state, xb, w, blkshare.C_VALID, 0)
+        w = w + 1
+    }
+}
+
+// w-disklag: a write drops only the ways that contain the written sector
+// (same device), not all eight. Every writer still comes through
+// `write_raw` / `write_on`, the two places that call this, so the rule
+// "a cache that misses one write is worse than no cache" still holds.
+// Before this, each metadata write threw away the pointer/inode/bitmap
+// blocks the next operation needed again (measured: 115 disk reads per
+// created file instead of ~50).
+fn drop_foreign_ways(state: u64, dev: u64) {
+    let total: u64 = ways(state)
+    let xb: u64 = cg(state, blkshare.C_XDATA)
+    var w: u64 = 0
+    while w < total {
+        if wgx(state, xb, w, blkshare.C_VALID) != 0 && wgx(state, xb, w, blkshare.C_DEV) != dev {
+            wsx(state, xb, w, blkshare.C_VALID, 0)
+        }
+        w = w + 1
+    }
+    blkindex.only_dev(dev)
+}
+
+fn cache_dev_reads(dev: u64) -> bool {
+    return dev == blkshare.DEV_AHCI || dev == blkshare.DEV_NVME || dev == blkshare.DEV_ATA || dev == blkshare.DEV_ATA1
+}
+
+const WB_VALID: u64 = 0x8000000000000000
+
+fn wb_meta(state: u64, slot: u64) -> u64 {
+    return *((cg(state, blkshare.W_BASE) + slot * 8) as *mut u64)
+}
+
+fn wb_meta_set(state: u64, slot: u64, v: u64) {
+    __mmio_write64((cg(state, blkshare.W_BASE) + slot * 8) as *mut u64, v)
+}
+
+#[inline]
+
+fn wb_slots(state: u64) -> u64 {
+    let n: u64 = cg(state, blkshare.W_SLOTS)
+    if n == 0 {
+        return blkshare.WB_SLOTS_SMALL
+    }
+    return n
+}
+
+#[inline]
+
+fn wb_data(state: u64, slot: u64) -> u64 {
+    return cg(state, blkshare.W_BASE) + wb_slots(state) * 8 + slot * blkshare.BLOCK_SIZE
+}
+
+#[inline]
+
+fn wb_plain(m: u64) -> u64 {
+    return m & (0xFFFFFFFFFFFFFFFF ^ blkshare.WB_PRE)
+}
+
+fn wb_class_ok(m: u64, cls: u64) -> bool {
+    if cls == blkshare.WC_ANY {
+        return true
+    }
+    return ((m & blkshare.WB_PRE) != 0) == (cls == blkshare.WC_PRE)
+}
+
+fn wb_key(dev: u64, lba: u64) -> u64 {
+    return WB_VALID | (dev << 48) | lba
+}

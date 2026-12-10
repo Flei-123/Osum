@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
         *) sed -n 2,22p "$0"; exit 2 ;;
     esac
 done
-export QEMU_DRIVE=$DRIVE   # ahci = DMA like real SATA; ide makes SeaBIOS read Limine's 70 MB by port I/O (+13 s that real hardware never sees)
+export QEMU_DRIVE=$DRIVE   # ahci = DMA like real SATA; ide makes SeaBIOS read the 70 MB boot files by port I/O (+13 s that real hardware never sees)
 [ -f "$IMG" ] || { echo "bench: --image <ODB=1 ${BRAND_FILE}-usb.img> required"; exit 2; }
 [ -s "$TOKEN" ] || { echo "bench: token file $TOKEN missing"; exit 2; }
 command -v qemu-system-x86_64 >/dev/null || { echo "bench: no qemu"; exit 2; }
@@ -73,7 +73,7 @@ one_run() { # <n> <traced 0|1>  -> $T/r<n>[t].json
     pid=$(cat "$d/qemu.pid")
     ( $ODBC --port "$port" --token-file "$TOKEN" wait 240 >/dev/null 2>&1 && now > "$d/agent.t" ) &
     local aw=$!
-    ( $LIB waitline "$d/com1.log" '^osum ' "$t0" 240 > "$d/kstart.ms" 2>/dev/null ) &   # first kernel line = Limine menu + loading done
+    ( $LIB waitline "$d/com1.log" '^osum ' "$t0" 240 > "$d/kstart.ms" 2>/dev/null ) &   # first kernel line = boot menu + loading done
     ms_d=$($LIB waitline "$d/com1.log" "$READY" "$t0" 240) || { echo "  run $n: '$READY' never on COM1"; tail -3 "$d/com1.log"; kill $aw 2>/dev/null; return 1; }
     wait $aw
     [ -s "$d/agent.t" ] && ms_a=$(python3 -c "import sys;print(int((float(sys.argv[1])-float(sys.argv[2]))*1000))" "$(cat "$d/agent.t")" "$t0") || ms_a=0

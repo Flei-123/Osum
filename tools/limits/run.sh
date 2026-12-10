@@ -29,7 +29,7 @@ if [ $? -eq 0 ]; then ok "$out"; else bad "$out"; fi
 
 echo "== 2. counter-proofs =="
 fresh_copy
-sed -i 's/^const SLOTS: u64 = kstate.MAX_TASKS/const SLOTS: u64 = 256/' "$scratch/t/kernel/sched/ptstate.fi"
+sed -i 's/^const SLOTS: u64 = ksproc.MAX_TASKS/const SLOTS: u64 = 256/' "$scratch/t/kernel/sched/ptstate.fi"
 expect_fail "ptstate SLOTS back at 256 is caught" "ptstate.fi: const SLOTS"
 
 fresh_copy
@@ -37,7 +37,7 @@ sed -i 's/\[u64; 9216\] = \[0 as u64; 9216\]/[u64; 4608] = [0 as u64; 4608]/' "$
 expect_fail "ptstate table at 256 tasks is caught" "array table has 4608"
 
 fresh_copy
-sed -i 's/^const MAX_CPUS: u64 = kstate.MAX_CPUS/const MAX_CPUS: u64 = 8/' "$scratch/t/kernel/mm/framedefer.fi"
+sed -i 's/^const MAX_CPUS: u64 = ksproc.MAX_CPUS/const MAX_CPUS: u64 = 8/' "$scratch/t/kernel/mm/framedefer.fi"
 expect_fail "an independent MAX_CPUS literal is caught" "framedefer.fi: const MAX_CPUS"
 
 fresh_copy
@@ -45,7 +45,7 @@ sed -i 's/^static mut armed: \[u64; 512\] = \[0 as u64; 512\]/static mut armed: 
 expect_fail "a short per-task array is caught" "array armed has 256"
 
 fresh_copy
-sed -i 's/^const MAX_TASKS: u64 = 512/const MAX_TASKS: u64 = 1024/' "$scratch/t/kernel/lib/kstate.fi"
+sed -i 's/^const MAX_TASKS: u64 = 512/const MAX_TASKS: u64 = 1024/' "$scratch/t/kernel/lib/"kstate/*.fi
 expect_fail "raising MAX_TASKS without the tables is caught" "MAX_TASKS"
 
 fresh_copy

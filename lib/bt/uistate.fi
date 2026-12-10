@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pure Bluetooth Settings UI model: parses /proc/bluetooth and /etc/btbond
+// and builds /dev/btctl commands without UI or kernel dependencies.
+import libc.octets
+import bt.hci
+import bt.bond
+
+export {
+    MAX_DEVS, ADDR_LEN,
+    ST_NONE, ST_READY, ST_SCAN,
+    LINK_NONE, LINK_CONNECTING, LINK_CONNECTED,
+    BLE_IDLE, BLE_PAIRING, BLE_ENCRYPT, BLE_KEYS, BLE_DISCOVER, BLE_ACTIVE, BLE_FAILED,
+    KIND_UNKNOWN, KIND_AUDIO, KIND_PHONE, KIND_COMPUTER, KIND_INPUT, KIND_OTHER,
+    F_LE, F_BONDED, F_CONNECTED, F_CONNECTING, F_SCANNED,
+    parse, signature,
+    adapter_state, powered, found_total, count,
+    link_state, link_addr, link_failures, ble_state, bond_count, ble_hid,
+    dev_addr, dev_name, dev_has_name, dev_rssi, dev_has_rssi, dev_kind, dev_flags,
+    dev_is_le, dev_is_bonded, dev_is_connected, dev_is_connecting,
+    dev_can_connect, dev_can_pair, dev_can_disconnect, dev_can_forget,
+    cmd_connect, cmd_pair, cmd_forget
+}
+
+const MAX_DEVS: u64 = 8
+const ADDR_LEN: u64 = 17
+const ADDR_STRIDE: u64 = 20
+const NAME_STRIDE: u64 = 48
+const RSSI_STRIDE: u64 = 12
+
+const ST_NONE: u64 = 0
+const ST_READY: u64 = 1
+const ST_SCAN: u64 = 2
+
+const LINK_NONE: u64 = 0
+const LINK_CONNECTING: u64 = 1
+const LINK_CONNECTED: u64 = 2
+
+const BLE_IDLE: u64 = 0
+const BLE_PAIRING: u64 = 1
+const BLE_ENCRYPT: u64 = 2
+const BLE_KEYS: u64 = 3
+const BLE_DISCOVER: u64 = 4
+const BLE_ACTIVE: u64 = 5
+const BLE_FAILED: u64 = 6
+
+const KIND_UNKNOWN: u64 = 0
+const KIND_AUDIO: u64 = 1
+const KIND_PHONE: u64 = 2
+const KIND_COMPUTER: u64 = 3
+const KIND_INPUT: u64 = 4
+const KIND_OTHER: u64 = 5
+
+const F_LE: u64 = 1
+const F_BONDED: u64 = 2
+const F_CONNECTED: u64 = 4
+const F_CONNECTING: u64 = 8
+const F_SCANNED: u64 = 16
+
+const NOT_FOUND: u64 = 0xFFFFFFFF
+
+static mut t_power: [u8; 7] = "power \0"
+static mut t_state: [u8; 7] = "state \0"
+static mut t_link: [u8; 6] = "link \0"
+static mut t_linkfail: [u8; 10] = "linkfail \0"
+static mut t_blestate: [u8; 10] = "blestate \0"
+static mut t_bonds: [u8; 7] = "bonds \0"
+static mut t_blehid: [u8; 8] = "blehid \0"
+static mut t_dev: [u8; 5] = "dev \0"
+static mut t_le: [u8; 4] = "le \0"
+static mut w_connected: [u8; 10] = "connected\0"
+static mut w_connecting: [u8; 11] = "connecting\0"
+static mut w_audio: [u8; 6] = "audio\0"
+static mut w_phone: [u8; 6] = "phone\0"
+static mut w_computer: [u8; 9] = "computer\0"
+static mut w_input: [u8; 6] = "input\0"
+static mut w_other: [u8; 6] = "other\0"
+static mut w_unknown: [u8; 8] = "unknown\0"
+static mut p_connect: [u8; 9] = "connect \0"
+static mut p_pair: [u8; 6] = "pair \0"
+static mut p_forget: [u8; 8] = "forget \0"
+
+static mut st_adapter: u64 = 0
+static mut st_power: u64 = 1
+static mut st_total: u64 = 0
+static mut st_count: u64 = 0
+static mut st_link: u64 = 0
+static mut st_linkfail: u64 = 0
+static mut st_ble: u64 = 0
+static mut st_bonds: u64 = 0
+static mut st_blehid: u64 = 0
+static mut st_link_addr: [u8; 20] = [0 as u8; 20]
+
+static mut d_addr: [u8; 160] = [0 as u8; 160]
+static mut d_name: [u8; 384] = [0 as u8; 384]
+static mut d_rssi: [u8; 96] = [0 as u8; 96]
+static mut d_kind: [u64; 8] = [0 as u64; 8]
+static mut d_flags: [u64; 8] = [0 as u64; 8]
+
+fn starts(buf: u64, i: u64, e: u64, lit: u64) -> u64 {
+    var k: u64 = 0
+    while octets.ld8(lit, k) != 0 {
+        if i + k >= e || octets.ld8(buf, i + k) != octets.ld8(lit, k) {
+            return 0
+        }
+        k = k + 1
+    }
+    return k
+}
+
+fn tok_eq(buf: u64, s: u64, e: u64, lit: u64) -> bool {
+    let n: u64 = octets.cstr_len(lit)
+    if e - s != n {
+        return false
+    }
+    var k: u64 = 0
+    while k < n {
+        if octets.ld8(buf, s + k) != octets.ld8(lit, k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn line_end(buf: u64, i: u64, n: u64) -> u64 {
+    var e: u64 = i
+    while e < n && octets.ld8(buf, e) != 10 {
+        e = e + 1
+    }
+    return e
+}
+
+fn tok_end(buf: u64, i: u64, e: u64) -> u64 {
+    var t: u64 = i
+    while t < e && octets.ld8(buf, t) != 32 {
+        t = t + 1
+    }
+    return t
+}
+
+fn parse_dec(buf: u64, i: u64, e: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = i
+    while k < e {
+        let c: u64 = octets.ld8(buf, k)
+        if c < 48 || c > 57 {
+            return v
+        }
+        v = v * 10 + (c - 48)
+        k = k + 1
+    }
+    return v
+}
+
+fn copy_span(dst: u64, cap: u64, buf: u64, s: u64, e: u64) {
+    var k: u64 = 0
+    while s + k < e && k + 1 < cap {
+        octets.st8(dst, k, octets.ld8(buf, s + k))
+        k = k + 1
+    }
+    octets.st8(dst, k, 0)
+}
+
+fn addr_ptr(idx: u64) -> u64 {
+    return (&d_addr[0 as usize]) as u64 + idx * ADDR_STRIDE
+}
+
+fn name_ptr(idx: u64) -> u64 {
+    return (&d_name[0 as usize]) as u64 + idx * NAME_STRIDE
+}
+
+fn rssi_ptr(idx: u64) -> u64 {
+    return (&d_rssi[0 as usize]) as u64 + idx * RSSI_STRIDE
+}
+
+fn addr_eq(a: u64, b: u64) -> bool {
+    var k: u64 = 0
+    while k < ADDR_LEN {
+        if octets.ld8(a, k) != octets.ld8(b, k) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn find_addr(addr: u64) -> u64 {
+    var i: u64 = 0
+    while i < st_count {
+        if addr_eq(addr_ptr(i), addr) {
+            return i
+        }
+        i = i + 1
+    }
+    return NOT_FOUND
+}
+
+fn alloc_slot(addr: u64) -> u64 {
+    let hit: u64 = find_addr(addr)
+    if hit != NOT_FOUND {
+        return hit
+    }
+    if st_count >= MAX_DEVS {
+        return NOT_FOUND
+    }
+    let slot: u64 = st_count
+    st_count = st_count + 1
+    octets.copy(addr_ptr(slot), addr, ADDR_LEN)
+    octets.st8(addr_ptr(slot), ADDR_LEN, 0)
+    octets.st8(name_ptr(slot), 0, 0)
+    octets.st8(rssi_ptr(slot), 0, 0)
+    d_kind[slot as usize] = KIND_UNKNOWN
+    d_flags[slot as usize] = 0
+    return slot
+}
+
+fn parse_kind(buf: u64, cs: u64, ce: u64) -> u64 {
+    if tok_eq(buf, cs, ce, (&w_audio[0 as usize]) as u64) { return KIND_AUDIO }
+    if tok_eq(buf, cs, ce, (&w_phone[0 as usize]) as u64) { return KIND_PHONE }
+    if tok_eq(buf, cs, ce, (&w_computer[0 as usize]) as u64) { return KIND_COMPUTER }
+    if tok_eq(buf, cs, ce, (&w_input[0 as usize]) as u64) { return KIND_INPUT }
+    if tok_eq(buf, cs, ce, (&w_other[0 as usize]) as u64) { return KIND_OTHER }
+    return KIND_UNKNOWN
+}
+
+fn parse_dev_line(buf: u64, i: u64, e: u64) {
+    if i + ADDR_LEN + 1 >= e {
+        return
+    }
+    let slot: u64 = alloc_slot(buf + i)
+    if slot == NOT_FOUND {
+        return
+    }
+    d_flags[slot as usize] = d_flags[slot as usize] | F_SCANNED
+    let rs: u64 = i + ADDR_LEN + 1
+    let re: u64 = tok_end(buf, rs, e)
+    if !(re == rs + 1 && octets.ld8(buf, rs) == 63) {
+        copy_span(rssi_ptr(slot), RSSI_STRIDE, buf, rs, re)
+    }
+    let cs: u64 = re + 1
+    if cs >= e {
+        return
+    }
+    let ce: u64 = tok_end(buf, cs, e)
+    d_kind[slot as usize] = parse_kind(buf, cs, ce)
+    let ns: u64 = ce + 1
+    if ns < e && !tok_eq(buf, ns, e, (&w_unknown[0 as usize]) as u64) {
+        copy_span(name_ptr(slot), NAME_STRIDE, buf, ns, e)
+    }
+}
+
+fn parse_le_line(buf: u64, i: u64, e: u64) {
+    if i + ADDR_LEN > e {
+        return
+    }
+    let slot: u64 = find_addr(buf + i)
+    if slot != NOT_FOUND {
+        d_flags[slot as usize] = d_flags[slot as usize] | F_LE
+    }
+}
+
+fn parse_link_line(buf: u64, i: u64, e: u64) {
+    let te: u64 = tok_end(buf, i, e)
+    var kind: u64 = LINK_NONE
+    if tok_eq(buf, i, te, (&w_connected[0 as usize]) as u64) {
+        kind = LINK_CONNECTED
+    } else if tok_eq(buf, i, te, (&w_connecting[0 as usize]) as u64) {
+        kind = LINK_CONNECTING
+    }
+    if kind == LINK_NONE || te + 1 + ADDR_LEN > e {
+        return
+    }
+    st_link = kind
+    copy_span((&st_link_addr[0 as usize]) as u64, ADDR_STRIDE, buf, te + 1, te + 1 + ADDR_LEN)
+}
+
+fn parse_line(buf: u64, i: u64, e: u64) {
+    var k: u64 = starts(buf, i, e, (&t_power[0 as usize]) as u64)
+    if k != 0 {
+        if i + k + 2 <= e && octets.ld8(buf, i + k) == 111 && octets.ld8(buf, i + k + 1) == 110 {
+            st_power = 1
+        } else {
+            st_power = 0
+        }
+        return
+    }
+    k = starts(buf, i, e, (&t_state[0 as usize]) as u64)
+    if k != 0 && i + k < e {
+        let c: u64 = octets.ld8(buf, i + k)
+        if c == 114 {
+            st_adapter = ST_READY
+        } else if c == 115 {
+            st_adapter = ST_SCAN
+        } else {
+            st_adapter = ST_NONE
+        }
+        return
+    }
+    k = starts(buf, i, e, (&t_link[0 as usize]) as u64)
+    if k != 0 { parse_link_line(buf, i + k, e); return }
+    k = starts(buf, i, e, (&t_linkfail[0 as usize]) as u64)
+    if k != 0 { st_linkfail = parse_dec(buf, i + k, e); return }
+    k = starts(buf, i, e, (&t_blestate[0 as usize]) as u64)
+    if k != 0 { st_ble = parse_dec(buf, i + k, e); return }
+    k = starts(buf, i, e, (&t_bonds[0 as usize]) as u64)
+    if k != 0 { st_bonds = parse_dec(buf, i + k, e); return }
+    k = starts(buf, i, e, (&t_blehid[0 as usize]) as u64)
+    if k != 0 { st_blehid = parse_dec(buf, i + k, e); return }
+    k = starts(buf, i, e, (&t_dev[0 as usize]) as u64)
+    if k != 0 {
+        st_total = st_total + 1
+        parse_dev_line(buf, i + k, e)
+        return
+    }
+    k = starts(buf, i, e, (&t_le[0 as usize]) as u64)
+    if k != 0 { parse_le_line(buf, i + k, e) }
+}
+
+fn merge_bonds(bond_buf: u64, bond_len: u64) {
+    if bond_buf == 0 || bond_len < bond.BOND_SIZE || !bond.valid(bond_buf) {
+        return
+    }
+    var tmp: [u8; 24] = [0 as u8; 24]
+    var i: u64 = 0
+    while i < bond.BOND_CAP {
+        if bond.entry_used(bond_buf, i) {
+            let _n: u64 = hci.fmt_addr((&tmp[0 as usize]) as u64, bond.entry_addr(bond_buf, i))
+            let slot: u64 = alloc_slot((&tmp[0 as usize]) as u64)
+            if slot != NOT_FOUND {
+                d_flags[slot as usize] = d_flags[slot as usize] | F_BONDED
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn apply_link_flag() {
+    if st_link == LINK_NONE {
+        return
+    }
+    let slot: u64 = find_addr((&st_link_addr[0 as usize]) as u64)
+    if slot == NOT_FOUND {
+        return
+    }
+    if st_link == LINK_CONNECTED {
+        d_flags[slot as usize] = d_flags[slot as usize] | F_CONNECTED
+    } else {
+        d_flags[slot as usize] = d_flags[slot as usize] | F_CONNECTING
+    }
+}
+
+fn parse(proc_buf: u64, proc_len: u64, bond_buf: u64, bond_len: u64) {
+    st_adapter = ST_NONE
+    st_power = 1
+    st_total = 0
+    st_count = 0
+    st_link = LINK_NONE
+    st_linkfail = 0
+    st_ble = BLE_IDLE
+    st_bonds = 0
+    st_blehid = 0
+    st_link_addr[0 as usize] = 0 as u8
+
+    var i: u64 = 0
+    while i < proc_len {
+        let e: u64 = line_end(proc_buf, i, proc_len)
+        parse_line(proc_buf, i, e)
+        i = e + 1
+    }
+    merge_bonds(bond_buf, bond_len)
+    apply_link_flag()
+}
+
+fn signature(proc_buf: u64, proc_len: u64, bond_buf: u64, bond_len: u64) -> u64 {
+    var sig: u64 = 7
+    var i: u64 = 0
+    while i < proc_len {
+        sig = (sig * 31 + octets.ld8(proc_buf, i)) % 1000000007
+        i = i + 1
+    }
+    sig = (sig * 31 + 255) % 1000000007
+    i = 0
+    while i < bond_len {
+        sig = (sig * 31 + octets.ld8(bond_buf, i)) % 1000000007
+        i = i + 1
+    }
+    return sig
+}
+
+fn adapter_state() -> u64 { return st_adapter }
+fn powered() -> bool { return st_power != 0 }
+fn found_total() -> u64 { return st_total }
+fn count() -> u64 { return st_count }
+fn link_state() -> u64 { return st_link }
+fn link_addr() -> u64 { return (&st_link_addr[0 as usize]) as u64 }
+fn link_failures() -> u64 { return st_linkfail }
+fn ble_state() -> u64 { return st_ble }
+fn bond_count() -> u64 { return st_bonds }
+fn ble_hid() -> bool { return st_blehid != 0 }
+
+fn dev_addr(i: u64) -> u64 { return addr_ptr(i) }
+fn dev_name(i: u64) -> u64 { return name_ptr(i) }
+fn dev_has_name(i: u64) -> bool { return i < st_count && octets.ld8(name_ptr(i), 0) != 0 }
+fn dev_rssi(i: u64) -> u64 { return rssi_ptr(i) }
+fn dev_has_rssi(i: u64) -> bool { return i < st_count && octets.ld8(rssi_ptr(i), 0) != 0 }
+fn dev_kind(i: u64) -> u64 { return d_kind[i as usize] }
+fn dev_flags(i: u64) -> u64 { return d_flags[i as usize] }
+fn dev_is_le(i: u64) -> bool { return i < st_count && (d_flags[i as usize] & F_LE) != 0 }
+fn dev_is_bonded(i: u64) -> bool { return i < st_count && (d_flags[i as usize] & F_BONDED) != 0 }
+fn dev_is_connected(i: u64) -> bool { return i < st_count && (d_flags[i as usize] & F_CONNECTED) != 0 }
+fn dev_is_connecting(i: u64) -> bool { return i < st_count && (d_flags[i as usize] & F_CONNECTING) != 0 }
+
+fn dev_can_connect(i: u64) -> bool {
+    return dev_is_le(i) && !dev_is_connected(i) && !dev_is_connecting(i)
+}
+
+fn dev_can_pair(i: u64) -> bool {
+    return dev_is_le(i) && !dev_is_bonded(i) && !dev_is_connected(i) && !dev_is_connecting(i)
+}
+
+fn dev_can_disconnect(i: u64) -> bool {
+    return dev_is_connected(i) || dev_is_connecting(i)
+}
+
+fn dev_can_forget(i: u64) -> bool {
+    return dev_is_bonded(i)
+}
+
+fn build_cmd(prefix: u64, idx: u64, dst: u64, cap: u64) -> u64 {
+    if idx >= st_count {
+        return 0
+    }
+    let plen: u64 = octets.cstr_len(prefix)
+    let need: u64 = plen + ADDR_LEN + 2
+    if cap < need {
+        return 0
+    }
+    octets.copy(dst, prefix, plen)
+    octets.copy(dst + plen, addr_ptr(idx), ADDR_LEN)
+    octets.st8(dst, plen + ADDR_LEN, 10)
+    octets.st8(dst, plen + ADDR_LEN + 1, 0)
+    return plen + ADDR_LEN + 1
+}
+
+fn cmd_connect(idx: u64, dst: u64, cap: u64) -> u64 {
+    return build_cmd((&p_connect[0 as usize]) as u64, idx, dst, cap)
+}
+
+fn cmd_pair(idx: u64, dst: u64, cap: u64) -> u64 {
+    return build_cmd((&p_pair[0 as usize]) as u64, idx, dst, cap)
+}
+
+fn cmd_forget(idx: u64, dst: u64, cap: u64) -> u64 {
+    return build_cmd((&p_forget[0 as usize]) as u64, idx, dst, cap)
+}

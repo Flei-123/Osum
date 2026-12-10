@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// HCI init command sequence and attach-time bring-up steps.
+
+import drv.bt.btlog
+import bus.drvclass
+import bus.drvreg
+import bt.hci
+import libc.regio
+import serial
+import drv.bt.btbase
+import drv.bt.btintelfw
+import drv.bt.btpump
+import drv.bt.btstate
+
+static mut t_reset: [u8; 17] = "bt: hci reset ok\0"
+static mut t_addr: [u8; 10] = "bt: addr \0"
+static mut t_ver: [u8; 17] = "bt: version hci=\0"
+static mut t_mfr: [u8; 6] = " mfr=\0"
+static mut t_fail: [u8; 22] = "bt: init failed step=\0"
+static mut t_intel: [u8; 50] = "bt: intel controller not operational, staying off\0"
+
+fn init_command(state: u64, step: u64) -> bool {
+    let n: u64 = hci.build_init(btstate.frame() + btbase.F_CMD, step)
+    let seq0: u64 = btstate.cg(btbase.C_CCSEQ)
+    if !btpump.send(state, n) {
+        return false
+    }
+    return btpump.wait_cc(state, hci.init_opcode(step), seq0) == 0
+}
+
+fn store_addr() {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < 6 {
+        v = v | (regio.read8_at(btstate.frame(), btbase.F_RES + 6 + i) << (i * 8))
+        i = i + 1
+    }
+    btstate.cs(btbase.C_ADDR, v)
+}
+
+fn say_addr() {
+    var tmp: [u8; 24] = [0 as u8; 24]
+    var raw: [u8; 8] = [0 as u8; 8]
+    var i: u64 = 0
+    while i < 6 {
+        regio.write8_at((&raw[0]) as u64, i, btstate.cg(btbase.C_ADDR) >> (i * 8))
+        i = i + 1
+    }
+    let _n: u64 = hci.fmt_addr((&tmp[0]) as u64, (&raw[0]) as u64)
+    serial.puts((&t_addr[0]) as u64)
+    serial.puts((&tmp[0]) as u64)
+    serial.nl()
+}
+
+fn fail_attach(state: u64) -> bool {
+    say_init_failed(state)
+    btstate.cs(btbase.C_DEFER, 0)
+    btstate.cs(btbase.C_LOAD, 0)
+    btintelfw.free_fw(state)
+    btstate.cs(btbase.C_ATTACHED, 0)
+    return false
+}
+
+fn run_init(state: u64) -> bool {
+    var step: u64 = 0
+    while step < hci.INIT_STEPS {
+        btstate.cs(btbase.C_STEP, step)
+        if !init_command(state, step) {
+            return false
+        }
+        if step == 1 {
+            btstate.cs(btbase.C_HCIVER, hci.version_hci(btstate.frame() + btbase.F_RES))
+            btstate.cs(btbase.C_MFR, hci.version_manufacturer(btstate.frame() + btbase.F_RES))
+        }
+        if step == 2 {
+            store_addr()
+        }
+        step = step + 1
+    }
+    return true
+}
+
+fn say_init_failed(state: u64) {
+    btlog.init_failed(state, btstate.cg(btbase.C_STEP))
+    serial.puts((&t_fail[0]) as u64)
+    serial.dec(btstate.cg(btbase.C_STEP))
+    serial.nl()
+    if btstate.cg(btbase.C_VID) == btbase.VID_INTEL {
+        serial.puts((&t_intel[0]) as u64)
+        serial.nl()
+    }
+}
+
+fn finish_bring_up(state: u64) -> bool {
+    if !run_init(state) {
+        return fail_attach(state)
+    }
+    btstate.cs(btbase.C_STEP, hci.INIT_STEPS)
+    btstate.cs(btbase.C_READY, 1)
+    drvreg.mark_ok(drvreg.D_USB_BT)
+    drvclass.hit(drvclass.CLS_BLUETOOTH)
+    serial.puts((&t_reset[0]) as u64)
+    serial.nl()
+    say_addr()
+    serial.puts((&t_ver[0]) as u64)
+    serial.dec(btstate.cg(btbase.C_HCIVER))
+    serial.puts((&t_mfr[0]) as u64)
+    serial.hex(btstate.cg(btbase.C_MFR))
+    serial.nl()
+    return true
+}

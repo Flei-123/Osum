@@ -1,6 +1,6 @@
 # The terminal window: what it understands (r462, 07.10.2026)
 
-Justin's Dell photo of 07.10.2026 19:05 showed the console editor (`/bin/edit`) in a terminal window with its control sequences printed as
+the Boss's Dell photo of 07.10.2026 19:05 showed the console editor (`/bin/edit`) in a terminal window with its control sequences printed as
 text (`~[19;1H[K`, `[7m`, `[24;1H[K^O Write`, `[?25h[?25l`) and a screen that overwrote itself.
 
 ## Two causes

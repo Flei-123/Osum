@@ -28,7 +28,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-printf 'import uvc.uvc\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import uvc.uvc\nimport uvc.uvcbw\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" \
     && ok "lib compiles with --profile=kernel" \
     || { bad "lib does not compile with --profile=kernel"; head -5 "$T/k.err"; }
@@ -47,15 +47,18 @@ if [ -x "$T/oracle" ]; then
     pass=$((pass+nok))
 fi
 
-mutate() { # name sed-expression
-    local name=$1 expr=$2
+mutate() { # name sed-expression [file in lib/uvc, default uvc.fi]
+    local name=$1 expr=$2 file=${3:-uvc.fi}
     local L="$T/lib-$name"
     mkdir -p "$L/uvc"
     for d in lib/*; do
         [ "$(basename "$d")" = uvc ] || ln -s "$ROOT/$d" "$L/$(basename "$d")"
     done
-    sed -e "$expr" lib/uvc/uvc.fi > "$L/uvc/uvc.fi"
-    if cmp -s lib/uvc/uvc.fi "$L/uvc/uvc.fi"; then
+    for f in lib/uvc/*.fi; do
+        [ "$(basename "$f")" = "$file" ] || ln -s "$ROOT/$f" "$L/uvc/$(basename "$f")"
+    done
+    sed -e "$expr" "lib/uvc/$file" > "$L/uvc/$file"
+    if cmp -s "lib/uvc/$file" "$L/uvc/$file"; then
         bad "control $name: the mutation did not change the file"
         return
     fi
@@ -84,7 +87,11 @@ mutate multiplier    's/\* (1 + ((wmax >> 11) \& 3))/* 1/'
 mutate jpeg_eoi      's/if octets.ld8(p, n - 2) != 0xFF || octets.ld8(p, n - 1) != 0xD9 { return false }//'
 mutate clamp         's/if v < 0 { return 0 }//'
 mutate bulk_first    's/if alt_type(r, i) == 2 {/if false {/'
+mutate retarget_dst '/^fn asm_retarget/,/^}/ s/    cs(st, S_DST, dst)//'
+mutate retarget_cap '/^fn asm_retarget/,/^}/ s/    cs(st, S_CAP, cap)//'
 mutate frame_cap     's/if n < MAX_FRAME {/if n < 1000 {/'
+mutate bw_floor      's/if need < MIN_PAYLOAD {/if false {/' uvcbw.fi
+mutate bw_compressed 's/^    if bpp == 0 || interval == 0 {/    if interval == 0 {/' uvcbw.fi
 
 # test-bed facts
 if command -v qemu-system-x86_64 >/dev/null 2>&1; then
@@ -94,11 +101,15 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1; then
         ok "QEMU has no usb-camera (protocol half only; end-to-end gate needs QEMU >= 10 or hardware)"
     fi
 fi
-# no kernel code may claim a camera driver before there is a gate
+# kernel code that uses lib/uvc needs its end-to-end gate (tools/uvc/qemu.sh, registered as uvcqemu)
 if grep -rqiE 'uvc\.(parse_config|asm_feed|build_probe)' kernel --include=*.fi; then
-    bad "kernel uses lib/uvc now: add an end-to-end gate and update this check"
+    if [ -x tools/uvc/qemu.sh ] && grep -q '^uvcqemu' tools/qa/gates.tsv; then
+        ok "kernel uses lib/uvc and the end-to-end gate uvcqemu is registered"
+    else
+        bad "kernel uses lib/uvc but gate uvcqemu is missing"
+    fi
 else
-    ok "kernel has no UVC driver yet (protocol half only)"
+    ok "kernel has no UVC driver (protocol half only)"
 fi
 
 echo "uvc: $pass promises, $fail errors"

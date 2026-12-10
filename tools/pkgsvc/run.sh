@@ -38,6 +38,8 @@ python3 tools/sdk/osdk.py check pakete/jarvisd/INFO --strict > "$T/osdk.txt" 2>&
 mkdir -p "$T/pkg/bau"
 cp pakete/jarvisd/INFO pakete/jarvisd/rezept pakete/jarvisd/INITTAB "$T/pkg/"
 cp "$T/jarvisd" "$T/pkg/bau/jarvisd"
+printf stub > "$T/pkg/bau/jarvisctl.elf"
+printf stub > "$T/pkg/bau/bridgegui.elf"
 python3 tools/k15/mksymbol.py pakete/jarvisd "$T/pkg/bau/symbol" > /dev/null
 (cd "$T/pkg" && python3 "$OPK" bauen rezept -o "$T/out.opk") > "$T/pack.txt" 2>&1
 [ -s "$T/out.opk" ] && ok "opk builds the package from the recipe" || { bad "opk build failed"; head -5 "$T/pack.txt"; }

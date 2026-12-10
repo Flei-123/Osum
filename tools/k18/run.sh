@@ -74,7 +74,7 @@ fi
 echo "== 1. the number pool, the kdata map and the registers =="
 
 check() { # name soll grund
-    local got; got=$(number_in kernel/sys/sys.fi "SYS_$1")
+    local got; got=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 ($3)"
     else bad "SYS_$1 = ${got:-missing}, expected $2"; fi
 }
@@ -83,7 +83,7 @@ check OSUM_PWRSET 1751 "der Block dieser Runde"
 check OSUM_PWRSTR 1752 "der Block dieser Runde"
 
 for n in PWRGET PWRSET PWRSTR; do
-    v=$(number_in kernel/sys/sys.fi "SYS_OSUM_$n")
+    v=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_OSUM_$n")
     if [ "${v:-0}" -ge 1750 ] && [ "${v:-0}" -le 1799 ]; then
         ok "SYS_OSUM_$n lies in the pool 1750..1799: $v"
     else
@@ -98,7 +98,7 @@ for n in P_PWR:45 P_PWRIDLE:46 P_PWRLOAD:47; do
 done
 
 foreign=$(grep -ran --include='*.fi' --include='*.s' -E '^const SYS_[A-Za-z0-9_]+: u64 = 17(5[0-9]|[6-9][0-9])' kernel/ \
-    | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/uprog.fi' -e '^kernel/uprog/upmisc.fi' -e '^kernel/user/power.fi' \
+    | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/sys/sys/' -e '^kernel/uprog.fi' -e '^kernel/uprog/upmisc.fi' -e '^kernel/user/power.fi' \
               -e '^kernel/user/powermon.fi' -e '^kernel/user/taskbar.fi' -e '^kernel/user/taskbar/' \
               -e '^kernel/user/qs.fi' -e '^kernel/user/modeapply.fi' -e '^kernel/user/launcher.fi' -e '^kernel/user/powerd.fi' || true)
 #
@@ -107,15 +107,15 @@ if [ -z "$foreign" ]; then
 else
     bad "call numbers from 1750..1799 also appear in: $(echo $foreign | tr '\n' ' ')"
 fi
-eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 17(5[0-9]|[6-9][0-9])' kernel/sys/sys.fi | wc -l | tr -d ' ')
+eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 17(5[0-9]|[6-9][0-9])' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | wc -l | tr -d ' ')
 gleich "in kernel/sys/sys.fi stehen genau drei Nummern aus dem Vorrat" "3" "$eigen"
 
-k18off=$(grep -aE '^const K18_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
-batoff=$(grep -aE '^const BATT_OFF' kernel/lib/kstate.fi | sed 's/.*= //')
+k18off=$(grep -aE '^const K18_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
+batoff=$(grep -aE '^const BATT_OFF' kernel/lib/kstate/*.fi | sed 's/.*= //')
 gleich "die kdata-Seite dieser Runde" "0x58000" "$k18off"
 gleich "die kdata-Seite des Akkus" "0x59000" "$batoff"
 
-kd_fi=$(grep -aE '^const KDATA_SIZE' kernel/lib/kstate.fi | sed 's/.*= //')
+kd_fi=$(grep -aE '^const KDATA_SIZE' kernel/lib/kstate/*.fi | sed 's/.*= //')
 kd_s=$(grep -aE '\.set KDATA_SIZE' kernel/arch/x86_64/boot.s | sed -E 's/.*KDATA_SIZE, *(0[xX][0-9A-Fa-f]+|[0-9]+).*/\1/')
 gleich "KDATA_SIZE in kstate.fi und boot.s ist dieselbe Zahl" "$kd_fi" "$kd_s"
 if [ "$(hexdez "${kd_fi:-0}")" -ge "$(hexdez 0x60000)" ]; then

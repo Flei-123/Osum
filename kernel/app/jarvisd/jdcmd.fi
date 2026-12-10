@@ -132,10 +132,6 @@ static mut k_watchdog_ms: u64 = 600000
 
 const LEBT_MS: u64 = 20000
 
-const NG_MAC0: i64 = 4
-
-const NG_MAC1: i64 = 5
-
 fn sys_open(path: u64, flags: i64, mode: i64) -> i64 {
     return syscall(S_OPEN, path as i64, flags, mode, 0, 0, 0)
 }
@@ -291,8 +287,8 @@ fn alive_touch(t: u64) {
 }
 
 fn push_mac(nutz: *mut rt.Buf) {
-    let m0: u64 = syscall(jdbase.S_NETGET, NG_MAC0, 0, 0, 0, 0, 0) as u64
-    let m1: u64 = syscall(jdbase.S_NETGET, NG_MAC1, 0, 0, 0, 0, 0) as u64
+    let m0: u64 = syscall(jdbase.S_NETGET, jdbase.NG_MAC0, 0, 0, 0, 0, 0) as u64
+    let m1: u64 = syscall(jdbase.S_NETGET, jdbase.NG_MAC1, 0, 0, 0, 0, 0) as u64
     var m: [u8; 6] = [0; 6]
     m[0] = ((m0 >> 24) & 255) as u8
     m[1] = ((m0 >> 16) & 255) as u8
@@ -321,6 +317,7 @@ fn say_device_name() {
 fn sende_info(d: *mut jdbase.Wire) {
     var nutz: rt.Buf = rt.buf_new()
     push_mac(&nutz)
+    jdname.push_hw_id(&nutz)
     var host: [u8; 10] = "hostname=\0"
     rt.buf_push_bytes(&nutz, (&host[0]) as u64, 9)
     jdname.push_current(&nutz)
@@ -1500,7 +1497,21 @@ fn do_list(path: u64, pn: usize, aus: *mut rt.Buf) -> bool {
     return true
 }
 
-fn arg_count(p: u64, n: usize) -> usize {
+const QUOTE: u8 = 34
+
+fn word_end(p: u64, n: usize, from: usize, quoted: bool) -> usize {
+    var i: usize = from
+    var inside: bool = false
+    while i < n && (inside || rt.ld8(p, i) != 32 as u8) {
+        if quoted && rt.ld8(p, i) == QUOTE {
+            inside = !inside
+        }
+        i = i + 1
+    }
+    return i
+}
+
+fn arg_count(p: u64, n: usize, quoted: bool) -> usize {
     var z: usize = 0
     var i: usize = 0
     while i < n {
@@ -1511,9 +1522,7 @@ fn arg_count(p: u64, n: usize) -> usize {
             break
         }
         z = z + 1
-        while i < n && rt.ld8(p, i) != 32 as u8 {
-            i = i + 1
-        }
+        i = word_end(p, n, i, quoted)
     }
     return z
 }
@@ -1749,7 +1758,8 @@ fn do_cmd(line: u64, zn: usize, aus: *mut rt.Buf) -> bool {
             return false
         }
     }
-    let anz: usize = arg_count(line, zn)
+    let quoted: bool = jddev.active()
+    let anz: usize = arg_count(line, zn, quoted)
     if anz > max_words {
         return ablehnen(aus, "too many words in the command")
     }
@@ -1766,8 +1776,11 @@ fn do_cmd(line: u64, zn: usize, aus: *mut rt.Buf) -> bool {
             break
         }
         starts[wz] = worte.len
-        while i < zn && rt.ld8(line, i) != 32 as u8 {
-            rt.buf_push(&worte, rt.ld8(line, i))
+        let word_stop: usize = word_end(line, zn, i, quoted)
+        while i < word_stop {
+            if !(quoted && rt.ld8(line, i) == QUOTE) {
+                rt.buf_push(&worte, rt.ld8(line, i))
+            }
             i = i + 1
         }
         rt.buf_push(&worte, 0 as u8)

@@ -34,16 +34,17 @@ export {
     r_vs_if, r_vc_if, r_nfmt, r_nframes, r_nalt,
     fmt_idx, fmt_kind, fmt_fourcc, fmt_nframes,
     frame_fmt, frame_idx, frame_w, frame_h, frame_max, frame_interval,
-    alt_num, alt_ep, alt_mps, alt_type,
-    pick_frame, pick_alt,
+    alt_num, alt_ep, alt_mps, alt_type, alt_wmax, alt_binterval,
+    pick_frame, pick_alt, pick_alt_largest,
     build_probe, probe_ok, probe_max_payload, probe_max_frame, probe_interval,
-    asm_init, asm_feed, asm_frame_len, asm_frames, asm_dropped, asm_errors,
+    asm_init, asm_retarget, asm_pending, asm_poison, asm_feed, asm_frame_len, asm_frames, asm_dropped, asm_errors,
     jpeg_ok, yuy2_to_xrgb
 }
 
 const MAX_FMT: u64 = 4
 const MAX_FRAME: u64 = 8
-const MAX_ALT: u64 = 8
+// 12 settings fill the record up to 0x3C0; the driver keeps the assembler state at 0x400 (uvstate.ASM_OFF).
+const MAX_ALT: u64 = 12
 const NO_ALT: u64 = 0xFF
 
 // result record layout (8 byte cells)
@@ -56,7 +57,7 @@ const R_HAVE_VS: u64 = 0x28
 const FMT_OFF: u64 = 0x40      // MAX_FMT * 32  : idx, subtype, fourcc, nframes
 const FRAME_OFF: u64 = 0xC0    // MAX_FRAME * 48: fmt, idx, w, h, max size, interval
 const ALT_OFF: u64 = 0x240     // MAX_ALT * 32  : alt, ep addr, eff. mps, type
-const R_SIZE: u64 = 0x340
+const R_SIZE: u64 = 0x3C0
 
 // assembler state layout
 const S_FID: u64 = 0x00
@@ -141,7 +142,9 @@ fn frame_interval(r: u64, i: u64) -> u64 { return cg(r, FRAME_OFF + i * 48 + 40)
 fn alt_num(r: u64, i: u64) -> u64 { return cg(r, ALT_OFF + i * 32) }
 fn alt_ep(r: u64, i: u64) -> u64 { return cg(r, ALT_OFF + i * 32 + 8) }
 fn alt_mps(r: u64, i: u64) -> u64 { return cg(r, ALT_OFF + i * 32 + 16) }
-fn alt_type(r: u64, i: u64) -> u64 { return cg(r, ALT_OFF + i * 32 + 24) }
+fn alt_type(r: u64, i: u64) -> u64 { return cg(r, ALT_OFF + i * 32 + 24) & 0xFF }
+fn alt_wmax(r: u64, i: u64) -> u64 { return (cg(r, ALT_OFF + i * 32 + 24) >> 8) & 0xFFFF }
+fn alt_binterval(r: u64, i: u64) -> u64 { return (cg(r, ALT_OFF + i * 32 + 24) >> 32) & 0xFF }
 
 // Walk a configuration descriptor. Returns true when a VideoStreaming
 // interface with at least one frame and one IN endpoint setting was found.
@@ -220,7 +223,7 @@ fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
                         cs(r, o, cur_alt)
                         cs(r, o + 8, addr)
                         cs(r, o + 16, (wmax & 0x7FF) * (1 + ((wmax >> 11) & 3)))
-                        cs(r, o + 24, attr)
+                        cs(r, o + 24, attr | (wmax << 8) | (octets.ld8(cfg, at + 6) << 32))
                         cs(r, R_NALT, n + 1)
                     }
                 }
@@ -295,6 +298,27 @@ fn pick_alt(r: u64, need: u64) -> u64 {
     return best
 }
 
+// Isochronous setting with the largest effective packet size (NO_ALT without one). The default frame's
+// descriptor numbers can overstate the need (MJPEG buffer sizes); PROBE answers with the real payload and the
+// driver refuses a stream only then, like Linux uvcvideo, instead of dropping the camera at bind time.
+fn pick_alt_largest(r: u64) -> u64 {
+    var best: u64 = NO_ALT
+    var best_mps: u64 = 0
+    var i: u64 = 0
+    let n: u64 = cg(r, R_NALT)
+    while i < n {
+        if alt_type(r, i) == 2 {
+            return i
+        }
+        if alt_mps(r, i) > best_mps {
+            best = i
+            best_mps = alt_mps(r, i)
+        }
+        i = i + 1
+    }
+    return best
+}
+
 // VS_PROBE / VS_COMMIT block (UVC 1.0 layout, 26 bytes). bmHint bit 0 =
 // "dwFrameInterval is fixed", the rest is left to the device.
 fn build_probe(dst: u64, fmt: u64, frame: u64, interval: u64) -> u64 {
@@ -330,6 +354,19 @@ fn asm_init(st: u64, dst: u64, cap: u64) {
     cs(st, S_DST, dst)
     cs(st, S_CAP, cap)
 }
+
+// Point the assembler at another buffer. Only valid between two frames (asm_pending == 0),
+// otherwise the bytes already copied stay behind in the old buffer.
+fn asm_retarget(st: u64, dst: u64, cap: u64) {
+    cs(st, S_DST, dst)
+    cs(st, S_CAP, cap)
+}
+
+// The transfer layer lost or garbled data: the frame being assembled must not be delivered.
+fn asm_poison(st: u64) { cs(st, S_BAD, 1) }
+
+// Bytes of the frame being assembled (0 = on a frame boundary).
+fn asm_pending(st: u64) -> u64 { return cg(st, S_LEN) }
 
 fn asm_frame_len(st: u64) -> u64 { return cg(st, S_DONE) }
 fn asm_frames(st: u64) -> u64 { return cg(st, S_FRAMES) }

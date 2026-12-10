@@ -13,6 +13,7 @@ CAP_STREAMS, CAP_CONNECT_VERSION, CAP_EP_MPS, CAP_IDS64, CAP_BULK32 = 0, 1, 4, 5
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True)
 ap.add_argument('--profile', default='ncm')
+ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper; hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration, hpfat = HP-like with an over-asking PROBE answer, hpslow = hpfat answering SET_INTERFACE late')
 ap.add_argument('--net-local', type=int, default=0)
 ap.add_argument('--net-remote', type=int, default=0)
 ap.add_argument('--trigger', default='')
@@ -30,6 +31,7 @@ ap.add_argument('--mute-all', action='store_true')
 ap.add_argument('--wire-ctl', default='')
 ap.add_argument('--intr', default='off')
 ap.add_argument('--bt', default='normal')
+ap.add_argument('--bt-fw', default='')
 ap.add_argument('--link', default='up')
 ap.add_argument('--usb', default='ss')
 ap.add_argument('--rtl-family', default='8153a')
@@ -40,6 +42,11 @@ ap.add_argument('--gap-ms', type=int, default=1500)
 ap.add_argument('--up-secs', type=float, default=8.0)
 ap.add_argument('--settle', type=float, default=1.0)
 ap.add_argument('--slow-wake', type=int, default=0)
+ap.add_argument('--rndis-init-lag-ms', type=int, default=0)
+ap.add_argument('--rndis-agg', type=int, default=1)
+ap.add_argument('--switch-trigger', default='')
+ap.add_argument('--switch-profile', default='')
+ap.add_argument('--switch-gap-ms', type=int, default=800)
 A = ap.parse_args()
 MAC = bytes(int(x, 16) for x in A.mac.split(':'))
 LOGF = open(A.log, 'w') if A.log else sys.stderr
@@ -77,6 +84,7 @@ def cdc_func(sub, payload):
 def build_cfg(value, ifaces):
     body = b''
     for it in ifaces:
+        body += it.get('pre', b'')
         body += iface(it['n'], it['alt'], len(it['eps']), it['cls'], it['sub'], it['proto'])
         body += it.get('extra', b'')
         for e in it['eps']:
@@ -160,12 +168,17 @@ PROFILES['android-rndis'] = dict(kind='rndis', vid=0x18D1, pid=0x4EE4, dcls=0, m
 PROFILES['android-rndis-msc'] = dict(kind='rndis', vid=0x18D1, pid=0x4EE4, dcls=0, multi=1, cfgs=[
     msc_iface(0, 0x85, 0x05) + adb_iface(1, 0x86, 0x06),
     rndis_ifaces(0) + adb_iface(2, 0x84, 0x04)])
+PROFILES['xiaomi-adb'] = dict(kind='adb', vid=0x2717, pid=0xFF08, dcls=0, multi=1, cfgs=[
+    adb_iface(0, 0x81, 0x01)])
+PROFILES['xiaomi-rndis'] = dict(kind='rndis', vid=0x2717, pid=0xFF88, dcls=0, multi=1, cfgs=[
+    rndis_ifaces(0) + adb_iface(2, 0x84, 0x04)])
 PROFILES['android-ncm'] = dict(kind='ncm', vid=0x18D1, pid=0x4EE8, dcls=0, multi=1, cfgs=[
     adb_iface(0, 0x84, 0x04) + ncm_ifaces(1)])
 PROFILES['ch336'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, cfgs=[vendor_ifaces(), ecm_ifaces(0)])
 PROFILES['ch336-alt1'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, cfgs=[vendor_alt_ifaces(), ecm_ifaces(0)])
 PROFILES['ch336-ecmfirst'] = dict(kind='ch336', vid=0x1A86, pid=0x5394, dcls=0, multi=1, cfgs=[ecm_ifaces(0), vendor_ifaces()])
 PROFILES['btdongle'] = dict(kind='bt', vid=0x0A12, pid=0x0001, dcls=0xE0, multi=1, cfgs=[bt_ifaces(1)])
+PROFILES['btintel'] = dict(kind='bt', vid=0x8087, pid=0x0026, dcls=0xE0, multi=1, cfgs=[bt_ifaces(1)])
 PROFILES['btdongle-badclass'] = dict(kind='bt', vid=0x0A12, pid=0x0001, dcls=0xE0, multi=1, cfgs=[bt_ifaces(2)])
 PROFILES['ax88179'] = dict(kind='ax179', vid=0x0B95, pid=0x1790, dcls=0, multi=1, cfgs=[nic_ifaces(), ecm_ifaces(0)])
 PROFILES['ax88179-multi'] = dict(kind='ax179', vid=0x0B95, pid=0x1790, dcls=0, multi=3, cfgs=[nic_ifaces(), ecm_ifaces(0)])
@@ -178,11 +191,25 @@ PROFILES['ax-unknown'] = dict(kind='ax179', vid=0x0B95, pid=0x9999, dcls=0, mult
 PROFILES['rtl-unknown'] = dict(kind='rtl', vid=0x0BDA, pid=0x8199, dcls=0, multi=1, cfgs=[nic_ifaces(), ecm_ifaces(0)])
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import hidmodel
+import uvcmodel
 for _name in hidmodel.SPEC:
     PROFILES['hid-' + _name] = dict(kind='hid', vid=0x10C4, pid=0x0005, dcls=0, multi=1, cfgs=[hidmodel.hid_ifaces(_name)])
-PROF = PROFILES[A.profile]
-KIND = PROF['kind']
-CFGS = [build_cfg(i + 1, c) for i, c in enumerate(PROF['cfgs'])]
+PROFILES['uvc'] = dict(kind='uvc', vid=0x046D, pid=0x0825, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces()])
+PROFILES['uvc-hp'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True)])
+PROFILES['uvc-hpbig'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, big=True)])
+PROFILES['uvc-hpfat'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, fat=True)])
+PROF = KIND = CFGS = None
+
+
+def use_profile(name):
+    global PROF, KIND, CFGS
+    A.profile = name
+    PROF = PROFILES[name]
+    KIND = PROF['kind']
+    CFGS = [build_cfg(i + 1, c) for i, c in enumerate(PROF['cfgs'])]
+
+
+use_profile(A.profile)
 
 
 def dev_desc():
@@ -228,8 +255,9 @@ from ax179model import Ax179Model
 from rtl8153model import Rtl8153Model
 from btmodel import BtModel
 CH = Ch336Model(MAC, A.phy_boot, lambda s: log(s), not A.phy_deaf, A.phy_stuck) if PROF['kind'] == 'ch336' else None
-BT = BtModel(lambda s: log(s), A.bt) if PROF['kind'] == 'bt' else None
+BT = BtModel(lambda s: log(s), A.bt, fw=A.bt_fw) if PROF['kind'] == 'bt' else None
 HID = hidmodel.HidModel(A.profile[4:], log) if PROF['kind'] == 'hid' else None
+UVC = uvcmodel.UvcModel(log, A.uvc) if PROF['kind'] == 'uvc' else None
 VN = None
 if PROF['kind'] == 'ax179':
     VN = Ax179Model(MAC, lambda s: log(s), A.link, A.usb, PROF['multi'])
@@ -299,6 +327,7 @@ class Dev:
         self.int_rx = set()
         self.seq = 0
         self.rndis_resp = []
+        self.rndis_wait = []
         self.n_ctrl = 0
         self.got_hello = False
         self.intr_last = None
@@ -358,10 +387,11 @@ class Dev:
         for it in ifs:
             for (addr, attr, mps, ival) in it['eps']:
                 i = ep_index(addr)
-                ty[i] = {2: 2, 3: 3}[attr]
+                ty[i] = {1: 1, 2: 2, 3: 3}[attr]
                 iv[i] = ival
                 inf[i] = it['n']
-                mp[i] = mps
+                # usbredir carries the effective size: wMaxPacketSize bits 10-0 times the transactions of bits 12-11
+                mp[i] = (mps & 0x7FF) * (1 + ((mps >> 11) & 3))
         self.tx(T_EPINFO, 0, bytes(ty) + bytes(iv) + bytes(inf) + b''.join(u16(x) for x in mp) + bytes(128))
 
     def ctl_reply(self, rid, h, status, data=b''):
@@ -419,9 +449,10 @@ class Dev:
             self.rndis_cmd(data)
             return self.ctl_reply(rid, h, 0)
         if KIND == 'rndis' and rt == 0xA1 and req == 1:
-            if self.rndis_resp:
-                return self.ctl_reply(rid, h, 0, self.rndis_resp.pop(0)[:ln])
-            return self.ctl_reply(rid, h, 0, b'')
+            if self.rndis_resp and self.rndis_resp[0][0] > time.time():
+                self.rndis_wait.append((rid, h))
+                return
+            return self.rndis_answer(rid, h)
         if KIND == 'ch336':
             out = CH.control(rt, req, val, idx, data, ln)
             if out is not None:
@@ -430,6 +461,10 @@ class Dev:
                 return self.ctl_reply(rid, h, 0, out)
         if HID is not None:
             out = HID.control(rt, req, val, idx, data, ln)
+            if out is not None:
+                return self.ctl_reply(rid, h, 0, out)
+        if UVC is not None:
+            out = UVC.control(rt, req, val, idx, data, ln)
             if out is not None:
                 return self.ctl_reply(rid, h, 0, out)
         if BT is not None:
@@ -463,9 +498,23 @@ class Dev:
         else:
             return
         log('rndis msg %x -> %x' % (t, struct.unpack_from('<I', r)[0]))
-        self.rndis_resp.append(r)
+        lag = A.rndis_init_lag_ms / 1000.0 if t == 2 else 0.0
+        self.rndis_resp.append((time.time() + lag, r))
+
+    def rndis_answer(self, rid, h):
+        if self.rndis_resp:
+            return self.ctl_reply(rid, h, 0, self.rndis_resp.pop(0)[1][:h[6]])
+        return self.ctl_reply(rid, h, 0, b'')
+
+    def serve_rndis_wait(self):
+        while self.rndis_wait and self.rndis_resp and self.rndis_resp[0][0] <= time.time():
+            rid, h = self.rndis_wait.pop(0)
+            self.rndis_answer(rid, h)
 
     def bulk_out(self, ep, data):
+        if BT is not None:
+            BT.acl_out(data)
+            return
         if KIND == 'ncm':
             frames = ntb_unwrap(data)
             if frames is None:
@@ -482,11 +531,15 @@ class Dev:
         if KIND == 'ch336' and not CH.started:
             frames = []
         for f in frames:
+            if KIND == 'ch336' and CH.drops_out(f):
+                continue
             STAT['tx'] += 1
             LINK.send(f)
 
     def pack_in(self):
         n = PROF['multi'] if KIND in ('ncm', 'ax179', 'rtl') else 1
+        if KIND == 'rndis':
+            n = A.rndis_agg
         if KIND == 'rtl' and not VN.aggregate():
             n = 1
         take = []
@@ -508,7 +561,7 @@ class Dev:
             self.seq += 1
             return ntb_wrap(take, self.seq)
         if KIND == 'rndis':
-            return rndis_pkt(take[0])
+            return b''.join(rndis_pkt(f) for f in take)
         if KIND == 'ch336':
             return CH.wrap_in(take[0])
         if VN is not None:
@@ -525,6 +578,22 @@ class Dev:
         log('inject %d frames' % A.inject)
 
     def serve_in(self):
+        if BT is not None:
+            while self.pend_in:
+                pkt = BT.bulk_event()
+                if pkt is None:
+                    ready = BT.acl_ready()
+                    if not ready:
+                        return
+                    pkt = ready.pop(0)
+                    if ready:
+                        BT.peri.out = [(0, p) for p in ready] + BT.peri.out
+                rid, ep, ln = self.pend_in.pop(0)
+                self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, 0, len(pkt) & 0xFFFF, 0, len(pkt) >> 16) + pkt)
+            return
+        if CH is not None and CH.wedged:
+            LINK.to_guest.clear()
+            return
         if self.pend_in:
             self.inject_burst()
         while self.pend_in and LINK.to_guest:
@@ -542,9 +611,16 @@ class Dev:
             self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(chunk)) + chunk)
 
     def serve_hid_intr(self):
-        pkt = HID.next_report(INT_IN in self.int_rx)
-        if pkt is not None:
-            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', INT_IN, 0, len(pkt)) + pkt)
+        sent = HID.next_report(self.int_rx)
+        if sent is not None:
+            ep, pkt = sent
+            self.tx(T_INTERRUPT, 0, struct.pack('<BBH', ep, 0, len(pkt)) + pkt)
+
+    def serve_iso(self):
+        if UVC is None:
+            return
+        for ep, pkt in UVC.next_packets(time.time()):
+            self.tx(T_ISO, 0, struct.pack('<BBH', ep, 0, len(pkt)) + pkt)
 
     def serve_intr(self):
         if HID is not None:
@@ -583,12 +659,22 @@ class Dev:
             return
         if typ == T_SETALT:
             self.alt[p[0]] = p[1]
+            if UVC is not None:
+                time.sleep(UVC.set_alt_delay(p[0], p[1]))
+                UVC.set_alt(p[0], p[1])
             self.tx(T_ALTSTAT, rid, bytes([0, p[0], p[1]]))
             self.send_info()
             log('set_alt_setting if=%d alt=%d' % (p[0], p[1]))
             return
         if typ == T_GETALT:
             self.tx(T_ALTSTAT, rid, bytes([0, p[0], self.alt.get(p[0], 0)]))
+            return
+        if typ in (T_ISOSTART, T_ISOSTOP) and UVC is not None:
+            if typ == T_ISOSTART:
+                UVC.iso_start()
+            else:
+                UVC.iso_stop()
+            self.tx(T_ISOSTAT, rid, bytes([0, p[0]]))
             return
         if typ == T_INTSTART:
             self.int_rx.add(p[0])
@@ -650,6 +736,8 @@ def poll_wire(stamp):
         return stamp
     if word in ('on', 'off'):
         CH.set_wire(word == 'on')
+    else:
+        CH.set_fault(word)
     return st.st_mtime_ns
 
 
@@ -706,6 +794,14 @@ def main():
                 cycles_done += 1
                 t_conn = now
                 t_ready = 0.0
+        if connected and not unplugged and A.switch_trigger and os.path.exists(A.switch_trigger):
+            os.unlink(A.switch_trigger)
+            d.tx(T_DISCONNECT, 0)
+            log('device_disconnect for mode switch')
+            time.sleep(A.switch_gap_ms / 1000.0)
+            use_profile(A.switch_profile)
+            d.connect_dev()
+            t_conn = time.time()
         if connected and not unplugged and A.unplug and os.path.exists(A.unplug):
             d.tx(T_DISCONNECT, 0)
             connected = False
@@ -722,6 +818,8 @@ def main():
         if connected:
             d.serve_in()
             d.serve_intr()
+            d.serve_iso()
+            d.serve_rndis_wait()
     log('stats tx=%d rx=%d ctrl=%d' % (STAT['tx'], STAT['rx'], d.n_ctrl))
     if A.phy_mute:
         log('phy reads dropped=%d' % getattr(d, 'mute_dropped', 0))
@@ -731,6 +829,8 @@ def main():
         log('vendor controls dropped=%d' % getattr(d, 'dead_dropped', 0))
     if BT is not None:
         log('bt violations=%d commands=%d scanning=%d lescanning=%d leenables=%s conns=%d' % (BT.violations, len(BT.cmds), int(BT.scanning), int(BT.le_scanning), ','.join(str(v) for v in BT.le_enables), len(BT.conns)))
+    if UVC is not None:
+        log('uvc violations=%d frames=%d packets=%d dropped=%d hash=%x' % (UVC.violations, UVC.frames_sent, UVC.sent_packets, UVC.dropped, uvcmodel.frame_hash()))
     if VN is not None:
         log('model violations=%d bad_tx=%d' % (VN.violations, VN.bad_tx))
 

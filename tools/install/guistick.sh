@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-#   STICK_IMG=<usb stick image> [GUI_USER=justin] [EXPECT_REASON=<n>] [DISK_MIB=2048] [DISK_OPTS=,throttling.iops-total=200] bash tools/install/guistick.sh [outdir]
+#   STICK_IMG=<usb stick image> [GUI_USER=tester] [EXPECT_REASON=<n>] [DISK_MIB=2048] [DISK_OPTS=,throttling.iops-total=200] bash tools/install/guistick.sh [outdir]
 #   The real stick (GPT, ESP + root partition, root on USB) as an xHCI mass-storage device, the internal disk on AHCI,
 #   the GUI installer started as a normal user through su (setuid /bin/installer), then the button click.
 set -uo pipefail
@@ -14,7 +14,7 @@ cp --reflink=auto "$STICK_SRC" "$STICK_IMG"
 DISK_MIB=${DISK_MIB:-2048}
 GUI_NAME=${GUI_NAME:-admin}
 GUI_PW=${GUI_PW:-abcde}
-GUI_USER=${GUI_USER:-justin}
+GUI_USER=${GUI_USER:-tester}
 EXPECT_REASON=${EXPECT_REASON:-}
 INSTALL_WAIT=${INSTALL_WAIT:-1500}
 ESP_OFFSET=1048576

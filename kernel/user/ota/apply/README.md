@@ -1,0 +1,19 @@
+# kernel/user/ota/apply
+
+Implementation of `ota system apply` and the other `ota` commands, split out of `kernel/user/ota/otaapply.fi`
+(which keeps only the command dispatcher `u_start`; `kernel/user/ota.fi` calls it).
+
+- `oabase`: shared strings, paths and constants.
+- `oaesp`: ESP / loader config handling, pending-apply marker, bridge guard.
+- `oafiles`: path checks, download-to-staging helpers, gunzip, symlink and exec-bit rules.
+- `oafetch`: fetch lock, kill/running checks.
+- `oaoverlay`: overlay journal (stage, swap, restore, drop).
+- `oakernel`: kernel image fetch, predownload, root apply, auto-check.
+- `oaapply`: live apply, trial boot/service commands, apply report.
+- `oaguard`: `ota trialguard`, restarts an unconfirmed kernel trial after `guard=` s (spawned by `kernel/init/bootguard.fi`).
+- `oasystem`: `ota system search|apply|status` command handlers.
+
+Layering is strictly downward (`oabase` < `oaesp` < `oafiles` < `oafetch` < `oaoverlay` < `oakernel` < `oaguard` < `oaapply` < `oasystem`).
+Pure move: the kernel disassembly equals the pre-split one modulo symbol names.
+
+Gates: `osupdate`, `abkernel`, `jsigheal`, `ota` (see `tools/qa/gates.tsv`).

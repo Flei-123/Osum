@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/wlan-ax201-glue/run.sh -- W-AX201 M1b: kernel glue (kernel/drv/net/iwl.fi), MEASURED in QEMU.
+# tools/wlan-ax201-glue/run.sh -- W-AX201 M1b: kernel glue (kernel/drv/net/wlan/iwl/iwl.fi), MEASURED in QEMU.
 #
 #   bash tools/wlan-ax201-glue/run.sh
 #

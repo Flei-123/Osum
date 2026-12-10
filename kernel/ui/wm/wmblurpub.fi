@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Blur and glass parameters for the ring-3 observer `wmd` (kernel/user/wmd/wmd_blur.fi), published in the window table.
+//
+// Header word 12: bits 0..7 blur radius, 8..15 tint percent, 16..23 grain amplitude, 24..31 rim percent,
+//   32..39 shell alpha (FM_TB_ALPHA), 63 = the word is valid.
+// Header word 13: bits 0..23 tint colour (framebuffer pixel format), 24..47 glass key (as the theme stores it).
+// Row word 11 (extra bits): 34 = the window is painted with a blurred backdrop, 35 = it is the panel (bar),
+//   40..47 = surface alpha in percent (`wmblur.surface_alpha`).
+
+import ui.wm.wmanim
+import ui.wm.wmbase
+import ui.wm.wmblur
+import ui.wm.wmgeom
+import ui.wm.wmlayout
+
+const WORD_VALID: u64 = 1 << 63
+
+const ROW_BLUR: u64 = 1 << 34
+
+const ROW_PANEL: u64 = 1 << 35
+
+const ROW_ALPHA_SHIFT: u64 = 40
+
+fn head_word12(state: u64) -> u64 {
+    return wmgeom.form(state, wmlayout.FM_BLUR) | (wmgeom.form(state, wmlayout.FM_BLURTINT) << 8)
+        | (wmgeom.form(state, wmlayout.FM_BLURNOISE) << 16) | (wmgeom.form(state, wmlayout.FM_BLURRIM) << 24)
+        | (wmbase.form_or(state, wmlayout.FM_TB_ALPHA, 100) << 32) | WORD_VALID
+}
+
+fn head_word13(state: u64) -> u64 {
+    return (wmbase.deco(state, wmlayout.DK_TITLE) & 0xFFFFFF) | ((wmgeom.form(state, wmlayout.FM_GLASS_KEY) & 0xFFFFFF) << 24)
+}
+
+// The extra bits of row word 11 for window `i`.
+fn row_bits(state: u64, i: u64) -> u64 {
+    var bits: u64 = wmblur.surface_alpha(state, i) << ROW_ALPHA_SHIFT
+    // An animated or dragged window takes another paint path (no `blur_area`): same exclusions as `tab_plain`.
+    if wmblur.blur_will(state, i) && wmlayout.wg(state, i, wmlayout.W_ANK) == 0 && !wmanim.drag_paint_on(state, i) {
+        bits = bits | ROW_BLUR
+    }
+    let pw: u64 = wmbase.panel_win(state)
+    if pw < wmbase.MAX_WIN && i == pw {
+        bits = bits | ROW_PANEL
+    }
+    return bits
+}

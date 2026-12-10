@@ -1,7 +1,7 @@
 # Round 73 — `std.core`, and an `Allocator` you can see
 
 Branch `r73-core`, base commit `badcd91c` (main after the merges of rounds
-65, 67, 68 and 69). Nothing was merged; that is Justin's step.
+65, 67, 68 and 69). Nothing was merged; that is the Boss's step.
 
 ---
 
@@ -69,7 +69,7 @@ in this round: `lib/mem/core_alloc.fi` (345 lines, the allocator),
 
 ## 2. What started this
 
-Justin's kernel is 6 384 lines of Firn, boots in QEMU and passes 174 checks
+the Boss's kernel is 6 384 lines of Firn, boots in QEMU and passes 174 checks
 in section 22. It cannot use one line of the standard library, because SPEC
 §2 has forbidden `import std.*` in the `kernel` profile since round 52.
 
@@ -298,7 +298,7 @@ word.
 
 ### 5.2 Why that is a checked property and not a list
 
-Justin asked for a verifiable property instead of a hand-kept name list.
+the Boss asked for a verifiable property instead of a hand-kept name list.
 This is one, and the check costs no line of compiler code:
 
 **Firn compiles whole programs.** An imported module lands in the SAME

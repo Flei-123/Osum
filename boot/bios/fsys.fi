@@ -3,8 +3,9 @@ import ctx
 import bios
 import plat
 import libc.text
+import inflate
 
-export { open_root, load, last_size }
+export { open_root, load, load_module, last_size }
 
 const DIRBUF: u64 = 0x40000
 const DIRMAX: u64 = 0x10000
@@ -240,4 +241,41 @@ fn load(c: u64, path: u64, limit: u64) -> u64 {
     }
     mem.set64(c + ctx.C_LASTSIZE, size)
     return buf
+}
+
+fn load_module(c: u64, path: u64) -> u64 {
+    let raw: u64 = load(c, path, 0)
+    if raw != 0 {
+        return raw
+    }
+    var gz_path: [u8; 128] = [0 as u8; 128]
+    let gp: u64 = (&gz_path[0]) as u64
+    let n: u64 = mem.strlen(path)
+    if n > 120 {
+        return 0
+    }
+    mem.copy(gp, path, n)
+    mem.set8(gp + n, 46)
+    mem.set8(gp + n + 1, 103)
+    mem.set8(gp + n + 2, 122)
+    mem.set8(gp + n + 3, 0)
+    let gz: u64 = load(c, gp, 0)
+    if gz == 0 {
+        return 0
+    }
+    let gz_size: u64 = last_size(c)
+    let raw_size: u64 = inflate.isize(gz, gz_size)
+    if raw_size == 0 {
+        return 0
+    }
+    let out: u64 = plat.alloc_data(c, (raw_size + 4095) / 4096 + 1)
+    let scratch: u64 = plat.alloc_data(c, inflate.SCRATCH_PAGES)
+    if out == 0 || scratch == 0 {
+        return 0
+    }
+    if inflate.gunzip(c, gz, gz_size, out, raw_size, scratch) != raw_size {
+        return 0
+    }
+    mem.set64(c + ctx.C_LASTSIZE, raw_size)
+    return out
 }

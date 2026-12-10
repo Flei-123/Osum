@@ -6,10 +6,8 @@
 //   No USB, no xHCI, no netdev. It is the part that can be tested on the
 //   host (tools/usbnet/run.sh), like lib/wlan.
 //
-// WHAT THIS IS NOT (honest)
-//   There is NO driver. kernel/usb/usb.fi does not bind class 02 or
-//   EF/04/01 interfaces, xhci.bulk is synchronous, and netdev.fi is
-//   PCI-keyed. See docs/LAPTOP-HW-FEASIBILITY.md section 6 for the steps.
+// WHAT THIS IS NOT
+//   The driver: kernel/drv/net/usbnet/usbnet.fi (data path) and kernel/usb/usb/usbdev.fi (bring-up) use it.
 //
 // RNDIS (MS-RNDIS, "Remote NDIS over USB", as used by Android tethering
 // and by QEMU's usb-net):
@@ -40,6 +38,7 @@ export {
     init_c_ok, init_c_max_transfer, query_c_info_len, query_c_info_off,
     query_c_ok,
     wrap_packet, packet_data_off, packet_data_len, packet_ok,
+    RX_FRAME, RX_SKIP, RX_END, RX_CORRUPT, rx_kind, rx_walk,
     cdc_mac_from_string
 }
 
@@ -81,6 +80,11 @@ const FILTER_BROADCAST: u64 = 0x00000008
 // Offsets inside a message are counted from the byte AFTER the
 // message-type/length pair (byte 8), the classic RNDIS trap.
 const PACKET_HDR_LEN: u64 = 44
+
+const RX_FRAME: u64 = 1
+const RX_SKIP: u64 = 2
+const RX_END: u64 = 3
+const RX_CORRUPT: u64 = 0xFFFFFFFF
 
 fn le32(p: u64, i: u64) -> u64 {
     return octets.ld8(p, i) | (octets.ld8(p, i + 1) << 8) | (octets.ld8(p, i + 2) << 16) | (octets.ld8(p, i + 3) << 24)
@@ -262,6 +266,41 @@ fn packet_data_off(p: u64, n: u64) -> u64 {
 fn packet_data_len(p: u64, n: u64) -> u64 {
     if !packet_ok(p, n) { return 0 }
     return le32(p, 12)
+}
+
+// What to do with the message at the head of the unread part of an aggregated bulk-IN transfer. FRAME:
+// deliver it. SKIP: well-framed but not an Ethernet frame (indication, empty or runt packet): advance by
+// msg_len. END: zero padding or an unusable length, the rest of the transfer cannot be walked.
+fn rx_kind(p: u64, n: u64) -> u64 {
+    if msg_type(p, n) == 0 || msg_len(p, n) == 0 { return RX_END }
+    if packet_ok(p, n) { return RX_FRAME }
+    return RX_SKIP
+}
+
+// Advance through an aggregated transfer of n bytes from `off`. Returns the offset behind the next Ethernet
+// frame, or n when none is left. *flen = 0: no frame found; RX_CORRUPT: the walk stopped at a bad message;
+// otherwise *foff/*flen locate the frame inside the transfer.
+fn rx_walk(p: u64, n: u64, off: u64, foff: *mut u64, flen: *mut u64) -> u64 {
+    var at: u64 = off
+    *foff = 0
+    *flen = 0
+    while at < n {
+        let kind: u64 = rx_kind(p + at, n - at)
+        if kind == RX_END {
+            if msg_type(p + at, n - at) != 0 {
+                *flen = RX_CORRUPT
+            }
+            return n
+        }
+        let l: u64 = msg_len(p + at, n - at)
+        if kind == RX_FRAME {
+            *foff = at + packet_data_off(p + at, n - at)
+            *flen = packet_data_len(p + at, n - at)
+            return at + l
+        }
+        at = at + l
+    }
+    return n
 }
 
 fn keepalive_ok(p: u64, n: u64) -> bool {

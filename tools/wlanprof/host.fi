@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import wlanprof.profiles
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+static mut cbuf: [u8; 4096] = [0 as u8; 4096]
+static mut cslot: usize = 0
+static mut outbuf: [u8; 2048] = [0 as u8; 2048]
+
+fn c(s: str) -> u64 {
+    let base: usize = (cslot % 16) * 256
+    cslot = cslot + 1
+    var i: usize = 0
+    while i < s.length() && i < 255 {
+        cbuf[base + i] = *((s.p as u64 + i as u64) as *mut u8)
+        i = i + 1
+    }
+    cbuf[base + i] = 0 as u8
+    return ((&cbuf[0 as usize]) as u64) + base as u64
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if ok {
+        io.fmt_print(f"ok   {what}\n")
+    } else {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn load(text: str) -> u64 {
+    return profiles.parse(c(text), text.length() as u64)
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    check(&t, load("") == 0 && !profiles.held(), "empty file has no profiles")
+    check(&t, load("P\t1\tHolo\tsecret-pass-1\nP\t0\tFlei\tsecret-pass-2\n") == 2, "two profiles parse")
+    check(&t, profiles.find(c("Flei")) == 1 && profiles.find(c("Holo")) == 0 && profiles.find(c("None")) == profiles.NONE, "find by name")
+    check(&t, profiles.auto_at(0) && !profiles.auto_at(1) && !profiles.auto_at(5), "auto flags")
+    check(&t, load("H\t1\nP\t1\tHolo\tsecret-pass-1\n") == 1 && profiles.held(), "hold line")
+    check(&t, load("P\t1\tHolo\tshort\n") == 0, "short password rejected")
+    check(&t, load("P\t1\t\tsecret-pass-1\n") == 0, "empty name rejected")
+    check(&t, load("P\t1\tHolo\n") == 0 && load("garbage\nP\n\n") == 0, "broken lines skipped")
+    check(&t, load("P\t1\tHolo\tpass with spaces\n") == 1 && profiles.find(c("Holo")) == 0, "spaces in the password")
+    check(&t, load("P\t1\tHolo\tsecret-pass-1\nP\t1\tHolo\tother-pass-99\n") == 1, "duplicate name collapses")
+    check(&t, profiles.put(c("A1 Net"), c("12345678"), true) && profiles.count() == 2, "put adds")
+    check(&t, profiles.put(c("A1 Net"), c("87654321"), false) && profiles.count() == 2 && !profiles.auto_at(1), "put updates in place")
+    check(&t, !profiles.put(c("x"), c("1234567"), true), "put rejects short password")
+    profiles.set_auto(1, true)
+    check(&t, profiles.auto_at(1), "set_auto on")
+    profiles.set_held(true)
+    let n: u64 = profiles.render((&outbuf[0 as usize]) as u64, 2048)
+    check(&t, n > 0 && load("") == 0, "render yields text")
+    check(&t, profiles.parse((&outbuf[0 as usize]) as u64, n) == 2 && profiles.held() && profiles.find(c("A1 Net")) == 1 && profiles.auto_at(1), "render then parse round trip")
+    profiles.remove(0)
+    check(&t, profiles.count() == 1 && profiles.find(c("Holo")) == profiles.NONE && profiles.find(c("A1 Net")) == 0, "remove shifts")
+    profiles.remove(7)
+    check(&t, profiles.count() == 1, "remove out of range is ignored")
+    var i: u64 = 0
+    var added: u64 = 0
+    while i < 20 {
+        var name: [u8; 8] = "net0000\0"
+        name[3 as usize] = (48 + i / 10) as u8
+        name[4 as usize] = (48 + i % 10) as u8
+        if profiles.put((&name[0 as usize]) as u64, c("12345678"), true) {
+            added = added + 1
+        }
+        i = i + 1
+    }
+    check(&t, profiles.count() == profiles.MAX_PROFILES && added == profiles.MAX_PROFILES - 1, "table is capped at 16")
+    check(&t, profiles.render((&outbuf[0 as usize]) as u64, 20) == 0, "render refuses a too small buffer")
+    check(&t, profiles.render((&outbuf[0 as usize]) as u64, profiles.RENDER_CAP) > 0, "full table fits the render cap")
+    io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
+    if t.fails != 0 {
+        return 1
+    }
+    return 0
+}

@@ -10,12 +10,12 @@
 # measures exactly that, on the image file itself:
 #
 #   1. WHAT IS IN IT. No personal account: /etc/passwd, /etc/shadow,
-#      /etc/group and /users/ name root (locked) and `live` and nobody
+#      /etc/group and /users/ name root (no password, live system) and nobody
 #      else, the bridge is off (tools/usbimg/pubcheck.py). The menu has
 #      "... Live (try without installing)" first and "Install ..." second,
 #      the installer is pinned in the taskbar.
 #   2. THE LIVE DESKTOP. Entry 1, under UEFI, with an empty disk attached:
-#      glogin signs `live` in by itself (uid 1000), the desktop comes, no
+#      glogin signs root in by itself (uid 0), the desktop comes, no
 #      sign-in screen. Afterwards the STICK AND THE DISK ARE BIT FOR BIT
 #      WHAT THEY WERE -- the live system wrote nothing anywhere.
 #   3. CHANGES ARE GONE AFTER A RESTART. The "Command line" entry of the
@@ -64,23 +64,23 @@ if python3 tools/usbimg/pubcheck.py "$IMG" > "$TMPD/pubcheck.txt" 2>&1; then
 else
     bad "pubcheck: $(tr '\n' ' ' < "$TMPD/pubcheck.txt")"
 fi
-# The COUNTER-CHECK: the personal build of the same tree must FAIL the
+# The COUNTER-CHECK: the test build of the same tree must FAIL the
 # check -- a checker that passes everything would pass the old image too.
 if [ -n "${PERSONAL_IMG:-}" ] && [ -f "$PERSONAL_IMG" ]; then
     if python3 tools/usbimg/pubcheck.py "$PERSONAL_IMG" > "$TMPD/pubcheck-neg.txt" 2>&1; then
-        bad "COUNTER-CHECK: pubcheck passes the personal image"
+        bad "COUNTER-CHECK: pubcheck passes the test image"
     else
-        ok "COUNTER-CHECK: pubcheck rejects the personal image ($(grep -c 'NOT FIT' "$TMPD/pubcheck-neg.txt") reasons)"
+        ok "COUNTER-CHECK: pubcheck rejects the test image ($(grep -c 'NOT FIT' "$TMPD/pubcheck-neg.txt") reasons)"
     fi
 fi
-mcopy -o -i "$IMG@@1M" ::/limine.conf "$TMPD/limine.conf" >/dev/null 2>&1
-t1=$(grep -E '^/[^/]' "$TMPD/limine.conf" | sed -n 1p)
-t2=$(grep -E '^/[^/]' "$TMPD/limine.conf" | sed -n 2p)
-case "$t1" in *"Live (try without installing)") ok "menu entry 1: '${t1#/}'" ;; *) bad "menu entry 1 is '$t1'" ;; esac
-case "$t2" in /Install*) ok "menu entry 2: '${t2#/}'" ;; *) bad "menu entry 2 is '$t2'" ;; esac
-grep -A5 "^$t2\$" "$TMPD/limine.conf" | grep -q 'wigapp=/bin/installer' \
+mcopy -o -i "$IMG@@1M" ::/osboot.cfg "$TMPD/osboot.cfg" >/dev/null 2>&1
+t1=$(grep -E '^entry ' "$TMPD/osboot.cfg" | sed -n 1p)
+t2=$(grep -E '^entry ' "$TMPD/osboot.cfg" | sed -n 2p)
+case "$t1" in *"Live (try without installing)") ok "menu entry 1: '${t1#entry }'" ;; *) bad "menu entry 1 is '$t1'" ;; esac
+case "$t2" in "entry Install"*) ok "menu entry 2: '${t2#entry }'" ;; *) bad "menu entry 2 is '$t2'" ;; esac
+grep -A5 "^$t2\$" "$TMPD/osboot.cfg" | grep -q 'wigapp=/bin/installer' \
     && ok "entry 2 opens /bin/installer" || bad "entry 2 does not start the installer"
-grep -q '^default_entry: 1' "$TMPD/limine.conf" && ok "default entry is the live system" \
+grep -q '^default 1' "$TMPD/osboot.cfg" && ok "default entry is the live system" \
     || bad "default entry is not 1"
 python3 - "$IMG" > "$TMPD/etc.txt" 2>&1 <<'PY'
 import os, subprocess, sys, tempfile
@@ -88,7 +88,7 @@ sys.path.insert(0, 'tools/osum')
 import mkfs
 with tempfile.TemporaryDirectory() as w:
     r = os.path.join(w, 'root.img')
-    subprocess.run(['mcopy', '-o', '-i', sys.argv[1] + '@@1M', '::/root.img', r], check=True)
+    subprocess.run([sys.executable, 'tools/usbimg/stickroot.py', sys.argv[1], r], check=True)
     fs = mkfs.load(r)
     for p in ('/etc/taskbar.conf', '/etc/sperre.conf', '/etc/autologin'):
         ino = fs.resolve(p)
@@ -104,21 +104,10 @@ grep -q '^leerlauf=0' "$TMPD/etc.txt" && ok "the live session does not lock itse
 # One entry of the shipped menu as the ONLY entry of a copy, timeout 0
 # (the stick run's way, tools/stick/run.sh: typed arrow keys get lost).
 eintrag_conf() { # <img> <title substring>
-    local img=$1 titel=$2 c="$TMPD/eintrag.conf"
-    mcopy -o -i "$img@@1M" ::/limine.conf "$c.orig" >/dev/null 2>&1 || return 1
-    python3 - "$c.orig" "$c" "$titel" <<'PY' || return 1
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-start = next((i for i, l in enumerate(lines)
-              if l.startswith("/") and not l.startswith("//") and sys.argv[3] in l), None)
-if start is None:
-    sys.exit(1)
-end = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("/")), len(lines))
-open(sys.argv[2], "w", encoding="utf-8").write(
-    "timeout: 0\ndefault_entry: 1\n\n" + "\n".join(lines[start:end]) + "\n")
-PY
-    mcopy -o -i "$img@@1M" "$c" ::/limine.conf >/dev/null 2>&1 || return 1
-    mcopy -o -i "$img@@1M" "$c" ::/boot/limine.conf >/dev/null 2>&1 || return 1
+    local img=$1 titel=$2 c="$TMPD/eintrag.cfg"
+    mcopy -o -i "$img@@1M" ::/osboot.cfg "$c.orig" >/dev/null 2>&1 || return 1
+    python3 -I tools/usbimg/oneentry.py "$c.orig" "$c" "$titel" || return 1
+    mcopy -o -i "$img@@1M" "$c" ::/osboot.cfg >/dev/null 2>&1 || return 1
 }
 warte_auf() { # file pattern seconds pid
     local i=0
@@ -179,8 +168,8 @@ sleep 30
 schuss "$D/mon.sock" "$D/live-desktop.png"
 printf 'quit\n' | socat - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
-hat "$D/ser.txt" 'glogin: autologin live' "glogin signs 'live' in by itself"
-hat "$D/ser.txt" 'glogin: uid=1000' "the session runs as uid 1000, not as root"
+hat "$D/ser.txt" 'glogin: autologin root' "glogin signs root in by itself"
+hat "$D/ser.txt" 'glogin: uid=0' "the live session runs as root (no account)"
 # `desktop: ready` is only said with /etc/uitrace; what the window
 # server reports every few seconds is the desktop's own window: layer 0,
 # the whole screen.
@@ -190,7 +179,7 @@ grep -aqE 'wm: fen i=[0-9]+ id=[0-9]+ x=0 y=0 w=[0-9]+ h=[0-9]+ lay=0 ' "$D/ser.
     && ok "the window server shows the desktop window (layer 0, full screen)" \
     || bad "no desktop window (layer 0) in the window server report"
 nicht "$D/ser.txt" 'glogin: ready' "no sign-in screen was shown"
-nicht "$D/ser.txt" 'justin' "the word 'justin' appears nowhere on the serial line"
+nicht "$D/ser.txt" 'tester' "the word 'tester' appears nowhere on the serial line"
 if [ -s "$D/live-desktop.png" ]; then
     ink=$(tinte "$D/live-desktop.png")
     [ "${ink:-0}" -ge 3 ] && ok "photo of the live desktop: $ink % ink ($D/live-desktop.png)" \
@@ -223,8 +212,8 @@ konsole() { # name console.py-args...
     kill "$q" 2>/dev/null; wait "$q" 2>/dev/null
 }
 konsole b1 --deadline 150 --erwarte 'sh: ready' \
-    --sende 'echo live-probe-4711 > /users/live/probe.txt\n' --deadline 20 --erwarte 'echo -> ' \
-    --sende 'cat /users/live/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
+    --sende 'echo live-probe-4711 > /users/root/probe.txt\n' --deadline 20 --erwarte 'echo -> ' \
+    --sende 'cat /users/root/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
     --sende 'sync\n' --deadline 20 --erwarte 'sync -> '
 grep -aq '^live-probe-4711' "$D/b1.log" || grep -aq 'live-probe-4711$' "$D/b1.log"
 if [ "$(grep -ac 'live-probe-4711' "$D/b1.log")" -ge 2 ]; then
@@ -233,8 +222,8 @@ else
     bad "boot 1: the probe file did not read back"; tail -15 "$D/b1.log" | sed 's/^/       /'
 fi
 konsole b2 --deadline 150 --erwarte 'sh: ready' \
-    --sende 'cat /users/live/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
-    --sende 'ls /users/live\n' --deadline 20 --erwarte 'ls -> '
+    --sende 'cat /users/root/probe.txt\n' --deadline 20 --erwarte 'cat -> ' \
+    --sende 'ls /users/root\n' --deadline 20 --erwarte 'ls -> '
 if grep -aq 'sh: ready' "$D/b2.log"; then
     if grep -aqE 'live-probe-4711$|^live-probe-4711' "$D/b2.log"; then
         bad "boot 2: the file from boot 1 is STILL there"
@@ -260,7 +249,7 @@ sleep 20
 schuss "$D/mon.sock" "$D/live-installer.png"
 printf 'quit\n' | socat - "UNIX-CONNECT:$D/mon.sock" >/dev/null 2>&1
 wait "$QPID" 2>/dev/null
-hat "$D/ser.txt" 'glogin: autologin live' "entry 2: the live user is signed in as well"
+hat "$D/ser.txt" 'glogin: autologin root' "entry 2: root is signed in as well"
 hat "$D/ser.txt" 'installer: ready' "entry 2: the installer is open"
 # `installer: ready n=<disks>` and not `installer: disk /dev/hda`: the
 # second line is torn by other programs on the serial line (measured:

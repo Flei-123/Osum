@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.regio
+import ota.otacmd
+
+export { UNKNOWN, free_bytes, total_bytes, failure_code, ensure_room }
+
+const UNKNOWN: u64 = 0xFFFFFFFFFFFFFFFF
+const CHUNK: u64 = 4096
+const MIB: u64 = 1048576
+const FAT32_MIN_CLUSTERS: u64 = 65525
+const FAT_ENTRY_MASK: u64 = 0x0FFFFFFF
+const FIRST_DATA_CLUSTER: u64 = 2
+
+static mut SCAN_BUF: [u8; 4096] = [0 as u8; 4096]
+static mut MSG: [u8; 160] = [0 as u8; 160]
+static mut free_clusters: u64 = 0
+static mut total_clusters: u64 = 0
+static mut cluster_bytes: u64 = 0
+static mut fail_code: u64 = 0
+static mut cursor: u64 = 0
+static mut DISK: [u8; 24] = [0 as u8; 24]
+
+const FAIL_OPEN: u64 = 1
+const FAIL_BPB: u64 = 2
+const FAIL_GEOMETRY: u64 = 3
+const FAIL_SEEK: u64 = 4
+const FAIL_FAT: u64 = 5
+const FAIL_GPT: u64 = 6
+
+const SECTOR: u64 = 512
+const GPT_SIGNATURE: u64 = 0x5452415020494645
+const GPT_HEADER_LBA: u64 = 1
+const GPT_ENTRIES_OFFSET: u64 = 72
+const GPT_ENTRY_COUNT_OFFSET: u64 = 80
+const GPT_ENTRY_SIZE_OFFSET: u64 = 84
+const GPT_ENTRY_START_OFFSET: u64 = 32
+const GPT_MAX_ENTRIES: u64 = 32
+const GPT_ENTRY_MAX_BYTES: u64 = 512
+const ESP_GUID_LO: u64 = 0x11D2F81FC12A7328
+const ESP_GUID_HI: u64 = 0x3BC93EC9A0004BBA
+
+static mut E_FULL_HEAD: [u8; 27] = "ota: boot partition full: \0"
+static mut E_FULL_MID: [u8; 11] = " MB free, \0"
+static mut E_FULL_TAIL: [u8; 11] = " MB needed\0"
+
+fn read_full(fd: u64, buf: u64, want: u64) -> bool {
+    var got: u64 = 0
+    while got < want {
+        let r: u64 = ulib.sys(ulib.SYS_READ, fd, buf + got, want - got)
+        if ulib.bad(r) || r == 0 {
+            return false
+        }
+        got = got + r
+    }
+    cursor = cursor + want
+    return true
+}
+
+fn skip_bytes(fd: u64, count: u64) -> bool {
+    var left: u64 = count
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    while left > 0 {
+        var take: u64 = CHUNK
+        if left < take {
+            take = left
+        }
+        if !read_full(fd, buf, take) {
+            return false
+        }
+        left = left - take
+    }
+    return true
+}
+
+fn seek_to(fd: u64, pos: u64) -> bool {
+    if pos == cursor {
+        return true
+    }
+    if !ulib.bad(ulib.sys(ulib.SYS_SEEK, fd, pos, ulib.SEEK_SET)) {
+        cursor = pos
+        return true
+    }
+    return pos > cursor && skip_bytes(fd, pos - cursor)
+}
+
+fn read_at(fd: u64, pos: u64, buf: u64, want: u64) -> bool {
+    return seek_to(fd, pos) && read_full(fd, buf, want)
+}
+
+fn esp_start(fd: u64) -> u64 {
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    if !read_at(fd, GPT_HEADER_LBA * SECTOR, buf, SECTOR) || regio.read64(buf) != GPT_SIGNATURE {
+        return UNKNOWN
+    }
+    let table: u64 = regio.read64(buf + GPT_ENTRIES_OFFSET) * SECTOR
+    var count: u64 = regio.read32(buf + GPT_ENTRY_COUNT_OFFSET)
+    let size: u64 = regio.read32(buf + GPT_ENTRY_SIZE_OFFSET)
+    if size < 128 || size > GPT_ENTRY_MAX_BYTES || count == 0 {
+        return UNKNOWN
+    }
+    if count > GPT_MAX_ENTRIES {
+        count = GPT_MAX_ENTRIES
+    }
+    var i: u64 = 0
+    while i < count {
+        if !read_at(fd, table + i * size, buf, size) {
+            return UNKNOWN
+        }
+        if regio.read64(buf) == ESP_GUID_LO && regio.read64(buf + 8) == ESP_GUID_HI {
+            return regio.read64(buf + GPT_ENTRY_START_OFFSET) * SECTOR
+        }
+        i = i + 1
+    }
+    return UNKNOWN
+}
+
+fn count_free(fd: u64, fat_bytes: u64) -> u64 {
+    var left: u64 = fat_bytes
+    var entry: u64 = 0
+    var free: u64 = 0
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    let last: u64 = total_clusters + FIRST_DATA_CLUSTER
+    while left > 0 && entry < last {
+        var take: u64 = CHUNK
+        if left < take {
+            take = left
+        }
+        if !read_full(fd, buf, take) {
+            return UNKNOWN
+        }
+        var at: u64 = 0
+        while at < take && entry < last {
+            if entry >= FIRST_DATA_CLUSTER && (regio.read32(buf + at) & FAT_ENTRY_MASK) == 0 {
+                free = free + 1
+            }
+            entry = entry + 1
+            at = at + 4
+        }
+        left = left - take
+    }
+    return free
+}
+
+fn parse_geometry(buf: u64) -> u64 {
+    let sector: u64 = regio.read16(buf + 11)
+    let per_cluster: u64 = regio.read8(buf + 13)
+    let reserved: u64 = regio.read16(buf + 14)
+    let fats: u64 = regio.read8(buf + 16)
+    let fat_size: u64 = regio.read32(buf + 36)
+    let sectors: u64 = regio.read32(buf + 32)
+    if sector != 512 || per_cluster == 0 || fats == 0 || fat_size == 0 || sectors == 0 {
+        return UNKNOWN
+    }
+    if regio.read16(buf + 22) != 0 || regio.read16(buf + 19) != 0 {
+        return UNKNOWN
+    }
+    let data: u64 = sectors - reserved - fats * fat_size
+    total_clusters = data / per_cluster
+    cluster_bytes = per_cluster * sector
+    if total_clusters < FAT32_MIN_CLUSTERS {
+        return UNKNOWN
+    }
+    return reserved * sector
+}
+
+fn disk_of(dev: u64) -> u64 {
+    let out: u64 = (&DISK[0 as usize]) as u64
+    let n: u64 = ulib.strcpy(out, dev)
+    if n > 0 {
+        regio.write8(out + n - 1, 0)
+    }
+    return out
+}
+
+fn scan(dev: u64) -> bool {
+    cursor = 0
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, disk_of(dev), 0, 0)
+    if ulib.bad(fd) {
+        fail_code = FAIL_OPEN
+        return false
+    }
+    let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
+    var free: u64 = UNKNOWN
+    let base: u64 = esp_start(fd)
+    if base == UNKNOWN {
+        fail_code = FAIL_GPT
+    } else if !read_at(fd, base, buf, SECTOR) {
+        fail_code = FAIL_BPB
+    } else {
+        let fat_at: u64 = parse_geometry(buf)
+        if fat_at == UNKNOWN {
+            fail_code = FAIL_GEOMETRY
+        } else if !seek_to(fd, base + fat_at) {
+            fail_code = FAIL_SEEK
+        } else {
+            free = count_free(fd, (total_clusters + FIRST_DATA_CLUSTER) * 4)
+            if free == UNKNOWN {
+                fail_code = FAIL_FAT
+            }
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if free == UNKNOWN {
+        return false
+    }
+    free_clusters = free
+    return true
+}
+
+fn free_bytes(dev: u64) -> u64 {
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if !scan(dev) {
+        return UNKNOWN
+    }
+    return free_clusters * cluster_bytes
+}
+
+fn failure_code() -> u64 {
+    return fail_code
+}
+
+fn total_bytes() -> u64 {
+    return total_clusters * cluster_bytes
+}
+
+fn refuse_full(free: u64, need: u64) {
+    let msg: u64 = (&MSG[0 as usize]) as u64
+    ulib.strcpy(msg, (&E_FULL_HEAD[0 as usize]) as u64)
+    otacmd.num_at(msg, free / MIB)
+    ulib.strcat(msg, (&E_FULL_MID[0 as usize]) as u64)
+    otacmd.num_at(msg, (need + MIB - 1) / MIB)
+    ulib.strcat(msg, (&E_FULL_TAIL[0 as usize]) as u64)
+    otacmd.err(msg, 0)
+}
+
+fn ensure_room(dev: u64, need: u64) -> bool {
+    let free: u64 = free_bytes(dev)
+    if free == UNKNOWN || free >= need {
+        return true
+    }
+    refuse_full(free, need)
+    return false
+}

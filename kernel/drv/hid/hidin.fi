@@ -6,13 +6,19 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksio
+import lib.modes.modeadhoc
+import lib.modes.words_input
 import serial
 import drv.hid.kbd
+import drv.hid.hidmedia
+import drv.hid.kbdrepeat
 import gfx.gfx
 import drv.hid.hidrep
 import drv.hid.hidbits
 import drv.hid.hidcontact
 import drv.hid.hidframe
+import drv.hid.hidtdiag
 import drv.hid.hidmap
 import drv.hid.hidev
 import drv.hid.evring
@@ -36,13 +42,13 @@ export {
     pad_x, pad_y, pad_fingers, pad_scrolls, pad_clicks,
     down_count, is_down, reset_dev, selftest, say, touch_say,
     gest_on, gest_taps, gest_scrolls, gest_sideways, gest_swipes, gest_zooms,
-    gest_last_swipe, gest_hwheels, gest_say, gest_tick
+    gest_last_swipe, gest_hwheels, gest_say, gest_tick, touch_raw
 }
 
-const IN_OFF: u64 = 0xA6000
+const IN_OFF: u64 = 0x1B9000
 const DEV_BYTES: u64 = 256
-const MAX_DEV: u64 = 11
-const CNT_BASIS: u64 = 0xB00
+const MAX_DEV: u64 = 18
+const CNT_BASIS: u64 = MAX_DEV * DEV_BYTES
 
 // Je Geraet.
 const D_MAP: u64 = 0x00 // Tastenkarte jetzt, 256 Bit
@@ -192,10 +198,10 @@ fn stage(state: u64) {
         d = d + 1
     }
     cs(state, C_GEST, 0)
-    if kstate.mode_on(state, kstate.M_INPUTDIAG) && kstate.mode_on(state, kstate.M_USBPOLL) {
+    if kstate.mode_on(state, words_input.M_INPUTDIAG) && kstate.mode_on(state, modeadhoc.M_USBPOLL) {
         cs(state, C_TRACE, 1)
     }
-    if kstate.mode_on(state, kstate.M_HIDGEST) {
+    if kstate.mode_on(state, words_input.M_HIDGEST) {
         cs(state, C_GEST, 1)
     }
 }
@@ -254,6 +260,7 @@ fn reset_dev(state: u64, dev: u64) {
         ds(state, dev, i * 8, 0)
         i = i + 1
     }
+    kbdrepeat.stop()
     gest.reset(dev)
     direct.reset(gest_dev(dev))
     hidev.reset(dev)
@@ -505,6 +512,7 @@ fn press(state: u64, u: u64) {
         kbd.on_code(state, 0xE0)
     }
     kbd.on_code(state, code)
+    kbdrepeat.on_make(state, is_ext(u), code)
     cadd(state, C_KEYS, 1)
     trace_key(state, 1, u, code)
     if gest_on(state) {
@@ -527,6 +535,7 @@ fn release(state: u64, u: u64) {
         kbd.on_code(state, 0xE0)
     }
     kbd.on_code(state, code | 0x80)
+    kbdrepeat.on_break(is_ext(u), code)
     cadd(state, C_REL, 1)
     trace_key(state, 0, u, code)
 }
@@ -588,6 +597,8 @@ fn keys_and_mouse(state: u64, dev: u64, rid: u64, p: u64, art: u64) -> bool {
     var have_abs: u64 = 0
     var has_key: bool = false
     var has_mouse: bool = false
+    var has_media: bool = false
+    var media: u64 = 0
     var four: bool = false
     var over: bool = false
 
@@ -653,6 +664,10 @@ fn keys_and_mouse(state: u64, dev: u64, rid: u64, p: u64, art: u64) -> bool {
                     c5 = c5 + 1
                 }
             }
+            if page == hidrep.UP_CONSUMER && geb != hidrep.US_ACPAN {
+                has_media = true
+                media = media | hidmedia.field_mask(p, off, sz, cnt, geb, (flags & hidrep.FL_VAR) != 0)
+            }
             if page == hidrep.UP_DESKTOP {
                 var c4: u64 = 0
                 while c4 < cnt {
@@ -698,6 +713,9 @@ fn keys_and_mouse(state: u64, dev: u64, rid: u64, p: u64, art: u64) -> bool {
     }
     if has_key {
         keys_report(state, dev)
+    }
+    if has_media {
+        hidmedia.apply(state, media)
     }
     if has_mouse {
         if have_abs == 3 {
@@ -879,12 +897,40 @@ fn touch(state: u64, dev: u64, rid: u64, p: u64, art: u64) -> bool {
         return false
     }
     if (art & hidrep.K_PEN) != 0 && !hidcontact.has_id() && !hidcontact.has_count() {
+        hidtdiag.note_report(dev, true, nc, 0)
         return touch_pen(state, dev)
     }
+    hidtdiag.note_report(dev, false, nc, hidcontact.reported())
+    return touch_contacts(state, dev, nc)
+}
+
+fn touch_raw(state: u64, dev: u64, nc: u64, pen: bool) -> bool {
+    let xlo: u64 = hidcontact.x_lo()
+    let xhi: u64 = hidcontact.x_hi()
+    let ylo: u64 = hidcontact.y_lo()
+    let yhi: u64 = hidcontact.y_hi()
+    if dev >= MAX_DEV || nc == 0 || xhi <= xlo || yhi <= ylo {
+        cadd(state, C_DROPS, 1)
+        return false
+    }
+    cadd(state, C_REPORTS, 1)
+    if pen {
+        return touch_pen(state, dev)
+    }
+    return touch_contacts(state, dev, nc)
+}
+
+fn touch_contacts(state: u64, dev: u64, nc: u64) -> bool {
+    let xlo: u64 = hidcontact.x_lo()
+    let xhi: u64 = hidcontact.x_hi()
+    let ylo: u64 = hidcontact.y_lo()
+    let yhi: u64 = hidcontact.y_hi()
     if !hidframe.push(dev, nc) {
+        hidtdiag.note_partial(dev)
         return true
     }
     let limit: u64 = hidframe.count(dev)
+    hidtdiag.note_frame(dev, limit)
     let gd: u64 = gest_dev(dev)
     td_dev[gd as usize] = dev
     let now: u64 = gest_now(state)
@@ -908,6 +954,8 @@ fn touch(state: u64, dev: u64, rid: u64, p: u64, art: u64) -> bool {
         if track.slot_used(dev, sl) && (track.slot_flags(dev, sl) & record.F_PALM) == 0 {
             direct.add_contact(track.slot_id(dev, sl), hidev.slot_px(state, dev, sl) as i64,
                 hidev.slot_py(state, dev, sl) as i64, 0)
+        } else if track.slot_used(dev, sl) {
+            hidtdiag.note_palm(dev)
         }
         sl = sl + 1
     }
@@ -967,6 +1015,7 @@ fn touch_apply(state: u64, dev: u64, gd: u64) {
         let a: i64 = direct.ev_a(i)
         let b: i64 = direct.ev_b(i)
         publish_direct(state, kind, a, b, direct.ev_c(i))
+        hidtdiag.note_event(dev, kind)
         if kind == direct.EV_DOWN {
             trace_touch(state, 1, tset(state, a as u64, b as u64), 0)
         } else if kind == direct.EV_TAP {
@@ -1392,6 +1441,8 @@ fn gest_apply(state: u64, dev: u64, gd: u64, btn: u64) {
             gest_tap(state, dev, a as u64, btn)
         } else if k == gest.EV_SCROLL {
             gest_scroll(state, dev, a, b, btn)
+        } else if k == gest.EV_SCROLL_END {
+            gest_scroll_end(state, dev)
         } else if k == gest.EV_SWIPE {
             cadd(state, C_GSWIPE, 1)
             cs(state, C_GLAST, ((a as u64) << 8) | (b as u64))
@@ -1420,27 +1471,23 @@ fn gest_apply(state: u64, dev: u64, gd: u64, btn: u64) {
         button(state, dev, btn)
     }
     if gest.fingers(gd) == 0 {
-        // lifted: the wheel remainder does not carry over to the next touch
-        ds(state, dev, D_SCROLL, 0)
-        ds(state, dev, D_HSCROLL, 0)
+        if !gest.momentum_on(gd) {
+            ds(state, dev, D_SCROLL, 0)
+            ds(state, dev, D_HSCROLL, 0)
+        }
         ds(state, dev, D_ZOOM, 0)
         zoom_ctrl_up(state)
     }
 }
 
-// W-TPSET2: the options of /etc/touchpad.conf (drv.hid.tpcfg) go to the gesture machine before every frame.
-// Scroll direction: ps2m.scale_wheel flips every wheel step again when mouse.natural is set, so the machine
-// flips by (touchpad.natural XOR mouse.natural) and the net result is exactly touchpad.natural.
+// Forward /etc/touchpad.conf (drv.hid.tpcfg) to the gesture machine before every frame.
+// Touchpad scroll bypasses ps2m/ptrcfg.scale_wheel, so touchpad.natural applies directly without XOR.
 fn gest_opts(state: u64, gd: u64) {
     gest.set_opt(gd, gest.O_TAP, tpcfg.get(state, 1))
     gest.set_opt(gd, gest.O_TAP2, tpcfg.get(state, 2))
     gest.set_opt(gd, gest.O_DRAG, tpcfg.get(state, 3))
     gest.set_opt(gd, gest.O_CORNER, corner_pct(state))
-    var nat: u64 = tpcfg.get(state, 5)
-    if ptrcfg.natural(state) != 0 {
-        nat = 1 - nat
-    }
-    gest.set_opt(gd, gest.O_NATURAL, nat)
+    gest.set_opt(gd, gest.O_NATURAL, tpcfg.get(state, tpcfg.T_NATURAL))
     gest.set_opt(gd, gest.O_SCROLL_PCT, tpcfg.get(state, 6))
     gest.set_opt(gd, gest.O_MOMENTUM, tpcfg.get(state, 7))
     gest.set_opt(gd, gest.O_PINCH, tpcfg.get(state, 8))
@@ -1451,23 +1498,56 @@ fn gest_opts(state: u64, gd: u64) {
     gest.set_opt(gd, gest.O_DRAG_LOCK, tpcfg.get(state, tpcfg.T_DRAGLOCK))
 }
 
-// One scroll event (pad units, dx / dy) -> wheel steps of the pointer layer.
+// Signed truncation toward zero (Firn integer division needs positive operands for deterministic rounding).
+fn scroll_sdiv(num: i64, den: i64) -> i64 {
+    if den <= 0 {
+        return 0
+    }
+    if num < 0 {
+        return 0 - ((0 - num) / den)
+    }
+    return num / den
+}
+
+// Convert pad scroll units into 1/16 design-pixel steps using the pad pixel divisor, keeping exact remainder.
+fn scroll_scale(state: u64, dev: u64, rem_off: u64, div_off: u64, delta: i64) -> i64 {
+    let scale: i64 = divisor(dg(state, dev, div_off)) as i64
+    let total: i64 = (dg(state, dev, rem_off) as i64) + delta * tpcfg.SCROLL_UNIT
+    let q: i64 = scroll_sdiv(total, scale)
+    ds(state, dev, rem_off, (total - q * scale) as u64)
+    return q
+}
+
+// Sub-pixel touchpad scroll event (pad units, a = dx, b = dy) -> dedicated touchpad scroll channel.
 fn gest_scroll(state: u64, dev: u64, a: i64, b: i64, btn: u64) {
-    var s_h: [u8; 28] = "hidev: geste seitwaerts dx=\0"
+    var dx: i64 = 0
+    var dy: i64 = 0
     if b != 0 {
         cadd(state, C_GSCRL, 1)
-        rollen(state, dev, b as u64, btn)
+        dy = scroll_scale(state, dev, D_SCROLL, D_SY, b)
+        if dy != 0 {
+            cadd(state, C_SCROLLS, 1)
+        }
     }
     if a != 0 {
-        // r804: sideways scroll -> horizontal wheel (own sum next to the vertical one)
         cadd(state, C_GSIDE, 1)
-        if trace_on(state) {
-            serial.puts((&s_h[0]) as u64)
-            serial.hex(a as u64)
-            serial.nl()
+        dx = scroll_scale(state, dev, D_HSCROLL, D_SX, a)
+        if dx != 0 {
+            cadd(state, C_GHWHL, 1)
         }
-        hrollen(state, dev, a as u64)
     }
+    if dx != 0 || dy != 0 {
+        gfx.mouse_scroll(state, dx, dy)
+        trace_scroll(state, dx, dy)
+    }
+    button(state, dev, btn)
+}
+
+fn gest_scroll_end(state: u64, dev: u64) {
+    ds(state, dev, D_SCROLL, 0)
+    ds(state, dev, D_HSCROLL, 0)
+    gfx.mouse_scroll_end(state)
+    trace_scroll_end(state)
 }
 
 // W-TPSET2: three / four finger swipe -> the action of the configured mode (touchpad.swipe3 / swipe4).
@@ -1564,7 +1644,7 @@ fn zoom_ctrl_up(state: u64) {
 }
 
 fn zoom_steps(state: u64, steps: i64, btn: u64) {
-    if kstate.get(state, kstate.K11_OFF + kstate.KB_CTRL) == 0 && zoom_ctrl == 0 {
+    if kstate.get(state, ksio.K11_OFF + ksio.KB_CTRL) == 0 && zoom_ctrl == 0 {
         zoom_ctrl = 1
         kbd.on_code(state, 0x1D)
         trace_gev(state, 1, 0)
@@ -1640,6 +1720,8 @@ fn gest_tick(state: u64) {
             while i < n {
                 if gest.ev_kind(i) == gest.EV_SCROLL {
                     gest_scroll(state, dev, gest.ev_a(i), gest.ev_b(i), gest.out_buttons(gd))
+                } else if gest.ev_kind(i) == gest.EV_SCROLL_END {
+                    gest_scroll_end(state, dev)
                 } else if gest.ev_kind(i) == gest.EV_MOVE {
                     show(state, dev, gest.ev_a(i) as u64, gest.ev_b(i) as u64, gest.out_buttons(gd))
                 }
@@ -1993,6 +2075,28 @@ fn trace_hwheel(state: u64, r: u64) {
     serial.nl()
 }
 
+fn trace_scroll(state: u64, dx: i64, dy: i64) {
+    var s_a: [u8; 18] = "hidev: scroll dx=\0"
+    var s_b: [u8; 5] = " dy=\0"
+    if !trace_on(state) {
+        return
+    }
+    serial.puts((&s_a[0]) as u64)
+    ptrcfg.put_signed(dx)
+    serial.puts((&s_b[0]) as u64)
+    ptrcfg.put_signed(dy)
+    serial.nl()
+}
+
+fn trace_scroll_end(state: u64) {
+    var s_a: [u8; 18] = "hidev: scroll end\0"
+    if !trace_on(state) {
+        return
+    }
+    serial.puts((&s_a[0]) as u64)
+    serial.nl()
+}
+
 fn trace_mouse(state: u64, btn: u64, ax: u64, ay: u64, r: u64) {
     var s_a: [u8; 14] = "hidev: mouse \0"
     var s_x: [u8; 4] = " x=\0"
@@ -2017,7 +2121,7 @@ fn wiedergabe(state: u64) {
     var s_d: [u8; 7] = " desc=\0"
     var s_o: [u8; 5] = " ok=\0"
     var s_e: [u8; 16] = "hidin: end n=\0\0\0"
-    let scratch: u64 = state + IN_OFF + 0xC00
+    let scratch: u64 = state + IN_OFF + CNT_BASIS
     var vorher: u64 = 999
     var i: u64 = 0
     // The gesture reports (from gbase on) only play with `hidgest`.

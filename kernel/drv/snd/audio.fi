@@ -2,14 +2,18 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksplat
+import lib.modes.words_audio
+import lib.modes.words_drvstore
 import serial
-import drv.snd.ac97
+import drv.snd.ac97.ac97
 import drv.snd.audioclass
 import bus.drvclass
-import drv.snd.hda
-import drv.snd.hdmi
+import drv.snd.hda.hda
+import drv.snd.hda.hdmi
 import drv.snd.mix
 import drv.snd.mic
+import drv.snd.usb.uaaudio
 import sched.time
 import arch.arch
 import sync.atomic
@@ -33,7 +37,8 @@ export {
     space_frames,
     beeps, writes, octets_written, backsteps,
     sine_q28, sine_neg,
-    B_NONE, B_AC97, B_HDA,
+    B_NONE, B_AC97, B_HDA, B_USB,
+    switch_backend, prev_backend, set_prev_backend, route_pref, set_route_pref,
     A_READY, A_RATE, A_CHANNELS, A_BITS, A_VOLUME, A_PLAYED, A_WRITTEN,
     A_UNDERRUNS, A_LATENCY, A_ENTRYUS, A_RINGFRAMES, A_ENTRYFRAMES,
     A_ENTRIES, A_RUNNING, A_OPEN, A_BACKEND, A_WHY, A_IRQS, A_SUBMITS,
@@ -54,6 +59,7 @@ export {
 const B_NONE: u64 = 0
 const B_AC97: u64 = 1
 const B_HDA: u64 = 2
+const B_USB: u64 = 3
 
 const A_READY: u64 = 0
 const A_RATE: u64 = 1
@@ -149,20 +155,22 @@ const L_TICKSKIP: u64 = 0xA0
 const L_LOCKSPIN: u64 = 0xA8
 const L_MINFILL: u64 = 0xB0
 const L_SNDPH: u64 = 0xB8
+const L_PREV: u64 = 0xF0
+const L_PREFER: u64 = 0xF8
 
 const HEADROOM_ENTRIES: u64 = 1
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state + kstate.AUD_OFF, L_OFF + off)
+    return kstate.get(state + ksplat.AUD_OFF, L_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state + kstate.AUD_OFF, L_OFF + off, v)
+    kstate.set(state + ksplat.AUD_OFF, L_OFF + off, v)
 }
 
 
 fn backend_ops(state: u64, kind: u64) -> audioclass.AudioOps {
-    if kstate.mode_on(state, kstate.M_NOAUDCLASS) {
+    if kstate.mode_on(state, words_drvstore.M_NOAUDCLASS) {
         return audioclass.null_ops()
     }
     drvclass.hit(drvclass.CLS_AUDIO)
@@ -171,6 +179,9 @@ fn backend_ops(state: u64, kind: u64) -> audioclass.AudioOps {
     }
     if kind == B_AC97 {
         return ac97.ops()
+    }
+    if kind == B_USB {
+        return uaaudio.ops()
     }
     return audioclass.null_ops()
 }
@@ -187,6 +198,53 @@ fn try_backend(state: u64, kind: u64) -> bool {
     s(state, L_BACKEND, kind)
     s(state, L_RATE, o.rate(state))
     return true
+}
+
+fn switch_locked(state: u64, kind: u64) -> bool {
+    if kind == g(state, L_BACKEND) {
+        return true
+    }
+    if kind != B_NONE {
+        let target: audioclass.AudioOps = backend_ops(state, kind)
+        if !target.ready(state) {
+            return false
+        }
+    }
+    hw_stop(state)
+    s(state, L_BACKEND, kind)
+    s(state, L_WPOS, 0)
+    s(state, L_ZERO, 0)
+    s(state, L_STARTED, 0)
+    s(state, L_MINFILL, 0xFFFFFFFFFFFFFFFF)
+    if kind != B_NONE {
+        let o: audioclass.AudioOps = ops_of(state)
+        o.reset_box(state)
+        s(state, L_RATE, o.rate(state))
+    }
+    return true
+}
+
+fn switch_backend(state: u64, kind: u64) -> bool {
+    let flags: u64 = hold(state)
+    let ok: bool = switch_locked(state, kind)
+    drop(state, flags)
+    return ok
+}
+
+fn prev_backend(state: u64) -> u64 {
+    return g(state, L_PREV)
+}
+
+fn set_prev_backend(state: u64, kind: u64) {
+    s(state, L_PREV, kind)
+}
+
+fn route_pref(state: u64) -> u64 {
+    return g(state, L_PREFER)
+}
+
+fn set_route_pref(state: u64, pref: u64) {
+    s(state, L_PREFER, pref)
 }
 
 fn hw_ready(state: u64) -> bool {
@@ -279,11 +337,18 @@ fn init(state: u64) -> bool {
     s(state, L_RATE, ac97.RATE)
     mix.init(state)
     var up: bool = false
-    if !kstate.mode_on(state, kstate.M_NOHDA) {
+    if !kstate.mode_on(state, words_audio.M_NOHDA) {
         up = try_backend(state, B_HDA)
     }
-    if !up && !kstate.mode_on(state, kstate.M_NOAC97) {
+    if !up && !kstate.mode_on(state, words_audio.M_NOAC97) {
         up = try_backend(state, B_AC97)
+    }
+    if uaaudio.attached(state) && g(state, L_PREFER) == 0 {
+        let builtin: u64 = g(state, L_BACKEND)
+        if try_backend(state, B_USB) {
+            s(state, L_PREV, builtin)
+            up = true
+        }
     }
     hdmi.scan(state)
     return up
@@ -312,6 +377,8 @@ fn tick(state: u64) {
 fn tick_locked(state: u64) {
     mic.tick(state)
     mix.reap(state)
+    let o: audioclass.AudioOps = ops_of(state)
+    o.pump(state)
     if !hw_running(state) {
         return
     }
@@ -534,6 +601,9 @@ fn set_volume(state: u64, pct: u64) {
     }
     s(state, L_MASTER, v)
     s(state, L_VOLGEN, g(state, L_VOLGEN) + 1)
+    if g(state, L_BACKEND) == B_USB {
+        hw_volume(state, v)
+    }
 }
 
 fn volume(state: u64) -> u64 {
@@ -574,6 +644,9 @@ fn clicks_on(state: u64) -> bool {
 fn master_q8(state: u64) -> u64 {
     if g(state, L_MMUTE) != 0 {
         return 0
+    }
+    if g(state, L_BACKEND) == B_USB && uaaudio.has_volume(state) {
+        return 256
     }
     return (g(state, L_MASTER) * 256) / 100
 }
@@ -928,7 +1001,7 @@ fn phase_step(state: u64, freq: u64) -> u64 {
 const SCRATCH_FRAMES: u64 = 448
 
 fn scratch(state: u64) -> u64 {
-    return state + kstate.AUD_OFF + 0x900
+    return state + ksplat.AUD_OFF + 0x900
 }
 
 fn tone_push(state: u64, freq: u64, amp: u64, max_frames: u64) -> u64 {
@@ -945,7 +1018,7 @@ fn tone_push(state: u64, freq: u64, amp: u64, max_frames: u64) -> u64 {
     if n == 0 {
         return 0
     }
-    let scratch: u64 = state + kstate.AUD_OFF + 0x900
+    let scratch: u64 = state + ksplat.AUD_OFF + 0x900
     let ph: u64 = tone_into(state, scratch, n, freq, amp, g(state, L_PHASE))
     let got: u64 = write_kernel(state, scratch, n)
     if got == n {
@@ -1005,7 +1078,7 @@ fn error_beep(state: u64) -> bool {
 const LOCK_STUCK: u64 = 60000000
 
 fn lock_addr(state: u64) -> u64 {
-    return state + kstate.AUD_OFF + L_OFF + L_LOCK
+    return state + ksplat.AUD_OFF + L_OFF + L_LOCK
 }
 
 fn hold(state: u64) -> u64 {

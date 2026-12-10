@@ -1,6 +1,6 @@
 # Runde SPEICHER — die Frage "was frisst meinen Platz", ohne die Platte zu durchlaufen
 
-Justin hat sich am 27.08.2026 "so ein Tool wie TreeSize, nur besser und
+the Boss hat sich am 27.08.2026 "so ein Tool wie TreeSize, nur besser und
 bereits integriert" gewuenscht. Diese Runde baut es: `/bin/speicher` als
 Fenster, `/bin/du` auf der Kommandozeile, und darunter ein Index, der die
 Groessen mitfuehrt statt sie zu suchen.

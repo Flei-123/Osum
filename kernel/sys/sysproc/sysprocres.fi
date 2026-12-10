@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.cpu
+import lib.errno
+import fs.file
+import fs.fs
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.kstate
+import mm.mmframe
+import sched.proc.procfault
+import sched.sched
+import sys.sysconst
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import lib.modes.words_proc
+
+const UI_COUNT: u64 = 18
+
+fn do_userinfo(state: u64, me: u64, out: u64) -> u64 {
+    if !procfault.user_ok(state, me, out, UI_COUNT * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let w: u64 = state + ksmem.K13_OFF + 0x1000
+    let b: u64 = ksmem.K13_OFF
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 0 * 8,
+        kstate.get(state, b + kssec.U_CHECKS))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 1 * 8, kstate.get(state, b + kssec.U_DENIED))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 2 * 8, kstate.get(state, b + kssec.U_SETIDS))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 3 * 8, kstate.get(state, b + kssec.U_CHMODS))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 4 * 8, kstate.get(state, b + kssec.U_CHOWNS))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 5 * 8, kstate.get(state, b + kssec.U_SUIDEXEC))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 6 * 8, fs.version(state))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 7 * 8, kstate.get(state, b + kssec.U_INITSLOT))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 8 * 8, kstate.get(state, b + kssec.U_ORPHANS))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 9 * 8, sched.zombies(state, taskconst.K_USER))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 10 * 8, taskslot.tget(state, me, taskconst.T_UID))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 11 * 8, taskslot.tget(state, me, taskconst.T_EUID))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 12 * 8, taskslot.tget(state, me, taskconst.T_GID))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 13 * 8, taskslot.tget(state, me, taskconst.T_EGID))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 14 * 8, taskslot.tget(state, me, taskconst.T_SUID))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 15 * 8, taskslot.tget(state, me, taskconst.T_UMASK))
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 16 * 8, 0)
+    if kstate.mode_on(state, words_proc.M_NOPERM) {
+        kstate.set(state, ksmem.K13_OFF + 0x1000 + 16 * 8, 1)
+    }
+    kstate.set(state, ksmem.K13_OFF + 0x1000 + 17 * 8,
+        sched.alive_count(state))
+    if !sysuser.copy_out(state, me, out, w, UI_COUNT * 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+const UB_INF: u64 = 0xFFFFFFFFFFFFFFFF
+
+// getrlimit / setrlimit / prlimit64. The numbers are the ones of THIS kernel where it has a limit (descriptors per process,
+// processes), the ones Linux reports for "no limit" otherwise. setrlimit checks the shape (soft <= hard, a known resource) and accepts:
+// nothing here enforces a limit that is not already a table size, and saying so is the answer -- a later getrlimit gives the real value.
+fn rlimit_cur(res: u64) -> u64 {
+    if res == 3 {
+        return 8388608
+    }
+    if res == 4 {
+        return 0
+    }
+    if res == 6 {
+        return ksproc.MAX_TASKS
+    }
+    if res == 7 {
+        return file.MAX_FD
+    }
+    if res == 8 {
+        return 65536
+    }
+    if res == 11 {
+        return 1024
+    }
+    if res == 12 {
+        return 819200
+    }
+    return UB_INF
+}
+
+fn rlimit_max(res: u64) -> u64 {
+    if res == 4 {
+        return 0
+    }
+    if res == 6 {
+        return ksproc.MAX_TASKS
+    }
+    if res == 7 {
+        return file.MAX_FD
+    }
+    if res == 8 {
+        return 65536
+    }
+    if res == 11 {
+        return 1024
+    }
+    if res == 12 {
+        return 819200
+    }
+    return UB_INF
+}
+
+fn do_rlimit(state: u64, me: u64, res: u64, newp: u64, oldp: u64) -> u64 {
+    if res >= 16 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    if oldp != 0 {
+        if !procfault.user_ok(state, me, oldp, 16) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        let _a: bool = sysuser.put64(state, me, oldp, rlimit_cur(res))
+        let _b: bool = sysuser.put64(state, me, oldp + 8, rlimit_max(res))
+    }
+    if newp != 0 {
+        if !procfault.user_ok(state, me, newp, 16) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+        let cur: u64 = sysuser.user_word(state, me, newp)
+        let mx: u64 = sysuser.user_word(state, me, newp + 8)
+        if cur > mx {
+            return sysuser.neg(errno.E_INVAL)
+        }
+    }
+    return 0
+}
+
+// The Linux `sysinfo`: uptime, load, memory in bytes (unit 1). The memory numbers are the frame allocator's.
+fn do_sysinfo_linux(state: u64, me: u64, out: u64) -> u64 {
+    if !procfault.user_ok(state, me, out, 112) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var k: u64 = 0
+    while k < 14 {
+        let _z: bool = sysuser.put64(state, me, out + k * 8, 0)
+        k = k + 1
+    }
+    let total: u64 = mmframe.frames_total(state) * sysconst.PAGE
+    let free: u64 = mmframe.frames_free(state) * sysconst.PAGE
+    let _up: bool = sysuser.put64(state, me, out, kstate.get(state, ksproc.TICKS) / 100)
+    let _tr: bool = sysuser.put64(state, me, out + 32, total)
+    let _fr: bool = sysuser.put64(state, me, out + 40, free)
+    let _pr: bool = sysuser.put32(state, me, out + 80, kstate.get(state, ksproc.TASKS))
+    let _mu: bool = sysuser.put32(state, me, out + 104, 1)
+    return 0
+}
+
+// getrusage: the kernel keeps no per-process times of this kind; zeros are the honest "not accounted" and every field is there.
+fn do_getrusage(state: u64, me: u64, who: u64, out: u64) -> u64 {
+    if !procfault.user_ok(state, me, out, 144) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    var k: u64 = 0
+    while k < 18 {
+        let _z: bool = sysuser.put64(state, me, out + k * 8, 0)
+        k = k + 1
+    }
+    return 0
+}
+
+// sched_getaffinity: one bit per processor the firmware reported (at least one), as the number of octets the caller gave
+// (musl passes the size of its cpu_set_t; the kernel's answer is the number of octets it wrote).
+fn do_getcpu(state: u64, me: u64, out: u64) -> u64 {
+    if out != 0 {
+        if !sysuser.put32(state, me, out, cpu.here(state)) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    return 0
+}
+
+fn do_getaffinity(state: u64, me: u64, pid: u64, size: u64, out: u64) -> u64 {
+    if size < 8 || (size & 7) != 0 {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    var n: u64 = kstate.get(state, ksproc.SMP_OFF + ksproc.SMP_COUNT)
+    if n == 0 {
+        n = 1
+    }
+    if n > 64 {
+        n = 64
+    }
+    if !procfault.user_ok(state, me, out, size) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    // (words through `put64`, which opens the SMAP window: a plain store to a user address from ring 0 is a #PF)
+    var k: u64 = 0
+    while k < size {
+        let _z: bool = sysuser.put64(state, me, out + k, 0)
+        k = k + 8
+    }
+    var mask: u64 = 0
+    if n == 64 {
+        mask = 0xFFFFFFFFFFFFFFFF
+    } else {
+        mask = (1 << n) - 1
+    }
+    let _m: bool = sysuser.put64(state, me, out, mask)
+    return 8
+}

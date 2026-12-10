@@ -1,0 +1,250 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.kcall
+
+export {
+    failed, errno_of, arg, rd32, wr32, ctl, open_video, say_err, hex, fnv, type_arg, buf_arg, set_format, start_stream,
+    stop_stream, wait_readable, map_at, len_at, poll_revents,
+    RESULT_BAD, O_RDWR, O_NONBLOCK, F_SETFL, PROT_RW, MAP_SHARED, POLLIN, POLL_MS, E_AGAIN, E_BUSY, E_NOTTY,
+    NR_QUERYCAP, NR_DQBUF, NR_QBUF, SIZE_CAP, SIZE_BUFFER, PIX_YUYV, PIX_MJPEG, BUFFERS
+}
+
+// Thin V4L2 client for the camera tools: ioctl numbers, buffer mapping, streaming start/stop, poll.
+const RESULT_BAD: u64 = 0xFFFFFFFFFFFFF000
+const O_RDWR: u64 = 2
+const O_NONBLOCK: u64 = 2048
+const O_CREATE_WRITE: u64 = 0x241 // O_WRONLY | O_CREAT | O_TRUNC
+const F_SETFL: u64 = 4
+const PROT_RW: u64 = 3
+const MAP_SHARED: u64 = 1
+const POLLIN: u64 = 1
+const POLL_MS: u64 = 3000
+const E_AGAIN: u64 = 11
+const E_BUSY: u64 = 16
+const E_NOTTY: u64 = 25
+const IOC_RW: u64 = 3
+const V4L2_TYPE: u64 = 0x56
+const NR_QUERYCAP: u64 = 0
+const NR_G_FMT: u64 = 4
+const NR_S_FMT: u64 = 5
+const NR_REQBUFS: u64 = 8
+const NR_QUERYBUF: u64 = 9
+const NR_QBUF: u64 = 15
+const NR_DQBUF: u64 = 17
+const NR_STREAMON: u64 = 18
+const NR_STREAMOFF: u64 = 19
+const SIZE_CAP: u64 = 104
+const SIZE_FORMAT: u64 = 208
+const SIZE_REQBUFS: u64 = 20
+const SIZE_BUFFER: u64 = 88
+const SIZE_INT: u64 = 4
+const BUF_TYPE_CAPTURE: u64 = 1
+const MEMORY_MMAP: u64 = 1
+const PIX_YUYV: u64 = 0x56595559
+const PIX_MJPEG: u64 = 0x47504A4D
+const BUFFERS: u64 = 4
+const HASH_SEED: u64 = 0xCBF29CE484222325
+const HASH_PRIME: u64 = 0x100000001B3
+
+static mut P_VIDEO: [u8; 13] = "/dev/video0\0\0"
+static mut M_FMT: [u8; 16] = "camsnap: format\0"
+static mut M_ERR: [u8; 16] = "camsnap: error \0"
+static mut S_SP: [u8; 2] = " \0"
+static mut ARG: [u8; 256] = [0 as u8; 256]
+static mut MAPS: [u64; 4] = [0 as u64; 4]
+static mut LENS: [u64; 4] = [0 as u64; 4]
+static mut PFD: [u8; 8] = [0 as u8; 8]
+
+fn failed(r: u64) -> bool {
+    return r >= RESULT_BAD
+}
+
+fn errno_of(r: u64) -> u64 {
+    return 0 -% r
+}
+
+fn ioc(nr: u64, size: u64) -> u64 {
+    return (IOC_RW << 30) | (size << 16) | (V4L2_TYPE << 8) | nr
+}
+
+fn arg() -> u64 {
+    let a: u64 = (&ARG[0]) as u64
+    var i: u64 = 0
+    while i < 256 {
+        *((a + i) as *mut u8) = 0 as u8
+        i = i + 1
+    }
+    return a
+}
+
+fn rd32(a: u64, off: u64) -> u64 {
+    return (*((a + off) as *mut u32)) as u64
+}
+
+fn wr32(a: u64, off: u64, v: u64) {
+    *((a + off) as *mut u32) = v as u32
+}
+
+fn ctl(fd: u64, nr: u64, size: u64, a: u64) -> u64 {
+    return kcall.sys3(kcall.SYS_IOCTL, fd, ioc(nr, size), a)
+}
+
+fn open_video(flags: u64) -> u64 {
+    return kcall.sys3(kcall.SYS_OPEN, (&P_VIDEO[0]) as u64, flags, 0)
+}
+
+fn say_err(step: u64, r: u64) {
+    ulib.say((&M_ERR[0]) as u64)
+    ulib.sayu(step)
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(errno_of(r))
+    ulib.nl()
+}
+
+fn hex(v: u64) {
+    var buf: [u8; 20] = [0 as u8; 20]
+    var n: u64 = 0
+    var shift: u64 = 60
+    var started: bool = false
+    while true {
+        let d: u64 = (v >> shift) & 15
+        if d != 0 || started || shift == 0 {
+            started = true
+            var c: u64 = 48 + d
+            if d > 9 {
+                c = 87 + d
+            }
+            buf[n as usize] = c as u8
+            n = n + 1
+        }
+        if shift == 0 {
+            break
+        }
+        shift = shift - 4
+    }
+    ulib.put((&buf[0]) as u64, n)
+}
+
+fn fnv(p: u64, n: u64) -> u64 {
+    var h: u64 = HASH_SEED
+    var i: u64 = 0
+    while i < n {
+        h = (h ^ ((*((p + i) as *mut u8)) as u64)) *% HASH_PRIME
+        i = i + 1
+    }
+    return h
+}
+
+fn type_arg() -> u64 {
+    let a: u64 = arg()
+    wr32(a, 0, BUF_TYPE_CAPTURE)
+    return a
+}
+
+fn buf_arg(index: u64) -> u64 {
+    let a: u64 = arg()
+    wr32(a, 0, index)
+    wr32(a, 4, BUF_TYPE_CAPTURE)
+    wr32(a, 60, MEMORY_MMAP)
+    return a
+}
+
+// S_FMT: fourcc 0 keeps the driver default. Prints the format the driver settled on.
+
+fn set_format(fd: u64, fourcc: u64, w: u64, h: u64) -> u64 {
+    let a: u64 = type_arg()
+    var r: u64 = 0
+    if fourcc == 0 {
+        r = ctl(fd, NR_G_FMT, SIZE_FORMAT, a)
+    } else {
+        wr32(a, 8, w)
+        wr32(a, 12, h)
+        wr32(a, 16, fourcc)
+        r = ctl(fd, NR_S_FMT, SIZE_FORMAT, a)
+    }
+    if failed(r) {
+        return r
+    }
+    ulib.say((&M_FMT[0]) as u64)
+    ulib.say((&S_SP[0]) as u64)
+    hex(rd32(a, 16))
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(rd32(a, 8))
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(rd32(a, 12))
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(rd32(a, 28))
+    ulib.nl()
+    return rd32(a, 28)
+}
+
+// REQBUFS, QUERYBUF + mmap of every buffer, QBUF all, STREAMON.
+
+fn start_stream(fd: u64) -> u64 {
+    let a: u64 = arg()
+    wr32(a, 0, BUFFERS)
+    wr32(a, 4, BUF_TYPE_CAPTURE)
+    wr32(a, 8, MEMORY_MMAP)
+    var r: u64 = ctl(fd, NR_REQBUFS, SIZE_REQBUFS, a)
+    if failed(r) {
+        return r
+    }
+    var b: u64 = 0
+    while b < BUFFERS {
+        let q: u64 = buf_arg(b)
+        r = ctl(fd, NR_QUERYBUF, SIZE_BUFFER, q)
+        if failed(r) {
+            return r
+        }
+        LENS[b as usize] = rd32(q, 72)
+        r = kcall.map_fd(rd32(q, 72), PROT_RW, MAP_SHARED, fd, rd32(q, 64))
+        if failed(r) {
+            return r
+        }
+        MAPS[b as usize] = r
+        r = ctl(fd, NR_QBUF, SIZE_BUFFER, buf_arg(b))
+        if failed(r) {
+            return r
+        }
+        b = b + 1
+    }
+    return ctl(fd, NR_STREAMON, SIZE_INT, type_arg())
+}
+
+fn stop_stream(fd: u64) {
+    let _a: u64 = ctl(fd, NR_STREAMOFF, SIZE_INT, type_arg())
+    var b: u64 = 0
+    while b < BUFFERS {
+        let _u: u64 = kcall.sys2(kcall.SYS_MUNMAP, MAPS[b as usize], LENS[b as usize])
+        b = b + 1
+    }
+    let a: u64 = arg()
+    wr32(a, 4, BUF_TYPE_CAPTURE)
+    wr32(a, 8, MEMORY_MMAP)
+    let _r: u64 = ctl(fd, NR_REQBUFS, SIZE_REQBUFS, a)
+}
+
+fn wait_readable(fd: u64, timeout_ms: u64) -> u64 {
+    let p: u64 = (&PFD[0]) as u64
+    wr32(p, 0, fd)
+    *((p + 4) as *mut u16) = POLLIN as u16
+    *((p + 6) as *mut u16) = 0 as u16
+    return kcall.sys3(kcall.SYS_POLL, p, 1, timeout_ms)
+}
+
+// One frame: poll, DQBUF, statistics, QBUF. The last frame's buffer stays in st_last_buf for saving.
+
+fn map_at(i: u64) -> u64 {
+    return MAPS[i as usize]
+}
+
+fn len_at(i: u64) -> u64 {
+    return LENS[i as usize]
+}
+
+// revents of the pollfd wait_readable filled in last
+fn poll_revents() -> u64 {
+    return (rd32((&PFD[0]) as u64, 4) >> 16) & 0xFFFF
+}

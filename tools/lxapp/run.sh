@@ -101,7 +101,7 @@ cat /var/log/lx-stubapp.log
 echo @@end
 SCRIPT
 
-DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /lib/ /apps/ /apps/stubapp.osp/ /apps/linuxrt.osp/ /apps/badapp.osp/ /home/@755:0:0 /home/justin/@700:1000:1000"
+DIRS="/bin/ /etc/ /run/ /tmp/ /t/ /var/ /var/log/ /usr/ /usr/bin/ /usr/share/ /usr/share/lx/ /lib/ /apps/ /apps/stubapp.osp/ /apps/linuxrt.osp/ /apps/badapp.osp/ /home/@755:0:0 /home/tester/@700:1000:1000"
 BASE=""
 for p in sh echo cat sleep tar lxapp xfxt; do BASE="$BASE /bin/$p=$TMPD/$p.elf"; done
 BASE="$BASE /bin/wayd=$TMPD/xfxstub.elf /etc/passwd=$TMPD/passwd@644:0:0 /etc/group=$TMPD/group@644:0:0"
@@ -148,6 +148,6 @@ has "$M" bad 'installed=no install=failed' "failed status"
 [ "$(seg "$M" bad | grep -ac 'exists=no')" = 2 ] && ok "tampered package extracted nothing" || bad "tampered package left files"
 has "$M" bad 'not installed' "tampered package cannot start"
 has "$M" log 'xfxstub: wayd uid=1000' "wayd logged under the app log"
-has "$M" log 'xfxstub: stubapp uid=1000 home=/home/justin xdg=/run/xfx-1000 args=3' "app got argv from lx.app and the session env"
+has "$M" log 'xfxstub: stubapp uid=1000 home=/home/tester xdg=/run/xfx-1000 args=3' "app got argv from lx.app and the session env"
 echo "LXAPP: $pass passed, $fail failed"
 [ "$fail" = 0 ]

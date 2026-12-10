@@ -1,6 +1,6 @@
 # FUI-ALL — everything in OrientOS painted by fUi
 
-Order from Justin (30.09.2026): every part of OrientOS is built on fUi.
+Order from the Boss (30.09.2026): every part of OrientOS is built on fUi.
 This file is the inventory (measured, not estimated) and the stage plan.
 Roadmap items: fUi r41 (wlib replaced), r42 (wm buttons via fui/core),
 r56 (fUi's text setter), r61 (Firn pin), r64 (themes via fUi themefile),
@@ -122,7 +122,7 @@ userland, loginui green or not worse than main.
 - `lock` prints `lock: rect id=..` lines (like `wlib.say_rects`) so
   `tools/design/messen.py` still measures the 4-pixel grid (100 %).
 
-## 5. Design rule: surface steps and the main button (Justin, 02.10.2026)
+## 5. Design rule: surface steps and the main button (the Boss, 02.10.2026)
 
 A widget with a border never has the fill of what it sits on. The rule
 lives in the central token layers, not in programs:
@@ -172,7 +172,7 @@ lives in the central token layers, not in programs:
 
 ## 6. Stage 2: programs on fUi's scene tree (`kernel/user/fuiscene.fi`), 02.10.2026
 
-Decision (Justin): everything is built with fUi, nothing stays on wlib.
+Decision (the Boss): everything is built with fUi, nothing stays on wlib.
 Stage 1 ("wlib paints with fUi") was already done; the work that is left is
 the retained widget model, the layout and the events. They move program by
 program to the host in `fuiscene.fi` (scene tree + `control.Panel` +

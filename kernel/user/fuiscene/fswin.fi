@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fuiscene.fsbase
+import fuiscene.fsctl
+import fuiapp
+import plat.fuiwirt
+import fuiapp.host.layout.hlplace
+import fuiapp.hostwinp
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwmetric
+import fuiapp.host.window.hwring
+import uikit.uisys
+import ulib
+import fuiscene.fsrunbase
+import fuiscene.fsrun
+
+fn open_plain(x: u64, y: u64, w: u64, h: u64, title: u64, layer: u64,
+    build: fn()) -> bool {
+    if !fsctl.begin() {
+        return false
+    }
+    if !fuiapp.open_plain(x, y, w, h, title, layer) {
+        return false
+    }
+    return fsrun.start(build)
+}
+
+fn open_float(x: u64, y: u64, w: u64, h: u64, title: u64, opac: u64, build: fn()) -> bool {
+    if !fsctl.begin() {
+        return false
+    }
+    if !fuiapp.open_float(x, y, w, h, title, opac) {
+        return false
+    }
+    return fsrun.start(build)
+}
+
+const MAXWIN: u64 = 11
+
+const BADWIN: u64 = 4294967295
+
+fn win_open(x: u64, y: u64, w: u64, h: u64, title: u64, build: fn()) -> u64 {
+    return win_make(x, y, w, h, title, 0, build, false)
+}
+
+fn win_open_plain(x: u64, y: u64, w: u64, h: u64, title: u64, layer: u64,
+    build: fn()) -> u64 {
+    return win_make(x, y, w, h, title, layer, build, true)
+}
+
+fn win_make(x: u64, y: u64, w: u64, h: u64, title: u64, layer: u64,
+    build: fn(), plain: bool) -> u64 {
+    if !fsbase.w_inited || fsrunbase.w_n >= MAXWIN {
+        return BADWIN
+    }
+    let prev: u64 = fsbase.w_cur
+    if !fsctl.ctx_save() {
+        return BADWIN
+    }
+    let id: u64 = fsrunbase.w_n
+    if fsctl.blob_of(id) == 0 {
+        return BADWIN
+    }
+    fsctl.ctx_fresh()
+    fsbase.w_cur = id
+    var ok: bool = false
+    if plain {
+        ok = open_plain(x, y, w, h, title, layer, build)
+    } else {
+        ok = fsrun.open(x, y, w, h, title, build)
+    }
+    if !ok {
+
+        fsctl.ctx_load(prev)
+        fsbase.w_cur = prev
+        return BADWIN
+    }
+    fsrunbase.w_n = fsrunbase.w_n + 1
+
+    let _sv: bool = fsctl.ctx_save()
+    fsctl.ctx_load(prev)
+    fsbase.w_cur = prev
+    return id
+}
+
+fn win_close(i: u64) {
+    if i == 0 || i >= fsrunbase.w_n {
+        return
+    }
+    let prev: u64 = fsbase.w_cur
+    if !fsrun.win_select(i) {
+        return
+    }
+    fsbase.S.s_quit = 1
+    let _h: u64 = hwcore.win_hide(fuiapp.win(), true)
+    if prev != i {
+        let _b: bool = fsrun.win_select(prev)
+    }
+}
+
+fn win_size(w: u64, h: u64) -> bool {
+    let hd: u64 = hwcore.handle(fuiapp.win())
+    if hd == 0 {
+        return false
+    }
+    let rc: u64 = uisys.sys3w(hostwinp.WM_SIZE, hd, (w << 16) | h, 0)
+    if ulib.bad(rc) {
+        return false
+    }
+    hlplace.note_resize(fuiapp.win(), w, h)
+    return true
+}
+
+fn win_busy(i: u64) -> bool {
+    if i >= fsrunbase.w_n {
+        return false
+    }
+    var b: u64 = fsctl.ctx_addr()
+    var cv: u64 = fuiapp.cv()
+    if i != fsbase.w_cur {
+        b = fsbase.w_blob[(i) as usize]
+        if b == 0 {
+            return false
+        }
+        cv = __mmio_read64((b + fsctl.ctx_fa_off() + 16) as *mut u64)
+    }
+    let c: *mut fsbase.Ctx = b as *mut fsbase.Ctx
+    if (*c).s_quit != 0 {
+        return false
+    }
+    if (*c).s_paints == 0 || (*c).s_stale {
+        return true
+    }
+    if (*c).s_en > 0 || (*c).s_mnode != fsbase.NONE || (*c).s_dlg_open || (*c).s_pop_open {
+        return true
+    }
+    if (*c).s_axkey != 0 {
+        return true
+    }
+    if hwcore.resize_seq() != (*c).s_rseq {
+        return true
+    }
+    let hw: *mut fuiwirt.Host = ((&(*c).s_wirt_mem[0 as usize]) as u64) as *mut fuiwirt.Host
+    if fuiwirt.host_dirty(hw) || fuiwirt.host_wait_ms(hw) >= 0 {
+        return true
+    }
+    return hwring.canvas_pending_for(cv) > 0
+}
+
+fn pump_win(i: u64) -> u64 {
+    if !fsrun.win_select(i) {
+        return 0
+    }
+    return fsrun.pump()
+}
+
+fn pump_all() -> u64 {
+    fuiapp.step_once()
+    fuiapp.nostep(true)
+    var ret: u64 = 0
+    let entry: u64 = fsbase.w_cur
+    var from: u64 = entry
+    var i: u64 = 0
+    while i < fsrunbase.w_n {
+        if win_busy(i) {
+            let _s: bool = fsrun.win_select(i)
+
+            if hwcore.win_focused(fuiapp.win()) && hwmetric.focus_id() != fuiapp.cv() {
+                hwmetric.set_focus(fuiapp.cv())
+            }
+            let k: u64 = fsrun.pump()
+            if k != 0 && ret == 0 {
+                ret = k
+                from = i
+            }
+        }
+        i = i + 1
+    }
+    fuiapp.nostep(false)
+    fsbase.w_hit = from
+
+    let _r: bool = fsrun.win_select(from)
+    return ret
+}
+
+fn pump_aux(i: u64) -> u64 {
+    if i >= fsrunbase.w_n {
+        return 0
+    }
+    let prev: u64 = fsbase.w_cur
+    if !win_busy(i) {
+        return 0
+    }
+    fuiapp.nostep(true)
+    let _s: bool = fsrun.win_select(i)
+    let k: u64 = fsrun.pump()
+    fuiapp.nostep(false)
+    let _b: bool = fsrun.win_select(prev)
+    return k
+}

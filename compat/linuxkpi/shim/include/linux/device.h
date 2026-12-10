@@ -7,6 +7,8 @@
 #include <linux/atomic.h>
 #include <linux/dma-direction.h>
 #include <linux/refcount.h>
+#include <linux/module.h>
+#include <linux/seq_file.h>
 struct dev_pm_ops { int unused; };
 #define SET_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn)
 #define SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
@@ -38,6 +40,7 @@ void dev_printk(const char *level, const struct device *dev, const char *fmt, ..
 #define dev_crit(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_warn(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_info(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
+#define dev_info_once(dev, fmt, ...) dev_info(dev, fmt, ##__VA_ARGS__)
 #define dev_dbg(dev, fmt, ...) no_printk(fmt, ##__VA_ARGS__)
 #define dev_err_ratelimited(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
 #endif

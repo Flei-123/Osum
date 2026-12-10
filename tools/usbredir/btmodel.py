@@ -1,4 +1,9 @@
 import struct
+import sys
+import os
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 OP_SET_EVENT_MASK = 0x0C01
 OP_RESET = 0x0C03
@@ -12,6 +17,10 @@ OP_LE_SCAN_ENABLE = 0x200C
 OP_LE_CREATE_CONN = 0x200D
 OP_LE_CREATE_CONN_CANCEL = 0x200E
 OP_DISCONNECT = 0x0406
+OP_LE_START_ENC = 0x2019
+OP_INTEL_SECURE_SEND = 0xFC09
+EV_ENC_CHANGE = 0x08
+EV_COMPLETED = 0x13
 EV_DISCONNECT_COMPLETE = 0x05
 
 EV_INQUIRY_COMPLETE = 0x01
@@ -23,6 +32,8 @@ EV_EXTENDED = 0x2F
 EV_LE_META = 0x3E
 LE_MASK_BIT = 61
 
+INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow', 'intelretry': 'retry', 'intelwsp': 'wsp'}
+SLOW_EVENT_DELAY_S = 0.005
 HCI_VERSION = 9
 MANUFACTURER = 0x0002
 EIR_LEN = 240
@@ -41,11 +52,12 @@ def event(code, params):
 
 
 class BtModel:
-    def __init__(self, log, mode='normal', addr='00:1A:7D:DA:71:13'):
+    def __init__(self, log, mode='normal', addr='00:1A:7D:DA:71:13', fw=''):
         self.log = log
         self.mode = mode
         self.addr = addr_bytes(addr)
         self.events = []
+        self.bulk_events = []
         self.cmds = []
         self.violations = 0
         self.inquiry_modes = []
@@ -56,9 +68,22 @@ class BtModel:
         self.le_enables = []
         self.conns = []
         self.handle = 0x0041
+        self.peri = None
+        self.intel = None
+        self.acl_count = 0
+        self.event_delay = SLOW_EVENT_DELAY_S if mode == 'intelslow' else 0.0
+        self.event_ready_at = 0.0
+        if mode in INTEL_MODES:
+            from btintel import IntelBoot
+            self.intel = IntelBoot(self, fw, INTEL_MODES[mode])
+        if mode in ('hog', 'hogreject'):
+            from btperi import BtPeri
+            self.peri = BtPeri(log, self.addr, mode == 'hogreject')
 
     def complete(self, op, ret):
-        self.events.append(event(EV_COMMAND_COMPLETE, bytes([1]) + struct.pack('<H', op) + ret))
+        queue = self.bulk_events if self.intel is not None and op == OP_INTEL_SECURE_SEND else self.events
+        queue.append(event(EV_COMMAND_COMPLETE, bytes([1]) + struct.pack('<H', op) + ret))
+        self.event_ready_at = time.monotonic() + self.event_delay
 
     def status(self, op, status):
         self.events.append(event(EV_COMMAND_STATUS, bytes([status, 1]) + struct.pack('<H', op)))
@@ -114,6 +139,9 @@ class BtModel:
         params = data[3:]
         self.cmds.append(op)
         self.log('bt: command %04x params=%s' % (op, params.hex()))
+        if self.intel is not None and self.intel.takes(op):
+            self.intel.command(op, params, False)
+            return b''
         if op == OP_RESET:
             if self.mode == 'badstatus':
                 self.complete(op, bytes([0x01]))
@@ -158,6 +186,8 @@ class BtModel:
                 else:
                     status = 0
                     self.conns.append((self.handle, peer.hex()))
+                    if self.peri:
+                        self.peri.connected(self.handle, peer, params[5])
                 body = bytes([1, status]) + struct.pack('<H', self.handle) + bytes([0, params[5]]) + peer + struct.pack('<HHH', 0x18, 0, 0x48) + bytes([0])
                 self.events.append(event(EV_LE_META, body))
         elif op == OP_LE_CREATE_CONN_CANCEL:
@@ -170,6 +200,8 @@ class BtModel:
                 self.status(op, 0)
                 self.conns.pop()
                 self.events.append(event(EV_DISCONNECT_COMPLETE, bytes([0]) + struct.pack('<H', self.handle) + bytes([0x16])))
+        elif op == OP_LE_START_ENC:
+            self.start_encryption(op, params)
         elif op == OP_INQUIRY_MODE:
             self.inquiry_modes.append(params[0] if params else 0xFF)
             self.complete(op, bytes([0]))
@@ -188,8 +220,44 @@ class BtModel:
             self.complete(op, bytes([0x01]))
         return b''
 
+    def start_encryption(self, op, params):
+        if len(params) != 28 or not self.peri or not self.conns:
+            self.violations += 1
+            self.status(op, 0x0C)
+            return
+        handle = struct.unpack_from('<H', params)[0]
+        how = self.peri.encryption_request(bytes(params[12:28]), bytes(params[2:10]), struct.unpack_from('<H', params, 10)[0])
+        self.status(op, 0)
+        if how is None:
+            self.log('bt: encryption refused, key mismatch')
+            self.events.append(event(EV_ENC_CHANGE, bytes([0x06]) + struct.pack('<HB', handle, 0)))
+            return
+        self.log('bt: encryption on via %s' % how)
+        self.events.append(event(EV_ENC_CHANGE, bytes([0]) + struct.pack('<HB', handle, 1)))
+        self.peri.encryption_on(how)
+
+    def acl_out(self, data):
+        if self.intel is not None and self.intel.bulk(data):
+            return
+        self.acl_count += 1
+        if not self.peri:
+            self.log('bt: acl out ignored (%d octets)' % len(data))
+            return
+        self.peri.acl_in(data)
+        self.events.append(event(EV_COMPLETED, bytes([1]) + struct.pack('<HH', self.handle, 1)))
+
+    def acl_ready(self):
+        if not self.peri:
+            return []
+        return self.peri.ready_packets()
+
+    def bulk_event(self):
+        if not self.bulk_events or time.monotonic() < self.event_ready_at:
+            return None
+        return self.bulk_events.pop(0)
+
     def packets(self, mps):
-        if not self.events:
+        if not self.events or time.monotonic() < self.event_ready_at:
             return []
         ev = self.events.pop(0)
         chunks = [ev[i:i + mps] for i in range(0, len(ev), mps)]
