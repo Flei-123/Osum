@@ -178,7 +178,7 @@ fn pin_external_nmi(state: u64, me: u64) {
 }
 
 fn paused() -> bool {
-    return wdt.st() == wdt.ST_PAUSED || power.halting()
+    return wdt.st() == wdt.ST_PAUSED || power.halting() || power.sleeping()
 }
 
 fn hz(state: u64) -> u64 {
@@ -212,6 +212,15 @@ fn beat(state: u64, frame: u64) {
     soft_check(state, me, frame, now)
 }
 
+// Last heartbeat of a CPU, 0 when none was seen since the last wake from system sleep.
+fn beat_of(c: u64) -> u64 {
+    let t: u64 = hb_tsc[c as usize]
+    if t < power.woke_tsc() {
+        return 0
+    }
+    return t
+}
+
 fn clear_beats() {
     var i: u64 = 0
     while i < NCPU {
@@ -229,7 +238,7 @@ fn peer_check(state: u64, me: u64, frame: u64, now: u64) {
     let n: u64 = hangcpu.cpus(state)
     var d: u64 = 0
     while d < n && d < NCPU {
-        let t: u64 = hb_tsc[d as usize]
+        let t: u64 = beat_of(d)
         if d != me && t != 0 && now > t && now - t > lim && cpu.online(state, d)
                 && cpu.get(state, d, cpu.C_PARKED) == 0 {
             trigger(state, R_HARD_PEER, d, me, frame)
@@ -251,7 +260,7 @@ fn soft_check(state: u64, me: u64, frame: u64, now: u64) {
         }
         return
     }
-    if k_since[me as usize] == 0 {
+    if k_since[me as usize] == 0 || k_since[me as usize] < power.woke_tsc() {
         k_since[me as usize] = now
         return
     }
@@ -340,7 +349,7 @@ fn nmi(state: u64, frame: u64) -> bool {
     if paused() || h_req != 0 {
         return true
     }
-    let t: u64 = hb_tsc[me as usize]
+    let t: u64 = beat_of(me)
     if t != 0 && now > t && now - t > h_hard_s * hz(state) && !devwait.recent(now, hz(state)) {
         trigger(state, R_HARD_SELF, me, me, frame)
         return true

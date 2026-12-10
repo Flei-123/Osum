@@ -124,5 +124,18 @@ stop
 chk "SL4: mode screen_off by default, the switched-off _S3 is not used" 1 "$(count sl4 'sleep: mode=screen_off s3=0')"
 chk "SL4: the PEPD (INT33A1, _CID PNP0D80) is the LPS0 device" 1 "$(count sl4 'sleep: mode=.* lps0=1')"
 
+echo "== 8. sleep longer than the hang threshold (nmihard=2, PMU watchdog): no false hard-self on wake =="
+# The first lid close on the installed Surface Laptop 4 woke into a hard-self "hang": the last heartbeat before the
+# sleep was as old as the sleep, and the resume path runs with interrupts off. Old kernels report the hang here.
+start hang "s2idle nmihard=2 acpiev noring3 nofs" "${no_s3[@]}" -cpu host
+wait_for hang "s2idle: sleep cycle=2" 1 60 && { sleep 6; monitor hang system_powerdown; }
+wait_for hang "s2idle: sleep cycle=3" 1 60 && { sleep 6; monitor hang "sendkey a"; }
+wait_for hang "s2idle: result=" 3 60
+sleep 3
+stop
+chk "hang watchdog armed with the PMU" 1 "$(count hang 'hang: on hard=2 .*pmu=1')"
+chk "three sleeps of 6 s and more came back" 3 "$(count hang 's2idle: result=')"
+chk "no hang detected across the sleeps" 0 "$(count hang 'hang: detected reason')"
+
 echo; echo "s2idle: $OK ok, $FAIL fail"
 [ "$FAIL" -eq 0 ]
