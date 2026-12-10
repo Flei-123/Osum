@@ -50,6 +50,6 @@ strip --strip-debug "$OUT/linuxkpiwifi.o" "$OUT/rtw89.o"
 size "$OUT"/linuxkpiwifi.o "$OUT"/rtw89.o
 python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --ksym kernel/lib/ksym.fi \
 	"$OUT/linuxkpiwifi.o" "$OUT/rtw89.o"
-python3 -I tools/module/mkomod.py bauen "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
-python3 -I tools/module/mkomod.py bauen "$OUT/rtw89.o" "$OUT/rtw89.omod" --name rtw89 --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/rtw89.o" "$OUT/rtw89.omod" --name rtw89 --abi 1
 printf '%s:%s\n' "$FW_NAME" "$FW_HASH" > "$OUT/rtw89.fw"

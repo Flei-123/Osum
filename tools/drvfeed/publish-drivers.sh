@@ -27,7 +27,12 @@ done
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
-PKG_SEED="tools/module/verify.seed"
+# Live packages must verify on release kernels, so they are signed with the release seed (r1423).
+if [ "$DRY" = 1 ]; then
+    PKG_SEED=$(python3 tools/module/signkey.py default-seed)
+else
+    PKG_SEED=$(python3 tools/module/signkey.py seed release)
+fi
 if [ -n "$SEED" ]; then
     CAT_SEED="$SEED"
 elif [ "$DRY" = 1 ]; then

@@ -36,7 +36,7 @@ nobackend_pkg() {
         objs+=("$m/$n.o")
     done
     ld -r -o "$m/linuxkpi.o" "${objs[@]}" || return 1
-    python3 -I tools/module/mkomod.py bauen "$m/linuxkpi.o" "$m/linuxkpi.omod" --name linuxkpi --abi 1 > /dev/null || return 1
+    python3 -I tools/module/mkomod.py build "$m/linuxkpi.o" "$m/linuxkpi.omod" --name linuxkpi --abi 1 > /dev/null || return 1
     bash compat/linuxkpi/pack.sh bochs "$m/linuxkpi.omod" "$B/bochs_drv.omod" "$D/pk-nb"
 }
 PKG_NB=$(nobackend_pkg 2> "$D/nb.txt" | tail -1)

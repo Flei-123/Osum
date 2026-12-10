@@ -68,6 +68,6 @@ ls -l "$OUT"/linuxkpiwifi.o "$OUT"/iwlwifi.o
 size "$OUT"/linuxkpiwifi.o "$OUT"/iwlwifi.o
 python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --ksym kernel/lib/ksym.fi \
 	"$OUT/linuxkpiwifi.o" "$OUT/iwlwifi.o"
-python3 -I tools/module/mkomod.py bauen "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
-python3 -I tools/module/mkomod.py bauen "$OUT/iwlwifi.o" "$OUT/iwlwifi.omod" --name iwlwifi --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/iwlwifi.o" "$OUT/iwlwifi.omod" --name iwlwifi --abi 1
 for pin in "${FW_PINS[@]}"; do IFS=: read -r fw_name fw_hash _ <<<"$pin"; printf '%s:%s\n' "$fw_name" "$fw_hash"; done > "$OUT/iwlwifi.fw"

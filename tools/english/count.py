@@ -340,7 +340,8 @@ def update(res, force):
 
 
 def diff_guard(base):
-    out = subprocess.run(["git", "diff", "-U0", base, "--", "."], cwd=ROOT, capture_output=True, text=True).stdout
+    # A tracked binary file in the diff (e.g. a removed seed) is not UTF-8.
+    out = subprocess.run(["git", "diff", "-U0", base, "--", "."], cwd=ROOT, capture_output=True, text=True, errors="replace").stdout
     cur = None
     bad = []
     allow = load_allow()

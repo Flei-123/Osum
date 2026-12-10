@@ -116,7 +116,7 @@ listed here so that nobody mistakes a `vendor/` directory for foreign code.
 
 ### 3.2 `vendor/net/` -- the TCP/IP stack, pinned by blob hash
 
-* **Tracked here:** `vendor/net/HERKUNFT.md` and `vendor/net/BLOBS`
+* **Tracked here:** `vendor/net/PROVENANCE.md` and `vendor/net/BLOBS`
   (451 octets).
 * **What it pins:** three files that come out of the pinned toolchain (`firn.toolchain`) and
   are compiled into the kernel:
