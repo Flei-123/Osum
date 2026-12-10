@@ -23,3 +23,5 @@ It imports the flat helper modules `tm*.fi` in `kernel/user/` as before.
 Gates: `taskmgr2`, `tmflick`, `symbakes`, `appclean`, `appicon`, `pinaudit`,
 `i18naudit` (`tools/qa/gates.tsv`, `areas=ui`). Plan and map:
 `tools/structure/plans/taskmgr_*`.
+
+Symbols (row kinds, page navigation, End task) are fUi glyphs built by `kernel/user/dsword.fi`.
