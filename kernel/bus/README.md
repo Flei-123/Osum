@@ -8,4 +8,4 @@ PCI/ACPI device discovery and the driver registry.
 - `drvstore.fi`, `drvlate.fi`, `drvinf.fi`, `drvfw.fi`, `drvhw.fi`, `drvinput.fi` driver store, package binding, hardware KSYMs, and rights-checked input/poll hooks.
 - Gates: `drvstore`, `tiers`, `classes`, `devmgr`, `sam`.
 
-`/proc/drivers` shows ` binding=<pkg> ms=<n>` on the `store=` line while a package bind is running; klog source `drvstore` records `bind begin`/`bind end`. PCI devices that want MMIO are forced to D0 before the module runs.
+`/proc/drivers` shows ` binding=<pkg> ms=<n>` on the `store=` line while a package bind is running; klog source `drvstore` records `bind begin`/`bind end`. A failed store bind adds ` rc=<n>` to its `/proc/drivers` line (X_* in `drvstore.fi`, else the module load/init code) and an L_ERROR klog line `bind failed pci id/rc:` (vendor<<16|device, rc); a refused firmware request logs `drvfw` `firmware request failed code:` (FW_* in `drvfw.fi`). Both survive in the persisted klog. PCI devices that want MMIO are forced to D0 before the module runs.
