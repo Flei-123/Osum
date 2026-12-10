@@ -3,6 +3,7 @@
 # tools/eap/run.sh -- host gate (seconds) for the 802.1X crypto: lib/crypto/des.fi against FIPS 46 / NIST
 # vectors and lib/eap/mschapv2.fi against RFC 2759 9.2 + RFC 3079 3.5.3, a wrong password and malformed
 # UTF-8, plus control runs with one broken rule each (every control must turn the gate red).
+# EAP packet + EAP-MSCHAPv2 message layer against the model in tools/eap/msg_check.py.
 # usage: bash tools/eap/run.sh        exit 0 = all OK
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -45,6 +46,9 @@ vectors() {
     done
     t "$($o chap User "$(printf 'bad\xff')" $AUTH $PEER)" FAIL "malformed UTF-8 password is refused"
     t "$($o chap User clientPass ${AUTH:0:30} $PEER)" FAIL "short challenge is refused"
+    r=$(python3 -I tools/eap/msg_check.py "$o" | tee "$o.msg" | tail -1)
+    [ -n "${VERBOSE:-}" ] && grep '^  FAIL' "$o.msg" >&2
+    [[ $r =~ pass=([0-9]+)\ fail=([0-9]+) ]] && { p=$((p+BASH_REMATCH[1])); f=$((f+BASH_REMATCH[2])); } || f=$((f+1))
     echo "$p $f"
 }
 
@@ -70,6 +74,10 @@ mutate shifts crypto/des.fi 's/^    1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2,
 mutate magic eap/mschapv2.fi 's/Magic server to client signing constant/Magic server to client signing constanT/'
 mutate msk_order eap/mschapv2.fi 's/asymmetric_start_key(master16, out32 + 16, false, false)/asymmetric_start_key(master16, out32 + 16, true, false)/'
 mutate utf16 eap/mschapv2.fi 's/rt.st8(out, \*at + 1, ((unit >> 8) \& 255) as u8)/rt.st8(out, *at + 1, 0 as u8)/'
+mutate eaplen eap/packet.fi 's/if len < HEADER_LEN || len > n { return false }/if len < HEADER_LEN { return false }/'
+mutate valuesize eap/mschapv2msg.fi 's/if octets.ld8(p, 4) != CHALLENGE_LEN as u64 { return false }//'
+mutate earlyok eap/mschapv2msg.fi 's/    return diff == 0/    return (diff \& 255) == 0 || i > 0/'
+mutate respvalue eap/mschapv2msg.fi 's/octets.st8(out, 4, RESPONSE_VALUE_LEN as u64)/octets.st8(out, 4, 48)/'
 mutate pad eap/mschapv2.fi 's/^const SHS_PAD2_OCTET: u8 = 242/const SHS_PAD2_OCTET: u8 = 0/'
 echo "EAP: $ok ok, $bad bad"
 [ "$bad" -eq 0 ]
