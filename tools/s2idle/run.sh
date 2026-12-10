@@ -112,7 +112,7 @@ stop
 chk "cycle 1 sleeps until the RTC alarm, not a phantom key" 1 "$(count nokbc 'wake cycle=1 cause=rtc')"
 chk "no cycle ended by a key" 0 "$(count nokbc 'cause=key')"
 
-echo "== 7. real Surface Laptop 4 tables: suspend-to-idle (_S3 only inside If (SS3), SS3=0), PEPD as LPS0 =="
+echo "== 7. real Surface Laptop 4 tables: no usable _S3 (only inside If (SS3), SS3=0), PEPD as LPS0, screen-off default =="
 python3 -I tools/acpi/prep_corpus.py tools/acpi/real/surface-laptop-4 "$D/sl4" >/dev/null 2>&1
 TABLES=()
 for f in "$D"/sl4/*.aml; do TABLES+=(-acpitable "file=$f"); done
@@ -120,7 +120,8 @@ start sl4 "acpiev noring3 nofs" "${no_s3[@]}"
 wait_for sl4 "sleep: mode=" 1 60
 sleep 1
 stop
-chk "SL4: mode s2idle, the switched-off _S3 is not used" 1 "$(count sl4 'sleep: mode=s2idle s3=0')"
+# Safe default since the first real lid close hung the installed SL4 in suspend-to-idle: screen off unless s2idleon.
+chk "SL4: mode screen_off by default, the switched-off _S3 is not used" 1 "$(count sl4 'sleep: mode=screen_off s3=0')"
 chk "SL4: the PEPD (INT33A1, _CID PNP0D80) is the LPS0 device" 1 "$(count sl4 'sleep: mode=.* lps0=1')"
 
 echo; echo "s2idle: $OK ok, $FAIL fail"

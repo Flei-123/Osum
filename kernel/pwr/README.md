@@ -4,8 +4,10 @@ Power management: idle states, battery, brightness, system sleep.
 
 System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` standby wish):
 - `sleepmode.fi` picks the mode from the firmware: ACPI `_S3` present -> `s3.fi`; otherwise
-  suspend-to-idle (`s2idle.fi`, Modern Standby / S0ix). Boot word `s2idle` forces it for tests,
-  `nos2idle` (or a suspend-to-idle that cannot start) falls back to screen and backlight off.
+  screen and backlight off only (safe default: the first real lid close hung the installed Surface
+  Laptop 4 in suspend-to-idle). Boot word `s2idleon` opts in to suspend-to-idle (`s2idle.fi`, Modern
+  Standby / S0ix), `s2idle` forces it for tests, `nos2idle` vetoes it; a suspend-to-idle that cannot
+  start falls back to screen off.
   All return the same `s3.R_*` codes.
 - `lps0.fi` finds the LPS0 device by `_HID` or `_CID` `PNP0D80` (`acpi/acpiid.fi`) at boot.
 - `s2idle.fi` cycle: blank screen, LPS0 `_DSM` (`lps0.fi`), devices to D3 (`s2dev.fi`), park other
