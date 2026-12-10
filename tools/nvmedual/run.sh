@@ -15,7 +15,8 @@ for t in sgdisk mkntfs mkfs.vfat mcopy mmd python3 sha256sum; do
     command -v "$t" >/dev/null 2>&1 || { echo "NVMEDUAL: $t missing"; exit 1; }
 done
 OUT=$(mktemp -d); QP=""
-trap 'kill $QP 2>/dev/null; rm -rf "$OUT"' EXIT
+trap 'summary_guard; kill $QP 2>/dev/null; rm -rf "$OUT"' EXIT
+. tools/lib/summary.sh; summary_begin NVMEDUAL
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -84,7 +85,7 @@ if [ ! -f "$OLD/osum.mb" ]; then
 fi
 
 echo "== 1. install beside Windows on NVMe =="
-make_disk "$OUT/d" && ok "HP-like NVMe disk with Windows ESP and ${GAP_MIB} MiB gap" || { bad "disk"; echo "NVMEDUAL: $pass passed, $fail failed"; exit 1; }
+make_disk "$OUT/d" && ok "HP-like NVMe disk with Windows ESP and ${GAP_MIB} MiB gap" || { bad "disk"; summary_emit "$pass" "$fail"; exit 1; }
 cp "$OUT/d/disk.img" "$OUT/old.img"
 declare -A WIN_SUM
 for f in $WIN_FILES; do WIN_SUM[$f]=$(esp_sum "$OUT/d/disk.img" "$f"); done
@@ -108,5 +109,5 @@ tr -d '\000' < "$OUT/s2.txt" | grep -a '^installer: \(esp=\|done\|ERROR\|reason\
 tr -d '\000' < "$OUT/s2.txt" | grep -aq '^installer: done' && bad "old build finished (bug not reproduced)" || ok "old build does not finish on NVMe (bug reproduced)"
 esp_has "$OUT/old.img" "::/EFI/$SLUG/osum.mb" && bad "old build wrote the ESP kernel" || ok "old build: no kernel on the ESP"
 
-echo "NVMEDUAL: $pass passed, $fail failed"
+summary_emit "$pass" "$fail"
 [ "$fail" = 0 ]

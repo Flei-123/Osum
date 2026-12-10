@@ -13,7 +13,8 @@ for t in sgdisk mkntfs mkfs.vfat python3 sha256sum; do
     command -v "$t" >/dev/null 2>&1 || { echo "GPTSLOT: $t missing"; exit 1; }
 done
 OUT=$(mktemp -d); QP=""
-trap 'kill $QP 2>/dev/null; rm -rf "$OUT"' EXIT
+trap 'summary_guard; kill $QP 2>/dev/null; rm -rf "$OUT"' EXIT
+. tools/lib/summary.sh; summary_begin GPTSLOT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -66,10 +67,10 @@ if [ -z "$BAU" ]; then
     BAU="$OUT/bau"; mkdir -p "$BAU"
     bash tools/usbimg/build.sh "$BAU" > "$OUT/bau.log" 2>&1 || { echo "build failed"; tail -n 5 "$OUT/bau.log"; exit 1; }
 fi
-[ -f "$BAU/osum.mb" ] && ok "image built" || { bad "image"; echo "GPTSLOT: $pass passed, $fail failed"; exit 1; }
+[ -f "$BAU/osum.mb" ] && ok "image built" || { bad "image"; summary_emit "$pass" "$fail"; exit 1; }
 
 echo "== 1. slot 1 = empty NTFS at the end of the disk =="
-make_back_disk "$OUT/b" && ok "disk: slot 1 NTFS behind Recovery, ESP in slot 5" || { bad "disk"; echo "GPTSLOT: $pass passed, $fail failed"; exit 1; }
+make_back_disk "$OUT/b" && ok "disk: slot 1 NTFS behind Recovery, ESP in slot 5" || { bad "disk"; summary_emit "$pass" "$fail"; exit 1; }
 BACK=$(cat "$OUT/b/back.start")
 sgdisk -p "$OUT/b/disk.img" | awk '/^ +[0-9]+ /{print "        slot",$1,$2,$3,$7}'
 sum=$(sha256sum < "$OUT/b/disk.img" | cut -d' ' -f1)
@@ -98,5 +99,5 @@ case "$free" in "Freier Platz:"*) ok "counter-proof: free space shown" ;; *) bad
 has_slot "$OUT/s2.txt" 1 && bad "counter-proof: part line 1 for an empty slot" || ok "counter-proof: no part line for the empty slot 1"
 has_part "$OUT/s2.txt" 5 "$ESP_START" && ok "counter-proof: ESP still No. 5 with slot 1 empty" || bad "counter-proof: ESP not slot 5"
 
-echo "GPTSLOT: $pass passed, $fail failed"
+summary_emit "$pass" "$fail"
 [ "$fail" = 0 ]

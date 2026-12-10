@@ -14,7 +14,8 @@ export BOOT_KERNEL_COPY=0
 . tools/lib/qemu.sh
 . tools/lib/instgui.sh
 OUT=$(mktemp -d); INSTGUI_QP=""
-trap 'kill $INSTGUI_QP 2>/dev/null; rm -rf "$OUT"' EXIT
+trap 'summary_guard; kill $INSTGUI_QP 2>/dev/null; rm -rf "$OUT"' EXIT
+. tools/lib/summary.sh; summary_begin NOKERNELGUI
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -83,5 +84,5 @@ log_of "$OUT/s2.txt" | grep -aq '^installer: gone=1' && ok "old build: beside ta
 after_click "$OUT/s2.txt" | grep -aqF "$DONE_TEXT" && ok "old build shows the done text after the click (bug reproduced)" \
     || bad "old build: no done text after the click"
 
-echo "NOKERNELGUI: $pass passed, $fail failed"
+summary_emit "$pass" "$fail"
 [ "$fail" = 0 ]
