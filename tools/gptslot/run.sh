@@ -80,7 +80,8 @@ tr -d '\000' < "$OUT/s1.txt" | grep -a '^installer: part ' | sed 's/^/        /'
 printf '        rows=%s beside=%s\n        free=%s\n' "$rows" "$beside" "$free"
 [ "$rows" = 5 ] && ok "5 partitions listed" || bad "rows=$rows"
 case "$free" in "Kein ausreichend freier Platz auf dieser Platte."*) ok "area of slot 1 is not offered as free space" ;; *) bad "free line: $free" ;; esac
-[ "$beside" = 0 ] && ok "beside stays off" || bad "beside=$beside"
+# beside: 0 = off, 1 = direct route into a free gap, 2 = only after shrinking the Windows NTFS.
+[ "$beside" != 1 ] && ok "no direct free-gap route (beside=$beside)" || bad "beside=1: free gap offered"
 has_part "$OUT/s1.txt" 1 "$BACK" && ok "part line names slot 1 at the end of the disk" || bad "no part line 1 at $BACK"
 has_part "$OUT/s1.txt" 5 "$ESP_START" && ok "ESP listed as No. 5 (GPT slot, not list index)" || bad "ESP not listed as slot 5"
 [ "$(sha256sum < "$OUT/b/disk.img" | cut -d' ' -f1)" = "$sum" ] && ok "disk byte-identical after viewing" || bad "disk changed while viewing"
