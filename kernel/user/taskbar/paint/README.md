@@ -11,7 +11,7 @@ calls one painter per item:
 | `tbppins` | pinned app buttons |
 | `tbprun` | running app buttons (grouping, minimise rects) |
 | `tbpfield` | tray group capsule and tray fields (text, clock badge) |
-| `tbpglyph` | status glyphs of the tray fields (battery, sound, mic, network) |
+| `tbpglyph` | status glyphs of the tray fields: battery, sound, mic via `netsym/statussym` (fUi `ds_symbol`), network |
 | `tbpplug` | plugin text boards |
 | `tbphint` | hover hint plate |
 | `tbpnet` | Wi-Fi / network glyph drawing and level sampling (used by `tbpglyph`, `tbsplug`) |
