@@ -12,7 +12,7 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
   `setnavpage` (page lookup, group rows, nav list) and `setnavhit` (side heads, search results, tile callbacks), `setrects` (hit rectangles), `setbus` (action-bus reports and setters),
   `setmouse` / `settp` (pointer and touchpad), `setpower` (power profiles), `setupd` / `setsysupd` (update channel and system update).
 - `settok.gutter()` / `edge_inset()` / `HEADER_H` / `SEARCH_H` / `CONTROL_H` replace the old literal 8/16/28/30/52 px. Cards use SP_L padding;
-  fixed-width controls are clamped to the card's inner width (`setdevice.fitw/fitn/first_of` via `setbase.card_room`).
+  fixed-width controls are clamped to the card's inner width (`setdevice.fitw/fitn` via `setbase.card_room`); manifest choices size to their widest entry (`setacctent.chwidth`).
 - `setsidefit.fi` owns the side-navigation row heights (window-height dependent) and the shrink-to-fit rule.
 - Panes (`fuiscene.pane_open`) always fill the space the parent leaves over; do not compute heights by hand.
 
