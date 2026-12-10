@@ -30,10 +30,27 @@ mkdir -p "$OUT/blobs"
 if ! python3 -I tools/iwlfh/ref.py gen "$OUT/blobs" > "$OUT/blobs.log" 2>&1; then
     bad "firmware reference blobs"; echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1
 fi
+# build_mutant <dir> <label> <file below kernel/user>: copies kernel/user, applies the python patch on stdin
+# to that file and builds settings.elf from the copy; the patch must really change the file.
+build_mutant() {
+    local dir=$1 label=$2 rel=$3
+    mkdir -p "$dir"
+    cp -a kernel/user "$dir/user"
+    if ! python3 -I - "$dir/user/$rel" || cmp -s "kernel/user/$rel" "$dir/user/$rel"; then
+        bad "$label: mutant source is identical to the real source"; return 1
+    fi
+    if "$FIRNC" -c "$dir/user/settings.fi" -o "$dir/settings.o" > "$dir/cc.log" 2>&1 \
+       && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$dir/settings.elf" "$dir/settings.o" 2>>"$dir/cc.log"; then
+        strip --strip-all "$dir/settings.elf"
+        ok "$label builds"
+    else
+        bad "$label does not build: $(head -5 "$dir/cc.log")"; return 1
+    fi
+}
+stop() { echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1; }
+
 MUT="$OUT/mutant"
-mkdir -p "$MUT"
-cp -a kernel/user "$MUT/user"
-python3 -I - "$MUT/user/settings.d/builtin.settings" <<'PY'
+build_mutant "$MUT" "mutant settings (Wi-Fi fields without the adapter condition)" settings.d/builtin.settings <<'PY' || stop
 import sys
 source = sys.argv[1]
 text = open(source, encoding="utf-8").read()
@@ -42,21 +59,9 @@ if condition not in text:
     sys.exit("mutant anchor missing")
 open(source, "w", encoding="utf-8").write(text.replace(condition, ""))
 PY
-if [ $? -ne 0 ] || cmp -s kernel/user/settings.d/builtin.settings "$MUT/user/settings.d/builtin.settings"; then
-    bad "mutant source is identical to the real source"; echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1
-fi
-if "$FIRNC" -c "$MUT/user/settings.fi" -o "$MUT/settings.o" > "$MUT/cc.log" 2>&1 \
-   && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$MUT/settings.elf" "$MUT/settings.o" 2>>"$MUT/cc.log"; then
-    strip --strip-all "$MUT/settings.elf"
-    ok "mutant settings (Wi-Fi fields without the adapter condition) builds"
-else
-    bad "mutant settings does not build: $(head -5 "$MUT/cc.log")"; echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1
-fi
 
 HOT_MUT="$OUT/hotmutant"
-mkdir -p "$HOT_MUT"
-cp -a kernel/user "$HOT_MUT/user"
-python3 -I - "$HOT_MUT/user/settings/setpoll.fi" <<'PYEOF'
+build_mutant "$HOT_MUT" "hotplug mutant settings (no Wi-Fi poll)" settings/setpoll.fi <<'PY' || stop
 import sys
 source = sys.argv[1]
 text = open(source, encoding="utf-8", errors="surrogateescape").read()
@@ -64,17 +69,19 @@ call = "setwifi.tick(ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0))"
 if call not in text:
     sys.exit("hot mutant anchor missing")
 open(source, "w", encoding="utf-8", errors="surrogateescape").write(text.replace(call, "false"))
-PYEOF
-if [ $? -ne 0 ] || cmp -s kernel/user/settings/setpoll.fi "$HOT_MUT/user/settings/setpoll.fi"; then
-    bad "hot mutant source is identical to the real source"; echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1
-fi
-if "$FIRNC" -c "$HOT_MUT/user/settings.fi" -o "$HOT_MUT/settings.o" > "$HOT_MUT/cc.log" 2>&1 \
-   && ld -T kernel/user/user.ld --defsym=USER_ENTRY="_F0.u_start" -o "$HOT_MUT/settings.elf" "$HOT_MUT/settings.o" 2>>"$HOT_MUT/cc.log"; then
-    strip --strip-all "$HOT_MUT/settings.elf"
-    ok "hotplug mutant settings (no Wi-Fi poll) builds"
-else
-    bad "hotplug mutant settings does not build: $(head -5 "$HOT_MUT/cc.log")"; echo "SETTINGSWIFI: $pass passed, $fail failed"; exit 1
-fi
+PY
+
+# Old behaviour: a free-width manifest field keeps its zero width instead of filling the row.
+WPW_MUT="$OUT/wpwmutant"
+build_mutant "$WPW_MUT" "field-width mutant settings (no fill_row)" settings/setsyspkg.fi <<'PY' || stop
+import sys
+source = sys.argv[1]
+text = open(source, encoding="utf-8").read()
+fill = "        if fuiscene.is_row(parent) {\n            fuiscene.fill_row(n_e, field_min_w(bw))\n        }\n"
+if fill not in text:
+    sys.exit("field-width mutant anchor missing")
+open(source, "w", encoding="utf-8").write(text.replace(fill, ""))
+PY
 
 if python3 -I tools/settingswifi/ids.py . > "$OUT/ids.log" 2>&1; then
     ok "Wi-Fi bindings: pass/scan/connect/nets/presets/about ids and buffers line up with the adapter tables"
@@ -130,6 +137,9 @@ cp "$MUT/settings.elf" "$MUT_BUILD/settings.elf"
 HOT_MUT_BUILD="$OUT/build-hotmut"
 cp -a "$DESIGNBUILD" "$HOT_MUT_BUILD"
 cp "$HOT_MUT/settings.elf" "$HOT_MUT_BUILD/settings.elf"
+WPW_MUT_BUILD="$OUT/build-wpwmut"
+cp -a "$DESIGNBUILD" "$WPW_MUT_BUILD"
+cp "$WPW_MUT/settings.elf" "$WPW_MUT_BUILD/settings.elf"
 SLOW=(
     "real2 2 $WIDE_RES $DESIGNBUILD no"
     "adapter1 1 $NARROW_RES $DESIGNBUILD yes"
@@ -138,6 +148,7 @@ SLOW=(
     "hot1 1 $NARROW_RES $DESIGNBUILD hot"
     "hot2 2 $WIDE_RES $DESIGNBUILD hot"
     "muthot1 1 $NARROW_RES $HOT_MUT_BUILD hot"
+    "mutwpw1 1 $NARROW_RES $WPW_MUT_BUILD yes"
 )
 running=0
 for spec in "${SLOW[@]}"; do
@@ -172,6 +183,18 @@ judge hot2 noadapter "hotplug scale 2, before the adapter appears: message shown
 judge hot2 adapter "hotplug scale 2, adapter appeared while the page is open: buttons shown, message gone" green hot1
 judge hot2 noadapter "hotplug scale 2, adapter vanished while the page is open: message back, buttons hidden" green hot2
 judge muthot1 adapter "counter-probe: page without the Wi-Fi poll never shows the appeared adapter" red hot1
+# Password field width from the settings rect report (`rect name=wpw ... w=`); the last layout wins.
+FIELD_MIN_W=200
+field_w() {
+    grep -ao "rect name=wpw x=[0-9]* y=[0-9]* w=[0-9]*" "$OUT/$1/serial.txt" 2>/dev/null | tail -n 1 | sed 's/.*w=//'
+}
+for n in adapter1 adapter2; do
+    w=$(field_w $n)
+    [ -n "$w" ] && [ "$w" -ge "$FIELD_MIN_W" ] && ok "$n: password field fills its row (w=$w)" || bad "$n: password field too narrow (w=${w:-none})"
+done
+w=$(field_w mutwpw1)
+[ -n "$w" ] && [ "$w" -lt "$FIELD_MIN_W" ] && ok "counter-probe: field without fill_row stays narrow (w=$w)" || bad "counter-probe: field without fill_row not caught (w=${w:-none})"
+
 for n in hot1 hot2 muthot1; do
     if ! grep -aq "wlanhot: appear" "$OUT/$n/serial.txt" 2>/dev/null || ! grep -aq "wlanhot: gone" "$OUT/$n/serial.txt" 2>/dev/null; then
         bad "$n: kernel hotplug markers missing"
