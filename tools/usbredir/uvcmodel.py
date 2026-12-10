@@ -29,6 +29,11 @@ SLOW_SETALT_S = 1.0
 # extension units of the big variant: configuration 598 bytes, every alt setting behind the 512 byte USB descriptor buffer
 EXT_UNITS_BIG = 13
 PROBE_LEN = 26
+# `uvc15`: a UVC 1.5 camera like the Surface Laptop 4 front camera (045e:0990) takes only its own 48 byte probe block
+# and STALLs a 26 byte SET_CUR (bind why=4 on the device).
+PROBE_LEN_15 = 48
+BCD_UVC_10 = 0x0100
+BCD_UVC_15 = 0x0150
 PACKET_GAP_SECS = 0.001
 ISO_INTERVAL = 4
 MAX_BURST = 40
@@ -75,8 +80,8 @@ def ext_unit(unit_id):
     return bytes([27, 0x24, 6, unit_id]) + bytes(range(16)) + bytes([4, 1, 1, 3])
 
 
-def uvc_ifaces(hp=False, big=False, fat=False):
-    vc = bytes([13, 0x24, 1]) + u16(0x0100) + u16(13) + u32(48000000) + bytes([1, VS_IF])
+def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10):
+    vc = bytes([13, 0x24, 1]) + u16(bcd) + u16(13) + u32(48000000) + bytes([1, VS_IF])
     if big:
         vc += b''.join(ext_unit(4 + k) for k in range(EXT_UNITS_BIG))
         vc = vc[:5] + u16(len(vc)) + vc[7:]
@@ -113,7 +118,8 @@ class UvcModel:
         self.dropped = 0
         self.pixels = frame_pixels()
         self.want = (1, 1)
-        self.alts = ALTS_HP if mode in ('hp', 'hpbig', 'hpfat', 'hpslow') else ALTS
+        self.alts = ALTS_HP if mode in ('hp', 'hpbig', 'hpfat', 'hpslow', 'uvc15') else ALTS
+        self.probe_len = PROBE_LEN_15 if mode == 'uvc15' else PROBE_LEN
 
     def payload_size(self):
         if self.mode in ('bigpayload', 'hpfat', 'hpslow'):
@@ -121,7 +127,7 @@ class UvcModel:
         return self.alts[1]
 
     def probe_block(self, req):
-        p = bytearray(self.probed or bytes(PROBE_LEN))
+        p = bytearray(self.probed or bytes(self.probe_len))
         p[0:2] = u16(1)
         p[2], p[3] = self.want
         p[4:8] = u32(FRAME_INTERVAL)
@@ -146,7 +152,7 @@ class UvcModel:
         return None
 
     def set_cur(self, sel, data):
-        if len(data) != PROBE_LEN:
+        if len(data) != self.probe_len:
             self.bad('SET_CUR length %d' % len(data))
             return None
         if sel == SEL_PROBE:

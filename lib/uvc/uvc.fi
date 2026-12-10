@@ -8,7 +8,8 @@
 //                      formats (MJPEG / uncompressed), frames, alternate
 //                      settings with their isochronous/bulk IN endpoints
 //     * pick_frame / pick_alt : choose a frame size and an endpoint setting
-//     * build_probe / probe_ok : the 26 byte VS_PROBE / VS_COMMIT control block
+//     * build_probe / probe_ok : the VS_PROBE / VS_COMMIT control block
+//                      (26 / 34 / 48 bytes by bcdUVC, probe_len)
 //     * asm_*        : payload-header parser + frame assembler (FID toggle,
 //                      EOF, ERR, overflow), works for isoc packets and bulk
 //     * jpeg_ok, yuy2_to_xrgb : frame validation / conversion for the app
@@ -28,10 +29,10 @@ export {
     R_SIZE, S_SIZE, MAX_FMT, MAX_FRAME, MAX_ALT, NO_ALT,
     FOURCC_YUY2, FOURCC_MJPG,
     SET_CUR, GET_CUR, GET_MIN, GET_MAX, GET_DEF,
-    REQT_SET, REQT_GET, VS_PROBE, VS_COMMIT, PROBE_LEN,
+    REQT_SET, REQT_GET, VS_PROBE, VS_COMMIT, PROBE_LEN, PROBE_LEN_MAX,
     le16, le32, put16, put32,
     r_init, parse_config,
-    r_vs_if, r_vc_if, r_nfmt, r_nframes, r_nalt,
+    r_vs_if, r_vc_if, r_bcd, probe_len, r_nfmt, r_nframes, r_nalt,
     fmt_idx, fmt_kind, fmt_fourcc, fmt_nframes,
     frame_fmt, frame_idx, frame_w, frame_h, frame_max, frame_interval,
     alt_num, alt_ep, alt_mps, alt_type, alt_wmax, alt_binterval,
@@ -54,6 +55,7 @@ const R_NFMT: u64 = 0x10
 const R_NFRAME: u64 = 0x18
 const R_NALT: u64 = 0x20
 const R_HAVE_VS: u64 = 0x28
+const R_BCD: u64 = 0x30       // bcdUVC of the VC header, 0 = no header seen
 const FMT_OFF: u64 = 0x40      // MAX_FMT * 32  : idx, subtype, fourcc, nframes
 const FRAME_OFF: u64 = 0xC0    // MAX_FRAME * 48: fmt, idx, w, h, max size, interval
 const ALT_OFF: u64 = 0x240     // MAX_ALT * 32  : alt, ep addr, eff. mps, type
@@ -86,6 +88,12 @@ const REQT_GET: u64 = 0xA1   // device -> host, class, interface
 const VS_PROBE: u64 = 0x01   // wValue = selector << 8, wIndex = VS interface
 const VS_COMMIT: u64 = 0x02
 const PROBE_LEN: u64 = 26
+// The probe block grew with the spec: 26 bytes (UVC 1.0), 34 (1.1), 48 (1.5). The device STALLs a SET_CUR whose
+// wLength is not its own size (Surface Laptop 4 045e:0990: bind why=4), so the length follows bcdUVC like Linux.
+const PROBE_LEN_11: u64 = 34
+const PROBE_LEN_MAX: u64 = 48
+const BCD_UVC_11: u64 = 0x0110
+const BCD_UVC_15: u64 = 0x0150
 
 fn le16(p: u64, i: u64) -> u64 {
     return octets.ld8(p, i) | (octets.ld8(p, i + 1) << 8)
@@ -123,6 +131,15 @@ fn r_init(r: u64) {
 
 fn r_vs_if(r: u64) -> u64 { return cg(r, R_VS_IF) }
 fn r_vc_if(r: u64) -> u64 { return cg(r, R_VC_IF) }
+fn r_bcd(r: u64) -> u64 { return cg(r, R_BCD) }
+
+// VS_PROBE / VS_COMMIT wLength for the parsed camera (Linux uvc_video.c uvc_video_ctrl_size).
+fn probe_len(r: u64) -> u64 {
+    let bcd: u64 = cg(r, R_BCD)
+    if bcd >= BCD_UVC_15 { return PROBE_LEN_MAX }
+    if bcd >= BCD_UVC_11 { return PROBE_LEN_11 }
+    return PROBE_LEN
+}
 fn r_nfmt(r: u64) -> u64 { return cg(r, R_NFMT) }
 fn r_nframes(r: u64) -> u64 { return cg(r, R_NFRAME) }
 fn r_nalt(r: u64) -> u64 { return cg(r, R_NALT) }
@@ -157,6 +174,7 @@ fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
     var cur_if: u64 = 0
     var cur_alt: u64 = 0
     var mine: bool = false      // inside the chosen VS interface
+    var in_vc: bool = false     // inside a VideoControl interface
     var cur_fmt: u64 = 0        // 1-based record number of the current format
     while at + 2 <= total {
         let len: u64 = octets.ld8(cfg, at)
@@ -170,7 +188,8 @@ fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
                 let cls: u64 = octets.ld8(cfg, at + 5)
                 let sub: u64 = octets.ld8(cfg, at + 6)
                 mine = false
-                if cls == 0x0E && sub == 1 {
+                in_vc = cls == 0x0E && sub == 1
+                if in_vc {
                     cs(r, R_VC_IF, cur_if)
                 }
                 if cls == 0x0E && sub == 2 {
@@ -180,6 +199,8 @@ fn parse_config(cfg: u64, total: u64, r: u64) -> bool {
                     }
                     mine = cur_if == cg(r, R_VS_IF)
                 }
+            } else if kind == 0x24 && len >= 5 && in_vc && octets.ld8(cfg, at + 2) == 1 {
+                cs(r, R_BCD, le16(cfg, at + 3))
             } else if kind == 0x24 && len >= 5 && mine {
                 let sub: u64 = octets.ld8(cfg, at + 2)
                 if sub == 4 || sub == 6 {
@@ -319,15 +340,15 @@ fn pick_alt_largest(r: u64) -> u64 {
     return best
 }
 
-// VS_PROBE / VS_COMMIT block (UVC 1.0 layout, 26 bytes). bmHint bit 0 =
-// "dwFrameInterval is fixed", the rest is left to the device.
-fn build_probe(dst: u64, fmt: u64, frame: u64, interval: u64) -> u64 {
-    octets.zero(dst, PROBE_LEN)
+// VS_PROBE / VS_COMMIT block of `len` bytes (probe_len). bmHint bit 0 =
+// "dwFrameInterval is fixed"; the UVC 1.1/1.5 tail stays zero = left to the device.
+fn build_probe(dst: u64, len: u64, fmt: u64, frame: u64, interval: u64) -> u64 {
+    octets.zero(dst, len)
     put16(dst, 0, 1)
     octets.st8(dst, 2, fmt)
     octets.st8(dst, 3, frame)
     put32(dst, 4, interval)
-    return PROBE_LEN
+    return len
 }
 
 // A device answer to GET_CUR(PROBE) is only taken when it echoes the request

@@ -8,7 +8,8 @@
 # opens the lid by writing the fake lid byte through the QEMU gdbstub (the monitor cannot write guest memory).
 # QEMU raises no SCI for that byte, so `s2poll` keeps a slow tick during the sleep; the SCI itself is not measured.
 # After the last wake DHCP and ping prove the NIC works again.
-# Second boot: `nos2idle` -> standby only turns the screen off, no suspend-to-idle.
+# The first boot opts in with `s2idleon`; the second boot has no sleep word: the default standby only turns the screen
+# off (no suspend-to-idle) and the lid opening turns it back on.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
@@ -92,7 +93,7 @@ section() { log "$1" | awk -v a="==$2==" -v b="==$3==" 'index($0,a){f=1;next} in
 
 echo "== 1. $CYCLES lid cycles: close -> suspend-to-idle -> open -> back =="
 make_disk lid "$CYCLES" || { echo "mkfs failed"; tail -3 "$D/lid.mkfs"; exit 1; }
-start lid "s2poll"
+start lid "s2poll s2idleon"
 for n in $(seq 1 "$CYCLES"); do
     wait_for lid "s2idle: sleep cycle=$n d3=" 60 || break
     sleep 1
@@ -115,15 +116,19 @@ chk "network back after the last wake: DHCP lease and ping replies" 1 "$(section
 chk "/proc/sleep: cycles=$CYCLES" 1 "$(section lid SLEEP END | grep -ac "^cycles $CYCLES\$")"
 chk "/proc/sleep: lid open (1) at the end" 1 "$(section lid SLEEP END | grep -ac '^lid 1$')"
 
-echo "== 2. nos2idle: standby only turns the screen and backlight off =="
+echo "== 2. default: standby only turns the screen and backlight off =="
 make_disk off 1 || { echo "mkfs failed"; exit 1; }
-start off "nos2idle"
+start off ""
 wait_for off "sleep: screen off only" 60
+sleep 1
+open_lid
+wait_for off "powerd: lid opened mains=" 30
 wait_for off "==END==" 60
 stop
-chk "nos2idle selects the screen-off mode" 1 "$(section off SLEEP END | grep -ac '^mode screen_off$')"
+chk "no sleep word selects the screen-off mode" 1 "$(section off SLEEP END | grep -ac '^mode screen_off$')"
 chk "the lid close turned the screen off" 1 "$(count off 'sleep: screen off only')"
 chk "no suspend-to-idle sleep" 0 "$(count off 's2idle: sleep cycle=')"
+chk "powerd saw the lid open after the screen-off standby" 1 "$(count off 'powerd: lid opened mains=')"
 chk "/proc/sleep counts the screen-off standby" 1 "$(section off SLEEP END | grep -ac '^screen_off 1$')"
 
 echo; echo "s2idle lid: $OK ok, $FAIL fail"

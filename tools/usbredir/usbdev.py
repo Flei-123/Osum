@@ -13,7 +13,7 @@ CAP_STREAMS, CAP_CONNECT_VERSION, CAP_EP_MPS, CAP_IDS64, CAP_BULK32 = 0, 1, 4, 5
 ap = argparse.ArgumentParser()
 ap.add_argument('--sock', required=True)
 ap.add_argument('--profile', default='ncm')
-ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper; hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration, hpfat = HP-like with an over-asking PROBE answer, hpslow = hpfat answering SET_INTERFACE late')
+ap.add_argument('--uvc', default='ok', help='uvc profile fault mode: ok, bigpayload, errbit, dropper; hp = HP-like descriptors (IAD, six settings), hpbig = the same with a 598 byte configuration, hpfat = HP-like with an over-asking PROBE answer, hpslow = hpfat answering SET_INTERFACE late, uvc15 = UVC 1.5 camera taking only 48 byte probe blocks')
 ap.add_argument('--net-local', type=int, default=0)
 ap.add_argument('--net-remote', type=int, default=0)
 ap.add_argument('--trigger', default='')
@@ -197,6 +197,7 @@ for _name in hidmodel.SPEC:
 PROFILES['uvc'] = dict(kind='uvc', vid=0x046D, pid=0x0825, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces()])
 PROFILES['uvc-hp'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True)])
 PROFILES['uvc-hpbig'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, big=True)])
+PROFILES['uvc-surface'] = dict(kind='uvc', vid=0x045E, pid=0x0990, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, bcd=uvcmodel.BCD_UVC_15)])
 PROFILES['uvc-hpfat'] = dict(kind='uvc', vid=0x05C8, pid=0x080B, dcls=0xEF, multi=1, cfgs=[uvcmodel.uvc_ifaces(hp=True, fat=True)])
 PROF = KIND = CFGS = None
 
