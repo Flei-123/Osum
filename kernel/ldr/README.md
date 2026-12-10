@@ -9,6 +9,8 @@ Program and driver-module loading.
 - `modguard.fi`: ring-0 fault recovery for guarded calls; called from `arch/x86_64/trap.fi`. A fault inside module code unwinds to the call site, the module is marked faulted (never entered or freed again), the driver store bans its package.
 - `modcall.fi` also stamps each armed call; `modguard.recover_overdue` (timer tick in `trap.fi`) unwinds a guarded call that has not returned after 30 s without progress (firmware reads restart the clock), so an endless loop in module init/probe cannot hold the driver store gate forever.
 - Fault log (klog, source = module name, 8 characters): `fault vec,offset: <vector> <offset>` (0x100 = call deadline), `fault base,cr2: <base> <cr2>`, up to 12 `caller off,sp: <offset> <stack offset>` lines. Resolve offsets with `python3 tools/module/modaddr.py <file.omod> <offset>`; `/proc/modules` lists loaded and retired modules with size and base.
+- `bootmod.fi`: multiboot module 0 = root image (RAM block source, CRC check).
+- `bootkern.fi`: first extra multiboot module whose name ends in `.mb` = the boot kernel image, read through `/proc/bootkernel` by the installer (`instkern.kernel_source`). Gate: `tools/bootkernel`.
 - `modlog.fi`: module `k_puts` output goes to serial and to klog (source `mod`).
 - `modsym.fi`: address -> module name + offset for panic traces and fault logs.
 

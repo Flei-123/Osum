@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import libc.regio
+import arch.arch
+import mm.mmboot
+
+export { stage, size, read }
+
+// The stick menu hands the kernel image to the running system as an extra multiboot module
+// (`module /osum.mb`), so the installer can copy it even when the live root has no /boot/osum.mb and
+// the stick ESP is unreachable (Surface: stick not visible as USB storage). Read via /proc/bootkernel.
+// Module 0 is the root image (bootmod); its frames may be freed by rootspare. All other module frames
+// stay reserved by mmboot for the whole uptime, so base/bytes remain valid after boot.
+const FIRST_EXTRA_MODULE: u64 = 1
+const MOD_STRING_OFF: u64 = 8
+const MAX_NAME: u64 = 256
+const SUFFIX_LEN: u64 = 3
+
+// Multiboot kernel images end in .mb (osum.mb); the root image module never does.
+static mut image_suffix: [u8; 4] = ".mb\0"
+
+static mut k_base: u64 = 0
+static mut k_bytes: u64 = 0
+
+fn module_name(mbi: u64, i: u64) -> u64 {
+    return regio.read32(regio.read32(mbi + mmboot.MB_MODS_ADDR) + i * mmboot.MOD_ENTRY + MOD_STRING_OFF)
+}
+
+fn is_kernel_image(name: u64) -> bool {
+    if name == 0 {
+        return false
+    }
+    var n: u64 = 0
+    while n < MAX_NAME && kstate.get8(name + n) != 0 {
+        n = n + 1
+    }
+    if n < SUFFIX_LEN || n >= MAX_NAME {
+        return false
+    }
+    var k: u64 = 0
+    while k < SUFFIX_LEN {
+        if kstate.get8(name + n - SUFFIX_LEN + k) != image_suffix[k as usize] as u64 {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn stage(mbi: u64) {
+    let count: u64 = mmboot.mods(mbi)
+    var i: u64 = FIRST_EXTRA_MODULE
+    while i < count {
+        let start: u64 = mmboot.mod_start(mbi, i)
+        let end: u64 = mmboot.mod_end(mbi, i)
+        if end > start && is_kernel_image(module_name(mbi, i)) {
+            k_base = start
+            k_bytes = end - start
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn size() -> u64 {
+    return k_bytes
+}
+
+fn read(off: u64, dst: u64, len: u64) -> u64 {
+    if off >= k_bytes {
+        return 0
+    }
+    var want: u64 = k_bytes - off
+    if want > len {
+        want = len
+    }
+    arch.copy_octets(dst, k_base + off, want)
+    return want
+}
