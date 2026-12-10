@@ -10,7 +10,7 @@ HEAD_TILE_H = 44
 CHECK_H = 28
 BTN_H = 32
 KEYS = {"back": 40, "pw": 41, "next": 42, "cancel": 45, "refresh": 49, "auto": 57, "go": 58, "forget": 59,
-        "row0": 60, "phead": 69, "show": 44}
+        "row0": 100, "phead": 69, "show": 44}
 
 
 def snapshots(lines):
@@ -38,7 +38,7 @@ def main():
 
     snaps = snapshots(lines)
     ok(len(snaps) >= 5, "%d page snapshots reported" % len(snaps))
-    rows_of = lambda s: sorted(k for k in s["box"] if 60 <= k < 68)
+    rows_of = lambda s: sorted(k for k in s["box"] if KEYS["row0"] <= k < KEYS["row0"] + 32)
     scroll = [s for s in snaps if len(rows_of(s)) >= 2 and KEYS["phead"] not in s["box"]]
     ok(bool(scroll), "a long list shows several rows inside the scroll pane")
     if scroll:
@@ -46,6 +46,13 @@ def main():
         ok(2 <= len(rows) <= 8, "%d rows built for the view of a long list" % len(rows))
         for k in rows:
             ok(scroll[0]["box"][k][3] == ROW_H * sc, "row key %d is %d px high" % (k, ROW_H))
+    uneven = [s for s in snaps if len({(s["box"][k][0], s["box"][k][2]) for k in rows_of(s)}) > 1]
+    ok(not uneven, "every row shares one x and one width (%d uneven snapshots)" % len(uneven))
+    fake = int(sys.argv[3]) if len(sys.argv) > 3 else 14
+    last = KEYS["row0"] + fake - 1
+    ok(any(last in rows_of(s) for s in snaps), "scrolling reaches the last network (key %d)" % last)
+    picks = [int(m.group(1)) for m in (re.match(r"qsnet: pick=(\d+)", l) for l in lines) if m]
+    ok(12 in picks, "a click on network 12 picks rank 12 (picks %s)" % picks)
     ups = [int(m.group(1)) for m in (re.match(r"qsnet: scroll first=(\d+) units=(\d+)", l) for l in lines) if m]
     ok(any(u > 0 for u in ups), "the wheel moved the first built unit (%s)" % ups[:6])
     ok(bool(ups) and ups[-1] == 0 or 0 in ups[1:], "scrolling back returns to the first row")

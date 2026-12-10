@@ -32,20 +32,22 @@ printf 'P\t1\tFake-01\tsecretpass1\nP\t0\tFake-02\tsecretpass2\n' > "$TMPD/profi
     echo "warteauf 'qsnet: state=[0-9]+ kind=[0-9]+ rows=[1-9]' || 150"
     echo "warte 4"
     echo "foto list0"
-    echo "klickauf qsnetkey60"; echo "warte 3"; echo "foto hover0"
+    echo "klickauf qsnetkey100"; echo "warte 3"; echo "foto hover0"
     echo "klickauf qsnetkey45"; echo "warte 2"
     echo "rad -3"; echo "warte 2"; echo "foto list1"
     echo "rad 6"; echo "warte 2"; echo "foto list2"
-    echo "klickauf qsnetkey60"; echo "warte 3"; echo "foto pw0"
+    echo "klickauf qsnetkey100"; echo "warte 3"; echo "foto pw0"
     echo "klickauf qsnetkey41"; echo "tippe abc"; echo "klickauf qsnetkey42"; echo "warte 2"; echo "foto short0"
     echo "klickauf qsnetkey45"; echo "warte 2"; echo "foto closed0"
-    echo "klickauf qsnetkey61"; echo "warte 3"; echo "foto saved1"
+    echo "klickauf qsnetkey101"; echo "warte 3"; echo "foto saved1"
     echo "klickauf qsnetkey57"; echo "warte 2"; echo "foto auto1"
     echo "klickauf qsnetkey59"; echo "warte 3"; echo "foto forgot1"
-    echo "klickauf qsnetkey61"; echo "warte 3"; echo "foto pw1"
+    echo "klickauf qsnetkey101"; echo "warte 3"; echo "foto pw1"
     echo "klickauf qsnetkey45"; echo "warte 2"
-    echo "klickauf qsnetkey62"; echo "warte 3"; echo "foto saved2"
+    echo "klickauf qsnetkey102"; echo "warte 3"; echo "foto saved2"
     echo "klickauf qsnetkey58"; echo "warte 4"; echo "foto go2"
+    echo "rad -40"; echo "warte 3"; echo "foto bottom"
+    echo "klickauf qsnetkey112"; echo "warte 3"; echo "foto pick12"
 } > "$TMPD/script.txt"
 
 D="$TMPD/out"
@@ -76,7 +78,7 @@ print(sum(1 for i in range(0, len(a) - 2, 3) if a[i:i+3] != b[i:i+3]))
 PY
 }
 
-r=$(python3 -I tools/qsnet/listcheck.py "$S" "$SCALE" 2>&1)
+r=$(python3 -I tools/qsnet/listcheck.py "$S" "$SCALE" "$FAKE_COUNT" 2>&1)
 nfail=$(printf '%s\n' "$r" | grep -c '^FAIL'); nok=$(printf '%s\n' "$r" | grep -c '^OK')
 printf '%s\n' "$r" | sed "s/^/  scale $SCALE: /"
 if [ "$nfail" -eq 0 ] && [ "$nok" -ge 20 ]; then ok "scale $SCALE: list model -- $nok points hold"
