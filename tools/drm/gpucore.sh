@@ -7,17 +7,21 @@ cd "$(dirname "$0")/../.."
 . tools/lib/firnenv.sh
 firnenv_need_firnc1
 . tools/lib/mutant.sh
+. tools/lib/qemu.sh
+. tools/lib/summary.sh; summary_begin GPUCORE-GATE
 ROOT=$(pwd)
 D=$(mktemp -d)
 TREES=()
-cleanup() { for t in "${TREES[@]}"; do git worktree remove --force "$t" > /dev/null 2>&1; done; rm -rf "$D"; }
+cleanup() { for t in "${TREES[@]}"; do git worktree remove --force "$t" > /dev/null 2>&1; done; rm -rf "$D"; summary_guard; }
 trap cleanup EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$*"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$*"; }
-fin() { echo "GPUCORE-GATE: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
-QEMU=${QEMU_X86:-qemu-system-x86_64}
-KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
+fin() { summary_emit "$pass" "$fail"; exit $?; }
+CPU=(); [ "$OSUM_QEMU_ACCEL" = kvm ] && CPU=(-cpu host)
+LDREAL=$(readlink -f /lib/ld-musl-x86_64.so.1 2>/dev/null || echo /usr/lib/x86_64-linux-musl/libc.so)
+# image.sh brings its own build_kernel (level 1); source it first so the level-0 builder below wins.
+. tools/unterbau/image.sh
 CHECKS="gc_open_render gc_device_query gc_setup gc_queue_create gc_bo_bad_placement_refused gc_bind_wrong_handle_refused
     gc_bind_wrong_vm_refused gc_bind_overlap_refused gc_queue_wrong_vm_refused gc_queue_bad_class_refused gc_exec_runs_commands
     gc_exec_wrong_queue_refused gc_exec_wrong_signal_refused gc_exec_wrong_wait_refused gc_exec_waits_for_dependency
@@ -35,13 +39,12 @@ if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.mb"; ok "kernel supplied"; else
 fi
 mkdir -p "$D/bin"
 musl-gcc -static -O2 -o "$D/bin/t_gpucore" tools/drm/t_gpucore.c 2> "$D/cc.txt" && ok "test program builds" || { bad "test program"; head -5 "$D/cc.txt"; fin; }
-. tools/unterbau/image.sh
 build_image "$ROOT" "$D/img" && ok "image builds" || { bad "image"; fin; }
 
 runvm() {
     local name=$1 kernel=$2 words=$3 i=0 pid
     cp -f "$D/img/disk.img" "$D/$name.img"
-    timeout 120 $QEMU "${KVM[@]}" -smp 1 -kernel "$kernel" -m 512 -vga std -display none \
+    timeout 120 $QEMU_X86 "${CPU[@]}" -smp 1 -kernel "$kernel" -m 512 -vga std -display none \
         -append "osum vfs gfx $words nokbd nosched noproc nofs script=/bin/t_gpucore;exit" -serial "file:$D/$name.ser" \
         -no-reboot -drive "file=$D/$name.img,format=raw,if=ide,index=0" \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$D/$name.qemu" 2>&1 &
