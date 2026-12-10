@@ -24,7 +24,13 @@ tree=$(bash compat/linuxkpi/fetch.sh $DRIVER "$D/f" 2>"$D/f.err")
 zero_hash face8b4b64ddc45325a814b10a98ac8a50881712bfd8dad87d492f9155ada41f > "$D/bad.tsv"
 LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh $DRIVER "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected (driver code is never patched)" || bad "counter-proof: wrong tree hash accepted"
 [ "$(git ls-files 'drivers/*' '*/rtw89/*' | wc -l)" -eq 0 ] && ok "repo tracks no Linux driver file" || bad "repo tracks Linux driver files"
-grep -q 'PCI_DEVICE(PCI_VENDOR_ID_REALTEK, 0xb852)' "$tree/rtw8852be.c" && ok "pinned tree binds PCI 10ec:b852" || bad "pinned tree lacks 10ec:b852"
+# The store binds by the manifest match lines only: every id of the Linux table must be listed,
+# otherwise a variant (10ec:b85b) boots with the driver on the stick but never probed.
+tree_ids() { grep -o 'PCI_DEVICE(PCI_VENDOR_ID_REALTEK, 0x[0-9a-f]*)' "$1" | sed 's/.*0x\([0-9a-f]*\))/pci 10ec:\1/' | sort; }
+MATCH_FILE=compat/linuxkpi/units/$DRIVER.match
+ids=$(tree_ids "$tree/rtw8852be.c")
+[ -n "$ids" ] && [ "$ids" = "$(sort "$MATCH_FILE")" ] && ok "package match list = pinned rtw8852be id table: $(echo $ids)" || bad "package match list differs from the pinned id table: tree '$(echo $ids)' vs $MATCH_FILE"
+[ "$ids" != "$(grep -v b85b "$MATCH_FILE" | sort)" ] && ok "counter-proof: a match list without 10ec:b85b is caught" || bad "counter-proof: id parity blind to a dropped id"
 
 FW_FILE=$(bash compat/linuxkpi/fetch.sh fw-rtw8852b "$D/fw" 2>"$D/fw.err")
 if [ -f "$FW_FILE" ]; then
@@ -59,9 +65,10 @@ fi
 
 RTW_FW_FILE="$FW_FILE" bash compat/linuxkpi/rtwmod.sh "$D/m" > "$D/mod.txt" 2>&1 && ok "rtw89 (26 units) and shim build, closure ok, modules signed" || { bad "module build"; tail -5 "$D/mod.txt"; fin; }
 FW_LINE=$(cat "$D/m/rtw89.fw")
-PK=$(bash compat/linuxkpi/wifipack.sh "$D/m/linuxkpiwifi.omod" "$D/m/rtw89.omod" "$D/pk" lkpi-rtw89 "pci 10ec:b852" "$FW_LINE" 2>"$D/pack.txt")
+PK=$(bash compat/linuxkpi/wifipack.sh "$D/m/linuxkpiwifi.omod" "$D/m/rtw89.omod" "$D/pk" lkpi-rtw89 "$(cat "$MATCH_FILE")" "$FW_LINE" 2>"$D/pack.txt")
 [ -f "$PK/driver.inf" ] && ok "store package lkpi-rtw89 built" || { bad "package"; cat "$D/pack.txt"; fin; }
 has "$PK/driver.inf" "match=pci 10ec:b852" "manifest matches PCI 10ec:b852"
+has "$PK/driver.inf" "match=pci 10ec:b85b" "manifest matches PCI 10ec:b85b (RTL8852BE variant)"
 has "$PK/driver.inf" "fw=$FW_LINE" "manifest pins the firmware by sha256"
 has "$PK/driver.inf" "tier=compat" "manifest tier is compat"
 mkdir -p "$D/mut"; objcopy --redefine-sym pci_iomap=pci_iomap_gone "$D/m/rtw89.o" "$D/mut/rtw89.o"
