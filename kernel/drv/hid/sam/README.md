@@ -10,6 +10,7 @@ serial protocol (`lib/ssam/`) over an Intel LPSS UART at 4 Mbaud with RTS/CTS.
 | `samlpss.fi` | find the UART function (CF8, ECAM, ACPI shadow config), power it, LPSS private reset/remap |
 | `samuart.fi` | 16550 register access, LPSS clock M/N candidates, RX/TX |
 | `sambat.fi` | battery state machine (STA, BIX, BST, PSRC) |
+| `samtmp.fi` | thermal sensor state machine (TMP: sensor mask, temperatures) feeding `acpi/thermsam.fi` -> `sam sensor=` lines in `/proc/thermal`; UNVERIFIED on a device |
 | `samsum.fi` | the two diagnostic lines `sam.sum` and `sam.acpi` |
 | `samlog.fi` | klog records |
 | `samdrv.fi` | driver registry row `sam-uart` (bound when the link is up, failed when the EC is silent) so the device manager and `/proc/drivers` show the UART's state |

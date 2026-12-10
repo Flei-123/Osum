@@ -3,6 +3,7 @@ profile kernel
 
 import drv.usb.xhci
 import drv.video.uvc.uvstate
+import drv.video.uvc.uvwin
 import libc.octets
 import lib.kstate
 import mm.mmframe
@@ -69,6 +70,7 @@ fn prepare(state: u64) -> bool {
 }
 
 fn attach(state: u64, slot: u64, dci: u64, iface: u64, alt: u64, mps: u64) {
+    uvwin.claim(state)
     uvstate.s(state, uvstate.S_SLOT, slot)
     uvstate.s(state, uvstate.S_DCI, dci)
     uvstate.s(state, uvstate.S_IFACE, iface)
@@ -85,7 +87,7 @@ fn detach(state: u64) {
 }
 
 fn unplug_slot(state: u64, slot: u64) -> bool {
-    if !attached(state) || uvstate.g(state, uvstate.S_SLOT) != slot {
+    if !attached(state) || !uvwin.owned_by(state, slot) {
         return false
     }
     detach(state)
@@ -93,8 +95,7 @@ fn unplug_slot(state: u64, slot: u64) -> bool {
 }
 
 fn vs_control(state: u64, bmreq: u64, req: u64, sel: u64, len: u64, dst: u64, in_dir: bool) -> bool {
-    let r: i64 = xhci.control(state, uvstate.g(state, uvstate.S_SLOT), bmreq, req, sel << 8,
-        uvstate.g(state, uvstate.S_IFACE), len, dst, in_dir)
+    let r: i64 = uvwin.control(state, bmreq, req, sel << 8, uvstate.g(state, uvstate.S_IFACE), len, dst, in_dir)
     return r >= 0
 }
 
@@ -173,8 +174,7 @@ fn fit_payload(state: u64, ix: u64, fourcc: u64, got: u64) -> bool {
 
 fn set_alt(state: u64, alt: u64) -> bool {
     let old_wait: u64 = xhci.set_wait_ms(SET_INTERFACE_WAIT_MS)
-    let r: i64 = xhci.control(state, uvstate.g(state, uvstate.S_SLOT), REQT_IF_OUT, SET_INTERFACE, alt,
-        uvstate.g(state, uvstate.S_IFACE), 0, 0, false)
+    let r: i64 = uvwin.control(state, REQT_IF_OUT, SET_INTERFACE, alt, uvstate.g(state, uvstate.S_IFACE), 0, 0, false)
     xhci.set_wait_ms(old_wait)
     return r >= 0
 }
@@ -186,8 +186,7 @@ fn pkt_cell(state: u64, i: u64) -> u64 {
 fn queue_slot(state: u64, i: u64) -> bool {
     let cell: u64 = pkt_cell(state, i)
     kstate.set(cell, 0, 0)
-    return xhci.isoc_queue(state, uvstate.g(state, uvstate.S_SLOT), uvstate.g(state, uvstate.S_DCI),
-        cell + uvstate.PKT_DATA, uvstate.g(state, uvstate.S_MPS))
+    return uvwin.isoc_queue(state, cell + uvstate.PKT_DATA, uvstate.g(state, uvstate.S_MPS))
 }
 
 fn fnv(p: u64, n: u64) -> u64 {
@@ -251,15 +250,13 @@ fn take_packet(state: u64, asm: u64, i: u64) -> bool {
 // Stream until one whole frame is assembled or the spin limit runs out; then stop the stream.
 fn capture(state: u64) -> bool {
     let asm: u64 = buf(state) + uvstate.ASM_OFF
-    let slot: u64 = uvstate.g(state, uvstate.S_SLOT)
-    let dci: u64 = uvstate.g(state, uvstate.S_DCI)
     uvc.asm_init(asm, buf(state) + uvstate.FRAME_OFF, uvstate.FRAME_CAP)
     uvstate.s(state, uvstate.S_GOT, 0)
     if !set_alt(state, uvstate.g(state, uvstate.S_ALT)) {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
         return false
     }
-    xhci.isoc_lencell(state, slot, dci)
+    uvwin.isoc_lencell(state)
     var queued: u64 = 0
     while queued < uvstate.PKT_BUFS && queue_slot(state, queued) {
         queued = queued + 1
@@ -267,7 +264,7 @@ fn capture(state: u64) -> bool {
     var taken: u64 = 0
     var spin: u64 = 0
     while spin < SPIN_LIMIT && uvstate.g(state, uvstate.S_GOT) == 0 {
-        xhci.drain(state)
+        uvwin.drain(state)
         while taken < queued && (kstate.get(pkt_cell(state, taken), 0) & xhci.LEN_DONE) != 0 {
             if take_packet(state, asm, taken) {
                 note_frame(state, asm)
@@ -280,7 +277,7 @@ fn capture(state: u64) -> bool {
         xhci.udelay(state, SPIN_US)
         spin = spin + 1
     }
-    xhci.isoc_flush(state, slot, dci)
+    uvwin.isoc_flush(state)
     set_alt(state, 0)
     uvstate.s(state, uvstate.S_CAPTURES, uvstate.g(state, uvstate.S_CAPTURES) + 1)
     if uvstate.g(state, uvstate.S_GOT) == 0 {

@@ -9,6 +9,7 @@ import lib.kstate.ksproc
 import lib.modes.modeadhoc
 import drv.usb.usbdiag
 import drv.usb.xhci
+import drv.usb.xhcibudget
 import usb.usb.usbbase
 import usb.usb.usbbind
 import usb.usb.usbdevenum
@@ -47,6 +48,9 @@ const VENDOR_INTEL: u64 = 0x8087
 
 const RETRY_TICKS: u64 = 100
 
+// Upper bound for re-initializing one controller with interrupts off (see xhcibudget).
+const RESUME_BUDGET_MS: u64 = 4000
+
 static mut csc_mask: [u64; 4] = [0 as u64; 4]
 
 static mut retry_mask: [u64; 4] = [0 as u64; 4]
@@ -65,11 +69,26 @@ static mut quarantine_until: [u64; 256] = [0 as u64; 256]
 
 static mut quarantine_level: [u64; 256] = [0 as u64; 256]
 
+// A device that fails every enumeration (the Surface camera 045e:0990 on a PCH port) bounces its own port,
+// and every bounce released the quarantine again: ATTACH-FAIL every 250 ms, forever. The failure streak
+// therefore survives disconnects; the port stays driverless until it was really unplugged.
+const PARK_RELEASE_TICKS: u64 = 200
+
+static mut fail_streak: [u64; 256] = [0 as u64; 256]
+
+static mut port_parked: [u64; 256] = [0 as u64; 256]
+
+static mut absent_since: [u64; 256] = [0 as u64; 256]
+
 static mut q_hot: [u8; 8] = "usb hot\0"
+
+static mut l_driverless: [u8; 48] = "port driverless, unplug it to try again, port: \0"
 
 static mut l_parked: [u8; 39] = "port parked after repeated attach fail\0"
 
 static mut l_attach_fail: [u8; 25] = "attach failed, step,rc: \0"
+
+static mut l_resume_slow: [u8; 41] = "controller too slow after resume, unit: \0"
 
 fn quarantine(state: u64, p: u64) {
     var shift: u64 = quarantine_level[(usbwin.kcur() * 64 + p) as usize]
@@ -103,6 +122,49 @@ fn note_attach_failure(state: u64, p: u64) {
     klog.say2(state, klog.L_INFO, (&q_hot[0]) as u64, (&l_attach_fail[0]) as u64, usbdiag.fail_step(hc, p), usbdiag.fail_value(hc, p))
 }
 
+fn port_index(p: u64) -> u64 {
+    return usbwin.kcur() * 64 + p
+}
+
+fn is_parked(p: u64) -> bool {
+    return port_parked[port_index(p) as usize] != 0
+}
+
+// Two quarantine rounds of failures end in a parked port.
+fn park_limit(p: u64) -> u64 {
+    return 2 * (retry_limit(p) + 1)
+}
+
+fn note_fail_and_park(state: u64, p: u64) -> bool {
+    let i: u64 = port_index(p)
+    fail_streak[i as usize] = fail_streak[i as usize] + 1
+    if fail_streak[i as usize] < park_limit(p) {
+        return false
+    }
+    port_parked[i as usize] = 1
+    retry_mask[usbwin.kcur() as usize] = retry_mask[usbwin.kcur() as usize] & (~(1 << p))
+    klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_driverless[0]) as u64, p)
+    return true
+}
+
+fn note_present(state: u64, p: u64) {
+    let i: u64 = port_index(p)
+    let since: u64 = absent_since[i as usize]
+    absent_since[i as usize] = 0
+    if since == 0 || kstate.get(state, ksproc.TICKS) < since + PARK_RELEASE_TICKS {
+        return
+    }
+    port_parked[i as usize] = 0
+    fail_streak[i as usize] = 0
+}
+
+fn note_absent(state: u64, p: u64) {
+    let i: u64 = port_index(p)
+    if absent_since[i as usize] == 0 {
+        absent_since[i as usize] = kstate.get(state, ksproc.TICKS) + 1
+    }
+}
+
 fn quarantine_clear(p: u64) {
     quarantine_until[(usbwin.kcur() * 64 + p) as usize] = 0
     quarantine_level[(usbwin.kcur() * 64 + p) as usize] = 0
@@ -123,7 +185,7 @@ fn note_change(state: u64, p: u64) {
 }
 
 fn attach_port(state: u64, p: u64) {
-    if quarantined(state, p) {
+    if quarantined(state, p) || is_parked(p) {
         return
     }
     usbdevenum.s(state, usbbase.S_HOTPLUGS, usbdevenum.g(state, usbbase.S_HOTPLUGS) + 1)
@@ -131,12 +193,16 @@ fn attach_port(state: u64, p: u64) {
     usbdevenum.mark(state, p)
     if usbbind.attach(state, p) {
         retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
+        fail_streak[port_index(p) as usize] = 0
         quarantine_clear(p)
         remember_vendor(state, p)
         return
     }
     usbdevenum.unmark(state, p)
     note_attach_failure(state, p)
+    if note_fail_and_park(state, p) {
+        return
+    }
     if retry_n[(usbwin.kcur() * 64 + p) as usize] < retry_limit(p) {
         retry_n[(usbwin.kcur() * 64 + p) as usize] = retry_n[(usbwin.kcur() * 64 + p) as usize] + 1
         retry_mask[usbwin.kcur() as usize] = retry_mask[usbwin.kcur() as usize] | (1 << p)
@@ -157,6 +223,9 @@ fn sync_port(state: u64, p: u64) {
     csc_mask[usbwin.kcur() as usize] = csc_mask[usbwin.kcur() as usize] & (~(1 << p))
     if !now {
         quarantine_release(p)
+        note_absent(state, p)
+    } else {
+        note_present(state, p)
     }
     if there && (!now || replug) {
         usbdevenum.s(state, S_HUBTRY, 0)
@@ -296,7 +365,7 @@ fn port_watch(state: u64) {
     }
     var p: u64 = 1
     while p <= n && p < 64 {
-        if rescan && xhci.port_connected(state, p) && !usbdevenum.was_there(state, p) {
+        if rescan && xhci.port_connected(state, p) && !usbdevenum.was_there(state, p) && !is_parked(p) {
             usbdevenum.s(state, S_PEND, usbdevenum.g(state, S_PEND) | (1 << p))
         }
         if usblink.watch(state, p, usbdevenum.was_there(state, p)) {
@@ -411,10 +480,25 @@ fn hotplug_work(state: u64) {
 // (keyboard, mouse, sticks come back as new devices). False if there was
 // no controller up before.
 fn resume(state: u64) -> bool {
-    if !usbdevenum.ready(state) {
+    // A window that was skipped as dead on an earlier resume gets another chance; the primary has no such
+    // retry because usbwatch owns its recovery.
+    if !usbdevenum.ready(state) && usbwin.kcur() == 0 {
         return false
     }
     return reinit(state)
+}
+
+// Budget gone: a controller that stays silent must cost a log line, not the whole resume. A secondary window
+// is switched off until the next resume; the primary keeps running and usbwatch re-initializes it if it is
+// really gone.
+fn skip_slow_controller(state: u64, unit: u64) {
+    klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_resume_slow[0]) as u64, unit)
+    if usbwin.kcur() == 0 {
+        xhci.set_dead(0)
+        return
+    }
+    usbdevenum.s(state, usbbase.S_READY, 0)
+    xhci.set_dead(1)
 }
 
 fn reinit(state: u64) -> bool {
@@ -423,7 +507,11 @@ fn reinit(state: u64) -> bool {
     if usbwin.kcur() != 0 {
         unit = xhci.unit(state)
     }
+    xhcibudget.begin(state, RESUME_BUDGET_MS)
     let _p: u64 = usbbind.versuch(state, unit, armed)
+    if xhcibudget.end() {
+        skip_slow_controller(state, unit)
+    }
     let ok: bool = usbdevenum.ready(state)
     if usbwin.kcur() == 0 {
         usbwatch.reinit_done(state, ok)

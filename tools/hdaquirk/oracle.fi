@@ -3,6 +3,7 @@ import std.rt
 import std.io
 import hdaquirk.quirktab
 import hdaquirk.automute
+import hdaquirk.pinpick
 
 const ALC274: u64 = 0x10ec0274
 const ALC269: u64 = 0x10ec0269
@@ -10,6 +11,7 @@ const QEMU_DUPLEX: u64 = 0x1af40022
 const SOME_SUBSYS: u64 = 0x14140001
 const HP_PIN: u64 = 0x21
 const COEF_UAJ: u64 = 0x6b
+const COEF_HP_JD: u64 = 0x4a
 // HP laptop with Conexant CX8200/CX20724 (audio dump of the HP test unit): Linux conexant.c has no row for
 // 103c:827d and only does generic work for 14f1:2008 (EAPD on, auto-mute), so the table stays empty.
 const CX8200: u64 = 0x14f12008
@@ -18,6 +20,23 @@ const CX_HP_PIN: u64 = 22
 const CX_SPK_PIN: u64 = 23
 const CX_HP_PINCAP: u64 = 0x0001001c
 const CX_SPK_PINCAP: u64 = 0x00010010
+
+// Surface Laptop 4 (ALC274, subsystem 10ec:123e): pin defaults and capabilities read from its /proc/audio.
+const SURFACE_SUBSYS: u64 = 0x10ec123e
+const SFC_SPK_PIN: u64 = 0x1b
+const SFC_HP_PIN: u64 = 0x21
+const SFC_SPK_CFG: u64 = 0x90170110
+const SFC_SPK_PINCAP: u64 = 0x00013734
+const SFC_HP_CFG: u64 = 0x03211020
+const SFC_HP_PINCAP: u64 = 0x0001001c
+const SFC_DMIC_CFG: u64 = 0xb7a60130
+const SFC_HSMIC_CFG: u64 = 0x03a11040
+// Capabilities of the DMIC and headset-mic pins were not captured; only the input and presence bits
+// matter to the ranking, so the oracle assumes input (0x20) and presence detect (0x04) on the jack pin.
+const SFC_DMIC_PINCAP: u64 = 0x20
+const SFC_HSMIC_PINCAP: u64 = 0x24
+const SENSE_IN: u64 = 0x80000000
+const SENSE_OUT: u64 = 0
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -58,6 +77,48 @@ fn main() -> i32 {
     chk("subsys_ok: exact id rejects another subsystem", !quirktab.subsys_ok(SOME_SUBSYS, 0x10250001))
     n = quirktab.plan_build(CX8200, HP_CX_SUBSYS, CX_HP_PIN)
     chk("CX8200 on the HP 827d: no quirk ops (Linux has none)", n == 0 && quirktab.plan_rows() == 0)
+
+    n = quirktab.plan_build(ALC274, SURFACE_SUBSYS, SFC_HP_PIN)
+    chk("Surface: generic ALC274 ops first, then the jack-detect restart (4 ops)", n == 4)
+    chk("Surface: rows 0 and 2 matched", quirktab.plan_rows() == 5)
+    chk("Surface: generic UAJ Vref and depop come before the specific ops", quirktab.plan_a(0) == COEF_UAJ
+        && quirktab.plan_kind(1) == quirktab.OP_HP_DEPOP && quirktab.plan_nid(1) == SFC_HP_PIN)
+    chk("Surface: jack-detect reset sets COEF 0x4a bit 15 first", quirktab.plan_kind(2) == quirktab.OP_COEF
+        && quirktab.plan_a(2) == COEF_HP_JD && quirktab.plan_b(2) == 0x8000 && quirktab.plan_c(2) == 0x8000)
+    chk("Surface: jack-detect reset then clears bit 15", quirktab.plan_kind(3) == quirktab.OP_COEF
+        && quirktab.plan_a(3) == COEF_HP_JD && quirktab.plan_b(3) == 0x8000 && quirktab.plan_c(3) == 0)
+    chk("Surface: subsystem id constant is 10ec:123e", quirktab.SUBSYS_SURFACE_L4 == SURFACE_SUBSYS)
+    n = quirktab.plan_build(ALC269, SURFACE_SUBSYS, SFC_HP_PIN)
+    chk("Surface subsystem on another codec (ALC269): no quirks", n == 0 && quirktab.plan_rows() == 0)
+    n = quirktab.plan_build(ALC274, 0x10ec1230, SFC_HP_PIN)
+    chk("ALC274 with another Intel reference subsystem: generic row only", n == 2 && quirktab.plan_rows() == 1)
+
+    chk("Surface output: speaker pin 0x1b scores 379 (380 minus association 1)", pinpick.out_score(SFC_SPK_CFG, SFC_SPK_PINCAP) == 379)
+    chk("Surface output: headphone pin 0x21 scores 358 (360 minus association 2)", pinpick.out_score(SFC_HP_CFG, SFC_HP_PINCAP) == 358)
+    chk("Surface output: the speaker is the stream pin, the jack the auto-mute pin",
+        pinpick.out_score(SFC_SPK_CFG, SFC_SPK_PINCAP) > pinpick.out_score(SFC_HP_CFG, SFC_HP_PINCAP))
+    chk("Surface output: an input-only pin is no output", pinpick.out_score(SFC_DMIC_CFG, SFC_DMIC_PINCAP) == 0)
+    chk("output score: a pin without connection (port 1) is skipped", pinpick.out_score(0x40170110, SFC_SPK_PINCAP) == 0)
+    chk("output score: lower association wins inside a device type",
+        pinpick.out_score(0x90170110, SFC_SPK_PINCAP) > pinpick.out_score(0x90170130, SFC_SPK_PINCAP))
+    chk("Surface jack: usable, headphone 0x21 vs speaker 0x1b", automute.jack_usable(SFC_HP_PINCAP, SFC_HP_PIN, SFC_SPK_PIN))
+    chk("Surface plug in: speaker pin control off and EAPD off", automute.speaker_ctl(true, 0x40) == 0
+        && automute.speaker_eapd(true) == 0)
+    chk("Surface plug out: speaker pin control and EAPD restored", automute.speaker_ctl(false, 0x40) == 0x40
+        && automute.speaker_eapd(false) == 2)
+
+    chk("Surface capture: headset mic plugged scores above the internal mic",
+        pinpick.mic_score(SFC_HSMIC_CFG, SFC_HSMIC_PINCAP, SENSE_IN) > pinpick.mic_score(SFC_DMIC_CFG, SFC_DMIC_PINCAP, SENSE_OUT))
+    chk("Surface capture: empty headset jack scores below the internal mic",
+        pinpick.mic_score(SFC_HSMIC_CFG, SFC_HSMIC_PINCAP, SENSE_OUT) < pinpick.mic_score(SFC_DMIC_CFG, SFC_DMIC_PINCAP, SENSE_OUT))
+    chk("Surface capture: the internal pin has a fixed rank whatever its sense word",
+        pinpick.mic_score(SFC_DMIC_CFG, SFC_DMIC_PINCAP, SENSE_IN) == pinpick.MIC_INTERNAL)
+    chk("capture score: plugged / internal / empty ranks", pinpick.mic_score(SFC_HSMIC_CFG, SFC_HSMIC_PINCAP, SENSE_IN) == pinpick.MIC_PLUGGED
+        && pinpick.mic_score(SFC_HSMIC_CFG, SFC_HSMIC_PINCAP, SENSE_OUT) == pinpick.MIC_JACK_EMPTY)
+    chk("capture score: a jack mic without presence detect keeps the plain mic rank",
+        pinpick.mic_score(SFC_HSMIC_CFG, 0x20, SENSE_OUT) == pinpick.MIC_INTERNAL)
+    chk("capture score: a pin without input capability is skipped", pinpick.mic_score(SFC_HSMIC_CFG, 0x10, SENSE_IN) == 0)
+    chk("capture score: a line-in jack never outranks a mic", pinpick.mic_score(0x01813040, 0x24, SENSE_IN) < pinpick.mic_score(SFC_DMIC_CFG, SFC_DMIC_PINCAP, SENSE_OUT))
 
     chk("sense: bit 31 set = plugged", automute.sense_plugged(0x80000000))
     chk("sense: bit 31 clear = unplugged", !automute.sense_plugged(0x7FFFFFFF))
