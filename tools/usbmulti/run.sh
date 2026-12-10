@@ -44,6 +44,8 @@ launch eh_two "usb hidgen ehci" -device usb-ehci,id=e1 -device usb-ehci,id=e2 -d
 launch eh_onehc "usb hidgen ehci onehc" -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-mouse,bus=e1.0 -device usb-kbd,bus=e2.0
 launch eh_msc "usb hidgen ehci" $EHU -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-storage,bus=e2.0,drive=u
 launch eh_msc_onehc "usb hidgen ehci onehc" $EHU -device usb-ehci,id=e1 -device usb-ehci,id=e2 -device usb-storage,bus=e2.0,drive=u
+launch xh_msc "usb hidgen" $EHU -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c1.0 -device usb-storage,bus=c2.0,drive=u
+launch xh_msc_onehc "usb hidgen onehc" $EHU -device qemu-xhci,id=c1 -device qemu-xhci,id=c2 -device usb-kbd,bus=c1.0 -device usb-mouse,bus=c1.0 -device usb-storage,bus=c2.0,drive=u
 sleep 2; drive eh_two both; drive eh_onehc both; wait
 
 chk() {
@@ -69,6 +71,12 @@ grep -aq 'selftest lba=0  ok=1' "$T/eh_msc.txt" && ok "ehci stick@e2: sector 0 r
 ek=$(ehkeys eh_onehc); ek=${ek:-0}
 [ "$ek" -ge 3 ] && bad "onehc ehci kbd@e2 still works (keys=$ek)" || ok "onehc ehci kbd@e2 is not served (keys=$ek)"
 grep -aq 'selftest lba=0  ok=1' "$T/eh_msc_onehc.txt" && bad "onehc ehci stick@e2 still works" || ok "onehc ehci stick@e2 is not served"
+echo "== two xHCI controllers, keyboard and mouse on the first, stick on the second (r1440)"
+# The election pass binds the stick once; the second bind comes from the secondary window that serves it for good.
+n=$(grep -ac 'driver=msc' "$T/xh_msc.txt")
+[ "$n" -ge 2 ] && ok "xhci stick@c2 bound by the secondary window ($n msc binds)" || bad "xhci stick@c2 not bound by the secondary window ($n msc binds)"
+n=$(grep -ac 'driver=msc' "$T/xh_msc_onehc.txt")
+[ "$n" -ge 2 ] && bad "onehc xhci stick@c2 still served ($n msc binds)" || ok "onehc xhci stick@c2 is not served ($n msc binds)"
 echo "== two OHCI controllers, keyboard and mouse on different ones"
 chk "ohci kbd@o1 mouse@o2: keys" oh_ab keys 3
 chk "ohci kbd@o1 mouse@o2: moves" oh_ab moves 3
