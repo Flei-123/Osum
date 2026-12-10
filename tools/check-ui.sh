@@ -35,7 +35,6 @@ kernel/user/fuib.fi
 kernel/user/icont.fi
 kernel/user/taskbar/paint/tbpframe.fi
 kernel/user/taskbar/paint/tbphint.fi
-kernel/user/taskbar/paint/tbpnet.fi
 kernel/user/uikit/uiglyph.fi
 kernel/user/uikit/uiicon.fi
 kernel/user/uikit/uitextat.fi

@@ -3,7 +3,7 @@
 # tools/netsym/run.sh -- Wi-Fi fan in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
 # the fake AP. Cases: tray (fan drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no fan),
 # lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile). With a demo battery and volume the
-# tray cases (tray scale 1, tray2 scale 2, trayold = the fan before the fix at scale 2 as counter-proof) also judge the fan's middle line against the
+# tray cases (tray scale 1, tray2 scale 2, trayold = the fan a quarter cell low at scale 2 as counter-proof) also judge the fan's middle line against the
 # speaker and the battery.
 #   bash tools/netsym/run.sh [<out dir>]
 set -uo pipefail
@@ -60,14 +60,13 @@ mutate "$MUT/user/netsym/symbols.fi" "    if kind == KIND_WLAN {
     }
 " "" || { bad "mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
 build_mutant "$MUT" "symbol table without the Wi-Fi column"
-# The glyph as it was before the tray fix: stroke size/8 and the box (not the ink) centred in the cell.
+# The fan off its middle line (as before the tray fix it sat ~3.5 px low): a quarter cell lower.
 MUT_OLD="$OUT/mutant-old"
 mkdir -p "$MUT_OLD"
 cp -a kernel/user "$MUT_OLD/user"
-mutate "$MUT_OLD/user/netsym/wlanglyph.fi" "const STROKE_DIV: u64 = 16 " "const STROKE_DIV: u64 = 8 " \
-    && mutate "$MUT_OLD/user/netsym/wlanglyph.fi" "let cy: u64 = y16 + (size16 - ink_h) / 2 + reach" "let cy: u64 = y16 + size16 - dot / 2" \
+mutate "$MUT_OLD/user/netsym/wifisym.fi" "0 as u32, x, y, size," "0 as u32, x, y + size / 4.0, size," \
     || { bad "old-glyph mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
-build_mutant "$MUT_OLD" "Wi-Fi fan as before the tray fix"
+build_mutant "$MUT_OLD" "Wi-Fi fan below the middle line"
 
 # tray_case <name> <build dir> [uiscale]: with tray_demo the bar also carries the speaker and the battery picture.
 tray_case() {
@@ -135,7 +134,7 @@ judge tray "tray, joined to the fake AP: dot and three arcs drawn, shading match
 judge traymut "counter-proof: without the Wi-Fi column the tray shows no fan" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
 judge tray "tray scale 1: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt" 1
 judge tray2 "tray scale 2: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray2/tray.ppm" "$OUT/tray2/serial.txt" 2
-judge trayold "counter-proof: the fan as before the fix sits low / too fat" red inks "$OUT/trayold/tray.ppm" "$OUT/trayold/serial.txt" 2
+judge trayold "counter-proof: the fan sits below its middle line" red inks "$OUT/trayold/tray.ppm" "$OUT/trayold/serial.txt" 2
 judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"
 
