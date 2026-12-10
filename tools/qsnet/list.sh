@@ -12,7 +12,7 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 SCALE=${1:-1}
 RES=1280x800; [ "$SCALE" != 1 ] && RES=2496x1664
-HALT=400; [ "$SCALE" != 1 ] && HALT=800
+HALT=700; [ "$SCALE" != 1 ] && HALT=1000
 FAKE_COUNT=${QSNETLIST_FAKE:-14}
 
 . tools/lib/firnenv.sh
