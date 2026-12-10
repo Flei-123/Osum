@@ -754,7 +754,10 @@ hwinv:grafik:once:/bin/hwinv -d /var/jarvis/hwinv.txt
 vaultd:grafik:respawn:/bin/vaultd
 crashd:*:respawn:/bin/crashd
 EOFTAB
-if [ "$IMAGE_PROFILE" = test ] || [ "$ROOT_PART_MIB" -gt 0 ]; then printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"; fi
+# Always: the installer copies this root (and inittab) onto a larger NVMe partition; the fs bitmap only covers
+# the image size, so without the grow an installed system keeps 2 GiB of an 8 GiB partition. On a raw root.img
+# that already fills its device the grow reports nothing to do.
+printf 'fsgrow:grafik:once:/bin/ota system grow bg\n' >> "$OUT/inittab"
 [ "$BBSH" = 1 ] && sed -i 's|^sh:konsole:ctrl:/bin/sh$|sh:konsole:ctrl:/bin/osh|' "$OUT/inittab"
 printf 'grafik
 ' > "$OUT/ziel"
