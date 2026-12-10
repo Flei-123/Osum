@@ -3,6 +3,7 @@ profile kernel
 
 import arch.arch
 import drv.snd.audioclass
+import hdaquirk.pinpick
 import lib.kstate
 import lib.kstate.ksplat
 import mm.mmframe
@@ -76,7 +77,7 @@ const CW_NORING: u64 = 4
 
 const CW_NOSTREAM: u64 = 5
 
-const PINCAP_IN: u64 = 0x20
+const PINCAP_PRES_DETECT: u64 = 0x04
 
 const PINCTL_IN: u64 = 0x20
 
@@ -120,25 +121,21 @@ fn cap_overruns(state: u64) -> u64 {
     return cg(state, C_OVER)
 }
 
+// The jack sense is read only for pins that can report presence (verb 0xF09); an unanswered query counts
+// as unplugged so the internal mic wins.
 fn cap_pin_score(state: u64, nid: u64) -> u64 {
     if hda_ctrl.node_type(state, nid) != hda_base.T_PIN {
         return 0
     }
-    if (hda_ctrl.node_pincap(state, nid) & PINCAP_IN) == 0 {
-        return 0
+    let pincap: u64 = hda_ctrl.node_pincap(state, nid)
+    var sense: u64 = 0
+    if (pincap & PINCAP_PRES_DETECT) != 0 {
+        sense = hda_ctrl.cmd(state, hda_ctrl.g(state, hda_base.S_CAD), nid, hda_jack.V_GET_PINSENSE, 0)
+        if sense == hda_base.NO_ANSWER {
+            sense = 0
+        }
     }
-    let cfg: u64 = hda_ctrl.node_cfg(state, nid)
-    if ((cfg >> 30) & 3) == 1 {
-        return 0
-    }
-    let dev: u64 = (cfg >> 20) & 0xF
-    if dev == 0xA {
-        return 3
-    }
-    if dev == 0x8 {
-        return 2
-    }
-    return 1
+    return pinpick.mic_score(hda_ctrl.node_cfg(state, nid), pincap, sense)
 }
 
 fn cap_mixsel(state: u64, nid: u64) -> bool {
