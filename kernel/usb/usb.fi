@@ -33,6 +33,7 @@ export {
     busy
 }
 import usb.usb.usbbase
+import usb.usb.mscreg
 import usb.usb.usbbind
 import usb.usb.mscrun
 import usb.usb.usbdevclass
@@ -225,14 +226,20 @@ fn msc_vid_at(state: u64, i: u64) -> u64 {
     if i == EHCI_IDX {
         return 0
     }
-    return usbbind.dev_vid(state, usbbind.msc_dev_at(state, i))
+    let prev: u64 = mscreg.enter(state, i)
+    let v: u64 = usbbind.dev_vid(state, usbbind.msc_dev_at(state, i))
+    usbwin.restore(state, prev)
+    return v
 }
 
 fn msc_pid_at(state: u64, i: u64) -> u64 {
     if i == EHCI_IDX {
         return 0
     }
-    return usbbind.dev_pid(state, usbbind.msc_dev_at(state, i))
+    let prev: u64 = mscreg.enter(state, i)
+    let v: u64 = usbbind.dev_pid(state, usbbind.msc_dev_at(state, i))
+    usbwin.restore(state, prev)
+    return v
 }
 
 fn msc_bsize_at(state: u64, i: u64) -> u64 {
@@ -438,12 +445,31 @@ fn selftest(state: u64) -> u64 {
     return usbbind.selftest(state)
 }
 
+// Change counters of every window: a stick that came or went on a secondary controller must move them too.
 fn msc_gen(state: u64) -> u64 {
-    return usbdevenum.msc_gen(state)
+    return msc_counter_sum(state, 0)
 }
 
 fn msc_gone(state: u64) -> u64 {
-    return usbdevenum.msc_gone(state)
+    return msc_counter_sum(state, 1)
+}
+
+fn msc_counter_sum(state: u64, which: u64) -> u64 {
+    let prev: u64 = usbwin.cur(state)
+    var sum: u64 = 0
+    var k: u64 = 0
+    while k < usbwin.MAX_CTL {
+        if ctl_enter(state, k) {
+            if which == 0 {
+                sum = sum + usbdevenum.msc_gen(state)
+            } else {
+                sum = sum + usbdevenum.msc_gone(state)
+            }
+        }
+        k = k + 1
+    }
+    usbwin.restore(state, prev)
+    return sum
 }
 
 fn rangtest(state: u64) -> u64 {

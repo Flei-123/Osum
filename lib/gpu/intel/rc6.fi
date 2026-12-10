@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// GT render C-state (RC6) enable for Gen11/Gen12, the sequence of Linux i915 gt/intel_rc6.c gen11_enable_rc6().
+// Without it the iGPU stays in RC0 and holds the whole package in C2 (no PC3..PC10). Coarse power gating
+// (GEN9_PG_ENABLE) is deliberately left out: RC6 alone is what frees the package states.
+// Every write goes through the caller's `wr` (the kernel allow-list is `write_ok` below).
+import gpu.intel.engregs
+import gpu.intel.fwake
+
+export {
+    enable, write_ok, RC6_CONTROL, RC6_RESIDENCY,
+    R_NOT_RUN, R_OK, R_FWAKE, R_VERIFY, R_GEN
+}
+
+const R_NOT_RUN: u64 = 0
+const R_OK: u64 = 1
+const R_FWAKE: u64 = 2
+const R_VERIFY: u64 = 3
+const R_GEN: u64 = 4
+
+const RC6_CONTROL: u64 = 0xA090
+const RC6_RESIDENCY: u64 = 0x138108
+
+const WAKE_RATE_LIMIT: u64 = 0xA09C
+const MEDIA_WAKE_RATE_LIMIT: u64 = 0xA0A0
+const EVALUATION_INTERVAL: u64 = 0xA068
+const IDLE_HYSTERESIS: u64 = 0xA06C
+const GUC_MAX_IDLE_COUNT: u64 = 0xC3E4
+const RC_SLEEP: u64 = 0xA0B0
+const RING_MAX_IDLE: u64 = 0x54
+const VCS0_BASE: u64 = 0x1C0000
+const VECS0_BASE: u64 = 0x1C8000
+
+// Values from Linux; time units are 1.28 us.
+const WAKE_RATE_VALUE: u64 = (54 << 16) | 85
+const MEDIA_WAKE_RATE_VALUE: u64 = 150
+const EVALUATION_VALUE: u64 = 125000
+const IDLE_HYSTERESIS_VALUE: u64 = 25
+const RING_MAX_IDLE_VALUE: u64 = 10
+const GUC_MAX_IDLE_VALUE: u64 = 0xA
+const CTL_HW_ENABLE: u64 = 0x80000000
+const CTL_EI_MODE: u64 = 1 << 27
+const CTL_RC6_ENABLE: u64 = 1 << 18
+const CTL_ENABLE: u64 = CTL_EI_MODE | CTL_RC6_ENABLE | CTL_HW_ENABLE
+
+const GEN_ICL: u64 = 110
+
+fn is_ring_idle_reg(off: u64) -> bool {
+    return off == engregs.RCS_BASE + RING_MAX_IDLE || off == engregs.BCS_BASE + RING_MAX_IDLE
+        || off == VCS0_BASE + RING_MAX_IDLE || off == VECS0_BASE + RING_MAX_IDLE
+}
+
+// The only offsets/values the sequence may write. RC6_CONTROL accepts the enable word or 0 (disable) only.
+fn write_ok(off: u64, value: u64) -> bool {
+    if off == RC6_CONTROL {
+        return value == CTL_ENABLE || value == 0
+    }
+    if off == WAKE_RATE_LIMIT || off == MEDIA_WAKE_RATE_LIMIT || off == EVALUATION_INTERVAL || off == IDLE_HYSTERESIS {
+        return true
+    }
+    if off == GUC_MAX_IDLE_COUNT || off == RC_SLEEP {
+        return true
+    }
+    if off == engregs.FORCEWAKE_GT {
+        return value == engregs.masked_on(engregs.FORCEWAKE_KERNEL) || value == engregs.masked_off(engregs.FORCEWAKE_KERNEL)
+    }
+    return is_ring_idle_reg(off)
+}
+
+fn program_thresholds(wr: fn(u64, u64) -> u64) {
+    wr(WAKE_RATE_LIMIT, WAKE_RATE_VALUE)
+    wr(MEDIA_WAKE_RATE_LIMIT, MEDIA_WAKE_RATE_VALUE)
+    wr(EVALUATION_INTERVAL, EVALUATION_VALUE)
+    wr(IDLE_HYSTERESIS, IDLE_HYSTERESIS_VALUE)
+    wr(engregs.RCS_BASE + RING_MAX_IDLE, RING_MAX_IDLE_VALUE)
+    wr(engregs.BCS_BASE + RING_MAX_IDLE, RING_MAX_IDLE_VALUE)
+    wr(VCS0_BASE + RING_MAX_IDLE, RING_MAX_IDLE_VALUE)
+    wr(VECS0_BASE + RING_MAX_IDLE, RING_MAX_IDLE_VALUE)
+    wr(GUC_MAX_IDLE_COUNT, GUC_MAX_IDLE_VALUE)
+    wr(RC_SLEEP, 0)
+}
+
+// gen_x10: 110 Ice Lake, 120 Tiger Lake, 125 Alder Lake. Older parts use a different sequence (not implemented).
+// Forcewake is held for the whole sequence and always released; a missing ack aborts before any write.
+fn enable(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, gen_x10: u64) -> u64 {
+    if gen_x10 < GEN_ICL {
+        return R_GEN
+    }
+    if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {
+        return R_FWAKE
+    }
+    program_thresholds(wr)
+    wr(RC6_CONTROL, CTL_ENABLE)
+    let latched: bool = (rd(RC6_CONTROL) & CTL_ENABLE) == CTL_ENABLE
+    fwake.put(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT)
+    if !latched {
+        return R_VERIFY
+    }
+    return R_OK
+}

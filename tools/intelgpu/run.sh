@@ -103,6 +103,7 @@ run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
 run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
+run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 
@@ -487,6 +488,13 @@ mutate bprobe_variants blitprobe 's/VARIANTS: u64 = 4/VARIANTS: u64 = 3/'
 mutate bprobe_tile_w blitprobe 's/TILE_WIDTH: u64 = 96/TILE_WIDTH: u64 = 95/'
 mutate bprobe_rows blitprobe 's/MARK_ROWS: u64 = 48/MARK_ROWS: u64 = 47/'
 ORACLE=tools/intelgpu/oracle.fi
+
+ORACLE=tools/intelgpu/rc6.fi
+mutate rc6_ctl_word      rc6 's/CTL_RC6_ENABLE: u64 = 1 << 18/CTL_RC6_ENABLE: u64 = 1 << 17/'
+mutate rc6_no_fwake      rc6 's/if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {/if false {/'
+mutate rc6_no_verify     rc6 's/if !latched {/if false {/'
+mutate rc6_gen_floor     rc6 's/GEN_ICL: u64 = 110/GEN_ICL: u64 = 90/'
+mutate rc6_open_ctl      rc6 's/return value == CTL_ENABLE || value == 0/return true/'
 
 ORACLE=tools/intelgpu/gen12.fi
 mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'

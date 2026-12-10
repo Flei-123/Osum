@@ -12,3 +12,6 @@ PCI block storage controller drivers for the OrientOS kernel.
 
 ## Related gates
 - `tools/classes/block.sh`, `tools/nvmeinit/run.sh`, `tools/nvmemany/run.sh`, `tools/nvmetimeout/run.sh`, `tools/k2slots/run.sh`
+
+- `nvmeapst.fi`: plans the NVMe APST table (feature 0x0C) from Identify Controller; `nvme.fi` applies it at the end of init
+  (`/proc/nvme` `apst=` 0 off, 1 on, 2 unsupported, 3 `noapst`, 4 failed; `apst_ps=` target state). Gate: `tools/pcipm/run.sh`.

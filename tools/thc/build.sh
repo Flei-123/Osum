@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Build the signed intelthc driver-store package and .drv bundle.
+# Build the signed intelthc driver-store package and .drv bundle (module/store/intelthc.fi + lib/thc).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 usage() {
-    echo "usage: bash tools/drvfeed/build-thc.sh <outdir> [--version N] [--rank N] [--seed PATH]" >&2
+    echo "usage: bash tools/thc/build.sh <outdir> [--version N] [--rank N] [--seed PATH]" >&2
     exit 2
 }
 
@@ -29,7 +29,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 OMOD="$WORK/intelthc.omod"
-bash tools/module/build.sh "$OMOD" --source module/thc/intelthc.fi --name intelthc --seed "$SEED"
+bash tools/module/build.sh "$OMOD" --source module/store/intelthc.fi --libdir lib/thc --libdir module/store/thcmod --name intelthc --seed "$SEED"
 
 python3 tools/drvstore/mkpkg.py build "$OUTDIR" \
     --name intelthc \
@@ -40,21 +40,21 @@ python3 tools/drvstore/mkpkg.py build "$OUTDIR" \
     --module "$OMOD" \
     --rights pci-cfg,mmio,dma,input \
     --seed "$SEED" \
+    --match "pci 8086:a0d0:1414:0053" \
     --match "pci 8086:a0d0" \
     --match "pci 8086:a0d1" \
+    --match "pci 8086:43d0" \
+    --match "pci 8086:43d1" \
     --match "pci 8086:51d0" \
     --match "pci 8086:51d1" \
-    --match "pci 8086:7ad0" \
-    --match "pci 8086:7ad1" \
-    --match "pci 8086:7e48" \
-    --match "pci 8086:7e49" >/dev/null
+    --match "pci 8086:7ad8" >/dev/null
 
 CHECK=$(python3 tools/drvstore/mkpkg.py check "$OUTDIR/intelthc")
 if [ "$CHECK" != "OK" ]; then
-    echo "build-thc: package check failed: $CHECK" >&2
+    echo "thc-build: package check failed: $CHECK" >&2
     exit 1
 fi
 
 BUNDLE="$OUTDIR/drv-intelthc-$VERSION.drv"
 python3 tools/drvfeed/bundle.py pack "$OUTDIR/intelthc" "$BUNDLE"
-echo "build-thc: ok pkg=$OUTDIR/intelthc bundle=$BUNDLE"
+echo "thc-build: ok pkg=$OUTDIR/intelthc bundle=$BUNDLE"

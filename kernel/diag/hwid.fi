@@ -64,14 +64,15 @@
 //        SMBIOS_TABLE_GUID   eb9d2d31-2d88-11d3-9a16-0090273fc14d
 //        SMBIOS3_TABLE_GUID  f2fd1544-9794-4a2c-992e-e5bbcf20e394
 //
-//    `from_efi` below implements this in full. WHAT DOES NOT EXIST is a
-//    caller with a real address: Osum boots MULTIBOOT 1 (`kernel/boot.s`,
-//    section `.multiboot`), and multiboot 1 has NO field for the EFI
-//    system table -- that arrived with multiboot 2 (tags 11 and 12). So
-//    the path is written, and it is measured against a system table that
-//    the test builds BY HAND (`hwidefi` on the command line), and it is
-//    NOT reachable from a real UEFI boot until the loader speaks
-//    multiboot 2. Saying it any other way would be a claim, not a fact.
+//    `from_efi` below implements this in full, but it needs the system table
+//    address, and Osum boots MULTIBOOT 1 (`kernel/boot.s`), which has no field
+//    for it. It is measured against a system table that the test builds BY HAND
+//    (`hwidefi` on the command line).
+//
+// C. THE LOADER COPY. osboot (UEFI) reads the configuration table itself,
+//    copies the entry point and structure table below 1 GiB and passes
+//    ` smbios=<hex>` on the command line. `from_loader` adopts it. This is the
+//    way in on a real UEFI boot; gate: tools/hwid/ovmf.sh.
 //
 // ======================================================= THE STRING RULE
 //
@@ -90,6 +91,8 @@
 
 profile kernel
 
+import lib.cmdword
+import diag.cmdcopy
 import lib.kstate
 import lib.kstate.ksnet
 import lib.modes.words_sleep
@@ -517,6 +520,61 @@ fn from_efi(state: u64, systab: u64) -> bool {
     return walk(state)
 }
 
+// ------------------------------------------- the loader way in (C)
+//
+// Pure UEFI has no F-segment table, and multiboot 1 cannot carry the EFI system table. osboot
+// (boot/uefi/smbios.fi) therefore copies the entry point and the structure table below 1 GiB
+// and passes the copy as ` smbios=<hex>`. Read at stage time, while the physical copy is
+// mapped: the fields land in kernel state, so /proc/hwid never touches that memory again.
+
+fn hex_digit_value(c: u64) -> u64 {
+    if c >= 48 && c <= 57 {
+        return c - 48
+    }
+    if c >= 97 && c <= 102 {
+        return c - 87
+    }
+    return 0xFF
+}
+
+fn loader_entry(cmd: u64) -> u64 {
+    var w: [u8; 8] = "smbios=\0"
+    let at: u64 = cmdword.find(cmd, (&w[0]) as u64, 7)
+    if at == 0 {
+        return 0
+    }
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < 16 {
+        let d: u64 = hex_digit_value(kstate.get8(at + 7 + i))
+        if d > 15 {
+            break
+        }
+        v = (v << 4) | d
+        i = i + 1
+    }
+    if i == 0 {
+        return 0
+    }
+    return v
+}
+
+fn from_loader(state: u64) -> bool {
+    let cmd: u64 = cmdcopy.cmd_copy(state)
+    if cmd == 0 {
+        return false
+    }
+    let p: u64 = loader_entry(cmd)
+    if p == 0 {
+        return false
+    }
+    let k: u64 = entry_kind_at(p)
+    if k == 0 || !adopt(state, p, k) {
+        return false
+    }
+    return walk(state)
+}
+
 // ---------------------------------------------------------- the walk
 
 // Goes through the structures and picks type 1 (system) and type 2
@@ -738,6 +796,8 @@ fn find(state: u64) -> bool {
         if walk(state) {
             any = true
         }
+    } else if from_loader(state) {
+        any = true
     }
     if collect_nvme(state) {
         any = true

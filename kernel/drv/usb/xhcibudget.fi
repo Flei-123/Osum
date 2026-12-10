@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import arch.x86_64.apic
+import lib.tscwait
+
+export { begin, end, exceeded, wait_over }
+
+// Hard TSC cap for everything one controller may spend while (re)starting it, e.g. after s2idle/S3. Interrupts
+// and timer ticks are off then, so a controller that never answers (all-ones MMIO, Thunderbolt xHCI that did not
+// come back from D3) must not be able to hold the CPU: every wait in xhci.fi gives up once the budget is gone.
+// Only one controller restarts at a time (resume walks the windows in order), so plain statics are enough.
+static mut abort_at: u64 = 0
+static mut was_hit: u64 = 0
+
+fn begin(state: u64, ms: u64) {
+    abort_at = tscwait.deadline_ms(state, ms)
+    was_hit = 0
+}
+
+// True when the budget ran out since `begin`; clears the budget either way.
+fn end() -> bool {
+    let hit: bool = was_hit != 0
+    abort_at = 0
+    was_hit = 0
+    return hit
+}
+
+fn exceeded() -> bool {
+    if abort_at == 0 {
+        return false
+    }
+    if apic.tsc() < abort_at {
+        return false
+    }
+    was_hit = 1
+    return true
+}
+
+// One wait condition for every poll loop: its own deadline (or spin count without a usable TSC) or the budget.
+fn wait_over(deadline: u64, spins: u64, spin_limit: u64) -> bool {
+    return tscwait.passed(deadline, spins, spin_limit) || exceeded()
+}

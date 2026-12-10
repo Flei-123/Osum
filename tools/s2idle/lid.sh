@@ -42,7 +42,7 @@ CONF
 # script cycles : guest script that closes the lid `cycles` times, then prints /proc/sleep
 make_script() {
     local i
-    printf 'powerd &\nsleep -m 3000\n'
+    printf 'echo ==BOOTSLEEP==\ncat /proc/sleep\necho ==BOOTEND==\npowerd &\nsleep -m 3000\n'
     for i in $(seq 1 "$1"); do printf 'echo ==CLOSE%s==\npowerd inject 0 77 1 0\nsleep -m 5000\n' "$i"; done
     printf 'echo ==NET==\ndhcp\nping -c 3 10.0.2.2\necho ==SLEEP==\ncat /proc/sleep\necho ==END==\n'
 }
@@ -114,6 +114,8 @@ chk "LPS0 exit sequence (Intel exit, MS exit, screen on) every cycle" "$CYCLES" 
 chk "the desktop script ran to its end after the last wake" 1 "$(count lid '==END==')"
 chk "network back after the last wake: DHCP lease and ping replies" 1 "$(section lid NET SLEEP | grep -ac ' [1-9] received')"
 chk "/proc/sleep: cycles=$CYCLES" 1 "$(section lid SLEEP END | grep -ac "^cycles $CYCLES\$")"
+chk "/proc/sleep right after boot: lid open (1), not unknown (2)" 1 "$(section lid BOOTSLEEP BOOTEND | grep -ac '^lid 1$')"
+chk "/proc/sleep: no failed _LID evaluation" 1 "$(section lid SLEEP END | grep -ac '^lid_errors 0$')"
 chk "/proc/sleep: lid open (1) at the end" 1 "$(section lid SLEEP END | grep -ac '^lid 1$')"
 
 echo "== 2. default: standby only turns the screen and backlight off =="

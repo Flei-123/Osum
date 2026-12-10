@@ -43,7 +43,7 @@ else
     exit 1
 fi
 
-bash tools/drvfeed/build-thc.sh "$WORK/pkgs" --version "$VERSION" --seed "$PKG_SEED"
+bash tools/thc/build.sh "$WORK/pkgs" --version "$VERSION" --seed "$PKG_SEED"
 
 STAGE="$WORK/feed"
 mkdir -p "$STAGE"
