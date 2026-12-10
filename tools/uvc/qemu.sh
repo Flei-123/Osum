@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow [hpbig] v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface [hpbig] v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
 #   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
@@ -20,7 +20,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big}"
+CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -50,6 +50,8 @@ run_case() {
         hpfat) mode=hpfat; profile=uvc-hpfat;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpslow) mode=hpslow; profile=uvc-hpfat;
+            result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
+        surface) mode=uvc15; profile=uvc-surface;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpbig) mode=hpbig; profile=uvc-hpbig; result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         bigpayload|errbit|dropper) mode=$name ;;
@@ -162,6 +164,14 @@ for c in $CASES; do
         nochk "$c" 'usb: uvc failed: 7' "no SET_INTERFACE failure"
         gadget "$c" 'uvc stream start alt=6' "setting 6 streams after the late answer"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
+    surface)
+        # UVC 1.5 camera like the Surface Laptop 4 (045e:0990): it STALLs a SET_CUR(PROBE) that is not 48 bytes long.
+        # Old kernels always sent 26 bytes and fail with 4 (PROBE).
+        chk "$c" 'usb: uvc bind: id=0x45e pid=0x990 step=7 why=0 ' "bind record: Surface-like camera bound"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=256" "frame bytes and hash equal the camera frame"
+        nochk "$c" 'usb: uvc failed: 4' "no PROBE failure"
+        gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations (48 byte PROBE/COMMIT)"
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     hpbig)
         # Opt-in (not in the default cases): 598 byte configuration, all settings behind the 512 byte descriptor buffer.
