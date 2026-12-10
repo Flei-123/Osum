@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // tbstartlogo.fi -- the Osum compass mark of the start button, rasterised from vector at the
-// real device size (edge px = what is drawn, 1:1).
+// real device size (edge px = what is drawn, 1:1).  Rendering only: no surface access, the caller blits.
 //
 // It used to be pre-rasterised bitmaps of 16..64 px that were blown up by an integer factor
 // (pixel replication), so at 250 % scale the ring showed 3 px stair blocks.  Now the SVG below is
@@ -9,23 +9,16 @@
 profile app
 
 import svg.svgdoc
-import fui.comp
-import uikit.uidraw
-import uitheme
+import ulib
 
-export { paint, edge_for, MAX_EDGE }
+export { picture, edge_for, MAX_EDGE }
 
 // svgdoc's coverage buffer is 128 x 128; a bigger bar gets a centred 128 px mark, not a stretched one.
 const MAX_EDGE: u64 = 128
 const MIN_EDGE: u64 = 8
 const BAR_AIR: u64 = 4
-const HEAD_BYTES: u64 = 12
-const PIXEL_BYTES: u64 = 4
 const PIC_BYTES: u64 = 65548
 const SVG_BYTES: u64 = 512
-const RGB_MASK: u64 = 0xFFFFFF
-const ALPHA_SHIFT: u64 = 24
-const ALPHA_MASK: u64 = 0xFF
 const HEX_TOP_SHIFT: u64 = 20
 const KEY_MIX: u64 = 1099511628211
 
@@ -42,17 +35,6 @@ static mut svg: [u8; 512] = [0 as u8; 512]
 static mut cached_key: u64 = 0
 
 static mut cached_ok: u64 = 0
-
-fn put_str(at: u64, p: u64) -> u64 {
-    var a: u64 = at
-    var i: u64 = 0
-    while a + 1 < SVG_BYTES && __mmio_read8((p + i) as *mut u8) != 0 as u8 {
-        __mmio_write8(((&svg[0 as usize]) as u64 + a) as *mut u8, __mmio_read8((p + i) as *mut u8))
-        a = a + 1
-        i = i + 1
-    }
-    return a
-}
 
 fn hex_digit(v: u64) -> u8 {
     if v < 10 {
@@ -76,9 +58,9 @@ fn put_hex(at: u64, rgb: u64) -> u64 {
 }
 
 fn build_svg(ring: u64) -> u64 {
-    var a: u64 = put_str(0, (&svg_head[0 as usize]) as u64)
+    var a: u64 = ulib.strcpy((&svg[0 as usize]) as u64, (&svg_head[0 as usize]) as u64)
     a = put_hex(a, ring)
-    return put_str(a, (&svg_tail[0 as usize]) as u64)
+    return a + ulib.strcpy((&svg[0 as usize]) as u64 + a, (&svg_tail[0 as usize]) as u64)
 }
 
 // Edge of the mark inside a button of w x h device px; 0 = too small for the vector mark.
@@ -100,7 +82,8 @@ fn key_of(edge: u64, ring: u64) -> u64 {
     return ((edge + 1) *% KEY_MIX) ^ ring
 }
 
-// The rendered picture for (edge, ring), or 0 when svgdoc refuses it.
+// The rendered picture for (edge, ring colour as 0xRRGGBB), or 0 when svgdoc refuses it.
+// Layout: 12-byte head, then edge*edge ARGB words; the caller blits (see paint/tbpstart.fi).
 fn picture(edge: u64, ring: u64) -> u64 {
     let key: u64 = key_of(edge, ring)
     if key == cached_key && cached_ok != 0 {
@@ -115,34 +98,4 @@ fn picture(edge: u64, ring: u64) -> u64 {
     }
     cached_ok = 1
     return (&pic[0 as usize]) as u64
-}
-
-fn blit(p: u64, x0: u64, y0: u64, edge: u64) {
-    var y: u64 = 0
-    while y < edge {
-        var x: u64 = 0
-        while x < edge {
-            let v: u64 = __mmio_read32((p + HEAD_BYTES + (y * edge + x) * PIXEL_BYTES) as *mut u32) as u64
-            let a: u64 = (v >> ALPHA_SHIFT) & ALPHA_MASK
-            if a != 0 {
-                uidraw.px(x0 + x, y0 + y, comp.blend(uidraw.get(x0 + x, y0 + y), v & RGB_MASK, a))
-            }
-            x = x + 1
-        }
-        y = y + 1
-    }
-}
-
-// Draws the mark centred in the button; returns the edge drawn (0 = nothing drawn).
-fn paint(x: u64, y: u64, w: u64, h: u64) -> u64 {
-    let edge: u64 = edge_for(w, h)
-    if edge == 0 {
-        return 0
-    }
-    let p: u64 = picture(edge, uitheme.theme(uitheme.T_FG) & RGB_MASK)
-    if p == 0 {
-        return 0
-    }
-    blit(p, x + (w - edge) / 2, y + (h - edge) / 2, edge)
-    return edge
 }
