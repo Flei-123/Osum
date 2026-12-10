@@ -331,7 +331,7 @@ und als solche gekennzeichnet; die Staende sind Messungen.
 | Der Weg als Vorgang (Suchlauf→Wahl→Handschlag→Schluessel→Daten) | 4 % | **fertig, ueber der Naht gemessen, auch gegen boesartige Verlaeufe** |
 | Die Naht zum Geraet | 2 % | **fertig, gemessen** |
 | Den Stick BENENNEN | 1 % | **fertig** |
-| SAE (WPA3-Anmeldung) | 5 % | offen, ohne Vektoren nicht sinnvoll pruefbar |
+| SAE (WPA3-Anmeldung) | 5 % | Krypto-Kern fertig (lib/wlan/sae*.fi, H&P + H2E, Gate wlan-sae gegen IEEE 802.11-2020 J.10); Einbau in den Verbindungsablauf offen |
 | 802.11w (BIP/IGTK) | 3 % | offen |
 | **USB-Treiber: Endpunkte, Firmware, Ringe, Kommandos** | **35 %** | **offen, braucht den Stick** |
 | **Regulatorik gegen das, was die Firmware zulaesst** | **5 %** | **offen, braucht den Stick** |
