@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam [hpbig] v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat [hpbig] v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
 #   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
@@ -20,7 +20,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big}"
+CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -46,6 +46,8 @@ run_case() {
     local name=$1 mode=ok words="" result="$RESULT_RE" profile=uvc
     case "$name" in
         hpcam) mode=hp; profile=uvc-hp;
+            result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
+        hpfat) mode=hpfat; profile=uvc-hpfat;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpbig) mode=hpbig; profile=uvc-hpbig; result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         bigpayload|errbit|dropper) mode=$name ;;
@@ -141,6 +143,15 @@ for c in $CASES; do
         chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=256" "frame bytes and hash equal the camera frame"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         gadget "$c" 'uvc stream start alt=2' "smallest sufficient alt setting (2) selected"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
+    hpfat)
+        # HP-like over-asking camera (r1376): PROBE wants 3072 B, the armed largest setting carries 1024 B; the driver
+        # commits the computed YUY2 need (1024 B floor) instead of refusing. Old kernels fail with 6 (bandwidth).
+        chk "$c" 'usb: uvc bind: id=0x5c8 pid=0x80b step=7 why=0 cfg=286/286 alts=6 alt=6 wmax=0x400' "bind record: largest setting (6) armed"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=1024" "frame bytes and hash equal the camera frame at the computed payload"
+        gadget "$c" 'uvc commit payload=1024' "COMMIT carries the computed payload, not the device answer"
+        gadget "$c" 'uvc stream start alt=6' "setting 6 carries the computed payload"
+        gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     hpbig)
         # Opt-in (not in the default cases): 598 byte configuration, all settings behind the 512 byte descriptor buffer.

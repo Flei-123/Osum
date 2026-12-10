@@ -19,6 +19,10 @@ ALTS = (128, 512, 1024)
 # (old and new kernel alike), so those two properties are covered by the host gate (tools/uvc/run.sh) and the
 # `hpbig` variant is opt-in.
 ALTS_HP = (0x0080, 0x0100, 0x0200, 0x0300, 0x0380, 0x0400)
+# `hpfat` variant, like the real HP camera: frame 1 announces a 640x480 YUY2 frame buffer (so the largest setting is
+# armed) and PROBE asks for more than any setting carries; the driver must fall back to the computed payload (r1376).
+FAT_BUFFER_BYTES = 640 * 480 * 2
+OVERASK_PAYLOAD = 3072
 # extension units of the big variant: configuration 598 bytes, every alt setting behind the 512 byte USB descriptor buffer
 EXT_UNITS_BIG = 13
 PROBE_LEN = 26
@@ -68,13 +72,13 @@ def ext_unit(unit_id):
     return bytes([27, 0x24, 6, unit_id]) + bytes(range(16)) + bytes([4, 1, 1, 3])
 
 
-def uvc_ifaces(hp=False, big=False):
+def uvc_ifaces(hp=False, big=False, fat=False):
     vc = bytes([13, 0x24, 1]) + u16(0x0100) + u16(13) + u32(48000000) + bytes([1, VS_IF])
     if big:
         vc += b''.join(ext_unit(4 + k) for k in range(EXT_UNITS_BIG))
         vc = vc[:5] + u16(len(vc)) + vc[7:]
     fmt = bytes([27, 0x24, 4, 1, 2]) + GUID_YUY2 + bytes([16, 1, 0, 0, 0, 0])
-    frm = frame_desc(1, WIDTH, HEIGHT, FRAME_BYTES) + frame_desc(2, 80, 60, frame_bytes(1, 2))
+    frm = frame_desc(1, WIDTH, HEIGHT, FAT_BUFFER_BYTES if fat else FRAME_BYTES) + frame_desc(2, 80, 60, frame_bytes(1, 2))
     mfmt = bytes([11, 0x24, 6, 2, 1, 1, 1, 0, 0, 0, 0])
     mfrm = bytearray(frame_desc(1, WIDTH, HEIGHT, MJPEG_BYTES))
     mfrm[2] = 7
@@ -106,11 +110,11 @@ class UvcModel:
         self.dropped = 0
         self.pixels = frame_pixels()
         self.want = (1, 1)
-        self.alts = ALTS_HP if mode in ('hp', 'hpbig') else ALTS
+        self.alts = ALTS_HP if mode in ('hp', 'hpbig', 'hpfat') else ALTS
 
     def payload_size(self):
-        if self.mode == 'bigpayload':
-            return 3072
+        if self.mode in ('bigpayload', 'hpfat'):
+            return OVERASK_PAYLOAD
         return self.alts[1]
 
     def probe_block(self, req):
