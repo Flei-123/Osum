@@ -24,14 +24,13 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 shoot() {
     mkdir -p "$2"
     # The task manager's navigation table always has its current page selected (the installer
-    # needs a target disk, which this kernel does not bring up). hold=no keeps the desktop
-    # running until the trace line says a selected row was painted. shape=osum is the product
-    # default (preset tageslicht); alltag alone would boot modern.shape. The trace is written when
-    # the row is painted into the window buffer, not when it reaches the screen: under TCG a
-    # 3 s wait still caught an empty window (and accel=kvm took no screenshot at all).
-    (cd "$1" && bash tools/alltag/build.sh "$2" mode=light shape=osum res="$4" uiscale="$3" uitrace=yes hold=no \
-        "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=10 \
-        extra="wigapp=/bin/taskmgr") > "$2.log" 2>&1
+    # needs a target disk, which this kernel does not bring up). shape=osum is the product
+    # default (preset tageslicht); alltag alone would boot modern.shape. hold=no is no option:
+    # that guest ends by itself (exit 21) before the screenshot; wighalt keeps it up instead.
+    # The trace is written when the row reaches the window buffer, hence the wait afterwards.
+    (cd "$1" && bash tools/alltag/build.sh "$2" mode=light shape=osum res="$4" uiscale="$3" uitrace=yes \
+        "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=5 \
+        extra="wigapp=/bin/taskmgr wighalt=100") > "$2.log" 2>&1
 }
 
 # judge <outdir> -> counts OK/FAIL lines of check.py into the totals
