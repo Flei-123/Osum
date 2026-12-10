@@ -43,6 +43,7 @@ import lib.kstate.ksproc
 import serial
 import mm.mmframe
 import drv.usb.xhci
+import drv.usb.usbwin
 import usbnet.rndis
 import usbnet.ncm
 import usbnet.ch397
@@ -55,7 +56,7 @@ import usbnet.le
 import drv.net.usbnet.ch336
 
 export {
-    RNDIS_RX_BUF, attach, attach_rndis, attach_ncm, attach_ch336, attach_ax88772, attach_ax88179, attach_rtl8153, detach, unplug_slot, owner_slot, link_on, keepalives, exists, present_on, ready_on, up_on, mac_at_on,
+    RNDIS_RX_BUF, attach, attach_rndis, attach_ncm, attach_ch336, attach_ax88772, attach_ax88179, attach_rtl8153, detach, unplug_slot, owner_slot, on_controller, enter, leave, link_on, keepalives, exists, present_on, ready_on, up_on, mac_at_on,
     rx_take_on, rx_recycle_on, tx_room_on, tx_frame_on, poll_on,
     rx_frames_on, tx_frames_on, tx_drops_on, rx_octets_on, tx_octets_on,
     errors, err_kind, err_cc, hard_reset, MAX_UNITS, FRAME_MAX, ch_bringup, mode_get, tx_diag, ch_link, ch_bmsr, ch_cfg, ch_fw, ch_changes, ch_phy, ch_intr
@@ -117,6 +118,7 @@ const C_ERRK: u64 = 0x108
 const C_ERRCC: u64 = 0x110
 const C_TXBAD: u64 = 0x118 // RNDIS: consecutive failed TX transfers
 const C_TXHOLD: u64 = 0x120 // RNDIS: tick until which TX is refused
+const C_CTL: u64 = 0x128 // usbwin index of the xHCI that owns the function
 const C_TXRC: u64 = 0x1E0
 const C_TXFAIL: u64 = 0x1E8
 const C_TXHALT: u64 = 0x1F0
@@ -326,7 +328,8 @@ fn say_second() {
 fn attach_mode(state: u64, slot: u64, indci: u64, outdci: u64, mps: u64, mac: u64,
     mode: u64) -> bool {
     var b: u64 = blk(state)
-    if b != 0 && cg(state, C_READY) != 0 && cg(state, C_SLOT) != slot {
+    let ctl: u64 = usbwin.cur(state)
+    if b != 0 && cg(state, C_READY) != 0 && (cg(state, C_SLOT) != slot || cg(state, C_CTL) != ctl) {
         say_second()
         return false
     }
@@ -341,6 +344,7 @@ fn attach_mode(state: u64, slot: u64, indci: u64, outdci: u64, mps: u64, mac: u6
         cs(state, C_RBASE, 0)
     }
     cs(state, C_SLOT, slot)
+    cs(state, C_CTL, ctl)
     cs(state, C_IN, indci)
     cs(state, C_OUT, outdci)
     cs(state, C_MPS, mps)
@@ -439,7 +443,7 @@ fn say(msg: u64) {
 // switched off; counters stay readable.
 fn unplug_slot(state: u64, slot: u64) {
     var s_det: [u8; 17] = "usbnet: detached\0"
-    if blk(state) == 0 || cg(state, C_READY) == 0 || cg(state, C_SLOT) != slot {
+    if blk(state) == 0 || cg(state, C_READY) == 0 || cg(state, C_SLOT) != slot || cg(state, C_CTL) != usbwin.cur(state) {
         return
     }
     cs(state, C_READY, 0)
@@ -447,6 +451,21 @@ fn unplug_slot(state: u64, slot: u64) {
     cs(state, C_RXLEN, 0)
     cs(state, C_PEND, 0)
     say((&s_det[0]) as u64)
+}
+
+fn on_controller(state: u64, k: u64) -> bool {
+    return blk(state) != 0 && cg(state, C_READY) != 0 && cg(state, C_CTL) == k
+}
+
+// Slot numbers are per controller: every xHCI call made from outside the USB service (net poll, TX, reset)
+// must first select the owning controller's window. Runs under the net lock with interrupts off, so the
+// per-CPU window cannot change underneath; `leave` restores the caller's window.
+fn enter(state: u64) -> u64 {
+    return usbwin.select(state, cg(state, C_CTL))
+}
+
+fn leave(state: u64, prev: u64) {
+    usbwin.restore(state, prev)
 }
 
 fn owner_slot(state: u64) -> u64 {
@@ -628,6 +647,13 @@ fn hard_reset(state: u64) -> bool {
     if !exists(state) {
         return false
     }
+    let prev: u64 = enter(state)
+    let ok: bool = hard_reset_here(state)
+    leave(state, prev)
+    return ok
+}
+
+fn hard_reset_here(state: u64) -> bool {
     let slot: u64 = cg(state, C_SLOT)
     let _out: bool = recover_endpoint(state, slot, cg(state, C_OUT))
     let rx_reset: bool = recover_endpoint(state, slot, cg(state, C_IN))

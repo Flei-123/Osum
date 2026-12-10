@@ -84,4 +84,5 @@ for t in oh_one_ab oh_one_ba; do
     if [ "$k" -ge 3 ] && [ "$m" -ge 3 ]; then bad "onehc $t still saw both OHCI devices (keys=$k moves=$m)"; else ok "onehc $t misses a device (keys=$k moves=$m)"; fi
 done
 echo "USBMULTI: $pass passed, $fail failed"
+bash tools/usbmulti/tether.sh || fail=$((fail+1))
 [ $fail -eq 0 ]
