@@ -1,0 +1,341 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fui.comp
+import fui.core
+import corner
+import libc.numeric
+import libc.regio
+import uikit.uiglyph
+import uikit.uisys
+import ulib
+import utf8
+import wmd.wmd_base
+import wmd.wmd_chbase
+import wmd.wmd_screen
+
+const CHR_MAGIC: u64 = 0x52484357
+
+const CHR_WORDS: u64 = 352
+
+const CAP_MIN: u64 = 0
+
+static mut cg_gut: [u64; 4] = [0 as u64; 4]
+
+static mut cg_gr: u64 = 0
+
+fn chr_snap(t: u64, dst: u64) -> bool {
+    if wmd_base.p_chr == 0 {
+        return false
+    }
+    let s0: u64 = __mmio_read64((t + 8) as *mut u64)
+    if (s0 & 1) != 0 {
+        return false
+    }
+    var i: u64 = 0
+    while i < CHR_WORDS {
+        __mmio_write64((dst + i * 8) as *mut u64, __mmio_read64((wmd_base.p_chr + i * 8) as *mut u64))
+        i = i + 1
+    }
+    if __mmio_read64((t + 8) as *mut u64) != s0 {
+        return false
+    }
+    return (__mmio_read64(dst as *mut u64) & 0xFFFFFFFF) == CHR_MAGIC && __mmio_read64((dst + 16) as *mut u64) == (1 as u64)
+}
+
+fn same_chr() -> bool {
+    var i: u64 = 0
+    while i < CHR_WORDS {
+        if i != 1 && wmd_base.chr1[i as usize] != wmd_base.chr2[i as usize] {
+            wmd_base.diff_at = i
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn ch_set(x: i64, y: i64, color: u64) {
+    if x < 0 || y < 0 || x >= wmd_base.scr_w as i64 || y >= wmd_base.scr_h as i64 || y >= wmd_chbase.ch_clip_y1 {
+        return
+    }
+    let p: u64 = (&wmd_base.sb[0 as usize]) as u64 + (y as u64 * wmd_base.scr_w + x as u64) * 4
+    __mmio_write32(p as *mut u32, (color | 4278190080) as u32)
+    wmd_base.ch_px = wmd_base.ch_px + 1
+}
+
+fn ch_mix(x: i64, y: i64, color: u64, a: u64) {
+    if a == 0 || x < 0 || y < 0 || x >= wmd_base.scr_w as i64 || y >= wmd_base.scr_h as i64 || y >= wmd_chbase.ch_clip_y1 {
+        return
+    }
+    if a >= 255 {
+        ch_set(x, y, color)
+        return
+    }
+    let p: u64 = (&wmd_base.sb[0 as usize]) as u64 + (y as u64 * wmd_base.scr_w + x as u64) * 4
+    let old: u64 = __mmio_read32(p as *mut u32) as u64
+    if (old >> 24) != 255 {
+        return
+    }
+    __mmio_write32(p as *mut u32, (comp.blend(old & 16777215, color, a) | 4278190080) as u32)
+    wmd_base.ch_px = wmd_base.ch_px + 1
+}
+
+fn ch_fill(x: i64, y: i64, w: i64, h: i64, color: u64, a: u64) {
+    if w <= 0 || h <= 0 || a == 0 {
+        return
+    }
+    let x0: i64 = numeric.imax(x, 0)
+    let y0: i64 = numeric.imax(y, 0)
+    let x1: i64 = numeric.imin(x + w, wmd_base.scr_w as i64)
+    let y1: i64 = numeric.imin(numeric.imin(y + h, wmd_base.scr_h as i64), wmd_chbase.ch_clip_y1)
+    if x1 <= x0 || y1 <= y0 {
+        return
+    }
+    var yy: i64 = y0
+    while yy < y1 {
+        if a >= 255 {
+            wmd_screen.fill32((&wmd_base.sb[0 as usize]) as u64 + (yy as u64 * wmd_base.scr_w + x0 as u64) * 4, color | 4278190080, (x1 - x0) as u64)
+            wmd_base.ch_px = wmd_base.ch_px + (x1 - x0) as u64
+        } else {
+            var xx: i64 = x0
+            while xx < x1 {
+                ch_mix(xx, yy, color, a)
+                xx = xx + 1
+            }
+        }
+        yy = yy + 1
+    }
+}
+
+fn ch_round(x: i64, y: i64, w: i64, h: i64, r0: u64, color: u64, a: u64) {
+    if w <= 0 || h <= 0 || a == 0 {
+        return
+    }
+    var r: u64 = r0
+    if r * 2 > w as u64 {
+        r = (w / 2) as u64
+    }
+    if r * 2 > h as u64 {
+        r = (h / 2) as u64
+    }
+    if r == 0 {
+        ch_fill(x, y, w, h, color, a)
+        return
+    }
+    let ri: i64 = r as i64
+    ch_fill(x, y + ri, w, h - 2 * ri, color, a)
+    ch_fill(x + ri, y, w - 2 * ri, ri, color, a)
+    ch_fill(x + ri, y + h - ri, w - 2 * ri, ri, color, a)
+    var dy: u64 = 0
+    while dy < r {
+        var dx: u64 = 0
+        while dx < r {
+            var cov: u64 = corner.corner_cov(r - 1 - dx, r - 1 - dy, r)
+            if a < 255 {
+                cov = cov * a / 255
+            }
+            if cov != 0 {
+                let x0: i64 = x + dx as i64
+                let y0: i64 = y + dy as i64
+                let x1: i64 = x + w - 1 - dx as i64
+                let y1: i64 = y + h - 1 - dy as i64
+                ch_mix(x0, y0, color, cov)
+                ch_mix(x1, y0, color, cov)
+                ch_mix(x0, y1, color, cov)
+                ch_mix(x1, y1, color, cov)
+            }
+            dx = dx + 1
+        }
+        dy = dy + 1
+    }
+}
+
+fn ch_shade(c: u64, d: u64) -> u64 {
+    var r: u64 = (c >> 16) & 255
+    var g: u64 = (c >> 8) & 255
+    var b: u64 = c & 255
+    if r > d {
+        r = r - d
+    } else {
+        r = 0
+    }
+    if g > d {
+        g = g - d
+    } else {
+        g = 0
+    }
+    if b > d {
+        b = b - d
+    } else {
+        b = 0
+    }
+    return (r << 16) | (g << 8) | b
+}
+
+fn ch_room(c: u64, want: u64) -> u64 {
+    var m: u64 = (c >> 16) & 255
+    let g: u64 = (c >> 8) & 255
+    let b: u64 = c & 255
+    if g < m {
+        m = g
+    }
+    if b < m {
+        m = b
+    }
+    if want > m {
+        return m
+    }
+    return want
+}
+
+fn ch_mix24(a: u64, b: u64, per: u64) -> u64 {
+    let r: u64 = (((a >> 16) & 255) * (100 - per) + ((b >> 16) & 255) * per) / 100
+    let g: u64 = (((a >> 8) & 255) * (100 - per) + ((b >> 8) & 255) * per) / 100
+    let bl: u64 = ((a & 255) * (100 - per) + (b & 255) * per) / 100
+    return (r << 16) | (g << 8) | bl
+}
+
+fn ch_title_bar(wx: i64, wy: i64, ow: i64, focused: bool) {
+    let wal: u64 = wmd_base.chr1[21]
+    let bo: i64 = wmd_base.chr1[17] as i64
+    let x0: i64 = wx + bo
+    let y0: i64 = wy + bo
+    let tw: i64 = ow - 2 * bo
+    let th: i64 = wmd_base.chr1[18] as i64 - 1 - bo
+    if tw <= 0 || th <= 0 {
+        return
+    }
+    var tr: u64 = 0
+    let rw: u64 = wmd_base.chr1[14]
+    if rw > wmd_base.chr1[17] {
+        tr = rw - wmd_base.chr1[17]
+    }
+    if tr as i64 > th {
+        tr = th as u64
+    }
+    var title: u64 = wmd_base.chr1[7]
+    if focused {
+        title = wmd_base.chr1[10]
+    }
+    let grad: u64 = wmd_base.chr1[15]
+    var d: u64 = 0
+    if grad != 0 {
+        d = ch_room(title, grad)
+    }
+    if d == 0 {
+        ch_round(x0, y0, tw, th, tr, title, wal)
+        if tr != 0 {
+            ch_fill(x0, y0 + tr as i64, tw, th - tr as i64, title, wal)
+        }
+        return
+    }
+    ch_round(x0, y0, tw, th, tr, ch_shade(title, d), wal)
+    var j: i64 = tr as i64
+    while j < th {
+        let rest: u64 = d * (th - 1 - j) as u64 / (th - 1) as u64
+        ch_fill(x0, y0 + j, tw, 1, ch_shade(title, rest), wal)
+        j = j + 1
+    }
+}
+
+fn cg_make(slot: u64, n: u64, maximized: bool, dd: u64, sbw: u64) -> bool {
+    if slot >= 4 || dd == 0 || dd > wmd_chbase.CG_SIDE {
+        return false
+    }
+    if cg_gr == dd && cg_gut[slot as usize] != 0 {
+        return true
+    }
+    if cg_gr != dd {
+        var k: u64 = 0
+        while k < 4 {
+            cg_gut[k as usize] = 0
+            k = k + 1
+        }
+        cg_gr = dd
+    }
+    let basis: u64 = ((&wmd_chbase.cg_deck[0 as usize]) as u64) + slot * wmd_chbase.CG_CELL
+    var z: core.Target = core.target_new(basis, dd as usize, dd as usize, (dd * 4) as usize)
+    core.fill_rect(&z, 0 as usize, 0 as usize, dd as usize, dd as usize, 0 as u32)
+    let white: u32 = 0xFFFFFF as u32
+    if n == CAP_MIN {
+        core.cap_minimize(&z, 0 as usize, 0 as usize, dd as usize, sbw as usize, white)
+    } else if n == wmd_chbase.CAP_MAX {
+        if maximized {
+            core.cap_restore(&z, 0 as usize, 0 as usize, dd as usize, sbw as usize, white)
+        } else {
+            core.cap_maximize(&z, 0 as usize, 0 as usize, dd as usize, sbw as usize, white)
+        }
+    } else {
+        core.cap_close(&z, 0 as usize, 0 as usize, dd as usize, sbw as usize, white)
+    }
+    var k2: u64 = 0
+    while k2 < dd * dd {
+        var v: u8 = 0 as u8
+        if wmd_chbase.cg_deck[(slot * wmd_chbase.CG_CELL + k2 * 4) as usize] != 0 as u8 {
+            v = 255 as u8
+        }
+        wmd_chbase.cg_deck[(slot * wmd_chbase.CG_CELL + k2) as usize] = v
+        k2 = k2 + 1
+    }
+    cg_gut[slot as usize] = 1
+    return true
+}
+
+fn ch_title_text(tp: u64, x: i64, y: i64, color: u64, limit: i64, px: u64) {
+    var cx: i64 = x * 64
+    var before: u64 = 0
+    var k: u64 = 0
+    let gb: u64 = (&wmd_chbase.gl_buf[0 as usize]) as u64
+    while k < 31 {
+        let v: u64 = utf8.next(tp, 31, k)
+        let l: u64 = utf8.len_of(v)
+        let c: u64 = utf8.cp_of(v)
+        if l == 0 || c == 0 {
+            k = 31
+        } else {
+            if before != 0 {
+                cx = cx + uisys.sys5(uiglyph.WIG_KERN, 0, px, before, c, 0) as i64
+            }
+            let n: u64 = uisys.sys5(uiglyph.WIG_GLYPH, 0, px, c, gb, wmd_chbase.GL_BUF)
+            if !ulib.bad(n) && n >= 48 {
+                let gw: u64 = regio.read64(gb)
+                let gh: u64 = regio.read64(gb + 8)
+                let gl: i64 = regio.read64(gb + 16) as i64
+                let gt: i64 = regio.read64(gb + 24) as i64
+                let adv: i64 = regio.read64(gb + 32) as i64
+                if gw > 256 || gh > 256 || gw * gh + 48 > n {
+                    return
+                }
+                if (cx >> 6) + gw as i64 > limit - 4 {
+                    return
+                }
+                var r: u64 = 0
+                while r < gh {
+                    var cc: u64 = 0
+                    while cc < gw {
+                        let a: u64 = regio.read8(gb + 48 + r * gw + cc)
+                        if a != 0 {
+                            let sx: i64 = (cx >> 6) + gl + cc as i64
+                            let sy: i64 = y - gt + r as i64
+                            if sx >= 0 && sy >= 0 && sx < wmd_base.scr_w as i64 && sy < wmd_base.scr_h as i64 {
+                                let p: u64 = (&wmd_base.sb[0 as usize]) as u64 + (sy as u64 * wmd_base.scr_w + sx as u64) * 4
+                                let old: u64 = __mmio_read32(p as *mut u32) as u64
+                                if (old >> 24) == 255 {
+                                    __mmio_write32(p as *mut u32, (comp.blend(old & 16777215, color, a) | 4278190080) as u32)
+                                    wmd_base.ch_px = wmd_base.ch_px + 1
+                                    wmd_base.ch_txt = wmd_base.ch_txt + 1
+                                }
+                            }
+                        }
+                        cc = cc + 1
+                    }
+                    r = r + 1
+                }
+                cx = cx + adv
+            }
+            before = c
+            k = k + l
+        }
+    }
+}
