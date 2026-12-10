@@ -6,6 +6,7 @@
 set -u
 cd "$(dirname "$0")/../.."
 . tools/bootentry/lib.sh
+. tools/lib/qemu.sh
 summary_begin HWIDOVMF
 BASE_REF=${BASE_REF:-6eb33a8bd}
 pass=0; fail=0
@@ -41,7 +42,7 @@ esp() {
 # boot <name>: OVMF with a QEMU-supplied SMBIOS identity; waits for the hwid report.
 boot() {
     cp "$BE_VARS" "$D/$1.vars"
-    timeout 120 qemu-system-x86_64 "${BE_KVM[@]}" -machine q35 -m 1024 -net none \
+    timeout 120 $QEMU_X86 -machine q35 -m 1024 -net none \
         -smbios "type=1,manufacturer=$SM_MANUF,product=$SM_PRODUCT,serial=$SM_SERIAL,uuid=$SM_UUID" \
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$BE_CODE" \
         -drive "if=pflash,format=raw,unit=1,file=$D/$1.vars" \
