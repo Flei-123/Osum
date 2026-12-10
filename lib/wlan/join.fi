@@ -6,9 +6,15 @@ import wlan.mgmt
 import wlan.iwl_le
 import wlan.iwl_ops
 import wlan.macsel
+import wlan.sae_auth
+import wlan.join_auth
+import libc.octets
 
 export {
     Join, join_new, join_idle_set, join_clock_set, join_scan_waiting, join_ssid_set, join_pmk_set, join_snonce_set,
+    tx_addr, wait_frame_for, PW_MAX,
+    J_OK, J_SETUP, J_SEND, J_AUTH_TIMEOUT, J_AUTH_DENIED, J_SAE_SETUP,
+    AKM_PSK, AKM_SAE, KIND_AUTH, KIND_SAE, AUTH_WAIT, AUTH_WAIT_MS, AUTH_TRIES, RX_ROOM,
     frame_deadline, frame_expired, join_scan, join_connect, join_run, join_detail, join_net_bssid, join_last_status,
     J_OK, J_SETUP, J_SCAN, J_NO_NET, J_CHOOSE, J_PEER, J_AUTH_TIMEOUT, J_ASSOC_TIMEOUT,
     J_M1_TIMEOUT, J_M3_TIMEOUT, J_BUILD, J_SEND, J_REJECTED, J_AUTH_DENIED, J_ASSOC_DENIED,
@@ -31,8 +37,11 @@ const J_REJECTED: i64 = -111
 const J_AUTH_DENIED: i64 = -112
 const J_ASSOC_DENIED: i64 = -113
 const J_KEYS: i64 = -114
+const J_SAE_SETUP: i64 = -115
 
 const AKM_PSK: u64 = 2
+const AKM_SAE: u64 = 8
+const PW_MAX: usize = 128
 const MAX_WAIT: u64 = 3000
 const AUTH_WAIT: u64 = 3000
 const FRAME_WAIT_MS: u64 = 3000
@@ -49,10 +58,13 @@ const MAX_SSID: usize = 32
 const KIND_AUTH: u64 = 0
 const KIND_ASSOC: u64 = 1
 const KIND_EAPOL: u64 = 2
+const KIND_SAE: u64 = 3
 
 fn noop_idle(ctx: u64) -> u64 { return 0 }
 
 fn noop_clock(ctx: u64) -> u64 { return 0 }
+
+fn no_rand(ctx: u64, p: u64, n: u64) -> u64 { return 0 }
 
 struct Join {
     idle: fn(u64) -> u64,
@@ -62,6 +74,13 @@ struct Join {
     ssid: [u8; 32],
     ssid_len: usize,
     pmk: [u8; 32],
+    pw: [u8; 128],
+    pw_len: usize,
+    rand: fn(u64, u64, u64) -> u64,
+    rand_ctx: u64,
+    has_rand: bool,
+    sae: sae_auth.SaeAuth,
+    sae_result: i64,
     snonce: [u8; 32],
     bssids: [u8; 96],
     setup_done: bool,
@@ -75,7 +94,9 @@ struct Join {
 fn join_new() -> Join {
     var j: Join = Join {
         idle: noop_idle, idle_ctx: 0, clock: noop_clock, scan_wait: false,
-        ssid: [0; 32], ssid_len: 0, pmk: [0; 32], snonce: [0; 32],
+        ssid: [0; 32], ssid_len: 0, pmk: [0; 32], pw: [0; 128], pw_len: 0,
+        rand: no_rand, rand_ctx: 0, has_rand: false, sae: sae_auth.sae_auth_new(),
+        sae_result: 0, snonce: [0; 32],
         bssids: [0; 96], setup_done: false, detail: 0, last_status: 0,
         rx: [0; 2400], tx: [0; 2400], key: [0; 256]
     }
@@ -258,6 +279,12 @@ fn matches_kind(j: *mut Join, kind: u64, n: usize, bssid: u64) -> bool {
         (*j).last_status = st
         return true
     }
+    if kind == KIND_SAE {
+        let off: i64 = mgmt.auth_body(p, n, bssid)
+        if off < 0 { return false }
+        (*j).sae_result = sae_auth.sae_auth_receive(&(*j).sae, p + off as u64, n - off as usize)
+        return (*j).sae_result != sae_auth.SA_IGNORE
+    }
     return mgmt.eapol_offset(p, n) >= 0
 }
 
@@ -292,32 +319,32 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
     device.address_of(g, (&mac[0]) as u64)
     let bssid: u64 = join_net_bssid(j, k)
     connect.identity_set(s, (&mac[0]) as u64, bssid)
-    connect.pmk_set(s, (&(*j).pmk[0]) as u64)
-    connect.akm_set(s, AKM_PSK)
+    var akm: u64 = join_auth.akm_for(j, s, k)
     if !connect.net_choose(s, g, k) { return J_CHOOSE }
     if macsel.peer_add(g, o, bssid) < 0 { return J_PEER }
+    if (*j).has_rand && !join_auth.draw(j, (&(*j).snonce[0]) as u64, 32) { return J_SETUP }
 
-    var attempt: u64 = 0
-    var answered: bool = false
-    while attempt < AUTH_TRIES && !answered {
-        let al: usize = mgmt.auth_build(tx_addr(j), (&mac[0]) as u64, bssid)
-        if device.send(g, tx_addr(j), al) < 0 { return J_SEND }
-        if wait_frame_for(j, g, KIND_AUTH, bssid, AUTH_WAIT, AUTH_WAIT_MS) >= 0 { answered = true }
-        attempt = attempt + 1
+    var ar: i64 = J_OK
+    if akm == AKM_SAE {
+        ar = join_auth.auth_sae(j, s, g, k, (&mac[0]) as u64, bssid)
+        // Transition mode: the same password still works as WPA2-PSK.
+        if ar != J_OK && connect.net_security_of(s, k) == beacon.SELF_UEBERGANG {
+            akm = AKM_PSK
+            ar = join_auth.auth_open(j, s, g, (&mac[0]) as u64, bssid)
+        }
+    } else {
+        ar = join_auth.auth_open(j, s, g, (&mac[0]) as u64, bssid)
     }
-    if !answered { return J_AUTH_TIMEOUT }
-    if (*j).last_status != 0 {
-        connect.auth_angenommen(s, false)
-        return J_AUTH_DENIED
-    }
+    if ar == J_AUTH_DENIED { connect.auth_angenommen(s, false) }
+    if ar != J_OK { return ar }
     connect.auth_angenommen(s, true)
     if macsel.auth_ok(g) < 0 { return J_PEER }
 
     let sel: usize = connect.net_ssid_len(s, k)
     var ssid: [u8; 32] = [0; 32]
     connect.net_ssid_get(s, k, (&ssid[0]) as u64)
-    let cl: i64 = mgmt.assoc_build(tx_addr(j), (&mac[0]) as u64, bssid, (&ssid[0]) as u64,
-        sel as u64, connect.net_channel_of(s, k), 2400)
+    let cl: i64 = mgmt.assoc_build_akm(tx_addr(j), (&mac[0]) as u64, bssid, (&ssid[0]) as u64,
+        sel as u64, connect.net_channel_of(s, k), 2400, akm)
     if cl < 0 { return J_BUILD }
     if device.send(g, tx_addr(j), cl as usize) < 0 { return J_SEND }
     let an: i64 = wait_frame(j, g, KIND_ASSOC, bssid)
@@ -341,7 +368,7 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
         return J_REJECTED
     }
     let m2l: i64 = mgmt.m2_build((&(*j).key[0]) as u64, m1, (&(*j).snonce[0]) as u64,
-        (&(*s).ptk[0]) as u64, AKM_PSK)
+        (&(*s).ptk[0]) as u64, akm)
     if m2l < 0 { return J_BUILD }
     if !send_eapol(j, g, (&mac[0]) as u64, bssid, (&(*j).key[0]) as u64, m2l as usize) { return J_SEND }
 
@@ -363,7 +390,7 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
         connect.trennen(s, g)
         return J_REJECTED
     }
-    let m4l: i64 = mgmt.m4_build((&m4[0]) as u64, m3, (&(*s).ptk[0]) as u64, AKM_PSK)
+    let m4l: i64 = mgmt.m4_build((&m4[0]) as u64, m3, (&(*s).ptk[0]) as u64, akm)
     if m4l < 0 { return J_BUILD }
     if !send_eapol(j, g, (&mac[0]) as u64, bssid, (&m4[0]) as u64, m4l as usize) { return J_SEND }
     if !connect.may_data(s) { return J_KEYS }

@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/join_auth.fi -- the authentication step of wlan.join: Open
+// System for WPA2-PSK, SAE (wlan.sae_auth) for WPA3-Personal, and the
+// choice between them. The PMK and AKM for the 4-way go into the session.
+import libc.octets
+import wlan.beacon
+import wlan.connect
+import wlan.device
+import wlan.join
+import wlan.mgmt
+import wlan.sae_auth
+
+export { akm_for, auth_open, auth_sae, join_password_set, join_rand_set, draw }
+
+// dot11RSNASAESync: sends of one SAE message before giving up.
+const SAE_SENDS: u64 = 5
+const SAE_RETRANS_MS: u64 = 1000
+// A draw of rand/mask is out of range with probability ~2^-32 (12.4.5.2).
+const SAE_DRAWS: u64 = 4
+
+// The password itself: SAE derives its PWE from it (the PMK of WPA2 is
+// not enough).
+fn join_password_set(j: *mut join.Join, pw: u64, len: usize) -> bool {
+    if len == 0 || len > join.PW_MAX { return false }
+    octets.copy((&(*j).pw[0]) as u64, pw, len as u64)
+    (*j).pw_len = len
+    return true
+}
+
+// CSPRNG for SAE rand/mask and the SNonce: f(ctx, dst, n) returns the
+// number of octets written.
+fn join_rand_set(j: *mut join.Join, ctx: u64, f: fn(u64, u64, u64) -> u64) {
+    (*j).rand = f
+    (*j).rand_ctx = ctx
+    (*j).has_rand = true
+}
+
+fn draw(j: *mut join.Join, p: u64, n: u64) -> bool {
+    let f: fn(u64, u64, u64) -> u64 = (*j).rand
+    return f((*j).rand_ctx, p, n) == n
+}
+
+// SAE when the AP offers it (WPA3 or transition mode) and the password is
+// known, otherwise WPA2-PSK.
+fn akm_for(j: *mut join.Join, s: *mut connect.Session, k: usize) -> u64 {
+    let sec: u64 = connect.net_security_of(s, k)
+    let sae_net: bool = sec == beacon.SELF_WPA3 || sec == beacon.SELF_UEBERGANG
+    if sae_net && (*j).pw_len > 0 && (*j).has_rand { return join.AKM_SAE }
+    return join.AKM_PSK
+}
+
+// Open System authentication; the PMK is the PSK one from join_pmk_set.
+fn auth_open(j: *mut join.Join, s: *mut connect.Session, g: *mut device.Device, mac: u64, bssid: u64) -> i64 {
+    connect.pmk_set(s, (&(*j).pmk[0]) as u64)
+    connect.akm_set(s, join.AKM_PSK)
+    var attempt: u64 = 0
+    while attempt < join.AUTH_TRIES {
+        let al: usize = mgmt.auth_build(join.tx_addr(j), mac, bssid)
+        if device.send(g, join.tx_addr(j), al) < 0 { return join.J_SEND }
+        if join.wait_frame_for(j, g, join.KIND_AUTH, bssid, join.AUTH_WAIT, join.AUTH_WAIT_MS) >= 0 {
+            if (*j).last_status != 0 { return join.J_AUTH_DENIED }
+            return join.J_OK
+        }
+        attempt = attempt + 1
+    }
+    return join.J_AUTH_TIMEOUT
+}
+
+fn sae_begin(j: *mut join.Join, s: *mut connect.Session, k: usize, mac: u64, bssid: u64) -> bool {
+    let a: *mut sae_auth.SaeAuth = &(*j).sae
+    *a = sae_auth.sae_auth_new()
+    if !sae_auth.sae_auth_pwe(a, (&(*j).ssid[0]) as u64, (*j).ssid_len, (&(*j).pw[0]) as u64,
+        (*j).pw_len, mac, bssid, connect.net_sae_h2e(s, k)) { return false }
+    var rnd: [u8; 64] = [0; 64]
+    var tries: u64 = 0
+    var ok: bool = false
+    while tries < SAE_DRAWS && !ok {
+        if !draw(j, (&rnd[0]) as u64, 64) { return false }
+        ok = sae_auth.sae_auth_commit(a, (&rnd[0]) as u64)
+        tries = tries + 1
+    }
+    octets.zero((&rnd[0]) as u64, 64)
+    return ok
+}
+
+fn sae_send(j: *mut join.Join, g: *mut device.Device, mac: u64, bssid: u64) -> bool {
+    let h: usize = mgmt.auth_head(join.tx_addr(j), mac, bssid)
+    let n: usize = sae_auth.sae_auth_frame(&(*j).sae, join.tx_addr(j) + h as u64, join.RX_ROOM - h)
+    if n == 0 { return false }
+    return device.send(g, join.tx_addr(j), h + n) >= 0
+}
+
+// SAE commit/confirm with retransmit: every message is sent up to
+// SAE_SENDS times; a state change starts the count again.
+fn auth_sae(j: *mut join.Join, s: *mut connect.Session, g: *mut device.Device, k: usize,
+    mac: u64, bssid: u64) -> i64 {
+    if !sae_begin(j, s, k, mac, bssid) { return join.J_SAE_SETUP }
+    var r: i64 = join.J_AUTH_TIMEOUT
+    var sends: u64 = 0
+    while sends < SAE_SENDS && r == join.J_AUTH_TIMEOUT {
+        if !sae_send(j, g, mac, bssid) { r = join.J_SEND }
+        sends = sends + 1
+        if r == join.J_AUTH_TIMEOUT && join.wait_frame_for(j, g, join.KIND_SAE, bssid, join.AUTH_WAIT, SAE_RETRANS_MS) >= 0 {
+            sends = 0
+            if (*j).sae_result == sae_auth.SA_DONE { r = join.J_OK }
+            if (*j).sae_result == sae_auth.SA_FAIL { r = join.J_AUTH_DENIED }
+        }
+    }
+    (*j).last_status = sae_auth.sae_auth_status(&(*j).sae) as i64
+    if r == join.J_OK {
+        connect.pmk_set(s, sae_auth.sae_auth_pmk(&(*j).sae))
+        connect.akm_set(s, join.AKM_SAE)
+    }
+    sae_auth.sae_auth_clear(&(*j).sae)
+    return r
+}

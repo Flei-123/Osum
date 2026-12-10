@@ -6,7 +6,8 @@ import wlan.wpa
 import libc.octets
 
 export {
-    auth_build, assoc_build, auth_status, assoc_status, assoc_aid,
+    auth_build, auth_head, auth_body, assoc_build, assoc_build_akm, auth_status, assoc_status,
+    assoc_aid,
     eapol_frame_build, eapol_offset, m2_build, m4_build, mgmt_from,
     RSN_IE_LEN, AUTH_LEN, M4_LEN, M2_FIXED_LEN
 }
@@ -15,8 +16,19 @@ const AUTH_LEN: usize = 30
 const RSN_IE_LEN: usize = 22
 const M2_FIXED_LEN: usize = 99
 const M4_LEN: usize = 99
-const KEY_INFO_M2: u64 = 0x010A
-const KEY_INFO_M4: u64 = 0x030A
+const KEY_INFO_M2: u64 = 0x0108
+const KEY_INFO_M4: u64 = 0x0308
+const AKM_PSK: u64 = 2
+const AKM_PSK_SHA256: u64 = 6
+const AKM_SAE: u64 = 8
+// Key descriptor version: 2 = HMAC-SHA1/AES (AKM 2), 3 = AES-CMAC (AKM 6),
+// 0 = defined by the AKM (SAE, AKM 8; IEEE 802.11-2020 12.7.2).
+const KEY_VERSION_SHA1: u64 = 2
+const KEY_VERSION_CMAC: u64 = 3
+const KEY_VERSION_AKM: u64 = 0
+// RSN capabilities bit 7 = MFPC (802.11w capable). WPA3-Personal requires
+// it; an SAE-only AP sets MFPR and refuses stations without MFPC.
+const RSN_CAP_MFPC: u64 = 0x0080
 const CAP_INFO: u64 = 0x0431
 
 fn put_be16(a: u64, o: u64, v: u64) {
@@ -40,7 +52,13 @@ fn mgmt_head(out: u64, subtype: u64, da: u64, sa: u64, bssid: u64) {
     put_mac(out, 16, bssid)
 }
 
-fn rsn_ie(out: u64, at: u64) -> u64 {
+fn key_version(akm: u64) -> u64 {
+    if akm == AKM_PSK { return KEY_VERSION_SHA1 }
+    if akm == AKM_PSK_SHA256 { return KEY_VERSION_CMAC }
+    return KEY_VERSION_AKM
+}
+
+fn rsn_ie(out: u64, at: u64, akm: u64) -> u64 {
     octets.st8(out, at, 0x30)
     octets.st8(out, at + 1, 20)
     octets.st16(out, at + 2, 1)
@@ -57,9 +75,22 @@ fn rsn_ie(out: u64, at: u64) -> u64 {
     octets.st8(out, at + 16, 0x00)
     octets.st8(out, at + 17, 0x0F)
     octets.st8(out, at + 18, 0xAC)
-    octets.st8(out, at + 19, 2)
-    octets.st16(out, at + 20, 0)
+    octets.st8(out, at + 19, akm)
+    let caps: u64 = if akm == AKM_SAE { RSN_CAP_MFPC } else { 0 }
+    octets.st16(out, at + 20, caps)
     return at + RSN_IE_LEN as u64
+}
+
+// Header of an auth frame; the SAE body (wlan.sae_auth) follows at 24.
+fn auth_head(out: u64, sa: u64, bssid: u64) -> usize {
+    mgmt_head(out, 11, bssid, sa, bssid)
+    return 24
+}
+
+// Offset of the auth body of a frame from bssid, -1 for anything else.
+fn auth_body(p: u64, n: usize, bssid: u64) -> i64 {
+    if !mgmt_from(p, n, 11, bssid) || n < AUTH_LEN { return -1 }
+    return 24
 }
 
 fn auth_build(out: u64, sa: u64, bssid: u64) -> usize {
@@ -90,6 +121,11 @@ fn ht_cap_ie(out: u64, at: u64) -> u64 {
 }
 
 fn assoc_build(out: u64, sa: u64, bssid: u64, ssid: u64, ssid_len: u64, channel: u64, max: usize) -> i64 {
+    return assoc_build_akm(out, sa, bssid, ssid, ssid_len, channel, max, AKM_PSK)
+}
+
+fn assoc_build_akm(out: u64, sa: u64, bssid: u64, ssid: u64, ssid_len: u64, channel: u64,
+    max: usize, akm: u64) -> i64 {
     if ssid_len == 0 || ssid_len > 32 { return -1 }
     if max < 24 + 4 + 2 + 32 + 10 + 6 + RSN_IE_LEN + HT_IE_TOTAL as usize { return -1 }
     mgmt_head(out, 0, bssid, sa, bssid)
@@ -135,7 +171,7 @@ fn assoc_build(out: u64, sa: u64, bssid: u64, ssid: u64, ssid_len: u64, channel:
         octets.st8(out, at + 5, 0x6C)
         at = at + 6
     }
-    at = rsn_ie(out, at)
+    at = rsn_ie(out, at, akm)
     at = ht_cap_ie(out, at)
     return at as i64
 }
@@ -229,8 +265,8 @@ fn mic_set(out: u64, total: usize, kck: u64, akm: u64) -> bool {
 
 fn m2_build(out: u64, m1: u64, snonce: u64, kck: u64, akm: u64) -> i64 {
     var rsn: [u8; 22] = [0; 22]
-    rsn_ie((&rsn[0]) as u64, 0)
-    key_frame(out, KEY_INFO_M2, m1, (&rsn[0]) as u64, RSN_IE_LEN as u64)
+    rsn_ie((&rsn[0]) as u64, 0, akm)
+    key_frame(out, KEY_INFO_M2 | key_version(akm), m1, (&rsn[0]) as u64, RSN_IE_LEN as u64)
     var i: u64 = 0
     while i < 32 {
         octets.st8(out, 17 + i, octets.ld8(snonce, i))
@@ -242,7 +278,7 @@ fn m2_build(out: u64, m1: u64, snonce: u64, kck: u64, akm: u64) -> i64 {
 }
 
 fn m4_build(out: u64, m3: u64, kck: u64, akm: u64) -> i64 {
-    key_frame(out, KEY_INFO_M4, m3, 0, 0)
+    key_frame(out, KEY_INFO_M4 | key_version(akm), m3, 0, 0)
     if !mic_set(out, M4_LEN, kck, akm) { return -1 }
     return M4_LEN as i64
 }

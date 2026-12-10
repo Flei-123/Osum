@@ -15,6 +15,10 @@ export {
 }
 
 const SSID_MAX: usize = 32
+// RSNXE (IEEE 802.11-2020 9.4.2.241): the low nibble of the first octet is
+// the field length, bit 5 says the AP supports SAE hash to element.
+const IE_RSNXE: u64 = 244
+const RSNXE_SAE_H2E: u64 = 0x20
 
 const SELF_OPEN: u64 = 0
 const SELF_WEP: u64 = 1
@@ -69,6 +73,7 @@ struct Network {
     gruppen_chiffre: u64,
     akm: u64,
     pmf: u64,
+    sae_h2e: bool,
     hat_rsn: bool,
     hat_wpa: bool,
     rssi: i64,
@@ -79,7 +84,7 @@ fn network_new() -> Network {
         ssid_len: 0, ssid_verborgen: true, chan: 0, band: 0,
         intervall: 0, faehigkeiten: 0, sicherheit: SELF_OPEN,
         paar_chiffre: CH_KEINE, gruppen_chiffre: CH_KEINE, akm: 0,
-        pmf: PMF_NEIN, hat_rsn: false, hat_wpa: false, rssi: 0 }
+        pmf: PMF_NEIN, sae_h2e: false, hat_rsn: false, hat_wpa: false, rssi: 0 }
 }
 
 fn le16(p: u64, i: usize) -> u64 {
@@ -220,14 +225,14 @@ fn rsn_zerlege(nz: *mut Network, p: u64, n: usize) -> bool {
     (*nz).akm = abesti
     at = at + an * 4
 
-    // RSN-Faehigkeiten: Bit 6 heisst "kann geschuetzte
-    // Verwaltungsrahmen", Bit 7 heisst "verlangt sie".
+    // RSN capabilities: bit 6 = MFPR (protected management frames
+    // required), bit 7 = MFPC (capable).
     if at + 2 <= n {
         let cap: u64 = le16(p, at)
-        if (cap & 128) != 0 {
+        if (cap & 64) != 0 {
             (*nz).pmf = PMF_PFLICHT
         } else {
-            if (cap & 64) != 0 {
+            if (cap & 128) != 0 {
                 (*nz).pmf = PMF_FAEHIG
             }
         }
@@ -384,6 +389,9 @@ fn zerlege(nz: *mut Network, p: u64, n: usize) -> bool {
             if !rsn_zerlege(nz, it.payload, it.length) {
                 return false
             }
+        }
+        if it.id == IE_RSNXE && it.length >= 1 {
+            (*nz).sae_h2e = ((octets.load_byte(it.payload, 0) as u64) & RSNXE_SAE_H2E) != 0
         }
         if it.id == frame.IE_HERSTELLER && it.length >= 4 {
             // 00-50-F2, Typ 1: das alte WPA-Element.

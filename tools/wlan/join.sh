@@ -18,9 +18,9 @@ mut() {
     if cmp -s "lib/wlan/$3" "$D/m/wlan/$3"; then bad "mutant did not change source: $2"; return; fi
     if FIRNLIB="$D/m" $FIRNC tools/wlan/join.fi -o "$D/mm" 2> /dev/null && ! python3 -I tools/wlan/join.py "$D/mm" > /dev/null 2>&1; then ok "mutant caught: $2"; else bad "mutant NOT caught: $2"; fi
 }
-mut 's/if (\*j).last_status != 0 {\n        connect.auth_angenommen/XX/;0,/if (\*j).last_status != 0 {/s//if (*j).last_status != 99 {/' "auth refusal ignored" join.fi
+mut 's/if (\*j).last_status != 0 { return join.J_AUTH_DENIED }/if false { return join.J_AUTH_DENIED }/' "auth refusal ignored" join_auth.fi
 mut 's/const AKM_PSK: u64 = 2/const AKM_PSK: u64 = 6/' "wrong AKM" join.fi
-mut 's/mgmt.auth_build(tx_addr(j), (&mac\[0\]) as u64, bssid)/mgmt.auth_build(tx_addr(j), bssid, (\&mac[0]) as u64)/' "auth addresses swapped" join.fi
+mut 's/mgmt.auth_build(join.tx_addr(j), mac, bssid)/mgmt.auth_build(join.tx_addr(j), bssid, mac)/' "auth addresses swapped" join_auth.fi
 mut 's/request_frame(o, sa, bssid, xid, (\*lease).ip, (\*lease).server)/request_frame(o, sa, bssid, xid, 0, (*lease).server)/' "DHCP request without offered address" dhcp_link.fi
 mut 's/if dh.xid != xid { return false }/if false { return false }/' "DHCP xid ignored" dhcp_link.fi
 mut 's/if want_offer { return kind == llc.D_OFFER }/if want_offer { return true }/' "DHCP offer kind unchecked while selecting" dhcp_link.fi

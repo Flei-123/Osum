@@ -6,6 +6,8 @@ status: `docs/WLAN.md`.
 
 ## Entry points
 - `join.fi` / `connect.fi`: scan -> choose -> auth/assoc -> 4-way -> data.
+- `join_auth.fi`: the auth step (Open System or SAE), AKM choice (SAE first,
+  WPA2-PSK fallback in transition mode), password and CSPRNG hooks.
 - `wpa.fi`: EAPOL-Key parsing, PTK, MIC; `kdf.fi`: the 802.11 SHA-256 KDF.
 - `beacon.fi`: RSN parsing and security class (AKM 8 = SAE).
 
@@ -14,7 +16,10 @@ status: `docs/WLAN.md`.
 - `sae_pwe.fi`: password element, hunting and pecking and hash to element (SSWU).
 - `sae.fi`: commit, peer-commit checks, KCK/PMK/PMKID, confirm.
 - `sae_frame.fi`: SAE auth frame bodies, anti-clogging token.
-- NOT yet wired into `connect.fi`/`join.fi` or the linuxkpi shim.
+- `sae_auth.fi`: station state machine Committed -> Confirmed -> Accepted
+  (token 76, H2E status 126 when the beacon RSNXE has the H2E bit).
+- Native join uses it (AKM 8, MFPC in the RSN IE, key descriptor version 0);
+  NOT in the linuxkpi shim; PMF frames (BIP/IGTK, SA Query) not handled.
 
 ## Tests
 - `tools/wlan/sae.sh` (gate `wlan-sae`): IEEE 802.11-2020 Annex J.10 vectors

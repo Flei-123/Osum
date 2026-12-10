@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/sae_auth.fi -- the SAE exchange of a station that starts the
+// authentication (IEEE 802.11-2020 12.4.8.6): Committed -> Confirmed ->
+// Accepted. Transport free: the caller sends sae_auth_frame() and feeds
+// every received auth frame body to sae_auth_receive(). Retransmit and
+// timeout live in the caller (wlan.join).
+import libc.octets
+import wlan.sae
+import wlan.sae_pwe
+import wlan.sae_frame
+
+export {
+    SaeAuth, sae_auth_new, sae_auth_pwe, sae_auth_commit, sae_auth_frame,
+    sae_auth_receive, sae_auth_pmk, sae_auth_status, sae_auth_clear,
+    SA_IGNORE, SA_PROGRESS, SA_DONE, SA_FAIL, SA_RAND_BYTES,
+}
+
+const ST_IDLE: u64 = 0
+const ST_COMMITTED: u64 = 1
+const ST_CONFIRMED: u64 = 2
+const ST_ACCEPTED: u64 = 3
+
+const SA_IGNORE: i64 = 0   // not ours or a stale copy: keep waiting
+const SA_PROGRESS: i64 = 1 // state moved (or a token arrived): send sae_auth_frame again
+const SA_DONE: i64 = 2     // peer confirm verified, PMK ready
+const SA_FAIL: i64 = -1    // refusal, bad commit or confirm mismatch (wrong password)
+
+const SA_RAND_BYTES: usize = 64 // rand || mask
+// An AP under load may answer every commit with a fresh token; bound it so
+// a misbehaving AP cannot keep the station in the commit loop forever.
+const TOKEN_ROUNDS_MAX: u64 = 3
+const FIRST_SEND_CONFIRM: u64 = 1
+
+struct SaeAuth {
+    sae: sae.Sae,
+    pwe: [u8; 64],
+    state: u64,
+    h2e: u64,
+    token: [u8; 64],
+    toklen: usize,
+    token_rounds: u64,
+    status: u64,
+}
+
+fn sae_auth_new() -> SaeAuth {
+    return SaeAuth { sae: sae.sae_new(), pwe: [0; 64], state: ST_IDLE, h2e: 0,
+        token: [0; 64], toklen: 0, token_rounds: 0, status: 0 }
+}
+
+// PWE for this station/AP pair; h2e selects hash to element (the AP set
+// the H2E bit in its RSNXE), otherwise hunting and pecking.
+fn sae_auth_pwe(a: *mut SaeAuth, ssid: u64, ssidlen: usize, pw: u64, pwlen: usize,
+    own: u64, peer: u64, h2e: bool) -> bool {
+    let x: u64 = (&(*a).pwe[0]) as u64
+    (*a).h2e = if h2e { 1 } else { 0 }
+    if !h2e { return sae_pwe.pwe_hunt_and_peck(own, peer, pw, pwlen, x, x + 32) }
+    var pt: [u8; 64] = [0; 64]
+    let at: u64 = (&pt[0]) as u64
+    let ok: bool = sae_pwe.pt_from_password(ssid, ssidlen, pw, pwlen, 0, 0, at, at + 32)
+        && sae_pwe.pwe_from_pt(at, at + 32, own, peer, x, x + 32)
+    octets.zero(at, 64)
+    return ok
+}
+
+// Own commit from SA_RAND_BYTES fresh random octets. False means the draw
+// was out of range (12.4.5.2): the caller draws again.
+fn sae_auth_commit(a: *mut SaeAuth, rnd: u64) -> bool {
+    if !sae.sae_commit(&(*a).sae, (&(*a).pwe[0]) as u64, rnd, rnd + 32) { return false }
+    (*a).state = ST_COMMITTED
+    (*a).toklen = 0
+    (*a).token_rounds = 0
+    return true
+}
+
+// Body (from the auth algorithm field on) of the frame the current state
+// sends; 0 when there is nothing to send.
+fn sae_auth_frame(a: *mut SaeAuth, out: u64, cap: usize) -> usize {
+    if (*a).state == ST_COMMITTED {
+        return sae_frame.commit_build(&(*a).sae, (&(*a).token[0]) as u64, (*a).toklen,
+            (*a).h2e, out, cap)
+    }
+    if (*a).state == ST_CONFIRMED {
+        return sae_frame.confirm_build(&(*a).sae, FIRST_SEND_CONFIRM, out, cap)
+    }
+    return 0
+}
+
+fn take_token(a: *mut SaeAuth, p: u64, n: usize) -> i64 {
+    var off: usize = 0
+    var len: usize = 0
+    if !sae_frame.token_parse(p, n, (*a).h2e != 0, &off, &len) { return SA_FAIL }
+    if (*a).token_rounds >= TOKEN_ROUNDS_MAX { return SA_FAIL }
+    octets.copy((&(*a).token[0]) as u64, p + off as u64, len as u64)
+    (*a).toklen = len
+    (*a).token_rounds = (*a).token_rounds + 1
+    return SA_PROGRESS
+}
+
+fn on_commit(a: *mut SaeAuth, status: u64, p: u64, n: usize) -> i64 {
+    if (*a).state != ST_COMMITTED { return SA_IGNORE }
+    if status == sae_frame.STATUS_ANTI_CLOGGING { return take_token(a, p, n) }
+    let expected: u64 = if (*a).h2e != 0 { sae_frame.STATUS_HASH_TO_ELEMENT } else { sae_frame.STATUS_SUCCESS }
+    if status != expected { return SA_FAIL }
+    var c: sae_frame.Commit = sae_frame.commit_new()
+    if !sae_frame.commit_parse(p, n, (*a).h2e != 0, &c) { return SA_FAIL }
+    if !sae.sae_peer_commit(&(*a).sae, c.scalar, c.element) { return SA_FAIL }
+    (*a).state = ST_CONFIRMED
+    return SA_PROGRESS
+}
+
+fn on_confirm(a: *mut SaeAuth, status: u64, p: u64, n: usize) -> i64 {
+    if (*a).state != ST_CONFIRMED { return SA_IGNORE }
+    if status != sae_frame.STATUS_SUCCESS { return SA_FAIL }
+    var send_confirm: u64 = 0
+    if !sae_frame.confirm_parse(p, n, &send_confirm) { return SA_FAIL }
+    if !sae.sae_confirm_check(&(*a).sae, send_confirm, p + 2) { return SA_FAIL }
+    (*a).state = ST_ACCEPTED
+    return SA_DONE
+}
+
+// One received auth frame body (algorithm, sequence, status, fields).
+fn sae_auth_receive(a: *mut SaeAuth, body: u64, n: usize) -> i64 {
+    if n < sae_frame.AUTH_HEADER_LEN { return SA_IGNORE }
+    if octets.le16(body) != sae_frame.AUTH_ALG_SAE { return SA_IGNORE }
+    let seq: u64 = octets.le16(body + 2)
+    let status: u64 = octets.le16(body + 4)
+    let p: u64 = body + sae_frame.AUTH_HEADER_LEN as u64
+    let fl: usize = n - sae_frame.AUTH_HEADER_LEN
+    var r: i64 = SA_IGNORE
+    if seq == sae_frame.SAE_SEQ_COMMIT { r = on_commit(a, status, p, fl) }
+    if seq == sae_frame.SAE_SEQ_CONFIRM { r = on_confirm(a, status, p, fl) }
+    if r == SA_FAIL { (*a).status = status }
+    return r
+}
+
+fn sae_auth_pmk(a: *mut SaeAuth) -> u64 { return (&(*a).sae.pmk[0]) as u64 }
+fn sae_auth_status(a: *mut SaeAuth) -> u64 { return (*a).status }
+
+// Wipes PWE, rand and keys once the PMK has been handed on.
+fn sae_auth_clear(a: *mut SaeAuth) {
+    *a = sae_auth_new()
+}
