@@ -29,7 +29,7 @@ mutate() { # name, file under lib/, sed expression
     if [ "$red" -gt 0 ]; then echo "  OK    control $1: caught ($red cases red)"; ok=$((ok+1)); else echo "  FAIL  control $1: broken library still passed"; bad=$((bad+1)); fi
 }
 mutate seed tls/memio.fi 's/(&seed\[0\]) as u64, 2 \* RANDOM_LEN, out, n)/(\&seed[0]) as u64, RANDOM_LEN, out, n)/'
-mutate noverify tls/tls.fi 's/if (\*t).verify != x509.V_OK \&\& (\*t).verify_peer {/if (*t).verify != x509.V_OK \&\& false {/'
+mutate noverify tls/tls.fi 's/if (\*t).verify != x509.V_OK \&\& enforce {/if (*t).verify != x509.V_OK \&\& false {/'
 mutate nomore eap/tlsframe.fi 's/    if flags \& FLAG_MORE != 0 { return IN_MORE }//'
 mutate result eap/peap.fi 's/answer = RESULT_SUCCESS }/answer = RESULT_FAILURE }/'
 mutate pwcode eap/ttls.fi 's/^const AVP_USER_PASSWORD: u64 = 2/const AVP_USER_PASSWORD: u64 = 3/'

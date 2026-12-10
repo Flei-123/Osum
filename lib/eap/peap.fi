@@ -51,23 +51,29 @@ fn has_full_header(p: u64, n: usize) -> bool {
     return kind == TYPE_TLV || (n == 5 && kind == packet.TYPE_IDENTITY)
 }
 
+// Rebuilds the full inner request in `pkt` (INNER_CAP octets); 0 = too long.
+fn inner_request(outer_id: u64, p: u64, n: usize, pkt: u64) -> usize {
+    if has_full_header(p, n) {
+        if n > INNER_CAP { return 0 }
+        octets.copy(pkt, p, n as u64)
+        return n
+    }
+    let len: usize = n + packet.HEADER_LEN
+    if len > INNER_CAP { return 0 }
+    octets.st8(pkt, 0, packet.CODE_REQUEST)
+    octets.st8(pkt, 1, outer_id & 255)
+    octets.st16_be(pkt, 2, len as u64)
+    octets.copy(pkt + packet.HEADER_LEN as u64, p, n as u64)
+    return len
+}
+
 // Handles one decrypted inner message; appends the inner reply to `out`.
 // False = abort (malformed, or the server did not prove the password).
 fn peap_inner(s: *mut Peap, c: *mut Creds, outer_id: u64, p: u64, n: usize,
     out: *mut rt.Buf) -> bool {
     var pkt: [u8; 1024] = [0; 1024]
-    var len: usize = n
-    if has_full_header(p, n) {
-        if n > INNER_CAP { return false }
-        octets.copy((&pkt[0]) as u64, p, n as u64)
-    } else {
-        len = n + packet.HEADER_LEN
-        if len > INNER_CAP { return false }
-        octets.st8((&pkt[0]) as u64, 0, packet.CODE_REQUEST)
-        octets.st8((&pkt[0]) as u64, 1, outer_id & 255)
-        octets.st16_be((&pkt[0]) as u64, 2, len as u64)
-        octets.copy((&pkt[packet.HEADER_LEN]) as u64, p, n as u64)
-    }
+    let len: usize = inner_request(outer_id, p, n, (&pkt[0]) as u64)
+    if len == 0 { return false }
     var h: packet.Header = packet.header_new()
     if !packet.parse(&h, (&pkt[0]) as u64, len) || h.code != packet.CODE_REQUEST { return false }
     let body: u64 = (&pkt[h.body]) as u64
