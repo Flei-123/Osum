@@ -53,6 +53,9 @@ rm -rf "$WT"
 git worktree add -q --detach "$WT" "$HP_REF"
 firnenv_prepare_old_tree "$WT"
 cd "$WT"
+# The toolchain exported above is the one the (stale) main checkout pins; a tree with its own firnenv.sh must build
+# with its own pin, so build.sh must not inherit FIRNC/FIRNC1 (old pin 0.1.5027 lacks rt.buf_take).
+if [ -f tools/lib/firnenv.sh ]; then unset FIRNC FIRNC1; fi
 COUNT=$(git rev-list --count HEAD)
 echo "republish-hp: $(git rev-parse --short HEAD) count $COUNT"
 [ -n "${HP_DEV:-}" ] && export JARVIS_CONF=assets/jarvis/permissions-hp-dev.conf && echo "republish-hp: DEV MODE config shipped"
