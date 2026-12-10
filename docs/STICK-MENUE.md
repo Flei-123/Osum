@@ -390,3 +390,11 @@ stehen in der Tabelle unten.
     osum$ ota suchen
     osum$ jarvisd -n
 
+
+## Kernel module `/osum.mb` in the main entry (10.12.2026)
+
+The main entry (and every entry derived from it: Live, Install, RAM root) loads `/osum.mb` a second time as
+multiboot module 1 after `/root.img`. The kernel exposes it as `/proc/bootkernel` (`kernel/ldr/bootkern.fi`) and the
+installer copies it from there first (`instkern.kernel_source`). Reason: the live root carries no `/boot/osum.mb`
+and on the Surface the stick was not visible as USB storage, so the installer found no kernel at all.
+`diskmenu.py` drops all module lines for the installed-disk menu.
