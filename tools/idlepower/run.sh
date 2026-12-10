@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/idlepower/run.sh -- AN IDLE DESKTOP MUST LET EVERY CORE SLEEP (w-idle-power, 21.11.2026).
 #
-#   [IDLEPOWER_SMP=8] bash tools/idlepower/run.sh
+#   [IDLEPOWER_SMP=8] [IDLEPOWER_QEMU_EXTRA="-acpitable file=..."] bash tools/idlepower/run.sh
 #
 # Surface Laptop 4 (8 CPUs) drained 60 % -> 6 % while idle. QEMU cannot show real C-states, but it shows a core that
 # does not execute HLT / MWAIT: the host thread of such a vCPU burns a whole host core.
@@ -28,7 +28,7 @@ run_case() { # <name> [extra words]
     mkdir -p "$o"
     python3 -I "$ROOT/tools/idlepower/sample.py" "$o" "$o/o/serial.txt" 25 30 > "$o/threads.txt" 2>&1 &
     local sp=$!
-    EH_QEMU_EXTRA="-name idlepower,debug-threads=on" EH_SMP=$SMP DESIGNBUILD=$BUILD bash tools/design/eh6.sh "$o/o" res=1280x800 accel=kvm \
+    EH_QEMU_EXTRA="-name idlepower,debug-threads=on ${IDLEPOWER_QEMU_EXTRA:-}" EH_SMP=$SMP DESIGNBUILD=$BUILD bash tools/design/eh6.sh "$o/o" res=1280x800 accel=kvm \
         drehbuch="$ROOT/tools/idlepower/script.txt" ${2:+extra="$2"} > "$o/eh.log" 2>&1
     wait "$sp" 2>/dev/null
 }
