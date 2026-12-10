@@ -17,8 +17,9 @@
 #   * counter-proof 2: SL_CAPTURE=<captures of the old tree> must be red (size and band_mae)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+. tools/lib/summary.sh; summary_begin STARTLOGO
 TMPD=$(mktemp -d)
-trap 'rm -rf "$TMPD"' EXIT
+trap 'summary_guard; rm -rf "$TMPD"; summary_exit_status || exit 1' EXIT
 GATE_BAND=${SL_GATE_BAND:-25}
 GATE_HARD=${SL_GATE_HARD:-0.10}
 MAX_EDGE=128
@@ -42,7 +43,7 @@ pick_mark() {  # ppm serial geom
 
 CAP=${SL_CAPTURE:-$TMPD/cap}
 if [ -z "${SL_CAPTURE:-}" ]; then
-    bash tools/startlogo/capture.sh "$CAP" > "$TMPD/capture.log" 2>&1 || { echo "capture failed"; tail -5 "$TMPD/capture.log"; exit 1; }
+    bash tools/startlogo/capture.sh "$CAP" > "$TMPD/capture.log" 2>&1 || { echo "capture failed"; tail -5 "$TMPD/capture.log"; summary_emit 0 1 0; exit 1; }
     [ -n "${SL_KEEP:-}" ] && { mkdir -p "$SL_KEEP"; cp -r "$CAP"/. "$SL_KEEP"/; }
 fi
 
@@ -68,5 +69,5 @@ for run in $(ls -d "$CAP"/*/ | xargs -n1 basename); do
     echo "  $run block3 [$c]"
     awk -v b="$cb" -v g="$GATE_BAND" 'BEGIN{exit !(b>g)}' && ok "$run counter-proof (block 3) is red: band_mae $cb" || bad "$run counter-proof (block 3) not red: band_mae $cb"
 done
-echo "pass=$pass fail=$fail"
-[ $fail -eq 0 ]
+# Floor 4 = one capture run with all four checks (SL_CAPTURE may point at a single run).
+summary_emit "$pass" "$fail" 4
