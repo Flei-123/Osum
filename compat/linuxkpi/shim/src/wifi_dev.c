@@ -3,6 +3,7 @@
 #include <linux/dmi.h>
 #include <linux/kobject.h>
 #include <linux/devcoredump.h>
+#include <linux/vmalloc.h>
 #include <osum/osum_if.h>
 #define LKPI_FRAME_BYTES 4096
 
@@ -179,6 +180,17 @@ void lkpi_firmware_clear(void)
 	fw_count = 0;
 }
 
+static const char *firmware_basename(const char *name)
+{
+	const char *slash = name;
+
+	for (; *name; name++) {
+		if (*name == '/')
+			slash = name + 1;
+	}
+	return slash;
+}
+
 int firmware_request_nowarn(const struct firmware **fw, const char *name, struct device *dev)
 {
 	struct firmware *found;
@@ -186,6 +198,7 @@ int firmware_request_nowarn(const struct firmware **fw, const char *name, struct
 
 	(void)dev;
 	*fw = NULL;
+	name = firmware_basename(name);
 	for (i = 0; i < fw_count; i++) {
 		if (strcmp(fw_registry[i].name, name))
 			continue;
@@ -275,4 +288,18 @@ void dev_printk(const char *level, const struct device *dev, const char *fmt, ..
 	vsnprintf(line, sizeof(line), fmt, args);
 	va_end(args);
 	_printk("lkpi: %s", line);
+}
+
+const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list)
+{
+	(void)list;
+	return NULL;
+}
+
+void dev_coredumpv(struct device *dev, void *data, size_t datalen, gfp_t gfp)
+{
+	(void)dev;
+	(void)datalen;
+	(void)gfp;
+	vfree(data);
 }

@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import arch.arch
+import sync.atomic
+import arch.cpu
+import arch.x86_64.fpu
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.kstate
+import mm.mmframe
+import sched.prstate
+import sched.ptstate
+import serial
+import sched.taskconst
+import sched.taskslot
+import sched.sched.schedbase
+import sched.sched.schedcpu
+
+const V_GUARD: u64 = 57
+
+const V_TASK_MAIN: u64 = 62
+
+fn ring3_report(state: u64) {
+    var s_p: [u8; 9] = "r3: pid=\0"
+    var s_k: [u8; 8] = "  core=\0"
+    var s_m: [u8; 8] = "  mask=\0"
+    var s_n: [u8; 5] = "  n=\0"
+    var s_r: [u8; 9] = "  runs=\0\0"
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 1
+    var all_mask: u64 = 0
+    var proc_count: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_USER
+        && taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE {
+            let m: u64 = schedcpu.tc_get(state, i, schedbase.TC_MASK)
+            all_mask = all_mask | m
+            proc_count = proc_count + 1
+            let z: u64 = serial.line_at()
+            serial.puts((&s_p[0]) as u64)
+            serial.dec(taskslot.tget(state, i, taskconst.T_PID))
+            serial.puts((&s_k[0]) as u64)
+            serial.dec(schedcpu.tc_get(state, i, schedbase.TC_CPU))
+            serial.puts((&s_m[0]) as u64)
+            serial.hex(m)
+            serial.puts((&s_n[0]) as u64)
+            serial.dec(schedcpu.bits_in(m))
+            serial.puts((&s_r[0]) as u64)
+            serial.dec(taskslot.tget(state, i, taskconst.T_RUNS))
+            serial.nl()
+            serial.line_clear(z)
+        }
+        i = i + 1
+    }
+    let z2: u64 = serial.line_at()
+    var s_g: [u8; 12] = "r3: procs=\0\0"
+    var s_gk: [u8; 9] = "  cores=\0"
+    var s_gn: [u8; 5] = "  n=\0"
+    var s_gf: [u8; 12] = "  foreign=\0\0"
+    var s_ga: [u8; 7] = "  all=\0"
+    serial.puts((&s_g[0]) as u64)
+    serial.dec(proc_count)
+    serial.puts((&s_gk[0]) as u64)
+    serial.hex(all_mask)
+    serial.puts((&s_gn[0]) as u64)
+    serial.dec(schedcpu.bits_in(all_mask))
+    serial.puts((&s_gf[0]) as u64)
+    serial.dec(schedcpu.ring3_foreign(state))
+    serial.puts((&s_ga[0]) as u64)
+    serial.dec(schedbase.ring3_all)
+    serial.nl()
+    serial.line_clear(z2)
+    let z3: u64 = serial.line_at()
+    var s_s: [u8; 14] = "r3: syscalls \0"
+    var s_c: [u8; 3] = " c\0"
+    var s_e: [u8; 2] = "=\0"
+    var s_su: [u8; 8] = "  sum=\0\0"
+    var s_ab: [u8; 9] = "  diff=\0\0"
+    serial.puts((&s_s[0]) as u64)
+    let ks0: u64 = kstate.get(state, ksproc.SYSCALLS)
+    var k: u64 = 0
+    var sum: u64 = 0
+    while k < cpu.count(state) {
+        let v: u64 = cpu.get(state, k, cpu.C_SYSCALLS)
+        sum = sum + v
+        serial.puts((&s_c[0]) as u64)
+        serial.dec(k)
+        serial.puts((&s_e[0]) as u64)
+        serial.dec(v)
+        k = k + 1
+    }
+    serial.puts((&s_su[0]) as u64)
+    serial.dec(sum)
+    serial.puts((&s_ab[0]) as u64)
+    let ks1: u64 = kstate.get(state, ksproc.SYSCALLS)
+    let hi: u64 = ks1 + cpu.count(state)
+    if sum < ks0 {
+        serial.dec(ks0 - sum)
+    } else if sum > hi {
+        serial.dec(sum - hi)
+    } else {
+        serial.dec(0)
+    }
+    serial.nl()
+    serial.line_clear(z3)
+}
+
+fn irq_save() -> u64 {
+    return asm("pushfq\npop rax\ncli", out("rax"))
+}
+
+fn irq_restore(flags: u64) {
+    if (flags & 0x200) != 0 {
+        asm("sti")
+    }
+}
+
+fn trace_push(state: u64, v: u64) {
+    let n: u64 = kstate.get(state, ksproc.TRACE_LEN)
+    if n < ksproc.TRACE_MAX {
+        kstate.set8(state + ksproc.TRACE_OFF + n, (v & 0xFF) as u8)
+        kstate.set(state, ksproc.TRACE_LEN, n + 1)
+    }
+}
+
+fn trace_dump(state: u64, label: u64, limit: u64) {
+    var n: u64 = kstate.get(state, ksproc.TRACE_LEN)
+    if limit != 0 && n > limit {
+        n = limit
+    }
+    serial.puts(label)
+    var i: u64 = 0
+    while i < n {
+        serial.dec(kstate.get8(state + ksproc.TRACE_OFF + i))
+        serial.put(32 as u8)
+        i = i + 1
+    }
+    serial.nl()
+}
+
+fn set_idle(state: u64, i: u64) {
+    kstate.set(state, ksproc.IDLE, i)
+    cpu.set(state, cpu.here(state), cpu.C_IDLE, i)
+}
+
+fn adopt(state: u64, kind: u64, prio: u64, ktop: u64) -> u64 {
+    let vec_area: u64 = fpu.area_new(state)
+    let flags: u64 = irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    var i: u64 = 1
+    var slot: u64 = 0
+    while i < ksproc.MAX_TASKS {
+        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_FREE {
+            slot = i
+            i = ksproc.MAX_TASKS
+        } else {
+            i = i + 1
+        }
+    }
+    if slot == 0 {
+        atomic.lock_give(state, atomic.L_SCHED)
+        irq_restore(flags)
+        fpu.area_free(state, vec_area)
+        return 0
+    }
+    var j: u64 = 0
+    while j < ksproc.TASK_BYTES / 8 {
+        __mmio_write64((taskslot.task_at(state, slot) + j * 8) as *mut u64, 0)
+        j = j + 1
+    }
+    taskslot.tset(state, slot, taskconst.T_PID, kstate.add(state, ksproc.NEXT_PID, 1) - 1)
+    taskslot.tset(state, slot, taskconst.T_BORN, kstate.get(state, ksproc.TICKS))
+    taskslot.tset(state, slot, taskconst.T_FPU, vec_area)
+    taskslot.tset(state, slot, taskconst.T_KTOP, ktop)
+    taskslot.tset(state, slot, taskconst.T_PRIO, prio)
+    taskslot.tset(state, slot, taskconst.T_BUDGET, prio)
+    taskslot.tset(state, slot, taskconst.T_KIND, kind)
+    taskslot.tset(state, slot, taskconst.T_CR3, kstate.get(state, ksmem.KPML4))
+    taskslot.tset(state, slot, taskconst.T_STATE, taskconst.S_RUN)
+    schedcpu.tc_set(state, slot, schedbase.TC_CPU, cpu.here(state))
+    schedcpu.tc_set(state, slot, schedbase.TC_MASK, 1 << cpu.here(state))
+    schedcpu.tc_set(state, slot, 24, 0)
+    schedcpu.tc_set(state, slot, schedbase.TC_AFF, cpu.here(state))
+    clear_signals(state, slot)
+    if slot + 1 > kstate.get(state, ksproc.TASKS) {
+        kstate.set(state, ksproc.TASKS, slot + 1)
+    }
+    atomic.lock_give(state, atomic.L_SCHED)
+    irq_restore(flags)
+    return slot
+}
+
+fn frame_build(state: u64, ktop: u64, entry: u64, a0: u64, a1: u64,
+    a2: u64) -> u64 {
+    let base: u64 = ktop - 144
+    var i: u64 = 0
+    while i < 18 {
+        __mmio_write64((base + i * 8) as *mut u64, 0)
+        i = i + 1
+    }
+    __mmio_write64(base as *mut u64, 0x002)
+    __mmio_write64((base + 72) as *mut u64, a0)
+    __mmio_write64((base + 80) as *mut u64, a1)
+    __mmio_write64((base + 104) as *mut u64, a2)
+    __mmio_write64((base + 128) as *mut u64, entry)
+    __mmio_write64((base + 136) as *mut u64, schedcpu.vector(state, V_GUARD))
+    return base
+}
+
+const CREATE_FAIL_STACK: u64 = 1
+
+const CREATE_FAIL_FPU: u64 = 2
+
+const CREATE_FAIL_SLOT: u64 = 3
+
+fn create_fail_note(state: u64, why: u64) {
+    var s_a: [u8; 28] = "sched: task create failed, \0"
+    var s_b: [u8; 8] = " free=\0\0"
+    var s_c: [u8; 8] = " tasks=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(why)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(mmframe.frames_free(state))
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(kstate.get(state, ksproc.TASKS))
+    serial.nl()
+}
+
+fn stack_run(state: u64, kind: u64) -> u64 {
+    if kind == taskconst.K_USER {
+        return mmframe.frame_run_stack(state, taskconst.KSTACK_FRAMES + 1)
+    }
+    return mmframe.frame_run(state, taskconst.KSTACK_FRAMES + 1)
+}
+
+fn create(state: u64, kind: u64, prio: u64, arg: u64, entry: u64) -> u64 {
+    let raw_base: u64 = stack_run(state, kind)
+    if raw_base == 0 {
+        create_fail_note(state, CREATE_FAIL_STACK)
+        return 0
+    }
+    let stack: u64 = raw_base + mmframe.FRAME_SIZE
+    guard_paint(stack)
+    arch.fill_words(stack + (taskconst.KSTACK_FRAMES - taskconst.PAINT_FRAMES) * mmframe.FRAME_SIZE, taskconst.STACK_PAINT,
+        taskconst.PAINT_FRAMES * mmframe.FRAME_SIZE / 8)
+    let vec_area: u64 = fpu.area_new(state)
+    if vec_area == 0 && fpu.enabled(state) {
+        free_stack(state, stack)
+        create_fail_note(state, CREATE_FAIL_FPU)
+        return 0
+    }
+    let flags: u64 = irq_save()
+    atomic.lock_take(state, atomic.L_SCHED, cpu.here(state))
+    var i: u64 = 1
+    var slot: u64 = 0
+    while i < ksproc.MAX_TASKS {
+        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_FREE {
+            slot = i
+            i = ksproc.MAX_TASKS
+        } else {
+            i = i + 1
+        }
+    }
+    if slot == 0 {
+        atomic.lock_give(state, atomic.L_SCHED)
+        irq_restore(flags)
+        free_stack(state, stack)
+        fpu.area_free(state, vec_area)
+        create_fail_note(state, CREATE_FAIL_SLOT)
+        return 0
+    }
+    let ktop: u64 = stack + taskconst.KSTACK_FRAMES * mmframe.FRAME_SIZE
+    var real_entry: u64 = entry
+    if real_entry == 0 {
+        real_entry = schedcpu.vector(state, V_TASK_MAIN)
+    }
+    var j: u64 = 0
+    while j < ksproc.TASK_BYTES / 8 {
+        __mmio_write64((taskslot.task_at(state, slot) + j * 8) as *mut u64, 0)
+        j = j + 1
+    }
+    taskslot.tset(state, slot, taskconst.T_PID, kstate.add(state, ksproc.NEXT_PID, 1) - 1)
+    taskslot.tset(state, slot, taskconst.T_BORN, kstate.get(state, ksproc.TICKS))
+    taskslot.tset(state, slot, taskconst.T_KSTACK, stack)
+    taskslot.tset(state, slot, taskconst.T_FPU, vec_area)
+    taskslot.tset(state, slot, taskconst.T_KTOP, ktop)
+    taskslot.tset(state, slot, taskconst.T_PRIO, prio)
+    taskslot.tset(state, slot, taskconst.T_BUDGET, prio)
+    taskslot.tset(state, slot, taskconst.T_KIND, kind)
+    taskslot.tset(state, slot, taskconst.T_ARG, arg)
+    taskslot.tset(state, slot, taskconst.T_PARENT, schedcpu.current(state))
+    let par: u64 = schedcpu.current(state)
+    taskslot.tset(state, slot, taskconst.T_UID, taskslot.tget(state, par, taskconst.T_UID))
+    taskslot.tset(state, slot, taskconst.T_GID, taskslot.tget(state, par, taskconst.T_GID))
+    taskslot.tset(state, slot, taskconst.T_EUID, taskslot.tget(state, par, taskconst.T_EUID))
+    taskslot.tset(state, slot, taskconst.T_EGID, taskslot.tget(state, par, taskconst.T_EGID))
+    taskslot.tset(state, slot, taskconst.T_SUID, taskslot.tget(state, par, taskconst.T_SUID))
+    taskslot.tset(state, slot, taskconst.T_SGID, taskslot.tget(state, par, taskconst.T_SGID))
+    taskslot.tset(state, slot, taskconst.T_UMASK, taskslot.tget(state, par, taskconst.T_UMASK))
+    prstate.inherit_fork(state, slot, par)
+    schedcpu.groups_inherit(state, slot, par)
+    let exas: u64 = taskslot.tget(state, par, taskconst.T_EXAS)
+    if exas == taskconst.EXAS_ROOT {
+        schedcpu.root_identity(state, slot)
+    } else if exas != 0 {
+        schedcpu.session_identity(state, slot)
+    }
+    taskslot.tset(state, slot, taskconst.T_CR3, kstate.get(state, ksmem.KPML4))
+    taskslot.tset(state, slot, taskconst.T_CWD, kstate.get(state, ksfs.FS_ROOT))
+    taskslot.tset(state, slot, taskconst.T_RSP, frame_build(state, ktop, real_entry, state,
+            slot, kind))
+    taskslot.tset(state, slot, taskconst.T_STATE, taskconst.S_NEW)
+    if slot + 1 > kstate.get(state, ksproc.TASKS) {
+        kstate.set(state, ksproc.TASKS, slot + 1)
+    }
+    schedcpu.tc_set(state, slot, schedbase.TC_CPU, ksproc.MAX_CPUS)
+    schedcpu.tc_set(state, slot, schedbase.TC_MASK, 0)
+    if kind == taskconst.K_USER && schedbase.ring3_all == 0 {
+        schedcpu.tc_set(state, slot, schedbase.TC_AFF, 0)
+    } else {
+        schedcpu.tc_set(state, slot, schedbase.TC_AFF, taskconst.ANY_CPU)
+    }
+    clear_signals(state, slot)
+    atomic.lock_give(state, atomic.L_SCHED)
+    irq_restore(flags)
+    return slot
+}
+
+const SIG_SLOTS: u64 = 32
+
+const SIG_ENTRY: u64 = 24
+
+fn clear_signals(state: u64, i: u64) {
+    if i >= ksproc.MAX_TASKS {
+        return
+    }
+    let base: u64 = state + ksproc.SIG_OFF + i * (SIG_SLOTS * SIG_ENTRY)
+    var k: u64 = 0
+    while k < (SIG_SLOTS * SIG_ENTRY) / 8 {
+        __mmio_write64((base + k * 8) as *mut u64, 0)
+        k = k + 1
+    }
+    let rt: u64 = state + ksproc.SIGRT_OFF + i * ksproc.SIGRT_TASK
+    var q: u64 = 0
+    while q < ksproc.SIGRT_TASK / 8 {
+        __mmio_write64((rt + q * 8) as *mut u64, 0)
+        q = q + 1
+    }
+    taskslot.tset(state, i, taskconst.T_SIGPEND, 0)
+    taskslot.tset(state, i, taskconst.T_SIGMASK, 0)
+    taskslot.tset(state, i, taskconst.T_SIGRET, 0)
+    taskslot.tset(state, i, taskconst.T_ALARM, 0)
+    taskslot.tset(state, i, taskconst.T_ITIV, 0)
+    taskslot.tset(state, i, taskconst.T_ALTSP, 0)
+    taskslot.tset(state, i, taskconst.T_ALTSZ, 0)
+    taskslot.tset(state, i, taskconst.T_SUSP, 0)
+    taskslot.tset(state, i, taskconst.T_STOPSIG, 0)
+    taskslot.tset(state, i, taskconst.T_SIGLAST, 0)
+    ptstate.clear(i)
+    let pid: u64 = taskslot.tget(state, i, taskconst.T_PID)
+    taskslot.tset(state, i, taskconst.T_PGID, pid)
+    taskslot.tset(state, i, taskconst.T_SID, pid)
+    taskslot.tset(state, i, taskconst.T_TGID, pid)
+}
+
+fn free_stack(state: u64, stack: u64) {
+    if stack == 0 {
+        return
+    }
+    mmframe.frame_free_run(state, mmframe.phys(stack - mmframe.FRAME_SIZE), taskconst.KSTACK_FRAMES + 1)
+}
+
+fn guard_paint(stack: u64) {
+    arch.fill_words(stack - mmframe.FRAME_SIZE, schedbase.GUARD_PAINT, mmframe.FRAME_SIZE / 8)
+}
+
+fn guard_broken(state: u64, i: u64) -> bool {
+    let stack: u64 = taskslot.tget(state, i, taskconst.T_KSTACK)
+    if stack == 0 {
+        return false
+    }
+    let g: u64 = stack - mmframe.FRAME_SIZE
+    if __mmio_read64((stack - 8) as *mut u64) != schedbase.GUARD_PAINT {
+        return true
+    }
+    return __mmio_read64(g as *mut u64) != schedbase.GUARD_PAINT
+}

@@ -258,7 +258,7 @@ its task record (`sched.T_ORIGIN`, rules in `kernel/sched/origin.fi`):
 
 **The user** is an unlabelled sender whose uid is 0 *or the uid of the
 person who signed in* (round ACTION-BUS-3). On a real device `glogin`
-drops the session to the person's own uid (justin, 1000) after entering
+drops the session to the person's own uid (tester, 1000) after entering
 it in the kernel (`SYS_SPERRE` op 7, root only, once); until this round
 only uid 0 counted, so the one human at the machine could neither
 confirm nor grant. Another person's uid (mara, 1001) is still not the
@@ -623,8 +623,8 @@ lines -- was dry-run by the same client in the last 60 s. One dry run
 pays for one call; a dry run of plan-b does not pay for plan-c. The
 check comes before a call is parked, so the human is never asked about
 something nobody looked at first. `act whoami` says `dry_first=yes`, so
-an agent knows. On Justin's personal image `/bin/act` is on the bridge's
-command list (`/root/abbilder/justin-permissions.conf`).
+an agent knows. On the Boss's test image `/bin/act` is on the bridge's
+command list (`/root/abbilder/tester-permissions.conf`).
 
 ### 9.3 Automations ("Baukasten", like Shortcuts) — **yes, built as a client (AB-011)**
 An automation is a file: trigger (event, time, manual), steps (action

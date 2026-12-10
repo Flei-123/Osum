@@ -24,5 +24,5 @@ ld -r -o "$OUT/linuxkpiwifi.o" "${shim_objs[@]}"
 ld -r -o "$OUT/wififake_drv.o" "${drv_objs[@]}"
 python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --ksym kernel/lib/ksym.fi \
 	"$OUT/linuxkpiwifi.o" "$OUT/wififake_drv.o"
-python3 -I tools/module/mkomod.py bauen "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
-python3 -I tools/module/mkomod.py bauen "$OUT/wififake_drv.o" "$OUT/wififake_drv.omod" --name wififake --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/linuxkpiwifi.o" "$OUT/linuxkpiwifi.omod" --name linuxkpiwifi --abi 1
+python3 -I tools/module/mkomod.py build "$OUT/wififake_drv.o" "$OUT/wififake_drv.omod" --name wififake --abi 1

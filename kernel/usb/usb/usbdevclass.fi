@@ -1,0 +1,1067 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import usbnet.ax88772_drv
+import drv.bt.btusb
+import usbnet.ch397
+import drv.usb.chdiag
+import drv.hid.hidin
+import drv.hid.hidmode
+import drv.hid.hidrep
+import touchev.inmode
+import drv.hid.inreg
+import lib.kstate
+import usbnet.ncm
+import libc.numeric
+import touchev.quirk
+import libc.regio
+import usbnet.rndis
+import serial
+import sched.time
+import usb.usb.usbbase
+import drv.net.usbnet.usbnet
+import drv.usb.usbwin
+import drv.usb.xhci
+import usb.usb.usbdevbase
+import usb.usb.usbdevenum
+
+const REPORT_OFF: u64 = 0x55400
+
+const REPORT_BYTES: u64 = 64
+
+const D_PREV: u64 = 120
+
+const D_ROHW: u64 = 296
+
+const D_ROHN: u64 = 304
+
+const S_ISOA: u64 = 0x1F8 // dci | iface << 8 | alt << 16 | binterval << 24 | wMaxPacketSize << 32 (0 = none found)
+
+const ISO_BUF_OFF: u64 = 0x56A00 // 8 packet buffers of 192 bytes (48 kHz, 16 bit, stereo, 1 ms)
+
+const ISO_BUFS: u64 = 8
+
+const ISO_PKT: u64 = 192
+
+const ISO_TDS: u64 = 200
+
+// Linux waits up to 5 s per RNDIS control message; phones answer INITIALIZE late and the bounded net-lock wait
+// (usbnet.NET_WAIT_MS) must not apply to bring-up.
+const RNDIS_INIT_WAIT_MS: u64 = 5000
+
+const RNDIS_POLL_PAUSE_US: u64 = 40000
+
+fn endpoints(state: u64, d: u64) -> bool {
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    var top: u64 = 1
+    var add: u64 = 1
+    let ic: u64 = xhci.in_control(state)
+    regio.zero64(xhci.in_ep(state, 1), 31 * xhci.ctx_size(state))
+
+    let idci: u64 = usbdevenum.dg(state, d, usbbase.D_INTDCI)
+    if idci != 0 {
+        let i: u64 = xhci.ep_open(state, slot, idci)
+        if i >= xhci.MAX_EP {
+            return false
+        }
+        usbdevenum.build_ep(state, idci, 7, usbdevenum.dg(state, d, usbbase.D_INTMPS),
+            usbdevenum.interval_of(usbdevenum.dg(state, d, usbbase.D_SPEED), usbdevenum.dg(state, d, usbbase.D_INTIVL)),
+            xhci.ep_ring(state, i), usbdevenum.dg(state, d, usbbase.D_INTMPS))
+        add = add | (1 << idci)
+        if idci > top {
+            top = idci
+        }
+    }
+    let sdci: u64 = usbdevenum.dg(state, d, usbbase.D_SIBDCI)
+    if sdci != 0 {
+        let sinfo: u64 = usbdevenum.dg(state, d, usbbase.D_SIBINFO)
+        let sm: u64 = sinfo & 0xFFFF
+        let si: u64 = xhci.ep_open(state, slot, sdci)
+        if si >= xhci.MAX_EP {
+            return false
+        }
+        usbdevenum.build_ep(state, sdci, 7, sm, usbdevenum.interval_of(usbdevenum.dg(state, d, usbbase.D_SPEED), (sinfo >> 16) & 0xFF),
+            xhci.ep_ring(state, si), sm)
+        add = add | (1 << sdci)
+        if sdci > top {
+            top = sdci
+        }
+    }
+    let indci: u64 = usbdevenum.dg(state, d, usbbase.D_INDCI)
+    if indci != 0 {
+        let i: u64 = xhci.ep_open(state, slot, indci)
+        if i >= xhci.MAX_EP {
+            return false
+        }
+        usbdevenum.build_ep(state, indci, 6, usbdevenum.dg(state, d, usbbase.D_BULKMPS), 0,
+            xhci.ep_ring(state, i), 512)
+        add = add | (1 << indci)
+        if indci > top {
+            top = indci
+        }
+    }
+    let outdci: u64 = usbdevenum.dg(state, d, usbbase.D_OUTDCI)
+    if outdci != 0 {
+        let i: u64 = xhci.ep_open(state, slot, outdci)
+        if i >= xhci.MAX_EP {
+            return false
+        }
+        usbdevenum.build_ep(state, outdci, 2, usbdevenum.dg(state, d, usbbase.D_BULKMPS), 0,
+            xhci.ep_ring(state, i), 512)
+        add = add | (1 << outdci)
+        if outdci > top {
+            top = outdci
+        }
+    }
+    // r813: the isochronous endpoint of the test driver.
+    if (usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_ISOTEST || usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_UAUDIO
+        || usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_UVC) && usbdevenum.g(state, S_ISOA) != 0 {
+        let a: u64 = usbdevenum.g(state, S_ISOA)
+        let adci: u64 = a & 0xFF
+        let i: u64 = xhci.isoc_open(state, slot, adci, usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_UVC, usbdevenum.dg(state, d, usbbase.D_SPEED),
+            (a >> 32) & 0xFFFF, 0, 0, (a >> 24) & 0xFF)
+        if i >= xhci.MAX_EP || !xhci.isoc_fill_ctx(state, slot, adci) {
+            return false
+        }
+        add = add | (1 << adci)
+        if adci > top {
+            top = adci
+        }
+    }
+    if usbdevenum.ch_int_wanted(state, d) {
+        let cv: u64 = usbdevenum.g(state, usbbase.S_CHINT)
+        let cdci: u64 = cv & 255
+        let ci: u64 = xhci.ep_open(state, slot, cdci)
+        if ci < xhci.MAX_EP {
+            let cmps: u64 = (cv >> 8) & 0xFFFF
+            usbdevenum.build_ep(state, cdci, 7, cmps, usbdevenum.interval_of(usbdevenum.dg(state, d, usbbase.D_SPEED), (cv >> 24) & 255),
+                xhci.ep_ring(state, ci), cmps)
+            add = add | (1 << cdci)
+            if cdci > top {
+                top = cdci
+            }
+            usbdevenum.s(state, usbbase.S_CHINT, cv | usbdevbase.CH_INT_OPEN)
+        }
+    }
+    usbdevenum.build_slot(state, d, top)
+    usbdevenum.wr32(ic, 0)
+    usbdevenum.wr32(ic + 4, add)
+    let crc: u64 = xhci.configure_endpoint(state, slot)
+    if crc != xhci.CC_SUCCESS && sdci != 0 {
+        usbdevenum.ds(state, d, usbbase.D_SIBDCI, 0)
+        return endpoints(state, d)
+    }
+    if crc != xhci.CC_SUCCESS && (usbdevenum.g(state, usbbase.S_CHINT) & usbdevbase.CH_INT_OPEN) != 0 {
+        usbdevenum.s(state, usbbase.S_CHINT, (usbdevenum.g(state, usbbase.S_CHINT) & 0xFFFFFFFF) | usbdevbase.CH_INT_FAILED)
+        return endpoints(state, d)
+    }
+    return crc == xhci.CC_SUCCESS
+}
+
+fn drop_dev(state: u64, d: u64) {
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    if slot != 0 && usbdevenum.dg(state, d, usbbase.D_SIBOF) == 0 {
+        xhci.forget_slot(state, slot)
+        xhci.slot_disable(state, slot)
+        xhci.dcbaa_set(state, slot, 0)
+    }
+    regio.zero64(usbdevenum.dev_at(state, d), usbbase.DEV_BYTES)
+}
+
+// ------------------------------------------------------- die Zuordnung
+
+fn dev_suitable(state: u64, e: u64) -> bool {
+    if e == 0 {
+        return false
+    }
+    let d: u64 = e - 1
+    if d >= usbbase.MAX_DEV {
+        return false
+    }
+    return usbdevenum.dg(state, d, usbbase.D_USED) != 0 && usbdevenum.dg(state, d, usbbase.D_INTDCI) != 0
+}
+
+fn kbd_suitable(state: u64) -> bool {
+    return dev_suitable(state, usbdevenum.g(state, usbbase.S_KBD))
+}
+
+fn mouse_works(state: u64) -> bool {
+    return dev_suitable(state, usbdevenum.g(state, usbbase.S_MOUSE))
+}
+
+// ============================================================ r813: isoc test bed
+//
+// Scan the configuration for the first audio STREAMING interface (class 01,
+// subclass 02) alternate setting >= 1 that has an isochronous OUT endpoint, and
+// remember it packed in S_ISOA. QEMU `usb-audio` offers exactly that (alt 1,
+// 192 bytes per 1 ms frame, full speed).
+fn iso_data(state: u64, d: u64, buf: u64, total: u64) {
+    usbdevenum.s(state, S_ISOA, 0)
+    var at: u64 = 0
+    var iface: u64 = 0
+    var alt: u64 = 0
+    var mine: bool = false
+    while at + 2 <= total {
+        let len: u64 = usbdevenum.b8(buf, at)
+        let kind: u64 = usbdevenum.b8(buf, at + 1)
+        if len < 2 || at + len > total {
+            at = total
+        } else {
+            if kind == 4 && len >= 9 {
+                iface = usbdevenum.b8(buf, at + 2)
+                alt = usbdevenum.b8(buf, at + 3)
+                mine = usbdevenum.b8(buf, at + 5) == 1 && usbdevenum.b8(buf, at + 6) == 2 && alt != 0
+                    && usbdevenum.g(state, S_ISOA) == 0
+            } else if kind == 5 && len >= 7 && mine {
+                let addr: u64 = usbdevenum.b8(buf, at + 2)
+                if (usbdevenum.b8(buf, at + 3) & 3) == 1 && (addr & 0x80) == 0 {
+                    let dci: u64 = (addr & 0xF) * 2
+                    usbdevenum.s(state, S_ISOA, dci | (iface << 8) | (alt << 16)
+                        | (usbdevenum.b8(buf, at + 6) << 24) | (usbdevenum.b16(buf, at + 4) << 32))
+                    mine = false
+                }
+            }
+            at = at + len
+        }
+    }
+}
+
+// Fill one packet buffer with a 1 kHz square wave (48 frames per period, 16 bit stereo).
+fn iso_fill(state: u64, n: u64) {
+    let p: u64 = usbwin.at(state, ISO_BUF_OFF) + (n % ISO_BUFS) * ISO_PKT
+    var f: u64 = 0
+    while f < 48 {
+        var v: u64 = 0x1F40
+        if f >= 24 {
+            v = 0xE0C0
+        }
+        usbdevenum.wr32(p + f * 4, v | (v << 16))
+        f = f + 1
+    }
+}
+
+// Select the streaming alt setting, then feed ISO_TDS TDs (one per frame) and
+// count what the controller reports. One status line on the serial port.
+fn iso_start(state: u64, d: u64) {
+    var s_head: [u8; 16] = "usb: isoc alt=\0\0"
+    var s_fail: [u8; 18] = "usb: isoc failed\0\0"
+    var s_q: [u8; 9] = " queued=\0"
+    var s_e: [u8; 9] = " events=\0"
+    var s_b: [u8; 8] = " bytes=\0"
+    var s_u: [u8; 8] = " under=\0"
+    var s_m: [u8; 9] = " missed=\0"
+    var s_x: [u8; 6] = " err=\0"
+    var s_mps: [u8; 6] = " mps=\0"
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let a: u64 = usbdevenum.g(state, S_ISOA)
+    if a == 0 {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    let dci: u64 = a & 0xFF
+    if xhci.control(state, slot, 0x01, 0x0B, (a >> 16) & 0xFF, (a >> 8) & 0xFF,
+        0, 0, false) < 0 {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    var n: u64 = 0
+    var spin: u64 = 0
+    while n < ISO_BUFS {
+        iso_fill(state, n)
+        if xhci.isoc_queue(state, slot, dci, usbwin.at(state, ISO_BUF_OFF) + n * ISO_PKT, ISO_PKT) {
+            n = n + 1
+        } else {
+            n = ISO_BUFS
+        }
+    }
+    n = xhci.isoc_stat(state, slot, dci, xhci.ISO_QUEUED)
+    while spin < 4000 && xhci.isoc_stat(state, slot, dci, xhci.ISO_EVENTS) < ISO_TDS {
+        xhci.drain(state)
+        while n < ISO_TDS && xhci.isoc_pending(state, slot, dci) < ISO_BUFS {
+            iso_fill(state, n)
+            if !xhci.isoc_queue(state, slot, dci, usbwin.at(state, ISO_BUF_OFF) + (n % ISO_BUFS) * ISO_PKT, ISO_PKT) {
+                break
+            }
+            n = n + 1
+        }
+        xhci.udelay(state, 500)
+        spin = spin + 1
+    }
+    xhci.drain(state)
+    serial.puts((&s_head[0]) as u64)
+    serial.dec((a >> 16) & 0xFF)
+    serial.puts((&s_mps[0]) as u64)
+    serial.dec((a >> 32) & 0x7FF)
+    serial.puts((&s_q[0]) as u64)
+    serial.dec(xhci.isoc_stat(state, slot, dci, xhci.ISO_QUEUED))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(xhci.isoc_stat(state, slot, dci, xhci.ISO_EVENTS))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(xhci.isoc_stat(state, slot, dci, xhci.ISO_BYTES))
+    serial.puts((&s_u[0]) as u64)
+    serial.dec(xhci.isoc_stat(state, slot, dci, xhci.ISO_UNDER))
+    serial.puts((&s_m[0]) as u64)
+    serial.dec(xhci.isoc_stat(state, slot, dci, xhci.ISO_MISSED))
+    serial.puts((&s_x[0]) as u64)
+    serial.dec(xhci.isoc_stat(state, slot, dci, xhci.ISO_ERR))
+    serial.nl()
+}
+
+// L-015: bring a CDC-ECM function up. MAC from the string descriptor,
+// SET_INTERFACE to the data alternate setting, then hand the slot and the
+// bulk endpoints to the network driver.
+fn ecm_start(state: u64, d: u64) {
+    var s_ok: [u8; 17] = "usb: ecm mac=ok\0\0"
+    var s_bad: [u8; 17] = "usb: ecm failed \0"
+    var s_mac: [u8; 10] = "usb: ecm \0"
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let buf: u64 = usbwin.at(state, usbbase.DESC_OFF)
+    regio.zero64(buf, 64)
+    let n: i64 = xhci.control(state, slot, 0x80, usbbase.REQ_GET_DESCRIPTOR,
+        (3 << 8) | usbdevenum.dg(state, d, usbdevbase.D_MACSTR), 0x0409, 64, buf, true)
+    var macb: u64 = usbwin.at(state, usbbase.DESC_OFF) + 128
+    regio.zero64(macb, 8)
+    if n < 26 || usbdevenum.dg(state, d, usbdevbase.D_MACSTR) == 0
+        || !rndis.cdc_mac_from_string(buf, n as u64, macb) {
+        serial.puts((&s_bad[0]) as u64)
+        serial.puts((&s_mac[0]) as u64)
+        serial.nl()
+        return
+    }
+    if xhci.control(state, slot, 0x01, 0x0B, usbdevenum.dg(state, d, usbdevbase.D_DATAALT),
+        usbdevenum.dg(state, d, usbdevbase.D_DATAIF), 0, 0, false) < 0 {
+        serial.puts((&s_bad[0]) as u64)
+        serial.nl()
+        return
+    }
+    var mac: u64 = 0
+    var i: u64 = 0
+    while i < 6 {
+        mac = mac | (usbdevenum.b8(macb, i) << (i * 8))
+        i = i + 1
+    }
+    if !usbnet.attach(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), usbdevenum.dg(state, d, usbbase.D_OUTDCI),
+        usbdevenum.dg(state, d, usbbase.D_BULKMPS), mac) {
+        serial.puts((&s_bad[0]) as u64)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_mac[0]) as u64)
+    usbdevenum.hex2(mac & 0xFF)
+    var k: u64 = 1
+    while k < 6 {
+        serial.put(58 as u8)
+        usbdevenum.hex2((mac >> (k * 8)) & 0xFF)
+        k = k + 1
+    }
+    serial.nl()
+}
+
+// r811: RNDIS. The bulk pipes live in the DATA interface (class 0A), normally in alternate setting 0 (QEMU, Android);
+// an alternate setting >= 1 is taken when that is where the pipes are. The data interface comes from the union
+// descriptor, else it is the interface behind the control interface. The notification endpoint is not used
+// (responses are fetched by polling GET_ENCAPSULATED_RESPONSE).
+fn rndis_data(state: u64, d: u64, buf: u64, total: u64) {
+    usbdevenum.ds(state, d, usbbase.D_INTDCI, 0)
+    usbdevenum.ds(state, d, usbbase.D_INDCI, 0)
+    usbdevenum.ds(state, d, usbbase.D_OUTDCI, 0)
+    usbdevenum.ds(state, d, usbdevbase.D_DATAALT, 0)
+    var dif: u64 = usbdevenum.dg(state, d, usbdevbase.D_DATAIF)
+    if dif == 0 {
+        dif = usbdevenum.dg(state, d, usbbase.D_IFACE) + 1
+    }
+    usbdevenum.ds(state, d, usbdevbase.D_DATAIF, dif)
+    var at: u64 = 0
+    var mine: bool = false
+    while at + 2 <= total {
+        let len: u64 = usbdevenum.b8(buf, at)
+        let kind: u64 = usbdevenum.b8(buf, at + 1)
+        if len < 2 || at + len > total {
+            at = total
+        } else {
+            if kind == 4 && len >= 9 {
+                mine = usbdevenum.b8(buf, at + 2) == dif && usbdevenum.b8(buf, at + 5) == 0x0A
+                    && usbdevenum.dg(state, d, usbbase.D_INDCI) == 0 && usbdevenum.b8(buf, at + 4) >= 2
+                if mine {
+                    usbdevenum.ds(state, d, usbdevbase.D_DATAALT, usbdevenum.b8(buf, at + 3))
+                }
+            } else if kind == 5 && len >= 7 && mine {
+                usbdevenum.take_ep(state, d, buf, at)
+            }
+            at = at + len
+        }
+    }
+}
+
+// One RNDIS control exchange: SEND_ENCAPSULATED_COMMAND with `n` bytes at `cmd`, then poll
+// GET_ENCAPSULATED_RESPONSE until the answer of type `want` (completion type) arrives. Indications and
+// keepalives in between are skipped. Returns the answer length (0 = none/invalid); the answer is at `rsp`.
+fn rndis_exchange(state: u64, d: u64, cmd: u64, n: u64, rsp: u64, want: u64) -> u64 {
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let iface: u64 = usbdevenum.dg(state, d, usbbase.D_IFACE)
+    if xhci.control(state, slot, 0x21, 0x00, 0, iface, n, cmd, false) < 0 {
+        return 0
+    }
+    var tries: u64 = 0
+    while tries < 64 {
+        regio.zero64(rsp, 128)
+        let got: i64 = xhci.control(state, slot, 0xA1, 0x01, 0, iface, 128, rsp, true)
+        if got == 0 - 2 || got == 0 - 4 {
+            return 0
+        }
+        if got >= 12 && rndis.msg_type(rsp, got as u64) == want {
+            return rndis.msg_len(rsp, got as u64)
+        }
+        xhci.udelay(state, RNDIS_POLL_PAUSE_US)
+        tries = tries + 1
+    }
+    return 0
+}
+
+// r811: bring an RNDIS function up: INITIALIZE, QUERY permanent MAC, SET packet filter, then hand the slot and
+// the bulk pipes to the network driver (mode RNDIS).
+fn rndis_start(state: u64, d: u64) {
+    let old_wait: u64 = xhci.set_wait_ms(RNDIS_INIT_WAIT_MS)
+    rndis_bring_up(state, d)
+    xhci.set_wait_ms(old_wait)
+}
+
+fn rndis_bring_up(state: u64, d: u64) {
+    var s_bad: [u8; 19] = "usb: rndis failed \0"
+    var s_mac: [u8; 12] = "usb: rndis \0"
+    var s_step: [u8; 7] = "step=\0\0"
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let cmd: u64 = usbwin.at(state, usbbase.DESC_OFF)
+    let rsp: u64 = usbwin.at(state, usbbase.DESC_OFF) + 192
+    var step: u64 = 0
+    regio.zero64(cmd, 160)
+    var n: u64 = rndis.build_init(cmd, 1, usbnet.RNDIS_RX_BUF)
+    var l: u64 = rndis_exchange(state, d, cmd, n, rsp, rndis.MSG_INIT_C)
+    step = 1
+    var ok: bool = l != 0 && rndis.init_c_ok(rsp, l)
+    if ok {
+        step = 2
+        regio.zero64(cmd, 64)
+        n = rndis.build_query(cmd, 2, rndis.OID_802_3_PERMANENT_ADDRESS)
+        l = rndis_exchange(state, d, cmd, n, rsp, rndis.MSG_QUERY_C)
+        ok = l != 0 && rndis.query_c_info_len(rsp, l) == 6
+    }
+    var mac: u64 = 0
+    if ok {
+        let off: u64 = rndis.query_c_info_off(rsp, l)
+        var i: u64 = 0
+        while i < 6 {
+            mac = mac | (usbdevenum.b8(rsp, off + i) << (i * 8))
+            i = i + 1
+        }
+        step = 3
+        regio.zero64(cmd, 64)
+        n = rndis.build_set_filter(cmd, 3,
+            rndis.FILTER_DIRECTED | rndis.FILTER_MULTICAST | rndis.FILTER_BROADCAST)
+        l = rndis_exchange(state, d, cmd, n, rsp, rndis.MSG_SET_C)
+        ok = l != 0 && rndis.msg_status(rsp, l) == rndis.STATUS_SUCCESS
+    }
+    if ok && usbdevenum.dg(state, d, usbdevbase.D_DATAALT) != 0 {
+        step = 4
+        ok = xhci.control(state, slot, 0x01, 0x0B, usbdevenum.dg(state, d, usbdevbase.D_DATAALT),
+            usbdevenum.dg(state, d, usbdevbase.D_DATAIF), 0, 0, false) >= 0
+    }
+    if ok {
+        step = 5
+        ok = usbnet.attach_rndis(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), usbdevenum.dg(state, d, usbbase.D_OUTDCI),
+            usbdevenum.dg(state, d, usbbase.D_BULKMPS), mac, usbdevenum.dg(state, d, usbbase.D_IFACE))
+    }
+    if !ok {
+        serial.puts((&s_bad[0]) as u64)
+        serial.puts((&s_step[0]) as u64)
+        serial.dec(step)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_mac[0]) as u64)
+    usbdevenum.hex2(mac & 0xFF)
+    var k: u64 = 1
+    while k < 6 {
+        serial.put(58 as u8)
+        usbdevenum.hex2((mac >> (k * 8)) & 0xFF)
+        k = k + 1
+    }
+    serial.nl()
+}
+
+// LW-1a: bring a WCH CH336-family dongle up. Vendor control reads (lib/usbnet/ch397.fi: REQ_INFO, REQ_READ_REG)
+// give the chip info and the MAC; the bulk pipes come from the interface descriptor (`parse`). HYPOTHESIS: the
+// register map is from one out-of-tree driver and not yet confirmed on a real chip, so nothing is written to the chip.
+// Serial lines: `usb: ch336 info=<8 octets>`, `usb: ch336 <mac>`, or `usb: ch336 failed step=N` (1 info, 2 mac, 3 attach).
+fn bt_start(state: u64, d: u64) {
+    let dci: u64 = usbdevenum.dg(state, d, usbbase.D_INTDCI)
+    usbdevenum.ds(state, d, usbbase.D_INTDCI, 0)
+    if dci == 0 {
+        return
+    }
+    btusb.set_vendor(usbdevenum.dg(state, d, usbbase.D_VID))
+    btusb.bulk_eps(usbdevenum.dg(state, d, usbbase.D_INDCI), usbdevenum.dg(state, d, usbbase.D_OUTDCI))
+    let _ok: bool = btusb.attach(state, usbdevenum.dg(state, d, usbbase.D_SLOT), dci)
+}
+
+fn ch336_start(state: u64, d: u64) {
+    var s_bad: [u8; 18] = "usb: ch336 failed\0"
+    var s_step: [u8; 7] = "step=\0\0"
+    var s_inf: [u8; 17] = "usb: ch336 info=\0"
+    var s_mac: [u8; 11] = "usb: ch336\0"
+    var s_ms: [u8; 23] = "usb: ch336 bringup ms=\0"
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let buf: u64 = usbwin.at(state, usbbase.DESC_OFF)
+    let started: u64 = time.tsc()
+    var step: u64 = 1
+    usbdevenum.s(state, usbdevbase.S_CHDEV, d + 1)
+    usbdevenum.s(state, usbdevbase.S_CHSTEP, 1)
+    chdiag.bump(state, chdiag.F_STARTS)
+    chdiag.set64(state, chdiag.F_START, usbdevenum.dg(state, d, usbbase.D_INDCI) | (usbdevenum.dg(state, d, usbbase.D_OUTDCI) << 8)
+        | ((usbdevenum.g(state, usbbase.S_CHINT) & 255) << 16) | (usbdevenum.dg(state, d, usbbase.D_BULKMPS) << 24)
+        | (usbdevenum.dg(state, d, usbbase.D_IFACE) << 40) | (usbdevenum.dg(state, d, usbdevbase.D_DATAALT) << 48) | (usbdevenum.dg(state, d, usbbase.D_CONFIG) << 56))
+    chdiag.set64(state, chdiag.F_REC, (d + 1) | (slot << 8) | (usbdevenum.dg(state, d, usbbase.D_SPEED) << 16))
+    usbdevenum.ch_set_interface(state, d, slot)
+    regio.zero64(buf, 64)
+    var ok: bool = xhci.control(state, slot, 0xC0, ch397.REQ_INFO, 0, 0, 8, buf, true) >= 8
+    xhci.udelay(state, 10000)
+    var fwver: u64 = 0
+    if ok {
+        fwver = usbdevenum.b8(buf, 2)
+        serial.puts((&s_inf[0]) as u64)
+        var k: u64 = 0
+        while k < 8 {
+            usbdevenum.hex2(usbdevenum.b8(buf, k))
+            k = k + 1
+        }
+        serial.nl()
+        step = 2
+        usbdevenum.s(state, usbdevbase.S_CHSTEP, 2)
+        regio.zero64(buf, 64)
+        let lo: u64 = ch397.REG_MAC_L
+        ok = xhci.control(state, slot, 0xC0, ch397.REQ_READ_REG, lo & 0xFFFF, lo >> 16, 4, buf, true) >= 4
+        xhci.udelay(state, 10000)
+        if ok {
+            let hi: u64 = ch397.REG_MAC_H
+            ok = xhci.control(state, slot, 0xC0, ch397.REQ_READ_REG, hi & 0xFFFF, hi >> 16, 2, buf + 8, true) >= 2
+            xhci.udelay(state, 10000)
+        }
+    }
+    var mac: u64 = 0
+    if ok {
+        var i: u64 = 0
+        while i < 4 {
+            mac = mac | (usbdevenum.b8(buf, i) << (i * 8))
+            i = i + 1
+        }
+        mac = mac | (usbdevenum.b8(buf, 8) << 32) | (usbdevenum.b8(buf, 9) << 40)
+        ok = mac != 0 && (mac & 1) == 0
+    }
+    if ok {
+        step = 3
+        usbdevenum.s(state, usbdevbase.S_CHSTEP, 3)
+        ok = usbnet.attach_ch336(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), usbdevenum.dg(state, d, usbbase.D_OUTDCI),
+            usbdevenum.dg(state, d, usbbase.D_BULKMPS), mac)
+    }
+    if ok {
+        step = 4
+        usbdevenum.s(state, usbdevbase.S_CHSTEP, 4)
+        ok = usbnet.ch_bringup(state, fwver, usbdevenum.ch_int_info(state))
+    }
+    if ok {
+        usbdevenum.s(state, usbdevbase.S_CHSTEP, 4 | (1 << 8))
+    } else {
+        usbdevenum.s(state, usbdevbase.S_CHSTEP, step | (2 << 8))
+    }
+    let khz: u64 = time.khz(state)
+    if khz != 0 {
+        serial.puts((&s_ms[0]) as u64)
+        serial.dec(time.since(started) / khz)
+        serial.nl()
+    }
+    if !ok {
+        serial.puts((&s_bad[0]) as u64)
+        serial.puts((&s_step[0]) as u64)
+        serial.dec(step)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_mac[0]) as u64)
+    serial.put(32 as u8)
+    usbdevenum.hex2(mac & 0xFF)
+    var q: u64 = 1
+    while q < 6 {
+        serial.put(58 as u8)
+        usbdevenum.hex2((mac >> (q * 8)) & 0xFF)
+        q = q + 1
+    }
+    serial.nl()
+}
+
+fn ax_ctl(state: u64, slot: u64, bm: u64, req: u64, value: u64, index: u64, len: u64, buf: u64) -> i64 {
+    return xhci.control(state, slot, bm, req, value, index, len, buf, bm >= 0x80)
+}
+
+fn ax_delay(state: u64, us: u64) {
+    xhci.udelay(state, us)
+}
+
+// r1607: bring an ASIX AX88772/772B dongle up (lib/usbnet/ax88772_drv.fi sequence, host gate tools/ax88772drv with a fake device).
+// Serial lines: `usb: ax88772 <mac>` or `usb: ax88772 failed step=N` (1 phy .. 8 rx on, 9 MAC implausible, 10 attach).
+fn ax88772_start(state: u64, d: u64) {
+    var s_bad: [u8; 20] = "usb: ax88772 failed\0"
+    var s_step: [u8; 7] = "step=\0\0"
+    var s_mac: [u8; 13] = "usb: ax88772\0"
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    var step: u64 = 0
+    let mac: u64 = ax88772_drv.bringup(state, slot, ax_ctl, ax_delay, usbwin.at(state, usbbase.DESC_OFF), &step)
+    var ok: bool = mac != 0
+    if ok {
+        step = 10
+        ok = usbnet.attach_ax88772(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), usbdevenum.dg(state, d, usbbase.D_OUTDCI), usbdevenum.dg(state, d, usbbase.D_BULKMPS), mac)
+    }
+    if !ok {
+        serial.puts((&s_bad[0]) as u64)
+        serial.put(32 as u8)
+        serial.puts((&s_step[0]) as u64)
+        serial.dec(step)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_mac[0]) as u64)
+    serial.put(32 as u8)
+    usbdevenum.hex2(mac & 0xFF)
+    var q: u64 = 1
+    while q < 6 {
+        serial.put(58 as u8)
+        usbdevenum.hex2((mac >> (q * 8)) & 0xFF)
+        q = q + 1
+    }
+    serial.nl()
+}
+
+// r811: bring a CDC-NCM function up (NTB16, no CRC): MAC from the string descriptor, GET_NTB_PARAMETERS,
+// SET_NTB_INPUT_SIZE (2048: the RX buffer of the network driver), SET_INTERFACE to the data alternate setting,
+// then hand the slot, the bulk pipes and the device's TX framing rules to the network driver (mode NCM).
+// Failure prints `usb: ncm failed step=N` (1 MAC, 2 parameters, 3 input size, 4 interface, 5 attach).
+fn ncm_start(state: u64, d: u64) {
+    var s_bad: [u8; 16] = "usb: ncm failed\0"
+    var s_step: [u8; 7] = "step=\0\0"
+    var s_mac: [u8; 9] = "usb: ncm\0"
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let iface: u64 = usbdevenum.dg(state, d, usbbase.D_IFACE)
+    let buf: u64 = usbwin.at(state, usbbase.DESC_OFF)
+    var step: u64 = 1
+    regio.zero64(buf, 64)
+    let n: i64 = xhci.control(state, slot, 0x80, usbbase.REQ_GET_DESCRIPTOR,
+        (3 << 8) | usbdevenum.dg(state, d, usbdevbase.D_MACSTR), 0x0409, 64, buf, true)
+    var macb: u64 = usbwin.at(state, usbbase.DESC_OFF) + 128
+    regio.zero64(macb, 8)
+    var ok: bool = n >= 26 && usbdevenum.dg(state, d, usbdevbase.D_MACSTR) != 0
+        && rndis.cdc_mac_from_string(buf, n as u64, macb)
+    let par: u64 = usbwin.at(state, usbbase.DESC_OFF) + 192
+    if ok {
+        step = 2
+        regio.zero64(par, 32)
+        let got: i64 = xhci.control(state, slot, ncm.REQT_GET, ncm.REQ_GET_NTB_PARAMETERS, 0, iface,
+            ncm.PARAMS_LEN, par, true)
+        ok = got >= 28 && ncm.params_ok(par, got as u64) && ncm.params_supports_ntb16(par)
+    }
+    if ok {
+        step = 3
+        // A device may refuse this request; its default input size could then exceed our buffer, which the
+        // host controller truncates (babble error, counted and dropped) instead of overflowing.
+        let sz: u64 = usbwin.at(state, usbbase.DESC_OFF) + 160
+        regio.zero64(sz, 8)
+        let m: u64 = ncm.build_set_input_size(sz, 2048)
+        xhci.control(state, slot, ncm.REQT_SET, ncm.REQ_SET_NTB_INPUT_SIZE, 0, iface, m, sz, false)
+        step = 4
+        ok = xhci.control(state, slot, 0x01, 0x0B, usbdevenum.dg(state, d, usbdevbase.D_DATAALT),
+            usbdevenum.dg(state, d, usbdevbase.D_DATAIF), 0, 0, false) >= 0
+    }
+    var mac: u64 = 0
+    if ok {
+        step = 5
+        var i: u64 = 0
+        while i < 6 {
+            mac = mac | (usbdevenum.b8(macb, i) << (i * 8))
+            i = i + 1
+        }
+        ok = usbnet.attach_ncm(state, slot, usbdevenum.dg(state, d, usbbase.D_INDCI), usbdevenum.dg(state, d, usbbase.D_OUTDCI),
+            usbdevenum.dg(state, d, usbbase.D_BULKMPS), mac, ncm.params_out_div(par), ncm.params_out_rem(par),
+            ncm.params_out_align(par), ncm.params_out_max(par))
+    }
+    if !ok {
+        serial.puts((&s_bad[0]) as u64)
+        serial.put(32 as u8)
+        serial.puts((&s_step[0]) as u64)
+        serial.dec(step)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_mac[0]) as u64)
+    serial.put(32 as u8)
+    usbdevenum.hex2(mac & 0xFF)
+    var k: u64 = 1
+    while k < 6 {
+        serial.put(58 as u8)
+        usbdevenum.hex2((mac >> (k * 8)) & 0xFF)
+        k = k + 1
+    }
+    serial.nl()
+}
+
+// ------------------------------------------------------------ HID
+
+fn hid_start(state: u64, d: u64) {
+    usbdevenum.tr(state, 20, d)
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    let iface: u64 = usbdevenum.dg(state, d, usbbase.D_IFACE)
+    // RUNDE HID: ZUERST DIE BERICHTSBESCHREIBUNG VERSUCHEN.
+    var generisch: bool = false
+    if usbdevenum.g(state, usbbase.S_GEN) != 0 && d < hidrep.USB_DEV_MAX {
+        generisch = hid_descriptor(state, d, slot, iface)
+    }
+    usbdevenum.ds(state, d, usbbase.D_GENERIC, 0)
+    usbdevenum.tr(state, 21, numeric.yes(generisch))
+    if generisch {
+        usbdevenum.ds(state, d, usbbase.D_GENERIC, 1)
+        usbdevenum.s(state, usbbase.S_GENDEV, usbdevenum.g(state, usbbase.S_GENDEV) + 1)
+        // SET_PROTOCOL 1 = Berichtsprotokoll.
+        let r1: i64 = xhci.control(state, slot, 0x21, 0x0B, 1, iface, 0, 0, false)
+        usbdevenum.tr(state, 22, (r1 + 100) as u64)
+        usbdevenum.tr(state, 28, xhci.ep_code(state, xhci.ep_find(state, slot, 1)))
+        let r2: i64 = xhci.control(state, slot, 0x21, 0x0A, 0, iface, 0, 0, false)
+        usbdevenum.tr(state, 23, (r2 + 100) as u64)
+        hid_claim(state, d)
+        usbdevenum.tr(state, 24, usbdevenum.dg(state, d, usbbase.D_DRIVER))
+        usbdevenum.ds(state, d, D_PREV, 0)
+        let i2: u64 = xhci.ep_find(state, slot, usbdevenum.dg(state, d, usbbase.D_INTDCI))
+        if i2 < xhci.MAX_EP {
+            usbdevenum.ds(state, d, usbbase.D_SEQ, xhci.ep_seq(state, i2))
+            ring_fresh(d)
+        }
+        usbdevenum.tr(state, 25, d)
+        arm(state, d)
+        usbdevenum.tr(state, 26, d)
+        return
+    }
+    if usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_HIDGEN {
+        usbdevenum.ds(state, d, usbbase.D_DRIVER, usbbase.DRV_NONE)
+        return
+    }
+    // SET_PROTOCOL 0 = Boot. Klasse, Schnittstelle, Wirt an Geraet.
+    xhci.control(state, slot, 0x21, 0x0B, 0, iface, 0, 0, false)
+    xhci.control(state, slot, 0x21, 0x0A, 0, iface, 0, 0, false)
+    usbdevenum.ds(state, d, D_PREV, 0)
+    let i: u64 = xhci.ep_find(state, slot, usbdevenum.dg(state, d, usbbase.D_INTDCI))
+    if i < xhci.MAX_EP {
+        usbdevenum.ds(state, d, usbbase.D_SEQ, xhci.ep_seq(state, i))
+        ring_fresh(d)
+    }
+    arm(state, d)
+}
+
+fn hid_descriptor(state: u64, d: u64, slot: u64, iface: u64) -> bool {
+    let n: u64 = usbdevenum.dg(state, d, usbdevbase.D_RDLEN)
+    if n == 0 || n > hidrep.RAW_MAX {
+        usbdevenum.s(state, usbbase.S_RDFAIL, usbdevenum.g(state, usbbase.S_RDFAIL) + 1)
+        return false
+    }
+    let h: u64 = hid_slot(state, d)
+    let dst: u64 = hidrep.raw_of(state, h)
+    regio.zero64(dst, n)
+    let got: i64 = xhci.control(state, slot, 0x81, usbbase.REQ_GET_DESCRIPTOR,
+        (0x22 << 8), iface, n, dst, true)
+    if got < (n as i64) {
+        usbdevenum.s(state, usbbase.S_RDFAIL, usbdevenum.g(state, usbbase.S_RDFAIL) + 1)
+        return false
+    }
+    usbdevenum.s(state, usbbase.S_RDLEN, n)
+    if hidrep.parse(state, h, dst, n) != hidrep.E_OK {
+        usbdevenum.s(state, usbbase.S_RDFAIL, usbdevenum.g(state, usbbase.S_RDFAIL) + 1)
+        return false
+    }
+    hidrep.say(state, h)
+    let _q: u64 = inreg.register(h, quirk.B_USB, usbdevenum.dg(state, d, usbbase.D_VID), usbdevenum.dg(state, d, usbbase.D_PID))
+    hid_set_modes(state, d, slot, iface)
+    return true
+}
+
+fn hid_set_modes(state: u64, d: u64, slot: u64, iface: u64) {
+    let h: u64 = hid_slot(state, d)
+    if (hidrep.kind(state, h) & (hidrep.K_PAD | hidrep.K_TOUCH)) == 0 {
+        return
+    }
+    let n: u64 = hidmode.plan(state, h)
+    let p: u64 = usbwin.at(state, usbbase.HUB_OFF) + 0x60
+    var i: u64 = 0
+    while i < n {
+        let rid: u64 = hidmode.rid_at(i)
+        kstate.set8(p, rid as u8)
+        let plen: u64 = hidmode.build(state, h, i, p + 1)
+        if plen > 0 {
+            let _r: i64 = xhci.control(state, slot, 0x21, usbbase.REQ_SET_REPORT, inmode.usb_wvalue(rid), iface, plen + 1, p, false)
+        }
+        i = i + 1
+    }
+}
+
+fn hid_claim(state: u64, d: u64) {
+    let art: u64 = hidrep.kind(state, hid_slot(state, d))
+    if (art & hidrep.K_KBD) != 0 {
+        usbdevenum.ds(state, d, usbbase.D_DRIVER, usbbase.DRV_KBD)
+        if usbdevenum.g(state, usbbase.S_KBD) == 0 {
+            usbdevenum.s(state, usbbase.S_KBD, d + 1)
+        }
+        return
+    }
+    if (art & (hidrep.K_MOUSE | hidrep.K_PAD | hidrep.K_TOUCH | hidrep.K_PEN)) != 0 {
+        usbdevenum.ds(state, d, usbbase.D_DRIVER, usbbase.DRV_MOUSE)
+        if usbdevenum.g(state, usbbase.S_MOUSE) == 0 {
+            usbdevenum.s(state, usbbase.S_MOUSE, d + 1)
+        }
+        return
+    }
+    usbdevenum.ds(state, d, usbbase.D_DRIVER, usbbase.DRV_HIDGEN)
+}
+
+static mut arm_held: [u64; 4] = [0 as u64; 4]
+
+static mut hid_binding: [u64; 4] = [0 as u64; 4]
+
+fn binding_active() -> bool {
+    return hid_binding[usbwin.kcur() as usize] != 0
+}
+
+fn hold_arm(d: u64) {
+    arm_held[usbwin.kcur() as usize] = arm_held[usbwin.kcur() as usize] | (1 << d)
+    hid_binding[usbwin.kcur() as usize] = hid_binding[usbwin.kcur() as usize] + 1
+}
+
+fn release_arm(state: u64, d: u64) {
+    arm_held[usbwin.kcur() as usize] = arm_held[usbwin.kcur() as usize] & ~(1 << d)
+    hid_binding[usbwin.kcur() as usize] = hid_binding[usbwin.kcur() as usize] - 1
+    if usbdevenum.dg(state, d, usbbase.D_DRIVER) != usbbase.DRV_NONE {
+        arm(state, d)
+    }
+}
+
+fn arm(state: u64, d: u64) {
+    if d < usbbase.MAX_DEV && (arm_held[usbwin.kcur() as usize] & (1 << d)) != 0 {
+        return
+    }
+    usbdevenum.ds(state, d, usbbase.D_ARMS, usbdevenum.dg(state, d, usbbase.D_ARMS) + 1)
+    if d < usbbase.MAX_DEV {
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] + 1
+        if ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] > ring_peak {
+            ring_peak = ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize]
+        }
+    }
+    regio.zero64(report_buf(state, d), REPORT_BYTES)
+    xhci.int_queue(state, usbdevenum.dg(state, d, usbbase.D_SLOT), usbdevenum.dg(state, d, usbbase.D_INTDCI),
+        report_buf(state, d), usbdevenum.dg(state, d, usbdevbase.D_INTLEN))
+}
+
+fn raw_remember(state: u64, d: u64) {
+    let b: u64 = report_buf(state, d)
+    var w: u64 = 0
+    var k: u64 = 0
+    while k < 8 {
+        w = w | ((kstate.get8(b + k) as u64) << (k * 8))
+        k = k + 1
+    }
+    if w != 0 {
+        usbdevenum.ds(state, d, D_ROHW, w)
+        usbdevenum.ds(state, d, D_ROHN, usbdevenum.dg(state, d, D_ROHN) + 1)
+    }
+}
+
+fn dev_rohw(state: u64, d: u64) -> u64 {
+    if d >= usbbase.MAX_DEV {
+        return 0
+    }
+    return usbdevenum.dg(state, d, D_ROHW)
+}
+
+fn dev_rohn(state: u64, d: u64) -> u64 {
+    if d >= usbbase.MAX_DEV {
+        return 0
+    }
+    return usbdevenum.dg(state, d, D_ROHN)
+}
+
+fn report_buf(state: u64, d: u64) -> u64 {
+    return usbwin.at(state, REPORT_OFF) + d * REPORT_BYTES
+}
+
+fn seq_jump_say(state: u64, d: u64, i: u64, seq: u64) {
+    var m0: [u8; 20] = "usb: seq jump dev=\0\0"
+    var m1: [u8; 6] = " was=\0"
+    var m2: [u8; 5] = " now\0"
+    var m3: [u8; 7] = " arms=\0"
+    var m4: [u8; 7] = " reps=\0"
+    var m5: [u8; 7] = " last=\0"
+    var m6: [u8; 7] = " prev=\0"
+    var m7: [u8; 6] = " enq=\0"
+    serial.puts((&m0[0]) as u64)
+    serial.dec(d)
+    serial.puts((&m1[0]) as u64)
+    serial.dec(usbdevenum.dg(state, d, usbbase.D_SEQ))
+    serial.puts((&m2[0]) as u64)
+    serial.dec(seq)
+    serial.puts((&m3[0]) as u64)
+    serial.dec(usbdevenum.dg(state, d, usbbase.D_ARMS))
+    serial.puts((&m4[0]) as u64)
+    serial.dec(usbdevenum.dg(state, d, usbbase.D_REPS))
+    serial.puts((&m5[0]) as u64)
+    serial.dec(xhci.ep_last_ptrs(i, 0))
+    serial.puts((&m6[0]) as u64)
+    serial.dec(xhci.ep_last_ptrs(i, 1))
+    serial.puts((&m7[0]) as u64)
+    serial.dec(xhci.ep_enq(state, i))
+    serial.nl()
+}
+
+static mut ring_out: [u64; 48] = [0 as u64; 48]
+
+static mut ring_peak: u64 = 0
+
+fn ring_done(d: u64, n: u64) {
+    if d >= usbbase.MAX_DEV {
+        return
+    }
+    if ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] > n {
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] - n
+    } else {
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = 0
+    }
+}
+
+fn ring_fresh(d: u64) {
+    if d < usbbase.MAX_DEV {
+        ring_out[(usbwin.kcur() * usbbase.MAX_DEV + d) as usize] = 0
+    }
+}
+
+fn ring_peak_get() -> u64 {
+    return ring_peak
+}
+
+fn service_cpus() -> u64 {
+    return usbbase.svc_cpus
+}
+
+fn service_skips() -> u64 {
+    return usbbase.svc_skips
+}
+
+fn service_seq_jumps() -> u64 {
+    return usbbase.seq_jumps
+}
+
+fn deliver(state: u64, d: u64) {
+    if usbdevenum.dg(state, d, usbbase.D_GENERIC) == 1 {
+        hidin.report(state, hid_slot(state, d), report_buf(state, d), usbdevenum.dg(state, d, usbdevbase.D_INTLEN))
+        return
+    }
+    if usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_KBD {
+        kbd_report(state, d)
+        return
+    }
+    if usbdevenum.dg(state, d, usbbase.D_DRIVER) == usbbase.DRV_MOUSE {
+        mouse_report(state, d)
+    }
+}
+
+fn kbd_report(state: u64, d: u64) {
+    let before: u64 = hidin.keys(state)
+    hidin.kbd_report_boot(state, hid_slot(state, d), report_buf(state, d))
+    usbdevenum.s(state, usbbase.S_KEYS, usbdevenum.g(state, usbbase.S_KEYS) + (hidin.keys(state) - before))
+}
+
+fn hid_keys(state: u64) -> u64 {
+    return hidin.keys(state)
+}
+
+fn hid_los(state: u64) -> u64 {
+    return hidin.releases(state)
+}
+
+fn hid_bew(state: u64) -> u64 {
+    return hidin.moves(state)
+}
+
+fn press(state: u64, u: u64) {
+    hidin.press(state, u)
+    usbdevenum.s(state, usbbase.S_KEYS, usbdevenum.g(state, usbbase.S_KEYS) + 1)
+}
+
+fn mouse_report(state: u64, d: u64) {
+    hidin.mouse_report_boot(state, hid_slot(state, d), report_buf(state, d),
+        usbdevenum.dg(state, d, usbdevbase.D_INTLEN))
+    usbdevenum.s(state, usbbase.S_MOVES, usbdevenum.g(state, usbbase.S_MOVES) + 1)
+}
+
+const HID_POOL: u64 = hidrep.USB_DEV_MAX
+
+const HID_TAG_STRIDE: u64 = 16
+
+static mut hid_pool: [u64; 12] = [0 as u64; 12]
+
+fn hid_tag(d: u64) -> u64 {
+    return usbwin.kcur() * HID_TAG_STRIDE + d + 1
+}
+
+fn hid_pool_index(d: u64) -> u64 {
+    let tag: u64 = hid_tag(d)
+    if usbwin.kcur() == 0 {
+        if d < HID_POOL {
+            hid_pool[d as usize] = tag
+        }
+        return d
+    }
+    var p: u64 = HID_POOL
+    while p > 0 {
+        p = p - 1
+        if hid_pool[p as usize] == tag {
+            return p
+        }
+    }
+    p = HID_POOL
+    while p > 0 {
+        p = p - 1
+        if hid_pool[p as usize] == 0 {
+            hid_pool[p as usize] = tag
+            return p
+        }
+    }
+    return d
+}
+
+fn hid_slot(state: u64, d: u64) -> u64 {
+    return hidrep.usb_slot(hid_pool_index(d))
+}
+
+fn hid_slot_free(d: u64) {
+    let tag: u64 = hid_tag(d)
+    var p: u64 = 0
+    while p < HID_POOL {
+        if hid_pool[p as usize] == tag {
+            hid_pool[p as usize] = 0
+        }
+        p = p + 1
+    }
+}
+
+fn hid_slots_reset() {
+    var p: u64 = 0
+    while p < HID_POOL {
+        if hid_pool[p as usize] != 0 && (hid_pool[p as usize] - 1) / HID_TAG_STRIDE == usbwin.kcur() {
+            hid_pool[p as usize] = 0
+        }
+        p = p + 1
+    }
+}

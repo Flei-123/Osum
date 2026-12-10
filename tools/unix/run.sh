@@ -66,7 +66,7 @@ fi
 echo "== 1. the numbers, and the map of who owns which range =="
 check() { # name expected
     local got
-    got=$(number_in kernel/sys/sys.fi "SYS_$1")
+    got=$(number_in <(bash tools/structure/srcview.sh kernel/sys/sys.fi) "SYS_$1")
     if [ "$got" = "$2" ]; then ok "SYS_$1 = $2 (Linux' Nummer)"
     else bad "SYS_$1 = ${got:-missing}, Linux says $2"; fi
 }
@@ -86,11 +86,11 @@ check RT_SIGPENDING 127
 check TIME 201
 check CLOCK_GETTIME 228
 check GETRANDOM 318
-own=$(grep -aoE "^const SYS_OSUM_(PTY|TTYINFO|SIGINFO): u64 = [0-9]+" kernel/sys/sys.fi \
+own=$(grep -aoE "^const SYS_OSUM_(PTY|TTYINFO|SIGINFO): u64 = [0-9]+" <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     | sed -E 's/.*= ([0-9]+).*/\1/' | sort -n)
 lo=$(echo "$own" | head -1); hi=$(echo "$own" | tail -1)
 num "die kleinste Nummer, die Runde K9 selbst erfunden hat" "${lo:-0}" ge 1100
-grep -q 'SYS_RT_SIGACTION' kernel/sys/sys.fi \
+grep -q 'SYS_RT_SIGACTION' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) \
     && ok "the K9 numbers are declared in sys.fi" \
     || bad "the K9 numbers are missing in sys.fi"
 clash=0

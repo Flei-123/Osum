@@ -4,6 +4,10 @@ import serial
 import lib.cmdword
 import diag.cmdcopy
 import lib.kstate
+import lib.kstate.ksfs
+import lib.modes.modeadhoc
+import lib.modes.words_boot
+import lib.modes.words_input
 import bus.pci
 import arch.x86_64.apic
 import drv.blk.nvme
@@ -361,15 +365,15 @@ fn stage(state: u64) {
         serial.puts((&s_nokbd[0]) as u64)
         serial.nl()
     } else {
-        if !kstate.mode_on(state, kstate.M_NOKIRQ) {
+        if !kstate.mode_on(state, words_input.M_NOKIRQ) {
             apic.route(state, GSI_KEYBOARD, VEC_KEYBOARD, apic.id(state), false, false)
             serial.puts((&s_kbd[0]) as u64)
             serial.dec(VEC_KEYBOARD)
             serial.nl()
         }
         apic.route(state, GSI_MOUSE, VEC_MOUSE, apic.id(state), false, false)
-        if kstate.mode_on(state, kstate.M_SERCON) {
-            if !kstate.mode_on(state, kstate.M_NOSERIRQ) {
+        if kstate.mode_on(state, modeadhoc.M_SERCON) {
+            if !kstate.mode_on(state, modeadhoc.M_NOSERIRQ) {
                 apic.route(state, GSI_COM1, VEC_SERIAL, apic.id(state),
                     false, false)
                 apic.route(state, GSI_COM2, VEC_SERIAL, apic.id(state),
@@ -424,7 +428,7 @@ fn disk(state: u64) {
     let armed: bool = !on(state, M_NOIRQ)
     let ok: bool = nvme.init(state, use_msix, armed)
     if on(state, M_NOBM) {
-        kstate.mode_add(state, kstate.M_NVMENORESET)
+        kstate.mode_add(state, modeadhoc.M_NVMENORESET)
         pci.disable_master(nvme.bdf(state))
     }
     if !ok {
@@ -458,7 +462,7 @@ fn disk(state: u64) {
         var n3: [u8; 11] = "  polled=\0\0"
         var n4: [u8; 8] = "  irqs=\0"
         let buf: u64 = nvme.buffer(state, 0)
-        kstate.mode_add(state, kstate.M_NVMENORESET)
+        kstate.mode_add(state, modeadhoc.M_NVMENORESET)
         serial.puts((&n1[0]) as u64)
         serial.dec(numeric.yes(nvme.read_block(state, 0, buf)))
         serial.puts((&n2[0]) as u64)
@@ -553,7 +557,7 @@ fn sata(state: u64) {
     serial.nl()
 
     let wbuf: u64 = ahci.buffer(state, 1)
-    let rbuf: u64 = state + kstate.BLOCK_OFF
+    let rbuf: u64 = state + ksfs.BLOCK_OFF
     fill(wbuf, 512, 0x5A)
     fill(rbuf, 512, 0xA5)
     if !wlock.foreign() {
@@ -620,7 +624,7 @@ fn sata_fs(state: u64) {
     serial.nl()
     let ino: u64 = fs.create_path(state, (&p_file[0]) as u64, fs.T_FILE)
     let wrote: u64 = fs.write_at(state, ino, 0, (&text[0]) as u64, 30)
-    let scratch: u64 = state + kstate.BLOCK_OFF
+    let scratch: u64 = state + ksfs.BLOCK_OFF
     let got: u64 = fs.read_at(state, ino, 0, scratch, 64)
     serial.puts((&s_io[0]) as u64)
     serial.dec(wrote)
@@ -670,7 +674,7 @@ fn filesystem(state: u64) {
     serial.nl()
     let ino: u64 = fs.create_path(state, (&p_file[0]) as u64, fs.T_FILE)
     let wrote: u64 = fs.write_at(state, ino, 0, (&text[0]) as u64, 30)
-    let scratch: u64 = state + kstate.BLOCK_OFF
+    let scratch: u64 = state + ksfs.BLOCK_OFF
     let got: u64 = fs.read_at(state, ino, 0, scratch, 64)
     serial.puts((&s_io[0]) as u64)
     serial.dec(wrote)
@@ -816,11 +820,11 @@ fn list_dir(state: u64, p: u64, label: u64) {
         serial.nl()
         return
     }
-    let out: u64 = state + kstate.NAME_OFF + 1024
+    let out: u64 = state + ksfs.NAME_OFF + 1024
     var i: u64 = 0
     var going: bool = true
     while going {
-        let ino: u64 = fs.entry_at(state, dir, i, out, kstate.NAME_MAX - 1024)
+        let ino: u64 = fs.entry_at(state, dir, i, out, ksfs.NAME_MAX - 1024)
         if ino == 0 {
             going = false
         } else {
@@ -1076,7 +1080,7 @@ fn blech_stage(state: u64) {
     var s_pit: [u8; 8] = " pit=\0\0\0"
     var s_ab: [u8; 9] = " abw=\0\0\0\0"
     var span_div: u64 = 10
-    if kstate.mode_on(state, kstate.M_FASTBOOT) {
+    if kstate.mode_on(state, words_boot.M_FASTBOOT) {
         span_div = 100
     }
     let pmhz: u64 = apic.tsc_gegen_pm(dg(state, S_PMTMR), dg(state, S_PMBITS), span_div)

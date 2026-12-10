@@ -2,21 +2,29 @@
 profile kernel
 
 import lib.kstate
+import lib.modes.words_intelgpu
 import lib.procw
 import hwinv.buf
+import gpu.intel.regs
 import gpu.intel.snap
+import gpu.intel.dispmap
 import gpu.intel.dump
 import gpu.intel.edid
 import gpu.intel.mode
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
 import drv.gpu.intel.igflip
+import drv.gpu.intel.igvblank
 import drv.gpu.intel.igblit
 import drv.gpu.intel.igppgtt
 import drv.gpu.intel.viewprobe
 import drv.gpu.intel.igback
 import drv.gpu.intel.igflush
 import drv.gpu.intel.igmode
+import drv.gpu.intel.igcursor
+import drv.gpu.intel.igfallback
+import drv.gpu.intel.igalias
+import drv.gpu.intel.igscan
 
 export { render }
 
@@ -30,9 +38,21 @@ static mut t_nodev: [u8; 20] = "intelgpu: no device\0"
 static mut t_badbar: [u8; 19] = "intelgpu: bad bar0\0"
 static mut t_idle: [u8; 21] = "intelgpu: not probed\0"
 static mut t_device: [u8; 8] = "device=\0"
+static mut t_pci_id: [u8; 8] = "pci_id=\0"
 static mut t_gen: [u8; 5] = "gen=\0"
 static mut t_bdf: [u8; 5] = "bdf=\0"
 static mut t_bar0: [u8; 6] = "bar0=\0"
+static mut t_pipe: [u8; 6] = "pipe=\0"
+static mut t_plane_ctl: [u8; 11] = "plane_ctl=\0"
+static mut t_hw_cursor: [u8; 11] = "hw_cursor=\0"
+static mut t_vblank_count: [u8; 14] = "vblank_count=\0"
+static mut t_fallback: [u8; 17] = "fallback_reason=\0"
+static mut t_cur_status: [u8; 15] = "cursor_status=\0"
+static mut t_cur_defs: [u8; 13] = "cursor_defs=\0"
+static mut t_cur_ddb: [u8; 12] = "cursor_ddb=\0"
+static mut t_cur_moves: [u8; 14] = "cursor_moves=\0"
+static mut t_cur_errors: [u8; 15] = "cursor_errors=\0"
+static mut t_default: [u8; 9] = "default=\0"
 static mut t_writes: [u8; 8] = "writes=\0"
 static mut t_denied: [u8; 8] = "denied=\0"
 static mut t_ptes: [u8; 6] = "ptes=\0"
@@ -52,6 +72,10 @@ static mut t_pp_mapped: [u8; 14] = "ppgtt_mapped=\0"
 static mut t_pp_bad: [u8; 11] = "ppgtt_bad=\0"
 static mut t_pp_pdp0: [u8; 14] = "ppgtt_pdp0=0x\0"
 static mut t_flip_status: [u8; 13] = "flip_status=\0"
+static mut t_vbl_status: [u8; 12] = "vbl_status=\0"
+static mut t_vbl_frames: [u8; 12] = "vbl_frames=\0"
+static mut t_vbl_start: [u8; 11] = "vbl_start=\0"
+static mut t_vbl_period: [u8; 15] = "vbl_period_us=\0"
 static mut t_flip_pages: [u8; 12] = "flip_pages=\0"
 static mut t_flip_back: [u8; 11] = "flip_back=\0"
 static mut t_flip_count: [u8; 12] = "flip_count=\0"
@@ -62,6 +86,7 @@ static mut t_back_last: [u8; 11] = "back_last=\0"
 static mut t_back_offs: [u8; 11] = "back_offs=\0"
 static mut t_back_flush: [u8; 12] = "back_flush=\0"
 static mut t_back_wc: [u8; 9] = "back_wc=\0"
+static mut t_back_alias: [u8; 12] = "back_alias=\0"
 static mut t_back_line: [u8; 11] = "back_line=\0"
 static mut t_back_syncs: [u8; 12] = "back_syncs=\0"
 static mut t_back_sync_last: [u8; 20] = "back_sync_cyc_last=\0"
@@ -69,6 +94,10 @@ static mut t_back_sync_max: [u8; 19] = "back_sync_cyc_max=\0"
 static mut t_back_sync_avg: [u8; 19] = "back_sync_cyc_avg=\0"
 static mut t_back_sync_lines: [u8; 17] = "back_sync_lines=\0"
 static mut t_flip_shown: [u8; 12] = "flip_shown=\0"
+static mut t_scan_surf: [u8; 11] = "scan_surf=\0"
+static mut t_scan_page: [u8; 11] = "scan_page=\0"
+static mut t_draw_surf: [u8; 11] = "draw_surf=\0"
+static mut t_scan_colors: [u8; 13] = "scan_colors=\0"
 static mut t_mode_status: [u8; 13] = "mode_status=\0"
 static mut t_mode_apply: [u8; 12] = "mode_apply=\0"
 static mut t_mode_revert: [u8; 13] = "mode_revert=\0"
@@ -107,11 +136,36 @@ fn line_text(key: u64, text: u64) {
     buf.put_nl()
 }
 
-fn header() {
+fn bool_num(v: bool) -> u64 {
+    if v {
+        return 1
+    }
+    return 0
+}
+
+fn plane_ctl_val() -> u64 {
+    if igfallback.is_mmio_dead() {
+        return regs.MMIO_DEAD
+    }
+    if !dispmap.active() {
+        return 0
+    }
+    return mmio.rd(dispmap.plane_ctl())
+}
+
+fn header(ks: u64) {
     line_hex((&t_device[0]) as u64, probe.device_id(), HEX4)
+    line_hex((&t_pci_id[0]) as u64, probe.device_id(), HEX4)
     line_dec((&t_gen[0]) as u64, probe.gen_x10())
     line_hex((&t_bdf[0]) as u64, probe.bdf_of(), HEX4)
     line_hex((&t_bar0[0]) as u64, probe.bar0_phys(), HEX16)
+    line_dec((&t_pipe[0]) as u64, dispmap.pipe())
+    line_hex((&t_plane_ctl[0]) as u64, plane_ctl_val(), HEX8)
+    line_dec((&t_flip_status[0]) as u64, igflip.status())
+    line_dec((&t_hw_cursor[0]) as u64, bool_num(igcursor.active()))
+    line_dec((&t_vblank_count[0]) as u64, igvblank.current_count())
+    line_text((&t_fallback[0]) as u64, igfallback.reason_name())
+    line_dec((&t_default[0]) as u64, bool_num(probe.native_default(ks)))
 }
 
 fn snapshot_text() {
@@ -191,9 +245,19 @@ fn edid_text() {
     }
 }
 
+fn scan_text(ks: u64) {
+    line_hex((&t_scan_surf[0]) as u64, igscan.scan_off(), HEX8)
+    line_dec((&t_scan_page[0]) as u64, igscan.scan_page())
+    line_hex((&t_draw_surf[0]) as u64, igscan.draw_off(), HEX8)
+    line_dec((&t_scan_colors[0]) as u64, igscan.scan_colors(ks))
+}
+
 fn phase2_text(ks: u64) {
     if probe.flip_wanted(ks) {
-        line_dec((&t_flip_status[0]) as u64, igflip.status())
+        line_dec((&t_vbl_status[0]) as u64, igvblank.status())
+        line_dec((&t_vbl_start[0]) as u64, igvblank.start_count())
+        line_dec((&t_vbl_frames[0]) as u64, igvblank.frames())
+        line_dec((&t_vbl_period[0]) as u64, igvblank.period_us())
         line_dec((&t_flip_pages[0]) as u64, igflip.pages())
         line_hex((&t_flip_back[0]) as u64, igflip.back_phys(), HEX16)
         line_dec((&t_flip_count[0]) as u64, igflip.flips())
@@ -201,13 +265,20 @@ fn phase2_text(ks: u64) {
         line_hex((&t_flip_shown[0]) as u64, igflip.shown_off(), HEX8)
         line_dec((&t_ptes[0]) as u64, mmio.ptes_written())
     }
-    if kstate.mode_on(ks, kstate.M_INTELGPUBACK) {
+    if probe.back_wanted(ks) {
+        line_dec((&t_cur_status[0]) as u64, igcursor.status())
+        line_hex((&t_cur_ddb[0]) as u64, igcursor.ddb_raw(), HEX8)
+        line_dec((&t_cur_defs[0]) as u64, igcursor.defs())
+        line_dec((&t_cur_moves[0]) as u64, igcursor.moves())
+        line_dec((&t_cur_errors[0]) as u64, igcursor.errors())
         line_dec((&t_back_mode[0]) as u64, igflip.bb_mode())
         line_dec((&t_back_count[0]) as u64, igflip.bb_presented())
+        scan_text(ks)
         line_dec((&t_back_last[0]) as u64, igback.last())
         line_dec((&t_back_offs[0]) as u64, igback.offs())
         line_dec((&t_back_flush[0]) as u64, igflush.policy_used())
         line_dec((&t_back_wc[0]) as u64, igflip.back_wc_flag())
+        line_dec((&t_back_alias[0]) as u64, igalias.status())
         line_dec((&t_back_line[0]) as u64, igflush.line_size())
         line_dec((&t_back_syncs[0]) as u64, igflush.count())
         line_dec((&t_back_sync_last[0]) as u64, igflush.last_cycles())
@@ -233,7 +304,7 @@ fn phase2_text(ks: u64) {
         line_hex((&t_pp_pdp0[0]) as u64, igppgtt.pdp0(), HEX8)
         viewprobe.text()
     }
-    if kstate.mode_on(ks, kstate.M_INTELGPUMODE) {
+    if kstate.mode_on(ks, words_intelgpu.M_INTELGPUMODE) {
         line_dec((&t_mode_status[0]) as u64, igmode.status())
         line_dec((&t_mode_apply[0]) as u64, igmode.apply_code())
         line_dec((&t_mode_revert[0]) as u64, igmode.reverts())
@@ -262,7 +333,7 @@ fn build(ks: u64) {
         buf.put_nl()
         return
     }
-    header()
+    header(ks)
     snapshot_text()
     if probe.edid_wanted(ks) {
         edid_text()

@@ -29,9 +29,12 @@ warteauf 'taskbar: steht|taskbar: geom' || 120
 warteauf 'launcher: ready' || 120
 warte 8
 foto 00-before
-klick 300,200
+taste meta_l
+warte 5
+tippe terminal
 warte 3
 taste ret
+warte 12
 warte 2
 tippe notify first message
 taste ret
@@ -133,9 +136,12 @@ fi
 cat > "$TMPD/dreh2.txt" <<'EOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
-klick 300,200
-warte 2
+taste meta_l
+warte 5
+tippe terminal
+warte 3
 taste ret
+warte 12
 warte 1
 taste meta_l-a
 warteauf 'qs: open' || 30

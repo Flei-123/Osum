@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import diag.cmdopt
+import mm.mmframe
+import sched.time
+import usb.scsi
+import usb.usb.mscstall
+import usb.usb.usbbind
+import usb.usb.usbdevenum
+export { read_run, RUN_SECTORS_MAX, RUN_SECTORS_MID, RUN_SECTORS_ONE }
+
+const SECTOR_BYTES: u64 = 512
+const RUN_SECTORS_MAX: u64 = 64
+const RUN_SECTORS_MID: u64 = 16
+const RUN_SECTORS_ONE: u64 = 1
+const SLOW_RUN_MS: u64 = 1500
+const NS_PER_MS: u64 = 1000000
+const BOUNCE_ALIGN: u64 = 0x10000
+const BOUNCE_FRAMES: u64 = 32
+
+static mut bounce_base: u64 = 0
+static mut bounce_tried: u64 = 0
+static mut w_nomscrun: [u8; 9] = "nomscrun\0"
+
+fn bounce_buffer(state: u64) -> u64 {
+    if bounce_tried != 0 {
+        return bounce_base
+    }
+    bounce_tried = 1
+    let raw: u64 = mmframe.frame_run(state, BOUNCE_FRAMES)
+    if raw == 0 {
+        return 0
+    }
+    bounce_base = (raw + BOUNCE_ALIGN - 1) & (~(BOUNCE_ALIGN - 1))
+    return bounce_base
+}
+
+fn lower_limit(state: u64) -> u64 {
+    if mscstall.run_limit(RUN_SECTORS_MAX) > RUN_SECTORS_MID {
+        return RUN_SECTORS_MID
+    }
+    return RUN_SECTORS_ONE
+}
+
+// The boot word pins the stick to one BOT command per sector, the pre-mscrun behavior.
+fn effective_limit(state: u64) -> u64 {
+    if cmdopt.has(state, (&w_nomscrun[0]) as u64) {
+        return RUN_SECTORS_ONE
+    }
+    return mscstall.run_limit(RUN_SECTORS_MAX)
+}
+
+fn read_one(state: u64, i: u64, lba: u64, dst: u64) -> bool {
+    if usbbind.msc_read_at(state, i, lba, dst) {
+        mscstall.note_ok()
+        return true
+    }
+    mscstall.note_fail(state)
+    return false
+}
+
+fn read_multi(state: u64, i: u64, lba: u64, n: u64, buf: u64, dst: u64) -> bool {
+    if !usbbind.msc_ready_at(state, i) {
+        return false
+    }
+    let dev: u64 = usbbind.msc_dev_at(state, i)
+    let cmd: u64 = scsi.read_blocks(usbbind.cdb(state), lba, n)
+    let bytes: u64 = n * SECTOR_BYTES
+    let t0: u64 = time.mono_ns(state)
+    if !usbbind.bot(state, dev, cmd, buf, bytes, true) || usbdevenum.g(state, usbbind.S_LASTDATA) != bytes {
+        return false
+    }
+    usbbind.copy(buf, dst, bytes)
+    if (time.mono_ns(state) - t0) / NS_PER_MS >= SLOW_RUN_MS {
+        mscstall.set_run_limit(state, lower_limit(state))
+    }
+    mscstall.note_ok()
+    return true
+}
+
+fn read_chunk(state: u64, i: u64, lba: u64, n: u64, buf: u64, dst: u64) -> bool {
+    if n <= RUN_SECTORS_ONE {
+        return read_one(state, i, lba, dst)
+    }
+    if read_multi(state, i, lba, n, buf, dst) {
+        return true
+    }
+    mscstall.set_run_limit(state, lower_limit(state))
+    mscstall.note_fail(state)
+    return false
+}
+
+fn read_run(state: u64, i: u64, lba: u64, n: u64, dst: u64) -> bool {
+    if mscstall.blocked(state) {
+        return false
+    }
+    let buf: u64 = bounce_buffer(state)
+    var done: u64 = 0
+    while done < n {
+        var chunk: u64 = n - done
+        var limit: u64 = effective_limit(state)
+        if buf == 0 {
+            limit = RUN_SECTORS_ONE
+        }
+        if chunk > limit {
+            chunk = limit
+        }
+        if read_chunk(state, i, lba + done, chunk, buf, dst + done * SECTOR_BYTES) {
+            done = done + chunk
+        } else if chunk <= RUN_SECTORS_ONE {
+            return false
+        }
+    }
+    return true
+}

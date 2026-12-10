@@ -20,7 +20,7 @@ mkdir -p "$OUT"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bau"
-cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/rezept pakete/xremote/start "$T/"
+cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept pakete/xremote/start "$T/"
 cp "$HOSTBIN" "$T/bau/freeviewer-host"
 bash tools/xremote/build-daemon.sh "$T/bau/xremoted"
 bash tools/xremote/build-daemon.sh "$T/bau/xremote" kernel/user/xrcli.fi

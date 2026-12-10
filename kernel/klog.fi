@@ -2,6 +2,9 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksproc
+import lib.kstate.kssec
 import sync.atomic
 import arch.cpu
 import serial
@@ -9,7 +12,7 @@ import sched.time
 
 export {
     init, ready,
-    say, sayn, sayh, say2, emit,
+    say, sayn, sayh, sayhh, say2, emit,
     L_DEBUG, L_INFO, L_WARN, L_ERROR,
     min_level, set_min, ser_level, set_ser,
     seq, kept, filtered, lost, warns, N_ENT, E_BYTES,
@@ -48,7 +51,7 @@ const E_TXT: u64 = 40
 const E_TXTMAX: u64 = 88
 
 fn base(state: u64) -> u64 {
-    return state + kstate.LOG_OFF
+    return state + ksfs.LOG_OFF
 }
 
 fn slot_of(state: u64, i: u64) -> u64 {
@@ -56,15 +59,15 @@ fn slot_of(state: u64, i: u64) -> u64 {
 }
 
 fn init(state: u64) {
-    kstate.set(state, kstate.LOG_OFF + H_SEQ, 0)
-    kstate.set(state, kstate.LOG_OFF + H_LK, 0)
-    kstate.set(state, kstate.LOG_OFF + H_LOST, 0)
-    kstate.set(state, kstate.LOG_OFF + H_WARN, 0)
-    kstate.set(state, kstate.LOG_OFF + H_MIN, L_INFO)
-    kstate.set(state, kstate.LOG_OFF + H_SER, L_WARN)
+    kstate.set(state, ksfs.LOG_OFF + H_SEQ, 0)
+    kstate.set(state, ksfs.LOG_OFF + H_LK, 0)
+    kstate.set(state, ksfs.LOG_OFF + H_LOST, 0)
+    kstate.set(state, ksfs.LOG_OFF + H_WARN, 0)
+    kstate.set(state, ksfs.LOG_OFF + H_MIN, L_INFO)
+    kstate.set(state, ksfs.LOG_OFF + H_SER, L_WARN)
     var i: u64 = 0
-    while i < kstate.MAX_CPUS {
-        kstate.set(state, kstate.LOG_OFF + H_FILT + i * 8, 0)
+    while i < ksproc.MAX_CPUS {
+        kstate.set(state, ksfs.LOG_OFF + H_FILT + i * 8, 0)
         i = i + 1
     }
     var j: u64 = 0
@@ -72,50 +75,50 @@ fn init(state: u64) {
         __mmio_write64((slot_of(state, j) + E_SEQ) as *mut u64, 0)
         j = j + 1
     }
-    kstate.set(state, kstate.LOG_OFF + H_READY, 1)
+    kstate.set(state, ksfs.LOG_OFF + H_READY, 1)
 }
 
 fn ready(state: u64) -> bool {
-    return kstate.get(state, kstate.LOG_OFF + H_READY) != 0
+    return kstate.get(state, ksfs.LOG_OFF + H_READY) != 0
 }
 
 fn min_level(state: u64) -> u64 {
-    return kstate.get(state, kstate.LOG_OFF + H_MIN)
+    return kstate.get(state, ksfs.LOG_OFF + H_MIN)
 }
 
 fn set_min(state: u64, v: u64) {
-    kstate.set(state, kstate.LOG_OFF + H_MIN, v)
+    kstate.set(state, ksfs.LOG_OFF + H_MIN, v)
 }
 
 fn ser_level(state: u64) -> u64 {
-    return kstate.get(state, kstate.LOG_OFF + H_SER)
+    return kstate.get(state, ksfs.LOG_OFF + H_SER)
 }
 
 fn set_ser(state: u64, v: u64) {
-    kstate.set(state, kstate.LOG_OFF + H_SER, v)
+    kstate.set(state, ksfs.LOG_OFF + H_SER, v)
 }
 
 fn seq(state: u64) -> u64 {
-    return kstate.get(state, kstate.LOG_OFF + H_SEQ)
+    return kstate.get(state, ksfs.LOG_OFF + H_SEQ)
 }
 
 fn kept(state: u64) -> u64 {
-    return kstate.get(state, kstate.LOG_OFF + H_SEQ)
+    return kstate.get(state, ksfs.LOG_OFF + H_SEQ)
 }
 
 fn lost(state: u64) -> u64 {
-    return kstate.get(state, kstate.LOG_OFF + H_LOST)
+    return kstate.get(state, ksfs.LOG_OFF + H_LOST)
 }
 
 fn warns(state: u64) -> u64 {
-    return kstate.get(state, kstate.LOG_OFF + H_WARN)
+    return kstate.get(state, ksfs.LOG_OFF + H_WARN)
 }
 
 fn filtered(state: u64) -> u64 {
     var i: u64 = 0
     var n: u64 = 0
-    while i < kstate.MAX_CPUS {
-        n = n + kstate.get(state, kstate.LOG_OFF + H_FILT + i * 8)
+    while i < ksproc.MAX_CPUS {
+        n = n + kstate.get(state, ksfs.LOG_OFF + H_FILT + i * 8)
         i = i + 1
     }
     return n
@@ -160,17 +163,17 @@ fn give(state: u64, flags: u64) {
 }
 
 fn drop_it(state: u64, level: u64) -> bool {
-    if level >= __mmio_read64((state + kstate.LOG_OFF + H_MIN) as *mut u64) {
+    if level >= __mmio_read64((state + ksfs.LOG_OFF + H_MIN) as *mut u64) {
         return false
     }
-    let p: u64 = state + kstate.LOG_OFF + H_FILT
+    let p: u64 = state + ksfs.LOG_OFF + H_FILT
     __mmio_write64(p as *mut u64, __mmio_read64(p as *mut u64) + 1)
     return true
 }
 
 fn say(state: u64, level: u64, src: u64, msg: u64) {
-    if level < __mmio_read64((state + kstate.LOG_OFF + H_MIN) as *mut u64) {
-        let p: u64 = state + kstate.LOG_OFF + H_FILT
+    if level < __mmio_read64((state + ksfs.LOG_OFF + H_MIN) as *mut u64) {
+        let p: u64 = state + ksfs.LOG_OFF + H_FILT
         __mmio_write64(p as *mut u64, __mmio_read64(p as *mut u64) + 1)
         return
     }
@@ -191,6 +194,13 @@ fn sayh(state: u64, level: u64, src: u64, msg: u64, v: u64) {
     emit(state, level, src, msg, 2, v, 0)
 }
 
+fn sayhh(state: u64, level: u64, src: u64, msg: u64, a: u64, b: u64) {
+    if drop_it(state, level) {
+        return
+    }
+    emit(state, level, src, msg, 4, a, b)
+}
+
 fn say2(state: u64, level: u64, src: u64, msg: u64, a: u64, b: u64) {
     if drop_it(state, level) {
         return
@@ -200,15 +210,15 @@ fn say2(state: u64, level: u64, src: u64, msg: u64, a: u64, b: u64) {
 
 fn emit(state: u64, level: u64, src: u64, msg: u64, art: u64,
         a: u64, b: u64) {
-    if level < __mmio_read64((state + kstate.LOG_OFF + H_MIN) as *mut u64) {
+    if level < __mmio_read64((state + ksfs.LOG_OFF + H_MIN) as *mut u64) {
         return
     }
     let flags: u64 = hold(state)
-    let s: u64 = kstate.get(state, kstate.LOG_OFF + H_SEQ) + 1
-    kstate.set(state, kstate.LOG_OFF + H_SEQ, s)
+    let s: u64 = kstate.get(state, ksfs.LOG_OFF + H_SEQ) + 1
+    kstate.set(state, ksfs.LOG_OFF + H_SEQ, s)
     if s > N_ENT {
-        kstate.set(state, kstate.LOG_OFF + H_LOST,
-            kstate.get(state, kstate.LOG_OFF + H_LOST) + 1)
+        kstate.set(state, ksfs.LOG_OFF + H_LOST,
+            kstate.get(state, ksfs.LOG_OFF + H_LOST) + 1)
     }
     let e: u64 = slot_of(state, s - 1)
     __mmio_write64((e + E_NS) as *mut u64, now_ns(state))
@@ -220,28 +230,28 @@ fn emit(state: u64, level: u64, src: u64, msg: u64, art: u64,
     kstate.set8(e + E_LEN, (n & 0xFF) as u8)
     __mmio_write64((e + E_SEQ) as *mut u64, s)
     if level >= L_WARN {
-        kstate.set(state, kstate.LOG_OFF + H_WARN,
-            kstate.get(state, kstate.LOG_OFF + H_WARN) + 1)
+        kstate.set(state, ksfs.LOG_OFF + H_WARN,
+            kstate.get(state, ksfs.LOG_OFF + H_WARN) + 1)
     }
-    if level >= kstate.get(state, kstate.LOG_OFF + H_SER) {
+    if level >= kstate.get(state, ksfs.LOG_OFF + H_SER) {
         ser_line(state, e)
     }
     give(state, flags)
 }
 
 fn now_ns(state: u64) -> u64 {
-    if kstate.get(state, kstate.TIME_KHZ) == 0 {
+    if kstate.get(state, kssec.TIME_KHZ) == 0 {
         return 0
     }
     return time.mono_ns(state)
 }
 
 fn pid_here(state: u64) -> u64 {
-    let cur: u64 = kstate.get(state, kstate.CURRENT)
-    if cur >= kstate.MAX_TASKS {
+    let cur: u64 = kstate.get(state, ksproc.CURRENT)
+    if cur >= ksproc.MAX_TASKS {
         return 0
     }
-    return kstate.get(state, kstate.TASK_OFF + cur * kstate.TASK_BYTES + 8)
+    return kstate.get(state, ksproc.TASK_OFF + cur * ksproc.TASK_BYTES + 8)
 }
 
 fn copy_fix(dst: u64, src: u64, max: u64) {
@@ -295,6 +305,11 @@ fn fill_text(dst: u64, msg: u64, art: u64, a: u64, b: u64) -> u64 {
         n = put_dec(dst, n, a)
         n = put_ch(dst, n, 32)
         n = put_dec(dst, n, b)
+    }
+    if art == 4 {
+        n = put_hex(dst, n, a)
+        n = put_ch(dst, n, 32)
+        n = put_hex(dst, n, b)
     }
     var j: u64 = n
     while j < E_TXTMAX {

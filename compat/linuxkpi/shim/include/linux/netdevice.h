@@ -46,6 +46,7 @@ void napi_enable(struct napi_struct *napi);
 void napi_disable(struct napi_struct *napi);
 bool napi_schedule(struct napi_struct *napi);
 bool napi_schedule_prep(struct napi_struct *napi);
+bool napi_is_scheduled(struct napi_struct *napi);
 void __napi_schedule(struct napi_struct *napi);
 int net_ratelimit(void);
 void netdev_rss_key_fill(void *buffer, size_t len);

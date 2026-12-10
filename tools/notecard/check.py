@@ -4,6 +4,8 @@ import re
 import sys
 
 CORNER = 10
+# The card is translucent: the toast and the centre card sit on different backdrops, which shifts a channel by up to 5.
+BACKDROP_TOL = 6
 TOAST = re.compile(rb"taskbar: toast \[[^\]]*\] x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 CARD = re.compile(rb"notifc: card 0 x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 passed = 0
@@ -53,7 +55,7 @@ def interior_diff(a, b, w, h):
     diff = 0
     for j in range(CORNER, h - CORNER):
         for i in range(CORNER, w - CORNER):
-            if a[j][i * 3:i * 3 + 3] != b[j][i * 3:i * 3 + 3]:
+            if max(abs(p - q) for p, q in zip(a[j][i * 3:i * 3 + 3], b[j][i * 3:i * 3 + 3])) > BACKDROP_TOL:
                 diff += 1
     return diff
 

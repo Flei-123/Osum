@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Syscall dispatch handler: mount/install, signals, time, terminals and Osum-native calls (end of the dispatch chain).
+// Returns sxbase.UNHANDLED when the number is not in this chunk; the chunks are
+// tried in the original order, so the first match wins exactly as before the split.
+
+import drv.con.tty
+import fs.file
+import gfx.drm.drmioctl
+import drv.video.v4l2.v4l2ioctl
+import sys.sysconst
+import gfx.gfx
+import ipc.uio
+import lib.errno
+import libc.regio
+import sched.signal
+import sys.fdscope
+import sys.sys.sxbase
+import sys.sys.sxcalls
+import sys.sys.sxnative
+import sys.sys.sxnet
+import sys.sys.sxnumosum
+import sys.sys.sxnumsys
+import sys.sys.sxtrace
+import sys.sys.sxdev
+import sys.sysbus
+import sys.sysfile
+import sys.sysioctl
+import sys.sysnet
+import sys.sysproc
+import sys.syssvc
+import sys.systerm
+import sys.sysuser
+
+fn handle(number: u64, frame: u64, state: u64, me: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {
+    // ---------------------------------------------------- RUNDE K14
+    // RUNDE INSTALL.
+    if number == sxnumsys.SYS_LINK {
+        return sysfile.do_link(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_SYNC {
+        return sysfile.do_sync(state, me)
+    }
+    if number == sxnumsys.SYS_MOUNT {
+        return sysfile.do_vfs_mount(state, me, a0, a1, a2, a3)
+    }
+    if number == sxnumsys.SYS_UMOUNT2 {
+        return sysfile.do_vfs_umount(state, me, a0)
+    }
+    if number == sxnumsys.SYS_RENAME {
+        let r: u64 = sysfile.do_rename(state, me, a0, a1)
+        if r == 0 {
+            sysfile.ev_in_rename(state, me, a0, a1)
+        }
+        return r
+    }
+    if number == sxnumosum.SYS_OSUM_MNTSTAT {
+        return sysfile.do_mntstat(state, a0, a1)
+    }
+    // RUNDE K16.
+    if number == sxnumosum.SYS_OSUM_FTYPE {
+        return sysfile.do_ftype(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_FOPEN {
+        return sysfile.do_fopen(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_FLIST {
+        return sysfile.do_flist(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_FREG {
+        return sysfile.do_freg(state, me, a0, a1)
+    }
+    // ROUND K6.
+    if number == sxnumsys.SYS_CHDIR {
+        return sysfile.do_chdir(state, me, a0)
+    }
+    if number == sxnumsys.SYS_FCHDIR {
+        return sysfile.do_fchdir(state, me, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_SYSINFO {
+        return uio.sysinfo(state, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_PSTAT {
+        return sysproc.do_pstat(state, me, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_KILL {
+        if !sysnet.kill_allowed(state, me, a0) {
+            return sysuser.neg(errno.E_PERM)
+        }
+        return uio.kill_pid(state, a0, a1)
+    }
+    // ------------------------------------------------------- ROUND K9
+    if number == sxnumsys.SYS_RT_SIGACTION {
+        return signal.do_sigaction(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_RT_SIGPROCMASK {
+        return signal.do_sigprocmask(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_RT_SIGRETURN {
+        return signal.do_sigreturn(state, me, frame)
+    }
+    if number == sxnumsys.SYS_RT_SIGPENDING {
+        return signal.do_sigpending(state, me, a0)
+    }
+    if number == sxnumsys.SYS_KILL {
+        if !sysnet.kill_allowed(state, me, a0) {
+            return sysuser.neg(errno.E_PERM)
+        }
+        return signal.do_kill(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_TGKILL {
+        return signal.do_kill(state, me, a1, a2)
+    }
+    // RUNDE UNTERBAU: `tkill(tid, sig)` -- the call musl's `raise()` and `pthread_kill()` make. It was missing, so `raise(sig)` did
+    // nothing (-ENOSYS, unnoticed) while `kill(getpid(), sig)` worked. Same function as `tgkill` without the group argument.
+    if number == sxnumsys.UB_TKILL {
+        return signal.do_kill(state, me, a0, a1)
+    }
+    if number == sxnumsys.UB_RT_SIGQUEUEINFO {
+        if !sysnet.kill_allowed(state, me, a0) {
+            return sysuser.neg(errno.E_PERM)
+        }
+        return signal.do_kill(state, me, a0, a1)
+    }
+    if number == sxnumsys.UB_RT_TGSIGQUEUEINFO {
+        return signal.do_kill(state, me, a1, a2)
+    }
+    if number == sxnumsys.SYS_PAUSE {
+        return signal.do_pause(state, me)
+    }
+    if number == sxnumsys.SYS_ALARM {
+        return signal.do_alarm(state, me, a0)
+    }
+    if number == sxnumsys.SYS_SETPGID {
+        return signal.do_setpgid(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_GETPGID {
+        return signal.do_getpgid(state, me, a0)
+    }
+    if number == sxnumsys.SYS_GETPGRP {
+        return signal.do_getpgid(state, me, 0)
+    }
+    if number == sxnumsys.SYS_SETSID {
+        return signal.do_setsid(state, me)
+    }
+    if number == sxnumsys.SYS_IOCTL {
+        let iof: u64 = fdscope.use(state, me, a0, 0)
+        if iof < file.MAX_OPEN && file.open_kind(state, iof) == file.K_DRM {
+            return drmioctl.dispatch(state, me, file.open_ino(state, iof), a1 & 0xFFFFFFFF, a2)
+        }
+        if iof < file.MAX_OPEN && file.open_kind(state, iof) == file.K_V4L {
+            return v4l2ioctl.dispatch(state, me, a1 & 0xFFFFFFFF, a2,
+                (file.open_flags(state, iof) & sysconst.UB_O_NONBLOCK) != 0)
+        }
+        if sysioctl.owns(a1 & 0xFFFFFFFF) {
+            return sysioctl.do_ioctl(state, me, a0, a1 & 0xFFFFFFFF, a2)
+        }
+        return systerm.do_ioctl(state, me, a0, a1, a2)
+    }
+    if number == sxnumsys.SYS_CLOCK_GETTIME {
+        return sysproc.do_clock_gettime(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_CLOCK_SETTIME {
+        return sysproc.do_clock_settime(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_ADJTIMEX {
+        return sysproc.do_adjtimex(state, me, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_SETTZ {
+        return sysproc.do_settz(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_CLOCK_GETRES {
+        return sysproc.do_clock_getres(state, me, a0, a1)
+    }
+    if number == sxnumsys.SYS_CLOCK_NANOSLEEP {
+        return sysproc.do_nanosleep(state, me, a2)
+    }
+    if number == sxnumsys.SYS_GETTIMEOFDAY {
+        return sysproc.do_gettimeofday(state, me, a0)
+    }
+    if number == sxnumsys.SYS_TIME {
+        return sysproc.do_time(state, me, a0)
+    }
+    if number == sxnumsys.SYS_GETRANDOM {
+        return sysproc.do_getrandom(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_PTY {
+        return systerm.do_openpty(state, me, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_TTYINFO {
+        return tty.info(state, systerm.tty_of(state, me), a0)
+    }
+    if number == sxnumosum.SYS_OSUM_SIGINFO {
+        return sysproc.do_siginfo(state, me, a0, a1)
+    }
+    if number >= sxbase.SYS_VM_CREATE && number <= sxbase.SYS_VM_VALUE {
+        return sxnet.vm_call(state, me, number, a0, a1)
+    }
+    if number >= sxbase.SYS_OSUM_PWRGET && number <= sxnumosum.SYS_OSUM_PWRSTR {
+        return sxcalls.pwr_call(state, me, number, a0, a1, a2)
+    }
+    if number >= sxnumosum.SYS_OSUM_DISPGET && number <= sxnumosum.SYS_OSUM_DISPSTR {
+        return gfx.sys_disp(state, me, number, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_KBD {
+        return sxnative.kbd_call(state, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_HOTKEY {
+        return syssvc.do_hotkey(state, a0)
+    }
+    if number >= sxbase.SYS_OSUM_NETGET && number <= sxbase.SYS_OSUM_CTRENTER {
+        return sxnet.net_call(state, me, number, a0, a1, a2)
+    }
+    if number >= sxbase.SYS_OSUM_EBPFLOAD && number <= sxbase.SYS_OSUM_EBPFPROG {
+        return sxnet.net_call(state, me, number, a0, a1, a2)
+    }
+    // AB-003: the origin of a process. Here in `dispatch` itself and NOT
+    // in `net_call`: a number that lands in a block function without a
+    // window above it is -ENOSYS (the trap the two comments above describe;
+    // the first test run of AB-003 fell into it -- every caller was "gone").
+    if number == sxnumosum.SYS_OSUM_SETPRIO {
+        return sysproc.do_setprio(state, me, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_ORIGIN {
+        return syssvc.do_origin(state, me, a0, a1, a2)
+    }
+    if number >= sxnumosum.SYS_OSUM_TILEGET && number <= sxnumosum.SYS_OSUM_TILEBIND {
+        return gfx.sys_tile(state, me, number, a0, a1)
+    }
+    // ROUND POWERMON: the power accounting.
+    if number == sxnumosum.SYS_OSUM_PMON {
+        return syssvc.do_pmon(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_CPUSTAT {
+        return syssvc.do_cpustat(state, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_DBG {
+        return syssvc.do_dbg(state, me, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumosum.SYS_OSUM_SHOT {
+        return gfx.sys_shot(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_TIPP {
+        return gfx.sys_tipp(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_BUS {
+        return sysbus.do_bus(state, me, a0, a1, a2, a3, a4)
+    }
+    if number == sxnumosum.SYS_OSUM_KLOG {
+        return syssvc.do_klog(state, me, a0, a1, a2, a3)
+    }
+    if number == sxnumosum.SYS_OSUM_KRACH {
+        return syssvc.do_krach(state, me, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_AUDGET {
+        return sysbus.do_audget(state, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_AUDSET {
+        return sysbus.do_audset(state, me, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_AUDWRITE {
+        return sysbus.do_audwrite(state, me, a0, a1)
+    }
+    if number == sxnumosum.SYS_OSUM_AUDOPEN {
+        return sysbus.do_audopen(state, me, a0)
+    }
+    if number == sxnumosum.SYS_OSUM_AUDSEND || number == sxnumosum.SYS_OSUM_AUDREAD {
+        if number == sxnumosum.SYS_OSUM_AUDREAD {
+            return sysbus.do_audread(state, me, a0, a1)
+        }
+        return sysbus.do_audsend(state, me, a0, a1, a2)
+    }
+    if number == sxnumosum.SYS_OSUM_LOCK {
+        return syssvc.do_session_lock(state, me, a0, a1)
+    }
+    // ------------------------------------------------------ RUNDE K13
+    if sxtrace.is_k13(number) || (number >= sxbase.WIG_BASE && number <= sxbase.WIG_MAXNR)
+        || (number >= sxbase.AX_BASE && number <= sxbase.AX_MAXNR) {
+        return sxcalls.late_call(state, me, number, frame)
+    }
+    if number == sxnumosum.SYS_OSUM_WECHSEL {
+        return sxdev.wechsel_call(state, a0, regio.read64_at(frame, sxbase.F_RSI),
+            regio.read64_at(frame, sxbase.F_RDX))
+    }
+    if number == sxnumosum.SYS_OSUM_CODEC {
+        return sxdev.codec_call(state, a0, regio.read64_at(frame, sxbase.F_RSI),
+            regio.read64_at(frame, sxbase.F_RDX), regio.read64_at(frame, sxbase.F_R10))
+    }
+    if number >= sxnumosum.USB_MINNR && number <= sxnumosum.USB_MAXNR {
+        return sxdev.usb_call(state, number, a0)
+    }
+    return sxbase.UNHANDLED
+}

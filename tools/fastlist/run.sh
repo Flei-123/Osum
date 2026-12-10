@@ -19,13 +19,12 @@ LOGIN="glogin: rect"
 variant() {
     local name=$1 from=$2 to=$3
     cp "$D/stick.img" "$D/$name.base"
-    sed "s/ $from / $to /g" "$D/limine.conf" > "$D/$name.conf"
+    sed "s/ $from / $to /g" "$D/stick.cfg" > "$D/$name.conf"
     python3 tools/bootloader/mkcfg.py "$D/$name.conf" "$D/$name.cfg" --timeout 0 --logo /osboot.logo > /dev/null
-    mcopy -i "$D/$name.base@@$OSB_OFF" -o "$D/$name.conf" ::limine.conf
     mcopy -i "$D/$name.base@@$OSB_OFF" -o "$D/$name.cfg" ::osboot.cfg
 }
 
-grep -q " fastboot " "$D/limine.conf" && ok "default entry carries the fastboot word" || bad "default entry has no fastboot word"
+grep -q " fastboot " "$D/stick.cfg" && ok "default entry carries the fastboot word" || bad "default entry has no fastboot word"
 
 echo "== fastboot: /bin listing skipped =="
 osb_boot "$D" fast "$D/stick.img" q35 ehci 90 "$LOGIN"

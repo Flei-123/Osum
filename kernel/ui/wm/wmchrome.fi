@@ -21,7 +21,6 @@ import ui.wm.wmicon
 import ui.wm.wmlayout
 import ui.wm.wmpresent
 import ui.wm.wmshadow
-import ui.wm.wmtabs
 import ui.wm.wmtitle
 import ui.wm.wmworkarea
 import libc.numeric
@@ -109,21 +108,7 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
         let bn: u64 = (bx1 - bx0) as u64
 
         let pw: u64 = wmbase.panel_win(state)
-        var alpha: u64 = wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100)
-        if pw < wmbase.MAX_WIN && i == pw {
-            alpha = wmbase.form_or(state, wmlayout.FM_TB_ALPHA, 100)
-        }
-
-        let op: u64 = wmblur.win_opac(state, i)
-        if op < 255 {
-            let opp: u64 = op *% 100 / 255
-            if opp < alpha {
-                alpha = opp
-            }
-        }
-        if wmblur.covers_screen(state, i) {
-            alpha = 100
-        }
+        let alpha: u64 = wmblur.surface_alpha(state, i)
 
         let rr: u64 = nodeco_radius(state, i)
         let wh: u64 = wmlayout.wg(state, i, wmlayout.W_H)
@@ -131,18 +116,8 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
             var br: i64 = by0
             while br < by1 {
 
-                var dy: u64 = 0xFFFFFFFFFFFFFFFF
-                if rr != 0 {
-                    let o: u64 = (br - wy) as u64
-                    dy = o
-                    if wh > o && wh - 1 - o < dy {
-                        dy = wh - 1 - o
-                    }
-                }
-                var ein: u64 = 0
-                if rr != 0 && dy < rr {
-                    ein = rund_einzug(dy, rr)
-                }
+                let dy: u64 = edge_dist(wy, wh, br, rr)
+                let ein: u64 = row_inset(dy, rr)
                 let zr: u64 = bq +% (br - wy) as u64 *% bw *% 4
                 var xs: i64 = bx0
                 var xe: i64 = bx1
@@ -182,18 +157,7 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
         if is_bar {
             sch = wmglass.SCHLEIER
         }
-        var gr: i64 = by0
-        while gr < by1 {
-            var row_ptr: u64 = 0
-            if base_color != 0 {
-                row_ptr = base_color +% ((gr - wy) as u64 *% wmlayout.wg(state, i, wmlayout.W_W)
-                    +% (bx0 - wx) as u64) *% 4
-            }
-            wmglass.fb_row_a(state, bx0 as u64, gr as u64,
-                bq +% (gr - wy) as u64 *% bw *% 4
-                +% (bx0 - wx) as u64 *% 4, bn, alpha, key, row_ptr, sch)
-            gr = gr + 1
-        }
+        paint_glass_rows(state, i, wx, wy, bx0, by0, bx1, by1, rr, alpha, key, base_color, sch)
         wmglass.glass_stat_an(false)
 
         if is_bar {
@@ -290,13 +254,9 @@ fn paint_win(state: u64, i: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
 
     let f: u64 = wmlayout.gs(state, wmlayout.S_FONT_UI)
     if f < ttf.MAX_FONTS && !capc {
-        if wmtabs.tt_strip(state, i) {
-            wmtabs.tt_paint(state, i, wx, wy, title_color, text_color, ax0, ay0, ax1, ay1, f)
-        } else {
-            wmtitle.title_text(state, i, f, wx + wmgeom.border(state, i) as i64 + wmgeom.title_pad(state, i) as i64 + before,
-                wy + wmgeom.title_base(state, i, f),
-                text_color, ax0, ay0, ax1, ay1, bx)
-        }
+        wmtitle.title_text(state, i, f, wx + wmgeom.border(state, i) as i64 + wmgeom.title_pad(state, i) as i64 + before,
+            wy + wmgeom.title_base(state, i, f),
+            text_color, ax0, ay0, ax1, ay1, bx)
     }
 
     let px0: i64 = wx + wmgeom.border(state, i) as i64
@@ -544,6 +504,94 @@ fn nodeco_radius(state: u64, i: u64) -> u64 {
         rr = wmlayout.wg(state, i, wmlayout.W_H) / 2
     }
     return rr
+}
+
+// Rows between `row` and the nearest horizontal window edge; MAX when the
+// window has square corners so callers skip the corner math.
+fn edge_dist(wy: i64, wh: u64, row: i64, rr: u64) -> u64 {
+    if rr == 0 {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    let from_top: u64 = (row - wy) as u64
+    if wh > from_top && wh - 1 - from_top < from_top {
+        return wh - 1 - from_top
+    }
+    return from_top
+}
+
+fn row_inset(dy: u64, rr: u64) -> u64 {
+    if rr == 0 || dy >= rr {
+        return 0
+    }
+    return rund_einzug(dy, rr)
+}
+
+// Translucent frameless window: same corner cut as the opaque path, so the
+// square window rectangle never shows behind a rounded client plate.
+fn paint_glass_rows(state: u64, i: u64, wx: i64, wy: i64, bx0: i64, by0: i64,
+    bx1: i64, by1: i64, rr: u64, alpha: u64, key: u64, base_color: u64, sch: u64) {
+    let bw: u64 = wmlayout.wg(state, i, wmlayout.W_W)
+    let bq: u64 = wmlayout.wg(state, i, wmlayout.W_BUF)
+    let wh: u64 = wmlayout.wg(state, i, wmlayout.W_H)
+    var gr: i64 = by0
+    while gr < by1 {
+        let dy: u64 = edge_dist(wy, wh, gr, rr)
+        let ein: u64 = row_inset(dy, rr)
+        let first: u64 = (gr - wy) as u64 *% bw
+        var xs: i64 = bx0
+        var xe: i64 = bx1
+        if ein != 0 {
+            xs = numeric.imax(bx0, wx + ein as i64)
+            xe = numeric.imin(bx1, wx + bw as i64 - ein as i64)
+        }
+        var base_row: u64 = 0
+        if base_color != 0 {
+            base_row = base_color +% first *% 4
+        }
+        if xe > xs {
+            var base_ptr: u64 = 0
+            if base_row != 0 {
+                base_ptr = base_row +% (xs - wx) as u64 *% 4
+            }
+            wmglass.fb_row_a(state, xs as u64, gr as u64,
+                bq +% (first +% (xs - wx) as u64) *% 4, (xe - xs) as u64,
+                alpha, key, base_ptr, sch)
+        }
+        if ein != 0 {
+            glass_saum(state, wx, bx0, bx1, bw, gr as u64, bq +% first *% 4,
+                base_row, dy, rr, alpha, key, sch)
+        }
+        gr = gr + 1
+    }
+}
+
+// Only the columns outside the straight span carry partial coverage; the
+// columns inside it are already blitted, so touching them would tint twice.
+fn glass_saum(state: u64, wx: i64, cx0: i64, cx1: i64, ww: u64, y: u64,
+    src_row: u64, base_row: u64, dy: u64, r: u64, alpha: u64, key: u64, sch: u64) {
+    let ein: u64 = rund_einzug(dy, r)
+    var i: u64 = 0
+    while i < ein && i < ww {
+        let cov: u64 = corner.corner_cov(r - 1 - i, r - 1 - dy, r)
+        var side: u64 = 0
+        while cov != 0 && side < 2 {
+            var sx: u64 = i
+            if side == 1 {
+                sx = ww - 1 - i
+            }
+            let x: i64 = wx + sx as i64
+            if x >= cx0 && x < cx1 {
+                var base_px: u64 = 0
+                if base_row != 0 {
+                    base_px = base_row +% sx *% 4
+                }
+                wmglass.fb_px_cov(state, x as u64, y, src_row +% sx *% 4,
+                    alpha, key, base_px, sch, cov)
+            }
+            side = side + 1
+        }
+        i = i + 1
+    }
 }
 
 fn rund_einzug(dy: u64, r: u64) -> u64 {

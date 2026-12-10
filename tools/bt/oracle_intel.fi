@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import libc.octets
+import bt.hci
+import bt.intel
+import bt.intelload
+
+const FW_MAX: u64 = 1400
+const RX_MAX: u64 = 1400
+
+static mut fw: [u8; 1400] = [0; 1400]
+static mut rx: [u8; 1400] = [0; 1400]
+static mut ld: [u8; 128] = [0; 128]
+static mut cmd: [u8; 300] = [0; 300]
+static mut ev1: [u8; 80] = [0; 80]
+static mut ev2: [u8; 16] = [0; 16]
+static mut cs: [u64; 12] = [0; 12]
+static mut rst: [u8; 8] = [0; 8]
+
+const C_MODE: u64 = 0
+const C_RXLEN: u64 = 1
+const C_SENDS: u64 = 2
+const C_TOTAL: u64 = 3
+const C_RESETS: u64 = 4
+const C_BADSTATUS: u64 = 5
+const C_NOBOOT: u64 = 6
+const C_TYPEOK: u64 = 7
+const C_FWLEN: u64 = 8
+const C_LEGACY: u64 = 9
+const C_EARLY: u64 = 10
+const LEGACY_WSP: u64 = 2
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn pf() -> u64 { return (&fw[0]) as u64 }
+fn px() -> u64 { return (&rx[0]) as u64 }
+fn pl() -> u64 { return (&ld[0]) as u64 }
+fn pc() -> u64 { return (&cmd[0]) as u64 }
+fn pe1() -> u64 { return (&ev1[0]) as u64 }
+fn pe2() -> u64 { return (&ev2[0]) as u64 }
+
+fn put_cmd(at: u64, op: u64, plen: u64, fillv: u64) -> u64 {
+    octets.st16(pf(), at, op)
+    octets.st8(pf(), at + 2, plen)
+    var i: u64 = 0
+    while i < plen {
+        octets.st8(pf(), at + 3 + i, fillv + i)
+        i = i + 1
+    }
+    return at + 3 + plen
+}
+
+fn build_firmware(with_boot: bool) -> u64 {
+    var i: u64 = 0
+    while i < 644 {
+        octets.st8(pf(), i, (i * 7 + 3) & 255)
+        i = i + 1
+    }
+    var at: u64 = 644
+    at = put_cmd(at, 0xFC8B, 5, 0x10)
+    if with_boot {
+        at = put_cmd(at, 0xFC0E, 4, 0x00)
+        octets.st32(pf(), at - 4, 0x00A1B2C3)
+    } else {
+        at = put_cmd(at, 0xFC8C, 4, 0x00)
+    }
+    at = put_cmd(at, 0xFC00, 2, 0)
+    at = put_cmd(at, 0xFC8D, 255, 1)
+    at = put_cmd(at, 0xFC00, 3, 0)
+    return at
+}
+
+fn tlv(dst: u64, at: u64, id: u64, v: u64, n: u64) -> u64 {
+    octets.st8(dst, at, id)
+    octets.st8(dst, at + 1, n)
+    var k: u64 = 0
+    while k < n {
+        octets.st8(dst, at + 2 + k, (v >> (8 * k)) & 255)
+        k = k + 1
+    }
+    return at + 2 + n
+}
+
+fn legacy_version_event(op: bool) -> u64 {
+    let e: u64 = pe1()
+    octets.st8(e, 0, 0x0E)
+    octets.st8(e, 1, 13)
+    octets.st8(e, 2, 1)
+    octets.st16(e, 3, intel.OP_READ_VERSION)
+    octets.st8(e, 5, 0)
+    octets.st8(e, 6, 0x37)
+    octets.st8(e, 7, 0x13)
+    octets.st8(e, 8, 0x20)
+    var variant: u64 = 0x06
+    if op {
+        variant = 0x23
+    }
+    octets.st8(e, 9, variant)
+    octets.st8(e, 10, 1)
+    octets.st32(e, 11, 0)
+    // HP EliteBook 8265 (build 7999 klog): version words 0x06120C37 0x0F261A00.
+    if cs[C_LEGACY as usize] == LEGACY_WSP {
+        octets.st8(e, 7, 0x0C)
+        octets.st8(e, 8, 0x12)
+        octets.st32(e, 10, 0x0F261A00)
+    }
+    return 15
+}
+
+fn version_event(op: bool) -> u64 {
+    if cs[C_LEGACY as usize] != 0 {
+        return legacy_version_event(op)
+    }
+    let e: u64 = pe1()
+    octets.st8(e, 0, 0x0E)
+    octets.st8(e, 2, 1)
+    octets.st16(e, 3, intel.OP_READ_VERSION)
+    octets.st8(e, 5, 0)
+    var at: u64 = 6
+    at = tlv(e, at, intel.TLV_CNVI_TOP, 0x01000900, 4)
+    at = tlv(e, at, intel.TLV_CNVR_TOP, 0x02000910, 4)
+    var img: u64 = 1
+    if op {
+        img = 3
+    }
+    at = tlv(e, at, intel.TLV_IMAGE_TYPE, img, 1)
+    at = tlv(e, at, intel.TLV_SECURE_BOOT, 1, 1)
+    octets.st8(e, 1, at - 2)
+    return at
+}
+
+fn complete(op: u64, status: u64) -> u64 {
+    let e: u64 = pe1()
+    octets.st8(e, 0, 0x0E)
+    octets.st8(e, 1, 4)
+    octets.st8(e, 2, 1)
+    octets.st16(e, 3, op)
+    octets.st8(e, 5, status)
+    return 6
+}
+
+fn vendor(sub: u64) -> u64 {
+    octets.st8(pe2(), 0, 0xFF)
+    octets.st8(pe2(), 1, 2)
+    octets.st8(pe2(), 2, sub)
+    octets.st8(pe2(), 3, 0)
+    return 4
+}
+
+fn controller(n: u64) -> u64 {
+    let op: u64 = octets.ld16(pc(), 0)
+    if op == intel.OP_READ_VERSION {
+        return version_event(cs[C_MODE as usize] == 3)
+    }
+    if op == intel.OP_SECURE_SEND {
+        return secure(n)
+    }
+    if op == intel.OP_RESET {
+        octets.copy((&rst[0]) as u64, pc() + 3, 8)
+        cs[C_RESETS as usize] = cs[C_RESETS as usize] + 1
+        if cs[C_NOBOOT as usize] == 0 {
+            cs[C_MODE as usize] = 3
+        }
+        return 0
+    }
+    return complete(op, 1)
+}
+
+fn secure(n: u64) -> u64 {
+    cs[C_SENDS as usize] = cs[C_SENDS as usize] + 1
+    if cs[C_BADSTATUS as usize] != 0 && cs[C_SENDS as usize] == cs[C_BADSTATUS as usize] {
+        return complete(intel.OP_SECURE_SEND, 0x12)
+    }
+    let kind: u64 = octets.ld8(pc(), 3)
+    let len: u64 = octets.ld8(pc(), 2) - 1
+    let at: u64 = cs[C_RXLEN as usize]
+    octets.copy(px() + at, pc() + 4, len)
+    cs[C_RXLEN as usize] = at + len
+    if kind == 1 {
+        cs[C_TOTAL as usize] = cs[C_TOTAL as usize] + len
+    }
+    return complete(intel.OP_SECURE_SEND, 0)
+}
+
+fn reset_ctl(mode: u64, fwlen: u64) {
+    var i: u64 = 0
+    while i < 12 {
+        cs[i as usize] = 0
+        i = i + 1
+    }
+    cs[C_MODE as usize] = mode
+    cs[C_FWLEN as usize] = fwlen
+    intelload.init(pl())
+}
+
+fn drive(fwlen: u64) -> u64 {
+    var steps: u64 = 0
+    while steps < 400 && intelload.state(pl()) != intelload.L_DONE && intelload.state(pl()) != intelload.L_FAILED {
+        let n: u64 = intelload.next_command(pl(), pf(), fwlen, pc())
+        if n == 0 {
+            return steps
+        }
+        let m: u64 = controller(n)
+        let last: bool = octets.ld16(pc(), 0) == intel.OP_SECURE_SEND && cs[C_TOTAL as usize] == fwlen - 644 && cs[C_MODE as usize] == 1 && cs[C_SENDS as usize] > 0 && cs[C_TOTAL as usize] != 0
+        if last && cs[C_EARLY as usize] != 0 {
+            intelload.on_event(pl(), (&ev2[0]) as u64, vendor(6), pf(), fwlen)
+        }
+        if m > 0 {
+            intelload.on_event(pl(), pe1(), m, pf(), fwlen)
+        }
+        if last && cs[C_EARLY as usize] == 0 {
+            intelload.on_event(pl(), (&ev2[0]) as u64, vendor(6), pf(), fwlen)
+        }
+        if octets.ld16(pc(), 0) == intel.OP_RESET {
+            intelload.on_event(pl(), (&ev2[0]) as u64, vendor(2), pf(), fwlen)
+        }
+        steps = steps + 1
+    }
+    return steps
+}
+
+fn same(a: u64, b: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(a, i) != octets.ld8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn good_flow() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    drive(len)
+    chk("bootloader flow reaches done", intelload.state(pl()) == intelload.L_DONE)
+    chk("css header sent verbatim", same(px(), pf(), 128))
+    chk("public key sent verbatim", same(px() + 128, pf() + 128, 256))
+    chk("signature sent verbatim", same(px() + 384, pf() + 388, 256))
+    chk("payload fragments sent verbatim", same(px() + 640, pf() + 644, len - 644))
+    chk("9 secure send chunks for 4 regions and 3 fragments", cs[C_SENDS as usize] == 9)
+    chk("reset sent exactly once", cs[C_RESETS as usize] == 1)
+    chk("reset carries type, patch, ddc, boot option and boot param", octets.ld8((&rst[0]) as u64, 0) == 0 && octets.ld8((&rst[0]) as u64, 1) == 1 && octets.ld8((&rst[0]) as u64, 3) == 1 && octets.ld32((&rst[0]) as u64, 4) == 0x00A1B2C3)
+    chk("cnvi and cnvr top remembered", intelload.cnvi_top(pl()) == 0x01000900 && intelload.cnvr_top(pl()) == 0x02000910)
+    chk("secure boot flag remembered", intelload.secure_boot(pl()) == 1)
+}
+
+fn early_loaded_flow() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_EARLY as usize] = 1
+    drive(len)
+    chk("loaded event before the last acknowledgement still reaches done", intelload.state(pl()) == intelload.L_DONE)
+    chk("early loaded event still resets exactly once", cs[C_RESETS as usize] == 1)
+}
+
+fn wsp_flow() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_LEGACY as usize] = LEGACY_WSP
+    drive(len)
+    chk("8265 wsp bootloader flow reaches done", intelload.state(pl()) == intelload.L_DONE && cs[C_RESETS as usize] == 1)
+    chk("8265 wsp payload fragments sent verbatim", same(px() + 640, pf() + 644, len - 644))
+}
+
+fn legacy_flow() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_LEGACY as usize] = 1
+    drive(len)
+    chk("legacy bootloader flow reaches done", intelload.state(pl()) == intelload.L_DONE)
+    chk("legacy payload fragments sent verbatim", same(px() + 640, pf() + 644, len - 644))
+    chk("legacy reset carries the boot parameter", cs[C_RESETS as usize] == 1 && octets.ld32((&rst[0]) as u64, 4) == 0x00A1B2C3)
+    reset_ctl(3, len)
+    cs[C_LEGACY as usize] = 1
+    drive(len)
+    chk("legacy operational image skips download", intelload.state(pl()) == intelload.L_DONE && cs[C_SENDS as usize] == 0)
+    reset_ctl(1, len)
+    cs[C_LEGACY as usize] = 1
+    cs[C_NOBOOT as usize] = 1
+    drive(len)
+    chk("legacy controller that stays in bootloader fails verification", intelload.state(pl()) == intelload.L_FAILED && intelload.failure(pl()) == intelload.F_IMAGE)
+}
+
+fn name_is(buf: u64, want: *mut u8) -> bool {
+    let w: u64 = want as u64
+    var i: u64 = 0
+    while octets.ld8(w, i) != 0 {
+        if octets.ld8(buf, i) != octets.ld8(w, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return octets.ld8(buf, i) == 0
+}
+
+fn legacy_names() {
+    var name: [u8; 32] = [0 as u8; 32]
+    let nb: u64 = (&name[0]) as u64
+    var w1: [u8; 16] = "ibt-19-32-1.sfi\0"
+    var w2: [u8; 15] = "ibt-19-0-4.sfi\0"
+    var w3: [u8; 19] = "ibt-19-255-100.sfi\0"
+    var w4: [u8; 17] = "ibt-19-255-0.sfi\0"
+    let m: u64 = legacy_version_event(false)
+    chk("legacy event is detected", intel.is_legacy(pe1()) && intel.img_type(pe1()) == intel.IMG_BOOTLOADER)
+    chk("legacy name uses decimal variant, hardware and firmware revision", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 15 && name_is(nb, (&w1[0]) as *mut u8))
+    chk("legacy fallback name is the shared hrp image", intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 14 && name_is(nb, (&w2[0]) as *mut u8))
+    octets.st8(pe1(), 7, 0x10)
+    chk("variant without a naming rule gets no name", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 0 && intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 0)
+    octets.st8(pe1(), 7, 0x14)
+    chk("cyclone peak has no fallback", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) != 0 && intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 0)
+    octets.st8(pe1(), 7, 0x13)
+    octets.st8(pe1(), 8, 255)
+    octets.st8(pe1(), 10, 100)
+    chk("three digit revisions are printed in full", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 18 && name_is(nb, (&w3[0]) as *mut u8))
+    octets.st8(pe1(), 10, 0)
+    chk("zero revision prints one digit", intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 16 && name_is(nb, (&w4[0]) as *mut u8))
+    cs[C_LEGACY as usize] = 0
+    let t: u64 = version_event(false)
+    chk("tlv event is not legacy", !intel.is_legacy(pe1()) && intel.fw_file(nb, pe1(), intel.NOT_FOUND, false) == 17 && intel.fw_file(nb, pe1(), intel.NOT_FOUND, true) == 0)
+    chk("only secure send uses the bulk pipe", intel.uses_bulk(intel.OP_SECURE_SEND) && !intel.uses_bulk(intel.OP_RESET) && !intel.uses_bulk(intel.OP_READ_VERSION) && m == 15 && t > 0)
+}
+
+fn already_running() {
+    let len: u64 = build_firmware(true)
+    reset_ctl(3, len)
+    drive(len)
+    chk("operational image skips download", intelload.state(pl()) == intelload.L_DONE && cs[C_SENDS as usize] == 0 && cs[C_RESETS as usize] == 0)
+}
+
+fn bad_firmware() {
+    var len: u64 = build_firmware(true)
+    reset_ctl(1, len - 1)
+    drive(len - 1)
+    chk("firmware with torn last command is refused", intelload.state(pl()) == intelload.L_FAILED && intelload.failure(pl()) == intelload.F_FIRMWARE && cs[C_SENDS as usize] == 0)
+    len = build_firmware(false)
+    reset_ctl(1, len)
+    drive(len)
+    chk("firmware without boot parameters is refused", intelload.state(pl()) == intelload.L_FAILED && intelload.failure(pl()) == intelload.F_FIRMWARE)
+    reset_ctl(1, 0)
+    drive(0)
+    chk("missing firmware file is refused", intelload.state(pl()) == intelload.L_FAILED && intelload.failure(pl()) == intelload.F_IMAGE)
+}
+
+fn controller_faults() {
+    var len: u64 = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_BADSTATUS as usize] = 4
+    drive(len)
+    chk("controller error status aborts the download", intelload.state(pl()) == intelload.L_FAILED && intelload.failure(pl()) == intelload.F_STATUS && cs[C_RESETS as usize] == 0)
+    len = build_firmware(true)
+    reset_ctl(1, len)
+    cs[C_NOBOOT as usize] = 1
+    drive(len)
+    chk("controller that stays in bootloader fails verification", intelload.state(pl()) == intelload.L_FAILED && intelload.failure(pl()) == intelload.F_IMAGE)
+}
+
+fn parsing() {
+    let m: u64 = version_event(false)
+    chk("version event parses", intel.version_ok(pe1(), m) && intel.img_type(pe1()) == 1)
+    chk("tlv lookup finds secure boot", intel.tlv_u8(pe1(), intel.TLV_SECURE_BOOT) == 1)
+    chk("unknown tlv is not found", intel.tlv_find(pe1(), 0x77) == intel.NOT_FOUND)
+    octets.st8(pe1(), 7, 60)
+    chk("tlv with overlong length is rejected", intel.tlv_find(pe1(), intel.TLV_IMAGE_TYPE) == intel.NOT_FOUND)
+    octets.st8(pe1(), 5, 1)
+    chk("version with error status is rejected", !intel.version_ok(pe1(), m))
+    chk("short event is rejected", !intel.version_ok(pe1(), 3))
+    var name: [u8; 24] = [0 as u8; 24]
+    let nl: u64 = intel.fw_name((&name[0]) as u64, 0x01000900, 0x02000910)
+    chk("firmware name follows the swapped cnvi/cnvr scheme", nl == 17 && octets.ld8((&name[0]) as u64, 4) == 48 && octets.ld8((&name[0]) as u64, 5) == 49 && octets.ld8((&name[0]) as u64, 6) == 57 && octets.ld8((&name[0]) as u64, 7) == 48 && octets.ld8((&name[0]) as u64, 8) == 45 && octets.ld8((&name[0]) as u64, 12) == 49 && octets.ld8((&name[0]) as u64, 13) == 46 && octets.ld8((&name[0]) as u64, 16) == 105)
+    let sn: u64 = intel.build_secure_send(pc(), 1, pf(), 400)
+    chk("secure send clamps to 252 data octets", sn == 256 && octets.ld8(pc(), 2) == 253)
+}
+
+fn main() -> i32 {
+    good_flow()
+    early_loaded_flow()
+    legacy_flow()
+    legacy_names()
+    wsp_flow()
+    already_running()
+    bad_firmware()
+    controller_faults()
+    parsing()
+    return 0
+}

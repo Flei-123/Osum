@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
-import gpu.intel.regs
+import gpu.intel.dispmap
 import gpu.intel.bits
 import gpu.intel.flip
 import gpu.intel.ggtt
 
 export {
     Dbuf, dbuf_new, setup, present, shown, hidden, restore_front,
-    D_OK, D_ARG, D_MAP, D_NOT_FRONT, D_ROLLED_BACK, D_TIMEOUT
+    D_OK, D_ARG, D_MAP, D_NOT_FRONT, D_ROLLED_BACK, D_TIMEOUT, D_MMIO_DEAD
 }
 
 const D_OK: u64 = 0
@@ -15,6 +15,7 @@ const D_MAP: u64 = 2
 const D_NOT_FRONT: u64 = 3
 const D_ROLLED_BACK: u64 = 4
 const D_TIMEOUT: u64 = 5
+const D_MMIO_DEAD: u64 = 6
 
 struct Dbuf {
     front_off: u64,
@@ -46,7 +47,11 @@ fn hidden(d: *mut Dbuf) -> u64 {
 
 fn setup(rd: fn(u64) -> u64, rd64: fn(u64) -> u64, wr64: fn(u64, u64) -> u64, d: *mut Dbuf, back_off: u64,
     back_phys: u64, front_phys: u64, pages: u64) -> u64 {
-    let front_off: u64 = rd(regs.PLANE_SURF_1_A) & bits.PLANE_SURF_MASK
+    let raw: u64 = rd(dispmap.plane_surf())
+    if raw == flip.MMIO_DEAD {
+        return D_MMIO_DEAD
+    }
+    let front_off: u64 = raw & bits.PLANE_SURF_MASK
     if !flip.aligned(back_off) || pages == 0 {
         return D_ARG
     }
@@ -76,6 +81,9 @@ fn present(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64, d: *
         (*d).flips = (*d).flips + 1
         return D_OK
     }
+    if r == flip.F_MMIO_DEAD {
+        return D_MMIO_DEAD
+    }
     if r == flip.F_ROLLED_BACK {
         (*d).rollbacks = (*d).rollbacks + 1
         return D_ROLLED_BACK
@@ -88,6 +96,9 @@ fn restore_front(rd: fn(u64) -> u64, wr: fn(u64, u64) -> u64, us: fn(u64) -> u64
         return D_OK
     }
     let r: u64 = flip.flip_checked(rd, wr, us, (*d).front_off, (*d).back_off)
+    if r == flip.F_MMIO_DEAD {
+        return D_MMIO_DEAD
+    }
     if r != flip.F_OK {
         return D_TIMEOUT
     }

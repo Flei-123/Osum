@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/osupdate/run.sh -- SELFUPDATE stage 1 gate (docs/SELFUPDATE.md).
 #
-# `ota system search|apply|confirm` on a REAL installed disk (GPT + FAT32 ESP, OVMF + Limine, QEMU),
+# `ota system search|apply|confirm` on a REAL installed disk (GPT + FAT32 ESP, OVMF + osboot, QEMU),
 # against a local HTTPS feed (tools/ota/server.py serving system/dev, signed with the test key the
 # test image trusts). The "new" kernel is the built kernel with a patched commit string, so the
 # running version is observable (`osum <hash>` on the first serial line, /proc/version).
@@ -27,11 +27,19 @@
 #      overlay in WITHOUT a trial, restart or slot B; version grows at once, a running `launcher` is ended
 #      (shell supervisor restarts it), old backups gone; counter-proof: section 2 (other kernel = slot B)
 #  13. trust-root delivery (sysfile roots): rootsctl apply from the signed list; counter-proofs wrong hash, junk block
+#  23. boot partition space: slot B too big -> "boot partition full: X MB free, Y MB needed", stale gz cleared, update fits
+#  24. write lock: root on RAM (live/stick style, boot word sata), ESP disk locked by wlock -> apply unlocks only the ESP disk and locks it again; counter-proof: a plain write is denied
+#  25. large overlay: 380 files + 20 links (journal far above the old 8 KiB cap), live apply succeeds, apply log readable at /var/log/ota-apply.log; counter-proof: log names the failing file when a target is blocked
+#  26. non-root apply: `ota system apply`/`fetch` as an ordinary user is refused up front with the root-rights message (no error 13 deep in the kernel write); counter-proof: root apply stages slot B (section 24)
 #  14. absolute overlay targets (/etc, /usr/share), syslink of /apps/<x>.osp/start to a new /bin file, reboot, counter-proofs
 #  15. detached apply (apply bg): running/done/failed state + log, second call refused, stale state released, force
 #  19. single system apps (sysapp lines, tools/ota/publish_app.py): delta, no kernel, ABI gate, self-check rollback, signature/hash counter-proofs
-#  21. loader switch: ota system loader osboot|limine|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
+#  21. loader switch: ota system loader osboot|status over the EFI/BOOT, EFI/xoffi, EFI/orientos paths, honest status, apply refused without osboot files
 #  22. update UX: `ota system fetch` pre-downloads (phase downloaded, size/done in sys.stand), apply uses the cache, `ota system restart` reboots into the trial; service pre-download; broken pre-downloaded kernel rolls back
+#  27. system trial guard: (a) HP flow, `ota boot` promotes a healthy trial without `ota confirm`;
+#      (b) a trial kernel nobody confirms (no desktop, so no `ota boot`) restarts by itself and is
+#      back on the old kernel after the trial limit; (c) a confirmed trial is left alone.
+#      Counter-proof: old tree without the guard stays up on the unconfirmed trial kernel.
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -96,7 +104,8 @@ esp_get() { mcopy -i "$ESP" "::/$1" - 2>/dev/null; }
 esp_put() { mcopy -o -i "$ESP" "$1" "::/$2"; }
 esp_sha() { esp_get "$1" | sha256sum | cut -d' ' -f1; }
 esp_has() { mdir -i "$ESP" "::/$1" > /dev/null 2>&1; }
-conf_default() { esp_get limine.conf | sed -n 's/^default_entry: *//p'; }
+esp_free() { mdir -i "$ESP" :: 2>/dev/null | sed -n 's/^ *\([0-9 ]*\) bytes free.*/\1/p' | tr -d ' '; }
+conf_default() { esp_get osboot.cfg | sed -n 's/^default *//p'; }
 commit_of() { first_line "$1" | sed 's/^osum //' | cut -c1-7; }
 
 # One boot of the installed disk. The first boot of a case lets oneshot.sh write the (one entry)
@@ -104,14 +113,14 @@ commit_of() { first_line "$1" | sed 's/^osum //' | cut -c1-7; }
 lauf() { # name script [keep]
     local n=$1 sk=$2
     if [ "${3:-}" = keep ]; then
-        esp_get limine.conf > "$OUT/$n.conf0"
+        esp_get osboot.cfg > "$OUT/$n.conf0"
         python3 - "$OUT/$n.conf0" "$OUT/$n.conf" "$sk" <<'EOF'
 import re, sys
 t = open(sys.argv[1], encoding="latin1").read()
 t = re.sub(r"script=.*", lambda m: "script=" + sys.argv[3], t)
 open(sys.argv[2], "w", encoding="latin1").write(t)
 EOF
-        esp_put "$OUT/$n.conf" limine.conf
+        esp_put "$OUT/$n.conf" osboot.cfg
         ESP_KEEP=1 OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh "$n" platte "$sk" 600 > /dev/null 2>&1
     else
         OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh "$n" platte "$sk" 600 > /dev/null 2>&1
@@ -135,6 +144,7 @@ auto=nein
 frist=15
 EOF
 printf '00000100\n' > "$OUT/sysver"
+printf 'GateOS build 100 (aaaaaaa) 2026-01-01T00:00Z\n' > "$OUT/osver"
 # /bin overlay fixtures: OLD files go into the image, the NEW set is published in the feed
 mkdir -p "$OUT/ovl" "$OUT/ovl-old"
 python3 - "$OUT" <<'EOF'
@@ -162,12 +172,12 @@ PROGS_DEF=$(sed -n 's/^PROGS=${PROGS:-"\(.*\)"}$/\1/p' tools/install/build.sh)
 [ -n "$PROGS_DEF" ] && export PROGS="$PROGS_DEF shasum" || bad "cannot read the default PROGS of install/build.sh"
 SEED="user-data-$$-$(date +%s)"
 printf '%s\n' "$SEED" > "$OUT/gate-seed"
-LIMINE_EFI=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}/BOOTX64.EFI
-{ cat "$LIMINE_EFI"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
-printf 'timeout: 0\n' > "$OUT/osboot-stand-in.cfg"
+bash tools/bootloader/build.sh "$OUT/osboot-base.efi" > "$OUT/osboot-base.log" 2>&1 || bad "osboot build"
+{ cat "$OUT/osboot-base.efi"; head -c 4096 /dev/zero; } > "$OUT/osboot-stand-in.efi"
+printf 'timeout 0\n' > "$OUT/osboot-stand-in.cfg"
 printf 'logo\n' > "$OUT/osboot-stand-in.logo"
 OTA_ROOTS="$OUT/certs/ca.pem" OTA_CONF="$OUT/ota.conf" ZIEL_MIB=96 \
-    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
+    EXTRA="/usr/ /usr/share/ /usr/share/osboot/ /usr/share/osboot/osboot.efi=$OUT/osboot-stand-in.efi /usr/share/osboot/osboot.cfg=$OUT/osboot-stand-in.cfg /usr/share/osboot/osboot.logo=$OUT/osboot-stand-in.logo /system/SYSVERSION=$OUT/sysver /etc/osversion=$OUT/osver /gate-seed=$OUT/gate-seed /bin/gate-ovl.txt=$OUT/ovl-old/gate-ovl.txt /bin/gate-big.txt=$OUT/ovl-old/gate-big.txt /bin/gate-rnd.bin=$OUT/ovl-old/gate-rnd.bin" \
     bash tools/install/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "image built (kernel $(stat -c%s "$OUT/k.mb") octets)" || { tail -20 "$OUT/build.log"; bad "install/build.sh"; }
 INSTALL_DEV=hda; [ "$OTA_DRIVE" = ahci ] && INSTALL_DEV=sda
@@ -238,8 +248,8 @@ hatnicht "$OUT/g1.txt" "system: no update pending" "the script after the restart
 esp_has osum-b.mb && ok "ESP now holds osum-b.mb" || bad "no osum-b.mb on the ESP"
 gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
-gleich "limine default_entry is 2" "$(conf_default)" "2"
-esp_get limine.conf | grep -qa 'osum-b.mb' && ok "entry B points at osum-b.mb" || bad "no entry B"
+gleich "boot default is 2" "$(conf_default)" "2"
+esp_get osboot.cfg | grep -qa 'osum-b.mb' && ok "entry B points at osum-b.mb" || bad "no entry B"
 mdir -i "$ESP" ::/ > /dev/null 2>&1 && ok "ESP FAT still readable" || bad "ESP FAT damaged"
 rc=$(lauf g2 "cat /system/SYSVERSION;ota system status;cat /bin/gate-ovl.txt;shasum /bin/gate-big.txt /bin/gate-rnd.bin /bin/ota;exit" keep)
 hat "$OUT/g2.txt" "$H_OTA" "trial boot: the replaced /bin/ota is byte-identical"
@@ -254,7 +264,10 @@ gleich "slot A still untouched before confirm" "$(esp_sha osum.mb)" "$OLDSHA"
 gzip -9 -n -c "$OUT/img-old/osum.mb" > "$OUT/stale.gz"
 esp_put "$OUT/stale.gz" osum.mb.gz
 esp_has osum.mb.gz && ok "precondition: stale osum.mb.gz planted next to slot A before confirm" || bad "could not plant the stale osum.mb.gz"
-rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;ls /system/old;ls /system;exit" keep)
+head -c 98304 "$OUT/img-old/osum.mb" > "$OUT/partial.nw"
+esp_put "$OUT/partial.nw" osum.nw
+esp_has osum.nw && ok "precondition: partial osum.nw (interrupted copy) planted next to slot A" || bad "could not plant the partial osum.nw"
+rc=$(lauf g3 "ota system confirm;ota system status;cat /system/SYSVERSION;cat /etc/osversion;ls /system/old;ls /system;exit" keep)
 hat "$OUT/g3.txt" "system: overlay committed" "confirm commits the overlay"
 hatnicht "$OUT/g3.txt" "SYSOVL" "journal removed"
 # only the output of `ls /system/old` counts (the boot log lists /bin and shows gate-ovl.txt)
@@ -265,8 +278,10 @@ hatnicht "$OUT/g3.old" "ota" "no ota backup left in /system/old"
 hat "$OUT/g3.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes B -> A"
 gleich "slot A == new kernel" "$(esp_sha osum.mb)" "$KSHA"
 esp_has osum.mb.gz && bad "stale osum.mb.gz survived the kernel copy (kpublish.drop_gz)" || ok "stale osum.mb.gz removed by the kernel copy to slot A"
-gleich "limine default_entry back to 1" "$(conf_default)" "1"
+esp_has osum.nw && bad "staging file osum.nw left behind after the promotion" || ok "slot A was replaced atomically (no staging file left, partial one overwritten)"
+gleich "boot default back to 1" "$(conf_default)" "1"
 hat "$OUT/g3.txt" "00000200" "SYSVERSION is 200 (00000200)"
+hat "$OUT/g3.txt" "GateOS build 200 ($NEW)" "promotion rewrites /etc/osversion (product kept, build + commit new)"
 hat "$OUT/g3.txt" "system: no update pending" "nothing pending any more"
 rc=$(lauf g4 "cat /users/gate.txt;ota system search;exit" keep)
 gleich "next boot (slot A)" "$(commit_of "$OUT/g4.txt")" "$NEW"
@@ -285,7 +300,7 @@ hatnicht "$OUT/s1.txt" "system: staged" "nothing staged"
 hatnicht "$OUT/s1.txt" "system: update available" "no update announced from a forged list"
 esp_has osum-b.mb && bad "osum-b.mb exists" || ok "no slot B on the ESP"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
-gleich "limine default_entry unchanged (no line)" "$(conf_default)" ""
+gleich "boot default unchanged (no line)" "$(conf_default)" ""
 hat "$OUT/s1.txt" "system: no update pending" "no pending record"
 dienst_aus
 
@@ -300,7 +315,7 @@ hat "$OUT/h1.txt" "ota: kernel download or check failed" "hash mismatch refused"
 hatnicht "$OUT/h1.txt" "system: staged" "nothing staged"
 esp_has osum-b.mb && bad "bad file left on the ESP" || ok "the bad download was removed"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
-gleich "limine default_entry unchanged (no line)" "$(conf_default)" ""
+gleich "boot default unchanged (no line)" "$(conf_default)" ""
 hat "$OUT/h1.txt" "system: no update pending" "no pending record"
 dienst_aus
 
@@ -314,21 +329,21 @@ rc=$(lauf p1 "cp /gate-seed /users/gate2.txt;ota system apply;exit")
 hat "$OUT/p1.txt" "system: staged in slot B" "staged"
 dienst_aus
 # the fault is injected into entry B ONLY (kernel word abpanic), the way a broken kernel would be
-esp_get limine.conf > "$OUT/p.conf0"
+esp_get osboot.cfg > "$OUT/p.conf0"
 python3 - "$OUT/p.conf0" "$OUT/p.conf" <<'EOF'
 import sys
 lines = open(sys.argv[1], encoding="latin1").read().split("\n")
 out, inb = [], False
 for l in lines:
-    if l.startswith("/"):
+    if l.startswith("entry "):
         inb = "(update)" in l
-    if inb and l.strip().startswith("cmdline:"):
+    if inb and l.strip().startswith("cmdline "):
         l = l.replace(" initsh", " abpanic initsh", 1)
     out.append(l)
 open(sys.argv[2], "w", encoding="latin1").write("\n".join(out))
 EOF
 grep -qa abpanic "$OUT/p.conf" && ok "abpanic word on entry B" || bad "could not inject the fault"
-esp_put "$OUT/p.conf" limine.conf
+esp_put "$OUT/p.conf" osboot.cfg
 for b in 2 3 4; do
     ESP_KEEP=1 OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh "p$b" platte "exit" 300 > /dev/null 2>&1
     sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/p$b.txt" 2>/dev/null
@@ -339,12 +354,17 @@ for b in 2 3 4; do
     else
         hat "$OUT/p$b.txt" "ab: gen=" "boot $((b-1)) of the trial kernel reached ab_boot"
     fi
-    gleich "boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/p$b.txt")" "$NEW"
+    # osboot's try counter allows two tries of slot B: the third boot already starts slot A
+    if [ "$b" = 4 ]; then
+        gleich "boot $((b-1)) is back on the OLD kernel" "$(commit_of "$OUT/p$b.txt")" "$OLD"
+    else
+        gleich "boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/p$b.txt")" "$NEW"
+    fi
     hatnicht "$OUT/p$b.txt" "glogin: ready" "boot $((b-1)) never reached the desktop (fault)"
 done
 hat "$OUT/p4.txt" "ab: TRIAL failed" "third attempt: trial declared failed"
-hat "$OUT/p4.txt" "ab: esp: default_entry set to 1" "kernel puts the loader back on slot A"
-gleich "ESP now reads default_entry 1" "$(conf_default)" "1"
+hat "$OUT/p4.txt" "ab: esp: default set to 1" "kernel puts the loader back on slot A"
+gleich "ESP now reads default 1" "$(conf_default)" "1"
 rc=$(lauf p5 "cat /users/gate2.txt;ota system confirm;ota system status;cat /system/SYSVERSION;cat /bin/gate-ovl.txt;shasum /bin/gate-big.txt;ls /bin;exit" keep)
 hat "$OUT/p5.txt" "system: overlay restored" "lost trial: overlay restored"
 hat "$OUT/p5.txt" "OVERLAY-OLD-CONTENT" "lost trial: old /bin file is back"
@@ -448,7 +468,7 @@ hatnicht "$OUT/p1.txt" "system: update available" "service check is quiet (no co
 esp_has osum-b.mb && ok "periodic check pre-downloaded the kernel as slot B (not armed)" || bad "periodic check did not pre-download slot B"
 gleich "pre-download slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
 gleich "pre-download left slot A alone" "$(esp_sha osum.mb)" "$OLDSHA"
-[ "$(conf_default)" = "2" ] && bad "periodic check armed slot B (default_entry 2)" || ok "periodic check leaves default_entry alone (not 2: '$(conf_default)')"
+[ "$(conf_default)" = "2" ] && bad "periodic check armed slot B (default 2)" || ok "periodic check leaves default alone (not 2: '$(conf_default)')"
 dienst_aus
 # the same service against a feed with an old build: stays current, no notification marker
 fresh_disk
@@ -487,7 +507,7 @@ hat "$OUT/l1.after" "phase=applied" "sys.stand says phase applied (Settings show
 hat "$OUT/l1.after" "system: overlay committed" "overlay committed (journal dropped)"
 hat "$OUT/l1.after" "system: no update pending" "nothing pending"
 esp_has osum-b.mb && bad "slot B written" || ok "no slot B on the ESP"
-[ "$(conf_default)" = "2" ] && bad "limine default_entry armed slot B (2)" || ok "limine default_entry not armed for slot B ('$(conf_default)')"
+[ "$(conf_default)" = "2" ] && bad "boot default armed slot B (2)" || ok "boot default not armed for slot B ('$(conf_default)')"
 gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
 rc=$(lauf l2 "cat /system/SYSVERSION;cat /bin/gate-ovl.txt;ota system search;ota system status;exit" keep)
 gleich "next boot runs the same kernel" "$(commit_of "$OUT/l2.txt")" "$OLD"
@@ -582,7 +602,7 @@ printf 'BG-NEW-CONTENT\n' > "$OUT/ovl-bg/gate-bg.txt"
 head -c 3000000 /dev/urandom > "$OUT/ovl-bg/gate-bgbig.bin"
 pubt "$OUT/img-old" "$OUT/feed-bg" dev --count 600 --overlay "$OUT/ovl-bg" --gz && ok "bg feed: build 600, kernel identical to slot A, 3 MB incompressible overlay file" || { cat "$OUT/pub.log"; bad "publish bg"; }
 dienst "$OUT/feed-bg" && ok "feed up" || bad "feed does not start"
-rc=$(lauf g1 "ota system apply bg;echo ==SECOND;ota system apply bg;echo ==STATE1;cat /system/sys.apply;echo ==PS;ps;echo ==WAIT;sleep 30;echo ==STATE2;cat /system/sys.apply;echo ==LOG;cat /system/sys.applylog;echo ==FILE;cat /bin/gate-bg.txt;cat /system/SYSVERSION;echo ==STATUS;ota system status;exit")
+rc=$(lauf g1 "ota system apply bg;echo ==SECOND;ota system apply bg;echo ==STATE1;cat /system/sys.apply;echo ==PS;ps;echo ==WAIT;sleep 30;echo ==STATE2;cat /system/sys.apply;echo ==LOG;cat /var/log/ota-apply.log;echo ==FILE;cat /bin/gate-bg.txt;cat /system/SYSVERSION;echo ==STATUS;ota system status;exit")
 sed -n '/^osum\$ ota system apply bg/,/==STATE1/p' "$OUT/g1.txt" > "$OUT/g1.start"
 sed -n '/^==STATE1/,/^==PS/p' "$OUT/g1.txt" > "$OUT/g1.state1"
 sed -n '/^==PS/,/^==WAIT/p' "$OUT/g1.txt" > "$OUT/g1.ps"
@@ -616,7 +636,7 @@ hat "$OUT/g2.c3" "started in the background" "force starts despite a running sta
 grep -aEq "state=(done|failed)" "$OUT/g2.c3" && ok "forced run ends in a final state" || bad "forced run never left state=running"
 dienst "$OUT/feed-badsig" || bad "feed does not start"
 fresh_disk
-rc=$(lauf bg3 "ota system apply bg;sleep 15;echo ==RAW;cat /system/sys.apply;echo ==STATE;cat /system/sys.apply;echo ==LOG;cat /system/sys.applylog;echo ==FILE;cat /bin/gate-bg.txt;echo ==STATUS;ota system status;exit")
+rc=$(lauf bg3 "ota system apply bg;sleep 15;echo ==RAW;cat /system/sys.apply;echo ==STATE;cat /system/sys.apply;echo ==LOG;cat /var/log/ota-apply.log;echo ==FILE;cat /bin/gate-bg.txt;echo ==STATUS;ota system status;exit")
 sed -n '/^==STATE/,/^==LOG/p' "$OUT/bg3.txt" > "$OUT/bg3.state"
 sed -n '/^==LOG/,/^==FILE/p' "$OUT/bg3.txt" > "$OUT/bg3.log"
 hat "$OUT/bg3.state" "state=failed" "a failing apply (bad signature) ends in state=failed"
@@ -626,35 +646,31 @@ dienst_aus
 fi
 
 if want 16; then
-echo "== 16. dual-boot ESP: kernel in a subfolder, Windows entry second -> slot B beside it, Windows entry untouched =="
+echo "== 16. dual-boot ESP: kernel in a subfolder -> slot B beside it =="
 fresh_disk
 dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
 rc=$(lauf d0 "exit")
 esp_get osum.mb > "$OUT/d.kernel"
-esp_get limine.conf > "$OUT/d.conf0"
+esp_get osboot.cfg > "$OUT/d.conf0"
 mmd -i "$ESP" ::/EFI ::/EFI/prod 2>/dev/null
 mcopy -o -i "$ESP" "$OUT/d.kernel" ::/EFI/prod/osum.mb
 mdel -i "$ESP" ::/osum.mb
 python3 - "$OUT/d.conf0" "$OUT/d.conf" <<'PYEOF'
 import sys
-t = open(sys.argv[1], encoding="latin1").read().replace("boot():/osum.mb", "boot():/EFI/prod/osum.mb")
+t = open(sys.argv[1], encoding="latin1").read().replace("kernel /osum.mb", "kernel /EFI/prod/osum.mb")
 if not t.endswith("\n"):
     t += "\n"
-t += "\n/Windows Boot Manager\n    protocol: efi_chainload\n    path: boot():/EFI/Microsoft/Boot/bootmgfw.efi\n"
 open(sys.argv[2], "w", encoding="latin1").write(t)
 PYEOF
-esp_put "$OUT/d.conf" limine.conf
-esp_get limine.conf | sed -n '/^\/Windows Boot Manager/,$p' > "$OUT/d.win0"
+esp_put "$OUT/d.conf" osboot.cfg
 rc=$(lauf d1 "ota system apply restart;exit" keep)
 hat "$OUT/d1.txt" "system: staged in slot B" "apply stages slot B in the subfolder layout"
 esp_has EFI/prod/osum-b.mb && ok "slot B lives beside slot A (EFI/prod/osum-b.mb)" || bad "no EFI/prod/osum-b.mb"
 esp_has osum-b.mb && bad "slot B landed in the ESP root" || ok "nothing written to the ESP root"
 gleich "slot B hash == signed hash" "$(esp_sha EFI/prod/osum-b.mb)" "$KSHA"
 gleich "slot A untouched" "$(esp_sha EFI/prod/osum.mb)" "$OLDSHA"
-gleich "limine default_entry is 2" "$(conf_default)" "2"
-esp_get limine.conf | grep -qa 'path: boot():/EFI/prod/osum-b.mb' && ok "entry B points at EFI/prod/osum-b.mb" || bad "entry B path wrong"
-esp_get limine.conf | sed -n '/^\/Windows Boot Manager/,$p' > "$OUT/d.win1"
-cmp -s "$OUT/d.win0" "$OUT/d.win1" && ok "Windows entry byte-identical" || bad "Windows entry changed"
+gleich "boot default is 2" "$(conf_default)" "2"
+esp_get osboot.cfg | grep -qa 'kernel /EFI/prod/osum-b.mb' && ok "entry B points at EFI/prod/osum-b.mb" || bad "entry B path wrong"
 rc=$(lauf d2 "ota system status;exit" keep)
 gleich "trial boot runs the NEW kernel" "$(commit_of "$OUT/d2.txt")" "$NEW"
 gzip -9 -n -c "$OUT/img-old/osum.mb" > "$OUT/stale.gz"
@@ -664,9 +680,7 @@ rc=$(lauf d3 "ota system confirm;ota system status;exit" keep)
 hat "$OUT/d3.txt" "system: new kernel confirmed and promoted to slot A" "confirm promotes B -> A in the subfolder"
 gleich "slot A == new kernel" "$(esp_sha EFI/prod/osum.mb)" "$KSHA"
 esp_has EFI/prod/osum.mb.gz && bad "stale EFI/prod/osum.mb.gz survived the kernel copy" || ok "stale gz in the subfolder removed by the kernel copy"
-gleich "limine default_entry back to 1" "$(conf_default)" "1"
-esp_get limine.conf | sed -n '/^\/Windows Boot Manager/,$p' > "$OUT/d.win2"
-cmp -s "$OUT/d.win0" "$OUT/d.win2" && ok "Windows entry still byte-identical after confirm" || bad "Windows entry changed by confirm"
+gleich "boot default back to 1" "$(conf_default)" "1"
 dienst_aus
 fi
 
@@ -778,7 +792,7 @@ hatnicht "$OUT/p1.after" "staged in slot B" "no slot B"
 [ -n "$SLEEP_BEFORE" ] && hat "$OUT/p1.after" "$SLEEP_BEFORE" "the untouched app sleep keeps its bytes" || bad "no sleep hash before"
 [ "$(grep -ac "system: up to date" "$OUT/p1.after")" -ge 1 ] && ok "second apply: nothing left to do" || bad "second apply did not say up to date"
 esp_has osum-b.mb && bad "slot B written" || ok "no slot B on the ESP"
-[ "$(conf_default)" = "2" ] && bad "limine default_entry armed slot B" || ok "limine default_entry not armed ('$(conf_default)')"
+[ "$(conf_default)" = "2" ] && bad "boot default armed slot B" || ok "boot default not armed ('$(conf_default)')"
 gleich "kernel (slot A) untouched" "$(esp_sha osum.mb)" "$APP_KSHA"
 rc=$(lauf p2 "cat /system/apps.rev;gateapp hello2;ota system apply;exit" keep)
 line_has "$OUT/p2.txt" "hello2" "the app survives the reboot"
@@ -822,53 +836,56 @@ fi
 
 if want 21; then
 echo "== 21. loader switch: three EFI paths, honest status, apply refused without osboot files =="
-fresh_disk
-esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/limine-installed.efi"
-LDR_LIMINE=$(sha256sum "$OUT/limine-installed.efi" | cut -d' ' -f1)
-LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
-mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
-esp_put "$OUT/limine-installed.efi" EFI/limine/BOOTX64.EFI
-esp_put "$OUT/limine-installed.efi" EFI/xoffi/BOOTX64.EFI
-esp_put "$OUT/limine-installed.efi" EFI/orientos/BOOTX64.EFI
-esp_put "$OUT/osboot-stand-in.cfg" osboot.cfg
-gleich "fixture: EFI/BOOT is limine" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_LIMINE"
-rc=$(lauf ld1 "ota system loader status;ota system loader osboot;ota system loader status;exit")
+old_loader_disk() {
+    fresh_disk
+    esp_get EFI/BOOT/BOOTX64.EFI > "$OUT/old-loader.efi"
+    LDR_OLD=$(sha256sum "$OUT/old-loader.efi" | cut -d' ' -f1)
+    LDR_OSB=$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)
+    mmd -i "$ESP" ::EFI/xoffi ::EFI/orientos ::EFI/limine > /dev/null 2>&1
+    esp_put "$OUT/old-loader.efi" EFI/limine/BOOTX64.EFI
+    esp_put "$OUT/old-loader.efi" EFI/xoffi/BOOTX64.EFI
+    esp_put "$OUT/old-loader.efi" EFI/orientos/BOOTX64.EFI
+}
+old_loader_disk
+gleich "fixture: EFI/BOOT is the old loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$LDR_OLD"
+
+rc=$(lauf ld1 "ota system loader status;ota system loader osboot;ota system loader status;exit" keep)
 sed -n '/^osum\$ ota system loader status/,$p' "$OUT/ld1.txt" > "$OUT/ld1.after"
-line_has "$OUT/ld1.after" "loader: limine active" "stale osboot.cfg alone does not make status claim osboot"
-hat "$OUT/ld1.after" "loader: osboot installed, limine kept as fallback" "switch reported"
+line_has "$OUT/ld1.after" "loader: osboot not active" "stale osboot.cfg alone does not make status claim osboot"
+line_has "$OUT/ld1.after" "loader: osboot installed" "switch reported"
 line_has "$OUT/ld1.after" "loader: osboot active" "status after the switch: osboot"
 for d in BOOT xoffi orientos; do
     gleich "EFI/$d is osboot" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OSB"
 done
-gleich "EFI/limine keeps the old loader" "$(esp_sha EFI/limine/BOOTX64.EFI)" "$LDR_LIMINE"
-esp_has osboot.cfg && ok "osboot.cfg present" || bad "osboot.cfg missing"
+esp_has EFI/limine/BOOTX64.EFI && bad "limine fallback left on the ESP" || ok "limine fallback removed"
+esp_get osboot.cfg | grep -q '^entry ' && ok "existing osboot.cfg kept (entries intact)" || bad "osboot.cfg lost its entries"
 esp_has osboot.logo && ok "osboot.logo present" || bad "osboot.logo missing"
 
-rc=$(lauf ld2 "ota system loader limine;ota system loader status;exit" keep)
-sed -n '/^osum\$ ota system loader limine/,$p' "$OUT/ld2.txt" > "$OUT/ld2.after"
-hat "$OUT/ld2.after" "loader: limine restored" "restore reported"
-line_has "$OUT/ld2.after" "loader: limine active" "status after the restore: limine"
-for d in BOOT xoffi orientos; do
-    gleich "EFI/$d is limine again" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_LIMINE"
-done
-esp_has osboot.cfg && bad "osboot.cfg left behind" || ok "osboot.cfg removed"
+rc=$(lauf ld2 "ota system loader osboot;ota system loader status;exit" keep)
+sed -n '/^osum\$ ota system loader osboot/,$p' "$OUT/ld2.txt" > "$OUT/ld2.after"
+hatnicht "$OUT/ld2.after" "loader: osboot installed" "second switch is a no-op"
+line_has "$OUT/ld2.after" "loader: osboot active" "status stays osboot"
 
+old_loader_disk
 rc=$(lauf ld3 "mv /usr/share/osboot/osboot.efi /users/osboot.efi;ota system loader osboot;ota system loader status;exit" keep)
 sed -n '/^osum\$ mv /,$p' "$OUT/ld3.txt" > "$OUT/ld3.after"
 hat "$OUT/ld3.after" "loader: osboot files missing, loader unchanged" "switch refused without the osboot files"
-line_has "$OUT/ld3.after" "loader: limine active" "status stays limine"
+line_has "$OUT/ld3.after" "loader: osboot not active" "status stays not active"
 for d in BOOT xoffi orientos; do
-    gleich "EFI/$d untouched" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_LIMINE"
+    gleich "EFI/$d untouched" "$(esp_sha EFI/$d/BOOTX64.EFI)" "$LDR_OLD"
 done
+esp_has osboot.logo && bad "osboot.logo written despite the refusal" || ok "no osboot.logo after the refusal"
 
+old_loader_disk
 dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf ld4 "mv /usr/share/osboot/osboot.efi /users/osboot.efi;ota system apply;ota system status;exit" keep)
 sed -n '/^osum\$ mv /,$p' "$OUT/ld4.txt" > "$OUT/ld4.after"
-hat "$OUT/ld4.after" "loader: osboot files missing, loader unchanged" "apply refuses to arm a trial under limine"
+hat "$OUT/ld4.after" "loader: osboot files missing, loader unchanged" "apply refuses to arm a trial without the osboot files"
 hatnicht "$OUT/ld4.after" "system: staged in slot B" "nothing staged"
 esp_has osum-b.mb && bad "slot B left on the ESP" || ok "slot B removed again"
-gleich "limine default_entry unchanged" "$(conf_default)" ""
+gleich "boot default unchanged" "$(conf_default)" ""
 dienst_aus
+
 fi
 
 if want 22; then
@@ -882,7 +899,7 @@ hatnicht "$OUT/u1.txt" "system: staged in slot B" "fetch stages nothing"
 hat "$OUT/u1.txt" "system: no update pending" "fetch leaves no pending trial"
 gleich "fetch: slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
 gleich "fetch: slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
-[ "$(conf_default)" = "2" ] && bad "fetch armed slot B" || ok "fetch leaves default_entry alone ('$(conf_default)')"
+[ "$(conf_default)" = "2" ] && bad "fetch armed slot B" || ok "fetch leaves default alone ('$(conf_default)')"
 KREQ1=$(grep -aE "^20[06] " "$OUT/srv.log" | grep -ac "kernel-200")
 [ "$KREQ1" -ge 1 ] && ok "fetch downloaded the kernel ($KREQ1 requests)" || bad "fetch never requested the kernel"
 rc=$(lauf u2 "ota system apply;cat /system/sys.stand;ota system status;ota system restart;cat /gate-seed;exit" keep)
@@ -894,7 +911,7 @@ DN=$(tr -d '\r' < "$OUT/u2.txt" | sed -n 's/^done=//p' | tail -1)
 KREQ2=$(grep -aE "^20[06] " "$OUT/srv.log" | grep -ac "kernel-200")
 gleich "apply did not download the kernel again" "$KREQ2" "$KREQ1"
 hatnicht "$OUT/u2.txt" "$SEED" "ota system restart rebooted the machine (the line after it never ran)"
-gleich "limine default_entry is 2 after the staged apply" "$(conf_default)" "2"
+gleich "boot default is 2 after the staged apply" "$(conf_default)" "2"
 rc=$(lauf u3 "ota system status;exit" keep)
 gleich "after the restart the NEW kernel runs" "$(commit_of "$OUT/u3.txt")" "$NEW"
 hat "$OUT/u3.txt" "system: pending trial of build" "trial boot is pending"
@@ -914,33 +931,187 @@ dienst "$OUT/feed-good" || bad "feed does not start"
 rc=$(lauf q1 "cp /gate-seed /users/gate2.txt;ota system fetch;ota system apply;exit")
 hat "$OUT/q1.txt" "system: staged in slot B" "staged from the cache"
 dienst_aus
-esp_get limine.conf > "$OUT/q.conf0"
+esp_get osboot.cfg > "$OUT/q.conf0"
 python3 - "$OUT/q.conf0" "$OUT/q.conf" <<'EOF2'
 import sys
 lines = open(sys.argv[1], encoding="latin1").read().split("\n")
 out, inb = [], False
 for l in lines:
-    if l.startswith("/"):
+    if l.startswith("entry "):
         inb = "(update)" in l
-    if inb and l.strip().startswith("cmdline:"):
+    if inb and l.strip().startswith("cmdline "):
         l = l.replace(" initsh", " abpanic initsh", 1)
     out.append(l)
 open(sys.argv[2], "w", encoding="latin1").write("\n".join(out))
 EOF2
 grep -qa abpanic "$OUT/q.conf" && ok "abpanic word on entry B" || bad "could not inject the fault"
-esp_put "$OUT/q.conf" limine.conf
+esp_put "$OUT/q.conf" osboot.cfg
 for b in 2 3 4; do
     ESP_KEEP=1 OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh "q$b" platte "exit" 300 > /dev/null 2>&1
     sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/q$b.txt" 2>/dev/null
 done
 hat "$OUT/q4.txt" "ab: TRIAL failed" "third attempt: trial declared failed"
-gleich "ESP reads default_entry 1 again" "$(conf_default)" "1"
+gleich "ESP reads default 1 again" "$(conf_default)" "1"
 rc=$(lauf q5 "cat /users/gate2.txt;ota system confirm;ota system status;cat /system/SYSVERSION;exit" keep)
 gleich "after the rollback the OLD kernel runs" "$(commit_of "$OUT/q5.txt")" "$OLD"
 hat "$OUT/q5.txt" "system: trial kernel was rolled back, update dropped" "update dropped"
 hat "$OUT/q5.txt" "$SEED" "user file survived"
 hat "$OUT/q5.txt" "00000100" "SYSVERSION unchanged (100)"
 gleich "slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
+fi
+
+if want 23; then
+echo "== 23. boot partition space: slot B does not fit -> refused loudly before any kernel write; stale gz is cleared and the update fits =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+rc=$(lauf sp0 "ota system esp;exit")
+FREE0=$(esp_free)
+hat "$OUT/sp0.txt" "esp: free bytes $FREE0" "ota system esp reports the free bytes of the FAT (== mtools)"
+KSIZE=$(stat -c%s "$OUT/img-new/osum.mb")
+SPARE=$((6 * 1024 * 1024))
+head -c $((FREE0 - SPARE)) /dev/urandom > "$OUT/filler.bin"
+esp_put "$OUT/filler.bin" filler.bin
+[ "$(esp_free)" -lt "$KSIZE" ] && ok "fixture: ESP free $(esp_free) < kernel $KSIZE" || bad "fixture: ESP still has room"
+rc=$(lauf sp1 "ota system apply;ota system status;exit" keep)
+hat "$OUT/sp1.txt" "ota: boot partition full: " "apply refuses with the space message"
+hat "$OUT/sp1.txt" " MB free, " "message names the free space"
+hat "$OUT/sp1.txt" " MB needed" "message names the needed space"
+hatnicht "$OUT/sp1.txt" "system: staged" "nothing staged"
+esp_has osum-b.mb && bad "slot B left on the ESP" || ok "no slot B on the ESP"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+gleich "boot default unchanged" "$(conf_default)" ""
+mdel -i "$ESP" ::filler.bin
+head -c "$FREE0" /dev/urandom > "$OUT/filler.bin"
+esp_put "$OUT/filler.bin" filler.bin
+gleich "fixture: ESP completely full" "$(esp_free)" "0"
+rc=$(lauf sp1b "ota system apply;exit" keep)
+hat "$OUT/sp1b.txt" "ota: boot partition full: 0 MB free, " "completely full ESP: refused with the space message"
+hatnicht "$OUT/sp1b.txt" "system: staged" "completely full ESP: nothing staged"
+esp_has osum-b.mb && bad "slot B left on the full ESP" || ok "no slot B on the full ESP"
+mdel -i "$ESP" ::filler.bin
+head -c $((FREE0 - SPARE)) /dev/urandom > "$OUT/filler.bin"
+esp_put "$OUT/filler.bin" osum.mb.gz
+esp_has osum.mb.gz && ok "fixture: stale osum.mb.gz fills the ESP" || bad "could not plant the stale gz"
+rc=$(lauf sp2 "ota system apply restart;exit" keep)
+hat "$OUT/sp2.txt" "system: staged in slot B" "apply stages slot B after clearing the stale gz"
+esp_has osum.mb.gz && bad "stale osum.mb.gz survived" || ok "stale osum.mb.gz cleared"
+gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+gleich "boot default is 2" "$(conf_default)" "2"
+dienst_aus
+fi
+
+if want 24; then
+echo "== 24. write lock: root is not the ESP disk (RAM root + SATA disk, like the Dell) -> apply unlocks the ESP disk for the update and locks it again =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+OSUM_EXTRA=sata OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh wl0 iso "ls /dev/sda;mount /dev/sda1 /mnt vfat;echo probe > /mnt/PROBE.TXT;umount /mnt;exit" 400 > /dev/null 2>&1
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/wl0.txt" 2>/dev/null
+hat "$OUT/wl0.txt" "wlock: write denied dev=5" "counter-proof: a plain write to the ESP disk is denied while the root is the RAM disk"
+esp_has PROBE.TXT && bad "counter-proof file reached the ESP" || ok "counter-proof file did not reach the ESP"
+OSUM_EXTRA=sata OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh wl1 iso "ls /dev/sda;ota system apply;cat /dev/wlock;exit" 600 > /dev/null 2>&1
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/wl1.txt" 2>/dev/null
+hat "$OUT/wl1.txt" "system: staged in slot B" "apply stages slot B although the root is not on the ESP disk"
+hatnicht "$OUT/wl1.txt" "cannot create the kernel file" "no create failure"
+hat "$OUT/wl1.txt" "wlock open=0 " "the ESP disk is locked again after the update"
+gleich "slot B hash == signed hash" "$(esp_sha osum-b.mb)" "$KSHA"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+gleich "boot default is 2" "$(conf_default)" "2"
+dienst_aus
+fi
+
+if want 25; then
+echo "== 25. large overlay (like the Dell feed: 347 files + links): journal bigger than 8 KiB, apply log under /var/log =="
+fresh_disk
+rm -rf "$OUT/ovl-many"; mkdir -p "$OUT/ovl-many"
+[ -f "$OUT/bin/echo" ] || bad "no built echo for the link target"
+: > "$OUT/many.links"
+for n in $(seq 1 380); do
+    printf 'BIG-%04d\n' "$n" > "$OUT/ovl-many/gate-overlay-journal-limit-file-$(printf %04d "$n")"
+done
+for n in $(seq 1 20); do
+    printf '/apps/gatemany%02d.osp/start /bin/gate-overlay-journal-limit-file-%04d\n' "$n" "$n" >> "$OUT/many.links"
+done
+pubt "$OUT/img-old" "$OUT/feed-many" dev --count 700 --overlay "$OUT/ovl-many" --links "$OUT/many.links" --gz && ok "big feed: build 700, 380 overlay files, 20 links" || { cat "$OUT/pub.log"; bad "publish big"; }
+dienst "$OUT/feed-many" && ok "feed up" || bad "feed does not start"
+rc=$(lauf b1 "ota system apply bg;sleep 150;cat /var/log/ota-apply.log;cat /bin/gate-overlay-journal-limit-file-0380;cat /bin/gate-overlay-journal-limit-file-0001;ls /apps/gatemany20.osp;cat /system/SYSVERSION;exit")
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/b1.txt" 2>/dev/null
+hatnicht "$OUT/b1.txt" "overlay install failed" "no overlay failure"
+hatnicht "$OUT/b1.txt" "journal is full" "journal holds the whole list"
+hat "$OUT/b1.txt" "BIG-0380" "last overlay file installed"
+hat "$OUT/b1.txt" "BIG-0001" "first overlay file installed"
+hat "$OUT/b1.txt" "start" "last syslink exists in its app folder"
+hat "$OUT/b1.txt" "system: overlay committed" "apply log under /var/log/ota-apply.log is readable and complete"
+hat "$OUT/b1.txt" "00000700" "SYSVERSION is 700"
+dienst_aus
+fi
+
+if want 26; then
+echo "== 26. non-root apply: an ordinary user cannot write the FAT boot partition -> refused up front with a clear message, nothing touched on the ESP =="
+fresh_disk
+dienst "$OUT/feed-good" && ok "feed up" || bad "feed does not start"
+OSUM_EXTRA=sata OTA_NETZ="$NETZ" OUT="$OUT" bash tools/install/oneshot.sh nr1 iso "mkdir /etc;echo gate:x:1000:1000:gate:/:/bin/sh > /etc/passwd;su gate -c /bin/ota system apply;su gate -c /bin/ota system fetch;cat /dev/wlock;exit" 600 > /dev/null 2>&1
+sed -i -e 's/\x1b\[[0-9;=]*[a-zA-Z]//g' "$OUT/nr1.txt" 2>/dev/null
+hat "$OUT/nr1.txt" "needs root rights" "apply as an ordinary user: refused with the root-rights message"
+hatnicht "$OUT/nr1.txt" "error 13" "no raw error 13"
+hatnicht "$OUT/nr1.txt" "system: staged" "nothing staged"
+hat "$OUT/nr1.txt" "wlock open=0 " "the ESP disk was never unlocked"
+esp_has osum-b.mb && bad "slot B on the ESP after a refused apply" || ok "no slot B on the ESP"
+rc=$(lauf nr2 "mkdir /etc;echo gate:x:1000:1000:gate:/:/bin/sh > /etc/passwd;su gate -c /bin/ota system apply;exit")
+hat "$OUT/nr2.txt" "needs root rights" "installed disk (root on the ESP disk): apply as an ordinary user refused with the root-rights message"
+hatnicht "$OUT/nr2.txt" "error 13" "installed disk: no raw error 13"
+esp_has osum-b.mb && bad "slot B on the ESP after a refused apply (installed disk)" || ok "no slot B on the ESP (installed disk)"
+gleich "slot A untouched" "$(esp_sha osum.mb)" "$OLDSHA"
+dienst_aus
+fi
+
+if want 27; then
+echo "== 27. system trial guard: unconfirmed trial kernel restarts by itself and falls back =="
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf w1 "ota set healthy 2;ota system apply;exit")
+hat "$OUT/w1.txt" "system: staged in slot B" "(a) staged"
+rc=$(lauf w2 "ota system status;ota boot sh;ota system status;cat /system/SYSVERSION;exit" keep)
+gleich "(a) trial boot runs the NEW kernel" "$(commit_of "$OUT/w2.txt")" "$NEW"
+hat "$OUT/w2.txt" "system: pending trial of build" "(a) before the health check the trial is pending"
+hat "$OUT/w2.txt" "ota: start healthy, trial confirmed" "(a) ota boot (health check) confirms without ota confirm"
+hat "$OUT/w2.txt" "system: new kernel confirmed and promoted to slot A" "(a) the health check promotes the kernel (HP 8108)"
+hat "$OUT/w2.txt" "00000200" "(a) SYSVERSION 200 without ota confirm"
+dienst_aus
+echo "-- 27b. trial kernel without health: nobody confirms, the boot only waits"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf x1 "cp /gate-seed /users/gate3.txt;ota set guard 25;ota system apply;exit")
+hat "$OUT/x1.txt" "system: staged in slot B" "(b) staged"
+dienst_aus
+for b in 2 3; do
+    rc=$(lauf "x$b" "ota system status;sleep 150;cat /gate-seed;exit" keep)
+    gleich "(b) trial boot $((b-1)) runs the NEW kernel" "$(commit_of "$OUT/x$b.txt")" "$NEW"
+    hat "$OUT/x$b.txt" "system trial NOT confirmed in time" "(b) trial boot $((b-1)): the guard restarts the unconfirmed trial"
+    hatnicht "$OUT/x$b.txt" "$SEED" "(b) trial boot $((b-1)): the unconfirmed kernel did not stay up"
+done
+hat "$OUT/x2.txt" "system: pending trial of build" "(b) status shows the pending trial"
+# osboot's try counter allows two tries of slot B: the third boot already starts slot A
+rc=$(lauf x4 "ota system status;exit" keep)
+gleich "(b) third boot is back on the OLD kernel" "$(commit_of "$OUT/x4.txt")" "$OLD"
+hat "$OUT/x4.txt" "ab: TRIAL failed" "(b) third boot: trial declared failed"
+hat "$OUT/x4.txt" "system trial guard: nothing to do" "(b) the guard leaves the old kernel alone"
+gleich "(b) ESP reads default 1 again" "$(conf_default)" "1"
+rc=$(lauf x5 "cat /users/gate3.txt;ota system confirm;ota system status;cat /system/SYSVERSION;exit" keep)
+gleich "(b) after the fallback the OLD kernel runs" "$(commit_of "$OUT/x5.txt")" "$OLD"
+hat "$OUT/x5.txt" "system: trial kernel was rolled back, update dropped" "(b) update dropped"
+hat "$OUT/x5.txt" "$SEED" "(b) user file survived"
+hat "$OUT/x5.txt" "00000100" "(b) SYSVERSION unchanged (100)"
+gleich "(b) slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
+echo "-- 27c. control: a confirmed trial is not restarted by the guard"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf y1 "ota set guard 90;ota system apply;exit")
+dienst_aus
+rc=$(lauf y2 "ota system confirm;sleep 120;cat /gate-seed;exit" keep)
+hat "$OUT/y2.txt" "system: new kernel confirmed and promoted to slot A" "(c) confirm promotes"
+hat "$OUT/y2.txt" "$SEED" "(c) the confirmed boot stays up past the guard deadline"
+hatnicht "$OUT/y2.txt" "system trial NOT confirmed in time" "(c) and the guard did not restart it"
 fi
 
 echo

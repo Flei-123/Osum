@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+export {
+    MAX_PROFILES, NONE, SSID_MAX, PSK_MIN, PSK_MAX, RENDER_CAP,
+    clear, count, ssid_at, psk_at, auto_at, find, put, set_auto, remove,
+    held, set_held, parse, render, valid_text
+}
+
+const MAX_PROFILES: u64 = 16
+const NONE: u64 = 4294967295
+const SSID_MAX: u64 = 32
+const SSID_CAP: u64 = 40
+const PSK_MIN: u64 = 8
+const PSK_MAX: u64 = 63
+const PSK_CAP: u64 = 72
+const RENDER_CAP: u64 = 2048
+const TAB: u8 = 9
+const NEWLINE: u8 = 10
+const LOW_PRINTABLE: u8 = 32
+const DEL: u8 = 127
+const CH_P: u8 = 80
+const CH_H: u8 = 72
+const CH_ONE: u8 = 49
+const CH_ZERO: u8 = 48
+
+static mut used: u64 = 0
+static mut hold: bool = false
+static mut ssids: [u8; 640] = [0 as u8; 640]
+static mut psks: [u8; 1152] = [0 as u8; 1152]
+static mut autos: [u8; 16] = [0 as u8; 16]
+static mut tmp_ssid: [u8; 40] = [0 as u8; 40]
+static mut tmp_psk: [u8; 72] = [0 as u8; 72]
+
+fn text_len(p: u64) -> u64 {
+    var n: u64 = 0
+    while *((p + n) as *mut u8) != 0 as u8 {
+        n = n + 1
+    }
+    return n
+}
+
+fn valid_text(p: u64, min: u64, max: u64) -> bool {
+    let n: u64 = text_len(p)
+    if n < min || n > max {
+        return false
+    }
+    var i: u64 = 0
+    while i < n {
+        let c: u8 = *((p + i) as *mut u8)
+        if c < LOW_PRINTABLE || c == DEL {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn ssid_slot(i: u64) -> u64 {
+    return ((&ssids[0 as usize]) as u64) + i * SSID_CAP
+}
+
+fn psk_slot(i: u64) -> u64 {
+    return ((&psks[0 as usize]) as u64) + i * PSK_CAP
+}
+
+fn copy_text(dst: u64, src: u64, cap: u64) {
+    var i: u64 = 0
+    while i + 1 < cap && *((src + i) as *mut u8) != 0 as u8 {
+        *((dst + i) as *mut u8) = *((src + i) as *mut u8)
+        i = i + 1
+    }
+    *((dst + i) as *mut u8) = 0 as u8
+}
+
+fn wipe(p: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        *((p + i) as *mut u8) = 0 as u8
+        i = i + 1
+    }
+}
+
+fn clear() {
+    var i: u64 = 0
+    while i < MAX_PROFILES {
+        wipe(psk_slot(i), PSK_CAP)
+        wipe(ssid_slot(i), SSID_CAP)
+        autos[i as usize] = 0 as u8
+        i = i + 1
+    }
+    used = 0
+    hold = false
+}
+
+fn count() -> u64 {
+    return used
+}
+
+fn ssid_at(i: u64) -> u64 {
+    return ssid_slot(i)
+}
+
+fn psk_at(i: u64) -> u64 {
+    return psk_slot(i)
+}
+
+fn auto_at(i: u64) -> bool {
+    return i < used && autos[i as usize] != 0 as u8
+}
+
+fn held() -> bool {
+    return hold
+}
+
+fn set_held(on: bool) {
+    hold = on
+}
+
+fn find(ssid: u64) -> u64 {
+    var i: u64 = 0
+    while i < used {
+        var same: bool = true
+        var k: u64 = 0
+        while same {
+            let a: u8 = *((ssid_slot(i) + k) as *mut u8)
+            let b: u8 = *((ssid + k) as *mut u8)
+            if a != b {
+                same = false
+            } else if a == 0 as u8 {
+                return i
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn put(ssid: u64, psk: u64, auto: bool) -> bool {
+    if !valid_text(ssid, 1, SSID_MAX) || !valid_text(psk, PSK_MIN, PSK_MAX) {
+        return false
+    }
+    var i: u64 = find(ssid)
+    if i == NONE {
+        if used >= MAX_PROFILES {
+            return false
+        }
+        i = used
+        used = used + 1
+    }
+    copy_text(ssid_slot(i), ssid, SSID_CAP)
+    copy_text(psk_slot(i), psk, PSK_CAP)
+    set_auto(i, auto)
+    return true
+}
+
+fn set_auto(i: u64, on: bool) {
+    if i >= used {
+        return
+    }
+    if on {
+        autos[i as usize] = 1 as u8
+    } else {
+        autos[i as usize] = 0 as u8
+    }
+}
+
+fn remove(i: u64) {
+    if i >= used {
+        return
+    }
+    var k: u64 = i
+    while k + 1 < used {
+        copy_text(ssid_slot(k), ssid_slot(k + 1), SSID_CAP)
+        copy_text(psk_slot(k), psk_slot(k + 1), PSK_CAP)
+        autos[k as usize] = autos[(k + 1) as usize]
+        k = k + 1
+    }
+    wipe(psk_slot(used - 1), PSK_CAP)
+    wipe(ssid_slot(used - 1), SSID_CAP)
+    autos[(used - 1) as usize] = 0 as u8
+    used = used - 1
+}
+
+fn byte_at(text: u64, i: u64) -> u8 {
+    return *((text + i) as *mut u8)
+}
+
+fn field_end(text: u64, at: u64, end: u64) -> u64 {
+    var i: u64 = at
+    while i < end && byte_at(text, i) != TAB {
+        i = i + 1
+    }
+    return i
+}
+
+fn take_field(text: u64, from: u64, to: u64, dst: u64, cap: u64) -> bool {
+    if to - from >= cap {
+        return false
+    }
+    var i: u64 = 0
+    while i < to - from {
+        *((dst + i) as *mut u8) = byte_at(text, from + i)
+        i = i + 1
+    }
+    *((dst + i) as *mut u8) = 0 as u8
+    return true
+}
+
+fn parse_line(text: u64, at: u64, end: u64) {
+    if end - at < 3 || byte_at(text, at + 1) != TAB {
+        return
+    }
+    let kind: u8 = byte_at(text, at)
+    if kind == CH_H {
+        hold = byte_at(text, at + 2) == CH_ONE
+        return
+    }
+    if kind != CH_P || end - at < 7 || byte_at(text, at + 3) != TAB {
+        return
+    }
+    let auto: bool = byte_at(text, at + 2) == CH_ONE
+    let ssid_to: u64 = field_end(text, at + 4, end)
+    if ssid_to >= end {
+        return
+    }
+    if !take_field(text, at + 4, ssid_to, (&tmp_ssid[0 as usize]) as u64, SSID_CAP) {
+        return
+    }
+    if !take_field(text, ssid_to + 1, end, (&tmp_psk[0 as usize]) as u64, PSK_CAP) {
+        return
+    }
+    let _ok: bool = put((&tmp_ssid[0 as usize]) as u64, (&tmp_psk[0 as usize]) as u64, auto)
+}
+
+fn parse(text: u64, n: u64) -> u64 {
+    clear()
+    var at: u64 = 0
+    while at < n {
+        var end: u64 = at
+        while end < n && byte_at(text, end) != NEWLINE {
+            end = end + 1
+        }
+        parse_line(text, at, end)
+        at = end + 1
+    }
+    wipe((&tmp_psk[0 as usize]) as u64, PSK_CAP)
+    return used
+}
+
+fn put_byte(dst: u64, at: u64, max: u64, c: u8) -> u64 {
+    if at >= max {
+        return at
+    }
+    *((dst + at) as *mut u8) = c
+    return at + 1
+}
+
+fn put_text(dst: u64, at: u64, max: u64, src: u64) -> u64 {
+    var o: u64 = at
+    var i: u64 = 0
+    while *((src + i) as *mut u8) != 0 as u8 {
+        o = put_byte(dst, o, max, *((src + i) as *mut u8))
+        i = i + 1
+    }
+    return o
+}
+
+fn render(dst: u64, max: u64) -> u64 {
+    var at: u64 = 0
+    if hold {
+        at = put_byte(dst, at, max, CH_H)
+        at = put_byte(dst, at, max, TAB)
+        at = put_byte(dst, at, max, CH_ONE)
+        at = put_byte(dst, at, max, NEWLINE)
+    }
+    var i: u64 = 0
+    while i < used {
+        at = put_byte(dst, at, max, CH_P)
+        at = put_byte(dst, at, max, TAB)
+        if autos[i as usize] != 0 as u8 {
+            at = put_byte(dst, at, max, CH_ONE)
+        } else {
+            at = put_byte(dst, at, max, CH_ZERO)
+        }
+        at = put_byte(dst, at, max, TAB)
+        at = put_text(dst, at, max, ssid_slot(i))
+        at = put_byte(dst, at, max, TAB)
+        at = put_text(dst, at, max, psk_slot(i))
+        at = put_byte(dst, at, max, NEWLINE)
+        i = i + 1
+    }
+    if at >= max {
+        return 0
+    }
+    return at
+}

@@ -18,8 +18,9 @@ import authdb
 import pin
 import fuiapp
 import fuiscene
-import icons
+import fui.ds_icons_names
 import signin
+import lockstatus
 import capshint
 import backdrop
 import msg
@@ -198,7 +199,7 @@ fn versuchen() -> bool {
 // The eye: the face is the host's (plate, hover, focus ring), the picture is
 // fUi's eye of the system's password fields (`fuiapp.eye`).
 fn eye_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
-    fuiapp.eye_in(x, y, w, h, f_eye, fuiapp.ink(), fuiscene.sp(1))
+    fuiapp.eye_in(x, y, w, h, f_eye, fuiapp.ink(), fuiscene.scale_milli())
 }
 
 // ===================================================== r383: THE LOOK
@@ -212,13 +213,12 @@ const SYS_REBOOT: u64 = 169
 const RB_POWEROFF: u64 = 0x4321FEDC
 
 static mut f_pm: bool = false
-static mut net_t: u64 = 0
+static mut status_t: u64 = 0
 static mut ini: [u8; 4] = [0 as u8; 4]
 static mut T_STREAM: [u8; 8] = "Ein/Aus\0"
 static mut T_SCHLAF: [u8; 13] = "signin.sleep\0"
 static mut T_AUS: [u8; 11] = "signin.off\0"
 static mut T_HINT: [u8; 14] = "signin.forgot\0"
-static mut net_st: u64 = 99
 
 fn initial_set() {
     signin.initial_of((&name[(0) as usize]) as u64, (&ini[(0) as usize]) as u64)
@@ -249,7 +249,11 @@ fn p_chip(x: u64, y: u64, w: u64, h: u64) {
 }
 
 fn p_net(x: u64, y: u64, w: u64, h: u64) {
-    signin.glass_glyph(signin.net_glyph(net_st), x, y, w, h, 0, false)
+    lockstatus.paint_net(x, y, w, h)
+}
+
+fn p_battery(x: u64, y: u64, w: u64, h: u64) {
+    lockstatus.paint_battery(x, y, w, h)
 }
 
 // ONE painter for all the tiles of the window (the host keeps one): `ud`
@@ -259,32 +263,18 @@ fn tile_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
         if signin.glass_on() {
             signin.glass_panel(x, y, w, h, st, 0)
         }
-        fuiapp.eye_in(x, y, w, h, f_eye, fuiapp.ink(), fuiscene.sp(1))
+        fuiapp.eye_in(x, y, w, h, f_eye, fuiapp.ink(), fuiscene.scale_milli())
     } else if ud == 2 {
         if signin.glass_on() {
             signin.glass_panel(x, y, w, h, st, 1)
         }
-        signin.glyph_tile(icons.ARROW_RIGHT, x, y, w, h, fuiapp.on_accent() as u64)
+        signin.glyph_tile(ds_icons_names.FORWARD, x, y, w, h, fuiapp.on_accent())
         if st & 8 != 0 {
             fuiapp.halo_in(x, y, w, h)
         }
     } else {
-        signin.glass_glyph(icons.POWER, x, y, w, h, st, f_pm)
+        signin.glass_glyph(ds_icons_names.POWER, x, y, w, h, st, f_pm)
     }
-}
-
-fn net_update() -> bool {
-    var st: u64 = ulib.sys(signin.SYS_NETGET, signin.NG_STATE, 0, 0)
-    if ulib.bad(st) {
-        st = 9
-    } else {
-        st = netstatus.ui_state(st)
-    }
-    if st == net_st {
-        return false
-    }
-    net_st = st
-    return true
 }
 
 // Power off: the polite way through init (/run/svc.cmd, as the Start menu
@@ -307,6 +297,13 @@ fn stream_off() {
 // `px_of`). This function used to hand over `fuiscene.sp(n)` (already multiplied) and the screen size in
 // pixels, so at scale 2 everything was laid out at 4x and the column stood off the screen. The painters
 // (`p_avatar`, `p_name` ...) still get real pixel rectangles and call `sp` themselves.
+fn battery_extra() -> u64 {
+    if lockstatus.battery_shown() {
+        return lockstatus.BATTERY_W
+    }
+    return 0
+}
+
 fn build() {
     let bwp: u64 = fuiscene.dp(s_bw) * signin.lay_mul()
     let bhp: u64 = fuiscene.dp(s_bh) * signin.lay_mul()
@@ -392,7 +389,7 @@ fn build() {
         let _lp: usize = signin.lay_space(lcol, 4, qa_h - signin.FIELD_H - 4)
     }
     let _chip: usize = signin.lay_canvas(lcol, 0, 240, signin.FIELD_H, p_chip)
-    let cw: u64 = (44 + 2 * signin.FIELD_H)
+    let cw: u64 = (44 + 2 * signin.FIELD_H) + battery_extra()
     var mid: u64 = 4
     let fixed: u64 = (24 + 240 + 24) + cw + pad * 2
     if bwp > fixed + 4 {
@@ -412,6 +409,9 @@ fn build() {
     let bar: usize = fuiscene.row(qa)
     fuiscene.set_gap(bar, 0)
     let _d: usize = signin.lay_canvas(bar, 0, 44, signin.FIELD_H, signin.paint_deu)
+    if lockstatus.battery_shown() {
+        let _b: usize = signin.lay_canvas(bar, 0, lockstatus.BATTERY_W, signin.FIELD_H, p_battery)
+    }
     let _n: usize = signin.lay_canvas(bar, 0, signin.FIELD_H, signin.FIELD_H, p_net)
     let _p: usize = signin.lay_glass_tile(bar, K_POWER, (&T_STREAM[0 as usize]) as u64,
         signin.FIELD_H, signin.FIELD_H, f_pm, 3, tile_paint)
@@ -465,9 +465,10 @@ fn u_gui() -> u64 {
     fuiscene.set_app((&T_APP[(0) as usize]) as u64)
     var p_wall: [u8; 15] = "/etc/wallpaper\0"
     if !backdrop.load((&p_wall[(0) as usize]) as u64, 3, 256) {
-        backdrop.flat(0x2A4468, 0x0B1424)
+        signin.flat_backdrop()
     }
-    let _nu: bool = net_update()
+    let _nu: bool = lockstatus.poll()
+    lockstatus.report()
     let _cl: bool = capshint.poll(0)
     fuiscene.refresh()
     say((&s_fui[(0) as usize]) as u64)
@@ -523,9 +524,10 @@ fn u_gui() -> u64 {
             fuiscene.refresh()
         }
         let tnow: u64 = fuiapp.now_ms()
-        if tnow > net_t + 1000 {
-            net_t = tnow
-            if net_update() {
+        if tnow > status_t + 1000 {
+            status_t = tnow
+            if lockstatus.poll() {
+                lockstatus.report()
                 fuiscene.refresh()
             }
         }

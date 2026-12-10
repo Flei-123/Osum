@@ -1,6 +1,6 @@
 # Runde STARTKNOPF
 
-Repo `/root/osum-blechhid`, Basis `6589cac`. Alles hier ist an Justins
+Repo `/root/osum-blechhid`, Basis `6589cac`. Alles hier ist an the Boss's
 Fotos vom echten Brett gemessen (Ryzen, RTX 3060, 3440x1440, UEFI) oder
 im Prüfstand nachgestellt — und wo etwas **nicht** belegt ist, steht das
 dabei.
@@ -15,7 +15,7 @@ geliefert:
     RIP 0x000000000010049C   CS 0x0008   ERR 0x0
     RSP 0x000000004007F000   CR2 0x000000004007EFF8
 
-`objdump -d` auf genau das Abbild, das Justin gebootet hat:
+`objdump -d` auf genau das Abbild, das the Boss gebootet hat:
 
     000000000010046d <enter_user_task>:
       10046d: mov  %rdi,%rcx
@@ -68,10 +68,10 @@ Programm mit kaputtem Einsprung nimmt den ganzen Rechner mit.
 
 `tools/entry/run.sh` mit dem neuen Kernwort `einsprung`: jedes
 Programm von der Platte bekommt einen Einsprung von
-`0xDEAD000000000000` — nicht kanonisch, also genau Justins Fall.
+`0xDEAD000000000000` — nicht kanonisch, also genau the Boss's Fall.
 Zusage: der Start wird abgelehnt, **es gibt keine Ausnahme**, und der
 Fensterserver läuft weiter bis `wm: hold`. Vor dieser Runde wäre der
-Lauf mit genau dem Bild gestorben, das Justin fotografiert hat.
+Lauf mit genau dem Bild gestorben, das the Boss fotografiert hat.
 
 Der Läufer prüft außerdem am fertigen Abbild nach, dass
 `enter_user_task` wirklich auf `sysretq` endet — bricht diese Zusage,
@@ -81,7 +81,7 @@ ist die Analyse oben neu zu machen.
 
 ## 2. „ANGEHALTEN" war gelogen
 
-Justin hat den Absturz fotografiert, dann die Maus bewegt — und die
+the Boss hat den Absturz fotografiert, dann die Maus bewegt — und die
 rote Anzeige war weg, alles wieder grün, die Zähler liefen weiter
 (B31 → B2626 → B7085).
 
@@ -108,7 +108,7 @@ beantwortet damit ein Foto.
 
 ## 3. Die Tastatur
 
-Justins Fotos: `18 TAST D 2 BER 14 ARM 15 CC 1` und
+the Boss's Fotos: `18 TAST D 2 BER 14 ARM 15 CC 1` und
 `11 USB … KBD 2 TAS 7`. **Sieben Tastendrücke sind angekommen.** Punkt
 erledigt.
 
@@ -164,7 +164,7 @@ Liste**; der Explorer behält seinen Doppelklick.
 
 ## 5. Die Taskleiste
 
-Justins drei Befunde, drei unabhängige Ursachen.
+the Boss's drei Befunde, drei unabhängige Ursachen.
 
 **„St" und „Termina" abgeschnitten.** Kein Platzmangel bei 3440
 Bildpunkten, sondern `TASK_MAX = 132` und ein Titel, der nicht
@@ -196,13 +196,13 @@ gewachsen. Der Wochentag wird nach Sakamoto gerechnet, weil
 
 ### Was ich NICHT belegen konnte
 
-Justins Verdacht, die Leiste werde nur einmal gezeichnet und nehme
+the Boss's Verdacht, die Leiste werde nur einmal gezeichnet und nehme
 keine Eingaben mehr an, habe ich **nicht sauber reproduziert**. Im
 Prüfstand bei 3440x1440 malt sie weiter (Uhr 18:16 → 18:17, `paints=3`
 → `paints=4`); ein zweiter Lauf blieb bei einem einzigen Anstrich
 stehen, aber dort lag die Tafel bei `HZ 6` und `LOOP 0` — die Maschine
 war schlicht zu langsam, und das ist ein QEMU-Artefakt und nicht
-Justins Fehler (sein Brett meldet `HZ 99`, `LOOP 810`).
+the Boss's Fehler (sein Brett meldet `HZ 99`, `LOOP 810`).
 
 Deshalb gibt es dafür jetzt **eine Zahl statt einer Vermutung**:
 Tafelzeile 12 endet auf `TB <n>` — der Zustand der Aufgabe hinter der
@@ -246,7 +246,7 @@ Benutzerzeile (Stufen 2–4) sind nicht gebaut.
 mit einem Klick daneben und mit einem zweiten Super+A.
 
 Es hat **drei** Kacheln und nicht sechs, und der Kopf der Datei
-begründet jede Auslassung einzeln — mit derselben Regel, die Justin für
+begründet jede Auslassung einzeln — mit derselben Regel, die the Boss für
 den Infobereich aufgestellt hat: *eine Kachel für etwas, das dieses
 System nicht hat, ist keine Platzhalterin, sondern eine Lüge mit
 runden Ecken.* Kein Ton (`grep -ri audio kernel/*.fi` findet
@@ -267,7 +267,7 @@ der **Hardware-Unterstützung** und nicht an dem Panel.
 | `RND 2200221` bei `LOOP 440` | kein Fehler: `RND` sind die Runden der Schreibtischschleife, `LOOP` die Tafelanstriche daraus. Steht seit BLECHFUENF im Kopfkommentar |
 | `HZ` in Zeile 8 und 10 | Zeile 10 heißt seit BLECHFUENF `SCHL` |
 | LED-Herzschlag | seit BLECHFUENF an `pulsled`, in Eintrag 1 aus |
-| Blit-Versatz bei 3440 | in Justins letzten drei Fotos **nicht mehr aufgetreten**. Nicht nachgestellt, nicht behoben — offen als Beobachtung |
+| Blit-Versatz bei 3440 | in the Boss's letzten drei Fotos **nicht mehr aufgetreten**. Nicht nachgestellt, nicht behoben — offen als Beobachtung |
 
 Dazu ein Fund am Rand: die Bandgrenze in `fb.set_band` lag bei zwei
 Fünfteln der Schirmhöhe. 24 Tafelzeilen sind auf 1440 Bildpunkten 583,
@@ -279,7 +279,7 @@ ausgefallen. Die Grenze ist jetzt die halbe Höhe.
 
 ## 9. Ziel 4: `jarvisd` und `ota` auf echtem Blech
 
-### (a) Was fehlt, damit `jarvisd` auf Justins Brett läuft
+### (a) Was fehlt, damit `jarvisd` auf the Boss's Brett läuft
 
 Im Abbild ist alles: `/bin/jarvisd` (aus `APPS="fetch jarvisd"`),
 `/bin/jsig`, `/bin/jarvisctl`, `/etc/jarvis/permissions.conf`,
@@ -288,7 +288,7 @@ Programmcode:
 
 1. **Ein Netz.** Die Schreibtisch-Einträge fahren mit
    `nic nip=169.254.10.1/16 nsvc=0 nwait=0` — eine feste
-   Verbindungslos-Adresse, kein DHCP, kein DNS. Justins Tafel zeigt
+   Verbindungslos-Adresse, kein DHCP, kein DNS. the Boss's Tafel zeigt
    genau diese Adresse. Für `jarvisd` braucht es eine Route ins
    Internet: `dhcp` auf der Kommandozeile statt `nip=`, oder eine
    feste Adresse plus Vorgaberoute plus Nameserver.
@@ -298,11 +298,11 @@ Programmcode:
    meistens einen Realtek 8125 — der steht in der Tabelle, ist aber im
    Kopf von `r8169.fi` ausdrücklich als **nicht gemessen** vermerkt.
    Der erste Schritt ist also nicht Code, sondern eine Zahl:
-   `netdev: tab <vid>:<did>` aus Justins Lauf.
+   `netdev: tab <vid>:<did>` aus the Boss's Lauf.
 2. **Die Rechteliste.** `/etc/jarvis/permissions.conf` liegt im Abbild, aber
    **ab Werk steht alles auf `nein`** (`befehle`, `bildschirmfoto`,
    `systeminfo`). Ohne Rechteliste startet der Dienst gar nicht; mit
-   der ausgelieferten darf er nichts. Justin muss die drei Zeilen auf
+   der ausgelieferten darf er nichts. the Boss muss die drei Zeilen auf
    `ja` setzen und Serveradresse und Zertifikatsnamen eintragen.
 3. **Die Kopplung.** `jarvisctl koppeln` erzeugt über `jsig` den
    Ed25519-Ausweis des Geräts; der öffentliche Teil muss auf der
@@ -433,7 +433,7 @@ Tastatur und Maus am zweiten:
 **Und ein offener Punkt, ehrlich:** danach hörte sie auf. Über die
 restlichen siebzig Sekunden des Laufs kam kein Anstrich mehr, und die
 beiden Bildschirmfotos vier Sekunden auseinander sind auf den
-Bildpunkt gleich. Das ist Justins Befund, zum ersten Mal im Prüfstand
+Bildpunkt gleich. Das ist the Boss's Befund, zum ersten Mal im Prüfstand
 reproduziert. `TB 2` sagt dabei „läuft" — aber Zeile 7 zeigt
 `id11 y1092`, also den **Starter** und nicht die Leiste: seit der
 Starter auf der obersten Ebene liegt, misst `top_layer_win` das
@@ -446,7 +446,7 @@ je Ebene.
 
 | Wort | Wirkung |
 |---|---|
-| `einsprung` | jedes Programm von der Platte bekommt einen nicht kanonischen Einsprung. Gegenprobe zu Justins Absturz — die Maschine muss überleben |
+| `einsprung` | jedes Programm von der Platte bekommt einen nicht kanonischen Einsprung. Gegenprobe zu the Boss's Absturz — die Maschine muss überleben |
 
 ## Neue Schlüssel in `/etc/taskbar.conf`
 

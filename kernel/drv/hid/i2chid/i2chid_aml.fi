@@ -1,0 +1,1205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import acpi.acpi
+import acpi.acpidev
+import drv.hid.amdgpio
+import acpi.aml
+import drv.hid.amldiag
+import acpi.amlns
+import acpi.amlobj
+import arch.x86_64.apic
+import drv.hid.hidrep
+import drv.hid.i2camd
+import lib.kstate
+import bus.pci
+import libc.regio
+import serial
+import lib.modes.words_input
+import drv.hid.i2chid.i2chid_base
+
+const I2C_OFF: u64 = 0xA7000
+
+const BUF_OFF: u64 = 0xA8000
+
+const RES_SERIALBUS: u64 = 0x8E
+
+const BUS_I2C: u64 = 0x01
+
+const S_FOUND: u64 = 0x00
+
+const S_BDF: u64 = 0x08
+
+const H_LEN: u64 = 0x100
+
+const H_VERSION: u64 = 0x108
+
+const H_OUTREG: u64 = 0x130
+
+const H_MAXOUT: u64 = 0x138
+
+const H_VER: u64 = 0x160
+
+static mut tb: [u64; 512] = [0 as u64; 512]
+
+const T_CTRL: u64 = 0
+
+const DEFAULT_FS_HCNT: u64 = 0x80
+
+const DEFAULT_FS_LCNT: u64 = 0xB0
+
+const NO_CTRL: u64 = 0xFF
+
+const T_DEV: u64 = 64
+
+const X_NCTRL: u64 = 200
+
+fn tg(i: u64) -> u64 {
+    return kstate.get((&tb[0]) as u64, i * 8)
+}
+
+fn ts(i: u64, v: u64) {
+    kstate.set((&tb[0]) as u64, i * 8, v)
+}
+
+fn ctg(c: u64, f: u64) -> u64 {
+    return tg(T_CTRL + c * 8 + f)
+}
+
+fn cts(c: u64, f: u64, v: u64) {
+    ts(T_CTRL + c * 8 + f, v)
+}
+
+fn dvg(j: u64, f: u64) -> u64 {
+    return tg(T_DEV + j * 16 + f)
+}
+
+fn dvs(j: u64, f: u64, v: u64) {
+    ts(T_DEV + j * 16 + f, v)
+}
+
+fn nctrl() -> u64 {
+    return tg(X_NCTRL)
+}
+
+fn ndev() -> u64 {
+    return tg(i2chid_base.X_NDEV)
+}
+
+fn dev_ctrl(j: u64) -> u64 {
+    return dvg(j, i2chid_base.DV_CTRL)
+}
+
+fn dev_adr(j: u64) -> u64 {
+    return dvg(j, i2chid_base.DV_ADR)
+}
+
+fn dev_slot(j: u64) -> u64 {
+    return hidrep.I2C_DEV_FIRST + j
+}
+
+fn tables_reset() {
+    var i: u64 = 0
+    while i < 512 {
+        ts(i, 0)
+        i = i + 1
+    }
+    ts(i2chid_base.X_CUR_C, 0xFF)
+    ts(i2chid_base.X_CUR_A, 0xFFFF)
+}
+
+fn select_ctrl(state: u64, c: u64) {
+    s(state, i2chid_base.S_MMIO, ctg(c, i2chid_base.CT_MMIO))
+    s(state, S_BDF, ctg(c, i2chid_base.CT_BDF))
+    ts(i2chid_base.X_CUR_C, c)
+    ts(i2chid_base.X_CUR_A, 0xFFFF)
+}
+
+fn add_ctrl(state: u64, bdf: u64, ids: u64, mm: u64) -> bool {
+    let n: u64 = nctrl()
+    var i: u64 = 0
+    while i < n {
+        if ctg(i, i2chid_base.CT_MMIO) == mm {
+            return false
+        }
+        i = i + 1
+    }
+    if n >= i2chid_base.MAX_CTRL {
+        return false
+    }
+    cts(n, i2chid_base.CT_MMIO, mm)
+    cts(n, i2chid_base.CT_BDF, bdf)
+    cts(n, i2chid_base.CT_IDS, ids)
+    cts(n, i2chid_base.CT_STATE, 0)
+    ts(X_NCTRL, n + 1)
+    s(state, S_FOUND, 1)
+    if n == 0 {
+        s(state, S_BDF, bdf)
+        s(state, i2chid_base.S_MMIO, mm)
+    }
+    return true
+}
+
+fn g(state: u64, off: u64) -> u64 {
+    return kstate.get(state + I2C_OFF, off)
+}
+
+fn s(state: u64, off: u64, v: u64) {
+    kstate.set(state + I2C_OFF, off, v)
+}
+
+fn buf(state: u64) -> u64 {
+    return state + BUF_OFF
+}
+
+fn present(state: u64) -> bool {
+    return g(state, S_FOUND) == 1
+}
+
+fn found(state: u64) -> bool {
+    return ndev() > 0
+}
+
+fn slaves(state: u64) -> u64 {
+    return g(state, i2chid_base.S_NSLAVE)
+}
+
+fn slave_at(state: u64, i: u64) -> u64 {
+    if i >= i2chid_base.MAX_SLAVES {
+        return 0
+    }
+    return g(state, i2chid_base.S_SLAVES + i * 8)
+}
+
+fn ctrl_mmio(state: u64) -> u64 {
+    return g(state, i2chid_base.S_MMIO)
+}
+
+fn ctrl_bdf(state: u64) -> u64 {
+    return g(state, S_BDF)
+}
+
+fn hd_len(state: u64) -> u64 {
+    return g(state, H_LEN)
+}
+
+fn hd_rdlen(state: u64) -> u64 {
+    return g(state, i2chid_base.H_RDLEN)
+}
+
+fn hd_rdreg(state: u64) -> u64 {
+    return g(state, i2chid_base.H_RDREG)
+}
+
+fn hd_inreg(state: u64) -> u64 {
+    return g(state, i2chid_base.H_INREG)
+}
+
+fn hd_maxin(state: u64) -> u64 {
+    return g(state, i2chid_base.H_MAXIN)
+}
+
+fn hd_cmdreg(state: u64) -> u64 {
+    return g(state, i2chid_base.H_CMDREG)
+}
+
+fn hd_datareg(state: u64) -> u64 {
+    return g(state, i2chid_base.H_DATAREG)
+}
+
+fn hd_vid(state: u64) -> u64 {
+    return g(state, i2chid_base.H_VID)
+}
+
+fn hd_pid(state: u64) -> u64 {
+    return g(state, i2chid_base.H_PID)
+}
+
+const LPSS_PRIV_RESETS: u64 = 0x204
+
+const LPSS_RESETS_RELEASE: u64 = 3
+
+const PCI_CAP_PM: u64 = 0x01
+
+// PCI PM 1.2: after D3hot -> D0 a function must not be accessed for 10 ms; the reset release
+// below is the first MMIO access.
+const PCI_D3HOT_DELAY_MS: u64 = 10
+
+fn lpss_wake(state: u64, i: u64, mm: u64) {
+    if pci.get(state, i, pci.E_VENDOR) != 0x8086 {
+        return
+    }
+    if pci.bar_size(state, i, 0) < 0x1000 {
+        return
+    }
+    let bdf: u64 = pci.get(state, i, pci.E_BDF)
+    pci.enable_master(bdf)
+    let pm: u64 = pci.cap_find(bdf, PCI_CAP_PM)
+    if pm != 0 {
+        let pmcsr: u64 = pci.cfg_read16(bdf, pm + 4)
+        if (pmcsr & 3) != 0 {
+            pci.cfg_write16(bdf, pm + 4, pmcsr & 0xFFFC)
+            i2chid_base.settle_ms(state, PCI_D3HOT_DELAY_MS)
+        }
+    }
+    __mmio_write32((mm + LPSS_PRIV_RESETS) as *mut u32, LPSS_RESETS_RELEASE as u32)
+}
+
+fn is_lpss_id(dev: u64) -> bool {
+    if dev >= 0x9d60 && dev <= 0x9d66 {
+        return true
+    }
+    if dev >= 0xa160 && dev <= 0xa167 {
+        return true
+    }
+    if dev >= 0x9de8 && dev <= 0x9dec {
+        return true
+    }
+    if dev >= 0xa368 && dev <= 0xa36b {
+        return true
+    }
+    return false
+}
+
+const CAND_MAX: u64 = 8
+
+fn note_cand(bdf: u64, ids: u64, bar: u64, comp: u64, found: u64) {
+    if i2chid_base.cand_n >= CAND_MAX {
+        return
+    }
+    let b: usize = (i2chid_base.cand_n * 5) as usize
+    i2chid_base.cand_w[b] = bdf
+    i2chid_base.cand_w[b + 1] = ids
+    i2chid_base.cand_w[b + 2] = bar
+    i2chid_base.cand_w[b + 3] = comp
+    i2chid_base.cand_w[b + 4] = found
+    i2chid_base.cand_n = i2chid_base.cand_n + 1
+}
+
+fn find_ctrls(state: u64) -> u64 {
+    i2chid_base.cand_n = 0
+    let n: u64 = pci.count(state)
+    var i: u64 = 0
+    while i < n {
+        let cls: u64 = pci.get(state, i, pci.E_CLASS)
+        let sub: u64 = pci.get(state, i, pci.E_SUBCLASS)
+        let ven: u64 = pci.get(state, i, pci.E_VENDOR)
+        let dev: u64 = pci.get(state, i, pci.E_DEVICE)
+        var cand: bool = false
+        if (cls == 0x0C || cls == 0x11) && sub == 0x80 {
+            cand = true
+        }
+        if ven == 0x8086 && is_lpss_id(dev) {
+            cand = true
+        }
+        if cand && !(kstate.mode_on(state, words_input.M_I2COLD) && nctrl() >= 1) {
+            let bar: u64 = pci.bar(state, i, 0)
+            var comp: u64 = i2chid_base.NO_READ
+            var found: u64 = 0
+            if bar != 0 && !pci.bar_is_io(state, i, 0) {
+                let mm: u64 = apic.map_device(state, bar & 0xFFFFFFFFFFFFFFF0)
+                if mm != 0 {
+                    lpss_wake(state, i, mm)
+                    comp = regio.read32(mm + i2chid_base.IC_COMP_TYPE)
+                    if comp == i2chid_base.DW_MAGIC {
+                        add_ctrl(state, pci.get(state, i, pci.E_BDF), (ven << 16) | dev, mm)
+                        found = 1
+                    }
+                }
+            }
+            note_cand(pci.get(state, i, pci.E_BDF), (ven << 16) | dev, bar, comp, found)
+        }
+        i = i + 1
+    }
+    return nctrl()
+}
+
+fn acpi_scan(state: u64) -> u64 {
+    var n: u64 = 0
+    let tn: u64 = acpi.table_count(state)
+    var t: u64 = 0
+    while t < tn {
+        let p: u64 = acpi.table_at(state, t)
+        if p != 0 {
+            let len: u64 = regio.read32(p + 4)
+            if len > 36 && len < 0x200000 {
+                n = n + scan_block(state, p + 36, len - 36, n)
+            }
+        }
+        t = t + 1
+    }
+    s(state, i2chid_base.S_TABLES, tn)
+    s(state, i2chid_base.S_NSLAVE, n)
+    return n
+}
+
+fn scan_block(state: u64, p: u64, len: u64, already: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i + 18 <= len {
+        if kstate.get8(p + i) == RES_SERIALBUS {
+            let rlen: u64 = kstate.get8(p + i + 1)
+                | (kstate.get8(p + i + 2) << 8)
+            let bus: u64 = kstate.get8(p + i + 5)
+            let tdlen: u64 = kstate.get8(p + i + 10)
+                | (kstate.get8(p + i + 11) << 8)
+            let adr: u64 = kstate.get8(p + i + 16)
+                | (kstate.get8(p + i + 17) << 8)
+            if bus == BUS_I2C && rlen >= 15 && rlen + 3 <= len - i
+                && tdlen >= 6 && adr > 0 && adr < 0x80 {
+                if !kennt(state, already + n, adr) && already + n < i2chid_base.MAX_SLAVES {
+                    s(state, i2chid_base.S_SLAVES + (already + n) * 8, adr)
+                    n = n + 1
+                }
+                i = i + rlen + 3
+            } else {
+                i = i + 1
+            }
+        } else {
+            if regio.read32(p + i) == 0x500CD041 {
+                s(state, i2chid_base.S_PNP0C50, g(state, i2chid_base.S_PNP0C50) + 1)
+            }
+            i = i + 1
+        }
+    }
+    return n
+}
+
+fn kennt(state: u64, n: u64, adr: u64) -> bool {
+    var i: u64 = 0
+    while i < n && i < i2chid_base.MAX_SLAVES {
+        if g(state, i2chid_base.S_SLAVES + i * 8) == adr {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn ctrl_amd_rec(c: u64) -> u64 {
+    if c >= i2chid_base.MAX_CTRL {
+        return NO_CTRL
+    }
+    let v: u64 = ctg(c, i2chid_base.CT_NODE)
+    if v == 0 {
+        return NO_CTRL
+    }
+    return v - 1
+}
+
+fn ctrl_hcnt() -> u64 {
+    let a: u64 = ctrl_amd_rec(tg(i2chid_base.X_CUR_C))
+    if a == NO_CTRL || i2camd.hcnt(a) == 0 {
+        return DEFAULT_FS_HCNT
+    }
+    return i2camd.hcnt(a)
+}
+
+fn ctrl_lcnt() -> u64 {
+    let a: u64 = ctrl_amd_rec(tg(i2chid_base.X_CUR_C))
+    if a == NO_CTRL || i2camd.lcnt(a) == 0 {
+        return DEFAULT_FS_LCNT
+    }
+    return i2camd.lcnt(a)
+}
+
+fn hid_desc(state: u64, p: u64, n: u64) -> bool {
+    if n < 30 {
+        return false
+    }
+    let len: u64 = le16(p, 0)
+    if len < 30 || len > 64 {
+        return false
+    }
+    let ver: u64 = le16(p, 2)
+    if ver != 0x0100 {
+        return false
+    }
+    let rdlen: u64 = le16(p, 4)
+    if rdlen == 0 || rdlen > hidrep.RAW_MAX {
+        return false
+    }
+    s(state, H_LEN, len)
+    s(state, H_VERSION, ver)
+    s(state, i2chid_base.H_RDLEN, rdlen)
+    s(state, i2chid_base.H_RDREG, le16(p, 6))
+    s(state, i2chid_base.H_INREG, le16(p, 8))
+    s(state, i2chid_base.H_MAXIN, le16(p, 10))
+    s(state, H_OUTREG, le16(p, 12))
+    s(state, H_MAXOUT, le16(p, 14))
+    s(state, i2chid_base.H_CMDREG, le16(p, 16))
+    s(state, i2chid_base.H_DATAREG, le16(p, 18))
+    s(state, i2chid_base.H_VID, le16(p, 20))
+    s(state, i2chid_base.H_PID, le16(p, 22))
+    s(state, H_VER, le16(p, 24))
+    return true
+}
+
+fn le16(p: u64, i: u64) -> u64 {
+    return kstate.get8(p + i) | (kstate.get8(p + i + 1) << 8)
+}
+
+fn dev_known(c: u64, adr: u64) -> bool {
+    var j: u64 = 0
+    while j < ndev() {
+        if dvg(j, i2chid_base.DV_CTRL) == c && dvg(j, i2chid_base.DV_ADR) == adr {
+            return true
+        }
+        j = j + 1
+    }
+    return false
+}
+
+fn say(state: u64) {
+    var s_a: [u8; 20] = "i2chid: controller=\0"
+    var s_b: [u8; 7] = " mmio=\0"
+    var s_c: [u8; 11] = " adressen=\0"
+    var s_d: [u8; 11] = " tabellen=\0"
+    var s_e: [u8; 10] = " pnp0c50=\0"
+    var s_f: [u8; 7] = " ding=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(nctrl())
+    serial.puts((&s_b[0]) as u64)
+    serial.hex(g(state, i2chid_base.S_MMIO))
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(g(state, i2chid_base.S_NSLAVE))
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(g(state, i2chid_base.S_TABLES))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(g(state, i2chid_base.S_PNP0C50))
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(ndev())
+    serial.nl()
+    var i: u64 = 0
+    while i < g(state, i2chid_base.S_NSLAVE) {
+        var s_s: [u8; 15] = "i2chid: adr=\0\0\0"
+        serial.puts((&s_s[0]) as u64)
+        serial.hex(g(state, i2chid_base.S_SLAVES + i * 8))
+        serial.nl()
+        i = i + 1
+    }
+    var c: u64 = 0
+    while c < nctrl() {
+        var s_k: [u8; 14] = "i2chid: ctrl=\0"
+        var s_m: [u8; 6] = " bdf=\0"
+        var s_i: [u8; 5] = " id=\0"
+        serial.puts((&s_k[0]) as u64)
+        serial.dec(c)
+        serial.puts((&s_m[0]) as u64)
+        serial.hex(ctg(c, i2chid_base.CT_BDF))
+        serial.puts((&s_i[0]) as u64)
+        serial.hex(ctg(c, i2chid_base.CT_IDS))
+        serial.puts((&s_b[0]) as u64)
+        serial.hex(ctg(c, i2chid_base.CT_MMIO))
+        serial.nl()
+        c = c + 1
+    }
+}
+
+fn say_devs(state: u64) {
+    var j: u64 = 0
+    while j < ndev() {
+        var s_a: [u8; 13] = "i2chid: dev=\0"
+        var s_b: [u8; 7] = " ctrl=\0"
+        var s_c: [u8; 6] = " adr=\0"
+        var s_d: [u8; 7] = " kind=\0"
+        var s_e: [u8; 7] = " slot=\0"
+        serial.puts((&s_a[0]) as u64)
+        serial.dec(j)
+        serial.puts((&s_b[0]) as u64)
+        serial.dec(dvg(j, i2chid_base.DV_CTRL))
+        serial.puts((&s_c[0]) as u64)
+        serial.hex(dvg(j, i2chid_base.DV_ADR))
+        serial.puts((&s_d[0]) as u64)
+        serial.dec(dvg(j, i2chid_base.DV_KIND))
+        serial.puts((&s_e[0]) as u64)
+        serial.dec(hidrep.I2C_DEV_FIRST + j)
+        serial.nl()
+        j = j + 1
+    }
+}
+
+const T_AML: u64 = 256
+
+const AML_MAX: u64 = 8
+
+const GPIO_SRC_MIN_POS: u64 = 16
+
+const AM_NODE: u64 = 3
+
+const EISA_PNP0C50: u64 = 0x500CD041
+
+fn am_get(k: u64, f: u64) -> u64 {
+    return tg(T_AML + k * 4 + f)
+}
+
+fn am_set(k: u64, f: u64, v: u64) {
+    ts(T_AML + k * 4 + f, v)
+}
+
+fn aml_seg4(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    return a | (b << 8) | (c << 16) | (d << 24)
+}
+
+fn aml_obj_is_hidi2c(o: u64) -> bool {
+    var want: [u8; 8] = "PNP0C50\0"
+    let t: u64 = regio.read64(o)
+    if t == amlobj.OT_INT {
+        return amlobj.to_int(o) == EISA_PNP0C50
+    }
+    if t == amlobj.OT_STR {
+        let sp: u64 = amlobj.ov1(o)
+        var i: u64 = 0
+        while i < 8 {
+            if kstate.get8(sp + i) != (want[i as usize] as u64) {
+                return false
+            }
+            i = i + 1
+        }
+        return true
+    }
+    if t == amlobj.OT_PKG {
+        let n: u64 = amlobj.ov2(o)
+        var k: u64 = 0
+        while k < n && k < 8 {
+            let e: u64 = amlobj.pkg_at(o, k)
+            let et: u64 = regio.read64(e)
+            if et == amlobj.OT_INT || et == amlobj.OT_STR {
+                if aml_obj_is_hidi2c(e) {
+                    return true
+                }
+            }
+            k = k + 1
+        }
+    }
+    return false
+}
+
+fn aml_dev_is_hidi2c(state: u64, dev: u64) -> bool {
+    var w_hid: [u8; 5] = "_HID\0"
+    var w_cid: [u8; 5] = "_CID\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    let h: u64 = amlns.child(state, dev, amlns.seg_of((&w_hid[0]) as u64))
+    if h != amlns.NONE {
+        if aml.eval_node(state, h, (&r[0]) as u64) {
+            if aml_obj_is_hidi2c((&r[0]) as u64) {
+                return true
+            }
+        }
+    }
+    let c: u64 = amlns.child(state, dev, amlns.seg_of((&w_cid[0]) as u64))
+    if c != amlns.NONE {
+        if aml.eval_node(state, c, (&r[0]) as u64) {
+            if aml_obj_is_hidi2c((&r[0]) as u64) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn aml_resolve(state: u64, src: u64, maxlen: u64) -> u64 {
+    var cur: u64 = 0
+    var i: u64 = 0
+    if kstate.get8(src) == 0x5C {
+        i = 1
+    }
+    while i < maxlen && kstate.get8(src + i) != 0 {
+        var sg: [u8; 4] = "____"
+        var k: u64 = 0
+        while k < 4 && i < maxlen && kstate.get8(src + i) != 0 && kstate.get8(src + i) != 0x2E {
+            sg[k as usize] = kstate.get8(src + i) as u8
+            k = k + 1
+            i = i + 1
+        }
+        if k == 0 || (i < maxlen && kstate.get8(src + i) != 0 && kstate.get8(src + i) != 0x2E) {
+            return amlns.NONE
+        }
+        let seg: u64 = aml_seg4(sg[0] as u64, sg[1] as u64, sg[2] as u64, sg[3] as u64)
+        cur = amlns.child(state, cur, seg)
+        if cur == amlns.NONE {
+            return amlns.NONE
+        }
+        if i < maxlen && kstate.get8(src + i) == 0x2E {
+            i = i + 1
+        }
+    }
+    return cur
+}
+
+const LPSS_I2C_DEV: u64 = 0x15
+
+const LPSS_I2C_COUNT: u64 = 4
+
+const NAME_I2C_PREFIX: u64 = 0x433249
+
+fn ctrl_at_pci(dev: u64, fnn: u64) -> u64 {
+    var c: u64 = 0
+    while c < nctrl() {
+        if ctg(c, i2chid_base.CT_NODE) == 0 && pci.bdf_dev(ctg(c, i2chid_base.CT_BDF)) == dev && pci.bdf_fn(ctg(c, i2chid_base.CT_BDF)) == fnn {
+            return c
+        }
+        c = c + 1
+    }
+    return 0xFF
+}
+
+fn aml_ctrl_by_name(state: u64, node: u64) -> u64 {
+    let seg: u64 = amlns.node_name(state, node)
+    if (seg & 0xFFFFFF) != NAME_I2C_PREFIX {
+        return 0xFF
+    }
+    let digit: u64 = (seg >> 24) & 0xFF
+    if digit < 0x30 || digit >= 0x30 + LPSS_I2C_COUNT {
+        return 0xFF
+    }
+    return ctrl_at_pci(LPSS_I2C_DEV, digit - 0x30)
+}
+
+fn ctrl_of_amd(rec: u64) -> u64 {
+    var c: u64 = 0
+    while c < nctrl() {
+        if ctg(c, i2chid_base.CT_NODE) == rec + 1 {
+            return c
+        }
+        c = c + 1
+    }
+    return NO_CTRL
+}
+
+fn aml_ctrl_of(state: u64, node: u64) -> u64 {
+    let ai: u64 = i2camd.index_of_node(node)
+    if ai != NO_CTRL {
+        return ctrl_of_amd(ai)
+    }
+    var w_adr: [u8; 5] = "_ADR\0"
+    let a: u64 = amlns.child(state, node, amlns.seg_of((&w_adr[0]) as u64))
+    if a == amlns.NONE {
+        return aml_ctrl_by_name(state, node)
+    }
+    var r: [u64; 3] = [0 as u64; 3]
+    if !aml.eval_node(state, a, (&r[0]) as u64) || regio.read64((&r[0]) as u64) != amlobj.OT_INT {
+        return aml_ctrl_by_name(state, node)
+    }
+    let v: u64 = amlobj.to_int((&r[0]) as u64)
+    let c: u64 = ctrl_at_pci((v >> 16) & 0xFFFF, v & 0xFFFF)
+    if c == 0xFF {
+        return aml_ctrl_by_name(state, node)
+    }
+    return c
+}
+
+fn aml_dsm_hreg(state: u64, dev: u64) -> u64 {
+    var w_dsm: [u8; 5] = "_DSM\0"
+    let n: u64 = amlns.child(state, dev, amlns.seg_of((&w_dsm[0]) as u64))
+    if n == amlns.NONE {
+        return i2chid_base.HREG_NONE
+    }
+    let u: u64 = amlobj.obj_buf(state, 16)
+    if u == 0 {
+        return i2chid_base.HREG_NONE
+    }
+    let up: u64 = amlobj.ov1(u)
+    var uu: [u8; 16] = [0 as u8; 16]
+    uu[0] = 0xF7 as u8
+    uu[1] = 0xF6 as u8
+    uu[2] = 0xDF as u8
+    uu[3] = 0x3C as u8
+    uu[4] = 0x67 as u8
+    uu[5] = 0x42 as u8
+    uu[6] = 0x55 as u8
+    uu[7] = 0x45 as u8
+    uu[8] = 0xAD as u8
+    uu[9] = 0x05 as u8
+    uu[10] = 0xB3 as u8
+    uu[11] = 0x0A as u8
+    uu[12] = 0x3D as u8
+    uu[13] = 0x89 as u8
+    uu[14] = 0x38 as u8
+    uu[15] = 0xDE as u8
+    var i: u64 = 0
+    while i < 16 {
+        amlns.wr8(up + i, uu[i as usize] as u64)
+        i = i + 1
+    }
+    var a: [u64; 12] = [0 as u64; 12]
+    amlobj.ocopy((&a[0]) as u64, u)
+    amlobj.oint((&a[3]) as u64, 1)
+    amlobj.oint((&a[6]) as u64, 1)
+    amlobj.opkg((&a[9]) as u64, 0, 0)
+    var r: [u64; 3] = [0 as u64; 3]
+    if !aml.eval_node_args(state, n, 4, (&a[0]) as u64, (&r[0]) as u64) {
+        return i2chid_base.HREG_NONE
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_INT {
+        return i2chid_base.HREG_NONE
+    }
+    let v: u64 = amlobj.to_int((&r[0]) as u64)
+    // 0 is a valid descriptor register: the HP's Wacom WCOM481A has THHA=0 in its BIOS data.
+    if v > 0xFFFF {
+        return i2chid_base.HREG_NONE
+    }
+    return v
+}
+
+fn aml_add_cand(c: u64, adr: u64, hreg: u64, node: u64) {
+    let n: u64 = tg(i2chid_base.X_NAML)
+    var k: u64 = 0
+    while k < n {
+        if am_get(k, i2chid_base.AM_CTRL) == c && am_get(k, i2chid_base.AM_ADR) == adr {
+            return
+        }
+        k = k + 1
+    }
+    if n >= AML_MAX {
+        return
+    }
+    am_set(n, i2chid_base.AM_CTRL, c)
+    am_set(n, i2chid_base.AM_ADR, adr)
+    am_set(n, i2chid_base.AM_HREG, hreg)
+    am_set(n, AM_NODE, node)
+    ts(i2chid_base.X_NAML, n + 1)
+}
+
+fn aml_read_global(state: u64, name: u64) -> u64 {
+    let n: u64 = amlns.child(state, 0, amlns.seg_of(name))
+    var r: [u64; 3] = [0 as u64; 3]
+    if n == amlns.NONE || !aml.eval_node(state, n, (&r[0]) as u64) {
+        return amldiag.OSYS_UNKNOWN
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_INT {
+        return amldiag.OSYS_UNKNOWN
+    }
+    return amlobj.to_int((&r[0]) as u64)
+}
+
+fn aml_dev_value(state: u64, dev: u64, name: u64) -> u64 {
+    let n: u64 = amlns.child(state, dev, amlns.seg_of(name))
+    var r: [u64; 3] = [0 as u64; 3]
+    if n == amlns.NONE || !aml.eval_node(state, n, (&r[0]) as u64) {
+        return amldiag.OSYS_UNKNOWN
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_INT {
+        return amldiag.OSYS_UNKNOWN
+    }
+    return amlobj.to_int((&r[0]) as u64)
+}
+
+// ACPI _STA bit 0 = device present.
+const STA_PRESENT: u64 = 1
+
+// HP 827D keeps disabled template devices (TPD0 at 0x20, TPL1 at 0x4c) in its DSDT with _STA=0;
+// probing them only produced address NACKs. Like Linux i2c_acpi_do_lookup, only present devices
+// become candidates. A missing or unevaluable _STA reads as OSYS_UNKNOWN (all bits set), i.e.
+// present, so a gap in the interpreter cannot hide a real panel.
+fn aml_dev_sta(state: u64, dev: u64) -> u64 {
+    var w_sta: [u8; 5] = "_STA\0"
+    return aml_dev_value(state, dev, (&w_sta[0]) as u64)
+}
+
+fn aml_sta_present(sta: u64) -> bool {
+    return (sta & STA_PRESENT) != 0
+}
+
+fn aml_note_dev_values(state: u64, dev: u64, rec: u64) {
+    var w_badr: [u8; 5] = "BADR\0"
+    var w_hid2: [u8; 5] = "HID2\0"
+    amldiag.set(rec, amldiag.F_BADR, aml_dev_value(state, dev, (&w_badr[0]) as u64))
+    amldiag.set(rec, amldiag.F_HID2, aml_dev_value(state, dev, (&w_hid2[0]) as u64))
+}
+
+fn aml_read_osys(state: u64) -> u64 {
+    var w_osys: [u8; 5] = "OSYS\0"
+    return aml_read_global(state, (&w_osys[0]) as u64)
+}
+
+fn aml_note_probes(state: u64) {
+    var w_a: [u8; 5] = "TPSA\0"
+    var w_b: [u8; 5] = "THHA\0"
+    var w_c: [u8; 5] = "TPLE\0"
+    var w_d: [u8; 5] = "SDM0\0"
+    amldiag.note_probe(0, aml_read_global(state, (&w_a[0]) as u64))
+    amldiag.note_probe(1, aml_read_global(state, (&w_b[0]) as u64))
+    amldiag.note_probe(2, aml_read_global(state, (&w_c[0]) as u64))
+    amldiag.note_probe(3, aml_read_global(state, (&w_d[0]) as u64))
+}
+
+fn aml_run_ini(state: u64, node: u64) -> u64 {
+    var w_ini: [u8; 5] = "_INI\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    let n: u64 = amlns.child(state, node, amlns.seg_of((&w_ini[0]) as u64))
+    if n == amlns.NONE {
+        return amldiag.ST_NONE
+    }
+    if aml.eval_node(state, n, (&r[0]) as u64) {
+        return amldiag.ST_OK
+    }
+    return amldiag.ST_FAILED
+}
+
+const INI_DONE_MAX: u64 = 16
+
+const INI_CHAIN_MAX: u64 = 8
+
+static mut ini_done: [u64; 16] = [0 as u64; 16]
+
+fn aml_ini_once(state: u64, node: u64) -> u64 {
+    var k: u64 = 0
+    while k < i2chid_base.ini_done_n {
+        if ini_done[k as usize] == node {
+            return amldiag.ST_NONE
+        }
+        k = k + 1
+    }
+    if i2chid_base.ini_done_n < INI_DONE_MAX {
+        ini_done[i2chid_base.ini_done_n as usize] = node
+        i2chid_base.ini_done_n = i2chid_base.ini_done_n + 1
+    }
+    return aml_run_ini(state, node)
+}
+
+fn aml_ini_ancestors(state: u64, dev: u64) {
+    var chain: [u64; 8] = [0 as u64; 8]
+    var depth: u64 = 0
+    var n: u64 = amlns.node_parent(state, dev)
+    while n != 0 && n != amlns.NONE && depth < INI_CHAIN_MAX {
+        chain[depth as usize] = n
+        depth = depth + 1
+        n = amlns.node_parent(state, n)
+    }
+    var worst: u64 = amldiag.sb_ini()
+    while depth > 0 {
+        depth = depth - 1
+        let st: u64 = aml_ini_once(state, chain[depth as usize])
+        if st == amldiag.ST_FAILED {
+            worst = amldiag.ST_FAILED
+        } else if st == amldiag.ST_OK && worst == amldiag.ST_NONE {
+            worst = amldiag.ST_OK
+        }
+    }
+    amldiag.note_sb_ini(worst)
+}
+
+fn aml_prepare(state: u64, dev: u64) {
+    if !i2chid_base.ini_seen {
+        amldiag.note_osys(true, aml_read_osys(state))
+        i2chid_base.ini_seen = true
+    }
+    aml_ini_ancestors(state, dev)
+    amldiag.note_osys(false, aml_read_osys(state))
+    aml_note_probes(state)
+}
+
+fn aml_crs_gpio(state: u64, q: u64, rl: u64, rec: u64) {
+    amldiag.set(rec, amldiag.F_GPIO, amldiag.get(rec, amldiag.F_GPIO) + 1)
+    let off: u64 = kstate.get8(q + 14) | (kstate.get8(q + 15) << 8)
+    if kstate.get8(q + 4) != 0 || off + 2 > 3 + rl {
+        return
+    }
+    let pin: u64 = kstate.get8(q + off) | (kstate.get8(q + off + 1) << 8)
+    amldiag.set(rec, amldiag.F_PIN, pin)
+    let src: u64 = kstate.get8(q + 17) | (kstate.get8(q + 18) << 8)
+    if src < GPIO_SRC_MIN_POS || src >= 3 + rl {
+        return
+    }
+    let gnode: u64 = aml_resolve(state, q + src, 3 + rl - src)
+    if gnode == amlns.NONE {
+        return
+    }
+    var sim_handle: u64 = 0
+    if i2chid_base.amd_sim_mm != 0 {
+        sim_handle = amdgpio.SIM_MM
+    }
+    amdgpio.note_gpio(i2camd.gpio_mmio(state, gnode, sim_handle), pin, kstate.get8(q + 7))
+}
+
+fn aml_crs_i2c(state: u64, dev: u64, rec: u64, q: u64, rl: u64) {
+    let tdl: u64 = kstate.get8(q + 10) | (kstate.get8(q + 11) << 8)
+    let adr: u64 = kstate.get8(q + 16) | (kstate.get8(q + 17) << 8)
+    amldiag.set(rec, amldiag.F_I2C, amldiag.get(rec, amldiag.F_I2C) + 1)
+    amldiag.set(rec, amldiag.F_ADR, adr)
+    if tdl < 6 || adr == 0 || adr >= 0x80 || 12 + tdl >= 3 + rl {
+        return
+    }
+    let cnode: u64 = aml_resolve(state, q + 12 + tdl, 3 + rl - 12 - tdl)
+    if cnode == amlns.NONE {
+        return
+    }
+    amldiag.set(rec, amldiag.F_RES, 1)
+    let c: u64 = aml_ctrl_of(state, cnode)
+    amldiag.set(rec, amldiag.F_CTRL, c)
+    if c == 0xFF {
+        return
+    }
+    let hreg: u64 = aml_dsm_hreg(state, dev)
+    amldiag.set(rec, amldiag.F_HREG, hreg)
+    aml_add_cand(c, adr, hreg, dev)
+    amdgpio.note_target(c, adr)
+}
+
+fn aml_crs_large(state: u64, dev: u64, rec: u64, q: u64, rl: u64) {
+    let b: u64 = kstate.get8(q)
+    if b == 0x89 {
+        amldiag.set(rec, amldiag.F_IRQ, amldiag.get(rec, amldiag.F_IRQ) + 1)
+    } else if b == 0x8C && rl >= 14 {
+        aml_crs_gpio(state, q, rl, rec)
+    } else if b == 0x8E && rl >= 15 && kstate.get8(q + 5) == 1 {
+        aml_crs_i2c(state, dev, rec, q, rl)
+    }
+}
+
+fn aml_crs_walk(state: u64, dev: u64, rec: u64, p: u64, len: u64) {
+    var o: u64 = 0
+    while o + 3 <= len {
+        let b: u64 = kstate.get8(p + o)
+        if (b & 0x80) == 0 {
+            if (b >> 3) == 0x0F {
+                return
+            }
+            o = o + 1 + (b & 7)
+        } else {
+            let rl: u64 = kstate.get8(p + o + 1) | (kstate.get8(p + o + 2) << 8)
+            if o + 3 + rl > len {
+                return
+            }
+            aml_crs_large(state, dev, rec, p + o, rl)
+            o = o + 3 + rl
+        }
+    }
+}
+
+fn aml_note_path(state: u64, rec: u64, node: u64) {
+    let slot: u64 = amldiag.path_slot(rec)
+    if slot == 0 {
+        return
+    }
+    let n: u64 = acpidev.put_path(slot, 0, amldiag.PATH_MAX - 1, state, node)
+    kstate.set8(slot + n, 0 as u8)
+}
+
+fn say_aml(state: u64) {
+    var s_a: [u8; 15] = "i2chid: aml n=\0"
+    var s_b: [u8; 18] = "i2chid: aml cand=\0"
+    var s_c: [u8; 6] = " ctrl\0"
+    var s_d: [u8; 6] = " adr=\0"
+    var s_e: [u8; 7] = " hreg=\0"
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(tg(i2chid_base.X_NAML))
+    serial.nl()
+    var k: u64 = 0
+    while k < tg(i2chid_base.X_NAML) {
+        serial.puts((&s_b[0]) as u64)
+        serial.dec(k)
+        serial.puts((&s_c[0]) as u64)
+        serial.put(61 as u8)
+        serial.dec(am_get(k, i2chid_base.AM_CTRL))
+        serial.puts((&s_d[0]) as u64)
+        serial.hex(am_get(k, i2chid_base.AM_ADR))
+        serial.puts((&s_e[0]) as u64)
+        serial.hex(am_get(k, i2chid_base.AM_HREG))
+        serial.nl()
+        k = k + 1
+    }
+}
+
+fn r_c(c: u64) {
+    if i2chid_base.r_at + 1 < i2chid_base.r_cap {
+        kstate.set8(i2chid_base.r_out + i2chid_base.r_at, c as u8)
+        i2chid_base.r_at = i2chid_base.r_at + 1
+    }
+}
+
+fn r_s(p: u64) {
+    var i: u64 = 0
+    while kstate.get8(p + i) != 0 {
+        r_c(kstate.get8(p + i))
+        i = i + 1
+    }
+}
+
+fn r_dec(v: u64) {
+    var tmp: [u8; 20] = [0 as u8; 20]
+    var n: u64 = 0
+    var x: u64 = v
+    if x == 0 {
+        tmp[0] = 48 as u8
+        n = 1
+    }
+    while x > 0 {
+        tmp[n as usize] = (48 + x % 10) as u8
+        x = x / 10
+        n = n + 1
+    }
+    while n > 0 {
+        n = n - 1
+        r_c(tmp[n as usize] as u64)
+    }
+}
+
+fn r_hex(v: u64, digits: u64) {
+    var i: u64 = digits
+    r_c(48)
+    r_c(120)
+    while i > 0 {
+        i = i - 1
+        let d: u64 = (v >> (i * 4)) & 15
+        if d < 10 {
+            r_c(48 + d)
+        } else {
+            r_c(87 + d)
+        }
+    }
+}
+
+fn r_key(k: u64) {
+    r_c(32)
+    r_s(k)
+}
+
+fn r_diag_field(name: u64, v: u64, hex: bool) {
+    r_key(name)
+    if hex {
+        r_hex(v, 4)
+    } else {
+        r_dec(v)
+    }
+}
+
+fn r_aml_diag(state: u64) {
+    var k_hd: [u8; 9] = "aml_ini \0"
+    var k_sb: [u8; 4] = "sb=\0"
+    var k_ob: [u8; 12] = "osys_pre=\0\0\0"
+    var k_oa: [u8; 12] = "osys_post=\0\0"
+    var k_pa: [u8; 6] = "tpsa=\0"
+    var k_pb: [u8; 6] = "thha=\0"
+    var k_pc: [u8; 6] = "tple=\0"
+    var k_pd: [u8; 6] = "sdm0=\0"
+    var k_mm: [u8; 9] = "memmiss=\0"
+    var k_mw: [u8; 8] = "memwin=\0"
+    var k_am: [u8; 4] = "aml\0"
+    var k_in: [u8; 5] = "ini=\0"
+    var k_st: [u8; 5] = "sta=\0"
+    var k_cr: [u8; 5] = "crs=\0"
+    var k_ln: [u8; 5] = "len=\0"
+    var k_i2: [u8; 5] = "i2c=\0"
+    var k_gp: [u8; 6] = "gpio=\0"
+    var k_iq: [u8; 5] = "irq=\0"
+    var k_ad: [u8; 5] = "adr=\0"
+    var k_hr: [u8; 6] = "hreg=\0"
+    var k_rs: [u8; 5] = "res=\0"
+    var k_ct: [u8; 6] = "ctrl=\0"
+    var k_pn: [u8; 5] = "pin=\0"
+    var k_bd: [u8; 6] = "badr=\0"
+    var k_h2: [u8; 6] = "hid2=\0"
+    r_s((&k_hd[0]) as u64)
+    r_s((&k_sb[0]) as u64)
+    r_dec(amldiag.sb_ini())
+    r_c(32)
+    r_s((&k_ob[0]) as u64)
+    r_hex(amldiag.osys_before(), 4)
+    r_c(32)
+    r_s((&k_oa[0]) as u64)
+    r_hex(amldiag.osys_after(), 4)
+    r_diag_field((&k_pa[0]) as u64, amldiag.probe(0), true)
+    r_diag_field((&k_pb[0]) as u64, amldiag.probe(1), true)
+    r_diag_field((&k_pc[0]) as u64, amldiag.probe(2), true)
+    r_diag_field((&k_pd[0]) as u64, amldiag.probe(3), true)
+    r_diag_field((&k_mm[0]) as u64, amlobj.mem_unmapped(), false)
+    r_diag_field((&k_mw[0]) as u64, amlobj.mem_window_uses(), false)
+    r_c(10)
+    var k: u64 = 0
+    while k < amldiag.count() {
+        r_s((&k_am[0]) as u64)
+        r_dec(k)
+        r_c(32)
+        r_s(amldiag.path_slot(k))
+        r_diag_field((&k_in[0]) as u64, amldiag.get(k, amldiag.F_INI), false)
+        r_diag_field((&k_st[0]) as u64, amldiag.get(k, amldiag.F_STA), true)
+        r_diag_field((&k_cr[0]) as u64, amldiag.get(k, amldiag.F_CRS), false)
+        r_diag_field((&k_ln[0]) as u64, amldiag.get(k, amldiag.F_LEN), false)
+        r_diag_field((&k_i2[0]) as u64, amldiag.get(k, amldiag.F_I2C), false)
+        r_diag_field((&k_gp[0]) as u64, amldiag.get(k, amldiag.F_GPIO), false)
+        r_diag_field((&k_iq[0]) as u64, amldiag.get(k, amldiag.F_IRQ), false)
+        r_diag_field((&k_ad[0]) as u64, amldiag.get(k, amldiag.F_ADR), true)
+        r_diag_field((&k_hr[0]) as u64, amldiag.get(k, amldiag.F_HREG), true)
+        r_diag_field((&k_rs[0]) as u64, amldiag.get(k, amldiag.F_RES), false)
+        r_diag_field((&k_ct[0]) as u64, amldiag.get(k, amldiag.F_CTRL), false)
+        r_diag_field((&k_pn[0]) as u64, amldiag.get(k, amldiag.F_PIN), false)
+        r_diag_field((&k_bd[0]) as u64, amldiag.get(k, amldiag.F_BADR), true)
+        r_diag_field((&k_h2[0]) as u64, amldiag.get(k, amldiag.F_HID2), true)
+        r_c(10)
+        k = k + 1
+    }
+}
+
+static mut diag_buf: [u8; 2048] = [0 as u8; 2048]
+
+fn say_diag(state: u64) {
+    i2chid_base.r_out = (&diag_buf[0]) as u64
+    i2chid_base.r_cap = 2047
+    i2chid_base.r_at = 0
+    r_aml_diag(state)
+    diag_buf[i2chid_base.r_at as usize] = 0 as u8
+    serial.puts((&diag_buf[0]) as u64)
+}
+
+fn r_packed(v: u64, n: u64) {
+    var i: u64 = 0
+    while i < n && ((v >> (i * 8)) & 0xFF) != 0 {
+        r_c((v >> (i * 8)) & 0xFF)
+        i = i + 1
+    }
+}
+
+fn r_amd(state: u64) {
+    var k_am: [u8; 4] = "amd\0"
+    var k_nd: [u8; 6] = "node=\0"
+    var k_hd: [u8; 5] = "hid=\0"
+    var k_ui: [u8; 5] = "uid=\0"
+    var k_sa: [u8; 5] = "sta=\0"
+    var k_bs: [u8; 6] = "base=\0"
+    var k_iq: [u8; 5] = "irq=\0"
+    var k_mm: [u8; 6] = "mmio=\0"
+    var k_cp: [u8; 6] = "comp=\0"
+    var k_hc: [u8; 6] = "hcnt=\0"
+    var k_lc: [u8; 6] = "lcnt=\0"
+    var k_sr: [u8; 5] = "src=\0"
+    var v_aml: [u8; 4] = "aml\0"
+    var v_calc: [u8; 5] = "calc\0"
+    var v_def: [u8; 4] = "def\0"
+    var i: u64 = 0
+    while i < i2camd.count() {
+        r_s((&k_am[0]) as u64)
+        r_dec(i)
+        r_key((&k_nd[0]) as u64)
+        r_packed(i2camd.seg(i), 4)
+        r_key((&k_hd[0]) as u64)
+        r_packed(i2camd.hid(i), 8)
+        r_key((&k_ui[0]) as u64)
+        r_dec(i2camd.uid(i))
+        r_key((&k_sa[0]) as u64)
+        r_hex(i2camd.status(i), 2)
+        r_key((&k_bs[0]) as u64)
+        r_hex(i2camd.base(i), 8)
+        r_key((&k_iq[0]) as u64)
+        r_dec(i2camd.irq(i))
+        r_key((&k_mm[0]) as u64)
+        r_hex(i2camd.mmio(i), 8)
+        r_key((&k_cp[0]) as u64)
+        r_hex(i2camd.comp(i), 8)
+        r_key((&k_hc[0]) as u64)
+        r_dec(i2camd.hcnt(i))
+        r_key((&k_lc[0]) as u64)
+        r_dec(i2camd.lcnt(i))
+        r_key((&k_sr[0]) as u64)
+        if i2camd.timing_aml(i) {
+            r_s((&v_aml[0]) as u64)
+        } else if i2camd.hcnt(i) != 0 {
+            r_s((&v_calc[0]) as u64)
+        } else {
+            r_s((&v_def[0]) as u64)
+        }
+        r_c(10)
+        i = i + 1
+    }
+}

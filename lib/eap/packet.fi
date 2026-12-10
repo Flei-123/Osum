@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/eap/packet.fi -- EAP packet header (RFC 3748 section 4): parse what the authenticator sends,
+// build the peer's Identity, Nak and typed responses. Lengths come from the air: the header length
+// must fit both the buffer and the minimum for its code, otherwise the packet is dropped.
+
+import libc.octets
+
+export {
+    Header, header_new, parse, build_response, build_identity, build_nak,
+    CODE_REQUEST, CODE_RESPONSE, CODE_SUCCESS, CODE_FAILURE,
+    TYPE_IDENTITY, TYPE_NOTIFICATION, TYPE_NAK, TYPE_TLS, TYPE_TTLS, TYPE_PEAP, TYPE_MSCHAPV2,
+    HEADER_LEN, TYPED_HEADER_LEN
+}
+
+const CODE_REQUEST: u64 = 1
+const CODE_RESPONSE: u64 = 2
+const CODE_SUCCESS: u64 = 3
+const CODE_FAILURE: u64 = 4
+
+const TYPE_IDENTITY: u64 = 1
+const TYPE_NOTIFICATION: u64 = 2
+const TYPE_NAK: u64 = 3
+const TYPE_TLS: u64 = 13
+const TYPE_TTLS: u64 = 21
+const TYPE_PEAP: u64 = 25
+const TYPE_MSCHAPV2: u64 = 26
+
+const HEADER_LEN: usize = 4
+const TYPED_HEADER_LEN: usize = 5
+
+struct Header {
+    code: u64,
+    id: u64,
+    len: usize,      // from the header, already checked against the buffer
+    kind: u64,       // EAP type for requests/responses, 0 otherwise
+    body: usize,     // offset of the type data
+}
+
+fn header_new() -> Header {
+    return Header { code: 0, id: 0, len: 0, kind: 0, body: 0 }
+}
+
+fn parse(h: *mut Header, p: u64, n: usize) -> bool {
+    if n < HEADER_LEN { return false }
+    let code: u64 = octets.ld8(p, 0)
+    let len: usize = octets.ld16_be(p, 2) as usize
+    if code < CODE_REQUEST || code > CODE_FAILURE { return false }
+    if len < HEADER_LEN || len > n { return false }
+    let typed: bool = code == CODE_REQUEST || code == CODE_RESPONSE
+    if typed && len < TYPED_HEADER_LEN { return false }
+    (*h).code = code
+    (*h).id = octets.ld8(p, 1)
+    (*h).len = len
+    (*h).kind = 0
+    (*h).body = HEADER_LEN
+    if typed {
+        (*h).kind = octets.ld8(p, 4)
+        (*h).body = TYPED_HEADER_LEN
+    }
+    return true
+}
+
+// Response header + `blen` octets of type data; returns the packet length, 0 when `cap` is too small.
+fn build_response(id: u64, kind: u64, body: u64, blen: usize, out: u64, cap: usize) -> usize {
+    let total: usize = TYPED_HEADER_LEN + blen
+    if total > cap || total > 65535 { return 0 }
+    octets.st8(out, 0, CODE_RESPONSE)
+    octets.st8(out, 1, id & 255)
+    octets.st16_be(out, 2, total as u64)
+    octets.st8(out, 4, kind)
+    octets.copy(out + TYPED_HEADER_LEN as u64, body, blen as u64)
+    return total
+}
+
+// The outer identity is sent in clear text: callers pass the anonymous identity when one is set.
+fn build_identity(id: u64, ident: u64, ilen: usize, out: u64, cap: usize) -> usize {
+    return build_response(id, TYPE_IDENTITY, ident, ilen, out, cap)
+}
+
+// Legacy Nak: "I do not do the requested type, offer `wanted` instead".
+fn build_nak(id: u64, wanted: u64, out: u64, cap: usize) -> usize {
+    var w: [u8; 1] = [0; 1]
+    w[0] = wanted as u8
+    return build_response(id, TYPE_NAK, (&w[0]) as u64, 1, out, cap)
+}

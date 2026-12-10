@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import pairstate
+import jarvisd.jdcmd
+
+export { poll, paused, disconnect_requested, set_link }
+
+const VERB_CAP: usize = 16
+const FLAG_BYTE: u8 = 49
+
+static mut P_CONTROL: [u8; 20] = "/var/jarvis/control\0"
+static mut P_OFF: [u8; 23] = "/etc/jarvis/bridge.off\0"
+static mut P_KEY: [u8; 23] = "/etc/jarvis/device.key\0"
+static mut P_PAIRING: [u8; 20] = "/var/jarvis/pairing\0"
+static mut P_PAIRING_OK: [u8; 23] = "/var/jarvis/pairing-ok\0"
+static mut P_LINK: [u8; 17] = "/var/jarvis/link\0"
+static mut drop_link: bool = false
+
+fn file_exists(path: u64) -> bool {
+    var b: rt.Buf = rt.buf_new()
+    let found: bool = rt.read_file(path, &b)
+    rt.buf_free(&b)
+    return found
+}
+
+fn verb_length(b: *mut rt.Buf) -> usize {
+    var n: usize = 0
+    while n < (*b).len && n < VERB_CAP && rt.ld8((*b).ptr, n) > 32 as u8 {
+        n = n + 1
+    }
+    return n
+}
+
+fn write_link(text: str) {
+    rt.write_file((&P_LINK[0]) as u64, text.p as u64, text.n)
+}
+
+fn set_link(online: bool) {
+    if online {
+        write_link("online\n")
+        return
+    }
+    write_link("offline\n")
+}
+
+fn set_off(on: bool) {
+    if on {
+        let flag: [u8; 1] = [FLAG_BYTE]
+        rt.write_file((&P_OFF[0]) as u64, (&flag[0]) as u64, 1 as usize)
+        return
+    }
+    jdcmd.sys_unlink((&P_OFF[0]) as u64)
+}
+
+fn forget_pairing() {
+    jdcmd.sys_unlink((&P_KEY[0]) as u64)
+    jdcmd.sys_unlink((&P_PAIRING[0]) as u64)
+    jdcmd.sys_unlink((&P_PAIRING_OK[0]) as u64)
+    pairstate.write_none()
+}
+
+fn is_verb(p: u64, n: usize, verb: str) -> bool {
+    return jdcmd.eq(p, n, verb.p as u64, verb.n)
+}
+
+fn apply(p: u64, n: usize) {
+    if is_verb(p, n, "off") {
+        set_off(true)
+        drop_link = true
+        jdcmd.say("jarvisd: control: bridge off\n")
+    } else if is_verb(p, n, "on") {
+        set_off(false)
+        jdcmd.say("jarvisd: control: bridge on\n")
+    } else if is_verb(p, n, "disconnect") {
+        drop_link = true
+        jdcmd.say("jarvisd: control: disconnect\n")
+    } else if is_verb(p, n, "repair") {
+        forget_pairing()
+        drop_link = true
+        jdcmd.say("jarvisd: control: pairing reset\n")
+    } else {
+        jdcmd.say("jarvisd: control: unknown request ignored\n")
+    }
+}
+
+fn poll() {
+    var b: rt.Buf = rt.buf_new()
+    if rt.read_file((&P_CONTROL[0]) as u64, &b) {
+        jdcmd.sys_unlink((&P_CONTROL[0]) as u64)
+        apply(b.ptr, verb_length(&b))
+    }
+    rt.buf_free(&b)
+}
+
+fn paused() -> bool {
+    return file_exists((&P_OFF[0]) as u64)
+}
+
+fn disconnect_requested() -> bool {
+    poll()
+    if paused() {
+        drop_link = true
+    }
+    if !drop_link {
+        return false
+    }
+    drop_link = false
+    return true
+}

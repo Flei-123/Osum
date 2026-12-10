@@ -106,7 +106,7 @@ if shot A user=- icons=yes lang=de uitrace=yes extra=launchervis keep=yes; then
     else
         bad "the launcher did not report its Run button"
     fi
-    N=$(python3 tools/i18n/scan.py 2>/dev/null | grep -aoE '^gefunden: [0-9]+' | grep -oE '[0-9]+')
+    N=$(python3 tools/i18n/scan.py 2>/dev/null | grep -aoE '^found: [0-9]+' | grep -oE '[0-9]+')
     is "hardcoded German surface text (tools/i18n/scan.py)" "${N:-x}" "0"
     if python3 tools/look/umlaut.py "$S" "$TMPD/A/desktop.ppm" "Suchen" \
             "Text schreiben und ändern" 0 --ink; then
@@ -279,7 +279,7 @@ for v in "classic day light" "modern day light" "modern night dark" "classic nig
             is "$1/$2: button radius" "${RB:-x}" "0"
         else
             is "$1/$2: control height" "${CH:-0}" "32"
-            # ROUND SOFTUI: 8 AND NOT 6. Justin asked for "Knoepfe/
+            # ROUND SOFTUI: 8 AND NOT 6. the Boss asked for "Knoepfe/
             # Eingabefelder ~8 px"; with ctrl_h = 32 that is exactly a
             # quarter of the height, which is the ratio Windows 11 and
             # the skill's `default` button both land on. The assertion

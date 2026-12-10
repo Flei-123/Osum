@@ -15,6 +15,9 @@ struct rcu_head { struct rcu_head *next; void (*func)(struct rcu_head *); };
 #define RCU_INIT_POINTER(p, v) do { WRITE_ONCE(p, v); } while (0)
 #define rcu_pointer_handoff(p) (p)
 #define rcu_head_init(h) do { (h)->func = NULL; } while (0)
+typedef struct { int unused; } class_rcu_t;
+static inline void class_rcu_destructor(class_rcu_t *guard) { (void)guard; rcu_read_unlock(); }
+static inline class_rcu_t class_rcu_constructor(void) { rcu_read_lock(); return (class_rcu_t){ 0 }; }
 void synchronize_rcu(void);
 void call_rcu(struct rcu_head *head, void (*func)(struct rcu_head *));
 #define kfree_rcu(p, f) do { synchronize_rcu(); kfree(p); } while (0)

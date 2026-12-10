@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ota.otaapps
+import ota.otabase
+import ota.otacmd
+import ota.otajoin
+import ota.otaloader
+import ota.otatrial
+import libc.regio
+import sha
+import libc.text
+import ulib
+import ota.apply.oabase
+import ota.apply.oaesp
+import ota.apply.oafetch
+import ota.apply.oafiles
+import ota.apply.oaoverlay
+
+static mut A_ERP: [u8; 6] = "trial\0"
+
+static mut A_OK: [u8; 3] = "ok\0"
+
+fn cmd_bestaetigen() -> u64 {
+    otajoin.join_all()
+    let rc: u64 = otacmd.opk_ruf((&A_ERP[0 as usize]) as u64, (&A_OK[0 as usize]) as u64,
+        0, 0, 3)
+    if rc == 0 {
+        otacmd.stand_write((&otabase.W_PH_IDLE[0 as usize]) as u64)
+    }
+    su_finish(false)
+    return rc
+}
+
+static mut P_SU_NOTIFIED: [u8; 21] = "/system/sys.notified\0"
+
+static mut S_SU_TOAST: [u8; 32] = "System update available: build \0"
+
+static mut K_SYSDL: [u8; 7] = "sysdl=\0"
+
+static mut S_SU_PROMO: [u8; 52] = "system: new kernel confirmed and promoted to slot A\0"
+
+static mut E_APP_PROBE: [u8; 52] = "ota: app self-check failed, previous files restored\0"
+
+static mut E_APP_ABI: [u8; 52] = "ota: no app could be installed (kernel ABI too old)\0"
+
+static mut S_APP_STAGED: [u8; 24] = "ota: app files staged: \0"
+
+static mut S_APP_DONE: [u8; 69] = "system: apps updated; open windows keep the old version until closed\0"
+
+static mut S_APP_SHELL: [u8; 59] = "ota: app update: shell program did not come back, restored\0"
+
+static mut K_APPAUTO: [u8; 9] = "appauto=\0"
+
+static mut S_SU_FAILED: [u8; 53] = "system: trial kernel was rolled back, update dropped\0"
+
+static mut W_SU_ARUN: [u8; 14] = "state=running\0"
+
+static mut SU_R_KERNEL2: [u8; 7] = "kernel\0"
+
+static mut P_ROOTSCTL: [u8; 14] = "/bin/rootsctl\0"
+
+static mut P_ROOTS_NEW: [u8; 22] = "/system/new/roots.pem\0"
+
+static mut A_APPLY: [u8; 6] = "apply\0"
+
+static mut E_SU_ROOTS: [u8; 63] = "ota: trust roots not updated (download, check or apply failed)\0"
+
+static mut S_SU_ROOTS: [u8; 28] = "system: trust roots updated\0"
+
+// PERIODIC SYSTEM CHECK (service `ota service`): quiet check of the SYSTEM feed; when a newer
+// build exists its changelog is fetched (sys.notes), sys.stand says `available`, and ONE
+// notification per build number is posted (the bell + toast of the bar). Nothing is installed.
+// Returns 0 when a newer build is offered.
+fn su_auto_check() -> u64 {
+    if otacmd.in_erprobung() || oaesp.su_pending() {
+        return 1 // a trial is running: the next look comes after it is decided
+    }
+    otabase.su_quiet = true
+    let r: u64 = otacmd.su_check(false)
+    if r == 1 && otacmd.conf_num((&K_APPAUTO[0 as usize]) as u64, 1) != 0 {
+        su_apps_apply()
+    }
+    if r == 0 {
+        otacmd.su_notes_show()
+        otacmd.su_stand_write((&oabase.W_SU_AVAIL[0 as usize]) as u64)
+        if otacmd.num9_read((&P_SU_NOTIFIED[0 as usize]) as u64) != otabase.su_count {
+            var tb: [u8; 96] = [0 as u8; 96]
+            let tp: u64 = (&tb[0 as usize]) as u64
+            ulib.strcpy(tp, (&S_SU_TOAST[0 as usize]) as u64)
+            otacmd.num_at(tp, otabase.su_count)
+            let _n: u64 = ulib.noti_post(1, tp, text.length(tp))
+            otacmd.num9_write((&P_SU_NOTIFIED[0 as usize]) as u64, otabase.su_count)
+        }
+        if otacmd.conf_num((&K_SYSDL[0 as usize]) as u64, 1) != 0 && !su_bg_running() {
+            if su_predownload() {
+                otacmd.su_stand_write((&oabase.W_SU_DLED[0 as usize]) as u64)
+            }
+        }
+    }
+    otabase.su_quiet = false
+    return r
+}
+
+fn su_kernel_get() -> bool {
+    if !oafiles.su_slot_b_room() {
+        return false
+    }
+    let ok: bool = oafetch.su_fetch_item((&SU_R_KERNEL2[0 as usize]) as u64, (&otabase.SU_KFILE[0 as usize]) as u64,
+        otabase.su_klen, (&otabase.SU_KHEX[0 as usize]) as u64, (&oabase.P_SU_KB[0 as usize]) as u64)
+    if ok {
+        oafiles.su_progress(otabase.su_klen)
+    }
+    return ok
+}
+
+fn su_predownload() -> bool {
+    oafetch.su_fetch_lock()
+    var good: bool = oaesp.su_esp_open()
+    if good {
+        if otabase.su_nfiles > 0 {
+            good = oaoverlay.su_ovl_stage()
+        }
+        if good && !su_kernel_same() {
+            good = su_kernel_get()
+            if !good {
+                otacmd.remove((&oabase.P_SU_KB[0 as usize]) as u64)
+            }
+        }
+        oaesp.su_esp_close()
+    }
+    oafetch.su_fetch_unlock()
+    return good
+}
+
+// ------------------------------------------------ live apply (UPD-3) + shell restart (UPD-2)
+// Is the kernel the signed list offers byte-identical to the one in slot A (length + SHA-256)?
+fn su_kernel_same() -> bool {
+    if otacmd.size((&oabase.P_SU_KA[0 as usize]) as u64) != otabase.su_klen {
+        return false
+    }
+    if !otacmd.hash_file((&oabase.P_SU_KA[0 as usize]) as u64, (&otabase.HASH[0 as usize]) as u64) {
+        return false
+    }
+    sha.hex_out((&otabase.HASH[0 as usize]) as u64, 32, (&otabase.HEX[0 as usize]) as u64)
+    return ulib.strneq((&otabase.HEX[0 as usize]) as u64, (&otabase.SU_KHEX[0 as usize]) as u64, 64)
+}
+
+// The signed trust-root bundle (`sysfile roots`): fetched + hash-checked into /system/new, then
+// handed to `rootsctl apply` (parses every block, keeps only valid roots, atomic replace, .prev
+// stays). Independent of the kernel trial; any failure leaves /etc/ssl/roots.pem untouched.
+fn su_roots_apply() {
+    if otabase.su_rolen == 0 {
+        return
+    }
+    ulib.sys(ulib.SYS_MKDIR, (&oabase.P_SU_NEWD[0 as usize]) as u64, 0, 0)
+    let dst: u64 = (&P_ROOTS_NEW[0 as usize]) as u64
+    otacmd.remove(dst)
+    var good: bool = otacmd.len((&otabase.SU_ROHEX[0 as usize]) as u64) == 64
+        && otacmd.g8((&otabase.SU_ROFILE[0 as usize]) as u64) != 0
+    if good {
+        good = oafetch.su_fetch_item((&otabase.SU_R_ROOTS[0 as usize]) as u64, (&otabase.SU_ROFILE[0 as usize]) as u64,
+            otabase.su_rolen, (&otabase.SU_ROHEX[0 as usize]) as u64, dst)
+    }
+    if good {
+        otabase.ARGV[0 as usize] = (&P_ROOTSCTL[0 as usize]) as u64
+        otabase.ARGV[1 as usize] = (&A_APPLY[0 as usize]) as u64
+        otabase.ARGV[2 as usize] = dst
+        let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_ROOTSCTL[0 as usize]) as u64,
+            (&otabase.ARGV[0 as usize]) as u64, 3)
+        good = !ulib.bad(pid) && ulib.wait_code(pid) == 0
+    }
+    otacmd.remove(dst)
+    if good {
+        ulib.say((&S_SU_ROOTS[0 as usize]) as u64)
+        ulib.nl()
+    } else {
+        otacmd.err((&E_SU_ROOTS[0 as usize]) as u64, 0)
+    }
+}
+
+fn su_apps_probe() -> bool {
+    var k: u64 = 0
+    while oaoverlay.su_ovl_line(k) != 0 {
+        if otaapps.APP_PROBE[0 as usize] == 49 as u8 && !oafiles.su_app_probe_one() {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn su_apps_rollback(msg: u64) -> u64 {
+    oaoverlay.su_ovl_restore()
+    oabase.su_shell_hit = 0
+    oaoverlay.su_ovl_restart_shell()
+    oabase.su_apps_mode = false
+    return otacmd.err(msg, 0)
+}
+
+fn su_apps_install(picked: u64) -> u64 {
+    oabase.su_apps_mode = true
+    oabase.su_shell_hit = 0
+    if !oaoverlay.su_ovl_stage() {
+        oabase.su_apps_mode = false
+        return 1
+    }
+    otacmd.sagn((&S_APP_STAGED[0 as usize]) as u64, picked)
+    if !oaoverlay.su_ovl_swap() {
+        return su_apps_rollback((&oabase.E_SU_OVLSW[0 as usize]) as u64)
+    }
+    otajoin.join_all()
+    oaoverlay.su_ovl_restart_shell()
+    if !su_apps_probe() {
+        return su_apps_rollback((&E_APP_PROBE[0 as usize]) as u64)
+    }
+    if !oafiles.su_app_shell_back() {
+        return su_apps_rollback((&S_APP_SHELL[0 as usize]) as u64)
+    }
+    otaapps.commit_revs()
+    oaoverlay.su_ovl_drop()
+    oabase.su_apps_mode = false
+    ulib.say((&S_APP_DONE[0 as usize]) as u64)
+    ulib.nl()
+    return 0
+}
+
+// Signed `sysapp` lines: per app, independent of the stand count; apps whose kernel ABI is too new are refused.
+fn su_apps_apply() -> u64 {
+    let picked: u64 = otaapps.plan()
+    if picked == 0 {
+        if otaapps.app_blocked > 0 {
+            return otacmd.err((&E_APP_ABI[0 as usize]) as u64, 0)
+        }
+        return 1
+    }
+    return su_apps_install(picked)
+}
+
+// 0 = nothing pending, 1 = promoted, 2 = dropped (rolled back / failed)
+fn su_finish(lost_only: bool) -> u64 {
+    let a: u64 = (&otabase.SYSB3[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_PEND[0 as usize]) as u64, a, 300)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        // a journal without a pending note is a half-done apply: put the old files back
+        oaoverlay.su_ovl_restore()
+        return 0
+    }
+    regio.write8(a + n, 0)
+    var cnt: u64 = 0
+    var com: [u8; 16] = [0 as u8; 16]
+    var shav: [u8; 72] = [0 as u8; 72]
+    let ic: u64 = ulib.find(a, (&oabase.W_SU_PN[0 as usize]) as u64)
+    let ik: u64 = ulib.find(a, (&oabase.W_SU_PC[0 as usize]) as u64)
+    let is: u64 = ulib.find(a, (&oabase.W_SU_PS[0 as usize]) as u64)
+    if ic == oabase.NOTFOUND || ik == oabase.NOTFOUND || is == oabase.NOTFOUND {
+        otacmd.remove((&oabase.P_SU_PEND[0 as usize]) as u64)
+        oaoverlay.su_ovl_restore()
+        return 2
+    }
+    cnt = ulib.to_num(a + ic + 6)
+    var j: u64 = 0
+    while j < 7 {
+        com[j as usize] = otacmd.g8(a + ik + 7 + j) as u8
+        j = j + 1
+    }
+    j = 0
+    while j < 64 {
+        shav[j as usize] = otacmd.g8(a + is + 4 + j) as u8
+        j = j + 1
+    }
+    var promote: bool = false
+    var flipped: bool = false
+    let running: bool = oafetch.su_running_is((&com[0 as usize]) as u64)
+    if running && lost_only {
+        return 0
+    }
+    if running && oaesp.su_esp_open() {
+        // `default` no longer 2 = ab.esp_flip put the loader back on A: trial lost
+        let c: u64 = (&oabase.SU_CIN[0 as usize]) as u64
+        let m: u64 = otacmd.file_read((&oabase.P_SU_CONF[0 as usize]) as u64, c, 24000)
+        if m != 0xFFFFFFFFFFFFFFFF && m > 0 && m < 24000 {
+            regio.write8(c + m, 0)
+            if otacmd.su_find_line(c, m, (&oabase.W_SU_DEF2B[0 as usize]) as u64) != 0 {
+                promote = true
+            } else {
+                flipped = true
+            }
+        }
+        if promote {
+            promote = false
+            if otacmd.hash_file((&oabase.P_SU_KB[0 as usize]) as u64, (&otabase.HASH[0 as usize]) as u64) {
+                sha.hex_out((&otabase.HASH[0 as usize]) as u64, 32, (&otabase.HEX[0 as usize]) as u64)
+                if ulib.strneq((&otabase.HEX[0 as usize]) as u64, (&shav[0 as usize]) as u64, 64)
+                    && oaesp.su_swap_kernel_a((&shav[0 as usize]) as u64) {
+                    if otacmd.hash_file((&oabase.P_SU_KA[0 as usize]) as u64, (&otabase.HASH[0 as usize]) as u64) {
+                        sha.hex_out((&otabase.HASH[0 as usize]) as u64, 32, (&otabase.HEX[0 as usize]) as u64)
+                        if ulib.strneq((&otabase.HEX[0 as usize]) as u64, (&shav[0 as usize]) as u64, 64) {
+                            promote = oaesp.su_conf_unarm()
+                        }
+                    }
+                }
+            }
+        }
+        if promote {
+            otaloader.switch_to_osboot()
+        }
+        oaesp.su_esp_close()
+    }
+    if promote {
+        otacmd.num9_write((&otabase.P_SU_VER[0 as usize]) as u64, cnt)
+        oafiles.su_osversion_refresh(cnt, (&com[0 as usize]) as u64)
+        otacmd.remove((&oabase.P_SU_PEND[0 as usize]) as u64)
+        oaoverlay.su_ovl_drop()
+        otabase.su_count = cnt
+        otacmd.su_stand_write((&otabase.W_SU_CUR[0 as usize]) as u64)
+        ulib.say((&S_SU_PROMO[0 as usize]) as u64)
+        ulib.nl()
+        return 1
+    }
+    // The trial is lost when the running kernel is not the new one (the loader
+    // went back to A and A booted) or ab.esp_flip already reset the default.
+    // A promotion that only failed halfway (power cut, full ESP) keeps the pending
+    // note: slot B still runs and the next confirm retries.
+    if !running || flipped {
+        if !running && oaesp.su_esp_open() {
+            oaesp.su_conf_unarm()
+            otatrial.counter_reset()
+            oaesp.su_esp_close()
+        }
+        otatrial.log_rollback((&com[0 as usize]) as u64, cnt)
+        otacmd.remove((&oabase.P_SU_PEND[0 as usize]) as u64)
+        oaoverlay.su_ovl_restore()
+        otacmd.su_stand_write((&oabase.W_SU_FAILW[0 as usize]) as u64)
+        ulib.say((&S_SU_FAILED[0 as usize]) as u64)
+        ulib.nl()
+        return 2
+    }
+    return 0
+}
+
+fn su_bg_pid() -> u64 {
+    let a: u64 = (&otabase.SYSB3[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_AST[0 as usize]) as u64, a, 60)
+    if n == 0xFFFFFFFFFFFFFFFF || n < 19 {
+        return 0
+    }
+    regio.write8(a + n, 0)
+    if !otacmd.su_prefix(a, (&oabase.W_SU_APID[0 as usize]) as u64) {
+        return 0
+    }
+    var v: u64 = 0
+    var i: u64 = 18
+    while i < n {
+        let ch: u64 = otacmd.g8(a + i)
+        if ch < 48 || ch > 57 {
+            return v
+        }
+        v = v * 10 + (ch - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn su_bg_marked() -> bool {
+    let a: u64 = (&otabase.SYSB3[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_AST[0 as usize]) as u64, a, 60)
+    if n == 0xFFFFFFFFFFFFFFFF || n < 13 {
+        return false
+    }
+    regio.write8(a + n, 0)
+    return otacmd.su_prefix(a, (&W_SU_ARUN[0 as usize]) as u64)
+}
+
+fn su_bg_running() -> bool {
+    if !su_bg_marked() {
+        return false
+    }
+    let pid: u64 = su_bg_pid()
+    if pid == 0 {
+        return true
+    }
+    return oafetch.su_task_alive(pid)
+}

@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import codec.h264b
+import codec.h264bimix
+import codec.h264direct
+import codec.h264refs
+import codec.h264.h264base
+import codec.h264.h264core
+import codec.h264.h264nb
+import codec.h264.h264pred
+
+const PF_MC: u64 = 1        // Bewegungskompensation (mc_mb)
+
+// ===================================== die Bewegungskompensation eines MB
+fn mc_mb(mbx: u64, mby: u64) {
+    let pt0: u64 = h264core.rdtsc()
+    mc_mb_inner(mbx, mby)
+    h264core.prof_add(PF_MC, pt0)
+}
+
+fn l0_of(i: u64) -> i64 {
+    let r: i64 = h264base.b_ref[(i) as usize]
+    if r < 0 && h264base.b_ref1[(i) as usize] < 0 { return 0 }
+    if r >= 0 && (r as u64) >= h264refs.refs_n0() { return 0 }
+    return r
+}
+
+fn l1_of(i: u64) -> i64 {
+    let r: i64 = h264base.b_ref1[(i) as usize]
+    if r >= 0 && (r as u64) >= h264refs.refs_n1() { return 0 }
+    return r
+}
+
+fn same_motion(i: u64, j: u64) -> bool {
+    if l0_of(i) != l0_of(j) || l1_of(i) != l1_of(j) { return false }
+    if h264base.b_mvx[(i) as usize] != h264base.b_mvx[(j) as usize] { return false }
+    if h264base.b_mvy[(i) as usize] != h264base.b_mvy[(j) as usize] { return false }
+    if h264base.b_mvx1[(i) as usize] != h264base.b_mvx1[(j) as usize] { return false }
+    if h264base.b_mvy1[(i) as usize] != h264base.b_mvy1[(j) as usize] { return false }
+    return true
+}
+
+fn plane_base(pl: u64) -> u64 {
+    if pl == 0 { return h264core.h264_plane_y(h264base.cur_slot) }
+    if pl == 1 { return h264core.h264_plane_u(h264base.cur_slot) }
+    return h264core.h264_plane_v(h264base.cur_slot)
+}
+
+fn plane_stride(pl: u64) -> u64 {
+    if pl == 0 { return h264base.s_w }
+    return h264base.s_w >> 1
+}
+
+fn mc_part(rs: u64, pl: u64, x: u64, y: u64, vx: i64, vy: i64, w: u64, h: u64) {
+    if pl == 0 {
+        h264base.mc_ref = h264core.h264_plane_y(rs)
+        h264base.mc_rw = h264base.s_w
+        h264base.mc_rh = h264base.s_h
+        h264nb.mc_luma(plane_base(0), h264base.s_w, x, y, vx, vy, w, h)
+        return
+    }
+    h264base.mc_rw = h264base.s_w >> 1
+    h264base.mc_rh = h264base.s_h >> 1
+    if pl == 1 { h264base.mc_ref = h264core.h264_plane_u(rs) } else { h264base.mc_ref = h264core.h264_plane_v(rs) }
+    h264nb.mc_chroma(plane_base(pl), h264base.s_w >> 1, x, y, vx, vy, w, h)
+}
+
+fn bi_weight1(s0: u64, s1: u64) -> i64 {
+    if h264base.p_bipred != 2 { return 32 }
+    return h264b.implicit_w1(h264base.pic_poc, h264refs.refs_poc(s0), h264refs.refs_poc(s1))
+}
+
+fn mc_region(i: u64, mbx: u64, mby: u64, bx: u64, by: u64, bw: u64, bh: u64) {
+    let r0: i64 = l0_of(i)
+    let r1: i64 = l1_of(i)
+    var pl: u64 = 0
+    while pl < 3 {
+        var x: u64 = mbx * 16 + bx * 4
+        var y: u64 = mby * 16 + by * 4
+        var w: u64 = bw * 4
+        var h: u64 = bh * 4
+        if pl > 0 {
+            x = mbx * 8 + bx * 2
+            y = mby * 8 + by * 2
+            w = bw * 2
+            h = bh * 2
+        }
+        if r0 >= 0 && r1 >= 0 {
+            let s0: u64 = h264refs.refs_l0(r0 as u64)
+            let s1: u64 = h264refs.refs_l1(r1 as u64)
+            mc_part(s0, pl, x, y, h264base.b_mvx[(i) as usize], h264base.b_mvy[(i) as usize], w, h)
+            h264bimix.bimix_save(plane_base(pl), plane_stride(pl), x, y, w, h)
+            mc_part(s1, pl, x, y, h264base.b_mvx1[(i) as usize], h264base.b_mvy1[(i) as usize], w, h)
+            h264bimix.bimix_blend(plane_base(pl), plane_stride(pl), x, y, w, h, bi_weight1(s0, s1))
+        } else if r0 >= 0 {
+            mc_part(h264refs.refs_l0(r0 as u64), pl, x, y,
+                    h264base.b_mvx[(i) as usize], h264base.b_mvy[(i) as usize], w, h)
+        } else {
+            mc_part(h264refs.refs_l1(r1 as u64), pl, x, y,
+                    h264base.b_mvx1[(i) as usize], h264base.b_mvy1[(i) as usize], w, h)
+        }
+        pl = pl + 1
+    }
+}
+
+fn mc_mb_inner(mbx: u64, mby: u64) {
+    let m: u64 = h264pred.mb_at(mbx, mby)
+    if h264refs.refs_n0() == 0 && h264refs.refs_n1() == 0 { return }
+    var fertig: [bool; 16] = [false; 16]
+    var by: u64 = 0
+    while by < 4 {
+        var bx: u64 = 0
+        while bx < 4 {
+            if !fertig[((by * 4 + bx)) as usize] {
+                let i: u64 = m * 16 + by * 4 + bx
+                var bw: u64 = 1
+                while bx + bw < 4 {
+                    if !same_motion(i, m * 16 + by * 4 + bx + bw) { break }
+                    bw = bw + 1
+                }
+                var bh: u64 = 1
+                while by + bh < 4 {
+                    var line_equal: bool = true
+                    var k: u64 = 0
+                    while k < bw {
+                        if !same_motion(i, m * 16 + (by + bh) * 4 + bx + k) { line_equal = false }
+                        k = k + 1
+                    }
+                    if !line_equal { break }
+                    bh = bh + 1
+                }
+                var r: u64 = 0
+                while r < bh {
+                    var c: u64 = 0
+                    while c < bw {
+                        fertig[(((by + r) * 4 + bx + c)) as usize] = true
+                        c = c + 1
+                    }
+                    r = r + 1
+                }
+                mc_region(i, mbx, mby, bx, by, bw, bh)
+            }
+            bx = bx + 1
+        }
+        by = by + 1
+    }
+}
+
+static mut d_ref0: i64 = 0
+
+static mut d_ref1: i64 = 0
+
+static mut d_mvx0: i64 = 0
+
+static mut d_mvy0: i64 = 0
+
+static mut d_mvx1: i64 = 0
+
+static mut d_mvy1: i64 = 0
+
+fn direct_neighbour_ref(l: u64) -> i64 {
+    h264nb.mv_of(l, -1, 0)
+    let ra: i64 = h264base.mv_r
+    h264nb.mv_of(l, 0, -1)
+    let ref_b: i64 = h264base.mv_r
+    h264nb.mv_of(l, 4, -1)
+    var rc: i64 = h264base.mv_r
+    if !h264base.mv_ok {
+        h264nb.mv_of(l, -1, -1)
+        rc = h264base.mv_r
+    }
+    return h264direct.min_positive(ra, h264direct.min_positive(ref_b, rc))
+}
+
+fn direct_prepare() {
+    h264base.cur_b8 = 0
+    d_ref0 = direct_neighbour_ref(0)
+    d_ref1 = direct_neighbour_ref(1)
+    d_mvx0 = 0
+    d_mvy0 = 0
+    d_mvx1 = 0
+    d_mvy1 = 0
+    if d_ref0 < 0 && d_ref1 < 0 {
+        d_ref0 = 0
+        d_ref1 = 0
+        return
+    }
+    if d_ref0 >= 0 {
+        h264nb.pred_mv(0, 0, 0, 4, d_ref0, 1, 4)
+        d_mvx0 = h264base.pmv_x
+        d_mvy0 = h264base.pmv_y
+    }
+    if d_ref1 >= 0 {
+        h264nb.pred_mv(1, 0, 0, 4, d_ref1, 1, 4)
+        d_mvx1 = h264base.pmv_x
+        d_mvy1 = h264base.pmv_y
+    }
+}
+
+fn direct_apply(m: u64, q: u64) {
+    let col_slot: u64 = h264refs.refs_l1(0)
+    var k: u64 = 0
+    while k < 4 {
+        let bx: u64 = (q & 1) * 2 + (k & 1)
+        let by: u64 = (q >> 1) * 2 + (k >> 1)
+        let col_zero: bool = h264direct.col_zero_at(col_slot, m, bx, by, h264base.s_direct8x8 == 1)
+        let i: u64 = m * 16 + by * 4 + bx
+        h264base.b_ref[(i) as usize] = d_ref0
+        h264base.b_mvx[(i) as usize] = d_mvx0
+        h264base.b_mvy[(i) as usize] = d_mvy0
+        if d_ref0 < 0 || (d_ref0 == 0 && col_zero) {
+            h264base.b_mvx[(i) as usize] = 0
+            h264base.b_mvy[(i) as usize] = 0
+        }
+        h264base.b_ref1[(i) as usize] = d_ref1
+        h264base.b_mvx1[(i) as usize] = d_mvx1
+        h264base.b_mvy1[(i) as usize] = d_mvy1
+        if d_ref1 < 0 || (d_ref1 == 0 && col_zero) {
+            h264base.b_mvx1[(i) as usize] = 0
+            h264base.b_mvy1[(i) as usize] = 0
+        }
+        k = k + 1
+    }
+}
+
+fn direct_all(m: u64) {
+    direct_prepare()
+    var q: u64 = 0
+    while q < 4 {
+        direct_apply(m, q)
+        q = q + 1
+    }
+}
+
+fn do_skip_b(mbx: u64, mby: u64, qp: i64) {
+    let m: u64 = h264pred.mb_at(mbx, mby)
+    h264base.cur_mbx = mbx
+    h264base.cur_mby = mby
+    h264base.mb_type[(m) as usize] = 0
+    h264base.mb_intra[(m) as usize] = 0 as u8
+    h264base.mb_cbp[(m) as usize] = 0
+    h264base.mb_qp[(m) as usize] = qp
+    var i: u64 = 0
+    while i < 24 { h264base.b_nz[((m * 24 + i)) as usize] = 0; i = i + 1 }
+    var k: u64 = 0
+    while k < 16 {
+        h264base.b_i4[((m * 16 + k)) as usize] = 2
+        k = k + 1
+    }
+    direct_all(m)
+    h264base.mb_done[(m) as usize] = 1 as u8
+    h264base.mb_slice[(m) as usize] = h264base.slice_nr
+    mc_mb(mbx, mby)
+}
+
+static mut bm_ref0: [i64; 4] = [0; 4]
+
+static mut bm_ref1: [i64; 4] = [0; 4]
+
+fn mode_uses(l: u64, mode: u64) -> bool {
+    if l == 0 { return h264b.uses_l0(mode) }
+    return h264b.uses_l1(mode)
+}
+
+fn read_ref(active: u64, avail: u64) -> i64 {
+    if avail == 0 { return -2 }
+    if active <= 1 { return 0 }
+    let r: u64 = h264core.te(active - 1)
+    if r >= avail { return -2 }
+    return r as i64
+}
+
+fn read_part_refs(n: u64, l: u64) -> bool {
+    var p: u64 = 0
+    while p < n {
+        var r: i64 = -1
+        if mode_uses(l, h264base.bm_mode[(p) as usize]) {
+            if l == 0 { r = read_ref(h264base.sl_nref0, h264refs.refs_n0()) }
+            else { r = read_ref(h264base.sl_nref1, h264refs.refs_n1()) }
+            if r == -2 { h264base.h_err = h264base.E_UNGERADE; return false }
+        }
+        if l == 0 { bm_ref0[(p) as usize] = r } else { bm_ref1[(p) as usize] = r }
+        p = p + 1
+    }
+    return true
+}
+
+fn store_part(m: u64, l: u64, bx: u64, by: u64, w: u64, h: u64, refi: i64, vx: i64, vy: i64) {
+    var yy: u64 = 0
+    while yy < h {
+        var xx: u64 = 0
+        while xx < w {
+            let i: u64 = m * 16 + (by + yy) * 4 + bx + xx
+            if l == 0 {
+                h264base.b_ref[(i) as usize] = refi
+                h264base.b_mvx[(i) as usize] = vx
+                h264base.b_mvy[(i) as usize] = vy
+            } else {
+                h264base.b_ref1[(i) as usize] = refi
+                h264base.b_mvx1[(i) as usize] = vx
+                h264base.b_mvy1[(i) as usize] = vy
+            }
+            xx = xx + 1
+        }
+        yy = yy + 1
+    }
+}
+
+fn read_part_mvs(m: u64, shape: u64, n: u64, pw: u64, ph: u64, l: u64) {
+    var p: u64 = 0
+    while p < n {
+        if mode_uses(l, h264base.bm_mode[(p) as usize]) {
+            var refi: i64 = bm_ref0[(p) as usize]
+            if l == 1 { refi = bm_ref1[(p) as usize] }
+            if shape == h264b.SHAPE_8X8 {
+                let _s: bool = h264nb.sub_part(h264b.bsub_shape(h264base.bm_sub[(p) as usize]))
+                let sn: u64 = h264base.sp_n
+                let sw: u64 = h264base.sp_w
+                let sh: u64 = h264base.sp_h
+                let bx0: u64 = (p % 2) * 2
+                let by0: u64 = (p / 2) * 2
+                var q: u64 = 0
+                while q < sn {
+                    h264nb.sub_xy(sn, sw, sh, q)
+                    let bx: u64 = bx0 + h264base.px0
+                    let by: u64 = by0 + h264base.py0
+                    h264nb.pred_mv(l, bx, by, sw, refi, 4, 2)
+                    let vx: i64 = h264base.pmv_x + h264core.se()
+                    let vy: i64 = h264base.pmv_y + h264core.se()
+                    store_part(m, l, bx, by, sw, sh, refi, vx, vy)
+                    q = q + 1
+                }
+            } else {
+                h264nb.part_xy(n, pw, ph, p)
+                let bx: u64 = h264base.px0
+                let by: u64 = h264base.py0
+                h264nb.pred_mv(l, bx, by, pw, refi, n, ph)
+                let vx: i64 = h264base.pmv_x + h264core.se()
+                let vy: i64 = h264base.pmv_y + h264core.se()
+                store_part(m, l, bx, by, pw, ph, refi, vx, vy)
+            }
+        }
+        p = p + 1
+    }
+}
+
+fn do_skip(mbx: u64, mby: u64, qp: i64) {
+    let m: u64 = h264pred.mb_at(mbx, mby)
+    h264base.cur_mbx = mbx
+    h264base.cur_mby = mby
+    h264base.mb_type[(m) as usize] = 0
+    h264base.mb_intra[(m) as usize] = 0 as u8
+    h264base.mb_cbp[(m) as usize] = 0
+    h264base.mb_qp[(m) as usize] = qp
+    var i: u64 = 0
+    while i < 24 { h264base.b_nz[((m * 24 + i)) as usize] = 0; i = i + 1 }
+    h264nb.mv_of(0, -1, 0)
+    let aok: bool = h264base.mv_ok
+    let anull: bool = h264base.mv_ok && h264base.mv_r == 0 && h264base.mv_x == 0 && h264base.mv_y == 0
+    h264nb.mv_of(0, 0, -1)
+    let bok: bool = h264base.mv_ok
+    let bnull: bool = h264base.mv_ok && h264base.mv_r == 0 && h264base.mv_x == 0 && h264base.mv_y == 0
+    var vx: i64 = 0
+    var vy: i64 = 0
+    if aok && bok && !anull && !bnull {
+        h264nb.pred_mv(0, 0, 0, 4, 0, 1, 4)
+        vx = h264base.pmv_x
+        vy = h264base.pmv_y
+    }
+    var k: u64 = 0
+    while k < 16 {
+        h264base.b_mvx[((m * 16 + k)) as usize] = vx
+        h264base.b_mvy[((m * 16 + k)) as usize] = vy
+        h264base.b_ref[((m * 16 + k)) as usize] = 0
+        h264base.b_i4[((m * 16 + k)) as usize] = 2
+        k = k + 1
+    }
+    h264base.mb_done[(m) as usize] = 1 as u8
+    h264base.mb_slice[(m) as usize] = h264base.slice_nr
+    mc_mb(mbx, mby)
+}

@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/wlan/sae.fi -- prints the SAE values of IEEE 802.11-2020 Annex J.10
+// in the line format of tools/wlan/sae_ref.py; driven by tools/wlan/sae.sh.
+import std.io
+import libc.octets
+import wlan.sae_pwe
+import wlan.sae
+import wlan.sae_frame
+
+static mut line: [u8; 300] = [0; 300]
+static mut buf: [u8; 256] = [0; 256]
+
+const ADDR1: str = "4d3f2fffe387"
+const ADDR2: str = "a5d8aa958e3c"
+const ADDR1B: str = "00095b66ec1e"
+const ADDR2B: str = "000b6bd90246"
+const RAND: str = "992465fd3daa3c60aa6565b7f62a2a7f2e12dd12f198faf4fbed89d7ff1ace94"
+const MASK: str = "9507a90f777a044d6a0830b91ea3d5dd70bece44e1acffb86983b5e1bf9fb322"
+const AP_MASK: str = "3b1f0c5e7a92d4e86b0f1a2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60"
+const PEER: str = "1300591b96f3397fb945100848e7b550543b6720d88337ee93fc49fd6df7e08b5223e71b9bb048d3873f20556953a96c91536fd8ee6ca9b4a68a148b056a909be03e83ae208f60f8ef5537858074db06687032399862999b511e0a1552a5fea317c2"
+
+fn nibble(c: u8) -> u8 {
+    if c >= 97 as u8 { return c - 87 as u8 }
+    return c - 48 as u8
+}
+
+fn unhex(h: str, out: u64) -> usize {
+    var i: usize = 0
+    while 2 * i + 1 < h.n {
+        let hi: u8 = nibble(octets.load_byte(h.p as u64, 2 * i))
+        let lo: u8 = nibble(octets.load_byte(h.p as u64, 2 * i + 1))
+        octets.store_byte(out, i, (hi << 4) | lo)
+        i = i + 1
+    }
+    return i
+}
+
+fn hexd(v: u64) -> u8 {
+    if v < 10 { return (48 + v) as u8 }
+    return (87 + v) as u8
+}
+
+fn emit(tag: str, p: u64, n: usize) {
+    var at: usize = 0
+    while at < tag.n {
+        line[at] = octets.load_byte(tag.p as u64, at)
+        at = at + 1
+    }
+    if n > 0 {
+        line[at] = 32 as u8
+        at = at + 1
+    }
+    var i: usize = 0
+    while i < n {
+        let v: u64 = octets.load_byte(p, i) as u64
+        line[at] = hexd(v >> 4)
+        line[at + 1] = hexd(v & 15)
+        at = at + 2
+        i = i + 1
+    }
+    io.print_line_bytes((&line[0]) as u64, at)
+}
+
+fn verdict(tag: str, ok: bool) {
+    if ok { emit(tag, 0, 0) } else { io.print_line_bytes(0, 0) }
+}
+
+fn main() -> i32 {
+    var a1: [u8; 6] = [0; 6]
+    var a2: [u8; 6] = [0; 6]
+    unhex(ADDR1, (&a1[0]) as u64)
+    unhex(ADDR2, (&a2[0]) as u64)
+    var pw: str = "mekmitasdigoat"
+    var pwe: [u8; 64] = [0; 64]
+    if !sae_pwe.pwe_hunt_and_peck((&a1[0]) as u64, (&a2[0]) as u64, pw.p as u64, pw.n,
+        (&pwe[0]) as u64, (&pwe[32]) as u64) {
+        io.print_line_bytes(0, 0)
+        return 1
+    }
+    emit("hnp_pwe", (&pwe[0]) as u64, 64)
+    var rand: [u8; 32] = [0; 32]
+    var mask: [u8; 32] = [0; 32]
+    var peer: [u8; 98] = [0; 98]
+    unhex(RAND, (&rand[0]) as u64)
+    unhex(MASK, (&mask[0]) as u64)
+    unhex(PEER, (&peer[0]) as u64)
+    var s: sae.Sae = sae.sae_new()
+    let committed: bool = sae.sae_commit(&s, (&pwe[0]) as u64, (&rand[0]) as u64, (&mask[0]) as u64)
+    verdict("commit_ok", committed)
+    emit("scalar", (&s.scalar[0]) as u64, 32)
+    emit("element", (&s.element[0]) as u64, 64)
+    let keyed: bool = sae.sae_peer_commit(&s, (&peer[2]) as u64, (&peer[34]) as u64)
+    verdict("peer_ok", keyed)
+    emit("kck", (&s.kck[0]) as u64, 32)
+    emit("pmk", (&s.pmk[0]) as u64, 32)
+    emit("pmkid", (&s.pmkid[0]) as u64, 16)
+    var conf: [u8; 32] = [0; 32]
+    sae.sae_confirm_make(&s, 1, (&conf[0]) as u64)
+    emit("confirm", (&conf[0]) as u64, 32)
+    frames(&s, (&peer[0]) as u64)
+    h2e()
+    two_party("mekmitasdigoat", "pair_right_password")
+    two_party("mekmitasdigoaT", "pair_wrong_password")
+    return 0
+}
+
+// STA and AP both in Firn: the confirms must cross-verify exactly when the
+// AP holds the same password (the wrong-password case must fail cleanly).
+fn two_party(ap_pw: str, tag: str) {
+    var a1: [u8; 6] = [0; 6]
+    var a2: [u8; 6] = [0; 6]
+    unhex(ADDR1, (&a1[0]) as u64)
+    unhex(ADDR2, (&a2[0]) as u64)
+    var pw: str = "mekmitasdigoat"
+    var pwe_sta: [u8; 64] = [0; 64]
+    var pwe_ap: [u8; 64] = [0; 64]
+    let ok1: bool = sae_pwe.pwe_hunt_and_peck((&a1[0]) as u64, (&a2[0]) as u64, pw.p as u64,
+        pw.n, (&pwe_sta[0]) as u64, (&pwe_sta[32]) as u64)
+    let ok2: bool = sae_pwe.pwe_hunt_and_peck((&a2[0]) as u64, (&a1[0]) as u64, ap_pw.p as u64,
+        ap_pw.n, (&pwe_ap[0]) as u64, (&pwe_ap[32]) as u64)
+    var rand: [u8; 32] = [0; 32]
+    var mask: [u8; 32] = [0; 32]
+    var ap_mask: [u8; 32] = [0; 32]
+    unhex(RAND, (&rand[0]) as u64)
+    unhex(MASK, (&mask[0]) as u64)
+    unhex(AP_MASK, (&ap_mask[0]) as u64)
+    var sta: sae.Sae = sae.sae_new()
+    var ap: sae.Sae = sae.sae_new()
+    let c1: bool = sae.sae_commit(&sta, (&pwe_sta[0]) as u64, (&rand[0]) as u64, (&mask[0]) as u64)
+    let c2: bool = sae.sae_commit(&ap, (&pwe_ap[0]) as u64, (&mask[0]) as u64, (&ap_mask[0]) as u64)
+    let k1: bool = sae.sae_peer_commit(&sta, (&ap.scalar[0]) as u64, (&ap.element[0]) as u64)
+    let k2: bool = sae.sae_peer_commit(&ap, (&sta.scalar[0]) as u64, (&sta.element[0]) as u64)
+    var conf: [u8; 32] = [0; 32]
+    sae.sae_confirm_make(&sta, 1, (&conf[0]) as u64)
+    let ap_accepts: bool = sae.sae_confirm_check(&ap, 1, (&conf[0]) as u64)
+    sae.sae_confirm_make(&ap, 1, (&conf[0]) as u64)
+    let sta_accepts: bool = sae.sae_confirm_check(&sta, 1, (&conf[0]) as u64)
+    let same_pmk: bool = sae.pmk_equal(&sta, &ap)
+    var flags: [u8; 8] = [0; 8]
+    flags[0] = (ok1 && ok2 && c1 && c2) as u8
+    flags[1] = (k1 && k2) as u8
+    flags[2] = ap_accepts as u8
+    flags[3] = sta_accepts as u8
+    flags[4] = same_pmk as u8
+    emit(tag, (&flags[0]) as u64, 5)
+}
+
+fn frames(s: *mut sae.Sae, peer: u64) {
+    let n: usize = sae_frame.commit_build(s, 0, 0, 0, (&buf[0]) as u64, 256)
+    emit("commit_frame", (&buf[0]) as u64, n)
+    var c: sae_frame.Commit = sae_frame.commit_new()
+    verdict("parse_ok", sae_frame.commit_parse(peer, 98, false, &c))
+    verdict("parse_short_rejected", !sae_frame.commit_parse(peer, 97, false, &c))
+    verdict("parse_trailing_rejected", !sae_frame.commit_parse(peer, 99, false, &c))
+    var tok: [u8; 4] = [0xde as u8, 0xad as u8, 0xbe as u8, 0xef as u8]
+    let m: usize = sae_frame.commit_build(s, (&tok[0]) as u64, 4, 1, (&buf[0]) as u64, 256)
+    emit("commit_token_h2e", (&buf[0]) as u64, m)
+    let k: usize = sae_frame.confirm_build(s, 1, (&buf[0]) as u64, 256)
+    emit("confirm_frame", (&buf[0]) as u64, k)
+    // Our own confirm must NOT pass as the peer's (direction matters).
+    verdict("own_confirm_rejected", !sae.sae_confirm_check(s, 1, (&buf[8]) as u64))
+    var bent: [u8; 98] = [0; 98]
+    octets.copy((&bent[0]) as u64, peer, 98)
+    bent[97] = bent[97] ^ 1 as u8
+    verdict("off_curve_rejected", !sae.sae_peer_commit(s, (&bent[2]) as u64, (&bent[34]) as u64))
+    verdict("reflection_rejected", !sae.sae_peer_commit(s, (&(*s).scalar[0]) as u64,
+        (&(*s).element[0]) as u64))
+}
+
+fn h2e() {
+    var a1: [u8; 6] = [0; 6]
+    var a2: [u8; 6] = [0; 6]
+    unhex(ADDR1B, (&a1[0]) as u64)
+    unhex(ADDR2B, (&a2[0]) as u64)
+    var ssid: str = "byteme"
+    var pw: str = "mekmitasdigoat"
+    var id: str = "psk4internet"
+    var pt: [u8; 64] = [0; 64]
+    var pwe: [u8; 64] = [0; 64]
+    if !sae_pwe.pt_from_password(ssid.p as u64, ssid.n, pw.p as u64, pw.n, id.p as u64, id.n,
+        (&pt[0]) as u64, (&pt[32]) as u64) {
+        io.print_line_bytes(0, 0)
+        return
+    }
+    emit("h2e_pt", (&pt[0]) as u64, 64)
+    if sae_pwe.pwe_from_pt((&pt[0]) as u64, (&pt[32]) as u64, (&a1[0]) as u64, (&a2[0]) as u64,
+        (&pwe[0]) as u64, (&pwe[32]) as u64) {
+        emit("h2e_pwe", (&pwe[0]) as u64, 64)
+    }
+}

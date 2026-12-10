@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
+SCHED_WORDS="nokbd vfs"
 printf 'echo ==START==\nsleep 2\ncat /proc/bluetooth\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt.sh"
 printf 'echo ==START==\nsleep 2\necho power off > /dev/btctl\necho scan > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_off.sh"
 printf 'echo ==START==\nsleep 1\necho scan > /dev/btctl\nsleep 5\necho ==END==\n' > "$T/bt_bg.sh"
@@ -14,9 +15,16 @@ printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 2\ncat /proc/bl
 printf 'echo ==START==\nsleep 2\necho power off > /dev/btctl\necho lescan > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_leoff.sh"
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_conn.sh"
 printf 'echo ==START==\nsleep 2\necho scan > /dev/btctl\nsleep 4\necho lescan > /dev/btctl\nsleep 3\necho connect DE:AD:BE:EF:00:07 > /dev/btctl\necho connect 00:00:00:00:00:01 > /dev/btctl\necho connect nonsense > /dev/btctl\nsleep 1\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_connbad.sh"
-bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ \
+printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\ncat /proc/inputdiag\ncat /etc/btbond\necho ==MID==\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\necho forget C0:11:22:33:44:55 > /dev/btctl\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hog.sh"
+printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 6\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hogrej.sh"
+printf 'echo ==START==\nsleep 1\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 20\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 60\ncat /proc/bluetooth\ncat /proc/cpus\necho ==END==\n' > "$T/bt_slow.sh"
+printf 'echo ==START==\nsleep 2\ncat /dev/btctl\nsleep 3\ncat /proc/bluetooth\ncat /proc/usb\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt_intel.sh"
+python3 -I tools/bt/mkibtfw.py "$T/ibt.sfi"
+python3 -I tools/bt/mkibtfw.py "$T/ibtslow.sfi" 200000
+bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ /lib/ /lib/firmware/ /lib/firmware/intel/ \
+    /lib/firmware/intel/ibt-19-0-4.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-0190-0291.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-19-32-2.sfi="$T/ibtslow.sfi" /lib/firmware/intel/ibt-12-16.sfi="$T/ibt.sfi" \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
-    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
+    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" /t/bt_slow.sh="$T/bt_slow.sh" /t/bt_intel.sh="$T/bt_intel.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
 for c in $CASES; do
     case "$c" in
     scan)
@@ -132,6 +140,126 @@ for c in $CASES; do
         grep -aq 'bt: command 200d' "$T/bty.gadget" && bad "bty: create connection sent for a bad target" || ok "bty: classic, unknown and malformed targets never reach the controller"
         chk bty "no link" 'link none'
         panics bty
+        ;;
+    hog)
+        GARGS="--bt hog" run bth2 btdongle boot bt_hog.sh
+        chk bth2 "pairing started and link up" 'link connected C0:11:22:33:44:55'
+        grep -aq 'btperi: pairing random exchange ok' "$T/bth2.gadget" && ok "bth2: peripheral verified our confirm and random" || bad "bth2: pairing exchange"
+        grep -aq 'bt: encryption on via stk' "$T/bth2.gadget" && ok "bth2: link encrypted with the stk" || bad "bth2: no stk encryption"
+        chk bth2 "bond stored" 'bt: ble bonded'
+        chk bth2 "hid ready" 'bt: ble hid ready k='
+        grep -aq 'btperi: notifications enabled handle 10' "$T/bth2.gadget" && ok "bth2: notifications switched on" || bad "bth2: notifications"
+        chk bth2 "ble session active" 'blestate 5'
+        chk bth2 "one bond" 'bonds 1'
+        chk bth2 "hid slot registered" 'blehid 1'
+        chk bth2 "three notifications reached the hid path" 'blereports 3'
+        chk bth2 "keyboard notification typed a key" 'hid keys=[1-9]'
+        chk bth2 "mouse notification moved the pointer" 'moves=[1-9]'
+        chk bth2 "bond file persisted with magic" 'BOND'
+        grep -aq 'bt: encryption on via ltk' "$T/bth2.gadget" && ok "bth2: reconnect encrypted with the stored ltk" || bad "bth2: no ltk reconnect"
+        grep -aq 'bt violations=0' "$T/bth2.gadget" && ok "bth2: model saw no malformed command" || bad "bth2: model violations"
+        chk bth2 "forget drops the bond" 'bonds 0'
+        panics bth2
+        ;;
+    hogreject)
+        GARGS="--bt hogreject" run bthr btdongle boot bt_hogrej.sh
+        chk bthr "pairing refused" 'bt: ble failed why=1'
+        chk bthr "failed state shown" 'blestate 6'
+        chk bthr "no bond" 'bonds 0'
+        chk bthr "no hid" 'blehid 0'
+        panics bthr
+        ;;
+    intel)
+        BASEW="$SCHED_WORDS" GARGS="--bt intel --bt-fw $T/ibt.sfi" run bti btintel boot bt_intel.sh
+        chk bti "exact name tried first" 'bt: intel firmware missing: /lib/firmware/intel/ibt-19-32-1.sfi'
+        chk bti "shared hrp image used as fallback" 'intelfw ibt-19-0-4.sfi'
+        chk bti "firmware loaded" 'bt: intel firmware loaded'
+        chk bti "controller reset after boot" 'bt: hci reset ok'
+        chk bti "proc reports ok" 'intel ok'
+        chk bti "proc shows loader done" 'intelstate 9'
+        chk bti "proc counts acknowledged fragments" 'intelacks [1-9]'
+        chk bti "proc shows no send error" 'intelsend 0'
+        chk bti "download acks arrived on the bulk pipe" 'intelbulk [1-9]'
+        chk bti "usb listing names the controller bluetooth" '8087:0026.*kind=bluetooth'
+        chk bti "scan works on the booted controller" 'devices 3'
+        grep -aq 'btintel: firmware download complete' "$T/bti.gadget" && ok "bti: model received the whole image over bulk" || bad "bti: download not completed"
+        grep -aq 'btintel: reset to operational boot=00a1b2c3' "$T/bti.gadget" && ok "bti: reset carried the boot parameter from the image" || bad "bti: no reset with boot parameter"
+        grep -aq 'secure send arrived on the control pipe' "$T/bti.gadget" && bad "bti: secure send used the control pipe" || ok "bti: no secure send on the control pipe"
+        grep -aq 'bt violations=0' "$T/bti.gadget" && ok "bti: model saw no malformed command" || bad "bti: model violations"
+        panics bti
+        ;;
+    intel2hc)
+        # Dual-xHCI regression: second idle controller must not steal btusb.pump onto an empty endpoint table.
+        BASEW="$SCHED_WORDS" REDIR_BUS="x0.0" XHCI2="-device qemu-xhci,id=x1" GARGS="--bt intel --bt-fw $T/ibt.sfi" run bti2 btintel boot bt_intel.sh
+        chk bti2 "firmware loaded with second xhci present" 'bt: intel firmware loaded'
+        chk bti2 "controller reset after boot" 'bt: hci reset ok'
+        chk bti2 "proc reports ok" 'intel ok'
+        chk bti2 "proc shows loader done" 'intelstate 9'
+        chk bti2 "proc counts acknowledged fragments" 'intelacks [1-9]'
+        chk bti2 "proc shows no send error" 'intelsend 0'
+        chk bti2 "download acks arrived on the bulk pipe" 'intelbulk [1-9]'
+        chk bti2 "scan works on the booted controller" 'devices 3'
+        nochk bti2 "no stale attach across controller probe" 'bt: second controller ignored'
+        grep -aq 'btintel: firmware download complete' "$T/bti2.gadget" && ok "bti2: model received the whole image over bulk" || bad "bti2: download not completed"
+        grep -aq 'bt violations=0' "$T/bti2.gadget" && ok "bti2: model saw no malformed command" || bad "bti2: model violations"
+        panics bti2
+        ;;
+    inteltlv)
+        BASEW="$SCHED_WORDS" GARGS="--bt inteltlv --bt-fw $T/ibt.sfi" run btt btintel boot bt_intel.sh
+        chk btt "tlv name from cnvi and cnvr" 'intelfw ibt-0190-0291.sfi'
+        chk btt "firmware loaded" 'bt: intel firmware loaded'
+        chk btt "proc reports ok" 'intel ok'
+        chk btt "scan works on the booted controller" 'devices 3'
+        grep -aq 'bt violations=0' "$T/btt.gadget" && ok "btt: model saw no malformed command" || bad "btt: model violations"
+        panics btt
+        ;;
+    intelwsp)
+        # Intel 8265 (HP EliteBook): legacy words 0x06120C37, image named by dev_revid from Read Boot Params.
+        BASEW="$SCHED_WORDS" GARGS="--bt intelwsp --bt-fw $T/ibt.sfi" run btw btintel boot bt_intel.sh
+        chk btw "wsp name from variant and dev_revid" 'intelfw ibt-12-16.sfi'
+        chk btw "firmware loaded" 'bt: intel firmware loaded'
+        chk btw "proc reports ok" 'intel ok'
+        chk btw "scan works on the booted controller" 'devices 3'
+        grep -aq 'btintel: read boot params' "$T/btw.gadget" && ok "btw: model answered read boot params" || bad "btw: boot params never asked"
+        grep -aq 'btintel: firmware download complete' "$T/btw.gadget" && ok "btw: model received the whole image over bulk" || bad "btw: download not completed"
+        grep -aq 'bt violations=0' "$T/btw.gadget" && ok "btw: model saw no malformed command" || bad "btw: model violations"
+        panics btw
+        ;;
+    intelunshipped)
+        GARGS="--bt intelunshipped --bt-fw $T/ibt.sfi" run btm btintel boot bt.sh
+        chk btm "missing file named" 'bt: intel firmware missing: /lib/firmware/intel/ibt-20-9-1.sfi'
+        chk btm "proc reports missing" 'intel missing'
+        chk btm "proc names the wanted file" 'intelfw ibt-20-9-1.sfi'
+        chk btm "controller left off" 'state none'
+        nochk btm "no hci reset on a bootloader" 'bt: hci reset ok'
+        grep -aq 'bt violations=0' "$T/btm.gadget" && ok "btm: model saw no stray command" || bad "btm: model violations"
+        panics btm
+        ;;
+    intelretry)
+        BASEW="$SCHED_WORDS" GARGS="--bt intelretry --bt-fw $T/ibt.sfi" run btr btintel boot bt_intel.sh
+        chk btr "first download attempt failed on the status" 'bt: intel load failed code,state: 1 '
+        chk btr "download restarted from the beginning" 'bt: intel download restart: 1'
+        chk btr "firmware loaded after the restart" 'bt: intel firmware loaded'
+        chk btr "proc reports ok" 'intel ok'
+        chk btr "proc shows loader done" 'intelstate 9'
+        chk btr "scan works on the booted controller" 'devices 3'
+        grep -aq 'btintel: rejecting the first download attempt' "$T/btr.gadget" && ok "btr: model rejected the first attempt" || bad "btr: model never rejected an attempt"
+        grep -aq 'btintel: firmware download complete' "$T/btr.gadget" && ok "btr: model received the whole image on the second attempt" || bad "btr: download not completed"
+        grep -aq 'bt violations=0' "$T/btr.gadget" && ok "btr: model saw no malformed command" || bad "btr: model violations"
+        panics btr
+        ;;
+    intelslow)
+        BASEW="$SCHED_WORDS" GARGS="--bt intelslow --bt-fw $T/ibtslow.sfi" QTIMEOUT=230 QWAIT=220 run bts btintel boot bt_slow.sh
+        chk bts "slow image named" 'intelfw ibt-19-32-2.sfi'
+        chk bts "shell ran while the download was in flight" 'intelstate [1-8][^0-9]*$'
+        chk bts "firmware loaded" 'bt: intel firmware loaded'
+        chk bts "proc reports ok" 'intel ok'
+        chk bts "proc shows loader done" 'intelstate 9'
+        grep -aq 'btintel: firmware download complete' "$T/bts.gadget" && ok "bts: model received the whole image" || bad "bts: download not completed"
+        nochk bts "no hang watchdog report" 'hang: detected\|hang: cpu\|soft lockup'
+        grep -a 'busy=' "$T/bts.klar" | head -4 | sed 's/^/        bts: /'
+        grep -aq 'bt violations=0' "$T/bts.gadget" && ok "bts: model saw no malformed command" || bad "bts: model violations"
+        panics bts
         ;;
     esac
 done

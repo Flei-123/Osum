@@ -7,6 +7,7 @@ import ui.ax
 import drv.gpu.beam
 import gfx.fb
 import lib.kstate
+import lib.kstate.ksgfx
 import net.netmark
 import net.netview
 import ui.pixelguard
@@ -33,10 +34,11 @@ import ui.wm.wmlayout
 import ui.wm.wmmag
 import ui.wmplug
 import ui.wm.wmpresent
-import ui.wm.wmtabs
 import ui.wm.wmshadow
 import ui.wm.wmswitchpaint
 import ui.wm.wmtrustpaint
+// Keep last: placed among the other wm imports the desktop boots blank (tools/look B1); the module order matters.
+import ui.wm.wmblurpub
 
 fn win_hidden(state: u64, i: u64) -> bool {
     if i >= wmbase.MAX_WIN {
@@ -50,7 +52,7 @@ fn rgn_take(state: u64, out: u64, bx0: u64, by0: u64, bx1: u64, by1: u64) -> u64
         return 0
     }
     let off: bool = fb.rgn_aus(state)
-    let r: u64 = state + kstate.WM_OFF + wmlayout.S_RGN
+    let r: u64 = state + ksgfx.WM_OFF + wmlayout.S_RGN
     var n: u64 = region.region_count(r)
     let bad: u64 = wmlayout.gs(state, wmlayout.S_RBAD)
     if off || bad != 0 || n < 2 || region.region_bounds(r, 0) != bx0 as i64 || region.region_bounds(r, 1) != by0 as i64
@@ -108,26 +110,10 @@ fn tab_plain(state: u64, i: u64) -> bool {
     if wmlayout.wg(state, i, wmlayout.W_ANK) != 0 || wmanim.drag_paint_on(state, i) || wmblur.blur_will(state, i) {
         return false
     }
-    var alpha: u64 = wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100)
-
     if wmbase.deko(state, i) {
-        return alpha >= 100
+        return wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100) >= 100
     }
-    let pw: u64 = wmbase.panel_win(state)
-    if pw < wmbase.MAX_WIN && i == pw {
-        alpha = wmbase.form_or(state, wmlayout.FM_TB_ALPHA, 100)
-    }
-    let op: u64 = wmblur.win_opac(state, i)
-    if op < 255 {
-        let opp: u64 = op *% 100 / 255
-        if opp < alpha {
-            alpha = opp
-        }
-    }
-    if wmblur.covers_screen(state, i) {
-        alpha = 100
-    }
-    return alpha >= 100
+    return wmblur.surface_alpha(state, i) >= 100
 }
 
 const CHR_MAGIC: u64 = 0x52484357
@@ -179,7 +165,7 @@ fn tab_publish(state: u64) {
             if wmbase.deko(state, i) && !win_hidden(state, i) {
                 shad = 1
             }
-            wmanim.tw(f, r + 11, (wmlayout.wg(state, i, wmlayout.W_OPAC) & 0xFFFFFFFF) | (plain << 32) | (shad << 33))
+            wmanim.tw(f, r + 11, (wmlayout.wg(state, i, wmlayout.W_OPAC) & 0xFFFFFFFF) | (plain << 32) | (shad << 33) | wmblurpub.row_bits(state, i))
 
             let cf: u64 = wmlayout.gs(state, wmlayout.S_CHRF)
             if cf != 0 {
@@ -191,7 +177,6 @@ fn tab_publish(state: u64) {
                 var strip: u64 = 0
                 var tabc: u64 = 0
                 if !wmgate.lock_active(state) {
-                    strip = wmtabs.tt_strip_word(state, i)
                     tabc = (wmlayout.wg(state, i, wmlayout.W_BG) & 0xFFFFFFFF) | (wmlayout.wg(state, i, wmlayout.W_FG) << 32)
                     let tp: u64 = state + wmlayout.wat(i) + wmlayout.W_TITLE
                     t0 = __mmio_read64(tp as *mut u64)
@@ -218,8 +203,7 @@ fn tab_publish(state: u64) {
                 }
                 wmanim.tw(cf, CHR_FSA + n, wmgeom.border(state, i) | (wmgeom.title_h(state, i) << 16)
                     | (wmgeom.cap_w(state, i) << 32) | (wmgeom.fpct(state, i) << 48))
-                wmanim.tw(cf, CHR_FSB + n, wmgeom.title_pad(state, i) | ((tb0 & 0xFFFF) << 16)
-                    | ((wmtabs.tt_sq(state, i) as u64 & 0xFFFF) << 32))
+                wmanim.tw(cf, CHR_FSB + n, wmgeom.title_pad(state, i) | ((tb0 & 0xFFFF) << 16))
             }
             n = n + 1
         }
@@ -242,6 +226,10 @@ fn tab_publish(state: u64) {
     wmanim.tw(f, 8, wmshadow.shadow_staerke(state, wmlayout.FM_SHADOW) | (wmgeom.form(state, wmlayout.FM_SHADOW_R) << 8) | (wmshadow.shadow_staerke(state, wmlayout.FM_SHADOW2) << 16)
         | (wmgeom.form(state, wmlayout.FM_SHADOW_R2) << 24) | (wmgeom.form(state, wmlayout.FM_RADIUS) << 32))
     wmanim.tw(f, 9, wmbase.rgb24(state, wmgeom.form(state, wmlayout.FM_SHADOW_C)) | (1 << 32) | (sold << 33))
+    wmanim.tw(f, 10, wmcursor.table_word(state))
+    wmanim.tw(f, 11, wmcursor.table_pos(state))
+    wmanim.tw(f, 12, wmblurpub.head_word12(state))
+    wmanim.tw(f, 13, wmblurpub.head_word13(state))
 
     let cf2: u64 = wmlayout.gs(state, wmlayout.S_CHRF)
     if cf2 != 0 {
@@ -283,7 +271,7 @@ fn tab_publish(state: u64) {
             fok = 1
         }
         wmanim.tw(cf2, 29, fok)
-        wmanim.tw(cf2, 30, wmtabs.tt_sq(state, wmlayout.FPCT_SLOTS) as u64)
+        wmanim.tw(cf2, 30, 0)
     }
     wmlayout.ss(state, wmlayout.S_TAB_N, wmlayout.gs(state, wmlayout.S_TAB_N) + 1)
     wmanim.tw(f, 5, wmlayout.gs(state, wmlayout.S_COMPOSITES))
@@ -763,8 +751,8 @@ fn pg_check(state: u64, painted: u64, cur0: u64) {
     pixelguard.set_last(pixelguard.ST_US, time_us(state, time.since(t0)))
 }
 
-fn compose(state: u64) -> u64 {
-    let lk: u64 = state + kstate.WM_OFF + wmlayout.S_CLOCK
+fn compose_frame(state: u64) -> u64 {
+    let lk: u64 = state + ksgfx.WM_OFF + wmlayout.S_CLOCK
     let alt: u64 = __atomic_swap(lk as *mut u64, 0 as u64, 1 as u64)
     if alt != 0 {
         return 0
@@ -785,6 +773,52 @@ fn compose(state: u64) -> u64 {
     cp_kick(state)
     arch.atomic_store(lk, 0)
     return r
+}
+
+// vsync mode only queues damage (S_PEND); the frame is shown here, outside the compose lock, so every caller
+// (login screen, shell loop, apps) reaches fb.flip and with it the Intel back buffer.
+fn compose(state: u64) -> u64 {
+    let painted: u64 = compose_frame(state)
+    if wmlayout.gs(state, wmlayout.S_VSYNC) != 0 {
+        let _shown: u64 = present_pending(state)
+        fb.ext_watch(state, painted)
+    }
+    return painted
+}
+
+fn present_pending(state: u64) -> u64 {
+    if !wmbase.ready(state) || !fb.ready(state) {
+        return 0
+    }
+    if wmlayout.gs(state, wmlayout.S_PEND) == 0 {
+        return 0
+    }
+    let x0: u64 = wmlayout.gs(state, wmlayout.S_PX0)
+    let y0: u64 = wmlayout.gs(state, wmlayout.S_PY0)
+    let x1: u64 = wmlayout.gs(state, wmlayout.S_PX1)
+    let y1: u64 = wmlayout.gs(state, wmlayout.S_PY1)
+    wmlayout.ss(state, wmlayout.S_PEND, 0)
+    if x1 <= x0 || y1 <= y0 {
+        return 0
+    }
+    if cp_on(state) && wmpresent.cp_lock(state) {
+        cp_hand(state, x0, y0, x1, y1)
+        cp_kick(state)
+        wmpresent.cp_unlock(state)
+        return (x1 - x0) * (y1 - y0)
+    }
+    if fb.flip_on(state) {
+        fb.flush_rect(state, 0, 0, wmlayout.gs(state, wmlayout.S_SW), wmlayout.gs(state, wmlayout.S_SH))
+        fb.flip(state)
+    } else {
+        beam.wait(state, x0, y0, x1 - x0, y1 - y0)
+        fb.flush_rect(state, x0, y0, x1 - x0, y1 - y0)
+    }
+    wmlayout.ss(state, wmlayout.S_PRESENTS, wmlayout.gs(state, wmlayout.S_PRESENTS) + 1)
+    fb.frame_done(state)
+    let area: u64 = (x1 - x0) * (y1 - y0)
+    wmlayout.ss(state, wmlayout.S_PXSUM, wmlayout.gs(state, wmlayout.S_PXSUM) +% area)
+    return area
 }
 
 fn time_us(state: u64, cyc: u64) -> u64 {

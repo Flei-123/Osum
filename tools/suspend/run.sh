@@ -43,9 +43,9 @@ else
 fi
 hat "$TMPD/karte.txt" "0 collisions" "no two ranges overlap"
 
-v=$(grep -aE "^const SUSP_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+v=$(grep -aE "^const SUSP_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
-m=$(grep -aE "^const SUSP_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+m=$(grep -aE "^const SUSP_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
 if [ -n "$v" ] && [ "$((v))" -eq $((0x110000)) ]; then
     ok "SUSP_OFF = $v -- exactly the allocated start"
@@ -320,9 +320,9 @@ zyklus() {
 
 echo
 echo "== 7. the allocated space of round SLEEP =="
-sv=$(grep -aE "^const SCHLAF_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+sv=$(grep -aE "^const SCHLAF_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
-sm=$(grep -aE "^const SCHLAF_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+sm=$(grep -aE "^const SCHLAF_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
 if [ -n "$sv" ] && [ "$((sv))" -eq $((0x121000)) ]; then
     ok "SCHLAF_OFF = $sv -- exactly the allocated start"
@@ -335,10 +335,10 @@ else
     bad "the range extends beyond 0x126000 -- that is foreign territory"
 fi
 ausser=$(grep -aE "^const M_(SCHLAF|SCHLAFARM|SCHLAFPRUEF|SCHLAFHW|SCHLAFKAPUTT|NOSCHLAF|SCHLAFMESS): u64 = [0-9]+" \
-    kernel/lib/kstate.fi | grep -oE '= [0-9]+' | grep -oE '[0-9]+' \
+    kernel/lib/kstate/*.fi | grep -oE '= [0-9]+' | grep -oE '[0-9]+' \
     | awk '$1 < 1020 || $1 > 1029' | wc -l)
 anz=$(grep -acE "^const M_(SCHLAF|SCHLAFARM|SCHLAFPRUEF|SCHLAFHW|SCHLAFKAPUTT|NOSCHLAF|SCHLAFMESS): u64 = [0-9]+" \
-    kernel/lib/kstate.fi)
+    kernel/lib/kstate/*.fi)
 if [ "$ausser" -eq 0 ] && [ "$anz" -ge 7 ]; then
     ok "all $anz mode indices of the round lie in 1020..1029"
 else
@@ -686,9 +686,9 @@ hat_nicht "$WNB" 'panic' "no exception with 'nowach'"
 
 echo
 echo "== 15. the allocated space of round AWAKE =="
-wv=$(grep -aE "^const WACH_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+wv=$(grep -aE "^const WACH_OFF: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
-wm=$(grep -aE "^const WACH_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate.fi \
+wm=$(grep -aE "^const WACH_MAX: u64 = 0x[0-9A-Fa-f]+" kernel/lib/kstate/*.fi \
     | head -1 | grep -oE '0x[0-9A-Fa-f]+')
 if [ -n "$wv" ] && [ "$((wv))" -eq $((0x127000)) ]; then
     ok "WACH_OFF = $wv -- exactly the allocated start"
@@ -701,7 +701,7 @@ else
     bad "the range extends beyond 0x12C000 -- that is foreign territory"
 fi
 wausser=$(grep -aE "^const M_(WACH|WACHARM|WACHPRUEF|NOWACH|WACHMESS): u64 = [0-9]+" \
-    kernel/lib/kstate.fi | grep -oE '= [0-9]+' | grep -oE '[0-9]+' \
+    kernel/lib/kstate/*.fi | grep -oE '= [0-9]+' | grep -oE '[0-9]+' \
     | awk '$1 < 1050 || $1 > 1059' | wc -l)
 if [ "$wausser" -eq 0 ]; then
     ok "all mode indices of round AWAKE lie in 1050..1059"

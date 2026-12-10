@@ -13,7 +13,7 @@ export {
     Cq, cq_new, cq_attach, cq_attach_data, cq_dq_enable, cq_dq_disable, cq_dq_prepare, cq_dq_on, cq_dq_send, cq_dq_sent, cq_dq_reclaimed, cq_txresp, cq_dq_inflight, cq_dq_wr, cq_dq_rd, cq_bc_bytes, cq_nic_init, cq_fw_alive, cq_send, cq_poll, cq_wait, cq_alive, rx_pending, cq_resp_status, cq_reset, rx_closed, rx_raw_valid, rb_addr, cq_set_raw,
     CMD_ALIVE, FRAME_INVALID, FRAME_SIZE_MSK, RX_MASK,
     CQ_RB_SIZE, CQ_RB_COUNT, CQ_TFD_SIZE, CQ_TFD_COUNT, CQ_SLOT_SIZE, CQ_CMD_SLOT_SIZE, CQ_SLOTS, CQ_NOTIF_SLOT, CQ_NOTIF_SLOTS, CQ_OLD_NOTIF_SLOT, cq_set_slot_cap, cq_drops,
-    cq_err_ptr, cq_uerr_ptr, cq_fw_dead, E_CQ_FWDEAD, CQ_WAIT_CMD, CQ_WAIT_NOTIF, ALIVE_SCD_OFF, ALIVE_PKT_MIN, CMD_QUEUE,
+    cq_phy_dropped, cq_err_ptr, cq_uerr_ptr, cq_fw_dead, E_CQ_FWDEAD, CQ_WAIT_CMD, CQ_WAIT_NOTIF, ALIVE_SCD_OFF, ALIVE_PKT_MIN, CMD_QUEUE,
     CMD_TX_DATA, E_CQ_TIMEOUT, E_CQ_BIG, E_CQ_NORX, E_CQ_NOTX, E_CQ_FULL, E_CQ_PROG, E_CQ_SHORT
 }
 
@@ -31,6 +31,8 @@ const CQ_WAIT_CMD: u64 = 2000000
 const CQ_WAIT_NOTIF: u64 = 4000000
 
 const CMD_ALIVE: u64 = 0x01
+const CMD_RX_PHY: u64 = 0xC0
+const CMD_RX_MPDU: u64 = 0xC1
 const FIRST_TB: u64 = 20
 const SEQ_RX_FRAME: u64 = 0x8000
 const FRAME_INVALID: u64 = 0x55550000
@@ -80,6 +82,9 @@ struct Cq {
     nt: u64,
     scd: u64,
     dropped: u64,
+    phy_dropped: u64,
+    skip_mpdu: u64,
+    rb_off: u64,
     slot_cap: u64,
     matched: u64,
     dtfd: u64,
@@ -103,7 +108,7 @@ struct Cq {
 
 fn cq_new() -> Cq {
     var c: Cq = Cq { rx_bd: 0, rx_stts: 0, rb: 0, tfd: 0, cmdbuf: 0, kw: 0, bc: 0, notif: 0, wr: 0, rd: 0, rxr: 0, rx_wptr: 0,
-        rx_on: 0, tx_on: 0, nh: 0, nt: 0, scd: 0, dropped: 0, slot_cap: CQ_NOTIF_SLOT, matched: 0,
+        rx_on: 0, tx_on: 0, nh: 0, nt: 0, scd: 0, dropped: 0, phy_dropped: 0, skip_mpdu: 0, rb_off: 0, slot_cap: CQ_NOTIF_SLOT, matched: 0,
         dtfd: 0, dbuf: 0, dwr: 0, drd: 0, dq_on: 0, bcb: 0, dsent: 0, dreclaimed: 0, rx_raw: 0, scd_alive: 0, alive_cnt: 0, scd_hw: 0, stage: 0, err_ptr: 0, uerr_ptr: 0, fw_dead: 0, txr: iwl_txresp.txresp_new() }
     return c
 }
@@ -130,6 +135,9 @@ fn cq_reset(c: *mut Cq) {
     (*c).nt = 0
     (*c).scd = 0
     (*c).dropped = 0
+    (*c).phy_dropped = 0
+    (*c).skip_mpdu = 0
+    (*c).rb_off = 0
     (*c).matched = 0
     (*c).dwr = 0
     (*c).drd = 0
@@ -142,6 +150,7 @@ fn cq_reset(c: *mut Cq) {
 fn cq_set_slot_cap(c: *mut Cq, cap: u64) { (*c).slot_cap = cap }
 
 fn cq_drops(c: *mut Cq) -> u64 { return (*c).dropped }
+fn cq_phy_dropped(c: *mut Cq) -> u64 { return (*c).phy_dropped }
 
 fn cq_attach_data(c: *mut Cq, dtfd: u64, dbuf: u64) {
     (*c).dtfd = dtfd
@@ -284,9 +293,24 @@ fn restock(c: *mut Cq, p: *mut iwl_probe.Probe, held: bool) {
     if !held { iwl_pwr.mac_access_put(p) }
 }
 
+fn notif_full(c: *mut Cq) -> bool { return (*c).nh - (*c).nt >= CQ_NOTIF_SLOTS }
+
+// A frame is a PHY-info notification followed by its MPDU, and the MPDU takes its RSSI from the PHY
+// before it. When the queue is full and a PHY is lost, the MPDU after it is lost too: delivered alone it
+// would carry the RSSI of an older frame.
 fn stash(c: *mut Cq, pkt: u64, len: u64) {
-    if (*c).nh - (*c).nt >= CQ_NOTIF_SLOTS {
+    let cmd: u64 = octets.ld8(pkt, 0)
+    if (*c).skip_mpdu != 0 && cmd == CMD_RX_MPDU {
+        (*c).skip_mpdu = 0
         (*c).dropped = (*c).dropped + 1
+        return
+    }
+    if notif_full(c) {
+        (*c).dropped = (*c).dropped + 1
+        if cmd == CMD_RX_PHY {
+            (*c).phy_dropped = (*c).phy_dropped + 1
+            (*c).skip_mpdu = 1
+        }
         return
     }
     let s: u64 = (*c).notif + ((*c).nh % CQ_NOTIF_SLOTS) * CQ_NOTIF_SLOT
@@ -331,23 +355,36 @@ fn handle_pkt(c: *mut Cq, pkt: u64, len: u64, want_cmd: u64, want_idx: u64, resp
     return false
 }
 
+// Without `held` (nobody waits for a command response) a receive buffer is left half read when the
+// notification queue is full, and `rb_off` remembers where to go on: a buffer holds dozens of small
+// frames during a scan, so draining it whole used to overflow the queue and lose frames.
 fn drain(c: *mut Cq, p: *mut iwl_probe.Probe, held: bool, want_cmd: u64, want_idx: u64, resp: u64, cap: u64) -> bool {
     var hit: bool = false
     let closed: u64 = rx_closed(c)
-    while (*c).rxr != closed && (held || (*c).nh - (*c).nt < CQ_NOTIF_SLOTS) {
+    while (*c).rxr != closed && (held || !notif_full(c)) {
         let rb: u64 = rb_addr(c, (*c).rxr)
-        var off: u64 = 0
+        var off: u64 = (*c).rb_off
         var more: bool = true
+        var paused: bool = false
         while more && off + 8 <= CQ_RB_SIZE {
             let lnf: u64 = octets.ld32(rb, off)
             let plen: u64 = lnf & FRAME_SIZE_MSK
             if lnf == FRAME_INVALID || plen < 4 || off + 4 + plen > CQ_RB_SIZE {
                 more = false
+            } else if !held && notif_full(c) {
+                more = false
+                paused = true
             } else {
                 if handle_pkt(c, rb + off + 4, plen, want_cmd, want_idx, resp, cap) { hit = true }
                 off = off + ((plen + 4 + FRAME_ALIGN - 1) / FRAME_ALIGN) * FRAME_ALIGN
             }
         }
+        if paused {
+            (*c).rb_off = off
+            restock(c, p, held)
+            return hit
+        }
+        (*c).rb_off = 0
         octets.zero(rb, off + 8)
         (*c).rxr = ((*c).rxr + 1) & RX_MASK
     }

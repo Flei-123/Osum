@@ -136,6 +136,7 @@ mutate noedgeopt  's/get_opt(dev, O_EDGE) != 0 \&\& //' $O2
 mutate nodraglock 's/if get_opt(dev, O_DRAG_LOCK) != 0 \&\& d_dlk\[d\] == 0 \&\& d_moved\[d\] != 0 {/if false {/' $O2
 mutate nolockwindow 's/if d_dlk\[d\] != 0 \&\& now >= d_dlk\[d\] {/if false {/' $O2
 mutate locktapclick 's/if held == 0 \&\& d_moved\[d\] == 0/if d_moved[d] == 0/' $O2
+mutate noscrollend 's/emit(EV_SCROLL_END, 0, 0)//g' $O2
 
 OD=tools/touchgest/oracle_direct.fi
 LD=direct.fi

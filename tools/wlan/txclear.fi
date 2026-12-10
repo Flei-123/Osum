@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/wlan/txclear.fi -- host check for iwl_mvm_crypt.tx_sends_clear (r1394), run by tools/wlan/lw2.sh.
+// Only pairwise 4-way frames (message 4 is sent after the PTK is installed) may leave in the clear;
+// group key message 2 and ordinary data must be CCMP protected once the PTK is set.
+// Prints one OK/FAIL line per case and "TXCLEAR OK|FAIL"; exit 0 = all cases right.
+import std.io
+import libc.octets
+import wlan.iwl_mvm_crypt
+
+const HDR: u64 = 24
+const FRAME_LEN: u64 = 24 + 8 + 99
+const KEY_INFO_M4: u64 = 0x030A
+const KEY_INFO_GROUP_M2: u64 = 0x0302
+
+static mut fr: [u8; 160] = [0; 160]
+static mut fails: u64 = 0
+
+// 802.11 data header + LLC/SNAP with `ethertype` + EAPOL-Key header carrying `key_info`.
+fn build(ethertype: u64, key_info: u64) -> u64 {
+    let p: u64 = (&fr[0]) as u64
+    octets.zero(p, FRAME_LEN)
+    octets.st8(p, 0, 0x08)
+    octets.st8(p, 1, 0x01)
+    let snap: [u8; 6] = [0xAA, 0xAA, 0x03, 0, 0, 0]
+    octets.copy(p + HDR, (&snap[0]) as u64, 6)
+    octets.st16_be(p, HDR + 6, ethertype)
+    octets.st8(p, HDR + 8, 2)
+    octets.st8(p, HDR + 9, 3)
+    octets.st16_be(p, HDR + 10, 95)
+    octets.st8(p, HDR + 12, 2)
+    octets.st16_be(p, HDR + 13, key_info)
+    return p
+}
+
+fn expect(name: str, ethertype: u64, key_info: u64, want_clear: bool) {
+    let got: bool = iwl_mvm_crypt.tx_sends_clear(build(ethertype, key_info), FRAME_LEN, HDR)
+    if got == want_clear {
+        io.print("  OK    ")
+    } else {
+        io.print("  FAIL  ")
+        fails = fails + 1
+    }
+    io.print(name)
+    io.print("\n")
+}
+
+fn main() -> i32 {
+    expect("pairwise message 4 leaves in the clear", 0x888E, KEY_INFO_M4, true)
+    expect("group key message 2 is protected", 0x888E, KEY_INFO_GROUP_M2, false)
+    expect("IPv4 data is protected", 0x0800, KEY_INFO_M4, false)
+    if fails != 0 {
+        io.print("TXCLEAR FAIL\n")
+        return 1
+    }
+    io.print("TXCLEAR OK\n")
+    return 0
+}

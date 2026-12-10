@@ -50,7 +50,7 @@ shapes:**
 | console bitmap font | inside `kernel/font.fi` (130 lines) | 1,520 | rasterised from **DejaVu Sans Mono** |
 
 That is the complete list. Everything else in the shipped system is written
-here or comes from Justin's own Firn repository.
+here or comes from the Boss's own Firn repository.
 
 ### What to replace first
 
@@ -98,7 +98,7 @@ Kein fontTools, kein FreeType -- reines `struct`."
 
 ## 3. `vendor/` -- pinned, but NOT third party
 
-Both entries under `vendor/` point at Justin's own Firn repository. They are
+Both entries under `vendor/` point at the Boss's own Firn repository. They are
 listed here so that nobody mistakes a `vendor/` directory for foreign code.
 
 ### 3.1 `firn.toolchain` -- the compiler and the Firn library
@@ -116,7 +116,7 @@ listed here so that nobody mistakes a `vendor/` directory for foreign code.
 
 ### 3.2 `vendor/net/` -- the TCP/IP stack, pinned by blob hash
 
-* **Tracked here:** `vendor/net/HERKUNFT.md` and `vendor/net/BLOBS`
+* **Tracked here:** `vendor/net/PROVENANCE.md` and `vendor/net/BLOBS`
   (451 octets).
 * **What it pins:** three files that come out of the pinned toolchain (`firn.toolchain`) and
   are compiled into the kernel:
@@ -308,8 +308,7 @@ machine.
   in this repository; both come with QEMU / the `ovmf` package.
 * **Why it is not a dependency of the product:** real hardware brings its own
   firmware. These two are stand-ins for it during testing.
-* **Stage:** TEST. (The bootloader that IS shipped -- Limine -- belongs to
-  the OrientOS repository; see `orientos/THIRD_PARTY.md` section 2.)
+* **Stage:** TEST.
 
 ---
 

@@ -34,6 +34,8 @@
 
 import serial
 import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.ksproc
 import libc.regio
 
 export { snapshot, snap_count, snap_bytes, snap_skipped, snap_cap_bytes, rsdp_addr, rsdp_source, root_addr, root_width,
@@ -52,7 +54,7 @@ const BIOS_HIGH: u64 = 0x00100000
 // MEASURED AND CORRECTED: the scan first stopped at one GiB. But OVMF
 // puts the ACPI tables at the UPPER end of low memory -- with 2 GiB RAM
 // around 0x7F000000. How far this kernel really maps is in
-// `kstate.MAPPED_GB`.
+// `ksmem.MAPPED_GB`.
 const GIBIBYTE: u64 = 0x40000000
 
 const P_REVISION: u64 = 15
@@ -87,11 +89,11 @@ const S_VALID: u64 = 112
 const S_TOTAL: u64 = 120 // W-SMP2: enabled processor entries the MADT lists (also those this kernel cannot start)
 
 fn sget(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.SMP_OFF + off)
+    return kstate.get(state, ksproc.SMP_OFF + off)
 }
 
 fn sset(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.SMP_OFF + off, v)
+    kstate.set(state, ksproc.SMP_OFF + off, v)
 }
 
 // --------------------------------------------------------- the checksum
@@ -171,7 +173,7 @@ fn find_rsdp(state: u64) -> u64 {
     // through the EFI configuration table and puts the tables itself into
     // memory of type "ACPI reclaim".
     //
-    // JUSTIN'S BOARD STARTS UEFI FROM THE STICK. So on it this kernel has
+    // THE BOSS'S BOARD STARTS UEFI FROM THE STICK. So on it this kernel has
     // NEVER seen an ACPI table: no MADT (and thereby no processor list), no
     // FADT (and thereby no switching off of the GPE bits), no IVRS. That is
     // no small thing -- it is the reason three diagnostics of this round
@@ -197,7 +199,7 @@ const MB_MMAP_LEN: u64 = 44
 const MB_MMAP_ADDR: u64 = 48
 
 fn rsdp_off_map(state: u64, w: u64) -> u64 {
-    let mbi: u64 = kstate.get(state, kstate.MBI)
+    let mbi: u64 = kstate.get(state, ksmem.MBI)
     if mbi == 0 {
         return 0
     }
@@ -233,12 +235,9 @@ fn rsdp_off_map(state: u64, w: u64) -> u64 {
             // (user bit set), so the first supervisor read of the scan hits
             // SMAP: #PF err=1 cr2=0x806000 in acpi.tag. Firmware tables are never
             // inside the loaded kernel, so the scan starts behind the image.
-            // Word `acpiold` restores the old scan (counter-proof for the gate).
-            if !kstate.mode_on(state, kstate.M_ACPIOLD) {
-                let kend: u64 = (kstate.get(state, kstate.KERNEL_END) + 15) & 0xFFFFFFFFFFFFFFF0
-                if von < kend {
-                    von = kend
-                }
+            let kend: u64 = (kstate.get(state, ksmem.KERNEL_END) + 15) & 0xFFFFFFFFFFFFFFF0
+            if von < kend {
+                von = kend
             }
             var treffer: u64 = 0
             if von < ende {
@@ -327,7 +326,7 @@ fn limit_set(state: u64) {
         acpi_bound = GIBIBYTE
         return
     }
-    let g: u64 = kstate.get(state, kstate.MAPPED_GB) *% GIBIBYTE
+    let g: u64 = kstate.get(state, ksmem.MAPPED_GB) *% GIBIBYTE
     if g != 0 {
         acpi_bound = g
     }
@@ -519,7 +518,7 @@ fn walk(state: u64, madt: u64) -> u64 {
             if (flags & 1) != 0 {
                 tot = tot + 1
             }
-            if (flags & 1) != 0 && n < kstate.MAX_CPUS {
+            if (flags & 1) != 0 && n < ksproc.MAX_CPUS {
                 store_cpu(state, n, kstate.get8(p + 3))
                 n = n + 1
             }
@@ -532,7 +531,7 @@ fn walk(state: u64, madt: u64) -> u64 {
             }
             // This kernel addresses the APIC through its 8-bit id; an
             // x2APIC id above 255 needs the x2APIC mode it does not have.
-            if (flags & 1) != 0 && id < 255 && n < kstate.MAX_CPUS {
+            if (flags & 1) != 0 && id < 255 && n < ksproc.MAX_CPUS {
                 if !known(state, n, id) {
                     store_cpu(state, n, id)
                     n = n + 1
@@ -562,13 +561,13 @@ fn total(state: u64) -> u64 {
 const S_IDS: u64 = 128 // eight words
 
 fn store_cpu(state: u64, i: u64, apid: u64) {
-    kstate.set(state, kstate.SMP_OFF + S_IDS + i * 8, apid + 1)
+    kstate.set(state, ksproc.SMP_OFF + S_IDS + i * 8, apid + 1)
 }
 
 fn known(state: u64, n: u64, apid: u64) -> bool {
     var i: u64 = 0
     while i < n {
-        if kstate.get(state, kstate.SMP_OFF + S_IDS + i * 8) == apid + 1 {
+        if kstate.get(state, ksproc.SMP_OFF + S_IDS + i * 8) == apid + 1 {
             return true
         }
         i = i + 1
@@ -580,7 +579,7 @@ fn known(state: u64, n: u64, apid: u64) -> bool {
 // is none -- 256 is not an 8-bit APIC id, so it cannot be mistaken for
 // processor zero.
 fn cpus(state: u64, i: u64) -> u64 {
-    let v: u64 = kstate.get(state, kstate.SMP_OFF + S_IDS + i * 8)
+    let v: u64 = kstate.get(state, ksproc.SMP_OFF + S_IDS + i * 8)
     if v == 0 {
         return 256
     }

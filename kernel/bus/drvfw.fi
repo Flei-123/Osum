@@ -4,6 +4,7 @@ profile kernel
 import lib.kstate
 import fs.fs
 import serial
+import ldr.modcall
 import bus.drvinf
 import crypto.sha256
 
@@ -75,6 +76,7 @@ fn read_all(state: u64, ino: u64, dst: u64, len: u64) -> bool {
         if fs.read_at(state, ino, done, dst + done, take) != take {
             return false
         }
+        modcall.progress()
         done = done + take
     }
     return true
@@ -121,6 +123,17 @@ fn build_path(name: u64) {
     path_buf[n as usize] = 0 as u8
 }
 
+fn find_slot(name: u64) -> u64 {
+    var k: u64 = 0
+    while k < drvinf.rec_hasfw(ctx_rec) {
+        if drvinf.text_eq(name, drvinf.rec_fwname(ctx_rec, k)) {
+            return k
+        }
+        k = k + 1
+    }
+    return drvinf.MAX_FW
+}
+
 fn request(name: u64, hash: u64, dst: u64, cap: u64) -> u64 {
     var s_ok: [u8; 17] = "drvstore: fw ok \0"
     if ctx_state == 0 || ctx_rec == 0 {
@@ -132,10 +145,12 @@ fn request(name: u64, hash: u64, dst: u64, cap: u64) -> u64 {
     if drvinf.rec_hasfw(ctx_rec) == 0 {
         return fail(FW_NOFW)
     }
-    if !drvinf.text_eq(name, drvinf.rec_fwname(ctx_rec)) {
+    let slot: u64 = find_slot(name)
+    if slot == drvinf.MAX_FW {
         return fail(FW_NAME)
     }
-    if !bytes_eq(hash, drvinf.rec_fwhash(ctx_rec), 32) {
+    let want: u64 = drvinf.rec_fwhash(ctx_rec, slot)
+    if !bytes_eq(hash, want, 32) {
         return fail(FW_HASH)
     }
     build_path(name)
@@ -151,7 +166,7 @@ fn request(name: u64, hash: u64, dst: u64, cap: u64) -> u64 {
         return fail(FW_READ)
     }
     sha256.hash(dst, size as usize, (&digest[0]) as u64)
-    if !bytes_eq((&digest[0]) as u64, drvinf.rec_fwhash(ctx_rec), 32) {
+    if !bytes_eq((&digest[0]) as u64, want, 32) {
         return fail(FW_DIGEST)
     }
     err = FW_OK

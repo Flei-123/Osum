@@ -15,6 +15,9 @@ MATCH_TOLERANCE = 16
 SHARP_MAX_DIFF = 4.0
 BLOCKY_MIN_FACTOR = 2.0
 LIVE_RATIO = 0.75
+SKY_BAND_PERCENT = 40
+SKY_LIT_MIN_PERCENT = 50
+BLACK_RUN_MIN = 48
 
 
 def read_ppm(path):
@@ -114,8 +117,30 @@ def changed_pixels(a, b):
     return sum(1 for p, q in zip(a, b) if p != q)
 
 
+def black_runs(ppm):
+    screen = read_ppm(ppm)
+    pixels = screen.load()
+    runs = 0
+    lit = 0
+    band = screen.height * SKY_BAND_PERCENT // 100
+    for y in range(band):
+        run = 0
+        for x in range(screen.width):
+            if pixels[x, y] == (0, 0, 0):
+                run += 1
+                continue
+            lit += 1
+            if run >= BLACK_RUN_MIN:
+                runs += 1
+            run = 0
+        if run >= BLACK_RUN_MIN:
+            runs += 1
+    return runs, lit * 100 // max(1, band * screen.width)
+
+
 def main(argv):
-    mode, logo = argv[1], argv[3]
+    mode = argv[1]
+    logo = argv[3] if len(argv) > 3 else None
     if mode == "logo":
         good, total = logo_match(argv[2], logo)
         print("logo match %d/%d" % (good, total))
@@ -133,6 +158,12 @@ def main(argv):
         changed = changed_pixels(a, b)
         print("spinner lit %d changed %d" % (lit, changed))
         return 0 if lit >= LIT_MIN and changed >= CHANGED_MIN else 1
+    if mode == "nobars":
+        runs, lit = black_runs(argv[2])
+        print("black runs in the sky band %d, band lit %d%%" % (runs, lit))
+        if lit < SKY_LIT_MIN_PERCENT:
+            return 2
+        return 0 if runs == 0 else 1
     if mode == "live":
         shots = [spinner_pixels(p, logo) for p in argv[2].split(",")]
         pairs = len(shots) - 1

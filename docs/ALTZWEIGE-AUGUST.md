@@ -87,7 +87,7 @@ der Auftrag gewarnt hat:
 | `kernel/kmain.fi` | 5657 | 5971 (`a11y`) | **7801** |
 
 In `wlib.fi` sitzen seit `986acdc2` die **Animationen** und seit
-`0f7e047a` Justins **Zieh-Aufhebung**. Nachgezählt:
+`0f7e047a` the Boss's **Zieh-Aufhebung**. Nachgezählt:
 
 ```
 main  kernel/user/wlib.fi :  anim  20 Treffer,  zug_laeuft/zug_bilder  4 Treffer
@@ -110,7 +110,7 @@ den Zweigen als Vorlage und mit ihren Messwerten als Sollwert.
 
 ## 2. `certus` — überholt, und der Unfall ist erklärt
 
-**Was er wollte.** 12 Commits, 28.08., 134 Dateien: Justins Browser
+**Was er wollte.** 12 Commits, 28.08., 134 Dateien: the Boss's Browser
 Certus als gewöhnliches Ring-3-Programm auf Osum. Der Zweig hat dabei
 drei echte Kernel-Lücken gefunden und geschlossen — `/proc/self` für
 Firns Sammler, SSE (`CR0.EM`/`CR4.OSFXSR`), und `fxsave` beim
@@ -162,8 +162,8 @@ Restwert neben `a11y` und `haertung`.**
 Was inzwischen **auf anderem Weg** gekommen ist:
 
 * Der **Ton** kam über die Runden **MEDIA1 → HDA → TON-2**. Auf `main`
-  liegen `kernel/drv/snd/ac97.fi`, `kernel/drv/snd/audio.fi`,
-  `kernel/drv/snd/hda.fi` (2359 Zeilen, Intel HD-Audio) und
+  liegen `kernel/drv/snd/ac97/ac97.fi`, `kernel/drv/snd/audio.fi`,
+  `kernel/drv/snd/hda/hda.fi` (2359 Zeilen, Intel HD-Audio) und
   `kernel/mix.fi`. Der Zweig-Kommentar "ein zweiter Tontreiber wäre ein
   zweiter Fehler" ist damit eingelöst — aber von der anderen Seite.
 * **MP3** ist auf `main`: `kernel/user/codec/mp3.fi` (45 566 Oktette) und
@@ -495,12 +495,12 @@ stand in `.logind-mess/abmelden.log` und ist eine reine Tippflanke:
 ```
 Versuch 3: nur 12 von 13 Tasten angekommen -- Feld leeren und neu
 FAIL  die Anmeldung hat nicht geklappt
-glogin: angemeldet als  w=justin16
+glogin: angemeldet als  w=tester16
 ```
 
-`justin16` ist `justin` + `16`: zwei Tastendrücke sind unter Last
+`tester16` ist `tester` + `16`: zwei Tastendrücke sind unter Last
 verschmolzen. Nachgefahren bei Lastmittel 5,2 meldete dasselbe Skript
-dann **`OK angemeldet als justin, der Schreibtisch läuft unter
+dann **`OK angemeldet als tester, der Schreibtisch läuft unter
 uid=1000`** und kam auf 10/3 — die Abmeldekette selbst ist intakt
 (Sitzung beendet, 1 SIGKILL, Anmeldeschirm wieder aufgebaut, *"nach dem
 Abmelden ist niemand angemeldet"*); die drei roten sind Zeit- und

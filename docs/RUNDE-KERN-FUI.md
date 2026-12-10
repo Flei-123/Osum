@@ -1,6 +1,6 @@
 # RUNDE KERN-FUI: der Fensterserver malt mit fUi
 
-Justin, 10.09.2026:
+the Boss, 10.09.2026:
 
 > "kann man die fUi-Lib nicht ohne Imports machen, also dass sie im
 > Kernel auch laufen kann?"
@@ -105,7 +105,7 @@ Fehler:
 Die alte Fassung legte ihn auf `d/2`, ohne die Strichbreite um die
 Mittellinie zu verteilen. `core.fi` tut genau das (und sagt im
 Kommentar auch warum: *"otherwise it wanders downwards when scaled"*).
-Justins Schirm laeuft mit uisc 2 -- der Fehler war **im Betrieb**.
+the Boss's Schirm laeuft mit uisc 2 -- der Fehler war **im Betrieb**.
 
 **F2 -- das Kreuz sass ab uisc 3 zu hoch.** Die alte Fassung rechnete
 `off = (d - (kn + sb - 1)) / 2` und nahm es fuer **beide** Achsen.
@@ -117,7 +117,7 @@ Beide Kerne gegen **dieselbe** Platte, 3440x1440, `/bin/settings`
 (`tools/design/knopfschuss.sh`). Bezug ist das Quadrat des
 Maximieren-Knopfes -- die einzige Form, die das Feld ganz ausfuellt.
 
-**uisc = 2** (Justins Schirm):
+**uisc = 2** (the Boss's Schirm):
 
 | Fassung | Strich y | Quadrat-Mitte | Versatz |
 |---|---|---|---|

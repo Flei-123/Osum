@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import fs.deferfree
+import lib.kstate
+import lib.kstate.ksfs
+import fs.wbscope
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscdirop
+import fs.fs.fscwritescan
+import fs.fs.fscentry
+import fs.fs.fscgeom
+import fs.fs.fscread
+
+const ENOTDIR: u64 = 20
+
+const EISDIR: u64 = 21
+
+const ENOTEMPTY: u64 = 39
+
+const MAX_DEPTH: u64 = 64
+
+// `/a/b/c` -> inode, 0 = not there. A leading slash is optional; without
+// one it starts at the root as well, because a process has no working
+// directory of its own yet.
+//
+// ---------------------------------------------------------- RUNDE OFS3
+fn path(state: u64, p: u64) -> u64 {
+    return fscdirop.resolve(state, p, true)
+}
+
+fn path_nofollow(state: u64, p: u64) -> u64 {
+    return fscdirop.resolve(state, p, false)
+}
+
+fn child_follow(state: u64, dir: u64, path: u64) -> u64 {
+    let ino: u64 = fscdirop.child_nofollow(state, dir, path)
+    if ino != 0 && fscattr.inode_type(state, ino) == fscbase.T_LINK {
+        return fscdirop.resolve(state, path, true)
+    }
+    return ino
+}
+
+fn parent_of(state: u64, p: u64, out_name: u64) -> u64 {
+    let buf: u64 = state + ksfs.OFS3_OFF + ksfs.OP_PATH
+    var len: u64 = fscentry.strcopy(p, buf, fscbase.PATHBUF)
+    if len == 0 {
+        return 0
+    }
+    while len > 1 && kstate.get8(buf + len - 1) == 47 {
+        len = len - 1
+        kstate.set8(buf + len, 0 as u8)
+    }
+    var cut: u64 = len
+    var found: bool = false
+    while cut > 0 && !found {
+        cut = cut - 1
+        if kstate.get8(buf + cut) == 47 {
+            found = true
+        }
+    }
+    var dir: u64 = fscgeom.root(state)
+    var start: u64 = 0
+    if found {
+        kstate.set8(buf + cut, 0 as u8)
+        start = cut + 1
+        if cut > 0 {
+            dir = path(state, buf)
+        }
+    }
+    if dir == 0 || fscattr.inode_type(state, dir) != fscbase.T_DIR {
+        return 0
+    }
+    let nl: u64 = fscgeom.name_len(state)
+    var k: u64 = 0
+    while k + 1 < nl && kstate.get8(buf + start + k) != 0 {
+        kstate.set8(out_name + k, kstate.get8(buf + start + k) as u8)
+        k = k + 1
+    }
+    kstate.set8(out_name + k, 0 as u8)
+    if k == 0 {
+        return 0
+    }
+    return dir
+}
+
+fn parent_ino(state: u64, p: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    let dir: u64 = parent_of(state, p,
+        state + ksfs.OFS3_OFF + ksfs.OP_NAME2)
+    fscgeom.leave(state, flags)
+    return dir
+}
+
+fn order_dir_blocks(state: u64, dir: u64) {
+    let count: u64 = (2 * fscgeom.dirent_size(state) + fscbase.BS - 1) / fscbase.BS
+    var i: u64 = 0
+    while i < count {
+        let b: u64 = fscread.block_of(state, dir, i)
+        if b != 0 {
+            wbscope.mark_pre(state, b)
+        }
+        i = i + 1
+    }
+}
+
+fn create_path_run(state: u64, p: u64, kind: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    fscentry.reclaim_due(state)
+    let name: u64 = state + ksfs.OFS3_OFF + ksfs.OP_OLD
+    let dir: u64 = parent_of(state, p, name)
+    if dir == 0 {
+        fscgeom.leave(state, flags)
+        return 0
+    }
+    if fscwritescan.dir_find(state, dir, name) != 0 {
+        fscgeom.leave(state, flags)
+        return 0
+    }
+    let ino: u64 = fscentry.inode_alloc(state, kind)
+    if ino == 0 {
+        fscgeom.leave(state, flags)
+        return 0
+    }
+    if kind == fscbase.T_DIR {
+        if !dir_init(state, ino, dir) {
+            fscalloc.inode_release(state, ino)
+            fscgeom.leave(state, flags)
+            return 0
+        }
+    }
+    wbscope.order_create(state, fscgeom.inode_block_of(state, ino), fscgeom.data_start(state))
+    if kind == fscbase.T_DIR {
+        order_dir_blocks(state, ino)
+    }
+    if !fscdirop.dir_add(state, dir, name, ino) {
+        fscalloc.inode_release(state, ino)
+        fscgeom.leave(state, flags)
+        return 0
+    }
+    fscgeom.leave(state, flags)
+    return ino
+}
+
+fn create_path(state: u64, p: u64, kind: u64) -> u64 {
+    let flags: u64 = fscgeom.lock_only(state)
+    let scoped: bool = wbscope.begin(state)
+    let ino: u64 = create_path_run(state, p, kind)
+    let flushed: bool = wbscope.finish(state, scoped)
+    fscgeom.unlock_only(state, flags)
+    if !flushed {
+        return 0
+    }
+    return ino
+}
+
+fn unlink_path(state: u64, p: u64) -> bool {
+    let flags: u64 = fscgeom.lock_only(state)
+    let scoped: bool = wbscope.begin(state)
+    let ok: bool = unlink_path_run(state, p)
+    let flushed: bool = wbscope.finish(state, scoped)
+    fscgeom.unlock_only(state, flags)
+    return ok && flushed
+}
+
+// ---------------------------------------------------------- RUNDE OFS3
+fn symlink_path(state: u64, target: u64, wo: u64) -> u64 {
+    if fscgeom.version(state) < fscbase.OFS_V3 {
+        return 0
+    }
+    let n: u64 = fscentry.strlen(target)
+    if n == 0 || n >= fscbase.PATHBUF {
+        return 0
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let t: u64 = state + ksfs.OFS3_OFF + ksfs.OP_TMP
+    fscentry.strcopy(target, t, fscbase.PATHBUF)
+    var ino: u64 = create_path(state, wo, fscbase.T_LINK)
+    if ino != 0 {
+        if fscwritescan.write_at(state, ino, 0, t, n) != n {
+            unlink_path(state, wo)
+            ino = 0
+        }
+    }
+    fscgeom.leave(state, flags)
+    return ino
+}
+
+fn readlink_at(state: u64, ino: u64, dst: u64, max: u64) -> u64 {
+    if fscattr.inode_type(state, ino) != fscbase.T_LINK {
+        return 0
+    }
+    var n: u64 = fscattr.inode_get(state, ino, fscbase.I_SIZE)
+    if n >= max {
+        n = max - 1
+    }
+    let got: u64 = fscread.read_at(state, ino, 0, dst, n)
+    kstate.set8(dst + got, 0 as u8)
+    return got
+}
+
+// A fresh directory gets `.` and `..` -- without them it would not be one.
+fn dir_init(state: u64, ino: u64, parent: u64) -> bool {
+    var dot: [u8; 2] = ".\0"
+    var dotdot: [u8; 3] = "..\0"
+    if !fscdirop.dir_add(state, ino, (&dot[0]) as u64, ino) {
+        return false
+    }
+    return fscdirop.dir_add(state, ino, (&dotdot[0]) as u64, parent)
+}
+
+fn dir_live_entries(state: u64, ino: u64) -> u64 {
+    var live: u64 = 0
+    let n: u64 = fscentry.dir_entries(state, ino)
+    var i: u64 = 0
+    while i < n {
+        if fscwritescan.entry_read(state, ino, i, fscgeom.buf_nm(state)) != 0 {
+            live = live + 1
+        }
+        i = i + 1
+    }
+    return live
+}
+
+fn unlink_path_run(state: u64, p: u64) -> bool {
+    let flags: u64 = fscgeom.enter(state)
+    fscentry.reclaim_due(state)
+    let name: u64 = state + ksfs.OFS3_OFF + ksfs.OP_OLD
+    let dir: u64 = parent_of(state, p, name)
+    if dir == 0 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    let ino: u64 = fscwritescan.dir_find(state, dir, name)
+    if ino == 0 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    // A directory only goes when nothing is in it any more -- apart from
+    // `.` and `..`, which are itself and its parent.
+    if fscattr.inode_type(state, ino) == fscbase.T_DIR && dir_live_entries(state, ino) > 2 {
+        fscgeom.leave(state, flags)
+        return false
+    }
+    let nl: u64 = fscattr.inode_get(state, ino, fscbase.I_NLINK)
+    let kind: u64 = fscattr.inode_type(state, ino)
+    if nl > 1 && kind == fscbase.T_FILE {
+        fscattr.inode_set(state, ino, fscbase.I_NLINK, nl - 1)
+        fscdirop.dir_remove_kind(state, dir, name, kind)
+        fscgeom.leave(state, flags)
+        return true
+    }
+    if deferfree.enabled(state) {
+        fscdirop.dir_remove_kind(state, dir, name, kind)
+        fscentry.orphan_release(state, ino)
+        fscgeom.leave(state, flags)
+        return true
+    }
+    fscentry.file_truncate(state, ino)
+    fscalloc.inode_release(state, ino)
+    fscattr.inode_set(state, ino, fscbase.I_NLINK, 0)
+    fscdirop.dir_remove_kind(state, dir, name, kind)
+    fscgeom.leave(state, flags)
+    return true
+}
+
+fn reclaim_locked(state: u64) -> bool {
+    if !deferfree.pending() {
+        return false
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let scoped: bool = wbscope.begin(state)
+    fscentry.reclaim_apply(state)
+    let _flushed: bool = wbscope.finish(state, scoped)
+    fscgeom.leave(state, flags)
+    return true
+}
+
+// ------------------------------------------------- Runde K14: umbenennen
+fn dir_inside(state: u64, start: u64, ancestor: u64) -> bool {
+    var dotdot: [u8; 3] = "..\0"
+    var cur: u64 = start
+    var hops: u64 = 0
+    while hops < MAX_DEPTH {
+        if cur == ancestor {
+            return true
+        }
+        let up: u64 = fscwritescan.dir_find(state, cur, (&dotdot[0]) as u64)
+        if up == 0 || up == cur {
+            return false
+        }
+        cur = up
+        hops = hops + 1
+    }
+    return false
+}
+
+fn replace_check(state: u64, ino: u64, ex: u64) -> u64 {
+    let exkind: u64 = fscattr.inode_type(state, ex)
+    if fscattr.inode_type(state, ino) == fscbase.T_DIR {
+        if exkind != fscbase.T_DIR {
+            return ENOTDIR
+        }
+        if dir_live_entries(state, ex) > 2 {
+            return ENOTEMPTY
+        }
+        return 0
+    }
+    if exkind == fscbase.T_DIR {
+        return EISDIR
+    }
+    return 0
+}
+
+fn replace_remove(state: u64, ndir: u64, newname: u64, ex: u64) {
+    let exkind: u64 = fscattr.inode_type(state, ex)
+    let exnl: u64 = fscattr.inode_get(state, ex, fscbase.I_NLINK)
+    if exnl > 1 && exkind == fscbase.T_FILE {
+        fscattr.inode_set(state, ex, fscbase.I_NLINK, exnl - 1)
+        fscdirop.dir_remove_kind(state, ndir, newname, exkind)
+    } else if exkind != fscbase.T_DIR && deferfree.enabled(state) {
+        fscdirop.dir_remove_kind(state, ndir, newname, exkind)
+        fscentry.orphan_release(state, ex)
+    } else {
+        fscentry.file_truncate(state, ex)
+        fscalloc.inode_release(state, ex)
+        fscattr.inode_set(state, ex, fscbase.I_NLINK, 0)
+        fscdirop.dir_remove_kind(state, ndir, newname, exkind)
+    }
+}
+
+fn reparent_dir(state: u64, dir: u64, parent: u64) {
+    var dotdot: [u8; 3] = "..\0"
+    fscdirop.dir_remove(state, dir, (&dotdot[0]) as u64)
+    fscdirop.dir_add(state, dir, (&dotdot[0]) as u64, parent)
+}
+
+fn rename_exchange(state: u64, odir: u64, oldname: u64, ino: u64, ndir: u64, newname: u64, ex: u64) -> u64 {
+    if ex == 0 {
+        return fscbase.ENOENT
+    }
+    if ex == ino {
+        return 0
+    }
+    if fscattr.inode_type(state, ino) == fscbase.T_DIR && dir_inside(state, ndir, ino) {
+        return fscbase.EINVAL
+    }
+    if fscattr.inode_type(state, ex) == fscbase.T_DIR && dir_inside(state, odir, ex) {
+        return fscbase.EINVAL
+    }
+    fscdirop.dir_remove(state, odir, oldname)
+    fscdirop.dir_remove(state, ndir, newname)
+    if !fscdirop.dir_add(state, odir, oldname, ex) || !fscdirop.dir_add(state, ndir, newname, ino) {
+        fscdirop.dir_remove(state, odir, oldname)
+        fscdirop.dir_remove(state, ndir, newname)
+        fscdirop.dir_add(state, odir, oldname, ino)
+        fscdirop.dir_add(state, ndir, newname, ex)
+        return fscbase.ENOSPC
+    }
+    if odir != ndir {
+        if fscattr.inode_type(state, ino) == fscbase.T_DIR {
+            reparent_dir(state, ino, ndir)
+        }
+        if fscattr.inode_type(state, ex) == fscbase.T_DIR {
+            reparent_dir(state, ex, odir)
+        }
+    }
+    return 0
+}

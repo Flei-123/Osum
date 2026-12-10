@@ -62,19 +62,19 @@ ACCEL="${QEMU_X86#qemu-system-x86_64 }"
 echo "== 1. the sources: two files, one legend =="
 
 for r in CW_OK CW_REGS CW_VRAM CW_LIMIT CW_DEPTH CW_UNSINN CW_NOCARD; do
-    a=$(grep -aE "^const $r: u64 = " kernel/gfx/vmode.fi | sed 's/.*= //; s/ *\/\/.*//')
+    a=$(grep -ahE "^const $r: u64 = " kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi | sed 's/.*= //; s/ *\/\/.*//')
     b=$(grep -aE "^const $r: u64 = " kernel/user/dispctl.fi | sed 's/.*= //; s/ *\/\/.*//')
     if [ -n "$a" ] && [ "$a" = "$b" ]; then ok "$r is the same in the kernel and in ring 3 ($a)"
     else bad "$r: vmode.fi='$a', dispctl.fi='$b'"; fi
 done
 gleich "Grund 1 heisst hier wie dort 'die Register haben abgelehnt'" "1" \
-    "$(grep -aE '^const CW_REGS' kernel/gfx/vmode.fi | sed 's/.*= //')"
+    "$(grep -ahE '^const CW_REGS' kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi | sed 's/.*= //')"
 gleich "Grund 2 heisst hier wie dort 'zu gross fuer den Bildspeicher'" "2" \
-    "$(grep -aE '^const CW_VRAM' kernel/gfx/vmode.fi | sed 's/.*= //')"
+    "$(grep -ahE '^const CW_VRAM' kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi | sed 's/.*= //')"
 gleich "Grund 3 heisst hier wie dort 'dieser Kernel kann es nicht abbilden'" "3" \
-    "$(grep -aE '^const CW_LIMIT' kernel/gfx/vmode.fi | sed 's/.*= //')"
+    "$(grep -ahE '^const CW_LIMIT' kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi | sed 's/.*= //')"
 
-eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' kernel/sys/sys.fi | wc -l | tr -d ' ')
+eigen=$(grep -ahE '^const SYS_[A-Za-z0-9_]+: u64 = 181[0-9]' <(bash tools/structure/srcview.sh kernel/sys/sys.fi) | wc -l | tr -d ' ')
 gleich "diese Runde braucht keine neue Aufrufnummer (weiter genau drei)" "3" "$eigen"
 
 sl=$(grep -aE '^const LEN: u64 = ' kernel/gfx/dispsave.fi | sed 's/.*= //')
@@ -193,7 +193,7 @@ lauf_platte() { # name kommandozeile abbild
 
 echo "== 3. a custom resolution -- in the picture =="
 
-if grep -aq '(1400 << 16)' kernel/gfx/vmode.fi; then
+if grep -aq '(1400 << 16)' kernel/gfx/vmode.fi kernel/gfx/vmode/*.fi; then
     bad "1400x1050 is in the candidate list -- then it is not a CUSTOM resolution"
 else
     ok "1400x1050 is in NO candidate list of vmode.fi (unreachable before)"

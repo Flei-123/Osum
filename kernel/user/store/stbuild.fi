@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import appreg
+import fuiscene
+import msg
+import store.registry
+import store.stbase
+import store.stcat
+import store.stchips
+import store.stlist
+import storecat2
+import storegeom
+import storetabs
+import store.stplan
+import store.stverb
+import uikit.uimotion
+import ulib
+
+static mut T_PREV: [u8; 11] = "store.prev\0"
+
+static mut T_NEXT: [u8; 11] = "store.next\0"
+
+static mut T_REJECTED: [u8; 15] = "store.rejected\0"
+
+static mut K_NOREQ: [u8; 16] = "no_such_request\0"
+
+static mut V_CONFIRM: [u8; 9] = "confirm \0"
+
+const ANSWER_GRACE_POLLS: u64 = 40
+
+static mut T_CURRENT: [u8; 14] = "store.current\0"
+
+static mut T_HASUPD: [u8; 13] = "store.hasupd\0"
+
+static mut T_DEVL: [u8; 11] = "store.devl\0"
+
+static mut T_COMPATL: [u8; 14] = "store.compatl\0"
+
+static mut T_LIMITL: [u8; 13] = "store.limitl\0"
+
+static mut T_TESTEDL: [u8; 14] = "store.testedl\0"
+
+static mut P_APPS: [u8; 7] = "/apps/\0"
+
+static mut P_START: [u8; 11] = ".osp/start\0"
+
+static mut T_OPENFAIL: [u8; 15] = "store.openfail\0"
+
+const BTN_W: u64 = 96
+
+const BTN_H: u64 = 28
+
+static mut b_tile: [u8; 2560] = [0 as u8; 2560]
+
+static mut b_cat2: [u8; 1300] = [0 as u8; 1300]
+
+fn ask_check() {
+    if stbase.s_grace > 0 {
+        stbase.s_grace = stbase.s_grace - 1
+        if stbase.s_grace == 0 {
+            stbase.s_askno = 0
+            stbase.s_pct = 0
+            stplan.notice(msg.get((&T_REJECTED[0 as usize]) as u64), 0)
+            return
+        }
+        stbase.s_busy = true
+        return
+    }
+    if !actcli.open() {
+        stbase.s_askno = 0
+        return
+    }
+    actcli.req_num((&V_CONFIRM[0 as usize]) as u64, stbase.s_askno)
+    let rc: u64 = actcli.send(300)
+    var ln: [u8; 80] = [0 as u8; 80]
+    let lp: u64 = (&ln[0 as usize]) as u64
+    let _l: bool = actcli.line(0, lp, 80)
+    if rc != actcli.R_ERR || ulib.find(lp, (&stbase.K_USEDLG[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+        stbase.s_busy = true
+    } else if ulib.find(lp, (&K_NOREQ[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+        stbase.s_grace = ANSWER_GRACE_POLLS
+        stbase.s_busy = true
+    } else {
+        stbase.s_askno = 0
+    }
+}
+
+fn plan_step_run() -> bool {
+    let name: u64 = storetabs.plan_next()
+    if name == stbase.NONE {
+        return false
+    }
+    if !stverb.call_verb((&stbase.V_INSTALL[0 as usize]) as u64, name) {
+        storetabs.plan_clear()
+        return false
+    }
+    stplan.plan_status(name)
+    stbase.s_busy = true
+    return true
+}
+
+fn open_app(i: u64) -> bool {
+    var path: [u8; 64] = [0 as u8; 64]
+    ulib.strcpy((&path[0 as usize]) as u64, (&P_APPS[0 as usize]) as u64)
+    ulib.strcat((&path[0 as usize]) as u64, stcat.name_at(i))
+    ulib.strcat((&path[0 as usize]) as u64, (&P_START[0 as usize]) as u64)
+    let pid: u64 = appreg.launch((&path[0 as usize]) as u64, 0, 0)
+    if pid >= 0xFFFFFFFFFFFFF000 {
+        stplan.notice(msg.get((&T_OPENFAIL[0 as usize]) as u64), stcat.title_of(i))
+        return false
+    }
+    return true
+}
+
+fn build_grid(col: usize) {
+    var r: u64 = 0
+    var k: u64 = 0
+    let cols: u64 = storegeom.cols()
+    let first: u64 = stbase.s_page * storegeom.per_page()
+    while r < storegeom.per_page() / cols {
+        let rw: usize = fuiscene.row(col)
+        fuiscene.set_gap(rw, 12)
+        var c: u64 = 0
+        while c < cols {
+            let slot: u64 = first + k
+            if slot < stbase.s_vis_n {
+                let i: u64 = stbase.s_vis[slot as usize]
+                let card: usize = fuiscene.card_soft(rw)
+                uimotion.enter_add(card, stbase.GROUP_CARDS, uimotion.K_POP, k)
+                fuiscene.set_size(card, storegeom.card_w(), storegeom.card_h())
+                let nb: u64 = (&b_tile[0 as usize]) as u64 + k * 128
+                stcat.sb_begin(nb, 128)
+                stcat.sb_s(stcat.title_of(i))
+                stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+                stcat.sb_s(stcat.ver_at(i))
+                stcat.sb_dot_size(i)
+                let st: u64 = stbase.s_state[i as usize] as u64
+                if st == 2 {
+                    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+                    stcat.sb_s(msg.get((&T_HASUPD[0 as usize]) as u64))
+                } else if st == 1 {
+                    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+                    stcat.sb_s(msg.get((&T_CURRENT[0 as usize]) as u64))
+                }
+                if stbase.s_q[0 as usize] != 0 as u8 && storetabs.tab_of(i) != registry.TAB_APPS {
+                    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+                    stcat.sb_s(stlist.tab_label(i))
+                }
+                let _t: usize = fuiscene.ftile_nb(card, stbase.K_TILE + k, nb, storegeom.tile_w(), storegeom.tile_h(), i, stchips.tile_cb)
+                if stplan.job_is(i) {
+                    let pg: usize = fuiscene.canvas(card, 0, 150, BTN_H, stchips.cv_job)
+                    fuiscene.set_align_end(pg)
+                } else {
+                    let bt: usize = fuiscene.button_main(card, stplan.button_text(i), stbase.K_QACT + k)
+                    var bw: u64 = fuiscene.text_width(stplan.button_text(i), 13) + 32
+                    if bw < BTN_W {
+                        bw = BTN_W
+                    }
+                    fuiscene.set_size(bt, bw, BTN_H)
+                    fuiscene.set_align_end(bt)
+                    fuiscene.set_enabled(bt, stplan.can_act(i))
+                }
+            } else {
+                let _e: usize = fuiscene.space(rw, storegeom.card_w(), storegeom.card_h())
+            }
+            k = k + 1
+            c = c + 1
+        }
+        r = r + 1
+    }
+}
+
+fn build_updates(col: usize) {
+    var k: u64 = 0
+    let first: u64 = stbase.s_page * storegeom.per_page_up()
+    while k < storegeom.per_page_up() {
+        let slot: u64 = first + k
+        if slot < stbase.s_vis_n {
+            let i: u64 = stbase.s_vis[slot as usize]
+            let rw: usize = fuiscene.row(col)
+            fuiscene.set_gap(rw, 8)
+            let nb: u64 = (&b_tile[0 as usize]) as u64 + k * 128
+            stcat.sb_begin(nb, 128)
+            stcat.sb_s(stcat.title_of(i))
+            stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+            stcat.sb_s(stcat.ver_at(i))
+            stcat.sb_dot_size(i)
+            stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+            stcat.sb_s(msg.get((&T_HASUPD[0 as usize]) as u64))
+            let _t: usize = fuiscene.ftile(rw, stbase.K_ROW + k, nb, storegeom.update_tile_w(), 52, 200 + i, stchips.tile_cb)
+            if stplan.job_is(i) {
+                let _p: usize = fuiscene.progress(rw, 150, stbase.s_pct)
+            } else {
+                let bt: usize = fuiscene.button(rw, msg.get((&stbase.T_UPDATE[0 as usize]) as u64), stbase.K_ROWACT + k)
+                fuiscene.set_size(bt, 150, 36)
+                fuiscene.set_enabled(bt, stplan.can_act(i))
+            }
+        }
+        k = k + 1
+    }
+}
+
+fn build_pager(col: usize) {
+    let pg: usize = fuiscene.row(col)
+    fuiscene.set_gap(pg, 8)
+    let sp0: usize = fuiscene.row(pg)
+    fuiscene.set_grow(sp0, 1)
+    let b0: usize = fuiscene.button(pg, msg.get((&T_PREV[0 as usize]) as u64), stbase.K_PGPREV)
+    fuiscene.set_size(b0, storegeom.pager_button_w(), 30)
+    fuiscene.set_enabled(b0, stbase.s_page > 0)
+    let _c: usize = fuiscene.canvas(pg, 0, 120, 30, stchips.cv_pager)
+    let b1: usize = fuiscene.button(pg, msg.get((&T_NEXT[0 as usize]) as u64), stbase.K_PGNEXT)
+    fuiscene.set_size(b1, storegeom.pager_button_w(), 30)
+    fuiscene.set_enabled(b1, stbase.s_page + 1 < stcat.pages())
+    let sp1: usize = fuiscene.row(pg)
+    fuiscene.set_grow(sp1, 1)
+}
+
+fn filled(p: u64) -> bool {
+    return (*(p as *mut u8)) != 0 as u8
+}
+
+fn build_compat(col: usize, i: u64) {
+    storecat2.ensure(stcat.name_at(i))
+    if !storecat2.loaded() {
+        return
+    }
+    let card: usize = fuiscene.card(col)
+    stcat.sb_begin((&b_cat2[0 as usize]) as u64, 160)
+    stcat.sb_s(msg.get((&T_DEVL[0 as usize]) as u64))
+    stcat.sb_s(storecat2.developer())
+    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+    stcat.sb_s(storecat2.category())
+    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+    stcat.sb_s(storecat2.license())
+    let _a: usize = fuiscene.label(card, (&b_cat2[0 as usize]) as u64)
+    stcat.sb_begin((&b_cat2[0 as usize]) as u64 + 160, 480)
+    stcat.sb_s(msg.get((&T_COMPATL[0 as usize]) as u64))
+    stcat.sb_s(storecat2.level_key())
+    let _b: usize = fuiscene.label_wrap(card, (&b_cat2[0 as usize]) as u64 + 160, 3)
+    if filled(storecat2.notes()) {
+        let _n: usize = fuiscene.label_wrap(card, storecat2.notes(), 3)
+    }
+    if filled(storecat2.limits()) {
+        stcat.sb_begin((&b_cat2[0 as usize]) as u64 + 640, 400)
+        stcat.sb_s(msg.get((&T_LIMITL[0 as usize]) as u64))
+        stcat.sb_s(storecat2.limits())
+        let _c: usize = fuiscene.label_wrap(card, (&b_cat2[0 as usize]) as u64 + 640, 4)
+    }
+    if filled(storecat2.tested()) {
+        stcat.sb_begin((&b_cat2[0 as usize]) as u64 + 1040, 260)
+        stcat.sb_s(msg.get((&T_TESTEDL[0 as usize]) as u64))
+        stcat.sb_s(storecat2.tested())
+        if filled(storecat2.gate()) {
+            stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+            stcat.sb_s(storecat2.gate())
+        }
+        let _d: usize = fuiscene.label_wrap(card, (&b_cat2[0 as usize]) as u64 + 1040, 2)
+    }
+}

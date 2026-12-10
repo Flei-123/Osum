@@ -1,5 +1,8 @@
 
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksproc
+import lib.modes.words_proc
 import fs.mnt
 import fs.vfsops
 import fs.ext4
@@ -20,6 +23,7 @@ import ipc.mqueue
 import fs.fanotify
 import fs.fdcensus
 import gfx.drm.drmgone
+import drv.video.v4l2.v4l2gone
 
 export {
     init, init_task, clear_task, inherit_task, inherit_std,
@@ -33,7 +37,7 @@ export {
     pipe_readers, pipe_open_named, pipe_attach, pipe_drop, pipe_owner, pipe_find,
     pipe_ring, pipe_read_ptr, pipe_write_ptr, pipe_read_run, pipe_write_run, pipe_consume, pipe_produce,
     K_FREE, K_FILE, K_DIR, K_CONIN, K_CONOUT, K_PIPER, K_PIPEW, K_FB,
-    K_TTY, K_SOCK, K_VFILE, K_VDIR, K_USOCK, K_SHM, K_DRM, K_SYNC,
+    K_TTY, K_SOCK, K_VFILE, K_VDIR, K_USOCK, K_SHM, K_DRM, K_SYNC, K_V4L,
     K_EVENT, K_TIMER, K_SIGFD, K_EPOLL, K_INOTIFY, K_NETLINK, K_PIDFD, K_MQUEUE, K_FANOTIFY,
     inotify_live, open_x1, open_set_x1, open_x2, open_set_x2, open_addr, of_at, OF_OFF, OF_BYTES, OF_KIND, OF_INO, OF_FLAGS, OF_MNT,
     open_mnt, open_set_mnt, open_settle, open_owner, open_set_owner,
@@ -77,6 +81,7 @@ const K_USOCK: u64 = 14
 const K_SHM: u64 = 15
 const K_DRM: u64 = 29
 const K_SYNC: u64 = 30
+const K_V4L: u64 = 31
 
 const K_EVENT: u64 = 20
 const K_TIMER: u64 = 21
@@ -113,14 +118,14 @@ const PH_USED: u64 = 32
 const PH_INO: u64 = 40
 
 fn of_at(i: u64) -> u64 {
-    return kstate.OFILE_OFF + i * OF_BYTES
+    return ksfs.OFILE_OFF + i * OF_BYTES
 }
 
 fn ph_at(i: u64) -> u64 {
     if i >= PIPE_FIRST_TINY {
-        return kstate.PIPEHDR2_OFF + (i - PIPE_FIRST_TINY) * PH_BYTES
+        return ksfs.PIPEHDR2_OFF + (i - PIPE_FIRST_TINY) * PH_BYTES
     }
-    return kstate.PIPEHDR_OFF + i * PH_BYTES
+    return ksfs.PIPEHDR_OFF + i * PH_BYTES
 }
 
 fn init(state: u64) {
@@ -133,11 +138,11 @@ fn init(state: u64) {
 }
 
 fn slot_at(task: u64, fd: u64) -> u64 {
-    return kstate.FDTAB_OFF + (task * MAX_FD + fd) * 8
+    return ksfs.FDTAB_OFF + (task * MAX_FD + fd) * 8
 }
 
 fn fd_handle(state: u64, task: u64, fd: u64) -> u64 {
-    if fd >= MAX_FD || task >= kstate.MAX_TASKS {
+    if fd >= MAX_FD || task >= ksproc.MAX_TASKS {
         return handle.HANDLE_NONE
     }
     return kstate.get(state, slot_at(owner(state, task), fd))
@@ -148,15 +153,15 @@ fn fd_of(state: u64, task: u64, fd: u64) -> u64 {
 }
 
 fn fd_check(state: u64, task: u64, fd: u64, need: u64) -> u64 {
-    if fd >= MAX_FD || task >= kstate.MAX_TASKS {
+    if fd >= MAX_FD || task >= ksproc.MAX_TASKS {
         return MAX_OPEN
     }
     var t: u64 = task
-    if (*((state + kstate.TASK_OFF + task * kstate.TASK_BYTES
+    if (*((state + ksproc.TASK_OFF + task * ksproc.TASK_BYTES
         + taskconst.T_FDOWN) as *mut u64) & FDOWN_SLOT) != 0 {
         t = owner(state, task)
     }
-    let h: u64 = *((state + kstate.FDTAB_OFF + (t * MAX_FD + fd) * 8) as *mut u64)
+    let h: u64 = *((state + ksfs.FDTAB_OFF + (t * MAX_FD + fd) * 8) as *mut u64)
     if h == handle.HANDLE_NONE {
         return MAX_OPEN
     }
@@ -177,7 +182,7 @@ fn fd_may(state: u64, task: u64, fd: u64, need: u64) -> bool {
 
 fn fd_set_rights(state: u64, task0: u64, fd: u64, open: u64,
     rights: u64) -> bool {
-    if fd >= MAX_FD || task0 >= kstate.MAX_TASKS {
+    if fd >= MAX_FD || task0 >= ksproc.MAX_TASKS {
         return false
     }
     let task: u64 = owner(state, task0)
@@ -229,14 +234,14 @@ fn fd_set(state: u64, task: u64, fd: u64, open: u64) -> bool {
 }
 
 fn fd_free(state: u64, task: u64, fd: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
     fd_free_t(state, owner(state, task), fd)
 }
 
 fn fd_free_t(state: u64, task: u64, fd: u64) {
-    if fd >= MAX_FD || task >= kstate.MAX_TASKS {
+    if fd >= MAX_FD || task >= ksproc.MAX_TASKS {
         return
     }
     let flags: u64 = fdlock.enter(state)
@@ -245,7 +250,7 @@ fn fd_free_t(state: u64, task: u64, fd: u64) {
 }
 
 fn fd_take(state: u64, task0: u64, fd: u64) -> u64 {
-    if fd >= MAX_FD || task0 >= kstate.MAX_TASKS {
+    if fd >= MAX_FD || task0 >= ksproc.MAX_TASKS {
         return MAX_OPEN
     }
     let task: u64 = owner(state, task0)
@@ -264,13 +269,13 @@ fn fd_clear_held(state: u64, task: u64, fd: u64) {
         handle.drop(state, task, h)
     }
     kstate.set(state, slot_at(task, fd), 0)
-    let cxo: u64 = kstate.CX_OFF + task * kstate.CX_BYTES + (fd >> 6) * 8
+    let cxo: u64 = ksproc.CX_OFF + task * ksproc.CX_BYTES + (fd >> 6) * 8
     kstate.set(state, cxo, kstate.get(state, cxo) & (0xFFFFFFFFFFFFFFFF -% (1 << (fd & 63))))
 }
 
 fn fd_pass(state: u64, from0: u64, to0: u64, fd: u64, mask: u64,
     tofd: u64) -> u64 {
-    if tofd >= MAX_FD || to0 >= kstate.MAX_TASKS || from0 >= kstate.MAX_TASKS {
+    if tofd >= MAX_FD || to0 >= ksproc.MAX_TASKS || from0 >= ksproc.MAX_TASKS {
         return MAX_FD
     }
     let from: u64 = owner(state, from0)
@@ -302,7 +307,7 @@ fn fd_pass_held(state: u64, from: u64, to: u64, fd: u64, mask: u64,
 }
 
 fn fd_alloc(state: u64, task0: u64, from: u64) -> u64 {
-    if task0 >= kstate.MAX_TASKS {
+    if task0 >= ksproc.MAX_TASKS {
         return MAX_FD
     }
     let task: u64 = owner(state, task0)
@@ -330,7 +335,7 @@ fn init_task(state: u64, task: u64) {
 const FD_HIGH_FIELD: u64 = 24
 
 fn high_addr(state: u64, table: u64) -> u64 {
-    return state + kstate.TCPU_OFF + table * kstate.TCPU_BYTES + FD_HIGH_FIELD
+    return state + ksproc.TCPU_OFF + table * ksproc.TCPU_BYTES + FD_HIGH_FIELD
 }
 
 fn high_mark(state: u64, table: u64) -> u64 {
@@ -370,14 +375,14 @@ fn used_from(state: u64, table: u64, from: u64) -> u64 {
 }
 
 fn next_used_fd(state: u64, task: u64, from: u64) -> u64 {
-    if task >= kstate.MAX_TASKS || from >= MAX_FD {
+    if task >= ksproc.MAX_TASKS || from >= MAX_FD {
         return MAX_FD
     }
     return used_from(state, owner(state, task), from)
 }
 
 fn clear_task(state: u64, task: u64) {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return
     }
     var fd: u64 = used_from(state, task, 0)
@@ -385,9 +390,9 @@ fn clear_task(state: u64, task: u64) {
         fd_free_t(state, task, fd)
         fd = used_from(state, task, fd + 1)
     }
-    let cx: u64 = kstate.CX_OFF + task * kstate.CX_BYTES
+    let cx: u64 = ksproc.CX_OFF + task * ksproc.CX_BYTES
     var w: u64 = 0
-    while w < kstate.CX_BYTES {
+    while w < ksproc.CX_BYTES {
         kstate.set(state, cx + w, 0)
         w = w + 8
     }
@@ -409,10 +414,10 @@ fn inherit_task(state: u64, parent: u64, child: u64) {
 
 fn inherit_std(state: u64, parent: u64, child: u64) {
     clear_task(state, child)
-    if kstate.mode_on(state, kstate.M_HSTRICT) {
+    if kstate.mode_on(state, words_proc.M_HSTRICT) {
         return
     }
-    let logof: u64 = kstate.get(state, kstate.LOGOPEN)
+    let logof: u64 = kstate.get(state, ksfs.LOGOPEN)
     var fd: u64 = 0
     while fd < 3 {
         let of: u64 = fd_of(state, parent, fd)
@@ -436,7 +441,7 @@ fn fd_detach(state: u64, t: u64, fd: u64) -> u64 {
     }
     let of: u64 = handle.resolve_num(state, t, h, 0)
     handle.drop(state, t, h)
-    let cxo: u64 = kstate.CX_OFF + t * kstate.CX_BYTES + (fd >> 6) * 8
+    let cxo: u64 = ksproc.CX_OFF + t * ksproc.CX_BYTES + (fd >> 6) * 8
     kstate.set(state, cxo, kstate.get(state, cxo) & (0xFFFFFFFFFFFFFFFF -% (1 << (fd & 63))))
     return of
 }
@@ -451,7 +456,7 @@ fn table_shared(state: u64, task: u64) -> bool {
 }
 
 fn owner(state: u64, task: u64) -> u64 {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return task
     }
     let w: u64 = taskslot.tget(state, task, taskconst.T_FDOWN)
@@ -460,7 +465,7 @@ fn owner(state: u64, task: u64) -> u64 {
         return task
     }
     let o: u64 = s - 1
-    if o >= kstate.MAX_TASKS {
+    if o >= ksproc.MAX_TASKS {
         return task
     }
     if (taskslot.tget(state, o, taskconst.T_PID) & 0xFFFFFFFF) != ((w >> 16) & 0xFFFFFFFF) {
@@ -498,7 +503,7 @@ fn uses_table(state: u64, i: u64, t: u64) -> bool {
 }
 
 fn release_use(state: u64, task: u64) -> bool {
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return true
     }
     let t: u64 = owner(state, task)
@@ -512,9 +517,9 @@ fn release_use(state: u64, task: u64) -> bool {
     }
     var i: u64 = 0
     if t == task && (taskslot.tget(state, t, taskconst.T_FDOWN) & FDOWN_SHARED) == 0 {
-        i = kstate.MAX_TASKS
+        i = ksproc.MAX_TASKS
     }
-    while last && i < kstate.MAX_TASKS {
+    while last && i < ksproc.MAX_TASKS {
         if i != task && uses_table(state, i, t) {
             last = false
         }
@@ -563,7 +568,7 @@ fn open_alloc_held(state: u64, kind: u64, ino: u64, flags: u64) -> u64 {
             kstate.set(state, of_at(i) + OF_MNT, 0)
             kstate.set(state, of_at(i) + OF_X1, 0)
             kstate.set(state, of_at(i) + OF_X2, 0)
-            kstate.add(state, kstate.OPENS, 1)
+            kstate.add(state, ksfs.OPENS, 1)
             return i
         }
         i = i + 1
@@ -641,7 +646,7 @@ fn open_drop_held(state: u64, i: u64) -> u64 {
         atomic.pause()
     }
     if handle.inflight_on(state, handle.OK_FILE, i) != 0 {
-        kstate.add(state, kstate.H_DEFERRED, 1)
+        kstate.add(state, ksproc.H_DEFERRED, 1)
         return PUT_DEFERRED
     }
     return PUT_LAST
@@ -716,6 +721,9 @@ fn open_teardown(state: u64, i: u64) {
     }
     if kind == K_SYNC {
         drmgone.mark_sync(p)
+    }
+    if kind == K_V4L {
+        v4l2gone.mark()
     }
     if kind == K_INOTIFY {
         atomic.fetch_sub((&inotify_open) as u64, 1)
@@ -847,7 +855,7 @@ fn pipe_new_held(state: u64) -> u64 {
             kstate.set(state, ph_at(i) + PH_READERS, 1)
             kstate.set(state, ph_at(i) + PH_WRITERS, 1)
             kstate.set(state, ph_at(i) + PH_INO, 0)
-            kstate.add(state, kstate.PIPES, 1)
+            kstate.add(state, ksfs.PIPES, 1)
             return i
         }
         i = i + 1
@@ -948,7 +956,7 @@ fn pipe_base(i: u64) -> u64 {
         return i * PIPE_CAP
     }
     if i >= PIPE_FIRST_TINY {
-        return kstate.PIPEBUF2_OFF - kstate.PIPEBUF_OFF + (i - PIPE_FIRST_TINY) * PIPE_TINY_CAP
+        return ksfs.PIPEBUF2_OFF - ksfs.PIPEBUF_OFF + (i - PIPE_FIRST_TINY) * PIPE_TINY_CAP
     }
     return PIPE_SMALL_OFF + (i - PIPE_BIG) * PIPE_SMALL_CAP
 }
@@ -976,7 +984,7 @@ fn pipe_put(state: u64, i: u64, v: u64) -> bool {
     var done: bool = false
     if pipe_room(state, i) != 0 {
         let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
-        let at: u64 = state + kstate.PIPEBUF_OFF + pipe_base(i) + (w % pipe_cap(i))
+        let at: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i) + (w % pipe_cap(i))
         kstate.set8(at, v as u8)
         kstate.set(state, ph_at(i) + PH_WRITE, w + 1)
         done = true
@@ -998,7 +1006,7 @@ fn pipe_put_block(state: u64, i: u64, src: u64, len: u64) -> bool {
 
 fn pipe_ring_in(state: u64, i: u64, src: u64, len: u64) {
     let w: u64 = kstate.get(state, ph_at(i) + PH_WRITE)
-    let base: u64 = state + kstate.PIPEBUF_OFF + pipe_base(i)
+    let base: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i)
     let cap: u64 = pipe_cap(i)
     let at: u64 = w % cap
     var first: u64 = cap - at
@@ -1033,7 +1041,7 @@ fn pipe_get_span(state: u64, i: u64, dst: u64, len: u64) -> u64 {
     }
     if n != 0 {
         let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
-        let base: u64 = state + kstate.PIPEBUF_OFF + pipe_base(i)
+        let base: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i)
         let cap: u64 = pipe_cap(i)
         let at: u64 = r % cap
         var first: u64 = cap - at
@@ -1051,7 +1059,7 @@ fn pipe_get_span(state: u64, i: u64, dst: u64, len: u64) -> u64 {
 }
 
 fn pipe_ring(state: u64, i: u64) -> u64 {
-    return state + kstate.PIPEBUF_OFF + pipe_base(i)
+    return state + ksfs.PIPEBUF_OFF + pipe_base(i)
 }
 
 fn pipe_read_ptr(state: u64, i: u64) -> u64 {
@@ -1091,7 +1099,7 @@ fn pipe_get(state: u64, i: u64) -> u64 {
     var v: u64 = 256
     if pipe_bytes(state, i) != 0 {
         let r: u64 = kstate.get(state, ph_at(i) + PH_READ)
-        let at: u64 = state + kstate.PIPEBUF_OFF + pipe_base(i) + (r % pipe_cap(i))
+        let at: u64 = state + ksfs.PIPEBUF_OFF + pipe_base(i) + (r % pipe_cap(i))
         v = kstate.get8(at)
         kstate.set(state, ph_at(i) + PH_READ, r + 1)
     }

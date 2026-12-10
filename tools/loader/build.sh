@@ -11,7 +11,7 @@ OUT=${1:-/tmp/laden}
 JOBS=${JOBS:-$(nproc)}
 mkdir -p "$OUT/bin"
 
-GUI=${GUI:-"desktop taskbar launcher settings explorer widgetdemo themetest netmon theme taskmgr rechner trashbin viewer snip lock"}
+GUI=${GUI:-"desktop taskbar launcher settings explorer widgetdemo themetest theme taskmgr rechner trashbin viewer snip lock"}
 CLI=${CLI:-"sh ls cat echo edit cp mv rm mkdir rmdir touch head tail wc grep sort sleep ps kill uname date df install opk ota dhcp host reboot find du chmod id whoami top netview locate tar mount umount env which zip wlan"}
 APPS=${APPS:-"fetch"}
 

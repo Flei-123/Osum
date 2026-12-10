@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fui.comp
+import cursor
+import wmd.wmd_base
+
+export { SOFT_BIT, soft, paint, painted_px }
+
+// Table header word 10 is written by `wmcursor.table_word` (kernel/ui/wm/wmcursor.fi); word 11 holds the position.
+const SOFT_BIT: u64 = 1
+
+const BYTE_MASK: u64 = 0xFF
+
+const COLOUR_BODY: u64 = 0xFFFFFF
+
+const COLOUR_EDGE: u64 = 0
+
+const ALPHA_FULL: u64 = 255
+
+// The arrow's soft shadow is black at 90/255 of its coverage; `wmcursor.paint_cursor` uses the same factor.
+const SHADOW_NUM: u64 = 90
+
+static mut painted: u64 = 0
+
+fn soft(word: u64) -> bool {
+    return (word & SOFT_BIT) != 0
+}
+
+fn painted_px() -> u64 {
+    return painted
+}
+
+// Blends one pointer cell over the composed picture. A pixel that is not composed (mask 0) or not opaque is left alone and
+// stays unjudged: the kernel blended over something this program does not know.
+fn paint_cell(at: u64, cover: u64) -> bool {
+    let m: u64 = wmd_base.mask[at as usize] as u64
+    if m == 0 {
+        return false
+    }
+    let px: u64 = wmd_base.sb[at as usize] as u64
+    if m != 2 && (px >> 24) != ALPHA_FULL {
+        return false
+    }
+    let edge: u64 = (cover >> 16) & BYTE_MASK
+    let body: u64 = (cover >> 8) & BYTE_MASK
+    let shade: u64 = cover & BYTE_MASK
+    var rgb: u64 = px & 0xFFFFFF
+    // Same order as the kernel: shadow first (only where no arrow body or edge is), then body, then edge on top.
+    if shade != 0 && edge == 0 && body == 0 {
+        rgb = comp.blend(rgb, 0, shade * SHADOW_NUM / ALPHA_FULL)
+    }
+    if body != 0 {
+        rgb = comp.blend(rgb, COLOUR_BODY, body)
+    }
+    if edge != 0 {
+        rgb = comp.blend(rgb, COLOUR_EDGE, edge)
+    }
+    wmd_base.sb[at as usize] = ((px & 0xFF000000) | rgb) as u32
+    return true
+}
+
+// Composes the arrow named by table words 10 / 11 into the picture; returns how many pixels it blended.
+fn paint(word: u64, pos: u64) -> u64 {
+    painted = 0
+    if !soft(word) {
+        return 0
+    }
+    let form: u64 = (word >> 8) & BYTE_MASK
+    let g: u64 = (word >> 16) & BYTE_MASK
+    let left: i64 = (pos & 0xFFFFFFFF) as i64 - ((word >> 32) & BYTE_MASK) as i64
+    let top: i64 = (pos >> 32) as i64 - ((word >> 40) & BYTE_MASK) as i64
+    cursor.build_map(form, g)
+    var r: u64 = 0
+    while r < g {
+        let sy: i64 = top + r as i64
+        var c: u64 = 0
+        while c < g && sy >= 0 && sy < wmd_base.scr_h as i64 {
+            let sx: i64 = left + c as i64
+            let cover: u64 = cursor.cover(g, c, r)
+            if cover != 0 && sx >= 0 && sx < wmd_base.scr_w as i64 {
+                if paint_cell(sy as u64 * wmd_base.scr_w + sx as u64, cover) {
+                    painted = painted + 1
+                }
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return painted
+}

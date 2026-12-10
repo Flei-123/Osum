@@ -7,8 +7,11 @@ import bus.bus
 import gfx.fb
 import ui.frameprof
 import lib.kstate
+import lib.kstate.ksio
+import lib.kstate.ksplat
 import ui.pixelguard
 import drv.hid.ps2m
+import drv.hid.tpcfg
 import serial
 import bus.slots
 import ui.wm.headsync
@@ -23,8 +26,6 @@ import ui.wm.wmevent
 import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmlayout
-import ui.wm.wmtabctl
-import ui.wm.wmterm
 import ui.wm.wmtitle
 import ui.wm.wmtrust
 import ui.wm.wmtruststate
@@ -60,6 +61,8 @@ const CP_RING: u64 = 64
 const CP_RING_AT: u64 = 16
 
 const CP_EV_MOVE: u64 = 1
+
+const CP_EV_KEY: u64 = 3
 
 const CP_EV_BTN: u64 = 2
 
@@ -124,10 +127,6 @@ fn wheel_out(state: u64, x: u64, y: u64) {
         return
     }
     input_seen(state)
-    if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM {
-        wmterm.sb_wheel(state, i, d)
-        return
-    }
     wmevent.ev_push(state, i, wmlayout.E_WHEEL, lx as u64, ly as u64, (d as u64) & 0xFFFF)
 }
 
@@ -162,6 +161,68 @@ fn hwheel_out(state: u64, x: u64, y: u64) {
     wmevent.ev_push(state, i, wmlayout.E_HWHEEL, lx as u64, ly as u64, (d as u64) & 0xFFFF)
 }
 
+static mut scr_x_seen: u64 = 0
+
+static mut scr_y_seen: u64 = 0
+
+static mut scr_end_seen: u64 = 0
+
+static mut scr_win: u64 = 0xFFFFFFFFFFFFFFFF
+
+fn clamp_scroll(d: i64) -> i64 {
+    if d > 32767 {
+        return 32767
+    }
+    if d < 0 - 32767 {
+        return 0 - 32767
+    }
+    return d
+}
+
+fn scroll_out(state: u64, x: u64, y: u64) {
+    let sx: u64 = tpcfg.scroll_x(state)
+    let sy: u64 = tpcfg.scroll_y(state)
+    let se: u64 = tpcfg.scroll_end_seq(state)
+    let dx: i64 = clamp_scroll((sx as i64) - (scr_x_seen as i64))
+    let dy: i64 = clamp_scroll((sy as i64) - (scr_y_seen as i64))
+    let ended: bool = se != scr_end_seen
+    scr_x_seen = sx
+    scr_y_seen = sy
+    scr_end_seen = se
+    if (dx == 0 && dy == 0 && !ended) || wmtrust.td_live(state) {
+        return
+    }
+    let i: u64 = wmgate.hit(state, x as i64, y as i64)
+    var sent_end: bool = false
+    if i < wmbase.MAX_WIN && wmgate.input_allowed(state, i) {
+        let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
+        let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
+        if lx >= 0 && ly >= 0 {
+            if dy != 0 {
+                input_seen(state)
+                wmevent.ev_push(state, i, wmlayout.E_SCROLL_Y, lx as u64, ly as u64, (dy as u64) & 0xFFFF)
+                scr_win = i
+            }
+            if dx != 0 {
+                input_seen(state)
+                wmevent.ev_push(state, i, wmlayout.E_SCROLL_X, lx as u64, ly as u64, (dx as u64) & 0xFFFF)
+                scr_win = i
+            }
+            if ended {
+                wmevent.ev_push(state, i, wmlayout.E_SCROLL_END, lx as u64, ly as u64, 0)
+                sent_end = true
+            }
+        }
+    }
+    if ended {
+        // Deliver E_SCROLL_END to the window that received the scroll even if the pointer moved away before lift.
+        if scr_win < wmbase.MAX_WIN && (!sent_end || scr_win != i) && wmbase.valid(state, scr_win) && wmgate.input_allowed(state, scr_win) {
+            wmevent.ev_push(state, scr_win, wmlayout.E_SCROLL_END, 0, 0, 0)
+        }
+        scr_win = 0xFFFFFFFFFFFFFFFF
+    }
+}
+
 const MOUSE_PRESSED_OFF: u64 = 0x0B8
 
 static mut dh_win: u64 = 0
@@ -172,14 +233,11 @@ static mut dh_raised: u64 = 0
 
 static mut dh_prev: u64 = 0
 
-static mut dh_tty: u64 = 0
-
 static mut dh_src: u64 = 0
 
 fn dnd_say(state: u64, which: u64, v: u64) {
     var s_r: [u8; 17] = "wm: dndraise id=\0"
     var s_c: [u8; 14] = "wm: dndcancel\0"
-    var s_t: [u8; 17] = "wm: dndterm tty=\0"
     var s_s: [u8; 16] = "wm: dndsrc id=\0\0"
     if which == 3 {
         serial.puts((&s_s[0]) as u64)
@@ -189,9 +247,6 @@ fn dnd_say(state: u64, which: u64, v: u64) {
         serial.dec(v)
     } else if which == 1 {
         serial.puts((&s_c[0]) as u64)
-    } else {
-        serial.puts((&s_t[0]) as u64)
-        serial.dec(v)
     }
     serial.nl()
 }
@@ -221,15 +276,6 @@ fn dnd_hover(state: u64, i: u64, btn: u64) {
             dnd_say(state, 3, wmlayout.wg(state, dh_src - 1, wmlayout.W_ID))
         }
         dh_src = 0
-        if was != 0 && wmgate.dh_live != 0 && i < wmbase.MAX_WIN && wmbase.valid(state, i) && wmgate.input_allowed(state, i)
-            && wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM && slots.drag_active(state) != 0
-            && (slots.drag_types(state) & bus.T_PATH) != 0 {
-            let t: u64 = wmterm.tty_of(state, i)
-            if t != wmterm.NO_TTY {
-                dh_tty = t + 1
-                dnd_say(state, 2, t)
-            }
-        }
         wmgate.dh_live = 0
         dh_win = 0
         dh_raised = 0
@@ -261,8 +307,8 @@ fn on_mouse(state: u64) {
         return
     }
 
-    let pend: u64 = kstate.get(state + kstate.MOUSE_OFF, MOUSE_PRESSED_OFF)
-    kstate.set(state + kstate.MOUSE_OFF, MOUSE_PRESSED_OFF, 0)
+    let pend: u64 = kstate.get(state + ksio.MOUSE_OFF, MOUSE_PRESSED_OFF)
+    kstate.set(state + ksio.MOUSE_OFF, MOUSE_PRESSED_OFF, 0)
     let now: u64 = ps2m.buttons(state)
     let seen: u64 = wmlayout.gs(state, wmlayout.S_KEYS) & 7
     let lost: u64 = pend & ~now & ~seen & 7
@@ -301,6 +347,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
     let oy: u64 = wmlayout.gs(state, wmlayout.S_CURY)
     wheel_out(state, nx, ny)
     hwheel_out(state, nx, ny)
+    scroll_out(state, nx, ny)
 
     if nx != ox || ny != oy {
         frameprof.hover_in()
@@ -338,6 +385,7 @@ fn on_mouse_btn(state: u64, btn: u64) {
     let y: i64 = ny as i64
 
     if wmtrust.td_live(state) {
+        wmtrust.td_track(state, nx, ny, btn)
         if (btn & ps2m.B_LEFT) != 0 && (wmtruststate.td_mb & ps2m.B_LEFT) == 0 {
             wmtrust.td_click(state, nx, ny)
         }
@@ -620,10 +668,6 @@ fn on_mouse_btn(state: u64, btn: u64) {
                     return
                 }
 
-                if local_y < 0 && wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM && wmtabctl.tt_press(state, i, x, y) {
-                    return
-                }
-
                 if wmtitle.cap_client(state, i) && local_y >= 0 && local_y < strip_h(state, i) as i64
                     && strip_drag_at(state, i, local_x) {
                     if title_double(state, i) {
@@ -647,9 +691,6 @@ fn on_mouse_btn(state: u64, btn: u64) {
                 }
 
             }
-            if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM && local_x >= 0 && local_y >= 0 {
-                wmterm.term_mouse(state, i, 0, local_x as u64, local_y as u64, btn)
-            }
             wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
 
             audio.click(state)
@@ -658,18 +699,12 @@ fn on_mouse_btn(state: u64, btn: u64) {
             return
         }
         if (btn & ps2m.B_LEFT) == 0 && (alt & ps2m.B_LEFT) != 0 {
-            if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM && local_x >= 0 && local_y >= 0 {
-                wmterm.term_mouse(state, i, 1, local_x as u64, local_y as u64, btn)
-            }
             wmevent.ev_push(state, i, wmlayout.E_UP, local_x as u64, local_y as u64, alt)
             return
         }
 
         if (btn & ps2m.B_RIGHT) != 0 && (alt & ps2m.B_RIGHT) == 0 {
             if local_x >= 0 && local_y >= 0 {
-                if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM {
-                    wmterm.term_mouse(state, i, 3, local_x as u64, local_y as u64, btn)
-                }
                 wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
                 wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
                     btn | wmgate.mods_of(state))
@@ -686,9 +721,6 @@ fn on_mouse_btn(state: u64, btn: u64) {
 
         if (btn & ps2m.B_MIDDLE) != 0 && (alt & ps2m.B_MIDDLE) == 0 {
             if local_x >= 0 && local_y >= 0 {
-                if wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM {
-                    wmterm.term_mouse(state, i, 4, local_x as u64, local_y as u64, btn)
-                }
                 wmlayout.ss(state, wmlayout.S_DOWNS, wmlayout.gs(state, wmlayout.S_DOWNS) + 1)
                 wmevent.ev_push(state, i, wmlayout.E_DOWN, local_x as u64, local_y as u64,
                     btn | wmgate.mods_of(state))
@@ -704,9 +736,6 @@ fn on_mouse_btn(state: u64, btn: u64) {
         }
     }
     if local_x >= 0 && local_y >= 0 {
-        if (btn & ps2m.B_LEFT) != 0 && wmlayout.wg(state, i, wmlayout.W_KIND) == wmlayout.K_TERM {
-            wmterm.term_mouse(state, i, 2, local_x as u64, local_y as u64, btn)
-        }
         let wid: u64 = wmlayout.wg(state, i, wmlayout.W_ID)
         if wid != wmevent.mv_wid || local_x != mv_lx || local_y != mv_ly || btn != mv_btn {
             wmevent.mv_wid = wid
@@ -719,5 +748,5 @@ fn on_mouse_btn(state: u64, btn: u64) {
 }
 
 fn input_seen(state: u64) {
-    kstate.set(state, kstate.K11_OFF + kstate.SP_LAST, time.mono_ns(state))
+    kstate.set(state, ksio.K11_OFF + ksplat.SP_LAST, time.mono_ns(state))
 }

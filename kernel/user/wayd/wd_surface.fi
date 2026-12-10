@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import lineout
+import libc.kcall
+import wlproto
+import wl_input
+import wl_frame
+import wl_popup
+import wl_damage
+import wl_blit
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_dmabuf
+import wayd.wd_wire
+import wayd.wd_trace
+import wayd.wd_errors
+import wayd.wd_xdgnav
+import wayd.wd_popup
+import wayd.wd_subtree
+import wayd.wd_paint
+import wayd.wd_subpaint
+
+export { release_frame_callbacks, on_surface, on_xdg_wm_base, on_xdg_surface, on_xdg_toplevel }
+
+fn fit_origin(want: u64, extent: u64, screen: u64) -> u64 {
+    if screen == 0 || screen > 16384 || want + extent <= screen {
+        return want
+    }
+    if extent >= screen {
+        return 0
+    }
+    return screen - extent
+}
+
+fn refit_oversized(c: u64, sid: u64, w: u64, h: u64, sw: u64, sh: u64) -> bool {
+    if sw == 0 || sw > 16384 || sh == 0 || sh > 16384 {
+        return false
+    }
+    let max_w: u64 = sw - wd_wmcall.FIT_DECO_X - wd_wmcall.FIT_MARGIN
+    let max_h: u64 = sh - wd_wmcall.FIT_DECO_Y - wd_wmcall.FIT_TASKBAR - wd_wmcall.FIT_MARGIN
+    if w <= max_w && h <= max_h {
+        return false
+    }
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return false
+    }
+    let tl: u64 = wd_objtab.obj_get(c, xs, wd_state.O_B)
+    if tl == 0 {
+        return false
+    }
+    let tries: u64 = wd_objtab.obj_get(c, tl, wd_state.O_C)
+    if tries >= wd_wmcall.FIT_TRIES {
+        return false
+    }
+    wd_objtab.obj_set(c, tl, wd_state.O_C, tries + 1)
+    var fw: u64 = w
+    var fh: u64 = h
+    let last: u64 = wd_objtab.obj_get(c, tl, wd_state.O_D)
+    if last != 0 {
+        fw = last >> 16
+        fh = last & 0xFFFF
+    }
+    if w > max_w {
+        fw = fw - (w - max_w)
+    }
+    if h > max_h {
+        fh = fh - (h - max_h)
+    }
+    wd_objtab.obj_set(c, tl, wd_state.O_D, (fw << 16) | fh)
+    wd_xdgnav.send_configure(c, tl, xs, fw, fh, false)
+    return true
+}
+
+fn surface_commit(c: u64, sid: u64) {
+    if wd_objtab.obj_get(c, sid, wd_state.O_E) != 0 {
+        wd_subpaint.sub_commit(c, sid)
+        return
+    }
+    let bid: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    if bid == 0 {
+        return
+    }
+    wd_dmabuf.sync_buffer(c, bid)
+    let src: u64 = wd_objtab.obj_get(c, bid, wd_state.O_A)
+    let w: u64 = wd_objtab.obj_get(c, bid, wd_state.O_B)
+    let h: u64 = wd_objtab.obj_get(c, bid, wd_state.O_C)
+    let stride: u64 = wd_objtab.obj_get(c, bid, wd_state.O_D)
+    if src == 0 || w == 0 || h == 0 {
+        return
+    }
+    var win: u64 = wd_objtab.obj_get(c, sid, wd_state.O_A)
+    let geo: u64 = wd_xdgnav.commit_geometry(c, sid, w, h)
+    let gx: u64 = wl_popup.field(geo, 0) as u64
+    let gy: u64 = wl_popup.field(geo, 1) as u64
+    let gw: u64 = wl_popup.field(geo, 2) as u64
+    let gh: u64 = wl_popup.field(geo, 3) as u64
+    let pop: u64 = wd_xdgnav.popup_of(c, sid)
+    if win == 0 {
+        if wd_objtab.obj_get(c, sid, wd_state.O_C) == 0 {
+            let unroled: u64 = wd_wire.ev_begin(c, bid, 0)
+            wd_wire.ev_end(c, unroled, 0)
+            wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
+            return
+        }
+        if pop != 0 && wd_objtab.obj_get(c, pop, wd_state.O_F) != 0 {
+            let dropped: u64 = wd_wire.ev_begin(c, bid, 0)
+            wd_wire.ev_end(c, dropped, 0)
+            wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
+            return
+        }
+        let sw: u64 = ulib.sys(wd_wmcall.WIG_SCREEN, 0, 0, 0)
+        let sh: u64 = ulib.sys(wd_wmcall.WIG_SCREEN, 1, 0, 0)
+        if pop == 0 && refit_oversized(c, sid, gw, gh, sw, sh) {
+            let released: u64 = wd_wire.ev_begin(c, bid, 0)
+            wd_wire.ev_end(c, released, 0)
+            wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
+            return
+        }
+        var xy: u64 = 0
+        var opts: u64 = 0
+        var tries: u64 = wd_wmcall.WM_RETRY_TOPLEVEL
+        if pop != 0 {
+            xy = wd_popup.popup_window_xy(c, pop)
+            opts = wd_wmcall.WO_FRAMELESS
+            tries = wd_wmcall.WM_RETRY_POPUP
+        } else {
+            xy = ((fit_origin(60 + c * 220, w + wd_wmcall.FIT_DECO_X, sw) + gx) << 16) | (fit_origin(60 + c * 40, h + wd_wmcall.FIT_DECO_Y + wd_wmcall.FIT_TASKBAR, sh) + gy)
+        }
+        let wh: u64 = (gw << 16) | gh
+        var versuch: u64 = 0
+        while versuch < tries && (win == 0
+            || win > 0xFFFFFFFFFFFF0000) {
+            var tp: u64 = 0
+            if wd_state.c_title[(c * 32) as usize] != 0 as u8 {
+                tp = (&wd_state.c_title[0 as usize]) as u64 + c * 32
+            }
+            win = kcall.sys4(wd_wmcall.WM_CREATE, xy, wh, tp, opts)
+            if win == 0 || win > 0xFFFFFFFFFFFF0000 {
+                ulib.sys(ulib.SYS_YIELD, 0, 0, 0)
+                versuch = versuch + 1
+            }
+        }
+        if win == 0 || win > 0xFFFFFFFFFFFF0000 {
+            var s_wc: [u8; 15] = "wayd: no wm e=\0"
+            lineout.add_text((&s_wc[0 as usize]) as u64)
+            lineout.add_unum(win)
+            lineout.end_line()
+            return
+        }
+        wd_objtab.obj_set(c, sid, wd_state.O_A, win)
+        wd_state.n_wins = wd_state.n_wins + 1
+        if pop != 0 {
+            ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_LAYER, wd_wmcall.L_POPUP)
+            wd_trace.dbg_popup(c, win)
+        } else {
+            wd_trace.dbg_win(c, win)
+        }
+        let ap: u64 = (&wd_state.c_appid[0 as usize]) as u64 + c * 24
+        if pop == 0 && wd_state.c_appid[(c * 24) as usize] != 0 as u8 {
+            var al: u64 = 0
+            while al < 23 && wd_state.c_appid[(c * 24 + al) as usize] != 0 as u8 {
+                al = al + 1
+            }
+            ulib.sys(wd_wmcall.WM_APP, win, ap, al)
+        }
+    }
+    paint_surface(c, sid, win, src, stride, geo)
+    wd_objtab.aux_set(c, sid, bid)
+    wd_state.n_commits = wd_state.n_commits + 1
+    let p: u64 = wd_wire.ev_begin(c, bid, 0)
+    wd_wire.ev_end(c, p, 0)
+    wd_objtab.obj_set(c, sid, wd_state.O_B, 0)
+    wd_objtab.obj_set(c, sid, wd_state.O_D, 1)
+}
+
+fn paint_surface(c: u64, sid: u64, win: u64, src: u64, stride: u64, geo: u64) {
+    let gx: u64 = wl_popup.field(geo, 0) as u64
+    let gy: u64 = wl_popup.field(geo, 1) as u64
+    let gw: u64 = wl_popup.field(geo, 2) as u64
+    let gh: u64 = wl_popup.field(geo, 3) as u64
+    let bid: u64 = wd_objtab.obj_get(c, sid, wd_state.O_B)
+    let blend: bool = wd_xdgnav.popup_of(c, sid) != 0 && wd_objtab.aux_get(c, bid) == wd_wmcall.SHM_FORMAT_ARGB8888
+    let kids: bool = wd_subtree.has_subsurfaces(c, sid)
+    wd_paint.paint_begin(c, win, sid, blend)
+    let region: u64 = wl_damage.take_region(wd_subtree.surface_slot(c, sid), gx, gy, gw, gh, blend || kids)
+    if blend {
+        wd_paint.paint_main(win, src + gy * stride + gx * 4, stride, gw, gh)
+    } else if region != 0 {
+        let x0: u64 = region >> 48
+        let y0: u64 = (region >> 32) & 0xFFFF
+        let x1: u64 = (region >> 16) & 0xFFFF
+        let y1: u64 = region & 0xFFFF
+        wl_blit.blit(win, x0, y0, x1 - x0, y1 - y0, src + gy * stride + gx * 4, stride)
+    }
+    if blend || kids {
+        wd_subpaint.sub_paint_all(c, sid, win)
+        ulib.sys(wd_wmcall.WM_FLUSH, win, 0, 0)
+    }
+}
+
+fn send_frame_done(c: u64, cb: u64) {
+    let p: u64 = wd_wire.ev_begin(c, cb, 0)
+    wd_wire.ev_arg(c, p, 0, wl_frame.due_time())
+    wd_wire.ev_end(c, p, 1)
+    wd_errors.send_delete_id(c, cb)
+}
+
+fn release_frame_callbacks() {
+    if !wl_frame.open_gate() {
+        return
+    }
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 {
+            var cb: u64 = wl_frame.take_due(c)
+            while cb != 0 {
+                send_frame_done(c, cb)
+                cb = wl_frame.take_due(c)
+            }
+        }
+        c = c + 1
+    }
+}
+
+fn on_surface(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WL_SURFACE_ATTACH {
+        wd_objtab.obj_set(c, id, wd_state.O_B, wd_wire.rd32(argp))
+        return
+    }
+    if op == wlproto.RQ_WL_SURFACE_DAMAGE || op == wlproto.RQ_WL_SURFACE_DAMAGE_BUFFER {
+        wl_damage.add(wd_subtree.surface_slot(c, id), wd_wire.rd32(argp), wd_wire.rd32(argp + 4), wd_wire.rd32(argp + 8), wd_wire.rd32(argp + 12))
+        return
+    }
+    if op == wlproto.RQ_WL_SURFACE_SET_BUFFER_SCALE || op == wlproto.RQ_WL_SURFACE_SET_BUFFER_TRANSFORM {
+        wl_damage.force_full(wd_subtree.surface_slot(c, id))
+        return
+    }
+    if op == wlproto.RQ_WL_SURFACE_COMMIT {
+        surface_commit(c, id)
+        wl_frame.commit(c, id)
+        return
+    }
+    if op == wlproto.RQ_WL_SURFACE_FRAME {
+        let cb: u64 = wd_wire.rd32(argp)
+        if !wl_frame.request(c, id, cb) {
+            send_frame_done(c, cb)
+        }
+        return
+    }
+    if op == wlproto.RQ_WL_SURFACE_DESTROY {
+        wl_frame.drop_surface(c, id)
+        let held: u64 = wd_objtab.obj_get(c, id, wd_state.O_F)
+        if held != 0 {
+            let ph: u64 = wd_wire.ev_begin(c, held, 0)
+            wd_wire.ev_end(c, ph, 0)
+        }
+        let win: u64 = wd_objtab.obj_get(c, id, wd_state.O_A)
+        if win != 0 {
+            ulib.sys(wd_wmcall.WM_CLOSE, win, 0, 0)
+        }
+        wl_input.surf_drop(c, id)
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+}
+
+fn on_xdg_wm_base(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_XDG_WM_BASE_GET_XDG_SURFACE {
+        let xid: u64 = wd_wire.rd32(argp)
+        let sid: u64 = wd_wire.rd32(argp + 4)
+        if wd_objtab.obj_new(c, xid, wlproto.IF_XDG_SURFACE) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_objtab.obj_set(c, xid, wd_state.O_A, sid)
+        wd_objtab.obj_set(c, sid, wd_state.O_C, xid)
+        return
+    }
+    if op == wlproto.RQ_XDG_WM_BASE_PONG {
+        return
+    }
+    if op == wlproto.RQ_XDG_WM_BASE_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_XDG_WM_BASE_CREATE_POSITIONER {
+        if wd_objtab.obj_new(c, wd_wire.rd32(argp), wlproto.IF_XDG_POSITIONER) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+        }
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_xdg_surface(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_XDG_SURFACE_GET_TOPLEVEL {
+        let tid: u64 = wd_wire.rd32(argp)
+        if wd_objtab.obj_new(c, tid, wlproto.IF_XDG_TOPLEVEL) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_objtab.obj_set(c, tid, wd_state.O_A, id)
+        wd_objtab.obj_set(c, id, wd_state.O_B, tid)
+        let pt: u64 = wd_wire.ev_begin(c, tid, 0)
+        wd_wire.ev_arg(c, pt, 0, 0)
+        wd_wire.ev_arg(c, pt, 1, 0)
+        wd_wire.ev_arg(c, pt, 2, 0)
+        wd_wire.ev_end(c, pt, 3)
+        let ps: u64 = wd_wire.ev_begin(c, id, 0)
+        wd_wire.ev_arg(c, ps, 0, wd_state.next_serial)
+        wd_wire.ev_end(c, ps, 1)
+        wd_state.next_serial = wd_state.next_serial + 1
+        return
+    }
+    if op == wlproto.RQ_XDG_SURFACE_ACK_CONFIGURE {
+        return
+    }
+    if op == wlproto.RQ_XDG_SURFACE_GET_POPUP {
+        wd_popup.popup_create(c, id, argp)
+        return
+    }
+    if op == wlproto.RQ_XDG_SURFACE_SET_WINDOW_GEOMETRY {
+        wd_objtab.obj_set(c, id, wd_state.O_D, wl_popup.pack4(wd_wire.s32(wd_wire.rd32(argp)), wd_wire.s32(wd_wire.rd32(argp + 4)),
+            wd_wire.s32(wd_wire.rd32(argp + 8)), wd_wire.s32(wd_wire.rd32(argp + 12))))
+        return
+    }
+    if op == wlproto.RQ_XDG_SURFACE_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    wd_errors.send_error(c, id, 1)
+}
+
+fn on_xdg_toplevel(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_XDG_TOPLEVEL_DESTROY {
+        wd_objtab.obj_drop(c, id)
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_SET_TITLE {
+        wd_xdgnav.str_arg(argp, (&wd_state.c_title[0 as usize]) as u64 + c * 32, 32)
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_SET_APP_ID {
+        wd_xdgnav.str_arg(argp, (&wd_state.c_appid[0 as usize]) as u64 + c * 24, 24)
+        return
+    }
+}

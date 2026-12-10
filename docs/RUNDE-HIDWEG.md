@@ -6,9 +6,9 @@ Abnahme: `bash tools/hidweg/run.sh` → **31 gehalten, 0 gefallen**.
 
 ---
 
-## 0. WAS JUSTIN GEMESSEN HAT, UND WARUM DAS ALLES ÄNDERT
+## 0. WAS TESTER GEMESSEN HAT, UND WARUM DAS ALLES ÄNDERT
 
-Justin hat das Abbild `a37098b9` auf seinem AMD-Brett gestartet und die
+the Boss hat das Abbild `a37098b9` auf seinem AMD-Brett gestartet und die
 **USB-Diagnose (Menü 2)** fotografiert. Das steht darauf:
 
 ```
@@ -71,7 +71,7 @@ Danach kehrte `surface` zurück, der Kern lief durch `smp`, `hv`,
 Messungen, `usb.report` — bis `kernel: done`. Der Bildschirm behielt das
 letzte zusammengesetzte Bild. **Von außen sieht das aus wie ein kaputter
 Eingabetreiber:** das Bild ist da, der Zeiger ist da, Tastatur und Maus
-haben Strom — und nichts reagiert. Genau Justins Beschreibung, Wort für
+haben Strom — und nichts reagiert. Genau the Boss's Beschreibung, Wort für
 Wort.
 
 **Behoben:** neues Kernwort **`wmdauer`** (`kstate.M_WMDAUER`). Damit hat
@@ -153,7 +153,7 @@ und nicht weniger. Drei Zeilen.
 Der dritte Fehler ist der, der die beiden anderen so lange verdeckt hat:
 **im Schreibtisch rief niemand `usb.poll`.** Der ganze Eingabeweg hing
 an der Meldung. Ein Regler, dessen Meldung nicht ankommt, ist damit
-stumm — und genau so einen hat Justin: `hc0` meldete
+stumm — und genau so einen hat the Boss: `hc0` meldete
 `events=50 irqs=0`, fünfzig fertige Übertragungen und keine einzige
 Meldung.
 
@@ -174,7 +174,7 @@ GEGENPROBE zur Meldung: mit usbnoirq traegt die Abfrage
 
 ## 4. DER EINGABEPULS — GEBAUT FÜR EIN FOTO
 
-Justin steht vor dem Rechner mit einem Mobiltelefon. Er kann die
+the Boss steht vor dem Rechner mit einem Mobiltelefon. Er kann die
 serielle Leitung nicht mitlesen. Also schreibt der Kern alle fünf
 Sekunden **eine Zeile ins Terminalfenster** (`wm.term_write`) und
 zusätzlich auf die Leitung:
@@ -214,7 +214,7 @@ Sekunden **238-mal** voll. Das ist keine Diagnose, das ist Rauschen.)
 
 ### 5.1 `driver=none` war eine Lüge des Berichts
 
-Justins Foto zeigte:
+the Boss's Foto zeigte:
 
 ```
 usb: port=10 speed=1 slot=3 id=0951:16df class=03:00:00 driver=none
@@ -285,11 +285,11 @@ die nie eingerichtet wurde.
 ### 5.4 Der Anschlag des Zeigers war 1024×768
 
 In `kmain.usb_stage` standen zwei feste Zahlen:
-`gfx.mouse_adopt(state, 1024, 768)`. Auf Justins Ultrabreitbild wäre der
+`gfx.mouse_adopt(state, 1024, 768)`. Auf the Boss's Ultrabreitbild wäre der
 Zeiger damit in die linke obere Ecke eingesperrt. `ps2m.init` setzt die
 richtigen Grenzen später noch einmal — **aber nur, wenn es läuft**, und
 auf einem Brett ohne 8042 kommt es gar nicht so weit. Genau so ein Brett
-ist Justins. Jetzt kommt der Anschlag aus `gfx.width`/`gfx.height`.
+ist the Boss's. Jetzt kommt der Anschlag aus `gfx.width`/`gfx.height`.
 
 ---
 
@@ -324,7 +324,7 @@ ist Justins. Jetzt kommt der Anschlag aus `gfx.width`/`gfx.height`.
   ok   und die Maus kommt TROTZDEM an (bew): 3 > 0
   ok   und der Klick auch (kl): 1 > 0
 
-== 6. zwei Regler, HID am zweiten -- wie auf Justins Brett ==
+== 6. zwei Regler, HID am zweiten -- wie auf the Boss's Brett ==
   ok   Geraete am behaltenen Regler: 2 / Tastatur: 1 / Maus: 1
   ok   beide Regler melden ihre Meldeart: 2
 
@@ -332,7 +332,7 @@ ist Justins. Jetzt kommt der Anschlag aus `gfx.width`/`gfx.height`.
   ok   Zusagen der Rangfolge: 6
 ```
 
-Die Aufstellung ist Justins: **zwei xHCI-Regler, HID am zweiten**
+Die Aufstellung ist the Boss's: **zwei xHCI-Regler, HID am zweiten**
 (`-device qemu-xhci,id=x0 -device nec-usb-xhci,id=x1 -device
 usb-kbd,bus=x1.0 -device usb-mouse,bus=x1.0`), Wurzel aus dem
 Startmodul (`modfs`), dieselbe Kommandozeile wie Menü 4.
@@ -368,7 +368,7 @@ Runde fasst die Bildschirmgröße an.
 * **MSI ist geschrieben, aber nicht auf Blech gemessen.** QEMUs
   `qemu-xhci` und `nec-usb-xhci` haben beide MSI-X, also nimmt der
   Treiber dort immer MSI-X. Ob der MSI-Weg auf `1022:43d5` greift, sagt
-  erst Justins nächstes Foto: `usb: hc0 melde=msi` und `irqs>0`.
+  erst the Boss's nächstes Foto: `usb: hc0 melde=msi` und `irqs>0`.
 * **Der Ring-3-Ausflug** ist repariert, aber die Ursache im
   Assembler (`leave_user` kommt aus einem `syscall` zurück) steht
   weiterhin so da. Die Reparatur ist in Firn und lokal; wer `isr.s`

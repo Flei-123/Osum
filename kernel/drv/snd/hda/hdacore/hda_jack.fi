@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Headphone jack auto-mute (poll): when a plug is inserted in the headphone pin the speaker pin is switched
+// off. Polled because the shared unsolicited queue is drained by hdmi.fi, which discards foreign tags.
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import hdaquirk.automute
+import drv.snd.hda.hdacore.hda_base
+import drv.snd.hda.hdacore.hda_ctrl
+
+const V_GET_PINSENSE: u64 = 0xF09
+
+// 25 ticks = 250 ms: quick enough to feel instant, cheap enough for one codec verb.
+const POLL_TICKS: u64 = 25
+
+const F_ARMED: u64 = 1
+const F_PLUGGED: u64 = 2
+const F_KNOWN: u64 = 4
+const CHANGES_SHIFT: u64 = 8
+
+fn flags(state: u64) -> u64 {
+    return hda_ctrl.g(state, hda_base.S_JACK_FLAGS)
+}
+
+// Called after the output path is set up (init and resume). route_ok = the headphone pin was wired to the
+// stream's converter; without it muting the speaker would only produce silence, so only report the sense.
+fn arm(state: u64, hp_pin: u64, route_ok: bool) {
+    hda_ctrl.s(state, hda_base.S_JACK_PIN, hp_pin)
+    hda_ctrl.s(state, hda_base.S_JACK_LAST, 0)
+    var f: u64 = flags(state) & (~(F_ARMED | F_PLUGGED | F_KNOWN))
+    if hp_pin != 0 && route_ok {
+        f = f | F_ARMED
+    }
+    hda_ctrl.s(state, hda_base.S_JACK_FLAGS, f)
+    if hp_pin != 0 {
+        poll(state)
+    }
+}
+
+fn out_ctl(state: u64) -> u64 {
+    let pin: u64 = hda_ctrl.g(state, hda_base.S_PIN)
+    var ctl: u64 = automute.PINCTL_OUT
+    if (hda_ctrl.node_pincap(state, pin) & 0x08) != 0 {
+        ctl = ctl | automute.PINCTL_HP
+    }
+    return ctl
+}
+
+fn apply(state: u64, plugged: bool) {
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    let hp: u64 = hda_ctrl.g(state, hda_base.S_JACK_PIN)
+    let spk: u64 = hda_ctrl.g(state, hda_base.S_PIN)
+    hda_ctrl.cmd(state, cad, hp, hda_base.V_SET_PINCTL, automute.headphone_ctl())
+    hda_ctrl.cmd(state, cad, spk, hda_base.V_SET_PINCTL, automute.speaker_ctl(plugged, out_ctl(state)))
+}
+
+// Reads the sense and, on a change (or the first read), re-applies both pin controls.
+fn poll(state: u64) {
+    let hp: u64 = hda_ctrl.g(state, hda_base.S_JACK_PIN)
+    if hp == 0 || !hda_ctrl.ready(state) {
+        return
+    }
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    let last: u64 = hda_ctrl.g(state, hda_base.S_JACK_LAST)
+    if last != 0 && now < last + POLL_TICKS {
+        return
+    }
+    hda_ctrl.s(state, hda_base.S_JACK_LAST, now + 1)
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    let sense: u64 = hda_ctrl.cmd(state, cad, hp, V_GET_PINSENSE, 0)
+    if sense == hda_base.NO_ANSWER {
+        return
+    }
+    let plugged: bool = automute.sense_plugged(sense)
+    let f: u64 = flags(state)
+    let was: bool = (f & F_PLUGGED) != 0
+    if (f & F_KNOWN) != 0 && plugged == was {
+        return
+    }
+    var nf: u64 = (f | F_KNOWN) & (~F_PLUGGED)
+    if plugged {
+        nf = nf | F_PLUGGED
+    }
+    if (f & F_KNOWN) != 0 {
+        nf = nf + (1 << CHANGES_SHIFT)
+    }
+    hda_ctrl.s(state, hda_base.S_JACK_FLAGS, nf)
+    if (f & F_ARMED) != 0 {
+        apply(state, plugged)
+    }
+}
+
+fn hp_pin_nid(state: u64) -> u64 {
+    return hda_ctrl.g(state, hda_base.S_JACK_PIN)
+}
+
+fn is_routed(state: u64) -> u64 {
+    return flags(state) & F_ARMED
+}
+
+fn is_plugged(state: u64) -> u64 {
+    return (flags(state) & F_PLUGGED) >> 1
+}
+
+fn change_count(state: u64) -> u64 {
+    return flags(state) >> CHANGES_SHIFT
+}

@@ -187,7 +187,7 @@ try:
     if attempt:
         if attempt > 1:
             say("       (on attempt %d, earlier ones lost keys)" % attempt)
-        ok("signed in as justin, the desktop runs as uid=1000")
+        ok("signed in as tester, the desktop runs as uid=1000")
     else:
         bad("sign-in failed")
         say("       " + " / ".join(

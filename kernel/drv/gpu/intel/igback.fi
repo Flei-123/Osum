@@ -1,14 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import drv.gpu.intel.probe
 import serial
-import lib.kstate
 import gfx.fb
 import gpu.intel.backbuf
+import gpu.intel.fallback
 import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
+import drv.gpu.intel.igcursor
+import drv.gpu.intel.igfallback
+import drv.gpu.intel.igcrumb
+import gpu.intel.steps
 
 export { attach, hook, last, offs }
+
+const RUNNING_PRESENTS: u64 = 60
 
 static mut g_last: u64 = 0
 static mut g_offs: u64 = 0
@@ -17,6 +24,7 @@ static mut s_ok: [u8; 17] = "intelgpuback: ok\0"
 static mut s_skip: [u8; 26] = "intelgpuback: unavailable\0"
 static mut s_off: [u8; 18] = "intelgpuback: off\0"
 static mut s_stuck: [u8; 20] = "intelgpuback: stuck\0"
+static mut s_nopres: [u8; 27] = "intelgpuback: no present\0\0\0"
 
 fn last() -> u64 {
     return g_last
@@ -53,7 +61,11 @@ fn front_cached(state: u64) -> bool {
     return fb.wc(state) == 0 && !fb.uncached(state)
 }
 
-fn leave(state: u64, copy: bool) {
+fn leave(state: u64, copy: bool, reason: u64) {
+    igfallback.clear_hook()
+    igfallback.trigger(reason)
+    let dead: bool = reason == fallback.R_MMIO_DEAD || reason == fallback.R_CURSOR_MMIO
+    igcursor.shutdown_on_fallback(dead)
     if copy {
         igflip.copy_words(fb.addr(state), igflip.back_addr(), front_bytes(state))
         igflush.sync(fb.addr(state), front_bytes(state), front_cached(state))
@@ -61,6 +73,10 @@ fn leave(state: u64, copy: bool) {
     fb.ext_detach(state)
     g_offs = g_offs + 1
     say((&s_off[0]) as u64)
+}
+
+fn on_external_fallback(state: u64, reason: u64) {
+    leave(state, igflip.draw_is_back(), reason)
 }
 
 fn drawn_cached(state: u64) -> bool {
@@ -71,20 +87,46 @@ fn drawn_cached(state: u64) -> bool {
 }
 
 fn present(state: u64) -> u64 {
+    if igfallback.active() {
+        leave(state, igflip.draw_is_back(), igfallback.reason())
+        return backbuf.C_OFF
+    }
     igflush.sync(draw_addr(state), front_bytes(state), drawn_cached(state))
+    if igflip.bb_presented() == 0 {
+        igcrumb.step(state, steps.S_FIRST_PRESENT)
+    }
     let c: u64 = igflip.commit()
     g_last = c
-    if c == backbuf.C_OFF_COPY {
-        leave(state, true)
+    if c == backbuf.C_PRESENTED && igflip.bb_presented() == RUNNING_PRESENTS {
+        igcrumb.step(state, steps.S_RUNNING)
+    }
+    if c == backbuf.C_MMIO_DEAD_COPY {
+        leave(state, true, fallback.R_MMIO_DEAD)
+    } else if c == backbuf.C_MMIO_DEAD {
+        leave(state, false, fallback.R_MMIO_DEAD)
+    } else if c == backbuf.C_OFF_COPY {
+        leave(state, true, fallback.R_FLIP_TIMEOUT)
     } else if c == backbuf.C_OFF {
-        leave(state, false)
+        leave(state, false, fallback.R_FLIP_TIMEOUT)
     } else if c == backbuf.C_STUCK {
         say((&s_stuck[0]) as u64)
+        leave(state, igflip.draw_is_back(), fallback.R_FLIP_STUCK)
     }
     return c
 }
 
+// No fb.flip reached the hook within the fb watchdog window: the plane still scans out the old front buffer. Copy what
+// the WM drew back to the front and drop the back buffer (fallback_reason=no_present).
+fn abort(state: u64) {
+    say((&s_nopres[0]) as u64)
+    leave(state, igflip.draw_is_back(), fallback.R_NO_PRESENT)
+}
+
 fn hook(state: u64, op: u64) -> u64 {
+    if op == fb.EXT_ABORT {
+        abort(state)
+        return 0
+    }
     if op == fb.EXT_DRAW {
         return draw_addr(state)
     }
@@ -95,14 +137,17 @@ fn hook(state: u64, op: u64) -> u64 {
 }
 
 fn attach(state: u64) -> bool {
-    if !kstate.mode_on(state, kstate.M_INTELGPUBACK) {
+    if !probe.back_wanted(state) {
         return false
     }
-    if !igflip.ready() || !fb.ext_attach(state, hook as u64) {
+    if igfallback.active() || !igflip.ready() || !fb.ext_attach(state, hook as u64) {
+        igcursor.shutdown_on_fallback(igfallback.is_mmio_dead())
         say((&s_skip[0]) as u64)
         return false
     }
+    igcrumb.step(state, steps.S_ATTACH)
     igflip.arm()
+    igfallback.set_hook(on_external_fallback as u64)
     say((&s_ok[0]) as u64)
     return true
 }

@@ -16,7 +16,7 @@ PORT_BASE=${STOREOFFLINE_PORT:-19500}
 MUT="$OUT/mutant"
 mkdir -p "$MUT/bin"
 cp -a kernel/user "$MUT/user"
-python3 -I - "$MUT/user/store.fi" <<'PY'
+python3 -I - "$MUT/user/store/stlist.fi" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()

@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.drm.drmgem
+import gfx.drm.virtgpu.vgcmd
+import sync.vgpulock
+
+export { res_id, ctx_id, ensure_ctx, mark, is_res, slot_of_shm, owner_of, attach, sweep, client_gone }
+
+const RES_BASE: u64 = 0x1000
+const CTX_BASE: u64 = 0x40
+const MAX_CLIENTS: u64 = 16
+
+static mut res_owner: [u64; 256] = [0 as u64; 256]
+static mut res_mask: [u64; 256] = [0 as u64; 256]
+static mut ctx_live: [u64; 16] = [0 as u64; 16]
+
+fn res_id(slot: u64) -> u64 {
+    return RES_BASE + slot
+}
+
+fn ctx_id(client: u64) -> u64 {
+    return CTX_BASE + client
+}
+
+fn ensure_ctx(state: u64, client: u64) -> bool {
+    if client < 1 || client > MAX_CLIENTS {
+        return false
+    }
+    if ctx_live[(client - 1) as usize] != 0 {
+        return true
+    }
+    if !vgcmd.ctx_create(state, ctx_id(client)) {
+        return false
+    }
+    ctx_live[(client - 1) as usize] = 1
+    return true
+}
+
+fn mark(slot: u64, client: u64) {
+    res_owner[slot as usize] = client
+    res_mask[slot as usize] = 0
+}
+
+fn is_res(slot: u64, client: u64) -> bool {
+    return res_owner[slot as usize] == client && drmgem.owner_of(slot) == client
+}
+
+fn owner_of(slot: u64) -> u64 {
+    return res_owner[slot as usize]
+}
+
+fn slot_of_shm(shm: u64) -> u64 {
+    var slot: u64 = 0
+    while slot < drmgem.MAX_GEM {
+        let o: u64 = res_owner[slot as usize]
+        if o != 0 && drmgem.owner_of(slot) == o && drmgem.shm_of(slot) == shm {
+            return slot
+        }
+        slot = slot + 1
+    }
+    return drmgem.NONE
+}
+
+fn attach(state: u64, client: u64, slot: u64) -> bool {
+    let bit: u64 = 1 << (client - 1)
+    if (res_mask[slot as usize] & bit) != 0 {
+        return true
+    }
+    if !vgcmd.ctx_attach(state, ctx_id(client), res_id(slot)) {
+        return false
+    }
+    res_mask[slot as usize] = res_mask[slot as usize] | bit
+    return true
+}
+
+fn sweep(state: u64) {
+    let held: u64 = vgpulock.enter(state)
+    sweep_locked(state)
+    vgpulock.leave(state, held)
+}
+
+fn sweep_locked(state: u64) {
+    var slot: u64 = 0
+    while slot < drmgem.MAX_GEM {
+        let o: u64 = res_owner[slot as usize]
+        if o != 0 && drmgem.owner_of(slot) != o {
+            let _u: bool = vgcmd.res_unref(state, res_id(slot))
+            res_owner[slot as usize] = 0
+            res_mask[slot as usize] = 0
+        }
+        slot = slot + 1
+    }
+}
+
+fn forget_client(client: u64) {
+    let bit: u64 = 1 << (client - 1)
+    var slot: u64 = 0
+    while slot < drmgem.MAX_GEM {
+        if (res_mask[slot as usize] & bit) != 0 {
+            res_mask[slot as usize] = res_mask[slot as usize] - bit
+        }
+        slot = slot + 1
+    }
+}
+
+fn client_gone(state: u64, client: u64) {
+    let held: u64 = vgpulock.enter(state)
+    client_gone_locked(state, client)
+    vgpulock.leave(state, held)
+}
+
+fn client_gone_locked(state: u64, client: u64) {
+    sweep(state)
+    if client < 1 || client > MAX_CLIENTS {
+        return
+    }
+    forget_client(client)
+    if ctx_live[(client - 1) as usize] != 0 {
+        let _d: bool = vgcmd.ctx_destroy(state, ctx_id(client))
+        ctx_live[(client - 1) as usize] = 0
+    }
+}

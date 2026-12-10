@@ -9,11 +9,13 @@ SCALES=${SCALE:-"1 2"}
 PROGS="desktop taskbar settings launcher explorer netview taskmgr edit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq notify"
 cat > "$TMPD/script.txt" <<'SEOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
-warte 6
-klick 300,200
-warte 2
+warte 4
+taste meta_l
+warte 5
+tippe terminal
+warte 3
 taste ret
-warte 1
+warte 12
 tippe notify ev+ jack
 taste ret
 warte 2
@@ -24,7 +26,7 @@ warte 4
 foto 02-center
 SEOF
 run_one() {
-    bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=$SCALE tafel=nein progs="$PROGS" \
+    bash tools/design/eh6.sh "$TMPD/$1" res=1280x800 accel=kvm uiscale=$SCALE tafel=nein progs="$PROGS" moreprogs=term \
         drehbuch="$TMPD/script.txt" tbextra="$2" > "$TMPD/$1.log" 2>&1
 }
 STATUS=0

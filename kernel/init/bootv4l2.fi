@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvcap
+import drv.video.uvc.uvgrab
+import drv.video.v4l2.v4l2dev
+import drv.video.v4l2.v4l2ioctl
+import drv.video.v4l2.v4l2uapi
+import lib.errno
+import libc.octets
+import serial
+import usb.usb
+import drv.video.uvc.uvstream
+import diag.cmdopt
+
+export { run }
+
+// Boot word `uvcstream`: drives the V4L2 layer through v4l2ioctl.run like an application would (kernel buffers
+// instead of user pointers) and prints `v4l2: t<step> <a> <b> <c>` lines for tools/uvc/qemu.sh. Step numbers are
+// listed in tools/uvc/README.md.
+const IOC_RW: u64 = 3
+const COLLECT_SPINS: u64 = 400000 // about 45 s of pumping, far above the 60 frames a healthy camera needs
+const PUMP_US: u64 = 100
+const FRAMES_YUYV: u64 = 60
+const FRAMES_SWITCH: u64 = 10
+const FRAMES_UNPLUG: u64 = 3
+const BUFFERS: u64 = 4
+const UNPLUG_FACTOR: u64 = 8
+
+static mut kbuf: [u8; 256] = [0 as u8; 256]
+static mut s_line: [u8; 8] = "v4l2: t\0"
+static mut s_sp: [u8; 2] = " \0"
+
+static mut got_frames: u64 = 0
+static mut got_same: u64 = 0
+static mut got_gaps: u64 = 0
+static mut got_bytes: u64 = 0
+static mut got_hash: u64 = 0
+static mut spin_limit: u64 = 0
+static mut w_spins: [u8; 9] = "uvcspins\0"
+static mut w_unplug: [u8; 10] = "uvcunplug\0"
+
+fn arg() -> u64 {
+    octets.zero((&kbuf[0]) as u64, 256)
+    return (&kbuf[0]) as u64
+}
+
+fn ioc(nr: u64, size: u64) -> u64 {
+    return (IOC_RW << 30) | (size << 16) | (v4l2uapi.IOC_TYPE << 8) | nr
+}
+
+fn rec(step: u64, a: u64, b: u64, c: u64) {
+    serial.puts((&s_line[0]) as u64)
+    serial.dec(step)
+    serial.puts((&s_sp[0]) as u64)
+    serial.dec(a)
+    serial.puts((&s_sp[0]) as u64)
+    serial.dec(b)
+    serial.puts((&s_sp[0]) as u64)
+    serial.hex(c)
+    serial.nl()
+}
+
+fn buf_arg(index: u64) -> u64 {
+    let a: u64 = arg()
+    v4l2uapi.wr32(a, 0, index)
+    v4l2uapi.wr32(a, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 60, v4l2uapi.MEMORY_MMAP)
+    return a
+}
+
+fn queue(state: u64, index: u64) -> u64 {
+    return v4l2ioctl.run(state, ioc(v4l2uapi.NR_QBUF, v4l2uapi.SIZE_BUFFER), buf_arg(index))
+}
+
+fn type_arg() -> u64 {
+    let a: u64 = arg()
+    v4l2uapi.wr32(a, 0, v4l2uapi.BUF_TYPE_CAPTURE)
+    return a
+}
+
+// REQBUFS + QBUF of every buffer + STREAMON; returns the sum of the errors.
+fn begin_stream(state: u64) -> u64 {
+    var err: u64 = 0
+    let a: u64 = arg()
+    v4l2uapi.wr32(a, 0, BUFFERS)
+    v4l2uapi.wr32(a, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 8, v4l2uapi.MEMORY_MMAP)
+    err = err + v4l2ioctl.run(state, ioc(v4l2uapi.NR_REQBUFS, v4l2uapi.SIZE_REQBUFS), a)
+    var b: u64 = 0
+    while b < BUFFERS {
+        err = err + queue(state, b)
+        b = b + 1
+    }
+    return err + v4l2ioctl.run(state, ioc(v4l2uapi.NR_STREAMON, v4l2uapi.SIZE_INT), type_arg())
+}
+
+fn end_stream(state: u64) -> u64 {
+    var err: u64 = v4l2ioctl.run(state, ioc(v4l2uapi.NR_STREAMOFF, v4l2uapi.SIZE_INT), type_arg())
+    let a: u64 = arg()
+    v4l2uapi.wr32(a, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 8, v4l2uapi.MEMORY_MMAP)
+    err = err + v4l2ioctl.run(state, ioc(v4l2uapi.NR_REQBUFS, v4l2uapi.SIZE_REQBUFS), a)
+    return err
+}
+
+// One finished frame: statistics against the first frame of the run, then the buffer goes back to the driver.
+fn take_frame(state: u64, a: u64, last_seq: u64) {
+    let idx: u64 = v4l2uapi.rd32(a, 0)
+    let used: u64 = v4l2uapi.rd32(a, 8)
+    let seq: u64 = v4l2uapi.rd32(a, 56)
+    let hash: u64 = uvgrab.fnv(uvcap.bg(state, idx, uvcap.B_ADDR), used)
+    if got_frames == 0 {
+        got_hash = hash
+        got_bytes = used
+    } else {
+        if hash == got_hash {
+            got_same = got_same + 1
+        }
+        if seq != last_seq + 1 {
+            got_gaps = got_gaps + 1
+        }
+    }
+    got_frames = got_frames + 1
+    let _q: u64 = queue(state, idx)
+}
+
+// Dequeue `want` frames; statistics land in the got_* cells. Stops on an error other than "nothing ready".
+fn collect(state: u64, want: u64) -> u64 {
+    got_frames = 0
+    got_same = 0
+    got_gaps = 0
+    var last_seq: u64 = 0
+    var spin: u64 = 0
+    var r: u64 = 0
+    while got_frames < want && spin < spin_limit {
+        uvstream.pump_wait(state, PUMP_US)
+        let a: u64 = buf_arg(0)
+        r = v4l2ioctl.run(state, ioc(v4l2uapi.NR_DQBUF, v4l2uapi.SIZE_BUFFER), a)
+        if r == 0 {
+            let seq: u64 = v4l2uapi.rd32(a, 56)
+            take_frame(state, a, last_seq)
+            last_seq = seq
+        } else if r != errno.E_AGAIN {
+            return r
+        }
+        spin = spin + 1
+    }
+    return 0
+}
+
+fn report_run(step: u64, err: u64) {
+    rec(step, got_frames, got_same, got_hash)
+    rec(step + 1, got_gaps, got_bytes, err)
+}
+
+fn probe_formats(state: u64) {
+    let a: u64 = arg()
+    rec(2, v4l2ioctl.run(state, ioc(v4l2uapi.NR_QUERYCAP, v4l2uapi.SIZE_QUERYCAP), a), v4l2uapi.rd32(a, 84),
+        v4l2uapi.rd32(a, 88))
+    var n: u64 = 0
+    var first: u64 = 0
+    var second: u64 = 0
+    while n < 8 {
+        let f: u64 = arg()
+        v4l2uapi.wr32(f, 0, n)
+        v4l2uapi.wr32(f, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+        if v4l2ioctl.run(state, ioc(v4l2uapi.NR_ENUM_FMT, v4l2uapi.SIZE_FMTDESC), f) != 0 {
+            break
+        }
+        if n == 0 {
+            first = v4l2uapi.rd32(f, 44)
+        }
+        if n == 1 {
+            second = v4l2uapi.rd32(f, 44)
+        }
+        n = n + 1
+    }
+    rec(3, n, first, second)
+}
+
+fn probe_sizes(state: u64, fourcc: u64) {
+    var n: u64 = 0
+    var w0: u64 = 0
+    var w1: u64 = 0
+    while n < 8 {
+        let f: u64 = arg()
+        v4l2uapi.wr32(f, 0, n)
+        v4l2uapi.wr32(f, 4, fourcc)
+        if v4l2ioctl.run(state, ioc(v4l2uapi.NR_ENUM_FRAMESIZES, v4l2uapi.SIZE_FRMSIZE), f) != 0 {
+            break
+        }
+        if n == 0 {
+            w0 = v4l2uapi.rd32(f, 12)
+        }
+        if n == 1 {
+            w1 = v4l2uapi.rd32(f, 12)
+        }
+        n = n + 1
+    }
+    rec(4, n, w0, w1)
+}
+
+// S_FMT for a pixel format and size, then read the format back; reports step 5.
+fn select_format(state: u64, fourcc: u64, w: u64, h: u64) -> u64 {
+    let a: u64 = arg()
+    v4l2uapi.wr32(a, 0, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 8, w)
+    v4l2uapi.wr32(a, 12, h)
+    v4l2uapi.wr32(a, 16, fourcc)
+    let err: u64 = v4l2ioctl.run(state, ioc(v4l2uapi.NR_S_FMT, v4l2uapi.SIZE_FORMAT), a)
+    rec(5, err, (v4l2uapi.rd32(a, 8) << 16) | v4l2uapi.rd32(a, 12), v4l2uapi.rd32(a, 16))
+    return err
+}
+
+fn first_format(state: u64, index: u64) -> u64 {
+    let f: u64 = arg()
+    v4l2uapi.wr32(f, 0, index)
+    v4l2uapi.wr32(f, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+    let _r: u64 = v4l2ioctl.run(state, ioc(v4l2uapi.NR_ENUM_FMT, v4l2uapi.SIZE_FMTDESC), f)
+    return v4l2uapi.rd32(f, 44)
+}
+
+// Counter-proofs: calls the V4L2 contract refuses must fail with the right errno.
+fn contract_checks(state: u64) {
+    var bad: u64 = 0
+    if v4l2ioctl.run(state, ioc(v4l2uapi.NR_QBUF, v4l2uapi.SIZE_BUFFER), buf_arg(BUFFERS + 3)) == errno.E_INVAL {
+        bad = bad + 1
+    }
+    let a: u64 = arg()
+    v4l2uapi.wr32(a, 0, BUFFERS)
+    v4l2uapi.wr32(a, 4, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(a, 8, v4l2uapi.MEMORY_MMAP)
+    if v4l2ioctl.run(state, ioc(v4l2uapi.NR_REQBUFS, v4l2uapi.SIZE_REQBUFS), a) == errno.E_BUSY {
+        bad = bad + 1
+    }
+    let f: u64 = arg()
+    v4l2uapi.wr32(f, 0, v4l2uapi.BUF_TYPE_CAPTURE)
+    v4l2uapi.wr32(f, 8, 160)
+    v4l2uapi.wr32(f, 12, 120)
+    v4l2uapi.wr32(f, 16, v4l2uapi.PIX_YUYV)
+    if v4l2ioctl.run(state, ioc(v4l2uapi.NR_S_FMT, v4l2uapi.SIZE_FORMAT), f) == errno.E_BUSY {
+        bad = bad + 1
+    }
+    let w: u64 = arg()
+    if v4l2ioctl.run(state, ioc(v4l2uapi.NR_QUERYCAP, v4l2uapi.SIZE_QUERYCAP + 4), w) == errno.E_NOTTY {
+        bad = bad + 1
+    }
+    rec(6, bad, 0, 0)
+}
+
+// Poll: empty right after STREAMON, readable once a frame completed.
+fn poll_check(state: u64) {
+    let before: u64 = v4l2dev.poll_bits(state)
+    var spin: u64 = 0
+    while v4l2dev.poll_bits(state) == 0 && spin < spin_limit {
+        uvstream.pump_wait(state, PUMP_US)
+        spin = spin + 1
+    }
+    rec(8, before, v4l2dev.poll_bits(state), 0)
+}
+
+// Unplug while streaming: the gate removes the camera after step 12 shows up; the stream must end with ENODEV and
+// an error poll mask, and the descriptor must still close cleanly.
+fn unplug_phase(state: u64) {
+    let err: u64 = begin_stream(state)
+    let c: u64 = collect(state, FRAMES_UNPLUG)
+    rec(12, err, c, got_frames)
+    var r: u64 = 0
+    var spin: u64 = 0
+    while r != errno.E_NODEV && spin < spin_limit * UNPLUG_FACTOR {
+        usb.poll(state)
+        usb.hotplug_work(state)
+        uvstream.pump_wait(state, PUMP_US)
+        r = v4l2ioctl.run(state, ioc(v4l2uapi.NR_DQBUF, v4l2uapi.SIZE_BUFFER), buf_arg(0))
+        if r == 0 {
+            let _q: u64 = queue(state, v4l2uapi.rd32((&kbuf[0]) as u64, 0))
+        }
+        spin = spin + 1
+    }
+    rec(13, r, v4l2dev.poll_bits(state), 0)
+    v4l2dev.release_dev(state)
+    rec(14, numeric_bool(v4l2dev.present(state)), uvcap.g(state, uvcap.S_NBUF), 0)
+}
+
+fn numeric_bool(b: bool) -> u64 {
+    if b {
+        return 1
+    }
+    return 0
+}
+
+fn run(state: u64) {
+    let open_err: u64 = v4l2dev.open_dev(state)
+    rec(1, open_err, 0, 0)
+    if open_err != 0 {
+        return
+    }
+    spin_limit = cmdopt.number(state, (&w_spins[0]) as u64, COLLECT_SPINS)
+    probe_formats(state)
+    let yuyv: u64 = first_format(state, 0)
+    probe_sizes(state, yuyv)
+    let err: u64 = begin_stream(state)
+    rec(7, err, 0, 0)
+    poll_check(state)
+    let c1: u64 = collect(state, FRAMES_YUYV)
+    report_run(9, c1)
+    contract_checks(state)
+    rec(11, end_stream(state), 0, 0)
+    switch_phase(state)
+    if cmdopt.number(state, (&w_unplug[0]) as u64, 0) != 0 {
+        unplug_phase(state)
+    } else {
+        v4l2dev.release_dev(state)
+    }
+}
+
+// Format switches while the device stays open: MJPEG, then a smaller YUYV frame.
+fn switch_phase(state: u64) {
+    let mjpeg: u64 = first_format(state, 1)
+    let yuyv: u64 = first_format(state, 0)
+    if select_format(state, mjpeg, 160, 120) == 0 && begin_stream(state) == 0 {
+        let c: u64 = collect(state, FRAMES_SWITCH)
+        report_run(20, c)
+    }
+    let _e: u64 = end_stream(state)
+    if select_format(state, yuyv, 80, 60) == 0 && begin_stream(state) == 0 {
+        let c2: u64 = collect(state, FRAMES_SWITCH)
+        report_run(30, c2)
+    }
+    let _e2: u64 = end_stream(state)
+    let _s: u64 = select_format(state, yuyv, 160, 120)
+}

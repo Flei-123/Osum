@@ -10,5 +10,6 @@ struct dmi_system_id { int (*callback)(const struct dmi_system_id *); const char
 #define DMI_EXACT_MATCH(a, b) { .slot = a, .substr = b }
 const char *dmi_get_system_info(int field);
 int dmi_check_system(const struct dmi_system_id *list);
+const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list);
 bool dmi_match(enum dmi_field f, const char *str);
 #endif

@@ -11,7 +11,7 @@ sys.path.insert(0, HIER)
 from gegenstelle import (Zugangspunkt, build_eapol, set_eapol_mic,
                          aes_wrap, gtk_kde, pmk_aus_psk, ptk_ableiten,
                          h, u, ip2i, MIC_OFFSET)
-from path_run import build_beacon, build_handshake
+from e2e_path import build_beacon, build_handshake
 
 ORAKEL = os.environ.get('ORAKEL',
                         os.path.join(HIER, '..', '..', '.probe', 'worakel'))

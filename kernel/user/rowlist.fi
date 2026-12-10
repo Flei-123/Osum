@@ -1,26 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import fuiscene
 import fuiapp.hostkey
+// Rows scroll by pixels inside a fuiscene pane (fui.viewport: touchpad, wheel and rubber band come with it). Only the rows that
+// intersect the view are built; two spacers keep the pane as tall as the whole list so the scroll range stays true.
 export {
     SLOTS, NONE, set_text, open, count, set_count, top, sel, set_sel, built, visible,
-    pick, key, wheel_poll, row_cb, scroll_to, key_of_row,
+    pick, key, follow, row_cb, scroll_to, key_of_row,
 }
 
-const SLOTS: u64 = 4
+// One pane slot per list; the last pane slot belongs to the root scroll of the window.
+const SLOTS: u64 = 2
 const MAXV: u64 = 64
 const NONE: u64 = 4294967295
-const WHEEL_STEP: u64 = 3
 
-static mut v_n: [u64; 4] = [0 as u64; 4]
-static mut v_top: [u64; 4] = [0 as u64; 4]
-static mut v_sel: [u64; 4] = [4294967295 as u64; 4]
-static mut v_rowh: [u64; 4] = [24 as u64; 4]
-static mut v_view: [u64; 4] = [0 as u64; 4]
-static mut v_built: [u64; 4] = [0 as u64; 4]
-static mut v_key0: [u64; 4] = [0 as u64; 4]
-static mut v_open: [u64; 4] = [0 as u64; 4]
+static mut v_n: [u64; 2] = [0 as u64; 2]
+static mut v_top: [u64; 2] = [0 as u64; 2]
+static mut v_sel: [u64; 2] = [4294967295 as u64; 2]
+static mut v_rowh: [u64; 2] = [24 as u64; 2]
+static mut v_view: [u64; 2] = [0 as u64; 2]
+static mut v_built: [u64; 2] = [0 as u64; 2]
+static mut v_key0: [u64; 2] = [0 as u64; 2]
+static mut v_open: [u64; 2] = [0 as u64; 2]
 static mut text_mem: [u8; 8] = [0 as u8; 8]
-static mut wheel_seen: u64 = 0
 
 fn text_slot() -> *mut fn(u64, u64) -> u64 {
     return ((&text_mem[0 as usize]) as u64) as *mut fn(u64, u64) -> u64
@@ -68,18 +69,64 @@ fn open(parent: usize, slot: u64, key0: u64, w: u64, h: u64, row_h: u64) -> usiz
     v_key0[(slot) as usize] = key0
     v_open[(slot) as usize] = 1
     clamp(slot)
-    let col: usize = fuiscene.column(parent)
-    fuiscene.set_gap(col, 0)
-    fuiscene.set_size(col, w, view * row_h)
-    var built_n: u64 = 0
-    while built_n < view && v_top[(slot) as usize] + built_n < v_n[(slot) as usize] {
-        let row: u64 = v_top[(slot) as usize] + built_n
-        let _t: usize = fuiscene.ftile_left(col, key0 + built_n, text_of(slot, row), 0, row_h,
-            (slot << 32) | row, row_cb)
-        built_n = built_n + 1
+    let col: usize = fuiscene.pane_open_sized(parent, slot, fuiscene.sp(w), fuiscene.sp(view * row_h))
+    if col == fuiscene.NONE {
+        return fuiscene.NONE
     }
-    v_built[(slot) as usize] = built_n
+    fuiscene.set_gap(col, 0)
+    fuiscene.pane_set_own_reveal(slot, true)
+    let first: u64 = window_first(slot)
+    let end: u64 = window_end(slot, first)
+    if first > 0 {
+        let _a: usize = fuiscene.space(col, 1, first * row_h)
+    }
+    var row: u64 = first
+    while row < end {
+        let _t: usize = fuiscene.ftile_left(col, key0 + (row - first), text_of(slot, row), 0, row_h, (slot << 32) | row, row_cb)
+        row = row + 1
+    }
+    if end < v_n[(slot) as usize] {
+        let _b: usize = fuiscene.space(col, 1, (v_n[(slot) as usize] - end) * row_h)
+    }
+    v_top[(slot) as usize] = first
+    v_built[(slot) as usize] = end - first
     return col
+}
+
+// First row that still shows a pixel at the pane's current offset.
+fn window_first(slot: u64) -> u64 {
+    var first: u64 = fuiscene.pane_offset_pt(slot) / v_rowh[(slot) as usize]
+    if first >= v_n[(slot) as usize] {
+        first = max_top(slot)
+    }
+    return first
+}
+
+// One past the last row that shows a pixel; a row cut by the bottom edge counts, so the partial row is there while scrolling.
+fn window_end(slot: u64, first: u64) -> u64 {
+    let rh: u64 = v_rowh[(slot) as usize]
+    let bottom: u64 = fuiscene.pane_offset_pt(slot) + v_view[(slot) as usize] * rh
+    var end: u64 = (bottom + rh - 1) / rh
+    if end > first + MAXV + 1 {
+        end = first + MAXV + 1
+    }
+    if end > v_n[(slot) as usize] {
+        end = v_n[(slot) as usize]
+    }
+    return end
+}
+
+// Called every frame: the pane moves by pixels on its own, so only a change of the built rows needs a rebuild.
+fn follow(slot: u64) -> bool {
+    if slot >= SLOTS || v_open[(slot) as usize] == 0 {
+        return false
+    }
+    let first: u64 = window_first(slot)
+    if first == v_top[(slot) as usize] && window_end(slot, first) == first + v_built[(slot) as usize] {
+        return false
+    }
+    fuiscene.refresh()
+    return true
 }
 
 fn count(slot: u64) -> u64 {
@@ -121,19 +168,13 @@ fn scroll_to(slot: u64, t: u64) {
     if nt > mt {
         nt = mt
     }
-    if nt != v_top[(slot) as usize] {
-        v_top[(slot) as usize] = nt
-        fuiscene.refresh()
-    }
+    fuiscene.pane_scroll_to_pt(slot, nt * v_rowh[(slot) as usize])
+    fuiscene.refresh()
 }
 
 fn reveal(slot: u64, row: u64) {
-    let view: u64 = v_view[(slot) as usize]
-    if row < v_top[(slot) as usize] {
-        scroll_to(slot, row)
-    } else if row >= v_top[(slot) as usize] + view {
-        scroll_to(slot, row + 1 - view)
-    }
+    let rh: u64 = v_rowh[(slot) as usize]
+    let _s: bool = fuiscene.pane_ensure_pt(slot, row * rh, rh)
 }
 
 fn set_sel(slot: u64, row: u64) {
@@ -212,88 +253,21 @@ fn key(slot: u64, k: u64) -> bool {
     return true
 }
 
-fn wheel_poll(slot: u64) -> bool {
-    if slot >= SLOTS || v_open[(slot) as usize] == 0 || v_built[(slot) as usize] == 0 {
-        return false
-    }
-    let sq: u64 = fuiscene.wheel_seq()
-    if sq == wheel_seen {
-        return false
-    }
-    let first: usize = fuiscene.node_of_key(v_key0[(slot) as usize])
-    if first == fuiscene.NONE {
-        return false
-    }
-    let x: u64 = fuiscene.wheel_x()
-    let y: u64 = fuiscene.wheel_y()
-    let lx: u64 = fuiscene.node_x(first)
-    let ly: u64 = fuiscene.node_y(first)
-    let lw: u64 = fuiscene.node_w(first)
-    let lh: u64 = fuiscene.node_h(first) * v_built[(slot) as usize]
-    if x < lx || x >= lx + lw || y < ly || y >= ly + lh {
-        return false
-    }
-    wheel_seen = sq
-    let d: i64 = fuiscene.wheel_n()
-    var step: u64 = 0
-    if d > 0 {
-        step = (d as u64) * WHEEL_STEP
-        if step > v_top[(slot) as usize] {
-            scroll_to(slot, 0)
-        } else {
-            scroll_to(slot, v_top[(slot) as usize] - step)
-        }
-    } else if d < 0 {
-        step = ((0 - d) as u64) * WHEEL_STEP
-        scroll_to(slot, v_top[(slot) as usize] + step)
-    }
-    return true
-}
-
 fn row_cb(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
     let slot: u64 = ud >> 32
     let row: u64 = ud & 4294967295
     let s: u64 = fuiscene.sp(1)
     let selected: bool = v_sel[(slot) as usize] == row
     if selected {
-        fuiscene.cv_round(x, y, w, h, 4 * s, fuiscene.R_FIELD)
-        fuiscene.cv_round(x + 2 * s, y + h / 2 - 7 * s, 3 * s, 14 * s, 2 * s, fuiscene.R_ACCENT)
+        fuiscene.cv_round(x, y, w, h, fuiscene.rtok(4), fuiscene.R_FIELD)
+        fuiscene.cv_round(x + 2 * s, y + h / 2 - 7 * s, 3 * s, 14 * s, fuiscene.rtok(2), fuiscene.R_ACCENT)
     }
     if (st & fuiscene.TS_FOCUS) != 0 {
-        fuiscene.cv_ring(x, y, w, h, 4 * s, fuiscene.R_ACCENT)
+        fuiscene.cv_ring(x, y, w, h, fuiscene.rtok(4), fuiscene.R_ACCENT)
     }
     var room: u64 = 0
     if w > 36 * s {
         room = w - 36 * s
     }
     fuiscene.text_role(x + 18 * s, y + h / 2 + 5 * s, room, text_of(slot, row), 13 * s, selected, fuiscene.R_TEXT)
-    thumb_paint(slot, row, x, y, w, h)
-}
-
-fn thumb_paint(slot: u64, row: u64, x: u64, y: u64, w: u64, h: u64) {
-    let n: u64 = v_n[(slot) as usize]
-    let view: u64 = v_view[(slot) as usize]
-    if n <= view {
-        return
-    }
-    let s: u64 = fuiscene.sp(1)
-    let track: u64 = view * h
-    var th: u64 = track * view / n
-    if th < 16 * s {
-        th = 16 * s
-    }
-    let ty: u64 = v_top[(slot) as usize] * (track - th) / (n - view)
-    let r0: u64 = (row - v_top[(slot) as usize]) * h
-    let r1: u64 = r0 + h
-    var a: u64 = ty
-    if a < r0 {
-        a = r0
-    }
-    var b: u64 = ty + th
-    if b > r1 {
-        b = r1
-    }
-    if a < b {
-        fuiscene.cv_round(x + w - 6 * s, y + (a - r0), 3 * s, b - a, s, fuiscene.R_MUTED)
-    }
 }

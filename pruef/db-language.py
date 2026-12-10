@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # pruef/db-language.py -- PUNKT 1: IST DIE OBERFLAECHE DEUTSCH?
 #
-# Justin sieht im Startmenue "Write and change text", "View files and
+# the Boss sieht im Startmenue "Write and change text", "View files and
 # folders", "Find and start programs and files" -- also die ENGLISCHEN
 # Saetze aus den INFO-Dateien der Buendel, obwohl locale/de/messages
 # die Schluessel `editor.info`, `explorer.info` und `launcher.info`

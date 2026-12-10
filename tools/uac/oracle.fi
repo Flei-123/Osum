@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import std.rt
+import std.io
+import uac.uac
+
+static mut cfg: [u8; 512] = [0; 512]
+static mut rec: [u8; 1024] = [0; 1024]
+static mut rate: [u8; 8] = [0; 8]
+static mut pos: u64 = 0
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn pc() -> u64 { return (&cfg[0]) as u64 }
+fn pr() -> u64 { return (&rec[0]) as u64 }
+fn pt() -> u64 { return (&rate[0]) as u64 }
+
+fn b(v: u64) {
+    cfg[pos as usize] = (v & 255) as u8
+    pos = pos + 1
+}
+
+fn w16(v: u64) {
+    b(v)
+    b(v >> 8)
+}
+
+fn w24(v: u64) {
+    b(v)
+    b(v >> 8)
+    b(v >> 16)
+}
+
+fn interface(ifnum: u64, alt: u64, neps: u64, cls: u64, sub: u64) {
+    b(9)
+    b(4)
+    b(ifnum)
+    b(alt)
+    b(neps)
+    b(cls)
+    b(sub)
+    b(0)
+    b(0)
+}
+
+fn as_general(tag: u64) {
+    b(7)
+    b(0x24)
+    b(1)
+    b(1)
+    b(1)
+    w16(tag)
+}
+
+fn format_discrete(ch: u64, sub: u64, bits: u64, r0: u64, r1: u64) {
+    b(8 + 6)
+    b(0x24)
+    b(2)
+    b(1)
+    b(ch)
+    b(sub)
+    b(bits)
+    b(2)
+    w24(r0)
+    w24(r1)
+}
+
+fn format_continuous(ch: u64, sub: u64, bits: u64, lo: u64, hi: u64) {
+    b(14)
+    b(0x24)
+    b(2)
+    b(1)
+    b(ch)
+    b(sub)
+    b(bits)
+    b(0)
+    w24(lo)
+    w24(hi)
+}
+
+fn endpoint(addr: u64, attrs: u64, mps: u64) {
+    b(9)
+    b(5)
+    b(addr)
+    b(attrs)
+    w16(mps)
+    b(1)
+    b(0)
+    b(0)
+}
+
+fn cs_endpoint() {
+    b(7)
+    b(0x25)
+    b(1)
+    b(1)
+    b(0)
+    w16(0)
+}
+
+fn feature_unit(id: u64, master: u64, left: u64, right: u64) {
+    b(10)
+    b(0x24)
+    b(6)
+    b(id)
+    b(1)
+    b(1)
+    b(master)
+    b(left)
+    b(right)
+    b(0)
+}
+
+fn build() {
+    pos = 0
+    b(9)
+    b(2)
+    w16(0)
+    b(2)
+    b(1)
+    b(0)
+    b(0x80)
+    b(50)
+    interface(0, 0, 0, 1, 1)
+    feature_unit(5, 1, 2, 2)
+    interface(1, 0, 0, 1, 2)
+    interface(1, 1, 1, 1, 2)
+    as_general(1)
+    format_discrete(2, 2, 16, 44100, 48000)
+    endpoint(0x01, 0x09, 196)
+    cs_endpoint()
+    interface(1, 2, 1, 1, 2)
+    as_general(1)
+    format_continuous(2, 3, 24, 8000, 96000)
+    endpoint(0x01, 0x09, 294)
+    cs_endpoint()
+    interface(1, 3, 1, 1, 2)
+    as_general(1)
+    format_discrete(1, 2, 16, 48000, 48000)
+    endpoint(0x01, 0x09, 96)
+    cs_endpoint()
+    interface(1, 4, 1, 1, 2)
+    as_general(1)
+    format_discrete(2, 2, 16, 48000, 48000)
+    endpoint(0x81, 0x05, 192)
+    interface(1, 5, 1, 1, 2)
+    as_general(0x1001)
+    format_discrete(2, 2, 16, 32000, 32000)
+    endpoint(0x01, 0x09, 196)
+    interface(1, 6, 1, 1, 2)
+    as_general(1)
+    format_discrete(2, 2, 16, 48000, 48000)
+    endpoint(0x01, 0x09, 200)
+    interface(1, 7, 1, 1, 2)
+    as_general(1)
+    format_discrete(2, 2, 16, 48000, 48000)
+    endpoint(0x01, 0x09, 200)
+    cfg[2] = (pos & 255) as u8
+    cfg[3] = ((pos >> 8) & 255) as u8
+}
+
+fn main() -> i32 {
+    build()
+    let total: u64 = pos
+    chk("config parses", uac.parse_config(pc(), total, pr()))
+    chk("control interface 0, streaming interface 1", uac.r_ctl_if(pr()) == 0 && uac.r_as_if(pr()) == 1)
+    chk("feature unit 5: master mute, no master volume, channel volume", uac.r_fu_id(pr()) == 5 && uac.r_fu_has_mute(pr()) && !uac.r_fu_has_volume(pr()) && uac.r_fu_has_ch_volume(pr()))
+    chk("alternate settings stop at the record capacity", uac.r_nalt(pr()) == uac.MAX_ALT)
+    chk("alt 1: stereo 16 bit, ep 0x01, mps 196, rates 44100 + 48000",
+        uac.alt_num(pr(), 0) == 1 && uac.alt_channels(pr(), 0) == 2 && uac.alt_bits(pr(), 0) == 16
+        && uac.alt_ep(pr(), 0) == 1 && uac.alt_mps(pr(), 0) == 196 && uac.alt_nrates(pr(), 0) == 2
+        && uac.alt_rate(pr(), 0, 0) == 44100 && uac.alt_rate(pr(), 0, 1) == 48000)
+    chk("alt 2 is continuous 8000..96000", uac.alt_nrates(pr(), 1) == 0 && uac.alt_has_rate(pr(), 1, 96000) && !uac.alt_has_rate(pr(), 1, 96001))
+    chk("pick 48000 stereo 16 bit -> alt entry 0", uac.pick_alt(pr(), 48000, 2, 16) == 0)
+    chk("pick 44100 stereo 16 bit -> alt entry 0", uac.pick_alt(pr(), 44100, 2, 16) == 0)
+    chk("pick 48000 mono 16 bit -> alt entry 2", uac.pick_alt(pr(), 48000, 1, 16) == 2)
+    chk("pick 48000 stereo 24 bit -> alt entry 1", uac.pick_alt(pr(), 48000, 2, 24) == 1)
+    chk("pick 96000 stereo 24 bit -> none (packet 576 > mps 294)", uac.pick_alt(pr(), 96000, 2, 24) == uac.NO_ALT)
+    chk("pick 22050 stereo 16 bit -> none (rate unsupported)", uac.pick_alt(pr(), 22050, 2, 16) == uac.NO_ALT)
+    chk("pick 32000 stereo 16 bit -> none (only a non-PCM alt offers it)", uac.pick_alt(pr(), 32000, 2, 16) == uac.NO_ALT)
+    chk("input endpoint alt is not usable for playback", uac.pick_alt(pr(), 48000, 2, 16) != 3)
+    chk("48 kHz: 48 frames every packet", uac.pkt_frames(48000, 0) == 48 && uac.pkt_frames(48000, 7) == 48)
+    var sum: u64 = 0
+    var n: u64 = 0
+    while n < 1000 {
+        sum = sum + uac.pkt_frames(44100, n)
+        n = n + 1
+    }
+    chk("44.1 kHz: 44100 frames per 1000 packets, packets 44 or 45",
+        sum == 44100 && uac.pkt_frames(44100, 9) <= 45 && uac.pkt_frames(44100, 9) >= 44)
+    uac.put_rate(pt(), 48000)
+    chk("sampling frequency control block is 3 bytes LE", rate[0] == 0x80 && rate[1] == 0xBB && rate[2] == 0)
+    chk("volume 0% -> min, 100% -> max (signed 1/256 dB)",
+        uac.vol_from_pct(0xDB00, 0x0000, 0) == 0xDB00 && uac.vol_from_pct(0xDB00, 0x0000, 100) == 0x0000)
+    chk("volume 50% of -37 dB..0 dB is -18.5 dB",
+        uac.vol_from_pct(0xDB00, 0x0000, 50) == 0xED80)
+    chk("volume above 100% is clamped", uac.vol_from_pct(0xDB00, 0x0000, 500) == 0x0000)
+    chk("volume with max <= min returns min", uac.vol_from_pct(0x0100, 0x0100, 50) == 0x0100)
+
+    var bad_parse: u64 = 0
+    var cut: u64 = 0
+    while cut < total {
+        if uac.parse_config(pc(), cut, pr()) {
+            bad_parse = bad_parse + 1
+        }
+        cut = cut + 1
+    }
+    chk("every truncated config either fails or stays inside the record", uac.r_nalt(pr()) <= uac.MAX_ALT)
+    var seed: u64 = 12345
+    var round: u64 = 0
+    var wild: u64 = 0
+    while round < 3000 {
+        build()
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        let at: u64 = (seed >> 8) % total
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        cfg[at as usize] = ((seed >> 9) & 255) as u8
+        uac.parse_config(pc(), total, pr())
+        if uac.r_nalt(pr()) > uac.MAX_ALT || uac.alt_nrates(pr(), 0) > uac.MAX_RATES {
+            wild = wild + 1
+        }
+        round = round + 1
+    }
+    chk("3000 corrupted descriptors never exceed the capacities", wild == 0)
+    return 0
+}

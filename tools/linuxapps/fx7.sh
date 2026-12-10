@@ -51,12 +51,13 @@ click_page_until() {
 }
 drag_select() {
     mon "mouse_move ${FX7_DRAGX0:--650} ${FX7_DRAGY0:--164}"; sleep 2
+    mon "mouse_move ${FX7_DRAGNUDGE:-40} 0"; sleep 2
     mon "mouse_button 1"; sleep 1
     mon "mouse_move ${FX7_DRAGDX:-245} 0"; sleep 2
     mon "mouse_button 0"; sleep 5
 }
 double_click_word() {
-    mon "mouse_move ${FX7_DBLDX:--210} 0"; sleep 2
+    mon "mouse_move ${FX7_DBLDX:--240} 0"; sleep 2
     mon "mouse_button 1"; mon "mouse_button 0"; mon "mouse_button 1"; mon "mouse_button 0"; sleep 5
 }
 select_popup() {

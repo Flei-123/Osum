@@ -225,8 +225,8 @@ grep -q 'K16_OFF' tools/kernel/memmap.py \
     || bad "K16 missing in tools/kernel/memmap.py"
 mkdir -p "$TMPD/kern"
 ( cd kernel && find . -name '*.fi' -exec cp --parents {} "$TMPD/kern/" \; )
-sed -i 's/^const K16_OFF: u64 = 0x49000$/const K16_OFF: u64 = 0x3F000/' "$TMPD/kern/lib/kstate.fi"
-grep -q '^const K16_OFF: u64 = 0x3F000' "$TMPD/kern/lib/kstate.fi" \
+sed -i 's/^const K16_OFF: u64 = 0x49000$/const K16_OFF: u64 = 0x3F000/' "$TMPD/kern/lib/"kstate/*.fi
+grep -q '^const K16_OFF: u64 = 0x3F000' "$TMPD/kern/lib/"kstate/*.fi \
     || bad "the control could not move K16_OFF at all"
 if python3 tools/kernel/memmap.py "$TMPD/kern" > "$TMPD/karte2.txt" 2>&1; then
     bad "CONTROL: at 0x3F000 (round K10, the font reader) the checker should have raised the alarm"

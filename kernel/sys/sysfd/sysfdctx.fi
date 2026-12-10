@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import lib.errno
+import sys.fdscope
+import fs.file
+import fs.fs
+import lib.kstate.ksproc
+import lib.kstate
+import sched.proc.procfault
+import sched.sched
+import sys.sysconst
+import sys.sysuser
+import fs.unixsock
+import sys.sysfd.sysfdbase
+import sys.sysfd.sysfdclose
+import sys.sysfd.sysfdnode
+import sys.sysfd.sysfdstream
+import sys.sysfd.sysfdsync
+
+fn do_pipe(state: u64, me: u64, out: u64) -> u64 {
+    return do_pipe_flags(state, me, out, 0)
+}
+
+fn do_pipe_flags(state: u64, me: u64, out: u64, flags: u64) -> u64 {
+    if !procfault.user_ok(state, me, out, 8) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    let p: u64 = file.pipe_new(state)
+    if p >= file.MAX_PIPES {
+        return sysuser.neg(errno.E_NFILE)
+    }
+    let rd: u64 = file.open_alloc(state, file.K_PIPER, p, 0)
+    if rd >= file.MAX_OPEN {
+        return sysuser.neg(errno.E_NFILE)
+    }
+    let wr: u64 = file.open_alloc(state, file.K_PIPEW, p, sysfdbase.O_WRONLY)
+    if wr >= file.MAX_OPEN {
+        fdscope.put(state, rd)
+        return sysuser.neg(errno.E_NFILE)
+    }
+    let fd0: u64 = file.fd_alloc(state, me, 0)
+    if fd0 >= file.MAX_FD {
+        fdscope.put(state, rd)
+        fdscope.put(state, wr)
+        return sysuser.neg(errno.E_MFILE)
+    }
+    file.fd_set(state, me, fd0, rd)
+    let fd1: u64 = file.fd_alloc(state, me, 0)
+    if fd1 >= file.MAX_FD {
+        file.fd_free(state, me, fd0)
+        fdscope.put(state, rd)
+        fdscope.put(state, wr)
+        return sysuser.neg(errno.E_MFILE)
+    }
+    file.fd_set(state, me, fd1, wr)
+    if (flags & sysfdbase.UB_O_CLOEXEC) != 0 {
+        cx_put(state, me, fd0, true)
+        cx_put(state, me, fd1, true)
+    }
+    if (flags & sysconst.UB_O_NONBLOCK) != 0 {
+        file.open_set_flags(state, rd, file.open_flags(state, rd) | sysconst.UB_O_NONBLOCK)
+        file.open_set_flags(state, wr, file.open_flags(state, wr) | sysconst.UB_O_NONBLOCK)
+    }
+    // Two `int`s, four octets each -- the shape Linux writes.
+    if !sysuser.put32(state, me, out, fd0) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if !sysuser.put32(state, me, out + 4, fd1) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return 0
+}
+
+// open("/dev/shm/NAME"): a descriptor on the named paged shm object (like memfd, but the object outlives it by the name's reference)
+fn open_devshm(state: u64, me: u64, i: u64, flags: u64) -> u64 {
+    unixsock.shm_ref(state, i)
+    let of: u64 = file.open_alloc(state, file.K_SHM, i, flags)
+    if of >= file.MAX_OPEN {
+        unixsock.shm_unref(state, i)
+        return sysuser.neg(errno.E_NFILE)
+    }
+    let fd: u64 = file.fd_alloc(state, me, 0)
+    if fd >= file.MAX_FD {
+        file.open_unref(state, of)
+        return sysuser.neg(errno.E_MFILE)
+    }
+    file.fd_set(state, me, fd, of)
+    if (flags & sysfdbase.O_TRUNC) != 0 && (flags & 3) != 0 {
+        do_ftruncate(state, me, fd, 0)
+    }
+    return fd
+}
+
+const F_SEAL_SHRINK: u64 = 2
+
+fn usock_waitall(state: u64, me: u64, of: u64, buf: u64, len: u64, dontwait: bool) -> u64 {
+    var got: u64 = 0
+    while got < len {
+        let r: u64 = usock_rw(state, me, of, buf + got, len - got, false, dontwait)
+        if errno.is_error(r) {
+            if got != 0 {
+                return got
+            }
+            return r
+        }
+        if r == 0 {
+            return got
+        }
+        got = got + r
+    }
+    return got
+}
+
+// ---------------------------------------------------------- ftruncate()
+fn do_ftruncate(state: u64, me: u64, fd: u64, size: u64) -> u64 {
+    let of: u64 = fdscope.use(state, me, fd, 0)
+    if of >= file.MAX_OPEN {
+        return sysuser.neg(errno.E_BADF)
+    }
+    let plain: u64 = sysuser.ofs_ino_of_open(state, of)
+    if plain != 0 {
+        if (file.open_flags(state, of) & 3) == 0 {
+            return sysuser.neg(errno.E_INVAL)
+        }
+        if size > 0xFFFFFFFF {
+            return sysuser.neg(errno.E_FBIG)
+        }
+        if !fs.set_size(state, plain, size) {
+            return sysuser.neg(errno.E_IO)
+        }
+        return 0
+    }
+    if file.open_kind(state, of) != file.K_SHM {
+        return sysuser.neg(errno.E_INVAL)
+    }
+    let i: u64 = file.open_ino(state, of)
+    if unixsock.shm_used(state, i) == 0 {
+        return sysuser.neg(errno.E_BADF)
+    }
+    let alt: u64 = unixsock.shm_size(state, i)
+    let seals: u64 = unixsock.shm_seals(state, i)
+    if size < alt && (seals & F_SEAL_SHRINK) != 0 {
+        return sysuser.neg(errno.E_PERM)
+    }
+    if size > alt && (seals & sysfdbase.F_SEAL_GROW) != 0 {
+        return sysuser.neg(errno.E_PERM)
+    }
+    let pages: u64 = sysfdclose.page_up(size) / sysconst.PAGE
+    if pages > unixsock.shm_max_pages(state, i) {
+        return sysuser.neg(errno.E_FBIG)
+    }
+    if unixsock.shm_grow(state, i, pages) != 0 {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    unixsock.shm_set_size(state, i, size)
+    return 0
+}
+
+// FD_CLOEXEC bits: one per descriptor, in word 24 of the task's entry of the TCPU table (the word nobody uses; file.fd_free clears the bit).
+// K-08 (TOCTOU audit): 512 bits per task (ksproc.CX_OFF), 8 words of 64 descriptors; it used to be ONE word, so descriptors >= 64 lost the flag.
+fn cx_word(task: u64, w: u64) -> u64 {
+    return ksproc.CX_OFF + task * ksproc.CX_BYTES + w * 8
+}
+
+fn cx_bit(state: u64, task0: u64, fd: u64) -> u64 {
+    if fd >= file.MAX_FD || task0 >= ksproc.MAX_TASKS {
+        return 0
+    }
+    let task: u64 = file.owner(state, task0)
+    return (kstate.get(state, cx_word(task, fd >> 6)) >> (fd & 63)) & 1
+}
+
+fn cx_copy(state: u64, from0: u64, to0: u64) {
+    let from: u64 = file.owner(state, from0)
+    let to: u64 = file.owner(state, to0)
+    var w: u64 = 0
+    while w < 8 {
+        kstate.set(state, cx_word(to, w), kstate.get(state, cx_word(from, w)))
+        w = w + 1
+    }
+}
+
+fn cx_clear(state: u64, task0: u64) {
+    let task: u64 = file.owner(state, task0)
+    var w: u64 = 0
+    while w < 8 {
+        kstate.set(state, cx_word(task, w), 0)
+        w = w + 1
+    }
+}
+
+fn cx_put(state: u64, task0: u64, fd: u64, on: bool) {
+    if fd >= file.MAX_FD || task0 >= ksproc.MAX_TASKS {
+        return
+    }
+    let task: u64 = file.owner(state, task0)
+    let a: u64 = cx_word(task, fd >> 6)
+    let m: u64 = kstate.get(state, a)
+    if on {
+        kstate.set(state, a, m | (1 << (fd & 63)))
+    } else {
+        kstate.set(state, a, m & (0xFFFFFFFFFFFFFFFF -% (1 << (fd & 63))))
+    }
+}
+
+// `r` is the descriptor a call returned (or an error); with O_CLOEXEC / SOCK_CLOEXEC in `flags` it gets the flag. Returns `r`.
+fn cx_result(state: u64, me: u64, r: u64, flags: u64) -> u64 {
+    if !errno.is_error(r) && (flags & sysfdbase.UB_O_CLOEXEC) != 0 {
+        cx_put(state, me, r, true)
+    }
+    return r
+}
+
+fn cx_close_one(state: u64, me: u64, fd: u64) {
+    let of: u64 = file.fd_take(state, me, fd)
+    sysfdclose.release_posix_locks(state, me, of)
+    fdscope.put(state, of)
+}
+
+fn cx_close_marked(state: u64, me: u64) {
+    if me >= ksproc.MAX_TASKS {
+        return
+    }
+    let task: u64 = file.owner(state, me)
+    var w: u64 = 0
+    while w < 8 {
+        var bits: u64 = kstate.get(state, cx_word(task, w))
+        var fd: u64 = w * 64
+        while bits != 0 {
+            if (bits & 1) != 0 {
+                cx_close_one(state, me, fd)
+            }
+            bits = bits >> 1
+            fd = fd + 1
+        }
+        w = w + 1
+    }
+    cx_clear(state, me)
+}
+
+// RUNDE UNTERBAU: A READ OR WRITE ON A REGULAR FILE IS NOT CUT AT 4096 OCTETS. `read`/`write` moved one block (MAX_IO) per call and
+// answered the rest with a short count; POSIX allows a short count on a regular file only at its end, and a program that reads a file
+// "all at once" (`read(fd, buf, st_size)` -- the way config files, fonts and the dynamic loader's headers are read) took the 4096 for the file.
+// For a regular file the call now repeats until the request is done or a block comes back short. Pipes, sockets and terminals keep their
+// short counts (that is their contract).
+// r728: a write() larger than one block is ONE write-behind scope: the 4 KiB steps below share the sector table, so the ATA
+// commands carry long runs instead of one block each. The data is on the drive when the call returns.
+fn write_scope_applies(state: u64, me: u64, fd: u64) -> bool {
+    let of: u64 = sysuser.of_of(state, me, fd)
+    return of < file.MAX_OPEN && sysfdnode.file_like(file.open_kind(state, of))
+}
+
+// read/write on a local (AF_UNIX) socket: the same ring as sendmsg/recvmsg, one buffer, no descriptors. O_NONBLOCK on the open file means
+// MSG_DONTWAIT. A closed peer reads as end of file (0) and writes -EPIPE.
+fn usock_rw(state: u64, me: u64, of: u64, buf: u64, len: u64, writing: bool,
+    dontwait: bool) -> u64 {
+    let si: u64 = file.open_ino(state, of)
+    if si >= unixsock.USOCK_MAX {
+        return sysuser.neg(errno.E_BADF)
+    }
+    let nonblock: bool = dontwait || (file.open_flags(state, of) & sysconst.UB_O_NONBLOCK) != 0
+    let dg: bool = unixsock.sock_kind(state, si) == unixsock.UK_DGRAM
+    var n: u64 = len
+    if dg && n > sysconst.MSG_MAX {
+        if writing {
+            return sysuser.neg(errno.E_MSGSIZE)
+        }
+        n = sysconst.MSG_MAX
+    }
+    if !procfault.user_ok(state, me, buf, n) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    if writing {
+        if unixsock.write_closed(state, si) {
+            return sysuser.neg(unixsock.write_error(state, si))
+        }
+        var free: u64 = unixsock.room(state, unixsock.sock_peer(state, si))
+        if dg {
+            // a datagram goes in whole: wait until the frame (4 length bytes + payload) fits, never cut it
+            if n + 5 >= unixsock.RING_CAP - 64 {
+                return sysuser.neg(errno.E_MSGSIZE)
+            }
+            free = unixsock.dgram_room(state, unixsock.sock_peer(state, si))
+        }
+        let send_deadline: u64 = sysfdsync.usock_deadline(state, si, true)
+        while free == 0 || (dg && free < n) {
+            if nonblock {
+                return sysuser.neg(errno.E_AGAIN)
+            }
+            if unixsock.write_closed(state, si) {
+                return sysuser.neg(unixsock.write_error(state, si))
+            }
+            let stop: u64 = sysfdstream.sock_wait_error(state, me, send_deadline)
+            if stop != 0 {
+                return stop
+            }
+            sched.poll_sleep(state, sched.poll_seq(state), kstate.get(state, ksproc.TICKS) + 1)
+            free = unixsock.room(state, unixsock.sock_peer(state, si))
+            if dg {
+                free = unixsock.dgram_room(state, unixsock.sock_peer(state, si))
+            }
+        }
+        if n > free {
+            n = free
+        }
+        let w: u64 = sysfdstream.wl_send(state, me, si, buf, n, dg)
+        if errno.is_error(w) {
+            return w
+        }
+        sched.poll_kick(state)
+        return w
+    }
+    let recv_deadline: u64 = sysfdsync.usock_deadline(state, si, false)
+    while true {
+        let seen: u64 = sched.poll_seq(state)
+        if unixsock.waiting(state, si) != 0 {
+            break
+        }
+        if unixsock.read_closed(state, si) {
+            return 0
+        }
+        if nonblock {
+            return sysuser.neg(errno.E_AGAIN)
+        }
+        let stop: u64 = sysfdstream.sock_wait_error(state, me, recv_deadline)
+        if stop != 0 {
+            return stop
+        }
+        sched.poll_sleep(state, seen, kstate.get(state, ksproc.TICKS) + 1)
+    }
+    let r: u64 = sysfdstream.wl_recv(state, me, si, buf, n, dg)
+    if r == sysuser.neg(errno.E_FAULT) {
+        return r
+    }
+    if errno.is_error(r) {
+        return sysuser.neg(r)
+    }
+    sched.poll_kick(state)
+    return r
+}

@@ -2,25 +2,34 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksnet
+import lib.modes.words_drvstore
 import lib.ksym
 import bus.pci
 import bus.drvreg
 import bus.drvinf
 import bus.drvfw
 import bus.drvhw
+import bus.drvinput
 import gfx.drm.kmsshim
 import net.lkwifi
 import bus.drvloose
+import bus.drvlog
 import arch.x86_64.apic
 import fs.fs
 import ldr.module
+import ldr.modsym
 import ldr.modidx
 import ldr.modtab
+import modpolicy.policyhex
 import ldr.slotattach
+import sync.atomic
 import serial
+import klog
+import sched.time
 
 export {
-    init, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
+    bind_busy_pkg, bind_busy_ms, init, bind_compat, compat_pending, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
     pkg_bound, pkg_banned, pkg_version, pkg_rank, pkg_nmatch, pkg_kind, pkg_a, pkg_b,
     pkg_rec, pkg_origin, pkg_app, bind_total, bind_pkg, bind_id, bind_result, bind_code,
     find_bind, unload_test, unload_pkg, load_pkg, last_loaded, last_refs, UL_OK, UL_NONE, UL_IDLE, UL_BUSY, UL_LOADED, UL_NODEV, best_pci, best_usb, best_acpi, bound_count, failed_count,
@@ -79,7 +88,7 @@ const B_FIELDS: u64 = 5
 
 const NO_LOAD: u64 = 99
 
-static mut records: [u8; 7552] = [0 as u8; 7552]
+static mut records: [u8; 10624] = [0 as u8; 10624]
 static mut meta: [u64; 144] = [0 as u64; 144]
 static mut testmode: u64 = 0
 static mut compat_ok: u64 = 0
@@ -102,6 +111,10 @@ static mut n_failed: u64 = 0
 static mut held_refs: u64 = 0
 static mut loaded_now: u64 = 0
 static mut late: u64 = 0
+static mut bind_gate: u64 = 0
+static mut busy_pkg: u64 = 0
+static mut busy_since: u64 = 0
+static mut klog_src: [u8; 9] = "drvstore\0"
 static mut deny_len: u64 = 0
 
 fn compat_allowed() -> bool {
@@ -572,7 +585,7 @@ fn read_conf(state: u64) {
     if !drvfw.read_all(state, ino, (&deny_buf[0]) as u64, size) {
         return
     }
-    if conf_has(size, (&key_test[0]) as u64, 10) {
+    if policyhex.test_build() && conf_has(size, (&key_test[0]) as u64, 10) {
         testmode = 1
     }
     if conf_has(size, (&key_tiers[0]) as u64, 19) {
@@ -597,8 +610,8 @@ fn pci_sub(state: u64, idx: u64) -> u64 {
     if (pci.get(state, idx, pci.E_HDR) & 0x7F) != 0 {
         return drvinf.NO_SUB
     }
-    if pci.fake_wlan_active(state) && pci.get(state, idx, pci.E_DEVICE) == 0x24FD {
-        return pci.FAKE_WLAN_SUBSYSTEM
+    if pci.fake_wlan_active(state) && pci.get(state, idx, pci.E_DEVICE) == pci.fake_wlan_device(state) {
+        return pci.fake_wlan_subsystem(state)
     }
     let v: u64 = pci.cfg_read32(pci.get(state, idx, pci.E_BDF), 0x2C)
     return ((v & 0xFFFF) << 16) | ((v >> 16) & 0xFFFF)
@@ -707,7 +720,7 @@ fn best_acpi(packed: u64) -> u64 {
 }
 
 fn write_ctx(state: u64, idx: u64, map_mmio: bool) {
-    let c: u64 = state + kstate.MODULE_OFF + CTX_OFF
+    let c: u64 = state + ksnet.MODULE_OFF + CTX_OFF
     kstate.set(c, 0, 1)
     kstate.set(c, 8, 1)
     kstate.set(c, 16, pci.get(state, idx, pci.E_VENDOR))
@@ -796,6 +809,7 @@ fn finish_unload(state: u64, p: u64) {
     if !drop_provider(state, p) {
         return
     }
+    let _pdrop: u64 = drvinput.reclaim_owner(rec_at(p))
     let n: u64 = drvhw.reclaim_owner(state, rec_at(p))
     serial.puts((&s_pre[0]) as u64)
     serial.puts(pkg_name(p))
@@ -815,8 +829,13 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
     if wants_mmio {
         pci.cfg_write16(bdf, 4, pci.cfg_read16(bdf, 4) | 2)
     }
+    if wants_mmio {
+        let _was_asleep: bool = pci.force_d0(bdf)
+    }
     write_ctx(state, idx, wants_mmio)
+    bind_begin(state, p, idx)
     let hw_mark: u64 = drvhw.mark()
+    let input_mark: u64 = drvinput.mark()
     drvfw.set_context(state, rec_at(p))
     var rc: u64 = 0
     var res: u64 = BR_BOUND
@@ -831,6 +850,7 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
         } else {
             rc = load_provider(state, p)
             if rc == module.R_OK {
+                bind_step(state, idx, p)
                 pkg_path(mf(p, M_ORIGIN), pkg_dir(p), drvinf.rec_module(rec_at(p)))
                 rc = module.load(state, (&path_buf[0]) as u64, slot)
                 if rc == module.R_OK {
@@ -842,6 +862,9 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
                     res = BR_FAILED
                     mset(p, M_LOADRC, rc)
                     drop_provider(state, p)
+                    if rc == module.R_FAULT {
+                        mset(p, M_BANNED, 1)
+                    }
                 }
             } else {
                 res = BR_FAILED
@@ -855,8 +878,12 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
         if rc != 0 {
             res = BR_FAILED
         }
+        if module.faulted(state, k) {
+            mset(p, M_BANNED, 1)
+        }
     }
     if res == BR_FAILED {
+        let _pdrop: u64 = drvinput.reclaim_window(rec_at(p), input_mark)
         drvhw.reclaim_window(state, rec_at(p), hw_mark)
     }
     drvfw.clear_context()
@@ -877,10 +904,10 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
         serial.puts((&s_ok[0]) as u64)
         mset(p, M_BOUND, mf(p, M_BOUND) + 1)
         module.ref(state, mf(p, M_LOADK))
-        if kstate.mode_on(state, kstate.M_SLOTHOLD) && slot_of(rec_at(p)) < modidx.MAX_SLOT {
+        if kstate.mode_on(state, words_drvstore.M_SLOTHOLD) && slot_of(rec_at(p)) < modidx.MAX_SLOT {
             modtab.acquire(state, slot_of(rec_at(p)), 0)
         }
-        if kstate.mode_on(state, kstate.M_DRVHOLD) {
+        if kstate.mode_on(state, words_drvstore.M_DRVHOLD) {
             module.ref(state, mf(p, M_LOADK))
         }
     } else {
@@ -894,21 +921,95 @@ fn bind_pci(state: u64, p: u64, idx: u64) {
         }
     }
     serial.nl()
+    bind_end(state, res, rc)
     add_bind(1, idx, p, res, rc)
 }
 
-fn bind_all(state: u64) {
+fn is_compat_pkg(p: u64) -> bool {
+    return drvinf.rec_tier(rec_at(p)) == drvinf.T_COMPAT
+}
+
+fn bind_busy_pkg() -> u64 {
+    return busy_pkg
+}
+
+fn bind_busy_ms(state: u64) -> u64 {
+    if busy_pkg == 0 {
+        return 0
+    }
+    return time.since(busy_since) / (time.khz(state) + 1)
+}
+
+fn bind_begin(state: u64, p: u64, idx: u64) {
+    var m_start: [u8; 16] = "bind begin idx:\0"
+    busy_since = time.tsc()
+    busy_pkg = p + 1
+    klog.say2(state, klog.L_INFO, (&klog_src[0]) as u64, (&m_start[0]) as u64, idx, p)
+}
+
+fn bind_step(state: u64, idx: u64, p: u64) {
+    var m_step: [u8; 20] = "bind provider ok:\0\0\0"
+    klog.say2(state, klog.L_INFO, (&klog_src[0]) as u64, (&m_step[0]) as u64, idx, p)
+}
+
+fn bind_end(state: u64, res: u64, rc: u64) {
+    var m_done: [u8; 15] = "bind end res:\0\0"
+    klog.say2(state, klog.L_INFO, (&klog_src[0]) as u64, (&m_done[0]) as u64, res, rc)
+    busy_pkg = 0
+}
+
+fn gate_take() -> bool {
+    return atomic.cas((&bind_gate) as u64, 0, 1) == 0
+}
+
+fn gate_give() {
+    atomic.store((&bind_gate) as u64, 0)
+}
+
+fn bind_all(state: u64, compat: bool) {
     var i: u64 = 0
     let total: u64 = pci.count(state)
     while i < total {
         if !drvreg.claimed(state, i) {
             let p: u64 = best_pci(state, i)
-            if p != NONE {
+            if p != NONE && is_compat_pkg(p) == compat {
                 bind_pci(state, p, i)
             }
         }
         i = i + 1
     }
+}
+
+fn compat_pending(state: u64) -> bool {
+    var i: u64 = 0
+    let total: u64 = pci.count(state)
+    while i < total {
+        if !drvreg.claimed(state, i) {
+            let p: u64 = best_pci(state, i)
+            if p != NONE && is_compat_pkg(p) && find_bind(1, i) == NONE {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn bind_compat(state: u64) -> bool {
+    var s_late: [u8; 22] = "drvstore: late bound=\0"
+    var s_fl: [u8; 9] = " failed=\0"
+    if !gate_take() {
+        return false
+    }
+    bind_all(state, true)
+    gate_give()
+    serial.puts((&s_late[0]) as u64)
+    serial.dec(n_bound)
+    serial.puts((&s_fl[0]) as u64)
+    serial.dec(n_failed)
+    serial.nl()
+    drvlog.late_end(state, n_bound, n_failed)
+    return true
 }
 
 fn report(state: u64) {
@@ -1028,6 +1129,15 @@ fn scan_new(state: u64) {
 }
 
 fn load_pkg(state: u64, name: u64) -> u64 {
+    if !gate_take() {
+        return UL_BUSY
+    }
+    let rc: u64 = load_pkg_locked(state, name)
+    gate_give()
+    return rc
+}
+
+fn load_pkg_locked(state: u64, name: u64) -> u64 {
     if on != 0 && find_pkg(name) == NONE {
         scan_new(state)
     }
@@ -1061,6 +1171,15 @@ fn load_pkg(state: u64, name: u64) -> u64 {
 }
 
 fn unload_pkg(state: u64, name: u64) -> u64 {
+    if !gate_take() {
+        return UL_BUSY
+    }
+    let rc: u64 = unload_pkg_locked(state, name)
+    gate_give()
+    return rc
+}
+
+fn unload_pkg_locked(state: u64, name: u64) -> u64 {
     let p: u64 = find_pkg(name)
     if p == NONE {
         let lr: u64 = drvloose.unload(state, name)
@@ -1150,6 +1269,7 @@ fn unload_test(state: u64) {
 
 fn init(state: u64) {
     drvhw.init()
+    drvinput.init()
     kmsshim.init()
     lkwifi.init()
     on = 1
@@ -1160,9 +1280,10 @@ fn init(state: u64) {
     n_failed = 0
     if !module.ready(state) {
         module.init(state)
+        modsym.attach(state)
     }
     scan(state)
-    bind_all(state)
+    bind_all(state, false)
     drvloose.run(state, (&app_names[0]) as u64, napps, APP_BYTES, (&deny_buf[0]) as u64, deny_len)
     report(state)
     late = 1

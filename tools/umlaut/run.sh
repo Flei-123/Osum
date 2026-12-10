@@ -105,7 +105,7 @@ gegen "eine Beschriftung in einem FENSTERPROGRAMM" \
     'g_ent: [u8; 31] = "ein Textfeld mit Einfügemarke\0"' \
     'g_ent: [u8; 31] = "ein Textfeld mit Einfuegemarke\0"' \
     python3 tools/i18n/sources.py --streng
-gegen "eine Meldung eines Befehls" "kernel/user/opk.fi" \
+gegen "eine Meldung eines Befehls" "kernel/user/opk/opkpkg.fi" \
     'E_HASH: [u8; 20] = "opk: checksum wrong\0"' \
     'E_HASH: [u8; 23] = "opk: Pruefsumme falsch\0"' \
     python3 tools/i18n/sources.py --streng

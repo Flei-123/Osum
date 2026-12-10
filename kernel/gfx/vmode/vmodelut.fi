@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.fb
+import lib.kstate.ksgfx
+import mm.mmframe
+import drv.gpu.vgpu.vgpu
+import drv.gpu.vmsvga.vmsvga
+import gfx.vmode.vmodebase
+import gfx.vmode.vmodeboot
+import gfx.vmode.vmodecand
+import gfx.vmode.vmodeedid
+
+const LUT_OFF: u64 = 0x000
+
+const CONFIRM_MS: u64 = 15000
+
+const S_OLDW: u64 = 0x078
+
+const S_OLDH: u64 = 0x080
+
+const S_BUSY: u64 = 0x128
+
+const E_OK: u64 = 0
+
+const E_NOMEM: u64 = 3
+
+const E_MAPFAIL: u64 = 5
+
+fn set_custom(state: u64, w: u64, h: u64, bpp: u64) -> u64 {
+    let why: u64 = vmodeboot.check_custom(state, w, h, bpp)
+    if why != vmodebase.CW_OK {
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return vmodeedid.why_to_e(why)
+    }
+    let r: u64 = switch_to(state, w, h, true)
+    if r == E_OK {
+        if vmodeedid.list_insert(state, w, h) {
+            vmodecand.s(state, vmodebase.S_CUSTOM, vmodecand.g(state, vmodebase.S_CUSTOM) + 1)
+        }
+        let cur: u64 = vmodecand.find_mode(state, fb.panel_w(state),
+            fb.panel_h(state), 32)
+        if cur < vmodebase.MAX_MODES {
+            vmodecand.s(state, vmodebase.S_CUR, cur + 1)
+        } else {
+            vmodecand.s(state, vmodebase.S_CUR, 0)
+        }
+    }
+    return r
+}
+
+fn set_mode(state: u64, w: u64, h: u64, bpp: u64) -> u64 {
+    if !vmodecand.ready(state) || !fb.ready(state) {
+        return vmodebase.E_NOCARD
+    }
+    if bpp != 32 {
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return vmodebase.E_DEPTH
+    }
+    let idx: u64 = vmodecand.find_mode(state, w, h, 32)
+    if idx >= vmodebase.MAX_MODES {
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return vmodebase.E_NOMODE
+    }
+    return switch_to(state, w, h, true)
+}
+
+fn switch_to(state: u64, w: u64, h: u64, arm: bool) -> u64 {
+    if !vmodecand.ready(state) || !fb.ready(state) {
+        return vmodebase.E_NOCARD
+    }
+    if w == fb.panel_w(state) && h == fb.panel_h(state) {
+        let da: u64 = vmodecand.find_mode(state, w, h, 32)
+        if da < vmodebase.MAX_MODES {
+            vmodecand.s(state, vmodebase.S_CUR, da + 1)
+        }
+        return E_OK
+    }
+
+    let alt_w: u64 = fb.panel_w(state)
+    let alt_h: u64 = fb.panel_h(state)
+    let alt_pt: u64 = fb.panel_pitch(state)
+    let alt_p: u64 = fb.phys(state)
+    let alt_back: u64 = fb.back(state)
+    let alt_bytes: u64 = fb.back_bytes(state)
+    let alt_rot: u64 = fb.rotation(state)
+    let uc: bool = fb.uncached(state)
+
+    let noetig: u64 = w * h * 4
+    var fresh_back: u64 = alt_back
+    var fresh_bytes: u64 = alt_bytes
+    var geholt: u64 = 0
+    var geholt_n: u64 = 0
+    if alt_back == 0 || alt_bytes < noetig {
+        let frame: u64 = (noetig + mmframe.FRAME_SIZE - 1) / mmframe.FRAME_SIZE + 8
+        geholt = mmframe.frame_run(state, frame)
+        if geholt == 0 {
+            vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+            return E_NOMEM
+        }
+        geholt_n = frame
+        fresh_back = geholt
+        fresh_bytes = frame * mmframe.FRAME_SIZE
+    }
+
+    fb.set_rotation(state, 0)
+    fb.set_logical(state, 0, 0)
+
+    let pt: u64 = vmodeboot.backend_set(state, w, h)
+    if pt == 0 {
+        vmodeboot.backend_set(state, alt_w, alt_h)
+        if geholt != 0 {
+            mmframe.frame_free_run(state, geholt, geholt_n)
+        }
+        fb.set_rotation(state, alt_rot)
+        fb.dirty_all(state)
+        fb.flush(state)
+        vmsvga.resized(state)
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return vmodebase.E_SETFAIL
+    }
+
+    if !fb.remap(state, vmodecand.g(state, vmodebase.S_LFB), w, h, pt, uc) {
+        vmodeboot.backend_set(state, alt_w, alt_h)
+        fb.remap(state, alt_p, alt_w, alt_h, alt_pt, uc)
+        if geholt != 0 {
+            mmframe.frame_free_run(state, geholt, geholt_n)
+        }
+        fb.set_rotation(state, alt_rot)
+        fb.dirty_all(state)
+        fb.flush(state)
+        vmsvga.resized(state)
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return E_MAPFAIL
+    }
+
+    let alt_sh: u64 = fb.shadow_addr(state)
+    let alt_sh_bytes: u64 = fb.shadow_bytes(state)
+    fb.set_backbuf(state, fresh_back, fresh_bytes)
+    if geholt != 0 {
+        let new_sh: u64 = mmframe.frame_run(state, geholt_n)
+        fb.set_shadow(state, new_sh, fresh_bytes)
+        if alt_sh != 0 && alt_sh_bytes != 0 {
+            mmframe.frame_free_run(state, alt_sh, alt_sh_bytes / mmframe.FRAME_SIZE)
+        }
+    }
+    if geholt != 0 && alt_back != 0 {
+        let alt_n: u64 = alt_bytes / mmframe.FRAME_SIZE
+        mmframe.frame_free_run(state, alt_back, alt_n)
+    }
+    fb.set_rotation(state, alt_rot)
+    let _vg: bool = vgpu.resize(state, fb.width(state), fb.height(state))
+    fb.clear(state, 0)
+    fb.dirty_all(state)
+    fb.flush(state)
+    vmsvga.resized(state)
+    let idx: u64 = vmodecand.find_mode(state, w, h, 32)
+    if idx < vmodebase.MAX_MODES {
+        vmodecand.s(state, vmodebase.S_CUR, idx + 1)
+    } else {
+        vmodecand.s(state, vmodebase.S_CUR, 0)
+    }
+    vmodecand.s(state, vmodebase.S_SWITCHES, vmodecand.g(state, vmodebase.S_SWITCHES) + 1)
+
+    if arm {
+        vmodecand.s(state, S_OLDW, alt_w)
+        vmodecand.s(state, S_OLDH, alt_h)
+        vmodecand.s(state, vmodebase.S_PEND, 1)
+        vmodecand.s(state, vmodebase.S_DEADLINE, vmodeboot.now_ms(state) + CONFIRM_MS)
+    }
+    return E_OK
+}
+
+fn follow_host(state: u64, w: u64, h: u64) -> u64 {
+    if !vmodecand.ready(state) || !fb.ready(state) {
+        return vmodebase.E_NOCARD
+    }
+    if w < 640 || h < 480 {
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return vmodebase.E_NOMODE
+    }
+    var why: u64 = vmodeboot.check_custom(state, w, h, 32)
+    var tries: u64 = 0
+    var nw: u64 = w
+    var nh: u64 = h
+    while (why == vmodebase.CW_VRAM || why == vmodebase.CW_LIMIT || why == vmodebase.CW_REGS) && tries < 40 {
+        nw = nw * 15 / 16
+        nh = nh * 15 / 16
+        if nw < 640 || nh < 480 {
+            break
+        }
+        why = vmodeboot.check_custom(state, nw, nh, 32)
+        tries = tries + 1
+    }
+    if why != vmodebase.CW_OK {
+        vmodecand.s(state, vmodebase.S_FAILS, vmodecand.g(state, vmodebase.S_FAILS) + 1)
+        return vmodeedid.why_to_e(why)
+    }
+    var rc: u64 = switch_to(state, nw, nh, false)
+    var again: u64 = 0
+    while (rc == E_NOMEM || rc == vmodebase.E_SETFAIL || rc == E_MAPFAIL) && again < 6 {
+        nw = nw * 15 / 16
+        nh = nh * 15 / 16
+        if nw < 640 || nh < 480 {
+            break
+        }
+        if vmodeboot.check_custom(state, nw, nh, 32) != vmodebase.CW_OK {
+            again = again + 1
+            continue
+        }
+        rc = switch_to(state, nw, nh, false)
+        again = again + 1
+    }
+    return rc
+}
+
+fn revert(state: u64) -> u64 {
+    if vmodecand.g(state, vmodebase.S_PEND) == 0 {
+        return vmodebase.E_NOMODE
+    }
+    let w: u64 = vmodecand.g(state, S_OLDW)
+    let h: u64 = vmodecand.g(state, S_OLDH)
+    vmodecand.s(state, vmodebase.S_PEND, 0)
+    let r: u64 = switch_to(state, w, h, false)
+    vmodecand.s(state, vmodebase.S_PEND, 0)
+    vmodecand.s(state, vmodebase.S_REVERTS, vmodecand.g(state, vmodebase.S_REVERTS) + 1)
+    return r
+}
+
+fn poll(state: u64) -> bool {
+    if vmodecand.g(state, vmodebase.S_PEND) == 0 {
+        return false
+    }
+    if vmodeboot.now_ms(state) < vmodecand.g(state, vmodebase.S_DEADLINE) {
+        return false
+    }
+    if vmodecand.g(state, S_BUSY) != 0 {
+        return false
+    }
+    vmodecand.s(state, S_BUSY, 1)
+    revert(state)
+    vmodecand.s(state, S_BUSY, 0)
+    return true
+}
+
+fn brightness(state: u64) -> u64 {
+    return vmodecand.g(state, vmodebase.S_BRIGHT)
+}
+
+fn contrast(state: u64) -> u64 {
+    return vmodecand.g(state, vmodebase.S_CONTRAST)
+}
+
+fn gamma(state: u64) -> u64 {
+    return vmodecand.g(state, vmodebase.S_GAMMA)
+}
+
+fn lut_addr(state: u64) -> u64 {
+    return state + ksgfx.DLUT_OFF + LUT_OFF
+}
+
+fn ipow_frac(x: u64, gam: u64) -> u64 {
+    if x == 0 {
+        return 0
+    }
+    if gam == 100 {
+        return x
+    }
+    if x >= 255 {
+        return 255
+    }
+    var lo: u64 = 0
+    var hi: u64 = 255
+    var i: u64 = 0
+    while i < 16 {
+        let mid: u64 = (lo + hi + 1) / 2
+        if pow_q16(mid, gam) <= pow_q16_of_x(x) {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+        if lo >= hi {
+            i = 16
+        } else {
+            i = i + 1
+        }
+    }
+    return lo
+}
+
+fn pow_q16(v: u64, gam: u64) -> u64 {
+    var basis: u64 = (v << 16) / 255
+    if basis == 0 {
+        return 0
+    }
+    var e: u64 = gam
+    var erg: u64 = 65536
+    var int: u64 = e / 100
+    while int > 0 {
+        erg = (erg * basis) >> 16
+        int = int - 1
+    }
+    var rest: u64 = e - (e / 100) * 100
+    var w: u64 = basis
+    var part: u64 = 50
+    var k: u64 = 0
+    while k < 7 {
+        w = isqrt_q16(w)
+        if rest >= part {
+            erg = (erg * w) >> 16
+            rest = rest - part
+        }
+        part = part / 2
+        k = k + 1
+    }
+    return erg
+}
+
+fn pow_q16_of_x(x: u64) -> u64 {
+    return (x << 16) / 255
+}
+
+fn isqrt_q16(v: u64) -> u64 {
+    if v == 0 {
+        return 0
+    }
+    var r: u64 = v
+    var i: u64 = 0
+    while i < 24 {
+        let n: u64 = (r + (v << 16) / r) / 2
+        if n == r {
+            i = 24
+        } else {
+            r = n
+            i = i + 1
+        }
+    }
+    return r
+}
+
+fn clamp255(v: u64) -> u64 {
+    if v > 255 {
+        return 255
+    }
+    return v
+}
+
+fn night(state: u64) -> u64 {
+    return vmodecand.g(state, vmodebase.S_NIGHT)
+}
+
+fn picture_neutral(state: u64) -> bool {
+    if vmodecand.g(state, vmodebase.S_NIGHT) != 0 {
+        return false
+    }
+    return vmodecand.g(state, vmodebase.S_BRIGHT) == 100 && vmodecand.g(state, vmodebase.S_CONTRAST) == 100
+        && vmodecand.g(state, vmodebase.S_GAMMA) == 100
+}

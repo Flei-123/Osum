@@ -2,6 +2,8 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.ksproc
 import mm.mmframe
 import sched.sched
 import sched.taskconst
@@ -26,7 +28,7 @@ export {
     push_fd, pop_fd, fd_waiting, fd_room,
     map_room, map_note, map_fork_lazy, map_release, map_release_all, maps_live, map_rec_base, map_rec_word, shm_file_cover_ref, shm_file_overlaps, shm_file_mark, shm_file_key,
     map_arena_find, shm_demand, shm_lazy, shm_file_any, shm_frame_demand, shm_resident, UM_LAZY, UM_WRITE,
-    shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_contig, shm_base, shm_flags, shm_max_pages,
+    shm_new, shm_new_any, shm_free, shm_used, shm_pages, shm_frame, shm_grow, shm_new_contig, shm_wrap, shm_wrap_owned, shm_contig, shm_base, shm_flags, shm_max_pages,
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
     shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop,
     socks_live, shms_live, bytes_moved, fds_moved,
@@ -1258,6 +1260,21 @@ fn shm_wrap(state: u64, base: u64, pages: u64, flags: u64) -> u64 {
     return i
 }
 
+// Like shm_wrap, but the object owns the frames: the last unref frees the run (no SMF_KEEP), so a driver can hand
+// out mmap-able buffers and release them even while an application still has them mapped.
+fn shm_wrap_owned(state: u64, base: u64, pages: u64, flags: u64) -> u64 {
+    let i: u64 = shm_new_contig(state)
+    if i >= USHM_MAX {
+        return USHM_MAX
+    }
+    kstate.set(state, sm_at(i) + SM_BASE, base)
+    kstate.set(state, sm_at(i) + SM_PAGES, pages)
+    kstate.set(state, sm_at(i) + SM_SIZE, pages * mmframe.FRAME_SIZE)
+    kstate.set(state, sm_at(i) + SM_FLAGS, flags | SMF_CONTIG)
+    kstate.set(state, sm_at(i) + SM_REFS, 1)
+    return i
+}
+
 #[inline]
 fn um_at(k: u64) -> u64 {
     return UMAP_OFF + k * UMAP_BYTES
@@ -1463,7 +1480,7 @@ fn maps_live(state: u64) -> u64 {
 }
 
 fn map_same_space(state: u64, a: u64, b: u64) -> bool {
-    if a >= kstate.MAX_TASKS || b >= kstate.MAX_TASKS {
+    if a >= ksproc.MAX_TASKS || b >= ksproc.MAX_TASKS {
         return false
     }
     let ca: u64 = taskslot.tget(state, a, taskconst.T_CR3)
@@ -1589,7 +1606,7 @@ static mut l_bad_frame: [u8; 24] = "bad frame (obj, page): \0"
 static mut l_bad_raw: [u8; 16] = "bad frame raw: \0"
 
 fn frame_sane(state: u64, f: u64) -> bool {
-    return (f & (mmframe.FRAME_SIZE - 1)) == 0 && f < kstate.get(state, kstate.BITMAP_FRAMES) * mmframe.FRAME_SIZE
+    return (f & (mmframe.FRAME_SIZE - 1)) == 0 && f < kstate.get(state, ksmem.BITMAP_FRAMES) * mmframe.FRAME_SIZE
 }
 
 fn report_bad_frame(state: u64, i: u64, p: u64, f: u64) {

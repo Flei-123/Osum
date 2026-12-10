@@ -147,9 +147,9 @@ eine schreibgeschützte Datei löschen, wenn einem der Ordner gehört.
 
 **Gemessen wird differentiell**: dasselbe Programm (`k13t`), dieselben
 Dateien, in einem einzigen Lauf zweimal — einmal als root, einmal nach
-`su justin`:
+`su tester`:
 
-| | root | justin |
+| | root | tester |
 |---|---|---|
 | eigene Datei 0o600 öffnen | 1 | 1 |
 | dieselbe Datei mit 0o000 öffnen | 1 (Regel 1) | **0** |
@@ -165,8 +165,8 @@ zurück (`mkfs.py meta`), nicht aus einem Mitschnitt der seriellen
 Leitung:
 
     /w/root.txt     4755 0 0        (chmod 4755)
-    /w/rootneu.txt   640 1000 1000  (chmod 640 + chown justin:justin)
-    /w/ju.txt        644 1000 1000  (von justin angelegt)
+    /w/rootneu.txt   640 1000 1000  (chmod 640 + chown tester:tester)
+    /w/ju.txt        644 1000 1000  (von tester angelegt)
 
 ---
 
@@ -270,7 +270,7 @@ auf der seriellen Leitung.
 `/bin/login`, das den Namen und das Passwort Oktett für Oktett von
 Deskriptor 0 liest (mit abgeschaltetem Echo, wenn dort ein Terminal
 hängt), die Rechte ablegt und zur Shell wird. Gemessen an dem, was
-danach `id` sagt: `uid=1000(justin) gid=1000 euid=1000(justin)`. Mit
+danach `id` sagt: `uid=1000(tester) gid=1000 euid=1000(tester)`. Mit
 einem falschen Passwort kommt dreimal „Anmeldung falsch" und niemand
 herein.
 
@@ -365,7 +365,7 @@ eigenen Testläufer laufen lässt, hätte das nicht bemerkt.
 Ein System von Hand starten:
 
     qemu-system-x86_64 -kernel osum.img -m 128 \
-        -append "osum script=justin;geheim12;id" \
+        -append "osum script=tester;geheim12;id" \
         -drive file=disk.img,format=raw,if=ide,index=0
 
 Die Wörter dieser Runde auf der Kommandozeile: `k13run` (Selbsttest in

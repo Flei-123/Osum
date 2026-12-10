@@ -6,7 +6,7 @@
 # und genau dort wird er hier auch bedient und fotografiert -- mit
 # denselben Tasten, die ein Mensch druecken wuerde.
 #
-# Gemessen wird, was Justin verlangt hat und was in einem TERMINAL
+# Gemessen wird, was the Boss verlangt hat und was in einem TERMINAL
 # moeglich ist: Reiter fuer mehrere Dateien, Zeilennummern am Rand,
 # eine Statuszeile mit Zeile/Spalte/Aenderungsstand.
 import re

@@ -15,15 +15,15 @@ Tick rate: 100 Hz (`time.TICK_HZ`), so `% 25` = 250 ms.
 | 5 | Root ports missed by PSC | `usb.port_watch` with `usbdiag.rescan_due` | **Poll** (same 2 s / 10 s): connected but not marked -> `S_PEND` | attach | n/a |
 | 6 | USB mass storage add | `usb.fi : attach` -> `S_MSCGEN` +1 ; `block/wechsel.fi : kommt` via `kmain/kgui : wechsel_schritt` | counter comparison in desktop loop (poll of a counter) | assign slot in `S_MSCTAB`, probe partitions, mount `/medien/usbN`, `bus.noti_post` text `usb+ <path>` | `unplug_dev` -> `S_MSCWEG` +1 -> `wechsel.geht`: unmount, `usb-` notification |
 | 7 | Eject button | `block/wechsel.fi : auswerfen`, `user/eject.fi`, `SYS_WECHSEL` (`WX_EJECT`) | user action | n/a | sync + unmount, `usb^` notification |
-| 8 | USB NIC add | `usb/usb.fi : attach*` -> `drv/net/usbnet.fi : attach/attach_rndis/attach_ncm/attach_ch336/attach_ax88772/...` ; `net/netdev.fi : late_usb` | `late_usb` polled from the same desktop loops (only if no card exists yet) | `netdev.probe` + `netsvc.stage`, DHCP | n/a |
+| 8 | USB NIC add | `usb/usb.fi : attach*` -> `drv/net/usbnet/usbnet.fi : attach/attach_rndis/attach_ncm/attach_ch336/attach_ax88772/...` ; `net/netdev.fi : late_usb` | `late_usb` polled from the same desktop loops (only if no card exists yet) | `netdev.probe` + `netsvc.stage`, DHCP | n/a |
 | 9 | USB NIC remove | `usb.fi : unplug_dev` -> `usbnet.unplug_slot`; `usb.fi : net_reclaim` (called at every `attach_at`) | from item 3/4 | n/a | card marked not-ready, counters stay; `net_reclaim` frees the owner slot if its device is gone (fix r2185) |
 | 10 | DHCP link cycle | `user/dhcp.fi : link_watch` / `link_cycled` | **Poll** of `link_up_on` while waiting | restart DHCP when link came back | `link_lost` |
 | 11 | RNDIS link state | `usbnet.fi : link_set` (`usbnet: rndis link up/down`) | RNDIS status interrupt IN | link up/down log | same |
-| 12 | Display (virtio-gpu) | `drv/gpu/vgpu.fi : ereignis_pruefen` called from `gfx/gfx.fi : gpu_event` (idle task) | **Poll** of `G_EVENTS_READ` (device-driven `EVENT_DISPLAY`); not from timer because `GET_DISPLAY_INFO` waits | `vgpu.relayout` (extend) or follow host size via `vmode` ; `wm.heads_sync` | head scanout switched off, same path |
-| 13 | Display (VMSVGA/VBox) | `drv/gpu/vmsvga.fi : host_pending` (`VMM_EVENT_DISPLAY`), `gfx.fi : gpu_event` | **Poll**, rate limited | `vmode.follow_host` | n/a |
+| 12 | Display (virtio-gpu) | `drv/gpu/vgpu/vgpu.fi : ereignis_pruefen` called from `gfx/gfx.fi : gpu_event` (idle task) | **Poll** of `G_EVENTS_READ` (device-driven `EVENT_DISPLAY`); not from timer because `GET_DISPLAY_INFO` waits | `vgpu.relayout` (extend) or follow host size via `vmode` ; `wm.heads_sync` | head scanout switched off, same path |
+| 13 | Display (VMSVGA/VBox) | `drv/gpu/vmsvga/vmsvga.fi : host_pending` (`VMM_EVENT_DISPLAY`), `gfx.fi : gpu_event` | **Poll**, rate limited | `vmode.follow_host` | n/a |
 | 14 | Display test bed | `vgpu.hot_toggle`, `wm.hd_demo` (`hdhot`) | boot word | forced head flip | forced head flip |
 | 15 | Real HDMI/DP, EDID on HW | — | **none**: no i915/amdgpu driver (G-012) | — | — |
-| 16 | HDA headphone jack | `drv/snd/hda.fi` : `GCTL_UNSOL` constant only; `V_GET_PINSENSE` used by the HDMI report only | **none**: unsolicited responses never enabled, jack state never sensed | — | — |
+| 16 | HDA headphone jack | `drv/snd/hda/hda.fi` : `GCTL_UNSOL` constant only; `V_GET_PINSENSE` used by the HDMI report only | **none**: unsolicited responses never enabled, jack state never sensed | — | — |
 | 17 | AHCI/SATA/NVMe | `drv/blk/ahci.fi` (PCS repair at init only) | **none** at run time (no PxIS.PCS / CPDS handling) | — | — |
 | 18 | PCI / PCIe | `bus/pci.fi` scan at boot; `diag/hw.fi` comment lists PCIe hotplug as a planned ACPI purpose event | **none** | — | — |
 | 19 | ACPI events | `acpi/acpiev.fi` (lid, AC adapter `Notify`, battery) | SCI IRQ | `lid_state`, `ac_online`, battery -> taskbar | same |
@@ -32,7 +32,7 @@ Tick rate: 100 Hz (`time.TICK_HZ`), so `% 25` = 250 ms.
 | 22 | Ring 3 notification | `bus/bus.fi : noti_post` (text), consumed by `user/taskbar.fi` toast via `wlibc.noti_peek` | bus counter polled by taskbar | text toast `usb+ ...` | `usb- ...` |
 | 23 | Ring 3 media table | `SYS_WECHSEL` 1704 (`WX_COUNT/DEV/MNT/BLOCKS/PATHCH/EVENTS/KOMMT/GEHT/AUS`), Explorer `carrier_read`, `/proc` mnt stat | Explorer re-reads on F5 / timer | drive appears | drive disappears |
 | 24 | Diagnostics | `drv/usb/usbdiag.fi : event/log`, `fs/procusb.fi` (`/proc/usb`), gates `tools/hotplug`, `tools/usbhot` | — | PSC ring (`ev_port/ev_psc`) | same |
-| 25 | Wi-Fi | `net/wlan_net.fi`, `drv/net/iwl*.fi` | PCI device bound once | — | — |
+| 25 | Wi-Fi | `net/wlan_net.fi`, `drv/net/wlan/iwl/iwl*.fi` | PCI device bound once | — | — |
 
 Findings that drive the design:
 

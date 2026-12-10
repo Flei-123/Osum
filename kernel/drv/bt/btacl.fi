@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.bt.btbulkev
+import libc.octets
+import libc.regio
+import bt.l2cap
+
+export {
+    setup, reset, set_link, armed, arm, rx_poll, pdu_cid, pdu_ptr, pdu_len, tx, hci_send, complete, credits, drops
+}
+
+const F_CMD: u64 = 0x000
+const F_TX: u64 = 0x300
+const F_REASM: u64 = 0x400
+const REASM_MAX: u64 = 512
+const CRED_START: u64 = 2
+const CRED_MAX: u64 = 8
+const CMD_TYPE: u64 = 0x20
+const L2_HDR: u64 = 4
+const PB_CONTINUE: u64 = 1
+
+const A_FRAME: u64 = 0
+const A_SLOT: u64 = 1
+const A_IN: u64 = 2
+const A_OUT: u64 = 3
+const A_ARMED: u64 = 5
+const A_CRED: u64 = 6
+const A_RLEN: u64 = 7
+const A_NEED: u64 = 8
+const A_CID: u64 = 9
+const A_PLEN: u64 = 10
+const A_LINK: u64 = 11
+const A_DROPS: u64 = 12
+
+static mut acl_st: [u64; 16] = [0 as u64; 16]
+
+fn ag(i: u64) -> u64 { return acl_st[i as usize] }
+fn as_(i: u64, v: u64) { acl_st[i as usize] = v }
+
+fn setup(frame: u64, slot: u64, indci: u64, outdci: u64) {
+    as_(A_FRAME, frame)
+    as_(A_SLOT, slot)
+    as_(A_IN, indci)
+    as_(A_OUT, outdci)
+    btbulkev.setup(frame, slot, indci)
+    as_(A_ARMED, 0)
+    as_(A_CRED, CRED_START)
+    as_(A_RLEN, 0)
+    as_(A_LINK, 0)
+}
+
+fn reset() {
+    as_(A_ARMED, 0)
+    as_(A_CRED, CRED_START)
+    as_(A_RLEN, 0)
+    as_(A_PLEN, 0)
+    as_(A_LINK, 0)
+}
+
+fn set_link(handle: u64) {
+    as_(A_LINK, handle + 1)
+    as_(A_RLEN, 0)
+    as_(A_PLEN, 0)
+    as_(A_CRED, CRED_START)
+}
+
+fn armed() -> bool { return ag(A_ARMED) != 0 }
+fn credits() -> u64 { return ag(A_CRED) }
+fn drops() -> u64 { return ag(A_DROPS) }
+fn pdu_cid() -> u64 { return ag(A_CID) }
+fn pdu_len() -> u64 { return ag(A_PLEN) }
+fn pdu_ptr() -> u64 { return ag(A_FRAME) + F_REASM + L2_HDR }
+
+fn arm(state: u64) -> bool {
+    if ag(A_IN) == 0 {
+        return false
+    }
+    if !btbulkev.outstanding(state) && !btbulkev.rearm(state) {
+        return false
+    }
+    as_(A_ARMED, 1)
+    return true
+}
+
+fn drop_reasm() {
+    as_(A_RLEN, 0)
+    as_(A_DROPS, ag(A_DROPS) + 1)
+}
+
+fn append(payload: u64, n: u64) -> bool {
+    if ag(A_RLEN) + n > REASM_MAX {
+        drop_reasm()
+        return false
+    }
+    octets.copy(ag(A_FRAME) + F_REASM + ag(A_RLEN), payload, n)
+    as_(A_RLEN, ag(A_RLEN) + n)
+    return true
+}
+
+fn finish_check() -> bool {
+    if ag(A_RLEN) < L2_HDR {
+        return false
+    }
+    let base: u64 = ag(A_FRAME) + F_REASM
+    as_(A_NEED, octets.ld16(base, 0) + L2_HDR)
+    if ag(A_RLEN) < ag(A_NEED) {
+        return false
+    }
+    as_(A_CID, octets.ld16(base, 2))
+    as_(A_PLEN, ag(A_NEED) - L2_HDR)
+    as_(A_RLEN, 0)
+    return true
+}
+
+fn consume(n: u64) -> bool {
+    let buf: u64 = btbulkev.buffer()
+    if n < l2cap.ACL_HDR || l2cap.ACL_HDR + l2cap.acl_plen(buf) > n || ag(A_LINK) == 0 || l2cap.acl_handle(buf) != ag(A_LINK) - 1 {
+        as_(A_DROPS, ag(A_DROPS) + 1)
+        return false
+    }
+    let plen: u64 = l2cap.acl_plen(buf)
+    if l2cap.acl_pb(buf) == PB_CONTINUE {
+        if ag(A_RLEN) == 0 || !append(buf + l2cap.ACL_HDR, plen) {
+            return false
+        }
+        return finish_check()
+    }
+    as_(A_RLEN, 0)
+    if !append(buf + l2cap.ACL_HDR, plen) {
+        return false
+    }
+    return finish_check()
+}
+
+fn rx_poll(state: u64) -> bool {
+    if ag(A_ARMED) == 0 || !btbulkev.completed(state) {
+        return false
+    }
+    let n: u64 = btbulkev.length(state)
+    var ready: bool = false
+    if n > 0 {
+        ready = consume(n)
+    }
+    let _q: bool = btbulkev.rearm(state)
+    return ready
+}
+
+fn complete(n: u64) {
+    var c: u64 = ag(A_CRED) + n
+    if c > CRED_MAX {
+        c = CRED_MAX
+    }
+    as_(A_CRED, c)
+}
+
+fn tx(state: u64, handle: u64, cid: u64, payload: u64, n: u64) -> bool {
+    if ag(A_OUT) == 0 || ag(A_CRED) == 0 {
+        return false
+    }
+    let dst: u64 = ag(A_FRAME) + F_TX
+    let len: u64 = l2cap.build_acl(dst, handle, cid, payload, n)
+    if len == 0 {
+        return false
+    }
+    as_(A_CRED, ag(A_CRED) - 1)
+    return xhci.bulk(state, ag(A_SLOT), ag(A_OUT), dst, len) >= 0
+}
+
+fn hci_send(state: u64, p: u64, n: u64) -> bool {
+    if n == 0 {
+        return false
+    }
+    let dst: u64 = ag(A_FRAME) + F_CMD
+    octets.copy(dst, p, n)
+    return xhci.control(state, ag(A_SLOT), CMD_TYPE, 0, 0, 0, n, dst, false) >= 0
+}

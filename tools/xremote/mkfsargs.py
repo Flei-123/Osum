@@ -2,7 +2,7 @@ import os
 import sys
 
 PROVIDED_DIRS = {"store", "apps", "system"}
-EXECUTABLE = {"start", "bin/freeviewer-host", "bin/xremoted", "bin/xremote", "lib/ld-musl-x86_64.so.1"}
+EXEC_MAGICS = (b"\x7fELF", b"#!")
 
 
 def walk(root, top):
@@ -11,11 +11,18 @@ def walk(root, top):
         yield os.path.relpath(base, root), sorted(files)
 
 
-def store_dir(root):
-    entries = sorted(os.listdir(os.path.join(root, "store")))
-    if len(entries) != 1:
-        raise SystemExit("mkfsargs: expected exactly one package in the store, found %d" % len(entries))
-    return entries[0]
+def is_executable(path):
+    with open(path, "rb") as handle:
+        head = handle.read(4)
+    return any(head.startswith(magic) for magic in EXEC_MAGICS)
+
+
+def store_owner(root, app_dir):
+    for name in sorted(os.listdir(os.path.join(root, "store"))):
+        candidate = os.path.join(root, "store", name, "INFO")
+        if os.path.exists(candidate) and os.path.samefile(candidate, os.path.join(app_dir, "INFO")):
+            return name
+    raise SystemExit("mkfsargs: %s has no package record under store/" % app_dir)
 
 
 def emit_tree(root, top, as_link_of=None):
@@ -24,19 +31,20 @@ def emit_tree(root, top, as_link_of=None):
             print("/%s/" % rel_dir)
         for name in files:
             rel = os.path.join(rel_dir, name)
-            inner = os.path.relpath(rel, top)
             if as_link_of:
-                print("/%s@/%s" % (rel, os.path.join(as_link_of, inner)))
+                print("/%s@/%s" % (rel, os.path.join(as_link_of, os.path.relpath(rel, top))))
                 continue
-            mode = "755" if inner in EXECUTABLE else "644"
+            mode = "755" if is_executable(os.path.join(root, rel)) else "644"
             print("/%s=%s@%s" % (rel, os.path.join(root, rel), mode))
 
 
 def main():
     root = sys.argv[1]
-    package = store_dir(root)
-    emit_tree(root, os.path.join("store", package))
-    emit_tree(root, os.path.join("apps", "xremote.osp"), os.path.join("store", package))
+    emit_tree(root, "store")
+    for app in sorted(os.listdir(os.path.join(root, "apps"))):
+        app_top = os.path.join("apps", app)
+        owner = store_owner(root, os.path.join(root, app_top))
+        emit_tree(root, app_top, os.path.join("store", owner))
     emit_tree(root, "system")
 
 

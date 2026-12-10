@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import diskup
+import dualkern
+import instkern
+import libc.io
+import lineout
+import libc.memcopy
+import msg
+import ulib
+import installer.insbase
+
+const MAXP: u64 = 4
+
+static mut p_name: [u8; 64] = [0 as u8; 64]
+
+static mut p_sect: [u64; 4] = [0 as u64; 4]
+
+static mut p_parts: [u64; 4] = [0 as u64; 4]
+
+static mut d_hda: [u8; 10] = "/dev/hda\0\0"
+
+static mut d_hdb: [u8; 10] = "/dev/hdb\0\0"
+
+static mut d_nvme: [u8; 12] = "/dev/nvme0\0\0"
+
+static mut d_sda: [u8; 10] = "/dev/sda\0\0"
+
+static mut k_cols: [u8; 16] = "installer.cols\0\0"
+
+static mut k_empty: [u8; 17] = "installer.empty\0\0"
+
+static mut k_parts: [u8; 17] = "installer.parts\0\0"
+
+static mut k_d_g_none: [u8; 15] = "dual.gpt.none\0\0"
+
+static mut k_d_g_broken: [u8; 17] = "dual.gpt.broken\0\0"
+
+static mut k_d_g_read: [u8; 15] = "dual.gpt.read\0\0"
+
+static mut k_d_ghsize: [u8; 16] = "dual.gpt.hsize\0\0"
+
+static mut k_d_ghcrc: [u8; 15] = "dual.gpt.hcrc\0\0"
+
+static mut k_d_gesize: [u8; 16] = "dual.gpt.esize\0\0"
+
+static mut k_d_gcount: [u8; 16] = "dual.gpt.count\0\0"
+
+static mut k_d_gtcrc: [u8; 15] = "dual.gpt.tcrc\0\0"
+
+fn gpt_reason_key(g: u64) -> u64 {
+    if g == dualkern.D_NO_GPT {
+        return ptr((&k_d_g_none[0 as usize]) as u64)
+    }
+    if g == dualkern.D_READ {
+        return ptr((&k_d_g_read[0 as usize]) as u64)
+    }
+    if g == dualkern.D_HSIZE {
+        return ptr((&k_d_ghsize[0 as usize]) as u64)
+    }
+    if g == dualkern.D_HCRC {
+        return ptr((&k_d_ghcrc[0 as usize]) as u64)
+    }
+    if g == dualkern.D_ESIZE {
+        return ptr((&k_d_gesize[0 as usize]) as u64)
+    }
+    if g == dualkern.D_COUNT {
+        return ptr((&k_d_gcount[0 as usize]) as u64)
+    }
+    if g == dualkern.D_TCRC {
+        return ptr((&k_d_gtcrc[0 as usize]) as u64)
+    }
+    return ptr((&k_d_g_broken[0 as usize]) as u64)
+}
+
+static mut m_disk: [u8; 17] = "installer: disk \0"
+
+static mut m_space: [u8; 2] = " \0"
+
+fn ptr(p: u64) -> u64 {
+    return p
+}
+
+fn say(p: u64) {
+    lineout.add_text(p)
+}
+
+fn say_space() {
+    lineout.add_text(ptr((&m_space[0 as usize]) as u64))
+}
+
+fn nptr(i: u64) -> u64 {
+    return (&p_name[0 as usize]) as u64 + i * 16
+}
+
+fn mib_of(sect_count: u64) -> u64 {
+    return sect_count / 2048
+}
+
+static mut bp: u64 = 0
+
+static mut b_target: u64 = 0
+
+static mut bmax: u64 = 0
+
+fn b_start(dest_buf: u64, max: u64) {
+    b_target = dest_buf
+    bmax = max
+    bp = 0
+    memcopy.fill(dest_buf, 0, max)
+}
+
+fn b_c(c: u64) {
+    if bp + 1 < bmax {
+        __mmio_write8((b_target + bp) as *mut u8, c as u8)
+        bp = bp + 1
+    }
+}
+
+fn b_s(p: u64) {
+    var i: u64 = 0
+    while (*((p + i) as *mut u8)) as u64 != 0 {
+        b_c((*((p + i) as *mut u8)) as u64)
+        i = i + 1
+    }
+}
+
+fn b_n(v: u64) {
+    if v >= 10 {
+        b_n(v / 10)
+    }
+    b_c(48 + (v % 10))
+}
+
+fn b_end() {
+    if bp < bmax {
+        __mmio_write8((b_target + bp) as *mut u8, 0 as u8)
+    }
+}
+
+fn is_empty(dev: u64) -> bool {
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, 0, 0)
+    if ulib.bad(fd) {
+        return true
+    }
+    var empty: bool = true
+    if instkern.read_at(fd, 0, (&insbase.tblob[0 as usize]) as u64, 512) {
+        let p: u64 = (&insbase.tblob[0 as usize]) as u64
+        let s1: u64 = (*((p + 510) as *mut u8)) as u64
+        let s2: u64 = (*((p + 511) as *mut u8)) as u64
+        if s1 == 0x55 && s2 == 0xAA {
+            empty = false
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return empty
+}
+
+fn add_disk(dev: u64) {
+    if insbase.p_count >= MAXP {
+        return
+    }
+    let n: u64 = io.size_of(dev)
+    if ulib.bad(n) || n == 0 {
+        return
+    }
+
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, dev, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let readable: bool = instkern.read_at(fd, 0, (&insbase.tblob[0 as usize]) as u64, 512)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if !readable {
+        return
+    }
+    ulib.strcpy(nptr(insbase.p_count), dev)
+    p_sect[(insbase.p_count) as usize] = n / instkern.BS
+    if is_empty(dev) {
+        p_parts[(insbase.p_count) as usize] = 0
+    } else {
+        p_parts[(insbase.p_count) as usize] = 1
+    }
+    say(ptr((&m_disk[0 as usize]) as u64))
+    say(dev)
+    say_space()
+    lineout.add_unum(p_sect[(insbase.p_count) as usize])
+    lineout.end_line()
+    insbase.p_count = insbase.p_count + 1
+}
+
+static mut hw_buf: [u8; 1536] = [0 as u8; 1536]
+
+static mut hw_n: u64 = 0
+
+static mut k_hw_proc: [u8; 11] = "/proc/hwid\0"
+
+static mut k_hw_nvme: [u8; 13] = "nvme_model: \0"
+
+static mut k_hw_ahci: [u8; 13] = "ahci_model: \0"
+
+fn rb(p: u64) -> u64 {
+    return (*(p as *mut u8)) as u64
+}
+
+fn hw_read() {
+    hw_n = 0
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&k_hw_proc[0 as usize]) as u64, 0, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let b: u64 = (&hw_buf[0 as usize]) as u64
+    let r: u64 = ulib.sys(ulib.SYS_READ, fd, b, 1500)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if ulib.bad(r) || r == 0 {
+        return
+    }
+    __mmio_write8((b + r) as *mut u8, 0 as u8)
+    hw_n = r
+}
+
+fn hw_value(key: u64) -> u64 {
+    let b: u64 = (&hw_buf[0 as usize]) as u64
+    var i: u64 = 0
+    while i < hw_n {
+        var is_first: bool = i == 0
+        if i > 0 && rb(b + i - 1) == 10 {
+            is_first = true
+        }
+        if is_first {
+            var k: u64 = 0
+            var bytes_equal: bool = true
+            while bytes_equal && rb(key + k) != 0 {
+                if i + k >= hw_n || rb(b + i + k) != rb(key + k) {
+                    bytes_equal = false
+                }
+                k = k + 1
+            }
+            if bytes_equal {
+                let v: u64 = b + i + k
+                if rb(v) != 10 && rb(v) != 0 {
+                    return v
+                }
+                return 0
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn model_of(nm: u64) -> u64 {
+    if rb(nm + 5) == 110 {
+        return hw_value((&k_hw_nvme[0 as usize]) as u64)
+    }
+    if rb(nm + 5) == 115 {
+        return hw_value((&k_hw_ahci[0 as usize]) as u64)
+    }
+    return 0
+}
+
+fn model_out(v: u64) {
+    var i: u64 = 0
+    while i < 28 && rb(v + i) >= 32 && rb(v + i) < 127 {
+        b_c(rb(v + i))
+        i = i + 1
+    }
+}
+
+fn scan_disks() {
+    insbase.p_count = 0
+
+    let _up: u64 = diskup.bring_up()
+    hw_read()
+    add_disk(ptr((&d_hda[0 as usize]) as u64))
+    add_disk(ptr((&d_hdb[0 as usize]) as u64))
+    add_disk(ptr((&d_nvme[0 as usize]) as u64))
+    add_disk(ptr((&d_sda[0 as usize]) as u64))
+}
+
+fn build_table() {
+    b_start((&insbase.tblob[0 as usize]) as u64, 1024)
+
+    b_s(msg.get(ptr((&k_cols[0 as usize]) as u64)))
+    b_c(10)
+    var i: u64 = 0
+    while i < insbase.p_count {
+        b_s(nptr(i))
+        b_c(9)
+
+        let nm: u64 = nptr(i)
+        let mo: u64 = model_of(nm)
+        if mo != 0 {
+            model_out(mo)
+        } else if (*((nm + 5) as *mut u8)) as u64 == 110 {
+            b_c(78)
+            b_c(86)
+            b_c(77)
+            b_c(101)
+        } else {
+            b_c(65)
+            b_c(84)
+            b_c(65)
+        }
+        b_c(9)
+        b_n(mib_of(p_sect[(i) as usize]))
+        b_c(32)
+        b_c(77)
+        b_c(105)
+        b_c(66)
+        b_c(9)
+        if p_parts[(i) as usize] == 0 {
+            b_s(msg.get(ptr((&k_empty[0 as usize]) as u64)))
+        } else {
+            b_s(msg.get(ptr((&k_parts[0 as usize]) as u64)))
+        }
+        b_c(10)
+        i = i + 1
+    }
+    b_end()
+}

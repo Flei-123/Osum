@@ -54,19 +54,38 @@ if sgdisk --print "$IMG" > "$TMPD/gpt.txt" 2>&1; then
 else
     bad "sgdisk cannot read the table"
 fi
-if dd if="$IMG" bs=512 count=4 status=none | grep -qa 'LIMINE'; then
-    ok "the BIOS boot part of Limine is in the MBR area"
+if dd if="$IMG" bs=512 count=1 status=none | grep -qa 'OSB0'; then
+    ok "the osboot BIOS stage 0 is in the MBR"
 else
-    bad "no Limine in the MBR area"
+    bad "no osboot stage 0 in the MBR"
 fi
-for f in ::/EFI/BOOT/BOOTX64.EFI ::/limine.conf ::/osum.mb ::/root.img \
-         ::/limine-bios.sys; do
+if dd if="$IMG" bs=512 count=2048 status=none | grep -qai 'limine'; then
+    bad "Limine code is left in the area before the first partition"
+else
+    ok "no Limine code before the first partition"
+fi
+if mdir -/ -i "$IMGDIR/esp.img" :: 2>/dev/null | grep -qi 'limine'; then
+    bad "a Limine file is on the EFI partition"
+else
+    ok "no Limine file on the EFI partition"
+fi
+for f in ::/EFI/BOOT/BOOTX64.EFI ::/osboot.cfg ::/osboot.logo ::/osum.mb; do
     if mdir -i "$IMGDIR/esp.img" "$f" >/dev/null 2>&1; then
         ok "$f is on the EFI partition"
     else
         bad "$f is missing from the EFI partition"
     fi
 done
+if grep -qE '^module |^cmdline .*[[:space:]]modfs([[:space:]]|$)' "$IMGDIR/osboot-disk.cfg"; then
+    bad "the installed-disk menu still names a root module"
+else
+    ok "the installed-disk menu has no root module and no modfs"
+fi
+if mdir -i "$IMGDIR/esp.img" ::/root.img >/dev/null 2>&1 || mdir -i "$IMGDIR/esp.img" ::/root.img.gz >/dev/null 2>&1; then
+    ok "the root module (root.img or root.img.gz) is on the EFI partition"
+else
+    bad "no root module on the EFI partition"
+fi
 
 echo "== 3. echte Umlaute in locale/de/messages =="
 u=$(grep -cP '[äöüßÄÖÜ]' locale/de/messages)
@@ -104,7 +123,7 @@ lauf() { # name zusatzargumente...
     # TYPED. Seven `sendkey down` after "the serial file has been quiet
     # for a second" went into nothing under load: the desktop entry ran,
     # and the UEFI run reported "erkannte Firmware: ?" on main and on the
-    # branch alike. The copy of the stick gets a limine.conf with exactly
+    # branch alike. The copy of the stick gets an osboot.cfg with exactly
     # the entry from the shipped file -- same kernel, same words -- as
     # its only entry, timeout 0. The stick itself stays untouched.
     diag_conf "$TMPD/$name.img" || bad "$name: diagnostic entry not written into the copy"
@@ -156,31 +175,10 @@ lauf_direkt() { # name kommandozeile zusatzargumente...
 
 # The ESP starts at sector 2048 (build.sh: sgdisk --new=1:2048:...).
 diag_conf() { # img
-    local img=$1 off=$((2048 * 512)) c="$TMPD/diag.conf"
-    mcopy -o -i "$img@@$off" ::/limine.conf "$c.orig" >/dev/null 2>&1 || return 1
-    python3 - "$c.orig" "$c" <<'PY' || return 1
-import sys
-lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
-start = None
-for i, l in enumerate(lines):
-    if l.startswith("/") and not l.startswith("//") and "Hardware diagnostics" in l:
-        start = i
-        break
-if start is None:
-    sys.exit(1)
-end = len(lines)
-for j in range(start + 1, len(lines)):
-    if lines[j].startswith("/"):
-        end = j
-        break
-block = lines[start:end]
-if not any("hwdiag hwdiagstop" in l for l in block):
-    sys.exit(1)
-open(sys.argv[2], "w", encoding="utf-8").write(
-    "timeout: 0\ndefault_entry: 1\n\n" + "\n".join(block) + "\n")
-PY
-    mcopy -o -i "$img@@$off" "$c" ::/limine.conf >/dev/null 2>&1 || return 1
-    mcopy -o -i "$img@@$off" "$c" ::/boot/limine.conf >/dev/null 2>&1 || return 1
+    local img=$1 off=$((2048 * 512)) c="$TMPD/diag.cfg"
+    mcopy -o -i "$img@@$off" ::/osboot.cfg "$c.orig" >/dev/null 2>&1 || return 1
+    python3 -I tools/usbimg/oneentry.py "$c.orig" "$c" "Hardware diagnostics" || return 1
+    mcopy -o -i "$img@@$off" "$c" ::/osboot.cfg >/dev/null 2>&1 || return 1
 }
 
 warte_auf() { # datei muster sekunden

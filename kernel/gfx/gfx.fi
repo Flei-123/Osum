@@ -3,21 +3,18 @@ profile kernel
 
 import gfx.fb
 import lib.kstate
+import lib.modes.words_drvstore
 import gfx.displayclass
 import bus.drvclass
 import drv.hid.inputclass
 import ui.pixelguard
-import ui.wm.wmtermio
 import ui.wm.wminput
 import ui.wm.headsync
 import ui.wm.tiling
 import ui.wm.wmworkarea
 import ui.wm.wmswitchctl
-import ui.wm.wmtabctl
 import ui.wm.wmcore
 import ui.wm.wmanim
-import ui.wm.wmterm
-import ui.wm.wmtabs
 import ui.wm.wmblur
 import ui.wm.wmgeom
 import ui.wm.wmbase
@@ -25,28 +22,28 @@ import ui.wm.wmlayout
 import drv.con.ansi
 import gfx.vmode
 import drv.hid.ps2m
+import drv.hid.tpcfg
 import drv.hid.ptrcfg
 import gfx.dispsave
-import drv.gpu.vgpu
-import drv.gpu.vmsvga
+import drv.gpu.vgpu.vgpu
+import drv.gpu.vmsvga.vmsvga
 import gfx.kguihook
+import gfx.bootsplash
 import sync.atomic
 import arch.cpu
 import gfx.guihook
 
 export {
     ready, soft_backlight, fbperf, pg_stat, width, height, panel_w, panel_h, pointer_from_panel, rotation, logical_to_panel, pixel, get_pixel, dirty_all, flush, shadow_inval, echo, console_echo, console_echo_on,
-    wm_ready, wm_on_key, wm_key_tty, wm_term_page, wm_term_key, wm_term_out, wm_term_hold, wm_term_release, wm_term_size,
-    // Extra terminal windows (SYS_OSUM_TERMNEW, /bin/term).
-    term_new, term_alive,
+    wm_ready, wm_on_key,
     // Die Kommandozeile.
     parse,
     stage_graphics, stage_surface, stage_hold,
     mouse_adopt, mouse_packet, mouse_irq, mouse_x, mouse_y, mouse_buttons,
-    mouse_packets, mouse_clicks, wm_poll, mouse_now, mouse_hwheel, mouse_set_pos, mouse_swipe, mouse_gest_action,
+    mouse_packets, mouse_clicks, wm_poll, mouse_now, mouse_hwheel, mouse_scroll, mouse_scroll_end, mouse_set_pos, mouse_swipe, mouse_gest_action,
     mouse_present, mouse_init, mouse_moves, mouse_id, mouse_wheel,
     disp_poll, disp_restore,
-    table_tick, beat_tick, stall_tick, report_crash, panikbild, panik_present,
+    table_tick, beat_tick, splash_tick, stall_tick, report_crash, panikbild, panik_present,
     sys_wm, sys_wig, sys_disp, sys_tile, sys_shot, sys_tipp, sys_ax, sys_float_check,
     fb_ready, fb_bytes, fb_pitch, fb_block, fb_offset, fb_user_base,
     fb_write_bytes, fb_read_bytes,
@@ -64,7 +61,7 @@ export {
 // ------------------------------------------------- der Grafiktreiber
 
 fn display_ops(state: u64, kind: u64) -> displayclass.DisplayOps {
-    if kstate.mode_on(state, kstate.M_NODISCLASS) {
+    if kstate.mode_on(state, words_drvstore.M_NODISCLASS) {
         return displayclass.null_ops()
     }
     drvclass.hit(drvclass.CLS_DISPLAY)
@@ -281,118 +278,6 @@ fn wm_on_key(state: u64, c: u64) {
     kguihook.wm_on_key(state, c)
 }
 
-fn wm_key_tty(state: u64) -> u64 {
-    return wmterm.key_tty(state)
-}
-
-fn wm_term_page(state: u64, up: bool) -> bool {
-    return wmterm.term_page(state, up)
-}
-
-fn wm_term_key(state: u64, c: u64, shift: bool) -> bool {
-    return wmtermio.term_key(state, c, shift)
-}
-
-fn wm_term_out(state: u64, i: u64, c: u64) {
-    wmtermio.term_out(state, i, c)
-}
-
-fn wm_term_hold(state: u64) {
-    wmterm.term_hold(state)
-}
-
-fn wm_term_release(state: u64) {
-    wmterm.term_release(state)
-}
-
-// the grid size of a terminal window, rows << 16 | columns (0 = no such window): what the tty answers to TIOCGWINSZ
-fn wm_term_size(state: u64, i: u64) -> u64 {
-    return wmterm.term_size(state, i)
-}
-
-// ONE MORE TERMINAL WINDOW for tty `t` (Dell 9020, 27.09.2026: Justin
-// could open exactly one terminal; "Terminal" in the menu only started a
-// second shell inside the kernel's console window, and while a program
-// ran in the foreground there was nowhere left to type). Same size rule
-// as the console window in kgui (560x380 scaled, kept on screen), each
-// new one shifted by 32*k so they do not stack exactly. Owner 0 -- the
-// kernel -- like the console window; the shell never reads window
-// events, closing is noticed through `term_alive`.
-static mut TERM_NTH: u64 = 0
-fn term_new(state: u64, t: u64) -> u64 {
-    if !wmbase.ready(state) {
-        return 0xFFFFFFFF
-    }
-    let k: u64 = wmgeom.uisc(state)
-    let sw: u64 = fb.width(state)
-    let sh: u64 = fb.height(state)
-    TERM_NTH = TERM_NTH + 1
-    let shift: u64 = (TERM_NTH % 6) * 32 * k
-    var x: u64 = 24 * k + 60 * k + shift
-    var y: u64 = 40 * k + 40 * k + shift
-    // r5xx: the window server pushes every window below the reserved band (`work_y`, the measurement board) and the
-    // fixed start y of 80*k lies inside it -- all new terminals then landed on the SAME y, 32 px apart in x, and hid
-    // each other almost completely. The cascade starts below the band instead.
-    let band: u64 = wmworkarea.work_y(state)
-    if !fb.nocascade_an(state) && y < band + 16 * k + shift {
-        y = band + 16 * k + shift
-    }
-    var w: u64 = 560 * k
-    var h: u64 = 380 * k
-    if w + 48 > sw {
-        w = sw - 48
-    }
-    if h + 80 > sh {
-        h = sh - 80
-    }
-    if x + w + 24 > sw {
-        x = 24
-    }
-    if y + h + 40 > sh {
-        y = 40
-    }
-    // r1014 tabs: a terminal asked for by Ctrl+Shift+T / the '+' takes the place and size of the asking window
-    let tsrc: u64 = wmtabs.tt_src(state)
-    var ix: i64 = x as i64
-    var iy: i64 = y as i64
-    var iw: u64 = w
-    var ih: u64 = h
-    if tsrc < wmbase.MAX_WIN {
-        ix = wmbase.win_x(state, tsrc)
-        iy = wmbase.win_y(state, tsrc)
-        iw = wmblur.win_w(state, tsrc)
-        ih = wmblur.win_h(state, tsrc)
-    }
-    var title: [u8; 16] = "Terminal -- sh\0\0"
-    let i: u64 = wmcore.create(state, 0, ix, iy, iw, ih, wmlayout.K_TERM,
-        (&title[0]) as u64)
-    if i >= wmbase.MAX_WIN {
-        return 0xFFFFFFFF
-    }
-    var app: [u8; 9] = "terminal\0"
-    let _a: bool = wmcore.set_app(state, i, (&app[0]) as u64)
-    wmterm.bind_tty(state, i, t)
-    if tsrc < wmbase.MAX_WIN {
-        wmtabctl.tt_join(state, i, tsrc)
-    } else {
-        wmtabs.tt_free_done(state, i)
-    }
-    wmcore.set_focus(state, i)
-    if tsrc >= wmbase.MAX_WIN {
-        let _oa: bool = wmanim.open_anim(state, i)
-    }
-    return i
-}
-
-// Is window `i` still the terminal window of tty `t`? False once the
-// user closed it (the slot is free or was reused by another window).
-fn term_alive(state: u64, i: u64, t: u64) -> bool {
-    if !wmbase.valid(state, i) {
-        return false
-    }
-    return wmterm.tty_of(state, i) == t
-}
-
 // ------------------------------------------------------ die Befehlszeile
 
 fn parse(state: u64, cmd: u64) {
@@ -400,6 +285,7 @@ fn parse(state: u64, cmd: u64) {
     vmode.parse(state, cmd)
     // RUNDE BLECH2: `mausflut=<hz>`, der synthetische Zeigerstrom.
     kguihook.parse(state, cmd)
+    bootsplash.parse(state, cmd)
 }
 
 // ------------------------------------------- die Oberflaeche beim Start
@@ -442,13 +328,25 @@ fn mouse_adopt(state: u64, w: u64, h: u64) {
     ps2m.adopt(state, w, h)
 }
 
+fn mouse_ensure_bounds(state: u64) {
+    if ps2m.present(state) || !fb.ready(state) {
+        return
+    }
+    if fb.width(state) == 0 || fb.height(state) == 0 {
+        return
+    }
+    ps2m.adopt(state, fb.width(state), fb.height(state))
+}
+
 fn mouse_packet(state: u64, b0: u64, b1: u64, b2: u64, b3: u64,
     four: bool) {
+    mouse_ensure_bounds(state)
     ps2m.usb_packet(state, b0, b1, b2, b3, four)
 }
 
 // W1 (input): absolute pointer (tablet) -- put the pointer on a screen position, the window server sees it at once.
 fn mouse_set_pos(state: u64, x: u64, y: u64) {
+    mouse_ensure_bounds(state)
     ps2m.set_pos(state, x, y)
     mouse_now(state)
 }
@@ -456,6 +354,18 @@ fn mouse_set_pos(state: u64, x: u64, y: u64) {
 // r804: horizontal wheel step (+1 right, -1 left) from the HID layer; the window server sees it at once.
 fn mouse_hwheel(state: u64, r: i64) {
     ps2m.hwheel_add(state, r)
+    mouse_now(state)
+}
+
+// Sub-pixel touchpad scroll (1/16 px units); bypasses ps2m/mouse.natural.
+fn mouse_scroll(state: u64, dx: i64, dy: i64) {
+    tpcfg.scroll_add(state, dx, dy)
+    mouse_now(state)
+}
+
+// Touchpad scroll gesture or momentum ended.
+fn mouse_scroll_end(state: u64) {
+    tpcfg.scroll_end(state)
     mouse_now(state)
 }
 
@@ -469,7 +379,7 @@ fn mouse_gest_action(state: u64, act: u64, n: u64) -> bool {
 }
 
 fn input_ops(state: u64, kind: u64) -> inputclass.InputOps {
-    if kstate.mode_on(state, kstate.M_NOINCLASS) {
+    if kstate.mode_on(state, words_drvstore.M_NOINCLASS) {
         return inputclass.null_ops()
     }
     drvclass.hit(drvclass.CLS_INPUT)
@@ -528,6 +438,10 @@ fn panikbild(state: u64, vec: u64, err: u64, rip: u64, cr2: u64,
     trace: u64, spurn: u64, file: u64) {
     kguihook.panikbild(state, vec, err, rip, cr2, rsp, cs, flg, ss, kern,
         regs, trace, spurn, file)
+}
+
+fn splash_tick(state: u64) {
+    bootsplash.tick(state)
 }
 
 fn beat_tick(state: u64) {

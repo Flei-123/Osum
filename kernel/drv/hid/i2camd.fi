@@ -1,0 +1,394 @@
+profile kernel
+
+import lib.kstate
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+import libc.regio
+import arch.x86_64.apic
+
+export {
+    reset, collect, collect_fixed, count, power_on, load, node, seg, hid, uid, base, span, irq, status,
+    mmio, hcnt, lcnt, timing_aml, index_of_node, set_comp, comp, vendor_id, gpio_mmio,
+    SIM_BASE, MAX_REC
+}
+
+const MAX_REC: u64 = 8
+const WIDTH: u64 = 16
+const R_NODE: u64 = 0
+const R_SEG: u64 = 1
+const R_HID: u64 = 2
+const R_UID: u64 = 3
+const R_BASE: u64 = 4
+const R_SPAN: u64 = 5
+const R_IRQ: u64 = 6
+const R_MMIO: u64 = 7
+const R_HCNT: u64 = 8
+const R_LCNT: u64 = 9
+const R_STA: u64 = 10
+const R_COMP: u64 = 11
+const R_TAML: u64 = 12
+
+const DW_HID_COUNT: u64 = 9
+const HID_PREFIX_AMD: u64 = 0x444d41
+
+const STA_ABSENT: u64 = 0xF
+const STA_PRESENT: u64 = 1
+const SIM_BASE: u64 = 0xFEDC2000
+const SIM_GPIO_BASE: u64 = 0xFED81500
+const SCRATCH: u64 = MAX_REC
+const GPIO_HID_AMDI0030: u64 = 0x3033303049444d41
+const GPIO_HID_AMD0030: u64 = 0x30333030444d41
+
+const TAG_MEM32: u64 = 0x85
+const TAG_MEM32_FIXED: u64 = 0x86
+const TAG_EXT_IRQ: u64 = 0x89
+const TAG_END_SMALL: u64 = 0x0F
+const MEM32_FIXED_MIN_LEN: u64 = 9
+const MEM32_MIN_LEN: u64 = 17
+const EXT_IRQ_MIN_LEN: u64 = 6
+
+const FIXED_COUNT: u64 = 6
+const FIXED_HID: u64 = 0x3031303049444d41
+const AMD_CLK_KHZ: u64 = 150000
+const FS_HIGH_NS: u64 = 600
+const FS_LOW_NS: u64 = 1300
+const FALL_NS: u64 = 300
+const HCNT_OFFSET: u64 = 8
+const LCNT_OFFSET: u64 = 1
+const NS_PER_MS: u64 = 1000000
+const ROUND_HALF: u64 = 500000
+const PKG_HCNT: u64 = 0
+const PKG_LCNT: u64 = 1
+const VENDOR_AMD: u64 = 0x1022
+const VENDOR_OTHER: u64 = 0x8086
+
+static mut recs: [u64; 144] = [0 as u64; 144]
+static mut used: u64 = 0
+static mut fixed_bases: [u64; 6] = [0xFEDC2000, 0xFEDC3000, 0xFEDC4000, 0xFEDC5000, 0xFEDC6000, 0xFEDCB000]
+
+fn reset() {
+    used = 0
+    var i: u64 = 0
+    while i < MAX_REC * WIDTH {
+        recs[i as usize] = 0
+        i = i + 1
+    }
+}
+
+fn rg(i: u64, f: u64) -> u64 {
+    return recs[(i * WIDTH + f) as usize]
+}
+
+fn rs(i: u64, f: u64, v: u64) {
+    recs[(i * WIDTH + f) as usize] = v
+}
+
+fn count() -> u64 {
+    return used
+}
+
+fn node(i: u64) -> u64 {
+    return rg(i, R_NODE)
+}
+
+fn seg(i: u64) -> u64 {
+    return rg(i, R_SEG)
+}
+
+fn hid(i: u64) -> u64 {
+    return rg(i, R_HID)
+}
+
+fn uid(i: u64) -> u64 {
+    return rg(i, R_UID)
+}
+
+fn base(i: u64) -> u64 {
+    return rg(i, R_BASE)
+}
+
+fn span(i: u64) -> u64 {
+    return rg(i, R_SPAN)
+}
+
+fn irq(i: u64) -> u64 {
+    return rg(i, R_IRQ)
+}
+
+fn status(i: u64) -> u64 {
+    return rg(i, R_STA)
+}
+
+fn mmio(i: u64) -> u64 {
+    return rg(i, R_MMIO)
+}
+
+fn hcnt(i: u64) -> u64 {
+    return rg(i, R_HCNT)
+}
+
+fn lcnt(i: u64) -> u64 {
+    return rg(i, R_LCNT)
+}
+
+fn timing_aml(i: u64) -> bool {
+    return rg(i, R_TAML) == 1
+}
+
+fn comp(i: u64) -> u64 {
+    return rg(i, R_COMP)
+}
+
+fn set_comp(i: u64, v: u64) {
+    rs(i, R_COMP, v)
+}
+
+fn vendor_id(i: u64) -> u64 {
+    if (hid(i) & 0xFFFFFF) == HID_PREFIX_AMD {
+        return VENDOR_AMD
+    }
+    return VENDOR_OTHER
+}
+
+fn index_of_node(n: u64) -> u64 {
+    var i: u64 = 0
+    while i < used {
+        if rg(i, R_NODE) == n {
+            return i
+        }
+        i = i + 1
+    }
+    return 0xFF
+}
+
+static mut dw_hids: [u64; 9] = [
+    0x3031303049444d41, 0x3031353049444d41, 0x30313030444d41,
+    0x3931303049444d41, 0x32433333544e49, 0x33433333544e49,
+    0x32333433544e49, 0x33333433544e49, 0x3134463036383038
+]
+
+fn is_dw_hid(h: u64) -> bool {
+    var k: u64 = 0
+    while k < DW_HID_COUNT {
+        if dw_hids[k as usize] == h {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn pack_str(o: u64) -> u64 {
+    if regio.read64(o) != amlobj.OT_STR {
+        return 0
+    }
+    let sp: u64 = amlobj.ov1(o)
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < 8 && kstate.get8(sp + i) != 0 {
+        v = v | (kstate.get8(sp + i) << (i * 8))
+        i = i + 1
+    }
+    return v
+}
+
+fn child_obj(state: u64, dev: u64, name: u64, dst: u64) -> bool {
+    let c: u64 = amlns.child(state, dev, amlns.seg_of(name))
+    if c == amlns.NONE {
+        return false
+    }
+    return aml.eval_node(state, c, dst)
+}
+
+fn hid_of_dev(state: u64, dev: u64) -> u64 {
+    var w: [u8; 5] = "_HID\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    if !child_obj(state, dev, (&w[0]) as u64, (&r[0]) as u64) {
+        return 0
+    }
+    return pack_str((&r[0]) as u64)
+}
+
+fn int_of_child(state: u64, dev: u64, name: u64, absent: u64) -> u64 {
+    var r: [u64; 3] = [0 as u64; 3]
+    if !child_obj(state, dev, name, (&r[0]) as u64) {
+        return absent
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_INT {
+        return absent
+    }
+    return amlobj.to_int((&r[0]) as u64)
+}
+
+fn add_rec(state: u64, dev: u64, h: u64) {
+    if used >= MAX_REC {
+        return
+    }
+    var w_uid: [u8; 5] = "_UID\0"
+    let i: u64 = used
+    rs(i, R_NODE, dev)
+    rs(i, R_SEG, amlns.node_name(state, dev))
+    rs(i, R_HID, h)
+    rs(i, R_UID, int_of_child(state, dev, (&w_uid[0]) as u64, 0))
+    used = used + 1
+}
+
+fn collect(state: u64) -> u64 {
+    reset()
+    if aml.ns_arena(state) == 0 {
+        return 0
+    }
+    let nn: u64 = amlns.nodes(state)
+    var i: u64 = 1
+    while i < nn {
+        if amlns.node_kind(state, i) == amlns.NK_DEVICE {
+            let h: u64 = hid_of_dev(state, i)
+            if is_dw_hid(h) {
+                add_rec(state, i, h)
+            }
+        }
+        i = i + 1
+    }
+    return used
+}
+
+fn collect_fixed() -> u64 {
+    reset()
+    var k: u64 = 0
+    while k < FIXED_COUNT {
+        rs(used, R_HID, FIXED_HID)
+        rs(used, R_BASE, fixed_bases[k as usize])
+        rs(used, R_SPAN, 0x1000)
+        rs(used, R_UID, k)
+        rs(used, R_STA, STA_ABSENT)
+        used = used + 1
+        k = k + 1
+    }
+    return used
+}
+
+fn power_on(state: u64, i: u64) {
+    if node(i) == 0 {
+        return
+    }
+    var w_ps0: [u8; 5] = "_PS0\0"
+    var w_sta: [u8; 5] = "_STA\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    let dev: u64 = node(i)
+    rs(i, R_STA, int_of_child(state, dev, (&w_sta[0]) as u64, STA_ABSENT))
+    let ran: bool = child_obj(state, dev, (&w_ps0[0]) as u64, (&r[0]) as u64)
+}
+
+fn crs_item(i: u64, q: u64, rl: u64) {
+    let tag: u64 = kstate.get8(q)
+    if tag == TAG_MEM32_FIXED && rl >= MEM32_FIXED_MIN_LEN && rg(i, R_BASE) == 0 {
+        rs(i, R_BASE, regio.read32(q + 4))
+        rs(i, R_SPAN, regio.read32(q + 8))
+    } else if tag == TAG_MEM32 && rl >= MEM32_MIN_LEN && rg(i, R_BASE) == 0 {
+        rs(i, R_BASE, regio.read32(q + 4))
+        rs(i, R_SPAN, regio.read32(q + 16))
+    } else if tag == TAG_EXT_IRQ && rl >= EXT_IRQ_MIN_LEN && rg(i, R_IRQ) == 0 {
+        rs(i, R_IRQ, regio.read32(q + 5))
+    }
+}
+
+fn crs_walk(i: u64, p: u64, len: u64) {
+    var o: u64 = 0
+    while o + 3 <= len {
+        let b: u64 = kstate.get8(p + o)
+        if (b & 0x80) == 0 {
+            if (b >> 3) == TAG_END_SMALL {
+                return
+            }
+            o = o + 1 + (b & 7)
+        } else {
+            let rl: u64 = kstate.get8(p + o + 1) | (kstate.get8(p + o + 2) << 8)
+            if o + 3 + rl > len {
+                return
+            }
+            crs_item(i, p + o, rl)
+            o = o + 3 + rl
+        }
+    }
+}
+
+fn read_crs(state: u64, i: u64) {
+    var w_crs: [u8; 5] = "_CRS\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    if !child_obj(state, node(i), (&w_crs[0]) as u64, (&r[0]) as u64) {
+        return
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_BUF {
+        return
+    }
+    crs_walk(i, amlobj.ov1((&r[0]) as u64), amlobj.ov2((&r[0]) as u64))
+}
+
+fn calc_hcnt() -> u64 {
+    return (AMD_CLK_KHZ * (FS_HIGH_NS + FALL_NS) + ROUND_HALF) / NS_PER_MS - HCNT_OFFSET
+}
+
+fn calc_lcnt() -> u64 {
+    return (AMD_CLK_KHZ * (FS_LOW_NS + FALL_NS) + ROUND_HALF) / NS_PER_MS - LCNT_OFFSET
+}
+
+fn read_timing(state: u64, i: u64) {
+    var w_fmcn: [u8; 5] = "FMCN\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    if node(i) != 0 && child_obj(state, node(i), (&w_fmcn[0]) as u64, (&r[0]) as u64)
+        && regio.read64((&r[0]) as u64) == amlobj.OT_PKG && amlobj.ov2((&r[0]) as u64) >= 2 {
+        let hc: u64 = amlobj.to_int(amlobj.pkg_at((&r[0]) as u64, PKG_HCNT))
+        let lc: u64 = amlobj.to_int(amlobj.pkg_at((&r[0]) as u64, PKG_LCNT))
+        if hc > 0 && lc > 0 && hc < 0x10000 && lc < 0x10000 {
+            rs(i, R_HCNT, hc)
+            rs(i, R_LCNT, lc)
+            rs(i, R_TAML, 1)
+            return
+        }
+    }
+    if vendor_id(i) == VENDOR_AMD {
+        rs(i, R_HCNT, calc_hcnt())
+        rs(i, R_LCNT, calc_lcnt())
+    }
+}
+
+fn load(state: u64, i: u64, sim_mm: u64) -> u64 {
+    if node(i) != 0 {
+        read_crs(state, i)
+    }
+    read_timing(state, i)
+    let b: u64 = rg(i, R_BASE)
+    if b == 0 || (rg(i, R_STA) & STA_PRESENT) == 0 {
+        return 0
+    }
+    if sim_mm != 0 && b == SIM_BASE {
+        rs(i, R_MMIO, sim_mm)
+        return sim_mm
+    }
+    let mm: u64 = apic.map_device(state, b)
+    rs(i, R_MMIO, mm)
+    return mm
+}
+
+fn gpio_mmio(state: u64, node: u64, sim_handle: u64) -> u64 {
+    let h: u64 = hid_of_dev(state, node)
+    if h != GPIO_HID_AMDI0030 && h != GPIO_HID_AMD0030 {
+        return 0
+    }
+    var f: u64 = 0
+    while f < WIDTH {
+        rs(SCRATCH, f, 0)
+        f = f + 1
+    }
+    rs(SCRATCH, R_NODE, node)
+    read_crs(state, SCRATCH)
+    let b: u64 = rg(SCRATCH, R_BASE)
+    if b == 0 {
+        return 0
+    }
+    if sim_handle != 0 && b == SIM_GPIO_BASE {
+        return sim_handle
+    }
+    return apic.map_device(state, b)
+}

@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import wlproto
+import wlproto.wlprotoname
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_trace
+
+export { err_note, send_error, send_delete_id }
+
+static mut err_x: u64 = 0
+
+static mut err_y: u64 = 0
+
+static mut err_z: u64 = 0
+
+static mut emsg: [u8; 96] = [0 as u8; 96]
+
+static mut emsg_n: u64 = 0
+
+fn emsg_put(ch: u64) {
+    if emsg_n < 90 {
+        emsg[emsg_n as usize] = ch as u8
+        emsg_n = emsg_n + 1
+    }
+}
+
+fn emsg_num(v: u64) {
+    var div: u64 = 1
+    while v / div >= 10 {
+        div = div * 10
+    }
+    var rest: u64 = v
+    while div > 0 {
+        emsg_put(48 + rest / div)
+        rest = rest % div
+        div = div / 10
+    }
+}
+
+fn err_note(x: u64, y: u64, z: u64) {
+    err_x = x
+    err_y = y
+    err_z = z
+}
+
+fn send_error(c: u64, id: u64, code: u64) {
+    emsg_n = 0
+    let iface: u64 = wd_objtab.obj_iface(c, id)
+    var t_er: [u8; 4] = "err\0"
+    wd_trace.trace_line((&t_er[0 as usize]) as u64, c, id, iface, wd_state.err_op * 100 + code)
+    if iface < wlproto.IF_COUNT {
+        let l: u64 = wlprotoname.name_len(iface)
+        var k: u64 = 0
+        while k < l {
+            emsg_put(wlprotoname.name_at(iface, k))
+            k = k + 1
+        }
+    } else {
+        emsg_put(63)
+    }
+    emsg_put(46)
+    emsg_put(111)
+    emsg_put(112)
+    emsg_num(wd_state.err_op)
+    emsg_put(32)
+    emsg_put(99)
+    emsg_put(111)
+    emsg_put(100)
+    emsg_put(101)
+    emsg_put(32)
+    emsg_num(code)
+    if err_x != 0 || err_y != 0 || err_z != 0 {
+        emsg_put(32)
+        emsg_num(err_x)
+        emsg_put(47)
+        emsg_num(err_y)
+        emsg_put(47)
+        emsg_num(err_z)
+        err_x = 0
+        err_y = 0
+        err_z = 0
+    }
+    let p: u64 = wd_wire.ev_begin(c, wd_state.ID_DISPLAY, 0)
+    wd_wire.ev_arg(c, p, 0, id)
+    wd_wire.ev_arg(c, p, 1, code)
+    wd_wire.wr32(p + wd_state.ev_pos, emsg_n + 1)
+    wd_state.ev_pos = wd_state.ev_pos + 4
+    var q: u64 = 0
+    while q < emsg_n {
+        wd_state.outbuf[(p + wd_state.ev_pos + q) as usize] = emsg[q as usize]
+        q = q + 1
+    }
+    let ganz: u64 = (emsg_n + 4) & 0xFFFFFFFFFFFFFFFC
+    var f: u64 = emsg_n
+    while f < ganz {
+        wd_state.outbuf[(p + wd_state.ev_pos + f) as usize] = 0 as u8
+        f = f + 1
+    }
+    wd_state.ev_pos = wd_state.ev_pos + ganz
+    wd_wire.ev_end(c, p, 3)
+    wd_state.n_bad = wd_state.n_bad + 1
+}
+
+fn send_delete_id(c: u64, id: u64) {
+    let p: u64 = wd_wire.ev_begin(c, wd_state.ID_DISPLAY, 1)
+    wd_wire.ev_arg(c, p, 0, id)
+    wd_wire.ev_end(c, p, 1)
+}

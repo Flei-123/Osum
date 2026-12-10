@@ -4,7 +4,7 @@
 #
 #   bash tools/bridge2/input.sh [<workdir>]
 #
-# 1. config: Justin's permissions file has `input = yes`, the shipped default and the
+# 1. config: the Boss's permissions file has `input = yes`, the shipped default and the
 #    public build have `input = no`; every key of both files is one jarvisd really parses
 #    (the German keys of the old files were silently ignored since the English rename).
 # 2. VM (KVM, bridge image of tools/bridge/build.sh, script mode):
@@ -40,7 +40,7 @@ if bad: print("unknown keys:", ",".join(bad)); sys.exit(1)
 if inp != sys.argv[2]: print("input =", inp); sys.exit(2)
 PY
 }
-chk assets/jarvis/permissions-justin.conf yes && ok "permissions-justin.conf: all keys parsed by jarvisd, input = yes" || bad "permissions-justin.conf (keys or input)"
+chk assets/jarvis/permissions-dev.conf yes && ok "permissions-dev.conf: all keys parsed by jarvisd, input = yes" || bad "permissions-dev.conf (keys or input)"
 chk assets/jarvis/permissions.conf no && ok "permissions.conf (shipped default): all keys parsed, input = no" || bad "permissions.conf (keys or input)"
 grep -q 'IMAGE_PROFILE" = public \] && grep -Eq' tools/usbimg/build.sh && ok "build.sh refuses input = yes in the public profile" || bad "no public guard in build.sh"
 grep -q '^input      = no' tools/usbimg/build.sh && ok "build.sh default permissions: input = no" || bad "build.sh default lacks input = no"
@@ -70,7 +70,7 @@ exit
 G
 SPEC="/bin/ /etc/ /etc/jarvis/ /var/ /var/jarvis/ /t/"
 for p in sh ls cat echo jarvisctl; do SPEC="$SPEC /bin/$p=$W/b/$p.elf"; done
-cp assets/jarvis/permissions-justin.conf "$W/permissions.conf"
+cp assets/jarvis/permissions-dev.conf "$W/permissions.conf"
 SPEC="$SPEC /etc/jarvis/permissions.conf=$W/permissions.conf /t/g.sh=$W/g.sh"
 bash tools/mkfsfi/mkfs.sh build "$W/v.img" 16384 $SPEC > "$W/mkfs.txt" 2>&1 || { bad "mkfs"; tail -3 "$W/mkfs.txt"; }
 timeout 150 qemu-system-x86_64 "${ACC[@]}" -kernel "$W/b/k.mb" -m 256 \

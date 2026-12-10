@@ -21,7 +21,6 @@ EXPECTED_ID = {
 EXPECTED_BUF = {
     "wifi-status": "l_wstat",
     "wifi-pass": "e_wpw",
-    "wifi-nets": "setwifi.blob()",
     "presets-file": "e_vfile",
     "presets-account": "l_vkonto",
     "about-status": "l_instat",
@@ -51,11 +50,11 @@ def table(body, pattern):
 def main():
     names = [line for line in read("kernel/user/settings.d/personal.bind").split("\n") if line]
     device = read("kernel/user/settings/setdevice.fi")
-    system = read("kernel/user/settings/setsystem.fi")
-    ids = table(function_body(device, "per_id"), r"if ix == (\d+) \{ return setbase\.(\w+) \}")
+    system = "".join(read(f"kernel/user/settings/{n}.fi") for n in ("setsysbase", "setsysnet", "setsysask", "setsysmanid", "setsysmanbind", "setsyspkg", "setsyscat"))
+    ids = table(function_body(device, "per_id"), r"if ix == (\d+) \{ return (?:setbase|setids)\.(\w+) \}")
     bufs = {}
     for m in re.finditer(r"if ix == (\d+) \{ return (.+?) \}\n", function_body(device, "per_buf")):
-        found = re.search(r"setbase\.(\w+)\[|setwifi\.blob\(\)", m.group(2))
+        found = re.search(r"setbase\.(\w+)\[", m.group(2))
         bufs[int(m.group(1))] = found.group(1) if found and found.group(1) else (found.group(0) if found else m.group(2))
     buttons = function_body(device, "per_bk")
     failures = []
@@ -67,6 +66,8 @@ def main():
         index = names.index(label) + SHIFT
         if bufs.get(index) != expected:
             failures.append("per_buf[%s=%d] is %s, expected %s" % (label, index, bufs.get(index), expected))
+    if not re.search(r"if id == (?:setbase|setids)\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(system, "man_field")):
+        failures.append("man_field does not build the Wi-Fi list through setwifilist.build")
     for label, expected in EXPECTED_COND.items():
         index = names.index(label) + SHIFT
         pattern = r"w == 3 && ix == %d \{\s*return %s" % (index, re.escape(expected))

@@ -38,7 +38,7 @@ export {
     rect, hline, vline, dot, frame, frame3, rrect, rring, rframe, shadow,
     fui_prims, icon, picture,
     // FUI-ALL stage 2: a program's own fUi canvas (see fuiapp.fi).
-    app_bind, app_ctx, app_canvas, app_theme,
+    app_bind, app_ctx, app_canvas, app_theme, pz, clip_sync, fy,
 }
 
 const Z_NORMAL: u64 = 0
@@ -65,8 +65,10 @@ const CV_BYTES: usize = 1024
 const PZ_BYTES: usize = 4096
 const TH_BYTES: usize = 1024
 
-static mut s_auf: u64 = 0
+static mut s_ready: u64 = 0
 static mut s_theme_gen: u64 = 0
+const FONT_SLOT_MONO: usize = 1
+const FONT_SLOT_BOLD: usize = 2
 static mut s_said_big: u64 = 0
 static mut m_big: [u8; 46] = "fuib: wlibc fallback, fUi struct grew: cv/pz=\0"
 static mut m_sp: [u8; 2] = " \0"
@@ -179,9 +181,8 @@ fn th() -> *mut theme.Theme {
     return ((&s_thm[0 as usize]) as u64) as *mut theme.Theme
 }
 
-//   dunkel-05-kontrollzentrum.png
-//     Panel und Taskleiste   RGB( 59, 41, 30)   braun
-//     dieselbe Farbe woanders RGB( 30, 41, 59)  neutral-dunkelblau
+// Without the swap the dark control-centre shot showed panel and taskbar as
+// RGB(59, 41, 30) brown where the same colour elsewhere is RGB(30, 41, 59) dark blue.
 fn swap_rb(c: u64) -> u32 {
     // Swap R and B, leave G and A alone. That makes canvas.fi lay the
     // octets down in the order the framebuffer expects.
@@ -207,7 +208,11 @@ fn canvas_on_surface(c: *mut canvas.Canvas, px: u64, w: usize, h: usize) {
 }
 
 fn theme_sync() -> bool {
-    if s_auf == 0 || thquery.theme_gen() == s_theme_gen {
+    let fonts_changed: bool = fuiglyph.poll()
+    if s_ready == 0 {
+        return false
+    }
+    if !fonts_changed && thquery.theme_gen() == s_theme_gen {
         return false
     }
     theme_new()
@@ -216,8 +221,8 @@ fn theme_sync() -> bool {
 
 fn theme_new() {
     s_theme_gen = thquery.theme_gen()
-    let dunkel: bool = thquery.theme_dark()
-    theme.theme_set_dark(th(), dunkel)
+    let dark: bool = thquery.theme_dark()
+    theme.theme_set_dark(th(), dark)
     let f: *mut theme.Colors = theme.theme_colors(th())
     (*f).base = swap_rb(uitheme.theme(uitheme.T_BG))
     (*f).surface = swap_rb(uitheme.theme(uitheme.T_PANEL))
@@ -238,13 +243,16 @@ fn theme_new() {
     // r399: the text ON THE ACCENT is the on-accent role, no longer the selection text (a
     // selection is a tint now and keeps the normal text colour)
     (*f).text_on_accent = swap_rb(uitheme.theme(uitheme.C_TITLEBAR_TEXT))
-    (*f).dark = dunkel
+    (*f).dark = dark
     let fo: *mut theme.Shape = theme.theme_shape(th())
-    (*fo).r_button = uitheme.metric(uitheme.M_RADIUS_BUTTON) as usize
-    (*fo).r_panel = uitheme.metric(uitheme.M_RADIUS_PANEL) as usize
-    (*fo).r_window = uitheme.metric(uitheme.M_RADIUS_WINDOW) as usize
-    (*fo).r_field = uitheme.metric(uitheme.M_RADIUS_INPUT) as usize
-    (*fo).border_w = uitheme.metric(uitheme.M_BORDER) as usize
+    // uitheme.metric() returns lengths already multiplied by the interface scale,
+    // fUi's Shape holds unscaled points and scales again when it draws. Copying the
+    // scaled value turned an 8 pt corner into 72 px at scale 3 (every row a pill).
+    (*fo).r_button = unscaled_metric(uitheme.M_RADIUS_BUTTON) as usize
+    (*fo).r_panel = unscaled_metric(uitheme.M_RADIUS_PANEL) as usize
+    (*fo).r_window = unscaled_metric(uitheme.M_RADIUS_WINDOW) as usize
+    (*fo).r_field = unscaled_metric(uitheme.M_RADIUS_INPUT) as usize
+    (*fo).border_w = unscaled_metric(uitheme.M_BORDER) as usize
     // r399 (design audit): THE SPACING TOKENS COME FROM THE SAME FILE AS THE RADII.
     // The shape file (osum.shape / classic.shape / modern.shape) has always carried
     // pad_x, pad_y, gap, the four-point spacing, ctrl_h and row, but fUi's theme
@@ -252,23 +260,30 @@ fn theme_new() {
     // change in the shape file moved the wlib widgets and not the scene programs.
     // wlibc's metrics are already multiplied by the interface scale; fUi's theme
     // holds unscaled points (it scales itself, `theme_set_scale`).
-    let pct: u64 = uiscale.pct()
-    let px: u64 = (uitheme.metric(uitheme.M_PAD_X) * 100 + pct / 2) / pct
+    let px: u64 = unscaled_metric(uitheme.M_PAD_X)
     if px != 0 {
         (*fo).pad_x = px as usize
     }
-    let py: u64 = (uitheme.metric(uitheme.M_PAD_Y) * 100 + pct / 2) / pct
+    let py: u64 = unscaled_metric(uitheme.M_PAD_Y)
     if py != 0 {
         (*fo).pad_y = py as usize
     }
-    let gp: u64 = (uitheme.metric(uitheme.M_GAP) * 100 + pct / 2) / pct
+    let gp: u64 = unscaled_metric(uitheme.M_GAP)
     if gp != 0 {
         (*fo).gap = gp as usize
     }
 }
 
+fn unscaled_metric(i: u64) -> u64 {
+    let pct: u64 = uiscale.pct()
+    if pct == 0 {
+        return uitheme.metric(i)
+    }
+    return (uitheme.metric(i) * 100 + pct / 2) / pct
+}
+
 fn ready() -> bool {
-    if s_auf != 0 {
+    if s_ready != 0 {
         return true
     }
     let sp: u64 = hosthead.surface()
@@ -319,10 +334,12 @@ fn ready() -> bool {
     textcurve.tc_set(0.0, 0.0)
     textsmooth.apply()
     painter.painter_set_font(pz(), s_fm)
+    painter.painter_set_font_slot(pz(), FONT_SLOT_MONO, fuiglyph.fontset(fuiglyph.ROLE_MONO))
+    painter.painter_set_font_slot(pz(), FONT_SLOT_BOLD, fuiglyph.fontset(fuiglyph.ROLE_BOLD))
     *th() = theme.theme_new(thquery.theme_dark())
     theme_new()
     *ctx() = render.ctx_new(th(), pz())
-    s_auf = 1
+    s_ready = 1
     return true
 }
 
@@ -338,16 +355,16 @@ fn draw_area_on() {
     }
 }
 
-fn board(x: u64, y: u64, w: u64, h: u64, r: u64, fuellung: u64,
-    margin: u64, randbreite: u64) -> bool {
+fn board(x: u64, y: u64, w: u64, h: u64, r: u64, fill: u64,
+    margin: u64, border_w: u64) -> bool {
     if !ready() {
         s_n_no = s_n_no + 1
         s_no_ready = s_no_ready + 1
         say_board(radius_eff(r, w, h), false)
-        if margin == 0 || randbreite == 0 {
-            uidraw.rrect(x, y, w, h, r, fuellung)
+        if margin == 0 || border_w == 0 {
+            uidraw.rrect(x, y, w, h, r, fill)
         } else {
-            uidraw.rframe(x, y, w, h, r, randbreite, margin, fuellung)
+            uidraw.rframe(x, y, w, h, r, border_w, margin, fill)
         }
         return true
     }
@@ -380,10 +397,10 @@ fn board(x: u64, y: u64, w: u64, h: u64, r: u64, fuellung: u64,
     }
     say_board(rr, true)
     painter.round_rect(pz(), x as f64, fy, w as f64, hh as f64,
-        rr as f64, swap_rb(fuellung))
-    if margin != 0 && randbreite != 0 {
+        rr as f64, swap_rb(fill))
+    if margin != 0 && border_w != 0 {
         painter.round_ring(pz(), x as f64, fy, w as f64, hh as f64,
-            rr as f64, randbreite as f64, swap_rb(margin))
+            rr as f64, border_w as f64, swap_rb(margin))
     }
     s_n_ok = s_n_ok + 1
     return true

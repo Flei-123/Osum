@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 . "$(dirname "${BASH_SOURCE[0]}")/../lib/brand-env.sh"
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/usbimg/bbsh.sh -- LC-006 gate: busybox is /bin/sh in the personal image, so musl system()/popen() work.
+# tools/usbimg/bbsh.sh -- LC-006 gate: busybox is /bin/sh in the test image, so musl system()/popen() work.
 #   /root/jarvis/bin/heavy bash tools/usbimg/bbsh.sh
 # Builds the image twice (BBSH=1 and the counter-proof BBSH=0), puts the musl test t_proc on both, boots the console
 # entry and checks: sh -c works, osh is still the login shell, proc.system_exit_status + proc.popen PASS (only with BBSH=1).
@@ -21,13 +21,9 @@ cat > "$D/boot.py" <<'PY'
 import subprocess, sys, time, os, shutil, select
 img, wd = sys.argv[1], sys.argv[2]; cmds = sys.argv[3:]
 off = 2048*512
-subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,'::/limine.conf',wd+'/l.orig'],check=True)
-L = open(wd+'/l.orig').read().splitlines()
-st = [i for i,l in enumerate(L) if l.startswith('/Command line')][0]
-en = next((j for j in range(st+1,len(L)) if L[j].startswith('/')),len(L))
-open(wd+'/l.conf','w').write('timeout: 0\ndefault_entry: 1\n\n'+'\n'.join(L[st:en])+'\n')
-for t in ('::/limine.conf','::/boot/limine.conf'):
-    subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,wd+'/l.conf',t],check=True)
+subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,'::/osboot.cfg',wd+'/l.orig'],check=True)
+subprocess.run([sys.executable,'-I','tools/usbimg/oneentry.py',wd+'/l.orig',wd+'/l.cfg','Command line'],check=True)
+subprocess.run(['mcopy','-o','-i',img+'@@%d'%off,wd+'/l.cfg','::/osboot.cfg'],check=True)
 acc = ['-accel','kvm','-cpu','host'] if os.access('/dev/kvm', os.W_OK) else []
 p = subprocess.Popen(['qemu-system-x86_64']+acc+['-m','1024','-drive','file=%s,format=raw,if=none,id=s'%img,'-device','ide-hd,drive=s','-serial','stdio','-display','none','-monitor','none','-no-reboot'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
 buf = b''
@@ -51,7 +47,7 @@ PY
 CMDS=("/bin/sh -c 'echo AB'" "/bin/sh -c 'exit 7'; echo rc7" "/bin/t_proc" "echo @@DONE")
 run() {  # $1 = BBSH value, $2 = dir
     mkdir -p "$2"
-    BBSH=$1 USBIMG_EXTRA="/bin/t_proc=$D/t_proc${3:-}" IMAGE_PROFILE=personal bash tools/usbimg/build.sh "$2" > "$2/build.log" 2>&1 || { bad "image build BBSH=$1 failed (see $2/build.log)"; tail -5 "$2/build.log"; return 1; }
+    BBSH=$1 USBIMG_EXTRA="/bin/t_proc=$D/t_proc${3:-}" IMAGE_PROFILE=test bash tools/usbimg/build.sh "$2" > "$2/build.log" 2>&1 || { bad "image build BBSH=$1 failed (see $2/build.log)"; tail -5 "$2/build.log"; return 1; }
     python3 -I "$D/boot.py" "$2/${BRAND_FILE}-usb.img" "$2" "${CMDS[@]}" > "$2/boot.log" 2>&1
     rm -f "$2/${BRAND_FILE}-usb.img" "$2/osum-usb.img" "$2/root.img"
 }

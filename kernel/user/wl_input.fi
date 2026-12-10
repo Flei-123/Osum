@@ -33,7 +33,7 @@ import libc.clockapi
 
 export {
     MAXC, serial_next, client_init, seat_bound, keyboard_new, pointer_new, keyboard_gone, pointer_gone, keyboard_count, keyboard_at,
-    keymap_fd, keymap_msg, keymap_msg_len, layout_now, layout_changed, keyboard_ready, sync_focus, on_axis,
+    keymap_fd, keymap_msg, keymap_msg_len, layout_now, layout_changed, keyboard_ready, sync_focus, on_axis, on_scroll, on_scroll_end,
     on_focus, on_key, esc_flush, on_ptr, ptr_check, surf_drop, serial_ok, pointer_serial_ok, has_focus, last_serial, keymap_ptr,
     n_keys_sent, n_ptr_sent, n_axis_sent, n_enters, n_leaves,
 }
@@ -976,6 +976,64 @@ fn on_axis(c: u64, sid: u64, horizontal: bool, x: u64, y: u64, raw: u64, buf: u6
         j = j + 1
     }
     n_axis_sent = n_axis_sent + 1
+    return l
+}
+
+fn on_scroll(c: u64, sid: u64, horizontal: bool, x: u64, y: u64, raw: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    if p_n[c as usize] == 0 {
+        return l
+    }
+    l = ptr_enter_once(c, sid, x, y, buf, l)
+    let q16: i64 = axis_notch(raw) as i64
+    // Convert 1/16 px to wl_fixed_t (24.8 = 1/256 px): multiply by 16.
+    let fixed: u64 = ((q16 * 16) as u64) & 0xFFFFFFFF
+    var axis: u64 = 0
+    if horizontal {
+        axis = 1
+    }
+    let ver: u64 = i_ver[c as usize]
+    let now: u64 = ms_now()
+    var j: u64 = 0
+    while j < p_n[c as usize] {
+        let pt: u64 = p_ids[(c * MAXI + j) as usize]
+        if ver >= 5 {
+            l = wl_msg.begin(buf, l, pt, wlproto.EV_WL_POINTER_AXIS_SOURCE)
+            wl_msg.arg(1)
+            l = wl_msg.end()
+        }
+        l = wl_msg.begin(buf, l, pt, wlproto.EV_WL_POINTER_AXIS)
+        wl_msg.arg(now)
+        wl_msg.arg(axis)
+        wl_msg.arg(fixed)
+        l = wl_msg.end()
+        l = ptr_frame(c, pt, buf, l)
+        j = j + 1
+    }
+    n_axis_sent = n_axis_sent + 1
+    return l
+}
+
+fn on_scroll_end(c: u64, sid: u64, x: u64, y: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    if p_n[c as usize] == 0 || i_ver[c as usize] < 5 {
+        return l
+    }
+    let now: u64 = ms_now()
+    var j: u64 = 0
+    while j < p_n[c as usize] {
+        let pt: u64 = p_ids[(c * MAXI + j) as usize]
+        l = wl_msg.begin(buf, l, pt, wlproto.EV_WL_POINTER_AXIS_STOP)
+        wl_msg.arg(now)
+        wl_msg.arg(0)
+        l = wl_msg.end()
+        l = wl_msg.begin(buf, l, pt, wlproto.EV_WL_POINTER_AXIS_STOP)
+        wl_msg.arg(now)
+        wl_msg.arg(1)
+        l = wl_msg.end()
+        l = ptr_frame(c, pt, buf, l)
+        j = j + 1
+    }
     return l
 }
 

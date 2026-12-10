@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import gpu.intel.scanout
 import serial
 import lib.kstate
+import lib.modes.words_intelgpu
 import mm.mmframe
 import gfx.fb
 import gpu.intel.regs
+import gpu.intel.dispmap
 import gpu.intel.bits
+import gpu.intel.hwcursor
+import gpu.intel.fallback
 import gpu.intel.ggtt
 import gpu.intel.dbuf
 import gpu.intel.backbuf
@@ -15,11 +20,15 @@ import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
 import drv.gpu.intel.igalias
 import drv.gpu.intel.igflush
+import drv.gpu.intel.igvblank
+import drv.gpu.intel.igfallback
+import drv.gpu.intel.igcrumb
+import gpu.intel.steps
 
 export {
-    stage, status, pages, back_phys, back_addr, back_wc, back_wc_flag, flips, rollbacks, shown_off, present, restore,
-    ready, arm, copy_words, back_ggtt_offset, pool_ggtt_offset, selftest_hold, bb_mode, bb_presented, commit, draw_is_back, shown_is_back,
-    S_OFF, S_NO_GGTT, S_NO_FB, S_MISMATCH, S_NO_MEM, S_SETUP, S_FLIP_FAIL, S_OK
+    stage, status, pages, back_phys, back_addr, back_wc, front_off, back_off, back_wc_flag, flips, rollbacks, shown_off, present, restore,
+    ready, arm, copy_words, back_ggtt_offset, pool_ggtt_offset, cursor_ggtt_offset, selftest_hold, bb_mode, bb_presented, commit, draw_is_back, shown_is_back,
+    S_OFF, S_NO_GGTT, S_NO_FB, S_MISMATCH, S_NO_MEM, S_SETUP, S_FLIP_FAIL, S_OK, S_VBLANK_FAIL, S_MMIO_DEAD
 }
 
 const S_OFF: u64 = 0
@@ -30,6 +39,8 @@ const S_NO_MEM: u64 = 4
 const S_SETUP: u64 = 5
 const S_FLIP_FAIL: u64 = 6
 const S_OK: u64 = 7
+const S_VBLANK_FAIL: u64 = 8
+const S_MMIO_DEAD: u64 = 9
 const PAGE: u64 = 0x1000
 const BACK_GGTT_OFFSET: u64 = 0x1000000
 const COPY_STEP: u64 = 8
@@ -43,6 +54,7 @@ const SIZE_ROWS_MASK: u64 = 0xfff
 
 static mut g_status: u64 = 0
 static mut g_pages: u64 = 0
+static mut g_blit_pages: u64 = 0
 static mut g_back_phys: u64 = 0
 static mut g_state: dbuf.Dbuf = dbuf.Dbuf { front_off: 0, back_off: 0, pages: 0, cur: 0, flips: 0, rollbacks: 0 }
 
@@ -65,6 +77,10 @@ fn back_ggtt_offset() -> u64 {
 
 fn pool_ggtt_offset() -> u64 {
     return BACK_GGTT_OFFSET + g_pages * PAGE
+}
+
+fn cursor_ggtt_offset() -> u64 {
+    return BACK_GGTT_OFFSET + (g_pages + g_blit_pages) * PAGE
 }
 
 fn back_phys() -> u64 {
@@ -97,6 +113,14 @@ fn rollbacks() -> u64 {
     return g_state.rollbacks
 }
 
+fn front_off() -> u64 {
+    return g_state.front_off
+}
+
+fn back_off() -> u64 {
+    return g_state.back_off
+}
+
 fn shown_off() -> u64 {
     return dbuf.shown(&g_state)
 }
@@ -106,7 +130,7 @@ fn present() -> u64 {
 }
 
 fn ready() -> bool {
-    return g_status == S_OK && g_pages != 0
+    return g_status == S_OK && g_pages != 0 && !igfallback.active()
 }
 
 fn arm() {
@@ -161,16 +185,17 @@ fn mark_back(ks: u64) {
 
 fn geometry_matches(ks: u64) -> bool {
     let pitch: u64 = fb.pitch(ks)
-    let stride: u64 = (mmio.rd(regs.PLANE_STRIDE_1_A) & STRIDE_FIELD_MASK) * bits.PLANE_STRIDE_UNIT
-    let size: u64 = mmio.rd(regs.PLANE_SIZE_1_A)
+    let stride: u64 = (mmio.rd(dispmap.plane_stride()) & STRIDE_FIELD_MASK) * bits.PLANE_STRIDE_UNIT
+    let size: u64 = mmio.rd(dispmap.plane_size())
     let rows: u64 = ((size >> SIZE_ROWS_SHIFT) & SIZE_ROWS_MASK) + 1
-    return stride == pitch && rows == fb.height(ks) && fb.phys(ks) != 0
+    return dispmap.active() && scanout.linear_xrgb8888(mmio.rd(dispmap.plane_ctl()), dispmap.gen9_layout())
+        && stride == pitch && rows == fb.height(ks) && fb.phys(ks) != 0
 }
 
 fn front_backing(ks: u64) -> u64 {
     let claimed: u64 = fb.phys(ks)
     let aperture: u64 = probe.bar2_phys()
-    let front_off: u64 = mmio.rd(regs.PLANE_SURF_1_A) & bits.PLANE_SURF_MASK
+    let front_off: u64 = mmio.rd(dispmap.plane_surf()) & bits.PLANE_SURF_MASK
     if aperture == 0 || claimed != aperture + front_off {
         return claimed
     }
@@ -194,14 +219,27 @@ fn fail(code: u64) {
 
 fn selftest_hold(steps: u64) {
     let r: u64 = present()
+    if r == dbuf.D_MMIO_DEAD {
+        fail(S_MMIO_DEAD)
+        igfallback.trigger(fallback.R_MMIO_DEAD)
+        return
+    }
     if r != dbuf.D_OK {
         fail(S_FLIP_FAIL)
+        igfallback.trigger(fallback.R_FLIP_TIMEOUT)
         restore()
         return
     }
     hold(steps)
-    if restore() != dbuf.D_OK {
+    let rr: u64 = restore()
+    if rr == dbuf.D_MMIO_DEAD {
+        fail(S_MMIO_DEAD)
+        igfallback.trigger(fallback.R_MMIO_DEAD)
+        return
+    }
+    if rr != dbuf.D_OK {
         fail(S_FLIP_FAIL)
+        igfallback.trigger(fallback.R_FLIP_TIMEOUT)
         return
     }
     g_status = S_OK
@@ -217,17 +255,41 @@ fn stage(ks: u64) {
     if !probe.flip_wanted(ks) || probe.result() != probe.R_OK {
         return
     }
+    if igvblank.status() == igvblank.S_MMIO_DEAD {
+        fail(S_MMIO_DEAD)
+        igfallback.trigger(fallback.R_MMIO_DEAD)
+        return
+    }
+    if igvblank.status() == igvblank.S_STUCK {
+        fail(S_VBLANK_FAIL)
+        igfallback.trigger(fallback.R_VBLANK_TIMEOUT)
+        return
+    }
     if !mmio.ggtt_attached() {
         fail(S_NO_GGTT)
+        igfallback.trigger(fallback.R_SETUP_FAIL)
+        return
+    }
+    if fallback.is_dead_mmio(mmio.rd(dispmap.plane_ctl())) || fallback.is_dead_mmio(mmio.rd(dispmap.plane_surf())) {
+        fail(S_MMIO_DEAD)
+        igfallback.trigger(fallback.R_MMIO_DEAD)
         return
     }
     if !geometry_matches(ks) {
         fail(S_MISMATCH)
+        igfallback.trigger(fallback.R_SETUP_FAIL)
+        return
+    }
+    // A striped front buffer is only mapped window by window, so copy_front would read past the mapping.
+    if fb.stripe(ks) {
+        fail(S_NO_FB)
+        igfallback.trigger(fallback.R_SETUP_FAIL)
         return
     }
     let bytes: u64 = fb.pitch(ks) * fb.height(ks)
     g_pages = (bytes + PAGE - 1) / PAGE
     igflush.setup()
+    igcrumb.step(ks, steps.S_FLIP_ALLOC)
     if igalias.alloc(ks, bytes) {
         g_back_phys = igalias.phys()
     } else {
@@ -235,25 +297,36 @@ fn stage(ks: u64) {
     }
     if g_back_phys == 0 {
         fail(S_NO_MEM)
+        igfallback.trigger(fallback.R_SETUP_FAIL)
         return
     }
+    igcrumb.step(ks, steps.S_FLIP_COPY)
     copy_front(ks, bytes)
-    let selftest_on: bool = kstate.mode_on(ks, kstate.M_INTELGPUFLIP)
+    let selftest_on: bool = kstate.mode_on(ks, words_intelgpu.M_INTELGPUFLIP)
     let blit_on: bool = probe.blit_wanted(ks)
     if selftest_on && !blit_on {
         mark_back(ks)
     }
     igflush.settle(back_addr(), bytes, !back_wc())
-    var extra_pages: u64 = 0
+    g_blit_pages = 0
     if blit_on {
-        extra_pages = blitpool.POOL_PAGES
+        g_blit_pages = blitpool.POOL_PAGES
     }
-    mmio.permit_ggtt(BACK_GGTT_OFFSET, g_pages + extra_pages)
+    mmio.permit_ggtt(BACK_GGTT_OFFSET, g_pages + g_blit_pages + hwcursor.CUR_PAGES)
     mmio.permit_plane()
-    if dbuf.setup(mmio.rd, mmio.rd64, mmio.wr64, &g_state, BACK_GGTT_OFFSET, g_back_phys, front_backing(ks), g_pages) != dbuf.D_OK {
-        fail(S_SETUP)
+    igcrumb.step(ks, steps.S_FLIP_GGTT)
+    let sr: u64 = dbuf.setup(mmio.rd, mmio.rd64, mmio.wr64, &g_state, BACK_GGTT_OFFSET, g_back_phys, front_backing(ks), g_pages)
+    if sr == dbuf.D_MMIO_DEAD {
+        fail(S_MMIO_DEAD)
+        igfallback.trigger(fallback.R_MMIO_DEAD)
         return
     }
+    if sr != dbuf.D_OK {
+        fail(S_SETUP)
+        igfallback.trigger(fallback.R_SETUP_FAIL)
+        return
+    }
+    let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
     if selftest_on && !blit_on {
         selftest()
         return

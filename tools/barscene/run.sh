@@ -197,7 +197,7 @@ sys.exit(0 if abs(nx - tx) <= 1 and abs(ny - ty) <= 1 and abs(nw - tw) <= 1 and 
 PY
 
 echo "== 5. the tree is for READING: the kernel's target rule refuses a press on a system window =="
-# `ax_press` (kernel/sys/sysgui.fi) presses buttons of application windows only (layer L_NORMAL):
+# `ax_press` (kernel/sys/sysgui/sysguiax.fi) presses buttons of application windows only (layer L_NORMAL):
 # a program with the bus right must not be able to press the start button, the task view or a
 # quick-settings tile of the bar. The bar's nodes are names and places for a screen reader; the
 # press is refused with reason 5 and the bar sees no click. (The clicks of the real pointer reach

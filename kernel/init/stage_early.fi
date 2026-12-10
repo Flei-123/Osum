@@ -3,6 +3,8 @@ profile kernel
 
 import serial
 import lib.kstate
+import lib.kstate.ksmem
+import lib.modes.words_proc
 import lib.version
 import mm.mmboot
 import pwr.pmon
@@ -21,7 +23,7 @@ import drv.hid.inputwire
 import crypto.cryptwire
 import ipc.sharewire
 import ui.ax
-import drv.con.sercon
+import drv.con.uart.sercon
 import fs.nidx
 import arch.x86_64.hv
 import sched.time
@@ -43,7 +45,7 @@ import init.initstage
 
 fn serial_up(state: u64) {
     var s_banner: [u8; 32] = "firn kernel r62, profile kernel\0"
-    kstate.set(state, kstate.BM_BASE + 0, time.tsc())
+    kstate.set(state, ksmem.BM_BASE + 0, time.tsc())
     serial.set_echo_hook(gfx.echo as u64)
     serial.init()
 
@@ -60,10 +62,10 @@ fn boot_context(state: u64) {
     let kernel_end: u64 = initstage.kernel_end()
     let gdt: u64 = initstage.gdt()
     let tss: u64 = initstage.tss()
-    kstate.set(state, kstate.VECTORS, vectors)
-    kstate.set(state, kstate.GDT, gdt)
-    kstate.set(state, kstate.TSS, tss)
-    kstate.set(state, kstate.KERNEL_END, kernel_end)
+    kstate.set(state, ksmem.VECTORS, vectors)
+    kstate.set(state, ksmem.GDT, gdt)
+    kstate.set(state, ksmem.TSS, tss)
+    kstate.set(state, ksmem.KERNEL_END, kernel_end)
 
     klog.init(state)
 }
@@ -80,7 +82,7 @@ fn cmdline(state: u64) {
     smp.parse(state, cmd)
     gfx.parse(state, cmd)
     sercon.parse(state, cmd)
-    kstate.set(state, kstate.MBI, mbi)
+    kstate.set(state, ksmem.MBI, mbi)
     guard.parse(state, cmd)
     fpu.parse(state, cmd)
     bootmod.parse(state, cmd)
@@ -105,18 +107,23 @@ fn access(state: u64) {
 
 }
 
+fn mode_report(state: u64) {
+    // Report parsed boot mode bits before boot tests run so modedump sees all flags cleanly.
+    modedump.report(state)
+}
+
 fn clock_ebpf(state: u64) {
     ebpfhook.init(state)
-    if kstate.mode_on(state, kstate.M_NOEBPF) {
+    if kstate.mode_on(state, words_proc.M_NOEBPF) {
         ebpfhook.set_on(state, 0)
     }
 
     time.init(state)
-    kstate.set(state, kstate.BM_BASE + 8, time.tsc())
+    kstate.set(state, ksmem.BM_BASE + 8, time.tsc())
 
     time.tz_anwenden(state)
     randsetup.start(state)
-    if kstate.mode_on(state, kstate.M_FIXRAND) {
+    if kstate.mode_on(state, words_proc.M_FIXRAND) {
         rand.fixed_set(state, 1)
     }
 }
@@ -134,17 +141,17 @@ fn kernel_files(state: u64) {
     unixsock.init(state)
     ftype.init(state)
     nidx.init(state)
-    if !kstate.mode_on(state, kstate.M_NOBUS) {
+    if !kstate.mode_on(state, words_proc.M_NOBUS) {
         bus.init(state)
         slots.init(state)
-        if kstate.mode_on(state, kstate.M_NOTIDEMO) {
+        if kstate.mode_on(state, words_proc.M_NOTIDEMO) {
             var s_n1: [u8; 16] = "Drive connected\0"
             var s_n2: [u8; 13] = "Update ready\0"
             bus.noti_post(state, 0, 1, 15, (&s_n1[0]) as u64)
             bus.noti_post(state, 0, 2, 12, (&s_n2[0]) as u64)
         }
     }
-    if safe.is_safe() && !kstate.mode_on(state, kstate.M_NOBUS) {
+    if safe.is_safe() && !kstate.mode_on(state, words_proc.M_NOBUS) {
         var s_sf1: [u8; 39] = "SAFE MODE: network and drivers are off\0"
         var s_sf2: [u8; 47] = "SAFE MODE after a failed boot: see /var/jarvis\0"
         if safe.fell_back() {
@@ -183,6 +190,7 @@ fn register() {
     initstage.add(initstage.S_EARLY, boot_context as u64)
     initstage.add(initstage.S_EARLY, cmdline as u64)
     initstage.add(initstage.S_EARLY, access as u64)
+    initstage.add(initstage.S_EARLY, mode_report as u64)
     initstage.add(initstage.S_EARLY, clock_ebpf as u64)
     initstage.add(initstage.S_EARLY, console as u64)
     initstage.add(initstage.S_EARLY, kernel_files as u64)

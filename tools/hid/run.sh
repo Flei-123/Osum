@@ -193,17 +193,17 @@ gleich "Tipp mit zwei Fingern: Rechtsklick" \
 gleich "Tipp mit drei Fingern: Mittelklick" \
     "hidev: mouse 0x4 x=0x0 y=0x0 r=0x0|$CL0" \
     "$(seg "gest: drei tap aufsetzen" "gest: rand aufsetzen" | tr '\n' '|' | sed 's/|$//')"
-gleich "Randstreifen rechts: +300 Einheiten = genau eine Radrastung" \
-    "hidev: mouse 0x0 x=0x0 y=0x0 r=0x1" \
+gleich "Right edge strip: +300 units with natural=true default -> sub-pixel dy=-2400 (no ps2m wheel; momentum armed)" \
+    "hidev: scroll dx=0 dy=-2400" \
     "$(seg "gest: rand aufsetzen" "gest: rollen aufsetzen" | tr '\n' '|' | sed 's/|$//')"
-gleich "zwei Finger rollen: genau eine Radrastung (nicht beim Entscheiden)" \
-    "hidev: mouse 0x0 x=0x0 y=0x0 r=0x1" \
+gleich "Two-finger vertical scroll: touchdown ends prior momentum, +200 units with natural=true -> dy=-1600" \
+    "hidev: scroll end|hidev: scroll dx=0 dy=-1600" \
     "$(seg "gest: rollen aufsetzen" "gest: seit aufsetzen" | tr '\n' '|' | sed 's/|$//')"
-gleich "zwei Finger seitwaerts: genau eine waagrechte Radrastung nach rechts, kein Zeigerpaket" \
-    "hidev: geste seitwaerts dx=0xc8|hidev: hrad 0x1" \
-    "$(seg "gest: seit aufsetzen" "gest: kneifen aufsetzen" | grep -v 'geste seitwaerts dx=0x0' | tr '\n' '|' | sed 's/|$//')"
-gleich "Kneifen: virtuelles Strg, EIN Radschritt (weg vom Nutzer = 0xf), Abstand +200, Strg los, kein Zeigerpaket" \
-    "hidev: strg 1|hidev: zoomrad 0xf|hidev: geste zoom d=0xc8|hidev: strg 0" \
+gleich "Two-finger sideways scroll: touchdown ends prior momentum, +200 units with natural=true -> dx=-1066 (no ps2m wheel)" \
+    "hidev: scroll end|hidev: scroll dx=-1066 dy=0" \
+    "$(seg "gest: seit aufsetzen" "gest: kneifen aufsetzen" | tr '\n' '|' | sed 's/|$//')"
+gleich "Pinch out: touchdown ends prior momentum, virtual Ctrl, one wheel notch away (0xf), zoom +200, Ctrl up" \
+    "hidev: scroll end|hidev: strg 1|hidev: zoomrad 0xf|hidev: geste zoom d=0xc8|hidev: strg 0" \
     "$(seg "gest: kneifen aufsetzen" "gest: wisch aufsetzen" | tr '\n' '|' | sed 's/|$//')"
 gleich "Drei-Finger-Wisch nach links: Aktion 1 (naechstes Fenster, wm.gest_action), EIN Wisch (Richtung 1, 3 Finger)" \
     "hidev: aktion 0x1|hidev: geste wisch 1 n=3" \

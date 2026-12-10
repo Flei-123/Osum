@@ -1,7 +1,9 @@
 #include <osum/lkpi80211.h>
 #include <osum/macplan_ops.h>
+#include <linux/ieee80211.h>
 
 #define LOG_MAX 64
+#define EDCA_ALL_ACS ((1u << IEEE80211_NUM_ACS) - 1)
 #define LINE_MAX_BYTES 1024
 #define SYS_READ 0
 #define SYS_WRITE 1
@@ -10,6 +12,9 @@
 #define FRAME_BYTES 64
 #define HEADROOM 32
 #define EV_SCAN_DONE 3
+#define CCK_MANDATORY_RATES 0x0F
+#define FILTER_COOKIE 0xC0FFEE
+#define FILTER_UNHANDLED_BIT (1u << 31)
 
 struct log_entry {
 	u32 op;
@@ -25,6 +30,26 @@ struct fake {
 	u32 contract_errors;
 	u32 tx_calls;
 	u32 vif_assoc_wrong;
+	u32 edca_acs;
+	u32 peer_rates;
+	u32 peer_nss;
+	u32 legacy_bss_calls;
+	u32 mc_prepared;
+	u32 mc_configured;
+	u32 sta_dirty;
+	u32 txq_dirty;
+	u32 chanctx_dirty;
+	u32 scan_channels;
+	u32 scan_5ghz;
+	u32 scan_disabled;
+	u8 last_ptk[16];
+	u8 last_gtk[16];
+	s8 last_ptk_idx;
+	s8 last_gtk_idx;
+	s8 last_key_link;
+	u8 last_key_iv;
+	u8 last_key_icv;
+	bool assigned;
 	int fail_op;
 	int fail_rc;
 };
@@ -95,8 +120,27 @@ static void f_stop(struct ieee80211_hw *hw, bool suspend)
 static int f_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
 	seen_vif = vif;
+	fake.edca_acs = 0;
+	fake.mc_prepared = 0;
+	fake.mc_configured = 0;
 	record(MACPLAN_OP_ADD_INTERFACE, 0);
 	return 0;
+}
+
+static u64 f_prepare_multicast(struct ieee80211_hw *hw, struct netdev_hw_addr_list *mc_list)
+{
+	fake.mc_prepared++;
+	return FILTER_COOKIE;
+}
+
+static void f_configure_filter(struct ieee80211_hw *hw, unsigned int changed_flags, unsigned int *total_flags,
+			       u64 multicast)
+{
+	if (fake.mc_prepared != fake.mc_configured + 1 || multicast != FILTER_COOKIE ||
+	    !(*total_flags & FILTER_UNHANDLED_BIT))
+		fake.contract_errors++;
+	fake.mc_configured++;
+	*total_flags = 0;
 }
 
 static void f_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
@@ -106,6 +150,17 @@ static void f_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vi
 
 static int f_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_scan_request *req)
 {
+	u32 i;
+
+	fake.scan_channels = req->req.n_channels;
+	fake.scan_5ghz = 0;
+	fake.scan_disabled = 0;
+	for (i = 0; i < req->req.n_channels; i++) {
+		if (req->req.channels[i]->band == NL80211_BAND_5GHZ)
+			fake.scan_5ghz++;
+		if (req->req.channels[i]->flags & IEEE80211_CHAN_DISABLED)
+			fake.scan_disabled++;
+	}
 	record(MACPLAN_OP_HW_SCAN, 0);
 	return 0;
 }
@@ -117,6 +172,11 @@ static void f_cancel_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 
 static int f_add_chanctx(struct ieee80211_hw *hw, struct ieee80211_chanctx_conf *ctx)
 {
+	if (hw->chanctx_data_size) {
+		if (ctx->drv_priv[0] != 0)
+			fake.chanctx_dirty++;
+		ctx->drv_priv[0] = 0x3C;
+	}
 	record(MACPLAN_OP_ADD_CHANCTX, 0);
 	return 0;
 }
@@ -129,6 +189,9 @@ static void f_remove_chanctx(struct ieee80211_hw *hw, struct ieee80211_chanctx_c
 static int f_assign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *conf,
 		    struct ieee80211_chanctx_conf *ctx)
 {
+	if (fake.edca_acs != EDCA_ALL_ACS || !conf->beacon_int)
+		fake.contract_errors++;
+	fake.assigned = true;
 	record(MACPLAN_OP_ASSIGN_VIF_CHANCTX, 0);
 	return 0;
 }
@@ -136,6 +199,7 @@ static int f_assign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct i
 static void f_unassign(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *conf,
 		       struct ieee80211_chanctx_conf *ctx)
 {
+	fake.assigned = false;
 	record(MACPLAN_OP_UNASSIGN_VIF_CHANCTX, 0);
 }
 
@@ -144,6 +208,20 @@ static int f_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 {
 	if (old_state != fake.sta_state || (new_state != old_state + 1 && new_state + 1 != old_state))
 		fake.contract_errors++;
+	if (old_state == IEEE80211_STA_NOTEXIST) {
+		if (hw->sta_data_size) {
+			if (sta->drv_priv[0] != 0)
+				fake.sta_dirty++;
+			sta->drv_priv[0] = 0x5A;
+		}
+		if (hw->txq_data_size && sta->txq[0]) {
+			if (sta->txq[0]->drv_priv[0] != 0)
+				fake.txq_dirty++;
+			sta->txq[0]->drv_priv[0] = 0x5A;
+		}
+		fake.peer_rates = sta->deflink.supp_rates[NL80211_BAND_2GHZ];
+		fake.peer_nss = sta->deflink.rx_nss;
+	}
 	record(MACPLAN_OP_STA_STATE, new_state);
 	fake.sta_state = new_state;
 	return op_fails(MACPLAN_OP_STA_STATE);
@@ -162,6 +240,12 @@ static void f_complete(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 static void f_bss_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *info,
 		       u64 changed)
 {
+	fake.legacy_bss_calls++;
+}
+
+static void f_link_info(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_bss_conf *info,
+			u64 changed)
+{
 	u64 arg = changed == BSS_CHANGED_BSSID ? MACPLAN_BSS_BSSID : changed == BSS_CHANGED_QOS ? MACPLAN_BSS_QOS : 0xFFFF;
 
 	record(MACPLAN_OP_BSS_INFO_CHANGED, arg);
@@ -171,6 +255,8 @@ static void f_vif_cfg(struct ieee80211_hw *hw, struct ieee80211_vif *vif, u64 ch
 {
 	if (changed != BSS_CHANGED_ASSOC || vif->cfg.assoc != (fake.sta_state >= IEEE80211_STA_ASSOC))
 		fake.vif_assoc_wrong++;
+	if (!vif->cfg.assoc && fake.sta_state != IEEE80211_STA_NOTEXIST)
+		fake.contract_errors++;
 	record(MACPLAN_OP_VIF_CFG_CHANGED, 0);
 }
 
@@ -179,6 +265,9 @@ static int f_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif, unsigne
 {
 	if (!params->aifs || !params->cw_min || params->cw_max < params->cw_min)
 		fake.contract_errors++;
+	fake.edca_acs |= 1u << ac;
+	if (!fake.assigned)
+		return 0;
 	record(MACPLAN_OP_CONF_TX, ac);
 	return 0;
 }
@@ -193,7 +282,19 @@ static int f_set_key(struct ieee80211_hw *hw, enum set_key_cmd cmd, struct ieee8
 	if (pairwise != (sta != NULL) || !key->keylen)
 		fake.contract_errors++;
 	if (cmd == SET_KEY) {
+		u8 *dst = pairwise ? fake.last_ptk : fake.last_gtk;
+		u32 i;
+
 		(*slot)++;
+		for (i = 0; i < 16 && i < key->keylen; i++)
+			dst[i] = key->key[i];
+		if (pairwise)
+			fake.last_ptk_idx = key->keyidx;
+		else
+			fake.last_gtk_idx = key->keyidx;
+		fake.last_key_link = key->link_id;
+		fake.last_key_iv = key->iv_len;
+		fake.last_key_icv = key->icv_len;
 		arg = pairwise ? MACPLAN_KEY_SET_PAIRWISE : MACPLAN_KEY_SET_GROUP;
 	} else {
 		if (!*slot)
@@ -221,11 +322,38 @@ static const struct ieee80211_ops fake_ops = {
 	.remove_interface = f_remove_interface, .hw_scan = f_hw_scan, .cancel_hw_scan = f_cancel_hw_scan,
 	.add_chanctx = f_add_chanctx, .remove_chanctx = f_remove_chanctx, .assign_vif_chanctx = f_assign,
 	.unassign_vif_chanctx = f_unassign, .sta_state = f_sta_state, .mgd_prepare_tx = f_prepare,
-	.mgd_complete_tx = f_complete, .bss_info_changed = f_bss_info, .vif_cfg_changed = f_vif_cfg,
+	.mgd_complete_tx = f_complete, .bss_info_changed = f_bss_info,
+	.link_info_changed = f_link_info, .vif_cfg_changed = f_vif_cfg,
 	.conf_tx = f_conf_tx, .set_key = f_set_key, .flush = f_flush,
+	.prepare_multicast = f_prepare_multicast, .configure_filter = f_configure_filter,
 };
 
 static const struct ieee80211_ops bare_ops = { .tx = f_tx };
+
+static struct ieee80211_rate g_rates[] = {
+	{ .bitrate = 10 }, { .bitrate = 20 }, { .bitrate = 55 }, { .bitrate = 110 },
+	{ .bitrate = 60 }, { .bitrate = 90 }, { .bitrate = 120 }, { .bitrate = 180 },
+	{ .bitrate = 240 }, { .bitrate = 360 }, { .bitrate = 480 }, { .bitrate = 540 },
+};
+
+/* Scan bands: 2.4 GHz 1/6/13 and 5 GHz 36/52/149 with 52 disabled (as an NVM/regdomain would). */
+static struct ieee80211_channel scan_ch_2ghz[] = {
+	{ .band = NL80211_BAND_2GHZ, .hw_value = 1 }, { .band = NL80211_BAND_2GHZ, .hw_value = 6 },
+	{ .band = NL80211_BAND_2GHZ, .hw_value = 13 },
+};
+static struct ieee80211_channel scan_ch_5ghz[] = {
+	{ .band = NL80211_BAND_5GHZ, .hw_value = 36 },
+	{ .band = NL80211_BAND_5GHZ, .hw_value = 52, .flags = IEEE80211_CHAN_DISABLED },
+	{ .band = NL80211_BAND_5GHZ, .hw_value = 149 },
+};
+static struct ieee80211_supported_band scan_band_2ghz = {
+	.band = NL80211_BAND_2GHZ, .channels = scan_ch_2ghz, .n_channels = ARRAY_SIZE(scan_ch_2ghz),
+	.bitrates = g_rates, .n_bitrates = ARRAY_SIZE(g_rates),
+};
+static struct ieee80211_supported_band scan_band_5ghz = {
+	.band = NL80211_BAND_5GHZ, .channels = scan_ch_5ghz, .n_channels = ARRAY_SIZE(scan_ch_5ghz),
+	.bitrates = g_rates + 4, .n_bitrates = ARRAY_SIZE(g_rates) - 4,
+};
 
 static void up_rx(void *ctx, struct sk_buff *skb)
 {
@@ -433,6 +561,9 @@ static void refusals(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, sta_auth, 1) == LKPI80211_EPROTO, "refusal: sta_state before start/chanctx");
 	check(lkpi80211_apply(hw, add_ctx, 1) == LKPI80211_EPROTO, "refusal: chanctx without interface");
 	check(lkpi80211_apply(hw, up, 2) == 0, "start + add_interface accepted");
+	check(fake.edca_acs == EDCA_ALL_ACS, "add_interface sets default EDCA on every AC");
+	check(fake.mc_prepared == 1 && fake.mc_configured == 1, "add_interface prepares the multicast list and configures the filter once");
+	check(fake.contract_errors == 0, "receive filter contract: cookie handed over and unhandled flag cleared");
 	check(lkpi80211_apply(hw, start, 1) == LKPI80211_EPROTO, "refusal: double start");
 	check(lkpi80211_apply(hw, bad, 1) == LKPI80211_EINVAL, "refusal: unknown op");
 	check(lkpi80211_apply(hw, chain, 3) == LKPI80211_EPROTO, "refusal: sta_state skipping NONE stops the chain");
@@ -469,6 +600,9 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	u64 stop_scan[1] = { MACPLAN_OP_CANCEL_HW_SCAN };
 
 	check(lkpi80211_apply(hw, up, 3) == 0, "upcalls: start, interface, scan");
+	check(fake.scan_channels == 5, "scan request carries every enabled channel of both bands");
+	check(fake.scan_5ghz == 2, "scan request covers 5 GHz (phone hotspots live there)");
+	check(fake.scan_disabled == 0, "scan request skips disabled channels");
 	ieee80211_scan_completed(hw, &info);
 	check(scan_done_seen == 1, "upcall scan_done delivered once");
 	ieee80211_scan_completed(hw, &info);
@@ -525,6 +659,57 @@ static void skb_pool(void)
 	check(lkpi_skb_free_count() == pool, "pool whole after the tests");
 }
 
+static u32 count_logged(u32 op)
+{
+	u32 i, n = 0;
+
+	for (i = 0; i < fake.count && i < LOG_MAX; i++)
+		n += fake.log[i].op == op;
+	return n;
+}
+
+static void restart_paths(struct ieee80211_hw *hw)
+{
+	struct lkpi80211_state st;
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u64 leave[3] = { MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			 MACPLAN_OP_UNASSIGN_VIF_CHANCTX, MACPLAN_OP_REMOVE_CHANCTX };
+	u64 rejoin[3] = { MACPLAN_OP_ADD_CHANCTX, MACPLAN_OP_ASSIGN_VIF_CHANCTX,
+			  MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT) };
+	u32 logged;
+	u32 contract_before = fake.contract_errors;
+
+	check(lkpi80211_tx(hw, skb) == LKPI80211_EPROTO, "restart: frames are refused while the restart is pending");
+	kfree_skb(skb);
+	fake.count = 0;
+	check(lkpi80211_restart_service(hw) == 1, "restart: pending restart runs once");
+	check(lkpi80211_restart_service(hw) == 0, "restart: nothing runs when no restart is pending");
+	check(count_logged(MACPLAN_OP_STA_STATE) == 3, "restart: the station is stepped down to not-exist");
+	check(count_logged(MACPLAN_OP_STOP) == 1 && count_logged(MACPLAN_OP_START) == 1, "restart: hardware stopped and started again");
+	check(fake.log[fake.count - 1].op == MACPLAN_OP_ADD_INTERFACE, "restart: interface added last");
+	lkpi80211_state_get(hw, &st);
+	check(st.started && st.iface && !st.chanctx && !st.assigned && st.sta_state == IEEE80211_STA_NOTEXIST,
+	      "restart: state is idle with the interface up");
+	check(fake.contract_errors == contract_before, "restart: teardown obeyed the driver contract");
+	logged = fake.count;
+	skb = alloc_skb(FRAME_BYTES, 0);
+	check(lkpi80211_tx(hw, skb) == LKPI80211_EPROTO, "restart: frames of the lost session are refused");
+	kfree_skb(skb);
+	check(lkpi80211_apply(hw, leave, 3) == 0 && fake.count == logged,
+	      "restart: leave steps of the lost session are accepted without touching the driver");
+	check(lkpi80211_apply(hw, rejoin, 3) == 0, "restart: a new join works after the restart");
+	lkpi80211_state_get(hw, &st);
+	check(st.sta_state == IEEE80211_STA_NONE && st.assigned, "restart: joined again");
+	fake.count = 0;
+	fake.fail_op = MACPLAN_OP_START;
+	fake.fail_rc = -5;
+	ieee80211_restart_hw(hw);
+	while (lkpi80211_restart_service(hw))
+		;
+	check(count_logged(MACPLAN_OP_START) == 3, "restart: failed start retried three times then given up");
+	fake.fail_op = 0;
+}
+
 static void upcall_guards(struct ieee80211_hw *hw)
 {
 	struct lkpi80211_state st;
@@ -538,6 +723,9 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, join, 5) == 0, "join to AUTH accepted");
 	lkpi80211_state_get(hw, &st);
 	check(st.sta_state == IEEE80211_STA_AUTH, "shim sta state AUTH");
+	check(fake.peer_rates == CCK_MANDATORY_RATES, "AP station starts with the mandatory 2.4 GHz rates");
+	check(fake.peer_nss == 1, "AP station starts with one spatial stream");
+	check(fake.legacy_bss_calls == 0, "BSS changes go to link_info_changed, not bss_info_changed");
 	ieee80211_beacon_loss(seen_vif);
 	check(beacon_loss_seen == 0, "beacon loss before association ignored");
 	ieee80211_connection_loss(seen_vif);
@@ -546,8 +734,95 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	check(lkpi80211_apply(hw, assoc, 1) == 0, "assoc step accepted");
 	ieee80211_beacon_loss(seen_vif);
 	check(beacon_loss_seen == 1, "beacon loss when associated delivered");
+	{
+		u8 ptk[16], gtk2[16], gtk1[16];
+		u64 set_keys[2] = {
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_SET_PAIRWISE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_SET_GROUP << MACPLAN_ARG_SHIFT),
+		};
+		u64 rekey_gtk[2] = {
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_DEL_GROUP << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_SET_GROUP << MACPLAN_ARG_SHIFT),
+		};
+		u64 teardown_rejoin[10] = {
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_DEL_GROUP << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_SET_KEY | (MACPLAN_KEY_DEL_PAIRWISE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NOTEXIST << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_VIF_CFG_CHANGED,
+			MACPLAN_OP_UNASSIGN_VIF_CHANCTX,
+			MACPLAN_OP_REMOVE_CHANCTX,
+			MACPLAN_OP_ADD_CHANCTX,
+			MACPLAN_OP_ASSIGN_VIF_CHANCTX,
+		};
+		u64 rejoin_sta[3] = {
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+			MACPLAN_OP_STA_STATE | (IEEE80211_STA_ASSOC << MACPLAN_ARG_SHIFT),
+		};
+		u32 i;
+		bool ptk_match = true, gtk2_match = true, gtk1_match = true;
+		struct sk_buff *rx;
+		u8 out[64];
+		bool dec = false;
+		long long rlen;
+
+		for (i = 0; i < 16; i++) {
+			ptk[i] = (u8)(0x10 + i);
+			gtk2[i] = (u8)(0xA0 + i);
+			gtk1[i] = (u8)(0xB0 + i);
+		}
+		check(lkpi80211_stage_key(hw, true, 0, ptk, 16) == 0, "stage pairwise key");
+		check(lkpi80211_stage_key(hw, false, 2, gtk2, 16) == 0, "stage group key idx 2");
+		check(lkpi80211_apply(hw, set_keys, 2) == 0, "apply staged keys");
+		for (i = 0; i < 16; i++) {
+			if (fake.last_ptk[i] != ptk[i]) ptk_match = false;
+			if (fake.last_gtk[i] != gtk2[i]) gtk2_match = false;
+		}
+		check(ptk_match && fake.last_ptk_idx == 0, "driver received real PTK bytes");
+		check(gtk2_match && fake.last_gtk_idx == 2, "driver received real GTK bytes and keyidx 2");
+		check(fake.last_key_link == -1 && fake.last_key_iv == 8 && fake.last_key_icv == 8, "key metadata matches non-MLO CCMP");
+		check(lkpi80211_stage_key(hw, false, 1, gtk1, 16) == 0, "stage rekey GTK idx 1");
+		check(lkpi80211_apply(hw, rekey_gtk, 2) == 0, "GTK rekey del+set preserves staged key");
+		for (i = 0; i < 16; i++) {
+			if (fake.last_gtk[i] != gtk1[i]) gtk1_match = false;
+		}
+		check(gtk1_match && fake.last_gtk_idx == 1, "driver received rekeyed GTK bytes and keyidx 1");
+
+		rx = alloc_skb(64, 0);
+		if (rx) {
+			u8 *p = skb_put(rx, 26 + 8 + 12);
+			zero(p, 26 + 8 + 12);
+			p[0] = 0x88;
+			p[1] = 0x42;
+			for (i = 0; i < 8; i++) p[26 + i] = (u8)(0xE0 + i);
+			for (i = 0; i < 12; i++) p[34 + i] = (u8)(0x30 + i);
+			IEEE80211_SKB_RXCB(rx)->flag = RX_FLAG_DECRYPTED | RX_FLAG_MIC_STRIPPED;
+			rlen = lkpi80211_rx_copy(rx, out, sizeof(out), &dec);
+			check(rlen == 38 && dec && (out[1] & 0x40) == 0 && out[26] == 0x30 && out[37] == 0x3B,
+			      "rx_copy strips CCMP IV and Protected bit on HW-decrypted frame");
+			IEEE80211_SKB_RXCB(rx)->flag = 0;
+			rlen = lkpi80211_rx_copy(rx, out, sizeof(out), &dec);
+			check(rlen == 46 && !dec && (out[1] & 0x40) == 0x40 && out[26] == 0xE0,
+			      "rx_copy preserves SW-encrypted frame untouched");
+			kfree_skb(rx);
+		}
+
+		check(lkpi80211_apply(hw, teardown_rejoin, 10) == 0, "teardown and re-add chanctx");
+		check(lkpi80211_apply(hw, rejoin_sta, 3) == 0, "rejoin station to ASSOC");
+		check(fake.sta_dirty == 0 && fake.txq_dirty == 0 && fake.chanctx_dirty == 0,
+		      "reconnect resets sta.priv, txq drv_priv and chanctx.priv");
+	}
 	ieee80211_restart_hw(hw);
 	check(restart_seen == 1, "restart upcall delivered");
+	restart_paths(hw);
+}
+
+int _printk(const char *fmt, ...)
+{
+	(void)fmt;
+	return 0;
 }
 
 int main_entry(void)
@@ -566,6 +841,11 @@ int main_entry(void)
 	ieee80211_free_hw(hw);
 
 	hw = ieee80211_alloc_hw(64, &fake_ops);
+	hw->sta_data_size = 32;
+	hw->txq_data_size = 32;
+	hw->chanctx_data_size = 32;
+	hw->wiphy->bands[NL80211_BAND_2GHZ] = &scan_band_2ghz;
+	hw->wiphy->bands[NL80211_BAND_5GHZ] = &scan_band_5ghz;
 	check(ieee80211_register_hw(hw) == 0, "second hw registered");
 	lkpi80211_set_upcalls(hw, &upcalls, NULL);
 	upcall_paths(hw);

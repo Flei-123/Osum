@@ -15,6 +15,7 @@ import ui.wm.wmdraw
 import ui.wm.wmgate
 import ui.wm.wmgeom
 import ui.wm.wmlayout
+import pixmath
 
 const BLUR_W_MAX: u64 = 3440
 
@@ -256,6 +257,11 @@ fn covers_screen(state: u64, i: u64) -> bool {
         && wmlayout.wg(state, i, wmlayout.W_H) >= wmlayout.gs(state, wmlayout.S_SH)
 }
 
+fn glass_layer(state: u64, i: u64) -> bool {
+    let l: u64 = wmlayout.wg(state, i, wmlayout.W_LAYER)
+    return l == wmlayout.L_TOP || l == wmlayout.L_MENU || l == wmlayout.L_POPUP || l == wmlayout.L_TIP
+}
+
 fn blur_will(state: u64, i: u64) -> bool {
     if wmgeom.form(state, wmlayout.FM_BLUR) == 0 {
         return false
@@ -269,12 +275,30 @@ fn blur_will(state: u64, i: u64) -> bool {
     if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & (wmlayout.F_HIDDEN | wmlayout.F_TABBED | wmlayout.F_NOBLUR)) != 0 {
         return false
     }
-    let l: u64 = wmlayout.wg(state, i, wmlayout.W_LAYER)
+    return glass_layer(state, i)
+}
 
-    if l == wmlayout.L_TOP || l == wmlayout.L_MENU || l == wmlayout.L_POPUP || l == wmlayout.L_TIP {
-        return true
+fn shell_surface(state: u64, i: u64) -> bool {
+    let pw: u64 = wmbase.panel_win(state)
+    return (pw < wmbase.MAX_WIN && i == pw) || glass_layer(state, i)
+}
+
+fn surface_alpha(state: u64, i: u64) -> u64 {
+    var alpha: u64 = wmbase.form_or(state, wmlayout.FM_WIN_ALPHA, 100)
+    if shell_surface(state, i) {
+        alpha = wmbase.form_or(state, wmlayout.FM_TB_ALPHA, 100)
     }
-    return false
+    let op: u64 = win_opac(state, i)
+    if op < 255 {
+        let opp: u64 = op *% 100 / 255
+        if opp < alpha {
+            alpha = opp
+        }
+    }
+    if covers_screen(state, i) {
+        return 100
+    }
+    return alpha
 }
 
 fn win_opac(state: u64, i: u64) -> u64 {
@@ -455,10 +479,6 @@ fn blur_cache_on(state: u64) -> bool {
     return wmlayout.gs(state, wmlayout.S_BC_AUS) == 0
 }
 
-fn blur_an(state: u64) -> bool {
-    return wmgeom.form(state, wmlayout.FM_BLUR) != 0
-}
-
 fn blur_radius(state: u64) -> u64 {
     return wmgeom.form(state, wmlayout.FM_BLUR)
 }
@@ -535,13 +555,6 @@ fn blur_hit_ok(state: u64, i: u64) -> bool {
         return false
     }
     return wmlayout.gs(state, wmlayout.S_BC_HIT + tr * 8) == wmlayout.gs(state, wmlayout.S_BC_GEN + tr * 8)
-}
-
-fn rim_mix(c: u64, pct: u64) -> u64 {
-    let r: u64 = (((c >> 16) & 255) *% (100 - pct) + 255 *% pct) / 100
-    let g: u64 = (((c >> 8) & 255) *% (100 - pct) + 255 *% pct) / 100
-    let b: u64 = ((c & 255) *% (100 - pct) + 255 *% pct) / 100
-    return (c & 0xFF000000) | (r << 16) | (g << 8) | b
 }
 
 fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
@@ -814,18 +827,18 @@ fn blur_area(state: u64, i: u64, bx0: i64, by0: i64, bx1: i64,
                 while hx < wr - crad as i64 {
                     if hx >= x0 && hx < x1 {
                         let hp: u64 = zz +% (hx - x0) as u64 *% 4
-                        __mmio_write32(hp as *mut u32, rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
+                        __mmio_write32(hp as *mut u32, pixmath.rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
                     }
                     hx = hx + 1
                 }
             } else if py > wt + crad as i64 && py < wb - crad as i64 {
                 if wl >= x0 && wl < x1 {
                     let hp: u64 = zz +% (wl - x0) as u64 *% 4
-                    __mmio_write32(hp as *mut u32, rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
+                    __mmio_write32(hp as *mut u32, pixmath.rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
                 }
                 if wr - 1 >= x0 && wr - 1 < x1 {
                     let hp: u64 = zz +% (wr - 1 - x0) as u64 *% 4
-                    __mmio_write32(hp as *mut u32, rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
+                    __mmio_write32(hp as *mut u32, pixmath.rim_mix(__mmio_read32(hp as *mut u32) as u64, rim) as u32)
                 }
             }
         }
@@ -900,34 +913,11 @@ fn blur_treffer(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_BLURCACHE)
 }
 
-fn blur_miss(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_BLURS)
-}
-
 fn blur_quote(state: u64) -> u64 {
     let ganz: u64 = wmlayout.gs(state, wmlayout.S_BLURS) + wmlayout.gs(state, wmlayout.S_BLURCACHE)
     if ganz == 0 {
         return 0
     }
     return wmlayout.gs(state, wmlayout.S_BLURCACHE) *% 100 / ganz
-}
-
-fn blur_frn(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_BLURS) + wmlayout.gs(state, wmlayout.S_BLURCACHE)
-}
-
-fn blur_frus(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_BLURUS)
-}
-
-fn blur_frmax(state: u64) -> u64 {
-    return wmlayout.gs(state, wmlayout.S_BLURPX)
-}
-
-fn blur_reset(state: u64) {
-    wmlayout.ss(state, wmlayout.S_BLURS, 0)
-    wmlayout.ss(state, wmlayout.S_BLURCACHE, 0)
-    wmlayout.ss(state, wmlayout.S_BLURPX, 0)
-    wmlayout.ss(state, wmlayout.S_BLURUS, 0)
 }
 

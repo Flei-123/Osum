@@ -120,9 +120,9 @@ PY
 
 mkdir -p "$TMPD/new" "$TMPD/old"
 mutant_tree "$BT" kernel/ui/wm/wminput.fi popup_outside "return" &&
-    mutant_apply "$BT" kernel/user/uikit/uipopmenu.fi pressed_outside "return false" &&
-    mutant_apply "$BT" kernel/user/uikit/uipopmenu.fi lost_focus "return false" &&
-    mutant_apply "$BT" kernel/user/uikit/uipopmenu.fi step "return NONE" \
+    mutant_apply "$BT" kernel/user/fuiscene/uipopmenu.fi pressed_outside "return false" &&
+    mutant_apply "$BT" kernel/user/fuiscene/uipopmenu.fi lost_focus "return false" &&
+    mutant_apply "$BT" kernel/user/fuiscene/uipopmenu.fi step "return NONE" \
     || { echo "mutant tree failed"; exit 1; }
 run_tree "$ROOT" "$TMPD/new" &
 run_tree "$BT" "$TMPD/old" &

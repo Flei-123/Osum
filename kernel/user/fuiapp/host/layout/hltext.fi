@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fuib
+import fuiapp.host.hbase
+import fuiapp.host.window.hwring
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwmetric
+import fuiapp.host.window.hwpaint
+import fuiapp.host.window.hwtext
+import uitheme.thquery
+import uikit.uiradius
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+
+const GR_A: u64 = 2
+
+const GR_B: u64 = 3
+
+fn paint_graph(i: u64) {
+    let x: u64 = hwcore.g(i, hbase.D_X)
+    let y: u64 = hwcore.g(i, hbase.D_Y)
+    let bw: u64 = hwcore.g(i, hbase.D_W)
+    let bh: u64 = hwcore.g(i, hbase.D_H)
+    if bw < 8 || bh < 8 {
+        return
+    }
+    let r: u64 = uiradius.type_radius(uiradius.RT_PANEL, uiradius.MR_PANEL, bw, bh)
+    fuib.rrect(x, y, bw, bh, r,
+        thquery.theme_semantic(uitheme.S_SURFACE_SUNKEN))
+    fuib.rring(x, y, bw, bh, r, 1, thquery.theme_semantic(uitheme.S_BORDER))
+    var q: u64 = 1
+    while q < 4 {
+        fuib.hline(x + 1, y + bh * q / 4, hwcore.sub(bw, 2),
+            thquery.theme_semantic(uitheme.S_BORDER))
+        q = q + 1
+    }
+    hwmetric.paint_curve(i, hwring.gspec(i, GR_B), thquery.theme_semantic(uitheme.S_SUCCESS),
+        false)
+    hwmetric.paint_curve(i, hwring.gspec(i, GR_A), thquery.theme_semantic(uitheme.S_ACCENT),
+        true)
+}
+
+fn focus_ring(i: u64) {
+    focus_ring_at(i, hwcore.g(i, hbase.D_X), hwcore.g(i, hbase.D_Y), hwcore.g(i, hbase.D_W), hwcore.g(i, hbase.D_H))
+}
+
+fn focus_ring_at(i: u64, rx: u64, ry: u64, rw: u64, rh: u64) {
+    if hbase.s_focus != i + 1 || rw == 0 || rh == 0 {
+        return
+    }
+    if (hwcore.g(i, hbase.D_FLAGS) & hbase.F_MAIN) != 0 && rx >= 3 && ry >= 3 {
+        if fuib.ring(rx - 3, ry - 3, rw + 6, rh + 6, uiradius.role_radius(uiradius.MR_BUTTON) + 3,
+            uitheme.metric(uitheme.M_FOCUS), thquery.theme(uitheme.T_FG)) {
+            return
+        }
+    }
+    if fuib.ring(rx, ry, rw, rh, uiradius.role_radius(uiradius.MR_BUTTON),
+        uitheme.metric(uitheme.M_FOCUS), thquery.theme(uitheme.T_FOCUS)) {
+        return
+    }
+    fuib.rring(rx, ry, rw, rh, uiradius.role_radius(uiradius.MR_BUTTON),
+        uitheme.metric(uitheme.M_FOCUS), thquery.theme(uitheme.T_FOCUS))
+}
+
+fn wrap_split(f: u64, pxs: u64, p: u64, n: u64, limit: u64) -> u64 {
+    let k: u64 = fit_n(f, pxs, p, n, limit)
+    if k == 0 || k >= n {
+        return n
+    }
+    var b: u64 = k
+    while b > 0 {
+        if __mmio_read8((p + b) as *mut u8) == 32 as u8 {
+            return b
+        }
+        b = b - 1
+    }
+    return k
+}
+
+fn paint_label(i: u64) {
+    let zh: u64 = uitext.text_h(uiscale.px_ui())
+    let asc: u64 = uitext.ascent_of(uitext.F_UI, uiscale.px_ui())
+    let baseline: u64 = hwcore.g(i, hbase.D_Y) + asc
+    let voll: u64 = hwcore.g(i, hbase.D_TEXT)
+    let vn: u64 = hwcore.tlen(voll)
+    let bw: u64 = hwcore.g(i, hbase.D_W)
+    if (hwcore.g(i, hbase.D_FLAGS) & hbase.F_UMBRUCH) != 0 && vn > 0
+        && uitext.text_w(uitext.F_UI, uiscale.px_ui(), voll, vn) > bw {
+        let n1: u64 = wrap_split(uitext.F_UI, uiscale.px_ui(), voll, vn, bw)
+        hwpaint.put_text(uitext.F_UI, uiscale.px_ui(), hwcore.g(i, hbase.D_X), baseline, bw,
+            voll, n1, thquery.theme(uitheme.T_FG), 0)
+        hwtext.say_painted(hwcore.g(i, hbase.D_WIN), hbase.K_LABEL, baseline, thquery.theme(uitheme.T_FG),
+            hwtext.bg_of(hwcore.g(i, hbase.D_WIN)), voll, n1)
+        var st: u64 = n1
+        if st < vn && __mmio_read8((voll + st) as *mut u8) == 32 as u8 {
+            st = st + 1
+        }
+        var q2: u64 = voll + st
+        var n2: u64 = hwcore.sub(vn, st)
+        let el2: u64 = elide(uitext.F_UI, uiscale.px_ui(), q2, n2, bw)
+        var nq2: u64 = n2
+        if el2 != 0 {
+            q2 = (&hbase.el_buf[0 as usize]) as u64
+            n2 = el2
+            nq2 = hwcore.sub(el2, 3)
+        }
+        hwpaint.put_text(uitext.F_UI, uiscale.px_ui(), hwcore.g(i, hbase.D_X), baseline + zh, bw,
+            q2, n2, thquery.theme(uitheme.T_FG), 0)
+        hwtext.say_painted_n(hwcore.g(i, hbase.D_WIN), hbase.K_LABEL, baseline + zh,
+            thquery.theme(uitheme.T_FG), hwtext.bg_of(hwcore.g(i, hbase.D_WIN)), q2, n2, nq2,
+            hwcore.sub(vn, st))
+        return
+    }
+    var q: u64 = voll
+    var qn: u64 = vn
+    let el: u64 = elide(uitext.F_UI, uiscale.px_ui(), q, qn, bw)
+    var nq: u64 = qn
+    if el != 0 {
+        q = (&hbase.el_buf[0 as usize]) as u64
+        qn = el
+        nq = hwcore.sub(el, 3)
+    }
+    hwpaint.put_text(uitext.F_UI, uiscale.px_ui(), hwcore.g(i, hbase.D_X), baseline, bw,
+        q, qn, thquery.theme(uitheme.T_FG), 0)
+    hwtext.say_painted_n(hwcore.g(i, hbase.D_WIN), hbase.K_LABEL, baseline, thquery.theme(uitheme.T_FG),
+        hwtext.bg_of(hwcore.g(i, hbase.D_WIN)), q, qn, nq, vn)
+}
+
+fn fit_n(f: u64, pxs: u64, p: u64, n: u64, limit: u64) -> u64 {
+    var k: u64 = n
+    while k > 0 {
+        while k > 0
+            && (__mmio_read8((p + k) as *mut u8) & 192 as u8) == 128 as u8 {
+            k = k - 1
+        }
+        if uitext.text_w(f, pxs, p, k) <= limit {
+            return k
+        }
+        if k == 0 {
+            return 0
+        }
+        k = k - 1
+    }
+    return 0
+}
+
+fn elide(f: u64, pxs: u64, p: u64, n: u64, limit: u64) -> u64 {
+    if n == 0 || uitext.text_w(f, pxs, p, n) <= limit {
+        return 0
+    }
+    var dots: [u8; 4] = "...\0"
+    let dw: u64 = uitext.text_w(f, pxs, (&dots[0 as usize]) as u64, 3)
+    let k: u64 = fit_n(f, pxs, p, n, hwcore.sub(limit, dw))
+    var a: u64 = 0
+    while a < k && a < 188 {
+        __mmio_write8(((&hbase.el_buf[0 as usize]) as u64 + a) as *mut u8,
+            __mmio_read8((p + a) as *mut u8))
+        a = a + 1
+    }
+    var d: u64 = 0
+    while d < 3 {
+        __mmio_write8(((&hbase.el_buf[0 as usize]) as u64 + a) as *mut u8,
+            46 as u8)
+        a = a + 1
+        d = d + 1
+    }
+    __mmio_write8(((&hbase.el_buf[0 as usize]) as u64 + a) as *mut u8, 0 as u8)
+    return a
+}
+
+

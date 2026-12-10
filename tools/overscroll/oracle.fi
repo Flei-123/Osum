@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/overscroll/oracle.fi -- host oracle for sub-pixel scroll, rubber-band overscroll,
+// immediate spring release on SCROLL_END, and discrete wheel overscroll in fui.viewport / plat.fuiwirt.
+
+import std.io
+import fui.theme
+import fui.painter
+import fui.render
+import fui.scene
+import fui.viewport
+import plat.fuiwirt
+
+fn chk(name: str, ok: bool) {
+    if ok {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn release_scroll_end(sc: *mut scene.Scene, now_ms: i64) -> bool {
+    let n: usize = scene.scene_count(sc)
+    var i: usize = 0
+    var any: bool = false
+    while i < n {
+        if scene.node_kind(sc, i) == scene.N_VIEWPORT {
+            let v: *mut viewport.Viewport = scene.node_viewport(sc, i)
+            if (v as u64) != 0 && (viewport.viewport_over_x(v) != 0.0 || viewport.viewport_over_y(v) != 0.0) {
+                (*v).os_pull_t = now_ms - 60
+                any = true
+            }
+        }
+        i = i + 1
+    }
+    return any
+}
+
+fn main() -> i32 {
+    var th: theme.Theme = theme.theme_new(false)
+    var pt: painter.Painter = painter.painter_new()
+    var ctx: render.Ctx = render.ctx_new(&th, &pt)
+    var sc: scene.Scene = scene.scene_new()
+    var vp: viewport.Viewport = viewport.viewport_new(0.0, 0.0, 300.0, 200.0, 300.0, 800.0)
+    viewport.viewport_set_wheel_overscroll(&vp, true)
+
+    let root: usize = scene.scene_root(&sc)
+    scene.node_set_size(&sc, root, 300.0, 200.0)
+    let vn: usize = scene.scene_add(&sc, root, scene.N_VIEWPORT)
+    scene.node_set_size(&sc, vn, 300.0, 200.0)
+    scene.node_set_viewport(&sc, vn, &vp)
+    scene.scene_layout(&sc, &ctx, 0.0, 0.0, 300.0, 200.0)
+
+    var host: fuiwirt.Host = fuiwirt.host_new(&sc, &ctx)
+    fuiwirt.host_set_overscroll(&host, true)
+    fuiwirt.host_tick(&host, 1000)
+
+    // 1. Sub-pixel touchpad scroll moves offset with exact fractional precision (no notch quantization).
+    viewport.viewport_drag(&vp, 0.0, 1.5, 1000)
+    viewport.viewport_drag(&vp, 0.0, 0.25, 1008)
+    viewport.viewport_drag(&vp, 0.0, 0.25, 1016)
+    let oy_sub: f64 = viewport.viewport_off_y(&vp)
+    chk("sub-pixel drag accumulates 1.5 + 0.25 + 0.25 = 2.0 px", oy_sub > 1.99 && oy_sub < 2.01)
+
+    // 2. Pulling past the top edge stretches the rubber band with damping (0 < |over_y| < raw pull).
+    viewport.viewport_set_offset(&vp, 0.0, 0.0)
+    viewport.viewport_drag(&vp, 0.0, -40.0, 1100)
+    let over_top: f64 = viewport.viewport_over_y(&vp)
+    chk("top pull stretches rubber band negatively", over_top < -5.0 && over_top > -40.0)
+    chk("viewport reports active motion while stretched", viewport.viewport_moving(&vp))
+
+    // 3. Before SCROLL_END (within 60 ms hold), tick keeps band stretched.
+    let _t0: bool = viewport.viewport_tick(&vp, 1120)
+    let over_hold: f64 = viewport.viewport_over_y(&vp)
+    chk("within 60 ms hold band stays stretched", over_hold == over_top)
+
+    // 4. SCROLL_END releases hold immediately so the very next tick starts springing back.
+    let rel: bool = release_scroll_end(&sc, 1124)
+    let moved_now: bool = viewport.viewport_tick(&vp, 1124)
+    let over_rel: f64 = viewport.viewport_over_y(&vp)
+    chk("SCROLL_END releases band immediately on next frame", rel && moved_now && over_rel > over_top)
+
+    // 5. Spring settles smoothly back to 0 within 600 ms.
+    var ms: i64 = 1140
+    while ms <= 1800 && viewport.viewport_moving(&vp) {
+        let _tk: bool = viewport.viewport_tick(&vp, ms)
+        ms = ms + 16
+    }
+    chk("top overscroll spring settles to 0", viewport.viewport_over_y(&vp) == 0.0 && !viewport.viewport_moving(&vp))
+
+    // 6. Pulling past the bottom edge stretches positively and springs back to 0.
+    let max_y: f64 = viewport.viewport_max_y(&vp)
+    viewport.viewport_set_offset(&vp, 0.0, max_y)
+    viewport.viewport_drag(&vp, 0.0, 40.0, 2000)
+    let over_bot: f64 = viewport.viewport_over_y(&vp)
+    chk("bottom pull stretches rubber band positively", over_bot > 5.0 && over_bot < 40.0)
+    let _rel2: bool = release_scroll_end(&sc, 2010)
+    ms = 2010
+    while ms <= 2700 && viewport.viewport_moving(&vp) {
+        let _tk2: bool = viewport.viewport_tick(&vp, ms)
+        ms = ms + 16
+    }
+    chk("bottom overscroll spring settles to 0", viewport.viewport_over_y(&vp) == 0.0 && !viewport.viewport_moving(&vp))
+
+    // 7. Discrete mouse wheel at top edge through fuiwirt pulls rubber band and springs back via host_tick.
+    viewport.viewport_set_offset(&vp, 0.0, 0.0)
+    fuiwirt.host_tick(&host, 3000)
+    let _r: u32 = fuiwirt.host_pointer_down(&host, 100.0, 100.0, fuiwirt.BTN_WHEEL_UP)
+    let over_wh: f64 = viewport.viewport_over_y(&vp)
+    chk("wheel up at top triggers rubber-band overscroll", over_wh < -5.0)
+    ms = 3076
+    while ms <= 3800 && viewport.viewport_moving(&vp) {
+        fuiwirt.host_tick(&host, ms)
+        ms = ms + 16
+    }
+    chk("wheel overscroll springs back to 0 via host_tick", viewport.viewport_over_y(&vp) == 0.0)
+    return 0
+}
