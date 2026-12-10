@@ -1,0 +1,120 @@
+import mem
+import ctx
+import efi
+import con
+import cfg
+import fsys
+import devpath
+
+export { scan, owns, start }
+
+const BS_FREE_POOL: u64 = 72
+const BS_HANDLE_PROTOCOL: u64 = 152
+const BS_LOAD_IMAGE: u64 = 200
+const BS_START_IMAGE: u64 = 208
+const BS_LOCATE_HANDLE_BUFFER: u64 = 312
+const BY_PROTOCOL: u64 = 2
+const SFS_OPEN_VOLUME: u64 = 8
+const FILE_OPEN: u64 = 8
+const FILE_CLOSE: u64 = 16
+const OPEN_READ: u64 = 1
+const SFS_LO: u64 = 0x11d26459964e5b22
+const SFS_HI: u64 = 0x3b7269c9a000398e
+const DEVICE_PATH_LO: u64 = 0x11d26d3f09576e91
+const DEVICE_PATH_HI: u64 = 0x3b7269c9a000398e
+// Default stays OrientOS; the menu only has to stay up long enough to pick Windows.
+const MENU_TIMEOUT_S: u64 = 5
+const MAX_PREFIX: u64 = 400
+
+static mut title: [u8; 8] = "Windows\0"
+static mut bootmgr: [u8; 33] = "/EFI/Microsoft/Boot/bootmgfw.efi\0"
+static mut path_buf: [u8; 512] = [0 as u8; 512]
+static mut win_dev: u64 = 0
+static mut win_idx: u64 = 0xFFFFFFFF
+
+fn has_bootmgr(c: u64, handle: u64) -> bool {
+    if efi.call3(efi.bs_fn(c, BS_HANDLE_PROTOCOL), handle, efi.guid(c, SFS_LO, SFS_HI), efi.out_addr(c, 0)) != 0 {
+        return false
+    }
+    let sfs: u64 = efi.out(c, 0)
+    if efi.call2(mem.get64(sfs + SFS_OPEN_VOLUME), sfs, efi.out_addr(c, 0)) != 0 {
+        return false
+    }
+    let root: u64 = efi.out(c, 0)
+    let wide: u64 = fsys.wide_path(c, (&bootmgr[0]) as u64)
+    let found: bool = efi.call5(mem.get64(root + FILE_OPEN), root, efi.out_addr(c, 0), wide, OPEN_READ, 0) == 0
+    if found {
+        let f: u64 = efi.out(c, 0)
+        efi.call1(mem.get64(f + FILE_CLOSE), f)
+    }
+    efi.call1(mem.get64(root + FILE_CLOSE), root)
+    return found
+}
+
+// First volume of any disk that carries the Windows boot manager.
+fn find_volume(c: u64) -> u64 {
+    if efi.call5(efi.bs_fn(c, BS_LOCATE_HANDLE_BUFFER), BY_PROTOCOL, efi.guid(c, SFS_LO, SFS_HI), 0, efi.out_addr(c, 3), efi.out_addr(c, 4)) != 0 {
+        return 0
+    }
+    let n: u64 = efi.out(c, 3)
+    let handles: u64 = efi.out(c, 4)
+    var dev: u64 = 0
+    var i: u64 = 0
+    while i < n && dev == 0 {
+        if has_bootmgr(c, mem.get64(handles + i * 8)) {
+            dev = mem.get64(handles + i * 8)
+        }
+        i = i + 1
+    }
+    efi.call1(efi.bs_fn(c, BS_FREE_POOL), handles)
+    return dev
+}
+
+// Appends the "Windows" entry and forces the menu, so a hidden-menu config still offers it.
+fn scan(c: u64) {
+    let n: u64 = mem.get64(c + ctx.C_NENT)
+    if n >= ctx.MAX_ENTRIES {
+        return
+    }
+    let dev: u64 = find_volume(c)
+    if dev == 0 {
+        return
+    }
+    win_dev = dev
+    win_idx = n
+    let e: u64 = cfg.entry(c, n)
+    mem.zero(e, ctx.ENTRY_SIZE)
+    mem.set64(e + ctx.E_TITLE, (&title[0]) as u64)
+    mem.set64(e + ctx.E_KERNEL, (&bootmgr[0]) as u64)
+    mem.set64(c + ctx.C_NENT, n + 1)
+    if mem.get64(c + ctx.C_MENU) == 0 {
+        mem.set64(c + ctx.C_MENU, 1)
+        mem.set64(c + ctx.C_TIMEOUT, MENU_TIMEOUT_S)
+    }
+}
+
+fn owns(idx: u64) -> bool {
+    return win_dev != 0 && idx == win_idx
+}
+
+// Chainloads bootmgfw.efi; only returns when loading failed or the boot manager exited.
+fn start(c: u64) -> u64 {
+    var s_go: [u8; 32] = "\nosboot: start Windows (chain)\n\0"
+    if efi.call3(efi.bs_fn(c, BS_HANDLE_PROTOCOL), win_dev, efi.guid(c, DEVICE_PATH_LO, DEVICE_PATH_HI), efi.out_addr(c, 0)) != 0 {
+        return efi.LOAD_ERROR
+    }
+    let prefix: u64 = efi.out(c, 0)
+    let len: u64 = devpath.length(prefix)
+    if len == 0 || len > MAX_PREFIX {
+        return efi.LOAD_ERROR
+    }
+    let dp: u64 = (&path_buf[0]) as u64
+    devpath.append_file(dp, prefix, len, (&bootmgr[0]) as u64)
+    let parent: u64 = mem.get64(c + ctx.C_IMG)
+    let r: u64 = efi.call6(efi.bs_fn(c, BS_LOAD_IMAGE), 0, parent, dp, 0, 0, efi.out_addr(c, 0))
+    if r != 0 {
+        return r
+    }
+    con.say(c, (&s_go[0]) as u64)
+    return efi.call3(efi.bs_fn(c, BS_START_IMAGE), efi.out(c, 0), 0, 0)
+}

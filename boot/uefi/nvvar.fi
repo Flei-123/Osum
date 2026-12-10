@@ -1,0 +1,66 @@
+import mem
+import ctx
+import efi
+import fsys
+
+export { get, set, boot_name, MISSING, FAILED }
+
+const MISSING: u64 = 0xFFFFFFFFFFFFFFFF
+const FAILED: u64 = 0xFFFFFFFFFFFFFFFE
+const NOT_FOUND: u64 = 0x800000000000000E
+const ST_RUNTIME: u64 = 88
+const RT_GET_VARIABLE: u64 = 72
+const RT_SET_VARIABLE: u64 = 88
+// NON_VOLATILE | BOOTSERVICE_ACCESS | RUNTIME_ACCESS, required by the spec for Boot#### and BootOrder.
+const ATTR_NV_BS_RT: u64 = 7
+// EFI_GLOBAL_VARIABLE 8BE4DF61-93CA-11D2-AA0D-00E098032B8C
+const GLOBAL_LO: u64 = 0x11d293ca8be4df61
+const GLOBAL_HI: u64 = 0x8c2b0398e0000daa
+const SIZE_SLOT: u64 = 2
+const HEX_UPPER_BASE: u64 = 55
+const BOOT_PREFIX_LEN: u64 = 4
+
+static mut name_buf: [u8; 9] = "Boot0000\0"
+
+fn rt_fn(c: u64, off: u64) -> u64 {
+    let rt: u64 = mem.get64(mem.get64(c + ctx.C_ST) + ST_RUNTIME)
+    return mem.get64(rt + off)
+}
+
+// Data size of the global variable `name`; MISSING when absent, FAILED on any other error
+// (e.g. larger than cap) so callers never mistake an unreadable variable for an empty one.
+fn get(c: u64, name: u64, buf: u64, cap: u64) -> u64 {
+    mem.set64(efi.out_addr(c, SIZE_SLOT), cap)
+    let wide: u64 = fsys.wide_path(c, name)
+    let r: u64 = efi.call5(rt_fn(c, RT_GET_VARIABLE), wide, efi.guid(c, GLOBAL_LO, GLOBAL_HI), 0, efi.out_addr(c, SIZE_SLOT), buf)
+    if r == NOT_FOUND {
+        return MISSING
+    }
+    if r != 0 {
+        return FAILED
+    }
+    return efi.out(c, SIZE_SLOT)
+}
+
+fn set(c: u64, name: u64, buf: u64, size: u64) -> bool {
+    let wide: u64 = fsys.wide_path(c, name)
+    return efi.call5(rt_fn(c, RT_SET_VARIABLE), wide, efi.guid(c, GLOBAL_LO, GLOBAL_HI), ATTR_NV_BS_RT, size, buf) == 0
+}
+
+fn hex_digit(v: u64) -> u64 {
+    if v < 10 {
+        return 48 + v
+    }
+    return HEX_UPPER_BASE + v
+}
+
+// "Boot####" with upper-case hex digits; the spec rejects lower case for load options.
+fn boot_name(num: u64) -> u64 {
+    let p: u64 = (&name_buf[0]) as u64
+    var i: u64 = 0
+    while i < 4 {
+        mem.set8(p + BOOT_PREFIX_LEN + i, hex_digit((num >> ((3 - i) * 4)) & 15))
+        i = i + 1
+    }
+    return p
+}
