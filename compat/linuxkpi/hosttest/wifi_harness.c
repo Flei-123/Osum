@@ -39,6 +39,9 @@ struct fake {
 	u32 sta_dirty;
 	u32 txq_dirty;
 	u32 chanctx_dirty;
+	u32 scan_channels;
+	u32 scan_5ghz;
+	u32 scan_disabled;
 	u8 last_ptk[16];
 	u8 last_gtk[16];
 	s8 last_ptk_idx;
@@ -147,6 +150,17 @@ static void f_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vi
 
 static int f_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_scan_request *req)
 {
+	u32 i;
+
+	fake.scan_channels = req->req.n_channels;
+	fake.scan_5ghz = 0;
+	fake.scan_disabled = 0;
+	for (i = 0; i < req->req.n_channels; i++) {
+		if (req->req.channels[i]->band == NL80211_BAND_5GHZ)
+			fake.scan_5ghz++;
+		if (req->req.channels[i]->flags & IEEE80211_CHAN_DISABLED)
+			fake.scan_disabled++;
+	}
 	record(MACPLAN_OP_HW_SCAN, 0);
 	return 0;
 }
@@ -322,8 +336,23 @@ static struct ieee80211_rate g_rates[] = {
 	{ .bitrate = 240 }, { .bitrate = 360 }, { .bitrate = 480 }, { .bitrate = 540 },
 };
 
-static struct ieee80211_supported_band band_2ghz = {
-	.band = NL80211_BAND_2GHZ, .bitrates = g_rates, .n_bitrates = ARRAY_SIZE(g_rates),
+/* Scan bands: 2.4 GHz 1/6/13 and 5 GHz 36/52/149 with 52 disabled (as an NVM/regdomain would). */
+static struct ieee80211_channel scan_ch_2ghz[] = {
+	{ .band = NL80211_BAND_2GHZ, .hw_value = 1 }, { .band = NL80211_BAND_2GHZ, .hw_value = 6 },
+	{ .band = NL80211_BAND_2GHZ, .hw_value = 13 },
+};
+static struct ieee80211_channel scan_ch_5ghz[] = {
+	{ .band = NL80211_BAND_5GHZ, .hw_value = 36 },
+	{ .band = NL80211_BAND_5GHZ, .hw_value = 52, .flags = IEEE80211_CHAN_DISABLED },
+	{ .band = NL80211_BAND_5GHZ, .hw_value = 149 },
+};
+static struct ieee80211_supported_band scan_band_2ghz = {
+	.band = NL80211_BAND_2GHZ, .channels = scan_ch_2ghz, .n_channels = ARRAY_SIZE(scan_ch_2ghz),
+	.bitrates = g_rates, .n_bitrates = ARRAY_SIZE(g_rates),
+};
+static struct ieee80211_supported_band scan_band_5ghz = {
+	.band = NL80211_BAND_5GHZ, .channels = scan_ch_5ghz, .n_channels = ARRAY_SIZE(scan_ch_5ghz),
+	.bitrates = g_rates + 4, .n_bitrates = ARRAY_SIZE(g_rates) - 4,
 };
 
 static void up_rx(void *ctx, struct sk_buff *skb)
@@ -571,6 +600,9 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	u64 stop_scan[1] = { MACPLAN_OP_CANCEL_HW_SCAN };
 
 	check(lkpi80211_apply(hw, up, 3) == 0, "upcalls: start, interface, scan");
+	check(fake.scan_channels == 5, "scan request carries every enabled channel of both bands");
+	check(fake.scan_5ghz == 2, "scan request covers 5 GHz (phone hotspots live there)");
+	check(fake.scan_disabled == 0, "scan request skips disabled channels");
 	ieee80211_scan_completed(hw, &info);
 	check(scan_done_seen == 1, "upcall scan_done delivered once");
 	ieee80211_scan_completed(hw, &info);
@@ -812,7 +844,8 @@ int main_entry(void)
 	hw->sta_data_size = 32;
 	hw->txq_data_size = 32;
 	hw->chanctx_data_size = 32;
-	hw->wiphy->bands[NL80211_BAND_2GHZ] = &band_2ghz;
+	hw->wiphy->bands[NL80211_BAND_2GHZ] = &scan_band_2ghz;
+	hw->wiphy->bands[NL80211_BAND_5GHZ] = &scan_band_5ghz;
 	check(ieee80211_register_hw(hw) == 0, "second hw registered");
 	lkpi80211_set_upcalls(hw, &upcalls, NULL);
 	upcall_paths(hw);
