@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# tools/s2idle/lid.sh -- lid close -> suspend-to-idle -> lid open, 10 cycles, firmware WITHOUT S3 but with a
+# Surface-style LPS0 device (asl/pepd.asl: _HID INT33A1, PNP0D80 only in _CID).
+# Usage: bash tools/s2idle/lid.sh   (S2IDLE_IMG=<osum.mb> skips the kernel build, S2LID_KEEP=<dir> keeps the logs)
+# The whole product path: fake lid (tools/acpiev/asl/laptop.asl) closed from the guest with `powerd inject`,
+# powerd sees the edge (lid_bat=sleep), standby wish, the window server loop calls sleepmode.suspend. The host
+# opens the lid by writing the fake lid byte through the QEMU gdbstub (the monitor cannot write guest memory).
+# QEMU raises no SCI for that byte, so `s2poll` keeps a slow tick during the sleep; the SCI itself is not measured.
+# After the last wake DHCP and ping prove the NIC works again.
+# Second boot: `nos2idle` -> standby only turns the screen off, no suspend-to-idle.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/qemu.sh
+
+CYCLES=10
+FAKE_LID_ADDR=0x9f00
+D=$(mktemp -d)
+QPID=""
+trap 'kill $QPID 2>/dev/null; rm -rf "$D"' EXIT
+OK=0; FAIL=0
+ok()  { OK=$((OK+1)); printf '  ok    %s\n' "$1"; }
+bad() { FAIL=$((FAIL+1)); printf '  FAIL  %s\n' "$1"; }
+chk() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: want <$2> got <$3>"; fi; }
+
+mkdir -p "$D/asl" "$D/bin"
+cp tools/acpiev/asl/laptop.asl tools/s2idle/asl/pepd.asl "$D/asl/"
+( cd "$D/asl" && iasl laptop.asl >/dev/null 2>&1 && iasl pepd.asl >/dev/null 2>&1 ) || { echo "iasl failed"; exit 1; }
+bash tools/sync/build.sh "$D/bin" 0 sh echo sleep cat powerd dhcp ping > "$D/bin.txt" 2>&1 || { echo "user programs failed"; tail -5 "$D/bin.txt"; exit 1; }
+if [ -n "${S2IDLE_IMG:-}" ]; then IMG=$S2IDLE_IMG; else
+    IMG="$D/osum.mb"; ./tools/build-kernel.sh "$IMG" >/dev/null 2>&1 || { echo "kernel build failed"; exit 1; }
+fi
+
+cat > "$D/power.conf" <<'CONF'
+lid_bat=sleep
+lid_ac=sleep
+standby_bat=0
+standby_ac=0
+CONF
+
+# script cycles : guest script that closes the lid `cycles` times, then prints /proc/sleep
+make_script() {
+    local i
+    printf 'powerd &\nsleep -m 3000\n'
+    for i in $(seq 1 "$1"); do printf 'echo ==CLOSE%s==\npowerd inject 0 77 1 0\nsleep -m 5000\n' "$i"; done
+    printf 'echo ==NET==\ndhcp\nping -c 3 10.0.2.2\necho ==SLEEP==\ncat /proc/sleep\necho ==END==\n'
+}
+
+# disk name cycles
+make_disk() {
+    make_script "$2" > "$D/$1.sh"
+    bash tools/mkfsfi/mkfs.sh build "$D/$1.img" 20000 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
+        /bin/ /etc/ /run/ /tmp/ /t/ /proc/ /dev/ /system/ /var/ "/etc/power.conf=$D/power.conf" \
+        "/bin/sh=$D/bin/sh.elf" "/bin/echo=$D/bin/echo.elf" "/bin/sleep=$D/bin/sleep.elf" "/bin/cat=$D/bin/cat.elf" \
+        "/bin/powerd=$D/bin/powerd.elf" "/bin/dhcp=$D/bin/dhcp.elf" "/bin/ping=$D/bin/ping.elf" \
+        "/t/s.sh=$D/$1.sh" > "$D/$1.mkfs" 2>&1
+}
+
+log() { [ -f "$D/$1.txt" ] && tr -cd '\11\12\15\40-\176' < "$D/$1.txt" | tr -d '\r'; }
+count() { log "$1" | grep -ac -- "$2"; }
+wait_for() { # name pattern timeout_s
+    local i; for i in $(seq 1 $(($3 * 5))); do
+        [ "$(count "$1" "$2")" -ge 1 ] && return 0; sleep 0.2
+    done; return 1
+}
+free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
+
+# Physical-memory mode: the byte is a guest physical address, whatever page table the vCPU runs on.
+open_lid() {
+    timeout 20 gdb -batch -nx -ex 'set architecture i386:x86-64' -ex "target remote 127.0.0.1:$GDB_PORT" \
+        -ex 'maint packet Qqemu.PhyMemMode:1' -ex "set {unsigned char}$FAKE_LID_ADDR = 1" -ex detach >/dev/null 2>&1
+}
+
+# start name extra-words
+start() {
+    GDB_PORT=$(free_port)
+    timeout 400 $QEMU_X86 -kernel "$IMG" -m 512 -smp 2 \
+        -append "osum vfs bus gfx wm wig desk wmshell wmdauer wigapp=/bin/sh,/t/s.sh wighalt=300 r3alle nokbd acpiev evfake nic nip=169.254.10.1/16 nsvc=0 nwait=0 $2" \
+        -global PIIX4_PM.disable_s3=1 -acpitable "file=$D/asl/laptop.aml" -acpitable "file=$D/asl/pepd.aml" \
+        -global isa-debugcon.iobase=0x402 -debugcon "file:$D/$1.dbg" -nic user,model=e1000 \
+        -drive "file=$D/$1.img,format=raw,if=ide,index=0" -vga std -gdb "tcp:127.0.0.1:$GDB_PORT" \
+        -serial "file:$D/$1.txt" -display none -no-reboot \
+        -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1 &
+    QPID=$!
+}
+stop() {
+    kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null; QPID=""
+    [ -n "${S2LID_KEEP:-}" ] && mkdir -p "$S2LID_KEEP" && cp "$D"/*.txt "$D"/*.dbg "$S2LID_KEEP"/ 2>/dev/null
+    return 0
+}
+section() { log "$1" | awk -v a="==$2==" -v b="==$3==" 'index($0,a){f=1;next} index($0,b){f=0} f'; }
+
+echo "== 1. $CYCLES lid cycles: close -> suspend-to-idle -> open -> back =="
+make_disk lid "$CYCLES" || { echo "mkfs failed"; tail -3 "$D/lid.mkfs"; exit 1; }
+start lid "s2poll"
+for n in $(seq 1 "$CYCLES"); do
+    wait_for lid "s2idle: sleep cycle=$n d3=" 60 || break
+    sleep 1
+    open_lid
+    wait_for lid "s2idle: wake cycle=$n " 30 || break
+done
+wait_for lid "==END==" 60
+stop
+chk "boot picks suspend-to-idle with the LPS0 device from _CID" 1 "$(count lid 'sleep: mode=s2idle s3=0 lowpower_s0=[01] lps0=1')"
+chk "powerd took the lid action 'sleep' $CYCLES times" "$CYCLES" "$(count lid 'powerd: lid closed mains=0 action=sleep')"
+chk "$CYCLES suspend-to-idle sleeps" "$CYCLES" "$(count lid 's2idle: sleep cycle=[0-9]* d3=')"
+chk "every wake came from the lid opening" "$CYCLES" "$(count lid 's2idle: wake cycle=[0-9]* cause=lid')"
+chk "the window server got 'resumed' back $CYCLES times" "$CYCLES" "$(count lid 'standby: reply=1')"
+chk "powerd saw the lid open again after each sleep" "$CYCLES" "$(count lid 'powerd: lid opened mains=')"
+chk "every device that took D3 (NIC, disk, audio) reports D0 after the wake" 0 "$(log lid | awk '/s2idle: sleep cycle=/{split($4,a,"=");d=a[2]} /s2idle: wake cycle=/{split($6,b,"=");if(b[2]!=d)n++} END{print n+0}')"
+chk "LPS0 entry sequence (screen off, MS entry, Intel entry) every cycle" "$CYCLES" "$(grep -ao 'M3I3M7I5' "$D/lid.dbg" | wc -l | tr -d ' ')"
+chk "LPS0 exit sequence (Intel exit, MS exit, screen on) every cycle" "$CYCLES" "$(grep -ao 'I6M8M4I4' "$D/lid.dbg" | wc -l | tr -d ' ')"
+chk "the desktop script ran to its end after the last wake" 1 "$(count lid '==END==')"
+chk "network back after the last wake: DHCP lease and ping replies" 1 "$(section lid NET SLEEP | grep -ac ' [1-9] received')"
+chk "/proc/sleep: cycles=$CYCLES" 1 "$(section lid SLEEP END | grep -ac "^cycles $CYCLES\$")"
+chk "/proc/sleep: lid open (1) at the end" 1 "$(section lid SLEEP END | grep -ac '^lid 1$')"
+
+echo "== 2. nos2idle: standby only turns the screen and backlight off =="
+make_disk off 1 || { echo "mkfs failed"; exit 1; }
+start off "nos2idle"
+wait_for off "sleep: screen off only" 60
+wait_for off "==END==" 60
+stop
+chk "nos2idle selects the screen-off mode" 1 "$(section off SLEEP END | grep -ac '^mode screen_off$')"
+chk "the lid close turned the screen off" 1 "$(count off 'sleep: screen off only')"
+chk "no suspend-to-idle sleep" 0 "$(count off 's2idle: sleep cycle=')"
+chk "/proc/sleep counts the screen-off standby" 1 "$(section off SLEEP END | grep -ac '^screen_off 1$')"
+
+echo; echo "s2idle lid: $OK ok, $FAIL fail"
+[ "$FAIL" -eq 0 ]

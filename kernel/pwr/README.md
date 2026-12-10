@@ -4,13 +4,15 @@ Power management: idle states, battery, brightness, system sleep.
 
 System sleep (callers: `sys/sysproc.fi` reboot(RB_SUSPEND), `ui/kgui/kgsvc.fi` standby wish):
 - `sleepmode.fi` picks the mode from the firmware: ACPI `_S3` present -> `s3.fi`; otherwise
-  suspend-to-idle (`s2idle.fi`, Modern Standby / S0ix). Boot word `s2idle` forces it for tests.
-  Both return the same `s3.R_*` codes.
+  suspend-to-idle (`s2idle.fi`, Modern Standby / S0ix). Boot word `s2idle` forces it for tests,
+  `nos2idle` (or a suspend-to-idle that cannot start) falls back to screen and backlight off.
+  All return the same `s3.R_*` codes.
+- `lps0.fi` finds the LPS0 device by `_HID` or `_CID` `PNP0D80` (`acpi/acpiid.fi`) at boot.
 - `s2idle.fi` cycle: blank screen, LPS0 `_DSM` (`lps0.fi`), devices to D3 (`s2dev.fi`), park other
   cores (deepest MWAIT), tickless idle until `s2wake.fi` sees a wake source (power button, lid, key,
   RTC alarm), then reverse order; devices come back through the S3 resume hooks (`s3dev.fi`).
 - `s2rec.fi` holds the counters shown in `/proc/sleep` (`fs/procsleep.fi`).
 
-Gates: `s2idle` (this mode), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`.
+Gates: `s2idle` (this mode, `tools/s2idle/run.sh` + `lid.sh`), `s3`, `s3smp`, `s3dev` (S3 path), `suspend`, `s3acpi`.
 
 Task names for debug/net readers (`pmonname.fi`, leaf): `kodbcmd` reads them without importing `pmon`, which would close the import cycle pmon -> idlecpu -> pwr -> gfx -> wm -> netview -> inet -> kodb.
