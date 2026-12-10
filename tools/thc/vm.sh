@@ -17,9 +17,8 @@ vm_image() { # name files...
 }
 
 vm_run() { # name
-    local name=$1 accel=${OSUM_QEMU_ACCEL:-tcg}
-    [ -e /dev/kvm ] && [ "$accel" = tcg ] && accel=kvm
-    timeout 150 qemu-system-x86_64 -accel "$accel" -smp 1 -kernel "$D/k0.img" -m 512 \
+    local name=$1
+    timeout 150 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$D/k0.img" -m 512 \
         -append "osum vfs script=sh /t/s.sh;exit" \
         -serial "file:$D/o-$name.txt" -display none -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
@@ -38,6 +37,8 @@ vm_files() { # pkgdir name -> image file list
 }
 
 vm_part() {
+    . tools/lib/qemu.sh
+    osum_accel_waehlen thc
     VM_PROGS="sh cat echo sleep drvctl"
     bash tools/thc/build.sh "$D/real" > "$D/build.txt" 2>&1 && ok "intelthc package builds, validates and bundles" || { bad "package build"; tail -5 "$D/build.txt"; return; }
     cp "$D/real/intelthc/intelthc.omod" "$D/intelthc.omod"
