@@ -11,7 +11,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 FIRMWARE_PATH=/lib/firmware/intel/iwlwifi/iwlwifi-8265-36.ucode
 SCALE=${1:-1}
-RES=1280x800; [ "$SCALE" != 1 ] && RES=1920x1080
+RES=1280x800; [ "$SCALE" != 1 ] && RES=2496x1664
 HALT=400; [ "$SCALE" != 1 ] && HALT=800
 FAKE_COUNT=${QSNETLIST_FAKE:-14}
 
@@ -35,7 +35,7 @@ printf 'P\t1\tFake-01\tsecretpass1\nP\t0\tFake-02\tsecretpass2\n' > "$TMPD/profi
     echo "klickauf qsnetkey100"; echo "warte 3"; echo "foto hover0"
     echo "klickauf qsnetkey45"; echo "warte 2"
     echo "rad -3"; echo "warte 2"; echo "foto list1"
-    echo "rad 6"; echo "warte 2"; echo "foto list2"
+    echo "rad 20"; echo "warte 3"; echo "foto list2"
     echo "klickauf qsnetkey100"; echo "warte 3"; echo "foto pw0"
     echo "klickauf qsnetkey41"; echo "tippe abc"; echo "klickauf qsnetkey42"; echo "warte 2"; echo "foto short0"
     echo "klickauf qsnetkey45"; echo "warte 2"; echo "foto closed0"
