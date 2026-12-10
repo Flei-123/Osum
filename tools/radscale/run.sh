@@ -24,9 +24,11 @@ shoot() {
     # The task manager's navigation table always has its current page selected (the installer
     # needs a target disk, which this kernel does not bring up). hold=no keeps the desktop
     # running until the trace line says a selected row was painted. shape=osum is the product
-    # default (preset tageslicht); alltag alone would boot modern.shape.
+    # default (preset tageslicht); alltag alone would boot modern.shape. The trace is written when
+    # the row is painted into the window buffer, not when it reaches the screen: under TCG a
+    # 3 s wait still caught an empty window, so kvm + 8 s.
     (cd "$1" && bash tools/alltag/build.sh "$2" mode=light shape=osum res="$4" uiscale="$3" uitrace=yes hold=no \
-        "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=3 \
+        accel=kvm "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" warten=8 \
         extra="wigapp=/bin/taskmgr") > "$2.log" 2>&1
 }
 
