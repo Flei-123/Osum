@@ -5,6 +5,7 @@ import wlan.connect
 import wlan.iwl_ops
 import wlan.iwl_buf
 import wlan.join
+import wlan.join_auth
 import wlan.dhcp_link
 import wlan.wlanconf
 import wlan.autojoin
@@ -51,6 +52,16 @@ static mut data_n: usize = 0
 static mut txtb: [u8; 6000] = [0; 6000]
 static mut tlen: usize = 0
 static mut conf_buf: [u8; 512] = [0; 512]
+static mut sae_pw: [u8; 64] = [0; 64]
+static mut sae_pw_len: usize = 0
+static mut rnd: [u8; 256] = [0; 256]
+static mut rnd_len: usize = 0
+static mut rnd_at: usize = 0
+static mut s_confirm: [u8; 512] = [0; 512]
+static mut l_confirm: usize = 0
+static mut s_token: [u8; 512] = [0; 512]
+static mut l_token: usize = 0
+static mut token_sent: bool = false
 
 fn tch(c: u64) {
     if tlen < 5990 {
@@ -182,6 +193,37 @@ fn t_poll(ctx: u64, buf: u64, room: usize) -> i64 {
     return n as i64
 }
 
+// SAE (algorithm 3): the first commit gets the anti-clogging token (if
+// any), later ones the AP commit; a confirm gets the AP confirm.
+fn react_auth(f: u64) {
+    let alg: u64 = rt.ld8(f, 24) as u64
+    let seq: u64 = rt.ld8(f, 26) as u64
+    if alg != 3 { rx_mpdu((&s_auth[0]) as u64, l_auth); return }
+    if seq == 2 { rx_mpdu((&s_confirm[0]) as u64, l_confirm); return }
+    if l_token > 0 && !token_sent {
+        token_sent = true
+        rx_mpdu((&s_token[0]) as u64, l_token)
+        return
+    }
+    rx_mpdu((&s_auth[0]) as u64, l_auth)
+}
+
+fn t_rand(ctx: u64, dst: u64, n: u64) -> u64 {
+    if rnd_at + n as usize > rnd_len { return 0 }
+    var i: usize = 0
+    while i < n as usize {
+        rt.st8(dst, i, rnd[rnd_at + i])
+        i = i + 1
+    }
+    rnd_at = rnd_at + n as usize
+    return n
+}
+
+fn opt_len(v: i64) -> usize {
+    if v < 0 { return 0 }
+    return v as usize
+}
+
 fn react(cmd: u64) {
     let f: u64 = cmd + 60
     let fc0: u64 = rt.ld8(f, 0) as u64
@@ -189,7 +231,7 @@ fn react(cmd: u64) {
     let kind: u64 = fc0 & 0x0C
     if kind == 0 {
         let sub: u64 = fc0 >> 4
-        if sub == 11 { rx_mpdu((&s_auth[0]) as u64, l_auth) }
+        if sub == 11 { react_auth(f) }
         if sub == 0 {
             rx_mpdu((&s_assoc[0]) as u64, l_assoc)
             rx_mpdu((&s_m1[0]) as u64, l_m1)
@@ -199,7 +241,8 @@ fn react(cmd: u64) {
     if kind != 8 { return }
     if (fc1 & 0x40) == 0 {
         let ki: u64 = ((rt.ld8(f, 24 + 8 + 5) as u64) << 8) | (rt.ld8(f, 24 + 8 + 6) as u64)
-        if ki == 0x010A { rx_mpdu((&s_m3[0]) as u64, l_m3) }
+        // Message 2 for any key descriptor version (2 PSK, 0 SAE).
+        if (ki & 0xFFF8) == 0x0108 { rx_mpdu((&s_m3[0]) as u64, l_m3) }
         return
     }
     data_n = data_n + 1
@@ -274,6 +317,12 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     field_hex(line, len, at, (&s_flag[0]) as u64)
     stale_offer = s_flag[0] == 1
     late_offer = s_flag[0] == 2
+    sae_pw_len = opt_len(field_hex(line, len, at, (&sae_pw[0]) as u64))
+    rnd_len = opt_len(field_hex(line, len, at, (&rnd[0]) as u64))
+    l_confirm = opt_len(field_hex(line, len, at, (&s_confirm[0]) as u64))
+    l_token = opt_len(field_hex(line, len, at, (&s_token[0]) as u64))
+    rnd_at = 0
+    token_sent = false
     late_pending = false
     idles = 0
     if sl <= 0 || pl != 32 || nl != 32 { tlit("fail args"); temit(); return }
@@ -291,6 +340,10 @@ fn run_join(line: u64, len: usize, at: *mut usize, conf_mode: bool) {
     join.join_idle_set(&j, 0, idle)
     if late_offer { join.join_clock_set(&j, clock) }
     join.join_snonce_set(&j, (&snonce[0]) as u64)
+    if sae_pw_len > 0 {
+        join_auth.join_password_set(&j, (&sae_pw[0]) as u64, sae_pw_len)
+        join_auth.join_rand_set(&j, 0, t_rand)
+    }
     if !conf_mode {
         join.join_ssid_set(&j, (&ssid[0]) as u64, sl as usize)
         join.join_pmk_set(&j, (&pmk[0]) as u64)

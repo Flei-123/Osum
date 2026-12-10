@@ -10,6 +10,7 @@ sys.path.insert(0, HERE)
 from gegenstelle import Authenticator, Zugangspunkt, ptk_ableiten, pmk_aus_psk, ip2i
 from gegenstelle import build_dhcp_ack, build_udp, build_ipv4
 from e2e_path import build_beacon
+from join_sae import SaeAuthenticator, SaeExchange, RSN_SAE, eapol_pair, sae_beacon
 
 BIN = sys.argv[1]
 PASS = 0
@@ -127,6 +128,73 @@ def scenario(pw=PW, ap_pw=PW, beacon="ok", auth=0, assoc=0, skip=(), tamper_m3=F
         SSID.hex(), pmk_dev.hex(), SNONCE.hex(), hx(b), hx(parts["auth"]), hx(parts["assoc"]),
         hx(parts["m1"]), hx(parts["m3"]), hx(parts["offer"]), hx(parts["ack"]), "02" if late_offer else "01" if stale_offer else "00")
     return line.strip(), zp, tk
+
+
+def sae_scenario(h2e=False, sta_pw=PW, ap_pw=PW, token=False, silent=False):
+    ex = SaeExchange(MAC, BSSID, SSID, sta_pw, ap_pw, h2e)
+    m1, m3, tk = eapol_pair(SSID, BSSID, MAC, ex.pmk, ANONCE, SNONCE, GTK)
+    zp = Zugangspunkt(tk, BSSID, MAC)
+    sae_mgmt = lambda body: mgmt(0x00B0, MAC, BSSID, BSSID, body)
+    parts = [
+        sae_beacon(build_beacon(SSID, channel_no=6, rsn=False, bssid=BSSID), h2e),
+        b"" if silent else sae_mgmt(ex.ap_commit_body()),
+        assoc_resp(0), eapol_frame(m1), eapol_frame(m3),
+        zp.dhcp_reply(XID, art=2, seq=1), zp.dhcp_reply(XID, art=5, seq=2),
+    ]
+    extra = [sta_pw, ex.rand_stream(SNONCE), sae_mgmt(ex.ap_confirm_body()),
+             sae_mgmt(ex.token_body()) if token else b""]
+    line = "join %s %s %s %s 00 %s" % (SSID.hex(), pmk_aus_psk(PW, SSID).hex(), bytes(32).hex(),
+                                       " ".join(hx(x) for x in parts), " ".join(hx(x) for x in extra))
+    return line, ex
+
+
+def sae_frame(body):
+    return mgmt(0x00B0, BSSID, MAC, BSSID, body)
+
+
+def check_sae():
+    names = ["hnp", "h2e", "token", "h2e_token", "wrong_pw", "silent"]
+    scs = {
+        "hnp": sae_scenario(),
+        "h2e": sae_scenario(h2e=True),
+        "token": sae_scenario(token=True),
+        "h2e_token": sae_scenario(h2e=True, token=True),
+        "wrong_pw": sae_scenario(sta_pw=b"falschespasswort"),
+        "silent": sae_scenario(silent=True),
+    }
+    runs = split_runs(run([scs[n][0] for n in names]))
+    ok(len(runs) == len(names), "SAE: all %d scenarios produced a result" % len(names))
+    if len(runs) != len(names):
+        return
+    r = {n: Result(runs[i]) for i, n in enumerate(names)}
+    print("== WPA3-SAE: commit, confirm, AKM 8 assoc, 4-way with the SAE PMK ==")
+    for n in ("hnp", "h2e", "token", "h2e_token"):
+        g, ex = r[n], scs[n][1]
+        lead = 3 if "token" in n else 2
+        ok(g.rc == 0 and g.may == 1 and len(g.tx) == lead + 6, "%s: join returns 0 (rc %d, %d frames)" % (n, g.rc, len(g.tx)))
+        if len(g.tx) != lead + 6:
+            continue
+        commits = [sae_frame(ex.sta_commit_body())] + ([sae_frame(ex.sta_commit_body(token=True))] if lead == 3 else [])
+        ok(g.tx[:lead - 1] == commits, "%s: station commit (scalar, element%s) matches the model" % (n, ", token" if lead == 3 else ""))
+        ok(g.tx[lead - 1] == sae_frame(ex.sta_confirm_body()), "%s: station confirm matches the model" % n)
+        ok(RSN_SAE in g.tx[lead], "%s: assoc request carries RSN AKM 8 with MFPC" % n)
+        ap = SaeAuthenticator(SSID, BSSID, MAC, ex.pmk, anonce=ANONCE, gtk=GTK)
+        ap.nachricht1()
+        good = False
+        try:
+            ap.check_message2(eapol_of(g.tx[lead + 1]))
+            ap.nachricht3()
+            ap.check_message4(eapol_of(g.tx[lead + 2]))
+            good = True
+        except Exception as e:
+            print("   ", e)
+        ok(good, "%s: messages 2 and 4 carry an AES-CMAC MIC under the SAE PMK" % n)
+        ok(g.dhcp is not None and g.dhcp["rc"] == 0 and g.tx[-1][1] & 0x40 != 0, "%s: DHCP lease and protected data" % n)
+    w = r["wrong_pw"]
+    ok(w.rc == -112 and w.may == 0 and len(w.tx) == 2 and w.dhcp is None,
+       "wrong password: AP confirm rejected, no assoc (rc %d, %d frames)" % (w.rc, len(w.tx)))
+    q = r["silent"]
+    ok(q.rc == -105 and len(q.tx) == 5, "silent AP: commit sent 5 times, then timeout (rc %d, %d frames)" % (q.rc, len(q.tx)))
 
 
 def run(lines):
@@ -294,5 +362,6 @@ def check_all():
 
 if __name__ == "__main__":
     check_all()
+    check_sae()
     print("RESULT pass=%d fail=%d" % (PASS, FAIL))
     sys.exit(1 if FAIL else 0)

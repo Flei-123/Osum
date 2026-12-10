@@ -7,7 +7,7 @@ D=$(mktemp -d); trap 'rm -rf "$D"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-echo "== join: scan, auth, assoc, WPA2 handshake, DHCP over the device seam =="
+echo "== join: scan, auth (open + SAE), assoc, WPA2/WPA3 handshake, DHCP over the device seam =="
 if $FIRNC tools/wlan/join.fi -o "$D/join" 2> "$D/err"; then ok "tools/wlan/join.fi builds"; else bad "build"; head -20 "$D/err"; echo "RESULT pass=$pass fail=$fail"; exit 1; fi
 python3 -I tools/wlan/join.py "$D/join" > "$D/out"; grep -v '^  OK' "$D/out"
 n=$(grep -c '^  OK' "$D/out"); f=$(grep -c '^  FAIL' "$D/out")
@@ -26,6 +26,11 @@ mut 's/if dh.xid != xid { return false }/if false { return false }/' "DHCP xid i
 mut 's/if want_offer { return kind == llc.D_OFFER }/if want_offer { return true }/' "DHCP offer kind unchecked while selecting" dhcp_link.fi
 mut 's/return kind == llc.D_ACK || kind == llc.D_NAK/return true/' "DHCP stale Offer accepted while requesting" dhcp_link.fi
 mut 's/let deadline: u64 = join.frame_deadline(j, ROUND_MS)/let deadline: u64 = 0/' "DHCP rounds ignore the wall clock" dhcp_link.fi
+mut 's/sae_frame.STATUS_HASH_TO_ELEMENT } else/sae_frame.STATUS_SUCCESS } else/' "SAE: H2E commit expected with status 0 instead of 126" sae_auth.fi
+mut 's/if status == sae_frame.STATUS_ANTI_CLOGGING { return take_token(a, p, n) }/if false { return SA_FAIL }/' "SAE: anti-clogging token ignored" sae_auth.fi
+mut 's/if !sae.sae_confirm_check(&(\*a).sae, send_confirm, p + 2) { return SA_FAIL }/if false { return SA_FAIL }/' "SAE: AP confirm not checked (wrong password accepted)" sae_auth.fi
+mut 's/connect.pmk_set(s, sae_auth.sae_auth_pmk(&(\*j).sae))/connect.pmk_set(s, (\&(*j).pmk[0]) as u64)/' "SAE: PSK PMK instead of the SAE PMK in the 4-way" join_auth.fi
+mut 's/let caps: u64 = if akm == AKM_SAE { RSN_CAP_MFPC } else { 0 }/let caps: u64 = 0/' "SAE: assoc RSN IE without MFPC" mgmt.fi
 mutl() {
     rm -rf "$D/m"; mkdir -p "$D/m"; cp -r lib/. "$D/m/"
     sed -i "$1" "$D/m/wlan/llc.fi"
