@@ -26,7 +26,7 @@ PORT=${DRVFEED_PORT:-$(( 21000 + ($$ % 900) ))}
 echo "== 1. build =="
 bash tools/module/build.sh "$D/fwdemo.omod" --source module/store/fwdemo.fi > "$D/m.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -3 "$D/m.txt"; }
 bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m2.txt" 2>&1 && ok "edudemo module builds and is signed" || bad "edudemo module"
-bash tools/module/build.sh "$D/intelthc.omod" --source module/store/intelthc.fi --libdir lib/thc --name intelthc > "$D/m3.txt" 2>&1 && ok "intelthc module builds and is signed" || { bad "intelthc module"; tail -5 "$D/m3.txt"; }
+bash tools/module/build.sh "$D/intelthc.omod" --source module/store/intelthc.fi --libdir lib/thc --libdir module/store/thcmod --name intelthc > "$D/m3.txt" 2>&1 && ok "intelthc module builds and is signed" || { bad "intelthc module"; tail -5 "$D/m3.txt"; }
 PROGS="sh cat echo ls cp rm mkdir sleep drvctl drvfeed ota"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build ($PROGS)" || { bad "programs"; head -10 "$D/b.txt"; echo "DRVFEED: $pass passed, $fail failed"; exit 1; }

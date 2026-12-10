@@ -14,9 +14,10 @@ store module and in the host oracle.
 | `thcdma.fi` | PRD tables, RX ring head/tail arithmetic, RX frame check, TX message encoding |
 | `thcinit.fi` | bring-up sequence (quiesce, LTR, reset, config over SPI), RX/TX ring register setup |
 | `thchid.fi` | HID report descriptor scan: touch data / mode switch / metadata report ids |
+| `thcsim.fi` | synthetic descriptor + IPTS pen report for the QEMU sim mode of the module |
 | `thcipts.fi` | IPTS HID frames -> stylus (MPP 1.0 and 1.51) samples -> drvinput pen events |
 
-Callers: `module/store/intelthc.fi` (signed store package, built by `tools/thc/build.sh`).
+Callers: `module/store/intelthc.fi` + `module/store/thcmod/log.fi` (signed store package, built by `tools/thc/build.sh`).
 Tests: `bash tools/thc/run.sh host` (seconds, host only) and `bash tools/thc/run.sh` (adds package + QEMU).
 
 Not done: finger contacts. In multi-touch mode the IC sends a raw capacitive heatmap; turning it

@@ -13,11 +13,12 @@ import thc.thcdma
 import thc.thchid
 import thc.thcipts
 import thc.thcinit
+import thc.thcsim
+import thcmod.log
 
 extern fn k_abi() -> u64;
 extern fn k_puts(p: u64);
 extern fn k_dec(v: u64);
-extern fn k_hex(v: u64);
 extern fn k_nl();
 extern fn k_pcicfg_read(off: u64) -> u64;
 extern fn k_pcicfg_write(off: u64, value: u64) -> u64;
@@ -33,23 +34,17 @@ const POLL_MS_HW: u64 = 8
 const POLL_MS_SIM: u64 = 0
 const PCI_CMD_MEM_BM: u64 = 0x6
 const QEMU_EDU_ID: u64 = 0x11E81234
-
 // Device context the store writes for the bound module (docs/DRIVER-STORE.md section 5).
 const CTX: u64 = 0xAA800
 const CTX_VENDOR: u64 = 16
 const CTX_DEVICE: u64 = 24
 const CTX_BAR0: u64 = 64
-
 const EVENT_CAP: u64 = 16
 const SIM_FRAMES: u64 = 3
 const DESCRIPTOR_RETRY_POLLS: u64 = 125
 const DESCRIPTOR_RETRIES: u64 = 5
 const RESTART_MAX: u64 = 3
-const TX_BUF_OFFSET: u64 = 4096
 const PAGE: u64 = 4096
-// TOUCH_TIP | TOUCH_FLUSH of kernel/bus/drvinput.fi, used only to probe the argument checks.
-const BOUNDS_FLAGS: u64 = 3
-
 struct Fn1u { f: fn(u64) -> u64 }
 
 static mut g_mmio: u64 = 0
@@ -76,7 +71,6 @@ static mut g_cfg: [u8; 64] = [0; 64]
 static mut g_ev: [u8; 384] = [0; 384]
 static mut g_zero8: [u8; 8] = [0; 8]
 static mut g_mode_msg: [u8; 2] = [0; 2]
-
 // A Firn fn value points to a descriptor whose first word is the code address; the kernel poll
 // table wants the code address itself.
 fn fn_addr(g: fn(u64) -> u64) -> u64 {
@@ -114,7 +108,7 @@ fn refill_all() {
         let _ok: bool = thcdma.prd_fill_rx(g_rx_prd, i, g_pages, rx_buf(i))
         i = i + 1
     }
-    let _tx: bool = thcdma.prd_fill_tx(g_tx, g_tx + TX_BUF_OFFSET, 0)
+    let _tx: bool = thcdma.prd_fill_tx(g_tx, g_tx + PAGE, 0)
 }
 
 fn release_rings() {
@@ -132,27 +126,13 @@ fn release_rings() {
     g_tx = 0
 }
 
-fn say_rc(what: u64, rc: u64) {
-    var s_bring: [u8; 18] = "intelthc: bringup\0"
-    var s_rx: [u8; 14] = "intelthc: rx0\0"
-    var s_rc: [u8; 5] = " rc=\0"
-    if what == 0 {
-        k_puts((&s_bring[0]) as u64)
-    } else {
-        k_puts((&s_rx[0]) as u64)
-    }
-    k_puts((&s_rc[0]) as u64)
-    k_dec(rc)
-    k_nl()
-}
-
 // Sends one TX message (descriptor request, feature report). Returns thcinit.E_OK on success.
 fn send(code: u64, src: u64, size: u64) -> u64 {
     if g_sim {
         return thcinit.E_OK
     }
-    let n: u64 = thcdma.tx_encode(code, src, size, g_tx + TX_BUF_OFFSET, PAGE)
-    if n == 0 || !thcdma.prd_fill_tx(g_tx, g_tx + TX_BUF_OFFSET, n) {
+    let n: u64 = thcdma.tx_encode(code, src, size, g_tx + PAGE, PAGE)
+    if n == 0 || !thcdma.prd_fill_tx(g_tx, g_tx + PAGE, n) {
         return thcinit.E_TX
     }
     return thcinit.tx_send(g_mmio)
@@ -168,7 +148,7 @@ fn request_descriptor() {
 // allocated after the first successful bring-up and reused on restarts.
 fn bring_up_hw() -> u64 {
     let rc: u64 = thcinit.bring_up(g_mmio, (&g_cfg[0]) as u64)
-    say_rc(0, rc)
+    log.say_rc(0, rc)
     if rc != thcinit.E_OK {
         return rc
     }
@@ -186,38 +166,11 @@ fn bring_up_hw() -> u64 {
         r3 = thcinit.rx_enable(g_mmio, 0)
     }
     if r2 != thcinit.E_OK || r3 != thcinit.E_OK {
-        say_rc(1, r2 | r3)
+        log.say_rc(1, r2 | r3)
         return thcinit.E_RING
     }
     g_received = 0
     return thcinit.E_OK
-}
-
-fn put_pen_sample(dst: u64, state: u64, x: u64, y: u64, pressure: u64) {
-    thcmem.st8(dst, 4, state)
-    thcmem.st16(dst, 5, x)
-    thcmem.st16(dst, 7, y)
-    thcmem.st16(dst, 9, pressure)
-}
-
-// Synthetic IPTS report: three MPP 1.0 samples (hover, touch with pressure, leave range).
-fn build_sim_report(dst: u64) -> u64 {
-    let samples: u64 = 3
-    let sub_size: u64 = 8 + samples * 12
-    let inner: u64 = 7 + 4 + sub_size
-    thcmem.st8(dst, 0, 7)
-    thcmem.st16(dst, 1, 0x100)
-    thcmem.st32(dst, 3, 7 + inner)
-    thcmem.st8(dst, 8, 0)
-    thcmem.st32(dst, 10, inner)
-    thcmem.st8(dst, 15, 0xFF)
-    thcmem.st8(dst, 17, 0x10)
-    thcmem.st16(dst, 19, sub_size)
-    thcmem.st8(dst, 21, samples)
-    put_pen_sample(dst + 21 + 8, 1, 1000, 2000, 0)
-    put_pen_sample(dst + 21 + 8 + 12, 3, 1100, 2100, 512)
-    put_pen_sample(dst + 21 + 8 + 24, 0, 1100, 2100, 0)
-    return 10 + inner
 }
 
 fn sim_put(idx: u64, code: u64, data: u64, size: u64) {
@@ -234,16 +187,12 @@ fn sim_put(idx: u64, code: u64, data: u64, size: u64) {
 
 // QEMU has no THC: pre-fill the ring with a descriptor answer, one pen report and a foreign report.
 fn seed_sim() {
-    var desc: [u8; 46] = [
-        0, 0, 0, 0, 0, 0, 0, 0,
-        0x05, 0x0D, 0x09, 0x04, 0xA1, 0x01, 0x85, 0x07, 0x75, 0x10, 0x95, 0x01, 0x09, 0x56, 0x81, 0x02,
-        0x09, 0x61, 0x75, 0x08, 0x95, 0x08, 0x81, 0x02, 0xC0, 0x06, 0x00, 0xFF, 0x85, 0x05, 0x09, 0xC8,
-        0x75, 0x08, 0x95, 0x01, 0xB1, 0x02
-    ]
+    var desc: [u8; 46] = [0; 46]
     var report: [u8; 80] = [0; 80]
     var other: [u8; 4] = [9, 0, 0, 0]
-    let rlen: u64 = build_sim_report((&report[0]) as u64)
-    sim_put(0, thcdma.RX_CODE_DESCRIPTOR, (&desc[0]) as u64, 46)
+    let dlen: u64 = thcsim.build_descriptor((&desc[0]) as u64)
+    let rlen: u64 = thcsim.build_report((&report[0]) as u64)
+    sim_put(0, thcdma.RX_CODE_DESCRIPTOR, (&desc[0]) as u64, dlen)
     sim_put(1, thcdma.RX_CODE_INPUT, (&report[0]) as u64, rlen)
     sim_put(2, thcdma.RX_CODE_INPUT, (&other[0]) as u64, 4)
     g_sim_head = SIM_FRAMES
@@ -341,26 +290,13 @@ fn drain_ring() {
     }
 }
 
-fn log_sim_done() {
-    var s_done: [u8; 29] = "intelthc: dispatched frames=\0"
-    var s_rc: [u8; 5] = " rc=\0"
-    var s_ev: [u8; 9] = " events=\0"
-    g_logged_sim = true
-    k_puts((&s_done[0]) as u64)
-    k_dec(g_frames)
-    k_puts((&s_rc[0]) as u64)
-    k_dec(g_bad)
-    k_puts((&s_ev[0]) as u64)
-    k_dec(g_events)
-    k_nl()
-}
-
 fn thc_poll(state: u64) -> u64 {
     g_polls = g_polls + 1
     drain_ring()
     if g_sim {
         if !g_logged_sim && g_frames >= SIM_FRAMES {
-            log_sim_done()
+            g_logged_sim = true
+            log.log_sim_done(g_frames, g_bad, g_events)
         }
         return 0
     }
@@ -380,42 +316,6 @@ fn thc_poll(state: u64) -> u64 {
         }
     }
     return 0
-}
-
-fn probe_bounds() {
-    var s_b: [u8; 20] = "intelthc: bounds s=\0"
-    var s_x: [u8; 4] = " x=\0"
-    var s_z: [u8; 4] = " z=\0"
-    let bad_slot: u64 = k_input_touch(99, 10, 10, 1000, 1000, BOUNDS_FLAGS)
-    let bad_x: u64 = k_input_touch(0, 1001, 10, 1000, 1000, BOUNDS_FLAGS)
-    let bad_max: u64 = k_input_touch(0, 0, 0, 0, 1000, BOUNDS_FLAGS)
-    k_puts((&s_b[0]) as u64)
-    k_dec(bad_slot)
-    k_puts((&s_x[0]) as u64)
-    k_dec(bad_x)
-    k_puts((&s_z[0]) as u64)
-    k_dec(bad_max)
-    k_nl()
-}
-
-fn log_device(vid: u64, did: u64, bar0: u64) {
-    var s_pre: [u8; 15] = "intelthc: pci=\0"
-    var s_col: [u8; 2] = ":\0"
-    var s_bar: [u8; 7] = " bar0=\0"
-    var s_sim: [u8; 10] = " mode=sim\0"
-    var s_hw: [u8; 9] = " mode=hw\0"
-    k_puts((&s_pre[0]) as u64)
-    k_hex(vid)
-    k_puts((&s_col[0]) as u64)
-    k_hex(did)
-    k_puts((&s_bar[0]) as u64)
-    k_hex(bar0)
-    if g_sim {
-        k_puts((&s_sim[0]) as u64)
-    } else {
-        k_puts((&s_hw[0]) as u64)
-    }
-    k_nl()
 }
 
 #[export_c]
@@ -441,7 +341,7 @@ fn module_init(state: u64) -> u64 {
         k_puts((&s_bar[0]) as u64)
         return 3
     }
-    log_device(vid, did, g_mmio)
+    log.log_device(vid, did, g_mmio, g_sim)
     let _w: u64 = k_pcicfg_write(4, k_pcicfg_read(4) | PCI_CMD_MEM_BM)
     var interval: u64 = POLL_MS_HW
     if g_sim {
@@ -461,7 +361,7 @@ fn module_init(state: u64) -> u64 {
     }
     let prc: u64 = k_poll_reg(fn_addr(thc_poll), TAG_THC, interval)
     if prc != 0 {
-        let trc: u64 = k_input_touch(0, 100, 100, 1000, 1000, BOUNDS_FLAGS)
+        let trc: u64 = k_input_touch(0, 100, 100, 1000, 1000, log.BOUNDS_FLAGS)
         k_puts((&s_pol[0]) as u64)
         k_dec(prc)
         k_puts((&s_trc[0]) as u64)
@@ -474,7 +374,7 @@ fn module_init(state: u64) -> u64 {
         return 5
     }
     if g_sim {
-        probe_bounds()
+        log.probe_bounds()
     }
     k_puts((&s_ok[0]) as u64)
     return 0
