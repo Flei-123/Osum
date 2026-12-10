@@ -51,8 +51,9 @@ make_disk() {
 esp_sum() { MTOOLS_SKIP_CHECK=1 mtype -i "$1@@$((ESP_START * 512))" "$2" 2>/dev/null | sha256sum | cut -d' ' -f1; }
 esp_has() { MTOOLS_SKIP_CHECK=1 mdir -i "$1@@$((ESP_START * 512))" "$2" >/dev/null 2>&1; }
 
+# $4 = wait limit in seconds; the counter-proof build hangs in the copy step, so it gets a shorter bound.
 install_nvme() {
-    local bau=$1 disk=$2 ser=$3
+    local bau=$1 disk=$2 ser=$3 limit=$4
     : > "$ser"
     timeout 2400 $QEMU_X86 -m 512 -kernel "$bau/osum.mb" -initrd "$bau/root.img" \
         -append "modfs osum vfs gfx wm wig wmhold wmdauer wighalt=1800 nokbd nosched noproc nofs lang=en uiscale=1 wigapp=/bin/installer,now,beside,account=gate,password=gatepw1" \
@@ -60,7 +61,7 @@ install_nvme() {
         -drive "file=$disk,format=raw,if=none,id=nv0" -device nvme,drive=nv0,serial=nvmedual > "$ser.qemu" 2>&1 &
     QP=$!
     local i=0
-    while [ $i -lt 4600 ]; do
+    while [ $i -lt $((limit * 2)) ]; do
         tr -d '\000' < "$ser" 2>/dev/null | grep -aq '^installer: \(done\|ERROR\|BESIDE_NO\)' && break
         kill -0 "$QP" 2>/dev/null || break
         sleep 0.5; i=$((i + 1))
@@ -69,6 +70,9 @@ install_nvme() {
     kill $QP 2>/dev/null; wait $QP 2>/dev/null; QP=""
 }
 
+NEW_WAIT_S=2300
+# The fixed build finishes in about 5 min on a loaded host; the old one would spin for the full timeout.
+OLD_WAIT_S=${NVMEDUAL_OLD_WAIT_S:-600}
 NEW=${NEW:-$OUT/new}
 OLD=${OLD:-$OUT/old}
 if [ ! -f "$NEW/osum.mb" ]; then build "$PWD" "$NEW" || { echo "NVMEDUAL: build failed"; tail -n 5 "$NEW.log"; exit 1; }; fi
@@ -84,7 +88,7 @@ make_disk "$OUT/d" && ok "HP-like NVMe disk with Windows ESP and ${GAP_MIB} MiB 
 cp "$OUT/d/disk.img" "$OUT/old.img"
 declare -A WIN_SUM
 for f in $WIN_FILES; do WIN_SUM[$f]=$(esp_sum "$OUT/d/disk.img" "$f"); done
-install_nvme "$NEW" "$OUT/d/disk.img" "$OUT/s1.txt"
+install_nvme "$NEW" "$OUT/d/disk.img" "$OUT/s1.txt" "$NEW_WAIT_S"
 tr -d '\000' < "$OUT/s1.txt" | grep -a '^installer: \(esp=\|step\|done\|ERROR\|reason\)' | tail -n 8 | sed 's/^/        /'
 tr -d '\000' < "$OUT/s1.txt" | grep -aq '^installer: done' && ok "installer reports done" || bad "installer did not finish"
 tr -d '\000' < "$OUT/s1.txt" | grep -aq '^installer: esp=/dev/nvme0p1' && ok "ESP addressed as /dev/nvme0p1" || bad "ESP name is not /dev/nvme0p1"
@@ -98,8 +102,8 @@ for f in $WIN_FILES; do
 done
 sgdisk -v "$OUT/d/disk.img" 2>&1 | grep -q 'No problems found' && ok "sgdisk -v clean" || bad "sgdisk -v not clean"
 
-echo "== 2. counter-proof: build before the NVMe partition-name fix =="
-install_nvme "$OLD" "$OUT/old.img" "$OUT/s2.txt"
+echo "== 2. counter-proof: build before the nvme0pN and NVMe write-run fixes (bounded wait) =="
+install_nvme "$OLD" "$OUT/old.img" "$OUT/s2.txt" "$OLD_WAIT_S"
 tr -d '\000' < "$OUT/s2.txt" | grep -a '^installer: \(esp=\|done\|ERROR\|reason\)' | tail -n 4 | sed 's/^/        /'
 tr -d '\000' < "$OUT/s2.txt" | grep -aq '^installer: done' && bad "old build finished (bug not reproduced)" || ok "old build does not finish on NVMe (bug reproduced)"
 esp_has "$OUT/old.img" "::/EFI/$SLUG/osum.mb" && bad "old build wrote the ESP kernel" || ok "old build: no kernel on the ESP"
