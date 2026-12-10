@@ -18,7 +18,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 D=$(mktemp -d)
-trap 'rm -rf "$D"' EXIT
+. tools/lib/summary.sh; summary_begin GLASS
+trap 'summary_guard; rm -rf "$D"; summary_exit_status || exit 1' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -86,6 +87,4 @@ for proof in noblur noglass; do
     [ "${DP:-0}" -ge "$MIN_COUNTER_DIFF" ] && ok "$proof: the judge sees the difference ($DP differing pixels)" || bad "$proof: only ${DP:-0} differing pixels, the blur windows are not judged"
 done
 
-echo
-echo "GLASS: $pass passed, $fail failed"
-[ "$fail" = 0 ]
+summary_emit "$pass" "$fail" 0

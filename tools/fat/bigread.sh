@@ -31,7 +31,8 @@ ROOTIMG_BYTES=$((80 * 1048576))
 U=/medien/usb0
 
 ARB=$(mktemp -d)
-trap 'rm -rf "$ARB"' EXIT
+. tools/lib/summary.sh; summary_begin BIGREAD
+trap 'summary_guard; rm -rf "$ARB"; summary_exit_status || exit 1' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -162,5 +163,4 @@ num "after the errors: osum.mb sha equal, rounds" "$(sha_count "$S" "$SHA_K" osu
 num "after the errors: root.img sha equal, rounds" "$(sha_count "$S" "$SHA_R" root.img)" $((ROUNDS - 1))
 num "after the errors: wlan.cnf sha equal, rounds" "$(sha_count "$S" "$SHA_W" wlan.cnf)" $((ROUNDS - 1))
 n=$(grep -ac '^small file 5$' "$S"); [ "${n:-0}" -ge $((6 * (ROUNDS - 1))) ] && ok "after the errors: small/s05.txt opens ($n lines)" || bad "small/s05.txt: $n lines, expected >= $((6 * (ROUNDS - 1)))"
-echo "BIGREAD: $pass ok, $fail failed"
-[ "$fail" = 0 ]
+summary_emit "$pass" "$fail" 0
