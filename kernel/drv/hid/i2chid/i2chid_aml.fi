@@ -12,6 +12,7 @@ import arch.x86_64.apic
 import drv.hid.hidrep
 import drv.hid.i2camd
 import lib.kstate
+import bus.lpssid
 import bus.pci
 import libc.regio
 import serial
@@ -245,20 +246,13 @@ fn lpss_wake(state: u64, i: u64, mm: u64) {
     __mmio_write32((mm + LPSS_PRIV_RESETS) as *mut u32, LPSS_RESETS_RELEASE as u32)
 }
 
-fn is_lpss_id(dev: u64) -> bool {
-    if dev >= 0x9d60 && dev <= 0x9d66 {
-        return true
+// Intel: only ids from bus.lpssid (class 0x0C80/0x1180 also holds SPI flash and PMT).
+// Other vendors keep the class match (DesignWare cores on non-Intel PCI parts).
+fn is_i2c_candidate(cls: u64, sub: u64, ven: u64, dev: u64) -> bool {
+    if ven == lpssid.INTEL {
+        return lpssid.is_i2c(dev)
     }
-    if dev >= 0xa160 && dev <= 0xa167 {
-        return true
-    }
-    if dev >= 0x9de8 && dev <= 0x9dec {
-        return true
-    }
-    if dev >= 0xa368 && dev <= 0xa36b {
-        return true
-    }
-    return false
+    return (cls == 0x0C || cls == 0x11) && sub == 0x80
 }
 
 const CAND_MAX: u64 = 8
@@ -285,14 +279,7 @@ fn find_ctrls(state: u64) -> u64 {
         let sub: u64 = pci.get(state, i, pci.E_SUBCLASS)
         let ven: u64 = pci.get(state, i, pci.E_VENDOR)
         let dev: u64 = pci.get(state, i, pci.E_DEVICE)
-        var cand: bool = false
-        if (cls == 0x0C || cls == 0x11) && sub == 0x80 {
-            cand = true
-        }
-        if ven == 0x8086 && is_lpss_id(dev) {
-            cand = true
-        }
-        if cand && !(kstate.mode_on(state, words_input.M_I2COLD) && nctrl() >= 1) {
+        if is_i2c_candidate(cls, sub, ven, dev) && !(kstate.mode_on(state, words_input.M_I2COLD) && nctrl() >= 1) {
             let bar: u64 = pci.bar(state, i, 0)
             var comp: u64 = i2chid_base.NO_READ
             var found: u64 = 0
