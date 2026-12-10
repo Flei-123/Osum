@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
+import espname
 import ulib
 import libc.regio
+import libc.text
 import ota.otacmd
 
-export { UNKNOWN, free_bytes, total_bytes, failure_code, ensure_room }
+export { UNKNOWN, free_bytes, total_bytes, failure_code, ensure_room, esp_number }
 
 const UNKNOWN: u64 = 0xFFFFFFFFFFFFFFFF
 const CHUNK: u64 = 4096
@@ -90,7 +92,8 @@ fn read_at(fd: u64, pos: u64, buf: u64, want: u64) -> bool {
     return seek_to(fd, pos) && read_full(fd, buf, want)
 }
 
-fn esp_start(fd: u64) -> u64 {
+// Table index of the first EFI System Partition entry (the entry stays in SCAN_BUF), or UNKNOWN.
+fn esp_slot(fd: u64) -> u64 {
     let buf: u64 = (&SCAN_BUF[0 as usize]) as u64
     if !read_at(fd, GPT_HEADER_LBA * SECTOR, buf, SECTOR) || regio.read64(buf) != GPT_SIGNATURE {
         return UNKNOWN
@@ -110,11 +113,34 @@ fn esp_start(fd: u64) -> u64 {
             return UNKNOWN
         }
         if regio.read64(buf) == ESP_GUID_LO && regio.read64(buf + 8) == ESP_GUID_HI {
-            return regio.read64(buf + GPT_ENTRY_START_OFFSET) * SECTOR
+            return i
         }
         i = i + 1
     }
     return UNKNOWN
+}
+
+fn esp_start(fd: u64) -> u64 {
+    if esp_slot(fd) == UNKNOWN {
+        return UNKNOWN
+    }
+    return regio.read64((&SCAN_BUF[0 as usize]) as u64 + GPT_ENTRY_START_OFFSET) * SECTOR
+}
+
+// The ESP is not always partition 1 (Surface: partition 2). Number of the first EFI System Partition on the whole
+// disk `disk` as the kernel names it (/dev/nvme0pN, /dev/sdaN); 0 when the disk has no GPT or no such entry.
+fn esp_number(disk: u64) -> u64 {
+    cursor = 0
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, disk, 0, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let slot: u64 = esp_slot(fd)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    if slot == UNKNOWN {
+        return 0
+    }
+    return slot + 1
 }
 
 fn count_free(fd: u64, fat_bytes: u64) -> u64 {
@@ -166,10 +192,15 @@ fn parse_geometry(buf: u64) -> u64 {
     return reserved * sector
 }
 
+// "/dev/sda1" -> "/dev/sda", "/dev/nvme0p2" -> "/dev/nvme0" (a disk name ending in a digit takes a 'p', see espname.fi).
 fn disk_of(dev: u64) -> u64 {
     let out: u64 = (&DISK[0 as usize]) as u64
-    let n: u64 = ulib.strcpy(out, dev)
+    var n: u64 = ulib.strcpy(out, dev)
     if n > 0 {
+        n = n - 1
+        regio.write8(out + n, 0)
+    }
+    if n > 1 && regio.read8(out + n - 1) == espname.PART_SEPARATOR && text.is_digit(regio.read8(out + n - 2)) {
         regio.write8(out + n - 1, 0)
     }
     return out
