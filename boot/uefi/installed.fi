@@ -1,0 +1,173 @@
+import mem
+import ctx
+import efi
+import fsys
+import devpath
+import bootdev
+import bootmsg
+import bootentry
+import volumes
+import chain
+
+export { scan }
+
+const BS_FREE_POOL: u64 = 72
+const BS_LOCATE_HANDLE_BUFFER: u64 = 312
+const BY_PROTOCOL: u64 = 2
+const SLOT_COUNT: u64 = 3
+const SLOT_HANDLES: u64 = 4
+const SFS_LO: u64 = 0x11d26459964e5b22
+const SFS_HI: u64 = 0x3b7269c9a000398e
+const FILE_CLOSE: u64 = 16
+const CFG_LIMIT: u64 = 0xFFFFFFFF
+const KERNEL_KEY_LEN: u64 = 7
+const MAX_PATH: u64 = 100
+const SPACE: u64 = 32
+const TAB: u64 = 9
+const NEWLINE: u64 = 10
+const RETURN: u64 = 13
+
+static mut cfg_name: [u8; 12] = "/osboot.cfg\0"
+static mut kernel_key: [u8; 8] = "kernel \0"
+static mut kernel_path: [u8; 104] = [0 as u8; 104]
+static mut found_path: [u8; 128] = [0 as u8; 128]
+
+fn is_blank(ch: u64) -> bool {
+    return ch == SPACE || ch == TAB
+}
+
+fn ends_token(ch: u64) -> bool {
+    return ch == 0 || ch == NEWLINE || ch == RETURN || is_blank(ch)
+}
+
+fn has_prefix(p: u64, prefix: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if mem.get8(p + i) != mem.get8(prefix + i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// "kernel /EFI/<slug>/osum.mb" with BOOTX64.EFI and the kernel in place -> loader path.
+fn loader_for_line(c: u64, line: u64) -> u64 {
+    var p: u64 = line
+    while is_blank(mem.get8(p)) {
+        p = p + 1
+    }
+    if !has_prefix(p, (&kernel_key[0]) as u64, KERNEL_KEY_LEN) {
+        return 0
+    }
+    p = p + KERNEL_KEY_LEN
+    while is_blank(mem.get8(p)) {
+        p = p + 1
+    }
+    let out: u64 = (&kernel_path[0]) as u64
+    var n: u64 = 0
+    while !ends_token(mem.get8(p + n)) && n < MAX_PATH {
+        mem.set8(out + n, mem.get8(p + n))
+        n = n + 1
+    }
+    mem.set8(out + n, 0)
+    if n == 0 || n == MAX_PATH || !fsys.stat(c, out) {
+        return 0
+    }
+    return bootentry.loader_next_to(c, out)
+}
+
+// The installer writes osboot.cfg at the ESP root; its slug is not known to the stick.
+fn loader_in_cfg(c: u64, buf: u64) -> u64 {
+    var p: u64 = buf
+    while mem.get8(p) != 0 {
+        let loader: u64 = loader_for_line(c, p)
+        if loader != 0 {
+            return loader
+        }
+        while mem.get8(p) != 0 && mem.get8(p) != NEWLINE {
+            p = p + 1
+        }
+        if mem.get8(p) == NEWLINE {
+            p = p + 1
+        }
+    }
+    return 0
+}
+
+// Reads osboot.cfg of the volume C_ROOT points at and keeps the loader path in found_path.
+fn locate_loader(c: u64) -> bool {
+    let buf: u64 = fsys.load(c, (&cfg_name[0]) as u64, CFG_LIMIT)
+    if buf == 0 {
+        return false
+    }
+    let size: u64 = fsys.last_size(c)
+    let loader: u64 = loader_in_cfg(c, buf)
+    fsys.free_pages(c, buf, size)
+    if loader == 0 {
+        return false
+    }
+    mem.copy((&found_path[0]) as u64, loader, mem.strlen(loader) + 1)
+    return true
+}
+
+// Only GPT partitions on internal disks: the Boot#### entry is built from the HD node.
+fn holds_install(c: u64, handle: u64) -> bool {
+    let dp: u64 = bootdev.handle_path(c, handle)
+    if dp == 0 || bootdev.removable(dp) || devpath.find(dp, devpath.TYPE_MEDIA, devpath.SUB_HARD_DRIVE) == 0 {
+        return false
+    }
+    if !volumes.open_handle(c, handle) {
+        return false
+    }
+    let root: u64 = mem.get64(c + ctx.C_ROOT)
+    let found: bool = locate_loader(c)
+    efi.call1(mem.get64(root + FILE_CLOSE), root)
+    return found
+}
+
+fn scan_volumes(c: u64) -> u64 {
+    if efi.call5(efi.bs_fn(c, BS_LOCATE_HANDLE_BUFFER), BY_PROTOCOL, efi.guid(c, SFS_LO, SFS_HI), 0, efi.out_addr(c, SLOT_COUNT), efi.out_addr(c, SLOT_HANDLES)) != 0 {
+        return 0
+    }
+    let n: u64 = efi.out(c, SLOT_COUNT)
+    let handles: u64 = efi.out(c, SLOT_HANDLES)
+    let own_root: u64 = mem.get64(c + ctx.C_ROOT)
+    var dev: u64 = 0
+    var i: u64 = 0
+    while i < n && dev == 0 {
+        if holds_install(c, mem.get64(handles + i * 8)) {
+            dev = mem.get64(handles + i * 8)
+        }
+        i = i + 1
+    }
+    mem.set64(c + ctx.C_ROOT, own_root)
+    efi.call1(efi.bs_fn(c, BS_FREE_POOL), handles)
+    return dev
+}
+
+// Firmware that boots from a stick may leave the internal disk unconnected (OVMF does with a
+// boot order, fast-boot firmware too), so connect everything once before giving up.
+fn find_volume(c: u64) -> u64 {
+    let dev: u64 = scan_volumes(c)
+    if dev != 0 {
+        return dev
+    }
+    volumes.connect_all(c)
+    return scan_volumes(c)
+}
+
+// Live stick only: an installation on an internal disk gets its firmware entry (the stick
+// never registers itself) and a menu entry that chainloads its osboot.
+fn scan(c: u64) {
+    if !bootdev.removable(bootdev.device_path(c)) {
+        return
+    }
+    let dev: u64 = find_volume(c)
+    if dev == 0 {
+        return
+    }
+    let path: u64 = (&found_path[0]) as u64
+    bootentry.register_path(c, bootdev.handle_path(c, dev), path)
+    chain.add(c, bootmsg.text(c, bootmsg.M_INSTALLED), dev, path)
+}

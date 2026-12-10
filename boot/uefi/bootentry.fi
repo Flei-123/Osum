@@ -8,7 +8,7 @@ import bootdev
 import devpath
 import nvvar
 
-export { register }
+export { register, register_path, loader_next_to }
 
 // EFI_LOAD_OPTION: u32 attributes, u16 path-list size, UCS-2 description, device path.
 const OPTION_ACTIVE: u64 = 1
@@ -32,19 +32,9 @@ static mut have: [u8; 512] = [0 as u8; 512]
 static mut order: [u8; 258] = [0 as u8; 258]
 static mut loader: [u8; 128] = [0 as u8; 128]
 
-// Live sticks (USB) and optical media must never end up in the firmware boot list.
-fn removable(c: u64) -> bool {
-    let dp: u64 = bootdev.device_path(c)
-    if dp == 0 {
-        return true
-    }
-    let kind: u64 = bootdev.kind_of(dp)
-    return kind == bootdev.KIND_USB || kind == bootdev.KIND_ATAPI
-}
-
-// \EFI\<slug>\BOOTX64.EFI next to the default kernel; the installer places both there.
-fn loader_path(c: u64) -> u64 {
-    let kernel: u64 = mem.get64(cfg.entry(c, mem.get64(c + ctx.C_DEFAULT) - 1) + ctx.E_KERNEL)
+// \EFI\<slug>\BOOTX64.EFI next to the kernel on the current volume (C_ROOT); the installer
+// places both there. Returns 0 for a kernel without a directory (live stick, old installs).
+fn loader_next_to(c: u64, kernel: u64) -> u64 {
     if kernel == 0 {
         return 0
     }
@@ -69,8 +59,7 @@ fn loader_path(c: u64) -> u64 {
 }
 
 // Short-form path (HD node + file node) as written by efibootmgr; survives PCI renumbering.
-fn build_option(c: u64, path: u64) -> u64 {
-    let dp: u64 = bootdev.device_path(c)
+fn build_option(dp: u64, path: u64) -> u64 {
     let hd: u64 = devpath.find(dp, devpath.TYPE_MEDIA, devpath.SUB_HARD_DRIVE)
     if hd == 0 {
         return 0
@@ -175,20 +164,13 @@ fn report(c: u64, what: u64, num: u64) {
     con.say(c, (&nl[0]) as u64)
 }
 
-// Adds Boot#### "OrientOS" in front of BootOrder once; a listed entry means no NVRAM write.
-fn register(c: u64) {
+// Adds Boot#### "OrientOS" for <path> on the volume <dp> in front of BootOrder once;
+// a listed entry means no NVRAM write. Also used by the live stick for a found installation.
+fn register_path(c: u64, dp: u64, path: u64) {
     var s_present: [u8; 8] = "present\0"
     var s_added: [u8; 11] = "registered\0"
     var s_failed: [u8; 13] = "write failed\0"
-    // The volume fallback may have switched to another disk; the entry must name our own ESP.
-    if removable(c) || mem.get64(c + ctx.C_ROOT) != mem.get64(c + ctx.C_PRIMARY_ROOT) {
-        return
-    }
-    let path: u64 = loader_path(c)
-    if path == 0 {
-        return
-    }
-    let size: u64 = build_option(c, path)
+    let size: u64 = build_option(dp, path)
     if size == 0 {
         return
     }
@@ -213,4 +195,20 @@ fn register(c: u64) {
         return
     }
     report(c, (&s_added[0]) as u64, num)
+}
+
+// Registers the osboot that is running, but only from an internal disk: a live stick or CD
+// must never end up in the firmware boot list.
+fn register(c: u64) {
+    let dp: u64 = bootdev.device_path(c)
+    // The volume fallback may have switched to another disk; the entry must name our own ESP.
+    if dp == 0 || bootdev.removable(dp) || mem.get64(c + ctx.C_ROOT) != mem.get64(c + ctx.C_PRIMARY_ROOT) {
+        return
+    }
+    let kernel: u64 = mem.get64(cfg.entry(c, mem.get64(c + ctx.C_DEFAULT) - 1) + ctx.E_KERNEL)
+    let path: u64 = loader_next_to(c, kernel)
+    if path == 0 {
+        return
+    }
+    register_path(c, dp, path)
 }
