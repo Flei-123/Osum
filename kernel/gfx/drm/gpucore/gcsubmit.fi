@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.errno
+import sys.sysuser
+import gfx.drm.drmuapi
+import gfx.drm.drmsync
+import gfx.drm.gpucore.gcqueue
+import gfx.drm.gpucore.gcjob
+import gfx.drm.gpucore.gcsched
+
+export { exec }
+
+const CMD_DWORDS_MAX: u64 = 65536
+
+static mut wait_handles: [u32; 8] = [0 as u32; 8]
+
+fn signal_target(c: u64, handle: u64) -> u64 {
+    if handle == 0 {
+        return drmsync.NONE
+    }
+    return drmsync.lookup(c, handle)
+}
+
+fn copy_waits(state: u64, me: u64, ptr: u64, n: u64) -> u64 {
+    if n > gcjob.MAX_WAIT {
+        return errno.E_INVAL
+    }
+    if n != 0 && !sysuser.copy_in(state, me, (&wait_handles[0]) as u64, ptr, n * 4) {
+        return errno.E_FAULT
+    }
+    return 0
+}
+
+fn waits_known(c: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if drmsync.lookup(c, wait_handles[i as usize] as u64) == drmsync.NONE {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn queue_job(c: u64, q: u64, a: u64, sig: u64, n: u64) -> u64 {
+    let seqno: u64 = gcqueue.next_seqno(q)
+    let j: u64 = gcjob.add(c, q, seqno, drmuapi.r64(a + 8), drmuapi.r32(a + 16), sig, drmuapi.r64(a + 32))
+    if j == gcjob.NONE {
+        return errno.E_BUSY
+    }
+    var i: u64 = 0
+    while i < n {
+        gcjob.add_wait(j, drmsync.lookup(c, wait_handles[i as usize] as u64))
+        i = i + 1
+    }
+    // The out fence restarts unsignalled: a waiter must never see completion before this job ran.
+    if sig != drmsync.NONE && drmuapi.r64(a + 32) == 0 {
+        drmsync.set_signaled(sig, false)
+    }
+    drmuapi.w32(a + 40, seqno)
+    return 0
+}
+
+fn exec(state: u64, me: u64, c: u64, a: u64) -> u64 {
+    let q: u64 = gcqueue.lookup(c, drmuapi.r32(a))
+    let n: u64 = drmuapi.r32(a + 4)
+    let sig: u64 = signal_target(c, drmuapi.r32(a + 20))
+    if q == gcqueue.NONE || (drmuapi.r32(a + 20) != 0 && sig == drmsync.NONE) {
+        return errno.E_NOENT
+    }
+    let dwords: u64 = drmuapi.r32(a + 16)
+    if dwords == 0 || dwords > CMD_DWORDS_MAX || (drmuapi.r64(a + 8) & 3) != 0 {
+        return errno.E_INVAL
+    }
+    if gcqueue.guilty(q) {
+        return errno.E_IO
+    }
+    let e: u64 = copy_waits(state, me, drmuapi.r64(a + 24), n)
+    if e != 0 {
+        return e
+    }
+    if !waits_known(c, n) {
+        return errno.E_NOENT
+    }
+    let r: u64 = queue_job(c, q, a, sig, n)
+    if r == 0 {
+        gcsched.pump(state)
+    }
+    return r
+}
