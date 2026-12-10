@@ -72,7 +72,7 @@ def render(keys, floor, test_build):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("--profile", choices=sorted(PROFILES), default="release")
+    ap.add_argument("--profile", choices=sorted(PROFILES), default="test")
     ap.add_argument("--keys", help="override the profile's trusted-keys file")
     ap.add_argument("--floor", default=os.path.join(HERE, "banfloor.txt"))
     ap.add_argument("--check", action="store_true")

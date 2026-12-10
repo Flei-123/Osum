@@ -498,7 +498,9 @@ gefallen` (Lauf 2, ohne Abschnitt 10) bzw. der volle Lauf 3.
   „vulnerable driver blocklist"; Osum hat nichts.
 * **Der Schlüssel dieser Runde ist ein PRÜFSCHLÜSSEL** und liegt
   absichtlich im Repo (`tools/module/verify.seed`). Für eine Auslieferung
-  braucht es einen anderen, der nirgends eingecheckt ist.
+  braucht es einen anderen, der nirgends eingecheckt ist. (Erledigt
+  10.12.2026, r1423: Schlüssel rotiert, Seeds ausserhalb des Repos,
+  siehe docs/DRIVER-STORE.md §8.)
 
 **An der Messung:**
 

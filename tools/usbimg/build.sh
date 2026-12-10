@@ -78,13 +78,18 @@ case "$IMAGE_PROFILE" in
 esac
 [ "${IMAGE_ID:-}" != universal ] || [ "$UNIVERSAL" = 1 ] \
     || fehler "IMAGE_ID=universal needs IMAGE_PROFILE=universal (no test account in a delivered image)"
-# r1423: a delivered image trusts only the release module key, so every package it
-# carries is signed with that key too (all signing tools read OSUM_MODULE_SEED).
+# r1423: a delivered image trusts only the release module key: kernel and user programs
+# (drvctl) compile against a release policy, and every package it carries is signed with
+# that key too (all signing tools read OSUM_MODULE_SEED).
 KEY_PROFILE=test
 if [ "$IMAGE_PROFILE" = public ]; then
     KEY_PROFILE=release
     export OSUM_MODULE_SEED=${OSUM_MODULE_SEED:-$(python3 tools/module/signkey.py seed release)}
     [ -r "$OSUM_MODULE_SEED" ] || fehler "release image needs the release module seed $OSUM_MODULE_SEED (set OSUM_KEY_DIR)"
+    KEYLIB_DIR=$(mktemp -d)
+    trap 'rm -rf "$KEYLIB_DIR"' EXIT
+    . tools/lib/keyprofile.sh
+    keyprofile_lib release "${FIRNLIB:-lib}" "$KEYLIB_DIR" || fehler "release key policy failed"
 fi
 . tools/usbimg/devparts.sh
 . tools/usbimg/presets.sh

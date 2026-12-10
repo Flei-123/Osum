@@ -14,7 +14,7 @@ D=$(mktemp -d); [ -z "${DRVPOLICY_KEEP:-}" ] && trap 'rm -rf "$D"' EXIT
 . tools/lib/firnenv.sh
 fin() { echo "DRVPOLICY: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 
-python3 tools/module/mkpolicy.py lib/modpolicy/policydata.fi --check > "$D/chk.txt" 2>&1 && ok "checked-in policydata matches keys.release + banfloor.txt" || { bad "policydata stale"; cat "$D/chk.txt"; }
+python3 tools/module/mkpolicy.py lib/modpolicy/policydata.fi --profile test --check > "$D/chk.txt" 2>&1 && ok "checked-in policydata matches keys.test + banfloor.txt" || { bad "policydata stale"; cat "$D/chk.txt"; }
 DEVSEED=$(python3 tools/module/signkey.py seed dev)
 RELSEED=$(python3 tools/module/signkey.py seed release)
 [ -r "$DEVSEED" ] && [ -r "$RELSEED" ] && ok "dev and release seeds readable outside the repo" || { bad "seeds missing in OSUM_KEY_DIR ($DEVSEED, $RELSEED)"; fin; }
@@ -23,10 +23,11 @@ RELPUB=$(python3 tools/module/signkey.py pub "$RELSEED")
 grep -q "^$DEVPUB" tools/module/keys.test && ok "keys.test has the development key" || bad "keys.test lacks the development key"
 grep -q "^$DEVPUB" tools/module/keys.revoked && ok "keys.revoked lists the development key" || bad "keys.revoked lacks the development key"
 grep -q "^$DEVPUB" tools/module/keys.release && bad "keys.release contains the development key" || ok "keys.release has no development key"
-grep -q "^$DEVPUB" lib/modpolicy/policydata.fi && bad "checked-in policy trusts the development key" || ok "checked-in policy does not trust the development key"
+python3 tools/module/mkpolicy.py "$D/release.fi" --profile release > /dev/null 2>&1 || bad "release policy cannot be generated"
+grep -q "$DEVPUB" "$D/release.fi" && bad "release policy trusts the development key" || ok "release policy does not trust the development key"
 [ "$(grep -vc '^#' tools/module/keys.release)" -eq 1 ] && grep -q "^$RELPUB" tools/module/keys.release && ok "keys.release is exactly the release seed's key" || bad "keys.release does not match the release seed"
 python3 tools/module/mkpolicy.py "$D/o.fi" --profile release --keys tools/module/keys.test > /dev/null 2>&1 && bad "release policy with the revoked key accepted" || ok "counter-proof: mkpolicy refuses a release policy with the revoked key"
-grep -q 'TEST_BUILD: bool = false' lib/modpolicy/policydata.fi && ok "checked-in policy is not a test build" || bad "checked-in policy is a test build"
+grep -q 'TEST_BUILD: bool = false' "$D/release.fi" && ok "release policy is not a test build" || bad "release policy is a test build"
 TRACKED_SECRETS=$( { git ls-files '*.seed'; git grep -l -E 'BEGIN [A-Z ]*PRIVATE KEY'; } 2>/dev/null)
 [ -z "$TRACKED_SECRETS" ] && ok "no private key file tracked in git" || bad "private key files tracked: $TRACKED_SECRETS"
 git check-ignore -q tools/module/x.seed && ok ".gitignore blocks *.seed" || bad ".gitignore does not block *.seed"

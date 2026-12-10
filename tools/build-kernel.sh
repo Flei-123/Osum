@@ -226,13 +226,9 @@ if [[ $OHNE_PS2M == 1 ]]; then
 fi
 weg ps2m-aus
 KDIR="$TMP/kernel"
-# The checked-in policydata.fi is the release policy; every other policy is generated into a copy.
-if [[ -n $MODULE_KEYS || -n $BAN_FLOOR || $KEY_PROFILE != release ]]; then
-    cp -a lib "$TMP/lib" || exit 1
-    export FIRNLIB="$TMP/lib"
-    python3 tools/module/mkpolicy.py "$TMP/lib/modpolicy/policydata.fi" --profile "$KEY_PROFILE" \
-        ${MODULE_KEYS:+--keys "$MODULE_KEYS"} ${BAN_FLOOR:+--floor "$BAN_FLOOR"} \
-        >/dev/null || { echo "mkpolicy failed" >&2; exit 1; }
+. tools/lib/keyprofile.sh
+if [[ -n $MODULE_KEYS || -n $BAN_FLOOR || $KEY_PROFILE != test ]]; then
+    keyprofile_lib "$KEY_PROFILE" lib "$TMP" ${MODULE_KEYS:+--keys "$MODULE_KEYS"} ${BAN_FLOOR:+--floor "$BAN_FLOOR"} || exit 1
 fi
 echo "module key profile: $KEY_PROFILE"
 
