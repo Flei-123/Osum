@@ -3,7 +3,7 @@
 # tools/netsym/run.sh -- Wi-Fi fan in the tray and battery + network symbol on the lock screen, on the fake Intel adapter joined to
 # the fake AP. Cases: tray (fan drawn), traymut (counter-proof: Wi-Fi symbol table row removed -> wired symbol, no fan),
 # lock (battery from an ACPI fake), locknobat (counter-proof: no battery table -> no battery tile). With a demo battery and volume the
-# tray cases (tray scale 1, tray2 scale 2, trayold = the fan a quarter cell low at scale 2 as counter-proof) also judge the fan's middle line against the
+# tray cases (tray scale 1, tray2 scale 2, tray3 scale 3, trayold = the fan a quarter cell low at scale 2 as counter-proof) also judge the fan's middle line against the
 # speaker and the battery.
 #   bash tools/netsym/run.sh [<out dir>]
 set -uo pipefail
@@ -68,9 +68,9 @@ mutate "$MUT_OLD/user/netsym/wifisym.fi" "0 as u32, x, y, size," "0 as u32, x, y
     || { bad "old-glyph mutant anchor missing"; echo "NETSYM: $pass passed, $fail failed"; exit 1; }
 build_mutant "$MUT_OLD" "Wi-Fi fan below the middle line"
 
-# tray_case <name> <build dir> [uiscale]: with tray_demo the bar also carries the speaker and the battery picture.
+# tray_case <name> <build dir> [uiscale] [resolution]: with tray_demo the bar also carries the speaker and the battery picture.
 tray_case() {
-    local name=$1 builddir=$2 scale=${3:-1}
+    local name=$1 builddir=$2 scale=${3:-1} res=${4:-1280x800}
     local dir="$OUT/$name"
     mkdir -p "$dir"
     {
@@ -82,7 +82,7 @@ tray_case() {
     DESIGNBUILD="$builddir" AUDIT_PROC=1 \
     AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$OUT/blobs/v7.bin /etc/wlan.conf=$OUT/wlan.conf@0644" \
         bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes fs=an extra="$ADAPTER_WORDS" \
-        res=1280x800 uiscale=$scale tbextra="tray_demo=101;tray_demochg=0" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
+        res=$res uiscale=$scale tbextra="tray_demo=101;tray_demochg=0" halt=$TRAY_HALT drehbuch="$dir.txt" > "$OUT/$name.log" 2>&1
 }
 
 lock_case() {
@@ -115,6 +115,8 @@ cp "$MUT_OLD/taskbar.elf" "$OLD_BUILD/taskbar.elf"
 tray_case traymut "$MUT_BUILD" &
 tray_case trayold "$OLD_BUILD" 2 &
 tray_case tray2 "$DESIGNBUILD" 2 &
+# Scale 3 (Surface) gets the larger screen the startlogo gate uses, so the bar keeps its usual room.
+tray_case tray3 "$DESIGNBUILD" 3 2496x1664 &
 lock_case lock yes
 lock_case locknobat no
 wait
@@ -134,11 +136,12 @@ judge tray "tray, joined to the fake AP: dot and three arcs drawn, shading match
 judge traymut "counter-proof: without the Wi-Fi column the tray shows no fan" red tray "$OUT/traymut/tray.ppm" "$OUT/traymut/serial.txt"
 judge tray "tray scale 1: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray/tray.ppm" "$OUT/tray/serial.txt" 1
 judge tray2 "tray scale 2: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray2/tray.ppm" "$OUT/tray2/serial.txt" 2
+judge tray3 "tray scale 3: fan, speaker and battery share one middle line, height and stroke" green inks "$OUT/tray3/tray.ppm" "$OUT/tray3/serial.txt" 3
 judge trayold "counter-proof: the fan sits below its middle line" red inks "$OUT/trayold/tray.ppm" "$OUT/trayold/serial.txt" 2
 judge lock "lock screen: battery tile bottom right" green lock "$OUT/lock/lock.ppm" "$OUT/lock/serial.txt" "$OUT/locknobat/lock.ppm"
 judge locknobat "counter-proof: no battery table -> no battery tile" red lock "$OUT/locknobat/lock.ppm" "$OUT/locknobat/serial.txt" "$OUT/locknobat/lock.ppm"
 
-for n in tray tray2 traymut trayold lock locknobat; do
+for n in tray tray2 tray3 traymut trayold lock locknobat; do
     c=$(grep -acE 'CRASH|EXCEPTION' "$OUT/$n/serial.txt" 2>/dev/null; true)
     [ "${c:-0}" = 0 ] || bad "$n: crash lines $c"
 done
