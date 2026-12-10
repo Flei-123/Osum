@@ -4,7 +4,8 @@
 - qemu.sh (`uvcqemu`): the kernel driver (kernel/drv/video/uvc, kernel/usb/usb/usbuvc.fi) against the usbredir camera gadget `tools/usbredir/uvcmodel.py`
   (profile `uvc`, fault modes `--uvc bigpayload|errbit|dropper`; formats: YUY2 160x120 and 80x60, MJPEG 160x120). QEMU 7.2 has no usb-camera, so the gadget is the camera.
   Cases: ok, bigpayload, errbit, dropper, unplug, nodev (bind-time frame), hpcam (profile `uvc-hp`, `--uvc hp`: IAD, 13 extension units, 598-byte configuration
-  with all alt settings behind byte 512, two high-bandwidth settings; needs the full descriptor re-read) and v4l2, v4l2unplug, v4l2errbit, v4l2drop, v4l2big
+  with all alt settings behind byte 512, two high-bandwidth settings; needs the full descriptor re-read), hpfat (profile `uvc-hpfat`: PROBE asks 3072 B,
+  the driver commits the computed YUY2 payload, lib/uvc/uvcbw.fi, r1376) and v4l2, v4l2unplug, v4l2errbit, v4l2drop, v4l2big
   (boot word `uvcstream`: kernel/init/bootv4l2.fi drives the V4L2 layer through `v4l2ioctl.run`). Keep logs with `UVCQEMU_KEEP=<dir>`; run against a prebuilt older kernel with `UVCQEMU_KERNEL=<image>` (counter-proof).
 - guest.sh (`v4l2guest`): the same camera through real syscalls: `kernel/user/camsnap.fi` in the guest (open, ioctl, mmap, poll), contract checks
   and three stream runs. Keep logs with `V4L2GUEST_KEEP=<dir>`.
