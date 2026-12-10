@@ -53,7 +53,13 @@ echo "== 0. build =="
 bash tools/build-kernel.sh "$TMPD/k.mb" > "$TMPD/build.txt" 2>&1 \
     && ok "kernel builds ($(stat -c%s "$TMPD/k.mb") octets)" \
     || { bad "kernel does not build"; sed 's/^/        /' "$TMPD/build.txt" | tail -20; \
-         echo "CAP: $pass passed, $fail failed"; exit 1; }
+         echo "== 4. Surface Laptop 4 wiring (pin ranking is host-tested by tools/hdaquirk) =="
+src=kernel/drv/snd/hda/hdacore/hda_capture.fi
+grep -q 'pinpick.mic_score(hda_ctrl.node_cfg' "$src" && ok "capture ranks pins with pinpick.mic_score" || bad "capture does not use pinpick.mic_score"
+grep -q 'V_GET_PINSENSE' "$src" && ok "capture reads the jack sense of presence-detect pins" || bad "capture does not read the jack sense"
+grep -q 'cap_kind(state) == 0xA' "$src" && ok "the mic pin gets its Vref only for the mic device type" || bad "mic Vref setup is gone"
+
+echo "CAP: $pass passed, $fail failed"; exit 1; }
 
 AUD="-audiodev none,id=snd0"
 run() { # name  cmdline  devices  [timeout]

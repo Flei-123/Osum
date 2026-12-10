@@ -17,6 +17,8 @@ import mm.mmframe
 import xhciiso.iso
 import drv.usb.usbdiag
 import drv.usb.usbwin
+import drv.usb.xhcibudget
+import lib.tscwait
 import libc.regio
 import libc.numeric
 
@@ -230,6 +232,15 @@ const CC_SHORT: u64 = 13
 const VEC_XHCI: u64 = 43
 
 const SPIN_LIMIT: u64 = 2000000
+
+// Wall-clock caps of the register poll loops (SPIN_LIMIT only applies when the TSC rate is unknown). A dead
+// controller can need milliseconds per MMIO read, so a spin count alone is no bound.
+// A powered-down or unplugged PCIe function answers every MMIO read with all ones.
+const MMIO_GONE: u64 = 0xFFFFFFFF
+const CMD_WAIT_MS: u64 = 2000
+const HALT_WAIT_MS: u64 = 500
+const RESET_WAIT_MS: u64 = 1000
+const RUN_WAIT_MS: u64 = 500
 static mut wait_ms: u64 = 400
 const RESET_SPIN: u64 = 400000
 
@@ -584,7 +595,7 @@ fn ctl_state(state: u64) -> u64 {
         return 0
     }
     let sts: u64 = regio.read32_at(op(state), O_USBSTS)
-    if sts == 0xFFFFFFFF || sim_gone[usbwin.kcur() as usize] != 0 {
+    if sts == MMIO_GONE || sim_gone[usbwin.kcur() as usize] != 0 {
         return 1
     }
     if (regio.read32_at(op(state), O_USBCMD) & CMD_RS) == 0 {
@@ -962,7 +973,8 @@ fn command(state: u64, param: u64, status: u64, control: u64) -> u64 {
     s(state, S_CMDS, g(state, S_CMDS) + 1)
     doorbell(state, 0, 0)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
+    let deadline: u64 = tscwait.deadline_ms(state, CMD_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
         drain(state)
         if g(state, S_CC_SEQ) >= want {
             last_rc[usbwin.kcur() as usize] = g(state, S_CC_CODE)
@@ -971,6 +983,9 @@ fn command(state: u64, param: u64, status: u64, control: u64) -> u64 {
         spin = spin + 1
     }
     s(state, S_ERRORS, g(state, S_ERRORS) + 1)
+    if xhcibudget.exceeded() {
+        set_dead(1)
+    }
     last_rc[usbwin.kcur() as usize] = 0xFF
     return 0xFF
 }
@@ -1182,14 +1197,14 @@ fn settle_usb3(state: u64, p: u64) -> bool {
         usbdiag.usb3_warm()
         portsc_write(state, p, (v0 & PSC_KEEP) | PSC_WPR)
         var wms: u64 = 0
-        while wms < 500 && (portsc(state, p) & PSC_WRC) == 0 {
+        while wms < 500 && (portsc(state, p) & PSC_WRC) == 0 && !xhcibudget.exceeded() {
             udelay(state, 1000)
             wms = wms + 1
         }
         portsc_write(state, p, (portsc(state, p) & PSC_KEEP) | (portsc(state, p) & PSC_CHANGES))
     }
     var ms: u64 = 0
-    while ms < 400 && (portsc(state, p) & PSC_CCS) == 0 {
+    while ms < 400 && (portsc(state, p) & PSC_CCS) == 0 && !xhcibudget.exceeded() {
         udelay(state, 1000)
         ms = ms + 1
     }
@@ -1273,7 +1288,7 @@ fn port_reset(state: u64, p: u64) -> bool {
     portsc_write(state, p, (cur & PSC_KEEP) | PSC_PR)
     var ms: u64 = 0
     var fertig: bool = false
-    while ms < 500 {
+    while ms < 500 && !xhcibudget.exceeded() {
         if (portsc(state, p) & PSC_PRC) != 0 {
             fertig = true
             ms = 500
@@ -1297,6 +1312,9 @@ fn port_reset(state: u64, p: u64) -> bool {
 
 // ================================ RUNDE BLECH-HID: EINE ECHTE PAUSE
 fn udelay(state: u64, us: u64) {
+    if xhcibudget.exceeded() {
+        return
+    }
     let hz: u64 = apic.tsc_hz(state)
     if hz == 0 {
         var i: u64 = 0
@@ -1444,7 +1462,7 @@ fn handover(state: u64) -> bool {
     var ms: u64 = 0
     var lauf: u64 = 0
     var free: bool = false
-    while lauf < LEG_MS {
+    while lauf < LEG_MS && !xhcibudget.exceeded() {
         if (regio.read32_at(b, cap) & LEG_BIOS) == 0 {
             free = true
             lauf = LEG_MS
@@ -1491,7 +1509,9 @@ fn wait_ep(state: u64, i: u64, want: u64) -> bool {
             return true
         }
         spin = spin + 1
-        if hz != 0 {
+        if xhcibudget.exceeded() {
+            waiting = false
+        } else if hz != 0 {
             if time.expired(t0, budget) {
                 waiting = false
             }
@@ -1500,6 +1520,9 @@ fn wait_ep(state: u64, i: u64, want: u64) -> bool {
         }
     }
     s(state, S_ERRORS, g(state, S_ERRORS) + 1)
+    if xhcibudget.exceeded() {
+        set_dead(1)
+    }
     return false
 }
 
@@ -1749,8 +1772,11 @@ fn wake_function(state: u64) {
     pci.enable_mem(f)
 }
 
+static mut l_initfail: [u8; 25] = "init failed, unit,code: \0"
+
 fn initfail(state: u64, code: u64) -> bool {
     usbdiag.set_info(g(state, S_UNIT), usbdiag.I_INITFAIL, code)
+    klog.say2(state, klog.L_WARN, lq(), (&l_initfail[0]) as u64, g(state, S_UNIT), code)
     return false
 }
 
@@ -1882,8 +1908,10 @@ fn init_at(state: u64, einheit: u64, armed: bool) -> bool {
 
     regio.write32_at(op(state), O_USBCMD, CMD_RS | CMD_INTE | CMD_HSEE)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
-        if (regio.read32_at(op(state), O_USBSTS) & STS_HCH) == 0 {
+    let deadline: u64 = tscwait.deadline_ms(state, RUN_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
+        let sts: u64 = regio.read32_at(op(state), O_USBSTS)
+        if sts != MMIO_GONE && (sts & STS_HCH) == 0 {
             s(state, S_READY, 1)
             return true
         }
@@ -1897,8 +1925,13 @@ fn halt(state: u64) -> bool {
     usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_HALT, 0, 0)
     regio.write32_at(o, O_USBCMD, regio.read32_at(o, O_USBCMD) & (~CMD_RS) & 0xFFFFFFFF)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
-        if (regio.read32_at(o, O_USBSTS) & STS_HCH) != 0 {
+    let deadline: u64 = tscwait.deadline_ms(state, HALT_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
+        let sts: u64 = regio.read32_at(o, O_USBSTS)
+        if sts == MMIO_GONE {
+            return false
+        }
+        if (sts & STS_HCH) != 0 {
             return true
         }
         spin = spin + 1
@@ -1911,9 +1944,13 @@ fn reset(state: u64) -> bool {
     usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_HCRST, 0, 0)
     regio.write32_at(o, O_USBCMD, CMD_HCRST)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
+    let deadline: u64 = tscwait.deadline_ms(state, RESET_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
         let c: u64 = regio.read32_at(o, O_USBCMD)
         let st: u64 = regio.read32_at(o, O_USBSTS)
+        if c == MMIO_GONE || st == MMIO_GONE {
+            return false
+        }
         if (c & CMD_HCRST) == 0 && (st & STS_CNR) == 0 {
             return true
         }

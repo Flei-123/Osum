@@ -18,7 +18,7 @@ if "$FIRNC" tools/hdaquirk/oracle.fi -o "$T/oracle" 2> "$T/o.err"; then
     nok=$(grep -c '^OK' "$T/out.txt")
     nbad=$(grep -c '^FAIL' "$T/out.txt")
     sed -n 's/^FAIL /  FAIL  oracle: /p' "$T/out.txt"
-    [ "$nbad" = 0 ] && [ "$nok" -ge 25 ] && ok "oracle: $nok promises OK, no FAIL" || bad "oracle: ok=$nok fail=$nbad"
+    [ "$nbad" = 0 ] && [ "$nok" -ge 45 ] && ok "oracle: $nok promises OK, no FAIL" || bad "oracle: ok=$nok fail=$nbad"
 else
     bad "oracle does not build"; head -10 "$T/o.err"
 fi
@@ -51,8 +51,17 @@ mutate anydevice   's/if (id \& 0xFFFF) != ANY \&\& (id \& 0xFFFF) != (codec_id 
 mutate keepdepop   's/if hp_pin == 0 {/if false {/'
 mutate nosubsys    's/return want == ANY || want == have/return true/'
 mutate norowmask   's/plan_mask = plan_mask | (1 << r)/plan_mask = plan_mask/'
+mutate wrongsurface 's/^const SUBSYS_SURFACE_L4: u64 = 0x10ec123e/const SUBSYS_SURFACE_L4: u64 = 0x10ec123f/'
+mutate nojdreset   's/^const HP_JD_RESET: u64 = 0x8000/const HP_JD_RESET: u64 = 0x0000/'
+mutate wrongjdcoef 's/^const COEF_HP_JD: u64 = 0x4a/const COEF_HP_JD: u64 = 0x4b/'
+mutate hpbeforespk 's/^const OUT_SPEAKER: u64 = 380/const OUT_SPEAKER: u64 = 350/' lib/hdaquirk/pinpick.fi
+mutate noplugbonus 's/^const PLUG_BONUS: u64 = 3/const PLUG_BONUS: u64 = 0/' lib/hdaquirk/pinpick.fi
+mutate emptyjackok 's/^const EMPTY_JACK_MALUS: u64 = 1/const EMPTY_JACK_MALUS: u64 = 0/' lib/hdaquirk/pinpick.fi
+mutate micpresdet  's/^const PINCAP_PRES_DETECT: u64 = 0x04/const PINCAP_PRES_DETECT: u64 = 0x00/' lib/hdaquirk/pinpick.fi
+mutate lineinbonus 's/if dev != DEV_MIC_IN || conn_of/if conn_of/' lib/hdaquirk/pinpick.fi
 mutate sensebit    's/^const SENSE_PRESENT: u64 = 0x80000000/const SENSE_PRESENT: u64 = 0x40000000/' lib/hdaquirk/automute.fi
-mutate keepspeaker 's/^        return 0$/        return base_ctl/' lib/hdaquirk/automute.fi
+mutate keepspeaker '/^fn speaker_ctl/,/^}/s/^        return 0$/        return base_ctl/' lib/hdaquirk/automute.fi
+mutate keepeapd    '/^fn speaker_eapd/,/^}/s/^        return 0$/        return EAPD_ON/' lib/hdaquirk/automute.fi
 mutate nopresdet   's/^const PINCAP_PRES_DETECT: u64 = 0x04/const PINCAP_PRES_DETECT: u64 = 0x00/' lib/hdaquirk/automute.fi
 mutate samepin     's/hp_pin != out_pin \&\& //' lib/hdaquirk/automute.fi
 
@@ -62,6 +71,12 @@ grep -q 'apply_quirks(state)' kernel/drv/snd/hda/hda.fi kernel/drv/snd/hda/hdaco
     && ok "the driver applies quirks before the output path" || bad "hda.fi does not call apply_quirks"
 grep -q 'hda_jack.arm(state, hp, routed)' kernel/drv/snd/hda/hdacore/hda_path.fi \
     && ok "the output path setup arms the headphone auto-mute" || bad "hda_path.fi does not arm the jack"
+grep -q 'hda_ctrl.cmd(state, cad, spk, hda_base.V_SET_EAPD, automute.speaker_eapd(plugged))' kernel/drv/snd/hda/hdacore/hda_jack.fi \
+    && ok "the auto-mute switches the speaker EAPD with the plug" || bad "hda_jack.fi does not switch the speaker EAPD"
+grep -q 'pinpick.mic_score' kernel/drv/snd/hda/hdacore/hda_capture.fi \
+    && ok "the capture path ranks pins with the shared mic policy" || bad "hda_capture.fi does not use pinpick.mic_score"
+grep -q 'pinpick.out_score' kernel/drv/snd/hda/hdacore/hda_ctrl.fi \
+    && ok "the output path ranks pins with the shared output policy" || bad "hda_ctrl.fi does not use pinpick.out_score"
 grep -q 'o.pump = hda_jack.poll' kernel/drv/snd/hda/hdacore/hda_capture.fi \
     && ok "the audio tick polls the headphone jack" || bad "hda ops do not poll the jack"
 

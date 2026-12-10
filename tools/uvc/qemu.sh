@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface [hpbig] v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface second [hpbig] v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
 #   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
@@ -12,6 +12,9 @@
 #   ENUM_FRAMESIZES, 60 frames in a row from the continuous isoc ring (bit-exact hash, sequence without gaps), poll
 #   empty -> readable, S_FMT to MJPEG and to a smaller YUYV frame while the device stays open, contract errors
 #   (bad index, REQBUFS/S_FMT while streaming, wrong ioctl size), unplug during a stream (ENODEV + error poll mask).
+#   second / v4l2second: the camera sits on a SECOND xHCI (r1440; the Surface camera hangs on the PCH controller, the
+#   Thunderbolt one is primary). A keyboard on the first controller keeps it primary; the camera is served by the secondary
+#   window, so its frame shows up twice (election pass + window) and the V4L2 stream runs through the window selection.
 #   Counter-proofs: ERR bit / dropped packets deliver no frame, payload above the endpoint refuses STREAMON (ENOSPC).
 # DOES NOT MEASURE: real silicon; QEMU 7.2 has no usb-camera, the gadget is the camera.
 set -uo pipefail
@@ -20,7 +23,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface v4l2 v4l2unplug v4l2errbit v4l2drop v4l2big}"
+CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface second v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -44,6 +47,7 @@ RESULT_RE='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+)'
 
 run_case() {
     local name=$1 mode=ok words="" result="$RESULT_RE" profile=uvc
+    local xhcis="-device qemu-xhci,id=x0" redir_bus=""
     case "$name" in
         hpcam) mode=hp; profile=uvc-hp;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
@@ -55,6 +59,11 @@ run_case() {
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpbig) mode=hpbig; profile=uvc-hpbig; result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         bigpayload|errbit|dropper) mode=$name ;;
+        second) xhcis="-device qemu-xhci,id=x0 -device qemu-xhci,id=x1 -device usb-kbd,bus=x0.0 -device usb-mouse,bus=x0.0"
+            redir_bus=",bus=x1.0" ;;
+        v4l2second) words="uvcstream"; result='v4l2: t31 '
+            xhcis="-device qemu-xhci,id=x0 -device qemu-xhci,id=x1 -device usb-kbd,bus=x0.0 -device usb-mouse,bus=x0.0"
+            redir_bus=",bus=x1.0" ;;
         v4l2) words="uvcstream"; result='v4l2: t31 ' ;;
         v4l2unplug) words="uvcstream uvcunplug=1"; result='v4l2: t14 ' ;;
         v4l2errbit) mode=errbit; words="uvcstream uvcspins=3000"; result='v4l2: t31 ' ;;
@@ -64,12 +73,12 @@ run_case() {
     : > "$T/$name.trig"
     [ "$name" = nodev ] || python3 -I tools/usbredir/usbdev.py --sock "$T/$name.sock" --profile "$profile" --uvc "$mode" \
         --speed 2 --trigger "$T/$name.trig" --unplug "$T/$name.unplug" --log "$T/$name.gadget" --max-secs 100 &
-    local dev="-device usb-redir,chardev=r0"
+    local dev="-device usb-redir,chardev=r0$redir_bus"
     [ "$name" = nodev ] && dev=""
     timeout 110 qemu-system-x86_64 -accel $ACC -kernel "$T/k.img" -m 512 \
         -append "osum nokbd nosched noproc nofs noring3 usb usbpoll usbhold $words" \
         -serial "file:$T/$name.txt" -display none -nic none -no-reboot -S \
-        -monitor "unix:$T/$name.mon,server,nowait" -device qemu-xhci,id=x0 \
+        -monitor "unix:$T/$name.mon,server,nowait" $xhcis \
         -chardev "socket,id=r0,path=$T/$name.sock,server=on,wait=off" $dev \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>"$T/$name.qerr" &
     local qp=$!
@@ -173,6 +182,11 @@ for c in $CASES; do
         nochk "$c" 'usb: uvc failed: 4' "no PROBE failure"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations (48 byte PROBE/COMMIT)"
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
+    second)
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=512" "frame bytes and hash equal the camera frame"
+        [ "$(grep -ac 'usb: uvc frame: ' "$T/$c.klar")" -ge 2 ] && ok "camera bound again by the secondary window (two frames)" || bad "camera not served by the secondary window"
+        gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     hpbig)
         # Opt-in (not in the default cases): 598 byte configuration, all settings behind the 512 byte descriptor buffer.
         # KNOWN: the usbredir harness leaves the guest without any serial output with this descriptor (old kernel too).
@@ -202,11 +216,11 @@ v4l2_dead() {
     chk "$1" 'v4l2: t9 0 0 0x0 *$' "$2"
 }
 for c in $CASES; do
-    case "$c" in v4l2|v4l2unplug|v4l2errbit|v4l2drop|v4l2big) ;; *) continue ;; esac
+    case "$c" in v4l2|v4l2second|v4l2unplug|v4l2errbit|v4l2drop|v4l2big) ;; *) continue ;; esac
     echo "== $c"
     if [ "$c" = v4l2big ]; then v4l2_common "$c" 3; else v4l2_common "$c"; fi
     case "$c" in
-    v4l2) v4l2_stream_ok "$c"; v4l2_switch_ok "$c" ;;
+    v4l2|v4l2second) v4l2_stream_ok "$c"; v4l2_switch_ok "$c" ;;
     v4l2unplug)
         v4l2_stream_ok "$c"
         chk "$c" 'v4l2: t12 0 0 0x3 *$' "stream up again with 3 frames before the unplug"

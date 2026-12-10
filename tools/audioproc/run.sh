@@ -58,5 +58,9 @@ has none "^ready 0$" "not ready without a controller"
 has none "^why [1-9]" "a failure reason is given"
 grep -qaE "^(dac|pin [0-9]+ cfg|subsys|quirks)" "$T/none.txt" && bad "codec lines without a codec" || ok "no codec lines without a codec"
 
+echo "== 3. Surface Laptop 4 (10ec:123e) has its own quirk row; /proc/audio exposes the match bits"
+grep -q 'SUBSYS_SURFACE_L4: u64 = 0x10ec123e' lib/hdaquirk/quirktab.fi && ok "quirk table keys the Surface subsystem id" || bad "no Surface row in the quirk table"
+grep -q 'hda.quirk_rows(state)' kernel/fs/procaudio.fi && ok "/proc/audio prints the matched rows (Surface expects quirks 0x05)" || bad "/proc/audio lost the quirks line"
+
 echo "audioproc: $pass ok, $fail fail"
 [ "$fail" -eq 0 ]
