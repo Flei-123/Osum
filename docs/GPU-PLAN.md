@@ -1,132 +1,324 @@
-# GPU plan v2: from CPU composition to Firefox on the GPU (30.11.2026)
+# GPU plan v3: real acceleration on every GPU class (10.12.2026)
 
-Goal (Boss): Firefox and the whole graphics path (compositor `wmd`, `wayd`, fUi drawing, blur, shadow, start menu) run on the GPU instead of software.
-Older analysis (options, risks, Task Manager columns): `docs/GPU-OPTIONS-2026-10.md` (21.10.2026). This file is the staged plan with gates.
+Replaces v2 (30.11.2026). Older material stays where it is and is only linked: option analysis
+`docs/GPU-OPTIONS-2026-10.md`, Mesa route study `docs/MESA-PLAN.md`, Intel register facts
+`docs/INTEL-GPU.md`, DRM uAPI details `docs/DRM.md`, linuxkpi symbol survey `docs/LINUXKPI-PLAN.md`,
+store format `docs/DRIVER-STORE.md`. Where those files contradict this plan, **this plan wins**
+(notably `docs/gpu/MESA-INTEL.md` option A, see section 6.1).
 
-Tags: **[measured]** = a gate or run of this round proves it. **[documented]** = existing repo doc, report or project metric. **[memory]** = general knowledge (Mesa, Intel, VirtualBox), not checked here: verify before relying on it.
-Effort = person-weeks (pw), a judgement, not a measurement; S = days, M = 1-2 pw, L = 3-8 pw, XL = 8+ pw.
+Picture: `docs/img/gpu-stack.png` (layers x vendors, green = works and gated, orange = partly / QEMU only,
+red = missing).
 
-## 1. Inventory with numbers
+Tags: **[measured]** = counted or run in this round (commands in section 13). **[repo]** = existing gate, doc
+or roadmap item on main a3e4dd404. **[web]** = source linked in section 14. **[judgement]** = estimate.
+Effort in person-weeks (pw), always a judgement.
 
-| Area | State | Evidence |
+## 0. Core decision
+
+1. **One kernel GPU core, generic objects:** `kernel/gfx/drm` owns buffers, address spaces, queues,
+   submit, fences/syncobj, dma-buf and KMS for every GPU; vendor code only fills command buffers and
+   loads firmware (section 3).
+2. **Real GPUs from Intel, AMD and NVIDIA come through linuxkpi** (FreeBSD drm-kmod model): unmodified
+   i915/xe, amdgpu and nouveau as signed store packages that plug into that core; we write no own
+   engine driver for foreign silicon. Native code stays for what the image needs (GOP, simple display,
+   native Intel display as safe fallback) and for paravirtual devices (virtio-gpu).
+3. **Vulkan is the one graphics API upwards.** Apps, fUi and the compositor use Vulkan through the
+   Khronos loader; GL (Firefox WebRender, old apps) runs over Zink; the CPU path (fUi painter / own SWR
+   ICD / lavapipe) is always the fallback.
+4. **The compositor becomes a normal DRM + Vulkan client** (wmd/wayd with linux-dmabuf and explicit
+   sync); the kernel-internal virgl compositor (`vgpu3dwm*`, `CP_GPU_*`) is a Sonderweg and is retired.
+5. **Order by the Boss's devices:** QEMU first (CI), then Intel (HP Gen9.5, Surface Gen12, Dell
+   Gen7.5), then NVIDIA (FLEI-ONE RTX 3060), VMs (VirtualBox), AMD and ARM only once there is a test
+   device; an own GPU later plugs into the same core without linuxkpi (section 9).
+
+## 1. Inventory on main a3e4dd404
+
+| Layer | State | Evidence |
 |---|---|---|
-| Display paths | virtio-gpu 2D (`kernel/drv/gpu/vgpu/vgpu.fi` 1960 lines), VMSVGA 2D (`vmsvga.fi` 1671), Bochs VBE, UEFI GOP | [documented] `docs/GPU-STATUS.md`; gates vgpuheads 17/0, vgpuext 22/0, vmsvga 46/0, vmsvgaresize 31/0 |
-| Intel display (HP HD 620, Gen9.5, 8086:5916) | native: EDID over AUX, same-mode, plane flip, GGTT, double buffer. 4249 lines `lib/gpu/intel` + 2151 lines `kernel/drv/gpu/intel` | [documented] `docs/INTEL-GPU.md`; gate `intelgpu` 1392/0 (host model + mutants); EDID read and plane flip proven on the real HP |
-| Intel engines | BCS blitter, execlists, reset, PPGTT (3-level, 32-bit) and RCS batch parsing exist as models/libraries. On silicon: 3 BCS submits finish (0 hangs) but **no pixel arrives** (`blit_status=6`); PPGTT context fix is a hypothesis | [documented] roadmap r27/r433/r612, report 29.11. HP has been unstable since the 29.11. trial |
-| Dell (DELL-ORIENTOS) | Intel **HD 4600 = Haswell, Gen7.5** (only `beam` reads it; intelgpu words not active). Gen9 code does **not** apply (ring-buffer submission, other display registers) | [documented] Dell report 29.11.; [memory] Gen7.5 differences |
-| DRM layer | `kernel/gfx/drm` 4063 lines: dumb buffers, KMS, atomic, planes, PRIME, syncobj, render node. **No 3D submission ioctl of any driver** (no i915, no virtio-gpu uAPI) | [documented] `docs/DRM.md`; gates drm 25/0, ext 68, atom 74, libdrm modetest |
-| virgl (QEMU) | kernel-internal: capset, context, CLEAR, DRAW, fences (`vgpu3d*.fi`, gate `vgpu3d` 17/0). **New this round:** composition of 4 layers with alpha (`vgpu3dcomp`, section 5) | [measured] |
-| Software 3D | SWR rasterizer 1589 lines (31.8 ms/frame 1240x720 on 1 core), SPIR-V front-end 3682 lines (36/0), Vulkan ICD `lib/vulkan` 2893 lines (34/0). fUi zoo page on our ICD vs CPU: mean abs diff 3.62 (goal <= 1.0) | [documented] project metrics |
-| Compositor | `wmd` (ring 3, 2068 lines) composes shared window buffers incl. shadow, frame, title bar (gates shadow 14/0, chrome 17/0); kernel `wm.fi` + `wm/*.fi` (22k lines) is the fallback. All blending/copying is CPU | [documented] `docs/COMPOSITOR.md` |
-| Wayland | `wayd` (2766 lines): `wl_shm` only. **No linux-dmabuf, no EGL** | [documented] |
-| Firefox | `xfx` package, software rendering, window painted through `wl_shm` sub-surfaces. Scroll interval median 36 ms (was 65), target 16 | [documented] KNOWLEDGE 30.11.; gate `tools/linuxapps/fxscroll.sh` |
+| DRM core `kernel/gfx/drm` | 44 files, 4882 lines **[measured]**: card0/renderD128, dumb buffers, KMS legacy + atomic, planes, properties, PRIME, syncobj binary+timeline, sync_file, eventfd, virtual vblank | gates drm 25/0, ext 68, atom 74, libdrm (modetest) **[repo]** |
+| virtio-gpu uAPI (`drm/virtgpu/`) | 11 ioctls (GETPARAM, GET_CAPS, RESOURCE_CREATE, MAP, TRANSFER, EXECBUFFER + fence fd, WAIT ...) on the native virgl path | gates virtgpu, vgstress **[repo]** |
+| Mesa | Mesa 26.1.6 virgl built for musl, signed store runtime `mesa-virgl`; dEQP GLES2/3 ratchet (29 groups vs a Linux guest) | `tools/mesa/*`, gate deqp **[repo]** |
+| Firefox | hardware WebRender over wayd `zwp_linux_dmabuf_v1` v4 on virgl in QEMU; not faster than software on the llvmpipe CI host (r992) | gate fxgpu, r986 done **[repo]** |
+| Compositor | wmd (Ring 3) composes on CPU; opt-in kernel-internal virgl compositor (`wmdgpu`, damage upload, scan-out present) | gates gpucomp 34/0, gpucompdesk **[repo]** |
+| Intel native | `lib/gpu/intel` 4947 + `kernel/drv/gpu/intel` 3014 lines **[measured]**: Gen9 modeset/EDID/flip/GGTT on the HP, Gen11/12 flip (host only), BCS + RCS engines only in models; no pixel from an engine on silicon (r433) | gate intelgpu, docs/INTEL-GPU.md section 13 **[repo]** |
+| linuxkpi | shim 153 files, 9916 lines **[measured]**: bochs DRM (S0), iwlwifi Gen2/Qu and rtw89 build to 0 undefined; **no** dma-fence, dma-resv, dma-buf, sync_file, drm_sched, drm_syncobj, i2c, pwm, backlight, pm_runtime, iommu, xarray/idr, ww_mutex (0 files mention them) **[measured]** | gates linuxkpi, lkpi80211, lkpiax201 **[repo]** |
+| Store | signed packages, PCI/USB/ACPI auto-bind (`kernel/bus/drvstore.fi` 1169 lines), tiers native/compat, owner switch `drvreg.compat_owns`, firmware served by `fw.request` | gates drvstore, drvfeed 51/0, tiers **[repo]** |
+| Vulkan | own CPU ICD `lib/vulkan` 2893 + SWR 1589 + SPIR-V 3682 lines (fragment stage only) **[measured]** | gates vkguest, spirv **[repo]** |
+| VMs | virtio-gpu 2D/3D, VMSVGA 2D only, Bochs/GOP; Hyper-V synthetic video: none | **[repo]** |
+| Other | aarch64: QEMU `virt` bring-up only (7 files, 788 lines) **[measured]**; no AMD/NVIDIA/ARM GPU code | |
 
-**Honest summary:** no real GPU executes any OrientOS work today except virgl in QEMU (new). The first GPU-executed composition is therefore QEMU/virgl; the Intel path is further away than the roadmap text suggests (no pixel proven yet).
+**Device fact corrected:** FLEI-ONE is Ryzen 7 3800X + B450 + **RTX 3060 (GA106)** (memory entries 03.09.
+and later); the 3800X has no iGPU. So *no* device of the Boss has an AMD GPU today; "Boss PC NVIDIA" and
+"FLEI-ONE" are the same machine.
 
-## 2. What "Firefox with hardware GL" really needs
+## 2. Layer picture
 
-Chain **[memory]**: Firefox WebRender -> EGL + GL 3.3 / GLES 3.0 (Mesa) -> libdrm -> kernel DRM render node with the **vendor uAPI** (i915/xe, amdgpu, virtio-gpu) -> GPU. Mesa speaks the vendor uAPI, so an own driver alone is not enough:
-- **virgl (QEMU only):** Mesa `virgl` gallium driver needs the virtio-gpu DRM uAPI (GETPARAM, GET_CAPS, RESOURCE_CREATE, MAP, TRANSFER_TO/FROM_HOST, EXECBUFFER, WAIT, CONTEXT_INIT). Smallest step; our kernel already speaks the virtio-gpu 3D wire protocol (this round).
-- **Intel HP (Gen9.5):** Mesa `iris` needs an i915-compatible uAPI (GEM create/mmap, EXECBUFFER2 with softpin, contexts, GETPARAM/QUERY, syncobj, full PPGTT 48-bit) on top of **our** engine driver (RCS context, PPGTT 4-level, hang recovery). Importing Linux i915 through linuxkpi is not realistic: 397k lines (report 20.11.). Mesa needs no LLVM for iris, but a C++ runtime, libdrm, expat, zlib, zstd and a Python/meson build **[memory]**.
-- **Compositor/Wayland:** `wayd` must offer `zwp_linux_dmabuf_v1` (buffers from GEM/PRIME, which `drmprime.fi` already maps to shm objects) so the EGL Wayland platform and Firefox's `gfx.webrender.all` can present GPU buffers; today only `wl_shm` exists.
-- **Fallback is automatic:** Firefox falls back to software WebRender when EGL/GL init fails **[memory]**, so every stage can ship behind a switch.
+```
+ App (Firefox, fUi apps, games)      compositor wmd/wayd       Vulkan is the API; GL = Zink on Vulkan
+ ───────────────────────────────────────────────────────────────────────────────────────────────────
+ Khronos Vulkan loader + ICD json    EGL/GBM (Mesa)            fallback ICDs: lavapipe, own SWR ICD
+ Mesa driver: anv/hasvk, radv, NVK, panvk, turnip, v3dv, venus, own backend   (+ zink for GL)
+ libdrm (unchanged)
+ ─────────────── uAPI: /dev/dri/card0 + renderD128, Linux ioctl numbers ─────────────────────────────
+ kernel/gfx/drm GENERIC CORE: device query, BO, VM, queue, submit, syncobj/sync_file, dma-buf, KMS
+   └ compat families: native (virtgpu, own GPU) translate; Linux drivers bring their own (linuxkpi)
+ vendor driver: native Firn (virtio-gpu, simple display, own GPU) | linuxkpi package (i915/xe,
+               amdgpu, nouveau, vmwgfx, panthor, v3d, msm)
+ firmware (signed store blobs): Intel DMC/GuC/HuC, AMD PSP/SMU/MES/DMCUB, NVIDIA GSP
+ hardware ─► display engine (KMS: CRTC, planes, connectors) ─► panel / monitor
+```
 
-Decision for roadmap r713 (own driver vs Mesa): **both, in order.** Own native driver for display, blits and the compositor quad (cheap, already started); Mesa on top of a uAPI layer for GL/Vulkan/Firefox (the only realistic route). No own EU shader compiler for general Vulkan; hand-assembled EU kernels only for the compositor (assembler exists: r807).
+Rules: (1) one path per layer, no vendor branch above the driver row; (2) everything that is not
+needed to boot and reach the store is a store package (driver, firmware, Mesa); (3) the CPU path stays
+default until a stage gate is green on that device, then flips per PCI id (`nativepolicy`-style list).
 
-## 3. Stage plan with gates
+## 3. Generic kernel interface (one core, vendor-neutral)
 
-| Stage | What | Gate (new unless noted) and metric | Effort |
+Goal: the kernel interface looks the same for every GPU. Vendor-specific is only the **content** of
+command buffers (the ISA and packets the Mesa driver writes) and the **firmware**.
+
+### 3.1 Generic objects in `kernel/gfx/drm`
+
+| Object | Operations | Today |
+|---|---|---|
+| Device | query: vendor/device id, memory regions (system, VRAM, host-visible), engines/queue classes, VA range, timestamp frequency, caps | sysfs device info + GETPARAM for virtgpu only |
+| Buffer object (BO) | create (size, placement, cache mode), mmap offset, close, PRIME export/import (dma-buf fd), wait/busy | dumb BOs on shm pages; PRIME |
+| Address space (VM) | create/destroy, VM_BIND/UNBIND of BO ranges at GPU addresses, async with syncobj in/out | missing |
+| Queue (context) | create (engine class, priority), destroy, reset state (guilty/innocent) | missing (virtio ctx per fd only) |
+| Submit | EXEC(queue, command buffer addresses, wait syncobjs, signal syncobjs) | virtgpu EXECBUFFER only |
+| Fence / syncobj | dma-fence inside the kernel; syncobj binary + timeline, sync_file, eventfd to userspace | syncobj, sync_file, eventfd (CPU-signalled) |
+| Scheduler | per-queue job queue, dependency resolution, timeout -> driver reset hook (drm_sched-like) | missing |
+| KMS | CRTC, planes, connectors, atomic, vblank/flip events, master arbitration | done for native backends |
+
+The VM_BIND + EXEC shape is what the newest Linux drivers converged on (xe, nouveau's new uAPI,
+panthor, asahi, nova plans) and what Fuchsia Magma uses (buffers, contexts, command buffers, semaphores)
+**[web]**. Our own GPU (section 9) and every future native driver use exactly this interface; it is
+exposed as an Osum driver-private ioctl family in the `DRM_COMMAND_BASE` range so libdrm stays unchanged.
+
+### 3.2 Compat families: who implements which ioctl
+
+| uAPI part | Generic core | virtio-gpu (native) | Intel i915/xe (linuxkpi) | AMD amdgpu (linuxkpi) | NVIDIA nouveau (linuxkpi) | Own GPU (native) |
+|---|---|---|---|---|---|---|
+| fd, minors, VERSION, GET_CAP, master | core | core | core | core | core | core |
+| GEM handle table, GEM_CLOSE, PRIME, dma-buf fds | core | core | core (shim bridges `drm_gem_object` to core handles) | core (bridge) | core (bridge) | core |
+| syncobj, sync_file, eventfd | core | core | core (shim maps `drm_syncobj_*` to core) | core | core | core |
+| KMS / atomic / vblank events | core | core + virtio backend | core + i915 display via `KmsOps` bridge | core + DC bridge | core + nouveau disp bridge | core + own backend |
+| BO create with placement | generic op | RESOURCE_CREATE(_BLOB) translates | `I915_GEM_CREATE_EXT` / `XE_GEM_CREATE` in Linux code | `AMDGPU_GEM_CREATE` in Linux code | `NOUVEAU_GEM_NEW` in Linux code | generic ioctl directly |
+| VM bind | generic op | n/a (host owns VA) | softpin in execbuf2 / `XE_VM_BIND` | `AMDGPU_GEM_VA` | `NOUVEAU_VM_BIND` | generic ioctl directly |
+| Submit | generic op | EXECBUFFER translates (virgl/venus stream) | `EXECBUFFER2` / `XE_EXEC` | `AMDGPU_CS` | `NOUVEAU_EXEC` | generic ioctl directly |
+| Command buffer content | opaque | virgl/venus protocol | Intel MI/3D packets + EU ISA | PM4 + GCN/RDNA ISA | NV class methods + SASS | own ISA |
+| Firmware | `fw.request` | none | DMC, GuC/HuC (Gen12+), GSC | PSP, SMU, MES, DMCUB, VCN | GSP-RM (Turing+) | own, open ABI |
+
+Honest limit: for linuxkpi drivers the vendor ioctls run **inside the Linux driver**, because Mesa's
+anv/radv/NVK speak exactly those. The core still owns everything a second process or the compositor can
+see (handles, dma-buf, fences, KMS), so wmd, wayd, Firefox and Task Manager see one model. The Linux DRM
+files that would duplicate the core (`drm_file.c drm_ioctl.c drm_gem.c drm_prime.c drm_syncobj.c drm_drv.c
+drm_vblank.c drm_mode_config.c drm_mode_object.c drm_auth.c drm_lease.c`, 12056 lines **[measured]**) are
+**not compiled**; the shim provides their API on top of `kernel/gfx/drm`. Pure helper libraries are
+compiled unmodified (table in section 5). This refines `docs/LINUXKPI-PLAN.md` section 7, which planned to
+compile the whole Linux DRM core.
+
+## 4. How others do it (research)
+
+| System | Route | Lesson for us |
+|---|---|---|
+| FreeBSD drm-kmod | Linux DRM drivers (i915, amdgpu, radeon) recompiled over linuxkpi in base; ported to Linux 6.12 LTS for 15.1, 6.13/6.14 in review; Xe not ported, RDNA4 missing, stability work on i915/amdgpu ongoing **[web]** | the route works for Intel+AMD on a non-Linux kernel, 1-2 LTS behind; new linuxkpi functions belong in the base, not in the driver package |
+| Haiku | NVIDIA open kernel module ported, NVK on top, Turing+ only, Vulkan only, alpha; RadeonGfx = own port of radv with own kernel bits; GL via Zink **[web]** | small team reaches NVIDIA Vulkan via a ported open driver + NVK; GL through Zink is the practical route |
+| Fuchsia Magma | own system driver (MSD) per GPU family + Vulkan client driver; msd-intel-gen (Gen9+), msd-arm-mali; Vulkan-centred, UMA-first **[web]** | the generic object model (buffers, contexts, command buffers, semaphores) is enough for a full Vulkan driver; vendor code = MSD + command content |
+| Redox | user-space GPU daemons, virtio-gpu 2D, first Intel modeset driver; Mesa backend still to do **[web]** | own drivers for foreign silicon stay at display level for years |
+| Asahi | own Rust kernel driver (uAPI merged in 6.15) + Mesa asahi GL / Honeykrisp Vulkan upstream since Mesa 25.1; M3/M4 no GPU yet **[web]** | a new GPU needs kernel driver + Mesa backend + years of reverse engineering; Rust drivers cannot be hosted by a C linuxkpi |
+| nouveau / nova / NVK | NVK conformant Vulkan 1.4 Maxwell+, GSP firmware gives reclocking on Turing/Ampere/Ada; Vulkan Video H.264 in Mesa 26.3 (Turing+); nova (Rust, GSP-only successor) still "not ready for end users" in Linux 7.x **[web]** | GA106 today = nouveau + GSP + NVK; nova later and only if Rust can be hosted |
+
+## 5. linuxkpi: what is missing for DRM drivers
+
+| API | Needed by | Shim today | Plan | Effort |
+|---|---|---|---|---|
+| dma-fence, fence array/chain, dma-resv, sync_file | all | none | clean-room shim, fences backed by the core's fence objects (Linux `drivers/dma-buf` is GPL: reimplement, 4751 lines of reference **[measured]**) | 4-6 pw |
+| dma-buf export/import | all | none | bridge to core PRIME / shm objects; VRAM BOs need dma-buf with device attach | 2-3 pw |
+| GEM object API | all | `drm_gem` in 4 files (bochs VRAM) | bridge to core handle table (section 3.2) | 3-4 pw |
+| TTM | amdgpu, nouveau, vmwgfx, xe | stub mentions | compile Linux `ttm` (9699 lines, GPL-2.0 OR/AND MIT **[measured]**) over shim mm (pages, WC/UC mapping, shrinker stub) | 2-3 pw |
+| drm_sched, drm_gpuvm, drm_exec, drm_buddy, drm_mm, drm_suballoc | amdgpu, nouveau, xe, panthor, v3d | none | compile unmodified (scheduler 2443, mem libs 5929 lines **[measured]**); needs real kthreads + workqueues | 2-3 pw |
+| KMS helpers (atomic helper, EDID, probe, fourcc, damage, bridge/panel) + `display/` (DP, HDMI, DSC, HDCP helpers) | all display code | subset for bochs | compile unmodified (33925 + 18122 lines **[measured]**); results land in core via `KmsOps` | 3-4 pw |
+| xarray, idr, ida, ww_mutex, rbtree, interval tree, rcu/srcu | all | none | clean-room (Linux lib is GPL) | 3-5 pw |
+| workqueue, kthread, hrtimer, completion, wait queue (real, not polled) | all | polled stubs (iwlwifi) | map to `sched` threads and timer wheel | 2-3 pw |
+| i2c core + algo-bit, DDC | i915, amdgpu, nouveau (HDMI/VGA ports) | none | shim i2c adapter registry (algo-bit 688 lines reference) | 1 pw |
+| pwm, backlight class | i915 (eDP), amdgpu (eDP) | none | shim class -> our backlight service (`/proc` + Settings) | 1 pw |
+| hdmi infoframes, audio component (HDA codec link) | i915, amdgpu | none | compile `drivers/video/hdmi.c` (1949 lines); component bridge to `kernel/drv/snd/hda` later | 1-2 pw |
+| request_firmware(_nowait) | all | 2 files (iwlwifi) | exists via `fw.request`; GPU packages pin blobs like `btfw.tsv` | S |
+| runtime PM, PM QoS, suspend/resume hooks | all | none | stubs first (always on), then S3 hooks (`tools/s3`) | 1-2 pw |
+| IOMMU / dma-mapping (`dma_map_sg`, coherent, swiotlb) | all | none | identity mapping first (no IOMMU), VT-d/AMD-Vi later | 1-2 pw |
+| ACPI (OpRegion/VBT, `_DSM`, video, ATIF/ATCS) | i915, amdgpu, nouveau | none | read-only exports from our ACPI tables | 2 pw |
+| mmu_notifier, userptr, shmem files | i915 userptr, amdgpu userptr | none | refuse userptr first (Mesa can live without), shmem over `unixsock` shm | 1-2 pw |
+| module loader | all | `MAX_FILE` 512 KiB, `MAX_MOD` 4 **[repo]** | 30 MB files, module-to-module links (drm helpers + driver), compressed packages | 2 pw |
+| Rust | nova, asahi, tyr | impossible | out of scope: Rust drivers are not portable through a C shim | - |
+
+Shared base for all four big drivers: ~550 closed API names, per-driver tails 250-400 names
+(`docs/LINUXKPI-PLAN.md` section 3: i915 918, amdgpu 841, xe 788, nouveau 641 closed names) **[repo]**.
+Base total (rows above): **30-45 pw** **[judgement]**, paid once.
+
+## 6. Decision matrix per vendor
+
+Options: **(a)** own native driver, **(b)** Linux DRM driver over linuxkpi, **(c)** mix.
+Linux line counts are C + headers in 6.12.101 **[measured]**; Mesa counts are Mesa 26.1.6 `src/` **[measured]**.
+
+| Vendor / devices | Linux driver size | (a) native effort | (b) linuxkpi effort (after base) | Decision | Mesa (Vulkan / GL) | Risk |
+|---|---|---|---|---|---|---|
+| **Intel** Gen7.5 (Dell HD 4600), Gen9.5 (HP HD 620), Gen12 (Surface 9a49), Xe/Arc | i915 396935 (display 175729, gt 93867); xe 87570 | Gen9 alone 30+ pw (MESA-INTEL), +Gen12 20-30, +Gen7.5 12-20, +Xe2 GuC 30+: **90-120 pw** | i915 tail **12-18 pw** (covers Gen7.5-Gen12, TGL via i915; xe needs force_probe on TGL **[web]**), xe tail 6-10 pw (Arc/Xe2+, no device) | **(c)**: native display stays as image/safe driver; engines + 3D only via i915 package; native engine work (r1120-r1123, r28/r119/r608/r808) stops | anv (Gen9+, 96244) / hasvk (Gen7-8, 41509); GL: zink, iris/crocus only as gated exception | medium: shim size, HP stability |
+| **AMD** GCN/RDNA, iGPU + dGPU | amdgpu 344644 + display 527000 + pm 177487 (+ 4.7 M lines generated register headers) | not feasible (>200 pw, PSP/SMU/MES handshakes) | tail **15-25 pw** | **(b)**, after a test device exists | radv (112605) / GL zink or radeonsi | medium-high: no device, firmware count 646 names |
+| **NVIDIA** GA106 (FLEI-ONE), Turing+ | nouveau 214372 | not feasible (>100 pw, GSP RPC + display) | tail **12-20 pw** incl. GSP-RM firmware | **(b)** nouveau + GSP now; nova only when it has a DRM uAPI and Rust hosting exists | NVK (32833) / GL zink | high: GSP firmware size and boot, no proprietary driver possible |
+| **virtio-gpu** (QEMU, crosvm) | 5757 | done (virgl), Venus = blob + context init: 3-5 pw | possible but GPL | **(a)** keep native | venus / GL virgl until venus is green, then zink | low |
+| **VMware / VirtualBox VMSVGA** | vmwgfx 46877 (GPL-2.0 OR MIT) | SVGA3D + vmwgfx uAPI by hand: 15-25 pw | tail **6-10 pw** | **(b)** vmwgfx package; native 2D stays in the image | GL svga (70365), no Vulkan (zink impossible) | medium: VBox 3D level of the host unverified (r927) |
+| **Hyper-V** | hyperv_drm 1163 | simple display 1-2 pw | - | **(a)** display only, CPU rendering | lavapipe / SWR | low (no 3D path for non-Windows guests) |
+| **ARM** Mali (panfrost 6274 / panthor 13363), Adreno (msm 103532), VideoCore (v3d 6210 + vc4 25237), Apple (Rust) | see left | - | 4-15 pw each | **(b)** after an arm64 port; Apple not possible (Rust) | panvk / turnip / v3dv; GL zink | n/a until arm64 runs on hardware |
+| **Own GPU** | - | native by definition (section 9) | not applicable | **(a)** on the generic core | own Mesa backend (recommended) | see section 9 |
+
+### 6.1 Why (c) for Intel, against `docs/gpu/MESA-INTEL.md` option A
+1. Four generations on the Boss's machines need four engine backends natively (ring buffer Gen7.5,
+   execlists Gen9/Gen12, GuC on Xe2+); i915 already contains all of them plus the workaround tables.
+2. The linuxkpi base (section 5) must be paid for AMD and NVIDIA anyway; Intel then costs only its tail.
+3. Native engine bring-up has not produced one engine pixel on the HP since 29.11. (r433); the
+   display path, which works, stays.
+4. Boss decision 15.11.2026: linuxkpi is the main way for real GPUs; MESA-INTEL deviated without a new
+   decision. Confirmation is requested as a need (section 12).
+
+## 7. Userspace: Mesa, loader, compositor
+
+- **Vulkan loader:** Khronos `libvulkan.so.1` (musl build) with ICD json files; our SWR ICD becomes one
+  ICD (`osum_swr_icd.json`, lowest priority) instead of being `libvulkan.so.1` itself. Firn's fUi loads
+  `libvulkan.so.1` already (`dynlib.open`) **[repo: GPU-OPTIONS section 1]**.
+- **GL:** Zink (53259 lines) over the hardware Vulkan driver; EGL + GBM from Mesa; Firefox WebRender
+  needs GL 3.2+/GLES 3.0 + dma-buf on Wayland **[repo: MESA-PLAN section 2]**. Exceptions (native GL
+  driver) only where a gate shows Zink is not usable: Haswell (hasvk is incomplete), VMs without Venus
+  (virgl), VMSVGA (svga). Boss decision requested.
+- **Packaging:** one Mesa build, split into store packages per driver (`mesa-common` = loader, EGL, GBM,
+  zink, NIR runtime; `mesa-intel`, `mesa-nvk`, `mesa-radv`, `mesa-venus`, ...), auto-installed together
+  with the kernel package by PCI id. Today: `mesa-virgl` only.
+- **wayd:** `zwp_linux_dmabuf_v1` v4 done; next `wp_linux_drm_syncobj_v1` (explicit sync, needs core
+  timeline syncobj: present) and `wp_presentation`. Format modifiers from the driver (tiled/compressed)
+  instead of LINEAR-only.
+- **Compositor:** wmd composes through fUi's Vulkan backend (Firn `lib/fui/gpu_vk.fi`) on the render node,
+  client buffers imported as dma-buf, scan-out through KMS atomic (direct scan-out of fullscreen
+  clients later). fUi blur/shadow/glass become shaders in fUi (one implementation for apps and
+  compositor). CPU painter stays as fallback per device. Retire `vgpu3dwm*` + `CP_GPU_*` after the gate.
+- **Video:** VA-API in Mesa covers radeonsi/nouveau/virgl; Intel needs `intel-media-driver` (not Mesa) or
+  Vulkan Video in anv; NVK has H.264 decode in Mesa 26.3 (Turing+) **[web]**. Plan: Vulkan Video first
+  (one API), VA-API only for Firefox if Vulkan Video is not used by it. Short stage G8.
+- **Multi-monitor / HDR:** KMS core already has multi-CRTC objects; Intel/AMD/NVIDIA drivers bring
+  multi-head and HDR metadata through atomic properties; wmd needs per-output scale + colour space.
+  Out of scope until G4 is green.
+
+## 8. Stage plan with gates
+
+Every stage: CPU path stays default; a boot word / per-PCI-id switch turns the GPU path on; each gate
+has a counter-proof (old kernel or mutant red).
+
+| Stage | Content | Gate + metric (counter-proof) | Effort |
 |---|---|---|---|
-| **S0** done | virgl composition in the kernel behind word `vgpu3dcomp`: 4 layers (2 opaque, 2 alpha), 24 frames of a moving window, textured quads + blend state, readback == CPU reference | `tools/vgpu3d/comp.sh` **19/0** incl. 3 counter-proofs; A/B in section 5 | done |
-| **S1a** | virtio-gpu uAPI in our DRM render node: RESOURCE_CREATE, TRANSFER_*, EXECBUFFER (virgl command stream from ring 3), WAIT, fences; backing = shm pages (scatter list) | `tools/drm/virtgpu.sh`: ioctl-level test in musl C; draw list == `vgpu3dcomp` result; counter-proof: bad resource id refused, closed fd reaps resources | 4-6 pw |
-| **S1b** | `wmd` composes through the render node (word `wmdgpu`, default off): window buffers = virgl resources, per frame one EXECBUFFER, scan-out = 3D resource | `tools/comp/gpucomp.sh`: desktop scene screenshot == CPU path (<= 2/channel, no blur), A/B guest cycles per frame while dragging a window **<= 1/10** of the CPU path, counter-proof `nogpucomp` | 3-4 pw |
-| **S1c** | Intel BCS opaque-blit offload for window interiors (BCS has no alpha blend **[memory]**; translucent chrome stays CPU). Needs r27/r433: one pixel proven on the HP first | `tools/intelgpu/hpselftest.sh` `blit_status 7`; HP A/B: CPU % while dragging (r806) | 3-4 pw + HP time |
-| **S1d** | Intel RCS textured quad + blend with a hand-assembled EU kernel (r28/r119/r608/r808): RCS context image (~22 pages), 3DSTATE_* encoders, PPGTT batches, PIPE_CONTROL/TLB flush | model gate (extends `intelgpu` rcs rows) then HP self-test: composed 4-layer scene == CPU reference on silicon | 8-12 pw |
-| **S1e** | Vblank IRQ and flip pacing (r29/r609); Dell HD 4600 (Haswell) is a separate port, **not before S1d works on the HP** | HP FRMCOUNT/FLIPCOUNT pacing; Dell: new gate | 2-3 pw; Dell 12-20 pw |
-| **S2** | fUi effects as shaders: separable blur (multi-pass draws), shadow, glass on virgl via TGSI; later the same SPIR-V through our ICD executor | `tools/comp/gpublur.sh`: start menu blur 640x416 == CPU blur (<= 2/channel), cold-blur frame <= 16 ms on a real GPU host; ICD parity diff 3.62 -> <= 1.0 (r33) | 3-4 pw (virgl); EU path in S1d |
-| **S3a** | Mesa `virgl` + EGL (Wayland platform) built for musl, `wayd` linux-dmabuf | `tools/gl/egl.sh`: `eglinfo` shows the virgl renderer, `es2gears`-like test 60 frames, readback == reference | 8-12 pw |
-| **S3b** | i915-compatible uAPI over our Gen9 driver + Mesa `iris` at the HP | `es2gears` on the HP, `GL_RENDERER` = Mesa Intel HD 620 | XL, 30+ pw (after S1d) |
-| **S4** | Firefox with `gfx.webrender.all` (virgl first, iris later) | `about:support` says WebRender (hardware); `fxscroll.sh` median **<= 16 ms**; F7 gates stay green; 1 h without crash | 4-6 pw per target |
+| **G0** done | DRM core, virtio-gpu uAPI, Mesa virgl, Firefox HW WebRender in QEMU, kernel-internal virgl compositor | drm, ext, atom, libdrm, virtgpu, deqp ratchet, fxgpu (software counter-proof), gpucomp 34/0 **[repo]** | done |
+| **G1** generic core | BO placement, VM, queue, submit, scheduler, fence objects in `kernel/gfx/drm`; virtgpu reimplemented as a compat family over it; reference backend `refgpu` (CPU-executed command stream, also the own-GPU simulator) | new `tools/drm/gpucore.sh` (musl C): bind/exec/fence/reset on refgpu, 0 leaked objects after close; virtgpu + deqp + fxgpu unchanged; counter-proofs: unbound VA faults, signalled fence before exec refused | 5-7 pw |
+| **G2** Vulkan in VMs + compositor on GPU | QEMU >= 9.2 + virglrenderer 1.x with Venus **[memory]** on the CI host (lavapipe host); virtgpu blob resources + CONTEXT_INIT (r958/r964); Khronos loader; wmd on fUi Vulkan; blur/shadow shaders; explicit sync in wayd | `vulkaninfo` shows Venus; desktop shot == CPU path (<= 2/channel); wmd guest CPU per frame <= 1/10 of CPU path while dragging; Firefox over zink-on-venus passes fxgpu; counter-proof `nogpucomp` | 10-14 pw |
+| **G3** linuxkpi DRM base | section 5 rows; proof vehicle = unmodified Linux virtio-gpu driver as **test-only** package (GPL, never shipped): same Mesa, same dEQP ratchet as the native family | dEQP totals lkpi == native (+-0), fxgpu green on lkpi, nm closure 0 undefined, counter-proofs: patched hash refused, missing symbol refused, native/lkpi owner switch | 30-45 pw |
+| **G4a** Intel HP (Gen9.5) | `lkpi-i915` + firmware (KBL DMC) store package, auto-bind 8086:5916, native display stands down (owner switch), Mesa anv + zink | QEMU: fake-id bind gate; HP via bridge: `vulkaninfo` anv, vkcube 60 fps at 1920x1080, dEQP-VK smoke subset, Firefox WebRender HW, `fxscroll` median <= 16 ms (today 36 ms), 1 h no hang; safe-mode GPU crumb proven | 12-18 pw |
+| **G4b** Intel Surface (Gen12 9a49) | same package, TGL DMC + GuC/HuC blobs; i915 (not xe) | same gate set on the Surface; scale-3 desktop frame time | 3-5 pw |
+| **G4c** Intel Dell (Gen7.5) | same package (HSW), hasvk + crocus decision by gate | vkcube or es2gears on the Dell | 4-6 pw |
+| **G5** NVIDIA FLEI-ONE (GA106) | `lkpi-nouveau` + GSP-RM blobs, KMS on 3440x1440, NVK + zink | FLEI-ONE: modeset native res, `vulkaninfo` NVK, vkcube, Firefox WebRender HW; counter-proof without GSP blob = display only | 12-20 pw |
+| **G6** VirtualBox / VMware | read-only VMSVGA 3D probe (r927), `lkpi-vmwgfx` + Mesa svga (GL only) | Boss VM: es2gears on svga; Hyper-V: simple display gate | 7-12 pw |
+| **G7** AMD | `lkpi-amdgpu` + firmware per ASIC, radv + zink | needs a device (section 12) | 15-25 pw |
+| **G8** video + Firefox polish | Vulkan Video decode (anv/NVK/radv), Firefox VA-API decision, multi-monitor via atomic | 1080p H.264 at < 20 % CPU on the HP; two outputs on FLEI-ONE | 6-10 pw |
+| **G9** ARM | panthor/panfrost, v3d/vc4, msm after an arm64 hardware port | per board | 15-25 pw (not counted) |
+| **G10** own GPU | section 9 | section 9 | section 9 |
 
-Order: S1a -> S1b -> S2 -> S3a -> S4(virgl) on QEMU; in parallel the HP line S1c -> S1d -> S1e -> S3b -> S4(iris). Every stage keeps the CPU path as default and as fallback (a word per stage), so a failing GPU never costs the desktop.
+Order: G1 -> G2 (QEMU, CI) and G3 (CI) in parallel -> G4a (HP) -> G4b (Surface) -> G5 (FLEI-ONE) ->
+G6 -> G4c (Dell) -> G7 (when a device exists) -> G8. Reason: HP and Surface are daily devices; FLEI-ONE is
+the Boss's PC and VM host; the Dell is the oldest; no AMD device exists.
 
-## 4. What is possible where
+**Effort total** for the Boss's devices (G1-G6, G4c, G8): **89-137 pw** **[judgement]**; with AMD (G7) and
+xe/Arc 110-172 pw; ARM and the own GPU come on top.
 
-| Target | Display today | GPU composition | Firefox hardware GL |
-|---|---|---|---|
-| QEMU virtio-gpu-gl (host GL; here llvmpipe on the build server, a real GPU on a dev machine) | virtio-gpu 2D | **yes, proven (S0)** | S3a via virgl (QEMU 7.2 + virglrenderer 0.10.4 here; Venus/Vulkan needs a newer QEMU **[memory]**) |
-| VirtualBox VMSVGA (the Boss's laptop, VBox 7.2.22 on Windows) | VMSVGA 2D (FIFO UPDATE/RECT_COPY/cursor); `vmsvga.fi` knows no 3D capability | **not yet.** SVGA3D exists in VirtualBox with "Enable 3D Acceleration" on VMSVGA (VBox 7.1 manual: Direct3D 9 for Vista/7 guests, D3D 11.0/11.1 for Windows 8+ guests depending on the host, marked experimental; 3D only with VMSVGA, not VBoxVGA) | no Mesa path unless the device offers guest-backed objects (vmwgfx/svga) **[memory]**; VirtualBox has no virgl |
-| HP (HD 620, Gen9.5) | native display | BCS blit after r27; RCS quad after S1d | needs S3b |
-| Dell (HD 4600, Haswell) | firmware framebuffer | none; separate Gen7.5 port | none before the HP works |
-| Boss PC (NVIDIA GA106), laptop FLEI-ONE (AMD) | firmware framebuffer / VM host | not planned (firmware, size) | not planned |
+## 9. Own GPU (later, own silicon)
 
-**VirtualBox, honest answer:** SVGA3D commands are possible in principle (define context/surface/shader, draw, present over the FIFO or command buffers; guest memory via GMR), but (a) our driver uses none of it today, (b) which level the host exposes (legacy DX9-class with SM2/3 shader bytecode, or DX10-class with DXBC shaders and guest-backed objects) is **unverified** and decides everything: legacy needs an SM2/3 shader assembler (our SPIR-V/SWR IR could target it), DX10-class needs DXBC (much larger), (c) the device is a private interface documented only by the VMware SVGA headers and the VirtualBox sources **[memory]**. Plan: step V0 (S, 1-2 days): read-only probe that prints `SVGA_CAP_3D`, `SVGA_REG_3D_HWVERSION` and the GB-object capability from the real VM (the `caps=` word already exists in the boot line) via `vbtest`; step V1 (L, 10-16 pw) only if V0 shows a usable level **and** S1b is green. Until then VirtualBox keeps the CPU path, made cheaper by reducing copies (wayd sub-surface blit: scroll 65 -> 36 ms).
+1. **No linuxkpi, no Linux driver.** The kernel driver is native Firn code that implements the generic core
+   (section 3.1) as a backend: BO placement in VRAM/system, VM page tables, queue rings or doorbells,
+   fence interrupts, reset, scan-out planes (KmsOps). Firmware, if any, gets an open, documented ABI.
+2. **The interface is the generic core, unchanged.** No own-GPU ioctl family beyond the generic one;
+   Intel/AMD/NVIDIA keep their Linux-compatible families only because Mesa needs them (section 3.2).
+3. **Userspace, two options:**
 
-## 5. Measured this round (S0, `tools/vgpu3d/comp.sh`)
-
-Scene: 512x256 target, 4 layers (opaque background, opaque window, translucent window alpha 160, window with alpha ramp), one window moves 4 px per frame for 24 frames, damage = old + new rectangle. QEMU 7.2.22 `virtio-gpu-gl-pci`, host GL = Mesa llvmpipe under Xvfb (CPU), KVM, 1 vCPU. Cycles are TSC cycles per frame.
-
-| Quantity (TSC cycles per frame) | Value |
-|---|---|
-| GPU result vs CPU reference after 24 frames | 131072 pixels, **0 above tolerance 2**, max channel diff 2 (host blend rounding) |
-| CPU path: compose the damage rectangle in the guest | ~6.3-7.6 M |
-| GPU path: guest CPU builds the draw list | ~16-20 k (**~350-440x less guest CPU**) |
-| GPU path: unfenced submit, round trip to QEMU | ~340-440 k |
-| GPU path: synced frame (submit + 1x1 readback, the host has really finished) | **~1.1 M** (about 6x faster than the CPU path, although the host GL is software llvmpipe) |
-| GPU path: fenced frame | ~22 M (constant: QEMU retires non-empty fences from a ~10 ms timer) |
-| Empty fenced submit | ~85-105 k (so the 22 M is polling, not rendering) |
-
-Reading: the GPU path removes almost all **guest CPU** work and is also faster in wall time to completion (synced), even with a CPU-based host GL; real GPU hosts must be measured on a dev machine (S1b gate runs on any host with GL). A client must not wait on a fence per frame in QEMU (10 ms quantum): S1b needs asynchronous fences or a poll-free completion (readback sync or fence callback). The CPU baseline is a straightforward scalar Firn loop plus `rep movs` for opaque rows, not the tuned `wm.fi` row routines, so the gain against `wm.fi` will be smaller.
-
-**Finding:** virglrenderer 0.10.4 **ignores the `alpha_blend` flag of `VIRGL_CCMD_BLIT`**: layers blitted with the flag came out as plain copies (pixel = source, alpha 0xA0 kept) with and without scissor. Alpha composition therefore uses draw calls (textured quad, blend state SRC_ALPHA/INV_SRC_ALPHA), which is also what Mesa-virgl will emit in S3a. Opaque layers could use blits.
-
-Pitfalls found (for the next worker): virgl resources are sampled in memory row order (no Y flip) when created without the Y_0_TOP flag; the kernel has no float support, so quad coordinates are built as IEEE bits from dyadic fractions (power-of-two layer and target sizes: `vgpu3dquad.f32_bits`); the cmd buffer holds 1016 dwords per SUBMIT_3D; a second virgl context needs its own handles (`vgpu3dcomp` uses ctx 2, `vgpu3d` ctx 1).
-
-## 6. Roadmap mapping (group GPU/Grafik)
-New items: r920 S0 (done), r921 S1a, r922 S1b, r923 S2, r924 S3a, r925 S3b, r926 S4, r927 V0 (VirtualBox probe), r928 Dell HD 4600 port.
-Existing items reused, not duplicated: r3 umbrella; r27/r433/r612/r805 = prerequisite of S1c; r806 = S1c; r28/r119/r608/r808 = S1d; r29/r609 = S1e; r611 = present through flip; r31 = DRM rest (needed by S1a); r32 = S3a/S3b/S4 (corrected: no i915 via linuxkpi); r33 = S2 ICD parity; r34 = virgl in QEMU; r35 = compositor leftovers; r713 = decided in section 2 (done).
-
-## 7. Stage 1 status (30.11.2026, worker gpu-compositor)
-
-| Step | State | Evidence |
+| | (A) own Vulkan driver from `lib/vulkan` | (B) own Mesa backend |
 |---|---|---|
-| S1b-1 compositor core in the kernel (word `wmdgpu`, default off) | **done** | `tools/gpucomp/run.sh` 14/0 **[measured]**: 5 window layers of odd sizes (one clipped, one moved through the left edge), 800x600, 480000 pixels GPU == CPU row copy, 0 differ, max channel diff 0; counter-proofs `wmdgpunoup`, `wmdgpushift`, 2D device, no word |
-| S1b-2 wmd observer on the live desktop (`wigapp=/bin/wmd,gpu=1`) | **done** | `tools/gpucomp/desktop.sh`: syscalls `CP_GPU_OPEN/FRAME/READ/STAT` (root, `WM_COMP`), shared window buffers attached as scatter-list backing, GPU picture == wmd software composition on the judged client interiors (opaque pixels below the caption band): 0 differ over 70 cycles, 17.3 M pixels judged, largest area 459136 px (file manager open); controls noup 780804 and shift 1130181 differing pixels, no word: `CP_GPU_OPEN` refused |
-| S1b-3a damage-driven upload (boxes instead of whole layers) | **done** | `tools/gpucomp/run.sh` 20/0 **[measured]**: two odd-sized repainted rectangles uploaded as boxes (offset + stride) == CPU reference, 0 differ; word `wmdgpunodmg` leaves 4714 pixels stale; `desktop.sh` section 1: 0 differ over 17.8 M judged pixels, uploads sent 3.7 % of the bytes a per-frame full upload would send; baseline word `wmdgpufull` (old behaviour) also exact |
-| S1b-3b alpha blend of window layers | **done** (boot probe) | probe phase `alpha`: ramp 0..254 over 120000 pixels == CPU blend, max channel diff 1 (tolerance 2); the same layer drawn with the copy state leaves 91053 pixels wrong. Live desktop never sets the flag yet (r935 note) |
-| S1b-3c compose only the damaged area, S1b-3d present through scan-out + async fence, S1b-3e chrome/shadow as textures | open | roadmap r936, r937, r938 (r932 stays the umbrella) |
+| Reuse | `lib/vulkan` 2893 + SWR 1589 + SPIR-V 3682 lines (fragment only, no loops/UBO/compute) **[measured]** | Mesa `vulkan/runtime` 58466, `wsi` 19883, `util` 7649, NIR 160483, SPIR-V->NIR 29487, zink 53259 lines **[measured]** unchanged |
+| Must write | full SPIR-V front-end + optimiser, ISA compiler, Vulkan 1.3 runtime, WSI, GL on top | winsys on the generic uAPI (3-5k lines), Vulkan driver (comparable: asahi 21450, nouveau 32833, panfrost 37835), NIR->ISA backend (asahi 19401, broadcom 20058, panfrost 53477) **[measured]** |
+| Effort to Vulkan 1.3 + GL | 150-250 pw | 60-100 pw |
+| GL | Zink needs a near-complete Vulkan 1.2+ anyway | Zink for free |
+| Language | Firn | C/Rust inside Mesa (upstreamable) |
+| Verdict | only as CPU reference | **recommended** |
 
-Measured (QEMU KVM, host GL = llvmpipe, 1 vCPU), TSC cycles per frame: wmd row copy (`fui.comp.copy_row`) 525-590 k; GPU command build in the guest 22-24 k (**~22-26x less guest CPU**); GPU submit round trip 331-443 k; GPU frame complete on the host (synced) 2.0-2.3 M, i.e. **slower than the CPU copy in wall time** because the host renders in software and the readback syncs; live desktop: `CP_GPU_FRAME` incl. full upload of 2 layers and sync median 13.1 M cycles vs wmd CPU compose 1090 us. A real GPU host is needed for a wall-time verdict.
+   `lib/vulkan` stays as CPU fallback ICD and as pixel oracle for the own backend.
+4. **Before silicon:** `refgpu` from G1 is extended to execute the own ISA on the CPU (or as a QEMU device
+   model), so kernel backend, winsys and Mesa backend are gated in CI years before hardware.
+5. **Hardware wishes that keep the stack small:** per-process page tables (4-level, 4 KiB + 64 KiB pages),
+   memory-write fences + MSI-X, user-mode queues with doorbells, engine reset per queue, KMS-like display
+   engine with planes, no mandatory firmware or an open one, IOMMU-friendly DMA.
 
-Limits found: (1) only opaque copy; client pixels with alpha != 255 are blended by the kernel, so judged pixels are restricted to alpha 255; chrome, shadows and the caption strip stay CPU in wmd. (2) wmd's CPU observer compares against `/dev/fb`; with a virtio-gpu scanout this oracle was red for chrome windows (not caused by `wmdgpu`), therefore the GPU judge compares against wmd's own software composition `sb`. (3) The command buffer holds 254 backing runs, a window buffer with more physical runs is refused (`ST_FAILS`).
+## 10. Testbeds
 
-## 8. Damage-driven upload and alpha (30.11.2026, worker gpu-compositor-2)
-
-How it works: clients tell the window manager what they drew (`WM_DAMAGE` rectangle, `WM_FLUSH` whole window). `wmcpath.damage_rect` and `wmcpath.flush_win` note this per window index in `vgpu3dwmdmg` (union rectangle or "full", all under the `L_GUI` lock of `sys_wm`, so no atomics). `CP_GPU_FRAME` calls `sysgpu.refresh` per listed layer: a freshly bound layer is uploaded whole, otherwise only the noted box goes through `TRANSFER_TO_HOST_3D` (`vgpu3dwmres.transfer_box`: box x/y/w/h, offset = (y * width + x) * 4, stride = width * 4). A window that only moves is not content damage (`move_win` calls `damage_win`, which is not hooked): zero upload while dragging.
-
-Measured (QEMU KVM, host GL = llvmpipe, 1 vCPU):
-
-| Quantity | Value |
-|---|---|
-| Boot probe: bytes of two box uploads vs two full layers | 18856 of 705148 (2.7 %) |
-| Boot probe: cycles of the two box uploads vs the two full uploads | 370700 vs 3242712 (8.7x less) |
-| Live desktop, 70 cycles: bytes sent vs full layers every frame | 15.8 M of 430.7 M (3.7 %, 76 uploads; first run 15.8 M of 426.4 M) |
-| Live desktop: `CP_GPU_FRAME` median incl. host sync, damage-driven vs `wmdgpufull` | 4.3 M vs 13.8 M cycles (3.2x faster); first run 4.6 M vs 18.3 M (4.0x); host is llvmpipe, runs share the server |
-| Live desktop: all upload cycles over the 70 cycles | 75 M vs 707 M (first run 69 M vs 1033 M) |
-| Judge (GPU == wmd software composition, opaque client interiors) | 0 differ in all four positive runs (17.8-19.1 M pixels each) |
-| Controls | `wmdgpunodmg`: 14759 / 15289 stale pixels; `wmdgpunoup` 780748; `wmdgpushift` 1579727 |
-
-Pitfalls for the next worker: (1) a content writer that neither calls `damage_rect` nor `flush_win` leaves the GPU layer stale (kernel `fill`/`text` need the app's `WM_FLUSH`; kernel-drawn terminal windows are not shm layers). The judge catches this only while the scripted desktop changes the pixels, so new window kinds need a desktop run. (2) `ITEM_ALPHA` is bit 32 of the slot word of a compose item; the slot mask is 32 bits. (3) `vgpu3dwmtest` now only holds the fixtures and the scene phase; the damage and alpha phases live in `vgpu3dwmdmgtest`, the entry point in `vgpu3dwmprobe` (no import cycle). (4) `desktop.sh` takes `GPUCOMPDESK_SECTIONS="gl nodmg ..."` to run sections in parallel heavy jobs.
-
-## 9. Damage-limited composition and scan-out present (30.11.2026, worker gpu-stufe-1b)
-
-| Step | State | Evidence |
+| Bed | What it proves | Limits |
 |---|---|---|
-| r936 compose only the damaged box | **done at probe level, live path opt-in and open** | `tools/gpucomp/run.sh` 34/0 **[measured]**. `vgpu3dwm.compose_box` clips every quad to the box (`vgpu3dwmclip`) and skips the CLEAR when one opaque layer covers the box; otherwise it falls back to the full composition (counter `fallback`). Probe: 9435 pixels composed instead of 719440 (76x fewer), result == CPU reference exactly; two box frames synced 1.02 M vs full frame 2.13 M cycles (3.3x under load). Controls: `wmdgpuclipbad` (box 2 px short) leaves 400 stale pixels; `wmdgpunoclip` composes 1438880 pixels, 0 box frames |
-| r936 live desktop (`sysgpudmg` tracker: content damage, geometry old+new, order change = full frame, idle frames skipped) | **opt-in word `wmdgpuclip`, not exact yet** | 70 cycles: 5.70 M composed pixels vs 103.97 M with a full composition per frame (18x fewer); median frame 2.12 M vs 3.85 M cycles. But 33.4-33.5k pixels differ in 3 of 70 cycles (a ~11.1k px popup at 1100,60: gpu #F1F5F9, wmd #FFFFFF); reproduced in two runs, the full-composition baseline had 0. Default `wmdgpu` therefore composes fully each frame as before; roadmap r950 |
-| r937 present through the scan-out | **protocol done, async fence open** | word `wmdgpuscanout`: `vgpu3dwmpresent` sends SET_SCANOUT(resource 0x50) once and RESOURCE_FLUSH per frame instead of the 1x1 readback sync. Host trace (`-trace virtio_gpu_cmd_set_scanout/res_flush`) proves the bind and 9 flushes equal to the guest's 9 presents; target unchanged (bad=0). Counter-proof `wmdgpupresentbad` binds 0x7777: the trace shows it. **QEMU 7.2.22 + virglrenderer 0.10.4 accept an unknown resource id silently** (response OK), so the control is read at the host trace, not at the response. Present is **not cheaper** than the readback sync on this llvmpipe host (5.2 M vs 0.78 M, 12.4 M vs 5.9 M under load, 1.2 M vs 1.9 M in a third run: the flush makes the host redraw its window); a real GPU host must measure it. Async fences need a multi-slot command ring in `vgpu.fi` (`command_rsp` spins on one buffer pair): roadmap r951 |
-| r938 chrome/shadow as textures | **not started** | design in roadmap r952 |
+| QEMU 7.2.22 virtio-vga-gl, virglrenderer 0.10.4, llvmpipe under Xvfb (today) | G0/G1/G3 correctness, dEQP ratchet, Firefox, compositor | no Vulkan (Venus needs newer QEMU/virglrenderer), no timing truth (CPU host GL) |
+| QEMU >= 9.2 + Venus (G2, to build; version **[memory]**, verify) | Vulkan stack, zink, compositor on Vulkan | same timing limit |
+| QEMU fake PCI ids (like `fakewlan fakequ`) | store auto-bind, owner switch, firmware serving for i915/nouveau/amdgpu packages | no real engine |
+| HP / Surface / Dell / FLEI-ONE via bridge | real bring-up and timing | one-shot trial boots, safe-mode GPU crumb (r1341), serial + `/proc/gpu`; every test needs the device online |
+| Boss VM (VirtualBox 7.2.22 on FLEI-ONE) | VMSVGA 3D (G6) | 3D level of the host unknown until r927 |
 
-Pitfalls: (1) `compose_box` without CLEAR is only valid when an opaque layer covers the box; the live list holds window client areas only, so moves and closes mostly take the fallback. (2) `vgpu3dwm.fi` is 480 lines: split (roadmap r953). (3) The desktop gate has sections `clip` and `clipbad` (opt-in, `GPUCOMPDESK_SECTIONS=clip`) for r950; they are not in the default list.
+## 11. Risks
 
-r950 diagnosis (30.11.2026, worker gpu-r950): the bad frames are event frames only. In 4 diagnosed clip runs every failing frame (3 per run) had two damage boxes (widget box 1092,16-1264,140 plus a second box); 6 of 10 two-box frames failed, 0 of about 130 one-box frames. The differing pixels always lie in x 1092-1263, y 60-139 (the RAM and CPU widget cards of the desktop window, id 10): GPU shows #F1F5F9 (the wallpaper gradient colour under the cards), the shared buffer read right after the frame and wmd's software composition show white. Upload count and bytes (2 uploads, 86072 bytes) and the boxes are identical in failing and passing two-box frames; the next frame is correct again. Ruled out by measurement: (1) vertex buffer overwrite between boxes (per-frame distinct VBO offsets, 12288-byte buffer: still 3 bad frames); (2) the wallpaper flush before the widget paint (`fleck` without flush in shared mode: still 3 bad); (3) a short client repaint race (judge retry after 60 ms with a fresh software composition: the second GPU frame is skipped, the stale region stays until the next damage note). `wmdgpufull` also showed one 68-pixel mismatch in one run, so the judge is exposed to client repaint timing in every mode. Open: log `wmcpath.damage_rect`/`flush_win` notes against `vgpu3dwmdmg.take` around the event frame (patch with the per-frame window list, box list and pixel probe: reports/w-gpu-r950-diag.patch in the project knowledge base).
+| Risk | Effect | Mitigation |
+|---|---|---|
+| linuxkpi base larger than estimated (locking, RCU, MM corners) | G3 slips | proof vehicle first (virtio-gpu, 5757 lines); lockdep-lite gate; one LTS pin (6.12) |
+| Hangs instead of crashes on real silicon | lost device time | trial boots, GPU crumb in safe mode, hang logger, CPU path default |
+| Licences (dma-buf, drm core parts GPL) | shipping | clean-room shim for GPL parts; ship only MIT/dual driver code; GPL-only drivers (virtio, v3d) test-only |
+| Firmware redistribution (GSP, AMD) | packages | linux-firmware licences per blob in `sources.tsv`, pinned hashes |
+| Rust-only drivers (nova, asahi, tyr) | future NVIDIA/Apple/Mali paths | stay on nouveau/panthor; revisit when the kernel can host Rust drivers |
+| Version drift (6.12 -> later) | new GPUs (RDNA4, Xe2) need newer Linux | update per LTS as FreeBSD does; xe tail later |
+| No AMD device, no CI GPU | untested code | AMD only after a device exists; CI proves correctness only |
+
+## 12. Open Boss decisions (also as project needs)
+
+1. Intel engines natively or via i915/linuxkpi? Recommendation: i915 via linuxkpi, native display stays.
+2. AMD: wait for a device, or get one for testing? Recommendation: wait (no device among the Boss's machines).
+3. GL only through Zink, or native GL drivers as gated exceptions (Haswell, VMs, VMSVGA)? Recommendation: exceptions allowed.
+4. Own GPU userspace: own Mesa backend or own Vulkan driver from `lib/vulkan`? Recommendation: Mesa backend.
+
+## 13. How the numbers were taken
+
+- Linux 6.12.101 tree `/root/lkpi-src/tree612/linux-6.12.101`: `find <dir> -name '*.[ch]' | xargs cat | wc -l`;
+  SPDX via `grep -rhoE 'SPDX-License-Identifier: ...'`.
+- Mesa: `/root/fremdquellen/mesa-26.1.6.tar.xz` unpacked into `mktemp -d`, `.c .h .cpp .rs .py` lines per dir.
+- osum: same `wc -l` over `*.fi` / `*.c` / `*.h` on main a3e4dd404; shim API presence by `grep -rl`.
+
+## 14. Sources (read 10.12.2026)
+
+- FreeBSD status report DRM drivers Q2 2026: https://www.freebsd.org/status/report-2026-04-2026-06/drm-drivers/ ; drm-kmod: https://github.com/freebsd/drm-kmod
+- Haiku NVIDIA port: https://www.theregister.com/2025/03/28/haiku_linux_foss_nvidia_drivers/ , https://hackaday.com/2026/07/12/porting-the-nvidia-gpu-driver-to-haiku-for-3d-acceleration/
+- Fuchsia Magma: https://fuchsia.dev/fuchsia-src/concepts/graphics/magma/design , porting guide https://fuchsia.googlesource.com/fuchsia/+/main/docs/development/graphics/magma/concepts/porting.md
+- Redox graphics: https://doc.redox-os.org/book/ch04-09-graphics-windowing.html , Intel modeset: https://www.osnews.com/story/143952/redox-takes-first-baby-steps-towards-a-modesetting-driver-for-intel-graphics/
+- Asahi: https://asahilinux.org/2026/02/progress-report-6-19/ , https://phoronix.com/news/apple-m3-linux-boot-to-kde
+- NVK: https://docs.mesa3d.org/drivers/nvk.html , https://www.collabora.com/news-and-blog/news-and-events/nvk-enabled-for-maxwell,-pascal,-and-volta-gpus.html , https://phoronix.com/news/NVK-Vulkan-Video-Mesa-26.3
+- Nova: https://rust-for-linux.com/nova-gpu-driver , https://www.phoronix.com/news/Nova-Driver-LPC-2026
+- Intel xe force_probe on Tiger Lake: https://github.com/NixOS/nixos-hardware/issues/1278 , https://dgpu-docs.intel.com/overview/supported-hardware/xe-driver-gpus.html
+
+## 15. Roadmap mapping (group GPU/Grafik, clean-up 10.12.2026)
+
+- New stage items: r1411 G1, r1412 G2, r1413 G3, r1414 G4a, r1415 G4b, r1416 G4c, r1417 G5, r1418 G6, r1419 G7,
+  r1420 G8, r1421 G9, r1422 G10. Each note lists the older items it absorbs (e.g. G1: r31, r958, r964, r963,
+  r951, r1032, r1039, r987; G2: r33, r34, r35, r974, r933, r993; G6: r927; G8: r809).
+- Closed as done (already on main): r921 (virtio-gpu uAPI), r924 (Mesa virgl + EGL + wayd dmabuf), r957 (Mesa build).
+- Merged: r32 (old stage 3-6 umbrella) and r928 (own Haswell port) removed, replaced by G3-G7 / G4c.
+- Parked in group "GPU/Grafik geparkt" until the Boss decides need 1 (section 12): native Intel engine work
+  r27 r28 r119 r433 r608 r611 r805 r806 r808 r925 r1120-r1123 r610, and the kernel-internal virgl compositor
+  r922 r923 r932 r938 r950 r952 r953.
+- Stays as native display / prerequisite: r29 r30 r609 r612 r694 r889 r1259 r1350 (native Intel display is the
+  safe fallback), dEQP items r1014-r1041, r960, r962, r973, r992.
+- Moved out of the group (not GPU): WLAN r465-r473 -> Netz/WLAN; r223 r253 r265 r389 r488 r599 r673 r674 -> UI;
+  r425 -> Store; r510 -> Speed; r840 r842 -> Store/OTA.
+- Boss needs: Intel via i915/linuxkpi, AMD test device, Zink exceptions, own-GPU userspace (section 12).

@@ -9,10 +9,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODDIR = os.path.join(HERE, "..", "module")
 sys.path.insert(0, MODDIR)
-from mkomod import ed25519_sign  # noqa: E402
+from mkomod import ed25519_sign, pubkey  # noqa: E402
+import signkey  # noqa: E402
 
-SEED_PATH = os.path.join(MODDIR, "verify.seed")
-PUB_PATH = os.path.join(MODDIR, "verify.pub")
 MAX_INF = 1536
 MAX_MATCH = 8
 MAX_FW = 4
@@ -147,8 +146,7 @@ def check(args):
         data = f.read()
     with open(inf + ".sig", "rb") as f:
         sig = f.read()
-    with open(PUB_PATH, "rb") as f:
-        pub = Ed25519PublicKey.from_public_bytes(f.read())
+    pub = Ed25519PublicKey.from_public_bytes(pubkey(signkey.read_seed(args.seed)))
     text = data.decode(errors="replace")
     problems = lint(text)
     try:
@@ -189,13 +187,14 @@ def main():
     b.add_argument("--requires", default="")
     b.add_argument("--no-requires", action="store_true")
     b.add_argument("--match", action="append", default=[])
-    b.add_argument("--seed", default=SEED_PATH)
+    b.add_argument("--seed", default=signkey.default_seed_path())
     b.add_argument("--bad-sig", action="store_true")
     b.add_argument("--tamper", action="store_true")
     b.add_argument("--garbage", action="store_true")
     b.add_argument("--no-module", action="store_true")
     c = sub.add_parser("check")
     c.add_argument("pkgdir")
+    c.add_argument("--seed", default=signkey.default_seed_path())
     args = ap.parse_args()
     if args.cmd == "build":
         build(args)

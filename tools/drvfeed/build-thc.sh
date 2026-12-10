@@ -13,7 +13,7 @@ usage() {
 OUTDIR=$1; shift
 VERSION=1
 RANK=10
-SEED="tools/module/verify.seed"
+SEED=$(python3 tools/module/signkey.py default-seed)
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -29,7 +29,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 OMOD="$WORK/intelthc.omod"
-bash tools/module/build.sh "$OMOD" --quelle module/thc/intelthc.fi --name intelthc --seed "$SEED"
+bash tools/module/build.sh "$OMOD" --source module/thc/intelthc.fi --name intelthc --seed "$SEED"
 
 python3 tools/drvstore/mkpkg.py build "$OUTDIR" \
     --name intelthc \

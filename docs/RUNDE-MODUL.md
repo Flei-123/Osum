@@ -38,7 +38,7 @@ herunterladen."*
 | `kernel/ps2m-aus.fi` | 346 | **der Stummel.** Dieselben 31 Ausfuhren wie `ps2m.fi`, kein Treiber darin |
 | `module/ps2maus.fi` | 219 | **das Modul.** Enthält eine Zeile Treiber: `import ps2m` |
 | `module/ps2maus-fremd.fi` | 187 | die Gegenprobe mit einem Namen, den der Kern nicht anbietet |
-| `tools/module/mkomod.py` | 257 | `.omod` bauen und signieren, samt allen kaputten Fassungen |
+| `tools/module/mkomod.py` | 257 | `.omod` bauen und signieren (`build`/`show`), samt allen kaputten Fassungen |
 | `tools/module/build.sh` | 95 | den Modulbaum zusammenstellen und übersetzen |
 | `tools/module/run.sh` | 381 | die Abnahme, zehn Abschnitte |
 | `tools/module/package.sh` | 117 | `.omod` → `.opk` → Speicher → Platte |
@@ -498,7 +498,9 @@ gefallen` (Lauf 2, ohne Abschnitt 10) bzw. der volle Lauf 3.
   „vulnerable driver blocklist"; Osum hat nichts.
 * **Der Schlüssel dieser Runde ist ein PRÜFSCHLÜSSEL** und liegt
   absichtlich im Repo (`tools/module/verify.seed`). Für eine Auslieferung
-  braucht es einen anderen, der nirgends eingecheckt ist.
+  braucht es einen anderen, der nirgends eingecheckt ist. (Erledigt
+  10.12.2026, r1423: Schlüssel rotiert, Seeds ausserhalb des Repos,
+  siehe docs/DRIVER-STORE.md §8.)
 
 **An der Messung:**
 
