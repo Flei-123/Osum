@@ -232,8 +232,8 @@ Order: G1 -> G2 (QEMU, CI) and G3 (CI) in parallel -> G4a (HP) -> G4b (Surface) 
 G6 -> G4c (Dell) -> G7 (when a device exists) -> G8. Reason: HP and Surface are daily devices; FLEI-ONE is
 the Boss's PC and VM host; the Dell is the oldest; no AMD device exists.
 
-**Effort total** for the Boss's devices (G1-G6, G4c, G8): **78-127 pw** **[judgement]**; with AMD (G7) and
-xe/Arc 99-162 pw; ARM and the own GPU come on top.
+**Effort total** for the Boss's devices (G1-G6, G4c, G8): **89-137 pw** **[judgement]**; with AMD (G7) and
+xe/Arc 110-172 pw; ARM and the own GPU come on top.
 
 ## 9. Own GPU (later, own silicon)
 
