@@ -155,6 +155,7 @@ wmutant nokeybytes wifi_dispatch.c "memcpy(key->key, stage->key, stage->len);" "
 wmutant nokeyidx wifi_dispatch.c "key->keyidx = stage->keyidx;" "key->keyidx = 1;"
 wmutant nostareset wifi_dispatch.c "memset(w->sta.priv, 0, sizeof(w->sta.priv));" "(void)w;"
 wmutant notxqreset wifi_dispatch.c "lkpi_txq_reset(w);" "(void)w;"
+wmutant only24ghz wifi_dispatch.c "NL80211_BAND_2GHZ, NL80211_BAND_5GHZ };" "NL80211_BAND_2GHZ };"
 wmutant norxstrip wifi_upcall.c "out[1] &= ~(u8)(IEEE80211_FCTL_PROTECTED >> 8);" "(void)out;"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

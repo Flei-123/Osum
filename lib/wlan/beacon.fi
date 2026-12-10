@@ -5,7 +5,7 @@ import libc.octets
 export {
     Network, network_new, zerlege, rssi_set, set_band,
     SELF_OPEN, SELF_WEP, SELF_WPA, SELF_WPA2, SELF_UEBERGANG,
-    SELF_WPA3, SELF_OWE,
+    SELF_WPA3, SELF_OWE, SELF_ENTERPRISE,
     CH_KEINE, CH_WEP40, CH_TKIP, CH_CCMP128, CH_WEP104, CH_BIP,
     CH_GCMP128, CH_GCMP256, CH_CCMP256,
     AKM_8021X, AKM_PSK, AKM_FT_8021X, AKM_FT_PSK, AKM_8021X_SHA256,
@@ -23,6 +23,8 @@ const SELF_WPA2: u64 = 3
 const SELF_UEBERGANG: u64 = 4 // WPA2 und WPA3 nebeneinander
 const SELF_WPA3: u64 = 5
 const SELF_OWE: u64 = 6
+// 802.1X/EAP only (no PSK or SAE suite). 8, not 7: netui uses 7 for "unknown".
+const SELF_ENTERPRISE: u64 = 8
 
 // Chiffren, IEEE 802.11-2016 Tabelle 9-131, OUI 00-0F-AC.
 const CH_KEINE: u64 = 0 // "nimm die Gruppenchiffre"
@@ -44,6 +46,9 @@ const AKM_8021X_SHA256: u64 = 5
 const AKM_PSK_SHA256: u64 = 6
 const AKM_SAE: u64 = 8
 const AKM_FT_SAE: u64 = 9
+const AKM_SUITE_B: u64 = 11
+const AKM_SUITE_B_192: u64 = 12
+const AKM_FT_8021X_SHA384: u64 = 13
 const AKM_OWE: u64 = 18
 
 const PMF_NEIN: u64 = 0
@@ -121,6 +126,11 @@ fn akm_rang(a: u64) -> u64 {
     return 0
 }
 
+fn is_8021x_akm(a: u64) -> bool {
+    return a == AKM_8021X || a == AKM_FT_8021X || a == AKM_8021X_SHA256
+        || a == AKM_SUITE_B || a == AKM_SUITE_B_192 || a == AKM_FT_8021X_SHA384
+}
+
 // ==================================================================
 // DAS RSN-ELEMENT, IEEE 802.11-2016 9.4.2.25
 // ==================================================================
@@ -188,6 +198,7 @@ fn rsn_zerlege(nz: *mut Network, p: u64, n: usize) -> bool {
     var hat_sae: bool = false
     var hat_psk: bool = false
     var hat_owe: bool = false
+    var has_8021x: bool = false
     i = 0
     while i < an {
         let a: i64 = waehler(p, at + i * 4, 0, 0x0F, 0xAC)
@@ -197,6 +208,7 @@ fn rsn_zerlege(nz: *mut Network, p: u64, n: usize) -> bool {
             if av == AKM_PSK || av == AKM_PSK_SHA256
                 || av == AKM_FT_PSK { hat_psk = true }
             if av == AKM_OWE { hat_owe = true }
+            if is_8021x_akm(av) { has_8021x = true }
             let r: u64 = akm_rang(av)
             if r > abest {
                 abest = r
@@ -230,6 +242,9 @@ fn rsn_zerlege(nz: *mut Network, p: u64, n: usize) -> bool {
         } else {
             if hat_sae {
                 (*nz).sicherheit = SELF_WPA3
+            } else if has_8021x && !hat_psk {
+                // A PSK attempt on an EAP-only network can never succeed.
+                (*nz).sicherheit = SELF_ENTERPRISE
             } else {
                 (*nz).sicherheit = SELF_WPA2
             }

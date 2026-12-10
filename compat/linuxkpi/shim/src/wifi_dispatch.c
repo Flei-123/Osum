@@ -102,22 +102,33 @@ static int op_remove_interface(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
-static void fill_scan_request(struct lkpi_wifi_hw *w)
+/* Bands a full scan covers. 6 GHz is left out on purpose: mac80211 only scans it with the cfg80211
+ * 6 GHz parameters (co-located AP list, PSC rules), which the shim does not build; AX201 has no 6 GHz. */
+static const enum nl80211_band scan_bands[] = { NL80211_BAND_2GHZ, NL80211_BAND_5GHZ };
+
+static void add_band_channels(struct cfg80211_scan_request *req, struct ieee80211_supported_band *band)
 {
-	struct ieee80211_supported_band *band = w->wiphy->bands[NL80211_BAND_2GHZ];
-	struct cfg80211_scan_request *req = &w->scan.request.req;
 	int i;
 
-	memset(&w->scan, 0, sizeof(w->scan));
-	req->wiphy = w->wiphy;
-	req->wdev = &w->wdev;
-	if (!band)
-		return;
-	for (i = 0; i < band->n_channels && req->n_channels < LKPI_SCAN_CHANNELS; i++) {
+	for (i = 0; band && i < band->n_channels && req->n_channels < LKPI_SCAN_CHANNELS; i++) {
 		if (band->channels[i].flags & IEEE80211_CHAN_DISABLED)
 			continue;
 		req->channels[req->n_channels++] = &band->channels[i];
 	}
+}
+
+/* Like mac80211 with SINGLE_SCAN_ON_ALL_BANDS (iwlmvm sets it): one request over every enabled channel.
+ * Scanning only 2.4 GHz hid every 5 GHz network, e.g. most phone hotspots. */
+static void fill_scan_request(struct lkpi_wifi_hw *w)
+{
+	struct cfg80211_scan_request *req = &w->scan.request.req;
+	unsigned int b;
+
+	memset(&w->scan, 0, sizeof(w->scan));
+	req->wiphy = w->wiphy;
+	req->wdev = &w->wdev;
+	for (b = 0; b < sizeof(scan_bands) / sizeof(scan_bands[0]); b++)
+		add_band_channels(req, w->wiphy->bands[scan_bands[b]]);
 }
 
 static int op_hw_scan(struct lkpi_wifi_hw *w)
