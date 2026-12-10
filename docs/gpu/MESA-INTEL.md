@@ -1,5 +1,8 @@
 # Mesa on Intel GPUs (iris for the HP, crocus for the Dell)
 
+**Superseded decision (10.12.2026):** `docs/GPU-PLAN.md` v3 section 6.1 moves Intel engines and 3D to Linux i915
+over linuxkpi (native display stays); option A below is kept as history and register reference.
+
 Status 2026-12-03. Goal: desktop and GL apps render on the Intel GPU through Mesa
 instead of the CPU, on the HP (HD 620, Gen9.5 Kaby Lake) and the Dell (HD 4600, Gen7.5 Haswell).
 Tags: **[measured]** = checked with a tool in this repo or on this server, **[source]** = read in
