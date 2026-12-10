@@ -57,6 +57,8 @@
 struct dev_query { uint32_t vendor, device, va_bits, engines, family, pad, vms, queues, jobs, binds, bos, pad2; uint64_t pad3[2]; };
 struct bo_create { uint64_t size; uint32_t placement, flags, handle, pad; uint64_t offset; };
 struct vm_create { uint32_t flags, vm; };
+/* VM_DESTROY and QUEUE_DESTROY take the object id in the first word. */
+struct destroy_arg { uint32_t id, pad; };
 struct vm_bind { uint32_t vm, op, handle, pad; uint64_t bo_offset, va, range; };
 struct queue_create { uint32_t vm, engine_class, priority, queue; };
 struct queue_query { uint32_t queue, guilty, fault, completed; };
@@ -293,9 +295,9 @@ static void check_close_reaps(int fd)
 
 static void check_destroy(struct gpu *g, uint32_t q)
 {
-    struct vm_create v = { .vm = g->vm };
+    struct destroy_arg v = { .id = g->vm };
     CHECK("gc_vm_destroy_busy_refused", DIO(g->fd, GC_VM_DESTROY, &v) != 0 && errno == EBUSY, "errno=%d", errno);
-    struct queue_create qd = { .vm = q };
+    struct destroy_arg qd = { .id = q };
     CHECK("gc_queue_destroy", DIO(g->fd, GC_QUEUE_DESTROY, &qd) == 0, "errno=%d", errno);
     CHECK("gc_queue_destroy_twice_refused", DIO(g->fd, GC_QUEUE_DESTROY, &qd) != 0 && errno == ENOENT, "errno=%d", errno);
 }
