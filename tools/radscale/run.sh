@@ -25,8 +25,8 @@ shoot() {
     mkdir -p "$2"
     # The task manager's navigation table always has its current page selected (the installer
     # needs a target disk, which this kernel does not bring up). shape=osum is the product
-    # default (preset tageslicht); alltag alone would boot modern.shape. hold=no is no option:
-    # that guest ends by itself (exit 21) before the trace is read; wighalt keeps it up instead.
+    # default (preset tageslicht); alltag alone would boot modern.shape. wighalt keeps the guest
+    # up until the trace line is there.
     (cd "$1" && bash tools/alltag/build.sh "$2" mode=light shape=osum res="$4" uiscale="$3" uitrace=yes \
         "progs=desktop taskbar taskmgr" "waitfor=fuiscene: table-sel" \
         extra="wigapp=/bin/taskmgr wighalt=100") > "$2.log" 2>&1
