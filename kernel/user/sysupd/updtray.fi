@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/sysupd/updtray.fi -- the "update ready, restart needed" item of the tray.
+//
+// settingsd owns the update state (/system/sys.stand), so it publishes the item through the tray registry
+// (trayreg, the same road as xremote): present while a build is downloaded or staged, removed when none is.
+// The bar draws it (taskbar/paint/tbpupdate.fi marks this icon) and translates the `@key` texts below.
+import actwire
+import icons
+import trayreg
+import ulib
+
+export { sync }
+
+const POLL_MS: u64 = 10000
+const PHASE_MAX: u64 = 24
+
+static mut OWNER: [u8; 7] = "update\0"
+static mut P_SSTAND: [u8; 18] = "/system/sys.stand\0"
+static mut F_PHASE: [u8; 6] = "phase\0"
+static mut F_THERE: [u8; 6] = "there\0"
+static mut W_DOWNLOADED: [u8; 11] = "downloaded\0"
+static mut W_STAGED: [u8; 7] = "staged\0"
+// `@key:text` -> the bar looks the key up in the person's language and appends the text (the build number).
+static mut TIP_HEAD: [u8; 25] = "@settings.upd2.tray.tip:\0"
+static mut CMD_OPEN: [u8; 22] = "/bin/settings page=14\0"
+static mut NO_FIELD: [u8; 1] = "\0"
+static mut LABEL_RESTART: [u8; 27] = "settings.upd2.b.restartnow\0"
+static mut CMD_RESTART: [u8; 41] = "/bin/act call settings.update.sysrestart\0"
+
+static mut next_poll: u64 = 0
+static mut shown: bool = false
+static mut shown_there: [u8; 24] = [0 as u8; 24]
+static mut tip: [u8; 64] = [0 as u8; 64]
+
+fn read_field(field: u64, out: u64) -> bool {
+    return actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, field, out, PHASE_MAX)
+}
+
+fn restart_pending(there: u64) -> bool {
+    var phase: [u8; 24] = [0 as u8; 24]
+    let pp: u64 = (&phase[0 as usize]) as u64
+    *(there as *mut u8) = 0 as u8
+    if !read_field((&F_PHASE[0 as usize]) as u64, pp) {
+        return false
+    }
+    if !ulib.streq(pp, (&W_DOWNLOADED[0 as usize]) as u64) && !ulib.streq(pp, (&W_STAGED[0 as usize]) as u64) {
+        return false
+    }
+    return read_field((&F_THERE[0 as usize]) as u64, there)
+}
+
+fn publish(there: u64) -> bool {
+    ulib.strcpy((&tip[0 as usize]) as u64, (&TIP_HEAD[0 as usize]) as u64)
+    ulib.strcat((&tip[0 as usize]) as u64, there)
+    trayreg.begin((&OWNER[0 as usize]) as u64)
+    trayreg.put_num(icons.SETTINGS_UPDATES)
+    trayreg.put((&tip[0 as usize]) as u64)
+    trayreg.put((&CMD_OPEN[0 as usize]) as u64)
+    trayreg.put((&NO_FIELD[0 as usize]) as u64)
+    trayreg.put((&NO_FIELD[0 as usize]) as u64)
+    trayreg.put((&LABEL_RESTART[0 as usize]) as u64)
+    trayreg.put((&CMD_RESTART[0 as usize]) as u64)
+    return trayreg.commit()
+}
+
+// Called from the serve loop's idle turns; `now` in ms. Rewrites the registry only when the state changed.
+fn sync(now: u64) {
+    if now < next_poll {
+        return
+    }
+    next_poll = now + POLL_MS
+    var there: [u8; 24] = [0 as u8; 24]
+    let tp: u64 = (&there[0 as usize]) as u64
+    if restart_pending(tp) {
+        if shown && ulib.streq(tp, (&shown_there[0 as usize]) as u64) {
+            return
+        }
+        if publish(tp) {
+            shown = true
+            ulib.strcpy((&shown_there[0 as usize]) as u64, tp)
+        }
+        return
+    }
+    if shown && trayreg.drop((&OWNER[0 as usize]) as u64) {
+        shown = false
+    }
+}
