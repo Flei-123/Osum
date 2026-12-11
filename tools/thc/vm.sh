@@ -39,7 +39,7 @@ vm_files() { # pkgdir name -> image file list
 vm_part() {
     . tools/lib/qemu.sh
     osum_accel_waehlen thc
-    VM_PROGS="sh cat echo sleep drvctl"
+    VM_PROGS="sh cat echo sleep drvctl touchdemo"
     bash tools/thc/build.sh "$D/real" > "$D/build.txt" 2>&1 && ok "intelthc package builds, validates and bundles" || { bad "package build"; tail -5 "$D/build.txt"; return; }
     cp "$D/real/intelthc/intelthc.omod" "$D/intelthc.omod"
     mkdir -p "$D/bin" "$D/pk-in" "$D/pk-no"
@@ -58,6 +58,8 @@ drvctl match pci 8086:9a49
 echo ==INPUT==
 sleep 1
 cat /proc/inputdiag
+echo ==TOUCHEV==
+touchdemo
 echo ==UNLOAD==
 drvctl unload thcsim
 echo ==END==
@@ -78,11 +80,18 @@ vm_check() {
     hasnot "$f" "EXCEPTION" "input right: no kernel exception"
     has "$f" "drvstore: bind thcsim -> " "input right: store bound the module to the device"
     has "$f" "intelthc: touch id=7 mode=5" "descriptor answer scanned: touch report 7, mode report 5"
-    has "$f" "intelthc: dispatched frames=3 rc=0 events=3" "3 RX frames drained, none rejected, 3 pen events decoded"
+    has "$f" "intelthc: dispatched frames=11 rc=0 events=3 fingers=11" "11 RX frames drained, none rejected, 3 pen events and 11 finger records decoded"
     has "$f" "intelthc: bounds s=3 x=3 z=3" "k_input_touch rejects bad slot, coordinate and range"
     has "$f" "intelthc: ready" "module initialised and registered the poll hook"
     has "$f" "drv=thcsim src=store bind=bound" "/proc/drivers lists the package as bound"
-    has "$f" "hid keys=0 moves=2 wheels=0 touches=0 reports=3 drops=0" "3 pen events reached the input stack (hidin: 3 reports, 2 moves)"
+    has "$f" "hid keys=0 moves=10 wheels=0 touches=6 reports=10 drops=0" "pen and finger frames reached the input stack (hidin: 3 pen + 7 finger reports)"
+    has "$f" "touchdemo: ev t=1 slot=0 dev=1" "finger 1 of the heatmap sequence arrives as DOWN in slot 0 of /proc/touchev"
+    has "$f" "touchdemo: ev t=1 slot=1 dev=1" "finger 2 gets its own slot 1"
+    hasnot "$f" "touchdemo: ev t=1 slot=2 dev=1" "no phantom third contact (flicker grace and slot reuse rules hold)"
+    has "$f" "touchdemo: ev t=3 slot=0 dev=1" "finger 1 lifts: UP in slot 0"
+    has "$f" "touchdemo: ev t=3 slot=1 dev=1" "finger 2 lifts: UP in slot 1"
+    has "$f" "touchdemo: ev t=4 slot=255 dev=1" "finger moves became touch screen gestures (pointer emulation input)"
+    has "$f" "touchdemo: ev t=1 slot=0 dev=3" "the pen sample still arrives as a pen DOWN"
     has "$f" "intelthc: exit unreg=0" "unload unregisters the poll hook"
     has "$f" "pkg intelthc version=1 rank=10 sig=ok" "drvctl list shows the real package with a valid signature"
     local m; m=$(sed -n '/==MATCH==/,/==INPUT==/p' "$f")
@@ -90,4 +99,5 @@ vm_check() {
     has "$n" "intelthc: poll_reg=1 touch_rc=1" "without the input right poll_reg and k_input_touch are denied"
     has "$n" "hid keys=0 moves=0 wheels=0 touches=0 reports=0 drops=0" "without the input right no event reaches the input stack"
     hasnot "$n" "intelthc: ready" "without the input right the module does not claim to be ready"
+    has "$n" "touchdemo: events=0" "without the input right /proc/touchev stays empty"
 }

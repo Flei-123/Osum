@@ -204,14 +204,17 @@ def cases():
     case("X 3 16 0102030405", "X len=16 data=" + struct.pack("<II", 3, 5).hex() + "0102030405000000", "tx exactly fits")
 
     d = ipts_descriptor()
-    case("D " + d.hex(), "D touch=7 mode=5 meta=6", "descriptor scan finds touch/mode/meta report ids")
+    case("D " + d.hex(), "D touch=7 mode=5 meta=6 ids=7 is8=0", "descriptor scan finds touch/mode/meta report ids")
     other = hid_item(1, 0, 0x0D) + hid_item(2, 0, 0x04) + hid_item(0, 0xA, 1) + hid_item(1, 8, 1) + hid_item(2, 0, 0x42) + hid_item(0, 8, 2)
-    case("D " + other.hex(), "D touch=4096 mode=4096 meta=4096", "plain HID digitizer is not IPTS")
+    case("D " + other.hex(), "D touch=4096 mode=4096 meta=4096 ids= is8=0", "plain HID digitizer is not IPTS")
     scan_only = hid_item(1, 0, 0x0D) + hid_item(1, 8, 3) + hid_item(2, 0, 0x56) + hid_item(0, 8, 2)
-    case("D " + scan_only.hex(), "D touch=4096 mode=4096 meta=4096", "scan time without gesture data is not touch data")
+    case("D " + scan_only.hex(), "D touch=4096 mode=4096 meta=4096 ids= is8=0", "scan time without gesture data is not touch data")
     wide = hid_item(1, 0, 0xFF00, 2) + hid_item(1, 8, 9) + hid_item(1, 7, 8) + hid_item(1, 9, 2) + hid_item(2, 0, 0xC8) + hid_item(0, 0xB, 2)
-    case("D " + wide.hex(), "D touch=4096 mode=4096 meta=4096", "mode switch report must be one byte")
-    case("D " + d[:-1].hex(), "D touch=7 mode=5 meta=4096", "truncated descriptor stops cleanly")
+    case("D " + wide.hex(), "D touch=4096 mode=4096 meta=4096 ids= is8=0", "mode switch report must be one byte")
+    case("D " + d[:-1].hex(), "D touch=7 mode=5 meta=4096 ids=7 is8=0", "truncated descriptor stops cleanly")
+
+    two = d + hid_item(1, 8, 8) + hid_item(2, 0, 0x56) + hid_item(0, 8, 2) + hid_item(2, 0, 0x61) + hid_item(0, 8, 2)
+    case("D " + two.hex(), "D touch=7 mode=5 meta=6 ids=7,8 is8=1", "two touch data reports: both ids are accepted")
 
     s10 = [(1, 0, 0, 0, 100, 200, 0), (1, 1, 0, 0, 4800, 3600, 512), (1, 1, 1, 0, 9600, 7200, 1024), (0, 0, 0, 0, 10, 20, 0)]
     r = touch_report([sub_frame(0x10, [stylus_1_0(*s) for s in s10])])
