@@ -80,6 +80,15 @@ mutate sess_handle  session 's/ || lesmp.enc_handle(ev) != handle(s)//' oracle_s
 mutate sess_report  session 's/ss(s, S_REPLEN, r)/ss(s, S_REPLEN, 0)/' oracle_session
 mutate sess_forget  session 's/bond.remove(bond_buf(s), i)/ss(s, S_AWAIT, 0)/' oracle_session
 mutate sess_mapflag session 's/ss(s, S_FLAGS, sg(s, S_FLAGS) | F_MAP_READY)/ss(s, S_AWAIT, 0)/' oracle_session
+mutate sess_keymiss  session 's/if lesmp.enc_status(ev) == HCI_KEY_MISSING {/if false {/' oracle_session
+mutate sess_failkeep session 's/    if state(s) != ST_FAILED {/    if true {/' oracle_session
+mutate sess_encflag  session 's/        ss(s, S_FLAGS, sg(s, S_FLAGS) | F_ENCRYPTED)/        ss(s, S_AWAIT, 0)/' oracle_session
+mutate sess_clearfail session 's/    if state(s) == ST_FAILED {/    if false {/' oracle_session
+mutate ui_needhid    uistate 's/ \&\& st_blehid != 0 {/ {/' oracle_uistate
+mutate ui_needactive uistate 's/st_ble == BLE_ACTIVE \&\& //' oracle_uistate
+mutate ui_filter     uistate 's/return dev_has_name(i) \&\& dev_is_le(i)/return true/' oracle_uistate
+mutate ui_mine       uistate 's/return dev_is_bonded(i) || dev_is_connected(i) || dev_is_connecting(i)/return dev_is_connected(i) || dev_is_connecting(i)/' oracle_uistate
+mutate ui_bondline   uistate 's/d_flags\[slot as usize\] | F_BONDED | F_LE/d_flags[slot as usize]/' oracle_uistate
 mutate intel_align intel 's/if len % ALIGN == 0 {/if len % ALIGN == 7 {/' oracle_intel
 mutate intel_sig   intel 's/const SIG_OFF: u64 = 388/const SIG_OFF: u64 = 384/' oracle_intel
 mutate intel_boot  intel 's/octets.st8(pp, 3, RESET_BOOT_OPTION)/octets.st8(pp, 3, 0)/' oracle_intel

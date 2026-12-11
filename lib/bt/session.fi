@@ -13,7 +13,8 @@ export {
     OUT_NONE, OUT_ATT, OUT_SMP, OUT_HCI,
     init, begin, on_acl, on_enc_change, on_disconnect, state, handle, peer, atype, reason,
     out_kind, out_len, out_ptr, out_clear, bond_buf, load_bonds, take_new_bond, take_map_ready,
-    take_report, report_ptr, map_ptr, map_len, recon, hid_kind, forget_peer
+    take_report, report_ptr, map_ptr, map_len, recon, hid_kind, forget_peer, clear_failure, abort_stalled, busy,
+    is_encrypted, smp_state, smp_reason, gatt_state, gatt_error, gatt_mtu, gatt_chars, gatt_notify
 }
 
 const SESS_SIZE: u64 = 2560
@@ -41,6 +42,7 @@ const S_OUTK: u64 = 48
 const S_OUTL: u64 = 56
 const S_RECON: u64 = 64
 const S_REASON: u64 = 72
+const S_SEED: u64 = 96
 const O_PEER: u64 = 80
 const O_OWN: u64 = 88
 const O_SMP: u64 = 128
@@ -53,12 +55,16 @@ const O_ZERO: u64 = 2544
 
 const F_NEW_BOND: u64 = 1
 const F_MAP_READY: u64 = 2
+const F_ENCRYPTED: u64 = 4
+// HCI status "PIN or Key Missing": the peer lost its half of the bond.
+const HCI_KEY_MISSING: u64 = 0x06
 
 const OWN_ATYPE_PUBLIC: u64 = 0
 const REASON_NONE: u64 = 0
 const REASON_BAD_PAIRING: u64 = 1
 const REASON_ENCRYPT: u64 = 2
 const REASON_GATT: u64 = 3
+const REASON_TIMEOUT: u64 = 4
 const MIX_A: u64 = 0x9E3779B97F4A7C15
 const MIX_B: u64 = 0xBF58476D1CE4E5B9
 const MIX_C: u64 = 0x94D049BB133111EB
@@ -85,6 +91,14 @@ fn report_ptr(s: u64) -> u64 { return s + O_REP }
 fn map_ptr(s: u64) -> u64 { return gattmem.map_ptr(gatt_p(s)) }
 fn map_len(s: u64) -> u64 { return gattmem.map_len(gatt_p(s)) }
 fn hid_kind(s: u64) -> u64 { return hog.map_kind(map_ptr(s), map_len(s)) }
+fn is_encrypted(s: u64) -> bool { return (sg(s, S_FLAGS) & F_ENCRYPTED) != 0 }
+fn smp_state(s: u64) -> u64 { return lesmp.state(smp_p(s)) }
+fn smp_reason(s: u64) -> u64 { return lesmp.reason(smp_p(s)) }
+fn gatt_state(s: u64) -> u64 { return gattmem.state(gatt_p(s)) }
+fn gatt_error(s: u64) -> u64 { return gattmem.err(gatt_p(s)) }
+fn gatt_mtu(s: u64) -> u64 { return gattmem.mtu(gatt_p(s)) }
+fn gatt_chars(s: u64) -> u64 { return gattmem.nchars(gatt_p(s)) }
+fn gatt_notify(s: u64) -> u64 { return gattmem.enabled(gatt_p(s)) }
 
 fn out_clear(s: u64) {
     ss(s, S_OUTK, OUT_NONE)
@@ -159,6 +173,14 @@ fn fill_rand(s: u64, seed: u64) {
     }
 }
 
+fn start_pairing(s: u64, seed: u64) {
+    ss(s, S_RECON, 0)
+    fill_rand(s, seed)
+    lesmp.init(smp_p(s), s + O_RAND, OWN_ATYPE_PUBLIC, s + O_OWN, atype(s), s + O_PEER)
+    emit(s, OUT_SMP, lesmp.start(smp_p(s), out_ptr(s)))
+    set_state(s, ST_PAIRING)
+}
+
 fn begin(s: u64, link: u64, at: u64, peer_addr: u64, own_addr: u64, seed: u64) {
     out_clear(s)
     ss(s, S_HANDLE, link)
@@ -167,6 +189,8 @@ fn begin(s: u64, link: u64, at: u64, peer_addr: u64, own_addr: u64, seed: u64) {
     ss(s, S_REPLEN, 0)
     ss(s, S_RECON, 0)
     ss(s, S_REASON, REASON_NONE)
+    ss(s, S_FLAGS, sg(s, S_FLAGS) & (F_ENCRYPTED ^ 0xFFFFFFFF))
+    ss(s, S_SEED, seed)
     octets.copy(s + O_PEER, peer_addr, ADDR_LEN)
     octets.copy(s + O_OWN, own_addr, ADDR_LEN)
     let b: u64 = bond.find(bond_buf(s), at, peer_addr)
@@ -177,10 +201,7 @@ fn begin(s: u64, link: u64, at: u64, peer_addr: u64, own_addr: u64, seed: u64) {
         set_state(s, ST_ENCRYPT)
         return
     }
-    fill_rand(s, seed)
-    lesmp.init(smp_p(s), s + O_RAND, OWN_ATYPE_PUBLIC, s + O_OWN, at, s + O_PEER)
-    emit(s, OUT_SMP, lesmp.start(smp_p(s), out_ptr(s)))
-    set_state(s, ST_PAIRING)
+    start_pairing(s, seed)
 }
 
 fn drive(s: u64) {
@@ -276,12 +297,20 @@ fn on_enc_change(s: u64, ev: u64, n: u64) {
         return
     }
     let ok: bool = lesmp.enc_status(ev) == 0 && lesmp.enc_on(ev)
+    if ok {
+        ss(s, S_FLAGS, sg(s, S_FLAGS) | F_ENCRYPTED)
+    }
     if recon(s) {
         if ok {
             enter_discover(s)
             return
         }
+        // The peer forgot the bond (or was reset): drop ours and pair again on this link, like BlueZ.
         let _g: bool = forget_peer(s, atype(s), peer(s))
+        if lesmp.enc_status(ev) == HCI_KEY_MISSING {
+            start_pairing(s, sg(s, S_SEED) + 1)
+            return
+        }
         fail(s, REASON_ENCRYPT)
         return
     }
@@ -293,9 +322,32 @@ fn on_enc_change(s: u64, ev: u64, n: u64) {
     set_state(s, ST_KEYS)
 }
 
+// A failed session keeps its state after the link drops so the page can still say why; a new attempt clears it.
 fn on_disconnect(s: u64) {
     out_clear(s)
     ss(s, S_AWAIT, 0)
     ss(s, S_REPLEN, 0)
-    set_state(s, ST_IDLE)
+    ss(s, S_FLAGS, sg(s, S_FLAGS) & (F_ENCRYPTED ^ 0xFFFFFFFF))
+    if state(s) != ST_FAILED {
+        set_state(s, ST_IDLE)
+    }
+}
+
+// True while pairing, encryption or discovery still has work to do (the stall timer runs only then).
+fn busy(s: u64) -> bool {
+    let st: u64 = state(s)
+    return st >= ST_PAIRING && st <= ST_DISCOVER
+}
+
+// The peer stopped answering (SMP allows 30 s per request); fail the session so the link can be dropped.
+fn abort_stalled(s: u64) {
+    if busy(s) {
+        fail(s, REASON_TIMEOUT)
+    }
+}
+
+fn clear_failure(s: u64) {
+    if state(s) == ST_FAILED {
+        set_state(s, ST_IDLE)
+    }
 }

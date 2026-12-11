@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Settings Bluetooth page: power, scan, BLE connect/pair/disconnect/forget, and status feedback.
+// Settings Bluetooth page: power, scan, show-all filter, BLE connect/disconnect/forget, and status feedback.
+// The device rows live in settings/setbtlist.fi.
 import ulib
 import libc.text
 import libc.io
 import libc.octets
-import bt.bond
 import bt.uistate
 import msg
 import fuiscene
 import navview
+import settings.setbtlist
 import settings.setids
 import settings.setcore
 import settings.settok
 
 export { owns, load, tick, page, click, report_rects }
 
-const PCAP: u64 = 2048
-const LINE_SLOT: u64 = 96
+const PCAP: u64 = 4096
 const POLL_TICKS: u64 = 100
-// Buttons size to their label (any language); this only keeps very short ones from looking like chips.
-const ACTION_MIN_W: u64 = 64
+const SHOW_ALL_SIG: u64 = 0x5A5A5A5A
 
 const FB_NONE: u64 = 0
 const FB_ERR_CONNECT: u64 = 1
@@ -39,63 +38,40 @@ static mut k_empty: [u8; 25] = "settings.bluetooth.empty\0"
 static mut k_note: [u8; 24] = "settings.bluetooth.note\0"
 static mut k_none: [u8; 24] = "settings.bluetooth.none\0"
 static mut k_hint: [u8; 24] = "settings.bluetooth.hint\0"
-static mut k_connect: [u8; 27] = "settings.bluetooth.connect\0"
-static mut k_pair: [u8; 24] = "settings.bluetooth.pair\0"
-static mut k_disconnect: [u8; 30] = "settings.bluetooth.disconnect\0"
-static mut k_forget: [u8; 26] = "settings.bluetooth.forget\0"
-static mut k_connected: [u8; 29] = "settings.bluetooth.connected\0"
-static mut k_connecting: [u8; 30] = "settings.bluetooth.connecting\0"
 static mut k_pairing: [u8; 27] = "settings.bluetooth.pairing\0"
-static mut k_paired: [u8; 26] = "settings.bluetooth.paired\0"
+static mut k_show_all: [u8; 28] = "settings.bluetooth.show_all\0"
 static mut k_err_conn: [u8; 31] = "settings.bluetooth.err.connect\0"
 static mut k_err_pair: [u8; 28] = "settings.bluetooth.err.pair\0"
 static mut k_err_disc: [u8; 34] = "settings.bluetooth.err.disconnect\0"
 static mut k_err_fgt: [u8; 30] = "settings.bluetooth.err.forget\0"
 static mut k_err_cmd: [u8; 27] = "settings.bluetooth.err.cmd\0"
-static mut k_c_audio: [u8; 31] = "settings.bluetooth.class.audio\0"
-static mut k_c_phone: [u8; 31] = "settings.bluetooth.class.phone\0"
-static mut k_c_computer: [u8; 34] = "settings.bluetooth.class.computer\0"
-static mut k_c_input: [u8; 31] = "settings.bluetooth.class.input\0"
-static mut k_c_other: [u8; 31] = "settings.bluetooth.class.other\0"
-static mut k_c_unknown: [u8; 33] = "settings.bluetooth.class.unknown\0"
 
 static mut p_proc: [u8; 16] = "/proc/bluetooth\0"
 static mut p_ctl: [u8; 11] = "/dev/btctl\0"
-static mut p_bond: [u8; 12] = "/etc/btbond\0"
 static mut c_on: [u8; 10] = "power on\n\0"
 static mut c_off: [u8; 11] = "power off\n\0"
 static mut c_scan: [u8; 10] = "discover\n\0"
 static mut c_disc: [u8; 12] = "disconnect\n\0"
 static mut t_sep: [u8; 4] = " - \0"
-static mut t_gap: [u8; 3] = "  \0"
-static mut t_dbm: [u8; 5] = " dBm\0"
-static mut t_sp: [u8; 2] = " \0"
-static mut t_ble: [u8; 4] = "BLE\0"
 
-static mut pbuf: [u8; 2048] = [0 as u8; 2048]
-static mut bbuf: [u8; 328] = [0 as u8; 328]
+static mut pbuf: [u8; 4096] = [0 as u8; 4096]
 static mut cmd_buf: [u8; 48] = [0 as u8; 48]
-static mut dev_lines: [u8; 768] = [0 as u8; 768]
 static mut stat_text: [u8; 96] = [0 as u8; 96]
 static mut sig_v: u64 = 0
 static mut last_tick: u64 = 0
 static mut fb_v: u64 = 0
 static mut pair_pending: bool = false
 
+fn in_span(id: u64, first: u64, span: u64) -> bool {
+    return id >= first && id < first + span
+}
+
 fn owns(id: u64) -> bool {
-    if id == setids.K_BT_POWER || id == setids.K_BT_SCAN {
+    if id == setids.K_BT_POWER || id == setids.K_BT_SCAN || id == setids.K_BT_SHOWALL {
         return true
     }
-    if id >= setids.K_BT_CONN0 && id < setids.K_BT_CONN0 + setids.K_BT_CONN0_SPAN {
-        return true
-    }
-    if id >= setids.K_BT_PAIR0 && id < setids.K_BT_PAIR0 + setids.K_BT_PAIR0_SPAN {
-        return true
-    }
-    if id >= setids.K_BT_DISC0 && id < setids.K_BT_DISC0 + setids.K_BT_DISC0_SPAN {
-        return true
-    }
-    return id >= setids.K_BT_FORGET0 && id < setids.K_BT_FORGET0 + setids.K_BT_FORGET0_SPAN
+    return in_span(id, setids.K_BT_CONN0, setids.K_BT_CONN0_SPAN) || in_span(id, setids.K_BT_DISC0, setids.K_BT_DISC0_SPAN)
+        || in_span(id, setids.K_BT_FORGET0, setids.K_BT_FORGET0_SPAN)
 }
 
 fn append_cstr(dst: u64, cap: u64, at: u64, src: u64) -> u64 {
@@ -133,15 +109,6 @@ fn append_dec(dst: u64, cap: u64, at: u64, v: u64) -> u64 {
     return a
 }
 
-fn class_text(kind: u64) -> u64 {
-    if kind == uistate.KIND_AUDIO { return msg.get((&k_c_audio[0 as usize]) as u64) }
-    if kind == uistate.KIND_PHONE { return msg.get((&k_c_phone[0 as usize]) as u64) }
-    if kind == uistate.KIND_COMPUTER { return msg.get((&k_c_computer[0 as usize]) as u64) }
-    if kind == uistate.KIND_INPUT { return msg.get((&k_c_input[0 as usize]) as u64) }
-    if kind == uistate.KIND_OTHER { return msg.get((&k_c_other[0 as usize]) as u64) }
-    return msg.get((&k_c_unknown[0 as usize]) as u64)
-}
-
 fn feedback_text() -> u64 {
     if fb_v == FB_ERR_CONNECT { return msg.get((&k_err_conn[0 as usize]) as u64) }
     if fb_v == FB_ERR_PAIR { return msg.get((&k_err_pair[0 as usize]) as u64) }
@@ -149,53 +116,6 @@ fn feedback_text() -> u64 {
     if fb_v == FB_ERR_FORGET { return msg.get((&k_err_fgt[0 as usize]) as u64) }
     if fb_v == FB_PAIRING { return msg.get((&k_pairing[0 as usize]) as u64) }
     return msg.get((&k_err_cmd[0 as usize]) as u64)
-}
-
-fn dev_line_ptr(slot: u64) -> u64 {
-    return (&dev_lines[0 as usize]) as u64 + slot * LINE_SLOT
-}
-
-fn format_device(slot: u64) {
-    let dst: u64 = dev_line_ptr(slot)
-    var at: u64 = 0
-    if uistate.dev_has_name(slot) {
-        at = append_cstr(dst, LINE_SLOT, at, uistate.dev_name(slot))
-    } else {
-        at = append_cstr(dst, LINE_SLOT, at, uistate.dev_addr(slot))
-    }
-    if uistate.dev_kind(slot) != uistate.KIND_UNKNOWN {
-        at = append_cstr(dst, LINE_SLOT, at, (&t_gap[0 as usize]) as u64)
-        at = append_cstr(dst, LINE_SLOT, at, class_text(uistate.dev_kind(slot)))
-    }
-    if uistate.dev_has_rssi(slot) {
-        at = append_cstr(dst, LINE_SLOT, at, (&t_gap[0 as usize]) as u64)
-        at = append_cstr(dst, LINE_SLOT, at, uistate.dev_rssi(slot))
-        at = append_cstr(dst, LINE_SLOT, at, (&t_dbm[0 as usize]) as u64)
-    }
-    if uistate.dev_is_le(slot) {
-        at = append_cstr(dst, LINE_SLOT, at, (&t_gap[0 as usize]) as u64)
-        at = append_cstr(dst, LINE_SLOT, at, (&t_ble[0 as usize]) as u64)
-    }
-    if uistate.dev_is_connected(slot) {
-        let st_key: u64 = if_pairing_key()
-        at = append_cstr(dst, LINE_SLOT, at, (&t_gap[0 as usize]) as u64)
-        at = append_cstr(dst, LINE_SLOT, at, msg.get(st_key))
-    } else if uistate.dev_is_connecting(slot) {
-        at = append_cstr(dst, LINE_SLOT, at, (&t_gap[0 as usize]) as u64)
-        at = append_cstr(dst, LINE_SLOT, at, msg.get((&k_connecting[0 as usize]) as u64))
-    }
-    if uistate.dev_is_bonded(slot) {
-        at = append_cstr(dst, LINE_SLOT, at, (&t_gap[0 as usize]) as u64)
-        let _end: u64 = append_cstr(dst, LINE_SLOT, at, msg.get((&k_paired[0 as usize]) as u64))
-    }
-}
-
-fn if_pairing_key() -> u64 {
-    let bs: u64 = uistate.ble_state()
-    if bs >= uistate.BLE_PAIRING && bs <= uistate.BLE_DISCOVER {
-        return (&k_pairing[0 as usize]) as u64
-    }
-    return (&k_connected[0 as usize]) as u64
 }
 
 fn build_status() {
@@ -250,17 +170,14 @@ fn sync_async_feedback() {
 fn load() -> bool {
     let pn: u64 = read_file_into((&p_proc[0 as usize]) as u64, (&pbuf[0 as usize]) as u64, PCAP - 1)
     octets.st8((&pbuf[0 as usize]) as u64, pn, 0)
-    let bn: u64 = read_file_into((&p_bond[0 as usize]) as u64, (&bbuf[0 as usize]) as u64, bond.BOND_SIZE)
-
-    uistate.parse((&pbuf[0 as usize]) as u64, pn, (&bbuf[0 as usize]) as u64, bn)
+    uistate.parse((&pbuf[0 as usize]) as u64, pn)
     sync_async_feedback()
     build_status()
-    var i: u64 = 0
-    while i < uistate.count() {
-        format_device(i)
-        i = i + 1
+    setbtlist.rebuild()
+    var sig: u64 = uistate.signature((&pbuf[0 as usize]) as u64, pn) ^ (fb_v * 1000003)
+    if setbtlist.show_all() {
+        sig = sig ^ SHOW_ALL_SIG
     }
-    let sig: u64 = uistate.signature((&pbuf[0 as usize]) as u64, pn, (&bbuf[0 as usize]) as u64, bn) ^ (fb_v * 1000003)
     let changed: bool = sig != sig_v
     sig_v = sig
     return changed
@@ -276,31 +193,6 @@ fn tick(now: u64) -> bool {
 
 fn bar_cb(x: u64, y: u64, w: u64, h: u64) {
     navview.infobar_paint(x, y, w, h, navview.IB_WARN, msg.get((&k_none[0 as usize]) as u64))
-}
-
-fn add_action_btn(row: usize, label_key: u64, wid: u64) {
-    let txt: u64 = msg.get(label_key)
-    let b: usize = fuiscene.button(row, txt, wid)
-    fuiscene.button_fit(b, txt, ACTION_MIN_W)
-}
-
-fn device_row(left: usize, slot: u64) {
-    let r: usize = fuiscene.row_wrap(left)
-    fuiscene.set_gap(r, settok.base_space(settok.SP_S))
-    let lbl: usize = fuiscene.label(r, dev_line_ptr(slot))
-    fuiscene.fill_row(lbl, settok.FIELD_MIN_W)
-    if uistate.dev_can_disconnect(slot) {
-        add_action_btn(r, (&k_disconnect[0 as usize]) as u64, setids.K_BT_DISC0 + slot)
-    }
-    if uistate.dev_can_connect(slot) {
-        add_action_btn(r, (&k_connect[0 as usize]) as u64, setids.K_BT_CONN0 + slot)
-    }
-    if uistate.dev_can_pair(slot) {
-        add_action_btn(r, (&k_pair[0 as usize]) as u64, setids.K_BT_PAIR0 + slot)
-    }
-    if uistate.dev_can_forget(slot) {
-        add_action_btn(r, (&k_forget[0 as usize]) as u64, setids.K_BT_FORGET0 + slot)
-    }
 }
 
 fn page(left: usize) {
@@ -319,6 +211,7 @@ fn page(left: usize) {
     }
     let _n5: usize = fuiscene.button(ctrl, msg.get((&k_scan[0 as usize]) as u64), setids.K_BT_SCAN)
     let _n6: usize = fuiscene.label_muted(ctrl, (&stat_text[0 as usize]) as u64)
+    let _n8: usize = fuiscene.toggle(ctrl, msg.get((&k_show_all[0 as usize]) as u64), setids.K_BT_SHOWALL, setbtlist.show_all())
     if fb_v != FB_NONE {
         if fb_v == FB_PAIRING {
             let _fb0: usize = fuiscene.label_muted(ctrl, feedback_text())
@@ -326,16 +219,13 @@ fn page(left: usize) {
             let _fb1: usize = fuiscene.label_error(ctrl, feedback_text())
         }
     }
-    let devs: usize = settok.card(left)
-    if uistate.count() == 0 {
+    if setbtlist.row_count() == 0 {
+        let devs: usize = settok.card(left)
         let _n7: usize = fuiscene.label_muted(devs, msg.get((&k_empty[0 as usize]) as u64))
         return
     }
-    var d: u64 = 0
-    while d < uistate.count() {
-        device_row(devs, d)
-        d = d + 1
-    }
+    setbtlist.mine_group(left)
+    setbtlist.other_group(left)
 }
 
 fn send(cmd: u64) -> bool {
@@ -350,8 +240,10 @@ fn send(cmd: u64) -> bool {
     return !ulib.bad(w) && w == n
 }
 
-fn connect_or_pair(slot: u64, pair: bool) {
+// One action: the kernel pairs first when the device has no bond, then discovers GATT and starts HID.
+fn connect_row(row: u64) {
     pair_pending = false
+    let slot: u64 = setbtlist.row_slot(row)
     if uistate.link_state() != uistate.LINK_NONE {
         if !send((&c_disc[0 as usize]) as u64) {
             fb_v = FB_ERR_DISCONNECT
@@ -359,30 +251,17 @@ fn connect_or_pair(slot: u64, pair: bool) {
             return
         }
     }
-    var n: u64 = 0
-    if pair {
-        n = uistate.cmd_pair(slot, (&cmd_buf[0 as usize]) as u64, 48)
-    } else {
-        n = uistate.cmd_connect(slot, (&cmd_buf[0 as usize]) as u64, 48)
-    }
+    let n: u64 = uistate.cmd_connect(slot, (&cmd_buf[0 as usize]) as u64, 48)
     let prev_fail: u64 = uistate.link_failures()
     let ok: bool = n != 0 && send((&cmd_buf[0 as usize]) as u64)
     let _c1: bool = load()
     if !ok || uistate.link_failures() > prev_fail || uistate.link_state() == uistate.LINK_NONE {
-        if pair {
-            fb_v = FB_ERR_PAIR
-        } else {
-            fb_v = FB_ERR_CONNECT
-        }
+        fb_v = FB_ERR_CONNECT
         return
     }
-    if pair {
-        pair_pending = true
-        fb_v = FB_PAIRING
-        sync_async_feedback()
-    } else {
-        fb_v = FB_NONE
-    }
+    pair_pending = true
+    fb_v = FB_PAIRING
+    sync_async_feedback()
 }
 
 fn click(id: u64) {
@@ -403,21 +282,20 @@ fn click(id: u64) {
         if !send((&c_scan[0 as usize]) as u64) {
             fb_v = FB_ERR_CMD
         }
-    } else if id >= setids.K_BT_CONN0 && id < setids.K_BT_CONN0 + setids.K_BT_CONN0_SPAN {
-        connect_or_pair(id - setids.K_BT_CONN0, false)
+    } else if id == setids.K_BT_SHOWALL {
+        setbtlist.set_show_all((fuiscene.value_of(setids.K_BT_SHOWALL) as u64) != 0)
+    } else if in_span(id, setids.K_BT_CONN0, setids.K_BT_CONN0_SPAN) {
+        connect_row(id - setids.K_BT_CONN0)
         return
-    } else if id >= setids.K_BT_PAIR0 && id < setids.K_BT_PAIR0 + setids.K_BT_PAIR0_SPAN {
-        connect_or_pair(id - setids.K_BT_PAIR0, true)
-        return
-    } else if id >= setids.K_BT_DISC0 && id < setids.K_BT_DISC0 + setids.K_BT_DISC0_SPAN {
+    } else if in_span(id, setids.K_BT_DISC0, setids.K_BT_DISC0_SPAN) {
         pair_pending = false
         if send((&c_disc[0 as usize]) as u64) {
             fb_v = FB_NONE
         } else {
             fb_v = FB_ERR_DISCONNECT
         }
-    } else if id >= setids.K_BT_FORGET0 && id < setids.K_BT_FORGET0 + setids.K_BT_FORGET0_SPAN {
-        let slot: u64 = id - setids.K_BT_FORGET0
+    } else if in_span(id, setids.K_BT_FORGET0, setids.K_BT_FORGET0_SPAN) {
+        let slot: u64 = setbtlist.row_slot(id - setids.K_BT_FORGET0)
         let n: u64 = uistate.cmd_forget(slot, (&cmd_buf[0 as usize]) as u64, 48)
         if n != 0 && send((&cmd_buf[0 as usize]) as u64) {
             fb_v = FB_NONE
@@ -428,32 +306,32 @@ fn click(id: u64) {
     let _c: bool = load()
 }
 
-fn say_slot_rect(prefix: u64, slot: u64, wid: u64) {
+fn say_row_rect(prefix: u64, row: u64, wid: u64) {
     if fuiscene.node_of_key(wid) == fuiscene.NONE {
         return
     }
     var nm: [u8; 12] = [0 as u8; 12]
     let p: u64 = (&nm[0 as usize]) as u64
     let at: u64 = append_cstr(p, 12, 0, prefix)
-    let _end: u64 = append_dec(p, 12, at, slot)
+    let _end: u64 = append_dec(p, 12, at, row)
     setcore.rect_say(p, wid)
 }
 
 fn report_rects() {
     var bt1: [u8; 6] = "btpwr\0"
     var bt2: [u8; 7] = "btscan\0"
+    var bt3: [u8; 6] = "btall\0"
     var p_conn: [u8; 7] = "btconn\0"
-    var p_pair: [u8; 7] = "btpair\0"
     var p_disc: [u8; 7] = "btdisc\0"
     var p_fgt: [u8; 6] = "btfgt\0"
     setcore.rect_say((&bt1[0 as usize]) as u64, setids.K_BT_POWER)
     setcore.rect_say((&bt2[0 as usize]) as u64, setids.K_BT_SCAN)
+    setcore.rect_say((&bt3[0 as usize]) as u64, setids.K_BT_SHOWALL)
     var i: u64 = 0
-    while i < uistate.count() {
-        say_slot_rect((&p_conn[0 as usize]) as u64, i, setids.K_BT_CONN0 + i)
-        say_slot_rect((&p_pair[0 as usize]) as u64, i, setids.K_BT_PAIR0 + i)
-        say_slot_rect((&p_disc[0 as usize]) as u64, i, setids.K_BT_DISC0 + i)
-        say_slot_rect((&p_fgt[0 as usize]) as u64, i, setids.K_BT_FORGET0 + i)
+    while i < setbtlist.row_count() {
+        say_row_rect((&p_conn[0 as usize]) as u64, i, setbtlist.row_key_conn(i))
+        say_row_rect((&p_disc[0 as usize]) as u64, i, setbtlist.row_key_disc(i))
+        say_row_rect((&p_fgt[0 as usize]) as u64, i, setbtlist.row_key_forget(i))
         i = i + 1
     }
 }

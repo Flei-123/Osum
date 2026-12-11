@@ -10,5 +10,5 @@ Pure, kernel-independent Bluetooth protocol and Settings UI state libraries.
 - `sdpde.fi`, `sdp.fi`: SDP data element walker and the Service Search Attribute client (request builder, response parser extracting the A2DP Sink `0x110B` AVDTP PSM and version).
 - `avdtp.fi`, `avdtpcap.fi`: AVDTP signalling (Discover, Get Capabilities, Set Configuration, Open, Start, Suspend, Close) and SBC capability parse/selection.
 - `sbchdr.fi`, `a2dprtp.fi`: SBC frame header and frame length arithmetic, A2DP RTP media packet packer/validator. No SBC encoder yet (next step).
-- `uistate.fi`: Pure parser for `/proc/bluetooth` + `/etc/btbond` and `/dev/btctl` command builder used by `kernel/user/setbt.fi`.
+- `uistate.fi`: Pure parser for `/proc/bluetooth` (devices, link, session state, `bond` lines; never the keys) with the row model of the Settings page (visible/mine/state) and the `/dev/btctl` command builder used by `kernel/user/setbt.fi`.
 - Gates: `bash tools/bt/run.sh` (host oracles + mutants), `bash tools/bt/qemu.sh`, `bash tools/bt/settings.sh`.
