@@ -13,7 +13,7 @@ import settings.setaccttile
 import settings.setbase
 import settings.setcore
 
-export { refresh, tick, has_adapter, count, pick, set_pick, needs_password, status_fill, connect, choose, word_key, is_current, radio_blocked }
+export { refresh, tick, has_adapter, count, pick, set_pick, needs_password, status_fill, status_severity, connect, choose, word_key, is_current, radio_blocked }
 
 const PW_MIN: u64 = 8
 const PW_MAX: u64 = 63
@@ -23,6 +23,9 @@ const HEALTH_NO_GATEWAY: u64 = 2
 const HEALTH_NO_DNS: u64 = 3
 const HEALTH_NO_INTERNET: u64 = 4
 const PROBE_INTERVAL_TICKS: u64 = 100
+const SEVERITY_INFO: u64 = 0
+const SEVERITY_WARNING: u64 = 1
+const SEVERITY_ERROR: u64 = 2
 
 static mut cur_pick: u64 = 0
 static mut last_probe: u64 = 0
@@ -62,6 +65,10 @@ static mut k_eap: [u8; 21] = "settings.wifi.st.eap\0"
 static mut k_saved: [u8; 25] = "settings.wifi.word.saved\0"
 
 static mut k_current: [u8; 27] = "settings.wifi.word.current\0"
+
+static mut k_protected: [u8; 29] = "settings.wifi.word.protected\0"
+static mut k_current_protected: [u8; 37] = "settings.wifi.word.current.protected\0"
+static mut k_saved_protected: [u8; 35] = "settings.wifi.word.saved.protected\0"
 
 
 fn radio_blocked() -> bool {
@@ -104,18 +111,26 @@ fn needs_password(rank: u64) -> bool {
         && !netui.list_known(rank) && !is_current(rank)
 }
 
+// Subtitle of a network row: connection state plus "secured" (the signal strength lives in the row icon, never as text).
 fn word_key(rank: u64) -> u64 {
+    let is_secured: bool = welcome_net.needs_password(rank)
     if is_current(rank) {
+        if is_secured {
+            return (&k_current_protected[0 as usize]) as u64
+        }
         return (&k_current[0 as usize]) as u64
     }
     if netui.list_known(rank) {
+        if is_secured {
+            return (&k_saved_protected[0 as usize]) as u64
+        }
         return (&k_saved[0 as usize]) as u64
     }
     if welcome_net.needs_eap(rank) {
         return (&k_enterprise[0 as usize]) as u64
     }
-    if welcome_net.needs_password(rank) {
-        return (&k_secured[0 as usize]) as u64
+    if is_secured {
+        return (&k_protected[0 as usize]) as u64
     }
     return (&k_open[0 as usize]) as u64
 }
@@ -171,8 +186,7 @@ fn is_link_key(key: u64) -> bool {
         || key == (&k_nogw[0 as usize]) as u64 || key == (&k_nodns[0 as usize]) as u64
 }
 
-fn status_fill() {
-    let dst: u64 = (&setbase.l_wstat[0 as usize]) as u64
+fn current_status_key() -> u64 {
     var key: u64 = status_key
     if key == 0 {
         key = (&k_idle[0 as usize]) as u64
@@ -189,6 +203,26 @@ fn status_fill() {
             key = (&k_empty[0 as usize]) as u64
         }
     }
+    return key
+}
+
+// How loud the status line is: 0 = information, 1 = warning (connected but no internet, radio off), 2 = error.
+// Same numbering as navview.IB_INFO / IB_WARN / IB_ERR.
+fn status_severity() -> u64 {
+    let key: u64 = current_status_key()
+    if key == (&k_fail[0 as usize]) as u64 || key == (&k_short[0 as usize]) as u64 || key == (&k_none[0 as usize]) as u64 {
+        return SEVERITY_ERROR
+    }
+    if key == (&k_noinet[0 as usize]) as u64 || key == (&k_nogw[0 as usize]) as u64 || key == (&k_nodns[0 as usize]) as u64
+        || key == (&k_rfkill[0 as usize]) as u64 || key == (&k_eap[0 as usize]) as u64 {
+        return SEVERITY_WARNING
+    }
+    return SEVERITY_INFO
+}
+
+fn status_fill() {
+    let dst: u64 = (&setbase.l_wstat[0 as usize]) as u64
+    let key: u64 = current_status_key()
     var at: u64 = setcore.text_an(dst, 0, msg.get(key))
     if is_link_key(key) && current[0 as usize] != 0 as u8 {
         at = setcore.text_an(dst, at, (&sp2[0 as usize]) as u64 + 1)
