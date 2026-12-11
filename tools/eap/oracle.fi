@@ -7,12 +7,14 @@
 //   oracle ident <id> <text> | nak <id> <type>  -> response packet hex
 //   oracle mschal <type data hex> x          -> ms-id authenticator-challenge
 //   oracle msresp <ms-id> <peer 32 hex> <nt 48 hex> <user>  -> response type data hex
+//   oracle eapbuild <kind> <body hex>  -> EAPOL frame hex;  oracle eapparse <frame hex> x -> kind body-length
 //   oracle mssucc <type data hex> <expected 40 hex>  -> 1/0;  oracle msfail <type data hex> x -> code
 import std.io
 import std.rt
 import crypto.des
 import eap.mschapv2
 import eap.packet
+import eap.eapol
 import eap.mschapv2msg
 
 fn nibble(c: u64) -> u64 {
@@ -173,6 +175,27 @@ fn run_msresp(start: u64, out: *mut rt.Buf) -> bool {
     return true
 }
 
+// eapbuild <kind> <body hex> | eapparse <frame hex> x (the 4th letter tells them apart)
+fn run_eapol(start: u64, out: *mut rt.Buf) -> bool {
+    var b: [u8; 600] = [0; 600]
+    var f: [u8; 610] = [0; 610]
+    if rt.ld8(rt.arg_ptr(start, 1), 3) == 98 {
+        let n: i64 = unhex_any(rt.arg_ptr(start, 3), (&b[0]) as u64, HEX_CAP)
+        if n < 0 { return false }
+        let fl: usize = eapol.build((&f[0]) as u64, decimal(rt.arg_ptr(start, 2)), (&b[0]) as u64, n as usize)
+        field(out, (&f[0]) as u64, fl)
+        return true
+    }
+    let fl: i64 = unhex_any(rt.arg_ptr(start, 2), (&f[0]) as u64, HEX_CAP)
+    if fl < 0 { return false }
+    var kind: u64 = 0
+    var blen: usize = 0
+    if !eapol.parse((&f[0]) as u64, fl as usize, &kind, &blen) { return false }
+    num(out, kind)
+    num(out, blen as u64)
+    return true
+}
+
 // First three letters of the command word, so "mschal"/"mssucc"/"msfail" stay apart.
 fn command_of(kind: u64) -> u64 {
     if rt.c_length(kind) < 3 { return 0 }
@@ -183,6 +206,7 @@ fn dispatch(start: u64, argc: usize, out: *mut rt.Buf) -> bool {
     let c: u64 = command_of(rt.arg_ptr(start, 1))
     if c == 6579571 { return run_des(start, out) }          // des
     if c == 6514785 && argc >= 6 { return run_chap(start, out) }  // cha
+    if c == 6644080 { return run_eapol(start, out) }         // eap
     if c == 7367540 { return run_pkt(start, out) }          // pkt
     if c == 6906981 { return run_build(start, out, false) }  // ide
     if c == 7233899 { return run_build(start, out, true) }   // nak

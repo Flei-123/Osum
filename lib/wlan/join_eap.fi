@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/join_eap.fi -- the 802.1X step of wlan.join (WPA2-Enterprise): after association the AP
+// speaks EAPOL type 0 (EAP packets) until EAP-Success; the PMK comes out of the EAP method instead of
+// the passphrase and the normal 4-way handshake follows. The EAP method itself (TLS tunnel, PEAP) is
+// behind a hook: the kernel has no TLS, so the hook talks to the user-space supplicant.
+import libc.octets
+import eap.eapol
+import wlan.connect
+import wlan.device
+import wlan.join
+import wlan.mgmt
+
+export {
+    join_eap_set, eap_enabled, eap_authenticate,
+    EAPH_SILENT, EAPH_SUCCESS, EAPH_FAILURE, EAP_OUT_MAX, J_EAP_TIMEOUT, J_EAP_FAILED
+}
+
+// Hook result: > 0 = length of the EAP response in `out`; the rest are verdicts.
+const EAPH_SILENT: i64 = 0 // nothing to send (retransmission, malformed, not for us)
+const EAPH_SUCCESS: i64 = -1 // authenticated; `out` holds the 32-octet PMK
+const EAPH_FAILURE: i64 = -2 // rejected or protocol error, give up
+const EAP_OUT_MAX: usize = 1500
+const J_EAP_TIMEOUT: i64 = -116
+const J_EAP_FAILED: i64 = -117
+// A supplicant that never answers must not hold the join forever (TLS needs several round trips).
+const EAP_ROUNDS_MAX: u64 = 64
+// Many APs open with an Identity request on their own; Start is only for those that wait for us.
+const EAP_FIRST_WAIT_MS: u64 = 1500
+const EAP_FRAME_WAIT_MS: u64 = 8000
+
+fn join_eap_set(j: *mut join.Join, ctx: u64, f: fn(u64, u64, u64, u64) -> i64) {
+    (*j).eap = f
+    (*j).eap_ctx = ctx
+    (*j).has_eap = true
+}
+
+fn eap_enabled(j: *mut join.Join) -> bool { return (*j).has_eap }
+
+fn send_start(j: *mut join.Join, g: *mut device.Device, mac: u64, bssid: u64) -> bool {
+    var start: [u8; 4] = [0; 4]
+    let n: usize = eapol.build((&start[0]) as u64, eapol.TYPE_START, 0, 0)
+    return join.send_eapol(j, g, mac, bssid, (&start[0]) as u64, n)
+}
+
+// Hands one received EAPOL frame to the hook; the answer goes back as an EAPOL EAP-Packet.
+fn answer(j: *mut join.Join, g: *mut device.Device, mac: u64, bssid: u64, body: u64, blen: usize) -> i64 {
+    let f: fn(u64, u64, u64, u64) -> i64 = (*j).eap
+    let out: u64 = (&(*j).eap_out[0]) as u64
+    let r: i64 = f((*j).eap_ctx, body, blen as u64, out + eapol.HEADER_LEN as u64)
+    if r == EAPH_SUCCESS { return EAPH_SUCCESS }
+    if r < 0 { return EAPH_FAILURE }
+    if r == 0 { return EAPH_SILENT }
+    if r as usize > EAP_OUT_MAX - eapol.HEADER_LEN { return EAPH_FAILURE }
+    let n: usize = eapol.build(out, eapol.TYPE_EAP, out + eapol.HEADER_LEN as u64, r as usize)
+    if !join.send_eapol(j, g, mac, bssid, out, n) { return EAPH_FAILURE }
+    return EAPH_SILENT
+}
+
+// Runs the EAP exchange; on success the PMK is in the session. Frames of other kinds (an early Key
+// frame) are ignored: an AP that skips EAP must not get a PMK of zeros.
+fn eap_authenticate(j: *mut join.Join, s: *mut connect.Session, g: *mut device.Device,
+    mac: u64, bssid: u64) -> i64 {
+    var rounds: u64 = 0
+    var started: bool = false
+    var wait_ms: u64 = EAP_FIRST_WAIT_MS
+    while rounds < EAP_ROUNDS_MAX {
+        let n: i64 = join.wait_frame_for(j, g, join.KIND_EAPOL, bssid, join.MAX_WAIT, wait_ms)
+        if n < 0 {
+            if started { return J_EAP_TIMEOUT }
+            started = true
+            if !send_start(j, g, mac, bssid) { return join.J_SEND }
+            wait_ms = EAP_FRAME_WAIT_MS
+        } else {
+            wait_ms = EAP_FRAME_WAIT_MS
+            let off: i64 = mgmt.eapol_offset(join.rx_addr(j), n as usize)
+            let p: u64 = join.rx_addr(j) + off as u64
+            var kind: u64 = 0
+            var blen: usize = 0
+            if eapol.parse(p, n as usize - off as usize, &kind, &blen) && kind == eapol.TYPE_EAP {
+                let r: i64 = answer(j, g, mac, bssid, p + eapol.HEADER_LEN as u64, blen)
+                if r == EAPH_FAILURE { return J_EAP_FAILED }
+                if r == EAPH_SUCCESS {
+                    connect.pmk_set(s, (&(*j).eap_out[0]) as u64 + eapol.HEADER_LEN as u64)
+                    octets.zero((&(*j).eap_out[0]) as u64, 64)
+                    return join.J_OK
+                }
+            }
+        }
+        rounds = rounds + 1
+    }
+    return J_EAP_TIMEOUT
+}
