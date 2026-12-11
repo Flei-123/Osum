@@ -20,6 +20,8 @@ outside the RAPL domain does".
 - A checked add, an indexed array store or an unproven `as u8` cast links `osum_panic`, which a module cannot resolve.
   Use `+%`, `-%`, raw `__mmio_write8` and masks. The gate checks the symbol list.
 - Core energy (`core`) belongs to whichever core ran the load; only compare it inside one load (S vs T line).
+- Not reachable from a module (tried on the 21DL, 11.12.2026): the SMN window (`k_pcicfg_*` at 0x60/0x64 reads all-ones) and the Intel thermal MSRs
+  0x19C/0x1A2 (#GP; modguard recovers, klog shows `fault vec,offset: 0xd`, and the package stays banned until `drvctl remove pwrprobe`).
 
 ## Tests
 Gate `pwrprobe` (`run.sh`, host only): build + symbol check, mutant with a checked add, report numbers on real klog lines
