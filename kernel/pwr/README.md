@@ -38,3 +38,7 @@ Spare cores: MADT processors beyond `ksproc.MAX_CPUS` are parked by `arch/x86_64
 gate `smppark`), so the idle package can reach its deep states. `/proc/cpus` shows `parked=`.
 
 Task names for debug/net readers (`pmonname.fi`, leaf): `kodbcmd` reads them without importing `pmon`, which would close the import cycle pmon -> idlecpu -> pwr -> gfx -> wm -> netview -> inet -> kodb.
+
+Lenovo Fn keys (`vpc.fi`): `VPC2004` device (`Notify(VPC0, 0x80)` after EC query `_Q04`); reads the 16-bit event word through the
+`VPCW`/`VPCR` mailbox like Linux `ideapad-laptop.c`; brightness bit goes into `blchain`, other bits into a key queue (`take_key`) and the
+`/proc/hotkeys` ring (`vpc` rows). Gate: `vpclenovo` (real 21DL DSDT). Not yet wired: key queue -> hotkeyd/act consumers, touchpad/rfkill actions.

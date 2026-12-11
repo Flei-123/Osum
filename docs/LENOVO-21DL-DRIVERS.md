@@ -18,22 +18,30 @@ Everything below is untested on the device (it was offline); gates are QEMU / ho
   Gate: `bash tools/uvc/qemu.sh widen` (old kernel: `usb: uvc failed: 6`).
 - Unknown without the device: the real PROBE answer / alt table (read `/proc/usb` uvc lines after the next flash).
 
-## Fn keys (not done)
-- DSDT: `\_SB.PCI0.LPC0.EC0.VPC0` (`VPC2004`): `_Q04` (when `ECOK()`) does `Notify (VPC0, 0x80)`; the key bits are read with
-  `VPCR(1)` (= EC `VCMD`) and `VPCR(2)` (= `VDAT`), written with `VPCW`. `LHK2019` (`HKDV`) has only `_STA` (present when OSTN >= 0x10);
-  its keys come through WMI `WMIU` (`PNP0C14`, `_Q0F`/`_Q28`... set `PSD1`, then `Notify (WMIU, 0xD0)`).
-- Needed: EC query dispatch for `_Q04`, a `VPC0` Notify handler in `kernel/acpi/amlev.fi` reading VPCR(1)/(2) like Linux
-  `ideapad-laptop.c` (`ideapad_acpi_notify`), mapping bits to brightness / mic mute / airplane / touchpad (`kernel/pwr/hotkeys.fi` has actions
-  for brightness only). Test: AML gate (`tools/aml/run.sh`) with this DSDT and `ecsim`.
+## Fn keys (VPC2004: kernel side done, consumers open)
+- DSDT: `\_SB.PCI0.LPC0.EC0.VPC0` (`VPC2004`): EC query `_Q04` (when `ECOK()`) -> `Notify (VPC0, 0x80)`. `VPCW(1, cmd)` writes the EC
+  register `VCMD`, `VPCR(1)` reads it back (the EC firmware clears it when done), `VPCR(0)` reads the answer `VDAT`. `LHK2019` (`HKDV`) has only `_STA`;
+  its keys come through WMI `WMIU` (`_Q0F`/`_Q28`... set `PSD1`, `Notify (WMIU, 0xD0)`) -- not handled yet.
+- `kernel/pwr/vpc.fi` (found by `_HID` in `acpiev`, Notify attribution in `handle_notify`): reads `VPCCMD_R_VPC1` (0x10) and `VPCCMD_R_VPC2` (0x1A) like
+  Linux `ideapad_acpi_notify`, one event per set bit of the 16-bit word: 4 brightness (reads 0x12 / max 0x11 -> `blchain.set_percent`), 5 touchpad
+  (reads 0x1B), 9 rfkill (0x23), 3 novo, 6 video mode, 7 camera, 8 mic mute, 11 F16, 13 WLAN. Keys are queued (`vpc.take_key`) and shown as `vpc` rows in `/proc/hotkeys`.
+- Gate `tools/vpclenovo/run.sh` with the real DSDT (software EC + mailbox model `kernel/acpi/ecsimfw.fi`): 8 ok, counter-check `noec`.
+- Open: a consumer for the key queue (hotkeyd/act bus actions for mic mute, touchpad toggle, rfkill, camera), bits 0-2 (special buttons, backlight power,
+  keyboard backlight), the real bit assignment of the physical keys (device untested), the WMI keys.
 
-## Bluetooth Realtek 0bda:4853 = RTL8852BU (library done, driver not)
+## Bluetooth Realtek 0bda:4853 = RTL8852BU (protocol + image parser done, driver loop not)
 - `lib/bt/realtek.fi`: chip match (`lmp_subver 0x8852`, `hci_rev 0xb`, `hci_ver 0xb`, USB), names `rtl_bt/rtl8852bu_fw.bin` / `_config.bin`,
   ROM version (0xFC6D), download fragments (0xFC20, 252 bytes, index 0..0x7f then 1.., last with bit 7). Oracle `tools/bt/oracle_realtek.fi`.
-- Todo (Linux `btrtl_initialize` / `btrtl_download_firmware`): read local version (0x1001) -> match -> 0xFC6D -> optional chip type
-  (0xFC61 for some ids) -> load image + config (config appended to the image) -> RTBTCore v2 parse (`rtlbt_parse_firmware_v2`: sections 0x01
-  snippets, 0x03 security header only when key_id != 0, 0x02 dummy; subsections ordered by eco/opcode) -> fragments -> read local
-  version again. Firmware from linux-firmware (`rtl_bt/rtl8852bu_fw.bin`, Realtek redistributable licence, pin like the Intel `ibt-*` files in
-  `tools/bt/fetchfw.sh`). Driver glue next to `kernel/drv/bt/btintel_drv.fi`; USB model in `tools/usbredir/` for QEMU.
+- `lib/bt/rtlpatch.fi`: RTBTCore v2 image parser (`btrtl_parse_section` / `rtlbt_parse_firmware_v2`): sections 1/2 always, 3 (security) only for key_id != 0,
+  subsections of `eco == rom_version + 1` ordered by priority (equal priority reversed, as Linux), project id from the tail (20 = 8852B). Oracle
+  `tools/bt/oracle_rtlpatch.fi` (synthetic image, 5 mutants). The real blob was only read with an independent Python walk (3 subsections eco 1/2/4,
+  priority 15, 67065/62533/66184 bytes; second section opcode 8 empty) -- NOT yet run through the Firn parser.
+- Firmware: `rtl_bt/rtl8852bu_fw.bin` pinned in `tools/usbimg/btfw.tsv` (sha256 cab2be47...50fd, Realtek licence entry `realtek-bluetooth-firmware`);
+  `rtl8852bu_config.bin` does NOT exist in linux-firmware (404; Linux treats it as optional, `config_needed = false`), so nothing is pinned for it.
+- Todo (Linux `btrtl_initialize` / `btrtl_download_firmware`): read local version (0x1001) -> match -> 0xFC6D -> key id (vendor 0xFC61 with
+  `10 A4 AD 00 b0`, 3-byte answer) -> load image (+config when key_id == 0 and the file exists) -> `rtlpatch.parse_v2` -> fragments via
+  `realtek.build_download` -> read local version again. Driver glue next to `kernel/drv/bt/btintel_drv.fi` (event-driven bulk pump, see `btpump`);
+  USB model in `tools/usbredir/` (pattern `btintel.py`) for QEMU: answers 0x1001, 0xFC6D, 0xFC61, 0xFC20 and then a new local version.
 
 ## Card reader Genesys GL9750 17a0:9750 (not started)
 - SDHCI PCI class 08:05; Linux `sdhci-pci-gli.c` quirks (GL9750: 1.8 V signalling and `gli_set_9750`, tuning, `SDHCI_QUIRK_*`). QEMU `sdhci-pci` for the base driver.
