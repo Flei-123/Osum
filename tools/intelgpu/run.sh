@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback spin psr; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -103,7 +103,7 @@ run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
 run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
-run_oracle surface tools/intelgpu/surface.fi 34
+run_oracle surface tools/intelgpu/surface.fi 58
 run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
@@ -527,6 +527,31 @@ mutate sf_psr_dead psr      's/    return v != regs.MMIO_DEAD \&\& (v \& bits.EN
 mutate sf_psr_only1 psr     's/ || reg_on(rd(ctl2_reg()))//'
 mutate sf_aux_size bits     's/AUX_SIZE_SHIFT: u64 = 0x14/AUX_SIZE_SHIFT: u64 = 0x13/'
 mutate sf_aux_busy bits     's/AUX_BUSY: u64 = 0x80000000/AUX_BUSY: u64 = 0x40000000/'
+mutate cd_blocks     curddb 's/CURSOR_BLOCKS: u64 = 32/CURSOR_BLOCKS: u64 = 16/'
+mutate cd_end_shift  curddb 's/DDB_END_SHIFT: u64 = 16/DDB_END_SHIFT: u64 = 15/'
+mutate cd_end_incl   curddb 's/return ((end_excl - 1) << DDB_END_SHIFT) | start/return (end_excl << DDB_END_SHIFT) | start/'
+mutate cd_lines_sh   curddb 's/WM_LINES_SHIFT: u64 = 14/WM_LINES_SHIFT: u64 = 13/'
+mutate cd_wm_en      curddb 's/WM_EN: u64 = 0x80000000/WM_EN: u64 = 0x40000000/'
+mutate cd_method2    curddb 's/        selected = lines2 \* bpl \* FIX_ONE/        selected = m1/'
+mutate cd_plus1      curddb 's/var blocks: u64 = ceil_div(selected, FIX_ONE) + 1/var blocks: u64 = ceil_div(selected, FIX_ONE)/'
+mutate cd_m1_plus1   curddb 's/return ceil_div(num << FIX_SHIFT, den) + FIX_ONE/return ceil_div(num << FIX_SHIFT, den)/'
+mutate cd_bpl        curddb 's/return ceil_div(CURSOR_BYTES_PER_LINE, BLOCK_BYTES) + 1/return ceil_div(CURSOR_BYTES_PER_LINE, BLOCK_BYTES)/'
+mutate cd_linetime   curddb 's/    if latency >= linetime_us {/    if latency > linetime_us + 100 {/'
+mutate cd_min_ddb    curddb 's/ || min_ddb > CURSOR_BLOCKS//'
+mutate cd_latency    curddb 's|return lines \* htotal \* KHZ_PER_US_DEN / pclk_khz|return lines * htotal / pclk_khz|'
+mutate cd_levels     curddb 's/            if need > new_blocks {/            if need > new_blocks + 4096 {/'
+mutate cd_levels_en  curddb 's/        if (raw \& WM_EN) != 0 {/        if false {/'
+mutate cd_single     curddb 's/    return lit == 1/    return true/'
+mutate cd_have_ddb   curddb 's/    if hwcursor.ddb_blocks(cur_raw) != 0 {/    if false {/'
+mutate cd_range      curddb 's/    if blocks <= CURSOR_BLOCKS {/    if blocks < CURSOR_BLOCKS {/'
+mutate cd_no_wm0     curddb 's/    if (wm0 \& WM_EN) == 0 || wm_lines(wm0) == 0 {/    if wm_lines(wm0) == 0 {/'
+mutate cd_timing     curddb 's/    if pclk_khz == 0 || htotal == 0 {/    if pclk_khz == 0 {/'
+mutate cd_dead       curddb 's/    if plane_raw == regs.MMIO_DEAD || cur_raw == regs.MMIO_DEAD || wm0 == regs.MMIO_DEAD {/    if false {/'
+mutate cd_write_wm   curddb 's/off == dispmap.cur_wm(0)/off == dispmap.cur_wm(1)/'
+mutate cd_wm_stride  dispmap 's/const WM_LEVEL_STRIDE: u64 = 4/const WM_LEVEL_STRIDE: u64 = 8/'
+mutate cd_buf_off    regs   's/PLANE_BUF_CFG_1_A: u64 = 0x7027c/PLANE_BUF_CFG_1_A: u64 = 0x70278/'
+mutate cd_pwm_off    regs   's/PLANE_WM_1_A_0: u64 = 0x70240/PLANE_WM_1_A_0: u64 = 0x70140/'
+mutate cd_cwm_off    regs   's/CUR_WM_A_0: u64 = 0x70140/CUR_WM_A_0: u64 = 0x70240/'
 ORACLE=tools/intelgpu/cursor_fallback.fi
 mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
 mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'

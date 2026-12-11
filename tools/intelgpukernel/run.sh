@@ -77,18 +77,19 @@ if [ -f "$TMPD/new.mb" ] && [ -f "$TMPD/base.mb" ]; then
     boot "$TMPD/new.mb" p2both "intelgpu intelgpuflip intelgpumode"
     boot "$TMPD/new.mb" back "intelgpuback"
     boot "$TMPD/new.mb" backflip "intelgpuflip intelgpuback"
+    boot "$TMPD/new.mb" ddb "intelgpu intelgpuedid intelgpuback intelgpuddb"
     boot "$TMPD/new.mb" blit "intelgpublit"
     boot "$TMPD/new.mb" blitall "intelgpu intelgpuflip intelgpublit"
     boot "$TMPD/new.mb" off "intelgpuoff intelgpu intelgpuedid intelgpuflip intelgpuback"
-    boot "$TMPD/new.mb" near "intelgpuoffx intelgpux intelgpuedidx intelgpuflipx intelgpumodex intelgpubackx intelgpublitx"
+    boot "$TMPD/new.mb" near "intelgpuoffx intelgpux intelgpuedidx intelgpuflipx intelgpumodex intelgpubackx intelgpuddbx intelgpublitx"
     boot "$TMPD/base.mb" oldgpu "intelgpu intelgpuedid"
 
-    for n in plain gpu edid both flip mode p2both back backflip blit blitall off near oldgpu; do
+    for n in plain gpu edid both flip mode p2both back backflip ddb blit blitall off near oldgpu; do
         has "$n" "$DONE_LINE" && ok "$n: boot completes" || bad "$n: boot did not complete"
         has "$n" 'EXCEPTION\|kernel halted\|panic:' && bad "$n: fault line" || ok "$n: no fault line"
     done
     [ "$(count plain "$ANY_LINE")" = 0 ] && ok "no word: no intelgpu line" || bad "no word: intelgpu line printed"
-    for n in gpu edid both flip mode p2both back backflip blit blitall; do
+    for n in gpu edid both flip mode p2both back backflip ddb blit blitall; do
         [ "$(count $n "$NO_DEVICE")" = 1 ] && ok "$n: one 'no device' line without hardware" || bad "$n: 'no device' line count $(count $n "$NO_DEVICE")"
         has "$n" '^intelgpu: bound' && bad "$n: bound line without hardware" || ok "$n: no bound line without hardware"
         has "$n" '^intelgpu: edid' && bad "$n: edid line without hardware" || ok "$n: no edid line without hardware"

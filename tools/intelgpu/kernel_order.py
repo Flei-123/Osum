@@ -40,7 +40,19 @@ def stripe_guarded(src):
 
 
 def ddb_checked(src):
-    return before(src, "ddb_assigned()", "mmframe.frame_run(") and before(src, "ggtt.invalidate(", "mmio.permit_cursor()")
+    return before(src, "ddb_ready(ks)", "mmframe.frame_run(") and before(src, "ggtt.invalidate(", "mmio.permit_cursor()")
+
+
+def plane_shrinks_first(src):
+    return before(src, "put_plane_range(curddb.new_plane_raw())", "put_cursor_range(curddb.cursor_raw()")
+
+
+def ddb_window_closed(src):
+    return before(src, "mmio.permit_ddb()", "put_plane_range(") and before(src, "put_cursor_range(old_cur", "mmio.forbid_ddb()")
+
+
+def cursor_restored_first(src):
+    return before(src, "put_cursor_range(old_cur", "put_plane_range(old_plane)")
 
 
 def back_forces_present(src):
@@ -70,7 +82,13 @@ RULES = [
      "wmpresent.set_vsync(state, true)"),
     ("wmcompose.compose shows the queued vsync damage (fb.flip) for every caller", WMCOMPOSE, "compose", compose_shows_pending,
      "present_pending(state)"),
-    ("igcursor.stage checks the cursor DDB before enabling", "igcursor.fi", "stage", ddb_checked, "ddb_assigned()"),
+    ("igcursor.stage checks the cursor DDB before enabling", "igcursor.fi", "stage", ddb_checked, "ddb_ready(ks)"),
+    ("igcurddb.program shrinks plane 1 before it writes the cursor range", "igcurddb.fi", "program", plane_shrinks_first,
+     "put_plane_range(curddb.new_plane_raw())"),
+    ("igcurddb.program closes the DDB write window after the last write", "igcurddb.fi", "program", ddb_window_closed,
+     "mmio.forbid_ddb()"),
+    ("igcurddb.program puts the cursor range back before plane 1", "igcurddb.fi", "program", cursor_restored_first,
+     "put_cursor_range(old_cur"),
 ]
 
 
