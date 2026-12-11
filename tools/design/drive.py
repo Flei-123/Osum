@@ -952,6 +952,23 @@ class Fahrer:
         return None
 
 
+def title_point(f, which, name):
+    """Middle of a window's title bar: (id, x, y, geometry) or None (message printed); `fokus` = the focused window, -1 = the newest framed one (fl=0, or fl=64 = client-drawn caption)."""
+    wid = f.fokus_id() if which == "fokus" else int(which)
+    if wid is not None and wid < 0:
+        ids = re.findall(r"wm: fen i=\d+ id=(\d+) x=\d+ y=\d+ w=\d+ h=\d+ lay=\d+ fl=(?:0|64) ", read_2(f.serial))
+        wid = int(ids[-1]) if ids else None
+    if wid is None:
+        print("%s fokus -> NO FOCUS reported" % name)
+        return None
+    g = f.fenstergeom(wid)
+    if g is None:
+        print("%s %d -> NO GEOMETRY reported" % (name, wid))
+        return None
+    wx, wy, ww, wh, bo, ti = g
+    return wid, wx + bo + ww // 2, wy + ti // 2, g
+
+
 def main():
     wd = int(os.environ.get("DRIVE_WATCHDOG", "1800") or 0)
     if wd > 0:
@@ -1277,27 +1294,23 @@ def main():
             print("kappe id=%d %s -> %d,%d" % (wid, t[1], x0, y0))
         elif b == "ziehtitel":
             t = arg.split()
-            if t[0] == "fokus":
-                wid = f.fokus_id()
-                if wid is None:
-                    print("ziehtitel fokus -> NO FOCUS reported")
-                    error += 1
-                    continue
-            else:
-                wid = int(t[0])
             dx, dy = (int(v) for v in t[1].split(","))
-            g = f.fenstergeom(wid)
-            if g is None:
-                print("ziehtitel %d -> NO GEOMETRY reported" % wid)
+            pt = title_point(f, t[0], "ziehtitel")
+            if pt is None:
                 error += 1
                 continue
-            wx, wy, ww, wh, bo, ti = g
-            x0 = wx + bo + ww // 2
-            y0 = wy + ti // 2
+            wid, x0, y0, g = pt
             f.ziehe(x0, y0, x0 + dx, y0 + dy)
             print("dragtitle id=%d from %d,%d by %d,%d "
                   "(fenster %d,%d %dx%d bo=%d ti=%d)"
-                  % (wid, x0, y0, dx, dy, wx, wy, ww, wh, bo, ti))
+                  % ((wid, x0, y0, dx, dy) + tuple(g)))
+        elif b == "fahretitel":
+            pt = title_point(f, arg.split()[0], "fahretitel")
+            if pt is None:
+                error += 1
+                continue
+            f.fahre(pt[1], pt[2])
+            print("fahretitel id=%d -> %d,%d" % tuple(pt[:3]))
         elif b == "klicknah":
             if "," in arg:
                 x, y = (int(v) for v in arg.split(","))

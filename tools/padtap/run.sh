@@ -39,16 +39,26 @@ marke 'desktop: context open'
 warteneu 'desktop: context open' || 14
 warte 1
 taste esc
+taste meta_l
+warte 5
+tippe terminal
+warte 3
+taste ret
+warte 12
+fahretitel -1
+warte 2
+taste esc
+warte 8
 foto 00-end
 DEOF
 printf 'gestures=true\n' > "$TMPD/mouse.conf"
 printf 'tap=true\ntap2=true\ndrag=true\ncorner=true\n' > "$TMPD/touchpad-on.conf"
-printf 'tap=true\ntap2=false\ndrag=true\ncorner=true\n' > "$TMPD/touchpad-off.conf"
+printf 'tap=true\ntap2=false\ndrag=false\ncorner=true\n' > "$TMPD/touchpad-off.conf"
 
 run_case() { # <name> <touchpad.conf>
     local name=$1 conf=$2 out="$TMPD/$1" sock="$TMPD/ec-$1.sock"
     mkdir -p "$out"
-    python3 -I tools/padtap/ec_pad.py "$sock" "$out/o/serial.txt" twotap corner onetap &
+    python3 -I tools/padtap/ec_pad.py "$sock" "$out/o/serial.txt" twotap corner onetap idle taphold &
     local i=0
     while [ ! -S "$sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
     EH_ETC_EXTRA="/etc/mouse.conf=$TMPD/mouse.conf@0644 /etc/touchpad.conf=$conf@0644" \
@@ -73,6 +83,21 @@ done
 n=$(count on);  [ "$n" = 3 ] && ok "run A: mouse + two-finger tap + corner press opened 3 menus, one-finger tap none" || bad "run A: expected 3 menus, found $n"
 if [[ " $CASES " == *" off "* ]]; then
 n=$(count off); [ "$n" = 2 ] && ok "COUNTER-PROOF run B (tap2 off): mouse + corner only, 2 menus" || bad "run B: expected 2 menus, found $n"
+fi
+# Tap-and-hold on a title bar: the mouse parks on the title bar of the newest window (drehbuch `fahretitel`), then the
+# fake pad taps, puts the finger down again, holds and slides. Every button release on a title bar logs `wm: abgelegt`.
+# Run A: the tap is one release, the held slide a second one further right, and the window is not maximised (same width).
+# Run B (drag=false): the held finger presses nothing, so at most the tap releases (0 seen so far: the tap itself did not
+# reach the title bar there, cause not found; the check only proves that nothing is dragged).
+drops() { grep -a 'wm: abgelegt' "$TMPD/$1/o/serial.txt" | sed -n "$2p" | sed -n "s/.* $3=\([0-9]*\).*/\1/p"; }
+if [[ " $CASES " == *" on "* ]]; then
+n=$(grep -ac 'wm: abgelegt' "$TMPD/on/o/serial.txt"); x1=$(drops on 1 x); x2=$(drops on '$' x); w1=$(drops on 1 w); w2=$(drops on '$' w)
+[ "$n" -ge 2 ] && [ "${x2:-0}" -gt "${x1:-0}" ] && ok "run A: tap-and-hold on the title bar dragged the window (x $x1 -> $x2)" || bad "run A: no drag after tap-and-hold (releases=$n x $x1 -> $x2)"
+[ -n "$w1" ] && [ "$w1" = "$w2" ] && ok "run A: the window was not maximised (width $w1)" || bad "run A: window width changed $w1 -> $w2 (maximised?)"
+fi
+if [[ " $CASES " == *" off "* ]]; then
+n=$(grep -ac 'wm: abgelegt' "$TMPD/off/o/serial.txt")
+[ "$n" -le 1 ] && ok "COUNTER-PROOF run B (drag off): the held finger dragged nothing ($n title-bar releases, only the tap may release)" || bad "run B: the held finger dragged the window ($n releases)"
 fi
 echo; echo "PADTAP: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
