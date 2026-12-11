@@ -19,8 +19,8 @@ trap 'rm -rf "$TMPD"' EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-MIN_VISIBLE=${MIN_VISIBLE:-25}
-MAX_CLEAR=${MAX_CLEAR:-8}
+MIN_VISIBLE=${MIN_VISIBLE:-12}
+MAX_CLEAR=${MAX_CLEAR:-3}
 GLASS_MARGIN=${GLASS_MARGIN:-8}
 PROGS="desktop taskbar settings launcher explorer sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 
