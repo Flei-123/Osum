@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Realtek Bluetooth (RTL8852 family over USB): chip match, firmware file names and the vendor download fragments,
+// the same rules as Linux drivers/bluetooth/btrtl.c (ic_id_table, rtl_download_firmware). Pure protocol part;
+// the firmware image parser (Realtech / RTBTCore sections) and the driver loop come on top of it.
+import libc.octets
+
+export {
+    OP_READ_ROM_VERSION, OP_DOWNLOAD, FRAG_LEN, INDEX_END, CHIP_NONE, CHIP_8852A, CHIP_8852B, CHIP_8852C,
+    chip_for, fw_file, cfg_file, frag_count, frag_len, frag_index, build_read_rom_version, rom_version_ok,
+    rom_version, build_download, patch_chip_id
+}
+
+const OP_READ_ROM_VERSION: u64 = 0xFC6D
+const OP_DOWNLOAD: u64 = 0xFC20
+// Linux RTL_FRAG_LEN: payload bytes per download command
+const FRAG_LEN: u64 = 252
+// Bit 7 of the fragment index marks the last fragment
+const INDEX_END: u64 = 0x80
+const INDEX_WRAP_AT: u64 = 0x7F
+
+const CHIP_NONE: u64 = 0
+const CHIP_8852A: u64 = 1
+const CHIP_8852B: u64 = 2
+const CHIP_8852C: u64 = 3
+
+const LMP_SUBVER_8852: u64 = 0x8852
+const REV_8852A: u64 = 0x0A
+const REV_8852B: u64 = 0x0B
+const REV_8852C: u64 = 0x0C
+const VER_8852AB: u64 = 0x0B
+const VER_8852C: u64 = 0x0C
+const EV_ROM_VERSION_AT: u64 = 6
+const EV_STATUS_AT: u64 = 5
+const EV_ROM_VERSION_LEN: u64 = 7
+// HCI command header: opcode (2) + parameter length (1)
+const CMD_HDR: u64 = 3
+
+static mut s_prefix: [u8; 15] = "rtl_bt/rtl8852\0"
+static mut s_fw_tail: [u8; 9] = "u_fw.bin\0"
+static mut s_cfg_tail: [u8; 13] = "u_config.bin\0"
+
+// lmp_subver / hci_rev from the standard Read Local Version answer, hci_ver as well (Linux matches all three for USB).
+fn chip_for(lmp_subver: u64, hci_rev: u64, hci_ver: u64) -> u64 {
+    if lmp_subver != LMP_SUBVER_8852 {
+        return CHIP_NONE
+    }
+    if hci_rev == REV_8852A && hci_ver == VER_8852AB {
+        return CHIP_8852A
+    }
+    if hci_rev == REV_8852B && hci_ver == VER_8852AB {
+        return CHIP_8852B
+    }
+    if hci_rev == REV_8852C && hci_ver == VER_8852C {
+        return CHIP_8852C
+    }
+    return CHIP_NONE
+}
+
+fn chip_letter(chip: u64) -> u64 {
+    return 0x61 + (chip - 1)
+}
+
+fn put_cstr(dst: u64, at: u64, src: u64) -> u64 {
+    var i: u64 = 0
+    while octets.ld8(src, i) != 0 {
+        octets.st8(dst, at + i, octets.ld8(src, i))
+        i = i + 1
+    }
+    return at + i
+}
+
+fn put_name(dst: u64, chip: u64, tail: u64) -> u64 {
+    if chip == CHIP_NONE {
+        return 0
+    }
+    var at: u64 = put_cstr(dst, 0, (&s_prefix[0]) as u64)
+    octets.st8(dst, at, chip_letter(chip))
+    at = put_cstr(dst, at + 1, tail)
+    octets.st8(dst, at, 0)
+    return at
+}
+
+// File name below the firmware directory, "rtl_bt/rtl8852bu_fw.bin"; returns its length, 0 for an unknown chip.
+fn fw_file(dst: u64, chip: u64) -> u64 {
+    return put_name(dst, chip, (&s_fw_tail[0]) as u64)
+}
+
+fn cfg_file(dst: u64, chip: u64) -> u64 {
+    return put_name(dst, chip, (&s_cfg_tail[0]) as u64)
+}
+
+fn build_read_rom_version(dst: u64) -> u64 {
+    octets.st16(dst, 0, OP_READ_ROM_VERSION)
+    octets.st8(dst, 2, 0)
+    return CMD_HDR
+}
+
+// Command Complete of 0xFC6D: status byte then the ROM version byte.
+fn rom_version_ok(ev: u64, n: u64) -> bool {
+    return n == EV_ROM_VERSION_LEN && octets.ld16(ev, 3) == OP_READ_ROM_VERSION && octets.ld8(ev, EV_STATUS_AT) == 0
+}
+
+fn rom_version(ev: u64) -> u64 {
+    return octets.ld8(ev, EV_ROM_VERSION_AT)
+}
+
+// A version-1 image carries one patch per ROM version; the wanted patch has chip_id = rom_version + 1.
+fn patch_chip_id(rom: u64) -> u64 {
+    return rom + 1
+}
+
+// Linux sends fw_len / 252 + 1 fragments; a length that is a multiple of 252 ends with an empty fragment.
+fn frag_count(fw_len: u64) -> u64 {
+    return fw_len / FRAG_LEN + 1
+}
+
+fn frag_len(fw_len: u64, i: u64) -> u64 {
+    if i + 1 == frag_count(fw_len) {
+        return fw_len % FRAG_LEN
+    }
+    return FRAG_LEN
+}
+
+// Index counts 0..0x7f, then wraps to 1 (not 0); the last fragment has bit 7 set.
+fn frag_index(fw_len: u64, i: u64) -> u64 {
+    var idx: u64 = i
+    if i > INDEX_WRAP_AT {
+        idx = (i - INDEX_WRAP_AT - 1) % INDEX_WRAP_AT + 1
+    }
+    if i + 1 == frag_count(fw_len) {
+        return idx | INDEX_END
+    }
+    return idx
+}
+
+// HCI command 0xFC20 for fragment i of the image at fw; returns the command length.
+fn build_download(dst: u64, fw: u64, fw_len: u64, i: u64) -> u64 {
+    let n: u64 = frag_len(fw_len, i)
+    octets.st16(dst, 0, OP_DOWNLOAD)
+    octets.st8(dst, 2, n + 1)
+    octets.st8(dst, 3, frag_index(fw_len, i))
+    octets.copy(dst + CMD_HDR + 1, fw + i * FRAG_LEN, n)
+    return CMD_HDR + 1 + n
+}

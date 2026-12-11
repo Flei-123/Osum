@@ -12,7 +12,7 @@ import uvc.uvc
 import uvc.uvcbw
 
 export { prepare, cfg_buf, default_frame, attach, detach, attached, record, buf, unplug_slot, negotiate, negotiate_frame, capture, set_alt,
-    pkt_cell, queue_slot, take_packet, frame_sane, fnv, WANT_W, WANT_H }
+    pkt_cell, queue_slot, choose_alt, take_packet, frame_sane, fnv, WANT_W, WANT_H }
 
 const SPIN_LIMIT: u64 = 20000
 const SPIN_US: u64 = 100
@@ -27,6 +27,9 @@ const SET_INTERFACE_WAIT_MS: u64 = 5000
 const PROBE_GET_AT: u64 = 64
 // dwMaxPayloadTransferSize, same offset in every probe block size
 const PROBE_PAYLOAD_AT: u64 = 22
+const DCI_IN: u64 = 1
+const EP_NUM_MASK: u64 = 0xF
+const TYPE_BULK: u64 = 2
 const WANT_W: u64 = 640
 const WANT_H: u64 = 480
 
@@ -155,14 +158,43 @@ fn negotiate_frame(state: u64, ix: u64) -> bool {
     return true
 }
 
-// The device answer must fit the largest endpoint setting. When it does not, an uncompressed stream falls back to
-// the computed need (Linux UVC_QUIRK_FIX_BANDWIDTH) and COMMIT carries that value, as Linux does.
+// Index of the smallest isochronous setting of the opened endpoint that carries `payload` (NO_ALT = none). The
+// xHCI endpoint context was built for the largest setting of that endpoint (usbuvc.fi), so any setting up to it is
+// reachable without reconfiguring.
+fn choose_alt(state: u64, payload: u64) -> u64 {
+    let rec: u64 = record(state)
+    let dci: u64 = uvstate.g(state, uvstate.S_DCI)
+    var best: u64 = uvc.NO_ALT
+    var best_mps: u64 = 0xFFFFFFFF
+    var i: u64 = 0
+    while i < uvc.r_nalt(rec) {
+        let mps: u64 = uvc.alt_mps(rec, i)
+        let same_ep: bool = (uvc.alt_ep(rec, i) & EP_NUM_MASK) * 2 + DCI_IN == dci
+        if uvc.alt_type(rec, i) != TYPE_BULK && same_ep && mps >= payload && mps < best_mps {
+            best = i
+            best_mps = mps
+        }
+        i = i + 1
+    }
+    return best
+}
+
+// The device answer decides the setting, like Linux: the one armed at bind time came from the descriptor numbers
+// only and may be too small (device 04f2:b71f failed with why=6 here although a larger setting carries its answer).
+// When no setting carries it, an uncompressed stream falls back to the computed need (Linux
+// UVC_QUIRK_FIX_BANDWIDTH) and COMMIT carries that value, as Linux does.
 fn fit_payload(state: u64, ix: u64, fourcc: u64, got: u64) -> bool {
+    let rec: u64 = record(state)
     let mps: u64 = uvstate.g(state, uvstate.S_MPS)
     if uvc.probe_max_payload(got) <= mps {
         return true
     }
-    let rec: u64 = record(state)
+    let wider: u64 = choose_alt(state, uvc.probe_max_payload(got))
+    if wider != uvc.NO_ALT {
+        uvstate.s(state, uvstate.S_ALT, uvc.alt_num(rec, wider))
+        uvstate.s(state, uvstate.S_MPS, uvc.alt_mps(rec, wider))
+        return true
+    }
     let need: u64 = uvcbw.estimate_payload(uvc.frame_w(rec, ix), uvc.frame_h(rec, ix), fourcc,
         uvc.probe_interval(got), uvc.frame_interval(rec, ix))
     if need == 0 || need > mps {

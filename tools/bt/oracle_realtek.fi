@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Realtek Bluetooth (RTL8852BU, Lenovo ThinkBook 15 G4 0bda:4853): chip match, file names, download fragments.
+// Expected values are read off Linux btrtl.c (ic_id_table, rtl_download_firmware), not computed by the library.
+import std.rt
+import std.io
+import libc.octets
+import bt.realtek
+
+static mut name: [u8; 40] = [0; 40]
+static mut cmd: [u8; 300] = [0; 300]
+static mut img: [u8; 1100] = [0; 1100]
+static mut ev: [u8; 8] = [0; 8]
+static mut w_fw_b: [u8; 24] = "rtl_bt/rtl8852bu_fw.bin\0"
+static mut w_cfg_b: [u8; 28] = "rtl_bt/rtl8852bu_config.bin\0"
+static mut w_fw_a: [u8; 24] = "rtl_bt/rtl8852au_fw.bin\0"
+static mut w_cfg_c: [u8; 28] = "rtl_bt/rtl8852cu_config.bin\0"
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn pn() -> u64 { return (&name[0]) as u64 }
+fn pc() -> u64 { return (&cmd[0]) as u64 }
+fn pi() -> u64 { return (&img[0]) as u64 }
+fn pe() -> u64 { return (&ev[0]) as u64 }
+
+fn name_is(w: u64) -> bool {
+    var i: u64 = 0
+    while octets.ld8(w, i) != 0 {
+        if name[i as usize] != octets.ld8(w, i) as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return name[i as usize] == 0
+}
+
+fn chip_match() {
+    chk("8852B USB (lmp 0x8852 rev 0xb ver 0xb) matches", realtek.chip_for(0x8852, 0xB, 0xB) == realtek.CHIP_8852B)
+    chk("8852A USB (rev 0xa ver 0xb) matches", realtek.chip_for(0x8852, 0xA, 0xB) == realtek.CHIP_8852A)
+    chk("8852C USB (rev 0xc ver 0xc) matches", realtek.chip_for(0x8852, 0xC, 0xC) == realtek.CHIP_8852C)
+    chk("8852B rev with the 8852C hci_ver is no match", realtek.chip_for(0x8852, 0xB, 0xC) == realtek.CHIP_NONE)
+    chk("other lmp_subver is no match", realtek.chip_for(0x8761, 0xB, 0xB) == realtek.CHIP_NONE)
+}
+
+fn file_names() {
+    let n: u64 = realtek.fw_file(pn(), realtek.CHIP_8852B)
+    chk("8852B firmware file", n == 23 && name_is((&w_fw_b[0]) as u64))
+    let m: u64 = realtek.cfg_file(pn(), realtek.CHIP_8852B)
+    chk("8852B config file", m == 27 && name_is((&w_cfg_b[0]) as u64))
+    chk("8852A firmware file", realtek.fw_file(pn(), realtek.CHIP_8852A) == 23 && name_is((&w_fw_a[0]) as u64))
+    chk("8852C config file", realtek.cfg_file(pn(), realtek.CHIP_8852C) == 27 && name_is((&w_cfg_c[0]) as u64))
+    chk("no name for an unknown chip", realtek.fw_file(pn(), realtek.CHIP_NONE) == 0)
+}
+
+fn rom_version() {
+    chk("read rom version is 6d fc 00", realtek.build_read_rom_version(pc()) == 3 && cmd[0] == 0x6D && cmd[1] == 0xFC && cmd[2] == 0)
+    octets.st8(pe(), 0, 0x0E)
+    octets.st8(pe(), 1, 5)
+    octets.st8(pe(), 2, 1)
+    octets.st16(pe(), 3, 0xFC6D)
+    octets.st8(pe(), 5, 0)
+    octets.st8(pe(), 6, 3)
+    chk("rom version answer parses", realtek.rom_version_ok(pe(), 7) && realtek.rom_version(pe()) == 3)
+    octets.st8(pe(), 5, 1)
+    chk("error status is refused", !realtek.rom_version_ok(pe(), 7))
+    chk("short answer is refused", !realtek.rom_version_ok(pe(), 6))
+    chk("patch chip id is rom version + 1", realtek.patch_chip_id(3) == 4)
+}
+
+fn fragments() {
+    chk("1000 bytes make 4 fragments", realtek.frag_count(1000) == 4)
+    chk("fragment lengths 252 252 252 244", realtek.frag_len(1000, 0) == 252 && realtek.frag_len(1000, 2) == 252 && realtek.frag_len(1000, 3) == 244)
+    chk("indices 0 1 2 and 3|0x80 for the last", realtek.frag_index(1000, 0) == 0 && realtek.frag_index(1000, 2) == 2 && realtek.frag_index(1000, 3) == 0x83)
+    chk("a multiple of 252 ends with an empty fragment", realtek.frag_count(504) == 3 && realtek.frag_len(504, 2) == 0 && realtek.frag_index(504, 2) == 0x82)
+    let len: u64 = 252 * 200 + 10
+    chk("index 0x7f is sent, the next one wraps to 1", realtek.frag_index(len, 127) == 0x7F && realtek.frag_index(len, 128) == 1)
+    chk("second wrap", realtek.frag_index(len, 254) == 0x7F && realtek.frag_index(len, 255) == 1)
+    chk("last of 201 fragments is index 73 with the end bit", realtek.frag_count(len) == 201 && realtek.frag_index(len, 200) == 0xC9)
+}
+
+fn download_command() {
+    var i: u64 = 0
+    while i < 1000 {
+        img[i as usize] = (i & 0xFF) as u8
+        i = i + 1
+    }
+    let n: u64 = realtek.build_download(pc(), pi(), 1000, 1)
+    chk("fragment 1: opcode 0xfc20, plen 253, index 1, 256 bytes in all", n == 256 && octets.ld16(pc(), 0) == 0xFC20 && cmd[2] == 253 && cmd[3] == 1)
+    chk("fragment 1 carries image bytes 252..503", cmd[4] == 252 && cmd[4 + 251] == 247)
+    let last: u64 = realtek.build_download(pc(), pi(), 1000, 3)
+    chk("last fragment: 244 bytes, index 0x83, ends at the image end", last == 4 + 244 && cmd[2] == 245 && cmd[3] == 0x83 && cmd[4 + 243] == 231)
+}
+
+fn main() -> i32 {
+    chip_match()
+    file_names()
+    rom_version()
+    fragments()
+    download_command()
+    return 0
+}
