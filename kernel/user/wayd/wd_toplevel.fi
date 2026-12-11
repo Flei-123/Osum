@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// xdg_toplevel requests that act on the window: interactive move/resize, maximize, minimize. They matter for
+// client-side-decorated windows (wd_csd.fi), whose caption strip and edges are drawn by the client.
+profile kernel
+
+import ulib
+import wlproto
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_xdgnav
+import wayd.wd_wire
+
+export { on_window_request }
+
+// xdg_toplevel.resize_edge -> wmcursor.SZ_* mask (L 1, R 2, T 4, B 8); xdg uses T 1, B 2, L 4, R 8.
+const XDG_EDGE_TOP: u64 = 1
+
+const XDG_EDGE_BOTTOM: u64 = 2
+
+const XDG_EDGE_LEFT: u64 = 4
+
+const XDG_EDGE_RIGHT: u64 = 8
+
+const WM_EDGE_LEFT: u64 = 1
+
+const WM_EDGE_RIGHT: u64 = 2
+
+const WM_EDGE_TOP: u64 = 4
+
+const WM_EDGE_BOTTOM: u64 = 8
+
+fn window_of_toplevel(c: u64, tl: u64) -> u64 {
+    let xs: u64 = wd_objtab.obj_get(c, tl, wd_state.O_A)
+    return wd_xdgnav.window_of_surface(c, wd_xdgnav.surface_of_xdg(c, xs))
+}
+
+fn wm_edges(xdg_edges: u64) -> u64 {
+    var m: u64 = 0
+    if (xdg_edges & XDG_EDGE_TOP) != 0 {
+        m = m | WM_EDGE_TOP
+    }
+    if (xdg_edges & XDG_EDGE_BOTTOM) != 0 {
+        m = m | WM_EDGE_BOTTOM
+    }
+    if (xdg_edges & XDG_EDGE_LEFT) != 0 {
+        m = m | WM_EDGE_LEFT
+    }
+    if (xdg_edges & XDG_EDGE_RIGHT) != 0 {
+        m = m | WM_EDGE_RIGHT
+    }
+    return m
+}
+
+// A window the wm has not made yet (request before the first commit) is ignored; the client repeats what matters.
+fn on_window_request(c: u64, tl: u64, op: u64, argp: u64) {
+    let win: u64 = window_of_toplevel(c, tl)
+    if win == 0 || win > 0xFFFFFFFFFFFF0000 {
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_MOVE {
+        ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_GRAB, wd_wmcall.GRAB_MOVE)
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_RESIZE {
+        let edges: u64 = wm_edges(wd_wire.rd32(argp + 8))
+        if edges != 0 {
+            ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_GRAB, edges)
+        }
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_SET_MAXIMIZED {
+        ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_MAXIMIZED, 1)
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_UNSET_MAXIMIZED {
+        ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_MAXIMIZED, 0)
+        return
+    }
+    if op == wlproto.RQ_XDG_TOPLEVEL_SET_MINIMIZED {
+        ulib.sys(wd_wmcall.WM_STATE, win, wd_wmcall.WS_MINIMIZE, 0)
+    }
+}

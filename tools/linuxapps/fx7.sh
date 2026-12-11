@@ -50,7 +50,7 @@ click_page_until() {
     return 1
 }
 drag_select() {
-    mon "mouse_move ${FX7_DRAGX0:--650} ${FX7_DRAGY0:--164}"; sleep 2
+    mon "mouse_move ${FX7_DRAGX0:--650} ${FX7_DRAGY0:--63}"; sleep 2
     mon "mouse_move ${FX7_DRAGNUDGE:-40} 0"; sleep 2
     mon "mouse_button 1"; sleep 1
     mon "mouse_move ${FX7_DRAGDX:-245} 0"; sleep 2
@@ -91,7 +91,9 @@ mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
     for k in a b c shift-d backspace left x; do mon "sendkey $k"; sleep 2; done
     sleep 5
     for k in pgdn pgdn pgdn end; do mon "sendkey $k"; sleep 3; done
-    mon "mouse_move 60 40"; sleep 1; click_page_until "nav=[1-9]"; wait_nav_paint
+    # The select is anchored at this pointer. It sits high so GTK opens the dropdown downward over the blue block
+    # (CSD window is 22 px taller than the old framed one; lower anchors flip the popup upward and the choice clicks miss).
+    mon "mouse_move ${FX7_NAVDX:-60} ${FX7_NAVDY:--100}"; sleep 1; click_page_until "nav=[1-9]"; wait_nav_paint
     mon "screendump $OUT/nav.ppm"; sleep 3
     mon "mouse_button 2"; sleep 1; mon "mouse_button 0"; sleep 3
     if [ "${FX7_POPUP:-1}" != 0 ]; then select_popup; fi

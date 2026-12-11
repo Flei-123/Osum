@@ -43,6 +43,11 @@ for stage in ${STAGES:-F3 F4 F5 F6 F7 F7N F8}; do
         verdict=$(bash tools/linuxapps/f7verdict.sh "$OUT/F7N" 2>&1)
         if [ "${verdict%% *}" = red ] && [[ "$verdict" == *"page never saw: typed text"* && "$verdict" != *"page never saw: load"* && "$verdict" != *", load,"* && "$verdict" == *"nav pixels red"* && "$verdict" == *"url pixels red"* ]]; then got=green; first=""; else first="counter-proof: $verdict"; fi
     fi
+    if [ "$stage" = F9 ]; then
+        BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} "${KERNEL_ARG[@]}" bash tools/linuxapps/csdbar.sh "$WD" "$OUT/F9" > "$OUT/F9.log" 2>&1
+        verdict=$(python3 -I tools/linuxapps/csdcheck.py "$OUT/F9" 2>&1 | tail -1)
+        if [ "${verdict%% *}" = green ]; then got=green; first=""; else first="$verdict"; fi
+    fi
     if [ "$got" = "${want:-red}" ]; then pass=$((pass+1)); printf '  OK    %s is %s (expected %s)%s\n' "$stage" "$got" "${want:-red}" "${first:+; first failure: $first}"
     else fail=$((fail+1)); printf '  FAIL  %s is %s, expected %s%s\n' "$stage" "$got" "${want:-red}" "${first:+; first failure: $first}"; fi
 done
