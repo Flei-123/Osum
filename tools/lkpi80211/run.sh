@@ -136,6 +136,7 @@ wmutant qosmap wifi_dispatch.c "changed = BSS_CHANGED_QOS;" "changed = BSS_CHANG
 wmutant assocflag wifi_dispatch.c "cfg.assoc = w->state.sta_state >= IEEE80211_STA_ASSOC;" "cfg.assoc = 1;"
 wmutant acdrop wifi_dispatch.c "0, ac, &params);" "0, 0, &params);"
 wmutant noedca wifi_dispatch.c "rc = conf_tx_default(w, ac);" "rc = 0;"
+wmutant mgmttxq wifi_txq.c "return ieee80211_hw_check(&w->hw, STA_MMPDU_TXQ) ? MGMT_TID : -1;" "return MGMT_TID;"
 wmutant skbleak wifi_skb.c "	live--;
 	for (i = 0;" "	for (i = 0;"
 wmutant doublefree wifi_skb.c "if (!skb->in_use || skb->magic != SKB_MAGIC_LIVE) {" "if (0) {"

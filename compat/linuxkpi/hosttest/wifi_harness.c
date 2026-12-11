@@ -353,6 +353,20 @@ static const struct ieee80211_ops fake_ops = {
 
 static const struct ieee80211_ops bare_ops = { .tx = f_tx };
 
+#define NO_TID 0xFF
+#define FC_AUTH 0xB0
+#define FC_QOS_DATA 0x88
+static u32 woken_tid = NO_TID;
+
+static void f_wake_tx_queue(struct ieee80211_hw *hw, struct ieee80211_txq *txq)
+{
+	struct sk_buff *skb;
+
+	woken_tid = txq->tid;
+	while ((skb = ieee80211_tx_dequeue(hw, txq)))
+		ieee80211_tx_status_skb(hw, skb);
+}
+
 static struct ieee80211_rate g_rates[] = {
 	{ .bitrate = 10 }, { .bitrate = 20 }, { .bitrate = 55 }, { .bitrate = 110 },
 	{ .bitrate = 60 }, { .bitrate = 90 }, { .bitrate = 120 }, { .bitrate = 180 },
@@ -948,6 +962,52 @@ int _printk(const char *fmt, ...)
 	return 0;
 }
 
+static void send_frame(struct ieee80211_hw *hw, u8 frame_control)
+{
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u8 *p;
+
+	if (!skb)
+		return;
+	p = skb_put(skb, FRAME_BYTES);
+	zero(p, FRAME_BYTES);
+	p[0] = frame_control;
+	woken_tid = NO_TID;
+	check(lkpi80211_tx(hw, skb) == 0, "txq: frame accepted");
+}
+
+/* Management frames take the driver path mac80211 would: ops->tx unless the driver set STA_MMPDU_TXQ. */
+static void mgmt_txq_routing(void)
+{
+	static struct ieee80211_ops txq_ops;
+	struct ieee80211_hw *hw;
+	u64 join[5] = { MACPLAN_OP_START, MACPLAN_OP_ADD_INTERFACE, MACPLAN_OP_ADD_CHANCTX,
+			MACPLAN_OP_ASSIGN_VIF_CHANCTX, MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT) };
+	u32 tx_before;
+
+	zero(&fake, sizeof(fake));
+	txq_ops = fake_ops;
+	txq_ops.wake_tx_queue = f_wake_tx_queue;
+	hw = ieee80211_alloc_hw(64, &txq_ops);
+	hw->sta_data_size = 32;
+	hw->txq_data_size = 32;
+	hw->chanctx_data_size = 32;
+	check(ieee80211_register_hw(hw) == 0, "txq: hw registered");
+	lkpi80211_set_upcalls(hw, &upcalls, NULL);
+	check(lkpi80211_apply(hw, join, 5) == 0, "txq: joined to NONE");
+	tx_before = fake.tx_calls;
+	send_frame(hw, FC_AUTH);
+	check(fake.tx_calls == tx_before + 1 && woken_tid == NO_TID,
+	      "txq: auth goes through ops->tx without STA_MMPDU_TXQ (rtw89)");
+	send_frame(hw, FC_QOS_DATA);
+	check(woken_tid == 0, "txq: QoS data goes through the TID 0 queue");
+	ieee80211_hw_set(hw, STA_MMPDU_TXQ);
+	send_frame(hw, FC_AUTH);
+	check(woken_tid == IEEE80211_NUM_TIDS, "txq: auth goes through the management TXQ with STA_MMPDU_TXQ (iwlmvm)");
+	ieee80211_unregister_hw(hw);
+	ieee80211_free_hw(hw);
+}
+
 int main_entry(void)
 {
 	struct ieee80211_hw *hw = ieee80211_alloc_hw(64, &fake_ops);
@@ -975,6 +1035,7 @@ int main_entry(void)
 	upcall_guards(hw);
 	ieee80211_unregister_hw(hw);
 	ieee80211_free_hw(hw);
+	mgmt_txq_routing();
 
 	zero(&fake, sizeof(fake));
 	rx_seen = tx_acked = tx_dropped = scan_done_seen = 0;

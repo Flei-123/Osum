@@ -53,12 +53,15 @@ int lkpi_txq_attach(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
-static int txq_index_of(struct sk_buff *skb)
+static int txq_index_of(struct lkpi_wifi_hw *w, struct sk_buff *skb)
 {
 	struct ieee80211_hdr *hdr = (struct ieee80211_hdr *)skb->data;
 
+	/* Like mac80211: management frames use the TXQ only for drivers that opt in (iwlmvm).
+	 * rtw89 does not; it kicks off the ring of qsel(txq->tid 16) = BE while the frame sits
+	 * in the management ring (CH8), so auth/assoc would never leave the card. */
 	if (ieee80211_is_mgmt(hdr->frame_control))
-		return MGMT_TID;
+		return ieee80211_hw_check(&w->hw, STA_MMPDU_TXQ) ? MGMT_TID : -1;
 	if (ieee80211_is_data_qos(hdr->frame_control))
 		return *ieee80211_get_qos_ctl(hdr) & QOS_TID_MASK;
 	if (ieee80211_is_data(hdr->frame_control))
@@ -72,7 +75,7 @@ bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb)
 
 	if (!w->ops->wake_tx_queue || !w->sta.sta.txq[0] || skb->len < sizeof(struct ieee80211_hdr_3addr))
 		return false;
-	index = txq_index_of(skb);
+	index = txq_index_of(w, skb);
 	if (index < 0)
 		return false;
 	__skb_queue_tail(&w->txq_queue[index], skb);
