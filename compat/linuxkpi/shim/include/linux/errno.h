@@ -324,5 +324,49 @@
 #ifndef EKEYREJECTED
 #define EKEYREJECTED 129
 #endif
-
+#ifndef ECHRNG
+#define ECHRNG 44
+#endif
+#ifndef EL2NSYNC
+#define EL2NSYNC 45
+#endif
+#ifndef EL3HLT
+#define EL3HLT 46
+#endif
+#ifndef EL3RST
+#define EL3RST 47
+#endif
+#ifndef ELNRNG
+#define ELNRNG 48
+#endif
+#ifndef EUNATCH
+#define EUNATCH 49
+#endif
+#ifndef ENOCSI
+#define ENOCSI 50
+#endif
+#ifndef EL2HLT
+#define EL2HLT 51
+#endif
+#ifndef EBADE
+#define EBADE 52
+#endif
+#ifndef EBADR
+#define EBADR 53
+#endif
+#ifndef EXFULL
+#define EXFULL 54
+#endif
+#ifndef ENOANO
+#define ENOANO 55
+#endif
+#ifndef EBADSLT
+#define EBADSLT 57
+#endif
+#ifndef EBFONT
+#define EBFONT 59
+#endif
+#ifndef ENOGRACE
+#define ENOGRACE 531
+#endif
 #endif
