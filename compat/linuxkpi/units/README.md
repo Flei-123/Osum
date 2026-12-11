@@ -1,0 +1,11 @@
+# units
+
+Pinned unit lists and ratchets of the measuring ladders (method: `tools/lkpi80211/w4.sh`, `tools/lkpidrm/README.md`).
+
+- `<driver>.txt`: the Linux source files of a ladder, relative to the fetched tree (hash-pinned in `../sources.tsv`).
+- `<driver>.ratchet`: `units_ok_min`, `headers_missing_max`, `undefined_max` as measured; a change must move them in
+  the good direction in the same commit. `iwlwifi`, `rtw89`: Wi-Fi (gates `lkpi80211w4`, `lkpirtw89`);
+  `drmcore`, `i915`, `amdgpu`: DRM (gate `lkpidrm`, `undefined` counted over the compiling units only).
+- `rtw89.match`: PCI ids the rtw89 package binds.
+- `drm-hdr.txt`: real headers of the pinned tree the DRM ladders and gate `drmlib` put in front of (`first`) or behind
+  (`last`) the shim include directory.

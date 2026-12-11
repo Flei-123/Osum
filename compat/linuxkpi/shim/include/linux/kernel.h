@@ -5,6 +5,11 @@
 #include <linux/overflow.h>
 #include <linux/limits.h>
 
+/* Real headers (dma-fence.h) name seq_file in a prototype before including anything that declares it. */
+struct seq_file;
+
+#define _THIS_IP_ ({ __label__ here; here: (unsigned long)&&here; })
+
 #define static_assert(expr, ...) _Static_assert(expr, "" __VA_ARGS__)
 #define __attribute_const__ __attribute__((const))
 #define roundup_pow_of_two(n) ((n) <= 1 ? 1UL : 1UL << (64 - __builtin_clzl((unsigned long)(n) - 1)))
@@ -23,6 +28,7 @@
 #define HWEIGHT32(w) __builtin_popcount((u32)(w))
 #define BUILD_BUG_ON(cond) ((void)sizeof(char[1 - 2 * !!(cond)]))
 #define BUILD_BUG_ON_MSG(cond, msg) BUILD_BUG_ON(cond)
+#define BUILD_BUG_ON_INVALID(e) ((void)(sizeof((long)(e))))
 #define BUILD_BUG_ON_ZERO(e) ((int)sizeof(struct { int : (-!!(e)); }))
 #define ____cacheline_aligned __attribute__((aligned(64)))
 #define ____cacheline_aligned_in_smp ____cacheline_aligned
@@ -43,6 +49,7 @@
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
+#define DIV_ROUND_UP_ULL(n, d) DIV_ROUND_UP((unsigned long long)(n), (d))
 #define DIV_ROUND_CLOSEST(x, d) ((((x) < 0) == ((d) < 0)) ? (((x) + ((d) / 2)) / (d)) : (((x) - ((d) / 2)) / (d)))
 #define DIV_ROUND_CLOSEST_ULL(x, d) ({ unsigned long long lkpi_x = (x); unsigned long long lkpi_d = (d); (lkpi_x + lkpi_d / 2) / lkpi_d; })
 #define DIV_ROUND_DOWN_ULL(x, d) ((unsigned long long)(x) / (d))
@@ -92,6 +99,9 @@ static inline s32 sign_extend32(u32 value, int index)
 #define ENOTSUPP 524
 #define EOVERFLOW 75
 #define EALREADY 114
+#define EDEADLK 35
+#define EINTR 4
+#define ETIME 62
 #define EPROTO 71
 #define ENOBUFS 105
 #define ERESTARTSYS 512
@@ -199,5 +209,6 @@ void kfree(const void *ptr);
 
 #include <linux/random.h>
 #include <linux/math64.h>
+#include <linux/bitops.h>
 
 #endif

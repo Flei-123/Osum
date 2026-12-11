@@ -8,8 +8,10 @@
 #include <linux/completion.h>
 struct task_struct { int pid; char comm[16]; };
 extern struct task_struct *current;
+#define TASK_RUNNING 0
 #define TASK_INTERRUPTIBLE 1
 #define TASK_UNINTERRUPTIBLE 2
+#define TASK_NORMAL (TASK_INTERRUPTIBLE | TASK_UNINTERRUPTIBLE)
 #define MAX_SCHEDULE_TIMEOUT 0x7fffffffffffffffL
 void schedule(void);
 long schedule_timeout(long timeout);

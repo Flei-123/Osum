@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Gate lkpidrm: DRM measuring ladders (drmcore, i915, amdgpu) against the hash-pinned Linux 6.12.101 tree.
+# Usage: ladder.sh [ladder...] (default: all three). LKPIDRM_MEASURE=1 prints the numbers and skips the ratchet checks.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/summary.sh; summary_begin LKPIDRM
+. tools/lib/tmpdir.sh
+D=$(mktemp -d); osum_tmp_guard "" "$D"; trap 'rm -rf "$D"; summary_guard' EXIT
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+LADDERS=("$@"); [ ${#LADDERS[@]} -gt 0 ] || LADDERS=(drmcore i915 amdgpu)
+cached="${LINUXKPI_CACHE:-/root/lkpi-src/dl612}/linux-6.12.101.tar.xz"
+[ -z "${LINUXKPI_TARBALL:-}" ] && [ -f "$cached" ] && export LINUXKPI_TARBALL="$cached"
+field() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d[sys.argv[2]]; print(len(v) if isinstance(v,list) else v)' "$1" "$2"; }
+limit() { sed -n "s/^$2=//p" "compat/linuxkpi/units/$1.ratchet"; }
+
+tree=$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")
+[ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; }
+sed 's/fac2de3bd5be12434e72d5022184d671ae462b6793072a502004a3548aa2dd48/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected (DRM code is never patched)" || bad "counter-proof: wrong tree hash accepted"
+[ "$(git ls-files 'drivers/*' 'lib/*.c' | wc -l)" -eq 0 ] && ok "repo tracks no Linux driver or library file" || bad "repo tracks Linux source files"
+
+for ladder in "${LADDERS[@]}"; do
+    units=$(grep -c . "compat/linuxkpi/units/$ladder.txt")
+    if ! LKPI_TREE="$tree" bash compat/linuxkpi/treeprobe.sh "$ladder" "$D/$ladder.json" > "$D/$ladder.txt" 2>&1; then
+        bad "$ladder: probe run"; tail -5 "$D/$ladder.txt"; continue
+    fi
+    ok "$ladder: $(tail -1 "$D/$ladder.txt")"
+    cp "$D/$ladder.json" "${LKPIDRM_KEEP:-$D}/$ladder.json" 2>/dev/null
+    [ -z "${LKPIDRM_MEASURE:-}" ] || continue
+    u=$(field "$D/$ladder.json" units_ok); h=$(field "$D/$ladder.json" headers_missing); n=$(field "$D/$ladder.json" undefined)
+    [ "$(field "$D/$ladder.json" units)" -eq "$units" ] && ok "$ladder: probe covered all $units pinned units" || bad "$ladder: probe covered a different unit count"
+    [ "$u" -ge "$(limit $ladder units_ok_min)" ] && ok "$ladder ratchet: units compiling $u >= $(limit $ladder units_ok_min)" || bad "$ladder ratchet: units compiling $u < $(limit $ladder units_ok_min)"
+    [ "$h" -le "$(limit $ladder headers_missing_max)" ] && ok "$ladder ratchet: headers missing $h <= $(limit $ladder headers_missing_max)" || bad "$ladder ratchet: headers missing $h > $(limit $ladder headers_missing_max)"
+    [ "$n" -le "$(limit $ladder undefined_max)" ] && ok "$ladder ratchet: undefined symbols of compiling units $n <= $(limit $ladder undefined_max)" || bad "$ladder ratchet: undefined symbols $n > $(limit $ladder undefined_max)"
+done
+
+# A shim without a basic header must make the first ladder worse, otherwise the ratchet is blind.
+if [ -z "${LKPIDRM_MEASURE:-}" ]; then
+    first=${LADDERS[0]}
+    cp -r compat/linuxkpi/shim "$D/shim-minus"; rm "$D/shim-minus/include/linux/list.h"
+    if LKPI_SHIM="$D/shim-minus" LKPI_TREE="$tree" bash compat/linuxkpi/treeprobe.sh "$first" "$D/m.json" > "$D/m.txt" 2>&1; then
+        hm=$(field "$D/m.json" headers_missing)
+        [ "$hm" -gt "$(limit $first headers_missing_max)" ] && ok "counter-proof: shim without linux/list.h trips the $first ratchet ($hm missing)" || bad "counter-proof: ratchet blind to a removed header ($hm)"
+    else
+        ok "counter-proof: shim without linux/list.h fails the probe build"
+    fi
+fi
+summary_emit "$pass" "$fail"

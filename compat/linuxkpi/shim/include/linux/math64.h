@@ -11,6 +11,8 @@ static inline u64 div_u64_rem(u64 dividend, u32 divisor, u32 *remainder)
 	*remainder = dividend % divisor;
 	return dividend / divisor;
 }
+static inline u64 mul_u32_u32(u32 a, u32 b) { return (u64)a * b; }
+static inline u64 div64_u64_rem(u64 dividend, u64 divisor, u64 *remainder) { *remainder = dividend % divisor; return dividend / divisor; }
 #define do_div(n, base) ({ u32 _r = (u64)(n) % (u32)(base); (n) = (u64)(n) / (u32)(base); _r; })
 #define mul_u64_u64_div_u64(a, b, c) ((u64)(((unsigned __int128)(a) * (b)) / (c)))
 #define mul_u64_u32_div(a, mul, div) ((u64)(((unsigned __int128)(a) * (mul)) / (div)))

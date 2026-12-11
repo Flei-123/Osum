@@ -30,6 +30,8 @@ typedef struct { int locked; } rwlock_t;
 #define raw_spin_lock(l) spin_lock(l)
 #define raw_spin_unlock(l) spin_unlock(l)
 #define read_lock(l) spin_lock(l)
+#define write_lock(l) spin_lock(l)
+#define write_unlock(l) spin_unlock(l)
 #define read_unlock(l) spin_unlock(l)
 #define write_lock_bh(l) spin_lock(l)
 #define write_unlock_bh(l) spin_unlock(l)

@@ -29,14 +29,14 @@ mkdir -p "$OUT/src"
 IFS=, read -r -a members <<<"${file%/}"
 extract=(); for m in "${members[@]}"; do extract+=("linux-$version/$m"); done
 tar -xJf "$TARBALL" -C "$OUT/src" --strip-components=1 "${extract[@]}" "linux-$version/LICENSES/preferred/GPL-2.0"
+# A member list (files and/or dir trees) is pinned by one hash over every regular file below the members.
 case "$file" in
-	*/) got=$(cd "$OUT/src" && find "${file%/}" -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
+	*/|*,*) got=$(cd "$OUT/src" && find "${members[@]%/}" -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
 		[ "$got" = "$fsha" ] || { echo "fetch: tree sha256 mismatch" >&2; exit 3; } ;;
-	*,*) got=$(cd "$OUT/src" && printf '%s\n' "${members[@]}" | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)
-		[ "$got" = "$fsha" ] || { echo "fetch: file set sha256 mismatch" >&2; exit 3; }
-		echo "$OUT/src"; exit 0 ;;
 	*) echo "$fsha  $OUT/src/$file" | sha256sum -c --quiet - || { echo "fetch: file sha256 mismatch" >&2; exit 3; } ;;
 esac
+# Sets of several members are headers or multi-tree sources: never patched, rooted at the extraction directory.
+case "$file" in *,*) echo "$OUT/src"; exit 0 ;; esac
 for p in compat/linuxkpi/patches/"$DRIVER"/*.patch; do
 	[ -e "$p" ] || continue
 	patch -s -p1 -d "$OUT/src" <"$p" >&2 || { echo "fetch: patch $p failed" >&2; exit 4; }

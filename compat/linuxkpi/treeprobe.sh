@@ -12,9 +12,15 @@ osum_tmp_guard "" "$W"
 lkpi_fetch_headers "$DRIVER" "$W/hdr"
 lkpi_flags "$SHIM"
 lkpi_driver_flags "$DRIVER"
-TREE=$(bash compat/linuxkpi/fetch.sh "$DRIVER" "$W/fetch")
+# LKPI_TREE: a tree the caller already fetched and verified (the three DRM ladders share one extraction).
+TREE=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh "$(lkpi_source_row "$DRIVER")" "$W/fetch")}
+case "$DRIVER" in drmcore|i915|amdgpu) lkpi_stage_drm_headers "$TREE" "$W/stage" ;; esac
+lkpi_tree_flags "$DRIVER" "$TREE" "$W/stage"
 shim_args=()
-for name in $LKPI_WIFI_MODULE_SOURCES; do
+# Symbols the shim defines are "provided" for the undefined-symbol closure: the Wi-Fi module set for the Wi-Fi drivers,
+# the DRM shim for the DRM ladders.
+case "$DRIVER" in drmcore|i915|amdgpu) closure_sources=$LKPI_DRM_CLOSURE_SOURCES ;; *) closure_sources=$LKPI_WIFI_MODULE_SOURCES ;; esac
+for name in $closure_sources; do
 	"$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$SHIM/src/$name.c" -o "$W/$name.o"
 	shim_args+=(--shim-obj "$W/$name.o")
 done
@@ -26,6 +32,6 @@ if [ "$DRIVER" = rtw89 ]; then
 	done
 fi
 flag_args=()
-for f in "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
+for f in "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
 python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" --units "compat/linuxkpi/units/$DRIVER.txt" --cc "$LKPI_CC" \
 	--jobs "${LKPI_JOBS:-4}" --json "$JSON" "${flag_args[@]}" "${shim_args[@]}"

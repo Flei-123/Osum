@@ -14,6 +14,11 @@ typedef u16 uint16_t;
 typedef u32 uint32_t;
 typedef u64 uint64_t;
 typedef __SIZE_TYPE__ size_t;
+/* uapi/asm-generic/posix_types.h names used by the real DRM uapi headers. */
+typedef long __kernel_long_t;
+typedef unsigned long __kernel_ulong_t;
+typedef __SIZE_TYPE__ __kernel_size_t;
+typedef long __kernel_ssize_t;
 typedef long ssize_t;
 typedef __UINTPTR_TYPE__ uintptr_t;
 typedef u64 resource_size_t;

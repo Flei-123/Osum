@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Gate drmlib: Linux DRM helper libraries compiled UNMODIFIED from the hash-pinned 6.12.101 tree, run on the shim (host).
+# Needs the cached tarball (/root/lkpi-src/dl612, see tools/lkpidrm/README.md).
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+. tools/lib/summary.sh; summary_begin DRMLIB
+. tools/lib/tmpdir.sh
+D=$(mktemp -d); osum_tmp_guard "" "$D"; trap 'rm -rf "$D"; summary_guard' EXIT
+pass=0; fail=0
+ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
+bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
+cached="${LINUXKPI_CACHE:-/root/lkpi-src/dl612}/linux-6.12.101.tar.xz"
+[ -z "${LINUXKPI_TARBALL:-}" ] && [ -f "$cached" ] && export LINUXKPI_TARBALL="$cached"
+. compat/linuxkpi/flags.sh
+UNITS=$(cat compat/linuxkpi/drmlib/units.txt)
+
+tree=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")}
+[ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; summary_emit "$pass" "$fail"; exit 1; }
+sed 's/fac2de3bd5be12434e72d5022184d671ae462b6793072a502004a3548aa2dd48/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+[ -n "${LKPI_TREE:-}" ] || { LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected" || bad "counter-proof: wrong tree hash accepted"; }
+
+lkpi_flags compat/linuxkpi/shim; lkpi_driver_flags drmcore
+lkpi_stage_drm_headers "$tree" "$D/stage"; lkpi_tree_flags drmcore "$tree" "$D/stage"
+unit_cc() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$(dirname "$1")" -I"$tree" -c "$1" -o "$2"; }
+
+# build <dir with the unit sources> <binary>: units from <dir>, test compiled with warnings on
+build() {
+    local src=$1 bin=$2 u objs=()
+    for u in $UNITS; do
+        mkdir -p "$D/o/$(dirname "$u")"
+        unit_cc "$src/$u" "$D/o/$u.o" > "$D/cc.txt" 2>&1 || { echo "unit $u: $(grep -m1 error "$D/cc.txt")"; return 1; }
+        objs+=("$D/o/$u.o")
+    done
+    "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" -D__KERNEL__ -include osum/kconfig_drm.h "${LKPI_TREE_FLAGS[@]}" -O1 -c \
+        compat/linuxkpi/drmlib/hosttest/libtest.c -o "$D/test.o" > "$D/cc.txt" 2>&1 || { echo "test: $(grep -m1 error "$D/cc.txt")"; return 1; }
+    "$LKPI_CC" -static -nostdlib -no-pie -o "$bin" "$D/test.o" "${objs[@]}" > "$D/ld.txt" 2>&1 || { echo "link: $(grep -o 'undefined reference to .*' "$D/ld.txt" | sort -u | head -8 | tr '\n' ' ')"; return 1; }
+}
+
+if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link with the test"; else bad "build: $msg"; summary_emit "$pass" "$fail"; exit 1; fi
+"$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
+grep ' FAIL' "$D/run.txt"
+[ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 12 ] && ok "all 12 checks ran" || bad "fewer checks ran than expected"
+
+# mutant <name> <unit> <old> <new>: the tree is copied (only the touched file), one rule is broken in the copy, the test must notice.
+mutant() {
+    local name=$1 unit=$2
+    rm -rf "$D/mt"; mkdir -p "$D/mt/$(dirname "$unit")"
+    python3 -I - "$tree/$unit" "$D/mt/$unit" "$3" "$4" <<'PY' || { bad "mutant $name: pattern not found, the gate is stale"; return; }
+import sys
+src, dst, old, new = sys.argv[1:5]
+text = open(src).read()
+if old not in text:
+    sys.exit(1)
+open(dst, "w").write(text.replace(old, new, 1))
+PY
+    for u in $UNITS; do [ -e "$D/mt/$u" ] || { mkdir -p "$D/mt/$(dirname "$u")"; ln -s "$tree/$u" "$D/mt/$u"; }; done
+    if msg=$(build "$D/mt" "$D/mt.bin"); then
+        { "$D/mt.bin" > "$D/mt.out" 2>&1; } 2>/dev/null && bad "mutant $name: the test still passes" || ok "counter-proof: mutant '$name' is caught ($(grep -c FAIL "$D/mt.out") failing checks)"
+    else bad "mutant $name does not build: $msg"; fi
+}
+mutant "drm_mm ignores the alignment" drivers/gpu/drm/drm_mm.c 'if (alignment <= 1)' 'if (1)'
+mutant "drm_mm reserve skips the bounds check" drivers/gpu/drm/drm_mm.c 'if (adj_start > node->start || adj_end < end)' 'if (0)'
+mutant "drm_mm forgets the hole of a removed node" drivers/gpu/drm/drm_mm.c '	add_hole(prev_node);' '	(void)prev_node;'
+mutant "list_sort loses stability" lib/list_sort.c 'if (cmp(priv, a, b) <= 0)' 'if (cmp(priv, a, b) < 0)'
+summary_emit "$pass" "$fail" 8

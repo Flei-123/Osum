@@ -34,10 +34,11 @@ def classify(rc, err):
 def discover_headers(cc, flags, tree, units, jobs):
     stub = tempfile.mkdtemp(prefix="lkpi-stub-")
     found = set()
+    pending = list(units)
     for _ in range(MAX_ROUNDS):
         extra = ["-idirafter", stub]
         with ThreadPoolExecutor(jobs) as pool:
-            results = list(pool.map(lambda u: compile_unit(cc, flags, tree, u, extra), units))
+            results = list(pool.map(lambda u: compile_unit(cc, flags, tree, u, extra), pending))
         new = {m for _, err in results for m in MISSING.findall(err)} - found
         if not new:
             break
@@ -46,6 +47,8 @@ def discover_headers(cc, flags, tree, units, jobs):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w").close()
         found |= new
+        # A unit that hit no missing header already read every include it will ever read: only the others can reveal more.
+        pending = [u for u, (_, err) in zip(pending, results) if MISSING.search(err)]
     subprocess.run(["rm", "-rf", stub])
     return sorted(found)
 

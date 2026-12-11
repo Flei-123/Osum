@@ -2,6 +2,9 @@
 LKPI_SHIM_SOURCES="heap heap_pages string printk resource pci drm_core drm_kms drm_vram drm_fbdev drm_backend shim_main"
 LKPI_WIFI_SOURCES="wifi_skb wifi_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag"
 LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_mem wifi_slab wifi_time wifi_rand wifi_sg wifi_dev wifi_cfg wifi_mac wifi_lib wifi_pci wifi_irq wifi_sched wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_glue shim_main"
+# The DRM shim plus the generic bit operations; the other generic runtime (time, slab, scheduling) only exists inside the
+# Wi-Fi sources, which need the mac80211 headers, so those symbols stay undefined for the DRM ladders.
+LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES bitops"
 LKPI_WIFI_RT_SOURCES="bitops wifi_skb wifi_mem wifi_slab wifi_time wifi_rand wifi_sched wifi_net wifi_sg wifi_dev wifi_irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
@@ -16,6 +19,55 @@ lkpi_flags() {
 		-fno-stack-protector -fno-asynchronous-unwind-tables -fno-common -fcf-protection=none
 		-fno-tree-loop-distribute-patterns -Wall -Wextra -Werror -Wno-unused-parameter "-I$1/include")
 	[ -z "${LKPI_INC:-}" ] || LKPI_CFLAGS+=(-isystem "$LKPI_INC")
+}
+
+# Row of sources.tsv that holds the tree a ladder is measured against (the three DRM ladders share one pinned tree).
+lkpi_source_row() {
+	case "$1" in
+		drmcore|i915|amdgpu) echo drmtree ;;
+		*) echo "$1" ;;
+	esac
+}
+
+# DRM ladders: the pinned tree supplies only the DRM-family headers (units/drm-hdr.txt). "first" entries are searched before
+# the shim, because the shim's own drm/ headers are bochs-only; "last" entries are user-ABI headers after the shim. Every
+# other generic kernel header must come from the shim, so a gap there is a real gap of the shim.
+lkpi_stage_drm_headers() {
+	local tree=$1 dest=$2 pos src dst
+	mkdir -p "$dest/first" "$dest/last"
+	while read -r pos src; do
+		case "$src" in include/uapi/*) dst=${src#include/uapi/} ;; *) dst=${src#include/} ;; esac
+		if [ -d "$tree/$src" ]; then
+			mkdir -p "$dest/$pos/$dst" && cp -r "$tree/$src". "$dest/$pos/$dst/"
+		else
+			mkdir -p "$dest/$pos/$(dirname "$dst")" && cp "$tree/$src" "$dest/$pos/$dst"
+		fi
+	done < compat/linuxkpi/units/drm-hdr.txt
+	# Real DRM headers include their user ABI as <uapi/drm/drm.h>.
+	ln -s "$tree/include/uapi" "$dest/last/uapi"
+}
+
+# LKPI_PRE_FLAGS go before the shim include, LKPI_TREE_FLAGS after it; both are empty for the other drivers.
+lkpi_tree_flags() {
+	local ladder=$1 tree=$2 stage=$3 d
+	LKPI_PRE_FLAGS=(); LKPI_TREE_FLAGS=()
+	case "$ladder" in
+		drmcore|i915|amdgpu) LKPI_PRE_FLAGS=("-I$stage/first"); LKPI_TREE_FLAGS=(-isystem "$stage/last") ;;
+	esac
+	case "$ladder" in
+		i915) LKPI_TREE_FLAGS+=("-I$tree/drivers/gpu/drm/i915") ;;
+		amdgpu) for d in amd/include amd/include/asic_reg amd/amdgpu amd/pm/inc amd/pm/swsmu amd/pm/swsmu/inc amd/pm/swsmu/inc/pmfw_if \
+				amd/pm/powerplay/inc amd/pm/powerplay/hwmgr amd/display amd/display/include amd/display/dc amd/display/dc/inc \
+				amd/display/dc/inc/hw amd/display/dmub/inc amd/display/modules/inc amd/display/amdgpu_dm amd/display/dc/dml; do
+				LKPI_TREE_FLAGS+=("-I$tree/drivers/gpu/drm/$d")
+			done ;;
+	esac
+}
+
+lkpi_drop_flag() {
+	local drop=$1 f kept=()
+	for f in "${LKPI_CFLAGS[@]}"; do [ "$f" = "$drop" ] || kept+=("$f"); done
+	LKPI_CFLAGS=("${kept[@]}")
 }
 
 lkpi_driver_headers() {
@@ -48,5 +100,8 @@ lkpi_driver_flags() {
 		bochs) LKPI_DRIVER_FLAGS=(-Wno-pointer-sign) ;;
 		iwlwifi) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"iwlwifi"' -DLKPI_MULTI_INIT -include osum/kconfig_iwlwifi.h) ;;
 		rtw89) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"rtw89"' -DLKPI_MULTI_INIT -include osum/kconfig_rtw89.h) ;;
+		drmcore|i915|amdgpu) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ "-DKBUILD_MODNAME=\"$1\"" "-DKBUILD_BASENAME=\"$1\"" -include osum/kconfig_drm.h)
+			# amdgpu display math (DML) is compiled with SSE in a real build (DC_FP_START), not with general registers only.
+			[ "$1" != amdgpu ] || lkpi_drop_flag -mgeneral-regs-only ;;
 	esac
 }
