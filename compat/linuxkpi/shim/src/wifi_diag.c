@@ -1,9 +1,17 @@
 #include "wifi.h"
+#include <linux/ieee80211.h>
 
 /* A silent radio looks the same whether the polled ISR never ran, NAPI never polled or the driver delivered
  * nothing; the counters tell those apart in the kernel log. The log keeps 88 characters per entry (the rest is
  * cut) and only 510 entries, so every line stays short and the number of reports is small. */
 #define LKPI_DIAG_REPORT_MAX 12
+/* Frames are printed in full only for the first few of each class, so a flood of one class (beacons during a scan)
+ * cannot hide the frames that matter during a join (auth, assoc, EAPOL) and the klog keeps its boot lines. */
+#define LKPI_DIAG_SAMPLE_BYTES 20
+
+enum sample_class { SAMPLE_SCAN, SAMPLE_MGMT, SAMPLE_DATA, SAMPLE_TX, SAMPLE_TX_STATUS, SAMPLE_CLASSES };
+static const unsigned int sample_cap[SAMPLE_CLASSES] = { 4, 8, 8, 12, 12 };
+static unsigned int sample_used[SAMPLE_CLASSES];
 
 struct lkpi_diag lkpi_diag;
 static void (*driver_hook)(struct ieee80211_hw *hw, unsigned int report);
@@ -11,6 +19,101 @@ static void (*driver_hook)(struct ieee80211_hw *hw, unsigned int report);
 void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw, unsigned int report))
 {
 	driver_hook = hook;
+}
+
+static bool sample_take(enum sample_class class)
+{
+	if (sample_used[class] >= sample_cap[class])
+		return false;
+	sample_used[class]++;
+	return true;
+}
+
+static void hex_prefix(char *out, const u8 *frame, size_t len)
+{
+	static const char digits[] = "0123456789abcdef";
+	size_t i, n = len < LKPI_DIAG_SAMPLE_BYTES ? len : LKPI_DIAG_SAMPLE_BYTES;
+
+	for (i = 0; i < n; i++) {
+		out[2 * i] = digits[frame[i] >> 4];
+		out[2 * i + 1] = digits[frame[i] & 0xf];
+	}
+	out[2 * n] = 0;
+}
+
+/* Counts the frame by 802.11 class and returns the sample class it belongs to, or SAMPLE_CLASSES for control frames
+ * (counted only: a scan hears hundreds of ACKs). */
+static enum sample_class classify_rx(__le16 fc)
+{
+	if (ieee80211_is_beacon(fc)) {
+		lkpi_diag.frm_beacon++;
+		return SAMPLE_SCAN;
+	}
+	if (ieee80211_is_probe_resp(fc)) {
+		lkpi_diag.frm_probe_resp++;
+		return SAMPLE_SCAN;
+	}
+	if (ieee80211_is_mgmt(fc)) {
+		lkpi_diag.frm_mgmt_other++;
+		return SAMPLE_MGMT;
+	}
+	if (ieee80211_is_ctl(fc)) {
+		lkpi_diag.frm_ctrl++;
+		return SAMPLE_CLASSES;
+	}
+	lkpi_diag.frm_data++;
+	return SAMPLE_DATA;
+}
+
+/* Tells "no frames" from "frames that are not beacons" from "beacons the stack cannot parse" when a scan finds no
+ * networks, and shows the join handshake. Runs on the RX path before the frame is freed, so the rx status is still
+ * valid. */
+void lkpi_diag_note_rx_frame(const u8 *frame, size_t len, const struct ieee80211_rx_status *status)
+{
+	char hex[LKPI_DIAG_SAMPLE_BYTES * 2 + 1];
+	enum sample_class class;
+	__le16 fc;
+
+	if (len < sizeof(fc)) {
+		lkpi_diag.frm_short++;
+		return;
+	}
+	memcpy(&fc, frame, sizeof(fc));
+	class = classify_rx(fc);
+	if (class == SAMPLE_CLASSES || !sample_take(class))
+		return;
+	hex_prefix(hex, frame, len);
+	_printk("lkpi: rxf %c len=%u f=%u sg=%d fl=0x%x %s\n", class == SAMPLE_SCAN ? 'b' : class == SAMPLE_MGMT ? 'm' : 'd',
+		(unsigned int)len, (unsigned int)status->freq, (int)status->signal, (unsigned int)status->flag, hex);
+}
+
+/* Frames the OS stack hands to the radio: auth, assoc, EAPOL, DHCP. rc is what the driver's tx op returned. */
+void lkpi_diag_note_tx_frame(const u8 *frame, size_t len, int rc)
+{
+	char hex[LKPI_DIAG_SAMPLE_BYTES * 2 + 1];
+
+	lkpi_diag.tx_sent++;
+	if (rc)
+		lkpi_diag.tx_rc_fail++;
+	if (!sample_take(SAMPLE_TX))
+		return;
+	hex_prefix(hex, frame, len);
+	_printk("lkpi: txf rc=%d len=%u %s\n", rc, (unsigned int)len, hex);
+}
+
+/* Completion of a frame sent earlier: acked or not (a missing ACK on auth means the AP never heard us). */
+void lkpi_diag_note_tx_status(const u8 *frame, size_t len, bool acked)
+{
+	char hex[LKPI_DIAG_SAMPLE_BYTES * 2 + 1];
+
+	if (acked)
+		lkpi_diag.tx_acked++;
+	else
+		lkpi_diag.tx_nack++;
+	if (!sample_take(SAMPLE_TX_STATUS))
+		return;
+	hex_prefix(hex, frame, len < 12 ? len : 12);
+	_printk("lkpi: txs ack=%d len=%u %s\n", (int)acked, (unsigned int)len, hex);
 }
 
 void lkpi_diag_report(struct ieee80211_hw *hw, const char *event)
@@ -29,6 +132,10 @@ void lkpi_diag_report(struct ieee80211_hw *hw, const char *event)
 	_printk("lkpi: diag #%u napi run=%u poll=%u work=%u\n", n, d->napi_runs, d->napi_polls, d->napi_work);
 	_printk("lkpi: diag #%u rx up=%u q=%u drop=%u take=%u got=%u\n", n, d->rx_up, d->rx_queued, d->rx_dropped,
 		d->rx_take, d->rx_got);
+	_printk("lkpi: diag #%u frm bcn=%u prb=%u mgmt=%u ctl=%u data=%u short=%u cpf=%u\n", n, d->frm_beacon,
+		d->frm_probe_resp, d->frm_mgmt_other, d->frm_ctrl, d->frm_data, d->frm_short, d->rx_copy_fail);
+	_printk("lkpi: diag #%u tx sent=%u rcfail=%u ack=%u nack=%u\n", n, d->tx_sent, d->tx_rc_fail, d->tx_acked,
+		d->tx_nack);
 	_printk("lkpi: diag #%u scan n=%u rc=%d ch=%u done=%u abort=%u\n", n, d->scan_start, d->scan_rc,
 		d->scan_channels, d->scan_done, d->scan_aborted);
 	if (driver_hook)

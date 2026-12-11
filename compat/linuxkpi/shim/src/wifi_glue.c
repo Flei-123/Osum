@@ -43,6 +43,7 @@ static void up_tx_status(void *ctx, struct sk_buff *skb, bool acked)
 {
 	struct glue *g = ctx;
 
+	lkpi_diag_note_tx_status(skb->data, skb->len, acked);
 	if (!acked)
 		g->tx_failed++;
 	kfree_skb(skb);
@@ -90,6 +91,7 @@ static long long glue_tx(u64 frame, u64 len)
 		return -1;
 	memcpy(skb_put(skb, len), (const void *)frame, len);
 	rc = lkpi80211_tx(glue->hw, skb);
+	lkpi_diag_note_tx_frame((const u8 *)frame, len, rc);
 	if (rc) {
 		kfree_skb(skb);
 		return rc;
@@ -143,9 +145,12 @@ static long long glue_rx_take(u64 dst, u64 room)
 		return 0;
 	}
 	len = lkpi80211_rx_copy(skb, (void *)dst, (size_t)room, &decrypted);
+	if (len > 0)
+		lkpi_diag_note_rx_frame((const u8 *)dst, (size_t)len, IEEE80211_SKB_RXCB(skb));
 	kfree_skb(skb);
 	if (len < 0) {
 		glue->rx_dropped++;
+		lkpi_diag.rx_copy_fail++;
 		return 0;
 	}
 	glue->last_rx_decrypted = decrypted ? 1 : 0;
