@@ -8,8 +8,9 @@ import wlan.macplan
 import wlan.iwl_ops
 import drv.net.wlan.wlanbed
 import net.wlan_say
+import sync.atomic
 
-export { init, register_c, unregister_c, ready, attach, default_mac }
+export { init, register_c, unregister_c, ready, attach, default_mac, release_owner }
 
 const W_READY: u64 = 0
 const W_TX: u64 = 1
@@ -28,11 +29,14 @@ const WORDS: u64 = 13
 const FIRST_FN: u64 = 1
 const LAST_FN: u64 = 11
 const WORD_BYTES: u64 = 8
+const LK_GONE: i64 = -19
+const DRAIN_SPINS: u64 = 20000000
 const PLAN_WORDS: u64 = 64
 
 static mut lk_words: [u64; 13] = [0 as u64; 13]
 static mut lk_plan_mem: [u64; 64] = [0 as u64; 64]
 static mut lk_on: u64 = 0
+static mut lk_busy: u64 = 0
 static mut lk_state: u64 = 0
 static mut lk_rec: u64 = 0
 static mut lk_dev: u64 = 0
@@ -42,13 +46,23 @@ fn plan_of() -> *mut macplan.Plan { return ((&lk_plan_mem[0]) as u64) as *mut ma
 
 fn word(i: u64) -> u64 { return lk_words[i as usize] }
 
+// Every call into the driver module is counted in lk_busy. drop_table clears lk_on first and then waits for
+// lk_busy to reach 0, so a call either sees lk_on == 0 after its increment or is waited for: the function
+// pointers never run after the module that owns them was freed.
 fn invoke(i: u64, a: u64, b: u64) -> i64 {
+    if atomic.load((&lk_on) as u64) == 0 { return LK_GONE }
+    atomic.fetch_add((&lk_busy) as u64, 1)
+    if atomic.load((&lk_on) as u64) == 0 {
+        atomic.fetch_sub((&lk_busy) as u64, 1)
+        return LK_GONE
+    }
     let f: fn(u64, u64) -> i64 = ksym.from_c(word(i)) as fn(u64, u64) -> i64
     let saved_state: u64 = drvfw.bound_state()
     let saved_rec: u64 = drvfw.bound_rec()
     drvfw.set_context(lk_state, lk_rec)
     let rc: i64 = f(a, b)
     drvfw.set_context(saved_state, saved_rec)
+    atomic.fetch_sub((&lk_busy) as u64, 1)
     return rc
 }
 
@@ -96,6 +110,7 @@ fn normalize(reason: u64) {
 }
 
 fn query_scan() -> i64 {
+    if !ready() { return iwl_ops.SCAN_ABORTED as i64 }
     let st: u64 = call0(W_SCAN_STATE) as u64
     let finished: bool = st == iwl_ops.SCAN_DONE || st == iwl_ops.SCAN_ABORTED
     if finished && macplan.plan_phase(plan_of()) == macplan.PH_SCAN {
@@ -177,8 +192,39 @@ fn register_c(table: u64) -> u64 {
     return 1
 }
 
+// Refuses new calls, waits for the ones in flight and forgets the function pointers. False when a call
+// does not return in time: lk_on is restored so nothing runs into freed code, and the caller keeps the module.
+fn drop_table() -> bool {
+    atomic.store((&lk_on) as u64, 0)
+    var spins: u64 = 0
+    while atomic.load((&lk_busy) as u64) != 0 && spins < DRAIN_SPINS {
+        atomic.pause()
+        spins = spins + 1
+    }
+    if atomic.load((&lk_busy) as u64) != 0 {
+        atomic.store((&lk_on) as u64, 1)
+        return false
+    }
+    var i: u64 = 0
+    while i < WORDS {
+        lk_words[i as usize] = 0
+        i = i + 1
+    }
+    return true
+}
+
+// The module calls this from its exit; the store calls release_owner first, so a module that never
+// unregisters (iwlwifi, rtw89 before this fix) cannot leave a table that points into freed frames.
 fn unregister_c(tag: u64) {
-    if lk_on != 0 && tag == word(W_TAG) { lk_on = 0 }
+    if lk_on != 0 && tag == word(W_TAG) {
+        let _ok: bool = drop_table()
+    }
+}
+
+// Called by the driver store right before it unloads the package whose bind registered the table.
+fn release_owner(rec: u64) -> bool {
+    if lk_on == 0 || lk_rec != rec { return true }
+    return drop_table()
 }
 
 fn init() {

@@ -8,6 +8,7 @@
 #define GLUE_SCAN_ABORTED 3
 #define GLUE_RSSI_DEFAULT (-55LL)
 #define GLUE_TAG 0x6c6b7769ULL
+#define GLUE_DIAG_TICK_NS (2ULL * NSEC_PER_SEC)
 
 struct glue {
 	struct ieee80211_hw *hw;
@@ -30,9 +31,11 @@ static void up_rx(void *ctx, struct sk_buff *skb)
 
 	if (skb_queue_len(&g->rx) >= GLUE_RX_MAX) {
 		g->rx_dropped++;
+		lkpi_diag.rx_dropped++;
 		kfree_skb(skb);
 		return;
 	}
+	lkpi_diag.rx_queued++;
 	__skb_queue_tail(&g->rx, skb);
 }
 
@@ -50,6 +53,10 @@ static void up_scan_done(void *ctx, bool aborted)
 	struct glue *g = ctx;
 
 	g->scan = aborted ? GLUE_SCAN_ABORTED : GLUE_SCAN_DONE;
+	lkpi_diag.scan_done++;
+	if (aborted)
+		lkpi_diag.scan_aborted++;
+	lkpi_diag_report(g->hw, aborted ? "scan-abort" : "scan-done");
 }
 
 static void up_loss(void *ctx)
@@ -97,6 +104,18 @@ static void note_signal(struct sk_buff *skb)
 	glue->signal = status->flag & RX_FLAG_NO_SIGNAL_VAL ? GLUE_RSSI_DEFAULT : status->signal;
 }
 
+/* While a scan runs, repeat the counter report so the log shows whether anything moves during the scan. */
+static void diag_tick(void)
+{
+	static u64 next_ns;
+	u64 now = lkpi_time_ns();
+
+	if (glue->scan != GLUE_SCAN_RUNNING || now < next_ns)
+		return;
+	next_ns = now + GLUE_DIAG_TICK_NS;
+	lkpi_diag_report(glue->hw, "scan-tick");
+}
+
 static long long glue_rx_take(u64 dst, u64 room)
 {
 	struct sk_buff *skb;
@@ -106,6 +125,8 @@ static long long glue_rx_take(u64 dst, u64 room)
 	if (!glue)
 		return -1;
 	glue->last_rx_decrypted = 0;
+	lkpi_diag.rx_take++;
+	diag_tick();
 	lkpi80211_restart_service(glue->hw);
 	lkpi_time_tick();
 	lkpi_irq_poll();
@@ -128,6 +149,7 @@ static long long glue_rx_take(u64 dst, u64 room)
 		return 0;
 	}
 	glue->last_rx_decrypted = decrypted ? 1 : 0;
+	lkpi_diag.rx_got++;
 	return len;
 }
 
@@ -255,11 +277,14 @@ int lkpi_wifi_glue_attach(struct ieee80211_hw *hw, void (*poll)(struct ieee80211
 
 void lkpi_wifi_glue_detach(void)
 {
+	static const struct lkpi80211_upcalls no_upcalls;
 	struct sk_buff *skb;
 
 	if (!glue)
 		return;
 	k_wifi_unregister(GLUE_TAG);
+	/* The driver's own exit still reports scan/rx events; they must not reach the glue freed below. */
+	lkpi80211_set_upcalls(glue->hw, &no_upcalls, NULL);
 	while ((skb = __skb_dequeue(&glue->rx)))
 		kfree_skb(skb);
 	kfree(glue);

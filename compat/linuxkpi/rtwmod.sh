@@ -33,6 +33,9 @@ for name in $LKPI_WIFI_MODULE_SOURCES; do
 done
 "$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$W/fwinc" -c "$SHIM/driver/rtw_drvmain.c" -o "$W/rtw_drvmain.o"
 drv_objs+=("$W/rtw_drvmain.o")
+# Read-only state dump; needs the driver's own headers, so it is built like a driver unit.
+"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE" -c "$SHIM/driver/rtw_diag.c" -o "$W/rtw_diag.o"
+drv_objs+=("$W/rtw_diag.o")
 pids=()
 while read -r unit; do
 	[ -n "$unit" ] || continue
