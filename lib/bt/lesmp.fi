@@ -2,12 +2,13 @@
 import libc.octets
 import bt.hci
 import bt.smpcrypto
+import bt.lesc
 
 export {
-    SMP_SIZE, ST_IDLE, ST_WAIT_RSP, ST_WAIT_CONFIRM, ST_WAIT_RANDOM, ST_ENCRYPT, ST_KEYS, ST_BONDED, ST_FAILED,
-    FAIL_CONFIRM, FAIL_UNSPECIFIED, FAIL_KEY_SIZE, FAIL_OOB, FAIL_CMD,
+    SMP_SIZE, ST_IDLE, ST_WAIT_RSP, ST_WAIT_CONFIRM, ST_WAIT_RANDOM, ST_ENCRYPT, ST_KEYS, ST_BONDED, ST_FAILED, ST_SC,
+    FAIL_CONFIRM, FAIL_UNSPECIFIED, FAIL_KEY_SIZE, FAIL_OOB, FAIL_CMD, FAIL_AUTH_REQ,
     OP_LE_START_ENC, EV_ENC_CHANGE,
-    init, start, on_pdu, encrypted, state, reason, key_size, ltk, ediv, rand8, stk, build_failed, build_start_encryption,
+    init, start, start_secure, attach_sc, retry_secure, on_pdu, encrypted, state, reason, key_size, ltk, ediv, rand8, stk, build_failed, build_start_encryption,
     enc_change_ok, enc_status, enc_handle, enc_on, has_keys
 }
 
@@ -21,7 +22,10 @@ const ST_ENCRYPT: u64 = 4
 const ST_KEYS: u64 = 5
 const ST_BONDED: u64 = 6
 const ST_FAILED: u64 = 7
+// LE Secure Connections exchange running (lesc.fi); the legacy states above are skipped.
+const ST_SC: u64 = 8
 
+const FAIL_AUTH_REQ: u64 = 0x03
 const FAIL_CONFIRM: u64 = 0x04
 const FAIL_OOB: u64 = 0x02
 const FAIL_KEY_SIZE: u64 = 0x06
@@ -39,6 +43,7 @@ const PDU_SECURITY_REQ: u64 = 0x0B
 
 const IO_NONE: u64 = 3
 const AUTH_BOND: u64 = 1
+const AUTH_SC: u64 = 8
 const DIST_ENC: u64 = 1
 const KEY_MAX: u64 = 16
 const KEY_MIN: u64 = 7
@@ -67,6 +72,9 @@ const O_EDIV: u64 = 176
 const O_RAND8: u64 = 184
 const O_TK: u64 = 192
 const O_TMP: u64 = 208
+const O_SCAREA: u64 = 224
+const O_SCSECRET: u64 = 232
+const O_ASKSC: u64 = 240
 
 const GOT_LTK: u64 = 1
 const GOT_IDENT: u64 = 2
@@ -102,17 +110,39 @@ fn build_failed(dst: u64, code: u64) -> u64 {
     return 2
 }
 
-fn start(s: u64, dst: u64) -> u64 {
+fn request(s: u64, dst: u64, auth: u64) -> u64 {
     octets.st8(dst, 0, PDU_REQ)
     octets.st8(dst, 1, IO_NONE)
     octets.st8(dst, 2, 0)
-    octets.st8(dst, 3, AUTH_BOND)
+    octets.st8(dst, 3, auth)
     octets.st8(dst, 4, KEY_MAX)
     octets.st8(dst, 5, 0)
     octets.st8(dst, 6, DIST_ENC)
     octets.copy(s + O_PREQ, dst, 7)
     set_state(s, ST_WAIT_RSP)
     return 7
+}
+
+// Legacy pairing first: every peer takes it, and a peer that insists on Secure Connections says so (retry_secure).
+fn start(s: u64, dst: u64) -> u64 {
+    return request(s, dst, AUTH_BOND)
+}
+
+// Offers LE Secure Connections; a peer without it answers with the legacy flow and pairing continues as `start` would.
+fn start_secure(s: u64, dst: u64) -> u64 {
+    octets.st64(s, O_ASKSC, 1)
+    return request(s, dst, AUTH_BOND | AUTH_SC)
+}
+
+// `area` holds lesc.SC_SIZE octets, `secret` lesc.SECRET_LEN random octets; both belong to the caller.
+fn attach_sc(s: u64, area: u64, secret: u64) {
+    octets.st64(s, O_SCAREA, area)
+    octets.st64(s, O_SCSECRET, secret)
+}
+
+// A peer in Secure Connections Only mode refuses a legacy request with "Authentication Requirements".
+fn retry_secure(s: u64) -> bool {
+    return state(s) == ST_FAILED && reason(s) == FAIL_AUTH_REQ && octets.ld64(s, O_ASKSC) == 0 && octets.ld64(s, O_SCAREA) != 0
 }
 
 fn confirm_for(s: u64, rand: u64, out: u64) {
@@ -136,10 +166,45 @@ fn on_response(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
     octets.st64(s, O_KEYSIZE, size)
     octets.st64(s, O_DIST, octets.ld8(pdu, 6) & DIST_ENC)
     octets.copy(s + O_PRES, pdu, 7)
+    if octets.ld64(s, O_ASKSC) != 0 && (octets.ld8(pdu, 3) & AUTH_SC) != 0 {
+        return begin_secure(s, dst)
+    }
     octets.st8(dst, 0, PDU_CONFIRM)
     confirm_for(s, s + O_MRAND, dst + 1)
     set_state(s, ST_WAIT_CONFIRM)
     return 17
+}
+
+// Maps the state of the lesc exchange onto this one; returns the PDU length n to send.
+fn sc_result(s: u64, n: u64) -> u64 {
+    let c: u64 = octets.ld64(s, O_SCAREA)
+    let st: u64 = lesc.step(c)
+    if st == lesc.STEP_FAILED {
+        octets.st64(s, O_REASON, lesc.reason(c))
+        set_state(s, ST_FAILED)
+        return n
+    }
+    if st == lesc.STEP_DONE {
+        // Under Secure Connections the LTK is derived, not distributed, and EDIV and Rand are zero.
+        octets.copy(s + O_LTK, lesc.ltk_air(c), 16)
+        octets.copy(s + O_STK, lesc.ltk_air(c), 16)
+        octets.st16(s, O_EDIV, 0)
+        octets.zero(s + O_RAND8, 8)
+        octets.st64(s, O_GOT, GOT_LTK | GOT_IDENT)
+        set_state(s, ST_ENCRYPT)
+        return n
+    }
+    set_state(s, ST_SC)
+    return n
+}
+
+fn begin_secure(s: u64, dst: u64) -> u64 {
+    if key_size(s) != KEY_MAX {
+        return fail(s, FAIL_KEY_SIZE, dst)
+    }
+    octets.st64(s, O_DIST, 0)
+    let n: u64 = lesc.begin(octets.ld64(s, O_SCAREA), octets.ld64(s, O_SCSECRET), octets.ld64(s, O_IAT), s + O_IA, octets.ld64(s, O_RAT), s + O_RA, s + O_PREQ, s + O_PRES, dst)
+    return sc_result(s, n)
 }
 
 fn on_confirm(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
@@ -213,6 +278,9 @@ fn on_pdu(s: u64, pdu: u64, n: u64, dst: u64) -> u64 {
     }
     if op == PDU_SECURITY_REQ {
         return 0
+    }
+    if st == ST_SC {
+        return sc_result(s, lesc.on_pdu(octets.ld64(s, O_SCAREA), pdu, n, dst))
     }
     if st == ST_WAIT_RSP && op == PDU_RSP {
         return on_response(s, pdu, n, dst)

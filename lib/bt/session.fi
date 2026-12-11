@@ -6,18 +6,19 @@ import bt.gatt
 import bt.gattmem
 import bt.hog
 import bt.lesmp
+import bt.lesc
 import bt.bond
 
 export {
     SESS_SIZE, ST_IDLE, ST_PAIRING, ST_ENCRYPT, ST_KEYS, ST_DISCOVER, ST_ACTIVE, ST_FAILED,
     OUT_NONE, OUT_ATT, OUT_SMP, OUT_HCI,
-    init, begin, on_acl, on_enc_change, on_disconnect, state, handle, peer, atype, reason,
+    init, begin, set_entropy, on_acl, on_enc_change, on_disconnect, state, handle, peer, atype, reason,
     out_kind, out_len, out_ptr, out_clear, bond_buf, load_bonds, take_new_bond, take_map_ready,
     take_report, report_ptr, map_ptr, map_len, recon, hid_kind, forget_peer, clear_failure, abort_stalled, busy,
     is_encrypted, smp_state, smp_reason, gatt_state, gatt_error, gatt_mtu, gatt_chars, gatt_notify
 }
 
-const SESS_SIZE: u64 = 2560
+const SESS_SIZE: u64 = 3072
 
 const ST_IDLE: u64 = 0
 const ST_PAIRING: u64 = 1
@@ -52,6 +53,12 @@ const O_OUT: u64 = 2192
 const O_REP: u64 = 2448
 const O_RAND: u64 = 2528
 const O_ZERO: u64 = 2544
+// Secure Connections state, its random seed, and the kernel entropy mixed into every random value.
+const O_SC: u64 = 2560
+const O_SECRET: u64 = 2944
+const O_ENT: u64 = 2992
+const ENT_LEN: u64 = 64
+const ENT_SECRET_AT: u64 = 16
 
 const F_NEW_BOND: u64 = 1
 const F_MAP_READY: u64 = 2
@@ -165,19 +172,42 @@ fn mix(seed: u64, i: u64) -> u64 {
     return z ^ (z >> 31)
 }
 
+// The kernel hands in real entropy (ENT_LEN octets) before `begin`; without it the seed alone drives every value.
+fn set_entropy(s: u64, src: u64, n: u64) {
+    var take: u64 = n
+    if take > ENT_LEN {
+        take = ENT_LEN
+    }
+    octets.copy(s + O_ENT, src, take)
+}
+
 fn fill_rand(s: u64, seed: u64) {
     var i: u64 = 0
     while i < RAND_WORDS {
-        octets.st64(s + O_RAND, i * 8, mix(seed, i))
+        octets.st64(s + O_RAND, i * 8, mix(seed, i) ^ octets.ld64(s + O_ENT, i * 8))
         i = i + 1
     }
 }
 
-fn start_pairing(s: u64, seed: u64) {
+fn fill_secret(s: u64, seed: u64) {
+    var i: u64 = 0
+    while i < lesc.SECRET_LEN / 8 {
+        octets.st64(s + O_SECRET, i * 8, mix(seed, RAND_WORDS + i) ^ octets.ld64(s + O_ENT, ENT_SECRET_AT + i * 8))
+        i = i + 1
+    }
+}
+
+fn start_pairing(s: u64, seed: u64, secure: bool) {
     ss(s, S_RECON, 0)
     fill_rand(s, seed)
+    fill_secret(s, seed)
     lesmp.init(smp_p(s), s + O_RAND, OWN_ATYPE_PUBLIC, s + O_OWN, atype(s), s + O_PEER)
-    emit(s, OUT_SMP, lesmp.start(smp_p(s), out_ptr(s)))
+    lesmp.attach_sc(smp_p(s), s + O_SC, s + O_SECRET)
+    if secure {
+        emit(s, OUT_SMP, lesmp.start_secure(smp_p(s), out_ptr(s)))
+    } else {
+        emit(s, OUT_SMP, lesmp.start(smp_p(s), out_ptr(s)))
+    }
     set_state(s, ST_PAIRING)
 }
 
@@ -201,7 +231,7 @@ fn begin(s: u64, link: u64, at: u64, peer_addr: u64, own_addr: u64, seed: u64) {
         set_state(s, ST_ENCRYPT)
         return
     }
-    start_pairing(s, seed)
+    start_pairing(s, seed, false)
 }
 
 fn drive(s: u64) {
@@ -257,6 +287,10 @@ fn on_smp(s: u64, p: u64, n: u64) {
     }
     let ss_: u64 = lesmp.state(smp_p(s))
     if ss_ == lesmp.ST_FAILED {
+        if lesmp.retry_secure(smp_p(s)) {
+            start_pairing(s, sg(s, S_SEED) + 2, true)
+            return
+        }
         fail(s, REASON_BAD_PAIRING)
         return
     }
@@ -311,7 +345,7 @@ fn on_enc_change(s: u64, ev: u64, n: u64) {
         // The peer forgot the bond (or was reset): drop ours and pair again on this link, like BlueZ.
         let _g: bool = forget_peer(s, atype(s), peer(s))
         if lesmp.enc_status(ev) == HCI_KEY_MISSING {
-            start_pairing(s, sg(s, S_SEED) + 1)
+            start_pairing(s, sg(s, S_SEED) + 1, false)
             return
         }
         fail(s, REASON_ENCRYPT)

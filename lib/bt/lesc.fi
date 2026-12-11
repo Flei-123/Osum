@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// LE Secure Connections pairing, initiator role, Just Works (Core spec Vol 3 Part H 2.3.5.6, 3.5.6 - 3.5.8).
+// Air fields are little-endian; `smpsc` and `p256` work most significant octet first, so every field is reversed on
+// the way in and on the way out. The state lives in a caller-owned area of SC_SIZE octets (see `lesmp`).
+import libc.octets
+import std.crypto.p256
+import std.crypto.ecdsa
+import bt.smpsc
+
+export {
+    SC_SIZE, SECRET_LEN, STEP_IDLE, STEP_KEY, STEP_CONFIRM, STEP_RANDOM, STEP_CHECK, STEP_DONE, STEP_FAILED,
+    FAIL_CONFIRM, FAIL_CMD, FAIL_UNSPECIFIED, FAIL_INVALID, FAIL_DHKEY,
+    begin, on_pdu, step, reason, ltk_air
+}
+
+const SC_SIZE: u64 = 384
+// 32 octets of private key seed followed by the 16 octets of the initiator nonce.
+const SECRET_LEN: u64 = 48
+const NONCE_AT: u64 = 32
+
+const STEP_IDLE: u64 = 0
+const STEP_KEY: u64 = 1
+const STEP_CONFIRM: u64 = 2
+const STEP_RANDOM: u64 = 3
+const STEP_CHECK: u64 = 4
+const STEP_DONE: u64 = 5
+const STEP_FAILED: u64 = 6
+
+const PDU_CONFIRM: u64 = 0x03
+const PDU_RANDOM: u64 = 0x04
+const PDU_FAILED: u64 = 0x05
+const PDU_PUBLIC_KEY: u64 = 0x0C
+const PDU_DHKEY_CHECK: u64 = 0x0D
+
+const FAIL_CONFIRM: u64 = 0x04
+const FAIL_CMD: u64 = 0x07
+const FAIL_UNSPECIFIED: u64 = 0x08
+const FAIL_INVALID: u64 = 0x0A
+const FAIL_DHKEY: u64 = 0x0B
+
+const PUBKEY_PDU_LEN: u64 = 65
+const VALUE_PDU_LEN: u64 = 17
+const COORD: u64 = 32
+const BLOCK: u64 = 16
+const ADDR: u64 = 6
+const IOCAP: u64 = 3
+// Clearing the top bit keeps the private key below the group order, setting the low bit keeps it non-zero.
+const KEY_TOP_MASK: u64 = 0x7F
+const KEY_LAST: u64 = 31
+
+const O_STEP: u64 = 0
+const O_REASON: u64 = 8
+const O_SK: u64 = 16
+const O_PKA: u64 = 48
+const O_PKB: u64 = 112
+const O_DHK: u64 = 176
+const O_NA: u64 = 208
+const O_NB: u64 = 224
+const O_CB: u64 = 240
+const O_MAC: u64 = 256
+const O_LTK: u64 = 272
+const O_LTK_AIR: u64 = 288
+const O_A: u64 = 304
+const O_B: u64 = 311
+const O_IOA: u64 = 318
+const O_IOB: u64 = 321
+const O_ZERO: u64 = 328
+const O_TMP: u64 = 344
+const O_TMP2: u64 = 360
+
+fn step(c: u64) -> u64 { return octets.ld64(c, O_STEP) }
+fn reason(c: u64) -> u64 { return octets.ld64(c, O_REASON) }
+// The long term key in the order of the HCI LE Start Encryption command, valid once the step is STEP_DONE.
+fn ltk_air(c: u64) -> u64 { return c + O_LTK_AIR }
+
+fn set_step(c: u64, v: u64) { octets.st64(c, O_STEP, v) }
+
+fn fail(c: u64, code: u64, dst: u64) -> u64 {
+    octets.st64(c, O_REASON, code)
+    set_step(c, STEP_FAILED)
+    octets.st8(dst, 0, PDU_FAILED)
+    octets.st8(dst, 1, code)
+    return 2
+}
+
+fn same(a: u64, b: u64, n: u64) -> bool {
+    var diff: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        diff = diff | (octets.ld8(a, i) ^ octets.ld8(b, i))
+        i = i + 1
+    }
+    return diff == 0
+}
+
+// Address type octet, then the six address octets most significant first (the air order is the other way round).
+fn put_addr(dst: u64, atype: u64, addr: u64) {
+    octets.st8(dst, 0, atype)
+    smpsc.reverse(dst + 1, addr, ADDR)
+}
+
+// The f6 "IOcap" input: AuthReq, OOB flag, IO capability. The pairing PDU carries them as IO, OOB, AuthReq.
+fn put_iocap(dst: u64, pdu: u64) {
+    octets.st8(dst, 0, octets.ld8(pdu, 3))
+    octets.st8(dst, 1, octets.ld8(pdu, 2))
+    octets.st8(dst, 2, octets.ld8(pdu, 1))
+}
+
+// Starts the exchange with our public key (65 octets into dst). `secret` is SECRET_LEN random octets.
+fn begin(c: u64, secret: u64, iat: u64, ia: u64, rat: u64, ra: u64, preq: u64, pres: u64, dst: u64) -> u64 {
+    octets.zero(c, SC_SIZE)
+    octets.copy(c + O_SK, secret, COORD)
+    octets.st8(c, O_SK, octets.ld8(c, O_SK) & KEY_TOP_MASK)
+    octets.st8(c, O_SK + KEY_LAST, octets.ld8(c, O_SK + KEY_LAST) | 1)
+    smpsc.reverse(c + O_NA, secret + NONCE_AT, BLOCK)
+    put_addr(c + O_A, iat, ia)
+    put_addr(c + O_B, rat, ra)
+    put_iocap(c + O_IOA, preq)
+    put_iocap(c + O_IOB, pres)
+    var pub: [u8; 65] = [0 as u8; 65]
+    let pp: u64 = (&pub[0]) as u64
+    if !p256.p256_public(c + O_SK, pp) {
+        return fail(c, FAIL_UNSPECIFIED, dst)
+    }
+    octets.copy(c + O_PKA, pp + 1, 2 * COORD)
+    octets.st8(dst, 0, PDU_PUBLIC_KEY)
+    smpsc.reverse(dst + 1, c + O_PKA, COORD)
+    smpsc.reverse(dst + 1 + COORD, c + O_PKA + COORD, COORD)
+    set_step(c, STEP_KEY)
+    return PUBKEY_PDU_LEN
+}
+
+fn on_public_key(c: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != PUBKEY_PDU_LEN {
+        return fail(c, FAIL_INVALID, dst)
+    }
+    smpsc.reverse(c + O_PKB, pdu + 1, COORD)
+    smpsc.reverse(c + O_PKB + COORD, pdu + 1 + COORD, COORD)
+    // A point off the curve would leak our private key through the multiplication (invalid curve attack); our own
+    // key echoed back is the reflection attack.
+    var curve: ecdsa.Curve = ecdsa.curve_new_p256()
+    if !ecdsa.point_valid(&curve, c + O_PKB, c + O_PKB + COORD) || same(c + O_PKA, c + O_PKB, 2 * COORD) {
+        return fail(c, FAIL_INVALID, dst)
+    }
+    var yy: [u8; 32] = [0 as u8; 32]
+    if !p256.p256_mult(c + O_SK, c + O_PKB, c + O_PKB + COORD, c + O_DHK, (&yy[0]) as u64) {
+        return fail(c, FAIL_UNSPECIFIED, dst)
+    }
+    set_step(c, STEP_CONFIRM)
+    return 0
+}
+
+// Just Works: the responder sends its confirm first, then we reveal our nonce.
+fn on_confirm(c: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != VALUE_PDU_LEN {
+        return fail(c, FAIL_INVALID, dst)
+    }
+    smpsc.reverse(c + O_CB, pdu + 1, BLOCK)
+    octets.st8(dst, 0, PDU_RANDOM)
+    smpsc.reverse(dst + 1, c + O_NA, BLOCK)
+    set_step(c, STEP_RANDOM)
+    return VALUE_PDU_LEN
+}
+
+// Checks Cb = f4(PKbx, PKax, Nb, 0), derives MacKey and LTK, answers with Ea = f6(MacKey, Na, Nb, 0, IOcapA, A, B).
+fn on_random(c: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != VALUE_PDU_LEN {
+        return fail(c, FAIL_INVALID, dst)
+    }
+    smpsc.reverse(c + O_NB, pdu + 1, BLOCK)
+    if !smpsc.f4(c + O_PKB, c + O_PKA, c + O_NB, 0, c + O_TMP) {
+        return fail(c, FAIL_UNSPECIFIED, dst)
+    }
+    if !same(c + O_TMP, c + O_CB, BLOCK) {
+        return fail(c, FAIL_CONFIRM, dst)
+    }
+    if !smpsc.f5(c + O_DHK, c + O_NA, c + O_NB, c + O_A, c + O_B, c + O_MAC, c + O_LTK) {
+        return fail(c, FAIL_UNSPECIFIED, dst)
+    }
+    if !smpsc.f6(c + O_MAC, c + O_NA, c + O_NB, c + O_ZERO, c + O_IOA, c + O_A, c + O_B, c + O_TMP) {
+        return fail(c, FAIL_UNSPECIFIED, dst)
+    }
+    octets.st8(dst, 0, PDU_DHKEY_CHECK)
+    smpsc.reverse(dst + 1, c + O_TMP, BLOCK)
+    set_step(c, STEP_CHECK)
+    return VALUE_PDU_LEN
+}
+
+// Checks Eb = f6(MacKey, Nb, Na, 0, IOcapB, B, A); the link is then encrypted with the LTK (EDIV and Rand are zero).
+fn on_check(c: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    if n != VALUE_PDU_LEN {
+        return fail(c, FAIL_INVALID, dst)
+    }
+    if !smpsc.f6(c + O_MAC, c + O_NB, c + O_NA, c + O_ZERO, c + O_IOB, c + O_B, c + O_A, c + O_TMP) {
+        return fail(c, FAIL_UNSPECIFIED, dst)
+    }
+    smpsc.reverse(c + O_TMP2, pdu + 1, BLOCK)
+    if !same(c + O_TMP, c + O_TMP2, BLOCK) {
+        return fail(c, FAIL_DHKEY, dst)
+    }
+    smpsc.reverse(c + O_LTK_AIR, c + O_LTK, BLOCK)
+    set_step(c, STEP_DONE)
+    return 0
+}
+
+// Returns the length of the PDU to send (0 for none); STEP_DONE or STEP_FAILED tell the caller how it ended.
+fn on_pdu(c: u64, pdu: u64, n: u64, dst: u64) -> u64 {
+    let st: u64 = step(c)
+    if n == 0 || st == STEP_IDLE || st == STEP_DONE || st == STEP_FAILED {
+        return 0
+    }
+    let op: u64 = octets.ld8(pdu, 0)
+    if op == PDU_FAILED {
+        octets.st64(c, O_REASON, octets.ld8(pdu, 1))
+        set_step(c, STEP_FAILED)
+        return 0
+    }
+    if st == STEP_KEY && op == PDU_PUBLIC_KEY {
+        return on_public_key(c, pdu, n, dst)
+    }
+    if st == STEP_CONFIRM && op == PDU_CONFIRM {
+        return on_confirm(c, pdu, n, dst)
+    }
+    if st == STEP_RANDOM && op == PDU_RANDOM {
+        return on_random(c, pdu, n, dst)
+    }
+    if st == STEP_CHECK && op == PDU_DHKEY_CHECK {
+        return on_check(c, pdu, n, dst)
+    }
+    return fail(c, FAIL_CMD, dst)
+}
