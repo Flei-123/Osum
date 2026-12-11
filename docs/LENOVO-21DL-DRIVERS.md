@@ -37,3 +37,8 @@ Everything below is untested on the device (it was offline); gates are QEMU / ho
 
 ## Card reader Genesys GL9750 17a0:9750 (not started)
 - SDHCI PCI class 08:05; Linux `sdhci-pci-gli.c` quirks (GL9750: 1.8 V signalling and `gli_set_9750`, tuning, `SDHCI_QUIRK_*`). QEMU `sdhci-pci` for the base driver.
+
+## iGPU 1002:15e7 energy (probe modules done, never run on the device)
+- No driver: the GOP framebuffer is all there is, the SMU/GFX state is whatever the firmware left. Suspected cause of the ~25 W that the package RAPL does not see (unproven).
+- Sources and the safe SMU messages: `docs/gpu/AMD-RENOIR-POWER.md`. Packages `amdpci`, `amdprobe` (read-only) and `amdpwr-*` (one write action each): `tools/amdprobe/README.md`, gate `amdprobe` (fake SMU on the host).
+- Needed on the device: run the read-only probes; `amdpwr-gfxlow` only if GFXCLK idles at its maximum; compare `/proc/battery rate` before and after.
