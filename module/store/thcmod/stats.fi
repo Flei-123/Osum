@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Counters and log lines that make the touch controller measurable on the device (/var/log/klog):
+// one line for the first RX frame, the first input report and every TX failure, then a periodic
+// "stats" line while the numbers change (the first few always print, so "nothing arrives" shows up too).
+profile kernel
+
+extern fn k_puts(p: u64);
+extern fn k_dec(v: u64);
+extern fn k_hex(v: u64);
+extern fn k_nl();
+
+export { note_rx, note_bad, bad_count, note_input, note_unparsed, note_tx, note_descriptor, tick, STATS_FIRST_POLLS }
+
+// Poll calls are 8 ms apart: about 10 s until the first line, 30 s between lines.
+const STATS_FIRST_POLLS: u64 = 1250
+const STATS_EVERY_POLLS: u64 = 3750
+const ALWAYS_PRINT: u64 = 3
+const MAX_IDS: u64 = 8
+const TX_LOG_LIMIT: u64 = 4
+const UNPARSED_LOG_LIMIT: u64 = 4
+const UNPARSED_HEAD_WORDS: u64 = 4
+// The descriptor is logged in 32-byte lines up to this size (a wrong scan can then be fixed from the log alone).
+const DESC_DUMP_BYTES: u64 = 768
+const DESC_LINE_BYTES: u64 = 32
+const SEEN_RX: u64 = 1
+const SEEN_INPUT: u64 = 2
+
+static mut rx_total: u64 = 0
+static mut rx_bytes: u64 = 0
+static mut rx_bad: u64 = 0
+static mut rx_code: [u64; 8] = [0; 8]
+static mut id_val: [u64; 8] = [0; 8]
+static mut id_count: [u64; 8] = [0; 8]
+static mut id_bytes: [u64; 8] = [0; 8]
+static mut id_used: u64 = 0
+static mut tx_ok: u64 = 0
+static mut tx_fail: u64 = 0
+static mut tx_last_rc: u64 = 0
+static mut unparsed: u64 = 0
+static mut seen: u64 = 0
+static mut printed: u64 = 0
+static mut last_total: u64 = 0
+
+fn kv(name: u64, v: u64) {
+    k_puts(name)
+    k_dec(v)
+}
+
+fn note_rx(code: u64, size: u64) {
+    var s_f: [u8; 25] = "intelthc: first rx code=\0"
+    var s_s: [u8; 7] = " size=\0"
+    rx_total = rx_total + 1
+    rx_bytes = rx_bytes + size
+    rx_code[(code & 7) as usize] = rx_code[(code & 7) as usize] + 1
+    if (seen & SEEN_RX) == 0 {
+        seen = seen | SEEN_RX
+        kv((&s_f[0]) as u64, code)
+        kv((&s_s[0]) as u64, size)
+        k_nl()
+    }
+}
+
+fn note_bad() {
+    rx_bad = rx_bad + 1
+}
+
+fn bad_count() -> u64 {
+    return rx_bad
+}
+
+// Counts input reports per report id; the first one is logged with its first eight bytes.
+fn note_input(id: u64, size: u64, head: u64) {
+    var s_f: [u8; 26] = "intelthc: first input id=\0"
+    var s_s: [u8; 7] = " size=\0"
+    var s_h: [u8; 7] = " head=\0"
+    var i: u64 = 0
+    while i < id_used && id_val[i as usize] != id {
+        i = i + 1
+    }
+    if i == id_used && id_used < MAX_IDS {
+        id_val[i as usize] = id
+        id_used = id_used + 1
+    }
+    if i < MAX_IDS {
+        id_count[i as usize] = id_count[i as usize] + 1
+        id_bytes[i as usize] = id_bytes[i as usize] + size
+    }
+    if (seen & SEEN_INPUT) == 0 {
+        seen = seen | SEEN_INPUT
+        kv((&s_f[0]) as u64, id)
+        kv((&s_s[0]) as u64, size)
+        k_puts((&s_h[0]) as u64)
+        k_hex(head)
+        k_nl()
+    }
+}
+
+// A touch data report that produced neither a pen sample nor a heatmap: the first few are logged with
+// their first bytes, so an unknown frame layout can be read from /var/log/klog.
+fn note_unparsed(id: u64, size: u64, data: u64) {
+    var s_u: [u8; 23] = "intelthc: unparsed id=\0"
+    var s_s: [u8; 7] = " size=\0"
+    var s_h: [u8; 2] = " \0"
+    unparsed = unparsed + 1
+    if unparsed > UNPARSED_LOG_LIMIT {
+        return
+    }
+    kv((&s_u[0]) as u64, id)
+    kv((&s_s[0]) as u64, size)
+    var w: u64 = 0
+    while w < UNPARSED_HEAD_WORDS && (w + 1) * 8 <= size {
+        k_puts((&s_h[0]) as u64)
+        k_hex(__mmio_read64((data + w * 8) as *mut u64))
+        w = w + 1
+    }
+    k_nl()
+}
+
+fn note_tx(rc: u64) {
+    var s_t: [u8; 21] = "intelthc: tx failed \0"
+    if rc == 0 {
+        tx_ok = tx_ok + 1
+        return
+    }
+    tx_fail = tx_fail + 1
+    tx_last_rc = rc
+    if tx_fail <= TX_LOG_LIMIT {
+        kv((&s_t[0]) as u64, rc)
+        k_nl()
+    }
+}
+
+// HID descriptor summary line, then the descriptor itself as little-endian 64-bit words, 4 per line.
+fn note_descriptor(data: u64, size: u64, touch_ids: u64) {
+    var s_d: [u8; 22] = "intelthc: desc bytes=\0"
+    var s_i: [u8; 11] = " touchids=\0"
+    var s_o: [u8; 16] = "intelthc: desc+\0"
+    var s_h: [u8; 2] = " \0"
+    kv((&s_d[0]) as u64, size)
+    kv((&s_i[0]) as u64, touch_ids)
+    k_nl()
+    var at: u64 = 0
+    while at < size && at < DESC_DUMP_BYTES {
+        kv((&s_o[0]) as u64, at)
+        var w: u64 = 0
+        while w < DESC_LINE_BYTES / 8 && at + (w + 1) * 8 <= size {
+            k_puts((&s_h[0]) as u64)
+            k_hex(__mmio_read64((data + at + w * 8) as *mut u64))
+            w = w + 1
+        }
+        k_nl()
+        at = at + DESC_LINE_BYTES
+    }
+}
+
+fn say_ids() {
+    var s_id: [u8; 4] = " id\0"
+    var s_eq: [u8; 2] = "=\0"
+    var s_sl: [u8; 2] = "/\0"
+    var i: u64 = 0
+    while i < id_used {
+        kv((&s_id[0]) as u64, id_val[i as usize])
+        kv((&s_eq[0]) as u64, id_count[i as usize])
+        kv((&s_sl[0]) as u64, id_bytes[i as usize])
+        i = i + 1
+    }
+}
+
+// Periodic summary: called on every poll call with the call counter and the live values of the caller.
+fn tick(polls: u64, head: u64, heatmaps: u64, rejected: u64, fingers: u64, refused: u64) {
+    var s_l: [u8; 23] = "intelthc: stats polls=\0"
+    var s_h: [u8; 7] = " head=\0"
+    var s_r: [u8; 5] = " rx=\0"
+    var s_b: [u8; 8] = " bytes=\0"
+    var s_c: [u8; 20] = " input/feat/desc/o=\0"
+    var s_sl: [u8; 2] = "/\0"
+    var s_bad: [u8; 6] = " bad=\0"
+    var s_tx: [u8; 5] = " tx=\0"
+    var s_hm: [u8; 5] = " hm=\0"
+    var s_rj: [u8; 6] = " rej=\0"
+    var s_fg: [u8; 6] = " fng=\0"
+    var s_rf: [u8; 5] = " rf=\0"
+    var s_np: [u8; 5] = " np=\0"
+    if polls < STATS_FIRST_POLLS || (polls - STATS_FIRST_POLLS) % STATS_EVERY_POLLS != 0 {
+        return
+    }
+    if printed >= ALWAYS_PRINT && rx_total == last_total {
+        return
+    }
+    printed = printed + 1
+    last_total = rx_total
+    kv((&s_l[0]) as u64, polls)
+    k_puts((&s_h[0]) as u64)
+    k_hex(head)
+    kv((&s_r[0]) as u64, rx_total)
+    kv((&s_b[0]) as u64, rx_bytes)
+    kv((&s_c[0]) as u64, rx_code[3])
+    kv((&s_sl[0]) as u64, rx_code[4])
+    kv((&s_sl[0]) as u64, rx_code[5])
+    kv((&s_sl[0]) as u64, rx_total - rx_code[3] - rx_code[4] - rx_code[5])
+    kv((&s_bad[0]) as u64, rx_bad)
+    kv((&s_tx[0]) as u64, tx_ok)
+    kv((&s_sl[0]) as u64, tx_fail)
+    kv((&s_hm[0]) as u64, heatmaps)
+    kv((&s_rj[0]) as u64, rejected)
+    kv((&s_fg[0]) as u64, fingers)
+    kv((&s_rf[0]) as u64, refused)
+    kv((&s_np[0]) as u64, unparsed)
+    say_ids()
+    k_nl()
+}

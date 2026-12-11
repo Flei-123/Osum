@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Finger tracking on top of iptsdetect: keeps a contact in the same slot from frame to frame, lifts it
+// after it was missing for more than LIFT_GRACE frames, remembers palms until they lift, and turns the
+// result into drvinput finger records (slot, x, y, flags) with x/y scaled to 0..65535 across the panel.
+//
+// Slots are the ids the kernel input path sees (drvinput MAX_SLOTS = 10). A slot that lifts is reported
+// once with the tip flag clear and only becomes free in the next frame, so a lift and a new contact
+// never share a slot inside one frame (drvinput keeps one state per slot and frame).
+
+import thc.thcmem
+import ipts.iptsdetect
+
+export {
+    MAX_SLOTS, REC_BYTES, COORD_MAX, TOUCH_TIP, TOUCH_FLUSH, TOUCH_PALM, PRESSURE_SHIFT,
+    MATCH_DIST, LIFT_GRACE, PALM_ZONE,
+    reset, update, active_slots
+}
+
+// Values of kernel/bus/drvinput.fi (the gate compares them).
+const MAX_SLOTS: u64 = 10
+const TOUCH_TIP: u64 = 1
+// Not part of a record: the caller sets it on the last k_input_touch call of a frame.
+const TOUCH_FLUSH: u64 = 2
+const TOUCH_PALM: u64 = 64
+const PRESSURE_SHIFT: u64 = 16
+const COORD_MAX: u64 = 0xFFFF
+const PRESSURE_MAX: u64 = 0xFFFF
+const PRESSURE_PER_LEVEL: u64 = 257
+
+// Output record: slot, x, y, flags (u64 each).
+const REC_BYTES: u64 = 32
+
+const FREE: u64 = 0
+const ACTIVE: u64 = 1
+const LIFTED: u64 = 2
+const NO_SLOT: u64 = 0xFF
+
+const FIXED_ONE: u64 = 256
+// A contact may move this far (1/256 cell) between two frames and still be the same finger.
+const MATCH_DIST: u64 = 3 * FIXED_ONE
+// A contact may be missing this many frames (flicker at the threshold) before it counts as lifted.
+const LIFT_GRACE: u64 = 1
+// A new contact this close to a resting palm is the edge of that palm (knuckle, wrist), not a finger.
+const PALM_ZONE: u64 = 8 * FIXED_ONE
+
+static mut s_state: [u64; 10] = [0; 10]
+static mut s_x: [u64; 10] = [0; 10]
+static mut s_y: [u64; 10] = [0; 10]
+static mut s_miss: [u64; 10] = [0; 10]
+static mut s_palm: [u64; 10] = [0; 10]
+static mut s_peak: [u64; 10] = [0; 10]
+static mut c_slot: [u64; 16] = [0; 16]
+
+fn reset() {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        s_state[s as usize] = FREE
+        s = s + 1
+    }
+}
+
+fn active_slots() -> u64 {
+    var n: u64 = 0
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if s_state[s as usize] == ACTIVE {
+            n = n + 1
+        }
+        s = s + 1
+    }
+    return n
+}
+
+fn abs_diff(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}
+
+fn dist2(ax: u64, ay: u64, bx: u64, by: u64) -> u64 {
+    let dx: u64 = abs_diff(ax, bx)
+    let dy: u64 = abs_diff(ay, by)
+    return dx * dx + dy * dy
+}
+
+fn take(s: u64, k: u64) {
+    s_x[s as usize] = iptsdetect.cand_x(k)
+    s_y[s as usize] = iptsdetect.cand_y(k)
+    s_peak[s as usize] = iptsdetect.cand_peak(k)
+    s_miss[s as usize] = 0
+    if iptsdetect.cand_palm(k) != 0 {
+        s_palm[s as usize] = 1
+    }
+    c_slot[k as usize] = s
+}
+
+// Closest still-free contact of slot s within MATCH_DIST; writes the squared distance to `best_d`.
+fn closest_contact(s: u64, n: u64, best_d: u64, found: *mut u64) -> u64 {
+    var best_k: u64 = NO_SLOT
+    var best: u64 = best_d
+    var k: u64 = 0
+    while k < n {
+        let d: u64 = dist2(s_x[s as usize], s_y[s as usize], iptsdetect.cand_x(k), iptsdetect.cand_y(k))
+        if c_slot[k as usize] == NO_SLOT && d < best {
+            best = d
+            best_k = k
+        }
+        k = k + 1
+    }
+    *found = best
+    return best_k
+}
+
+// Greedy assignment: the closest slot/contact pair first (lower slot, then lower contact on a tie),
+// until nothing is within MATCH_DIST.
+fn match_contacts(n: u64) {
+    var k: u64 = 0
+    while k < n {
+        c_slot[k as usize] = NO_SLOT
+        k = k + 1
+    }
+    var taken: [u64; 10] = [0; 10]
+    var more: bool = true
+    while more {
+        var best_s: u64 = NO_SLOT
+        var best_k: u64 = NO_SLOT
+        var best_d: u64 = MATCH_DIST * MATCH_DIST + 1
+        var s: u64 = 0
+        while s < MAX_SLOTS {
+            if s_state[s as usize] == ACTIVE && taken[s as usize] == 0 {
+                var d: u64 = best_d
+                let c: u64 = closest_contact(s, n, best_d, &d)
+                if c != NO_SLOT {
+                    best_s = s
+                    best_k = c
+                    best_d = d
+                }
+            }
+            s = s + 1
+        }
+        more = best_s != NO_SLOT
+        if more {
+            taken[best_s as usize] = 1
+            take(best_s, best_k)
+        }
+    }
+}
+
+// Slots that were not matched: kept for LIFT_GRACE frames, then reported lifted.
+fn age_slots() {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if s_state[s as usize] == LIFTED {
+            s_state[s as usize] = FREE
+        }
+        s = s + 1
+    }
+}
+
+fn expire_unmatched(n: u64) {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        var seen: bool = false
+        var k: u64 = 0
+        while k < n {
+            if c_slot[k as usize] == s {
+                seen = true
+            }
+            k = k + 1
+        }
+        if s_state[s as usize] == ACTIVE && !seen {
+            s_miss[s as usize] = s_miss[s as usize] + 1
+            if s_miss[s as usize] > LIFT_GRACE {
+                s_state[s as usize] = LIFTED
+            }
+        }
+        s = s + 1
+    }
+}
+
+fn near_palm(x: u64, y: u64) -> bool {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if s_state[s as usize] == ACTIVE && s_palm[s as usize] != 0 && dist2(s_x[s as usize], s_y[s as usize], x, y) <= PALM_ZONE * PALM_ZONE {
+            return true
+        }
+        s = s + 1
+    }
+    return false
+}
+
+fn free_slot() -> u64 {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if s_state[s as usize] == FREE {
+            return s
+        }
+        s = s + 1
+    }
+    return NO_SLOT
+}
+
+fn start_new(n: u64) {
+    var k: u64 = 0
+    while k < n {
+        let s: u64 = free_slot()
+        if c_slot[k as usize] == NO_SLOT && s != NO_SLOT {
+            s_state[s as usize] = ACTIVE
+            s_palm[s as usize] = 0
+            take(s, k)
+            if near_palm(s_x[s as usize], s_y[s as usize]) {
+                s_palm[s as usize] = 1
+            }
+        }
+        k = k + 1
+    }
+}
+
+// Cell centre units (1/256 cell, first cell centre = 0) to 0..65535 across the panel.
+fn scale(v: u64, cells: u64, invert: bool) -> u64 {
+    var out: u64 = 0
+    if cells > 1 {
+        out = v * COORD_MAX / ((cells - 1) * FIXED_ONE)
+    }
+    if out > COORD_MAX {
+        out = COORD_MAX
+    }
+    if invert {
+        out = COORD_MAX - out
+    }
+    return out
+}
+
+fn put_record(out: u64, i: u64, s: u64, cols: u64, rows: u64, inv_x: bool, inv_y: bool) {
+    let at: u64 = i * REC_BYTES
+    var flags: u64 = 0
+    if s_state[s as usize] == ACTIVE {
+        var pressure: u64 = s_peak[s as usize] * PRESSURE_PER_LEVEL
+        if pressure > PRESSURE_MAX {
+            pressure = PRESSURE_MAX
+        }
+        flags = TOUCH_TIP | (pressure << PRESSURE_SHIFT)
+        if s_palm[s as usize] != 0 {
+            flags = flags | TOUCH_PALM
+        }
+    }
+    thcmem.st64(out, at, s)
+    thcmem.st64(out, at + 8, scale(s_x[s as usize], cols, inv_x))
+    thcmem.st64(out, at + 16, scale(s_y[s as usize], rows, inv_y))
+    thcmem.st64(out, at + 24, flags)
+}
+
+// Consumes the contacts of the last iptsdetect.detect() call (n of them) for a grid of `rows` x `cols`.
+// Writes one record per active or just-lifted slot to `out` and returns the record count.
+fn update(n: u64, rows: u64, cols: u64, inv_x: bool, inv_y: bool, out: u64) -> u64 {
+    age_slots()
+    match_contacts(n)
+    expire_unmatched(n)
+    start_new(n)
+    var count: u64 = 0
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if s_state[s as usize] != FREE {
+            put_record(out, count, s, cols, rows, inv_x, inv_y)
+            count = count + 1
+        }
+        s = s + 1
+    }
+    return count
+}

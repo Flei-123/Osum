@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Microsoft IPTS touch data inside THC input reports (formats from linux-surface/iptsd
 // ipts/protocol/{hid,report,stylus}.hpp). Turns stylus samples into drvinput pen events.
-// Finger data in multi-touch mode is a raw capacitive heatmap that needs contact detection: not done here.
+// Finger data in multi-touch mode is a raw capacitive heatmap: decoded by lib/ipts (iptsheat, iptsdetect).
 
 import thc.thcmem
+import ipts.iptsframe
 
 export {
     EV_BYTES, PEN_MAX_X, PEN_MAX_Y, MODE_SINGLE, MODE_MULTI,
@@ -29,16 +30,8 @@ const MODE_MULTI: u64 = 1
 const PEN_MAX_X: u64 = 9600
 const PEN_MAX_Y: u64 = 7200
 
-// Report = id u8, timestamp u16, then HID frames { u32 size (incl. header), u8, u8 type, u8 }.
+// Report = id u8, timestamp u16, then HID frames (walked by ipts.iptsframe).
 const REPORT_HDR: u64 = 3
-const FRAME_HDR: u64 = 7
-const FRAME_NESTED: u64 = 0x00
-const FRAME_REPORTS: u64 = 0xFF
-const MAX_DEPTH: u64 = 4
-// Report frame = { u8 type, u8 flags, u16 payload size }.
-const SUB_HDR: u64 = 4
-const SUB_STYLUS_MPP_1_0: u64 = 0x10
-const SUB_STYLUS_MPP_1_51: u64 = 0x60
 // Stylus report = { u8 samples, u8[3], u32 serial } followed by the samples.
 const STYLUS_HDR: u64 = 8
 const SAMPLE_BYTES_1_0: u64 = 12
@@ -117,54 +110,23 @@ fn stylus_samples(p: u64, size: u64, sample_bytes: u64) {
     }
 }
 
-fn walk_reports(p: u64, end: u64) {
-    var at: u64 = p
-    while at + SUB_HDR <= end {
-        let kind: u64 = thcmem.ld8(at, 0)
-        let size: u64 = thcmem.ld16(at, 2)
-        if at + SUB_HDR + size > end {
-            return
-        }
-        if kind == SUB_STYLUS_MPP_1_0 {
-            stylus_samples(at + SUB_HDR, size, SAMPLE_BYTES_1_0)
-        }
-        if kind == SUB_STYLUS_MPP_1_51 {
-            stylus_samples(at + SUB_HDR, size, SAMPLE_BYTES_1_51)
-        }
-        at = at + SUB_HDR + size
-    }
-}
-
-fn walk_frames(p: u64, end: u64, depth: u64) {
-    if depth > MAX_DEPTH {
-        return
-    }
-    var at: u64 = p
-    while at + FRAME_HDR <= end {
-        let size: u64 = thcmem.ld32(at, 0)
-        if size < FRAME_HDR || at + size > end {
-            return
-        }
-        let kind: u64 = thcmem.ld8(at, 5)
-        if kind == FRAME_NESTED {
-            walk_frames(at + FRAME_HDR, at + size, depth + 1)
-        }
-        if kind == FRAME_REPORTS {
-            walk_reports(at + FRAME_HDR, at + size)
-        }
-        at = at + size
-    }
-}
-
 // Decodes one touch data input report into at most `cap` events at `out`; returns the count.
 // The caller has already matched the report id against the descriptor scan.
 fn parse_report(buf: u64, len: u64, out: u64, cap: u64) -> u64 {
     ev_out = out
     ev_cap = cap
     ev_n = 0
-    if len < REPORT_HDR + FRAME_HDR {
-        return 0
+    let items: u64 = iptsframe.collect(buf, len, REPORT_HDR)
+    var i: u64 = 0
+    while i < items {
+        let kind: u64 = iptsframe.kind(i)
+        if kind == iptsframe.REPORT_STYLUS_MPP_1_0 {
+            stylus_samples(iptsframe.ptr(i), iptsframe.size(i), SAMPLE_BYTES_1_0)
+        }
+        if kind == iptsframe.REPORT_STYLUS_MPP_1_51 {
+            stylus_samples(iptsframe.ptr(i), iptsframe.size(i), SAMPLE_BYTES_1_51)
+        }
+        i = i + 1
     }
-    walk_frames(buf + REPORT_HDR, buf + len, 0)
     return ev_n
 }

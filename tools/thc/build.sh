@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# Build the signed intelthc driver-store package and .drv bundle (module/store/intelthc.fi + lib/thc).
+# Build the signed intelthc driver-store package and .drv bundle (module/store/intelthc.fi + lib/thc + lib/ipts).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -29,7 +29,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
 OMOD="$WORK/intelthc.omod"
-bash tools/module/build.sh "$OMOD" --source module/store/intelthc.fi --libdir lib/thc --libdir module/store/thcmod --name intelthc --seed "$SEED"
+bash tools/module/build.sh "$OMOD" --source module/store/intelthc.fi --libdir lib/thc --libdir lib/ipts --libdir module/store/thcmod --name intelthc --seed "$SEED"
 
 python3 tools/drvstore/mkpkg.py build "$OUTDIR" \
     --name intelthc \
