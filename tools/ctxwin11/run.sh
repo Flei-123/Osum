@@ -48,6 +48,11 @@ warte 3
 foto 04-clock
 taste esc
 warte 2
+rklickauf mikro
+warte 3
+foto 05-mic
+taste esc
+warte 2
 rklickauf ton
 warte 3
 foto 05-sound
@@ -58,7 +63,7 @@ foto 06-after
 EOT
 
 run_tree() { # <tree> <out> <uiscale>
-    ( cd "$1" && DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" res=1280x800 accel=kvm uiscale="$3" tafel=nein \
+    ( cd "$1" && DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" res=1280x800 accel=kvm uiscale="$3" tafel=nein ton=ja \
         pins=explorer,terminal progs="$PROGS" drehbuch="$TMPD/dreh.txt" > "$2/o.log" 2>&1 )
 }
 diffpix() { # <a.ppm> <b.ppm> <x> <y> <w> <h>
@@ -108,12 +113,13 @@ check_scale() { # <dir> <label>
     local mid=$((x + w / 2)) delta
     delta=$((mid - cx)); [ "$delta" -lt 0 ] && delta=$((-delta))
     [ "$delta" -le 2 ] && ok "$L: menu centred over the icon (middle $mid, icon $cx)" || bad "$L: menu middle $mid, icon middle $cx"
-    local rows zh ys0 ys1
+    local rows zh ys0 ys1 h0
     rows=$(grep -a 'menu: rows zh=' "$S" | head -n 1)
     zh=$(sed -E 's/.*zh=([0-9]+) ys=.*/\1/' <<< "$rows"); ys0=$(sed -E 's/.*ys=([0-9]+),.*/\1/' <<< "$rows")
     ys1=$(sed -E 's/.*ys=[0-9]+,([0-9]+),.*/\1/' <<< "$rows")
     local d0 d1
-    d0=$(diffpix "$1/o/01-jump.ppm" "$1/o/02-jump-key.ppm" "$x" $((y + ys0)) "$w" "$zh")
+    h0=$((ys1 - ys0))   # the title row is lower than an entry row
+    d0=$(diffpix "$1/o/01-jump.ppm" "$1/o/02-jump-key.ppm" "$x" $((y + ys0)) "$w" "$h0")
     d1=$(diffpix "$1/o/01-jump.ppm" "$1/o/02-jump-key.ppm" "$x" $((y + ys1)) "$w" "$zh")
     [ "$d0" -lt 20 ] && ok "$L: the Recent title does not react to the keyboard ($d0 pixels)" || bad "$L: the title row changed ($d0 pixels)"
     [ "$d1" -gt 100 ] && ok "$L: Down lands on the first entry (pill + focus ring, $d1 pixels)" || bad "$L: no hover on row 1 ($d1 pixels)"
@@ -122,6 +128,8 @@ check_scale() { # <dir> <label>
     [ -n "$cl" ] && [ "$(field "$cl" n)" = 1 ] && ok "$L: clock menu has 1 row" || bad "$L: clock menu: '$cl'"
     [ -n "$sl" ] && [ "$(field "$sl" n)" = 3 ] && ok "$L: sound menu has 3 rows" || bad "$L: sound menu: '$sl'"
     grep -aq 'taskbar: context empty w=18' "$S" && ok "$L: sound row 0 (volume mixer) picked by keyboard" || bad "$L: no 'context empty w=18'"
+    ml=$(grep -a -m1 'taskbar: context tray c=12 ' "$S")
+    [ -n "$ml" ] && [ "$(field "$ml" n)" = 2 ] && ok "$L: microphone menu has 2 rows" || bad "$L: microphone menu: '$ml'"
     if [ -n "$nl" ]; then
         local nx ny nw nh
         nx=$(field "$nl" x); ny=$(field "$nl" y); nw=$(field "$nl" w); nh=$(field "$nl" h)
