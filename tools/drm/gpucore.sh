@@ -22,12 +22,8 @@ CPU=(); [ "$OSUM_QEMU_ACCEL" = kvm ] && CPU=(-cpu host)
 LDREAL=$(readlink -f /lib/ld-musl-x86_64.so.1 2>/dev/null || echo /usr/lib/x86_64-linux-musl/libc.so)
 # image.sh brings its own build_kernel (level 1); source it first so the level-0 builder below wins.
 . tools/unterbau/image.sh
-CHECKS="gc_open_render gc_device_query gc_setup gc_queue_create gc_bo_bad_placement_refused gc_bind_wrong_handle_refused
-    gc_bind_wrong_vm_refused gc_bind_overlap_refused gc_queue_wrong_vm_refused gc_queue_bad_class_refused gc_exec_runs_commands
-    gc_exec_wrong_queue_refused gc_exec_wrong_signal_refused gc_exec_wrong_wait_refused gc_exec_waits_for_dependency
-    gc_unbound_va_faults gc_guilty_queue_refuses_exec gc_fence_wait_times_out gc_hung_job_reset_by_scheduler
-    gc_unbind_removes_mapping gc_unbind_twice_refused gc_dmabuf_shared_between_clients gc_closed_fd_reaps_everything
-    gc_vm_destroy_busy_refused gc_queue_destroy gc_queue_destroy_twice_refused"
+# One name per line; the gcbridge gate runs the same suite against a linuxkpi backend.
+CHECKS=$(cat tools/drm/gpucore-checks.txt)
 
 build_kernel() {
     local tree=$1 out=$2

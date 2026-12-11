@@ -7,8 +7,11 @@ import gfx.drm.drmgem
 import gfx.drm.gpucore.gcuapi
 import gfx.drm.gpucore.gcdev
 import gfx.drm.gpucore.gcbo
+import gfx.drm.gpucore.gcjob
+import gfx.drm.gpucore.gcqueue
+import gfx.drm.gpucore.gcvm
 
-export { init, create_c, close_c, mmap_offset_c, register_c, unregister_c }
+export { init, create_c, close_c, mmap_offset_c, register_c, unregister_c, job_cmd_c, va_ptr_c }
 
 // Kernel side of the linuxkpi GEM bridge (compat/linuxkpi/shim/src/drm_gem_bridge.c): a Linux DRM driver module creates
 // its buffer objects as ordinary core GEM objects and registers itself as the backend of the generic GPU core.
@@ -79,10 +82,31 @@ fn unregister_c(tag: u64) {
     backend_tag = 0
 }
 
+// The job window of a backend's run hook: the core never looks at command buffers, so a module reads them (and writes
+// its results) through the VM of the job's queue, one dword at a time, exactly like the native refgpu interpreter.
+fn job_cmd_c(state: u64, job: u64, va_out: u64, dwords_out: u64) -> u64 {
+    if va_out == 0 || dwords_out == 0 || job >= gcjob.MAX_JOB || !gcjob.in_use(job) {
+        return errno.E_INVAL
+    }
+    __mmio_write64(va_out as *mut u64, gcjob.cmd_va(job))
+    __mmio_write64(dwords_out as *mut u64, gcjob.cmd_dwords(job))
+    return 0
+}
+
+// 0 = the address is not bound in that VM: the backend reports a GPU page fault.
+fn va_ptr_c(state: u64, job: u64, va: u64) -> u64 {
+    if job >= gcjob.MAX_JOB || !gcjob.in_use(job) {
+        return 0
+    }
+    return gcvm.translate(state, gcqueue.vm_of(gcjob.queue_of(job)), va)
+}
+
 fn init() {
     ksym.hw_set(ksym.H_GC_GEM_CREATE, ksym.addr_6u(create_c))
     ksym.hw_set(ksym.H_GC_GEM_CLOSE, ksym.addr_3u(close_c))
     ksym.hw_set(ksym.H_GC_GEM_MMAP_OFFSET, ksym.addr_3u(mmap_offset_c))
     ksym.hw_set(ksym.H_GC_REGISTER, ksym.addr_1u(register_c))
     ksym.hw_set(ksym.H_GC_UNREGISTER, ksym.addr_1v(unregister_c))
+    ksym.hw_set(ksym.H_GC_JOB_CMD, ksym.addr_4u(job_cmd_c))
+    ksym.hw_set(ksym.H_GC_VA_PTR, ksym.addr_3u(va_ptr_c))
 }

@@ -39,6 +39,14 @@
 #define STATUS_TIMEOUT 4u
 #define REFGPU_VENDOR 0x4F53u
 #define FAMILY_REFGPU 1u
+/* The same suite runs against the fake linuxkpi backend (compat/linuxkpi/gembridge/qemu/fakegc.c, gate gcbridge). */
+#ifdef GC_BACKEND_LKPI
+#define EXPECT_VENDOR 0x4C4Bu
+#define EXPECT_FAMILY 2u
+#else
+#define EXPECT_VENDOR REFGPU_VENDOR
+#define EXPECT_FAMILY FAMILY_REFGPU
+#endif
 
 #define OP_STORE 0x01u
 #define OP_FILL 0x02u
@@ -147,7 +155,7 @@ static void check_device(int fd, struct dev_query *base)
 {
     struct dev_query d = { 0 };
     int r = DIO(fd, GC_DEVICE_QUERY, &d);
-    CHECKC("gc_device_query", r == 0 && d.vendor == REFGPU_VENDOR && d.family == FAMILY_REFGPU && d.va_bits >= 32 && (d.engines & 1),
+    CHECKC("gc_device_query", r == 0 && d.vendor == EXPECT_VENDOR && d.family == EXPECT_FAMILY && d.va_bits >= 32 && (d.engines & 1),
            "r=%d vendor=%x family=%u", r, d.vendor, d.family);
     *base = d;
 }

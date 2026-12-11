@@ -25,7 +25,7 @@
 	k_ioremap k_frames k_frames_free k_fwreq \
 	k_kms_register k_kms_unregister k_shm_frame \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
-	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister
+	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -77,6 +77,12 @@ struct osum_gc_backend {
 
 unsigned long long k_gc_register(const struct osum_gc_backend *backend);
 void k_gc_unregister(unsigned long long tag);
+
+/* Job window for a backend's "run" hook: the command buffer of the job (GPU virtual address, dword count; 0 or a positive
+ * errno) and a kernel pointer for a GPU virtual address of the job's VM (0 = unbound = GPU page fault). */
+unsigned long long k_gc_job_cmd(unsigned long long core, unsigned long long job, unsigned long long *cmd_va,
+				unsigned long long *cmd_dwords);
+unsigned long long k_gc_va_ptr(unsigned long long core, unsigned long long job, unsigned long long va);
 
 #define OSUM_WIFI_HW_RESET 1ULL
 #define OSUM_WIFI_HW_TX 2ULL
