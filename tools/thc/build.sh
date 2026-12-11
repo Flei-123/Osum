@@ -49,7 +49,7 @@ python3 tools/drvstore/mkpkg.py build "$OUTDIR" \
     --match "pci 8086:51d1" \
     --match "pci 8086:7ad8" >/dev/null
 
-CHECK=$(python3 tools/drvstore/mkpkg.py check "$OUTDIR/intelthc")
+CHECK=$(python3 tools/drvstore/mkpkg.py check "$OUTDIR/intelthc" --seed "$SEED")
 if [ "$CHECK" != "OK" ]; then
     echo "thc-build: package check failed: $CHECK" >&2
     exit 1
