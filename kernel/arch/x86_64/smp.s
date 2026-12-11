@@ -49,6 +49,9 @@
     .set P_KDATA,  0x18
     .set P_CPU,    0x20
     .set P_FLAG,   0x28
+    .set P_PORT,   0x30             /* C-state I/O port for a parked core, 0 = none */
+    .set PARK_CPU, 0xFFFF           /* P_CPU marker: park this core, do not run the kernel */
+    .set PARK_NMI_STACK, AP_PARAM - 0x40
 
     .section .text.ap, "ax"
     .code16
@@ -107,10 +110,12 @@ ap_prot32:
 
     .code64
 ap_long64:
+    movl $AP_PARAM, %eax
+    cmpq $PARK_CPU, P_CPU(%rax)
+    je ap_park
     /* Everything out of the parameter block into registers FIRST, and
      * only then the flag: from the moment the flag is set the boot
      * processor may overwrite the block for the next core. */
-    movl $AP_PARAM, %eax
     movq P_STACK(%rax), %rsp
     movq P_KDATA(%rax), %rdi        /* argument 0: the kernel data area */
     movq P_CPU(%rax), %rsi          /* argument 1: which processor this is */
@@ -122,6 +127,40 @@ ap_long64:
     cli
     hlt
     jmp 1b
+
+    /* A core the kernel has no table slot for (more MADT entries than
+     * MAX_CPUS). Left alone it stays in whatever state the firmware
+     * parked it in -- on Zen possibly a polling loop, and a core that
+     * does not sleep keeps its SMT sibling and the package out of the
+     * deep C-states. So it sleeps here for good: C-state port read, then
+     * HLT with interrupts off (only NMI/SMI/INIT can wake it). The port
+     * read is what makes HLT reach CC6 on Zen. A tiny IDT with an
+     * `iretq` NMI gate keeps a stray NMI from triple-faulting the box:
+     * the core has no IDT of its own. */
+ap_park:
+    movl P_PORT(%rax), %edx         /* before the flag: the block is then free */
+    movq $1, P_FLAG(%rax)
+    movl $ABS_PARK_NMI, %ecx
+    movl $ABS_IDT, %ebx
+    movw %cx, 32(%rbx)              /* vector 2: offset 15:0 */
+    movw $0x08, 34(%rbx)            /* code64 selector */
+    movw $0x8E00, 36(%rbx)          /* present, interrupt gate */
+    shrl $16, %ecx
+    movw %cx, 38(%rbx)              /* offset 31:16 */
+    movl $ABS_IDTPTR, %ecx
+    lidt (%rcx)
+    movl $PARK_NMI_STACK, %esp
+2:
+    cli
+    testl %edx, %edx
+    jz 3f
+    inb %dx, %al
+3:
+    hlt
+    jmp 2b
+
+ap_park_nmi:
+    iretq
 
     /* The table. Three usable descriptors, and the two the kernel uses
      * afterwards sit at the same selectors as in boot.s. */
@@ -135,6 +174,12 @@ ap_gdt_end:
 ap_gdt_ptr:
     .word ap_gdt_end - ap_gdt - 1
     .long ABS_GDT
+    .align 16
+ap_idt:
+    .skip 48                        /* vectors 0..2; only the NMI gate is filled in at run time */
+ap_idt_ptr:
+    .word 47
+    .quad ABS_IDT
     .globl ap_trampoline_end
 ap_trampoline_end:
 
@@ -145,6 +190,9 @@ ap_trampoline_end:
     .set ABS_GDTPTR,  AP_BASE + (ap_gdt_ptr  - ap_trampoline)
     .set ABS_PROT32,  AP_BASE + (ap_prot32   - ap_trampoline)
     .set ABS_LONG64,  AP_BASE + (ap_long64   - ap_trampoline)
+    .set ABS_IDT,     AP_BASE + (ap_idt      - ap_trampoline)
+    .set ABS_IDTPTR,  AP_BASE + (ap_idt_ptr  - ap_trampoline)
+    .set ABS_PARK_NMI, AP_BASE + (ap_park_nmi - ap_trampoline)
 
     /* The table the Firn side reads its two addresses out of. The same
      * mechanism as the `vectors` table of isr.s -- stage 0 of Firn cannot

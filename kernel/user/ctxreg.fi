@@ -31,7 +31,8 @@ import libc.regio
 import uikit.menuicons
 
 export {
-    CTX_TASKBAR, CTX_TASKBAR_PIN, CTX_WINDOW_BTN, CTX_START_TILE, CTX_DESKTOP, CTX_EXPLORER_ITEM, CTX_TASKMGR_ITEM, CTX_TRAY_NET, CTX_TRAY_SOUND,
+    CTX_TASKBAR, CTX_TASKBAR_PIN, CTX_WINDOW_BTN, CTX_START_TILE, CTX_DESKTOP, CTX_EXPLORER_ITEM, CTX_TASKMGR_ITEM, CTX_TRAY_NET, CTX_TRAY_SOUND, CTX_TRAY_BATTERY, CTX_TRAY_CLOCK, CTX_TRAY_MIC,
+    FLAG_HEADING, FLAG_DEFAULT, FLAG_SUBMENU, FLAG_APPICON, pushf,
     EXT_BASE, NONE, add, addi, build, begin, push, pushi, append, finish, text, text_nul, act_at, count, is_ext, run_ext, ext_path
 }
 
@@ -44,12 +45,21 @@ const CTX_EXPLORER_ITEM: u64 = 6
 const CTX_TASKMGR_ITEM: u64 = 7
 const CTX_TRAY_NET: u64 = 8
 const CTX_TRAY_SOUND: u64 = 9
+const CTX_TRAY_BATTERY: u64 = 10
+const CTX_TRAY_CLOCK: u64 = 11
+const CTX_TRAY_MIC: u64 = 12
+
+// Row flags of `pushf`; they become the row prefix marks of uikit.menuicons.
+const FLAG_HEADING: u64 = 1
+const FLAG_DEFAULT: u64 = 2
+const FLAG_SUBMENU: u64 = 4
+const FLAG_APPICON: u64 = 8
 const EXT_BASE: u64 = 0x1000
 const NONE: u64 = 0xFFFFFFFFFFFFFFFF
 const MAXE: u64 = 32 // in-process entries
 const MAXX: u64 = 8 // manifest entries
 const MAXROW: u64 = 20 // rows of one menu (the file manager item menu has 15 built-in rows + manifest rows)
-const TXT_MAX: u64 = 500
+const TXT_MAX: u64 = 700
 
 static mut e_ctx: [u64; 32] = [0 as u64; 32]
 static mut e_key: [u64; 32] = [0 as u64; 32]
@@ -64,11 +74,12 @@ static mut x_lab: [u8; 256] = [0 as u8; 256] // 8 x 32
 static mut x_path: [u8; 384] = [0 as u8; 384] // 8 x 48
 static mut n_x: u64 = 0
 
-static mut o_txt: [u8; 512] = [0 as u8; 512]
-static mut o_nul: [u8; 640] = [0 as u8; 640]
+static mut o_txt: [u8; 768] = [0 as u8; 768]
+static mut o_nul: [u8; 1024] = [0 as u8; 1024]
 static mut o_act: [u64; 20] = [0 as u64; 20]
 static mut o_ico: [u64; 20] = [0 as u64; 20]
 static mut o_sep: [u64; 20] = [0 as u64; 20]
+static mut o_flg: [u64; 20] = [0 as u64; 20]
 static mut n_o: u64 = 0
 
 static mut p_conf: [u8; 18] = "/etc/ctxmenu.conf\0"
@@ -197,7 +208,7 @@ fn load_ext() {
 }
 
 // One row: label (translated) + action.
-fn emit(q0: u64, s: u64, act: u64, icon: u64, sep: u64) -> u64 {
+fn emit(q0: u64, s: u64, act: u64, icon: u64, sep: u64, flags: u64) -> u64 {
     var q: u64 = q0
     if n_o > 0 {
         o_txt[(q) as usize] = 10 as u8
@@ -216,6 +227,7 @@ fn emit(q0: u64, s: u64, act: u64, icon: u64, sep: u64) -> u64 {
     o_act[(n_o) as usize] = act
     o_ico[(n_o) as usize] = icon
     o_sep[(n_o) as usize] = sep
+    o_flg[(n_o) as usize] = flags
     n_o = n_o + 1
     return q
 }
@@ -232,17 +244,39 @@ fn push(label: u64, act: u64) {
 }
 
 fn pushi(label: u64, act: u64, icon: u64, sep: u64) {
+    pushf(label, act, icon, sep, 0)
+}
+
+// `pushi` plus FLAG_* row flags (section title, bold default entry, submenu arrow).
+fn pushf(label: u64, act: u64, icon: u64, sep: u64, flags: u64) {
     if n_o >= MAXROW {
         return
     }
-    o_q = emit(o_q, label, act, icon, sep)
+    o_q = emit(o_q, label, act, icon, sep, flags)
 }
 
 fn put_nul(at: u64, c: u8) -> u64 {
-    if at < 638 {
+    if at < 1022 {
         o_nul[(at) as usize] = c
     }
     return at + 1
+}
+
+fn put_flag_marks(q0: u64, flags: u64) -> u64 {
+    var q: u64 = q0
+    if (flags & FLAG_HEADING) != 0 {
+        q = put_nul(q, menuicons.MARK_HEADING as u8)
+    }
+    if (flags & FLAG_DEFAULT) != 0 {
+        q = put_nul(q, menuicons.MARK_DEFAULT as u8)
+    }
+    if (flags & FLAG_SUBMENU) != 0 {
+        q = put_nul(q, menuicons.MARK_SUBMENU as u8)
+    }
+    if (flags & FLAG_APPICON) != 0 {
+        q = put_nul(q, menuicons.MARK_APPICON as u8)
+    }
+    return q
 }
 
 fn finish() -> u64 {
@@ -256,6 +290,7 @@ fn finish() -> u64 {
             if o_sep[(row) as usize] != 0 {
                 q = put_nul(q, menuicons.MARK_SEPARATOR as u8)
             }
+            q = put_flag_marks(q, o_flg[(row) as usize])
             if o_ico[(row) as usize] != 0 {
                 q = put_nul(q, menuicons.MARK_ICON as u8)
                 q = put_nul(q, (o_ico[(row) as usize] + menuicons.ICON_ID_BASE) as u8)
