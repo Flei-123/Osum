@@ -8,3 +8,5 @@ Safe mode lives in three files:
 - `safecmos.fi` CMOS byte layout and phase numbers.
 
 Gates: `tools/safe/run.sh` (filter, fallback chain, `/proc/safe`), `tools/safe/desktop.sh` (good-boot mark, watchdog).
+
+Hang detector: `hang.fi` (heartbeat per CPU, hard-peer/hard-self/soft checks, report + ACPI reset), `hangcpu.fi` (per-CPU snapshot, `/var/crash/*-hang.txt` text: `held-by task=` is a task id, `waiting-for-lock` is per CPU), `devwait.fi` (drivers mark long polled device waits so they are not reported as a hang; `nvme.await` does it since r1464). Gates: `tools/nmi/run.sh`, `tools/nvmetimeout/run.sh`.
