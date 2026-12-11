@@ -12,7 +12,9 @@ struct page *lkpi_virt_to_page(const void *addr);
 size_t lkpi_heap_used(void);
 bool lkpi_driver_released(void);
 
-#define LKPI_WIFI_PRIV_MAX 16384
+/* Upper bound for the driver private area. rtw89 asks for sizeof(rtw89_dev) + sizeof(rtw89_pci) = 474488
+ * bytes (pinned 6.12.101); the area is a separate block so iwlwifi does not pay for it. */
+#define LKPI_WIFI_PRIV_MAX (1024 * 1024)
 #define LKPI_WIFI_OBJ_PRIV_MAX 6144
 
 /* 2.4 GHz (14) + 5 GHz (up to 37 in the iwlwifi NVM channel map) fit with room to spare. */
@@ -47,7 +49,7 @@ struct lkpi_wifi_hw {
 	u8 restart_pending;
 	u8 restart_failures;
 	u8 plan_stale;
-	u8 priv[LKPI_WIFI_PRIV_MAX] __attribute__((aligned(16)));
+	void *priv;
 	struct {
 		struct ieee80211_vif vif;
 		u8 priv[LKPI_WIFI_OBJ_PRIV_MAX];
