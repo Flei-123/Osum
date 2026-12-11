@@ -40,6 +40,7 @@ static inline int ffs(int x) { return __builtin_ffs(x); }
 static inline unsigned long __ffs(unsigned long x) { return __builtin_ctzl(x); }
 static inline unsigned long __fls(unsigned long x) { return 63 - __builtin_clzl(x); }
 static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
+#define HWEIGHT64(w) __builtin_popcountll((unsigned long long)(w))
 #define hweight8(x) __builtin_popcount((u8)(x))
 #define hweight16(x) __builtin_popcount((u16)(x))
 #define hweight32(x) __builtin_popcount((u32)(x))

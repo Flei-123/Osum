@@ -14,6 +14,8 @@
 #define lockdep_set_class(l, k) do { } while (0)
 #define lockdep_register_key(k) do { } while (0)
 #define lockdep_unregister_key(k) do { } while (0)
+#define lock_acquire_shared_recursive(l, s, t, n, i) do { } while (0)
+#define lock_release(l, i) do { } while (0)
 #define might_sleep() do { } while (0)
 #define might_sleep_if(c) do { } while (0)
 #endif

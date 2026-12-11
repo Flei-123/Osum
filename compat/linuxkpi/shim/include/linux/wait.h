@@ -24,4 +24,22 @@ void wake_up(wait_queue_head_t *q);
 #define wait_event_interruptible(q, cond) ({ \
 	wait_event(q, cond); \
 	(cond) ? 0 : -512; })
+/* Wait-queue entries of the Linux API: the callbacks are shim runtime (declarations only until a user needs them). */
+struct task_struct;
+extern struct task_struct *current;
+struct wait_queue_entry;
+typedef int (*wait_queue_func_t)(struct wait_queue_entry *wq_entry, unsigned int mode, int flags, void *key);
+struct wait_queue_entry {
+	unsigned int flags;
+	void *private;
+	wait_queue_func_t func;
+	struct list_head entry;
+};
+typedef struct wait_queue_entry wait_queue_entry_t;
+int woken_wake_function(struct wait_queue_entry *wq_entry, unsigned int mode, int sync, void *key);
+int autoremove_wake_function(struct wait_queue_entry *wq_entry, unsigned int mode, int sync, void *key);
+long wait_woken(struct wait_queue_entry *wq_entry, unsigned int mode, long timeout);
+#define DEFINE_WAIT_FUNC(name, function) \
+	struct wait_queue_entry name = { .private = current, .func = function, .entry = LIST_HEAD_INIT(name.entry) }
+#define DEFINE_WAIT(name) DEFINE_WAIT_FUNC(name, autoremove_wake_function)
 #endif

@@ -11,6 +11,8 @@
 #include <linux/refcount.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
+#include <linux/sysfs.h>
+#include <linux/ratelimit.h>
 struct device;
 struct dev_pm_ops {
 	int (*suspend)(struct device *dev);
@@ -30,12 +32,38 @@ struct dev_pm_ops {
 struct of_device_id;
 struct device_node;
 struct fwnode_handle;
+struct kobj_uevent_env;
 struct device_driver {
 	const char *name;
+	const struct bus_type *bus;
+	struct module *owner;
 	const struct dev_pm_ops *pm;
 	const struct of_device_id *of_match_table;
+	int (*probe)(struct device *dev);
+	void (*remove)(struct device *dev);
+	void (*shutdown)(struct device *dev);
 };
-struct bus_type { const char *name; };
+struct bus_type {
+	const char *name;
+	const char *dev_name;
+	int (*match)(struct device *dev, const struct device_driver *drv);
+	int (*uevent)(const struct device *dev, struct kobj_uevent_env *env);
+	int (*probe)(struct device *dev);
+	void (*remove)(struct device *dev);
+	void (*shutdown)(struct device *dev);
+	const struct dev_pm_ops *pm;
+};
+struct device_type {
+	const char *name;
+	const struct attribute_group **groups;
+	int (*uevent)(const struct device *dev, struct kobj_uevent_env *env);
+	void (*release)(struct device *dev);
+};
+struct class {
+	const char *name;
+	const struct attribute_group **dev_groups;
+	void (*dev_release)(struct device *dev);
+};
 struct device {
 	struct kobject kobj;
 	const struct bus_type *bus;
@@ -46,7 +74,19 @@ struct device {
 	struct device_driver *driver;
 	dev_t devt;
 	struct fwnode_handle *fwnode;
+	const struct device_type *type;
+	const struct class *class;
+	const struct attribute_group **groups;
+	void (*release)(struct device *dev);
 };
+struct device_attribute {
+	struct attribute attr;
+	ssize_t (*show)(struct device *dev, struct device_attribute *attr, char *buf);
+	ssize_t (*store)(struct device *dev, struct device_attribute *attr, const char *buf, size_t count);
+};
+#define DEVICE_ATTR_RO(_name) struct device_attribute dev_attr_##_name = __ATTR_RO(_name)
+#define DEVICE_ATTR_RW(_name) struct device_attribute dev_attr_##_name = __ATTR_RW(_name)
+#define DEVICE_ATTR_WO(_name) struct device_attribute dev_attr_##_name = __ATTR_WO(_name)
 const char *dev_name(const struct device *dev);
 struct device *get_device(struct device *dev);
 void put_device(struct device *dev);

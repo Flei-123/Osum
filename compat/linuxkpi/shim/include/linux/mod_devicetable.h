@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_MOD_DEVICETABLE_H
 #define LKPI_LINUX_MOD_DEVICETABLE_H
 #include <linux/types.h>
+#include <linux/uuid.h>
 #define PCI_ANY_ID (~0U)
 typedef unsigned long kernel_ulong_t;
 #define PCI_DEVICE(vend, dev) \

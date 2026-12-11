@@ -9,4 +9,6 @@ int component_add(struct device *dev, const struct component_ops *ops);
 void component_del(struct device *dev, const struct component_ops *ops);
 int component_bind_all(struct device *master, void *master_data);
 void component_unbind_all(struct device *master, void *master_data);
+int component_release_of(struct device *dev, void *data);
+int component_compare_of(struct device *dev, void *data);
 #endif

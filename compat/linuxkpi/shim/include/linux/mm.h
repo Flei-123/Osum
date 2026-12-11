@@ -34,7 +34,12 @@ void kvfree(const void *ptr);
 typedef unsigned int vm_fault_t;
 #define VM_FAULT_OOM 0x000001
 #define VM_FAULT_SIGBUS 0x000002
+#define VM_FAULT_HWPOISON 0x000010
+#define VM_FAULT_HWPOISON_LARGE 0x000020
+#define VM_FAULT_SIGSEGV 0x000040
 #define VM_FAULT_NOPAGE 0x000100
+#define VM_FAULT_FALLBACK 0x000800
+#define VM_FAULT_ERROR (VM_FAULT_OOM | VM_FAULT_SIGBUS | VM_FAULT_SIGSEGV | VM_FAULT_HWPOISON | VM_FAULT_HWPOISON_LARGE | VM_FAULT_FALLBACK)
 #define VM_FAULT_RETRY 0x000400
 struct vm_area_struct;
 struct vm_fault;
@@ -74,4 +79,5 @@ struct vm_operations_struct {
 };
 void si_meminfo(struct sysinfo *val);
 pgprot_t vm_get_page_prot(unsigned long vm_flags);
+#include <linux/shrinker.h>
 #endif

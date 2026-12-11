@@ -14,9 +14,10 @@
 #define TASK_COMM_LEN 16
 #define PF_KTHREAD 0x00200000
 #define PF_EXITING 0x00000004
+#define SIGKILL 9
 #define CAP_SYS_ADMIN 21
 bool capable(int cap);
-struct task_struct { int pid; int tgid; unsigned int flags; char comm[TASK_COMM_LEN]; struct task_struct *group_leader; };
+struct task_struct { int exit_code; int pid; int tgid; unsigned int flags; char comm[TASK_COMM_LEN]; struct task_struct *group_leader; };
 extern struct task_struct *current;
 #define TASK_RUNNING 0
 #define TASK_INTERRUPTIBLE 1

@@ -13,5 +13,7 @@ bool boot_cpu_has(unsigned int feature);
 #define static_cpu_has(feature) boot_cpu_has(feature)
 #define X86_FEATURE_CLFLUSH 19
 #define X86_FEATURE_PAT 16
+#define X86_FEATURE_XMM4_1 51
 #define X86_FEATURE_XMM4_2 52
+#define X86_FEATURE_HYPERVISOR 63
 #endif

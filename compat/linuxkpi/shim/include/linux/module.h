@@ -12,6 +12,9 @@ static inline void module_put(struct module *m) { (void)m; }
 #define LKPI_NOOP_DECL _Static_assert(1, "module metadata")
 #define module_param(name, type, perm) LKPI_NOOP_DECL
 #define module_param_named(name, var, type, perm) LKPI_NOOP_DECL
+#define module_param_unsafe(name, type, perm) LKPI_NOOP_DECL
+#define module_param_string(name, string, len, perm) LKPI_NOOP_DECL
+#define module_param_array(name, type, nump, perm) LKPI_NOOP_DECL
 #define MODULE_PARM_DESC(name, desc) LKPI_NOOP_DECL
 #define MODULE_DEVICE_TABLE(bus, table) LKPI_NOOP_DECL
 #define MODULE_AUTHOR(text) LKPI_NOOP_DECL

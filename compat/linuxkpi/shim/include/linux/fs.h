@@ -18,8 +18,13 @@ struct vm_area_struct;
 struct address_space;
 struct dentry;
 struct fasync_struct;
-struct kiocb;
-struct iov_iter;
+struct file;
+struct kiocb { struct file *ki_filp; loff_t ki_pos; };
+struct iov_iter { size_t count; };
+static inline size_t iov_iter_count(const struct iov_iter *i) { return i->count; }
+static inline void iov_iter_truncate(struct iov_iter *i, u64 count) { if (i->count > count) i->count = count; }
+size_t copy_to_iter(const void *addr, size_t bytes, struct iov_iter *i);
+size_t copy_from_iter(void *addr, size_t bytes, struct iov_iter *i);
 struct inode { umode_t i_mode; dev_t i_rdev; loff_t i_size; struct address_space *i_mapping; void *i_private; };
 struct file {
 	const struct file_operations *f_op;
@@ -36,6 +41,8 @@ struct file_operations {
 	loff_t (*llseek)(struct file *, loff_t, int);
 	ssize_t (*read)(struct file *, char __user *, size_t, loff_t *);
 	ssize_t (*write)(struct file *, const char __user *, size_t, loff_t *);
+	ssize_t (*read_iter)(struct kiocb *, struct iov_iter *);
+	ssize_t (*write_iter)(struct kiocb *, struct iov_iter *);
 	__poll_t (*poll)(struct file *, struct poll_table_struct *);
 	long (*unlocked_ioctl)(struct file *, unsigned int, unsigned long);
 	long (*compat_ioctl)(struct file *, unsigned int, unsigned long);
@@ -52,6 +59,11 @@ struct file_operations {
 #define O_NONBLOCK 04000
 #define O_CLOEXEC 02000000
 #define S_IFCHR 0020000
+#define S_IFREG 0100000
+#define S_IRUSR 0400
+#define S_IWUSR 0200
+#define S_IRUGO 0444
+#define S_IWUGO 0222
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2

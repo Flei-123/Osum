@@ -48,6 +48,10 @@ struct seq_file;
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+/* Upper-case variants stay constant expressions (array sizes). */
+#define MIN_T(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define MAX_T(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define _RET_IP_ ((unsigned long)__builtin_return_address(0))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
 #define DIV_ROUND_UP_ULL(n, d) DIV_ROUND_UP((unsigned long long)(n), (d))
 #define DIV_ROUND_CLOSEST(x, d) ((((x) < 0) == ((d) < 0)) ? (((x) + ((d) / 2)) / (d)) : (((x) - ((d) / 2)) / (d)))
@@ -224,4 +228,5 @@ void kfree(const void *ptr);
 #include <linux/math64.h>
 #include <linux/bitops.h>
 
+#include <linux/jump_label.h>
 #endif

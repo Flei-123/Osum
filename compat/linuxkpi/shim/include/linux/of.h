@@ -5,9 +5,17 @@
 #include <linux/err.h>
 #include <linux/property.h>
 /* x86 has no device tree: Linux's CONFIG_OF=n stubs. */
-struct device_node { const char *name; const char *full_name; struct fwnode_handle fwnode; };
+struct device_node { const char *name; const char *full_name; struct fwnode_handle fwnode; struct device_node *parent; };
 struct of_device_id { char compatible[128]; const void *data; };
 #define of_match_ptr(x) NULL
+/* Bit numbers of device_node.flags in Linux; no node exists here, the constants only let DT-aware helpers compile. */
+#define OF_DYNAMIC 1
+#define OF_DETACHED 2
+#define OF_POPULATED 3
+#define OF_POPULATED_BUS 4
+#define for_each_child_of_node(parent, child) for (child = NULL; child; )
+#define for_each_endpoint_of_node(parent, child) for (child = NULL; child; )
+#define for_each_available_child_of_node(parent, child) for (child = NULL; child; )
 #define of_node_put(n) do { (void)(n); } while (0)
 static inline struct device_node *of_node_get(struct device_node *node) { return node; }
 static inline bool of_device_is_available(const struct device_node *device) { (void)device; return false; }

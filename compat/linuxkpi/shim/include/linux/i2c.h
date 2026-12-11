@@ -3,6 +3,7 @@
 #define LKPI_LINUX_I2C_H
 #include <linux/device.h>
 #include <linux/mutex.h>
+#include <linux/mod_devicetable.h>
 /* struct i2c_msg, I2C_M_* and I2C_FUNC_* are the user ABI. */
 #include <uapi/linux/i2c.h>
 /* DDC/AUX channels of the display helpers are I2C adapters; the algorithm behind them is the driver's. */
@@ -10,6 +11,12 @@ struct i2c_adapter;
 struct i2c_algorithm {
 	int (*master_xfer)(struct i2c_adapter *adap, struct i2c_msg *msgs, int num);
 	u32 (*functionality)(struct i2c_adapter *adap);
+};
+struct i2c_adapter;
+struct i2c_lock_operations {
+	void (*lock_bus)(struct i2c_adapter *adapter, unsigned int flags);
+	int (*trylock_bus)(struct i2c_adapter *adapter, unsigned int flags);
+	void (*unlock_bus)(struct i2c_adapter *adapter, unsigned int flags);
 };
 struct i2c_adapter {
 	struct module *owner;
@@ -22,6 +29,7 @@ struct i2c_adapter {
 	int nr;
 	char name[48];
 	struct mutex bus_lock;
+	const struct i2c_lock_operations *lock_ops;
 };
 #define I2C_CLASS_DDC 0x8
 #define I2C_MODULE_PREFIX "i2c:"
