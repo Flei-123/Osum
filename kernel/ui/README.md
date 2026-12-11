@@ -4,9 +4,10 @@ Kernel-side window manager and GUI services. Direction: nothing of this stays in
 table and the input routing (decision of 07.10.2026, `docs/COMPOSITOR.md` section 8). The ring-3 compositor is
 `kernel/user/wmd*.fi`; it observes and presents today, the kernel still composes every frame.
 
-Measured on 11.12.2026 after stage 1: 74 files in the image, 34087 lines (34170 with the stubs and the generated
-`wm/wmrole.fi`), 941 KiB of the 8362 KiB kernel `.text` (symbols summed per module from `nm -n`; the `.text`
-column below was measured before stage 1: 951 of 8372 KiB). Ratchets: `kernel_image_ui_lines`
+Measured on 11.12.2026 after stage 1b: 77 files, 33766 lines (33683 in the kernel image, i.e. without the
+`--gui off` and no-boot-test stubs and the generated `wm/wmrole.fi`), 933 KiB of the 8355 KiB kernel `.text`
+(symbols of the kernel/ui modules summed from `nm -n` on the dev kernel; before stage 1: 952 KiB of 8372). The
+`.text` column below was measured before stage 1. Ratchets: `kernel_image_ui_lines`
 (`tools/audit/baseline.json`), `ui_kernel_lines` (`tools/unify/baseline.json`).
 
 ## What is here
@@ -35,12 +36,26 @@ syscalls), `ax` 57 from `sys/sysgui`, `init`, `sched`, `ldr`, `drv/hid/kbd.fi`; 
 `fs/procfs/pfsys.fi`; `gfx/gfx.fi` calls the frame loop of `wm` (12 names). Whatever replaces a module has to
 keep exactly this surface (syscall or shared table page).
 
-## Stage 1 (11.12.2026)
+## Stages
 
-78 unreferenced functions and 28 unused consts/statics removed (`tools/structure/deadscan.py`) (-590 lines, -16 KiB image). Proof:
-`tools/structure/disdiff.py` before/after on the kernel ELF: 21402 -> 21324 functions, 0 new, 0 body differences
-except `_boot`. Kept on purpose: the `R_*`/`AI_*` constants of `ax.fi` (`tools/a11y/fields.py` compares them with
-userland) and `DK_ANSI_BRIGHT` (numbered deco slot).
+Every stage is measured by lines left in `kernel/ui` (`ui_kernel_lines`), `.text` of the kernel/ui symbols and the
+gates below; none may make frame time or input latency worse (`tools/latency`, `tools/comp/*`).
+
+| stage | what leaves | state |
+|---|---|---|
+| 1a | 78 unreferenced functions and 28 unused consts (`tools/structure/deadscan.py`, proof: `tools/structure/disdiff.py` on the kernel ELF, 0 body differences except `_boot`) | done 11.12.: -590 lines |
+| 1b | blur/drag boot demos (`zieh_*`, `blur_*`), plug-in self-test (`wmplug.selftest`) and their boot words `wmzieh`, `wmacryl`, `wmnocache`, `plugtest`, numeric `wmlift=` ... `wmbnois=` (no gate, tool or doc used them); disdiff: 14 functions gone, 6 intended body differences (`bootargs.mode_of`, `bootwords.parse/render`, `kgrun.wmplug_stage`, `kgstage.surface`, `_boot`) | done 11.12.: -417 lines, -9 KiB `.text` |
+| 2 | benchmarks, demos and test pictures behind boot words (`kgdisp`: `paint_bench`, `disp_bench`, `fbperf`, `durchsatz`, `hint_player`, vmsvga/vgpu scripts; `kgwm` benchmarks) -> ring-3 tool or deleted together with the gate that needs them | open: target `kgui` -2400 lines |
+| 3 | service spawners and watchdogs (`kgsvc`: `desk_spawn*`, `sv2_*`, shell/jarvis/netd respawn, standby/sign-out/lock/zombie watch) -> service manager `svcosum` | open: target `kgsvc` below 600 lines |
+| 4 | diagnostics (`shot*`, `pixelguard`, `frameprof`, `sysmon`, `shellsup`, `wm/vtest`) -> ring-3 reader of the shared table pages and `/proc` | open: target -1900 lines, -40 KiB |
+| 5 | chrome and effects painters (`wmchrome`, `wmcaption`, `wmshadow`, `wmglass`, `wmblur*`, `wmoverlay`, `wmdragpaint`, `wmtrust*` paint, `wmswitch*` paint, `wmthumb`) -> `wmd` with fUi blocks; the kernel stops composing | open: gates `comp/*` 0 deviation first, then delete |
+| 6 | tile tree and tiling (`tile.fi`, `wm/tiling.fi`) -> `wmd`; kernel keeps the rectangle table | open: target -4400 lines |
+| 7 | plug-in registry (`wmplug`) -> `wmd` / bus | open |
+| 8 | what stays: window table, z-order, focus, input routing, `ax` (permission-checked node table) | target: below 3500 lines |
+
+Kept on purpose in stage 1: the `R_*`/`AI_*` constants of `ax.fi` (`tools/a11y/fields.py` compares them with
+userland) and `DK_ANSI_BRIGHT` (numbered deco slot). `kguiwire-off.fi` is not dead: `--gui off` is the server
+build (`tools/server/build.sh`, gates `bridge`, `hda`).
 
 ## Gates
 

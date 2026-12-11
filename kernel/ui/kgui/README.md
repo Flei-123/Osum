@@ -5,10 +5,10 @@ Boot-time GUI stages and kernel-side desktop services, split out of the old `kgu
 
 | file | lines | holds |
 |---|---|---|
-| `kgstage.fi` | 1811 | `stage_graphics` / `stage_surface` / `stage_hold`, `say_*` diagnostics, `tile_*` stage of the tile tree, `panikbild` (panic picture), USB report, memory-pressure GUI |
-| `kgrun.fi` | 1905 | boot board and header lines, crash lines, stall detector (`stall_tick`), `grace_*` start checks, font and glyph loading, plug-in registry stage |
-| `kgsvc.fi` | 1890 | boot-word `parse`, service spawners (`desk_spawn*`, `sv2_*`, shell/jarvis/netd), watchdogs (window, lock, zombie, shell respawn, standby, sign-out), locale and keyboard-layout setup, `k15_start`, heartbeat text |
-| `kgdisp.fi` | 1787 | display bring-up and mode stage, framebuffer rate benchmarks, virtio-gpu / vmsvga bring-up scripts, test pictures, blur / drag / animation demos |
+| `kgstage.fi` | 1798 | `stage_graphics` / `stage_surface` / `stage_hold`, `say_*` diagnostics, `tile_*` stage of the tile tree, `panikbild` (panic picture), USB report, memory-pressure GUI |
+| `kgrun.fi` | 1894 | boot board and header lines, crash lines, stall detector (`stall_tick`), `grace_*` start checks, font and glyph loading, plug-in registry stage |
+| `kgsvc.fi` | 1874 | boot-word `parse`, service spawners (`desk_spawn*`, `sv2_*`, shell/jarvis/netd), watchdogs (window, lock, zombie, shell respawn, standby, sign-out), locale and keyboard-layout setup, `k15_start`, heartbeat text |
+| `kgdisp.fi` | 1599 | display bring-up and mode stage, framebuffer rate benchmarks, virtio-gpu / vmsvga bring-up scripts, test pictures, animation demo |
 | `kgwm.fi` | 1084 | graphics start, window-manager rounds and benchmarks, heartbeat (`beat_*`), taskbar state |
 | `kgfontconf.fi` | 108 | font configuration reader (`sans_path`, `mono_path`, `bold_path`) |
 | `kgbase.fi` | 28 | shared constants |
