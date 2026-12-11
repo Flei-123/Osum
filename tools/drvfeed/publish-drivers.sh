@@ -93,3 +93,13 @@ mkdir -p "$DEST"
 install -m 0644 "$STAGE"/drv-*.drv "$DEST/"
 install -m 0644 "$STAGE/drivers.tsv" "$STAGE/drivers.tsv.sig" "$DEST/"
 echo "publish-drivers: published to $DEST"
+
+# Devices run `ota fetch <name>` against the `source=` of /etc/ota.conf (osum/aktuell), not against osum/drivers:
+# without these links `drvfeed refresh` on a real device gets 404 for drivers.tsv.
+SOURCE_DIR="${FEED_SOURCE_DIR:-/srv/store/osum/aktuell}"
+if [ -d "$SOURCE_DIR" ] && [ "$(realpath "$DEST")" = "$(realpath "$SOURCE_DIR/../drivers")" ]; then
+    for f in "$STAGE"/drv-*.drv "$STAGE/drivers.tsv" "$STAGE/drivers.tsv.sig"; do
+        ln -sfn "../drivers/$(basename "$f")" "$SOURCE_DIR/$(basename "$f")"
+    done
+    echo "publish-drivers: linked into $SOURCE_DIR"
+fi
