@@ -3,7 +3,7 @@
 #define LKPI_LINUX_LOCKDEP_H
 #include <linux/spinlock.h>
 #include <linux/mutex.h>
-struct lock_class_key { int unused; };
+#include <linux/lockdep_types.h>
 #define lockdep_assert(cond) ((void)(cond))
 #define lockdep_assert_held(l) ((void)(l))
 #define lockdep_assert_held_once(l) ((void)(l))
@@ -14,13 +14,6 @@ struct lock_class_key { int unused; };
 #define lockdep_set_class(l, k) do { } while (0)
 #define lockdep_register_key(k) do { } while (0)
 #define lockdep_unregister_key(k) do { } while (0)
-#define lockdep_init_map(m, n, k, s) do { } while (0)
 #define might_sleep() do { } while (0)
 #define might_sleep_if(c) do { } while (0)
-struct lockdep_map { int unused; };
-#define STATIC_LOCKDEP_MAP_INIT(n, k) { 0 }
-#define lock_map_acquire(m) do { } while (0)
-#define lock_map_release(m) do { } while (0)
-#define lock_map_acquire_read(m) do { } while (0)
-#define lock_map_acquire_try(m) do { } while (0)
 #endif

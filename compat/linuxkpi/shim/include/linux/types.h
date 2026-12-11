@@ -9,6 +9,16 @@ typedef signed char s8;
 typedef short s16;
 typedef int s32;
 typedef long long s64;
+typedef s8 int8_t;
+typedef s16 int16_t;
+typedef s32 int32_t;
+typedef s64 int64_t;
+typedef unsigned long pgoff_t;
+typedef long off_t;
+typedef unsigned int uint;
+typedef unsigned long ulong;
+typedef unsigned int __poll_t;
+typedef struct { u8 b[16]; } guid_t;
 typedef u8 uint8_t;
 typedef u16 uint16_t;
 typedef u32 uint32_t;
@@ -59,6 +69,9 @@ typedef struct { s64 counter; } atomic64_t;
 #define __always_unused __attribute__((unused))
 #define __must_check __attribute__((warn_unused_result))
 #define __cold __attribute__((cold))
+#define __malloc __attribute__((__malloc__))
+#define __initconst
+#define __initdata
 #define __rcu
 #define __percpu
 #define __cond_lock(x, c) (c)
@@ -87,6 +100,7 @@ typedef struct { s64 counter; } atomic64_t;
 #define __force
 #define __always_inline inline __attribute__((always_inline))
 #define __printf(a, b) __attribute__((format(printf, a, b)))
+#define barrier() __asm__ __volatile__("" ::: "memory")
 
 #include <linux/stddef.h>
 #include <linux/kconfig.h>

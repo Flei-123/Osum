@@ -29,6 +29,21 @@ lkpi_source_row() {
 	esac
 }
 
+# Include directories the amdgpu Kbuild files add (amd/amdgpu, amd/pm, amd/display Makefiles); the display code names headers
+# relative to these, so a missing one shows up as a "missing header" that is really a missing -I.
+LKPI_AMDGPU_INCLUDE_DIRS="amd/include amd/include/asic_reg amd/amdgpu amd/pm/inc amd/acp/include amd/amdkfd
+	amd/pm/swsmu amd/pm/swsmu/inc amd/pm/swsmu/inc/pmfw_if amd/pm/swsmu/smu11 amd/pm/swsmu/smu12 amd/pm/swsmu/smu13
+	amd/pm/swsmu/smu14 amd/pm/powerplay/inc amd/pm/powerplay/smumgr amd/pm/powerplay/hwmgr amd/pm/legacy-dpm
+	amd/display amd/display/include amd/display/amdgpu_dm amd/display/dc amd/display/dc/dml amd/display/dc/inc
+	amd/display/dc/inc/hw amd/display/dc/clk_mgr amd/display/dc/hwss amd/display/dc/resource amd/display/dc/dsc
+	amd/display/dc/optc amd/display/dc/dpp amd/display/dc/hubbub amd/display/dc/dccg amd/display/dc/hubp
+	amd/display/dc/dio amd/display/dc/dwb amd/display/dc/hpo amd/display/dc/mmhubbub amd/display/dc/mpc
+	amd/display/dc/opp amd/display/dc/pg amd/display/modules/inc amd/display/modules/freesync amd/display/modules/color
+	amd/display/modules/info_packet amd/display/modules/power amd/display/modules/hdcp amd/display/dmub/inc
+	amd/display/dc/clk_mgr/dce100 amd/display/dc/dml2 amd/display/dc/dml2/dml21 amd/display/dc/dml2/dml21/inc amd/display/dc/dml2/dml21/src/inc
+	amd/display/dc/dml2/dml21/src/dml2_core amd/display/dc/dml2/dml21/src/dml2_dpmm amd/display/dc/dml2/dml21/src/dml2_mcg
+	amd/display/dc/dml2/dml21/src/dml2_pmo amd/display/dc/dml2/dml21/src/dml2_standalone_libraries"
+
 # DRM ladders: the pinned tree supplies only the DRM-family headers (units/drm-hdr.txt). "first" entries are searched before
 # the shim, because the shim's own drm/ headers are bochs-only; "last" entries are user-ABI headers after the shim. Every
 # other generic kernel header must come from the shim, so a gap there is a real gap of the shim.
@@ -56,9 +71,7 @@ lkpi_tree_flags() {
 	esac
 	case "$ladder" in
 		i915) LKPI_TREE_FLAGS+=("-I$tree/drivers/gpu/drm/i915") ;;
-		amdgpu) for d in amd/include amd/include/asic_reg amd/amdgpu amd/pm/inc amd/pm/swsmu amd/pm/swsmu/inc amd/pm/swsmu/inc/pmfw_if \
-				amd/pm/powerplay/inc amd/pm/powerplay/hwmgr amd/display amd/display/include amd/display/dc amd/display/dc/inc \
-				amd/display/dc/inc/hw amd/display/dmub/inc amd/display/modules/inc amd/display/amdgpu_dm amd/display/dc/dml; do
+		amdgpu) for d in $LKPI_AMDGPU_INCLUDE_DIRS; do
 				LKPI_TREE_FLAGS+=("-I$tree/drivers/gpu/drm/$d")
 			done ;;
 	esac

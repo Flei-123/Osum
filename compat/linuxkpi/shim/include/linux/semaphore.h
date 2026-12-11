@@ -1,0 +1,10 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef LKPI_LINUX_SEMAPHORE_H
+#define LKPI_LINUX_SEMAPHORE_H
+#include <linux/spinlock.h>
+struct semaphore { spinlock_t lock; unsigned int count; };
+#define sema_init(sem, val) do { (sem)->count = (val); spin_lock_init(&(sem)->lock); } while (0)
+void down(struct semaphore *sem);
+int down_trylock(struct semaphore *sem);
+void up(struct semaphore *sem);
+#endif

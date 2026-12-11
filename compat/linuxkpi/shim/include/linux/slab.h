@@ -5,6 +5,9 @@
 #define SLAB_HWCACHE_ALIGN 0x2000U
 #define SLAB_ACCOUNT 0U
 struct kmem_cache;
+#define ARCH_DMA_MINALIGN __alignof__(unsigned long long)
+#define ARCH_KMALLOC_MINALIGN ARCH_DMA_MINALIGN
+#define KMEM_CACHE(__struct, __flags) kmem_cache_create(#__struct, sizeof(struct __struct), __alignof__(struct __struct), (__flags), NULL)
 struct kmem_cache *kmem_cache_create(const char *name, unsigned int size, unsigned int align, unsigned long flags, void (*ctor)(void *));
 void kmem_cache_destroy(struct kmem_cache *cache);
 void *kmem_cache_alloc(struct kmem_cache *cache, gfp_t flags);

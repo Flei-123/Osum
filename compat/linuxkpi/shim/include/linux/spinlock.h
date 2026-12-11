@@ -3,8 +3,9 @@
 #define LKPI_LINUX_SPINLOCK_H
 #include <linux/kernel.h>
 #include <linux/cleanup.h>
-typedef struct { int locked; } spinlock_t;
-typedef struct { int locked; } raw_spinlock_t;
+/* Tagged like Linux: real DRM structs embed "struct raw_spinlock". */
+typedef struct spinlock { int locked; } spinlock_t;
+typedef struct raw_spinlock { int locked; } raw_spinlock_t;
 typedef struct { int locked; } rwlock_t;
 #define __SPIN_LOCK_UNLOCKED(x) { 0 }
 #define DEFINE_SPINLOCK(x) spinlock_t x = { 0 }

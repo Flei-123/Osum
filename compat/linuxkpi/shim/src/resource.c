@@ -15,8 +15,8 @@ struct mapping {
 	u64 virt;
 };
 
-struct resource ioport_resource = { 0, 0xffff, "PCI IO", IORESOURCE_IO };
-struct resource iomem_resource = { 0, ~0ULL, "PCI mem", IORESOURCE_MEM };
+struct resource ioport_resource = { .start = 0, .end = 0xffff, .name = "PCI IO", .flags = IORESOURCE_IO };
+struct resource iomem_resource = { .start = 0, .end = ~0ULL, .name = "PCI mem", .flags = IORESOURCE_MEM };
 
 static struct claim claims[CLAIM_MAX];
 static struct mapping mappings[MAPPING_MAX];

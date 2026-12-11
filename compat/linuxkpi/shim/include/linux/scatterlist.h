@@ -20,4 +20,17 @@ void sgl_free(struct scatterlist *sgl);
 #define sg_dma_address(sg) ((sg)->dma_address)
 #define sg_dma_len(sg) ((sg)->length)
 #define for_each_sg(sglist, sg, nr, i) for ((i) = 0, (sg) = (sglist); (i) < (nr); (i)++, (sg) = sg_next(sg))
+struct sg_page_iter { struct scatterlist *sg; unsigned int sg_pgoffset; unsigned int __nents; int __pg_advance; };
+struct sg_dma_page_iter { struct sg_page_iter base; };
+bool __sg_page_iter_next(struct sg_page_iter *piter);
+bool __sg_page_iter_dma_next(struct sg_dma_page_iter *dma_iter);
+void __sg_page_iter_start(struct sg_page_iter *piter, struct scatterlist *sglist, unsigned int nents, unsigned long pgoffset);
+#define sg_page_iter_page(piter) (sg_page((piter)->sg) + (piter)->sg_pgoffset)
+#define sg_page_iter_dma_address(dma_iter) (sg_dma_address((dma_iter)->base.sg) + ((dma_iter)->base.sg_pgoffset << PAGE_SHIFT))
+#define for_each_sg_page(sglist, piter, nents, pgoffset) \
+	for (__sg_page_iter_start((piter), (sglist), (nents), (pgoffset)); __sg_page_iter_next(piter);)
+#define for_each_sgtable_page(sgt, piter, pgoffset) for_each_sg_page((sgt)->sgl, piter, (sgt)->orig_nents, pgoffset)
+#define for_each_sgtable_sg(sgt, sg, i) for_each_sg((sgt)->sgl, sg, (sgt)->orig_nents, i)
+#define for_each_sgtable_dma_page(sgt, dma_iter, pgoffset) \
+	for (__sg_page_iter_start(&(dma_iter)->base, (sgt)->sgl, (sgt)->nents, (pgoffset)); __sg_page_iter_dma_next(dma_iter);)
 #endif

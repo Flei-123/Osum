@@ -41,4 +41,9 @@ static inline struct llist_node *llist_del_all(struct llist_head *head)
 {
 	return __atomic_exchange_n(&head->first, NULL, __ATOMIC_ACQUIRE);
 }
+#define llist_for_each_entry(pos, node, member) \
+	for ((pos) = llist_entry((node), __typeof__(*(pos)), member); &(pos)->member != NULL; (pos) = llist_entry((pos)->member.next, __typeof__(*(pos)), member))
+#define llist_for_each_entry_safe(pos, n, node, member) \
+	for ((pos) = llist_entry((node), __typeof__(*(pos)), member); \
+	     &(pos)->member != NULL && ((n) = llist_entry((pos)->member.next, __typeof__(*(pos)), member), true); (pos) = (n))
 #endif

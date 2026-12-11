@@ -126,6 +126,7 @@ struct resource {
 	resource_size_t end;
 	const char *name;
 	unsigned long flags;
+	struct resource *parent, *sibling, *child;
 };
 
 #define IORESOURCE_IO 0x00000100UL
@@ -135,6 +136,11 @@ struct resource {
 extern struct resource ioport_resource;
 extern struct resource iomem_resource;
 
+#define MEMREMAP_WB (1 << 0)
+#define MEMREMAP_WT (1 << 1)
+#define MEMREMAP_WC (1 << 2)
+void *memremap(resource_size_t offset, size_t size, unsigned long flags);
+void memunmap(void *addr);
 void __iomem *ioremap(resource_size_t phys, unsigned long size);
 void iounmap(volatile void __iomem *addr);
 struct resource *__request_region(struct resource *parent, resource_size_t start,

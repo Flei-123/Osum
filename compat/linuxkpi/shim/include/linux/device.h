@@ -2,6 +2,8 @@
 #ifndef LKPI_LINUX_DEVICE_H
 #define LKPI_LINUX_DEVICE_H
 #include <linux/kobject.h>
+#include <linux/list.h>
+#include <linux/workqueue.h>
 #include <linux/kernel.h>
 #include <linux/lockdep.h>
 #include <linux/atomic.h>
@@ -9,14 +11,29 @@
 #include <linux/refcount.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
-struct dev_pm_ops { int unused; };
+struct device;
+struct dev_pm_ops {
+	int (*suspend)(struct device *dev);
+	int (*resume)(struct device *dev);
+	int (*freeze)(struct device *dev);
+	int (*thaw)(struct device *dev);
+	int (*poweroff)(struct device *dev);
+	int (*restore)(struct device *dev);
+	int (*runtime_suspend)(struct device *dev);
+	int (*runtime_resume)(struct device *dev);
+	int (*runtime_idle)(struct device *dev);
+};
 #define SET_SYSTEM_SLEEP_PM_OPS(suspend_fn, resume_fn)
 #define SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
 #define DEFINE_SIMPLE_DEV_PM_OPS(name, suspend_fn, resume_fn) const struct dev_pm_ops name = { 0 }
 #define pm_sleep_ptr(p) (p)
+struct of_device_id;
+struct device_node;
+struct fwnode_handle;
 struct device_driver {
 	const char *name;
 	const struct dev_pm_ops *pm;
+	const struct of_device_id *of_match_table;
 };
 struct bus_type { const char *name; };
 struct device {
@@ -25,6 +42,10 @@ struct device {
 	void *driver_data;
 	struct device *parent;
 	const char *init_name;
+	struct device_node *of_node;
+	struct device_driver *driver;
+	dev_t devt;
+	struct fwnode_handle *fwnode;
 };
 const char *dev_name(const struct device *dev);
 struct device *get_device(struct device *dev);

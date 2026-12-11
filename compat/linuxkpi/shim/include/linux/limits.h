@@ -1,10 +1,17 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef LKPI_LINUX_LIMITS_H
 #define LKPI_LINUX_LIMITS_H
+#define PATH_MAX 4096
 #define INT_MAX 2147483647
 #define INT_MIN (-INT_MAX - 1)
 #define UINT_MAX 4294967295U
 #define LONG_MAX 9223372036854775807L
+#define LONG_MIN (-LONG_MAX - 1L)
+#define ULONG_MAX (~0UL)
+#define ULLONG_MAX (~0ULL)
+#define USHRT_MAX 65535
+#define SHRT_MAX 32767
+#define SHRT_MIN (-32768)
 #define U8_MAX 255
 #define S8_MAX 127
 #define S8_MIN (-128)

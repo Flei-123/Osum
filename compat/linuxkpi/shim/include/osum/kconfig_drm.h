@@ -2,6 +2,8 @@
 #ifndef OSUM_KCONFIG_DRM_H
 #define OSUM_KCONFIG_DRM_H
 #include <linux/kconfig.h>
+/* kbuild force-includes compiler_types.h; some DRM headers (drm_atomic_uapi.h) use __must_check before any include. */
+#include <linux/compiler_types.h>
 /* Default x86-64 desktop configuration of the DRM ladders (drmcore, i915, amdgpu), not a product configuration. */
 #define CONFIG_X86 1
 #define CONFIG_X86_64 1
@@ -12,6 +14,8 @@
 #define CONFIG_ACPI 1
 #define CONFIG_HZ 250
 #define CONFIG_DRM 1
+#define CONFIG_DRM_PRIVACY_SCREEN 1
+#define CONFIG_DRM_PANEL 1
 #define CONFIG_DRM_KMS_HELPER 1
 #define CONFIG_DRM_DISPLAY_HELPER 1
 #define CONFIG_DRM_DISPLAY_DP_HELPER 1

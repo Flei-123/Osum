@@ -94,6 +94,10 @@ static inline s32 sign_extend32(u32 value, int index)
 #define EAGAIN 11
 #define EEXIST 17
 #define EPERM 1
+#define ECANCELED 125
+#define EMULTIHOP 72
+#define ENOTTY 25
+#define EPROBE_DEFER 517
 #define ETIMEDOUT 110
 #define EOPNOTSUPP 95
 #define ENOTSUPP 524
@@ -142,6 +146,11 @@ void print_hex_dump(const char *level, const char *prefix_str, int prefix_type, 
 #define KERN_WARNING ""
 #define KERN_INFO ""
 #define KERN_DEBUG ""
+#define KERN_EMERG ""
+#define KERN_ALERT ""
+#define KERN_CRIT ""
+#define KERN_NOTICE ""
+#define KERN_CONT ""
 
 struct va_format { const char *fmt; va_list *va; };
 int _printk(const char *fmt, ...) __printf(1, 2);
@@ -158,6 +167,7 @@ void dump_stack(void);
 #define no_printk(fmt, ...) do { if (0) _printk(fmt, ##__VA_ARGS__); } while (0)
 #define pr_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
 
+extern int oops_in_progress;
 void lkpi_warn_at(const char *file, int line, const char *func);
 
 #define WARN_ON(cond) ({ \
@@ -201,12 +211,15 @@ size_t strlen(const char *text);
 int strcmp(const char *a, const char *b);
 int strncmp(const char *a, const char *b, size_t count);
 
+#define u64_to_user_ptr(x) ((void __user *)(uintptr_t)(x))
+
 void *kmalloc(size_t size, gfp_t flags);
 void *kzalloc(size_t size, gfp_t flags);
 void *kcalloc(size_t count, size_t size, gfp_t flags);
 void *krealloc(void *ptr, size_t size, gfp_t flags);
 void kfree(const void *ptr);
 
+#include <linux/stringify.h>
 #include <linux/random.h>
 #include <linux/math64.h>
 #include <linux/bitops.h>

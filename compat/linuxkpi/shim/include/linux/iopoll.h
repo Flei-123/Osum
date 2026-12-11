@@ -2,11 +2,11 @@
 #ifndef LKPI_LINUX_IOPOLL_H
 #define LKPI_LINUX_IOPOLL_H
 #include <linux/ktime.h>
+#include <asm/processor.h>
 #include <linux/delay.h>
 #include <linux/io.h>
 
 #ifndef cpu_relax
-#define cpu_relax() __asm__ volatile("pause" ::: "memory")
 #endif
 
 #define read_poll_timeout(op, val, cond, sleep_us, timeout_us, sleep_before_read, args...) \

@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef LKPI_LINUX_OF_H
+#define LKPI_LINUX_OF_H
+#include <linux/types.h>
+#include <linux/err.h>
+#include <linux/property.h>
+/* x86 has no device tree: Linux's CONFIG_OF=n stubs. */
+struct device_node { const char *name; const char *full_name; struct fwnode_handle fwnode; };
+struct of_device_id { char compatible[128]; const void *data; };
+#define of_match_ptr(x) NULL
+#define of_node_put(n) do { (void)(n); } while (0)
+static inline struct device_node *of_node_get(struct device_node *node) { return node; }
+static inline bool of_device_is_available(const struct device_node *device) { (void)device; return false; }
+static inline struct device_node *of_find_node_by_name(struct device_node *from, const char *name) { (void)from; (void)name; return NULL; }
+static inline struct device_node *of_get_child_by_name(const struct device_node *node, const char *name) { (void)node; (void)name; return NULL; }
+static inline struct device_node *of_get_parent(const struct device_node *node) { (void)node; return NULL; }
+static inline int of_property_read_u32(const struct device_node *np, const char *propname, u32 *out_value) { (void)np; (void)propname; (void)out_value; return -ENOSYS; }
+static inline bool of_property_read_bool(const struct device_node *np, const char *propname) { (void)np; (void)propname; return false; }
+static inline int of_property_read_string(const struct device_node *np, const char *propname, const char **out_string) { (void)np; (void)propname; (void)out_string; return -ENOSYS; }
+static inline int of_property_count_elems_of_size(const struct device_node *np, const char *propname, int elem_size) { (void)np; (void)propname; (void)elem_size; return -ENOSYS; }
+static inline int of_device_is_compatible(const struct device_node *device, const char *compat) { (void)device; (void)compat; return 0; }
+static inline int of_alias_get_id(struct device_node *np, const char *stem) { (void)np; (void)stem; return -ENODEV; }
+#endif

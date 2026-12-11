@@ -13,6 +13,7 @@
 #include <linux/mm.h>
 #include <linux/sched.h>
 #include <linux/cpu.h>
+#include <linux/percpu.h>
 typedef u64 netdev_features_t;
 #define NETIF_F_SG (1ULL << 0)
 #define NETIF_F_IP_CSUM (1ULL << 1)
@@ -57,9 +58,4 @@ int netif_receive_skb(struct sk_buff *skb);
 void netif_rx(struct sk_buff *skb);
 void netif_tx_stop_all_queues(struct net_device *dev);
 void synchronize_net(void);
-#define DEFINE_PER_CPU(type, name) __typeof__(type) name
-#define this_cpu_ptr(p) (p)
-#define per_cpu_ptr(p, cpu) (p)
-#define alloc_percpu(type) ((type *)kzalloc(sizeof(type), GFP_KERNEL))
-#define free_percpu(p) kfree(p)
 #endif

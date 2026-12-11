@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Host test of Linux libraries compiled unmodified from the pinned tree and run on the shim: drm_mm (which stands on
-// rbtree) and list_sort. The models below are the reference; the Linux code is the unit under test.
+// rbtree), list_sort and (fencetest.c) dma-fence. The models below are the reference; the Linux code is the unit under test.
 #include <drm/drm_mm.h>
 #include <linux/list_sort.h>
 #include "../../hosttest/hostrt.h"
+#include "drmtest.h"
 
 #define PAGE 4096ULL
 #define MM_PAGES 256
@@ -25,6 +26,22 @@ void lkpi_warn_at(const char *file, int line, const char *func)
 	warnings++;
 }
 
+void *kcalloc(size_t n, size_t size, gfp_t flags)
+{
+	return kzalloc(n * size, flags);
+}
+
+/* BUG_ON in a Linux library: its invariant is gone, nothing after this point means anything. */
+void lkpi_halt(const char *file, int line)
+{
+	(void)line;
+	out("lib: BUG in ");
+	out(file);
+	out("\n");
+	__asm__ volatile("syscall" : : "a"(231L), "D"(2L));
+	__builtin_unreachable();
+}
+
 int _printk(const char *fmt, ...)
 {
 	(void)fmt;
@@ -35,6 +52,11 @@ void drm_printf(struct drm_printer *p, const char *f, ...)
 {
 	(void)p;
 	(void)f;
+}
+
+void drmtest_check(bool cond, const char *name)
+{
+	check(cond, "lib: ", name);
 }
 
 static u32 rng = 12345;
@@ -211,6 +233,7 @@ int harness_main(void)
 	test_random();
 	test_reserve_and_merge();
 	test_list_sort();
+	test_fence();
 	check(!warnings, "lib: ", "no library WARN fired during the run");
 	out("lib: result pass=");
 	out_num(passed);
