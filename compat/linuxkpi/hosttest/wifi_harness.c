@@ -23,6 +23,10 @@
 #define PRIV_OVERSIZE_BYTES (4 * 1024 * 1024)
 #define PREPARE_DURATION_MS 77
 
+/* Shim internals under test (wifi_diag.c); wifi.h itself is not included by this harness. */
+void lkpi_diag_note_rx_frame(const u8 *frame, size_t len, const struct ieee80211_rx_status *status);
+void lkpi_diag_set_target(const u8 *bssid);
+
 struct log_entry {
 	u32 op;
 	u64 arg;
@@ -65,6 +69,8 @@ struct fake {
 static struct fake fake;
 static struct ieee80211_vif *seen_vif;
 static u32 rx_len_seen, rx_seen, tx_acked, tx_dropped, scan_done_seen, beacon_loss_seen, conn_loss_seen, restart_seen;
+/* Sample lines ("lkpi: rxf ...") the shim diagnostics printed. */
+static u32 rxf_lines;
 static u32 prepare_calls, prepare_at_scan;
 
 static long sys3(long nr, long a, long b, long c)
@@ -654,6 +660,38 @@ static void tx_status_checks(struct ieee80211_hw *hw)
 	check(!tx_status_acked(hw, 0), "tx status: a frame without the ACK flag is reported as not acked");
 }
 
+/* How many sample lines the diagnostics printed for one authentication frame sent by `ta`. */
+static u32 sampled_mgmt_from(const u8 *ta)
+{
+	struct ieee80211_rx_status status = { 0 };
+	u8 frame[24] = { 0xb0, 0x00 };
+	u32 before = rxf_lines;
+
+	memcpy(frame + 10, ta, ETH_ALEN);
+	lkpi_diag_note_rx_frame(frame, sizeof(frame), &status);
+	return rxf_lines - before;
+}
+
+static void diag_sample_checks(void)
+{
+	static const u8 ap[ETH_ALEN] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	static const u8 stranger[ETH_ALEN] = { 0x02, 0x66, 0x77, 0x88, 0x99, 0xaa };
+	static const u8 other_ap[ETH_ALEN] = { 0x02, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+	int i;
+
+	check(sampled_mgmt_from(ap) == 0, "diag: no management sample before a join target is set");
+	lkpi_diag_set_target(ap);
+	check(sampled_mgmt_from(stranger) == 0, "diag: a stranger's management frame is not sampled");
+	check(sampled_mgmt_from(ap) == 1, "diag: a management frame of the join target is sampled");
+	for (i = 0; i < 20; i++)
+		sampled_mgmt_from(ap);
+	check(sampled_mgmt_from(ap) == 0, "diag: management samples stop once the budget is spent");
+	lkpi_diag_set_target(ap);
+	check(sampled_mgmt_from(ap) == 0, "diag: a retry against the same AP keeps the spent budget");
+	lkpi_diag_set_target(other_ap);
+	check(sampled_mgmt_from(other_ap) == 1, "diag: a new join target gets a fresh budget");
+}
+
 static void upcall_paths(struct ieee80211_hw *hw)
 {
 	struct cfg80211_scan_info info = { false };
@@ -690,6 +728,7 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	check(rx_seen > 0, "rx upcall delivered");
 	rx_fcs_checks(hw);
 	tx_status_checks(hw);
+	diag_sample_checks();
 }
 
 static void skb_pool(void)
@@ -894,9 +933,18 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	restart_paths(hw);
 }
 
+static bool starts_with(const char *s, const char *prefix)
+{
+	while (*prefix)
+		if (*s++ != *prefix++)
+			return false;
+	return true;
+}
+
 int _printk(const char *fmt, ...)
 {
-	(void)fmt;
+	if (starts_with(fmt, "lkpi: rxf "))
+		rxf_lines++;
 	return 0;
 }
 

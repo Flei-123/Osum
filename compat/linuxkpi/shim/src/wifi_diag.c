@@ -12,6 +12,13 @@
 enum sample_class { SAMPLE_SCAN, SAMPLE_MGMT, SAMPLE_DATA, SAMPLE_TX, SAMPLE_TX_STATUS, SAMPLE_CLASSES };
 static const unsigned int sample_cap[SAMPLE_CLASSES] = { 4, 8, 8, 12, 12 };
 static unsigned int sample_used[SAMPLE_CLASSES];
+#define ADDR2_OFFSET 10
+
+/* Join target. Management and data frames are sampled only when the AP sent them, and only once a target is set:
+ * the auto scan hears strangers' probe requests and data all day, which would use up the sample budget long
+ * before the handshake and hide the auth/assoc/EAPOL answers. */
+static u8 target_bssid[ETH_ALEN];
+static bool have_target;
 
 struct lkpi_diag lkpi_diag;
 static void (*driver_hook)(struct ieee80211_hw *hw, unsigned int report);
@@ -19,6 +26,38 @@ static void (*driver_hook)(struct ieee80211_hw *hw, unsigned int report);
 void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw, unsigned int report))
 {
 	driver_hook = hook;
+}
+
+/* No memcmp: the host harness links this file without the shim's string.c. */
+static bool same_addr(const u8 *a, const u8 *b)
+{
+	unsigned int i;
+
+	for (i = 0; i < ETH_ALEN; i++)
+		if (a[i] != b[i])
+			return false;
+	return true;
+}
+
+/* A new target gets a fresh budget for everything that belongs to the join; a retry against the same AP keeps it so
+ * the klog (510 short entries) is not flooded. */
+void lkpi_diag_set_target(const u8 *bssid)
+{
+	enum sample_class class;
+
+	if (have_target && same_addr(target_bssid, bssid))
+		return;
+	memcpy(target_bssid, bssid, ETH_ALEN);
+	have_target = true;
+	for (class = SAMPLE_MGMT; class < SAMPLE_CLASSES; class++)
+		sample_used[class] = 0;
+}
+
+static bool sample_wanted(enum sample_class class, const u8 *frame, size_t len)
+{
+	if (class == SAMPLE_SCAN)
+		return true;
+	return have_target && len >= ADDR2_OFFSET + ETH_ALEN && same_addr(frame + ADDR2_OFFSET, target_bssid);
 }
 
 static bool sample_take(enum sample_class class)
@@ -80,7 +119,7 @@ void lkpi_diag_note_rx_frame(const u8 *frame, size_t len, const struct ieee80211
 	}
 	memcpy(&fc, frame, sizeof(fc));
 	class = classify_rx(fc);
-	if (class == SAMPLE_CLASSES || !sample_take(class))
+	if (class == SAMPLE_CLASSES || !sample_wanted(class, frame, len) || !sample_take(class))
 		return;
 	hex_prefix(hex, frame, len);
 	_printk("lkpi: rxf %c len=%u f=%u sg=%d fl=0x%x %s\n", class == SAMPLE_SCAN ? 'b' : class == SAMPLE_MGMT ? 'm' : 'd',

@@ -195,6 +195,7 @@ static long long glue_bssid_set(u64 addr)
 		return -1;
 	w = lkpi_wifi_of(glue->hw);
 	memcpy(w->bssid, (const void *)addr, ETH_ALEN);
+	lkpi_diag_set_target(w->bssid);
 	w->vif.vif.bss_conf.bssid = w->bssid;
 	memcpy(w->sta.sta.addr, (const void *)addr, ETH_ALEN);
 	memcpy(w->sta.sta.deflink.addr, (const void *)addr, ETH_ALEN);

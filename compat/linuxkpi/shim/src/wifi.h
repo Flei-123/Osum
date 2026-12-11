@@ -117,6 +117,7 @@ struct lkpi_diag {
 extern struct lkpi_diag lkpi_diag;
 void lkpi_diag_report(struct ieee80211_hw *hw, const char *event);
 void lkpi_diag_note_rx_frame(const u8 *frame, size_t len, const struct ieee80211_rx_status *status);
+void lkpi_diag_set_target(const u8 *bssid);
 void lkpi_diag_note_tx_frame(const u8 *frame, size_t len, int rc);
 void lkpi_diag_note_tx_status(const u8 *frame, size_t len, bool acked);
 void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw, unsigned int report));
