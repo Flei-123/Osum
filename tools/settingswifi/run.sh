@@ -15,6 +15,9 @@ HALT_SECONDS=200
 HOT_HALT_SECONDS=460
 HOT_WAIT=420
 HOT_SETTLE=6
+# The default 28 MB image has only ~230 KB free; the mutant settings.elf copies (plain firnc -c build) are
+# ~260 KB bigger than the real one and made mkfs fail with "disk is full".
+DISK_BLOCKS=114688
 PAGE_WAIT=120
 PAGE_SETTLE=6
 WIDE_RES=1920x1080
@@ -126,7 +129,7 @@ run_case() {
             echo "foto wifi"
         fi
     } > "$dreh"
-    DESIGNBUILD="$builddir" AUDIT_PROC=1 AUDIT_MKFS_EXTRA="$mkfs_extra" \
+    DESIGNBUILD="$builddir" AUDIT_PROC=1 AUDIT_DISK_BLOCKS=$DISK_BLOCKS AUDIT_MKFS_EXTRA="$mkfs_extra" \
         bash tools/design/audit.sh "$dir" accel=kvm uitrace=yes fs=an "${extra_arg[@]}" uiscale="$scale" res="$res" halt=$halt drehbuch="$dreh" > "$OUT/$name.audit.log" 2>&1
 }
 
