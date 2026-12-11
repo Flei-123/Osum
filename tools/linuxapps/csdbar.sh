@@ -19,7 +19,17 @@ shot() { mon "screendump $OUT/$1.ppm"; sleep 3; }
 ) &
 DP=$!
 trap 'kill $DP 2>/dev/null' EXIT
+# CSD_THEME=Osum-dark|Osum-light installs the generated GTK theme (tools/gtktheme) and selects it through GTK_THEME.
+GUEST_SCRIPT="$OUT/guest-csd-bar.sh"
+THEME_EXTRA=""
+if [ -n "${CSD_THEME:-}" ]; then
+    THEME_DIR=/usr/share/themes/$CSD_THEME/gtk-3.0
+    THEME_EXTRA="/usr/share/themes/$CSD_THEME/@755 $THEME_DIR/@755 $THEME_DIR/gtk.css=$PWD/assets/gtktheme/$CSD_THEME/gtk-3.0/gtk.css@644"
+    { echo "export GTK_THEME=$CSD_THEME"; cat tools/linuxapps/guest-csd-bar.sh; } > "$GUEST_SCRIPT"
+else
+    cp tools/linuxapps/guest-csd-bar.sh "$GUEST_SCRIPT"
+fi
 GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} MEM=${MEM:-3072} \
-    EXTRA="/etc/fx3.sh=$PWD/tools/linuxapps/guest-csd-bar.sh@755" \
+    EXTRA="/etc/fx3.sh=$GUEST_SCRIPT@755 $THEME_EXTRA" \
     KARGS="gfx disp wm wmdauer wmshell osum vfs bus fremdtrace script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" tools/linuxapps/guest-fx3-boot.sh "$OUT"
