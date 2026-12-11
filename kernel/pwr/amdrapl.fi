@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// AMD Zen package power. The package energy counter (MSR C001_029B, what Linux shows as
+// power/energy-pkg) is socket-wide, 32 bits wide and counts in 1/2^ESU joule, ESU being
+// bits 12:8 of MSR C001_0299. Power is the energy delta between two reads, so every caller
+// of average_mw() gets the mean since the previous long-enough window; the first call after
+// arm() covers the time since boot. Laptop idle work (fans, battery drain) is judged by
+// this number, not by the C-state counters: those count requests, not what the SoC did.
+
+import arch.msr
+import arch.x86_64.apic
+
+export { arm, average_mw }
+
+const MSR_RAPL_POWER_UNIT: u64 = 0xC0010299
+const MSR_PKG_ENERGY: u64 = 0xC001029B
+const ESU_SHIFT: u64 = 8
+const ESU_MASK: u64 = 0x1F
+// Zen reports ESU = 16 (15.3 uJ); a far smaller unit means the MSR is emulated, not an energy counter.
+const MIN_ESU: u64 = 10
+const COUNTER_MASK: u64 = 0xFFFFFFFF
+const MILLI: u64 = 1000
+// Shorter windows are dominated by the SMU update period and the jitter of the first sample.
+const MIN_WINDOW_DIV: u64 = 4
+
+// 0 = no usable counter. The counter wraps after about 2^32 / 2^ESU joule (~45 min at 25 W),
+// so a window longer than that reads too low; /proc/thermal is meant to be read often.
+static mut esu_shift: u64 = 0
+static mut base_raw: u64 = 0
+static mut base_tsc: u64 = 0
+static mut last_mw: u64 = 0
+
+// Remembers the unit and the first sample; leaves the module disabled on CPUs without the MSRs.
+fn arm(state: u64) {
+    var unit: u64 = 0
+    var raw: u64 = 0
+    esu_shift = 0
+    if !msr.rd(state, MSR_RAPL_POWER_UNIT, (&unit) as u64) {
+        return
+    }
+    let shift: u64 = (unit >> ESU_SHIFT) & ESU_MASK
+    if shift < MIN_ESU || !msr.rd(state, MSR_PKG_ENERGY, (&raw) as u64) {
+        return
+    }
+    esu_shift = shift
+    base_raw = raw
+    base_tsc = apic.tsc()
+}
+
+// Writes the mean package power in mW to `out`; false without a usable counter.
+fn average_mw(state: u64, out: u64) -> bool {
+    var raw: u64 = 0
+    let hz: u64 = apic.tsc_hz(state)
+    if esu_shift == 0 || hz == 0 || !msr.rd(state, MSR_PKG_ENERGY, (&raw) as u64) {
+        return false
+    }
+    let now: u64 = apic.tsc()
+    let span: u64 = now -% base_tsc
+    if span >= hz / MIN_WINDOW_DIV {
+        let delta: u64 = (raw -% base_raw) & COUNTER_MASK
+        // mJ first: with ESU 16 mJ stays below 2^27, so mJ * hz fits 64 bits for any TSC rate.
+        let mj: u64 = (delta * MILLI) >> esu_shift
+        last_mw = (mj * hz) / span
+        base_raw = raw
+        base_tsc = now
+    }
+    __mmio_write64(out as *mut u64, last_mw)
+    return true
+}

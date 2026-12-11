@@ -30,6 +30,10 @@ Zen temperature (`zentemp.fi`): `pwr.read_temp` falls back to the SMN sensor (TH
 index 0x60 / data 0x64) when the Intel DTS MSR is missing; `/proc/thermal` shows `source=smn` and the reading core's
 `pstate=` (MSR C001_0063).
 
+Zen package power (`amdrapl.fi`): the energy counter MSR C001_029B (unit from C001_0299) gives the mean package power
+since the previous read, shown as `pkg_mw=` on the `cpu temp_c=` line of `/proc/thermal` (absent where the MSRs are, e.g. in QEMU).
+Idle-power work (fans, battery drain) is judged by this number, not by the `cstN=` request counters of `/proc/cpus`.
+
 Spare cores: MADT processors beyond `ksproc.MAX_CPUS` are parked by `arch/x86_64/smppark.fi` (C-state port read + HLT,
 gate `smppark`), so the idle package can reach its deep states. `/proc/cpus` shows `parked=`.
 
