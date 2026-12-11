@@ -377,9 +377,11 @@ pages of `/bin/settings` know nothing themselves:
   /bin/dhcp; false is refused where no `ip=` is written). The column
   "Meaning" comes from the catalogue (`settings.key.<key>`).
   Still only in /etc/settings.db: `display.scale` (the kernel's scale is
-  an integer factor fixed at boot), `display.night`, `net.wifi.enabled`,
-  `net.proxy`, `update.*`, `security.lock`, `privacy.crashreports` --
-  no program reads them yet.
+  an integer factor fixed at boot), `update.*`, `privacy.crashreports` --
+  the programs read their own files. `net.wifi.enabled` (field `wifi` in
+  /etc/modes.conf) shares the WLAN radio with flight mode: the radio is down
+  while either asks. Keys without a consumer are not declared (`net.proxy` and
+  `security.lock` were removed for that reason; gate `tools/settingseffect`).
 
 Measured in `tools/actionbus/gui.sh` (real window server, clicks through
 the QEMU monitor): 14 rows, 30 % reaches the kernel as 60, a critical

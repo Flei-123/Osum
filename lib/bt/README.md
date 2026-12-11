@@ -2,7 +2,7 @@
 
 Pure, kernel-independent Bluetooth protocol and Settings UI state libraries.
 
-- `hci.fi`, `ble.fi`, `l2cap.fi`, `att.fi`, `gatt.fi`, `gattmem.fi`, `gattreq.fi`, `gattsel.fi`, `hog.fi`: HCI, BLE advertising/connection, L2CAP, ATT/GATT, and HID-over-GATT protocol logic.
+- `hci.fi`, `ble.fi`, `l2cap.fi`, `att.fi`, `gatt.fi`, `gattmem.fi`, `gattreq.fi`, `gattsel.fi`, `hog.fi`: HCI, BLE advertising/connection, L2CAP, ATT/GATT, and HID-over-GATT protocol logic. `hci.fi` also owns the scan device table: fixed-size records with a last-seen stamp; a full table evicts the nameless, longest-unseen entry and never a pinned one (HID class, bonded peer).
 - `lesmp.fi`, `smpcrypto.fi`, `bond.fi`, `session.fi`: BLE SMP pairing, key derivation, `/etc/btbond` storage format, and link session state machine.
 - `intel.fi`, `intelload.fi`: Intel BT firmware naming (TLV `ibt-<cnvi>-<cnvr>`, legacy `ibt-<variant>-<hw_rev>-<fw_rev>`, SfP/WsP `ibt-<variant>-<dev_revid>` from Read Boot Params) and chunked loader state machine.
 - `bredr.fi`, `bredrev.fi`: Classic (BR/EDR) HCI command builders (create/accept/reject connection, link key reply, authentication, encryption, remote name, SSP IO capability/user confirmation, scan enable) and event parsers (connection, authentication, encryption, remote name, link key notification, SSP events). Inquiry stays in `hci.fi`.
