@@ -44,6 +44,7 @@ static mut A_ME: [u8; 7] = "stored\0"
 static mut A_WORK: [u8; 5] = "work\0"
 static mut A_KAT: [u8; 8] = "catalog\0"
 static mut A_HOL: [u8; 6] = "fetch\0"
+static mut A_RESUME: [u8; 7] = "resume\0"
 static mut A_AKT: [u8; 7] = "update\0"
 static mut A_ENT: [u8; 7] = "remove\0"
 static mut A_SOURCE: [u8; 9] = "--source\0"
@@ -237,12 +238,16 @@ fn stat_set(phase: u64, verb: u64, name0: u64, msg: u64) {
     actwire.kvfile_set((&P_STAT[0 as usize]) as u64, (&F_MSG[0 as usize]) as u64, msg)
 }
 
+// Must cover the whole process table (ps scans 512): a worker in a higher slot looked dead, so a second
+// job (auto-update) was started over the running one and overwrote its status.
+const PSTAT_SLOTS: u64 = 512
+
 fn alive() -> bool {
     if u_pid == 0 {
         return false
     }
     var i: u64 = 0
-    while i < 32 {
+    while i < PSTAT_SLOTS {
         let s: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_STATE, 0)
         if !ulib.bad(s) && s != 0 {
             if ulib.sys(ulib.SYS_PSTAT, i, ulib.P_PID, 0) == u_pid {
@@ -1107,10 +1112,19 @@ fn work(verb: u64, name: u64) -> u64 {
     return install_one(verb, name)
 }
 
+// The first call starts clean; every retry continues the partial file (`resume`) so a cut
+// 28 MB package does not start from zero on each attempt.
 fn hol_retry(file: u64, target: u64) -> bool {
     var tries: u64 = 0
     while tries < FETCH_TRIES {
-        if run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, target, 0, 4) == 0 {
+        var rc: u64 = 0
+        if tries == 0 {
+            rc = run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, target, 0, 4)
+        } else {
+            rc = run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, target,
+                (&A_RESUME[0 as usize]) as u64, 5)
+        }
+        if rc == 0 {
             return true
         }
         tries = tries + 1
