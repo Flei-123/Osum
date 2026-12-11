@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// klog line builder of the AMD probe modules: a line is assembled in a buffer and leaves with ONE k_puts.
+// klog cuts a message at about 88 characters, so callers keep a line to a few fixed-width hex values.
+// Wrapping adds and raw byte stores on purpose: a checked add or an indexed store links osum_panic,
+// which a module cannot resolve (the kernel owns it).
+profile kernel
+
+extern fn k_puts(p: u64);
+
+export { begin, put_text, put_kv, flush }
+
+const LINE_BYTES: u64 = 112
+const MAX_DIGITS: u64 = 16
+const NIBBLE_MASK: u64 = 15
+const NIBBLE_BITS: u64 = 4
+// Lets the compiler prove a variable shift stays below 64 (an unproven shift calls osum_panic).
+const SHIFT_MASK: u64 = 63
+const DECIMAL_DIGITS: u64 = 10
+const ASCII_ZERO: u64 = 48
+const ASCII_LOWER_A: u64 = 97
+const ASCII_SPACE: u64 = 32
+const ASCII_EQUALS: u64 = 61
+const BYTE_MASK: u64 = 0xFF
+
+static mut line: [u8; 112] = [0 as u8; 112]
+static mut line_len: u64 = 0
+
+fn put_char(c: u8) {
+    if line_len +% 1 < LINE_BYTES {
+        __mmio_write8((((&line[0]) as u64) +% line_len) as *mut u8, c)
+        line_len = line_len +% 1
+    }
+}
+
+fn put_text(p: u64) {
+    var i: u64 = 0
+    var c: u64 = __mmio_read8(p as *mut u8) as u64
+    while c != 0 {
+        put_char(c as u8)
+        i = i +% 1
+        c = __mmio_read8((p +% i) as *mut u8) as u64
+    }
+}
+
+fn hex_char(nibble: u64) -> u8 {
+    if nibble < DECIMAL_DIGITS {
+        return (ASCII_ZERO +% nibble) as u8
+    }
+    return ((ASCII_LOWER_A -% DECIMAL_DIGITS +% nibble) & BYTE_MASK) as u8
+}
+
+// The lowest `digits` hex digits of v (1..16), most significant first.
+fn put_hex(v: u64, digits: u64) {
+    var shift: u64 = (digits & NIBBLE_MASK) *% NIBBLE_BITS
+    if digits >= MAX_DIGITS {
+        shift = (MAX_DIGITS -% 1) *% NIBBLE_BITS
+        put_char(hex_char((v >> (shift & SHIFT_MASK)) & NIBBLE_MASK))
+    }
+    while shift > 0 {
+        shift = shift -% NIBBLE_BITS
+        put_char(hex_char((v >> (shift & SHIFT_MASK)) & NIBBLE_MASK))
+    }
+}
+
+// New line: prefix text, then the one-letter tag ("amdprobe " + "R").
+fn begin(prefix: u64, tag: u64) {
+    line_len = 0
+    put_text(prefix)
+    put_text(tag)
+}
+
+// " key=<digits hex digits>"
+fn put_kv(key: u64, v: u64, digits: u64) {
+    put_char(ASCII_SPACE as u8)
+    put_text(key)
+    put_char(ASCII_EQUALS as u8)
+    put_hex(v, digits)
+}
+
+fn flush() {
+    __mmio_write8((((&line[0]) as u64) +% line_len) as *mut u8, 0 as u8)
+    k_puts((&line[0]) as u64)
+}

@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// PCI configuration snapshot of the bound device as klog lines: ids, command/status, power-management
+// control (D-state), PCIe link, BARs. Config space of the bound device only (the module API allows
+// nothing else); every value is raw hex, tools/amdprobe/report.py decodes it.
+profile kernel
+
+import amdlib.kline
+
+extern fn k_pcicfg_read(off: u64) -> u64;
+extern fn k_pcibar(n: u64, out: u64) -> u64;
+
+export { print_all }
+
+const CFG_ID: u64 = 0x00
+const CFG_COMMAND: u64 = 0x04
+const CFG_CLASS: u64 = 0x08
+const CFG_SUBSYS: u64 = 0x2C
+const CFG_CAP_PTR: u64 = 0x34
+const CAP_PTR_MASK: u64 = 0xFC
+const CAP_FIRST: u64 = 0x40
+const CAP_ID_MASK: u64 = 0xFF
+const CAP_NEXT_SHIFT: u64 = 8
+// A capability list in 256 bytes holds at most 48 entries; the bound keeps a looping list finite.
+const CAP_MAX: u64 = 48
+const CAP_PM: u64 = 0x01
+const CAP_PCIE: u64 = 0x10
+const PM_CONTROL: u64 = 0x04
+const PCIE_DEV_CTL: u64 = 0x08
+const PCIE_LNK_CAP: u64 = 0x0C
+const PCIE_LNK_CTL: u64 = 0x10
+const BAR_COUNT: u64 = 6
+const DEVICE_SHIFT: u64 = 16
+const DEVICE_MASK: u64 = 0xFFFF
+
+static mut bar_info: [u64; 3] = [0 as u64; 3]
+
+fn find_cap(want: u64) -> u64 {
+    var ptr: u64 = k_pcicfg_read(CFG_CAP_PTR) & CAP_PTR_MASK
+    var guard: u64 = 0
+    while ptr >= CAP_FIRST && guard < CAP_MAX {
+        let head: u64 = k_pcicfg_read(ptr)
+        if (head & CAP_ID_MASK) == want {
+            return ptr
+        }
+        ptr = (head >> CAP_NEXT_SHIFT) & CAP_PTR_MASK
+        guard = guard +% 1
+    }
+    return 0
+}
+
+// Config dword at ptr + off, 0 when the capability is absent.
+fn cap_dword(ptr: u64, off: u64) -> u64 {
+    if ptr == 0 {
+        return 0
+    }
+    return k_pcicfg_read(ptr +% off)
+}
+
+fn device_id() -> u64 {
+    return (k_pcicfg_read(CFG_ID) >> DEVICE_SHIFT) & DEVICE_MASK
+}
+
+fn print_ids(prefix: u64) {
+    var tag: [u8; 2] = "I\0"
+    var k_vd: [u8; 3] = "vd\0"
+    var k_ss: [u8; 3] = "ss\0"
+    var k_cc: [u8; 3] = "cc\0"
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_kv((&k_vd[0]) as u64, k_pcicfg_read(CFG_ID), 8)
+    kline.put_kv((&k_ss[0]) as u64, k_pcicfg_read(CFG_SUBSYS), 8)
+    kline.put_kv((&k_cc[0]) as u64, k_pcicfg_read(CFG_CLASS), 8)
+    kline.flush()
+}
+
+// P: command/status, PM capability header (pc) and PM control/status (pm, bits 1:0 = D-state).
+fn print_pm(prefix: u64) {
+    var tag: [u8; 2] = "P\0"
+    var k_d: [u8; 2] = "d\0"
+    var k_cs: [u8; 3] = "cs\0"
+    var k_at: [u8; 3] = "at\0"
+    var k_pc: [u8; 3] = "pc\0"
+    var k_pm: [u8; 3] = "pm\0"
+    let ptr: u64 = find_cap(CAP_PM)
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_kv((&k_d[0]) as u64, device_id(), 4)
+    kline.put_kv((&k_cs[0]) as u64, k_pcicfg_read(CFG_COMMAND), 8)
+    kline.put_kv((&k_at[0]) as u64, ptr, 2)
+    kline.put_kv((&k_pc[0]) as u64, cap_dword(ptr, 0), 8)
+    kline.put_kv((&k_pm[0]) as u64, cap_dword(ptr, PM_CONTROL), 8)
+    kline.flush()
+}
+
+// L: PCIe device control/status (dc), link capabilities (lc), link control/status (ls).
+fn print_link(prefix: u64) {
+    var tag: [u8; 2] = "L\0"
+    var k_d: [u8; 2] = "d\0"
+    var k_at: [u8; 3] = "at\0"
+    var k_dc: [u8; 3] = "dc\0"
+    var k_lc: [u8; 3] = "lc\0"
+    var k_ls: [u8; 3] = "ls\0"
+    let ptr: u64 = find_cap(CAP_PCIE)
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_kv((&k_d[0]) as u64, device_id(), 4)
+    kline.put_kv((&k_at[0]) as u64, ptr, 2)
+    kline.put_kv((&k_dc[0]) as u64, cap_dword(ptr, PCIE_DEV_CTL), 8)
+    kline.put_kv((&k_lc[0]) as u64, cap_dword(ptr, PCIE_LNK_CAP), 8)
+    kline.put_kv((&k_ls[0]) as u64, cap_dword(ptr, PCIE_LNK_CTL), 8)
+    kline.flush()
+}
+
+fn print_bar(prefix: u64, n: u64) {
+    var tag: [u8; 2] = "B\0"
+    var k_d: [u8; 2] = "d\0"
+    var k_n: [u8; 2] = "n\0"
+    var k_base: [u8; 5] = "base\0"
+    var k_sz: [u8; 3] = "sz\0"
+    var k_fl: [u8; 3] = "fl\0"
+    if k_pcibar(n, (&bar_info[0]) as u64) != 0 || bar_info[1] == 0 {
+        return
+    }
+    kline.begin(prefix, (&tag[0]) as u64)
+    kline.put_kv((&k_d[0]) as u64, device_id(), 4)
+    kline.put_kv((&k_n[0]) as u64, n, 1)
+    kline.put_kv((&k_base[0]) as u64, bar_info[0], 16)
+    kline.put_kv((&k_sz[0]) as u64, bar_info[1], 8)
+    kline.put_kv((&k_fl[0]) as u64, bar_info[2], 1)
+    kline.flush()
+}
+
+fn print_all(prefix: u64) {
+    var n: u64 = 0
+    print_ids(prefix)
+    print_pm(prefix)
+    print_link(prefix)
+    while n < BAR_COUNT {
+        print_bar(prefix, n)
+        n = n +% 1
+    }
+}
