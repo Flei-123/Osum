@@ -29,7 +29,8 @@ guest() {
           exec python3 -I "$tree/tools/usbredir/usbdev.py" --sock "$out/cam.sock" --profile uvc --uvc ok --speed 2 \
             --log "$out/cam.gadget" --max-secs 400 ) > /dev/null 2>&1 &
     fi
-    ( cd "$tree" && EH_QEMU_EXTRA="$qemu" DESIGNREBUILD=1 DESIGNBUILD="$out.build" \
+    # the eh6 image has no /dev directory: without it open("/dev/video0") is ENOENT even with a bound camera
+    ( cd "$tree" && EH_MKFS_EXTRA="/dev/" EH_QEMU_EXTRA="$qemu" DESIGNREBUILD=1 DESIGNBUILD="$out.build" \
         bash tools/design/eh6.sh "$out/guest" res=1920x1080 accel=kvm tafel=nein "mode=$mode" "uiscale=$scale" "extra=vfs wigapp=/bin/camera" lang=en \
         "drehbuch=$ROOT/tools/camapp/$script" moreprogs="camera" ) > "$out.log" 2>&1
     rm -rf "$out.build"

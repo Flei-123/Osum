@@ -84,10 +84,10 @@ def check_live(evs):
     check_pixels(evs)
     saved = first(evs, r"saved (%s) hash=(\d+)" % PHOTO_PATH)
     want = expected_hash(FRAME_DEFAULT)
-    verdict("shutter_saved", bool(saved) and int(saved.group(2)) == want, "saved=%s" % (saved.groups() if saved else None))
+    verdict("shutter_saved", bool(saved) and int(saved.group(2)) == want, "saved=%s" % (saved.groups() if saved else None,))
     back = first(evs, r"readback (ok|bad) hash=(\d+)")
     verdict("saved_file_matches", bool(back) and back.group(1) == "ok" and int(back.group(2)) == want,
-            "readback=%s" % (back.groups() if back else None))
+            "readback=%s" % (back.groups() if back else None,))
     opened = first(evs, r"open (%s)" % PHOTO_PATH)
     verdict("thumbnail_opens_photo", bool(opened) and bool(saved) and opened.group(1) == saved.group(1))
     verdict("size_switch", first(evs, r"size 80 x 60 ok") is not None)
