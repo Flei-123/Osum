@@ -12,6 +12,9 @@
 #   4. trial kernel resets (triple fault): same
 #   5. re-arm resets the counter and tries slot 2 again
 #   6. counter-proof: old osboot without counter boots the hanging slot 2 forever
+#   7. dual-boot style config (`menu shown`, as forced by the Windows entry): a hanging trial is
+#      counted and falls back like in the hidden path; a healthy trial still boots every time
+#   8. counter-proof: osboot from before the menu fix (main 791552479) never counts in menu mode
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 OUT=$(mktemp -d /tmp/abkernel-run.XXXXXX)
@@ -28,9 +31,10 @@ KVM=(); [ -w /dev/kvm ] && KVM=(-accel kvm -cpu host)
 BOOT_SECS=${BOOT_SECS:-40}
 
 make_conf() {
-    local file=$1 default=$2
+    local file=$1 default=$2 menu=${3:-hidden}
     {
         echo "timeout 0"
+        [ "$menu" = shown ] && echo "menu shown"
         echo "default $default"
         echo
         echo "entry Slot A"
@@ -44,7 +48,7 @@ make_conf() {
 }
 
 make_disk() {
-    local disk=$1 efi=$2 bmode=$3 default=$4
+    local disk=$1 efi=$2 bmode=$3 default=$4 menu=${5:-hidden}
     rm -f "$disk"
     head -c 64M /dev/zero > "$disk"
     sgdisk -n 1:2048:+60M -t 1:EF00 "$disk" > /dev/null
@@ -56,7 +60,7 @@ make_disk() {
     bash tools/abkernel/stub.sh "$OUT/b.mb" "STUB-SLOT-B-$bmode" "$bmode"
     mcopy -i "$esp" "$OUT/a.mb" ::osum-a.mb
     mcopy -i "$esp" "$OUT/b.mb" ::osum-b.mb
-    make_conf "$OUT/osboot.cfg" "$default"
+    make_conf "$OUT/osboot.cfg" "$default" "$menu"
     mcopy -i "$esp" "$OUT/osboot.cfg" ::osboot.cfg
 }
 
@@ -149,6 +153,32 @@ echo "== 6. counter-proof: old osboot =="
 D="$OUT/d6.img"
 make_disk "$D" "$OUT/old.efi" hang 2
 eq "boots 1..4" "$(cycles "$D" o 4)" "BBBB"
+
+echo
+echo "== 7. menu shown (dual-boot): trial counted + fallback =="
+D="$OUT/d7.img"
+make_disk "$D" "$OUT/new.efi" hang 2 shown
+eq "boots 1..5" "$(cycles "$D" m 5)" "BBAAA"
+eq "counter stays at limit" "$(counter "$D")" "2"
+D="$OUT/d7b.img"
+make_disk "$D" "$OUT/new.efi" up 2 shown
+seq=""
+for k in 1 2 3; do
+    power_cycle "$D" "mh$k"
+    seq="$seq$(slot_of "$OUT/mh$k.txt")"
+    counter_set "$D" 0
+done
+eq "healthy trial: slot per boot" "$seq" "BBB"
+
+echo
+echo "== 8. counter-proof: osboot before the menu fix =="
+mkdir -p "$OUT/premenu" && cp -r boot "$OUT/premenu/boot"
+for f in main menu; do git show 791552479:boot/uefi/$f.fi > "$OUT/premenu/boot/uefi/$f.fi"; done
+bash tools/bootloader/build.sh "$OUT/premenu.efi" "$OUT/premenu" > "$OUT/build-premenu.txt" 2>&1 && ok "pre-fix osboot built" || bad "pre-fix osboot build"
+D="$OUT/d8.img"
+make_disk "$D" "$OUT/premenu.efi" hang 2 shown
+eq "boots 1..4 (never falls back)" "$(cycles "$D" p 4)" "BBBB"
+eq "no counter written" "$(counter "$D")" ""
 
 echo
 echo "RESULT: $pass ok, $fail failed"
