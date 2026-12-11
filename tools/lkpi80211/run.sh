@@ -85,12 +85,14 @@ heapmutant fewarenas src/heap_pages.c "#define PAGE_ARENA_MAX 48" "#define PAGE_
 heapmutant nozero src/heap_pages.c "return memset(ptr, 0, count * FRAME_BYTES);" "return ptr;"
 heapmutant leakrelease src/heap_pages.c "k_frames_free(page_arenas[i].base, page_arenas[i].frames);
 	page_arena_count = 0;" "page_arena_count = 0;"
+RT_MUTANT_SECONDS=120
 rtmutant() {
     local name=$1 file=$2 from=$3 to=$4 m="$T/rm-$1"
     rm -rf "$m"; cp -r "$SHIM" "$m"
     python3 -I -c 'import sys; s=open(sys.argv[1]).read(); assert sys.argv[2] in s; open(sys.argv[1],"w").write(s.replace(sys.argv[2], sys.argv[3], 1))' \
         "$m/$file" "$from" "$to" || { bad "runtime mutant $name: pattern missing"; return; }
-    if build_wifi_rt "$m" "$T/rtm-$name" > "$T/rtm-$name.build" 2>&1 && ! "$T/rtm-$name" > "$T/rtm-$name.out" 2>&1; then
+    # A mutated shim may spin forever instead of failing a check (pageref does); the time limit counts that as rejected.
+    if build_wifi_rt "$m" "$T/rtm-$name" > "$T/rtm-$name.build" 2>&1 && ! timeout "$RT_MUTANT_SECONDS" "$T/rtm-$name" > "$T/rtm-$name.out" 2>&1; then
         ok "runtime mutant $name rejected ($(grep -c '^FAIL' "$T/rtm-$name.out") checks red)"
     else
         bad "runtime mutant $name not rejected"
