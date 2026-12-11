@@ -14,7 +14,8 @@
 # NOT covered: 150 % (the guest scale comes from EDID or the integer uiscale word, QEMU's VGA has no physical size).
 
 UI_SCALES=${CERTUS_UI_SCALES:-"1 2"}
-UI_LOAD_WAIT=${CERTUS_UI_WAIT:-25}
+UI_LOAD_WAIT=${CERTUS_UI_WAIT:-20}
+UI_HALT=${CERTUS_UI_HALT:-90}   # seconds the window server stays up (kernel word wighalt=; the default is 5 or 20)
 UI_TOOL=tools/certus/uishot.py
 BOX_W=240
 BOX_H=90
@@ -38,7 +39,7 @@ ui_run() {
     cp --sparse=always -f "$OUT/platte/disk.img" "$OUT/$name.img"
     LADEN_PLATTE="$OUT/$name.img" LADEN_KILL=ja LADEN_WARTE="$UI_LOAD_WAIT" \
         bash tools/loader/lauf.sh "$name" \
-        "$WM $NETZ uiscale=$scale wigapp=/bin/certus,http://10.0.2.2:$PORT/ui.htm,-,1$extra" \
+        "$WM $NETZ uiscale=$scale wighalt=$UI_HALT wigapp=/bin/certus,http://10.0.2.2:$PORT/ui.htm,-,1$extra" \
         "${CERTUS_LIMIT:-1500}" "k15: start" "$mon" > "$OUT/$name.lauf" 2>&1
 }
 

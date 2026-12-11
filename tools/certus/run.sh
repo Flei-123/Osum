@@ -77,6 +77,7 @@ SRVPID=$!
 trap 'kill $SRVPID 2>/dev/null' EXIT
 sleep 1
 
+if [ -z "${CERTUS_REUSE:-}" ]; then
 echo "== 1. build: /bin/certus, with the compiler of the Certus tree =="
 CERTUS_DBG_OUT="$OUT/certus.dbg" bash tools/loader/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "Kern und $(wc -l < "$OUT/proglist") Programme uebersetzt" \
@@ -172,10 +173,12 @@ grep -q '^certus|' tools/loader/apps.tab \
     || bad "certus missing in apps.tab"
 LADEN_STAND="$OUT/stand" bash tools/loader/abbild.sh "$OUT" > "$OUT/abbild.log" 2>&1 \
     && ok "Abbild gebaut" || { bad "abbild.sh"; tail -10 "$OUT/abbild.log"; exit 1; }
+fi
 
 # ---------------------------------------------------------------- Laeufe
 #
-# CERTUS_ONLY_UI=1 skips the page, JS, timing, soak and store sections (5-9) and runs section 10 alone.
+# CERTUS_ONLY_UI=1 skips the page, JS, timing, soak and store sections (5-9) and runs section 10 alone;
+# CERTUS_REUSE=1 skips sections 1-4 and takes kernel and disk image from an earlier run in the same output directory.
 lauf_wig() { # <name> <url> <extraargs,mit,komma> <warte>
     local name=$1 url=$2 extra=$3 warte=$4
     cp --sparse=always -f "$OUT/platte/disk.img" "$OUT/$name.img"
