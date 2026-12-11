@@ -10,23 +10,40 @@ import wayd.wd_wire
 
 export { send_configure, resize_sync, surface_of_xdg, window_of_surface, popup_of, geom_origin, commit_geometry, str_arg }
 
-fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, maximized: bool) {
+// xdg_toplevel.configure with the states the client needs to draw itself right (CSD clients pick icons and
+// shadows from them): maximized and activated.
+fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, maximized: bool, activated: bool) {
     let pt: u64 = wd_wire.ev_begin(c, tl, 0)
     wd_wire.ev_arg(c, pt, 0, w)
     wd_wire.ev_arg(c, pt, 1, h)
+    var n: u64 = 0
     if maximized {
-        wd_wire.ev_arg(c, pt, 2, 4)
-        wd_wire.ev_arg(c, pt, 3, wd_wmcall.XDG_STATE_MAXIMIZED)
-        wd_wire.ev_end(c, pt, 4)
-    } else {
-        wd_wire.ev_arg(c, pt, 2, 0)
-        wd_wire.ev_end(c, pt, 3)
+        n = n + 1
     }
+    if activated {
+        n = n + 1
+    }
+    wd_wire.ev_arg(c, pt, 2, n * 4)
+    var at: u64 = 3
+    if maximized {
+        wd_wire.ev_arg(c, pt, at, wd_wmcall.XDG_STATE_MAXIMIZED)
+        at = at + 1
+    }
+    if activated {
+        wd_wire.ev_arg(c, pt, at, wd_wmcall.XDG_STATE_ACTIVATED)
+        at = at + 1
+    }
+    wd_wire.ev_end(c, pt, at)
     let ps: u64 = wd_wire.ev_begin(c, xs, 0)
     wd_wire.ev_arg(c, ps, 0, wd_state.next_serial)
     wd_wire.ev_end(c, ps, 1)
     wd_state.next_serial = wd_state.next_serial + 1
 }
+
+// Bits above the packed size: a state change alone also needs a configure.
+const STATE_MAXIMIZED_BIT: u64 = 1 << 40
+
+const STATE_ACTIVATED_BIT: u64 = 1 << 41
 
 fn resize_sync(c: u64, sid: u64, win: u64) {
     let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
@@ -39,13 +56,21 @@ fn resize_sync(c: u64, sid: u64, win: u64) {
     }
     let w: u64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_W, 0)
     let h: u64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_H, 0)
-    let size: u64 = (w << 16) | h
+    let maximized: bool = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_MAXIMIZED, 0) != 0
+    let activated: bool = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_FOCUS, 0) == 1
+    var size: u64 = (w << 16) | h
+    if maximized {
+        size = size | STATE_MAXIMIZED_BIT
+    }
+    if activated {
+        size = size | STATE_ACTIVATED_BIT
+    }
     let known: u64 = wd_objtab.obj_get(c, tl, wd_state.O_B)
     wd_objtab.obj_set(c, tl, wd_state.O_B, size)
     if known == 0 || known == size {
         return
     }
-    send_configure(c, tl, xs, w, h, false)
+    send_configure(c, tl, xs, w, h, maximized, activated)
 }
 
 fn surface_of_xdg(c: u64, xs: u64) -> u64 {

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Firefox with client-side decoration: boots the guest, takes screenshots through the QEMU monitor and drives the
+# caption strip (drag, maximize, minimize, close, edge resize). Verdict: tools/linuxapps/csdcheck.py.
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+WD=${1:?workdir from prep-firefox.sh}
+OUT=${2:?outdir}
+mkdir -p "$OUT"
+SOCK="$OUT/mon.sock"
+mon() { printf '%s\n' "$1" | socat - "UNIX-CONNECT:$SOCK" > /dev/null 2>&1; }
+shot() { mon "screendump $OUT/$1.ppm"; sleep 3; }
+(
+    i=0
+    until grep -qa 'wayd: window c=' "$OUT/ser.txt" 2>/dev/null; do sleep 2; i=$((i + 2)); [ "$i" -gt 1500 ] && exit 0; done
+    sleep "${CSD_PAINT:-150}"
+    shot idle
+    [ -n "${CSD_SHOTONLY:-}" ] && exit 0
+    bash "${CSD_STEPS:-tools/linuxapps/csdsteps.sh}" "$OUT" "$SOCK"
+) &
+DP=$!
+trap 'kill $DP 2>/dev/null' EXIT
+GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} MEM=${MEM:-3072} \
+    EXTRA="/etc/fx3.sh=$PWD/tools/linuxapps/guest-csd-bar.sh@755" \
+    KARGS="gfx disp wm wmdauer wmshell osum vfs bus fremdtrace script=sh /etc/fx.sh;exit" \
+    bash tools/linuxapps/run.sh "$WD" tools/linuxapps/guest-fx3-boot.sh "$OUT"
