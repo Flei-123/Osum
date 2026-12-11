@@ -101,7 +101,9 @@ struct lkpi_diag {
 };
 extern struct lkpi_diag lkpi_diag;
 void lkpi_diag_report(struct ieee80211_hw *hw, const char *event);
-void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw));
+void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw, unsigned int report));
+/* Driver-specific step mac80211 would have taken before a scan (see op_hw_scan); NULL for drivers that need none. */
+void lkpi_wifi_set_scan_prepare_hook(void (*hook)(struct ieee80211_hw *hw));
 int lkpi_txq_attach(struct lkpi_wifi_hw *w);
 void lkpi_txq_release(struct lkpi_wifi_hw *w);
 void lkpi_txq_reset(struct lkpi_wifi_hw *w);

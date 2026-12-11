@@ -1,6 +1,7 @@
 #include "../src/lkpi.h"
 #include "../src/wifi.h"
 #include "rtw_diag.h"
+#include "rtw_scan.h"
 #include "rtw_fwinfo.h"
 
 #define RTW_PUMP_ROUNDS 3000
@@ -28,6 +29,7 @@ int lkpi_module_init(u64 state)
 	if (rc)
 		return rc;
 	rtw_diag_install();
+	rtw_scan_install();
 	if (lkpi_wifi_glue_attach_when_ready(RTW_PUMP_ROUNDS))
 		_printk("lkpi: rtw89 radio not registered after %d rounds\n", RTW_PUMP_ROUNDS);
 	return 0;

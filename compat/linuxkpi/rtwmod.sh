@@ -33,9 +33,11 @@ for name in $LKPI_WIFI_MODULE_SOURCES; do
 done
 "$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$W/fwinc" -c "$SHIM/driver/rtw_drvmain.c" -o "$W/rtw_drvmain.o"
 drv_objs+=("$W/rtw_drvmain.o")
-# Read-only state dump; needs the driver's own headers, so it is built like a driver unit.
-"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE" -c "$SHIM/driver/rtw_diag.c" -o "$W/rtw_diag.o"
-drv_objs+=("$W/rtw_diag.o")
+# Shim units that use the driver's own types (state dump, pre-scan channel, debug sink) are built like driver units.
+for unit in rtw_diag rtw_scan rtw_debug; do
+	"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE" -c "$SHIM/driver/$unit.c" -o "$W/$unit.o"
+	drv_objs+=("$W/$unit.o")
+done
 pids=()
 while read -r unit; do
 	[ -n "$unit" ] || continue

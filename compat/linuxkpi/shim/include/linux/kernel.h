@@ -127,6 +127,7 @@ static inline bool IS_ERR(const void *ptr)
 #define DUMP_PREFIX_ADDRESS 1
 #define DUMP_PREFIX_OFFSET 2
 void print_hex_dump(const char *level, const char *prefix_str, int prefix_type, int rowsize, int groupsize, const void *buf, size_t len, bool ascii);
+#define print_hex_dump_bytes(prefix_str, prefix_type, buf, len) do { (void)(buf); (void)(len); } while (0)
 #define KERN_ERR ""
 #define KERN_WARNING ""
 #define KERN_INFO ""
