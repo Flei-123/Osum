@@ -159,7 +159,7 @@ fi
 
 echo "== F. the contrast =="
 #
-for v in "day light 516" "night dark 1236"; do
+for v in "day light 567" "night dark 1236"; do
     set -- $v
     if shot "F-$1" shape=modern scheme=$1 mode=$2 keep=yes extra='einst nostart'; then
         M=$(python3 tools/theme/model.py contrast "assets/schemes/$1.scheme" $2 \
