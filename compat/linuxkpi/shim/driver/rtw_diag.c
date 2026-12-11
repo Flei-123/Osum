@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Read-only dump of the rtw89 state that decides whether a scan can hear anything: scan bookkeeping, firmware
- * command counters, PCI interrupt masks, the RX/FWCMD ring indexes, the channel the radio sits on and the PHY's own
- * false-alarm counters. Built against the pinned driver tree (rtwmod.sh), called from lkpi_diag_report(); it never
+ * command counters, PCI interrupt masks, the RX/FWCMD ring indexes, the channel the radio sits on and the driver's
+ * cached false-alarm counters. Built against the pinned driver tree (rtwmod.sh), called from lkpi_diag_report(); it never
  * writes a register. Lines stay under the 88 characters the kernel log keeps per entry. */
 #include "core.h"
 #include "pci.h"
@@ -45,7 +45,8 @@ static void dump_rings(struct rtw89_dev *rtwdev, struct rtw89_pci *rtwpci, unsig
 		ring_hw_index(rtwdev, cmd));
 }
 
-/* The driver's channel-load monitor counts CCA and false alarms; all zero while scanning means the BB hears nothing. */
+/* The driver's cached channel-load results: rtw89_track_work refreshes them every 2 s and skips that while a scan runs,
+ * so zeros during a scan say nothing about the receiver (the frame census in wifi_diag.c does). */
 static void dump_radio(struct rtw89_dev *rtwdev, unsigned int n)
 {
 	const struct rtw89_chan *chan = rtw89_chan_get(rtwdev, RTW89_CHANCTX_0);

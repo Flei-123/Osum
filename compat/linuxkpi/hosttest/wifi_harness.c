@@ -10,6 +10,8 @@
 #define SYS_EXIT 60
 #define MAX_TOKENS 40
 #define FRAME_BYTES 64
+/* 802.11 FCS; the same value as LKPI_WIFI_FCS_LEN inside the shim, which this harness does not include. */
+#define FCS_BYTES 4
 #define HEADROOM 32
 #define EV_SCAN_DONE 3
 #define CCK_MANDATORY_RATES 0x0F
@@ -62,7 +64,7 @@ struct fake {
 
 static struct fake fake;
 static struct ieee80211_vif *seen_vif;
-static u32 rx_seen, tx_acked, tx_dropped, scan_done_seen, beacon_loss_seen, conn_loss_seen, restart_seen;
+static u32 rx_len_seen, rx_seen, tx_acked, tx_dropped, scan_done_seen, beacon_loss_seen, conn_loss_seen, restart_seen;
 static u32 prepare_calls, prepare_at_scan;
 
 static long sys3(long nr, long a, long b, long c)
@@ -373,6 +375,7 @@ static struct ieee80211_supported_band scan_band_5ghz = {
 static void up_rx(void *ctx, struct sk_buff *skb)
 {
 	rx_seen++;
+	rx_len_seen = skb->len;
 	kfree_skb(skb);
 }
 
@@ -606,6 +609,31 @@ static void bare_driver(void)
 	check(ieee80211_alloc_hw(PRIV_OVERSIZE_BYTES, &fake_ops) == NULL, "oversized priv refused");
 }
 
+/* Length of a `bytes`-long frame with `rx_flags` as delivered by ieee80211_rx_napi; 0 when the shim dropped it. */
+static u32 rx_through_shim(struct ieee80211_hw *hw, u32 bytes, u32 rx_flags)
+{
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u32 before = rx_seen;
+
+	if (!skb)
+		return 0;
+	skb_put(skb, bytes);
+	IEEE80211_SKB_RXCB(skb)->flag = rx_flags;
+	ieee80211_rx_napi(hw, NULL, skb, NULL);
+	return rx_seen == before ? 0 : rx_len_seen;
+}
+
+static void rx_fcs_checks(struct ieee80211_hw *hw)
+{
+	check(rx_through_shim(hw, FRAME_BYTES, 0) == FRAME_BYTES, "rx: frame passes unchanged without RX_INCLUDES_FCS");
+	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
+	check(rx_through_shim(hw, FRAME_BYTES, 0) == FRAME_BYTES - FCS_BYTES, "rx: trailing FCS stripped like mac80211");
+	check(rx_through_shim(hw, FCS_BYTES - 1, 0) == 0, "rx: frame shorter than the FCS dropped");
+	__clear_bit(IEEE80211_HW_RX_INCLUDES_FCS, hw->flags);
+	check(rx_through_shim(hw, FRAME_BYTES, RX_FLAG_FAILED_FCS_CRC) == 0, "rx: frame with failed FCS dropped");
+	check(rx_through_shim(hw, FRAME_BYTES, RX_FLAG_FAILED_PLCP_CRC) == 0, "rx: frame with failed PLCP dropped");
+}
+
 static void upcall_paths(struct ieee80211_hw *hw)
 {
 	struct cfg80211_scan_info info = { false };
@@ -640,6 +668,7 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	skb = alloc_skb(FRAME_BYTES, 0);
 	ieee80211_rx_napi(hw, NULL, skb, NULL);
 	check(rx_seen > 0, "rx upcall delivered");
+	rx_fcs_checks(hw);
 }
 
 static void skb_pool(void)

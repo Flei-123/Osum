@@ -21,10 +21,13 @@ The live shell has no pipes: `/bin/cat /proc/wlan`, then `/bin/grep lkpi /proc/k
 |---|---|
 | `st= if= sc=` / `irq p= h= t=` / `napi run= poll= work=` | shim state; polled ISR, handler and thread calls; NAPI runs, polls and frames handled |
 | `rx up= q= drop= take= got=` | frames the driver handed up, queued, dropped, `rx_take` calls, frames delivered to the stack |
+| `frm bcn= prb= mgmt= ctl= data= short= cpf=` | census of the frames handed to the OS wlan stack by 802.11 class (`short` = under 2 bytes, `cpf` = copy failures); `lkpi: rxf b\|o len= f= sg= fl= <hex>` prints the first 4 beacons/probe responses (`b`) and 4 other frames (`o`) with frequency, signal and the first 20 bytes |
 | `scan n= rc= ch= done= abort=` | `hw_scan` calls, its return code, channels in the request, scan-done upcalls |
 | `rtw fl= sc= ab= last= vif= h2c= c2h=` | `rtwdev->flags` (bit 0 POWERON, 1 DMAC, 2 CMAC0, 4 FW_RDY, 5 RUNNING, 6 PROBE_DONE, 10 NAPI_RUNNING, 11 LEISURE_PS, 13 INACTIVE_PS, 15 SER_HANDLING, 18 CHANGING_INTERFACE, 19 HW_RFKILL_STATE), scan state, firmware command counters |
 | `ring wp/rp/hw rxq= rpq= cmd=` | host write/read pointer and hardware index per ring; `rxq` hw must move while a scan runs |
 | `chan= pri= band= bw= fa cck= ofdm= tot=` | channel the radio sits on and the PHY's false-alarm counters |
+
+Beacons counted in `frm` but `nets=0` in `/proc/wlan` means the frames reach the stack and are rejected there: check the frame tail (rtw89 sets `RX_INCLUDES_FCS`, the shim strips the 4 FCS bytes in `ieee80211_rx_napi` like mac80211; without that every beacon looks truncated to `lib/wlan/beacon.fi`). The `fa` counters of the `chan=` line are only the driver's cached CCX result (updated by the 2 s track work, which skips scans), so zeros there do NOT mean a deaf radio.
 
 Reading: `ch=0` means an empty channel list (regulatory); `rxq` hw index static means no RX DMA; hw index moves but `napi work=0` means NAPI/driver drops; `rx up>0` with `got=0` means the glue; `fl` without bit 5 (RUNNING) or 4 (FW_RDY) means the core never started.
 
