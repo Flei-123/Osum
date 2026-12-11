@@ -7,6 +7,7 @@ import lib.modes.words_blk
 import lib.modes.words_idle
 import drv.blk.nvmeapst
 import lib.tscwait
+import diag.devwait
 import block.wlock
 import klog
 import bus.pci
@@ -137,6 +138,7 @@ const RDY_MAX_MS: u64 = 10000
 const RDY_UNIT_MS: u64 = 500
 const LOST_CID: u64 = 64
 const ATTEMPTS: u64 = 2
+const DEVWAIT_MASK: u64 = 1023 // touch the hang detector every 1024 poll rounds
 
 fn sc(off: u64) -> u64 {
     return pci.K2_SCALARS + off
@@ -989,11 +991,18 @@ fn waiting_over(state: u64, limit: u64, start: u64) -> bool {
     return kstate.get(state, ksproc.TICKS) - start > TICK_LIMIT
 }
 
+// A completion wait can take seconds on a busy consumer drive (flush after a long write run) while the
+// filesystem lock is held with irqs off. Tell the hang detector this is a device wait, as ATA/AHCI/USB do:
+// without it the peers read the silent CPU as dead and reset the box (Surface promotion hang).
 fn await(state: u64) -> bool {
     let limit: u64 = tscwait.deadline_ms(state, IO_TIMEOUT_MS)
+    devwait.touch()
     if poll_mode(state) || !arch.irq_are_on() {
         var spin: u64 = 0
         while !tscwait.passed(limit, spin, SPIN_LIMIT) {
+            if (spin & DEVWAIT_MASK) == DEVWAIT_MASK {
+                devwait.touch()
+            }
             drain(state)
             if kstate.get(state, sc(S_GOT)) != 0 {
                 return kstate.get(state, sc(S_STATUS)) == 0
@@ -1008,6 +1017,7 @@ fn await(state: u64) -> bool {
             return timed_out(state)
         }
         kstate.add(state, sc(S_WAITS), 1)
+        devwait.touch()
         arch.idle()
     }
     return kstate.get(state, sc(S_STATUS)) == 0

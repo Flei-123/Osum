@@ -4,6 +4,7 @@ import lib.kstate
 import lib.kstate.ksproc
 import arch.arch
 import sync.tlbserve
+import arch.cpu
 
 export {
     cas, fetch_add, fetch_sub, load, store, pause, barrier,
@@ -98,15 +99,20 @@ fn set_off(state: u64, v: u64) {
     kstate.set(state, ksproc.SMP_OFF + ksproc.SMP_NOLOCK, v)
 }
 
+// `who` is a task id, but the hang report reads `waiting` per CPU: index the cell by the spinning CPU.
 fn lock_take(state: u64, id: u64, who: u64) {
     if off(state, id) {
         return
     }
     let a: u64 = slot(state, id)
     var spins: u64 = 0
+    var me: u64 = WAIT_CPUS
     while load(a + OWNER) != 0 || cas(a + OWNER, 0, who + 1) != 0 {
-        if spins == 0 && who < WAIT_CPUS {
-            waiting[who as usize] = id + 1
+        if spins == 0 {
+            me = cpu.here(state)
+            if me < WAIT_CPUS {
+                waiting[me as usize] = id + 1
+            }
         }
         tlbserve.serve(state)
         pause()
@@ -118,8 +124,8 @@ fn lock_take(state: u64, id: u64, who: u64) {
     fetch_add(a + TAKES, 1)
     if spins > 0 {
         fetch_add(a + SPINS, spins)
-        if who < WAIT_CPUS {
-            waiting[who as usize] = 0
+        if me < WAIT_CPUS {
+            waiting[me as usize] = 0
         }
     }
 }
