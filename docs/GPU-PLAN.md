@@ -235,6 +235,25 @@ the Boss's PC and VM host; the Dell is the oldest; no AMD device exists.
 **Effort total** for the Boss's devices (G1-G6, G4c, G8): **89-137 pw** **[judgement]**; with AMD (G7) and
 xe/Arc 110-172 pw; ARM and the own GPU come on top.
 
+### G3 progress (11.12.2026, partial)
+
+**[measured]** with `bash tools/lkpidrm/ladder.sh` (gate `lkpidrm`, minutes, tree row `drmtree` of `compat/linuxkpi/sources.tsv`):
+
+| Ladder | Units pinned | Units compile | Headers missing | Undefined (compiling units) |
+|---|---|---|---|---|
+| `drmcore` (helper layer, section 5) | 99 | 11 | 48 | 13 |
+| `i915` (Gen9.5 KBL 8086:5916) | 301 | 0 | 91 | 0 |
+| `amdgpu` (Renoir/Barcelo 1002:15e7) | 470 | 3 | 168 | 0 |
+
+"Headers missing" = found neither in the shim nor in the pinned DRM-family set of real headers
+(`compat/linuxkpi/units/drm-hdr.txt`); every other generic Linux header must come from the shim, so the list is the
+work list (the JSON of a run names them). Landed: gate `drmlib` (Linux `drm_mm.c`, `rbtree.c`, `list_sort.c` compiled
+unmodified, run on the shim on the host, 4 mutants of the Linux files caught) and gate `gembridge` (shim GEM objects as
+views of core buffer objects: handle lifetime, one dma-buf per object, PRIME import identity, leak count, 7 mutants).
+Not landed: the Firn side of the bridge (module ABI export of the core ops, `gcprobe` registration), `ww_mutex`,
+xarray/idr/ida, `drm_syncobj`/`sync_file` bridge, thread/workqueue runtime for `drm_sched`/`drm_gpuvm`, TTM
+skeleton; `drm_buddy.c` and `dma-fence.c` already compile in `drmcore` and are the next units for `drmlib`.
+
 ## 9. Own GPU (later, own silicon)
 
 1. **No linuxkpi, no Linux driver.** The kernel driver is native Firn code that implements the generic core
