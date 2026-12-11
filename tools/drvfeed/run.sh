@@ -94,6 +94,10 @@ for n in good foreign badcat badfw badbundle thc; do
     printf 'source=https://10.0.2.2:%s\nname=ota.test\nabstand=3600\nauto=nein\nfrist=15\n' $((PORT+idx)) > "$D/ota.$n"
     idx=$((idx+1))
 done
+# Store/driver files are flat under source=: a channel in ota.conf (Surface, 11.12.: channel=test) must not
+# change the URL. "good" runs as stable, "thc" as test; both feeds only serve flat paths.
+echo "channel=stable" >> "$D/ota.good"
+echo "channel=test" >> "$D/ota.thc"
 
 echo "== 3. guest =="
 cat > "$D/a.sh" <<'EOS'
