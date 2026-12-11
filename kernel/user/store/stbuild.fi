@@ -4,6 +4,7 @@ profile app
 import actcli
 import appreg
 import fuiscene
+import lineout
 import msg
 import store.registry
 import store.stbase
@@ -22,7 +23,20 @@ static mut T_PREV: [u8; 11] = "store.prev\0"
 
 static mut T_NEXT: [u8; 11] = "store.next\0"
 
-static mut T_REJECTED: [u8; 15] = "store.rejected\0"
+static mut T_ANS_NO: [u8; 13] = "store.ans.no\0"
+
+static mut T_ANS_EXPIRED: [u8; 18] = "store.ans.expired\0"
+
+static mut T_ANS_LOST: [u8; 15] = "store.ans.lost\0"
+
+// Replies of the broker to `confirm <no>` once the person already answered in the system dialog.
+static mut S_REFUSED: [u8; 16] = "store: refused \0"
+
+static mut K_ANSWERED_YES: [u8; 13] = "answered_yes\0"
+
+static mut K_ANSWERED_NO: [u8; 12] = "answered_no\0"
+
+static mut K_EXPIRED: [u8; 8] = "expired\0"
 
 static mut K_NOREQ: [u8; 16] = "no_such_request\0"
 
@@ -56,13 +70,28 @@ static mut b_tile: [u8; 2560] = [0 as u8; 2560]
 
 static mut b_cat2: [u8; 1300] = [0 as u8; 1300]
 
+// The question is over without an install: forget it, stop the queue and tell the person why.
+fn ask_refused(text_key: u64) {
+    lineout.add_text((&S_REFUSED[0 as usize]) as u64)
+    lineout.add_text(text_key)
+    lineout.end_line()
+    stbase.s_askno = 0
+    stbase.s_grace = 0
+    stbase.s_pct = 0
+    stbase.s_busy = false
+    stbase.s_refused = true
+    stplan.notice(msg.get(text_key), 0)
+}
+
+fn has_word(line: u64, word: u64) -> bool {
+    return ulib.find(line, word) != 0xFFFFFFFFFFFFFFFF
+}
+
 fn ask_check() {
     if stbase.s_grace > 0 {
         stbase.s_grace = stbase.s_grace - 1
         if stbase.s_grace == 0 {
-            stbase.s_askno = 0
-            stbase.s_pct = 0
-            stplan.notice(msg.get((&T_REJECTED[0 as usize]) as u64), 0)
+            ask_refused((&T_ANS_LOST[0 as usize]) as u64)
             return
         }
         stbase.s_busy = true
@@ -77,9 +106,18 @@ fn ask_check() {
     var ln: [u8; 80] = [0 as u8; 80]
     let lp: u64 = (&ln[0 as usize]) as u64
     let _l: bool = actcli.line(0, lp, 80)
-    if rc != actcli.R_ERR || ulib.find(lp, (&stbase.K_USEDLG[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+    if has_word(lp, (&K_ANSWERED_YES[0 as usize]) as u64) {
+        // yes was said and the broker already started the job: the status poll shows it from here
+        stbase.s_askno = 0
         stbase.s_busy = true
-    } else if ulib.find(lp, (&K_NOREQ[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+    } else if has_word(lp, (&K_ANSWERED_NO[0 as usize]) as u64) {
+        ask_refused((&T_ANS_NO[0 as usize]) as u64)
+    } else if has_word(lp, (&K_EXPIRED[0 as usize]) as u64) {
+        ask_refused((&T_ANS_EXPIRED[0 as usize]) as u64)
+    } else if rc != actcli.R_ERR || has_word(lp, (&stbase.K_USEDLG[0 as usize]) as u64) {
+        stbase.s_busy = true
+    } else if has_word(lp, (&K_NOREQ[0 as usize]) as u64) {
+        // an older broker does not remember answers: wait for the job to show up in the status
         stbase.s_grace = ANSWER_GRACE_POLLS
         stbase.s_busy = true
     } else {

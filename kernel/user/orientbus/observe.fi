@@ -6,6 +6,7 @@ import setschema
 import trusttext
 import ulib
 import libc.kcall
+import orientbus.obanswer
 import orientbus.obbase
 import orientbus.obops
 import orientbus.obstate
@@ -289,10 +290,27 @@ fn do_call(msg: u64, pid: u64, uid: u64, id: u64, confirmed: bool,
     obstate.st(obstate.ac(act), AC_CALLS, obstate.ld(obstate.ac(act), AC_CALLS) + 1)
 }
 
+// the token is gone: say how it ended, so the window can tell Yes, No and a timeout apart
+fn reply_gone(pid: u64, id: u64, arp: u64) {
+    var e_none: [u8; 16] = "no_such_request\0"
+    var e_no: [u8; 12] = "answered_no\0"
+    var e_exp: [u8; 8] = "expired\0"
+    var s_yes: [u8; 17] = "ok\nanswered_yes\n\0"
+    let how: u64 = obanswer.lookup(ulib.to_num(arp))
+    if how == obanswer.ANS_YES {
+        obstate.reply(pid, id, (&s_yes[0 as usize]) as u64, 16)
+    } else if how == obanswer.ANS_NO {
+        obstate.reply_err(pid, id, (&e_no[0 as usize]) as u64, arp)
+    } else if how == obanswer.ANS_EXPIRED {
+        obstate.reply_err(pid, id, (&e_exp[0 as usize]) as u64, arp)
+    } else {
+        obstate.reply_err(pid, id, (&e_none[0 as usize]) as u64, arp)
+    }
+}
+
 // confirm <no|last> / reject <no|last>
 fn do_confirm(msg: u64, pid: u64, uid: u64, id: u64, yes: bool) {
     var e_who: [u8; 33] = "denied only the user may confirm\0"
-    var e_none: [u8; 16] = "no_such_request\0"
     if !obops.is_user(msg, uid) {
         obstate.reply_err(pid, id, (&e_who[0 as usize]) as u64, 0)
         return
@@ -322,7 +340,7 @@ fn do_confirm(msg: u64, pid: u64, uid: u64, id: u64, yes: bool) {
         i = i + 1
     }
     if t == actwire.NONE {
-        obstate.reply_err(pid, id, (&e_none[0 as usize]) as u64, arp)
+        reply_gone(pid, id, arp)
         return
     }
     if yes && tk_dlg[(t) as usize] != 0 && tr_screen {
@@ -627,6 +645,11 @@ fn trusted_apply(t: u64, yes: bool) {
     obbase.c_trusted = obbase.c_trusted + 1
     obstate.st(obstate.tk(t), obbase.TK_USED, 0)
     octets.st8(obops.trt(t), 0, 0)
+    if yes {
+        obanswer.record(obstate.ld(obstate.tk(t), obbase.TK_NO), obanswer.ANS_YES)
+    } else {
+        obanswer.record(obstate.ld(obstate.tk(t), obbase.TK_NO), obanswer.ANS_NO)
+    }
     let m: u64 = (&scratch[0 as usize]) as u64
     obstate.copyn(m, obstate.tkmem(t), obstate.ld(obstate.tk(t), TK_LEN), 2048)
     var nm: [u8; 40] = [0 as u8; 40]
@@ -676,6 +699,7 @@ fn expire() {
         let t: u64 = obstate.tk(i)
         if obstate.ld(t, obbase.TK_USED) != 0 && now - obstate.ld(t, TK_T0) > 6000 {
             obstate.st(t, obbase.TK_USED, 0)
+            obanswer.record(obstate.ld(t, obbase.TK_NO), obanswer.ANS_EXPIRED)
         }
         i = i + 1
     }

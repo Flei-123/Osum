@@ -671,6 +671,20 @@ if waitfor "==S-WAIT==" 150; then
     key ret; dlgyes "$D0"
     waitlog "done entfernt" 150 && ok "yes: gruss removed" || bad "gruss was not removed"
     shot s9-end
+    [ "$(refused store)" = 0 ] && ok "yes in the system dialog never ends as a refusal" || bad "a refusal was logged after yes"
+    echo "  -- NO in the system dialog: refused at once with its own text, nothing installed"
+    mark; tapt "Alle" || bad "no 'Alle' in the navigation"; sleep 2
+    key ctrl-f down ret; sleep 2
+    D0=$(dlgn); tapt "Installieren" || bad "no Installieren button"
+    sleep 1; key ret; dlgno "$D0"
+    waitfor "store: refused store.ans.no" 6 && ok "No: the window says so within seconds (store.ans.no)" || bad "No was not reported as such within 6 s"
+    sawjob && bad "No started a job" || ok "No: no job"
+    echo "  -- the dialog ignored: the token runs out, its own text (store.ans.expired)"
+    key ret; sleep 1
+    D0=$(dlgn); tapt "Installieren" || bad "no Installieren button (timeout case)"
+    sleep 1; key ret
+    waitfor "store: refused store.ans.expired" 100 && ok "no answer: the window reports the time-out (store.ans.expired)" || bad "time-out was not reported as such"
+    [ "$(refused store.ans.lost)" = 0 ] && ok "no answer ever fell back to the 'lost' text" || bad "fell back to store.ans.lost"
     echo "  -- the automatic-update switches in the window (global on the updates page, one program on its detail page)"
     key esc; sleep 2
     mark; tapt "Updates" || bad "no 'Updates' in the navigation"; sleep 2
