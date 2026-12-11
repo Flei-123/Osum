@@ -6,7 +6,7 @@
 # The package under test is the fake radio with its unregister call removed (like those two); only the kernel-side
 # release in drvstore keeps the stack out of the freed code. Counter-proof: the same package on a kernel built
 # without the fix (LKPI_UNLOAD_OLD_KERNEL, else built from the parent of the last commit that touched lkwifi.fi).
-# Env: LKPI_UNLOAD_NEW_KERNEL (skip the kernel build), LKPI_UNLOAD_OLD_KERNEL.
+# Env: LKPI_UNLOAD_NEW_KERNEL (skip the kernel build), LKPI_UNLOAD_OLD_KERNEL, LKPI_UNLOAD_OUT (keep the serial logs).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="${FIRNLIB:-$(pwd)/lib}"
@@ -15,7 +15,8 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there" || ok "$3"; }
-fin() { echo "LKPI-UNLOAD: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
+keep() { [ -n "${LKPI_UNLOAD_OUT:-}" ] && mkdir -p "$LKPI_UNLOAD_OUT" && cp "$D"/*.klar "$LKPI_UNLOAD_OUT"/ 2>/dev/null; return 0; }
+fin() { keep; echo "LKPI-UNLOAD: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 command -v qemu-system-x86_64 >/dev/null || { echo "LKPI-UNLOAD: skipped, no qemu"; exit 0; }
 . tools/lib/tmpdir.sh
 D=$(mktemp -d); osum_tmp_guard "" "$D"
@@ -100,11 +101,8 @@ for v in fix fixgood; do
     awk '/==AFTER==/{f=1} /==END==/{f=0} f' "$D/$v.klar" > "$D/$v.after"
     has "$D/$v.after" "driver=waiting" "$v: the stack let go of the unloaded driver"
 done
-# Counter-proof: without the fix the stack runs into the freed module.
-if grep -qaF "==END==" "$D/old.klar" && ! grep -qaF "EXCEPTION" "$D/old.klar"; then
-    bad "counter-proof: the kernel without the fix survived the unload, the scenario does not hit the bug"
-else
-    ok "counter-proof: the kernel without the fix dies after the unload"
-fi
+# Counter-proof: without the fix the stack runs into the freed module (the trace names lkwifi.invoke).
 has "$D/old.klar" "lkpi: wifi fake radio registered" "counter-proof: the old kernel bound the same package before the unload"
+has "$D/old.klar" "EXCEPTION" "counter-proof: the kernel without the fix takes an exception after the unload"
+has "$D/old.klar" "lkwifi.invoke" "counter-proof: the fault is the call through the table of the unloaded driver"
 fin
