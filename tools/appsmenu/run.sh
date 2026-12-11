@@ -9,7 +9,7 @@ ok() { echo "  OK    $*"; pass=$((pass+1)); }
 bad() { echo "  FAIL  $*"; fail=$((fail+1)); }
 
 HIDDEN_BUNDLES="cliphist disks launcher nedit osk run snip viewer welcome widgets"
-VISIBLE_BUNDLES="certus charmap editor explorer firefox installer pdfview settings store taskmgr terminal trashbin vault vplay"
+VISIBLE_BUNDLES="camera certus charmap editor explorer firefox installer pdfview settings store taskmgr terminal trashbin vault vplay"
 HIDDEN_PACKAGES="themetest zip lock"
 PROCESS_ALIASES="xfx freeviewer-host runbox snipt vaultui"
 

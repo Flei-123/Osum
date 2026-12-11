@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Turns one camera frame (YUYV or MJPEG as the driver delivers it) into opaque 32 bit XRGB pixels (B, G, R, 0xFF).
+profile app
+
+import uvc.uvc
+import jpeg
+import libc.regio
+import camcli.v4l2cli
+
+export { convert, out_width, out_height, ALPHA_OPAQUE }
+
+// The image drawer and the PNG writer read byte 3 as alpha; uvc.yuy2_to_xrgb leaves it 0 (fully transparent).
+const ALPHA_OPAQUE: u64 = 4278190080 // alpha byte 0xFF of an XRGB word
+const YUYV_BYTES_PER_PIXEL: u64 = 2
+const XRGB_BYTES_PER_PIXEL: u64 = 4
+
+static mut s_out_w: u64 = 0
+static mut s_out_h: u64 = 0
+
+fn out_width() -> u64 {
+    return s_out_w
+}
+
+fn out_height() -> u64 {
+    return s_out_h
+}
+
+fn make_opaque(dst: u64, pixels: u64) {
+    var i: u64 = 0
+    while i < pixels {
+        let at: u64 = i * XRGB_BYTES_PER_PIXEL
+        regio.write32_at(dst, at, regio.read32_at(dst, at) | ALPHA_OPAQUE)
+        i = i + 1
+    }
+}
+
+fn convert_yuyv(src: u64, used: u64, w: u64, h: u64, dst: u64, cap: u64) -> bool {
+    if w * h * XRGB_BYTES_PER_PIXEL > cap || used < w * h * YUYV_BYTES_PER_PIXEL {
+        return false
+    }
+    if uvc.yuy2_to_xrgb(src, w, h, dst) == 0 {
+        return false
+    }
+    make_opaque(dst, w * h)
+    s_out_w = w
+    s_out_h = h
+    return true
+}
+
+fn convert_mjpeg(src: u64, used: u64, dst: u64, cap: u64) -> bool {
+    if !jpeg.jpeg_read(src, used, dst, cap) {
+        return false
+    }
+    s_out_w = jpeg.width()
+    s_out_h = jpeg.height()
+    return true
+}
+
+// `fourcc` and `w` x `h` are what the driver negotiated; for MJPEG the picture itself tells its size (out_*).
+// Returns false when the frame is damaged or does not fit `cap` bytes; the destination is then unusable.
+fn convert(src: u64, used: u64, fourcc: u64, w: u64, h: u64, dst: u64, cap: u64) -> bool {
+    if fourcc == v4l2cli.PIX_YUYV {
+        return convert_yuyv(src, used, w, h, dst, cap)
+    }
+    if fourcc == v4l2cli.PIX_MJPEG {
+        return convert_mjpeg(src, used, dst, cap)
+    }
+    return false
+}
