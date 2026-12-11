@@ -53,6 +53,7 @@ early-death kernels (needs the EFI selector, docs/AB-KERNEL.md option 1).
 ## 3. Use
     bash tools/ota/publish-system.sh <imgdir> <feeddir> <stable|dev> [--count N] [--notes FILE]
     ota system search | apply [restart] | status | confirm
+`ota system confirm` does the same as `ota confirm` (promotes the kernel and marks `/system/TRIAL` ok), so the next apply is not refused.
 Negative stands: `--bad-hash`, `--bad-sig`. Live publishing: only to `system/dev` first.
 
 ## 5. Gate notes (tools/osupdate/run.sh)
