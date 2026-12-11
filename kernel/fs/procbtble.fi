@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// /proc/bluetooth lines of the BLE session: one line per pairing step so a dead mouse can be diagnosed
+// from a plain `cat` (security, GATT, HID counters, last link-down reason, bonded peers).
+
+import lib.procw
+import bt.hci
+import bt.bond
+import libc.octets
+import drv.bt.btbase
+import drv.bt.btlink
+import drv.bt.btstate
+
+export { put_session, put_bonds }
+
+static mut k_smp: [u8; 8] = "blesmp \0"
+static mut k_enc: [u8; 8] = "bleenc \0"
+static mut k_gatt: [u8; 9] = "blegatt \0"
+static mut k_chars: [u8; 10] = "blechars \0"
+static mut k_fail: [u8; 9] = "blefail \0"
+static mut k_down: [u8; 10] = "linkdown \0"
+static mut k_bg: [u8; 8] = "bgscan \0"
+static mut k_bond: [u8; 6] = "bond \0"
+static mut v_unknown: [u8; 8] = "unknown\0"
+
+fn put(p: *mut u8) {
+    procw.put_s(p as u64)
+}
+
+fn put_num_line(key: *mut u8, v: u64) {
+    put(key)
+    procw.put_dec(v)
+    procw.put_c(10)
+}
+
+fn put_pair_line(key: *mut u8, a: u64, b: u64) {
+    put(key)
+    procw.put_dec(a)
+    procw.put_c(32)
+    procw.put_dec(b)
+    procw.put_c(10)
+}
+
+fn put_session() {
+    put_pair_line((&k_smp[0]) as *mut u8, btlink.smp_state(), btlink.smp_reason())
+    put_num_line((&k_enc[0]) as *mut u8, btlink.is_encrypted())
+    put_pair_line((&k_gatt[0]) as *mut u8, btlink.gatt_state(), btlink.gatt_error())
+    put((&k_chars[0]) as *mut u8)
+    procw.put_dec(btlink.gatt_chars())
+    procw.put_c(32)
+    procw.put_dec(btlink.gatt_notify())
+    procw.put_c(32)
+    procw.put_dec(btlink.gatt_mtu())
+    procw.put_c(10)
+    put_num_line((&k_fail[0]) as *mut u8, btlink.fail_reason())
+    put((&k_down[0]) as *mut u8)
+    procw.put_hex(btstate.cg(btbase.C_DISCREASON), 2)
+    procw.put_c(10)
+    put_num_line((&k_bg[0]) as *mut u8, btstate.cg(btbase.C_BGSCAN))
+}
+
+fn put_name_of(addr: u64) {
+    let idx: u64 = hci.tab_find(btstate.table(), addr)
+    if idx == 0xFFFFFFFF || octets.ld8(hci.tab_rec(btstate.table(), idx), hci.REC_NLEN) == 0 {
+        put((&v_unknown[0]) as *mut u8)
+        return
+    }
+    procw.put_s(hci.tab_rec(btstate.table(), idx) + hci.REC_NAME)
+}
+
+fn put_bonds() {
+    var i: u64 = 0
+    while i < bond.BOND_CAP {
+        if btlink.bond_used(i) {
+            put((&k_bond[0]) as *mut u8)
+            var tmp: [u8; 24] = [0 as u8; 24]
+            let _n: u64 = hci.fmt_addr((&tmp[0]) as u64, btlink.bond_addr(i))
+            procw.put_s((&tmp[0]) as u64)
+            procw.put_c(32)
+            procw.put_dec(btlink.bond_atype_of(i))
+            procw.put_c(32)
+            put_name_of(btlink.bond_addr(i))
+            procw.put_c(10)
+        }
+        i = i + 1
+    }
+}

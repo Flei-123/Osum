@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// LE Secure Connections functions of the Core spec (Vol 3 Part H 2.2): f4, f5, f6, g2 and the address hash ah.
+// Values are in spec order (most significant octet first, as printed in the spec's sample data); callers reverse
+// the little-endian fields of the air interface with `reverse`.
+import libc.octets
+import crypto.aes
+
+export { f4, f5, f6, g2, ah, reverse, KEY_LEN, COORD_LEN, ADDR_LEN, IOCAP_LEN }
+
+const KEY_LEN: u64 = 16
+const COORD_LEN: u64 = 32
+// Address type octet followed by the six address octets.
+const ADDR_LEN: u64 = 7
+const IOCAP_LEN: u64 = 3
+const PUBKEY_PAIR: u64 = 64
+const F5_KEYID_LEN: u64 = 4
+const F5_COUNTER_MAC: u64 = 0
+const F5_COUNTER_LTK: u64 = 1
+// f5 "Length": the output size in bits (256) as a 16-bit big-endian field.
+const F5_LENGTH_HI: u64 = 0x01
+const F5_LENGTH_LO: u64 = 0x00
+const AH_PAD: u64 = 13
+const AH_LEN: u64 = 3
+const MSG_MAX: u64 = 96
+
+static mut salt: [u8; 16] = [0x6C, 0x88, 0x83, 0x91, 0xAA, 0xF5, 0xA5, 0x38, 0x60, 0x37, 0x0B, 0xDB, 0x5A, 0x60, 0x83, 0xBE]
+// ASCII "btle", the f5 key id.
+static mut keyid: [u8; 4] = [0x62, 0x74, 0x6C, 0x65]
+static mut t_key: [u8; 16] = [0; 16]
+static mut msg: [u8; 96] = [0; 96]
+
+fn pm() -> u64 { return (&msg[0]) as u64 }
+
+fn cmac(key: u64, m: u64, n: u64, out: u64) -> bool {
+    return aes.cmac(key, KEY_LEN as usize, m, n as usize, out)
+}
+
+fn reverse(dst: u64, src: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        octets.st8(dst, i, octets.ld8(src, n - 1 - i))
+        i = i + 1
+    }
+}
+
+// f4(U, V, X, Z) = AES-CMAC_X(U || V || Z): public key confirm value. U and V are x coordinates.
+fn f4(u: u64, v: u64, x: u64, z: u64, out: u64) -> bool {
+    octets.copy(pm(), u, COORD_LEN)
+    octets.copy(pm() + COORD_LEN, v, COORD_LEN)
+    octets.st8(pm(), PUBKEY_PAIR, z)
+    return cmac(x, pm(), PUBKEY_PAIR + 1, out)
+}
+
+fn f5_block(t: u64, counter: u64, n1: u64, n2: u64, a1: u64, a2: u64, out: u64) -> bool {
+    var at: u64 = 0
+    octets.st8(pm(), at, counter)
+    at = at + 1
+    octets.copy(pm() + at, (&keyid[0]) as u64, F5_KEYID_LEN)
+    at = at + F5_KEYID_LEN
+    octets.copy(pm() + at, n1, KEY_LEN)
+    at = at + KEY_LEN
+    octets.copy(pm() + at, n2, KEY_LEN)
+    at = at + KEY_LEN
+    octets.copy(pm() + at, a1, ADDR_LEN)
+    at = at + ADDR_LEN
+    octets.copy(pm() + at, a2, ADDR_LEN)
+    at = at + ADDR_LEN
+    octets.st8(pm(), at, F5_LENGTH_HI)
+    octets.st8(pm(), at + 1, F5_LENGTH_LO)
+    return cmac(t, pm(), at + 2, out)
+}
+
+// f5(W, N1, N2, A1, A2): the DHKey W (32 octets) becomes MacKey and LTK (16 octets each).
+fn f5(w: u64, n1: u64, n2: u64, a1: u64, a2: u64, mackey: u64, ltk: u64) -> bool {
+    let t: u64 = (&t_key[0]) as u64
+    if !cmac((&salt[0]) as u64, w, COORD_LEN, t) {
+        return false
+    }
+    return f5_block(t, F5_COUNTER_MAC, n1, n2, a1, a2, mackey) && f5_block(t, F5_COUNTER_LTK, n1, n2, a1, a2, ltk)
+}
+
+// f6(W, N1, N2, R, IOcap, A1, A2) = AES-CMAC_W(N1 || N2 || R || IOcap || A1 || A2): the DHKey check value.
+fn f6(w: u64, n1: u64, n2: u64, r: u64, iocap: u64, a1: u64, a2: u64, out: u64) -> bool {
+    var at: u64 = 0
+    octets.copy(pm() + at, n1, KEY_LEN)
+    at = at + KEY_LEN
+    octets.copy(pm() + at, n2, KEY_LEN)
+    at = at + KEY_LEN
+    octets.copy(pm() + at, r, KEY_LEN)
+    at = at + KEY_LEN
+    octets.copy(pm() + at, iocap, IOCAP_LEN)
+    at = at + IOCAP_LEN
+    octets.copy(pm() + at, a1, ADDR_LEN)
+    at = at + ADDR_LEN
+    octets.copy(pm() + at, a2, ADDR_LEN)
+    at = at + ADDR_LEN
+    return cmac(w, pm(), at, out)
+}
+
+// g2(U, V, X, Y): the 32-bit numeric comparison value (the page shows it mod 10^6); -1 on a crypto error.
+fn g2(u: u64, v: u64, x: u64, y: u64) -> u64 {
+    var mac: [u8; 16] = [0; 16]
+    octets.copy(pm(), u, COORD_LEN)
+    octets.copy(pm() + COORD_LEN, v, COORD_LEN)
+    octets.copy(pm() + PUBKEY_PAIR, y, KEY_LEN)
+    if !cmac(x, pm(), PUBKEY_PAIR + KEY_LEN, (&mac[0]) as u64) {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    var v32: u64 = 0
+    var i: u64 = 12
+    while i < 16 {
+        v32 = (v32 << 8) | octets.ld8((&mac[0]) as u64, i)
+        i = i + 1
+    }
+    return v32
+}
+
+// ah(k, r): hash of a resolvable private address, AES-128 over 104 zero bits || r; the low 24 bits are the result.
+fn ah(k: u64, r: u64, out: u64) {
+    var blk: [u8; 16] = [0; 16]
+    var enc: [u8; 16] = [0; 16]
+    octets.copy((&blk[0]) as u64 + AH_PAD, r, AH_LEN)
+    var key: aes.Key = aes.key_new()
+    aes.key_set(&key, k, 16)
+    aes.encrypt_block(&key, (&blk[0]) as u64, (&enc[0]) as u64)
+    octets.copy(out, (&enc[0]) as u64 + AH_PAD, AH_LEN)
+}

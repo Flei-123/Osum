@@ -23,6 +23,9 @@ foto bt-scan1
 klickauf srectbtscan
 warte 8
 foto bt-scan2
+klickauf srectbtall
+warte 3
+foto bt-showall
 klickauf srectbtpwr
 warte 4
 foto bt-off
@@ -36,10 +39,10 @@ cat >> "$T/ble.txt" <<'EOF'
 klickauf srectbtscan
 warte 8
 foto bt-ble-list
-klickauf srectbtconn3
+klickauf srectbtconn0
 warte 4
 foto bt-ble-conn
-klickauf srectbtdisc3
+klickauf srectbtdisc0
 warte 4
 foto bt-ble-disc
 EOF
@@ -48,13 +51,13 @@ printf '%s' "$SCRIPT_COMMON" > "$T/pair.txt"
 cat >> "$T/pair.txt" <<'EOF'
 klickauf srectbtscan
 warte 8
-klickauf srectbtpair3
+klickauf srectbtconn0
 warte 12
 foto bt-pair-bonded
-klickauf srectbtdisc3
+klickauf srectbtdisc0
 warte 4
 foto bt-pair-disc
-klickauf srectbtfgt3
+klickauf srectbtfgt0
 warte 4
 foto bt-pair-forgot
 EOF
@@ -63,7 +66,7 @@ printf '%s' "$SCRIPT_COMMON" > "$T/connfail.txt"
 cat >> "$T/connfail.txt" <<'EOF'
 klickauf srectbtscan
 warte 8
-klickauf srectbtconn3
+klickauf srectbtconn0
 warte 4
 foto bt-connfail
 EOF
@@ -72,7 +75,7 @@ printf '%s' "$SCRIPT_COMMON" > "$T/pairfail.txt"
 cat >> "$T/pairfail.txt" <<'EOF'
 klickauf srectbtscan
 warte 8
-klickauf srectbtpair3
+klickauf srectbtconn0
 warte 8
 foto bt-pairfail
 EOF
@@ -115,11 +118,13 @@ chk full "search button rect" 'settings: rect name=btscan'
 chk full "status ready" 't=Ready'
 SCANS=$(count "$T/g.gadget" 'command 0401')
 [ "$SCANS" = 2 ] && ok "full: inquiry command sent once per search click ($SCANS)" || bad "full: expected 2 inquiry commands, got $SCANS"
-chk full "device list shows extended name" 't=.*Test Laptop'
+chk full "show-all toggle rect" 'settings: rect name=btall'
+chk full "device list shows extended name after show all" 't=.*Test Laptop'
 chk full "found counter includes le devices" 'Devices found: 6'
-chk full "le keyboard listed" 't=.*BLE Keyboard'
-chk full "ble connect button rect for keyboard" 'settings: rect name=btconn3'
-chk full "ble pair button rect for keyboard" 'settings: rect name=btpair3'
+chk full "le keyboard listed" 't=BLE Keyboard'
+chk full "named le devices listed without show all" 't=Thermo'
+chk full "ble connect button rect for keyboard (first row)" 'settings: rect name=btconn0'
+nochk full "no pair button any more, one action per row" 'settings: rect name=btpair'
 LEON=$(count "$T/g.gadget" 'command 200c params=0100')
 LEOFF=$(count "$T/g.gadget" 'command 200c params=0000')
 [ "$LEON" = 2 ] && [ "$LEOFF" -ge 1 ] && ok "full: le scan started per search click and stopped after the inquiry ($LEON/$LEOFF)" || bad "full: le scan enable/disable counts $LEON/$LEOFF"
@@ -133,13 +138,13 @@ if want ble; then
 start_gadget normal
 run_audit ble "$T/ble.txt" "$XDEV"
 stop_gadget
-chk ble "ble keyboard connect button shown" 'settings: rect name=btconn3'
+chk ble "ble keyboard connect button shown" 'settings: rect name=btconn0'
 grep -aq 'bt: command 200d' "$T/g.gadget" && ok "ble: LE Create Connection sent on Connect click" || bad "ble: no LE Create Connection command"
-chk ble "connected badge shown" 't=.*BLE Keyboard.*Connected'
-chk ble "disconnect button rect shown" 'settings: rect name=btdisc3'
+nochk ble "a link without a HID session is not shown as connected" 't=.*- Connected'
+chk ble "disconnect button rect shown" 'settings: rect name=btdisc0'
 grep -aq 'bt: command 0406' "$T/g.gadget" && ok "ble: HCI Disconnect sent on Disconnect click" || bad "ble: no HCI Disconnect command"
-LAST_CONN=$(grep -an 'settings: rect name=btconn3' "$T/ble.klar" | tail -n 1 | cut -d: -f1)
-LAST_DISC=$(grep -an 'settings: rect name=btdisc3' "$T/ble.klar" | tail -n 1 | cut -d: -f1)
+LAST_CONN=$(grep -an 'settings: rect name=btconn0' "$T/ble.klar" | tail -n 1 | cut -d: -f1)
+LAST_DISC=$(grep -an 'settings: rect name=btdisc0' "$T/ble.klar" | tail -n 1 | cut -d: -f1)
 [ "${LAST_CONN:-0}" -gt "${LAST_DISC:-0}" ] && ok "ble: Connect button returns after Disconnect" || bad "ble: Connect button did not return after Disconnect ($LAST_CONN vs $LAST_DISC)"
 grep -aq 'bt violations=0' "$T/g.gadget" && ok "ble: model saw no malformed command" || bad "ble: model violations"
 grep -aiq 'panic\|exception\|#PF\|#GP\|#UD' "$T/ble.klar" && bad "ble: panic/exception in log" || ok "ble: no panic/exception"
@@ -151,13 +156,14 @@ run_audit pair "$T/pair.txt" "$XDEV"
 stop_gadget
 chk pair "pairing bonded" 'bt: ble bonded'
 chk pair "ble hid registered" 'bt: ble hid ready'
-chk pair "paired badge shown" 't=.*BLE Keyboard.*Paired'
-chk pair "disconnect rect while paired" 'settings: rect name=btdisc3'
-chk pair "forget rect shown for bonded device" 'settings: rect name=btfgt3'
+chk pair "my devices group shown" 't=My devices'
+chk pair "connected state shown once the HID session is up" 't=.*- Connected'
+chk pair "disconnect rect while connected" 'settings: rect name=btdisc0'
+chk pair "forget rect shown for bonded device" 'settings: rect name=btfgt0'
 grep -aq 'bt: command 0406' "$T/g.gadget" && ok "pair: Disconnect sent" || bad "pair: no Disconnect command"
-LAST_PAIR=$(grep -an 'settings: rect name=btpair3' "$T/pair.klar" | tail -n 1 | cut -d: -f1)
-LAST_FGT=$(grep -an 'settings: rect name=btfgt3' "$T/pair.klar" | tail -n 1 | cut -d: -f1)
-[ "${LAST_PAIR:-0}" -gt "${LAST_FGT:-0}" ] && ok "pair: Pair button returns after Forget removes bond" || bad "pair: Pair button did not return after Forget ($LAST_PAIR vs $LAST_FGT)"
+LAST_CONN=$(grep -an 'settings: rect name=btconn0' "$T/pair.klar" | tail -n 1 | cut -d: -f1)
+LAST_FGT=$(grep -an 'settings: rect name=btfgt0' "$T/pair.klar" | tail -n 1 | cut -d: -f1)
+[ "${LAST_CONN:-0}" -gt "${LAST_FGT:-0}" ] && ok "pair: Connect button returns after Forget removes bond" || bad "pair: Connect button did not return after Forget ($LAST_CONN vs $LAST_FGT)"
 grep -aq 'bt violations=0' "$T/g.gadget" && ok "pair: model saw no malformed command" || bad "pair: model violations"
 grep -aiq 'panic\|exception\|#PF\|#GP\|#UD' "$T/pair.klar" && bad "pair: panic/exception in log" || ok "pair: no panic/exception"
 fi
@@ -195,9 +201,9 @@ start_gadget normal
 run_audit de "$T/de.txt" "$XDEV" lang=de
 stop_gadget
 chk de "German note with umlauts" 't=Kopfh'
-# "Verbinden"/"Koppeln" used to sit in fixed English-sized boxes (68/52) and broke onto two lines (h=46).
+# "Verbinden"/"Trennen" used to sit in fixed English-sized boxes and broke onto two lines (h=46).
 ONE_LINE_MAX_H=30
-for b in btconn btpair; do
+for b in btconn btdisc; do
     hs=$(grep -ao "rect name=$b[0-9]* x=[0-9]* y=[0-9]* w=[0-9]* h=[0-9]*" "$T/de.klar" | sed 's/.*h=//' | sort -n | tail -n 1)
     [ -n "$hs" ] && [ "$hs" -le "$ONE_LINE_MAX_H" ] && ok "de: $b buttons on one line (h=$hs)" || bad "de: $b buttons not on one line (h=${hs:-none})"
 done

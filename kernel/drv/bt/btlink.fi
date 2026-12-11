@@ -2,23 +2,33 @@
 profile kernel
 
 import serial
+import lib.kstate
+import lib.kstate.ksproc
 import mm.mmframe
 import arch.x86_64.apic
 import libc.octets
 import libc.regio
+import bt.ble
 import bt.hci
 import bt.l2cap
 import bt.session
 import bt.bond
 import bt.hog
 import drv.bt.btacl
+import drv.bt.btbase
+import drv.bt.btblelog
 import drv.bt.btbondfile
+import drv.bt.btstate
 import drv.hid.hidrep
 import drv.hid.hidin
 import drv.hid.inreg
 import touchev.quirk
 
-export { is_bonded, want, wanted, on_link_up, on_link_down, on_event, poll, active, forget, bond_count, hid_ready_flag, session_state, reports, tick_seed }
+export {
+    is_bonded, bonded_peer_seen, bond_atype, prepare, want, wanted, on_link_up, on_link_down, on_event, poll, active, forget, bond_count,
+    hid_ready_flag, session_state, reports, tick_seed, bond_used, bond_addr, bond_atype_of,
+    is_encrypted, smp_state, smp_reason, gatt_state, gatt_error, gatt_mtu, gatt_chars, gatt_notify, fail_reason
+}
 
 const EV_ENC_CHANGE: u64 = 0x08
 const EV_DISCONNECT: u64 = 0x05
@@ -37,8 +47,16 @@ const L_REPORTS: u64 = 4
 const L_LAST: u64 = 5
 const L_OWN: u64 = 6
 const L_LOADED: u64 = 7
+const L_SEEN_UPS: u64 = 8
+const L_SEEN_DOWNS: u64 = 9
+const L_LOGGED_ENC: u64 = 10
+const L_PROGRESS_AT: u64 = 11
 
-static mut lk_st: [u64; 8] = [0 as u64; 8]
+const TICKS_PER_SECOND: u64 = 100
+// SMP allows 30 s per request; the whole link-up to HID-ready sequence gets a little more.
+const STALL_TICKS: u64 = 40 * TICKS_PER_SECOND
+
+static mut lk_st: [u64; 16] = [0 as u64; 16]
 static mut lk_peer: [u8; 8] = [0 as u8; 8]
 static mut lk_own: [u8; 8] = [0 as u8; 8]
 static mut t_paired: [u8; 15] = "bt: ble bonded\0"
@@ -57,6 +75,10 @@ fn wanted() -> bool { return lg(L_WANT) != 0 }
 fn want(on: bool) {
     if on {
         ls(L_WANT, 1)
+        if lg(L_FRAME) != 0 {
+            session.clear_failure(sess())
+            ls(L_LAST, session.ST_IDLE)
+        }
     } else {
         ls(L_WANT, 0)
     }
@@ -78,6 +100,63 @@ fn bond_count() -> u64 {
     return bond.count(session.bond_buf(sess()))
 }
 
+fn session_field(f: u64) -> u64 {
+    if lg(L_FRAME) == 0 {
+        return 0
+    }
+    return f
+}
+
+fn is_encrypted() -> u64 {
+    if lg(L_FRAME) == 0 || !session.is_encrypted(sess()) {
+        return 0
+    }
+    return 1
+}
+
+fn smp_state() -> u64 { return session_field(session.smp_state(sess())) }
+fn smp_reason() -> u64 { return session_field(session.smp_reason(sess())) }
+fn gatt_state() -> u64 { return session_field(session.gatt_state(sess())) }
+fn gatt_error() -> u64 { return session_field(session.gatt_error(sess())) }
+fn gatt_mtu() -> u64 { return session_field(session.gatt_mtu(sess())) }
+fn gatt_chars() -> u64 { return session_field(session.gatt_chars(sess())) }
+fn gatt_notify() -> u64 { return session_field(session.gatt_notify(sess())) }
+fn fail_reason() -> u64 { return session_field(session.reason(sess())) }
+
+// Pure lookup for the event handler: no allocation, false until the bond list has been loaded.
+fn bonded_peer_seen(atype: u64, addr: u64) -> bool {
+    if lg(L_FRAME) == 0 {
+        return false
+    }
+    return bond.find(session.bond_buf(sess()), atype, addr) != bond.NOT_FOUND
+}
+
+// Address type (0 public, 1 random) of a bonded peer, bond.NOT_FOUND when there is no bond.
+fn bond_atype(state: u64, addr: u64) -> u64 {
+    if !ensure(state) {
+        return bond.NOT_FOUND
+    }
+    let pub_hit: u64 = bond.find(session.bond_buf(sess()), 0, addr)
+    if pub_hit != bond.NOT_FOUND {
+        return 0
+    }
+    if bond.find(session.bond_buf(sess()), 1, addr) != bond.NOT_FOUND {
+        return 1
+    }
+    return bond.NOT_FOUND
+}
+
+fn bond_used(i: u64) -> bool {
+    return lg(L_FRAME) != 0 && bond.entry_used(session.bond_buf(sess()), i)
+}
+
+fn bond_addr(i: u64) -> u64 { return bond.entry_addr(session.bond_buf(sess()), i) }
+fn bond_atype_of(i: u64) -> u64 { return bond.entry_atype(session.bond_buf(sess()), i) }
+
+fn prepare(state: u64) -> bool {
+    return ensure(state)
+}
+
 fn ensure(state: u64) -> bool {
     if lg(L_FRAME) == 0 {
         let f: u64 = mmframe.frame_run(state, 1)
@@ -89,8 +168,11 @@ fn ensure(state: u64) -> bool {
         session.init(f)
     }
     if lg(L_LOADED) == 0 {
-        ls(L_LOADED, 1)
         let n: u64 = btbondfile.load(state, sess() + 3072, 512)
+        if n == btbondfile.NO_MOUNT {
+            return true
+        }
+        ls(L_LOADED, 1)
         if n != 0 {
             let _ok: bool = session.load_bonds(sess(), sess() + 3072, n)
         }
@@ -118,6 +200,8 @@ fn on_link_up(state: u64, handle: u64, atype: u64, addr: u64, own: u64) -> bool 
     }
     ls(L_ACTIVE, 1)
     ls(L_LAST, session.ST_IDLE)
+    // The stall timer measures from here; without this the first poll compares against a stale or zero timestamp.
+    ls(L_PROGRESS_AT, kstate.get(state, ksproc.TICKS))
     session.begin(sess(), handle, atype, (&lk_peer[0]) as u64, (&lk_own[0]) as u64, tick_seed())
     return true
 }
@@ -127,6 +211,9 @@ fn on_link_down() {
         session.on_disconnect(sess())
     }
     btacl.reset()
+    if lg(L_HID) != 0 {
+        inreg.unregister(hidrep.BLE_DEV)
+    }
     ls(L_ACTIVE, 0)
     ls(L_WANT, 0)
     ls(L_HID, 0)
@@ -172,6 +259,7 @@ fn register_hid(state: u64) {
     serial.puts((&t_ready[0]) as u64)
     serial.dec(session.hid_kind(sess()))
     serial.nl()
+    btblelog.hid_ready(state, session.hid_kind(sess()), n)
 }
 
 fn flush(state: u64) {
@@ -195,19 +283,59 @@ fn flush(state: u64) {
     }
 }
 
-fn note_state() {
+fn note_encryption(state: u64) {
+    let on: u64 = is_encrypted()
+    if on == lg(L_LOGGED_ENC) {
+        return
+    }
+    ls(L_LOGGED_ENC, on)
+    if on != 0 {
+        btblelog.encrypted(state, session.handle(sess()))
+    }
+}
+
+// A peer that cannot be paired or used must not keep the link (and the radio) busy.
+fn drop_link(state: u64) {
+    let n: u64 = ble.build_disconnect(session.out_ptr(sess()), session.handle(sess()))
+    let _sent: bool = btacl.hci_send(state, session.out_ptr(sess()), n)
+}
+
+fn note_state(state: u64) {
+    note_encryption(state)
     let st: u64 = session.state(sess())
     if st == lg(L_LAST) {
         return
     }
     ls(L_LAST, st)
+    ls(L_PROGRESS_AT, kstate.get(state, ksproc.TICKS))
     serial.puts((&t_state[0]) as u64)
     serial.dec(st)
     serial.nl()
+    btblelog.session_state(state, st, session.smp_state(sess()))
     if st == session.ST_FAILED {
         serial.puts((&t_failed[0]) as u64)
         serial.dec(session.reason(sess()))
         serial.nl()
+        btblelog.session_failed(state, session.reason(sess()), session.smp_reason(sess()))
+        btblelog.gatt_state(state, session.gatt_state(sess()), session.gatt_error(sess()))
+        drop_link(state)
+    }
+    if st == session.ST_ACTIVE {
+        btblelog.gatt_summary(state, session.gatt_chars(sess()), session.gatt_notify(sess()))
+    }
+}
+
+// Link transitions arrive in the event handler (no kernel state there); the log line is written here.
+fn note_link(state: u64) {
+    let ups: u64 = btstate.cg(btbase.C_CONNS)
+    if ups != lg(L_SEEN_UPS) {
+        ls(L_SEEN_UPS, ups)
+        btblelog.link_up(state, btstate.link_handle(), btstate.cg(btbase.C_PEERTYPE))
+    }
+    let downs: u64 = btstate.cg(btbase.C_DISCCNT)
+    if downs != lg(L_SEEN_DOWNS) {
+        ls(L_SEEN_DOWNS, downs)
+        btblelog.link_down(state, btstate.cg(btbase.C_DISCREASON))
     }
 }
 
@@ -220,15 +348,19 @@ fn drain_reports(state: u64) {
 }
 
 fn poll(state: u64) {
+    note_link(state)
     if lg(L_ACTIVE) == 0 {
         return
+    }
+    if session.busy(sess()) && kstate.get(state, ksproc.TICKS) - lg(L_PROGRESS_AT) > STALL_TICKS {
+        session.abort_stalled(sess())
     }
     if btacl.rx_poll(state) {
         session.on_acl(sess(), btacl.pdu_cid(), btacl.pdu_ptr(), btacl.pdu_len())
         drain_reports(state)
     }
     flush(state)
-    note_state()
+    note_state(state)
     if session.take_map_ready(sess()) {
         register_hid(state)
     }
@@ -236,6 +368,7 @@ fn poll(state: u64) {
         save_bonds(state)
         serial.puts((&t_paired[0]) as u64)
         serial.nl()
+        btblelog.bond_stored(state, bond_count())
     }
 }
 

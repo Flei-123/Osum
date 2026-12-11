@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import libc.octets
 import std.io
-import bt.bond
-import bt.ble
 import bt.uistate
 
-static mut bbuf: [u8; 328] = [0; 328]
 static mut cbuf: [u8; 48] = [0; 48]
-static mut raw: [u8; 8] = [0; 8]
-static mut ltk: [u8; 16] = [0; 16]
-static mut rnd: [u8; 8] = [0; 8]
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -35,72 +29,82 @@ fn eq_str(p: u64, s: str) -> bool {
     return true
 }
 
-fn add_bond_addr(addr: str, atype: u64) {
-    let _ok: bool = ble.parse_addr(addr.p as u64, 0, addr.n as u64, (&raw[0]) as u64)
-    let _p: bool = bond.put((&bbuf[0]) as u64, atype, (&raw[0]) as u64, 16, 0, (&rnd[0]) as u64, (&ltk[0]) as u64)
-}
-
 fn main() -> i32 {
-    // 1. Parse /proc/bluetooth with classic + LE + active link + bond table.
-    let proc1: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nlinkfail 2\nblestate 5\nbonds 1\nblehid 1\ndevices 3\ndev DE:AD:BE:EF:00:07 -60 computer Test Laptop\ndev C0:11:22:33:44:55 -42 input BLE Keyboard\ndev F1:00:00:00:00:01 ? other unknown\nle C0:11:22:33:44:55 random\nle F1:00:00:00:00:01 public\n"
-    bond.init((&bbuf[0]) as u64)
-    add_bond_addr("C0:11:22:33:44:55", 1)
-    add_bond_addr("AA:11:22:33:44:99", 0)
-
-    uistate.parse(proc1.p as u64, proc1.n as u64, (&bbuf[0]) as u64, bond.BOND_SIZE)
+    // 1. Parse /proc/bluetooth: classic + LE devices, the active link, and the kernel's bond lines (never the keys).
+    let proc1: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nlinkfail 2\nblestate 5\nbonds 2\nblehid 1\ndevices 3\ndev DE:AD:BE:EF:00:07 -60 computer Test Laptop\ndev C0:11:22:33:44:55 -42 input BLE Keyboard\ndev F1:00:00:00:00:01 ? other unknown\nle C0:11:22:33:44:55 random\nle F1:00:00:00:00:01 public\nbond C0:11:22:33:44:55 1 BLE Keyboard\nbond AA:11:22:33:44:99 0 Travel Mouse\n"
+    uistate.parse(proc1.p as u64, proc1.n as u64)
+    uistate.parse(proc1.p as u64, proc1.n as u64)
 
     chk("adapter ready", uistate.adapter_state() == uistate.ST_READY)
     chk("powered on", uistate.powered())
     chk("found_total counts dev lines only", uistate.found_total() == 3)
-    chk("count includes offline bonded device", uistate.count() == 4)
+    chk("count includes the offline bonded device", uistate.count() == 4)
     chk("link state connected", uistate.link_state() == uistate.LINK_CONNECTED)
     chk("link addr matches", eq_str(uistate.link_addr(), "C0:11:22:33:44:55"))
     chk("link failures parsed", uistate.link_failures() == 2)
     chk("ble state active", uistate.ble_state() == uistate.BLE_ACTIVE)
-    chk("bond count parsed", uistate.bond_count() == 1)
+    chk("bond count parsed", uistate.bond_count() == 2)
     chk("ble hid active", uistate.ble_hid())
 
-    // Slot 0: classic computer
+    // Slot 0: classic computer, named but not LE
     chk("slot 0 name", eq_str(uistate.dev_name(0), "Test Laptop"))
     chk("slot 0 rssi", uistate.dev_has_rssi(0) && eq_str(uistate.dev_rssi(0), "-60"))
     chk("slot 0 kind computer", uistate.dev_kind(0) == uistate.KIND_COMPUTER)
-    chk("slot 0 classic not le", !uistate.dev_is_le(0) && !uistate.dev_can_connect(0) && !uistate.dev_can_pair(0))
+    chk("slot 0 classic not le, no action", !uistate.dev_is_le(0) && !uistate.dev_can_connect(0))
+    chk("slot 0 hidden by default, shown with show all", !uistate.dev_visible(0, false) && uistate.dev_visible(0, true))
 
-    // Slot 1: connected + bonded BLE keyboard
+    // Slot 1: bonded BLE keyboard with link + active session + HID
     chk("slot 1 name", eq_str(uistate.dev_name(1), "BLE Keyboard"))
     chk("slot 1 le+bonded+connected", uistate.dev_is_le(1) && uistate.dev_is_bonded(1) && uistate.dev_is_connected(1))
-    chk("slot 1 can disconnect and forget, not connect/pair", uistate.dev_can_disconnect(1) && uistate.dev_can_forget(1) && !uistate.dev_can_connect(1) && !uistate.dev_can_pair(1))
+    chk("slot 1 state connected", uistate.dev_state(1) == uistate.DS_CONNECTED && uistate.dev_is_mine(1))
+    chk("slot 1 can disconnect and forget, not connect", uistate.dev_can_disconnect(1) && uistate.dev_can_forget(1) && !uistate.dev_can_connect(1))
 
-    // Slot 2: discovered unbonded BLE device without name/rssi
+    // Slot 2: nameless random-address advert: noise unless "show all"
     chk("slot 2 no name and no rssi", !uistate.dev_has_name(2) && !uistate.dev_has_rssi(2))
-    chk("slot 2 can connect and pair", uistate.dev_can_connect(2) && uistate.dev_can_pair(2) && !uistate.dev_can_disconnect(2) && !uistate.dev_can_forget(2))
+    chk("slot 2 new device, one connect action", uistate.dev_state(2) == uistate.DS_NEW && uistate.dev_can_connect(2) && !uistate.dev_can_disconnect(2) && !uistate.dev_can_forget(2))
+    chk("slot 2 hidden by default, shown with show all", !uistate.dev_visible(2, false) && uistate.dev_visible(2, true) && !uistate.dev_is_mine(2))
 
-    // Slot 3: offline bonded-only device from /etc/btbond
+    // Slot 3: bonded peer that is not advertising right now, name from the bond line
     chk("slot 3 offline bonded addr", eq_str(uistate.dev_addr(3), "AA:11:22:33:44:99"))
-    chk("slot 3 bonded only can forget not connect", uistate.dev_is_bonded(3) && uistate.dev_can_forget(3) && !uistate.dev_can_connect(3))
+    chk("slot 3 name from the bond line", eq_str(uistate.dev_name(3), "Travel Mouse"))
+    chk("slot 3 listed as mine and disconnected", uistate.dev_is_mine(3) && uistate.dev_visible(3, false) && uistate.dev_state(3) == uistate.DS_DISCONNECTED)
+    chk("slot 3 can connect and forget", uistate.dev_can_connect(3) && uistate.dev_can_forget(3) && !uistate.dev_can_disconnect(3))
 
     // 2. Command formatting
     let n1: u64 = uistate.cmd_connect(2, (&cbuf[0]) as u64, 48)
     chk("cmd_connect format", n1 == 26 && eq_str((&cbuf[0]) as u64, "connect F1:00:00:00:00:01\n"))
-    let n2: u64 = uistate.cmd_pair(2, (&cbuf[0]) as u64, 48)
-    chk("cmd_pair format", n2 == 23 && eq_str((&cbuf[0]) as u64, "pair F1:00:00:00:00:01\n"))
     let n3: u64 = uistate.cmd_forget(1, (&cbuf[0]) as u64, 48)
     chk("cmd_forget format", n3 == 25 && eq_str((&cbuf[0]) as u64, "forget C0:11:22:33:44:55\n"))
     chk("cmd out of bounds returns 0", uistate.cmd_connect(7, (&cbuf[0]) as u64, 48) == 0)
     chk("cmd tiny buffer returns 0", uistate.cmd_connect(2, (&cbuf[0]) as u64, 10) == 0)
 
-    // 3. Disconnected bonded device offers Connect + Forget (not Pair)
-    let proc2: str = "power on\nstate scanning\nlink none\nblestate 6\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
-    uistate.parse(proc2.p as u64, proc2.n as u64, (&bbuf[0]) as u64, bond.BOND_SIZE)
+    // 3. The radio link alone is not "connected": pairing / discovery / missing HID show as connecting
+    let proc2: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 1\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc2.p as u64, proc2.n as u64)
+    chk("link up while pairing is connecting, not connected", uistate.dev_is_connecting(0) && !uistate.dev_is_connected(0) && uistate.dev_state(0) == uistate.DS_PAIRING)
+    let proc3: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 5\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc3.p as u64, proc3.n as u64)
+    chk("active session without a HID slot is not connected", !uistate.dev_is_connected(0) && uistate.dev_state(0) == uistate.DS_CONNECTING)
+    // A HID flag left over from an earlier session must not make a row connected while the session is not active.
+    let proc3b: str = "power on\nstate ready\nlink connected C0:11:22:33:44:55 0x0041\nblestate 1\nblehid 1\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc3b.p as u64, proc3b.n as u64)
+    chk("hid flag without an active session is not connected", !uistate.dev_is_connected(0))
+    let proc4: str = "power on\nstate ready\nlink connecting C0:11:22:33:44:55\nblestate 0\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\n"
+    uistate.parse(proc4.p as u64, proc4.n as u64)
+    chk("radio link still connecting", uistate.dev_state(0) == uistate.DS_CONNECTING && uistate.dev_can_disconnect(0))
+
+    // 4. After the link is gone a paired device is "disconnected", a failed session is reported
+    let proc5: str = "power on\nstate scanning\nlink none\nblestate 6\nblehid 0\ndev C0:11:22:33:44:55 -44 input BLE Keyboard\nle C0:11:22:33:44:55 random\nbond C0:11:22:33:44:55 1 BLE Keyboard\n"
+    uistate.parse(proc5.p as u64, proc5.n as u64)
     chk("scanning state", uistate.adapter_state() == uistate.ST_SCAN)
     chk("failed ble state", uistate.ble_state() == uistate.BLE_FAILED)
-    chk("disconnected bonded device can connect+forget, not pair", uistate.dev_can_connect(0) && uistate.dev_can_forget(0) && !uistate.dev_can_pair(0))
+    chk("link loss shows disconnected", uistate.dev_state(0) == uistate.DS_DISCONNECTED && !uistate.dev_is_connected(0))
+    chk("disconnected bonded device can connect+forget", uistate.dev_can_connect(0) && uistate.dev_can_forget(0))
 
-    // 4. Signature changes when bond file changes even if /proc/bluetooth is unchanged
-    let s1: u64 = uistate.signature(proc2.p as u64, proc2.n as u64, (&bbuf[0]) as u64, bond.BOND_SIZE)
-    bond.remove((&bbuf[0]) as u64, 0)
-    let s2: u64 = uistate.signature(proc2.p as u64, proc2.n as u64, (&bbuf[0]) as u64, bond.BOND_SIZE)
-    chk("signature detects bond file change", s1 != s2)
+    // 5. The page redraws when the kernel state changes
+    let s1: u64 = uistate.signature(proc5.p as u64, proc5.n as u64)
+    let s2: u64 = uistate.signature(proc4.p as u64, proc4.n as u64)
+    chk("signature follows /proc/bluetooth", s1 != s2)
 
     return 0
 }

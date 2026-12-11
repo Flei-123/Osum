@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Saving a photo: the timestamped path in the Pictures folder and the PNG file itself.
+profile app
+
+import ulib
+import libc.io
+import libc.text
+import fuiapp.hosthead
+import image
+import tools
+import camcli.v4l2cli
+
+export { save_png, last_path, has_last, verify_png, readback_hash }
+
+const ROW_CAP: u64 = 65536
+const CHUNK_CAP: u64 = 98304
+const NAME_TRIES: u64 = 100
+const TWO_DIGITS: u64 = 10
+// Readback limit of the gate check: a 160x120 PNG of the test pattern is a few dozen KiB.
+const VERIFY_FILE_CAP: u64 = 1048576
+const VERIFY_PIX_CAP: u64 = 4194304
+const RGBA_BYTES: u64 = 4
+
+static mut s_path: [u8; 96] = [0 as u8; 96]
+static mut s_row: u64 = 0
+static mut s_chunk: u64 = 0
+static mut s_file: u64 = 0
+static mut s_pix: u64 = 0
+static mut s_readback_hash: u64 = 0
+static mut s_has_last: bool = false
+
+static mut p_pictures: [u8; 13] = "/data/bilder\0"
+static mut p_folder: [u8; 20] = "/data/bilder/Kamera\0"
+static mut p_stem: [u8; 28] = "/data/bilder/Kamera/Camera_\0"
+static mut p_ext: [u8; 5] = ".png\0"
+static mut p_us: [u8; 2] = "_\0"
+
+fn last_path() -> u64 {
+    return (&s_path[0 as usize]) as u64
+}
+
+fn has_last() -> bool {
+    return s_has_last
+}
+
+fn two_digits(dst: u64, v: u64) {
+    var z: [u8; 8] = [0 as u8; 8]
+    let at: u64 = (&z[0 as usize]) as u64
+    var n: u64 = 0
+    if v < TWO_DIGITS {
+        z[0] = 48 as u8
+        n = 1
+    }
+    n = n + text.digits(v, at + n, true)
+    z[n as usize] = 0 as u8
+    ulib.strcat(last_path(), at)
+}
+
+fn number(v: u64) {
+    var z: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
+    z[n as usize] = 0 as u8
+    ulib.strcat(last_path(), (&z[0 as usize]) as u64)
+}
+
+fn sysinfo(what: u64) -> u64 {
+    return ulib.sys(ulib.SYS_SYSINFO, what, 0, 0)
+}
+
+// /data/bilder/Kamera/Camera_YYYYMMDD_HHMMSS[_n].png: "_n" only when the same second was used already.
+fn build_path(attempt: u64) {
+    let p: u64 = last_path()
+    ulib.strcpy(p, (&p_stem[0 as usize]) as u64)
+    number(sysinfo(ulib.I_YEAR))
+    two_digits(p, sysinfo(ulib.I_MONTH))
+    two_digits(p, sysinfo(ulib.I_DAY))
+    ulib.strcat(p, (&p_us[0 as usize]) as u64)
+    two_digits(p, sysinfo(ulib.I_HOUR))
+    two_digits(p, sysinfo(ulib.I_MIN))
+    two_digits(p, sysinfo(ulib.I_SEC))
+    if attempt > 0 {
+        ulib.strcat(p, (&p_us[0 as usize]) as u64)
+        number(attempt + 1)
+    }
+    ulib.strcat(p, (&p_ext[0 as usize]) as u64)
+}
+
+fn pick_free_path() -> bool {
+    let _a: u64 = io.make_dir((&p_pictures[0 as usize]) as u64)
+    let _b: u64 = io.make_dir((&p_folder[0 as usize]) as u64)
+    var attempt: u64 = 0
+    while attempt < NAME_TRIES {
+        build_path(attempt)
+        let fd: u64 = io.open(last_path(), 0)
+        if ulib.bad(fd) {
+            return true
+        }
+        io.close(fd)
+        attempt = attempt + 1
+    }
+    return false
+}
+
+fn buffers() -> bool {
+    if s_row == 0 {
+        s_row = hosthead.map_surface(ROW_CAP)
+        s_chunk = hosthead.map_surface(CHUNK_CAP)
+    }
+    return !ulib.bad(s_row) && !ulib.bad(s_chunk) && s_row != 0 && s_chunk != 0
+}
+
+// Writes `px` (w x h opaque XRGB) as a new PNG; `last_path()` names it when this returns true.
+fn save_png(px: u64, w: u64, h: u64) -> bool {
+    if !buffers() || !pick_free_path() {
+        return false
+    }
+    let fd: u64 = tools.openw(last_path())
+    if ulib.bad(fd) {
+        return false
+    }
+    let ok: bool = image.png_file(fd, px, w, h, s_row, ROW_CAP, s_chunk, CHUNK_CAP)
+    io.close(fd)
+    s_has_last = ok
+    return ok
+}
+
+fn read_all(fd: u64, buf: u64, cap: u64) -> u64 {
+    var n: u64 = 0
+    while n < cap {
+        let g: u64 = io.read(fd, buf + n, cap - n)
+        if ulib.bad(g) || g == 0 {
+            break
+        }
+        n = n + g
+    }
+    return n
+}
+
+fn readback_hash() -> u64 {
+    return s_readback_hash
+}
+
+// Reads the file `path` back and decodes it: true when it is a PNG of w x h; its pixel hash is readback_hash().
+fn verify_png(path: u64, w: u64, h: u64) -> bool {
+    if s_file == 0 {
+        s_file = hosthead.map_surface(VERIFY_FILE_CAP)
+        s_pix = hosthead.map_surface(VERIFY_PIX_CAP)
+    }
+    if ulib.bad(s_file) || ulib.bad(s_pix) || s_file == 0 || s_pix == 0 {
+        return false
+    }
+    let fd: u64 = io.open(path, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let n: u64 = read_all(fd, s_file, VERIFY_FILE_CAP)
+    io.close(fd)
+    if n == 0 || !image.png_read(s_file, n, s_pix, VERIFY_PIX_CAP) {
+        return false
+    }
+    if image.width() != w || image.height() != h {
+        return false
+    }
+    s_readback_hash = v4l2cli.fnv(s_pix, w * h * RGBA_BYTES)
+    return true
+}

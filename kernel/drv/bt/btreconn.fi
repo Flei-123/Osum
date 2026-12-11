@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Keeps bonded LE peers reachable: scans in the background while nothing is connected and connects to a
+// bonded peer as soon as it advertises (mouse power-on, wake from sleep, reboot). The adverts are matched
+// in btevent; the connect runs here, from the periodic service, never inside the event handler.
+
+import lib.kstate
+import lib.kstate.ksproc
+import libc.regio
+import drv.bt.btbase
+import drv.bt.btblelog
+import drv.bt.btconn
+import drv.bt.btlink
+import drv.bt.btscan
+import drv.bt.btstate
+
+export { service, hold_off }
+
+const TICKS_PER_SECOND: u64 = 100
+const RETRY_TICKS: u64 = 3 * TICKS_PER_SECOND
+// The backoff doubles per failed attempt up to this shift (3 s ... 48 s).
+const BACKOFF_MAX_SHIFT: u64 = 4
+const HOLD_TICKS: u64 = 30 * TICKS_PER_SECOND
+const ADDR_LEN: u64 = 6
+
+// After an explicit Disconnect the peer must not pull the link straight back.
+fn hold_off(state: u64) {
+    btstate.cs(btbase.C_RECON_HOLD, kstate.get(state, ksproc.TICKS) + HOLD_TICKS)
+}
+
+fn backoff_ticks() -> u64 {
+    var shift: u64 = btstate.cg(btbase.C_RECON_FAILS)
+    if shift > BACKOFF_MAX_SHIFT {
+        shift = BACKOFF_MAX_SHIFT
+    }
+    return RETRY_TICKS << shift
+}
+
+fn unpack_addr(dst: u64) {
+    var i: u64 = 0
+    while i < ADDR_LEN {
+        regio.write8_at(dst, i, btstate.cg(btbase.C_RECON_ADDR) >> (i * 8))
+        i = i + 1
+    }
+}
+
+fn try_reconnect(state: u64) {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    btstate.cs(btbase.C_RECON_FLAG, 0)
+    if now < btstate.cg(btbase.C_RECON_HOLD) {
+        return
+    }
+    let last: u64 = btstate.cg(btbase.C_RECON_AT)
+    if last != 0 && now - last < backoff_ticks() {
+        return
+    }
+    btstate.cs(btbase.C_RECON_AT, now)
+    var raw: [u8; 8] = [0 as u8; 8]
+    let pr: u64 = (&raw[0]) as u64
+    unpack_addr(pr)
+    btblelog.reconnect(state, btstate.cg(btbase.C_RECON_TYPE))
+    if btconn.connect_peer(state, pr, btstate.cg(btbase.C_RECON_TYPE)) == btbase.CMD_OK {
+        btstate.cs(btbase.C_RECON_FAILS, 0)
+        return
+    }
+    btstate.cs(btbase.C_RECON_FAILS, btstate.cg(btbase.C_RECON_FAILS) + 1)
+}
+
+fn keep_scanning(state: u64) {
+    if btlink.bond_count() == 0 || btstate.le_scanning() || btstate.scanning() {
+        return
+    }
+    if btscan.start_le_scan(state) == btbase.CMD_OK {
+        btstate.cs(btbase.C_BGSCAN, 1)
+        btblelog.background_scan(state)
+    }
+}
+
+fn service(state: u64) {
+    if !btstate.ready() || !btstate.powered() || !btlink.prepare(state) {
+        return
+    }
+    if btstate.link_state() != btbase.LINK_NONE {
+        return
+    }
+    if btstate.cg(btbase.C_RECON_FLAG) != 0 {
+        try_reconnect(state)
+        return
+    }
+    keep_scanning(state)
+}
