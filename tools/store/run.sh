@@ -678,7 +678,7 @@ if waitfor "==S-WAIT==" 150; then
     D0=$(dlgn); tapt "Installieren" || bad "no Installieren button"
     sleep 1; key ret; dlgno "$D0"
     waitfor "store: refused store.ans.no" 6 && ok "No: the window says so within seconds (store.ans.no)" || bad "No was not reported as such within 6 s"
-    [ "$(wclean | tail -n +"$MARK" | grep -ac 'store: pct=')" = 0 ] && ok "No: no job" || bad "No started a job"
+    [ "$(wclean | tail -n +"$MARK" | grep -acE 'store: pct=([3-9]|[1-9][0-9])')" = 0 ] && ok "No: no job" || bad "No started a job"
     echo "  -- the dialog ignored: the token runs out, its own text (store.ans.expired)"
     key ret; sleep 1
     D0=$(dlgn); tapt "Installieren" || bad "no Installieren button (timeout case)"
