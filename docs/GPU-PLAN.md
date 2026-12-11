@@ -279,6 +279,16 @@ tree, outside the `drmtree` pin: add it to the pin and recompute the hash), `dma
 tests, `ww_mutex`/xarray/idr runtime, `drm_syncobj`/`sync_file` bridge, thread/workqueue runtime for
 `drm_sched`/`drm_gpuvm`, TTM skeleton.
 
+**Core driven by a linuxkpi module (gate `gcbridge`, QEMU, 11.12.2026):** `compat/linuxkpi/gembridge/qemu/fakegc.c` is a fake DRM
+driver on a QEMU pci-testdev. It registers as the core's backend (`k_gc_register`), owns a ring buffer through the GEM bridge
+(`k_gc_gem_create/mmap_offset`, closed again on unload) and executes jobs on the CPU through two job-window hooks
+(`k_gc_job_cmd`, `k_gc_va_ptr`). The complete 26-check guest suite of the native refgpu (`tools/drm/t_gpucore.c`: BO placement,
+VM_BIND, queues, EXEC with waits/signals, fault, hang reset, unbind, PRIME between two clients, fd teardown) passes unchanged
+against that backend. Counter-proofs: no module loaded, module unloaded again, mutant kernel whose register hook refuses.
+PRIME over the module ABI stays `-ENOSYS` on purpose: core buffers are exported and imported by the core's own PRIME ioctls (the
+suite shows it works with a linuxkpi backend); a module only needs `k_gc_prime_*` when a driver ioctl entry point of its own
+exports a buffer, and the kernel has no module ioctl dispatch yet (that comes with the real `drm_driver` object).
+
 ## 9. Own GPU (later, own silicon)
 
 1. **No linuxkpi, no Linux driver.** The kernel driver is native Firn code that implements the generic core
