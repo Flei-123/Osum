@@ -49,6 +49,7 @@ import netd.netedit
 import netd.kernelnet
 import resetbus
 import sysupd.applystate
+import sysupd.updtray
 
 export { u_start }
 
@@ -708,8 +709,9 @@ fn do_history() {
 // /etc/actions.d/settings.actions). The user's settings window cannot run
 // `ota` -- installing needs root -- so it asks here, and the broker has
 // already decided the rights: `update.status` is a read, `update.check` a
-// write, `update.install` and `update.rollback` are critical (always the
-// user's yes). Nothing here updates by itself; `/bin/ota` does the work
+// write, `update.install` and `update.sysinstall` are writes (the person's own
+// click is the yes; any other client is asked), `update.rollback` and
+// `update.sysrestart` are critical (always the dialog's yes). Nothing here updates by itself; `/bin/ota` does the work
 // (signature, hash, rollback guard, trial counter) in a child process that
 // is NOT waited for -- a download takes minutes -- and is reaped in the
 // serve loop. One child at a time: a second request meanwhile is `busy`.
@@ -723,6 +725,7 @@ static mut P_OTA: [u8; 9] = "/bin/ota\0"
 static mut C_SYSTEM: [u8; 7] = "system\0"
 static mut C_RESTART: [u8; 8] = "restart\0"
 static mut C_BG: [u8; 3] = "bg\0"
+static mut W_DOWNLOADED: [u8; 11] = "downloaded\0"
 static mut P_SSTAND: [u8; 18] = "/system/sys.stand\0"
 static mut P_SNOTES: [u8; 18] = "/system/sys.notes\0"
 static mut P_SOSVER: [u8; 15] = "/etc/osversion\0"
@@ -778,6 +781,33 @@ fn upd_run3(sub: u64, extra: u64, extra2: u64) -> bool {
     }
     u_pid = pid
     return true
+}
+
+// `ota system apply bg restart`: a pre-downloaded build is installed and the machine restarts into it
+// (`ota system restart` alone refuses while nothing is staged yet).
+fn upd_apply_restart() -> bool {
+    u_argv[0 as usize] = (&U_ARG0[0 as usize]) as u64
+    u_argv[1 as usize] = (&C_SYSTEM[0 as usize]) as u64
+    u_argv[2 as usize] = (&C_EIN[0 as usize]) as u64
+    u_argv[3 as usize] = (&C_BG[0 as usize]) as u64
+    u_argv[4 as usize] = (&C_RESTART[0 as usize]) as u64
+    let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_OTA[0 as usize]) as u64, (&u_argv[0 as usize]) as u64, 5)
+    if ulib.bad(pid) {
+        u_exec_rc = pid
+        return false
+    }
+    u_pid = pid
+    return true
+}
+
+fn sys_phase_is(name: u64) -> bool {
+    var f_phase: [u8; 6] = "phase\0"
+    var v: [u8; 64] = [0 as u8; 64]
+    let vp: u64 = (&v[0 as usize]) as u64
+    if !actwire.kvfile_get((&P_SSTAND[0 as usize]) as u64, (&f_phase[0 as usize]) as u64, vp, 64) {
+        return false
+    }
+    return ulib.streq(vp, name)
 }
 
 fn upd_run(sub: u64, extra: u64) -> bool {
@@ -886,11 +916,11 @@ fn do_sys_status() {
     }
     r_ch(10)
     var n: u64 = 0
-    while n < 8 {
-        var ln: [u8; 100] = [0 as u8; 100]
+    while n < NOTE_LINES_MAX {
+        var ln: [u8; 160] = [0 as u8; 160]
         let lp: u64 = (&ln[0 as usize]) as u64
-        if !sys_file_line((&P_SNOTES[0 as usize]) as u64, n, lp, 100) {
-            n = 8
+        if !sys_file_line((&P_SNOTES[0 as usize]) as u64, n, lp, 160) {
+            n = NOTE_LINES_MAX
         } else {
             if octets.cstr_len(lp) > 0 {
                 r_str((&k_note[0 as usize]) as u64)
@@ -904,7 +934,9 @@ fn do_sys_status() {
 
 // line `want` (0-based) of a small text file into `out` (at most max-1 bytes); false when
 // the file or the line does not exist
-static mut sfl_buf: [u8; 2048] = [0 as u8; 2048]
+const NOTE_LINES_MAX: u64 = 24
+const NOTES_FILE_MAX: u64 = 3900
+static mut sfl_buf: [u8; 4000] = [0 as u8; 4000]
 fn sys_file_line(path: u64, want: u64, out: u64, max: u64) -> bool {
     octets.st8(out, 0, 0)
     let fd: u64 = io.open(path, 0)
@@ -912,7 +944,7 @@ fn sys_file_line(path: u64, want: u64, out: u64, max: u64) -> bool {
         return false
     }
     let p: u64 = (&sfl_buf[0 as usize]) as u64
-    let nr: u64 = io.read(fd, p, 2047)
+    let nr: u64 = io.read(fd, p, NOTES_FILE_MAX)
     io.close(fd)
     if ulib.bad(nr) || nr == 0 {
         return false
@@ -978,6 +1010,8 @@ fn do_sys_run(kind: u64, dry: bool) {
     if kind == 1 {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_EIN[0 as usize]) as u64,
             (&C_BG[0 as usize]) as u64)
+    } else if kind == 2 && sys_phase_is((&W_DOWNLOADED[0 as usize]) as u64) {
+        ok = upd_apply_restart()
     } else if kind == 2 {
         ok = upd_run3((&C_SYSTEM[0 as usize]) as u64, (&C_RESTART[0 as usize]) as u64, 0)
     } else {
@@ -1604,6 +1638,7 @@ fn serve(limit: u64) -> u64 {
             if u_pid != 0 {
                 upd_alive()
             }
+            updtray.sync(clockapi.ticks())
             if clockapi.ticks() - last_check > 100 {
                 last_check = clockapi.ticks()
                 if ulib.bad(actwire.bus_find((&n_bus[0 as usize]) as u64)) {

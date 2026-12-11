@@ -64,6 +64,22 @@ static struct lkpi_wifi_hw *owner(struct ieee80211_vif *vif)
 	return (struct lkpi_wifi_hw *)((u8 *)vif - __builtin_offsetof(struct lkpi_wifi_hw, vif));
 }
 
+static bool status_failed_crc(struct sk_buff *skb)
+{
+	return (IEEE80211_SKB_RXCB(skb)->flag & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_FAILED_PLCP_CRC)) != 0;
+}
+
+/* False when the frame is too short to hold an FCS and must be dropped. */
+static bool strip_fcs(struct ieee80211_hw *hw, struct sk_buff *skb)
+{
+	if (!ieee80211_hw_check(hw, RX_INCLUDES_FCS))
+		return true;
+	if (skb->len < LKPI_WIFI_FCS_LEN)
+		return false;
+	skb_trim(skb, skb->len - LKPI_WIFI_FCS_LEN);
+	return true;
+}
+
 void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struct sk_buff *skb, struct napi_struct *napi)
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
@@ -72,6 +88,13 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 	(void)napi;
 	lkpi_diag.rx_up++;
 	if (!w->upcalls.rx || !w->state.started) {
+		kfree_skb(skb);
+		return;
+	}
+	/* mac80211 drops frames with a failed checksum and strips the trailing FCS of drivers that set
+	 * RX_INCLUDES_FCS (rtw89 does). The OS wlan stack walks the information elements up to the end of the
+	 * frame, so four stray FCS bytes make it reject every beacon as truncated. */
+	if (status_failed_crc(skb) || !strip_fcs(hw, skb)) {
 		kfree_skb(skb);
 		return;
 	}
@@ -86,7 +109,9 @@ void ieee80211_tx_status_skb(struct ieee80211_hw *hw, struct sk_buff *skb)
 		kfree_skb(skb);
 		return;
 	}
-	w->upcalls.tx_status(w->upcall_ctx, skb, true);
+	/* Like mac80211, a failed transmission is reported by leaving IEEE80211_TX_STAT_ACK unset: rtw89 calls this
+	 * function for every completed frame, acked or not (pci.c rtw89_pci_tx_status). */
+	w->upcalls.tx_status(w->upcall_ctx, skb, (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_STAT_ACK) != 0);
 }
 
 void ieee80211_free_txskb(struct ieee80211_hw *hw, struct sk_buff *skb)
