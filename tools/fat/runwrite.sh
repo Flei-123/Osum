@@ -9,6 +9,11 @@
 # and over a QEMU NVMe controller like the Surface disk),
 # checks the bytes on the disk from the host (mtools + fsck.fat) and counts block writes in /proc/diskstats.
 # Counter-proof: the build before the change (FATRUN_OLD_REF) issues one write per sector (ios ~ sectors).
+# The copies use /bin/cp, which writes 4096 B per call like the gate's block writer used to.
+#
+# Second part: a copy onto a volume that runs full must fail (short write, cp exit code 1), keep the bytes that did
+# fit, and leave fsck.fat clean. Counter-proof: the build before the change (FATRUN_OLD_REF) reports success and
+# the file size claims bytes that are not on the disk.
 #
 #   bash tools/fat/runwrite.sh [NEW.img [OLD.img]]    (kernel images skip the builds)
 # Run under heavy: /root/jarvis/bin/heavy bash tools/fat/runwrite.sh
@@ -28,11 +33,13 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 . tools/lib/firnenv.sh
 OLD_REF=${FATRUN_OLD_REF:-3e53c680b}
-PROGS="sh cat echo cpblock mount umount"
+PROGS="sh cat echo cp cpblock mount umount"
 # Sizes: whole clusters (1 MiB), a tail that ends inside a sector (100003), less than one sector (700).
 BIG=1048576; ODD=100003; SMALL=700
 # Run writes must send at most this many block writes per 100 sectors; one write per sector would be 100.
 MAX_IOS_PER_100=60
+# Clusters left free on the volume of the full-disk case: the copy of BIG needs far more.
+FULL_LEFT_CLUSTERS=64
 
 echo "== 1. build =="
 mkdir -p "$W/bin"
@@ -70,28 +77,60 @@ mount $3 /mnt vfat
 echo "@@mount-rc=\$?"
 cat /proc/diskstats
 echo @@before
-cpblock /t/big.bin /mnt/big.bin
-cpblock /t/odd.bin /mnt/odd.bin
-cpblock /t/small.bin /mnt/small.bin
+cp /t/big.bin /mnt/big.bin
+cp /t/odd.bin /mnt/odd.bin
+cp /t/small.bin /mnt/small.bin
 cat /proc/diskstats
 echo @@after
 umount /mnt
 echo @@end
 SEOF
 }
+# A copy that outgrows the volume: the status of every cp is printed, the host reads the volume afterwards.
+cat > "$W/full.sh" <<'SEOF'
+echo "unlock hdb" > /dev/wlock
+umount /mnt
+mount /dev/hdb1 /mnt vfat
+echo "@@mount-rc=$?"
+cp /t/big.bin /mnt/big.bin
+echo "@@cp-big-rc=$?"
+cp /t/small.bin /mnt/small.bin
+echo "@@cp-small-rc=$?"
+umount /mnt
+echo @@end
+SEOF
 make_script ide hdb /dev/hdb1 "echo ide disk"
 make_script nvme nvme0 /dev/nvme0p1 "cpblock up"
 MKARGS=""
 for p in $PROGS; do MKARGS="$MKARGS /bin/$p=$W/bin/$p.elf"; done
 bash tools/mkfsfi/mkfs.sh build "$W/root.img" 20000 /bin/ /proc/ /dev/ /mnt/ /t/ $MKARGS \
-    "/t/ide.sh=$W/ide.sh" "/t/nvme.sh=$W/nvme.sh" "/t/big.bin=$W/big.bin" "/t/odd.bin=$W/odd.bin" "/t/small.bin=$W/small.bin" \
+    "/t/ide.sh=$W/ide.sh" "/t/full.sh=$W/full.sh" "/t/nvme.sh=$W/nvme.sh" "/t/big.bin=$W/big.bin" "/t/odd.bin=$W/odd.bin" "/t/small.bin=$W/small.bin" \
     > "$W/mkfs.txt" 2>&1 || { bad "root image"; tail -3 "$W/mkfs.txt"; summary_emit "$pass" "$fail"; exit 1; }
 
-# $1 name, $2 mkfs.fat cluster sectors, $3 volume MiB, $4 kernel, $5 ide|nvme (how the guest sees the disk)
+# Fills a fresh FAT32 volume with one file until $2 clusters are free (the free count comes from FSInfo).
+fill_volume() {
+    local fs=$1 left=$2 bytes
+    bytes=$(python3 -I - "$fs" "$left" <<'PYEOF'
+import struct, sys
+f = open(sys.argv[1], "rb"); boot = f.read(512)
+bps, spc = struct.unpack_from("<HB", boot, 11); fsinfo = struct.unpack_from("<H", boot, 48)[0]
+f.seek(fsinfo * bps + 488); free = struct.unpack("<I", f.read(4))[0]
+print((free - int(sys.argv[2])) * spc * bps)
+PYEOF
+    )
+    head -c "$bytes" /dev/zero > "$W/filler.bin"
+    mcopy -i "$fs" "$W/filler.bin" ::FILLER.BIN 2>/dev/null; local rc=$?
+    rm -f "$W/filler.bin"
+    return $rc
+}
+
+# $1 name, $2 mkfs.fat cluster sectors, $3 volume MiB, $4 kernel, $5 ide|nvme (how the guest sees the disk),
+# $6 guest script (default: the kind's), $7 clusters left free by fill_volume (default: volume stays empty)
 run_case() {
-    local name=$1 spc=$2 mib=$3 kernel=$4 kind=${5:-ide}
+    local name=$1 spc=$2 mib=$3 kernel=$4 kind=${5:-ide} script=${6:-${5:-ide}} left=${7:-}
     dd if=/dev/null of="$W/$name.fs" bs=1M seek="$mib" 2>/dev/null
     mkfs.fat -F 32 -s "$spc" "$W/$name.fs" >/dev/null 2>&1 || { bad "$name: mkfs.fat"; return 1; }
+    if [ -n "$left" ]; then fill_volume "$W/$name.fs" "$left" || { bad "$name: filling the volume"; return 1; }; fi
     dd if=/dev/null of="$W/$name.img" bs=1M seek=$((mib + 2)) 2>/dev/null
     printf 'label: dos\nstart=2048, type=c\n' | sfdisk "$W/$name.img" >/dev/null 2>&1
     dd if="$W/$name.fs" of="$W/$name.img" bs=512 seek=2048 conv=notrunc status=none
@@ -100,7 +139,7 @@ run_case() {
     local disk=(-drive "file=$W/$name.img,format=raw,if=ide,index=1")
     [ "$kind" = nvme ] && disk=(-drive "file=$W/$name.img,format=raw,if=none,id=nv0" -device nvme,drive=nv0,serial=fatrun)
     timeout 600 $QEMU_X86 $acc -kernel "$kernel" -m 512 \
-        -append "osum nokbd vfs script=sh /t/$kind.sh;exit" \
+        -append "osum nokbd vfs script=sh /t/$script.sh;exit" \
         -serial "file:$W/$name.ser" -display none -no-reboot \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 \
         -drive "file=$W/root.img,format=raw,if=ide,index=0,snapshot=on" \
@@ -152,7 +191,34 @@ run_case nn 4 150 "$NEWK" nvme
 check_case nn "NVMe, spc 4" yes nvme0
 check_disk nn "NVMe, spc 4"
 
-echo "== 3. counter-proof: the build before the change writes one command per sector =="
+# The volume is full: cp must fail with a short file whose bytes are the start of the source, volume clean.
+# $1 case name, $2 label, $3 yes|no (yes: the build under test, no: the old build that reports success)
+check_full() {
+    local name=$1 label=$2 fixed=$3 rc size
+    grep -aq '@@mount-rc=0' "$W/$name.txt" && ok "$label: FAT32 mounted" || { bad "$label: mount failed"; return; }
+    grep -aq '^@@end' "$W/$name.txt" && ok "$label: guest script finished" || bad "$label: guest script did not finish"
+    rc=$(sed -n 's/^@@cp-big-rc=//p' "$W/$name.txt" | head -1)
+    dd if="$W/$name.img" of="$W/$name.part" bs=512 skip=2048 status=none
+    if [ "$fixed" = yes ]; then
+        [ -n "$rc" ] && [ "$rc" != 0 ] && ok "$label: cp of a file larger than the free space fails (rc=$rc)" || bad "$label: cp reported rc='$rc' on a full volume"
+        mcopy -n -i "$W/$name.img@@1048576" "::big.bin" "$W/$name-big.out" 2>/dev/null
+        size=$(stat -c %s "$W/$name-big.out" 2>/dev/null || echo 0)
+        printf '        %s: big.bin holds %s of %s bytes\n' "$label" "$size" "$BIG"
+        [ "$size" -gt 0 ] && [ "$size" -le $((FULL_LEFT_CLUSTERS * 512)) ] && ok "$label: the file keeps only what fit on the disk" || bad "$label: file size $size"
+        cmp -s -n "$size" "$W/big.bin" "$W/$name-big.out" && ok "$label: the stored bytes equal the start of the source" || bad "$label: stored bytes differ"
+        fsck.fat -n "$W/$name.part" > "$W/$name.fsck" 2>&1 && ok "$label: fsck.fat clean" || { bad "$label: fsck.fat"; head -5 "$W/$name.fsck"; }
+    else
+        [ "$rc" = 0 ] && ok "$label: old build reports success for data that was not written (rc=0)" || bad "$label: old build reported rc='$rc'"
+        fsck.fat -n "$W/$name.part" > "$W/$name.fsck" 2>&1 && bad "$label: old volume is clean (no lost data seen)" || ok "$label: old build left a file bigger than its data (fsck.fat complains)"
+    fi
+    rm -f "$W/$name.part" "$W/$name"-*.out
+}
+
+echo "== 3. full volume =="
+run_case f1 1 40 "$NEWK" ide full "$FULL_LEFT_CLUSTERS"
+check_full f1 "full volume, spc 1" yes
+
+echo "== 4. counter-proof: the build before the change writes one command per sector =="
 if [ -n "$OLDK" ]; then
     run_case o4 4 150 "$OLDK"
     check_case o4 "old build, spc 4" no
@@ -160,5 +226,7 @@ if [ -n "$OLDK" ]; then
     run_case on 4 150 "$OLDK" nvme
     check_case on "old build, NVMe, spc 4" no nvme0
     check_disk on "old build, NVMe, spc 4"
+    run_case of 1 40 "$OLDK" ide full "$FULL_LEFT_CLUSTERS"
+    check_full of "old build, full volume" no
 fi
 summary_emit "$pass" "$fail" 30

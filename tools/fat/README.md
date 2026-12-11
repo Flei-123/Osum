@@ -9,11 +9,14 @@ QEMU gates for the FAT32 driver (`kernel/fs/fat.fi`, `kernel/fs/fatio.fi`, `kern
   read errors injected by QEMU blkdebug must surface as errors (never a wrong sha) and must not be
   cached by pcache/dcache; `cp` through the wlock reads back equal. Counter-proof: pass the old
   kernel, `bash tools/fat/bigread.sh <old.mb>` -> the flaky case is red.
-- `runwrite.sh` -- gate `fatrun` (r1469): 4 KiB `write()` calls (`kernel/user/cpblock.fi`) onto FAT32 volumes with 512 B and
+- `runwrite.sh` -- gate `fatrun` (r1469): 4 KiB `write()` calls (`/bin/cp`) onto FAT32 volumes with 512 B and
   2 KiB clusters over IDE (`kernel/fs/fatrun.fi` batches the data sectors of one write into one block write; clusters
   that are overwritten in full are not zeroed first). Bytes read back with mtools, `fsck.fat` clean, block writes per 100
   sectors from `/proc/diskstats` <= 60. Counter-proof: `FATRUN_OLD_REF` (default 3e53c680b, the main before the change) writes
   one block per sector (100 per 100). Why: one 4 KiB write held the fs lock with irqs off for up to 2 s on the Surface NVMe.
+  The copies use `/bin/cp` (4096 B per `write()`, like `cat`). Full-disk case: a copy onto a volume with 64 free clusters must
+  fail (`cp` rc 1, short write from `write_data`), keep only the bytes that fit and leave `fsck.fat` clean; the old build
+  reports success and leaves a file bigger than its data.
 - `fatmap.py` -- host helper: disk sector of a file's data cluster or of its FAT entry.
 
 Run through `heavy`; ~6 min with KVM.
