@@ -132,6 +132,10 @@ struct resource {
 #define IORESOURCE_IO 0x00000100UL
 #define IORESOURCE_MEM 0x00000200UL
 #define IORESOURCE_PREFETCH 0x00002000UL
+#define DEFINE_RES(_start, _size, _flags) \
+	(struct resource){ .start = (_start), .end = (_start) + (_size) - 1, .flags = (_flags) }
+#define DEFINE_RES_MEM(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_MEM)
+#define DEFINE_RES_IO(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_IO)
 
 extern struct resource ioport_resource;
 extern struct resource iomem_resource;

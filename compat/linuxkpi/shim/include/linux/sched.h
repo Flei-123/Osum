@@ -7,6 +7,7 @@
 #include <linux/rcupdate.h>
 #include <linux/wait.h>
 #include <linux/completion.h>
+#include <linux/seqlock.h>
 /* Linux sched.h pulls the rbtree types in; the shim only has them when the tree supplies the real header. */
 #if __has_include(<linux/rbtree_types.h>)
 #include <linux/rbtree_types.h>

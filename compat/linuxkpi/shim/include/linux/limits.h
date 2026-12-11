@@ -8,6 +8,9 @@
 #define LONG_MAX 9223372036854775807L
 #define LONG_MIN (-LONG_MAX - 1L)
 #define ULONG_MAX (~0UL)
+#ifndef SIZE_MAX
+#define SIZE_MAX (~(size_t)0)
+#endif
 #define ULLONG_MAX (~0ULL)
 #define USHRT_MAX 65535
 #define SHRT_MAX 32767

@@ -53,6 +53,9 @@ static inline void list_splice_tail_init(struct list_head *list, struct list_hea
 	for (pos = list_next_entry(pos, member); !list_entry_is_head(pos, head, member); pos = list_next_entry(pos, member))
 #define list_for_each_entry_from(pos, head, member) \
 	for (; !list_entry_is_head(pos, head, member); pos = list_next_entry(pos, member))
+/* RCU read side without the barriers: the shim has no concurrent readers. The optional 4th argument is Linux's lockdep condition. */
+#define list_for_each_entry_rcu(pos, head, member, ...) list_for_each_entry(pos, head, member)
+#define list_safe_reset_next(pos, n, member) ((n) = list_next_entry(pos, member))
 #define list_for_each_entry_from_reverse(pos, head, member) \
 	for (; !list_entry_is_head(pos, head, member); pos = list_prev_entry(pos, member))
 #define list_for_each_entry_safe_from(pos, n, head, member) \

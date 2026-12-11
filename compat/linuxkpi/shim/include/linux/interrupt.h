@@ -13,7 +13,16 @@ typedef irqreturn_t (*irq_handler_t)(int, void *);
 #define IRQF_SHARED 0x00000080
 #define IRQF_ONESHOT 0x00002000
 #define IRQF_NO_SUSPEND 0x00004000
-struct tasklet_struct { void (*func)(unsigned long); unsigned long data; int scheduled; };
+enum { TASKLET_STATE_SCHED, TASKLET_STATE_RUN };
+struct tasklet_struct {
+	void (*func)(unsigned long);
+	unsigned long data;
+	int scheduled;
+	unsigned long state;
+	atomic_t count;
+	bool use_callback;
+	void (*callback)(struct tasklet_struct *t);
+};
 #define tasklet_init(t, f, d) do { (t)->func = (f); (t)->data = (d); (t)->scheduled = 0; } while (0)
 void tasklet_schedule(struct tasklet_struct *t);
 void tasklet_kill(struct tasklet_struct *t);

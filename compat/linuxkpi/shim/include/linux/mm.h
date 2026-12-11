@@ -32,6 +32,7 @@ void kvfree(const void *ptr);
 #define kvmalloc_array(n, size, flags) kvmalloc((n) * (size), (flags))
 #define kvcalloc(n, size, flags) kvzalloc((n) * (size), (flags))
 typedef unsigned int vm_fault_t;
+#define VM_NORESERVE 0x00200000
 #define VM_FAULT_OOM 0x000001
 #define VM_FAULT_SIGBUS 0x000002
 #define VM_FAULT_HWPOISON 0x000010

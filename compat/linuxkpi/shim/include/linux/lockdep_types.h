@@ -14,4 +14,10 @@ struct lockdep_map { int unused; };
 #define DEFINE_WAIT_OVERRIDE_MAP(_name, _wait_type) struct lockdep_map _name = { 0 }
 #define mutex_acquire(l, s, t, i) do { } while (0)
 #define mutex_release(l, i) do { } while (0)
+/* Without CONFIG_LOCKDEP the pin cookie is an empty token. */
+struct pin_cookie { };
+#define NIL_COOKIE (struct pin_cookie){ }
+#define lockdep_pin_lock(l) ({ struct pin_cookie cookie = { }; (void)(l); cookie; })
+#define lockdep_repin_lock(l, c) do { (void)(l); (void)(c); } while (0)
+#define lockdep_unpin_lock(l, c) do { (void)(l); (void)(c); } while (0)
 #endif

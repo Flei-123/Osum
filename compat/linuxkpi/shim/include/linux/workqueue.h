@@ -7,6 +7,8 @@ struct work_struct { void (*func)(struct work_struct *); unsigned long data; str
 struct delayed_work { struct work_struct work; struct timer_list timer; struct workqueue_struct *wq; };
 typedef void (*work_func_t)(struct work_struct *);
 #define WQ_UNBOUND 2
+#define WQ_MAX_ACTIVE 512
+#define WQ_UNBOUND_MAX_ACTIVE WQ_MAX_ACTIVE
 #define WQ_MEM_RECLAIM 8
 #define WQ_HIGHPRI 16
 #define INIT_WORK(w, f) do { (w)->func = (f); (w)->data = 0; (w)->wq = NULL; INIT_LIST_HEAD(&(w)->entry); } while (0)
@@ -16,6 +18,9 @@ typedef void (*work_func_t)(struct work_struct *);
 #define to_delayed_work(w) container_of(w, struct delayed_work, work)
 #define work_pending(w) (!list_empty(&(w)->entry))
 extern struct workqueue_struct *system_wq;
+extern struct workqueue_struct *system_highpri_wq;
+extern struct workqueue_struct *system_freezable_wq;
+extern struct workqueue_struct *system_power_efficient_wq;
 extern struct workqueue_struct *system_long_wq;
 extern struct workqueue_struct *system_unbound_wq;
 struct workqueue_struct *alloc_workqueue(const char *fmt, unsigned int flags, int max_active, ...);

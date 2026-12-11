@@ -12,4 +12,7 @@ static inline size_t size_mul(size_t a, size_t b) { size_t r; return __builtin_m
 #define __must_be_array_stub(x) (x)
 #define struct_size(p, member, count) size_add(sizeof(*(p)), flex_array_size(p, member, count))
 #define struct_size_t(type, member, count) size_add(sizeof(type), size_mul(count, sizeof(((type *)0)->member[0])))
+/* Whether a value does not survive a conversion to T (a type or a variable, like the Linux macro). */
+#define overflows_type(n, T) ({ __typeof__(T) lkpi_v = 0; __builtin_add_overflow((n), lkpi_v, &lkpi_v); })
+#define castable_to_type(n, T) 1
 #endif

@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_HASHTABLE_H
 #define LKPI_LINUX_HASHTABLE_H
 #include <linux/list.h>
+#define DECLARE_HASHTABLE(name, bits) struct hlist_head name[1 << (bits)]
 #define DEFINE_HASHTABLE(name, bits) struct hlist_head name[1 << (bits)] = { [0 ... ((1 << (bits)) - 1)] = HLIST_HEAD_INIT }
 #define HASH_SIZE(name) (sizeof(name) / sizeof((name)[0]))
 /* Golden-ratio multiplicative hash, the same constant Linux's hash_64 uses. */

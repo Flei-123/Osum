@@ -30,6 +30,13 @@ typedef unsigned long __kernel_ulong_t;
 typedef __SIZE_TYPE__ __kernel_size_t;
 typedef long __kernel_ssize_t;
 typedef long ssize_t;
+typedef long ptrdiff_t;
+typedef unsigned long pgoff_t;
+typedef long __kernel_off_t;
+typedef long long __kernel_loff_t;
+typedef int __kernel_pid_t;
+/* uapi 64-bit fields keep 8-byte alignment on every ABI. */
+#define __aligned_u64 __u64 __attribute__((aligned(8)))
 typedef __UINTPTR_TYPE__ uintptr_t;
 typedef u64 resource_size_t;
 typedef u64 phys_addr_t;

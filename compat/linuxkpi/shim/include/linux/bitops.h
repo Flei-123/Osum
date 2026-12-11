@@ -4,6 +4,7 @@
 #include <linux/kernel.h>
 #define BITS_PER_LONG 64
 #define BITS_PER_BYTE 8
+#define BITS_PER_TYPE(type) (sizeof(type) * BITS_PER_BYTE)
 #define BIT_ULL(n) (1ULL << (n))
 #define BIT_MASK(n) (1UL << ((n) % BITS_PER_LONG))
 #define BIT_WORD(n) ((n) / BITS_PER_LONG)
