@@ -34,16 +34,13 @@ mkdir -p "$BAU"
 for d in "$CERTUS_REPO"/lib/*; do
     ln -sfn "$d" "$BAU/$(basename "$d")"
 done
-SUPPORT_REPO=${CERTUS_SUPPORT:-/root/certus-ui}
-for pair in rt:.rt-win std:.std-win; do
-    for base in "$CERTUS_REPO" "$SUPPORT_REPO"; do
-        for candidate in "${pair#*:}" "target/win/${pair%%:*}"; do
-            if [ -d "$base/$candidate" ]; then
-                ln -sfn "$base/$candidate" "$BAU/${pair%%:*}"
-                break 2
-            fi
-        done
-    done
+# Certus ships its patched std (ECDH etc.) as vendor/std-win; rt comes from the pinned toolchain.
+# The old target/win/rt snapshot is far behind the toolchain (no rt.buf_swap) and must not be used.
+# The std tree is the toolchain's, with Certus' patched modules linked over it.
+rm -f "$BAU/std"
+mkdir -p "$BAU/std"
+for f in "${FIRN_SHARED:-$FIRN_TOOLCHAIN}"/lib/std/* "$CERTUS_REPO"/vendor/std-win/*; do
+    [ -e "$f" ] && ln -sfn "$(readlink -f "$f")" "$BAU/std/$(basename "$f")"
 done
 FIRN_SHARED=${FIRN_SHARED:-$FIRN_TOOLCHAIN}
 if [ -d "$FIRN_SHARED/lib" ]; then
@@ -63,9 +60,17 @@ done
 rm -f "$BAU/fenster" "$BAU/libc"
 cp -r "$ROOT/lib/libc" "$BAU/libc"
 cp "$ROOT/lib/icons.fi" "$ROOT/lib/utf8.fi" "$BAU/"
+cp "$ROOT/kernel/user/uikit/uishape.fi" "$BAU/"
+mkdir -p "$BAU/fui"
+cp "$ROOT/lib/fui/comp.fi" "$BAU/fui/"
 cp "$ROOT/kernel/user/ulib.fi" "$BAU/"
 rm -rf "$BAU/host" "$BAU/uitheme"
-cp -r "$ROOT/kernel/user/fuiapp/host" "$ROOT/kernel/user/uitheme" "$BAU/"
+cp -r "$ROOT/kernel/user/uitheme" "$BAU/"
+# The host modules live in sub folders (axtree, event, layout, window); the Certus build tools expect
+# one flat host/ folder, so copy them flat (module names are unique) and drop the sub folder from imports.
+mkdir -p "$BAU/host"
+find "$ROOT/kernel/user/fuiapp/host" -name '*.fi' -exec cp {} "$BAU/host/" \;
+sed -i -E 's/^import fuiapp\.host\.(axtree|event|layout|window)\./import fuiapp.host./' "$BAU"/host/*.fi
 cp "$ROOT/kernel/user/fuiapp/hostwinp.fi" "$ROOT/kernel/user/fuiapp/hostax.fi" "$ROOT/kernel/user/fuiapp/hosthead.fi" \
    "$ROOT/kernel/user/fuiapp/hostwin.fi" "$ROOT/kernel/user/fuiapp/hoststart.fi" \
    "$ROOT/kernel/user/fuiapp/hostkey.fi" "$ROOT/kernel/user/fuiapp/hostflags.fi" "$BAU/"
@@ -155,11 +160,7 @@ python3 "$ROOT/kernel/user/certus/splitstems.py" "$ROOT" "$BAU" "$FIRN_TOOLCHAIN
 (cd "$BAU" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BAU" $(ls osa/*.fi fui/*.fi 2>/dev/null)) | tee -a "$BAU/inlineconsts.log"
 (cd "$BAU" && { grep -l '__bits(\|__include_str(' osa/*.fi fui/*.fi 2>/dev/null || true; } | xargs -r python3 "$ROOT/kernel/user/certus/lowerintrinsics.py" "$BAU") | tee "$BAU/lowerintrinsics.log"
 if [ -f "$BAU/std/deflate.fi" ] && ! grep -q 'fn inflate_limited' "$BAU/std/deflate.fi"; then
-    stddir=$(readlink -f "$BAU/std")
-    rm "$BAU/std"
-    mkdir "$BAU/std"
-    for f in "$stddir"/*; do ln -sfn "$f" "$BAU/std/$(basename "$f")"; done
-    src="$stddir/deflate.fi"
+    src=$(readlink -f "$BAU/std/deflate.fi")
     rm "$BAU/std/deflate.fi"
     { sed '0,/^export {/s//export {\n    inflate_limited,/' "$src"; cat "$ROOT/kernel/user/certus/shims/deflate_limited.fi"; } > "$BAU/std/deflate.fi"
 fi

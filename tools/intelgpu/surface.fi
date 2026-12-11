@@ -8,6 +8,7 @@ import gpu.intel.dispmap
 import gpu.intel.scanout
 import gpu.intel.snap
 import gpu.intel.hwcursor
+import gpu.intel.curddb
 import gpu.intel.vblank
 import gpu.intel.psr
 import gpu.intel.aux
@@ -16,6 +17,11 @@ const ENABLE: u64 = 0x80000000
 const SURFACE_PLANE_CTL: u64 = 0x84000008
 const SURFACE_PLANE1_DDB: u64 = 0x02a90000
 const SURFACE_FRAME_COUNT: u64 = 0x0007e90d
+const SURFACE_PIXEL_KHZ: u64 = 272750
+const SURFACE_HTOTAL: u64 = 2656
+const SURFACE_PLANE_WM0: u64 = 0x8000802b
+const SURFACE_PLANE_WM_OFF: u64 = 0x0000802b
+const SURFACE_WM_UNUSED: u64 = 0x00004007
 const PSR1_CTL: u64 = 0x60800
 const PSR2_CTL: u64 = 0x60900
 const GEN9_PSR1_CTL: u64 = 0x6f800
@@ -123,8 +129,25 @@ fn load_surface_image() {
     reg_set(0x7019c, 0x0)
     reg_set(0x701ac, 0x0)
     reg_set(0x7027c, SURFACE_PLANE1_DDB)
+    load_surface_watermarks()
     reg_set(PSR1_CTL, 0x00100001)
     reg_set(PSR2_CTL, 0x00004811)
+}
+
+// Firmware watermarks: only plane 1 level 0 is enabled (43 blocks, 2 lines); every cursor level is unused.
+fn load_surface_watermarks() {
+    reg_set(0x70240, SURFACE_PLANE_WM0)
+    reg_set(0x70244, SURFACE_PLANE_WM_OFF)
+    var level: u64 = 2
+    while level < 8 {
+        reg_set(0x70240 + level * 4, SURFACE_WM_UNUSED)
+        level = level + 1
+    }
+    level = 0
+    while level < 8 {
+        reg_set(0x70140 + level * 4, SURFACE_WM_UNUSED)
+        level = level + 1
+    }
 }
 
 fn test_map() {
@@ -167,6 +190,79 @@ fn test_cursor() {
     chk("Surface: plane 1 holds blocks 0..681", hwcursor.ddb_blocks(SURFACE_PLANE1_DDB) == 682)
     dispmap.select_pipe(0)
     chk("Surface: the cursor is off and unprogrammed", model_rd(dispmap.cur_ctl()) == 0 && model_rd(dispmap.cur_base()) == 0)
+}
+
+fn plan_status() -> u64 {
+    dispmap.select_pipe(0)
+    return curddb.plan(model_rd, SURFACE_PIXEL_KHZ, SURFACE_HTOTAL)
+}
+
+fn test_ddb_plan() {
+    load_surface_image()
+    chk("Surface DDB: the plan is accepted", plan_status() == curddb.D_OK)
+    chk("Surface DDB: plane 1 keeps blocks 0..649", curddb.new_plane_raw() == 0x02890000
+        && hwcursor.ddb_blocks(curddb.new_plane_raw()) == 650)
+    chk("Surface DDB: the cursor gets blocks 650..681", curddb.cursor_raw() == 0x02a9028a
+        && hwcursor.ddb_blocks(curddb.cursor_raw()) == 32)
+    chk("Surface DDB: both ranges together are the firmware range", (curddb.new_plane_raw() >> 16) + 1 == (curddb.cursor_raw() & 0x1fff)
+        && (curddb.cursor_raw() >> 16) == (SURFACE_PLANE1_DDB >> 16))
+    chk("Surface DDB: latency calibrated from plane 1 level 0 (2 lines) is 19 us", curddb.latency_us() == 19)
+    chk("Surface DDB: cursor level 0 = enabled, 2 lines, 5 blocks", curddb.cursor_wm0_raw() == 0x80008005)
+    chk("Surface DDB: the plane 1 level still fits its shrunk range", 43 + 5 <= hwcursor.ddb_blocks(curddb.new_plane_raw()))
+}
+
+fn test_ddb_levels() {
+    load_surface_image()
+    reg_put(0x70240, 0x8000402b)
+    chk("Surface DDB: a 1 line plane level 0 gives latency 9 us and the larger method 1 value", plan_status() == curddb.D_OK
+        && curddb.latency_us() == 9 && curddb.cursor_wm0_raw() == 0x8002c016)
+    load_surface_image()
+    reg_put(0x70240, 0x8000c02b)
+    chk("Surface DDB: a 3 line plane level 0 gives 3 lines and 7 blocks", plan_status() == curddb.D_OK && curddb.cursor_wm0_raw() == 0x8000c007)
+    load_surface_image()
+    reg_put(0x70240, 0x80050000 | 43)
+    chk("Surface DDB: a 20 line plane level 0 needs more than the cursor range and is refused", plan_status() == curddb.D_CURSOR_WM)
+    load_surface_image()
+    reg_put(0x70244, 0x80000000 | 700)
+    chk("Surface DDB: an enabled plane level that needs more than the shrunk range refuses", plan_status() == curddb.D_WM_LEVELS)
+    load_surface_image()
+    reg_put(0x70244, 0x80000000 | 590)
+    chk("Surface DDB: a level that still fits (590 + 10 percent = 649) is kept", plan_status() == curddb.D_OK)
+    reg_put(0x70244, 0x80000000 | 591)
+    chk("Surface DDB: one block more (591 + 60 = 651) does not fit", plan_status() == curddb.D_WM_LEVELS)
+}
+
+fn test_ddb_refusals() {
+    load_surface_image()
+    reg_put(0x7017c, 0x0027001c)
+    chk("DDB: a cursor range the firmware already gave is left alone", plan_status() == curddb.D_HAVE_DDB)
+    load_surface_image()
+    reg_put(0x71008, 0xc0000024)
+    chk("DDB: a second lit pipe refuses (the 32 block size is the single pipe value)", plan_status() == curddb.D_PIPES)
+    load_surface_image()
+    reg_put(0x7027c, 0x001f0000)
+    chk("DDB: a plane 1 range of 32 blocks cannot give 32 to the cursor", plan_status() == curddb.D_PLANE_RANGE)
+    load_surface_image()
+    reg_put(0x70240, 0x0000802b)
+    chk("DDB: plane 1 level 0 disabled gives no latency to calibrate from", plan_status() == curddb.D_NO_WM0)
+    load_surface_image()
+    dispmap.select_pipe(0)
+    chk("DDB: no pixel clock refuses", curddb.plan(model_rd, 0, SURFACE_HTOTAL) == curddb.D_TIMING)
+    chk("DDB: no horizontal total refuses", curddb.plan(model_rd, SURFACE_PIXEL_KHZ, 0) == curddb.D_TIMING)
+    reg_put(0x7027c, 0xffffffff)
+    chk("DDB: a dead BAR refuses", plan_status() == curddb.D_MMIO_DEAD)
+    dispmap.select_pipe(dispmap.PIPE_NONE)
+    chk("DDB: no active pipe refuses", curddb.plan(model_rd, SURFACE_PIXEL_KHZ, SURFACE_HTOTAL) == curddb.D_NO_PIPE)
+}
+
+fn test_ddb_writes() {
+    dispmap.select_pipe(0)
+    chk("DDB writes: only plane 1 DDB, cursor DDB and cursor level 0", curddb.write_ok(0x7027c) && curddb.write_ok(0x7017c)
+        && curddb.write_ok(0x70140))
+    chk("DDB writes: not the other levels, plane control or surface", !curddb.write_ok(0x70144) && !curddb.write_ok(0x70240)
+        && !curddb.write_ok(0x70180) && !curddb.write_ok(0x7019c))
+    dispmap.select_pipe(dispmap.PIPE_NONE)
+    chk("DDB writes: nothing without an active pipe", !curddb.write_ok(0x7027c))
 }
 
 fn test_psr() {
@@ -213,6 +309,10 @@ fn main() -> i32 {
     test_scanout()
     test_snapshot()
     test_cursor()
+    test_ddb_plan()
+    test_ddb_levels()
+    test_ddb_refusals()
+    test_ddb_writes()
     test_psr()
     test_aux()
     test_vblank()
