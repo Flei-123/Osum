@@ -25,8 +25,14 @@ export TREE W
 first_error() {
 	. "$W/env.sh"
 	local err
-	err=$("$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC" \
-		-fsyntax-only "$TREE/$1" 2>&1 | grep -m1 -E 'error|fatal' | cut -c1-300)
+	local out rc err
+	# Same flags as treeprobe.py (unit directory and tree root as -I), and the exit code decides, not the text.
+	out=$("$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC" \
+		"-I$(dirname "$TREE/$1")" "-I$TREE" -fsyntax-only "$TREE/$1" 2>&1)
+	rc=$?
+	err=$(printf '%s\n' "$out" | grep -m1 -E 'error|fatal' | cut -c1-300)
+	[ "$rc" -eq 0 ] || [ -n "$err" ] || err="exit $rc without a diagnostic"
+	[ "$rc" -eq 0 ] && err=""
 	printf '%s\t%s\n' "$1" "$err"
 }
 export -f first_error

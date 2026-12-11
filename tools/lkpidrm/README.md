@@ -58,3 +58,12 @@ Rules that came out of closing the gaps (6.12.101 headers are the model, never i
   `CONFIG_VGA_SWITCHEROO`, `CONFIG_DRM_I915_DP_TUNNEL`) belongs in `shim/include/osum/kconfig_drm.h`: without it the driver
   file redefines the stub of its own header.
 - A self-contained data-structure header of the tree (`linux/hwmon.h`) is better pinned in `units/drm-hdr.txt` than copied.
+- Long tables of constants or layouts (sound rates, `migrate_vma`, `mmu_notifier_range`, PCI bus speeds, the PM events) are extracted from the
+  fetched tree by a script with the comments stripped, not typed: a shim copy cannot drift from 6.12 that way. Header lines of
+  `units/drm-hdr.txt` under `arch/x86/include/` are staged as `<asm/...>` (the real `asm/intel-family.h` needs the `VFM_MAKE` packing of the
+  shim's `asm/cpu_device_id.h`).
+- A pinned real header replaces the shim header of the same name in the DRM ladders only (`first` comes before the shim); the shim
+  keeps its own version for the Wi-Fi drivers and bochs. When the real one pulls a header the shim lacks (`linux/cpumask_types.h`,
+  `linux/dmaengine.h`, `asm/video.h`), add a small shim header in the Linux layout rather than dropping the pin.
+- A dead file of the pinned tree (no Makefile builds it, its header is absent) goes into `units/exceptions.txt` with that reason;
+  check `grep <name> <dir>/Makefile` first. Four exist so far (vcn_v5_0_1, dml2_core_shared, link_hwss_hpo_frl, dc/dce/dce_clk_mgr).
