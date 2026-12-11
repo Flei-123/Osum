@@ -4,16 +4,26 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 ROOT=$(pwd)
 
-ZIEL=${1:-$ROOT/.certus-bau/certus.elf}
+# Staged Certus build for OrientOS, see README.md in this folder.
+# Usage: kernel/user/certus/build.sh [target.elf]
+# Environment: CERTUS_REPO (Certus tree), CERTUS_SUPPORT (ready-made rt/std trees), CERTUS_BUILD_DIR (keep the
+# staging directory), CERTUS_FIRNC, CERTUS_DBG_OUT (copy of the unstripped ELF).
+TARGET=${1:-$ROOT/.certus-build/certus.elf}
 CERTUS_REPO=${CERTUS_REPO:-/root/certus-ui}
+# Certus is written against its own pinned Firn, not the one OrientOS pins: its std/rt API differs.
+if [ -z "${FIRN_VERSION:-}" ] && [ -f "$CERTUS_REPO/firn.toolchain" ]; then
+    FIRN_VERSION=$(sed -n 's/^firn \([0-9][0-9.]*\)$/\1/p' "$CERTUS_REPO/firn.toolchain" | head -n 1)
+    export FIRN_VERSION
+fi
 . tools/lib/firnenv.sh
 FIRNC=${CERTUS_FIRNC:-$FIRNC}
-if [ -n "${CERTUS_BAU:-}" ]; then
-    BAU=$CERTUS_BAU
-else
-    BAU=$(mktemp -d "${TMPDIR:-/tmp}/certus-bau.XXXXXX")
-    trap 'rm -rf "$BAU"' EXIT
-fi
+# OrientOS modules that moved into uikit/ and fuiapp/: staged as plain top-level modules, imports rewritten to match.
+export MOVED_MODULES="uiscale uitext uiicon uidraw uiglyph uitextat uisys svcclip svcnoti svcbus"
+MOVED_RE=${MOVED_MODULES// /|}
+SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/certus-build.XXXXXX")
+trap 'rm -rf "$SCRATCH"' EXIT
+BUILD=${CERTUS_BUILD_DIR:-$SCRATCH/build}
+SUPPORT=${CERTUS_SUPPORT:-$SCRATCH/support}
 export FIRNC_GC_RUNTIME=${FIRNC_GC_RUNTIME:-certus}
 
 [ -d "$CERTUS_REPO/lib/browser" ] || {
@@ -28,59 +38,58 @@ else
     echo "$CERTUS_REPO has no Osum backend -- wrong branch/tree?" >&2; exit 2
 fi
 
-rm -rf "$BAU"
-mkdir -p "$BAU"
+rm -rf "$BUILD"
+mkdir -p "$BUILD"
 
 for d in "$CERTUS_REPO"/lib/*; do
-    ln -sfn "$d" "$BAU/$(basename "$d")"
+    ln -sfn "$d" "$BUILD/$(basename "$d")"
 done
-# Certus ships its patched std (ECDH etc.) as vendor/std-win; rt comes from the pinned toolchain.
-# The old target/win/rt snapshot is far behind the toolchain (no rt.buf_swap) and must not be used.
-# The std tree is the toolchain's, with Certus' patched modules linked over it.
-rm -f "$BAU/std"
-mkdir -p "$BAU/std"
-for f in "${FIRN_SHARED:-$FIRN_TOOLCHAIN}"/lib/std/* "$CERTUS_REPO"/vendor/std-win/*; do
-    [ -e "$f" ] && ln -sfn "$(readlink -f "$f")" "$BAU/std/$(basename "$f")"
+# `rt` and `std` are the support trees of the pinned toolchain (tools/osum/support.sh in the Certus tree).
+if [ -z "${CERTUS_SUPPORT:-}" ]; then
+    bash "$CERTUS_REPO/tools/osum/support.sh" "$SUPPORT" >&2
+fi
+for tree in rt:.rt-win std:.std-win; do
+    [ -d "$SUPPORT/${tree#*:}" ] || { echo "support tree $SUPPORT/${tree#*:} missing" >&2; exit 2; }
+    ln -sfn "$SUPPORT/${tree#*:}" "$BUILD/${tree%%:*}"
 done
 FIRN_SHARED=${FIRN_SHARED:-$FIRN_TOOLCHAIN}
 if [ -d "$FIRN_SHARED/lib" ]; then
     for d in "$FIRN_SHARED"/lib/*; do
-        [ -e "$BAU/$(basename "$d")" ] || ln -sfn "$d" "$BAU/$(basename "$d")"
+        [ -e "$BUILD/$(basename "$d")" ] || ln -sfn "$d" "$BUILD/$(basename "$d")"
     done
 fi
 for sub in $(ls "$CERTUS_REPO/lib"); do
     case "$sub" in fui|rt|std|libc|window|dlg|media|osum|windows) continue ;; esac
     if [ -d "$CERTUS_REPO/lib/$sub" ] && [ -d "$FIRN_SHARED/lib/$sub" ]; then
-        rm -f "$BAU/$sub"; mkdir -p "$BAU/$sub"
+        rm -f "$BUILD/$sub"; mkdir -p "$BUILD/$sub"
         for f in "$CERTUS_REPO/lib/$sub"/* "$FIRN_SHARED/lib/$sub"/*; do
-            [ -e "$BAU/$sub/$(basename "$f")" ] || ln -sfn "$f" "$BAU/$sub/$(basename "$f")"
+            [ -e "$BUILD/$sub/$(basename "$f")" ] || ln -sfn "$f" "$BUILD/$sub/$(basename "$f")"
         done
     fi
 done
-rm -f "$BAU/fenster" "$BAU/libc"
-cp -r "$ROOT/lib/libc" "$BAU/libc"
-cp "$ROOT/lib/icons.fi" "$ROOT/lib/utf8.fi" "$BAU/"
-cp "$ROOT/kernel/user/uikit/uishape.fi" "$BAU/"
-mkdir -p "$BAU/fui"
-cp "$ROOT/lib/fui/comp.fi" "$BAU/fui/"
-cp "$ROOT/kernel/user/ulib.fi" "$BAU/"
-rm -rf "$BAU/host" "$BAU/uitheme"
-cp -r "$ROOT/kernel/user/uitheme" "$BAU/"
-# The host modules live in sub folders (axtree, event, layout, window); the Certus build tools expect
-# one flat host/ folder, so copy them flat (module names are unique) and drop the sub folder from imports.
-mkdir -p "$BAU/host"
-find "$ROOT/kernel/user/fuiapp/host" -name '*.fi' -exec cp {} "$BAU/host/" \;
-sed -i -E 's/^import fuiapp\.host\.(axtree|event|layout|window)\./import fuiapp.host./' "$BAU"/host/*.fi
+rm -f "$BUILD/fenster" "$BUILD/libc"
+cp -r "$ROOT/lib/libc" "$BUILD/libc"
+# uishape: pointer-form table the Certus backend (lib/window/osum.fi) maps the CSS cursor through.
+cp "$ROOT/lib/icons.fi" "$ROOT/lib/utf8.fi" "$ROOT/kernel/user/uikit/uishape.fi" "$BUILD/"
+cp "$ROOT/kernel/user/ulib.fi" "$BUILD/"
+rm -rf "$BUILD/host" "$BUILD/uitheme"
+cp -r "$ROOT/kernel/user/fuiapp/host" "$ROOT/kernel/user/uitheme" "$BUILD/"
+# The host modules live in sub-folders (window, layout, event, axtree) with unique file names; the Certus build keeps
+# them in one flat `host` package, so move them up and drop the sub-folder from every import path.
+for sub in window layout event axtree; do
+    mv "$BUILD/host/$sub"/*.fi "$BUILD/host/" && rm -rf "$BUILD/host/$sub"
+done
+sed -i -E 's/^import fuiapp\.host\.(window|layout|event|axtree)\./import fuiapp.host./' "$BUILD"/host/*.fi
 cp "$ROOT/kernel/user/fuiapp/hostwinp.fi" "$ROOT/kernel/user/fuiapp/hostax.fi" "$ROOT/kernel/user/fuiapp/hosthead.fi" \
    "$ROOT/kernel/user/fuiapp/hostwin.fi" "$ROOT/kernel/user/fuiapp/hoststart.fi" \
-   "$ROOT/kernel/user/fuiapp/hostkey.fi" "$ROOT/kernel/user/fuiapp/hostflags.fi" "$BAU/"
-sed -i -E 's/^import fuiapp\.(host(\.[a-z]+)?)$/import \1/' "$BAU"/host/*.fi
-python3 - "$ROOT" "$BAU" <<'PYEOF'
+   "$ROOT/kernel/user/fuiapp/hostkey.fi" "$ROOT/kernel/user/fuiapp/hostflags.fi" "$BUILD/"
+sed -i -E 's/^import fuiapp\.(host(\.[a-z]+)?)$/import \1/' "$BUILD"/host/*.fi
+python3 - "$ROOT" "$BUILD" <<'PYEOF'
 import os, re, shutil, sys
 root, bau = sys.argv[1], sys.argv[2]
 todo = ['host', 'ulib', 'hoststart']
 seen = set(todo)
-MOVED = ('uiscale', 'uitext', 'uiicon', 'uidraw', 'uiglyph', 'uitextat', 'uisys', 'svcclip', 'svcnoti', 'svcbus')
+MOVED = os.environ['MOVED_MODULES'].split()
 def sources(name):
     paths = [p for p in [os.path.join(bau, name + '.fi')] if os.path.exists(p)]
     if name in ('host', 'uitheme'):
@@ -104,75 +113,83 @@ while todo:
                 todo.append(mod)
                 break
 PYEOF
-for f in "$BAU/uiscale.fi" "$BAU/uidraw.fi" "$BAU/uitextat.fi" "$BAU/uiglyph.fi" "$BAU/uisys.fi" "$BAU/hosthead.fi" "$BAU/hostwin.fi" "$BAU/hoststart.fi" "$BAU/fuib.fi" "$BAU/fuiglyph.fi" "$BAU"/host/*.fi "$BAU"/uitheme/*.fi; do
+for f in "$BUILD/uiscale.fi" "$BUILD/uidraw.fi" "$BUILD/uitextat.fi" "$BUILD/uiglyph.fi" "$BUILD/uisys.fi" "$BUILD/hosthead.fi" "$BUILD/hostwin.fi" "$BUILD/hoststart.fi" "$BUILD/fuib.fi" "$BUILD/fuiglyph.fi" "$BUILD"/host/*.fi "$BUILD"/uitheme/*.fi; do
     [ -f "$f" ] && sed -i -e 's/^import fuiapp\.hostwinp$/import hostwinp/' -e 's/^import fuiapp\.hostax$/import hostax/' -e 's/^import fuiapp\.hosthead$/import hosthead/' -e 's/^import fuiapp\.hostwin$/import hostwin/' -e 's/^import fuiapp\.hoststart$/import hoststart/' -e 's/^import fuiapp\.hostkey$/import hostkey/' -e 's/^import fuiapp\.hostflags$/import hostflags/' "$f"
 done
-for f in "$BAU"/*.fi "$BAU"/host/*.fi "$BAU"/uitheme/*.fi; do
-    [ -f "$f" ] && [ ! -L "$f" ] && sed -i -E 's/^import (uikit|fuiapp)\.(uiscale|uitext|uiicon|uidraw|uiglyph|uitextat|uisys|svcclip|svcnoti|svcbus)[[:space:]]*$/import \2/' "$f"
+for f in "$BUILD"/*.fi "$BUILD"/host/*.fi "$BUILD"/uitheme/*.fi; do
+    [ -f "$f" ] && [ ! -L "$f" ] && sed -i -E "s/^import (uikit|fuiapp)\.($MOVED_RE)[[:space:]]*\$/import \2/" "$f"
 done
-if [ -f "$BAU/msg.fi" ]; then
-    mv "$BAU/msg.fi" "$BAU/osmsg.fi"
-    for f in "$BAU"/*.fi "$BAU"/host/*.fi "$BAU"/uitheme/*.fi; do
+if [ -f "$BUILD/msg.fi" ]; then
+    mv "$BUILD/msg.fi" "$BUILD/osmsg.fi"
+    for f in "$BUILD"/*.fi "$BUILD"/host/*.fi "$BUILD"/uitheme/*.fi; do
         [ -f "$f" ] && [ ! -L "$f" ] && grep -q '^import msg[[:space:]]*$' "$f" || continue
         sed -i -e 's/^import msg[[:space:]]*$/import osmsg/' -e 's/\bmsg\./osmsg./g' "$f"
     done
 fi
 if [ "$LAYOUT" = new ]; then
     for sub in window dlg media; do
-        rm -f "$BAU/$sub"
-        mkdir -p "$BAU/$sub"
+        rm -f "$BUILD/$sub"
+        mkdir -p "$BUILD/$sub"
         for f in "$CERTUS_REPO/lib/$sub"/*; do
-            [ -e "$f" ] && ln -sfn "$f" "$BAU/$sub/$(basename "$f")"
+            [ -e "$f" ] && ln -sfn "$f" "$BUILD/$sub/$(basename "$f")"
         done
         if [ -d "$CERTUS_REPO/lib/osum/$sub" ]; then
             for f in "$CERTUS_REPO/lib/osum/$sub"/*; do
-                ln -sfn "$(readlink -f "$f")" "$BAU/$sub/$(basename "$f")"
+                ln -sfn "$(readlink -f "$f")" "$BUILD/$sub/$(basename "$f")"
             done
         fi
     done
     if [ -d "$CERTUS_REPO/lib/osum/prof_os" ]; then
-        rm -rf "$BAU/prof_os"
-        ln -sfn "$CERTUS_REPO/lib/osum/prof_os" "$BAU/prof_os"
+        rm -rf "$BUILD/prof_os"
+        ln -sfn "$CERTUS_REPO/lib/osum/prof_os" "$BUILD/prof_os"
     fi
-    rm -f "$BAU/window/osum.fi" "$BAU/window/backend.fi"
-    cp "$CERTUS_REPO/lib/window/osum.fi" "$BAU/window/osum.fi"
-    ln -sfn osum.fi "$BAU/window/backend.fi"
+    rm -f "$BUILD/window/osum.fi" "$BUILD/window/backend.fi"
+    cp "$CERTUS_REPO/lib/window/osum.fi" "$BUILD/window/osum.fi"
+    ln -sfn osum.fi "$BUILD/window/backend.fi"
 else
-    mkdir -p "$BAU/fenster"
+    mkdir -p "$BUILD/fenster"
     for f in "$CERTUS_REPO"/lib/fenster/*.fi; do
-        ln -sfn "$f" "$BAU/fenster/$(basename "$f")"
+        ln -sfn "$f" "$BUILD/fenster/$(basename "$f")"
     done
-    ln -sfn "$CERTUS_REPO/lib/fenster/osum.fi" "$BAU/fenster/rueck.fi"
+    ln -sfn "$CERTUS_REPO/lib/fenster/osum.fi" "$BUILD/fenster/rueck.fi"
 fi
 
-find "$BAU" -type l -name '*.fi' | while read -r link; do
+find "$BUILD" -type l -name '*.fi' | while read -r link; do
     if grep -q 'as%' "$link" 2>/dev/null; then
         src=$(readlink -f "$link")
         rm -f "$link"
         sed 's/ as% / as /g' "$src" > "$link"
     fi
 done
-python3 "$ROOT/kernel/user/certus/entkern.py" "$BAU" > "$BAU/entkern.log"
+python3 "$ROOT/kernel/user/certus/entkern.py" "$BUILD" > "$BUILD/entkern.log"
 
-cp "$CERTUS_REPO/lib/osum/certus_main.fi" "$BAU/certus_main.fi"
-(cd "$BAU" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BAU" host/*.fi uitheme/*.fi) | tee "$BAU/inlineconsts.log"
-python3 "$ROOT/kernel/user/certus/splitstems.py" "$ROOT" "$BAU" "$FIRN_TOOLCHAIN" | tee "$BAU/splitstems.log"
-(cd "$BAU" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BAU" $(ls osa/*.fi fui/*.fi 2>/dev/null)) | tee -a "$BAU/inlineconsts.log"
-(cd "$BAU" && { grep -l '__bits(\|__include_str(' osa/*.fi fui/*.fi 2>/dev/null || true; } | xargs -r python3 "$ROOT/kernel/user/certus/lowerintrinsics.py" "$BAU") | tee "$BAU/lowerintrinsics.log"
-if [ -f "$BAU/std/deflate.fi" ] && ! grep -q 'fn inflate_limited' "$BAU/std/deflate.fi"; then
-    src=$(readlink -f "$BAU/std/deflate.fi")
-    rm "$BAU/std/deflate.fi"
-    { sed '0,/^export {/s//export {\n    inflate_limited,/' "$src"; cat "$ROOT/kernel/user/certus/shims/deflate_limited.fi"; } > "$BAU/std/deflate.fi"
+cp "$CERTUS_REPO/lib/osum/certus_main.fi" "$BUILD/certus_main.fi"
+(cd "$BUILD" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BUILD" host/*.fi uitheme/*.fi) | tee "$BUILD/inlineconsts.log"
+# The OrientOS-owned modules and everything they import are resolved against OrientOS's own pin (its fUI has
+# fui.comp and render.focus_ring_around), the rest of the staged tree against the pin Certus is built with.
+OSUM_TOOLCHAIN=$FIRN_HOME/versions/$(sed -n 's/^firn //p' "$ROOT/firn.toolchain" | head -n 1)
+[ -d "$OSUM_TOOLCHAIN/lib" ] || { echo "OrientOS toolchain missing: $OSUM_TOOLCHAIN" >&2; exit 2; }
+python3 "$ROOT/kernel/user/certus/splitstems.py" "$ROOT" "$BUILD" "$OSUM_TOOLCHAIN" | tee "$BUILD/splitstems.log"
+(cd "$BUILD" && python3 "$ROOT/kernel/user/certus/inlineconsts.py" "$BUILD" $(ls osa/*.fi fui/*.fi 2>/dev/null)) | tee -a "$BUILD/inlineconsts.log"
+(cd "$BUILD" && { grep -l '__bits(\|__include_str(' osa/*.fi fui/*.fi 2>/dev/null || true; } | xargs -r python3 "$ROOT/kernel/user/certus/lowerintrinsics.py" "$BUILD") | tee "$BUILD/lowerintrinsics.log"
+if [ -f "$BUILD/std/deflate.fi" ] && ! grep -q 'fn inflate_limited' "$BUILD/std/deflate.fi"; then
+    stddir=$(readlink -f "$BUILD/std")
+    rm "$BUILD/std"
+    mkdir "$BUILD/std"
+    for f in "$stddir"/*; do ln -sfn "$f" "$BUILD/std/$(basename "$f")"; done
+    src="$stddir/deflate.fi"
+    rm "$BUILD/std/deflate.fi"
+    { sed '0,/^export {/s//export {\n    inflate_limited,/' "$src"; cat "$ROOT/kernel/user/certus/shims/deflate_limited.fi"; } > "$BUILD/std/deflate.fi"
 fi
 
-cd "$BAU"
-FIRNLIB="$BAU" "$FIRNC" -c -o "$BAU/certus.o" certus_main.fi
-as --64 -o "$BAU/sysstub.o" "$ROOT/kernel/user/sysstub.s"
-ld -T "$ROOT/kernel/user/user.ld" -o "$BAU/certus.dbg" \
-    "$BAU/certus.o" "$BAU/sysstub.o"
-mkdir -p "$(dirname "$ZIEL")"
-cp "$BAU/certus.dbg" "$ZIEL"
-[ -z "${CERTUS_DBG_OUT:-}" ] || cp "$BAU/certus.dbg" "$CERTUS_DBG_OUT"
-strip --strip-all "$ZIEL"
+cd "$BUILD"
+FIRNLIB="$BUILD" "$FIRNC" -c -o "$BUILD/certus.o" certus_main.fi
+as --64 -o "$BUILD/sysstub.o" "$ROOT/kernel/user/sysstub.s"
+ld -T "$ROOT/kernel/user/user.ld" -o "$BUILD/certus.dbg" \
+    "$BUILD/certus.o" "$BUILD/sysstub.o"
+mkdir -p "$(dirname "$TARGET")"
+cp "$BUILD/certus.dbg" "$TARGET"
+[ -z "${CERTUS_DBG_OUT:-}" ] || cp "$BUILD/certus.dbg" "$CERTUS_DBG_OUT"
+strip --strip-all "$TARGET"
 
-echo "certus: $(stat -c%s "$ZIEL") Oktette -> $ZIEL"
+echo "certus: $(stat -c%s "$TARGET") bytes -> $TARGET"
