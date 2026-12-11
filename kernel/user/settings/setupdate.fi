@@ -2,7 +2,6 @@
 profile app
 
 import fuiscene
-import settings.settok
 import dsword
 import fui.ds_icons_names
 import msg
@@ -12,6 +11,7 @@ import settings.setacctent
 import settings.setbase
 import settings.setrow
 import settings.setids
+import settings.setupnotes
 
 export { ANS_OK, ANS_ASK, ANS_NOBUS, ANS_ERROR, page, set_system, set_apps, note_answer, note_done, note_clear, chan_items, chan_index, CHAN_STABLE, CHAN_TEST }
 
@@ -23,6 +23,7 @@ const P_APPLIED: u64 = 4
 const P_STAGED: u64 = 5
 const P_FAILED: u64 = 6
 const P_OFFLINE: u64 = 7
+const P_CHECKING: u64 = 8
 
 const ANS_OK: u64 = 1
 const ANS_ASK: u64 = 2
@@ -83,11 +84,11 @@ static mut m_su_brest: [u8; 23] = "settings.upd.sys.brest\0"
 
 static mut m_su_bchk: [u8; 22] = "settings.upd.sys.bchk\0"
 
-static mut m_su_notes: [u8; 23] = "settings.upd.sys.notes\0"
-
-static mut m_up_bconf: [u8; 19] = "settings.upd.bconf\0"
-
 static mut m_t_current: [u8; 24] = "settings.upd2.t.current\0"
+
+static mut m_t_checking: [u8; 25] = "settings.upd2.t.checking\0"
+
+static mut m_s_autoload: [u8; 25] = "settings.upd2.s.autoload\0"
 
 static mut m_t_available: [u8; 26] = "settings.upd2.t.available\0"
 
@@ -179,12 +180,18 @@ fn phase_of(name: u64) -> u64 {
     return P_CURRENT
 }
 
-fn set_system(ok: bool, phase_name: u64, here_build: u64, there_build: u64) {
+// `busy` = ota is running a search or an install right now (not yet visible in sys.stand).
+fn set_system(ok: bool, phase_name: u64, here_build: u64, there_build: u64, busy: bool) {
     if !ok {
         phase = P_OFFLINE
         return
     }
     phase = phase_of(phase_name)
+    if busy && phase == P_CURRENT {
+        phase = P_CHECKING
+    } else if busy && phase == P_AVAILABLE {
+        phase = P_APPLYING
+    }
     let _h: u64 = ulib.strncpy((&here[0 as usize]) as u64, here_build, FIELD_MAX)
     let _t: u64 = ulib.strncpy((&there[0 as usize]) as u64, there_build, FIELD_MAX)
 }
@@ -265,8 +272,10 @@ fn text_of(key: u64) -> u64 {
 }
 
 fn status_title() -> u64 {
+    if phase == P_AVAILABLE && auto_on { return text_of((&m_t_applying[0 as usize]) as u64) }
     if phase == P_AVAILABLE { return text_of((&m_t_available[0 as usize]) as u64) }
-    if phase == P_DOWNLOADED { return text_of((&m_t_downloaded[0 as usize]) as u64) }
+    if phase == P_CHECKING { return text_of((&m_t_checking[0 as usize]) as u64) }
+    if phase == P_DOWNLOADED { return text_of((&m_t_staged[0 as usize]) as u64) }
     if phase == P_APPLYING { return text_of((&m_t_applying[0 as usize]) as u64) }
     if phase == P_APPLIED { return text_of((&m_t_applied[0 as usize]) as u64) }
     if phase == P_STAGED { return text_of((&m_t_staged[0 as usize]) as u64) }
@@ -299,6 +308,7 @@ fn current_line() -> u64 {
 }
 
 fn status_sub() -> u64 {
+    if phase == P_AVAILABLE && auto_on { return build_line((&m_s_autoload[0 as usize]) as u64) }
     if phase == P_AVAILABLE { return build_line((&m_s_ready[0 as usize]) as u64) }
     if phase == P_DOWNLOADED { return build_line((&m_s_loaded[0 as usize]) as u64) }
     if phase == P_APPLYING { return (&setbase.l_suphase[0 as usize]) as u64 }
@@ -313,22 +323,22 @@ fn status_sub() -> u64 {
 }
 
 fn primary_label() -> u64 {
-    if phase == P_AVAILABLE || phase == P_DOWNLOADED { return text_of((&m_su_binst[0 as usize]) as u64) }
-    if phase == P_STAGED { return text_of((&m_su_brest[0 as usize]) as u64) }
+    if phase == P_AVAILABLE { return text_of((&m_su_binst[0 as usize]) as u64) }
+    if phase == P_DOWNLOADED || phase == P_STAGED { return text_of((&m_su_brest[0 as usize]) as u64) }
     if phase == P_FAILED { return text_of((&m_b_retry[0 as usize]) as u64) }
-    if phase == P_APPLYING || phase == P_OFFLINE { return 0 }
+    if phase == P_APPLYING || phase == P_OFFLINE || phase == P_CHECKING { return 0 }
     return text_of((&m_su_bchk[0 as usize]) as u64)
 }
 
 fn primary_key() -> u64 {
-    if phase == P_AVAILABLE || phase == P_DOWNLOADED { return setids.K_SU_BINST }
-    if phase == P_STAGED { return setids.K_SU_BREST }
+    if phase == P_AVAILABLE { return setids.K_SU_BINST }
+    if phase == P_DOWNLOADED || phase == P_STAGED { return setids.K_SU_BREST }
     return setids.K_SU_BCHK
 }
 
 fn status_card(parent: usize) {
     var icon: fn(u64, u64, u64, u64) = draw_ok
-    if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING {
+    if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING || phase == P_CHECKING {
         icon = draw_update
     } else if phase == P_FAILED || phase == P_OFFLINE {
         icon = draw_warn
@@ -345,7 +355,8 @@ fn notice_card(parent: usize) {
     if notice == N_DONE {
         setrow.note_card(parent, text_of((&m_n_done[0 as usize]) as u64), 0, 0, false)
     } else if notice == N_ASK {
-        setrow.note_card(parent, text_of((&m_n_ask[0 as usize]) as u64), text_of((&m_up_bconf[0 as usize]) as u64), setids.K_UP_BCONF, false)
+        // The trusted system dialog is the only place that can say yes; no button of ours repeats it.
+        setrow.note_card(parent, text_of((&m_n_ask[0 as usize]) as u64), 0, 0, false)
     } else if notice == N_TRIAL {
         setrow.note_card(parent, text_of((&m_n_trial[0 as usize]) as u64), text_of((&m_b_restartnow[0 as usize]) as u64), setids.K_SU_BREST, true)
     } else if notice == N_FAILED {
@@ -354,12 +365,9 @@ fn notice_card(parent: usize) {
 }
 
 fn notes_card(parent: usize) {
-    if phase != P_AVAILABLE && phase != P_DOWNLOADED && phase != P_STAGED {
-        return
+    if phase == P_AVAILABLE || phase == P_DOWNLOADED || phase == P_STAGED || phase == P_APPLYING {
+        setupnotes.card(parent)
     }
-    let card: usize = settok.card(parent)
-    let _h: usize = fuiscene.label_heading(card, text_of((&m_su_notes[0 as usize]) as u64))
-    let _n: usize = fuiscene.label_wrap(card, (&setbase.b_sunotes[0 as usize]) as u64, 4)
 }
 
 fn apps_row(parent: usize) {
