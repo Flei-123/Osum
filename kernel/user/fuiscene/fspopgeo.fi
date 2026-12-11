@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Popup menu geometry: row heights, row tops, hit test, card width. Pure functions of the item list (fsbase.S.s_pop_*),
+// the optional head and the compact flag; fspop paints and routes events.
+
+import fuiapp
+import libc.text
+import uikit.uiscale
+import fuiscene.fsbase
+import fuiscene.fscore
+import fuiscene.fspoprow
+
+export { set_row_image, row_image, PAD_PT, SEPARATOR_PT, HEAD_ICON_PT, TEXT_X_ICON_PT, TEXT_X_BARE_PT, ARROW_PT, set_head, clear_head, head_label, head_word_of, set_compact, row_h, head_h, parse, height_now, has_icons, text_x, card_h, row_top, row_at, fit_w }
+
+const HEAD_PT: u64 = 48
+const ROW_PT: u64 = 36
+const ROW_COMPACT_PT: u64 = 28
+const HEADING_PT: u64 = 28
+const SEPARATOR_PT: u64 = 9
+const PAD_PT: u64 = 4
+const TEXT_X_ICON_PT: u64 = 44
+const TEXT_X_BARE_PT: u64 = 16
+const TEXT_PAD_RIGHT_PT: u64 = 20
+const MIN_W_PT: u64 = 200
+const HEAD_ICON_PT: u64 = 40
+const SHORTCUT_GAP_PT: u64 = 24
+const ARROW_PT: u64 = 12
+
+static mut head_text: u64 = 0
+static mut head_word: u64 = 0
+static mut row_compact: u64 = 0
+static mut row_pic: u64 = 0
+
+fn set_row_image(word: u64) {
+    row_pic = word
+}
+
+fn row_image() -> u64 {
+    return row_pic
+}
+
+fn clear_head() {
+    row_pic = 0
+    head_text = 0
+    head_word = 0
+}
+
+fn head_label() -> u64 {
+    return head_text
+}
+
+fn head_word_of() -> u64 {
+    return head_word
+}
+
+fn set_compact(on: bool) {
+    row_compact = 0
+    if on {
+        row_compact = 1
+    }
+}
+
+fn set_head(label: u64, word: u64) {
+    head_text = label
+    head_word = word
+}
+
+fn row_h() -> u64 {
+    if row_compact != 0 {
+        return fscore.sp(ROW_COMPACT_PT)
+    }
+    return fscore.sp(ROW_PT)
+}
+
+fn head_h() -> u64 {
+    if head_text == 0 {
+        return 0
+    }
+    return fscore.sp(HEAD_PT)
+}
+
+fn parse(i: u64) -> u64 {
+    return fspoprow.parse(fsbase.S.s_pop_items, i)
+}
+
+// Height of the row parsed last: section titles are lower than entries.
+fn height_now() -> u64 {
+    if fspoprow.is_heading() {
+        return fscore.sp(HEADING_PT)
+    }
+    return row_h()
+}
+
+fn has_icons() -> bool {
+    var k: u64 = 0
+    while k < fsbase.S.s_pop_n {
+        let _p: u64 = parse(k)
+        if fspoprow.icon() != 0 || fspoprow.has_app_icon() {
+            return true
+        }
+        k = k + 1
+    }
+    return false
+}
+
+fn text_x() -> u64 {
+    if has_icons() {
+        return fscore.sp(TEXT_X_ICON_PT)
+    }
+    return fscore.sp(TEXT_X_BARE_PT)
+}
+
+fn card_h() -> u64 {
+    var total: u64 = fscore.sp(PAD_PT) * 2 + head_h()
+    var k: u64 = 0
+    while k < fsbase.S.s_pop_n {
+        let _p: u64 = parse(k)
+        if fspoprow.is_separator() && k > 0 {
+            total = total + fscore.sp(SEPARATOR_PT)
+        }
+        total = total + height_now()
+        k = k + 1
+    }
+    return total
+}
+
+fn row_top(i: u64) -> u64 {
+    var top: u64 = fscore.sp(PAD_PT) + head_h()
+    var k: u64 = 0
+    while k <= i {
+        let _p: u64 = parse(k)
+        if fspoprow.is_separator() && k > 0 {
+            top = top + fscore.sp(SEPARATOR_PT)
+        }
+        if k < i {
+            top = top + height_now()
+        }
+        k = k + 1
+    }
+    return top
+}
+
+fn row_at(x: u64, y: u64) -> u64 {
+    let side: u64 = fscore.sp(PAD_PT)
+    if x < fsbase.S.s_pop_x + side || x >= fsbase.S.s_pop_x + fsbase.S.s_pop_w - side {
+        return fsbase.NO_SLOT
+    }
+    var k: u64 = 0
+    while k < fsbase.S.s_pop_n {
+        let top: u64 = fsbase.S.s_pop_y + row_top(k)
+        let _l: u64 = parse(k)
+        if y >= top && y < top + height_now() && !fspoprow.is_heading() {
+            return k
+        }
+        k = k + 1
+    }
+    return fsbase.NO_SLOT
+}
+
+fn fit_w(given: u64) -> u64 {
+    var best: u64 = fscore.sp(MIN_W_PT)
+    if given > best {
+        best = given
+    }
+    let tx: u64 = text_x()
+    var k: u64 = 0
+    while k < fsbase.S.s_pop_n {
+        let label: u64 = parse(k)
+        var tw: u64 = fscore.text_width(label, uiscale.px_ui()) + tx + fscore.sp(TEXT_PAD_RIGHT_PT)
+        if fspoprow.shortcut() != 0 {
+            tw = tw + fscore.sp(SHORTCUT_GAP_PT) + fscore.text_width(fspoprow.shortcut(), uiscale.px_ui())
+        }
+        if fspoprow.has_submenu() {
+            tw = tw + fscore.sp(ARROW_PT)
+        }
+        if tw > best {
+            best = tw
+        }
+        k = k + 1
+    }
+    if head_text != 0 {
+        let hw: u64 = fscore.text_width(head_text, uiscale.px_ui()) + fscore.sp(HEAD_ICON_PT + 32)
+        if hw > best {
+            best = hw
+        }
+    }
+    return best
+}
+

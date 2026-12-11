@@ -18,6 +18,8 @@ import msg
 import ctxreg
 import uikit.menuicons
 import jumplist
+import trayctx
+import storeicon
 import taskbar.tbbase
 import lineout
 
@@ -47,15 +49,15 @@ static mut s_jx: [u8; 4] = " x=\0"
 static mut s_jy: [u8; 4] = " y=\0"
 static mut s_jw: [u8; 4] = " w=\0"
 static mut s_jh: [u8; 4] = " h=\0"
+static mut s_jn: [u8; 4] = " n=\0"
+static mut s_jcx: [u8; 5] = " cx=\0"
+static mut s_tray: [u8; 25] = "taskbar: context tray c=\0"
 
 // catalogue keys of the rows
 static mut k_tm: [u8; 17] = "ctx.task_manager\0"
 static mut k_disp: [u8; 12] = "ctx.display\0"
 static mut k_tbset: [u8; 21] = "ctx.taskbar_settings\0"
 static mut k_set: [u8; 13] = "ctx.settings\0"
-static mut k_netset: [u8; 17] = "ctx.net_settings\0"
-static mut k_netdet: [u8; 15] = "ctx.net_detail\0"
-static mut k_sndset: [u8; 19] = "ctx.sound_settings\0"
 
 static mut p_settings: [u8; 14] = "/bin/settings\0"
 static mut a_settings: [u8; 9] = "settings\0"
@@ -74,9 +76,7 @@ fn init() {
     c_inited = 1
     ctxreg.addi(ctxreg.CTX_TASKBAR, (&k_tm[0 as usize]) as u64, ACT_TASKMGR, 0, menuicons.TASK_MANAGER, 0)
     ctxreg.addi(ctxreg.CTX_TASKBAR, (&k_tbset[0 as usize]) as u64, ACT_TASKBAR_SETTINGS, 0, menuicons.SETTINGS, 0)
-    ctxreg.addi(ctxreg.CTX_TRAY_NET, (&k_netset[0 as usize]) as u64, ACT_NET_SETTINGS, 0, menuicons.SETTINGS, 0)
-    ctxreg.addi(ctxreg.CTX_TRAY_NET, (&k_netdet[0 as usize]) as u64, ACT_NET_DETAIL, 0, menuicons.SETTINGS, 0)
-    ctxreg.addi(ctxreg.CTX_TRAY_SOUND, (&k_sndset[0 as usize]) as u64, ACT_SOUND_SETTINGS, 0, menuicons.SETTINGS, 0)
+    trayctx.register()
 }
 
 fn anchor_y() -> u64 {
@@ -105,7 +105,8 @@ fn open_ctx(ctx: u64, arg: u64) -> bool {
     return true
 }
 
-fn open_jump(ctx: u64, arg: u64, app: u64, pinned: bool, running: bool) -> bool {
+// `cx` = screen x of the middle of the icon the menu belongs to: the menu opens centred over it.
+fn open_jump(ctx: u64, arg: u64, app: u64, pinned: bool, running: bool, cx: u64) -> bool {
     init()
     if c_open != 0 {
         let _d: u64 = step()
@@ -116,18 +117,19 @@ fn open_jump(ctx: u64, arg: u64, app: u64, pinned: bool, running: bool) -> bool 
     if n == 0 {
         return false
     }
-    if !uipopmenu.open(hosthead.mouse_x(), anchor_y(), ctxreg.text_nul(), n) {
+    uipopmenu.set_row_image(storeicon.slot_for((&c_app[0 as usize]) as u64))
+    if !uipopmenu.open_centered(cx, anchor_y(), ctxreg.text_nul(), n) {
         return false
     }
     c_ctx = ctx
     c_arg = arg
     c_open = 1
     c_rows = n
-    log_jump(n)
+    log_jump(n, cx)
     return true
 }
 
-fn log_jump(n: u64) {
+fn log_jump(n: u64, cx: u64) {
     let _a: u64 = lineout.add_text((&s_jump[0 as usize]) as u64)
     lineout.add_num(n)
     let _b: u64 = lineout.add_text((&s_jx[0 as usize]) as u64)
@@ -138,17 +140,19 @@ fn log_jump(n: u64) {
     lineout.add_num(uipopmenu.w())
     let _e: u64 = lineout.add_text((&s_jh[0 as usize]) as u64)
     lineout.add_num(uipopmenu.h())
+    let _f: u64 = lineout.add_text((&s_jcx[0 as usize]) as u64)
+    lineout.add_num(cx)
     lineout.end_line()
 }
 
 // pg = 0-based index of the pin
-fn open_pin(pg: u64, app: u64, running: bool) -> bool {
-    return open_jump(ctxreg.CTX_TASKBAR_PIN, pg, app, true, running)
+fn open_pin(pg: u64, app: u64, running: bool, cx: u64) -> bool {
+    return open_jump(ctxreg.CTX_TASKBAR_PIN, pg, app, true, running, cx)
 }
 
 // m = 1-based index of the window button
-fn open_button(m: u64, app: u64, pinned: bool) -> bool {
-    return open_jump(ctxreg.CTX_WINDOW_BTN, m, app, pinned, true)
+fn open_button(m: u64, app: u64, pinned: bool, cx: u64) -> bool {
+    return open_jump(ctxreg.CTX_WINDOW_BTN, m, app, pinned, true, cx)
 }
 
 fn picked_app() -> u64 {
@@ -161,7 +165,23 @@ fn open_empty() -> bool {
 }
 
 fn open_tray(ctx: u64) -> bool {
-    return open_ctx(ctx, 0)
+    if !open_ctx(ctx, 0) {
+        return false
+    }
+    let _a: u64 = lineout.add_text((&s_tray[0 as usize]) as u64)
+    lineout.add_num(ctx)
+    let _b: u64 = lineout.add_text((&s_jx[0 as usize]) as u64)
+    lineout.add_num(uipopmenu.x())
+    let _c: u64 = lineout.add_text((&s_jy[0 as usize]) as u64)
+    lineout.add_num(uipopmenu.y())
+    let _d: u64 = lineout.add_text((&s_jw[0 as usize]) as u64)
+    lineout.add_num(uipopmenu.w())
+    let _e: u64 = lineout.add_text((&s_jh[0 as usize]) as u64)
+    lineout.add_num(uipopmenu.h())
+    let _g: u64 = lineout.add_text((&s_jn[0 as usize]) as u64)
+    lineout.add_num(c_rows)
+    lineout.end_line()
+    return true
 }
 
 fn rows() -> u64 {
@@ -242,9 +262,21 @@ fn run_common(act: u64) -> bool {
         open_settings((&a_page20[0 as usize]) as u64)
         return true
     }
+    if act >= trayctx.ACT_FIRST && act <= trayctx.ACT_LAST {
+        return run_tray(act)
+    }
     if ctxreg.is_ext(act) {
         let _e: u64 = ctxreg.run_ext(act)
         return true
     }
     return false
+}
+
+fn run_tray(act: u64) -> bool {
+    let page: u64 = trayctx.page_arg(act)
+    if page != 0 {
+        open_settings(page)
+        return true
+    }
+    return trayctx.run_toggle(act)
 }
