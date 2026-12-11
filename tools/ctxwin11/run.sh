@@ -24,7 +24,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer netview taskmgr nedit sh echo ls cat ps uname date df mkdir rm cp mv grep head tail wc find du chmod id whoami touch true false sleep kill sort uniq"
 printf '/data\n/etc\n' > "$TMPD/explorer.list"
-export EH_ETC_EXTRA="/var/recent/explorer.list=$TMPD/explorer.list@0644"
+export EH_ETC_EXTRA="/var/ /var/recent/ /var/recent/explorer.list=$TMPD/explorer.list@0644"
 
 cat > "$TMPD/dreh.txt" <<'EOT'
 warteauf 'taskbar: steht|taskbar: geom' || 120
