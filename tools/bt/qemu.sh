@@ -160,6 +160,7 @@ for c in $CASES; do
         grep -aq 'bt: encryption on via stk' "$T/bth2.gadget" && ok "bth2: link encrypted with the stk" || bad "bth2: no stk encryption"
         chk bth2 "bond stored" 'bt: ble bonded'
         chk bth2 "hid ready" 'bt: ble hid ready k='
+        chk bth2 "acl counters: tx ok, no tx failure, rx seen" 'bleacl [1-9][0-9]* 0 0 [1-9]'
         grep -aq 'btperi: notifications enabled handle 10' "$T/bth2.gadget" && ok "bth2: notifications switched on" || bad "bth2: notifications"
         chk bth2 "ble session active" 'blestate 5'
         chk bth2 "one bond" 'bonds 1'
