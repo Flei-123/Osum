@@ -9,7 +9,7 @@
     --brief <file>:<oktette>
     --einmal
     --drop-handshakes <n>   reset the first n TCP connections before any TLS byte (flaky network)
-    --abort-times <n>       --abbruch cuts a file only the first n times it is requested
+    --abort-times <n>       --abbruch/--kurz cut a file only the first n times it is requested
 """
 import http.server
 import os
@@ -98,6 +98,16 @@ class Hand(http.server.BaseHTTPRequestHandler):
         except Exception:
             pass
 
+    def _first_hits_only(self, name, kind, cut_at, total):
+        """With --abort-times n a cut applies to the first n requests of a file; later ones pass."""
+        if cut_at is None or ABORT_TIMES is None or cut_at >= total:
+            return cut_at
+        hits = ABORTED.get((name, kind), 0)
+        if hits >= ABORT_TIMES:
+            return None
+        ABORTED[(name, kind)] = hits + 1
+        return cut_at
+
     def do_HEAD(self):
         self.do_GET(only_header=True)
 
@@ -138,11 +148,7 @@ class Hand(http.server.BaseHTTPRequestHandler):
 
         len_2 = gesamt - von
         limit = ABBRUCH.get(name, ABBRUCH.get(os.path.basename(name)))
-        if limit is not None and ABORT_TIMES is not None:
-            if ABORTED.get(name, 0) >= ABORT_TIMES:
-                limit = None
-            elif limit < gesamt:
-                ABORTED[name] = ABORTED.get(name, 0) + 1
+        limit = self._first_hits_only(name, "abbruch", limit, gesamt)
         self.send_response(206 if part else 200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len_2))
@@ -156,6 +162,7 @@ class Hand(http.server.BaseHTTPRequestHandler):
 
         geschrieben = 0
         kgrenze = SHORT.get(name, SHORT.get(os.path.basename(name)))
+        kgrenze = self._first_hits_only(name, "kurz", kgrenze, gesamt)
         with open(file_2, "rb") as f:
             f.seek(von)
             while geschrieben < len_2:
