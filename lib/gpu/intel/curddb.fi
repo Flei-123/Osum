@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Gen11+ hardware cursor buffer plan: a DDB range cut from the end of plane 1's firmware range plus the level 0
+// watermark of the 64x64 ARGB cursor. Port of the i915 rules (skl_watermark.c: skl_cursor_allocation,
+// skl_wm_method1/2, skl_compute_plane_wm, skl_ddb_entry_write) for ONE active pipe. Pure planner: the caller
+// writes the registers, plane 1 first and one vblank later the cursor range, because the old and the new copy of
+// a range must never be scanned out together.
+import gpu.intel.regs
+import gpu.intel.dispmap
+import gpu.intel.hwcursor
+import gpu.intel.bits
+
+export {
+    plan, new_plane_raw, cursor_raw, cursor_wm0_raw, cursor_blocks, latency_us, single_pipe, write_ok,
+    D_OK, D_NO_PIPE, D_MMIO_DEAD, D_HAVE_DDB, D_PLANE_RANGE, D_NO_WM0, D_WM_LEVELS, D_TIMING, D_CURSOR_WM, D_PIPES
+}
+
+const D_OK: u64 = 0
+const D_NO_PIPE: u64 = 1
+const D_MMIO_DEAD: u64 = 2
+// The cursor already owns a range (HP firmware): nothing to allocate.
+const D_HAVE_DDB: u64 = 3
+const D_PLANE_RANGE: u64 = 4
+const D_NO_WM0: u64 = 5
+const D_WM_LEVELS: u64 = 6
+const D_TIMING: u64 = 7
+const D_CURSOR_WM: u64 = 8
+const D_PIPES: u64 = 9
+
+const WM_LEVELS: u64 = 8
+const WM_EN: u64 = 0x80000000
+const WM_LINES_SHIFT: u64 = 14
+const WM_LINES_MASK: u64 = 0x1fff
+const WM_BLOCKS_MASK: u64 = 0xfff
+// Level 0 lines above this are rejected by i915 on display version < 13 (skl_wm_max_lines).
+const WM_MAX_LINES: u64 = 31
+// Linux PLANE_BUF_START_MASK 11:0 / PLANE_BUF_END_MASK 27:16 (hwcursor.fi decodes one bit wider, same for values below 4096).
+const DDB_FIELD_MASK: u64 = 0xfff
+const DDB_END_SHIFT: u64 = 16
+// i915: max(num_active == 1 ? 32 : 8, min_ddb_alloc); 32 blocks of 512 B hold the whole 64x64x4 buffer.
+const CURSOR_BLOCKS: u64 = 32
+const BLOCK_BYTES: u64 = 512
+const CURSOR_BYTES_PER_LINE: u64 = 256
+const CURSOR_CPP: u64 = 4
+const FIX_SHIFT: u64 = 16
+const FIX_ONE: u64 = 0x10000
+const KHZ_PER_US_DEN: u64 = 1000
+const PIPE_STRIDE: u64 = 0x1000
+
+static mut g_plane_raw: u64 = 0
+static mut g_cursor_raw: u64 = 0
+static mut g_wm0_raw: u64 = 0
+static mut g_latency_us: u64 = 0
+
+fn new_plane_raw() -> u64 {
+    return g_plane_raw
+}
+
+fn cursor_raw() -> u64 {
+    return g_cursor_raw
+}
+
+fn cursor_wm0_raw() -> u64 {
+    return g_wm0_raw
+}
+
+fn cursor_blocks() -> u64 {
+    return CURSOR_BLOCKS
+}
+
+fn latency_us() -> u64 {
+    return g_latency_us
+}
+
+fn ceil_div(a: u64, d: u64) -> u64 {
+    return (a + d - 1) / d
+}
+
+// i915 skl_wm_method1: bytes the pipe drains during the latency, +1 block on display version >= 10.
+fn method1_fix(pclk_khz: u64, latency: u64) -> u64 {
+    let num: u64 = latency * pclk_khz * CURSOR_CPP
+    let den: u64 = KHZ_PER_US_DEN * BLOCK_BYTES
+    return ceil_div(num << FIX_SHIFT, den) + FIX_ONE
+}
+
+// i915 skl_wm_method2: whole lines scanned during the latency times the blocks of one cursor line.
+fn method2_lines(pclk_khz: u64, htotal: u64, latency: u64) -> u64 {
+    return ceil_div(latency * pclk_khz, htotal * KHZ_PER_US_DEN)
+}
+
+fn blocks_per_line() -> u64 {
+    return ceil_div(CURSOR_BYTES_PER_LINE, BLOCK_BYTES) + 1
+}
+
+// Level 0 value for one latency: EN | lines << 14 | blocks, or 0 when i915 would reject the level
+// (lines above the maximum, or more blocks than the cursor range holds).
+fn wm0_for_latency(pclk_khz: u64, htotal: u64, latency: u64) -> u64 {
+    let bpl: u64 = blocks_per_line()
+    let linetime_us: u64 = ceil_div(htotal * KHZ_PER_US_DEN, pclk_khz)
+    let lines2: u64 = method2_lines(pclk_khz, htotal, latency)
+    let m1: u64 = method1_fix(pclk_khz, latency)
+    var selected: u64 = m1
+    if latency >= linetime_us {
+        selected = lines2 * bpl * FIX_ONE
+    }
+    var blocks: u64 = ceil_div(selected, FIX_ONE) + 1
+    if blocks < bpl {
+        blocks = bpl
+    }
+    let lines: u64 = ceil_div(selected, bpl * FIX_ONE)
+    let min_ddb: u64 = blocks + ceil_div(blocks, 10)
+    if lines > WM_MAX_LINES || min_ddb > CURSOR_BLOCKS {
+        return 0
+    }
+    return WM_EN | (lines << WM_LINES_SHIFT) | blocks
+}
+
+fn wm_blocks(raw: u64) -> u64 {
+    return raw & WM_BLOCKS_MASK
+}
+
+fn wm_lines(raw: u64) -> u64 {
+    return (raw >> WM_LINES_SHIFT) & WM_LINES_MASK
+}
+
+// An enabled plane 1 level needs blocks + 10 % (display version >= 11) inside the shrunk range.
+fn levels_fit(rd: fn(u64) -> u64, new_blocks: u64) -> bool {
+    var level: u64 = 0
+    while level < WM_LEVELS {
+        let raw: u64 = rd(dispmap.plane_wm(level))
+        if (raw & WM_EN) != 0 {
+            let need: u64 = wm_blocks(raw) + ceil_div(wm_blocks(raw), 10)
+            if need > new_blocks {
+                return false
+            }
+        }
+        level = level + 1
+    }
+    return true
+}
+
+// Pipes with the transcoder enabled; the cursor size above is the single-pipe value.
+fn single_pipe(rd: fn(u64) -> u64) -> bool {
+    var lit: u64 = 0
+    var p: u64 = 0
+    while p < dispmap.PIPE_COUNT {
+        let v: u64 = rd(regs.PIPECONF_A + p * PIPE_STRIDE)
+        if v != regs.MMIO_DEAD && (v & bits.ENABLE) != 0 {
+            lit = lit + 1
+        }
+        p = p + 1
+    }
+    return lit == 1
+}
+
+// The firmware gave plane 1 a level 0 of `lines` lines; the largest latency that still rounds to that many lines
+// is the one the firmware used. There is no pcode mailbox in the driver to read the real memory latency.
+fn calibrate_latency(plane_wm0: u64, pclk_khz: u64, htotal: u64) -> u64 {
+    let lines: u64 = wm_lines(plane_wm0)
+    return lines * htotal * KHZ_PER_US_DEN / pclk_khz
+}
+
+fn encode_range(start: u64, end_excl: u64) -> u64 {
+    return ((end_excl - 1) << DDB_END_SHIFT) | start
+}
+
+// Reads plane 1 / cursor state and fills the plan (new plane 1 range, cursor range, cursor level 0).
+fn plan(rd: fn(u64) -> u64, pclk_khz: u64, htotal: u64) -> u64 {
+    if !dispmap.active() {
+        return D_NO_PIPE
+    }
+    let plane_raw: u64 = rd(dispmap.plane_buf_cfg())
+    let cur_raw: u64 = rd(dispmap.cur_buf_cfg())
+    let wm0: u64 = rd(dispmap.plane_wm(0))
+    if plane_raw == regs.MMIO_DEAD || cur_raw == regs.MMIO_DEAD || wm0 == regs.MMIO_DEAD {
+        return D_MMIO_DEAD
+    }
+    if hwcursor.ddb_blocks(cur_raw) != 0 {
+        return D_HAVE_DDB
+    }
+    if pclk_khz == 0 || htotal == 0 {
+        return D_TIMING
+    }
+    if !single_pipe(rd) {
+        return D_PIPES
+    }
+    let start: u64 = plane_raw & DDB_FIELD_MASK
+    let blocks: u64 = hwcursor.ddb_blocks(plane_raw)
+    if blocks <= CURSOR_BLOCKS {
+        return D_PLANE_RANGE
+    }
+    let new_blocks: u64 = blocks - CURSOR_BLOCKS
+    if !levels_fit(rd, new_blocks) {
+        return D_WM_LEVELS
+    }
+    if (wm0 & WM_EN) == 0 || wm_lines(wm0) == 0 {
+        return D_NO_WM0
+    }
+    g_latency_us = calibrate_latency(wm0, pclk_khz, htotal)
+    let cursor_wm: u64 = wm0_for_latency(pclk_khz, htotal, g_latency_us)
+    if g_latency_us == 0 || cursor_wm == 0 {
+        return D_CURSOR_WM
+    }
+    let end_excl: u64 = start + blocks
+    g_plane_raw = encode_range(start, end_excl - CURSOR_BLOCKS)
+    g_cursor_raw = encode_range(end_excl - CURSOR_BLOCKS, end_excl)
+    g_wm0_raw = cursor_wm
+    return D_OK
+}
+
+fn write_ok(off: u64) -> bool {
+    if !dispmap.active() {
+        return false
+    }
+    return off == dispmap.plane_buf_cfg() || off == dispmap.cur_buf_cfg() || off == dispmap.cur_wm(0)
+}
