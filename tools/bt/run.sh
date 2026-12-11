@@ -10,9 +10,9 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.realtek\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nimport bt.smpsc\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.realtek\nimport bt.rtlpatch\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nimport bt.smpsc\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_sc oracle_intel oracle_intelwsp oracle_realtek oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp oracle_crowd; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_sc oracle_intel oracle_intelwsp oracle_realtek oracle_rtlpatch oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp oracle_crowd; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -140,6 +140,11 @@ mutate av_sbc_join sbchdr 's/sample_bits = blocks \* bp + sb/sample_bits = block
 mutate rtl_end     realtek 's/return idx | INDEX_END/return idx/' oracle_realtek
 mutate rtl_wrap    realtek 's/% INDEX_WRAP_AT + 1/% INDEX_WRAP_AT/' oracle_realtek
 mutate rtl_frag    realtek 's/const FRAG_LEN: u64 = 252/const FRAG_LEN: u64 = 250/' oracle_realtek
+mutate rtp_ties    rtlpatch 's/sub_prio\[at as usize\] < prio/sub_prio[at as usize] <= prio/' oracle_rtlpatch
+mutate rtp_eco     rtlpatch 's/eco == rom_version + 1/eco == rom_version/' oracle_rtlpatch
+mutate rtp_key     rtlpatch 's/|| sec_key == key_id/|| true/' oracle_rtlpatch
+mutate rtp_keyzero rtlpatch 's/opcode == SEC_SECURITY \&\& key_id != 0/opcode == SEC_SECURITY/' oracle_rtlpatch
+mutate rtp_cut     rtlpatch 's/const TAIL_CUT: u64 = 7/const TAIL_CUT: u64 = 4/' oracle_rtlpatch
 mutate rtl_rev     realtek 's/hci_rev == REV_8852B \&\& hci_ver == VER_8852AB/hci_rev == REV_8852B/' oracle_realtek
 printf '\nBT: %d ok, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]

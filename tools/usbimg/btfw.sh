@@ -5,11 +5,11 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 CACHE="${1:-${BT_FW_DIR:-/root/fw-cache/bt}}"
-DEST=/lib/firmware/intel
-while IFS=$'\t' read -r name pin _; do
+while IFS=$'\t' read -r name pin path; do
     [ -n "$name" ] || continue
     file="$CACHE/$name"
     [ -r "$file" ] || { echo "btfw: $name not in $CACHE" >&2; continue; }
     [ "$(sha256sum "$file" | cut -d' ' -f1)" = "$pin" ] || { echo "btfw: $name does not match its pin" >&2; continue; }
-    echo "$DEST/$name=$file"
+    # the linux-firmware path (intel/..., rtl_bt/...) is also the path below /lib/firmware
+    echo "/lib/firmware/$path=$file"
 done < "$HERE/btfw.tsv"

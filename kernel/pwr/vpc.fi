@@ -1,0 +1,257 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/vpc.fi -- Lenovo IdeaPad/ThinkBook hotkey device `VPC2004` (Linux ideapad-laptop.c, ideapad_acpi_notify).
+//
+// Chain: EC query `_Qxx` -> `Notify(VPC0, 0x80)` -> this module asks the EC firmware what happened through the
+// `VPCW`/`VPCR` mailbox of the device (VCMD/VDAT EC registers) -> one event per set bit of the 16-bit VPC1|VPC2<<8 word.
+// Caller: `acpi/acpiev.fi` (discovery by _HID, Notify attribution). Gate: `tools/vpclenovo/run.sh`.
+
+profile kernel
+
+import serial
+import sched.time
+import libc.regio
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+import pwr.blchain
+import pwr.hotkeys
+
+export {
+    attach, present, node, on_notify, take_key, pending, events, last_bit,
+    NOTIFY_CHANGED, K_NONE, K_VIDEOMODE, K_CAMERA, K_MICMUTE, K_F16, K_WLAN, K_TOUCHPAD, K_RFKILL, K_NOVO
+}
+
+const NOTIFY_CHANGED: u64 = 0x80
+
+// EC mailbox commands (ideapad-laptop.c enum, VPCCMD_*).
+const CMD_R_VPC1: u64 = 0x10
+const CMD_R_BL_MAX: u64 = 0x11
+const CMD_R_BL: u64 = 0x12
+const CMD_R_VPC2: u64 = 0x1A
+const CMD_R_TOUCHPAD: u64 = 0x1B
+const CMD_R_RF: u64 = 0x23
+
+// Bits of the 16-bit event word.
+const BIT_VIDEOMODE: u64 = 6
+const BIT_CAMERA: u64 = 7
+const BIT_MICMUTE: u64 = 8
+const BIT_RFKILL: u64 = 9
+const BIT_F16: u64 = 11
+const BIT_WLAN: u64 = 13
+const BIT_TOUCHPAD: u64 = 5
+const BIT_BRIGHTNESS: u64 = 4
+const BIT_NOVO: u64 = 3
+const WORD_BITS: u64 = 16
+
+// Key identifiers handed to consumers (take_key); the Linux keymap uses the bit number, so do we.
+const K_NONE: u64 = 0
+const K_VIDEOMODE: u64 = BIT_VIDEOMODE
+const K_CAMERA: u64 = BIT_CAMERA
+const K_MICMUTE: u64 = BIT_MICMUTE
+const K_RFKILL: u64 = BIT_RFKILL
+const K_F16: u64 = BIT_F16
+const K_WLAN: u64 = BIT_WLAN
+const K_TOUCHPAD: u64 = BIT_TOUCHPAD
+const K_NOVO: u64 = BIT_NOVO
+
+// The firmware answers within a few ms; ideapad-laptop waits up to 100 ms too.
+const POLL_TRIES: u64 = 200
+const POLL_GAP_NS: u64 = 500000
+const QUEUE: u64 = 8
+const FALLBACK_BL_MAX: u64 = 11
+
+static mut vpc_node: u64 = 0
+static mut have_node: bool = false
+static mut q_keys: [u64; 8] = [0 as u64; 8]
+static mut q_put: u64 = 0
+static mut q_get: u64 = 0
+static mut n_events: u64 = 0
+static mut n_last_bit: u64 = 0xFFFF
+
+fn attach(n: u64) {
+    vpc_node = n
+    have_node = n != amlns.NONE
+}
+
+fn present() -> bool {
+    return have_node
+}
+
+fn node() -> u64 {
+    if !have_node {
+        return amlns.NONE
+    }
+    return vpc_node
+}
+
+fn events() -> u64 {
+    return n_events
+}
+
+fn last_bit() -> u64 {
+    return n_last_bit
+}
+
+fn pending() -> u64 {
+    return q_put - q_get
+}
+
+fn take_key() -> u64 {
+    if q_get == q_put {
+        return K_NONE
+    }
+    let k: u64 = q_keys[(q_get % QUEUE) as usize]
+    q_get = q_get + 1
+    return k
+}
+
+fn push_key(k: u64) {
+    // A full queue drops the newest key: a consumer that is that far behind has lost the moment anyway.
+    if q_put - q_get >= QUEUE {
+        return
+    }
+    q_keys[(q_put % QUEUE) as usize] = k
+    q_put = q_put + 1
+}
+
+fn method(state: u64, name: u64) -> u64 {
+    return amlns.child(state, vpc_node, amlns.seg_of(name))
+}
+
+fn wait_ns(state: u64, ns: u64) {
+    let t0: u64 = time.mono_ns(state)
+    while time.mono_ns(state) -% t0 < ns {
+    }
+}
+
+// VPCW(arg0, arg1) with two integer arguments.
+fn call_w(state: u64, a0: u64, a1: u64) -> bool {
+    var w_vpcw: [u8; 5] = "VPCW\0"
+    var args: [u64; 6] = [0 as u64; 6]
+    var dst: [u64; 3] = [0 as u64; 3]
+    amlobj.oint((&args[0]) as u64, a0)
+    amlobj.oint((&args[3]) as u64, a1)
+    return aml.eval_node_args(state, method(state, (&w_vpcw[0]) as u64), 2, (&args[0]) as u64, (&dst[0]) as u64)
+}
+
+// VPCR(which): 1 = VCMD (0 once the firmware is done), 0 = VDAT (the answer).
+fn call_r(state: u64, which: u64, out: u64) -> bool {
+    var w_vpcr: [u8; 5] = "VPCR\0"
+    var arg: [u64; 3] = [0 as u64; 3]
+    var dst: [u64; 3] = [0 as u64; 3]
+    amlobj.oint((&arg[0]) as u64, which)
+    if !aml.eval_node_arg(state, method(state, (&w_vpcr[0]) as u64), (&arg[0]) as u64, (&dst[0]) as u64) {
+        return false
+    }
+    if regio.read64((&dst[0]) as u64) != amlobj.OT_INT {
+        return false
+    }
+    regio.write64(out, amlobj.to_int((&dst[0]) as u64) & 0xFF)
+    return true
+}
+
+// Linux read_ec_data(): write the command, wait for VCMD to read 0, take VDAT.
+fn read_ec(state: u64, cmd: u64, out: u64) -> bool {
+    if !call_w(state, 1, cmd) {
+        return false
+    }
+    var busy: [u64; 1] = [1 as u64; 1]
+    var tries: u64 = 0
+    while busy[0] != 0 && tries < POLL_TRIES {
+        if !call_r(state, 1, (&busy[0]) as u64) {
+            return false
+        }
+        if busy[0] != 0 {
+            wait_ns(state, POLL_GAP_NS)
+        }
+        tries = tries + 1
+    }
+    if busy[0] != 0 {
+        return false
+    }
+    return call_r(state, 0, out)
+}
+
+fn say(bit: u64, val: u64) {
+    var s_p: [u8; 6] = "vpc: \0"
+    var s_w: [u8; 4] = "bit\0"
+    var s_v: [u8; 6] = " val=\0"
+    serial.puts((&s_p[0]) as u64)
+    serial.puts((&s_w[0]) as u64)
+    serial.dec(bit)
+    serial.puts((&s_v[0]) as u64)
+    serial.dec(val)
+    serial.nl()
+}
+
+// Bit 4: the firmware changed the panel level; mirror it into the backlight chain.
+fn sync_brightness(state: u64) -> u64 {
+    var level: [u64; 1] = [0 as u64; 1]
+    var top: [u64; 1] = [0 as u64; 1]
+    if !read_ec(state, CMD_R_BL, (&level[0]) as u64) {
+        return 0xFFFF
+    }
+    if !read_ec(state, CMD_R_BL_MAX, (&top[0]) as u64) || top[0] == 0 {
+        top[0] = FALLBACK_BL_MAX
+    }
+    if level[0] > top[0] {
+        level[0] = top[0]
+    }
+    let _src: u64 = blchain.set_percent(state, level[0] * 100 / top[0])
+    return level[0]
+}
+
+// One set bit -> one event. Returns the value shown in the log line.
+fn dispatch_bit(state: u64, bit: u64) -> u64 {
+    var v: [u64; 1] = [0 as u64; 1]
+    if bit == BIT_BRIGHTNESS {
+        return sync_brightness(state)
+    }
+    if bit == BIT_TOUCHPAD {
+        if !read_ec(state, CMD_R_TOUCHPAD, (&v[0]) as u64) {
+            return 0xFFFF
+        }
+        push_key(K_TOUCHPAD)
+        return v[0]
+    }
+    if bit == BIT_RFKILL {
+        if !read_ec(state, CMD_R_RF, (&v[0]) as u64) {
+            return 0xFFFF
+        }
+        push_key(K_RFKILL)
+        return v[0]
+    }
+    if bit == BIT_VIDEOMODE || bit == BIT_CAMERA || bit == BIT_MICMUTE || bit == BIT_F16 || bit == BIT_WLAN || bit == BIT_NOVO {
+        push_key(bit)
+        return 0
+    }
+    return 0xFFFF
+}
+
+// `Notify(VPC0, 0x80)`: read VPC1 and VPC2, walk the set bits.
+fn on_notify(state: u64, code: u64) -> bool {
+    if !have_node || code != NOTIFY_CHANGED {
+        return false
+    }
+    var lo: [u64; 1] = [0 as u64; 1]
+    var hi: [u64; 1] = [0 as u64; 1]
+    if !read_ec(state, CMD_R_VPC1, (&lo[0]) as u64) || !read_ec(state, CMD_R_VPC2, (&hi[0]) as u64) {
+        var s_f: [u8; 18] = "vpc: read failed\0\0"
+        serial.puts((&s_f[0]) as u64)
+        serial.nl()
+        return true
+    }
+    let word: u64 = (hi[0] << 8) | lo[0]
+    var bit: u64 = 0
+    while bit < WORD_BITS {
+        if ((word >> bit) & 1) != 0 {
+            let val: u64 = dispatch_bit(state, bit)
+            n_events = n_events + 1
+            n_last_bit = bit
+            hotkeys.note(hotkeys.KIND_VPC, hotkeys.ACT_KEY, bit)
+            say(bit, val)
+        }
+        bit = bit + 1
+    }
+    return true
+}
