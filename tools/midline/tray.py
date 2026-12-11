@@ -40,7 +40,8 @@ def main():
     text = open(serial, "rb").read().decode("latin-1")
     geom = re.search(r"taskbar: geom edge=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text)
     width, pix = load(shot)
-    bar_mid = int(geom.group(2)) + int(geom.group(4)) / 2.0
+    bar_x, bar_y = int(geom.group(1)), int(geom.group(2))
+    bar_mid = bar_y + int(geom.group(4)) / 2.0
     worst = 0.0
     seen = {}
     for m in re.finditer(r"taskbar: field (\w+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text):
@@ -48,6 +49,8 @@ def main():
     for name, (x, y, w, h) in sorted(seen.items()):
         if w == 0 or h == 0 or name == "apps":
             continue
+        # Field rectangles are bar-local, the picture is in screen coordinates.
+        x, y = bar_x + x, bar_y + y
         rows = ink_rows(width, pix, x, y, w, h)
         if not rows:
             print("%s none" % name)
