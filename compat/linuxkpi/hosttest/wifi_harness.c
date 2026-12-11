@@ -634,6 +634,26 @@ static void rx_fcs_checks(struct ieee80211_hw *hw)
 	check(rx_through_shim(hw, FRAME_BYTES, RX_FLAG_FAILED_PLCP_CRC) == 0, "rx: frame with failed PLCP dropped");
 }
 
+/* True when a status report carrying `info_flags` reaches the stack as acked. */
+static bool tx_status_acked(struct ieee80211_hw *hw, u32 info_flags)
+{
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u32 before = tx_acked;
+
+	if (!skb)
+		return false;
+	skb_put(skb, FRAME_BYTES);
+	IEEE80211_SKB_CB(skb)->flags = info_flags;
+	ieee80211_tx_status_skb(hw, skb);
+	return tx_acked != before;
+}
+
+static void tx_status_checks(struct ieee80211_hw *hw)
+{
+	check(tx_status_acked(hw, IEEE80211_TX_STAT_ACK), "tx status: the driver's ACK flag is reported as acked");
+	check(!tx_status_acked(hw, 0), "tx status: a frame without the ACK flag is reported as not acked");
+}
+
 static void upcall_paths(struct ieee80211_hw *hw)
 {
 	struct cfg80211_scan_info info = { false };
@@ -669,6 +689,7 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	ieee80211_rx_napi(hw, NULL, skb, NULL);
 	check(rx_seen > 0, "rx upcall delivered");
 	rx_fcs_checks(hw);
+	tx_status_checks(hw);
 }
 
 static void skb_pool(void)

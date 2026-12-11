@@ -109,7 +109,9 @@ void ieee80211_tx_status_skb(struct ieee80211_hw *hw, struct sk_buff *skb)
 		kfree_skb(skb);
 		return;
 	}
-	w->upcalls.tx_status(w->upcall_ctx, skb, true);
+	/* Like mac80211, a failed transmission is reported by leaving IEEE80211_TX_STAT_ACK unset: rtw89 calls this
+	 * function for every completed frame, acked or not (pci.c rtw89_pci_tx_status). */
+	w->upcalls.tx_status(w->upcall_ctx, skb, (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_STAT_ACK) != 0);
 }
 
 void ieee80211_free_txskb(struct ieee80211_hw *hw, struct sk_buff *skb)

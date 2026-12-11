@@ -160,6 +160,7 @@ wmutant prepareguard wifi_dispatch.c "if (scan_prepare_hook && !w->state.chanctx
 wmutant only24ghz wifi_dispatch.c "NL80211_BAND_2GHZ, NL80211_BAND_5GHZ };" "NL80211_BAND_2GHZ };"
 wmutant nofcsstrip wifi_upcall.c "skb_trim(skb, skb->len - LKPI_WIFI_FCS_LEN);" "(void)skb;"
 wmutant crcpass wifi_upcall.c "(IEEE80211_SKB_RXCB(skb)->flag & (RX_FLAG_FAILED_FCS_CRC | RX_FLAG_FAILED_PLCP_CRC)) != 0" "0"
+wmutant ackalways wifi_upcall.c "(IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_STAT_ACK) != 0" "1"
 wmutant norxstrip wifi_upcall.c "out[1] &= ~(u8)(IEEE80211_FCTL_PROTECTED >> 8);" "(void)out;"
 echo "LKPI80211: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
