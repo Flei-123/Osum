@@ -906,13 +906,16 @@ if [ "${#WLAN_FW_ARGS[@]}" -gt 0 ]; then
 else
     sagen "wlan fw     not bundled (file or SHA pin missing, or plain public image)"
 fi
-# Intel Bluetooth firmware (AX201 and friends): pinned files from tools/usbimg/btfw.tsv, test and universal sticks. Cache: tools/bt/fetchfw.sh.
+# Bluetooth firmware (Intel AX201 and friends, Realtek RTL8852BU): pinned files from tools/usbimg/btfw.tsv, test and universal sticks. Cache: tools/bt/fetchfw.sh.
 if [ "$IMAGE_PROFILE" != public ] || [ "$UNIVERSAL" = 1 ]; then
     mapfile -t BT_FW_ARGS < <(bash tools/usbimg/btfw.sh)
     if [ "${#BT_FW_ARGS[@]}" -gt 0 ]; then
-        [ "${FW_DIRS_DONE:-0}" = 1 ] || ARGS+=(/lib/firmware/ /lib/firmware/intel/)
+        [ "${FW_DIRS_DONE:-0}" = 1 ] || ARGS+=(/lib/firmware/)
+        # mkfs creates no parent directories: every pinned file's linux-firmware directory (intel/, rtl_bt/) must come first.
+        # A directory that is already there is left alone (python and firn mkfs both).
+        for fw_arg in "${BT_FW_ARGS[@]}"; do ARGS+=("$(dirname "${fw_arg%%=*}")/"); done
         ARGS+=("${BT_FW_ARGS[@]}")
-        sagen "bt fw       ${#BT_FW_ARGS[@]} pinned Intel Bluetooth firmware file(s) to /lib/firmware/intel/"
+        sagen "bt fw       ${#BT_FW_ARGS[@]} pinned Bluetooth firmware file(s) below /lib/firmware/"
     else
         sagen "bt fw       not bundled (no pinned file in the cache)"
     fi

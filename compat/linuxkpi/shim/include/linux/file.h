@@ -13,4 +13,7 @@ struct fd { unsigned long word; };
 struct fd fdget(unsigned int fd);
 void fdput(struct fd f);
 #define fd_file(f) ((struct file *)((f).word & ~3UL))
+#include <linux/cleanup.h>
+#define fd_empty(f) (!fd_file(f))
+DEFINE_CLASS(fd, struct fd, fdput(_T), fdget(fd), int fd)
 #endif

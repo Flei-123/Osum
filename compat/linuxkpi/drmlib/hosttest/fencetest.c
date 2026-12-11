@@ -11,6 +11,11 @@ struct task_struct *current = &fake_task;
 static void (*on_sleep)(void);
 static int pending_signals;
 
+void drmtest_on_sleep(void (*fn)(void))
+{
+	on_sleep = fn;
+}
+
 long schedule_timeout(long timeout)
 {
 	if (on_sleep) {
@@ -40,8 +45,6 @@ ktime_t ktime_get(void)
 
 	return ++now;
 }
-
-void synchronize_rcu(void) { }
 
 void seq_printf(struct seq_file *m, const char *fmt, ...)
 {

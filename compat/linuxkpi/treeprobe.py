@@ -65,19 +65,26 @@ def nm_names(path, undefined):
     return names
 
 
-def closure(cc, flags, tree, ok_units, shim_objs):
+def closure(cc, flags, tree, ok_units, shim_objs, jobs):
     work = tempfile.mkdtemp(prefix="lkpi-obj-")
-    undef, defined = set(), set()
-    users = {}
-    for unit in ok_units:
+
+    def scan(unit):
         obj = os.path.join(work, unit.replace("/", "_") + ".o")
         rc, _ = compile_unit(cc, flags, tree, unit, [], obj)
-        if rc == 0:
-            names = nm_names(obj, True)
-            for name in names:
-                users.setdefault(name, []).append(unit)
-            undef |= names
-            defined |= nm_names(obj, False)
+        return (unit, nm_names(obj, True), nm_names(obj, False)) if rc == 0 else (unit, None, None)
+
+    # One compile per unit: serial it is the longest phase of a full amdgpu run (869 units).
+    with ThreadPoolExecutor(jobs) as pool:
+        scanned = list(pool.map(scan, ok_units))
+    undef, defined = set(), set()
+    users = {}
+    for unit, names, defs in scanned:
+        if names is None:
+            continue
+        for name in names:
+            users.setdefault(name, []).append(unit)
+        undef |= names
+        defined |= defs
     provided = set()
     for obj in shim_objs:
         provided |= nm_names(obj, False)
@@ -105,7 +112,7 @@ def main():
         per_unit[unit] = {"state": state, "header": header, "errors": errors}
     ok_units = [u for u in units if per_unit[u]["state"] == "ok"]
     headers = discover_headers(args.cc, args.flag, args.tree, units, args.jobs)
-    undefined, undefined_by = closure(args.cc, args.flag, args.tree, ok_units, args.shim_obj)
+    undefined, undefined_by = closure(args.cc, args.flag, args.tree, ok_units, args.shim_obj, args.jobs)
     report = {"units": len(units), "units_ok": len(ok_units), "headers_missing": headers,
               "undefined": undefined, "undefined_by": undefined_by, "complete": len(ok_units) == len(units), "per_unit": per_unit}
     json.dump(report, open(args.json, "w"), indent=1, sort_keys=True)

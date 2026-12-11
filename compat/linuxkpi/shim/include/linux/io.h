@@ -126,12 +126,25 @@ struct resource {
 	resource_size_t end;
 	const char *name;
 	unsigned long flags;
+	unsigned long desc;
 	struct resource *parent, *sibling, *child;
 };
 
 #define IORESOURCE_IO 0x00000100UL
 #define IORESOURCE_MEM 0x00000200UL
 #define IORESOURCE_PREFETCH 0x00002000UL
+#define IORESOURCE_MEM_64 0x00100000UL
+#ifndef IORESOURCE_IRQ
+#define IORESOURCE_IRQ 0x00000400UL
+#endif
+#ifndef IORESOURCE_DMA
+#define IORESOURCE_DMA 0x00000800UL
+#endif
+#define IORESOURCE_UNSET 0x20000000UL
+#define DEFINE_RES(_start, _size, _flags) \
+	(struct resource){ .start = (_start), .end = (_start) + (_size) - 1, .flags = (_flags) }
+#define DEFINE_RES_MEM(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_MEM)
+#define DEFINE_RES_IO(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_IO)
 
 extern struct resource ioport_resource;
 extern struct resource iomem_resource;
@@ -152,5 +165,36 @@ void __release_region(struct resource *parent, resource_size_t start,
 	__request_region(&ioport_resource, (start), (count), (name), 0)
 #define release_region(start, count) \
 	__release_region(&ioport_resource, (start), (count))
+
+/* Resource descriptors (include/linux/ioport.h, 6.12). */
+enum {
+	IORES_DESC_NONE = 0,
+	IORES_DESC_CRASH_KERNEL = 1,
+	IORES_DESC_ACPI_TABLES = 2,
+	IORES_DESC_ACPI_NV_STORAGE = 3,
+	IORES_DESC_PERSISTENT_MEMORY = 4,
+	IORES_DESC_PERSISTENT_MEMORY_LEGACY = 5,
+	IORES_DESC_DEVICE_PRIVATE_MEMORY = 6,
+	IORES_DESC_RESERVED = 7,
+	IORES_DESC_SOFT_RESERVED = 8,
+	IORES_DESC_CXL = 9,
+};
+#define IORESOURCE_ROM_ENABLE (1 << 0)
+#define IORESOURCE_ROM_SHADOW (1 << 1)
+/* The mapped windows are plain memory (the fake BAR above is only reached through readl/writel): block copies are byte moves. */
+static inline void memcpy_toio(volatile void __iomem *dst, const void *src, size_t count)
+{
+	__builtin_memcpy((void *)(unsigned long)dst, src, count);
+}
+
+static inline void memcpy_fromio(void *dst, const volatile void __iomem *src, size_t count)
+{
+	__builtin_memcpy(dst, (const void *)(unsigned long)src, count);
+}
+
+static inline void memset_io(volatile void __iomem *dst, int c, size_t count)
+{
+	__builtin_memset((void *)(unsigned long)dst, c, count);
+}
 
 #endif

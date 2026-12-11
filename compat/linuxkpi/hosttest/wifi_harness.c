@@ -10,6 +10,8 @@
 #define SYS_EXIT 60
 #define MAX_TOKENS 40
 #define FRAME_BYTES 64
+/* 802.11 FCS; the same value as LKPI_WIFI_FCS_LEN inside the shim, which this harness does not include. */
+#define FCS_BYTES 4
 #define HEADROOM 32
 #define EV_SCAN_DONE 3
 #define CCK_MANDATORY_RATES 0x0F
@@ -20,6 +22,10 @@
 #define SKB_OVERSIZE_BYTES 65536
 #define PRIV_OVERSIZE_BYTES (4 * 1024 * 1024)
 #define PREPARE_DURATION_MS 77
+
+/* Shim internals under test (wifi_diag.c); wifi.h itself is not included by this harness. */
+void lkpi_diag_note_rx_frame(const u8 *frame, size_t len, const struct ieee80211_rx_status *status);
+void lkpi_diag_set_target(const u8 *bssid);
 
 struct log_entry {
 	u32 op;
@@ -62,7 +68,9 @@ struct fake {
 
 static struct fake fake;
 static struct ieee80211_vif *seen_vif;
-static u32 rx_seen, tx_acked, tx_dropped, scan_done_seen, beacon_loss_seen, conn_loss_seen, restart_seen;
+static u32 rx_len_seen, rx_seen, tx_acked, tx_dropped, scan_done_seen, beacon_loss_seen, conn_loss_seen, restart_seen;
+/* Sample lines ("lkpi: rxf ...") the shim diagnostics printed. */
+static u32 rxf_lines;
 static u32 prepare_calls, prepare_at_scan;
 
 static long sys3(long nr, long a, long b, long c)
@@ -373,6 +381,7 @@ static struct ieee80211_supported_band scan_band_5ghz = {
 static void up_rx(void *ctx, struct sk_buff *skb)
 {
 	rx_seen++;
+	rx_len_seen = skb->len;
 	kfree_skb(skb);
 }
 
@@ -606,6 +615,83 @@ static void bare_driver(void)
 	check(ieee80211_alloc_hw(PRIV_OVERSIZE_BYTES, &fake_ops) == NULL, "oversized priv refused");
 }
 
+/* Length of a `bytes`-long frame with `rx_flags` as delivered by ieee80211_rx_napi; 0 when the shim dropped it. */
+static u32 rx_through_shim(struct ieee80211_hw *hw, u32 bytes, u32 rx_flags)
+{
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u32 before = rx_seen;
+
+	if (!skb)
+		return 0;
+	skb_put(skb, bytes);
+	IEEE80211_SKB_RXCB(skb)->flag = rx_flags;
+	ieee80211_rx_napi(hw, NULL, skb, NULL);
+	return rx_seen == before ? 0 : rx_len_seen;
+}
+
+static void rx_fcs_checks(struct ieee80211_hw *hw)
+{
+	check(rx_through_shim(hw, FRAME_BYTES, 0) == FRAME_BYTES, "rx: frame passes unchanged without RX_INCLUDES_FCS");
+	ieee80211_hw_set(hw, RX_INCLUDES_FCS);
+	check(rx_through_shim(hw, FRAME_BYTES, 0) == FRAME_BYTES - FCS_BYTES, "rx: trailing FCS stripped like mac80211");
+	check(rx_through_shim(hw, FCS_BYTES - 1, 0) == 0, "rx: frame shorter than the FCS dropped");
+	__clear_bit(IEEE80211_HW_RX_INCLUDES_FCS, hw->flags);
+	check(rx_through_shim(hw, FRAME_BYTES, RX_FLAG_FAILED_FCS_CRC) == 0, "rx: frame with failed FCS dropped");
+	check(rx_through_shim(hw, FRAME_BYTES, RX_FLAG_FAILED_PLCP_CRC) == 0, "rx: frame with failed PLCP dropped");
+}
+
+/* True when a status report carrying `info_flags` reaches the stack as acked. */
+static bool tx_status_acked(struct ieee80211_hw *hw, u32 info_flags)
+{
+	struct sk_buff *skb = alloc_skb(FRAME_BYTES, 0);
+	u32 before = tx_acked;
+
+	if (!skb)
+		return false;
+	skb_put(skb, FRAME_BYTES);
+	IEEE80211_SKB_CB(skb)->flags = info_flags;
+	ieee80211_tx_status_skb(hw, skb);
+	return tx_acked != before;
+}
+
+static void tx_status_checks(struct ieee80211_hw *hw)
+{
+	check(tx_status_acked(hw, IEEE80211_TX_STAT_ACK), "tx status: the driver's ACK flag is reported as acked");
+	check(!tx_status_acked(hw, 0), "tx status: a frame without the ACK flag is reported as not acked");
+}
+
+/* How many sample lines the diagnostics printed for one authentication frame sent by `ta`. */
+static u32 sampled_mgmt_from(const u8 *ta)
+{
+	struct ieee80211_rx_status status = { 0 };
+	u8 frame[24] = { 0xb0, 0x00 };
+	u32 before = rxf_lines;
+
+	memcpy(frame + 10, ta, ETH_ALEN);
+	lkpi_diag_note_rx_frame(frame, sizeof(frame), &status);
+	return rxf_lines - before;
+}
+
+static void diag_sample_checks(void)
+{
+	static const u8 ap[ETH_ALEN] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
+	static const u8 stranger[ETH_ALEN] = { 0x02, 0x66, 0x77, 0x88, 0x99, 0xaa };
+	static const u8 other_ap[ETH_ALEN] = { 0x02, 0xbb, 0xcc, 0xdd, 0xee, 0xff };
+	int i;
+
+	check(sampled_mgmt_from(ap) == 0, "diag: no management sample before a join target is set");
+	lkpi_diag_set_target(ap);
+	check(sampled_mgmt_from(stranger) == 0, "diag: a stranger's management frame is not sampled");
+	check(sampled_mgmt_from(ap) == 1, "diag: a management frame of the join target is sampled");
+	for (i = 0; i < 20; i++)
+		sampled_mgmt_from(ap);
+	check(sampled_mgmt_from(ap) == 0, "diag: management samples stop once the budget is spent");
+	lkpi_diag_set_target(ap);
+	check(sampled_mgmt_from(ap) == 0, "diag: a retry against the same AP keeps the spent budget");
+	lkpi_diag_set_target(other_ap);
+	check(sampled_mgmt_from(other_ap) == 1, "diag: a new join target gets a fresh budget");
+}
+
 static void upcall_paths(struct ieee80211_hw *hw)
 {
 	struct cfg80211_scan_info info = { false };
@@ -640,6 +726,9 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	skb = alloc_skb(FRAME_BYTES, 0);
 	ieee80211_rx_napi(hw, NULL, skb, NULL);
 	check(rx_seen > 0, "rx upcall delivered");
+	rx_fcs_checks(hw);
+	tx_status_checks(hw);
+	diag_sample_checks();
 }
 
 static void skb_pool(void)
@@ -844,9 +933,18 @@ static void upcall_guards(struct ieee80211_hw *hw)
 	restart_paths(hw);
 }
 
+static bool starts_with(const char *s, const char *prefix)
+{
+	while (*prefix)
+		if (*s++ != *prefix++)
+			return false;
+	return true;
+}
+
 int _printk(const char *fmt, ...)
 {
-	(void)fmt;
+	if (starts_with(fmt, "lkpi: rxf "))
+		rxf_lines++;
 	return 0;
 }
 

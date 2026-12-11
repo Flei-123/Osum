@@ -6,4 +6,16 @@
 void drmtest_check(bool cond, const char *name);
 /* One entry point per library under test. */
 void test_fence(void);
+void test_buddy(void);
+void test_ww_mutex(void);
+void test_resv(void);
+void test_exec(void);
+void test_xarray(void);
+void test_fence_set(void);
+/* Stand-in scheduler (fencetest.c): runs <fn> once, inside the next schedule_timeout(), as the CPU that signals while a waiter sleeps. */
+void drmtest_on_sleep(void (*fn)(void));
+/* Library WARNs since the last call; a test that provokes one takes it so the end-of-run check stays about surprises. */
+int drmtest_take_warnings(void);
+/* Objects the test slab (slabstub.c) has handed out and not got back. */
+long drmtest_slab_live(void);
 #endif

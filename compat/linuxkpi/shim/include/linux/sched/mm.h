@@ -1,3 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
-/* Forwarder: the shim has one sched.h. */
+#ifndef LKPI_LINUX_SCHED_MM_H
+#define LKPI_LINUX_SCHED_MM_H
+/* The shim has one sched.h; the allocation-context helpers a header such as xarray.h calls live here as no-ops. */
 #include <linux/sched.h>
+#include <linux/gfp.h>
+/* No lockdep reclaim tracking in the shim: the might-sleep annotation has nothing to check. */
+static inline void might_alloc(gfp_t gfp_mask) { (void)gfp_mask; }
+#endif

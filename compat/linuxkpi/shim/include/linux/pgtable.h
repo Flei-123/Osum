@@ -15,4 +15,38 @@ typedef struct { unsigned long pgprot; } pgprot_t;
 pgprot_t pgprot_writecombine(pgprot_t prot);
 pgprot_t pgprot_noncached(pgprot_t prot);
 pgprot_t pgprot_decrypted(pgprot_t prot);
+typedef struct { unsigned long pte; } pte_t;
+#ifndef _PAGE_PWT
+#define _PAGE_PWT (1UL << 3)
+#endif
+#ifndef _PAGE_PCD
+#define _PAGE_PCD (1UL << 4)
+#endif
+#ifndef _PAGE_PSE
+#define _PAGE_PSE (1UL << 7)
+#endif
+#ifndef _PAGE_PAT
+#define _PAGE_PAT (1UL << 7)
+#endif
+#ifndef _PAGE_PAT_LARGE
+#define _PAGE_PAT_LARGE (1UL << 12)
+#endif
+#ifndef _PAGE_CACHE_MASK
+#define _PAGE_CACHE_MASK (_PAGE_PWT | _PAGE_PCD | _PAGE_PAT)
+#endif
+#ifndef _PAGE_PRESENT
+#define _PAGE_PRESENT (1UL << 0)
+#endif
+#ifndef _PAGE_RW
+#define _PAGE_RW (1UL << 1)
+#endif
+#ifndef _PAGE_USER
+#define _PAGE_USER (1UL << 2)
+#endif
+#ifndef _PAGE_ACCESSED
+#define _PAGE_ACCESSED (1UL << 5)
+#endif
+#ifndef _PAGE_DIRTY
+#define _PAGE_DIRTY (1UL << 6)
+#endif
 #endif

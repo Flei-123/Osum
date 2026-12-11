@@ -60,6 +60,9 @@ struct msix_entry { u32 vector; u16 entry; };
 struct pci_bus { struct pci_bus *parent; unsigned char number; struct pci_dev *self; };
 struct pci_dev {
 	struct device dev;
+	unsigned int bridge_d3:1;
+	resource_size_t rom;
+	size_t romlen;
 	struct pci_bus *bus;
 	u16 vendor;
 	u16 device;
@@ -67,6 +70,11 @@ struct pci_dev {
 	u16 subsystem_device;
 	u32 class;
 	u8 revision;
+	unsigned int msi_enabled:1;
+	unsigned int msix_enabled:1;
+	u16 msi_cap;
+	u16 msix_cap;
+	u32 saved_config_space[16];
 	u8 irq;
 	u32 devfn;
 	u32 requested;
@@ -79,6 +87,9 @@ struct pci_driver {
 	int (*probe)(struct pci_dev *dev, const struct pci_device_id *id);
 	void (*remove)(struct pci_dev *dev);
 	void (*shutdown)(struct pci_dev *dev);
+	const struct pci_error_handlers *err_handler;
+	const struct attribute_group **groups;
+	const struct attribute_group **dev_groups;
 	struct device_driver driver;
 };
 
@@ -141,4 +152,127 @@ static inline void *pci_get_drvdata(struct pci_dev *dev)
 	return dev->dev.driver_data;
 }
 
+/* PCI error recovery (AER) types of the Linux ABI: drivers declare handlers, no AER core calls them here. */
+typedef unsigned int pci_channel_state_t;
+#define pci_channel_io_normal ((pci_channel_state_t)1)
+#define pci_channel_io_frozen ((pci_channel_state_t)2)
+#define pci_channel_io_perm_failure ((pci_channel_state_t)3)
+typedef unsigned int pci_ers_result_t;
+#define PCI_ERS_RESULT_NONE ((pci_ers_result_t)1)
+#define PCI_ERS_RESULT_CAN_RECOVER ((pci_ers_result_t)2)
+#define PCI_ERS_RESULT_NEED_RESET ((pci_ers_result_t)3)
+#define PCI_ERS_RESULT_DISCONNECT ((pci_ers_result_t)4)
+#define PCI_ERS_RESULT_RECOVERED ((pci_ers_result_t)5)
+#define PCI_ERS_RESULT_NO_AER_DRIVER ((pci_ers_result_t)6)
+struct pci_dev;
+struct pci_error_handlers {
+	pci_ers_result_t (*error_detected)(struct pci_dev *dev,
+					   pci_channel_state_t error);
+	pci_ers_result_t (*mmio_enabled)(struct pci_dev *dev);
+	pci_ers_result_t (*slot_reset)(struct pci_dev *dev);
+	void (*reset_prepare)(struct pci_dev *dev);
+	void (*reset_done)(struct pci_dev *dev);
+	void (*resume)(struct pci_dev *dev);
+	void (*cor_error_detected)(struct pci_dev *dev);
+};
+#if __has_include(<linux/pci_regs.h>)
+#include <linux/pci_regs.h>
+#endif
+#ifndef PCI_VENDOR_ID_APPLE
+#define PCI_VENDOR_ID_APPLE 0x106b
+#endif
+#ifndef PCI_STD_RESOURCES
+#define PCI_STD_RESOURCES 0
+#endif
+#ifndef PCI_CLASS_BRIDGE_ISA
+#define PCI_CLASS_BRIDGE_ISA 0x0601
+#endif
+#ifndef PCI_CLASS_ACCELERATOR_PROCESSING
+#define PCI_CLASS_ACCELERATOR_PROCESSING 0x1200
+#endif
+#ifndef PCIBIOS_MIN_MEM
+#define PCIBIOS_MIN_MEM 0x10000000UL
+#endif
+#ifndef PCI_IRQ_MSIX
+#define PCI_IRQ_MSIX 0x04
+#endif
+#ifndef PCI_IRQ_ALL_TYPES
+#define PCI_IRQ_ALL_TYPES (PCI_IRQ_INTX | PCI_IRQ_MSI | PCI_IRQ_MSIX)
+#endif
+#ifndef PCI_STD_RESOURCE_END
+#define PCI_STD_RESOURCE_END 5
+#endif
+resource_size_t pcibios_align_resource(void *data, const struct resource *res, resource_size_t size, resource_size_t align);
+#ifndef PCI_CLASS_DISPLAY_VGA
+#define PCI_CLASS_DISPLAY_VGA 0x0300
+#endif
+#ifndef PCI_BASE_CLASS_DISPLAY
+#define PCI_BASE_CLASS_DISPLAY 0x03
+#endif
+#ifndef PCI_VENDOR_ID_ATI
+#define PCI_VENDOR_ID_ATI 0x1002
+#endif
+#ifndef PCI_VENDOR_ID_AMD
+#define PCI_VENDOR_ID_AMD 0x1022
+#endif
+#ifndef PCI_CLASS_DISPLAY_OTHER
+#define PCI_CLASS_DISPLAY_OTHER 0x0380
+#endif
+#ifndef PCI_VENDOR_ID_DELL
+#define PCI_VENDOR_ID_DELL 0x1028
+#endif
+#ifndef PCI_BRIDGE_RESOURCE_NUM
+#define PCI_BRIDGE_RESOURCE_NUM 4
+#endif
+struct resource *pci_bus_resource_n(const struct pci_bus *bus, int n);
+#define __pci_bus_for_each_res0(bus, res, ...) \
+	for (unsigned int __b = 0; (res = pci_bus_resource_n(bus, __b)) || __b < PCI_BRIDGE_RESOURCE_NUM; __b++)
+#define __pci_bus_for_each_res1(bus, res, __b) \
+	for (__b = 0; (res = pci_bus_resource_n(bus, __b)) || __b < PCI_BRIDGE_RESOURCE_NUM; __b++)
+/* Picks the variant by the number of extra arguments: none -> res0, one index variable -> res1. */
+#define __pci_res_pick(unused, index, name, ...) name
+#define pci_bus_for_each_resource(bus, res, ...) \
+	__pci_res_pick(unused, ##__VA_ARGS__, __pci_bus_for_each_res1, __pci_bus_for_each_res0)(bus, res, ##__VA_ARGS__)
+#ifndef PCI_ROM_RESOURCE
+#define PCI_ROM_RESOURCE 6
+#endif
+enum pci_bus_speed {
+	PCI_SPEED_33MHz			= 0x00,
+	PCI_SPEED_66MHz			= 0x01,
+	PCI_SPEED_66MHz_PCIX		= 0x02,
+	PCI_SPEED_100MHz_PCIX		= 0x03,
+	PCI_SPEED_133MHz_PCIX		= 0x04,
+	PCI_SPEED_66MHz_PCIX_ECC	= 0x05,
+	PCI_SPEED_100MHz_PCIX_ECC	= 0x06,
+	PCI_SPEED_133MHz_PCIX_ECC	= 0x07,
+	PCI_SPEED_66MHz_PCIX_266	= 0x09,
+	PCI_SPEED_100MHz_PCIX_266	= 0x0a,
+	PCI_SPEED_133MHz_PCIX_266	= 0x0b,
+	AGP_UNKNOWN			= 0x0c,
+	AGP_1X				= 0x0d,
+	AGP_2X				= 0x0e,
+	AGP_4X				= 0x0f,
+	AGP_8X				= 0x10,
+	PCI_SPEED_66MHz_PCIX_533	= 0x11,
+	PCI_SPEED_100MHz_PCIX_533	= 0x12,
+	PCI_SPEED_133MHz_PCIX_533	= 0x13,
+	PCIE_SPEED_2_5GT		= 0x14,
+	PCIE_SPEED_5_0GT		= 0x15,
+	PCIE_SPEED_8_0GT		= 0x16,
+	PCIE_SPEED_16_0GT		= 0x17,
+	PCIE_SPEED_32_0GT		= 0x18,
+	PCIE_SPEED_64_0GT		= 0x19,
+	PCI_SPEED_UNKNOWN		= 0xff,
+};
+enum pcie_link_width {
+	PCIE_LNK_WIDTH_RESRV	= 0x00,
+	PCIE_LNK_X1		= 0x01,
+	PCIE_LNK_X2		= 0x02,
+	PCIE_LNK_X4		= 0x04,
+	PCIE_LNK_X8		= 0x08,
+	PCIE_LNK_X12		= 0x0c,
+	PCIE_LNK_X16		= 0x10,
+	PCIE_LNK_X32		= 0x20,
+	PCIE_LNK_WIDTH_UNKNOWN	= 0xff,
+};
 #endif

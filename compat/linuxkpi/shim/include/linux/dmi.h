@@ -12,4 +12,12 @@ const char *dmi_get_system_info(int field);
 int dmi_check_system(const struct dmi_system_id *list);
 const struct dmi_system_id *dmi_first_match(const struct dmi_system_id *list);
 bool dmi_match(enum dmi_field f, const char *str);
+struct dmi_header {
+	u8 type;
+	u8 length;
+	u16 handle;
+} __packed;
+#ifndef DMI_ENTRY_MEM_DEVICE
+#define DMI_ENTRY_MEM_DEVICE 17
+#endif
 #endif

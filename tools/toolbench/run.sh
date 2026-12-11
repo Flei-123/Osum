@@ -224,7 +224,7 @@ S5="$TMPD/b5/serial.txt"
 # This image has no init, so /proc is not mounted (the data path is covered by tools/bench/inos.sh, which checks /proc/bench itself):
 # here the page must open, report itself, and say plainly that there is nothing to show instead of drawing an empty table.
 has "$S5" "taskmgr: bench n=" "die Bench-Seite oeffnet und meldet sich"
-has "$S5" "Keine Messwerte in /proc/bench" "ohne /proc steht ein Satz da statt einer leeren Tabelle"
+has "$S5" "Keine Messwerte verfügbar." "ohne /proc steht ein Satz da statt einer leeren Tabelle"
 # counter-proof: the Performance page does not show the Bench rows
 hasnot "$S4" "taskmgr: bnz " "Gegenprobe: die Leistungsseite meldet keine Bench-Zeilen"
 

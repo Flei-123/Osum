@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/settings/setrelnotes.fi -- release notes of the offered system build, in the person's language.
+//
+// The signed notes file (tools/ota/relnotes.py) holds one entry per line: `<build>|<group>|<de>|<en>`, group n = new,
+// i = improved, f = fixed, and `<build>|d|<commit subject>` for the developer details. Only entries NEWER than the
+// running build are kept, so a device that skipped builds sees every change since its own version. A line that does
+// not look like that (a feed from before this format) is kept as a plain detail line.
+profile app
+
+import libc.regio
+import libc.text
+import msg
+
+export { reset, add_line, item_count, item_at, G_NEW, G_IMPROVED, G_FIXED, G_DETAIL, has_user_items, has_details }
+
+const G_NEW: u64 = 110
+const G_IMPROVED: u64 = 105
+const G_FIXED: u64 = 102
+const G_DETAIL: u64 = 100
+
+const STORE_MAX: u64 = 3900
+const SEP: u64 = 124
+const MAX_BUILD_DIGITS: u64 = 9
+const LANG_DE: u64 = 100
+
+static mut store: [u8; 4000] = [0 as u8; 4000]
+static mut used: u64 = 0
+
+fn reset() {
+    used = 0
+}
+
+fn put_byte(b: u64) {
+    __mmio_write8(((&store[0 as usize]) as u64 + used) as *mut u8, b as u8)
+    used = used + 1
+}
+
+// The group byte first, then the text, then a NUL: item_at() walks these records.
+fn put_record(group: u64, src: u64, len: u64) {
+    if len == 0 || used + len + 2 > STORE_MAX {
+        return
+    }
+    put_byte(group)
+    var i: u64 = 0
+    while i < len {
+        put_byte(regio.read8_at(src, i))
+        i = i + 1
+    }
+    put_byte(0)
+}
+
+fn field_len(p: u64) -> u64 {
+    var n: u64 = 0
+    while regio.read8_at(p, n) != 0 && regio.read8_at(p, n) != SEP {
+        n = n + 1
+    }
+    return n
+}
+
+fn is_digit(c: u64) -> bool {
+    return c >= 48 && c <= 57
+}
+
+// Length of the leading "<digits>|" prefix, 0 when the line does not start that way.
+fn build_prefix(lp: u64) -> u64 {
+    var n: u64 = 0
+    while is_digit(regio.read8_at(lp, n)) {
+        n = n + 1
+    }
+    if n == 0 || n > MAX_BUILD_DIGITS || regio.read8_at(lp, n) != SEP {
+        return 0
+    }
+    return n
+}
+
+fn leading_number(lp: u64, digits: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < digits {
+        v = v * 10 + (regio.read8_at(lp, i) - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn add_plain(lp: u64) {
+    put_record(G_DETAIL, lp, text.length(lp))
+}
+
+fn add_localized(group: u64, de: u64, en: u64) {
+    let de_len: u64 = field_len(de)
+    let en_len: u64 = field_len(en)
+    var chosen: u64 = en
+    var len: u64 = en_len
+    if (regio.read8_at(msg.lang(), 0) == LANG_DE && de_len != 0) || en_len == 0 {
+        chosen = de
+        len = de_len
+    }
+    put_record(group, chosen, len)
+}
+
+fn add_line(lp: u64, here_build: u64) {
+    if regio.read8_at(lp, 0) == 0 {
+        return
+    }
+    let digits: u64 = build_prefix(lp)
+    if digits == 0 {
+        add_plain(lp)
+        return
+    }
+    if leading_number(lp, digits) <= here_build {
+        return
+    }
+    let group: u64 = regio.read8_at(lp, digits + 1)
+    let first: u64 = lp + digits + 3
+    if group == G_DETAIL {
+        put_record(G_DETAIL, first, field_len(first))
+        return
+    }
+    var second: u64 = first + field_len(first)
+    if regio.read8_at(second, 0) == SEP {
+        second = second + 1
+    }
+    add_localized(group, first, second)
+}
+
+// Start of the n-th record of `group` (0-based), 0 when there is none.
+fn item_at(group: u64, n: u64) -> u64 {
+    var at: u64 = 0
+    var seen: u64 = 0
+    while at < used {
+        let start: u64 = at + 1
+        var end: u64 = start
+        while regio.read8_at((&store[0 as usize]) as u64, end) != 0 {
+            end = end + 1
+        }
+        if regio.read8_at((&store[0 as usize]) as u64, at) == group {
+            if seen == n {
+                return (&store[0 as usize]) as u64 + start
+            }
+            seen = seen + 1
+        }
+        at = end + 1
+    }
+    return 0
+}
+
+fn item_count(group: u64) -> u64 {
+    var n: u64 = 0
+    while item_at(group, n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+fn has_details() -> bool {
+    return item_at(G_DETAIL, 0) != 0
+}
+
+fn has_user_items() -> bool {
+    return item_at(G_NEW, 0) != 0 || item_at(G_IMPROVED, 0) != 0 || item_at(G_FIXED, 0) != 0
+}

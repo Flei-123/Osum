@@ -14,6 +14,8 @@
 #define atomic_add_return(i, v) __atomic_add_fetch(&(v)->counter, (i), __ATOMIC_SEQ_CST)
 #define atomic_dec_and_test(v) (atomic_dec_return(v) == 0)
 #define atomic_inc_not_zero(v) ({ int _o = atomic_read(v); _o ? (atomic_inc(v), 1) : 0; })
+#define atomic_read_acquire(v) __atomic_load_n(&(v)->counter, __ATOMIC_ACQUIRE)
+#define cmpxchg(ptr, o, n) ({ typeof(*(ptr)) _old = (o); __atomic_compare_exchange_n((ptr), &_old, (n), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); _old; })
 #define atomic_cmpxchg(v, o, n) ({ int _o = (o); __atomic_compare_exchange_n(&(v)->counter, &_o, (n), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); _o; })
 #define atomic_xchg(v, n) __atomic_exchange_n(&(v)->counter, (n), __ATOMIC_SEQ_CST)
 #define ATOMIC64_INIT(i) { (i) }
@@ -43,6 +45,7 @@ typedef struct { long counter; } atomic_long_t;
 #define atomic_long_add(i, v) ((void)__atomic_add_fetch(&(v)->counter, (i), __ATOMIC_SEQ_CST))
 #define atomic_long_sub(i, v) ((void)__atomic_sub_fetch(&(v)->counter, (i), __ATOMIC_SEQ_CST))
 #define atomic_long_inc_return(v) __atomic_add_fetch(&(v)->counter, 1, __ATOMIC_SEQ_CST)
+#define atomic_long_inc_return_relaxed(v) atomic_long_inc_return(v)
 #define atomic_long_dec_and_test(v) (__atomic_sub_fetch(&(v)->counter, 1, __ATOMIC_SEQ_CST) == 0)
 #define atomic_long_xchg(v, n) __atomic_exchange_n(&(v)->counter, (n), __ATOMIC_SEQ_CST)
 #define atomic_long_cmpxchg(v, o, n) ({ long _o = (o); __atomic_compare_exchange_n(&(v)->counter, &_o, (n), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); _o; })

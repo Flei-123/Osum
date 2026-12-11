@@ -14,4 +14,20 @@ int platform_driver_register(struct platform_driver *drv);
 void platform_driver_unregister(struct platform_driver *drv);
 struct resource *platform_get_resource(struct platform_device *pdev, unsigned int type, unsigned int num);
 int platform_get_irq(struct platform_device *pdev, unsigned int num);
+struct fwnode_handle;
+struct property_entry;
+struct platform_device_info {
+	struct device *parent;
+	struct fwnode_handle *fwnode;
+	bool of_node_reused;
+	const char *name;
+	int id;
+	const struct resource *res;
+	unsigned int num_res;
+	const void *data;
+	size_t size_data;
+	u64 dma_mask;
+	const struct property_entry *properties;
+};
+struct platform_device *platform_device_register_full(const struct platform_device_info *pdevinfo);
 #endif

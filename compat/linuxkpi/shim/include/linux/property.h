@@ -5,7 +5,7 @@
 #include <linux/err.h>
 struct device;
 /* Firmware node properties: no ACPI/DT node backs a shim device, so lookups find nothing. */
-struct fwnode_handle { int unused; };
+struct fwnode_handle { struct fwnode_handle *secondary; };
 static inline bool device_property_present(const struct device *dev, const char *propname) { (void)dev; (void)propname; return false; }
 static inline int device_property_read_u32(const struct device *dev, const char *propname, u32 *val) { (void)dev; (void)propname; (void)val; return -EINVAL; }
 static inline int device_property_read_string(const struct device *dev, const char *propname, const char **val) { (void)dev; (void)propname; (void)val; return -EINVAL; }
