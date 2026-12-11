@@ -7,6 +7,7 @@ import bt.hci
 import drv.usb.xhci
 import drv.bt.btbase
 import drv.bt.btpump
+import drv.bt.btreconn
 import drv.bt.btscan
 import drv.bt.btstate
 
@@ -27,31 +28,23 @@ fn wait_link_change(state: u64, from: u64) -> bool {
     return false
 }
 
-fn connect(state: u64, p: u64, n: u64, at: u64, pair: bool) -> u64 {
+// Starts a connection to a known LE peer and waits for the link. A connection always runs the
+// session (pair when there is no bond, re-encrypt when there is one), so one action is enough.
+fn connect_peer(state: u64, pr: u64, rnd: u64) -> u64 {
     if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
         return btbase.CMD_NONE
     }
     if btstate.cg(btbase.C_POWER) == 0 {
         return btbase.CMD_OFF
     }
-    var raw: [u8; 8] = [0 as u8; 8]
-    let pr: u64 = (&raw[0]) as u64
-    if btstate.cg(btbase.C_LINK) != btbase.LINK_NONE || !ble.parse_addr(p, at, n, pr) {
-        return btbase.CMD_BAD
-    }
-    let idx: u64 = hci.tab_find(btstate.table(), pr)
-    if idx == NOT_FOUND {
-        return btbase.CMD_BAD
-    }
-    let flags: u64 = hci.rec_flags(hci.tab_rec(btstate.table(), idx))
-    if flags & hci.FLAG_LE == 0 {
+    if btstate.cg(btbase.C_LINK) != btbase.LINK_NONE {
         return btbase.CMD_BAD
     }
     btstate.cs(btbase.C_LEAUTO, 0)
+    btstate.cs(btbase.C_BGSCAN, 0)
     let _s: u64 = btscan.stop_le_scan(state)
-    let rnd: u64 = (flags & hci.FLAG_RANDOM) >> 1
-    btlink.want(pair || btlink.is_bonded(state, rnd, pr))
-    let len: u64 = ble.build_create_conn(btstate.frame() + btbase.F_CMD, pr, (flags & hci.FLAG_RANDOM) >> 1, btbase.LE_INTERVAL, btbase.LE_WINDOW)
+    btlink.want(true)
+    let len: u64 = ble.build_create_conn(btstate.frame() + btbase.F_CMD, pr, rnd, btbase.LE_INTERVAL, btbase.LE_WINDOW)
     let seq0: u64 = btstate.cg(btbase.C_CSSEQ)
     btstate.cs(btbase.C_LINK, LINK_CONNECTING)
     if !btpump.send(state, len) || btpump.wait_cs(state, ble.OP_LE_CREATE_CONN, seq0) != 0 {
@@ -71,6 +64,28 @@ fn connect(state: u64, p: u64, n: u64, at: u64, pair: bool) -> u64 {
     return btbase.CMD_OK
 }
 
+// Command path: the target comes from the scan table, or from the bond list when the table was cleared.
+fn connect(state: u64, p: u64, n: u64, at: u64) -> u64 {
+    var raw: [u8; 8] = [0 as u8; 8]
+    let pr: u64 = (&raw[0]) as u64
+    if !ble.parse_addr(p, at, n, pr) {
+        return btbase.CMD_BAD
+    }
+    let idx: u64 = hci.tab_find(btstate.table(), pr)
+    if idx != NOT_FOUND {
+        let flags: u64 = hci.rec_flags(hci.tab_rec(btstate.table(), idx))
+        if flags & hci.FLAG_LE == 0 {
+            return btbase.CMD_BAD
+        }
+        return connect_peer(state, pr, (flags & hci.FLAG_RANDOM) >> 1)
+    }
+    let bonded: u64 = btlink.bond_atype(state, pr)
+    if bonded == NOT_FOUND {
+        return btbase.CMD_BAD
+    }
+    return connect_peer(state, pr, bonded)
+}
+
 fn disconnect(state: u64) -> u64 {
     if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
         return btbase.CMD_NONE
@@ -78,6 +93,7 @@ fn disconnect(state: u64) -> u64 {
     if btstate.cg(btbase.C_LINK) != btbase.LINK_UP {
         return btbase.CMD_OK
     }
+    btreconn.hold_off(state)
     let len: u64 = ble.build_disconnect(btstate.frame() + btbase.F_CMD, btstate.cg(btbase.C_HANDLE))
     let seq0: u64 = btstate.cg(btbase.C_CSSEQ)
     if !btpump.send(state, len) || btpump.wait_cs(state, ble.OP_DISCONNECT, seq0) != 0 {

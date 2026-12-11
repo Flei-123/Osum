@@ -7,6 +7,7 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
   `fui.ds_tokens_prim` / `fui.ds_tokens_type` of the pinned Firn toolchain (`firn.toolchain`), nothing is copied.
   Layout code asks for a token (`settok.space(SP_L)`), never for a literal pixel count.
   `base_*` return unscaled pixels for scene nodes, the other accessors apply the window scale for canvas drawing.
+- `setbtlist.fi`: device rows of the Bluetooth page ("My devices" above the named scan results, type icon, state line, actions per row); `kernel/user/setbt.fi` keeps the page controls and the `/dev/btctl` calls. Gate: `tools/bt/settings.sh`, pure model in `lib/bt/uistate.fi`.
 - `setids.fi` holds the widget ids (gate `tools/setids`), `setpages.fi` and `set*.fi` the page contents.
 - `setpages.fi` keeps the shared page builders; page state and handlers live in per-topic modules:
   `setnavpage` (page lookup, group rows, nav list) and `setnavhit` (side heads, search results, tile callbacks), `setrects` (hit rectangles), `setbus` (action-bus reports and setters),

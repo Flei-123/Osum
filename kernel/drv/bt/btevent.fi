@@ -85,9 +85,35 @@ fn on_disconnect(ev: u64, n: u64) {
         return
     }
     if btstate.cg(btbase.C_LINK) == btbase.LINK_UP && ble.disc_handle(ev) == btstate.cg(btbase.C_HANDLE) && ble.disc_status(ev) == 0 {
+        btstate.cs(btbase.C_DISCREASON, ble.disc_reason(ev))
+        btstate.cs(btbase.C_DISCCNT, btstate.cg(btbase.C_DISCCNT) + 1)
         btstate.cs(btbase.C_LINK, btbase.LINK_NONE)
         btlink.on_link_down()
     }
+}
+
+// A bonded peer that advertises as connectable asks for its link back (mouse woke up, keyboard key pressed).
+// The connect itself runs from btreconn.service, never inside the event handler.
+fn note_bonded_advert(ev: u64, i: u64) {
+    if btstate.cg(btbase.C_LINK) != btbase.LINK_NONE || btstate.cg(btbase.C_RECON_FLAG) != 0 {
+        return
+    }
+    if ble.rep_type(ev, i) > ble.ADV_DIRECT_IND {
+        return
+    }
+    let at: u64 = ble.rep_addr_type(ev, i) & 1
+    if !btlink.bonded_peer_seen(at, ble.rep_addr(ev, i)) {
+        return
+    }
+    var packed: u64 = 0
+    var k: u64 = 0
+    while k < 6 {
+        packed = packed | (regio.read8_at(ble.rep_addr(ev, i), k) << (k * 8))
+        k = k + 1
+    }
+    btstate.cs(btbase.C_RECON_ADDR, packed)
+    btstate.cs(btbase.C_RECON_TYPE, at)
+    btstate.cs(btbase.C_RECON_FLAG, 1)
 }
 
 fn on_le_meta(ev: u64, n: u64) {
@@ -108,6 +134,7 @@ fn on_le_meta(ev: u64, n: u64) {
     while i < count {
         let _r: u64 = ble.add_report(btstate.table(), btbase.TAB_CAP, ev, i, (&bt_name[0]) as u64, hci.NAME_MAX)
         btstate.cs(btbase.C_LEREPS, btstate.cg(btbase.C_LEREPS) + 1)
+        note_bonded_advert(ev, i)
         i = i + 1
     }
 }

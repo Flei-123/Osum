@@ -10,39 +10,41 @@ PRIMITIVES = os.path.join(ROOT, "assets", "palette", "primitives.tsv")
 OUT_FI = os.path.join(ROOT, "kernel", "user", "uitheme", "thdark.fi")
 OUT_CSS = os.path.join(ROOT, "reports", "mockups", "palette-dark.css")
 OUT_WM = os.path.join(ROOT, "kernel", "ui", "wm", "wmrole.fi")
-ORBIT_TOKENS = os.environ.get(
-    "ORBIT_TOKENS", "/root/jarvis/projects/u_DiS4in7esMF1/firnchat/src/gui/tokens.fi")
 
-ROLE_SOURCE = [
-    ("base", "tokens_page"),
-    ("surface", "tokens_surface"),
-    ("surface_raised", "tokens_raised"),
-    ("button", "tokens_button"),
-    ("button_hover", "tokens_hover"),
-    ("button_active", "tokens_selected"),
-    ("field", "tokens_field"),
-    ("field_focus", "tokens_field_focus"),
-    ("border", "tokens_border"),
-    ("separator", "tokens_separator"),
-    ("text", "tokens_text"),
-    ("text_muted", "tokens_text_muted"),
-    ("text_disabled", "tokens_text_muted"),
-    ("text_on_accent", "tokens_on_primary"),
-    ("accent", "tokens_primary"),
-    ("accent_hover", "tokens_primary_hover"),
-    ("ring", "tokens_ring"),
-    ("selection", "tokens_selected"),
-    ("selection_text", "tokens_text"),
-    ("error", "tokens_error"),
-    ("warning", "tokens_warning"),
-    ("success", "tokens_success"),
+# assets/palette/dark.tsv is the source of truth for these roles (Win11-neutral dark palette).
+ROLES = [
+    "base",
+    "surface",
+    "surface_raised",
+    "surface_hover",
+    "button",
+    "button_hover",
+    "button_active",
+    "field",
+    "field_focus",
+    "border",
+    "border_strong",
+    "separator",
+    "text",
+    "text_muted",
+    "text_disabled",
+    "text_on_accent",
+    "accent",
+    "accent_hover",
+    "accent_pressed",
+    "ring",
+    "selection",
+    "selection_text",
+    "error",
+    "warning",
+    "success",
 ]
 
 SURFACE_BINDINGS = [
     ("S_SURFACE", "surface"),
     ("S_SURFACE_RAISED", "surface_raised"),
     ("S_SURFACE_SUNKEN", "base"),
-    ("S_SURFACE_HOVER", "button_hover"),
+    ("S_SURFACE_HOVER", "surface_hover"),
     ("S_SURFACE_PRESSED", "button_active"),
     ("S_CONTROL", "button"),
     ("S_CONTROL_HOVER", "button_hover"),
@@ -52,13 +54,13 @@ SURFACE_BINDINGS = [
     ("S_TEXT_SECONDARY", "text_muted"),
     ("S_TEXT_DISABLED", "text_disabled"),
     ("S_BORDER", "border"),
-    ("S_BORDER_STRONG", "border"),
+    ("S_BORDER_STRONG", "border_strong"),
 ]
 
 ACCENT_BINDINGS = [
     ("S_ACCENT", "accent"),
     ("S_ACCENT_HOVER", "accent_hover"),
-    ("S_ACCENT_PRESSED", "accent_hover"),
+    ("S_ACCENT_PRESSED", "accent_pressed"),
     ("S_ON_ACCENT", "text_on_accent"),
     ("S_BORDER_FOCUS", "ring"),
     ("S_SELECTION", "selection"),
@@ -72,28 +74,6 @@ STATUS_BINDINGS = [
 ]
 
 
-def extract_orbit(path):
-    text = open(path, encoding="utf-8").read()
-    values = {}
-    for m in re.finditer(r"fn (tokens_\w+)\(dark: bool\) -> u32 \{(.*?)\n\}", text, re.S):
-        name, body = m.group(1), m.group(2)
-        dm = re.search(r"if dark \{\s*return (\d+) // 0x([0-9A-Fa-f]{6})", body)
-        if dm is None:
-            dm = re.search(r"return (\d+) // 0x([0-9A-Fa-f]{6})", body)
-        if dm is None:
-            continue
-        dec, hexs = int(dm.group(1)), dm.group(2).upper()
-        if dec != int(hexs, 16):
-            sys.exit("decimal and hex comment disagree in %s" % name)
-        values[name] = hexs
-    rows = []
-    for role, fn in ROLE_SOURCE:
-        if fn not in values:
-            sys.exit("missing %s in %s" % (fn, path))
-        rows.append((role, values[fn], fn))
-    return rows
-
-
 def read_snapshot():
     rows = []
     for line in open(SNAPSHOT, encoding="utf-8"):
@@ -103,14 +83,6 @@ def read_snapshot():
         role, hexs, src = line.split("\t")
         rows.append((role, hexs, src))
     return rows
-
-
-def write_snapshot(rows):
-    os.makedirs(os.path.dirname(SNAPSHOT), exist_ok=True)
-    with open(SNAPSHOT, "w", encoding="utf-8") as f:
-        f.write("# role\thex\tupstream\n")
-        for r in rows:
-            f.write("%s\t%s\t%s\n" % r)
 
 
 def read_primitives():
@@ -137,7 +109,7 @@ def render_primitives():
 def render_fi(rows):
     pal = {r: h for r, h, _ in rows}
     out = ["// SPDX-License-Identifier: GPL-2.0-only", "profile kernel", "", "import uitheme.thtokens", ""]
-    for role, _ in ROLE_SOURCE:
+    for role in ROLES:
         out.append("const DARK_%s: u64 = 0x00%s" % (role.upper(), pal[role]))
         out.append("")
     out += [
@@ -162,7 +134,7 @@ def render_fi(rows):
 def render_wm(rows):
     pal = {r: h for r, h, _ in rows}
     out = ["// SPDX-License-Identifier: GPL-2.0-only", "profile kernel", ""]
-    for role, _ in ROLE_SOURCE:
+    for role in ROLES:
         out.append("const ROLE_%s: u64 = 0x%s" % (role.upper(), pal[role]))
         out.append("")
     return "\n".join(out)
@@ -178,11 +150,8 @@ def render_css(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=["extract", "write", "check"])
+    ap.add_argument("mode", choices=["write", "check"])
     args = ap.parse_args()
-    if args.mode == "extract":
-        write_snapshot(extract_orbit(ORBIT_TOKENS))
-        return
     rows = read_snapshot()
     fi, css, wm = render_fi(rows), render_css(rows), render_wm(rows)
     if args.mode == "write":
@@ -197,12 +166,6 @@ def main():
         if have != want:
             print("DRIFT %s" % os.path.relpath(path, ROOT))
             bad += 1
-    if os.path.exists(ORBIT_TOKENS):
-        if extract_orbit(ORBIT_TOKENS) != rows:
-            print("DRIFT snapshot differs from %s" % ORBIT_TOKENS)
-            bad += 1
-    else:
-        print("note: upstream %s not found, snapshot not compared" % ORBIT_TOKENS)
     print("palette check: %s" % ("FAIL" if bad else "OK"))
     sys.exit(1 if bad else 0)
 
