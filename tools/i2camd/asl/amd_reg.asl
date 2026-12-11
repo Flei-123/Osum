@@ -71,6 +71,8 @@ DefinitionBlock ("", "SSDT", 2, "OSUM", "AMDREG", 0x00000001)
                 If (\_SB.I2CA.RGUP) { Return (0x0F) }
                 Return (Zero)
             }
+            Name (PWRT, Zero)
+            Method (_PS0, 0, NotSerialized) { Store (One, PWRT) }
             Method (_CRS, 0, NotSerialized)
             {
                 Name (SBUF, ResourceTemplate ()

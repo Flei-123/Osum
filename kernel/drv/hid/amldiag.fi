@@ -1,14 +1,14 @@
 profile kernel
 
 export {
-    reset, begin, path_slot, PATH_MAX, note_probe, probe, count, get, set, note_osys, osys_before, osys_after, note_sb_ini, sb_ini,
+    reset, begin, find, note_bridge_ini, bridge_ini, path_slot, PATH_MAX, note_probe, probe, count, get, set, note_osys, osys_before, osys_after, note_sb_ini, sb_ini,
     TRACE_MAX, TRACE_PATH, trace_slot, trace_store, trace_set_lost, trace_n, trace_lost, trace_val, trace_call,
-    F_NODE, F_INI, F_CRS, F_LEN, F_I2C, F_GPIO, F_IRQ, F_ADR, F_HREG, F_RES, F_CTRL, F_PIN, F_BADR, F_HID2, F_STA,
+    F_NODE, F_INI, F_CRS, F_LEN, F_I2C, F_GPIO, F_IRQ, F_ADR, F_HREG, F_RES, F_CTRL, F_PIN, F_BADR, F_HID2, F_STA, F_FORCED, F_DPS0,
     ST_NONE, ST_FAILED, ST_OK, OSYS_UNKNOWN
 }
 
 const MAX_REC: u64 = 8
-const WIDTH: u64 = 16
+const WIDTH: u64 = 18
 const PATH_MAX: u64 = 48
 const F_NODE: u64 = 0
 const F_INI: u64 = 1
@@ -25,16 +25,21 @@ const F_PIN: u64 = 11
 const F_BADR: u64 = 12
 const F_HID2: u64 = 13
 const F_STA: u64 = 14
+// F_FORCED = 1 when the node was read although `_STA` said absent (nothing else was present).
+// F_DPS0 = outcome of the node's own `_PS0` (i2camd PS0_* codes; 0 also when not attempted).
+const F_FORCED: u64 = 15
+const F_DPS0: u64 = 16
 
 const ST_NONE: u64 = 0
 const ST_FAILED: u64 = 1
 const ST_OK: u64 = 2
 const OSYS_UNKNOWN: u64 = 0xFFFFFFFF
 
-static mut recs: [u64; 128] = [0 as u64; 128]
+static mut recs: [u64; 144] = [0 as u64; 144]
 static mut used: u64 = 0
 static mut paths: [u8; 384] = [0 as u8; 384]
 static mut sb_ini_state: u64 = 0
+static mut bridge_ini_n: u64 = 0
 static mut osys_pre: u64 = 0xFFFFFFFF
 static mut osys_post: u64 = 0xFFFFFFFF
 static mut probes: [u64; 4] = [0xFFFFFFFF as u64; 4]
@@ -52,6 +57,7 @@ static mut tr_path: [u8; 1920] = [0 as u8; 1920]
 fn reset() {
     used = 0
     sb_ini_state = ST_NONE
+    bridge_ini_n = 0
     osys_pre = OSYS_UNKNOWN
     osys_post = OSYS_UNKNOWN
     var i: u64 = 0
@@ -95,6 +101,27 @@ fn begin(node: u64) -> u64 {
     tr_lost[k as usize] = 0
     used = used + 1
     return k
+}
+
+// Record of `node`, or MAX_REC (every accessor ignores it) when the node came after the table filled up.
+fn find(node: u64) -> u64 {
+    var k: u64 = 0
+    while k < used {
+        if recs[(k * WIDTH + F_NODE) as usize] == node {
+            return k
+        }
+        k = k + 1
+    }
+    return MAX_REC
+}
+
+// How many PCI root bridge `_INI` methods the retry ran (see i2chid_bridge).
+fn note_bridge_ini(n: u64) {
+    bridge_ini_n = n
+}
+
+fn bridge_ini() -> u64 {
+    return bridge_ini_n
 }
 
 fn path_slot(k: u64) -> u64 {

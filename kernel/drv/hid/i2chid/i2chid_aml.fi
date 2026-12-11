@@ -530,17 +530,18 @@ fn aml_seg4(a: u64, b: u64, c: u64, d: u64) -> u64 {
     return a | (b << 8) | (c << 16) | (d << 24)
 }
 
-fn aml_obj_is_hidi2c(o: u64) -> bool {
-    var want: [u8; 8] = "PNP0C50\0"
+// `_HID`/`_CID` value `o` (integer EISA id, string or package of them) equals the PnP id: `eisa` is
+// its compressed integer form, `name` points at the 8-byte string "PNP0C50\0".
+fn aml_obj_is_id(o: u64, eisa: u64, name: u64) -> bool {
     let t: u64 = regio.read64(o)
     if t == amlobj.OT_INT {
-        return amlobj.to_int(o) == EISA_PNP0C50
+        return amlobj.to_int(o) == eisa
     }
     if t == amlobj.OT_STR {
         let sp: u64 = amlobj.ov1(o)
         var i: u64 = 0
         while i < 8 {
-            if kstate.get8(sp + i) != (want[i as usize] as u64) {
+            if kstate.get8(sp + i) != kstate.get8(name + i) {
                 return false
             }
             i = i + 1
@@ -553,10 +554,8 @@ fn aml_obj_is_hidi2c(o: u64) -> bool {
         while k < n && k < 8 {
             let e: u64 = amlobj.pkg_at(o, k)
             let et: u64 = regio.read64(e)
-            if et == amlobj.OT_INT || et == amlobj.OT_STR {
-                if aml_obj_is_hidi2c(e) {
-                    return true
-                }
+            if (et == amlobj.OT_INT || et == amlobj.OT_STR) && aml_obj_is_id(e, eisa, name) {
+                return true
             }
             k = k + 1
         }
@@ -564,27 +563,21 @@ fn aml_obj_is_hidi2c(o: u64) -> bool {
     return false
 }
 
-fn aml_dev_is_hidi2c(state: u64, dev: u64) -> bool {
+fn aml_dev_is_id(state: u64, dev: u64, eisa: u64, name: u64) -> bool {
     var w_hid: [u8; 5] = "_HID\0"
     var w_cid: [u8; 5] = "_CID\0"
     var r: [u64; 3] = [0 as u64; 3]
     let h: u64 = amlns.child(state, dev, amlns.seg_of((&w_hid[0]) as u64))
-    if h != amlns.NONE {
-        if aml.eval_node(state, h, (&r[0]) as u64) {
-            if aml_obj_is_hidi2c((&r[0]) as u64) {
-                return true
-            }
-        }
+    if h != amlns.NONE && aml.eval_node(state, h, (&r[0]) as u64) && aml_obj_is_id((&r[0]) as u64, eisa, name) {
+        return true
     }
     let c: u64 = amlns.child(state, dev, amlns.seg_of((&w_cid[0]) as u64))
-    if c != amlns.NONE {
-        if aml.eval_node(state, c, (&r[0]) as u64) {
-            if aml_obj_is_hidi2c((&r[0]) as u64) {
-                return true
-            }
-        }
-    }
-    return false
+    return c != amlns.NONE && aml.eval_node(state, c, (&r[0]) as u64) && aml_obj_is_id((&r[0]) as u64, eisa, name)
+}
+
+fn aml_dev_is_hidi2c(state: u64, dev: u64) -> bool {
+    var want: [u8; 8] = "PNP0C50\0"
+    return aml_dev_is_id(state, dev, EISA_PNP0C50, (&want[0]) as u64)
 }
 
 fn aml_resolve(state: u64, src: u64, maxlen: u64) -> u64 {
@@ -1134,6 +1127,7 @@ fn r_aml_diag(state: u64) {
     var k_mw: [u8; 8] = "memwin=\0"
     var k_rg: [u8; 5] = "reg=\0"
     var k_rf: [u8; 9] = "regfail=\0"
+    var k_bi: [u8; 8] = "pciini=\0"
     var k_am: [u8; 4] = "aml\0"
     var k_in: [u8; 5] = "ini=\0"
     var k_st: [u8; 5] = "sta=\0"
@@ -1149,6 +1143,8 @@ fn r_aml_diag(state: u64) {
     var k_pn: [u8; 5] = "pin=\0"
     var k_bd: [u8; 6] = "badr=\0"
     var k_h2: [u8; 6] = "hid2=\0"
+    var k_fo: [u8; 8] = "forced=\0"
+    var k_dp: [u8; 6] = "dps0=\0"
     r_s((&k_hd[0]) as u64)
     r_s((&k_sb[0]) as u64)
     r_dec(amldiag.sb_ini())
@@ -1166,6 +1162,7 @@ fn r_aml_diag(state: u64) {
     r_diag_field((&k_mw[0]) as u64, amlobj.mem_window_uses(), false)
     r_diag_field((&k_rg[0]) as u64, amlreg.calls(), false)
     r_diag_field((&k_rf[0]) as u64, amlreg.fails(), false)
+    r_diag_field((&k_bi[0]) as u64, amldiag.bridge_ini(), false)
     r_c(10)
     var k: u64 = 0
     while k < amldiag.count() {
@@ -1187,17 +1184,21 @@ fn r_aml_diag(state: u64) {
         r_diag_field((&k_pn[0]) as u64, amldiag.get(k, amldiag.F_PIN), false)
         r_diag_field((&k_bd[0]) as u64, amldiag.get(k, amldiag.F_BADR), true)
         r_diag_field((&k_h2[0]) as u64, amldiag.get(k, amldiag.F_HID2), true)
+        if amldiag.get(k, amldiag.F_FORCED) != 0 {
+            r_diag_field((&k_fo[0]) as u64, amldiag.get(k, amldiag.F_FORCED), false)
+        }
+        r_diag_field((&k_dp[0]) as u64, amldiag.get(k, amldiag.F_DPS0), false)
         r_c(10)
         r_aml_trace(k)
         k = k + 1
     }
 }
 
-static mut diag_buf: [u8; 2048] = [0 as u8; 2048]
+static mut diag_buf: [u8; 4096] = [0 as u8; 4096]
 
 fn say_diag(state: u64) {
     i2chid_base.r_out = (&diag_buf[0]) as u64
-    i2chid_base.r_cap = 2047
+    i2chid_base.r_cap = 4095
     i2chid_base.r_at = 0
     r_aml_diag(state)
     diag_buf[i2chid_base.r_at as usize] = 0 as u8

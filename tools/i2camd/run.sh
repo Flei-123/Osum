@@ -19,7 +19,7 @@ trap 'rm -rf "$TMPD"' EXIT
 OK=0; FAIL=0
 eq() { if [ "$2" = "$3" ]; then OK=$((OK+1)); printf '  ok    %s (%s)\n' "$1" "$3"; else FAIL=$((FAIL+1)); printf '  FAIL  %s: expected <%s>, got <%s>\n' "$1" "$2" "$3"; fi; }
 if [ -n "${I2CAMD_IMG:-}" ]; then IMG=$I2CAMD_IMG; else IMG="$TMPD/osum.mb"; ./tools/build-kernel.sh "$IMG" > /dev/null || { echo "build failed"; exit 1; }; fi
-for f in amd amd_off amd_badsrc amd_reg amd_reg_noregion amd_reg_gpio; do
+for f in amd amd_off amd_badsrc amd_reg amd_reg_noregion amd_reg_gpio amd_forced amd_forced_nodev amd_forced_mixed amd_ini amd_ini_nobridge; do
     [ -f tools/i2camd/asl/$f.aml ] || ( cd tools/i2camd/asl && iasl $f.asl > /dev/null 2>&1 )
 done
 run() { # name cmdline [aml]
@@ -93,18 +93,47 @@ RC=$(run reg "i2camdsim nokbd noring3 nofs" amd_reg); eq "run ends cleanly" 21 "
 G="$TMPD/reg.txt"
 eq "_REG(GenericSerialBus, 1) ran before _STA: touchpad found" "2 1 1" "$(grep -a '^amdsim: amd=' "$G" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
 eq "_PS0 of the controller ran (ps0=1)" 1 "$(field "$G" ps0 'inputdevs: amd0')"
+eq "_STA was 0x0f after _REG: the node is present, not forced, and its own _PS0 ran (dps0=1)" "1 0" "$(grep -ac '^inputdevs: aml0 .* sta=0x000f .* dps0=1' "$G") $(grep -ac 'forced=1' "$G")"
 eq "one _REG call, none failed" "1 0" "$(grep -a '^inputdevs: aml_ini ' "$G" | sed 's/.* reg=\([0-9]*\) regfail=\([0-9]*\).*/\1 \2/')"
 eq "_STA trace names the flag it read" 1 "$(grep -ac '^inputdevs: aml_trace0 lost=0 .*I2CA\.RGUP=0x0001' "$G")"
 eq "mouse events delivered" 1 "$([ "$(grep -ac '^hidev: mouse' "$G")" -gt 0 ] && echo 1 || echo 0)"
 for v in noregion gpio; do
     RC=$(run reg_$v "i2camdsim nokbd noring3 nofs" amd_reg_$v); eq "$v: run ends cleanly" 21 "$RC"
     N="$TMPD/reg_$v.txt"
-    eq "$v: flag never set, touchpad absent" "2 1 0" "$(grep -a '^amdsim: amd=' "$N" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+    eq "$v: flag never set, _STA stays 0, the touchpad is found only by the forced read" "2 1 1 1" "$(grep -a '^amdsim: amd=' "$N" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/') $(grep -ac '^inputdevs: aml0 .* sta=0x0000 .* forced=1 ' "$N")"
     eq "$v: trace shows the flag still 0" 1 "$(grep -ac '^inputdevs: aml_trace0 lost=0 .*I2CA\.RGUP=0x0000' "$N")"
 done
 eq "noregion: _PS0 failed with name-not-found (ps0=256+9)" 265 "$(field "$TMPD/reg_noregion.txt" ps0 'inputdevs: amd0')"
 eq "noregion: no _REG call at all" "0 0" "$(grep -a '^inputdevs: aml_ini ' "$TMPD/reg_noregion.txt" | sed 's/.* reg=\([0-9]*\) regfail=\([0-9]*\).*/\1 \2/')"
 eq "gpio: _REG(8, 1) called, wrong space for the flag" "1 0" "$(grep -a '^inputdevs: aml_ini ' "$TMPD/reg_gpio.txt" | sed 's/.* reg=\([0-9]*\) regfail=\([0-9]*\).*/\1 \2/')"
+echo "== 3c. every PNP0C50 node answers _STA = 0 (ThinkBook symptom): the absent nodes are read only when nothing is present"
+amds() { grep -a '^amdsim: amd=' "$1" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/'; }
+RC=$(run forced "i2camdsim nokbd noring3 nofs" amd_forced); eq "run ends cleanly" 21 "$RC"
+F="$TMPD/forced.txt"
+eq "forced: touchpad found although _STA = 0" "2 1 1" "$(amds "$F")"
+eq "forced: node reported with _STA 0x0000, forced=1, no _PS0 (dps0=0)" 1 "$(grep -ac '^inputdevs: aml0 .* sta=0x0000 .* forced=1 dps0=0' "$F")"
+eq "forced: AML candidate ctrl 0, adr 0x2c" 1 "$(grep -ac '^i2chid: aml cand=0 ctrl=0 adr=0x2c hreg=0x1$' "$F")"
+eq "forced: mouse events delivered" 1 "$([ "$(grep -ac '^hidev: mouse' "$F")" -gt 0 ] && echo 1 || echo 0)"
+RC=$(run forced_nodev "i2camdsim nokbd noring3 nofs" amd_forced_nodev); eq "nodev: run ends cleanly" 21 "$RC"
+N="$TMPD/forced_nodev.txt"
+eq "nodev: nobody answers on 0x2d, no device invented" "2 1 0" "$(amds "$N")"
+eq "nodev: node was probed (forced=1) and the NACK is counted without a timeout" "1 1 0" "$(grep -ac '^inputdevs: aml0 .* forced=1 ' "$N") $([ "$(grep -a '^amdsim: amd=' "$N" | sed 's/.* aborts=\([0-9]*\).*/\1/')" -gt 0 ] && echo 1 || echo 0) $(grep -a '^amdsim: amd=' "$N" | sed 's/.* timeouts=\([0-9]*\).*/\1/')"
+RC=$(run forced_mixed "i2camdsim nokbd noring3 nofs" amd_forced_mixed); eq "mixed: run ends cleanly" 21 "$RC"
+M="$TMPD/forced_mixed.txt"
+eq "mixed: one node present (names 0x2d), the absent variant on 0x2c is left alone" "2 1 0" "$(amds "$M")"
+eq "mixed: no node forced, only the present node is a candidate" "0 1 0" "$(grep -ac 'forced=1' "$M") $(grep -ac '^i2chid: aml cand=0 ctrl=0 adr=0x2d ' "$M") $(grep -ac '^i2chid: aml cand=.* adr=0x2c ' "$M")"
+echo "== 3d. _STA hangs on a variable only the PCI root bridge _INI sets (ThinkBook 15 G4: \_SB.PCI0._INI -> \OSTP -> TPOS)"
+RC=$(run ini "i2camdsim nokbd noring3 nofs" amd_ini); eq "run ends cleanly" 21 "$RC"
+I="$TMPD/ini.txt"
+eq "root bridge _INI ran, touchpad found" "2 1 1" "$(amds "$I")"
+eq "one root bridge _INI ran (pciini=1)" 1 "$(grep -ac '^inputdevs: aml_ini .* pciini=1' "$I")"
+eq "node present after the retry (sta=0x000f), not forced" "1 0" "$(grep -ac '^inputdevs: aml0 .* sta=0x000f ' "$I") $(grep -ac 'forced=1' "$I")"
+eq "_STA trace names the variable it read (TPOS=0x0070)" 1 "$(grep -ac '^inputdevs: aml_trace0 lost=0 .*TPOS=0x0070' "$I")"
+RC=$(run ini_nb "i2camdsim nokbd noring3 nofs" amd_ini_nobridge); eq "nobridge: run ends cleanly" 21 "$RC"
+J="$TMPD/ini_nb.txt"
+eq "nobridge: _INI of a non-bridge is not run (pciini=0), TPOS stays 0, only the forced read finds the touchpad" "2 1 1 1 1" "$(amds "$J") $(grep -ac '^inputdevs: aml_ini .* pciini=0' "$J") $(grep -ac '^inputdevs: aml0 .* sta=0x0000 .* forced=1 ' "$J")"
+RC=$(run ini_ref "i2camdsim nokbd noring3 nofs" amd); eq "reference: run ends cleanly" 21 "$RC"
+eq "a node that is present at once never triggers the retry (pciini=0)" 1 "$(grep -ac '^inputdevs: aml_ini .* pciini=0' "$TMPD/ini_ref.txt")"
 echo "== 4. counter-checks"
 RC=$(run noaml "i2camdsim i2cnoaml nokbd noring3 nofs" amd); eq "i2cnoaml: run ends cleanly" 21 "$RC"
 eq "i2cnoaml: no AML discovery" "0 0 0" "$(grep -a '^amdsim: amd=' "$TMPD/noaml.txt" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"

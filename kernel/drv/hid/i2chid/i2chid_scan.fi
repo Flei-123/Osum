@@ -19,6 +19,7 @@ import serial
 import drv.hid.simalps
 import lib.modes.words_input
 import drv.hid.i2chid.i2chid_aml
+import drv.hid.i2chid.i2chid_bridge
 import drv.hid.i2chid.i2chid_base
 import drv.hid.i2chid.i2chid_diag
 import drv.hid.i2chid.i2chid_simwacom
@@ -202,6 +203,74 @@ fn aml_authoritative(state: u64) -> bool {
     return aml.ns_arena(state) != 0
 }
 
+// No PNP0C50 node claims to be present. Either there is no I2C-HID part, or `_STA` hangs on a
+// firmware variable this interpreter cannot read yet (Lenovo ThinkBook 15 G4: all eight nodes
+// answer 0 while Windows enumerates SYNA2BA6). Read the resources of the absent nodes anyway so
+// the probe asks the bus; a part that is really absent only NACKs. AMD only: on the Intel
+// machines the controller of an absent node is an LPSS function that may be powered down.
+fn aml_force_absent(state: u64) {
+    if !hwdiag.cpu_is_amd() {
+        return
+    }
+    var k: u64 = 0
+    while k < amldiag.count() {
+        let node: u64 = amldiag.get(k, amldiag.F_NODE)
+        amldiag.set(k, amldiag.F_FORCED, 1)
+        aml_power_up(state, node, k)
+        aml_scan_crs(state, node, k)
+        k = k + 1
+    }
+}
+
+// Linux brings an I2C client to D0 (acpi_dev_pm_attach) before its driver probes, which runs
+// `_PS0`; a touchpad rail that only `_PS0` switches on stays dark otherwise. AMD only: the
+// Intel/Surface parts are proven without it and nothing else is known to need it.
+fn aml_power_up(state: u64, node: u64, rec: u64) {
+    if hwdiag.cpu_is_amd() {
+        amldiag.set(rec, amldiag.F_DPS0, i2camd.run_ps0(state, node))
+    }
+}
+
+// One PNP0C50 node: `_STA`, then (present) its own `_PS0` and `_CRS`. The first walk also
+// prepares the namespace for the node and opens its diagnostics record; a second walk (after the
+// root bridge `_INI` ran) only re-reads `_STA` and updates the record found by node.
+fn aml_probe_node(state: u64, node: u64, first: bool) -> bool {
+    var rec: u64 = amldiag.find(node)
+    if first {
+        i2chid_aml.aml_prepare(state, node)
+        aml.bind_fields(state, node)
+        rec = amldiag.begin(node)
+        i2chid_aml.aml_note_path(state, rec, node)
+        amldiag.set(rec, amldiag.F_INI, i2chid_aml.aml_ini_once(state, node))
+        i2chid_aml.aml_note_dev_values(state, node, rec)
+    }
+    let sta: u64 = i2chid_aml.aml_dev_sta(state, node)
+    amldiag.set(rec, amldiag.F_STA, sta)
+    i2chid_aml.aml_keep_trace(state, rec)
+    if !i2chid_aml.aml_sta_present(sta) {
+        return false
+    }
+    aml_power_up(state, node, rec)
+    aml_scan_crs(state, node, rec)
+    return true
+}
+
+// Returns how many PNP0C50 nodes are present.
+fn aml_walk(state: u64, first: bool) -> u64 {
+    let nn: u64 = amlns.nodes(state)
+    var present: u64 = 0
+    var i: u64 = 1
+    while i < nn {
+        if amlns.node_kind(state, i) == amlns.NK_DEVICE && i2chid_aml.aml_dev_is_hidi2c(state, i) {
+            if aml_probe_node(state, i, first) {
+                present = present + 1
+            }
+        }
+        i = i + 1
+    }
+    return present
+}
+
 fn aml_scan(state: u64) -> u64 {
     i2chid_aml.ts(i2chid_base.X_NAML, 0)
     i2chid_aml.ts(X_AML, 0)
@@ -214,24 +283,13 @@ fn aml_scan(state: u64) -> u64 {
     i2chid_base.ini_seen = false
     amlreg.run(state)
     amd_discover(state)
-    let nn: u64 = amlns.nodes(state)
-    var i: u64 = 1
-    while i < nn {
-        if amlns.node_kind(state, i) == amlns.NK_DEVICE && i2chid_aml.aml_dev_is_hidi2c(state, i) {
-            i2chid_aml.aml_prepare(state, i)
-            aml.bind_fields(state, i)
-            let rec: u64 = amldiag.begin(i)
-            i2chid_aml.aml_note_path(state, rec, i)
-            amldiag.set(rec, amldiag.F_INI, i2chid_aml.aml_ini_once(state, i))
-            i2chid_aml.aml_note_dev_values(state, i, rec)
-            let sta: u64 = i2chid_aml.aml_dev_sta(state, i)
-            amldiag.set(rec, amldiag.F_STA, sta)
-            i2chid_aml.aml_keep_trace(state, rec)
-            if i2chid_aml.aml_sta_present(sta) {
-                aml_scan_crs(state, i, rec)
-            }
-        }
-        i = i + 1
+    var present: u64 = aml_walk(state, true)
+    if present == 0 && amldiag.count() > 0 {
+        amldiag.note_bridge_ini(i2chid_bridge.run_ini(state))
+        present = aml_walk(state, false)
+    }
+    if present == 0 {
+        aml_force_absent(state)
     }
     if i2chid_aml.tg(i2chid_base.X_NAML) > 0 {
         i2chid_aml.ts(X_AML, 1)
