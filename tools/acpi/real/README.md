@@ -8,6 +8,7 @@ same bytes, and the AML loader replays the namespace tables.
 |---|---|---|---|
 | `hp-827d` | HP laptop (board 827D, Kaby Lake-U, Insyde/HPQOEM firmware) | read-only `/proc/acpidump` of an OrientOS live stick on the device, 26.10.2026 | AML only: `DSDT`, `SSDT1`..`SSDT16` |
 | `surface-laptop-4` | Microsoft Surface Laptop 4 (Tiger Lake) | Windows: `GetSystemFirmwareTable` (APIC, MCFG, DMAR, LPIT) and the registry copies under `HKLM\HARDWARE\ACPI` (FADT as `FACP`, DSDT, SSDTs) | `DSDT`, `SSDT1`..`SSDT8`, `FACP`, `APIC`, `MCFG`, `DMAR`, `LPIT` |
+| `lenovo-21dl` | Lenovo ThinkBook 15 G4 ABA (21DL, Ryzen 7 5825U, Insyde `CB-01`) | Windows: the registry copies under `HKLM\HARDWARE\ACPI` (FADT as `FACP`, DSDT, SSDTs; `SSDT1` = key `SSDT`, then `SSD1`..`SSDK`; order as the key names suggest), 11.12.2026 | `DSDT`, `SSDT1`..`SSDT21`, `FACP` |
 | `amd-server` | AMD EPYC server (Proxmox host) | `/sys/firmware/acpi/tables` | `DSDT`, `SSDT1`..`SSDT5`, `FACP`, `APIC` |
 
 Not stored on purpose: license tables (`MSDM`, `SLIC`) and anything that can carry serial numbers or keys.

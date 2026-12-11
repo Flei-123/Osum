@@ -19,7 +19,7 @@ trap 'rm -rf "$TMPD"' EXIT
 OK=0; FAIL=0
 eq() { if [ "$2" = "$3" ]; then OK=$((OK+1)); printf '  ok    %s (%s)\n' "$1" "$3"; else FAIL=$((FAIL+1)); printf '  FAIL  %s: expected <%s>, got <%s>\n' "$1" "$2" "$3"; fi; }
 if [ -n "${I2CAMD_IMG:-}" ]; then IMG=$I2CAMD_IMG; else IMG="$TMPD/osum.mb"; ./tools/build-kernel.sh "$IMG" > /dev/null || { echo "build failed"; exit 1; }; fi
-for f in amd amd_off amd_badsrc amd_reg amd_reg_noregion amd_reg_gpio amd_forced amd_forced_nodev amd_forced_mixed amd_ini amd_ini_nobridge; do
+for f in amd amd_off amd_badsrc amd_reg amd_reg_noregion amd_reg_gpio amd_forced amd_forced_nodev amd_forced_mixed amd_ini amd_ini_nobridge amd_elsenest; do
     [ -f tools/i2camd/asl/$f.aml ] || ( cd tools/i2camd/asl && iasl $f.asl > /dev/null 2>&1 )
 done
 run() { # name cmdline [aml]
@@ -132,6 +132,9 @@ eq "_STA trace names the variable it read (TPOS=0x0070)" 1 "$(grep -ac '^inputde
 RC=$(run ini_nb "i2camdsim nokbd noring3 nofs" amd_ini_nobridge); eq "nobridge: run ends cleanly" 21 "$RC"
 J="$TMPD/ini_nb.txt"
 eq "nobridge: _INI of a non-bridge is not run (pciini=0), TPOS stays 0, only the forced read finds the touchpad" "2 1 1 1 1" "$(amds "$J") $(grep -ac '^inputdevs: aml_ini .* pciini=0' "$J") $(grep -ac '^inputdevs: aml0 .* sta=0x0000 .* forced=1 ' "$J")"
+RC=$(run elsenest "i2camdsim nokbd noring3 nofs" amd_elsenest); eq "elsenest: run ends cleanly" 21 "$RC"
+E="$TMPD/elsenest.txt"
+eq "elsenest: the Else of a taken If did not run (TPOS=0x0070), node present at once (sta=0x000f), not forced" "2 1 1 1 0" "$(amds "$E") $(grep -ac '^inputdevs: aml_trace0 lost=0 .*TPOS=0x0070' "$E") $(grep -ac 'forced=1' "$E")"
 RC=$(run ini_ref "i2camdsim nokbd noring3 nofs" amd); eq "reference: run ends cleanly" 21 "$RC"
 eq "a node that is present at once never triggers the retry (pciini=0)" 1 "$(grep -ac '^inputdevs: aml_ini .* pciini=0' "$TMPD/ini_ref.txt")"
 echo "== 4. counter-checks"
