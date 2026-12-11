@@ -4,6 +4,10 @@ import std.io
 import bt.uistate
 
 static mut cbuf: [u8; 48] = [0; 48]
+static mut crowd: [u8; 4096] = [0; 4096]
+static mut crowd_len: u64 = 0
+
+const CROWD_SIZE: u64 = 40
 
 fn chk(name: str, cond: bool) {
     if cond {
@@ -27,6 +31,31 @@ fn eq_str(p: u64, s: str) -> bool {
         i = i + 1
     }
     return true
+}
+
+fn crowd_put(text: str) {
+    var i: u64 = 0
+    while i < text.n as u64 {
+        crowd[crowd_len as usize] = octets.ld8(text.p as u64, i) as u8
+        crowd_len = crowd_len + 1
+        i = i + 1
+    }
+}
+
+// What the kernel prints after a scan in a crowd: nameless random advertisers first, one named mouse last.
+fn build_crowd() {
+    crowd_len = 0
+    crowd_put("power on\nstate scanning\nlink none\nblestate 0\nblehid 0\ndevices 41\n")
+    var i: u64 = 0
+    while i < CROWD_SIZE {
+        crowd_put("dev 5A:00:00:00:00:")
+        crowd[crowd_len as usize] = (48 + i / 10) as u8
+        crowd[(crowd_len + 1) as usize] = (48 + i % 10) as u8
+        crowd_len = crowd_len + 2
+        crowd_put(" -80 other unknown\n")
+        i = i + 1
+    }
+    crowd_put("dev C0:AA:BB:CC:DD:EE -61 input Test Mouse\nle C0:AA:BB:CC:DD:EE random\n")
 }
 
 fn main() -> i32 {
@@ -105,6 +134,16 @@ fn main() -> i32 {
     let s1: u64 = uistate.signature(proc5.p as u64, proc5.n as u64)
     let s2: u64 = uistate.signature(proc4.p as u64, proc4.n as u64)
     chk("signature follows /proc/bluetooth", s1 != s2)
+
+    // 6. A crowd of nameless advertisers: the page counts what it can show and still lists the mouse
+    build_crowd()
+    uistate.parse((&crowd[0]) as u64, crowd_len)
+    chk("crowd: every dev line is parsed", uistate.found_total() == CROWD_SIZE + 1 && uistate.count() == CROWD_SIZE + 1)
+    chk("crowd: the named mouse is last and visible", uistate.dev_visible(CROWD_SIZE, false) && eq_str(uistate.dev_name(CROWD_SIZE), "Test Mouse"))
+    chk("crowd: mouse is an input device", uistate.dev_kind(CROWD_SIZE) == uistate.KIND_INPUT && uistate.dev_is_le(CROWD_SIZE))
+    chk("crowd: count shows only visible devices", uistate.visible_count(false) == 1)
+    chk("crowd: hidden nameless devices are counted separately", uistate.hidden_count(false) == CROWD_SIZE)
+    chk("crowd: show all lists everything and hides nothing", uistate.visible_count(true) == CROWD_SIZE + 1 && uistate.hidden_count(true) == 0)
 
     return 0
 }
