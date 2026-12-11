@@ -7,12 +7,23 @@ struct work_struct { void (*func)(struct work_struct *); unsigned long data; str
 struct delayed_work { struct work_struct work; struct timer_list timer; struct workqueue_struct *wq; };
 typedef void (*work_func_t)(struct work_struct *);
 #define WQ_UNBOUND 2
+#ifndef WQ_FREEZABLE
+#define WQ_FREEZABLE 4
+#endif
+#ifndef WQ_CPU_INTENSIVE
+#define WQ_CPU_INTENSIVE 32
+#endif
+#ifndef WQ_SYSFS
+#define WQ_SYSFS 64
+#endif
 #define WQ_MAX_ACTIVE 512
 #define WQ_UNBOUND_MAX_ACTIVE WQ_MAX_ACTIVE
 #define WQ_MEM_RECLAIM 8
 #define WQ_HIGHPRI 16
 #define INIT_WORK(w, f) do { (w)->func = (f); (w)->data = 0; (w)->wq = NULL; INIT_LIST_HEAD(&(w)->entry); } while (0)
 #define INIT_DELAYED_WORK(d, f) do { INIT_WORK(&(d)->work, f); timer_setup(&(d)->timer, NULL, 0); (d)->wq = NULL; } while (0)
+#define __WORK_INITIALIZER(n, f) { .func = (f) }
+#define __DELAYED_WORK_INITIALIZER(n, f, tflags) { .work = __WORK_INITIALIZER((n).work, (f)) }
 #define DECLARE_WORK(n, f) struct work_struct n = { .func = (f) }
 #define DECLARE_DELAYED_WORK(n, f) struct delayed_work n = { .work = { .func = (f) } }
 #define to_delayed_work(w) container_of(w, struct delayed_work, work)
@@ -37,4 +48,9 @@ bool cancel_delayed_work_sync(struct delayed_work *dwork);
 bool flush_work(struct work_struct *work);
 bool flush_delayed_work(struct delayed_work *dwork);
 void flush_workqueue(struct workqueue_struct *wq);
+struct rcu_work {
+	struct work_struct work;
+	struct rcu_head rcu;
+	struct workqueue_struct *wq;
+};
 #endif

@@ -35,3 +35,26 @@ what its Kbuild files add (`LKPI_AMDGPU_INCLUDE_DIRS`, `compat/linuxkpi/flags.sh
 
 Header search order: real DRM headers first (the shim's own `drm/` headers are bochs-only), then the shim, then
 user-ABI headers from the tree. Nothing in the tree is patched; a header the shim lacks is a measured gap, never a silent fallback.
+
+## Dev loop (a minute per round instead of a full run)
+
+`ladder.sh` takes minutes per ladder. To work off the failing units use the first compiler error of every unit:
+
+    heavy bash tools/lkpidrm/firsterr.sh i915 out1.tsv                 # all units of the ladder, first error each
+    python3 -I tools/lkpidrm/errhist.py out1.tsv 30                    # biggest shim gaps first (units per message)
+    heavy bash tools/lkpidrm/firsterr.sh i915 out2.tsv out1.tsv        # only the units that still failed in out1.tsv
+
+`LKPI_TREE=/root/lkpi-src/tree612/linux-6.12.101` skips the fetch. The numbers that count stay those of `ladder.sh`.
+
+Rules that came out of closing the gaps (6.12.101 headers are the model, never invent a layout):
+- A shim header has to work in every build that includes it: the shim's own sources, the Wi-Fi drivers and bochs see only the
+  shim include directory. User-ABI headers of the tree (`linux/fcntl.h`, `asm-generic/*`, `uapi/*`) and real DRM-family headers
+  exist only in the DRM ladders, so a shim header includes them behind `#if __has_include(...)`.
+- A macro the shim lacks does not report "undefined macro": the use parses as a function call and shows up as
+  `expected ')' before string constant`, `'<label>' undeclared`, `'<member>' undeclared` or `invalid use of void expression`.
+  Search the shim for the macro name before looking at the driver (e.g. `unsafe_put_user`, `hash_for_each_safe`,
+  `DEFINE_SHOW_STORE_ATTRIBUTE`, `BIN_ATTR`, `SENSOR_DEVICE_ATTR`).
+- A CONFIG_ option that selects a prototype or a stub in a driver header (`CONFIG_PERF_EVENTS`, `CONFIG_COMPAT`,
+  `CONFIG_VGA_SWITCHEROO`, `CONFIG_DRM_I915_DP_TUNNEL`) belongs in `shim/include/osum/kconfig_drm.h`: without it the driver
+  file redefines the stub of its own header.
+- A self-contained data-structure header of the tree (`linux/hwmon.h`) is better pinned in `units/drm-hdr.txt` than copied.

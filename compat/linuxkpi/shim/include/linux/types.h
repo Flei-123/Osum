@@ -111,4 +111,10 @@ typedef struct { s64 counter; } atomic64_t;
 
 #include <linux/stddef.h>
 #include <linux/kconfig.h>
+struct callback_head {
+	struct callback_head *next;
+	void (*func)(struct callback_head *head);
+};
+#define rcu_head callback_head
+typedef unsigned short umode_t;
 #endif

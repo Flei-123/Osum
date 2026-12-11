@@ -60,6 +60,8 @@ struct msix_entry { u32 vector; u16 entry; };
 struct pci_bus { struct pci_bus *parent; unsigned char number; struct pci_dev *self; };
 struct pci_dev {
 	struct device dev;
+	resource_size_t rom;
+	size_t romlen;
 	struct pci_bus *bus;
 	u16 vendor;
 	u16 device;
@@ -67,6 +69,11 @@ struct pci_dev {
 	u16 subsystem_device;
 	u32 class;
 	u8 revision;
+	unsigned int msi_enabled:1;
+	unsigned int msix_enabled:1;
+	u16 msi_cap;
+	u16 msix_cap;
+	u32 saved_config_space[16];
 	u8 irq;
 	u32 devfn;
 	u32 requested;
@@ -141,4 +148,62 @@ static inline void *pci_get_drvdata(struct pci_dev *dev)
 	return dev->dev.driver_data;
 }
 
+/* PCI error recovery (AER) types of the Linux ABI: drivers declare handlers, no AER core calls them here. */
+typedef unsigned int pci_channel_state_t;
+#define pci_channel_io_normal ((pci_channel_state_t)1)
+#define pci_channel_io_frozen ((pci_channel_state_t)2)
+#define pci_channel_io_perm_failure ((pci_channel_state_t)3)
+typedef unsigned int pci_ers_result_t;
+#define PCI_ERS_RESULT_NONE ((pci_ers_result_t)1)
+#define PCI_ERS_RESULT_CAN_RECOVER ((pci_ers_result_t)2)
+#define PCI_ERS_RESULT_NEED_RESET ((pci_ers_result_t)3)
+#define PCI_ERS_RESULT_DISCONNECT ((pci_ers_result_t)4)
+#define PCI_ERS_RESULT_RECOVERED ((pci_ers_result_t)5)
+#define PCI_ERS_RESULT_NO_AER_DRIVER ((pci_ers_result_t)6)
+#if __has_include(<linux/pci_regs.h>)
+#include <linux/pci_regs.h>
+#endif
+#ifndef PCI_VENDOR_ID_APPLE
+#define PCI_VENDOR_ID_APPLE 0x106b
+#endif
+#ifndef PCI_STD_RESOURCES
+#define PCI_STD_RESOURCES 0
+#endif
+#ifndef PCI_CLASS_BRIDGE_ISA
+#define PCI_CLASS_BRIDGE_ISA 0x0601
+#endif
+#ifndef PCI_CLASS_ACCELERATOR_PROCESSING
+#define PCI_CLASS_ACCELERATOR_PROCESSING 0x1200
+#endif
+#ifndef PCIBIOS_MIN_MEM
+#define PCIBIOS_MIN_MEM 0x10000000UL
+#endif
+#ifndef PCI_IRQ_MSIX
+#define PCI_IRQ_MSIX 0x04
+#endif
+#ifndef PCI_IRQ_ALL_TYPES
+#define PCI_IRQ_ALL_TYPES (PCI_IRQ_INTX | PCI_IRQ_MSI | PCI_IRQ_MSIX)
+#endif
+#ifndef PCI_STD_RESOURCE_END
+#define PCI_STD_RESOURCE_END 5
+#endif
+resource_size_t pcibios_align_resource(void *data, const struct resource *res, resource_size_t size, resource_size_t align);
+#ifndef PCI_CLASS_DISPLAY_VGA
+#define PCI_CLASS_DISPLAY_VGA 0x0300
+#endif
+#ifndef PCI_BASE_CLASS_DISPLAY
+#define PCI_BASE_CLASS_DISPLAY 0x03
+#endif
+#ifndef PCI_VENDOR_ID_ATI
+#define PCI_VENDOR_ID_ATI 0x1002
+#endif
+#ifndef PCI_VENDOR_ID_AMD
+#define PCI_VENDOR_ID_AMD 0x1022
+#endif
+#ifndef PCI_CLASS_DISPLAY_OTHER
+#define PCI_CLASS_DISPLAY_OTHER 0x0380
+#endif
+#ifndef PCI_VENDOR_ID_DELL
+#define PCI_VENDOR_ID_DELL 0x1028
+#endif
 #endif

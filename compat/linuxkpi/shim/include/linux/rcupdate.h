@@ -3,7 +3,6 @@
 #define LKPI_LINUX_RCUPDATE_H
 #include <linux/atomic.h>
 #include <linux/lockdep.h>
-struct rcu_head { struct rcu_head *next; void (*func)(struct rcu_head *); };
 #define rcu_read_lock() do { } while (0)
 #define rcu_read_unlock() do { } while (0)
 #define rcu_dereference(p) READ_ONCE(p)

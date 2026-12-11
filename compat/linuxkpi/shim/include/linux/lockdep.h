@@ -18,4 +18,7 @@
 #define lock_release(l, i) do { } while (0)
 #define might_sleep() do { } while (0)
 #define might_sleep_if(c) do { } while (0)
+#ifndef SINGLE_DEPTH_NESTING
+#define SINGLE_DEPTH_NESTING 1
+#endif
 #endif

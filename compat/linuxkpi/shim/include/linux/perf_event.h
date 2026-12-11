@@ -27,6 +27,9 @@ struct pmu {
 };
 struct hw_perf_event {
 	u64 config;
+	unsigned long config_base;
+	unsigned long event_base;
+	int idx;
 	int state;
 	local64_t prev_count;
 };
@@ -49,4 +52,10 @@ struct perf_event {
 #define perf_invalid_context (-1)
 int perf_pmu_register(struct pmu *pmu, const char *name, int type);
 void perf_pmu_unregister(struct pmu *pmu);
+struct perf_pmu_events_attr {
+	struct device_attribute attr;
+	u64 id;
+	const char *event_str;
+};
+ssize_t perf_event_sysfs_show(struct device *dev, struct device_attribute *attr, char *page);
 #endif

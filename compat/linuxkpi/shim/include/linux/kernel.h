@@ -85,6 +85,9 @@ static inline s32 sign_extend32(u32 value, int index)
 #define EBUSY 16
 #define ENODEV 19
 #define EINVAL 22
+#ifndef EBADRQC
+#define EBADRQC 56
+#endif
 #define ENOSPC 28
 #define E2BIG 7
 #define ERANGE 34
@@ -652,4 +655,10 @@ void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok);
 #define EKEYREJECTED 129
 #endif
 #define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+#ifndef __same_type
+#define __same_type(a, b) __builtin_types_compatible_p(__typeof__(a), __typeof__(b))
+#endif
+#ifndef TAINT_USER
+#define TAINT_USER 6
+#endif
 #endif

@@ -3,6 +3,7 @@
 #define LKPI_LINUX_I2C_H
 #include <linux/device.h>
 #include <linux/mutex.h>
+#include <linux/acpi.h>
 #include <linux/mod_devicetable.h>
 /* struct i2c_msg, I2C_M_* and I2C_FUNC_* are the user ABI. */
 #include <uapi/linux/i2c.h>
@@ -18,7 +19,27 @@ struct i2c_lock_operations {
 	int (*trylock_bus)(struct i2c_adapter *adapter, unsigned int flags);
 	void (*unlock_bus)(struct i2c_adapter *adapter, unsigned int flags);
 };
+struct i2c_adapter_quirks {
+	u64 flags;
+	int max_num_msg;
+	u16 max_write_len;
+	u16 max_read_len;
+	u16 max_comb_1st_msg_len;
+	u16 max_comb_2nd_msg_len;
+};
+#define I2C_AQ_COMB BIT(0)
+#define I2C_AQ_COMB_WRITE_FIRST BIT(1)
+#define I2C_AQ_COMB_READ_SECOND BIT(2)
+#define I2C_AQ_COMB_SAME_ADDR BIT(3)
+#define I2C_AQ_COMB_WRITE_THEN_READ (I2C_AQ_COMB | I2C_AQ_COMB_WRITE_FIRST | I2C_AQ_COMB_READ_SECOND | I2C_AQ_COMB_SAME_ADDR)
+#define I2C_AQ_NO_CLK_STRETCH BIT(4)
+#define I2C_AQ_NO_ZERO_LEN_READ BIT(5)
+#define I2C_AQ_NO_ZERO_LEN_WRITE BIT(6)
+#define I2C_AQ_NO_ZERO_LEN (I2C_AQ_NO_ZERO_LEN_READ | I2C_AQ_NO_ZERO_LEN_WRITE)
+#define I2C_AQ_NO_REP_START BIT(7)
+#define I2C_NAME_SIZE 20
 struct i2c_adapter {
+	const struct i2c_adapter_quirks *quirks;
 	struct module *owner;
 	unsigned int class;
 	const struct i2c_algorithm *algo;
@@ -48,4 +69,10 @@ struct i2c_driver {
 	const struct i2c_device_id *id_table;
 	struct device_driver driver;
 };
+#ifndef I2C_CLASS_HWMON
+#define I2C_CLASS_HWMON (1 << 0)
+#endif
+#ifndef I2C_CLASS_SPD
+#define I2C_CLASS_SPD (1 << 7)
+#endif
 #endif

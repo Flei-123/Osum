@@ -33,4 +33,7 @@ void __sg_page_iter_start(struct sg_page_iter *piter, struct scatterlist *sglist
 #define for_each_sgtable_sg(sgt, sg, i) for_each_sg((sgt)->sgl, sg, (sgt)->orig_nents, i)
 #define for_each_sgtable_dma_page(sgt, dma_iter, pgoffset) \
 	for (__sg_page_iter_start(&(dma_iter)->base, (sgt)->sgl, (sgt)->nents, (pgoffset)); __sg_page_iter_dma_next(dma_iter);)
+#ifndef SG_MAX_SINGLE_ALLOC
+#define SG_MAX_SINGLE_ALLOC (PAGE_SIZE / sizeof(struct scatterlist))
+#endif
 #endif

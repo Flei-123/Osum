@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef LKPI_LINUX_MM_H
 #define LKPI_LINUX_MM_H
+#include <linux/sizes.h>
 #include <linux/kernel.h>
 #include <linux/atomic.h>
 #include <linux/slab.h>
@@ -12,7 +13,8 @@
 #if __has_include(<linux/sysinfo.h>)
 #include <linux/sysinfo.h>
 #endif
-struct page { unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct list_head lru; };
+struct address_space;
+struct page { struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct list_head lru; };
 struct page *alloc_pages(gfp_t gfp, unsigned int order);
 void __free_pages(struct page *page, unsigned int order);
 void *page_address(const struct page *page);
@@ -81,4 +83,60 @@ struct vm_operations_struct {
 void si_meminfo(struct sysinfo *val);
 pgprot_t vm_get_page_prot(unsigned long vm_flags);
 #include <linux/shrinker.h>
+#ifndef VM_NONE
+#define VM_NONE 0x00000000UL
+#endif
+#ifndef VM_EXEC
+#define VM_EXEC 0x00000004UL
+#endif
+#ifndef VM_MAYREAD
+#define VM_MAYREAD 0x00000010UL
+#endif
+#ifndef VM_MAYWRITE
+#define VM_MAYWRITE 0x00000020UL
+#endif
+#ifndef VM_MAYEXEC
+#define VM_MAYEXEC 0x00000040UL
+#endif
+#ifndef VM_MAYSHARE
+#define VM_MAYSHARE 0x00000080UL
+#endif
+#ifndef VM_GROWSDOWN
+#define VM_GROWSDOWN 0x00000100UL
+#endif
+#ifndef VM_LOCKED
+#define VM_LOCKED 0x00002000UL
+#endif
+#ifndef VM_DONTCOPY
+#define VM_DONTCOPY 0x00020000UL
+#endif
+#ifndef VM_ACCOUNT
+#define VM_ACCOUNT 0x00100000UL
+#endif
+#ifndef VM_MIXEDMAP
+#define VM_MIXEDMAP 0x10000000UL
+#endif
+#ifndef VM_HUGEPAGE
+#define VM_HUGEPAGE 0x20000000UL
+#endif
+#ifndef VM_NOHUGEPAGE
+#define VM_NOHUGEPAGE 0x40000000UL
+#endif
+#ifndef VM_ACCESS_FLAGS
+#define VM_ACCESS_FLAGS (VM_READ | VM_WRITE | VM_EXEC)
+#endif
+struct vma_iterator {
+	struct mm_struct *mm;
+	unsigned long addr;
+};
+#define VMA_ITERATOR(name, _mm, _start) struct vma_iterator name = { .mm = _mm, .addr = _start }
+struct vm_area_struct *vma_next(struct vma_iterator *vmi);
+#define for_each_vma_range(__vmi, __vma, __end) while (((__vma) = vma_next(&(__vmi))) != NULL && (__vma)->vm_start < (__end))
+struct folio;
+struct folio_batch {
+	unsigned char nr;
+	unsigned char i;
+	bool percpu_pvec_drained;
+	struct folio *folios[31];
+};
 #endif

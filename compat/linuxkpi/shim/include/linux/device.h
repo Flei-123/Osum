@@ -15,6 +15,8 @@
 #include <linux/ratelimit.h>
 struct device;
 struct dev_pm_ops {
+	int (*prepare)(struct device *dev);
+	void (*complete)(struct device *dev);
 	int (*suspend)(struct device *dev);
 	int (*resume)(struct device *dev);
 	int (*freeze)(struct device *dev);
@@ -35,6 +37,7 @@ struct fwnode_handle;
 struct kobj_uevent_env;
 struct device_driver {
 	const char *name;
+	const struct attribute_group **dev_groups;
 	const struct bus_type *bus;
 	struct module *owner;
 	const struct dev_pm_ops *pm;
@@ -53,6 +56,14 @@ struct bus_type {
 	void (*shutdown)(struct device *dev);
 	const struct dev_pm_ops *pm;
 };
+struct dev_pm_domain {
+	struct dev_pm_ops ops;
+	int (*start)(struct device *dev);
+	void (*detach)(struct device *dev, bool power_off);
+	int (*activate)(struct device *dev);
+	void (*sync)(struct device *dev);
+	void (*dismiss)(struct device *dev);
+};
 struct device_type {
 	const char *name;
 	const struct attribute_group **groups;
@@ -64,8 +75,21 @@ struct class {
 	const struct attribute_group **dev_groups;
 	void (*dev_release)(struct device *dev);
 };
+struct iommu_group;
+struct dev_pm_info {
+	atomic_t usage_count;
+	unsigned int disable_depth:3;
+	bool is_suspended:1;
+	bool is_prepared:1;
+	bool can_wakeup:1;
+	bool wakeup_path:1;
+	u32 driver_flags;
+};
 struct device {
 	struct kobject kobj;
+	struct dev_pm_info power;
+	struct dev_pm_domain *pm_domain;
+	struct iommu_group *iommu_group;
 	const struct bus_type *bus;
 	void *driver_data;
 	struct device *parent;
@@ -84,9 +108,18 @@ struct device_attribute {
 	ssize_t (*show)(struct device *dev, struct device_attribute *attr, char *buf);
 	ssize_t (*store)(struct device *dev, struct device_attribute *attr, const char *buf, size_t count);
 };
+#define DEVICE_ATTR(_name, _mode, _show, _store) struct device_attribute dev_attr_##_name = __ATTR(_name, _mode, _show, _store)
 #define DEVICE_ATTR_RO(_name) struct device_attribute dev_attr_##_name = __ATTR_RO(_name)
 #define DEVICE_ATTR_RW(_name) struct device_attribute dev_attr_##_name = __ATTR_RW(_name)
 #define DEVICE_ATTR_WO(_name) struct device_attribute dev_attr_##_name = __ATTR_WO(_name)
+#define DL_FLAG_STATELESS (1 << 0)
+#define DL_FLAG_AUTOREMOVE_CONSUMER (1 << 1)
+#define DL_FLAG_PM_RUNTIME (1 << 2)
+#define DL_FLAG_RPM_ACTIVE (1 << 3)
+#define DL_FLAG_AUTOREMOVE_SUPPLIER (1 << 4)
+struct device_link;
+struct device_link *device_link_add(struct device *consumer, struct device *supplier, u32 flags);
+void device_link_del(struct device_link *link);
 const char *dev_name(const struct device *dev);
 struct device *get_device(struct device *dev);
 void put_device(struct device *dev);

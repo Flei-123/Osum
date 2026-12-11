@@ -11,7 +11,8 @@ Gates for the linuxkpi-802.11 shim (`compat/linuxkpi`, plan and status in `docs/
 | `rtw89.sh`, `rtw89-qemu.sh` | `lkpirtw89`, `lkpirtw89q` | rtw89 (RTL8852BE, Lenovo): pins, allocation sizes, closure, package, QEMU load probe |
 
 Entry points: `tools/qa/gates.sh --only <gate> --run`. Support files: `host.fi`, `dump.fi`, `kcheck.fi`, `linkcmd.py`, `synccheck.py`, `hpab/` (host-side helpers of `run.sh`).
-Scenario gates need `qemu-system-x86_64`; `LKPI_UNLOAD_*` variables of `unload.sh` are described in its header.
+The shim, runtime and heap mutants of `run.sh` run under `timeout 60`: a mutant that corrupts memory may spin (`pageref` loops in the devres list, on the
+old main too), and a killed mutant counts as rejected. Scenario gates need `qemu-system-x86_64`; `LKPI_UNLOAD_*` variables of `unload.sh` are described in its header.
 
 ## Reading the rtw89 diagnostics on a device
 

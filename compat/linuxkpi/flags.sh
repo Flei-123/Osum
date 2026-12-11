@@ -114,6 +114,8 @@ lkpi_driver_flags() {
 		iwlwifi) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"iwlwifi"' -DLKPI_MULTI_INIT -include osum/kconfig_iwlwifi.h) ;;
 		rtw89) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ -DKBUILD_MODNAME='"rtw89"' -DLKPI_MULTI_INIT -include osum/kconfig_rtw89.h) ;;
 		drmcore|i915|amdgpu) LKPI_DRIVER_FLAGS=(-Wno-error -w -D__KERNEL__ "-DKBUILD_MODNAME=\"$1\"" "-DKBUILD_BASENAME=\"$1\"" -include osum/kconfig_drm.h)
+			# The i915 Makefile sets -DI915 for the whole tree: headers shared with xe keep their prototypes only then.
+			[ "$1" != i915 ] || LKPI_DRIVER_FLAGS+=(-DI915)
 			# amdgpu display math (DML) is compiled with SSE in a real build (DC_FP_START), not with general registers only.
 			[ "$1" != amdgpu ] || lkpi_drop_flag -mgeneral-regs-only ;;
 	esac

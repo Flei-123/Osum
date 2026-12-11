@@ -34,4 +34,11 @@ static inline void module_put(struct module *m) { (void)m; }
 #define module_exit(fn) extern void lkpi_driver_exit(void) __attribute__((alias(#fn)))
 #endif
 
+struct kernel_param;
+struct kernel_param_ops {
+	unsigned int flags;
+	int (*set)(const char *val, const struct kernel_param *kp);
+	int (*get)(char *buffer, const struct kernel_param *kp);
+	void (*free)(void *arg);
+};
 #endif

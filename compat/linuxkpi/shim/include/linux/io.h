@@ -132,6 +132,13 @@ struct resource {
 #define IORESOURCE_IO 0x00000100UL
 #define IORESOURCE_MEM 0x00000200UL
 #define IORESOURCE_PREFETCH 0x00002000UL
+#ifndef IORESOURCE_IRQ
+#define IORESOURCE_IRQ 0x00000400UL
+#endif
+#ifndef IORESOURCE_DMA
+#define IORESOURCE_DMA 0x00000800UL
+#endif
+#define IORESOURCE_UNSET 0x20000000UL
 #define DEFINE_RES(_start, _size, _flags) \
 	(struct resource){ .start = (_start), .end = (_start) + (_size) - 1, .flags = (_flags) }
 #define DEFINE_RES_MEM(_start, _size) DEFINE_RES((_start), (_size), IORESOURCE_MEM)

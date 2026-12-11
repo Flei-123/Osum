@@ -42,4 +42,19 @@ long wait_woken(struct wait_queue_entry *wq_entry, unsigned int mode, long timeo
 #define DEFINE_WAIT_FUNC(name, function) \
 	struct wait_queue_entry name = { .private = current, .func = function, .entry = LIST_HEAD_INIT(name.entry) }
 #define DEFINE_WAIT(name) DEFINE_WAIT_FUNC(name, autoremove_wake_function)
+#ifndef WQ_FLAG_EXCLUSIVE
+#define WQ_FLAG_EXCLUSIVE 0x01
+#endif
+#ifndef WQ_FLAG_WOKEN
+#define WQ_FLAG_WOKEN 0x02
+#endif
+#ifndef WQ_FLAG_CUSTOM
+#define WQ_FLAG_CUSTOM 0x04
+#endif
+#ifndef WQ_FLAG_DONE
+#define WQ_FLAG_DONE 0x08
+#endif
+#ifndef WQ_FLAG_PRIORITY
+#define WQ_FLAG_PRIORITY 0x10
+#endif
 #endif

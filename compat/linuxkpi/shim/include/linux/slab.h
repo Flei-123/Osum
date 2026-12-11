@@ -18,4 +18,16 @@ void kmem_cache_free(struct kmem_cache *cache, void *obj);
 void *kmemdup(const void *src, size_t len, gfp_t flags);
 void *kvmemdup(const void *src, size_t len, gfp_t flags);
 #define kfree_sensitive(p) kfree(p)
+#ifndef ZERO_SIZE_PTR
+#define ZERO_SIZE_PTR ((void *)16)
+#endif
+#ifndef ZERO_OR_NULL_PTR
+#define ZERO_OR_NULL_PTR(x) ((unsigned long)(x) <= (unsigned long)ZERO_SIZE_PTR)
+#endif
+#ifndef SLAB_TYPESAFE_BY_RCU
+#define SLAB_TYPESAFE_BY_RCU 0x00080000U
+#endif
+#ifndef SLAB_RECLAIM_ACCOUNT
+#define SLAB_RECLAIM_ACCOUNT 0x00020000U
+#endif
 #endif

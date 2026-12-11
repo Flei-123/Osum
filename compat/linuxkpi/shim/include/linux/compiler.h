@@ -5,6 +5,9 @@
 /* Linux leaves deprecation unimplemented to keep builds quiet. */
 #ifndef __deprecated
 #define __deprecated
+#ifndef noinline_for_stack
+#define noinline_for_stack noinline
+#endif
 #endif
 /* Diagnostic pragmas are build-time noise control only. */
 #define __diag_push()

@@ -5,11 +5,9 @@
 #include <linux/atomic.h>
 #include <linux/cpu.h>
 #include <linux/device.h>
-typedef int irqreturn_t;
+enum irqreturn { IRQ_NONE = 0, IRQ_HANDLED = 1, IRQ_WAKE_THREAD = 2 };
+typedef enum irqreturn irqreturn_t;
 typedef irqreturn_t (*irq_handler_t)(int, void *);
-#define IRQ_NONE 0
-#define IRQ_HANDLED 1
-#define IRQ_WAKE_THREAD 2
 #define IRQF_SHARED 0x00000080
 #define IRQF_ONESHOT 0x00002000
 #define IRQF_NO_SUSPEND 0x00004000
@@ -35,4 +33,5 @@ void lkpi_irq_set_active(void *dev_id, bool active);
 int devm_request_threaded_irq(struct device *dev, unsigned int irq, irq_handler_t handler, irq_handler_t thread_fn, unsigned long flags, const char *name, void *dev_id);
 void devm_free_irq(struct device *dev, unsigned int irq, void *dev_id);
 int irq_set_affinity_hint(unsigned int irq, const void *mask);
+#define from_tasklet(var, callback_tasklet, tasklet_fieldname) container_of(callback_tasklet, __typeof__(*var), tasklet_fieldname)
 #endif
