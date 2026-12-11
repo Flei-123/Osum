@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Derive the pinned unit lists of the DRM ladders from a fetched `drmtree` (usage: mkunits.py <tree> <out-dir>)."""
+"""Derive the pinned unit lists of the DRM ladders from a fetched `drmtree` (usage: mkunits.py <tree> <out-dir>).
+
+The out dir also holds exceptions.txt (the justified exclusions of the driver ladders); the excluded units are written to
+<ladder>.excluded with their reason so a review sees exactly what a ladder does not measure."""
+import fnmatch
 import os
 import re
 import sys
@@ -10,13 +14,30 @@ DRM = "drivers/gpu/drm"
 CORE_DUPLICATES = {"file", "ioctl", "gem", "prime", "syncobj", "drv", "vblank", "mode_config", "mode_object", "auth", "lease"}
 # Not part of the helper layer: sysfs/debugfs/console glue, legacy UAPI, userspace-ABI compat.
 SKIPPED_HELPERS = re.compile(r"drm_(sysfs|debugfs|debugfs_crc|ioc32|pci|agpsupport|trace_points|draw)\.c$|drm_(client|fb|fbdev|panic|legacy)")
-I915_SKIP = re.compile(r"/(selftests|gvt)/|/(selftest_|mock_)[^/]*$")
-# AMD ASIC generations the Renoir/Barcelo part (GC 9.3, SDMA 4.1, PSP 12, SMU 12, DCN 2.1) never uses.
-AMD_OTHER_ASIC = re.compile(
-    r"/dcn(3|4)|dcn_?(3|4)|/dml2/|dce(60|80|100|112|120)|/(si|cik|vi|nv|soc21|soc24)\.c$|sienna|navi|aldebaran|arcturus|"
-    r"_v(3|5|6|7|8|10|11|12|13|14)_\d|gfx_v9_4|mes_|imu_|umsch|lsdma|sdma_v[0-35-7]|(vce|uvd)_v|dce_v|nbio_v(2|4|6)|smu_v1[1-9]|smu_v13|smu_v14|"
-    r"/(si|cik|vi|nv)_|/amdkfd/|/acp/|/amdxcp/")
-AMD_DIRS = ("amd/amdgpu", "amd/pm", "amd/display")
+# Every AMD driver directory that is linked into amdgpu.ko; no chip generation is filtered out (Boss decision 11.12.2026:
+# i915 and amdgpu must run on any Intel/AMD hardware, the test machines are only the first run tests).
+AMD_DIRS = ("amd/amdgpu", "amd/pm", "amd/display", "amd/amdkfd", "amd/acp", "amd/amdxcp")
+I915_DIRS = ("i915",)
+EXCEPTIONS = "exceptions.txt"
+
+
+def load_exceptions(out):
+    """Rows `<ladder> <glob on the tree-relative path> <reason>`: the only units a driver ladder leaves out."""
+    rules = []
+    for line in open(os.path.join(out, EXCEPTIONS)):
+        line = line.strip()
+        if line and not line.startswith("#"):
+            ladder, glob, reason = line.split(None, 2)
+            rules.append((ladder, glob, reason))
+    return rules
+
+
+def split(units, ladder, rules):
+    kept, excluded = [], []
+    for unit in units:
+        why = next((reason for name, glob, reason in rules if name == ladder and fnmatch.fnmatch(unit, glob)), None)
+        (excluded.append((unit, why)) if why else kept.append(unit))
+    return kept, excluded
 
 
 def sources(tree, root, recursive):
@@ -38,24 +59,25 @@ def drmcore(tree):
         sources(tree, DRM + "/display", False) + ["drivers/video/hdmi.c"]
 
 
-def i915(tree):
-    return [u for u in sources(tree, DRM + "/i915", True) if not I915_SKIP.search(u)]
-
-
-def amdgpu(tree):
+def driver(tree, dirs, ladder, rules):
     units = []
-    for d in AMD_DIRS:
+    for d in dirs:
         units += sources(tree, DRM + "/" + d, True)
-    return [u for u in units if not AMD_OTHER_ASIC.search(u)]
+    return split(units, ladder, rules)
 
 
 def main():
     tree, out = sys.argv[1], sys.argv[2]
-    for name, fn in (("drmcore", drmcore), ("i915", i915), ("amdgpu", amdgpu)):
-        units = fn(tree)
+    rules = load_exceptions(out)
+    lists = (("drmcore", (drmcore(tree), [])), ("i915", driver(tree, I915_DIRS, "i915", rules)),
+             ("amdgpu", driver(tree, AMD_DIRS, "amdgpu", rules)))
+    for name, (units, excluded) in lists:
         with open(os.path.join(out, name + ".txt"), "w") as f:
             f.write("\n".join(units) + "\n")
-        print("%s: %d units" % (name, len(units)))
+        if excluded:
+            with open(os.path.join(out, name + ".excluded"), "w") as f:
+                f.write("".join("%s\t%s\n" % pair for pair in excluded))
+        print("%s: %d units, %d excluded" % (name, len(units), len(excluded)))
 
 
 if __name__ == "__main__":

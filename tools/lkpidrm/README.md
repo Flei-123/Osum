@@ -8,8 +8,14 @@ numbers per ladder. Gate `lkpidrm` (`ladder.sh [drmcore|i915|amdgpu]`, minutes, 
 | Ladder | Units (`compat/linuxkpi/units/<name>.txt`) |
 |---|---|
 | `drmcore` | the helper layer compiled unmodified: dma-buf fences/resv/sync_file, xarray, idr, rbtree, list_sort, drm_mm, drm_buddy, drm_exec, drm_gpuvm, scheduler, TTM, KMS helpers, display (DP/HDMI/HDCP/DSC), hdmi.c; NOT the 11 files the kernel core replaces (GPU plan 3.2) |
-| `i915` | Gen9.5 KBL (8086:5916): every i915 unit except selftests, mocks and gvt |
-| `amdgpu` | Renoir/Barcelo (1002:15e7, GC 9.3, SDMA 4.1, PSP 12, SMU 12, DCN 2.1): amdgpu, pm, display minus other ASIC generations |
+| `i915` | the whole i915 driver of the pinned tree for every chip generation (gen2 to Xe_LPD+, display, GT, GuC/HuC, PXP, GVT-g) except `units/exceptions.txt` |
+| `amdgpu` | the whole amdgpu module for every ASIC (SI to RDNA3/4, GC/SDMA/PSP/SMU/DCN of all generations, display, power, KFD, ACP) except `units/exceptions.txt` |
+
+Boss decision 11.12.2026: i915 and amdgpu must run on any Intel/AMD hardware later, so the lists are NOT filtered by our test
+machines (HP KBL, Lenovo Renoir); those are only the first run tests. The only exclusions are KUnit/selftests and pure debug
+units (debugfs, tracepoint instantiation), each with its reason in `units/exceptions.txt`; `units/<ladder>.excluded` lists
+what that leaves out. The target of the metric is 100 % of the list. Gate `lkpidrm` checks that the lists equal what
+`mkunits.py` derives, so they cannot shrink silently. Not covered (separate drivers, own ladders later): `radeon`, `xe`.
 
 The lists come from `mkunits.py <fetched tree> compat/linuxkpi/units` (rules at the top of the script); regenerate
 after a tree pin bump and review the diff. Row `drmtree` in `compat/linuxkpi/sources.tsv` pins the whole subset

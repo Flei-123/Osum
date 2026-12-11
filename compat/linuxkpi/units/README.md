@@ -9,3 +9,5 @@ Pinned unit lists and ratchets of the measuring ladders (method: `tools/lkpi8021
 - `rtw89.match`: PCI ids the rtw89 package binds.
 - `drm-hdr.txt`: real headers of the pinned tree the DRM ladders and gate `drmlib` put in front of (`first`) or behind
   (`last`) the shim include directory.
+- `exceptions.txt`, `<ladder>.excluded`: the justified exclusions of the driver ladders (`i915`, `amdgpu`) and the units they
+  remove; everything else of the driver is a unit for every chip generation (`tools/lkpidrm/mkunits.py` derives the lists).

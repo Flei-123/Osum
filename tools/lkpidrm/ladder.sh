@@ -20,6 +20,13 @@ tree=$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; }
 sed 's/fac2de3bd5be12434e72d5022184d671ae462b6793072a502004a3548aa2dd48/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
 LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected (DRM code is never patched)" || bad "counter-proof: wrong tree hash accepted"
+# The pinned lists are exactly what mkunits.py derives from the tree: the whole driver (every chip generation) minus the
+# justified rows of units/exceptions.txt, so a list can neither shrink nor drift unnoticed.
+mkdir -p "$D/regen" && cp compat/linuxkpi/units/exceptions.txt "$D/regen/" && python3 -I tools/lkpidrm/mkunits.py "$tree" "$D/regen" > /dev/null
+for ladder in "${LADDERS[@]}"; do
+    cmp -s "compat/linuxkpi/units/$ladder.txt" "$D/regen/$ladder.txt" && ok "$ladder: unit list = the whole driver minus units/exceptions.txt" || bad "$ladder: unit list differs from the derived one (run tools/lkpidrm/mkunits.py)"
+done
+sed 1d "compat/linuxkpi/units/${LADDERS[0]}.txt" | cmp -s - "$D/regen/${LADDERS[0]}.txt" && bad "counter-proof: a list with a dropped unit equals the derived one" || ok "counter-proof: a list with one unit dropped is detected"
 [ "$(git ls-files 'drivers/*' 'lib/*.c' | wc -l)" -eq 0 ] && ok "repo tracks no Linux driver or library file" || bad "repo tracks Linux source files"
 
 for ladder in "${LADDERS[@]}"; do

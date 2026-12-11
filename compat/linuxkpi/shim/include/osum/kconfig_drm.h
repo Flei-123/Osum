@@ -28,6 +28,14 @@
 #define CONFIG_DRM_I915 1
 #define CONFIG_DRM_AMDGPU 1
 #define CONFIG_DRM_AMD_DC 1
+/* Every chip generation of the driver is built, not just the test machines (GPU plan section 5). */
+#define CONFIG_DRM_AMDGPU_SI 1
+#define CONFIG_DRM_AMDGPU_CIK 1
+#define CONFIG_DRM_AMDGPU_USERPTR 1
+#define CONFIG_DRM_AMD_DC_SI 1
+#define CONFIG_DRM_AMD_ACP 1
+#define CONFIG_HSA_AMD 1
+#define CONFIG_DRM_I915_GVT 1
 #define CONFIG_DRM_AMD_DC_FP 1
 #define CONFIG_DRM_AMD_DC_HDCP 1
 #define CONFIG_BACKLIGHT_CLASS_DEVICE 1

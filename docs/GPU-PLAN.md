@@ -242,13 +242,23 @@ xe/Arc 110-172 pw; ARM and the own GPU come on top.
 | Ladder | Units pinned | Units compile | Headers missing | Undefined (compiling units) |
 |---|---|---|---|---|
 | `drmcore` (helper layer, section 5) | 99 | 80 (was 11) | 0 (was 48) | 337 (was 13) |
-| `i915` (Gen9.5 KBL 8086:5916) | 301 | 3 (was 0) | 0 (was 91) | 5 |
-| `amdgpu` (Renoir/Barcelo 1002:15e7) | 470 | 28 (was 3) | 1 (was 168) | 180 |
+| `i915` (all chip generations, display, GT, GuC/HuC, PXP, GVT-g) | 306 (was 301) | 3 (was 0) | 0 (was 91) | 5 |
+| `amdgpu` (all ASICs, display, power, KFD, ACP) | 870 (was 470) | 60 (was 3) | 0 (was 168) | 110 |
+
+**Scope decision (Boss, 11.12.2026):** i915 and amdgpu have to run on ANY Intel/AMD hardware later, not only on our test
+machines (HP KBL 8086:5916, Lenovo Renoir 1002:15e7); those are the first run tests, never a filter for what is compiled. So
+the `i915` and `amdgpu` unit lists are the complete driver units of the pinned 6.12.101 tree: every chip generation and IP
+block, display, power, KFD, ACP and GVT-g (the old amdgpu list dropped about 400 units of other ASIC generations, the old
+i915 list dropped GVT-g). The only exclusions are KUnit/selftests and pure debug units (debugfs, tracepoint
+instantiation) plus three dead files the pinned tree cannot build itself (no Makefile uses them, their headers are absent),
+each with its reason in `compat/linuxkpi/units/exceptions.txt`; `units/<ladder>.excluded` shows what that leaves out (84
+i915, 7 amdgpu units). The metric target is 100 % of the list; the ratchets were reset to the measurements above because the
+lists grew (units_ok_min now counts against the larger list). Gate `lkpidrm` checks that the lists equal what
+`tools/lkpidrm/mkunits.py` derives from the tree. `radeon` and `xe` (own drivers, newer Intel parts) are not covered yet.
 
 "Headers missing" = found neither in the shim nor in the pinned set of real headers (`compat/linuxkpi/units/drm-hdr.txt`:
 DRM family plus self-contained data-structure headers such as kfifo/seq_buf/stackdepot/ref_tracker/circ_buf/ascii85);
 every other generic Linux header must come from the shim, so the list is the work list (the JSON of a run names them).
-The one amdgpu header left, `link_hwss_hpo_frl.h`, does not exist in the pinned tree itself (its `.c` includes it).
 `undefined` is counted over the compiling units only, so it rises with `units_ok`: it is the shim function work list, not
 a quality number; the one-way ratchets are `units_ok_min` and `headers_missing_max`. The amdgpu ladder now uses the
 include directories its Kbuild files add (`LKPI_AMDGPU_INCLUDE_DIRS` in `flags.sh`); about 100 of the old 168 "missing
