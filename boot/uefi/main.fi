@@ -32,6 +32,8 @@ extern fn efi_call(f: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64)
 extern fn osboot_handoff(page: u64, entry: u64, mbi: u64);
 
 const GIVE_UP_US: u64 = 15000000
+// Key window when a pending trial skips the forced (dual-boot) menu: long enough to reach the menu
+const MENU_KEY_WINDOW_MS: u64 = 1500
 
 fn fail(c: u64, what: u64, detail: u64) -> u64 {
     var pre: [u8; 16] = "osboot: error: \0"
@@ -218,22 +220,36 @@ fn start_screen(c: u64) {
     anim.show(c)
 }
 
+// A pending trial (default is not entry 1, tries left) must be booted by every restart. Dual-boot
+// forces the menu (winboot.scan), which used to skip the try counter: a restart then never tried the
+// trial kernel or never counted it. Now the trial goes straight through the hidden path; a key press
+// still opens the menu (Windows stays reachable) and choosing another entry gives the try back.
 fn pick_entry(c: u64) -> u64 {
-    if mem.get64(c + ctx.C_MENU) == 1 {
-        return menu.choose_shown(c)
+    let default_idx: u64 = mem.get64(c + ctx.C_DEFAULT) - 1
+    let tries: u64 = trycount.read_count(c)
+    let trial_pending: bool = default_idx != 0 && tries < trycount.LIMIT
+    if mem.get64(c + ctx.C_MENU) == 1 && !trial_pending {
+        return menu.choose_shown(c, trycount.guard(c, default_idx))
     }
-    var first: u64 = mem.get64(c + ctx.C_DEFAULT) - 1
+    var first: u64 = default_idx
     if mem.get64(c + ctx.C_GOP) != 0 {
         load_logo(c)
         start_screen(c)
     }
     first = trycount.guard(c, first)
-    keywin.open(c, mem.get64(c + ctx.C_KEYWAIT))
+    var window: u64 = mem.get64(c + ctx.C_KEYWAIT)
+    if mem.get64(c + ctx.C_MENU) == 1 && window < MENU_KEY_WINDOW_MS {
+        window = MENU_KEY_WINDOW_MS
+    }
+    keywin.open(c, window)
     preload.run(c, first)
     if keywin.wait(c) {
         preload.discard(c)
-        first = menu.choose_forced(c)
+        first = menu.choose_forced(c, default_idx)
         start_screen(c)
+        if trial_pending && first != default_idx {
+            trycount.write_count(c, tries)
+        }
     }
     return first
 }

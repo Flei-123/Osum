@@ -5,10 +5,11 @@ import terminal.launch
 import terminal.ptyback
 import terminal.tabstrip
 import terminal.viewstate
+import terminal.zoom
 import term.term
 import term.termback
 
-export { MAX_TABS, count, active, current, open_tab, close_tab, select, step, pump, layout, handle_strip_down }
+export { MAX_TABS, count, active, current, open_tab, close_tab, select, step, pump, layout, apply_zoom, handle_strip_down }
 
 const MAX_TABS: usize = 8
 const SCROLLBACK: usize = 2000
@@ -30,9 +31,9 @@ fn at(i: usize) -> *mut viewstate.TermWidget { return s_tw[i] as *mut viewstate.
 fn place(tw: *mut viewstate.TermWidget) {
     let f: *mut cellpaint.Frame = &(*tw).fr
     (*f).ox = 0.0
-    (*f).oy = tabstrip.STRIP_H
+    (*f).oy = tabstrip.height()
     (*f).w = fuiapp.width() as f64
-    (*f).h = fuiapp.height() as f64 - tabstrip.STRIP_H
+    (*f).h = fuiapp.height() as f64 - tabstrip.height()
     viewstate.tw_fit(tw, (*f).w, (*f).h)
 }
 
@@ -44,11 +45,27 @@ fn layout() {
     }
 }
 
+// The cell size changes with the font: measure again, then fit the grid (the shell gets the new size and SIGWINCH).
+fn size_cells(tw: *mut viewstate.TermWidget) {
+    let f: *mut cellpaint.Frame = &(*tw).fr
+    (*f).size = zoom.size_px()
+    cellpaint.measure_cell(fuiapp.ctx(), f)
+    place(tw)
+}
+
+// One zoom per window: every tab follows it, so a switch of tabs never changes the text size.
+fn apply_zoom() {
+    var i: usize = 0
+    while i < s_count {
+        size_cells(at(i))
+        i = i + 1
+    }
+}
+
 fn open_tab(l: launch.Launch) -> bool {
     if s_count >= MAX_TABS { return false }
     let tw: *mut viewstate.TermWidget = viewstate.tw_new(INIT_COLS, INIT_ROWS, SCROLLBACK)
-    cellpaint.measure_cell(fuiapp.ctx(), &(*tw).fr)
-    place(tw)
+    size_cells(tw)
     let b: termback.Backend = ptyback.open(term.term_cols((*tw).term) as u64, term.term_rows((*tw).term) as u64,
         l.prog, l.argv, l.fallback)
     viewstate.tw_set_backend(tw, b)
@@ -102,7 +119,7 @@ fn pump() -> bool {
 
 fn handle_strip_down(x: f64, y: f64) -> bool {
     let h: u64 = tabstrip.hit(s_count, fuiapp.width() as f64, x, y)
-    if h == tabstrip.HIT_NONE { return y < tabstrip.STRIP_H }
+    if h == tabstrip.HIT_NONE { return y < tabstrip.height() }
     if h == tabstrip.HIT_PLUS {
         open_tab(launch.shell())
         return true

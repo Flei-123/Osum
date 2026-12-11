@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import fui.painter
+import fui.render
+import fui.style
+import terminal.tint
+import terminal.zoom
+import uikit.uiscale
+
+export { show, tick, paint }
+
+// The short "120 %" overlay that confirms a zoom change in the middle of the top edge of the text area.
+const SHOW_MS: u64 = 1200
+const TEXT_PX: f64 = 18.0
+const PILL_W: f64 = 84.0
+const PILL_H: f64 = 36.0
+const PILL_TOP: f64 = 12.0
+const PILL_RADIUS: f64 = 8.0
+const PERCENT_SIGN: u8 = 37
+const SPACE: u8 = 32
+const DIGIT_0: u64 = 48
+const DECIMAL: u64 = 10
+const LABEL_CAP: usize = 8
+
+static mut s_until_ms: u64 = 0
+static mut s_shown: bool = false
+static mut s_label: [u8; 8] = [0 as u8; 8]
+
+fn show(now: u64) {
+    s_until_ms = now + SHOW_MS
+    s_shown = true
+}
+
+// True once, when the overlay has just run out, so the caller repaints a frame without it.
+fn tick(now: u64) -> bool {
+    if !s_shown || now < s_until_ms { return false }
+    s_shown = false
+    return true
+}
+
+fn build_label() -> usize {
+    var v: u64 = zoom.percent()
+    var digits: [u8; 4] = [0 as u8; 4]
+    var n: usize = 0
+    while v > 0 && n < 4 {
+        digits[n] = (DIGIT_0 + v % DECIMAL) as u8
+        v = v / DECIMAL
+        n = n + 1
+    }
+    var len: usize = 0
+    while n > 0 && len < LABEL_CAP - 2 {
+        n = n - 1
+        s_label[len] = digits[n]
+        len = len + 1
+    }
+    s_label[len] = SPACE
+    s_label[len + 1] = PERCENT_SIGN
+    return len + 2
+}
+
+// `ox`/`oy`/`w` are the text area in pixels; the overlay scales with the interface.
+fn paint(c: *mut render.Ctx, ox: f64, oy: f64, w: f64) {
+    if !s_shown { return }
+    let z: *mut painter.Painter = render.ctx_painter(c)
+    let f: f64 = uiscale.pct() as f64 / 100.0
+    let pw: f64 = PILL_W * f
+    let ph: f64 = PILL_H * f
+    let x: f64 = ox + (w - pw) / 2.0
+    let y: f64 = oy + PILL_TOP * f
+    painter.round_rect(z, x, y, pw, ph, PILL_RADIUS * f, tint.tokc(c, style.TOK_SURFACE_RAISED))
+    painter.round_ring(z, x, y, pw, ph, PILL_RADIUS * f, 1.0, tint.tokc(c, style.TOK_BORDER))
+    let len: usize = build_label()
+    var r: painter.TextRun = painter.run_new(TEXT_PX * f)
+    let base: f64 = painter.text_baseline_mid(z, y, ph, TEXT_PX * f)
+    painter.run_draw(z, &r, x, base, pw, tint.tokc(c, style.TOK_TEXT), (&s_label[0 as usize]) as u64, len, painter.TEXT_M)
+}

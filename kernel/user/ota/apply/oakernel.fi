@@ -5,6 +5,7 @@ import ota.otaapps
 import ota.otabase
 import ota.otacmd
 import ota.otajoin
+import ota.otalog
 import ota.otaloader
 import ota.otatrial
 import libc.regio
@@ -51,6 +52,8 @@ static mut S_APP_DONE: [u8; 69] = "system: apps updated; open windows keep the o
 static mut S_APP_SHELL: [u8; 59] = "ota: app update: shell program did not come back, restored\0"
 
 static mut K_APPAUTO: [u8; 9] = "appauto=\0"
+
+static mut S_SU_UNTRIED: [u8; 71] = "system: restart did not boot the trial kernel (not tried), update kept\0"
 
 static mut S_SU_FAILED: [u8; 53] = "system: trial kernel was rolled back, update dropped\0"
 
@@ -237,6 +240,26 @@ fn su_apps_apply() -> u64 {
     return su_apps_install(picked)
 }
 
+// The old kernel runs, but osboot never counted a try of slot B and the config still names it:
+// the loader was not asked for the trial (a menu choice, another loader path), so the update
+// is neither lost nor failed. A try that died is counted by osboot before the kernel loads.
+fn trial_never_tried() -> bool {
+    if !oaesp.su_esp_open() {
+        return false
+    }
+    var untried: bool = false
+    if otatrial.counter_read() == 0 {
+        let c: u64 = (&oabase.SU_CIN[0 as usize]) as u64
+        let m: u64 = otacmd.file_read((&oabase.P_SU_CONF[0 as usize]) as u64, c, 24000)
+        if m != 0xFFFFFFFFFFFFFFFF && m > 0 && m < 24000 {
+            regio.write8(c + m, 0)
+            untried = otacmd.su_find_line(c, m, (&oabase.W_SU_DEF2B[0 as usize]) as u64) != 0
+        }
+    }
+    oaesp.su_esp_close()
+    return untried
+}
+
 // 0 = nothing pending, 1 = promoted, 2 = dropped (rolled back / failed)
 fn su_finish(lost_only: bool) -> u64 {
     let a: u64 = (&otabase.SYSB3[0 as usize]) as u64
@@ -322,6 +345,12 @@ fn su_finish(lost_only: bool) -> u64 {
     // went back to A and A booted) or ab.esp_flip already reset the default.
     // A promotion that only failed halfway (power cut, full ESP) keeps the pending
     // note: slot B still runs and the next confirm retries.
+    if !running && !flipped && trial_never_tried() {
+        otalog.line_with((&S_SU_UNTRIED[0 as usize]) as u64, 0)
+        ulib.say((&S_SU_UNTRIED[0 as usize]) as u64)
+        ulib.nl()
+        return 0
+    }
     if !running || flipped {
         if !running && oaesp.su_esp_open() {
             oaesp.su_conf_unarm()

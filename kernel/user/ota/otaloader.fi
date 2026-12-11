@@ -47,6 +47,8 @@ static mut S_FAILED: [u8; 40] = "loader: switch failed, loader unchanged\0"
 
 static mut S_SWITCHED: [u8; 25] = "loader: osboot installed\0"
 
+static mut S_REFRESHED: [u8; 23] = "loader: osboot updated\0"
+
 static mut S_ALREADY: [u8; 22] = "loader: osboot active\0"
 
 static mut S_NOT_OSBOOT: [u8; 26] = "loader: osboot not active\0"
@@ -175,9 +177,47 @@ fn retire_limine_fallback() {
     ulib.sys(ulib.SYS_RMDIR, (&P_LIM_DIR[0 as usize]) as u64, 0, 0)
 }
 
+const DIGEST_LEN: u64 = 32
+
+static mut DIGEST_SHIPPED: [u8; 32] = [0 as u8; 32]
+
+static mut DIGEST_INSTALLED: [u8; 32] = [0 as u8; 32]
+
+// True when the osboot.efi shipped with the system differs from the one on the ESP. An installed
+// loader was never refreshed, so loader fixes (trial counting) did not reach existing installs.
+fn loader_stale() -> bool {
+    let shipped: u64 = (&P_SRC_LDR[0 as usize]) as u64
+    let installed: u64 = (&P_LDR[0 as usize]) as u64
+    build_path(installed, loader_dir(0), (&L_LDR[0 as usize]) as u64)
+    let want: u64 = otacmd.size(shipped)
+    if want == 0 || otacmd.size(installed) == 0 {
+        return false
+    }
+    if otacmd.size(installed) != want {
+        return true
+    }
+    let a: u64 = (&DIGEST_SHIPPED[0 as usize]) as u64
+    let b: u64 = (&DIGEST_INSTALLED[0 as usize]) as u64
+    if !otacmd.hash_file(shipped, a) || !otacmd.hash_file(installed, b) {
+        return false
+    }
+    var i: u64 = 0
+    while i < DIGEST_LEN {
+        if otacmd.g8(a + i) != otacmd.g8(b + i) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
 fn switch_to_osboot() -> u64 {
     if is_osboot() {
         retire_limine_fallback()
+        if loader_stale() && replace_loader((&P_SRC_LDR[0 as usize]) as u64) {
+            say_line((&S_REFRESHED[0 as usize]) as u64)
+            return R_DONE
+        }
         return R_NOOP
     }
     let src: u64 = (&P_SRC_LDR[0 as usize]) as u64
