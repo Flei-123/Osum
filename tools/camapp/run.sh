@@ -20,7 +20,9 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 # guest <tree> <outdir> <script> <scale> <mode> <camera: yes|no>
 guest() {
-    local tree=$1 out=$2 script=$3 scale=$4 mode=$5 cam=$6 qemu=""
+    local tree=$1 out=$2 script=$3 scale=$4 mode=$5 cam=$6 qemu="" words="vfs wigapp=/bin/camera"
+    # uiscale= only takes whole numbers; 150 percent comes from the monitor size in the EDID (like tools/fracscale)
+    if [ "$scale" = 1.5 ]; then scale=1; words="$words edid=$(python3 -I tools/fracscale/edid.py 293 165)"; fi
     mkdir -p "$out"
     if [ "$cam" = yes ]; then
         qemu="-chardev socket,id=cam0,path=$out/cam.sock,server=on,wait=off -device usb-redir,chardev=cam0"
@@ -31,7 +33,7 @@ guest() {
     fi
     # the eh6 image has no /dev directory: without it open("/dev/video0") is ENOENT even with a bound camera
     ( cd "$tree" && EH_MKFS_EXTRA="/dev/" EH_QEMU_EXTRA="$qemu" DESIGNREBUILD=1 DESIGNBUILD="$out.build" \
-        bash tools/design/eh6.sh "$out/guest" res=1920x1080 accel=kvm tafel=nein "mode=$mode" "uiscale=$scale" "extra=vfs wigapp=/bin/camera" lang=en \
+        bash tools/design/eh6.sh "$out/guest" res=1920x1080 accel=kvm tafel=nein "mode=$mode" "uiscale=$scale" "extra=$words" lang=en \
         "drehbuch=$ROOT/tools/camapp/$script" moreprogs="camera" ) > "$out.log" 2>&1
     rm -rf "$out.build"
     [ -s "$out/guest/serial.txt" ] && grep -aq "camera: ready" "$out/guest/serial.txt"
