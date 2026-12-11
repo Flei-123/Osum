@@ -11,7 +11,8 @@
     strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
     photo <name>                 screendump nach <output>/<name>.ppm
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
-    jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=)
+    jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=); N < 0 counts from the last row
+                    (the Recent / Tasks sections above the fixed rows vary in length)
     calrect<N>      button N des Kalenders  (calpop: rect name=N ..., Bildschirmpixel)
     trayrect<NAME>  element NAME of the tray flyout (traypop: rect name=, screen pixels)
     oskrect<NAME>   key NAME of the on-screen keyboard (osk: rect name=), osktrect<NAME> element of the witness window
@@ -728,6 +729,8 @@ class Fahrer:
             m = last_2(r"taskbar: jumplist n=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
             if m is None:
                 return None
+            if n < 0:
+                n += int(m.group(1))
             rr = row_rect(n, int(m.group(2)), int(m.group(3)), int(m.group(4)))
             if rr:
                 return rr
