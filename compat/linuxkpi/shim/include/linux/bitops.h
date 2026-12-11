@@ -47,6 +47,18 @@ static inline int fls64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
 #define hweight32(x) __builtin_popcount((u32)(x))
 #define hweight64(x) __builtin_popcountll((u64)(x))
 #define hweight_long(x) __builtin_popcountl(x)
+static inline bool __test_and_set_bit(long nr, volatile unsigned long *addr)
+{
+	unsigned long old = addr[BIT_WORD(nr)];
+
+	addr[BIT_WORD(nr)] = old | BIT_MASK(nr);
+	return (old & BIT_MASK(nr)) != 0;
+}
+static inline void bitmap_clear(unsigned long *map, unsigned int start, unsigned int nbits)
+{
+	for (; nbits; nbits--, start++)
+		map[BIT_WORD(start)] &= ~BIT_MASK(start);
+}
 static inline void bitmap_zero(unsigned long *dst, unsigned int nbits)
 {
 	unsigned int i;
@@ -72,6 +84,10 @@ unsigned long find_next_bit(const unsigned long *addr, unsigned long size, unsig
 unsigned long find_next_zero_bit(const unsigned long *addr, unsigned long size, unsigned long offset);
 #define find_first_bit(addr, size) find_next_bit((addr), (size), 0)
 #define find_first_zero_bit(addr, size) find_next_zero_bit((addr), (size), 0)
+static inline bool bitmap_empty(const unsigned long *src, unsigned int nbits)
+{
+	return find_next_bit(src, nbits, 0) == nbits;
+}
 #define for_each_set_bit(bit, addr, size) \
 	for ((bit) = find_first_bit((addr), (size)); (bit) < (size); (bit) = find_next_bit((addr), (size), (bit) + 1))
 #define for_each_clear_bit(bit, addr, size) \

@@ -11,6 +11,11 @@ LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
 # Shim units of the rtw89 package that include the driver's own headers (state dump, pre-scan channel, debug sink);
 # built like driver units against the pinned tree.
 LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
+# DRM runtime (shim/drmrt): generic kernel functions of the DRM libraries and drivers. Built like driver units because they include
+# real DRM-family headers (ww_mutex.h), but with warnings on: it is our code. It defines symbols the Wi-Fi runtime defines too
+# (kvmalloc, kmemdup), so the two sets are never linked together.
+LKPI_DRM_RT_UNITS="ww_mutex kvmem rcu bitmap irq_work"
+LKPI_DRM_RT_FLAGS=(-D__KERNEL__ -DKBUILD_MODNAME=\"drmrt\" -include osum/kconfig_drm.h)
 LKPI_CC="${CC:-gcc-12}"
 command -v "$LKPI_CC" >/dev/null 2>&1 || LKPI_CC=gcc
 

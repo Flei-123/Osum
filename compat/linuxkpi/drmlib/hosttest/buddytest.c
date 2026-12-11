@@ -14,58 +14,6 @@
 #define LIVE_MAX 48
 #define STEPS 700
 #define MAX_PAGES 70
-#define SLAB_SLOTS 4096
-#define SLAB_SLOT_BYTES 128
-
-/* Slab with recycling: the host arena never gives memory back and the allocator churns through blocks. */
-struct kmem_cache {
-	unsigned int size;
-};
-
-static struct kmem_cache slab;
-static unsigned char slab_mem[SLAB_SLOTS][SLAB_SLOT_BYTES];
-static bool slab_used[SLAB_SLOTS];
-static int slab_live;
-
-struct kmem_cache *kmem_cache_create(const char *name, unsigned int size, unsigned int align, unsigned long flags,
-				     void (*ctor)(void *))
-{
-	(void)name;
-	(void)align;
-	(void)flags;
-	(void)ctor;
-	if (size > SLAB_SLOT_BYTES)
-		return NULL;
-	slab.size = size;
-	return &slab;
-}
-
-void *kmem_cache_zalloc(struct kmem_cache *cache, gfp_t flags)
-{
-	int i;
-
-	(void)flags;
-	for (i = 0; i < SLAB_SLOTS; i++) {
-		if (slab_used[i])
-			continue;
-		slab_used[i] = true;
-		slab_live++;
-		return memset(slab_mem[i], 0, cache->size);
-	}
-	return NULL;
-}
-
-void kmem_cache_free(struct kmem_cache *cache, void *obj)
-{
-	(void)cache;
-	slab_used[((unsigned char *)obj - &slab_mem[0][0]) / SLAB_SLOT_BYTES] = false;
-	slab_live--;
-}
-
-void kmem_cache_destroy(struct kmem_cache *cache)
-{
-	(void)cache;
-}
 
 int cond_resched(void)
 {
@@ -276,6 +224,7 @@ static void test_argument_checks(void)
 
 void test_buddy(void)
 {
+	long slab_before = drmtest_slab_live();
 	int i;
 
 	drmtest_check(lkpi_driver_init() == 0, "drm_buddy creates its block slab");
@@ -288,5 +237,5 @@ void test_buddy(void)
 	lkpi_driver_exit();
 	for (i = 0; i < LIVE_MAX; i++)
 		allocs[i].live = false;
-	drmtest_check(slab_live == 0, "drm_buddy returned every block to the slab on fini");
+	drmtest_check(drmtest_slab_live() == slab_before, "drm_buddy returned every block to the slab on fini");
 }

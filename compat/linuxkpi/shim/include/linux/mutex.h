@@ -8,6 +8,7 @@
 #include <asm/current.h>
 #include <linux/lockdep_types.h>
 struct mutex { int locked; };
+void __mutex_init(struct mutex *lock, const char *name, struct lock_class_key *key);
 struct rw_semaphore { int count; };
 #define DECLARE_RWSEM(name) struct rw_semaphore name = { 0 }
 #define __MUTEX_INITIALIZER(lockname) { 0 }

@@ -36,4 +36,8 @@
 #ifndef __GFP_DIRECT_RECLAIM
 #define __GFP_DIRECT_RECLAIM 0U
 #endif
+static inline bool gfpflags_allow_blocking(const gfp_t gfp_flags)
+{
+	return !!(gfp_flags & __GFP_DIRECT_RECLAIM);
+}
 #endif

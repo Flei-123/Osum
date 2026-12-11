@@ -19,7 +19,8 @@ what that leaves out. The target of the metric is 100 % of the list. Gate `lkpid
 
 The lists come from `mkunits.py <fetched tree> compat/linuxkpi/units` (rules at the top of the script); regenerate
 after a tree pin bump and review the diff. Row `drmtree` in `compat/linuxkpi/sources.tsv` pins the whole subset
-(include, arch/x86/include, drivers/gpu/drm, drivers/dma-buf, hdmi.c, lib, kernel/locking) by one hash.
+(include, arch/x86/include, drivers/gpu/drm, drivers/dma-buf, hdmi.c, buddy.c, lib, kernel/locking, and
+`drivers/platform/x86/intel_ips.h`, the one header outside the DRM tree that `i915/gt/intel_rps.c` includes) by one hash.
 
 Numbers per ladder (`compat/linuxkpi/units/<name>.ratchet` holds the floor/ceiling):
 - `units_ok`: units that compile. Raise `units_ok_min` when it goes up.
@@ -27,7 +28,10 @@ Numbers per ladder (`compat/linuxkpi/units/<name>.ratchet` holds the floor/ceili
   (`units/drm-hdr.txt`: include/drm, uapi, dma-fence, dma-resv, ww_mutex, xarray, rbtree ...). Every other generic
   kernel header has to come from the shim, so this is the work list for new shim headers (JSON `headers_missing`).
 - `undefined`: symbols the compiling units need that neither they nor the DRM shim define (`undefined_by` names
-  the unit): the work list for shim functions. Counted over the compiling units only, so it can rise when units_ok rises.
+  the unit): the work list for shim functions. The shim here is the bochs DRM sources, `bitops`, and the DRM runtime
+  `compat/linuxkpi/shim/drmrt` (`LKPI_DRM_RT_UNITS`, built against the real headers). Symbols a ladder gets from another
+  ladder's units (`dma_fence_release`, `drm_printf`, `rb_next`, ...) still count as undefined for it: the three lists are
+  measured separately, so a symbol is only gone from the work list when the shim or its own units define it. Counted over the compiling units only, so it can rise when units_ok rises.
 
 `headers_missing_max` and `units_ok_min` are the one-way ratchets; `undefined_max` follows `units_ok` (more compiling units need more
 symbols), it is the work list for shim functions rather than a quality number. The amdgpu include directories are the union of

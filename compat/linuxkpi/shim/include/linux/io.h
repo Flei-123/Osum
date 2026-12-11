@@ -181,4 +181,20 @@ enum {
 };
 #define IORESOURCE_ROM_ENABLE (1 << 0)
 #define IORESOURCE_ROM_SHADOW (1 << 1)
+/* The mapped windows are plain memory (the fake BAR above is only reached through readl/writel): block copies are byte moves. */
+static inline void memcpy_toio(volatile void __iomem *dst, const void *src, size_t count)
+{
+	__builtin_memcpy((void *)(unsigned long)dst, src, count);
+}
+
+static inline void memcpy_fromio(void *dst, const volatile void __iomem *src, size_t count)
+{
+	__builtin_memcpy(dst, (const void *)(unsigned long)src, count);
+}
+
+static inline void memset_io(volatile void __iomem *dst, int c, size_t count)
+{
+	__builtin_memset((void *)(unsigned long)dst, c, count);
+}
+
 #endif

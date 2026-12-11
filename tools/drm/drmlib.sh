@@ -17,12 +17,12 @@ UNITS=$(cat compat/linuxkpi/drmlib/units.txt)
 
 tree=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")}
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; summary_emit "$pass" "$fail"; exit 1; }
-sed 's/3d5f7bca033d1d9f27bb1dbcc66545e60ba72e6b6fe211a1421da402e915dc61/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+sed 's/7fcc95f576bcd1ab25a968c4ecbc8fe7c8439283869985faea562d616821fc40/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
 [ -n "${LKPI_TREE:-}" ] || { LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected" || bad "counter-proof: wrong tree hash accepted"; }
 
 lkpi_flags compat/linuxkpi/shim; lkpi_driver_flags drmcore
 lkpi_stage_drm_headers "$tree" "$D/stage"; lkpi_tree_flags drmcore "$tree" "$D/stage"
-unit_cc() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$(dirname "$1")" -I"$tree" -c "$1" -o "$2"; }
+unit_cc() { "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -I"$(dirname "$1")" -I"$tree/lib" -I"$tree" -c "$1" -o "$2"; }
 
 # build <dir with the unit sources> <binary>: units from <dir>, test compiled with warnings on
 build() {
@@ -32,9 +32,15 @@ build() {
         unit_cc "$src/$u" "$D/o/$u.o" > "$D/cc.txt" 2>&1 || { echo "unit $u: $(grep -m1 error "$D/cc.txt")"; return 1; }
         objs+=("$D/o/$u.o")
     done
+    local rt rt_src="${RT_SRC:-compat/linuxkpi/shim/drmrt}"
+    for rt in $LKPI_DRM_RT_UNITS; do
+        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -O1 -c "$rt_src/$rt.c" -o "$D/rt-$rt.o" > "$D/cc.txt" 2>&1 || { echo "runtime $rt: $(grep -m1 error "$D/cc.txt")"; return 1; }
+        objs+=("$D/rt-$rt.o")
+    done
     local t tests=()
     for t in compat/linuxkpi/drmlib/hosttest/*.c; do
-        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" -D__KERNEL__ -include osum/kconfig_drm.h "${LKPI_TREE_FLAGS[@]}" -O1 -c \
+        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" -D__KERNEL__ -include osum/kconfig_drm.h "${LKPI_TREE_FLAGS[@]}" \
+            -Wno-error=implicit-function-declaration -O1 -c \
             "$t" -o "$D/test-$(basename "$t" .c).o" > "$D/cc.txt" 2>&1 || { echo "test $t: $(grep -m1 error "$D/cc.txt")"; return 1; }
         tests+=("$D/test-$(basename "$t" .c).o")
     done
@@ -45,13 +51,11 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 51 ] && ok "all 51 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 119 ] && ok "all 119 checks ran" || bad "fewer checks ran than expected"
 
-# mutant <name> <unit> <old> <new>: the tree is copied (only the touched file), one rule is broken in the copy, the test must notice.
-mutant() {
-    local name=$1 unit=$2
-    rm -rf "$D/mt"; mkdir -p "$D/mt/$(dirname "$unit")"
-    python3 -I - "$tree/$unit" "$D/mt/$unit" "$3" "$4" <<'PY' || { bad "mutant $name: pattern not found, the gate is stale"; return; }
+# patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
+patch_file() {
+    python3 -I - "$@" <<'PY'
 import sys
 src, dst, old, new = sys.argv[1:5]
 text = open(src).read()
@@ -59,10 +63,30 @@ if old not in text:
     sys.exit(1)
 open(dst, "w").write(text.replace(old, new, 1))
 PY
+}
+
+# verdict <name> <build function result>: the mutated build must compile and the test must go red.
+verdict() {
+    local name=$1 bin=$2
+    # A broken rule can also make the code under test spin (a lock that never frees): bounded time and output, a hang counts as caught.
+    ( ulimit -f 4096; timeout 20 "$bin" > "$D/mt.out" 2>&1 ) 2>/dev/null && bad "mutant $name: the test still passes" || ok "counter-proof: mutant '$name' is caught ($(grep -c FAIL "$D/mt.out") failing checks)"
+}
+
+# mutant <name> <unit> <old> <new>: the tree is copied (only the touched file), one rule is broken in the copy, the test must notice.
+mutant() {
+    local name=$1 unit=$2
+    rm -rf "$D/mt"; mkdir -p "$D/mt/$(dirname "$unit")"
+    patch_file "$tree/$unit" "$D/mt/$unit" "$3" "$4" || { bad "mutant $name: pattern not found, the gate is stale"; return; }
     for u in $UNITS; do [ -e "$D/mt/$u" ] || { mkdir -p "$D/mt/$(dirname "$u")"; ln -s "$tree/$u" "$D/mt/$u"; }; done
-    if msg=$(build "$D/mt" "$D/mt.bin"); then
-        { "$D/mt.bin" > "$D/mt.out" 2>&1; } 2>/dev/null && bad "mutant $name: the test still passes" || ok "counter-proof: mutant '$name' is caught ($(grep -c FAIL "$D/mt.out") failing checks)"
-    else bad "mutant $name does not build: $msg"; fi
+    if msg=$(build "$D/mt" "$D/mt.bin"); then verdict "$name" "$D/mt.bin"; else bad "mutant $name does not build: $msg"; fi
+}
+
+# rt_mutant <name> <file of shim/drmrt> <old> <new>: the same for our own runtime, against the unmodified tree units.
+rt_mutant() {
+    local name=$1 file=$2
+    rm -rf "$D/mt-rt"; cp -r compat/linuxkpi/shim/drmrt "$D/mt-rt"
+    patch_file "compat/linuxkpi/shim/drmrt/$file" "$D/mt-rt/$file" "$3" "$4" || { bad "mutant $name: pattern not found, the gate is stale"; return; }
+    if msg=$(RT_SRC="$D/mt-rt" build "$tree" "$D/mt.bin"); then verdict "$name" "$D/mt.bin"; else bad "mutant $name does not build: $msg"; fi
 }
 mutant "drm_mm ignores the alignment" drivers/gpu/drm/drm_mm.c 'if (alignment <= 1)' 'if (1)'
 mutant "drm_mm reserve skips the bounds check" drivers/gpu/drm/drm_mm.c 'if (adj_start > node->start || adj_end < end)' 'if (0)'
@@ -77,4 +101,18 @@ mutant "drm_buddy forgets to give freed space back" drivers/gpu/buddy.c 'mm->ava
 mutant "drm_buddy range allocation skips the accounting" drivers/gpu/buddy.c 'mm->avail -= gpu_buddy_block_size(mm, block);' 'mm->avail -= 0;'
 mutant "drm_buddy miscounts the root blocks" drivers/gpu/buddy.c 'mm->n_roots = hweight64(size);' 'mm->n_roots = hweight64(size) + 1;'
 mutant "drm_buddy places the right child at the wrong offset" drivers/gpu/buddy.c 'offset + (mm->chunk_size << block_order));' 'offset + (mm->chunk_size << (block_order + 1)));'
-summary_emit "$pass" "$fail" 17
+mutant "dma-resv counts a pending fence of a weaker usage" drivers/dma-buf/dma-resv.c 'cursor->usage >= cursor->fence_usage)' '1)'
+mutant "dma-resv replaces fences of other contexts" drivers/dma-buf/dma-resv.c 'if ((old->context == fence->context && old_usage >= usage &&' 'if ((1 && old_usage >= usage &&'
+mutant "dma-resv replaces a stronger usage with a weaker one" drivers/dma-buf/dma-resv.c 'old_usage >= usage &&' '1 &&'
+mutant "drm_exec forgets the contended object" drivers/gpu/drm/drm_exec.c 'exec->contended = obj;
+		return -EDEADLK;' 'exec->contended = NULL;
+		return -EDEADLK;'
+mutant "drm_exec refuses duplicates it was told to ignore" drivers/gpu/drm/drm_exec.c 'if (unlikely(ret == -EALREADY) &&' 'if (0 &&'
+mutant "xarray reports no mark" lib/xarray.c 'return node_get_mark(xas->xa_node, xas->xa_offset, mark);' 'return false;'
+mutant "xarray loses the entry count of a node" lib/xarray.c 'node->count += count;' 'node->count += 0;'
+mutant "fence array counts every member in any-mode" drivers/dma-buf/dma-fence-array.c 'signal_on_any ? 1 : num_fences' 'num_fences'
+mutant "fence chain ignores an unsignaled fence" drivers/dma-buf/dma-fence-chain.c 'if (!dma_fence_is_signaled(f)) {' 'if (0) {'
+rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'if (ctx && ctx->acquired && holder_is_older(lock, ctx))' 'if (ctx && ctx->acquired && holder_is_older(lock, ctx) && 0)'
+rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acquired++;' '(void)ctx;'
+rt_mutant "ww_mutex accepts the same context twice" ww_mutex.c 'if (ctx && lock->ctx == ctx)' 'if (0)'
+summary_emit "$pass" "$fail" 30
