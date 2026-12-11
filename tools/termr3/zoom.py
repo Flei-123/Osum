@@ -138,7 +138,10 @@ def check_zoom_steps(recs):
     last = recs[-1]
     chk(last["pct"] == 100 and (last["cols"], last["rows"]) == (base["cols"], base["rows"]),
         "Ctrl+0 brings the original grid back (%dx%d)" % (last["cols"], last["rows"]))
-    first_zoom = next(i for i, r in enumerate(recs) if r["pct"] != 100)
+    first_zoom = next((i for i, r in enumerate(recs) if r["pct"] != 100), None)
+    if first_zoom is None:
+        chk(False, "scrollback survives the zoom (the grid never zoomed)")
+        return
     before, after = recs[first_zoom - 1].get("hist", 0), recs[-1].get("hist", 0)
     chk(before > 0 and after >= before, "scrollback survives the zoom (%d lines before, %d after)" % (before, after))
 
