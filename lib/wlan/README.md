@@ -6,6 +6,7 @@ status: `docs/WLAN.md`.
 
 ## Entry points
 - `join.fi` / `connect.fi`: scan -> choose -> auth/assoc -> 4-way -> data.
+- `join_eap.fi`: 802.1X step after association (EAPOL type 0 <-> supplicant hook, PMK from EAP-Success, AKM 1); gate `eap` (framing) + `wlan-conf`.
 - `wpa.fi`: EAPOL-Key parsing, PTK, MIC; `kdf.fi`: the 802.11 SHA-256 KDF.
 - `beacon.fi`: RSN parsing and security class (AKM 8 = SAE).
 
