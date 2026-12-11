@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-export { record, lookup, ANS_NONE, ANS_YES, ANS_NO, ANS_EXPIRED }
+import libc.octets
+
+export { record, fail, lookup, why, ANS_NONE, ANS_YES, ANS_NO, ANS_EXPIRED, ANS_FAILED }
 
 // How a parked call ended when nobody on the bus was there to hear it: the person answered in the
 // trusted dialog (the broker applies the call itself) or the token ran out. The window that parked
@@ -11,17 +13,22 @@ const ANS_NONE: u64 = 0
 const ANS_YES: u64 = 1
 const ANS_NO: u64 = 2
 const ANS_EXPIRED: u64 = 3
+// yes was said but the call itself failed afterwards (not_allowed, busy, ...); `why` holds the code
+const ANS_FAILED: u64 = 4
 
 const RING_MAX: u64 = 8
+const WHY_MAX: u64 = 24
 
 static mut ring_no: [u64; 8] = [0 as u64; 8]
 static mut ring_res: [u64; 8] = [0 as u64; 8]
 static mut ring_at: u64 = 0
+static mut ring_why: [u8; 192] = [0 as u8; 192]
 
 // Oldest entry is overwritten: a window asks within seconds, 8 open questions are far more than exist.
 fn record(no: u64, res: u64) {
     ring_no[(ring_at) as usize] = no
     ring_res[(ring_at) as usize] = res
+    ring_why[(ring_at * WHY_MAX) as usize] = 0 as u8
     ring_at = (ring_at + 1) % RING_MAX
 }
 
@@ -34,4 +41,39 @@ fn lookup(no: u64) -> u64 {
         i = i + 1
     }
     return ANS_NONE
+}
+
+fn slot_of(no: u64) -> u64 {
+    var i: u64 = 0
+    while i < RING_MAX {
+        if ring_no[(i) as usize] == no && no != 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return RING_MAX
+}
+
+// The call the dialog released failed on its own; nobody is there to get the error reply, so the
+// code is kept next to the answer. A token older than the ring is dropped: nobody asks about it.
+fn fail(no: u64, code: u64) {
+    let at: u64 = slot_of(no)
+    if at == RING_MAX {
+        return
+    }
+    ring_res[(at) as usize] = ANS_FAILED
+    var n: u64 = 0
+    while n + 1 < WHY_MAX && octets.ld8(code, n) != 0 {
+        ring_why[(at * WHY_MAX + n) as usize] = octets.ld8(code, n) as u8
+        n = n + 1
+    }
+    ring_why[(at * WHY_MAX + n) as usize] = 0 as u8
+}
+
+fn why(no: u64) -> u64 {
+    let at: u64 = slot_of(no)
+    if at == RING_MAX {
+        return 0
+    }
+    return (&ring_why[(at * WHY_MAX) as usize]) as u64
 }
