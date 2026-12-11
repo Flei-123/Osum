@@ -57,6 +57,19 @@ for l, ks in tables.items():
         bad += 1
         print("FAIL  %s missing in locale/%s (present in another language)" % (k, l))
 
+# The start menu shows `<bundle>.title` / `<bundle>.info` from the catalogue; without them the English INFO text leaks
+# into the German UI.
+apps_dir = os.path.join(root, "assets", "apps")
+for bundle in sorted(os.listdir(apps_dir)) if os.path.isdir(apps_dir) else []:
+    if not bundle.endswith(".osp"):
+        continue
+    for suffix in ("title", "info"):
+        key = "%s.%s" % (bundle[:-4], suffix)
+        miss = [l for l, ks in tables.items() if key not in ks]
+        if miss:
+            bad += 1
+            print("FAIL  start menu text %s missing in: %s" % (key, ",".join(miss)))
+
 msgsrc = open(os.path.join(root, "kernel/user/msg.fi"), encoding="latin1").read()
 def const(name):
     m = re.search(r"^const %s: u64 = (\d+)" % name, msgsrc, re.M)
