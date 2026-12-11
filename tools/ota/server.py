@@ -4,9 +4,12 @@
     server.py --root <verz> --cert <pem> --key <pem> [--port 8443]
     [--abbruch <file>:<oktette>] [--pid <file>]
     [--log <file>] [--einmal]
+    [--drop-handshakes <n>] [--abort-times <n>]
     --abbruch <file>:<oktette>
     --brief <file>:<oktette>
     --einmal
+    --drop-handshakes <n>   reset the first n TCP connections before any TLS byte (flaky network)
+    --abort-times <n>       --abbruch cuts a file only the first n times it is requested
 """
 import http.server
 import os
@@ -24,6 +27,9 @@ LOG = None
 EINMAL = False
 GETAN = threading.Event()
 COUNTER = {"anfragen": 0, "oktette": 0}
+DROP_HANDSHAKES = 0
+ABORT_TIMES = None
+ABORTED = {}
 
 
 def protokoll(*w):
@@ -35,6 +41,41 @@ def protokoll(*w):
     else:
         sys.stderr.write(line + "\n")
         sys.stderr.flush()
+
+
+def reset_connection(sock):
+    """Close with RST so the client sees a hard failure, not a clean end."""
+    import struct
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    except OSError:
+        pass
+    sock.close()
+
+
+class FlakyServer(http.server.ThreadingHTTPServer):
+    """TLS server whose first connections die before the handshake finishes."""
+    tls_context = None
+    drop_left = 0
+
+    def get_request(self):
+        while True:
+            sock, addr = self.socket.accept()
+            if self.drop_left > 0:
+                self.drop_left -= 1
+                protokoll("DROP-HANDSHAKE", addr[1])
+                reset_connection(sock)
+                continue
+            tls = self.tls_context.wrap_socket(sock, server_side=True,
+                                               do_handshake_on_connect=False)
+            return tls, addr
+
+    def finish_request(self, request, client_address):
+        request.do_handshake()
+        super().finish_request(request, client_address)
+
+    def handle_error(self, request, client_address):
+        protokoll("CONNECTION-ERROR", client_address[1])
 
 
 class Hand(http.server.BaseHTTPRequestHandler):
@@ -97,6 +138,11 @@ class Hand(http.server.BaseHTTPRequestHandler):
 
         len_2 = gesamt - von
         limit = ABBRUCH.get(name, ABBRUCH.get(os.path.basename(name)))
+        if limit is not None and ABORT_TIMES is not None:
+            if ABORTED.get(name, 0) >= ABORT_TIMES:
+                limit = None
+            elif limit < gesamt:
+                ABORTED[name] = ABORTED.get(name, 0) + 1
         self.send_response(206 if part else 200)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len_2))
@@ -154,7 +200,7 @@ class Hand(http.server.BaseHTTPRequestHandler):
 
 
 def main():
-    global ROOT, LOG, EINMAL, NORANGE
+    global ROOT, LOG, EINMAL, NORANGE, DROP_HANDSHAKES, ABORT_TIMES
     port = 8443
     cert = key = None
     pid = None
@@ -187,6 +233,12 @@ def main():
             i += 1
             n, _, o = sys.argv[i].partition(":")
             SHORT[n] = int(o)
+        elif a == "--drop-handshakes" and i + 1 < len(sys.argv):
+            i += 1
+            DROP_HANDSHAKES = int(sys.argv[i])
+        elif a == "--abort-times" and i + 1 < len(sys.argv):
+            i += 1
+            ABORT_TIMES = int(sys.argv[i])
         elif a == "--norange":
             NORANGE = True
         elif a == "--einmal":
@@ -202,9 +254,15 @@ def main():
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(cert, key)
-    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Hand)
-    srv.daemon_threads = True
-    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    if DROP_HANDSHAKES > 0:
+        srv = FlakyServer(("127.0.0.1", port), Hand)
+        srv.tls_context = ctx
+        srv.drop_left = DROP_HANDSHAKES
+        srv.daemon_threads = True
+    else:
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Hand)
+        srv.daemon_threads = True
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
     if pid:
         with open(pid, "w") as f:
             f.write(str(os.getpid()))

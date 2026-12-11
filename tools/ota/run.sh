@@ -390,6 +390,29 @@ grep -qa "^200 hallo-2.opk von 0 " "$OUT/srv.log" \
 hatnicht "$OUT/c3b.txt" "wrong length" "(c3) no wrong-length failure after the restart"
 dienst_aus
 
+# ---- (c4) flaky network inside ONE apply: the first TLS connections die before the handshake
+# completes, then the package body is cut once; ota retries with backoff and resumes by Range.
+dienst "$OUT/netz2" --drop-handshakes 2 --abbruch "hallo-2.opk:9000" --abort-times 1 || bad "server"
+cp -f "$OUT/basis.img" "$OUT/ziel.img"
+rc=$(lauf c4a "ota apply;opk list;exit")
+[ "$(grep -ac '^DROP-HANDSHAKE' "$OUT/srv.log")" = 2 ] \
+    && ok "(c4) the server reset the first two connections before the handshake" \
+    || bad "(c4) the handshake drops did not happen"
+hat "$OUT/c4a.txt" "ota: fetch interrupted, retry after ms:" "(c4) ota reports the interrupted fetch and retries"
+grep -qa "^ABBRUCH hallo-2.opk" "$OUT/srv.log" \
+    && ok "(c4) the body was cut once" || bad "(c4) the body was not cut"
+grep -qa "^206 hallo-2.opk" "$OUT/srv.log" \
+    && ok "(c4) the retry resumed with a Range request (206)" || bad "(c4) no 206 after the cut"
+hat "$OUT/c4a.txt" "ota: hash ok hallo-2.opk" "(c4) the package arrived complete in the same apply"
+hat "$OUT/c4a.txt" "opk: installed hallo" "(c4) and it is installed without a second manual run"
+dienst_aus
+# counter-proof: a server that never lets a handshake through still ends in a failed apply
+dienst "$OUT/netz2" --drop-handshakes 99 || bad "server"
+cp -f "$OUT/basis.img" "$OUT/ziel.img"
+rc=$(lauf c4b "ota apply;exit")
+hatnicht "$OUT/c4b.txt" "opk: installed" "(c4) a permanently dead network does not install anything"
+dienst_aus
+
 H2=$(python3 -c "print(open('$OUT/netz2/INDEX').read().split(chr(9))[2])" 2>/dev/null)
 rc=$(lauf c3c "echo ==A==;ls /system/generations/1;ls /store/${H2:0:20};opk generations;opk verify;mv /system/generations/1/REASON /system/generations/1/GRUND;mv /store/${H2:0:20}/PACKAGE /store/${H2:0:20}/PAKET;echo ==B==;opk generations;opk verify;exit")
 sed -n '/==A==$/,/==B==$/p' "$OUT/c3c.txt" | grep -a -v '==' | grep -a -v 'osum\$ mv ' > "$OUT/c3c.a"

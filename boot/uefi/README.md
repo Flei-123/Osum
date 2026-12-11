@@ -20,3 +20,4 @@ loader in `boot/common`. Built by `tools/bootloader/build.sh`.
   used by `installed.fi` and `winboot.fi`.
 - Gates: `tools/bootloader/run.sh` (gate bootloader), `tools/bootdev`, `tools/fastboot`,
   `tools/bootentry`.
+- `trycount.fi` + `main.fi pick_entry` — A pending trial (default is not entry 1, `/osboot.try` below `LIMIT`) is booted on every restart, also when `winboot.scan` forced the menu; a key press opens the menu and a different choice gives the counted try back. Gate: `tools/abkernel`.
