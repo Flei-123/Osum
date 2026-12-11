@@ -19,6 +19,7 @@
 #define SKB_EXTRA_TRIES 16
 #define SKB_OVERSIZE_BYTES 65536
 #define PRIV_OVERSIZE_BYTES (4 * 1024 * 1024)
+#define PREPARE_DURATION_MS 77
 
 struct log_entry {
 	u32 op;
@@ -46,6 +47,7 @@ struct fake {
 	u32 scan_channels;
 	u32 scan_5ghz;
 	u32 scan_disabled;
+	u32 scan_duration;
 	u8 last_ptk[16];
 	u8 last_gtk[16];
 	s8 last_ptk_idx;
@@ -167,13 +169,15 @@ static int f_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct 
 			fake.scan_disabled++;
 	}
 	prepare_at_scan = prepare_calls;
+	fake.scan_duration = req->req.duration;
 	record(MACPLAN_OP_HW_SCAN, 0);
 	return 0;
 }
 
-static void f_scan_prepare(struct ieee80211_hw *hw)
+static void f_scan_prepare(struct ieee80211_hw *hw, struct ieee80211_scan_request *req)
 {
 	prepare_calls++;
+	req->req.duration = PREPARE_DURATION_MS;
 }
 
 static void f_cancel_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
@@ -615,6 +619,7 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	lkpi_wifi_set_scan_prepare_hook(f_scan_prepare);
 	check(lkpi80211_apply(hw, up, 3) == 0, "upcalls: start, interface, scan");
 	check(prepare_calls == 1 && prepare_at_scan == 1, "scan prepare hook runs once, before the driver's hw_scan");
+	check(fake.scan_duration == PREPARE_DURATION_MS, "the driver's hw_scan sees the request as the prepare hook left it");
 	check(fake.scan_channels == 5, "scan request carries every enabled channel of both bands");
 	check(fake.scan_5ghz == 2, "scan request covers 5 GHz (phone hotspots live there)");
 	check(fake.scan_disabled == 0, "scan request skips disabled channels");

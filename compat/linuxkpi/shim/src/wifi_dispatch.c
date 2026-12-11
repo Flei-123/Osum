@@ -131,9 +131,9 @@ static void fill_scan_request(struct lkpi_wifi_hw *w)
 		add_band_channels(req, w->wiphy->bands[scan_bands[b]]);
 }
 
-static void (*scan_prepare_hook)(struct ieee80211_hw *hw);
+static void (*scan_prepare_hook)(struct ieee80211_hw *hw, struct ieee80211_scan_request *req);
 
-void lkpi_wifi_set_scan_prepare_hook(void (*hook)(struct ieee80211_hw *hw))
+void lkpi_wifi_set_scan_prepare_hook(void (*hook)(struct ieee80211_hw *hw, struct ieee80211_scan_request *req))
 {
 	scan_prepare_hook = hook;
 }
@@ -146,10 +146,10 @@ static int op_hw_scan(struct lkpi_wifi_hw *w)
 		return LKPI80211_EPROTO;
 	if (!w->ops->hw_scan)
 		return LKPI80211_ENOSYS;
+	fill_scan_request(w);
 	/* With a channel context assigned the radio is joined; the driver already tuned it. */
 	if (scan_prepare_hook && !w->state.chanctx)
-		scan_prepare_hook(&w->hw);
-	fill_scan_request(w);
+		scan_prepare_hook(&w->hw, &w->scan.request);
 	rc = w->ops->hw_scan(&w->hw, &w->vif.vif, &w->scan.request);
 	lkpi_diag.scan_start++;
 	lkpi_diag.scan_channels = w->scan.request.req.n_channels;
