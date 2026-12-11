@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import actwire
+import ulib
+
+// Which way the store lists programs (tiles or list) and how the list is sorted.
+// The three keys live in /etc/settings.db (schema: etc/settings.schema), so they survive a restart and
+// the settings daemon sees what the window shows. Reads go to the file, writes through the action bus.
+
+export {
+    VIEW_TILES, VIEW_LIST, SORT_NAME, SORT_CATEGORY, SORT_SIZE, SORT_COUNT,
+    load, is_list, mode, set_mode, sort_column, sort_desc, pick_sort,
+}
+
+const VIEW_TILES: u64 = 0
+const VIEW_LIST: u64 = 1
+const SORT_NAME: u64 = 0
+const SORT_CATEGORY: u64 = 1
+const SORT_SIZE: u64 = 2
+const SORT_COUNT: u64 = 3
+const BUS_WAIT: u64 = 300
+const VALUE_CAP: u64 = 16
+
+static mut P_DB: [u8; 17] = "/etc/settings.db\0"
+static mut K_VIEW: [u8; 11] = "store.view\0"
+static mut K_SORT: [u8; 11] = "store.sort\0"
+static mut K_DESC: [u8; 16] = "store.sort.desc\0"
+static mut V_TILES: [u8; 6] = "tiles\0"
+static mut V_LIST: [u8; 5] = "list\0"
+static mut V_NAME: [u8; 5] = "name\0"
+static mut V_CATEGORY: [u8; 9] = "category\0"
+static mut V_SIZE: [u8; 5] = "size\0"
+static mut V_TRUE: [u8; 5] = "true\0"
+static mut V_FALSE: [u8; 6] = "false\0"
+static mut V_SET: [u8; 18] = "call settings.set\0"
+static mut A_KEY: [u8; 4] = "key\0"
+static mut A_VALUE: [u8; 6] = "value\0"
+
+static mut s_mode: u64 = 0
+static mut s_sort: u64 = 0
+static mut s_desc: bool = false
+
+fn read_value(key: u64, out: u64) -> bool {
+    return actwire.kvfile_get((&P_DB[0 as usize]) as u64, key, out, VALUE_CAP)
+}
+
+// Unknown or missing values keep the shipped defaults (tiles, name ascending).
+fn load() {
+    var buf: [u8; 16] = [0 as u8; 16]
+    let v: u64 = (&buf[0 as usize]) as u64
+    s_mode = VIEW_TILES
+    if read_value((&K_VIEW[0 as usize]) as u64, v) && ulib.streq(v, (&V_LIST[0 as usize]) as u64) {
+        s_mode = VIEW_LIST
+    }
+    s_sort = SORT_NAME
+    if read_value((&K_SORT[0 as usize]) as u64, v) {
+        if ulib.streq(v, (&V_CATEGORY[0 as usize]) as u64) {
+            s_sort = SORT_CATEGORY
+        } else if ulib.streq(v, (&V_SIZE[0 as usize]) as u64) {
+            s_sort = SORT_SIZE
+        }
+    }
+    s_desc = read_value((&K_DESC[0 as usize]) as u64, v) && ulib.streq(v, (&V_TRUE[0 as usize]) as u64)
+}
+
+fn is_list() -> bool {
+    return s_mode == VIEW_LIST
+}
+
+fn mode() -> u64 {
+    return s_mode
+}
+
+fn sort_column() -> u64 {
+    return s_sort
+}
+
+fn sort_desc() -> bool {
+    return s_desc
+}
+
+fn put(key: u64, value: u64) -> bool {
+    if !actcli.open() {
+        return false
+    }
+    actcli.req((&V_SET[0 as usize]) as u64)
+    actcli.arg((&A_KEY[0 as usize]) as u64, key)
+    actcli.arg((&A_VALUE[0 as usize]) as u64, value)
+    return actcli.send(BUS_WAIT) == actcli.R_OK
+}
+
+fn sort_word(column: u64) -> u64 {
+    if column == SORT_CATEGORY {
+        return (&V_CATEGORY[0 as usize]) as u64
+    }
+    if column == SORT_SIZE {
+        return (&V_SIZE[0 as usize]) as u64
+    }
+    return (&V_NAME[0 as usize]) as u64
+}
+
+// The window keeps the new value even when saving fails; the caller tells the person.
+fn set_mode(m: u64) -> bool {
+    s_mode = m
+    var word: u64 = (&V_TILES[0 as usize]) as u64
+    if m == VIEW_LIST {
+        word = (&V_LIST[0 as usize]) as u64
+    }
+    return put((&K_VIEW[0 as usize]) as u64, word)
+}
+
+// Clicking the active column flips the direction; another column starts ascending.
+fn pick_sort(column: u64) -> bool {
+    if column == s_sort {
+        s_desc = !s_desc
+    } else {
+        s_sort = column
+        s_desc = false
+    }
+    var dir: u64 = (&V_FALSE[0 as usize]) as u64
+    if s_desc {
+        dir = (&V_TRUE[0 as usize]) as u64
+    }
+    let a: bool = put((&K_SORT[0 as usize]) as u64, sort_word(s_sort))
+    let b: bool = put((&K_DESC[0 as usize]) as u64, dir)
+    return a && b
+}

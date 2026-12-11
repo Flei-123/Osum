@@ -553,11 +553,18 @@ EXTRA=("/etc/store.catalog.pub=$TMPD/c2wkey/catalog.pub" "/etc/uitrace=$TMPD/loc
 EXTRA+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/ "/usr/share/locale/de/messages=locale/de/messages" "/usr/share/locale/en/messages=locale/en/messages")
 [ -f assets/osum-icons.ttf ] && EXTRA+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && EXTRA+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
+# STORE_LIST=1: the window starts in the list view (store.view=list is read from /etc/settings.db at start)
+if [ -n "${STORE_LIST:-}" ]; then
+    printf 'store.view=list\n' > "$TMPD/settings.db"
+    EXTRA+=("/etc/settings.db=$TMPD/settings.db")
+fi
 PROGS_SAVE=$PROGS; PROGS="$PROGS store"
 [ -z "${STORE_FIT:-}" ] || sed -i "s|^store --show-installed &\$|store --size ${STORE_FIT} --show-installed \&|" "$TMPD/sW.sh"
 image "$TMPD/W.img" "$TMPD/sW.sh" $((P0+7))
 PROGS=$PROGS_SAVE
 SCALE_WORD=${STORE_SCALE:+uiscale=$STORE_SCALE}
+# STORE_EDID_MM=WxH: panel size in mm, so the kernel picks a fractional scale from the EDID (293x165 at 1920x1080 = 150 %)
+[ -z "${STORE_EDID_MM:-}" ] || SCALE_WORD="$SCALE_WORD edid=$(python3 -I tools/fracscale/edid.py "${STORE_EDID_MM%x*}" "${STORE_EDID_MM#*x}")"
 SOCK="$TMPD/mon.sock"; rm -f "$SOCK"
 timeout 2200 $QEMU_X86 -cpu "$OSUM_CPU" -smp 1 -kernel "$TMPD/k0.img" -m 768 \
     -append "gfx disp fbres=$RES $SCALE_WORD wm wmdauer wmshell osum vfs bus nic nip=10.0.2.15/24 ngw=10.0.2.2 nsvc=0 nwait=0 script=sh /t/s.sh;exit" \
@@ -581,7 +588,8 @@ if waitfor "==S-WAIT==" 150; then
         sleep 6; shot s2-fit
         wclean | grep -a "store: geom " | tail -1 > "$TMPD/geom.txt"
         wclean | awk '/store: rect /' > "$TMPD/rects.txt"
-        python3 -I tools/storefit/check.py "$RES" "${STORE_SCALE:-1}" "${STORE_FIT}" "$TMPD/geom.txt" "$TMPD/rects.txt" > "$TMPD/fit.txt" 2>&1
+        [ -z "$SHOTS" ] || cp "$TMPD/geom.txt" "$TMPD/rects.txt" "$SHOTS/"
+        python3 -I tools/${STORE_FIT_CHECK:-storefit}/check.py "$RES" "${STORE_EXPECT_SCALE:-${STORE_SCALE:-1}}" "${STORE_FIT}" "$TMPD/geom.txt" "$TMPD/rects.txt" > "$TMPD/fit.txt" 2>&1
         while IFS= read -r l; do case "$l" in OK*) ok "${l#OK }";; INFO*) note "${l#INFO }";; *) bad "${l#FAIL }";; esac; done < "$TMPD/fit.txt"
         kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
         echo "STORE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit
