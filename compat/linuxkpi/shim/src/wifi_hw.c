@@ -22,6 +22,13 @@ struct lkpi_wifi_hw *lkpi_wifi_of_sta(const struct ieee80211_sta *sta)
 	return container_of(sta, struct lkpi_wifi_hw, sta.sta);
 }
 
+static void lkpi_wifi_release(struct lkpi_wifi_hw *w)
+{
+	kfree(w->priv);
+	kfree(w->wiphy);
+	kfree(w);
+}
+
 struct ieee80211_hw *ieee80211_alloc_hw_nm(size_t priv_data_len, const struct ieee80211_ops *ops, const char *requested_name)
 {
 	struct lkpi_wifi_hw *w;
@@ -33,9 +40,10 @@ struct ieee80211_hw *ieee80211_alloc_hw_nm(size_t priv_data_len, const struct ie
 		return NULL;
 	w->used = 1;
 	w->ops = ops;
+	w->priv = kzalloc(priv_data_len, GFP_KERNEL);
 	w->wiphy = kzalloc(sizeof(*w->wiphy) + sizeof(struct ieee80211_hw *), GFP_KERNEL);
-	if (!w->wiphy) {
-		kfree(w);
+	if (!w->priv || !w->wiphy) {
+		lkpi_wifi_release(w);
 		return NULL;
 	}
 	*(struct ieee80211_hw **)w->wiphy->priv = &w->hw;
@@ -55,8 +63,7 @@ void ieee80211_free_hw(struct ieee80211_hw *hw)
 	if (!hw)
 		return;
 	lkpi_txq_release(lkpi_wifi_of(hw));
-	kfree(lkpi_wifi_of(hw)->wiphy);
-	kfree(lkpi_wifi_of(hw));
+	lkpi_wifi_release(lkpi_wifi_of(hw));
 }
 
 int ieee80211_register_hw(struct ieee80211_hw *hw)
