@@ -30,6 +30,12 @@ path) plus two additive line types (old clients ignore them):
 **Device state**: `/system/SYSVERSION` (8 digits, rollback guard, set at image build and at promote),
 `/etc/osversion` (text), `/system/SYSPENDING` (count/commit/sha of the staged kernel),
 `/system/sys.stand` (here/there/commit/phase for the UI), `/system/sys.notes` (changelog).
+The changelog is `CHANGES-<build>.txt` rendered by `tools/ota/relnotes.py` (called from `tools/ota/feed-dev.sh`): lines
+`<build>|<n|i|f>|<German>|<English>` from `docs/release-notes.tsv` (a line belongs to the build of the commit that added
+it) plus `<build>|d|<commit subject>` as developer details; at most 3900 bytes. The Updates page
+(`kernel/user/settings/setrelnotes.fi`, `setupnotes.fi`) keeps entries newer than the running build, shows them grouped
+New / Improved / Fixed in the person's language, and the details behind a toggle. Old plain-text notes show as details only.
+The tray item "update ready, restart needed" is published by settingsd (`kernel/user/sysupd/updtray.fi`, gate `updtray`).
 **Slots on the ESP**: A = `osum.mb` (last confirmed), B = `osum-b.mb` (trial). Menu: entry 1 = A,
 entry 2 = B. Invariant: default_entry is 1 except during a trial.
 **Flow** (`ota system apply [restart]`):
