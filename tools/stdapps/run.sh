@@ -4,7 +4,7 @@
 #
 #   bash tools/stdapps/run.sh                       source check only
 #   STDAPPS_IMAGE=<out>/root.img bash tools/stdapps/run.sh   + the built image lists every bundle and program
-#   STDAPPS_QEMU=1 bash tools/stdapps/run.sh        + QEMU: each menu entry opens a window
+#   STDAPPS_QEMU=1 STDAPPS_STICK=<osum-usb.img> bash tools/stdapps/run.sh   + QEMU boots the real stick: each menu entry opens a window
 #   COUNTER-PROOF (each part): a hidden bundle / a missing image file / a menu search for a name nobody ships must FAIL.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -15,6 +15,10 @@ trap summary_guard EXIT
 # snip is a hidden helper (the screenshot key starts it), so it is not part of the menu list.
 BASE_APPS="explorer settings store taskmgr terminal trashbin editor pdfview vplay"
 MENU_APPS="$BASE_APPS $STANDARD_APPS"
+# A fresh window repaints far more than the clock and the resource widgets (~1000 pixels).
+MIN_NEW_WINDOW_PX=3000
+SCREEN_W=1024
+TASKBAR_Y=720
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
@@ -48,33 +52,30 @@ if [ -n "${STDAPPS_IMAGE:-}" ]; then
     [ -s "$D/list.txt" ] || bad "image listing is empty"
     for app in $MENU_APPS; do
         start=$(grep -v '^#' "assets/apps/$app.osp/start.txt" | head -1)
-        grep -q "/apps/$app.osp/INFO" "$D/list.txt" && ok "$app: bundle in image" || bad "$app: /apps/$app.osp/INFO missing in image"
-        if [ "$app" = terminal ] || grep -q "$start\$" "$D/list.txt"; then ok "$app: $start in image"; else bad "$app: $start missing in image"; fi
+        grep -q "^/apps/$app.osp/INFO " "$D/list.txt" && ok "$app: bundle in image" || bad "$app: /apps/$app.osp/INFO missing in image"
+        if [ "$app" = terminal ] || grep -q "^$start [0-9]" "$D/list.txt"; then ok "$app: $start in image"; else bad "$app: $start missing in image"; fi
     done
     grep -v "/apps/calc.osp/" "$D/list.txt" > "$D/cut.txt"
-    grep -q "/apps/calc.osp/INFO" "$D/cut.txt" && bad "counter-proof: filter did not remove calc" || ok "counter-proof: a listing without calc.osp is detected"
+    grep -q "^/apps/calc.osp/INFO " "$D/cut.txt" && bad "counter-proof: filter did not remove calc" || ok "counter-proof: a listing without calc.osp is detected"
+    grep -v "^/bin/calc " "$D/list.txt" > "$D/cut.txt"
+    grep -q "^/bin/calc [0-9]" "$D/cut.txt" && bad "counter-proof: filter did not remove /bin/calc" || ok "counter-proof: a listing without /bin/calc is detected"
 fi
 
 if [ "${STDAPPS_QEMU:-0}" = 1 ]; then
-    . tools/lib/qemu.sh
-    echo "== 3. QEMU: each new app opens from the start menu =="
-    : > "$D/dreh.txt"
-    printf "warteauf 'launcher: ready' || 120\nwarte 6\nfoto 00-base\n" >> "$D/dreh.txt"
-    step=1
-    for kw in taschenrechner bildbetrachter datentraeger nichtvorhanden; do
-        printf "taste meta_l\nwarte 6\ntippe %s\nwarte 3\ntaste ret\nwarte 8\nfoto %02d-%s\ntaste esc\nwarte 2\n" "$kw" "$step" "$kw" >> "$D/dreh.txt"
-        step=$((step+1))
+    echo "== 3. QEMU: the built stick boots and each new app opens from the start menu =="
+    [ -f "${STDAPPS_STICK:-}" ] || { bad "STDAPPS_STICK=<osum-usb.img> is required for the QEMU part"; summary_emit "$pass" "$fail" 10; exit 1; }
+    . tools/stdapps/boot.sh
+    stdapps_boot_and_open "$STDAPPS_STICK" "$D/vm" "calc viewer disks zzznothing" > "$D/vm.log" 2>&1
+    tail -n 3 "$D/vm.log"
+    [ -n "${STDAPPS_KEEP:-}" ] && { mkdir -p "$STDAPPS_KEEP"; cp "$D"/vm/*.ppm "$D/vm/serial.txt" "$STDAPPS_KEEP/" 2> /dev/null; }
+    prev="$D/vm/00-base.ppm"
+    for kw in calc viewer disks; do
+        px=$(python3 -I tools/pinstart/check.py "$prev" "$D/vm/$kw.ppm" 0 0 "$SCREEN_W" "$TASKBAR_Y" 2> /dev/null)
+        [ "${px:-0}" -gt "$MIN_NEW_WINDOW_PX" ] && ok "menu entry '$kw' opened a window ($px pixels)" || bad "menu entry '$kw' opened nothing (${px:-0} pixels)"
+        prev="$D/vm/$kw.ppm"
     done
-    bash tools/design/eh6.sh "$D/vm" res=1920x1080 accel=kvm moreprogs="term calc viewer disks" drehbuch="$D/dreh.txt" > "$D/vm.log" 2>&1
-    base="$D/vm/00-base.ppm"
-    for n in 1 2 3; do
-        f=$(ls "$D/vm/0$n"-*.ppm 2> /dev/null | head -1)
-        px=$([ -n "$f" ] && python3 -I tools/pinstart/check.py "$base" "$f" 0 0 1920 1030 2>/dev/null)
-        [ "${px:-0}" -gt 3000 ] && ok "menu entry $n opened a window ($px pixels)" || bad "menu entry $n opened nothing (${px:-0} pixels)"
-    done
-    f=$(ls "$D/vm/04-"*.ppm 2> /dev/null | head -1)
-    px=$([ -n "$f" ] && python3 -I tools/pinstart/check.py "$base" "$f" 0 0 1920 1030 2>/dev/null)
-    [ "${px:-99999}" -lt 3000 ] && ok "counter-proof: a name nobody ships opens nothing ($px pixels)" || bad "counter-proof: unknown name opened something"
+    px=$(python3 -I tools/pinstart/check.py "$prev" "$D/vm/zzznothing.ppm" 0 0 "$SCREEN_W" "$TASKBAR_Y" 2> /dev/null)
+    [ "${px:-99999}" -le "$MIN_NEW_WINDOW_PX" ] && ok "counter-proof: a name nobody ships opens nothing ($px pixels)" || bad "counter-proof: unknown name opened something ($px pixels)"
 fi
 
 summary_emit "$pass" "$fail" 10
