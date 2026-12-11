@@ -11,7 +11,13 @@ and the dma-buf (PRIME) objects; the shim never owns a second table.
 - `hosttest.c`: freestanding host test against a fake core (no QEMU). Gate: `tools/drm/gembridge.sh` (7 mutants,
   each must be caught).
 
-Not done yet (next step): the Firn side. The kernel has to export `lkpi_gc_ops` (`kernel/gfx/drm/gpucore/gcbo.fi`
-`create` + `drmgem` + `drmprime`) to the module ABI (like `osum_wifi_ops` in `osum_if.h`), register the loaded
-driver through `gcprobe.ensure` and map the Linux `drm_gem_*` / `drm_gem_prime_*` entry points onto this API once
-the real `drm_gem.h` compiles on the shim (ladder `drmcore`, `tools/lkpidrm`).
+- `shim/src/drm_gc_kernel.c`: `lkpi_gc_kernel_ops`, the `lkpi_gc_ops` that talk to the kernel's generic core through the
+  module ABI (`k_gc_gem_create/close/mmap_offset`; the kernel returns positive errnos and 64-bit outputs, the adapter
+  negates and narrows), plus `lkpi_gc_backend_register/unregister` (a DRM driver module becomes the backend of the core).
+  PRIME export/import return -ENOSYS: the kernel side does not export them yet.
+- `kerneltest.c`: host test of that adapter against a fake kernel that mirrors `gcbridge.fi` (same gate, 3 more mutants).
+- Kernel side: `kernel/gfx/drm/gpucore/gcbridge.fi` (hooks in `kernel/lib/ksym.fi`, init in `kernel/bus/drvstore.fi`).
+
+Not done yet: a QEMU gate with a linuxkpi fake driver (BO create, mmap, exec through the core, counter-proof with a
+mutant kernel), PRIME over the module ABI, and mapping the Linux `drm_gem_*` / `drm_gem_prime_*` entry points onto this
+API once the real `drm_gem.h` compiles on the shim (ladder `drmcore`, `tools/lkpidrm`).

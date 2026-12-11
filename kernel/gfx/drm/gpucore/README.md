@@ -6,7 +6,8 @@ VM create/destroy + VM_BIND map/unmap, queue create/destroy/query (guilty state)
 wait/signal syncobjs. BOs are ordinary GEM objects, so PRIME/dma-buf and GEM_CLOSE work unchanged.
 
 - `gcioctl.fi` dispatch (called from `drmext.run`), `client_gone` (called from `drmclient.release`).
-- `gcdev.fi` backend hooks (run job, reset queue); `gcprobe.fi` backend registry (add new families here).
+- `gcbridge.fi` kernel side of the linuxkpi GEM bridge (module ABI `k_gc_*`: BO create/close/mmap offset, backend
+  register/unregister; `compat/linuxkpi/gembridge`), `gcdev.fi` backend hooks (run job, reset queue); `gcprobe.fi` backend registry (add new families here).
 - `gcbo.fi` placement, `gcvm.fi` address spaces + bindings + VA translation, `gcqueue.fi` queues,
   `gcjob.fi` job table, `gcsched.fi` in-order scheduling, dependencies, hang timeout, `gcsubmit.fi` EXEC.
 - Scheduling has no thread: every generic ioctl pumps it (under fslock).

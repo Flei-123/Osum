@@ -24,7 +24,8 @@
 	k_pcicfg_read k_pcicfg_write k_pcibar \
 	k_ioremap k_frames k_frames_free k_fwreq \
 	k_kms_register k_kms_unregister k_shm_frame \
-	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr
+	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
+	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -54,6 +55,28 @@ unsigned long long k_kms_register(const struct osum_kms_ops *ops);
 void k_kms_unregister(unsigned long long tag);
 unsigned long long k_shm_frame(unsigned long long state, unsigned long long shm,
 			       unsigned long long index);
+
+/* Generic GPU core (kernel/gfx/drm/gpucore/gcbridge.fi). The gem calls return 0 or a POSITIVE errno; the handle and id
+ * outputs are 64-bit words the kernel writes through the given addresses. */
+unsigned long long k_gc_gem_create(unsigned long long core, unsigned long long client, unsigned long long size,
+				   unsigned long long placement, unsigned long long *handle, unsigned long long *id);
+unsigned long long k_gc_gem_close(unsigned long long core, unsigned long long client, unsigned long long handle);
+unsigned long long k_gc_gem_mmap_offset(unsigned long long client, unsigned long long handle, unsigned long long *offset);
+
+/* A DRM driver module as backend of the core: "run" executes one job (status as gcuapi.STATUS_*), "reset" is called
+ * when the scheduler times a job out. Both are C functions the kernel calls with (state, argument). */
+struct osum_gc_backend {
+	unsigned long long run;
+	unsigned long long reset;
+	unsigned long long vendor;
+	unsigned long long device;
+	unsigned long long va_bits;
+	unsigned long long engines;
+	unsigned long long tag;
+};
+
+unsigned long long k_gc_register(const struct osum_gc_backend *backend);
+void k_gc_unregister(unsigned long long tag);
 
 #define OSUM_WIFI_HW_RESET 1ULL
 #define OSUM_WIFI_HW_TX 2ULL

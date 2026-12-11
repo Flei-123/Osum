@@ -45,4 +45,31 @@ mutant "import does not find known objects" 'if (obj->id == id && obj->client ==
 mutant "import keeps the duplicate handle" 'if (handle != obj->handle)' 'if (0)'
 mutant "unexport keeps the reference" 'obj->exported = false;
 	lkpi_gem_put(obj);' 'obj->exported = false;'
-summary_emit "$pass" "$fail" 10
+
+# The kernel-ABI adapter: the same bridge, but talking k_gc_* words to a fake kernel.
+KSRC=compat/linuxkpi/shim/src/drm_gc_kernel.c
+kbuild() { # <adapter source> <binary>
+    "$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$SRC" -o "$D/kbridge.o" && "$LKPI_CC" "${LKPI_CFLAGS[@]}" -Icompat/linuxkpi/shim/src -c "$1" -o "$D/kadapter.o" &&
+        "$LKPI_CC" "${LKPI_CFLAGS[@]}" -c compat/linuxkpi/gembridge/kerneltest.c -o "$D/khost.o" &&
+        "$LKPI_CC" -static -nostdlib -no-pie -o "$2" "$D/khost.o" "$D/kadapter.o" "$D/kbridge.o"
+}
+if kbuild "$KSRC" "$D/kernel.bin" > "$D/kbuild.txt" 2>&1; then ok "kernel adapter and its test build"; else bad "kernel adapter build"; head -8 "$D/kbuild.txt"; fi
+"$D/kernel.bin" > "$D/krun.txt" 2>&1; rc=$?
+grep ' FAIL' "$D/krun.txt"
+[ $rc -eq 0 ] && ok "$(tail -1 "$D/krun.txt")" || bad "kernel adapter test: $(tail -1 "$D/krun.txt")"
+kmutant() { # <name> <old text> <new text>
+    python3 -I - "$KSRC" "$D/km.c" "$2" "$3" <<'PY' || { bad "mutant $1: pattern not found, the gate is stale"; return; }
+import sys
+src, dst, old, new = sys.argv[1:5]
+text = open(src).read()
+if old not in text:
+    sys.exit(1)
+open(dst, "w").write(text.replace(old, new, 1))
+PY
+    kbuild "$D/km.c" "$D/km.bin" > "$D/km.build" 2>&1 || { bad "mutant $1: does not build"; head -3 "$D/km.build"; return; }
+    "$D/km.bin" > "$D/km.out" 2>&1 && bad "mutant $1: the test still passes" || ok "counter-proof: mutant '$1' is caught ($(grep -c FAIL "$D/km.out") failing checks)"
+}
+kmutant "kernel errno keeps its sign" 'return rc ? -(int)rc : 0;' 'return (int)rc;'
+kmutant "registration refusal is ignored" 'return k_gc_register(backend) ? 0 : -EBUSY;' 'return k_gc_register(backend), 0;'
+kmutant "close passes the wrong handle" 'k_gc_gem_close((u64)core, client, handle)' 'k_gc_gem_close((u64)core, client, 0)'
+summary_emit "$pass" "$fail" 15

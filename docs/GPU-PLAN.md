@@ -241,18 +241,33 @@ xe/Arc 110-172 pw; ARM and the own GPU come on top.
 
 | Ladder | Units pinned | Units compile | Headers missing | Undefined (compiling units) |
 |---|---|---|---|---|
-| `drmcore` (helper layer, section 5) | 99 | 11 | 48 | 13 |
-| `i915` (Gen9.5 KBL 8086:5916) | 301 | 0 | 91 | 0 |
-| `amdgpu` (Renoir/Barcelo 1002:15e7) | 470 | 3 | 168 | 0 |
+| `drmcore` (helper layer, section 5) | 99 | 80 (was 11) | 0 (was 48) | 337 (was 13) |
+| `i915` (Gen9.5 KBL 8086:5916) | 301 | 3 (was 0) | 0 (was 91) | 5 |
+| `amdgpu` (Renoir/Barcelo 1002:15e7) | 470 | 28 (was 3) | 1 (was 168) | 180 |
 
-"Headers missing" = found neither in the shim nor in the pinned DRM-family set of real headers
-(`compat/linuxkpi/units/drm-hdr.txt`); every other generic Linux header must come from the shim, so the list is the
-work list (the JSON of a run names them). Landed: gate `drmlib` (Linux `drm_mm.c`, `rbtree.c`, `list_sort.c` compiled
-unmodified, run on the shim on the host, 4 mutants of the Linux files caught) and gate `gembridge` (shim GEM objects as
-views of core buffer objects: handle lifetime, one dma-buf per object, PRIME import identity, leak count, 7 mutants).
-Not landed: the Firn side of the bridge (module ABI export of the core ops, `gcprobe` registration), `ww_mutex`,
-xarray/idr/ida, `drm_syncobj`/`sync_file` bridge, thread/workqueue runtime for `drm_sched`/`drm_gpuvm`, TTM
-skeleton; `drm_buddy.c` and `dma-fence.c` already compile in `drmcore` and are the next units for `drmlib`.
+"Headers missing" = found neither in the shim nor in the pinned set of real headers (`compat/linuxkpi/units/drm-hdr.txt`:
+DRM family plus self-contained data-structure headers such as kfifo/seq_buf/stackdepot/ref_tracker/circ_buf/ascii85);
+every other generic Linux header must come from the shim, so the list is the work list (the JSON of a run names them).
+The one amdgpu header left, `link_hwss_hpo_frl.h`, does not exist in the pinned tree itself (its `.c` includes it).
+`undefined` is counted over the compiling units only, so it rises with `units_ok`: it is the shim function work list, not
+a quality number; the one-way ratchets are `units_ok_min` and `headers_missing_max`. The amdgpu ladder now uses the
+include directories its Kbuild files add (`LKPI_AMDGPU_INCLUDE_DIRS` in `flags.sh`); about 100 of the old 168 "missing
+headers" were a missing `-I`, not a shim gap. The stage no longer merges `include/uapi/drm` over `include/drm` (both have a
+`drm_fourcc.h`): uapi goes to the `last` side like the other user ABI.
+
+Landed: gate `drmlib` (Linux `drm_mm.c`, `rbtree.c`, `list_sort.c`, `dma-fence.c` compiled unmodified and run on the shim
+on the host; 34 checks, 8 mutants of the Linux files caught), gate `gembridge` (shim GEM objects as views of core buffer
+objects: handle lifetime, one dma-buf per object, PRIME import identity, leak count, 7 mutants; plus the kernel-ABI
+adapter `drm_gc_kernel.c` against a fake kernel, 3 more mutants), and the Firn side of the bridge
+(`kernel/gfx/drm/gpucore/gcbridge.fi`): module ABI hooks `k_gc_gem_create/close/mmap_offset` and
+`k_gc_register/unregister`; a linuxkpi driver registers as backend of the generic core (family `FAMILY_LKPI`,
+`gcdev.unregister` on unload). The kernel builds with it and the `gpucore` QEMU gate stays green (32/0).
+Not landed: a QEMU gate that loads a linuxkpi fake driver which creates a BO, maps it and executes through the core
+(needs a module package and a bind device; the Firn code has not run with a real module yet), PRIME export/import over
+the module ABI (adapter returns -ENOSYS), `drm_buddy` in `drmlib` (the allocator moved to `drivers/gpu/buddy.c` in this
+tree, outside the `drmtree` pin: add it to the pin and recompute the hash), `dma-resv`, `drm_exec`, `drm_syncobj` host
+tests, `ww_mutex`/xarray/idr runtime, `drm_syncobj`/`sync_file` bridge, thread/workqueue runtime for
+`drm_sched`/`drm_gpuvm`, TTM skeleton.
 
 ## 9. Own GPU (later, own silicon)
 

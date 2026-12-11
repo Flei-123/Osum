@@ -23,5 +23,9 @@ Numbers per ladder (`compat/linuxkpi/units/<name>.ratchet` holds the floor/ceili
 - `undefined`: symbols the compiling units need that neither they nor the DRM shim define (`undefined_by` names
   the unit): the work list for shim functions. Counted over the compiling units only, so it can rise when units_ok rises.
 
+`headers_missing_max` and `units_ok_min` are the one-way ratchets; `undefined_max` follows `units_ok` (more compiling units need more
+symbols), it is the work list for shim functions rather than a quality number. The amdgpu include directories are the union of
+what its Kbuild files add (`LKPI_AMDGPU_INCLUDE_DIRS`, `compat/linuxkpi/flags.sh`).
+
 Header search order: real DRM headers first (the shim's own `drm/` headers are bochs-only), then the shim, then
 user-ABI headers from the tree. Nothing in the tree is patched; a header the shim lacks is a measured gap, never a silent fallback.

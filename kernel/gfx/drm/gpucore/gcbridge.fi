@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.ksym
+import lib.errno
+import gfx.drm.drmgem
+import gfx.drm.gpucore.gcuapi
+import gfx.drm.gpucore.gcdev
+import gfx.drm.gpucore.gcbo
+
+export { init, create_c, close_c, mmap_offset_c, register_c, unregister_c }
+
+// Kernel side of the linuxkpi GEM bridge (compat/linuxkpi/shim/src/drm_gem_bridge.c): a Linux DRM driver module creates
+// its buffer objects as ordinary core GEM objects and registers itself as the backend of the generic GPU core.
+// Module calls arrive as C words (osum_if.h k_gc_*); every op returns 0 or a POSITIVE errno, the shim negates it.
+const WORD_BYTES: u64 = 8
+const B_RUN: u64 = 0
+const B_RESET: u64 = 1
+const B_VENDOR: u64 = 2
+const B_DEVICE: u64 = 3
+const B_VA_BITS: u64 = 4
+const B_ENGINES: u64 = 5
+const B_TAG: u64 = 6
+
+static mut backend_tag: u64 = 0
+
+fn word(table: u64, index: u64) -> u64 {
+    return __mmio_read64((table + index * WORD_BYTES) as *mut u64)
+}
+
+// A global buffer identity that is never 0: two handles of one buffer share its GEM slot.
+fn create_c(state: u64, client: u64, size: u64, placement: u64, handle_out: u64, id_out: u64) -> u64 {
+    if handle_out == 0 || id_out == 0 || placement == 0 || (placement & ~gcuapi.PLACE_KNOWN) != 0 {
+        return errno.E_INVAL
+    }
+    let handle: u64 = drmgem.create_bytes(state, client, size)
+    if handle == 0 {
+        return errno.E_NOMEM
+    }
+    gcbo.record(client, handle, placement)
+    __mmio_write64(handle_out as *mut u64, handle)
+    __mmio_write64(id_out as *mut u64, handle)
+    return 0
+}
+
+fn close_c(state: u64, client: u64, handle: u64) -> u64 {
+    return drmgem.close(state, client, handle)
+}
+
+fn mmap_offset_c(client: u64, handle: u64, offset_out: u64) -> u64 {
+    let slot: u64 = drmgem.lookup(client, handle)
+    if slot == drmgem.NONE || offset_out == 0 {
+        return errno.E_NOENT
+    }
+    __mmio_write64(offset_out as *mut u64, drmgem.mmap_offset(slot))
+    return 0
+}
+
+// One backend drives the core: a second registration (or a native backend such as refgpu) wins by being first.
+fn register_c(table: u64) -> u64 {
+    if table == 0 || gcdev.present() {
+        return 0
+    }
+    let run: u64 = ksym.from_c(word(table, B_RUN))
+    let reset: u64 = ksym.from_c(word(table, B_RESET))
+    if run == 0 || reset == 0 {
+        return 0
+    }
+    gcdev.register(gcuapi.FAMILY_LKPI, word(table, B_VENDOR), word(table, B_DEVICE), word(table, B_VA_BITS), word(table, B_ENGINES), run, reset)
+    backend_tag = word(table, B_TAG)
+    return 1
+}
+
+fn unregister_c(tag: u64) {
+    if backend_tag == 0 || tag != backend_tag {
+        return
+    }
+    gcdev.unregister()
+    backend_tag = 0
+}
+
+fn init() {
+    ksym.hw_set(ksym.H_GC_GEM_CREATE, ksym.addr_6u(create_c))
+    ksym.hw_set(ksym.H_GC_GEM_CLOSE, ksym.addr_3u(close_c))
+    ksym.hw_set(ksym.H_GC_GEM_MMAP_OFFSET, ksym.addr_3u(mmap_offset_c))
+    ksym.hw_set(ksym.H_GC_REGISTER, ksym.addr_1u(register_c))
+    ksym.hw_set(ksym.H_GC_UNREGISTER, ksym.addr_1v(unregister_c))
+}

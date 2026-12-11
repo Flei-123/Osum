@@ -46,6 +46,13 @@ struct lkpi_gem {
 	bool imported;
 };
 
+/* The kernel's generic GPU core behind the module ABI (drm_gc_kernel.c); pass it to lkpi_gem_dev_init() with core = state. */
+extern const struct lkpi_gc_ops lkpi_gc_kernel_ops;
+struct osum_gc_backend;
+/* Registers the driver as the backend of the core (one at a time): 0 or -EBUSY. */
+int lkpi_gc_backend_register(const struct osum_gc_backend *backend);
+void lkpi_gc_backend_unregister(u64 tag);
+
 int lkpi_gem_dev_init(struct lkpi_gem_dev *dev, const struct lkpi_gc_ops *ops, void *core);
 /* Objects still alive: a driver that unloads with a non-zero count leaked core buffers. */
 u32 lkpi_gem_dev_exit(struct lkpi_gem_dev *dev);
