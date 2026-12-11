@@ -8,6 +8,7 @@
     doppelauf <name>            dasselbe, zweimal
     key <name>                sendkey
     taste_halten <name> <ms>  sendkey with a hold time (key repeat gates)
+    strg_rad <n>               Ctrl held, then n wheel notches (+ = up, - = down)
     photo <name>                 screendump nach <output>/<name>.ppm
     tbbtn<N>        Fensterknopf N         (taskbar: btn i=N ...)
     jmenue<N>       row N of the jump list  (taskbar: jumplist n= x= y= w= h=)
@@ -1051,6 +1052,16 @@ def main():
                 f.cmd("mouse_move 0 0 %d" % (1 if n > 0 else -1))
                 time.sleep(0.15)
             time.sleep(0.6)
+        elif b == "strg_rad":
+            # QEMU holds Ctrl for the whole run of notches and releases it by itself; each notch costs ~0.25 s
+            n = int(arg)
+            hold_s = 1.5 + 0.5 * abs(n)
+            f.cmd("sendkey ctrl %d" % int(hold_s * 1000))
+            time.sleep(0.5)
+            for _ in range(abs(n)):
+                f.cmd("mouse_move 0 0 %d" % (1 if n > 0 else -1))
+                time.sleep(0.15)
+            time.sleep(hold_s)
         elif b == "loslassen":
             f.cmd("mouse_button 0")
             time.sleep(1.2)

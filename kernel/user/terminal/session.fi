@@ -9,10 +9,14 @@ import terminal.interact
 import terminal.launch
 import terminal.cellpaint
 import terminal.viewstate
+import terminal.zoom
+import terminal.zoomhud
+import terminal.zoomstore
 import term.term
 import term.termback
 import fuiapp.host.window.hwcore
 import fuiapp.host.window.hwpaint
+import fuiapp.host.layout.hlplace
 
 export { run }
 
@@ -30,6 +34,31 @@ static mut s_blink_ms: u64 = 0
 static mut s_dirty: bool = true
 static mut s_dump_on: bool = false
 static mut s_dump_ms: u64 = 0
+static mut s_strip_on: bool = false
+static mut s_drag_x0: u64 = 0
+static mut s_drag_x1: u64 = 0
+
+// The tabs go into the title bar. When the server refuses (kernel word `nostrip`) the strip stays a row under its own
+// title bar, the way it was before.
+fn enable_strip() {
+    if !hlplace.win_cap_strip(fuiapp.win(), true) { return }
+    let _r: bool = fuiapp.resize()
+    tabstrip.attach(hwcore.win_strip_h(fuiapp.win()), hlplace.win_cap_w(fuiapp.win()))
+    s_strip_on = true
+}
+
+// The server moves the window when the press lands in the free part of the strip; tell it where that is.
+fn sync_drag_range() {
+    if !s_strip_on { return }
+    let w: f64 = fuiapp.width() as f64
+    let x0: u64 = tabstrip.drag_range_x0(tabs.count(), w) as u64
+    let x1: u64 = tabstrip.drag_range_x1(w) as u64
+    if x0 == s_drag_x0 && x1 == s_drag_x1 { return }
+    if hwcore.win_strip_drag(fuiapp.win(), x0, x1) {
+        s_drag_x0 = x0
+        s_drag_x1 = x1
+    }
+}
 
 fn resize_if_needed() {
     if hwcore.resize_seq() == s_rseq {
@@ -62,6 +91,7 @@ fn dump_tick(tw: *mut viewstate.TermWidget) {
     }
     s_dump_ms = now
     dump.tabs(tabs.count(), tabs.active())
+    dump.zoom_strip(tw)
     dump.view(tw)
     dump.selection(tw)
     dump.rows(tw)
@@ -87,7 +117,7 @@ fn on_scroll_y(tw: *mut viewstate.TermWidget, x: f64, y: f64, q16: i64) -> bool 
 
 fn on_pointer(tw: *mut viewstate.TermWidget, ev: *mut fuiapp.Ev) -> bool {
     if (*ev).kind == fuiapp.EV_DOWN {
-        if (*ev).y as f64 < tabstrip.STRIP_H { return tabs.handle_strip_down((*ev).x as f64, (*ev).y as f64) }
+        if ((*ev).y as f64) < tabstrip.height() { return tabs.handle_strip_down((*ev).x as f64, (*ev).y as f64) }
         return interact.on_down(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn)
     }
     if (*ev).kind == fuiapp.EV_UP { return interact.on_up(tw, (*ev).x as f64, (*ev).y as f64, (*ev).btn) }
@@ -113,6 +143,13 @@ fn handle_events() {
     }
 }
 
+// The overlay runs out by itself; a zoom is saved once it has stood still for a moment.
+fn zoom_tick() {
+    let now: u64 = fuiapp.now_ms()
+    if zoomhud.tick(now) { s_dirty = true }
+    zoomstore.tick(now)
+}
+
 fn draw() {
     let tw: *mut viewstate.TermWidget = tabs.current()
     let f: *mut cellpaint.Frame = &(*tw).fr
@@ -120,8 +157,10 @@ fn draw() {
     (*f).cols = term.term_cols((*tw).term)
     (*f).rows = term.term_rows((*tw).term)
     (*f).focused = true
-    cellpaint.paint_term(fuiapp.ctx(), f, (*tw).term, &(*tw).sel)
+    // The strip first: the active tab reaches into the text area, which paints over it.
     tabstrip.paint(fuiapp.ctx(), fuiapp.width() as f64, tabs.count(), tabs.active(), s_title)
+    cellpaint.paint_term(fuiapp.ctx(), f, (*tw).term, &(*tw).sel)
+    zoomhud.paint(fuiapp.ctx(), (*f).ox, (*f).oy, (*f).w)
     fuiapp.frame_end()
     s_dirty = false
 }
@@ -138,6 +177,8 @@ fn run(title: u64, l: launch.Launch) -> u64 {
     s_title = title
     s_rseq = hwcore.resize_seq()
     s_dump_on = dump.wanted()
+    zoomstore.load()
+    enable_strip()
     if !tabs.open_tab(l) {
         return SHELL_FAILED
     }
@@ -151,11 +192,14 @@ fn run(title: u64, l: launch.Launch) -> u64 {
             break
         }
         blink(tabs.current())
+        sync_drag_range()
+        zoom_tick()
         dump_tick(tabs.current())
         if s_dirty {
             draw()
         }
     }
+    zoomstore.flush()
     if s_dump_on {
         dump.exit_reason(hwcore.alive(), tabs.count() == 0)
     }
