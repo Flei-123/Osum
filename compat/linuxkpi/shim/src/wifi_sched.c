@@ -199,21 +199,40 @@ void wake_up(wait_queue_head_t *q)
 
 long lkpi_wait_slice(wait_queue_head_t *q, long timeout)
 {
+	unsigned long started = jiffies;
+	unsigned long spent;
+
 	(void)q;
 	lkpi_time_sleep_ns(LKPI_NS_PER_JIFFY);
 	lkpi_irq_poll();
 	lkpi_napi_run();
-	return timeout > 0 ? timeout - 1 : 0;
+	spent = jiffies - started;
+	if (!spent)
+		spent = 1;
+	return timeout > (long)spent ? timeout - (long)spent : 0;
 }
 
 void wait_for_completion(struct completion *c)
 {
-	unsigned long budget = LKPI_WAIT_BUDGET_TICKS;
+	unsigned long until = jiffies + LKPI_WAIT_BUDGET_TICKS;
 
-	while (!c->done && budget--)
+	while (!c->done && time_before(jiffies, until))
 		lkpi_wait_slice(&c->wait, 1);
 	if (c->done && c->done != ~0U / 2)
 		c->done--;
+}
+
+unsigned long wait_for_completion_timeout(struct completion *c, unsigned long timeout)
+{
+	long left = (long)timeout;
+
+	while (!c->done && left > 0)
+		left = lkpi_wait_slice(&c->wait, left);
+	if (!c->done)
+		return 0;
+	if (c->done != ~0U / 2)
+		c->done--;
+	return left > 0 ? (unsigned long)left : 1;
 }
 
 void complete(struct completion *c)
@@ -246,4 +265,16 @@ int num_online_cpus(void)
 int smp_processor_id(void)
 {
 	return 0;
+}
+
+void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work)
+{
+	(void)hw;
+	schedule_work(work);
+}
+
+void ieee80211_queue_delayed_work(struct ieee80211_hw *hw, struct delayed_work *dwork, unsigned long delay)
+{
+	(void)hw;
+	schedule_delayed_work(dwork, delay);
 }

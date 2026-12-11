@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import gpu.intel.fallback
+
+export { active, is_mmio_dead, reason, reason_name, trigger, trigger_with_state, set_hook, clear_hook }
+
+static mut g_reason: u64 = 0
+static mut g_hook: u64 = 0
+
+static mut s_prefix: [u8; 20] = "intelgpu: fallback \0"
+static mut t_none: [u8; 5] = "none\0"
+static mut t_mmio: [u8; 10] = "mmio_dead\0"
+static mut t_flip: [u8; 13] = "flip_timeout\0"
+static mut t_vbl: [u8; 15] = "vblank_timeout\0"
+static mut t_cmmio: [u8; 17] = "cursor_mmio_dead\0"
+static mut t_cver: [u8; 19] = "cursor_verify_fail\0"
+static mut t_setup: [u8; 11] = "setup_fail\0"
+static mut t_stuck: [u8; 11] = "flip_stuck\0"
+static mut t_nopres: [u8; 11] = "no_present\0"
+
+fn active() -> bool {
+    return fallback.should_fallback(g_reason)
+}
+
+fn is_mmio_dead() -> bool {
+    return g_reason == fallback.R_MMIO_DEAD || g_reason == fallback.R_CURSOR_MMIO
+}
+
+fn reason() -> u64 {
+    return g_reason
+}
+
+fn name_of(code: u64) -> u64 {
+    if code == fallback.R_MMIO_DEAD {
+        return (&t_mmio[0]) as u64
+    }
+    if code == fallback.R_FLIP_TIMEOUT {
+        return (&t_flip[0]) as u64
+    }
+    if code == fallback.R_VBLANK_TIMEOUT {
+        return (&t_vbl[0]) as u64
+    }
+    if code == fallback.R_CURSOR_MMIO {
+        return (&t_cmmio[0]) as u64
+    }
+    if code == fallback.R_CURSOR_VERIFY {
+        return (&t_cver[0]) as u64
+    }
+    if code == fallback.R_SETUP_FAIL {
+        return (&t_setup[0]) as u64
+    }
+    if code == fallback.R_FLIP_STUCK {
+        return (&t_stuck[0]) as u64
+    }
+    if code == fallback.R_NO_PRESENT {
+        return (&t_nopres[0]) as u64
+    }
+    return (&t_none[0]) as u64
+}
+
+fn reason_name() -> u64 {
+    return name_of(g_reason)
+}
+
+fn set_hook(cb: u64) {
+    g_hook = cb
+}
+
+fn clear_hook() {
+    g_hook = 0
+}
+
+fn trigger(code: u64) {
+    if code == fallback.R_NONE || g_reason != fallback.R_NONE {
+        return
+    }
+    g_reason = code
+    serial.puts((&s_prefix[0]) as u64)
+    serial.puts(name_of(code))
+    serial.nl()
+}
+
+fn trigger_with_state(state: u64, code: u64) {
+    trigger(code)
+    let cb: u64 = g_hook
+    if cb != 0 {
+        // Clear before invoking so a recursive fallback call cannot re-enter detach.
+        g_hook = 0
+        let f: fn(u64, u64) = cb as fn(u64, u64)
+        f(state, code)
+    }
+}

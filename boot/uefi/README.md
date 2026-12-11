@@ -1,0 +1,22 @@
+# boot/uefi
+
+osboot, the UEFI loader (PE32+ `BOOTX64.EFI`). Shares config/multiboot code with the BIOS
+loader in `boot/common`. Built by `tools/bootloader/build.sh`.
+
+- Entry: `entry.s` -> `main.fi` (`osboot_main`): open own volume (`volumes.fi` switches to
+  another volume only when ours has no `/osboot.cfg`), read `/osboot.cfg`, register the
+  firmware boot entry, look for an installation (stick) and Windows, pick an entry (hidden
+  splash path or menu), load kernel + modules, ExitBootServices, hand off.
+- `bootentry.fi` — Boot#### "OrientOS" + BootOrder (once, idempotent); from an internal ESP
+  for the running osboot, never for USB/optical media. `nvvar.fi` (UEFI variables),
+  `devpath.fi` (device-path helpers).
+- `installed.fi` — live stick only: finds an installation on an internal GPT volume
+  (`/osboot.cfg` with `kernel /EFI/<slug>/...` and `BOOTX64.EFI` next to it), registers that
+  loader via `bootentry.fi` and adds the menu entry "Start installed OrientOS".
+- `smbios.fi` — copies the SMBIOS entry point + structure table below 1 GiB and passes ` smbios=<hex>` to the kernel (`kernel/diag/hwid.fi from_loader`); gate `tools/hwid/ovmf.sh`.
+- `winboot.fi` — finds `\EFI\Microsoft\Boot\bootmgfw.efi` on any volume and adds the menu
+  entry "Windows".
+- `chain.fi` — registry of menu entries that chainload another EFI image (LoadImage/StartImage);
+  used by `installed.fi` and `winboot.fi`.
+- Gates: `tools/bootloader/run.sh` (gate bootloader), `tools/bootdev`, `tools/fastboot`,
+  `tools/bootentry`.

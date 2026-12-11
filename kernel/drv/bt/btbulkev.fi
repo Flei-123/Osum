@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+
+export {
+    setup, rearm, outstanding, completed, length, buffer
+}
+
+const RX_OFF: u64 = 0x200
+const RX_LEN: u64 = 256
+
+const B_FRAME: u64 = 0
+const B_SLOT: u64 = 1
+const B_DCI: u64 = 2
+const B_SEQ: u64 = 3
+const B_QUEUED: u64 = 4
+
+static mut bulk_st: [u64; 8] = [0 as u64; 8]
+
+fn bg(i: u64) -> u64 { return bulk_st[i as usize] }
+fn bs(i: u64, v: u64) { bulk_st[i as usize] = v }
+
+fn setup(frame: u64, slot: u64, dci: u64) {
+    bs(B_FRAME, frame)
+    bs(B_SLOT, slot)
+    bs(B_DCI, dci)
+    bs(B_QUEUED, 0)
+}
+
+fn buffer() -> u64 {
+    return bg(B_FRAME) + RX_OFF
+}
+
+fn ep_index(state: u64) -> u64 {
+    if bg(B_DCI) == 0 {
+        return xhci.MAX_EP
+    }
+    return xhci.ep_find(state, bg(B_SLOT), bg(B_DCI))
+}
+
+fn rearm(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    if i >= xhci.MAX_EP {
+        return false
+    }
+    bs(B_SEQ, xhci.ep_seq(state, i))
+    bs(B_QUEUED, 1)
+    return xhci.int_queue(state, bg(B_SLOT), bg(B_DCI), buffer(), RX_LEN)
+}
+
+fn outstanding(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    return bg(B_QUEUED) != 0 && i < xhci.MAX_EP && xhci.ep_seq(state, i) == bg(B_SEQ)
+}
+
+fn completed(state: u64) -> bool {
+    let i: u64 = ep_index(state)
+    return bg(B_QUEUED) != 0 && i < xhci.MAX_EP && xhci.ep_seq(state, i) != bg(B_SEQ)
+}
+
+fn length(state: u64) -> u64 {
+    let i: u64 = ep_index(state)
+    if i >= xhci.MAX_EP {
+        return 0
+    }
+    let cc: u64 = xhci.ep_code(state, i)
+    if cc != xhci.CC_SUCCESS && cc != xhci.CC_SHORT {
+        return 0
+    }
+    let resid: u64 = xhci.ep_resid(state, i)
+    if resid > RX_LEN {
+        return 0
+    }
+    return RX_LEN - resid
+}

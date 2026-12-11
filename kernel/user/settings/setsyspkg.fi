@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import fuiscene
+import settingsman.manifest
+import msg
+import libc.regio
+import settings.setacctbuf
+import settings.setacctent
+import settings.setaccttile
+import settings.setarrange
+import settings.setbase
+import settings.setcore
+import settings.setdevice
+import settings.setids
+import setroute
+import settings.setrow
+import settings.setsvc
+import settings.settok
+import settings.setwifilist
+import libc.text
+import uikit.uimotion
+import ulib
+import settings.setsysbase
+import settings.setsysmanbind
+import settings.setsysmanid
+const HALF: u64 = 340
+// Display resolution digits (width/height) and refresh rate digits.
+const SIZE_FIELD_MIN_W: u64 = 70
+const RATE_FIELD_MIN_W: u64 = 50
+
+fn show_tab(r: u64) {
+    if r != setbase.active_tab {
+        fuiscene.pane_top(0)
+        uimotion.group_begin(setbase.GROUP_SUBROWS)
+    }
+    setbase.active_tab = r
+    setroute.note_page(r)
+    setsvc.remember_page(r)
+    if r >= setbase.R_ANZ {
+        pkg_enter(r - setbase.R_ANZ)
+    }
+    fuiscene.refresh()
+    setbase.rep_due = 1
+}
+
+fn man_visible(w: u64, i: u64) -> bool {
+    let c: u64 = manifest.item_cond(i)
+    if c == 0 {
+        return true
+    }
+    let cix: u64 = setsysmanid.man_bind(w, c)
+    if cix == setbase.AB_NONE {
+        return false
+    }
+    return setsysmanbind.man_cond(w, cix) != (manifest.item_neg(i) == 1)
+}
+
+// Width hints for choices and short numeric fields only; buttons size to their label
+// and text fields grow with their row, so neither needs an entry here.
+fn man_wd(w: u64, ix: u64) -> u64 {
+    if w == 4 {
+        return setsysmanid.sys_wd(ix)
+    }
+    if w == 1 && (ix == 10 || (ix >= 12 && ix <= 14) || ix == 19) {
+        return settok.card_inner(HALF)
+    }
+    if w == 2 {
+        if ix == 16 || ix == 17 { return SIZE_FIELD_MIN_W }
+        if ix == 18 { return RATE_FIELD_MIN_W }
+    }
+    return 0
+}
+
+fn field_min_w(hint: u64) -> u64 {
+    if hint != 0 {
+        return hint
+    }
+    return settok.FIELD_MIN_W
+}
+
+fn man_slider(parent: usize, w: u64, ix: u64, lab: u64, id: u64, buf: u64) {
+    var ltxt: u64 = buf
+    if ltxt == 0 {
+        ltxt = msg.get(lab)
+    }
+    let lo: u64 = setsysmanbind.man_sl(w, ix, 0)
+    let hi: u64 = setsysmanbind.man_sl(w, ix, 1)
+    setrow.slider_in(parent, ltxt, id, lo, hi, setsysmanbind.man_sl(w, ix, 3), setsysmanbind.man_sl(w, ix, 2) == 1)
+}
+
+fn man_table(parent: usize, w: u64, ix: u64, lab: u64, id: u64, buf: u64) {
+    if lab != 0 {
+        let _n_tl: usize = fuiscene.label(parent, msg.get(lab))
+    }
+    let cols: u64 = setsysmanbind.man_tbl(w, ix, 0)
+    let _n_t: usize = fuiscene.table_blob(parent, id, 0, setsysmanbind.man_ht(w, ix), cols, buf)
+    if setsysmanbind.man_tbl(w, ix, 2) != 0 {
+        fuiscene.table_row_height(id, setsysmanbind.man_tbl(w, ix, 2))
+    }
+    setacctent.colw_set(id, setsysmanbind.man_tbl(w, ix, 3), cols)
+}
+
+fn man_canvas(parent: usize, w: u64, ix: u64, id: u64) {
+    if setsysmanbind.man_cv(w, ix) == 1 {
+        let _n_cv: usize = fuiscene.canvas2(parent, id, 0, setsysmanbind.man_ht(w, ix), setaccttile.draw_tile)
+    } else if setsysmanbind.man_cv(w, ix) == 2 {
+        let _n_ac: usize = fuiscene.canvas2(parent, id, 0, setsysmanbind.man_ht(w, ix), setarrange.draw)
+    }
+}
+
+fn man_field(parent: usize, w: u64, i: u64) {
+    let lab: u64 = manifest.item_label(i)
+    let ix: u64 = setsysmanid.man_bind(w, manifest.item_key(i))
+    if ix == setbase.AB_NONE {
+        return
+    }
+    let ty: u64 = manifest.item_type(i)
+    let id: u64 = setsysmanbind.man_id(w, ix)
+    let buf: u64 = setsysmanbind.man_buf(w, ix)
+    let bw: u64 = man_wd(w, ix)
+    if ty == manifest.T_ACTION {
+        let bk: u64 = setsysmanbind.man_bk(w, ix)
+        var n_b: usize = 0
+        if bk == 2 {
+            n_b = fuiscene.button_main(parent, msg.get(lab), id)
+        } else {
+            n_b = fuiscene.button(parent, msg.get(lab), id)
+        }
+        if bk == 1 || bk == 2 {
+            fuiscene.button_size(n_b, msg.get(lab), settok.LABEL_FIT, settok.CONTROL_H)
+        } else {
+            fuiscene.button_fit(n_b, msg.get(lab), settok.LABEL_FIT)
+        }
+    } else if ty == manifest.T_STATUS {
+        let df: u64 = manifest.item_def(i)
+        if df != 0 {
+            let _n_sw: usize = fuiscene.label_wrap(parent, buf, __mmio_read8(df as *mut u8) as u64 - 48)
+        } else {
+            let _n_s: usize = fuiscene.label(parent, buf)
+        }
+    } else if ty == manifest.T_LIST {
+        if lab != 0 {
+            let _n_ll: usize = fuiscene.label(parent, msg.get(lab))
+        }
+        if id == setids.K_WNETS {
+            setwifilist.build(parent)
+        } else {
+            let _n_t: usize = fuiscene.table_list(parent, id, 0, setsysmanbind.man_ht(w, ix), 1, buf)
+        }
+    } else if ty == manifest.T_CHOICE {
+        if lab != 0 {
+            let _n_cl: usize = fuiscene.label(parent, msg.get(lab))
+        }
+        let n_c: usize = fuiscene.choice(parent, setacctent.chtext(id, buf), id)
+        fuiscene.set_size(n_c, bw, settok.CONTROL_H)
+    } else if ty == manifest.T_BOOL {
+        let _n_k: usize = fuiscene.toggle(parent, msg.get(lab), id, setsysmanbind.man_bool(w, ix))
+    } else if ty == manifest.T_SLIDER {
+        man_slider(parent, w, ix, lab, id, buf)
+    } else if ty == manifest.T_TABLE {
+        man_table(parent, w, ix, lab, id, buf)
+    } else if ty == manifest.T_CANVAS {
+        man_canvas(parent, w, ix, id)
+    } else if ty == manifest.T_TEXT || ty == manifest.T_SECRET {
+        if lab != 0 {
+            let _n_el: usize = fuiscene.label(parent, msg.get(lab))
+        }
+        let n_e: usize = fuiscene.entry(parent, id, bw, buf)
+        fuiscene.set_size(n_e, bw, settok.CONTROL_H)
+        if fuiscene.is_row(parent) {
+            fuiscene.fill_row(n_e, field_min_w(bw))
+        }
+        if ty == manifest.T_SECRET {
+            fuiscene.entry_secret(id, true)
+        }
+    }
+}
+
+static mut pkg_base: u64 = 0
+
+static mut pkg_state: u64 = 0
+
+static mut pkg_buf: [u8; 3080] = [0 as u8; 3080]
+
+static mut k_pkg_usedlg: [u8; 11] = "use_dialog\0"
+
+static mut pkg_call: [u8; 64] = [0 as u8; 64]
+
+fn tab_key(p: u64) -> u64 {
+    if p >= setbase.R_ANZ {
+        return setids.K_PKGTAB0 + p - setbase.R_ANZ
+    }
+    return setids.K_TAB0 + p
+}
+
+fn pkg_two(n: u64) -> bool {
+    if n >= setbase.pkg_n {
+        return false
+    }
+    let pg: u64 = setbase.pkg_pg[(n) as usize]
+    var i: u64 = manifest.page_first(pg)
+    let end: u64 = i + manifest.page_len(pg)
+    while i < end {
+        if manifest.item_col(i) == 1 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn pkg_names() {
+    var n: u64 = 0
+    while n < setbase.pkg_n {
+        let t: u64 = msg.get(manifest.page_title(setbase.pkg_pg[(n) as usize]))
+        let dst: u64 = ((&setbase.tab_buf[0 as usize]) as u64) + (setbase.R_ANZ + n) * 40
+        let o: u64 = ulib.strncpy(dst, t, 38)
+        __mmio_write8((dst + o) as *mut u8, 0 as u8)
+        n = n + 1
+    }
+}
+
+fn pkg_read_manifest(name: u64, suffix: u64) -> u64 {
+    var t_dir: [u8; 7] = "/apps/\0"
+    var path: [u8; 96] = [0 as u8; 96]
+    let pp: u64 = (&path[0 as usize]) as u64
+    ulib.strcpy(pp, (&t_dir[0 as usize]) as u64)
+    ulib.strcat(pp, name)
+    ulib.strcat(pp, suffix)
+    return setcore.file_read(pp, (&pkg_buf[0 as usize]) as u64, 3080)
+}
+
+fn pkg_try(name: u64) {
+    var t_osp: [u8; 14] = ".osp/SETTINGS\0"
+    var t_prog: [u8; 15] = ".prog/SETTINGS\0"
+    if text.length(name) > 40 {
+        return
+    }
+    var n: u64 = pkg_read_manifest(name, (&t_osp[0 as usize]) as u64)
+    if n == 0 {
+        n = pkg_read_manifest(name, (&t_prog[0 as usize]) as u64)
+    }
+    if n == 0 || n > 3072 {
+        return
+    }
+    let pre: u64 = manifest.page_count()
+    let _r: u64 = manifest.add_pkg((&pkg_buf[0 as usize]) as u64, n, name)
+    let post: u64 = manifest.page_count()
+    if post > pre && pre >= pkg_base {
+        let _q: u64 = setroute.queue_package((&pkg_buf[0 as usize]) as u64, n, name, setbase.R_ANZ + pre - pkg_base, post - pre)
+    }
+}
+
+fn pkg_init() {
+    if pkg_state != 0 {
+        return
+    }
+    pkg_state = 1
+    if !setsysmanid.man_ready() {
+        return
+    }
+    setdevice.ap_load()
+    pkg_base = manifest.page_count()
+    var k: u64 = 0
+    while k < setbase.ap_n {
+        pkg_try(setdevice.ap_name_ptr(k))
+        k = k + 1
+    }
+    let np: u64 = manifest.page_count()
+    var p: u64 = 0
+    while p < np && setbase.pkg_n < setbase.PKG_MAX {
+        if manifest.page_app(p) != 0 {
+            setbase.pkg_pg[(setbase.pkg_n) as usize] = p
+            setbase.pkg_n = setbase.pkg_n + 1
+        }
+        p = p + 1
+    }
+}
+
+fn pkg_prefix_ok(app: u64, act: u64) -> bool {
+    if app == 0 || act == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while regio.read8_at(app, i) != 0 {
+        if regio.read8_at(act, i) != regio.read8_at(app, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return regio.read8_at(act, i) == 46
+}
+
+fn pkg_say(key: u64) {
+    setacctbuf.stat_set((&setbase.pkg_stat[0 as usize]) as u64, key, 0)
+}
+
+fn pkg_req(act: u64) {
+    let cp: u64 = (&pkg_call[0 as usize]) as u64
+    var t_call: [u8; 6] = "call \0"
+    let o: u64 = setacctbuf.bx_put(cp, 0, 64, (&t_call[0 as usize]) as u64)
+    let _o2: u64 = setacctbuf.bx_put(cp, o, 64, act)
+    actcli.req(cp)
+}
+
+fn pkg_dialog_only() -> bool {
+    var ln: [u8; 160] = [0 as u8; 160]
+    let lp: u64 = (&ln[0 as usize]) as u64
+    let _l: bool = actcli.line(0, lp, 160)
+    return ulib.find(lp, (&k_pkg_usedlg[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF
+}
+
+fn pkg_trace_text(i: u64, tx: u64) {
+    var s1: [u8; 22] = "settings: pkg text i=\0"
+    var s2: [u8; 6] = " len=\0"
+    setcore.say((&s1[0 as usize]) as u64)
+    setcore.sayn(i)
+    setcore.say((&s2[0 as usize]) as u64)
+    if tx == 0 {
+        setcore.sayn(0xFFFF)
+    } else {
+        setcore.sayn(text.length(tx))
+    }
+    setcore.nl()
+}
+
+fn pkg_trace(rc: u64) {
+    var ln: [u8; 160] = [0 as u8; 160]
+    let lp: u64 = (&ln[0 as usize]) as u64
+    let _l: bool = actcli.line(0, lp, 160)
+    var s1: [u8; 25] = "settings: pkg answer rc=\0"
+    var s2: [u8; 8] = " line=[\0"
+    var s3: [u8; 2] = "]\0"
+    setcore.say((&s1[0 as usize]) as u64)
+    setcore.sayn(rc)
+    setcore.say((&s2[0 as usize]) as u64)
+    setcore.say(lp)
+    setcore.say((&s3[0 as usize]) as u64)
+    setcore.nl()
+}
+
+fn pkg_true(c: u64) -> bool {
+    return c == 116 || c == 84 || c == 49 || c == 121 || c == 89
+}
+
+fn pkg_enter(n: u64) {
+    if n >= setbase.pkg_n {
+        return
+    }
+    setsysbase.pkg_pend = 0
+    __mmio_write8(((&setbase.pkg_stat[0 as usize]) as u64) as *mut u8, 0 as u8)
+    pkg_read_page(n)
+}
+
+fn pkg_read_page(n: u64) {
+    let pg: u64 = setbase.pkg_pg[(n) as usize]
+    let app: u64 = manifest.app_at(manifest.page_app(pg))
+    let first: u64 = manifest.page_first(pg)
+    let len: u64 = manifest.page_len(pg)
+    var i: u64 = first
+    while i < first + len && i - first < 80 {
+        let slot: u64 = i - first
+        setbase.pkg_val[(slot) as usize] = 0
+        __mmio_write8(((&setbase.pkg_txt[0 as usize]) as u64 + slot * 64) as *mut u8, 0 as u8)
+        if manifest.item_kind(i) == manifest.K_FIELD {
+            let df: u64 = manifest.item_def(i)
+            if df != 0 {
+                if manifest.item_type(i) == manifest.T_BOOL {
+                    if pkg_true(regio.read8_at(df, 0)) {
+                        setbase.pkg_val[(slot) as usize] = 1
+                    }
+                } else {
+                    let o: u64 = ulib.strncpy(((&setbase.pkg_txt[0 as usize]) as u64) + slot * 64, df, 62)
+                    __mmio_write8(((&setbase.pkg_txt[0 as usize]) as u64 + slot * 64 + o) as *mut u8, 0 as u8)
+                }
+            }
+            let rd: u64 = manifest.item_read(i)
+            if rd != 0 && pkg_prefix_ok(app, rd) {
+                pkg_req(rd)
+                let rc: u64 = actcli.send(300)
+                if rc == actcli.R_OK {
+                    var v: [u8; 64] = [0 as u8; 64]
+                    let vp: u64 = (&v[0 as usize]) as u64
+                    if actcli.field(manifest.item_key(i), vp, 64) {
+                        if manifest.item_type(i) == manifest.T_BOOL {
+                            setbase.pkg_val[(slot) as usize] = 0
+                            if pkg_true(regio.read8_at(vp, 0)) {
+                                setbase.pkg_val[(slot) as usize] = 1
+                            }
+                        } else {
+                            let o2: u64 = ulib.strncpy(((&setbase.pkg_txt[0 as usize]) as u64) + slot * 64, vp, 62)
+                            __mmio_write8(((&setbase.pkg_txt[0 as usize]) as u64 + slot * 64 + o2) as *mut u8, 0 as u8)
+                        }
+                    }
+                } else if rc == actcli.R_NOBUS {
+                    pkg_say((&setsysbase.k_pkg_nobus[0 as usize]) as u64)
+                }
+            }
+        }
+        i = i + 1
+    }
+}

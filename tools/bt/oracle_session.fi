@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import std.rt
+import std.io
+import bt.att
+import bt.gattmem
+import bt.hog
+import bt.l2cap
+import bt.bond
+import bt.session
+import fakeperi
+import hogdata
+
+static mut sess: [u8; 2560] = [0; 2560]
+static mut req: [u8; 64] = [0; 64]
+static mut rsp: [u8; 64] = [0; 64]
+static mut ev: [u8; 8] = [0; 8]
+static mut peer: [u8; 8] = [0; 8]
+static mut own: [u8; 8] = [0; 8]
+static mut ltk: [u8; 16] = [0; 16]
+static mut rnd: [u8; 8] = [0; 8]
+static mut raw: [u8; 16] = [0; 16]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn ps() -> u64 { return (&sess[0]) as u64 }
+fn pq() -> u64 { return (&req[0]) as u64 }
+fn pr() -> u64 { return (&rsp[0]) as u64 }
+fn pe() -> u64 { return (&ev[0]) as u64 }
+fn pp() -> u64 { return (&peer[0]) as u64 }
+fn po() -> u64 { return (&own[0]) as u64 }
+fn pl() -> u64 { return (&ltk[0]) as u64 }
+fn pn() -> u64 { return (&rnd[0]) as u64 }
+fn pw() -> u64 { return (&raw[0]) as u64 }
+
+fn prepare(bonded: bool) {
+    hogdata.build_combo()
+    fakeperi.set_mtu(185)
+    session.init(ps())
+    octets.zero(pp(), 8)
+    octets.st8(pp(), 0, 0x55)
+    octets.st8(pp(), 5, 0xC0)
+    octets.zero(po(), 8)
+    octets.st8(po(), 0, 0x13)
+    octets.zero(pl(), 16)
+    octets.st8(pl(), 0, 0xA0)
+    octets.zero(pn(), 8)
+    octets.st8(pn(), 7, 0x37)
+    if bonded {
+        let _b: bool = bond.put(session.bond_buf(ps()), 1, pp(), 16, 0x1234, pn(), pl())
+    }
+}
+
+fn enc_event(link: u64, status: u64, on: u64) -> u64 {
+    octets.st8(pe(), 0, 0x08)
+    octets.st8(pe(), 1, 4)
+    octets.st8(pe(), 2, status)
+    octets.st16(pe(), 3, link)
+    octets.st8(pe(), 5, on)
+    return 6
+}
+
+fn run_discovery() {
+    var steps: u64 = 0
+    while session.out_kind(ps()) == session.OUT_ATT && steps < 300 {
+        let n: u64 = session.out_len(ps())
+        octets.copy(pq(), session.out_ptr(ps()), n)
+        session.out_clear(ps())
+        let r: u64 = fakeperi.serve(pq(), n, pr())
+        session.on_acl(ps(), l2cap.CID_ATT, pr(), r)
+        steps = steps + 1
+    }
+}
+
+fn reconnect_checks() {
+    prepare(true)
+    session.begin(ps(), 0x41, 1, pp(), po(), 99)
+    chk("bonded peer starts encryption with the stored ltk", session.out_kind(ps()) == session.OUT_HCI && session.out_len(ps()) == 31 && octets.ld16(session.out_ptr(ps()), 0) == 0x2019 && octets.ld8(session.out_ptr(ps()), 15) == 0xA0)
+    chk("bonded start carries ediv and handle", octets.ld16(session.out_ptr(ps()), 13) == 0x1234 && octets.ld16(session.out_ptr(ps()), 3) == 0x41 && session.state(ps()) == session.ST_ENCRYPT)
+    session.out_clear(ps())
+    session.on_enc_change(ps(), pe(), enc_event(0x42, 0, 1))
+    chk("encryption change for another handle is ignored", session.state(ps()) == session.ST_ENCRYPT && session.out_kind(ps()) == session.OUT_NONE)
+    session.on_enc_change(ps(), pe(), enc_event(0x41, 0, 1))
+    chk("encryption change starts discovery with an mtu request", session.state(ps()) == session.ST_DISCOVER && session.out_kind(ps()) == session.OUT_ATT && octets.ld8(session.out_ptr(ps()), 0) == att.OP_MTU_REQ)
+    run_discovery()
+    chk("discovery reaches active", session.state(ps()) == session.ST_ACTIVE)
+    chk("map ready is reported once", session.take_map_ready(ps()) && !session.take_map_ready(ps()))
+    chk("report map has a combo device", session.map_len(ps()) > 0 && session.hid_kind(ps()) != hog.KIND_NONE)
+    octets.zero(pw(), 16)
+    octets.st8(pw(), 1, 5)
+    octets.st8(pw(), 2, 0xFB)
+    let n: u64 = fakeperi.notify(pr(), fakeperi.MOUSE_VALUE, pw(), 7)
+    session.on_acl(ps(), l2cap.CID_ATT, pr(), n)
+    chk("mouse notification becomes a report with id", session.take_report(ps()) == 8 && octets.ld8(session.report_ptr(ps()), 0) == 2 && session.take_report(ps()) == 0)
+    chk("no new bond after reconnect", !session.take_new_bond(ps()))
+    session.on_disconnect(ps())
+    chk("disconnect returns to idle and keeps the bond", session.state(ps()) == session.ST_IDLE && bond.count(session.bond_buf(ps())) == 1)
+}
+
+fn failure_checks() {
+    prepare(true)
+    session.begin(ps(), 0x41, 1, pp(), po(), 99)
+    session.on_enc_change(ps(), pe(), enc_event(0x41, 0x06, 0))
+    chk("encryption failure on reconnect fails the session", session.state(ps()) == session.ST_FAILED && session.reason(ps()) == 2)
+    chk("encryption failure drops the stale bond", bond.count(session.bond_buf(ps())) == 0 && session.take_new_bond(ps()))
+    prepare(true)
+    session.begin(ps(), 0x41, 1, pp(), po(), 99)
+    session.on_enc_change(ps(), pe(), enc_event(0x41, 0, 0))
+    chk("encryption reported off fails the session", session.state(ps()) == session.ST_FAILED)
+}
+
+fn pairing_checks() {
+    prepare(false)
+    session.begin(ps(), 0x41, 1, pp(), po(), 99)
+    chk("unbonded peer starts pairing request", session.state(ps()) == session.ST_PAIRING && session.out_kind(ps()) == session.OUT_SMP && session.out_len(ps()) == 7 && octets.ld8(session.out_ptr(ps()), 0) == 1)
+    session.out_clear(ps())
+    octets.zero(pq(), 16)
+    octets.st8(pq(), 0, 5)
+    octets.st8(pq(), 1, 9)
+    session.on_acl(ps(), l2cap.CID_SMP, pq(), 2)
+    chk("peer pairing failed fails the session", session.state(ps()) == session.ST_FAILED)
+    prepare(false)
+    session.begin(ps(), 0x41, 1, pp(), po(), 99)
+    session.on_acl(ps(), l2cap.CID_ATT, pq(), 2)
+    chk("att pdu during pairing is ignored", session.state(ps()) == session.ST_PAIRING)
+}
+
+fn bond_checks() {
+    prepare(false)
+    chk("empty bond table is valid", bond.valid(session.bond_buf(ps())) && bond.count(session.bond_buf(ps())) == 0)
+    prepare(true)
+    var copy: [u8; 328] = [0 as u8; 328]
+    let pc: u64 = (&copy[0]) as u64
+    octets.copy(pc, session.bond_buf(ps()), 328)
+    session.init(ps())
+    chk("bond table loads from a saved buffer", session.load_bonds(ps(), pc, 328) && bond.count(session.bond_buf(ps())) == 1)
+    octets.st8(pc, 0, 0)
+    chk("corrupt bond buffer is refused", !session.load_bonds(ps(), pc, 328) && !session.load_bonds(ps(), pc, 100))
+    prepare(true)
+    chk("forget removes the bond", session.forget_peer(ps(), 1, pp()) && bond.count(session.bond_buf(ps())) == 0 && !session.forget_peer(ps(), 1, pp()))
+}
+
+fn main() -> i32 {
+    reconnect_checks()
+    failure_checks()
+    pairing_checks()
+    bond_checks()
+    return 0
+}

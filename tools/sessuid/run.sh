@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/sessuid/run.sh -- ROUND SESSUID3 gate: after sign-in, start-menu programmes run as the session user (uid 1000), not root;
 # Settings opens without a dialog as the session user; a system tool (installer) goes through /bin/elevate: Cancel starts nothing, Allow starts it as root (kernel line `execas: priv`).
-# Needs a build dir (osum.mb + root.img) of a UITRACE=1 personal image:
+# Needs a build dir (osum.mb + root.img) of a UITRACE=1 test image:
 #   UITRACE=1 PARTTAB=mbr FS_BLOCKS=122880 IMAGE_ID=x bash tools/usbimg/build.sh <dir>; bash tools/sessuid/run.sh <dir> [old-kernel.mb]
 # COUNTER-PROBE: the second argument boots the same root image with an OLD kernel (no syscall 1005): the two checks marked [X] must then fail
 # (programmes stay root, Allow has no `execas: priv` line); the gate prints SESSUID-GEGENPROBE: n/n red as wanted.

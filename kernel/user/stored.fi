@@ -1027,7 +1027,13 @@ fn fail(verb: u64, name: u64, why: u64) -> u64 {
 static mut T_CAT: [u8; 23] = "stored.cat.unreachable\0"
 static mut T_SIG: [u8; 37] = "catalog not verified (bad signature)\0"
 static mut T_NOKAT: [u8; 19] = "stored.cat.missing\0"
-static mut T_PKG: [u8; 34] = "package could not be fetched\0\0\0\0\0\0"
+static mut T_PKG: [u8; 47] = "package could not be fetched (download failed)\0"
+static mut T_PKG_SIG: [u8; 54] = "package could not be fetched (signature file missing)\0"
+// A transfer cut short by the link (observed on the Surface Wi-Fi) must not fail the install at once.
+const FETCH_TRIES: u64 = 3
+const FETCH_RETRY_MS: u64 = 1500
+const FETCH_PKG_FAILED: u64 = 1
+const FETCH_SIG_FAILED: u64 = 2
 static mut T_INST: [u8; 40] = "package rejected (signature or hash)\0\0\0\0"
 static mut T_DONE_I: [u8; 12] = "installiert\0"
 static mut T_DONE_R: [u8; 10] = "entfernt\0\0"
@@ -1101,13 +1107,27 @@ fn work(verb: u64, name: u64) -> u64 {
     return install_one(verb, name)
 }
 
+fn hol_retry(file: u64, target: u64) -> bool {
+    var tries: u64 = 0
+    while tries < FETCH_TRIES {
+        if run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, target, 0, 4) == 0 {
+            return true
+        }
+        tries = tries + 1
+        if tries < FETCH_TRIES {
+            clockapi.sleep_ms(FETCH_RETRY_MS)
+        }
+    }
+    return false
+}
+
 fn fetch_pkg(file: u64) -> u64 {
     let tp: u64 = (&tmpn[0 as usize]) as u64
     ulib.strcpy(tp, (&P_TMP[0 as usize]) as u64)
     ulib.strcat(tp, (&SL[0 as usize]) as u64)
     ulib.strcat(tp, file)
-    if run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, tp, 0, 4) != 0 {
-        return 1
+    if !hol_retry(file, tp) {
+        return FETCH_PKG_FAILED
     }
     let sp: u64 = (&tmpn2[0 as usize]) as u64
     ulib.strcpy(sp, file)
@@ -1115,9 +1135,9 @@ fn fetch_pkg(file: u64) -> u64 {
     let tsp: u64 = (&tmpn3[0 as usize]) as u64
     ulib.strcpy(tsp, tp)
     ulib.strcat(tsp, (&SIGEXT[0 as usize]) as u64)
-    if run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, sp, tsp, 0, 4) != 0 {
+    if !hol_retry(sp, tsp) {
         ulib.sys(ulib.SYS_UNLINK, tp, 0, 0)
-        return 1
+        return FETCH_SIG_FAILED
     }
     return 0
 }
@@ -1290,7 +1310,11 @@ fn install_one(verb: u64, name: u64) -> u64 {
         return fail(verb, name, msg.get((&T_NOKAT[0 as usize]) as u64))
     }
     pct_set(30)
-    if fetch_pkg((&DT[0 as usize]) as u64) != 0 {
+    let fetched: u64 = fetch_pkg((&DT[0 as usize]) as u64)
+    if fetched == FETCH_SIG_FAILED {
+        return fail(verb, name, (&T_PKG_SIG[0 as usize]) as u64)
+    }
+    if fetched != 0 {
         return fail(verb, name, (&T_PKG[0 as usize]) as u64)
     }
     pct_set(62)

@@ -3,7 +3,11 @@ profile kernel
 
 import serial
 import sched.time
+import diag.devwait
 import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.modeadhoc
+import lib.modes.words_usb
 import klog
 import bus.pci
 import acpi.aml
@@ -12,6 +16,9 @@ import sync.atomic
 import mm.mmframe
 import xhciiso.iso
 import drv.usb.usbdiag
+import drv.usb.usbwin
+import drv.usb.xhcibudget
+import lib.tscwait
 import libc.regio
 import libc.numeric
 
@@ -26,12 +33,12 @@ export {
     devctx, inctx, in_control, in_slot, in_ep, dev_slot_ctx, dev_ep_ctx,
     drain_overlaps, ep_last_ptrs, ep_enq,
     ep_open, ep_find, ep_ring, ep_seq, ep_code, ep_resid, ep_reset_ring,
-    control, bulk, int_queue, doorbell, dcbaa_set,
+    control, bulk, int_queue, doorbell, dcbaa_set, set_wait_ms,
     // r813: isochronous transfers
-    isoc_open, isoc_fill_ctx, isoc_queue, isoc_pending, isoc_stat, isoc_registered,
+    isoc_open, isoc_fill_ctx, isoc_lencell, isoc_flush, LEN_DONE, LEN_ERR, isoc_queue, isoc_pending, isoc_stat, isoc_registered,
     I_MPS, I_ESIT, ISO_QUEUED, ISO_EVENTS, ISO_BYTES, ISO_UNDER, ISO_MISSED, ISO_ERR,
     MAX_SLOT, max_slot, MAX_EP,
-    CC_SUCCESS, CC_SHORT, VEC_XHCI, teardown, forget_slot,
+    CC_SUCCESS, CC_SHORT, VEC_XHCI, teardown, forget_slot, slot_dci_mask,
     count_hc, nth_hc, init_at, unit, udelay, power_all, notify_kind,
     uebersicht, bericht, owned_by_bios, hcs_seen, legtest,
     reset_fails, reset_vorbelegt, bar_pde, ev, ctl_state, set_dead, is_dead, unit_bdf, set_sim_gone
@@ -145,6 +152,9 @@ const I_BURST: u64 = 80 // Max Burst Size
 const I_MULT: u64 = 88 // Mult
 const I_ESIT: u64 = 96 // Max ESIT Payload
 const I_IVL: u64 = 104 // Interval field
+const I_LENCELL: u64 = 112 // 1 = every completed TD stores its length in the u64 just below its buffer (see isoc_lencell)
+const LEN_DONE: u64 = 0x100000000 // bit 32 of the length cell: the TD completed (bits 0..31 = bytes moved, 0 on error)
+const LEN_ERR: u64 = 0x200000000 // bit 33: the TD completed with an error code (missed service, babble, ...), the data is not trustworthy
 
 // --------------------------------------------------------- die Register
 
@@ -222,7 +232,16 @@ const CC_SHORT: u64 = 13
 const VEC_XHCI: u64 = 43
 
 const SPIN_LIMIT: u64 = 2000000
-const WAIT_EP_MS: u64 = 400
+
+// Wall-clock caps of the register poll loops (SPIN_LIMIT only applies when the TSC rate is unknown). A dead
+// controller can need milliseconds per MMIO read, so a spin count alone is no bound.
+// A powered-down or unplugged PCIe function answers every MMIO read with all ones.
+const MMIO_GONE: u64 = 0xFFFFFFFF
+const CMD_WAIT_MS: u64 = 2000
+const HALT_WAIT_MS: u64 = 500
+const RESET_WAIT_MS: u64 = 1000
+const RUN_WAIT_MS: u64 = 500
+static mut wait_ms: u64 = 400
 const RESET_SPIN: u64 = 400000
 
 const XECP_LEGSUP: u64 = 1
@@ -237,11 +256,11 @@ const LEG_MS: u64 = 1000
 // ---------------------------------------------------------- Kleinkram
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state + SCAL_OFF, off)
+    return kstate.get(usbwin.at(state, SCAL_OFF), off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state + SCAL_OFF, off, v)
+    kstate.set(usbwin.at(state, SCAL_OFF), off, v)
 }
 
 fn base_of(state: u64) -> u64 {
@@ -352,6 +371,19 @@ fn ep_find(state: u64, slot: u64, dci: u64) -> u64 {
     return MAX_EP
 }
 
+fn slot_dci_mask(state: u64, slot: u64) -> u64 {
+    let n: u64 = g(state, S_NEP)
+    var mask: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        if eg(state, i, E_SLOT) == slot {
+            mask = mask | (1 << eg(state, i, E_DCI))
+        }
+        i = i + 1
+    }
+    return mask
+}
+
 fn ep_open(state: u64, slot: u64, dci: u64) -> u64 {
     let found: u64 = ep_find(state, slot, dci)
     if found < MAX_EP {
@@ -411,8 +443,11 @@ fn ep_resid(state: u64, i: u64) -> u64 {
     return eg(state, i, E_RESID)
 }
 
+static mut l_forget: [u8; 35] = "endpoints dropped with slot,count:\0"
+
 fn forget_slot(state: u64, slot: u64) {
     let n: u64 = g(state, S_NEP)
+    var dropped: u64 = 0
     var i: u64 = 0
     while i < n {
         if eg(state, i, E_SLOT) == slot {
@@ -420,8 +455,12 @@ fn forget_slot(state: u64, slot: u64) {
             es(state, i, E_SLOT, 0)
             es(state, i, E_DCI, 0)
             es(state, i, E_SEQ, 0)
+            dropped = dropped + 1
         }
         i = i + 1
+    }
+    if dropped != 0 {
+        klog.say2(state, klog.L_INFO, lq(), (&l_forget[0]) as u64, slot, dropped)
     }
 }
 
@@ -452,7 +491,7 @@ fn doorbell(state: u64, slot: u64, target: u64) {
 
 fn irq(state: u64) {
     s(state, S_IRQS, g(state, S_IRQS) + 1)
-    if g(state, S_IRQS) < 5 && kstate.mode_on(state, kstate.M_USBTRACE) {
+    if g(state, S_IRQS) < 5 && kstate.mode_on(state, modeadhoc.M_USBTRACE) {
         var t_irq: [u8; 16] = "usb: t irq sts=\0"
         serial.puts((&t_irq[0]) as u64)
         serial.dec(regio.read32_at(op(state), O_USBSTS))
@@ -462,21 +501,21 @@ fn irq(state: u64) {
     regio.write32_at(rt(state), R_IMAN, regio.read32_at(rt(state), R_IMAN) | 1)
     drain(state)
     // One MMIO write per interrupt (not per drain call): clears Event Handler Busy even when the ring was empty.
-    regio.write64_at(rt(state), R_ERDP, (state + EVT_OFF + g(state, S_EVT_DEQ) * 16) | 8)
+    regio.write64_at(rt(state), R_ERDP, (usbwin.at(state, EVT_OFF) + g(state, S_EVT_DEQ) * 16) | 8)
 }
 
 static mut drain_busy: u64 = 0
-static mut ev_last: [u64; 64] = [0 as u64; 64]
-static mut ev_prev: [u64; 64] = [0 as u64; 64]
+static mut ev_last: [u64; 256] = [0 as u64; 256]
+static mut ev_prev: [u64; 256] = [0 as u64; 256]
 
 fn ep_last_ptrs(i: u64, which: u64) -> u64 {
     if i >= MAX_EP {
         return 0
     }
     if which == 0 {
-        return ev_last[i as usize]
+        return ev_last[(usbwin.kcur() * 64 + i) as usize]
     }
-    return ev_prev[i as usize]
+    return ev_prev[(usbwin.kcur() * 64 + i) as usize]
 }
 
 fn ep_enq(state: u64, i: u64) -> u64 {
@@ -509,7 +548,7 @@ fn drain_inner(state: u64) -> u64 {
     var cyc: u64 = g(state, S_EVT_CYC)
     var got: u64 = 0
     while got < EVT_TRBS {
-        let here: u64 = state + EVT_OFF + at * 16
+        let here: u64 = usbwin.at(state, EVT_OFF) + at * 16
         let c3: u64 = regio.read32_at(here, 12)
         if (c3 & 1) != cyc {
             got = got + EVT_TRBS + 1
@@ -526,13 +565,13 @@ fn drain_inner(state: u64) -> u64 {
     // Nothing consumed: leave the event ring pointer alone. Writing ERDP is an MMIO write (a VM exit,
     // ~30 us under VirtualBox) and the wait loops call drain() up to SPIN_LIMIT times: without this
     // early exit a command that never completes cost a full minute there.
-    if got == EVT_TRBS + 1 && !kstate.mode_on(state, kstate.M_XHCIOLD) {
+    if got == EVT_TRBS + 1 && !kstate.mode_on(state, words_usb.M_XHCIOLD) {
         return 0
     }
     let n: u64 = got
     s(state, S_EVT_DEQ, at)
     s(state, S_EVT_CYC, cyc)
-    regio.write64_at(rt(state), R_ERDP, (state + EVT_OFF + at * 16) | 8)
+    regio.write64_at(rt(state), R_ERDP, (usbwin.at(state, EVT_OFF) + at * 16) | 8)
     if n > EVT_TRBS {
         return n - EVT_TRBS - 1
     }
@@ -540,15 +579,15 @@ fn drain_inner(state: u64) -> u64 {
 }
 
 fn set_sim_gone(v: u64) {
-    sim_gone = v
+    sim_gone[usbwin.kcur() as usize] = v
 }
 
 fn set_dead(v: u64) {
-    ctl_dead = v
+    ctl_dead[usbwin.kcur() as usize] = v
 }
 
 fn is_dead() -> bool {
-    return ctl_dead != 0
+    return ctl_dead[usbwin.kcur() as usize] != 0
 }
 
 fn ctl_state(state: u64) -> u64 {
@@ -556,7 +595,7 @@ fn ctl_state(state: u64) -> u64 {
         return 0
     }
     let sts: u64 = regio.read32_at(op(state), O_USBSTS)
-    if sts == 0xFFFFFFFF || sim_gone != 0 {
+    if sts == MMIO_GONE || sim_gone[usbwin.kcur() as usize] != 0 {
         return 1
     }
     if (regio.read32_at(op(state), O_USBCMD) & CMD_RS) == 0 {
@@ -569,10 +608,10 @@ fn ctl_state(state: u64) -> u64 {
 }
 
 fn ev(state: u64, kind: u64, path: u64, arg: u64) {
-    if kstate.mode_on(state, kstate.M_NOUSBEVR) {
+    if kstate.mode_on(state, words_usb.M_NOUSBEVR) {
         return
     }
-    let tick: u64 = kstate.get(state, kstate.TICKS)
+    let tick: u64 = kstate.get(state, ksproc.TICKS)
     let root: u64 = path >> 20
     var psc: u64 = 0
     var sts: u64 = 0
@@ -634,8 +673,8 @@ fn handle(state: u64, here: u64, c3: u64) {
             }
         }
         if i < MAX_EP {
-            ev_prev[i as usize] = ev_last[i as usize]
-            ev_last[i as usize] = regio.read64_at(here, 0)
+            ev_prev[(usbwin.kcur() * 64 + i) as usize] = ev_last[(usbwin.kcur() * 64 + i) as usize]
+            ev_last[(usbwin.kcur() * 64 + i) as usize] = regio.read64_at(here, 0)
             es(state, i, E_CODE, code)
             es(state, i, E_RESID, st & 0xFFFFFF)
             es(state, i, E_SEQ, eg(state, i, E_SEQ) + 1)
@@ -659,7 +698,7 @@ fn handle(state: u64, here: u64, c3: u64) {
 // The arithmetic (context words, TBC/TLBPC, TRB words) is lib/xhciiso/iso.fi.
 
 fn iso_at(state: u64, k: u64) -> u64 {
-    return state + SCAL_OFF + ISO_TAB_AT + k * ISO_REC
+    return usbwin.at(state, SCAL_OFF) + ISO_TAB_AT + k * ISO_REC
 }
 
 fn ig(state: u64, k: u64, f: u64) -> u64 {
@@ -689,7 +728,7 @@ fn iso_release(state: u64, ep: u64) {
 }
 
 fn iso_clear_all(state: u64) {
-    regio.zero64(state + SCAL_OFF + ISO_TAB_AT, ISO_SLOTS * ISO_REC)
+    regio.zero64(usbwin.at(state, SCAL_OFF) + ISO_TAB_AT, ISO_SLOTS * ISO_REC)
 }
 
 // Mark an endpoint table slot as isochronous (a fresh ring and zero counters).
@@ -761,10 +800,66 @@ fn isoc_registered(state: u64, slot: u64, dci: u64) -> bool {
     return iso_find(state, i) < ISO_SLOTS
 }
 
+// The cell below the TD buffer is written BEFORE the event is counted, so a reader that
+// sees ISO_EVENTS grow also sees the cell. An erroneous TD stores LEN_DONE alone (0 bytes).
+fn lencell_note(state: u64, i: u64, here: u64, cls: u64, resid: u64) {
+    let ptr: u64 = regio.read64_at(here, 0)
+    let ring: u64 = eg(state, i, E_RING)
+    if ptr < ring || ptr + 16 > ring + RING_BYTES {
+        return
+    }
+    let buf: u64 = regio.read64_at(ptr, 0)
+    let want: u64 = regio.read32_at(ptr, 8) & 0x1FFFF
+    var moved: u64 = 0
+    if cls == iso.CLS_OK && resid <= want {
+        moved = want - resid
+    }
+    var marks: u64 = LEN_DONE
+    if cls != iso.CLS_OK {
+        marks = marks | LEN_ERR
+    }
+    regio.write64_at(buf - 8, 0, marks | moved)
+}
+
+// Opt in to per-TD length reporting for an opened IN endpoint: the caller reserves 8 bytes
+// below each buffer it queues; the completion stores LEN_DONE | bytes there.
+fn isoc_lencell(state: u64, slot: u64, dci: u64) -> bool {
+    let i: u64 = ep_find(state, slot, dci)
+    if i >= MAX_EP {
+        return false
+    }
+    let k: u64 = iso_find(state, i)
+    if k >= ISO_SLOTS {
+        return false
+    }
+    iset(state, k, I_LENCELL, 1)
+    return true
+}
+
+// Drop every TD still on the ring: stop the endpoint, restart the ring empty and forget the unfinished TDs.
+// Needed before the interface goes back to alt 0 (the device no longer serves the endpoint).
+fn isoc_flush(state: u64, slot: u64, dci: u64) -> bool {
+    let i: u64 = ep_find(state, slot, dci)
+    if i >= MAX_EP {
+        return false
+    }
+    let k: u64 = iso_find(state, i)
+    if k >= ISO_SLOTS {
+        return false
+    }
+    stop_endpoint(state, slot, dci)
+    set_dequeue(state, slot, dci, i)
+    iset(state, k, ISO_QUEUED, ig(state, k, ISO_EVENTS))
+    return true
+}
+
 // One isochronous event: classify it, count it, add the bytes moved. The event
 // points at the TRB (param); its length field gives the bytes asked for.
 fn iso_event(state: u64, i: u64, k: u64, here: u64, code: u64, resid: u64) {
     let cls: u64 = iso.cc_class(code)
+    if cls != iso.CLS_UNDER && ig(state, k, I_LENCELL) != 0 {
+        lencell_note(state, i, here, cls, resid)
+    }
     // Ring underrun / overrun is NOT the completion of a TD (the ring ran dry or
     // the xHC was late): it only bumps its own counter. Measured in QEMU: one
     // underrun event follows the last TD of every stream.
@@ -858,17 +953,17 @@ fn isoc_queue(state: u64, slot: u64, dci: u64, buf: u64, len: u64) -> bool {
 // ------------------------------------------------------ die Kommandos
 
 fn command(state: u64, param: u64, status: u64, control: u64) -> u64 {
-    if ctl_dead != 0 {
-        last_rc = 0xFF
+    if ctl_dead[usbwin.kcur() as usize] != 0 {
+        last_rc[usbwin.kcur() as usize] = 0xFF
         return 0xFF
     }
     let want: u64 = g(state, S_CC_SEQ) + 1
     var at: u64 = g(state, S_CMD_ENQ)
     var cyc: u64 = g(state, S_CMD_CYC)
-    trb(state + CMD_OFF + at * 16, param, status, control | cyc)
+    trb(usbwin.at(state, CMD_OFF) + at * 16, param, status, control | cyc)
     at = at + 1
     if at == CMD_TRBS - 1 {
-        trb(state + CMD_OFF + at * 16, state + CMD_OFF, 0,
+        trb(usbwin.at(state, CMD_OFF) + at * 16, usbwin.at(state, CMD_OFF), 0,
             (T_LINK << 10) | 2 | cyc)
         at = 0
         cyc = 1 - cyc
@@ -878,16 +973,20 @@ fn command(state: u64, param: u64, status: u64, control: u64) -> u64 {
     s(state, S_CMDS, g(state, S_CMDS) + 1)
     doorbell(state, 0, 0)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
+    let deadline: u64 = tscwait.deadline_ms(state, CMD_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
         drain(state)
         if g(state, S_CC_SEQ) >= want {
-            last_rc = g(state, S_CC_CODE)
-            return last_rc
+            last_rc[usbwin.kcur() as usize] = g(state, S_CC_CODE)
+            return last_rc[usbwin.kcur() as usize]
         }
         spin = spin + 1
     }
     s(state, S_ERRORS, g(state, S_ERRORS) + 1)
-    last_rc = 0xFF
+    if xhcibudget.exceeded() {
+        set_dead(1)
+    }
+    last_rc[usbwin.kcur() as usize] = 0xFF
     return 0xFF
 }
 
@@ -911,16 +1010,16 @@ fn address_device(state: u64, slot: u64, bsr: bool) -> u64 {
     if bsr {
         c = c | (1 << 9)
     }
-    return command(state, state + INCTX_OFF, 0, c)
+    return command(state, usbwin.at(state, INCTX_OFF), 0, c)
 }
 
 fn configure_endpoint(state: u64, slot: u64) -> u64 {
-    return command(state, state + INCTX_OFF, 0,
+    return command(state, usbwin.at(state, INCTX_OFF), 0,
         (T_CONFIG_EP << 10) | ((slot & 0xFF) << 24))
 }
 
 fn evaluate_context(state: u64, slot: u64) -> u64 {
-    return command(state, state + INCTX_OFF, 0,
+    return command(state, usbwin.at(state, INCTX_OFF), 0,
         (T_EVAL_CTX << 10) | ((slot & 0xFF) << 24))
 }
 
@@ -944,7 +1043,7 @@ fn dev_ctx(state: u64, slot: u64) -> u64 {
     if slot == 0 || slot > 127 {
         return 0
     }
-    return __mmio_read64((state + DCBAA_OFF + slot * 8) as *mut u64)
+    return __mmio_read64((usbwin.at(state, DCBAA_OFF) + slot * 8) as *mut u64)
 }
 
 // The controller's own view of an endpoint's ring: the TR Dequeue Pointer in the endpoint context
@@ -976,7 +1075,7 @@ fn dcbaa_set(state: u64, slot: u64, addr: u64) {
     if slot == 0 || slot > 127 {
         return
     }
-    __mmio_write64((state + DCBAA_OFF + slot * 8) as *mut u64, addr)
+    __mmio_write64((usbwin.at(state, DCBAA_OFF) + slot * 8) as *mut u64, addr)
 }
 
 fn dctx_bytes(state: u64) -> u64 {
@@ -999,19 +1098,19 @@ fn devctx(state: u64, slot: u64) -> u64 {
 }
 
 fn inctx(state: u64) -> u64 {
-    return state + INCTX_OFF
+    return usbwin.at(state, INCTX_OFF)
 }
 
 fn in_control(state: u64) -> u64 {
-    return state + INCTX_OFF
+    return usbwin.at(state, INCTX_OFF)
 }
 
 fn in_slot(state: u64) -> u64 {
-    return state + INCTX_OFF + ctx_size(state)
+    return usbwin.at(state, INCTX_OFF) + ctx_size(state)
 }
 
 fn in_ep(state: u64, dci: u64) -> u64 {
-    return state + INCTX_OFF + (dci + 1) * ctx_size(state)
+    return usbwin.at(state, INCTX_OFF) + (dci + 1) * ctx_size(state)
 }
 
 fn dev_slot_ctx(state: u64, slot: u64) -> u64 {
@@ -1030,17 +1129,17 @@ fn portsc(state: u64, p: u64) -> u64 {
 
 fn portsc_write(state: u64, p: u64, v: u64) {
     if (v & PSC_PP) == 0 && (portsc(state, p) & PSC_PP) != 0 {
-        usbdiag.log(kstate.get(state, kstate.TICKS), usbdiag.LK_PPCLR, p, v)
+        usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_PPCLR, p, v)
     }
     regio.write32_at(op(state), O_PORTSC + (p - 1) * 0x10, v)
 }
 
 fn last_rc_get() -> u64 {
-    return last_rc
+    return last_rc[usbwin.kcur() as usize]
 }
 
 fn last_ctl_get() -> u64 {
-    return last_ctl
+    return last_ctl[usbwin.kcur() as usize]
 }
 
 fn port_pls(state: u64, p: u64) -> u64 {
@@ -1098,14 +1197,14 @@ fn settle_usb3(state: u64, p: u64) -> bool {
         usbdiag.usb3_warm()
         portsc_write(state, p, (v0 & PSC_KEEP) | PSC_WPR)
         var wms: u64 = 0
-        while wms < 500 && (portsc(state, p) & PSC_WRC) == 0 {
+        while wms < 500 && (portsc(state, p) & PSC_WRC) == 0 && !xhcibudget.exceeded() {
             udelay(state, 1000)
             wms = wms + 1
         }
         portsc_write(state, p, (portsc(state, p) & PSC_KEEP) | (portsc(state, p) & PSC_CHANGES))
     }
     var ms: u64 = 0
-    while ms < 400 && (portsc(state, p) & PSC_CCS) == 0 {
+    while ms < 400 && (portsc(state, p) & PSC_CCS) == 0 && !xhcibudget.exceeded() {
         udelay(state, 1000)
         ms = ms + 1
     }
@@ -1145,7 +1244,7 @@ fn port_power(state: u64, p: u64) {
     if (cur & PSC_PP) != 0 {
         return
     }
-    usbdiag.log(kstate.get(state, kstate.TICKS), usbdiag.LK_PPSET, p, cur)
+    usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_PPSET, p, cur)
     portsc_write(state, p, (cur & PSC_KEEP) | PSC_PP)
 }
 
@@ -1175,7 +1274,7 @@ fn port_clear_changes(state: u64, p: u64) {
 
 fn port_reset(state: u64, p: u64) -> bool {
     let war_an: bool = port_enabled(state, p)
-    if war_an && kstate.mode_on(state, kstate.M_USBNORESET) {
+    if war_an && kstate.mode_on(state, modeadhoc.M_USBNORESET) {
         port_clear_changes(state, p)
         return true
     }
@@ -1189,7 +1288,7 @@ fn port_reset(state: u64, p: u64) -> bool {
     portsc_write(state, p, (cur & PSC_KEEP) | PSC_PR)
     var ms: u64 = 0
     var fertig: bool = false
-    while ms < 500 {
+    while ms < 500 && !xhcibudget.exceeded() {
         if (portsc(state, p) & PSC_PRC) != 0 {
             fertig = true
             ms = 500
@@ -1213,6 +1312,9 @@ fn port_reset(state: u64, p: u64) -> bool {
 
 // ================================ RUNDE BLECH-HID: EINE ECHTE PAUSE
 fn udelay(state: u64, us: u64) {
+    if xhcibudget.exceeded() {
+        return
+    }
     let hz: u64 = apic.tsc_hz(state)
     if hz == 0 {
         var i: u64 = 0
@@ -1270,7 +1372,7 @@ fn xecp_find(b: u64, id: u64) -> u64 {
 // a switch in the xHCI's PCI configuration space -- XUSB2PR (0xD0) for
 // the USB 2 pairs and USB3_PSSEN (0xD8) for the SuperSpeed pairs. The
 // firmware leaves them on the EHCI unless its setup says "USB 3.0:
-// enabled". On Justin's OptiPlex 9020 (Q87, Lynx Point) that meant:
+// enabled". On the Boss's OptiPlex 9020 (Q87, Lynx Point) that meant:
 // keyboard and mouse sat on the EHCI, this kernel only drives the EHCI
 // with the word `ehci` (the stick does not set it), so NEITHER was
 // driven by us. The keyboard still "worked" -- through the BIOS's
@@ -1360,7 +1462,7 @@ fn handover(state: u64) -> bool {
     var ms: u64 = 0
     var lauf: u64 = 0
     var free: bool = false
-    while lauf < LEG_MS {
+    while lauf < LEG_MS && !xhcibudget.exceeded() {
         if (regio.read32_at(b, cap) & LEG_BIOS) == 0 {
             free = true
             lauf = LEG_MS
@@ -1384,22 +1486,32 @@ fn handover(state: u64) -> bool {
 
 // ------------------------------------------------------ die Uebertragungen
 
+// Callers that hold the net lock with interrupts off shorten the budget so a dead device costs ms, not seconds.
+fn set_wait_ms(ms: u64) -> u64 {
+    let old: u64 = wait_ms
+    wait_ms = ms
+    return old
+}
+
 fn wait_ep(state: u64, i: u64, want: u64) -> bool {
-    if ctl_dead != 0 {
+    if ctl_dead[usbwin.kcur() as usize] != 0 {
         return false
     }
     let hz: u64 = apic.tsc_hz(state)
-    let budget: u64 = hz / 1000 * WAIT_EP_MS
+    let budget: u64 = hz / 1000 * wait_ms
     let t0: u64 = apic.tsc()
     var spin: u64 = 0
     var waiting: bool = true
     while waiting {
         drain(state)
+        devwait.touch()
         if eg(state, i, E_SEQ) >= want {
             return true
         }
         spin = spin + 1
-        if hz != 0 {
+        if xhcibudget.exceeded() {
+            waiting = false
+        } else if hz != 0 {
             if time.expired(t0, budget) {
                 waiting = false
             }
@@ -1408,11 +1520,14 @@ fn wait_ep(state: u64, i: u64, want: u64) -> bool {
         }
     }
     s(state, S_ERRORS, g(state, S_ERRORS) + 1)
+    if xhcibudget.exceeded() {
+        set_dead(1)
+    }
     return false
 }
 
 fn ep0_recover(state: u64, slot: u64, i: u64) {
-    if kstate.mode_on(state, kstate.M_XHCIOLD) {
+    if kstate.mode_on(state, words_usb.M_XHCIOLD) {
         return
     }
     if ep_halted(state, slot, 1) {
@@ -1425,9 +1540,9 @@ fn control(state: u64, slot: u64, bmreq: u64, brequest: u64, wvalue: u64,
     windex: u64, wlength: u64, dst: u64, in_dir: bool) -> i64 {
     let r: i64 = control_run(state, slot, bmreq, brequest, wvalue, windex, wlength, dst, in_dir)
     if r < 0 {
-        last_ctl = (0 - r) as u64
+        last_ctl[usbwin.kcur() as usize] = (0 - r) as u64
     } else {
-        last_ctl = 0
+        last_ctl[usbwin.kcur() as usize] = 0
     }
     return r
 }
@@ -1597,11 +1712,11 @@ static mut EVS_P: [u8; 4] = " p=\0"
 static mut EVS_C: [u8; 6] = " psc=\0"
 static mut EVS_S: [u8; 6] = " sts=\0"
 static mut EVS_A: [u8; 4] = " a=\0"
-static mut ctl_dead: u64 = 0
-static mut sim_gone: u64 = 0
+static mut ctl_dead: [u64; 4] = [0 as u64; 4]
+static mut sim_gone: [u64; 4] = [0 as u64; 4]
 static mut q_xhci: [u8; 5] = "xhci\0"
-static mut last_rc: u64 = 0
-static mut last_ctl: u64 = 0
+static mut last_rc: [u64; 4] = [0 as u64; 4]
+static mut last_ctl: [u64; 4] = [0 as u64; 4]
 
 fn lq() -> u64 {
     return (&q_xhci[0]) as u64
@@ -1657,8 +1772,11 @@ fn wake_function(state: u64) {
     pci.enable_mem(f)
 }
 
+static mut l_initfail: [u8; 25] = "init failed, unit,code: \0"
+
 fn initfail(state: u64, code: u64) -> bool {
     usbdiag.set_info(g(state, S_UNIT), usbdiag.I_INITFAIL, code)
+    klog.say2(state, klog.L_WARN, lq(), (&l_initfail[0]) as u64, g(state, S_UNIT), code)
     return false
 }
 
@@ -1667,8 +1785,8 @@ fn init_at(state: u64, einheit: u64, armed: bool) -> bool {
     var l_bar: [u8; 25] = "BAR0 unbrauchbar, phys \0\0"
     var l_los: [u8; 25] = "controller found, BAR0 \0\0"
     s(state, S_READY, 0)
-    ctl_dead = 0
-    sim_gone = 0
+    ctl_dead[usbwin.kcur() as usize] = 0
+    sim_gone[usbwin.kcur() as usize] = 0
     s(state, S_UNIT, einheit)
     s(state, S_HCS, count_hc(state))
     s(state, S_HALTOK, 0)
@@ -1739,10 +1857,10 @@ fn init_at(state: u64, einheit: u64, armed: bool) -> bool {
     if !ext_ensure(state) {
         return initfail(state, 9)
     }
-    regio.zero64(state + DCBAA_OFF, 1024)
-    regio.zero64(state + CMD_OFF, CMD_TRBS * 16)
-    regio.zero64(state + EVT_OFF, EVT_TRBS * 16)
-    regio.zero64(state + INCTX_OFF, 4096)
+    regio.zero64(usbwin.at(state, DCBAA_OFF), 1024)
+    regio.zero64(usbwin.at(state, CMD_OFF), CMD_TRBS * 16)
+    regio.zero64(usbwin.at(state, EVT_OFF), EVT_TRBS * 16)
+    regio.zero64(usbwin.at(state, INCTX_OFF), 4096)
     regio.zero64(g(state, S_XEXT) + X_DEVCTX, X_DEVCTX_BYTES)
     regio.zero64(g(state, S_XEXT) + X_RING, MAX_EP * RING_BYTES)
     regio.zero64(g(state, S_XEXT) + X_PSC, 512)
@@ -1764,21 +1882,17 @@ fn init_at(state: u64, einheit: u64, armed: bool) -> bool {
     if !scratchpad(state) {
         return initfail(state, 8)
     }
-    regio.write64_at(op(state), O_DCBAAP, state + DCBAA_OFF)
-    regio.write64_at(op(state), O_CRCR, (state + CMD_OFF) | 1)
+    regio.write64_at(op(state), O_DCBAAP, usbwin.at(state, DCBAA_OFF))
+    regio.write64_at(op(state), O_CRCR, (usbwin.at(state, CMD_OFF)) | 1)
 
-    trb(state + ERST_OFF, state + EVT_OFF, EVT_TRBS, 0)
+    trb(usbwin.at(state, ERST_OFF), usbwin.at(state, EVT_OFF), EVT_TRBS, 0)
     regio.write32_at(rt(state), R_ERSTSZ, 1)
-    regio.write64_at(rt(state), R_ERDP, (state + EVT_OFF) | 8)
-    regio.write64_at(rt(state), R_ERSTBA, state + ERST_OFF)
+    regio.write64_at(rt(state), R_ERDP, (usbwin.at(state, EVT_OFF)) | 8)
+    regio.write64_at(rt(state), R_ERSTBA, usbwin.at(state, ERST_OFF))
     regio.write32_at(rt(state), R_IMOD, 4000)
 
-    if pci.get(state, idx, pci.E_MSIX) != 0 {
-        if msix_arm(state, idx, VEC_XHCI, armed) {
-            s(state, S_MSIX, NOTIFY_MSIX)
-        } else {
-            return initfail(state, 9)
-        }
+    if pci.get(state, idx, pci.E_MSIX) != 0 && msix_arm(state, idx, VEC_XHCI, armed) {
+        s(state, S_MSIX, NOTIFY_MSIX)
     } else if pci.get(state, idx, pci.E_MSI) != 0
         && msi_arm(state, idx, VEC_XHCI, armed) {
         s(state, S_MSIX, NOTIFY_MSI)
@@ -1794,8 +1908,10 @@ fn init_at(state: u64, einheit: u64, armed: bool) -> bool {
 
     regio.write32_at(op(state), O_USBCMD, CMD_RS | CMD_INTE | CMD_HSEE)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
-        if (regio.read32_at(op(state), O_USBSTS) & STS_HCH) == 0 {
+    let deadline: u64 = tscwait.deadline_ms(state, RUN_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
+        let sts: u64 = regio.read32_at(op(state), O_USBSTS)
+        if sts != MMIO_GONE && (sts & STS_HCH) == 0 {
             s(state, S_READY, 1)
             return true
         }
@@ -1806,11 +1922,16 @@ fn init_at(state: u64, einheit: u64, armed: bool) -> bool {
 
 fn halt(state: u64) -> bool {
     let o: u64 = op(state)
-    usbdiag.log(kstate.get(state, kstate.TICKS), usbdiag.LK_HALT, 0, 0)
+    usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_HALT, 0, 0)
     regio.write32_at(o, O_USBCMD, regio.read32_at(o, O_USBCMD) & (~CMD_RS) & 0xFFFFFFFF)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
-        if (regio.read32_at(o, O_USBSTS) & STS_HCH) != 0 {
+    let deadline: u64 = tscwait.deadline_ms(state, HALT_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
+        let sts: u64 = regio.read32_at(o, O_USBSTS)
+        if sts == MMIO_GONE {
+            return false
+        }
+        if (sts & STS_HCH) != 0 {
             return true
         }
         spin = spin + 1
@@ -1820,12 +1941,16 @@ fn halt(state: u64) -> bool {
 
 fn reset(state: u64) -> bool {
     let o: u64 = op(state)
-    usbdiag.log(kstate.get(state, kstate.TICKS), usbdiag.LK_HCRST, 0, 0)
+    usbdiag.log(kstate.get(state, ksproc.TICKS), usbdiag.LK_HCRST, 0, 0)
     regio.write32_at(o, O_USBCMD, CMD_HCRST)
     var spin: u64 = 0
-    while spin < SPIN_LIMIT {
+    let deadline: u64 = tscwait.deadline_ms(state, RESET_WAIT_MS)
+    while !xhcibudget.wait_over(deadline, spin, SPIN_LIMIT) {
         let c: u64 = regio.read32_at(o, O_USBCMD)
         let st: u64 = regio.read32_at(o, O_USBSTS)
+        if c == MMIO_GONE || st == MMIO_GONE {
+            return false
+        }
         if (c & CMD_HCRST) == 0 && (st & STS_CNR) == 0 {
             return true
         }
@@ -1840,13 +1965,13 @@ fn scratchpad(state: u64) -> bool {
     s(state, S_NSCRATCH, n)
     if n == 0 {
         s(state, S_SCRATCH, 0)
-        __mmio_write64((state + DCBAA_OFF) as *mut u64, 0)
+        __mmio_write64((usbwin.at(state, DCBAA_OFF)) as *mut u64, 0)
         return true
     }
     if n > 512 {
         return false
     }
-    let arr: u64 = state + SPARE_OFF
+    let arr: u64 = usbwin.at(state, SPARE_OFF)
     regio.zero64(arr, 4096)
     var i: u64 = 0
     while i < n {
@@ -1859,7 +1984,7 @@ fn scratchpad(state: u64) -> bool {
         i = i + 1
     }
     s(state, S_SCRATCH, arr)
-    __mmio_write64((state + DCBAA_OFF) as *mut u64, arr)
+    __mmio_write64((usbwin.at(state, DCBAA_OFF)) as *mut u64, arr)
     return true
 }
 
@@ -2195,7 +2320,7 @@ fn legtest(state: u64) {
     var s_bad: [u8; 10] = " GEFALLEN\0"
     var s_sum: [u8; 15] = "usbleg: gut=\0\0\0"
     var s_sch: [u8; 6] = " bad=\0"
-    let buf: u64 = state + SPARE_OFF
+    let buf: u64 = usbwin.at(state, SPARE_OFF)
     var gut: u64 = 0
     var bad: u64 = 0
     let alt_base: u64 = g(state, S_BASE)

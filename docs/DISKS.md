@@ -1,6 +1,6 @@
 # DISKS.md -- the disk manager: one library, one service, one program
 
-Decision of 07.10.2026 (Justin's proposal, checked against the code). The file manager gets only a
+Decision of 07.10.2026 (the Boss's proposal, checked against the code). The file manager gets only a
 READ view of drives; everything that changes a partition table or a file system lives in a program of its
 own, `disks`, on top of a headless library that the command line and Jarvis use the same way.
 

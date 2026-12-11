@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import lineout
+import wlproto
+import wl_input
+import wl_data
+import wayd.wd_sysno
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+import wayd.wd_trace
+import wayd.wd_errors
+import wayd.wd_xdgnav
+import wayd.wd_popup
+import wayd.wd_netio
+
+export { data_sync, on_seat, pump_input }
+
+static mut evb: [u64; 2] = [0 as u64; 2]
+
+static mut n_keys: u64 = 0
+
+static mut n_ptr: u64 = 0
+
+fn data_sync() {
+    var i: u64 = 0
+    while i < wl_data.nq_count() {
+        wd_objtab.obj_new(wl_data.nq_client(i), wl_data.nq_id(i), wl_data.nq_iface(i))
+        i = i + 1
+    }
+    wl_data.nq_clear()
+    i = 0
+    while i < wl_data.fm_count() {
+        wd_netio.send_fd_msg(wl_data.fm_client(i), wl_data.fm_ptr(i), wl_data.fm_len(i), wl_data.fm_fd(i))
+        ulib.sys(wd_sysno.SYS_CLOSE, wl_data.fm_fd(i), 0, 0)
+        i = i + 1
+    }
+    wl_data.fm_clear()
+}
+
+fn on_seat(c: u64, id: u64, op: u64, argp: u64) {
+    if op == wlproto.RQ_WL_SEAT_GET_POINTER {
+        let nid: u64 = wd_wire.rd32(argp)
+        if wd_objtab.obj_new(c, nid, wlproto.IF_WL_POINTER) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        if !wl_input.pointer_new(c, nid) {
+            wd_objtab.obj_drop(c, nid)
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_state.c_pfoc[c as usize] = 0
+        return
+    }
+    if op == wlproto.RQ_WL_SEAT_GET_KEYBOARD {
+        let nid: u64 = wd_wire.rd32(argp)
+        if wd_objtab.obj_new(c, nid, wlproto.IF_WL_KEYBOARD) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        if !wl_input.keyboard_new(c, nid) {
+            wd_objtab.obj_drop(c, nid)
+            wd_errors.send_error(c, id, 0)
+            return
+        }
+        wd_state.c_kfoc[c as usize] = 0
+        wd_netio.send_keymap(c, nid)
+        wd_state.c_outlen[c as usize] = wl_input.keyboard_ready(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
+        var so: u64 = 0
+        while so < wd_state.MAX_OBJ {
+            let sb: u64 = wd_objtab.obj_base(c, so)
+            if wd_state.objs[(sb + wd_state.O_ID) as usize] != 0 && wd_state.objs[(sb + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SURFACE {
+                let sid: u64 = wd_state.objs[(sb + wd_state.O_ID) as usize]
+                wd_state.c_outlen[c as usize] = wl_input.sync_focus(c, sid, wd_state.objs[(sb + wd_state.O_A) as usize],
+                    wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
+            }
+            so = so + 1
+        }
+        return
+    }
+    if op == wlproto.RQ_WL_SEAT_GET_TOUCH {
+        if wd_objtab.obj_new(c, wd_wire.rd32(argp), wlproto.IF_WL_TOUCH) >= wd_state.MAX_OBJ {
+            wd_errors.send_error(c, id, 0)
+        }
+        return
+    }
+    if op == wlproto.RQ_WL_SEAT_RELEASE {
+        wd_objtab.obj_drop(c, id)
+    }
+}
+
+fn pump_input() {
+    var c: u64 = 0
+    while c < wd_state.MAX_CLIENTS {
+        if wd_state.c_used[c as usize] != 0 {
+            if wd_state.c_outlen[c as usize] + 1024 < wd_state.OUT_CAP {
+                wd_state.c_outlen[c as usize] = wl_input.esc_flush(c, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
+            }
+            var o: u64 = 0
+            while o < wd_state.MAX_OBJ {
+                let b: u64 = wd_objtab.obj_base(c, o)
+                if wd_state.objs[(b + wd_state.O_ID) as usize] != 0
+                    && wd_state.objs[(b + wd_state.O_IFACE) as usize] == wlproto.IF_WL_SURFACE {
+                    let sid: u64 = wd_state.objs[(b + wd_state.O_ID) as usize]
+                    let win: u64 = wd_objtab.obj_get(c, sid, wd_state.O_A)
+                    var n: u64 = 0
+                    while win != 0 && n < 16 && wd_state.c_outlen[c as usize] + 1024 < wd_state.OUT_CAP
+                        && ulib.sys(wd_wmcall.WM_EVENT, win,
+                            (&evb[0 as usize]) as u64, 0) == 1 {
+                        let typ: u64 = evb[0 as usize]
+                        let d: u64 = evb[1 as usize]
+                        let ea: u64 = (d >> 32) & 0xFFFF
+                        let eb: u64 = (d >> 16) & 0xFFFF
+                        let ec: u64 = d & 0xFFFF
+                        let ob: u64 = wd_objtab.out_base(c)
+                        let ol: u64 = wd_state.c_outlen[c as usize]
+                        wd_trace.trace_ev(c, typ, ec)
+                        if typ == 1 {
+                            wd_state.c_outlen[c as usize] = wl_input.on_key(c, sid, ea, ob, ol)
+                            n_keys = n_keys + 1
+                        } else if typ == 2 || typ == 3 || typ == 4 {
+                            if typ != 2 || !wd_popup.dismiss_for_press(c, sid) {
+                                wd_state.c_outlen[c as usize] = wl_input.on_ptr(c, sid, typ, ea + wd_xdgnav.geom_origin(c, sid, 0), eb + wd_xdgnav.geom_origin(c, sid, 1), ec, ob, ol)
+                            }
+                            n_ptr = n_ptr + 1
+                        } else if typ == 9 || typ == 10 {
+                            wd_state.c_outlen[c as usize] = wl_input.on_axis(c, sid, typ == 10, ea + wd_xdgnav.geom_origin(c, sid, 0), eb + wd_xdgnav.geom_origin(c, sid, 1), ec, ob, ol)
+                            n_ptr = n_ptr + 1
+                        } else if typ == 11 || typ == 12 {
+                            wd_state.c_outlen[c as usize] = wl_input.on_scroll(c, sid, typ == 12, ea + wd_xdgnav.geom_origin(c, sid, 0), eb + wd_xdgnav.geom_origin(c, sid, 1), ec, ob, ol)
+                            n_ptr = n_ptr + 1
+                        } else if typ == 13 {
+                            wd_state.c_outlen[c as usize] = wl_input.on_scroll_end(c, sid, ea + wd_xdgnav.geom_origin(c, sid, 0), eb + wd_xdgnav.geom_origin(c, sid, 1), ob, ol)
+                            n_ptr = n_ptr + 1
+                        } else if typ == 6 {
+                            if wd_xdgnav.popup_of(c, sid) == 0 {
+                                wd_state.c_outlen[c as usize] = wl_input.on_focus(c, sid, ec == 1, ob, ol)
+                            }
+                        } else if typ == 5 {
+                            let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+                            let closing: u64 = wd_xdgnav.popup_of(c, sid)
+                            if closing != 0 {
+                                if wd_objtab.obj_get(c, closing, wd_state.O_D) == 1 && wd_objtab.obj_get(c, closing, wd_state.O_F) == 0 {
+                                    wd_popup.popup_done(c, closing)
+                                }
+                            } else if xs != 0 {
+                                let tl: u64 = wd_objtab.obj_get(c, xs, wd_state.O_B)
+                                if tl != 0 {
+                                    let p: u64 = wd_wire.ev_begin(c, tl, 1)
+                                    wd_wire.ev_end(c, p, 0)
+                                    var s1: [u8; 25] = "wayd: close to toplevel\n\0"
+                                    lineout.add_text((&s1[0 as usize]) as u64)
+                                }
+                            }
+                        }
+                        n = n + 1
+                    }
+                    if win != 0 && wd_state.c_outlen[c as usize] + 1024 < wd_state.OUT_CAP {
+                        wd_xdgnav.resize_sync(c, sid, win)
+                    }
+                    if win != 0 && wd_state.c_outlen[c as usize] + 1024 < wd_state.OUT_CAP && ulib.sys(1870, 0, 0, 0) != 1 {
+                        wd_state.c_outlen[c as usize] = wl_input.ptr_check(c, sid, win, wd_objtab.out_base(c), wd_state.c_outlen[c as usize])
+                    }
+                }
+                o = o + 1
+            }
+        }
+        c = c + 1
+    }
+}

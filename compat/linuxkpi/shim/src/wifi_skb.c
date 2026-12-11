@@ -184,6 +184,33 @@ struct sk_buff *skb_dequeue(struct sk_buff_head *list)
 	return __skb_dequeue(list);
 }
 
+void skb_unlink(struct sk_buff *skb, struct sk_buff_head *list)
+{
+	struct sk_buff *prev = NULL;
+	struct sk_buff *cur;
+
+	for (cur = list->first; cur && cur != skb; cur = cur->next)
+		prev = cur;
+	if (!cur)
+		return;
+	if (prev)
+		prev->next = skb->next;
+	else
+		list->first = skb->next;
+	if (list->last == skb)
+		list->last = prev;
+	skb->next = NULL;
+	list->qlen--;
+}
+
+void skb_trim(struct sk_buff *skb, unsigned int len)
+{
+	if (skb->len <= len)
+		return;
+	skb->len = len;
+	skb->tail = skb->data + len;
+}
+
 void __skb_queue_purge(struct sk_buff_head *list)
 {
 	struct sk_buff *skb;

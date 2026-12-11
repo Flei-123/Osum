@@ -82,7 +82,7 @@ echo "== a. lock deadlock (irqs off, stress lock taken twice on cpu0), 2 cpus ==
 has lock "wdt: planted lock deadlock" && ok "lock: deadlock planted" || bad "lock: not planted"
 has lock "^hang: detected reason=hard" && ok "lock: detected ($(grep -a -m1 '^hang: detected' "$D/lock.klar"))" || bad "lock: not detected"
 report_checks lock hard lock_take
-hhas lock "lock stress held-by cpu=0" && ok "lock: held lock named" || bad "lock: held lock missing ($(grep -aA2 '^locks:' "$D/lock.hang" | tr '\n' '|'))"
+hhas lock "lock stress held-by task=0" && ok "lock: held lock named" || bad "lock: held lock missing ($(grep -aA2 '^locks:' "$D/lock.hang" | tr '\n' '|'))"
 hhas lock "waiting-for-lock stress" && ok "lock: waiting cpu names the lock" || bad "lock: waiting lock missing"
 hhas lock "irqs=off" && ok "lock: irqs=off recorded" || bad "lock: irq state missing"
 echo "== b. spin with irqs off on cpu0, 2 cpus =="

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import devnameio
+import dualkern
+import fuiscene
+import installer.insbase
+import installer.insdisk
+import msg
+import shrinkflow
+import installer.insacctbase
+import installer.insptable
+
+static mut k_d_nkeep: [u8; 17] = "dual.neben.keep\0\0"
+
+static mut k_d_free: [u8; 11] = "dual.free\0\0"
+
+static mut k_d_f_none: [u8; 16] = "dual.free.none\0\0"
+
+static mut k_d_f_more: [u8; 16] = "dual.free.more\0\0"
+
+static mut k_d_f_bitlocker: [u8; 21] = "dual.free.bitlocker\0\0"
+
+static mut k_d_esp_found: [u8; 17] = "dual.esp.found\0\0\0"
+
+static mut k_d_esp_none: [u8; 15] = "dual.esp.none\0\0"
+
+static mut k_d_esp_small: [u8; 16] = "dual.esp.small\0\0"
+
+static mut k_d_esp_gone: [u8; 14] = "dual.esp.way\0\0"
+
+static mut k_d_gdetail: [u8; 16] = "dual.gpt.detail\0"
+
+fn has_bitlocker() -> bool {
+    var i: u64 = 0
+    while i < dualkern.entry_count() {
+        if dualkern.p_fve(i) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Second line under the partition table when there is no room: why the safe
+// shrink refused, how to make room in Windows, and whether BitLocker is on.
+fn build_space_hint() {
+    insdisk.b_start((&insbase.stat_row[0 as usize]) as u64, insbase.STAT_ROW_MAX)
+    if insbase.d_read == 0 || !dualkern.gpt_verify() || insacctbase.d_free_to > insacctbase.d_free_from
+        || insbase.d_shrink_fail != 0 || insacctbase.d_shrink == shrinkflow.S_OFFER {
+        insdisk.b_end()
+        return
+    }
+    if insacctbase.d_shrink == shrinkflow.S_REFUSED {
+        insdisk.b_s(msg.get(shrinkflow.refusal_key(shrinkflow.refusal())))
+        insdisk.b_c(32)
+    }
+    insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_more[0 as usize]) as u64)))
+    if has_bitlocker() {
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_bitlocker[0 as usize]) as u64)))
+    }
+    insdisk.b_end()
+}
+
+fn build_dual_rows() {
+    insdisk.b_start((&insbase.free_row[0 as usize]) as u64, 200)
+    if insbase.d_read == 0 {
+        insdisk.b_end()
+    } else if !dualkern.gpt_verify() {
+        let g: u64 = dualkern.reason_code()
+        insdisk.b_s(msg.get(insdisk.gpt_reason_key(g)))
+        if g != dualkern.D_NO_GPT {
+            insdisk.b_c(32)
+            insdisk.b_s(msg.get(insdisk.ptr((&k_d_gdetail[0 as usize]) as u64)))
+            insdisk.b_c(32)
+            insdisk.b_n(dualkern.detail_got())
+            insdisk.b_c(47)
+            insdisk.b_n(dualkern.detail_want())
+        }
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_esp_gone[0 as usize]) as u64)))
+        insdisk.b_end()
+    } else if insacctbase.d_free_to <= insacctbase.d_free_from && insbase.d_shrink_fail != 0 {
+        insdisk.b_s(msg.get(shrinkflow.key_fail()))
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(shrinkflow.refusal_key(insbase.d_shrink_fail)))
+        insdisk.b_end()
+    } else if insacctbase.d_free_to <= insacctbase.d_free_from && insacctbase.d_shrink == shrinkflow.S_OFFER {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_none[0 as usize]) as u64)))
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(shrinkflow.key_offer()))
+        insdisk.b_c(32)
+        insdisk.b_n(shrinkflow.offer_free() / 2048)
+        insdisk.b_c(32)
+        insdisk.b_c(77)
+        insdisk.b_c(105)
+        insdisk.b_c(66)
+        insdisk.b_end()
+    } else if insacctbase.d_free_to <= insacctbase.d_free_from && insacctbase.d_shrink == shrinkflow.S_REFUSED {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_none[0 as usize]) as u64)))
+        insptable.b_sizes()
+        insdisk.b_end()
+    } else if insacctbase.d_free_to <= insacctbase.d_free_from {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_f_none[0 as usize]) as u64)))
+        insptable.b_sizes()
+        insdisk.b_end()
+    } else {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_free[0 as usize]) as u64)))
+        insdisk.b_c(32)
+        insdisk.b_n((insacctbase.d_free_to - insacctbase.d_free_from + 1) / 2048)
+        insdisk.b_c(32)
+        insdisk.b_c(77)
+        insdisk.b_c(105)
+        insdisk.b_c(66)
+        insdisk.b_end()
+    }
+
+    build_space_hint()
+
+    insdisk.b_start((&insbase.esp_row[0 as usize]) as u64, 200)
+    if insbase.d_read == 0 || !dualkern.gpt_verify() {
+        insdisk.b_end()
+    } else if insbase.d_esp_idx >= dualkern.entry_count() {
+        let g: u64 = dualkern.reason_code()
+        if g == dualkern.D_ESP_TOO_SMALL {
+            insdisk.b_s(msg.get(insdisk.ptr((&k_d_esp_small[0 as usize]) as u64)))
+        } else {
+            insdisk.b_s(msg.get(insdisk.ptr((&k_d_esp_none[0 as usize]) as u64)))
+        }
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_esp_gone[0 as usize]) as u64)))
+        insdisk.b_end()
+    } else {
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_esp_found[0 as usize]) as u64)))
+        insdisk.b_c(32)
+        insdisk.b_n(dualkern.p_nr(insbase.d_esp_idx))
+        insdisk.b_c(32)
+        insdisk.b_c(45)
+        insdisk.b_c(45)
+        insdisk.b_c(32)
+        insdisk.b_s(msg.get(insdisk.ptr((&k_d_nkeep[0 as usize]) as u64)))
+        insdisk.b_end()
+    }
+}
+
+const NAME_COPY_MAX: u64 = 39
+
+static mut a_lname: [u8; 40] = [0 as u8; 40]
+
+fn entry_filled(key: u64) -> u64 {
+    let raw: u64 = fuiscene.entry_text(key)
+    if raw == 0 || *((raw) as *mut u8) == 0 as u8 {
+        return 0
+    }
+    return raw
+}
+
+fn acct_name() -> u64 {
+    let raw: u64 = entry_filled(insbase.K_ACCT_NAME)
+    if raw == 0 {
+        return 0
+    }
+    var i: u64 = 0
+    while i < NAME_COPY_MAX && *((raw + i) as *mut u8) != 0 as u8 {
+        var c: u8 = *((raw + i) as *mut u8)
+        if c >= 65 as u8 && c <= 90 as u8 {
+            c = c + 32 as u8
+        }
+        a_lname[i as usize] = c
+        i = i + 1
+    }
+    a_lname[i as usize] = 0 as u8
+    return (&a_lname[0 as usize]) as u64
+}
+
+fn dev_name() -> u64 {
+    return entry_filled(insbase.K_DEV_NAME)
+}
+
+fn edition_id() -> u64 {
+    return entry_filled(insbase.K_EDITION)
+}
+
+fn dev_name_ok() -> bool {
+    let name: u64 = dev_name()
+    return name != 0 && devnameio.name_valid(name)
+}

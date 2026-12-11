@@ -5,13 +5,18 @@ import gpu.intel.micmd
 import gpu.intel.ring
 
 export {
-    init_xcs, set_tail, set_head, head, tail, descriptor, context_control, image_dwords,
-    CTX_BYTES, STATE_OFFSET, CTX_CONTROL, CTX_RING_HEAD, CTX_RING_TAIL, CTX_RING_START, CTX_RING_CTL,
+    init_xcs, init_rcs, init_image, set_tail, set_head, head, tail, descriptor, context_control, image_dwords,
+    CTX_BYTES, RCS_CTX_BYTES, IMAGE_XCS, IMAGE_RCS, RCS_IMAGE_DWORDS, STATE_OFFSET, CTX_CONTROL, CTX_RING_HEAD, CTX_RING_TAIL, CTX_RING_START, CTX_RING_CTL,
     DESC_VALID, DESC_PRIVILEGE, DESC_LEGACY_32B, CTX_ID_SHIFT, CTX_ID_MAX
 }
 
 const PAGE: u64 = 0x1000
 const CTX_BYTES: u64 = 0x2000
+// Gen9 render context is 22 pages including the PPHWSP (Linux GEN9_LR_CONTEXT_RENDER_SIZE);
+// the engine saves the full 3D state there on every switch-out, so a smaller buffer gets overrun.
+const RCS_CTX_BYTES: u64 = 0x16000
+const IMAGE_XCS: u64 = 0
+const IMAGE_RCS: u64 = 1
 const STATE_OFFSET: u64 = 0x1000
 const DWORD: u64 = 4
 
@@ -42,10 +47,22 @@ const BLOCK2_NOPS_BEFORE: u64 = 3
 const BLOCK3_COUNT: u64 = 1
 const BLOCK3_NOPS_BEFORE: u64 = 13
 const IMAGE_DWORDS: u64 = 69
+const RCS_BLOCK4_COUNT: u64 = 44
+const RCS_BLOCK4_NOPS_BEFORE: u64 = 13
+const RCS_IMAGE_DWORDS: u64 = 171
 
 static BLOCK1_REGS: [u64; 14] = [0x244, 0x34, 0x30, 0x38, 0x3c, 0x168, 0x140, 0x110, 0x11c, 0x114, 0x118, 0x1c0, 0x1c4, 0x1c8]
 static BLOCK2_REGS: [u64; 9] = [0x3a8, 0x28c, 0x288, 0x284, 0x280, 0x27c, 0x278, 0x274, 0x270]
 static BLOCK3_REGS: [u64; 1] = [0x200]
+// Layout mirrors Linux gen9_rcs_offsets: block 3 holds R_PWR_CLK_STATE (0xc8) as a
+// non-posted LRI, block 4 the engine state (timestamps, BB state, CS GPRs 0x600-0x67c).
+static RCS_BLOCK3_REGS: [u64; 1] = [0xc8]
+static RCS_BLOCK4_REGS: [u64; 44] = [
+    0x28, 0x9c, 0xc0, 0x178, 0x17c, 0x358, 0x170, 0x150, 0x154, 0x158, 0x41c,
+    0x600, 0x604, 0x608, 0x60c, 0x610, 0x614, 0x618, 0x61c, 0x620, 0x624, 0x628,
+    0x62c, 0x630, 0x634, 0x638, 0x63c, 0x640, 0x644, 0x648, 0x64c, 0x650, 0x654,
+    0x658, 0x65c, 0x660, 0x664, 0x668, 0x66c, 0x670, 0x674, 0x678, 0x67c, 0x68
+]
 
 fn image_dwords() -> u64 {
     return IMAGE_DWORDS
@@ -60,7 +77,7 @@ fn put(state: u64, idx: u64, v: u64) {
     octets.st32(state, idx * DWORD, v)
 }
 
-fn block(state: u64, at: u64, nops: u64, regs: u64, count: u64, base: u64) -> u64 {
+fn block(state: u64, at: u64, nops: u64, regs: u64, count: u64, base: u64, posted: bool) -> u64 {
     var i: u64 = at
     var n: u64 = 0
     while n < nops {
@@ -68,7 +85,7 @@ fn block(state: u64, at: u64, nops: u64, regs: u64, count: u64, base: u64) -> u6
         i = i + 1
         n = n + 1
     }
-    put(state, i, micmd.lri_header(count, true))
+    put(state, i, micmd.lri_header(count, posted))
     i = i + 1
     n = 0
     while n < count {
@@ -80,18 +97,48 @@ fn block(state: u64, at: u64, nops: u64, regs: u64, count: u64, base: u64) -> u6
     return i
 }
 
-fn init_xcs(state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
-    if (state & (PAGE - 1)) != 0 || (ring_ggtt & (PAGE - 1)) != 0 || !ring.valid_size(ring_bytes) {
-        return false
-    }
-    var i: u64 = block(state, 0, BLOCK1_NOPS_BEFORE, (&BLOCK1_REGS[0]) as u64, BLOCK1_COUNT, base)
-    i = block(state, i, BLOCK2_NOPS_BEFORE, (&BLOCK2_REGS[0]) as u64, BLOCK2_COUNT, base)
-    i = block(state, i, BLOCK3_NOPS_BEFORE, (&BLOCK3_REGS[0]) as u64, BLOCK3_COUNT, base)
-    put(state, i, micmd.MI_BATCH_BUFFER_END)
+fn args_ok(state: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
+    return (state & (PAGE - 1)) == 0 && (ring_ggtt & (PAGE - 1)) == 0 && ring.valid_size(ring_bytes)
+}
+
+fn ring_blocks(state: u64, base: u64) -> u64 {
+    let i: u64 = block(state, 0, BLOCK1_NOPS_BEFORE, (&BLOCK1_REGS[0]) as u64, BLOCK1_COUNT, base, true)
+    return block(state, i, BLOCK2_NOPS_BEFORE, (&BLOCK2_REGS[0]) as u64, BLOCK2_COUNT, base, true)
+}
+
+fn close_image(state: u64, end: u64, ring_ggtt: u64, ring_bytes: u64) {
+    put(state, end, micmd.MI_BATCH_BUFFER_END)
     put(state, CTX_CONTROL, context_control())
     put(state, CTX_RING_START, ring_ggtt)
     put(state, CTX_RING_CTL, ring.ring_ctl(ring_bytes))
+}
+
+fn init_xcs(state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
+    if !args_ok(state, ring_ggtt, ring_bytes) {
+        return false
+    }
+    let i: u64 = block(state, ring_blocks(state, base), BLOCK3_NOPS_BEFORE, (&BLOCK3_REGS[0]) as u64, BLOCK3_COUNT, base, true)
+    close_image(state, i, ring_ggtt, ring_bytes)
     return i + 1 == IMAGE_DWORDS
+}
+
+// R_PWR_CLK_STATE stays 0: without the RPCS enable bit the hardware keeps its
+// default slice/EU configuration, which is what a single kernel context wants.
+fn init_rcs(state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
+    if !args_ok(state, ring_ggtt, ring_bytes) {
+        return false
+    }
+    var i: u64 = block(state, ring_blocks(state, base), BLOCK3_NOPS_BEFORE, (&RCS_BLOCK3_REGS[0]) as u64, BLOCK3_COUNT, base, false)
+    i = block(state, i, RCS_BLOCK4_NOPS_BEFORE, (&RCS_BLOCK4_REGS[0]) as u64, RCS_BLOCK4_COUNT, base, true)
+    close_image(state, i, ring_ggtt, ring_bytes)
+    return i + 1 == RCS_IMAGE_DWORDS
+}
+
+fn init_image(kind: u64, state: u64, base: u64, ring_ggtt: u64, ring_bytes: u64) -> bool {
+    if kind == IMAGE_RCS {
+        return init_rcs(state, base, ring_ggtt, ring_bytes)
+    }
+    return init_xcs(state, base, ring_ggtt, ring_bytes)
 }
 
 fn set_tail(state: u64, t: u64) {

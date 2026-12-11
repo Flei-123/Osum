@@ -58,6 +58,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 for data in stream(size, start):
                     self.wfile.write(data)
+            elif name == "/cut":
+                # Announces the full length, then drops the connection halfway:
+                # the client must report the file as incomplete (r1397).
+                self.send_response(200)
+                self.send_header("Content-Length", str(size))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                left = size // 2
+                for data in stream(size):
+                    self.wfile.write(data[:left])
+                    left -= min(left, len(data))
+                    if left == 0:
+                        break
             elif name == "/chunked":
                 self.send_response(200)
                 self.send_header("Transfer-Encoding", "chunked")

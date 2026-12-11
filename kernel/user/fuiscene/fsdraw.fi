@@ -28,7 +28,12 @@ import uitheme.thquery
 import uikit.uisurface
 import fuiscene.fsbase
 import fuiscene.fscore
+import fuiscene.fstile
 import fuiscene.fsctl
+import fuiscene.fsctpix
+import fuiscene.fsradtrace
+import fuiscene.fsedpix
+import fuiscene.fsedit
 import uikit.uiicon
 import fuiapp.host.hdraw
 
@@ -86,7 +91,7 @@ fn draw_entry(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         fuiapp.field(widget.w_x(e) as u64, widget.w_y(e) as u64,
             widget.w_w(e) as u64, widget.w_h(e) as u64, fscore.ebuf(k),
             fsbase.ENTRY_CAP as usize, fsbase.S.s_ecar[(k) as usize], widget.w_is_focus(e),
-            fsbase.S.s_esecret[(k) as usize], false, fsbase.S.s_caret_on, false)
+            fsbase.S.s_esecret[(k) as usize], false, fsbase.S.s_caret_on, fsedit.has_selection(k))
         fuiapp.field_glass(false)
         return
     }
@@ -95,13 +100,13 @@ fn draw_entry(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         fuiapp.field(widget.w_x(e) as u64, widget.w_y(e) as u64,
             widget.w_w(e) as u64, widget.w_h(e) as u64, fscore.ebuf(k),
             fsbase.ENTRY_CAP as usize, fsbase.S.s_ecar[(k) as usize], widget.w_is_focus(e),
-            true, false, fsbase.S.s_caret_on, false)
+            true, false, fsbase.S.s_caret_on, fsedit.has_selection(k))
         return
     }
     var tb: textbuf.TextBuf = textbuf.tb_new()
     textbuf.tb_init(&tb, fscore.ebuf(k), fsbase.ENTRY_CAP as usize)
     textbuf.tb_set_len(&tb, text.length(fscore.ebuf(k)) as usize)
-    textbuf.tb_set_range(&tb, fsbase.S.s_ecar[(k) as usize], fsbase.S.s_ecar[(k) as usize])
+    textbuf.tb_set_range(&tb, fsbase.S.s_ecar[(k) as usize], fsbase.S.s_eanc[(k) as usize])
     fuiapp.field_paint(e, &tb, fsbase.S.s_caret_on)
     paint_entry_icon(e, k)
 
@@ -448,7 +453,7 @@ const PLATE_HOT_A: u64 = 18
 
 const PLATE_DOWN_A: u64 = 36
 
-fn hover_plate(x: u64, y: u64, w: u64, h: u64, st: u64) {
+fn hover_plate(x: u64, y: u64, w: u64, h: u64, r0: u64, st: u64) {
     if (st & fsbase.TS_OFF) != 0 {
         return
     }
@@ -461,7 +466,7 @@ fn hover_plate(x: u64, y: u64, w: u64, h: u64, st: u64) {
     if a == 0 {
         return
     }
-    var r: u64 = fscore.rb_px()
+    var r: u64 = r0
     if r * 2 > h {
         r = h / 2
     }
@@ -474,7 +479,7 @@ fn draw_btn_plate(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         return
     }
     hover_plate(widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
-        widget.w_h(e) as u64, fscore.plate_state(e))
+        widget.w_h(e) as u64, render.radius_of(c, e) as u64, fscore.plate_state(e))
 }
 
 fn button_main(parent: usize, text: u64, key: u64) -> usize {
@@ -559,7 +564,7 @@ fn draw_ibtn(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     render.draw_widget(c, e)
     widget.w_set_text(e, p, n)
     hover_plate(widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
-        widget.w_h(e) as u64, fscore.plate_state(e))
+        widget.w_h(e) as u64, render.radius_of(c, e) as u64, fscore.plate_state(e))
     let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
     var col: u32 = (*t).text
     if ud == 1 {
@@ -606,6 +611,16 @@ fn icon_button(parent: usize, cp: u64, label: u64, key: u64) -> usize {
     return i
 }
 
+// Win11 "subtle" icon button: no face or border at rest, only the hover/pressed plate.
+fn icon_button_flat(parent: usize, cp: u64, label: u64, key: u64) -> usize {
+    let i: usize = icon_button(parent, cp, label, key)
+    if i != fsbase.NONE {
+        fscore.ensure_flat_rules()
+        let _c: bool = scene.node_add_class(fscore.sc(), i, fsbase.FLAT_CLS)
+    }
+    return i
+}
+
 fn draw_link(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fscore.off_canvas(e) {
         return
@@ -615,7 +630,7 @@ fn draw_link(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     let y: u64 = widget.w_y(e) as u64
     let w: u64 = widget.w_w(e) as u64
     let h: u64 = widget.w_h(e) as u64
-    hover_plate(x, y, w, h, fscore.plate_state(e))
+    hover_plate(x, y, w, h, render.radius_of(c, e) as u64, fscore.plate_state(e))
     fscore.text_role(x + pad, y + h / 2 + fscore.sp(5), fscore.sat_sub(w, 2 * pad), widget.w_text(e), fscore.sp(fsbase.LINK_TEXT), false, fsbase.R_TEXT)
     if widget.w_is_focus(e) {
         render.draw_focus_ring(c, e)
@@ -634,12 +649,6 @@ fn icon_link(parent: usize, cp: u64, label: u64, key: u64, w: u64, h: u64) -> us
 const TS_ON: u64 = 1
 
 const TS_FOCUS: u64 = 8
-
-static mut tile_cbmem: [u8; 8] = [0 as u8; 8]
-
-fn tile_slot() -> *mut fn(u64, u64, u64, u64, u64, u64) {
-    return ((&tile_cbmem[0 as usize]) as u64) as *mut fn(u64, u64, u64, u64, u64, u64)
-}
 
 fn draw_tilebtn(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fscore.off_canvas(e) {
@@ -666,8 +675,7 @@ fn draw_tilebtn(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if widget.w_is_disabled(e) {
         st = st | fsbase.TS_OFF
     }
-    let f: fn(u64, u64, u64, u64, u64, u64) = *tile_slot()
-    f(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
+    fstile.tile_paint(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
         widget.w_h(e) as u64, st)
 }
 
@@ -691,8 +699,7 @@ fn draw_glasstile(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if widget.w_is_disabled(e) {
         st = st | fsbase.TS_OFF
     }
-    let f: fn(u64, u64, u64, u64, u64, u64) = *tile_slot()
-    f(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
+    fstile.tile_paint(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
         widget.w_h(e) as u64, st)
 }
 
@@ -702,9 +709,8 @@ fn flat_tile(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u
     if i != fsbase.NONE {
         scene.node_set_size(fscore.sc(), i, w as f64, h as f64)
         widget.w_set_selected(scene.node_widget(fscore.sc(), i), on)
-        scene.node_set_draw(fscore.sc(), i, ud, draw_glasstile)
+        scene.node_set_draw(fscore.sc(), i, fstile.tile_ud(cb, ud), draw_glasstile)
         let _c: bool = scene.node_add_class(fscore.sc(), i, fsbase.FLAT_CLS)
-        *tile_slot() = cb
         fscore.ensure_flat_rules()
     }
     return i
@@ -716,8 +722,7 @@ fn tile(parent: usize, key: u64, name: u64, w: u64, h: u64, on: bool, ud: u64,
     if i != fsbase.NONE {
         scene.node_set_size(fscore.sc(), i, w as f64, h as f64)
         widget.w_set_selected(scene.node_widget(fscore.sc(), i), on)
-        scene.node_set_draw(fscore.sc(), i, ud, draw_tilebtn)
-        *tile_slot() = cb
+        scene.node_set_draw(fscore.sc(), i, fstile.tile_ud(cb, ud), draw_tilebtn)
     }
     return i
 }
@@ -800,9 +805,9 @@ fn draw_ftile(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         st = st | TS_FOCUS
     }
     hover_plate(widget.w_x(e) as u64 + fscore.sp(1), widget.w_y(e) as u64 + fscore.sp(1),
-        widget.w_w(e) as u64 - 2 * fscore.sp(1), widget.w_h(e) as u64 - 2 * fscore.sp(1), st)
-    let f: fn(u64, u64, u64, u64, u64, u64) = *tile_slot()
-    f(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
+        widget.w_w(e) as u64 - 2 * fscore.sp(1), widget.w_h(e) as u64 - 2 * fscore.sp(1),
+        render.radius_of(c, e) as u64, st)
+    fstile.tile_paint(ud, widget.w_x(e) as u64, widget.w_y(e) as u64, widget.w_w(e) as u64,
         widget.w_h(e) as u64, st)
 }
 
@@ -1040,10 +1045,10 @@ fn ct_reveal(k: u64, h: u64) {
         return
     }
     if fsbase.S.s_ct_sel[(k) as usize] < fsbase.S.s_ct_top[(k) as usize] {
-        fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_sel[(k) as usize]
+        fsctpix.set_top(k, fsbase.S.s_ct_sel[(k) as usize])
     }
     if fsbase.S.s_ct_sel[(k) as usize] >= fsbase.S.s_ct_top[(k) as usize] + vis {
-        fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_sel[(k) as usize] + 1 - vis
+        fsctpix.set_top(k, fsbase.S.s_ct_sel[(k) as usize] + 1 - vis)
     }
 }
 
@@ -1066,8 +1071,10 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         (*t).field | 4278190080 as u32)
     var by: u64 = y + 2
     if fsbase.S.s_ct_head[(k) as usize] {
-        painter.round_rect(z, (x + 1) as f64, (y + 1) as f64, (w - 2) as f64,
-            fscore.HEAD_H() as f64, fscore.rless(fscore.rp(), 1.0), (*t).button | 4278190080 as u32)
+        // Fluent DataGrid header: flat on the table ground, closed by one separator
+        // line. A filled plate with the panel radius read as a pill at scale 3.
+        painter.round_rect(z, (x + 1) as f64, (y + fscore.HEAD_H()) as f64, (w - 2) as f64,
+            fscore.sp(1) as f64, 0.0, (*t).separator | 4278190080 as u32)
         var cx: u64 = x
         var col: u64 = 0
         while col < fsbase.S.s_ct_cols[(k) as usize] {
@@ -1108,7 +1115,7 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
                 if fsbase.S.s_ct_exact[(k) as usize] {
                     hbase = fscore.mid_base(y, fscore.HEAD_H(), fscore.sp(15))
                 }
-                fscore.say_text2(hxr, hbase, (*t).text_muted, (*t).button,
+                fscore.say_text2(hxr, hbase, (*t).text_muted, (*t).field,
                     hpx, ct_text(k, fsbase.HEAD_ROW, col))
             }
             paint_sort_arrow(k, col, cx, fscore.colw_of(k, col, w), y)
@@ -1123,12 +1130,17 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fsbase.S.s_ct_multi[(k) as usize] {
         anybit = fscore.ctb_count(k) > 0
     }
+    let body_h: i64 = fsctpix.body_h(k) as i64
+    let first: u64 = fsctpix.first_row(k)
+    let cv: *mut canvas.Canvas = painter.painter_canvas(z)
+    let clipped: bool = canvas.clip_push_rect(cv, x as f64, by as f64, (x + w) as f64, (by as i64 + body_h) as f64)
     var r: u64 = 0
-    while r < vis && fsbase.S.s_ct_top[(k) as usize] + r < fsbase.S.s_ct_rows[(k) as usize] {
-        let ri: u64 = fsbase.S.s_ct_top[(k) as usize] + r
+    while first + r < fsbase.S.s_ct_rows[(k) as usize] && fsctpix.row_y(k, first + r) < body_h {
+        let ri: u64 = first + r
+        let row_off: i64 = fsctpix.row_y(k, ri)
         if fscore.row_head(k, ri) {
 
-            let hy0: u64 = by + r * rh
+            let hy0: u64 = fsctpix.abs_y(by, row_off)
             let hp: u64 = fscore.sp(13)
             fscore.two_text(x + fscore.sp(12), navnum.mid_base(hy0 + fscore.sp(8), rh - fscore.sp(8), hp),
                 fscore.room_of(w, fscore.sp(24)), ct_text(k, ri, 0), hp, true, (*t).text_muted | 4278190080 as u32)
@@ -1139,12 +1151,13 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         if fsbase.S.s_ct_multi[(k) as usize] && anybit {
             on = fscore.ctb(k, ri)
         }
-        let ry: u64 = by + r * rh
+        let ry: u64 = fsctpix.abs_y(by, row_off)
         if on {
             painter.round_rect(z, (x + fscore.sp(4)) as f64, ry as f64,
                 (w - fscore.sp(8)) as f64, rh as f64, fscore.rb(),
                 (*t).selection | 4278190080 as u32)
             fscore.sel_bar(z, x + fscore.sp(4), ry, rh)
+            fsradtrace.say_sel(k, x + fscore.sp(4), ry, w - fscore.sp(8), rh)
         } else if fsbase.S.s_ct_hk == k + 1 && fsbase.S.s_ct_hr == ri + 1 {
 
             painter.round_rect(z, (x + fscore.sp(4)) as f64, ry as f64,
@@ -1173,7 +1186,7 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
                         bwid = hw - fscore.sp(20)
                     }
                     let by: u64 = ry + rh - fscore.sp(11)
-                    painter.round_rect(z, bx as f64, by as f64, bwid as f64, fscore.sp(6) as f64, fscore.spf(3.0),
+                    painter.round_rect(z, bx as f64, by as f64, bwid as f64, fscore.sp(6) as f64, fscore.rtokf(3.0),
                         ((*t).border_col & 16777215 as u32) | 4278190080 as u32)
                     var fw: u64 = bwid * bv / 1000
                     if bv > 0 && fw < fscore.sp(6) {
@@ -1185,7 +1198,7 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
                         if bv >= 900 {
                             fc = (*t).err_col
                         }
-                        painter.round_rect(z, bx as f64, by as f64, fw as f64, fscore.sp(6) as f64, fscore.spf(3.0),
+                        painter.round_rect(z, bx as f64, by as f64, fw as f64, fscore.sp(6) as f64, fscore.rtokf(3.0),
                             (fc & 16777215 as u32) | 4278190080 as u32)
                     }
                 } else if hj < 2 && fsbase.heat_v[(ri * 2 + hj) as usize] > 0 {
@@ -1195,7 +1208,7 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
                     }
                     let al: u64 = 20 + hv * 90 / 1000
                     painter.round_rect(z, (hx + fscore.sp(4)) as f64, (ry + fscore.sp(2)) as f64,
-                        (hw - fscore.sp(8)) as f64, (rh - fscore.sp(4)) as f64, fscore.spf(4.0),
+                        (hw - fscore.sp(8)) as f64, (rh - fscore.sp(4)) as f64, fscore.rtokf(4.0),
                         ((*t).accent & 16777215 as u32) | ((al as u32) << 24))
                 }
                 hx = hx + hw
@@ -1302,11 +1315,14 @@ fn draw_ct(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         r = r + 1
     }
 
-    if fsbase.S.s_hov_k == k && fsbase.S.s_hov_row != fsbase.HEAD_ROW && fsbase.S.s_hov_row >= fsbase.S.s_ct_top[(k) as usize]
-        && fsbase.S.s_hov_row < fsbase.S.s_ct_top[(k) as usize] + vis {
+    if fsbase.S.s_hov_k == k && fsbase.S.s_hov_row != fsbase.HEAD_ROW && fsbase.S.s_hov_row < fsbase.S.s_ct_rows[(k) as usize]
+        && fsctpix.row_y(k, fsbase.S.s_hov_row) < body_h && fsctpix.row_y(k, fsbase.S.s_hov_row) + (rh as i64) > 0 {
         painter.round_ring(z, (x + fscore.sp(4)) as f64,
-            (by + (fsbase.S.s_hov_row - fsbase.S.s_ct_top[(k) as usize]) * rh) as f64,
+            fsctpix.abs_y(by, fsctpix.row_y(k, fsbase.S.s_hov_row)) as f64,
             (w - fscore.sp(8)) as f64, rh as f64, fscore.rb(), fscore.spf(2.0), (*t).accent | 4278190080 as u32)
+    }
+    if clipped {
+        canvas.clip_pop(cv)
     }
 
     let nrows: u64 = fsbase.S.s_ct_rows[(k) as usize]
@@ -1359,14 +1375,11 @@ fn table_row_top(key: u64, row: u64) -> u64 {
     if k == fsbase.NO_SLOT || fsbase.S.s_ct_node[(k) as usize] == fsbase.NONE {
         return 0
     }
-    if row < fsbase.S.s_ct_top[(k) as usize] {
+    if row < fsctpix.first_row(k) {
         return 0
     }
-    var by: u64 = fscore.node_y(fsbase.S.s_ct_node[(k) as usize]) + 2
-    if fsbase.S.s_ct_head[(k) as usize] {
-        by = by + fscore.HEAD_H()
-    }
-    return by + (row - fsbase.S.s_ct_top[(k) as usize]) * fsbase.S.s_ct_rh[(k) as usize]
+    let by: u64 = fscore.node_y(fsbase.S.s_ct_node[(k) as usize]) + fsctpix.body_off(k)
+    return fsctpix.abs_y(by, fsctpix.row_y(k, row))
 }
 
 fn table_base(key: u64, row: u64) -> u64 {
@@ -1436,14 +1449,10 @@ fn table_below_rows(key: u64, x: u64, y: u64) -> bool {
     if x < fscore.node_x(i) || x >= fscore.node_x(i) + fscore.node_w(i) || y < fscore.node_y(i) || y >= fscore.node_y(i) + fscore.node_h(i) {
         return false
     }
-    var by: u64 = fscore.node_y(i) + 2
-    if fsbase.S.s_ct_head[(k) as usize] {
-        by = by + fscore.HEAD_H()
-    }
-    if y < by {
+    if y < fscore.node_y(i) + fsctpix.body_off(k) {
         return false
     }
-    return fsbase.S.s_ct_top[(k) as usize] + (y - by) / fsbase.S.s_ct_rh[(k) as usize] >= fsbase.S.s_ct_rows[(k) as usize]
+    return fsctpix.row_at_y(k, y) >= (fsbase.S.s_ct_rows[(k) as usize] as i64)
 }
 
 fn table_row_at(key: u64, x: u64, y: u64) -> u64 {
@@ -1456,18 +1465,11 @@ fn table_row_at(key: u64, x: u64, y: u64) -> u64 {
         || y >= fscore.node_y(i) + fscore.node_h(i) {
         return fsbase.HEAD_ROW
     }
-    var by: u64 = fscore.node_y(i) + 2
-    if fsbase.S.s_ct_head[(k) as usize] {
-        by = by + fscore.HEAD_H()
-    }
-    if y < by {
+    let row: i64 = fsctpix.row_at_y(k, y)
+    if row < 0 || row >= (fsbase.S.s_ct_rows[(k) as usize] as i64) {
         return fsbase.HEAD_ROW
     }
-    let row: u64 = fsbase.S.s_ct_top[(k) as usize] + (y - by) / fsbase.S.s_ct_rh[(k) as usize]
-    if row >= fsbase.S.s_ct_rows[(k) as usize] {
-        return fsbase.HEAD_ROW
-    }
-    return row
+    return row as u64
 }
 
 fn table_row_height(key: u64, h: u64) {
@@ -1708,11 +1710,11 @@ fn ct_press(k: u64, x: u64, y: u64, btn: u64) -> u64 {
     if y < by {
         return 0
     }
-    let rhp: u64 = fsbase.S.s_ct_rh[(k) as usize]
-    let row: u64 = fsbase.S.s_ct_top[(k) as usize] + (y - by) / rhp
-    if (y - by) / rhp >= ct_visible(k, nh) || row >= fsbase.S.s_ct_rows[(k) as usize] {
+    let row_i: i64 = fsctpix.row_at_y(k, y)
+    if row_i < 0 || row_i >= (fsbase.S.s_ct_rows[(k) as usize] as i64) {
         return 0
     }
+    let row: u64 = row_i as u64
     if fscore.row_head(k, row) {
         return 0
     }
@@ -1782,8 +1784,7 @@ fn ct_sb_set(k: u64, y: u64) {
     if top > rows - vis {
         top = rows - vis
     }
-    fsbase.S.s_ct_top[(k) as usize] = top
-    fscore.touch()
+    fsctpix.set_top(k, top)
 }
 
 fn ct_move(x: u64, y: u64, btn: u64) -> u64 {
@@ -1827,14 +1828,17 @@ fn ct_move(x: u64, y: u64, btn: u64) -> u64 {
         if rr >= vis {
 
             if fsbase.S.s_ct_top[(k) as usize] + vis < rows && !fsbase.S.s_ct_dragged {
-                fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_top[(k) as usize] + 1
+                fsctpix.set_top(k, fsbase.S.s_ct_top[(k) as usize] + 1)
             }
             row = fsbase.S.s_ct_top[(k) as usize] + vis - 1
         } else {
-            row = fsbase.S.s_ct_top[(k) as usize] + rr
+            let under: i64 = fsctpix.row_at_y(k, y)
+            if under >= 0 {
+                row = under as u64
+            }
         }
     } else if fsbase.S.s_ct_top[(k) as usize] > 0 && !fsbase.S.s_ct_dragged {
-        fsbase.S.s_ct_top[(k) as usize] = fsbase.S.s_ct_top[(k) as usize] - 1
+        fsctpix.set_top(k, fsbase.S.s_ct_top[(k) as usize] - 1)
         row = fsbase.S.s_ct_top[(k) as usize]
     }
     if row >= rows {
@@ -2004,27 +2008,6 @@ fn toggle_lines(p: u64, room: u64, out: u64) -> u64 {
     return lines
 }
 
-fn button_fit(i: usize, text: u64, w: u64) {
-    if i == fsbase.NONE {
-        return
-    }
-    if fsbase.tg_room == 0 {
-        scene.node_set_size(fscore.sc(), i, w as f64, 28.0)
-        return
-    }
-    var avail: u64 = w
-    if w == 0 || w > fsbase.tg_room {
-        avail = fsbase.tg_room
-    }
-
-    if fscore.text_width(text, fscore.sp(15)) > fscore.sp(avail) - fscore.sp(19) {
-        scene.node_set_text_wrap(fscore.sc(), i, 2)
-        scene.node_set_size(fscore.sc(), i, w as f64, 46.0)
-    } else {
-        scene.node_set_size(fscore.sc(), i, w as f64, 28.0)
-    }
-}
-
 fn draw_segment(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if fscore.off_canvas(e) {
         return
@@ -2049,7 +2032,7 @@ fn draw_segment(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
         }
     }
     if widget.w_is_focus(e) {
-        fscore.cv_ring(x - 2, y - 2, w + 4, h + 4, r + 1, fsbase.R_ACCENT)
+        fscore.focus_ring(x, y, w, h, r)
     }
     let nm: u64 = widget.w_text(e)
     let tw: u64 = fscore.text_width(nm, fscore.sp(13))
@@ -2265,8 +2248,7 @@ fn table_set_top(key: u64, top: u64) {
     if k == fsbase.NO_SLOT {
         return
     }
-    fsbase.S.s_ct_top[(k) as usize] = top
-    fscore.touch()
+    fsctpix.set_top(k, top)
 }
 
 fn table_visible(key: u64) -> u64 {
@@ -2478,6 +2460,7 @@ fn draw_ed(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     let w: u64 = widget.w_w(e) as u64
     let h: u64 = widget.w_h(e) as u64
     fuied.ed_size(t, w, h)
+    fsedpix.sync(k)
     fuied.ed_paint(t, widget.w_x(e) as u64, widget.w_y(e) as u64, w, h,
         widget.w_is_focus(e), fsbase.S.s_caret_on)
 }
@@ -2498,7 +2481,8 @@ fn draw_c2_flat(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     if h < side {
         side = h
     }
-    hover_plate(x + (w - side) / 2, y + (h - side) / 2, side, side, fscore.plate_state(e))
+    hover_plate(x + (w - side) / 2, y + (h - side) / 2, side, side, render.radius_of(c, e) as u64,
+        fscore.plate_state(e))
     let f: fn(u64, u64, u64, u64, u64) = *fsctl.c2_slot()
     f(ud, x, y, w, h)
 }

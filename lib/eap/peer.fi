@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MPL-2.0
+// EAP peer state machine for WPA2-Enterprise: outer Identity, method negotiation
+// (Nak), PEAPv0/EAP-MSCHAPv2 or TTLSv0/PAP over lib/tls (memory transport), and
+// the MSK the 4-way handshake needs (PMK = first 32 octets).
+//
+// Feed every EAP packet from the authenticator to `peer_receive`; it answers with
+// the response to send (RX_SEND) or the final verdict. EAP-Success counts only when
+// the tunnel really finished (Result TLV / PAP sent over an established session):
+// an early Success from a rogue AP must not yield keys.
+import std.rt
+import libc.octets
+import tls.tls
+import tls.memio
+import tls.x509
+import eap.packet
+import eap.tlsframe
+import eap.peap
+import eap.ttls
+
+export {
+    Peer, peer_new, peer_free, peer_set_creds, peer_set_server, peer_receive,
+    peer_msk, peer_pmk, peer_fail_reason, peer_verify_reason,
+    RX_SILENT, RX_SEND, RX_SUCCESS, RX_FAILURE,
+    FAIL_NONE, FAIL_TLS, FAIL_PASSWORD, FAIL_SERVER_PROOF, FAIL_PROTOCOL, FAIL_REJECTED,
+}
+
+const RX_SILENT: u64 = 0 // nothing to send (malformed or not for us)
+const RX_SEND: u64 = 1 // `out` holds the response packet
+const RX_SUCCESS: u64 = 2 // authenticated; `peer_pmk` is valid
+const RX_FAILURE: u64 = 3 // see `peer_fail_reason`
+
+const FAIL_NONE: u64 = 0
+const FAIL_TLS: u64 = 1 // handshake failed (certificate, alert, protocol)
+const FAIL_PASSWORD: u64 = 2 // MSCHAPv2 E=691: wrong user name or password
+const FAIL_SERVER_PROOF: u64 = 3 // server could not prove it knows the password
+const FAIL_PROTOCOL: u64 = 4 // malformed or out-of-order EAP
+const FAIL_REJECTED: u64 = 5 // EAP-Failure without a more precise reason
+
+const TLS12: u32 = 771
+const MSK_LEN: usize = 64
+const PMK_LEN: usize = 32
+const TEXT_MAX: usize = 255
+const PACKET_CAP: usize = 1400
+const READ_CHUNK: usize = 1024
+const MSCHAP_WRONG_PASSWORD: u64 = 691
+
+struct Peer {
+    method: u64, // packet.TYPE_PEAP or packet.TYPE_TTLS
+    user: [u8; 256], ulen: usize,
+    pw: [u8; 256], pwlen: usize,
+    anon: [u8; 256], anonlen: usize,
+    t: tls.Tls,
+    tls_started: bool,
+    frame: tlsframe.Frame,
+    inner: peap.Peap,
+    pap_sent: bool,
+    req_id: u64, // id of the request being answered (PEAPv0 inner packets reuse it)
+    fail: u64,
+    msk: [u8; 64],
+    have_msk: bool,
+}
+
+fn peer_new(method: u64) -> Peer {
+    return Peer { method: method, user: [0; 256], ulen: 0, pw: [0; 256], pwlen: 0,
+        anon: [0; 256], anonlen: 0, t: tls.tls_new(), tls_started: false,
+        frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, req_id: 0,
+        fail: FAIL_NONE, msk: [0; 64], have_msk: false }
+}
+
+fn peer_free(p: *mut Peer) {
+    tls.tls_free(&(*p).t)
+    tlsframe.frame_free(&(*p).frame)
+    octets.zero((&(*p).pw[0]) as u64, 256)
+    octets.zero((&(*p).msk[0]) as u64, 64)
+}
+
+fn copy_text(dst: u64, src: u64, n: usize) -> bool {
+    if n > TEXT_MAX { return false }
+    octets.copy(dst, src, n as u64)
+    return true
+}
+
+// User name, password, anonymous outer identity (anonlen 0 = send the user name).
+fn peer_set_creds(p: *mut Peer, user: u64, ulen: usize, pw: u64, pwlen: usize,
+    anon: u64, anonlen: usize) -> bool {
+    if ulen == 0 || !copy_text((&(*p).user[0]) as u64, user, ulen) { return false }
+    if !copy_text((&(*p).pw[0]) as u64, pw, pwlen) { return false }
+    if !copy_text((&(*p).anon[0]) as u64, anon, anonlen) { return false }
+    (*p).ulen = ulen
+    (*p).pwlen = pwlen
+    (*p).anonlen = anonlen
+    return true
+}
+
+// Server certificate policy: `store` with the trusted CA(s), the name the server
+// certificate must carry, `verify` false = "do not validate" (verdict only recorded).
+fn peer_set_server(p: *mut Peer, store: *mut x509.Store, name: u64, nlen: usize,
+    verify: bool, now: u64) -> bool {
+    if !memio.tls_init_mem(&(*p).t, store, name, nlen, now) { return false }
+    tls.tls_set_max_version(&(*p).t, TLS12)
+    tls.tls_set_verify_peer(&(*p).t, verify)
+    return true
+}
+
+fn peer_fail_reason(p: *mut Peer) -> u64 {
+    return (*p).fail
+}
+
+// The x509 verdict of the server chain (x509.V_*), also when not enforced.
+fn peer_verify_reason(p: *mut Peer) -> u32 {
+    return tls.tls_verify_reason(&(*p).t)
+}
+
+fn peer_msk(p: *mut Peer, out64: u64) -> bool {
+    if !(*p).have_msk { return false }
+    octets.copy(out64, (&(*p).msk[0]) as u64, MSK_LEN as u64)
+    return true
+}
+
+fn peer_pmk(p: *mut Peer, out32: u64) -> bool {
+    if !(*p).have_msk { return false }
+    octets.copy(out32, (&(*p).msk[0]) as u64, PMK_LEN as u64)
+    return true
+}
+
+fn failed(p: *mut Peer, why: u64) -> u64 {
+    if (*p).fail == FAIL_NONE { (*p).fail = why }
+    return RX_FAILURE
+}
+
+// One packet from the authenticator; a response goes to `out` (appended) on RX_SEND.
+fn peer_receive(p: *mut Peer, pkt: u64, n: usize, out: *mut rt.Buf) -> u64 {
+    var h: packet.Header = packet.header_new()
+    if !packet.parse(&h, pkt, n) { return RX_SILENT }
+    if h.code == packet.CODE_SUCCESS { return on_success(p) }
+    if h.code == packet.CODE_FAILURE { return on_failure(p) }
+    if h.code != packet.CODE_REQUEST || (*p).fail != FAIL_NONE { return RX_SILENT }
+    (*p).req_id = h.id
+    var reply: [u8; 1400] = [0; 1400]
+    var rlen: usize = 0
+    if h.kind == packet.TYPE_IDENTITY {
+        rlen = identity_reply(p, h.id, (&reply[0]) as u64)
+    } else if h.kind == (*p).method {
+        rlen = method_reply(p, h.id, pkt + h.body as u64, h.len - h.body, (&reply[0]) as u64)
+        if rlen == 0 { return failed(p, FAIL_PROTOCOL) }
+    } else {
+        rlen = packet.build_nak(h.id, (*p).method, (&reply[0]) as u64, PACKET_CAP)
+    }
+    if rlen == 0 { return RX_SILENT }
+    rt.buf_push_bytes(out, (&reply[0]) as u64, rlen)
+    return RX_SEND
+}
+
+fn identity_reply(p: *mut Peer, id: u64, out: u64) -> usize {
+    if (*p).anonlen > 0 {
+        return packet.build_identity(id, (&(*p).anon[0]) as u64, (*p).anonlen, out, PACKET_CAP)
+    }
+    return packet.build_identity(id, (&(*p).user[0]) as u64, (*p).ulen, out, PACKET_CAP)
+}
+
+fn tunnel_done(p: *mut Peer) -> bool {
+    if !tls.tls_established(&(*p).t) { return false }
+    if (*p).method == packet.TYPE_PEAP { return (*p).inner.result_ok }
+    return (*p).pap_sent
+}
+
+fn on_success(p: *mut Peer) -> u64 {
+    if !tunnel_done(p) { return failed(p, FAIL_PROTOCOL) }
+    var label: [u8; 21] = "client EAP encryption"
+    var llen: usize = 21
+    if (*p).method == packet.TYPE_TTLS {
+        var tl: [u8; 20] = "ttls keying material"
+        octets.copy((&label[0]) as u64, (&tl[0]) as u64, 20)
+        llen = 20
+    }
+    if !memio.tls_export_keying(&(*p).t, (&label[0]) as u64, llen, (&(*p).msk[0]) as u64,
+        MSK_LEN) { return failed(p, FAIL_TLS) }
+    (*p).have_msk = true
+    return RX_SUCCESS
+}
+
+fn on_failure(p: *mut Peer) -> u64 {
+    if (*p).inner.fail_code == MSCHAP_WRONG_PASSWORD { return failed(p, FAIL_PASSWORD) }
+    return failed(p, FAIL_REJECTED)
+}
+
+// PEAP/TTLS request -> response packet; 0 = abort.
+fn method_reply(p: *mut Peer, id: u64, body: u64, blen: usize, out: u64) -> usize {
+    if !method_input(p, body, blen) { return 0 }
+    var frag: [u8; 1400] = [0; 1400]
+    let flen: usize = tlsframe.frame_next(&(*p).frame, (&frag[0]) as u64, PACKET_CAP - 5)
+    if flen == 0 { return 0 }
+    return packet.build_response(id, (*p).method, (&frag[0]) as u64, flen, out, PACKET_CAP)
+}
+
+// Consumes one fragment; leaves whatever must go out queued in the frame.
+fn method_input(p: *mut Peer, body: u64, blen: usize) -> bool {
+    if tlsframe.frame_is_start(body, blen) {
+        if (*p).tls_started { return false }
+        (*p).tls_started = true
+        return drive(p)
+    }
+    if !(*p).tls_started { return false }
+    if tlsframe.frame_is_ack(body, blen) && tlsframe.frame_out_pending(&(*p).frame) > 0 {
+        return true
+    }
+    let st: u64 = tlsframe.frame_accept(&(*p).frame, body, blen)
+    if st == tlsframe.IN_ERROR { return false }
+    if st == tlsframe.IN_MORE { return true }
+    memio.tls_feed(&(*p).t, (*p).frame.inbuf.ptr, (*p).frame.inbuf.len)
+    rt.buf_clear(&(*p).frame.inbuf)
+    return drive(p)
+}
+
+// Runs the handshake as far as the fed records allow, then the tunnel.
+fn drive(p: *mut Peer) -> bool {
+    var slot: u32 = 0 as u32
+    if !tls.tls_established(&(*p).t) {
+        let done: bool = tls.tls_handshake_step(&(*p).t) catch |e| tls.tls_note_error(&slot, e)
+        if slot != 0 as u32 {
+            (*p).fail = FAIL_TLS
+            return false
+        }
+        if !done {
+            memio.tls_take_out(&(*p).t, &(*p).frame.outbuf)
+            return true
+        }
+    }
+    if !tunnel(p) { return false }
+    memio.tls_take_out(&(*p).t, &(*p).frame.outbuf)
+    return true
+}
+
+fn tunnel(p: *mut Peer) -> bool {
+    if (*p).method == packet.TYPE_TTLS && !(*p).pap_sent {
+        var avps: rt.Buf = rt.buf_new()
+        let okb: bool = ttls.ttls_pap_avps(&avps, (&(*p).user[0]) as u64, (*p).ulen,
+            (&(*p).pw[0]) as u64, (*p).pwlen)
+        var slot: u32 = 0 as u32
+        let okw: bool = okb && (tls.tls_write(&(*p).t, avps.ptr, avps.len)
+            catch |e| tls.tls_note_error(&slot, e))
+        octets.zero(avps.ptr, avps.len as u64)
+        rt.buf_free(&avps)
+        (*p).pap_sent = okw
+        return okw
+    }
+    return tunnel_read(p)
+}
+
+// Decrypts what arrived and answers each inner PEAP message.
+fn tunnel_read(p: *mut Peer) -> bool {
+    var buf: [u8; 1024] = [0; 1024]
+    var slot: u32 = 0 as u32
+    let n: usize = tls.tls_read_noted(&(*p).t, (&buf[0]) as u64, READ_CHUNK, &slot)
+    if slot != 0 as u32 { return false }
+    if n == 0 || (*p).method != packet.TYPE_PEAP { return true }
+    var creds: peap.Creds = peap.Creds { user: (&(*p).user[0]) as u64, ulen: (*p).ulen,
+        pw: (&(*p).pw[0]) as u64, pwlen: (*p).pwlen }
+    var reply: rt.Buf = rt.buf_new()
+    if !peap.peap_inner(&(*p).inner, &creds, (*p).req_id, (&buf[0]) as u64, n, &reply) {
+        rt.buf_free(&reply)
+        if !(*p).inner.chap_ok && (*p).inner.fail_code == 0 { (*p).fail = FAIL_SERVER_PROOF }
+        return false
+    }
+    let okw: bool = tls.tls_write(&(*p).t, reply.ptr, reply.len) catch |e| tls.tls_note_error(&slot, e)
+    rt.buf_free(&reply)
+    return okw
+}

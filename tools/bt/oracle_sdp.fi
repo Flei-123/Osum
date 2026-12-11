@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/bt/sdpde.fi + sdp.fi: data element codec and the A2DP sink service search.
+import std.rt
+import std.io
+import libc.octets
+import bt.sdpde
+import bt.sdp
+
+static mut req: [u8; 64] = [0; 64]
+static mut rsp: [u8; 64] = [0; 64]
+static mut res: [u8; 8] = [0; 8]
+static mut de: [u8; 32] = [0; 32]
+
+// ServiceSearchAttributeRequest tid 1, pattern {0x110B}, max 0x0200, attributes {1, 4, 9}, no continuation.
+static mut v_req: [u8; 24] = [0x06, 0x00, 0x01, 0x00, 0x13, 0x35, 0x03, 0x19, 0x11, 0x0B, 0x02, 0x00, 0x35, 0x09, 0x09, 0x00, 0x01, 0x09, 0x00, 0x04, 0x09, 0x00, 0x09, 0x00]
+
+// Response: one record {ClassIDs {0x110B}, ProtocolDescriptorList {{L2CAP, PSM 0x19}, {AVDTP, 0x0103}}, ProfileList {{0x110D, 0x0103}}}.
+static mut v_rsp: [u8; 54] = [
+    0x07, 0x00, 0x01, 0x00, 0x31, 0x00, 0x2E,
+    0x35, 0x2C, 0x35, 0x2A,
+    0x09, 0x00, 0x01, 0x35, 0x03, 0x19, 0x11, 0x0B,
+    0x09, 0x00, 0x04, 0x35, 0x10, 0x35, 0x06, 0x19, 0x01, 0x00, 0x09, 0x00, 0x19, 0x35, 0x06, 0x19, 0x00, 0x19, 0x09, 0x01, 0x03,
+    0x09, 0x00, 0x09, 0x35, 0x08, 0x35, 0x06, 0x19, 0x11, 0x0D, 0x09, 0x01, 0x03,
+    0x00]
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn pq() -> u64 { return (&req[0]) as u64 }
+fn pr() -> u64 { return (&rsp[0]) as u64 }
+fn ps() -> u64 { return (&res[0]) as u64 }
+fn pd() -> u64 { return (&de[0]) as u64 }
+fn vr() -> u64 { return (&v_rsp[0]) as u64 }
+
+fn eq(a: u64, b: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(a, i) != octets.ld8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Fresh copy of the reference response so each corruption starts from the valid bytes.
+fn load_rsp() {
+    octets.copy(pr(), vr(), 54)
+    octets.zero(ps(), 8)
+}
+
+fn request() {
+    chk("request bytes for the A2DP sink class", sdp.build_ssa_req(pq(), 1, sdp.UUID_A2DP_SINK, 0, 0) == 24 && eq(pq(), (&v_req[0]) as u64, 24))
+    var cont: [u8; 2] = [0xAA, 0xBB]
+    let n: u64 = sdp.build_ssa_req(pq(), 2, sdp.UUID_A2DP_SINK, (&cont[0]) as u64, 2)
+    chk("continuation state is echoed and counted in the length", n == 26 && sdp.pdu_plen(pq()) == 21 && octets.ld8(pq(), 23) == 2 && octets.ld8(pq(), 24) == 0xAA && octets.ld8(pq(), 25) == 0xBB && sdp.pdu_tid(pq()) == 2)
+    chk("request header fields", sdp.pdu_ok(pq(), n) && sdp.pdu_id(pq()) == sdp.PDU_SSA_REQ && !sdp.pdu_ok(pq(), n - 1))
+}
+
+fn elements() {
+    let n: u64 = sdpde.put_uuid16(pd(), 0, 0x110B)
+    chk("uuid16 element bytes", n == 3 && de[0] == 0x19 && de[1] == 0x11 && de[2] == 0x0B && sdpde.de_uuid16(pd(), 0, 3) == 0x110B)
+    chk("uint16 element round trip", sdpde.put_uint16(pd(), 0, 0x0103) == 3 && de[0] == 0x09 && sdpde.de_uint(pd(), 0, 3) == 0x0103)
+    chk("uint8 element round trip", sdpde.put_uint8(pd(), 0, 0x7F) == 2 && de[0] == 0x08 && sdpde.de_uint(pd(), 0, 2) == 0x7F)
+    chk("element overrunning its span has no length", sdpde.put_uint16(pd(), 0, 1) == 3 && sdpde.de_total(pd(), 0, 2) == 0 && sdpde.de_uint(pd(), 0, 2) == sdpde.NONE)
+    de[0] = 0x36
+    de[1] = 0x00
+    de[2] = 0x02
+    de[3] = 0x08
+    de[4] = 0x05
+    chk("sequence with a 16-bit length header", sdpde.de_hdr_len(pd(), 0) == 3 && sdpde.de_payload_len(pd(), 0) == 2 && sdpde.de_total(pd(), 0, 5) == 5 && sdpde.de_total(pd(), 0, 4) == 0)
+    de[0] = 0x1A
+    de[1] = 0x00
+    de[2] = 0x00
+    de[3] = 0x11
+    de[4] = 0x0B
+    chk("uuid32 maps to its short form", sdpde.de_uuid16(pd(), 0, 5) == 0x110B)
+    de[0] = 0x1A
+    de[1] = 0x00
+    de[2] = 0x01
+    chk("uuid32 above 16 bits has no short form", sdpde.de_uuid16(pd(), 0, 5) == sdpde.NONE)
+    de[0] = 0x08
+    chk("a uint is not a uuid", sdpde.de_uuid16(pd(), 0, 5) == sdpde.NONE)
+}
+
+fn parse_good() {
+    load_rsp()
+    chk("reference response parses", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_OK)
+    chk("L2CAP PSM of the AVDTP channel is 0x19", sdp.res_psm(ps()) == 0x19)
+    chk("AVDTP version 1.3 is read from the protocol list", sdp.res_avdtp_version(ps()) == 0x0103)
+    chk("A2DP profile version comes from the profile list", sdp.res_profile_version(ps()) == 0x0103)
+    chk("trailing octets after the PDU are ignored", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_OK && sdp.pdu_ok(pr(), 54))
+}
+
+fn parse_bad() {
+    load_rsp()
+    chk("truncated response is malformed", sdp.parse_ssa_rsp(pr(), 53, ps()) == sdp.R_MALFORMED)
+    rsp[6] = 0x30
+    chk("shorter attribute list byte count is malformed", sdp.parse_ssa_rsp(pr(), 54, ps()) != sdp.R_OK)
+    load_rsp()
+    rsp[6] = 0x60
+    chk("attribute list byte count beyond the PDU is malformed", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_MALFORMED)
+    load_rsp()
+    rsp[4] = 0x30
+    chk("attribute list without room for the continuation octet is malformed", sdp.parse_ssa_rsp(pr(), 53, ps()) == sdp.R_MALFORMED)
+    load_rsp()
+    rsp[53] = 0x02
+    chk("non-empty continuation state is reported", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_CONTINUATION)
+    load_rsp()
+    rsp[0] = 0x01
+    chk("error response PDU is reported", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_ERROR)
+    load_rsp()
+    rsp[0] = 0x05
+    chk("unexpected PDU id is malformed", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_MALFORMED)
+    load_rsp()
+    rsp[36] = 0x1A
+    chk("record without an AVDTP descriptor has no record", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_NO_RECORD)
+    load_rsp()
+    rsp[21] = 0x05
+    chk("record without a protocol list has no record", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_NO_RECORD)
+    load_rsp()
+    rsp[27] = 0x02
+    chk("L2CAP descriptor with another UUID gives no PSM", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_NO_RECORD)
+    load_rsp()
+    rsp[25] = 0x7F
+    chk("descriptor length beyond its list is rejected", sdp.parse_ssa_rsp(pr(), 54, ps()) != sdp.R_OK)
+    load_rsp()
+    rsp[4] = 3
+    rsp[5] = 0
+    rsp[6] = 0
+    rsp[7] = 0
+    chk("empty attribute lists mean no record", sdp.parse_ssa_rsp(pr(), 8, ps()) == sdp.R_NO_RECORD)
+    load_rsp()
+    rsp[42] = 0x0A
+    chk("missing profile list still resolves the PSM, version stays 0", sdp.parse_ssa_rsp(pr(), 54, ps()) == sdp.R_OK && sdp.res_psm(ps()) == 0x19 && sdp.res_profile_version(ps()) == 0)
+}
+
+fn main() -> i32 {
+    request()
+    elements()
+    parse_good()
+    parse_bad()
+    return 0
+}

@@ -17,7 +17,7 @@ Goal: a product with **own hardware support only** (no Linux code, no shim, no c
 
 ## 3. Build / image switch
 - `tools/lib/tiers.sh`: `DRIVER_TIERS=native|native+compat` (default `native`, anything else exits 2).
-- `tools/usbimg/build.sh` writes `/etc/drvstore.conf` with `tiers=<value>`. With `native+compat` and `COMPAT_PACKAGES=<dir of package dirs>` it also stages those packages into `/lib/drivers/`. With `native` it stages nothing compat, even when `COMPAT_PACKAGES` is set. A caller-supplied `/etc/drvstore.conf` (via `USBIMG_EXTRA`) is respected.
+- `tools/usbimg/build.sh` with `IMAGE_PROFILE=test` and `IMAGE_PROFILE=universal` build and stages the iwlwifi-Qu and rtw89 packages by default (`compat/linuxkpi/wifipkgs.sh`; `COMPAT_WLAN=0`, an explicit `DRIVER_TIERS` or `COMPAT_PACKAGES` skips this). It writes `/etc/drvstore.conf` with `tiers=<value>`. With `native+compat` and `COMPAT_PACKAGES=<dir of package dirs>` it also stages those packages into `/lib/drivers/`. With `native` it stages nothing compat, even when `COMPAT_PACKAGES` is set. A caller-supplied `/etc/drvstore.conf` (via `USBIMG_EXTRA`) is respected.
 - Own-hardware-only product: build with the default, do not ship `compat/`. The tree gate proves nothing native references it.
 
 ## 4. Store and kernel

@@ -6,7 +6,7 @@ Abnahme: `bash tools/hidpunkte/run.sh` → **19 gehalten, 0 gefallen**.
 
 ---
 
-## 0. WAS JUSTIN GEMESSEN HAT
+## 0. WAS TESTER GEMESSEN HAT
 
 Zweiter Blech-Lauf auf seinem AMD-Brett, Abbild `46df9d4c`, zwei Fotos.
 Die Runde davor hat damit **teilweise** recht behalten und **teilweise
@@ -28,7 +28,7 @@ eine eigene. Alle vier sind **nachgestellt**, bevor etwas geändert wurde.
 
 ## 1. DER SPERRPUNKT: `usb.stage` HAT DEN FALSCHEN REGLER BEHALTEN
 
-Das ist keine Vermutung. Justins Aufstellung ist in QEMU nachstellbar,
+Das ist keine Vermutung. the Boss's Aufstellung ist in QEMU nachstellbar,
 weil `usb-tablet` derselbe Fall ist wie seine Kingston `0951:16df`:
 HID, `class=03:00:00`, **kein** Boot-Protokoll.
 
@@ -47,7 +47,7 @@ usb: devices=2 kbd=0 mouse=1 msc=1
 eingabe: ber=2 … ta=0 lo=0 bew=0 pk=2 wm=3
 ```
 
-`ta=0 lo=0 bew=0`. **Keine Taste, keine Bewegung** — genau Justins Bild.
+`ta=0 lo=0 bew=0`. **Keine Taste, keine Bewegung** — genau the Boss's Bild.
 hc1 taucht im ganzen Mitschnitt nicht auf; er wurde nie aufgesetzt.
 
 Der Grund stand in `usb.fi` in vier Zeilen:
@@ -111,7 +111,7 @@ des Treibers (`0x50000..0x58000`: Ringe, Zusammenhänge, Endpunkttafel)
 ist einmal da; zwei Regler gleichzeitig hieße, ihn zu verdoppeln und
 jeden Zugriff reglerrelativ zu machen — eine eigene Runde.
 
-Für Justin heißt das konkret: **Tastatur und Maus müssen am selben
+Für the Boss heißt das konkret: **Tastatur und Maus müssen am selben
 Regler stecken.** Tun sie das (wie auf seinem Foto: beide an hc1),
 gewinnt dieser Regler jetzt zuverlässig. Steckt die Tastatur an hc0 und
 die Maus an hc1, gewinnt der mit mehr Punkten und das andere Gerät
@@ -123,7 +123,7 @@ notfalls umstecken kann.
 
 ## 3. `ctx=64` WAR NIE GETESTET
 
-Justins hc1 meldet `ctx=64`, QEMU meldet überall `ctx=32`. In
+the Boss's hc1 meldet `ctx=64`, QEMU meldet überall `ctx=32`. In
 `xhci.fi` stand:
 
 ```
@@ -139,7 +139,7 @@ mitten im ersten; ab dem dritten wären die Übertragungsringe
 Der Abstand ist jetzt gerechnet (`32 * ctx_size`), und `max_slot` sagt,
 wie viele Steckplätze in den Bereich passen: vier bei 32 Oktett, **zwei**
 bei 64. Ein drittes Gerät an einem `ctx=64`-Regler wird jetzt abgelehnt,
-statt Speicher zu zerstören. Justin hat dort zwei.
+statt Speicher zu zerstören. the Boss hat dort zwei.
 
 Das ist ein **latenter** Fehler, keiner, der sein Bild erklärt — aber er
 wäre beim nächsten Gerät zugeschlagen.
@@ -160,7 +160,7 @@ taskbar: STEHT x=0 y=1384 w=3440 h=56
 
 Und im Bildschirmfoto nachgemessen: die Leiste weicht in Zeile 1410 nur
 von x=0 bis **x=127** vom Hintergrund ab. Der Rest ist Hintergrund.
-Justin sieht das als „unten ist nichts" — 128 Punkte ganz links unten
+the Boss sieht das als „unten ist nichts" — 128 Punkte ganz links unten
 auf einem Ultrawide übersieht man.
 
 Der Grund stand in `wm.resize_win`:
@@ -188,7 +188,7 @@ Spalten**. In 28 Spalten passt weder „Terminal -- sh" in die Titelzeile
 noch „K10 WINDOW SERVER 0123 …" in eine Zeile. Der Titel wird **mittig**
 gesetzt, ist breiter als das Fenster und ragt links hinaus — und links
 abgeschnitten liest man das **Ende**: „al -- sh". Genau das steht auf
-Justins Foto.
+the Boss's Foto.
 
 **Behoben:** das Fenster wächst mit derselben Zahl wie alles andere an
 dieser Oberfläche (`wm.uisc`), und es bleibt in jedem Fall ganz auf dem
@@ -199,7 +199,7 @@ Schirm. Nachher: `wm: term win=0 cols=56 rows=20`.
 Die Bitmaske stimmt. Aus dem echten Bildschirmfoto (3440x1440)
 geschnitten war der Zeiger **8 mal 15 Bildpunkte** groß. Auf einem
 34-Zoll-Ultrawide ist das ein Fleck, und als „einzelner weisser Fleck"
-hat Justin ihn beschrieben.
+hat the Boss ihn beschrieben.
 
 Titelleiste, Rand und Schrift wachsen seit Runde SCHIRM mit
 `uisc(state)`; der Zeiger war das einzige Stück Oberfläche, das es nicht
@@ -254,7 +254,7 @@ Bild bei jedem Lauf neu aus und legt es nach `docs/shots/hidpunkte/`.
 
 ## 5. DIE MESSLEISTE — DIAGNOSE, DIE AN NICHTS HÄNGT
 
-Der Eingabepuls stand bisher **im Terminalfenster**. Auf Justins Brett
+Der Eingabepuls stand bisher **im Terminalfenster**. Auf the Boss's Brett
 war ausgerechnet dieses Fenster zu schmal und links abgeschnitten: die
 Diagnose war da, wo man sie am wenigsten lesen konnte.
 
@@ -328,7 +328,7 @@ fasst die Bildschirmgröße an; der Läufer gehört einer eigenen.
 
 ## 7. WAS DIESE RUNDE NICHT ERREICHT HAT
 
-* **Kein Beweis auf Justins Blech.** Alles hier ist in QEMU gemessen,
+* **Kein Beweis auf the Boss's Blech.** Alles hier ist in QEMU gemessen,
   mit einer nachgestellten Aufstellung. Ob es auf `1022:43d5` und
   `1022:149c` greift, sagt erst sein nächstes Foto.
 * **Zwei Regler gleichzeitig** gibt es weiterhin nicht (Abschnitt 2).
@@ -337,7 +337,7 @@ fasst die Bildschirmgröße an; der Läufer gehört einer eigenen.
 * **`taskbar: icons=0`** — die Symbolliste ist auch auf 3440x1440 leer.
   Die Leiste ist jetzt sichtbar und trägt ihre Knöpfe, aber die Symbole
   fehlen weiterhin. Das gehört einer eigenen Runde.
-* **Justins genaue Auflösung ist unbekannt.** Gemessen wurde 3440x1440,
+* **the Boss's genaue Auflösung ist unbekannt.** Gemessen wurde 3440x1440,
   weil das die verbreitetste Ultrawide-Größe ist. Meldet sein Schirm
   etwas anderes, kann die Zahl in `fb: … skala x` abweichen — die
   Fehlerursachen (Puffer, feste Bildpunkte, unskalierter Zeiger) hängen

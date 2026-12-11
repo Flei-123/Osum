@@ -5,6 +5,7 @@
 #include <osum/osum_if.h>
 
 #define LKPI_REAL_EPOCH_SECONDS 1767225600ULL
+#define LKPI_CLOCK_STALL_READS 10000UL
 
 volatile unsigned long jiffies;
 u64 jiffies_64;
@@ -37,6 +38,21 @@ u64 lkpi_time_ns(void)
 	return real > virt ? real : virt;
 }
 
+static void wait_real_ns(u64 ns)
+{
+	u64 start = k_clock_ns();
+	u64 last = start;
+	unsigned long stalled = 0;
+
+	while (last - start < ns && stalled < LKPI_CLOCK_STALL_READS) {
+		u64 now = k_clock_ns();
+
+		stalled = now == last ? stalled + 1 : 0;
+		last = now;
+		__asm__ volatile("pause" ::: "memory");
+	}
+}
+
 void lkpi_time_advance_ns(u64 ns, bool sleeping)
 {
 	u64 virt = virtual_ns();
@@ -50,11 +66,13 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping)
 	total = sub_tick_ns + (target - virt);
 	ticks = total / LKPI_NS_PER_JIFFY;
 	sub_tick_ns = total % LKPI_NS_PER_JIFFY;
-	if (!ticks || advancing)
+	if (!ticks)
 		return;
-	advancing = true;
 	jiffies += ticks;
 	jiffies_64 = jiffies;
+	if (advancing)
+		return;
+	advancing = true;
 	lkpi_timers_run(jiffies);
 	if (sleeping)
 		lkpi_work_run();
@@ -63,33 +81,61 @@ void lkpi_time_advance_ns(u64 ns, bool sleeping)
 
 void lkpi_time_sleep_ns(u64 ns)
 {
+	wait_real_ns(ns);
 	lkpi_time_advance_ns(ns, true);
 }
 
 void lkpi_time_tick(void)
 {
-	lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);
+	lkpi_time_advance_ns(0, true);
+	lkpi_work_run();
+}
+
+static void delay_ns(u64 ns)
+{
+	wait_real_ns(ns);
+	lkpi_time_advance_ns(ns, false);
 }
 
 void udelay(unsigned long usecs)
 {
-	lkpi_time_advance_ns((u64)usecs * NSEC_PER_USEC, false);
+	delay_ns((u64)usecs * NSEC_PER_USEC);
 }
 
 void mdelay(unsigned long msecs)
 {
-	lkpi_time_advance_ns((u64)msecs * NSEC_PER_MSEC, false);
+	delay_ns((u64)msecs * NSEC_PER_MSEC);
+}
+
+static void service_enabled_irq(void)
+{
+	if (lkpi_irq_poll_active())
+		lkpi_napi_run();
+}
+
+static void sleep_servicing_irq(u64 ns)
+{
+	u64 slept = 0;
+
+	do {
+		u64 slice = ns - slept < LKPI_NS_PER_JIFFY ? ns - slept : LKPI_NS_PER_JIFFY;
+
+		service_enabled_irq();
+		lkpi_time_sleep_ns(slice);
+		slept += slice;
+	} while (slept < ns);
+	service_enabled_irq();
 }
 
 void msleep(unsigned int msecs)
 {
-	lkpi_time_sleep_ns((u64)msecs * NSEC_PER_MSEC);
+	sleep_servicing_irq((u64)msecs * NSEC_PER_MSEC);
 }
 
 void usleep_range(unsigned long min, unsigned long max)
 {
 	(void)max;
-	lkpi_time_sleep_ns((u64)min * NSEC_PER_USEC);
+	sleep_servicing_irq((u64)min * NSEC_PER_USEC);
 }
 
 unsigned long round_jiffies(unsigned long j)

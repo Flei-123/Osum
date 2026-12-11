@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fui.textbuf
+import fuiapp.hostkey
+import fuiscene.fsbase
+import fuiscene.fscore
+import libc.text
+
+const MULTI_CLICK_MS: u64 = 500
+
+const CLICKS_WORD: u64 = 2
+
+const CLICKS_LINE: u64 = 3
+
+const KEY_SELECT_ALL: u64 = 1
+
+fn load(slot: u64) -> textbuf.TextBuf {
+    var tb: textbuf.TextBuf = textbuf.tb_new()
+    textbuf.tb_init(&tb, fscore.ebuf(slot), fsbase.ENTRY_CAP as usize)
+    textbuf.tb_set_len(&tb, text.length(fscore.ebuf(slot)) as usize)
+    textbuf.tb_set_range(&tb, fsbase.S.s_ecar[(slot) as usize], fsbase.S.s_eanc[(slot) as usize])
+    return tb
+}
+
+fn store(slot: u64, tb: *mut textbuf.TextBuf) {
+    let len: usize = textbuf.tb_len(tb)
+    if len < fsbase.ENTRY_CAP as usize {
+        __mmio_write8((fscore.ebuf(slot) + len as u64) as *mut u8, 0 as u8)
+    }
+    fsbase.S.s_ecar[(slot) as usize] = textbuf.tb_caret(tb)
+    fsbase.S.s_eanc[(slot) as usize] = textbuf.tb_anchor(tb)
+    fscore.touch()
+}
+
+fn has_selection(slot: u64) -> bool {
+    return fsbase.S.s_ecar[(slot) as usize] != fsbase.S.s_eanc[(slot) as usize]
+}
+
+fn collapse(slot: u64) {
+    fsbase.S.s_eanc[(slot) as usize] = fsbase.S.s_ecar[(slot) as usize]
+}
+
+fn delete_selection(slot: u64) -> bool {
+    var tb: textbuf.TextBuf = load(slot)
+    let done: bool = textbuf.tb_delete_sel(&tb)
+    store(slot, &tb)
+    return done
+}
+
+fn copy_selection(slot: u64, dst: u64, cap: usize) -> usize {
+    var tb: textbuf.TextBuf = load(slot)
+    return textbuf.tb_copy(&tb, dst, cap)
+}
+
+fn move_caret(slot: u64, key: u64, extend: bool) {
+    var tb: textbuf.TextBuf = load(slot)
+    if key == hostkey.KEY_LEFT {
+        textbuf.tb_left(&tb, extend)
+    } else if key == hostkey.KEY_RIGHT {
+        textbuf.tb_right(&tb, extend)
+    } else if key == hostkey.KEY_HOME {
+        textbuf.tb_home(&tb, extend)
+    } else {
+        textbuf.tb_end(&tb, extend)
+    }
+    store(slot, &tb)
+}
+
+fn is_caret_key(key: u64) -> bool {
+    return key == hostkey.KEY_LEFT || key == hostkey.KEY_RIGHT || key == hostkey.KEY_HOME || key == hostkey.KEY_END
+}
+
+fn is_delete_key(key: u64) -> bool {
+    return key == hostkey.KEY_BS || key == 127 || key == hostkey.KEY_DEL
+}
+
+fn key(slot: u64, key: u64, shift: bool) -> bool {
+    if key == KEY_SELECT_ALL {
+        var tb: textbuf.TextBuf = load(slot)
+        textbuf.tb_select_all(&tb)
+        store(slot, &tb)
+        return true
+    }
+    if is_caret_key(key) {
+        move_caret(slot, key, shift)
+        return true
+    }
+    if !has_selection(slot) {
+        return false
+    }
+    let _d: bool = delete_selection(slot)
+    return is_delete_key(key)
+}
+
+fn press(slot: u64, pos: u64, now: u64) {
+    var tb: textbuf.TextBuf = load(slot)
+    var clicks: u64 = 1
+    if fsbase.S.s_eclk_slot == slot && now - fsbase.S.s_eclk_at < MULTI_CLICK_MS {
+        clicks = fsbase.S.s_eclk_n + 1
+    }
+    if clicks > CLICKS_LINE {
+        clicks = 1
+    }
+    fsbase.S.s_eclk_slot = slot
+    fsbase.S.s_eclk_at = now
+    fsbase.S.s_eclk_n = clicks
+    if clicks == CLICKS_LINE {
+        textbuf.tb_select_all(&tb)
+    } else if clicks == CLICKS_WORD {
+        textbuf.tb_select_word(&tb, pos as usize)
+    } else {
+        textbuf.tb_set_range(&tb, pos as usize, pos as usize)
+    }
+    store(slot, &tb)
+    fsbase.S.s_edrag = slot
+}
+
+fn drag(pos: u64) {
+    let slot: u64 = fsbase.S.s_edrag
+    if slot == fsbase.NO_SLOT {
+        return
+    }
+    fsbase.S.s_ecar[(slot) as usize] = pos as usize
+    fscore.touch()
+}
+
+fn release() {
+    fsbase.S.s_edrag = fsbase.NO_SLOT
+}

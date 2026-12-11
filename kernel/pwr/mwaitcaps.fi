@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+export { usable, deepest_state, hint_of_state, park }
+
+const MONITOR_ECX_BIT: u64 = 8
+const NIBBLE_BITS: u64 = 4
+const NIBBLE_MASK: u64 = 15
+const MAX_NIBBLE: u64 = 7
+const MWAIT_LEAF: u64 = 5
+const FEATURE_LEAF: u64 = 1
+const LOW_32: u64 = 4294967295
+
+static mut park_line: [u64; 16] = [0 as u64; 16]
+
+fn cpuid_ecx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rcx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & LOW_32
+}
+
+fn cpuid_edx(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rdx\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & LOW_32
+}
+
+fn usable() -> bool {
+    return (cpuid_ecx(FEATURE_LEAF) & MONITOR_ECX_BIT) != 0
+}
+
+fn deepest_state() -> u64 {
+    let sub: u64 = cpuid_edx(MWAIT_LEAF)
+    var deepest: u64 = 1
+    var k: u64 = 1
+    while k <= MAX_NIBBLE {
+        if ((sub >> (k * NIBBLE_BITS)) & NIBBLE_MASK) != 0 {
+            deepest = k
+        }
+        k = k + 1
+    }
+    return deepest
+}
+
+fn hint_of_state(state_number: u64) -> u64 {
+    if state_number < 1 {
+        return 0
+    }
+    return (state_number - 1) << NIBBLE_BITS
+}
+
+fn park() {
+    if usable() {
+        let hint: u64 = hint_of_state(deepest_state())
+        let line: u64 = (&park_line[0]) as u64
+        asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0, clobber("memory"))
+        asm("mwait", in("rax") hint, in("rcx") 0)
+        return
+    }
+    asm("hlt")
+}

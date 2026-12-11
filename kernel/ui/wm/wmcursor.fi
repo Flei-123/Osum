@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-import gfx.cursor
+import cursor
 import gfx.fb
 import lib.kstate
+import lib.modes.words_wm
 import serial
-import drv.gpu.vgpu
-import drv.gpu.vmsvga
+import drv.gpu.vgpu.vgpu
+import drv.gpu.vmsvga.vmsvga
+import drv.gpu.intel.igcursor
+import ui.wm.wmcurimg
 import ui.wm.wmbase
 import ui.wm.wmgate
 import ui.wm.wmgeom
@@ -41,6 +44,9 @@ fn set_cursor(state: u64, on: bool) {
         wmlayout.ss(state, wmlayout.S_CURON, 1)
     } else {
         wmlayout.ss(state, wmlayout.S_CURON, 0)
+        if igcursor.active() {
+            igcursor.hide()
+        }
     }
 }
 
@@ -55,11 +61,11 @@ fn cur_h(state: u64) -> u64 {
 }
 
 fn cur_ox(state: u64) -> u64 {
-    return cursor.griff_x(wmlayout.gs(state, wmlayout.S_SHAPE), cur_w(state))
+    return cursor.hotspot_x(wmlayout.gs(state, wmlayout.S_SHAPE), cur_w(state))
 }
 
 fn cur_oy(state: u64) -> u64 {
-    return cursor.griff_y(wmlayout.gs(state, wmlayout.S_SHAPE), cur_h(state))
+    return cursor.hotspot_y(wmlayout.gs(state, wmlayout.S_SHAPE), cur_h(state))
 }
 
 fn cursor_row(r: u64, fuell: bool) -> u64 {
@@ -97,7 +103,7 @@ fn shape(state: u64) -> u64 {
 }
 
 fn shape_intern(state: u64, s: u64) {
-    if s >= cursor.FORMEN || !wmbase.ready(state) {
+    if s >= cursor.SHAPE_COUNT || !wmbase.ready(state) {
         return
     }
     if wmlayout.gs(state, wmlayout.S_SHAPE) == s {
@@ -124,7 +130,7 @@ fn shape_intern(state: u64, s: u64) {
 fn margin_cursor(state: u64, i: u64, x: i64, y: i64) {
 
     if fb.noshapes_an(state) {
-        shape_intern(state, cursor.F_PFEIL)
+        shape_intern(state, cursor.F_ARROW)
         return
     }
     if wmlayout.gs(state, wmlayout.S_SIZING) != 0 {
@@ -147,7 +153,7 @@ fn margin_cursor(state: u64, i: u64, x: i64, y: i64) {
         }
         return
     }
-    var will: u64 = cursor.F_PFEIL
+    var will: u64 = cursor.F_ARROW
     if i < wmbase.MAX_WIN && wmbase.valid(state, i) {
 
         let cx: i64 = x - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
@@ -159,8 +165,8 @@ fn margin_cursor(state: u64, i: u64, x: i64, y: i64) {
                 will = cursor.F_TEXT
             } else {
                 will = wmlayout.wg(state, i, wmlayout.W_CURSOR)
-                if will >= cursor.FORMEN {
-                    will = cursor.F_PFEIL
+                if will >= cursor.SHAPE_COUNT {
+                    will = cursor.F_ARROW
                 }
             }
         }
@@ -224,7 +230,7 @@ fn grip_mask(state: u64, i: u64, local_x: i64, local_y: i64) -> u64 {
 }
 
 fn set_shape(state: u64, s: u64) {
-    if s >= cursor.FORMEN || !wmbase.ready(state) {
+    if s >= cursor.SHAPE_COUNT || !wmbase.ready(state) {
         return
     }
     wmlayout.ss(state, wmlayout.S_SHAPE_APP, s)
@@ -241,18 +247,31 @@ fn set_shape(state: u64, s: u64) {
     margin_cursor(state, i, mx, my)
 }
 
+fn damage_soft_cursor(state: u64) {
+    let gx: u64 = cur_ox(state)
+    let gy: u64 = cur_oy(state)
+    let gw: u64 = cur_w(state)
+    let cx: u64 = wmlayout.gs(state, wmlayout.S_CURX)
+    let cy: u64 = wmlayout.gs(state, wmlayout.S_CURY)
+    wmbase.damage_ex(state, cx as i64 - gx as i64, cy as i64 - gy as i64,
+        (cx + gw) as i64 - gx as i64, (cy + gw) as i64 - gy as i64, wmbase.BT_ALL)
+}
+
 fn hwcur_moeglich(state: u64) -> bool {
-    if kstate.mode_on(state, kstate.M_NOHWCUR) {
+    if kstate.mode_on(state, words_wm.M_NOHWCUR) {
         return false
     }
-    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state)
+    return vgpu.cursor_usable(state) || vmsvga.cursor_ready(state) || igcursor.usable()
 }
 
 fn hw_an(state: u64) -> bool {
     if vgpu.cursor_usable(state) {
         return vgpu.cursor_an(state)
     }
-    return vmsvga.cursor_an(state)
+    if vmsvga.cursor_ready(state) {
+        return vmsvga.cursor_an(state)
+    }
+    return igcursor.active()
 }
 
 fn hw_show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: u64) {
@@ -260,7 +279,22 @@ fn hw_show(state: u64, form: u64, g: u64, x: u64, y: u64, hx: u64, hy: u64, rq: 
         let _a: bool = vgpu.cursor_displayed(state, form, g, x, y, hx, hy, rq)
         return
     }
-    let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
+    if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_show(state, form, g, x, y, hx, hy, rq)
+        return
+    }
+    if igcursor.usable() {
+        let key: u64 = (form + 1) | (g << 8) | (rq << 16)
+        if igcursor.shape_key() != key {
+            wmcurimg.fill_argb64(igcursor.buf_va(), form, g, rq)
+            igcursor.set_shape_key(key)
+        }
+        let rhx: u64 = cursor.rot_hot_x(g, rq, hx, hy)
+        let rhy: u64 = cursor.rot_hot_y(g, rq, hx, hy)
+        if !igcursor.show(state, x, y, rhx, rhy) {
+            damage_soft_cursor(state)
+        }
+    }
 }
 
 fn hw_bewegen(state: u64, x: u64, y: u64) {
@@ -268,7 +302,15 @@ fn hw_bewegen(state: u64, x: u64, y: u64) {
         let _a: bool = vgpu.cursor_bewegen(state, x, y)
         return
     }
-    let _b: bool = vmsvga.cursor_bewegen(state, x, y)
+    if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_bewegen(state, x, y)
+        return
+    }
+    if igcursor.usable() {
+        if !igcursor.move_to(state, x, y) {
+            damage_soft_cursor(state)
+        }
+    }
 }
 
 fn hwcur_an(state: u64) -> bool {
@@ -303,6 +345,20 @@ fn hwcur_bewegen(state: u64) {
     hw_bewegen(state, x, y)
 }
 
+// Table page header word 10 for `wmd` (kernel/user/wmd/wmd_pointer.fi): bit 0 = the kernel paints the arrow into the picture itself,
+// bits 8..15 shape, 16..23 size in pixels, 32..39 hot spot x, 40..47 hot spot y. Same condition as the paint call in `compose_one`.
+fn table_word(state: u64) -> u64 {
+    if wmlayout.gs(state, wmlayout.S_CURON) == 0 || hwcur_an(state) {
+        return 0
+    }
+    return 1 | (shape(state) << 8) | (cur_w(state) << 16) | (cur_ox(state) << 32) | (cur_oy(state) << 40)
+}
+
+// Header word 11: the pointer position the word above belongs to (x low, y high).
+fn table_pos(state: u64) -> u64 {
+    return wmlayout.gs(state, wmlayout.S_CURX) | (wmlayout.gs(state, wmlayout.S_CURY) << 32)
+}
+
 fn paint_cursor(state: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
 
     let form: u64 = wmlayout.gs(state, wmlayout.S_SHAPE)
@@ -321,7 +377,7 @@ fn paint_cursor(state: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
             while c < g {
                 let pxx: i64 = mx + c as i64
                 if pxx >= cx0 as i64 && pxx < cx1 as i64 && pxx >= 0 {
-                    let v: u64 = cursor.deck(g, c, r)
+                    let v: u64 = cursor.cover(g, c, r)
                     if v != 0 {
                         let ak: u64 = (v >> 16) & 255
                         let ar: u64 = (v >> 8) & 255

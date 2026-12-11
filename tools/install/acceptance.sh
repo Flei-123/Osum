@@ -166,8 +166,10 @@ grep -qi 'BOOTX64' "$OUT/esp.txt" && ok "the bootloader is on the EFI partition"
 mdir -i "$ZIEL@@1048576" :: > "$OUT/esp2.txt" 2>&1
 grep -qi 'osum' "$OUT/esp2.txt" && ok "the kernel is on the EFI partition" \
     || bad "no kernel on the EFI partition"
-grep -qi 'limine' "$OUT/esp2.txt" && ok "the startup file is next to it" \
-    || bad "no limine.conf"
+grep -qi 'osboot' "$OUT/esp2.txt" && ok "the boot menu is next to it" \
+    || bad "no osboot.cfg"
+grep -qi 'limine' "$OUT/esp2.txt" && bad "a Limine file is on the EFI partition" \
+    || ok "no Limine file on the EFI partition"
 
 # ==================================================================
 titel "5. VON DER PLATTE starten -- ohne Stick, ohne Modul"
@@ -215,25 +217,10 @@ platte_lauf() { # <name> <skript> <limit>
         wait "$qp" 2>/dev/null
         return $?
     fi
-    {
-        echo "timeout: 0"
-        echo "verbose: yes"
-        echo
-        echo "/${BRAND_PRODUCT}"
-        echo "    protocol: multiboot1"
-        echo "    path: boot():/osum.mb"
-        if [ -n "$skript" ]; then
-            #
-            #     osum: pid1 init
-            #     init: target=grafik
-            #     init: herunterfahren
-            #
-            echo "    cmdline: osum vfs nokbd nosched noproc nofs noring3 initsh script=$skript"
-        else
-            echo "    cmdline: osum vfs nokbd nosched noproc nofs noring3"
-        fi
-    } > "$OUT/$name.conf"
-    mcopy -o -i "$ZIEL@@1048576" "$OUT/$name.conf" ::/limine.conf 2>/dev/null \
+    local line="osum vfs nokbd nosched noproc nofs noring3"
+    [ -n "$skript" ] && line="$line initsh script=$skript"
+    printf 'timeout 0\n\nentry %s\nkernel /osum.mb\ncmdline %s\n' "$BRAND_PRODUCT" "$line" > "$OUT/$name.cfg"
+    mcopy -o -i "$ZIEL@@1048576" "$OUT/$name.cfg" ::/osboot.cfg 2>/dev/null \
         || { echo "mcopy failed"; return 9; }
     disk_boot_args
     local args=(-machine pc -cpu max -m 512 -display none -no-reboot
@@ -286,11 +273,11 @@ grep -qa 'from module' "$OUT/start.txt" \
     && bad "it ran through a boot module after all -- then nothing is proven" \
     || ok "GEGENPROBE: 'from module' kommt nicht vor -- es war kein Stick im Spiel"
 
-# the installer's own limine.conf, kept for step 7c (the next steps overwrite it with scripts)
-mcopy -i "$ZIEL@@1048576" ::/limine.conf "$OUT/inst-limine.conf" 2>/dev/null
-# r1247: the installer must write `default_entry: 1` (selfupdate: ab.esp_flip / osupdate need the line to arm slot B)
-grep -aq '^default_entry: 1' "$OUT/inst-limine.conf" && ok "installed limine.conf carries default_entry: 1 (update-ready)" \
-    || bad "installed limine.conf has no default_entry line"
+# the installer's own osboot.cfg, kept for step 7c (the next steps overwrite it with scripts)
+mcopy -i "$ZIEL@@1048576" ::/osboot.cfg "$OUT/inst-osboot.cfg" 2>/dev/null
+# r1247: the installer must write `default 1` (selfupdate: ab.esp_flip / osupdate need the line to arm slot B)
+grep -aq '^default 1' "$OUT/inst-osboot.cfg" && ok "installed osboot.cfg carries default 1 (update-ready)" \
+    || bad "installed osboot.cfg has no default line"
 
 # ==================================================================
 titel "6. eine Datei anlegen -- auf der Platte"
@@ -397,7 +384,7 @@ login_lauf() { # name keys...
     rm -f "$ser" "$msock"
     cp -f /usr/share/OVMF/OVMF_VARS.fd "$vars" 2>/dev/null || true
     # the file the INSTALLER wrote (saved after step 5, before the script runs overwrote it)
-    mcopy -o -i "$ZIEL@@1048576" "$OUT/inst-limine.conf" ::/limine.conf 2>/dev/null || true
+    mcopy -o -i "$ZIEL@@1048576" "$OUT/inst-osboot.cfg" ::/osboot.cfg 2>/dev/null || true
     disk_boot_args
     local a=(-machine pc -cpu max -m 512 -display none -no-reboot
         -drive "if=pflash,format=raw,unit=0,readonly=on,file=$OVMF"

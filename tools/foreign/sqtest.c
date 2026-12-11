@@ -12,7 +12,7 @@ int main(void){
     printf("db open ok\n");
     const char *sql =
       "CREATE TABLE leute(id INTEGER PRIMARY KEY, name TEXT, ort TEXT);"
-      "INSERT INTO leute(name,ort) VALUES('Justin','Polling');"
+      "INSERT INTO leute(name,ort) VALUES('Tester','Polling');"
       "INSERT INTO leute(name,ort) VALUES('Osum','Mieming');"
       "INSERT INTO leute(name,ort) VALUES('Firn','Tirol');";
     rc = sqlite3_exec(db, sql, 0,0,&err);

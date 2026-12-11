@@ -3,17 +3,23 @@ profile kernel
 
 import serial
 import lib.kstate
+import lib.modes.words_intelgpu
 import bus.pci
 import bus.drvreg
 import gpu.intel.ids
+import gpu.intel.dispmap
+import gpu.intel.nativepolicy
 import gpu.intel.aux
 import gpu.intel.edid
 import gpu.intel.mode
 import gfx.vmode
 import drv.gpu.intel.mmio
+import drv.gpu.intel.igcrumb
+import drv.gpu.intel.igrc6
+import gpu.intel.steps
 
 export {
-    stage, wanted, flip_wanted, blit_wanted, edid_wanted, result, device_id, gen_x10, bdf_of, bar0_phys, bar2_phys, edid_status, edid_aux_error,
+    stage, wanted, flip_wanted, back_wanted, native_default, forced_off, blit_wanted, edid_wanted, result, device_id, gen_x10, bdf_of, bar0_phys, bar2_phys, edid_status, edid_aux_error,
     dpcd_ptr, edid_ptr, DPCD_BYTES, EDID_BYTES, R_OFF, R_NODEV, R_BADBAR, R_OK,
     ES_NONE, ES_OK, ES_AUX_FAIL, ES_BAD_BLOCK
 }
@@ -51,27 +57,53 @@ static mut g_edid: [u8; 128] = [0 as u8; 128]
 static mut s_bound: [u8; 20] = "intelgpu: bound id=\0"
 static mut s_gen: [u8; 6] = " gen=\0"
 static mut s_bdf: [u8; 6] = " bdf=\0"
+static mut s_pipe: [u8; 7] = " pipe=\0"
 static mut s_nodev: [u8; 20] = "intelgpu: no device\0"
 static mut s_badbar: [u8; 19] = "intelgpu: bad bar0\0"
 static mut s_edid_ok: [u8; 18] = "intelgpu: edid ok\0"
 static mut s_edid_fail: [u8; 23] = "intelgpu: edid failed \0"
 static mut s_edid_bad: [u8; 19] = "intelgpu: edid bad\0"
 
+fn forced_off(ks: u64) -> bool {
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUOFF)
+}
+
+fn native_default(ks: u64) -> bool {
+    if forced_off(ks) {
+        return false
+    }
+    let i: u64 = find_supported(ks)
+    if i >= pci.MAX_DEV {
+        return false
+    }
+    return nativepolicy.default_on(pci.get(ks, i, pci.E_VENDOR), pci.get(ks, i, pci.E_DEVICE))
+}
+
 fn blit_wanted(ks: u64) -> bool {
-    return kstate.mode_on(ks, kstate.M_INTELGPUBLIT)
+    if forced_off(ks) || !kstate.mode_on(ks, words_intelgpu.M_INTELGPUBLIT) {
+        return false
+    }
+    return g_gen == ids.GEN_NONE || nativepolicy.may_drive_engines(g_gen)
+}
+
+fn back_wanted(ks: u64) -> bool {
+    return !forced_off(ks) && (kstate.mode_on(ks, words_intelgpu.M_INTELGPUBACK) || native_default(ks))
 }
 
 fn flip_wanted(ks: u64) -> bool {
-    return kstate.mode_on(ks, kstate.M_INTELGPUFLIP) || kstate.mode_on(ks, kstate.M_INTELGPUBACK) || blit_wanted(ks)
+    return !forced_off(ks) && (kstate.mode_on(ks, words_intelgpu.M_INTELGPUFLIP) || back_wanted(ks) || blit_wanted(ks))
 }
 
 fn wanted(ks: u64) -> bool {
-    return kstate.mode_on(ks, kstate.M_INTELGPU) || kstate.mode_on(ks, kstate.M_INTELGPUEDID)
-        || flip_wanted(ks) || kstate.mode_on(ks, kstate.M_INTELGPUMODE)
+    if forced_off(ks) {
+        return false
+    }
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPU) || kstate.mode_on(ks, words_intelgpu.M_INTELGPUEDID)
+        || flip_wanted(ks) || kstate.mode_on(ks, words_intelgpu.M_INTELGPUMODE)
 }
 
 fn edid_wanted(ks: u64) -> bool {
-    return kstate.mode_on(ks, kstate.M_INTELGPUEDID)
+    return kstate.mode_on(ks, words_intelgpu.M_INTELGPUEDID)
 }
 
 fn result() -> u64 {
@@ -114,14 +146,14 @@ fn edid_ptr() -> u64 {
     return (&g_edid[0]) as u64
 }
 
-fn find_gen9(ks: u64) -> u64 {
+fn find_supported(ks: u64) -> u64 {
     var nth: u64 = 0
     while nth < MAX_NTH {
         let i: u64 = drvreg.find(ks, drvreg.D_INTEL_GPU, nth)
         if i >= pci.MAX_DEV {
             return pci.MAX_DEV
         }
-        if ids.is_gen9(pci.get(ks, i, pci.E_VENDOR), pci.get(ks, i, pci.E_DEVICE)) {
+        if ids.is_supported(pci.get(ks, i, pci.E_VENDOR), pci.get(ks, i, pci.E_DEVICE)) {
             return i
         }
         nth = nth + 1
@@ -129,8 +161,16 @@ fn find_gen9(ks: u64) -> u64 {
     return pci.MAX_DEV
 }
 
+fn select_display() {
+    if g_gen < ids.GEN_ICL {
+        dispmap.select_gen9()
+        return
+    }
+    dispmap.select_pipe(dispmap.find_active_pipe(mmio.rd))
+}
+
 fn bind(ks: u64) -> u64 {
-    let i: u64 = find_gen9(ks)
+    let i: u64 = find_supported(ks)
     if i >= pci.MAX_DEV {
         return R_NODEV
     }
@@ -147,6 +187,7 @@ fn bind(ks: u64) -> u64 {
     if !mmio.attach(ks, g_bar0) {
         return R_BADBAR
     }
+    select_display()
     if !pci.bar_is_io(ks, i, BAR_APERTURE) {
         g_bar2 = pci.bar(ks, i, BAR_APERTURE) & BAR_ADDR_MASK
     }
@@ -163,6 +204,8 @@ fn say_bound() {
     serial.dec(g_gen)
     serial.puts((&s_bdf[0]) as u64)
     serial.hex(g_bdf)
+    serial.puts((&s_pipe[0]) as u64)
+    serial.dec(dispmap.pipe())
     serial.nl()
 }
 
@@ -197,6 +240,7 @@ fn stage(ks: u64) {
     if !wanted(ks) {
         return
     }
+    igcrumb.step(ks, steps.S_BIND)
     g_result = bind(ks)
     if g_result == R_NODEV {
         say((&s_nodev[0]) as u64)
@@ -208,7 +252,9 @@ fn stage(ks: u64) {
     }
     drvreg.mark_ok(drvreg.D_INTEL_GPU)
     say_bound()
+    igrc6.run(ks, g_gen)
     if edid_wanted(ks) {
+        igcrumb.step(ks, steps.S_EDID)
         read_edid()
         if g_edid_status == ES_OK && !vmode.boot_edid_given(ks) {
             if vmode.edid_give(ks, edid_ptr()) {

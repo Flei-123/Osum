@@ -144,7 +144,8 @@ export {
     SUITE_AES128GCM, SUITE_CHACHA20,
     // round ASYNC -- non-blocking mode (see N1..N4 below)
     tls_set_nonblocking, tls_handshake_step, tls_flush, tls_out_pending,
-    tls_is_nonblocking, tls_closed, tls_note_error,
+    tls_is_nonblocking, tls_closed, tls_note_error, tls_read_noted,
+    tls_set_verify_peer,
     tls_key_update, tls_set_key_update, tls_set_rekey_after, tls_rekeys_out,
     tls_rekeys_in,
     SUITE12_ECDSA_AES128GCM, SUITE12_ECDSA_AES256GCM, SUITE12_RSA_AES128GCM,
@@ -291,6 +292,9 @@ struct Tls {
     peer_pub_len: usize,
     reneg_ok: bool, // renegotiation_info seen in the ServerHello
     require_ems: bool, // refuse a TLS 1.2 server that does not echo the extension
+    // ---- memory transport (EAP-PEAP/TTLS carry TLS records inside EAP, no socket)
+    mem: bool, // records come from `tls_feed` and leave through `tls_take_out`
+    verify_peer: bool, // false = chain verdict is recorded but does not stop the handshake
 }
 
 fn tls_new() -> Tls {
@@ -316,7 +320,7 @@ fn tls_new() -> Tls {
         max_ver: 772 as u32, v12: false, rx12: false, tx12: false, ems: false,
         prf: prf12.PRF_SHA256, crandom: [0; 32], srandom: [0; 32], csid: [0; 32],
         master: [0; 48], peer_pub: [0; 65], peer_pub_len: 0, reneg_ok: false,
-        require_ems: false }
+        require_ems: false, mem: false, verify_peer: true }
 }
 
 // 772 (the default: offer TLS 1.3 and 1.2) or 771 (offer 1.2 only). Before
@@ -350,6 +354,14 @@ fn tls_ems(t: *mut Tls) -> bool {
 // `tls_handshake`.
 fn tls_require_ems(t: *mut Tls, on: bool) {
     (*t).require_ems = on
+}
+
+// false = do not stop on a failed chain verdict (EAP "do not validate"); the
+// CertificateVerify / ServerKeyExchange signature is still checked against the leaf,
+// and a leaf that does not parse is still refused.
+// The verdict stays readable in `tls_verify_reason`. Before `tls_handshake`.
+fn tls_set_verify_peer(t: *mut Tls, on: bool) {
+    (*t).verify_peer = on
 }
 
 fn tls_init(t: *mut Tls, conn: *mut net.Conn, store: *mut x509.Store,
@@ -448,6 +460,11 @@ fn fill(t: *mut Tls, need: usize, err: *mut bool) -> bool {
             *err = true
             return false
         }
+        if (*t).mem {
+            // memory transport: only `tls_feed` adds octets, so a short buffer means "wait"
+            (*t).blocked = true
+            return false
+        }
         var k: usize = 0
         if (*t).nb {
             (*(*t).conn).err = 0
@@ -477,6 +494,9 @@ fn fill(t: *mut Tls, need: usize, err: *mut bool) -> bool {
 // Sends what is in `wbuf`; false only on a real error. EAGAIN leaves the
 // rest there for the next call (N2).
 fn flush_nb(t: *mut Tls) -> bool {
+    if (*t).mem {
+        return true // memory transport: the caller drains `wbuf` with `tls_take_out`
+    }
     while (*t).wpos < (*t).wbuf.len {
         (*(*t).conn).err = 0
         let k: usize = net.write((*t).conn, (*t).wbuf.ptr + (*t).wpos as u64,
@@ -1920,7 +1940,9 @@ fn check_chain(t: *mut Tls, certs: *mut [x509.Cert; 10], n: usize) -> bool {
     (*t).verify = x509.verify_chain((*t).store, certs, n,
         (&(*t).host[0]) as u64, (*t).hostlen, (*t).now, &res)
     (*t).chain_depth = res.depth
-    if (*t).verify != x509.V_OK {
+    // even "do not validate" needs a parsed leaf: its key checks the handshake signature
+    let enforce: bool = (*t).verify_peer || (*t).verify == x509.V_PARSE
+    if (*t).verify != x509.V_OK && enforce {
         send_alert(t, 2 as u32, 48 as u32) // unknown_ca
         return false
     }
@@ -2407,4 +2429,16 @@ fn tls_note_error(slot: *mut u32, e: TlsError) -> bool {
         *slot = tls_err_num(e)
     }
     return false
+}
+
+// `tls_read` for callers outside this module that cannot name `TlsError`:
+// 0 octets plus `*slot` as in `tls_note_error` (0 = WouldBlock / nothing yet).
+fn tls_read_noted(t: *mut Tls, out: u64, max: usize, slot: *mut u32) -> usize {
+    *slot = 0 as u32
+    return tls_read(t, out, max) catch |e| noted_zero(slot, e)
+}
+
+fn noted_zero(slot: *mut u32, e: TlsError) -> usize {
+    let _quiet: bool = tls_note_error(slot, e)
+    return 0
 }

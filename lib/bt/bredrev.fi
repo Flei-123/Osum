@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Classic (BR/EDR) HCI event parsers: connection, authentication, link key and SSP events.
+// Every `*_ok` checks the event code and the minimum parameter length; accessors assume a prior `*_ok`.
+import libc.octets
+import bt.hci
+
+export {
+    EV_CONN_COMPLETE, EV_CONN_REQUEST, EV_AUTH_COMPLETE, EV_REMOTE_NAME, EV_ENCRYPT_CHANGE, EV_LINK_KEY_REQUEST,
+    EV_LINK_KEY_NOTIFY, EV_IO_CAP_REQUEST, EV_IO_CAP_RESPONSE, EV_USER_CONFIRM_REQUEST, EV_SSP_COMPLETE,
+    LINK_SCO, LINK_ACL, KEY_COMBINATION,
+    conn_complete_ok, conn_complete_status, conn_complete_handle, conn_complete_addr, conn_complete_link_type,
+    conn_request_ok, conn_request_addr, conn_request_cod, conn_request_link_type,
+    auth_complete_ok, auth_complete_status, auth_complete_handle,
+    encrypt_change_ok, encrypt_change_status, encrypt_change_handle, encrypt_change_on,
+    remote_name_ok, remote_name_status, remote_name_addr, remote_name_text,
+    addr_event_ok, event_addr,
+    link_key_notify_ok, link_key_notify_key, link_key_notify_type,
+    io_cap_response_ok, io_cap_response_cap, io_cap_response_auth,
+    user_confirm_ok, user_confirm_value, ssp_complete_ok, ssp_complete_status
+}
+
+const EV_CONN_COMPLETE: u64 = 0x03
+const EV_CONN_REQUEST: u64 = 0x04
+const EV_AUTH_COMPLETE: u64 = 0x06
+const EV_REMOTE_NAME: u64 = 0x07
+const EV_ENCRYPT_CHANGE: u64 = 0x08
+const EV_LINK_KEY_REQUEST: u64 = 0x17
+const EV_LINK_KEY_NOTIFY: u64 = 0x18
+const EV_IO_CAP_REQUEST: u64 = 0x31
+const EV_IO_CAP_RESPONSE: u64 = 0x32
+const EV_USER_CONFIRM_REQUEST: u64 = 0x33
+const EV_SSP_COMPLETE: u64 = 0x36
+
+const LINK_SCO: u64 = 0
+const LINK_ACL: u64 = 1
+const KEY_COMBINATION: u64 = 0
+const HANDLE_MASK: u64 = 0x0FFF
+const PARAMS_AT: u64 = 2
+const ADDR_LEN: u64 = 6
+const NAME_FIELD: u64 = 248
+
+fn is_event(ev: u64, code: u64, min_plen: u64) -> bool {
+    return hci.event_code(ev) == code && hci.event_plen(ev) >= min_plen
+}
+
+fn conn_complete_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_CONN_COMPLETE, 11)
+}
+
+fn conn_complete_status(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT)
+}
+
+fn conn_complete_handle(ev: u64) -> u64 {
+    return octets.ld16(ev, PARAMS_AT + 1) & HANDLE_MASK
+}
+
+fn conn_complete_addr(ev: u64) -> u64 {
+    return ev + PARAMS_AT + 3
+}
+
+fn conn_complete_link_type(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT + 9)
+}
+
+fn conn_request_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_CONN_REQUEST, 10)
+}
+
+fn conn_request_addr(ev: u64) -> u64 {
+    return ev + PARAMS_AT
+}
+
+fn conn_request_cod(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT + 6) | (octets.ld8(ev, PARAMS_AT + 7) << 8) | (octets.ld8(ev, PARAMS_AT + 8) << 16)
+}
+
+fn conn_request_link_type(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT + 9)
+}
+
+fn auth_complete_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_AUTH_COMPLETE, 3)
+}
+
+fn auth_complete_status(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT)
+}
+
+fn auth_complete_handle(ev: u64) -> u64 {
+    return octets.ld16(ev, PARAMS_AT + 1) & HANDLE_MASK
+}
+
+fn encrypt_change_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_ENCRYPT_CHANGE, 4)
+}
+
+fn encrypt_change_status(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT)
+}
+
+fn encrypt_change_handle(ev: u64) -> u64 {
+    return octets.ld16(ev, PARAMS_AT + 1) & HANDLE_MASK
+}
+
+fn encrypt_change_on(ev: u64) -> bool {
+    return octets.ld8(ev, PARAMS_AT + 3) != 0
+}
+
+fn remote_name_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_REMOTE_NAME, 7)
+}
+
+fn remote_name_status(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT)
+}
+
+fn remote_name_addr(ev: u64) -> u64 {
+    return ev + PARAMS_AT + 1
+}
+
+// Copies the NUL-terminated name into dst (cap bytes incl. NUL); returns the stored length.
+fn remote_name_text(ev: u64, dst: u64, cap: u64) -> u64 {
+    if hci.event_plen(ev) < 7 || cap == 0 {
+        return 0
+    }
+    let avail: u64 = hci.event_plen(ev) - 7
+    var limit: u64 = NAME_FIELD
+    if avail < limit {
+        limit = avail
+    }
+    var i: u64 = 0
+    while i < limit && i + 1 < cap {
+        let c: u64 = octets.ld8(ev, PARAMS_AT + 7 + i)
+        if c == 0 {
+            octets.st8(dst, i, 0)
+            return i
+        }
+        octets.st8(dst, i, c)
+        i = i + 1
+    }
+    octets.st8(dst, i, 0)
+    return i
+}
+
+// Events that carry only a BD_ADDR first: Link Key Request, IO Capability Request.
+fn addr_event_ok(ev: u64, n: u64, code: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, code, ADDR_LEN)
+}
+
+fn event_addr(ev: u64) -> u64 {
+    return ev + PARAMS_AT
+}
+
+fn link_key_notify_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_LINK_KEY_NOTIFY, 23)
+}
+
+fn link_key_notify_key(ev: u64) -> u64 {
+    return ev + PARAMS_AT + ADDR_LEN
+}
+
+fn link_key_notify_type(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT + 22)
+}
+
+fn io_cap_response_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_IO_CAP_RESPONSE, 9)
+}
+
+fn io_cap_response_cap(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT + 6)
+}
+
+fn io_cap_response_auth(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT + 8)
+}
+
+fn user_confirm_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_USER_CONFIRM_REQUEST, 10)
+}
+
+fn user_confirm_value(ev: u64) -> u64 {
+    return octets.ld32(ev, PARAMS_AT + 6)
+}
+
+fn ssp_complete_ok(ev: u64, n: u64) -> bool {
+    return hci.event_ok(ev, n) && is_event(ev, EV_SSP_COMPLETE, 7)
+}
+
+fn ssp_complete_status(ev: u64) -> u64 {
+    return octets.ld8(ev, PARAMS_AT)
+}

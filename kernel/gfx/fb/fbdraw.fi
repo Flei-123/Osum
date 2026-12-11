@@ -5,6 +5,10 @@ import arch.arch
 import gfx.font
 import lib.cmdword
 import lib.kstate
+import lib.kstate.ksmem
+import lib.modes.words_boot
+import lib.modes.words_vmsvga
+import lib.modes.words_wm
 import arch.msr
 import gfx.fb.fbbase
 import libc.numeric
@@ -333,7 +337,7 @@ fn tile_room_in(used: u64, first: u64, n_fb: u64) -> u64 {
 // screen, host CPU 100 %, once a kernel #GP). Asked by vmode.check_custom BEFORE the mode is set.
 fn run_room(state: u64, n: u64) -> bool {
     return run_room_in(room_used(state), room_first(state), room_nfb(state), n,
-        kstate.mode_on(state, kstate.M_ROOMOLD))
+        kstate.mode_on(state, words_boot.M_ROOMOLD))
 }
 
 // Pure form of run_room. `count_only` is the counter-proof (`roomold`): the pre-W-L2 rule that only counts free tiles.
@@ -365,7 +369,7 @@ fn run_room_in(used: u64, first: u64, n_fb: u64, n: u64, count_only: bool) -> bo
 // W-EDID: twelve promises about the window-room rules, on synthetic tile masks (no page table is touched). WIN_SLOTS = 16, DEVICES_FREE = 2.
 fn selftest5(state: u64) -> u64 {
     var n: u64 = 0
-    let old: bool = kstate.mode_on(state, kstate.M_ROOMOLD)
+    let old: bool = kstate.mode_on(state, words_boot.M_ROOMOLD)
     // 1 empty window, no framebuffer: all 16 tiles are one run; 17 and 0 never fit
     if run_room_in(0, fbbase.WIN_SLOTS, 0, 16, old) && !run_room_in(0, fbbase.WIN_SLOTS, 0, 17, old) && !run_room_in(0, fbbase.WIN_SLOTS, 0, 0, old) {
         n = n + 1
@@ -479,7 +483,7 @@ fn map_wc(state: u64, block: u64, n: u64) -> u64 {
 }
 
 fn kernel_pd(state: u64) -> u64 {
-    var pml4: u64 = kstate.get(state, kstate.KPML4)
+    var pml4: u64 = kstate.get(state, ksmem.KPML4)
     if pml4 == 0 {
         pml4 = asm("mov rax, cr3", out("rax")) & fbbase.ADDR_MASK
     }
@@ -870,6 +874,8 @@ fn ext_attach(state: u64, hook: u64) -> bool {
     kstate.set(state, fbbase.FB_OFF + S_EXT, hook)
     kstate.set(state, fbbase.FB_OFF + S_PAGE, 0)
     kstate.set(state, fbbase.FB_OFF + S_FLIPS, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_WATCH, 0)
+    kstate.set(state, fbbase.FB_OFF + fbbase.S_EXT_SEEN, 0)
     kstate.set(state, fbbase.FB_OFF + S_FLIP, 1)
     return true
 }
@@ -1392,7 +1398,7 @@ fn tx_add(state: u64, oktette: u64) {
 }
 
 // ================================================ RUNDE VMSVGA
-// The VMware SVGA II driver (drv/gpu/vmsvga.fi) tells the host ONE update rectangle per frame. The copy sites of this file note
+// The VMware SVGA II driver (drv/gpu/vmsvga/vmsvga.fi) tells the host ONE update rectangle per frame. The copy sites of this file note
 // the box they really wrote here. The state page and the words below mirror vmsvga.fi (S_READY, S_ACC_*); memmap.py checks
 // the page. Without a ready driver this is a single compare and nothing else.
 const VMS_OFF: u64 = 0x170000
@@ -1411,7 +1417,7 @@ fn vms_note(state: u64, x: u64, y: u64, w: u64, h: u64) {
     if kstate.get(state, VMS_OFF + VMS_READY) == 0 || w == 0 || h == 0 {
         return
     }
-    if kstate.mode_on(state, kstate.M_VMSVGADROP) {
+    if kstate.mode_on(state, words_vmsvga.M_VMSVGADROP) {
         // gate negative control: lose every 7th note (the rectangle way must then show wrong pictures)
         kstate.add(state, VMS_OFF + VMS_DROPN, 1)
         if kstate.get(state, VMS_OFF + VMS_DROPN) % 7 == 0 {
@@ -1559,7 +1565,7 @@ fn dirty(state: u64, y0: u64, y1: u64) {
 
 // ================= RUNDE BLECHEINGABE: DER SCHALTER `fbflush`.
 fn nachspuelen(state: u64) {
-    if kstate.mode_on(state, kstate.M_FBFLUSH) {
+    if kstate.mode_on(state, words_wm.M_FBFLUSH) {
         arch.cache_writeback()
     }
 }

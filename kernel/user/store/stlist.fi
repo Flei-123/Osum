@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import fuiscene
+import lineout
+import libc.memcopy
+import msg
+import store.registry
+import startcat
+import storecat2
+import storeicon
+import storelocal
+import storetabs
+import store.sysclass
+import uikit.uimotion
+import ulib
+import store.stbase
+import store.stcat
+
+static mut T_TAB_SYSTEM: [u8; 17] = "store.tab.system\0"
+
+static mut T_TAB_RUNTIME: [u8; 18] = "store.tab.runtime\0"
+
+static mut E_EMPTY: [u8; 1] = "\0"
+
+static mut T_EMPTY: [u8; 12] = "store.empty\0"
+
+static mut S_AUTOAPPS: [u8; 10] = "autoapps=\0"
+
+static mut S_ITEM: [u8; 6] = "item=\0"
+
+static mut S_CI: [u8; 13] = "can_install=\0"
+
+static mut S_CR: [u8; 12] = "can_remove=\0"
+
+static mut S_SRC: [u8; 8] = "source=\0"
+
+static mut S_LISTED: [u8; 21] = "store: listed items=\0"
+
+static mut s_tmp: [u8; 160] = [0 as u8; 160]
+
+fn item_match(i: u64) -> bool {
+    if stbase.s_state[i as usize] == stbase.ST_UNLISTED as u8 || sysclass.is_hidden(stcat.name_at(i)) {
+        return false
+    }
+    let q: u64 = (&stbase.s_q[0 as usize]) as u64
+    if (*(q as *mut u8)) != 0 as u8 {
+        return stcat.scope_match(i) && stcat.search_scope_ok(i) && stcat.query_match(i, q)
+    }
+    return view_match(i)
+}
+
+const TIER_COUNT: u64 = 4
+
+fn view_match(i: u64) -> bool {
+    let cls: u64 = stcat.class_of(i)
+    let st: u64 = stbase.s_state[i as usize] as u64
+    let featured_program: bool = stbase.s_cat == 1 && !stcat.is_installed(i) && sysclass.is_featured(stcat.name_at(i))
+    if !featured_program && !storetabs.visible(stbase.s_cat, i, stcat.is_installed(i), false) {
+        return false
+    }
+    if stbase.s_cat == 1 && cls != 0 {
+        return false
+    }
+    if stbase.s_cat == 2 && cls != 1 {
+        return false
+    }
+    if stbase.s_cat == 3 && cls != 2 {
+        return false
+    }
+    if stbase.s_cat == 4 && st != 2 {
+        return false
+    }
+    if stbase.s_cat == 5 && (st == 0 || st == stbase.ST_UNLISTED) {
+        return false
+    }
+    if stbase.s_works && !stcat.item_works(i) {
+        return false
+    }
+    if stbase.s_chip > 0 && stbase.s_chip < stbase.s_chip_n {
+        if !ulib.streq(cat_of(i), (&stbase.b_chip[0 as usize]) as u64 + stbase.s_chip * 32) {
+            return false
+        }
+    }
+    return true
+}
+
+fn refilter() {
+    uimotion.group_begin(stbase.GROUP_CARDS)
+    stbase.s_vis_n = 0
+    var tier: u64 = 0
+    while tier < TIER_COUNT {
+        var i: u64 = 0
+        while i < stbase.s_count {
+            if item_match(i) && stcat.tier_of(i) == tier {
+                stbase.s_vis[stbase.s_vis_n as usize] = i
+                stbase.s_vis_n = stbase.s_vis_n + 1
+            }
+            i = i + 1
+        }
+        tier = tier + 1
+    }
+    if stbase.s_page >= stcat.pages() {
+        stbase.s_page = stcat.pages() - 1
+    }
+}
+
+fn is_listed(short: u64) -> bool {
+    var i: u64 = 0
+    while i < stbase.s_count {
+        if ulib.streq(stcat.name_at(i), short) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn add_unlisted() {
+    var c: u64 = 0
+    while c < storecat2.list_count() && stbase.s_count < stbase.MAXI {
+        if !is_listed(storecat2.list_short(c)) {
+            let row: u64 = stcat.name_at(stbase.s_count)
+            memcopy.fill(row, 0, stbase.NAMEW)
+            ulib.strncpy(row, storecat2.list_short(c), 23)
+            ulib.strncpy(row + 24, storecat2.list_version(c), 11)
+            stbase.s_state[stbase.s_count as usize] = stbase.ST_UNLISTED as u8
+            stbase.s_system[stbase.s_count as usize] = 0 as u8
+            if startcat.bundle_present(storecat2.list_short(c)) {
+                stbase.s_state[stbase.s_count as usize] = 1 as u8
+                stbase.s_system[stbase.s_count as usize] = 1 as u8
+            }
+            stbase.s_autooff[stbase.s_count as usize] = 0 as u8
+            stbase.s_count = stbase.s_count + 1
+        }
+        c = c + 1
+    }
+}
+
+fn refresh_registry() {
+    storetabs.begin()
+    var i: u64 = 0
+    while i < stbase.s_count {
+        let c: u64 = stcat.catalog_of(i)
+        var kind: u64 = registry.KIND_APP
+        var requires: u64 = (&E_EMPTY[0 as usize]) as u64
+        var version: u64 = (&E_EMPTY[0 as usize]) as u64
+        if c != storecat2.NONE {
+            kind = storecat2.list_kind(c)
+            requires = storecat2.list_requires(c)
+        }
+        if stcat.is_installed(i) {
+            version = stcat.ver_at(i)
+        }
+        if sysclass.is_system(stcat.name_at(i)) {
+            stbase.s_system[i as usize] = 1 as u8
+        }
+        storetabs.push(stcat.name_at(i), version, requires, kind, stbase.s_system[i as usize] != 0 as u8)
+        i = i + 1
+    }
+}
+
+fn load_local() {
+    let n: u64 = storelocal.scan()
+    var i: u64 = 0
+    while i < n && stbase.s_count < stbase.MAXI {
+        let row: u64 = stcat.name_at(stbase.s_count)
+        memcopy.fill(row, 0, stbase.NAMEW)
+        ulib.strncpy(row, storelocal.name_at(i), 24)
+        ulib.strncpy(row + 24, storelocal.version_at(i), 12)
+        stbase.s_state[stbase.s_count as usize] = 1 as u8
+        stbase.s_autooff[stbase.s_count as usize] = 0 as u8
+        stbase.s_system[stbase.s_count as usize] = 0 as u8
+        stbase.s_count = stbase.s_count + 1
+        i = i + 1
+    }
+    stbase.s_local = true
+    refresh_registry()
+    stcat.count_classes()
+    refilter()
+}
+
+fn load_list() {
+    storecat2.reset()
+    storeicon.reset()
+    stbase.s_count = 0
+    stbase.s_can_i = false
+    stbase.s_can_r = false
+    stbase.s_source[0 as usize] = 0 as u8
+    stbase.s_local = false
+    if !actcli.open() {
+        stbase.s_bus = false
+        stcat.set_status(msg.get((&stbase.T_NOBUS[0 as usize]) as u64), 0)
+        load_local()
+        return
+    }
+    actcli.req((&stbase.V_LIST[0 as usize]) as u64)
+    if actcli.send(300) != actcli.R_OK {
+        stbase.s_bus = false
+        stcat.set_status(msg.get((&stbase.T_NOBUS[0 as usize]) as u64), 0)
+        load_local()
+        return
+    }
+    stbase.s_bus = true
+    var ln: [u8; 160] = [0 as u8; 160]
+    let lp: u64 = (&ln[0 as usize]) as u64
+    var v: [u8; 40] = [0 as u8; 40]
+    var n: u64 = 1
+    while actcli.line(n, lp, 160) {
+        let _src: bool = stcat.kv(lp, (&S_SRC[0 as usize]) as u64, (&stbase.s_source[0 as usize]) as u64, 100)
+        if stcat.kv(lp, (&S_AUTOAPPS[0 as usize]) as u64, (&v[0 as usize]) as u64, 40) {
+            stbase.s_auto_all = (*((&v[0 as usize]) as *mut u8)) != 48 as u8
+        }
+        if stcat.kv(lp, (&S_CI[0 as usize]) as u64, (&v[0 as usize]) as u64, 40) {
+            stbase.s_can_i = (*((&v[0 as usize]) as *mut u8)) == 49 as u8
+        } else if stcat.kv(lp, (&S_CR[0 as usize]) as u64, (&v[0 as usize]) as u64, 40) {
+            stbase.s_can_r = (*((&v[0 as usize]) as *mut u8)) == 49 as u8
+        } else if stcat.kv(lp, (&S_ITEM[0 as usize]) as u64, (&s_tmp[0 as usize]) as u64, 160) && stbase.s_count < stbase.MAXI {
+            let t: u64 = (&s_tmp[0 as usize]) as u64
+            let row: u64 = stcat.name_at(stbase.s_count)
+            var f: u64 = 0
+            var o: u64 = 0
+            var i: u64 = 0
+            memcopy.fill(row, 0, stbase.NAMEW)
+            stbase.s_state[stbase.s_count as usize] = 0 as u8
+            stbase.s_autooff[stbase.s_count as usize] = 0 as u8
+            stbase.s_system[stbase.s_count as usize] = 0 as u8
+            while (*((t + i) as *mut u8)) != 0 as u8 {
+                let c: u64 = (*((t + i) as *mut u8)) as u64
+                if c == 124 {
+                    f = f + 1
+                    o = 0
+                } else {
+                    var base: u64 = 0
+                    var cap: u64 = 23
+                    if f == 1 {
+                        base = 24
+                        cap = 11
+                    } else if f == 2 {
+                        base = 36
+                        cap = 11
+                    }
+                    if f <= 2 && o < cap {
+                        __mmio_write8((row + base + o) as *mut u8, c as u8)
+                        o = o + 1
+                    } else if f == 3 {
+                        if o == 0 {
+                            if c == 110 {
+                                stbase.s_state[stbase.s_count as usize] = 0 as u8
+                            } else if c == 97 {
+                                stbase.s_state[stbase.s_count as usize] = 1 as u8
+                            } else if c == 117 {
+                                stbase.s_state[stbase.s_count as usize] = 2 as u8
+                            }
+                        }
+                        o = o + 1
+                    } else if f == 4 && o == 0 {
+                        if c == 48 {
+                            stbase.s_autooff[stbase.s_count as usize] = 1 as u8
+                        }
+                        o = o + 1
+                    }
+                }
+                i = i + 1
+            }
+            stbase.s_count = stbase.s_count + 1
+        }
+        n = n + 1
+    }
+    storecat2.load_list()
+    add_unlisted()
+    refresh_registry()
+    stcat.count_classes()
+    refilter()
+    if stbase.s_count == 0 {
+        stcat.set_status(msg.get((&T_EMPTY[0 as usize]) as u64), 0)
+    }
+    lineout.add_text((&S_LISTED[0 as usize]) as u64)
+    lineout.add_unum(stbase.s_count)
+    lineout.end_line()
+}
+
+static mut PH_DONE: [u8; 5] = "done\0"
+
+static mut PH_DONE_OLD: [u8; 7] = "fertig\0"
+
+static mut PH_FAILED: [u8; 7] = "failed\0"
+
+static mut PH_FAILED_OLD: [u8; 7] = "fehler\0"
+
+fn phase_is_done(p: u64) -> bool {
+    return ulib.streq(p, (&PH_DONE[0 as usize]) as u64) || ulib.streq(p, (&PH_DONE_OLD[0 as usize]) as u64)
+}
+
+fn phase_is_failed(p: u64) -> bool {
+    return ulib.streq(p, (&PH_FAILED[0 as usize]) as u64) || ulib.streq(p, (&PH_FAILED_OLD[0 as usize]) as u64)
+}
+
+fn tt(x: u64, y: u64, w: u64, p: u64, px: u64, bold: bool, role: u64) {
+    fuiscene.text_role(x, y + px - px / 5, w, p, px, bold, role)
+}
+
+fn radius() -> u64 {
+    return fuiscene.rb_px() + fuiscene.sp(2)
+}
+
+fn paint_icon(i: u64, x: u64, y: u64, size: u64) {
+    let sym: u64 = storeicon.slot_for(stcat.name_at(i))
+    if sym != 0 {
+        fuiscene.icon_at(sym, x, y, size, 0)
+    }
+}
+
+fn paint_chip(x: u64, y: u64, text: u64, accent: bool) -> u64 {
+    let px: u64 = fuiscene.sp(11)
+    let w: u64 = fuiscene.text_width(text, px) + fuiscene.sp(12)
+    let h: u64 = fuiscene.sp(18)
+    if accent {
+        fuiscene.cv_round(x, y, w, h, h / 2, fuiscene.R_ACCENT)
+        tt(x + fuiscene.sp(6), y + fuiscene.sp(2), w, text, px, true, fuiscene.R_ONFILL)
+    } else {
+        fuiscene.cv_round(x, y, w, h, h / 2, fuiscene.R_FIELD)
+        tt(x + fuiscene.sp(6), y + fuiscene.sp(2), w, text, px, true, fuiscene.R_SUCCESS)
+    }
+    return w
+}
+
+fn category_text(i: u64, out: u64) -> bool {
+    let c: u64 = stcat.catalog_of(i)
+    if c != storecat2.NONE {
+        ulib.strncpy(out, storecat2.list_label(c), 63)
+        return true
+    }
+    var pre: [u8; 11] = "store.cat.\0"
+    return stcat.app_text(i, (&pre[0 as usize]) as u64, out, 63)
+}
+
+fn tab_label(i: u64) -> u64 {
+    if storetabs.tab_of(i) == registry.TAB_SYSTEM {
+        return msg.get((&T_TAB_SYSTEM[0 as usize]) as u64)
+    }
+    return msg.get((&T_TAB_RUNTIME[0 as usize]) as u64)
+}
+
+fn cat_of(i: u64) -> u64 {
+    let d: u64 = (&stbase.b_line[0 as usize]) as u64
+    if stbase.s_q[0 as usize] != 0 as u8 && storetabs.tab_of(i) != registry.TAB_APPS {
+        stcat.sb_begin(d, 96)
+        stcat.sb_s(tab_label(i))
+        return d
+    }
+    if category_text(i, d) {
+        return d
+    }
+    stcat.sb_begin(d, 96)
+    stcat.sb_s(stcat.ver_at(i))
+    stcat.sb_dot_size(i)
+    return d
+}
+
+fn paint_chip_tile(k: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    var on: bool = k == stbase.s_chip
+    var nm: u64 = (&stbase.b_chip[0 as usize]) as u64 + k * 32
+    if k == stbase.MAXCHIP {
+        on = stbase.s_works
+        nm = msg.get((&stbase.T_CHIP_WORKS[0 as usize]) as u64)
+    }
+    let r: u64 = h / 2
+    if on {
+        fuiscene.cv_round(x, y, w, h, r, fuiscene.R_ACCENT)
+    } else {
+        fuiscene.cv_round(x, y, w, h, r, fuiscene.R_SURFACE)
+        fuiscene.cv_ring(x, y, w, h, r, fuiscene.R_BORDER)
+    }
+    let px: u64 = fuiscene.sp(12)
+    let tw: u64 = fuiscene.text_width(nm, px)
+    var role: u64 = fuiscene.R_TEXT
+    if on {
+        role = fuiscene.R_ONFILL
+    }
+    tt(x + (w - tw) / 2, y + (h - px) / 2 - fuiscene.sp(1), w, nm, px, on, role)
+    if (st & fuiscene.TS_FOCUS) != 0 {
+        fuiscene.focus_ring(x, y, w, h, r)
+    }
+}

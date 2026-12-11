@@ -5,6 +5,7 @@
 import std.rt
 import std.io
 import uvc.uvc
+import uvc.uvcbw
 
 static mut cfg: [u8; 512] = [0; 512]
 static mut rec: [u8; 832] = [0; 832]
@@ -61,6 +62,18 @@ fn iface(num: u64, alt: u64, neps: u64, cls: u64, sub: u64) {
     b(sub)
     b(0)
     b(0)
+}
+
+// VC_HEADER without units: bcdUVC decides the probe block size
+fn vc_header(bcd: u64) {
+    b(13)
+    b(0x24)
+    b(1)
+    w16(bcd)
+    w16(13)
+    w32(48000000)
+    b(1)
+    b(1)
 }
 
 fn ep(addr: u64, attr: u64, wmax: u64) {
@@ -165,6 +178,7 @@ fn build_bulk_camera() {
     b(0x80)
     b(250)
     iface(0, 0, 0, 0x0E, 1)
+    vc_header(0x0150)
     iface(1, 0, 1, 0x0E, 2)
     fmt_mjpg(1, 1)
     frame_d(7, 1, 640, 480, 640 * 480 * 2, 333333)
@@ -258,6 +272,12 @@ fn main() -> i32 {
     chk("pick_alt 300 -> alt entry 1 (512)", uvc.pick_alt(pr(), 300) == 1)
     chk("pick_alt 1500 -> alt entry 2 (2048)", uvc.pick_alt(pr(), 1500) == 2)
     chk("pick_alt 3000 -> none fits", uvc.pick_alt(pr(), 3000) == uvc.NO_ALT)
+    // Linux UVC_QUIRK_FIX_BANDWIDTH estimate: 640x480 YUY2 at 30 fps = 2392 B per microframe (fits 2688 B alt 6 of
+    // the HP camera that asks 3072 B), small frames get the 1024 B floor, MJPEG has no estimate.
+    chk("estimate 640x480 YUY2 30 fps -> 2392", uvcbw.estimate_payload(640, 480, uvc.FOURCC_YUY2, 333333, 0) == 2392)
+    chk("estimate untrusted interval -> frame default", uvcbw.estimate_payload(640, 480, uvc.FOURCC_YUY2, 0, 333333) == 2392)
+    chk("estimate 160x120 YUY2 -> 1024 floor", uvcbw.estimate_payload(160, 120, uvc.FOURCC_YUY2, 333333, 333333) == 1024)
+    chk("estimate MJPEG -> none", uvcbw.estimate_payload(640, 480, uvc.FOURCC_MJPG, 333333, 333333) == 0)
 
     // ---- bulk camera
     build_bulk_camera()
@@ -267,6 +287,15 @@ fn main() -> i32 {
         && uvc.alt_type(pr(), 0) == 2 && uvc.alt_mps(pr(), 0) == 512)
     chk("pick_alt on a bulk camera takes the bulk endpoint whatever the size",
         uvc.pick_alt(pr(), 99999) == 0)
+    chk("UVC 1.5 header: bcdUVC 0x150, 48 byte probe block", uvc.r_bcd(pr()) == 0x150 && uvc.probe_len(pr()) == 48)
+    // bcdUVC sits 3 bytes into the VC header, which follows the 9 byte configuration and the 9 byte VC interface
+    cfg[21] = 0x10
+    cfg[22] = 1
+    chk("UVC 1.1 header: 34 byte probe block",
+        uvc.parse_config(pc(), uvc.le16(pc(), 2), pr()) && uvc.probe_len(pr()) == 34)
+    build_iso_camera()
+    chk("no VC header: UVC 1.0 26 byte probe block",
+        uvc.parse_config(pc(), uvc.le16(pc(), 2), pr()) && uvc.r_bcd(pr()) == 0 && uvc.probe_len(pr()) == 26)
 
     build_many_frames()
     chk("12 frame descriptors: record keeps exactly MAX_FRAME (8)",
@@ -306,7 +335,7 @@ fn main() -> i32 {
     chk("3000 corrupted configs: counts never exceed the record capacity", bad_ok == 3000)
 
     // ---- probe / commit
-    var n: u64 = uvc.build_probe(pb(), 2, 1, 333333)
+    var n: u64 = uvc.build_probe(pb(), uvc.PROBE_LEN, 2, 1, 333333)
     chk("probe block is 26 bytes: hint 1, fmt 2, frame 1, interval 333333",
         n == 26 && uvc.le16(pb(), 0) == 1 && blk[2] == 2 && blk[3] == 1
         && uvc.le32(pb(), 4) == 333333 && uvc.probe_interval(pb()) == 333333)
@@ -379,6 +408,26 @@ fn main() -> i32 {
     m = make_pkt(0x02, 60, 0x77)
     chk("frame bigger than the buffer is dropped, not written past it", !uvc.asm_feed(ps(), pp(), m)
         && frm[100] == 0x5A && uvc.asm_dropped(ps()) == 1)
+    // retarget between two frames (the V4L2 buffer queue hands every frame its own buffer)
+    uvc.asm_init(ps(), pf(), 1024)
+    m = make_pkt(0x00, 20, 0x31)
+    uvc.asm_feed(ps(), pp(), m)
+    chk("pending bytes of a started frame", uvc.asm_pending(ps()) == 20)
+    m = make_pkt(0x02, 10, 0x32)
+    chk("first frame completes", uvc.asm_feed(ps(), pp(), m) && uvc.asm_pending(ps()) == 0
+        && uvc.asm_frame_len(ps()) == 30)
+    uvc.asm_retarget(ps(), pf() + 2048, 64)
+    m = make_pkt(0x01, 40, 0x41)
+    uvc.asm_feed(ps(), pp(), m)
+    m = make_pkt(0x03, 10, 0x42)
+    chk("second frame completes in the new buffer", uvc.asm_feed(ps(), pp(), m) && uvc.asm_frame_len(ps()) == 50
+        && frm[2048] == 0x41 && frm[2048 + 49] == 0x42)
+    chk("first buffer untouched by the second frame", frm[0] == 0x31 && frm[29] == 0x32)
+    frm[2048 + 64] = 0x5A
+    m = make_pkt(0x00, 40, 0x51)
+    uvc.asm_feed(ps(), pp(), m)
+    m = make_pkt(0x02, 40, 0x52)
+    chk("retarget capacity applies (80 > 64 dropped)", !uvc.asm_feed(ps(), pp(), m) && frm[2048 + 64] == 0x5A)
     // header only / empty payload
     uvc.asm_init(ps(), pf(), 4096)
     m = make_pkt(0x02, 0, 0)

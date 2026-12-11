@@ -62,7 +62,7 @@ grep -qa 'PAIRING CODE' "$W/serial.txt" \
 
 HEX=$(grep -a 'PAIRING CODE' "$W/serial.txt" | tail -1 | awk '{print $NF}')
 if [ -n "$HEX" ]; then
-    note "Code, den Justin vorliest: $(python3 -c "import sys;print(bytes.fromhex(sys.argv[1]).decode())" "$HEX" 2>/dev/null)"
+    note "Code, den Tester vorliest: $(python3 -c "import sys;print(bytes.fromhex(sys.argv[1]).decode())" "$HEX" 2>/dev/null)"
 fi
 
 echo "== and what the service says about it =="

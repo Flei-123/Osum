@@ -53,15 +53,15 @@ out=$(scan "$WORK/control")
 [ $? -eq 0 ] && check ok "counter-proof control: unplanted copy is green" || check bad "control copy is red"
 
 scratch lockat
-sed -i 's|return kstate.FLOCK_OFF + i \* kstate.FLOCK_BYTES|return state + kstate.FLOCK_OFF + i * kstate.FLOCK_BYTES|' "$WORK/lockat/kernel/sys/syslock.fi"
+sed -i 's|return ksfs.FLOCK_OFF + i \* ksfs.FLOCK_BYTES|return state + ksfs.FLOCK_OFF + i * ksfs.FLOCK_BYTES|' "$WORK/lockat/kernel/sys/syslock.fi"
 expect_red lockat "syslock.fi:.*via off"
 
 scratch direct
-printf '\nfn planted_at(state: u64, i: u64) -> u64 {\n    return state + kstate.FS_OFF + i * 8\n}\n\nfn planted_read(state: u64, i: u64) -> u64 {\n    return kstate.get(state, planted_at(state, i))\n}\n' >> "$WORK/direct/kernel/sys/syslock.fi"
+printf '\nfn planted_at(state: u64, i: u64) -> u64 {\n    return state + ksfs.FS_OFF + i * 8\n}\n\nfn planted_read(state: u64, i: u64) -> u64 {\n    return kstate.get(state, planted_at(state, i))\n}\n' >> "$WORK/direct/kernel/sys/syslock.fi"
 expect_red direct "planted_at"
 
 scratch viavar
-printf '\nfn planted_at(state: u64, i: u64) -> u64 {\n    return state + kstate.FS_OFF + i * 8\n}\n\nfn planted_write(state: u64, i: u64) {\n    let p: u64 = planted_at(state, i)\n    kstate.set(state, p + 8, 1)\n}\n' >> "$WORK/viavar/kernel/sys/syslock.fi"
+printf '\nfn planted_at(state: u64, i: u64) -> u64 {\n    return state + ksfs.FS_OFF + i * 8\n}\n\nfn planted_write(state: u64, i: u64) {\n    let p: u64 = planted_at(state, i)\n    kstate.set(state, p + 8, 1)\n}\n' >> "$WORK/viavar/kernel/sys/syslock.fi"
 expect_red viavar "via p"
 
 summary_emit "$pass" "$fail" 5

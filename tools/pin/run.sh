@@ -23,10 +23,10 @@ B=tools/alltag/build.sh
 python3 - "$TMPD" <<'PY'
 import sys
 d = sys.argv[1]
-open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\njustin:x:1000:1000:Justin:/users/justin:/bin/sh\n")
+open(d + "/passwd", "w").write("root:x:0:0:root:/root:/bin/sh\ntester:x:1000:1000:Tester:/users/tester:/bin/sh\n")
 PY
 PINA=482915
-A='pinctl status root;pinctl set root 1234;pinctl set root 1111;pinctl set root 12;pinctl set root 12ab56;pinctl set root '$PINA';pinctl status root;pinctl check root 000999;pinctl check root '$PINA';pinctl check root 000999;pinctl check root 000998;pinctl check root 000997;pinctl check root 000996;pinctl check root 000995;pinctl check root '$PINA';pinctl status root;echo ---FILE;cat /etc/pin;echo ---END;pinctl remove justin;pinctl status justin;exit'
+A='pinctl status root;pinctl set root 1234;pinctl set root 1111;pinctl set root 12;pinctl set root 12ab56;pinctl set root '$PINA';pinctl status root;pinctl check root 000999;pinctl check root '$PINA';pinctl check root 000999;pinctl check root 000998;pinctl check root 000997;pinctl check root 000996;pinctl check root 000995;pinctl check root '$PINA';pinctl status root;echo ---FILE;cat /etc/pin;echo ---END;pinctl remove tester;pinctl status tester;exit'
 echo "== boot A: set / rules / wrong tries / delay =="
 OSUM_ACCEL=kvm bash $B "$TMPD/a" script="$A" progs="pinctl sh echo cat rm ls" passwdfile="$TMPD/passwd" bloecke=16384 keep=yes > "$TMPD/a.log" 2>&1
 SA="$TMPD/a/serial.txt"
@@ -60,7 +60,7 @@ if [[ "$FL" == *"$PINA"* ]]; then bad "the PIN stands in /etc/pin in clear"; els
 chk 16 'remove rc=0' "remove of a user without PIN is fine"
 chk 17 'status rc=3' "other user: no PIN"
 
-B2='pinctl status root;pinctl check root '$PINA';pinctl pwok root;pinctl status root;pinctl check root '$PINA';pinctl force root 9 0;pinctl check root 000111;pinctl status root;pinctl check root '$PINA';pinctl pwok root;pinctl check root '$PINA';rm /device/pinkey;pinctl check root '$PINA';pinctl set root 735190;pinctl check root 735190;pinctl has root;pinctl has justin;pinctl change root 000111 482916;pinctl change root 735190 12;pinctl change root 735190 482916;pinctl check root 735190;pinctl check root 482916;pinctl rmchk root 000111;pinctl rmchk root 482916;pinctl status root;pinctl has root;pinctl change root 000000 590813;pinctl status root;exit'
+B2='pinctl status root;pinctl check root '$PINA';pinctl pwok root;pinctl status root;pinctl check root '$PINA';pinctl force root 9 0;pinctl check root 000111;pinctl status root;pinctl check root '$PINA';pinctl pwok root;pinctl check root '$PINA';rm /device/pinkey;pinctl check root '$PINA';pinctl set root 735190;pinctl check root 735190;pinctl has root;pinctl has tester;pinctl change root 000111 482916;pinctl change root 735190 12;pinctl change root 735190 482916;pinctl check root 735190;pinctl check root 482916;pinctl rmchk root 000111;pinctl rmchk root 482916;pinctl status root;pinctl has root;pinctl change root 000000 590813;pinctl status root;exit'
 echo "== boot B: a fresh boot on the same disk =="
 cp "$TMPD/a/disk.img" "$TMPD/disk-a.img"
 OSUM_ACCEL=kvm bash $B "$TMPD/b" script="$B2" progs="pinctl sh echo cat rm ls" passwdfile="$TMPD/passwd" bloecke=16384 platte="$TMPD/disk-a.img" > "$TMPD/b.log" 2>&1

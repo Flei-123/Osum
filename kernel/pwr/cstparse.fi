@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import lib.kstate
+import lib.kstate.ksproc
+import lib.modes.words_power
+import serial
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+import acpi.amlev
+import libc.regio
+import pwr.cpuvendor
+import pwr.cstate
+import pwr.pwr
+
+export { stage, selftest }
+
+// Generic Register Descriptor (ACPI 6.5, 6.4.3.7) inside the _CST buffer.
+const GRD_TAG: u64 = 0x82
+const GRD_SPACE: u64 = 3
+const GRD_BIT_OFFSET: u64 = 5
+const GRD_ADDRESS: u64 = 7
+const GRD_MIN_BYTES: u64 = 15
+const SPACE_SYSTEM_IO: u64 = 1
+const SPACE_FFH: u64 = 0x7F
+// FFH class 2 = "native C-state instruction" (MWAIT) in Intel's FFH spec.
+const FFH_CLASS_NATIVE: u64 = 2
+const MAX_IO_PORT: u64 = 0xFFFF
+const MAX_ENTRIES: u64 = 8
+const ENTRY_FIELDS: u64 = 4
+const TYPE_C1: u64 = 1
+const TYPE_C2: u64 = 2
+const TYPE_C3: u64 = 3
+const METHOD_NAME_STRIDE: u64 = 6
+const SELFTEST_TICKS: u64 = 50
+const SELFTEST_SPIN_LIMIT: u64 = 400000000
+
+static mut s_head: [u8; 6] = "cst: \0"
+
+fn say(text: u64) {
+    serial.puts((&s_head[0]) as u64)
+    serial.puts(text)
+}
+
+// A C3-type state needs bus-master handling unless the CPU keeps caches
+// coherent and no ARB_DIS is needed (Linux acpi_processor_power_init_bm_check:
+// Intel family 6+ and AMD/Hygon Zen). Elsewhere the state is skipped.
+fn c3_without_arbitration() -> bool {
+    let v: u64 = cpuvendor.vendor()
+    if v == cpuvendor.VENDOR_INTEL {
+        return cpuvendor.family() >= 6
+    }
+    if v == cpuvendor.VENDOR_AMD || v == cpuvendor.VENDOR_HYGON {
+        return cpuvendor.family() >= cpuvendor.AMD_ZEN_FAMILY
+    }
+    return false
+}
+
+// Maps one _CST register to an entry method, 0 = state unusable.
+fn method_of(kind: u64, space: u64, class: u64, addr: u64) -> u64 {
+    if space == SPACE_FFH && (kind != TYPE_C1 || class == FFH_CLASS_NATIVE) {
+        if cpuvendor.mwait_hint_supported(addr) {
+            return cstate.EM_MWAIT
+        }
+    }
+    if kind == TYPE_C1 {
+        return cstate.EM_HLT
+    }
+    if space != SPACE_SYSTEM_IO || addr == 0 || addr > MAX_IO_PORT {
+        return 0
+    }
+    if kind == TYPE_C3 && !c3_without_arbitration() {
+        return 0
+    }
+    return cstate.EM_IO
+}
+
+fn element(state: u64, pkg: u64, i: u64, out: u64) {
+    amlobj.ocopy(out, amlobj.pkg_at(pkg, i))
+    amlev.deref(state, out)
+}
+
+fn parse_entry(state: u64, entry: u64) {
+    if regio.read64(entry) != amlobj.OT_PKG || amlobj.ov2(entry) < ENTRY_FIELDS {
+        return
+    }
+    var reg: [u64; 3] = [0 as u64; 3]
+    var v: [u64; 3] = [0 as u64; 3]
+    element(state, entry, 0, (&reg[0]) as u64)
+    let buf: u64 = (&reg[0]) as u64
+    if regio.read64(buf) != amlobj.OT_BUF || amlobj.ov2(buf) < GRD_MIN_BYTES {
+        return
+    }
+    let data: u64 = amlobj.ov1(buf)
+    if regio.read8(data) != GRD_TAG {
+        return
+    }
+    element(state, entry, 1, (&v[0]) as u64)
+    let kind: u64 = amlobj.to_int((&v[0]) as u64)
+    element(state, entry, 2, (&v[0]) as u64)
+    let latency: u64 = amlobj.to_int((&v[0]) as u64)
+    if kind < TYPE_C1 || kind > TYPE_C3 || kind < last_type() {
+        return
+    }
+    let addr: u64 = regio.read64(data + GRD_ADDRESS)
+    let method: u64 = method_of(kind, regio.read8(data + GRD_SPACE), regio.read8(data + GRD_BIT_OFFSET), addr)
+    if method == 0 {
+        return
+    }
+    if cstate.count() == 0 && kind != TYPE_C1 {
+        let _c1: bool = cstate.add(TYPE_C1, cstate.EM_HLT, 0, 0)
+    }
+    let _added: bool = cstate.add(kind, method, addr, latency)
+}
+
+fn last_type() -> u64 {
+    if cstate.count() == 0 {
+        return 0
+    }
+    return cstate.state_type(cstate.count() - 1)
+}
+
+// Linux reads _CST per processor; firmware tables are identical per core in
+// practice, so the first processor object that has one wins.
+fn find_cst(state: u64) -> u64 {
+    var w_cst: [u8; 5] = "_CST\0"
+    let seg: u64 = amlns.seg_of((&w_cst[0]) as u64)
+    let n: u64 = amlns.nodes(state)
+    var i: u64 = 1
+    while i < n {
+        if amlns.node_name(state, i) == seg {
+            let parent: u64 = amlns.node_kind(state, amlns.node_parent(state, i))
+            if parent == amlns.NK_PROC || parent == amlns.NK_DEVICE {
+                return i
+            }
+        }
+        i = i + 1
+    }
+    return amlns.NONE
+}
+
+fn load(state: u64, node: u64) {
+    var r: [u64; 3] = [0 as u64; 3]
+    if !aml.eval_node(state, node, (&r[0]) as u64) {
+        amlns.err_clear(state)
+        return
+    }
+    let pkg: u64 = (&r[0]) as u64
+    if regio.read64(pkg) != amlobj.OT_PKG {
+        return
+    }
+    var n: u64 = amlobj.ov2(pkg)
+    if n > MAX_ENTRIES + 1 {
+        n = MAX_ENTRIES + 1
+    }
+    var i: u64 = 1
+    while i < n {
+        var e: [u64; 3] = [0 as u64; 3]
+        element(state, pkg, i, (&e[0]) as u64)
+        parse_entry(state, (&e[0]) as u64)
+        i = i + 1
+    }
+}
+
+fn report() {
+    var s_states: [u8; 8] = "states=\0"
+    var s_c: [u8; 3] = " c\0"
+    var s_eq: [u8; 2] = "=\0"
+    var s_lat: [u8; 2] = "/\0"
+    // One 6-byte slot per cstate.EM_* value.
+    var s_names: [u8; 21] = "?\0\0\0\0\0hlt\0\0\0mwait\0io\0"
+    say((&s_states[0]) as u64)
+    serial.dec(cstate.count())
+    var i: u64 = 0
+    while i < cstate.count() {
+        serial.puts((&s_c[0]) as u64)
+        serial.dec(cstate.state_type(i))
+        serial.puts((&s_eq[0]) as u64)
+        serial.puts(((&s_names[0]) as u64) + cstate.state_method(i) * METHOD_NAME_STRIDE)
+        serial.puts((&s_eq[0]) as u64)
+        serial.hex(cstate.state_addr(i))
+        serial.puts((&s_lat[0]) as u64)
+        serial.dec(cstate.state_latency(i))
+        i = i + 1
+    }
+    serial.nl()
+}
+
+fn stage(state: u64) {
+    var s_off: [u8; 14] = "off nocstates\0"
+    var s_none: [u8; 5] = "none\0"
+    cstate.reset()
+    if kstate.mode_on(state, words_power.M_NOCSTATES) {
+        say((&s_off[0]) as u64)
+        serial.nl()
+        return
+    }
+    if aml.ns_arena(state) != 0 {
+        let node: u64 = find_cst(state)
+        if node != amlns.NONE {
+            load(state, node)
+        }
+    }
+    if cstate.count() == 0 {
+        say((&s_none[0]) as u64)
+        serial.nl()
+        return
+    }
+    report()
+}
+
+// `evself`: governor picks for short/long predictions, then real idle entries
+// on the BSP for SELFTEST_TICKS timer ticks (APs are not started yet here).
+fn selftest(state: u64) {
+    var s_pick: [u8; 11] = "pick short\0"
+    var s_long: [u8; 7] = " long=\0"
+    var s_perf: [u8; 7] = " perf=\0"
+    var s_use: [u8; 9] = "use cpu=\0"
+    var s_st: [u8; 3] = " c\0"
+    var s_eq: [u8; 2] = "=\0"
+    if cstate.count() == 0 {
+        return
+    }
+    let per_us: u64 = 1000
+    say((&s_pick[0]) as u64)
+    serial.puts((&s_eq[0]) as u64)
+    serial.dec(cstate.pick_for(0, per_us))
+    serial.puts((&s_long[0]) as u64)
+    serial.dec(cstate.pick_for(1000000000, per_us))
+    let saved: u64 = cstate.type_cap()
+    cstate.set_type_cap(TYPE_C1)
+    serial.puts((&s_perf[0]) as u64)
+    serial.dec(cstate.pick_for(1000000000, per_us))
+    cstate.set_type_cap(saved)
+    serial.nl()
+    asm("sti")
+    let until: u64 = kstate.get(state, ksproc.TICKS) + SELFTEST_TICKS
+    var spins: u64 = 0
+    while kstate.get(state, ksproc.TICKS) < until && spins < SELFTEST_SPIN_LIMIT {
+        let _e: bool = cstate.enter(state, 0, pwr.idle_line(state))
+        spins = spins + 1
+    }
+    say((&s_use[0]) as u64)
+    serial.dec(0)
+    var i: u64 = 0
+    while i < cstate.count() {
+        serial.puts((&s_st[0]) as u64)
+        serial.dec(i)
+        serial.puts((&s_eq[0]) as u64)
+        serial.dec(cstate.usage(0, i))
+        i = i + 1
+    }
+    serial.nl()
+}

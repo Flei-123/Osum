@@ -1,7 +1,7 @@
 # Runde ROADMAP-4 (24.09.2026)
 
 Auftrag: A-028 (sync-Laeufer patcht Quelltext im Baum), A-031 (Umlaut-
-Rest) und A-029 (storage-Abbild). Die zwei Punkte, die Justin
+Rest) und A-029 (storage-Abbild). Die zwei Punkte, die the Boss
 entscheiden muss (Live-Store neu veroeffentlichen, neues Abbild auf den
 PC), sind NICHT angefasst.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
-# tools/english/run.sh -- THE ENGLISH GUARD (Justin, 07.10.2026: code is English, German lives in the catalogs).
+# tools/english/run.sh -- THE ENGLISH GUARD (the Boss, 07.10.2026: code is English, German lives in the catalogs).
 #
 #   bash tools/english/run.sh
 #

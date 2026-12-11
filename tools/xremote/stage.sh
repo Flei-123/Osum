@@ -13,7 +13,7 @@ trap 'rm -rf "$WORK"' EXIT
 PKG="$WORK/pkg"
 rm -rf "$OUT"
 mkdir -p "$PKG/bau" "$OUT"
-cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/rezept pakete/xremote/start "$PKG/"
+cp pakete/xremote/INFO pakete/xremote/INITTAB pakete/xremote/DEFAULTS pakete/xremote/ACTIONS pakete/xremote/SETTINGS pakete/xremote/rezept pakete/xremote/start "$PKG/"
 if [ -n "${XR_VERSION:-}" ]; then
     sed -i "s/^version=.*/version=$XR_VERSION/" "$PKG/rezept" "$PKG/INFO"
 fi

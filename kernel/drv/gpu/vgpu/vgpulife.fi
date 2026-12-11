@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.displayclass
+import bus.drvnull
+import gfx.fb
+import lib.kstate
+import mm.mmframe
+import lib.modes.modeadhoc
+import bus.pci
+import libc.regio
+import serial
+import drv.gpu.vgpu.vgpubase
+import drv.gpu.vgpu.vgpucmd
+import drv.gpu.vgpu.vgpucursor
+
+const S_ISR: u64 = 0x018
+
+const S_BACK: u64 = 0x088
+
+const S_BACKBYTES: u64 = 0x090
+
+const S_UP: u64 = 0x1D0
+
+const RING_BYTES: u64 = 0x7000
+
+const VC_NOTIFY_MULT: u64 = 16
+
+const CFG_COMMON: u64 = 1
+
+const CFG_NOTIFY: u64 = 2
+
+const CFG_ISR: u64 = 3
+
+const CFG_DEVICE: u64 = 4
+
+const ST_ACK: u64 = 1
+
+const ST_DRIVER: u64 = 2
+
+const ST_DRIVER_OK: u64 = 4
+
+const ST_FAILED: u64 = 128
+
+const G_NUM_SCANOUTS: u64 = 8
+
+const CMD_RESOURCE_UNREF: u64 = 0x0102
+
+fn resize(state: u64, w: u64, h: u64) -> bool {
+    if !vgpucmd.usable(state) {
+        return false
+    }
+    if kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) != 0 {
+        return false
+    }
+    if w == kstate.get(state, vgpucmd.s(vgpubase.S_SW)) && h == kstate.get(state, vgpucmd.s(vgpubase.S_SH)) {
+        return true
+    }
+    let back: u64 = fb.back(state)
+    let bytes: u64 = w *% h *% 4
+    if back == 0 || w == 0 || h == 0 || fb.pitch(state) != w *% 4 || fb.back_bytes(state) < bytes {
+        kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
+        return false
+    }
+    // present() skips while the driver is not ready: nothing runs against the half-built resource
+    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 0)
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_RESOURCE_UNREF)
+    regio.write32_at(cmd, 24, vgpubase.RES_ID)
+    regio.write32_at(cmd, 28, 0)
+    let _un: bool = vgpucmd.command(state, 32, vgpubase.RESP_OK_NODATA)
+    if !vgpucursor.resource_create(state, w, h) || !vgpucursor.attach_backing(state, back, bytes) || !vgpucmd.set_scanout(state, w, h) {
+        kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
+        return false // driver stays off: fb falls back to the firmware framebuffer copy
+    }
+    var hd: u64 = 1
+    while hd < vgpubase.OUT_MAX {
+        if vgpucmd.head_connected(state, hd) {
+            if vgpucmd.set_scanout_id(state, hd, w, h) {
+                kstate.add(state, vgpucmd.s(vgpubase.S_MIRRORED), 1)
+            } else {
+                kstate.add(state, vgpucmd.s(vgpubase.S_MIRERR), 1)
+            }
+        }
+        hd = hd + 1
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_SW), w)
+    kstate.set(state, vgpucmd.s(vgpubase.S_SH), h)
+    kstate.set(state, vgpucmd.s(S_BACK), back)
+    kstate.set(state, vgpucmd.s(S_BACKBYTES), bytes)
+    if !vgpucursor.transfer(state, 0, 0, w, h, 0) || !vgpucursor.resource_flush(state, 0, 0, w, h) {
+        kstate.add(state, vgpucmd.s(vgpubase.S_RSZERR), 1)
+        return false
+    }
+    kstate.add(state, vgpucmd.s(vgpubase.S_RESIZES), 1)
+    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 1)
+    return true
+}
+
+fn say_hw(state: u64) {
+    var a: [u8; 14] = "vgpu: hw rsz=\0"
+    var b: [u8; 10] = " rszerr=\0\0"
+    var c: [u8; 7] = " okt=\0\0"
+    var d: [u8; 9] = " curdef=\0"
+    var e: [u8; 10] = " curmove=\0"
+    var f: [u8; 9] = " curerr=\0"
+    var g: [u8; 7] = " cur=\0\0"
+    serial.puts((&a[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_RESIZES)))
+    serial.puts((&b[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_RSZERR)))
+    serial.puts((&c[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_OKT)))
+    serial.puts((&d[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_CURDEF)))
+    serial.puts((&e[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_CURMOVE)))
+    serial.puts((&f[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_CURERR)))
+    serial.puts((&g[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_CURON)))
+    serial.nl()
+}
+
+fn bring_up(state: u64) -> bool {
+    if kstate.get(state, vgpucmd.s(S_UP)) != 0 {
+        return true
+    }
+    let i: u64 = vgpucmd.find(state)
+    if i >= pci.MAX_DEV {
+        return false
+    }
+    let d: u64 = pci.get(state, i, pci.E_BDF)
+    kstate.set(state, vgpucmd.s(vgpubase.S_IDX), i)
+    kstate.set(state, vgpucmd.s(vgpubase.S_BDF), d)
+
+    let c_cap: u64 = vgpucmd.find_vcap(d, CFG_COMMON)
+    let n_cap: u64 = vgpucmd.find_vcap(d, CFG_NOTIFY)
+    let i_cap: u64 = vgpucmd.find_vcap(d, CFG_ISR)
+    let v_cap: u64 = vgpucmd.find_vcap(d, CFG_DEVICE)
+    if c_cap == 0 || n_cap == 0 || v_cap == 0 {
+        return false
+    }
+    let cbase: u64 = vgpucmd.region(state, i, d, c_cap)
+    if cbase == 0 {
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_COMMON), cbase)
+    kstate.set(state, vgpucmd.s(vgpubase.S_NOTIFY), vgpucmd.region(state, i, d, n_cap))
+    kstate.set(state, vgpucmd.s(vgpubase.S_NMULT), pci.cfg_read32(d, n_cap + VC_NOTIFY_MULT))
+    kstate.set(state, vgpucmd.s(S_ISR), vgpucmd.region(state, i, d, i_cap))
+    let dcfg: u64 = vgpucmd.region(state, i, d, v_cap)
+    kstate.set(state, vgpucmd.s(vgpubase.S_DEVCFG), dcfg)
+    if dcfg == 0 {
+        return false
+    }
+
+    pci.enable_master(d)
+
+    if !vgpucmd.reset(state) {
+        return false
+    }
+    vgpucmd.status_add(state, ST_ACK)
+    vgpucmd.status_add(state, ST_DRIVER)
+    if !vgpucmd.negotiate(state) {
+        regio.write8_at(cbase, vgpubase.C_STATUS, ST_FAILED)
+        return false
+    }
+
+    let r: u64 = mmframe.frame_run(state, RING_BYTES / mmframe.FRAME_SIZE)
+    if r == 0 {
+        regio.write8_at(cbase, vgpubase.C_STATUS, ST_FAILED)
+        return false
+    }
+    var z: u64 = 0
+    while z < RING_BYTES {
+        __mmio_write64((r + z) as *mut u64, 0)
+        z = z + 8
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_RING), r)
+    kstate.set(state, vgpucmd.s(vgpubase.S_AVAIL), 0)
+    kstate.set(state, vgpucmd.s(vgpubase.S_USED), 0)
+
+    if !vgpucmd.queue_setup(state) {
+        regio.write8_at(cbase, vgpubase.C_STATUS, ST_FAILED)
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_SCANOUTS), regio.read32_at(dcfg, G_NUM_SCANOUTS))
+
+    vgpucmd.status_add(state, ST_DRIVER_OK)
+    if (vgpucmd.status(state) & ST_DRIVER_OK) == 0 {
+        return false
+    }
+
+    if !vgpucmd.display_info(state) {
+        return false
+    }
+
+    vgpucmd.read_all_edid(state)
+    kstate.set(state, vgpucmd.s(S_UP), 1)
+    return true
+}
+
+fn probe_desktop(state: u64) -> u64 {
+    if !bring_up(state) {
+        return 0
+    }
+    var sw: u64 = 0
+    var mh: u64 = 0
+    var n: u64 = 0
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        if vgpucmd.head_connected(state, hd) {
+            sw = sw + vgpucmd.head_w(state, hd)
+            if vgpucmd.head_h(state, hd) > mh {
+                mh = vgpucmd.head_h(state, hd)
+            }
+            n = n + 1
+        }
+        hd = hd + 1
+    }
+    if n < 2 || sw == 0 || mh == 0 || sw > 8192 || mh > 4608 {
+        return 0
+    }
+    return (sw << 16) | mh
+}
+
+fn init(state: u64) -> bool {
+    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 0)
+    if !bring_up(state) {
+        return false
+    }
+    let back: u64 = fb.back(state)
+    if back == 0 {
+        return false
+    }
+    let bw: u64 = fb.width(state)
+    let bh: u64 = fb.height(state)
+    let bp: u64 = fb.pitch(state)
+    if bw == 0 || bh == 0 || bp != bw *% 4 {
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_SW), bw)
+    kstate.set(state, vgpucmd.s(vgpubase.S_SH), bh)
+    let bytes: u64 = bp *% bh
+    kstate.set(state, vgpucmd.s(S_BACK), back)
+    kstate.set(state, vgpucmd.s(S_BACKBYTES), bytes)
+
+    if !vgpucursor.resource_create(state, bw, bh) {
+        return false
+    }
+    if !vgpucursor.attach_backing(state, back, bytes) {
+        return false
+    }
+    // r815: word `vgpuextend` + at least two heads -> every head scans out its own rect of the
+    // wide desktop resource. Otherwise (or if no head could be placed) the old path below.
+    var extended: bool = false
+    if kstate.mode_on(state, modeadhoc.M_VGPUEXT) && kstate.get(state, vgpucmd.s(vgpubase.S_HEADS)) >= 2 {
+        if vgpucursor.ext_place(state, bw, bh) >= 1 {
+            extended = true
+            kstate.set(state, vgpucmd.s(vgpubase.S_EXTON), 1)
+        }
+    }
+    if !extended {
+        if !vgpucmd.set_scanout(state, bw, bh) {
+            return false
+        }
+        // r808: every further connected head shows the same resource (mirror).
+        // A refusal is counted, never fatal: head 0 already works.
+        var hd: u64 = 1
+        while hd < vgpubase.OUT_MAX {
+            if vgpucmd.head_connected(state, hd) {
+                if vgpucmd.set_scanout_id(state, hd, bw, bh) {
+                    kstate.add(state, vgpucmd.s(vgpubase.S_MIRRORED), 1)
+                } else {
+                    kstate.add(state, vgpucmd.s(vgpubase.S_MIRERR), 1)
+                }
+            }
+            hd = hd + 1
+        }
+    }
+
+    if !vgpucursor.transfer(state, 0, 0, bw, bh, 0) {
+        return false
+    }
+    if !vgpucursor.resource_flush(state, 0, 0, bw, bh) {
+        return false
+    }
+    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 1)
+
+    if vgpucmd.cursor_queue_setup(state) {
+        if !vgpucursor.cursor_create_resource(state) {
+            kstate.set(state, vgpucmd.s(vgpubase.S_CRING), 0) // sauber zurueckfallen
+        }
+    } else {
+        kstate.set(state, vgpucmd.s(vgpubase.S_CRING), 0)
+    }
+    return true
+}
+
+fn shut_down(state: u64) {
+    if !vgpucmd.usable(state) {
+        return
+    }
+    let cmd: u64 = kstate.get(state, vgpucmd.s(vgpubase.S_RING)) + vgpubase.CMD_OFF
+    vgpucmd.header(cmd, CMD_RESOURCE_UNREF)
+    regio.write32_at(cmd, 24, vgpubase.RES_ID)
+    regio.write32_at(cmd, 28, 0)
+    let _ok: bool = vgpucmd.command(state, 32, vgpubase.RESP_OK_NODATA)
+    kstate.set(state, vgpucmd.s(vgpubase.S_READY), 0)
+}
+
+fn say(state: u64) {
+    var s_no: [u8; 20] = "vgpu: no device\0\0\0\0\0"
+    var s_a: [u8; 11] = "vgpu: bdf=\0"
+    var s_b: [u8; 10] = "  screen=\0"
+    var s_x: [u8; 2] = "x\0"
+    var s_c: [u8; 11] = "  scanout=\0"
+    var s_d: [u8; 8] = "  res=\0\0"
+    var s_e: [u8; 9] = "  back=\0\0"
+    var s_f: [u8; 8] = "  err=\0\0"
+    var s_g: [u8; 10] = "  events=\0"
+    var s_h: [u8; 7] = "  new=\0"
+    var s_i: [u8; 2] = "x\0"
+    var s_j: [u8; 11] = "  modeset=\0"
+    var s_k: [u8; 9] = "  heads=\0"
+    var s_l: [u8; 9] = "  mirr=\0\0"
+    var s_m: [u8; 9] = "  merr=\0\0"
+    var s_n: [u8; 8] = "  ext=\0\0"
+    var s_o: [u8; 9] = "  extp=\0\0"
+    var s_p: [u8; 9] = "  exte=\0\0"
+    var s_q: [u8; 9] = "  extc=\0\0"
+    if !vgpucmd.usable(state) {
+        serial.puts((&s_no[0]) as u64)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_a[0]) as u64)
+    serial.hex(kstate.get(state, vgpucmd.s(vgpubase.S_BDF)))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_SW)))
+    serial.puts((&s_x[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_SH)))
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_SCANOUTS)))
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(vgpubase.RES_ID)
+    serial.puts((&s_e[0]) as u64)
+    serial.hex(kstate.get(state, vgpucmd.s(S_BACK)))
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_ERROR)))
+    serial.puts((&s_g[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_EREIG)))
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_NEUW)))
+    serial.puts((&s_i[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_NEUH)))
+    serial.puts((&s_j[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_UMGESTELLT)))
+    serial.puts((&s_k[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_HEADS)))
+    serial.puts((&s_l[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_MIRRORED)))
+    serial.puts((&s_m[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_MIRERR)))
+    serial.puts((&s_n[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)))
+    serial.puts((&s_o[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_EXTPLACED)))
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_EXTERR)))
+    serial.puts((&s_q[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_EXTCLIP)))
+    var s_hot: [u8; 8] = "  hot=\0\0"
+    serial.puts((&s_hot[0]) as u64)
+    serial.dec(kstate.get(state, vgpucmd.s(vgpubase.S_HOTS)))
+    serial.nl()
+    var x_a: [u8; 16] = "vgpu: ext head \0"
+    var x_b: [u8; 8] = " rect=\0\0"
+    if kstate.get(state, vgpucmd.s(vgpubase.S_EXTON)) != 0 {
+        var eh: u64 = 0
+        while eh < vgpubase.OUT_MAX {
+            if vgpucmd.ext_w(state, eh) != 0 {
+                serial.puts((&x_a[0]) as u64)
+                serial.dec(eh)
+                serial.puts((&x_b[0]) as u64)
+                serial.dec(vgpucmd.ext_x(state, eh))
+                serial.put(44)
+                serial.dec(vgpucmd.ext_y(state, eh))
+                serial.put(32)
+                serial.dec(vgpucmd.ext_w(state, eh))
+                serial.put(120)
+                serial.dec(vgpucmd.ext_h(state, eh))
+                serial.nl()
+            }
+            eh = eh + 1
+        }
+    }
+    var h_a: [u8; 12] = "vgpu: head \0"
+    var h_b: [u8; 8] = " edid=\0\0"
+    var h_c: [u8; 6] = " pref\0"
+    var h_d: [u8; 5] = " mm=\0"
+    var h_e: [u8; 8] = " scale=\0"
+    var h_f: [u8; 7] = " noedid"
+    var hd: u64 = 0
+    while hd < vgpubase.OUT_MAX {
+        if vgpucmd.head_connected(state, hd) {
+            let o: u64 = vgpubase.S_OUTTAB + hd * vgpubase.OUT_STRIDE
+            serial.puts((&h_a[0]) as u64)
+            serial.dec(hd)
+            serial.put(32)
+            serial.dec(vgpucmd.head_w(state, hd))
+            serial.put(120)
+            serial.dec(vgpucmd.head_h(state, hd))
+            if vgpucmd.head_edid_ok(state, hd) {
+                let mf: u64 = kstate.get(state, vgpucmd.s(o + vgpubase.O_MFR))
+                serial.puts((&h_b[0]) as u64)
+                serial.put((mf & 255) as u8)
+                serial.put(((mf >> 8) & 255) as u8)
+                serial.put(((mf >> 16) & 255) as u8)
+                serial.puts((&h_c[0]) as u64)
+                serial.put(61)
+                serial.dec(kstate.get(state, vgpucmd.s(o + vgpubase.O_PW)))
+                serial.put(120)
+                serial.dec(kstate.get(state, vgpucmd.s(o + vgpubase.O_PH)))
+                serial.puts((&h_d[0]) as u64)
+                serial.dec(kstate.get(state, vgpucmd.s(o + vgpubase.O_MMW)))
+                serial.put(120)
+                serial.dec(kstate.get(state, vgpucmd.s(o + vgpubase.O_MMH)))
+                serial.puts((&h_e[0]) as u64)
+                serial.dec(kstate.get(state, vgpucmd.s(o + vgpubase.O_SCALE)) & 0xFFFF)
+            } else {
+                var i2: u64 = 0
+                while i2 < 7 {
+                    serial.put((h_f[i2 as usize]))
+                    i2 = i2 + 1
+                }
+            }
+            serial.nl()
+        }
+        hd = hd + 1
+    }
+}
+
+fn ops() -> displayclass.DisplayOps {
+    var o: displayclass.DisplayOps = displayclass.null_ops()
+    o.ready = vgpucmd.usable
+    o.present = vgpucursor.present
+    o.panic_present = drvnull.n_noop
+    o.frames = vgpucmd.flushes
+    o.present_bytes = vgpucmd.oktette
+    o.vram_total = displayclass.n_na
+    o.vram_used = displayclass.n_na
+    o.hw_cursor = vgpucursor.cursor_an
+    o.host_pending = vgpucursor.host_pending
+    o.kind = displayclass.KIND_VGPU
+    o.tag = 0x757067
+    return o
+}

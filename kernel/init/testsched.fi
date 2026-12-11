@@ -3,6 +3,13 @@ profile kernel
 
 import serial
 import lib.kstate
+import lib.kstate.ksio
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.modes.words_boot
+import lib.modes.words_proc
+import lib.modes.words_sched
+import lib.modes.words_vfs
 import arch.x86_64.idt
 import mm.mmframe
 import arch.x86_64.user
@@ -38,14 +45,14 @@ fn clock(state: u64) {
     var s_fix: [u8; 20] = "rand: FIXED (probe)\0"
 
     var k: u64 = 0
-    if kstate.mode_on(state, kstate.M_FASTBOOT) {
+    if kstate.mode_on(state, words_boot.M_FASTBOOT) {
         k = time.adopt_khz(state, apic.tsc_hz(state) / 1000)
     }
     if k == 0 {
         k = time.calibrate(state)
     }
     let _random_ready: bool = rand.settle(state)
-    if !kstate.mode_on(state, kstate.M_UNIX) {
+    if !kstate.mode_on(state, words_proc.M_UNIX) {
         return
     }
     if k == 0 {
@@ -62,7 +69,7 @@ fn clock(state: u64) {
         serial.puts((&s_ns[0]) as u64)
         serial.nl()
     }
-    if kstate.mode_on(state, kstate.M_FIXRAND) {
+    if kstate.mode_on(state, words_proc.M_FIXRAND) {
         serial.puts((&s_fix[0]) as u64)
         serial.nl()
     }
@@ -75,7 +82,7 @@ fn clock(state: u64) {
     serial.puts((&s_hw[0]) as u64)
     serial.dec(rand.hardware(state))
     serial.puts((&s_stir[0]) as u64)
-    serial.dec(kstate.get(state, kstate.RANDOM_STIRS))
+    serial.dec(kstate.get(state, kssec.RANDOM_STIRS))
     serial.nl()
     randsetup.report(state)
 }
@@ -87,7 +94,7 @@ fn ticks(state: u64) {
     var s_masked: [u8; 20] = "ticks: timer masked\0"
     var s_spin: [u8; 14] = "spin: ticks=+\0"
 
-    if kstate.mode_on(state, kstate.M_NOTIMER) {
+    if kstate.mode_on(state, words_sched.M_NOTIMER) {
 
         hw.timer_off(state)
         idt.enable()
@@ -106,9 +113,9 @@ fn ticks(state: u64) {
     serial.puts((&s_wait[0]) as u64)
     serial.nl()
     var s_noirq: [u8; 42] = "ticks: NO TIMER IRQ after 5 s, continuing\0"
-    let start: u64 = kstate.get(state, kstate.TICKS)
+    let start: u64 = kstate.get(state, ksproc.TICKS)
     var wanted: u64 = TICKS_WANTED
-    if kstate.mode_on(state, kstate.M_FASTBOOT) {
+    if kstate.mode_on(state, words_boot.M_FASTBOOT) {
         wanted = TICKS_WANTED_FAST
     }
     let thz: u64 = apic.tsc_hz(state)
@@ -122,7 +129,7 @@ fn ticks(state: u64) {
     var passes: u64 = 0
     var wait_for: bool = true
     while wait_for {
-        if kstate.get(state, kstate.TICKS) - start >= wanted {
+        if kstate.get(state, ksproc.TICKS) - start >= wanted {
             wait_for = false
         } else if limit_tsc != 0 && time.expired(t0, limit_tsc) {
             wait_for = false
@@ -149,11 +156,11 @@ fn ticks(state: u64) {
         }
     }
     serial.puts((&s_got[0]) as u64)
-    serial.dec(kstate.get(state, kstate.TICKS))
+    serial.dec(kstate.get(state, ksproc.TICKS))
     serial.puts((&s_traps[0]) as u64)
-    serial.dec(kstate.get(state, kstate.TRAPS))
+    serial.dec(kstate.get(state, ksproc.TRAPS))
     serial.nl()
-    if kstate.mode_on(state, kstate.M_FASTBOOT) {
+    if kstate.mode_on(state, words_boot.M_FASTBOOT) {
         return
     }
     serial.puts((&s_spin[0]) as u64)
@@ -162,13 +169,13 @@ fn ticks(state: u64) {
 }
 
 fn spin(state: u64) -> u64 {
-    let before: u64 = kstate.get(state, kstate.TICKS)
+    let before: u64 = kstate.get(state, ksproc.TICKS)
     var i: u64 = 0
     while i < 4000000 {
         asm("pause")
         i = i + 1
     }
-    return kstate.get(state, kstate.TICKS) - before
+    return kstate.get(state, ksproc.TICKS) - before
 }
 
 fn scheduler(state: u64) {
@@ -184,20 +191,20 @@ fn scheduler(state: u64) {
     var s_done: [u8; 13] = "sched: done\0\0"
     var s_sp: [u8; 2] = " \0"
 
-    if kstate.mode_on(state, kstate.M_NOSCHED) {
+    if kstate.mode_on(state, words_sched.M_NOSCHED) {
         serial.puts((&s_skip[0]) as u64)
         serial.nl()
         return
     }
-    if kstate.mode_on(state, kstate.M_NOPREEMPT) {
-        kstate.set(state, kstate.PREEMPT, 0)
+    if kstate.mode_on(state, words_sched.M_NOPREEMPT) {
+        kstate.set(state, ksproc.PREEMPT, 0)
     }
     serial.puts((&s_pre[0]) as u64)
-    serial.dec(kstate.get(state, kstate.PREEMPT))
+    serial.dec(kstate.get(state, ksproc.PREEMPT))
     serial.nl()
 
     let before: u64 = mmframe.frames_free(state)
-    kstate.set(state, kstate.TRACE_LEN, 0)
+    kstate.set(state, ksproc.TRACE_LEN, 0)
     let a: u64 = sched.create(state, taskconst.K_WORKER, 1, 0, 0)
     let b: u64 = sched.create(state, taskconst.K_WORKER, 2, 0, 0)
     let c: u64 = sched.create(state, taskconst.K_WORKER, 3, 0, 0)
@@ -220,11 +227,11 @@ fn scheduler(state: u64) {
     }
 
     serial.puts((&s_sw[0]) as u64)
-    serial.dec(kstate.get(state, kstate.SWITCHES))
+    serial.dec(kstate.get(state, ksproc.SWITCHES))
     serial.puts((&s_alt[0]) as u64)
     serial.dec(alternations(state, lo, hi))
     serial.puts((&s_len[0]) as u64)
-    serial.dec(kstate.get(state, kstate.TRACE_LEN))
+    serial.dec(kstate.get(state, ksproc.TRACE_LEN))
     serial.nl()
     sched.trace_dump(state, (&s_trace[0]) as u64, 60)
     sched.dump_tasks(state)
@@ -244,7 +251,7 @@ fn scheduler(state: u64) {
 fn workers_alive(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
-    while i < kstate.get(state, kstate.TASKS) {
+    while i < kstate.get(state, ksproc.TASKS) {
         let st: u64 = taskslot.tget(state, i, taskconst.T_STATE)
         if taskslot.tget(state, i, taskconst.T_KIND) == taskconst.K_WORKER {
             if st != taskconst.S_FREE && st != taskconst.S_ZOMBIE {
@@ -257,12 +264,12 @@ fn workers_alive(state: u64) -> u64 {
 }
 
 fn alternations(state: u64, lo: u64, hi: u64) -> u64 {
-    let len: u64 = kstate.get(state, kstate.TRACE_LEN)
+    let len: u64 = kstate.get(state, ksproc.TRACE_LEN)
     var prev: u64 = 0
     var n: u64 = 0
     var i: u64 = 0
     while i < len {
-        let v: u64 = kstate.get8(state + kstate.TRACE_OFF + i)
+        let v: u64 = kstate.get8(state + ksproc.TRACE_OFF + i)
         if v >= lo && v <= hi {
             if prev != 0 && v != prev {
                 n = n + 1
@@ -278,23 +285,23 @@ fn keyboard(state: u64) {
     var s_ready: [u8; 12] = "kbd: ready\0\0"
     var s_got: [u8; 6] = "kbd: \0"
     var s_none: [u8; 7] = "(none)\0"
-    if kstate.mode_on(state, kstate.M_NOKBD)
-       || kstate.mode_on(state, kstate.M_NOTIMER) {
+    if kstate.mode_on(state, words_sched.M_NOKBD)
+       || kstate.mode_on(state, words_sched.M_NOTIMER) {
         return
     }
 
-    if kstate.mode_on(state, kstate.M_OSUM) {
+    if kstate.mode_on(state, words_vfs.M_OSUM) {
         return
     }
     serial.puts((&s_ready[0]) as u64)
     serial.nl()
-    let start: u64 = kstate.get(state, kstate.TICKS)
+    let start: u64 = kstate.get(state, ksproc.TICKS)
     var waiting: bool = true
     while waiting {
-        if kstate.get(state, kstate.KEYLEN) >= KEYS_WANTED {
+        if kstate.get(state, ksio.KEYLEN) >= KEYS_WANTED {
             waiting = false
         }
-        if kstate.get(state, kstate.TICKS) - start >= KEY_TIMEOUT {
+        if kstate.get(state, ksproc.TICKS) - start >= KEY_TIMEOUT {
             waiting = false
         }
         if waiting {
@@ -302,11 +309,11 @@ fn keyboard(state: u64) {
         }
     }
     serial.puts((&s_got[0]) as u64)
-    let n: u64 = kstate.get(state, kstate.KEYLEN)
+    let n: u64 = kstate.get(state, ksio.KEYLEN)
     if n == 0 {
         serial.puts((&s_none[0]) as u64)
     } else {
-        serial.text(state + kstate.KEYBUF, n)
+        serial.text(state + ksio.KEYBUF, n)
     }
     serial.nl()
 }
@@ -314,7 +321,7 @@ fn keyboard(state: u64) {
 fn ring3(state: u64) {
     var s_off: [u8; 20] = "ring3: skipped\0\0\0\0\0\0"
     var s_bad: [u8; 15] = "ring3: FAILED\0\0"
-    if kstate.mode_on(state, kstate.M_NORING3) {
+    if kstate.mode_on(state, words_sched.M_NORING3) {
         serial.puts((&s_off[0]) as u64)
         serial.nl()
         return
@@ -337,11 +344,11 @@ fn provoke(state: u64) {
     if kind == 1 {
 
         asm("xor rdx, rdx\nmov rax, 42\nxor rcx, rcx\ndiv rcx")
-        kstate.set(state, kstate.LAST_TRAP, 42)
+        kstate.set(state, ksproc.LAST_TRAP, 42)
     }
     if kind == 2 {
 
-        kstate.set(state, kstate.LAST_TRAP, __mmio_read64(0x40000000 as *mut u64))
+        kstate.set(state, ksproc.LAST_TRAP, __mmio_read64(0x40000000 as *mut u64))
     }
     if kind == 3 {
 

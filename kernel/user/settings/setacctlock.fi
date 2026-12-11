@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import libc.io
+import ulib
+import libc.text
+import settings.setbase
+import deeplink
+import setroute
+import settings.setcore
+import libc.regio
+
+static mut sp_conf: [u8; 17] = "/etc/sperre.conf\0"
+
+static mut sp_buf: [u8; 128] = [0 as u8; 128]
+
+fn dbg_on() -> bool {
+    return setbase.s_dbg != 0
+}
+
+fn dbg_setup(args: u64) {
+    var p_tr: [u8; 14] = "/etc/uitrace\0\0"
+    let fdt: u64 = io.open((&p_tr[0 as usize]) as u64, 0)
+    if !ulib.bad(fdt) {
+        io.close(fdt)
+        setbase.s_dbg = 1
+    }
+    var a_dbg: [u8; 6] = "debug\0"
+    let argc: u64 = ulib.arg_count(args)
+    var ai: u64 = 1
+    while ai < argc {
+        let a: u64 = ulib.arg_at(args, ai)
+        if ulib.streq(a, (&a_dbg[0 as usize]) as u64) {
+            setbase.s_dbg = 1
+        }
+
+        if regio.read8_at(a, 0) == 112 && regio.read8_at(a, 1) == 97 && regio.read8_at(a, 2) == 103
+            && regio.read8_at(a, 3) == 101 && regio.read8_at(a, 4) == 61 {
+            let pg: u64 = ulib.to_num(a + 5)
+            if pg < setbase.R_ANZ {
+                setbase.start_page = pg
+            }
+        }
+        ai = ai + 1
+    }
+    open_target(args)
+}
+
+static mut target_uri: [u8; 96] = [0 as u8; 96]
+static mut target_len: u64 = 0
+
+fn open_target(args: u64) {
+    target_len = deeplink.target_of(args, (&target_uri[0 as usize]) as u64, deeplink.URI_CAP)
+}
+
+fn apply_target() {
+    if target_len == 0 || !setroute.ready() {
+        return
+    }
+    let pg: u64 = setroute.resolve_page((&target_uri[0 as usize]) as u64, target_len)
+    if pg != setroute.NONE {
+        setbase.start_page = pg
+    }
+}
+
+fn lock_level() -> u64 {
+    var v_get: [u8; 18] = "call settings.get\0"
+    var k_key: [u8; 4] = "key\0"
+    var k_li: [u8; 10] = "lock.idle\0"
+    var k_val: [u8; 6] = "value\0"
+    var s_bus: [u8; 30] = "settings: lock via bus value=\0"
+    if actcli.open() {
+        actcli.req((&v_get[0 as usize]) as u64)
+        actcli.arg((&k_key[0 as usize]) as u64, (&k_li[0 as usize]) as u64)
+        if actcli.send(300) == actcli.R_OK {
+            var v: [u8; 24] = [0 as u8; 24]
+            if actcli.field((&k_val[0 as usize]) as u64, (&v[0 as usize]) as u64, 24) {
+                setcore.say((&s_bus[0 as usize]) as u64)
+                setcore.say((&v[0 as usize]) as u64)
+                setcore.nl()
+                return setcore.level_of_secs(ulib.to_num((&v[0 as usize]) as u64))
+            }
+        }
+    }
+    var s_file: [u8; 34] = "settings: lock via file (no bus)\n\0"
+    setcore.say((&s_file[0 as usize]) as u64)
+    return lock_level_file()
+}
+
+fn lock_level_file() -> u64 {
+    var k: [u8; 10] = "leerlauf=\0"
+    let fd: u64 = io.open((&sp_conf[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let b: u64 = (&sp_buf[0 as usize]) as u64
+    let n: u64 = io.read(fd, b, 120)
+    io.close(fd)
+    if ulib.bad(n) || n == 0 {
+        return 0
+    }
+    __mmio_write8((b + n) as *mut u8, 0 as u8)
+    let at: u64 = ulib.find(b, (&k[0 as usize]) as u64)
+    if at == 0xFFFFFFFFFFFFFFFF {
+        return 0
+    }
+    return setcore.level_of_secs(ulib.to_num(b + at + 9))
+}
+
+fn lock_write(secs: u64) -> bool {
+    if actcli.open() {
+        var v_set: [u8; 18] = "call settings.set\0"
+        var k_key: [u8; 4] = "key\0"
+        var k_li: [u8; 10] = "lock.idle\0"
+        var k_val: [u8; 6] = "value\0"
+        var z: [u8; 24] = [0 as u8; 24]
+        let n: u64 = text.digits(secs, (&z[0 as usize]) as u64, true)
+        z[(n) as usize] = 0 as u8
+        actcli.req((&v_set[0 as usize]) as u64)
+        actcli.arg((&k_key[0 as usize]) as u64, (&k_li[0 as usize]) as u64)
+        actcli.arg((&k_val[0 as usize]) as u64, (&z[0 as usize]) as u64)
+        let rc: u64 = actcli.send(300)
+        var s1: [u8; 31] = "settings: lock set via bus rc=\0"
+        setcore.say((&s1[0 as usize]) as u64)
+        setcore.sayn(rc)
+        setcore.nl()
+        if rc != actcli.R_NOBUS {
+            return rc == actcli.R_OK
+        }
+    }
+    return lock_write_file(secs)
+}
+
+fn lock_write_file(secs: u64) -> bool {
+    var head: [u8; 64] = "# /etc/sperre.conf -- written by the settings program\nleerlauf=\0"
+    var nl2: [u8; 2] = "\n\0"
+    var z: [u8; 24] = [0 as u8; 24]
+    let b: u64 = (&sp_buf[0 as usize]) as u64
+    ulib.strcpy(b, (&head[0 as usize]) as u64)
+    let n: u64 = text.digits(secs, (&z[0 as usize]) as u64, true)
+    z[(n) as usize] = 0 as u8
+    ulib.strcat(b, (&z[0 as usize]) as u64)
+    ulib.strcat(b, (&nl2[0 as usize]) as u64)
+    let fd: u64 = io.create((&sp_conf[0 as usize]) as u64)
+    if ulib.bad(fd) {
+        return false
+    }
+    let len: u64 = text.length(b)
+    let g: u64 = io.write_all(fd, b, len)
+    io.close(fd)
+    return !ulib.bad(g) && g >= len
+}

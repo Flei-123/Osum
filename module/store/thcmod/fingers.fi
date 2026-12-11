@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Finger path of the intelthc module: heatmap -> contacts -> tracked slots (lib/ipts) -> drvinput.
+// One frame is one k_input_touch call per slot, the last one flushes the frame to the input stack.
+profile kernel
+
+import thc.thcmem
+import ipts.iptsheat
+import ipts.iptsdetect
+import ipts.iptstrack
+
+extern fn k_input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64;
+
+export { attach, on_report, sent, refused, contacts }
+
+static mut g_work: u64 = 0
+static mut g_sent: u64 = 0
+static mut g_refused: u64 = 0
+static mut g_contacts: u64 = 0
+static mut g_records: [u8; 320] = [0; 320]
+
+// `work` is iptsdetect.WORK_BYTES of memory owned by the module (the module frees it).
+fn attach(work: u64) {
+    g_work = work
+    iptsheat.reset()
+    iptstrack.reset()
+}
+
+fn sent() -> u64 {
+    return g_sent
+}
+
+fn refused() -> u64 {
+    return g_refused
+}
+
+// Contacts found in the last decoded heatmap.
+fn contacts() -> u64 {
+    return g_contacts
+}
+
+fn send(count: u64) {
+    var i: u64 = 0
+    while i < count {
+        let rec: u64 = ((&g_records[0]) as u64) + i * iptstrack.REC_BYTES
+        var flags: u64 = thcmem.ld64(rec, 24)
+        if i + 1 == count {
+            flags = flags | iptstrack.TOUCH_FLUSH
+        }
+        let rc: u64 = k_input_touch(thcmem.ld64(rec, 0), thcmem.ld64(rec, 8), thcmem.ld64(rec, 16),
+            iptstrack.COORD_MAX, iptstrack.COORD_MAX, flags)
+        if rc != 0 {
+            g_refused = g_refused + 1
+        } else {
+            g_sent = g_sent + 1
+        }
+        i = i + 1
+    }
+}
+
+// Decodes the heatmap of one touch data report and hands the finger records to the input path.
+// Returns the number of records sent (0 when the report holds no heatmap or nothing changed).
+fn on_report(buf: u64, len: u64) -> u64 {
+    if g_work == 0 || iptsheat.ingest(buf, len, iptsdetect.sig_ptr(g_work)) == 0 {
+        return 0
+    }
+    g_contacts = iptsdetect.detect(g_work, iptsheat.rows(), iptsheat.cols())
+    let count: u64 = iptstrack.update(g_contacts, iptsheat.rows(), iptsheat.cols(),
+        iptsheat.invert_x(), iptsheat.invert_y(), (&g_records[0]) as u64)
+    send(count)
+    return count
+}

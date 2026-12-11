@@ -120,3 +120,8 @@ Capture script for a new machine: `tools/input/capture/hid-caps.ps1` (PowerShell
 - `tools/touchhp/run.sh` boots the real HP DSDT/SSDTs (`tools/acpi/real/hp-827d`) with the BIOS NVS regions (GNVS, PNVA, HPCF) loaded through `-device loader` at their real addresses (`-machine pc,max-ram-below-4g=3G` backs 0xB1F6xxxx with RAM); `tools/touchhp/nvs.py` derives field offsets from the disassembled DSDT.
 - Word `touchhp` (with `touchsim`) makes the two simulated controllers answer as LPSS 00:15.1 / 00:15.0, so `I2C0`/`I2C1` resolve by name (the DSDT `_ADR` sits under `If (SMD0 == 2)` and is never loaded) and `TPL0._INI` stores `TPSA`/`THHA` into the `_CRS` template.
 - Counter-checks: TPSA=0 (no panel) and no `touchhp` word (controllers do not resolve).
+
+### Multi-touch on the HP panel (Device Mode)
+- A Windows touch screen stays in its single-contact default until the host writes the Device Mode feature (digitizer usage 0x52): 2 = multi input for touch screens, 3 = PTP for touchpads (`hidmode.value_of`). Writing 3 to a touch screen left it single-contact: the pointer moved, but scroll, pinch and swipe never saw a second finger.
+- `tools/touchhp` section 4 plays a hybrid-mode Wacom panel (one finger per report, Contact Count only in the first report) through scroll, pinch and a three-finger swipe. Counter-proof: with value 3 the run shows 0 wheel/zoom/swipe events.
+- At the device read `/proc/inputdiag`: `touch dev=N ... maxc=` is the most contacts seen in one frame, `partial=` the reports held back for frame assembly, `modew= moderid= modeval=` the Device Mode write (`modew=0` means the panel has no such feature), `count=`/`slots=` the contact fields of the last touch report, `last=` the last gesture event kinds (hex nibbles, newest low).

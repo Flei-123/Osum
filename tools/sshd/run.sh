@@ -137,10 +137,10 @@ def rec(pw, salt):
                                   binascii.hexlify(dk).decode())
 open(d + "/passwd", "w").write(
     "root:x:0:0:root:/:/bin/sh\n"
-    "justin:x:1000:1000:Justin:/home/justin:/bin/sh\n")
+    "tester:x:1000:1000:Tester:/home/tester:/bin/sh\n")
 open(d + "/shadow", "w").write(
     "root:%s:0:0:99999:7:::\n" % rec(b"rootpass", bytes(range(8))) +
-    "justin:%s:0:0:99999:7:::\n" % rec(b"geheim12", bytes(range(8, 16))))
+    "tester:%s:0:0:99999:7:::\n" % rec(b"geheim12", bytes(range(8, 16))))
 PY
 ssh-keygen -q -t ed25519 -N '' -f "$TMPD/id_ed25519" -C sshdtest
 ssh-keygen -q -t ed25519 -N '' -f "$TMPD/wrong_ed25519" -C wrongkey
@@ -157,7 +157,7 @@ EOF
 chmod +x "$TMPD/askpass.sh"
 
 DIRS="/bin/ /sbin/ /etc/ /etc/ssh/@700:0:0 /run/@755:0:0 /home/@755:0:0
-      /home/justin/@755:1000:1000 /home/justin/.ssh/@700:1000:1000 /d/"
+      /home/tester/@755:1000:1000 /home/tester/.ssh/@700:1000:1000 /d/"
 SPEC=""
 for p in $PROGS; do
     case $p in
@@ -168,7 +168,7 @@ for p in $PROGS; do
 done
 ETC="/etc/passwd=$TMPD/passwd@644:0:0 /etc/shadow=$TMPD/shadow@600:0:0
      /etc/inittab=$TMPD/inittab@644:0:0"
-AK="/home/justin/.ssh/authorized_keys=$TMPD/authorized_keys@600:1000:1000"
+AK="/home/tester/.ssh/authorized_keys=$TMPD/authorized_keys@600:1000:1000"
 DATA="/d/data.txt=$TMPD/data.txt@644:0:0 /d/blob.bin=$TMPD/blob.bin@644:0:0"
 
 bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" $BLOCKS \
@@ -216,7 +216,7 @@ BADKEY="-o IdentitiesOnly=yes -i $TMPD/wrong_ed25519"
 
 as_key() { # befehl...
     timeout 300 ssh -p "$FWPORT" $SSHO $KEYOPT -o PasswordAuthentication=no \
-        justin@127.0.0.1 "$@"
+        tester@127.0.0.1 "$@"
 }
 as_pw() { # benutzer passwort befehl...
     local u=$1 p=$2; shift 2
@@ -272,17 +272,17 @@ out=$(as_key 'echo HALLO; whoami; id' 2>"$TMPD/e1"); rc=$?
 num "ssh mit Schluessel kommt durch (Beendigungscode)" "$rc" eq 0
 is "die Ausgabe des Fernbefehls, Zeile 1" "$(echo "$out" | sed -n 1p)" "HALLO"
 is "...Zeile 2: der Server hat wirklich setuid gemacht" \
-   "$(echo "$out" | sed -n 2p)" "justin"
+   "$(echo "$out" | sed -n 2p)" "tester"
 is "...Zeile 3: die Kennungen aus /etc/passwd" \
    "$(echo "$out" | sed -n 3p)" \
-   "uid=1000(justin) gid=1000 euid=1000(justin) egid=1000"
+   "uid=1000(tester) gid=1000 euid=1000(tester) egid=1000"
 grep -qa 'sshd: publickey accepted' "$F" \
     && ok "and the server booked it as a publickey login" \
     || bad "die Zeile 'publickey accepted' fehlt"
 
 echo "   -- the negotiated methods, from the client's point of view"
 timeout 300 ssh -vv -p "$FWPORT" $SSHO $KEYOPT -o PasswordAuthentication=no \
-    justin@127.0.0.1 true > /dev/null 2>"$TMPD/verb.txt"
+    tester@127.0.0.1 true > /dev/null 2>"$TMPD/verb.txt"
 kexline=$(grep -a -m1 'debug1: kex: algorithm:' "$TMPD/verb.txt" \
           | tr -d '\r' | sed 's/.*: //')
 hostline=$(grep -a -m1 'debug1: kex: host key algorithm:' "$TMPD/verb.txt" \
@@ -300,10 +300,10 @@ else
 fi
 
 echo "   -- login with a password against /etc/shadow"
-out=$(as_pw justin geheim12 'echo PWOK; whoami' 2>"$TMPD/e2"); rc=$?
+out=$(as_pw tester geheim12 'echo PWOK; whoami' 2>"$TMPD/e2"); rc=$?
 num "ssh mit Passwort kommt durch" "$rc" eq 0
 is "die Ausgabe" "$(echo "$out" | sed -n 1p)" "PWOK"
-is "und es ist derselbe Benutzer" "$(echo "$out" | sed -n 2p)" "justin"
+is "und es ist derselbe Benutzer" "$(echo "$out" | sed -n 2p)" "tester"
 out=$(as_pw root rootpass 'whoami' 2>/dev/null)
 is "auch root meldet sich mit seinem Passwort an" "$out" "root"
 
@@ -337,7 +337,7 @@ num "die Uebertragung ist schneller als 1000 Oktette/s" \
 
 echo "   -- a shell: over pipes and on a pseudo-terminal"
 printf 'echo S1\nls /d\nexit\n' | timeout 300 ssh -p "$FWPORT" $SSHO -T \
-    $KEYOPT justin@127.0.0.1 > "$TMPD/shell.txt" 2>&1
+    $KEYOPT tester@127.0.0.1 > "$TMPD/shell.txt" 2>&1
 num "die Shell-Sitzung (ssh -T) endet ordentlich" "$?" eq 0
 grep -qa '^S1' "$TMPD/shell.txt" && ok "the shell executed the first command" \
                                 || bad "'S1' fehlt in der Shell-Sitzung"
@@ -346,7 +346,7 @@ grep -qa 'blob.bin' "$TMPD/shell.txt" && ok "and the second (ls /d)" \
 grep -qa 'sh: ready' "$TMPD/shell.txt" && ok "it really was /bin/sh and not a replica" \
                                        || bad "the greeting of /bin/sh is missing"
 printf 'echo P1\nexit\n' | timeout 300 ssh -p "$FWPORT" $SSHO -tt \
-    $KEYOPT justin@127.0.0.1 > "$TMPD/pty.txt" 2>&1
+    $KEYOPT tester@127.0.0.1 > "$TMPD/pty.txt" 2>&1
 num "die Sitzung am Pseudoterminal (ssh -tt) endet ordentlich" "$?" eq 0
 grep -qa 'P1' "$TMPD/pty.txt" && ok "it executed the command" \
                              || bad "'P1' fehlt in der pty-Sitzung"
@@ -379,7 +379,7 @@ is "und beide haben ihre eigene Ausgabe bekommen" \
 echo "== 5. the controls: what must be REJECTED =="
 # =====================================================================
 timeout 120 ssh -p "$FWPORT" $SSHO $BADKEY -o PasswordAuthentication=no \
-    -o PreferredAuthentications=publickey justin@127.0.0.1 'echo DARFNICHT' \
+    -o PreferredAuthentications=publickey tester@127.0.0.1 'echo DARFNICHT' \
     > "$TMPD/bad1.txt" 2>&1
 rc=$?
 num "ein FREMDER Schluessel wird abgelehnt (ssh-Code)" "$rc" ne 0
@@ -390,7 +390,7 @@ grep -qa 'Permission denied' "$TMPD/bad1.txt" \
     && ok "ssh names the reason: Permission denied" \
     || note "ssh sagt: $(tail -1 "$TMPD/bad1.txt")"
 
-as_pw justin falsch99 'echo DARFNICHT' > "$TMPD/bad2.txt" 2>&1
+as_pw tester falsch99 'echo DARFNICHT' > "$TMPD/bad2.txt" 2>&1
 rc=$?
 num "ein falsches PASSWORT wird abgelehnt" "$rc" ne 0
 grep -qa 'DARFNICHT' "$TMPD/bad2.txt" \
@@ -405,11 +405,11 @@ grep -qa 'DARFNICHT' "$TMPD/bad3.txt" \
     || ok "a name that /etc/passwd does not know does not get through"
 
 timeout 120 ssh -p "$FWPORT" $SSHO $KEYOPT -o Ciphers=aes128-ctr \
-    justin@127.0.0.1 true > "$TMPD/bad4.txt" 2>&1
+    tester@127.0.0.1 true > "$TMPD/bad4.txt" 2>&1
 num "ein Klient ohne gemeinsame Chiffre wird abgewiesen" "$?" ne 0
 timeout 120 ssh -p "$FWPORT" $SSHO $KEYOPT \
     -o KexAlgorithms=diffie-hellman-group14-sha256 \
-    justin@127.0.0.1 true > "$TMPD/bad5.txt" 2>&1
+    tester@127.0.0.1 true > "$TMPD/bad5.txt" 2>&1
 num "ein Klient ohne gemeinsamen Schluesselaustausch ebenso" "$?" ne 0
 
 # =====================================================================
@@ -497,13 +497,13 @@ echo "== 9. WITHOUT authorized_keys: the same key is rejected =="
 cp "$TMPD/nokeys.img" "$TMPD/live2.img"
 if start_osum "$TMPD/live2.img" "$TMPD/run3.txt" "$FWPORT"; then
     timeout 120 ssh -p "$FWPORT" $SSHO $KEYOPT -o PasswordAuthentication=no \
-        -o PreferredAuthentications=publickey justin@127.0.0.1 'echo DARFNICHT' \
+        -o PreferredAuthentications=publickey tester@127.0.0.1 'echo DARFNICHT' \
         > "$TMPD/nk.txt" 2>&1
     num "derselbe Schluessel OHNE authorized_keys: abgelehnt" "$?" ne 0
     grep -qa 'DARFNICHT' "$TMPD/nk.txt" \
         && bad "it got through anyway -- then the file is not read at all" \
         || ok "and the command did not run"
-    out=$(as_pw justin geheim12 'echo NURPASSWORT' 2>/dev/null)
+    out=$(as_pw tester geheim12 'echo NURPASSWORT' 2>/dev/null)
     is "das Passwort geht auf demselben Abbild weiter" "$out" "NURPASSWORT"
     as_pw root rootpass 'svc shutdown' >/dev/null 2>&1
     i=0

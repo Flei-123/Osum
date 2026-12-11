@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import block.blk
+import fs.dirindex
+import fs.dirscan
+import mm.fileshare
+import lib.kstate
+import lib.modes.words_blk
+import libc.octets
+import fs.ofsj
+import fs.pcache
+import libc.regio
+import fs.wbscope
+import fs.fs.fscalloc
+import fs.fs.fscattr
+import fs.fs.fscbase
+import fs.fs.fscentry
+import fs.fs.fscfree
+import fs.fs.fscgeom
+import fs.fs.fscread
+
+// r728: the whole call is one write-behind scope; everything it wrote is on
+// the drive when it returns (blk.wb_end flushes), so the crash window is the
+// same system call as before.
+fn write_at_keep_pages(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    let flags: u64 = fscgeom.lock_only(state)
+    let scoped: bool = !ofsj.group_on(state)
+    if scoped {
+        wbscope.begin_data(state)
+    }
+    var n: u64 = fscread.write_overwrite(state, ino, off, src, len)
+    if n < len {
+        n = n + write_at_scoped(state, ino, off + n, src + n, len - n)
+    }
+    var flushed: bool = true
+    if scoped {
+        flushed = blk.wb_end(state)
+    }
+    fscgeom.unlock_only(state, flags)
+    fileshare.drop_ino(state, ino)
+    dirindex.touch(state, ino)
+    if !flushed {
+        return 0
+    }
+    return n
+}
+
+fn write_at(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    let n: u64 = write_at_keep_pages(state, ino, off, src, len)
+    pcache.drop_pages(state, ino, off, len)
+    return n
+}
+
+fn write_at_scoped(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    let flags: u64 = fscgeom.enter(state)
+    fscalloc.free_batch_begin()
+    fscfree.lp_revive()
+    fscbase.lp_dirty = 0
+    let outer: bool = fscbase.dp_active == 0
+    if outer {
+        fscbase.dp_active = 1
+        fscbase.dp_loaded = 0
+        fscbase.dp_dirty = 0
+        fscbase.dp_size_new = 0
+    }
+    var n: u64 = write_at_blocks(state, ino, off, src, len)
+    if outer {
+        if !fscfree.dp_flush(state) {
+            n = 0
+        }
+        fscbase.dp_active = 0
+        fscbase.dp_loaded = 0
+    }
+    if !fscfree.lp_end(state) {
+        n = 0
+    }
+    fscalloc.free_batch_end(state)
+    fscgeom.leave(state, flags)
+    return n
+}
+
+fn write_at_blocks(state: u64, ino: u64, off: u64, src: u64, len: u64) -> u64 {
+    var n: u64 = 0
+    // A full disk stops the writing and is REPORTED as the number of
+    // octets that really went in -- a file system that answered with the
+    // asked-for length here would be lying about a lost file.
+    var stop: bool = false
+    while n < len && !stop {
+        let pos: u64 = off + n
+        let inb: u64 = pos % fscbase.BS
+        var chunk: u64 = fscbase.BS - inb
+        if chunk > len - n {
+            chunk = len - n
+        }
+        if chunk == fscbase.BS && len - n >= 2 * fscbase.BS && !ofsj.enabled(state) {
+            let run: u64 = fscread.write_full_run(state, ino, pos, src + n, (len - n) / fscbase.BS)
+            if run != 0 {
+                n = n + run
+                continue
+            }
+        }
+        // ------------------------------------------- RUNDE FSROBUST
+        if ofsj.enabled(state) && ofsj.room(state) < 8 {
+            if !fscalloc.free_flush(state) || !fscfree.lp_drop(state) {
+                return n
+            }
+            if n > 0 {
+                fscentry.size_write(state, ino, off + n, true)
+                fscattr.touch_mtime(state, ino)
+            }
+            ofsj.chunk(state)
+        }
+        fscbase.data_overwrite = 0
+        if chunk == fscbase.BS {
+            fscbase.data_overwrite = 1
+        }
+        fscbase.zeroed_block = 0
+        let b: u64 = fscread.file_block_cached(state, ino, pos / fscbase.BS)
+        fscbase.data_overwrite = 0
+        if b == 0 {
+            stop = true
+        } else {
+            // r728: a WHOLE block needs no read of the old contents.
+            if chunk != fscbase.BS {
+                if b == fscbase.zeroed_block {
+                    octets.zero(fscgeom.buf_dt(state), fscbase.BS)
+                } else if !ofsj.read(state, b, fscgeom.buf_dt(state)) {
+                    return n
+                }
+                fscgeom.copy(src + n, fscgeom.buf_dt(state) + inb, chunk)
+                if !ofsj.write(state, b, fscgeom.buf_dt(state)) {
+                    return n
+                }
+            } else if !ofsj.write(state, b, src + n) {
+                return n
+            }
+            n = n + chunk
+        }
+    }
+    // Only what really went in counts. A write that could not place a
+    // single octet must not push the size up -- the file would then claim
+    // a length whose blocks do not exist.
+    if n > 0 {
+        fscentry.size_write(state, ino, off + n, true)
+    }
+    if n > 0 {
+        fscattr.touch_mtime(state, ino)
+    }
+    return n
+}
+
+fn entry_read(state: u64, dir: u64, i: u64, out: u64) -> u64 {
+    let de: u64 = fscgeom.dirent_size(state)
+    if fscread.read_at(state, dir, i * de, out, de) != de {
+        return 0
+    }
+    return regio.read64(out)
+}
+
+fn dir_chunk(state: u64, dir: u64, first: u64, total: u64) -> u64 {
+    let de: u64 = fscgeom.dirent_size(state)
+    var count: u64 = dirscan.per_chunk(de)
+    if total - first < count {
+        count = total - first
+    }
+    return fscread.read_at_cached(state, dir, first * de, dirscan.buffer(), count * de) / de
+}
+
+fn dir_scan_slot(state: u64, dir: u64, name: u64, n: u64) -> u64 {
+    let de: u64 = fscgeom.dirent_size(state)
+    var i: u64 = 0
+    while i < n {
+        let got: u64 = dir_chunk(state, dir, i, n)
+        if got == 0 {
+            return fscbase.NO_SLOT
+        }
+        var k: u64 = 0
+        while k < got {
+            let e: u64 = dirscan.entry(k, de)
+            if regio.read64(e) != 0 && fscentry.name_eq(state, e + 8, name) {
+                fscgeom.copy(e, fscgeom.buf_nm(state), de)
+                return i + k
+            }
+            k = k + 1
+        }
+        i = i + got
+    }
+    return fscbase.NO_SLOT
+}
+
+fn dir_index_build(state: u64, dir: u64, n: u64) {
+    let de: u64 = fscgeom.dirent_size(state)
+    let nl: u64 = fscgeom.name_len(state)
+    let rec: u64 = dirindex.begin(state, dir)
+    var first_free: u64 = n
+    var i: u64 = 0
+    while i < n {
+        let got: u64 = dir_chunk(state, dir, i, n)
+        if got == 0 {
+            return
+        }
+        var k: u64 = 0
+        while k < got {
+            let e: u64 = dirscan.entry(k, de)
+            if regio.read64(e) != 0 {
+                dirindex.put(rec, dirindex.name_hash(e + 8, nl), i + k)
+            } else if first_free == n {
+                first_free = i + k
+            }
+            k = k + 1
+        }
+        i = i + got
+    }
+    dirindex.finish(rec, first_free)
+}
+
+fn dir_verify_slot(state: u64, dir: u64, slot: u64, name: u64) -> bool {
+    let ino: u64 = entry_read(state, dir, slot, fscgeom.buf_nm(state))
+    return ino != 0 && fscentry.name_eq(state, fscgeom.buf_nm(state) + 8, name)
+}
+
+fn dir_slot_of(state: u64, dir: u64, name: u64) -> u64 {
+    let n: u64 = fscentry.dir_entries(state, dir)
+    var claimed_absent: bool = false
+    if n >= dirindex.INDEX_MIN && n <= dirindex.INDEX_MAX {
+        let h: u64 = dirindex.name_hash(name, fscgeom.name_len(state))
+        var slot: u64 = dirindex.lookup(state, dir, h)
+        if slot == dirindex.NOT_INDEXED {
+            dir_index_build(state, dir, n)
+            slot = dirindex.lookup(state, dir, h)
+        }
+        if slot == dirindex.ABSENT {
+            if !kstate.mode_on(state, words_blk.M_DIRIDXAUDIT) {
+                return fscbase.NO_SLOT
+            }
+            claimed_absent = true
+        } else if slot != dirindex.NOT_INDEXED {
+            if dir_verify_slot(state, dir, slot, name) {
+                return slot
+            }
+            dirindex.touch(state, dir)
+        }
+    }
+    let found: u64 = dir_scan_slot(state, dir, name, n)
+    if claimed_absent && found != fscbase.NO_SLOT {
+        dirindex.touch(state, dir)
+    }
+    return found
+}
+
+fn dir_find(state: u64, dir: u64, name: u64) -> u64 {
+    if dir_slot_of(state, dir, name) == fscbase.NO_SLOT {
+        return 0
+    }
+    return regio.read64(fscgeom.buf_nm(state))
+}
+
+fn step_dir(state: u64, dir: u64, w: u64, from: u64, to: u64) -> u64 {
+    let nl: u64 = fscgeom.name_len(state)
+    var n: u64 = 0
+    var i: u64 = from
+    while i < to {
+        if n + 1 < nl {
+            kstate.set8(fscentry.p_name(state) + n, kstate.get8(w + i) as u8)
+            n = n + 1
+        }
+        i = i + 1
+    }
+    kstate.set8(fscentry.p_name(state) + n, 0 as u8)
+    return dir_find(state, dir, fscentry.p_name(state))
+}
+
+// The `index`-th LIVE entry. `out` gets the 32 octets of the entry:
+// inode number and name. 0 = there is no such entry.
+// ------------------------------------------- ROUND K15, ZWEITER NACHTRAG
+fn entry_slot(state: u64, dir: u64, slot: u64, out: u64, cap: u64) -> u64 {
+    if fscgeom.dirent_size(state) > cap {
+        return 0
+    }
+    let flags: u64 = fscgeom.enter(state)
+    if slot >= fscentry.dir_entries(state, dir) {
+        fscgeom.leave(state, flags)
+        return 0
+    }
+    let ino: u64 = entry_read(state, dir, slot, out)
+    fscgeom.leave(state, flags)
+    return ino
+}
+
+fn entry_batch(state: u64, dir: u64, first: u64, out: u64, cap: u64) -> u64 {
+    let de: u64 = fscgeom.dirent_size(state)
+    if de > cap {
+        return 0
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let total: u64 = fscentry.dir_entries(state, dir)
+    var count: u64 = 0
+    if first < total {
+        count = total - first
+        if count > cap / de {
+            count = cap / de
+        }
+        count = fscread.read_at_cached(state, dir, first * de, out, count * de) / de
+        var k: u64 = 0
+        while k < count {
+            fscentry.entry_tag(state, out + k * de)
+            k = k + 1
+        }
+    }
+    fscgeom.leave(state, flags)
+    return count
+}
+
+fn entry_at(state: u64, dir: u64, index: u64, out: u64, cap: u64) -> u64 {
+    let de: u64 = fscgeom.dirent_size(state)
+    if de > cap {
+        return 0
+    }
+    let flags: u64 = fscgeom.enter(state)
+    let n: u64 = fscentry.dir_entries(state, dir)
+    var i: u64 = 0
+    var seen: u64 = 0
+    var got: u64 = 0
+    let resume: u64 = dirindex.cursor_slot(state, dir, index)
+    if resume != dirindex.NO_CURSOR && resume <= n {
+        i = resume
+        seen = index
+    }
+    while i < n && got == 0 {
+        let count: u64 = dir_chunk(state, dir, i, n)
+        if count == 0 {
+            i = n
+        }
+        var k: u64 = 0
+        while k < count && got == 0 {
+            let e: u64 = dirscan.entry(k, de)
+            let ino: u64 = regio.read64(e)
+            if ino != 0 {
+                if seen == index {
+                    fscgeom.copy(e, out, de)
+                    got = ino
+                    dirindex.cursor_save(state, dir, index + 1, i + k + 1)
+                }
+                seen = seen + 1
+            }
+            k = k + 1
+        }
+        i = i + count
+    }
+    fscgeom.leave(state, flags)
+    return got
+}

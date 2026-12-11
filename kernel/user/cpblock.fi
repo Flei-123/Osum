@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/cpblock.fi -- copy one file with write() calls of 4096 octets, the most the kernel takes in one
+// call (/bin/cp writes 512 at a time).
+//
+//     cpblock SRC DST
+//     cpblock up        bring the NVMe/AHCI controllers of data disks up (the gate's NVMe case)
+//
+// Test program of tools/fat/runwrite.sh (gate fatrun): a 4 KiB write is the unit that holds the fs lock, so the
+// gate needs a writer that sends whole blocks. Not part of the image.
+
+profile kernel
+
+import ulib
+import diskup
+
+export { u_start }
+
+const BLOCK: u64 = 4096
+
+static mut BUF: [u8; 4096] = [0 as u8; 4096]
+
+fn u_start(args: u64) -> u64 {
+    var s_use: [u8; 24] = "usage: cpblock SRC DST\0\0"
+    var s_up: [u8; 3] = "up\0"
+    if ulib.arg_count(args) == 2 && ulib.streq(ulib.arg_at(args, 1), (&s_up[0 as usize]) as u64) {
+        diskup.bring_up()
+        return 0
+    }
+    if ulib.arg_count(args) < 3 {
+        ulib.esay_line((&s_use[0 as usize]) as u64, 0)
+        return 1
+    }
+    let in_fd: u64 = ulib.sys(ulib.SYS_OPEN, ulib.arg_at(args, 1), 0, 0)
+    if ulib.bad(in_fd) {
+        return 1
+    }
+    let dst: u64 = ulib.arg_at(args, 2)
+    ulib.sys(ulib.SYS_UNLINK, dst, 0, 0)
+    let out_fd: u64 = ulib.sys(ulib.SYS_OPEN, dst, ulib.O_MAKE, 0)
+    if ulib.bad(out_fd) {
+        ulib.sys(ulib.SYS_CLOSE, in_fd, 0, 0)
+        return 1
+    }
+    let buf: u64 = (&BUF[0 as usize]) as u64
+    var code: u64 = 0
+    var going: bool = true
+    while going {
+        let n: u64 = ulib.sys(ulib.SYS_READ, in_fd, buf, BLOCK)
+        if n == 0 || ulib.bad(n) {
+            going = false
+        } else {
+            let w: u64 = ulib.sys(ulib.SYS_WRITE, out_fd, buf, n)
+            if ulib.bad(w) || w != n {
+                code = 1
+                going = false
+            }
+        }
+    }
+    ulib.sys(ulib.SYS_CLOSE, in_fd, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, out_fd, 0, 0)
+    return code
+}

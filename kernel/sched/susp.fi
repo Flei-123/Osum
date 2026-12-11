@@ -1,10 +1,15 @@
 
 import lib.kstate
+import lib.kstate.ksplat
+import lib.modes.words_sleep
 import serial
 import acpi.acpi
 import acpi.aml
+import acpi.amlev
 import acpi.amlns
 import acpi.amlobj
+import klog
+import power.s3acpi
 import mm.mmframe
 import block.blk
 import block.part
@@ -80,11 +85,11 @@ const FACS_XWAKE: u64 = 24
 const SLP_EN: u64 = 8192
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.SUSP_OFF + off)
+    return kstate.get(state, ksplat.SUSP_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.SUSP_OFF + off, v)
+    kstate.set(state, ksplat.SUSP_OFF + off, v)
 }
 
 fn out16(port: u64, v: u64) {
@@ -95,8 +100,21 @@ fn in16(port: u64) -> u64 {
     return arch.dev_in16((port & 0xFFFF) as u16) as u64
 }
 
+fn sleep_node(state: u64, seg: u64) -> u64 {
+    let n: u64 = amlns.child(state, 0, seg)
+    if n != amlns.NONE {
+        return n
+    }
+    var w_sb: [u8; 5] = "_SB_\0"
+    let sb: u64 = amlns.child(state, 0, amlns.seg_of((&w_sb[0]) as u64))
+    if sb == amlns.NONE {
+        return amlns.NONE
+    }
+    return amlns.child(state, sb, seg)
+}
+
 fn sleep_pkg(state: u64, name: u64, outa: u64, outb: u64) -> bool {
-    let n: u64 = amlns.child(state, 0, amlns.seg_of(name))
+    let n: u64 = sleep_node(state, amlns.seg_of(name))
     if n == amlns.NONE {
         return false
     }
@@ -108,17 +126,65 @@ fn sleep_pkg(state: u64, name: u64, outa: u64, outb: u64) -> bool {
     if regio.read64(dst) != amlobj.OT_PKG {
         return false
     }
-    if amlobj.ov2(dst) < 2 {
+    let cnt: u64 = amlobj.ov2(dst)
+    if cnt < 1 {
         return false
     }
     let e0: u64 = amlobj.pkg_at(dst, 0)
-    let e1: u64 = amlobj.pkg_at(dst, 1)
-    if e0 == 0 || e1 == 0 {
+    if e0 == 0 {
         return false
     }
-    __mmio_write64(outa as *mut u64, amlobj.to_int(e0) & 7)
-    __mmio_write64(outb as *mut u64, amlobj.to_int(e1) & 7)
+    var a0: [u64; 3] = [0 as u64; 3]
+    amlobj.ocopy((&a0[0]) as u64, e0)
+    amlev.deref(state, (&a0[0]) as u64)
+    let typa: u64 = amlobj.to_int((&a0[0]) as u64) & 7
+    var typb: u64 = typa
+    if cnt >= 2 {
+        let e1: u64 = amlobj.pkg_at(dst, 1)
+        if e1 == 0 {
+            return false
+        }
+        var a1: [u64; 3] = [0 as u64; 3]
+        amlobj.ocopy((&a1[0]) as u64, e1)
+        amlev.deref(state, (&a1[0]) as u64)
+        typb = amlobj.to_int((&a1[0]) as u64) & 7
+    }
+    __mmio_write64(outa as *mut u64, typa)
+    __mmio_write64(outb as *mut u64, typb)
     return true
+}
+
+fn scan_sleep_tables(state: u64) {
+    s3acpi.reset()
+    let total: u64 = acpi.table_count(state)
+    var i: u64 = 0
+    while i < total {
+        let t: u64 = acpi.table_at(state, i)
+        if t != 0 && acpi.readable(state, t, 36) {
+            let len: u64 = regio.read32(t + 4)
+            if len >= 36 && acpi.readable(state, t, len) {
+                let _ok: bool = s3acpi.feed_table(t, len)
+            }
+        }
+        i = i + 1
+    }
+}
+
+static mut nos3_logged: u64 = 0
+
+fn log_nos3(state: u64) {
+    if nos3_logged != 0 {
+        return
+    }
+    nos3_logged = 1
+    var s_src: [u8; 3] = "s3\0"
+    var s_ser: [u8; 33] = "s3: S3 not supported by firmware\0"
+    var s_msg: [u8; 29] = "S3 not supported by firmware\0"
+    serial.puts((&s_ser[0]) as u64)
+    serial.nl()
+    if klog.ready(state) {
+        klog.say(state, klog.L_INFO, (&s_src[0]) as u64, (&s_msg[0]) as u64)
+    }
 }
 
 fn facs_view(state: u64, facs: u64) -> u64 {
@@ -135,6 +201,8 @@ fn measure(state: u64) {
     var w_facp: [u8; 5] = "FACP\0"
     s(state, S_READY, 0)
     s(state, S_WHY, W_OK)
+    s(state, S_S3OK, 0)
+    s(state, S_S4OK, 0)
     let fadt: u64 = acpi.table(state, (&w_facp[0]) as u64)
     s(state, S_FADT, fadt)
     if fadt == 0 {
@@ -175,13 +243,10 @@ fn measure(state: u64) {
 
     var w_s3: [u8; 5] = "_S3_\0"
     var w_s4: [u8; 5] = "_S4_\0"
-    if aml.ns_hold(state) == 0 {
-        if g(state, S_WHY) == W_OK {
-            s(state, S_WHY, W_NONS)
-        }
-    } else {
-        var a: u64 = 0
-        var b: u64 = 0
+    var a: u64 = 0
+    var b: u64 = 0
+    let has_ns: bool = aml.ns_hold(state) != 0
+    if has_ns {
         if sleep_pkg(state, (&w_s3[0]) as u64, (&a) as u64, (&b) as u64) {
             s(state, S_S3A, a)
             s(state, S_S3B, b)
@@ -192,8 +257,30 @@ fn measure(state: u64) {
             s(state, S_S4B, b)
             s(state, S_S4OK, 1)
         }
-        if g(state, S_S3OK) == 0 && g(state, S_WHY) == W_OK {
-            s(state, S_WHY, W_NOS3)
+    }
+    if g(state, S_S3OK) == 0 || g(state, S_S4OK) == 0 {
+        scan_sleep_tables(state)
+        if g(state, S_S3OK) == 0 && s3acpi.find_s3((&a) as u64, (&b) as u64) {
+            s(state, S_S3A, a)
+            s(state, S_S3B, b)
+            s(state, S_S3OK, 1)
+        }
+        if g(state, S_S4OK) == 0 && s3acpi.find_s4((&a) as u64, (&b) as u64) {
+            s(state, S_S4A, a)
+            s(state, S_S4B, b)
+            s(state, S_S4OK, 1)
+        }
+    }
+    if g(state, S_S3OK) == 0 {
+        if g(state, S_WHY) == W_OK {
+            if !has_ns && acpi.table_count(state) == 0 {
+                s(state, S_WHY, W_NONS)
+            } else {
+                s(state, S_WHY, W_NOS3)
+            }
+        }
+        if g(state, S_WHY) == W_NOS3 {
+            log_nos3(state)
         }
     }
 
@@ -248,7 +335,7 @@ static mut why_nofadt: [u8; 8] = "no FADT\0"
 static mut why_nofacs: [u8; 8] = "no FACS\0"
 static mut why_nopm1a: [u8; 12] = "no PM1a_CNT\0"
 static mut why_nons: [u8; 13] = "no namespace\0"
-static mut why_nos3: [u8; 7] = "no _S3\0"
+static mut why_nos3: [u8; 29] = "S3 not supported by firmware\0"
 static mut why_nodisk: [u8; 8] = "no disk\0"
 static mut why_layout: [u8; 16] = "old disk layout\0"
 
@@ -348,7 +435,7 @@ fn img_lba(state: u64) -> u64 {
 const BUF: u64 = 0x2000
 
 fn buf(state: u64) -> u64 {
-    return state + kstate.SUSP_OFF + BUF
+    return state + ksplat.SUSP_OFF + BUF
 }
 
 
@@ -692,19 +779,19 @@ fn ensure_disk(state: u64) {
 }
 
 fn stage(state: u64) {
-    if !kstate.mode_on(state, kstate.M_SUSPMESS)
-        && !kstate.mode_on(state, kstate.M_SUSPEND) {
+    if !kstate.mode_on(state, words_sleep.M_SUSPMESS)
+        && !kstate.mode_on(state, words_sleep.M_SUSPEND) {
         return
     }
     measure(state)
 }
 
 fn late(state: u64) {
-    if kstate.mode_on(state, kstate.M_SUSPEND) {
+    if kstate.mode_on(state, words_sleep.M_SUSPEND) {
         selftest(state)
         return
     }
-    if !kstate.mode_on(state, kstate.M_SUSPMESS) {
+    if !kstate.mode_on(state, words_sleep.M_SUSPMESS) {
         return
     }
     report(state)

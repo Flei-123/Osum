@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 
+from rsn_classes import part_rsn_classes
+
 HIER = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(HIER))
 ORAKEL = os.path.join(REPO_ROOT, ".probe", "worakel")
@@ -976,6 +978,7 @@ def main():
     part_channel()
     part_state_machine()
     part_limits()
+    part_rsn_classes(read_capture()["beacon"][0], orakel, equal)
     part_wpa3()
     print()
     print("WLAN: %d Zusagen, %d Fehler" % (pass_n, fail_n))

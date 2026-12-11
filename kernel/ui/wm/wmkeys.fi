@@ -2,7 +2,11 @@
 profile kernel
 
 import drv.hid.kbd
+import drv.hid.kbdrepeatrun
 import lib.kstate
+import lib.kstate.ksio
+import lib.kstate.ksproc
+import lib.modes.words_input
 import drv.hid.ps2m
 import serial
 import bus.slots
@@ -19,7 +23,6 @@ import ui.wm.wmlayout
 import ui.wmplug
 import ui.wm.wmswitch
 import ui.wm.wmswitchctl
-import ui.wm.wmtermio
 import ui.wm.wmtrust
 
 static mut dh_nraise: u64 = 0
@@ -59,25 +62,6 @@ fn dnd_cancel(state: u64) -> bool {
     return true
 }
 
-fn dnd_take_paste(state: u64, out: u64, max: u64) -> u64 {
-    if wminput.dh_tty == 0 {
-        return 0
-    }
-    let t: u64 = wminput.dh_tty - 1
-    wminput.dh_tty = 0
-    if max < 4 {
-        return 0
-    }
-    var n: u64 = slots.drag_get(state, out, max - 2, 0)
-    let _c: u64 = slots.drag_clear(state)
-    if n == 0 || n >= max - 2 {
-        return 0
-    }
-    kstate.set8(out + n, 32)
-    n = n + 1
-    return (t << 32) | n
-}
-
 fn on_key(state: u64, c: u64) {
     if !wmbase.ready(state) || c == 0 {
         return
@@ -106,16 +90,16 @@ fn on_key(state: u64, c: u64) {
     wmlayout.ss(state, wmlayout.S_KEYIN, wmlayout.gs(state, wmlayout.S_KEYIN) + 1)
 
     if wmcpath.cp_shortcut(state) != 0 {
-        wminput.cp_event(state, wmtermio.CP_EV_KEY, 1, 0, 0, 0, c)
+        wminput.cp_event(state, wminput.CP_EV_KEY, 1, 0, 0, 0, c)
     } else {
-        wminput.cp_event(state, wmtermio.CP_EV_KEY, 0, 0, 0, 0, 0)
+        wminput.cp_event(state, wminput.CP_EV_KEY, 0, 0, 0, 0, 0)
     }
 
     var mods: u64 = 0
-    if kstate.get(state, kstate.K11_OFF + kstate.KB_SHIFT) == 1 {
+    if kstate.get(state, ksio.K11_OFF + ksio.KB_SHIFT) == 1 {
         mods = mods | 2
     }
-    if kstate.get(state, kstate.K11_OFF + kstate.KB_CTRL) == 1 {
+    if kstate.get(state, ksio.K11_OFF + ksio.KB_CTRL) == 1 {
         mods = mods | 4
     }
 
@@ -186,21 +170,21 @@ fn poll_locked(state: u64) -> bool {
         return false
     }
 
-    let now_tick: u64 = kstate.get(state, kstate.TICKS)
+    let now_tick: u64 = kstate.get(state, ksproc.TICKS)
     var tick_new: bool = false
     if now_tick != wmlayout.gs(state, wmlayout.S_SWTICK) {
         tick_new = true
         wmlayout.ss(state, wmlayout.S_SWTICK, now_tick)
         wmplug.sweep(state)
-        wmtermio.tcur_tick(state)
     }
 
+    kbdrepeatrun.pump(state)
     tiling.hotkeys(state)
     wmswitchctl.sw_tick(state)
     dnd_tick(state)
 
     let wd_due: bool = tick_new && ps2_poll_due(now_tick)
-    if wd_due && !kstate.mode_on(state, kstate.M_NOKBDPOLL) {
+    if wd_due && !kstate.mode_on(state, words_input.M_NOKBDPOLL) {
         var kn: u64 = 0
         while kn < 16 && kbd.rescue(state) {
             kn = kn + 1

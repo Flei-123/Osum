@@ -53,6 +53,7 @@ stage() {
     sed "s/^version=.*/version=$version/" pakete/xremote/INFO > "$dir/INFO"
     cp pakete/xremote/INITTAB "$dir/INITTAB"
     cp pakete/xremote/DEFAULTS "$dir/DEFAULTS"
+    cp pakete/xremote/ACTIONS pakete/xremote/SETTINGS "$dir/"
     cp pakete/xremote/start "$dir/start"
     cp "$HOSTBIN" "$dir/bau/freeviewer-host"
     bash tools/xremote/build-daemon.sh "$dir/bau/xremoted"
@@ -92,8 +93,8 @@ serve() {
 }
 serve fresh "$PORT" && serve upgrade $((PORT+1)) && ok "two HTTPS sources up" || bad "sources do not start"
 
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\n' > "$TMPD/group"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\n' > "$TMPD/conf.admin"
 printf 'installieren=benutzer\nentfernen=benutzer\n' > "$TMPD/conf.benutzer"
 printf 'installieren=aus\nentfernen=aus\n' > "$TMPD/conf.aus"
@@ -133,7 +134,7 @@ run() {
 }
 
 cat > "$TMPD/sFresh.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 24000 &
 sleep -m 300
 stored serve 24000 &
@@ -157,7 +158,7 @@ act call store.list
 echo ==F-END==
 EOS
 cat > "$TMPD/sUpgrade.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/xremote-0.1.0.opk
 echo ==U-BEFORE==
 opk list

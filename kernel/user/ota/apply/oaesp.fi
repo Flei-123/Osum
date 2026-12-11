@@ -1,0 +1,429 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import bootconf
+import bootmigrate
+import espname
+import libc.clockapi
+import ota.espspace
+import libc.kcall
+import ota.kpublish
+import ota.otabase
+import ota.otacmd
+import ota.otaloader
+import ota.otatrial
+import libc.regio
+import sha
+import libc.text
+import ulib
+import wunlock
+import ota.apply.oabase
+
+static mut P_PAIRED: [u8; 18] = "/var/jarvis/state\0"
+
+static mut P_BRIDGE_OK: [u8; 22] = "/var/jarvis/bridge-ok\0"
+
+static mut W_PAIRED_OK: [u8; 12] = "pairing: ok\0"
+
+fn bridge_required() -> bool {
+    var b: [u8; 16] = [0 as u8; 16]
+    let n: u64 = otacmd.file_read((&P_PAIRED[0 as usize]) as u64, (&b[0 as usize]) as u64, 15)
+    if n == 0xFFFFFFFFFFFFFFFF || n < 11 {
+        return false
+    }
+    return text.equal_n((&b[0 as usize]) as u64, (&W_PAIRED_OK[0 as usize]) as u64, 11)
+}
+
+fn bridge_answered() -> bool {
+    var b: [u8; 24] = [0 as u8; 24]
+    let n: u64 = otacmd.file_read((&P_BRIDGE_OK[0 as usize]) as u64, (&b[0 as usize]) as u64, 23)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return false
+    }
+    let stamp: u64 = text.number((&b[0 as usize]) as u64)
+    return stamp != 0 && stamp <= clockapi.uptime_sec()
+}
+
+static mut P_SU_MNT: [u8; 8] = "/sysesp\0"
+
+static mut P_SU_LIMINE: [u8; 20] = "/sysesp/limine.conf\0"
+
+static mut P_SU_NEW: [u8; 18] = "/sysesp/osboot.nw\0"
+
+// 32 KiB copy buffer: one write call per 64 sectors instead of one per 8
+static mut SU_BIG: [u8; 32768] = [0 as u8; 32768]
+
+static mut P_SU_KN: [u8; 128] = [0 as u8; 128]
+
+static mut su_esp_unlocked: bool = false
+
+static mut S_SU_LEAF_A: [u8; 9] = "/osum.mb\0"
+
+static mut S_SU_LEAF_B: [u8; 11] = "/osum-b.mb\0"
+
+static mut S_SU_LEAF_N: [u8; 9] = "/osum.nw\0"
+
+static mut D_SU_HDA1: [u8; 10] = "/dev/hda1\0"
+
+static mut D_SU_SDA1: [u8; 10] = "/dev/sda1\0"
+
+static mut D_SU_NVME: [u8; 11] = "/dev/nvme0\0"
+
+static mut T_SU_VFAT: [u8; 5] = "vfat\0"
+
+static mut W_SU_ERPG: [u8; 5] = "gen=\0"
+
+static mut W_SU_ERPV: [u8; 6] = " vor=\0"
+
+static mut W_SU_ERPT: [u8; 12] = " v=00 ok=0\n\0"
+
+static mut E_SU_LAYOUT: [u8; 37] = "ota: unsupported osboot.cfg layout: \0"
+
+static mut E_SU_WHY_SIZE: [u8; 24] = "file too large or empty\0"
+
+static mut E_SU_WHY_ENTRY: [u8; 25] = "no top-level first entry\0"
+
+static mut E_SU_WHY_PATH: [u8; 35] = "first entry has no kernel /osum.mb\0"
+
+static mut E_SU_WHY_DEF: [u8; 17] = "default is not 1\0"
+
+static mut E_SU_WHY_BPOS: [u8; 32] = "entry B is not the second entry\0"
+
+static mut SU_COUT: [u8; 28672] = [0 as u8; 28672]
+
+static mut SU_COLD: [u8; 4096] = [0 as u8; 4096]
+
+static mut E_SU_MIGRATE: [u8; 49] = "ota: could not convert limine.conf to osboot.cfg\0"
+
+static mut S_SU_MIGRATED: [u8; 52] = "ota: boot menu moved from limine.conf to osboot.cfg\0"
+
+static mut E_SU_CONFW: [u8; 32] = "ota: could not write osboot.cfg\0"
+
+// ------------------------------------------------ the ESP side
+// Mount one candidate device on the ESP mount point; it only counts when the loader
+// config is on it (a different FAT volume must not be taken for the ESP).
+const ESP_MOUNT_TRIES: u64 = 5
+
+const ESP_MOUNT_RETRY_MS: u64 = 2000
+
+fn su_esp_try(dev: u64) -> bool {
+    var attempt: u64 = 0
+    while attempt < ESP_MOUNT_TRIES {
+        ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+        let m: u64 = kcall.sys4(ulib.SYS_VMOUNT, dev, (&P_SU_MNT[0 as usize]) as u64,
+            (&T_SU_VFAT[0 as usize]) as u64, 0)
+        if !ulib.bad(m) {
+            ulib.strcpy((&oabase.P_SU_DEV[0 as usize]) as u64, dev)
+            return su_esp_has_conf()
+        }
+        ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+        clockapi.sleep_ms(ESP_MOUNT_RETRY_MS)
+        attempt = attempt + 1
+    }
+    return false
+}
+
+fn su_esp_has_conf() -> bool {
+    if otacmd.size((&oabase.P_SU_CONF[0 as usize]) as u64) != 0 || otacmd.size((&P_SU_LIMINE[0 as usize]) as u64) != 0 {
+        return true
+    }
+    ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    return false
+}
+
+// IDE (hda) and AHCI (sda) boot disks carry the ESP as partition 1; NVMe is looked up in the GPT.
+fn su_paths_set(dir: u64) {
+    var w: u64 = ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64, (&P_SU_MNT[0 as usize]) as u64)
+    w = w + ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64 + w, dir)
+    ulib.strcpy((&oabase.P_SU_KA[0 as usize]) as u64 + w, (&S_SU_LEAF_A[0 as usize]) as u64)
+    var v: u64 = ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64, (&P_SU_MNT[0 as usize]) as u64)
+    v = v + ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64 + v, dir)
+    ulib.strcpy((&oabase.P_SU_KB[0 as usize]) as u64 + v, (&S_SU_LEAF_B[0 as usize]) as u64)
+    var x: u64 = ulib.strcpy((&P_SU_KN[0 as usize]) as u64, (&P_SU_MNT[0 as usize]) as u64)
+    x = x + ulib.strcpy((&P_SU_KN[0 as usize]) as u64 + x, dir)
+    ulib.strcpy((&P_SU_KN[0 as usize]) as u64 + x, (&S_SU_LEAF_N[0 as usize]) as u64)
+}
+
+fn su_paths_resolve() {
+    let a: u64 = (&oabase.SU_CIN[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_CONF[0 as usize]) as u64, a, 24000)
+    if n != 0xFFFFFFFFFFFFFFFF && n != 0 && n < 24000 {
+        regio.write8(a + n, 0)
+        if bootconf.resolve(a, n) {
+            su_paths_set(bootconf.kernel_dir())
+            return
+        }
+    }
+    var empty: [u8; 2] = "\0\0"
+    su_paths_set((&empty[0 as usize]) as u64)
+}
+
+fn su_esp_open() -> bool {
+    ulib.sys(ulib.SYS_MKDIR, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    // order matters: mounting /dev/hda1 on a machine without an IDE disk stalls for minutes
+    let ok: bool = su_esp_try((&D_SU_SDA1[0 as usize]) as u64)
+        || su_esp_try(su_nvme_esp_dev())
+        || su_esp_try((&D_SU_HDA1[0 as usize]) as u64)
+    if ok {
+        su_esp_unlocked = wunlock.unlock((&oabase.P_SU_DEV[0 as usize]) as u64)
+        su_cfg_migrate()
+        su_paths_resolve()
+    }
+    return ok
+}
+
+// The ESP of an NVMe disk is the partition the GPT names (Surface: 2, HP: 1), addressed as nvme0pN (espname.fi).
+fn su_nvme_esp_dev() -> u64 {
+    var nr: u64 = espspace.esp_number((&D_SU_NVME[0 as usize]) as u64)
+    if nr == 0 {
+        nr = 1
+    }
+    return espname.of((&D_SU_NVME[0 as usize]) as u64, nr)
+}
+
+fn su_esp_close() {
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    ulib.sys(ulib.SYS_UMOUNT2, (&P_SU_MNT[0 as usize]) as u64, 0, 0)
+    if su_esp_unlocked {
+        wunlock.lock((&oabase.P_SU_DEV[0 as usize]) as u64)
+        su_esp_unlocked = false
+    }
+}
+
+fn su_cfg_commit(b: u64, w: u64) -> bool {
+    if !otacmd.file_write((&P_SU_NEW[0 as usize]) as u64, b, w) {
+        otacmd.err((&E_SU_CONFW[0 as usize]) as u64, 0)
+        return false
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if otacmd.size((&P_SU_NEW[0 as usize]) as u64) != w {
+        otacmd.remove((&P_SU_NEW[0 as usize]) as u64)
+        otacmd.err((&E_SU_CONFW[0 as usize]) as u64, 0)
+        return false
+    }
+    otacmd.remove((&oabase.P_SU_CONF[0 as usize]) as u64)
+    let rr: u64 = ulib.sys(ulib.SYS_RENAME, (&P_SU_NEW[0 as usize]) as u64,
+        (&oabase.P_SU_CONF[0 as usize]) as u64, 0)
+    if ulib.bad(rr) {
+        otacmd.file_write((&oabase.P_SU_CONF[0 as usize]) as u64, b, w)
+        otacmd.remove((&P_SU_NEW[0 as usize]) as u64)
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if otacmd.size((&oabase.P_SU_CONF[0 as usize]) as u64) != w {
+        return false
+    }
+    return true
+}
+
+// Installs from before osboot.cfg carried entries keep their boot menu in limine.conf: convert it once.
+fn su_cfg_migrate() {
+    let old: u64 = (&SU_COLD[0 as usize]) as u64
+    var on: u64 = otacmd.file_read((&oabase.P_SU_CONF[0 as usize]) as u64, old, 4000)
+    if on == 0xFFFFFFFFFFFFFFFF {
+        on = 0
+    }
+    if on >= 4000 {
+        return
+    }
+    regio.write8(old + on, 0)
+    if !bootmigrate.needed(old, on) {
+        return
+    }
+    let a: u64 = (&oabase.SU_CIN[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&P_SU_LIMINE[0 as usize]) as u64, a, 24000)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 || n >= 24000 {
+        return
+    }
+    regio.write8(a + n, 0)
+    let b: u64 = (&SU_COUT[0 as usize]) as u64
+    if bootmigrate.convert(a, n, old, on, b, 28000) != bootmigrate.R_OK
+        || !su_cfg_commit(b, bootmigrate.new_len()) {
+        otacmd.err((&E_SU_MIGRATE[0 as usize]) as u64, 0)
+        return
+    }
+    ulib.say((&S_SU_MIGRATED[0 as usize]) as u64)
+    ulib.nl()
+}
+
+// osboot.cfg -> `default 2` and an entry B (copy of the first entry) right behind
+// the first entry; every other byte stays as it was. Logic: bootconf.fi.
+fn su_conf_arm() -> bool {
+    su_cfg_migrate()
+    let a: u64 = (&oabase.SU_CIN[0 as usize]) as u64
+    let b: u64 = (&SU_COUT[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_CONF[0 as usize]) as u64, a, 24000)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 || n >= 24000 {
+        otacmd.err((&E_SU_LAYOUT[0 as usize]) as u64, (&E_SU_WHY_SIZE[0 as usize]) as u64)
+        return false
+    }
+    regio.write8(a + n, 0)
+    let r: u64 = bootconf.arm(a, n, b, 28000)
+    if r != bootconf.R_OK {
+        var why: u64 = (&E_SU_WHY_ENTRY[0 as usize]) as u64
+        if r == bootconf.R_NO_PATH {
+            why = (&E_SU_WHY_PATH[0 as usize]) as u64
+        } else if r == bootconf.R_DEFAULT {
+            why = (&E_SU_WHY_DEF[0 as usize]) as u64
+        } else if r == bootconf.R_B_PLACE {
+            why = (&E_SU_WHY_BPOS[0 as usize]) as u64
+        } else if r == bootconf.R_FULL {
+            why = (&E_SU_WHY_SIZE[0 as usize]) as u64
+        }
+        otacmd.err((&E_SU_LAYOUT[0 as usize]) as u64, why)
+        return false
+    }
+    if !su_cfg_commit(b, bootconf.new_len()) {
+        return false
+    }
+    otatrial.counter_reset()
+    return true
+}
+
+// ONE byte: `default 2` -> `default 1` (same size, one sector).
+fn su_conf_unarm() -> bool {
+    let a: u64 = (&oabase.SU_CIN[0 as usize]) as u64
+    let n: u64 = otacmd.file_read((&oabase.P_SU_CONF[0 as usize]) as u64, a, 24000)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 || n >= 24000 {
+        return false
+    }
+    regio.write8(a + n, 0)
+    let d: u64 = otacmd.su_find_line(a, n, (&oabase.W_SU_DEF2B[0 as usize]) as u64)
+    if d == 0 {
+        return false
+    }
+    let off: u64 = (d - a) + 8
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&oabase.P_SU_CONF[0 as usize]) as u64, ulib.O_RDWR, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    ulib.sys(ulib.SYS_SEEK, fd, off, ulib.SEEK_SET)
+    var one: [u8; 2] = "1\0"
+    let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&one[0 as usize]) as u64, 1)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    if ulib.bad(w) || w != 1 {
+        return false
+    }
+    otatrial.counter_reset()
+    return true
+}
+
+fn su_copy(src: u64, dst: u64) -> bool {
+    kpublish.drop_gz(dst)
+    return otaloader.copy(src, dst, (&SU_BIG[0 as usize]) as u64, 32768)
+}
+
+fn su_swap_kernel_a(want_hex: u64) -> bool {
+    let staged: u64 = (&P_SU_KN[0 as usize]) as u64
+    let slot_a: u64 = (&oabase.P_SU_KA[0 as usize]) as u64
+    otacmd.remove(staged)
+    kpublish.drop_gz((&oabase.P_SU_KA[0 as usize]) as u64)
+    let free: u64 = espspace.free_bytes((&oabase.P_SU_DEV[0 as usize]) as u64)
+    if free == espspace.UNKNOWN || free < otacmd.size((&oabase.P_SU_KB[0 as usize]) as u64) {
+        return su_copy((&oabase.P_SU_KB[0 as usize]) as u64, slot_a)
+    }
+    if !su_copy((&oabase.P_SU_KB[0 as usize]) as u64, staged) {
+        otacmd.remove(staged)
+        return false
+    }
+    if !otacmd.hash_file(staged, (&otabase.HASH[0 as usize]) as u64) {
+        otacmd.remove(staged)
+        return false
+    }
+    sha.hex_out((&otabase.HASH[0 as usize]) as u64, 32, (&otabase.HEX[0 as usize]) as u64)
+    if !ulib.strneq((&otabase.HEX[0 as usize]) as u64, want_hex, 64) {
+        otacmd.remove(staged)
+        return false
+    }
+    otacmd.remove(slot_a)
+    if ulib.bad(ulib.sys(ulib.SYS_RENAME, staged, slot_a, 0)) {
+        return false
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return true
+}
+
+fn trial_remove() {
+    otacmd.remove((&otabase.P_TRIAL[0 as usize]) as u64)
+    otacmd.remove((&otabase.P_ERP_OLD[0 as usize]) as u64)
+}
+
+fn su_erp_arm() -> bool {
+    var g: [u8; 12] = [0 as u8; 12]
+    let n: u64 = otacmd.file_read(otacmd.current_path(), (&g[0 as usize]) as u64, 11)
+    var cur: u64 = 0
+    if n == 0xFFFFFFFFFFFFFFFF || n < 8 {
+        // generation 0 image: ab_boot's rollback rewrites the current-generation file in place and
+        // needs the file to exist (else "TRIAL not writable", no rollback)
+        if !otacmd.num9_write((&otabase.P_CUR[0 as usize]) as u64, 0) {
+            return false
+        }
+    }
+    if n != 0xFFFFFFFFFFFFFFFF && n >= 8 {
+        var i: u64 = 0
+        while i < 8 {
+            let ch: u64 = g[i as usize] as u64
+            if ch >= 48 && ch <= 57 {
+                cur = cur * 10 + (ch - 48)
+            }
+            i = i + 1
+        }
+    }
+    let o: u64 = (&otabase.SYSB3[0 as usize]) as u64
+    regio.write8(o, 0)
+    ulib.strcat(o, (&W_SU_ERPG[0 as usize]) as u64)
+    var d: [u8; 12] = [0 as u8; 12]
+    var rest: u64 = cur
+    var k: u64 = 8
+    while k > 0 {
+        k = k - 1
+        d[k as usize] = (48 + (rest % 10)) as u8
+        rest = rest / 10
+    }
+    d[8 as usize] = 0 as u8
+    ulib.strcat(o, (&d[0 as usize]) as u64)
+    ulib.strcat(o, (&W_SU_ERPV[0 as usize]) as u64)
+    ulib.strcat(o, (&d[0 as usize]) as u64)
+    ulib.strcat(o, (&W_SU_ERPT[0 as usize]) as u64)
+    if otacmd.len(o) != otabase.ERP_LEN {
+        return false
+    }
+    if !otacmd.commit_write((&otabase.P_TRIAL[0 as usize]) as u64, o, otabase.ERP_LEN) {
+        return false
+    }
+    otacmd.remove((&otabase.P_ERP_OLD[0 as usize]) as u64)
+    return true
+}
+
+fn su_pend_write() -> bool {
+    let o: u64 = (&otabase.SYSB3[0 as usize]) as u64
+    regio.write8(o, 0)
+    ulib.strcat(o, (&oabase.W_SU_PN[0 as usize]) as u64)
+    otacmd.num_at(o, otabase.su_count)
+    ulib.strcat(o, (&otabase.W_SU_NL[0 as usize]) as u64)
+    ulib.strcat(o, (&oabase.W_SU_PC[0 as usize]) as u64)
+    ulib.strcat(o, (&otabase.SU_COMMIT[0 as usize]) as u64)
+    ulib.strcat(o, (&otabase.W_SU_NL[0 as usize]) as u64)
+    ulib.strcat(o, (&oabase.W_SU_PS[0 as usize]) as u64)
+    ulib.strcat(o, (&otabase.SU_KHEX[0 as usize]) as u64)
+    ulib.strcat(o, (&otabase.W_SU_NL[0 as usize]) as u64)
+    return otacmd.file_write((&oabase.P_SU_PEND[0 as usize]) as u64, o, otacmd.len(o))
+}
+
+fn su_pending() -> bool {
+    let n: u64 = otacmd.file_read((&oabase.P_SU_PEND[0 as usize]) as u64, (&otabase.SYSB3[0 as usize]) as u64, 8)
+    return n != 0xFFFFFFFFFFFFFFFF && n > 0
+}
+
+static mut S_ESP_ABSENT: [u8; 7] = "absent\0"
+
+fn su_esp_hash_line(label: u64, path: u64) {
+    ulib.say(label)
+    if otacmd.hash_file(path, (&otabase.HASH[0 as usize]) as u64) {
+        sha.hex_out((&otabase.HASH[0 as usize]) as u64, 32, (&otabase.HEX[0 as usize]) as u64)
+        ulib.say((&otabase.HEX[0 as usize]) as u64)
+    } else {
+        ulib.say((&S_ESP_ABSENT[0 as usize]) as u64)
+    }
+    ulib.nl()
+}

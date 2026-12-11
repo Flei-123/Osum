@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ui.ax
+import lib.errno
+import lib.kstate.ksproc
+import lib.kstate
+import sched.origin
+import apprights.policy
+import serial
+import sys.sys.sxnumosum
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import ui.wm
+import sys.sysgui.sysguidisp
+import sys.sysgui.sysguiwm
+
+fn ax_call(state: u64, me: u64, number: u64, a0: u64, a1: u64,
+    a2: u64) -> u64 {
+    if !ax.ready(state) {
+        return errno.neg(errno.E_NODEV)
+    }
+    if number == sxnumosum.AX_INFO {
+        return ax.info(state, a0)
+    }
+    if number == sxnumosum.AX_PUSH {
+        return ax_push(state, me, a0, a1)
+    }
+    if number == sxnumosum.AX_READ {
+        if !ax.allowed(state, me, ax.P_READ) {
+            ax.count_denied(state)
+            return errno.neg(errno.E_PERM)
+        }
+        if a0 >= ax.node_count(state) || a2 < ax.NODE_BYTES {
+            return errno.neg(errno.E_INVAL)
+        }
+        var src: u64 = ax.node_addr(state, a0)
+        if wm.lock_on(state) && ax.node_task(state, a0) != wm.lock_space(state) {
+            let zb: u64 = sysguidisp.blockb(state) + 3456
+            var zk: u64 = 0
+            while zk < ax.NODE_BYTES {
+                kstate.set8(zb + zk, 0 as u8)
+                zk = zk + 1
+            }
+            src = zb
+        }
+        if !sysuser.copy_out(state, me, a1, src, ax.NODE_BYTES) {
+            return errno.neg(errno.E_FAULT)
+        }
+        ax.count_read(state)
+        return ax.NODE_BYTES
+    }
+    if number == sxnumosum.AX_EVENT {
+        if !ax.allowed(state, me, ax.P_READ) {
+            ax.count_denied(state)
+            return errno.neg(errno.E_PERM)
+        }
+        if a1 < ax.EV_BYTES {
+            return errno.neg(errno.E_INVAL)
+        }
+        let buf: u64 = sysguidisp.blockb(state) + 3456
+        if ax.ev_pop(state, buf) == 0 {
+            return 0
+        }
+        if wm.lock_on(state) {
+            var evn: u64 = 0
+            var evgo: bool = true
+            while evgo && evn < 64 {
+                let w0: u64 = kstate.get(buf, 0)
+                let nd: u64 = (w0 >> 48) & 0xFFFF
+                if nd < ax.node_count(state)
+                    && ax.node_task(state, nd) == wm.lock_space(state) {
+                    evgo = false
+                } else if ax.ev_pop(state, buf) == 0 {
+                    return 0
+                }
+                evn = evn + 1
+            }
+            if evgo {
+                return 0
+            }
+        }
+        if !sysuser.copy_out(state, me, a0, buf, ax.EV_BYTES) {
+            return errno.neg(errno.E_FAULT)
+        }
+        return ax.EV_BYTES
+    }
+    if number == sxnumosum.AX_PERM {
+        if a0 == sxnumosum.AP_MINE {
+            return ax.perm_of(state, me)
+        }
+        if a0 == sxnumosum.AP_COUNT {
+            return ax.granted(state)
+        }
+        if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
+            return errno.neg(errno.E_PERM)
+        }
+        var t: u64 = a1
+        if t == 0xFFFF {
+            t = me
+        }
+        if t >= ksproc.MAX_TASKS {
+            return errno.neg(errno.E_INVAL)
+        }
+        if a0 == sxnumosum.AP_GRANT {
+            ax.allow(state, t, a2)
+            return ax.perm_of(state, t)
+        }
+        if a0 == sxnumosum.AP_REVOKE {
+            ax.deny(state, t, a2)
+            return ax.perm_of(state, t)
+        }
+        return errno.neg(errno.E_INVAL)
+    }
+    if number == sxnumosum.AX_SET {
+        if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
+            return errno.neg(errno.E_PERM)
+        }
+        if a0 == sxnumosum.AX_DUMP {
+            ax_dump(state)
+            return 0
+        }
+        if !ax.set_cfg(state, a0, a1) {
+            return errno.neg(errno.E_INVAL)
+        }
+        if a0 == ax.C_MAG || a0 == ax.C_HIGH {
+            wm.damage_all(state)
+            wm.compose(state)
+        }
+        return 0
+    }
+    if number == sxnumosum.AX_PRESS {
+        return ax_press(state, me, a0, a1)
+    }
+    return errno.neg(errno.E_NOSYS)
+}
+
+fn ax_push(state: u64, me: u64, ptr: u64, n: u64) -> u64 {
+    if ptr == 0 {
+        if n == 0 {
+            return ax.push_end(state, me)
+        }
+        if !ax.push_begin(state, me) {
+            return errno.neg(errno.E_AGAIN)
+        }
+        return 0
+    }
+    if n == 0 || n > 32 {
+        return errno.neg(errno.E_INVAL)
+    }
+    let block: u64 = sysguidisp.blockb(state)
+    if !sysuser.copy_in(state, me, block, ptr, n * ax.NODE_BYTES) {
+        return errno.neg(errno.E_FAULT)
+    }
+    var k: u64 = 0
+    var taken: u64 = 0
+    while k < n {
+        let p: u64 = block + k * ax.NODE_BYTES
+        let w0: u64 = kstate.get(p, 0)
+        let w2: u64 = kstate.get(p, 16)
+        let role: u64 = w0 & 0xFF
+        if role == ax.R_WINDOW || role == ax.R_DIALOG || role == ax.R_MENU {
+            let slot: u64 = wm.by_id(state, w2)
+            if slot < wm.MAX_WIN && wm.win_owner(state, slot) == me {
+                ax.map_win(state, (w0 >> 16) & 0xFF, slot)
+            } else {
+                ax.map_win(state, (w0 >> 16) & 0xFF, 0xFFF)
+            }
+        }
+        taken = taken + ax.push_node(state, me, w0, kstate.get(p, 8), w2, p)
+        k = k + 1
+    }
+    return taken
+}
+
+fn ax_press(state: u64, me: u64, n: u64, gen: u64) -> u64 {
+    if !ax.allowed(state, me, ax.P_ACT) {
+        ax.count_denied(state)
+        return errno.neg(errno.E_PERM)
+    }
+    if gen != ax.info(state, ax.AI_GEN) {
+        return errno.neg(errno.E_AGAIN)
+    }
+    if n >= ax.node_count(state) {
+        return errno.neg(errno.E_INVAL)
+    }
+    let role: u64 = ax.node_role(state, n)
+    let fl: u64 = ax.node_flags(state, n)
+    let slot: u64 = ax.node_slot(state, n)
+    let owner: u64 = ax.node_task(state, n)
+    var why: u64 = 0
+    if role != ax.R_BUTTON && role != ax.R_CHECK {
+        why = 1
+    } else if (fl & ax.S_ENABLED) == 0 || (fl & ax.S_HIDDEN) != 0
+        || (fl & ax.S_PROTECTED) != 0 {
+        why = 2
+    } else if !wm.valid(state, slot) || wm.win_owner(state, slot) != owner {
+        why = 3
+    } else if wm.lock_on(state) {
+        why = 4
+    } else if wm.win_layer(state, slot) != wm.L_NORMAL {
+        why = 5
+    } else if owner == me {
+        why = 6
+    } else if !owner_app(state, owner) && !sysguiwm.owner_foreign(state, owner) {
+        why = 7
+    }
+    var s_p: [u8; 16] = "ax: press node=\0"
+    var s_w: [u8; 6] = " wid=\0"
+    var s_s: [u8; 7] = " slot=\0"
+    var s_r: [u8; 9] = " refuse=\0"
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(n)
+    serial.puts((&s_w[0]) as u64)
+    serial.dec(ax.node_wid(state, n))
+    serial.puts((&s_s[0]) as u64)
+    serial.dec(slot)
+    serial.puts((&s_r[0]) as u64)
+    serial.dec(why)
+    serial.nl()
+    if why != 0 {
+        ax.count_refused(state)
+        return errno.neg(errno.E_ACCES)
+    }
+    wm.ev_push(state, slot, wm.E_AXPRESS, ax.node_wid(state, n), 0, 0)
+    ax.count_press(state)
+    return 0
+}
+
+fn owner_app(state: u64, t: u64) -> bool {
+    var want: [u8; 5] = "app:\0"
+    var i: u64 = 0
+    while i < 4 {
+        if origin.byte_at(state, t, i) != (want[i as usize] as u64) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn ax_dump(state: u64) {
+    ax.say(state)
+    wm.say_mag(state)
+    var i: u64 = 0
+    while i < ax.node_count(state) {
+        var s_n: [u8; 10] = "ax: node \0"
+        var s_r: [u8; 7] = " role=\0"
+        var s_f: [u8; 8] = " state=\0"
+        var s_w: [u8; 6] = " win=\0"
+        var s_t: [u8; 7] = " task=\0"
+        var s_sl: [u8; 7] = " slot=\0"
+        var s_d: [u8; 6] = " wid=\0"
+        var s_x: [u8; 4] = " x=\0"
+        var s_y: [u8; 4] = " y=\0"
+        var s_ww: [u8; 4] = " w=\0"
+        var s_hh: [u8; 4] = " h=\0"
+        var s_v: [u8; 8] = " value=\0"
+        var s_a: [u8; 6] = " act=\0"
+        var s_na: [u8; 7] = " name=\0"
+        serial.puts((&s_n[0]) as u64)
+        serial.dec(i)
+        serial.puts((&s_r[0]) as u64)
+        serial.dec(ax.node_role(state, i))
+        serial.puts((&s_f[0]) as u64)
+        serial.dec(ax.node_flags(state, i))
+        serial.puts((&s_w[0]) as u64)
+        serial.dec(ax.node_win(state, i))
+        serial.puts((&s_t[0]) as u64)
+        serial.dec(ax.node_task(state, i))
+        serial.puts((&s_sl[0]) as u64)
+        serial.dec(ax.node_slot(state, i))
+        serial.puts((&s_d[0]) as u64)
+        serial.dec(ax.node_wid(state, i))
+        serial.puts((&s_x[0]) as u64)
+        serial.dec(ax.node_x(state, i))
+        serial.puts((&s_y[0]) as u64)
+        serial.dec(ax.node_y(state, i))
+        serial.puts((&s_ww[0]) as u64)
+        serial.dec(ax.node_w(state, i))
+        serial.puts((&s_hh[0]) as u64)
+        serial.dec(ax.node_h(state, i))
+        serial.puts((&s_v[0]) as u64)
+        serial.dec(ax.node_value(state, i))
+        serial.puts((&s_a[0]) as u64)
+        var k: u64 = 0
+        while k < ax.ACT_MAX {
+            let c: u64 = ax.node_act_at(state, i, k)
+            if c == 0 {
+                k = ax.ACT_MAX
+            } else {
+                serial.put(c as u8)
+                k = k + 1
+            }
+        }
+        serial.puts((&s_na[0]) as u64)
+        k = 0
+        while k < ax.NAME_MAX {
+            let c2: u64 = ax.node_name_at(state, i, k)
+            if c2 == 0 {
+                k = ax.NAME_MAX
+            } else {
+                serial.put(c2 as u8)
+                k = k + 1
+            }
+        }
+        serial.nl()
+        i = i + 1
+    }
+}
+
+fn float_check(state: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < wm.MAX_WIN {
+        if wm.valid(state, i) && wm.win_layer(state, i) == wm.L_FLOAT {
+            let t: u64 = wm.win_owner(state, i)
+            if !policy.label_allows(origin.at(state, t), policy.P_WINDOW_FLOAT) {
+                wm.set_layer(state, i, wm.L_NORMAL)
+                n = n + 1
+            }
+        }
+        i = i + 1
+    }
+    if n != 0 {
+        wm.compose(state)
+    }
+    return n
+}

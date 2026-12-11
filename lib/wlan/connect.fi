@@ -21,11 +21,13 @@ export {
     data_send, data_receive, trennen,
     is_connected, may_data, state_of, reason_from,
     F_KEIN, F_NO_DEVICE, F_TOO_SHORT, F_NICHT_UNSER, F_MIC, F_KEY,
-    F_STATE, F_UNSICHER, F_FULL, F_CCMP,
+    F_STATE, F_UNSICHER, F_FULL, F_CCMP, F_NEEDS_EAP,
     MAX_NETZE
 }
 
-const MAX_NETZE: usize = 8
+// The session table is full-size for a crowded 2.4 GHz band: with 8 slots the 9th network (the user's own) was
+// refused. Every array below that is indexed by network must carry the same length.
+const MAX_NETZE: usize = 16
 const MAX_SSID: usize = 32
 const MAX_FRAME: usize = 2400
 
@@ -39,14 +41,15 @@ const F_STATE: u64 = 6
 const F_UNSICHER: u64 = 7
 const F_FULL: u64 = 8
 const F_CCMP: u64 = 9
+const F_NEEDS_EAP: u64 = 10
 
 struct Session {
     lauf: state.Lauf,
-    ssid: [u8; 256],          // MAX_NETZE * MAX_SSID
-    ssid_len: [usize; 8],
-    chan: [u64; 8],
-    sicherheit: [u64; 8],
-    rssi: [i64; 8],
+    ssid: [u8; 512],          // MAX_NETZE * MAX_SSID
+    ssid_len: [usize; 16],
+    chan: [u64; 16],
+    sicherheit: [u64; 16],
+    rssi: [i64; 16],
     n_netze: usize,
     gewaehlt: i64,
 
@@ -59,6 +62,8 @@ struct Session {
     snonce: [u8; 32],
     gtk: [u8; 16],
     gtk_len: usize,
+    gtk_idx: u64,
+    m3_counter: u64,
     hat_ptk: bool,
     akm: u64,
     pn: [u8; 6],
@@ -68,11 +73,11 @@ struct Session {
 fn session_new() -> Session {
     var s: Session = Session {
         lauf: state.lauf_new(),
-        ssid: [0; 256], ssid_len: [0; 8], chan: [0; 8],
-        sicherheit: [0; 8], rssi: [0; 8], n_netze: 0, gewaehlt: -1,
+        ssid: [0; 512], ssid_len: [0; 16], chan: [0; 16],
+        sicherheit: [0; 16], rssi: [0; 16], n_netze: 0, gewaehlt: -1,
         spa: [0; 6], aa: [0; 6],
         pmk: [0; 32], ptk: [0; 48], anonce: [0; 32], snonce: [0; 32],
-        gtk: [0; 16], gtk_len: 0, hat_ptk: false, akm: 0,
+        gtk: [0; 16], gtk_len: 0, gtk_idx: 0, m3_counter: 0, hat_ptk: false, akm: 0,
         pn: [0; 6], err_code: 0
     }
     return s
@@ -115,6 +120,19 @@ fn suchlauf_beginnen(s: *mut Session, g: *mut device.Device) -> bool {
     return true
 }
 
+// Weakest entry that a stronger newcomer may take over; the chosen network is never evicted.
+fn weakest_slot(s: *mut Session) -> i64 {
+    var best: i64 = -1
+    var k: usize = 0
+    while k < (*s).n_netze {
+        if (k as i64) != (*s).gewaehlt && (best < 0 || (*s).rssi[k] < (*s).rssi[best as usize]) {
+            best = k as i64
+        }
+        k = k + 1
+    }
+    return best
+}
+
 fn beacon_aufnehmen(s: *mut Session, p: u64, n: usize, rssi: i64) -> bool {
     var b: beacon.Network = beacon.network_new()
     if !beacon.zerlege(&b, p, n) {
@@ -146,11 +164,15 @@ fn beacon_aufnehmen(s: *mut Session, p: u64, n: usize, rssi: i64) -> bool {
         }
         k = k + 1
     }
-    if (*s).n_netze >= MAX_NETZE {
-        (*s).err_code = F_FULL
-        return false
+    var j: usize = (*s).n_netze
+    if j >= MAX_NETZE {
+        let weakest: i64 = weakest_slot(s)
+        if weakest < 0 || rssi <= (*s).rssi[weakest as usize] {
+            (*s).err_code = F_FULL
+            return false
+        }
+        j = weakest as usize
     }
-    let j: usize = (*s).n_netze
     var i2: usize = 0
     while i2 < b.ssid_len {
         (*s).ssid[j * MAX_SSID + i2] = b.ssid[i2]
@@ -160,7 +182,7 @@ fn beacon_aufnehmen(s: *mut Session, p: u64, n: usize, rssi: i64) -> bool {
     (*s).chan[j] = b.chan
     (*s).sicherheit[j] = b.sicherheit
     (*s).rssi[j] = rssi
-    (*s).n_netze = j + 1
+    if j == (*s).n_netze { (*s).n_netze = j + 1 }
     state.event(&(*s).lauf, 98)    // 'b'
     return true
 }
@@ -203,6 +225,10 @@ fn net_choose(s: *mut Session, g: *mut device.Device, k: usize) -> bool {
         return false
     }
     let sich: u64 = (*s).sicherheit[k]
+    if sich == beacon.SELF_ENTERPRISE {
+        (*s).err_code = F_NEEDS_EAP
+        return false
+    }
     if sich != beacon.SELF_WPA2 && sich != beacon.SELF_WPA3
         && sich != beacon.SELF_UEBERGANG {
         (*s).err_code = F_UNSICHER
@@ -304,6 +330,8 @@ fn nachricht3_behandeln(s: *mut Session, g: *mut device.Device,
         return false
     }
     (*s).gtk_len = gl as usize
+    (*s).gtk_idx = number
+    (*s).m3_counter = octets.ld64_be(eapol, 9)
     state.event(&(*s).lauf, 51)    // '3'
 
     if device.key_set(g, device.KEY_PTK, 0,
@@ -363,7 +391,7 @@ fn data_receive(s: *mut Session, g: *mut device.Device,
         (*s).err_code = F_STATE
         return -1
     }
-    if device.kann_ccmp_von(g) || addba.is_request(buf, n as u64) {
+    if device.kann_ccmp_von(g) || device.rx_decrypted(g) || addba.is_request(buf, n as u64) {
         var i: usize = 0
         while i < (n as usize) && i < outmax {
             octets.store_byte(out, i, octets.load_byte(buf, i))

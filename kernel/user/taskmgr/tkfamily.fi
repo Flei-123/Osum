@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import dsword
+import fui.ds_icons_names
+import tmsearch
+import tmview
+import ulib
+import taskmgr.tkbase
+import taskmgr.tkhead
+import taskmgr.tkutil
+
+static mut vb_slot: [u64; 512] = [0 as u64; 512]
+
+static mut k_g_apps: [u8; 19] = "taskmgr.group.apps\0"
+
+static mut k_g_bg: [u8; 17] = "taskmgr.group.bg\0"
+
+static mut k_g_sys: [u8; 18] = "taskmgr.group.sys\0"
+
+fn inherit_name(slot: u64) {
+    var cur: u64 = slot
+    var depth: u64 = 0
+    while depth < 4 {
+        let par: u64 = slot_of_pid(tkbase.p_ppid[(cur) as usize])
+        if par >= tkbase.SLOTS {
+            return
+        }
+        if tkutil.has_name(par) {
+            let dst: u64 = (&tkbase.p_name[0]) as u64 + slot * tkbase.NAMEW
+            ulib.strncpy(dst, (&tkbase.p_name[0]) as u64 + par * tkbase.NAMEW, tkbase.NAMEW - 1)
+            __mmio_write8((dst + tkbase.NAMEW - 1) as *mut u8, 0 as u8)
+            return
+        }
+        cur = par
+        depth = depth + 1
+    }
+}
+
+fn settle_names() {
+    var i: u64 = 0
+    while i < tkbase.nlive {
+        let s: u64 = tkbase.ord[(i) as usize]
+        if tkbase.p_kind[(s) as usize] == 3 && !tkutil.has_name(s) {
+            inherit_name(s)
+        }
+        i = i + 1
+    }
+}
+
+fn settle_threads() {
+    var i: u64 = 0
+    while i < tkbase.thr_n {
+        let leader: u64 = slot_of_pid(tkbase.thr_group[(i) as usize])
+        if leader < tkbase.SLOTS {
+            tkbase.p_pm[(leader) as usize] = tkbase.p_pm[(leader) as usize] + tkbase.p_pm[(tkbase.thr_slot[(i) as usize]) as usize]
+        }
+        i = i + 1
+    }
+}
+
+fn family_leader(i: u64, n: u64) -> u64 {
+    let s: u64 = vb_slot[(i) as usize]
+    if tkbase.p_kind[(s) as usize] != 3 || !tkutil.has_name(s) {
+        return tmview.NONE
+    }
+    let g: u64 = tkhead.group_of_slot(s)
+    let nm: u64 = tkutil.name_of(s)
+    var leader: u64 = s
+    var count: u64 = 0
+    var j: u64 = 0
+    while j < n {
+        let t: u64 = vb_slot[(j) as usize]
+        if tkbase.p_kind[(t) as usize] == 3 && tkutil.has_name(t) && ulib.streq(tkutil.name_of(t), nm) && tkhead.group_of_slot(t) == g {
+            count = count + 1
+            if tkbase.p_pid[(t) as usize] < tkbase.p_pid[(leader) as usize] {
+                leader = t
+            }
+        }
+        j = j + 1
+    }
+    if count < 2 {
+        return tmview.NONE
+    }
+    return leader
+}
+
+// Row-symbol colours as 0xRRGGBB in decimal (the colour-literal ratchet counts hex in UI code).
+const PROGRAM_RGB: u64 = 8141549
+const SYSTEM_RGB: u64 = 9741240
+const GROUP_RGB: u64 = 15904798
+
+fn kind_icon(k: u64) -> u64 {
+    if k == 3 {
+        return dsword.tinted(ds_icons_names.APPS, PROGRAM_RGB)
+    }
+    if k == 2 {
+        return dsword.tinted(ds_icons_names.SETTINGS, SYSTEM_RGB)
+    }
+    if k == 1 {
+        return dsword.tinted(ds_icons_names.POWER, SYSTEM_RGB)
+    }
+    return dsword.tinted(ds_icons_names.GRID, GROUP_RGB)
+}
+
+fn same_family(a: u64, b: u64) -> bool {
+    return tkbase.p_kind[(a) as usize] == 3 && tkutil.has_name(a) && tkutil.has_name(b) && ulib.streq(tkutil.name_of(a), tkutil.name_of(b))
+}
+
+fn fam_pm(lead: u64) -> u64 {
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < tkbase.nlive {
+        let t: u64 = tkbase.ord[(i) as usize]
+        if same_family(t, lead) {
+            sum = sum + tkbase.p_pm[(t) as usize]
+        }
+        i = i + 1
+    }
+    return sum
+}
+
+fn fam_pages(lead: u64) -> u64 {
+    var sum: u64 = 0
+    var i: u64 = 0
+    while i < tkbase.nlive {
+        let t: u64 = tkbase.ord[(i) as usize]
+        if same_family(t, lead) {
+            sum = sum + tkbase.p_pages[(t) as usize]
+        }
+        i = i + 1
+    }
+    return sum
+}
+
+fn group_key(g: u64) -> u64 {
+    if g == 0 {
+        return tkutil.ptr((&k_g_apps[0]) as u64)
+    }
+    if g == 1 {
+        return tkutil.ptr((&k_g_bg[0]) as u64)
+    }
+    return tkutil.ptr((&k_g_sys[0]) as u64)
+}
+
+fn view_build() {
+    tmview.begin()
+    let needle: u64 = (&tkbase.search_buf[0]) as u64
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < tkbase.nlive {
+        let sl: u64 = tkbase.ord[(i) as usize]
+        if tmsearch.matches(tkutil.name_of(sl), tkbase.p_pid[(sl) as usize], needle) {
+            vb_slot[(n) as usize] = sl
+            n = n + 1
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        let sl: u64 = vb_slot[(i) as usize]
+        tmview.add(sl, tkhead.group_of_slot(sl), family_leader(i, n))
+        i = i + 1
+    }
+    tmview.finish()
+}
+
+fn slot_of_pid(pid: u64) -> u64 {
+    var r: u64 = 0
+    while r < tkbase.nlive {
+        if tkbase.p_pid[(tkbase.ord[(r) as usize]) as usize] == pid {
+            return tkbase.ord[(r) as usize]
+        }
+        r = r + 1
+    }
+    return tkbase.SLOTS
+}

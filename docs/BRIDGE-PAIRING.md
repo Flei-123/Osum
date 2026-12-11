@@ -182,7 +182,7 @@ Each stage is mergeable alone and does not break the old flow.
 
 ### Stage 4: device
 
-- `kernel/app/jarvisd.fi` (pairing mode, 3 s re-ask, status lines), `kernel/user/jarvisctl.fi` (big digits), `kernel/user/traypop.fi` + tray model (Pairing row), `kernel/user/jarvismini.fi` (full screen code), `assets/jarvis/permissions.conf`, `permissions-justin.conf`, `permissions-hp.conf` (`pairing = web`).
+- `kernel/app/jarvisd.fi` (pairing mode, 3 s re-ask, status lines), `kernel/user/jarvisctl.fi` (big digits), `kernel/user/traypop.fi` + tray model (Pairing row), `kernel/user/jarvismini.fi` (full screen code), `assets/jarvis/permissions.conf`, `permissions-dev.conf`, `permissions-hp.conf` (`pairing = web`).
 - `tools/bridge/peer.py`, `tools/bridge/run.sh`: new section "pairing by web" with the Python peer playing the bridge: no local confirm needed, re-ask works, expiry works, `pairing = device` still demands the confirm (counter-test).
 - Gates: `heavy bash tools/bridge/run.sh`, `tools/classes/run.sh`.
 

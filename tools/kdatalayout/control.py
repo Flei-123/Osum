@@ -5,9 +5,9 @@ import check
 
 MUTANTS = [
     ("pmon tables packed for 256 tasks", "kernel/pwr/pmon.fi",
-     "const BUCKETS: u64 = TASKS + kstate.MAX_TASKS * TBYTES", "const BUCKETS: u64 = 0x6200"),
+     "const BUCKETS: u64 = TASKS + ksproc.MAX_TASKS * TBYTES", "const BUCKETS: u64 = 0x6200"),
     ("netmon tables packed for 256 tasks", "kernel/net/netmon.fi",
-     "const SOCKS: u64 = TASKS + kstate.MAX_TASKS * TBYTES", "const SOCKS: u64 = 0x6080"),
+     "const SOCKS: u64 = TASKS + ksproc.MAX_TASKS * TBYTES", "const SOCKS: u64 = 0x6080"),
 ]
 
 

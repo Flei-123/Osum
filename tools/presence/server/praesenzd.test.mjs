@@ -49,7 +49,7 @@ const pubA = rohPub(A.publicKey).toString('hex')
 const pubB = rohPub(B.publicKey).toString('hex')
 
 const buch = {
-  d: { [pubA]: { uid: 'justin', name: 'Osum-A' }, [pubB]: { uid: 'freund', name: 'Osum-B' } },
+  d: { [pubA]: { uid: 'tester', name: 'Osum-A' }, [pubB]: { uid: 'freund', name: 'Osum-B' } },
   finde(p) { return this.d[p] || null },
 }
 const freunde = new Freundesbuch(join(TMP, 'freunde.json'))
@@ -125,10 +125,10 @@ console.log('== 2. Freundschaft ==')
 ka.sende('anfrage ' + Buffer.from('freund').toString('hex'))
 ok(!!(await ka.bis('gesendet')), 'A fragt B an')
 ok(!!(await kb.bis('anfrage-von')), 'B bekommt die Anfrage gemeldet')
-kb.sende('annehmen ' + Buffer.from('justin').toString('hex'))
+kb.sende('annehmen ' + Buffer.from('tester').toString('hex'))
 ok(!!(await kb.bis('freund-neu')), 'B nimmt an')
-ok(freunde.sindFreunde('justin', 'freund'), 'die Freundschaft steht auf BEIDEN Seiten (justin->freund)')
-ok(freunde.sindFreunde('freund', 'justin'), 'und auf der anderen (freund->justin)')
+ok(freunde.sindFreunde('tester', 'freund'), 'die Freundschaft steht auf BEIDEN Seiten (tester->freund)')
+ok(freunde.sindFreunde('freund', 'tester'), 'und auf der anderen (freund->tester)')
 
 console.log('== 3. Praesenz: A startet Certus, B sieht es ==')
 // Derselbe 64-Oktett-Rahmen wie am Systembus.
@@ -254,14 +254,14 @@ const pubC = rohPub(C.publicKey).toString('hex')
 buch.d[pubC] = { uid: 'fremder', name: 'Osum-C' }
 const kc = new Klient(C.privateKey, pubC)
 await kc.verbinde(); await kc.anmelden()
-kc.sende('senden ' + Buffer.from('justin').toString('hex'), Buffer.from('hallo'))
+kc.sende('senden ' + Buffer.from('tester').toString('hex'), Buffer.from('hallo'))
 ok(!!(await kc.bis('nein', 1500)), 'ein Fremder darf nicht schreiben')
 
 console.log('== 9. Entfernen wirkt auf BEIDEN Seiten ==')
 ka.sende('entfernen ' + Buffer.from('freund').toString('hex'))
 await ka.bis('entfernt')
-ok(!freunde.sindFreunde('justin', 'freund'), 'A hat B nicht mehr')
-ok(!freunde.sindFreunde('freund', 'justin'), 'und B hat A nicht mehr')
+ok(!freunde.sindFreunde('tester', 'freund'), 'A hat B nicht mehr')
+ok(!freunde.sindFreunde('freund', 'tester'), 'und B hat A nicht mehr')
 
 console.log('== 10. Abriss: der Status bleibt nicht stehen ==')
 const kd = new Klient(A.privateKey, pubA)

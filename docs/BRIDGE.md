@@ -3,7 +3,7 @@
 Zweig `bridge`, abgezweigt von `mergeline2`. Arbeitsbaum `/root/osum-bridge`.
 
 `docs/REALHW.md` nennt das Ziel: OrientOS auf einem gewöhnlichen PC, und
-darauf den JARVIS-Helfer. Auf Justins Windows-Rechnern gibt es dieses
+darauf den JARVIS-Helfer. Auf the Boss's Windows-Rechnern gibt es dieses
 Programm längst — der Server spricht es an, es führt Befehle aus, liest
 und schreibt Dateien, macht Bildschirmfotos. Diese Runde baut das
 Gegenstück für Osum.
@@ -313,14 +313,14 @@ The text below is the original German round report and still uses the legacy nam
 Zweig `bruecke`, abgezweigt von `merge9` @ 6659add. Arbeitsbaum
 `/root/osum-bruecke`.
 
-Ziel: JARVIS kann mit Justins echtem OrientOS-Rechner arbeiten, ohne
+Ziel: JARVIS kann mit the Boss's echtem OrientOS-Rechner arbeiten, ohne
 dass er den Bildschirm abfotografieren muss.
 
 ---
 
 ## Die Randbedingung, aus der alles folgt
 
-Justins Rechner steht **nicht** im Netz des JARVIS-Servers. Beide haben
+the Boss's Rechner steht **nicht** im Netz des JARVIS-Servers. Beide haben
 zufällig 192.168.1.x, aber das sind zwei getrennte Heimnetze hinter
 NAT. Der Server kann das Gerät **nie** anrufen.
 
@@ -535,7 +535,7 @@ alle im Protokoll.
 
 **1. Osum spricht nicht selbst HTTPS mit store.fleitec.com.** Es
 spricht TLS mit `anschluss.py`, und *der* spricht HTTP mit dem Dienst.
-Für Justins Rechner heißt das: der Anschluss muss von seinem Netz aus
+Für the Boss's Rechner heißt das: der Anschluss muss von seinem Netz aus
 erreichbar sein. Das ist die eine Stelle, an der diese Runde das Ziel
 nicht ganz erreicht.
 
@@ -557,7 +557,7 @@ hat Runde LOOK einen Tag gekostet.
 
 **3. Nicht auf echter Hardware gemessen.** Alles hier ist QEMU. Der
 Sinn der Runde ist ja gerade, das zu beenden — der erste echte Lauf ist
-der auf Justins Rechner.
+der auf the Boss's Rechner.
 
 **4. Sechs Fehler im Prüfstand**, die alle wie Fehler der Brücke
 aussahen: `grep -q` in einer Pipeline mit `pipefail` (dreimal, gibt 141
@@ -569,7 +569,7 @@ der 25 Sekunden wartet.
 
 ---
 
-## Was Justin tun muss
+## Was the Boss tun muss
 
 **Booten.** Sonst nichts.
 
@@ -596,7 +596,7 @@ store.fleitec.com und es ist wirklich nur noch booten.
 * **Screenshot and typing need no person at the device**: `jarvisctl screenshot` /
   `jarvisctl eingabe` are in `command_allowed`; run it, then the `foto` / `eingabe` job
   within 60 s. Measured in the VM: PNG came back.
-* **a11y tree**: personal image only, `/etc/orientbus/policy` carries
+* **a11y tree**: test image only, `/etc/orientbus/policy` carries
   `allow jarvis a11y.* write`. Dry run first is still enforced (`act call a11y.tree --dry`, then
   `act call a11y.tree`). Measured in the VM: `decision=allow`, tree returned.
 * **`/var/jarvis` takes about seven files** (the eighth `schreib` is refused without an error);
@@ -606,17 +606,17 @@ store.fleitec.com und es ist wirklich nur noch booten.
 
 ---
 
-## Fernsteuerung für Justins Dell (Runde D1, 10.10.2026)
+## Fernsteuerung für the Boss's Dell (Runde D1, 10.10.2026)
 
 **Befund (belegt).**
 * `jarvisd` liest NUR die englischen Schlüssel (`commands`, `input`, `transport`, `path` …,
-  `kernel/app/jarvisd.fi`, Umbenennung E-001, 02e3ffd1). `assets/jarvis/permissions-justin.conf` und
+  `kernel/app/jarvisd.fi`, Umbenennung E-001, 02e3ffd1). `assets/jarvis/permissions-dev.conf` und
   `permissions.conf` trugen noch die deutschen (`befehle`, `eingabe`, `weg` …): ein damit gebautes Abbild
   hätte `transport = https` NICHT gelesen und der Dienst wäre mit „no `server =`“ beendet.
   Beide Dateien sind jetzt englisch (Werte `yes`/`no`).
 * Welche Datei im Abbild liegt: `tools/usbimg/build.sh` kopiert `$JARVIS_CONF` nach
   `/etc/jarvis/permissions.conf`, sonst die eingebaute Vorgabe (alles `no`, jetzt auch `input = no`
-  ausdrücklich). Justins Stick: `IMAGE_PROFILE=personal JARVIS_CONF=assets/jarvis/permissions-justin.conf`.
+  ausdrücklich). the Boss's Stick: `IMAGE_PROFILE=test JARVIS_CONF=assets/jarvis/permissions-dev.conf`.
   `IMAGE_PROFILE=public` lehnt `JARVIS_CONF` ab und bricht zusätzlich ab, falls `input = yes` drinsteht.
 * **Was das für den schon installierten Dell heißt.** Die Datei entsteht nur beim Abbild-Bau/Installieren.
   OTA (`/bin/ota`, Pakete) tauscht Programme und Kern, nicht `/etc/jarvis/permissions.conf` (OTA.md kennt

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// QEMU has no THC: the sim mode of intelthc pre-fills the RX ring with a descriptor answer, one pen
+// report, a foreign report and a short finger sequence (down, move, a second finger, lift).
+profile kernel
+
+import thc.thcmem
+import thc.thcdma
+import thc.thcsim
+import ipts.iptssim
+
+export { seed, FRAMES }
+
+const PAGE: u64 = 4096
+const FINGER_FRAMES: u64 = 8
+const FRAMES: u64 = 3 + FINGER_FRAMES
+const FOREIGN_ID: u64 = 9
+const FOREIGN_BYTES: u64 = 4
+// Sequence in 1/16 cell: one finger moving 1 cell right (frames 0-2), a second one appears (3-4), both lift (5-7).
+const FIRST_X: u64 = 20 * iptssim.SUBCELL
+const FIRST_Y: u64 = 15 * iptssim.SUBCELL
+const SECOND_X: u64 = 40 * iptssim.SUBCELL
+const SECOND_Y: u64 = 30 * iptssim.SUBCELL
+const TWO_FINGER_FROM: u64 = 3
+const LIFT_FROM: u64 = 5
+const HALF_CELL: u64 = 8
+
+fn buffer(data: u64, pages: u64, idx: u64) -> u64 {
+    return data + idx * pages * PAGE
+}
+
+fn finish(prd: u64, data: u64, pages: u64, idx: u64, code: u64, size: u64) {
+    let b: u64 = buffer(data, pages, idx)
+    thcmem.st32(b, 0, code)
+    thcmem.st32(b, 4, size)
+    thcmem.st32(prd, idx * pages * thcdma.PRD_BYTES + 8, (thcdma.RX_HDR_BYTES + size) | thcdma.PRD_END)
+}
+
+fn put_finger_frame(prd: u64, data: u64, pages: u64, step: u64) {
+    var fingers: u64 = 1
+    var x0: u64 = FIRST_X + step * iptssim.SUBCELL
+    var y0: u64 = FIRST_Y + step * iptssim.SUBCELL / 2
+    var x1: u64 = SECOND_X
+    if step >= TWO_FINGER_FROM {
+        fingers = 2
+        x0 = FIRST_X + 2 * iptssim.SUBCELL + (step - TWO_FINGER_FROM) * HALF_CELL
+        y0 = FIRST_Y + iptssim.SUBCELL
+        x1 = SECOND_X + (step - TWO_FINGER_FROM) * HALF_CELL
+    }
+    if step >= LIFT_FROM {
+        fingers = 0
+    }
+    let idx: u64 = 3 + step
+    let size: u64 = iptssim.build_report(buffer(data, pages, idx) + thcdma.RX_HDR_BYTES, fingers, x0, y0, x1, SECOND_Y)
+    finish(prd, data, pages, idx, thcdma.RX_CODE_INPUT, size)
+}
+
+// Fills the first FRAMES buffers of the RX ring; returns how many frames the poll hook will see.
+fn seed(prd: u64, data: u64, pages: u64) -> u64 {
+    let hdr: u64 = thcdma.RX_HDR_BYTES
+    finish(prd, data, pages, 0, thcdma.RX_CODE_DESCRIPTOR, thcsim.build_descriptor(buffer(data, pages, 0) + hdr))
+    finish(prd, data, pages, 1, thcdma.RX_CODE_INPUT, thcsim.build_report(buffer(data, pages, 1) + hdr))
+    thcmem.st32(buffer(data, pages, 2) + hdr, 0, FOREIGN_ID)
+    finish(prd, data, pages, 2, thcdma.RX_CODE_INPUT, FOREIGN_BYTES)
+    var step: u64 = 0
+    while step < FINGER_FRAMES {
+        put_finger_frame(prd, data, pages, step)
+        step = step + 1
+    }
+    return FRAMES
+}

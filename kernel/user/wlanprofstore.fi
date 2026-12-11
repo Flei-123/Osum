@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import libc.io
+import dbgio
+import wlanconf
+import wlanprof.profiles
+
+export {
+    load, count, ssid_at, auto_at, known, auto_of, connect_new, activate, forget, set_auto, disconnect, held,
+    is_active, active_ssid
+}
+
+const PATH_MODE: u64 = 384
+const SYS_CHMOD: u64 = 90
+const READ_MAX: u64 = 2047
+const SSID_BUF: u64 = 40
+const PSK_BUF: u64 = 72
+const ACTIVE_SSID_CAP: u64 = 33
+
+static mut P_PROFILES: [u8; 19] = "/etc/wlan.profiles\0"
+static mut text: [u8; 2048] = [0 as u8; 2048]
+static mut active: [u8; 40] = [0 as u8; 40]
+static mut active_psk: [u8; 72] = [0 as u8; 72]
+
+fn wipe(p: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        *((p + i) as *mut u8) = 0 as u8
+        i = i + 1
+    }
+}
+
+fn read_file() -> u64 {
+    let fd: u64 = io.open((&P_PROFILES[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return 0
+    }
+    let n: u64 = io.read_full(fd, (&text[0 as usize]) as u64, READ_MAX)
+    io.close(fd)
+    if ulib.bad(n) {
+        return 0
+    }
+    return n
+}
+
+fn save() -> bool {
+    let n: u64 = profiles.render((&text[0 as usize]) as u64, profiles.RENDER_CAP)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_PROFILES[0 as usize]) as u64, ulib.O_MAKE, 0)
+    if ulib.bad(fd) {
+        wipe((&text[0 as usize]) as u64, profiles.RENDER_CAP)
+        return false
+    }
+    let w: u64 = io.write_all(fd, (&text[0 as usize]) as u64, n)
+    io.close(fd)
+    wipe((&text[0 as usize]) as u64, profiles.RENDER_CAP)
+    let m: u64 = ulib.sys(SYS_CHMOD, (&P_PROFILES[0 as usize]) as u64, PATH_MODE, 0)
+    return !ulib.bad(w) && w == n && !ulib.bad(m)
+}
+
+fn rejoin() {
+    let _r: u64 = dbgio.call(dbgio.OP_WLAN_REJOIN, 0, 0, 0, 0)
+}
+
+fn active_ssid() -> u64 {
+    let _s: bool = wlanconf.saved_ssid((&active[0 as usize]) as u64, ACTIVE_SSID_CAP)
+    return (&active[0 as usize]) as u64
+}
+
+fn is_active(ssid: u64) -> bool {
+    let a: u64 = active_ssid()
+    return *(a as *mut u8) != 0 as u8 && ulib.streq(a, ssid)
+}
+
+fn adopt_active() {
+    let a: u64 = active_ssid()
+    if *(a as *mut u8) == 0 as u8 || profiles.find(a) != profiles.NONE {
+        return
+    }
+    if !wlanconf.saved_psk((&active_psk[0 as usize]) as u64, PSK_BUF) {
+        return
+    }
+    let added: bool = profiles.put(a, (&active_psk[0 as usize]) as u64, true)
+    wipe((&active_psk[0 as usize]) as u64, PSK_BUF)
+    if added {
+        let _s: bool = save()
+    }
+}
+
+fn load() -> u64 {
+    let n: u64 = read_file()
+    let _c: u64 = profiles.parse((&text[0 as usize]) as u64, n)
+    wipe((&text[0 as usize]) as u64, profiles.RENDER_CAP)
+    adopt_active()
+    return profiles.count()
+}
+
+fn count() -> u64 {
+    return profiles.count()
+}
+
+fn ssid_at(i: u64) -> u64 {
+    return profiles.ssid_at(i)
+}
+
+fn auto_at(i: u64) -> bool {
+    return profiles.auto_at(i)
+}
+
+fn held() -> bool {
+    return profiles.held()
+}
+
+fn known(ssid: u64) -> bool {
+    return profiles.find(ssid) != profiles.NONE
+}
+
+fn auto_of(ssid: u64) -> bool {
+    return profiles.auto_at(profiles.find(ssid))
+}
+
+fn connect_new(ssid: u64, psk: u64, auto: bool) -> bool {
+    if !profiles.put(ssid, psk, auto) {
+        return false
+    }
+    if !wlanconf.save(ssid, psk) {
+        return false
+    }
+    profiles.set_held(false)
+    let _s: bool = save()
+    rejoin()
+    return true
+}
+
+fn activate(ssid: u64) -> bool {
+    let i: u64 = profiles.find(ssid)
+    if i == profiles.NONE {
+        return false
+    }
+    if !wlanconf.save(ssid, profiles.psk_at(i)) {
+        return false
+    }
+    profiles.set_held(false)
+    let _s: bool = save()
+    rejoin()
+    return true
+}
+
+fn set_auto(ssid: u64, on: bool) -> bool {
+    let i: u64 = profiles.find(ssid)
+    if i == profiles.NONE {
+        return false
+    }
+    profiles.set_auto(i, on)
+    return save()
+}
+
+fn forget(ssid: u64) -> bool {
+    let i: u64 = profiles.find(ssid)
+    if i == profiles.NONE {
+        return false
+    }
+    let was_active: bool = is_active(ssid)
+    profiles.remove(i)
+    let ok: bool = save()
+    if was_active {
+        let _c: bool = wlanconf.clear()
+        rejoin()
+    }
+    return ok
+}
+
+fn disconnect() -> bool {
+    profiles.set_held(true)
+    let ok: bool = save()
+    let _c: bool = wlanconf.clear()
+    rejoin()
+    return ok
+}

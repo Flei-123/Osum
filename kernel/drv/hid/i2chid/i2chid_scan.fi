@@ -1,0 +1,1292 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.hid.amdgpio
+import acpi.aml
+import drv.hid.amldiag
+import acpi.amlns
+import acpi.amlobj
+import drv.hid.hidalps
+import drv.hid.hidrep
+import drv.hid.hidtest
+import diag.hwdiag
+import drv.hid.i2camd
+import drv.hid.inreg
+import lib.kstate
+import libc.regio
+import serial
+import drv.hid.simalps
+import lib.modes.words_input
+import drv.hid.i2chid.i2chid_aml
+import drv.hid.i2chid.i2chid_base
+import drv.hid.i2chid.i2chid_diag
+import drv.hid.i2chid.i2chid_simwacom
+
+const IC_CON: u64 = 0x00
+
+const IC_TAR: u64 = 0x04
+
+const IC_FS_HCNT: u64 = 0x1C
+
+const IC_FS_LCNT: u64 = 0x20
+
+const IC_INTR_MASK: u64 = 0x30
+
+const IC_RX_TL: u64 = 0x38
+
+const IC_TX_TL: u64 = 0x3C
+
+const IC_CLR_TX_ABRT: u64 = 0x54
+
+const IC_ENABLE: u64 = 0x6C
+
+const IC_TXFLR: u64 = 0x74
+
+const IC_ENABLE_STATUS: u64 = 0x9C
+
+// Read only for /proc/inputdevs: the LPSS reset leaves it at the hardware default, firmware
+// FMCN carries the board value (not applied yet).
+const IC_SDA_HOLD: u64 = 0x7C
+
+const CON_MASTER: u64 = 0x01
+
+const CON_SPEED_FAST: u64 = 0x04
+
+const CON_RESTART_EN: u64 = 0x20
+
+const CON_SLAVE_DIS: u64 = 0x40
+
+const CT_ABRT: u64 = 5
+
+const AMD_BDF_BASE: u64 = 0xAC0000
+
+const X_AML: u64 = 204
+
+fn r32(state: u64, mm: u64, off: u64) -> u64 {
+    if mm == i2chid_base.SIM_MM || mm == i2chid_base.SIM_MM2 {
+        return sim_rd(state, mm, off)
+    }
+    return regio.read32(mm + off)
+}
+
+fn w32(state: u64, mm: u64, off: u64, v: u64) {
+    if mm == i2chid_base.SIM_MM || mm == i2chid_base.SIM_MM2 {
+        sim_wr(state, mm, off, v)
+        return
+    }
+    __mmio_write32((mm + off) as *mut u32, (v & 0xFFFFFFFF) as u32)
+}
+
+fn dw_setup(state: u64, adr: u64) {
+    let mm: u64 = i2chid_aml.g(state, i2chid_base.S_MMIO)
+    w32(state, mm, IC_ENABLE, 0)
+    var i: u64 = 0
+    while i < 1000 && (r32(state, mm, IC_ENABLE_STATUS) & 1) != 0 {
+        i = i + 1
+    }
+    w32(state, mm, IC_CON, CON_MASTER | CON_SPEED_FAST | CON_RESTART_EN
+        | CON_SLAVE_DIS)
+    w32(state, mm, IC_TAR, adr & 0x7F)
+    w32(state, mm, IC_FS_HCNT, i2chid_aml.ctrl_hcnt())
+    w32(state, mm, IC_FS_LCNT, i2chid_aml.ctrl_lcnt())
+    w32(state, mm, IC_RX_TL, 0)
+    w32(state, mm, IC_TX_TL, 0)
+    w32(state, mm, IC_INTR_MASK, 0)
+    w32(state, mm, IC_ENABLE, 1)
+    i2chid_aml.ts(i2chid_base.X_CUR_A, adr)
+}
+
+fn take_abort(state: u64, mm: u64) -> bool {
+    if (r32(state, mm, i2chid_base.IC_RAW_INTR) & i2chid_base.STAT_TX_ABRT) == 0 {
+        return false
+    }
+    let source: u64 = r32(state, mm, i2chid_diag.IC_TX_ABRT_SOURCE)
+    let cleared: u64 = r32(state, mm, IC_CLR_TX_ABRT)
+    i2chid_aml.s(state, i2chid_base.S_ABORTS, i2chid_aml.g(state, i2chid_base.S_ABORTS) + 1)
+    let c: u64 = i2chid_aml.tg(i2chid_base.X_CUR_C)
+    i2chid_diag.note_abort(c, source, i2chid_aml.tg(i2chid_base.X_CUR_A))
+    if c < i2chid_base.MAX_CTRL {
+        i2chid_aml.cts(c, CT_ABRT, i2chid_aml.ctg(c, CT_ABRT) + 1)
+    }
+    return true
+}
+
+fn note_timeout(state: u64, mm: u64) {
+    i2chid_aml.s(state, i2chid_base.S_TIMEOUTS, i2chid_aml.g(state, i2chid_base.S_TIMEOUTS) + 1)
+    let c: u64 = i2chid_aml.tg(i2chid_base.X_CUR_C)
+    if c < i2chid_base.MAX_CTRL {
+        i2chid_aml.cts(c, i2chid_base.CT_TMO, i2chid_aml.ctg(c, i2chid_base.CT_TMO) + 1)
+        if i2chid_aml.ctg(c, i2chid_base.CT_TMO) >= 3 {
+            i2chid_aml.cts(c, i2chid_base.CT_STATE, 1)
+        }
+    }
+    w32(state, mm, IC_ENABLE, 0)
+    i2chid_aml.ts(i2chid_base.X_CUR_A, 0xFFFF)
+}
+
+fn wait_space(state: u64, mm: u64) -> bool {
+    var i: u64 = 0
+    while i < 20000 {
+        if r32(state, mm, IC_TXFLR) < 8 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn amd_register(state: u64, i: u64, mm: u64) {
+    let cv: u64 = r32(state, mm, i2chid_base.IC_COMP_TYPE)
+    i2camd.set_comp(i, cv)
+    if cv != i2chid_base.DW_MAGIC {
+        return
+    }
+    let ids: u64 = (i2camd.vendor_id(i) << 16) | (i2camd.uid(i) & 0xFFFF)
+    if i2chid_aml.add_ctrl(state, AMD_BDF_BASE | i, ids, mm) {
+        i2chid_aml.cts(i2chid_aml.nctrl() - 1, i2chid_base.CT_NODE, i + 1)
+    }
+}
+
+fn amd_discover(state: u64) {
+    var n: u64 = i2camd.collect(state)
+    if n == 0 && hwdiag.cpu_is_amd() && i2chid_base.amd_sim_mm == 0 {
+        n = i2camd.collect_fixed()
+    }
+    var i: u64 = 0
+    while i < n {
+        let dev: u64 = i2camd.node(i)
+        if dev != 0 {
+            i2chid_aml.aml_prepare(state, dev)
+            aml.bind_fields(state, dev)
+        }
+        i2camd.power_on(state, i)
+        let mm: u64 = i2camd.load(state, i, i2chid_base.amd_sim_mm)
+        if mm != 0 {
+            amd_register(state, i, mm)
+        }
+        i = i + 1
+    }
+}
+
+fn aml_scan_crs(state: u64, dev: u64, rec: u64) {
+    var w_crs: [u8; 5] = "_CRS\0"
+    var r: [u64; 3] = [0 as u64; 3]
+    let cn: u64 = amlns.child(state, dev, amlns.seg_of((&w_crs[0]) as u64))
+    if cn == amlns.NONE {
+        return
+    }
+    if !aml.eval_node(state, cn, (&r[0]) as u64) {
+        amldiag.set(rec, amldiag.F_CRS, amldiag.ST_FAILED)
+        return
+    }
+    if regio.read64((&r[0]) as u64) != amlobj.OT_BUF {
+        amldiag.set(rec, amldiag.F_CRS, 3)
+        return
+    }
+    let len: u64 = amlobj.ov2((&r[0]) as u64)
+    amldiag.set(rec, amldiag.F_CRS, amldiag.ST_OK)
+    amldiag.set(rec, amldiag.F_LEN, len)
+    amdgpio.begin_parse()
+    i2chid_aml.aml_crs_walk(state, dev, rec, amlobj.ov1((&r[0]) as u64), len)
+    amdgpio.commit()
+}
+
+// With a loaded AML namespace the PNP0C50 walk is the only source of HID-I2C slaves: the raw
+// table scan also sees I2cSerialBus descriptors of non-HID parts (Surface MSHW0125 TCON on I2C0,
+// MSHW0184 ALS on I2C4) and blind probes of those hung the controller (r1375).
+fn aml_authoritative(state: u64) -> bool {
+    if kstate.mode_on(state, words_input.M_I2CNOAML) || kstate.mode_on(state, words_input.M_I2COLD) {
+        return false
+    }
+    return aml.ns_arena(state) != 0
+}
+
+fn aml_scan(state: u64) -> u64 {
+    i2chid_aml.ts(i2chid_base.X_NAML, 0)
+    i2chid_aml.ts(X_AML, 0)
+    amldiag.reset()
+    amdgpio.reset()
+    if kstate.mode_on(state, words_input.M_I2CNOAML) || aml.ns_arena(state) == 0 {
+        return 0
+    }
+    i2chid_base.ini_done_n = 0
+    i2chid_base.ini_seen = false
+    amd_discover(state)
+    let nn: u64 = amlns.nodes(state)
+    var i: u64 = 1
+    while i < nn {
+        if amlns.node_kind(state, i) == amlns.NK_DEVICE && i2chid_aml.aml_dev_is_hidi2c(state, i) {
+            i2chid_aml.aml_prepare(state, i)
+            aml.bind_fields(state, i)
+            let rec: u64 = amldiag.begin(i)
+            i2chid_aml.aml_note_path(state, rec, i)
+            amldiag.set(rec, amldiag.F_INI, i2chid_aml.aml_ini_once(state, i))
+            i2chid_aml.aml_note_dev_values(state, i, rec)
+            let sta: u64 = i2chid_aml.aml_dev_sta(state, i)
+            amldiag.set(rec, amldiag.F_STA, sta)
+            if i2chid_aml.aml_sta_present(sta) {
+                aml_scan_crs(state, i, rec)
+            }
+        }
+        i = i + 1
+    }
+    if i2chid_aml.tg(i2chid_base.X_NAML) > 0 {
+        i2chid_aml.ts(X_AML, 1)
+    }
+    return i2chid_aml.tg(i2chid_base.X_NAML)
+}
+
+fn r_gpio(state: u64) {
+    var k_gp: [u8; 5] = "gpio\0"
+    var k_sn: [u8; 6] = "seen=\0"
+    var k_um: [u8; 10] = "unmapped=\0"
+    var k_ed: [u8; 6] = "edge=\0"
+    var k_ct: [u8; 6] = "ctrl=\0"
+    var k_ad: [u8; 5] = "adr=\0"
+    var k_pn: [u8; 5] = "pin=\0"
+    var k_fl: [u8; 7] = "flags=\0"
+    var k_rg: [u8; 5] = "reg=\0"
+    var k_lv: [u8; 5] = "lvl=\0"
+    var k_st: [u8; 4] = "st=\0"
+    var k_sk: [u8; 7] = "skips=\0"
+    i2chid_aml.r_s((&k_gp[0]) as u64)
+    i2chid_aml.r_key((&k_sn[0]) as u64)
+    i2chid_aml.r_dec(amdgpio.seen())
+    i2chid_aml.r_key((&k_um[0]) as u64)
+    i2chid_aml.r_dec(amdgpio.unmapped())
+    i2chid_aml.r_key((&k_ed[0]) as u64)
+    i2chid_aml.r_dec(amdgpio.edge())
+    i2chid_aml.r_c(10)
+    var i: u64 = 0
+    while i < amdgpio.count() {
+        i2chid_aml.r_s((&k_gp[0]) as u64)
+        i2chid_aml.r_dec(i)
+        i2chid_aml.r_key((&k_ct[0]) as u64)
+        i2chid_aml.r_dec(amdgpio.line_ctrl(i))
+        i2chid_aml.r_key((&k_ad[0]) as u64)
+        i2chid_aml.r_hex(amdgpio.line_adr(i), 2)
+        i2chid_aml.r_key((&k_pn[0]) as u64)
+        i2chid_aml.r_dec(amdgpio.line_pin(i))
+        i2chid_aml.r_key((&k_fl[0]) as u64)
+        i2chid_aml.r_dec(amdgpio.line_flags(i))
+        i2chid_aml.r_key((&k_rg[0]) as u64)
+        i2chid_aml.r_hex(amdgpio.line_reg(i), 8)
+        i2chid_aml.r_key((&k_lv[0]) as u64)
+        i2chid_aml.r_dec(amdgpio.line_level(i))
+        i2chid_aml.r_key((&k_st[0]) as u64)
+        i2chid_aml.r_dec(amdgpio.line_state(i))
+        i2chid_aml.r_key((&k_sk[0]) as u64)
+        i2chid_aml.r_dec(amdgpio.line_skips(i))
+        i2chid_aml.r_c(10)
+        i = i + 1
+    }
+}
+
+fn render(state: u64, out: u64, cap: u64) -> u64 {
+    var k_c: [u8; 11] = "i2c_ctrls=\0"
+    var k_d: [u8; 10] = "i2c_devs=\0"
+    var k_h: [u8; 10] = "i2c_hung=\0"
+    var k_a: [u8; 9] = "i2c_aml=\0"
+    var k_t: [u8; 12] = "i2c_tables=\0"
+    var k_g: [u8; 10] = "hid_devs=\0"
+    var k_ct: [u8; 5] = "ctrl\0"
+    var k_bdf: [u8; 5] = "bdf=\0"
+    var k_id: [u8; 4] = "id=\0"
+    var k_mm: [u8; 6] = "mmio=\0"
+    var k_st: [u8; 7] = "state=\0"
+    var k_to: [u8; 9] = "timeout=\0"
+    var k_ab: [u8; 7] = "abort=\0"
+    var k_pr: [u8; 8] = "probes=\0"
+    var k_dsrc: [u8; 10] = "abrt_src=\0"
+    var k_dall: [u8; 10] = "abrt_all=\0"
+    var k_dadr: [u8; 10] = "abrt_adr=\0"
+    var k_dstep: [u8; 11] = "fail_step=\0"
+    var k_dfadr: [u8; 10] = "fail_adr=\0"
+    var k_sdah: [u8; 10] = "sda_hold=\0"
+    var k_rl: [u8; 7] = "rdlen=\0"
+    var k_dv: [u8; 4] = "dev\0"
+    var k_cr: [u8; 6] = "ctrl=\0"
+    var k_ad: [u8; 5] = "adr=\0"
+    var k_kd: [u8; 6] = "kind=\0"
+    var k_sl: [u8; 6] = "slot=\0"
+    var k_vi: [u8; 5] = "vid=\0"
+    var k_pi: [u8; 5] = "pid=\0"
+    var k_vv: [u8; 5] = "via=\0"
+    var k_fa: [u8; 7] = "fails=\0"
+    var k_rp: [u8; 6] = "reps=\0"
+    var k_hs: [u8; 4] = "hid\0"
+    var k_bs: [u8; 5] = "bus=\0"
+    var k_qk: [u8; 3] = "q=\0"
+    var k_al: [u8; 6] = "alps=\0"
+    var k_sv: [u8; 8] = "slaves=\0"
+    var k_cd: [u8; 5] = "cand\0"
+    var k_b0: [u8; 6] = "bar0=\0"
+    var k_cp: [u8; 6] = "comp=\0"
+    var k_ok: [u8; 4] = "ok=\0"
+    var v_ok: [u8; 3] = "ok\0"
+    var v_hung: [u8; 5] = "hung\0"
+    var v_lost: [u8; 5] = "lost\0"
+    var v_none: [u8; 5] = "none\0"
+    var v_scan: [u8; 7] = "search\0"
+    var v_aml: [u8; 4] = "aml\0"
+    i2chid_base.r_out = out
+    i2chid_base.r_cap = cap
+    i2chid_base.r_at = 0
+    var hung: u64 = 0
+    var c: u64 = 0
+    while c < i2chid_aml.nctrl() {
+        if i2chid_aml.ctg(c, i2chid_base.CT_STATE) != 0 {
+            hung = hung + 1
+        }
+        c = c + 1
+    }
+    var hid_n: u64 = 0
+    var sl: u64 = 0
+    while sl < hidrep.MAX_DEV {
+        if hidrep.kind(state, sl) != 0 {
+            hid_n = hid_n + 1
+        }
+        sl = sl + 1
+    }
+    i2chid_aml.r_s((&k_c[0]) as u64)
+    i2chid_aml.r_dec(i2chid_aml.nctrl())
+    i2chid_aml.r_key((&k_d[0]) as u64)
+    i2chid_aml.r_dec(i2chid_aml.ndev())
+    i2chid_aml.r_key((&k_h[0]) as u64)
+    i2chid_aml.r_dec(hung)
+    i2chid_aml.r_key((&k_a[0]) as u64)
+    i2chid_aml.r_dec(i2chid_aml.tg(X_AML))
+    i2chid_aml.r_key((&k_t[0]) as u64)
+    i2chid_aml.r_dec(i2chid_aml.g(state, i2chid_base.S_TABLES))
+    i2chid_aml.r_key((&k_g[0]) as u64)
+    i2chid_aml.r_dec(hid_n)
+    i2chid_aml.r_c(10)
+    i2chid_aml.r_s((&k_sv[0]) as u64)
+    var sv: u64 = 0
+    while sv < i2chid_aml.g(state, i2chid_base.S_NSLAVE) && sv < i2chid_base.MAX_SLAVES {
+        i2chid_aml.r_hex(i2chid_aml.g(state, i2chid_base.S_SLAVES + sv * 8), 2)
+        i2chid_aml.r_c(32)
+        sv = sv + 1
+    }
+    i2chid_aml.r_c(10)
+    c = 0
+    while c < i2chid_aml.nctrl() {
+        i2chid_aml.r_s((&k_ct[0]) as u64)
+        i2chid_aml.r_dec(c)
+        i2chid_aml.r_key((&k_bdf[0]) as u64)
+        i2chid_aml.r_hex(i2chid_aml.ctg(c, i2chid_base.CT_BDF), 6)
+        i2chid_aml.r_key((&k_id[0]) as u64)
+        i2chid_aml.r_hex(i2chid_aml.ctg(c, i2chid_base.CT_IDS), 8)
+        i2chid_aml.r_key((&k_mm[0]) as u64)
+        i2chid_aml.r_hex(i2chid_aml.ctg(c, i2chid_base.CT_MMIO), 8)
+        i2chid_aml.r_key((&k_st[0]) as u64)
+        if i2chid_aml.ctg(c, i2chid_base.CT_STATE) != 0 {
+            i2chid_aml.r_s((&v_hung[0]) as u64)
+        } else {
+            i2chid_aml.r_s((&v_ok[0]) as u64)
+        }
+        i2chid_aml.r_key((&k_to[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.ctg(c, i2chid_base.CT_TMO))
+        i2chid_aml.r_key((&k_ab[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.ctg(c, CT_ABRT))
+        i2chid_aml.r_key((&k_pr[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.ctg(c, i2chid_base.CT_PROBES))
+        i2chid_aml.r_key((&k_dsrc[0]) as u64)
+        i2chid_aml.r_hex(i2chid_diag.abort_last(c), 4)
+        i2chid_aml.r_key((&k_dall[0]) as u64)
+        i2chid_aml.r_hex(i2chid_diag.abort_all(c), 4)
+        i2chid_aml.r_key((&k_dadr[0]) as u64)
+        i2chid_aml.r_hex(i2chid_diag.abort_adr(c), 2)
+        i2chid_aml.r_key((&k_dstep[0]) as u64)
+        i2chid_aml.r_dec(i2chid_diag.fail_step(c))
+        i2chid_aml.r_key((&k_dfadr[0]) as u64)
+        i2chid_aml.r_hex(i2chid_diag.fail_adr(c), 2)
+        i2chid_diag.r_hdesc(c)
+        i2chid_diag.r_reset(c)
+        i2chid_aml.r_key((&k_sdah[0]) as u64)
+        i2chid_aml.r_hex(r32(state, i2chid_aml.ctg(c, i2chid_base.CT_MMIO), IC_SDA_HOLD), 8)
+        i2chid_aml.r_c(10)
+        c = c + 1
+    }
+    var j: u64 = 0
+    while j < i2chid_aml.ndev() {
+        i2chid_aml.r_s((&k_dv[0]) as u64)
+        i2chid_aml.r_dec(j)
+        i2chid_aml.r_key((&k_cr[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_CTRL))
+        i2chid_aml.r_key((&k_ad[0]) as u64)
+        i2chid_aml.r_hex(i2chid_aml.dvg(j, i2chid_base.DV_ADR), 2)
+        i2chid_aml.r_key((&k_kd[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_KIND))
+        i2chid_aml.r_key((&k_sl[0]) as u64)
+        i2chid_aml.r_dec(hidrep.I2C_DEV_FIRST + j)
+        i2chid_aml.r_key((&k_vi[0]) as u64)
+        i2chid_aml.r_hex(i2chid_aml.dvg(j, i2chid_base.DV_VID), 4)
+        i2chid_aml.r_key((&k_pi[0]) as u64)
+        i2chid_aml.r_hex(i2chid_aml.dvg(j, i2chid_base.DV_PID), 4)
+        i2chid_aml.r_key((&k_st[0]) as u64)
+        let ds: u64 = i2chid_aml.dvg(j, i2chid_base.DV_STATE)
+        if ds == 1 {
+            i2chid_aml.r_s((&v_ok[0]) as u64)
+        } else if ds == 2 {
+            i2chid_aml.r_s((&v_lost[0]) as u64)
+        } else {
+            i2chid_aml.r_s((&v_none[0]) as u64)
+        }
+        i2chid_aml.r_key((&k_vv[0]) as u64)
+        if i2chid_aml.dvg(j, i2chid_base.DV_VIA) == 1 {
+            i2chid_aml.r_s((&v_aml[0]) as u64)
+        } else {
+            i2chid_aml.r_s((&v_scan[0]) as u64)
+        }
+        i2chid_aml.r_key((&k_fa[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_FAILS))
+        i2chid_aml.r_key((&k_rp[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_REPS))
+        i2chid_aml.r_key((&k_rl[0]) as u64)
+        i2chid_aml.r_dec(i2chid_aml.dvg(j, i2chid_base.DV_RDLEN))
+        i2chid_aml.r_c(10)
+        j = j + 1
+    }
+    sl = 0
+    while sl < hidrep.MAX_DEV {
+        let kd: u64 = hidrep.kind(state, sl)
+        if kd != 0 {
+            i2chid_aml.r_s((&k_hs[0]) as u64)
+            i2chid_aml.r_dec(sl)
+            i2chid_aml.r_key((&k_kd[0]) as u64)
+            i2chid_aml.r_dec(kd)
+            i2chid_aml.r_key((&k_vi[0]) as u64)
+            i2chid_aml.r_hex(inreg.vid(sl), 4)
+            i2chid_aml.r_key((&k_pi[0]) as u64)
+            i2chid_aml.r_hex(inreg.pid(sl), 4)
+            i2chid_aml.r_key((&k_bs[0]) as u64)
+            i2chid_aml.r_dec(inreg.bus(sl))
+            i2chid_aml.r_key((&k_qk[0]) as u64)
+            i2chid_aml.r_hex(inreg.flags(sl), 2)
+            if hidalps.enabled(sl) {
+                i2chid_aml.r_key((&k_al[0]) as u64)
+                i2chid_aml.r_dec(hidalps.x_max(sl))
+                i2chid_aml.r_c(120)
+                i2chid_aml.r_dec(hidalps.y_max(sl))
+            }
+            i2chid_aml.r_c(10)
+        }
+        sl = sl + 1
+    }
+    var cn: u64 = 0
+    while cn < i2chid_base.cand_n {
+        let cb: usize = (cn * 5) as usize
+        i2chid_aml.r_s((&k_cd[0]) as u64)
+        i2chid_aml.r_dec(cn)
+        i2chid_aml.r_key((&k_bdf[0]) as u64)
+        i2chid_aml.r_hex(i2chid_base.cand_w[cb], 6)
+        i2chid_aml.r_key((&k_id[0]) as u64)
+        i2chid_aml.r_hex(i2chid_base.cand_w[cb + 1], 8)
+        i2chid_aml.r_key((&k_b0[0]) as u64)
+        i2chid_aml.r_hex(i2chid_base.cand_w[cb + 2], 8)
+        i2chid_aml.r_key((&k_cp[0]) as u64)
+        if i2chid_base.cand_w[cb + 3] == i2chid_base.NO_READ {
+            i2chid_aml.r_s((&v_none[0]) as u64)
+        } else {
+            i2chid_aml.r_hex(i2chid_base.cand_w[cb + 3], 8)
+        }
+        i2chid_aml.r_key((&k_ok[0]) as u64)
+        i2chid_aml.r_dec(i2chid_base.cand_w[cb + 4])
+        i2chid_aml.r_c(10)
+        cn = cn + 1
+    }
+    i2chid_aml.r_amd(state)
+    r_gpio(state)
+    i2chid_aml.r_aml_diag(state)
+    return i2chid_base.r_at
+}
+
+fn scan_test(state: u64) {
+    var s_a: [u8; 17] = "i2ctest: length=\0"
+    var s_b: [u8; 10] = " treffer=\0"
+    var s_c: [u8; 10] = " pnp0c50=\0"
+    var s_d: [u8; 8] = " prueb=\0"
+    var i: u64 = 0
+    while i < i2chid_base.MAX_SLAVES {
+        i2chid_aml.s(state, i2chid_base.S_SLAVES + i * 8, 0)
+        i = i + 1
+    }
+    i2chid_aml.s(state, i2chid_base.S_NSLAVE, 0)
+    i2chid_aml.s(state, i2chid_base.S_PNP0C50, 0)
+    let p: u64 = i2chid_aml.buf(state)
+    let n: u64 = hidtest.aload(p)
+    let treffer: u64 = i2chid_aml.scan_block(state, p + 36, n - 36, 0)
+    i2chid_aml.s(state, i2chid_base.S_NSLAVE, treffer)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(n)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(treffer)
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_PNP0C50))
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(selftest(state))
+    serial.nl()
+    var k: u64 = 0
+    while k < treffer {
+        var s_s: [u8; 17] = "i2ctest: adr=\0\0\0\0"
+        serial.puts((&s_s[0]) as u64)
+        serial.hex(i2chid_aml.g(state, i2chid_base.S_SLAVES + k * 8))
+        serial.nl()
+        k = k + 1
+    }
+}
+
+fn selftest(state: u64) -> u64 {
+    var n: u64 = 0
+    var d: [u8; 30] = [0 as u8; 30]
+    d[0] = 30 as u8
+    d[2] = 0x00 as u8
+    d[3] = 0x01 as u8
+    d[4] = 0xB1 as u8
+    d[5] = 0x01 as u8
+    d[6] = 0x02 as u8
+    d[8] = 0x03 as u8
+    d[10] = 0x1D as u8
+    d[12] = 0x04 as u8
+    d[14] = 0x0C as u8
+    d[16] = 0x05 as u8
+    d[18] = 0x06 as u8
+    d[20] = 0xF3 as u8
+    d[21] = 0x06 as u8
+    d[22] = 0x01 as u8
+    d[23] = 0x25 as u8
+    let p: u64 = (&d[0]) as u64
+    if i2chid_aml.hid_desc(state, p, 30) {
+        n = n + 1
+    }
+    if i2chid_aml.g(state, i2chid_base.H_RDLEN) == 433 && i2chid_aml.g(state, i2chid_base.H_RDREG) == 2 {
+        n = n + 1
+    }
+    if i2chid_aml.g(state, i2chid_base.H_INREG) == 3 && i2chid_aml.g(state, i2chid_base.H_MAXIN) == 29 {
+        n = n + 1
+    }
+    if i2chid_aml.g(state, i2chid_base.H_CMDREG) == 5 && i2chid_aml.g(state, i2chid_base.H_DATAREG) == 6 {
+        n = n + 1
+    }
+    if i2chid_aml.g(state, i2chid_base.H_VID) == 0x06F3 && i2chid_aml.g(state, i2chid_base.H_PID) == 0x2501 {
+        n = n + 1
+    }
+    d[3] = 0x02 as u8
+    if !i2chid_aml.hid_desc(state, p, 30) && !i2chid_aml.hid_desc(state, p, 12) {
+        n = n + 1
+    }
+    return n
+}
+
+const SIM_NDEV: u64 = 7
+
+// Two controller pages (0x1000 each) + SIM_NDEV device pages of DS_PAGE bytes, in u64 words.
+const SM_WORDS: u64 = 2816
+
+// i2c_set_report: cmd(2) + type/rid + op + data reg(2) + size(2) + rid; payload follows.
+const SET_REPORT_PAYLOAD: u64 = 9
+const SET_REPORT_LONG_RID: u64 = 15
+
+static mut sm: [u64; 2816] = [0 as u64; 2816]
+
+const CS_EN: u64 = 0x00
+
+const CS_TAR: u64 = 0x08
+
+const CS_ABRT: u64 = 0x10
+
+const CS_RXN: u64 = 0x18
+
+const CS_WN: u64 = 0x20
+
+const CS_SRC: u64 = 0x28
+
+const CS_POS: u64 = 0x30
+
+const CS_LEN: u64 = 0x38
+
+const CS_RXH: u64 = 0x40
+
+const CS_RX: u64 = 0x100
+
+const CS_W: u64 = 0x140
+
+const CS_CUR: u64 = 0x180
+
+const DS_BASE: u64 = 0x2000
+
+const DS_PAGE: u64 = 0x800
+
+const DS_ON: u64 = 0x00
+
+const DS_ADDR: u64 = 0x08
+
+const DS_CTRL: u64 = 0x10
+
+const DS_KIND: u64 = 0x18
+
+const DS_QH: u64 = 0x20
+
+const DS_QT: u64 = 0x28
+
+const DS_POWER: u64 = 0x30
+
+const DS_HANG: u64 = 0x48
+
+const DS_HDREG: u64 = 0x50
+
+const DS_RDLEN: u64 = 0x58
+
+// Read transactions the device NACKs after a RESET (configured / still left).
+const DS_RSTBUSY: u64 = 0x60
+
+const DS_RSTLEFT: u64 = 0x68
+
+// Device Mode value last written by the host (0 = never written), stored +1.
+const DS_MODE: u64 = 0x70
+
+// Pen + touch + vendor tail, shaped like a Wacom AES panel (i2chid_simwacom).
+const KIND_WACOM: u64 = 4
+
+const DS_HDESC: u64 = 0x80
+
+const DS_Q: u64 = 0x100
+
+const DS_RDESC: u64 = 0x300
+
+fn sm_base() -> u64 {
+    return (&sm[0]) as u64
+}
+
+fn cb(mm: u64) -> u64 {
+    return sm_base() + (mm - 1) * 0x1000
+}
+
+fn db(i: u64) -> u64 {
+    return sm_base() + DS_BASE + i * DS_PAGE
+}
+
+fn scg(mm: u64, off: u64) -> u64 {
+    return kstate.get(cb(mm), off)
+}
+
+fn scs(mm: u64, off: u64, v: u64) {
+    kstate.set(cb(mm), off, v)
+}
+
+fn sdg(i: u64, off: u64) -> u64 {
+    return kstate.get(db(i), off)
+}
+
+fn sds(i: u64, off: u64, v: u64) {
+    kstate.set(db(i), off, v)
+}
+
+fn em(dst: u64, at: u64, b: u64) -> u64 {
+    kstate.set8(dst + at, b as u8)
+    return at + 1
+}
+
+fn sim_desc_touch(dst: u64) -> u64 {
+    var n: u64 = 0
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x0D)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x04)
+    n = em(dst, n, 0xA1)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x85)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x22)
+    n = em(dst, n, 0xA1)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x42)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x25)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x07)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x03)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x51)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x25)
+    n = em(dst, n, 0x0F)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x08)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x30)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x26)
+    n = em(dst, n, 0x20)
+    n = em(dst, n, 0x0E)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x10)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x31)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x26)
+    n = em(dst, n, 0x88)
+    n = em(dst, n, 0x08)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x10)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x0D)
+    n = em(dst, n, 0xC0)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x22)
+    n = em(dst, n, 0xA1)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x42)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x25)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x07)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x03)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x51)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x25)
+    n = em(dst, n, 0x0F)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x08)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x30)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x26)
+    n = em(dst, n, 0x20)
+    n = em(dst, n, 0x0E)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x10)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x31)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x26)
+    n = em(dst, n, 0x88)
+    n = em(dst, n, 0x08)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x10)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x0D)
+    n = em(dst, n, 0xC0)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x54)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x25)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x08)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0xC0)
+    return n
+}
+
+fn sim_desc_pen(dst: u64) -> u64 {
+    var n: u64 = 0
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x0D)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0xA1)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x85)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x20)
+    n = em(dst, n, 0xA1)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x42)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x25)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x44)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x32)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x03)
+    n = em(dst, n, 0x05)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x30)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x26)
+    n = em(dst, n, 0x20)
+    n = em(dst, n, 0x0E)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x10)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0x09)
+    n = em(dst, n, 0x31)
+    n = em(dst, n, 0x15)
+    n = em(dst, n, 0x00)
+    n = em(dst, n, 0x26)
+    n = em(dst, n, 0x88)
+    n = em(dst, n, 0x08)
+    n = em(dst, n, 0x75)
+    n = em(dst, n, 0x10)
+    n = em(dst, n, 0x95)
+    n = em(dst, n, 0x01)
+    n = em(dst, n, 0x81)
+    n = em(dst, n, 0x02)
+    n = em(dst, n, 0xC0)
+    n = em(dst, n, 0xC0)
+    return n
+}
+
+fn sim_clear() {
+    var i: u64 = 0
+    while i < SM_WORDS {
+        kstate.set(sm_base(), i * 8, 0)
+        i = i + 1
+    }
+    scs(i2chid_base.SIM_MM, CS_TAR, 0xFFFF)
+    scs(i2chid_base.SIM_MM2, CS_TAR, 0xFFFF)
+}
+
+fn sim_add_dev(i: u64, mm: u64, adr: u64, kind: u64, hdreg: u64, vid: u64, pid: u64, hang: u64) {
+    sds(i, DS_ON, 1)
+    sds(i, DS_ADDR, adr)
+    sds(i, DS_CTRL, mm)
+    sds(i, DS_KIND, kind)
+    sds(i, DS_HDREG, hdreg)
+    sds(i, DS_HANG, hang)
+    let rd: u64 = db(i) + DS_RDESC
+    var rl: u64 = 0
+    if kind == 0 {
+        rl = hidtest.load(3, rd)
+    } else if kind == 1 {
+        rl = sim_desc_touch(rd)
+    } else if kind == 3 {
+        rl = hidtest.load(1, rd)
+    } else if kind == KIND_WACOM {
+        rl = i2chid_simwacom.touch_block(rd)
+        rl = rl + sim_desc_pen(rd + rl)
+        rl = rl + i2chid_simwacom.vendor_block(rd + rl)
+    } else {
+        rl = sim_desc_pen(rd)
+    }
+    sds(i, DS_RDLEN, rl)
+    let hd: u64 = db(i) + DS_HDESC
+    kstate.set8(hd + 0, 30 as u8)
+    kstate.set8(hd + 3, 0x01 as u8)
+    kstate.set8(hd + 4, (rl & 0xFF) as u8)
+    kstate.set8(hd + 5, ((rl >> 8) & 0xFF) as u8)
+    kstate.set8(hd + 6, 0x02 as u8)
+    kstate.set8(hd + 8, 0x03 as u8)
+    kstate.set8(hd + 10, 31 as u8)
+    kstate.set8(hd + 12, 0x04 as u8)
+    kstate.set8(hd + 14, 12 as u8)
+    kstate.set8(hd + 16, 0x05 as u8)
+    kstate.set8(hd + 18, 0x06 as u8)
+    kstate.set8(hd + 20, (vid & 0xFF) as u8)
+    kstate.set8(hd + 21, ((vid >> 8) & 0xFF) as u8)
+    kstate.set8(hd + 22, (pid & 0xFF) as u8)
+    kstate.set8(hd + 23, ((pid >> 8) & 0xFF) as u8)
+}
+
+fn sim_set_reset_busy(i: u64, reads: u64) {
+    sds(i, DS_RSTBUSY, reads)
+}
+
+// Lets a device announce a report descriptor length it cannot deliver (header check only).
+fn sim_claim_rdlen(i: u64, rl: u64) {
+    let hd: u64 = db(i) + DS_HDESC
+    kstate.set8(hd + 4, (rl & 0xFF) as u8)
+    kstate.set8(hd + 5, ((rl >> 8) & 0xFF) as u8)
+}
+
+fn sim_find(mm: u64, tar: u64) -> u64 {
+    var i: u64 = 0
+    while i < SIM_NDEV {
+        if sdg(i, DS_ON) == 1 && sdg(i, DS_CTRL) == mm && sdg(i, DS_ADDR) == tar {
+            return i + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn sim_push(i: u64, p: u64, n: u64) -> bool {
+    let h: u64 = sdg(i, DS_QH)
+    let t: u64 = sdg(i, DS_QT)
+    if t - h >= 8 || n > 62 {
+        return false
+    }
+    let slot: u64 = db(i) + DS_Q + (t % 8) * 64
+    kstate.set8(slot, n as u8)
+    var k: u64 = 0
+    while k < n {
+        kstate.set8(slot + 1 + k, kstate.get8(p + k) as u8)
+        k = k + 1
+    }
+    sds(i, DS_QT, t + 1)
+    return true
+}
+
+fn sim_load_input(mm: u64, d: u64) -> bool {
+    let cur: u64 = cb(mm) + CS_CUR
+    var k: u64 = 0
+    while k < 64 {
+        kstate.set8(cur + k, 0 as u8)
+        k = k + 1
+    }
+    scs(mm, CS_SRC, 3)
+    scs(mm, CS_LEN, 2)
+    let h: u64 = sdg(d, DS_QH)
+    if sdg(d, DS_POWER) != 1 || h == sdg(d, DS_QT) {
+        return true
+    }
+    let slot: u64 = db(d) + DS_Q + (h % 8) * 64
+    let n: u64 = kstate.get8(slot)
+    kstate.set8(cur, ((n + 2) & 0xFF) as u8)
+    kstate.set8(cur + 1, (((n + 2) >> 8) & 0xFF) as u8)
+    k = 0
+    while k < n {
+        kstate.set8(cur + 2 + k, kstate.get8(slot + 1 + k) as u8)
+        k = k + 1
+    }
+    scs(mm, CS_LEN, n + 2)
+    sds(d, DS_QH, h + 1)
+    return true
+}
+
+const ALPS_GET_LEN: u64 = 6
+
+const ALPS_SET_LEN: u64 = 16
+
+const ALPS_SET_PAYLOAD: u64 = 9
+
+const ALPS_GET_TYPE: u64 = 0x35
+
+const ALPS_OP_GET: u64 = 2
+
+const ALPS_OP_SET: u64 = 3
+
+const SIM_CMD_REG: u64 = 5
+
+fn sim_alps_reply(mm: u64) -> bool {
+    let w: u64 = cb(mm) + CS_W
+    let reg: u64 = kstate.get8(w) | (kstate.get8(w + 1) << 8)
+    if reg != SIM_CMD_REG || kstate.get8(w + 2) != ALPS_GET_TYPE || kstate.get8(w + 3) != ALPS_OP_GET {
+        return false
+    }
+    simalps.reply_into(cb(mm) + CS_CUR)
+    scs(mm, CS_SRC, 3)
+    scs(mm, CS_LEN, simalps.REPLY_LEN)
+    return true
+}
+
+fn sim_select(mm: u64, d: u64) -> bool {
+    let w: u64 = cb(mm) + CS_W
+    let wn: u64 = scg(mm, CS_WN)
+    let busy: u64 = sdg(d, DS_RSTLEFT)
+    if busy > 0 {
+        sds(d, DS_RSTLEFT, busy - 1)
+        return false
+    }
+    if wn == 0 {
+        return sim_load_input(mm, d)
+    }
+    if wn == ALPS_GET_LEN && sdg(d, DS_KIND) == 3 {
+        return sim_alps_reply(mm)
+    }
+    if wn != 2 {
+        return false
+    }
+    let reg: u64 = kstate.get8(w) | (kstate.get8(w + 1) << 8)
+    if reg == sdg(d, DS_HDREG) {
+        scs(mm, CS_SRC, 1)
+        scs(mm, CS_LEN, 30)
+        return true
+    }
+    if reg == 2 {
+        scs(mm, CS_SRC, 2)
+        scs(mm, CS_LEN, sdg(d, DS_RDLEN))
+        return true
+    }
+    if reg == 3 {
+        return sim_load_input(mm, d)
+    }
+    return false
+}
+
+fn sim_byte(mm: u64, d: u64, pos: u64) -> u64 {
+    if pos >= scg(mm, CS_LEN) {
+        return 0
+    }
+    let src: u64 = scg(mm, CS_SRC)
+    if src == 1 {
+        return kstate.get8(db(d) + DS_HDESC + pos)
+    }
+    if src == 2 {
+        return kstate.get8(db(d) + DS_RDESC + pos)
+    }
+    if src == 3 {
+        return kstate.get8(cb(mm) + CS_CUR + pos)
+    }
+    return 0
+}
+
+// Set Report frame (i2c_set_report layout): a report id >= 15 adds one byte before the data register.
+fn sim_wacom_set_report(w: u64, len: u64, d: u64) {
+    var rid: u64 = kstate.get8(w + 2) & 0x0F
+    var payload: u64 = SET_REPORT_PAYLOAD
+    if rid == SET_REPORT_LONG_RID {
+        rid = kstate.get8(w + 4)
+        payload = payload + 1
+    }
+    if rid == i2chid_simwacom.MODE_RID && len > payload {
+        sds(d, DS_MODE, kstate.get8(w + payload) + 1)
+    }
+}
+
+fn sim_touch_mode(d: u64) -> u64 {
+    return sdg(d, DS_MODE)
+}
+
+fn sim_command(mm: u64, d: u64) {
+    let w: u64 = cb(mm) + CS_W
+    if scg(mm, CS_WN) < 4 {
+        return
+    }
+    let reg: u64 = kstate.get8(w) | (kstate.get8(w + 1) << 8)
+    if reg != 5 {
+        return
+    }
+    let b0: u64 = kstate.get8(w + 2)
+    let op: u64 = kstate.get8(w + 3) & 0x0F
+    if op == ALPS_OP_SET && sdg(d, DS_KIND) == 3 && scg(mm, CS_WN) == ALPS_SET_LEN {
+        simalps.write_frame(w + ALPS_SET_PAYLOAD)
+    }
+    if op == ALPS_OP_SET && sdg(d, DS_KIND) == KIND_WACOM {
+        sim_wacom_set_report(w, scg(mm, CS_WN), d)
+    }
+    if op == 8 {
+        sds(d, i2chid_base.DS_NPOW, sdg(d, i2chid_base.DS_NPOW) + 1)
+        if (b0 & 3) == 0 {
+            sds(d, DS_POWER, 1)
+        }
+        if (b0 & 3) != 0 {
+            sds(d, DS_POWER, 0)
+        }
+    }
+    if op == 1 {
+        sds(d, i2chid_base.DS_NRST, sdg(d, i2chid_base.DS_NRST) + 1)
+        sds(d, DS_RSTLEFT, sdg(d, DS_RSTBUSY))
+        sds(d, DS_QH, 0)
+        sds(d, DS_QT, 0)
+    }
+}
+
+fn sim_rd(state: u64, mm: u64, off: u64) -> u64 {
+    if off == i2chid_base.IC_COMP_TYPE {
+        return i2chid_base.DW_MAGIC
+    }
+    if off == IC_ENABLE_STATUS {
+        return scg(mm, CS_EN) & 1
+    }
+    if off == i2chid_base.IC_RXFLR {
+        return scg(mm, CS_RXN)
+    }
+    if off == i2chid_base.IC_RAW_INTR {
+        if scg(mm, CS_ABRT) != 0 {
+            return i2chid_base.STAT_TX_ABRT
+        }
+        return 0
+    }
+    if off == IC_CLR_TX_ABRT || off == i2chid_base.IC_CLR_INTR {
+        scs(mm, CS_ABRT, 0)
+        return 0
+    }
+    if off == i2chid_base.IC_DATA_CMD {
+        let n: u64 = scg(mm, CS_RXN)
+        if n == 0 {
+            return 0
+        }
+        let h: u64 = scg(mm, CS_RXH)
+        let v: u64 = kstate.get8(cb(mm) + CS_RX + h)
+        scs(mm, CS_RXH, (h + 1) % 64)
+        scs(mm, CS_RXN, n - 1)
+        return v
+    }
+    return 0
+}
+
+fn sim_rx_push(mm: u64, v: u64) {
+    let n: u64 = scg(mm, CS_RXN)
+    if n >= 64 {
+        return
+    }
+    let t: u64 = (scg(mm, CS_RXH) + n) % 64
+    kstate.set8(cb(mm) + CS_RX + t, v as u8)
+    scs(mm, CS_RXN, n + 1)
+}
+
+fn sim_wr(state: u64, mm: u64, off: u64, v: u64) {
+    if off == IC_ENABLE {
+        scs(mm, CS_EN, v & 1)
+        if (v & 1) == 0 {
+            scs(mm, CS_WN, 0)
+            scs(mm, CS_SRC, 0)
+            scs(mm, CS_RXN, 0)
+            scs(mm, CS_RXH, 0)
+        }
+        return
+    }
+    if off == IC_TAR {
+        if scg(mm, CS_EN) == 1 {
+            scs(mm, i2chid_base.CS_TARBAD, scg(mm, i2chid_base.CS_TARBAD) + 1)
+            return
+        }
+        scs(mm, CS_TAR, v & 0x7F)
+        return
+    }
+    if off == IC_FS_HCNT {
+        scs(mm, i2chid_base.CS_HCNT, v)
+        return
+    }
+    if off == IC_FS_LCNT {
+        scs(mm, i2chid_base.CS_LCNT, v)
+        return
+    }
+    if off != i2chid_base.IC_DATA_CMD || scg(mm, CS_EN) == 0 {
+        return
+    }
+    let d1: u64 = sim_find(mm, scg(mm, CS_TAR))
+    if d1 == 0 {
+        scs(mm, CS_ABRT, 1)
+        return
+    }
+    let d: u64 = d1 - 1
+    if (v & i2chid_base.CMD_READ) != 0 {
+        if sdg(d, DS_HANG) != 0 {
+            return
+        }
+        if (v & i2chid_base.CMD_RESTART) != 0 || scg(mm, CS_SRC) == 0 {
+            if !sim_select(mm, d) {
+                scs(mm, CS_ABRT, 1)
+                return
+            }
+            scs(mm, CS_POS, 0)
+        }
+        let pos: u64 = scg(mm, CS_POS)
+        sim_rx_push(mm, sim_byte(mm, d, pos))
+        scs(mm, CS_POS, pos + 1)
+        scs(mm, i2chid_base.CS_NREAD, scg(mm, i2chid_base.CS_NREAD) + 1)
+        if (v & i2chid_base.CMD_STOP) != 0 {
+            scs(mm, CS_SRC, 0)
+            scs(mm, CS_WN, 0)
+        }
+        return
+    }
+    if (v & i2chid_base.CMD_RESTART) != 0 {
+        scs(mm, CS_WN, 0)
+    }
+    let wn: u64 = scg(mm, CS_WN)
+    if wn < 32 {
+        kstate.set8(cb(mm) + CS_W + wn, (v & 0xFF) as u8)
+    }
+    scs(mm, CS_WN, wn + 1)
+    scs(mm, CS_SRC, 0)
+    if (v & i2chid_base.CMD_STOP) != 0 {
+        sim_command(mm, d)
+        scs(mm, CS_WN, 0)
+    }
+}
+
+fn sim_push_report(state: u64) {
+    let scratch: u64 = cb(i2chid_base.SIM_MM) + i2chid_base.CS_SCRATCH
+    let n: u64 = hidtest.gbase()
+    var i: u64 = 0
+    while i < n {
+        if hidtest.bdesc(i) == 3 {
+            sim_push(0, scratch, hidtest.bload(i, scratch))
+            return
+        }
+        i = i + 1
+    }
+}

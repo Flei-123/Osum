@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/fatio.fi -- sector reads for the FAT driver that never let an
+// I/O error look like "end of file" or "no such name" (r1403).
+//
+// A failed stick read used to come back as a short read or a missing
+// directory entry. The page cache then kept the short page as the file's
+// end, and the dentry cache kept the miss as a negative entry, so one
+// transient USB error truncated osum.mb / root.img until the next mount.
+profile kernel
+
+import serial
+import block.blk
+import fs.dcache
+
+export { read }
+
+fn read(state: u64, m: u64, lba: u64, dst: u64) -> bool {
+    if blk.read_mounted(state, m, lba, dst) {
+        return true
+    }
+    note_failure(state, m, lba)
+    return false
+}
+
+// Bumping the dcache epoch makes vfs drop the negative entry that the
+// failing lookup is about to insert (insert compares the epoch it saw).
+fn note_failure(state: u64, m: u64, lba: u64) {
+    var s_fail: [u8; 23] = "fat: read error mount=\0"
+    var s_lba: [u8; 6] = " lba=\0"
+    dcache.bump(state)
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(m)
+    serial.puts((&s_lba[0]) as u64)
+    serial.dec(lba)
+    serial.nl()
+}

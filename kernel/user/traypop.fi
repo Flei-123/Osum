@@ -10,8 +10,7 @@
 //
 // GLYPHS are vectors (strokes + rounded plates through fUi's painter), no emoji, no icon font:
 //   ethernet  online / limited (no address) / no route ("!" badge) / no carrier (slash)
-//   wlan      bars 0..4 -- drawn only when `net_kind()` says Wi-Fi; there is NO Wi-Fi driver (roadmap
-//             N-005), so the kind is always Ethernet today and these bars never appear
+//   wlan      bars 0..4 -- drawn when `net_kind()` says Wi-Fi, filled bars = netsym.level
 //   speaker   off / 1 / 2 waves, muted (cross)      mic   plain / muted (slash)      chevron
 // There is no airplane mode in this system, so there is no airplane glyph (a symbol for a switch
 // that does not exist would be a lie).
@@ -50,10 +49,16 @@ import fui.icon
 import fui.tray
 import fui.trayslots
 import traymic
-import icons
+import netsym.level
+import netsym.wifisym
+import fui.ds_icons_names
+import fui.ds_symbol
+import netsym.statussym
+import taskbar.paint.tbpglyph
 import taskbar.tbmetrics
 import taskbar.tbbase
-import taskbar.tbstatus
+import taskbar.tbsconf
+import taskbar.tbsfield
 import trayapps
 import storeicon
 import osktray
@@ -62,8 +67,8 @@ import pairshow
 import uikit.uiflyout
 import uikit.uisys
 import traymenu
-import uikit.uipopmenu
-import fuiapp.host.haxtree
+import fuiscene.uipopmenu
+import fuiapp.host.axtree.haxrun
 
 export { init, toggle, step, is_open, hit, shut_now, net_glyph, wlan_glyph, speaker_glyph, mic_glyph,
     chevron_glyph, tile_at, tile_slot, tile_app, tile_count, hold, suppress_click, refresh_tiles, overflow_index_at,
@@ -103,6 +108,11 @@ const PAIR_POLL_MS: u64 = 1000
 // glyph kinds of the network
 const NK_ETH: u64 = 0
 const NK_WLAN: u64 = 1
+// net_st value for a wired link with an address and a route
+const NET_ONLINE: u64 = 3
+// volume percentages the glyph sheet shows (ds_symbol: <= 50 one wave, above two)
+const SHEET_VOL_LOW: u64 = 30
+const SHEET_VOL_HIGH: u64 = 100
 
 static mut tp_win: u64 = 0xFFFFFFFFFFFFFFFF
 static mut tp_h: u64 = 0
@@ -217,8 +227,8 @@ fn ptr_of(b: u64) -> u64 {
 
 // ------------------------------------------------------------------ glyph drawing
 //
-// Everything below paints into the canvas of the current window through fUi's painter. `s` is the
-// side of the square the glyph lives in, in pixels; the strokes are about s/11 wide.
+// Everything below paints into the canvas of the current window through fUi's painter; the status
+// glyphs come from fUi's symbol set (netsym.statussym), `size` is the side of their square in pixels.
 
 fn zp() -> *mut painter.Painter {
     return render.ctx_painter(fuiapp.ctx())
@@ -230,179 +240,51 @@ fn argb(rgb: u64, alpha: u64) -> u32 {
     return c | ((alpha & 255) << 24) as u32
 }
 
-fn plate(x: f64, y: f64, w: f64, h: f64, r: f64, col: u32) {
-    painter.round_rect(zp(), x, y, w, h, r, col)
+// ETHERNET: fUi's LAN symbol. state: 3 online; 2 no route, 1 no address, 0 no carrier carry the warning badge
+// (fUi has no unplugged LAN glyph, so "no carrier" reads as a warning too).
+fn net_glyph(x: u64, y: u64, size: u64, state: u64, fg: u64, warn: u64) {
+    var flags: u32 = 0 as u32
+    if state != NET_ONLINE {
+        flags = ds_symbol.WARN
+    }
+    status(ds_symbol.LAN, 0, flags, x, y, size, fg, warn)
 }
 
-fn ringp(x: f64, y: f64, w: f64, h: f64, r: f64, t: f64, col: u32) {
-    painter.round_ring(zp(), x, y, w, h, r, t, col)
-}
-
-fn line(x0: f64, y0: f64, x1: f64, y1: f64, st: f64, col: u32) {
-    var dx: f64 = x1 - x0
-    var dy: f64 = y1 - y0
-    var lang: f64 = dx
-    if lang < 0.0 {
-        lang = 0.0 - lang
-    }
-    var ady: f64 = dy
-    if ady < 0.0 {
-        ady = 0.0 - ady
-    }
-    if ady > lang {
-        lang = ady
-    }
-    var n: i64 = (lang * 2.0) as i64
-    if n < 1 {
-        n = 1
-    }
-    var sw: f64 = st
-    if sw < 1.0 {
-        sw = 1.0
-    }
-    let hh: f64 = sw / 2.0
-    var i: i64 = 0
-    while i <= n {
-        let t: f64 = (i as f64) / (n as f64)
-        painter.surface(zp(), x0 + dx * t - hh, y0 + dy * t - hh, sw, sw, col)
-        i = i + 1
-    }
-}
-
-fn stw(s: f64) -> f64 {
-    var w: f64 = s / 11.0
-    if w < 1.5 {
-        w = 1.5
-    }
-    return w
-}
-
-// the "!" badge: a filled disc in the bottom right corner with a bar and a dot
-fn badge(x: f64, y: f64, s: f64, fill: u32, ink: u32) {
-    let d: f64 = s * 0.46
-    let bx: f64 = x + s - d
-    let by: f64 = y + s - d
-    plate(bx, by, d, d, d / 2.0, fill)
-    plate(bx + d * 0.43, by + d * 0.2, d * 0.14, d * 0.38, d * 0.07, ink)
-    plate(bx + d * 0.42, by + d * 0.68, d * 0.16, d * 0.16, d * 0.08, ink)
-}
-
-// the diagonal "off" slash
-fn slash(x: f64, y: f64, s: f64, col: u32) {
-    line(x + s * 0.14, y + s * 0.14, x + s * 0.86, y + s * 0.86, stw(s) * 1.1, col)
-}
-
-// ETHERNET: a plug body (ring) with three pins and a cable stub.
-// state: 3 online, 2 no route (badge), 1 no address (badge), 0 no carrier (slash)
-fn net_glyph(x: u64, y: u64, size: u64, state: u64, fg: u64, warn: u64, bg: u64) {
-    let s: f64 = size as f64
-    let fx: f64 = x as f64
-    let fy: f64 = y as f64
-    let col: u32 = argb(fg, 255)
-    let t: f64 = stw(s)
-    ringp(fx + s * 0.12, fy + s * 0.2, s * 0.76, s * 0.5, s * 0.1, t, col)
-    plate(fx + s * 0.26, fy + s * 0.34, t, s * 0.2, 0.5, col)
-    plate(fx + s * 0.5 - t / 2.0, fy + s * 0.34, t, s * 0.2, 0.5, col)
-    plate(fx + s * 0.74 - t, fy + s * 0.34, t, s * 0.2, 0.5, col)
-    plate(fx + s * 0.5 - t / 2.0, fy + s * 0.7, t, s * 0.18, 0.5, col)
-    plate(fx + s * 0.32, fy + s * 0.86, s * 0.36, t, 0.5, col)
-    if state == 0 {
-        // the slash is cut into the picture with the background colour first, so it reads on the glyph
-        line(fx + s * 0.14, fy + s * 0.14 + t, fx + s * 0.86, fy + s * 0.86 + t, t * 2.6, argb(bg, 255))
-        slash(fx, fy, s, argb(warn, 255))
-    }
-    if state == 1 || state == 2 || state == 4 {
-        badge(fx, fy, s, argb(warn, 255), argb(bg, 255))
-    }
-}
-
-// WLAN: four rising bars; `level` 0..4 of them are filled, the others dim. 0 also gets the slash.
+// WLAN: fUi's Wi-Fi symbol (netsym.wifisym); `level` 0..4, 0 is the struck-out fan.
 fn wlan_glyph(x: u64, y: u64, size: u64, level: u64, fg: u64, warn: u64) {
-    let s: f64 = size as f64
-    let fx: f64 = x as f64
-    let fy: f64 = y as f64
-    var k: u64 = 0
-    while k < 4 {
-        let h: f64 = s * (0.22 + 0.19 * (k as f64))
-        var a: u64 = 70
-        if k < level {
-            a = 255
-        }
-        plate(fx + s * (0.1 + 0.2 * (k as f64)), fy + s * 0.9 - h, s * 0.15, h, s * 0.05, argb(fg, a))
-        k = k + 1
-    }
-    if level == 0 {
-        slash(fx, fy, s, argb(warn, 255))
-    }
+    let _drawn: bool = wifisym.draw(zp(), x as f64, y as f64, size as f64, level, fg, uitheme.theme(uitheme.T_DIM), warn)
 }
 
-// SPEAKER: cone + box, up to two waves; muted = a cross instead of the waves
-fn speaker_glyph(x: u64, y: u64, size: u64, level: u64, muted: u64, fg: u64) {
-    let s: f64 = size as f64
-    let fx: f64 = x as f64
-    let fy: f64 = y as f64
-    let col: u32 = argb(fg, 255)
-    let t: f64 = stw(s)
-    plate(fx + s * 0.1, fy + s * 0.38, s * 0.16, s * 0.24, s * 0.03, col)
-    // the cone: slices of growing height
-    var i: u64 = 0
-    while i < 7 {
-        let u: f64 = (i as f64) / 6.0
-        let h: f64 = s * (0.24 + 0.4 * u)
-        plate(fx + s * (0.24 + 0.05 * (i as f64)), fy + s * 0.5 - h / 2.0, s * 0.06, h, 0.0, col)
-        i = i + 1
-    }
+// SPEAKER: fUi's volume symbol for `pct` (0..100); muted shows the struck-out speaker
+fn speaker_glyph(x: u64, y: u64, size: u64, pct: u64, muted: u64, fg: u64) {
+    var flags: u32 = 0 as u32
     if muted != 0 {
-        line(fx + s * 0.68, fy + s * 0.38, fx + s * 0.9, fy + s * 0.62, t, col)
-        line(fx + s * 0.9, fy + s * 0.38, fx + s * 0.68, fy + s * 0.62, t, col)
-        return
+        flags = ds_symbol.MUTED
     }
-    if level >= 1 {
-        line(fx + s * 0.7, fy + s * 0.4, fx + s * 0.75, fy + s * 0.5, t, col)
-        line(fx + s * 0.75, fy + s * 0.5, fx + s * 0.7, fy + s * 0.6, t, col)
-    }
-    if level >= 2 {
-        line(fx + s * 0.78, fy + s * 0.3, fx + s * 0.86, fy + s * 0.5, t, col)
-        line(fx + s * 0.86, fy + s * 0.5, fx + s * 0.78, fy + s * 0.7, t, col)
-    }
+    status(ds_symbol.VOLUME, pct, flags, x, y, size, fg, fg)
 }
 
-// MICROPHONE: capsule, holder (a U of strokes), stem and foot; muted = slash
-fn mic_glyph(x: u64, y: u64, size: u64, muted: u64, fg: u64, warn: u64) {
-    let s: f64 = size as f64
-    let fx: f64 = x as f64
-    let fy: f64 = y as f64
-    let col: u32 = argb(fg, 255)
-    let t: f64 = stw(s)
-    plate(fx + s * 0.38, fy + s * 0.08, s * 0.24, s * 0.44, s * 0.12, col)
-    line(fx + s * 0.26, fy + s * 0.42, fx + s * 0.26, fy + s * 0.52, t, col)
-    line(fx + s * 0.26, fy + s * 0.52, fx + s * 0.34, fy + s * 0.64, t, col)
-    line(fx + s * 0.34, fy + s * 0.64, fx + s * 0.5, fy + s * 0.7, t, col)
-    line(fx + s * 0.5, fy + s * 0.7, fx + s * 0.66, fy + s * 0.64, t, col)
-    line(fx + s * 0.66, fy + s * 0.64, fx + s * 0.74, fy + s * 0.52, t, col)
-    line(fx + s * 0.74, fy + s * 0.52, fx + s * 0.74, fy + s * 0.42, t, col)
-    line(fx + s * 0.5, fy + s * 0.7, fx + s * 0.5, fy + s * 0.88, t, col)
-    line(fx + s * 0.36, fy + s * 0.88, fx + s * 0.64, fy + s * 0.88, t, col)
+// MICROPHONE: fUi's mic symbol; muted shows the struck-out mic in `ink`
+fn mic_glyph(x: u64, y: u64, size: u64, muted: u64, ink: u64) {
+    var flags: u32 = 0 as u32
     if muted != 0 {
-        slash(fx, fy, s, argb(warn, 255))
+        flags = ds_symbol.MUTED
     }
+    status(ds_symbol.MIC, 0, flags, x, y, size, ink, ink)
 }
 
-// CHEVRON: up (dir 0) or down (dir 1)
+// CHEVRON: up (dir 0) or down (dir 1), fUi's chevron glyphs
 fn chevron_glyph(x: u64, y: u64, size: u64, dir: u64, fg: u64) {
-    let s: f64 = size as f64
-    let fx: f64 = x as f64
-    let fy: f64 = y as f64
-    let col: u32 = argb(fg, 255)
-    let t: f64 = stw(s)
-    if dir == 0 {
-        // W-MERGEB: the two strokes are symmetric about the middle of the box (0.37 .. 0.63), so the ink centre is the box centre (tools/midline)
-        line(fx + s * 0.22, fy + s * 0.63, fx + s * 0.5, fy + s * 0.37, t, col)
-        line(fx + s * 0.5, fy + s * 0.37, fx + s * 0.78, fy + s * 0.63, t, col)
-    } else {
-        line(fx + s * 0.22, fy + s * 0.37, fx + s * 0.5, fy + s * 0.63, t, col)
-        line(fx + s * 0.5, fy + s * 0.63, fx + s * 0.78, fy + s * 0.37, t, col)
+    var id: i64 = ds_icons_names.CHEVRON_UP
+    if dir != 0 {
+        id = ds_icons_names.CHEVRON_DOWN
     }
+    let _drawn: bool = statussym.draw_icon(zp(), id, x as f64, y as f64, size as f64, statussym.argb_of(fg))
+}
+
+fn status(kind: i64, level: u64, flags: u32, x: u64, y: u64, size: u64, ink: u64, warn: u64) {
+    let _drawn: bool = statussym.draw(zp(), kind, level as i64, flags, x as f64, y as f64, size as f64,
+        ink, uitheme.theme(uitheme.T_DIM), warn)
 }
 
 fn net_kind() -> u64 {
@@ -412,21 +294,11 @@ fn net_kind() -> u64 {
     return NK_ETH
 }
 
-fn speaker_level() -> u64 {
-    if snd_vol == 0 {
-        return 0
-    }
-    if snd_vol < 40 {
-        return 1
-    }
-    return 2
-}
-
 // the first letter of an owner on a plate: the glyph of a program that brings no picture
 fn letter_glyph(x: u64, y: u64, size: u64, owner: u64) {
     let s: f64 = size as f64
-    plate(x as f64, y as f64, s, s, s * 0.22, argb(uitheme.theme(uitheme.T_ACCENT), 70))
-    ringp(x as f64, y as f64, s, s, s * 0.22, 1.0, argb(uitheme.theme(uitheme.T_ACCENT), 255))
+    painter.round_rect(zp(), x as f64, y as f64, s, s, s * 0.22, argb(uitheme.theme(uitheme.T_ACCENT), 70))
+    painter.round_ring(zp(), x as f64, y as f64, s, s, s * 0.22, 1.0, argb(uitheme.theme(uitheme.T_ACCENT), 255))
     var up: u8 = __mmio_read8(owner as *mut u8)
     if up >= 97 as u8 && up <= 122 as u8 {
         up = up - 32 as u8
@@ -449,28 +321,29 @@ fn app_glyph(x: u64, y: u64, size: u64, owner: u64) {
 }
 
 fn warn_rgb() -> u64 {
-    return 0xE5484D
+    return uitheme.theme(uitheme.C_WARNING)
 }
 
 fn paint_net(x: u64, y: u64, size: u64) {
     if net_kind() == NK_WLAN {
-        wlan_glyph(x, y, size, 4, uitheme.theme(uitheme.T_FG), warn_rgb())
+        wlan_glyph(x, y, size, level.cached(), uitheme.theme(uitheme.T_FG), warn_rgb())
         return
     }
-    net_glyph(x, y, size, net_st, uitheme.theme(uitheme.T_FG), warn_rgb(), uitheme.theme(uitheme.T_MENU))
+    net_glyph(x, y, size, net_st, uitheme.theme(uitheme.T_FG), warn_rgb())
 }
 
 fn slot_glyph(slot: u64, x: u64, y: u64, size: u64, fg: u64) {
     if slot == trayslots.SLOT_NET {
         paint_net(x, y, size)
     } else if slot == trayslots.SLOT_SND {
-        speaker_glyph(x, y, size, speaker_level(), snd_mute, fg)
+        speaker_glyph(x, y, size, snd_vol, snd_mute, fg)
     } else if slot == trayslots.SLOT_BAT {
-        fuiscene.cv_glyph(tbmetrics.bat_icon(), x, y, size, tbmetrics.bat_colour())
+        status(ds_symbol.BATTERY, tbpglyph.bat_level() as u64, tbpglyph.bat_state_flags(), x, y, size,
+            tbmetrics.bat_colour(), warn_rgb())
     } else if traymic.muted() {
-        fuiscene.cv_glyph(icons.TRAY_MIC_OFF, x, y, size, warn_rgb())
+        mic_glyph(x, y, size, 1, warn_rgb())
     } else {
-        fuiscene.cv_glyph(icons.TRAY_MIC, x, y, size, fg)
+        mic_glyph(x, y, size, 0, fg)
     }
 }
 
@@ -494,9 +367,9 @@ fn draw_cv(key: u64, x: u64, y: u64, w: u64, h: u64) {
         if ic == 1 {
             paint_net(ox, oy, size)
         } else if ic == 2 {
-            speaker_glyph(ox, oy, size, speaker_level(), snd_mute, fg)
+            speaker_glyph(ox, oy, size, snd_vol, snd_mute, fg)
         } else if ic == 3 {
-            mic_glyph(ox, oy, size, 0, fg, warn_rgb())
+            mic_glyph(ox, oy, size, 0, fg)
         } else {
             app_glyph(ox, oy, size, ow)
         }
@@ -510,12 +383,11 @@ fn draw_cv(key: u64, x: u64, y: u64, w: u64, h: u64) {
 // the glyph sheet (test aid, `sheet` line in /etc/tray.items): every state of every glyph
 fn sheet(x: u64, y: u64, w: u64, h: u64) {
     let fg: u64 = uitheme.theme(uitheme.T_FG)
-    let bg: u64 = uitheme.theme(uitheme.T_MENU)
     let cell: u64 = uiscale.sp(32)
     let gap: u64 = uiscale.sp(8)
     var i: u64 = 0
     while i < 4 {
-        net_glyph(x + i * (cell + gap), y, cell, i, fg, warn_rgb(), bg)
+        net_glyph(x + i * (cell + gap), y, cell, i, fg, warn_rgb())
         i = i + 1
     }
     i = 0
@@ -524,11 +396,11 @@ fn sheet(x: u64, y: u64, w: u64, h: u64) {
         i = i + 1
     }
     speaker_glyph(x, y + 2 * (cell + gap), cell, 0, 0, fg)
-    speaker_glyph(x + (cell + gap), y + 2 * (cell + gap), cell, 1, 0, fg)
-    speaker_glyph(x + 2 * (cell + gap), y + 2 * (cell + gap), cell, 2, 0, fg)
-    speaker_glyph(x + 3 * (cell + gap), y + 2 * (cell + gap), cell, 2, 1, fg)
-    mic_glyph(x + 4 * (cell + gap), y + 2 * (cell + gap), cell, 0, fg, warn_rgb())
-    mic_glyph(x + 5 * (cell + gap), y + 2 * (cell + gap), cell, 1, fg, warn_rgb())
+    speaker_glyph(x + (cell + gap), y + 2 * (cell + gap), cell, SHEET_VOL_LOW, 0, fg)
+    speaker_glyph(x + 2 * (cell + gap), y + 2 * (cell + gap), cell, SHEET_VOL_HIGH, 0, fg)
+    speaker_glyph(x + 3 * (cell + gap), y + 2 * (cell + gap), cell, SHEET_VOL_HIGH, 1, fg)
+    mic_glyph(x + 4 * (cell + gap), y + 2 * (cell + gap), cell, 0, fg)
+    mic_glyph(x + 5 * (cell + gap), y + 2 * (cell + gap), cell, 1, warn_rgb())
     chevron_glyph(x + 5 * (cell + gap), y, cell, 0, fg)
     chevron_glyph(x + 5 * (cell + gap), y + cell + gap, cell, 1, fg)
 }
@@ -809,7 +681,7 @@ static mut s_system_owner: [u8; 7] = "system\0"
 
 fn row_tip(id: u64) -> u64 {
     if id >= SLOT_TAG {
-        return tbstatus.field_name(tbmetrics.slot_field(id - SLOT_TAG))
+        return tbsfield.field_name(tbmetrics.slot_field(id - SLOT_TAG))
     }
     return tray.tray_tooltip(&tr, id)
 }
@@ -1245,7 +1117,11 @@ fn click_slot(slot: u64) {
         return
     }
     shut((&s_clk[0 as usize]) as u64)
-    if slot == trayslots.SLOT_NET || slot == trayslots.SLOT_SND || slot == trayslots.SLOT_BAT {
+    if slot == trayslots.SLOT_BAT {
+        qs.toggle_power()
+        return
+    }
+    if slot == trayslots.SLOT_NET || slot == trayslots.SLOT_SND {
         qs.toggle()
     }
 }
@@ -1309,7 +1185,7 @@ fn step() -> bool {
     if open_ == 0 {
         return false
     }
-    let _st: u64 = haxtree.step()
+    let _st: u64 = haxrun.step()
     let key: u64 = fuiscene.pump_aux(tp_win)
     if key != 0 && on_key(key) {
         return true
@@ -1379,7 +1255,7 @@ fn place_changed(id: u64) {
     say((&s_places[0 as usize]) as u64)
     say((&tbbase.apps_places[0 as usize]) as u64)
     lineout.end_line()
-    let _w: bool = tbstatus.conf_write()
+    let _w: bool = tbsconf.conf_write()
 }
 
 fn app_sync() -> bool {

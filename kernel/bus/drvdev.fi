@@ -13,6 +13,8 @@ import acpi.acpidev
 export { render }
 
 const MAX_ACPI: u64 = 64
+const USB_DRV_TENS: u64 = 10
+const USB_DRV_LIMIT: u64 = 100
 
 static mut acpi_hid: [u64; 64] = [0 as u64; 64]
 static mut acpi_cnt: [u64; 64] = [0 as u64; 64]
@@ -30,10 +32,11 @@ fn bind_code(st: u64) -> u64 {
     return 0
 }
 
-fn put_src(src: u64, drv: u64, bind: u64) {
+fn put_src(src: u64, drv: u64, bind: u64, rc: u64) {
     var s_drv: [u8; 6] = " drv=\0"
     var s_src: [u8; 6] = " src=\0"
     var s_bind: [u8; 7] = " bind=\0"
+    var s_rc: [u8; 5] = " rc=\0"
     procw.put_s((&s_drv[0]) as u64)
     procw.put_s(drv)
     procw.put_s((&s_src[0]) as u64)
@@ -60,6 +63,10 @@ fn put_src(src: u64, drv: u64, bind: u64) {
         procw.put_s((&t2[0]) as u64)
     } else {
         procw.put_s((&t3[0]) as u64)
+    }
+    if bind == 2 && rc != 0 {
+        procw.put_s((&s_rc[0]) as u64)
+        procw.put_dec(rc)
     }
     procw.put_c(10)
 }
@@ -96,16 +103,16 @@ fn pci_lines(state: u64) -> u64 {
         let row: u64 = drvreg.pci_row(state, i)
         let b: u64 = drvstore.find_bind(1, i)
         if row != 0xFFFFFFFFFFFFFFFF {
-            put_src(1, drvreg.row_name(row), bind_code(drvreg.state_of(state, row)))
+            put_src(1, drvreg.row_name(row), bind_code(drvreg.state_of(state, row)), 0)
         } else if b != drvstore.NONE && drvstore.bind_result(b) != drvstore.BR_RELEASED {
             var res: u64 = 2
             if drvstore.bind_result(b) == drvstore.BR_BOUND {
                 res = 1
             }
-            put_src(2, drvstore.pkg_name(drvstore.bind_pkg(b)), res)
+            put_src(2, drvstore.pkg_name(drvstore.bind_pkg(b)), res, drvstore.bind_code(b))
         } else {
             none = none + 1
-            put_src(0, (&s_none[0]) as u64, 0)
+            put_src(0, (&s_none[0]) as u64, 0, 0)
         }
         i = i + 1
     }
@@ -113,14 +120,18 @@ fn pci_lines(state: u64) -> u64 {
 }
 
 fn usb_name(k: u64, dst: u64) {
-    var n: [u8; 9] = "usb-drv0\0"
+    var n: [u8; 8] = "usb-drv\0"
     var i: u64 = 0
-    while i < 8 {
+    while i < 7 {
         kstate.set8(dst + i, n[i as usize])
         i = i + 1
     }
-    kstate.set8(dst + 7, (48 + k) as u8)
-    kstate.set8(dst + 8, 0 as u8)
+    if k >= USB_DRV_TENS {
+        kstate.set8(dst + i, (48 + k / USB_DRV_TENS) as u8)
+        i = i + 1
+    }
+    kstate.set8(dst + i, (48 + k % USB_DRV_TENS) as u8)
+    kstate.set8(dst + i + 1, 0 as u8)
 }
 
 fn usb_lines(state: u64) -> u64 {
@@ -132,6 +143,11 @@ fn usb_lines(state: u64) -> u64 {
     var i: u64 = 0
     let total: u64 = usb.fund_count(state)
     while i < total {
+        // Retired slots (unplugged devices) stay in the table; listing them would hide the unplug.
+        if usb.fund_live(state, i) == 0 {
+            i = i + 1
+            continue
+        }
         procw.put_s((&s_usb[0]) as u64)
         procw.put_hex(usb.fund_vid(state, i), 4)
         procw.put_c(58)
@@ -143,12 +159,12 @@ fn usb_lines(state: u64) -> u64 {
         }
         procw.put_hex(c, 2)
         let k: u64 = usb.fund_driver(state, i)
-        if k != 0 && k < 10 {
+        if k != 0 && k < USB_DRV_LIMIT {
             usb_name(k, (&nm[0]) as u64)
-            put_src(1, (&nm[0]) as u64, 1)
+            put_src(1, (&nm[0]) as u64, 1, 0)
         } else {
             none = none + 1
-            put_src(0, (&s_none[0]) as u64, 0)
+            put_src(0, (&s_none[0]) as u64, 0, 0)
         }
         i = i + 1
     }
@@ -174,10 +190,10 @@ fn acpi_lines(state: u64) -> u64 {
         procw.put_dec(acpi_cnt[i as usize])
         let row: u64 = drvreg.acpi_row(h)
         if row != 0xFFFFFFFFFFFFFFFF {
-            put_src(1, drvreg.row_name(row), 0)
+            put_src(1, drvreg.row_name(row), 0, 0)
         } else {
             none = none + 1
-            put_src(0, (&s_none[0]) as u64, 0)
+            put_src(0, (&s_none[0]) as u64, 0, 0)
         }
         i = i + 1
     }
@@ -203,6 +219,8 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     var s_failed: [u8; 9] = " failed=\0"
     var s_test: [u8; 14] = " testmode=on\0\0"
     var s_tiers: [u8; 21] = " tiers=native+compat\0"
+    var s_binding: [u8; 10] = " binding=\0"
+    var s_binding_ms: [u8; 5] = " ms=\0"
     var s_sum: [u8; 12] = "# none pci=\0"
     var s_usb: [u8; 6] = " usb=\0"
     var s_acpi: [u8; 7] = " acpi=\0"
@@ -233,6 +251,12 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
         }
         if drvstore.compat_allowed() {
             procw.put_s((&s_tiers[0]) as u64)
+        }
+        if drvstore.bind_busy_pkg() != 0 {
+            procw.put_s((&s_binding[0]) as u64)
+            procw.put_s(drvstore.pkg_name(drvstore.bind_busy_pkg() - 1))
+            procw.put_s((&s_binding_ms[0]) as u64)
+            procw.put_dec(drvstore.bind_busy_ms(state))
         }
         procw.put_c(10)
         procw.put_s((&s_slots[0]) as u64)

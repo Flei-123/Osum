@@ -8,6 +8,12 @@
 
 void lkpi_heap_release(void);
 void *lkpi_alloc_aligned(size_t size, size_t align);
+void *lkpi_pages_alloc(size_t size);
+bool lkpi_pages_free(const void *ptr);
+size_t lkpi_pages_used(void);
+void lkpi_pages_release(void);
+
+#define LKPI_PAGES_RUN_MAX 1024ULL
 size_t lkpi_heap_used(void);
 
 int lkpi_pci_attach(u64 state);

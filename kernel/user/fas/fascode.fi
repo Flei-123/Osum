@@ -1,0 +1,553 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import fas.fasbase
+import fas.fasemit
+import fas.fasenc
+import fas.fasops
+import fas.fassse
+
+fn kodiere(a: u64, m: u64) {
+    if fassse.sse(a, m) {
+        return
+    }
+
+    // ---- ohne Operanden
+    var w_ret: [u8; 4] = "ret\0"
+    if fasops.ist(a, m, (&w_ret[0]) as u64) {
+        fasemit.emit(0xC3)
+        return
+    }
+    var w_lv: [u8; 6] = "leave\0"
+    if fasops.ist(a, m, (&w_lv[0]) as u64) {
+        fasemit.emit(0xC9)
+        return
+    }
+    var w_sc: [u8; 8] = "syscall\0"
+    if fasops.ist(a, m, (&w_sc[0]) as u64) {
+        fasemit.emit(0x0F)
+        fasemit.emit(0x05)
+        return
+    }
+    var w_tsc: [u8; 6] = "rdtsc\0"
+    if fasops.ist(a, m, (&w_tsc[0]) as u64) {
+        fasemit.emit(0x0F)
+        fasemit.emit(0x31)
+        return
+    }
+    // K16/A-007: `cpuid` -- lib/crypto/aesni.fi asks for AES-NI/SHA-NI.
+    var w_cpuid: [u8; 6] = "cpuid\0"
+    if fasops.ist(a, m, (&w_cpuid[0]) as u64) {
+        fasemit.emit(0x0F)
+        fasemit.emit(0xA2)
+        return
+    }
+    // 14.10.2026: `cld` -- the string-copy helpers clear the direction flag first.
+    var w_cld: [u8; 4] = "cld\0"
+    if fasops.ist(a, m, (&w_cld[0]) as u64) {
+        fasemit.emit(0xFC)
+        return
+    }
+    var w_hl: [u8; 4] = "hlt\0"
+    if fasops.ist(a, m, (&w_hl[0]) as u64) {
+        fasemit.emit(0xF4)
+        return
+    }
+    var w_ud: [u8; 4] = "ud2\0"
+    if fasops.ist(a, m, (&w_ud[0]) as u64) {
+        fasemit.emit(0x0F)
+        fasemit.emit(0x0B)
+        return
+    }
+    var w_nop: [u8; 4] = "nop\0"
+    if fasops.ist(a, m, (&w_nop[0]) as u64) {
+        fasemit.emit(0x90)
+        return
+    }
+    var w_cqo: [u8; 4] = "cqo\0"
+    if fasops.ist(a, m, (&w_cqo[0]) as u64) {
+        fasemit.emit(0x48)
+        fasemit.emit(0x99)
+        return
+    }
+    var w_cdq: [u8; 4] = "cdq\0"
+    if fasops.ist(a, m, (&w_cdq[0]) as u64) {
+        fasemit.emit(0x99)
+        return
+    }
+    // ---- Spruenge
+    let sp: u64 = fasops.sprung_code(a, m)
+    if sp != 0 {
+        if fasbase.k0 != fasbase.K_LBL {
+            var t: [u8; 24] = "jump target not a name\0\0"
+            fasemit.oops((&t[0]) as u64)
+            return
+        }
+        let target: u64 = fasemit.label_addr(fasbase.n0, fasbase.e0)
+        if sp == 0x1FF {
+            fasemit.emit(0xE9)
+            fasemit.emit32((target -% (fasemit.hier() + 4)) & 0xFFFFFFFF)
+            return
+        }
+        fasemit.emit(0x0F)
+        fasemit.emit(0x80 | (sp & 0x0F))
+        fasemit.emit32((target -% (fasemit.hier() + 4)) & 0xFFFFFFFF)
+        return
+    }
+    var w_call: [u8; 5] = "call\0"
+    if fasops.ist(a, m, (&w_call[0]) as u64) {
+        if fasbase.k0 == fasbase.K_LBL {
+            let target: u64 = fasemit.label_addr(fasbase.n0, fasbase.e0)
+            fasemit.emit(0xE8)
+            fasemit.emit32((target -% (fasemit.hier() + 4)) & 0xFFFFFFFF)
+            return
+        }
+        if fasbase.k0 == fasbase.K_REG {
+            fasenc.rex(false, 0, 0, fasbase.r0, false)
+            fasemit.emit(0xFF)
+            fasenc.modrm_reg(2, fasbase.r0)
+            return
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasenc.rex(false, 0, 0, fasops.mem_base(0), false)
+            fasemit.emit(0xFF)
+            fasenc.modrm_mem(2, 0)
+            return
+        }
+    }
+    // ---- setCC
+    let sc: u64 = fasops.set_code(a, m)
+    if sc != 0 {
+        if fasbase.k0 == fasbase.K_REG {
+            fasenc.rex(false, 0, 0, fasbase.r0, fasenc.braucht_rex8(fasbase.s0, fasbase.r0))
+            fasemit.emit(0x0F)
+            fasemit.emit(sc & 255)
+            fasenc.modrm_reg(0, fasbase.r0)
+            return
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasenc.rex(false, 0, 0, fasops.mem_base(0), false)
+            fasemit.emit(0x0F)
+            fasemit.emit(sc & 255)
+            fasenc.modrm_mem(0, 0)
+            return
+        }
+        var t: [u8; 22] = "setCC needs a registe\0"
+        fasemit.oops((&t[0]) as u64)
+        return
+    }
+    // ---- push / pop
+    var w_push: [u8; 5] = "push\0"
+    if fasops.ist(a, m, (&w_push[0]) as u64) {
+        if fasbase.k0 == fasbase.K_REG {
+            fasenc.rex(false, 0, 0, fasbase.r0, false)
+            fasemit.emit(0x50 + (fasbase.r0 & 7))
+            return
+        }
+        if fasbase.k0 == fasbase.K_MEM {
+            fasenc.rex(false, 0, 0, fasops.mem_base(0), false)
+            fasemit.emit(0xFF)
+            fasenc.modrm_mem(6, 0)
+            return
+        }
+        if fasbase.k0 == fasbase.K_IMM {
+            fasemit.emit(0x68)
+            fasemit.emit32(fasbase.d0 & 0xFFFFFFFF)
+            return
+        }
+    }
+    var w_pop: [u8; 4] = "pop\0"
+    if fasops.ist(a, m, (&w_pop[0]) as u64) {
+        if fasbase.k0 == fasbase.K_REG {
+            fasenc.rex(false, 0, 0, fasbase.r0, false)
+            fasemit.emit(0x58 + (fasbase.r0 & 7))
+            return
+        }
+    }
+    // ---- movabs
+    var w_mab: [u8; 7] = "movabs\0"
+    if fasops.ist(a, m, (&w_mab[0]) as u64) {
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_IMM {
+            fasenc.rex(fasbase.s0 == 8, 0, 0, fasbase.r0, false)
+            fasemit.emit(0xB8 + (fasbase.r0 & 7))
+            if fasbase.s0 == 8 {
+                fasemit.emit64(fasbase.d1)
+            } else {
+                fasemit.emit32(fasbase.d1 & 0xFFFFFFFF)
+            }
+            return
+        }
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_LBL {
+            let target: u64 = fasemit.label_addr(fasbase.n1, fasbase.e1)
+            fasenc.rex(true, 0, 0, fasbase.r0, false)
+            fasemit.emit(0xB8 + (fasbase.r0 & 7))
+            fasemit.emit64(target)
+            return
+        }
+    }
+    // ---- xadd / cmpxchg (RUNDE SOCIAL): r/m, r -- 0F C1 /r and 0F B1 /r,
+    // REX.W for 64 bit; the heap of `profile app` uses both with `lock`
+    var w_xadd: [u8; 5] = "xadd\0"
+    var w_cmpx: [u8; 8] = "cmpxchg\0"
+    var op2: u64 = 0
+    if fasops.ist(a, m, (&w_xadd[0]) as u64) {
+        op2 = 0xC1
+    }
+    if fasops.ist(a, m, (&w_cmpx[0]) as u64) {
+        op2 = 0xB1
+    }
+    if op2 != 0 {
+        if fasbase.k0 == fasbase.K_MEM && fasbase.k1 == fasbase.K_REG {
+            fasenc.rex(fasbase.s1 == 8, fasbase.r1, 0, fasops.mem_base(0), false)
+            fasemit.emit(0x0F)
+            fasemit.emit(op2)
+            fasenc.modrm_mem(fasbase.r1, 0)
+            return
+        }
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_REG {
+            fasenc.rex(fasbase.s1 == 8, fasbase.r1, 0, fasbase.r0, false)
+            fasemit.emit(0x0F)
+            fasemit.emit(op2)
+            fasenc.modrm_reg(fasbase.r1, fasbase.r0)
+            return
+        }
+        var tx: [u8; 22] = "needs r/m and r\0\0\0\0\0\0\0"
+        fasemit.oops((&tx[0]) as u64)
+        return
+    }
+    // ---- lea
+    var w_lea: [u8; 4] = "lea\0"
+    if fasops.ist(a, m, (&w_lea[0]) as u64) {
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_MEM {
+            fasenc.rex(fasbase.s0 == 8, fasbase.r0, 0, fasops.mem_base(1), false)
+            fasemit.emit(0x8D)
+            fasenc.modrm_mem(fasbase.r0, 1)
+            return
+        }
+        var t: [u8; 22] = "lea braucht [ ]\0\0\0\0\0\0\0"
+        fasemit.oops((&t[0]) as u64)
+        return
+    }
+    // ---- movzx / movsx
+    var w_mz: [u8; 6] = "movzx\0"
+    var w_ms: [u8; 6] = "movsx\0"
+    let zx: bool = fasops.ist(a, m, (&w_mz[0]) as u64)
+    let sx: bool = fasops.ist(a, m, (&w_ms[0]) as u64)
+    if zx || sx {
+        if fasbase.k0 != fasbase.K_REG {
+            var t: [u8; 26] = "movzx/movsx: bad dest\0\0\0\0\0"
+            fasemit.oops((&t[0]) as u64)
+            return
+        }
+        var qgr: u64 = 0
+        if fasbase.k1 == fasbase.K_REG {
+            qgr = fasbase.s1
+        } else {
+            qgr = fasbase.s1
+        }
+        if qgr == 0 {
+            var t2: [u8; 26] = "source size not given\0\0\0\0\0"
+            fasemit.oops((&t2[0]) as u64)
+            return
+        }
+        var wo: u64 = 2
+        var rmr: u64 = fasbase.r1
+        if fasbase.k1 == fasbase.K_MEM {
+            wo = 1
+            rmr = 0
+        }
+        if sx && qgr == 4 {
+            // movsxd
+            fasops.rm_form(fasbase.s0 == 8, 0, fasbase.r0, rmr, wo, 0x63, 0, false)
+            return
+        }
+        var op2: u64 = 0xB6
+        if qgr == 2 {
+            op2 = 0xB7
+        }
+        if sx {
+            op2 = op2 + 8 // BE / BF
+        }
+        let r8zwang: bool = fasbase.k1 == fasbase.K_REG && fasenc.braucht_rex8(qgr, fasbase.r1)
+        fasops.rm_form(fasbase.s0 == 8, 0, fasbase.r0, rmr, wo, op2, 1, r8zwang)
+        return
+    }
+    // ---- mov
+    var w_mov: [u8; 4] = "mov\0"
+    if fasops.ist(a, m, (&w_mov[0]) as u64) {
+        let gr: u64 = fasops.size_from()
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_REG {
+            var op: u64 = 0x89
+            if gr == 1 {
+                op = 0x88
+            }
+            let rz: bool = fasenc.braucht_rex8(gr, fasbase.r0) || fasenc.braucht_rex8(gr, fasbase.r1)
+            fasops.rm_form(gr == 8, gr, fasbase.r1, fasbase.r0, 2, op, 0, rz)
+            return
+        }
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_MEM {
+            var op2: u64 = 0x8B
+            if gr == 1 {
+                op2 = 0x8A
+            }
+            fasops.rm_form(gr == 8, gr, fasbase.r0, 0, 1, op2, 0, fasenc.braucht_rex8(gr, fasbase.r0))
+            return
+        }
+        if fasbase.k0 == fasbase.K_MEM && fasbase.k1 == fasbase.K_REG {
+            var op3: u64 = 0x89
+            if gr == 1 {
+                op3 = 0x88
+            }
+            fasops.rm_form(gr == 8, gr, fasbase.r1, 0, 0, op3, 0, fasenc.braucht_rex8(gr, fasbase.r1))
+            return
+        }
+        if fasbase.k0 == fasbase.K_REG && (fasbase.k1 == fasbase.K_IMM || fasbase.k1 == fasbase.K_LBL) {
+            var value: u64 = fasbase.d1
+            if fasbase.k1 == fasbase.K_LBL {
+                value = fasemit.label_addr(fasbase.n1, fasbase.e1)
+            }
+            if gr == 8 {
+                if fasops.fits_i32(value) {
+                    fasops.rm_form(true, gr, 0, fasbase.r0, 2, 0xC7, 0, false)
+                    fasemit.emit32(value & 0xFFFFFFFF)
+                    return
+                }
+                fasenc.rex(true, 0, 0, fasbase.r0, false)
+                fasemit.emit(0xB8 + (fasbase.r0 & 7))
+                fasemit.emit64(value)
+                return
+            }
+            if gr == 1 {
+                fasenc.rex(false, 0, 0, fasbase.r0, fasenc.braucht_rex8(1, fasbase.r0))
+                fasemit.emit(0xB0 + (fasbase.r0 & 7))
+                fasemit.emit(value & 255)
+                return
+            }
+            fasops.praefix16(gr)
+            fasenc.rex(false, 0, 0, fasbase.r0, false)
+            fasemit.emit(0xB8 + (fasbase.r0 & 7))
+            if gr == 2 {
+                fasemit.emit16(value & 0xFFFF)
+            } else {
+                fasemit.emit32(value & 0xFFFFFFFF)
+            }
+            return
+        }
+        if fasbase.k0 == fasbase.K_MEM && (fasbase.k1 == fasbase.K_IMM || fasbase.k1 == fasbase.K_LBL) {
+            var value2: u64 = fasbase.d1
+            if fasbase.k1 == fasbase.K_LBL {
+                value2 = fasemit.label_addr(fasbase.n1, fasbase.e1)
+            }
+            var op4: u64 = 0xC7
+            if gr == 1 {
+                op4 = 0xC6
+            }
+            fasops.rm_form(gr == 8, gr, 0, 0, 0, op4, 0, false)
+            if gr == 1 {
+                fasemit.emit(value2 & 255)
+            } else {
+                if gr == 2 {
+                    fasemit.emit16(value2 & 0xFFFF)
+                } else {
+                    fasemit.emit32(value2 & 0xFFFFFFFF)
+                }
+            }
+            return
+        }
+    }
+    // ---- add/or/and/sub/xor/cmp
+    let ar: u64 = fasops.arith_code(a, m)
+    if ar != 0 {
+        let reason: u64 = ar & 255
+        let erw: u64 = (ar >> 8) & 255
+        let gr: u64 = fasops.size_from()
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_REG {
+            var op: u64 = reason + 1
+            if gr == 1 {
+                op = reason
+            }
+            let rz: bool = fasenc.braucht_rex8(gr, fasbase.r0) || fasenc.braucht_rex8(gr, fasbase.r1)
+            fasops.rm_form(gr == 8, gr, fasbase.r1, fasbase.r0, 2, op, 0, rz)
+            return
+        }
+        if fasbase.k0 == fasbase.K_REG && fasbase.k1 == fasbase.K_MEM {
+            var op2: u64 = reason + 3
+            if gr == 1 {
+                op2 = reason + 2
+            }
+            fasops.rm_form(gr == 8, gr, fasbase.r0, 0, 1, op2, 0, fasenc.braucht_rex8(gr, fasbase.r0))
+            return
+        }
+        if fasbase.k0 == fasbase.K_MEM && fasbase.k1 == fasbase.K_REG {
+            var op3: u64 = reason + 1
+            if gr == 1 {
+                op3 = reason
+            }
+            fasops.rm_form(gr == 8, gr, fasbase.r1, 0, 0, op3, 0, fasenc.braucht_rex8(gr, fasbase.r1))
+            return
+        }
+        if fasbase.k0 != fasbase.K_NONE && (fasbase.k1 == fasbase.K_IMM || fasbase.k1 == fasbase.K_LBL) {
+            var value: u64 = fasbase.d1
+            if fasbase.k1 == fasbase.K_LBL {
+                value = fasemit.label_addr(fasbase.n1, fasbase.e1)
+            }
+            var opi: u64 = 0x81
+            if gr == 1 {
+                opi = 0x80
+            }
+            var wo: u64 = 2
+            var rmr: u64 = fasbase.r0
+            if fasbase.k0 == fasbase.K_MEM {
+                wo = 0
+                rmr = 0
+            }
+            let rz2: bool = fasbase.k0 == fasbase.K_REG && fasenc.braucht_rex8(gr, fasbase.r0)
+            fasops.rm_form(gr == 8, gr, erw, rmr, wo, opi, 0, rz2)
+            if gr == 1 {
+                fasemit.emit(value & 255)
+            } else {
+                if gr == 2 {
+                    fasemit.emit16(value & 0xFFFF)
+                } else {
+                    fasemit.emit32(value & 0xFFFFFFFF)
+                }
+            }
+            return
+        }
+    }
+    // ---- test
+    var w_test: [u8; 5] = "test\0"
+    if fasops.ist(a, m, (&w_test[0]) as u64) {
+        let gr: u64 = fasops.size_from()
+        if fasbase.k0 != fasbase.K_NONE && (fasbase.k1 == fasbase.K_IMM || fasbase.k1 == fasbase.K_LBL) {
+            var value: u64 = fasbase.d1
+            if fasbase.k1 == fasbase.K_LBL {
+                value = fasemit.label_addr(fasbase.n1, fasbase.e1)
+            }
+            var opi: u64 = 0xF7
+            if gr == 1 {
+                opi = 0xF6
+            }
+            var wo: u64 = 2
+            var rmr: u64 = fasbase.r0
+            if fasbase.k0 == fasbase.K_MEM {
+                wo = 0
+                rmr = 0
+            }
+            fasops.rm_form(gr == 8, gr, 0, rmr, wo, opi, 0,
+                fasbase.k0 == fasbase.K_REG && fasenc.braucht_rex8(gr, fasbase.r0))
+            if gr == 1 {
+                fasemit.emit(value & 255)
+            } else {
+                if gr == 2 {
+                    fasemit.emit16(value & 0xFFFF)
+                } else {
+                    fasemit.emit32(value & 0xFFFFFFFF)
+                }
+            }
+            return
+        }
+        if fasbase.k1 == fasbase.K_REG {
+            var op: u64 = 0x85
+            if gr == 1 {
+                op = 0x84
+            }
+            var wo2: u64 = 2
+            var rmr2: u64 = fasbase.r0
+            if fasbase.k0 == fasbase.K_MEM {
+                wo2 = 0
+                rmr2 = 0
+            }
+            fasops.rm_form(gr == 8, gr, fasbase.r1, rmr2, wo2, op, 0,
+                fasenc.braucht_rex8(gr, fasbase.r1))
+            return
+        }
+    }
+    var w_imul: [u8; 5] = "imul\0"
+    if fasops.ist(a, m, (&w_imul[0]) as u64) && fasbase.k1 != fasbase.K_NONE {
+        let gr: u64 = fasops.size_from()
+        var wo: u64 = 2
+        var rmr: u64 = fasbase.r1
+        if fasbase.k1 == fasbase.K_MEM {
+            wo = 1
+            rmr = 0
+        }
+        fasops.rm_form(gr == 8, gr, fasbase.r0, rmr, wo, 0xAF, 1, false)
+        return
+    }
+    // ---- inc / dec
+    var w_inc: [u8; 4] = "inc\0"
+    var w_dec: [u8; 4] = "dec\0"
+    let inc: bool = fasops.ist(a, m, (&w_inc[0]) as u64)
+    let dec: bool = fasops.ist(a, m, (&w_dec[0]) as u64)
+    if inc || dec {
+        let gr: u64 = fasops.size_from()
+        var erw: u64 = 0
+        if dec {
+            erw = 1
+        }
+        var opi: u64 = 0xFF
+        if gr == 1 {
+            opi = 0xFE
+        }
+        var wo: u64 = 2
+        var rmr: u64 = fasbase.r0
+        if fasbase.k0 == fasbase.K_MEM {
+            wo = 0
+            rmr = 0
+        }
+        fasops.rm_form(gr == 8, gr, erw, rmr, wo, opi, 0, false)
+        return
+    }
+    let g3: u64 = fasops.grp3_code(a, m)
+    if g3 != 0 && fasbase.k1 == fasbase.K_NONE {
+        let gr: u64 = fasops.size_from()
+        var opi: u64 = 0xF7
+        if gr == 1 {
+            opi = 0xF6
+        }
+        var wo: u64 = 2
+        var rmr: u64 = fasbase.r0
+        if fasbase.k0 == fasbase.K_MEM {
+            wo = 0
+            rmr = 0
+        }
+        fasops.rm_form(gr == 8, gr, g3 & 255, rmr, wo, opi, 0, false)
+        return
+    }
+    // ---- shl / shr / sar
+    let sh: u64 = fasops.shift_code(a, m)
+    if sh != 0 {
+        let gr: u64 = fasops.size_from()
+        var wo: u64 = 2
+        var rmr: u64 = fasbase.r0
+        if fasbase.k0 == fasbase.K_MEM {
+            wo = 0
+            rmr = 0
+        }
+        if fasbase.k1 == fasbase.K_REG {
+            if fasbase.r1 != 1 || fasbase.s1 != 1 {
+                var t: [u8; 30] = "shift only by cl or number\0\0\0\0"
+                fasemit.oops((&t[0]) as u64)
+                return
+            }
+            var opd: u64 = 0xD3
+            if gr == 1 {
+                opd = 0xD2
+            }
+            fasops.rm_form(gr == 8, gr, sh & 255, rmr, wo, opd, 0, false)
+            return
+        }
+        if fasbase.k1 == fasbase.K_IMM {
+            var opc: u64 = 0xC1
+            if gr == 1 {
+                opc = 0xC0
+            }
+            fasops.rm_form(gr == 8, gr, sh & 255, rmr, wo, opc, 0, false)
+            fasemit.emit(fasbase.d1 & 255)
+            return
+        }
+    }
+    var t: [u8; 34] = "fas does not know this insn\0\0\0\0\0\0\0"
+    fasemit.oops_word((&t[0]) as u64, a, m)
+}

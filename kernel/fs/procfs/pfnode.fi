@@ -5,6 +5,7 @@ import fs.procfs.pfmapsres
 import acpi.acpidev
 import fs.pathseg
 import acpi.acpidump
+import ldr.bootkern
 import sync.atomic
 import pwr.blchain
 import arch.arch
@@ -21,13 +22,16 @@ import fs.procfs.pfpower
 import pwr.hotkeys
 import drv.hid.i2chid
 import lib.kstate
+import lib.kstate.ksproc
 import fs.mnt
 import bus.pcie
 import fs.procbt
 import fs.procsnap
 import fs.procusb
 import fs.prochdmi
+import fs.procaudio
 import fs.procs3
+import fs.procsleep
 import fs.prockbd
 import sched.randview
 import sched.sched
@@ -51,6 +55,7 @@ import fs.procfs.pfsmaps
 import fs.procfs.pfsys
 import fs.procfs.pfsyscpu
 import fs.procfs.pfsysreg
+import fs.procfs.pfsysdrm
 
 const K_GLOBAL: u64 = 2
 
@@ -206,9 +211,12 @@ const G_S3: u64 = 53
 
 const G_KBDLOCKS: u64 = 54
 const G_PRESSUREDIR: u64 = 55
-const G_LAST: u64 = 55
+const G_AUDIO: u64 = 56
+const G_SLEEP: u64 = 57
+const G_BOOTKERNEL: u64 = 58
+const G_LAST: u64 = 58
 
-const G_END: u64 = 78
+const G_END: u64 = pfreg.TOP_FIRST + pfreg.TOP_COUNT - 1
 
 const F_STATUS: u64 = 1
 
@@ -244,6 +252,9 @@ fn build(state: u64, n: u64) -> u64 {
     let art: u64 = pfproc.n_art(n)
     let slot: u64 = pfproc.n_slot(n)
     let sub: u64 = pfproc.n_sub(n)
+    if art == pfsysdrm.ART {
+        return pfsysdrm.render(state, n)
+    }
     if art == pfbase.K_SFS {
         if pfsyscpu.owns(sub) {
             return pfsyscpu.render(state, slot, sub)
@@ -360,11 +371,17 @@ fn build(state: u64, n: u64) -> u64 {
         if sub == G_VMXCAPS {
             return vmxcaps.render(state, pfproc.buf(state), pfbase.BUF_MAX)
         }
+        if sub == G_AUDIO {
+            return procaudio.render(state, pfproc.buf(state), pfbase.BUF_MAX)
+        }
         if sub == G_KBDLOCKS {
             return prockbd.render(state, pfproc.buf(state), pfbase.BUF_MAX)
         }
         if sub == G_S3 {
             return procs3.render(state, pfproc.buf(state), pfbase.BUF_MAX)
+        }
+        if sub == G_SLEEP {
+            return procsleep.render(state, pfproc.buf(state), pfbase.BUF_MAX)
         }
         if sub == G_INTELGPU {
             return view.render(state, pfproc.buf(state), pfbase.BUF_MAX)
@@ -384,7 +401,7 @@ fn build(state: u64, n: u64) -> u64 {
         if sub == G_PCIE {
             return pcie.render(state, pfproc.buf(state), pfbase.BUF_MAX)
         }
-        if sub == G_ACPIDUMP || sub == G_WLANTRACE {
+        if sub == G_ACPIDUMP || sub == G_WLANTRACE || sub == G_BOOTKERNEL {
             return 0
         }
         if sub == G_INPUTDEVS {
@@ -499,6 +516,10 @@ fn global_of(name: u64) -> u64 {
     if pfsys.streq(name, (&gad[0]) as u64) {
         return G_ACPIDUMP
     }
+    var gbk: [u8; 11] = "bootkernel\0"
+    if pfsys.streq(name, (&gbk[0]) as u64) {
+        return G_BOOTKERNEL
+    }
     var gbt: [u8; 8] = "battery\0"
     if pfsys.streq(name, (&gbt[0]) as u64) {
         return G_BATTERY
@@ -531,6 +552,10 @@ fn global_of(name: u64) -> u64 {
     if pfsys.streq(name, (&gvmx[0]) as u64) {
         return G_VMXCAPS
     }
+    var gau: [u8; 6] = "audio\0"
+    if pfsys.streq(name, (&gau[0]) as u64) {
+        return G_AUDIO
+    }
     var gkl: [u8; 9] = "kbdlocks\0"
     if pfsys.streq(name, (&gkl[0]) as u64) {
         return G_KBDLOCKS
@@ -538,6 +563,10 @@ fn global_of(name: u64) -> u64 {
     var gs3: [u8; 3] = "s3\0"
     if pfsys.streq(name, (&gs3[0]) as u64) {
         return G_S3
+    }
+    var gslp: [u8; 6] = "sleep\0"
+    if pfsys.streq(name, (&gslp[0]) as u64) {
+        return G_SLEEP
     }
     var gigp: [u8; 9] = "intelgpu\0"
     if pfsys.streq(name, (&gigp[0]) as u64) {
@@ -773,7 +802,7 @@ fn task_lookup(state: u64, path: u64, at: u64, slot: u64) -> u64 {
         return 0
     }
     let t: u64 = pfgroup.find(state, slot, tid)
-    if t >= kstate.MAX_TASKS {
+    if t >= ksproc.MAX_TASKS {
         return 0
     }
     next = pathseg.segment(path, next, (&seg2[0]) as u64, 24)
@@ -831,7 +860,7 @@ fn p_lookup(state: u64, m: u64, path: u64) -> u64 {
         return pfproc.node(K_SYS, 0, found)
     }
     var w_self: [u8; 5] = "self\0"
-    var slot: u64 = kstate.MAX_TASKS
+    var slot: u64 = ksproc.MAX_TASKS
     if pfsys.streq((&seg[0]) as u64, (&w_self[0]) as u64) {
         slot = sched.current(state)
     } else {
@@ -841,7 +870,7 @@ fn p_lookup(state: u64, m: u64, path: u64) -> u64 {
         }
         slot = pfproc.slot_of_pid(state, pid)
     }
-    if slot >= kstate.MAX_TASKS {
+    if slot >= ksproc.MAX_TASKS {
         return 0
     }
     var seg2: [u8; 24] = [0 as u8; 24]
@@ -933,6 +962,7 @@ fn global_name(state: u64, sub: u64, out: u64) {
     var ck2: [u8; 6] = "clock\0"
     var wt2s: [u8; 11] = "wlan_trace\0"
     var ad2s: [u8; 9] = "acpidump\0"
+    var bk2s: [u8; 11] = "bootkernel\0"
     var us2s: [u8; 7] = "usbsum\0"
     var hd2s: [u8; 5] = "hdmi\0"
     var bt2s: [u8; 8] = "battery\0"
@@ -951,6 +981,8 @@ fn global_name(state: u64, sub: u64, out: u64) {
     var tp2s: [u8; 4] = "tpm\0"
     var ig2s: [u8; 9] = "intelgpu\0"
     var s32s: [u8; 3] = "s3\0"
+    var slp2s: [u8; 6] = "sleep\0"
+    var au2s: [u8; 6] = "audio\0"
     var kl2s: [u8; 9] = "kbdlocks\0"
     var src: u64 = (&a[0]) as u64
     if sub == G_CLOCK {
@@ -973,10 +1005,14 @@ fn global_name(state: u64, sub: u64, out: u64) {
         src = (&vc2s[0]) as u64
     } else if sub == G_VMXCAPS {
         src = (&vx2s[0]) as u64
+    } else if sub == G_AUDIO {
+        src = (&au2s[0]) as u64
     } else if sub == G_KBDLOCKS {
         src = (&kl2s[0]) as u64
     } else if sub == G_S3 {
         src = (&s32s[0]) as u64
+    } else if sub == G_SLEEP {
+        src = (&slp2s[0]) as u64
     } else if sub == G_INTELGPU {
         src = (&ig2s[0]) as u64
     } else if sub == G_TPM {
@@ -993,6 +1029,8 @@ fn global_name(state: u64, sub: u64, out: u64) {
         src = (&wt2s[0]) as u64
     } else if sub == G_ACPIDUMP {
         src = (&ad2s[0]) as u64
+    } else if sub == G_BOOTKERNEL {
+        src = (&bk2s[0]) as u64
     } else if sub == G_USBSUM {
         src = (&us2s[0]) as u64
     } else if sub == G_HDMI {
@@ -1135,6 +1173,9 @@ fn p_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     if art == pfbase.K_SFS {
         return sfs_readdir(state, dir, i, out)
     }
+    if art == pfsysdrm.ART {
+        return pfsysdrm.readdir(dir, i, out)
+    }
     if art == pfbase.K_ROOT {
         if i < G_END {
             global_name(state, i + 1, out)
@@ -1151,7 +1192,7 @@ fn p_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
         }
         var seen: u64 = 0
         var t: u64 = 0
-        let n: u64 = kstate.get(state, kstate.TASKS)
+        let n: u64 = kstate.get(state, ksproc.TASKS)
         while t < n {
             if pfgroup.listed(state, t) {
                 if seen == i - G_END {
@@ -1185,7 +1226,7 @@ fn p_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     }
     if art == K_TASKDIR {
         let t: u64 = pfgroup.nth(state, slot, i)
-        if t >= kstate.MAX_TASKS {
+        if t >= ksproc.MAX_TASKS {
             return 0
         }
         pfnum.num_name(state, taskslot.tget(state, t, taskconst.T_PID), out)
@@ -1225,11 +1266,24 @@ fn p_readdir(state: u64, m: u64, dir: u64, index: u64, out: u64) -> u64 {
     return 0
 }
 
+fn sysdrm_attr(state: u64, n: u64, what: u64) -> u64 {
+    if what == vfsops.A_SIZE && pfsysdrm.is_file(n) {
+        let flags: u64 = lock(state)
+        let len: u64 = pfsysdrm.render(state, n)
+        unlock(state, flags)
+        return len
+    }
+    return pfsysdrm.attr(n, what)
+}
+
 fn p_attr(state: u64, m: u64, n: u64, what: u64) -> u64 {
     pfproc.tick(state)
     let art: u64 = pfproc.n_art(n)
     if art == pfbase.K_SFS {
         return sfs_attr(state, n, what)
+    }
+    if art == pfsysdrm.ART {
+        return sysdrm_attr(state, n, what)
     }
     if what == vfsops.A_TYPE {
         if is_dir_art(art) {
@@ -1255,6 +1309,9 @@ fn p_attr(state: u64, m: u64, n: u64, what: u64) -> u64 {
         }
         if art == K_GLOBAL && pfproc.n_sub(n) == G_ACPIDUMP {
             return acpidump.size(state)
+        }
+        if art == K_GLOBAL && pfproc.n_sub(n) == G_BOOTKERNEL {
+            return bootkern.size()
         }
         if art == K_GLOBAL && pfproc.n_sub(n) == G_WLANTRACE {
             return wltrace.size(state)
@@ -1338,10 +1395,10 @@ fn sfs_is_dir(sub: u64) -> bool {
 
 fn sfs_count(state: u64, sub: u64) -> u64 {
     if sub == pfbase.SF_ROOT {
-        return 1 + pfsysreg.count(pfsysreg.sfs_root())
+        return 1 + pfsysreg.count(pfsysreg.sfs_root()) + pfsysdrm.top_count(state, pfsysdrm.P_ROOT)
     }
     if sub == SF_DEVICES {
-        return 1
+        return 1 + pfsysdrm.top_count(state, pfsysdrm.P_DEVICES)
     }
     if sub == SF_SYSTEM {
         return 3
@@ -1375,10 +1432,17 @@ fn sfs_child(state: u64, sub: u64, slot: u64, i: u64) -> u64 {
         if i == 0 {
             return pfproc.node(pfbase.K_SFS, 0, SF_DEVICES)
         }
+        let sysreg_count: u64 = pfsysreg.count(pfsysreg.sfs_root())
+        if i - 1 >= sysreg_count {
+            return pfsysdrm.top_nth(state, pfsysdrm.P_ROOT, i - 1 - sysreg_count)
+        }
         return pfproc.node(K_SYS, 0, pfsysreg.nth(pfsysreg.sfs_root(), i - 1))
     }
     if sub == SF_DEVICES {
-        return pfproc.node(pfbase.K_SFS, 0, SF_SYSTEM)
+        if i == 0 {
+            return pfproc.node(pfbase.K_SFS, 0, SF_SYSTEM)
+        }
+        return pfsysdrm.top_nth(state, pfsysdrm.P_DEVICES, i - 1)
     }
     if sub == SF_SYSTEM {
         if i == 0 {
@@ -1434,6 +1498,10 @@ fn sfs_name(state: u64, n: u64, out: u64) {
     let sub: u64 = pfproc.n_sub(n)
     if pfproc.n_art(n) == K_SYS {
         pfsysreg.name(pfsysreg.id_of(n), out)
+        return
+    }
+    if pfproc.n_art(n) == pfsysdrm.ART {
+        pfsysdrm.name(n, out)
         return
     }
     if sub == SF_DEVICES {
@@ -1492,16 +1560,29 @@ fn sfs_scan_child(state: u64, cur: u64, seg: u64) -> u64 {
     return 0
 }
 
-fn sfs_root_child(seg: u64) -> u64 {
+fn sfs_root_child(state: u64, seg: u64) -> u64 {
     var w_devices: [u8; 8] = "devices\0"
     if pfsys.streq(seg, (&w_devices[0]) as u64) {
         return pfproc.node(pfbase.K_SFS, 0, SF_DEVICES)
     }
     let id: u64 = pfsysreg.child_named(pfsysreg.sfs_root(), seg)
     if id == 0 {
-        return 0
+        return pfsysdrm.top_child(state, pfsysdrm.P_ROOT, seg)
     }
     return pfproc.node(K_SYS, 0, id)
+}
+
+fn class_drm_child(state: u64, found: u64, next: u64) -> u64 {
+    var w_class: [u8; 6] = "class\0"
+    var nm: [u8; 32] = [0 as u8; 32]
+    if pfproc.n_art(found) != K_SYS {
+        return 0
+    }
+    pfsysreg.name(pfsysreg.id_of(found), (&nm[0]) as u64)
+    if !pfsys.streq((&nm[0]) as u64, (&w_class[0]) as u64) {
+        return 0
+    }
+    return pfsysdrm.class_child(state, next)
 }
 
 fn sfs_lookup(state: u64, path: u64) -> u64 {
@@ -1514,19 +1595,26 @@ fn sfs_lookup(state: u64, path: u64) -> u64 {
         if kstate.get8((&seg[0]) as u64) == 0 {
             return cur
         }
-        if !sfs_is_dir(pfproc.n_sub(cur)) {
-            return 0
-        }
         var found: u64 = 0
-        if pfproc.n_sub(cur) == pfbase.SF_ROOT {
-            found = sfs_root_child((&seg[0]) as u64)
+        if pfproc.n_art(cur) == pfsysdrm.ART {
+            found = pfsysdrm.child_named(cur, (&seg[0]) as u64)
+        } else if !sfs_is_dir(pfproc.n_sub(cur)) {
+            return 0
+        } else if pfproc.n_sub(cur) == pfbase.SF_ROOT {
+            found = sfs_root_child(state, (&seg[0]) as u64)
         } else {
             found = sfs_scan_child(state, cur, (&seg[0]) as u64)
         }
         if found == 0 {
             return 0
         }
-        if pfproc.n_art(found) == K_SYS {
+        var seg_next: [u8; 32] = [0 as u8; 32]
+        let _peek: u64 = pathseg.segment(path, at, (&seg_next[0]) as u64, 32)
+        let drm_class: u64 = class_drm_child(state, found, (&seg_next[0]) as u64)
+        if drm_class != 0 {
+            at = pathseg.segment(path, at, (&seg_next[0]) as u64, 32)
+            found = drm_class
+        } else if pfproc.n_art(found) == K_SYS {
             let w: u64 = pfsysreg.walk(path, at, pfsysreg.id_of(found))
             if w == 0 {
                 return 0
@@ -1694,6 +1782,9 @@ fn p_read(state: u64, m: u64, n: u64, off: u64, dst: u64, len: u64) -> u64 {
     if pfproc.n_art(n) == K_GLOBAL && pfproc.n_sub(n) == G_ACPIDUMP {
         return acpidump.read(state, off, dst, len)
     }
+    if pfproc.n_art(n) == K_GLOBAL && pfproc.n_sub(n) == G_BOOTKERNEL {
+        return bootkern.read(off, dst, len)
+    }
     if pfproc.n_art(n) == K_GLOBAL && pfproc.n_sub(n) == G_WLANTRACE {
         return wltrace.read(state, off, dst, len)
     }
@@ -1703,7 +1794,7 @@ fn p_read(state: u64, m: u64, n: u64, off: u64, dst: u64, len: u64) -> u64 {
         unlock(state, flags)
         return got
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if off > 0 {
         let sl: u64 = procsnap.find(n, now)
         if sl != procsnap.NONE {

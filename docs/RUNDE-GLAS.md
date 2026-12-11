@@ -1,6 +1,6 @@
 # Runde GLAS — Eckenrundung, Durchsicht, Milchglas
 
-Justins Wunsch dieser Runde stand in zwei Saetzen: die **Eckenrundung
+the Boss's Wunsch dieser Runde stand in zwei Saetzen: die **Eckenrundung
 stufenlos regeln** und die **Taskleiste transparent bzw. als Milchglas**
 haben. Beides gibt es jetzt, beides steht in `/etc/theme.conf`, beides
 haengt an einem Regler auf der Seite "Darstellung", und beides ist

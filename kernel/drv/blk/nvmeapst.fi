@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// NVMe Autonomous Power State Transition (feature 0x0C): plans the table from the Identify Controller
+// data. Pure memory in, memory out; the admin commands live in nvme.fi (this module must not import it).
+
+import libc.regio
+import lib.kstate
+
+export { supported, plan, NO_TARGET, TABLE_BYTES, FID_APST }
+
+const FID_APST: u64 = 0x0C
+const NO_TARGET: u64 = 0xFF
+const TABLE_BYTES: u64 = 256
+const ENTRY_BYTES: u64 = 8
+const MAX_STATES: u64 = 32
+
+// Identify Controller layout (NVMe 1.4 figure 275/277).
+const OFF_NPSS: u64 = 263
+const OFF_APSTA: u64 = 264
+const OFF_PSD: u64 = 2048
+const PSD_BYTES: u64 = 32
+const PSD_FLAGS: u64 = 3
+const PSD_ENLAT: u64 = 4
+const PSD_EXLAT: u64 = 8
+const PSD_NON_OPERATIONAL: u64 = 2
+const APSTA_SUPPORTED: u64 = 1
+
+// Deepest state whose enter+exit latency stays below this; some SSDs list states that take
+// hundreds of ms to leave, which a desktop would feel as a stall.
+const MAX_LATENCY_US: u64 = 25000
+const US_PER_MS: u64 = 1000
+// Wait this many times the round trip latency (min MIN_IDLE_MS) before sinking, so bursts do not ping-pong.
+const IDLE_FACTOR: u64 = 50
+const MIN_IDLE_MS: u64 = 100
+const MAX_IDLE_MS: u64 = 0xFFFFFF
+const ITPS_SHIFT: u64 = 3
+const ITPT_SHIFT: u64 = 8
+
+fn supported(ctrl: u64) -> bool {
+    return (kstate.get8(ctrl + OFF_APSTA) & APSTA_SUPPORTED) != 0
+}
+
+fn non_operational(ctrl: u64, state: u64) -> bool {
+    return (kstate.get8(ctrl + OFF_PSD + state * PSD_BYTES + PSD_FLAGS) & PSD_NON_OPERATIONAL) != 0
+}
+
+fn round_trip_us(ctrl: u64, state: u64) -> u64 {
+    let at: u64 = OFF_PSD + state * PSD_BYTES
+    return regio.read32_at(ctrl, at + PSD_ENLAT) + regio.read32_at(ctrl, at + PSD_EXLAT)
+}
+
+// Deepest acceptable non-operational state, or NO_TARGET.
+fn pick_target(ctrl: u64, states: u64) -> u64 {
+    var i: u64 = states
+    while i > 0 {
+        i = i - 1
+        if non_operational(ctrl, i) && round_trip_us(ctrl, i) <= MAX_LATENCY_US {
+            return i
+        }
+    }
+    return NO_TARGET
+}
+
+// Fills `table` (TABLE_BYTES) so that every operational state sinks to the picked state after an idle time.
+// Returns the target state, or NO_TARGET when APST is unsupported or no state is acceptable.
+fn plan(ctrl: u64, table: u64) -> u64 {
+    if !supported(ctrl) {
+        return NO_TARGET
+    }
+    var states: u64 = kstate.get8(ctrl + OFF_NPSS) + 1
+    if states > MAX_STATES {
+        states = MAX_STATES
+    }
+    let target: u64 = pick_target(ctrl, states)
+    if target == NO_TARGET {
+        return NO_TARGET
+    }
+    var idle_ms: u64 = (round_trip_us(ctrl, target) / US_PER_MS + 1) * IDLE_FACTOR
+    if idle_ms < MIN_IDLE_MS {
+        idle_ms = MIN_IDLE_MS
+    }
+    if idle_ms > MAX_IDLE_MS {
+        idle_ms = MAX_IDLE_MS
+    }
+    regio.zero64(table, TABLE_BYTES)
+    var s: u64 = 0
+    while s < states {
+        if !non_operational(ctrl, s) {
+            regio.write64_at(table, s * ENTRY_BYTES, (target << ITPS_SHIFT) | (idle_ms << ITPT_SHIFT))
+        }
+        s = s + 1
+    }
+    return target
+}

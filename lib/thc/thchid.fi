@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Minimal HID report descriptor scan: finds the report ids an IPTS touch controller uses
+// (touch data, mode switch, metadata) the way linux-surface/iptsd does (ipts/protocol/descriptor.hpp).
+// Not a general HID parser: only usage pages/usages and field sizes are tracked.
+
+import thc.thcmem
+
+export { ID_NONE, scan, SCAN_TOUCH, SCAN_MODE, SCAN_META, MAX_TOUCH_IDS, touch_id_count, touch_id, is_touch_id }
+
+// Report id 0 means "descriptor has no report ids", so "not found" needs a value outside 0..255.
+const ID_NONE: u64 = 0x1000
+const SCAN_TOUCH: u64 = 0
+const SCAN_MODE: u64 = 1
+const SCAN_META: u64 = 2
+
+const PAGE_DIGITIZER: u64 = 0x0D
+const PAGE_VENDOR: u64 = 0xFF00
+const USAGE_SCAN_TIME: u64 = 0x56
+const USAGE_GESTURE_DATA: u64 = 0x61
+const USAGE_METADATA: u64 = 0x63
+const USAGE_SET_MODE: u64 = 0xC8
+
+const F_SCAN_TIME: u64 = 1
+const F_GESTURE: u64 = 2
+const F_SET_MODE: u64 = 4
+const F_METADATA: u64 = 8
+
+const TAG_USAGE_PAGE: u64 = 0
+const TAG_USAGE: u64 = 0
+const TAG_REPORT_SIZE: u64 = 7
+const TAG_REPORT_ID: u64 = 8
+const TAG_REPORT_COUNT: u64 = 9
+const TAG_INPUT: u64 = 8
+const TAG_FEATURE: u64 = 0xB
+const TYPE_MAIN: u64 = 0
+const TYPE_GLOBAL: u64 = 1
+const TYPE_LOCAL: u64 = 2
+const LONG_ITEM: u64 = 0xFE
+const MAX_REPORTS: u64 = 16
+const MAX_USAGES: u64 = 16
+// iptsd collects every report with touch data (a device can send small and large reports under different ids).
+const MAX_TOUCH_IDS: u64 = 8
+
+static mut rep_id: [u64; 16] = [0; 16]
+static mut rep_in: [u64; 16] = [0; 16]
+static mut rep_feat: [u64; 16] = [0; 16]
+static mut rep_feat_bits: [u64; 16] = [0; 16]
+static mut rep_count: u64 = 0
+static mut usages: [u64; 16] = [0; 16]
+static mut usage_count: u64 = 0
+static mut touch_ids: [u64; 8] = [0; 8]
+static mut touch_id_n: u64 = 0
+
+fn item_value(desc: u64, at: u64, size: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = 0
+    while i < size {
+        v = v | (thcmem.ld8(desc, at + i) << (8 * i))
+        i = i + 1
+    }
+    return v
+}
+
+fn report_slot(id: u64) -> u64 {
+    var i: u64 = 0
+    while i < rep_count {
+        if rep_id[i as usize] == id {
+            return i
+        }
+        i = i + 1
+    }
+    if rep_count >= MAX_REPORTS {
+        return MAX_REPORTS
+    }
+    rep_id[rep_count as usize] = id
+    rep_in[rep_count as usize] = 0
+    rep_feat[rep_count as usize] = 0
+    rep_feat_bits[rep_count as usize] = 0
+    rep_count = rep_count + 1
+    return rep_count - 1
+}
+
+fn usage_flags(want_page: u64) -> u64 {
+    var f: u64 = 0
+    var i: u64 = 0
+    while i < usage_count {
+        let u: u64 = usages[i as usize]
+        if (u >> 16) == want_page {
+            let id: u64 = u & 0xFFFF
+            if want_page == PAGE_DIGITIZER && id == USAGE_SCAN_TIME {
+                f = f | F_SCAN_TIME
+            }
+            if want_page == PAGE_DIGITIZER && id == USAGE_GESTURE_DATA {
+                f = f | F_GESTURE
+            }
+            if want_page == PAGE_DIGITIZER && id == USAGE_METADATA {
+                f = f | F_METADATA
+            }
+            if want_page == PAGE_VENDOR && id == USAGE_SET_MODE {
+                f = f | F_SET_MODE
+            }
+        }
+        i = i + 1
+    }
+    return f
+}
+
+fn main_item(tag: u64, id: u64, size_bits: u64) {
+    if tag != TAG_INPUT && tag != TAG_FEATURE {
+        return
+    }
+    let slot: u64 = report_slot(id)
+    if slot >= MAX_REPORTS {
+        return
+    }
+    let f: u64 = usage_flags(PAGE_DIGITIZER) | usage_flags(PAGE_VENDOR)
+    if tag == TAG_INPUT {
+        rep_in[slot as usize] = rep_in[slot as usize] | f
+    } else {
+        rep_feat[slot as usize] = rep_feat[slot as usize] | f
+        rep_feat_bits[slot as usize] = rep_feat_bits[slot as usize] + size_bits
+    }
+}
+
+fn pick(kind: u64) -> u64 {
+    var i: u64 = 0
+    while i < rep_count {
+        let in_f: u64 = rep_in[i as usize]
+        let ft: u64 = rep_feat[i as usize]
+        if kind == SCAN_TOUCH && has_touch_data(in_f) {
+            return rep_id[i as usize]
+        }
+        if kind == SCAN_MODE && (ft & F_SET_MODE) != 0 && rep_feat_bits[i as usize] == 8 {
+            return rep_id[i as usize]
+        }
+        if kind == SCAN_META && (ft & F_METADATA) != 0 {
+            return rep_id[i as usize]
+        }
+        i = i + 1
+    }
+    return ID_NONE
+}
+
+// Walks the descriptor once; afterwards pick() answers for each kind. Bounded by `len`; a truncated
+// trailing item ends the scan instead of reading past the buffer.
+fn walk(desc: u64, len: u64) {
+    rep_count = 0
+    usage_count = 0
+    var page: u64 = 0
+    var id: u64 = 0
+    var rsize: u64 = 0
+    var rcount: u64 = 0
+    var at: u64 = 0
+    while at < len {
+        let b: u64 = thcmem.ld8(desc, at)
+        if b == LONG_ITEM {
+            if at + 1 >= len {
+                return
+            }
+            at = at + 3 + thcmem.ld8(desc, at + 1)
+        } else {
+            var size: u64 = b & 3
+            if size == 3 {
+                size = 4
+            }
+            if at + 1 + size > len {
+                return
+            }
+            let v: u64 = item_value(desc, at + 1, size)
+            let kind: u64 = (b >> 2) & 3
+            let tag: u64 = b >> 4
+            if kind == TYPE_GLOBAL && tag == TAG_USAGE_PAGE {
+                page = v
+            }
+            if kind == TYPE_GLOBAL && tag == TAG_REPORT_SIZE {
+                rsize = v
+            }
+            if kind == TYPE_GLOBAL && tag == TAG_REPORT_ID {
+                id = v
+            }
+            if kind == TYPE_GLOBAL && tag == TAG_REPORT_COUNT {
+                rcount = v
+            }
+            if kind == TYPE_LOCAL && tag == TAG_USAGE && usage_count < MAX_USAGES {
+                // 4-byte usages carry their own page in the high half.
+                if size == 4 {
+                    usages[usage_count as usize] = v
+                } else {
+                    usages[usage_count as usize] = (page << 16) | (v & 0xFFFF)
+                }
+                usage_count = usage_count + 1
+            }
+            if kind == TYPE_MAIN {
+                main_item(tag, id, rsize * rcount)
+                usage_count = 0
+            }
+            at = at + 1 + size
+        }
+    }
+}
+
+fn has_touch_data(in_flags: u64) -> bool {
+    return (in_flags & (F_SCAN_TIME | F_GESTURE)) == (F_SCAN_TIME | F_GESTURE)
+}
+
+fn collect_touch_ids() {
+    touch_id_n = 0
+    var i: u64 = 0
+    while i < rep_count && touch_id_n < MAX_TOUCH_IDS {
+        if has_touch_data(rep_in[i as usize]) {
+            touch_ids[touch_id_n as usize] = rep_id[i as usize]
+            touch_id_n = touch_id_n + 1
+        }
+        i = i + 1
+    }
+}
+
+// Number and values of the touch data report ids found by the last scan().
+fn touch_id_count() -> u64 {
+    return touch_id_n
+}
+
+fn touch_id(i: u64) -> u64 {
+    if i >= touch_id_n {
+        return ID_NONE
+    }
+    return touch_ids[i as usize]
+}
+
+fn is_touch_id(id: u64) -> bool {
+    var i: u64 = 0
+    while i < touch_id_n {
+        if touch_ids[i as usize] == id {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Returns the first report id for `kind` (SCAN_*) or ID_NONE; touch_id(i) lists every touch data id.
+fn scan(desc: u64, len: u64, kind: u64) -> u64 {
+    walk(desc, len)
+    collect_touch_ids()
+    return pick(kind)
+}

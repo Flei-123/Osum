@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle for lib/bt/bredr.fi + bredrev.fi: Classic HCI command bytes and event parsing against fixed vectors.
+import std.rt
+import std.io
+import libc.octets
+import bt.hci
+import bt.bredr
+import bt.bredrev
+
+static mut out: [u8; 300] = [0; 300]
+static mut ev: [u8; 300] = [0; 300]
+static mut name: [u8; 32] = [0; 32]
+
+// Peer 11:22:33:44:55:66 in HCI wire order (least significant octet first).
+static mut addr: [u8; 6] = [0x66, 0x55, 0x44, 0x33, 0x22, 0x11]
+static mut key: [u8; 16] = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F]
+
+static mut v_create: [u8; 16] = [0x05, 0x04, 0x0D, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x18, 0xCC, 0x01, 0x00, 0x00, 0x00, 0x01]
+static mut v_disc: [u8; 6] = [0x06, 0x04, 0x03, 0x40, 0x00, 0x13]
+static mut v_accept: [u8; 10] = [0x09, 0x04, 0x07, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01]
+static mut v_iocap: [u8; 12] = [0x2B, 0x04, 0x09, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01, 0x00, 0x05]
+static mut v_confirm: [u8; 9] = [0x2C, 0x04, 0x06, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]
+static mut v_ssp: [u8; 4] = [0x56, 0x0C, 0x01, 0x01]
+static mut v_scan: [u8; 4] = [0x1A, 0x0C, 0x01, 0x03]
+static mut v_name_req: [u8; 13] = [0x19, 0x04, 0x0A, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0x01, 0x00, 0x00, 0x00]
+static mut v_encrypt: [u8; 6] = [0x13, 0x04, 0x03, 0x40, 0x00, 0x01]
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn po() -> u64 { return (&out[0]) as u64 }
+fn pe() -> u64 { return (&ev[0]) as u64 }
+fn pa() -> u64 { return (&addr[0]) as u64 }
+fn pk() -> u64 { return (&key[0]) as u64 }
+
+fn eq(a: u64, b: u64, n: u64) -> bool {
+    var i: u64 = 0
+    while i < n {
+        if octets.ld8(a, i) != octets.ld8(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn wire(v: u64, n: u64) -> bool {
+    return eq(po(), v, n)
+}
+
+// Event header + params; zero-fills the whole buffer first so stale bytes cannot satisfy a check.
+fn begin(code: u64, plen: u64) {
+    octets.zero(pe(), 300)
+    octets.st8(pe(), 0, code)
+    octets.st8(pe(), 1, plen)
+}
+
+fn put_addr(at: u64) {
+    octets.copy(pe() + at, pa(), 6)
+}
+
+fn commands() {
+    chk("create connection bytes", bredr.build_create_conn(po(), pa()) == 16 && wire((&v_create[0]) as u64, 16))
+    chk("disconnect bytes", bredr.build_disconnect(po(), 0xF040, bredr.REASON_REMOTE_USER_TERMINATED) == 6 && wire((&v_disc[0]) as u64, 6))
+    chk("accept connection bytes", bredr.build_accept_conn(po(), pa(), bredr.ROLE_PERIPHERAL) == 10 && wire((&v_accept[0]) as u64, 10))
+    chk("io capability reply bytes", bredr.build_io_cap_reply(po(), pa(), bredr.IO_DISPLAY_YESNO, bredr.AUTH_MITM_GENERAL_BONDING) == 12 && wire((&v_iocap[0]) as u64, 12))
+    chk("user confirm reply bytes", bredr.build_user_confirm_reply(po(), pa()) == 9 && wire((&v_confirm[0]) as u64, 9))
+    chk("write ssp mode bytes", bredr.build_write_ssp_mode(po(), true) == 4 && wire((&v_ssp[0]) as u64, 4))
+    chk("write scan enable bytes", bredr.build_write_scan_enable(po(), bredr.SCAN_INQUIRY | bredr.SCAN_PAGE) == 4 && wire((&v_scan[0]) as u64, 4))
+    chk("remote name request bytes", bredr.build_remote_name_req(po(), pa()) == 13 && wire((&v_name_req[0]) as u64, 13))
+    chk("set encryption bytes", bredr.build_set_encryption(po(), 0x40, true) == 6 && wire((&v_encrypt[0]) as u64, 6))
+    let n: u64 = bredr.build_link_key_reply(po(), pa(), pk())
+    chk("link key reply carries address then key", n == 25 && octets.ld16(po(), 0) == bredr.OP_LINK_KEY_REPLY && octets.ld8(po(), 2) == 22 && eq(po() + 3, pa(), 6) && eq(po() + 9, pk(), 16))
+    chk("link key negative reply is address only", bredr.build_link_key_neg_reply(po(), pa()) == 9 && octets.ld16(po(), 0) == bredr.OP_LINK_KEY_NEG_REPLY && octets.ld8(po(), 2) == 6)
+    chk("auth requested and reject use their opcodes", bredr.build_auth_requested(po(), 0x40) == 5 && octets.ld16(po(), 0) == bredr.OP_AUTH_REQUESTED && bredr.build_reject_conn(po(), pa(), 0x0F) == 10 && octets.ld16(po(), 0) == bredr.OP_REJECT_CONN)
+    chk("handle is masked to 12 bits", bredr.build_disconnect(po(), 0xFFFF, 0x13) == 6 && octets.ld16(po(), 3) == 0x0FFF)
+    chk("inquiry (shared with BLE scan path) still builds", hci.build_inquiry(po(), hci.GIAC_LAP, 5, 0) == 8)
+}
+
+fn connection_events() {
+    begin(bredrev.EV_CONN_COMPLETE, 11)
+    octets.st16(pe(), 3, 0x0040)
+    put_addr(5)
+    octets.st8(pe(), 11, bredrev.LINK_ACL)
+    chk("conn complete parses", bredrev.conn_complete_ok(pe(), 13) && bredrev.conn_complete_status(pe()) == 0 && bredrev.conn_complete_handle(pe()) == 0x40)
+    chk("conn complete address and link type", eq(bredrev.conn_complete_addr(pe()), pa(), 6) && bredrev.conn_complete_link_type(pe()) == bredrev.LINK_ACL)
+    chk("conn complete rejects truncated event", !bredrev.conn_complete_ok(pe(), 12) && !bredr_short(bredrev.EV_CONN_COMPLETE, 10))
+    chk("conn complete rejects other event code", !bredrev.conn_request_ok(pe(), 13))
+    begin(bredrev.EV_CONN_REQUEST, 10)
+    put_addr(2)
+    octets.st8(pe(), 8, 0x04)
+    octets.st8(pe(), 9, 0x04)
+    octets.st8(pe(), 10, 0x24)
+    octets.st8(pe(), 11, bredrev.LINK_ACL)
+    chk("conn request parses class of device", bredrev.conn_request_ok(pe(), 12) && bredrev.conn_request_cod(pe()) == 0x240404 && bredrev.conn_request_link_type(pe()) == 1)
+    chk("conn request address", eq(bredrev.conn_request_addr(pe()), pa(), 6))
+    begin(bredrev.EV_AUTH_COMPLETE, 3)
+    octets.st16(pe(), 3, 0x0041)
+    chk("auth complete parses", bredrev.auth_complete_ok(pe(), 5) && bredrev.auth_complete_status(pe()) == 0 && bredrev.auth_complete_handle(pe()) == 0x41)
+    begin(bredrev.EV_ENCRYPT_CHANGE, 4)
+    octets.st16(pe(), 3, 0x0041)
+    octets.st8(pe(), 5, 1)
+    chk("encryption change parses", bredrev.encrypt_change_ok(pe(), 6) && bredrev.encrypt_change_handle(pe()) == 0x41 && bredrev.encrypt_change_on(pe()))
+}
+
+fn bredr_short(code: u64, plen: u64) -> bool {
+    begin(code, plen)
+    return bredrev.conn_complete_ok(pe(), 2 + plen)
+}
+
+fn pairing_events() {
+    begin(bredrev.EV_LINK_KEY_REQUEST, 6)
+    put_addr(2)
+    chk("link key request carries the address", bredrev.addr_event_ok(pe(), 8, bredrev.EV_LINK_KEY_REQUEST) && eq(bredrev.event_addr(pe()), pa(), 6))
+    chk("link key request rejects a wrong code", !bredrev.addr_event_ok(pe(), 8, bredrev.EV_IO_CAP_REQUEST) && !bredrev.addr_event_ok(pe(), 7, bredrev.EV_LINK_KEY_REQUEST))
+    begin(bredrev.EV_LINK_KEY_NOTIFY, 23)
+    put_addr(2)
+    octets.copy(pe() + 8, pk(), 16)
+    octets.st8(pe(), 24, 5)
+    chk("link key notification key and type", bredrev.link_key_notify_ok(pe(), 25) && eq(bredrev.link_key_notify_key(pe()), pk(), 16) && bredrev.link_key_notify_type(pe()) == 5)
+    chk("link key notification rejects a 22 octet event", !bredrev.link_key_notify_ok(pe(), 24))
+    begin(bredrev.EV_LINK_KEY_NOTIFY, 22)
+    chk("link key notification rejects a header announcing 22 parameter octets", !bredrev.link_key_notify_ok(pe(), 24))
+    begin(bredrev.EV_IO_CAP_RESPONSE, 9)
+    put_addr(2)
+    octets.st8(pe(), 8, 1)
+    octets.st8(pe(), 10, 5)
+    chk("io capability response", bredrev.io_cap_response_ok(pe(), 11) && bredrev.io_cap_response_cap(pe()) == 1 && bredrev.io_cap_response_auth(pe()) == 5)
+    begin(bredrev.EV_USER_CONFIRM_REQUEST, 10)
+    put_addr(2)
+    octets.st32(pe(), 8, 123456)
+    chk("user confirmation request numeric value", bredrev.user_confirm_ok(pe(), 12) && bredrev.user_confirm_value(pe()) == 123456)
+    begin(bredrev.EV_SSP_COMPLETE, 7)
+    octets.st8(pe(), 2, 0x05)
+    chk("simple pairing complete status", bredrev.ssp_complete_ok(pe(), 9) && bredrev.ssp_complete_status(pe()) == 5)
+}
+
+fn remote_name() {
+    begin(bredrev.EV_REMOTE_NAME, 255)
+    put_addr(3)
+    octets.st8(pe(), 9, 0x48)
+    octets.st8(pe(), 10, 0x53)
+    chk("remote name parses", bredrev.remote_name_ok(pe(), 257) && bredrev.remote_name_status(pe()) == 0 && eq(bredrev.remote_name_addr(pe()), pa(), 6))
+    let n: u64 = bredrev.remote_name_text(pe(), (&name[0]) as u64, 32)
+    chk("remote name stops at NUL", n == 2 && name[0] == 0x48 && name[1] == 0x53 && name[2] == 0)
+    octets.zero(pe() + 9, 248)
+    var i: u64 = 0
+    while i < 248 {
+        octets.st8(pe(), 9 + i, 0x41)
+        i = i + 1
+    }
+    let m: u64 = bredrev.remote_name_text(pe(), (&name[0]) as u64, 8)
+    chk("remote name is clipped to the destination and terminated", m == 7 && name[6] == 0x41 && name[7] == 0)
+    begin(bredrev.EV_REMOTE_NAME, 5)
+    chk("remote name with short params is refused", !bredrev.remote_name_ok(pe(), 7) && bredrev.remote_name_text(pe(), (&name[0]) as u64, 32) == 0)
+}
+
+fn main() -> i32 {
+    commands()
+    connection_events()
+    pairing_events()
+    remote_name()
+    return 0
+}

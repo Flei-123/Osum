@@ -2,6 +2,11 @@
 
 import sys.fdscope
 import lib.kstate
+import lib.kstate.ksio
+import lib.kstate.ksnet
+import lib.kstate.ksplat
+import lib.kstate.ksproc
+import lib.modes.words_proc
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -25,6 +30,7 @@ import sys.systerm
 import sys.usockpoll
 import sys.sysfd
 import gfx.drm.drmread
+import drv.video.v4l2.v4l2dev
 import gfx.drm.drmsync
 
 export {
@@ -88,6 +94,9 @@ fn poll_of(state: u64, me: u64, of: u64) -> u64 {
     }
     if kind == file.K_DRM {
         return drmread.poll_bits(state, of)
+    }
+    if kind == file.K_V4L {
+        return v4l2dev.poll_bits(state)
     }
     if kind == file.K_SYNC {
         if drmsync.ready(file.open_ino(state, of), 0) {
@@ -201,7 +210,7 @@ fn do_poll(state: u64, me: u64, fds: u64, nfds: u64, tmo: u64) -> u64 {
     if !forever && tmo != 0 {
         ticks = (tmo + 9) / 10 + 1
     }
-    let deadline: u64 = kstate.get(state, kstate.TICKS) + ticks
+    let deadline: u64 = kstate.get(state, ksproc.TICKS) + ticks
     var fine: u64 = 0
     if !forever && tmo != 0 {
         fine = hrt.deadline_after(state, tmo * 1000000)
@@ -270,7 +279,7 @@ fn aio_ensure(state: u64) -> bool {
         return true
     }
     async.init(state)
-    if kstate.mode_on(state, kstate.M_NOAWORK) {
+    if kstate.mode_on(state, words_proc.M_NOAWORK) {
         async.set_ready(state, 1)
         return true
     }
@@ -303,7 +312,7 @@ fn aio_submit(state: u64, me: u64, op: u64, fd: u64, buf: u64,
     }
     // 1. Rueckstau.
     if async.live_for(state, me) >= async.CQ_CAP {
-        kstate.add(state, kstate.A_FULL, 1)
+        kstate.add(state, ksplat.A_FULL, 1)
         return sysuser.neg(errno.E_AGAIN)
     }
     var token: u64 = handle.TOKEN_NONE
@@ -311,19 +320,19 @@ fn aio_submit(state: u64, me: u64, op: u64, fd: u64, buf: u64,
     if op == async.OP_OPEN {
         let slot: u64 = async.free_index(state)
         if slot >= async.MAX_AIO {
-            kstate.add(state, kstate.A_FULL, 1)
+            kstate.add(state, ksplat.A_FULL, 1)
             return sysuser.neg(errno.E_AGAIN)
         }
-        let target: u64 = state + kstate.APATH_OFF + slot * kstate.APATH_STRIDE
+        let target: u64 = state + ksnet.APATH_OFF + slot * ksnet.APATH_STRIDE
         let n: u64 = sysuser.fetch_path(state, me, buf, target,
-            kstate.APATH_STRIDE - 1)
+            ksnet.APATH_STRIDE - 1)
         if errno.is_error(n) {
             return n
         }
         if n == 0 {
             return sysuser.neg(errno.E_NOENT)
         }
-        if n >= kstate.APATH_STRIDE - 1 {
+        if n >= ksnet.APATH_STRIDE - 1 {
             return sysuser.neg(errno.E_NAMETOOLONG)
         }
         let id: u64 = async.claim_at(state, slot, me,
@@ -364,7 +373,7 @@ fn aio_submit(state: u64, me: u64, op: u64, fd: u64, buf: u64,
 }
 
 fn aio_kick(state: u64, me: u64, id: u64) -> u64 {
-    if kstate.mode_on(state, kstate.M_NOAWORK) {
+    if kstate.mode_on(state, words_proc.M_NOAWORK) {
         let i: u64 = async.find(state, id)
         if i < async.MAX_AIO {
             if async.take_one(state, i) {
@@ -402,8 +411,8 @@ fn aio_wait(state: u64, me: u64, out: u64, max: u64, tmo: u64,
     if !forever && tmo != 0 {
         ticks = (tmo + 9) / 10 + 1
     }
-    let deadline: u64 = kstate.get(state, kstate.TICKS) + ticks
-    let scratch: u64 = state + kstate.ASC_OFF + 512
+    let deadline: u64 = kstate.get(state, ksproc.TICKS) + ticks
+    let scratch: u64 = state + ksio.ASC_OFF + 512
     var got: u64 = 0
     var going: bool = true
     while going {
@@ -437,11 +446,11 @@ fn aio_wait(state: u64, me: u64, out: u64, max: u64, tmo: u64,
             return got
         }
         if !forever {
-            if kstate.get(state, kstate.TICKS) >= deadline {
+            if kstate.get(state, ksproc.TICKS) >= deadline {
                 if got != 0 {
                     return got
                 }
-                kstate.add(state, kstate.A_TIMEOUTS, 1)
+                kstate.add(state, ksplat.A_TIMEOUTS, 1)
                 return sysuser.neg(errno.E_TIMEDOUT)
             }
         }
@@ -460,7 +469,7 @@ fn aio_cancel(state: u64, me: u64, id: u64) -> u64 {
         return sysuser.neg(errno.E_BADF)
     }
     if async.owner_of(state, i) != me {
-        kstate.add(state, kstate.A_DENIED, 1)
+        kstate.add(state, ksplat.A_DENIED, 1)
         return sysuser.neg(errno.E_PERM)
     }
     let wie: u64 = async.mark_cancel(state, me, i)
@@ -520,28 +529,28 @@ fn aio_info(state: u64, me: u64, was: u64, arg: u64) -> u64 {
         return async.held(state)
     }
     if was == 21 {
-        return kstate.get(state, kstate.A_ABANDONED)
+        return kstate.get(state, ksplat.A_ABANDONED)
     }
     if was == 22 {
-        return kstate.get(state, kstate.A_POSTED)
+        return kstate.get(state, ksplat.A_POSTED)
     }
     if was == 23 {
-        return kstate.get(state, kstate.A_STALED)
+        return kstate.get(state, ksplat.A_STALED)
     }
     if was == 24 {
-        return kstate.get(state, kstate.A_FULL)
+        return kstate.get(state, ksplat.A_FULL)
     }
     if was == 25 {
-        return kstate.get(state, kstate.A_COMPLETED)
+        return kstate.get(state, ksplat.A_COMPLETED)
     }
     if was == 26 {
-        return kstate.get(state, kstate.A_TIMEOUTS)
+        return kstate.get(state, ksplat.A_TIMEOUTS)
     }
     if was == 27 {
-        return kstate.get(state, kstate.A_DENIED)
+        return kstate.get(state, ksplat.A_DENIED)
     }
     if was == 28 {
-        return kstate.get(state, kstate.A_CANCELLED)
+        return kstate.get(state, ksplat.A_CANCELLED)
     }
     return sysuser.neg(errno.E_INVAL)
 }
@@ -557,7 +566,7 @@ fn aio_exec(state: u64, i: u64) -> u64 {
     if pid == 0 {
         return sysuser.neg(errno.E_CANCELED)
     }
-    if task >= kstate.MAX_TASKS {
+    if task >= ksproc.MAX_TASKS {
         return sysuser.neg(errno.E_CANCELED)
     }
     if taskslot.tget(state, task, taskconst.T_PID) != pid {
@@ -573,19 +582,19 @@ fn aio_exec(state: u64, i: u64) -> u64 {
     if op == async.OP_OPEN {
         async.lock_take(state, sched.current(state))
         let name: u64 = sysuser.nameb(state)
-        let n: u64 = sysuser.kcopy_word(name, state + kstate.APATH_OFF
-            + i * kstate.APATH_STRIDE, kstate.APATH_STRIDE)
+        let n: u64 = sysuser.kcopy_word(name, state + ksnet.APATH_OFF
+            + i * ksnet.APATH_STRIDE, ksnet.APATH_STRIDE)
         let r: u64 = sysfd.open_named(state, task, name, n - 1, len, 0)
         async.lock_give(state)
         return r
     }
     var of: u64 = file.MAX_OPEN
-    if kstate.mode_on(state, kstate.M_NOAGEN) {
+    if kstate.mode_on(state, words_proc.M_NOAGEN) {
         of = sysuser.of_of(state, task, fd)
     } else {
         let got: u64 = handle.req_object(state, async.token_of(state, i))
         if handle.is_err(got) {
-            kstate.add(state, kstate.A_STALED, 1)
+            kstate.add(state, ksplat.A_STALED, 1)
             return aio_errno(got)
         }
         of = got
@@ -720,7 +729,7 @@ fn do_select(state: u64, me: u64, nfds: u64, rp: u64, wp: u64, ep: u64, tp: u64,
             }
         }
     }
-    let deadline: u64 = kstate.get(state, kstate.TICKS) + ticks
+    let deadline: u64 = kstate.get(state, ksproc.TICKS) + ticks
     var inr: [u64; 16] = [0 as u64; 16]
     var inw: [u64; 16] = [0 as u64; 16]
     var k: u64 = 0
@@ -762,7 +771,7 @@ fn do_select(state: u64, me: u64, nfds: u64, rp: u64, wp: u64, ep: u64, tp: u64,
             fd = fd + 1
         }
         var expired: bool = false
-        if !forever && kstate.get(state, kstate.TICKS) >= deadline {
+        if !forever && kstate.get(state, ksproc.TICKS) >= deadline {
             expired = true
         }
         if ready != 0 || expired {
@@ -873,7 +882,7 @@ fn ev_poll(state: u64, me: u64, of: u64, kind: u64) -> u64 {
         return evfd.efd_poll(state, of)
     }
     if kind == file.K_TIMER {
-        if evfd.tfd_unread(state, of, kstate.get(state, kstate.TICKS)) != 0 {
+        if evfd.tfd_unread(state, of, kstate.get(state, ksproc.TICKS)) != 0 {
             return POLLIN
         }
         return 0
@@ -1044,7 +1053,7 @@ fn do_epoll_wait(state: u64, me: u64, epfd: u64, out: u64, maxev: u64, tmo: u64)
         // same rounding as poll: never earlier than asked, one extra tick for the tick we are in
         ticks = (t + 9) / 10 + 1
     }
-    let deadline: u64 = kstate.get(state, kstate.TICKS) + ticks
+    let deadline: u64 = kstate.get(state, ksproc.TICKS) + ticks
     var fine: u64 = 0
     if !forever && t != 0 {
         fine = hrt.deadline_after(state, t * 1000000)
@@ -1135,7 +1144,7 @@ fn do_timerfd_settime(state: u64, me: u64, fd: u64, flags: u64, newp: u64, oldp:
     if insec >= 1000000000 || vnsec >= 1000000000 || isec >= 0x8000000000000000 || vsec >= 0x8000000000000000 {
         return sysuser.neg(errno.E_INVAL)
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if oldp != 0 {
         if !procfault.user_ok(state, me, oldp, 32) {
             return sysuser.neg(errno.E_FAULT)
@@ -1170,7 +1179,7 @@ fn do_timerfd_gettime(state: u64, me: u64, fd: u64, curp: u64) -> u64 {
     if !procfault.user_ok(state, me, curp, 32) {
         return sysuser.neg(errno.E_FAULT)
     }
-    let now: u64 = kstate.get(state, kstate.TICKS)
+    let now: u64 = kstate.get(state, ksproc.TICKS)
     if !ev_put_ts(state, me, curp, evfd.tfd_interval(state, of))
         || !ev_put_ts(state, me, curp + 16, evfd.tfd_left(state, of, now)) {
         return sysuser.neg(errno.E_FAULT)

@@ -6,6 +6,7 @@
 # and touchpad reports reaching hidin (counted in /proc/inputdiag), the compact `input:` boot lines.
 # DOES NOT MEASURE: the LPSS UART clock, 4 Mbaud polling, the real EC.
 # NEGATIVE CONTROLS: mute EC (no answers), corrupted event CRC (all events dropped), boot word `nosam`.
+# HIDDEN UART: tools/sam/hidden.sh (SAM_ONLY=hidden runs only that part).
 #
 # Usage: bash tools/sam/run.sh
 set -uo pipefail
@@ -25,7 +26,7 @@ trap 'kill $(jobs -p) 2>/dev/null; rm -rf "$D"' EXIT
 finish() { [ -n "${SAM_KEEP:-}" ] && cp "$D"/*.klar "$SAM_KEEP"/ 2>/dev/null; echo "SAM: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 
 echo "== 1. build =="
-PROGS="sh cat echo sleep"
+PROGS="sh cat echo sleep powerd"
 mkdir -p "$D/bin"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; finish; }
 if [ -n "${SAM_KERNEL:-}" ]; then
@@ -35,9 +36,15 @@ else
     ./tools/build-kernel.sh "$D/k0.img" --stufe 0 > "$D/k.txt" 2>&1 && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.txt"; finish; }
 fi
 cat > "$D/s.sh" <<'EOS'
-sleep 6
+sleep 10
 echo ==DIAG==
 cat /proc/inputdiag
+echo ==POWER==
+powerd status
+echo ==BAT==
+cat /proc/battery
+echo ==DRV==
+cat /proc/drivers
 echo ==END==
 EOS
 bash tools/mkfsfi/mkfs.sh build "$D/d.img" 20000 /lib/ \
@@ -73,9 +80,19 @@ field() { sed -n "s/.*$2=\([0-9a-fx]*\).*/\1/p" "$1" | head -1; }
 diagline() { sed -n '/==DIAG==/,/==END==/p' "$D/$1.klar" | grep "^$2" | head -1; }
 
 echo "== 2. fake EC, driver up =="
-runvm ok ok "samsim"
+runvm ok ok "samsim" &
+runvm latetouch latetouch "samsim" &
+runvm ptp ptp "samsim" &
+if [ -z "${SAM_ONLY:-}" ]; then
+    runvm mute mute "samsim" &
+    runvm badev badevents "samsim" &
+    runvm nobat nobat "samsim" &
+    runvm nosam ok "samsim nosam" &
+fi
+wait
 has "$D/ok.klar" "sam: sam.state 6" "link up and devices set up (state 6)"
 has "$D/ok.klar" "sam: sam.fw 0x00030007" "firmware version from the EC"
+has "$D/ok.klar" "disp=1" "display-on acknowledged by the EC"
 has "$D/ok.klar" "slot=" "device lines present"
 has "$D/ok.klar" "input: ps2 present=" "boot line input: ps2"
 has "$D/ok.klar" "input: sam state=6 present=1" "boot line input: sam up"
@@ -90,17 +107,50 @@ echo "  INFO  $HID"
 [ "${KEYS:-0}" -ge 3 ] && ok "keyboard events reach hidin (keys=$KEYS)" || bad "keyboard events: keys=${KEYS:-none}"
 [ "${MOVES:-0}" -ge 3 ] && ok "touchpad reports reach hidin (moves=$MOVES)" || bad "touchpad reports: moves=${MOVES:-none}"
 
+DEVLINE=$(diagline ok "sam.dev.3")
+echo "  INFO  $DEVLINE"
+case "$DEVLINE" in *"state=1"*"retry=0"*) ok "inputdiag: touchpad device line state=1 without retries";; *) bad "touchpad device line: $DEVLINE";; esac
+LATELINE=$(diagline latetouch "sam.dev.3")
+echo "  INFO  $LATELINE"
+case "$LATELINE" in *"state=1"*"retry=1"*|*"state=1"*"retry=2"*) ok "touchpad that answers late is set up by the retry";; *) bad "late touchpad: $LATELINE";; esac
+PTPLINE=$(diagline ptp "sam.dev.3")
+echo "  INFO  $PTPLINE"
+case "$PTPLINE" in *"state=1"*"parse=0"*"retry=0"*) ok "PTP descriptor with five finger collections parses (more than 64 fields)";; *) bad "PTP touchpad line: $PTPLINE";; esac
+PTPHID=$(diagline ptp "hid keys")
+echo "  INFO  $PTPHID"
+PTPTOUCH=$(echo "$PTPHID" | sed -n 's/.*touches=\([0-9]*\).*/\1/p')
+[ "${PTPTOUCH:-0}" -ge 3 ] && ok "PTP contact reports reach the pad path (touches=$PTPTOUCH)" || bad "PTP reports: $PTPHID"
+BATUPD=$(echo "$SAMLINE" | sed -n 's/.*bupd=\([0-9]*\).*/\1/p')
+[ "${BATUPD:-0}" -ge 1 ] && ok "battery published (updates=$BATUPD)" || bad "battery updates=${BATUPD:-none}"
+case "$SAMLINE" in *" bat=1 "*) ok "battery present flag";; *) bad "battery flag: $SAMLINE";; esac
+POWERLINE=$(sed -n '/==POWER==/,/==END==/p' "$D/ok.klar" | grep "pct=" | head -1)
+echo "  INFO  $POWERLINE"
+case "$POWERLINE" in *"pct=75"*) ok "powerd status shows 75 % from SAM battery";; *) bad "powerd status: $POWERLINE";; esac
+BATLINE=$(sed -n '/==BAT==/,/==DRV==/p' "$D/ok.klar" | grep "present=" | head -1)
+echo "  INFO  $BATLINE"
+case "$BATLINE" in *"present=1 valid=1 percent=75 state=1 full=40000 rem=30000 bif=1 bst=1"*"source=sam"*) ok "/proc/battery reports SAM battery (75 %, source=sam)";; *) bad "/proc/battery: $BATLINE";; esac
+
+has "$D/ok.klar" "drv=sam-uart src=builtin bind=bound" "/proc/drivers: SAM UART bound to sam-uart"
+
+[ "${SAM_ONLY:-}" = hidden ] && { . tools/sam/hidden.sh; finish; }
 [ -n "${SAM_ONLY:-}" ] && finish
 echo "== 3. negative controls =="
-runvm mute mute "samsim"
 has "$D/mute.klar" "sam: sam.state 4" "control mute EC: state 4 (no EC)"
 hasnot "$D/mute.klar" "input: sam state=6" "control mute EC: not up"
-runvm badev badevents "samsim"
+has "$D/mute.klar" "drv=sam-uart src=builtin bind=failed" "control mute EC: /proc/drivers shows sam-uart failed"
 has "$D/badev.klar" "sam: sam.state 6" "control corrupt events: link and setup still fine"
 HID2=$(diagline badev "hid keys")
 K2=$(echo "$HID2" | sed -n 's/.*keys=\([0-9]*\).*/\1/p')
 [ "${K2:-1}" -eq 0 ] && ok "control corrupt events: keys=0" || bad "control corrupt events: keys=${K2:-none}"
-runvm nosam ok "samsim nosam"
+has "$D/nobat.klar" "sam: sam.state 6" "control no battery: link and setup fine"
+BN=$(sed -n '/==POWER==/,/==END==/p' "$D/nobat.klar" | grep "pct=" | head -1)
+case "$BN" in *"pct=75"*) bad "control no battery: pct shown: $BN";; *) ok "control no battery: no percentage";; esac
+BATNB=$(sed -n '/==BAT==/,/==DRV==/p' "$D/nobat.klar" | grep "present=" | head -1)
+case "$BATNB" in *"present=0 valid=0"*) ok "control no battery: /proc/battery shows present=0";; *) bad "control no battery /proc/battery: $BATNB";; esac
 has "$D/nosam.klar" "sam: sam.state 2" "control nosam: disabled (state 2)"
 hasnot "$D/nosam.klar" "sam.fw 0x00030007" "control nosam: EC never asked"
+hasnot "$D/nosam.klar" "drv=sam-uart" "control nosam: no sam-uart row bound"
+BATNS=$(sed -n '/==BAT==/,/==DRV==/p' "$D/nosam.klar" | grep "present=" | head -1)
+case "$BATNS" in *"present=0 valid=0"*) ok "control nosam: /proc/battery shows present=0";; *) bad "control nosam /proc/battery: $BATNS";; esac
+. tools/sam/hidden.sh
 finish

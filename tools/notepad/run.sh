@@ -15,8 +15,8 @@ bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 use_scale() {
     SCALE=$1
     case "$SCALE" in
-        1) LIST0=180,518; LIST1=180,546; EDITOR=540,700; TERM=50,700 ;;
-        2) LIST0=360,613; LIST1=360,669; EDITOR=1000,800; TERM=100,700 ;;
+        1) LIST0=180,518; LIST1=180,546; EDITOR=540,700; TERM=90,700 ;;
+        2) LIST0=360,613; LIST1=360,669; EDITOR=1000,800; TERM=90,700 ;;
         *) echo "NOTEPAD: unsupported scale $SCALE"; exit 2 ;;
     esac
     sed -e "s/@LIST0@/$LIST0/" -e "s/@LIST1@/$LIST1/" -e "s/@EDITOR@/$EDITOR/" -e "s/@TERM@/$TERM/" \
@@ -25,9 +25,11 @@ use_scale() {
 
 guest() {
     local tree=$1 out=$2
+    : > "$OUT/termdump.flag"
     ( cd "$tree" && firnenv_prepare_old_tree . >/dev/null 2>&1
       DESIGNREBUILD=1 DESIGNBUILD="$out.build" bash tools/design/eh6.sh "$out" res=1920x1080 accel=kvm \
-        mode="$MODE" uiscale="$SCALE" lang=en drehbuch="$OUT/script.txt" moreprogs="dialogd notepad" ) > "$out.log" 2>&1
+        mode="$MODE" uiscale="$SCALE" lang=en extra="wigapp=/bin/notepad" drehbuch="$OUT/script.txt" moreprogs="dialogd notepad term" \
+        "xfile=/etc/termdump=$OUT/termdump.flag" ) > "$out.log" 2>&1
     rm -rf "$out.build"
     [ -s "$out/serial.txt" ] && grep -aq "notepad: ready" "$out/serial.txt"
 }

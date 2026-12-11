@@ -1,0 +1,1081 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import touchev.alps
+import drv.hid.amdgpio
+import acpi.aml
+import arch.arch
+import drv.hid.corpusrun
+import drv.hid.evring
+import drv.hid.hidalps
+import drv.hid.hidin
+import drv.hid.hidtdiag
+import drv.hid.hidmode
+import drv.hid.hidrep
+import drv.hid.hidtest
+import drv.hid.i2camd
+import touchev.inmode
+import drv.hid.inputclass
+import drv.hid.inreg
+import lib.kstate
+import lib.kstate.ksproc
+import touchev.quirk
+import serial
+import drv.hid.simalps
+import sched.time
+import lib.modes.words_hid
+import lib.modes.words_input
+import drv.hid.i2chid.i2chid_aml
+import drv.hid.i2chid.i2chid_base
+import drv.hid.i2chid.i2chid_scan
+import drv.hid.i2chid.i2chid_diag
+import drv.hid.i2chid.i2chid_simwacom
+import drv.hid.i2chid.i2chid_simgest
+
+const HDESC_DEFAULT: u64 = 0x0001
+
+const HDESC_OLD: u64 = 0x0020
+
+const S_READY: u64 = 0x30
+
+const S_REPORTS: u64 = 0x48
+
+const S_HDREG: u64 = 0x50
+
+const DV_HREG: u64 = 2
+
+const DV_MAXIN: u64 = 4
+
+const DV_NEXT: u64 = 9
+
+const DV_BACK: u64 = 10
+
+const DV_INREG: u64 = 13
+
+const DV_CMDREG: u64 = 14
+
+const POLL_FAST_MS: u64 = 8
+
+const POLL_BACK_MAX: u64 = 500
+
+const LOST_FAILS: u64 = 40
+
+fn dw_xfer(state: u64, wp: u64, wlen: u64, rp: u64, rlen: u64) -> u64 {
+    let mm: u64 = i2chid_aml.g(state, i2chid_base.S_MMIO)
+    let unused: u64 = i2chid_scan.r32(state, mm, i2chid_base.IC_CLR_INTR)
+    var i: u64 = 0
+    while i < wlen {
+        var cmd: u64 = kstate.get8(wp + i)
+        if i == 0 {
+            cmd = cmd | i2chid_base.CMD_RESTART
+        }
+        if rlen == 0 && i + 1 == wlen {
+            cmd = cmd | i2chid_base.CMD_STOP
+        }
+        if !i2chid_scan.wait_space(state, mm) {
+            return 0
+        }
+        i2chid_scan.w32(state, mm, i2chid_base.IC_DATA_CMD, cmd)
+        i = i + 1
+    }
+    var got: u64 = 0
+    var sent: u64 = 0
+    while got < rlen {
+        if sent < rlen && i2chid_scan.wait_space(state, mm) {
+            var c: u64 = i2chid_base.CMD_READ
+            if sent == 0 {
+                c = c | i2chid_base.CMD_RESTART
+            }
+            if sent + 1 == rlen {
+                c = c | i2chid_base.CMD_STOP
+            }
+            i2chid_scan.w32(state, mm, i2chid_base.IC_DATA_CMD, c)
+            sent = sent + 1
+        }
+        if i2chid_scan.take_abort(state, mm) {
+            return 0
+        }
+        var w: u64 = 0
+        while w < 20000 && i2chid_scan.r32(state, mm, i2chid_base.IC_RXFLR) == 0 && (i2chid_scan.r32(state, mm, i2chid_base.IC_RAW_INTR) & i2chid_base.STAT_TX_ABRT) == 0 {
+            w = w + 1
+        }
+        if i2chid_scan.r32(state, mm, i2chid_base.IC_RXFLR) == 0 {
+            if !i2chid_scan.take_abort(state, mm) {
+                i2chid_scan.note_timeout(state, mm)
+            }
+            return 0
+        }
+        kstate.set8(rp + got, (i2chid_scan.r32(state, mm, i2chid_base.IC_DATA_CMD) & 0xFF) as u8)
+        got = got + 1
+    }
+    if i2chid_scan.take_abort(state, mm) {
+        return 0
+    }
+    return got
+}
+
+fn reg_read(state: u64, reg: u64, dst: u64, n: u64) -> u64 {
+    var w: [u8; 2] = [0 as u8; 2]
+    w[0] = (reg & 0xFF) as u8
+    w[1] = ((reg >> 8) & 0xFF) as u8
+    return dw_xfer(state, (&w[0]) as u64, 2, dst, n)
+}
+
+fn versuche(state: u64, c: u64, adr: u64, reg: u64) -> bool {
+    let j: u64 = i2chid_aml.ndev()
+    if j >= hidrep.I2C_DEV_MAX {
+        return i2chid_diag.failed(c, adr, i2chid_diag.ST_SLOT_FULL)
+    }
+    let slot: u64 = hidrep.I2C_DEV_FIRST + j
+    i2chid_aml.select_ctrl(state, c)
+    i2chid_aml.cts(c, i2chid_base.CT_PROBES, i2chid_aml.ctg(c, i2chid_base.CT_PROBES) + 1)
+    i2chid_scan.dw_setup(state, adr)
+    let p: u64 = i2chid_aml.buf(state)
+    if reg_read(state, reg, p, 30) != 30 {
+        return i2chid_diag.failed(c, adr, i2chid_diag.ST_HDESC_READ)
+    }
+    if !i2chid_aml.hid_desc(state, p, 30) {
+        i2chid_diag.note_hdesc(c, reg, p)
+        return i2chid_diag.failed(c, adr, i2chid_diag.ST_HDESC_PARSE)
+    }
+    power_on_reset(state, c)
+    let rdlen: u64 = i2chid_aml.g(state, i2chid_base.H_RDLEN)
+    let dst: u64 = hidrep.raw_of(state, slot)
+    if reg_read(state, i2chid_aml.g(state, i2chid_base.H_RDREG), dst, rdlen) != rdlen {
+        return i2chid_diag.failed(c, adr, i2chid_diag.ST_REPORT_READ)
+    }
+    if hidrep.parse(state, slot, dst, rdlen) != hidrep.E_OK {
+        return i2chid_diag.failed(c, adr, i2chid_diag.ST_REPORT_PARSE)
+    }
+    i2chid_diag.note_fail(c, adr, i2chid_diag.ST_NONE)
+    i2chid_aml.dvs(j, i2chid_base.DV_CTRL, c)
+    i2chid_aml.dvs(j, i2chid_base.DV_ADR, adr)
+    i2chid_aml.dvs(j, DV_HREG, reg)
+    i2chid_aml.dvs(j, i2chid_base.DV_RDLEN, rdlen)
+    i2chid_aml.dvs(j, DV_MAXIN, i2chid_aml.g(state, i2chid_base.H_MAXIN))
+    i2chid_aml.dvs(j, i2chid_base.DV_VID, i2chid_aml.g(state, i2chid_base.H_VID))
+    i2chid_aml.dvs(j, i2chid_base.DV_PID, i2chid_aml.g(state, i2chid_base.H_PID))
+    i2chid_aml.dvs(j, DV_INREG, i2chid_aml.g(state, i2chid_base.H_INREG))
+    i2chid_aml.dvs(j, DV_CMDREG, i2chid_aml.g(state, i2chid_base.H_CMDREG))
+    i2chid_aml.dvs(j, i2chid_base.DV_KIND, hidrep.kind(state, slot))
+    i2chid_aml.dvs(j, i2chid_base.DV_STATE, 1)
+    i2chid_aml.dvs(j, i2chid_base.DV_FAILS, 0)
+    i2chid_aml.dvs(j, DV_BACK, POLL_FAST_MS)
+    i2chid_aml.dvs(j, DV_NEXT, 0)
+    i2chid_aml.ts(i2chid_base.X_NDEV, j + 1)
+    i2chid_aml.s(state, S_READY, 1)
+    i2chid_aml.s(state, S_HDREG, reg)
+    hidrep.say(state, slot)
+    let _q: u64 = inreg.register(slot, quirk.B_I2C, i2chid_aml.g(state, i2chid_base.H_VID), i2chid_aml.g(state, i2chid_base.H_PID))
+    set_modes(state, slot)
+    return true
+}
+
+const ALPS_FAIL: u64 = 0x100
+
+const ALPS_READ_TRIES: u64 = 3
+
+const ALPS_REPLY_LEN: u64 = 10
+
+fn alps_read(state: u64, slot: u64, addr: u64) -> u64 {
+    var pay: [u8; 8] = [0 as u8; 8]
+    var frame: [u8; 24] = [0 as u8; 24]
+    var reply: [u8; 16] = [0 as u8; 16]
+    let plen: u64 = alps.read_payload((&pay[0]) as u64, addr)
+    let flen: u64 = inmode.i2c_set_report(i2chid_aml.g(state, i2chid_base.H_CMDREG), i2chid_aml.g(state, i2chid_base.H_DATAREG), alps.RID_FEATURE,
+        (&pay[0]) as u64, plen, (&frame[0]) as u64)
+    let glen: u64 = inmode.i2c_get_report(i2chid_aml.g(state, i2chid_base.H_CMDREG), i2chid_aml.g(state, i2chid_base.H_DATAREG), alps.RID_FEATURE, (&frame[0]) as u64 + flen)
+    var t: u64 = 0
+    while t < ALPS_READ_TRIES {
+        let aborts: u64 = i2chid_aml.g(state, i2chid_base.S_ABORTS)
+        let _w: u64 = dw_xfer(state, (&frame[0]) as u64, flen, 0, 0)
+        if i2chid_aml.g(state, i2chid_base.S_ABORTS) == aborts
+            && dw_xfer(state, (&frame[0]) as u64 + flen, glen, (&reply[0]) as u64, ALPS_REPLY_LEN) == ALPS_REPLY_LEN {
+            return alps.reply_value((&reply[0]) as u64)
+        }
+        t = t + 1
+    }
+    return ALPS_FAIL
+}
+
+fn alps_write(state: u64, slot: u64, addr: u64, val: u64) -> bool {
+    var pay: [u8; 8] = [0 as u8; 8]
+    var frame: [u8; 24] = [0 as u8; 24]
+    let plen: u64 = alps.write_payload((&pay[0]) as u64, addr, val)
+    let flen: u64 = inmode.i2c_set_report(i2chid_aml.g(state, i2chid_base.H_CMDREG), i2chid_aml.g(state, i2chid_base.H_DATAREG), alps.RID_FEATURE,
+        (&pay[0]) as u64, plen, (&frame[0]) as u64)
+    let aborts: u64 = i2chid_aml.g(state, i2chid_base.S_ABORTS)
+    let _w: u64 = dw_xfer(state, (&frame[0]) as u64, flen, 0, 0)
+    return i2chid_aml.g(state, i2chid_base.S_ABORTS) == aborts
+}
+
+fn alps_enable(state: u64, slot: u64) {
+    var s_fail: [u8; 28] = "i2chid: alps u1 init failed\0"
+    var s_ok: [u8; 17] = "i2chid: alps u1 \0"
+    let nx: u64 = alps_read(state, slot, alps.ADDR_SENS_X)
+    let ny: u64 = alps_read(state, slot, alps.ADDR_SENS_Y)
+    let res: u64 = alps_read(state, slot, alps.ADDR_RESOLUTION)
+    let ctrl: u64 = alps_read(state, slot, alps.ADDR_DEV_CTRL)
+    if nx == ALPS_FAIL || ny == ALPS_FAIL || res == ALPS_FAIL || ctrl == ALPS_FAIL {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    let xmax: u64 = alps.max_for(res, nx)
+    let ymax: u64 = alps.max_for(res, ny)
+    let mode: u64 = (ctrl & (255 - alps.CTRL_DISABLE)) | alps.CTRL_TP_ABS
+    if !alps_write(state, slot, alps.ADDR_DEV_CTRL, mode)
+        || (alps_read(state, slot, alps.ADDR_DEV_CTRL) & alps.CTRL_TP_ABS) == 0
+        || !hidalps.enable(slot, xmax, ymax) {
+        serial.puts((&s_fail[0]) as u64)
+        serial.nl()
+        return
+    }
+    serial.puts((&s_ok[0]) as u64)
+    serial.dec(xmax)
+    serial.put(120 as u8)
+    serial.dec(ymax)
+    serial.nl()
+}
+
+fn set_modes(state: u64, slot: u64) {
+    if inreg.quirk_of(slot, quirk.Q_ALPS_U1) {
+        alps_enable(state, slot)
+        return
+    }
+    if (hidrep.kind(state, slot) & (hidrep.K_PAD | hidrep.K_TOUCH)) == 0 {
+        return
+    }
+    var pay: [u8; 64] = [0 as u8; 64]
+    var frame: [u8; 80] = [0 as u8; 80]
+    let n: u64 = hidmode.plan(state, slot)
+    var i: u64 = 0
+    while i < n {
+        let plen: u64 = hidmode.build(state, slot, i, (&pay[0]) as u64)
+        if plen > 0 {
+            let flen: u64 = inmode.i2c_set_report(i2chid_aml.g(state, i2chid_base.H_CMDREG), i2chid_aml.g(state, i2chid_base.H_DATAREG), hidmode.rid_at(i),
+                (&pay[0]) as u64, plen, (&frame[0]) as u64)
+            let _x: u64 = dw_xfer(state, (&frame[0]) as u64, flen, 0, 0)
+        }
+        i = i + 1
+    }
+}
+
+fn poll_dev(state: u64, j: u64) {
+    let c: u64 = i2chid_aml.dvg(j, i2chid_base.DV_CTRL)
+    let adr: u64 = i2chid_aml.dvg(j, i2chid_base.DV_ADR)
+    if i2chid_aml.dvg(j, i2chid_base.DV_STATE) == 0 || i2chid_aml.ctg(c, i2chid_base.CT_STATE) != 0 {
+        return
+    }
+    let max: u64 = i2chid_aml.dvg(j, DV_MAXIN)
+    if max < 2 || max > 1024 {
+        return
+    }
+    if i2chid_aml.tg(i2chid_base.X_CUR_C) != c || i2chid_aml.tg(i2chid_base.X_CUR_A) != adr {
+        i2chid_aml.select_ctrl(state, c)
+        i2chid_scan.dw_setup(state, adr)
+    }
+    let now: u64 = time.mono_ns(state) / 1000000
+    if !amdgpio.should_read(c, adr, now) {
+        i2chid_aml.dvs(j, DV_NEXT, now + POLL_FAST_MS)
+        return
+    }
+    amdgpio.note_read(c, adr, now)
+    let p: u64 = i2chid_aml.buf(state)
+    if dw_xfer(state, 0, 0, p, max) < 2 {
+        i2chid_aml.ts(i2chid_base.X_CUR_A, 0xFFFF)
+        i2chid_aml.s(state, S_FAILS, i2chid_aml.g(state, S_FAILS) + 1)
+        i2chid_aml.dvs(j, i2chid_base.DV_FAILS, i2chid_aml.dvg(j, i2chid_base.DV_FAILS) + 1)
+        var b: u64 = i2chid_aml.dvg(j, DV_BACK) * 2
+        if b > POLL_BACK_MAX {
+            b = POLL_BACK_MAX
+        }
+        i2chid_aml.dvs(j, DV_BACK, b)
+        i2chid_aml.dvs(j, DV_NEXT, now + b)
+        if i2chid_aml.dvg(j, i2chid_base.DV_FAILS) == LOST_FAILS {
+            var s_gu: [u8; 25] = "i2chid: input lost, dev \0"
+            i2chid_aml.dvs(j, i2chid_base.DV_STATE, 2)
+            serial.puts((&s_gu[0]) as u64)
+            serial.dec(j)
+            serial.nl()
+        }
+        return
+    }
+    i2chid_aml.dvs(j, i2chid_base.DV_FAILS, 0)
+    i2chid_aml.dvs(j, i2chid_base.DV_STATE, 1)
+    i2chid_aml.dvs(j, DV_BACK, POLL_FAST_MS)
+    i2chid_aml.dvs(j, DV_NEXT, now + POLL_FAST_MS)
+    i2chid_aml.s(state, S_FAILS, 0)
+    let n: u64 = i2chid_aml.le16(p, 0)
+    if n < 3 || n > max {
+        return
+    }
+    amdgpio.note_data(c, adr)
+    i2chid_aml.s(state, S_REPORTS, i2chid_aml.g(state, S_REPORTS) + 1)
+    i2chid_aml.dvs(j, i2chid_base.DV_REPS, i2chid_aml.dvg(j, i2chid_base.DV_REPS) + 1)
+    hidin.report(state, hidrep.I2C_DEV_FIRST + j, p + 2, n - 2)
+}
+
+fn poll(state: u64) {
+    var j: u64 = 0
+    while j < i2chid_aml.ndev() {
+        poll_dev(state, j)
+        j = j + 1
+    }
+}
+
+fn stage(state: u64) {
+    var s_aus: [u8; 14] = "i2chid: noi2c\0"
+    if kstate.mode_on(state, words_input.M_I2CSIM) || kstate.mode_on(state, words_input.M_TOUCHSIM) {
+        return
+    }
+    if kstate.mode_on(state, words_hid.M_NOI2C) {
+        serial.puts((&s_aus[0]) as u64)
+        serial.nl()
+        return
+    }
+    i2chid_aml.tables_reset()
+    i2chid_aml.acpi_scan(state)
+    i2chid_aml.find_ctrls(state)
+    i2chid_aml.say(state)
+    i2chid_scan.aml_scan(state)
+    i2chid_aml.say_aml(state)
+    i2chid_aml.say_diag(state)
+    say_raw_policy(state)
+    if i2chid_aml.nctrl() == 0 {
+        return
+    }
+    probe_all(state)
+    i2chid_aml.say_devs(state)
+}
+
+fn say_raw_policy(state: u64) {
+    var s_head: [u8; 22] = "i2chid: raw fallback=\0"
+    var s_used: [u8; 5] = "used\0"
+    var s_skip: [u8; 8] = "skipped\0"
+    var s_n: [u8; 9] = " slaves=\0"
+    serial.puts((&s_head[0]) as u64)
+    if i2chid_scan.aml_authoritative(state) {
+        serial.puts((&s_skip[0]) as u64)
+    } else {
+        serial.puts((&s_used[0]) as u64)
+    }
+    serial.puts((&s_n[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_NSLAVE))
+    serial.nl()
+}
+
+fn probe_all(state: u64) -> bool {
+    if i2chid_aml.tg(i2chid_base.X_NAML) > 0 && probe_aml(state) {
+        return true
+    }
+    if i2chid_scan.aml_authoritative(state) {
+        return i2chid_aml.ndev() > 0
+    }
+    var i: u64 = 0
+    let n: u64 = i2chid_aml.g(state, i2chid_base.S_NSLAVE)
+    let old: bool = kstate.mode_on(state, words_input.M_I2COLD)
+    while i < n {
+        let adr: u64 = i2chid_aml.g(state, i2chid_base.S_SLAVES + i * 8)
+        var c: u64 = 0
+        while c < i2chid_aml.nctrl() {
+            if old && (c > 0 || i2chid_aml.ndev() > 0) {
+                return i2chid_aml.ndev() > 0
+            }
+            if i2chid_aml.ctg(c, i2chid_base.CT_STATE) == 0 && i2chid_aml.ndev() < hidrep.I2C_DEV_MAX && !i2chid_aml.dev_known(c, adr) {
+                try_dev(state, c, adr)
+            }
+            c = c + 1
+        }
+        i = i + 1
+    }
+    return i2chid_aml.ndev() > 0
+}
+
+fn try_dev(state: u64, c: u64, adr: u64) -> bool {
+    let to0: u64 = i2chid_aml.g(state, i2chid_base.S_TIMEOUTS)
+    if versuche(state, c, adr, HDESC_DEFAULT) {
+        return true
+    }
+    if i2chid_aml.g(state, i2chid_base.S_TIMEOUTS) != to0 {
+        return false
+    }
+    if versuche(state, c, adr, HDESC_OLD) {
+        return true
+    }
+    return false
+}
+
+// Windows and Linux (i2c_hid_set_power) give the device 1 ms between PWR_ON and RESET.
+const POWER_ON_SETTLE_MS: u64 = 1
+
+// HID over I2C 1.0, 7.2.2: the device ends RESET with a zero-length input report (sentinel 0x0000).
+// Linux waits for it on the interrupt line; this driver polls the input register instead. A
+// device still resetting may NACK (counted as aborts). The bound is Linux's
+// I2C_HID_QUIRK_NO_IRQ_AFTER_RESET sleep; afterwards the probe goes on as it always did.
+const RESET_WAIT_MS: u64 = 100
+const RESET_POLL_MS: u64 = 1
+
+fn power_on_reset(state: u64, ctrl: u64) {
+    var c: [u8; 4] = [0 as u8; 4]
+    let cmdreg: u64 = i2chid_aml.g(state, i2chid_base.H_CMDREG)
+    c[0] = (cmdreg & 0xFF) as u8
+    c[1] = ((cmdreg >> 8) & 0xFF) as u8
+    c[2] = 0 as u8
+    c[3] = 0x08 as u8
+    let a: u64 = dw_xfer(state, (&c[0]) as u64, 4, 0, 0)
+    i2chid_base.settle_ms(state, POWER_ON_SETTLE_MS)
+    c[2] = 0 as u8
+    c[3] = 0x01 as u8
+    let b2: u64 = dw_xfer(state, (&c[0]) as u64, 4, 0, 0)
+    i2chid_diag.note_reset(ctrl, wait_reset_sentinel(state))
+}
+
+fn wait_reset_sentinel(state: u64) -> u64 {
+    let p: u64 = i2chid_aml.buf(state)
+    let to0: u64 = i2chid_aml.g(state, i2chid_base.S_TIMEOUTS)
+    var reads: u64 = 0
+    while reads < RESET_WAIT_MS / RESET_POLL_MS {
+        reads = reads + 1
+        if dw_xfer(state, 0, 0, p, 2) == 2 && i2chid_aml.le16(p, 0) == 0 {
+            return reads
+        }
+        // A bus timeout (not a NACK) counts towards marking the controller hung; stop at once.
+        if i2chid_aml.g(state, i2chid_base.S_TIMEOUTS) != to0 {
+            return i2chid_diag.RESET_TIMEOUT
+        }
+        i2chid_base.settle_ms(state, RESET_POLL_MS)
+    }
+    return i2chid_diag.RESET_TIMEOUT
+}
+
+const S_FAILS: u64 = 0x60
+
+fn poll_tick(state: u64) {
+    hidin.gest_tick(state)
+    let n: u64 = i2chid_aml.ndev()
+    if n == 0 {
+        return
+    }
+    let now: u64 = time.mono_ns(state) / 1000000
+    var j: u64 = 0
+    while j < n {
+        if i2chid_aml.dvg(j, i2chid_base.DV_STATE) != 0 && now >= i2chid_aml.dvg(j, DV_NEXT) {
+            poll_dev(state, j)
+        }
+        j = j + 1
+    }
+}
+
+const LPSS_I2C0_BDF: u64 = 0x00A8
+
+const LPSS_I2C1_BDF: u64 = 0x00A9
+
+fn probe_aml(state: u64) -> bool {
+    var k: u64 = 0
+    while k < i2chid_aml.tg(i2chid_base.X_NAML) {
+        let c: u64 = i2chid_aml.am_get(k, i2chid_base.AM_CTRL)
+        let adr: u64 = i2chid_aml.am_get(k, i2chid_base.AM_ADR)
+        let hreg: u64 = i2chid_aml.am_get(k, i2chid_base.AM_HREG)
+        if i2chid_aml.ctg(c, i2chid_base.CT_STATE) == 0 && i2chid_aml.ndev() < hidrep.I2C_DEV_MAX && !i2chid_aml.dev_known(c, adr) {
+            var got: bool = false
+            if hreg != i2chid_base.HREG_NONE {
+                got = versuche(state, c, adr, hreg)
+            }
+            if !got {
+                got = try_dev(state, c, adr)
+            }
+            if got {
+                i2chid_aml.dvs(i2chid_aml.ndev() - 1, i2chid_base.DV_VIA, 1)
+            }
+        }
+        k = k + 1
+    }
+    return i2chid_aml.ndev() > 0
+}
+
+const SIM_ADDR: u64 = 0x2C
+
+// Real HP: TPSA=0x0a, THHA=0 (descriptor register 0); only bound when AML names this slave.
+const HP_TOUCH_ADR: u64 = 0x0A
+
+// Read transactions the simulated HP panel NACKs after RESET before it sends the sentinel.
+const SIM_HP_RESET_BUSY: u64 = 3
+
+// Counter-check panels, reachable only when HPCF.TPSA names them: one announces a report
+// descriptor larger than hidrep.RAW_MAX, one never finishes its reset.
+const SIM_OVERSIZE_ADR: u64 = 0x0B
+const SIM_OVERSIZE_IDX: u64 = 5
+const SIM_OVERSIZE_RDLEN: u64 = 4097
+const SIM_STUCK_ADR: u64 = 0x0C
+const SIM_STUCK_IDX: u64 = 6
+const SIM_STUCK_BUSY: u64 = 1000
+
+const SIM_HP_IDX: u64 = 4
+
+fn sim_pad_reports(state: u64) {
+    var s_g: [u8; 19] = "i2csim: report nr=\0"
+    let scratch: u64 = i2chid_scan.cb(i2chid_base.SIM_MM) + i2chid_base.CS_SCRATCH
+    var i: u64 = 0
+    let n: u64 = hidtest.gbase()
+    while i < n {
+        if hidtest.bdesc(i) == 3 {
+            let bl: u64 = hidtest.bload(i, scratch)
+            i2chid_scan.sim_push(0, scratch, bl)
+            poll(state)
+            serial.puts((&s_g[0]) as u64)
+            serial.dec(i)
+            serial.nl()
+        }
+        i = i + 1
+    }
+}
+
+fn simrun(state: u64) {
+    var s_a: [u8; 15] = "i2csim: ready=\0"
+    var s_b: [u8; 9] = " aborts=\0"
+    var s_c: [u8; 10] = " poweron=\0"
+    var s_d: [u8; 9] = " resets=\0"
+    var s_e: [u8; 9] = " tarbad=\0"
+    var s_f: [u8; 6] = " vid=\0"
+    var s_h: [u8; 17] = "i2csim: reports=\0"
+    var s_i: [u8; 11] = " timeouts=\0"
+    var s_j: [u8; 8] = " reads=\0"
+    hidin.stage(state)
+    i2chid_scan.sim_clear()
+    i2chid_scan.sim_add_dev(0, i2chid_base.SIM_MM, SIM_ADDR, 0, 1, 0x04F3, 0x3003, 0)
+    i2chid_aml.tables_reset()
+    i2chid_aml.add_ctrl(state, 0, 0, i2chid_base.SIM_MM)
+    i2chid_aml.s(state, i2chid_base.S_NSLAVE, 2)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES, 0x15)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES + 8, 0x2C)
+    let ok: bool = probe_all(state)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_READY))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_ABORTS))
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(i2chid_scan.sdg(0, i2chid_base.DS_NPOW))
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(i2chid_scan.sdg(0, i2chid_base.DS_NRST))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(i2chid_scan.scg(i2chid_base.SIM_MM, i2chid_base.CS_TARBAD))
+    serial.puts((&s_f[0]) as u64)
+    serial.hex(i2chid_aml.g(state, i2chid_base.H_VID))
+    serial.nl()
+    if !ok {
+        return
+    }
+    hidin.set_trace(state, true)
+    sim_pad_reports(state)
+    poll(state)
+    hidin.set_trace(state, false)
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS))
+    serial.puts((&s_i[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_TIMEOUTS))
+    serial.puts((&s_j[0]) as u64)
+    serial.dec(i2chid_scan.scg(i2chid_base.SIM_MM, i2chid_base.CS_NREAD))
+    serial.nl()
+    hidin.say(state)
+}
+
+fn find_dev(c: u64, adr: u64) -> u64 {
+    var j: u64 = 0
+    while j < i2chid_aml.ndev() {
+        if i2chid_aml.dvg(j, i2chid_base.DV_CTRL) == c && i2chid_aml.dvg(j, i2chid_base.DV_ADR) == adr {
+            return j
+        }
+        j = j + 1
+    }
+    return 0xFF
+}
+
+fn sim_step(state: u64, ms: u64) {
+    hidin.set_vclk(state, ms)
+    poll(state)
+}
+
+fn ts_report(state: u64, d: u64, n: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let p: u64 = i2chid_scan.cb(i2chid_base.SIM_MM2) + i2chid_base.CS_SCRATCH
+    kstate.set8(p, 1 as u8)
+    var f: u64 = 0
+    while f < 2 {
+        var tip: u64 = 0
+        var x: u64 = 0
+        var y: u64 = 0
+        if f < n {
+            tip = 1
+            if f == 0 {
+                x = x0
+                y = y0
+            } else {
+                x = x1
+                y = y1
+            }
+        }
+        let o: u64 = p + 1 + f * 6
+        kstate.set8(o, tip as u8)
+        kstate.set8(o + 1, f as u8)
+        kstate.set8(o + 2, (x & 0xFF) as u8)
+        kstate.set8(o + 3, ((x >> 8) & 0xFF) as u8)
+        kstate.set8(o + 4, (y & 0xFF) as u8)
+        kstate.set8(o + 5, ((y >> 8) & 0xFF) as u8)
+        f = f + 1
+    }
+    kstate.set8(p + 13, n as u8)
+    i2chid_scan.sim_push(d, p, 14)
+}
+
+// One finger of a hybrid-mode frame (Wacom shape): `count` is the frame's contact count in the first
+// report and 0 in the continuation reports.
+fn hybrid_report(state: u64, d: u64, tip: u64, id: u64, x: u64, y: u64, count: u64) {
+    let p: u64 = i2chid_scan.cb(i2chid_base.SIM_MM2) + i2chid_base.CS_SCRATCH + 0x200
+    let n: u64 = i2chid_simwacom.touch_report(p, tip, id, x, y, count)
+    i2chid_scan.sim_push(d, p, n)
+}
+
+// Plays the gesture script as hybrid reports: the first finger of a frame carries the contact count.
+fn play_gestures(state: u64, d: u64) {
+    i2chid_simgest.build()
+    var i: u64 = 0
+    while i < i2chid_simgest.count() {
+        var n: u64 = i2chid_simgest.fingers(i)
+        // Until the host selected multi-input mode the panel reports its first finger only.
+        if i2chid_scan.sim_touch_mode(d) != i2chid_simwacom.MULTI_INPUT + 1 && n > 1 {
+            n = 1
+        }
+        var f: u64 = 0
+        while f < n {
+            var count: u64 = 0
+            if f == 0 {
+                count = n
+            }
+            hybrid_report(state, d, i2chid_simgest.tip(i), f, i2chid_simgest.x(i, f), i2chid_simgest.y(i, f), count)
+            sim_step(state, i2chid_simgest.ms(i))
+            f = f + 1
+        }
+        i = i + 1
+    }
+}
+
+fn pen_report(state: u64, d: u64, bits: u64, x: u64, y: u64) {
+    let p: u64 = i2chid_scan.cb(i2chid_base.SIM_MM2) + i2chid_base.CS_SCRATCH + 0x100
+    kstate.set8(p, 2 as u8)
+    kstate.set8(p + 1, bits as u8)
+    kstate.set8(p + 2, (x & 0xFF) as u8)
+    kstate.set8(p + 3, ((x >> 8) & 0xFF) as u8)
+    kstate.set8(p + 4, (y & 0xFF) as u8)
+    kstate.set8(p + 5, ((y >> 8) & 0xFF) as u8)
+    i2chid_scan.sim_push(d, p, 6)
+}
+
+fn simrun2(state: u64) {
+    var s_a: [u8; 17] = "touchsim: ctrls=\0"
+    var s_b: [u8; 7] = " devs=\0"
+    var s_c: [u8; 11] = " timeouts=\0"
+    var s_d: [u8; 9] = " aborts=\0"
+    var s_e: [u8; 10] = " b_state=\0"
+    var s_f: [u8; 8] = " b_tmo=\0"
+    var s_g: [u8; 18] = "touchsim: reports\0"
+    var s_h: [u8; 8] = " total=\0"
+    var s_i: [u8; 15] = "touchsim: end \0"
+    hidin.stage(state)
+    i2chid_scan.sim_clear()
+    i2chid_scan.sim_add_dev(0, i2chid_base.SIM_MM, 0x2C, 0, 1, 0x04F3, 0x3003, 0)
+    i2chid_scan.sim_add_dev(1, i2chid_base.SIM_MM2, 0x10, 1, 0x20, 0x04F3, 0x2A01, 0)
+    i2chid_scan.sim_add_dev(2, i2chid_base.SIM_MM2, 0x11, 2, 1, 0x056A, 0x5002, 0)
+    i2chid_scan.sim_add_dev(3, i2chid_base.SIM_MM2, 0x40, 0, 1, 0x1234, 0x0001, 1)
+    i2chid_scan.sim_add_dev(SIM_HP_IDX, i2chid_base.SIM_MM2, HP_TOUCH_ADR, i2chid_scan.KIND_WACOM, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_set_reset_busy(SIM_HP_IDX, SIM_HP_RESET_BUSY)
+    i2chid_scan.sim_add_dev(SIM_OVERSIZE_IDX, i2chid_base.SIM_MM2, SIM_OVERSIZE_ADR, 1, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_claim_rdlen(SIM_OVERSIZE_IDX, SIM_OVERSIZE_RDLEN)
+    i2chid_scan.sim_add_dev(SIM_STUCK_IDX, i2chid_base.SIM_MM2, SIM_STUCK_ADR, 1, 0, 0x056A, 0x481A, 0)
+    i2chid_scan.sim_set_reset_busy(SIM_STUCK_IDX, SIM_STUCK_BUSY)
+    i2chid_aml.tables_reset()
+    var bdf_a: u64 = 0x0A00
+    var bdf_b: u64 = 0x0A08
+    if kstate.mode_on(state, words_input.M_TOUCHHP) {
+        bdf_a = LPSS_I2C1_BDF
+        bdf_b = LPSS_I2C0_BDF
+    }
+    i2chid_aml.add_ctrl(state, bdf_a, 0x80869d60, i2chid_base.SIM_MM)
+    i2chid_aml.add_ctrl(state, bdf_b, 0x80869d61, i2chid_base.SIM_MM2)
+    i2chid_aml.s(state, i2chid_base.S_NSLAVE, 5)
+    // The hanging address comes before the real devices: the scan stops once all
+    // hidrep.I2C_DEV_MAX slots are taken, so a trailing 0x40 would never be probed.
+    i2chid_aml.s(state, i2chid_base.S_SLAVES, 0x15)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES + 8, 0x40)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES + 16, 0x2C)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES + 24, 0x10)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES + 32, 0x11)
+    aml.ns_hold(state)
+    i2chid_scan.aml_scan(state)
+    i2chid_aml.say_aml(state)
+    probe_all(state)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(i2chid_aml.nctrl())
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(i2chid_aml.ndev())
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_TIMEOUTS))
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_ABORTS))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(i2chid_aml.ctg(1, i2chid_base.CT_STATE))
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(i2chid_aml.ctg(1, i2chid_base.CT_TMO))
+    serial.nl()
+    i2chid_aml.say_devs(state)
+    let dscr: u64 = 1
+    let dpen: u64 = 2
+    let jt: u64 = find_dev(1, 0x10)
+    let jp: u64 = find_dev(1, 0x11)
+    hidin.set_trace(state, true)
+    ts_report(state, dscr, 1, 1808, 1092, 0, 0)
+    sim_step(state, 1000)
+    ts_report(state, dscr, 0, 0, 0, 0, 0)
+    sim_step(state, 1100)
+    ts_report(state, dscr, 1, 400, 400, 0, 0)
+    sim_step(state, 2000)
+    ts_report(state, dscr, 1, 1200, 400, 0, 0)
+    sim_step(state, 2020)
+    ts_report(state, dscr, 1, 1400, 420, 0, 0)
+    sim_step(state, 2040)
+    ts_report(state, dscr, 0, 0, 0, 0, 0)
+    sim_step(state, 2060)
+    ts_report(state, dscr, 2, 1000, 800, 1200, 800)
+    sim_step(state, 3000)
+    ts_report(state, dscr, 2, 1000, 1000, 1200, 1000)
+    sim_step(state, 3020)
+    ts_report(state, dscr, 2, 1000, 1200, 1200, 1200)
+    sim_step(state, 3040)
+    ts_report(state, dscr, 2, 1000, 1400, 1200, 1400)
+    sim_step(state, 3060)
+    ts_report(state, dscr, 0, 0, 0, 0, 0)
+    sim_step(state, 3080)
+    ts_report(state, dscr, 1, 900, 900, 0, 0)
+    sim_step(state, 5000)
+    ts_report(state, dscr, 0, 0, 0, 0, 0)
+    sim_step(state, 5700)
+    pen_report(state, dpen, 4, 2000, 1000)
+    sim_step(state, 6000)
+    pen_report(state, dpen, 5, 2000, 1000)
+    sim_step(state, 6020)
+    pen_report(state, dpen, 7, 2400, 1200)
+    sim_step(state, 6040)
+    pen_report(state, dpen, 0, 2400, 1200)
+    sim_step(state, 6060)
+    hybrid_report(state, SIM_HP_IDX, 1, 0, 1808, 1092, 1)
+    sim_step(state, 7000)
+    hybrid_report(state, SIM_HP_IDX, 0, 0, 1808, 1092, 1)
+    sim_step(state, 7100)
+    sim_step(state, 7800)
+    pen_report(state, SIM_HP_IDX, 4, 2000, 1000)
+    sim_step(state, 8000)
+    pen_report(state, SIM_HP_IDX, 5, 2000, 1000)
+    sim_step(state, 8020)
+    pen_report(state, SIM_HP_IDX, 0, 2000, 1000)
+    sim_step(state, 8040)
+    play_gestures(state, SIM_HP_IDX)
+    hidtdiag.say_all()
+    hidin.set_trace(state, false)
+    hidin.set_vclk(state, 0)
+    serial.puts((&s_g[0]) as u64)
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS))
+    serial.nl()
+    var j: u64 = 0
+    while j < i2chid_aml.ndev() {
+        var s_r: [u8; 20] = "touchsim: dev reps=\0"
+        serial.puts((&s_r[0]) as u64)
+        serial.dec(i2chid_aml.dvg(j, i2chid_base.DV_REPS))
+        serial.nl()
+        j = j + 1
+    }
+    hidin.touch_say(state)
+    let _tev: u64 = evring.say(state)
+    corpusrun.run(state)
+    serial.puts((&s_i[0]) as u64)
+    serial.dec(jt)
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(jp)
+    serial.nl()
+    var s_p: [u8; 12] = "inputdevs: \0"
+    sim_say_render(state, (&s_p[0]) as u64, 0)
+    simrun_alps(state, false)
+    simrun_alps(state, true)
+}
+
+const GATE_SAFETY_WAIT_MS: u64 = 270
+
+const SIM_WAIT_GUARD: u64 = 400000000
+
+const SIM_GPIO_PIN: u64 = 9
+
+const SIM_GPIO_SEED: u64 = 0x810000
+
+fn sim_wait_ms(state: u64, ms: u64) {
+    let t0: u64 = time.mono_ns(state) / 1000000
+    kstate.add(state, ksproc.TICKS, ms / 10 + 1)
+    var guard: u64 = 0
+    while time.mono_ns(state) / 1000000 < t0 + ms && guard < SIM_WAIT_GUARD {
+        arch.pause()
+        guard = guard + 1
+    }
+}
+
+fn sim_gate_idle(state: u64) {
+    var s_l: [u8; 20] = "amdsim: gpio lines=\0"
+    var s_p: [u8; 6] = " pin=\0"
+    var s_f: [u8; 8] = " flags=\0"
+    var s_o: [u8; 5] = " oe=\0"
+    var s_k: [u8; 24] = "amdsim: gate idle skip=\0"
+    var s_r: [u8; 10] = " reports=\0"
+    var s_t: [u8; 29] = "amdsim: gate active reports=\0"
+    serial.puts((&s_l[0]) as u64)
+    serial.dec(amdgpio.count())
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(amdgpio.line_pin(0))
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(amdgpio.line_flags(0))
+    serial.puts((&s_o[0]) as u64)
+    serial.dec((amdgpio.sim_reg(SIM_GPIO_PIN) >> 23) & 1)
+    serial.nl()
+    amdgpio.sim_set_level(SIM_GPIO_PIN, true)
+    let r0: u64 = i2chid_aml.g(state, S_REPORTS)
+    i2chid_scan.sim_push_report(state)
+    poll(state)
+    serial.puts((&s_k[0]) as u64)
+    serial.dec(amdgpio.line_skips(0))
+    serial.puts((&s_r[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS) - r0)
+    serial.nl()
+    amdgpio.sim_set_level(SIM_GPIO_PIN, false)
+    poll(state)
+    serial.puts((&s_t[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS) - r0)
+    serial.nl()
+}
+
+fn sim_gate_stuck(state: u64) {
+    var s_a: [u8; 18] = "amdsim: stuck st=\0"
+    var s_b: [u8; 10] = " reports=\0"
+    var s_c: [u8; 25] = "amdsim: stuck-after rep=\0"
+    amdgpio.sim_set_level(SIM_GPIO_PIN, true)
+    i2chid_scan.sim_push_report(state)
+    sim_wait_ms(state, GATE_SAFETY_WAIT_MS)
+    let r0: u64 = i2chid_aml.g(state, S_REPORTS)
+    poll(state)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(amdgpio.line_state(0))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS) - r0)
+    serial.nl()
+    i2chid_scan.sim_push_report(state)
+    let r1: u64 = i2chid_aml.g(state, S_REPORTS)
+    poll(state)
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS) - r1)
+    serial.nl()
+}
+
+fn simrun3(state: u64) {
+    var s_a: [u8; 13] = "amdsim: amd=\0"
+    var s_b: [u8; 8] = " ctrls=\0"
+    var s_c: [u8; 7] = " devs=\0"
+    var s_d: [u8; 9] = " aborts=\0"
+    var s_e: [u8; 11] = " timeouts=\0"
+    var s_f: [u8; 17] = "amdsim: reports=\0"
+    var s_g: [u8; 14] = "amdsim: hcnt=\0"
+    var s_h: [u8; 7] = " lcnt=\0"
+    var s_p: [u8; 12] = "inputdevs: \0"
+    hidin.stage(state)
+    i2chid_scan.sim_clear()
+    i2chid_scan.sim_add_dev(0, i2chid_base.SIM_MM, SIM_ADDR, 0, 1, 0x04F3, 0x3003, 0)
+    i2chid_aml.tables_reset()
+    i2chid_base.amd_sim_mm = i2chid_base.SIM_MM
+    amdgpio.sim_reset()
+    amdgpio.sim_seed(SIM_GPIO_PIN, SIM_GPIO_SEED)
+    aml.ns_hold(state)
+    i2chid_scan.aml_scan(state)
+    i2chid_aml.say_aml(state)
+    probe_all(state)
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(i2camd.count())
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(i2chid_aml.nctrl())
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(i2chid_aml.ndev())
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_ABORTS))
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(i2chid_aml.g(state, i2chid_base.S_TIMEOUTS))
+    serial.nl()
+    amdgpio.sim_set_level(SIM_GPIO_PIN, false)
+    hidin.set_trace(state, true)
+    sim_pad_reports(state)
+    poll(state)
+    hidin.set_trace(state, false)
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(i2chid_aml.g(state, S_REPORTS))
+    serial.nl()
+    serial.puts((&s_g[0]) as u64)
+    serial.dec(i2chid_scan.scg(i2chid_base.SIM_MM, i2chid_base.CS_HCNT))
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(i2chid_scan.scg(i2chid_base.SIM_MM, i2chid_base.CS_LCNT))
+    serial.nl()
+    sim_say_render(state, (&s_p[0]) as u64, 0)
+    if amdgpio.count() > 0 {
+        sim_gate_idle(state)
+        sim_gate_stuck(state)
+    }
+    amdgpio.reset()
+    i2chid_base.amd_sim_mm = 0
+}
+
+fn sim_say_render(state: u64, prefix: u64, first: u64) {
+    let rn: u64 = i2chid_scan.render(state, i2chid_aml.buf(state), 3000)
+    var ri: u64 = 0
+    var fresh: bool = true
+    var skip: bool = false
+    while ri < rn {
+        let ch: u64 = kstate.get8(i2chid_aml.buf(state) + ri)
+        if fresh {
+            skip = first != 0 && ch != first
+            if !skip {
+                serial.puts(prefix)
+            }
+            fresh = false
+        }
+        if ch == 10 {
+            if !skip {
+                serial.nl()
+            }
+            fresh = true
+        } else if !skip {
+            serial.put(ch as u8)
+        }
+        ri = ri + 1
+    }
+}
+
+const ALPS_SIM_REPORT: u64 = 28
+
+const ALPS_SIM_SCRATCH: u64 = 0x200
+
+const ALPS_SIM_ADDR: u64 = 0x2C
+
+fn alps_sim_report(d: u64, buttons: u64, n: u64, x0: u64, y0: u64, x1: u64, y1: u64) {
+    let p: u64 = i2chid_scan.cb(i2chid_base.SIM_MM) + i2chid_base.CS_SCRATCH + ALPS_SIM_SCRATCH
+    var i: u64 = 0
+    while i < ALPS_SIM_REPORT {
+        kstate.set8(p + i, 0 as u8)
+        i = i + 1
+    }
+    kstate.set8(p, alps.RID_ABS as u8)
+    kstate.set8(p + 1, buttons as u8)
+    var f: u64 = 0
+    while f < n {
+        var x: u64 = x0
+        var y: u64 = y0
+        if f == 1 {
+            x = x1
+            y = y1
+        }
+        let o: u64 = p + 3 + f * 5
+        kstate.set8(o, (x & 0xFF) as u8)
+        kstate.set8(o + 1, ((x >> 8) & 0xFF) as u8)
+        kstate.set8(o + 2, (y & 0xFF) as u8)
+        kstate.set8(o + 3, ((y >> 8) & 0xFF) as u8)
+        kstate.set8(o + 4, (0x80 | 0x40) as u8)
+        f = f + 1
+    }
+    i2chid_scan.sim_push(d, p, ALPS_SIM_REPORT)
+}
+
+fn simrun_alps(state: u64, deaf: bool) {
+    var s_a: [u8; 14] = "alpssim: abs=\0"
+    var s_b: [u8; 8] = " reads=\0"
+    var s_c: [u8; 9] = " writes=\0"
+    var s_d: [u8; 6] = " bad=\0"
+    var s_e: [u8; 7] = " xmax=\0"
+    var s_f: [u8; 7] = " ymax=\0"
+    var s_g: [u8; 18] = "alpssim: touches=\0"
+    var s_h: [u8; 8] = " moves=\0"
+    var s_i: [u8; 9] = " clicks=\0"
+    hidin.stage(state)
+    i2chid_scan.sim_clear()
+    simalps.reset()
+    simalps.set_deaf(deaf)
+    hidalps.disable(hidrep.I2C_DEV_FIRST)
+    i2chid_scan.sim_add_dev(0, i2chid_base.SIM_MM, ALPS_SIM_ADDR, 3, 1, 0x044E, 0x1215, 0)
+    i2chid_aml.tables_reset()
+    i2chid_aml.add_ctrl(state, 0x0A00, 0x80869d60, i2chid_base.SIM_MM)
+    i2chid_aml.s(state, i2chid_base.S_NSLAVE, 1)
+    i2chid_aml.s(state, i2chid_base.S_SLAVES, ALPS_SIM_ADDR)
+    probe_all(state)
+    let slot: u64 = hidrep.I2C_DEV_FIRST
+    var abs: u64 = 0
+    if simalps.abs_mode() {
+        abs = 1
+    }
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(abs)
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(simalps.reads())
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(simalps.writes())
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(simalps.bad_frames())
+    serial.puts((&s_e[0]) as u64)
+    serial.dec(hidalps.x_max(slot))
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(hidalps.y_max(slot))
+    serial.nl()
+    let t0: u64 = hidin.touches(state)
+    let m0: u64 = hidin.moves(state)
+    let c0: u64 = hidin.pad_clicks(state)
+    hidin.set_trace(state, true)
+    alps_sim_report(0, 0, 1, 500, 300, 0, 0)
+    sim_step(state, 7000)
+    alps_sim_report(0, 0, 1, 560, 300, 0, 0)
+    sim_step(state, 7020)
+    alps_sim_report(0, 0, 1, 640, 360, 0, 0)
+    sim_step(state, 7040)
+    alps_sim_report(0, 0, 0, 0, 0, 0, 0)
+    sim_step(state, 7060)
+    alps_sim_report(0, 0, 2, 400, 300, 600, 300)
+    sim_step(state, 7500)
+    alps_sim_report(0, 0, 2, 400, 380, 600, 380)
+    sim_step(state, 7510)
+    alps_sim_report(0, 0, 2, 400, 460, 600, 460)
+    sim_step(state, 7520)
+    alps_sim_report(0, 0, 0, 0, 0, 0, 0)
+    sim_step(state, 7540)
+    alps_sim_report(0, 1, 1, 300, 300, 0, 0)
+    sim_step(state, 8000)
+    alps_sim_report(0, 0, 1, 300, 300, 0, 0)
+    sim_step(state, 8020)
+    alps_sim_report(0, 0, 0, 0, 0, 0, 0)
+    sim_step(state, 8040)
+    hidin.set_trace(state, false)
+    serial.puts((&s_g[0]) as u64)
+    serial.dec(hidin.touches(state) - t0)
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(hidin.moves(state) - m0)
+    serial.puts((&s_i[0]) as u64)
+    serial.dec(hidin.pad_clicks(state) - c0)
+    serial.nl()
+    var s_p: [u8; 10] = "alpsdev: \0"
+    sim_say_render(state, (&s_p[0]) as u64, 104)
+}
+
+fn ops() -> inputclass.InputOps {
+    var o: inputclass.InputOps = inputclass.null_ops()
+    o.present = i2chid_aml.present
+    o.poll = poll_tick
+    o.kind = inputclass.KIND_I2C
+    o.tag = 0x6463693269
+    return o
+}

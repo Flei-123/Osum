@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import ui.ax
+import ldr.elf
+import ldr.elfstack
+import lib.errno
+import sys.execargs
+import lib.kstate.ksfs
+import lib.kstate.ksio
+import lib.kstate.ksproc
+import lib.kstate
+import mm.mmheap
+import net.netmon
+import sched.origin
+import pwr.pmon
+import sched.proc.proccopy
+import sched.proc.procfault
+import sched.proc.procswap
+import sched.prstate
+import sched.ptstate
+import libc.regio
+import sched.sched
+import sched.signal
+import sys.sysconst
+import sys.sysfd
+import sys.sysmem
+import sys.sysuser
+import sched.taskconst
+import sched.taskslot
+import sys.trustedexec
+import ipc.uio
+import lib.modes.words_proc
+import sys.sysproc.sysprocbase
+import sys.sysproc.sysprocclock
+
+const F_RFLAGS: u64 = 112
+
+const WNOHANG: u64 = 1
+
+const WUNTRACED: u64 = 2
+
+const MAX_ARG: u64 = 448
+
+// `execve(path, argv, envp)` -- the caller BECOMES the program. The
+// environment is read and dropped: Osum has none yet, and a program that
+// hands one over is not refused for it (docs/ROUNDK4.md).
+//
+// How the image gets in without a copy-on-write page fault handler: the
+// loader builds a WHOLE NEW process for the file, the two swap address
+// spaces, and the empty shell of the loader's process is discarded --
+// which frees exactly the old image. Nothing else in the task changes:
+// same pid, same parent, same descriptors, and that is what `execve`
+// promises.
+fn do_execve(state: u64, me: u64, frame: u64, path: u64, argv: u64, envp: u64) -> u64 {
+    signal.exec_reset(state, me)
+    prstate.reset_exec(state, me)
+    sched.fpu_reset(state, me)
+    if kstate.get(state, ksfs.FS_READY) == 0 {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    if taskslot.tget(state, me, taskconst.T_KIND) != taskconst.K_USER {
+        return sysuser.neg(errno.E_NOSYS)
+    }
+    let name: u64 = sysuser.nameb(state)
+    let len: u64 = sysuser.fetch_path(state, me, path, name, sysconst.MAX_NAME)
+    if errno.is_error(len) {
+        return len
+    }
+    if len == 0 {
+        return sysuser.neg(errno.E_NOENT)
+    }
+    var arg_state: [u64; 3] = [0 as u64; 3]
+    let ast: u64 = (&arg_state[0]) as u64
+    let fetched: u64 = execargs.fetch(state, me, argv, ast)
+    if errno.is_error(fetched) {
+        return fetched
+    }
+    let abuf: u64 = execargs.buf(ast)
+    let argc: u64 = execargs.argc(ast)
+    // RUNDE UNTERBAU: THE ENVIRONMENT OF `execve`. The kernel holds ONE environment block (a shell fills it with SYS_OSUM_SETENV, every
+    // program started afterwards finds it on its argument page) and `execve` ignored its third argument: a child started with
+    // `execve(path, argv, envp)` never saw `envp` (measured: t_proc `exec_args_env_stdout`, WAYLAND_DISPLAY and XDG_RUNTIME_DIR would
+    // not reach a child either). Now the block is replaced by `envp` for the one program start and put back afterwards. Limits are those
+    // of the argument page: 16 strings, ENV_MAX octets together; the rest of `envp` is dropped.
+    let flags: u64 = sched.irq_save()
+    // r332: the process-wide environment block is swapped for this start; the whole swap stays under the loader lock.
+    let lk: u64 = elf.lock_enter(state)
+    var env_saved: u64 = 0
+    var old_n: u64 = 0
+    var old_len: u64 = 0
+    if envp != 0 {
+        env_saved = mmheap.kalloc(state, ksproc.ENV_MAX + 16)
+        if env_saved != 0 {
+            let blk: u64 = state + ksio.K11_OFF + ksproc.ENV_BUF
+            old_n = kstate.get(state, ksio.K11_OFF + ksproc.ENV_N)
+            old_len = kstate.get(state, ksio.K11_OFF + ksproc.ENV_LEN)
+            var ci: u64 = 0
+            while ci < old_len && ci < ksproc.ENV_MAX {
+                kstate.set8(env_saved + ci, kstate.get8(blk + ci) as u8)
+                ci = ci + 1
+            }
+            var eat: u64 = 0
+            var ecnt: u64 = 0
+            var egoing: bool = true
+            while egoing && ecnt < elfstack.STACK_ENV_MAXN {
+                if !procfault.user_ok(state, me, envp + ecnt * 8, 8) {
+                    egoing = false
+                } else {
+                    let ep: u64 = sysuser.user_word(state, me, envp + ecnt * 8)
+                    if ep == 0 || eat + MAX_ARG + 1 > ksproc.ENV_MAX {
+                        egoing = false
+                    } else {
+                        let en: u64 = sysuser.fetch_name(state, me, ep, blk + eat, MAX_ARG)
+                        if errno.is_error(en) {
+                            egoing = false
+                        } else {
+                            eat = eat + en + 1
+                            ecnt = ecnt + 1
+                        }
+                    }
+                }
+            }
+            kstate.set(state, ksio.K11_OFF + ksproc.ENV_N, ecnt)
+            kstate.set(state, ksio.K11_OFF + ksproc.ENV_LEN, eat)
+        }
+    }
+    let prev_mark: u64 = taskslot.tget(state, me, taskconst.T_EXAS)
+    let trusted: bool = trustedexec.matches(name)
+    if trusted {
+        taskslot.tset(state, me, taskconst.T_EXAS, taskconst.EXAS_ROOT)
+        trustedexec.announce(name)
+    }
+    let t: u64 = elf.build(state, name, abuf, argc, taskslot.tget(state, me,
+            taskconst.T_PRIO))
+    taskslot.tset(state, me, taskconst.T_EXAS, prev_mark)
+    let exec_why: u64 = elf.last_reason(state)
+    if env_saved != 0 {
+        // the new image has copied the block onto its argument page: the old block goes back
+        let blk2: u64 = state + ksio.K11_OFF + ksproc.ENV_BUF
+        var cj: u64 = 0
+        while cj < old_len && cj < ksproc.ENV_MAX {
+            kstate.set8(blk2 + cj, kstate.get8(env_saved + cj) as u8)
+            cj = cj + 1
+        }
+        kstate.set(state, ksio.K11_OFF + ksproc.ENV_N, old_n)
+        kstate.set(state, ksio.K11_OFF + ksproc.ENV_LEN, old_len)
+        mmheap.kfree(state, env_saved)
+    }
+    elf.lock_leave(state, lk)
+    execargs.release(state, ast)
+    if t == 0 {
+        sched.irq_restore(flags)
+        if exec_why != elf.R_NOFILE && exec_why != elf.R_ISDIR {
+            elf.say_reason(exec_why)
+        }
+        return sysuser.neg(elf.errno_of(exec_why))
+    }
+    let entry: u64 = taskslot.tget(state, t, taskconst.T_ENTRY)
+    let ustack: u64 = taskslot.tget(state, t, taskconst.T_USTACK)
+    let args: u64 = taskslot.tget(state, t, taskconst.T_WORK)
+    if trusted {
+        taskslot.tset(state, me, taskconst.T_UID, taskslot.tget(state, t, taskconst.T_UID))
+        taskslot.tset(state, me, taskconst.T_GID, taskslot.tget(state, t, taskconst.T_GID))
+    }
+    taskslot.tset(state, me, taskconst.T_EUID, taskslot.tget(state, t, taskconst.T_EUID))
+    taskslot.tset(state, me, taskconst.T_EGID, taskslot.tget(state, t, taskconst.T_EGID))
+    taskslot.tset(state, me, taskconst.T_SUID, taskslot.tget(state, t, taskconst.T_SUID))
+    taskslot.tset(state, me, taskconst.T_SGID, taskslot.tget(state, t, taskconst.T_SGID))
+    // AB-003: `elf.build` gave the new image its origin (the caller's
+    // label, or `app:<name>` for a program in an app bundle); `execve`
+    // is not a new process, so it moves over like the four words above.
+    origin.inherit(state, t, me)
+    uio.interp_copy(state, t, me)
+    sysfd.cx_close_marked(state, me)
+    let vforked: bool = taskslot.tget(state, me, taskconst.T_MMOWN) != 0
+    proccopy.swap_space(state, me, t)
+    proccopy.use_space(state, me)
+    if vforked {
+        taskslot.tset(state, t, taskconst.T_SHARED, 1)
+        taskslot.tset(state, me, taskconst.T_SHARED, 0)
+    }
+    procswap.discard(state, t)
+    if vforked {
+        sched.vfork_release(state, me)
+    }
+    taskslot.tset(state, me, taskconst.T_ENTRY, entry)
+    taskslot.tset(state, me, taskconst.T_USTACK, ustack)
+    taskslot.tset(state, me, taskconst.T_FSBASE, 0)
+    taskslot.tset(state, me, taskconst.T_GSBASE, 0)
+    sched.fsbase_apply(state, me)
+    taskslot.tset(state, me, taskconst.T_BRK, 0)
+    taskslot.tset(state, me, taskconst.T_MMAP, 0)
+    taskslot.tset(state, me, taskconst.T_BIG, 0)
+    sysmem.res_clear(state, me)
+    // What ring 3 finds on the way out: a program at its entry point with
+    // the argument block in rdi and nothing else left over from the
+    // caller. Everything a process could have hidden in a register is gone
+    // -- the image is new, and so is its state.
+    var i: u64 = 0
+    while i < sysprocbase.F_BYTES / 8 {
+        __mmio_write64((frame + i * 8) as *mut u64, 0)
+        i = i + 1
+    }
+    regio.write64_at(frame, sysconst.F_RIP, entry)
+    regio.write64_at(frame, sysprocbase.F_RSP, ustack)
+    regio.write64_at(frame, sysconst.F_RDI, args)
+    regio.write64_at(frame, F_RFLAGS, 0x202)
+    // ROUND POWERMON: the process is a different program from this
+    // instruction on. Its power record starts again, and it starts with
+    // the new name -- otherwise `sh` would carry away everything the
+    // program it exec'd into ever spent, which is the plainest form of
+    // the lie this round exists to avoid.
+    pmon.task_clear(state, me, taskslot.tget(state, me, taskconst.T_PID))
+    sysprocclock.comm_from_path(state, me, name)
+    uio.exe_set(state, me, name)
+    pmon.name_set(state, me, name)
+    kstate.add(state, ksproc.EXECVES, 1)
+    // ROUND NETMON: THE SLOT KEPT ITS PID AND CHANGED ITS PROGRAM.
+    // Everything the old image used belonged to the old image; carrying
+    // it over would tell the person that `sh` downloaded a hundred
+    // megabytes because it `exec`ed `wget`.
+    netmon.task_clear(state, me, taskslot.tget(state, me, taskconst.T_PID))
+    netmon.name_set(state, me, name)
+    // ROUND A11Y-2: the rights of the accessibility tree fall -- they
+    // were given to the program that is gone (the spawn paths drop them
+    // in ldr/elf.fi; execve keeps its slot and does not pass there).
+    // Measured: before this line the new program still had mine=3.
+    ax.drop_perm(state, me)
+    sched.irq_restore(flags)
+    return 0
+}
+
+// `wait4(pid, status, options, rusage)`. The status is the Linux one: the
+// exit code sits in bits 8..15, so `WEXITSTATUS` is a shift by eight. What
+// comes back is the PID of the child, not its code -- round 62's `wait`
+// returned the code, and a caller could not tell -1 from a child that
+// exited with 255.
+fn do_wait4(state: u64, me: u64, pid: u64, status: u64, options: u64) -> u64 {
+    if status != 0 {
+        if !procfault.user_ok(state, me, status, 4) {
+            return sysuser.neg(errno.E_FAULT)
+        }
+    }
+    // -1 means "any child" in Linux; in an unsigned register that is
+    // 0xFFFFFFFFFFFFFFFF, and 0 has meant the same thing here since round
+    // 62.
+    var want: u64 = pid
+    if want == (0 -% 1) {
+        want = 0
+    }
+    var rounds: u64 = 0
+    while rounds < 100000 {
+        if signal.handler_of(state, me, signal.SIGCHLD) == signal.SIG_IGN {
+            var zi: u64 = find_zombie_child(state, me, 0)
+            var zn: u64 = 0
+            while zi < ksproc.MAX_TASKS && zn < 64 {
+                procswap.reap(state, zi)
+                zn = zn + 1
+                zi = find_zombie_child(state, me, 0)
+            }
+        }
+        let traced_stop: u64 = report_trace_stop(state, me, want, status)
+        if traced_stop != 0 {
+            return traced_stop
+        }
+        var child: u64 = ksproc.MAX_TASKS
+        let has_tracees: bool = ptstate.tracee_count(state, me, want) != 0
+        if kstate.mode_on(state, words_proc.M_WAITOLD) {
+            child = find_child(state, me, want)
+            if child >= ksproc.MAX_TASKS && !has_tracees {
+                return sysuser.neg(errno.E_CHILD)
+            }
+        } else {
+            child = find_zombie_child(state, me, want)
+            if child >= ksproc.MAX_TASKS {
+                if find_child(state, me, want) >= ksproc.MAX_TASKS && !has_tracees {
+                    return sysuser.neg(errno.E_CHILD)
+                }
+            }
+        }
+        if child < ksproc.MAX_TASKS
+            && taskslot.tget(state, child, taskconst.T_STATE) == taskconst.S_ZOMBIE {
+            let code: u64 = taskslot.tget(state, child, taskconst.T_EXIT)
+            let who: u64 = taskslot.tget(state, child, taskconst.T_PID)
+            // (the descriptors are closed inside procswap.reap, by the caller
+            // that wins the claim -- DELL STABILITY)
+            procswap.reap(state, child)
+            if status != 0 {
+                let st: u64 = wait_status(state, me, child, code)
+                if !sysuser.put32(state, me, status, st) {
+                    return sysuser.neg(errno.E_FAULT)
+                }
+            }
+            return who
+        }
+        if (options & WUNTRACED) != 0 {
+            let stopped: u64 = sched.stopped_child(state, me, want)
+            if stopped < ksproc.MAX_TASKS {
+                let who: u64 = taskslot.tget(state, stopped, taskconst.T_PID)
+                let sig: u64 = sched.stop_claim(state, stopped)
+                if sig != 0 {
+                    if status != 0 {
+                        if !sysuser.put32(state, me, status, (sig << 8) | 127) {
+                            return sysuser.neg(errno.E_FAULT)
+                        }
+                    }
+                    return who
+                }
+            }
+        }
+        if (options & WNOHANG) != 0 {
+            return 0
+        }
+        // State and switch under one lock hold -- see sched.wait_sleep.
+        sched.wait_sleep(state, want, options & WUNTRACED)
+        rounds = rounds + 1
+    }
+    return sysuser.neg(errno.E_CHILD)
+}
+
+fn wait_status(state: u64, me: u64, child: u64, code: u64) -> u64 {
+    var st: u64 = (code & 255) << 8
+    let sl: u64 = taskslot.tget(state, child, taskconst.T_SIGLAST)
+    if (sl & 256) != 0 && taskslot.tget(state, me, taskconst.T_FSBASE) != 0 {
+        st = sl & 127
+    }
+    return st
+}
+
+const TRACE_STOP_MARK: u64 = 0x7F
+
+fn report_trace_stop(state: u64, me: u64, want: u64, status: u64) -> u64 {
+    let tracee: u64 = ptstate.find_report(state, me, want)
+    if tracee >= ksproc.MAX_TASKS {
+        return 0
+    }
+    let pid: u64 = taskslot.tget(state, tracee, taskconst.T_PID)
+    if ptstate.get(tracee, ptstate.F_ZREP) != 0 {
+        let st: u64 = wait_status(state, me, tracee, taskslot.tget(state, tracee, taskconst.T_EXIT))
+        ptstate.set(tracee, ptstate.F_ZREP, 0)
+        ptstate.set(tracee, ptstate.F_TRACER, 0)
+        if status != 0 {
+            sysuser.put32(state, me, status, st)
+        }
+        return pid
+    }
+    let code: u64 = ptstate.claim_fresh(tracee)
+    if code == 0 {
+        return 0
+    }
+    if status != 0 {
+        sysuser.put32(state, me, status, (code << 8) | TRACE_STOP_MARK)
+    }
+    return pid
+}
+
+fn find_zombie_child(state: u64, me: u64, pid: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_STATE) == taskconst.S_ZOMBIE {
+            if taskslot.tget(state, i, taskconst.T_PARENT) == me {
+                if (pid == 0 || taskslot.tget(state, i, taskconst.T_PID) == pid) && !sched.group_live(state, i) {
+                    return i
+                }
+            }
+        }
+        i = i + 1
+    }
+    return ksproc.MAX_TASKS
+}
+
+// The index of a child, or MAX_TASKS. `pid` 0 means: any of them.
+fn find_child(state: u64, me: u64, pid: u64) -> u64 {
+    let n: u64 = kstate.get(state, ksproc.TASKS)
+    var i: u64 = 0
+    while i < n {
+        if taskslot.tget(state, i, taskconst.T_STATE) != taskconst.S_FREE {
+            if taskslot.tget(state, i, taskconst.T_PARENT) == me {
+                if pid == 0 || taskslot.tget(state, i, taskconst.T_PID) == pid {
+                    return i
+                }
+            }
+        }
+        i = i + 1
+    }
+    return ksproc.MAX_TASKS
+}

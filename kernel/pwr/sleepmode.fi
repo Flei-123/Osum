@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/pwr/sleepmode.fi -- which system sleep does this firmware have: S3 or suspend-to-idle.
+//
+// Rule (no per-machine special cases): firmware with a usable _S3 package
+// sleeps in S3; firmware without one (Surface: Modern Standby only, FADT
+// LOW_POWER_S0_IDLE_CAPABLE) only turns the screen and backlight off
+// (screen_off) unless `s2idleon` opts in to suspend-to-idle. The boot word
+// `s2idle` forces suspend-to-idle for tests. Where suspend-to-idle cannot
+// start, standby falls back to screen_off as well; a key or the lid opening
+// (powerd) turns the screen back on.
+// The result codes are s3's.
+profile kernel
+
+import serial
+import lib.kstate
+import lib.modes.words_sleep
+import sched.susp
+import libc.regio
+import libc.numeric
+import sched.time
+import arch.x86_64.apic
+import pwr.s3
+import pwr.s2idle
+import pwr.s2rec
+import pwr.lps0
+import pwr.pwr
+import pwr.power
+
+export { select, suspend, stage, stage_smp, name, low_power_s0, MODE_NONE, MODE_S3, MODE_S2IDLE, MODE_SCREEN_OFF }
+
+const MODE_NONE: u64 = 0
+const MODE_S3: u64 = 1
+const MODE_S2IDLE: u64 = 2
+const MODE_SCREEN_OFF: u64 = 3
+
+const F_FLAGS: u64 = 112
+const FLAG_LOW_POWER_S0: u64 = 1 << 21
+const STAGE_CYCLES: u64 = 3
+const STAGE_RTC_SECS: u64 = 2
+const STAGE_SETTLE_SECS: u64 = 1
+
+static mut names: [u8; 26] = "none\0s3\0s2idle\0screen_off\0"
+
+fn low_power_s0(state: u64) -> bool {
+    if !susp.ready(state) {
+        susp.measure(state)
+    }
+    let fadt: u64 = susp.fadt(state)
+    if fadt == 0 {
+        return false
+    }
+    return (regio.read32(fadt + F_FLAGS) & FLAG_LOW_POWER_S0) != 0
+}
+
+fn select(state: u64) -> u64 {
+    if !susp.ready(state) {
+        susp.measure(state)
+    }
+    if kstate.mode_on(state, words_sleep.M_S2IDLE) {
+        return MODE_S2IDLE
+    }
+    if susp.s3_ok(state) && susp.facs(state) != 0 && susp.pm1a(state) != 0 {
+        return MODE_S3
+    }
+    if susp.fadt(state) == 0 {
+        return MODE_NONE
+    }
+    // Safe default until a wake from suspend-to-idle is proven on real hardware: the first lid close on the
+    // installed Surface Laptop 4 slept but never woke (black screen, backlight on, hard hang). Opt in: `s2idleon`.
+    if kstate.mode_on(state, words_sleep.M_S2IDLEON) && !kstate.mode_on(state, words_sleep.M_NOS2IDLE) {
+        return MODE_S2IDLE
+    }
+    return MODE_SCREEN_OFF
+}
+
+// Pointer to the NUL terminated name of a mode.
+fn name(mode: u64) -> u64 {
+    var at: u64 = 0
+    var skip: u64 = mode
+    while skip > 0 {
+        while kstate.get8(((&names[0]) as u64) + at) != 0 {
+            at = at + 1
+        }
+        at = at + 1
+        skip = skip - 1
+    }
+    return ((&names[0]) as u64) + at
+}
+
+fn suspend(state: u64, wake_secs: u64) -> u64 {
+    power.sleep_begin()
+    let r: u64 = suspend_in(state, wake_secs)
+    power.sleep_end(apic.tsc())
+    return r
+}
+
+// The test bed sleeps without mode selection, but the hang detector still has to know about the sleep.
+fn marked_s2idle(state: u64, wake_secs: u64) -> u64 {
+    power.sleep_begin()
+    let r: u64 = s2idle.suspend(state, wake_secs)
+    power.sleep_end(apic.tsc())
+    return r
+}
+
+fn suspend_in(state: u64, wake_secs: u64) -> u64 {
+    let mode: u64 = select(state)
+    s2rec.set(s2rec.LAST_MODE, mode)
+    if mode == MODE_S3 {
+        return s3.suspend(state, wake_secs)
+    }
+    if mode == MODE_S2IDLE {
+        let r: u64 = s2idle.suspend(state, wake_secs)
+        if r == s3.R_PARK || r == s3.R_SMP || r == s3.R_NOS3 {
+            screen_off(state)
+        }
+        return r
+    }
+    if mode == MODE_SCREEN_OFF {
+        screen_off(state)
+    }
+    return s3.R_NOS3
+}
+
+// Fallback standby: screen and backlight off, the cores keep idling in the
+// normal idle loop (MWAIT). Nothing is suspended, so nothing can fail to wake.
+fn screen_off(state: u64) {
+    var s_off: [u8; 25] = "sleep: screen off only\0\0\0"
+    pwr.blank(state)
+    s2rec.add(s2rec.SCREEN_OFF, 1)
+    serial.puts((&s_off[0]) as u64)
+    serial.nl()
+}
+
+fn wait_secs(state: u64, secs: u64) {
+    let hz: u64 = apic.tsc_hz(state)
+    let t0: u64 = apic.tsc()
+    asm("sti")
+    while hz != 0 && !time.expired(t0, hz * secs) {
+        asm("pause")
+    }
+}
+
+fn log_mode(state: u64) {
+    var s_a: [u8; 13] = "sleep: mode=\0"
+    var s_b: [u8; 5] = " s3=\0"
+    var s_c: [u8; 14] = " lowpower_s0=\0"
+    var s_d: [u8; 7] = " lps0=\0"
+    let mode: u64 = select(state)
+    serial.puts((&s_a[0]) as u64)
+    serial.puts(name(mode))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(numeric.yes(susp.s3_ok(state)))
+    serial.puts((&s_c[0]) as u64)
+    serial.dec(numeric.yes(low_power_s0(state)))
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(numeric.yes(lps0.present()))
+    serial.nl()
+}
+
+// Every boot: probe the LPS0 device (so /proc/sleep shows it before the
+// first sleep, as Linux attaches it at boot) and log the chosen mode.
+fn stage(state: u64) {
+    if !susp.ready(state) {
+        susp.measure(state)
+    }
+    lps0.probe(state)
+    log_mode(state)
+}
+
+// Test bed (`s2idle`), after the other cores are up: three sleeps from the
+// kernel. Cycle 1 wakes by RTC alarm, cycles 2 and 3 wait for an outside
+// event (power button, key).
+fn stage_smp(state: u64) {
+    if !kstate.mode_on(state, words_sleep.M_S2IDLE) {
+        return
+    }
+    var s_r: [u8; 16] = "s2idle: result=\0"
+    var k: u64 = 1
+    while k <= STAGE_CYCLES {
+        wait_secs(state, STAGE_SETTLE_SECS)
+        var secs: u64 = 0
+        if k == 1 {
+            secs = STAGE_RTC_SECS
+        }
+        let r: u64 = marked_s2idle(state, secs)
+        serial.puts((&s_r[0]) as u64)
+        serial.dec(r)
+        serial.nl()
+        k = k + 1
+    }
+}

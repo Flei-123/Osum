@@ -17,8 +17,10 @@ import uikit.uitext
 import fuiscene.fsbase
 import fuiscene.fscore
 import fuiapp.host.hdrop
-import fuiapp.host.hevent
-import fuiapp.host.hwindow
+import fuiapp.host.event.hevwin
+import fuiapp.host.window.hwcore
+import fuiapp.host.window.hwpaint
+import fuiapp.host.window.hwtext
 
 fn ctx_init() {
     fsbase.S.s_S = 1
@@ -106,7 +108,7 @@ fn begin() -> bool {
         ctx_init()
         fsbase.w_inited = true
     }
-    if !hwindow.begin(s_f_nohit, s_f_noclip) {
+    if !hwpaint.begin(s_f_nohit, s_f_noclip) {
         return false
     }
     s_begun = true
@@ -114,11 +116,11 @@ fn begin() -> bool {
 }
 
 fn set_app(name: u64) {
-    let _a: u64 = hwindow.window_app(fuiapp.win(), name)
+    let _a: u64 = hwcore.window_app(fuiapp.win(), name)
 }
 
 fn set_title(text: u64) {
-    let _t: u64 = hwindow.window_title(fuiapp.win(), text)
+    let _t: u64 = hwcore.window_title(fuiapp.win(), text)
 }
 
 fn set_dense(on: bool) {
@@ -158,6 +160,10 @@ fn set_noshrink(i: usize) {
     if i != fsbase.NONE {
         scene.node_set_grow(fscore.sc(), i, 0, 0)
     }
+}
+
+fn set_align_start(i: usize) {
+    scene.node_set_align_self(fscore.sc(), i, flex.AL_START)
 }
 
 fn set_align_end(i: usize) {
@@ -450,8 +456,8 @@ fn drag_row() -> u64 {
 }
 
 fn drag_shield(name: u64) {
-    hevent.drag_begin(name, hwindow.win_cx(fuiapp.win()) + fsbase.S.s_mx,
-        hwindow.win_cy(fuiapp.win()) + fsbase.S.s_my)
+    hevwin.drag_begin(name, hwtext.win_cx(fuiapp.win()) + fsbase.S.s_mx,
+        hwtext.win_cy(fuiapp.win()) + fsbase.S.s_my)
 }
 
 fn drop_accept(on: bool) {
@@ -488,7 +494,7 @@ const ROOT_PANE_SLOT: u64 = 2
 
 const PANE_BYTES: u64 = 1024
 
-const PANE_BAR: usize = 8
+const PANE_BAR: u64 = 8
 
 static mut pane_mem: [u8; 3072] = [0 as u8; 3072]
 
@@ -496,26 +502,68 @@ static mut pane_ready: [bool; 3] = [false; 3]
 
 static mut pane_lastf: [usize; 3] = [4294967295, 4294967295, 4294967295]
 
-static mut pane_hgt: [u64; 3] = [0, 0, 0]
+// Panes whose owner scrolls to the selection itself (virtual lists); the focus must not drag them around.
+static mut pane_own_reveal: [bool; 3] = [false; 3]
 
 fn pane_vp(slot: u64) -> *mut viewport.Viewport {
     return (((&pane_mem[0 as usize]) as u64) + slot * PANE_BYTES) as *mut viewport.Viewport
 }
 
+// Lowest bottom edge (absolute y) of node i and its visible descendants. A nested pane counts with its own box only:
+// its content is clipped, so it never makes the outer pane longer.
+fn subtree_bottom(sc: *mut scene.Scene, i: usize, depth: u64) -> f64 {
+    var bottom: f64 = scene.node_y(sc, i) + scene.node_h(sc, i)
+    if depth >= 64 || scene.node_kind(sc, i) == scene.N_VIEWPORT {
+        return bottom
+    }
+    var k: usize = scene.scene_first_child(sc, i)
+    while k != scene.SCENE_NONE {
+        if !scene.node_hidden(sc, k) {
+            let kb: f64 = subtree_bottom(sc, k, depth + 1)
+            if kb > bottom {
+                bottom = kb
+            }
+        }
+        k = scene.scene_next_sibling(sc, k)
+    }
+    return bottom
+}
+
+// Content height of a pane: the laid-out box, or deeper when a child (wrapped row, margin, reflowed paragraph)
+// reaches below it -- the box alone stopped the scroll short of the last control.
+fn pane_content_h(cn: usize) -> f64 {
+    let sc: *mut scene.Scene = fscore.sc()
+    let reach: f64 = subtree_bottom(sc, cn, 0) - scene.node_y(sc, cn)
+    if reach > scene.node_h(sc, cn) {
+        return reach
+    }
+    return scene.node_h(sc, cn)
+}
+
 fn pane_sync(ud: u64, c: *mut render.Ctx, e: *mut widget.Widget) {
     let v: *mut viewport.Viewport = pane_vp(ud)
-    var cw: f64 = viewport.viewport_w(v) - (PANE_BAR as f64)
+    var cw: f64 = viewport.viewport_w(v) - (viewport.viewport_bar_pt(v) as f64)
     if cw < 1.0 {
         cw = 1.0
     }
-    let ch: f64 = widget.w_h(e)
+    var ch: f64 = widget.w_h(e)
+    let cn: usize = fsbase.pane_cn[(ud) as usize]
+    if cn != fsbase.NONE && cn < scene.scene_count(fscore.sc()) {
+        ch = pane_content_h(cn)
+    }
     if viewport.viewport_content_w(v) != cw || viewport.viewport_content_h(v) != ch {
         viewport.viewport_set_content(v, cw, ch)
         fscore.touch()
     }
 }
 
-fn pane_open(parent: usize, slot: u64, w: u64, h: u64) -> usize {
+// Flex pane: fills what its parent leaves over (grow, base 0), so callers never compute a height by hand.
+fn pane_open(parent: usize, slot: u64) -> usize {
+    return pane_open_sized(parent, slot, 0, 0)
+}
+
+// Fixed pane of w x h DEVICE px (callers pass sp(..); the scene scales fixed sizes itself, so the node takes design points); h == 0 means flex.
+fn pane_open_sized(parent: usize, slot: u64, w: u64, h: u64) -> usize {
     if slot >= PANE_SLOTS {
         return fsbase.NONE
     }
@@ -523,15 +571,16 @@ fn pane_open(parent: usize, slot: u64, w: u64, h: u64) -> usize {
         *pane_vp(slot) = viewport.viewport_new(0.0, 0.0, 100.0, 100.0, 100.0, 100.0)
         pane_ready[(slot) as usize] = true
     }
-    viewport.viewport_set_bar(pane_vp(slot), PANE_BAR)
-    pane_hgt[(slot) as usize] = h
+    // in device pixels like the viewport rect: viewport.fi does not scale the bar (see bars_needed there)
+    viewport.viewport_set_bar(pane_vp(slot), fscore.sp(PANE_BAR) as usize)
+    viewport.viewport_set_wheel_overscroll(pane_vp(slot), true)
     let vn: usize = scene.scene_add(fscore.sc(), parent, scene.N_VIEWPORT)
     if vn == scene.SCENE_NONE {
         return fsbase.NONE
     }
     scene.node_set_viewport(fscore.sc(), vn, pane_vp(slot))
     if h > 0 {
-        scene.node_set_size(fscore.sc(), vn, w as f64, h as f64)
+        scene.node_set_size(fscore.sc(), vn, (w as f64) * 1000.0 / (fscore.scale_milli() as f64), (h as f64) * 1000.0 / (fscore.scale_milli() as f64))
         scene.node_set_grow(fscore.sc(), vn, 0, 0)
     } else {
         scene.node_set_grow(fscore.sc(), vn, 1000, 1000)
@@ -578,6 +627,49 @@ fn root_pane_edge(bottom: bool) -> bool {
     return true
 }
 
+fn pane_set_own_reveal(slot: u64, on: bool) {
+    if slot < PANE_SLOTS {
+        pane_own_reveal[(slot) as usize] = on
+    }
+}
+
+fn pane_laid_out(slot: u64, cn: usize) -> bool {
+    let h: f64 = pane_content_h(cn)
+    let known: f64 = viewport.viewport_content_h(pane_vp(slot))
+    return h >= 1.0 && h - known < 1.0 && known - h < 1.0
+}
+
+// True when node f is cn or lies below it.
+fn node_in_subtree(f: usize, cn: usize) -> bool {
+    var p: usize = f
+    var guard: u64 = 0
+    while p != fsbase.NONE && p < scene.scene_count(fscore.sc()) && guard < 64 {
+        if p == cn {
+            return true
+        }
+        p = scene.scene_parent(fscore.sc(), p)
+        guard = guard + 1
+    }
+    return false
+}
+
+// True when the focused node f sits in a pane whose owner handles the scroll keys itself. The runtime's
+// host_key would otherwise also step the focused viewport on every arrow, so the list moved twice.
+fn pane_owns_keys(f: usize) -> bool {
+    if f == fuiwirt.KEINER || f >= scene.scene_count(fscore.sc()) {
+        return false
+    }
+    var slot: u64 = 0
+    while slot < PANE_SLOTS {
+        let cn: usize = fsbase.pane_cn[(slot) as usize]
+        if cn != fsbase.NONE && pane_ready[(slot) as usize] && pane_own_reveal[(slot) as usize] && node_in_subtree(f, cn) {
+            return true
+        }
+        slot = slot + 1
+    }
+    return false
+}
+
 fn pane_reveal(f: usize) {
     if f == fuiwirt.KEINER || f >= scene.scene_count(fscore.sc()) {
         return
@@ -585,17 +677,12 @@ fn pane_reveal(f: usize) {
     var slot: u64 = 0
     while slot < PANE_SLOTS {
         let cn: usize = fsbase.pane_cn[(slot) as usize]
-        if cn != fsbase.NONE && pane_ready[(slot) as usize] && pane_lastf[(slot) as usize] != f {
-            var p: usize = f
-            var inside: bool = false
-            var guard: u64 = 0
-            while p != fsbase.NONE && p < scene.scene_count(fscore.sc()) && guard < 64 {
-                if p == cn {
-                    inside = true
-                    break
-                }
-                p = scene.scene_parent(fscore.sc(), p)
-                guard = guard + 1
+        if cn != fsbase.NONE && pane_ready[(slot) as usize] && !pane_own_reveal[(slot) as usize] && pane_lastf[(slot) as usize] != f {
+            var inside: bool = node_in_subtree(f, cn)
+            // A rebuilt tree has no places before its first layout (both y are 0, which would scroll the pane to the top);
+            // wait until pane_sync has copied the laid-out height into the viewport.
+            if inside && !pane_laid_out(slot, cn) {
+                inside = false
             }
             if inside {
                 pane_lastf[(slot) as usize] = f
@@ -610,7 +697,7 @@ fn pane_reveal(f: usize) {
 }
 
 fn pane_hides(slot: u64, i: usize) -> bool {
-    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] || pane_hgt[(slot) as usize] == 0 {
+    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] || viewport.viewport_h(pane_vp(slot)) < 1.0 {
         return false
     }
     let cn: usize = fsbase.pane_cn[(slot) as usize]
@@ -618,11 +705,11 @@ fn pane_hides(slot: u64, i: usize) -> bool {
         return false
     }
     let ry: f64 = scene.node_y(fscore.sc(), i) - scene.node_y(fscore.sc(), cn) - viewport.viewport_off_y(pane_vp(slot))
-    return ry < -0.5 || ry + scene.node_h(fscore.sc(), i) > fscore.spf(pane_hgt[(slot) as usize] as f64) + 0.5
+    return ry < -0.5 || ry + scene.node_h(fscore.sc(), i) > viewport.viewport_h(pane_vp(slot)) + 0.5
 }
 
 fn pane_show(slot: u64, i: usize) -> bool {
-    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] || pane_hgt[(slot) as usize] == 0 {
+    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] || viewport.viewport_h(pane_vp(slot)) < 1.0 {
         return false
     }
     let cn: usize = fsbase.pane_cn[(slot) as usize]
@@ -650,6 +737,34 @@ fn pane_offset(slot: u64) -> u64 {
     return 0
 }
 
+// Scroll offset of a pane in design points, so callers that keep unit heights in design points can window their content.
+fn pane_offset_pt(slot: u64) -> u64 {
+    if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
+        return (viewport.viewport_off_y(pane_vp(slot)) * 1000.0 / (fscore.scale_milli() as f64)) as u64
+    }
+    return 0
+}
+
+// Jumps a pane to a design-point offset (clamped by the viewport), for keyboard moves that skip over unbuilt units.
+fn pane_scroll_to_pt(slot: u64, y: u64) {
+    if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
+        viewport.viewport_set_offset(pane_vp(slot), 0.0, fscore.spf(y as f64))
+        fscore.touch()
+    }
+}
+
+// Brings the design-point span [y, y + h) of a pane into view; the span may belong to units that are not built right now.
+fn pane_ensure_pt(slot: u64, y: u64, h: u64) -> bool {
+    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] {
+        return false
+    }
+    if viewport.viewport_ensure_visible(pane_vp(slot), 0.0, fscore.spf(y as f64), 1.0, fscore.spf(h as f64)) {
+        fscore.touch()
+        return true
+    }
+    return false
+}
+
 fn pane_content(slot: u64) -> u64 {
     if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
         return viewport.viewport_content_h(pane_vp(slot)) as u64
@@ -657,11 +772,93 @@ fn pane_content(slot: u64) -> u64 {
     return 0
 }
 
+// Bottom of a pane's content in content coordinates (deepest child included): settings reports it so the
+// settingsnarrow gate can check that scrolling to the end shows the last control completely.
+fn pane_reach(slot: u64) -> u64 {
+    if slot >= PANE_SLOTS || !pane_ready[(slot) as usize] {
+        return 0
+    }
+    let cn: usize = fsbase.pane_cn[(slot) as usize]
+    if cn == fsbase.NONE || cn >= scene.scene_count(fscore.sc()) {
+        return 0
+    }
+    return pane_content_h(cn) as u64
+}
+
 fn pane_view(slot: u64) -> u64 {
     if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
         return viewport.viewport_h(pane_vp(slot)) as u64
     }
     return 0
+}
+
+fn pane_over_y(slot: u64) -> i64 {
+    if slot < PANE_SLOTS && pane_ready[(slot) as usize] {
+        return viewport.viewport_over_y(pane_vp(slot)) as i64
+    }
+    return 0
+}
+
+fn vertical_ancestor(sc: *mut scene.Scene, vn: usize) -> usize {
+    var p: usize = scene.scene_parent(sc, vn)
+    var guard: u64 = 0
+    while p != scene.SCENE_NONE && guard < 64 {
+        if scene.node_kind(sc, p) == scene.N_VIEWPORT {
+            let pv: *mut viewport.Viewport = scene.node_viewport(sc, p)
+            if (pv as u64) != 0 && viewport.viewport_max_y(pv) > 0.0 {
+                return p
+            }
+        }
+        p = scene.scene_parent(sc, p)
+        guard = guard + 1
+    }
+    return scene.SCENE_NONE
+}
+
+// Apply sub-pixel touchpad scroll (design pixels) to the viewport under (x, y) with rubber-band overscroll.
+fn pane_scroll(x: f64, y: f64, dx0: f64, dy0: f64, now_ms: i64) -> bool {
+    let sc: *mut scene.Scene = fscore.sc()
+    var vn: usize = scene.scene_viewport_at(sc, x, y)
+    if vn == scene.SCENE_NONE {
+        return false
+    }
+    var dx: f64 = dx0
+    var dy: f64 = dy0
+    var v: *mut viewport.Viewport = scene.node_viewport(sc, vn)
+    if (v as u64) == 0 {
+        return false
+    }
+    if dx == 0.0 && dy != 0.0 && viewport.viewport_max_y(v) == 0.0 && viewport.viewport_max_x(v) > 0.0 {
+        let up: usize = vertical_ancestor(sc, vn)
+        if up != scene.SCENE_NONE {
+            v = scene.node_viewport(sc, up)
+        } else {
+            dx = dy
+            dy = 0.0
+        }
+    }
+    viewport.viewport_set_wheel_overscroll(v, true)
+    viewport.viewport_drag(v, dx, dy, now_ms)
+    return true
+}
+
+// Release the 60 ms overscroll hold on all stretched viewports so viewport_tick starts springing back immediately.
+fn pane_scroll_end(now_ms: i64) -> bool {
+    let sc: *mut scene.Scene = fscore.sc()
+    let n: usize = scene.scene_count(sc)
+    var i: usize = 0
+    var any: bool = false
+    while i < n {
+        if scene.node_kind(sc, i) == scene.N_VIEWPORT {
+            let v: *mut viewport.Viewport = scene.node_viewport(sc, i)
+            if (v as u64) != 0 && (viewport.viewport_over_x(v) != 0.0 || viewport.viewport_over_y(v) != 0.0) {
+                (*v).os_pull_t = now_ms - 60
+                any = true
+            }
+        }
+        i = i + 1
+    }
+    return any
 }
 
 fn set_nohit(on: bool) {
@@ -1250,6 +1447,10 @@ fn dlg_indet_bar(x: u64, y: u64, w: u64, h: f64) {
     painter.round_rect(z, (x + off) as f64, y as f64, seg as f64, h, fscore.rb(), (*t).accent | 4278190080 as u32)
 }
 
+fn pointer_in(x: u64, y: u64, w: u64, h: u64) -> bool {
+    return fsbase.S.s_mx >= x && fsbase.S.s_mx < x + w && fsbase.S.s_my >= y && fsbase.S.s_my < y + h
+}
+
 fn dlg_paint() {
     let z: *mut painter.Painter = render.ctx_painter(fuiapp.ctx())
     let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
@@ -1296,12 +1497,14 @@ fn dlg_paint() {
     var j: u64 = 0
     while j < nb {
         let foc: bool = fsbase.S.s_dlg_hot == j && (fsbase.S.s_dlg_kind != 1 || j > 0)
+        let hover: bool = pointer_in(dialog_btn_x(j), dlg_by(), dlg_bw(), fscore.sp(36))
+        let down: bool = hover && fsbase.S.s_mdown
         if j == 0 {
             fuiapp.button_main(dialog_btn_x(j), dlg_by(), dlg_bw(), fscore.sp(36),
-                dlg_label(j), fsbase.S.s_dlg_hot == 0 && fsbase.S.s_dlg_kind != 1)
+                dlg_label(j), fsbase.S.s_dlg_hot == 0 && fsbase.S.s_dlg_kind != 1, hover, down)
         } else {
             fuiapp.button(dialog_btn_x(j), dlg_by(), dlg_bw(), fscore.sp(36),
-                dlg_label(j), foc)
+                dlg_label(j), foc, hover, down)
         }
         j = j + 1
     }

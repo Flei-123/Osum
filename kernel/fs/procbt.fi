@@ -5,7 +5,12 @@ import lib.kstate
 import lib.procw
 import usbnet.le
 import bt.hci
+import drv.bt.btbase
+import drv.bt.btctl
+import drv.bt.btintel_drv
+import drv.bt.btstate
 import drv.bt.btusb
+import drv.bt.btlink
 import libc.octets
 
 export { render, status, status_ptr, command }
@@ -29,6 +34,22 @@ static mut k_conns: [u8; 9] = "linkups \0"
 static mut k_linkfails: [u8; 10] = "linkfail \0"
 static mut v_connecting: [u8; 11] = "connecting\0"
 static mut v_connected: [u8; 10] = "connected\0"
+static mut k_ble: [u8; 10] = "blestate \0"
+static mut k_bonds: [u8; 7] = "bonds \0"
+static mut k_blehid: [u8; 8] = "blehid \0"
+static mut k_blerep: [u8; 12] = "blereports \0"
+static mut k_intel: [u8; 7] = "intel \0"
+static mut k_intelfw: [u8; 9] = "intelfw \0"
+static mut k_intelcode: [u8; 11] = "intelcode \0"
+static mut k_intelstate: [u8; 12] = "intelstate \0"
+static mut k_intelacks: [u8; 11] = "intelacks \0"
+static mut k_intelsend: [u8; 11] = "intelsend \0"
+static mut k_intelbulk: [u8; 11] = "intelbulk \0"
+static mut v_fw_ok: [u8; 3] = "ok\0"
+static mut v_fw_missing: [u8; 8] = "missing\0"
+static mut v_fw_failed: [u8; 7] = "failed\0"
+static mut v_fw_noversion: [u8; 10] = "noversion\0"
+static mut v_fw_nameless: [u8; 9] = "nameless\0"
 static mut k_errors: [u8; 8] = "errors \0"
 static mut v_on: [u8; 3] = "on\0"
 static mut v_off: [u8; 4] = "off\0"
@@ -49,17 +70,17 @@ fn put(p: *mut u8) {
 }
 
 fn power_text() -> u64 {
-    if btusb.powered() {
+    if btstate.powered() {
         return (&v_on[0]) as u64
     }
     return (&v_off[0]) as u64
 }
 
 fn state_text() -> u64 {
-    if !btusb.attached() {
+    if !btstate.ready() {
         return (&v_none[0]) as u64
     }
-    if btusb.scanning() {
+    if btstate.scanning() {
         return (&v_scan[0]) as u64
     }
     return (&v_ready[0]) as u64
@@ -91,7 +112,7 @@ fn put_ctrl_addr() {
     var raw: [u8; 8] = [0 as u8; 8]
     var i: u64 = 0
     while i < 6 {
-        octets.st8((&raw[0]) as u64, i, btusb.controller_addr() >> (i * 8))
+        octets.st8((&raw[0]) as u64, i, btstate.controller_addr() >> (i * 8))
         i = i + 1
     }
     put_addr_of((&raw[0]) as u64)
@@ -134,13 +155,13 @@ fn put_device(rec: u64) {
 
 fn put_link() {
     put((&k_link[0]) as *mut u8)
-    let st: u64 = btusb.link_state()
-    if st == btusb.LINK_NONE {
+    let st: u64 = btstate.link_state()
+    if st == btbase.LINK_NONE {
         put((&v_none[0]) as *mut u8)
         procw.put_c(10)
         return
     }
-    if st == btusb.LINK_UP {
+    if st == btbase.LINK_UP {
         put((&v_connected[0]) as *mut u8)
     } else {
         put((&v_connecting[0]) as *mut u8)
@@ -149,12 +170,12 @@ fn put_link() {
     var raw: [u8; 8] = [0 as u8; 8]
     var i: u64 = 0
     while i < 6 {
-        octets.st8((&raw[0]) as u64, i, btusb.link_addr() >> (i * 8))
+        octets.st8((&raw[0]) as u64, i, btstate.link_addr() >> (i * 8))
         i = i + 1
     }
     put_addr_of((&raw[0]) as u64)
     procw.put_c(32)
-    procw.put_hex(btusb.link_handle(), 4)
+    procw.put_hex(btstate.link_handle(), 4)
     procw.put_c(10)
 }
 
@@ -174,6 +195,52 @@ fn put_le_line(rec: u64) {
     procw.put_c(10)
 }
 
+fn intel_text(code: u64) -> u64 {
+    if code == btbase.IFW_OK {
+        return (&v_fw_ok[0]) as u64
+    }
+    if code == btbase.IFW_MISSING {
+        return (&v_fw_missing[0]) as u64
+    }
+    if code == btbase.IFW_FAILED {
+        return (&v_fw_failed[0]) as u64
+    }
+    if code == btbase.IFW_NOVERSION {
+        return (&v_fw_noversion[0]) as u64
+    }
+    if code == btbase.IFW_NAMELESS {
+        return (&v_fw_nameless[0]) as u64
+    }
+    return (&v_none[0]) as u64
+}
+
+fn put_intel() {
+    put((&k_intel[0]) as *mut u8)
+    procw.put_s(intel_text(btintel_drv.intel_fw_state()))
+    procw.put_c(10)
+    if btintel_drv.intel_fw_state() == btbase.IFW_NONE {
+        return
+    }
+    put((&k_intelfw[0]) as *mut u8)
+    procw.put_s(btintel_drv.intel_fw_name())
+    procw.put_c(10)
+    put((&k_intelcode[0]) as *mut u8)
+    procw.put_dec(btintel_drv.intel_fw_code())
+    procw.put_c(10)
+    put((&k_intelstate[0]) as *mut u8)
+    procw.put_dec(btintel_drv.intel_load_state())
+    procw.put_c(10)
+    put((&k_intelacks[0]) as *mut u8)
+    procw.put_dec(btintel_drv.intel_acks())
+    procw.put_c(10)
+    put((&k_intelsend[0]) as *mut u8)
+    procw.put_dec(btintel_drv.intel_send_err())
+    procw.put_c(10)
+    put((&k_intelbulk[0]) as *mut u8)
+    procw.put_dec(btintel_drv.intel_bulk_events())
+    procw.put_c(10)
+}
+
 fn render(state: u64, out: u64, cap: u64) -> u64 {
     btusb.pump(state)
     procw.begin(out, cap)
@@ -184,52 +251,65 @@ fn render(state: u64, out: u64, cap: u64) -> u64 {
     procw.put_s(state_text())
     procw.put_c(10)
     put((&k_ctrl[0]) as *mut u8)
-    if btusb.ready() {
+    if btstate.ready() {
         put_ctrl_addr()
     } else {
         put((&v_none_addr[0]) as *mut u8)
     }
     procw.put_c(10)
     put((&k_hci[0]) as *mut u8)
-    procw.put_dec(btusb.hci_ver())
+    procw.put_dec(btstate.hci_ver())
     procw.put_c(10)
     put((&k_mfr[0]) as *mut u8)
-    procw.put_hex(btusb.manufacturer(), 4)
+    procw.put_hex(btstate.manufacturer(), 4)
     procw.put_c(10)
     put((&k_scans[0]) as *mut u8)
-    procw.put_dec(btusb.scans_started())
+    procw.put_dec(btstate.scans_started())
     procw.put_c(10)
     put((&k_events[0]) as *mut u8)
-    procw.put_dec(btusb.events_seen())
+    procw.put_dec(btstate.events_seen())
     procw.put_c(10)
     put((&k_errors[0]) as *mut u8)
-    procw.put_dec(btusb.event_errors())
+    procw.put_dec(btstate.event_errors())
     procw.put_c(10)
     put((&k_lescans[0]) as *mut u8)
-    procw.put_dec(btusb.le_scans_started())
+    procw.put_dec(btstate.le_scans_started())
     procw.put_c(10)
     put((&k_lereports[0]) as *mut u8)
-    procw.put_dec(btusb.le_reports())
+    procw.put_dec(btstate.le_reports())
     procw.put_c(10)
     put_link()
     put((&k_conns[0]) as *mut u8)
-    procw.put_dec(btusb.link_count())
+    procw.put_dec(btstate.link_count())
     procw.put_c(10)
     put((&k_linkfails[0]) as *mut u8)
-    procw.put_dec(btusb.link_failures())
+    procw.put_dec(btstate.link_failures())
     procw.put_c(10)
-    let n: u64 = hci.tab_count(btusb.table())
+    put((&k_ble[0]) as *mut u8)
+    procw.put_dec(btlink.session_state())
+    procw.put_c(10)
+    put((&k_bonds[0]) as *mut u8)
+    procw.put_dec(btlink.bond_count())
+    procw.put_c(10)
+    put((&k_blehid[0]) as *mut u8)
+    procw.put_dec(btlink.hid_ready_flag())
+    procw.put_c(10)
+    put((&k_blerep[0]) as *mut u8)
+    procw.put_dec(btlink.reports())
+    procw.put_c(10)
+    put_intel()
+    let n: u64 = hci.tab_count(btstate.table())
     put((&k_devs[0]) as *mut u8)
     procw.put_dec(n)
     procw.put_c(10)
     var i: u64 = 0
     while i < n {
-        put_device(hci.tab_rec(btusb.table(), i))
+        put_device(hci.tab_rec(btstate.table(), i))
         i = i + 1
     }
     i = 0
     while i < n {
-        put_le_line(hci.tab_rec(btusb.table(), i))
+        put_le_line(hci.tab_rec(btstate.table(), i))
         i = i + 1
     }
     return procw.used()
@@ -249,7 +329,7 @@ fn status(state: u64) -> u64 {
     procw.put_s(state_text())
     procw.put_c(32)
     put((&k_devs[0]) as *mut u8)
-    procw.put_dec(hci.tab_count(btusb.table()))
+    procw.put_dec(hci.tab_count(btstate.table()))
     procw.put_c(10)
     return procw.used()
 }
@@ -262,12 +342,12 @@ fn line_clear() {
 }
 
 fn line_run(state: u64) -> u64 {
-    return btusb.command(state, (&line_buf[0]) as u64, line_len)
+    return btctl.command(state, (&line_buf[0]) as u64, line_len)
 }
 
 fn command(state: u64, p: u64, n: u64) -> bool {
     var i: u64 = 0
-    var result: u64 = btusb.CMD_OK
+    var result: u64 = btbase.CMD_OK
     while i < n {
         let c: u64 = kstate.get8(p + i)
         if c == 10 {
@@ -280,16 +360,16 @@ fn command(state: u64, p: u64, n: u64) -> bool {
             line_len = line_len + 1
         } else {
             line_clear()
-            result = btusb.CMD_BAD
+            result = btbase.CMD_BAD
         }
         i = i + 1
     }
     if line_len > 0 {
         let r: u64 = line_run(state)
-        if r != btusb.CMD_BAD {
+        if r != btbase.CMD_BAD {
             line_clear()
             result = r
         }
     }
-    return result == btusb.CMD_OK
+    return result == btbase.CMD_OK
 }

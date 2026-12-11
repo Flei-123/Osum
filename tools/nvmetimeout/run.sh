@@ -29,9 +29,9 @@ bash tools/mkfsfi/mkfs.sh build "$D/d.img" 16384 $SPEC "/t/s.sh=$D/s.sh" "/t/big
     && ok "image built" || { bad "mkfs"; tail -3 "$D/mkfs.txt"; finish; }
 
 run() {
-    local name=$1 words=$2
+    local name=$1 words=$2 smp=${3:-1} kernel=${4:-$D/k.img}
     cp "$D/d.img" "$D/d-$name.img"
-    timeout 240 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp 1 -kernel "$D/k.img" -m 512 \
+    timeout 240 qemu-system-x86_64 -accel "$OSUM_QEMU_ACCEL" -smp "$smp" -kernel "$kernel" -m 512 \
         -append "osum nokbd vfs $words script=sh /t/s.sh;exit" \
         -serial "file:$D/o-$name.txt" -display none -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=none,id=d0" -device nvme,drive=d0,serial=tmo \
@@ -44,6 +44,15 @@ count() { grep -ac "$1" "$D/$2.klar"; }
 echo "== 2. runs =="
 run clean ""
 run lost "nvmelost"
+# nmihard=2: a CPU silent for 2 s is a hang unless a device wait is running. The lost doorbell keeps the
+# poller (irqs off under the fs lock) busy for the whole 8 s command budget; a 2nd CPU does the peer check.
+run lostwd "nvmelost nmihard=2" 2
+# Mutant = the same kernel without the device-wait marks of nvme.await (the old code).
+MUT="$D/mut"
+git worktree add --detach "$MUT" HEAD > "$D/wt.txt" 2>&1 && sed -i '/devwait\./d' "$MUT/kernel/drv/blk/nvme.fi" \
+    && (cd "$MUT" && ./tools/build-kernel.sh "$D/kmut.img" --stufe 0 > "$D/kmut.txt" 2>&1) \
+    && run lostwd-mut "nvmelost nmihard=2" 2 "$D/kmut.img"
+git worktree remove --force "$MUT" > /dev/null 2>&1
 
 echo "== 3. checks =="
 for n in clean lost; do
@@ -58,4 +67,11 @@ done
 [ "$(count "nvme: command timeout" lost)" -eq 1 ] && ok "lost: exactly one command timeout" || bad "lost: timeout count $(count "nvme: command timeout" lost)"
 [ "$(count "nvme: controller reset" lost)" -eq 1 ] && ok "lost: controller reset after the timeout" || bad "lost: reset count $(count "nvme: controller reset" lost)"
 grep -aq "nvme: reset failed\|nvme: reinit failed" "$D/lost.klar" && bad "lost: reset path reported a failure" || ok "lost: reset and reinit succeeded"
+echo "== 4. a long NVMe wait is a device wait, not a hang =="
+grep -aq "==END==" "$D/lostwd.klar" && ok "lostwd: script finished" || bad "lostwd: script did not finish"
+grep -aq "^hang: detected" "$D/lostwd.klar" && bad "lostwd: hang detector fired during the NVMe wait" || ok "lostwd: no hang report during the 8 s wait"
+[ "$(count "nvme: command timeout" lostwd)" -eq 1 ] && ok "lostwd: the command timed out once and was retried" || bad "lostwd: timeout count $(count "nvme: command timeout" lostwd)"
+echo "== 5. counter-proof: without the device-wait marks the detector resets the box =="
+grep -aq "^hang: detected reason=hard" "$D/lostwd-mut.klar" 2>/dev/null && ok "lostwd-mut: old code is reported as a hang" || bad "lostwd-mut: old code not reported ($(grep -a -m1 '^hang:' "$D/lostwd-mut.klar" 2>/dev/null))"
+grep -aq "==END==" "$D/lostwd-mut.klar" 2>/dev/null && bad "lostwd-mut: old code still finished" || ok "lostwd-mut: old code did not finish (box reset)"
 finish

@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import wlproto
+import wlproto.wlprotoname
+import wayd.wd_state
+
+export { rd32, wr32, ev_begin, ev_arg, ev_end, ev_str, s32 }
+
+fn rd32(p: u64) -> u64 {
+    return (wd_state.inbuf[p as usize] as u64)
+        | ((wd_state.inbuf[(p + 1) as usize] as u64) << 8)
+        | ((wd_state.inbuf[(p + 2) as usize] as u64) << 16)
+        | ((wd_state.inbuf[(p + 3) as usize] as u64) << 24)
+}
+
+fn wr32(p: u64, v: u64) {
+    wd_state.outbuf[p as usize] = (v & 255) as u8
+    wd_state.outbuf[(p + 1) as usize] = ((v >> 8) & 255) as u8
+    wd_state.outbuf[(p + 2) as usize] = ((v >> 16) & 255) as u8
+    wd_state.outbuf[(p + 3) as usize] = ((v >> 24) & 255) as u8
+}
+
+fn ev_begin(c: u64, id: u64, op: u64) -> u64 {
+    let p: u64 = c * wd_state.OUT_CAP + wd_state.c_outlen[c as usize]
+    wr32(p, id)
+    wr32(p + 4, op)
+    wd_state.ev_pos = 8
+    return p
+}
+
+fn ev_arg(c: u64, p: u64, n: u64, v: u64) {
+    wr32(p + wd_state.ev_pos, v)
+    wd_state.ev_pos = wd_state.ev_pos + 4
+}
+
+fn ev_end(c: u64, p: u64, nargs: u64) {
+    let len: u64 = wd_state.ev_pos
+    let op: u64 = (wd_state.outbuf[(p + 4) as usize] as u64)
+        | ((wd_state.outbuf[(p + 5) as usize] as u64) << 8)
+    wr32(p + 4, (op & 0xFFFF) | (len << 16))
+    wd_state.c_outlen[c as usize] = wd_state.c_outlen[c as usize] + len
+}
+
+fn ev_str(c: u64, p: u64, n: u64, iface: u64) -> u64 {
+    let l: u64 = wlprotoname.name_len(iface)
+    wr32(p + wd_state.ev_pos, l + 1)
+    wd_state.ev_pos = wd_state.ev_pos + 4
+    var k: u64 = 0
+    while k < l {
+        wd_state.outbuf[(p + wd_state.ev_pos + k) as usize] = wlprotoname.name_at(iface, k) as u8
+        k = k + 1
+    }
+    let ganz: u64 = (l + 4) & 0xFFFFFFFFFFFFFFFC
+    var f: u64 = l
+    while f < ganz {
+        wd_state.outbuf[(p + wd_state.ev_pos + f) as usize] = 0 as u8
+        f = f + 1
+    }
+    wd_state.ev_pos = wd_state.ev_pos + ganz
+    return 0
+}
+
+fn s32(v: u64) -> i64 {
+    var x: i64 = (v & 0xFFFFFFFF) as i64
+    if x >= 2147483648 {
+        x = x - 4294967296
+    }
+    return x
+}

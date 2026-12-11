@@ -13,8 +13,8 @@ D=$(mktemp -d); [ -z "${DRVSTORE_KEEP:-}" ] && trap 'rm -rf "$D"' EXIT
 : "${OSUM_QEMU_ACCEL:=tcg}"
 [ -e /dev/kvm ] && [ "$OSUM_QEMU_ACCEL" = tcg ] && OSUM_QEMU_ACCEL=kvm
 . tools/lib/firnenv.sh
-bash tools/module/build.sh "$D/edudemo.omod" --quelle module/store/edudemo.fi > "$D/m.txt" 2>&1 && ok "edudemo module builds and is signed" || { bad "module"; tail -5 "$D/m.txt"; echo "DRVSTORE: $pass passed, $fail failed"; exit 1; }
-bash tools/module/build.sh "$D/fwdemo.omod" --quelle module/store/fwdemo.fi > "$D/mf.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -5 "$D/mf.txt"; }
+bash tools/module/build.sh "$D/edudemo.omod" --source module/store/edudemo.fi > "$D/m.txt" 2>&1 && ok "edudemo module builds and is signed" || { bad "module"; tail -5 "$D/m.txt"; echo "DRVSTORE: $pass passed, $fail failed"; exit 1; }
+bash tools/module/build.sh "$D/fwdemo.omod" --source module/store/fwdemo.fi > "$D/mf.txt" 2>&1 && ok "fwdemo module builds and is signed" || { bad "fwdemo module"; tail -5 "$D/mf.txt"; }
 PROGS="sh cat echo drvctl"
 mkdir -p "$D/bin" "$D/pk"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/b.txt" 2>&1 && ok "programs build" || { bad "programs"; head -10 "$D/b.txt"; echo "DRVSTORE: $pass passed, $fail failed"; exit 1; }
@@ -61,11 +61,12 @@ mkimg all $FILES
 mkimg deny $FILES "/etc/drivers.deny=$D/deny"
 mkimg empty
 for n in edu nostore noedu; do cp "$D/d-all.img" "$D/d-$n.img"; done
-runvm edu "" -device edu
-runvm nostore nostore -device edu
-runvm noedu "" 
-runvm deny "" -device edu
-runvm empty "" -device edu
+runvm edu "" -device edu &
+runvm nostore nostore -device edu &
+runvm noedu "" &
+runvm deny "" -device edu &
+runvm empty "" -device edu &
+wait
 for n in edu nostore noedu deny empty; do
     has "$D/$n.klar" "==END==" "$n: /proc/drivers output complete (end marker reached)"
 done
@@ -275,8 +276,9 @@ fwimg wronghash "$D/fw.good"
 fwpk missing --rights mmio,fw --fw "fwdemo.bin:$FWHASH"
 fwimg missing ""
 for v in good tamper noright nofw wronghash missing; do
-    runvm "fw-$v" "" -device edu
+    runvm "fw-$v" "" -device edu &
 done
+wait
 has "$D/fw-good.klar" "drvstore: fw ok fwdemo.bin 22" "fw good: firmware verified and delivered"
 has "$D/fw-good.klar" "fwdemo: fw len=22 b0=79" "fw good: module received the bytes"
 hasnot "$D/fw-good.klar" "fw error" "fw good: no error"
@@ -290,8 +292,8 @@ has "$D/fw-wronghash.klar" "drvstore: fw fwdemo error 5" "fw hash differs from m
 has "$D/fw-missing.klar" "drvstore: fw fwdemo error 6" "fw file missing: reported"
 hasnot "$D/fw-good.klar" "EXCEPTION" "fw: no kernel exception"
 
-bash tools/module/build.sh "$D/auxdemo.omod" --quelle module/store/auxdemo.fi > "$D/ma.txt" 2>&1 && ok "auxdemo module builds and is signed" || { bad "auxdemo module"; tail -3 "$D/ma.txt"; }
-bash tools/module/build.sh "$D/auxrogue.omod" --quelle module/store/auxrogue.fi > "$D/mr.txt" 2>&1 && ok "auxrogue module builds and is signed" || { bad "auxrogue module"; tail -3 "$D/mr.txt"; }
+bash tools/module/build.sh "$D/auxdemo.omod" --source module/store/auxdemo.fi > "$D/ma.txt" 2>&1 && ok "auxdemo module builds and is signed" || { bad "auxdemo module"; tail -3 "$D/ma.txt"; }
+bash tools/module/build.sh "$D/auxrogue.omod" --source module/store/auxrogue.fi > "$D/mr.txt" 2>&1 && ok "auxrogue module builds and is signed" || { bad "auxrogue module"; tail -3 "$D/mr.txt"; }
 addpk() {
     local root=$1 src=$2 n=$3
     PKOUT="$PKOUT $root/$n/"
@@ -336,6 +338,8 @@ has "$D/sl1.klar" "drvstore: ctl aux 1 42" "slot aux: kernel logged the call"
 has "$D/sl1.klar" "drvctl: bad number: x" "slot aux: non-numeric argument refused in userland"
 has "$D/sl1.klar" "drv=auxdemo src=store bind=bound" "slot aux: /proc/drivers shows the bound driver"
 has "$D/sl1.klar" "drv=auxsecond src=store bind=failed" "slot aux: second package for the same slot not bound"
+has "$D/sl1.klar" "drv=auxsecond src=store bind=failed rc=40" "slot aux: /proc/drivers names the failure code (40 = slot busy)"
+hasnot "$D/sl1.klar" "bind=bound rc=" "counter-proof: a bound driver carries no failure code"
 has "$D/sl1.klar" "bind auxsecond -> " "slot aux: bind attempt logged for the second package"
 has "$D/sl1.klar" "slot busy" "slot aux: refusal reason is slot busy"
 has "$D/sl1.klar" "unload auxdemo ok" "slot aux: unload works"
@@ -409,7 +413,7 @@ hasnot "$D/apn.klar" "src=store" "counter-proof nostore apps: nothing bound"
 has "$D/apd.klar" "drvstore: pkg appdrv ok banned app=hello.osp" "apps: deny list applies to app packages"
 has "$D/apd.klar" "drv=dupdrv src=store bind=bound" "apps: next package takes over after the ban"
 
-bash tools/module/build.sh "$D/mousedemo.omod" --quelle module/store/mousedemo.fi > "$D/mm.txt" 2>&1 && ok "mousedemo module builds and is signed" || { bad "mousedemo module"; tail -3 "$D/mm.txt"; }
+bash tools/module/build.sh "$D/mousedemo.omod" --source module/store/mousedemo.fi > "$D/mm.txt" 2>&1 && ok "mousedemo module builds and is signed" || { bad "mousedemo module"; tail -3 "$D/mm.txt"; }
 ./tools/build-kernel.sh "$D/kaus.img" --stufe 0 --ohne-ps2m > "$D/kaus.txt" 2>&1 && ok "kernel without built-in ps2m builds" || { bad "kernel without ps2m"; tail -3 "$D/kaus.txt"; }
 mkdir -p "$D/pkmouse"
 python3 tools/drvstore/mkpkg.py build "$D/pkmouse" --module "$D/mousedemo.omod" --name mousedemo --slot mouse --match "pci 1234:11e8" > /dev/null

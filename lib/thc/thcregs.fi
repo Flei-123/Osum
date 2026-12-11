@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Intel Touch Host Controller (Tiger Lake and later, "legacy THC" mode) register map and the pure
+// encoders for the values written to it. Layout: quo/ithc-linux ithc-regs.h (Surface Laptop 4 = 8086:a0d0).
+// Register access is plain MMIO on `mmio`, so the host oracle can run it on a fake register bank.
+
+export {
+    OFF_LTR, OFF_CONTROL, OFF_SPI_CONFIG, OFF_ERROR_CONTROL, OFF_ERROR_STATUS, OFF_ERROR_FLAGS,
+    OFF_SPI_CMD, OFF_SPI_CMD_STATUS, OFF_SPI_CMD_OFFSET, OFF_SPI_CMD_DATA,
+    OFF_DMA_TX, TX_CONTROL, TX_NUM_PRDS, OFF_DMA_TX_STATUS, OFF_IRQ_CAUSE, OFF_DMA_RX, RX_STRIDE, RX_CHANNELS,
+    RX_ADDR, RX_NUM_BUFS, RX_NUM_PRDS, RX_CONTROL, RX_HEAD, RX_TAIL, RX_CONTROL2, RX_STATUS, RX_INIT,
+    CONTROL_QUIESCE, CONTROL_IS_QUIESCED, CONTROL_NRESET, CONTROL_READY,
+    SPI_CMD_SEND, SPI_CMD_READ, SPI_CMD_WRITE, SPI_STATUS_DONE, SPI_STATUS_ERROR, SPI_STATUS_BUSY,
+    TX_SEND, TX_STATUS_DONE, TX_STATUS_ERROR,
+    RX_CTRL_ENABLE, RX_CTRL_IRQ_ERROR, RX_CTRL_IRQ_DATA, RX_CTRL2_RESET,
+    RX_STATUS_ERROR, RX_STATUS_READY, RX_STATUS_HAVE_DATA, RX_STATUS_ENABLED, RX_INIT_BIT31,
+    ERR_STATUS_DMA, ERR_STATUS_SPI, IRQ_CAUSE_MASK, IRQ_CAUSE_RESET_OK,
+    SPI_MODE_SINGLE, SPI_MODE_DUAL, SPI_MODE_QUAD, SPI_CLK_BASE_HZ, SPI_CMD_DATA_BYTES,
+    LTR_ENABLE_ACTIVE, LTR_ENABLE_IDLE, LTR_APPLY,
+    rd8, rd32, wr8, wr32, wr64_lohi, bits8, bits32, wait8, wait32,
+    ltr_encode, ltr_word, spi_config_valid, spi_config_word, spi_clock_hz, is_thc_pci_id
+}
+
+const OFF_LTR: u64 = 0x0014
+const OFF_CONTROL: u64 = 0x1008
+const OFF_SPI_CONFIG: u64 = 0x1010
+const OFF_ERROR_CONTROL: u64 = 0x1020
+const OFF_ERROR_STATUS: u64 = 0x1024
+const OFF_ERROR_FLAGS: u64 = 0x1028
+// spi_cmd block: control u8 @+0, code u8 @+1, size u16 @+2, status u32 @+4, offset u32 @+8, data[16] @+0xC
+const OFF_SPI_CMD: u64 = 0x1040
+const OFF_SPI_CMD_STATUS: u64 = 0x1044
+const OFF_SPI_CMD_OFFSET: u64 = 0x1048
+const OFF_SPI_CMD_DATA: u64 = 0x104C
+const SPI_CMD_DATA_BYTES: u64 = 64
+// dma_tx block: addr u64 @+0, control u8 @+8, num_prds u8 @+0xB, status u32 @+0xC
+const OFF_DMA_TX: u64 = 0x1090
+const TX_CONTROL: u64 = 8
+const TX_NUM_PRDS: u64 = 0xB
+const OFF_DMA_TX_STATUS: u64 = 0x109C
+const OFF_IRQ_CAUSE: u64 = 0x10BC
+// dma_rx[2] blocks; field offsets inside one block follow
+const OFF_DMA_RX: u64 = 0x1100
+const RX_STRIDE: u64 = 0x100
+const RX_CHANNELS: u64 = 2
+const RX_ADDR: u64 = 0x00
+const RX_NUM_BUFS: u64 = 0x08
+const RX_NUM_PRDS: u64 = 0x09
+const RX_CONTROL: u64 = 0x0C
+const RX_HEAD: u64 = 0x0D
+const RX_TAIL: u64 = 0x0E
+const RX_CONTROL2: u64 = 0x0F
+const RX_STATUS: u64 = 0x10
+const RX_INIT: u64 = 0x28
+
+const CONTROL_QUIESCE: u64 = 1 << 1
+const CONTROL_IS_QUIESCED: u64 = 1 << 2
+const CONTROL_NRESET: u64 = 1 << 3
+const CONTROL_READY: u64 = 1 << 29
+
+const SPI_CMD_SEND: u64 = 1 << 0
+const SPI_CMD_READ: u64 = 4
+const SPI_CMD_WRITE: u64 = 6
+const SPI_STATUS_DONE: u64 = 1 << 0
+const SPI_STATUS_ERROR: u64 = 1 << 1
+const SPI_STATUS_BUSY: u64 = 1 << 3
+
+const TX_SEND: u64 = 1 << 0
+const TX_STATUS_DONE: u64 = 1 << 0
+const TX_STATUS_ERROR: u64 = 1 << 1
+
+const RX_CTRL_ENABLE: u64 = 1 << 0
+const RX_CTRL_IRQ_ERROR: u64 = 1 << 3
+const RX_CTRL_IRQ_DATA: u64 = 1 << 5
+// Resets the head/tail ring indices; written before the PRD table address.
+const RX_CTRL2_RESET: u64 = 1 << 7
+const RX_STATUS_ERROR: u64 = 1 << 3
+const RX_STATUS_READY: u64 = 1 << 4
+const RX_STATUS_HAVE_DATA: u64 = 1 << 5
+const RX_STATUS_ENABLED: u64 = 1 << 8
+// Makes the config read after reset more reliable (observed by ithc, no documented meaning).
+const RX_INIT_BIT31: u64 = 1 << 31
+
+const ERR_STATUS_DMA: u64 = 1 << 28
+const ERR_STATUS_SPI: u64 = 1 << 30
+// After NRESET the THC reports irq_cause low nibble == 2 once the touch IC answered the reset.
+const IRQ_CAUSE_MASK: u64 = 0xF
+const IRQ_CAUSE_RESET_OK: u64 = 2
+
+const SPI_MODE_SINGLE: u64 = 0
+const SPI_MODE_DUAL: u64 = 1
+const SPI_MODE_QUAD: u64 = 2
+const SPI_CLK_BASE_HZ: u64 = 125000000
+
+const LTR_ENABLE_ACTIVE: u64 = 1 << 0
+const LTR_ENABLE_IDLE: u64 = 1 << 2
+const LTR_APPLY: u64 = 1 << 3
+const LTR_MAX_SCALE: u64 = 5
+const LTR_VALUE_MAX: u64 = 0x3FF
+const LTR_SCALE_SHIFT_BITS: u64 = 5
+
+const PCI_VENDOR_INTEL: u64 = 0x8086
+
+fn rd8(mmio: u64, off: u64) -> u64 {
+    return __mmio_read8((mmio + off) as *mut u8) as u64
+}
+
+fn rd32(mmio: u64, off: u64) -> u64 {
+    return __mmio_read32((mmio + off) as *mut u32) as u64
+}
+
+fn wr8(mmio: u64, off: u64, v: u64) {
+    __mmio_write8((mmio + off) as *mut u8, (v & 0xFF) as u8)
+}
+
+fn wr32(mmio: u64, off: u64, v: u64) {
+    __mmio_write32((mmio + off) as *mut u32, (v & 0xFFFFFFFF) as u32)
+}
+
+// The THC ignores a single 64-bit write to its address registers: low dword first, then high.
+fn wr64_lohi(mmio: u64, off: u64, v: u64) {
+    wr32(mmio, off, v & 0xFFFFFFFF)
+    wr32(mmio, off + 4, v >> 32)
+}
+
+fn bits8(mmio: u64, off: u64, mask: u64, val: u64) {
+    wr8(mmio, off, (rd8(mmio, off) & (~mask)) | (val & mask))
+}
+
+fn bits32(mmio: u64, off: u64, mask: u64, val: u64) {
+    wr32(mmio, off, (rd32(mmio, off) & (~mask)) | (val & mask))
+}
+
+// Bounded busy wait: every wait on the device has a spin cap so a dead THC never hangs the poll thread.
+fn wait8(mmio: u64, off: u64, mask: u64, val: u64, spins: u64) -> bool {
+    var i: u64 = 0
+    while i < spins {
+        if (rd8(mmio, off) & mask) == val {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn wait32(mmio: u64, off: u64, mask: u64, val: u64, spins: u64) -> bool {
+    var i: u64 = 0
+    while i < spins {
+        if (rd32(mmio, off) & mask) == val {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// LTR value = 10-bit mantissa, scale n multiplies by 32^n ns. Returns scale << 10 | mantissa.
+fn ltr_encode(ns: u64) -> u64 {
+    var scale: u64 = 0
+    var v: u64 = ns
+    while v > LTR_VALUE_MAX {
+        scale = scale + 1
+        v = v >> LTR_SCALE_SHIFT_BITS
+    }
+    if scale > LTR_MAX_SCALE {
+        return (LTR_MAX_SCALE << 10) | LTR_VALUE_MAX
+    }
+    return (scale << 10) | v
+}
+
+fn ltr_word(active_ns: u64, idle_ns: u64) -> u64 {
+    let a: u64 = ltr_encode(active_ns)
+    let i: u64 = ltr_encode(idle_ns)
+    var w: u64 = LTR_ENABLE_ACTIVE | LTR_ENABLE_IDLE | LTR_APPLY
+    w = w | ((i >> 10) << 4) | ((i & LTR_VALUE_MAX) << 7)
+    w = w | ((a >> 10) << 17) | ((a & LTR_VALUE_MAX) << 20)
+    return w
+}
+
+fn spi_config_valid(clkdiv: u64, read_mode: u64, write_mode: u64) -> bool {
+    return clkdiv >= 1 && clkdiv <= 7 && read_mode <= SPI_MODE_QUAD && write_mode <= SPI_MODE_QUAD
+}
+
+// Replaces only the mode/clock fields, other bits of the register stay as the firmware left them.
+fn spi_config_word(cur: u64, clkdiv: u64, clkdiv8: bool, read_mode: u64, write_mode: u64) -> u64 {
+    let mask: u64 = (3 << 2) | (7 << 4) | (3 << 18) | (7 << 20) | (1 << 23)
+    var v: u64 = (read_mode << 2) | (clkdiv << 4) | (write_mode << 18) | (clkdiv << 20)
+    if clkdiv8 {
+        v = v | (1 << 23)
+    }
+    return (cur & (~mask)) | v
+}
+
+fn spi_clock_hz(clkdiv: u64, clkdiv8: bool) -> u64 {
+    var d: u64 = clkdiv
+    if clkdiv8 {
+        d = d * 8
+    }
+    if d == 0 {
+        return 0
+    }
+    return SPI_CLK_BASE_HZ / d
+}
+
+// Touch host controller PCI ids from ithc-linux ithc.h (class 0x0901, one function per SPI port):
+// Lakefield, Tiger Lake LP/H, Alder Lake S/P/M, Raptor Lake S, Meteor Lake S/MP.
+fn is_thc_pci_id(vendor: u64, device: u64) -> bool {
+    if vendor != PCI_VENDOR_INTEL {
+        return false
+    }
+    let ids: [u64; 18] = [
+        0x98D0, 0x98D1, 0xA0D0, 0xA0D1, 0x43D0, 0x43D1, 0x7AD8, 0x7AD9, 0x51D0,
+        0x51D1, 0x54D0, 0x54D1, 0x7A58, 0x7A59, 0x7F59, 0x7F5B, 0x7E49, 0x7E4B
+    ]
+    var i: u64 = 0
+    while i < 18 {
+        if ids[i as usize] == device {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}

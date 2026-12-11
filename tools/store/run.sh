@@ -103,8 +103,8 @@ CV=$(curl -s --cacert "$TMPD/certs/ca.pem" --resolve "ota.test:$P0:127.0.0.1" -o
 [ "$CV" = 200 ] && ok "curl (not this repository's TLS) reads the catalog: 200" || bad "curl: '$CV'"
 
 # ---------------------------------------------------------- the guest
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd"
-printf 'root:x:0:\njustin:x:1000:\nmara:x:1001:\n' > "$TMPD/group"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd"
+printf 'root:x:0:\ntester:x:1000:\nmara:x:1001:\n' > "$TMPD/group"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautoapps=nein\n' > "$TMPD/conf.admin"
 for i in $(seq 1 40); do printf 'STALE-TAIL-%s padding padding padding padding padding\n' "$i"; done > "$TMPD/stalecat.pad"
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautointervall=10\n' > "$TMPD/conf.auto"
@@ -155,7 +155,7 @@ want() { [ -z "${STORE_PART:-}" ] || [ "$STORE_PART" = "$1" ]; }
 if want bus && [ -z "${STORE_FAST:-}" ]; then
 echo "== 3. the good way, over the bus, from the signed-in person =="
 cat > "$TMPD/sA.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 24000 &
 sleep -m 300
@@ -298,7 +298,7 @@ echo "== 4. the refusals -- and after each one NOTHING is installed =="
 for v in flip:1 hash:2 foreign:3; do
     name=${v%%:*}; off=${v##*:}
     cat > "$TMPD/s$name.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 15000 &
 sleep -m 300
 stored serve 15000 &
@@ -348,7 +348,7 @@ fi
 if want auto; then
 echo "== 4b. automatic updates: global switch, per-program switch, manual update, rights =="
 cat > "$TMPD/sC.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 26000 &
 sleep -m 300
@@ -417,7 +417,7 @@ has "$TMPD/p.txt" "|aktuell|0" "hallo is current, its switch stayed off"
 
 echo "== 4c. automatic updates: it really installs when on =="
 cat > "$TMPD/sD.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 27000 &
 sleep -m 300
@@ -453,7 +453,7 @@ python3 tools/storeapps/mkview.py write "$TMPD/srv/c2flip" "$TMPD/c2key/catalog.
 python3 tools/storeapps/mkview.py write "$TMPD/srv/c2foreign" "$TMPD/c2other/catalog.seed"
 serve c2good $((P0+4)) && serve c2flip $((P0+5)) && serve c2foreign $((P0+6)) && ok "three catalog 2 sources: good, flipped octet, foreign key" || bad "a catalog 2 source does not start"
 cat > "$TMPD/sD.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 27000 &
 sleep -m 300
 stored serve 27000 &
@@ -535,7 +535,7 @@ printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=%s\naccent=\nshape=classic\n' "$MODE" > "$TMPD/theme.conf"
 {
     cat <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 0 &
 sleep -m 300
@@ -719,7 +719,7 @@ mk_dep_pkg() { # name version deps
 mk_dep_pkg wine 8.0.0 ""; mk_dep_pkg wine 9.1.0 ""; mk_dep_pkg winapp 1.0.0 "wine>=9.0"
 python3 tools/update/signpak.py "$KEY" "$DSTAGE"/*.opk > "$DSTAGE/sign.log" 2>&1 && ok "wine 8.0.0, wine 9.1.0 and winapp (deps=wine>=9.0), signed" || { bad "signpak"; tail -3 "$DSTAGE/sign.log"; }
 cat > "$TMPD/sD.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 echo ==D-NONE==
 opk install /d/winapp-1.0.0.opk
 opk list
@@ -780,7 +780,7 @@ printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=%s\naccent=\nshape=classic\n' "$MODE" > "$TMPD/theme.conf"
 {
     cat <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 orientbus serve 0 &
 sleep -m 300
@@ -864,7 +864,7 @@ RES=${STORE_RES:-1024x768}; SHOTS=${STORE_SHOTS:-}
 printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=light\naccent=\nshape=classic\n' > "$TMPD/theme.conf"
 cat > "$TMPD/sO.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 opk install /quelle1/hallo-1.opk
 setsess 1000
 store --show-installed &
@@ -943,7 +943,7 @@ else
     mkstore "$TMPD/srv/xr" "$KEY" "$TMPD/xremote-new.opk" && ok "signed source with xremote 0.2.9: $(wc -l < "$TMPD/srv/xr/INDEX") program" || bad "xremote source"
     serve xr $((P0+4)) && ok "the xremote source is up" || bad "xremote source does not start"
     cat > "$TMPD/sXr.sh" <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 0 &
 sleep -m 300
 stored serve 0 &

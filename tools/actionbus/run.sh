@@ -668,6 +668,21 @@ act call settings.update.sysinstall --dry --as jarvis
 act call settings.update.install --dry --as jarvis
 act call settings.update.rollback --as jarvis
 act reject last
+echo ==S-UPDFAIL==
+echo notexec > /bin/ota
+act call settings.update.sysinstall
+act confirm last
+sleep 2
+act call settings.update.sysstatus
+echo ==S-UPDFAIL-FILES==
+cat /system/sys.apply
+cat /var/log/ota-apply.log
+rm /bin/ota
+echo ==S-UPDFAIL-END==
+cp /bin/echo /tmp/cpecho
+/tmp/cpecho CPMODE-OK
+rm /tmp/cpecho
+echo ==S-CPMODE-END==
 act call settings.set key=update.channel value=test
 act confirm last
 cat /etc/ota.conf
@@ -754,7 +769,8 @@ NKEYS=$(grep -c "^setting " etc/settings.schema)
 has "$TMPD/p.txt" "settingsd: schema ok keys=$NKEYS" "the shipped schema: $NKEYS settings"
 has "$TMPD/p.txt" "risk must be harmless or critical" "a broken schema is refused, with the reason"
 part "$E" S-LIST S-DESC > "$TMPD/p.txt"
-has "$TMPD/p.txt" "count=5" "settings.list area=display: 5 settings"
+NDISPLAY=$(grep -c "^setting display\." etc/settings.schema)
+has "$TMPD/p.txt" "count=$NDISPLAY" "settings.list area=display: $NDISPLAY settings"
 has "$TMPD/p.txt" "display.brightness=80" "... with the default value"
 has "$TMPD/p.txt" "display.brightness.type=int 0..100 harmless" "... type, range and risk"
 has "$TMPD/p.txt" "display.brightness.text=Screen brightness in percent" "... and the description"
@@ -796,6 +812,14 @@ has "$TMPD/p.txt" "ver=" "... with the running build text (ver=)"
 has "$TMPD/p.txt" "would=system-search" "a dry run of update.syscheck says what it would run and starts nothing"
 has "$TMPD/p.txt" "would=system-apply" "... update.sysinstall the same"
 has "$TMPD/p.txt" "confirm 5 settings.update.rollback" "update.rollback is critical: an agent's call is parked"
+part "$E" S-UPDFAIL S-UPDFAIL-FILES > "$TMPD/pf.txt"
+has "$TMPD/pf.txt" "phase=failed" "UPDFAIL: a /bin/ota that cannot start shows phase=failed in sysstatus"
+has "$TMPD/pf.txt" "reason=settingsd: could not start /bin/ota, rc=" "... with the reason and the error code, not silence"
+part "$E" S-UPDFAIL-FILES S-UPDFAIL-END > "$TMPD/pf.txt"
+has "$TMPD/pf.txt" "state=failed" "UPDFAIL: /system/sys.apply says failed"
+has "$TMPD/pf.txt" "could not start /bin/ota, rc=13" "UPDFAIL: a /bin/ota without the execute bit is reported with its code (EACCES 13)"
+part "$E" S-UPDFAIL-END S-CPMODE-END > "$TMPD/pf.txt"
+has "$TMPD/pf.txt" "CPMODE-OK" "cp keeps the execute bit of the source: a copied program starts"
 has "$TMPD/p.txt" "channel=test" "update.channel lands in /etc/ota.conf, where ota reads it"
 has "$TMPD/p.txt" "auto=true" "... update.auto (set to true in section S-CRIT) went into the same file"
 has "$TMPD/p.txt" "abstand=3600" "... and the file's other lines stay"
@@ -831,7 +855,7 @@ has "$TMPD/p.txt" "adapter=cli" "... the reply says which adapter"
 part "$E" C-PAUSE C-AGENT > "$TMPD/p.txt"
 has "$TMPD/p.txt" "state=paused" "media.pause through the adapter changes the program's state"
 part "$E" C-AGENT C-INJECT > "$TMPD/p.txt"
-has "$TMPD/p.txt" "confirm 7 media.volume" "an agent's write to a wrapped program is parked like any other"
+has "$TMPD/p.txt" "confirm 8 media.volume" "an agent's write to a wrapped program is parked like any other"
 has "$TMPD/p.txt" "volume=20" "... and runs after the user's yes"
 part "$E" C-INJECT C-DRY > "$TMPD/p.txt"
 has "$TMPD/p.txt" "argc=3" "NO SHELL: 'a b;rm -rf /' reaches the program as ONE argument"
@@ -871,8 +895,8 @@ deny  intruder *
 allow script notes.add write
 dryfirst jarvis
 EOF
-printf 'root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd15"
-printf 'root:x:0:\njustin:x:1000:\nmara:x:1001:\n' > "$TMPD/group15"
+printf 'root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n' > "$TMPD/passwd15"
+printf 'root:x:0:\ntester:x:1000:\nmara:x:1001:\n' > "$TMPD/group15"
 cat > "$TMPD/s15.sh" <<'EOS'
 orientbus serve 60000 &
 sleep -m 300
@@ -927,14 +951,14 @@ echo ==R-SESS==
 act call notes.add text=from-agent --as script2
 act reject last
 act call notes.add text=from-agent2 --as script2
-su justin /bin/act confirm last
+su tester /bin/act confirm last
 echo rc=$?
 setsess 1000
 su mara /bin/act confirm last
 echo rc=$?
-su justin /bin/act confirm last
+su tester /bin/act confirm last
 echo rc=$?
-su justin /bin/act rights
+su tester /bin/act rights
 echo ==R-STAT==
 act stat
 act stop
@@ -1019,8 +1043,8 @@ has "$TMPD/p.txt" "setsess: rc=0 who=1000" "the session is entered in the kernel
 n_den=$(grep -ac 'err denied only the user may confirm' "$TMPD/p.txt")
 [ "$n_den" -ge 2 ] && ok "another person (mara, uid 1001) is still not the user" || bad "mara could confirm ($n_den refusals)"
 grep -qa 'index=2' "$TMPD/p.txt" \
-    && ok "the person who signed in (justin, uid 1000) confirms -- the real device's case" \
-    || bad "justin could not confirm in his own session"
+    && ok "the person who signed in (tester, uid 1000) confirms -- the real device's case" \
+    || bad "tester could not confirm in his own session"
 has "$TMPD/p.txt" "rule " "... and sees all rules on the page"
 part "$R" R-STAT R-RESTART > "$TMPD/p.txt"
 has "$TMPD/p.txt" "dry_run_first=3" "stat counts the refused undry changes"
@@ -1038,16 +1062,16 @@ grep -qaE 'panic|EXCEPTION' "$R" "$R2" && bad "a panic or exception in the secti
 # ===================================================================
 echo "== 16. AB-005c: sound, language and DHCP where they really live =="
 # ===================================================================
-# A guest WITH a sound card (intel-hda) and the session of justin: the
+# A guest WITH a sound card (intel-hda) and the session of tester: the
 # bus reads and writes the card (sound.volume/sound.mute), the language
-# lands in justin's own /users/justin/config/locale (handed to him), and
+# lands in tester's own /users/tester/config/locale (handed to him), and
 # net.dhcp is modus= in /etc/network.conf. GEGENPROBEN: without a
 # session the language stays in the database; "fixed" without an ip= is
 # refused; undo gives the language back.
 printf 'modus=fest\nip=10.0.2.15\nmaske=255.255.255.0\ngateway=10.0.2.2\n' > "$TMPD/net16"
 cat > "$TMPD/s16.sh" <<'EOS'
 mkdir /users
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 60000 &
 sleep -m 300
 settingsd serve 60000 &
@@ -1065,17 +1089,17 @@ cat /etc/settings.db
 echo ==V-LANG==
 setsess 1000
 act call settings.set key=locale.language value=de
-cat /users/justin/config/locale
+cat /users/tester/config/locale
 echo ==V-OWN==
-su justin /bin/chmod 600 /users/justin/config/locale
+su tester /bin/chmod 600 /users/tester/config/locale
 echo rc=$?
-su mara /bin/chmod 666 /users/justin/config/locale
+su mara /bin/chmod 666 /users/tester/config/locale
 echo rc=$?
 echo ==V-GET==
 act call settings.get key=locale.language
 echo ==V-UNDO==
 act undo
-cat /users/justin/config/locale
+cat /users/tester/config/locale
 echo ==V-DGET==
 act call settings.get key=net.dhcp
 echo ==V-DSET==
@@ -1125,18 +1149,18 @@ tr -cd '\11\12\15\40-\176' < "$TMPD/v.txt" > "$TMPD/v.klar" 2>/dev/null || true
 V="$TMPD/v.klar"
 grep -qa '==FERTIG==' "$V" || { bad "section-16 guest did not finish"; tail -20 "$V" | sed 's/^/        /'; }
 part "$V" V-VOL V-NOSESS > "$TMPD/p.txt"
-has "$TMPD/p.txt" "settingsd: sound card volume=35 rc=0" "sound.volume goes to the sound card (SYS_AUDSET), not into a file"
+has "$TMPD/p.txt" "settingsd: sound card volume=35 rc=0" "sound.volume goes to the sound card (SYS_AUDSET)"
 has "$TMPD/p.txt" "value=35" "... and settings.get reads it back FROM the card"
 has "$TMPD/p.txt" "value=true" "sound.mute: set and read back through the card"
 part "$V" V-NOSESS V-LANG > "$TMPD/p.txt"
 has "$TMPD/p.txt" "locale.language=en" "GEGENPROBE: without a session the language stays in /etc/settings.db"
 part "$V" V-LANG V-UNDO > "$TMPD/p.txt"
-has "$TMPD/p.txt" "settingsd: language for uid=1000 ok=1" "with justin's session settingsd writes HIS choice"
-grep -qaE '^de$' "$TMPD/p.txt" && ok "... into /users/justin/config/locale (the file msg.fi reads first)" || bad "no 'de' in /users/justin/config/locale"
+has "$TMPD/p.txt" "settingsd: language for uid=1000 ok=1" "with tester's session settingsd writes HIS choice"
+grep -qaE '^de$' "$TMPD/p.txt" && ok "... into /users/tester/config/locale (the file msg.fi reads first)" || bad "no 'de' in /users/tester/config/locale"
 has "$TMPD/p.txt" "settingsd: chown rc=0" "... handed to him (chown)"
 part "$V" V-OWN V-GET > "$TMPD/p.txt"
-grep -qa '^rc=0' "$TMPD/p.txt" && ok "... his file: justin may chmod it (only the owner may)" || bad "justin cannot chmod his own locale file: $(tr '\n' '|' < "$TMPD/p.txt")"
-grep -qaE '^rc=[1-9]' "$TMPD/p.txt" && ok "GEGENPROBE: mara may not" || bad "mara could chmod justin's file"
+grep -qa '^rc=0' "$TMPD/p.txt" && ok "... his file: tester may chmod it (only the owner may)" || bad "tester cannot chmod his own locale file: $(tr '\n' '|' < "$TMPD/p.txt")"
+grep -qaE '^rc=[1-9]' "$TMPD/p.txt" && ok "GEGENPROBE: mara may not" || bad "mara could chmod tester's file"
 part "$V" V-GET V-UNDO > "$TMPD/p.txt"
 has "$TMPD/p.txt" "value=de" "settings.get reads the language from his file"
 part "$V" V-UNDO V-DGET > "$TMPD/p.txt"
@@ -1161,7 +1185,7 @@ has "$TMPD/p.txt" "airplane=true" "net.airplane lands in /etc/modes.conf"
 has "$TMPD/p.txt" "airplane=false" "GEGENPROBE: switching airplane off writes false back"
 has "$TMPD/p.txt" "night=false" "GEGENPROBE: switching night off writes false back"
 part "$V" V-DB FERTIG > "$TMPD/p.txt"
-hasnot "$TMPD/p.txt" "sound.volume" "the volume never went into /etc/settings.db"
+has "$TMPD/p.txt" "sound.volume=35" "the volume is ALSO kept in /etc/settings.db: the card forgets it, settingsd restores it after a boot"
 hasnot "$TMPD/p.txt" "net.dhcp" "... nor net.dhcp"
 grep -qaE 'panic|EXCEPTION' "$V" && bad "a panic or exception in the section-16 guest" || ok "no panic, no exception (section 16)"
 

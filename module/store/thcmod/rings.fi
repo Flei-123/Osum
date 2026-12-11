@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// RX/TX ring memory of the intelthc module: frame runs, PRD refill and the drain loop.
+profile kernel
+
+import thc.thcregs
+import thc.thcdma
+import ipts.iptsdetect
+import thcmod.stats
+
+extern fn k_frames(n: u64) -> u64;
+extern fn k_frames_free(addr: u64, n: u64) -> u64;
+
+export {
+    PAGE, attach, set_sim_head, alloc, release, ready, refill_all, rx_prd, rx_data, tx_prd, tx_data, pages, work, head, reset_received, drain
+}
+
+const PAGE: u64 = 4096
+// The TX page pair and the contact work area share one frame run (the store reclaims runs by count).
+const TX_PAGES: u64 = 2
+
+static mut g_mmio: u64 = 0
+static mut g_sim: bool = false
+static mut g_sim_head: u64 = 0
+static mut g_pages: u64 = 1
+static mut g_rx_prd: u64 = 0
+static mut g_rx_data: u64 = 0
+static mut g_tx: u64 = 0
+static mut g_received: u64 = 0
+
+// Register window of the controller; `sim` reads the ring head from set_sim_head() instead.
+fn attach(mmio: u64, sim: bool) {
+    g_mmio = mmio
+    g_sim = sim
+}
+
+fn set_sim_head(n: u64) {
+    g_sim_head = n
+}
+
+fn ready() -> bool {
+    return g_rx_prd != 0
+}
+
+fn rx_prd() -> u64 { return g_rx_prd }
+fn rx_data() -> u64 { return g_rx_data }
+fn tx_prd() -> u64 { return g_tx }
+fn tx_data() -> u64 { return g_tx + PAGE }
+fn pages() -> u64 { return g_pages }
+fn work() -> u64 { return g_tx + TX_PAGES * PAGE }
+
+fn rx_buf(i: u64) -> u64 {
+    return g_rx_data + i * g_pages * PAGE
+}
+
+fn tx_run_pages() -> u64 {
+    return TX_PAGES + iptsdetect.WORK_PAGES
+}
+
+fn release() {
+    if g_rx_prd != 0 {
+        let _a: u64 = k_frames_free(g_rx_prd, 1)
+    }
+    if g_rx_data != 0 {
+        let _b: u64 = k_frames_free(g_rx_data, thcdma.NUM_RX_BUF * g_pages)
+    }
+    if g_tx != 0 {
+        let _c: u64 = k_frames_free(g_tx, tx_run_pages())
+    }
+    g_rx_prd = 0
+    g_rx_data = 0
+    g_tx = 0
+}
+
+fn refill_all() {
+    var i: u64 = 0
+    while i < thcdma.NUM_RX_BUF {
+        let _ok: bool = thcdma.prd_fill_rx(g_rx_prd, i, g_pages, rx_buf(i))
+        i = i + 1
+    }
+    let _tx: bool = thcdma.prd_fill_tx(g_tx, g_tx + PAGE, 0)
+}
+
+// Allocates the PRD table, `num_pages` pages per RX buffer, and the TX run with the work area.
+fn alloc(num_pages: u64) -> bool {
+    g_pages = num_pages
+    g_rx_prd = k_frames(1)
+    g_rx_data = k_frames(thcdma.NUM_RX_BUF * g_pages)
+    g_tx = k_frames(tx_run_pages())
+    if g_rx_prd == 0 || g_rx_data == 0 || g_tx == 0 {
+        release()
+        return false
+    }
+    refill_all()
+    return true
+}
+
+fn reset_received() {
+    g_received = 0
+}
+
+fn head() -> u64 {
+    if g_sim {
+        return g_sim_head
+    }
+    return thcregs.rd8(g_mmio, thcregs.OFF_DMA_RX + thcregs.RX_HEAD)
+}
+
+// Hands every filled RX buffer to `handler(buffer, length)`, then gives the PRDs back to the THC.
+fn drain(handler: fn(u64, u64)) {
+    var drained: u64 = 0
+    while drained < thcdma.NUM_RX_BUF {
+        let tail: u64 = thcdma.ring_tail_wrap(g_received)
+        if !g_sim {
+            thcregs.wr8(g_mmio, thcregs.OFF_DMA_RX + thcregs.RX_TAIL, tail)
+        }
+        if thcdma.ring_empty(tail, head()) {
+            return
+        }
+        let idx: u64 = g_received % thcdma.NUM_RX_BUF
+        let size: u64 = thcdma.prd_rx_size(g_rx_prd, idx, g_pages)
+        if size == thcdma.BAD_SIZE {
+            stats.note_bad()
+        } else {
+            handler(rx_buf(idx), size)
+        }
+        if !g_sim {
+            let _ok: bool = thcdma.prd_fill_rx(g_rx_prd, idx, g_pages, rx_buf(idx))
+        }
+        g_received = g_received + 1
+        drained = drained + 1
+    }
+}

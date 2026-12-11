@@ -193,7 +193,7 @@ abbild() { # <ziel>
     bash tools/mkfsfi/mkfs.sh build "$1" 24576 \
         /bin/ /etc/ /etc/ssl/ /usr/ /usr/share/ /usr/share/locale/ \
         /usr/share/locale/en/ /usr/share/locale/de/ \
-        /users/ /users/justin/ /users/justin/config/ \
+        /users/ /users/tester/ /users/tester/config/ \
         /eigen/ /eigen/konten/ \
         "/bin/sh=$TMPD/s0/sh.elf" \
         "/bin/ls=$TMPD/s0/ls.elf" \
@@ -303,15 +303,15 @@ is "dasselbe temp_token ein zweites Mal" "$(kv "$TMPD/o_x2.txt" state)" "expired
 ok "  (an intermediate token is valid once -- afterwards it is gone)"
 
 # --- jarvis
-lauf "$TMPD/d1.img" "konto anmelden --anbieter=jarvis --kennung=justin < /pw_gut" "$TMPD/o_j1.txt"
+lauf "$TMPD/d1.img" "konto anmelden --anbieter=jarvis --kennung=tester < /pw_gut" "$TMPD/o_j1.txt"
 is "jarvis anmelden" "$(kv "$TMPD/o_j1.txt" state)" "ok"
 JKEN=$(kv "$TMPD/o_j1.txt" identity)
 
-lauf "$TMPD/d1.img" "konto anmelden --anbieter=eigen --kennung=justin < /pw_gut" "$TMPD/o_e1.txt"
+lauf "$TMPD/d1.img" "konto anmelden --anbieter=eigen --kennung=tester < /pw_gut" "$TMPD/o_e1.txt"
 is "eigen ueber HTTPS anmelden" "$(kv "$TMPD/o_e1.txt" state)" "ok"
 server_zu
 server_auf --own-new-keys
-lauf "$TMPD/d1.img" "konto anmelden --anbieter=eigen --kennung=justin < /pw_gut" "$TMPD/o_e1n.txt"
+lauf "$TMPD/d1.img" "konto anmelden --anbieter=eigen --kennung=tester < /pw_gut" "$TMPD/o_e1n.txt"
 is "eigen reads the new response keys" "$(kv "$TMPD/o_e1n.txt" state)" "ok"
 is "eigen new keys: subject as with the old keys" "$(kv "$TMPD/o_e1n.txt" subject)" "$(kv "$TMPD/o_e1.txt" subject)"
 
@@ -334,7 +334,7 @@ server_zu
 server_auf --access-secs 3600
 cp "$TMPD/d1.img" "$TMPD/de.img"
 rm -f "$TMPD/protokoll.jsonl"
-lauf "$TMPD/de.img" "konto anmelden --anbieter=eigen --kennung=justin < /pw_gut" "$TMPD/o_ew1.txt"
+lauf "$TMPD/de.img" "konto anmelden --anbieter=eigen --kennung=tester < /pw_gut" "$TMPD/o_ew1.txt"
 lauf "$TMPD/de.img" "konto status --kennung=$EKEN" "$TMPD/o_ew2.txt"
 lauf "$TMPD/de.img" "konto abmelden --kennung=$EKEN" "$TMPD/o_ew3.txt"
 own_wire "$TMPD/protokoll.jsonl" > "$TMPD/ew.txt"
@@ -347,7 +347,7 @@ server_zu
 server_auf --own-old-only --access-secs 3600
 cp "$TMPD/d1.img" "$TMPD/de.img"
 rm -f "$TMPD/protokoll.jsonl"
-lauf "$TMPD/de.img" "konto anmelden --anbieter=eigen --kennung=justin < /pw_gut" "$TMPD/o_eo1.txt"
+lauf "$TMPD/de.img" "konto anmelden --anbieter=eigen --kennung=tester < /pw_gut" "$TMPD/o_eo1.txt"
 is "eigen against an old-spelling server: login still works" "$(kv "$TMPD/o_eo1.txt" state)" "ok"
 lauf "$TMPD/de.img" "konto status --kennung=$EKEN" "$TMPD/o_eo2.txt"
 lauf "$TMPD/de.img" "konto abmelden --kennung=$EKEN" "$TMPD/o_eo3.txt"
@@ -488,7 +488,7 @@ hin "JARVIS-Aufrufe mit ausdruecklichem Keks: $(grep -oE 'jarviskeks=[0-9]+' "$T
 
 # --- Gegenprobe: --kaputt=keks
 rm -f "$TMPD/protokoll.jsonl"
-lauf "$TMPD/dk.img" "konto --kaputt=keks anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=alpha < /pw_gut" "$TMPD/o_keks.txt"
+lauf "$TMPD/dk.img" "konto --kaputt=keks anmelden --anbieter=xoffi --kennung=tester@example.test --bereich=alpha < /pw_gut" "$TMPD/o_keks.txt"
 python3 - "$TMPD/protokoll.jsonl" > "$TMPD/kopf2.txt" <<'PY'
 import json, sys
 n = 0
@@ -505,7 +505,7 @@ ok "  (so section 7 really measures the header lines)"
 echo "== 8. wrong password, and twenty of them =="
 # ======================================================================
 abbild "$TMPD/d8.img" || true
-lauf "$TMPD/d8.img" "konto anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=alpha < /pw_schlecht" "$TMPD/o_f1.txt"
+lauf "$TMPD/d8.img" "konto anmelden --anbieter=xoffi --kennung=tester@example.test --bereich=alpha < /pw_schlecht" "$TMPD/o_f1.txt"
 is "falsches Kennwort" "$(kv "$TMPD/o_f1.txt" state)" "wrong"
 lauf "$TMPD/d8.img" "konto liste" "$TMPD/o_f2.txt"
 is "danach: Konten auf dem Geraet" "$(kv "$TMPD/o_f2.txt" accounts)" "0"
@@ -515,7 +515,7 @@ hin "und /state/session/konto: $(head -1 "$TMPD/wo3.txt")"
 SK=""
 T0=$(date +%s)
 for i in $(seq 1 20); do
-    lauf "$TMPD/d8.img" "konto anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=alpha < /pw_schlecht" "$TMPD/o_v$i.txt"
+    lauf "$TMPD/d8.img" "konto anmelden --anbieter=xoffi --kennung=tester@example.test --bereich=alpha < /pw_schlecht" "$TMPD/o_v$i.txt"
     SK="$SK $(kv "$TMPD/o_v$i.txt" state)"
 done
 T1=$(date +%s)
@@ -541,11 +541,11 @@ fi
 echo "== 9. two organisations, the same address =="
 # ======================================================================
 abbild "$TMPD/d9.img" || true
-lauf "$TMPD/d9.img" "konto anmelden --anbieter=xoffi --kennung=justin@example.test < /pw_gut" "$TMPD/o_m0.txt"
+lauf "$TMPD/d9.img" "konto anmelden --anbieter=xoffi --kennung=tester@example.test < /pw_gut" "$TMPD/o_m0.txt"
 is "ohne Angabe des Mandanten wird GEFRAGT" "$(kv "$TMPD/o_m0.txt" state)" "ambiguous"
 num "und die Auswahl wird genannt" "$(kvn "$TMPD/o_m0.txt" choice)" eq 2
-lauf "$TMPD/d9.img" "konto anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=alpha < /pw_gut" "$TMPD/o_m1.txt"
-lauf "$TMPD/d9.img" "konto anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=beta < /pw_gut" "$TMPD/o_m2.txt"
+lauf "$TMPD/d9.img" "konto anmelden --anbieter=xoffi --kennung=tester@example.test --bereich=alpha < /pw_gut" "$TMPD/o_m1.txt"
+lauf "$TMPD/d9.img" "konto anmelden --anbieter=xoffi --kennung=tester@example.test --bereich=beta < /pw_gut" "$TMPD/o_m2.txt"
 K1=$(kv "$TMPD/o_m1.txt" identity)
 K2=$(kv "$TMPD/o_m2.txt" identity)
 S1=$(kv "$TMPD/o_m1.txt" subject)
@@ -574,7 +574,7 @@ is "der Mandant des zweiten" "$B2" "beta"
 
 # Gegenprobe: --kaputt=einemandant laesst sie zusammenfallen
 abbild "$TMPD/d9b.img" || true
-lauf "$TMPD/d9b.img" "konto --kaputt=einemandant anmelden --anbieter=xoffi --kennung=justin@example.test --bereich=alpha < /pw_gut" "$TMPD/o_m6.txt"
+lauf "$TMPD/d9b.img" "konto --kaputt=einemandant anmelden --anbieter=xoffi --kennung=tester@example.test --bereich=alpha < /pw_gut" "$TMPD/o_m6.txt"
 lauf "$TMPD/d9b.img" "konto liste" "$TMPD/o_m7.txt"
 KB1=$(kv "$TMPD/o_m6.txt" identity)
 BB1=$(kv "$TMPD/o_m6.txt" tenant)
@@ -621,7 +621,7 @@ server_auf
 echo "== 11. NO NETWORK -- the most important promise of the round =="
 # ======================================================================
 abbild "$TMPD/dn.img" || true
-lauf "$TMPD/dn.img" "konto anmelden --anbieter=jarvis --kennung=justin < /pw_gut" "$TMPD/o_n0.txt"
+lauf "$TMPD/dn.img" "konto anmelden --anbieter=jarvis --kennung=tester < /pw_gut" "$TMPD/o_n0.txt"
 is "erst anmelden, mit Netz" "$(kv "$TMPD/o_n0.txt" state)" "ok"
 NK=$(kv "$TMPD/o_n0.txt" identity)
 lauf_ohne_netz "$TMPD/dn.img" "konto status --kennung=$NK" "$TMPD/o_n1.txt"
@@ -646,7 +646,7 @@ echo "== 11b. a lazy certificate is NOT \"kein Netz\" =="
 server_zu
 server_auf_zert "$TMPD/certs/rogue.pem" "$TMPD/certs/rogue.key"
 abbild "$TMPD/dt.img" || true
-lauf "$TMPD/dt.img" "konto anmelden --anbieter=jarvis --kennung=justin < /pw_gut" "$TMPD/o_tls.txt"
+lauf "$TMPD/dt.img" "konto anmelden --anbieter=jarvis --kennung=tester < /pw_gut" "$TMPD/o_tls.txt"
 is "fremde Wurzel -> eigener Stand" "$(kv "$TMPD/o_tls.txt" state)" "tls"
 has "$TMPD/o_tls.txt" "konto: text = " "und ein Satz aus dem Katalog dazu"
 lauf "$TMPD/dt.img" "konto liste" "$TMPD/o_tls2.txt"
@@ -659,11 +659,11 @@ echo "== 11c. the command line: two spellings, and eight words =="
 MAXA=$(grep -oE 'argv: \[u64; [0-9]+\]' kernel/user/sh.fi | grep -oE '[0-9]+' | tail -1)
 is "die Shell nimmt so viele Woerter" "$MAXA" "64"
 abbild "$TMPD/dw.img" || true
-lauf "$TMPD/dw.img" "konto anmelden --anbieter jarvis --kennung justin < /pw_gut" "$TMPD/o_w1.txt"
+lauf "$TMPD/dw.img" "konto anmelden --anbieter jarvis --kennung tester < /pw_gut" "$TMPD/o_w1.txt"
 is "die GETRENNTE Form (sechs Woerter) tut es auch" "$(kv "$TMPD/o_w1.txt" state)" "ok"
 W1=$(kv "$TMPD/o_w1.txt" identity)
 abbild "$TMPD/dw2.img" || true
-lauf "$TMPD/dw2.img" "konto anmelden --anbieter=jarvis --kennung=justin < /pw_gut" "$TMPD/o_w2.txt"
+lauf "$TMPD/dw2.img" "konto anmelden --anbieter=jarvis --kennung=tester < /pw_gut" "$TMPD/o_w2.txt"
 W2=$(kv "$TMPD/o_w2.txt" identity)
 is "und sie fuehrt zur GLEICHEN Kennung wie die angehaengte" "$W2" "$W1"
 lauf "$TMPD/dw2.img" "konto anmelden --anbieter xoffi --ziel $Z --name $N --kennung mfa@example.test --bereich alpha --code 1 < /pw_gut" "$TMPD/o_w3.txt"

@@ -586,4 +586,4 @@ Unterschied zu `hidweg` in **eine** Richtung zeigt und jede Behauptung
 darüber eine Messung hinter sich hat.
 
 **Der Wechsel ist vollzogen** (`hidweg` auf diesen Stand gezogen).
-**Nicht gepusht** — das entscheidet Justin.
+**Nicht gepusht** — das entscheidet the Boss.

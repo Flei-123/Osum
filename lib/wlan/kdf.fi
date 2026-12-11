@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/kdf.fi -- the IEEE 802.11 KDF with HMAC-SHA256 (802.11-2020
+// 12.7.1.6.2): PTK derivation (wlan.wpa) and SAE KCK/PMK (wlan.sae).
+//
+// The HMAC-SHA256 comes in as `mac` because Firn module names are flat:
+// crypto.sha256 (wlan.wpa) and std.crypto.sha256 (under std.crypto.p256,
+// which SAE needs) cannot be imported into the same program.
+import libc.octets
+
+export { kdf_sha256 }
+
+fn kdf_sha256(mac: fn(u64, usize, u64, usize, u64), key: u64, klen: usize, label: u64, llen: usize,
+    data: u64, dlen: usize, out: u64, outlen: usize) -> bool {
+    if outlen > 128 || llen > 64 || dlen > 256 {
+        return false
+    }
+    var buf: [u8; 326] = [0 as u8; 326]
+    let total: usize = 2 + llen + dlen + 2
+    var i: usize = 0
+    while i < llen {
+        buf[2 + i] = octets.load_byte(label, i)
+        i = i + 1
+    }
+    i = 0
+    while i < dlen {
+        buf[2 + llen + i] = octets.load_byte(data, i)
+        i = i + 1
+    }
+    let bits: u64 = (outlen as u64) * 8
+    buf[2 + llen + dlen] = (bits & 255) as u8
+    buf[2 + llen + dlen + 1] = ((bits >> 8) & 255) as u8
+
+    var blk: [u8; 32] = [0 as u8; 32]
+    var pos: usize = 0
+    var c: u64 = 1
+    while pos < outlen {
+        buf[0] = (c & 255) as u8
+        buf[1] = ((c >> 8) & 255) as u8
+        mac(key, klen, (&buf[0]) as u64, total,
+            (&blk[0]) as u64)
+        var j: usize = 0
+        while j < 32 && pos + j < outlen {
+            octets.store_byte(out, pos + j, blk[j])
+            j = j + 1
+        }
+        pos = pos + 32
+        c = c + 1
+    }
+    return true
+}

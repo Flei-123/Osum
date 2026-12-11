@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import serial
+import lib.kstate
+import lib.kstate.ksproc
+import lib.ksymtab
+import sched.time
+import sched.sched
+import sched.taskslot
+import sched.taskconst
+import libc.regio
+
+export {
+    bind, guarded, sub, check, disable, depth, stage, index, address, age_s, limit_s, begun, skipped,
+    last_stage, last_index, last_address, last_limit_s, name_of, rip, task_kind,
+    LEVEL_STEP, LEVEL_SUB
+}
+
+const V_RUN: u64 = 79
+const V_ABORT: u64 = 80
+const V_ETEXT: u64 = 74
+const F_RIP: u64 = 136
+const F_CS: u64 = 144
+const F_RSP: u64 = 160
+const RING_MASK: u64 = 3
+const STACK_SPAN: u64 = 0x40000
+const LEVELS: u64 = 2
+const LEVEL_STEP: u64 = 0
+const LEVEL_SUB: u64 = 1
+const SUB_BASE: u64 = 100
+const SUB_LIMIT_S: u64 = 40
+
+static mut table: u64 = 0
+static mut nest: u64 = 0
+static mut switched_off: u64 = 0
+static mut lv_tripped: [u64; 2] = [0 as u64; 2]
+static mut lv_warned: [u64; 2] = [0 as u64; 2]
+static mut lv_stage: [u64; 2] = [0 as u64; 2]
+static mut lv_index: [u64; 2] = [0 as u64; 2]
+static mut lv_call: [u64; 2] = [0 as u64; 2]
+static mut lv_began: [u64; 2] = [0 as u64; 2]
+static mut lv_limit: [u64; 2] = [0 as u64; 2]
+static mut lv_buf: [u64; 2] = [0 as u64; 2]
+static mut begun_total: u64 = 0
+static mut skipped_total: u64 = 0
+static mut skip_stage: u64 = 0
+static mut skip_index: u64 = 0
+static mut skip_call: u64 = 0
+static mut skip_limit_s: u64 = 0
+static mut sub_count: u64 = 0
+static mut seen_rip: u64 = 0
+static mut seen_kind: u64 = 0
+
+fn bind(vectors: u64) {
+    table = vectors
+}
+
+fn vector(slot: u64) -> u64 {
+    return __mmio_read64((table + slot * 8) as *mut u64)
+}
+
+fn code_of(value: u64) -> u64 {
+    if value < vector(V_ETEXT) {
+        return value
+    }
+    return __mmio_read64(value as *mut u64)
+}
+
+fn call_step(runner: u64, entry_addr: u64, state: u64, buf: u64) -> u64 {
+    var rc: u64 = 1
+    asm("call rax", in("rax") runner, in("rdi") entry_addr, in("rsi") state,
+        in("rdx") buf, out("rax") & rc, clobber("rcx"), clobber("r8"), clobber("r9"),
+        clobber("r10"), clobber("r11"), clobber("memory"))
+    return rc
+}
+
+fn guarded(state: u64, fn_value: u64, stage_no: u64, index_no: u64, limit_seconds: u64) -> bool {
+    let entry_addr: u64 = code_of(fn_value)
+    if nest >= LEVELS {
+        let _ignored: u64 = call_step(entry_addr, state, state, 0)
+        return false
+    }
+    let lv: u64 = nest
+    lv_stage[lv as usize] = stage_no
+    lv_index[lv as usize] = index_no
+    lv_call[lv as usize] = entry_addr
+    lv_began[lv as usize] = kstate.get(state, ksproc.TICKS)
+    lv_limit[lv as usize] = limit_seconds * time.TICK_HZ
+    lv_tripped[lv as usize] = 0
+    lv_warned[lv as usize] = 0
+    begun_total = begun_total + 1
+    nest = lv + 1
+    let aborted: u64 = call_step(vector(V_RUN), entry_addr, state, (&lv_buf[lv as usize]) as u64)
+    nest = lv
+    return aborted != 0
+}
+
+fn sub(state: u64, call: u64) {
+    sub_count = sub_count + 1
+    let _aborted: bool = guarded(state, call, lv_stage[LEVEL_STEP as usize], SUB_BASE + sub_count, SUB_LIMIT_S)
+}
+
+fn reachable(frame: u64, lv: u64) -> bool {
+    let sp: u64 = regio.read64_at(frame, F_RSP)
+    if (regio.read64_at(frame, F_CS) & RING_MASK) != 0 {
+        return false
+    }
+    let top: u64 = lv_buf[lv as usize]
+    return sp < top && top - sp <= STACK_SPAN
+}
+
+fn note_stuck(lv: u64) {
+    var s_stuck: [u8; 45] = "init: step over its limit, not interruptible\0"
+    if lv_warned[lv as usize] != 0 {
+        return
+    }
+    lv_warned[lv as usize] = 1
+    serial.puts((&s_stuck[0]) as u64)
+    serial.nl()
+}
+
+fn note_skip(lv: u64) {
+    var s_skip: [u8; 17] = "init: step skip \0"
+    var s_slash: [u8; 2] = "/\0"
+    var s_name: [u8; 2] = " \0"
+    serial.puts((&s_skip[0]) as u64)
+    serial.dec(lv_stage[lv as usize])
+    serial.puts((&s_slash[0]) as u64)
+    serial.dec(lv_index[lv as usize])
+    serial.puts((&s_name[0]) as u64)
+    ksymtab.say_addr_short(lv_call[lv as usize])
+    serial.nl()
+}
+
+fn trip(frame: u64, lv: u64) {
+    lv_tripped[lv as usize] = 1
+    skipped_total = skipped_total + 1
+    skip_stage = lv_stage[lv as usize]
+    skip_index = lv_index[lv as usize]
+    skip_call = lv_call[lv as usize]
+    skip_limit_s = lv_limit[lv as usize] / time.TICK_HZ
+    note_skip(lv)
+    __mmio_write64((frame + F_RIP) as *mut u64, vector(V_ABORT))
+}
+
+fn disable() {
+    switched_off = 1
+}
+
+fn check(state: u64, frame: u64) {
+    seen_rip = regio.read64_at(frame, F_RIP)
+    seen_kind = taskslot.tget(state, sched.current(state), taskconst.T_KIND)
+    if nest == 0 || switched_off != 0 {
+        return
+    }
+    let lv: u64 = nest - 1
+    if lv_limit[lv as usize] == 0 || lv_tripped[lv as usize] != 0 {
+        return
+    }
+    if kstate.get(state, ksproc.TICKS) < lv_began[lv as usize] + lv_limit[lv as usize] {
+        return
+    }
+    if !reachable(frame, lv) {
+        note_stuck(lv)
+        return
+    }
+    trip(frame, lv)
+}
+
+fn depth() -> u64 {
+    return nest
+}
+
+fn stage(lv: u64) -> u64 {
+    return lv_stage[lv as usize]
+}
+
+fn index(lv: u64) -> u64 {
+    return lv_index[lv as usize]
+}
+
+fn address(lv: u64) -> u64 {
+    return lv_call[lv as usize]
+}
+
+fn age_s(state: u64, lv: u64) -> u64 {
+    let now: u64 = kstate.get(state, ksproc.TICKS)
+    if now < lv_began[lv as usize] {
+        return 0
+    }
+    return (now - lv_began[lv as usize]) / time.TICK_HZ
+}
+
+fn limit_s(lv: u64) -> u64 {
+    return lv_limit[lv as usize] / time.TICK_HZ
+}
+
+fn begun() -> u64 {
+    return begun_total
+}
+
+fn skipped() -> u64 {
+    return skipped_total
+}
+
+fn last_stage() -> u64 {
+    return skip_stage
+}
+
+fn last_index() -> u64 {
+    return skip_index
+}
+
+fn last_address() -> u64 {
+    return skip_call
+}
+
+fn last_limit_s() -> u64 {
+    return skip_limit_s
+}
+
+fn rip() -> u64 {
+    return seen_rip
+}
+
+fn task_kind() -> u64 {
+    return seen_kind
+}
+
+fn name_of(addr: u64) -> u64 {
+    let i: u64 = ksymtab.resolve(addr)
+    if i >= ksymtab.n_sym() {
+        return 0
+    }
+    return ksymtab.sym_name(i)
+}

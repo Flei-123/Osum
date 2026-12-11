@@ -19,7 +19,7 @@ So a store package is really loaded by the kernel loader and runs in ring 0 (pro
 
 ## 2. What is missing for the Intel 8265 WLAN as a package
 
-WLAN is a built-in driver today (`kernel/drv/net/iwl*.fi`, `lib/wlan/iwl_*.fi`). A package needs ABI 2 first:
+WLAN is a built-in driver today (`kernel/drv/net/wlan/iwl/iwl*.fi`, `lib/wlan/iwl_*.fi`). A package needs ABI 2 first:
 
 - memory and DMA allocation, PCI config and MSI/PM access, IRQ registration, timers, VFS read for firmware and config, netdev/netclass registration, procfs registration (`/proc/wlan`), sha256.
 - `rights=` is enforced only for `mmio` and `fw`.

@@ -5,7 +5,10 @@ import os
 import re
 import sys
 
-BEREICHE = [
+# Default tree relative to this script, so the map can be checked from any working directory.
+DEFAULT_KERNEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "kernel")
+
+REGIONS = [
     ("IDT",        "kstate.fi", "IDT_OFF",        "0x1000"),
     ("BITMAP",     "kstate.fi", "BITMAP_OFF",     "BITMAP_BYTES"),
     ("PT",         "kstate.fi", "PT_OFF",         "0x2000"),
@@ -25,10 +28,10 @@ BEREICHE = [
     ("NVME_ID",    "nvme.fi",   "ID_OFF",         "0x1000"),
     ("NVME_BUF_A", "nvme.fi",   "BUF_A",          "0x1000"),
     ("NVME_BUF_B", "nvme.fi",   "BUF_B",          "0x1000"),
-    ("HIDREP_FLD", "hidrep.fi", "FLD_OFF",       "MAX_DEV * 0x1000"),
+    ("HIDREP_FLD", "hidrep.fi", "FLD_OFF",       "MAX_DEV * FLD_STRIDE"),
     ("HIDREP_SUM", "hidrep.fi", "SUM_OFF",       "MAX_DEV * SUM_BYTES"),
     ("HIDREP_RAW", "hidrep.fi", "RAW_OFF",       "MAX_DEV * RAW_MAX"),
-    ("HIDIN",      "hidin.fi",  "IN_OFF",        "0x1000"),
+    ("HIDIN",      "hidin.fi",  "IN_OFF",        "0x2000"),
     ("I2CHID",     "i2chid.fi", "I2C_OFF",       "0x1000"),
     ("R3D",        "r3dsoft.fi", "R3D_OFF",      "R3D_MAX"),
     ("I2CBUF",     "i2chid.fi", "BUF_OFF",       "0x1000"),
@@ -161,7 +164,7 @@ BEREICHE = [
     ("BLKDATA",    "kstate.fi", "BLKD_OFF",       "BLKD_MAX"),
 ]
 
-K17_STUECKE = [
+K17_PIECES = [
     ("xhci.fi", "SCAL_OFF",   0x400),
     ("xhci.fi", "DCBAA_OFF",  0x400),
     ("xhci.fi", "ERST_OFF",   0x40),
@@ -173,15 +176,15 @@ K17_STUECKE = [
     ("usbbase.fi",  "UDEV_OFF",   0x900),
     ("usbbind.fi",  "FUND_OFF",   0x280),
     ("usbbase.fi",  "DESC_OFF",   0x200),
-    ("usbdev.fi",  "REPORT_OFF", 0x180),
+    ("usbdevclass.fi",  "REPORT_OFF", 0x180),
     ("usbbind.fi",  "CBW_OFF",    0x40),
     ("usbbind.fi",  "CSW_OFF",    0x40),
     ("usbbind.fi",  "BLK_OFF",    0x200),
     ("usbbase.fi",  "HUB_OFF",    0x100),
-    ("usbdev.fi",  "ISO_BUF_OFF", 0x600),
+    ("usbdevclass.fi",  "ISO_BUF_OFF", 0x600),
 ]
 
-EXT4_STUECKE = [
+EXT4_PIECES = [
     ("ext4.fi", "SB_OFF",   0x400),
     ("ext4.fi", "NODE_OFF", 0x380),
     ("ext4.fi", "BLKBUF",   0x1000),
@@ -191,7 +194,7 @@ EXT4_STUECKE = [
     ("ext4.fi", "NAMBUF",   0x100),
 ]
 
-NTFS_STUECKE = [
+NTFS_PIECES = [
     ("ntfs.fi", "SB_OFF",   0x400),
     ("ntfs.fi", "NODE_OFF", 0x380),
     ("ntfs.fi", "MFTBUF",   0x1000),
@@ -201,7 +204,7 @@ NTFS_STUECKE = [
     ("ntfs.fi", "CNVBUF",   0x100),
 ]
 
-EXFAT_STUECKE = [
+EXFAT_PIECES = [
     ("exfat.fi", "SB_OFF",    0x400),
     ("exfat.fi", "NODE_OFF",  0x900),
     ("exfat.fi", "FATBUF",    0x200),
@@ -215,7 +218,7 @@ EXFAT_STUECKE = [
     ("exfat.fi", "CACHE_RR",  0x8),
 ]
 
-EHCI_STUECKE = [
+EHCI_PIECES = [
     ("ehci.fi", "PF_OFF",   0x1000),
     ("ehci.fi", "SCAL_OFF", 0x200),
     ("ehci.fi", "QH_OFF",   0x180),
@@ -283,13 +286,17 @@ NO_KDATA = {
     ("fat.fi", "SB_OFF"),
     ("fat.fi", "NODE_OFF"),
     ("fat.fi", "CACHE_OFF"),
+    # Not offsets at all, the _OFF suffix is a name clash: a failure-step id ("reset: controller off")
+    # and a byte offset inside an ACPI GPIO resource descriptor.
+    ("nvme.fi", "F_RESET_OFF"),
+    ("i2chid.fi", "GPIO_SRC_MIN_OFF"),
 }
-for _d, _k, _n in K17_STUECKE:
+for _d, _k, _n in K17_PIECES:
     NO_KDATA.add((_d, _k))
-for _d, _k, _n in EHCI_STUECKE:
+for _d, _k, _n in EHCI_PIECES:
     NO_KDATA.add((_d, _k))
 
-def konstanten(path):
+def read_constants(path):
     source = open(path, "r", encoding="utf-8").read()
     values = {}
     for name, rest in re.findall(
@@ -298,48 +305,49 @@ def konstanten(path):
         values[name] = rest
     return values
 
-def value(values, ausdruck, tiefe=0):
-    if tiefe > 8:
-        raise ValueError("Konstanten laufen im Kreis: %s" % ausdruck)
-    t = ausdruck.strip()
+def value(values, expr, depth=0):
+    if depth > 8:
+        raise ValueError("constants form a cycle: %s" % expr)
+    t = expr.strip()
     if re.fullmatch(r"(0x[0-9A-Fa-f]+|\d+)", t):
         return int(t, 0)
     if re.fullmatch(r"[A-Za-z_0-9]+", t):
         if t not in values:
-            raise ValueError("unbekannte Konstante %s" % t)
-        return value(values, values[t], tiefe + 1)
+            raise ValueError("unknown constant %s" % t)
+        return value(values, values[t], depth + 1)
     if not re.fullmatch(r"[A-Za-z_0-9 +\-*()x]+", t):
-        raise ValueError("kein rechenbarer Ausdruck: %s" % ausdruck)
-    ersetzt = re.sub(r"0[xX][0-9A-Fa-f]+",
+        raise ValueError("not a computable expression: %s" % expr)
+    substituted = re.sub(r"0[xX][0-9A-Fa-f]+",
                      lambda m: str(int(m.group(0), 16)), t)
-    ersetzt = re.sub(r"[A-Za-z_][A-Za-z_0-9]*",
-                     lambda m: str(value(values, m.group(0), tiefe + 1)), ersetzt)
-    return int(eval(ersetzt, {"__builtins__": {}}, {}))  # noqa: S307
+    substituted = re.sub(r"[A-Za-z_][A-Za-z_0-9]*",
+                     lambda m: str(value(values, m.group(0), depth + 1)), substituted)
+    return int(eval(substituted, {"__builtins__": {}}, {}))  # noqa: S307
 
 def all_fi(kdir):
-    aus = []
-    for stamm, verz, names in os.walk(kdir):
-        verz[:] = [v for v in verz if v not in ("user", "app")]
+    found = []
+    for root_dir, subdirs, names in os.walk(kdir):
+        subdirs[:] = [v for v in subdirs if v not in ("user", "app")]
         for n in names:
             if n.endswith(".fi"):
-                aus.append(os.path.join(stamm, n))
-    return sorted(aus)
+                found.append(os.path.join(root_dir, n))
+    return sorted(found)
 
-def finde_fi(kdir, name):
+def find_fi(kdir, name):
     for p in all_fi(kdir):
         if os.path.basename(p) == name:
             return p
     return None
 
 def main():
-    kdir = sys.argv[1] if len(sys.argv) > 1 else "kernel"
-    laut = "-v" in sys.argv
+    args = [a for a in sys.argv[1:] if a != "-v"]
+    kdir = args[0] if args else DEFAULT_KERNEL_DIR
+    verbose = "-v" in sys.argv
 
-    dateien = {}
+    files = {}
     for d in ("kstate.fi", "pci.fi", "nvme.fi", "fb.fi", "inet.fi",
               "ahci_defs.fi",
               "virtio.fi", "hv.fi",
-              "xhci.fi", "usbbase.fi", "usbbind.fi", "usbdev.fi",
+              "xhci.fi", "usbbase.fi", "usbbind.fi", "usbdevbase.fi", "usbdevclass.fi", "usbdevenum.fi",
               "vfs.fi", "mnt.fi", "fat.fi", "procfs.fi", "devfs.fi",
               "ext4.fi", "ntfs.fi", "exfat.fi",
               "part.fi", "ofs.fi",
@@ -349,27 +357,30 @@ def main():
               "r3dsoft.fi",
               "unixsock.fi", "mmlock.fi", "sys.fi", "sysconst.fi"):
         p = None
-        for stamm, verz, names in os.walk(kdir):
-            verz[:] = [v for v in verz if v not in ("user", "app")]
+        for root_dir, subdirs, names in os.walk(kdir):
+            subdirs[:] = [v for v in subdirs if v not in ("user", "app")]
             if d in names:
-                p = os.path.join(stamm, d)
+                p = os.path.join(root_dir, d)
                 break
         if p is not None:
-            dateien[d] = konstanten(p)
+            files[d] = read_constants(p)
             sub = p[:-3]
             if os.path.isdir(sub):
                 for f in sorted(os.listdir(sub)):
                     if f.endswith(".fi"):
-                        dateien[d].update(konstanten(os.path.join(sub, f)))
+                        files[d].update(read_constants(os.path.join(sub, f)))
 
-    kdata = value(dateien["kstate.fi"], "KDATA_SIZE")
+    if "kstate.fi" not in files:
+        print("memmap: no kstate.fi under %s -- pass the kernel source directory" % kdir)
+        sys.exit(2)
+    kdata = value(files["kstate.fi"], "KDATA_SIZE")
 
     pieces = []
-    for name, file, anf, gr in BEREICHE:
-        w = dateien[file]
-        a = value(w, anf)
-        n = value(w, gr)
-        pieces.append((a, a + n, name, file, anf))
+    for name, file, start_name, size_expr in REGIONS:
+        w = files[file]
+        a = value(w, start_name)
+        n = value(w, size_expr)
+        pieces.append((a, a + n, name, file, start_name))
 
     errors = []
 
@@ -388,74 +399,74 @@ def main():
                 "%s (%s:%s) 0x%X..0x%X"
                 % (n1, d1, k1, a1, e1, n2, d2, k2, a2, e2))
 
-    benannt = {(d, k) for _, _, _, d, k in pieces}
-    benannt |= {(d, k) for d, k, _ in EXT4_STUECKE}
-    benannt |= {(d, k) for d, k, _ in NTFS_STUECKE}
-    benannt |= {(d, k) for d, k, _ in EXFAT_STUECKE}
-    benannt |= {(file, anf) for _, file, anf, _ in BEREICHE}
-    for file, w in dateien.items():
+    named = {(d, k) for _, _, _, d, k in pieces}
+    named |= {(d, k) for d, k, _ in EXT4_PIECES}
+    named |= {(d, k) for d, k, _ in NTFS_PIECES}
+    named |= {(d, k) for d, k, _ in EXFAT_PIECES}
+    named |= {(file, start_name) for _, file, start_name, _ in REGIONS}
+    for file, w in files.items():
         for k in w:
             if not k.endswith("_OFF"):
                 continue
-            if (file, k) in benannt or (file, k) in NO_KDATA:
+            if (file, k) in named or (file, k) in NO_KDATA:
                 continue
             errors.append("%s:%s is in no map -- region or "
-                          "ausdruecklich kein kdata?" % (file, k))
+                          "explicitly no kdata (NO_KDATA)?" % (file, k))
 
-    if "fb.fi" in dateien:
-        a = value(dateien["kstate.fi"], "FB_OFF")
-        b = value(dateien["fb.fi"], "FB_OFF")
+    if "fb.fi" in files:
+        a = value(files["kstate.fi"], "FB_OFF")
+        b = value(files["fb.fi"], "FB_OFF")
         if a != b:
             errors.append("fb.FB_OFF is 0x%X, kstate.FB_OFF is 0x%X"
                           % (b, a))
-        f = value(dateien["fb.fi"], "FONT_OFF")
-        n = value(dateien["fb.fi"], "FB_MAX")
+        f = value(files["fb.fi"], "FONT_OFF")
+        n = value(files["fb.fi"], "FB_MAX")
         if not (b < f < b + n):
             errors.append("FONT_OFF 0x%X is not inside FB_OFF 0x%X + 0x%X"
                           % (f, b, n))
 
-    if "ehci.fi" in dateien:
-        a0 = value(dateien["ehci.fi"], "EHCI_OFF")
-        e0 = a0 + value(dateien["ehci.fi"], "EHCI_MAX")
-        pf = value(dateien["ehci.fi"], "PF_OFF")
+    if "ehci.fi" in files:
+        a0 = value(files["ehci.fi"], "EHCI_OFF")
+        e0 = a0 + value(files["ehci.fi"], "EHCI_MAX")
+        pf = value(files["ehci.fi"], "PF_OFF")
         if pf % 0x1000 != 0:
-            errors.append("ehci.PF_OFF 0x%X liegt nicht auf 4096" % pf)
-        eh = []
-        for file, k, n in EHCI_STUECKE:
-            if file not in dateien or k not in dateien[file]:
+            errors.append("ehci.PF_OFF 0x%X is not 4096-aligned" % pf)
+        ehci_pieces = []
+        for file, k, n in EHCI_PIECES:
+            if file not in files or k not in files[file]:
                 errors.append("%s:%s is missing -- the EHCI map is stale"
                               % (file, k))
                 continue
-            a = value(dateien[file], k)
+            a = value(files[file], k)
             if a < a0 or a + n > e0:
                 errors.append(
-                    "%s:%s 0x%X..0x%X liegt AUSSERHALB von EHCI 0x%X..0x%X"
+                    "%s:%s 0x%X..0x%X lies OUTSIDE EHCI 0x%X..0x%X"
                     % (file, k, a, a + n, a0, e0))
-            eh.append((a, a + n, file, k))
-        eh.sort()
-        for i in range(len(eh)):
-            a1, e1, d1, k1 = eh[i]
-            for j in range(i + 1, len(eh)):
-                a2, e2, d2, k2 = eh[j]
+            ehci_pieces.append((a, a + n, file, k))
+        ehci_pieces.sort()
+        for i in range(len(ehci_pieces)):
+            a1, e1, d1, k1 = ehci_pieces[i]
+            for j in range(i + 1, len(ehci_pieces)):
+                a2, e2, d2, k2 = ehci_pieces[j]
                 if a2 >= e1:
                     break
                 errors.append(
                     "COLLISION IN EHCI: %s:%s 0x%X..0x%X overlaps "
                     "%s:%s 0x%X..0x%X" % (d1, k1, a1, e1, d2, k2, a2, e2))
 
-    if "xhci.fi" in dateien and "usbbase.fi" in dateien:
-        a0 = value(dateien["kstate.fi"], "K17_OFF")
-        e0 = a0 + value(dateien["kstate.fi"], "K17_MAX")
+    if "xhci.fi" in files and "usbbase.fi" in files:
+        a0 = value(files["kstate.fi"], "K17_OFF")
+        e0 = a0 + value(files["kstate.fi"], "K17_MAX")
         k17 = []
-        for file, k, n in K17_STUECKE:
-            if file not in dateien or k not in dateien[file]:
+        for file, k, n in K17_PIECES:
+            if file not in files or k not in files[file]:
                 errors.append("%s:%s is missing -- the K17 map is stale"
                               % (file, k))
                 continue
-            a = value(dateien[file], k)
+            a = value(files[file], k)
             if a < a0 or a + n > e0:
                 errors.append(
-                    "%s:%s 0x%X..0x%X liegt AUSSERHALB von K17 0x%X..0x%X"
+                    "%s:%s 0x%X..0x%X lies OUTSIDE K17 0x%X..0x%X"
                     % (file, k, a, a + n, a0, e0))
             k17.append((a, a + n, file, k))
         k17.sort()
@@ -468,34 +479,34 @@ def main():
                 errors.append(
                     "COLLISION IN K17: %s:%s 0x%X..0x%X overlaps "
                     "%s:%s 0x%X..0x%X" % (d1, k1, a1, e1, d2, k2, a2, e2))
-        if laut:
+        if verbose:
             print("  ---- breakdown of K17 ----")
-            vor17 = a0
+            prev17 = a0
             for a, e, dd, kk in k17:
-                if a > vor17:
-                    print("       ---- free 0x%05X..0x%05X" % (vor17, a))
+                if a > prev17:
+                    print("       ---- free 0x%05X..0x%05X" % (prev17, a))
                 print("  0x%05X..0x%05X  %s:%s" % (a, e, dd, kk))
-                vor17 = max(vor17, e)
-            if vor17 < e0:
-                print("       ---- free 0x%05X..0x%05X" % (vor17, e0))
+                prev17 = max(prev17, e)
+            if prev17 < e0:
+                print("       ---- free 0x%05X..0x%05X" % (prev17, e0))
 
-    for name, items in (("EXT4", EXT4_STUECKE), ("NTFS", NTFS_STUECKE),
-                        ("EXFAT", EXFAT_STUECKE)):
+    for name, items in (("EXT4", EXT4_PIECES), ("NTFS", NTFS_PIECES),
+                        ("EXFAT", EXFAT_PIECES)):
         file0 = items[0][0]
-        if file0 not in dateien:
+        if file0 not in files:
             continue
-        a0 = value(dateien["kstate.fi"], name + "_OFF")
-        e0 = a0 + value(dateien["kstate.fi"], name + "_MAX")
+        a0 = value(files["kstate.fi"], name + "_OFF")
+        e0 = a0 + value(files["kstate.fi"], name + "_MAX")
         parts = []
         for file, k, n in items:
-            if file not in dateien or k not in dateien[file]:
+            if file not in files or k not in files[file]:
                 errors.append("%s:%s is missing -- the %s map is stale"
                               % (file, k, name))
                 continue
-            a = a0 + value(dateien[file], k)
+            a = a0 + value(files[file], k)
             if a < a0 or a + n > e0:
                 errors.append(
-                    "%s:%s 0x%X..0x%X liegt AUSSERHALB von %s 0x%X..0x%X"
+                    "%s:%s 0x%X..0x%X lies OUTSIDE %s 0x%X..0x%X"
                     % (file, k, a, a + n, name, a0, e0))
             parts.append((a, a + n, file, k))
         parts.sort()
@@ -509,18 +520,18 @@ def main():
                     "COLLISION IN %s: %s:%s 0x%X..0x%X overlaps "
                     "%s:%s 0x%X..0x%X"
                     % (name, d1, k1, a1, e1, d2, k2, a2, e2))
-        if laut:
+        if verbose:
             print("  ---- breakdown of %s ----" % name)
-            vorx = a0
+            prevx = a0
             for a, e, dd, kk in parts:
-                if a > vorx:
-                    print("       ---- free 0x%05X..0x%05X" % (vorx, a))
+                if a > prevx:
+                    print("       ---- free 0x%05X..0x%05X" % (prevx, a))
                 print("  0x%05X..0x%05X  %s:%s" % (a, e, dd, kk))
-                vorx = max(vorx, e)
-            if vorx < e0:
-                print("       ---- free 0x%05X..0x%05X" % (vorx, e0))
+                prevx = max(prevx, e)
+            if prevx < e0:
+                print("       ---- free 0x%05X..0x%05X" % (prevx, e0))
 
-    if laut:
+    if verbose:
         vor = 0
         for a, e, n, d, k in pieces:
             if a > vor:
@@ -532,13 +543,13 @@ def main():
             print("       ---- free 0x%05X..0x%05X (%d KiB)"
                   % (vor, kdata, (kdata - vor) // 1024))
 
-    mode_words = value(dateien["kstate.fi"], "MODE_WORDS")
+    mode_words = value(files["kstate.fi"], "MODE_WORDS")
     modes = {}
-    for file in ("kstate.fi", "kmain.fi"):
-        path = finde_fi(kdir, file)
+    for file in ("modeadhoc.fi", "kmain.fi"):
+        path = find_fi(kdir, file)
         if path is None:
             continue
-        for k, roh in konstanten(path).items():
+        for k, roh in read_constants(path).items():
             if not k.startswith("M_") or k == "M_MODE":
                 continue
             try:
@@ -557,7 +568,7 @@ def main():
             errors.append(
                 "%s: mode index %d lies beyond the vector (MODE_WORDS * 64 "
                 "= %d) -- eine alte Maske?" % (wer, v, mode_words * 64))
-    if laut:
+    if verbose:
         print("  ---- mode vector, %d words of 64 bits ----" % mode_words)
         for w in range(mode_words):
             inside = sorted((v % 64, n)
@@ -578,7 +589,7 @@ def main():
     vectors = {}
     for path in all_fi(kdir):
         file = os.path.basename(path)
-        for k, roh in konstanten(path).items():
+        for k, roh in read_constants(path).items():
             if not k.startswith("VEC_"):
                 continue
             try:
@@ -594,7 +605,7 @@ def main():
             vector_errors.append("COLLISION: vector %d has two names: %s"
                            % (v, wer))
     errors += vector_errors
-    if laut:
+    if verbose:
         print("  ---- vector table ----")
         for v in sorted(vectors):
             print("  %3d  %s" % (v, ", ".join(sorted(vectors[v]))))

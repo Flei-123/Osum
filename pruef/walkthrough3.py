@@ -72,7 +72,7 @@ def suchtext(image, text, px=15, ttf="osum-sans.ttf", kasten=None,
        zaehlt nicht. Gemessen an derselben Zeile: roh 60 %, nach dem
        Anheben auf Schwarz/Weiss (Schwelle 70) **86 %**, und immer an
        derselben Stelle (x=151). Das Wort steht da -- der Rest ist der
-       Unterschied zwischen Justins Rasterer und dem von PIL.
+       Unterschied zwischen Testers Rasterer und dem von PIL.
     """
     if image is None:
         return None

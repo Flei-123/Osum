@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import sched.sched
+import sched.time
+
+export { attach, attached_state, arm, disarm, armed_slot, overdue, progress, call1, call3, FAULT_RC }
+
+const FAULT_RC: u64 = 0xFA17FA17
+const SLOT_WORDS: u64 = 2
+const MAX_SLOTS: u64 = 512
+const CALL_DEADLINE_MS: u64 = 30000
+const STAMP_OFF: u64 = 8
+
+static mut slots: [u64; 1024] = [0 as u64; 1024]
+static mut call_state: u64 = 0
+
+fn attach(state: u64) {
+    call_state = state
+}
+
+fn attached_state() -> u64 {
+    return call_state
+}
+
+fn slot_at(task: u64) -> u64 {
+    return (&slots[(task * SLOT_WORDS) as usize]) as u64
+}
+
+fn armed_slot() -> u64 {
+    if call_state == 0 {
+        return 0
+    }
+    let task: u64 = sched.current(call_state)
+    if task >= MAX_SLOTS {
+        return 0
+    }
+    return slot_at(task)
+}
+
+fn arm() -> u64 {
+    let slot: u64 = armed_slot()
+    if slot == 0 {
+        return 0
+    }
+    let active: u64 = __mmio_read64(slot as *mut u64)
+    if active != 0 {
+        return 0
+    }
+    __mmio_write64((slot + STAMP_OFF) as *mut u64, time.tsc())
+    return slot
+}
+
+fn progress() {
+    let slot: u64 = armed_slot()
+    if slot == 0 {
+        return
+    }
+    let active: u64 = __mmio_read64(slot as *mut u64)
+    if active == 0 {
+        return
+    }
+    __mmio_write64((slot + STAMP_OFF) as *mut u64, time.tsc())
+}
+
+fn overdue(slot: u64) -> bool {
+    let active: u64 = __mmio_read64(slot as *mut u64)
+    if active == 0 {
+        return false
+    }
+    let span: u64 = CALL_DEADLINE_MS * time.khz(call_state)
+    return time.expired(__mmio_read64((slot + STAMP_OFF) as *mut u64), span)
+}
+
+fn disarm(slot: u64) {
+    __mmio_write64(slot as *mut u64, 0)
+}
+
+// The six pushes keep the stack 16-byte aligned for the call. The fault
+// handler resumes at the return address the call pushed, with the saved
+// callee-saved registers still on the stack to pop.
+fn call1(adr: u64, a: u64, slot: u64) -> u64 {
+    var rc: u64 = 0
+    asm("push rbx\npush rbp\npush r12\npush r13\npush r14\npush r15\nmov [r10], rsp\ncall rax\npop r15\npop r14\npop r13\npop r12\npop rbp\npop rbx",
+        in("rax") adr, in("rdi") a, in("r10") slot, out("rax") & rc,
+        clobber("memory"))
+    return rc
+}
+
+fn call3(adr: u64, a: u64, b: u64, c: u64, slot: u64) -> u64 {
+    var rc: u64 = 0
+    asm("push rbx\npush rbp\npush r12\npush r13\npush r14\npush r15\nmov [r10], rsp\ncall rax\npop r15\npop r14\npop r13\npop r12\npop rbp\npop rbx",
+        in("rax") adr, in("rdi") a, in("rsi") b, in("rdx") c, in("r10") slot,
+        out("rax") & rc, clobber("memory"))
+    return rc
+}

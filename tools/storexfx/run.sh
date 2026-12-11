@@ -75,8 +75,8 @@ raw = open(path, "rb").read()
 q = len(raw) // 4
 for k in range(4):
     open(d + "/pack/parts/firefox.tar.part%03d" % k, "wb").write(raw[k * q:(k + 1) * q if k < 3 else len(raw)])
-open(d + "/passwd", "w").write("root:x:0:0:root:/:/bin/sh\njustin:x:1000:1000:Justin:/home/justin:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n")
-open(d + "/group", "w").write("root:x:0:\njustin:x:1000:\nmara:x:1001:\n")
+open(d + "/passwd", "w").write("root:x:0:0:root:/:/bin/sh\ntester:x:1000:1000:Tester:/home/tester:/bin/sh\nmara:x:1001:1001:Mara:/:/bin/sh\n")
+open(d + "/group", "w").write("root:x:0:\ntester:x:1000:\nmara:x:1001:\n")
 PY
 KEY="$TMPD/pk/geheim.key"
 python3 tools/xfx/mkstore.py --pack "$TMPD/pack" --xfx-elf "$TMPD/bin/xfx.elf" --user-js assets/xfx/user.js \
@@ -136,7 +136,7 @@ for n in 0 1 2 3 4; do
 done
 {
 cat <<'EOS'
-mkdir /users/justin
+mkdir /users/tester
 orientbus serve 600000 &
 sleep -m 300
 stored serve 600000 &
@@ -204,7 +204,7 @@ EOS
 } > "$TMPD/s.sh"
 BASE=(build "$TMPD/g.img" $BLOCKS --v3 --inodes=512 --karten=64 /lib/
     "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
-    /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/ /users/ /var/ /var/log/ /run/ /usr/ /usr/share/ /usr/share/xfx/ /home/@755:0:0 /home/justin/@700:1000:1000)
+    /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /etc/actions.d/ /etc/orientbus/ /etc/ssl/ /store/ /apps/ /users/ /var/ /var/log/ /run/ /usr/ /usr/share/ /usr/share/xfx/ /home/@755:0:0 /home/tester/@700:1000:1000)
 for p in $PROGS fetch; do BASE+=("/bin/$p=$TMPD/bin/$p.elf"); done
 BASE+=("/bin/setsess=$TMPD/setsess"
     "/etc/passwd=$TMPD/passwd" "/etc/group=$TMPD/group"

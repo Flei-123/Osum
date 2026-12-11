@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import camcli.v4l2cli
+import ulib
+import libc.kcall
+
+export { u_start }
+
+// camsnap <frames> <yuyv|mjpeg|default> <width> <height> [file]
+//   Opens /dev/video0, asks for the format, streams `frames` frames through mmap'ed buffers (poll + DQBUF + QBUF),
+//   prints statistics and saves the last frame to `file`.
+// camsnap test
+//   Contract checks on the real syscall path (second open, non-blocking DQBUF, poll wake-up, bad ioctl/mmap).
+const O_CREATE_WRITE: u64 = 0x241 // O_WRONLY | O_CREAT | O_TRUNC
+static mut A_YUYV: [u8; 5] = "yuyv\0"
+static mut A_MJPEG: [u8; 6] = "mjpeg\0"
+static mut A_TEST: [u8; 5] = "test\0"
+static mut M_DONE: [u8; 16] = "camsnap: done  \0"
+static mut M_SAVED: [u8; 16] = "camsnap: saved \0"
+static mut M_TEST: [u8; 16] = "camsnap: test  \0"
+static mut S_SP: [u8; 2] = " \0"
+static mut S_PASS: [u8; 6] = " PASS\0"
+static mut S_FAIL: [u8; 6] = " FAIL\0"
+static mut st_frames: u64 = 0
+static mut st_same: u64 = 0
+static mut st_gaps: u64 = 0
+static mut st_first_hash: u64 = 0
+static mut st_last_bytes: u64 = 0
+static mut st_last_buf: u64 = 0
+
+fn grab(fd: u64, last_seq: u64) -> u64 {
+    let r: u64 = v4l2cli.wait_readable(fd, v4l2cli.POLL_MS)
+    if v4l2cli.failed(r) || r == 0 {
+        return 0 -% 110
+    }
+    let a: u64 = v4l2cli.buf_arg(0)
+    let d: u64 = v4l2cli.ctl(fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, a)
+    if v4l2cli.failed(d) {
+        return d
+    }
+    let idx: u64 = v4l2cli.rd32(a, 0)
+    let used: u64 = v4l2cli.rd32(a, 8)
+    let seq: u64 = v4l2cli.rd32(a, 56)
+    let h: u64 = v4l2cli.fnv(v4l2cli.map_at(idx), used)
+    if st_frames == 0 {
+        st_first_hash = h
+    } else {
+        if h == st_first_hash {
+            st_same = st_same + 1
+        }
+        if seq != last_seq + 1 {
+            st_gaps = st_gaps + 1
+        }
+    }
+    st_frames = st_frames + 1
+    st_last_bytes = used
+    st_last_buf = idx
+    let _q: u64 = v4l2cli.ctl(fd, v4l2cli.NR_QBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(idx))
+    return seq
+}
+
+fn save_last(path: u64) {
+    let fd: u64 = kcall.sys3(kcall.SYS_OPEN, path, O_CREATE_WRITE, 438)
+    if v4l2cli.failed(fd) {
+        v4l2cli.say_err(20, fd)
+        return
+    }
+    let w: u64 = kcall.sys3(kcall.SYS_WRITE, fd, v4l2cli.map_at(st_last_buf), st_last_bytes)
+    let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
+    ulib.say((&M_SAVED[0]) as u64)
+    ulib.sayu(w)
+    ulib.nl()
+}
+
+fn report() {
+    ulib.say((&M_DONE[0]) as u64)
+    ulib.sayu(st_frames)
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(st_same)
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(st_gaps)
+    ulib.say((&S_SP[0]) as u64)
+    ulib.sayu(st_last_bytes)
+    ulib.say((&S_SP[0]) as u64)
+    v4l2cli.hex(st_first_hash)
+    ulib.nl()
+}
+
+fn snap(frames: u64, fourcc: u64, w: u64, h: u64, path: u64) -> u64 {
+    let fd: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
+    if v4l2cli.failed(fd) {
+        v4l2cli.say_err(1, fd)
+        return 1
+    }
+    let size: u64 = v4l2cli.set_format(fd, fourcc, w, h)
+    if v4l2cli.failed(size) {
+        v4l2cli.say_err(2, size)
+        return 1
+    }
+    let r: u64 = v4l2cli.start_stream(fd)
+    if v4l2cli.failed(r) {
+        v4l2cli.say_err(3, r)
+        return 1
+    }
+    st_frames = 0
+    st_same = 0
+    st_gaps = 0
+    var seq: u64 = 0
+    while st_frames < frames {
+        let s: u64 = grab(fd, seq)
+        if v4l2cli.failed(s) {
+            v4l2cli.say_err(4, s)
+            break
+        }
+        seq = s
+    }
+    report()
+    if path != 0 && st_frames != 0 {
+        save_last(path)
+    }
+    v4l2cli.stop_stream(fd)
+    let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
+    return 0
+}
+
+fn verdict(name: u64, pass: bool) {
+    ulib.say((&M_TEST[0]) as u64)
+    ulib.say(name)
+    if pass {
+        ulib.say((&S_PASS[0]) as u64)
+    } else {
+        ulib.say((&S_FAIL[0]) as u64)
+    }
+    ulib.nl()
+}
+
+static mut T_BUSY: [u8; 12] = "second_open\0"
+static mut T_EAGAIN: [u8; 15] = "dqbuf_nonblock\0"
+static mut T_POLL0: [u8; 11] = "poll_empty\0"
+static mut T_WAKE: [u8; 10] = "poll_wake\0"
+static mut T_NOTTY: [u8; 13] = "bad_ioctl_sz\0"
+static mut T_MMAP: [u8; 9] = "bad_mmap\0"
+static mut T_STREAMOFF: [u8; 11] = "after_off\0\0"
+
+fn contract_checks() -> u64 {
+    let fd: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
+    if v4l2cli.failed(fd) {
+        v4l2cli.say_err(1, fd)
+        return 1
+    }
+    let second: u64 = v4l2cli.open_video(v4l2cli.O_RDWR)
+    verdict((&T_BUSY[0]) as u64, v4l2cli.failed(second) && v4l2cli.errno_of(second) == v4l2cli.E_BUSY)
+    let bad: u64 = v4l2cli.ctl(fd, v4l2cli.NR_QUERYCAP, v4l2cli.SIZE_CAP + 4, v4l2cli.arg())
+    verdict((&T_NOTTY[0]) as u64, v4l2cli.failed(bad) && v4l2cli.errno_of(bad) == v4l2cli.E_NOTTY)
+    let size: u64 = v4l2cli.set_format(fd, 0, 0, 0)
+    if v4l2cli.failed(size) || v4l2cli.failed(v4l2cli.start_stream(fd)) {
+        v4l2cli.say_err(3, size)
+        return 1
+    }
+    let _f: u64 = kcall.sys3(kcall.SYS_FCNTL, fd, v4l2cli.F_SETFL, v4l2cli.O_NONBLOCK)
+    let nb: u64 = v4l2cli.ctl(fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(0))
+    verdict((&T_EAGAIN[0]) as u64, v4l2cli.failed(nb) && v4l2cli.errno_of(nb) == v4l2cli.E_AGAIN)
+    let p0: u64 = v4l2cli.wait_readable(fd, 0)
+    verdict((&T_POLL0[0]) as u64, p0 == 0)
+    let wake: u64 = v4l2cli.wait_readable(fd, v4l2cli.POLL_MS)
+    verdict((&T_WAKE[0]) as u64, wake == 1 && (v4l2cli.poll_revents() & v4l2cli.POLLIN) != 0)
+    let map: u64 = kcall.map_fd(v4l2cli.len_at(0) + 4096, v4l2cli.PROT_RW, v4l2cli.MAP_SHARED, fd, 4194304)
+    verdict((&T_MMAP[0]) as u64, v4l2cli.failed(map))
+    v4l2cli.stop_stream(fd)
+    let after: u64 = v4l2cli.ctl(fd, v4l2cli.NR_DQBUF, v4l2cli.SIZE_BUFFER, v4l2cli.buf_arg(0))
+    verdict((&T_STREAMOFF[0]) as u64, v4l2cli.failed(after))
+    let _c: u64 = kcall.sys1(kcall.SYS_CLOSE, fd)
+    return 0
+}
+
+fn pick_format(word: u64) -> u64 {
+    if ulib.streq(word, (&A_YUYV[0]) as u64) {
+        return v4l2cli.PIX_YUYV
+    }
+    if ulib.streq(word, (&A_MJPEG[0]) as u64) {
+        return v4l2cli.PIX_MJPEG
+    }
+    return 0
+}
+
+fn u_start(args: u64) -> u64 {
+    let argc: u64 = ulib.arg_count(args)
+    if argc == 2 && ulib.streq(ulib.arg_at(args, 1), (&A_TEST[0]) as u64) {
+        return contract_checks()
+    }
+    if argc < 5 {
+        return 2
+    }
+    var path: u64 = 0
+    if argc > 5 {
+        path = ulib.arg_at(args, 5)
+    }
+    return snap(ulib.to_num(ulib.arg_at(args, 1)), pick_format(ulib.arg_at(args, 2)), ulib.to_num(ulib.arg_at(args, 3)),
+        ulib.to_num(ulib.arg_at(args, 4)), path)
+}
+

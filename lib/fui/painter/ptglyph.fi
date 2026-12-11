@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import paint.canvas
+import fui.fontback
+import str.linebreak
+import font.metrics
+import font.platglyph
+import font.raster
+import fui.theme
+import font.ttf
+import fui.painter.ptbase
+import fui.painter.ptclip
+import fui.painter.ptstate
+
+#[no_gc]
+fn pair_core(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, a: u32, b: u32) -> f64 {
+    if (*r).kerning == 0 {
+        return 0.0
+    }
+    let fa: u64 = ptstate.fb_pick(z, r, a)
+    if fa != ptstate.fb_pick(z, r, b) {
+        return 0.0 // never kern across two faces
+    }
+    return fontback.fbk_pair_adjust(&(*z).back, fa, (*r).size, a, b)
+}
+
+// HOW FAR THE PEN MOVES AFTER ONE CHARACTER.
+//
+// THE ONE PLACE THIS IS DECIDED. Every measurement and the drawing ask
+// this function, and that is what keeps them from disagreeing.
+//
+//   * the font's advance for the glyph
+//   * the kerning against the character that FOLLOWS
+//   * the word spacing, on the space only
+//   * the tracking, but NOT after the last character
+//
+// `nxt` is 0 when nothing follows -- then neither kerning nor tracking
+// is added, and that is exactly the `(n - 1) * tracking` the acceptance
+// measures.
+
+#[no_gc]
+fn advance_of(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, cp: u32,
+    nxt: u32) -> f64 {
+    var a: f64 = fontback.fbk_advance(&(*z).back, ptstate.fb_pick(z, r, cp), (*r).size, cp)
+    if cp == 32 as u32 {
+        a = a + (*r).word_spacing
+    }
+    if nxt != 0 as u32 {
+        a = a + pair_core(z, r, cp, nxt)
+        a = a + (*r).tracking
+    }
+    return a
+}
+
+// The character that follows position `i`, or 0 at the end. Needed
+// because kerning and tracking look forward.
+
+#[no_gc]
+fn next_cp(p: u64, n: usize, i: usize, adv: usize) -> u32 {
+    let j: usize = i + adv
+    if j >= n {
+        return 0
+    }
+    var a2: usize = 1
+    return ptstate.utf8_at(p, n, j, &a2)
+}
+
+// HOW WIDE THE RUN IS. Walks exactly like the drawing does.
+
+// ======================================================================
+// SHORTENING WITH ELLIPSIS, AND WRAPPING
+// ======================================================================
+//
+// the Boss, 13.09.2026, at the picture of the control centre: a tile whose
+// label ends as "Netz vortaeusc" is no result. Windows
+// wraps the label or ends it with "...".
+//
+// WHY THIS BELONGS HERE AND NOT IN THE CALLER. `run_fits_upto`
+// cuts hard on the last character that still fits -- that is
+// right for a text cursor and wrong for a label. Whoever
+// rebuilds it in the program measures with a second calculation and gets
+// a different width than the painter: exactly the error that the head of
+// `art_text_split` describes. So it stands in the file that knows the
+// advances, and every element gets it for free.
+//
+// THE ELLIPSIS IS THREE DOTS AND NOT U+2026. The
+// symbol font of this tree does not necessarily carry the single character; every font has
+// three dots. Measuring is done with the same advances as the rest of the line, kerning included.
+
+// How wide are the three dots in this run?
+fn ellipsis_w(z: *mut ptbase.Painter, r: *mut ptbase.TextRun) -> f64 {
+    var w: f64 = 0.0
+    var k: usize = 0
+    while k < 3 {
+        var nx: u32 = 0
+        if k < 2 {
+            nx = 46
+        }
+        w = w + advance_of(z, r, 46, nx)
+        k = k + 1
+    }
+    return w
+}
+
+static mut G_LB_T: u64 = 0
+
+static mut G_LB_TRIED: bool = false
+
+fn lb_table() -> u64 {
+    if !G_LB_TRIED {
+        G_LB_TRIED = true
+        G_LB_T = linebreak.lb_map()
+    }
+    return G_LB_T
+}
+
+// The end of the line text that ends at the break `q`: trailing spaces and
+// line ends do not belong to the line.
+fn line_trim(p: u64, q: usize) -> usize {
+    var e: usize = q
+    while e > 0 {
+        let c: u8 = ptstate.b8(p, e - 1)
+        if c == 32 as u8 || c == 10 as u8 || c == 13 as u8 || c == 11 as u8 || c == 12 as u8 {
+            e = e - 1
+        } else {
+            break
+        }
+    }
+    return e
+}
+
+// HOW MANY LINES DOES THIS TEXT NEED AT THIS WIDTH?
+// For measuring, before anything is painted -- the layout asks for it.
+// ONLY SPACES ARE NO LINE.
+//
+// FOUND IN THE TEST RIG, not in the head: `run_line_count` predicted THREE
+// lines where `run_draw_wrapped` painted TWO. The third was the
+// remainder "  " at the end of the string -- a break behind the last
+// word leaves the spaces standing, and a line of two
+// spaces is nothing in the picture, but in the calculation a line.
+//
+// That is exactly the kind of deviation that the head of this file
+// warns against: measuring and painting must count THE SAME. Whoever
+// takes the height from the prediction otherwise leaves room for an empty line.
+fn only_empty(p: u64, n: usize) -> bool {
+    var i: usize = 0
+    while i < n {
+        if ptstate.b8(p, i) != 32 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+#[no_gc]
+fn glyph_into(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, f: *mut ttf.Font,
+    gid0: u32, pen: f64, base_y: f64, sc: f64) {
+    var gid: u32 = gid0
+    if (gid0 & metrics.GID_PLATFORM) != 0 as u32 {
+        let pcp: u32 = metrics.fm_cp(gid0)
+        if platglyph.pg_compose(&(*z).ra, pcp, (*r).size, metrics.fm_weight(f as u64),
+            (*r).slant as u32, pen, base_y) {
+            return
+        }
+        gid = ttf.font_glyph_for(f, pcp)
+    }
+    var m10: f64 = 0.0
+    if (*r).slant != 0 {
+        // A shear in x by the height. The sign is such that the top
+        // leans RIGHT, which is what italic means. It is the THIRD
+        // number of the matrix: `outline_at` computes x' = x * m00 +
+        // y * m10 and y' = x * m01 + y * m11 (the second one used to
+        // carry the shear, which tilted the glyphs UP to the right
+        // instead of leaning them; found by the font dialog's sample).
+        m10 = ptbase.ITALIC_SHEAR
+    }
+    var k: usize = 0
+    var passes: usize = 1
+    var step: f64 = 0.0
+    var fwt: usize = 400
+    let fbase: u64 = ptstate.face_sel(z, r, &fwt)
+    if (*r).weight >= 700 && (*r).weight > fwt + 100 {
+        passes = ptbase.BOLD_PASSES
+        step = (*r).size * ptbase.BOLD_STEP
+    }
+    var vy: f64 = 1.0
+    let szr: f64 = (*r).size
+    let pxi: i64 = (szr + 0.5) as i64
+    var dpx: f64 = szr - (pxi as f64)
+    if dpx < 0.0 {
+        dpx = 0.0 - dpx
+    }
+    if pxi > 0 && dpx < 0.05 {
+        var bx0: i32 = 0
+        var by0: i32 = 0
+        var bx1: i32 = 0
+        var by1: i32 = 0
+        if ttf.font_glyph_bbox(f, gid, &bx0, &by0, &bx1, &by1) {
+            vy = ttf.font_vhint(f, pxi as u32, by1)
+        }
+    }
+    while k < passes {
+        let dx: f64 = (k as f64) * step
+        let okg: bool = ttf.outline_at(f, gid, &(*z).ra,
+            pen + dx, base_y, sc,
+            1.0, 0.0, m10, vy, 0.0, 0.0,
+            (*z).scratch, ptbase.SCRATCH, 0)
+        k = k + 1
+    }
+}
+
+// A whole string into the raster at one offset. Used by every pass --
+// shadow, outline and the glyph itself -- so the three cannot land in
+// different places.
+
+#[no_gc]
+fn run_into_raster(z: *mut ptbase.Painter, r: *mut ptbase.TextRun, p: u64, n: usize,
+    sx: f64, base_y: f64, dx: f64, dy: f64) {
+    var pen: f64 = sx + dx
+    var i: usize = 0
+    while i < n {
+        var adv: usize = 1
+        let cp: u32 = ptstate.utf8_at(p, n, i, &adv)
+        let nx: u32 = next_cp(p, n, i, adv)
+        let fm: u64 = ptstate.fb_pick(z, r, cp)
+        let f: *mut ttf.Font = metrics.fontset_font(fm)
+        let sc: f64 = (*r).size / metrics.fm_upem(fm)
+        let gid: u32 = metrics.fm_gid(fm, cp)
+        glyph_into(z, r, f, gid, pen, base_y + dy, sc)
+        pen = pen + advance_of(z, r, cp, nx)
+        i = i + adv
+    }
+}
+
+// Which path into the raster? See `paint_run`.
+
+#[no_gc]
+fn out_dir_x(k: usize) -> f64 {
+    if k == 0 { return 1.0 }
+    if k == 1 { return -1.0 }
+    if k == 2 { return 0.0 }
+    if k == 3 { return 0.0 }
+    if k == 4 { return 0.7071 }
+    if k == 5 { return -0.7071 }
+    if k == 6 { return 0.7071 }
+    return -0.7071
+}
+
+
+#[no_gc]
+fn out_dir_y(k: usize) -> f64 {
+    if k == 0 { return 0.0 }
+    if k == 1 { return 0.0 }
+    if k == 2 { return 1.0 }
+    if k == 3 { return -1.0 }
+    if k == 4 { return 0.7071 }
+    if k == 5 { return 0.7071 }
+    if k == 6 { return -0.7071 }
+    return -0.7071
+}
+
+// Fills the current raster with one colour and clears it for the next
+// pass. Returns nothing -- the raster belongs to the painter.
+// Fills the FINISHED raster with one colour. The caller finishes it --
+// see the note at `fill_raster_gradient` for why that must happen
+// exactly once.
+
+#[no_gc]
+fn flush_raster(z: *mut ptbase.Painter, wx: f64, wy: f64, col: u32) {
+    canvas.canvas_fill_raster(ptstate.painter_canvas(z), &(*z).ra,
+        wx as usize, wy as usize, ptclip.mit_alpha(col))
+}
+
+// A GRADIENT OVER THE LINE.
+//
+// The glyph is filled row by row, and the colour is mixed from the top
+// colour to the bottom one over the height of the font. That is what
+// TextMeshPro calls a vertical gradient, and it is the only one worth
+// having in a user interface -- a horizontal one over a whole line
+// makes the last word a different colour from the first and looks like
+// a fault.
+//
+// It goes through `canvas_blend` per row because the colour changes per
+// row; `canvas_fill_raster` can only do one colour.
+// RASTER_FINISH IS CALLED HERE AND EXACTLY ONCE.
+//
+// the Boss, 12.09.2026: the gradient came out invisible and nothing in
+// the source said why. The cause is worth writing down, because it is
+// a trap for the next person who reads coverage back:
+//
+//     `raster.raster_finish` INTEGRATES THE ACCUMULATOR IN PLACE. It
+//     walks each row, adds the cell deltas into a running sum and
+//     writes the sum back over the delta. Run it a second time and it
+//     integrates the already-integrated values -- every cell is then
+//     positive, the running sum never returns to zero, and the result
+//     is nothing that resembles the glyph.
+//
+// The first version of this function called `raster_finish` itself and
+// was called from a place that had already finished the raster. So the
+// fix is not a bigger threshold or a different offset: it is to finish
+// ONCE. `run_draw` now finishes before it chooses between the flat
+// fill and this one, and neither of them finishes again.
+fn fill_raster_gradient(z: *mut ptbase.Painter, wx: f64, wy: f64, top: u32,
+    bot: u32, y0: f64, y1: f64) {
+    let cv: *mut canvas.Canvas = ptstate.painter_canvas(z)
+    let ry0: usize = raster.raster_used_y0(&(*z).ra)
+    let ry1: usize = raster.raster_used_y1(&(*z).ra)
+    let span: f64 = y1 - y0
+    var y: usize = ry0
+    while y < ry1 {
+        let devy: f64 = wy + (y as f64)
+        var t: f64 = 0.0
+        if span > 0.0 {
+            t = (devy - y0) / span
+        }
+        if t < 0.0 { t = 0.0 }
+        if t > 1.0 { t = 1.0 }
+        let col: u32 = theme.opaque(theme.mix(top, bot,
+                (t * 1000.0) as usize))
+        canvas.canvas_fill_raster_row(cv, &(*z).ra, wx as usize, wy as usize, y, col, 0.001)
+        y = y + 1
+    }
+}

@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import dsword
+import fui.ds_icons_names
+import msg
+import netui.netui
+import uitheme
+import welcome_net
+import netsym.wifisym
+import fuiapp
+import fui.render
+import settings.setbase
+import settings.setwifi
+import settings.setids
+
+export { build, rank_of_slot, ROW_MAX, ROW_H }
+
+const ROW_MAX: u64 = 16
+const ROW_H: u64 = 52
+const NAME_CAP: u64 = 40
+const DBM_CAP: u64 = 16
+const CORNER: u64 = 6
+const BARS_X: u64 = 16
+const BARS_SIZE: u64 = 20
+const TEXT_X: u64 = 52
+const TEXT_SIZE: u64 = 14
+const SUB_SIZE: u64 = 12
+const TEXT_BASE: u64 = 5
+const TITLE_UP: u64 = 8
+const SUB_DOWN: u64 = 12
+const DBM_ROOM: u64 = 150
+const LOCK_FROM_RIGHT: u64 = 36
+const LOCK_SIZE: u64 = 16
+const STATE_HOT: u64 = 2
+const STATE_FOCUS: u64 = 8
+
+static mut order: [u8; 16] = [0 as u8; 16]
+static mut names: [u8; 640] = [0 as u8; 640]
+static mut shown: u64 = 0
+static mut dbm_text: [u8; 16] = [0 as u8; 16]
+
+static mut dbm_unit: [u8; 6] = " dBm\0\0"
+
+fn rank_of_slot(slot: u64) -> u64 {
+    return order[(slot) as usize] as u64
+}
+
+fn copy_name(slot: u64, rank: u64) {
+    let src: u64 = welcome_net.ssid_at(rank)
+    var i: u64 = 0
+    while i + 1 < NAME_CAP && *((src + i) as *mut u8) != 0 as u8 {
+        names[(slot * NAME_CAP + i) as usize] = *((src + i) as *mut u8)
+        i = i + 1
+    }
+    names[(slot * NAME_CAP + i) as usize] = 0 as u8
+}
+
+fn fill_order() {
+    var n: u64 = 0
+    var r: u64 = 0
+    while r < netui.list_count() && n < ROW_MAX {
+        if setwifi.is_current(r) {
+            order[(n) as usize] = r as u8
+            n = n + 1
+        }
+        r = r + 1
+    }
+    r = 0
+    while r < netui.list_count() && n < ROW_MAX {
+        if !setwifi.is_current(r) {
+            order[(n) as usize] = r as u8
+            n = n + 1
+        }
+        r = r + 1
+    }
+    shown = n
+}
+
+fn format_dbm(rssi: i64) {
+    var n: u64 = 0
+    var v: u64 = 0
+    if rssi < 0 {
+        dbm_text[0 as usize] = 45 as u8
+        n = 1
+        v = (0 - rssi) as u64
+    } else {
+        v = rssi as u64
+    }
+    if v >= 100 {
+        dbm_text[(n) as usize] = (48 + v / 100) as u8
+        n = n + 1
+    }
+    if v >= 10 {
+        dbm_text[(n) as usize] = (48 + (v / 10) % 10) as u8
+        n = n + 1
+    }
+    dbm_text[(n) as usize] = (48 + v % 10) as u8
+    n = n + 1
+    var i: u64 = 0
+    while i < 5 {
+        dbm_text[(n + i) as usize] = dbm_unit[(i) as usize]
+        i = i + 1
+    }
+}
+
+fn paint_row(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    let rank: u64 = rank_of_slot(ud)
+    let s: u64 = fuiscene.sp(1)
+    fuiscene.cv_round(x, y, w, h, CORNER * s, fuiscene.R_FIELD)
+    var ring: u64 = fuiscene.R_BORDER
+    if rank == setwifi.pick() || (st & (STATE_HOT | STATE_FOCUS)) != 0 {
+        ring = fuiscene.R_ACCENT
+    }
+    fuiscene.cv_ring(x, y, w, h, CORNER * s, ring)
+    let bs: u64 = BARS_SIZE * s
+    // A listed network is in range: even 0 bars shows the weakest fan, never the struck-out one.
+    var bars: u64 = netui.list_bars(rank)
+    if bars == 0 {
+        bars = 1
+    }
+    let _drawn: bool = wifisym.draw(render.ctx_painter(fuiapp.ctx()), (x + BARS_X * s) as f64, (y + (h - bs) / 2) as f64,
+        bs as f64, bars,
+        uitheme.theme(uitheme.T_FG), uitheme.theme(uitheme.T_DIM), uitheme.theme(uitheme.C_WARNING))
+    let name: u64 = (&names[(ud * NAME_CAP) as usize]) as u64
+    let title_y: u64 = y + h / 2 + TEXT_BASE * s - TITLE_UP * s
+    let room: u64 = fuiscene.sat_sub(w, (TEXT_X + DBM_ROOM) * s)
+    fuiscene.text_role_fit(x + TEXT_X * s, title_y, room, name, TEXT_SIZE * s, false, fuiscene.R_TEXT)
+    fuiscene.say_cv_text(x + TEXT_X * s, title_y, fuiscene.R_TEXT, fuiscene.R_FIELD, TEXT_SIZE * s, name)
+    let sub_y: u64 = title_y + SUB_DOWN * s + TEXT_BASE * s / 2
+    let word: u64 = msg.get(setwifi.word_key(rank))
+    fuiscene.text_role_fit(x + TEXT_X * s, sub_y, room, word, SUB_SIZE * s, false, fuiscene.R_MUTED)
+    fuiscene.say_cv_text(x + TEXT_X * s, sub_y, fuiscene.R_MUTED, fuiscene.R_FIELD, SUB_SIZE * s, word)
+    format_dbm(netui.list_rssi(rank))
+    let dbm_x: u64 = x + fuiscene.sat_sub(w, DBM_ROOM * s - LOCK_FROM_RIGHT * s)
+    fuiscene.text_role_fit(dbm_x, y + h / 2 + TEXT_BASE * s, DBM_ROOM * s - LOCK_FROM_RIGHT * s,
+        (&dbm_text[0 as usize]) as u64, SUB_SIZE * s, false, fuiscene.R_MUTED)
+    fuiscene.say_cv_text(dbm_x, y + h / 2 + TEXT_BASE * s, fuiscene.R_MUTED, fuiscene.R_FIELD, SUB_SIZE * s,
+        (&dbm_text[0 as usize]) as u64)
+    if welcome_net.needs_password(rank) {
+        let ls: u64 = LOCK_SIZE * s
+        fuiscene.cv_glyph_role(dsword.word(ds_icons_names.LOCK), x + fuiscene.sat_sub(w, LOCK_FROM_RIGHT * s - 8 * s), y + (h - ls) / 2, ls, fuiscene.R_TEXT)
+    }
+}
+
+fn build(parent: usize) {
+    fill_order()
+    var slot: u64 = 0
+    while slot < shown {
+        copy_name(slot, rank_of_slot(slot))
+        let _t: usize = fuiscene.ftile_left_nb(parent, setids.K_WTILE0 + slot,
+            (&names[(slot * NAME_CAP) as usize]) as u64, 0, ROW_H, slot, paint_row)
+        slot = slot + 1
+    }
+}

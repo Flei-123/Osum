@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import pw
+import libc.text
+
+export { remove_pin }
+
+const MAX_CONF: u64 = 1024
+const CH_NL: u64 = 10
+const CH_COMMA: u64 = 44
+
+static mut conf_in: [u8; 1024] = [0 as u8; 1024]
+static mut conf_out: [u8; 1024] = [0 as u8; 1024]
+static mut s_pins: [u8; 6] = "pins=\0"
+static mut rd: u64 = 0
+static mut wr: u64 = 0
+
+fn in_at(i: u64) -> u64 {
+    let v: u8 = *(((&conf_in[0]) as u64 + i) as *mut u8)
+    return v as u64
+}
+
+fn put_byte(v: u64) {
+    __mmio_write8(((&conf_out[0]) as u64 + wr) as *mut u8, v as u8)
+    wr = wr + 1
+}
+
+fn starts_pins() -> bool {
+    if rd != 0 && in_at(rd - 1) != CH_NL {
+        return false
+    }
+    return ulib.strneq((&conf_in[0]) as u64 + rd, (&s_pins[0]) as u64, 5)
+}
+
+fn token_end(from: u64) -> u64 {
+    var e: u64 = from
+    while in_at(e) != 0 && in_at(e) != CH_NL && in_at(e) != CH_COMMA {
+        e = e + 1
+    }
+    return e
+}
+
+fn token_is(from: u64, to: u64, name: u64) -> bool {
+    if to - from != text.length(name) {
+        return false
+    }
+    return ulib.strneq((&conf_in[0]) as u64 + from, name, to - from)
+}
+
+fn copy_token(to: u64) {
+    while rd < to {
+        put_byte(in_at(rd))
+        rd = rd + 1
+    }
+}
+
+fn copy_pins_value(name: u64) {
+    var kept: u64 = 0
+    var going: bool = true
+    while going {
+        let e: u64 = token_end(rd)
+        if e > rd && !token_is(rd, e, name) {
+            if kept > 0 {
+                put_byte(CH_COMMA)
+            }
+            copy_token(e)
+            kept = kept + 1
+        }
+        rd = e
+        if in_at(rd) == CH_COMMA {
+            rd = rd + 1
+        } else {
+            going = false
+        }
+    }
+}
+
+fn remove_pin(path: u64, name: u64) -> bool {
+    let n: u64 = pw.read_all(path, (&conf_in[0]) as u64, MAX_CONF)
+    if n == ulib.EOF {
+        return true
+    }
+    rd = 0
+    wr = 0
+    while rd < n {
+        if starts_pins() {
+            copy_token(rd + 5)
+            copy_pins_value(name)
+        } else {
+            put_byte(in_at(rd))
+            rd = rd + 1
+        }
+    }
+    if wr == n {
+        return true
+    }
+    return pw.write_all(path, (&conf_out[0]) as u64, wr)
+}

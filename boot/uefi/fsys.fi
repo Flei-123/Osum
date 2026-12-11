@@ -6,14 +6,18 @@ import anim
 import inflate
 import con
 import clock
+import diag
 
-export { open_root, wide_path, load, load_module, last_size, set_last_size, free_pages, stat }
+export { open_root, last_status, last_fail_step, reset_fail, stat, wide_path, load, load_module, last_size, set_last_size, free_pages }
 
 const CHUNK: u64 = 0x400000
 const SPLASH_CHUNK: u64 = 0x40000
 const SLOT_SIZE: u64 = 5
 const INFO_SIZE_OFF: u64 = 8
 const INFO_MTIME_OFF: u64 = 56
+const RETRY_CHUNK: u64 = 0x10000
+const FILE_INFO_LO: u64 = 0x11d26d3f09576e92
+const FILE_INFO_HI: u64 = 0x3b7269c9a000398e
 const SECONDS_PER_DAY: u64 = 86400
 
 fn open_root(c: u64) -> bool {
@@ -22,7 +26,9 @@ fn open_root(c: u64) -> bool {
     if efi.call3(hp, img, efi.guid(c, 0x11d295625b1b31a1, 0x3b7269c9a0003f8e), efi.out_addr(c, 0)) != 0 {
         return false
     }
-    let dev: u64 = mem.get64(efi.out(c, 0) + 24)
+    let loaded: u64 = efi.out(c, 0)
+    mem.set64(c + ctx.C_PRIMARY_LOADED, loaded)
+    let dev: u64 = mem.get64(loaded + 24)
     if efi.call3(hp, dev, efi.guid(c, 0x11d26459964e5b22, 0x3b7269c9a000398e), efi.out_addr(c, 0)) != 0 {
         return false
     }
@@ -31,6 +37,7 @@ fn open_root(c: u64) -> bool {
         return false
     }
     mem.set64(c + ctx.C_ROOT, efi.out(c, 0))
+    mem.set64(c + ctx.C_PRIMARY_ROOT, efi.out(c, 0))
     return true
 }
 
@@ -57,39 +64,67 @@ fn set_last_size(c: u64, size: u64) {
     mem.set64(efi.out_addr(c, SLOT_SIZE), size)
 }
 
-fn load(c: u64, path: u64, limit: u64) -> u64 {
-    let root: u64 = mem.get64(c + ctx.C_ROOT)
-    if efi.call5(mem.get64(root + 8), root, efi.out_addr(c, 0), wide_path(c, path), 1, 0) != 0 {
-        return 0
+fn reset_fail(c: u64) {
+    mem.set64(c + ctx.C_FAIL_STEP, diag.FAIL_NONE)
+    mem.set64(c + ctx.C_STATUS, 0)
+}
+
+fn last_status(c: u64) -> u64 {
+    return mem.get64(c + ctx.C_STATUS)
+}
+
+fn last_fail_step(c: u64) -> u64 {
+    return mem.get64(c + ctx.C_FAIL_STEP)
+}
+
+fn fail_at(c: u64, step: u64, status: u64) -> u64 {
+    mem.set64(c + ctx.C_FAIL_STEP, step)
+    mem.set64(c + ctx.C_STATUS, status)
+    return 0
+}
+
+fn query_size(c: u64, f: u64) -> bool {
+    let info: u64 = c + ctx.C_INFO
+    mem.set64(efi.out_addr(c, 1), ctx.INFO_BYTES)
+    let r: u64 = efi.call4(mem.get64(f + 64), f, efi.guid(c, FILE_INFO_LO, FILE_INFO_HI), efi.out_addr(c, 1), info)
+    if r == 0 {
+        mem.set64(efi.out_addr(c, 1), mem.get64(info + INFO_SIZE_OFF))
+        return true
     }
-    let f: u64 = efi.out(c, 0)
-    efi.call2(mem.get64(f + 56), f, 0xFFFFFFFFFFFFFFFF)
-    efi.call2(mem.get64(f + 48), f, efi.out_addr(c, 1))
-    let size: u64 = efi.out(c, 1)
+    let seek: u64 = efi.call2(mem.get64(f + 56), f, 0xFFFFFFFFFFFFFFFF)
+    let pos: u64 = efi.call2(mem.get64(f + 48), f, efi.out_addr(c, 1))
     efi.call2(mem.get64(f + 56), f, 0)
-    let buf: u64 = efi.alloc_below(c, limit, (size + 4096) / 4096, efi.LOADER_DATA)
-    if buf == 0 {
-        efi.call1(mem.get64(f + 16), f)
-        return 0
+    if seek != 0 || pos != 0 {
+        fail_at(c, diag.FAIL_INFO, r)
+        return false
     }
-    let t_read: u64 = clock.now()
+    return true
+}
+
+fn read_body(c: u64, f: u64, buf: u64, size: u64) -> u64 {
     var done: u64 = 0
-    var ok: bool = true
     var cap: u64 = CHUNK
     if splash.active(c) {
         cap = SPLASH_CHUNK
     }
-    while done < size && ok {
+    while done < size {
         var n: u64 = size - done
         let t_chunk: u64 = clock.now()
         if n > cap {
             n = cap
         }
         mem.set64(efi.out_addr(c, 1), n)
-        if efi.call3(mem.get64(f + 32), f, efi.out_addr(c, 1), buf + done) != 0 {
-            ok = false
+        let r: u64 = efi.call3(mem.get64(f + 32), f, efi.out_addr(c, 1), buf + done)
+        if r != 0 && cap <= RETRY_CHUNK {
+            fail_at(c, diag.FAIL_READ, r)
+            return done
+        }
+        if r != 0 {
+            cap = RETRY_CHUNK
+            efi.call2(mem.get64(f + 56), f, done)
         } else if efi.out(c, 1) == 0 {
-            ok = false
+            fail_at(c, diag.FAIL_READ, 0)
+            return done
         } else {
             done = done + efi.out(c, 1)
             if splash.active(c) {
@@ -98,13 +133,36 @@ fn load(c: u64, path: u64, limit: u64) -> u64 {
             anim.tick(c)
             if mem.get64(c + ctx.C_POLLKEY) != 0 && done < size && con.menu_key_pressed(c) {
                 mem.set64(c + ctx.C_KEYHIT, 1)
-                ok = false
+                return done
             }
         }
     }
+    return done
+}
+
+fn load(c: u64, path: u64, limit: u64) -> u64 {
+    let root: u64 = mem.get64(c + ctx.C_ROOT)
+    reset_fail(c)
+    let opened: u64 = efi.call5(mem.get64(root + 8), root, efi.out_addr(c, 0), wide_path(c, path), 1, 0)
+    if opened != 0 {
+        return fail_at(c, diag.FAIL_OPEN, opened)
+    }
+    let f: u64 = efi.out(c, 0)
+    if !query_size(c, f) {
+        efi.call1(mem.get64(f + 16), f)
+        return 0
+    }
+    let size: u64 = efi.out(c, 1)
+    let buf: u64 = efi.alloc_below(c, limit, (size + 4096) / 4096, efi.LOADER_DATA)
+    if buf == 0 {
+        efi.call1(mem.get64(f + 16), f)
+        return fail_at(c, diag.FAIL_ALLOC, 0x8000000000000009)
+    }
+    let t_read: u64 = clock.now()
+    let done: u64 = read_body(c, f, buf, size)
     efi.call1(mem.get64(f + 16), f)
     clock.add_read(c, t_read, done)
-    if !ok {
+    if done != size {
         free_pages(c, buf, size)
         return 0
     }

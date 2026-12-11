@@ -1,0 +1,1051 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import arch.x86_64.apic
+import arch.arch
+import bus.drvreg
+import lib.kstate
+import lib.kstate.ksplat
+import mm.mmframe
+import libc.numeric
+import bus.pci
+import hdaquirk.quirktab
+import hdaquirk.automute
+import libc.regio
+import serial
+import lib.modes.words_audio
+import drv.snd.hda.hdacore.hda_base
+import drv.snd.hda.hdacore.hda_ctrl
+import drv.snd.hda.hdacore.hda_jack
+
+const RATE_OLD: u64 = 44100
+
+const FRAME_OCTETS: u64 = 4
+
+const RING_PAGES: u64 = 8
+
+const IOC_EVERY: u64 = 4
+
+const S_LASTRAW: u64 = 0x030
+
+const S_WRAPS: u64 = 0x038
+
+const S_POS: u64 = 0x040
+
+const S_GCAP: u64 = 0x128
+
+const S_OSS: u64 = 0x138
+
+const S_BSS: u64 = 0x140
+
+const S_UNDERN: u64 = 0x158
+
+const S_DRAIN: u64 = 0x160
+
+const S_AMPSTEPS: u64 = 0x170
+
+const S_AMPOFF: u64 = 0x178
+
+const S_FMT: u64 = 0x1A0
+
+const S_POSFIX: u64 = 0x1B0
+
+const S_POSN: u64 = 0x1B8
+
+const S_POSBASE: u64 = 0x1C0
+
+const S_GUARD: u64 = 0x1C8
+
+const W_OK: u64 = 0
+
+const W_NODEV: u64 = 2
+
+const W_NOBAR: u64 = 3
+
+const W_NORING: u64 = 4
+
+const W_NORESET: u64 = 6
+
+const W_NOCODEC: u64 = 7
+
+const W_NOAFG: u64 = 8
+
+const W_NOPATH: u64 = 9
+
+const W_NOSTREAM: u64 = 10
+
+const R_GCAP: u64 = 0x00
+
+const R_STATESTS: u64 = 0x0E
+
+const R_INTSTS: u64 = 0x24
+
+const R_DPLBASE: u64 = 0x70
+
+const R_DPUBASE: u64 = 0x74
+
+const SDCTL_IOCE: u64 = 0x04
+
+const INTCTL_GIE: u64 = 0x80000000
+
+const DP_ENABLE: u64 = 0x01
+
+const V_SET_AMP: u64 = 0x3
+
+const PINCAP_HP: u64 = 0x08
+
+const PINCTL_OUT: u64 = 0x40
+
+const PINCTL_HP: u64 = 0x80
+
+fn choose_path(state: u64) -> bool {
+    let ws: u64 = hda_ctrl.g(state, hda_base.S_WSTART)
+    let wc: u64 = hda_ctrl.g(state, hda_base.S_WCOUNT)
+    var attempts: u64 = 0
+    var finished: bool = false
+    while !finished && attempts < wc {
+        var best: u64 = 0
+        var bestp: u64 = 0
+        var k: u64 = 0
+        while k < wc {
+            let nid: u64 = ws + k
+            let p: u64 = hda_ctrl.pin_score(state, nid)
+            if p > bestp && !hda_ctrl.already_tried(state, nid) {
+                bestp = p
+                best = nid
+            }
+            k = k + 1
+        }
+        if bestp == 0 {
+            return false
+        }
+        hda_ctrl.remember_try(state, best)
+        if hda_ctrl.seek_dac(state, best) {
+            hda_ctrl.s(state, hda_base.S_PIN, best)
+            finished = true
+        }
+        attempts = attempts + 1
+    }
+    return finished
+}
+
+fn amp_offset(cap: u64) -> u64 {
+    return cap & 0x7F
+}
+
+fn amp_steps(cap: u64) -> u64 {
+    return (cap >> 8) & 0x7F
+}
+
+fn set_out_amp(state: u64, cad: u64, nid: u64, gain: u64, mute: bool) {
+    var p: u64 = 0xB000 | (gain & 0x7F)
+    if mute {
+        p = p | 0x80
+    }
+    hda_ctrl.cmd(state, cad, nid, V_SET_AMP, p)
+}
+
+fn set_in_amp(state: u64, cad: u64, nid: u64, idx: u64, gain: u64,
+    mute: bool) {
+    var p: u64 = 0x7000 | ((idx & 0xF) << 8) | (gain & 0x7F)
+    if mute {
+        p = p | 0x80
+    }
+    hda_ctrl.cmd(state, cad, nid, V_SET_AMP, p)
+}
+
+// Laptop codecs gate the speaker amplifier behind EAPD on a pin that is not always the one picked as
+// the output (speaker and headphone pins differ); EAPD on an unused pin is harmless.
+fn enable_all_eapd(state: u64, cad: u64) {
+    let ws: u64 = hda_ctrl.g(state, hda_base.S_WSTART)
+    var k: u64 = 0
+    while k < hda_ctrl.g(state, hda_base.S_WCOUNT) {
+        let nid: u64 = ws + k
+        let caps: u64 = hda_ctrl.node_caps(state, nid)
+        if hda_ctrl.node_type(state, nid) == hda_base.T_PIN && (caps & hda_base.WCAP_DIGITAL) == 0
+            && (hda_ctrl.node_pincap(state, nid) & hda_base.PINCAP_EAPD) != 0 {
+            hda_ctrl.cmd(state, cad, nid, hda_base.V_SET_EAPD, automute.EAPD_ON)
+        }
+        k = k + 1
+    }
+}
+
+const V_GET_SUBSYS: u64 = 0xF20
+
+const V_SET_COEF_INDEX: u64 = 0x5
+
+const V_SET_PROC_COEF: u64 = 0x4
+
+const V_GET_PROC_COEF: u64 = 0xC
+
+const NID_COEF_BLOCK: u64 = 0x20
+
+const DEFAULT_DEV_HP_OUT: u64 = 2
+
+const CONN_NONE: u64 = 1
+
+fn coef_read(state: u64, cad: u64, nid: u64, idx: u64) -> u64 {
+    hda_ctrl.cmd(state, cad, nid, V_SET_COEF_INDEX, idx)
+    return hda_ctrl.cmd(state, cad, nid, V_GET_PROC_COEF, 0)
+}
+
+fn coef_write(state: u64, cad: u64, nid: u64, idx: u64, val: u64) {
+    hda_ctrl.cmd(state, cad, nid, V_SET_COEF_INDEX, idx)
+    hda_ctrl.cmd(state, cad, nid, V_SET_PROC_COEF, val & 0xFFFF)
+}
+
+fn coef_update(state: u64, cad: u64, nid: u64, idx: u64, mask: u64, set_bits: u64) {
+    let v: u64 = coef_read(state, cad, nid, idx)
+    if v == hda_base.NO_ANSWER {
+        return
+    }
+    coef_write(state, cad, nid, idx, (v & (mask ^ 0xFFFF)) | set_bits)
+}
+
+// First analog pin the BIOS declared as headphone out (default-config device type 2), 0 if none.
+fn find_hp_pin(state: u64) -> u64 {
+    let ws: u64 = hda_ctrl.g(state, hda_base.S_WSTART)
+    var k: u64 = 0
+    while k < hda_ctrl.g(state, hda_base.S_WCOUNT) {
+        let nid: u64 = ws + k
+        let cfg: u64 = hda_ctrl.node_cfg(state, nid)
+        if hda_ctrl.node_type(state, nid) == hda_base.T_PIN && (hda_ctrl.node_caps(state, nid) & hda_base.WCAP_DIGITAL) == 0
+            && ((cfg >> 20) & 0xF) == DEFAULT_DEV_HP_OUT && ((cfg >> 30) & 3) != CONN_NONE {
+            return nid
+        }
+        k = k + 1
+    }
+    return 0
+}
+
+const DEPOP_POLL_MAX: u64 = 20
+
+const DEPOP_POLL_US: u64 = 50000
+
+const DEPOP_BUSY: u64 = 0x0080
+
+// Linux alc294_hp_init: park the headphone pin, then run the codec's own depop engine so the first
+// pin enable does not pop. COEF 0x6f low nibble 0 = manual, 0xb = auto; COEF 0x58/0 bit 15 starts it.
+fn hp_depop(state: u64, cad: u64, hp: u64) {
+    hda_ctrl.cmd(state, cad, hp, V_SET_AMP, 0xB080)
+    hda_ctrl.udelay(state, 100000)
+    hda_ctrl.cmd(state, cad, hp, hda_base.V_SET_PINCTL, 0)
+    coef_update(state, cad, NID_COEF_BLOCK, 0x6f, 0x000f, 0)
+    coef_update(state, cad, 0x58, 0x00, 0x8000, 0x8000)
+    var i: u64 = 0
+    var busy: u64 = coef_read(state, cad, 0x58, 0x01)
+    while i < DEPOP_POLL_MAX && busy != hda_base.NO_ANSWER && (busy & DEPOP_BUSY) != 0 {
+        hda_ctrl.udelay(state, DEPOP_POLL_US)
+        busy = coef_read(state, cad, 0x58, 0x01)
+        i = i + 1
+    }
+    coef_update(state, cad, NID_COEF_BLOCK, 0x6f, 0x000f, 0x000b)
+    hda_ctrl.udelay(state, DEPOP_POLL_US)
+}
+
+fn run_quirk_op(state: u64, cad: u64, afg: u64, i: u64) {
+    let kind: u64 = quirktab.plan_kind(i)
+    let nid: u64 = quirktab.plan_nid(i)
+    if kind == quirktab.OP_COEF {
+        coef_update(state, cad, nid, quirktab.plan_a(i), quirktab.plan_b(i), quirktab.plan_c(i))
+    } else if kind == quirktab.OP_VERB {
+        var target: u64 = nid
+        if nid == quirktab.NID_AFG {
+            target = afg
+        }
+        hda_ctrl.cmd(state, cad, target, quirktab.plan_a(i), quirktab.plan_b(i))
+    } else if kind == quirktab.OP_HP_DEPOP {
+        hp_depop(state, cad, nid)
+    }
+}
+
+// Runs the codec quirks (coefficient tweaks, depop) before the output path is set up, on every
+// init and resume: the codec loses its vendor coefficients when the link resets.
+fn apply_quirks(state: u64) {
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    let afg: u64 = hda_ctrl.g(state, hda_base.S_AFG)
+    var sub: u64 = hda_ctrl.cmd(state, cad, afg, V_GET_SUBSYS, 0)
+    if sub == hda_base.NO_ANSWER {
+        sub = 0
+    }
+    hda_ctrl.s(state, hda_base.S_SUBSYS, sub)
+    let codec_id: u64 = (hda_ctrl.g(state, hda_base.S_VENDOR) << 16) | hda_ctrl.g(state, hda_base.S_DEVICE)
+    let n: u64 = quirktab.plan_build(codec_id, sub, find_hp_pin(state))
+    var i: u64 = 0
+    while i < n {
+        run_quirk_op(state, cad, afg, i)
+        i = i + 1
+    }
+    hda_ctrl.s(state, hda_base.S_QROWS, quirktab.plan_rows())
+    hda_ctrl.s(state, hda_base.S_QOPS, n)
+}
+
+// Powers and unmutes every node of the stored path and selects the connections towards the converter.
+fn setup_route(state: u64, cad: u64) {
+    let len: u64 = hda_ctrl.g(state, hda_base.S_PLEN)
+    let idxw: u64 = hda_ctrl.g(state, hda_base.S_PIDX)
+    var i: u64 = 0
+    while i < len {
+        let nid: u64 = hda_ctrl.path_at(state, i)
+        let caps: u64 = hda_ctrl.node_caps(state, nid)
+        if (caps & hda_base.WCAP_POWER) != 0 {
+            hda_ctrl.cmd(state, cad, nid, hda_base.V_SET_PSTATE, 0)
+        }
+        if (caps & hda_base.WCAP_OUTAMP) != 0 {
+            let a: u64 = hda_ctrl.node_amp(state, nid)
+            set_out_amp(state, cad, nid, amp_offset(a), false)
+        }
+        if i + 1 < len {
+            let nxt: u64 = hda_ctrl.path_at(state, i + 1)
+            let ncaps: u64 = hda_ctrl.node_caps(state, nid)
+            if (ncaps & hda_base.WCAP_INAMP) != 0 {
+                let idx: u64 = (idxw >> (i * 16)) & 0xFFFF
+                let n: u64 = hda_ctrl.node_nconn(state, nid)
+                var k: u64 = 0
+                while k < n && k < 8 {
+                    set_in_amp(state, cad, nid, k, 0, true)
+                    k = k + 1
+                }
+                set_in_amp(state, cad, nid, idx, 0, false)
+            }
+            if hda_ctrl.node_type(state, nid) == hda_base.T_SELECTOR {
+                let idx: u64 = (idxw >> (i * 16)) & 0xFFFF
+                hda_ctrl.cmd(state, cad, nid, hda_base.V_SET_CONNSEL, idx)
+            }
+        }
+        i = i + 1
+    }
+}
+
+fn setup_path(state: u64) {
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    setup_route(state, cad)
+
+    let pin: u64 = hda_ctrl.g(state, hda_base.S_PIN)
+    let pc: u64 = hda_ctrl.node_pincap(state, pin)
+    var ctl: u64 = PINCTL_OUT
+    if (pc & PINCAP_HP) != 0 {
+        ctl = ctl | PINCTL_HP
+    }
+    hda_ctrl.cmd(state, cad, pin, hda_base.V_SET_PINCTL, ctl)
+
+    if (pc & hda_base.PINCAP_EAPD) != 0 {
+        hda_ctrl.s(state, hda_base.S_EAPD, 1)
+    }
+    enable_all_eapd(state, cad)
+
+    let dac: u64 = hda_ctrl.g(state, hda_base.S_DAC)
+    let seen: u64 = hda_ctrl.node_amp(state, dac)
+    hda_ctrl.s(state, S_AMPOFF, amp_offset(seen))
+    hda_ctrl.s(state, S_AMPSTEPS, amp_steps(seen))
+    if amp_steps(seen) == 0 {
+        let pa: u64 = hda_ctrl.node_amp(state, pin)
+        hda_ctrl.s(state, S_AMPOFF, amp_offset(pa))
+        hda_ctrl.s(state, S_AMPSTEPS, amp_steps(pa))
+    }
+    setup_hp_jack(state, cad)
+}
+
+// Routes the headphone pin to the stream's converter (seek_dac_to overwrites the stored path, so it is
+// saved and restored) and arms the jack poll; the speaker pin is then muted while a plug is inserted.
+fn setup_hp_jack(state: u64, cad: u64) {
+    let out_pin: u64 = hda_ctrl.g(state, hda_base.S_PIN)
+    let hp: u64 = find_hp_pin(state)
+    if !automute.jack_usable(hda_ctrl.node_pincap(state, hp), hp, out_pin) {
+        hda_jack.arm(state, 0, false)
+        return
+    }
+    let plen: u64 = hda_ctrl.g(state, hda_base.S_PLEN)
+    let path: u64 = hda_ctrl.g(state, hda_ctrl.S_PATH)
+    let pidx: u64 = hda_ctrl.g(state, hda_base.S_PIDX)
+    let dac: u64 = hda_ctrl.g(state, hda_base.S_DAC)
+    let routed: bool = hda_ctrl.seek_dac_to(state, hp, dac)
+    if routed {
+        setup_route(state, cad)
+    }
+    hda_ctrl.s(state, hda_base.S_PLEN, plen)
+    hda_ctrl.s(state, hda_ctrl.S_PATH, path)
+    hda_ctrl.s(state, hda_base.S_PIDX, pidx)
+    hda_ctrl.s(state, hda_base.S_DAC, dac)
+    hda_jack.arm(state, hp, routed)
+}
+
+fn fmt_word(hz: u64) -> u64 {
+    var f: u64 = 0x0011
+    if hz == RATE_OLD {
+        f = f | 0x4000
+    }
+    return f
+}
+
+fn set_rate(state: u64, hz: u64) -> bool {
+    if !hda_ctrl.ready(state) {
+        return false
+    }
+    if hz != hda_base.RATE && hz != RATE_OLD {
+        return false
+    }
+    if hda_ctrl.g(state, hda_base.S_RUNNING) != 0 {
+        return false
+    }
+    let f: u64 = fmt_word(hz)
+    hda_ctrl.sdwr16(state, hda_base.SD_FMT, f)
+    hda_ctrl.cmd(state, hda_ctrl.g(state, hda_base.S_CAD), hda_ctrl.g(state, hda_base.S_DAC), hda_base.V_SET_FORMAT, f)
+    hda_ctrl.s(state, S_FMT, f)
+    hda_ctrl.s(state, hda_base.S_RATE, hz)
+    return true
+}
+
+const TAG: u64 = 1
+
+fn stream_reset(state: u64) -> bool {
+    hda_ctrl.sdwr8(state, hda_base.SD_CTL, hda_ctrl.sdrd8(state, hda_base.SD_CTL) & 0xFD)
+    var n: u64 = 0
+    var went_off: bool = false
+    while n < hda_base.SPIN_LIMIT && !went_off {
+        if (hda_ctrl.sdrd8(state, hda_base.SD_CTL) & hda_base.SDCTL_RUN) == 0 {
+            went_off = true
+        } else {
+            n = n + 1
+            arch.pause()
+        }
+    }
+    hda_ctrl.sdwr8(state, hda_base.SD_CTL, hda_ctrl.sdrd8(state, hda_base.SD_CTL) | hda_base.SDCTL_SRST)
+    n = 0
+    var entered: bool = false
+    while n < hda_base.SPIN_LIMIT && !entered {
+        if (hda_ctrl.sdrd8(state, hda_base.SD_CTL) & hda_base.SDCTL_SRST) != 0 {
+            entered = true
+        } else {
+            n = n + 1
+            arch.pause()
+        }
+    }
+    hda_ctrl.udelay(state, 100)
+    hda_ctrl.sdwr8(state, hda_base.SD_CTL, hda_ctrl.sdrd8(state, hda_base.SD_CTL) & 0xFE)
+    n = 0
+    var left_ok: bool = false
+    while n < hda_base.SPIN_LIMIT && !left_ok {
+        if (hda_ctrl.sdrd8(state, hda_base.SD_CTL) & hda_base.SDCTL_SRST) == 0 {
+            left_ok = true
+        } else {
+            n = n + 1
+            arch.pause()
+        }
+    }
+    hda_ctrl.udelay(state, 100)
+    return entered && left_ok
+}
+
+fn bdl_fill(state: u64) {
+    let ring: u64 = hda_ctrl.g(state, hda_base.S_RING)
+    let b: u64 = hda_ctrl.bdl(state)
+    var i: u64 = 0
+    while i < hda_base.ENTRIES {
+        let e: u64 = b + i * 16
+        let a: u64 = ring + i * hda_base.ENTRY_OCTETS
+        __mmio_write32(e as *mut u32, (a & 0xFFFFFFFF) as u32)
+        __mmio_write32((e + 4) as *mut u32, ((a >> 32) & 0xFFFFFFFF) as u32)
+        __mmio_write32((e + 8) as *mut u32, (hda_base.ENTRY_OCTETS & 0xFFFFFFFF) as u32)
+        var ctl: u64 = 0
+        if (i % IOC_EVERY) == (IOC_EVERY - 1) {
+            ctl = 1
+        }
+        __mmio_write32((e + 12) as *mut u32, (ctl & 0xFFFFFFFF) as u32)
+        i = i + 1
+    }
+    arch.barrier_write()
+}
+
+fn zero_ring(state: u64) {
+    let r: u64 = hda_ctrl.g(state, hda_base.S_RING)
+    if r == 0 {
+        return
+    }
+    var i: u64 = 0
+    while i < hda_base.RING_OCTETS / 8 {
+        kstate.set(r, i * 8, 0)
+        i = i + 1
+    }
+}
+
+fn stream_setup(state: u64) -> bool {
+    if !stream_reset(state) {
+        return false
+    }
+    hda_ctrl.sdwr32(state, hda_base.SD_CBL, hda_base.RING_OCTETS)
+    hda_ctrl.sdwr16(state, hda_base.SD_LVI, hda_base.ENTRIES - 1)
+    let b: u64 = hda_ctrl.bdl(state)
+    hda_ctrl.sdwr32(state, hda_base.SD_BDPL, b & 0xFFFFFFFF)
+    hda_ctrl.sdwr32(state, hda_base.SD_BDPU, (b >> 32) & 0xFFFFFFFF)
+    let f: u64 = fmt_word(hda_ctrl.rate(state))
+    hda_ctrl.sdwr16(state, hda_base.SD_FMT, f)
+    hda_ctrl.s(state, S_FMT, f)
+    hda_ctrl.wr8(state, hda_ctrl.sd(state) + 0x02, (TAG & 0xF) << 4)
+    hda_ctrl.s(state, hda_base.S_TAG, TAG)
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    let dac: u64 = hda_ctrl.g(state, hda_base.S_DAC)
+    hda_ctrl.cmd(state, cad, dac, hda_base.V_SET_FORMAT, f)
+    hda_ctrl.cmd(state, cad, dac, hda_base.V_SET_STREAM, (TAG << 4) | 0)
+    hda_ctrl.sdwr8(state, hda_base.SD_STS, hda_base.SDSTS_BCIS | hda_base.SDSTS_FIFOE | hda_base.SDSTS_DESE)
+    return true
+}
+
+fn reset_box(state: u64) {
+    hda_ctrl.s(state, hda_base.S_SUBMITTED, 0)
+    hda_ctrl.s(state, S_LASTRAW, 0)
+    hda_ctrl.s(state, S_WRAPS, 0)
+    hda_ctrl.s(state, S_POS, 0)
+    hda_ctrl.s(state, S_POSBASE, 0)
+    hda_ctrl.s(state, hda_base.S_RUNNING, 0)
+    hda_ctrl.s(state, hda_base.S_BACKW, 0)
+    hda_ctrl.s(state, S_UNDERN, 0)
+    hda_ctrl.s(state, S_DRAIN, 0)
+}
+
+fn reset_box_pub(state: u64) {
+    if !hda_ctrl.present(state) {
+        return
+    }
+    stop(state)
+    stream_reset(state)
+    zero_ring(state)
+    reset_box(state)
+    stream_setup(state)
+    kstate.set(hda_ctrl.dpib_addr(state), 0, 0)
+}
+
+fn start(state: u64) -> bool {
+    if !hda_ctrl.ready(state) {
+        return false
+    }
+    if hda_ctrl.g(state, hda_base.S_RUNNING) != 0 {
+        return true
+    }
+    kstate.set(hda_ctrl.dpib_addr(state), 0, 0)
+    hda_ctrl.sdwr8(state, hda_base.SD_STS, hda_base.SDSTS_BCIS | hda_base.SDSTS_FIFOE | hda_base.SDSTS_DESE)
+    hda_ctrl.sdwr32(state, hda_base.SD_LPIB, 0)
+    hda_ctrl.s(state, S_POSBASE, hda_ctrl.g(state, S_POS))
+    hda_ctrl.s(state, S_WRAPS, 0)
+    hda_ctrl.s(state, S_LASTRAW, 0)
+    var ctl: u64 = hda_ctrl.sdrd8(state, hda_base.SD_CTL) | hda_base.SDCTL_RUN
+    if hda_ctrl.g(state, hda_base.S_IRQON) != 0 {
+        ctl = ctl | SDCTL_IOCE
+    }
+    hda_ctrl.sdwr8(state, hda_base.SD_CTL, ctl)
+    var n: u64 = 0
+    var is_running: bool = false
+    while n < hda_base.SPIN_LIMIT && !is_running {
+        if (hda_ctrl.sdrd8(state, hda_base.SD_CTL) & hda_base.SDCTL_RUN) != 0 {
+            is_running = true
+        } else {
+            n = n + 1
+            arch.pause()
+        }
+    }
+    if !is_running {
+        return false
+    }
+    hda_ctrl.s(state, hda_base.S_RUNNING, 1)
+    hda_ctrl.s(state, hda_base.S_STARTS, hda_ctrl.g(state, hda_base.S_STARTS) + 1)
+    return true
+}
+
+fn stop(state: u64) {
+    if !hda_ctrl.present(state) {
+        return
+    }
+    hda_ctrl.sdwr8(state, hda_base.SD_CTL, hda_ctrl.sdrd8(state, hda_base.SD_CTL) & 0xFC)
+    var n: u64 = 0
+    var went_off: bool = false
+    while n < hda_base.SPIN_LIMIT && !went_off {
+        if (hda_ctrl.sdrd8(state, hda_base.SD_CTL) & hda_base.SDCTL_RUN) == 0 {
+            went_off = true
+        } else {
+            n = n + 1
+            arch.pause()
+        }
+    }
+    hda_ctrl.s(state, hda_base.S_RUNNING, 0)
+    hda_ctrl.s(state, hda_base.S_STOPS, hda_ctrl.g(state, hda_base.S_STOPS) + 1)
+}
+
+fn submit(state: u64) -> bool {
+    if !hda_ctrl.ready(state) {
+        return false
+    }
+    hda_ctrl.s(state, hda_base.S_SUBMITTED, hda_ctrl.g(state, hda_base.S_SUBMITTED) + hda_base.ENTRY_FRAMES)
+    hda_ctrl.s(state, hda_base.S_SUBMITS, hda_ctrl.g(state, hda_base.S_SUBMITS) + 1)
+    if hda_ctrl.g(state, hda_base.S_SUBMITTED) > hda_ctrl.g(state, S_POS) {
+        hda_ctrl.s(state, S_UNDERN, 0)
+    }
+    hda_ctrl.s(state, S_DRAIN, 0)
+    return true
+}
+
+fn drain_mark(state: u64) {
+    hda_ctrl.s(state, S_DRAIN, 1)
+}
+
+const LPIB_EVERY: u64 = 256
+
+fn position_raw(state: u64) -> u64 {
+    let dp: u64 = regio.read32(hda_ctrl.dpib_addr(state)) % hda_base.RING_OCTETS
+    let counter: u64 = hda_ctrl.g(state, S_POSN) +% 1
+    hda_ctrl.s(state, S_POSN, counter)
+    if hda_ctrl.g(state, S_POSFIX) != 0 {
+        return (hda_ctrl.sdrd32(state, hda_base.SD_LPIB) % hda_base.RING_OCTETS) / FRAME_OCTETS
+    }
+    if dp != 0 && (counter % LPIB_EVERY) != 0 {
+        return dp / FRAME_OCTETS
+    }
+    let lp: u64 = hda_ctrl.sdrd32(state, hda_base.SD_LPIB) % hda_base.RING_OCTETS
+    if hda_ctrl.g(state, S_POSFIX) == 0 {
+        if dp == 0 && lp > hda_base.ENTRY_OCTETS {
+            hda_ctrl.s(state, S_POSFIX, 1)
+        }
+    }
+    var d: u64 = 0
+    if dp > lp {
+        d = dp -% lp
+    } else {
+        d = lp -% dp
+    }
+    if d > hda_base.ENTRY_OCTETS && d < hda_base.RING_OCTETS -% hda_base.ENTRY_OCTETS {
+        hda_ctrl.s(state, hda_base.S_DISAGREE, hda_ctrl.g(state, hda_base.S_DISAGREE) +% 1)
+    }
+    return dp / FRAME_OCTETS
+}
+
+fn posfix(state: u64) -> u64 {
+    return hda_ctrl.g(state, S_POSFIX)
+}
+
+fn lpib(state: u64) -> u64 {
+    return hda_ctrl.sdrd32(state, hda_base.SD_LPIB)
+}
+
+fn dpib(state: u64) -> u64 {
+    return regio.read32(hda_ctrl.dpib_addr(state))
+}
+
+fn position_frames(state: u64) -> u64 {
+    if !hda_ctrl.ready(state) {
+        return 0
+    }
+    if hda_ctrl.g(state, hda_base.S_RUNNING) == 0 {
+        return hda_ctrl.g(state, S_POS)
+    }
+    if hda_ctrl.g(state, S_GUARD) != 0 {
+        return hda_ctrl.g(state, S_POS)
+    }
+    hda_ctrl.s(state, S_GUARD, 1)
+    let raw: u64 = position_raw(state)
+    var w: u64 = hda_ctrl.g(state, S_WRAPS)
+    if raw < hda_ctrl.g(state, S_LASTRAW) {
+        w = w + 1
+        hda_ctrl.s(state, S_WRAPS, w)
+    }
+    hda_ctrl.s(state, S_LASTRAW, raw)
+    var pos: u64 = hda_ctrl.g(state, S_POSBASE) + w * hda_base.RING_FRAMES + raw
+    let sub: u64 = hda_ctrl.g(state, hda_base.S_SUBMITTED)
+    if pos > sub {
+        if hda_ctrl.g(state, S_DRAIN) == 0 {
+            let empty: u64 = (pos -% sub) / hda_base.ENTRY_FRAMES
+            let counted: u64 = hda_ctrl.g(state, S_UNDERN)
+            if empty > counted {
+                hda_ctrl.s(state, hda_base.S_UNDER, hda_ctrl.g(state, hda_base.S_UNDER) +% (empty -% counted))
+                hda_ctrl.s(state, S_UNDERN, empty)
+            }
+        }
+    }
+    if pos < hda_ctrl.g(state, S_POS) {
+        pos = hda_ctrl.g(state, S_POS)
+        hda_ctrl.s(state, hda_base.S_BACKW, hda_ctrl.g(state, hda_base.S_BACKW) + 1)
+    }
+    hda_ctrl.s(state, S_POS, pos)
+    hda_ctrl.s(state, S_GUARD, 0)
+    return pos
+}
+
+fn apply_volume(state: u64) {
+    if !hda_ctrl.ready(state) {
+        return
+    }
+    let cad: u64 = hda_ctrl.g(state, hda_base.S_CAD)
+    let dac: u64 = hda_ctrl.g(state, hda_base.S_DAC)
+    let pin: u64 = hda_ctrl.g(state, hda_base.S_PIN)
+    let off: u64 = hda_ctrl.g(state, S_AMPOFF)
+    let v: u64 = hda_ctrl.g(state, hda_base.S_VOL)
+    var gain: u64 = (off * v) / 100
+    if gain > off {
+        gain = off
+    }
+    let silent: bool = (v == 0) || (hda_ctrl.g(state, hda_base.S_MUTE) != 0)
+    if (hda_ctrl.node_caps(state, dac) & hda_base.WCAP_OUTAMP) != 0
+        && amp_steps(hda_ctrl.node_amp(state, dac)) != 0 {
+        set_out_amp(state, cad, dac, gain, silent)
+    } else if (hda_ctrl.node_caps(state, pin) & hda_base.WCAP_OUTAMP) != 0 {
+        set_out_amp(state, cad, pin, gain, silent)
+    }
+}
+
+fn set_volume(state: u64, pct: u64) {
+    var v: u64 = pct
+    if v > 100 {
+        v = 100
+    }
+    hda_ctrl.s(state, hda_base.S_VOL, v)
+    apply_volume(state)
+}
+
+fn set_muted(state: u64, on: bool) {
+    if on {
+        hda_ctrl.s(state, hda_base.S_MUTE, 1)
+    } else {
+        hda_ctrl.s(state, hda_base.S_MUTE, 0)
+    }
+    apply_volume(state)
+}
+
+fn irq(state: u64) {
+    if !hda_ctrl.present(state) {
+        return
+    }
+    hda_ctrl.s(state, hda_base.S_IRQS, hda_ctrl.g(state, hda_base.S_IRQS) + 1)
+    let sts: u64 = hda_ctrl.sdrd8(state, hda_base.SD_STS)
+    if sts != 0 {
+        hda_ctrl.sdwr8(state, hda_base.SD_STS, sts)
+    }
+    let gl: u64 = hda_ctrl.rd32(state, R_INTSTS)
+    if (gl & 0x40000000) != 0 {
+        hda_ctrl.wr8(state, hda_base.R_RIRBSTS, hda_ctrl.rd8(state, hda_base.R_RIRBSTS))
+    }
+}
+
+fn arm_irq(state: u64, armed: bool) -> bool {
+    if !hda_ctrl.ready(state) {
+        return false
+    }
+    let d: u64 = hda_ctrl.bdf(state)
+    pci.cfg_write16(d, 0x04, pci.cfg_read16(d, 0x04) & 0xFBFF)
+    let idx: u64 = pci.find_bdf(state, d)
+    if idx >= pci.MAX_DEV {
+        return false
+    }
+    let gsi: u64 = pci.get(state, idx, pci.E_IRQLINE)
+    if gsi == 0 || gsi > 23 {
+        return false
+    }
+    apic.route(state, gsi, 42, apic.id(state), true, true)
+    if !armed {
+        apic.mask_gsi(state, gsi)
+        hda_ctrl.wr32(state, hda_base.R_INTCTL, 0)
+        hda_ctrl.s(state, hda_base.S_IRQON, 0)
+        return false
+    }
+    hda_ctrl.wr32(state, hda_base.R_INTCTL, INTCTL_GIE | (1 << hda_ctrl.g(state, hda_base.S_OSTREAM)))
+    hda_ctrl.sdwr8(state, hda_base.SD_CTL, hda_ctrl.sdrd8(state, hda_base.SD_CTL) | SDCTL_IOCE)
+    hda_ctrl.s(state, hda_base.S_IRQON, 1)
+    return true
+}
+
+fn init_nth(state: u64, nth: u64) -> bool {
+    var s_head: [u8; 6] = "hda: \0"
+    var s_no: [u8; 17] = "no device 04:03\0\0"
+    var s_bar: [u8; 25] = "BAR0 missing or is port\0\0"
+    var s_ring: [u8; 21] = "no ring buffer free\0\0"
+    var s_rst: [u8; 27] = "controller stays in CRST\0\0\0"
+    var s_cod: [u8; 24] = "no codec on link (0)\0\0\0\0"
+    var s_afg: [u8; 26] = "no audio function group\0\0\0"
+    var s_path: [u8; 33] = "no path converter -> jack\0\0\0\0\0\0\0\0"
+    var s_str: [u8; 27] = "power does not come up\0\0\0\0\0"
+    var s_ok: [u8; 6] = "ready\0"
+    var s_id: [u8; 5] = " id=\0"
+    var s_cad: [u8; 6] = " cad=\0"
+    var s_w: [u8; 11] = " widgets=\0\0"
+    var s_dac: [u8; 6] = " dac=\0"
+    var s_pin: [u8; 6] = " pin=\0"
+    var s_len: [u8; 7] = " len=\0\0"
+    var s_str2: [u8; 6] = " sd=\0\0"
+    var s_way: [u8; 8] = " path=\0\0"
+    var s_ring2: [u8; 7] = " ring=\0"
+
+    hda_ctrl.s(state, hda_base.S_WHY, W_OK)
+    hda_ctrl.s(state, hda_base.S_VOL, 100)
+    hda_ctrl.s(state, hda_base.S_RATE, hda_base.RATE)
+
+    let idx: u64 = drvreg.find(state, drvreg.D_HDA, nth)
+    if idx >= pci.MAX_DEV {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NODEV)
+        serial.puts((&s_head[0]) as u64)
+        serial.puts((&s_no[0]) as u64)
+        serial.nl()
+        return false
+    }
+    let d: u64 = pci.get(state, idx, pci.E_BDF)
+    hda_ctrl.s(state, hda_base.S_BDF, d)
+
+    let phys: u64 = pci.bar(state, idx, 0)
+    if phys == 0 || pci.bar_is_io(state, idx, 0) {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NOBAR)
+        serial.puts((&s_head[0]) as u64)
+        serial.puts((&s_bar[0]) as u64)
+        serial.nl()
+        return false
+    }
+    let b: u64 = apic.map_device(state, phys)
+    if b == 0 {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NOBAR)
+        return false
+    }
+    hda_ctrl.s(state, hda_base.S_BASE, b)
+
+    pci.enable_master(d)
+
+    if !hda_ctrl.controller_reset(state) {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NORESET)
+        hda_ctrl.s(state, hda_base.S_BASE, 0)
+        serial.puts((&s_head[0]) as u64)
+        serial.puts((&s_rst[0]) as u64)
+        serial.nl()
+        return false
+    }
+    let gcap: u64 = hda_ctrl.rd16(state, R_GCAP)
+    hda_ctrl.s(state, S_GCAP, gcap)
+    hda_ctrl.s(state, hda_base.S_ISS, (gcap >> 8) & 0xF)
+    hda_ctrl.s(state, S_OSS, (gcap >> 12) & 0xF)
+    hda_ctrl.s(state, S_BSS, (gcap >> 3) & 0x1F)
+
+    let st: u64 = hda_ctrl.rd16(state, R_STATESTS)
+    hda_ctrl.s(state, hda_base.S_STATESTS, st)
+    if st == 0 {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NOCODEC)
+        hda_ctrl.s(state, hda_base.S_BASE, 0)
+        serial.puts((&s_head[0]) as u64)
+        serial.puts((&s_cod[0]) as u64)
+        serial.nl()
+        return false
+    }
+
+    hda_ctrl.corb_setup(state)
+    hda_ctrl.enable_unsol(state)
+
+    var s_dbg: [u8; 12] = "hda: codec \0"
+    var s_p: [u8; 4] = " p=\0"
+    var s_w2: [u8; 4] = " w=\0"
+    var s_c2: [u8; 4] = " c=\0"
+    var s_ss: [u8; 14] = "hda: statests\0"
+    let dbg: bool = kstate.mode_on(state, words_audio.M_AUDGRAPH)
+    if dbg {
+        serial.puts((&s_ss[0]) as u64)
+        serial.hex(st)
+        serial.nl()
+    }
+    var cad: u64 = 0
+    var finished: bool = false
+    while cad < 15 && !finished {
+        if (st & (1 << cad)) != 0 {
+            hda_ctrl.s(state, hda_base.S_CAD, cad)
+            let okp: bool = hda_ctrl.pick_path(state, cad)
+            var okw: bool = false
+            var okc: bool = false
+            if okp {
+                okw = hda_ctrl.walk_widgets(state, cad)
+                if okw {
+                    okc = choose_path(state)
+                    if okc {
+                        finished = true
+                    }
+                }
+            }
+            if dbg {
+                serial.puts((&s_dbg[0]) as u64)
+                serial.dec(cad)
+                serial.puts((&s_p[0]) as u64)
+                serial.dec(numeric.yes(okp))
+                serial.puts((&s_w2[0]) as u64)
+                serial.dec(numeric.yes(okw))
+                serial.puts((&s_c2[0]) as u64)
+                serial.dec(numeric.yes(okc))
+                serial.nl()
+                say_graph(state)
+            }
+        }
+        if !finished {
+            cad = cad + 1
+        }
+    }
+    if !finished {
+        if hda_ctrl.g(state, hda_base.S_AFG) == 0 {
+            hda_ctrl.s(state, hda_base.S_WHY, W_NOAFG)
+            serial.puts((&s_head[0]) as u64)
+            serial.puts((&s_afg[0]) as u64)
+        } else {
+            hda_ctrl.s(state, hda_base.S_WHY, W_NOPATH)
+            serial.puts((&s_head[0]) as u64)
+            serial.puts((&s_path[0]) as u64)
+        }
+        serial.nl()
+        hda_ctrl.s(state, hda_base.S_BASE, 0)
+        return false
+    }
+
+    let ring: u64 = mmframe.frame_run(state, RING_PAGES)
+    if ring == 0 {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NORING)
+        hda_ctrl.s(state, hda_base.S_BASE, 0)
+        serial.puts((&s_head[0]) as u64)
+        serial.puts((&s_ring[0]) as u64)
+        serial.nl()
+        return false
+    }
+    hda_ctrl.s(state, hda_base.S_RING, ring)
+    zero_ring(state)
+    bdl_fill(state)
+
+    let dp: u64 = hda_ctrl.dpib_base(state)
+    var i: u64 = 0
+    while i < 16 {
+        kstate.set(dp, i * 8, 0)
+        i = i + 1
+    }
+    hda_ctrl.wr32(state, R_DPUBASE, (dp >> 32) & 0xFFFFFFFF)
+    hda_ctrl.wr32(state, R_DPLBASE, (dp & 0xFFFFFFFF) | DP_ENABLE)
+
+    hda_ctrl.s(state, hda_base.S_OSTREAM, hda_ctrl.g(state, hda_base.S_ISS))
+    reset_box(state)
+    if !stream_setup(state) {
+        hda_ctrl.s(state, hda_base.S_WHY, W_NOSTREAM)
+        hda_ctrl.s(state, hda_base.S_BASE, 0)
+        serial.puts((&s_head[0]) as u64)
+        serial.puts((&s_str[0]) as u64)
+        serial.nl()
+        return false
+    }
+
+    hda_ctrl.s(state, hda_base.S_READY, 1)
+    apply_quirks(state)
+    setup_path(state)
+    apply_volume(state)
+
+    serial.puts((&s_head[0]) as u64)
+    serial.puts((&s_ok[0]) as u64)
+    serial.puts((&s_id[0]) as u64)
+    serial.hex(hda_ctrl.g(state, hda_base.S_VENDOR))
+    serial.hex(hda_ctrl.g(state, hda_base.S_DEVICE))
+    serial.puts((&s_cad[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_CAD))
+    serial.puts((&s_w[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_WCOUNT))
+    serial.puts((&s_dac[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_DAC))
+    serial.puts((&s_pin[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_PIN))
+    serial.puts((&s_len[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_PLEN))
+    serial.puts((&s_str2[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_OSTREAM))
+    serial.puts((&s_way[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_CMDPATH))
+    serial.puts((&s_ring2[0]) as u64)
+    serial.hex(ring)
+    serial.nl()
+    return true
+}
+
+fn init(state: u64) -> bool {
+    var nth: u64 = 0
+    var ok: bool = init_nth(state, nth)
+    while !ok && nth < 3 && (hda_ctrl.g(state, hda_base.S_WHY) == W_NOCODEC || hda_ctrl.g(state, hda_base.S_WHY) == W_NOPATH || hda_ctrl.g(state, hda_base.S_WHY) == W_NOAFG)
+        && drvreg.find(state, drvreg.D_HDA, nth + 1) < pci.MAX_DEV {
+        nth = nth + 1
+        ok = init_nth(state, nth)
+    }
+    return ok
+}
+
+fn owned_bdf(state: u64) -> u64 {
+    if !hda_ctrl.ready(state) {
+        return 0xFFFFFFFF
+    }
+    return hda_ctrl.bdf(state)
+}
+
+fn say_graph(state: u64) {
+    var s_h: [u8; 14] = "hda-graph: \0\0\0"
+    var s_n: [u8; 7] = "  nid=\0"
+    var s_t: [u8; 4] = " t=\0"
+    var s_c: [u8; 7] = " caps=\0"
+    var s_cf: [u8; 6] = " cfg=\0"
+    var s_pc: [u8; 6] = " pin=\0"
+    var s_a: [u8; 6] = " amp=\0"
+    var s_k: [u8; 8] = " conn=\0\0"
+    var s_p: [u8; 8] = " point=\0"
+    var s_ko: [u8; 2] = ",\0"
+    if !hda_ctrl.present(state) {
+        return
+    }
+    serial.puts((&s_h[0]) as u64)
+    serial.dec(hda_ctrl.g(state, hda_base.S_WCOUNT))
+    serial.nl()
+    let ws: u64 = hda_ctrl.g(state, hda_base.S_WSTART)
+    var k: u64 = 0
+    while k < hda_ctrl.g(state, hda_base.S_WCOUNT) {
+        let nid: u64 = ws + k
+        serial.puts((&s_n[0]) as u64)
+        serial.dec(nid)
+        serial.puts((&s_t[0]) as u64)
+        serial.dec(hda_ctrl.node_type(state, nid))
+        serial.puts((&s_c[0]) as u64)
+        serial.hex(hda_ctrl.node_caps(state, nid))
+        if hda_ctrl.node_type(state, nid) == hda_base.T_PIN {
+            serial.puts((&s_cf[0]) as u64)
+            serial.hex(hda_ctrl.node_cfg(state, nid))
+            serial.puts((&s_pc[0]) as u64)
+            serial.hex(hda_ctrl.node_pincap(state, nid))
+            serial.puts((&s_p[0]) as u64)
+            serial.dec(hda_ctrl.pin_score(state, nid))
+        }
+        serial.puts((&s_a[0]) as u64)
+        serial.hex(hda_ctrl.node_amp(state, nid))
+        serial.puts((&s_k[0]) as u64)
+        let n: u64 = hda_ctrl.node_nconn(state, nid)
+        var j: u64 = 0
+        while j < n && j < 8 {
+            if j > 0 {
+                serial.puts((&s_ko[0]) as u64)
+            }
+            serial.dec(hda_ctrl.node_conn(state, nid, j))
+            j = j + 1
+        }
+        serial.nl()
+        k = k + 1
+    }
+}
+
+fn kill(state: u64) {
+    if hda_ctrl.g(state, hda_base.S_BASE) == 0 {
+        return
+    }
+    hda_ctrl.wr32(state, hda_base.R_GCTL, hda_ctrl.rd32(state, hda_base.R_GCTL) & 0xFFFFFFFE)
+}
+
+fn resume(state: u64) -> bool {
+    if hda_ctrl.g(state, hda_base.S_BASE) == 0 {
+        return false
+    }
+    let vol: u64 = hda_ctrl.g(state, hda_base.S_VOL)
+    let was: bool = hda_ctrl.g(state, hda_base.S_RUNNING) != 0
+    if was {
+        hda_ctrl.s(state, hda_base.S_RUNNING, 0)
+    }
+    var t: u64 = 0
+    while t < 4 {
+        kstate.set(state + ksplat.HDA_OFF, hda_base.TRIED_OFF + t * 8, 0)
+        t = t + 1
+    }
+    let ok: bool = init(state)
+    hda_ctrl.s(state, hda_base.S_VOL, vol)
+    return ok
+}

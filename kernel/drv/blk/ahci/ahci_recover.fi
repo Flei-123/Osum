@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 import lib.kstate
+import lib.modes.words_blk
 import libc.regio
 import drv.blk.ahci.ahci_clock
 import drv.blk.ahci.ahci_defs
@@ -7,10 +8,13 @@ import drv.blk.ahci.ahci_lock
 import drv.blk.ahci.ahci_reg
 import drv.blk.ahci.ahci_state
 
+static mut s_restart: [u8; 39] = "ahci: command failed, restarting port \0"
+
 static mut s_dl_stop: [u8; 44] = "ahci: port did not stop, controller reset\0\0\0"
 
 fn recover(state: u64, p: u64) {
     ahci_defs.idle_known = false
+    ahci_lock.dl_say((&s_restart[0]) as u64, p)
     ahci_reg.pwr(state, p, ahci_defs.P_CMD, ahci_reg.prd(state, p, ahci_defs.P_CMD) & (~ahci_defs.CMD_ST))
     let deadline: u64 = ahci_clock.timeout(state, ahci_defs.RESET_US)
     var spin: u64 = 0
@@ -20,7 +24,7 @@ fn recover(state: u64, p: u64) {
         }
         spin = spin + 1
     }
-    if (ahci_reg.prd(state, p, ahci_defs.P_CMD) & ahci_defs.CMD_CR) != 0 && !kstate.mode_on(state, kstate.M_NOAHCILOCK) {
+    if (ahci_reg.prd(state, p, ahci_defs.P_CMD) & ahci_defs.CMD_CR) != 0 && !kstate.mode_on(state, words_blk.M_NOAHCILOCK) {
         ahci_defs.dl_stopfail = ahci_defs.dl_stopfail + 1
         ahci_lock.dl_say((&s_dl_stop[0]) as u64, p)
         kstate.add(state, ahci_state.sc(ahci_defs.S_DEAD), 1)
@@ -28,9 +32,30 @@ fn recover(state: u64, p: u64) {
         kill(state)
         return
     }
+    override_busy(state, p)
     ahci_reg.pwr(state, p, ahci_defs.P_SERR, ahci_reg.prd(state, p, ahci_defs.P_SERR))
     ahci_reg.pwr(state, p, ahci_defs.P_IS, ahci_reg.prd(state, p, ahci_defs.P_IS))
     ahci_reg.pwr(state, p, ahci_defs.P_CMD, ahci_reg.prd(state, p, ahci_defs.P_CMD) | ahci_defs.CMD_ST)
+}
+
+fn override_busy(state: u64, p: u64) {
+    let tfd: u64 = ahci_reg.prd(state, p, ahci_defs.P_TFD)
+    if (tfd & (ahci_defs.TFD_BSY | ahci_defs.TFD_DRQ)) == 0 {
+        return
+    }
+    let cap: u64 = regio.read32_at(ahci_state.abar(state), ahci_defs.R_CAP)
+    if (cap & ahci_defs.CAP_SCLO) == 0 {
+        return
+    }
+    ahci_reg.pwr(state, p, ahci_defs.P_CMD, ahci_reg.prd(state, p, ahci_defs.P_CMD) | ahci_defs.CMD_CLO)
+    let deadline: u64 = ahci_clock.timeout(state, ahci_defs.CLO_US)
+    var spin: u64 = 0
+    while !ahci_clock.expired(deadline, spin, ahci_defs.RESET_LIMIT) {
+        if (ahci_reg.prd(state, p, ahci_defs.P_CMD) & ahci_defs.CMD_CLO) == 0 {
+            return
+        }
+        spin = spin + 1
+    }
 }
 
 fn kill(state: u64) {

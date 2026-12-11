@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/wlan/sae_pwe.fi -- the password element (PWE) of SAE, group 19.
+//
+// Two ways, IEEE 802.11-2020 12.4.4.2:
+//   * hunting and pecking (12.4.4.2.2): WPA3 R1, every SAE AP accepts it;
+//   * hash to element (12.4.4.2.3): PT from SSID + password with SSWU
+//     (RFC 9380), then PWE = val * PT. WPA3 R3 and Android hotspots
+//     prefer it (status code 126 in the commit).
+// Vectors: IEEE 802.11-2020 Annex J.10 = hostapd sae_tests(); gate
+// tools/wlan/sae.sh against tools/wlan/sae_ref.py.
+import crypto.big
+import std.crypto.hkdf
+import libc.octets
+import std.crypto.p256
+import std.crypto.hmac
+import wlan.kdf
+import wlan.sae_field
+
+export {
+    pwe_hunt_and_peck, pt_from_password, pwe_from_pt,
+    SAE_PW_MAX, SAE_ADDR_LEN,
+}
+
+// 12.4.4.2.2 asks for k >= 40 rounds, ALL of them run whatever round finds
+// the point, so the number of rounds says nothing about the password.
+const HNP_ROUNDS: usize = 40
+const SAE_PW_MAX: usize = 128
+const SAE_ID_MAX: usize = 64
+const SAE_ADDR_LEN: usize = 6
+const H2E_U_LEN: usize = 48 // len(p) + len(p) / 2, RFC 9380 hash_to_field
+const HNP_LABEL: str = "SAE Hunting and Pecking"
+const H2E_LABEL_U1: str = "SAE Hash to Element u1 P1"
+const H2E_LABEL_U2: str = "SAE Hash to Element u2 P2"
+// z = -10, the SSWU constant RFC 9380 8.2 fixes for P-256.
+const SSWU_Z: str = "ffffffff00000001000000000000000000000000fffffffffffffffffffffff5"
+const ORDER_MINUS_1: str = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"
+
+// max(a1, a2) || min(a1, a2); MAC addresses are public.
+fn addrs_max_min(a1: u64, a2: u64, out: u64) {
+    var first: u64 = a2
+    var second: u64 = a1
+    var i: usize = 0
+    while i < SAE_ADDR_LEN {
+        let b1: u8 = octets.load_byte(a1, i)
+        let b2: u8 = octets.load_byte(a2, i)
+        if b1 != b2 {
+            if b1 > b2 { first = a1
+                second = a2 }
+            break
+        }
+        i = i + 1
+    }
+    octets.copy(out, first, SAE_ADDR_LEN as u64)
+    octets.copy(out + SAE_ADDR_LEN as u64, second, SAE_ADDR_LEN as u64)
+}
+
+fn finish_point(f: *mut sae_field.Field, x: *mut big.Big, odd: u64, out_x: u64, out_y: u64) {
+    var y: big.Big = big.big_new()
+    sae_field.field_rhs(f, &y, x)
+    sae_field.field_sqrt(f, &y, &y)
+    var neg: big.Big = big.big_new()
+    sae_field.field_neg(f, &neg, &y)
+    let flip: u64 = (0 as u64) -% ((sae_field.field_lsb(f, &y) ^ odd) & 1 as u64)
+    sae_field.field_select(&y, &y, &neg, flip)
+    sae_field.field_out(f, x, out_x)
+    sae_field.field_out(f, &y, out_y)
+}
+
+fn pwe_hunt_and_peck(a1: u64, a2: u64, pw: u64, pwlen: usize, out_x: u64, out_y: u64) -> bool {
+    if pwlen == 0 || pwlen > SAE_PW_MAX { return false }
+    var f: sae_field.Field = sae_field.field_new()
+    if !sae_field.field_init(&f) { return false }
+    var key: [u8; 12] = [0; 12]
+    addrs_max_min(a1, a2, (&key[0]) as u64)
+    var prime: [u8; 32] = [0; 32]
+    big.big_to_be(&f.p, (&prime[0]) as u64, 32)
+    var msg: [u8; 129] = [0; 129]
+    octets.copy((&msg[0]) as u64, pw, pwlen as u64)
+    var seed: [u8; 32] = [0; 32]
+    var value: [u8; 32] = [0; 32]
+    var x: big.Big = big.big_new()
+    var rhs: big.Big = big.big_new()
+    var saved: big.Big = big.big_new()
+    big.big_set_len(&saved, 8)
+    var odd: u64 = 0
+    var found: u64 = 0
+    var counter: usize = 1
+    while counter <= HNP_ROUNDS {
+        msg[pwlen] = counter as u8
+        hmac.hmac_sha256((&key[0]) as u64, 12, (&msg[0]) as u64, pwlen + 1, (&seed[0]) as u64)
+        kdf.kdf_sha256(hmac.hmac_sha256, (&seed[0]) as u64, 32, HNP_LABEL.p as u64, HNP_LABEL.n,
+            (&prime[0]) as u64, 32, (&value[0]) as u64, 32)
+        sae_field.field_in(&f, &x, (&value[0]) as u64)
+        sae_field.field_rhs(&f, &rhs, &x)
+        let take: u64 = sae_field.field_below_p(&f, (&value[0]) as u64)
+            & sae_field.field_is_square(&f, &rhs) & ~found
+        sae_field.field_select(&saved, &saved, &x, take)
+        odd = odd | ((seed[31] as u64) & 1 as u64 & take)
+        found = found | take
+        counter = counter + 1
+    }
+    octets.zero((&msg[0]) as u64, 129)
+    if found == 0 { return false }
+    finish_point(&f, &saved, odd, out_x, out_y)
+    return true
+}
+
+// Simplified SWU map (RFC 9380 6.6.2) of u (Montgomery domain) to a point.
+fn sswu(f: *mut sae_field.Field, u: *mut big.Big, out_x: u64, out_y: u64) {
+    var z: big.Big = big.big_new()
+    var t: big.Big = big.big_new()
+    p256.from_hex(&t, SSWU_Z)
+    big.mont_to(&(*f).mp, &z, &t)
+    var zu2: big.Big = big.big_new()
+    sae_field.field_mul(f, &zu2, u, u)
+    sae_field.field_mul(f, &zu2, &zu2, &z)
+    var tv1: big.Big = big.big_new()
+    sae_field.field_mul(f, &tv1, &zu2, &zu2)
+    sae_field.field_add(f, &tv1, &tv1, &zu2)
+    sae_field.field_inv(f, &tv1, &tv1)
+    var zero: big.Big = big.big_new()
+    big.big_set_len(&zero, 8)
+    let tv1_zero: u64 = sae_field.eq_mask(&tv1, &zero)
+    // x1 = -b/a * (1 + tv1), or b/(z*a) when tv1 = 0.
+    var inv_a: big.Big = big.big_new()
+    sae_field.field_inv(f, &inv_a, &(*f).am)
+    var x1: big.Big = big.big_new()
+    sae_field.field_add(f, &x1, &tv1, &(*f).mp.one)
+    sae_field.field_mul(f, &x1, &x1, &(*f).bm)
+    sae_field.field_mul(f, &x1, &x1, &inv_a)
+    sae_field.field_neg(f, &x1, &x1)
+    var x1_alt: big.Big = big.big_new()
+    sae_field.field_inv(f, &t, &z)
+    sae_field.field_mul(f, &x1_alt, &(*f).bm, &inv_a)
+    sae_field.field_mul(f, &x1_alt, &x1_alt, &t)
+    sae_field.field_select(&x1, &x1, &x1_alt, tv1_zero)
+    var x2: big.Big = big.big_new()
+    sae_field.field_mul(f, &x2, &zu2, &x1)
+    var gx1: big.Big = big.big_new()
+    sae_field.field_rhs(f, &gx1, &x1)
+    let x1_ok: u64 = sae_field.field_is_square(f, &gx1)
+    sae_field.field_select(&x1, &x2, &x1, x1_ok)
+    finish_point(f, &x1, sae_field.field_lsb(f, u), out_x, out_y)
+}
+
+fn h2e_point(f: *mut sae_field.Field, prk: u64, label: str, out_x: u64, out_y: u64) -> bool {
+    var raw: [u8; 48] = [0; 48]
+    if !hkdf.hkdf_expand(prk, 32, label.p as u64, label.n, (&raw[0]) as u64, H2E_U_LEN) {
+        return false
+    }
+    var u: big.Big = big.big_new()
+    sae_field.field_reduce48(f, &u, (&raw[0]) as u64)
+    octets.zero((&raw[0]) as u64, 48)
+    sswu(f, &u, out_x, out_y)
+    return true
+}
+
+// PT of hash to element: depends on SSID, password and the optional
+// password identifier only, so a caller may keep it per network.
+fn pt_from_password(ssid: u64, ssidlen: usize, pw: u64, pwlen: usize,
+    id: u64, idlen: usize, out_x: u64, out_y: u64) -> bool {
+    if pwlen == 0 || pwlen > SAE_PW_MAX || idlen > SAE_ID_MAX { return false }
+    var f: sae_field.Field = sae_field.field_new()
+    if !sae_field.field_init(&f) { return false }
+    var ikm: [u8; 192] = [0; 192]
+    octets.copy((&ikm[0]) as u64, pw, pwlen as u64)
+    if idlen > 0 { octets.copy((&ikm[0]) as u64 + pwlen as u64, id, idlen as u64) }
+    var prk: [u8; 32] = [0; 32]
+    hkdf.hkdf_extract(ssid, ssidlen, (&ikm[0]) as u64, pwlen + idlen, (&prk[0]) as u64)
+    octets.zero((&ikm[0]) as u64, 192)
+    var p1: [u8; 64] = [0; 64]
+    var p2: [u8; 64] = [0; 64]
+    let prk_at: u64 = (&prk[0]) as u64
+    let ok: bool = h2e_point(&f, prk_at, H2E_LABEL_U1, (&p1[0]) as u64, (&p1[32]) as u64)
+        && h2e_point(&f, prk_at, H2E_LABEL_U2, (&p2[0]) as u64, (&p2[32]) as u64)
+    octets.zero(prk_at, 32)
+    if !ok { return false }
+    return p256.p256_add((&p1[0]) as u64, (&p1[32]) as u64, (&p2[0]) as u64,
+        (&p2[32]) as u64, out_x, out_y)
+}
+
+// PWE = val * PT with val = HMAC(0^32, max || min) mod (n - 1) + 1.
+fn pwe_from_pt(pt_x: u64, pt_y: u64, a1: u64, a2: u64, out_x: u64, out_y: u64) -> bool {
+    var addrs: [u8; 12] = [0; 12]
+    addrs_max_min(a1, a2, (&addrs[0]) as u64)
+    var zeros: [u8; 32] = [0; 32]
+    var h: [u8; 32] = [0; 32]
+    hmac.hmac_sha256((&zeros[0]) as u64, 32, (&addrs[0]) as u64, 12, (&h[0]) as u64)
+    var v: big.Big = big.big_new()
+    big.big_from_be(&v, (&h[0]) as u64, 32)
+    big.big_set_len(&v, 8)
+    var m: big.Big = big.big_new()
+    p256.from_hex(&m, ORDER_MINUS_1)
+    var r: big.Big = big.big_new()
+    if !big.big_mod(&r, &v, &m) { return false }
+    var one: big.Big = big.big_new()
+    big.big_set_u32(&one, 1 as u32)
+    big.big_set_len(&one, 8)
+    big.big_add(&v, &r, &one, 8)
+    big.big_to_be(&v, (&h[0]) as u64, 32)
+    return p256.p256_mult((&h[0]) as u64, pt_x, pt_y, out_x, out_y)
+}

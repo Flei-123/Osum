@@ -47,8 +47,8 @@ def _s(x):
 TABLE = {
     'base': _s("""ulib msg nv pw grp sha tools nidx actwire actcli act image gif jpeg pngenc flate inflate media
         unix kbund bstore jenc jsig key vault pin trash chacha dcrypt bsec aiot setschema wl_data wl_frame wl_popup wl_backdrop wl_input wl_cursor
-        wl_keytab wl_msg wlproto h264 h264tab mp3tab sync serline instaccount devnameio diskscan drvpkg drvmatch drvbundle drvcat drvdevs instkern dualkern
-        brand_start hwid dbgio"""),
+        wl_keytab wl_msg wlproto wlprotoname wlprotonamea wlprotonameb h264 h264tab mp3tab sync serline instaccount devnameio diskscan drvpkg drvmatch drvbundle drvcat drvdevs instkern dualkern
+        hwid dbgio"""),
     'cmd': _s("""cat chmod chown cp cut date df diff dirname du echo env false find grep gunzip gzip head id kill ln
         locate ls mkdir mount mv passwd patch ps rm rmdir sed seq shasum shutdown reboot sleep sort su
         tail tar tee top touch tr true umount uname uniq wc wget which whoami xargs zip host ping netstat
@@ -60,13 +60,13 @@ TABLE = {
         melder autorun diskctl drvctl drvfeed dispctl ebpfctl axd bsect modeapply"""),
     'shell': _s("""desktop taskbar launcher glogin login signin lock lockclaim idlelock floatlock welcome barpop traypop
         calpop calev taskview notifc qs qsmodes runbox wmd freunde tiling backlum cliphist mbg modul elevate msgbox"""),
-    'apps': _s("""explorer expakt exporte fileop expdlg expmodell massren trashbin settings term termfull nedit calc
+    'apps': _s("""explorer expakt exporte fileop expdlg expmodell massren trashbin settings term nedit calc
         taskmgr store mail pdfview viewer fvviewer mp3 play charmap snip notes netview powermon theme jarvismini
-        install installer fas certus disks storage netmon wlan vpn dialogd"""),
+        install installer fas certus disks storage wlan vpn dialogd"""),
     'test': _s("""k13t k14 k16 k17 shat h264t i18nt icont themetest hallo1 hallo2 hallo3 hello posix hurt wrace wspam
         wchurn grabtear stress crash burn execsmp shmtest ptytest bench compbench compdiff a11ydemo scenedemo widgetdemo
         plugboese plugpaar plugprobe plugregel plugspaet plugtempo pluguhr pollbr pollt sockt soclocal stab fftempo
-        cptempo ctr ctrkill presentlog nvcheck noise ofs3 netmeter sysstub mut dialogdemo pickdemo svcproof"""),
+        cptempo cpblock ctr ctrkill presentlog nvcheck noise ofs3 netmeter sysstub mut dialogdemo pickdemo svcproof"""),
 }
 ORDER = ['test', 'cmd', 'toolkit', 'services', 'shell', 'apps', 'base']
 

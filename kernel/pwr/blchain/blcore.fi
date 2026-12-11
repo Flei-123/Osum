@@ -1,0 +1,379 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import acpi.acpibl
+import arch.x86_64.apic
+import gfx.gfx
+import lib.kstate
+import bus.pci
+import libc.regio
+import sched.time
+import lib.modes.words_display
+import pwr.blchain.blbase
+
+const CPU_CTL2: u64 = 0x61250
+
+const CPU_CTL1: u64 = 0x61254
+
+// Gen9+ (BXT/CNP/ICP/TGL): same CTL1 offset, but FREQ and DUTY are separate full 32-bit registers.
+const BXT_FREQ1: u64 = 0xC8254
+
+const LAY_PCH: u64 = 1
+
+const LAY_CPU: u64 = 2
+
+const LAY_BXT: u64 = 3
+
+const MIN_PERIOD: u64 = 16
+
+const MAX_FAILS: u64 = 3
+
+const SOFT_FLOOR: u64 = 25
+
+const PWM_WINDOW_BYTES: u64 = 0xC9000
+
+const TEST_VENDOR: u64 = 0x1AF4
+
+const TEST_DEVICE: u64 = 0x1110
+
+const TEST_BAR: u64 = 2
+
+const RESTORE_WINDOW_NS: u64 = 3000000000
+
+const RESTORE_MAX: u64 = 8
+
+static mut c_hw_latched: u64 = 0
+
+static mut c_fake: [u64; 128] = [0 as u64; 128]
+
+// c_pwm_why: 0 = ok, 1 = no display device, 2 = BAR unusable, 3 = no free device window, 4 = all-ones (device off/D3),
+// 5 = not enabled or implausible period/duty, 6 = disabled by test word, 7 = too many write failures
+fn rd(off: u64) -> u64 {
+    return regio.read32(blbase.c_pwm_base + off)
+}
+
+fn wr(off: u64, v: u64) {
+    __mmio_write32((blbase.c_pwm_base + off) as *mut u32, (v & 0xFFFFFFFF) as u32)
+}
+
+fn ctl_en() -> u64 {
+    if blbase.c_pwm_lay == LAY_PCH || blbase.c_pwm_lay == LAY_BXT {
+        return blbase.PCH_CTL1
+    }
+    return CPU_CTL2
+}
+
+fn ctl_val() -> u64 {
+    if blbase.c_pwm_lay == LAY_PCH {
+        return blbase.PCH_CTL2
+    }
+    return CPU_CTL1
+}
+
+fn read_period() -> u64 {
+    if blbase.c_pwm_lay == LAY_BXT {
+        return rd(BXT_FREQ1)
+    }
+    return rd(ctl_val()) >> 16
+}
+
+fn read_duty() -> u64 {
+    if blbase.c_pwm_lay == LAY_BXT {
+        return rd(blbase.BXT_DUTY1)
+    }
+    return rd(ctl_val()) & 0xFFFF
+}
+
+// Register that receives a new duty; its packed value for the legacy layouts also carries the period.
+fn duty_reg() -> u64 {
+    if blbase.c_pwm_lay == LAY_BXT {
+        return blbase.BXT_DUTY1
+    }
+    return ctl_val()
+}
+
+fn duty_word(period: u64, duty: u64) -> u64 {
+    if blbase.c_pwm_lay == LAY_BXT {
+        return duty
+    }
+    return (period << 16) | duty
+}
+
+fn plausible(en: u64, val: u64) -> bool {
+    if en == 0xFFFFFFFF || val == 0xFFFFFFFF || val == 0 {
+        return false
+    }
+    if (en >> 31) == 0 {
+        return false
+    }
+    let period: u64 = val >> 16
+    let duty: u64 = val & 0xFFFF
+    if period < MIN_PERIOD || duty > period {
+        return false
+    }
+    return true
+}
+
+// Duty 0 is valid here (a dark panel at boot); the legacy check treats 0 as "unprogrammed".
+fn plausible_bxt(en: u64, freq: u64, duty: u64) -> bool {
+    if en == 0xFFFFFFFF || freq == 0xFFFFFFFF || duty == 0xFFFFFFFF {
+        return false
+    }
+    if (en >> 31) == 0 {
+        return false
+    }
+    return freq >= MIN_PERIOD && duty <= freq
+}
+
+fn current_plausible() -> bool {
+    let en: u64 = rd(ctl_en())
+    if blbase.c_pwm_lay == LAY_BXT {
+        return plausible_bxt(en, rd(BXT_FREQ1), rd(blbase.BXT_DUTY1))
+    }
+    return plausible(en, rd(ctl_val()))
+}
+
+fn fake_base() -> u64 {
+    return ((&c_fake[0]) as u64) -% 0xC8000
+}
+
+fn fake_seed(lay: u64, bad: bool) {
+    var i: u64 = 0
+    while i < 128 {
+        c_fake[i as usize] = 0
+        i = i + 1
+    }
+    var period: u64 = 0x1388
+    if bad {
+        period = 0
+    }
+    let val: u64 = (period << 16) | (period * 6 / 10)
+    if lay == LAY_PCH {
+        __mmio_write32((((&c_fake[0]) as u64) + 0x250) as *mut u32, 0x80000000 as u32)
+        __mmio_write32((((&c_fake[0]) as u64) + 0x254) as *mut u32, val as u32)
+    } else {
+        __mmio_write32((((&c_fake[0]) as u64) + 0x250) as *mut u32, 0x80000000 as u32)
+        __mmio_write32((((&c_fake[0]) as u64) + 0x254) as *mut u32, val as u32)
+    }
+}
+
+fn probe_layout() -> u64 {
+    let en1: u64 = rd(blbase.PCH_CTL1)
+    let v1: u64 = rd(blbase.PCH_CTL2)
+    if plausible(en1, v1) {
+        return LAY_PCH
+    }
+    let en2: u64 = rd(CPU_CTL2)
+    let v2: u64 = rd(CPU_CTL1)
+    if plausible(en2, v2) {
+        return LAY_CPU
+    }
+    // Tried last: a legacy PCH word read as a 32-bit FREQ would always look plausible with DUTY1 = 0,
+    // so only a register block that the packed 16+16 check rejected may be classified as BXT.
+    if plausible_bxt(en1, v1, rd(blbase.BXT_DUTY1)) {
+        return LAY_BXT
+    }
+    if en1 == 0xFFFFFFFF && v1 == 0xFFFFFFFF {
+        blbase.c_pwm_why = 4
+    } else {
+        blbase.c_pwm_why = 5
+    }
+    return blbase.LAY_NONE
+}
+
+fn probe_pwm(state: u64) {
+    blbase.c_pwm_ok = 0
+    blbase.c_pwm_lay = blbase.LAY_NONE
+    blbase.c_pwm_why = 1
+    if kstate.mode_on(state, words_display.M_BLNONE) {
+        blbase.c_pwm_why = 6
+        return
+    }
+    if kstate.mode_on(state, words_display.M_BLPCH) || kstate.mode_on(state, words_display.M_BLCPU) {
+        var lay: u64 = LAY_PCH
+        if kstate.mode_on(state, words_display.M_BLCPU) {
+            lay = LAY_CPU
+        }
+        fake_seed(lay, kstate.mode_on(state, words_display.M_BLBAD))
+        if lay == LAY_PCH {
+            blbase.c_pwm_base = fake_base()
+        } else {
+            blbase.c_pwm_base = ((&c_fake[0]) as u64) -% 0x61000
+        }
+        blbase.c_pwm_bdf = 0xFFFF
+        blbase.c_pwm_lay = probe_layout()
+        latch_pwm()
+        return
+    }
+    probe_display(state)
+}
+
+fn is_pwm_device(state: u64, i: u64) -> bool {
+    if kstate.mode_on(state, words_display.M_BLDEV) {
+        return pci.get(state, i, pci.E_VENDOR) == TEST_VENDOR && pci.get(state, i, pci.E_DEVICE) == TEST_DEVICE
+    }
+    return pci.get(state, i, pci.E_VENDOR) == 0x8086 && pci.get(state, i, pci.E_CLASS) == 0x03
+}
+
+fn pwm_bar_index(state: u64) -> u64 {
+    if kstate.mode_on(state, words_display.M_BLDEV) {
+        return TEST_BAR
+    }
+    return 0
+}
+
+fn probe_display(state: u64) {
+    let n: u64 = pci.count(state)
+    let nbar: u64 = pwm_bar_index(state)
+    var i: u64 = 0
+    while i < n {
+        if is_pwm_device(state, i) {
+            probe_bar(state, i, nbar)
+            return
+        }
+        i = i + 1
+    }
+}
+
+fn probe_bar(state: u64, i: u64, nbar: u64) {
+    let bar: u64 = pci.bar(state, i, nbar)
+    blbase.c_pwm_bdf = pci.get(state, i, pci.E_BDF)
+    if bar == 0 || pci.bar_is_io(state, i, nbar) || pci.bar_size(state, i, nbar) < PWM_WINDOW_BYTES {
+        blbase.c_pwm_why = 2
+        return
+    }
+    // Gen11+ GPUs sit in a 64-bit BAR far above the identity-mapped RAM (0x60xxxxxxxx on Tiger Lake),
+    // so the registers need a device window instead of a direct physical address.
+    blbase.c_pwm_base = apic.map_range(state, bar & 0xFFFFFFFFFFFFFFF0, PWM_WINDOW_BYTES)
+    if blbase.c_pwm_base == 0 {
+        blbase.c_pwm_why = 3
+        return
+    }
+    blbase.c_pwm_lay = probe_layout()
+    blbase.c_lbb = pci.cfg_read16(blbase.c_pwm_bdf, 0xF4)
+    latch_pwm()
+}
+
+fn latch_pwm() {
+    if blbase.c_pwm_lay == blbase.LAY_NONE {
+        return
+    }
+    blbase.c_pwm_period = read_period()
+    blbase.c_pwm_ok = 1
+    blbase.c_pwm_why = 0
+}
+
+fn pwm_pct() -> u64 {
+    if blbase.c_pwm_ok == 0 || blbase.c_pwm_period == 0 {
+        return 100
+    }
+    let duty: u64 = read_duty()
+    var p: u64 = (duty * 100 + blbase.c_pwm_period / 2) / blbase.c_pwm_period
+    if p > 100 {
+        p = 100
+    }
+    return p
+}
+
+fn pwm_set(pct: u64) -> bool {
+    if blbase.c_pwm_ok == 0 {
+        return false
+    }
+    let cur: u64 = rd(duty_reg())
+    if !current_plausible() {
+        blbase.c_pwm_fails = blbase.c_pwm_fails + 1
+        if blbase.c_pwm_fails >= MAX_FAILS {
+            blbase.c_pwm_ok = 0
+            blbase.c_pwm_why = 7
+        }
+        return false
+    }
+    let period: u64 = read_period()
+    var p: u64 = pct
+    if p > 100 {
+        p = 100
+    }
+    if p < blbase.MIN_PCT {
+        p = blbase.MIN_PCT
+    }
+    var duty: u64 = (period * p + 50) / 100
+    if duty < 1 {
+        duty = 1
+    }
+    let nv: u64 = duty_word(period, duty)
+    wr(duty_reg(), nv)
+    blbase.c_pwm_writes = blbase.c_pwm_writes + 1
+    if rd(duty_reg()) != nv {
+        wr(duty_reg(), cur)
+        blbase.c_pwm_fails = blbase.c_pwm_fails + 1
+        if blbase.c_pwm_fails >= MAX_FAILS {
+            blbase.c_pwm_ok = 0
+            blbase.c_pwm_why = 7
+        }
+        return false
+    }
+    return true
+}
+
+fn soft_set(state: u64, pct: u64) -> bool {
+    var p: u64 = pct
+    if p > 100 {
+        p = 100
+    }
+    let b: u64 = SOFT_FLOOR + p * (100 - SOFT_FLOOR) / 100
+    if !gfx.soft_backlight(state, b) {
+        return false
+    }
+    blbase.c_soft_writes = blbase.c_soft_writes + 1
+    return true
+}
+
+fn hw_present() -> bool {
+    if (acpibl.ready() && blbase.c_acpi_dead == 0) || blbase.c_pwm_ok == 1 {
+        c_hw_latched = 1
+    }
+    return c_hw_latched == 1
+}
+
+fn available(state: u64) -> bool {
+    return hw_present() || gfx.ready(state)
+}
+
+fn source() -> u64 {
+    return blbase.c_src
+}
+
+fn src_name(s: u64) -> u64 {
+    return s
+}
+
+fn percent(state: u64) -> u64 {
+    if blbase.c_src == blbase.SRC_PWM && blbase.c_pwm_ok == 1 {
+        return pwm_pct()
+    }
+    if blbase.c_src == blbase.SRC_ACPI && acpibl.ready() {
+        let q: u64 = acpibl.percent(state)
+        if q < blbase.MIN_PCT && blbase.c_pct >= blbase.MIN_PCT {
+            return blbase.c_pct
+        }
+        return q
+    }
+    return blbase.c_pct
+}
+
+fn fail_hw() {
+    blbase.c_acpi_dead = 1
+    blbase.c_pwm_ok = 0
+}
+
+fn ac_event(state: u64) {
+    blbase.c_restore_until = time.mono_ns(state) + RESTORE_WINDOW_NS
+    blbase.c_restore_left = RESTORE_MAX
+}
+
+fn pct_gap(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a - b
+    }
+    return b - a
+}

@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import sched.time
+import gfx.drm.drmsync
+import gfx.drm.gpucore.gcuapi
+import gfx.drm.gpucore.gcdev
+import gfx.drm.gpucore.gcqueue
+import gfx.drm.gpucore.gcjob
+
+export { JOB_TIMEOUT_NS, pump, drop_queue, client_gone }
+
+// A job that has not completed this long after it started is declared hung: the backend gets its
+// reset hook, the queue turns guilty and the fence signals with STATUS_TIMEOUT (drm_sched timedout_job).
+const JOB_TIMEOUT_NS: u64 = 200000000
+
+fn deps_ready(j: u64) -> bool {
+    var i: u64 = 0
+    while i < gcjob.wait_count(j) {
+        if !drmsync.ready(gcjob.wait_obj(j, i), 0) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Jobs of one queue execute in submission order; an older unfinished job blocks younger ones.
+fn oldest_on_queue(j: u64) -> bool {
+    var k: u64 = 0
+    while k < gcjob.MAX_JOB {
+        if k != j && gcjob.in_use(k) && gcjob.queue_of(k) == gcjob.queue_of(j) && gcjob.seqno_of(k) < gcjob.seqno_of(j) {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn signal_out(j: u64) {
+    let obj: u64 = gcjob.signal_obj(j)
+    if obj == drmsync.NONE {
+        return
+    }
+    if gcjob.signal_point(j) == 0 {
+        drmsync.set_signaled(obj, true)
+    } else {
+        drmsync.set_point(obj, gcjob.signal_point(j))
+    }
+}
+
+fn finish(state: u64, j: u64, status: u64) {
+    signal_out(j)
+    gcqueue.retire(gcjob.queue_of(j), gcjob.seqno_of(j), status)
+    gcjob.release(j)
+    drmsync.kick(state)
+}
+
+fn start(state: u64, j: u64) {
+    let status: u64 = gcdev.run_job(state, j)
+    if status == gcuapi.STATUS_HUNG {
+        gcjob.set_running(j, time.mono_ns(state))
+        return
+    }
+    finish(state, j, status)
+}
+
+fn check_timeout(state: u64, j: u64) {
+    if time.mono_ns(state) - gcjob.started_ns(j) < JOB_TIMEOUT_NS {
+        return
+    }
+    gcdev.reset_queue(state, gcjob.queue_of(j))
+    finish(state, j, gcuapi.STATUS_TIMEOUT)
+}
+
+fn pump(state: u64) {
+    var j: u64 = 0
+    while j < gcjob.MAX_JOB {
+        if gcjob.in_use(j) && gcjob.state_of(j) == gcjob.ST_RUNNING {
+            check_timeout(state, j)
+        } else if gcjob.in_use(j) && deps_ready(j) && oldest_on_queue(j) {
+            start(state, j)
+        }
+        j = j + 1
+    }
+}
+
+// Jobs of a destroyed queue or a closed fd are cancelled: the hardware is reset if one was running
+// and the out fence still signals, because another process may hold it as an exported syncobj fd.
+fn cancel(state: u64, j: u64) {
+    if gcjob.state_of(j) == gcjob.ST_RUNNING {
+        gcdev.reset_queue(state, gcjob.queue_of(j))
+    }
+    signal_out(j)
+    gcjob.release(j)
+    drmsync.kick(state)
+}
+
+fn drop_queue(state: u64, q: u64) {
+    var j: u64 = 0
+    while j < gcjob.MAX_JOB {
+        if gcjob.in_use(j) && gcjob.queue_of(j) == q {
+            cancel(state, j)
+        }
+        j = j + 1
+    }
+}
+
+fn client_gone(state: u64, c: u64) {
+    var j: u64 = 0
+    while j < gcjob.MAX_JOB {
+        if gcjob.in_use(j) && gcjob.owner_of(j) == c {
+            cancel(state, j)
+        }
+        j = j + 1
+    }
+}

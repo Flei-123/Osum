@@ -96,7 +96,7 @@ for k, im in ims:
 print("\nRESULT: the clock strip changed in %d of %d intervals."
       % (wechsel, len(ims) - 1))
 if wechsel == 0:
-    print("  >>> THE CLOCK STANDS STILL. Exactly Justin's finding.")
+    print("  >>> THE CLOCK STANDS STILL. Exactly Tester's finding.")
 else:
     print("  >>> THE CLOCK RUNS WITHOUT INPUT.")
 PY

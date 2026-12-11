@@ -3,10 +3,10 @@
 # tools/vboxlag/vis.sh -- visual gate of the diff flush: the same pointer series with the diff flush and with `nodiff` must give
 # pixel-identical screendumps (time-dependent areas masked, tools/vboxlag/compare.py). Optional third run with `fbstreifen`.
 #
-#   IMG=<personal image> [OUT=<dir>] [STRIPE=1] bash tools/vboxlag/vis.sh      (start through /root/jarvis/bin/heavy)
+#   IMG=<test image> [OUT=<dir>] [STRIPE=1] bash tools/vboxlag/vis.sh      (start through /root/jarvis/bin/heavy)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-IMG=${IMG:?set IMG=<personal image>}
+IMG=${IMG:?set IMG=<test image>}
 if [ -n "${OUT:-}" ]; then mkdir -p "$OUT"; else OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 run() {  # name extra-words
     for _ in 1 2 3; do

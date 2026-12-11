@@ -1,6 +1,8 @@
 #include "wifi.h"
+#include <linux/ieee80211.h>
 
 #define KEY_CIPHER_CCMP 0x000FAC04
+#define KEY_MAX_INDEX 3
 #define KEY_BYTES 16
 #define EDCA_CW_MIN 15
 #define EDCA_CW_MAX 1023
@@ -8,6 +10,15 @@
 #define FLUSH_ALL_QUEUES 0xFFFFFFFFu
 #define DEFAULT_BEACON_INT 100
 #define DEFAULT_DTIM_PERIOD 1
+#define BITRATE_1M 10
+#define BITRATE_2M 20
+#define BITRATE_5M5 55
+#define BITRATE_11M 110
+#define BITRATE_6M 60
+#define BITRATE_12M 120
+#define BITRATE_24M 240
+#define AP_STA_RX_NSS 1
+#define FILTER_UNHANDLED_BIT (1u << 31)
 
 static int op_start(struct lkpi_wifi_hw *w)
 {
@@ -30,6 +41,42 @@ static int op_stop(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
+static int conf_tx_default(struct lkpi_wifi_hw *w, u16 ac)
+{
+	struct ieee80211_tx_queue_params params = { .txop = 0, .cw_min = EDCA_CW_MIN, .cw_max = EDCA_CW_MAX, .aifs = EDCA_AIFS };
+
+	if (!w->ops->conf_tx)
+		return 0;
+	return w->ops->conf_tx(&w->hw, &w->vif.vif, 0, ac, &params);
+}
+
+static int set_default_edca(struct lkpi_wifi_hw *w)
+{
+	u16 ac;
+	int rc;
+
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++) {
+		rc = conf_tx_default(w, ac);
+		if (rc)
+			return rc;
+	}
+	return 0;
+}
+
+static void configure_filter(struct lkpi_wifi_hw *w)
+{
+	unsigned int total_flags = FILTER_UNHANDLED_BIT;
+	u64 multicast = 0;
+
+	if (!w->ops->configure_filter)
+		return;
+	if (w->ops->prepare_multicast)
+		multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);
+	w->ops->configure_filter(&w->hw, 0, &total_flags, multicast);
+	if (total_flags & FILTER_UNHANDLED_BIT)
+		_printk("lkpi: configure_filter left the unhandled flag set\n");
+}
+
 static int op_add_interface(struct lkpi_wifi_hw *w)
 {
 	int rc;
@@ -38,9 +85,11 @@ static int op_add_interface(struct lkpi_wifi_hw *w)
 		return LKPI80211_EPROTO;
 	w->vif.vif.type = NL80211_IFTYPE_STATION;
 	rc = w->ops->add_interface(&w->hw, &w->vif.vif);
-	if (!rc)
-		w->state.iface = 1;
-	return rc;
+	if (rc)
+		return rc;
+	w->state.iface = 1;
+	configure_filter(w);
+	return set_default_edca(w);
 }
 
 static int op_remove_interface(struct lkpi_wifi_hw *w)
@@ -48,26 +97,38 @@ static int op_remove_interface(struct lkpi_wifi_hw *w)
 	if (!w->state.iface || w->state.sta_state != IEEE80211_STA_NOTEXIST || w->state.chanctx)
 		return LKPI80211_EPROTO;
 	w->ops->remove_interface(&w->hw, &w->vif.vif);
+	memset(w->vif.priv, 0, sizeof(w->vif.priv));
 	w->state.iface = 0;
 	return 0;
 }
 
-static void fill_scan_request(struct lkpi_wifi_hw *w)
+/* Bands a full scan covers. 6 GHz is left out on purpose: mac80211 only scans it with the cfg80211
+ * 6 GHz parameters (co-located AP list, PSC rules), which the shim does not build; AX201 has no 6 GHz. */
+static const enum nl80211_band scan_bands[] = { NL80211_BAND_2GHZ, NL80211_BAND_5GHZ };
+
+static void add_band_channels(struct cfg80211_scan_request *req, struct ieee80211_supported_band *band)
 {
-	struct ieee80211_supported_band *band = w->wiphy->bands[NL80211_BAND_2GHZ];
-	struct cfg80211_scan_request *req = &w->scan.request.req;
 	int i;
 
-	memset(&w->scan, 0, sizeof(w->scan));
-	req->wiphy = w->wiphy;
-	req->wdev = &w->wdev;
-	if (!band)
-		return;
-	for (i = 0; i < band->n_channels && req->n_channels < LKPI_SCAN_CHANNELS; i++) {
+	for (i = 0; band && i < band->n_channels && req->n_channels < LKPI_SCAN_CHANNELS; i++) {
 		if (band->channels[i].flags & IEEE80211_CHAN_DISABLED)
 			continue;
 		req->channels[req->n_channels++] = &band->channels[i];
 	}
+}
+
+/* Like mac80211 with SINGLE_SCAN_ON_ALL_BANDS (iwlmvm sets it): one request over every enabled channel.
+ * Scanning only 2.4 GHz hid every 5 GHz network, e.g. most phone hotspots. */
+static void fill_scan_request(struct lkpi_wifi_hw *w)
+{
+	struct cfg80211_scan_request *req = &w->scan.request.req;
+	unsigned int b;
+
+	memset(&w->scan, 0, sizeof(w->scan));
+	req->wiphy = w->wiphy;
+	req->wdev = &w->wdev;
+	for (b = 0; b < sizeof(scan_bands) / sizeof(scan_bands[0]); b++)
+		add_band_channels(req, w->wiphy->bands[scan_bands[b]]);
 }
 
 static int op_hw_scan(struct lkpi_wifi_hw *w)
@@ -142,6 +203,7 @@ static int op_add_chanctx(struct lkpi_wifi_hw *w)
 	rc = fill_chanctx(w);
 	if (rc)
 		return rc;
+	memset(w->chanctx.priv, 0, sizeof(w->chanctx.priv));
 	if (w->ops->add_chanctx)
 		rc = w->ops->add_chanctx(&w->hw, &w->chanctx.ctx);
 	if (!rc)
@@ -155,6 +217,7 @@ static int op_remove_chanctx(struct lkpi_wifi_hw *w)
 		return LKPI80211_EPROTO;
 	if (w->ops->remove_chanctx)
 		w->ops->remove_chanctx(&w->hw, &w->chanctx.ctx);
+	memset(w->chanctx.priv, 0, sizeof(w->chanctx.priv));
 	w->state.chanctx = 0;
 	return 0;
 }
@@ -166,6 +229,7 @@ static int op_assign(struct lkpi_wifi_hw *w)
 	if (!w->state.chanctx || w->state.assigned)
 		return LKPI80211_EPROTO;
 	w->vif.vif.bss_conf.chanctx_conf = &w->chanctx.ctx;
+	w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
 	if (w->ops->assign_vif_chanctx)
 		rc = w->ops->assign_vif_chanctx(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, &w->chanctx.ctx);
 	if (!rc)
@@ -184,6 +248,42 @@ static int op_unassign(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
+static bool rate_is_mandatory(enum nl80211_band band, u16 bitrate)
+{
+	if (band == NL80211_BAND_2GHZ)
+		return bitrate == BITRATE_1M || bitrate == BITRATE_2M || bitrate == BITRATE_5M5 || bitrate == BITRATE_11M;
+	return bitrate == BITRATE_6M || bitrate == BITRATE_12M || bitrate == BITRATE_24M;
+}
+
+static u32 mandatory_rates(const struct ieee80211_supported_band *sband)
+{
+	u32 rates = 0;
+	int i;
+
+	if (!sband)
+		return 0;
+	for (i = 0; i < sband->n_bitrates; i++)
+		if (rate_is_mandatory(sband->band, sband->bitrates[i].bitrate))
+			rates |= BIT(i);
+	return rates;
+}
+
+static void init_ap_sta(struct lkpi_wifi_hw *w)
+{
+	struct ieee80211_link_sta *link = &w->sta.sta.deflink;
+
+	memset(link->supp_rates, 0, sizeof(link->supp_rates));
+	link->smps_mode = IEEE80211_SMPS_OFF;
+	link->rx_nss = AP_STA_RX_NSS;
+	link->supp_rates[w->join_band] = mandatory_rates(w->wiphy->bands[w->join_band]);
+}
+
+static void reset_sta_state(struct lkpi_wifi_hw *w)
+{
+	lkpi_txq_reset(w);
+	memset(w->sta.priv, 0, sizeof(w->sta.priv));
+}
+
 static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 {
 	u32 old = w->state.sta_state;
@@ -193,11 +293,20 @@ static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 		return LKPI80211_EPROTO;
 	if (arg != old + 1 && arg + 1 != old)
 		return LKPI80211_EPROTO;
-	if (old == IEEE80211_STA_NOTEXIST)
-		w->sta.sta.deflink.smps_mode = IEEE80211_SMPS_OFF;
+	if (old == IEEE80211_STA_NOTEXIST) {
+		reset_sta_state(w);
+		init_ap_sta(w);
+	}
 	rc = w->ops->sta_state(&w->hw, &w->vif.vif, &w->sta.sta, old, arg);
-	if (!rc)
+	_printk("lkpi: sta_state %u->%u rc %d\n", (unsigned int)old, (unsigned int)arg, rc);
+	if (!rc) {
 		w->state.sta_state = arg;
+		if (arg == IEEE80211_STA_NOTEXIST) {
+			reset_sta_state(w);
+			memset(&w->staged_pairwise, 0, sizeof(w->staged_pairwise));
+			memset(&w->staged_group, 0, sizeof(w->staged_group));
+		}
+	}
 	return rc;
 }
 
@@ -222,14 +331,15 @@ static int op_bss_info(struct lkpi_wifi_hw *w, u64 arg)
 		return LKPI80211_EPROTO;
 	if (arg == MACPLAN_BSS_BSSID) {
 		changed = BSS_CHANGED_BSSID;
-		w->vif.vif.bss_conf.beacon_int = DEFAULT_BEACON_INT;
 		w->vif.vif.bss_conf.dtim_period = DEFAULT_DTIM_PERIOD;
 	} else if (arg == MACPLAN_BSS_QOS) {
 		changed = BSS_CHANGED_QOS;
 		w->vif.vif.bss_conf.qos = true;
 	} else
 		return LKPI80211_EINVAL;
-	if (w->ops->bss_info_changed)
+	if (w->ops->link_info_changed)
+		w->ops->link_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, changed);
+	else if (w->ops->bss_info_changed)
 		w->ops->bss_info_changed(&w->hw, &w->vif.vif, &w->vif.vif.bss_conf, changed);
 	return 0;
 }
@@ -246,20 +356,55 @@ static int op_vif_cfg(struct lkpi_wifi_hw *w)
 
 static int op_conf_tx(struct lkpi_wifi_hw *w, u64 arg)
 {
-	struct ieee80211_tx_queue_params params = { .txop = 0, .cw_min = EDCA_CW_MIN, .cw_max = EDCA_CW_MAX, .aifs = EDCA_AIFS };
-
 	if (arg >= IEEE80211_NUM_ACS || !w->state.assigned)
 		return LKPI80211_EPROTO;
-	if (!w->ops->conf_tx)
-		return 0;
-	return w->ops->conf_tx(&w->hw, &w->vif.vif, 0, arg, &params);
+	return conf_tx_default(w, arg);
+}
+
+int lkpi80211_stage_key(struct ieee80211_hw *hw, bool pairwise, u8 keyidx, const u8 *key, u8 len)
+{
+	struct lkpi_wifi_hw *w;
+	struct lkpi_key_stage *stage;
+
+	if (!hw || !key || !len || len > LKPI_KEY_DATA_MAX || keyidx > KEY_MAX_INDEX)
+		return LKPI80211_EINVAL;
+	w = lkpi_wifi_of(hw);
+	stage = pairwise ? &w->staged_pairwise : &w->staged_group;
+	memset(stage, 0, sizeof(*stage));
+	memcpy(stage->key, key, len);
+	stage->len = len;
+	stage->keyidx = (s8)keyidx;
+	stage->valid = 1;
+	return 0;
+}
+
+static void fill_key_conf(union lkpi_wifi_key *slot, const struct lkpi_key_stage *stage, bool pairwise)
+{
+	struct ieee80211_key_conf *key = &slot->conf;
+
+	memset(slot, 0, sizeof(*slot));
+	key->cipher = KEY_CIPHER_CCMP;
+	key->iv_len = IEEE80211_CCMP_HDR_LEN;
+	key->icv_len = IEEE80211_CCMP_MIC_LEN;
+	key->link_id = -1;
+	key->flags = pairwise ? IEEE80211_KEY_FLAG_PAIRWISE : 0;
+	if (stage->valid) {
+		key->keyidx = stage->keyidx;
+		key->keylen = stage->len;
+		memcpy(key->key, stage->key, stage->len);
+	} else {
+		key->keyidx = pairwise ? 0 : 1;
+		key->keylen = KEY_BYTES;
+	}
 }
 
 static int op_set_key(struct lkpi_wifi_hw *w, u64 arg)
 {
 	bool pairwise = arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_DEL_PAIRWISE;
 	bool set = arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_SET_GROUP;
-	struct ieee80211_key_conf *key = pairwise ? &w->pairwise : &w->group;
+	union lkpi_wifi_key *slot = pairwise ? &w->pairwise : &w->group;
+	const struct lkpi_key_stage *stage = pairwise ? &w->staged_pairwise : &w->staged_group;
+	struct ieee80211_key_conf *key = &slot->conf;
 	int rc;
 
 	if (arg < MACPLAN_KEY_SET_PAIRWISE || arg > MACPLAN_KEY_DEL_GROUP || !w->ops->set_key)
@@ -268,21 +413,23 @@ static int op_set_key(struct lkpi_wifi_hw *w, u64 arg)
 		return LKPI80211_EPROTO;
 	if (set == (key->cipher != 0))
 		return LKPI80211_EPROTO;
-	if (set) {
-		key->cipher = KEY_CIPHER_CCMP;
-		key->keylen = KEY_BYTES;
-		key->keyidx = pairwise ? 0 : 1;
-		key->flags = pairwise ? IEEE80211_KEY_FLAG_PAIRWISE : 0;
-	}
+	if (set)
+		fill_key_conf(slot, stage, pairwise);
 	rc = w->ops->set_key(&w->hw, set ? SET_KEY : DISABLE_KEY, &w->vif.vif,
 				pairwise ? &w->sta.sta : NULL, key);
-	if (rc)
+	_printk("lkpi: set_key %s cipher 0x%x idx %d flags 0x%x len %u sta %d staged %d rc %d\n",
+		set ? "set" : "del", (unsigned int)key->cipher, (int)key->keyidx, (unsigned int)key->flags,
+		(unsigned int)key->keylen, pairwise, (int)stage->valid, rc);
+	if (rc) {
+		if (set)
+			memset(slot, 0, sizeof(*slot));
 		return rc;
+	}
 	if (set) {
 		w->state.keys++;
 		return 0;
 	}
-	key->cipher = 0;
+	memset(slot, 0, sizeof(*slot));
 	w->state.keys--;
 	return 0;
 }
@@ -296,6 +443,8 @@ static int op_flush(struct lkpi_wifi_hw *w)
 
 int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 {
+	if (lkpi_wifi_plan_stale_swallows(w, op))
+		return 0;
 	switch (op) {
 	case MACPLAN_OP_START: return op_start(w);
 	case MACPLAN_OP_STOP: return op_stop(w);
@@ -327,6 +476,7 @@ int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count)
 
 	if (!w->state.registered)
 		return LKPI80211_EPROTO;
+	lkpi80211_restart_service(hw);
 	for (i = 0; i < count; i++) {
 		rc = lkpi_wifi_op(w, ops[i] & MACPLAN_OP_MASK, ops[i] >> MACPLAN_ARG_SHIFT);
 		if (rc)

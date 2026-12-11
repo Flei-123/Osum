@@ -18,6 +18,8 @@ struct glue {
 	u32 tx_failed;
 	u32 losses;
 	u32 restarts;
+	u32 last_rx_decrypted;
+	long long signal;
 };
 
 static struct glue *glue;
@@ -88,13 +90,23 @@ static long long glue_tx(u64 frame, u64 len)
 	return len;
 }
 
+static void note_signal(struct sk_buff *skb)
+{
+	const struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
+
+	glue->signal = status->flag & RX_FLAG_NO_SIGNAL_VAL ? GLUE_RSSI_DEFAULT : status->signal;
+}
+
 static long long glue_rx_take(u64 dst, u64 room)
 {
 	struct sk_buff *skb;
 	long long len;
+	bool decrypted = false;
 
 	if (!glue)
 		return -1;
+	glue->last_rx_decrypted = 0;
+	lkpi80211_restart_service(glue->hw);
 	lkpi_time_tick();
 	lkpi_irq_poll();
 	lkpi_napi_run();
@@ -103,19 +115,19 @@ static long long glue_rx_take(u64 dst, u64 room)
 	skb = __skb_dequeue(&glue->rx);
 	if (!skb)
 		return 0;
+	note_signal(skb);
 	if (__skb_linearize(skb)) {
 		glue->rx_dropped++;
 		kfree_skb(skb);
 		return 0;
 	}
-	len = skb->len;
-	if ((u64)len > room) {
+	len = lkpi80211_rx_copy(skb, (void *)dst, (size_t)room, &decrypted);
+	kfree_skb(skb);
+	if (len < 0) {
 		glue->rx_dropped++;
-		kfree_skb(skb);
 		return 0;
 	}
-	memcpy((void *)dst, skb->data, len);
-	kfree_skb(skb);
+	glue->last_rx_decrypted = decrypted ? 1 : 0;
 	return len;
 }
 
@@ -186,7 +198,23 @@ static long long glue_scan_state(void)
 
 static long long glue_rssi(void)
 {
-	return GLUE_RSSI_DEFAULT;
+	return glue ? glue->signal : GLUE_RSSI_DEFAULT;
+}
+
+static long long glue_key_data(u64 meta, u64 ptr)
+{
+	bool pairwise = (meta & 1ULL) != 0;
+	u8 keyidx = (u8)((meta >> 8) & 0xFFULL);
+	u8 len = (u8)((meta >> 16) & 0xFFULL);
+
+	if (!glue)
+		return -1;
+	return lkpi80211_stage_key(glue->hw, pairwise, keyidx, (const u8 *)ptr, len);
+}
+
+static long long glue_rx_decrypted(void)
+{
+	return glue ? glue->last_rx_decrypted : 0;
 }
 
 static const struct osum_wifi_ops table = {
@@ -200,6 +228,8 @@ static const struct osum_wifi_ops table = {
 	.aid_set = (u64)glue_aid_set,
 	.scan_state = (u64)glue_scan_state,
 	.rssi = (u64)glue_rssi,
+	.key_data = (u64)glue_key_data,
+	.rx_decrypted = (u64)glue_rx_decrypted,
 	.tag = GLUE_TAG,
 };
 
@@ -212,6 +242,7 @@ int lkpi_wifi_glue_attach(struct ieee80211_hw *hw, void (*poll)(struct ieee80211
 		return LKPI80211_EINVAL;
 	glue->hw = hw;
 	glue->poll = poll;
+	glue->signal = GLUE_RSSI_DEFAULT;
 	skb_queue_head_init(&glue->rx);
 	lkpi80211_set_upcalls(hw, &upcalls, glue);
 	if (!k_wifi_register(&table)) {
@@ -245,7 +276,7 @@ int lkpi_wifi_glue_attach_when_ready(unsigned int rounds)
 			return lkpi_wifi_glue_attach(hw, NULL);
 		if (lkpi_driver_released())
 			return LKPI80211_EPROTO;
-		lkpi_time_tick();
+		lkpi_time_sleep_ns(LKPI_NS_PER_JIFFY);
 		lkpi_irq_poll();
 		lkpi_napi_run();
 	}

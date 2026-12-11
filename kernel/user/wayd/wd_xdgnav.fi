@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import wl_popup
+import wayd.wd_wmcall
+import wayd.wd_state
+import wayd.wd_objtab
+import wayd.wd_wire
+
+export { send_configure, resize_sync, surface_of_xdg, window_of_surface, popup_of, geom_origin, commit_geometry, str_arg }
+
+fn send_configure(c: u64, tl: u64, xs: u64, w: u64, h: u64, maximized: bool) {
+    let pt: u64 = wd_wire.ev_begin(c, tl, 0)
+    wd_wire.ev_arg(c, pt, 0, w)
+    wd_wire.ev_arg(c, pt, 1, h)
+    if maximized {
+        wd_wire.ev_arg(c, pt, 2, 4)
+        wd_wire.ev_arg(c, pt, 3, wd_wmcall.XDG_STATE_MAXIMIZED)
+        wd_wire.ev_end(c, pt, 4)
+    } else {
+        wd_wire.ev_arg(c, pt, 2, 0)
+        wd_wire.ev_end(c, pt, 3)
+    }
+    let ps: u64 = wd_wire.ev_begin(c, xs, 0)
+    wd_wire.ev_arg(c, ps, 0, wd_state.next_serial)
+    wd_wire.ev_end(c, ps, 1)
+    wd_state.next_serial = wd_state.next_serial + 1
+}
+
+fn resize_sync(c: u64, sid: u64, win: u64) {
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return
+    }
+    let tl: u64 = wd_objtab.obj_get(c, xs, wd_state.O_B)
+    if tl == 0 {
+        return
+    }
+    let w: u64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_W, 0)
+    let h: u64 = ulib.sys(wd_wmcall.WM_INFO, win, wd_wmcall.WI_H, 0)
+    let size: u64 = (w << 16) | h
+    let known: u64 = wd_objtab.obj_get(c, tl, wd_state.O_B)
+    wd_objtab.obj_set(c, tl, wd_state.O_B, size)
+    if known == 0 || known == size {
+        return
+    }
+    send_configure(c, tl, xs, w, h, false)
+}
+
+fn surface_of_xdg(c: u64, xs: u64) -> u64 {
+    if xs == 0 {
+        return 0
+    }
+    return wd_objtab.obj_get(c, xs, wd_state.O_A)
+}
+
+fn window_of_surface(c: u64, sid: u64) -> u64 {
+    if sid == 0 {
+        return 0
+    }
+    return wd_objtab.obj_get(c, sid, wd_state.O_A)
+}
+
+fn popup_of(c: u64, sid: u64) -> u64 {
+    if sid == 0 {
+        return 0
+    }
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return 0
+    }
+    return wd_objtab.obj_get(c, xs, wd_state.O_C)
+}
+
+fn geom_origin(c: u64, sid: u64, n: u64) -> u64 {
+    if sid == 0 {
+        return 0
+    }
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return 0
+    }
+    return wl_popup.field(wd_objtab.obj_get(c, xs, wd_state.O_E), n) as u64
+}
+
+fn commit_geometry(c: u64, sid: u64, bw: u64, bh: u64) -> u64 {
+    let whole: u64 = wl_popup.pack4(0, 0, bw as i64, bh as i64)
+    let xs: u64 = wd_objtab.obj_get(c, sid, wd_state.O_C)
+    if xs == 0 {
+        return whole
+    }
+    let g: u64 = wd_objtab.obj_get(c, xs, wd_state.O_D)
+    let gx: i64 = wl_popup.field(g, 0)
+    let gy: i64 = wl_popup.field(g, 1)
+    let gw: i64 = wl_popup.field(g, 2)
+    let gh: i64 = wl_popup.field(g, 3)
+    var chosen: u64 = g
+    if gw <= 0 || gh <= 0 || gx < 0 || gy < 0 || gx + gw > (bw as i64) || gy + gh > (bh as i64) {
+        chosen = whole
+    }
+    wd_objtab.obj_set(c, xs, wd_state.O_E, chosen)
+    return chosen
+}
+
+fn str_arg(argp: u64, out: u64, max: u64) {
+    let l: u64 = wd_wire.rd32(argp)
+    var k: u64 = 0
+    while k + 1 < l && k + 1 < max {
+        __mmio_write8((out + k) as *mut u8, wd_state.inbuf[(argp + 4 + k) as usize])
+        k = k + 1
+    }
+    __mmio_write8((out + k) as *mut u8, 0 as u8)
+}

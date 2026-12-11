@@ -1,6 +1,6 @@
 # GAP-ANALYSE-0710 — Was fehlt fUi und OrientOS für den Alltag?
 
-Stand 07.10.2026. Auftrag von Justin. Geprüft am Code von Firn `main` (64397869b, 05.10.2026)
+Stand 07.10.2026. Auftrag von the Boss. Geprüft am Code von Firn `main` (64397869b, 05.10.2026)
 und OrientOS/Osum `main` (9467c5da, 07.10.2026), plus beide Roadmaps. **Nichts davon
 wurde neu gebaut oder auf Hardware gemessen — es ist eine Lesung des Codes, der Docs und
 der Testwerkzeuge.** Am Dell wurde nichts geändert.
@@ -174,7 +174,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
 | P5 | **Installer + Pakete** (setup.exe + Deinstaller, deb, rpm, AppImage, tar, Portable-Zip, NSIS-Skript, dmg-Aufbau) | **vorhanden**; Windows nur Wine; macOS nur Struktur; **Signieren (Authenticode/SmartScreen) fehlt** | `docs/PACKAGING.md` | M (Signatur) | 5 |
 | P6 | **Auto-Update** (Ed25519-signiert, Rückfall, Start-Bestätigung) | **vorhanden** (60 Checks Linux+Wine; Android 30) | `docs/APPKIT.md` | — | 5 |
 | P7 | Protokoll-/Dateizuordnung, Jumplists, Taskleisten-Fortschritt, Teilen | **fehlt** (nicht gefunden) | grep | S–M | 3 |
-| P8 | **Echter Windows-Test** | **fehlt**: alles bisher unter Wine/Emulator; "FLEI-ONE cannot reach this server"; mehrere Fragen an Justin stehen offen (Kits liegen im Chat) | `docs/APPKIT.md`, `docs/DESKTOP.md` "Honest limits", r121 | S (Justin muss testen) | **5** |
+| P8 | **Echter Windows-Test** | **fehlt**: alles bisher unter Wine/Emulator; "FLEI-ONE cannot reach this server"; mehrere Fragen an the Boss stehen offen (Kits liegen im Chat) | `docs/APPKIT.md`, `docs/DESKTOP.md` "Honest limits", r121 | S (the Boss muss testen) | **5** |
 
 ## 1.11 Top-10-Lücken fUi (nach Nutzen für typische Apps)
 
@@ -182,7 +182,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
 |---|---|---|---|
 | 1 | **Knotenlimit 128 + keine Virtualisierung** (L5/C6/C7) | Jede Datei-, Mail-, Chat-, Tabellen-App scheitert an Listen > 24 Zeilen | L |
 | 2 | **fui.app kennt fast nichts** (C1/C16: Checkbox, Slider, Menü, Dialog, Tabelle, Baum, Mehrfenster nur Low-Level) | "App wie unter Windows" braucht die Standardsteuerungen in der 10-Zeilen-API | M |
-| 3 | **Echttest Windows/Touch/Handy** (P8/E6) | Alles Gebaute ist unter Wine/Emulator bewiesen, **nichts** auf echtem Windows — ohne das ist "Windows-App" eine Behauptung | S (Justin) |
+| 3 | **Echttest Windows/Touch/Handy** (P8/E6) | Alles Gebaute ist unter Wine/Emulator bewiesen, **nichts** auf echtem Windows — ohne das ist "Windows-App" eine Behauptung | S (the Boss) |
 | 4 | **Schrift: Fallback-Kette, Emoji, GPOS** (S6/E2/S4) | Jede mehrsprachige oder Chat-App zeigt sonst Kästchen / falsches Kerning | M–L |
 | 5 | **Windows-Look: Fluent-Preset + Segoe/Fluent-Icons + System-Akzent/Kontrast** (T2/T7/T3/A4) | Billigster Hebel für "sieht aus wie Win11" | S–M |
 | 6 | **OS-IME** (E3: Windows TSF/IMM, Linux ibus/fcitx) | Ohne das nicht für CJK-Nutzer; Totasten/Komposition auch Europa unklar | M |
@@ -191,7 +191,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
 | 9 | **Zustandsbindung, Closures, Hot Reload** (D1–D3) | Entwicklerproduktivität; ohne sie bleibt jede App Handarbeit | L |
 | 10 | **Desktop-GPU + Video + WebView/Glass** (H3/M4/M5) | Nötig für Spiele-Launcher, Hybrid-Apps, 4K | L |
 
-**Vorgeschlagene Reihenfolge:** 3 (parallel, kostet nur Justins Zeit) → 5 (sichtbarer Erfolg, S) → 2 (API-Lücke schließen) →
+**Vorgeschlagene Reihenfolge:** 3 (parallel, kostet nur the Boss's Zeit) → 5 (sichtbarer Erfolg, S) → 2 (API-Lücke schließen) →
 1 (Arena + Virtualisierung r102/r134) → 4 → 8 → 6 → 7 → 9 → 10.
 
 ---
@@ -208,7 +208,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
   Stabilitätsrisiko (ein Fehler dort = Kernel-Panik).
 * **Es gibt schon eine Alltags-Lückenliste:** `docs/DAILY-DRIVER.md` (02./03.10.). Diese Analyse prüft sie gegen den Code und ergänzt.
   Die Stufen dort (5 = ohne das kein Alltag) übernehme ich als Gegenprobe.
-* **Echte Hardware ist erst einmal gemessen:** Justins PC (AMD, NVIDIA GA106, Ultrawide) UEFI-Stick startet (`docs/BLECH-BEREIT.md`);
+* **Echte Hardware ist erst einmal gemessen:** the Boss's PC (AMD, NVIDIA GA106, Ultrawide) UEFI-Stick startet (`docs/BLECH-BEREIT.md`);
   der Dell 9020 zeigt Panik, kein DHCP, keine Maus (`DAILY-DRIVER` A4, r153/r182/r189/r206/r210). **Alles andere in diesem Teil ist QEMU/KVM.**
 
 ## 2.1 Hardware
@@ -221,7 +221,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
 | O4 | WLAN | **fehlt (Treiber)** — Protokollstapel (WPA, CCMP, Beacon) gegen simuliertes Gerät gemessen; kein Funkchip-Treiber; hängt an der Frage nach dem Chip | `lib/wlan/*`, `docs/WLAN-TREIBER.md`, r21/r118 | L je Chip | **Blocker für Laptop** |
 | O5 | Bluetooth | **fehlt** (grep `bluetooth|btusb` → nur Erwähnungen in `netdev.fi`/`s3dev.fi`) | r6 | L | Schön zu haben |
 | O6 | USB-Klassen | **teilweise**: xHCI + EHCI, Hub, Tastatur/Maus/HID, Massenspeicher; **fehlt:** UVC-Kamera (r7), USB-Audio, CDC/ECM/RNDIS (USB-Ethernet/Tethering), Drucker-Klasse (nur IPP über Netz). EHCI-Maus ohne xHCI: nein (r168) | `usb/usb.fi` (`DRV_KBD/MOUSE/MSC/HIDGEN/HUB`), `ehci.fi` | M je Klasse | Blocker nur Massenspeicher (da); Rest schön |
-| O7 | Audio | **teilweise**: Intel HDA (2602 Z.) + AC97, Mischer, MP3/WAV; **HDMI/DP-Ton: fehlt** ("digitale Knoten übersprungen"); USB-Audio fehlt | `drv/snd/hda.fi`, `docs/AUDIO.md:115,309` | M | Blocker für Ton über HDMI-Monitor (Justins PC hat NVIDIA-HDMI-Ton) |
+| O7 | Audio | **teilweise**: Intel HDA (2602 Z.) + AC97, Mischer, MP3/WAV; **HDMI/DP-Ton: fehlt** ("digitale Knoten übersprungen"); USB-Audio fehlt | `drv/snd/hda/hda.fi`, `docs/AUDIO.md:115,309` | M | Blocker für Ton über HDMI-Monitor (the Boss's PC hat NVIDIA-HDMI-Ton) |
 | O8 | Drucker | **teilweise**: IPP-Druck (K-008) ohne Treiberwelt; keine Oberfläche in Einstellungen | `drucke.fi`, `DAILY-DRIVER` C3/B9 | M | Schön |
 | O9 | Kamera | **fehlt** (UVC) | r7 | M–L | Schön (Blocker für Videocall) |
 | O10 | Tastatur-Layouts | **teilweise**: **nur `us` und `de`** (`LAYOUTS = 2`); H-001 schnelles Tippen vertauscht Tasten (r157) | `drv/hid/kbd.fi:43,87` | S je Layout | Blocker für Nicht-DE/US-Nutzer |
@@ -323,7 +323,7 @@ der Testwerkzeuge.** Am Dell wurde nichts geändert.
 
 | Rang | Punkt | Warum | Aufwand |
 |---|---|---|---|
-| B1 | **Echte Geräte stabil**: Dell-Panik (r206/r210), Netz/DHCP (r182/r189/r155), Maus (r153), Tastaturreihenfolge (r157) | Ein System, das auf dem einzigen echten Testgerät nicht netzt, ist kein Alltag | M (Fehlersuche, braucht Justin am Gerät) |
+| B1 | **Echte Geräte stabil**: Dell-Panik (r206/r210), Netz/DHCP (r182/r189/r155), Maus (r153), Tastaturreihenfolge (r157) | Ein System, das auf dem einzigen echten Testgerät nicht netzt, ist kein Alltag | M (Fehlersuche, braucht the Boss am Gerät) |
 | B2 | **WLAN-Treiber für den Laptop** (Chip erfragen, r21) | Ohne Funk kein Laptop | L |
 | B3 | **Browser** vollständiger (Certus: Video, Konformität) + **TLS 1.2** per Vendor-Sprung | Web ist 80 % des Alltags | L |
 | B4 | **Dateisysteme am Gerät**: exFAT, FAT-Kopiertempo (r208), Restore aus Backup (r60) | USB-Platten/Kamera/Rettung | M |
@@ -346,7 +346,7 @@ ld.so-Abdeckung für fremde Linux-Programme, Wayland für Firefox, `ntfs/ext4` s
 2. **Die Standardsteuerungen in `fui.app` freischalten und aufs Fluent-Verhalten bringen** (Checkbox/Toggle/Slider/Combobox/Menü mit Beschleunigern/Kontextmenü/Dialog/Tabelle/Baum) — erst wenn sie dieselben Hover-/Druck-/Fokus-Übergänge wie WinUI haben (120 ms ease-out, Fokusring, Kartenschatten), fühlt es sich richtig an.
 3. **Das Listen-/Knoten-Limit aufheben** (Arena + Virtualisierung r102/r134) und Tastatur/Mehrfachauswahl in Listen und Tabellen bauen, denn Explorer, Einstellungen, Store und Mail sind alle Listen — ohne sie bleibt die "App wie Windows" bei 24 Zeilen stehen.
 4. **Popups, Menüs, Tooltips und Toasts als eigene Fenster-Schichten** (nicht im Fenster abgeschnitten) plus Mica-/Acrylic-ähnlicher Hintergrund über den vorhandenen Glas-Effekt, Schatten für Fenster (offener Dell-Test) und die neue Leiste im Win11-Schnitt als Gegenstück.
-5. **Erst auf echten Geräten prüfen** (Dell/Justins PC für OrientOS, FLEI-ONE für Windows-Apps, Handy für Touch) und die Screenshots gegen echte Win11-Apps legen (Kontrast, Abstände, Schrift), bevor weiter polieren — heute ist fast alles nur in QEMU/Wine/Emulator belegt.
+5. **Erst auf echten Geräten prüfen** (Dell/the Boss's PC für OrientOS, FLEI-ONE für Windows-Apps, Handy für Touch) und die Screenshots gegen echte Win11-Apps legen (Kontrast, Abstände, Schrift), bevor weiter polieren — heute ist fast alles nur in QEMU/Wine/Emulator belegt.
 
 ---
 

@@ -48,18 +48,9 @@ B=${BENCH_KEEP:-$TMPD/b}
 mkdir -p "$B"
 
 build_kernel() { # srcroot out.mb
-    local src=$1 out=$2 w
-    w=$(mktemp -d "$TMPD/bk.XXXXXX")
-    ( cd "$src" || exit 1
-      for f in boot isr switch smp hv; do as --64 -o "$w/$f.o" "kernel/arch/x86_64/$f.s" 2>/dev/null || exit 1; done
-      FIRNLIB="$src/lib" "$ROOT/$FIRNC" kernel/kmain.fi -o "$w/k.o" >"$w/e" 2>&1 \
-          && FIRNLIB="$src/lib" "$ROOT/$FIRNC" kernel/uprog.fi -o "$w/u.o" >>"$w/e" 2>&1 || { head -8 "$w/e"; exit 1; }
-      ld -n -T kernel/kernel.ld --defsym=KERNEL_MAIN="_F0.kernel_main" --defsym=KERNEL_TRAP="_F0.trap__entry" \
-          --defsym=KERNEL_SYSCALL="_F0.sys__entry" --defsym=KERNEL_TASK_MAIN="_F0.tasks__main" \
-          --defsym=KERNEL_USER_START="_F0.proccopy__user_start" --defsym=KERNEL_AP_MAIN="_F0.smp__ap_main" \
-          --defsym=USER_MAIN="_F0.u_enter" -o "$w/k.elf" "$w/boot.o" "$w/isr.o" "$w/switch.o" "$w/smp.o" "$w/hv.o" \
-          "$w/k.o" "$w/u.o" 2>"$w/ld.err" || { head -5 "$w/ld.err"; exit 1; }
-      objcopy -O elf32-i386 "$w/k.elf" "$out" 2>/dev/null )
+    local src=$1 out=$2 log
+    log=$(mktemp "$TMPD/bk.XXXXXX")
+    bash "$src/tools/build-kernel.sh" "$out" --stufe 0 > "$log" 2>&1 || { tail -8 "$log"; return 1; }
 }
 
 echo "== 1. build: kernel + $(echo $PROGS | wc -w) programs =="
@@ -78,16 +69,13 @@ ok "built (kernel $(stat -c%s "$B/k0.mb") octets, bench $(stat -c%s "$B/bench.el
 
 # kernel without /proc/bench (counter-proof B)
 if [ ! -f "$B/kold.mb" ]; then
-    OLDREF=${BENCH_OLD_REF:-}
-    if [ -z "$OLDREF" ]; then
-        addc=$(git log --format=%H --max-count=1 --diff-filter=A -- kernel/user/bench.fi 2>/dev/null)
-        [ -n "$addc" ] && OLDREF=$(git rev-parse "$addc^" 2>/dev/null)
+    mkdir -p "$TMPD/old"
+    git archive "${BENCH_OLD_REF:-HEAD}" kernel lib tools editions firn.toolchain 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
+    if [ -z "${BENCH_OLD_REF:-}" ]; then
+        sed -i 's|var gb: \[u8; 6\] = "bench\\0"|var gb: [u8; 7] = "nobnch\\0"|' "$TMPD/old/kernel/fs/procfs/pfnode.fi"
+        grep -q nobnch "$TMPD/old/kernel/fs/procfs/pfnode.fi" || bad "could not strip /proc/bench from the old tree"
     fi
-    if [ -n "$OLDREF" ]; then
-        mkdir -p "$TMPD/old"
-        git archive "$OLDREF" kernel lib 2>/dev/null | tar -x -C "$TMPD/old" 2>/dev/null
-        build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
-    fi
+    build_kernel "$TMPD/old" "$B/kold.mb" >"$TMPD/old.err" 2>&1 || { bad "old kernel does not compile"; head -5 "$TMPD/old.err"; }
 fi
 
 # ---------------------------------------------------------------- image

@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+import drv.blk.ahci
+import block.blkguard
+import block.blkperf
+import block.blkstat
+import crypto.cryptbind
+import crypto.cryptstate
+import lib.kstate.ksfs
+import lib.kstate.kssec
+import lib.kstate
+import fs.mnt
+import block.mscbind
+import drv.blk.nvme
+import block.ramsrc
+import block.wlock
+import lib.modes.words_blk
+import block.blk.blkata
+import block.blk.blkcache
+import block.blk.blkdma
+import block.blk.blkflush
+import block.blk.blkserve
+import block.blk.blkshare
+import block.blk.blkstream
+import block.blk.blkwbio
+
+const S_SECTORS: u64 = 32
+
+const S_SEQ: u64 = 0x10000
+
+const S_SPAN_MASK: u64 = 0xFFFF
+
+fn read_stream(state: u64, lba: u64, dst: u64) -> bool {
+    return read_stream_span(state, lba, dst, S_SECTORS)
+}
+
+fn read_stream_span(state: u64, lba: u64, dst: u64, span: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = read_stream_held(state, lba, dst, span)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn read_stream_held(state: u64, lba: u64, dst: u64, span: u64) -> bool {
+    blkflush.lazy_touch(lba, span)
+    let dv: u64 = kstate.get(state, ksfs.DISK_DEV)
+    if cryptstate.active(state) || (dv != blkshare.DEV_ATA && dv != blkshare.DEV_ATA1 && dv != blkshare.DEV_AHCI && !blkata.is_usb(dv) && !(dv == blkshare.DEV_NVME && !kstate.mode_on(state, words_blk.M_NONVMEMANY))) || lba >= blkata.blocks(state) {
+        return read(state, lba, dst)
+    }
+    let abs: u64 = lba + kstate.get(state, ksfs.DISK_FIRST)
+    let hit: u64 = blkstream.stream_find(state, dv, abs)
+    if hit != blkshare.S_SLOTS {
+        blkata.copy(blkstream.sg(state, hit, blkshare.SL_DATA) + (abs - blkstream.sg(state, hit, blkshare.SL_LBA)) * blkshare.BLOCK_SIZE, dst)
+        blkstream.stream_touch(state, hit)
+        return true
+    }
+    blkstream.stream_grow(state)
+    let slot: u64 = blkstream.stream_victim(state, dv, abs)
+    if slot == blkshare.S_SLOTS {
+        return read(state, lba, dst)
+    }
+    let buf: u64 = blkstream.sg(state, slot, blkshare.SL_DATA)
+    var window: u64 = span & S_SPAN_MASK
+    if (span & S_SEQ) != 0 && dv == blkshare.DEV_AHCI && blkstream.stream_follows(state, slot, dv, abs) {
+        let grown: u64 = blkstream.sg(state, slot, blkshare.SL_N) * 2
+        if grown > window {
+            window = grown
+        }
+        if window > blkshare.S_SECTORS_SEQ {
+            window = blkshare.S_SECTORS_SEQ
+        }
+    }
+    blkdma.dma_up(state)
+    let dirty: bool = blkstream.cg(state, blkshare.W_DIRTY) != 0
+    if dirty && blkstream.cg(state, blkshare.W_DEPTH) != 0 {
+        return read(state, lba, dst)
+    }
+    let ende: u64 = kstate.get(state, ksfs.DISK_FIRST) + blkata.blocks(state)
+    var n: u64 = window
+    if ende > abs && ende - abs < n {
+        n = ende - abs
+    }
+    blkstream.ss(state, slot, blkshare.SL_VALID, 0)
+    blkperf.add(blkperf.K_STREAM_CMDS, 1)
+    blkperf.add(blkperf.K_STREAM_SECTORS, n)
+    if !blkserve.dev_read_run(state, dv, abs, n, buf) {
+        return read(state, lba, dst)
+    }
+    if dirty {
+        blkserve.wb_overlay(state, dv, abs, n, buf)
+    }
+    blkstream.ss(state, slot, blkshare.SL_LBA, abs)
+    blkstream.ss(state, slot, blkshare.SL_N, n)
+    blkstream.ss(state, slot, blkshare.SL_DEV, dv)
+    blkstream.ss(state, slot, blkshare.SL_VALID, 1)
+    blkstream.stream_touch(state, slot)
+    blkata.copy(buf, dst)
+    return true
+}
+
+fn nvme_read_cached(state: u64, lba: u64, dst: u64, ende: u64) -> bool {
+    if kstate.mode_on(state, words_blk.M_NONVMEMANY) {
+        return nvme.read_block(state, lba, dst)
+    }
+    return blkserve.ata_read_cached(state, lba, dst, blkshare.DEV_NVME, ende)
+}
+
+static mut stat_reads: u64 = 0
+
+fn reads() -> u64 {
+    return stat_reads
+}
+
+fn writes() -> u64 {
+    return blkshare.stat_writes
+}
+
+fn read_mounted(state: u64, m: u64, lba: u64, dst: u64) -> bool {
+    return read_on(state, mnt.dev(state, m), lba, dst)
+}
+
+fn read_on(state: u64, dev: u64, lba: u64, dst: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = read_on_held(state, dev, lba, dst)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn read_on_held(state: u64, dev: u64, lba: u64, dst: u64) -> bool {
+    blkflush.lazy_touch_abs(state, dev, lba, 1)
+    let ok: bool = read_on_body(state, dev, lba, dst)
+    if ok {
+        blkstat.note_read(dev, 1)
+    }
+    return ok
+}
+
+fn read_on_body(state: u64, dev: u64, lba: u64, dst: u64) -> bool {
+    if lba >= blkdma.blocks_on(state, dev) {
+        return false
+    }
+    stat_reads = stat_reads + 1
+    if blkcache.wb_serve(state, dev, lba, dst) {
+        return true
+    }
+    if dev == blkshare.DEV_ATA || dev == blkshare.DEV_ATA1 {
+        return blkserve.ata_read_cached(state, lba, dst, dev, blkdma.blocks_on(state, dev))
+    }
+    if dev == blkshare.DEV_NVME {
+        return nvme_read_cached(state, lba, dst, blkdma.blocks_on(state, dev))
+    }
+    if blkata.is_usb(dev) {
+        return mscbind.read_at(state, blkata.usb_slot(dev), lba, dst)
+    }
+    if dev == blkshare.DEV_AHCI {
+        return blkserve.ahci_read_cached(state, lba, dst, blkdma.blocks_on(state, dev))
+    }
+    if dev == blkshare.DEV_RAM && ramsrc.holds(state, lba) {
+        ramsrc.read_block(state, lba, dst)
+        return true
+    }
+    let base: u64 = kstate.get(state, ksfs.DISK)
+    if base == 0 {
+        if dev == blkshare.DEV_RAM {
+            return read_raw_body(state, lba, dst)
+        }
+        return false
+    }
+    blkata.copy(base + lba * blkshare.BLOCK_SIZE, dst)
+    return true
+}
+
+fn write_on(state: u64, dev: u64, lba: u64, src: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = write_on_held(state, dev, lba, src)
+    blkguard.leave(state, g)
+    return ok
+}
+
+fn write_on_held(state: u64, dev: u64, lba: u64, src: u64) -> bool {
+    blkflush.lazy_touch_abs(state, dev, lba, 1)
+    if !wlock.allowed(dev) {
+        return false
+    }
+    if lba >= blkdma.blocks_on(state, dev) {
+        return false
+    }
+    blkshare.stat_writes = blkshare.stat_writes + 1
+    let ok: bool = write_on_store(state, dev, lba, src)
+    if ok {
+        blkstat.note_write(dev, 1)
+    }
+    if ok {
+        blkcache.cache_put(state, dev, lba, src)
+    } else {
+        blkcache.cache_drop(state, dev, lba)
+    }
+    return ok
+}
+
+fn write_on_store(state: u64, dev: u64, lba: u64, src: u64) -> bool {
+    if blkwbio.wb_dev(dev, state) {
+        blkflush.wb_flush(state)
+    }
+    if dev == blkshare.DEV_ATA {
+        return blkstream.ata_write_twice(lba, src, false)
+    }
+    if dev == blkshare.DEV_ATA1 {
+        return blkstream.ata_write_twice(lba, src, true)
+    }
+    if dev == blkshare.DEV_NVME {
+        return nvme.write_block(state, lba, src)
+    }
+    if blkata.is_usb(dev) {
+        return mscbind.write_at(state, blkata.usb_slot(dev), lba, src)
+    }
+    if dev == blkshare.DEV_AHCI {
+        return ahci.write_block(state, lba, src)
+    }
+    let base: u64 = kstate.get(state, ksfs.DISK)
+    if base == 0 {
+        return false
+    }
+    blkata.copy(src, base + lba * blkshare.BLOCK_SIZE)
+    return true
+}
+
+// ------------------------------------------------------- the interface
+
+// ================================================ RUNDE KRYPTO (K-019)
+fn read_crypt(state: u64, lba: u64, dst: u64) -> bool {
+    let buf: u64 = state + kssec.CRY_BUF
+    if !read_raw(state, lba, buf) {
+        return false
+    }
+    return cryptbind.decrypt_sector(state, lba, buf, dst)
+}
+
+fn write_crypt(state: u64, lba: u64, src: u64) -> bool {
+    let buf: u64 = state + kssec.CRY_BUF
+    if !cryptbind.encrypt_sector(state, lba, src, buf) {
+        return false
+    }
+    return blkflush.write_raw(state, lba, buf)
+}
+
+fn read(state: u64, lba: u64, dst: u64) -> bool {
+    if cryptstate.active(state) {
+        return read_crypt(state, lba, dst)
+    }
+    return read_raw(state, lba, dst)
+}
+
+fn read_raw(state: u64, lba: u64, dst: u64) -> bool {
+    let g: u64 = blkguard.enter(state)
+    if g == blkguard.G_REFUSE {
+        return false
+    }
+    let ok: bool = read_raw_held(state, lba, dst)
+    blkguard.leave(state, g)
+    return ok
+}
+
+const READ_ATTEMPTS: u64 = 8
+
+const READ_RETRY_PAUSE_US: u64 = 2000000
+
+fn read_retryable(state: u64, lba: u64) -> bool {
+    return lba < blkata.blocks(state) && kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_AHCI && ahci.alive(state)
+}
+
+fn read_raw_held(state: u64, lba: u64, dst: u64) -> bool {
+    blkflush.lazy_touch(lba, 1)
+    var ok: bool = read_raw_body(state, lba, dst)
+    var attempt: u64 = 1
+    while !ok && attempt < READ_ATTEMPTS && read_retryable(state, lba) {
+        ahci.pause(state, READ_RETRY_PAUSE_US)
+        ok = read_raw_body(state, lba, dst)
+        attempt = attempt + 1
+    }
+    if ok {
+        blkstat.note_read(kstate.get(state, ksfs.DISK_DEV), 1)
+    }
+    return ok
+}
+
+fn read_raw_body(state: u64, lba: u64, dst: u64) -> bool {
+    if lba >= blkata.blocks(state) {
+        return false
+    }
+    let abs: u64 = lba + kstate.get(state, ksfs.DISK_FIRST)
+    let dv: u64 = kstate.get(state, ksfs.DISK_DEV)
+    if blkcache.wb_serve(state, dv, abs, dst) {
+        return true
+    }
+    if dv == blkshare.DEV_ATA || dv == blkshare.DEV_ATA1 || blkata.is_usb(dv) {
+        return blkserve.ata_read_cached(state, abs, dst, dv,
+            kstate.get(state, ksfs.DISK_FIRST) + blkata.blocks(state))
+    }
+    if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_NVME {
+        return nvme_read_cached(state, abs, dst,
+            kstate.get(state, ksfs.DISK_FIRST) + blkata.blocks(state))
+    }
+    if kstate.get(state, ksfs.DISK_DEV) == blkshare.DEV_AHCI {
+        return blkserve.ahci_read_cached(state, abs, dst,
+            kstate.get(state, ksfs.DISK_FIRST) + blkata.blocks(state))
+    }
+    let base: u64 = kstate.get(state, ksfs.DISK)
+    if base == 0 {
+        return false
+    }
+    blkata.copy(base + abs * blkshare.BLOCK_SIZE, dst)
+    return true
+}
+
+fn write(state: u64, lba: u64, src: u64) -> bool {
+    if cryptstate.active(state) {
+        return write_crypt(state, lba, src)
+    }
+    return blkflush.write_raw(state, lba, src)
+}
+
+fn wb_free_span(state: u64, dev: u64, abs: u64, want: u64) -> u64 {
+    let first_slot: u64 = abs & (blkstream.wb_slots(state) - 1)
+    var cap: u64 = blkstream.wb_slots(state) - first_slot
+    if cap > want {
+        cap = want
+    }
+    var k: u64 = 0
+    while k < cap {
+        let m: u64 = blkstream.wb_meta(state, first_slot + k)
+        if m != 0 && blkstream.wb_plain(m) != blkstream.wb_key(dev, abs + k) {
+            return k
+        }
+        k = k + 1
+    }
+    return k
+}

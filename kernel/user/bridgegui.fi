@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import std.rt
+import ulib
+import lineout
+import fuiscene
+import msg
+import bridgegui.bgmodel
+import bridgegui.bgview
+
+export { u_start }
+
+const WIN_X: u64 = 200
+const WIN_Y: u64 = 140
+const WIN_W: u64 = 480
+const WIN_H: u64 = 460
+const POLL_MS: u64 = 1000
+
+static mut t_title: [u8; 13] = "bridge.title\0"
+static mut t_app: [u8; 8] = "jarvisd\0"
+
+fn say(p: u64) {
+    lineout.add_text(p)
+}
+
+fn say_state() {
+    var s_head: [u8; 18] = "bridgegui: state \0"
+    var s_online: [u8; 8] = "online=\0"
+    var s_paused: [u8; 9] = " paused=\0"
+    var s_pair: [u8; 7] = " pair=\0"
+    var s_server: [u8; 9] = " server=\0"
+    say((&s_head[0]) as u64)
+    say((&s_online[0]) as u64)
+    lineout.add_unum(bool_num(bgmodel.is_online()))
+    say((&s_paused[0]) as u64)
+    lineout.add_unum(bool_num(bgmodel.is_paused()))
+    say((&s_pair[0]) as u64)
+    lineout.add_unum(bgmodel.pair_mode())
+    say((&s_server[0]) as u64)
+    say(bgmodel.server())
+    lineout.end_line()
+}
+
+fn bool_num(v: bool) -> u64 {
+    if v {
+        return 1
+    }
+    return 0
+}
+
+fn say_rights() {
+    var s_head: [u8; 19] = "bridgegui: rights \0"
+    var i: u64 = 0
+    say((&s_head[0]) as u64)
+    while i < bgmodel.RIGHTS {
+        lineout.add_unum(bool_num(bgmodel.right_allowed(i)))
+        i = i + 1
+    }
+    lineout.end_line()
+}
+
+fn say_last() {
+    var s_head: [u8; 17] = "bridgegui: last \0"
+    say((&s_head[0]) as u64)
+    say(bgmodel.last_line())
+    lineout.end_line()
+}
+
+fn say_sent(ok: bool, verb: u64) {
+    var s_sent: [u8; 17] = "bridgegui: sent \0"
+    var s_fail: [u8; 17] = "bridgegui: fail \0"
+    if ok {
+        say((&s_sent[0]) as u64)
+    } else {
+        say((&s_fail[0]) as u64)
+    }
+    say(verb)
+    lineout.end_line()
+}
+
+fn do_status() -> u64 {
+    bgmodel.refresh()
+    say_state()
+    say_rights()
+    say_last()
+    return 0
+}
+
+fn do_send(verb: str) {
+    say_sent(bgmodel.send(verb.p as u64, verb.n), verb.p as u64)
+}
+
+fn do_send_arg(verb: u64) -> u64 {
+    let ok: bool = bgmodel.send(verb, rt.c_length(verb))
+    say_sent(ok, verb)
+    if ok {
+        return 0
+    }
+    return 1
+}
+
+fn on_key(key: u64) {
+    if key == bgview.K_DISCONNECT {
+        do_send("disconnect")
+    } else if key == bgview.K_TOGGLE {
+        if bgmodel.is_paused() {
+            do_send("on")
+        } else {
+            do_send("off")
+        }
+    } else if key == bgview.K_REPAIR {
+        fuiscene.dialog_open(bgview.repair_title(), bgview.repair_text(), bgview.repair_ok(), bgview.repair_cancel())
+    } else if key == fuiscene.KEY_DIALOG {
+        if fuiscene.dialog_result() == 1 {
+            do_send("repair")
+        }
+    }
+}
+
+fn do_gui() -> u64 {
+    var s_bad: [u8; 22] = "bridgegui: no surface\0"
+    var s_go: [u8; 17] = "bridgegui: ready\0"
+    var s_nm: [u8; 10] = "bridgegui\0"
+    let _mi: u64 = msg.init()
+    bgmodel.refresh()
+    if !fuiscene.open(WIN_X, WIN_Y, WIN_W, WIN_H, msg.get((&t_title[0]) as u64), bgview.build) {
+        say((&s_bad[0]) as u64)
+        lineout.end_line()
+        return 1
+    }
+    fuiscene.set_app((&t_app[0]) as u64)
+    var seen: u64 = bgmodel.signature()
+    var polled: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_UPTIME, 0, 0)
+    var first: bool = true
+    while fuiscene.alive() {
+        let key: u64 = fuiscene.pump()
+        if first {
+            first = false
+            fuiscene.say_rects((&s_nm[0]) as u64)
+            say_state()
+            say((&s_go[0]) as u64)
+            lineout.end_line()
+        }
+        if key != 0 {
+            on_key(key)
+        }
+        let now: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_UPTIME, 0, 0)
+        if now - polled >= POLL_MS {
+            polled = now
+            bgmodel.refresh()
+            if bgmodel.signature() != seen {
+                seen = bgmodel.signature()
+                fuiscene.refresh()
+                say_state()
+            }
+        }
+    }
+    return 0
+}
+
+fn u_start(args: u64) -> u64 {
+    var a_status: [u8; 7] = "status\0"
+    var a_send: [u8; 5] = "send\0"
+    var s_use: [u8; 58] = "usage: bridgegui [status | send off|on|disconnect|repair]\0"
+    let argc: u64 = ulib.arg_count(args)
+    if argc >= 2 {
+        let c: u64 = ulib.arg_at(args, 1)
+        if ulib.streq(c, (&a_status[0]) as u64) {
+            return do_status()
+        }
+        if ulib.streq(c, (&a_send[0]) as u64) && argc >= 3 {
+            return do_send_arg(ulib.arg_at(args, 2))
+        }
+        say((&s_use[0]) as u64)
+        lineout.end_line()
+        return 2
+    }
+    return do_gui()
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}

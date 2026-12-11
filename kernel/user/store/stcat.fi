@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import libc.ascii
+import msg
+import fui.pagegrid
+import store.registry
+import storecat2
+import storegeom
+import storetabs
+import store.sysclass
+import libc.text
+import ulib
+import store.stbase
+
+static mut T_SIZE_B: [u8; 3] = " B\0"
+
+static mut T_SIZE_K: [u8; 4] = " kB\0"
+
+static mut T_SIZE_M: [u8; 4] = " MB\0"
+
+static mut T_DASH: [u8; 4] = "–\0"
+
+static mut T_GENERIC: [u8; 14] = "store.generic\0"
+
+static mut b_disp: [u8; 64] = [0 as u8; 64]
+
+static mut META: [u8; 157] = "certus|0|\neditor|0|\nexplorer|0|\nnedit|0|\npdfview|2|\nsettings|0|\ntaskmgr|0|\nterminal|0|\ntrashbin|0|\nwidgets|0|\nhallo|0|\ngruss|0|\ncalc|0|\npaint|0|\nstorage|0|\n\0"
+
+static mut P_THEME: [u8; 6] = "theme\0"
+
+static mut P_FONT: [u8; 5] = "font\0"
+
+static mut P_MEDIA: [u8; 6] = "media\0"
+
+static mut s_names: [u8; 3072] = [0 as u8; 3072]
+
+static mut s_status: [u8; 160] = [0 as u8; 160]
+
+static mut s_n_inst: u64 = 0
+
+static mut b_dsc: [u8; 128] = [0 as u8; 128]
+
+static mut sb_buf: u64 = 0
+
+static mut sb_at: u64 = 0
+
+static mut sb_cap: u64 = 0
+
+fn sb_begin(buf: u64, cap: u64) {
+    sb_buf = buf
+    sb_at = 0
+    sb_cap = cap
+    __mmio_write8(buf as *mut u8, 0 as u8)
+}
+
+fn sb_c(c: u64) {
+    if sb_at + 1 < sb_cap {
+        __mmio_write8((sb_buf + sb_at) as *mut u8, c as u8)
+        sb_at = sb_at + 1
+        __mmio_write8((sb_buf + sb_at) as *mut u8, 0 as u8)
+    }
+}
+
+fn sb_s(p: u64) {
+    var i: u64 = 0
+    while (*((p + i) as *mut u8)) != 0 as u8 {
+        sb_c((*((p + i) as *mut u8)) as u64)
+        i = i + 1
+    }
+}
+
+fn sb_n(v: u64) {
+    var z: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
+    var i: u64 = 0
+    while i < n {
+        sb_c(z[i as usize] as u64)
+        i = i + 1
+    }
+}
+
+fn sb_size(bytes: u64) {
+    if bytes == 0 {
+        sb_s((&T_DASH[0 as usize]) as u64)
+    } else if bytes >= 1048576 {
+        sb_n(bytes / 1048576)
+        sb_s((&T_SIZE_M[0 as usize]) as u64)
+    } else if bytes >= 1024 {
+        sb_n(bytes / 1024)
+        sb_s((&T_SIZE_K[0 as usize]) as u64)
+    } else {
+        sb_n(bytes)
+        sb_s((&T_SIZE_B[0 as usize]) as u64)
+    }
+}
+
+fn put(buf: u64, at: u64, c: u64) -> u64 {
+    __mmio_write8((buf + at) as *mut u8, c as u8)
+    return at + 1
+}
+
+fn puts(buf: u64, at: u64, p: u64) -> u64 {
+    var i: u64 = 0
+    var a: u64 = at
+    while (*((p + i) as *mut u8)) != 0 as u8 {
+        a = put(buf, a, (*((p + i) as *mut u8)) as u64)
+        i = i + 1
+    }
+    return a
+}
+
+fn putn(buf: u64, at: u64, v: u64) -> u64 {
+    var z: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
+    var a: u64 = at
+    var i: u64 = 0
+    while i < n {
+        a = put(buf, a, z[i as usize] as u64)
+        i = i + 1
+    }
+    return a
+}
+
+fn set_status(a: u64, b: u64) {
+    let st: u64 = (&s_status[0 as usize]) as u64
+    var at: u64 = 0
+    if a != 0 {
+        at = puts(st, at, a)
+    }
+    if b != 0 {
+        at = puts(st, at, b)
+    }
+    put(st, at, 0)
+}
+
+fn name_at(i: u64) -> u64 {
+    return (&s_names[0 as usize]) as u64 + i * stbase.NAMEW
+}
+
+fn sb_dot_size(i: u64) {
+    if bytes_at(i) == 0 {
+        return
+    }
+    sb_s((&stbase.T_DOT[0 as usize]) as u64)
+    sb_size(bytes_at(i))
+}
+
+fn ver_at(i: u64) -> u64 {
+    return name_at(i) + 24
+}
+
+fn bytes_at(i: u64) -> u64 {
+    var sz: u64 = 0
+    var k: u64 = name_at(i) + 36
+    while (*(k as *mut u8)) >= 48 as u8 && (*(k as *mut u8)) <= 57 as u8 {
+        sz = sz * 10 + ((*(k as *mut u8)) as u64 - 48)
+        k = k + 1
+    }
+    return sz
+}
+
+fn starts(s: u64, pre: u64) -> bool {
+    var i: u64 = 0
+    while (*((pre + i) as *mut u8)) != 0 as u8 {
+        if ascii.lower((*((s + i) as *mut u8)) as u64) != ascii.lower((*((pre + i) as *mut u8)) as u64) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn contains(hay: u64, needle: u64) -> bool {
+    if (*(needle as *mut u8)) == 0 as u8 {
+        return true
+    }
+    var i: u64 = 0
+    while (*((hay + i) as *mut u8)) != 0 as u8 {
+        if starts(hay + i, needle) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn meta_line(name: u64) -> u64 {
+    let m: u64 = (&META[0 as usize]) as u64
+    var at: u64 = 0
+    while (*((m + at) as *mut u8)) != 0 as u8 {
+        var i: u64 = 0
+        var same: bool = true
+        while (*((name + i) as *mut u8)) != 0 as u8 {
+            if (*((m + at + i) as *mut u8)) != (*((name + i) as *mut u8)) {
+                same = false
+            }
+            i = i + 1
+        }
+        if same && (*((m + at + i) as *mut u8)) == 124 as u8 {
+            return m + at
+        }
+        while (*((m + at) as *mut u8)) != 10 as u8 && (*((m + at) as *mut u8)) != 0 as u8 {
+            at = at + 1
+        }
+        if (*((m + at) as *mut u8)) == 10 as u8 {
+            at = at + 1
+        }
+    }
+    return 0
+}
+
+fn class_of(i: u64) -> u64 {
+    let nm: u64 = name_at(i)
+    let ln: u64 = meta_line(nm)
+    if ln != 0 {
+        var j: u64 = 0
+        while (*((ln + j) as *mut u8)) != 124 as u8 {
+            j = j + 1
+        }
+        return (*((ln + j + 1) as *mut u8)) as u64 - 48
+    }
+    if starts(nm, (&P_THEME[0 as usize]) as u64) {
+        return 1
+    }
+    if starts(nm, (&P_FONT[0 as usize]) as u64) || starts(nm, (&P_MEDIA[0 as usize]) as u64) {
+        return 2
+    }
+    return 0
+}
+
+fn app_text(i: u64, pre: u64, out: u64, cap: u64) -> bool {
+    var k: [u8; 64] = [0 as u8; 64]
+    ulib.strcpy((&k[0 as usize]) as u64, pre)
+    ulib.strcat((&k[0 as usize]) as u64, name_at(i))
+    let v: u64 = msg.get((&k[0 as usize]) as u64)
+    if v == (&k[0 as usize]) as u64 || (*(v as *mut u8)) == 0 as u8 {
+        return false
+    }
+    ulib.strncpy(out, v, cap)
+    return true
+}
+
+fn desc_of(i: u64) -> u64 {
+    let d: u64 = (&b_dsc[0 as usize]) as u64
+    var pre: [u8; 11] = "store.app.\0"
+    if !app_text(i, (&pre[0 as usize]) as u64, d, 127) {
+        let c: u64 = catalog_of(i)
+        if (stbase.s_state[i as usize] == stbase.ST_UNLISTED as u8 || stbase.s_system[i as usize] != 0 as u8) && c != storecat2.NONE {
+            ulib.strncpy(d, storecat2.level_text(storecat2.list_level(c)), 127)
+        } else {
+            ulib.strncpy(d, msg.get((&T_GENERIC[0 as usize]) as u64), 127)
+        }
+    }
+    return d
+}
+
+fn title_of(i: u64) -> u64 {
+    let d: u64 = (&b_disp[0 as usize]) as u64
+    var pre: [u8; 12] = "store.name.\0"
+    if app_text(i, (&pre[0 as usize]) as u64, d, 63) {
+        return d
+    }
+    let cat: u64 = catalog_of(i)
+    if cat != storecat2.NONE {
+        ulib.strncpy(d, storecat2.list_name(cat), 63)
+        return d
+    }
+    ulib.strncpy(d, name_at(i), 63)
+    let c: u64 = (*(d as *mut u8)) as u64
+    if c >= 97 && c <= 122 {
+        *(d as *mut u8) = (c - 32) as u8
+    }
+    return d
+}
+
+fn catalog_of(i: u64) -> u64 {
+    return storecat2.list_find(name_at(i))
+}
+
+fn item_works(i: u64) -> bool {
+    let c: u64 = catalog_of(i)
+    return c != storecat2.NONE && storecat2.list_level(c) == storecat2.LEVEL_WORKS
+}
+
+fn is_installed(i: u64) -> bool {
+    let st: u64 = stbase.s_state[i as usize] as u64
+    return st == 1 || st == 2
+}
+
+fn query_match(i: u64, q: u64) -> bool {
+    if contains(name_at(i), q) || contains(title_of(i), q) {
+        return true
+    }
+    return contains(desc_of(i), q)
+}
+
+fn scope_match(i: u64) -> bool {
+    let st: u64 = stbase.s_state[i as usize] as u64
+    if stbase.s_cat == 4 {
+        return st == 2
+    }
+    if stbase.s_cat == 5 {
+        return st != 0 && st != stbase.ST_UNLISTED
+    }
+    return true
+}
+
+fn is_system_item(i: u64) -> bool {
+    return stbase.s_system[i as usize] != 0 as u8 || sysclass.is_system(name_at(i)) || storetabs.tab_of(i) == registry.TAB_SYSTEM
+}
+
+fn search_scope_ok(i: u64) -> bool {
+    if stbase.s_cat == stbase.CAT_SYSTEM || stbase.s_cat == 4 {
+        return true
+    }
+    return !is_system_item(i)
+}
+
+fn tier_of(i: u64) -> u64 {
+    let q: u64 = (&stbase.s_q[0 as usize]) as u64
+    if (*(q as *mut u8)) != 0 as u8 {
+        if starts(name_at(i), q) || starts(title_of(i), q) {
+            return 0
+        }
+        if sysclass.is_featured(name_at(i)) {
+            return 1
+        }
+        return 2
+    }
+    if sysclass.is_featured(name_at(i)) {
+        return 0
+    }
+    if class_of(i) != 0 {
+        return 3
+    }
+    return 1
+}
+
+fn per_page() -> u64 {
+    if stbase.s_cat == 4 {
+        return storegeom.per_page_up()
+    }
+    return storegeom.per_page()
+}
+
+fn pages() -> u64 {
+    return pagegrid.grid_pages(stbase.s_vis_n, per_page())
+}
+
+fn count_classes() {
+    stbase.s_n_upd = 0
+    s_n_inst = 0
+    stbase.s_n_cls[0 as usize] = 0
+    stbase.s_n_cls[1 as usize] = 0
+    stbase.s_n_cls[2 as usize] = 0
+    var i: u64 = 0
+    while i < stbase.s_count {
+        let st: u64 = stbase.s_state[i as usize] as u64
+        if st == 2 {
+            stbase.s_n_upd = stbase.s_n_upd + 1
+        }
+        if st == 1 || st == 2 {
+            s_n_inst = s_n_inst + 1
+        }
+        let c: u64 = class_of(i)
+        stbase.s_n_cls[c as usize] = stbase.s_n_cls[c as usize] + 1
+        i = i + 1
+    }
+}
+
+fn kv(lp: u64, key: u64, out: u64, max: u64) -> bool {
+    let kl: u64 = text.length(key)
+    var i: u64 = 0
+    while i < kl {
+        if (*((lp + i) as *mut u8)) != (*((key + i) as *mut u8)) {
+            return false
+        }
+        i = i + 1
+    }
+    var o: u64 = 0
+    while (*((lp + kl + o) as *mut u8)) != 0 as u8 && o + 1 < max {
+        __mmio_write8((out + o) as *mut u8, *((lp + kl + o) as *mut u8))
+        o = o + 1
+    }
+    __mmio_write8((out + o) as *mut u8, 0 as u8)
+    return true
+}
+
+fn parse_num(p: u64) -> u64 {
+    var v: u64 = 0
+    var k: u64 = p
+    while (*(k as *mut u8)) >= 48 as u8 && (*(k as *mut u8)) <= 57 as u8 {
+        v = v * 10 + ((*(k as *mut u8)) as u64 - 48)
+        k = k + 1
+    }
+    return v
+}

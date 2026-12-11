@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Contact detection on an IPTS signal grid (0 = no touch .. 255 = full touch, see iptsheat), integer only.
+// Same idea as the basic blob detector of linux-surface/iptsd (neutral value, activation/deactivation
+// threshold) plus a split of touching fingers: every local maximum seeds a region (steepest ascent),
+// regions whose saddle is shallow are merged back, so one fat finger stays one contact while two
+// fingers side by side stay two. All memory comes from the caller (work area), nothing is allocated.
+//
+//   1. neutral  = most common signal value (the idle level, histogram mode)
+//   2. cells >= neutral + DEACTIVATION belong to a contact, a region needs a peak >= neutral + ACTIVATION
+//   3. regions with a saddle shallower than MERGE_DEPTH below the lower peak are merged
+//   4. contact = merged region: weighted centroid (1/256 cell), area, span, peak, palm flag
+
+import thc.thcmem
+import ipts.iptsheat
+
+export {
+    WORK_BYTES, WORK_PAGES, MAX_CANDIDATES, ACTIVATION, DEACTIVATION, MERGE_DEPTH, MIN_AREA, PALM_AREA, PALM_SPAN,
+    sig_ptr, detect, neutral_value, cand_x, cand_y, cand_area, cand_span, cand_peak, cand_palm
+}
+
+const ACTIVATION: u64 = 24
+const DEACTIVATION: u64 = 20
+const MERGE_DEPTH: u64 = 20
+// A single hot cell is noise; a fingertip covers a handful of cells.
+const MIN_AREA: u64 = 2
+// A contact covering this many cells, or this many cells across, is a palm or a forearm, not a finger.
+const PALM_AREA: u64 = 36
+const PALM_SPAN: u64 = 8
+
+const MAX_PEAKS: u64 = 32
+const MAX_CANDIDATES: u64 = 16
+const NO_LABEL: u64 = 0xFF
+const FIXED_ONE: u64 = 256
+
+// Work area: signal grid, region label per cell, ascent link per cell (u16), histogram (256 x u16).
+const WORK_SIG: u64 = 0
+const WORK_LAB: u64 = iptsheat.MAX_CELLS
+const WORK_UP: u64 = 2 * iptsheat.MAX_CELLS
+const WORK_HIST: u64 = 4 * iptsheat.MAX_CELLS
+const WORK_BYTES: u64 = 4 * iptsheat.MAX_CELLS + 512
+const WORK_PAGES: u64 = 7
+
+static mut n_peaks: u64 = 0
+static mut pk_cell: [u64; 32] = [0; 32]
+static mut saddle: [u64; 1024] = [0; 1024]
+static mut parent: [u64; 32] = [0; 32]
+static mut group_peak: [u64; 32] = [0; 32]
+static mut g_area: [u64; 32] = [0; 32]
+static mut g_sw: [u64; 32] = [0; 32]
+static mut g_swx: [u64; 32] = [0; 32]
+static mut g_swy: [u64; 32] = [0; 32]
+static mut g_min_c: [u64; 32] = [0; 32]
+static mut g_max_c: [u64; 32] = [0; 32]
+static mut g_min_r: [u64; 32] = [0; 32]
+static mut g_max_r: [u64; 32] = [0; 32]
+static mut cd_n: u64 = 0
+static mut cd_x: [u64; 16] = [0; 16]
+static mut cd_y: [u64; 16] = [0; 16]
+static mut cd_area: [u64; 16] = [0; 16]
+static mut cd_span: [u64; 16] = [0; 16]
+static mut cd_peak: [u64; 16] = [0; 16]
+static mut cd_palm: [u64; 16] = [0; 16]
+static mut last_neutral: u64 = 0
+
+fn sig_ptr(work: u64) -> u64 { return work + WORK_SIG }
+fn neutral_value() -> u64 { return last_neutral }
+fn cand_x(i: u64) -> u64 { return cd_x[i as usize] }
+fn cand_y(i: u64) -> u64 { return cd_y[i as usize] }
+fn cand_area(i: u64) -> u64 { return cd_area[i as usize] }
+fn cand_span(i: u64) -> u64 { return cd_span[i as usize] }
+fn cand_peak(i: u64) -> u64 { return cd_peak[i as usize] }
+fn cand_palm(i: u64) -> u64 { return cd_palm[i as usize] }
+
+// Idle level of the panel: the most common value, lowest value on a tie (deterministic).
+fn histogram_mode(sig: u64, cells: u64, hist: u64) -> u64 {
+    var i: u64 = 0
+    while i < 256 {
+        thcmem.st16(hist, i * 2, 0)
+        i = i + 1
+    }
+    i = 0
+    while i < cells {
+        let v: u64 = thcmem.ld8(sig, i)
+        thcmem.st16(hist, v * 2, thcmem.ld16(hist, v * 2) + 1)
+        i = i + 1
+    }
+    var best: u64 = 0
+    var best_n: u64 = 0
+    i = 0
+    while i < 256 {
+        let n: u64 = thcmem.ld16(hist, i * 2)
+        if n > best_n {
+            best_n = n
+            best = i
+        }
+        i = i + 1
+    }
+    return best
+}
+
+// Total order of the cells: higher value first, lower index first on a tie, so a plateau has one maximum.
+fn outranks(vn: u64, n: u64, v: u64, c: u64) -> bool {
+    return vn > v || (vn == v && n < c)
+}
+
+// The highest cell among c and its eight neighbours; c itself when it is a local maximum.
+fn ascent(sig: u64, rows: u64, cols: u64, c: u64) -> u64 {
+    let row: u64 = c / cols
+    let col: u64 = c % cols
+    var best: u64 = c
+    var best_v: u64 = thcmem.ld8(sig, c)
+    var dr: u64 = 0
+    while dr < 3 {
+        var dc: u64 = 0
+        while dc < 3 {
+            // rr/cc are the neighbour row/column plus one, so the grid bounds check never underflows.
+            let rr: u64 = row + dr
+            let cc: u64 = col + dc
+            if rr >= 1 && rr <= rows && cc >= 1 && cc <= cols && !(dr == 1 && dc == 1) {
+                let n: u64 = (rr - 1) * cols + (cc - 1)
+                let vn: u64 = thcmem.ld8(sig, n)
+                if outranks(vn, n, best_v, best) {
+                    best = n
+                    best_v = vn
+                }
+            }
+            dc = dc + 1
+        }
+        dr = dr + 1
+    }
+    return best
+}
+
+// Pass 1: link every contact cell to its higher neighbour; local maxima above the activation level
+// become regions (label = peak number), everything else starts unlabelled.
+fn link_cells(work: u64, rows: u64, cols: u64, deact: u64, act: u64) {
+    let cells: u64 = rows * cols
+    var c: u64 = 0
+    n_peaks = 0
+    while c < cells {
+        thcmem.st8(work + WORK_LAB, c, NO_LABEL)
+        let v: u64 = thcmem.ld8(work + WORK_SIG, c)
+        if v >= deact {
+            let up: u64 = ascent(work + WORK_SIG, rows, cols, c)
+            thcmem.st16(work + WORK_UP, c * 2, up)
+            if up == c && v >= act && n_peaks < MAX_PEAKS {
+                thcmem.st8(work + WORK_LAB, c, n_peaks)
+                pk_cell[n_peaks as usize] = c
+                n_peaks = n_peaks + 1
+            }
+        }
+        c = c + 1
+    }
+}
+
+fn root_of(work: u64, c: u64) -> u64 {
+    var x: u64 = c
+    var guard: u64 = 0
+    while thcmem.ld16(work + WORK_UP, x * 2) != x && guard < iptsheat.MAX_CELLS {
+        x = thcmem.ld16(work + WORK_UP, x * 2)
+        guard = guard + 1
+    }
+    return x
+}
+
+// Pass 2: every non-maximum contact cell takes the label of the maximum its ascent ends in.
+fn label_cells(work: u64, cells: u64, deact: u64) {
+    var c: u64 = 0
+    while c < cells {
+        let up: u64 = thcmem.ld16(work + WORK_UP, c * 2)
+        if thcmem.ld8(work + WORK_SIG, c) >= deact && up != c {
+            thcmem.st8(work + WORK_LAB, c, thcmem.ld8(work + WORK_LAB, root_of(work, c)))
+        }
+        c = c + 1
+    }
+}
+
+// The saddle between two regions is the highest "lower of two touching cells" over their border.
+fn note_saddle(work: u64, a: u64, b: u64) {
+    let la: u64 = thcmem.ld8(work + WORK_LAB, a)
+    let lb: u64 = thcmem.ld8(work + WORK_LAB, b)
+    if la == NO_LABEL || lb == NO_LABEL || la == lb {
+        return
+    }
+    var s: u64 = thcmem.ld8(work + WORK_SIG, a)
+    let sb: u64 = thcmem.ld8(work + WORK_SIG, b)
+    if sb < s {
+        s = sb
+    }
+    if s > saddle[(la * MAX_PEAKS + lb) as usize] {
+        saddle[(la * MAX_PEAKS + lb) as usize] = s
+        saddle[(lb * MAX_PEAKS + la) as usize] = s
+    }
+}
+
+fn find_saddles(work: u64, rows: u64, cols: u64) {
+    var a: u64 = 0
+    while a < n_peaks {
+        var b: u64 = 0
+        while b < n_peaks {
+            saddle[(a * MAX_PEAKS + b) as usize] = 0
+            b = b + 1
+        }
+        a = a + 1
+    }
+    var c: u64 = 0
+    while c < rows * cols {
+        let row: u64 = c / cols
+        let col: u64 = c % cols
+        if col + 1 < cols {
+            note_saddle(work, c, c + 1)
+        }
+        if row + 1 < rows {
+            note_saddle(work, c, c + cols)
+            if col > 0 {
+                note_saddle(work, c, c + cols - 1)
+            }
+            if col + 1 < cols {
+                note_saddle(work, c, c + cols + 1)
+            }
+        }
+        c = c + 1
+    }
+}
+
+fn find(a: u64) -> u64 {
+    var x: u64 = a
+    while parent[x as usize] != x {
+        x = parent[x as usize]
+    }
+    return x
+}
+
+// Joins regions a and b when the saddle between them is within MERGE_DEPTH of the lower peak; the
+// region with the higher peak (lower index on a tie) becomes the root. True when something merged.
+fn try_merge(a: u64, b: u64) -> bool {
+    let s: u64 = saddle[(a * MAX_PEAKS + b) as usize]
+    let ra: u64 = find(a)
+    let rb: u64 = find(b)
+    if s == 0 || ra == rb {
+        return false
+    }
+    let pa: u64 = group_peak[ra as usize]
+    let pb: u64 = group_peak[rb as usize]
+    var low: u64 = pa
+    if pb < pa {
+        low = pb
+    }
+    if low > s + MERGE_DEPTH {
+        return false
+    }
+    var winner: u64 = ra
+    var loser: u64 = rb
+    if pb > pa || (pb == pa && rb < ra) {
+        winner = rb
+        loser = ra
+    }
+    parent[loser as usize] = winner
+    if group_peak[loser as usize] > group_peak[winner as usize] {
+        group_peak[winner as usize] = group_peak[loser as usize]
+    }
+    return true
+}
+
+fn merge_regions(work: u64) {
+    var i: u64 = 0
+    while i < n_peaks {
+        parent[i as usize] = i
+        group_peak[i as usize] = thcmem.ld8(work + WORK_SIG, pk_cell[i as usize])
+        i = i + 1
+    }
+    var changed: bool = true
+    while changed {
+        changed = false
+        var a: u64 = 0
+        while a < n_peaks {
+            var b: u64 = a + 1
+            while b < n_peaks {
+                if try_merge(a, b) {
+                    changed = true
+                }
+                b = b + 1
+            }
+            a = a + 1
+        }
+    }
+}
+
+fn clear_groups() {
+    var g: u64 = 0
+    while g < n_peaks {
+        g_area[g as usize] = 0
+        g_sw[g as usize] = 0
+        g_swx[g as usize] = 0
+        g_swy[g as usize] = 0
+        g_min_c[g as usize] = 0xFFFF
+        g_max_c[g as usize] = 0
+        g_min_r[g as usize] = 0xFFFF
+        g_max_r[g as usize] = 0
+        g = g + 1
+    }
+}
+
+fn add_cell(g: u64, row: u64, col: u64, w: u64) {
+    g_area[g as usize] = g_area[g as usize] + 1
+    g_sw[g as usize] = g_sw[g as usize] + w
+    g_swx[g as usize] = g_swx[g as usize] + w * col
+    g_swy[g as usize] = g_swy[g as usize] + w * row
+    if col < g_min_c[g as usize] {
+        g_min_c[g as usize] = col
+    }
+    if col > g_max_c[g as usize] {
+        g_max_c[g as usize] = col
+    }
+    if row < g_min_r[g as usize] {
+        g_min_r[g as usize] = row
+    }
+    if row > g_max_r[g as usize] {
+        g_max_r[g as usize] = row
+    }
+}
+
+// Weights are the signal above the deactivation level (+1 so the border cells count), which keeps the
+// centroid from being pulled by the flat skirt of a contact.
+fn accumulate(work: u64, rows: u64, cols: u64, deact: u64) {
+    clear_groups()
+    var c: u64 = 0
+    while c < rows * cols {
+        let label: u64 = thcmem.ld8(work + WORK_LAB, c)
+        if label != NO_LABEL {
+            add_cell(find(label), c / cols, c % cols, thcmem.ld8(work + WORK_SIG, c) - deact + 1)
+        }
+        c = c + 1
+    }
+}
+
+fn emit_candidate(g: u64) {
+    var span: u64 = g_max_c[g as usize] - g_min_c[g as usize] + 1
+    let span_r: u64 = g_max_r[g as usize] - g_min_r[g as usize] + 1
+    if span_r > span {
+        span = span_r
+    }
+    let area: u64 = g_area[g as usize]
+    let k: usize = cd_n as usize
+    cd_x[k] = g_swx[g as usize] * FIXED_ONE / g_sw[g as usize]
+    cd_y[k] = g_swy[g as usize] * FIXED_ONE / g_sw[g as usize]
+    cd_area[k] = area
+    cd_span[k] = span
+    cd_peak[k] = group_peak[g as usize]
+    cd_palm[k] = 0
+    if area >= PALM_AREA || span >= PALM_SPAN {
+        cd_palm[k] = 1
+    }
+    cd_n = cd_n + 1
+}
+
+fn emit_candidates() {
+    cd_n = 0
+    var g: u64 = 0
+    while g < n_peaks && cd_n < MAX_CANDIDATES {
+        if parent[g as usize] == g && g_area[g as usize] >= MIN_AREA {
+            emit_candidate(g)
+        }
+        g = g + 1
+    }
+}
+
+// Finds the contacts in the signal grid at sig_ptr(work); returns how many (see cand_*).
+fn detect(work: u64, rows: u64, cols: u64) -> u64 {
+    cd_n = 0
+    if rows == 0 || cols == 0 || rows > iptsheat.MAX_ROWS || cols > iptsheat.MAX_COLS {
+        return 0
+    }
+    last_neutral = histogram_mode(work + WORK_SIG, rows * cols, work + WORK_HIST)
+    let deact: u64 = last_neutral + DEACTIVATION
+    link_cells(work, rows, cols, deact, last_neutral + ACTIVATION)
+    label_cells(work, rows * cols, deact)
+    find_saddles(work, rows, cols)
+    merge_regions(work)
+    accumulate(work, rows, cols, deact)
+    emit_candidates()
+    return cd_n
+}

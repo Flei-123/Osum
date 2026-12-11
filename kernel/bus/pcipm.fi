@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// PCIe power management at boot: ASPM L1 (+ LTR) on every root/downstream port <-> endpoint link where both
+// ends agree, and D3hot for allow-listed devices no driver wants. Without this the SoC never reaches package
+// C3..C10 on a laptop: an NVMe link parked in L0 alone keeps the package in C2 (Surface Laptop 4, Dec 2026).
+// Opt out with the boot word `noaspm` (both parts). Diagnostics: `aspm=` / `d3hot=` lines of /proc/pcie.
+
+import lib.kstate
+import lib.procw
+import lib.modes.words_idle
+import bus.pci
+import bus.drvreg
+import bus.drvstore
+
+export { run, render, aspm_links, d3hot_count }
+
+const MAX_LINKS: u64 = 16
+const MAX_D3: u64 = 16
+
+// PCI Express capability register offsets.
+const EXP_FLAGS: u64 = 0x02
+const EXP_DEVCAP: u64 = 0x04
+const EXP_LNKCAP: u64 = 0x0C
+const EXP_LNKCTL: u64 = 0x10
+const EXP_DEVCAP2: u64 = 0x24
+const EXP_DEVCTL2: u64 = 0x28
+
+const TYPE_SHIFT: u64 = 4
+const TYPE_MASK: u64 = 0xF
+const TYPE_ENDPOINT: u64 = 0
+const TYPE_ROOT_PORT: u64 = 4
+const TYPE_DOWNSTREAM_PORT: u64 = 6
+
+const LNKCAP_ASPM_SHIFT: u64 = 10
+const LNKCAP_ASPM_L1: u64 = 2
+const LNKCAP_L1_EXIT_SHIFT: u64 = 15
+const LNKCAP_L1_EXIT_MASK: u64 = 7
+const DEVCAP_L1_ACCEPT_SHIFT: u64 = 9
+const DEVCAP_L1_ACCEPT_MASK: u64 = 7
+const LATENCY_NO_LIMIT: u64 = 7
+const LNKCTL_ASPM_L1: u64 = 2
+const LNKCTL_ASPM_MASK: u64 = 3
+const DEVCAP2_LTR: u64 = 1 << 11
+const DEVCTL2_LTR_EN: u64 = 1 << 10
+
+const BRIDGE_HDR: u64 = 1
+const HDR_TYPE_MASK: u64 = 0x7F
+const ENDPOINT_DEV: u64 = 0
+
+// D3hot allow list: Intel devices of these classes that have no driver here (CSME/HECI, PMT telemetry).
+const CLASS_COMM: u64 = 0x07
+const CLASS_SIGNAL: u64 = 0x11
+const SUBCLASS_OTHER: u64 = 0x80
+
+static mut link_port: [u64; 16] = [0 as u64; 16]
+static mut link_ep: [u64; 16] = [0 as u64; 16]
+static mut link_ltr: [u64; 16] = [0 as u64; 16]
+static mut n_links: [u64; 1] = [0]
+static mut n_skipped: [u64; 1] = [0]
+static mut d3_bdf: [u64; 16] = [0 as u64; 16]
+static mut n_d3: [u64; 1] = [0]
+static mut off_by_word: [u64; 1] = [0]
+
+fn aspm_links() -> u64 {
+    return n_links[0]
+}
+
+fn d3hot_count() -> u64 {
+    return n_d3[0]
+}
+
+fn port_type(bdf: u64, exp: u64) -> u64 {
+    return (pci.cfg_read16(bdf, exp + EXP_FLAGS) >> TYPE_SHIFT) & TYPE_MASK
+}
+
+// Both ends must advertise L1, and the endpoint must tolerate the slower exit of the two (PCIe base spec 5.4.1.3).
+fn l1_allowed(port: u64, pexp: u64, ep: u64, eexp: u64) -> bool {
+    let pcap: u64 = pci.cfg_read32(port, pexp + EXP_LNKCAP)
+    let ecap: u64 = pci.cfg_read32(ep, eexp + EXP_LNKCAP)
+    if ((pcap >> LNKCAP_ASPM_SHIFT) & LNKCAP_ASPM_L1) == 0 || ((ecap >> LNKCAP_ASPM_SHIFT) & LNKCAP_ASPM_L1) == 0 {
+        return false
+    }
+    var exit: u64 = (pcap >> LNKCAP_L1_EXIT_SHIFT) & LNKCAP_L1_EXIT_MASK
+    let ep_exit: u64 = (ecap >> LNKCAP_L1_EXIT_SHIFT) & LNKCAP_L1_EXIT_MASK
+    if ep_exit > exit {
+        exit = ep_exit
+    }
+    let accept: u64 = (pci.cfg_read32(ep, eexp + EXP_DEVCAP) >> DEVCAP_L1_ACCEPT_SHIFT) & DEVCAP_L1_ACCEPT_MASK
+    return accept == LATENCY_NO_LIMIT || accept >= exit
+}
+
+fn enable_l1(bdf: u64, exp: u64) {
+    let ctl: u64 = pci.cfg_read16(bdf, exp + EXP_LNKCTL)
+    pci.cfg_write16(bdf, exp + EXP_LNKCTL, (ctl & (~LNKCTL_ASPM_MASK)) | LNKCTL_ASPM_L1)
+}
+
+// LTR must be on at both ends or neither: a one-sided enable leaves the link with messages nobody sends.
+fn enable_ltr(port: u64, pexp: u64, ep: u64, eexp: u64) -> bool {
+    if (pci.cfg_read32(port, pexp + EXP_DEVCAP2) & DEVCAP2_LTR) == 0 {
+        return false
+    }
+    if (pci.cfg_read32(ep, eexp + EXP_DEVCAP2) & DEVCAP2_LTR) == 0 {
+        return false
+    }
+    pci.cfg_write16(port, pexp + EXP_DEVCTL2, pci.cfg_read16(port, pexp + EXP_DEVCTL2) | DEVCTL2_LTR_EN)
+    pci.cfg_write16(ep, eexp + EXP_DEVCTL2, pci.cfg_read16(ep, eexp + EXP_DEVCTL2) | DEVCTL2_LTR_EN)
+    return true
+}
+
+// The function-0 endpoint directly behind the bridge's secondary bus, or the table size when there is none.
+fn endpoint_of(state: u64, bridge: u64) -> u64 {
+    let sec: u64 = pci.cfg_read8(bridge, pci.CFG_SECBUS)
+    var i: u64 = 0
+    while i < pci.count(state) {
+        let bdf: u64 = pci.get(state, i, pci.E_BDF)
+        if pci.bdf_bus(bdf) == sec && pci.bdf_dev(bdf) == ENDPOINT_DEV && pci.bdf_fn(bdf) == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    return pci.count(state)
+}
+
+fn link_up(state: u64, port_idx: u64) {
+    let port: u64 = pci.get(state, port_idx, pci.E_BDF)
+    let pexp: u64 = pci.get(state, port_idx, pci.E_EXPRESS)
+    let ptype: u64 = port_type(port, pexp)
+    if ptype != TYPE_ROOT_PORT && ptype != TYPE_DOWNSTREAM_PORT {
+        return
+    }
+    let ep_idx: u64 = endpoint_of(state, port)
+    if ep_idx >= pci.count(state) {
+        return
+    }
+    let ep: u64 = pci.get(state, ep_idx, pci.E_BDF)
+    let eexp: u64 = pci.get(state, ep_idx, pci.E_EXPRESS)
+    if eexp == 0 || port_type(ep, eexp) != TYPE_ENDPOINT || n_links[0] >= MAX_LINKS {
+        return
+    }
+    if !l1_allowed(port, pexp, ep, eexp) {
+        n_skipped[0] = n_skipped[0] + 1
+        return
+    }
+    let slot: u64 = n_links[0]
+    // Endpoint first: a port in L1 with an endpoint that has not agreed yet would idle a link nobody can wake.
+    enable_l1(ep, eexp)
+    enable_l1(port, pexp)
+    link_port[slot as usize] = port
+    link_ep[slot as usize] = ep
+    link_ltr[slot as usize] = 0
+    if enable_ltr(port, pexp, ep, eexp) {
+        link_ltr[slot as usize] = 1
+    }
+    n_links[0] = slot + 1
+}
+
+fn enable_aspm(state: u64) {
+    var i: u64 = 0
+    while i < pci.count(state) {
+        if (pci.get(state, i, pci.E_HDR) & HDR_TYPE_MASK) == BRIDGE_HDR && pci.get(state, i, pci.E_EXPRESS) != 0 {
+            link_up(state, i)
+        }
+        i = i + 1
+    }
+}
+
+fn parkable(state: u64, i: u64) -> bool {
+    if pci.get(state, i, pci.E_VENDOR) != pci.VENDOR_INTEL || (pci.get(state, i, pci.E_HDR) & HDR_TYPE_MASK) != 0 {
+        return false
+    }
+    let cls: u64 = pci.get(state, i, pci.E_CLASS)
+    if (cls != CLASS_COMM && cls != CLASS_SIGNAL) || pci.get(state, i, pci.E_SUBCLASS) != SUBCLASS_OTHER {
+        return false
+    }
+    if drvreg.claimed(state, i) {
+        return false
+    }
+    return drvstore.find_bind(1, i) == drvstore.NONE
+}
+
+fn park_unused(state: u64) {
+    var i: u64 = 0
+    while i < pci.count(state) {
+        if parkable(state, i) && n_d3[0] < MAX_D3 {
+            let bdf: u64 = pci.get(state, i, pci.E_BDF)
+            if pci.set_d3(bdf) && pci.power_state(bdf) == pci.PM_STATE_D3HOT {
+                d3_bdf[n_d3[0] as usize] = bdf
+                n_d3[0] = n_d3[0] + 1
+            }
+        }
+        i = i + 1
+    }
+}
+
+// Call once after the drivers had their chance to bind (device claims decide what is "unused").
+fn run(state: u64) {
+    n_links[0] = 0
+    n_skipped[0] = 0
+    n_d3[0] = 0
+    off_by_word[0] = 0
+    if kstate.mode_on(state, words_idle.M_NOASPM) {
+        off_by_word[0] = 1
+        return
+    }
+    enable_aspm(state)
+    park_unused(state)
+}
+
+fn put_bdf(bdf: u64) {
+    var sep: [u8; 3] = ":.\0"
+    procw.put_hex(pci.bdf_bus(bdf), 2)
+    procw.put_c(sep[0] as u64)
+    procw.put_hex(pci.bdf_dev(bdf), 2)
+    procw.put_c(sep[1] as u64)
+    procw.put_hex(pci.bdf_fn(bdf), 1)
+}
+
+fn render(state: u64) {
+    var k_aspm: [u8; 6] = "aspm=\0"
+    var k_skip: [u8; 14] = " l1_mismatch=\0"
+    var k_word: [u8; 9] = " noaspm=\0"
+    var k_d3: [u8; 7] = "d3hot=\0"
+    var k_link: [u8; 11] = "aspm link \0"
+    var k_to: [u8; 12] = " -> L1 ltr=\0"
+    var k_dev: [u8; 10] = "d3hot dev\0"
+    procw.put_s((&k_aspm[0]) as u64)
+    procw.put_dec(n_links[0])
+    procw.put_s((&k_skip[0]) as u64)
+    procw.put_dec(n_skipped[0])
+    procw.put_s((&k_word[0]) as u64)
+    procw.put_dec(off_by_word[0])
+    procw.put_c(10)
+    procw.put_s((&k_d3[0]) as u64)
+    procw.put_dec(n_d3[0])
+    procw.put_c(10)
+    var i: u64 = 0
+    while i < n_links[0] {
+        procw.put_s((&k_link[0]) as u64)
+        put_bdf(link_port[i as usize])
+        procw.put_s((&k_to[0]) as u64)
+        procw.put_dec(link_ltr[i as usize])
+        procw.put_c(10)
+        i = i + 1
+    }
+    i = 0
+    while i < n_d3[0] {
+        procw.put_s((&k_dev[0]) as u64)
+        procw.put_c(32)
+        put_bdf(d3_bdf[i as usize])
+        procw.put_c(10)
+        i = i + 1
+    }
+}

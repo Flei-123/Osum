@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: GPL-2.0-only
+import libc.octets
+import bt.att
+import bt.l2cap
+import bt.gatt
+import bt.gattmem
+import bt.hog
+import bt.lesmp
+import bt.bond
+
+export {
+    SESS_SIZE, ST_IDLE, ST_PAIRING, ST_ENCRYPT, ST_KEYS, ST_DISCOVER, ST_ACTIVE, ST_FAILED,
+    OUT_NONE, OUT_ATT, OUT_SMP, OUT_HCI,
+    init, begin, on_acl, on_enc_change, on_disconnect, state, handle, peer, atype, reason,
+    out_kind, out_len, out_ptr, out_clear, bond_buf, load_bonds, take_new_bond, take_map_ready,
+    take_report, report_ptr, map_ptr, map_len, recon, hid_kind, forget_peer
+}
+
+const SESS_SIZE: u64 = 2560
+
+const ST_IDLE: u64 = 0
+const ST_PAIRING: u64 = 1
+const ST_ENCRYPT: u64 = 2
+const ST_KEYS: u64 = 3
+const ST_DISCOVER: u64 = 4
+const ST_ACTIVE: u64 = 5
+const ST_FAILED: u64 = 6
+
+const OUT_NONE: u64 = 0
+const OUT_ATT: u64 = 1
+const OUT_SMP: u64 = 2
+const OUT_HCI: u64 = 3
+
+const S_STATE: u64 = 0
+const S_HANDLE: u64 = 8
+const S_ATYPE: u64 = 16
+const S_AWAIT: u64 = 24
+const S_REPLEN: u64 = 32
+const S_FLAGS: u64 = 40
+const S_OUTK: u64 = 48
+const S_OUTL: u64 = 56
+const S_RECON: u64 = 64
+const S_REASON: u64 = 72
+const O_PEER: u64 = 80
+const O_OWN: u64 = 88
+const O_SMP: u64 = 128
+const O_GATT: u64 = 448
+const O_BOND: u64 = 1856
+const O_OUT: u64 = 2192
+const O_REP: u64 = 2448
+const O_RAND: u64 = 2528
+const O_ZERO: u64 = 2544
+
+const F_NEW_BOND: u64 = 1
+const F_MAP_READY: u64 = 2
+
+const OWN_ATYPE_PUBLIC: u64 = 0
+const REASON_NONE: u64 = 0
+const REASON_BAD_PAIRING: u64 = 1
+const REASON_ENCRYPT: u64 = 2
+const REASON_GATT: u64 = 3
+const MIX_A: u64 = 0x9E3779B97F4A7C15
+const MIX_B: u64 = 0xBF58476D1CE4E5B9
+const MIX_C: u64 = 0x94D049BB133111EB
+const RAND_WORDS: u64 = 2
+const ADDR_LEN: u64 = 6
+const KEY_LEN: u64 = 16
+
+fn sg(s: u64, off: u64) -> u64 { return octets.ld64(s, off) }
+fn ss(s: u64, off: u64, v: u64) { octets.st64(s, off, v) }
+fn smp_p(s: u64) -> u64 { return s + O_SMP }
+fn gatt_p(s: u64) -> u64 { return s + O_GATT }
+
+fn state(s: u64) -> u64 { return sg(s, S_STATE) }
+fn handle(s: u64) -> u64 { return sg(s, S_HANDLE) }
+fn atype(s: u64) -> u64 { return sg(s, S_ATYPE) }
+fn reason(s: u64) -> u64 { return sg(s, S_REASON) }
+fn recon(s: u64) -> bool { return sg(s, S_RECON) != 0 }
+fn peer(s: u64) -> u64 { return s + O_PEER }
+fn bond_buf(s: u64) -> u64 { return s + O_BOND }
+fn out_kind(s: u64) -> u64 { return sg(s, S_OUTK) }
+fn out_len(s: u64) -> u64 { return sg(s, S_OUTL) }
+fn out_ptr(s: u64) -> u64 { return s + O_OUT }
+fn report_ptr(s: u64) -> u64 { return s + O_REP }
+fn map_ptr(s: u64) -> u64 { return gattmem.map_ptr(gatt_p(s)) }
+fn map_len(s: u64) -> u64 { return gattmem.map_len(gatt_p(s)) }
+fn hid_kind(s: u64) -> u64 { return hog.map_kind(map_ptr(s), map_len(s)) }
+
+fn out_clear(s: u64) {
+    ss(s, S_OUTK, OUT_NONE)
+    ss(s, S_OUTL, 0)
+}
+
+fn emit(s: u64, kind: u64, n: u64) {
+    ss(s, S_OUTK, kind)
+    ss(s, S_OUTL, n)
+}
+
+fn set_state(s: u64, v: u64) { ss(s, S_STATE, v) }
+
+fn fail(s: u64, why: u64) {
+    ss(s, S_REASON, why)
+    set_state(s, ST_FAILED)
+}
+
+fn init(s: u64) {
+    octets.zero(s, SESS_SIZE)
+    bond.init(bond_buf(s))
+}
+
+fn load_bonds(s: u64, src: u64, n: u64) -> bool {
+    if n != bond.BOND_SIZE {
+        return false
+    }
+    octets.copy(bond_buf(s), src, n)
+    return bond.valid(bond_buf(s))
+}
+
+fn forget_peer(s: u64, at: u64, addr: u64) -> bool {
+    let i: u64 = bond.find(bond_buf(s), at, addr)
+    if i == bond.NOT_FOUND {
+        return false
+    }
+    bond.remove(bond_buf(s), i)
+    ss(s, S_FLAGS, sg(s, S_FLAGS) | F_NEW_BOND)
+    return true
+}
+
+fn take_flag(s: u64, bit: u64) -> bool {
+    let f: u64 = sg(s, S_FLAGS)
+    if (f & bit) == 0 {
+        return false
+    }
+    ss(s, S_FLAGS, f & (bit ^ 0xFFFFFFFF))
+    return true
+}
+
+fn take_new_bond(s: u64) -> bool { return take_flag(s, F_NEW_BOND) }
+fn take_map_ready(s: u64) -> bool { return take_flag(s, F_MAP_READY) }
+
+fn take_report(s: u64) -> u64 {
+    let n: u64 = sg(s, S_REPLEN)
+    ss(s, S_REPLEN, 0)
+    return n
+}
+
+fn mix(seed: u64, i: u64) -> u64 {
+    var z: u64 = seed +% (i + 1) *% MIX_A
+    z = (z ^ (z >> 30)) *% MIX_B
+    z = (z ^ (z >> 27)) *% MIX_C
+    return z ^ (z >> 31)
+}
+
+fn fill_rand(s: u64, seed: u64) {
+    var i: u64 = 0
+    while i < RAND_WORDS {
+        octets.st64(s + O_RAND, i * 8, mix(seed, i))
+        i = i + 1
+    }
+}
+
+fn begin(s: u64, link: u64, at: u64, peer_addr: u64, own_addr: u64, seed: u64) {
+    out_clear(s)
+    ss(s, S_HANDLE, link)
+    ss(s, S_ATYPE, at)
+    ss(s, S_AWAIT, 0)
+    ss(s, S_REPLEN, 0)
+    ss(s, S_RECON, 0)
+    ss(s, S_REASON, REASON_NONE)
+    octets.copy(s + O_PEER, peer_addr, ADDR_LEN)
+    octets.copy(s + O_OWN, own_addr, ADDR_LEN)
+    let b: u64 = bond.find(bond_buf(s), at, peer_addr)
+    if b != bond.NOT_FOUND {
+        ss(s, S_RECON, 1)
+        let n: u64 = lesmp.build_start_encryption(out_ptr(s), link, bond.entry_rand(bond_buf(s), b), bond.entry_ediv(bond_buf(s), b), bond.entry_ltk(bond_buf(s), b))
+        emit(s, OUT_HCI, n)
+        set_state(s, ST_ENCRYPT)
+        return
+    }
+    fill_rand(s, seed)
+    lesmp.init(smp_p(s), s + O_RAND, OWN_ATYPE_PUBLIC, s + O_OWN, at, s + O_PEER)
+    emit(s, OUT_SMP, lesmp.start(smp_p(s), out_ptr(s)))
+    set_state(s, ST_PAIRING)
+}
+
+fn drive(s: u64) {
+    if state(s) != ST_DISCOVER || sg(s, S_AWAIT) != 0 {
+        return
+    }
+    if gatt.failed(gatt_p(s)) {
+        fail(s, REASON_GATT)
+        return
+    }
+    if gatt.done(gatt_p(s)) {
+        set_state(s, ST_ACTIVE)
+        ss(s, S_FLAGS, sg(s, S_FLAGS) | F_MAP_READY)
+        return
+    }
+    let n: u64 = gatt.next_request(gatt_p(s), out_ptr(s))
+    if n == 0 {
+        fail(s, REASON_GATT)
+        return
+    }
+    emit(s, OUT_ATT, n)
+    ss(s, S_AWAIT, 1)
+}
+
+fn enter_discover(s: u64) {
+    gatt.init(gatt_p(s))
+    ss(s, S_AWAIT, 0)
+    set_state(s, ST_DISCOVER)
+    drive(s)
+}
+
+fn finish_pairing(s: u64) {
+    let ok: bool = bond.put(bond_buf(s), atype(s), peer(s), lesmp.key_size(smp_p(s)), lesmp.ediv(smp_p(s)), lesmp.rand8(smp_p(s)), lesmp.ltk(smp_p(s)))
+    if !ok {
+        fail(s, REASON_BAD_PAIRING)
+        return
+    }
+    ss(s, S_FLAGS, sg(s, S_FLAGS) | F_NEW_BOND)
+    enter_discover(s)
+}
+
+fn on_smp(s: u64, p: u64, n: u64) {
+    let st: u64 = state(s)
+    if st != ST_PAIRING && st != ST_KEYS {
+        return
+    }
+    let r: u64 = lesmp.on_pdu(smp_p(s), p, n, out_ptr(s))
+    if r > 0 {
+        emit(s, OUT_SMP, r)
+    }
+    let ss_: u64 = lesmp.state(smp_p(s))
+    if ss_ == lesmp.ST_FAILED {
+        fail(s, REASON_BAD_PAIRING)
+        return
+    }
+    if ss_ == lesmp.ST_ENCRYPT && st == ST_PAIRING {
+        emit(s, OUT_HCI, lesmp.build_start_encryption(out_ptr(s), handle(s), s + O_ZERO, 0, lesmp.stk(smp_p(s))))
+        set_state(s, ST_ENCRYPT)
+        return
+    }
+    if ss_ == lesmp.ST_BONDED {
+        finish_pairing(s)
+    }
+}
+
+fn on_att(s: u64, p: u64, n: u64) {
+    if att.notify_ok(p, n) {
+        let r: u64 = hog.input_report(gatt_p(s), p, n, report_ptr(s))
+        if r > 0 {
+            ss(s, S_REPLEN, r)
+        }
+        return
+    }
+    if state(s) != ST_DISCOVER {
+        return
+    }
+    let _ok: bool = gatt.on_pdu(gatt_p(s), p, n)
+    ss(s, S_AWAIT, 0)
+    drive(s)
+}
+
+fn on_acl(s: u64, cid: u64, p: u64, n: u64) {
+    if cid == l2cap.CID_SMP {
+        on_smp(s, p, n)
+    }
+    if cid == l2cap.CID_ATT {
+        on_att(s, p, n)
+    }
+}
+
+fn on_enc_change(s: u64, ev: u64, n: u64) {
+    if state(s) != ST_ENCRYPT || !lesmp.enc_change_ok(ev, n) || lesmp.enc_handle(ev) != handle(s) {
+        return
+    }
+    let ok: bool = lesmp.enc_status(ev) == 0 && lesmp.enc_on(ev)
+    if recon(s) {
+        if ok {
+            enter_discover(s)
+            return
+        }
+        let _g: bool = forget_peer(s, atype(s), peer(s))
+        fail(s, REASON_ENCRYPT)
+        return
+    }
+    lesmp.encrypted(smp_p(s), ok)
+    if lesmp.state(smp_p(s)) == lesmp.ST_FAILED {
+        fail(s, REASON_ENCRYPT)
+        return
+    }
+    set_state(s, ST_KEYS)
+}
+
+fn on_disconnect(s: u64) {
+    out_clear(s)
+    ss(s, S_AWAIT, 0)
+    ss(s, S_REPLEN, 0)
+    set_state(s, ST_IDLE)
+}

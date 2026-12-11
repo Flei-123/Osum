@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import fuiscene
+import dsword
+import fui.ds_icons_names
+import netui.netui
+import qsnet.qsnbase
+import qsnetdraw
+import qsnetplan
+import qsnet.qsnlink
+import qsnet.qsnrow
+import libc.text
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+import ulib
+import welcome_net
+import wlanprofstore
+import qsnet.qsnbuildbase
+
+const K_NOTE: u64 = 56
+
+const FOOT_H0: u64 = 32
+
+const NOTE_H0: u64 = 32
+
+const SEP_H0: u64 = 1
+
+const CARD_PAD0: u64 = 16
+
+const CONNECT_WAIT_NS: u64 = 30000000000
+
+const NAME_GAP0: u64 = 8
+
+const TEXT_NUDGE0: u64 = 2
+
+static mut note_ptr: u64 = 0
+
+static mut k_empty: [u8; 13] = "qs.net.empty\0"
+
+static mut k_nowifi: [u8; 14] = "qs.net.nowifi\0"
+
+static mut k_secured: [u8; 15] = "qs.net.secured\0"
+
+static mut k_open: [u8; 12] = "qs.net.open\0"
+
+static mut k_more: [u8; 12] = "qs.net.more\0"
+
+static mut k_refresh: [u8; 15] = "qs.net.refresh\0"
+
+static mut s_line_dropped: [u8; 27] = "qsnet: new profile dropped\0"
+
+static mut s_line_badpw: [u8; 19] = "qsnet: link failed\0"
+
+// Waits until the rebuilt pane is tall enough for the target panel, otherwise the clamp of the old content height wins.
+fn apply_reveal() {
+    if !qsnbase.reveal_want {
+        return
+    }
+    if !qsnetplan.scrollable() {
+        qsnbase.reveal_want = false
+        return
+    }
+    let u: u64 = target_unit()
+    if u >= qsnetplan.units() {
+        qsnbase.reveal_want = false
+        return
+    }
+    if fuiscene.pane_content(qsnbase.PANE_SLOT) < uiscale.sp(qsnetplan.unit_y(u) + qsnetplan.unit_hp_at(u)) {
+        return
+    }
+    qsnbase.reveal_want = false
+    let _r: bool = fuiscene.pane_ensure_pt(qsnbase.PANE_SLOT, qsnetplan.unit_y(u), qsnetplan.unit_hp_at(u))
+}
+
+fn watch_connect(now: u64) {
+    if qsnbase.conn_deadline == 0 {
+        return
+    }
+    if qsnbase.conn_deadline == qsnbase.CONN_ARMED {
+        qsnbase.conn_deadline = now + CONNECT_WAIT_NS
+        return
+    }
+    if qsnlink.linked_to_target() {
+        qsnbase.conn_deadline = 0
+        qsnbase.msg_kind = qsnbase.MSG_NONE
+        qsnbase.exp_kind = qsnbase.EXP_NONE
+        return
+    }
+    if now < qsnbase.conn_deadline {
+        return
+    }
+    qsnbase.conn_deadline = 0
+    if !qsnbase.conn_secured {
+        qsnbase.msg_kind = qsnbase.MSG_NO_LINK
+        return
+    }
+    qsnbase.msg_kind = qsnbase.MSG_BAD_PW
+    qsnlink.report_line((&s_line_badpw[0 as usize]) as u64)
+    if qsnbase.conn_new {
+        let _f: bool = wlanprofstore.forget((&qsnbase.conn_ssid[0 as usize]) as u64)
+        qsnlink.report_line((&s_line_dropped[0 as usize]) as u64)
+    }
+    if qsnlink.rank_of_target() != qsnbase.NONE_PICK {
+        open_password_panel()
+    }
+}
+
+fn open_password_panel() {
+    qsnbase.exp_kind = qsnbase.EXP_PW
+    qsnbase.auto_sync = true
+    qsnbase.auto_init = true
+    fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    reveal_target()
+}
+
+fn list_note() -> u64 {
+    if !qsnlink.has_wifi() {
+        return qsnlink.text_of((&k_nowifi[0 as usize]) as u64)
+    }
+    if netui.list_count() == 0 {
+        return qsnlink.text_of((&k_empty[0 as usize]) as u64)
+    }
+    return 0
+}
+
+fn cur_block_hp() -> u64 {
+    return 2 * qsnbase.CUR_PAD0 + qsnbase.CUR_TILE_H0 + qsnbase.CUR_GAP0 + qsnbase.CUR_BTN_H0
+}
+
+fn paint_text(x: u64, y: u64, h: u64, w: u64, p: u64, rgb: u64) {
+    let px: u64 = uiscale.px_ui()
+    let base: u64 = y + (h - uitext.text_h(px)) / 2 + uitext.ascent_of(uitext.F_UI, px) + uiscale.sp(TEXT_NUDGE0)
+    fuiscene.cv_text_rgb(x, base, w, p, px, false, rgb)
+}
+
+fn row_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    let on: bool = (st & fuiscene.TS_ON) != 0
+    let fg: u64 = qsnetdraw.paint_plate(x, y, w, h, st, on)
+    var dim: u64 = uitheme.theme(uitheme.T_DIM)
+    if on {
+        dim = fg
+    }
+    let pad: u64 = uiscale.sp(qsnbuildbase.ROW_PAD0)
+    var name: u64 = 0
+    var word: u64 = 0
+    var left: u64 = x + pad
+    if ud == qsnbase.ETH_UD {
+        let gs: u64 = uiscale.sp(20)
+        fuiscene.cv_glyph(dsword.word(ds_icons_names.LAN), left, y + (h - gs) / 2, gs, fg)
+        name = qsnlink.text_of((&qsnbase.k_eth[0 as usize]) as u64)
+        word = qsnrow.eth_status()
+    } else {
+        qsnetdraw.paint_signal(left, y, h, netui.list_bars(ud), welcome_net.needs_password(ud), fg, dim)
+        name = welcome_net.ssid_at(ud)
+        word = qsnrow.word_of(ud)
+    }
+    left = x + pad + uiscale.sp(qsnetdraw.SIGNAL_AREA0)
+    var right: u64 = x + w - pad
+    let px: u64 = uiscale.px_ui()
+    if text.length(word) > 0 {
+        let wn: u64 = qsnrow.text_fit(word, (w - 2 * pad) / 2)
+        let wd: u64 = uitext.text_w(uitext.F_UI, px, word, wn)
+        paint_text(right - wd, y, h, wd + 2, word, dim)
+        right = right - wd - uiscale.sp(NAME_GAP0)
+    }
+    if right > left {
+        let nn: u64 = qsnrow.text_fit(name, right - left)
+        let nw: u64 = uitext.text_w(uitext.F_UI, px, name, nn)
+        paint_text(left, y, h, nw + 2, name, fg)
+    }
+}
+
+fn cur_status() -> u64 {
+    if qsnlink.state_code() != qsnbase.ST_OK {
+        return qsnlink.status_text()
+    }
+    if welcome_net.needs_password(qsnrow.cur_rank()) {
+        return qsnlink.text_of((&k_secured[0 as usize]) as u64)
+    }
+    return qsnlink.text_of((&k_open[0 as usize]) as u64)
+}
+
+fn note_paint(x: u64, y: u64, w: u64, h: u64) {
+    let p: u64 = note_ptr
+    if p == 0 {
+        return
+    }
+    paint_text(x + uiscale.sp(qsnbuildbase.ROW_PAD0), y, h, w - 2 * uiscale.sp(qsnbuildbase.ROW_PAD0), p, uitheme.theme(uitheme.T_DIM))
+}
+
+fn add_note(parent: usize, p: u64, w: u64) {
+    note_ptr = p
+    let _n: usize = fuiscene.canvas(parent, K_NOTE, w, NOTE_H0, note_paint)
+}
+
+fn build_footer(card: usize, inner_w: u64) {
+    let ft: usize = fuiscene.row(card)
+    fuiscene.set_gap(ft, 8)
+    fuiscene.set_size(ft, inner_w, FOOT_H0)
+    let left: usize = fuiscene.row(ft)
+    fuiscene.set_size(left, inner_w - FOOT_H0 - 8, FOOT_H0)
+    let _l: usize = fuiscene.link(left, qsnlink.text_of((&k_more[0 as usize]) as u64), qsnbase.K_SETTINGS, FOOT_H0)
+    let rb: usize = fuiscene.icon_button(ft, dsword.word(ds_icons_names.REFRESH), qsnlink.text_of((&k_refresh[0 as usize]) as u64), qsnbase.K_REFRESH)
+    fuiscene.set_size(rb, FOOT_H0, FOOT_H0)
+}
+
+fn is_target(rank: u64) -> bool {
+    return qsnbase.exp_kind != qsnbase.EXP_NONE && ulib.streq(welcome_net.ssid_at(rank), (&qsnbase.conn_ssid[0 as usize]) as u64)
+}
+
+fn panel_msg_hp() -> u64 {
+    if qsnrow.message_text() != 0 {
+        return qsnbase.NET_GAP0 + qsnbase.LABEL_H0
+    }
+    return 0
+}
+
+fn panel_hp() -> u64 {
+    var h: u64 = 2 * qsnbase.CUR_PAD0 + qsnbase.CUR_TILE_H0 + qsnbase.CUR_GAP0 + qsnbuildbase.CHECK_H0 + qsnbase.CUR_GAP0 + qsnbase.CUR_BTN_H0 + panel_msg_hp()
+    if qsnbase.exp_kind == qsnbase.EXP_PW {
+        h = h + qsnbase.CUR_GAP0 + qsnbase.LABEL_H0 + qsnbase.CUR_GAP0 + qsnbase.ENTRY_H0
+    }
+    return h
+}
+
+fn unit_hp(rank: u64) -> u64 {
+    if is_target(rank) {
+        return panel_hp()
+    }
+    return qsnbase.ROW_H0
+}
+
+fn push_unit(ud: u64, hp: u64) {
+    if qsnetplan.add(hp) {
+        qsnbase.unit_ud[(qsnetplan.units() - 1) as usize] = ud
+    }
+}
+
+fn build_units() {
+    qsnetplan.begin()
+    if qsnrow.has_wired() {
+        push_unit(qsnbase.ETH_UD, qsnbase.ROW_H0)
+    }
+    let cur: u64 = qsnrow.cur_rank()
+    if cur != qsnbase.NONE_PICK {
+        push_unit(qsnbase.CUR_UD, cur_block_hp())
+    }
+    if list_note() != 0 {
+        push_unit(qsnbase.NOTE_UD, NOTE_H0)
+        return
+    }
+    var r: u64 = 0
+    while r < netui.list_count() {
+        if r != cur {
+            push_unit(r, unit_hp(r))
+        }
+        r = r + 1
+    }
+}
+
+fn target_unit() -> u64 {
+    var u: u64 = 0
+    while u < qsnetplan.units() {
+        if qsnbase.unit_ud[u as usize] < netui.MAXN && is_target(qsnbase.unit_ud[u as usize]) {
+            return u
+        }
+        u = u + 1
+    }
+    return qsnetplan.units()
+}
+
+fn reveal_target() {
+    build_units()
+    qsnbase.reveal_want = true
+}
+
+fn footer_note_hp() -> u64 {
+    if qsnrow.message_text() != 0 && qsnbase.exp_kind == qsnbase.EXP_NONE {
+        return NOTE_H0 + qsnbase.NET_GAP0
+    }
+    return 0
+}
+
+fn page_hp() -> u64 {
+    build_units()
+    return 2 * CARD_PAD0 + qsnbuildbase.HEAD_H0 + qsnbase.NET_GAP0 + SEP_H0 + qsnbase.NET_GAP0 + qsnetplan.view_hp() + footer_note_hp() + qsnbase.NET_GAP0 + SEP_H0
+        + qsnbase.NET_GAP0 + FOOT_H0
+}

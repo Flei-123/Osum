@@ -1,0 +1,14 @@
+# kernel/drv/hid
+
+Input drivers: PS/2, USB HID report path, I2C-HID touchpads, and input configuration.
+
+- `tpcfg.fi` reads `/etc/touchpad.conf` (`natural=true` default) and owns the dedicated sub-pixel touchpad scroll accumulators (`1/16 px` units + `scroll_end_seq`), decoupled from `ps2m` / `mouse.natural`.
+- `ptrcfg.fi` reads `/etc/mouse.conf` (pointer speed, acceleration, `mouse.natural` for discrete mouse wheels).
+- `ps2m.fi` / `ps2m-aus.fi` PS/2 mouse driver and discrete wheel path (`wheel`, `hwheel`).
+- `hidin.fi` HID report consumer: feeds `lib/touchgest/gest.fi`, translates touchpad scroll to sub-pixel `1/16 px` deltas (`gfx.mouse_scroll` / `gfx.mouse_scroll_end`), keeps raw-pad fallback when gestures are off.
+- `i2chid.fi`, `i2camd.fi`, `amdgpio.fi` I2C-HID host, AMD DesignWare ACPI walk, and pinctrl-amd attention sampling.
+- Gates: `tools/hid`, `tools/hidwheel`, `tools/ptrcfg`, `tools/sam`, `tools/i2csim`, `tools/i2camd`, `tools/touchsim`. Real-hardware dump: `docs/hwsnap.md`. HP touch screen (WCOM481A, `_DSM` descriptor register 0) is covered by `tools/touchhp` against the real HP DSDT.
+
+`hidtdiag.fi`: per-device touch counters (touch vs pen reports, complete vs partial frames, max contacts, gesture events, Device Mode write) shown as `touch dev=N ...` lines in `/proc/inputdiag` (`kernel/fs/procinput.fi`) and as `touchdiag:` serial lines in the touchhp gate. `hidmode.fi` writes Device Mode 2 to touch screens and 3 (PTP) to touchpads.
+
+- Key repeat: `kbdrepeat.fi` holds the repeat state (delay 300 ms, 30/s, `set` to change; drops PS/2 hardware autorepeat makes), `kbdrepeatrun.fi` injects due repeats (polled from `ui/wm/wmkeys.fi`). `kbd.fi` is the one `on_code` funnel for scan code set 1. Gate: `termr3-keys` (`tools/termr3/keys.sh`).

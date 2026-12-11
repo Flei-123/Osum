@@ -1,0 +1,358 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle driver for lib/thc: one command per input line, one answer line per command.
+import std.rt
+import oracleio.line
+import thc.thcmem
+import thc.thcregs
+import thc.thccfg
+import thc.thcdma
+import thc.thchid
+import thc.thcipts
+import thc.thcinit
+
+static mut in_buf: [u8; 4096] = [0; 4096]
+static mut table: [u8; 4096] = [0; 4096]
+static mut out_buf: [u8; 1024] = [0; 1024]
+static mut bank: [u8; 8192] = [0; 8192]
+static mut events: [u8; 480] = [0; 480]
+static mut cfg_buf: [u8; 64] = [0; 64]
+
+fn addr_of(p: *mut u8) -> u64 { return p as u64 }
+
+fn num(p: u64, len: usize, at: *mut usize) -> u64 {
+    let v: i64 = line.num_field(p, len, at)
+    if v < 0 { return 0 }
+    return v as u64
+}
+
+fn ltr_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let a: u64 = num(p, len, &at)
+    let i: u64 = num(p, len, &at)
+    line.out_text("L word=")
+    line.out_num(thcregs.ltr_word(a, i))
+    line.out_line()
+}
+
+fn spi_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let cur: u64 = num(p, len, &at)
+    let div: u64 = num(p, len, &at)
+    let d8: u64 = num(p, len, &at)
+    let rm: u64 = num(p, len, &at)
+    let wm: u64 = num(p, len, &at)
+    line.out_text("S ok=")
+    line.out_bit(thcregs.spi_config_valid(div, rm, wm))
+    line.out_text(" word=")
+    line.out_num(thcregs.spi_config_word(cur, div, d8 != 0, rm, wm))
+    line.out_text(" hz=")
+    line.out_num(thcregs.spi_clock_hz(div, d8 != 0))
+    line.out_line()
+}
+
+fn pci_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let ven: u64 = num(p, len, &at)
+    let dev: u64 = num(p, len, &at)
+    line.out_text("I match=")
+    line.out_bit(thcregs.is_thc_pci_id(ven, dev))
+    line.out_line()
+}
+
+fn cfg_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let n: i64 = line.hex_field(p, len, &at, addr_of(&in_buf[0]))
+    let c: u64 = addr_of(&in_buf[0])
+    if n != 64 {
+        line.out_text("C bad")
+        line.out_line()
+        return
+    }
+    line.out_text("C valid=")
+    line.out_bit(thccfg.cfg_valid(c))
+    line.out_text(" rx=")
+    line.out_num(thccfg.cfg_rx_size(c))
+    line.out_text(" tx=")
+    line.out_num(thccfg.cfg_tx_size(c))
+    line.out_text(" vid=")
+    line.out_num(thccfg.cfg_vendor(c))
+    line.out_text(" pid=")
+    line.out_num(thccfg.cfg_product(c))
+    line.out_text(" div=")
+    line.out_num(thccfg.cfg_spi_clkdiv(c))
+    line.out_text(" div8=")
+    line.out_bit(thccfg.cfg_spi_clkdiv8(c))
+    line.out_text(" rmode=")
+    line.out_num(thccfg.cfg_spi_read_mode(c))
+    line.out_line()
+}
+
+fn touch_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let cur: u64 = num(p, len, &at)
+    let en: u64 = num(p, len, &at)
+    line.out_text("T word=")
+    line.out_num(thccfg.touch_cfg_word(cur, en != 0))
+    line.out_line()
+}
+
+fn prd_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let idx: u64 = num(p, len, &at)
+    let pages: u64 = num(p, len, &at)
+    let phys: u64 = num(p, len, &at)
+    let ok: bool = thcdma.prd_fill_rx(addr_of(&table[0]), idx, pages, phys)
+    line.out_text("P ok=")
+    line.out_bit(ok)
+    line.out_text(" table=")
+    if ok { line.out_hex(addr_of(&table[0]) + idx * pages * 16, (pages * 16) as usize) } else { line.out_char(45) }
+    line.out_line()
+}
+
+fn prd_size_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let idx: u64 = num(p, len, &at)
+    let pages: u64 = num(p, len, &at)
+    let n: i64 = line.hex_field(p, len, &at, addr_of(&table[0]))
+    line.out_text("Z size=")
+    if n <= 0 {
+        line.out_char(45)
+    } else {
+        let s: u64 = thcdma.prd_rx_size(addr_of(&table[0]), idx, pages)
+        if s == thcdma.BAD_SIZE { line.out_text("bad") } else { line.out_num(s) }
+    }
+    line.out_line()
+}
+
+fn prd_tx_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let phys: u64 = num(p, len, &at)
+    let size: u64 = num(p, len, &at)
+    let ok: bool = thcdma.prd_fill_tx(addr_of(&table[0]), phys, size)
+    line.out_text("Y ok=")
+    line.out_bit(ok)
+    line.out_text(" prd=")
+    if ok { line.out_hex(addr_of(&table[0]), 16) } else { line.out_char(45) }
+    line.out_line()
+}
+
+fn ring_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let received: u64 = num(p, len, &at)
+    let head: u64 = num(p, len, &at)
+    let tail: u64 = thcdma.ring_tail_wrap(received)
+    line.out_text("G tail=")
+    line.out_num(tail)
+    line.out_text(" empty=")
+    line.out_bit(thcdma.ring_empty(tail, head))
+    line.out_line()
+}
+
+fn frame_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let flen: u64 = num(p, len, &at)
+    let n: i64 = line.hex_field(p, len, &at, addr_of(&in_buf[0]))
+    line.out_text("F ")
+    if n < 8 {
+        line.out_text("short")
+        line.out_line()
+        return
+    }
+    let b: u64 = addr_of(&in_buf[0])
+    line.out_text("err=")
+    line.out_num(thcdma.rx_frame_check(b, flen))
+    line.out_text(" code=")
+    line.out_num(thcdma.rx_frame_code(b))
+    line.out_text(" size=")
+    line.out_num(thcdma.rx_frame_size(b))
+    line.out_line()
+}
+
+fn tx_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let code: u64 = num(p, len, &at)
+    let cap: u64 = num(p, len, &at)
+    let n: i64 = line.hex_field(p, len, &at, addr_of(&in_buf[0]))
+    var size: u64 = 0
+    if n > 0 { size = n as u64 }
+    let total: u64 = thcdma.tx_encode(code, addr_of(&in_buf[0]), size, addr_of(&out_buf[0]), cap)
+    line.out_text("X len=")
+    line.out_num(total)
+    line.out_text(" data=")
+    if total > 0 { line.out_hex(addr_of(&out_buf[0]), total as usize) } else { line.out_char(45) }
+    line.out_line()
+}
+
+fn desc_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let n: i64 = line.hex_field(p, len, &at, addr_of(&in_buf[0]))
+    if n <= 0 {
+        line.out_text("D bad")
+        line.out_line()
+        return
+    }
+    let d: u64 = addr_of(&in_buf[0])
+    line.out_text("D touch=")
+    line.out_num(thchid.scan(d, n as u64, thchid.SCAN_TOUCH))
+    line.out_text(" mode=")
+    line.out_num(thchid.scan(d, n as u64, thchid.SCAN_MODE))
+    line.out_text(" meta=")
+    line.out_num(thchid.scan(d, n as u64, thchid.SCAN_META))
+    line.out_text(" ids=")
+    var i: u64 = 0
+    while i < thchid.touch_id_count() {
+        if i > 0 {
+            line.out_text(",")
+        }
+        line.out_num(thchid.touch_id(i))
+        i = i + 1
+    }
+    line.out_text(" is8=")
+    line.out_bit(thchid.is_touch_id(8))
+    line.out_line()
+}
+
+fn report_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let cap: u64 = num(p, len, &at)
+    let n: i64 = line.hex_field(p, len, &at, addr_of(&in_buf[0]))
+    if n <= 0 {
+        line.out_text("E bad")
+        line.out_line()
+        return
+    }
+    let count: u64 = thcipts.parse_report(addr_of(&in_buf[0]), n as u64, addr_of(&events[0]), cap)
+    line.out_text("E n=")
+    line.out_num(count)
+    var i: u64 = 0
+    while i < count {
+        line.out_text(" ")
+        line.out_num(thcmem.ld64(addr_of(&events[0]), i * thcipts.EV_BYTES))
+        line.out_text(",")
+        line.out_num(thcmem.ld64(addr_of(&events[0]), i * thcipts.EV_BYTES + 8))
+        line.out_text(",")
+        line.out_num(thcmem.ld64(addr_of(&events[0]), i * thcipts.EV_BYTES + 16))
+        i = i + 1
+    }
+    line.out_line()
+}
+
+// Register bank commands: a plain memory block stands in for BAR0.
+fn bank_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let op: u64 = num(p, len, &at)
+    let off: u64 = num(p, len, &at)
+    let a: u64 = num(p, len, &at)
+    let b: u64 = num(p, len, &at)
+    let c: u64 = num(p, len, &at)
+    let m: u64 = addr_of(&bank[0])
+    line.out_text("B ")
+    if op == 0 { thcregs.wr32(m, off, a) }
+    if op == 1 { thcregs.bits32(m, off, a, b) }
+    if op == 2 {
+        line.out_text("wait=")
+        line.out_bit(thcregs.wait32(m, off, a, b, c))
+        line.out_text(" ")
+    }
+    if op == 3 { thcregs.wr64_lohi(m, off, a) }
+    if op == 4 { thcregs.bits8(m, off, a, b) }
+    if op == 5 {
+        line.out_text("wait8=")
+        line.out_bit(thcregs.wait8(m, off, a, b, c))
+        line.out_text(" ")
+    }
+    line.out_text("v32=")
+    line.out_num(thcregs.rd32(m, off))
+    line.out_text(" v8=")
+    line.out_num(thcregs.rd8(m, off))
+    line.out_line()
+}
+
+fn clear_bank() {
+    var i: usize = 0
+    while i < 8192 {
+        bank[i] = 0
+        i = i + 1
+    }
+}
+
+// Sequence checks on the fake bank: it never reacts, so only failure stages and the register
+// writes made before them can be observed.
+fn init_cmd(p: u64, len: usize) {
+    var at: usize = 1
+    let op: u64 = num(p, len, &at)
+    let a: u64 = num(p, len, &at)
+    let m: u64 = addr_of(&bank[0])
+    clear_bank()
+    line.out_text("U ")
+    if op == 0 {
+        thcregs.wr32(m, thcregs.OFF_CONTROL, a)
+        line.out_text("rc=")
+        line.out_num(thcinit.bring_up(m, addr_of(&cfg_buf[0])))
+    }
+    if op == 1 {
+        thcregs.wr8(m, thcregs.OFF_DMA_RX + thcregs.RX_HEAD, a)
+        line.out_text("rc=")
+        line.out_num(thcinit.rx_init(m, 0, 0x123456000, 4))
+        line.out_text(" lo=")
+        line.out_num(thcregs.rd32(m, thcregs.OFF_DMA_RX))
+        line.out_text(" hi=")
+        line.out_num(thcregs.rd32(m, thcregs.OFF_DMA_RX + 4))
+        line.out_text(" nb=")
+        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_NUM_BUFS))
+        line.out_text(" np=")
+        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_NUM_PRDS))
+        line.out_text(" tail=")
+        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_TAIL))
+        line.out_text(" c2=")
+        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_CONTROL2))
+    }
+    if op == 2 {
+        thcregs.wr32(m, thcregs.OFF_DMA_RX + thcregs.RX_STATUS, a)
+        line.out_text("rc=")
+        line.out_num(thcinit.rx_enable(m, 0))
+        line.out_text(" ctl=")
+        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_CONTROL))
+    }
+    if op == 3 {
+        line.out_text("rc=")
+        line.out_num(thcinit.tx_send(m))
+    }
+    if op == 4 {
+        line.out_text("rc=")
+        line.out_bit(thcinit.spi_command(m, thcregs.SPI_CMD_READ, 0, 65, addr_of(&cfg_buf[0])))
+        line.out_text(" sz=")
+        line.out_num(thcregs.rd8(m, thcregs.OFF_SPI_CMD + 2))
+    }
+    line.out_text(" ltr=")
+    line.out_num(thcregs.rd32(m, thcregs.OFF_LTR))
+    line.out_text(" spi=")
+    line.out_num(thcregs.rd32(m, thcregs.OFF_SPI_CONFIG))
+    line.out_text(" ctrl=")
+    line.out_num(thcregs.rd32(m, thcregs.OFF_CONTROL))
+    line.out_line()
+}
+
+fn run_line(p: u64, len: usize) {
+    let c: u64 = rt.ld8(p, 0) as u64
+    if c == 76 { ltr_cmd(p, len) }
+    if c == 83 { spi_cmd(p, len) }
+    if c == 73 { pci_cmd(p, len) }
+    if c == 67 { cfg_cmd(p, len) }
+    if c == 84 { touch_cmd(p, len) }
+    if c == 80 { prd_cmd(p, len) }
+    if c == 90 { prd_size_cmd(p, len) }
+    if c == 89 { prd_tx_cmd(p, len) }
+    if c == 71 { ring_cmd(p, len) }
+    if c == 70 { frame_cmd(p, len) }
+    if c == 88 { tx_cmd(p, len) }
+    if c == 68 { desc_cmd(p, len) }
+    if c == 69 { report_cmd(p, len) }
+    if c == 66 { bank_cmd(p, len) }
+    if c == 85 { init_cmd(p, len) }
+}
+
+fn main() -> i32 {
+    if !line.each_line(run_line) { return 1 }
+    return 0
+}

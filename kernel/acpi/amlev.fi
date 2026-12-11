@@ -28,6 +28,7 @@
 // packages, strings and the frames of the methods.
 
 import lib.kstate
+import lib.kstate.ksplat
 import serial
 import acpi.amlns
 import acpi.amlobj
@@ -42,7 +43,7 @@ export {
     budget_set, budget_left, depth_reset, stack_base, stack_high,
     depth_high, stack_clear,
     seen_mark, seen_get, seen_ext, seen_ext_mark, notifies,
-    not_count, not_node, not_code, not_clear,
+    not_count, not_node, not_code, not_clear, persist_count,
     FRAME_BYTES, DEPTH_MAX, CALL_MAX
 }
 
@@ -81,7 +82,7 @@ const A_EXT: u64 = 168 // 3 words: the same for 0x5B 0x00..0x8F
 //
 // WHERE THE RING LIVES, and why not at 192.
 //
-// The page `kstate.AML_OFF` is shared by three files: `amlns.fi` 0..55,
+// The page `ksplat.AML_OFF` is shared by three files: `amlns.fi` 0..55,
 // `amlev.fi` 56..191, `aml.fi` from 192 on -- and the latter's route
 // table sits at 512 and is 128 * 16 = 2048 bytes long, so it runs up to
 // 2560. A ring at 200 would have written INTO the scalars of `aml.fi`
@@ -90,7 +91,7 @@ const A_EXT: u64 = 168 // 3 words: the same for 0x5B 0x00..0x8F
 // because no tool recalculates the split INSIDE a page.
 //
 // The ring therefore lives behind the route table: 2560..2816. The page
-// is 4096 bytes (kstate.AML_MAX); behind the ring come the error context
+// is 4096 bytes (ksplat.AML_MAX); behind the ring come the error context
 // of `amlns.fi` (2816..2831) and A_PERSIST (2832).
 const A_NOTN: u64 = 2560 // how many are in the ring
 const A_NOTR: u64 = 2568 // NOT_MAX * 16: nodes, then codes
@@ -133,11 +134,11 @@ const C_BREAK: u64 = 2
 const C_CONTINUE: u64 = 3
 
 fn g(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.AML_OFF + off)
+    return kstate.get(state, ksplat.AML_OFF + off)
 }
 
 fn s(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.AML_OFF + off, v)
+    kstate.set(state, ksplat.AML_OFF + off, v)
 }
 
 fn budget_set(state: u64, n: u64) {
@@ -298,6 +299,10 @@ fn persist(state: u64) {
     s(state, A_PERSIST, g(state, A_PERSIST) + 1)
 }
 
+fn persist_count(state: u64) -> u64 {
+    return g(state, A_PERSIST)
+}
+
 fn bad(state: u64) -> bool {
     return amlns.err(state) != amlns.ERR_OK
 }
@@ -358,6 +363,7 @@ fn node_value(state: u64, node: u64, dst: u64) {
         return
     }
     if k == amlns.NK_FIELD {
+        region_bind(state, node)
         let width: u64 = amlobj.field_bits(state, node)
         if width > amlobj.NARROW_BITS {
             let o: u64 = amlobj.obj_buf(state, (width + 7) / 8)
@@ -477,6 +483,7 @@ fn store_into(state: u64, src: u64, tgt: u64) {
     }
     let k: u64 = amlns.node_kind(state, node)
     if k == amlns.NK_FIELD {
+        region_bind(state, node)
         if amlobj.field_bits(state, node) > amlobj.NARROW_BITS {
             store_wide_field(state, node, src)
             return
@@ -1539,7 +1546,7 @@ fn ev_ext(state: u64, f: u64, p: u64, dst: u64) -> u64 {
         }
         if ok == 0 {
             // The name does not exist -- with CondRefOf that is NOT an error.
-            kstate.set(state, kstate.AML_OFF + 40, amlns.ERR_OK)
+            kstate.set(state, ksplat.AML_OFF + 40, amlns.ERR_OK)
         }
         q = ev_store_target(state, f, q, (&t[0]) as u64)
         if ok != 0 {
@@ -1790,6 +1797,47 @@ fn ev_opregion(state: u64, f: u64, p: u64) -> u64 {
     amlns.set_b(state, node, amlobj.to_int((&len[0]) as u64))
     amlns.set_c(state, node, space)
     return q
+}
+
+// Evaluates the operands of a region declared with a field-name base (see
+// `amlns.REGION_DEFERRED`) the first time one of its fields is used. Node `b` holds the
+// operand address; it is zeroed while evaluating so a base that reads its own region fails
+// instead of recursing. On failure the region stays deferred and `field_open` reports it.
+fn region_bind(state: u64, fnode: u64) {
+    let rnode: u64 = amlns.node_a(state, fnode)
+    if amlns.node_kind(state, rnode) != amlns.NK_REGION || amlns.node_a(state, rnode) != amlns.REGION_DEFERRED {
+        return
+    }
+    let operands: u64 = amlns.node_b(state, rnode)
+    if operands == 0 {
+        return
+    }
+    let f: u64 = frame_new(state)
+    if f == 0 {
+        return
+    }
+    frame_scope_set(f, amlns.node_parent(state, rnode))
+    amlns.set_b(state, rnode, 0)
+    var base: [u64; 3] = [0 as u64; 3]
+    var len: [u64; 3] = [0 as u64; 3]
+    let q: u64 = ev_term_value(state, f, operands, (&base[0]) as u64)
+    var done: bool = q != 0 && !bad(state)
+    if done {
+        done = ev_term_value(state, f, q, (&len[0]) as u64) != 0 && !bad(state)
+    }
+    if !done {
+        amlns.err_clear(state)
+        amlns.set_b(state, rnode, operands)
+        return
+    }
+    let resolved: u64 = amlobj.to_int((&base[0]) as u64)
+    if resolved == 0 {
+        // Firmware did not fill the field in: base 0 would let AML read and write the real-mode area.
+        amlns.set_b(state, rnode, operands)
+        return
+    }
+    amlns.set_a(state, rnode, resolved)
+    amlns.set_b(state, rnode, amlobj.to_int((&len[0]) as u64))
 }
 
 fn ev_field(state: u64, f: u64, p: u64) -> u64 {

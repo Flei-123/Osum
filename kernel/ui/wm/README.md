@@ -1,0 +1,10 @@
+# kernel/ui/wm
+
+Kernel window manager submodules (layout, event ring, input routing, compositing, tiling, chrome, trust dialogs).
+
+- `wmlayout.fi` shared window/state offsets and WM event constants (`E_WHEEL=9`, `E_HWHEEL=10`, `E_SCROLL_Y=11`, `E_SCROLL_X=12`, `E_SCROLL_END=13`).
+- `wmevent.fi` per-window event ring with move and same-axis sub-pixel scroll coalescing (never coalesces across `E_SCROLL_END`).
+- `wminput.fi` pointer/wheel/touchpad-scroll dispatch (`wheel_out`, `hwheel_out`, `scroll_out`) with scroll-window tracking for `E_SCROLL_END`.
+- `wmcursor.fi` / `wmcurimg.fi` hardware cursor dispatch (virtio-gpu, vmsvga, Intel Gen9/Gen12 64x64 ARGB32) with software-cursor fallback.
+- Entry point: `kernel/ui/wm.fi`.
+- Gates: `tools/hidwheel`, `tools/wm`, `tools/wmheads`, `tools/cursor`, `tools/desktop`.

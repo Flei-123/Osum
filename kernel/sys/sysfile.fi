@@ -3,6 +3,11 @@
 import sys.fdscope
 import gfx.gfx
 import lib.kstate
+import lib.kstate.ksfs
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.kstate.kssec
+import lib.modes.words_proc
 import sched.sched
 import sched.taskconst
 import sched.taskslot
@@ -19,6 +24,7 @@ import ldr.elf
 import lib.errno
 import fs.file
 import fs.devdri
+import fs.devvideo
 import gfx.drm.drmclient
 import fs.evfd
 import fs.fanotify
@@ -39,6 +45,7 @@ import fs.vfsops
 import fs.devfs
 import block.part
 import block.blk
+import block.stickfind
 import fs.syncall
 import sys.sysconst
 import sys.sysuser
@@ -134,7 +141,7 @@ fn do_unlink(state: u64, me: u64, name: u64) -> u64 {
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let ino: u64 = fs.path_nofollow(state, buf)
@@ -158,7 +165,7 @@ fn do_unlink(state: u64, me: u64, name: u64) -> u64 {
 
 // ================================================== RUNDE ALLTAG: rmdir
 fn do_rmdir(state: u64, me: u64, name: u64) -> u64 {
-    let buf: u64 = state + kstate.NAME_OFF
+    let buf: u64 = state + ksfs.NAME_OFF
     let len: u64 = sysuser.fetch_path(state, me, name, buf, sysconst.MAX_NAME)
     if errno.is_error(len) {
         return len
@@ -186,7 +193,7 @@ fn do_rmdir(state: u64, me: u64, name: u64) -> u64 {
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let ino: u64 = fs.path_nofollow(state, buf)
@@ -247,7 +254,7 @@ fn do_mkdir_mode(state: u64, me: u64, name: u64, mode: u64) -> u64 {
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     if fs.path_nofollow(state, buf) != 0 {
@@ -393,7 +400,7 @@ fn do_stat(state: u64, me: u64, name: u64, out: u64) -> u64 {
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let ino: u64 = ofs_follow(state, buf, leaf[0 as usize])
@@ -448,7 +455,7 @@ fn do_lstat(state: u64, me: u64, name: u64, out: u64) -> u64 {
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let ino: u64 = ofs_nofollow(state, buf, parent[0 as usize])
@@ -463,7 +470,7 @@ fn do_symlink(state: u64, me: u64, target: u64, wo: u64) -> u64 {
     if !appfs.free_ok(state, me) {
         return sysuser.neg(errno.E_ACCES)
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let zbuf: u64 = sysuser.nameb(state) + 1024
@@ -504,7 +511,7 @@ fn do_symlink(state: u64, me: u64, target: u64, wo: u64) -> u64 {
 
 fn do_readlink(state: u64, me: u64, name: u64, out: u64,
     size: u64) -> u64 {
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     if size == 0 {
@@ -550,7 +557,7 @@ fn do_readlink(state: u64, me: u64, name: u64, out: u64,
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let ino: u64 = ofs_nofollow(state, buf, parent[0 as usize])
@@ -573,7 +580,7 @@ fn do_readlink(state: u64, me: u64, name: u64, out: u64,
 
 fn do_utimensat(state: u64, me: u64, fd: u64, name: u64, zeiten: u64,
     flaggen: u64) -> u64 {
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     var ino: u64 = 0
@@ -681,6 +688,9 @@ fn do_fstat(state: u64, me: u64, fd: u64, out: u64) -> u64 {
             node = devdri.D_RENDER
         }
         *((s + ST_RDEV) as *mut u64) = devdri.rdev(node)
+    }
+    if kind == file.K_V4L {
+        *((s + ST_RDEV) as *mut u64) = devvideo.rdev(devvideo.D_VIDEO0)
     }
     if kind == file.K_FB {
         *((s + ST_SIZE) as *mut u64) = gfx.fb_bytes(state)
@@ -832,6 +842,8 @@ fn source_dev(state: u64, p: u64, out_part: u64) -> u64 {
     var n_nvme: [u8; 11] = "/dev/nvme0 "
     var n_usb: [u8; 9] = "/dev/usb "
     var n_sda: [u8; 9] = "/dev/sda "
+    var n_boot: [u8; 13] = "/dev/bootdev "
+    var n_nvme_part: [u8; 12] = "/dev/nvme0p "
     var base: [u8; 32] = [0 as u8; 32]
     var n: u64 = 0
     while kstate.get8(p + n) != 0 && n < 31 {
@@ -861,6 +873,12 @@ fn source_dev(state: u64, p: u64, out_part: u64) -> u64 {
     }
     if name_is(state, (&base[0]) as u64, (&n_usb[0]) as u64) {
         return blk.DEV_USB
+    }
+    if name_is(state, (&base[0]) as u64, (&n_nvme_part[0]) as u64) {
+        return blk.DEV_NVME
+    }
+    if name_is(state, (&base[0]) as u64, (&n_boot[0]) as u64) {
+        return stickfind.locate(state)
     }
     // The AHCI disk (/dev/sda, /dev/sda1 = its first partition). Same
     // naming rule as hdb/hdb1; the controller is brought up on demand.
@@ -1011,7 +1029,7 @@ fn do_link(state: u64, me: u64, from: u64, to: u64) -> u64 {
             return sysuser.neg(errno.E_PERM)
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     if fs.path(state, b) != 0 {
@@ -1095,7 +1113,7 @@ fn do_rename_flags(state: u64, me: u64, from: u64, to: u64, flags: u64) -> u64 {
             return 0
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let odir: u64 = fs.parent_ino(state, a)
@@ -1165,7 +1183,7 @@ fn do_mntstat(state: u64, index: u64, field: u64) -> u64 {
 
 fn do_mount(state: u64, op: u64) -> u64 {
     if op == 0 {
-        return kstate.get(state, kstate.FS_READY)
+        return kstate.get(state, ksfs.FS_READY)
     }
     if op == 1 {
         if fs.mount(state) {
@@ -1174,7 +1192,7 @@ fn do_mount(state: u64, op: u64) -> u64 {
         return sysuser.neg(errno.E_NODEV)
     }
     if op == 2 {
-        kstate.set(state, kstate.FS_READY, 0)
+        kstate.set(state, ksfs.FS_READY, 0)
         return 0
     }
     return sysuser.neg(errno.E_INVAL)
@@ -1189,7 +1207,7 @@ fn do_ftype(state: u64, me: u64, path: u64, out: u64, len: u64) -> u64 {
     if n == 0 {
         return sysuser.neg(errno.E_NOENT)
     }
-    if kstate.get(state, kstate.FS_READY) != 0 {
+    if kstate.get(state, ksfs.FS_READY) != 0 {
     if !perm.walk(state, me, name) {
         return sysuser.neg(errno.E_ACCES)
     }
@@ -1203,8 +1221,8 @@ fn do_ftype(state: u64, me: u64, path: u64, out: u64, len: u64) -> u64 {
     }
     if out != 0 {
         var k: u64 = len
-        if k > kstate.FT_SLOT {
-            k = kstate.FT_SLOT
+        if k > ksfs.FT_SLOT {
+            k = ksfs.FT_SLOT
         }
         if !sysuser.copy_out(state, me, out, ftype.record_for(state, art), k) {
             return sysuser.neg(errno.E_FAULT)
@@ -1214,7 +1232,7 @@ fn do_ftype(state: u64, me: u64, path: u64, out: u64, len: u64) -> u64 {
 }
 
 fn do_flist(state: u64, me: u64, nr: u64, out: u64, len: u64) -> u64 {
-    if nr >= kstate.FT_SLOTS {
+    if nr >= ksfs.FT_SLOTS {
         return sysuser.neg(errno.E_NOENT)
     }
     if kstate.get(state, ftype.slot_off(nr) + ftype.R_USED) == 0 {
@@ -1222,8 +1240,8 @@ fn do_flist(state: u64, me: u64, nr: u64, out: u64, len: u64) -> u64 {
     }
     if out != 0 {
         var k: u64 = len
-        if k > kstate.FT_SLOT {
-            k = kstate.FT_SLOT
+        if k > ksfs.FT_SLOT {
+            k = ksfs.FT_SLOT
         }
         if !sysuser.copy_out(state, me, out, ftype.table_at(state, nr), k) {
             return sysuser.neg(errno.E_FAULT)
@@ -1233,7 +1251,7 @@ fn do_flist(state: u64, me: u64, nr: u64, out: u64, len: u64) -> u64 {
 }
 
 fn do_freg(state: u64, me: u64, satz: u64, len: u64) -> u64 {
-    if len != kstate.FT_SLOT {
+    if len != ksfs.FT_SLOT {
         return sysuser.neg(errno.E_INVAL)
     }
     let buf: u64 = sysuser.blockb(state)
@@ -1241,14 +1259,14 @@ fn do_freg(state: u64, me: u64, satz: u64, len: u64) -> u64 {
         return sysuser.neg(errno.E_FAULT)
     }
     let i: u64 = ftype.register_from(state, buf)
-    if i >= kstate.FT_SLOTS {
+    if i >= ksfs.FT_SLOTS {
         return sysuser.neg(errno.E_NOSPC)
     }
     return i
 }
 
 fn do_fopen(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     if argc > procbase.MAX_ARGS {
@@ -1316,7 +1334,7 @@ fn do_fopen(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
     }
     let t: u64 = elf.spawn(state, start, abuf, anz, 2)
     if t == 0 {
-        let why: u64 = kstate.get(state, kstate.ELF_ERR)
+        let why: u64 = kstate.get(state, ksproc.ELF_ERR)
         elf.say_reason(why)
         ftype.refuse(state)
         return sysuser.neg(elf.errno_of(why))
@@ -1331,7 +1349,7 @@ fn do_fopen(state: u64, me: u64, path: u64, argv: u64, argc: u64) -> u64 {
 // is the path with `.` and `..` folded away, because `getcwd` prints this
 // string back and `/bin/../bin` is not a name anybody wants to read.
 fn do_chdir(state: u64, me: u64, name: u64) -> u64 {
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let buf: u64 = sysuser.nameb(state)
@@ -1354,7 +1372,7 @@ fn do_chdir(state: u64, me: u64, name: u64) -> u64 {
 // r820: `fchdir(fd)`. The directory descriptor remembers its path (`dirpath_remember`, jail prefix cut); `uio.resolve` puts the
 // jail root in front again, then the same checks as `chdir` run.
 fn do_fchdir(state: u64, me: u64, fd: u64) -> u64 {
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     let fr: u64 = at_dir_frame(state, me, fd)
@@ -1418,15 +1436,15 @@ fn owns(state: u64, me: u64, ino: u64) -> bool {
 
 fn chmod_ino(state: u64, me: u64, ino: u64, mode: u64) -> u64 {
     if !owns(state, me, ino) {
-        kstate.add(state, kstate.K13_OFF + kstate.U_DENIED, 1)
-        if !kstate.mode_on(state, kstate.M_NOPERM) {
+        kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
+        if !kstate.mode_on(state, words_proc.M_NOPERM) {
             return sysuser.neg(errno.E_PERM)
         }
     }
     if !fs.set_mode(state, ino, mode) {
         return sysuser.neg(errno.E_ROFS)
     }
-    kstate.add(state, kstate.K13_OFF + kstate.U_CHMODS, 1)
+    kstate.add(state, ksmem.K13_OFF + kssec.U_CHMODS, 1)
     return 0
 }
 
@@ -1442,15 +1460,15 @@ fn chown_ino(state: u64, me: u64, ino: u64, uid_arg: u64, gid_arg: u64) -> u64 {
     let gid: u64 = id_arg(gid_arg)
     let root: bool = perm.is_root(state, me)
     if uid != (0 -% 1) && !root {
-        kstate.add(state, kstate.K13_OFF + kstate.U_DENIED, 1)
-        if !kstate.mode_on(state, kstate.M_NOPERM) {
+        kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
+        if !kstate.mode_on(state, words_proc.M_NOPERM) {
             return sysuser.neg(errno.E_PERM)
         }
     }
     if gid != (0 -% 1) && !root {
         if !owns(state, me, ino) || gid != perm.egid(state, me) {
-            kstate.add(state, kstate.K13_OFF + kstate.U_DENIED, 1)
-            if !kstate.mode_on(state, kstate.M_NOPERM) {
+            kstate.add(state, ksmem.K13_OFF + kssec.U_DENIED, 1)
+            if !kstate.mode_on(state, words_proc.M_NOPERM) {
                 return sysuser.neg(errno.E_PERM)
             }
         }
@@ -1464,7 +1482,7 @@ fn chown_ino(state: u64, me: u64, ino: u64, uid_arg: u64, gid_arg: u64) -> u64 {
             fs.set_mode(state, ino, m & (~(fs.S_ISUID | fs.S_ISGID)))
         }
     }
-    kstate.add(state, kstate.K13_OFF + kstate.U_CHOWNS, 1)
+    kstate.add(state, ksmem.K13_OFF + kssec.U_CHOWNS, 1)
     return 0
 }
 
@@ -1553,7 +1571,7 @@ fn do_access(state: u64, me: u64, name: u64, want: u64) -> u64 {
     if on_vfs != ACCESS_NOT_VFS {
         return on_vfs
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     var leaf: [u64; 1] = [0 as u64; 1]
@@ -1592,7 +1610,7 @@ fn do_diskup(state: u64, me: u64) -> u64 {
 const SCAN_MAX: u64 = 63 // (BLOCK_MAX - 64) / nidx.REC
 
 fn do_scan(state: u64, me: u64, curp: u64, dst: u64, max: u64) -> u64 {
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NODEV)
     }
     var n: u64 = max
@@ -1643,8 +1661,8 @@ fn do_jrnl(state: u64, me: u64, from: u64, dst: u64, max: u64) -> u64 {
     if !procfault.user_ok(state, me, dst, n * nidx.REC) {
         return sysuser.neg(errno.E_FAULT)
     }
-    if n * nidx.REC > kstate.BLOCK_MAX {
-        n = kstate.BLOCK_MAX / nidx.REC
+    if n * nidx.REC > ksfs.BLOCK_MAX {
+        n = ksfs.BLOCK_MAX / nidx.REC
     }
     let fl: u64 = fs.enter(state)
     let buf: u64 = sysuser.satzpuffer(state)
@@ -1722,7 +1740,7 @@ fn do_chroot(state: u64, me: u64, name: u64) -> u64 {
     if !appfs.free_ok(state, me) {
         return sysuser.neg(errno.E_ACCES)
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return sysuser.neg(errno.E_NOSYS)
     }
     if taskslot.tget(state, me, taskconst.T_EUID) != 0 {
@@ -1912,7 +1930,7 @@ fn ev_path_exists(state: u64, buf: u64) -> bool {
             }
         }
     }
-    if kstate.get(state, kstate.FS_READY) == 0 {
+    if kstate.get(state, ksfs.FS_READY) == 0 {
         return true
     }
     return fs.path(state, buf) != 0

@@ -3,6 +3,11 @@ import lib.tscdelta
 import serial
 import lib.cmdword
 import lib.kstate
+import lib.kstate.ksmem
+import lib.kstate.ksproc
+import lib.modes.modeadhoc
+import lib.modes.words_boot
+import lib.modes.words_crash
 import mm.mmframe
 import idt
 import apic
@@ -16,12 +21,14 @@ import sched.cpures
 import sched.taskconst
 import sched.hrt
 import pwr.idlecpu
+import pwr.mwaitcaps
 import user
 import fs.fs
 import gfx.gfx
 import klog
 import sched.time
 import libc.numeric
+import lib.modes.words_idle
 
 export {
     stage, ap_main, parse, mode_of, present,
@@ -107,15 +114,15 @@ const GDTR_IN_PAGE: u64 = 0x040
 const TSS_IN_PAGE: u64 = 0x080
 
 fn sp(state: u64, off: u64) -> u64 {
-    return state + kstate.SMP_OFF + off
+    return state + ksproc.SMP_OFF + off
 }
 
 fn sget(state: u64, off: u64) -> u64 {
-    return kstate.get(state, kstate.SMP_OFF + off)
+    return kstate.get(state, ksproc.SMP_OFF + off)
 }
 
 fn sset(state: u64, off: u64, v: u64) {
-    kstate.set(state, kstate.SMP_OFF + off, v)
+    kstate.set(state, ksproc.SMP_OFF + off, v)
 }
 
 fn at(vectors: u64, i: u64) -> u64 {
@@ -194,7 +201,7 @@ fn wake(state: u64, apid: u64, vector: u64) {
 }
 
 fn prep_blob(state: u64) -> u64 {
-    let vectors: u64 = kstate.get(state, kstate.VECTORS)
+    let vectors: u64 = kstate.get(state, ksmem.VECTORS)
     let table: u64 = at(vectors, V_SMP)
     let blob: u64 = tv(table, 0)
     let blob_end: u64 = tv(table, 1)
@@ -208,14 +215,14 @@ fn prep_blob(state: u64) -> u64 {
         i = i + 1
     }
 
-    atomic.store(param + P_CR3, kstate.get(state, kstate.KPML4))
+    atomic.store(param + P_CR3, kstate.get(state, ksmem.KPML4))
     atomic.store(param + P_KDATA, state)
     atomic.store(param + P_ENTRY, at(vectors, V_AP_MAIN))
     return param
 }
 
 fn start(state: u64) {
-    let vectors: u64 = kstate.get(state, kstate.VECTORS)
+    let vectors: u64 = kstate.get(state, ksmem.VECTORS)
     let table: u64 = at(vectors, V_SMP)
     let base: u64 = tv(table, 2)
     let param: u64 = prep_blob(state)
@@ -268,7 +275,7 @@ fn one(state: u64, k: u64, param: u64, base: u64) {
     let page: u64 = mmframe.frame_alloc(state)
     let dfst: u64 = mmframe.frame_run(state, (idt.DF_STACK_BYTES + idt.NMI_STACK_BYTES) / mmframe.FRAME_SIZE)
     if roh == 0 || page == 0 || dfst == 0 {
-        kstate.add(state, kstate.SMP_OFF + S_FAILED, 1)
+        kstate.add(state, ksproc.SMP_OFF + S_FAILED, 1)
         cpu.set(state, k, cpu.C_WHY, cpu.WHY_NOMEM)
         return
     }
@@ -280,7 +287,7 @@ fn one(state: u64, k: u64, param: u64, base: u64) {
     cpu.set(state, k, cpu.C_GDT, page)
     cpu.set(state, k, cpu.C_TSS, dfst + idt.DF_STACK_BYTES)
 
-    kstate.add(state, kstate.SMP_OFF + S_STARTED, 1)
+    kstate.add(state, ksproc.SMP_OFF + S_STARTED, 1)
     bring(state, k, param, base)
 }
 
@@ -302,7 +309,7 @@ fn bring(state: u64, k: u64, param: u64, base: u64) {
         }
     }
     if atomic.load(param + P_FLAG) == 0 {
-        kstate.add(state, kstate.SMP_OFF + S_FAILED, 1)
+        kstate.add(state, ksproc.SMP_OFF + S_FAILED, 1)
         cpu.set(state, k, cpu.C_WHY, cpu.WHY_NOSIPI)
         return
     }
@@ -316,7 +323,7 @@ fn bring(state: u64, k: u64, param: u64, base: u64) {
         }
     }
     if !cpu.online(state, k) {
-        kstate.add(state, kstate.SMP_OFF + S_FAILED, 1)
+        kstate.add(state, ksproc.SMP_OFF + S_FAILED, 1)
         cpu.set(state, k, cpu.C_WHY, cpu.WHY_NOONLINE)
     } else {
         cpu.set(state, k, cpu.C_WHY, cpu.WHY_OK)
@@ -354,7 +361,7 @@ fn report_line(state: u64, n: u64) {
     serial.puts((&s_e[0]) as u64)
     var bad: u64 = 0
     var k: u64 = 0
-    while k < n && k < kstate.MAX_CPUS {
+    while k < n && k < ksproc.MAX_CPUS {
         if !cpu.online(state, k) {
             bad = bad + 1
             serial.puts((&s_g[0]) as u64)
@@ -411,7 +418,7 @@ fn ap_main(state: u64, index: u64) {
 
 fn tables(state: u64, index: u64) {
     let page: u64 = cpu.get(state, index, cpu.C_GDT)
-    let src: u64 = kstate.get(state, kstate.GDT)
+    let src: u64 = kstate.get(state, ksmem.GDT)
     var i: u64 = 0
     while i < 8 {
         __mmio_write64((page + GDT_IN_PAGE + i * 8) as *mut u64,
@@ -426,7 +433,7 @@ fn tables(state: u64, index: u64) {
         cpu.get(state, index, cpu.C_STACK), cpu.get(state, index, cpu.C_TSS),
         cpu.record(state, index))
     cpu.set(state, index, cpu.C_TSSADDR, page + TSS_IN_PAGE)
-    asm("lidt [rax]", in("rax") state + kstate.IDTR, clobber("memory"))
+    asm("lidt [rax]", in("rax") state + ksmem.IDTR, clobber("memory"))
 }
 
 fn phases(state: u64, index: u64) {
@@ -609,7 +616,7 @@ fn frueh_start(state: u64) -> u64 {
             let nn: u64 = probe(state)
             sset(state, S_PROBED, 1)
             var q: u64 = 1
-            while q < nn && q < kstate.MAX_CPUS {
+            while q < nn && q < ksproc.MAX_CPUS {
                 cpu.set(state, q, cpu.C_WHY, cpu.WHY_NOSMP)
                 q = q + 1
             }
@@ -693,7 +700,7 @@ fn stage(state: u64) {
         serial.puts((&s_off[0]) as u64)
         serial.nl()
         var q: u64 = 1
-        while q < n && q < kstate.MAX_CPUS {
+        while q < n && q < ksproc.MAX_CPUS {
             cpu.set(state, q, cpu.C_WHY, cpu.WHY_NOSMP)
             q = q + 1
         }
@@ -722,7 +729,10 @@ fn stage(state: u64) {
         locks(state)
         return
     }
-    if kstate.mode_on(state, kstate.M_FASTBOOT) {
+    if kstate.mode_on(state, words_boot.M_FASTBOOT) {
+        if !kstate.mode_on(state, words_idle.M_APSPIN) {
+            schedule_cores(state)
+        }
         locks(state)
         return
     }
@@ -838,7 +848,7 @@ fn fsrace(state: u64) {
     atomic.store(sp(state, S_FSRACE), FSRACE_ITER)
     atomic.store(sp(state, S_FSBLIND), blind)
     var i: u64 = 0
-    while i < kstate.MAX_CPUS {
+    while i < ksproc.MAX_CPUS {
         atomic.store(sp(state, S_FSSOLL) + i * 8, fs.race_soll(state, i))
         atomic.store(sp(state, S_FSFEHL) + i * 8, 0)
         i = i + 1
@@ -890,7 +900,7 @@ fn glyphrace(state: u64) {
     var s_eq: [u8; 2] = "=\0"
     var s_no: [u8; 27] = "smp: glyph race  no font\0\0\0"
 
-    if !kstate.mode_on(state, kstate.M_GRACE) {
+    if !kstate.mode_on(state, words_crash.M_GRACE) {
         return
     }
     if gfx.grace_ready(state) == 0xFFFFFFFFFFFFFFFF {
@@ -900,16 +910,16 @@ fn glyphrace(state: u64) {
     }
     let online: u64 = cpu.online_count(state)
     var blind: u64 = 0
-    if kstate.mode_on(state, kstate.M_GBLIND) {
+    if kstate.mode_on(state, modeadhoc.M_GBLIND) {
         blind = 1
     }
     var lock: u64 = 0
-    if kstate.mode_on(state, kstate.M_GLOCK) {
+    if kstate.mode_on(state, words_crash.M_GLOCK) {
         lock = 1
     }
     atomic.store(sp(state, S_GRUNDEN), GRACE_ITER)
     var i: u64 = 0
-    while i < kstate.MAX_CPUS {
+    while i < ksproc.MAX_CPUS {
         atomic.store(sp(state, S_GSOLL) + i * 8, gfx.grace_soll(state, i))
         atomic.store(sp(state, S_GFEHL) + i * 8, 0)
         atomic.store(sp(state, S_GSUM) + i * 8, 0)
@@ -921,7 +931,7 @@ fn glyphrace(state: u64) {
     while k < GRACE_COLD {
         gfx.grace_cold(state)
         i = 0
-        while i < kstate.MAX_CPUS {
+        while i < ksproc.MAX_CPUS {
             atomic.store(sp(state, S_GFEHL) + i * 8, 0)
             i = i + 1
         }
@@ -1019,7 +1029,7 @@ fn lograce(state: u64) {
     }
     let online: u64 = cpu.online_count(state)
     var i: u64 = 0
-    while i < kstate.MAX_CPUS {
+    while i < ksproc.MAX_CPUS {
         atomic.store(sp(state, S_LOGN) + i * 8, 0)
         i = i + 1
     }
@@ -1118,7 +1128,7 @@ fn frames(state: u64) {
 
 fn frames_pass(state: u64, total: u64, r: u64) -> u64 {
     var i: u64 = 0
-    while i < kstate.MAX_CPUS * FR_PER {
+    while i < ksproc.MAX_CPUS * FR_PER {
         atomic.store(sp(state, S_FRAMES) + i * 8, 0)
         i = i + 1
     }
@@ -1169,6 +1179,13 @@ fn frames_pass(state: u64, total: u64, r: u64) -> u64 {
     return dups
 }
 
+fn schedule_cores(state: u64) {
+    if sget(state, S_SCHEDPH) == 0 {
+        run_phase(state, 0, PH_SCHED)
+        udelay(state, 20000)
+    }
+}
+
 fn schedule_demo(state: u64) {
     var s_head: [u8; 12] = "smp: sched \0"
     var s_tasks: [u8; 7] = "tasks=\0"
@@ -1180,10 +1197,7 @@ fn schedule_demo(state: u64) {
     var s_c: [u8; 3] = " c\0"
     var s_eq: [u8; 2] = "=\0"
 
-    if sget(state, S_SCHEDPH) == 0 {
-        run_phase(state, 0, PH_SCHED)
-        udelay(state, 20000)
-    }
+    schedule_cores(state)
 
     let hz: u64 = apic.tsc_hz(state)
     let t0: u64 = apic.tsc()
@@ -1229,7 +1243,7 @@ fn schedule_demo(state: u64) {
     serial.puts((&s_cores[0]) as u64)
     serial.dec(used)
     serial.puts((&s_sw[0]) as u64)
-    serial.dec(kstate.get(state, kstate.SWITCHES))
+    serial.dec(kstate.get(state, ksproc.SWITCHES))
     serial.puts((&s_ms[0]) as u64)
     if hz > 0 {
         serial.dec(tscdelta.between(t0, t1) / (hz / 1000))
@@ -1303,9 +1317,10 @@ fn park_here(state: u64, index: u64) {
     apic.core_init(state, index)
     cpu.set(state, index, cpu.C_PARKED, 1)
     atomic.barrier()
+    // Deepest MWAIT state with interrupts off: only INIT/SIPI (unpark) ends it.
     while true {
         asm("cli")
-        asm("hlt")
+        mwaitcaps.park()
     }
 }
 
@@ -1387,7 +1402,7 @@ fn locks(state: u64) {
     var s_off: [u8; 8] = "  off=\0\0"
     serial.puts((&s_head[0]) as u64)
     var i: u64 = 0
-    while i < kstate.LOCK_COUNT {
+    while i < ksproc.LOCK_COUNT {
         if atomic.lock_takes(state, i) > 0 {
             serial.puts((&s_n[0]) as u64)
             serial.dec(i)

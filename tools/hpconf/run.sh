@@ -24,8 +24,13 @@ need_dev "$DEVCONF" > "$T/d.txt" 2>&1 && ok "dev config passes the HP rules (wit
 need "$DEVCONF" > /dev/null 2>&1 && bad "counter-proof: dev config accepted as the normal HP config" || ok "counter-proof: devmode in the normal HP config is caught"
 { cat "$CONF"; echo 'devmode = yes'; } > "$T/dm.conf"
 need "$T/dm.conf" > /dev/null 2>&1 && bad "counter-proof: devmode in permissions-hp.conf not caught" || ok "counter-proof: devmode in permissions-hp.conf is caught"
-DD=$(diff "$CONF" "$DEVCONF" || true)
-[ "$(printf '%s\n' "$DD" | grep -c '^[<>]')" = 5 ] && printf '%s\n' "$DD" | grep '^>' | tr -d ' ' | sort | tr '\n' ' ' | grep -q '>devmode=yes >input=yes >screenshot=always' && ok "dev config = HP config plus devmode/screenshot/input only" || bad "dev config drifted from permissions-hp.conf"
+for need_line in 'devmode = yes' 'input = yes' 'screenshot = always' 'command_allowed = /bin/sh' 'read = /' 'write = /' 'list = /'; do
+    tr -s ' ' < "$DEVCONF" | grep -qxF -- "$need_line" || { bad "dev config lacks: $need_line"; DEVMISS=1; }
+done
+[ -z "${DEVMISS:-}" ] && ok "dev config: devmode, input, screenshot=always, /bin/sh, read/write/list = /" || true
+tr -s ' ' < "$CONF" | grep -qE '^(command_allowed = /bin/sh|read = /|write = /)$' && bad "normal HP config carries dev rights" || ok "normal HP config has no /bin/sh and no whole-disk read/write"
+tr -s ' ' < assets/jarvis/permissions.conf | grep -qE '^(command_allowed = /bin/sh|read = /|write = /|devmode.*)$' && bad "shipped default config carries dev rights" || ok "shipped default config stays locked down"
+cmp -s "$DEVCONF" assets/jarvis/permissions-dell-dev.conf && ok "Dell dev config == HP dev config" || bad "Dell and HP dev configs differ"
 grep -q "JM_AUTOSTART='jmini --as-app'" "$BUILD" && grep -q 'HP_STICK:-0}" = 1 \] && \[ "${JM_HIDDEN' "$BUILD" && ok "HP stick autostarts the Mini visible (JM_HIDDEN=1 keeps it hidden)" || bad "HP autostart rule missing"
 echo "HPCONF: $pass ok / $fail fail"
 [ "$fail" -eq 0 ]

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.kcall
+import libc.io
+import libc.errno
+
+export { load, base, size, DB_PCI, DB_USB, DB_ACPI }
+
+const DB_PCI: u64 = 0
+const DB_USB: u64 = 1
+const DB_ACPI: u64 = 2
+const DB_COUNT: u64 = 3
+const MAX_BYTES: u64 = 4194304
+const MAP_FAILED_LOW: u64 = 0xFFFFFFFFFFFF0000
+
+static mut P_PCI: [u8; 26] = "/usr/share/hwdata/pci.ids\0"
+static mut P_USB: [u8; 26] = "/usr/share/hwdata/usb.ids\0"
+static mut P_ACPI: [u8; 27] = "/usr/share/hwdata/acpi.ids\0"
+static mut BASES: [u64; 3] = [0 as u64; 3]
+static mut SIZES: [u64; 3] = [0 as u64; 3]
+static mut TRIED: [u8; 3] = [0 as u8; 3]
+
+fn path_of(db: u64) -> u64 {
+    if db == DB_PCI {
+        return (&P_PCI[0 as usize]) as u64
+    }
+    if db == DB_USB {
+        return (&P_USB[0 as usize]) as u64
+    }
+    return (&P_ACPI[0 as usize]) as u64
+}
+
+fn read_into(db: u64) {
+    let path: u64 = path_of(db)
+    let len: u64 = io.size_of(path)
+    if errno.failed(len) || len == 0 || len > MAX_BYTES {
+        return
+    }
+    let buf: u64 = kcall.map_anon(len, kcall.PROT_READ | kcall.PROT_WRITE, kcall.MAP_PRIVATE | kcall.MAP_ANONYMOUS)
+    if buf == 0 || buf > MAP_FAILED_LOW {
+        return
+    }
+    let fd: u64 = io.open(path, kcall.O_RDONLY)
+    if errno.failed(fd) {
+        return
+    }
+    let got: u64 = io.read_full(fd, buf, len)
+    io.close(fd)
+    if errno.failed(got) || got != len {
+        return
+    }
+    BASES[db as usize] = buf
+    SIZES[db as usize] = len
+}
+
+fn load(db: u64) -> bool {
+    if db >= DB_COUNT {
+        return false
+    }
+    if TRIED[db as usize] == 0 {
+        TRIED[db as usize] = 1 as u8
+        read_into(db)
+    }
+    return SIZES[db as usize] != 0
+}
+
+fn base(db: u64) -> u64 {
+    return BASES[db as usize]
+}
+
+fn size(db: u64) -> u64 {
+    return SIZES[db as usize]
+}

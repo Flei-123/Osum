@@ -3,6 +3,8 @@
 """Usage:
     moved.py <basis-commit>
 """
+import glob
+import os
 import re
 import subprocess
 import sys
@@ -81,6 +83,19 @@ UMZUG_COMMIT = {
 }
 
 
+def split_modules(target):
+    """Files that hold the code of `target` once it is split into <stem>/*.fi."""
+    folder = os.path.splitext(target)[0]
+    return sorted(glob.glob(folder + "/*.fi"))
+
+
+def read_target(target):
+    text = open(target, "rb").read().decode("utf8", "replace")
+    for part in split_modules(target):
+        text += "\n" + open(part, "rb").read().decode("utf8", "replace")
+    return text
+
+
 def names_beim_umzug(target):
     c = UMZUG_COMMIT.get(target)
     if not c:
@@ -108,8 +123,9 @@ def main():
             bad += 1
             continue
         A = funktionen(roh.stdout.decode("utf8", "replace"))
-        with open(new, "rb") as f:
-            B = funktionen(f.read().decode("utf8", "replace"))
+        B = funktionen(read_target(new))
+        # calls across the split modules are qualified; the original had none
+        praefixe = praefixe + [os.path.basename(m)[:-3] for m in split_modules(new)]
         eq = 0
         gone = 0
         abweichend = []

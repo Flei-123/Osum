@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import gfx.drm.drmsync
+
+export {
+    NONE, MAX_JOB, MAX_WAIT, ST_WAITING, ST_RUNNING, add, add_wait, in_use, queue_of, seqno_of,
+    state_of, set_running, started_ns, cmd_va, cmd_dwords, signal_obj, signal_point, wait_count,
+    wait_obj, owner_of, release, live
+}
+
+const NONE: u64 = 0xFFFFFFFFFFFFFFFF
+const MAX_JOB: u64 = 32
+const MAX_WAIT: u64 = 8
+const ST_WAITING: u64 = 1
+const ST_RUNNING: u64 = 2
+
+// job_queue holds queue index + 1 (0 = free). Every syncobj object a job names (waits and the
+// signal target) carries one drmsync reference until release(), so a client destroying its
+// handles mid-flight cannot free the object under the scheduler.
+static mut job_queue: [u64; 32] = [0 as u64; 32]
+static mut job_owner: [u64; 32] = [0 as u64; 32]
+static mut job_seqno: [u64; 32] = [0 as u64; 32]
+static mut job_state: [u64; 32] = [0 as u64; 32]
+static mut job_start: [u64; 32] = [0 as u64; 32]
+static mut job_va: [u64; 32] = [0 as u64; 32]
+static mut job_dwords: [u64; 32] = [0 as u64; 32]
+static mut job_sig_obj: [u64; 32] = [0 as u64; 32]
+static mut job_sig_point: [u64; 32] = [0 as u64; 32]
+static mut job_wait_n: [u64; 32] = [0 as u64; 32]
+static mut job_waits: [u64; 256] = [0 as u64; 256]
+
+fn add(c: u64, q: u64, seqno: u64, va: u64, dwords: u64, sig_obj: u64, sig_point: u64) -> u64 {
+    var j: u64 = 0
+    while j < MAX_JOB {
+        if job_queue[j as usize] == 0 {
+            job_queue[j as usize] = q + 1
+            job_owner[j as usize] = c
+            job_seqno[j as usize] = seqno
+            job_state[j as usize] = ST_WAITING
+            job_va[j as usize] = va
+            job_dwords[j as usize] = dwords
+            job_sig_obj[j as usize] = sig_obj
+            job_sig_point[j as usize] = sig_point
+            job_wait_n[j as usize] = 0
+            if sig_obj != drmsync.NONE {
+                drmsync.obj_ref(sig_obj)
+            }
+            return j
+        }
+        j = j + 1
+    }
+    return NONE
+}
+
+fn add_wait(j: u64, obj: u64) {
+    let n: u64 = job_wait_n[j as usize]
+    drmsync.obj_ref(obj)
+    job_waits[(j * MAX_WAIT + n) as usize] = obj
+    job_wait_n[j as usize] = n + 1
+}
+
+fn in_use(j: u64) -> bool {
+    return job_queue[j as usize] != 0
+}
+
+fn queue_of(j: u64) -> u64 {
+    return job_queue[j as usize] - 1
+}
+
+fn owner_of(j: u64) -> u64 {
+    return job_owner[j as usize]
+}
+
+fn seqno_of(j: u64) -> u64 {
+    return job_seqno[j as usize]
+}
+
+fn state_of(j: u64) -> u64 {
+    return job_state[j as usize]
+}
+
+fn set_running(j: u64, now_ns: u64) {
+    job_state[j as usize] = ST_RUNNING
+    job_start[j as usize] = now_ns
+}
+
+fn started_ns(j: u64) -> u64 {
+    return job_start[j as usize]
+}
+
+fn cmd_va(j: u64) -> u64 {
+    return job_va[j as usize]
+}
+
+fn cmd_dwords(j: u64) -> u64 {
+    return job_dwords[j as usize]
+}
+
+fn signal_obj(j: u64) -> u64 {
+    return job_sig_obj[j as usize]
+}
+
+fn signal_point(j: u64) -> u64 {
+    return job_sig_point[j as usize]
+}
+
+fn wait_count(j: u64) -> u64 {
+    return job_wait_n[j as usize]
+}
+
+fn wait_obj(j: u64, i: u64) -> u64 {
+    return job_waits[(j * MAX_WAIT + i) as usize]
+}
+
+fn release(j: u64) {
+    var i: u64 = 0
+    while i < job_wait_n[j as usize] {
+        drmsync.obj_unref(wait_obj(j, i))
+        i = i + 1
+    }
+    if job_sig_obj[j as usize] != drmsync.NONE {
+        drmsync.obj_unref(job_sig_obj[j as usize])
+    }
+    job_wait_n[j as usize] = 0
+    job_queue[j as usize] = 0
+}
+
+fn live() -> u64 {
+    var n: u64 = 0
+    var j: u64 = 0
+    while j < MAX_JOB {
+        if job_queue[j as usize] != 0 {
+            n = n + 1
+        }
+        j = j + 1
+    }
+    return n
+}

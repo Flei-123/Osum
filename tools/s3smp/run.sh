@@ -3,7 +3,6 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/qemu.sh
 
-LIMINE=${LIMINE_DIR:-/root/jarvis/projects/u_DiS4in7esMF1/orientos/vendor/limine}
 TMPD=$(mktemp -d)
 trap '[ -n "${S3SMP_KEEP:-}" ] && { rm -rf "$S3SMP_KEEP"; mkdir -p "$S3SMP_KEEP"; cp "$TMPD"/l-*.txt "$S3SMP_KEEP"/ 2>/dev/null; }; rm -rf "$TMPD"' EXIT
 pass=0; fail=0
@@ -19,7 +18,7 @@ has() { grep -qaF "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 for w in qemu-system-x86_64 sgdisk mkfs.vfat mcopy socat; do
     command -v "$w" >/dev/null 2>&1 || { echo "S3SMP: skipped, $w missing"; exit 0; }
 done
-[ -x "$LIMINE/limine" ] || { echo "S3SMP: skipped, Limine missing"; exit 0; }
+bash tools/bootloader/build-bios.sh "$TMPD/bios" > "$TMPD/bios-build.txt" 2>&1 || { tail -5 "$TMPD/bios-build.txt"; echo "osboot BIOS build failed"; exit 1; }
 
 CYCLES=3
 AP_MIN_TICKS=2
@@ -28,25 +27,24 @@ AP_TOTAL_PER_CYCLE=3
 
 mkimg() { # kernel img cmdline
     local t="$TMPD/esp.img"
-    printf 'timeout: 0\ndefault_entry: 1\n/s3\n    protocol: multiboot1\n    path: boot():/osum.mb\n    cmdline: %s\n' "$3" > "$TMPD/limine.conf"
+    printf 'timeout 0\ndefault 1\nentry s3\nkernel /osum.mb\ncmdline %s\n' "$3" > "$TMPD/osboot.cfg"
     rm -f "$2" "$t"
     dd if=/dev/zero of="$2" bs=1M count=0 seek=48 status=none
     sgdisk --clear --new=1:2048:+40M --typecode=1:EF00 "$2" >/dev/null 2>&1 || return 1
     dd if=/dev/zero of="$t" bs=1M count=40 status=none
     mkfs.vfat -F 32 "$t" >/dev/null 2>&1 || return 1
-    mcopy -i "$t" "$LIMINE/limine-bios.sys" ::/limine-bios.sys || return 1
-    mcopy -i "$t" "$TMPD/limine.conf" ::/limine.conf || return 1
+    mcopy -i "$t" "$TMPD/osboot.cfg" ::/osboot.cfg || return 1
     mcopy -i "$t" "$1" ::/osum.mb || return 1
     dd if="$t" of="$2" bs=512 seek=2048 conv=notrunc status=none
     rm -f "$t"
-    "$LIMINE/limine" bios-install "$2" >/dev/null 2>&1
+    python3 tools/bootloader/biosinstall.py "$2" "$TMPD/bios/osboot-stage0.bin" "$TMPD/bios/osboot-stage2.bin" >/dev/null
 }
 
 echo "== 1. build =="
 bash tools/build-kernel.sh "$TMPD/k" > "$TMPD/b.txt" 2>&1 \
     && ok "kernel built ($(stat -c%s "$TMPD/k") bytes)" \
     || { bad "kernel build"; tail -8 "$TMPD/b.txt" | sed 's/^/        /'; echo "S3SMP: $pass OK, $fail FAIL"; exit 1; }
-mkimg "$TMPD/k" "$TMPD/a.img" "s3smp nokbd noproc nofs noring3" && ok "disk with Limine and the kernel" || bad "disk image"
+mkimg "$TMPD/k" "$TMPD/a.img" "s3smp nokbd noproc nofs noring3" && ok "disk with osboot and the kernel" || bad "disk image"
 mkimg "$TMPD/k" "$TMPD/n.img" "s3smp s3nostart nokbd noproc nofs noring3" || bad "disk image (nostart)"
 
 # lauf name img smp
