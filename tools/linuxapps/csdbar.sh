@@ -25,12 +25,14 @@ GUEST_SCRIPT="$OUT/guest-csd-bar.sh"
 THEME_EXTRA=""
 {
     [ -n "${CSD_WAIT:-}" ] && echo "CSD_WAIT=$CSD_WAIT"
-    [ -n "${CSD_THEME:-}" ] && echo "export GTK_THEME=$CSD_THEME"
+    [ -n "${CSD_THEME:-}" ] && echo "export GTK_THEME=$CSD_THEME CSD_CHROME_CSS=/usr/share/themes/$CSD_THEME/firefox/userChrome.css"
     cat tools/linuxapps/guest-csd-bar.sh
 } > "$GUEST_SCRIPT"
 if [ -n "${CSD_THEME:-}" ]; then
     THEME_DIR=/usr/share/themes/$CSD_THEME/gtk-3.0
-    THEME_EXTRA="/usr/share/themes/@755 /usr/share/themes/$CSD_THEME/@755 $THEME_DIR/@755 $THEME_DIR/gtk.css=$PWD/assets/gtktheme/$CSD_THEME/gtk-3.0/gtk.css@644"
+    THEME_SRC=$PWD/assets/gtktheme/$CSD_THEME
+    THEME_EXTRA="/usr/share/themes/@755 /usr/share/themes/$CSD_THEME/@755 $THEME_DIR/@755 $THEME_DIR/gtk.css=$THEME_SRC/gtk-3.0/gtk.css@644"
+    THEME_EXTRA="$THEME_EXTRA /usr/share/themes/$CSD_THEME/firefox/@755 /usr/share/themes/$CSD_THEME/firefox/userChrome.css=$THEME_SRC/firefox/userChrome.css@644"
 fi
 GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} MEM=${MEM:-3072} \
     EXTRA="/etc/fx3.sh=$GUEST_SCRIPT@755 $THEME_EXTRA" \

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Generate the GTK3 themes Osum-light / Osum-dark from the fUi palette sources.
+"""Generate the GTK3 themes Osum-light / Osum-dark (+ Firefox userChrome.css) from the fUi palette sources.
 
 Dark roles come from assets/palette/dark.tsv, light roles from the ramp in assets/schemes/day.scheme, so GTK clients
 (Firefox titlebar and widgets) never carry a colour of their own. Usage: gen.py write | check
@@ -12,7 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 DARK_TSV = os.path.join(ROOT, "assets", "palette", "dark.tsv")
 DAY_SCHEME = os.path.join(ROOT, "assets", "schemes", "day.scheme")
 OUT_DIR = os.path.join(ROOT, "assets", "gtktheme")
-TEMPLATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gtk3.css.in")
+TEMPLATE_DIR = os.path.dirname(os.path.abspath(__file__))
 CLOSE_RED = "c42b1c"
 WHITE = "ffffff"
 # Win11 caption buttons: 46 px wide, square, full bar height.
@@ -53,8 +53,8 @@ def light_roles():
     }
 
 
-def render(roles):
-    css = open(TEMPLATE, encoding="utf-8").read()
+def render(template, roles):
+    css = open(os.path.join(TEMPLATE_DIR, template), encoding="utf-8").read()
     for name, value in dict(roles, close_red=CLOSE_RED, close_fg=WHITE).items():
         css = css.replace("{{%s}}" % name, "#" + value)
     css = css.replace("{{caption_width}}", str(CAPTION_BUTTON_WIDTH))
@@ -64,10 +64,12 @@ def render(roles):
 
 
 def outputs():
-    return {
-        os.path.join(OUT_DIR, "Osum-dark", "gtk-3.0", "gtk.css"): render(read_dark()),
-        os.path.join(OUT_DIR, "Osum-light", "gtk-3.0", "gtk.css"): render(light_roles()),
-    }
+    files = {}
+    for name, roles in (("Osum-dark", read_dark()), ("Osum-light", light_roles())):
+        files[os.path.join(OUT_DIR, name, "gtk-3.0", "gtk.css")] = render("gtk3.css.in", roles)
+        # Firefox reads this from the profile (toolkit.legacyUserProfileCustomizations.stylesheets).
+        files[os.path.join(OUT_DIR, name, "firefox", "userChrome.css")] = render("firefox-chrome.css.in", roles)
+    return files
 
 
 def main():
