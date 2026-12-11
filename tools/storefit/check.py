@@ -4,7 +4,7 @@ import sys
 RECT = re.compile(r"rect id=(\d+) kind=(\d+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 GEOM = re.compile(r"geom cols=(\d+) rows=(\d+) width=(\d+) height=(\d+)")
 MIN_CARD_W = 224
-MIN_CARD_H = 112
+MIN_CARD_H = 136
 GAP = 12
 TILE_INSET = 24
 GRID_OVERHEAD = 236
