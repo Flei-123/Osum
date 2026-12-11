@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+// Glyph shadow of the "clear" taskbar: with the bar background see-through, icons and text can sink into a
+// busy wallpaper, so every glyph pixel gets a one-pixel offset shadow on the background below it.
+// The window server keeps a pixel opaque in proportion to its distance from the glass key (`wmglass.glass_mix`),
+// so the shadow shows even when the bar background itself is fully transparent.
+
+const RGB_MASK: u64 = 0x00FFFFFF
+
+const SHADOW_DARK: u64 = 0x00101010
+
+const SHADOW_LIGHT: u64 = 0x00F0F0F0
+
+// Glyphs at or above this luma (0..255) are light: they get a dark shadow, dark glyphs a light one.
+const LUMA_LIGHT_GLYPH: u64 = 128
+
+fn luma(c: u64) -> u64 {
+    return (((c >> 16) & 0xFF) * 299 + ((c >> 8) & 0xFF) * 587 + (c & 0xFF) * 114) / 1000
+}
+
+fn shadow_colour(glyph: u64) -> u64 {
+    if luma(glyph) >= LUMA_LIGHT_GLYPH {
+        return SHADOW_DARK
+    }
+    return SHADOW_LIGHT
+}
+
+// Casts the shadow of the glyph pixel `glyph` onto (x, y) when that pixel is still plain background.
+fn cast(buf: u64, w: u64, h: u64, x: u64, y: u64, glyph: u64, bg: u64) {
+    if x >= w || y >= h {
+        return
+    }
+    let at: u64 = buf +% (y * w + x) *% 4
+    let old: u64 = __mmio_read32(at as *mut u32) as u64
+    if (old & RGB_MASK) != bg {
+        return
+    }
+    __mmio_write32(at as *mut u32, ((old & 0xFF000000) | shadow_colour(glyph)) as u32)
+}
+
+// Scans bottom-right to top-left: a shadow written at (x+1, y+1) is behind the scan and never
+// becomes the source of another shadow.
+fn apply(buf: u64, w: u64, h: u64, bg: u64) {
+    var y: u64 = h
+    while y > 0 {
+        y = y - 1
+        var x: u64 = w
+        while x > 0 {
+            x = x - 1
+            let px: u64 = (__mmio_read32((buf +% (y * w + x) *% 4) as *mut u32) as u64) & RGB_MASK
+            if px != bg {
+                cast(buf, w, h, x + 1, y + 1, px, bg)
+            }
+        }
+    }
+}
