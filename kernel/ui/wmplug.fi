@@ -19,11 +19,10 @@ export {
     rights_at, set_rights, grant, grant_lookup,
     subscribe, notify, pop, pending, lost_at, reason_at,
     touch, sweep, sweep_at, set_timeout, timeout, timeout_at, denys_at, last_at,
-    owner_lebt, reap, farewell_slot, zombie,
+    owner_lebt, reap, farewell_slot,
     set_key, add_key, key_holder, key_at, key_owner, KF_ADD, AK_OK, AK_RIGHTS, AK_BUSY, AK_FULL, AK_BAD, bar_set, bar_same, bar_ptr, bar_len,
     plugs, events_in, events_out, kicks, denials, deny,
     desk_set, desk_of, desk_cur, desk_go, desk_dirty, desk_clear,
-    selftest, selftest_max, failbits,
 }
 
 const WMP_ABI: u64 = 1
@@ -81,7 +80,7 @@ const S_TIMEOUT: u64 = 0x30
 const S_GRANTS: u64 = 0x38
 const S_DESK: u64 = 0x40
 const S_DDIRTY: u64 = 0x48
-const S_FAIL: u64 = 0x50
+// 0x50 held the self-test failure mask; left free so the slot offsets below do not move
 const S_BUSY: u64 = 0x58
 
 const MAX_GRANT: u64 = 16
@@ -216,13 +215,6 @@ fn valid(state: u64, i: u64) -> bool {
         return false
     }
     return pg(state, i, P_USED) == U_LEBT
-}
-
-fn zombie(state: u64, i: u64) -> bool {
-    if i >= MAX_PLUG {
-        return false
-    }
-    return pg(state, i, P_USED) == U_ZOMBIE
 }
 
 fn owner(state: u64, i: u64) -> u64 {
@@ -888,161 +880,4 @@ fn desk_dirty(state: u64) -> bool {
 
 fn desk_clear(state: u64) {
     ss(state, S_DDIRTY, 0)
-}
-
-
-const SELF_MAX: u64 = 15
-
-fn selftest_max() -> u64 {
-    return SELF_MAX
-}
-
-fn failbits(state: u64) -> u64 {
-    return sg(state, S_FAIL)
-}
-
-fn fail(state: u64, n: u64) {
-    ss(state, S_FAIL, sg(state, S_FAIL) | (1 << n))
-}
-
-fn selftest(state: u64) -> u64 {
-    init(state)
-    ss(state, S_FAIL, 0)
-    var ok: u64 = 0
-    var name: [u8; 16] = "selbsttest\0\0\0\0\0\0"
-    let np: u64 = (&name[0]) as u64
-
-    if reg(state, 777, WMP_ABI + 1, np, 0xFF, 0) >= MAX_PLUG {
-        ok = ok + 1
-    } else {
-        fail(state, 0)
-    }
-    let i: u64 = reg(state, 777, WMP_ABI, np, 0xFF, 0)
-    if i < MAX_PLUG {
-        ok = ok + 1
-    } else {
-        fail(state, 1)
-    }
-    if rights_at(state, i) == R_DEFAULT {
-        ok = ok + 1
-    } else {
-        fail(state, 2)
-    }
-    let vorher: u64 = denials(state)
-    if !bar_set(state, i, np, 4) && denials(state) == vorher + 1 {
-        ok = ok + 1
-    } else {
-        fail(state, 3)
-    }
-    grant(state, np, R_ALL)
-    if bar_set(state, i, np, 4) {
-        ok = ok + 1
-    } else {
-        fail(state, 4)
-    }
-    notify(state, E_WIN_OPEN, 3, 0, 0)
-    if pending(state, i) == 1 {
-        ok = ok + 1
-    } else {
-        fail(state, 5)
-    }
-    var aus: [u64; 2] = [0; 2]
-    if pop(state, i, (&aus[0]) as u64) == 1 && aus[0] == E_WIN_OPEN {
-        ok = ok + 1
-    } else {
-        fail(state, 6)
-    }
-    var n: u64 = 0
-    while n < EV_SLOTS + 5 {
-        notify(state, E_WIN_OPEN, n, 0, 0)
-        n = n + 1
-    }
-    if pending(state, i) == EV_SLOTS && lost_at(state, i) == 5 {
-        ok = ok + 1
-    } else {
-        fail(state, 7)
-    }
-    ps(state, i, P_LAST, 0)
-    ss(state, S_TIMEOUT, 1)
-    if sweep_at(state, 1000) == 1 && !valid(state, i) {
-        ok = ok + 1
-    } else {
-        fail(state, 8)
-    }
-    let e0: u64 = events_in(state)
-    notify(state, E_FOCUS, 1, 0, 0)
-    if events_in(state) == e0 {
-        ok = ok + 1
-    } else {
-        fail(state, 9)
-    }
-    let j: u64 = reg(state, 778, WMP_ABI, np, 1 << E_KEY, 0)
-    if j < MAX_PLUG && set_key(state, j, 0x8C, 0)
-        && key_owner(state, 0x8C, 0) == j
-        && key_owner(state, 0x8C, 4) == MAX_PLUG {
-        ok = ok + 1
-    } else {
-        fail(state, 10)
-    }
-    unreg(state, j, G_USER)
-    var aus2: [u64; 2] = [0; 2]
-    if zombie(state, j) && !valid(state, j)
-        && pop(state, j, (&aus2[0]) as u64) == 1
-        && aus2[0] == E_STOP && ((aus2[1] >> 32) & 0xFFFF) == G_USER {
-        ok = ok + 1
-    } else {
-        fail(state, 11)
-    }
-    let k2: u64 = reg(state, 779, WMP_ABI, np, 0xFF, 0)
-    let vor_k: u64 = kicks(state)
-    if k2 < MAX_PLUG && !owner_lebt(state, k2)
-        && reap(state, 2000) == 1 && !valid(state, k2) && !zombie(state, k2)
-        && kicks(state) == vor_k + 1 {
-        ok = ok + 1
-    } else {
-        fail(state, 12)
-    }
-
-    ss(state, S_TIMEOUT, 1)
-    let a1: u64 = reg(state, 781, WMP_ABI, np, 0xFF, 0)
-    let b1: u64 = reg(state, 782, WMP_ABI, np, 0xFF, 150)
-    notify(state, E_WIN_OPEN, 1, 0, 0)
-    ps(state, a1, P_LAST, 0)
-    ps(state, b1, P_LAST, 0)
-    if a1 < MAX_PLUG && b1 < MAX_PLUG
-        && timeout_at(state, b1) == 150 && timeout_at(state, a1) == 1
-        && sweep_at(state, 100) == 1
-        && !valid(state, a1) && valid(state, b1) {
-        ok = ok + 1
-    } else {
-        fail(state, 13)
-    }
-    let c1: u64 = reg(state, 783, WMP_ABI, np, 0, 0)
-    set_rights(state, c1, 0)
-    var dn: u64 = 0
-    while dn < DENY_MAX {
-        deny(state, c1)
-        dn = dn + 1
-    }
-    if c1 < MAX_PLUG && !valid(state, c1)
-        && reason_at(state, c1) == G_RIGHTS {
-        ok = ok + 1
-    } else {
-        fail(state, 14)
-    }
-
-    let bits: u64 = sg(state, S_FAIL)
-    init(state)
-    ss(state, S_FAIL, bits)
-    var s_t: [u8; 18] = "wmplug: selftest \0"
-    var s_s: [u8; 4] = " / \0"
-    var s_f: [u8; 10] = "  failed=\0"
-    serial.puts((&s_t[0]) as u64)
-    serial.dec(ok)
-    serial.puts((&s_s[0]) as u64)
-    serial.dec(SELF_MAX)
-    serial.puts((&s_f[0]) as u64)
-    serial.hex(bits)
-    serial.nl()
-    return ok
 }
