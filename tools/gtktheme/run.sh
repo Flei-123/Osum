@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Gate gtktheme: the generated GTK themes match the palette sources; with GTKTHEME_QEMU=1 the CSD Firefox title bar
-# is dark with flat Win11 caption buttons (WD from prep-firefox.sh in GTKTHEME_WD).
+# is dark (WD from prep-firefox.sh in GTKTHEME_WD).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 python3 -I tools/gtktheme/gen.py check || exit 1
