@@ -12,6 +12,12 @@ Siblings `storetabs`, `stored`, `storeicon`, `storecat2`, `storeapps`, `storeaut
 - `stnavbase`: shared job-name buffer.
 - `stbuild`: detail grid, pager, compat and updates.
 - `stdview`: detail view and geometry.
-- `stmain`: ask dialogs, batch, grid movement, open detail.
+- `stmain`: ask dialogs, batch, grid movement, open detail, quick action.
+- `stview`: tiles/list mode and list sort order, kept in `/etc/settings.db` (`store.view`, `store.sort`, `store.sort.desc`).
+- `stsort`: orders `s_vis` for the list view (name, category, size; stable).
+- `stviewkeys`: clicks on the view buttons and sort header.
+- `stviewbuild`: filter bar with the two view buttons, sort header, list rows.
+- `stviewpaint`: paint callbacks of those tiles (`UD_*` user-data ranges, dispatched in `stchips.tile_cb`).
+- `stbadge`: level badge; `stcatlabel`: category text; `sttext`: one-line text with ellipsis.
 
-Gates: `store`, `storetitle`, `storeoffline`.
+Gates: `store`, `storetitle`, `storeoffline`, `storelist` (list view geometry at scale 1/1.5/2).

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import appsym
+import fui.ds_icons_names
+import fuiscene
+import msg
+import storecat2
+import storegeom
+import store.stbadge
+import store.stbase
+import store.stcat
+import store.stcatlabel
+import store.stlist
+import store.sttext
+import store.stview
+
+// Paint callbacks of the list view: one program row, the sort header and the two view buttons.
+// Called through stchips.tile_cb with the tile's user data (see the UD_* ranges there).
+
+export {
+    UD_LIST_ROW, UD_SORT_HEAD, UD_VIEW_TOGGLE,
+    paint_list_row, paint_sort_head, paint_view_toggle, sort_label,
+}
+
+// User-data ranges of the tiles, dispatched in stchips.tile_cb (cards 0.., nav 100.., updates 200.., chips 300..).
+const UD_LIST_ROW: u64 = 400
+const UD_SORT_HEAD: u64 = 500
+const UD_VIEW_TOGGLE: u64 = 520
+
+const ROW_PAD: u64 = 4
+const ICON_SIZE: u64 = 32
+const ICON_GAP: u64 = 12
+const NAME_PX: u64 = 14
+const SMALL_PX: u64 = 12
+const GLYPH_PX: u64 = 20
+const SORT_GLYPH_PX: u64 = 12
+const CELL_CAP: u64 = 128
+const BADGE_GAP: u64 = 6
+const FOCUS_RADIUS: u64 = 4
+
+static mut T_SORT_NAME: [u8; 16] = "store.sort.name\0"
+static mut T_SORT_CAT: [u8; 20] = "store.sort.category\0"
+static mut T_SORT_SIZE: [u8; 16] = "store.sort.size\0"
+static mut T_DASH: [u8; 4] = "–\0"
+
+static mut b_cell: [u8; 128] = [0 as u8; 128]
+static mut b_label: [u8; 64] = [0 as u8; 64]
+
+// Left edge of the category column and right edge of the size column inside a tile of width w (pixels).
+fn cat_x(x: u64, w: u64) -> u64 {
+    return x + w - fuiscene.sp(storegeom.list_size_w()) - fuiscene.sp(storegeom.list_cat_w())
+}
+
+fn size_right(x: u64, w: u64) -> u64 {
+    return x + w - fuiscene.sp(ROW_PAD)
+}
+
+fn name_x(x: u64) -> u64 {
+    return x + fuiscene.sp(ROW_PAD + ICON_SIZE + ICON_GAP)
+}
+
+// Width of the name/description block: from the icon up to the category column.
+fn name_w(x: u64, w: u64) -> u64 {
+    return cat_x(x, w) - name_x(x) - fuiscene.sp(ICON_GAP)
+}
+
+fn paint_cell_text(x: u64, y: u64, room: u64, src: u64, px: u64, bold: bool, role: u64) {
+    sttext.fit_ellipsis(src, room, px, (&b_cell[0 as usize]) as u64, CELL_CAP)
+    stlist.tt(x, y, room, (&b_cell[0 as usize]) as u64, px, bold, role)
+}
+
+fn paint_name_line(i: u64, x: u64, y: u64, room: u64) {
+    var title_w: u64 = room
+    let c: u64 = stcat.catalog_of(i)
+    if c != storecat2.NONE {
+        let rank: u64 = storecat2.list_level(c)
+        let bw: u64 = stbadge.badge_width(rank)
+        if room > bw + fuiscene.sp(BADGE_GAP) {
+            title_w = room - bw - fuiscene.sp(BADGE_GAP)
+            stbadge.paint_level_badge(x + title_w + fuiscene.sp(BADGE_GAP), y, rank)
+        }
+    }
+    paint_cell_text(x, y, title_w, stcat.title_of(i), fuiscene.sp(NAME_PX), true, fuiscene.R_TEXT)
+}
+
+fn paint_category(i: u64, x: u64, y: u64, w: u64) {
+    if storegeom.list_cat_w() == 0 {
+        return
+    }
+    let room: u64 = fuiscene.sp(storegeom.list_cat_w()) - fuiscene.sp(ICON_GAP)
+    if stcatlabel.category_text(i, (&b_label[0 as usize]) as u64) {
+        paint_cell_text(cat_x(x, w), y, room, (&b_label[0 as usize]) as u64, fuiscene.sp(SMALL_PX), false, fuiscene.R_MUTED)
+    } else {
+        paint_cell_text(cat_x(x, w), y, room, (&T_DASH[0 as usize]) as u64, fuiscene.sp(SMALL_PX), false, fuiscene.R_MUTED)
+    }
+}
+
+fn paint_size(i: u64, x: u64, y: u64, w: u64) {
+    stcat.sb_begin((&b_label[0 as usize]) as u64, 64)
+    stcat.sb_size(stcat.bytes_at(i))
+    let px: u64 = fuiscene.sp(SMALL_PX)
+    let tw: u64 = fuiscene.text_width((&b_label[0 as usize]) as u64, px)
+    // The clip width gets a little slack: the measured width is the glyph advance, the last pixels would be cut.
+    stlist.tt(size_right(x, w) - tw, y, tw + fuiscene.sp(ROW_PAD), (&b_label[0 as usize]) as u64, px, false, fuiscene.R_MUTED)
+}
+
+fn paint_list_row(i: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    if i >= stbase.s_count {
+        return
+    }
+    let isz: u64 = fuiscene.sp(ICON_SIZE)
+    stlist.paint_icon(i, x + fuiscene.sp(ROW_PAD), y + (h - isz) / 2, isz)
+    let room: u64 = name_w(x, w)
+    let line_y: u64 = y + (h - fuiscene.sp(NAME_PX) - fuiscene.sp(SMALL_PX) - fuiscene.sp(4)) / 2
+    paint_name_line(i, name_x(x), line_y, room)
+    paint_cell_text(name_x(x), line_y + fuiscene.sp(NAME_PX + 4), room, stcat.desc_of(i), fuiscene.sp(SMALL_PX), false, fuiscene.R_MUTED)
+    let mid_y: u64 = y + (h - fuiscene.sp(SMALL_PX)) / 2
+    paint_category(i, x, mid_y, w)
+    paint_size(i, x, mid_y, w)
+    if (st & fuiscene.TS_FOCUS) != 0 {
+        fuiscene.focus_ring(x, y, w, h, fuiscene.sp(FOCUS_RADIUS))
+    }
+}
+
+fn sort_label(column: u64) -> u64 {
+    if column == stview.SORT_CATEGORY {
+        return msg.get((&T_SORT_CAT[0 as usize]) as u64)
+    }
+    if column == stview.SORT_SIZE {
+        return msg.get((&T_SORT_SIZE[0 as usize]) as u64)
+    }
+    return msg.get((&T_SORT_NAME[0 as usize]) as u64)
+}
+
+// Header cell of one column. The name column starts where the row's name text starts, the size column
+// is right aligned like the sizes below it.
+fn paint_sort_head(column: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    let active: bool = column == stview.sort_column()
+    var role: u64 = fuiscene.R_MUTED
+    if active {
+        role = fuiscene.R_TEXT
+    }
+    let label: u64 = sort_label(column)
+    let px: u64 = fuiscene.sp(SMALL_PX)
+    let tw: u64 = fuiscene.text_width(label, px)
+    let gs: u64 = fuiscene.sp(SORT_GLYPH_PX)
+    var tx: u64 = x
+    if column == stview.SORT_NAME {
+        tx = x + fuiscene.sp(ROW_PAD + ICON_SIZE + ICON_GAP)
+    } else if column == stview.SORT_SIZE {
+        tx = x + w - fuiscene.sp(ROW_PAD) - tw
+    }
+    stlist.tt(tx, y + (h - px) / 2 - fuiscene.sp(1), w, label, px, active, role)
+    if active {
+        var glyph: i64 = ds_icons_names.CHEVRON_UP
+        if stview.sort_desc() {
+            glyph = ds_icons_names.CHEVRON_DOWN
+        }
+        var gx: u64 = tx + tw + fuiscene.sp(4)
+        if column == stview.SORT_SIZE {
+            gx = tx - gs - fuiscene.sp(2)
+        }
+        appsym.draw_role(glyph, gx, y + (h - gs) / 2, gs, fuiscene.R_MUTED)
+    }
+    if (st & fuiscene.TS_FOCUS) != 0 {
+        fuiscene.focus_ring(x, y, w, h, fuiscene.sp(FOCUS_RADIUS))
+    }
+}
+
+fn paint_view_toggle(mode: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    let on: bool = mode == stview.mode()
+    var role: u64 = fuiscene.R_MUTED
+    if on {
+        fuiscene.cv_round(x, y, w, h, stlist.radius(), fuiscene.R_SURFACE)
+        fuiscene.cv_ring(x, y, w, h, stlist.radius(), fuiscene.R_BORDER)
+        role = fuiscene.R_ACCENT
+    }
+    var glyph: i64 = ds_icons_names.GRID
+    if mode == stview.VIEW_LIST {
+        glyph = ds_icons_names.LIST
+    }
+    let gs: u64 = fuiscene.sp(GLYPH_PX)
+    appsym.draw_role(glyph, x + (w - gs) / 2, y + (h - gs) / 2, gs, role)
+    if (st & fuiscene.TS_FOCUS) != 0 {
+        fuiscene.focus_ring(x, y, w, h, stlist.radius())
+    }
+}
