@@ -1149,7 +1149,7 @@ tr -cd '\11\12\15\40-\176' < "$TMPD/v.txt" > "$TMPD/v.klar" 2>/dev/null || true
 V="$TMPD/v.klar"
 grep -qa '==FERTIG==' "$V" || { bad "section-16 guest did not finish"; tail -20 "$V" | sed 's/^/        /'; }
 part "$V" V-VOL V-NOSESS > "$TMPD/p.txt"
-has "$TMPD/p.txt" "settingsd: sound card volume=35 rc=0" "sound.volume goes to the sound card (SYS_AUDSET), not into a file"
+has "$TMPD/p.txt" "settingsd: sound card volume=35 rc=0" "sound.volume goes to the sound card (SYS_AUDSET)"
 has "$TMPD/p.txt" "value=35" "... and settings.get reads it back FROM the card"
 has "$TMPD/p.txt" "value=true" "sound.mute: set and read back through the card"
 part "$V" V-NOSESS V-LANG > "$TMPD/p.txt"
@@ -1185,7 +1185,7 @@ has "$TMPD/p.txt" "airplane=true" "net.airplane lands in /etc/modes.conf"
 has "$TMPD/p.txt" "airplane=false" "GEGENPROBE: switching airplane off writes false back"
 has "$TMPD/p.txt" "night=false" "GEGENPROBE: switching night off writes false back"
 part "$V" V-DB FERTIG > "$TMPD/p.txt"
-hasnot "$TMPD/p.txt" "sound.volume" "the volume never went into /etc/settings.db"
+has "$TMPD/p.txt" "sound.volume=35" "the volume is ALSO kept in /etc/settings.db: the card forgets it, settingsd restores it after a boot"
 hasnot "$TMPD/p.txt" "net.dhcp" "... nor net.dhcp"
 grep -qaE 'panic|EXCEPTION' "$V" && bad "a panic or exception in the section-16 guest" || ok "no panic, no exception (section 16)"
 
