@@ -118,7 +118,8 @@ check_scale() {
     else
         bad "scale $sc: no 'qs: tile n=5 to=1 rc=0'"
     fi
-    IFS=, read -r tx ty tw th <<< "${rects[3]}"
+    # slot 2 holds the Tiling tile (n=5) since the power profile moved to its own page
+    IFS=, read -r tx ty tw th <<< "${rects[2]}"
     cx=$((tx + 3 * sc)); cy=$((ty + 24 * sc))
     a=$(px "$D/01-open.ppm" "$cx" "$cy"); b=$(px "$D/02-tile.ppm" "$cx" "$cy")
     if [ "$a" != "$b" ]; then
