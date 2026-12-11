@@ -78,6 +78,14 @@ static mut fail_streak: [u64; 256] = [0 as u64; 256]
 
 static mut port_parked: [u64; 256] = [0 as u64; 256]
 
+// A device that enumerates but has no driver may still re-enumerate as something else (phone USB mode switch), so a
+// real reconnect of such a port gets a few more attempts; the idle rescan never does.
+const DRIVERLESS_TRIES_MAX: u64 = 3
+
+static mut driverless_tries: [u64; 256] = [0 as u64; 256]
+
+static mut port_driverless: [u64; 256] = [0 as u64; 256]
+
 static mut absent_since: [u64; 256] = [0 as u64; 256]
 
 static mut q_hot: [u8; 8] = "usb hot\0"
@@ -141,10 +149,30 @@ fn note_fail_and_park(state: u64, p: u64) -> bool {
     if fail_streak[i as usize] < park_limit(p) {
         return false
     }
-    port_parked[i as usize] = 1
+    park_port(state, p)
+    return true
+}
+
+fn park_port(state: u64, p: u64) {
+    port_parked[port_index(p) as usize] = 1
+    retry_n[port_index(p) as usize] = 0
     retry_mask[usbwin.kcur() as usize] = retry_mask[usbwin.kcur() as usize] & (~(1 << p))
     klog.sayn(state, klog.L_WARN, (&q_hot[0]) as u64, (&l_driverless[0]) as u64, p)
-    return true
+}
+
+fn park_driverless(state: u64, p: u64) {
+    let i: u64 = port_index(p)
+    port_driverless[i as usize] = 1
+    driverless_tries[i as usize] = driverless_tries[i as usize] + 1
+    park_port(state, p)
+}
+
+// Called on a real reconnect (connect-status change) of the port.
+fn retry_driverless_on_replug(p: u64) {
+    let i: u64 = port_index(p)
+    if port_driverless[i as usize] != 0 && driverless_tries[i as usize] < DRIVERLESS_TRIES_MAX {
+        port_parked[i as usize] = 0
+    }
 }
 
 fn note_present(state: u64, p: u64) {
@@ -156,6 +184,8 @@ fn note_present(state: u64, p: u64) {
     }
     port_parked[i as usize] = 0
     fail_streak[i as usize] = 0
+    port_driverless[i as usize] = 0
+    driverless_tries[i as usize] = 0
 }
 
 fn note_absent(state: u64, p: u64) {
@@ -194,11 +224,19 @@ fn attach_port(state: u64, p: u64) {
     if usbbind.attach(state, p) {
         retry_n[(usbwin.kcur() * 64 + p) as usize] = 0
         fail_streak[port_index(p) as usize] = 0
+        port_driverless[port_index(p) as usize] = 0
+        driverless_tries[port_index(p) as usize] = 0
         quarantine_clear(p)
         remember_vendor(state, p)
         return
     }
     usbdevenum.unmark(state, p)
+    // Enumeration worked, only no driver matches (fingerprint reader, vendor-class chip): retrying cannot change
+    // that and every try wakes the CPU, so the port is parked at once instead of after the retry rounds.
+    if usbbind.last_attach_driverless() {
+        park_driverless(state, p)
+        return
+    }
     note_attach_failure(state, p)
     if note_fail_and_park(state, p) {
         return
@@ -231,6 +269,9 @@ fn sync_port(state: u64, p: u64) {
         usbdevenum.s(state, S_HUBTRY, 0)
         usbbind.gone(state, p)
         there = false
+    }
+    if replug {
+        retry_driverless_on_replug(p)
     }
     if !there && now {
         attach_port(state, p)

@@ -8,6 +8,10 @@ USB Video Class camera driver: negotiate a frame format and stream frames over i
   setting of the opened endpoint, packet pump, frame assembly into the queued V4L2 buffers, stop/unplug).
 - Caller: kernel/usb/usb/usbuvc.fi (config walk with lib/uvc, endpoint setting choice, bind-time capture of one frame, unplug);
   class 0E binding lives in usbdev.fi (`wanted`, `driver_for`) and usbbind.fi. The V4L2 layer in `../v4l2` is the only user of uvstream.
+- Setting choice: the descriptor numbers arm a setting at bind time (usbuvc.fi `pick_setting`), but the xHCI endpoint context is built for the
+  LARGEST setting of that endpoint (`context_setting`). PROBE then decides: `uvgrab.fit_payload` moves up to the smallest setting that carries the
+  device answer (`uvgrab.choose_alt`, shared with `uvstream`) before it falls back to the computed payload. Without that, a camera whose PROBE answer
+  exceeds the armed setting failed the bind with step 9 / why 6 (Lenovo 04f2:b71f); gate case `widen` in tools/uvc/qemu.sh.
 - xHCI: `xhci.isoc_lencell` makes every completed TD store its length (`LEN_DONE`, `LEN_ERR` for error completion codes) below its buffer,
   `xhci.isoc_flush` empties the ring before the interface goes back to alt 0 (QEMU asserts on isoc TDs for a vanished endpoint).
 - Streaming rules: 12 TDs in flight (the endpoint ring has 16 TRBs); `uvstream.pump` runs from the idle loop (`v4l2dev.idle`) and from every

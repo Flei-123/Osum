@@ -14,9 +14,6 @@ import uvc.uvc
 
 export { start, stop, pump, pump_wait, unplug, bind_reset, streaming, queue_buffer, release_buffers }
 
-const DCI_IN: u64 = 1
-const EP_NUM_MASK: u64 = 0xF
-const TYPE_BULK: u64 = 2
 
 fn streaming(state: u64) -> bool {
     return uvcap.g(state, uvcap.S_STREAM) != 0
@@ -29,30 +26,6 @@ fn asm_at(state: u64) -> u64 {
 // Frames nobody asked for (no buffer queued) are assembled here and dropped.
 fn scratch(state: u64) -> u64 {
     return uvgrab.buf(state) + uvstate.FRAME_OFF
-}
-
-// Smallest alternate setting of the opened endpoint that carries the negotiated payload. The xHCI endpoint
-// context was built for the bind-time setting (the largest one this driver opens), so a lower setting is fine
-// and a higher one is not reachable.
-fn choose_alt(state: u64, payload: u64) -> u64 {
-    let rec: u64 = uvgrab.record(state)
-    let dci: u64 = uvstate.g(state, uvstate.S_DCI)
-    var best: u64 = uvc.NO_ALT
-    var best_mps: u64 = 0xFFFFFFFF
-    var i: u64 = 0
-    while i < uvc.r_nalt(rec) {
-        let mps: u64 = uvc.alt_mps(rec, i)
-        let same_ep: bool = (uvc.alt_ep(rec, i) & EP_NUM_MASK) * 2 + DCI_IN == dci
-        if uvc.alt_type(rec, i) != TYPE_BULK && same_ep && mps >= payload && mps < best_mps {
-            best = i
-            best_mps = mps
-        }
-        i = i + 1
-    }
-    if best == uvc.NO_ALT {
-        return uvc.NO_ALT
-    }
-    return uvc.alt_num(rec, best)
 }
 
 // The assembler writes the next frame into the oldest queued buffer, or into the scratch frame when none is queued.
@@ -206,11 +179,12 @@ fn start_controlled(state: u64) -> bool {
     if ix == uvc.NO_ALT || !uvgrab.negotiate_frame(state, ix) {
         return false
     }
-    let alt: u64 = choose_alt(state, uvstate.g(state, uvstate.S_PAYLOAD))
-    if alt == uvc.NO_ALT {
+    let alt_ix: u64 = uvgrab.choose_alt(state, uvstate.g(state, uvstate.S_PAYLOAD))
+    if alt_ix == uvc.NO_ALT {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_BANDWIDTH)
         return false
     }
+    let alt: u64 = uvc.alt_num(uvgrab.record(state), alt_ix)
     if !uvgrab.set_alt(state, alt) {
         uvstate.s(state, uvstate.S_WHY, uvstate.W_SETIF)
         return false
