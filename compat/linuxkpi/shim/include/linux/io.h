@@ -126,12 +126,14 @@ struct resource {
 	resource_size_t end;
 	const char *name;
 	unsigned long flags;
+	unsigned long desc;
 	struct resource *parent, *sibling, *child;
 };
 
 #define IORESOURCE_IO 0x00000100UL
 #define IORESOURCE_MEM 0x00000200UL
 #define IORESOURCE_PREFETCH 0x00002000UL
+#define IORESOURCE_MEM_64 0x00100000UL
 #ifndef IORESOURCE_IRQ
 #define IORESOURCE_IRQ 0x00000400UL
 #endif
@@ -164,4 +166,19 @@ void __release_region(struct resource *parent, resource_size_t start,
 #define release_region(start, count) \
 	__release_region(&ioport_resource, (start), (count))
 
+/* Resource descriptors (include/linux/ioport.h, 6.12). */
+enum {
+	IORES_DESC_NONE = 0,
+	IORES_DESC_CRASH_KERNEL = 1,
+	IORES_DESC_ACPI_TABLES = 2,
+	IORES_DESC_ACPI_NV_STORAGE = 3,
+	IORES_DESC_PERSISTENT_MEMORY = 4,
+	IORES_DESC_PERSISTENT_MEMORY_LEGACY = 5,
+	IORES_DESC_DEVICE_PRIVATE_MEMORY = 6,
+	IORES_DESC_RESERVED = 7,
+	IORES_DESC_SOFT_RESERVED = 8,
+	IORES_DESC_CXL = 9,
+};
+#define IORESOURCE_ROM_ENABLE (1 << 0)
+#define IORESOURCE_ROM_SHADOW (1 << 1)
 #endif

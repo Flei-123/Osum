@@ -62,4 +62,16 @@ typedef u64 acpi_size;
 #ifndef AE_NOT_EXIST
 #define AE_NOT_EXIST 0x0006
 #endif
+#define ACPI_ID_LEN 16
+#include <acpi/actbl.h>
+/* ACPICA resource descriptors (the real acrestyp.h is pinned for the DRM ladders; it needs these base types). */
+#define ACPI_UUID_LENGTH 16
+#include <linux/stddef.h>
+#define ACPI_FLEX_ARRAY(TYPE, NAME) DECLARE_FLEX_ARRAY(TYPE, NAME)
+typedef u64 acpi_physical_address;
+typedef u64 acpi_io_address;
+typedef u64 acpi_integer;
+#if __has_include(<acpi/acrestyp.h>)
+#include <acpi/acrestyp.h>
+#endif
 #endif

@@ -239,10 +239,24 @@ void kfree(const void *ptr);
 #include <linux/jump_label.h>
 /* panic.h: taint bit numbers of the Linux ABI. */
 enum lockdep_ok { LOCKDEP_STILL_OK, LOCKDEP_NOW_UNRELIABLE };
+#define TAINT_PROPRIETARY_MODULE 0
+#define TAINT_FORCED_MODULE 1
+#define TAINT_CPU_OUT_OF_SPEC 2
+#define TAINT_FORCED_RMMOD 3
 #define TAINT_MACHINE_CHECK 4
+#define TAINT_BAD_PAGE 5
+#define TAINT_USER 6
+#define TAINT_DIE 7
+#define TAINT_OVERRIDDEN_ACPI_TABLE 8
 #define TAINT_WARN 9
 #define TAINT_CRAP 10
 #define TAINT_FIRMWARE_WORKAROUND 11
+#define TAINT_OOT_MODULE 12
+#define TAINT_UNSIGNED_MODULE 13
+#define TAINT_SOFTLOCKUP 14
+#define TAINT_LIVEPATCH 15
+#define TAINT_AUX 16
+#define TAINT_RANDSTRUCT 17
 #define TAINT_TEST 18
 void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok);
 /* Remaining errno numbers (the base set above is what the Wi-Fi code needed first). */
@@ -661,4 +675,16 @@ void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok);
 #ifndef TAINT_USER
 #define TAINT_USER 6
 #endif
+#define PTR_IF(cond, ptr) ((cond) ? (ptr) : NULL)
+enum system_states {
+	SYSTEM_BOOTING,
+	SYSTEM_SCHEDULING,
+	SYSTEM_FREEING_INITMEM,
+	SYSTEM_RUNNING,
+	SYSTEM_HALT,
+	SYSTEM_POWER_OFF,
+	SYSTEM_RESTART,
+	SYSTEM_SUSPEND,
+};
+extern enum system_states system_state;
 #endif

@@ -22,4 +22,6 @@ static inline void __hash_init(struct hlist_head *ht, unsigned int sz) { unsigne
 #define hash_add_rcu(hashtable, node, key) hash_add(hashtable, node, key)
 #define hash_del_rcu(node) hash_del(node)
 #define hash_for_each_possible_rcu(name, obj, member, key) hash_for_each_possible(name, obj, member, key)
+/* No RCU in the shim: the walk is the plain one. */
+#define hash_for_each_rcu(name, bkt, obj, member) hash_for_each(name, bkt, obj, member)
 #endif

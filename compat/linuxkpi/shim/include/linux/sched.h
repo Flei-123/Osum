@@ -12,6 +12,7 @@
 /* Linux sched.h pulls the rbtree types in; the shim only has them when the tree supplies the real header. */
 #if __has_include(<linux/rbtree_types.h>)
 #include <linux/rbtree_types.h>
+#include <linux/timer.h>
 #endif
 #define TASK_COMM_LEN 16
 #define PF_KTHREAD 0x00200000

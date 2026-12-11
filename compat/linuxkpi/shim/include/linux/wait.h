@@ -57,4 +57,11 @@ long wait_woken(struct wait_queue_entry *wq_entry, unsigned int mode, long timeo
 #ifndef WQ_FLAG_PRIORITY
 #define WQ_FLAG_PRIORITY 0x10
 #endif
+/* wait_bit.h: the shim has no hashed var waitqueues, the condition is polled and cmd (schedule()) yields. */
+#define ___wait_var_event(var, condition, state, exclusive, ret, cmd) ({ \
+	long __wv_ret = (ret); \
+	while (!(condition)) { cmd; } \
+	__wv_ret; })
+#define wait_var_event(var, condition) ((void)___wait_var_event(var, condition, 0, 0, 0, schedule()))
+static inline void wake_up_var(void *var) { (void)var; }
 #endif

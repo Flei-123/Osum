@@ -24,6 +24,7 @@ struct pmu {
 	void (*start)(struct perf_event *event, int flags);
 	void (*stop)(struct perf_event *event, int flags);
 	void (*read)(struct perf_event *event);
+	int (*event_idx)(struct perf_event *event);
 };
 struct hw_perf_event {
 	u64 config;
@@ -58,4 +59,7 @@ struct perf_pmu_events_attr {
 	const char *event_str;
 };
 ssize_t perf_event_sysfs_show(struct device *dev, struct device_attribute *attr, char *page);
+#if __has_include(<linux/cpuhotplug.h>)
+#include <linux/cpuhotplug.h>
+#endif
 #endif

@@ -2,6 +2,7 @@
 #define LKPI_LINUX_MODULE_H
 
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 
 struct module;
 #define THIS_MODULE ((struct module *)0)
@@ -41,4 +42,7 @@ struct kernel_param_ops {
 	int (*get)(char *buffer, const struct kernel_param *kp);
 	void (*free)(void *arg);
 };
+#define module_param_cb(name, ops, arg, perm) LKPI_NOOP_DECL
+#define module_param_cb_unsafe(name, ops, arg, perm) LKPI_NOOP_DECL
+#include <linux/sysctl.h>
 #endif

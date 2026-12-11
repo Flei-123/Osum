@@ -20,4 +20,5 @@ static inline bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
 #ifndef KTIME_MAX
 #define KTIME_MAX ((s64)~((u64)1 << 63))
 #endif
+static inline struct timespec64 ktime_to_timespec64(ktime_t k) { return ns_to_timespec64(k); }
 #endif

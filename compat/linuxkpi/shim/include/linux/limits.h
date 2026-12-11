@@ -27,4 +27,9 @@
 #define U64_MAX 18446744073709551615ULL
 #define S64_MAX 9223372036854775807LL
 #define S64_MIN (-S64_MAX - 1)
+#ifndef NAME_MAX
+#define NAME_MAX 255
+#endif
+#define LLONG_MAX ((long long)(~0ULL >> 1))
+#define LLONG_MIN (-LLONG_MAX - 1)
 #endif

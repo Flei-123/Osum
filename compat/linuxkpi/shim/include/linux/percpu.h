@@ -17,4 +17,6 @@
 #define this_cpu_dec(var) ((var)--)
 #define alloc_percpu(type) ((type *)kzalloc(sizeof(type), GFP_KERNEL))
 #define free_percpu(p) kfree(p)
+#define get_cpu_ptr(p) (p)
+#define put_cpu_ptr(p) do { (void)(p); } while (0)
 #endif

@@ -15,4 +15,5 @@ struct i2c_algo_bit_data {
 	int timeout;
 };
 int i2c_bit_add_bus(struct i2c_adapter *adap);
+extern const struct i2c_algorithm i2c_bit_algo;
 #endif

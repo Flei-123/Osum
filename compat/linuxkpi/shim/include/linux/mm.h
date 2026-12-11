@@ -14,7 +14,7 @@
 #include <linux/sysinfo.h>
 #endif
 struct address_space;
-struct page { struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct list_head lru; };
+struct page { void *zone_device_data; struct address_space *mapping; unsigned long index; unsigned long flags; unsigned long private; atomic_t refcount; void *virtual; struct page *next; struct list_head lru; };
 struct page *alloc_pages(gfp_t gfp, unsigned int order);
 void __free_pages(struct page *page, unsigned int order);
 void *page_address(const struct page *page);
@@ -138,5 +138,20 @@ struct folio_batch {
 	unsigned char i;
 	bool percpu_pvec_drained;
 	struct folio *folios[31];
+};
+/* get_user_pages() flags, same bit positions as 6.12 mm_types.h. */
+enum {
+	FOLL_WRITE = 1 << 0,
+	FOLL_GET = 1 << 1,
+	FOLL_DUMP = 1 << 2,
+	FOLL_FORCE = 1 << 3,
+	FOLL_NOWAIT = 1 << 4,
+	FOLL_NOFAULT = 1 << 5,
+	FOLL_HWPOISON = 1 << 6,
+	FOLL_ANON = 1 << 7,
+	FOLL_LONGTERM = 1 << 8,
+	FOLL_SPLIT_PMD = 1 << 9,
+	FOLL_INTERRUPTIBLE = 1 << 11,
+	FOLL_HONOR_NUMA_FAULT = 1 << 12,
 };
 #endif

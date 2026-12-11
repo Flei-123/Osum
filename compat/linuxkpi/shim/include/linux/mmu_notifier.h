@@ -8,6 +8,7 @@ struct mmu_notifier;
 struct mmu_notifier_range;
 struct mmu_notifier_ops {
 	void (*release)(struct mmu_notifier *subscription, struct mm_struct *mm);
+	struct mmu_notifier *(*alloc_notifier)(struct mm_struct *mm);
 	void (*free_notifier)(struct mmu_notifier *subscription);
 };
 struct mmu_notifier {
@@ -30,4 +31,22 @@ struct mmu_interval_notifier {
 	unsigned long invalidate_seq;
 };
 #endif
+enum mmu_notifier_event {
+	MMU_NOTIFY_UNMAP = 0,
+	MMU_NOTIFY_CLEAR,
+	MMU_NOTIFY_PROTECTION_VMA,
+	MMU_NOTIFY_PROTECTION_PAGE,
+	MMU_NOTIFY_SOFT_DIRTY,
+	MMU_NOTIFY_RELEASE,
+	MMU_NOTIFY_MIGRATE,
+	MMU_NOTIFY_EXCLUSIVE,
+};
+struct mmu_notifier_range {
+	struct mm_struct *mm;
+	unsigned long start;
+	unsigned long end;
+	unsigned flags;
+	enum mmu_notifier_event event;
+	void *owner;
+};
 #endif

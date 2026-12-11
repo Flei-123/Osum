@@ -51,7 +51,7 @@ lkpi_stage_drm_headers() {
 	local tree=$1 dest=$2 pos src dst
 	mkdir -p "$dest/first" "$dest/last"
 	while read -r pos src; do
-		case "$src" in include/uapi/*) dst=${src#include/uapi/} ;; *) dst=${src#include/} ;; esac
+		case "$src" in include/uapi/*) dst=${src#include/uapi/} ;; arch/x86/include/*) dst=${src#arch/x86/include/} ;; *) dst=${src#include/} ;; esac
 		if [ -d "$tree/$src" ]; then
 			mkdir -p "$dest/$pos/$dst" && cp -r "$tree/$src". "$dest/$pos/$dst/"
 		else

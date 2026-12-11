@@ -38,8 +38,13 @@ struct file {
 	struct address_space *f_mapping;
 	atomic_long_t f_count;
 };
+typedef unsigned int fop_flags_t;
+struct files_struct;
+typedef struct files_struct *fl_owner_t;
 struct file_operations {
 	struct module *owner;
+	fop_flags_t fop_flags;
+	int (*flush)(struct file *, fl_owner_t id);
 	loff_t (*llseek)(struct file *, loff_t, int);
 	ssize_t (*read)(struct file *, char __user *, size_t, loff_t *);
 	ssize_t (*write)(struct file *, const char __user *, size_t, loff_t *);
@@ -112,7 +117,10 @@ struct file_system_type {
 };
 int simple_open(struct inode *inode, struct file *file);
 struct folio;
+struct page;
+struct writeback_control;
 struct address_space_operations {
+	int (*writepage)(struct page *page, struct writeback_control *wbc);
 	int (*write_begin)(struct file *, struct address_space *mapping, loff_t pos, unsigned len, struct folio **foliop, void **fsdata);
 	int (*write_end)(struct file *, struct address_space *mapping, loff_t pos, unsigned len, unsigned copied, struct folio *folio, void *fsdata);
 };
@@ -122,4 +130,11 @@ struct address_space {
 	unsigned long flags;
 	gfp_t gfp_mask;
 };
+#define MAX_LFS_FILESIZE ((loff_t)LLONG_MAX)
+#define FOP_BUFFER_RASYNC (1 << 0)
+#define FOP_BUFFER_WASYNC (1 << 1)
+#define FOP_MMAP_SYNC (1 << 2)
+#define FOP_DIO_PARALLEL_WRITE (1 << 3)
+#define FOP_HUGE_PAGES (1 << 4)
+#define FOP_UNSIGNED_OFFSET (1 << 5)
 #endif

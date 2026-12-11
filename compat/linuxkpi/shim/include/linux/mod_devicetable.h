@@ -16,4 +16,9 @@ struct pci_device_id {
 	u32 class_mask;
 	unsigned long driver_data;
 };
+#define AUXILIARY_NAME_SIZE 40
+struct auxiliary_device_id {
+	char name[AUXILIARY_NAME_SIZE];
+	kernel_ulong_t driver_data;
+};
 #endif

@@ -117,4 +117,8 @@ struct callback_head {
 };
 #define rcu_head callback_head
 typedef unsigned short umode_t;
+struct list_head { struct list_head *next, *prev; };
+struct hlist_node;
+struct hlist_head { struct hlist_node *first; };
+struct hlist_node { struct hlist_node *next, **pprev; };
 #endif

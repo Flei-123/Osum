@@ -34,8 +34,8 @@ static inline unsigned long find_last_bit(const unsigned long *addr, unsigned lo
 			return size;
 	return 0;
 }
-#define __set_bit(nr, addr) ((void)((addr)[BIT_WORD(nr)] |= BIT_MASK(nr)))
-#define __clear_bit(nr, addr) ((void)((addr)[BIT_WORD(nr)] &= ~BIT_MASK(nr)))
+#define __set_bit(nr, addr) ((void)(((unsigned long *)(addr))[BIT_WORD(nr)] |= BIT_MASK(nr)))
+#define __clear_bit(nr, addr) ((void)(((unsigned long *)(addr))[BIT_WORD(nr)] &= ~BIT_MASK(nr)))
 static inline int fls(unsigned int x) { return x ? 32 - __builtin_clz(x) : 0; }
 static inline int ffs(int x) { return __builtin_ffs(x); }
 static inline unsigned long __ffs(unsigned long x) { return __builtin_ctzl(x); }

@@ -59,4 +59,11 @@ void sysfs_remove_group(struct kobject *kobj, const struct attribute_group *grp)
 int sysfs_emit(char *buf, const char *fmt, ...) __printf(2, 3);
 extern const struct sysfs_ops kobj_sysfs_ops;
 #define BIN_ATTR(_name, _mode, _read, _write, _size) struct bin_attribute bin_attr_##_name = __BIN_ATTR(_name, _mode, _read, _write, _size)
+ssize_t sysfs_bin_attr_simple_read(struct file *file, struct kobject *kobj, struct bin_attribute *attr, char *buf, loff_t off, size_t count);
+#define __BIN_ATTR_SIMPLE_RO(_name, _mode) { \
+	.attr = { .name = __stringify(_name), .mode = _mode }, \
+	.read = sysfs_bin_attr_simple_read, \
+}
+#define BIN_ATTR_SIMPLE_RO(_name) struct bin_attribute bin_attr_##_name = __BIN_ATTR_SIMPLE_RO(_name, 0444)
+#define BIN_ATTR_SIMPLE_ADMIN_RO(_name) struct bin_attribute bin_attr_##_name = __BIN_ATTR_SIMPLE_RO(_name, 0400)
 #endif

@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_DEVICE_H
 #define LKPI_LINUX_DEVICE_H
 #include <linux/kobject.h>
+#include <linux/ioport.h>
 #include <linux/list.h>
 #include <linux/workqueue.h>
 #include <linux/kernel.h>
@@ -14,6 +15,7 @@
 #include <linux/sysfs.h>
 #include <linux/ratelimit.h>
 struct device;
+typedef int (*device_match_t)(struct device *dev, const void *data);
 struct dev_pm_ops {
 	int (*prepare)(struct device *dev);
 	void (*complete)(struct device *dev);
@@ -23,6 +25,18 @@ struct dev_pm_ops {
 	int (*thaw)(struct device *dev);
 	int (*poweroff)(struct device *dev);
 	int (*restore)(struct device *dev);
+	int (*suspend_late)(struct device *dev);
+	int (*resume_early)(struct device *dev);
+	int (*freeze_late)(struct device *dev);
+	int (*thaw_early)(struct device *dev);
+	int (*poweroff_late)(struct device *dev);
+	int (*restore_early)(struct device *dev);
+	int (*suspend_noirq)(struct device *dev);
+	int (*resume_noirq)(struct device *dev);
+	int (*freeze_noirq)(struct device *dev);
+	int (*thaw_noirq)(struct device *dev);
+	int (*poweroff_noirq)(struct device *dev);
+	int (*restore_noirq)(struct device *dev);
 	int (*runtime_suspend)(struct device *dev);
 	int (*runtime_resume)(struct device *dev);
 	int (*runtime_idle)(struct device *dev);
@@ -137,4 +151,17 @@ void dev_printk(const char *level, const struct device *dev, const char *fmt, ..
 #define dev_info_once(dev, fmt, ...) dev_info(dev, fmt, ##__VA_ARGS__)
 #define dev_dbg(dev, fmt, ...) no_printk(fmt, ##__VA_ARGS__)
 #define dev_err_ratelimited(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
+/* Bus notifier events (include/linux/device/bus.h). */
+#define BUS_NOTIFY_ADD_DEVICE 0x00000001
+#define BUS_NOTIFY_DEL_DEVICE 0x00000002
+#define BUS_NOTIFY_REMOVED_DEVICE 0x00000003
+#define BUS_NOTIFY_BIND_DRIVER 0x00000004
+#define BUS_NOTIFY_BOUND_DRIVER 0x00000005
+#define BUS_NOTIFY_UNBIND_DRIVER 0x00000006
+#define BUS_NOTIFY_UNBOUND_DRIVER 0x00000007
+#define BUS_NOTIFY_DRIVER_NOT_BOUND 0x00000008
+struct notifier_block;
+int bus_register_notifier(const struct bus_type *bus, struct notifier_block *nb);
+int bus_unregister_notifier(const struct bus_type *bus, struct notifier_block *nb);
+#include <linux/pm.h>
 #endif

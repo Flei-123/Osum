@@ -2,7 +2,6 @@
 #ifndef LKPI_LINUX_LIST_H
 #define LKPI_LINUX_LIST_H
 #include <linux/kernel.h>
-struct list_head { struct list_head *next, *prev; };
 #define LIST_HEAD_INIT(name) { &(name), &(name) }
 #define LIST_HEAD(name) struct list_head name = LIST_HEAD_INIT(name)
 static inline void INIT_LIST_HEAD(struct list_head *l) { l->next = l; l->prev = l; }
@@ -85,9 +84,6 @@ static inline void list_bulk_move_tail(struct list_head *head, struct list_head 
 }
 
 /* Hash-list: a singly linked chain whose nodes remember the pointer that points at them. */
-struct hlist_node;
-struct hlist_head { struct hlist_node *first; };
-struct hlist_node { struct hlist_node *next, **pprev; };
 #define HLIST_HEAD_INIT { .first = NULL }
 #define HLIST_HEAD(name) struct hlist_head name = HLIST_HEAD_INIT
 #define INIT_HLIST_HEAD(ptr) ((ptr)->first = NULL)
@@ -126,4 +122,6 @@ static inline void hlist_add_head(struct hlist_node *n, struct hlist_head *h)
 	for (pos = list_prev_entry(pos, member); &pos->member != (head); pos = list_prev_entry(pos, member))
 #define list_for_each_prev_safe(pos, n, head) \
 	for (pos = (head)->prev, n = pos->prev; pos != (head); pos = n, n = pos->prev)
+/* No concurrent readers in the shim: the lockless walk is the plain one. */
+#define list_for_each_entry_lockless(pos, head, member) list_for_each_entry(pos, head, member)
 #endif
