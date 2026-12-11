@@ -227,7 +227,8 @@ zeigen gehabt.
 
 ### Gemessen
 
-Vorfuehrung im Halten (`wmanim`): ein Fenster geht bei Tick 50 auf, bei
+Vorfuehrung im Halten (Wort `wmanim`, am 11.12.2026 entfernt -- das Gate
+`openanim` misst mit echten Fenstern): ein Fenster ging bei Tick 50 auf, bei
 Tick 150 wieder zu.
 
 ```
@@ -306,7 +307,6 @@ an Flaeche -- kein Vollbild-Neuanstrich.
 | `nopresent` | Gegenprobe -- der alte Weg, sofort schieben |
 | `flip` | die Seitenumschaltung (doppelte Hoehe abbilden) |
 | `noflip` | Gegenprobe -- weiter zeilenweise kopieren |
-| `wmanim` | Fenster oeffnen/schliessen mit Skalieren und Alpha (samt Vorfuehrung) |
 | `noanim` | Gegenprobe -- kein Zwischenbild, aber derselbe Endzustand |
 | `wmsig` | Signaturbetrieb samt Ableser (nichts fuer den Alltag) |
 | `wmruhe` | stehendes Fenster, das trotzdem neu gemalt wird -- fuer die Zerreissprobe |
