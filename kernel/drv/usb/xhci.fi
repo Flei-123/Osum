@@ -36,7 +36,7 @@ export {
     control, bulk, int_queue, doorbell, dcbaa_set, set_wait_ms,
     // r813: isochronous transfers
     isoc_open, isoc_fill_ctx, isoc_lencell, isoc_flush, LEN_DONE, LEN_ERR, isoc_queue, isoc_pending, isoc_stat, isoc_registered,
-    I_MPS, I_ESIT, ISO_QUEUED, ISO_EVENTS, ISO_BYTES, ISO_UNDER, ISO_MISSED, ISO_ERR,
+    I_MPS, I_ESIT, ISO_QUEUED, ISO_EVENTS, ISO_BYTES, ISO_UNDER, ISO_MISSED, ISO_ERR, ISO_CC, isoc_note_config,
     MAX_SLOT, max_slot, MAX_EP,
     CC_SUCCESS, CC_SHORT, VEC_XHCI, teardown, forget_slot, slot_dci_mask,
     count_hc, nth_hc, init_at, unit, udelay, power_all, notify_kind,
@@ -153,6 +153,8 @@ const I_MULT: u64 = 88 // Mult
 const I_ESIT: u64 = 96 // Max ESIT Payload
 const I_IVL: u64 = 104 // Interval field
 const I_LENCELL: u64 = 112 // 1 = every completed TD stores its length in the u64 just below its buffer (see isoc_lencell)
+// Completion codes for diagnosis: Configure Endpoint result | last TD event code << 8 | last erroneous event code << 16.
+const ISO_CC: u64 = 120
 const LEN_DONE: u64 = 0x100000000 // bit 32 of the length cell: the TD completed (bits 0..31 = bytes moved, 0 on error)
 const LEN_ERR: u64 = 0x200000000 // bit 33: the TD completed with an error code (missed service, babble, ...), the data is not trustworthy
 
@@ -853,10 +855,32 @@ fn isoc_flush(state: u64, slot: u64, dci: u64) -> bool {
     return true
 }
 
+fn note_event_code(state: u64, k: u64, code: u64, cls: u64) {
+    var cc: u64 = (ig(state, k, ISO_CC) & 0xFF00FF) | ((code & 0xFF) << 8)
+    if cls != iso.CLS_OK {
+        cc = (cc & 0xFFFF) | ((code & 0xFF) << 16)
+    }
+    iset(state, k, ISO_CC, cc)
+}
+
+// Remember the Configure Endpoint result of the slot that carries this isochronous endpoint (`/proc/usb`, uvc line).
+fn isoc_note_config(state: u64, slot: u64, dci: u64, cc: u64) {
+    let i: u64 = ep_find(state, slot, dci)
+    if i >= MAX_EP {
+        return
+    }
+    let k: u64 = iso_find(state, i)
+    if k >= ISO_SLOTS {
+        return
+    }
+    iset(state, k, ISO_CC, (ig(state, k, ISO_CC) & 0xFFFFFF00) | (cc & 0xFF))
+}
+
 // One isochronous event: classify it, count it, add the bytes moved. The event
 // points at the TRB (param); its length field gives the bytes asked for.
 fn iso_event(state: u64, i: u64, k: u64, here: u64, code: u64, resid: u64) {
     let cls: u64 = iso.cc_class(code)
+    note_event_code(state, k, code, cls)
     if cls != iso.CLS_UNDER && ig(state, k, I_LENCELL) != 0 {
         lencell_note(state, i, here, cls, resid)
     }
