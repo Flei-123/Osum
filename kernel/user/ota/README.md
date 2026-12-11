@@ -5,3 +5,6 @@ command dispatcher (`otaapply`, parts in `apply/`), loader/ESP handling (`otaloa
 trial rollback log (`otatrial`), direct appends to `/var/log/ota.log` (`otalog`: why a trial start was not healthy), overlay apps/roots (`otaapps`, `otaroot`), `/etc/osversion` refresh (`osversion`).
 
 Gates: `ota`, `osupdate`, `feedlisting`, `abkernel`, `pstatscan` (task-table scans cover all 512 slots) (see `tools/qa/gates.tsv`).
+
+Resilience: `otacmd.hole` (every download) retries transport failures and cut bodies 4 times with doubling pauses (2/4/8 s) and resumes a partial file by Range; gate `ota` section (c4) (`tools/ota/server.py --drop-handshakes N --abort-times N`).
+Trial start: `oakernel.trial_never_tried` keeps a staged update when the loader never tried slot B (see docs/AB-KERNEL.md, 11.12.2026); `otaloader.switch_to_osboot` refreshes the ESP loader from `/usr/share/osboot/osboot.efi`.

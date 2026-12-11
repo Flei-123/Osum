@@ -40,6 +40,10 @@
 #      (b) a trial kernel nobody confirms (no desktop, so no `ota boot`) restarts by itself and is
 #      back on the old kernel after the trial limit; (c) a confirmed trial is left alone.
 #      Counter-proof: old tree without the guard stays up on the unconfirmed trial kernel.
+#  28. restart that never tried the trial (dual-boot menu, other loader path): osboot has counted no try,
+#      the config still says `default 2` -> the update stays pending (not dropped) and the next boot
+#      that does try slot B runs the new kernel. Counter-proof: the loader counted a try (osboot.try 1)
+#      and the old kernel runs anyway -> the update is dropped as before.
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -1112,6 +1116,49 @@ rc=$(lauf y2 "ota system confirm;sleep 120;cat /gate-seed;exit" keep)
 hat "$OUT/y2.txt" "system: new kernel confirmed and promoted to slot A" "(c) confirm promotes"
 hat "$OUT/y2.txt" "$SEED" "(c) the confirmed boot stays up past the guard deadline"
 hatnicht "$OUT/y2.txt" "system trial NOT confirmed in time" "(c) and the guard did not restart it"
+fi
+
+if want 28; then
+echo "== 28. a restart that never tried the trial keeps the update; a counted failed try drops it =="
+# `default 2` with a single entry makes osboot fall back to entry 1 without counting (cfg.fixup)
+only_slot_a() {
+    esp_get osboot.cfg > "$OUT/full.cfg"
+    python3 -I - "$OUT/full.cfg" "$OUT/only-a.cfg" <<'PYEOF'
+import sys
+text = open(sys.argv[1], encoding="latin1").read().split("\nentry ")
+open(sys.argv[2], "w", encoding="latin1").write("\nentry ".join(text[:2]))
+PYEOF
+    esp_put "$OUT/only-a.cfg" osboot.cfg
+}
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf z1 "ota system apply;exit")
+hat "$OUT/z1.txt" "system: staged in slot B" "staged"
+dienst_aus
+only_slot_a
+gleich "fixture: the config still says default 2" "$(conf_default | head -1)" "2"
+rc=$(lauf z2 "ota system confirm;ota system status;exit" keep)
+gleich "loader skipped the trial: the OLD kernel runs" "$(commit_of "$OUT/z2.txt")" "$OLD"
+hat "$OUT/z2.txt" "not tried), update kept" "not-tried boot is reported"
+hatnicht "$OUT/z2.txt" "update dropped" "not-tried boot does not drop the update"
+hat "$OUT/z2.txt" "system: pending trial of build" "status still shows the pending trial"
+esp_has osum-b.mb && ok "slot B still on the ESP" || bad "slot B removed"
+esp_put "$OUT/full.cfg" osboot.cfg
+rc=$(lauf z3 "ota system status;ota system confirm;cat /system/SYSVERSION;exit" keep)
+gleich "next boot tries slot B: the NEW kernel runs" "$(commit_of "$OUT/z3.txt")" "$NEW"
+hat "$OUT/z3.txt" "system: new kernel confirmed and promoted to slot A" "the kept update is promoted"
+hat "$OUT/z3.txt" "00000200" "SYSVERSION 200"
+echo "-- 28b. counter-proof: osboot counted a try, the old kernel runs anyway -> dropped"
+fresh_disk
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf z4 "ota system apply;exit")
+dienst_aus
+only_slot_a
+printf '1\n' > "$OUT/try1"
+esp_put "$OUT/try1" osboot.try
+rc=$(lauf z5 "ota system confirm;ota system status;exit" keep)
+gleich "old kernel runs" "$(commit_of "$OUT/z5.txt")" "$OLD"
+hat "$OUT/z5.txt" "system: trial kernel was rolled back, update dropped" "a counted try that left the old kernel running drops the update"
 fi
 
 echo
