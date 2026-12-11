@@ -1,20 +1,24 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Fake Surface EC that plays scripted touchpad contact sequences into the running desktop.
 
-Usage: ec_pad.py <socket> <serial.txt> <scenario>[@<seconds after desktop ready>] ...
+Usage: ec_pad.py <socket> <serial.txt> <scenario> ...
 Scenarios: twotap (two-finger tap), corner (press in the bottom right corner), onetap (one-finger tap).
-The clock starts when the guest serial log shows the desktop is up, so scripts can be paced against a drehbuch.
+The scenarios run one after another and are paced by the guest's own serial log, not by a wall clock: scenario N
+starts SETTLE_S after the guest echoed the N-th Escape of the drehbuch (it closes the menu of the step before).
+A wall clock drifted against the drehbuch on a loaded host; a contact landing right after an Escape is also
+rejected as a palm (typing guard, 300 ms), which hid the first two-finger tap.
 """
+
 import os
 import sys
-import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "sam"))
 import ec
 import ptp
 
-READY_MARKERS = (b"taskbar: ready", b"launcher: ready")
+ESCAPE_MARKER = b"key: ^["
+SETTLE_S = 1.0  # longer than the typing guard of the gesture machine and the menu close animation
 FRAME_GAP_S = 0.02
 TAP_HOLD_S = 0.09
 CORNER_HOLD_S = 0.15
@@ -33,17 +37,17 @@ class PadEc(ec.Ec):
     def __init__(self, serial_path, plan):
         super().__init__("ptp")
         self.serial_path = serial_path
-        self.plan = plan
-        self.ready_at = None
+        self.plan = list(plan)
         self.queue = []
+        self.played = 0
+        self.settle_until = None
 
-    def desktop_ready(self):
+    def escapes_seen(self):
         try:
             with open(self.serial_path, "rb") as f:
-                data = f.read()
+                return f.read().count(ESCAPE_MARKER)
         except OSError:
-            return False
-        return any(m in data for m in READY_MARKERS)
+            return 0
 
     def expand(self, name, start):
         t = start
@@ -55,31 +59,31 @@ class PadEc(ec.Ec):
                 frame_t += FRAME_GAP_S
             t += hold
 
+    def advance(self, now):
+        """Start the next scenario once the drehbuch's Escape for the previous step has settled."""
+        if not self.plan:
+            return
+        if self.settle_until is None:
+            if self.escapes_seen() > self.played:
+                self.settle_until = now + SETTLE_S
+            return
+        if now >= self.settle_until:
+            self.expand(self.plan.pop(0), now)
+            self.played += 1
+            self.settle_until = None
+
     def due_events(self, now):
         if not self.display_on or ec.IID_TOUCHPAD not in self.enabled:
             return []
-        if self.ready_at is None:
-            if not self.desktop_ready():
-                return []
-            self.ready_at = now
-            for name, delay in self.plan:
-                self.expand(name, now + delay)
-            self.queue.sort(key=lambda item: item[0])
+        if not self.queue:
+            self.advance(now)
         out = []
         while self.queue and self.queue[0][0] <= now:
             out.append(self.event(ec.IID_TOUCHPAD, self.queue.pop(0)[1]))
         return out
 
 
-def parse_plan(args):
-    plan = []
-    for arg in args:
-        name, _, delay = arg.partition("@")
-        plan.append((name, float(delay or 0)))
-    return plan
-
-
 if __name__ == "__main__":
-    sock, serial, plan = sys.argv[1], sys.argv[2], parse_plan(sys.argv[3:])
+    sock, serial, plan = sys.argv[1], sys.argv[2], sys.argv[3:]
     ec.Ec = lambda mode: PadEc(serial, plan)
     ec.serve(sock, "ptp")

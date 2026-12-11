@@ -5,7 +5,7 @@
 #   bash tools/padtap/run.sh
 #
 # The guest runs the real desktop with the SAM driver on a fake EC (tools/padtap/ec_pad.py) that plays contact sequences
-# with real-time gaps once the desktop is up. Menus are counted from the desktop's `desktop: context open` serial line.
+# one after another, each after the drehbuch's Escape of the step before (guest echo `key: ^[`). Menus are counted from the desktop's `desktop: context open` serial line.
 #   run A (defaults, Win11): mouse right click (1), two-finger tap (2), bottom right corner press (3), one-finger tap: no menu (still 3)
 #   run B (COUNTER-PROOF, /etc/touchpad.conf tap2=false): mouse (1), two-finger tap: no menu, corner press (2)
 set -uo pipefail
@@ -19,18 +19,26 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 PROGS="desktop taskbar settings launcher explorer sh echo ls cat ps uname date mkdir rm cp mv grep head tail wc find chmod id whoami touch true false sleep kill sort uniq rmdir theme dhcp host ping netstat notify"
 
-# Desktop-relative timeline: mouse at ~6 s, two-finger tap at 18 s, corner at 30 s, one-finger tap at 42 s (ec_pad.py), Escape closes menus in between.
+# Paced by the serial log, not by a clock: the drehbuch opens the mouse menu, then closes every menu it sees with Escape;
+# ec_pad.py plays twotap, corner, onetap one after another, each one second after the drehbuch's next Escape.
 cat > "$TMPD/dreh.txt" <<'DEOF'
 warteauf 'taskbar: steht|taskbar: geom' || 120
 warte 6
 rklick 900,250
 warte 3
 taste esc
-warte 15
+marke 'desktop: context open'
+warteneu 'desktop: context open' || 14
+warte 1
 taste esc
-warte 12
+marke 'desktop: context open'
+warteneu 'desktop: context open' || 14
+warte 1
 taste esc
-warte 14
+marke 'desktop: context open'
+warteneu 'desktop: context open' || 14
+warte 1
+taste esc
 foto 00-end
 DEOF
 printf 'gestures=true\n' > "$TMPD/mouse.conf"
@@ -40,7 +48,7 @@ printf 'tap=true\ntap2=false\ndrag=true\ncorner=true\n' > "$TMPD/touchpad-off.co
 run_case() { # <name> <touchpad.conf>
     local name=$1 conf=$2 out="$TMPD/$1" sock="$TMPD/ec-$1.sock"
     mkdir -p "$out"
-    python3 -I tools/padtap/ec_pad.py "$sock" "$out/o/serial.txt" twotap@18 corner@30 onetap@42 &
+    python3 -I tools/padtap/ec_pad.py "$sock" "$out/o/serial.txt" twotap corner onetap &
     local i=0
     while [ ! -S "$sock" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
     EH_ETC_EXTRA="/etc/mouse.conf=$TMPD/mouse.conf@0644 /etc/touchpad.conf=$conf@0644" \
