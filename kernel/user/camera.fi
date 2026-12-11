@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/camera.fi -- the Camera app: live preview, photo capture into the Pictures folder, last-photo thumbnail,
+// camera switch and a resolution flyout. Modules: kernel/user/camera/ (README.md there).
+profile app
+
+import ulib
+import libc.text
+import fuiscene
+import msg
+import handler
+import camcli.v4l2cli
+import camera.camstr
+import camera.camkeys
+import camera.camdev
+import camera.camres
+import camera.camsave
+import camera.camthumb
+import camera.camtrace
+import camera.camview
+import camera.camrects
+
+export { u_start }
+
+const FLYOUT_W: u64 = 160
+const FLYOUT_GAP: u64 = 4
+const FRAMES_PER_TICK: u64 = 4
+const NO_SELECTION: u64 = 0
+const NOTIFY_INFO: u64 = 1
+const WIN_X: u64 = 60
+const WIN_Y: u64 = 40
+const FRAME_BYTES_PER_PIXEL: u64 = 4
+// Without a camera the app looks for one once a second: a USB camera attaches seconds after boot and can be plugged in later.
+const HOTPLUG_MS: u64 = 1000
+
+static mut s_builds_seen: u64 = 0
+static mut s_hotplug_at: u64 = 0
+static mut s_state_seen: u64 = 0
+static mut s_shown_w: u64 = 0
+static mut s_shown_h: u64 = 0
+static mut s_first_frame: bool = true
+static mut s_has_thumb: bool = false
+static mut s_head: [u8; 48] = [0 as u8; 48]
+static mut s_note: [u8; 160] = [0 as u8; 160]
+static mut s_sep: [u8; 3] = ": \0"
+
+fn show_frame() {
+    let w: u64 = camdev.frame_width()
+    let h: u64 = camdev.frame_height()
+    fuiscene.image_set(camkeys.K_PREVIEW, camdev.frame(), w, h)
+    if w != s_shown_w || h != s_shown_h {
+        fuiscene.image_fill(camkeys.K_PREVIEW)
+        s_shown_w = w
+        s_shown_h = h
+    }
+    if s_first_frame {
+        s_first_frame = false
+        camtrace.frame(v4l2cli.fnv(camdev.frame(), w * h * FRAME_BYTES_PER_PIXEL))
+    }
+}
+
+fn show_thumb() {
+    if !s_has_thumb {
+        return
+    }
+    fuiscene.image_set(camkeys.K_THUMB, camthumb.pixels(), camthumb.width(), camthumb.height())
+    fuiscene.image_fit(camkeys.K_THUMB)
+}
+
+// After the scene was rebuilt (resize, page change) the image slots are empty again.
+fn rebind_images() {
+    s_shown_w = 0
+    s_shown_h = 0
+    if camdev.state() == camdev.ST_LIVE && camdev.frame_seq() > 0 {
+        show_frame()
+    }
+    show_thumb()
+}
+
+fn pull_frames() {
+    var got: bool = false
+    var n: u64 = 0
+    while n < FRAMES_PER_TICK && camdev.poll_frame() {
+        got = true
+        n = n + 1
+    }
+    if got {
+        show_frame()
+    }
+}
+
+fn restart_stream() {
+    s_first_frame = true
+    camtrace.state()
+    fuiscene.refresh()
+}
+
+fn notify(text_ptr: u64) {
+    let _r: u64 = ulib.noti_post(NOTIFY_INFO, text_ptr, text.length(text_ptr))
+}
+
+fn on_shutter() {
+    if camdev.state() != camdev.ST_LIVE || camdev.frame_seq() == 0 {
+        return
+    }
+    let w: u64 = camdev.frame_width()
+    let h: u64 = camdev.frame_height()
+    if !camsave.save_png(camdev.frame(), w, h) {
+        notify(camstr.t(camstr.T_SAVE_FAILED))
+        return
+    }
+    camtrace.saved(camsave.last_path(), v4l2cli.fnv(camdev.frame(), w * h * FRAME_BYTES_PER_PIXEL))
+    if camtrace.active() {
+        let good: bool = camsave.verify_png(camsave.last_path(), w, h)
+        camtrace.readback(good, camsave.readback_hash())
+    }
+    camthumb.make(camdev.frame(), w, h)
+    s_has_thumb = true
+    show_thumb()
+    let note: u64 = (&s_note[0 as usize]) as u64
+    ulib.strcpy(note, camstr.t(camstr.T_SAVED))
+    ulib.strcat(note, (&s_sep[0 as usize]) as u64)
+    ulib.strcat(note, camsave.last_path())
+    notify(note)
+}
+
+fn on_open_last() {
+    if !camsave.has_last() {
+        return
+    }
+    camtrace.opened(camsave.last_path())
+    let _pid: u64 = handler.open_target(camsave.last_path())
+}
+
+fn on_settings() {
+    if camres.count() == 0 {
+        return
+    }
+    let head: u64 = (&s_head[0 as usize]) as u64
+    ulib.strcpy(head, camstr.t(camstr.T_RESOLUTION))
+    fuiscene.menu_head(head, 0)
+    let node: usize = fuiscene.node_of_key(camkeys.K_SETTINGS)
+    fuiscene.menu_open(fuiscene.node_x(node) + FLYOUT_GAP, fuiscene.node_y(node) + fuiscene.node_h(node) + FLYOUT_GAP,
+        FLYOUT_W, camres.blob(), camres.count())
+}
+
+fn on_size_pick(pick: u64) {
+    if pick == NO_SELECTION || pick > camres.count() {
+        return
+    }
+    let i: u64 = pick - 1
+    let accepted: bool = camdev.select_size(i)
+    camtrace.size_change(camres.width_at(i), camres.height_at(i), accepted)
+    restart_stream()
+}
+
+fn on_switch() {
+    let next: u64 = (camdev.camera_index() + 1) % camdev.camera_count()
+    camtrace.switched(next)
+    let _st: u64 = camdev.open_camera(next)
+    restart_stream()
+}
+
+fn on_retry() {
+    camdev.close_camera()
+    let _n: u64 = camdev.scan()
+    let _st: u64 = camdev.open_camera(0)
+    restart_stream()
+}
+
+fn handle(key: u64) {
+    if key == camkeys.K_SHUTTER || key == camkeys.K_PHOTO {
+        on_shutter()
+    } else if key == camkeys.K_THUMB {
+        on_open_last()
+    } else if key == camkeys.K_SETTINGS {
+        on_settings()
+    } else if key == fuiscene.KEY_POPUP {
+        on_size_pick(fuiscene.menu_pick())
+    } else if key == camkeys.K_SWITCH {
+        on_switch()
+    } else if key == camkeys.K_RETRY {
+        on_retry()
+    }
+}
+
+fn uptime_ms() -> u64 {
+    return ulib.sys(ulib.SYS_SYSINFO, ulib.I_UPTIME, 0, 0)
+}
+
+fn poll_hotplug() {
+    if camdev.state() != camdev.ST_NONE && camdev.state() != camdev.ST_CLOSED {
+        return
+    }
+    let now: u64 = uptime_ms()
+    if now - s_hotplug_at < HOTPLUG_MS {
+        return
+    }
+    s_hotplug_at = now
+    if camdev.scan() == 0 {
+        return
+    }
+    let _st: u64 = camdev.open_camera(0)
+    s_first_frame = true
+}
+
+// The scene follows the session: a stream that ended (unplug) or a page change needs a rebuild.
+fn follow_state() {
+    if camdev.state() != s_state_seen {
+        s_state_seen = camdev.state()
+        camtrace.state()
+        fuiscene.refresh()
+    }
+    if fuiscene.builds() != s_builds_seen {
+        s_builds_seen = fuiscene.builds()
+        rebind_images()
+        if camtrace.active() {
+            camrects.say_all()
+        }
+    }
+}
+
+fn u_start(args: u64) -> u64 {
+    let _m: u64 = msg.init()
+    let _found: u64 = camdev.scan()
+    let _st: u64 = camdev.open_camera(0)
+    s_state_seen = camdev.state()
+    fuiscene.track_title(camstr.key_at(camstr.T_TITLE))
+    if !fuiscene.open(WIN_X, WIN_Y, camkeys.WIN_W, camkeys.WIN_H, camstr.t(camstr.T_TITLE), camview.build) {
+        return 1
+    }
+    fuiscene.set_app(camstr.app())
+    fuiscene.raise()
+    camtrace.enable()
+    camtrace.ready()
+    camtrace.state()
+    while fuiscene.alive() {
+        let key: u64 = fuiscene.pump()
+        if key != 0 {
+            handle(key)
+        }
+        poll_hotplug()
+        pull_frames()
+        follow_state()
+    }
+    camdev.close_camera()
+    return 0
+}
+
+fn main() -> i32 {
+    return u_start(ulib.ARGS_BASE) as i32
+}
