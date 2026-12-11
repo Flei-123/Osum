@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/fs/fatrun.fi -- write-combining for the data sectors of one FAT write.
+//
+// Every data sector used to be its own device command (WRITE + FLUSH), after a zeroing pass over each new
+// cluster; on the Surface NVMe one 4 KiB write held the fs lock (irqs off) for up to 2 s. Sectors that follow
+// each other on the disk are collected here and leave as ONE blk.write_run_on. The device flush is deferred to
+// the next single-sector write (FAT sector, directory entry), which always follows a data run.
+//
+// The run lives only inside one f_write call (fs lock held): the caller drains it before it returns.
+profile kernel
+
+import block.blk
+import fs.mnt
+
+export { add, drain, pending, discard }
+
+const SECTOR: u64 = 512
+// Same size as the raw-run chunk of the block layer (blkwrite.RAW_RUN_MAX).
+const MAX_RUN: u64 = 128
+
+// mount + 1 of the pending run; only valid while run_count != 0
+static mut run_mnt: u64 = 0
+static mut run_lba: u64 = 0
+static mut run_src: u64 = 0
+static mut run_count: u64 = 0
+
+// Sectors collected but not (yet) on the device. After a failed drain this is the size of the failed run.
+fn pending() -> u64 {
+    return run_count
+}
+
+// Forget a run that could not be written (the caller reports the short write).
+fn discard() {
+    run_count = 0
+}
+
+fn joins(m: u64, lba: u64, src: u64) -> bool {
+    if run_count == 0 || run_count >= MAX_RUN || run_mnt != m + 1 {
+        return false
+    }
+    return run_lba + run_count == lba && run_src + run_count * SECTOR == src
+}
+
+// Queue one whole sector read from `src`. False = the run queued before could not be written; the sector is
+// then NOT queued and pending() still counts the failed run.
+fn add(state: u64, m: u64, lba: u64, src: u64) -> bool {
+    if joins(m, lba, src) {
+        run_count = run_count + 1
+        return true
+    }
+    if !drain(state) {
+        return false
+    }
+    run_mnt = m + 1
+    run_lba = lba
+    run_src = src
+    run_count = 1
+    return true
+}
+
+fn drain(state: u64) -> bool {
+    if run_count == 0 {
+        return true
+    }
+    if !blk.write_run_on(state, mnt.dev(state, run_mnt - 1), run_lba, run_src, run_count) {
+        return false
+    }
+    run_count = 0
+    return true
+}

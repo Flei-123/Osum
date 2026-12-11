@@ -12,6 +12,7 @@ import fs.mnt
 import fs.pcache
 import fs.dcache
 import fs.fatio
+import fs.fatrun
 import lib.errno
 import fs.vfsops
 import sched.time
@@ -153,8 +154,8 @@ fn clus_lba(state: u64, m: u64, c: u64) -> u64 {
 
 static mut fat_tag_m: u64 = 0
 static mut fat_tag_lba: u64 = 0
-// 1 = the next fresh cluster is overwritten in full by the caller (spc 1,
-// whole-sector write), so zeroing it first is a wasted disk write.
+// 1 = the cluster at the end of the chain walk is overwritten in full by the caller
+// (cluster-aligned write of at least one cluster), so zeroing it first is a wasted disk write.
 static mut fat_skip_zero: u64 = 0
 static mut fat_defer: u64 = 0
 static mut fat_dirty: u64 = 0
@@ -373,7 +374,9 @@ fn chain_at(state: u64, m: u64, first: u64, n: u64, grow: bool) -> u64 {
             if !fat_set(state, m, cur, fresh) {
                 return 0
             }
-            if fat_skip_zero == 0 && !clus_zero(state, m, fresh) {
+            // Intermediate clusters of a write past the end are never overwritten: they must be zeroed.
+            let overwritten: bool = fat_skip_zero != 0 && k + 1 == n
+            if !overwritten && !clus_zero(state, m, fresh) {
                 return 0
             }
             cur = fresh
@@ -1119,18 +1122,31 @@ fn f_write__body(state: u64, m: u64, node: u64, off: u64, src: u64,
         if first == 0 {
             return 0
         }
-        if !clus_zero(state, m, first) {
+        let covered: bool = off == 0 && len >= sget(state, m, S_SPC) * BS
+        if !covered && !clus_zero(state, m, first) {
             return 0
         }
         nset(state, node, N_CLUS, first)
     }
-    let spc: u64 = sget(state, m, S_SPC)
-    let csize: u64 = spc * BS
+    let wrote: u64 = write_data(state, m, first, off, src, len)
+    if off + wrote > nget(state, node, N_SIZE) {
+        nset(state, node, N_SIZE, off + wrote)
+    }
+    entry_update(state, m, node)
+    mark_dirty(state, m)
+    return wrote
+}
+
+// The data sectors of one write; returns the octets that reached the device. The pending run (fatrun) is always
+// drained or discarded before returning, so no queued sector outlives the fs lock.
+fn write_data(state: u64, m: u64, first: u64, off: u64, src: u64, len: u64) -> u64 {
+    let csize: u64 = sget(state, m, S_SPC) * BS
     var done: u64 = 0
-    while done < len {
+    var failed: bool = false
+    while done < len && !failed {
         let pos: u64 = off + done
         fat_skip_zero = 0
-        if spc == 1 && pos % BS == 0 && len - done >= BS {
+        if pos % csize == 0 && len - done >= csize {
             fat_skip_zero = 1
         }
         let c: u64 = chain_at(state, m, first, pos / csize, true)
@@ -1138,37 +1154,44 @@ fn f_write__body(state: u64, m: u64, node: u64, off: u64, src: u64,
         if c == 0 {
             done = len
         } else {
-            let inc: u64 = pos % csize
-            let lba: u64 = clus_lba(state, m, c) + inc / BS
-            let inb: u64 = inc % BS
-            var chunk: u64 = BS - inb
-            if chunk > len - done {
-                chunk = len - done
-            }
-            if chunk != BS {
-                if !fatio.read(state, m, lba, buf(state, DATBUF)) {
-                    return done
-                }
-            }
-            var i: u64 = 0
-            while i < chunk {
-                kstate.set8(buf(state, DATBUF) + inb + i,
-                    kstate.get8(src + done + i) as u8)
-                i = i + 1
-            }
-            if !wr(state, m, lba, buf(state, DATBUF)) {
-                return done
-            }
-            done = done + chunk
+            let lba: u64 = clus_lba(state, m, c) + (pos % csize) / BS
+            let step: u64 = write_sector(state, m, lba, pos % BS, src + done, len - done)
+            failed = step == 0
+            done = done + step
         }
     }
-    var wrote: u64 = done
-    if off + wrote > nget(state, node, N_SIZE) {
-        nset(state, node, N_SIZE, off + wrote)
+    if !fatrun.drain(state) {
+        done = done - fatrun.pending() * BS
+        fatrun.discard()
     }
-    entry_update(state, m, node)
-    mark_dirty(state, m)
-    return wrote
+    return done
+}
+
+// One sector of a write. A whole, aligned sector joins the pending run; anything else is a read-modify-write
+// through DATBUF. Returns the octets taken, 0 on an I/O error.
+fn write_sector(state: u64, m: u64, lba: u64, inb: u64, src: u64, left: u64) -> u64 {
+    if inb == 0 && left >= BS && src % BS == 0 {
+        if !fatrun.add(state, m, lba, src) {
+            return 0
+        }
+        return BS
+    }
+    var chunk: u64 = BS - inb
+    if chunk > left {
+        chunk = left
+    }
+    if chunk != BS && !fatio.read(state, m, lba, buf(state, DATBUF)) {
+        return 0
+    }
+    var i: u64 = 0
+    while i < chunk {
+        kstate.set8(buf(state, DATBUF) + inb + i, kstate.get8(src + i) as u8)
+        i = i + 1
+    }
+    if !wr(state, m, lba, buf(state, DATBUF)) {
+        return 0
+    }
+    return chunk
 }
 
 fn fat_date(state: u64) -> u64 {
