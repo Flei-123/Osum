@@ -62,6 +62,13 @@ warte 4
 foto bt-pair-forgot
 EOF
 
+printf '%s' "$SCRIPT_COMMON" > "$T/crowd.txt"
+cat >> "$T/crowd.txt" <<'EOF'
+klickauf srectbtscan
+warte 10
+foto bt-crowd
+EOF
+
 printf '%s' "$SCRIPT_COMMON" > "$T/connfail.txt"
 cat >> "$T/connfail.txt" <<'EOF'
 klickauf srectbtscan
@@ -102,7 +109,7 @@ start_gadget() {
 }
 stop_gadget() { kill "$(cat "$T/g.pid")" 2>/dev/null; wait "$(cat "$T/g.pid")" 2>/dev/null || true; }
 XDEV="-device qemu-xhci,id=x0 -chardev socket,id=r0,path=$T/g.sock,server=on,wait=off -device usb-redir,chardev=r0"
-want() { case " ${CASES:-full none de ble pair connfail pairfail} " in *" $1 "*) return 0;; esac; return 1; }
+want() { case " ${CASES:-full none de ble pair crowd connfail pairfail} " in *" $1 "*) return 0;; esac; return 1; }
 CASES="$*"
 if want full; then
 start_gadget normal
@@ -168,6 +175,18 @@ grep -aq 'bt violations=0' "$T/g.gadget" && ok "pair: model saw no malformed com
 grep -aiq 'panic\|exception\|#PF\|#GP\|#UD' "$T/pair.klar" && bad "pair: panic/exception in log" || ok "pair: no panic/exception"
 fi
 
+if want crowd; then
+# 70 nameless phones fill the table before the named mouse is heard; the page must list it and count only what it shows.
+start_gadget lecrowd
+run_audit crowd "$T/crowd.txt" "$XDEV"
+stop_gadget
+chk crowd "named mouse listed" 't=Test Mouse'
+chk crowd "counter shows visible devices and the hidden nameless ones" 'Devices found: 1 (63 without a name hidden)'
+nochk crowd "no 64-device counter" 'Devices found: 64'
+grep -aq 'bt violations=0' "$T/g.gadget" && ok "crowd: model saw no malformed command" || bad "crowd: model violations"
+grep -aiq 'panic\|exception\|#PF\|#GP\|#UD' "$T/crowd.klar" && bad "crowd: panic/exception in log" || ok "crowd: no panic/exception"
+fi
+
 if want connfail; then
 start_gadget connfail
 run_audit connfail "$T/connfail.txt" "$XDEV"
@@ -221,6 +240,6 @@ printf '\nBTSETTINGS: %d ok, %d fail\n' "$pass" "$fail"
 if [ -n "${BTSETTINGS_KEEP:-}" ]; then
     mkdir -p "$BTSETTINGS_KEEP"
     cp "$T"/*.klar "$T"/*.log "$T"/g.gadget "$BTSETTINGS_KEEP"/ 2>/dev/null
-    for d in full ble pair connfail pairfail none de; do [ -d "$T/$d" ] && cp "$T/$d"/*.ppm "$BTSETTINGS_KEEP"/ 2>/dev/null && cp "$T/$d/serial.txt" "$BTSETTINGS_KEEP/$d.serial" 2>/dev/null; done
+    for d in full ble pair crowd connfail pairfail none de; do [ -d "$T/$d" ] && cp "$T/$d"/*.ppm "$BTSETTINGS_KEEP"/ 2>/dev/null && cp "$T/$d/serial.txt" "$BTSETTINGS_KEEP/$d.serial" 2>/dev/null; done
 fi
 [ "$fail" = 0 ]

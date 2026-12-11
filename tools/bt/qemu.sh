@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lecrowd lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 SCHED_WORDS="nokbd vfs"
@@ -103,6 +103,18 @@ for c in $CASES; do
         grep -aq 'bt violations=0' "$T/btl.gadget" && ok "btl: model saw no malformed command" || bad "btl: model violations"
         panics btl
         ;;
+    lecrowd)
+        # 70 nameless random advertisers fill the 64-entry table, then a HID mouse must still get in.
+        GARGS="--bt lecrowd" run btc btdongle boot bt_le.sh
+        chk btc "all crowd and mouse reports parsed" 'lereports 72'
+        chk btc "table full at its capacity" 'devices 64'
+        chk btc "mouse found with name and input class" 'dev C0:AA:BB:CC:DD:EE -61 input Test Mouse'
+        chk btc "mouse marked le random" 'le C0:AA:BB:CC:DD:EE random'
+        nochk btc "oldest crowd entry was evicted" 'dev 5A:00:00:00:00:00 '
+        chk btc "newest crowd entry kept" 'dev 5A:00:00:00:00:45 '
+        grep -aq 'bt violations=0' "$T/btc.gadget" && ok "btc: model saw no malformed command" || bad "btc: model violations"
+        panics btc
+        ;;
     lefail)
         GARGS="--bt lefail" run btf btdongle boot bt_lefail.sh
         chk btf "ready" 'bt: hci reset ok'
@@ -148,6 +160,7 @@ for c in $CASES; do
         grep -aq 'bt: encryption on via stk' "$T/bth2.gadget" && ok "bth2: link encrypted with the stk" || bad "bth2: no stk encryption"
         chk bth2 "bond stored" 'bt: ble bonded'
         chk bth2 "hid ready" 'bt: ble hid ready k='
+        chk bth2 "acl counters: tx ok, no tx failure, rx seen" 'bleacl [1-9][0-9]* 0 0 [1-9]'
         grep -aq 'btperi: notifications enabled handle 10' "$T/bth2.gadget" && ok "bth2: notifications switched on" || bad "bth2: notifications"
         chk bth2 "ble session active" 'blestate 5'
         chk bth2 "one bond" 'bonds 1'

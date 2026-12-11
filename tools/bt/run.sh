@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nimport bt.smpsc\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_sc oracle_intel oracle_intelwsp oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_sc oracle_intel oracle_intelwsp oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp oracle_crowd; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -46,7 +46,13 @@ mutate() {
 mutate count_bound hci 's/return plen >= 1 \&\& 1 + inq_count(ev) \* ENTRY_LEN <= plen/return true/'
 mutate dedupe      hci 's/var idx: u64 = tab_find(tab, addr)/var idx: u64 = 0xFFFFFFFF/'
 mutate addr_order  hci 's/let b: u64 = octets.ld8(addr, i)/let b: u64 = octets.ld8(addr, 5 - i)/'
-mutate cap         hci 's/if n >= cap {/if false {/'
+mutate cap         hci 's/    if n < cap {/    if true {/'
+mutate evict_keep   hci 's/if (rec_flags(rec) \& FLAG_KEEP) == 0 \&\& (victim/if (victim/' oracle_crowd
+mutate evict_named  hci 's/        named = 1/        named = 0/' oracle_crowd
+mutate evict_newest hci 's/|| key < best)/|| key > best)/' oracle_crowd
+mutate evict_stamp  hci 's/octets.st32(rec, REC_SEEN, clock)/octets.st32(rec, REC_SEEN, 0)/' oracle_crowd
+mutate evict_off    hci 's/    return tab_victim(tab, n)/    return NO_SLOT/' oracle_crowd
+mutate evict_hid    hci 's/if cod_kind(cod) == KIND_INPUT {/if false {/' oracle_crowd
 mutate rssi_sign   hci 's/return (v as i64) - 256/return v as i64/'
 mutate cod_clobber hci 's/octets.st8(r, REC_COD + 2, cod >> 16)/octets.st32(r, REC_COD + 2, cod >> 16)/' oracle_le
 mutate le_bound    ble 's/return 4 + 10 \* n + data_total(ev, n) <= 2 + hci.event_plen(ev)/return true/' oracle_le
@@ -94,6 +100,8 @@ mutate sess_clearfail session 's/    if state(s) == ST_FAILED {/    if false {/'
 mutate ui_needhid    uistate 's/ \&\& st_blehid != 0 {/ {/' oracle_uistate
 mutate ui_needactive uistate 's/st_ble == BLE_ACTIVE \&\& //' oracle_uistate
 mutate ui_filter     uistate 's/return dev_has_name(i) \&\& dev_is_le(i)/return true/' oracle_uistate
+mutate ui_maxdevs   uistate 's/^const MAX_DEVS: u64 = 64/const MAX_DEVS: u64 = 24/' oracle_uistate
+mutate ui_hidden    uistate 's/    return st_total - shown/    return 0/' oracle_uistate
 mutate ui_mine       uistate 's/return dev_is_bonded(i) || dev_is_connected(i) || dev_is_connecting(i)/return dev_is_connected(i) || dev_is_connecting(i)/' oracle_uistate
 mutate ui_bondline   uistate 's/d_flags\[slot as usize\] | F_BONDED | F_LE/d_flags[slot as usize]/' oracle_uistate
 mutate intel_align intel 's/if len % ALIGN == 0 {/if len % ALIGN == 7 {/' oracle_intel

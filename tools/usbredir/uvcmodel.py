@@ -34,6 +34,11 @@ PROBE_LEN = 26
 PROBE_LEN_15 = 48
 BCD_UVC_10 = 0x0100
 BCD_UVC_15 = 0x0150
+# `surfacehb`: the Surface Laptop 4 camera as measured on the device (r1442): UVC 1.5, the largest setting is the
+# high-bandwidth wMaxPacketSize 0x1350 (848 bytes x 3 transactions per microframe), PROBE answers 2392 bytes.
+ALTS_SURFACE_HB = (0x0080, 0x0200, 0x1350)
+SURFACE_PAYLOAD = 2392
+SURFACE_MODES = ('uvc15', 'surfacehb')
 PACKET_GAP_SECS = 0.001
 ISO_INTERVAL = 4
 MAX_BURST = 40
@@ -43,6 +48,11 @@ GUID_YUY2 = b'YUY2' + bytes.fromhex('00001000800000aa00389b71')
 SEL_PROBE = 0x01
 SEL_COMMIT = 0x02
 REQ_SET_CUR, REQ_GET_CUR, REQ_GET_MIN, REQ_GET_MAX, REQ_GET_DEF = 0x01, 0x81, 0x82, 0x83, 0x87
+
+
+def effective_mps(wmax):
+    # wMaxPacketSize bits 10..0 times the transactions per microframe of bits 12..11
+    return (wmax & 0x7FF) * (1 + ((wmax >> 11) & 3))
 
 
 def u16(x): return struct.pack('<H', x)
@@ -80,7 +90,7 @@ def ext_unit(unit_id):
     return bytes([27, 0x24, 6, unit_id]) + bytes(range(16)) + bytes([4, 1, 1, 3])
 
 
-def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10):
+def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10, alts=None):
     vc = bytes([13, 0x24, 1]) + u16(bcd) + u16(13) + u32(48000000) + bytes([1, VS_IF])
     if big:
         vc += b''.join(ext_unit(4 + k) for k in range(EXT_UNITS_BIG))
@@ -96,7 +106,7 @@ def uvc_ifaces(hp=False, big=False, fat=False, bcd=BCD_UVC_10):
     iad = bytes([8, 11, 0, 2, 0x0E, 3, 0, 0]) if hp else b''
     out = [dict(n=0, alt=0, cls=0x0E, sub=1, proto=0, extra=vc, eps=[], pre=iad),
            dict(n=VS_IF, alt=0, cls=0x0E, sub=2, proto=0, extra=hdr + body, eps=[])]
-    for k, mps in enumerate(ALTS_HP if hp else ALTS):
+    for k, mps in enumerate(alts or (ALTS_HP if hp else ALTS)):
         out.append(dict(n=VS_IF, alt=k + 1, cls=0x0E, sub=2, proto=0, eps=[(EP_ISO_IN, 1, mps, ISO_INTERVAL)]))
     return out
 
@@ -119,11 +129,15 @@ class UvcModel:
         self.pixels = frame_pixels()
         self.want = (1, 1)
         self.alts = ALTS_HP if mode in ('hp', 'hpbig', 'hpfat', 'hpslow', 'uvc15') else ALTS
-        self.probe_len = PROBE_LEN_15 if mode == 'uvc15' else PROBE_LEN
+        if mode == 'surfacehb':
+            self.alts = ALTS_SURFACE_HB
+        self.probe_len = PROBE_LEN_15 if mode in SURFACE_MODES else PROBE_LEN
 
     def payload_size(self):
         if self.mode in ('bigpayload', 'hpfat', 'hpslow'):
             return OVERASK_PAYLOAD
+        if self.mode == 'surfacehb':
+            return SURFACE_PAYLOAD
         return self.alts[1]
 
     def probe_block(self, req):
@@ -198,7 +212,9 @@ class UvcModel:
         self.log('uvc stream stop frames=%d packets=%d' % (self.frames_sent, self.sent_packets))
 
     def packet(self):
-        mps = self.alts[self.alt - 1] if 0 < self.alt <= len(self.alts) else self.alts[0]
+        mps = effective_mps(self.alts[self.alt - 1] if 0 < self.alt <= len(self.alts) else self.alts[0])
+        if self.mode == 'surfacehb':
+            mps = min(mps, SURFACE_PAYLOAD)
         room = mps - 2
         chunk = self.pixels[self.pos:self.pos + room]
         self.pos += len(chunk)

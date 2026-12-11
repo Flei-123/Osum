@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Device table under a crowd: nameless random advertisers must not lock out a later HID mouse.
+import std.rt
+import std.io
+import libc.octets
+import bt.hci
+
+const CAP: u64 = 8
+const COD_INPUT: u64 = 0x000500
+const COD_AUDIO: u64 = 0x240404
+const RSSI_WEAK: u64 = 0xC4
+const MOUSE_ID: u64 = 100
+
+static mut addr: [u8; 8] = [0; 8]
+static mut name: [u8; 6] = "Mouse\0"
+static mut tab: [u8; 328] = [0; 328]
+static mut cap: u64 = CAP
+
+fn chk(label: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(label)
+}
+
+fn pt() -> u64 { return (&tab[0]) as u64 }
+fn pa() -> u64 { return (&addr[0]) as u64 }
+
+fn fresh_table(slots: u64) {
+    cap = slots
+    hci.tab_clear(pt(), slots)
+}
+
+fn set_addr(id: u64) {
+    addr[0] = (id & 255) as u8
+    addr[1] = 0x11
+    addr[2] = 0x22
+    addr[3] = 0x33
+    addr[4] = 0x44
+    addr[5] = 0xC0
+}
+
+fn add(id: u64, cod: u64, nlen: u64) -> u64 {
+    set_addr(id)
+    return hci.tab_add(pt(), cap, pa(), cod, RSSI_WEAK, (&name[0]) as u64, nlen)
+}
+
+fn slot_of(id: u64) -> u64 {
+    set_addr(id)
+    return hci.tab_find(pt(), pa())
+}
+
+fn has(id: u64) -> bool {
+    return slot_of(id) != hci.NO_SLOT
+}
+
+fn flood(from: u64, to: u64) -> bool {
+    var all_in: bool = true
+    var id: u64 = from
+    while id < to {
+        if add(id, 0, 0) == hci.NO_SLOT {
+            all_in = false
+        }
+        id = id + 1
+    }
+    return all_in
+}
+
+fn mouse_after_crowd() {
+    fresh_table(CAP)
+    chk("40 nameless advertisers all get a slot", flood(0, 40))
+    chk("table stays at its capacity", hci.tab_count(pt()) == CAP)
+    chk("longest unseen nameless entries were dropped", !has(0) && !has(31) && has(32) && has(39))
+    chk("mouse with HID class enters a full table", add(MOUSE_ID, COD_INPUT, 5) != hci.NO_SLOT && has(MOUSE_ID))
+    let rec: u64 = hci.tab_rec(pt(), slot_of(MOUSE_ID))
+    chk("mouse name stored and entry pinned", octets.ld8(rec, hci.REC_NLEN) == 5 && (hci.rec_flags(rec) & hci.FLAG_KEEP) != 0)
+    chk("mouse class stays input", hci.cod_kind(octets.ld16(rec, hci.REC_COD) | (octets.ld8(rec, hci.REC_COD + 2) << 16)) == hci.KIND_INPUT)
+    chk("a second crowd does not push the mouse out", flood(200, 240) && has(MOUSE_ID))
+}
+
+fn eviction_order() {
+    fresh_table(3)
+    chk("named entry is older than the nameless ones", add(1, COD_AUDIO, 4) == 0 && add(2, 0, 0) == 1 && add(3, 0, 0) == 2)
+    chk("newcomer takes the oldest nameless slot", add(4, 0, 0) == 1 && has(1) && !has(2) && has(3) && has(4))
+    chk("seeing an entry again refreshes it", add(3, 0, 0) == 2 && add(5, 0, 0) == 1 && has(3) && !has(4))
+    chk("named entry goes only when nothing nameless is left", add(6, COD_AUDIO, 4) == 2 && add(7, COD_AUDIO, 4) == 1 && add(8, COD_AUDIO, 4) == 0 && !has(1))
+    chk("last-seen stamp is stored", octets.ld32(hci.tab_rec(pt(), slot_of(8)), hci.REC_SEEN) > octets.ld32(hci.tab_rec(pt(), slot_of(7)), hci.REC_SEEN))
+}
+
+fn pinned_entries() {
+    fresh_table(2)
+    chk("two HID entries fill the table", add(1, COD_INPUT, 0) == 0 && add(2, COD_INPUT, 0) == 1)
+    chk("a full table of pinned entries rejects a newcomer", add(3, 0, 0) == hci.NO_SLOT && has(1) && has(2))
+    fresh_table(2)
+    let _b: u64 = add(1, 0, 0)
+    hci.tab_pin(pt(), slot_of(1))
+    chk("bonded entry (pinned by the driver) survives the crowd", add(2, 0, 0) == 1 && add(3, 0, 0) == 1 && has(1) && !has(2))
+}
+
+fn main() -> i32 {
+    mouse_after_crowd()
+    eviction_order()
+    pinned_entries()
+    return 0
+}

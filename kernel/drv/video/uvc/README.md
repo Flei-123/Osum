@@ -2,7 +2,7 @@
 
 USB Video Class camera driver: negotiate a frame format and stream frames over isochronous IN.
 
-- Files: uvdiag.fi (per-camera bind record: step the bind stopped at + the numbers it used; read by `kernel/fs/procfs/pfuvc.fi`), uvstate.fi (state cells in the audio state page 0x700.., buffer layout), uvgrab.fi (buffer, PROBE/COMMIT, packet slots,
+- Files: uvdiag.fi (per-camera bind record: step the bind stopped at + the numbers it used; read by `kernel/fs/procfs/pfuvc.fi`), uvstat.fi (what the isoc pipe did during the bind-time capture, see "Isoc diagnosis"), uvstate.fi (state cells in the audio state page 0x700.., buffer layout), uvgrab.fi (buffer, PROBE/COMMIT, packet slots,
   bind-time capture of one frame, frame sanity check, FNV hash), uvcap.fi (capture state of the streaming half: buffer table, stream flags,
   in the control page of the driver buffer), uvstream.fi (continuous isoc ring: PROBE/COMMIT for the chosen frame, smallest sufficient alt
   setting of the opened endpoint, packet pump, frame assembly into the queued V4L2 buffers, stop/unplug).
@@ -29,3 +29,15 @@ Steps (uvdiag.ST_*): none, busy (another camera owns the single camera slot), no
 frame / IN endpoint), noformat (no YUY2 or MJPEG frame, e.g. Y8/NV12 IR sensor), noalt, armed (endpoint chosen), streamed (bind-time frame ok),
 failed (`why` = uvstate W_ code: 4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout), unplugged.
 `cfg=<read>/<wire>`: bytes read vs wTotalLength; the shared USB descriptor buffer is 512 bytes, `usbuvc.data` re-reads longer descriptors into the driver buffer (CFG_OFF).
+
+## Isoc diagnosis (r1442)
+
+`why=9` (timeout) only says that no frame passed; `uvstat.fi` snapshots the pipe before the capture ends. Two views: the tail of the `/proc/usb` uvc line
+(`isoc cc=0x<cfg|last|bad> epst=N q=N ev=N bytes=N under=N miss=N err=N first=0x<head>/<len> short=N rej=N`) and the serial line `usb: uvc isoc: cfgcc=N ...`.
+- `cfgcc` = completion code of Configure Endpoint (1 = success; 8 = bandwidth error would mean the endpoint never ran), `lastcc` / `badcc` = last TD event code / last
+  event code that was not success or short packet (13 short packet is normal, TDs are longer than the camera payload).
+- `epst` = endpoint state in the controller's output context (1 running, 2 halted, 3 stopped, 4 error, 0 disabled).
+- `q` / `ev` / `bytes` = TDs queued / completed / bytes moved; `under` (ring underrun/overrun), `miss` (missed service), `err` (other bad codes).
+- `first` = first four bytes and length of the first packet with data (a UVC payload header is `0c xx ...`); `short` = empty or failed packets, `rej` = frames refused by the size check.
+Reading guide: ev=0 with epst=1 means the controller never serviced the TDs; ev large with bytes=0 means the camera sent empty packets (stream not started); bytes large but rej>0
+means frames arrive damaged (lost TDs inside a frame: under/miss > 0).

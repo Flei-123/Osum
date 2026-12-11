@@ -3,6 +3,7 @@ profile kernel
 
 import drv.video.uvc.uvdiag
 import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstat
 import drv.video.uvc.uvstate
 import fs.procfs.pfproc
 
@@ -114,6 +115,40 @@ fn w_pick(state: u64, at: u64, e: u64) -> u64 {
     return w_text(state, p, (&l_pl[0]) as u64, uvdiag.get_payload(state, e))
 }
 
+fn w_pair(state: u64, at: u64, key: u64, cell: u64) -> u64 {
+    return w_text(state, at, key, uvstat.g(state, cell))
+}
+
+// Isochronous pipe of the last bind-time capture (uvstat.fi): cc = Configure Endpoint result, last event code, last bad
+// event code; epst = endpoint state; q/ev = TDs queued/completed; under/miss/err = event classes; first = length and
+// head of the first packet with data; short/rej = empty packets and frames refused by the size check.
+fn w_stream(state: u64, at: u64) -> u64 {
+    var l_cc: [u8; 12] = " isoc cc=0x\0"
+    var l_ep: [u8; 7] = " epst=\0"
+    var l_q: [u8; 4] = " q=\0"
+    var l_ev: [u8; 5] = " ev=\0"
+    var l_by: [u8; 8] = " bytes=\0"
+    var l_un: [u8; 8] = " under=\0"
+    var l_mi: [u8; 7] = " miss=\0"
+    var l_er: [u8; 6] = " err=\0"
+    var l_fi: [u8; 10] = " first=0x\0"
+    var l_sh: [u8; 8] = " short=\0"
+    var l_rj: [u8; 6] = " rej=\0"
+    var p: u64 = pfproc.w_hexn(state, pfproc.w_str(state, at, (&l_cc[0]) as u64), uvstat.g(state, uvstat.X_CC), 6)
+    p = w_pair(state, p, (&l_ep[0]) as u64, uvstat.X_EPST)
+    p = w_pair(state, p, (&l_q[0]) as u64, uvstat.X_QUEUED)
+    p = w_pair(state, p, (&l_ev[0]) as u64, uvstat.X_EVENTS)
+    p = w_pair(state, p, (&l_by[0]) as u64, uvstat.X_BYTES)
+    p = w_pair(state, p, (&l_un[0]) as u64, uvstat.X_UNDER)
+    p = w_pair(state, p, (&l_mi[0]) as u64, uvstat.X_MISSED)
+    p = w_pair(state, p, (&l_er[0]) as u64, uvstat.X_ERR)
+    p = pfproc.w_hexn(state, pfproc.w_str(state, p, (&l_fi[0]) as u64), uvstat.g(state, uvstat.X_FIRST) >> 32, 8)
+    p = pfproc.w_ch(state, p, 47)
+    p = pfproc.w_num(state, p, uvstat.g(state, uvstat.X_FIRST) & 0xFFFFFFFF)
+    p = w_text(state, p, (&l_sh[0]) as u64, uvstate.g(state, uvstate.S_SHORT))
+    return w_text(state, p, (&l_rj[0]) as u64, uvstate.g(state, uvstate.S_REJECTED))
+}
+
 fn w_uvc_lines(state: u64, at: u64) -> u64 {
     var l_own: [u8; 8] = " owner=\0"
     var p: u64 = at
@@ -127,7 +162,11 @@ fn w_uvc_lines(state: u64, at: u64) -> u64 {
             if uvgrab.attached(state) && uvstate.g(state, uvstate.S_SLOT) == uvdiag.id_slot(state, e) {
                 own = 1
             }
-            p = pfproc.w_nl(state, w_text(state, p, (&l_own[0]) as u64, own))
+            p = w_text(state, p, (&l_own[0]) as u64, own)
+            if own != 0 && uvstate.g(state, uvstate.S_CAPTURES) != 0 {
+                p = w_stream(state, p)
+            }
+            p = pfproc.w_nl(state, p)
         }
         e = e + 1
     }

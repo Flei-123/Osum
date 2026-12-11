@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface second [hpbig] v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second [hpbig] v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
 #   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
@@ -23,7 +23,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface second v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
+CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -56,6 +56,8 @@ run_case() {
         hpslow) mode=hpslow; profile=uvc-hpfat;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         surface) mode=uvc15; profile=uvc-surface;
+            result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
+        surfacehb) mode=surfacehb; profile=uvc-surfacehb;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpbig) mode=hpbig; profile=uvc-hpbig; result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         bigpayload|errbit|dropper) mode=$name ;;
@@ -138,6 +140,7 @@ for c in $CASES; do
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         gadget "$c" 'uvc stream start alt=2' "smallest sufficient alt setting (2) selected"
         gadget "$c" 'uvc probe fmt=1 frame=1' "PROBE asked for format 1 frame 1"
+        chk "$c" 'usb: uvc isoc: cfgcc=1 lastcc=[0-9]+ badcc=0 epst=1 q=[0-9]+ ev=[1-9][0-9]* bytes=[1-9][0-9]* under=0 miss=0 err=0 ' "isoc diagnosis line: endpoint configured and running, TDs completed without errors"
         nochk "$c" 'EXCEPTION|panic' "no exception"
         ;;
     esac
@@ -148,6 +151,7 @@ for c in $CASES; do
     errbit) chk "$c" 'usb: uvc failed: ' "ERR-flagged frames are not delivered"
         nochk "$c" 'usb: uvc frame' "no frame with ERR bit" ;;
     dropper) chk "$c" 'usb: uvc failed: 9' "dropped packets: bounded wait, no frame"
+        chk "$c" 'usb: uvc isoc: cfgcc=1 .* epst=1 .* rej=[1-9]' "isoc diagnosis line: the refused frames are counted"
         nochk "$c" 'usb: uvc frame' "no frame assembled across drops" ;;
     nodev) nochk "$c" 'usb: uvc' "no device: no uvc line" ;;
     hpcam)
@@ -181,6 +185,16 @@ for c in $CASES; do
         chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=256" "frame bytes and hash equal the camera frame"
         nochk "$c" 'usb: uvc failed: 4' "no PROBE failure"
         gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations (48 byte PROBE/COMMIT)"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
+    surfacehb)
+        # The Surface camera as measured on the device: high-bandwidth setting 0x1350 (3 x 848 bytes per microframe) armed,
+        # PROBE answers 2392 bytes. The device bind ends with why=9 (timeout); QEMU has no microframe timing, so this case
+        # pins the descriptor/endpoint-context side and the diagnosis line.
+        chk "$c" 'usb: uvc bind: id=0x45e pid=0x990 step=7 why=0 cfg=238/238 alts=3 alt=3 wmax=0x1350' "bind record: high-bandwidth setting armed"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=2392" "frame bytes and hash equal the camera frame at 2392 byte payload"
+        chk "$c" 'usb: uvc isoc: cfgcc=1 lastcc=[0-9]+ badcc=0 epst=1 ' "isoc diagnosis line: high-bandwidth endpoint configured and running"
+        gadget "$c" 'uvc stream start alt=3' "setting 3 (0x1350) streams"
+        gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
         nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     second)
         chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=512" "frame bytes and hash equal the camera frame"
