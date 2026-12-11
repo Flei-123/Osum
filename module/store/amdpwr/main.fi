@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// WRITE module of the iGPU power experiments. tools/amdprobe/build.sh builds one package per action
+// (amdpwr-<action>): act.fi is a copy of act_<action>.fi, so a package contains the messages of ONE action.
+// Safety, in the order it applies:
+//   - refuses to run in the first two minutes after boot, so a package left installed cannot act on an
+//     automatic bind during boot (drvctl install makes the kernel bind it at every start);
+//   - amdlib.igpu refuses every chip outside the Renoir family; smuwire runs a passive layout check
+//     before the first mailbox write;
+//   - amdlib.smucmd sends only the allow-listed messages, logs each one BEFORE it is sent, and every wait
+//     is bounded (100 ms per message), so a silent SMU ends the action instead of hanging the machine;
+//   - the state is printed before and after (lines G and Z), and each action has an inverse package.
+// Klog prefix "amdpower ". Background and sources: docs/gpu/AMD-RENOIR-POWER.md.
+profile kernel
+
+import act
+import amdlib.igpu
+import amdlib.kline
+import amdlib.smustat
+
+extern fn k_abi() -> u64;
+extern fn k_puts(p: u64);
+extern fn k_clock_ns() -> u64;
+
+const BUILT_FOR: u64 = 1
+// 120 s in ns: a manual drvctl load comes minutes after boot, the boot-time bind within seconds.
+const MIN_UPTIME_NS: u64 = 120000000000
+
+// Z: final line. res = response code of the last step (001 = OK) or a local error (0x1xx).
+fn print_result(prefix: u64, res: u64, refused: bool) {
+    var tag: [u8; 2] = "Z\0"
+    var k_res: [u8; 4] = "res\0"
+    var k_boot: [u8; 5] = "boot\0"
+    kline.begin(prefix, (&tag[0]) as u64)
+    if refused {
+        kline.put_kv((&k_boot[0]) as u64, 1, 1)
+    } else {
+        kline.put_kv((&k_res[0]) as u64, res, 3)
+    }
+    kline.flush()
+}
+
+#[export_c]
+fn module_init(state: u64) -> u64 {
+    var s_abi: [u8; 24] = "amdpower: wrong kernel\n\0"
+    var prefix: [u8; 10] = "amdpower \0"
+    let at: u64 = (&prefix[0]) as u64
+    if k_abi() != BUILT_FOR {
+        k_puts((&s_abi[0]) as u64)
+        return 1
+    }
+    act.announce(at)
+    if k_clock_ns() < MIN_UPTIME_NS {
+        print_result(at, 0, true)
+        return 0
+    }
+    let rc: u64 = igpu.attach()
+    igpu.print_attach(at, rc)
+    if rc != igpu.E_OK {
+        return 0
+    }
+    smustat.print_status(at)
+    let res: u64 = act.run()
+    smustat.print_status(at)
+    print_result(at, res, false)
+    return 0
+}
+
+#[export_c]
+fn module_exit(state: u64) -> u64 {
+    return 0
+}

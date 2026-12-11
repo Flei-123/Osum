@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// SMU12 driver mailbox transport. Only smuquery.fi (reads) and smucmd.fi (the write modules) call
+// transact(); it sends whatever id it is given, the allow-lists live in those two files.
+//
+// Protocol = pm/swsmu/smu_cmn.c:227-233 (write response 0, argument, message) and :109-122 (poll the
+// response register). Differences from Linux, all on purpose: every wait is bounded by a clock deadline
+// AND a spin count (a clock that stands still must not hang the machine), and a passive plausibility
+// check runs before the first write so a wrong register layout on this chip cannot poke an unrelated register.
+profile kernel
+
+import amdlib.mmio
+import amdlib.smuregs
+
+extern fn k_clock_ns() -> u64;
+
+export { transact, reply, preflight, E_BUS, E_LAYOUT, E_BUSY, E_TIMEOUT, E_REFUSED, E_RANGE, E_NOEFFECT, E_NONE }
+
+// Local errors sit above 0xFF so they never collide with an SMU response code.
+const E_NONE: u64 = 0
+const E_BUS: u64 = 0x100
+const E_LAYOUT: u64 = 0x101
+const E_BUSY: u64 = 0x102
+const E_TIMEOUT: u64 = 0x103
+const E_REFUSED: u64 = 0x104
+const E_RANGE: u64 = 0x105
+// The SMU accepted a limit but the clock read back did not follow it.
+const E_NOEFFECT: u64 = 0x106
+
+// amdgpu.h:278 AMDGPU_MAX_USEC_TIMEOUT = 100 ms; Linux polls up to 20x that, the modules stop at 100 ms.
+const MSG_BUDGET_NS: u64 = 100000000
+const IDLE_BUDGET_NS: u64 = 20000000
+// Hard stop for a clock that does not advance: about 2 s of MMIO reads at 1 us each.
+const MAX_SPINS: u64 = 2000000
+
+static mut last_reply: u64 = 0
+
+fn reply() -> u64 {
+    return last_reply
+}
+
+fn response_plausible(rsp: u64) -> bool {
+    return rsp == 0 || rsp == smuregs.RSP_OK || (rsp >= smuregs.RSP_BUSY && rsp <= smuregs.RSP_FAILED)
+}
+
+// Waits until the response register is non-zero (the previous message is done). A register that stays 0
+// is accepted only if the message register is 0 too: Linux skips this wait for the first message after
+// load for the same reason (smu_cmn.c, state SMU_FW_INIT); a non-zero last message with no response means busy.
+fn wait_idle() -> u64 {
+    let start: u64 = k_clock_ns()
+    var spins: u64 = 0
+    var rsp: u64 = mmio.rd(smuregs.REG_RSP)
+    while rsp == 0 && spins < MAX_SPINS && (k_clock_ns() -% start) < IDLE_BUDGET_NS {
+        rsp = mmio.rd(smuregs.REG_RSP)
+        spins = spins +% 1
+    }
+    if rsp != 0 {
+        return E_NONE
+    }
+    if mmio.rd(smuregs.REG_MSG) == 0 {
+        return E_NONE
+    }
+    return E_BUSY
+}
+
+// Passive: reads only. E_NONE when the three mailbox registers look like the SMU12 driver mailbox.
+fn preflight() -> u64 {
+    if !mmio.mapped() {
+        return E_BUS
+    }
+    let msg: u64 = mmio.rd(smuregs.REG_MSG)
+    let rsp: u64 = mmio.rd(smuregs.REG_RSP)
+    if msg == mmio.ALL_ONES || rsp == mmio.ALL_ONES {
+        return E_BUS
+    }
+    if msg >= smuregs.MSG_COUNT || !response_plausible(rsp) {
+        return E_LAYOUT
+    }
+    return wait_idle()
+}
+
+// Sends one message and returns the response code (1 = OK) or an E_* error; the reply value is in reply().
+fn transact(msg: u64, arg: u64) -> u64 {
+    let pre: u64 = preflight()
+    if pre != E_NONE {
+        return pre
+    }
+    mmio.wr(smuregs.REG_RSP, 0)
+    mmio.wr(smuregs.REG_ARG, arg)
+    mmio.wr(smuregs.REG_MSG, msg)
+    let start: u64 = k_clock_ns()
+    var spins: u64 = 0
+    var rsp: u64 = mmio.rd(smuregs.REG_RSP)
+    while rsp == 0 && spins < MAX_SPINS && (k_clock_ns() -% start) < MSG_BUDGET_NS {
+        rsp = mmio.rd(smuregs.REG_RSP)
+        spins = spins +% 1
+    }
+    last_reply = mmio.rd(smuregs.REG_ARG)
+    if rsp == 0 {
+        return E_TIMEOUT
+    }
+    return rsp
+}
