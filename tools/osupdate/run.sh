@@ -43,7 +43,8 @@
 #  28. restart that never tried the trial (dual-boot menu, other loader path): osboot has counted no try,
 #      the config still says `default 2` -> the update stays pending (not dropped) and the next boot
 #      that does try slot B runs the new kernel. Counter-proof: the loader counted a try (osboot.try 1)
-#      and the old kernel runs anyway -> the update is dropped as before.
+#      and the old kernel runs anyway -> the update is dropped as before. The not-tried boot also
+#      replaces a stale ESP loader with the shipped one (apply ran in an older ota), so the next restart tries.
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
 # device): the trial boot sees the new /bin files, confirm drops the backups, a lost trial restores them.
@@ -1136,8 +1137,12 @@ rc=$(lauf z1 "ota system apply;exit")
 hat "$OUT/z1.txt" "system: staged in slot B" "staged"
 dienst_aus
 only_slot_a
+# the apply of an older ota could not refresh the loader: the ESP still holds the pre-fix one
+esp_put "$OUT/osboot-base.efi" EFI/BOOT/BOOTX64.EFI
+gleich "fixture: the ESP loader is stale" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$(sha256sum "$OUT/osboot-base.efi" | cut -d' ' -f1)"
 gleich "fixture: the config still says default 2" "$(conf_default | head -1)" "2"
 rc=$(lauf z2 "ota system confirm;ota system status;exit" keep)
+gleich "not-tried boot installs the shipped loader" "$(esp_sha EFI/BOOT/BOOTX64.EFI)" "$(sha256sum "$OUT/osboot-stand-in.efi" | cut -d' ' -f1)"
 gleich "loader skipped the trial: the OLD kernel runs" "$(commit_of "$OUT/z2.txt")" "$OLD"
 hat "$OUT/z2.txt" "not tried), update kept" "not-tried boot is reported"
 hatnicht "$OUT/z2.txt" "update dropped" "not-tried boot does not drop the update"

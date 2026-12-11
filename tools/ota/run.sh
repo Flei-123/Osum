@@ -98,6 +98,30 @@ flaky_test() {
     dienst_aus
 }
 
+# (c5) the Store retries a cut package with `ota fetch <file> <target> resume`: the partial file of the
+# failed call is continued by Range. The server cuts the first 4 requests (the whole retry budget of one
+# call), the 5th passes. Counter-proof: the same sequence without `resume` starts over (full 200).
+resume_test() {
+    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 4 || bad "server"
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    : > "$OUT/srv.log"
+    rc=$(lauf c5a "ota fetch hallo-2.opk /tmp/h.opk;ota fetch hallo-2.opk /tmp/h.opk resume;ls /tmp/h.opk;exit")
+    grep -qaE "^206 hallo-2.opk von 20000 " "$OUT/srv.log" \
+        && ok "(c5) the second call resumed at the partial size (206 from 20000)" \
+        || bad "(c5) no Range resume from 20000 in the server log"
+    hat "$OUT/c5a.txt" "/tmp/h.opk" "(c5) the file is there after the resumed call"
+    dienst_aus
+    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 4 || bad "server"
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    : > "$OUT/srv.log"
+    rc=$(lauf c5b "ota fetch hallo-2.opk /tmp/h.opk;ota fetch hallo-2.opk /tmp/h.opk;exit")
+    grep -qaE "^200 hallo-2.opk von 0 " "$OUT/srv.log" \
+        && ok "(c5) counter-proof: without resume the second call starts over (200 from 0)" \
+        || bad "(c5) counter-proof: the second call did not start over"
+    hatnicht "$OUT/c5b.txt" "resuming at 20000" "(c5) counter-proof: no resume without the argument"
+    dienst_aus
+}
+
 delta_test() {
     dienst "$OUT/netz2" || bad "server"
     cp -f "$OUT/basis.img" "$OUT/ziel.img"
@@ -240,6 +264,7 @@ BASISBL=$(sed -n 's/.*blocks total=\([0-9]*\) free=\([0-9]*\).*/\1 \2/p' \
 
 if [ "${OTA_NUR:-}" = flaky ]; then
     flaky_test
+    resume_test
     echo; echo "  $pass gruen, $fail rot"
     [ "$fail" = 0 ] && exit 0 || exit 1
 fi
@@ -421,6 +446,7 @@ hatnicht "$OUT/c3b.txt" "wrong length" "(c3) no wrong-length failure after the r
 dienst_aus
 
 flaky_test
+resume_test
 
 H2=$(python3 -c "print(open('$OUT/netz2/INDEX').read().split(chr(9))[2])" 2>/dev/null)
 rc=$(lauf c3c "echo ==A==;ls /system/generations/1;ls /store/${H2:0:20};opk generations;opk verify;mv /system/generations/1/REASON /system/generations/1/GRUND;mv /store/${H2:0:20}/PACKAGE /store/${H2:0:20}/PAKET;echo ==B==;opk generations;opk verify;exit")

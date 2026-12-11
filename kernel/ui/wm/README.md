@@ -7,5 +7,6 @@ Kernel window manager submodules (layout, event ring, input routing, compositing
 - `wminput.fi` pointer/wheel/touchpad-scroll dispatch (`wheel_out`, `hwheel_out`, `scroll_out`) with scroll-window tracking for `E_SCROLL_END`.
 - `wmzoom.fi` Ctrl+wheel as the zoom key sequence (`ESC [ 45|46 ; 5 ~`) per notch, same bytes as Ctrl+Plus/Minus from `drv/hid/kbd.fi`.
 - `wmcursor.fi` / `wmcurimg.fi` hardware cursor dispatch (virtio-gpu, vmsvga, Intel Gen9/Gen12 64x64 ARGB32) with software-cursor fallback.
+- `wmgrab.fi` starts the server's move / edge-resize drag; callers: pointer press (`wminput.fi`) and the client request `WM_STATE WS_GRAB` (wayd, xdg_toplevel.move/resize). `WS_GRIPS` gives frameless client-decorated windows the resize edges.
 - Entry point: `kernel/ui/wm.fi`.
 - Gates: `tools/hidwheel`, `tools/wm`, `tools/wmheads`, `tools/cursor`, `tools/desktop`.
