@@ -61,6 +61,7 @@ struct fake {
 static struct fake fake;
 static struct ieee80211_vif *seen_vif;
 static u32 rx_seen, tx_acked, tx_dropped, scan_done_seen, beacon_loss_seen, conn_loss_seen, restart_seen;
+static u32 prepare_calls, prepare_at_scan;
 
 static long sys3(long nr, long a, long b, long c)
 {
@@ -165,8 +166,14 @@ static int f_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct 
 		if (req->req.channels[i]->flags & IEEE80211_CHAN_DISABLED)
 			fake.scan_disabled++;
 	}
+	prepare_at_scan = prepare_calls;
 	record(MACPLAN_OP_HW_SCAN, 0);
 	return 0;
+}
+
+static void f_scan_prepare(struct ieee80211_hw *hw)
+{
+	prepare_calls++;
 }
 
 static void f_cancel_hw_scan(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
@@ -602,8 +609,12 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	struct lkpi80211_state st;
 	u64 up[3] = { MACPLAN_OP_START, MACPLAN_OP_ADD_INTERFACE, MACPLAN_OP_HW_SCAN };
 	u64 stop_scan[1] = { MACPLAN_OP_CANCEL_HW_SCAN };
+	u64 joined_scan[2] = { MACPLAN_OP_ADD_CHANCTX, MACPLAN_OP_HW_SCAN };
+	u64 drop_ctx[1] = { MACPLAN_OP_REMOVE_CHANCTX };
 
+	lkpi_wifi_set_scan_prepare_hook(f_scan_prepare);
 	check(lkpi80211_apply(hw, up, 3) == 0, "upcalls: start, interface, scan");
+	check(prepare_calls == 1 && prepare_at_scan == 1, "scan prepare hook runs once, before the driver's hw_scan");
 	check(fake.scan_channels == 5, "scan request carries every enabled channel of both bands");
 	check(fake.scan_5ghz == 2, "scan request covers 5 GHz (phone hotspots live there)");
 	check(fake.scan_disabled == 0, "scan request skips disabled channels");
@@ -614,6 +625,10 @@ static void upcall_paths(struct ieee80211_hw *hw)
 	lkpi80211_state_get(hw, &st);
 	check(!st.scanning, "scan flag cleared by completion");
 	check(lkpi80211_apply(hw, stop_scan, 1) == LKPI80211_EPROTO, "cancel_hw_scan without scan refused");
+	check(lkpi80211_apply(hw, joined_scan, 2) == 0 && prepare_calls == 1, "no prepare hook while a channel context is assigned");
+	ieee80211_scan_completed(hw, &info);
+	check(lkpi80211_apply(hw, drop_ctx, 1) == 0, "upcalls: channel context removed again");
+	lkpi_wifi_set_scan_prepare_hook(NULL);
 	skb = alloc_skb(FRAME_BYTES, 0);
 	ieee80211_free_txskb(hw, skb);
 	check(tx_dropped == 1, "free_txskb reports an unacked frame");

@@ -18,6 +18,13 @@ for name in $LKPI_WIFI_MODULE_SOURCES; do
 	"$LKPI_CC" "${LKPI_CFLAGS[@]}" -c "$SHIM/src/$name.c" -o "$W/$name.o"
 	shim_args+=(--shim-obj "$W/$name.o")
 done
+# rtw89_debug() and its mask live in a shim unit that needs the driver's headers; the closure must see them as provided.
+if [ "$DRIVER" = rtw89 ]; then
+	for unit in $LKPI_RTW89_SHIM_UNITS; do
+		"$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$TREE" -c "$SHIM/driver/$unit.c" -o "$W/$unit.o"
+		shim_args+=(--shim-obj "$W/$unit.o")
+	done
+fi
 flag_args=()
 for f in "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
 python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" --units "compat/linuxkpi/units/$DRIVER.txt" --cc "$LKPI_CC" \

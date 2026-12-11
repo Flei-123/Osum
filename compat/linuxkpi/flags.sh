@@ -5,6 +5,9 @@ LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi
 LKPI_WIFI_RT_SOURCES="bitops wifi_skb wifi_mem wifi_slab wifi_time wifi_rand wifi_sched wifi_net wifi_sg wifi_dev wifi_irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
+# Shim units of the rtw89 package that include the driver's own headers (state dump, pre-scan channel, debug sink);
+# built like driver units against the pinned tree.
+LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
 LKPI_CC="${CC:-gcc-12}"
 command -v "$LKPI_CC" >/dev/null 2>&1 || LKPI_CC=gcc
 
