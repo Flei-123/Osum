@@ -118,7 +118,8 @@ check_scale() {
     else
         bad "scale $sc: no 'qs: tile n=5 to=1 rc=0'"
     fi
-    IFS=, read -r tx ty tw th <<< "${rects[3]}"
+    # slot 2 holds the Tiling tile (n=5) since the power profile moved to its own page
+    IFS=, read -r tx ty tw th <<< "${rects[2]}"
     cx=$((tx + 3 * sc)); cy=$((ty + 24 * sc))
     a=$(px "$D/01-open.ppm" "$cx" "$cy"); b=$(px "$D/02-tile.ppm" "$cx" "$cy")
     if [ "$a" != "$b" ]; then
@@ -168,5 +169,10 @@ for sc in $SCALES; do
         fi
     done
 done
+# the Windows 11 look (pixel checks + counter-proof), its own three boots
+echo "== look"
+look=$(bash tools/qsfui/look.sh 2>&1); printf '%s\n' "$look"
+lp=$(printf '%s\n' "$look" | grep -c '^  OK'); lf=$(printf '%s\n' "$look" | grep -c '^  FAIL')
+pass=$((pass+lp)); fail=$((fail+lf))
 echo; echo "QSFUI: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

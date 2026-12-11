@@ -2,7 +2,8 @@
 // Intel Touch Host Controller driver (Surface Laptop 4: 8086:a0d0) as a signed driver-store module.
 // Polling only: the THC raises its interrupts through VT-d with a source id the kernel remap blocks
 // on this platform ("intremap=nosid" problem), so touch reports are drained from a kernel poll hook.
-// Protocol and register code live in lib/thc (host oracle: tools/thc/run.sh).
+// Protocol and register code live in lib/thc, heatmap/contact code in lib/ipts (host oracles:
+// tools/thc/run.sh, tools/ipts/run.sh). Counters and first-event log lines: thcmod/stats.fi.
 
 profile kernel
 
@@ -13,8 +14,13 @@ import thc.thcdma
 import thc.thchid
 import thc.thcipts
 import thc.thcinit
-import thc.thcsim
+import ipts.iptsheat
+import ipts.iptsdetect
 import thcmod.log
+import thcmod.rings
+import thcmod.sim
+import thcmod.stats
+import thcmod.fingers
 
 extern fn k_abi() -> u64;
 extern fn k_puts(p: u64);
@@ -22,8 +28,6 @@ extern fn k_dec(v: u64);
 extern fn k_nl();
 extern fn k_pcicfg_read(off: u64) -> u64;
 extern fn k_pcicfg_write(off: u64, value: u64) -> u64;
-extern fn k_frames(n: u64) -> u64;
-extern fn k_frames_free(addr: u64, n: u64) -> u64;
 extern fn k_input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64;
 extern fn k_poll_reg(cb: u64, tag: u64, interval_ms: u64) -> u64;
 extern fn k_poll_unreg(tag: u64) -> u64;
@@ -40,37 +44,33 @@ const CTX_VENDOR: u64 = 16
 const CTX_DEVICE: u64 = 24
 const CTX_BAR0: u64 = 64
 const EVENT_CAP: u64 = 16
-const SIM_FRAMES: u64 = 3
 const DESCRIPTOR_RETRY_POLLS: u64 = 125
 const DESCRIPTOR_RETRIES: u64 = 5
 const RESTART_MAX: u64 = 3
-const PAGE: u64 = 4096
+// After this many poll calls without an RX frame only every IDLE_DIVIDER-th call looks at the ring.
+const IDLE_AFTER_POLLS: u64 = 250
+const IDLE_DIVIDER: u64 = 5
 struct Fn1u { f: fn(u64) -> u64 }
 
 static mut g_mmio: u64 = 0
 static mut g_sim: bool = false
-static mut g_pages: u64 = 1
-static mut g_rx_prd: u64 = 0
-static mut g_rx_data: u64 = 0
-static mut g_tx: u64 = 0
-static mut g_received: u64 = 0
-static mut g_sim_head: u64 = 0
-static mut g_touch_id: u64 = 0x1000
 static mut g_mode_id: u64 = 0x1000
+static mut g_meta_id: u64 = 0x1000
 static mut g_have_desc: bool = false
 static mut g_wait_polls: u64 = 0
 static mut g_desc_tries: u64 = 0
 static mut g_restarts: u64 = 0
 static mut g_need_restart: bool = false
 static mut g_polls: u64 = 0
+static mut g_idle_polls: u64 = 0
 static mut g_frames: u64 = 0
-static mut g_bad: u64 = 0
 static mut g_events: u64 = 0
 static mut g_logged_sim: bool = false
 static mut g_cfg: [u8; 64] = [0; 64]
 static mut g_ev: [u8; 384] = [0; 384]
 static mut g_zero8: [u8; 8] = [0; 8]
 static mut g_mode_msg: [u8; 2] = [0; 2]
+static mut g_meta_msg: [u8; 1] = [0; 1]
 // A Firn fn value points to a descriptor whose first word is the code address; the kernel poll
 // table wants the code address itself.
 fn fn_addr(g: fn(u64) -> u64) -> u64 {
@@ -86,56 +86,18 @@ fn ctx(state: u64, off: u64) -> u64 {
     return __mmio_read64((state + CTX + off) as *mut u64)
 }
 
-fn rx_buf(i: u64) -> u64 {
-    return g_rx_data + i * g_pages * PAGE
-}
-
-fn alloc_rings() -> bool {
-    g_rx_prd = k_frames(1)
-    g_rx_data = k_frames(thcdma.NUM_RX_BUF * g_pages)
-    g_tx = k_frames(2)
-    if g_rx_prd == 0 || g_rx_data == 0 || g_tx == 0 {
-        release_rings()
-        return false
-    }
-    refill_all()
-    return true
-}
-
-fn refill_all() {
-    var i: u64 = 0
-    while i < thcdma.NUM_RX_BUF {
-        let _ok: bool = thcdma.prd_fill_rx(g_rx_prd, i, g_pages, rx_buf(i))
-        i = i + 1
-    }
-    let _tx: bool = thcdma.prd_fill_tx(g_tx, g_tx + PAGE, 0)
-}
-
-fn release_rings() {
-    if g_rx_prd != 0 {
-        let _a: u64 = k_frames_free(g_rx_prd, 1)
-    }
-    if g_rx_data != 0 {
-        let _b: u64 = k_frames_free(g_rx_data, thcdma.NUM_RX_BUF * g_pages)
-    }
-    if g_tx != 0 {
-        let _c: u64 = k_frames_free(g_tx, 2)
-    }
-    g_rx_prd = 0
-    g_rx_data = 0
-    g_tx = 0
-}
-
 // Sends one TX message (descriptor request, feature report). Returns thcinit.E_OK on success.
 fn send(code: u64, src: u64, size: u64) -> u64 {
     if g_sim {
         return thcinit.E_OK
     }
-    let n: u64 = thcdma.tx_encode(code, src, size, g_tx + PAGE, PAGE)
-    if n == 0 || !thcdma.prd_fill_tx(g_tx, g_tx + PAGE, n) {
-        return thcinit.E_TX
+    let n: u64 = thcdma.tx_encode(code, src, size, rings.tx_data(), rings.PAGE)
+    var rc: u64 = thcinit.E_TX
+    if n != 0 && thcdma.prd_fill_tx(rings.tx_prd(), rings.tx_data(), n) {
+        rc = thcinit.tx_send(g_mmio)
     }
-    return thcinit.tx_send(g_mmio)
+    stats.note_tx(rc)
+    return rc
 }
 
 fn request_descriptor() {
@@ -152,15 +114,16 @@ fn bring_up_hw() -> u64 {
     if rc != thcinit.E_OK {
         return rc
     }
-    if g_rx_prd == 0 {
-        g_pages = thccfg.cfg_rx_size((&g_cfg[0]) as u64) / PAGE
-        if g_pages == 0 || g_pages > thcdma.PRD_MAX_PAGES || !alloc_rings() {
+    if !rings.ready() {
+        let num_pages: u64 = thccfg.cfg_rx_size((&g_cfg[0]) as u64) / rings.PAGE
+        if num_pages == 0 || num_pages > thcdma.PRD_MAX_PAGES || !rings.alloc(num_pages) {
             return thcinit.E_RING
         }
+        fingers.attach(rings.work())
     }
-    refill_all()
-    let r2: u64 = thcinit.rx_init(g_mmio, 0, g_rx_prd, g_pages)
-    thcinit.tx_init(g_mmio, g_tx)
+    rings.refill_all()
+    let r2: u64 = thcinit.rx_init(g_mmio, 0, rings.rx_prd(), rings.pages())
+    thcinit.tx_init(g_mmio, rings.tx_prd())
     var r3: u64 = thcinit.E_RX_ENABLE
     if r2 == thcinit.E_OK {
         r3 = thcinit.rx_enable(g_mmio, 0)
@@ -169,62 +132,51 @@ fn bring_up_hw() -> u64 {
         log.say_rc(1, r2 | r3)
         return thcinit.E_RING
     }
-    g_received = 0
+    rings.reset_received()
     return thcinit.E_OK
 }
 
-fn sim_put(idx: u64, code: u64, data: u64, size: u64) {
-    let b: u64 = rx_buf(idx)
-    thcmem.st32(b, 0, code)
-    thcmem.st32(b, 4, size)
-    var i: u64 = 0
-    while i < size {
-        thcmem.st8(b, thcdma.RX_HDR_BYTES + i, thcmem.ld8(data, i))
-        i = i + 1
-    }
-    thcmem.st32(g_rx_prd, idx * g_pages * thcdma.PRD_BYTES + 8, (thcdma.RX_HDR_BYTES + size) | thcdma.PRD_END)
-}
-
-// QEMU has no THC: pre-fill the ring with a descriptor answer, one pen report and a foreign report.
-fn seed_sim() {
-    var desc: [u8; 46] = [0; 46]
-    var report: [u8; 80] = [0; 80]
-    var other: [u8; 4] = [9, 0, 0, 0]
-    let dlen: u64 = thcsim.build_descriptor((&desc[0]) as u64)
-    let rlen: u64 = thcsim.build_report((&report[0]) as u64)
-    sim_put(0, thcdma.RX_CODE_DESCRIPTOR, (&desc[0]) as u64, dlen)
-    sim_put(1, thcdma.RX_CODE_INPUT, (&report[0]) as u64, rlen)
-    sim_put(2, thcdma.RX_CODE_INPUT, (&other[0]) as u64, 4)
-    g_sim_head = SIM_FRAMES
-}
-
+// The descriptor answer names the touch data report ids and the feature reports for the multi-touch
+// mode switch and the metadata (panel geometry, axis direction). Without the mode switch the panel
+// stays in single-touch mode and never sends a heatmap.
 fn on_descriptor(data: u64, size: u64) {
     var s_d: [u8; 20] = "intelthc: touch id=\0"
     var s_m: [u8; 7] = " mode=\0"
     if size <= thcdma.DESCRIPTOR_PAD {
-        g_bad = g_bad + 1
+        stats.note_bad()
         return
     }
     let d: u64 = data + thcdma.DESCRIPTOR_PAD
     let n: u64 = size - thcdma.DESCRIPTOR_PAD
-    g_touch_id = thchid.scan(d, n, thchid.SCAN_TOUCH)
+    let first_touch: u64 = thchid.scan(d, n, thchid.SCAN_TOUCH)
     g_mode_id = thchid.scan(d, n, thchid.SCAN_MODE)
+    g_meta_id = thchid.scan(d, n, thchid.SCAN_META)
     g_have_desc = true
     k_puts((&s_d[0]) as u64)
-    k_dec(g_touch_id)
+    k_dec(first_touch)
     k_puts((&s_m[0]) as u64)
     k_dec(g_mode_id)
     k_nl()
-    if g_mode_id == thchid.ID_NONE {
-        return
+    stats.note_descriptor(d, n, thchid.touch_id_count())
+    if g_mode_id != thchid.ID_NONE {
+        thcmem.st8((&g_mode_msg[0]) as u64, 0, g_mode_id)
+        thcmem.st8((&g_mode_msg[0]) as u64, 1, thcipts.MODE_MULTI)
+        let _rc: u64 = send(thcdma.TX_CODE_SET_FEATURE, (&g_mode_msg[0]) as u64, 2)
     }
-    thcmem.st8((&g_mode_msg[0]) as u64, 0, g_mode_id)
-    thcmem.st8((&g_mode_msg[0]) as u64, 1, thcipts.MODE_MULTI)
-    let _rc: u64 = send(thcdma.TX_CODE_SET_FEATURE, (&g_mode_msg[0]) as u64, 2)
+    if g_meta_id != thchid.ID_NONE {
+        thcmem.st8((&g_meta_msg[0]) as u64, 0, g_meta_id)
+        let _rc: u64 = send(thcdma.TX_CODE_GET_FEATURE, (&g_meta_msg[0]) as u64, 1)
+    }
 }
 
+// Pen samples go out as pen events, the heatmap goes through contact detection to finger events.
 fn on_input(data: u64, size: u64) {
-    if size == 0 || thcmem.ld8(data, 0) != g_touch_id {
+    if size == 0 {
+        return
+    }
+    let id: u64 = thcmem.ld8(data, 0)
+    stats.note_input(id, size, thcmem.ld64(data, 0))
+    if !thchid.is_touch_id(id) {
         return
     }
     let n: u64 = thcipts.parse_report(data, size, (&g_ev[0]) as u64, EVENT_CAP)
@@ -235,71 +187,47 @@ fn on_input(data: u64, size: u64) {
         g_events = g_events + 1
         i = i + 1
     }
+    let heatmaps: u64 = iptsheat.heatmaps()
+    let _f: u64 = fingers.on_report(data, size)
+    if n == 0 && iptsheat.heatmaps() == heatmaps {
+        stats.note_unparsed(id, size, data)
+    }
 }
 
 fn process_frame(buf: u64, len: u64) {
     g_frames = g_frames + 1
     if thcdma.rx_frame_check(buf, len) != thcdma.ERR_NONE {
-        g_bad = g_bad + 1
+        stats.note_bad()
         return
     }
     let code: u64 = thcdma.rx_frame_code(buf)
     let data: u64 = buf + thcdma.RX_HDR_BYTES
     let size: u64 = thcdma.rx_frame_size(buf)
+    stats.note_rx(code, size)
     if code == thcdma.RX_CODE_DESCRIPTOR {
         on_descriptor(data, size)
     }
     if code == thcdma.RX_CODE_INPUT {
         on_input(data, size)
     }
+    if code == thcdma.RX_CODE_FEATURE {
+        let _meta: bool = iptsheat.set_metadata(data, size)
+    }
     if code == thcdma.RX_CODE_RESET {
         g_need_restart = true
     }
 }
 
-fn ring_head() -> u64 {
-    if g_sim {
-        return g_sim_head
+// True when this poll call should skip the ring: the controller has been silent for a while, so the
+// register read is done every IDLE_DIVIDER-th call only (a woken panel queues a few frames meanwhile).
+fn skip_idle_poll() -> bool {
+    if g_sim || g_idle_polls < IDLE_AFTER_POLLS {
+        return false
     }
-    return thcregs.rd8(g_mmio, thcregs.OFF_DMA_RX + thcregs.RX_HEAD)
+    return g_polls % IDLE_DIVIDER != 0
 }
 
-// Hands every filled RX buffer to process_frame, then gives the PRDs back to the THC.
-fn drain_ring() {
-    var drained: u64 = 0
-    while drained < thcdma.NUM_RX_BUF {
-        let tail: u64 = thcdma.ring_tail_wrap(g_received)
-        if !g_sim {
-            thcregs.wr8(g_mmio, thcregs.OFF_DMA_RX + thcregs.RX_TAIL, tail)
-        }
-        if thcdma.ring_empty(tail, ring_head()) {
-            return
-        }
-        let idx: u64 = g_received % thcdma.NUM_RX_BUF
-        let size: u64 = thcdma.prd_rx_size(g_rx_prd, idx, g_pages)
-        if size == thcdma.BAD_SIZE {
-            g_bad = g_bad + 1
-        } else {
-            process_frame(rx_buf(idx), size)
-        }
-        if !g_sim {
-            let _ok: bool = thcdma.prd_fill_rx(g_rx_prd, idx, g_pages, rx_buf(idx))
-        }
-        g_received = g_received + 1
-        drained = drained + 1
-    }
-}
-
-fn thc_poll(state: u64) -> u64 {
-    g_polls = g_polls + 1
-    drain_ring()
-    if g_sim {
-        if !g_logged_sim && g_frames >= SIM_FRAMES {
-            g_logged_sim = true
-            log.log_sim_done(g_frames, g_bad, g_events)
-        }
-        return 0
-    }
+fn restart_if_requested() {
     if g_need_restart && g_restarts < RESTART_MAX {
         g_need_restart = false
         g_restarts = g_restarts + 1
@@ -307,8 +235,30 @@ fn thc_poll(state: u64) -> u64 {
         if bring_up_hw() == thcinit.E_OK {
             request_descriptor()
         }
+    }
+}
+
+fn thc_poll(state: u64) -> u64 {
+    g_polls = g_polls + 1
+    if skip_idle_poll() {
         return 0
     }
+    let before: u64 = g_frames
+    rings.drain(process_frame)
+    if g_frames != before {
+        g_idle_polls = 0
+    } else {
+        g_idle_polls = g_idle_polls + 1
+    }
+    if g_sim {
+        if !g_logged_sim && g_frames >= sim.FRAMES {
+            g_logged_sim = true
+            log.log_sim_done(g_frames, stats.bad_count(), g_events, fingers.sent())
+        }
+        return 0
+    }
+    stats.tick(g_polls, rings.head(), iptsheat.heatmaps(), iptsheat.rejected(), fingers.sent(), fingers.refused())
+    restart_if_requested()
     if !g_have_desc {
         g_wait_polls = g_wait_polls + 1
         if g_wait_polls >= DESCRIPTOR_RETRY_POLLS && g_desc_tries < DESCRIPTOR_RETRIES {
@@ -316,6 +266,15 @@ fn thc_poll(state: u64) -> u64 {
         }
     }
     return 0
+}
+
+fn start_sim() -> bool {
+    if !rings.alloc(1) {
+        return false
+    }
+    fingers.attach(rings.work())
+    rings.set_sim_head(sim.seed(rings.rx_prd(), rings.rx_data(), rings.pages()))
+    return true
 }
 
 #[export_c]
@@ -341,20 +300,19 @@ fn module_init(state: u64) -> u64 {
         k_puts((&s_bar[0]) as u64)
         return 3
     }
+    rings.attach(g_mmio, g_sim)
     log.log_device(vid, did, g_mmio, g_sim)
     let _w: u64 = k_pcicfg_write(4, k_pcicfg_read(4) | PCI_CMD_MEM_BM)
     var interval: u64 = POLL_MS_HW
     if g_sim {
         interval = POLL_MS_SIM
-        g_pages = 1
-        if !alloc_rings() {
+        if !start_sim() {
             k_puts((&s_dma[0]) as u64)
             return 4
         }
-        seed_sim()
     } else if bring_up_hw() != thcinit.E_OK {
         let _s: bool = thcinit.shutdown(g_mmio)
-        release_rings()
+        rings.release()
         return 4
     } else {
         request_descriptor()
@@ -370,7 +328,7 @@ fn module_init(state: u64) -> u64 {
         if !g_sim {
             let _s: bool = thcinit.shutdown(g_mmio)
         }
-        release_rings()
+        rings.release()
         return 5
     }
     if g_sim {
@@ -388,7 +346,7 @@ fn module_exit(state: u64) -> u64 {
     if !g_sim && g_mmio != 0 {
         let _s: bool = thcinit.shutdown(g_mmio)
     }
-    release_rings()
+    rings.release()
     k_puts((&s_ex[0]) as u64)
     k_dec(urc)
     k_puts((&s_p[0]) as u64)

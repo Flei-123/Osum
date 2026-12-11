@@ -369,7 +369,7 @@ pages of `/bin/settings` know nothing themselves:
   `net.dhcp` -- critical, so the page asks, and "Ja, ändern" on that
   page answers. A fixed address stays a direct write (the schema has no
   key for an address). Behind the bus the values now live where they
-  take effect: `sound.volume`/`sound.mute` in the sound card
+  take effect: `sound.volume`/`sound.mute` in the sound card (plus a copy in /etc/settings.db that settingsd re-applies after a boot)
   (SYS_AUDGET/AUDSET, as the taskbar), `locale.language` in the session
   person's own `/users/<name>/config/locale` (the file msg.fi reads
   first; handed to them with chown; without a session the database),

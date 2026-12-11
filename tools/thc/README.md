@@ -9,4 +9,4 @@
   `tools/drvfeed/publish-drivers.sh`.
 - `fixlen.py` — fixes `[u8; N]` string literal lengths in module sources.
 
-Library: `lib/thc`. Module: `module/store/intelthc.fi` (log lines in `module/store/thcmod/log.fi`). Register/ring facts: `lib/thc/README.md`.
+Library: `lib/thc` (finger decoding: `lib/ipts`, gate `tools/ipts`). Module: `module/store/intelthc.fi` (log lines in `module/store/thcmod/log.fi`). Register/ring facts: `lib/thc/README.md`.

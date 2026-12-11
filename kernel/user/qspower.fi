@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// qspower.fi -- quick settings "Power mode" page: the three energy profiles and the battery saver.
+// Opened from the battery button of the panel and from the tray battery (qs.toggle_power).
+profile app
+
+import fuiscene
+import dsword
+import fui.ds_icons_names
+import libc.text
+import msg
+import qsmodes
+import shell.hwcaps
+import uikit.uiscale
+import uikit.uitext
+import uitheme
+import ulib
+
+export { centred_baseline, is_page, open_page, back, page_hp, build, owns_key, act, active_profile, K_BACK, K_ROW0, K_SAVER, N_PROFILES }
+
+const K_BACK: u64 = 100
+const K_ROW0: u64 = 101
+const N_PROFILES: u64 = 3
+const K_SAVER: u64 = 104
+const K_END: u64 = 105
+const SAVER_UD: u64 = 3
+
+const CARD_PAD0: u64 = 16
+const GAP0: u64 = 12
+const HEAD_H0: u64 = 32
+const HEAD_GAP0: u64 = 8
+const ROW_H0: u64 = 44
+const ROW_PAD0: u64 = 12
+const MARK0: u64 = 18
+const MARK_RING_PX: u64 = 2
+// The inner dot of a selected radio is half the ring.
+const DOT_DIV: u64 = 2
+const CHILDREN: u64 = 5
+// The x-height centre of a line sits about a quarter of the font size below its line-box centre.
+const BASELINE_NUDGE_DIV: u64 = 4
+
+static mut open_flag: u64 = 0
+static mut u_none: [u8; 1] = "\0"
+static mut k_title: [u8; 12] = "qs.pw.title\0"
+static mut k_back: [u8; 11] = "qs.pw.back\0"
+static mut k_save: [u8; 11] = "qs.pw.save\0"
+static mut k_mid: [u8; 10] = "qs.pw.mid\0"
+static mut k_max: [u8; 10] = "qs.pw.max\0"
+static mut k_saver: [u8; 12] = "qs.pw.saver\0"
+
+fn is_page() -> bool {
+    return open_flag != 0
+}
+
+fn open_page() {
+    open_flag = 1
+}
+
+fn back() {
+    open_flag = 0
+}
+
+fn owns_key(key: u64) -> bool {
+    return key >= K_BACK && key < K_END
+}
+
+fn active_profile() -> u64 {
+    let v: u64 = ulib.sys(hwcaps.SYS_PWRGET, hwcaps.PG_PROFILE, 0, 0)
+    if ulib.bad(v) {
+        return 0
+    }
+    return v
+}
+
+fn page_hp() -> u64 {
+    return 2 * CARD_PAD0 + HEAD_H0 + (N_PROFILES + 1) * ROW_H0 + (CHILDREN - 1) * GAP0
+}
+
+// Baseline that puts a text line optically in the middle of the box (y, h).
+fn centred_baseline(y: u64, h: u64, px: u64) -> u64 {
+    return y + (h - uitext.text_h(px)) / 2 + uitext.ascent_of(uitext.F_UI, px) + px / BASELINE_NUDGE_DIV
+}
+
+fn row_name(ud: u64) -> u64 {
+    if ud == 0 {
+        return msg.get((&k_save[0 as usize]) as u64)
+    }
+    if ud == 1 {
+        return msg.get((&k_mid[0 as usize]) as u64)
+    }
+    if ud == 2 {
+        return msg.get((&k_max[0 as usize]) as u64)
+    }
+    return msg.get((&k_saver[0 as usize]) as u64)
+}
+
+fn row_on(ud: u64) -> bool {
+    if ud == SAVER_UD {
+        return qsmodes.on(qsmodes.T_SAVER)
+    }
+    return active_profile() == ud
+}
+
+// Round mark: radio for a profile (ring + dot when selected), filled square for the saver switch.
+fn paint_mark(ud: u64, x: u64, y: u64, d: u64, on: bool) {
+    var ring: u64 = uitheme.theme(uitheme.T_DIM)
+    if on {
+        ring = uitheme.theme(uitheme.T_ACCENT)
+    }
+    var r: u64 = d / 2
+    if ud == SAVER_UD {
+        r = d / 4
+    }
+    if ud == SAVER_UD && on {
+        fuiscene.cv_round_rgb(x, y, d, d, r, ring)
+        return
+    }
+    fuiscene.cv_ring_rgb(x, y, d, d, r, MARK_RING_PX, ring)
+    if on {
+        let dot: u64 = d / DOT_DIV
+        fuiscene.cv_round_rgb(x + (d - dot) / 2, y + (d - dot) / 2, dot, dot, dot / 2, ring)
+    }
+}
+
+fn row_paint(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
+    if (st & fuiscene.TS_DOWN) != 0 {
+        fuiscene.cv_round_rgb(x, y, w, h, fuiscene.rb_px(), uitheme.theme(uitheme.T_BTNDN))
+    } else if (st & fuiscene.TS_HOT) != 0 {
+        fuiscene.cv_round_rgb(x, y, w, h, fuiscene.rb_px(), uitheme.theme(uitheme.T_BTNHI))
+    }
+    if (st & fuiscene.TS_FOCUS) != 0 {
+        fuiscene.cv_ring_rgb(x, y, w, h, fuiscene.rb_px(), 2, uitheme.theme(uitheme.T_FOCUS))
+    }
+    let pad: u64 = uiscale.sp(ROW_PAD0)
+    let d: u64 = uiscale.sp(MARK0)
+    paint_mark(ud, x + pad, y + (h - d) / 2, d, row_on(ud))
+    let px: u64 = uiscale.px_ui()
+    let name: u64 = row_name(ud)
+    let tx: u64 = x + 2 * pad + d
+    let base: u64 = centred_baseline(y, h, px)
+    let tw: u64 = uitext.text_w(uitext.F_UI, px, name, text.length(name))
+    fuiscene.cv_text_rgb(tx, base, tw + 2, name, px, false, uitheme.theme(uitheme.T_FG))
+}
+
+fn build_header(card: usize, inner_w: u64) {
+    let hd: usize = fuiscene.row(card)
+    fuiscene.set_gap(hd, HEAD_GAP0)
+    fuiscene.set_size(hd, inner_w, HEAD_H0)
+    let b: usize = fuiscene.icon_button_flat(hd, dsword.word(ds_icons_names.BACK),
+        msg.get((&k_back[0 as usize]) as u64), K_BACK)
+    fuiscene.set_size(b, HEAD_H0, HEAD_H0)
+    let _t: usize = fuiscene.label(hd, msg.get((&k_title[0 as usize]) as u64))
+}
+
+fn build_row(card: usize, ud: u64, key: u64, inner_w: u64) {
+    let r: usize = fuiscene.row(card)
+    let _t: usize = fuiscene.flat_tile(r, key, (&u_none[0 as usize]) as u64, inner_w, ROW_H0, row_on(ud), ud, row_paint)
+    fuiscene.ax_label(key, row_name(ud))
+}
+
+fn build(card: usize, inner_w: u64) {
+    build_header(card, inner_w)
+    var i: u64 = 0
+    while i < N_PROFILES {
+        build_row(card, i, K_ROW0 + i, inner_w)
+        i = i + 1
+    }
+    build_row(card, SAVER_UD, K_SAVER, inner_w)
+}
+
+// Returns the system call result of the change, 0 for plain navigation.
+fn act(key: u64) -> u64 {
+    if key == K_BACK {
+        back()
+        return 0
+    }
+    if key == K_SAVER {
+        return qsmodes.click(qsmodes.T_SAVER)
+    }
+    return ulib.sys(hwcaps.SYS_PWRSET, hwcaps.PS_PROFILE, key - K_ROW0, 0)
+}

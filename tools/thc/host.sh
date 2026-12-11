@@ -12,10 +12,12 @@ build_oracle() { # libdir out
     FIRNLIB="$1" "$FIRNC" tools/thc/oracle.fi -o "$2" 2> "$D/build.err"
 }
 
-mutant() { # file-under-lib sed-expr description
+mutant() { # [libname/]file-under-lib sed-expr description (libname defaults to thc)
+    local rel=$1
+    case "$rel" in */*) ;; *) rel="thc/$rel" ;; esac
     stage_lib "$D/mut"
-    sed -i "$2" "$D/mut/thc/$1"
-    if cmp -s "lib/thc/$1" "$D/mut/thc/$1"; then bad "mutant did not change the source: $3"; return; fi
+    sed -i "$2" "$D/mut/$rel"
+    if cmp -s "lib/$rel" "$D/mut/$rel"; then bad "mutant did not change the source: $3"; return; fi
     if build_oracle "$D/mut" "$D/mut.bin" && ! python3 -I tools/thc/oracle.py "$D/mut.bin" > /dev/null 2>&1; then
         ok "mutant caught: $3"
     else
@@ -58,13 +60,14 @@ host_mutants() {
     mutant thcdma.fi 's/if len != RX_HDR_BYTES + rx_frame_size(buf) {/if len < RX_HDR_BYTES + rx_frame_size(buf) {/' "oversized RX frame accepted"
     mutant thcdma.fi 's/let padded: u64 = (size + 3) \& (~3)/let padded: u64 = size/' "TX payload not padded to 4 bytes"
     mutant thchid.fi 's/rep_feat_bits\[i as usize\] == 8/rep_feat_bits[i as usize] >= 8/' "mode report may be wider than one byte"
-    mutant thchid.fi 's/(in_f \& (F_SCAN_TIME | F_GESTURE)) == (F_SCAN_TIME | F_GESTURE)/(in_f \& (F_SCAN_TIME | F_GESTURE)) != 0/' "touch data needs only one of the two usages"
+    mutant thchid.fi 's/return (in_flags \& (F_SCAN_TIME | F_GESTURE)) == (F_SCAN_TIME | F_GESTURE)/return (in_flags \& (F_SCAN_TIME | F_GESTURE)) != 0/' "touch data needs only one of the two usages"
     mutant thcipts.fi 's/PRESSURE_MUL_1_51: u64 = 16/PRESSURE_MUL_1_51: u64 = 8/' "MPP 1.51 pressure scale"
     mutant thcipts.fi 's/emit(thcmem.ld16(s, 5), thcmem.ld16(s, 7)/emit(thcmem.ld16(s, 7), thcmem.ld16(s, 5)/' "MPP 1.0 x and y swapped"
     mutant thcipts.fi 's/if (state \& ST_CONTACT) != 0 || pressure16 > 0 {/if (state \& ST_CONTACT) != 0 {/' "tip ignores pressure (rubber mode)"
     mutant thcipts.fi 's/if px > PEN_MAX_X {/if px > 99999 {/' "x not clamped to the pen range"
-    mutant thcipts.fi 's/if at + SUB_HDR + size > end {/if at + SUB_HDR + size > end + 1000 {/' "report frame size not bounded"
-    mutant thcipts.fi 's/if depth > MAX_DEPTH {/if depth > 99 {/' "HID frame nesting not limited"
+    mutant ipts/iptsframe.fi 's/if at + SUB_HDR + size > end {/if at + SUB_HDR + size > end + 1000 {/' "report frame size not bounded"
+    mutant ipts/iptsframe.fi 's/if depth > MAX_DEPTH {/if depth > 99 {/' "HID frame nesting not limited"
+    mutant thchid.fi 's/touch_id_n < MAX_TOUCH_IDS {/touch_id_n < 1 {/' "only the first touch data report id is kept"
     mutant thcinit.fi 's/thcdma.NUM_RX_BUF - 1/thcdma.NUM_RX_BUF/' "RX ring announces 17 buffers"
     mutant thcinit.fi 's/head ^ thcdma.WRAP_FLAG/head/' "RX tail starts without the wrap flip (ring looks full)"
     mutant thcinit.fi 's/if head != 0 {/if false {/' "ring with a stale head accepted"
