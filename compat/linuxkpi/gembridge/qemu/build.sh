@@ -24,4 +24,4 @@ python3 -I compat/linuxkpi/closure.py --header "$SHIM/include/osum/osum_if.h" --
 python3 -I tools/module/mkomod.py build "$OUT/linuxkpi.o" "$OUT/linuxkpi.omod" --name linuxkpi --abi 1
 python3 -I tools/module/mkomod.py build "$OUT/fakegc_drv.o" "$OUT/fakegc_drv.omod" --name fakegc --abi 1
 python3 -I tools/drvstore/mkpkg.py build "$OUT/pkg" --name lkpi-fakegc --module "$OUT/fakegc_drv.omod" \
-	--requires "$OUT/linuxkpi.omod" --tier compat --rank 5 --rights pci-cfg,mmio --match "pci 1b36:0005"
+	--requires "$OUT/linuxkpi.omod" --tier compat --rank 5 --rights pci-cfg,mmio,irq,dma --match "pci 1b36:0005"

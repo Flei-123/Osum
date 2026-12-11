@@ -18,6 +18,12 @@ and the dma-buf (PRIME) objects; the shim never owns a second table.
 - `kerneltest.c`: host test of that adapter against a fake kernel that mirrors `gcbridge.fi` (same gate, 3 more mutants).
 - Kernel side: `kernel/gfx/drm/gpucore/gcbridge.fi` (hooks in `kernel/lib/ksym.fi`, init in `kernel/bus/drvstore.fi`).
 
-Not done yet: a QEMU gate with a linuxkpi fake driver (BO create, mmap, exec through the core, counter-proof with a
-mutant kernel), PRIME over the module ABI, and mapping the Linux `drm_gem_*` / `drm_gem_prime_*` entry points onto this
-API once the real `drm_gem.h` compiles on the shim (ladder `drmcore`, `tools/lkpidrm`).
+- `qemu/`: the fake DRM driver (`fakegc.c`, binds a QEMU pci-testdev, registers as the core's backend, owns a ring buffer through
+  the bridge, runs the refgpu command stream on the CPU) and `build.sh` (shim + driver -> signed store package, no Linux
+  source needed). Gate `gcbridge` (`tools/drm/gcbridge.sh`, QEMU): the whole `tools/drm/t_gpucore.c` suite runs against that
+  backend; counter-proofs: no module loaded, module unloaded again, mutant kernel whose register hook refuses.
+- Job window for a backend's run hook: `k_gc_job_cmd` (command buffer VA and size of the job) and `k_gc_va_ptr` (kernel
+  pointer for a GPU VA of the job's VM, 0 = GPU page fault); the core itself never looks at command buffers.
+
+Not done yet: PRIME over the module ABI (see `docs/GPU-PLAN.md`), and mapping the Linux `drm_gem_*` / `drm_gem_prime_*` entry
+points onto this API once the real `drm_gem.h` compiles on the shim (ladder `drmcore`, `tools/lkpidrm`).

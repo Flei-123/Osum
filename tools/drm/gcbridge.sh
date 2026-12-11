@@ -42,23 +42,27 @@ if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.mb"; ok "kernel supplied"; else
     build_kernel "$ROOT" "$D/k.mb" && ok "kernel builds" || { bad "kernel"; tail -5 "$D/k.mb.txt"; fin; }
 fi
 
-LOAD=$'echo ==LOAD==\ndrvctl load lkpi-fakegc\n'
+# An installed package binds by itself a few seconds after boot ("drvctl load" in that window answers busy).
+LOAD=$'echo ==LOAD==\nsleep 10\n'
 TEST=$'echo ==TEST==\n/bin/t_gpucore\n'
 UNLOAD=$'echo ==UNLOAD==\ndrvctl unload lkpi-fakegc\necho ==AFTER==\n/bin/t_gpucore\n'
 printf '%s%s%s%secho ==END==\n' "$LOAD" "$TEST" "$UNLOAD" > "$D/full.sh"
 printf '%secho ==END==\n' "$TEST" > "$D/bare.sh"
 printf 'tiers=native+compat\n' > "$D/drvstore.conf"
 
-mkimg() { # <name> <script>
-    local files="/lib/drivers/ /lib/drivers/lkpi-fakegc/" f
-    for f in $(ls "$PKG"); do files="$files /lib/drivers/lkpi-fakegc/$f=$PKG/$f"; done
+mkimg() { # <name> <script> <with-package: 1|0>
+    local files="" f
+    if [ "$3" = 1 ]; then
+        files="/lib/drivers/ /lib/drivers/lkpi-fakegc/"
+        for f in $(ls "$PKG"); do files="$files /lib/drivers/lkpi-fakegc/$f=$PKG/$f"; done
+    fi
     bash tools/mkfsfi/mkfs.sh build "$D/d-$1.img" 20000 /lib/ /bin/ /t/ /tmp/ /proc/ /dev/ /system/ /etc/ /var/ \
         $(for p in $PROGS; do echo "/bin/$p=$D/bin/$p.elf"; done) "/bin/t_gpucore=$D/bin/t_gpucore" \
         "/t/s.sh=$2" "/etc/drvstore.conf=$D/drvstore.conf" $files > "$D/mkfs-$1.txt" 2>&1 || tail -3 "$D/mkfs-$1.txt"
 }
-runvm() { # <name> <kernel> <script>
+runvm() { # <name> <kernel> <script> <with-package: 1|0>
     local name=$1 pid i=0
-    mkimg "$name" "$3"
+    mkimg "$name" "$3" "$4"
     timeout 170 $QEMU_X86 "${CPU[@]}" -smp 1 -kernel "$2" -m 512 -vga none -display none -device pci-testdev \
         -append "osum vfs script=sh /t/s.sh;exit" -serial "file:$D/$name.ser" -no-reboot \
         -drive "file=$D/d-$name.img,format=raw,if=ide,index=0" \
@@ -79,7 +83,7 @@ verdict() { section "$1" "$2" "$3" | grep -a "^T t_gpucore\.$4 " | tail -1; }
 passes() { case "$(verdict "$1" "$2" "$3" "$4")" in *" PASS"*) return 0 ;; *) return 1 ;; esac; }
 runs() { grep -ac "lkpi: gc run job" "$D/$1.klar"; }
 
-runvm new "$D/k.mb" "$D/full.sh"
+runvm new "$D/k.mb" "$D/full.sh" 1
 has() { grep -qaF -- "$2" "$D/$1.klar"; }
 has new "==END==" && ok "new: script ran to the end" || bad "new: script did not finish"
 has new "EXCEPTION" && bad "new: kernel exception" || ok "new: no kernel exception"
@@ -93,7 +97,7 @@ has new "lkpi: gc reset queue" && ok "new: hung job reset reached the module" ||
 has new "lkpi: gc backend removed, 0 buffers leaked" && ok "unload: backend revoked, no buffer leaked" || bad "unload: no clean removal line"
 passes new AFTER END gc_device_query && bad "unload: core still answers" || ok "unload: core reports no device again"
 
-runvm bare "$D/k.mb" "$D/bare.sh"
+runvm bare "$D/k.mb" "$D/bare.sh" 0
 passes bare TEST END gc_device_query && bad "counter-proof: core answers without a driver" || ok "counter-proof: without the module the core reports no device"
 [ "$(runs bare)" = 0 ] && ok "counter-proof: no job runs without the module" || bad "counter-proof: jobs ran without the module"
 
@@ -102,7 +106,7 @@ if [ "${GCB_MUTANT:-1}" = 1 ]; then
     if mutant_tree "$tree" kernel/gfx/drm/gpucore/gcbridge.fi register_c "return 0"; then
         TREES+=("$tree")
         build_kernel "$tree" "$D/nohook.mb" && ok "mutant kernel (register hook refuses) builds" || bad "mutant kernel build"
-        runvm nohook "$D/nohook.mb" "$D/full.sh"
+        runvm nohook "$D/nohook.mb" "$D/full.sh" 1
         has nohook "lkpi: gc backend registration failed" && ok "mutant: the module notices the refused registration" || bad "mutant: no failure line"
         passes nohook TEST UNLOAD gc_device_query && bad "mutant: core answers without a registered backend" || ok "mutant: gc_device_query red"
         [ "$(runs nohook)" = 0 ] && ok "mutant: no job runs" || bad "mutant: jobs ran"
