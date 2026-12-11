@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lecrowd lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 SCHED_WORDS="nokbd vfs"
@@ -102,6 +102,18 @@ for c in $CASES; do
         grep -aq 'lescanning=0 leenables=1,0' "$T/btl.gadget" && ok "btl: model saw enable then disable" || bad "btl: model enable/disable order"
         grep -aq 'bt violations=0' "$T/btl.gadget" && ok "btl: model saw no malformed command" || bad "btl: model violations"
         panics btl
+        ;;
+    lecrowd)
+        # 70 nameless random advertisers fill the 64-entry table, then a HID mouse must still get in.
+        GARGS="--bt lecrowd" run btc btdongle boot bt_le.sh
+        chk btc "all crowd and mouse reports parsed" 'lereports 72'
+        chk btc "table full at its capacity" 'devices 64'
+        chk btc "mouse found with name and input class" 'dev C0:AA:BB:CC:DD:EE -61 input Test Mouse'
+        chk btc "mouse marked le random" 'le C0:AA:BB:CC:DD:EE random'
+        nochk btc "oldest crowd entry was evicted" 'dev 5A:00:00:00:00:00 '
+        chk btc "newest crowd entry kept" 'dev 5A:00:00:00:00:45 '
+        grep -aq 'bt violations=0' "$T/btc.gadget" && ok "btc: model saw no malformed command" || bad "btc: model violations"
+        panics btc
         ;;
     lefail)
         GARGS="--bt lefail" run btf btdongle boot bt_lefail.sh

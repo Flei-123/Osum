@@ -31,6 +31,7 @@ EV_INQUIRY_RSSI = 0x22
 EV_EXTENDED = 0x2F
 EV_LE_META = 0x3E
 LE_MASK_BIT = 61
+CROWD_SIZE = 70  # more than the kernel table holds, so the mouse has to push an entry out
 
 INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow', 'intelretry': 'retry', 'intelwsp': 'wsp'}
 SLOW_EVENT_DELAY_S = 0.005
@@ -119,7 +120,19 @@ class BtModel:
             self.violations += 1
             self.log('bt: LE meta event withheld, event mask lacks bit %d' % LE_MASK_BIT)
 
+    def crowd_rows(self):
+        # Phones in a crowd: nameless random advertisers first, then a HID mouse whose name arrives in the scan response.
+        flags = bytes([2, 1, 6])
+        for i in range(CROWD_SIZE):
+            self.le_event([(0, 1, '5A:00:00:00:00:%02X' % i, flags, -80)])
+        mouse = flags + bytes([3, 3, 0x12, 0x18]) + bytes([3, 0x19, 0xC2, 0x03])
+        self.le_event([(0, 1, 'C0:AA:BB:CC:DD:EE', mouse, -61)])
+        self.le_event([(4, 1, 'C0:AA:BB:CC:DD:EE', bytes([11, 0x09]) + b'Test Mouse', -61)])
+
     def le_rows(self):
+        if self.mode == 'lecrowd':
+            self.crowd_rows()
+            return
         kbd = bytes([2, 1, 6, 3, 3, 0x12, 0x18]) + bytes([13, 0x09]) + b'BLE Keyboard'
         self.le_event([(0, 1, 'C0:11:22:33:44:55', kbd, -50)])
         flags = bytes([2, 1, 6])
