@@ -18,5 +18,7 @@ Ring-3 task bar program (`kernel/user/taskbar.fi` is the entry). Window 0 of the
 | `tbmotion*` | button motion and ghosts |
 | `tbpopup`, `tbpreview`, `tbosd`, `tbinput`, `tbjump`, `tblog` | popups, previews, OSD, input, jump lists, tracing |
 
+Right-click menus: `kernel/user/jumplist.fi` (app jump list: Recent / Tasks titles, tasks from the bundle `INFO` `taskN=<label key>|<arg>`, recent entries from `recentfiles` written by explorer and nedit), `kernel/user/trayctx.fi` (tray field menus), `taskbar_ctx.fi` (opens them; jump lists open centred over their icon). Gate `ctxwin11`.
+
 Callers: `kernel/ui/kgui/kgsvc.fi` starts the program. Gates: `startlogo`, `win11bar`, `barscene`, `barpop`, `barctx`,
 `taskpreview`, `tbopacity`, `tbhover`, `bardamage`, `look`, `desktop`. Design notes: `docs/ui-system.md` section 2c.1.
