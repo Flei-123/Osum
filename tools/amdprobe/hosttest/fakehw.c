@@ -18,7 +18,7 @@ static uint32_t cfg[64];
 
 static const char *const names[SC_COUNT] = {
     "ok", "fresh", "busy", "allones", "layout", "timeout", "reject", "fail",
-    "noeffect", "badclk", "wrongdev", "young", "gfxoff0", "gfxon_stuck",
+    "noeffect", "badclk", "wrongdev", "young", "gfxoff0", "gfxon_stuck", "notemp",
 };
 
 int scenario_from_name(const char *name)
@@ -63,6 +63,8 @@ static void setup_registers(void)
         regs[REG_MSG] = 0x1234;
     if (scenario == SC_GFXOFF0 || scenario == SC_GFXON_STUCK)
         regs[REG_GFXOFF] = 0; /* GFX is off until DisallowGfxOff brings it back */
+    if (scenario == SC_NOTEMP)
+        regs[REG_TEMP] = 0; /* thermal block not where we expect it */
     if (scenario == SC_ALLONES)
         memset(regs, 0xFF, sizeof regs);
     memcpy(regs_at_start, regs, sizeof regs);

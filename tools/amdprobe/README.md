@@ -64,8 +64,8 @@ status (`go` bits 2:1) + PWR status + die temperature, `Q` query (`m` message, `
 
 ## Tests
 Gate `amdprobe` (`run.sh`, host only): signed packages and exact undefined symbols, rights/match lines, the probe contains
-no write-module code (symbol check plus a mutant), a checked add links osum_panic (counter-proof), 13 fake-hardware
-scenarios per module (`hosttest/`: busy, all-ones, wrong layout, silent SMU, rejected, failing, wrong device, boot guard,
-GFXOFF stuck) asserting the exact message list and that no register outside the mailbox is written, forbidden messages
+no write-module code (symbol check plus a mutant), a checked add links osum_panic (counter-proof), fake-hardware scenarios
+per module (`hosttest/`: busy, all-ones, wrong layout, no thermal block, silent SMU, rejected, failing, wrong device,
+boot guard, GFXOFF stuck) asserting the exact message list and that no register outside the mailbox is written, forbidden messages
 (PowerUpGfx, resets, DRAM address, tables) stay refused, and `report.py` on `sample-klog-synthetic.txt` (synthetic,
 NOT a device log). Known limit: the fake SMU follows the Linux headers, so it cannot tell whether Barcelo's firmware does.

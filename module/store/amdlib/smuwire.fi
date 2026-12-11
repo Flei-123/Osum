@@ -32,6 +32,15 @@ const IDLE_BUDGET_NS: u64 = 20000000
 // Hard stop for a clock that does not advance: about 2 s of MMIO reads at 1 us each.
 const MAX_SPINS: u64 = 2000000
 
+// THM_TCON_CUR_TMP: bits 31:21 hold the temperature in 1/8 degree steps, minus 49 degrees when the range-select
+// bit is set (smu10_hwmgr.c:1284-1296). Any reading from 10 C up to 125 C + 49 C proves the 0x16xxx
+// register block of smuregs.fi is the live SMU aperture; zero or all-ones means the base address is wrong.
+const TEMP_SHIFT: u64 = 21
+const TEMP_STEP_MASK: u64 = 0x7FF
+const TEMP_DIVIDER_SHIFT: u64 = 3
+const TEMP_MIN_C: u64 = 10
+const TEMP_MAX_C: u64 = 174
+
 static mut last_reply: u64 = 0
 
 fn reply() -> u64 {
@@ -40,6 +49,11 @@ fn reply() -> u64 {
 
 fn response_plausible(rsp: u64) -> bool {
     return rsp == 0 || rsp == smuregs.RSP_OK || (rsp >= smuregs.RSP_BUSY && rsp <= smuregs.RSP_FAILED)
+}
+
+fn temperature_plausible() -> bool {
+    let whole_degrees: u64 = ((mmio.rd(smuregs.REG_TEMP) >> TEMP_SHIFT) & TEMP_STEP_MASK) >> TEMP_DIVIDER_SHIFT
+    return whole_degrees >= TEMP_MIN_C && whole_degrees <= TEMP_MAX_C
 }
 
 // Waits until the response register is non-zero (the previous message is done). A register that stays 0
@@ -62,7 +76,8 @@ fn wait_idle() -> u64 {
     return E_BUSY
 }
 
-// Passive: reads only. E_NONE when the three mailbox registers look like the SMU12 driver mailbox.
+// Passive: reads only. E_NONE when the three mailbox registers look like the SMU12 driver mailbox and the
+// neighbouring thermal block answers with a sane temperature.
 fn preflight() -> u64 {
     if !mmio.mapped() {
         return E_BUS
@@ -72,7 +87,7 @@ fn preflight() -> u64 {
     if msg == mmio.ALL_ONES || rsp == mmio.ALL_ONES {
         return E_BUS
     }
-    if msg >= smuregs.MSG_COUNT || !response_plausible(rsp) {
+    if msg >= smuregs.MSG_COUNT || !response_plausible(rsp) || !temperature_plausible() {
         return E_LAYOUT
     }
     return wait_idle()

@@ -46,7 +46,7 @@ def probe_scenarios(bindir):
     report(all(len(l) <= MAX_LINE for l in klog), "amdprobe ok: every klog line is at most %d characters" % MAX_LINE)
     report(has(klog, "Q m=02 rsp=001 val=00375400") and has(klog, "Q m=2c rsp=001 val=00000190"), "amdprobe ok: version and clock replies logged")
     report(has(klog, "P d=15e7 cs=00100007 at=48") and has(klog, "L d=15e7 at=50"), "amdprobe ok: PM and PCIe capability found")
-    for name, code in (("busy", "102"), ("allones", "100"), ("layout", "101")):
+    for name, code in (("busy", "102"), ("allones", "100"), ("layout", "101"), ("notemp", "101")):
         rc, klog, sent, changed, _ = run(bindir, "amdprobe", name)
         check_untouched(klog, sent, changed, f"amdprobe {name}")
         report(has(klog, f"Q m=02 rsp={code}") and not has(klog, "Q m=03"), f"amdprobe {name}: error {code} logged, no further query")
@@ -84,7 +84,7 @@ def write_scenarios(bindir):
     act(bindir, "gfxlow", "badclk", [q(0x2C)], "105", "gfxlow with an implausible minimum clock")
     act(bindir, "gfxlow", "fail", [q(0x2C), q(0x2A), q(0x31, CLK_MIN)], "0ff", "gfxlow when SetHardMin fails: stops before SetSoftMax")
     act(bindir, "gfxlow", "timeout", [q(0x2C)], "103", "gfxlow with a silent SMU: watchdog")
-    for name, res in (("busy", "102"), ("allones", "100"), ("layout", "101")):
+    for name, res in (("busy", "102"), ("allones", "100"), ("layout", "101"), ("notemp", "101")):
         klog, changed = act(bindir, "gfxlow", name, [], res, f"gfxlow {name}")
         report(not changed, f"gfxlow {name}: no register written")
     klog, changed = act(bindir, "gfxlow", "young", [], None, "gfxlow in the first minutes after boot")
