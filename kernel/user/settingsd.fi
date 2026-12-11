@@ -39,6 +39,7 @@ import actwire
 import setschema
 import msg
 import modeapply
+import scaleput
 import secretput
 import libc.octets
 import libc.clockapi
@@ -235,6 +236,10 @@ fn bright_ready() -> bool {
     return !ulib.bad(ulib.sys(1810, 16, 0, 0))
 }
 
+fn stored_get(i: u64, out: u64) -> bool {
+    return actwire.kvfile_get((&P_DB[0 as usize]) as u64, setschema.key(i), out, 64)
+}
+
 fn value_of(i: u64, out: u64) {
     var found: bool = false
     if secretput.handles(setschema.key(i)) {
@@ -261,6 +266,10 @@ fn value_of(i: u64, out: u64) {
     if is_key(i, (&K_LANG[0 as usize]) as u64) && lang_get(out) {
         return
     }
+    if scaleput.handles(setschema.key(i)) && scaleput.ready() && !stored_get(i, out) {
+        put_num(out, scaleput.live())
+        return
+    }
     if is_key(i, (&K_DHCP[0 as usize]) as u64) && dhcp_get(out) {
         return
     }
@@ -282,6 +291,12 @@ fn value_of(i: u64, out: u64) {
     if !found {
         copyz(out, setschema.default_of(i), 64)
     }
+}
+
+// The sound card forgets its volume at power off, so the database keeps the
+// user's choice for restore().
+fn stored_put(i: u64, v: u64) -> bool {
+    return actwire.kvfile_set((&P_DB[0 as usize]) as u64, setschema.key(i), v)
 }
 
 fn value_put(i: u64, v: u64) -> bool {
@@ -311,7 +326,7 @@ fn value_put(i: u64, v: u64) -> bool {
         actwire.out((&s4[0 as usize]) as u64)
         actwire.outnum(r)
         nl()
-        return !ulib.bad(r)
+        return !ulib.bad(r) && stored_put(i, v)
     }
     if audio_ready() && is_key(i, (&K_MUTE[0 as usize]) as u64) {
         var m: u64 = 0
@@ -319,7 +334,7 @@ fn value_put(i: u64, v: u64) -> bool {
             m = 1
         }
         let r: u64 = ulib.sys(1851, 2, m, 0)
-        return !ulib.bad(r)
+        return !ulib.bad(r) && stored_put(i, v)
     }
     if is_key(i, (&K_LANG[0 as usize]) as u64) && lang_uid() != 0 {
         return lang_put(v)
@@ -330,6 +345,9 @@ fn value_put(i: u64, v: u64) -> bool {
     if modeapply.handles(setschema.key(i)) && !modeapply.put(setschema.key(i), v) {
         return false
     }
+    if scaleput.handles(setschema.key(i)) && !scaleput.put(v) {
+        return false
+    }
     if secretput.handles(setschema.key(i)) {
         return secretput.put(setschema.store_file(i), setschema.store_field(i), v)
     }
@@ -337,6 +355,71 @@ fn value_put(i: u64, v: u64) -> bool {
         return actwire.kvfile_set(setschema.store_file(i), setschema.store_field(i), v)
     }
     return actwire.kvfile_set((&P_DB[0 as usize]) as u64, setschema.key(i), v)
+}
+
+// ------------------------------------------------ restore after boot
+
+// Keys that live in the running system (screen, sound card), not in a file
+// their program reads itself: the database copy is applied again after a
+// boot, as soon as the device answers (the desktop or the card may come up
+// after this daemon, so the idle loop retries for RESTORE_WINDOW_MS).
+const SLOT_BRIGHT: u64 = 0
+const SLOT_VOL: u64 = 1
+const SLOT_MUTE: u64 = 2
+const SLOT_SCALE: u64 = 3
+const SLOT_NONE: u64 = 4
+const RESTORE_WINDOW_MS: u64 = 60000
+static mut restore_open: u64 = 15 // one bit per slot still waiting
+
+fn restore_slot(i: u64) -> u64 {
+    if is_bright(i) {
+        return SLOT_BRIGHT
+    }
+    if is_key(i, (&K_VOL[0 as usize]) as u64) {
+        return SLOT_VOL
+    }
+    if is_key(i, (&K_MUTE[0 as usize]) as u64) {
+        return SLOT_MUTE
+    }
+    if scaleput.handles(setschema.key(i)) {
+        return SLOT_SCALE
+    }
+    return SLOT_NONE
+}
+
+fn restore_ready(slot: u64) -> bool {
+    if slot == SLOT_BRIGHT {
+        return bright_ready()
+    }
+    if slot == SLOT_SCALE {
+        return scaleput.ready()
+    }
+    return audio_ready()
+}
+
+fn restore_one(i: u64) {
+    var v: [u8; 64] = [0 as u8; 64]
+    let vp: u64 = (&v[0 as usize]) as u64
+    if !stored_get(i, vp) || v[0 as usize] == 0 {
+        return
+    }
+    var s_r: [u8; 20] = "settingsd: restore \0"
+    actwire.out((&s_r[0 as usize]) as u64)
+    actwire.out(setschema.key(i))
+    nl()
+    let _ok: bool = value_put(i, vp)
+}
+
+fn restore_stored() {
+    var i: u64 = 0
+    while i < setschema.count() {
+        let slot: u64 = restore_slot(i)
+        if slot < SLOT_NONE && ((restore_open >> slot) & 1) == 1 && restore_ready(slot) {
+            restore_open = restore_open ^ (1 << slot)
+            restore_one(i)
+        }
+        i = i + 1
+    }
 }
 
 // ------------------------------------------------ the journal
@@ -1486,6 +1569,7 @@ fn serve(limit: u64) -> u64 {
     nl()
 
     modeapply.restore()
+    restore_stored()
 
     var fr: [u8; 64] = [0 as u8; 64]
     var meta: [u64; 6] = [0 as u64; 6]
@@ -1509,6 +1593,9 @@ fn serve(limit: u64) -> u64 {
                 actwire.asm_free(s)
             }
         } else {
+            if restore_open != 0 && clockapi.ticks() - t1 < RESTORE_WINDOW_MS {
+                restore_stored()
+            }
             if u_pid != 0 {
                 upd_alive()
             }
