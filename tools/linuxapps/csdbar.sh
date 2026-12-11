@@ -19,15 +19,18 @@ shot() { mon "screendump $OUT/$1.ppm"; sleep 3; }
 ) &
 DP=$!
 trap 'kill $DP 2>/dev/null' EXIT
-# CSD_THEME=Osum-dark|Osum-light installs the generated GTK theme (tools/gtktheme) and selects it through GTK_THEME.
+# CSD_THEME=Osum-dark|Osum-light installs the generated GTK theme (tools/gtktheme) and selects it through GTK_THEME;
+# CSD_WAIT shortens the guest's final wait. Both reach the guest through the head of its script.
 GUEST_SCRIPT="$OUT/guest-csd-bar.sh"
 THEME_EXTRA=""
+{
+    [ -n "${CSD_WAIT:-}" ] && echo "CSD_WAIT=$CSD_WAIT"
+    [ -n "${CSD_THEME:-}" ] && echo "export GTK_THEME=$CSD_THEME"
+    cat tools/linuxapps/guest-csd-bar.sh
+} > "$GUEST_SCRIPT"
 if [ -n "${CSD_THEME:-}" ]; then
     THEME_DIR=/usr/share/themes/$CSD_THEME/gtk-3.0
-    THEME_EXTRA="/usr/share/themes/$CSD_THEME/@755 $THEME_DIR/@755 $THEME_DIR/gtk.css=$PWD/assets/gtktheme/$CSD_THEME/gtk-3.0/gtk.css@644"
-    { echo "export GTK_THEME=$CSD_THEME"; cat tools/linuxapps/guest-csd-bar.sh; } > "$GUEST_SCRIPT"
-else
-    cp tools/linuxapps/guest-csd-bar.sh "$GUEST_SCRIPT"
+    THEME_EXTRA="/usr/share/themes/@755 /usr/share/themes/$CSD_THEME/@755 $THEME_DIR/@755 $THEME_DIR/gtk.css=$PWD/assets/gtktheme/$CSD_THEME/gtk-3.0/gtk.css@644"
 fi
 GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} MEM=${MEM:-3072} \
     EXTRA="/etc/fx3.sh=$GUEST_SCRIPT@755 $THEME_EXTRA" \

@@ -7,4 +7,5 @@ echo 'user_pref("browser.tabs.inTitlebar", 1);' >> /tmp/p/user.js
 echo "CSD begin firefox window"
 /usr/lib/firefox/firefox --no-remote --profile /tmp/p about:blank > /tmp/csd.log 2>&1 &
 sleep ${CSD_WAIT:-400}
+head -c 1500 /tmp/csd.log
 echo FX-END

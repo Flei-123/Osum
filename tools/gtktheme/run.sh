@@ -11,5 +11,5 @@ WD=${GTKTHEME_WD:?GTKTHEME_WD needed with GTKTHEME_QEMU}
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 dark_raised=$(awk -F'\t' '$1 == "surface_raised" {print $2}' assets/palette/dark.tsv)
-CSD_THEME=Osum-dark CSD_SHOTONLY=1 bash tools/linuxapps/csdbar.sh "$WD" "$OUT" > "$OUT/run.log" 2>&1
+CSD_THEME=Osum-dark CSD_SHOTONLY=1 CSD_WAIT=200 bash tools/linuxapps/csdbar.sh "$WD" "$OUT" > "$OUT/run.log" 2>&1
 python3 -I tools/gtktheme/titlebar_pixel.py "$OUT/idle.ppm" "$dark_raised"
