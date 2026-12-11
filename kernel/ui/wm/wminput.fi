@@ -36,16 +36,36 @@ fn strip_h(state: u64, i: u64) -> u64 {
     return wmgeom.title_h(state, i) - wmgeom.border(state, i)
 }
 
-fn title_double(state: u64, i: u64) -> bool {
+// A second press on the title bar inside the double-click window arms the maximise; it fires on release (title_release)
+// unless the pointer left the drag threshold first. Windows does the same, and it is what makes tap-and-hold on a
+// touchpad drag the window: the lifted first tap and the held second one look exactly like a double click at the press.
+fn title_double(state: u64, i: u64) {
+    wmlayout.ss(state, wmlayout.S_STRIPDBL, 0)
     let nowt: u64 = time.mono_ns(state)
     if wmlayout.gs(state, wmlayout.S_STRIPWIN) == i + 1 && nowt - wmlayout.gs(state, wmlayout.S_STRIPT) < 1000000000 {
         wmlayout.ss(state, wmlayout.S_STRIPWIN, 0)
-        wmchrome.cap_act(state, i, wmlayout.CAP_MAX)
-        return true
+        wmlayout.ss(state, wmlayout.S_STRIPDBL, i + 1)
+        return
     }
     wmlayout.ss(state, wmlayout.S_STRIPWIN, i + 1)
     wmlayout.ss(state, wmlayout.S_STRIPT, nowt)
-    return false
+}
+
+// Button released after a title-bar press: runs the armed double-click maximise (toggle) if it survived.
+fn title_release(state: u64, i: u64) {
+    if wmlayout.gs(state, wmlayout.S_STRIPDBL) != i + 1 {
+        return
+    }
+    wmlayout.ss(state, wmlayout.S_STRIPDBL, 0)
+    wmchrome.cap_act(state, i, wmlayout.CAP_MAX)
+}
+
+// True once the pointer is farther from where the window was grabbed than the drag threshold.
+fn drag_past_threshold(state: u64, i: u64, x: i64, y: i64) -> bool {
+    let ddx: i64 = x - wmbase.win_x(state, i) - wmlayout.gs(state, wmlayout.S_DRAGX) as i64
+    let ddy: i64 = y - wmbase.win_y(state, i) - wmlayout.gs(state, wmlayout.S_DRAGY) as i64
+    let thr: i64 = 5 * wmgeom.uisc(state) as i64
+    return ddx > thr || ddx < 0 - thr || ddy > thr || ddy < 0 - thr
 }
 
 fn strip_drag_at(state: u64, i: u64, x: i64) -> bool {
@@ -414,12 +434,13 @@ fn on_mouse_btn(state: u64, btn: u64) {
         if (btn & ps2m.B_LEFT) == 0 {
             wmlayout.ss(state, wmlayout.S_DRAG, 0)
             tiling.drag_end(state, i, x, y)
+            title_release(state, i)
         } else {
+            if wmlayout.gs(state, wmlayout.S_STRIPDBL) != 0 && drag_past_threshold(state, i, x, y) {
+                wmlayout.ss(state, wmlayout.S_STRIPDBL, 0)
+            }
             if (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_MAXIMIZED) != 0 && wmlayout.wg(state, i, wmlayout.W_NODE) == 0 && !fb.nosnap_an(state) {
-                let ddx: i64 = x - wmbase.win_x(state, i) - wmlayout.gs(state, wmlayout.S_DRAGX) as i64
-                let ddy: i64 = y - wmbase.win_y(state, i) - wmlayout.gs(state, wmlayout.S_DRAGY) as i64
-                let thr: i64 = 5 * wmgeom.uisc(state) as i64
-                if ddx > thr || ddx < 0 - thr || ddy > thr || ddy < 0 - thr {
+                if drag_past_threshold(state, i, x, y) {
                     if !tiling.float_unmax(state, i, x, y) {
                         wmcore.move_win(state, i, x - wmlayout.gs(state, wmlayout.S_DRAGX) as i64,
                             y - wmlayout.gs(state, wmlayout.S_DRAGY) as i64)
@@ -641,16 +662,12 @@ fn on_mouse_btn(state: u64, btn: u64) {
 
                 if wmtitle.cap_client(state, i) && local_y >= 0 && local_y < strip_h(state, i) as i64
                     && strip_drag_at(state, i, local_x) {
-                    if title_double(state, i) {
-                        return
-                    }
+                    title_double(state, i)
                     wmgrab.begin_move(state, i, x, y)
                     return
                 }
                 if local_y < 0 {
-                    if title_double(state, i) {
-                        return
-                    }
+                    title_double(state, i)
                     wmgrab.begin_move(state, i, x, y)
                     return
                 }
