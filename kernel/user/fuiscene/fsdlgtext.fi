@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: GPL-2.0-only
+//
+// Word wrap for the body text of app dialogs (fsctl `dialog_open` / `dialog_choice`).
+// Pure measuring/painting helpers: no dialog state beyond the line-count cache.
+
+import fui.style
+import libc.text
+import fuiscene.fscore
+
+const MAX_LINES: u64 = 4
+const LINE_BUF: u64 = 256
+const SPACE: u8 = 32
+
+static mut g_buf: [u8; 256] = [0 as u8; 256]
+static mut g_text: u64 = 0
+static mut g_width: u64 = 0
+static mut g_lines: u64 = 1
+
+fn byte_at(p: u64, n: u64) -> u8 {
+    return *((p + n) as *mut u8)
+}
+
+// Copies p[from, to) into the scratch buffer (NUL-terminated) and returns it.
+fn slice(p: u64, from: u64, to: u64) -> u64 {
+    var n: u64 = 0
+    while from + n < to && n < LINE_BUF - 1 {
+        g_buf[n as usize] = byte_at(p, from + n)
+        n = n + 1
+    }
+    g_buf[n as usize] = 0 as u8
+    return (&g_buf[0 as usize]) as u64
+}
+
+fn span_width(p: u64, from: u64, to: u64, px: u64) -> u64 {
+    return fscore.text_width(slice(p, from, to), px)
+}
+
+fn skip_spaces(p: u64, from: u64) -> u64 {
+    var n: u64 = from
+    while byte_at(p, n) == SPACE {
+        n = n + 1
+    }
+    return n
+}
+
+// End offset (exclusive) of the line starting at `from`: breaks after the last word that still fits.
+// A single word wider than the line is kept whole; the label clips it.
+fn line_end(p: u64, from: u64, w: u64, px: u64) -> u64 {
+    var n: u64 = from
+    var last: u64 = from
+    while byte_at(p, n) != 0 as u8 {
+        if byte_at(p, n) == SPACE {
+            if span_width(p, from, n, px) > w {
+                if last > from {
+                    return last
+                }
+                return n
+            }
+            last = n
+        }
+        n = n + 1
+    }
+    if last > from && span_width(p, from, n, px) > w {
+        return last
+    }
+    return n
+}
+
+fn count(p: u64, w: u64, px: u64) -> u64 {
+    var lines: u64 = 0
+    var at: u64 = skip_spaces(p, 0)
+    while byte_at(p, at) != 0 as u8 && lines < MAX_LINES {
+        at = skip_spaces(p, line_end(p, at, w, px))
+        lines = lines + 1
+    }
+    if lines == 0 {
+        return 1
+    }
+    return lines
+}
+
+// Cached per (text, width): dialog geometry asks for the height several times per frame.
+fn lines(p: u64, w: u64) -> u64 {
+    if p != g_text || w != g_width {
+        g_text = p
+        g_width = w
+        g_lines = count(p, w, fscore.sp(15))
+    }
+    return g_lines
+}
+
+// Must run whenever a dialog opens: the text buffer behind `p` may change in place.
+fn reset() {
+    g_text = 0
+    g_width = 0
+}
+
+fn paint(x: u64, y: u64, w: u64, p: u64, step: u64) {
+    let px: u64 = fscore.sp(15)
+    var at: u64 = skip_spaces(p, 0)
+    var k: u64 = 0
+    while byte_at(p, at) != 0 as u8 && k < MAX_LINES {
+        var end: u64 = line_end(p, at, w, px)
+        if k == MAX_LINES - 1 {
+            end = at + text.length(p + at)
+        }
+        fscore.text_tok(x, y + k * step, w, slice(p, at, end), style.TOK_TEXT)
+        at = skip_spaces(p, end)
+        k = k + 1
+    }
+}

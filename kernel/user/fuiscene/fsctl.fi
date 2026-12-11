@@ -16,6 +16,7 @@ import fuiapp.hostkey
 import uikit.uitext
 import fuiscene.fsbase
 import fuiscene.fscore
+import fuiscene.fsdlgtext
 import fuiapp.host.hdrop
 import fuiapp.host.event.hevwin
 import fuiapp.host.window.hwcore
@@ -1072,6 +1073,12 @@ const PCT_INDET: u64 = 254
 
 const DLG_FRAME_MS: u64 = 33
 
+const DLG_LINE_STEP: u64 = 20
+
+const DLG_SINGLE_BTN_MIN_W: u64 = 96
+
+const DLG_BTN_PAD: u64 = 32
+
 const DLG_SPIN_DOTS: u64 = 12
 
 const DLG_SPIN_STEP_MS: u64 = 90
@@ -1100,6 +1107,7 @@ fn dlg_reset(kind: u64) {
     g_dlg_spin = false
     g_dlg_cancel_label = 0
     g_dlg_cancel_ask = false
+    fsdlgtext.reset()
 }
 
 fn dialog_open(title: u64, text: u64, b1: u64, b2: u64) {
@@ -1288,7 +1296,15 @@ fn dlg_h() -> u64 {
     if fsbase.S.s_dlg_pct != 255 {
         return DLG_H() + fscore.sp(28)
     }
-    return DLG_H()
+    return DLG_H() + (dlg_body_lines() - 1) * fscore.sp(DLG_LINE_STEP)
+}
+
+// Message and choice dialogs wrap their body text; the other kinds keep one line.
+fn dlg_body_lines() -> u64 {
+    if fsbase.S.s_dlg_kind != 0 && fsbase.S.s_dlg_kind != 2 {
+        return 1
+    }
+    return fsdlgtext.lines(fsbase.S.s_dlg_text, dlg_w() - fscore.sp(32))
 }
 
 fn dlg_x() -> u64 {
@@ -1308,7 +1324,26 @@ fn dlg_bw() -> u64 {
     if n == 0 {
         return 0
     }
-    return (dlg_w() - fscore.sp(16) * (n + 1)) / n
+    let full: u64 = (dlg_w() - fscore.sp(16) * (n + 1)) / n
+    if n > 1 {
+        return full
+    }
+    // A lone button stays compact and sits at the right edge like on Windows 11.
+    var want: u64 = 0
+    if dlg_label(0) != 0 {
+        want = fscore.text_width(dlg_label(0), fscore.sp(15)) + fscore.sp(DLG_BTN_PAD)
+    }
+    if want < fscore.sp(DLG_SINGLE_BTN_MIN_W) {
+        return min_u64(fscore.sp(DLG_SINGLE_BTN_MIN_W), full)
+    }
+    return min_u64(want, full)
+}
+
+fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
 }
 
 fn blob_item(p: u64, j: u64) -> u64 {
@@ -1335,7 +1370,7 @@ fn dlg_label(j: u64) -> u64 {
 }
 
 fn dialog_ok_x() -> u64 {
-    return dlg_x() + fscore.sp(16)
+    return dialog_btn_x(0)
 }
 
 fn dialog_ok_y() -> u64 {
@@ -1367,6 +1402,9 @@ fn dialog_h() -> u64 {
 }
 
 fn dialog_btn_x(j: u64) -> u64 {
+    if dlg_nbtn() == 1 {
+        return dlg_x() + dlg_w() - fscore.sp(16) - dlg_bw()
+    }
     return dlg_x() + fscore.sp(16) + j * (dlg_bw() + fscore.sp(16))
 }
 
@@ -1460,6 +1498,9 @@ fn dlg_paint() {
     if fsbase.S.s_dlg_kind == 3 && g_dlg_spin {
         dlg_spinner(dlg_x() + fscore.sp(16), dlg_y() + fscore.sp(44), fscore.sp(24))
         fscore.text_tok(dlg_x() + fscore.sp(52), dlg_y() + fscore.sp(48), dlg_w() - fscore.sp(68), fsbase.S.s_dlg_text, style.TOK_TEXT)
+    } else if fsbase.S.s_dlg_kind == 0 || fsbase.S.s_dlg_kind == 2 {
+        fsdlgtext.paint(dlg_x() + fscore.sp(16), dlg_y() + fscore.sp(48), dlg_w() - fscore.sp(32), fsbase.S.s_dlg_text,
+            fscore.sp(DLG_LINE_STEP))
     } else {
         fscore.text_tok(dlg_x() + fscore.sp(16), dlg_y() + fscore.sp(48), dlg_w() - fscore.sp(32), fsbase.S.s_dlg_text, style.TOK_TEXT)
     }
@@ -1530,12 +1571,13 @@ fn dlg_event(e: *mut fuiapp.Ev) -> u64 {
     let nb: u64 = dlg_nbtn()
     let by: u64 = dlg_by()
     if ev.kind == fuiapp.EV_DOWN {
-        if ev.y >= by && ev.y < by + fscore.sp(36) && ev.x >= dlg_x() + fscore.sp(16) && nb > 0 {
-            let bw: u64 = dlg_bw()
-            let rel: u64 = ev.x - dlg_x() - fscore.sp(16)
-            let j: u64 = rel / (bw + fscore.sp(16))
-            if j < nb && rel - j * (bw + fscore.sp(16)) < bw {
-                fsbase.S.s_dlg_res = j + 1
+        if ev.y >= by && ev.y < by + fscore.sp(36) {
+            var j: u64 = 0
+            while j < nb {
+                if ev.x >= dialog_btn_x(j) && ev.x < dialog_btn_x(j) + dlg_bw() {
+                    fsbase.S.s_dlg_res = j + 1
+                }
+                j = j + 1
             }
         }
     } else if ev.kind == fuiapp.EV_KEY {
