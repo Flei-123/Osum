@@ -7,7 +7,7 @@ numbers per ladder. Gate `lkpidrm` (`ladder.sh [drmcore|i915|amdgpu]`, minutes, 
 
 | Ladder | Units (`compat/linuxkpi/units/<name>.txt`) |
 |---|---|
-| `drmcore` | the helper layer compiled unmodified: dma-buf fences/resv/sync_file, xarray, idr, rbtree, list_sort, drm_mm, drm_buddy, drm_exec, drm_gpuvm, scheduler, TTM, KMS helpers, display (DP/HDMI/HDCP/DSC), hdmi.c; NOT the 11 files the kernel core replaces (GPU plan 3.2) |
+| `drmcore` | the helper layer compiled unmodified: dma-buf fences/resv/sync_file, xarray, idr, rbtree, list_sort, drm_mm, buddy (`drivers/gpu/buddy.c`), drm_exec, drm_gpuvm, scheduler, TTM, KMS helpers, display (DP/HDMI/HDCP/DSC), hdmi.c; NOT the 11 files the kernel core replaces (GPU plan 3.2) |
 | `i915` | the whole i915 driver of the pinned tree for every chip generation (gen2 to Xe_LPD+, display, GT, GuC/HuC, PXP, GVT-g) except `units/exceptions.txt` |
 | `amdgpu` | the whole amdgpu module for every ASIC (SI to RDNA3/4, GC/SDMA/PSP/SMU/DCN of all generations, display, power, KFD, ACP) except `units/exceptions.txt` |
 

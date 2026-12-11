@@ -6,4 +6,5 @@
 #define kmemleak_free(ptr) do { } while (0)
 #define kmemleak_not_leak(ptr) do { } while (0)
 #define kmemleak_ignore(ptr) do { } while (0)
+#define kmemleak_update_trace(ptr) do { } while (0)
 #endif

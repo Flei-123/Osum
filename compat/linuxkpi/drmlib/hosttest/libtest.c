@@ -234,6 +234,7 @@ int harness_main(void)
 	test_reserve_and_merge();
 	test_list_sort();
 	test_fence();
+	test_buddy();
 	check(!warnings, "lib: ", "no library WARN fired during the run");
 	out("lib: result pass=");
 	out_num(passed);

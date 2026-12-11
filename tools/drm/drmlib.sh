@@ -17,7 +17,7 @@ UNITS=$(cat compat/linuxkpi/drmlib/units.txt)
 
 tree=${LKPI_TREE:-$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")}
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; summary_emit "$pass" "$fail"; exit 1; }
-sed 's/fac2de3bd5be12434e72d5022184d671ae462b6793072a502004a3548aa2dd48/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
+sed 's/3d5f7bca033d1d9f27bb1dbcc66545e60ba72e6b6fe211a1421da402e915dc61/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
 [ -n "${LKPI_TREE:-}" ] || { LKPI_SOURCES="$D/bad.tsv" bash compat/linuxkpi/fetch.sh drmtree "$D/f-bad" >/dev/null 2>&1; [ $? -eq 3 ] && ok "counter-proof: wrong tree hash rejected" || bad "counter-proof: wrong tree hash accepted"; }
 
 lkpi_flags compat/linuxkpi/shim; lkpi_driver_flags drmcore
@@ -45,7 +45,7 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 34 ] && ok "all 34 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 51 ] && ok "all 51 checks ran" || bad "fewer checks ran than expected"
 
 # mutant <name> <unit> <old> <new>: the tree is copied (only the touched file), one rule is broken in the copy, the test must notice.
 mutant() {
@@ -72,4 +72,9 @@ mutant "dma-fence reports an already run callback as pending" drivers/dma-buf/dm
 mutant "dma-fence accepts a callback on a signaled fence" drivers/dma-buf/dma-fence.c 'return -ENOENT;' 'return 0;'
 mutant "dma-fence wait ignores the wake-up" drivers/dma-buf/dma-fence.c 'ret = schedule_timeout(ret);' 'ret = schedule_timeout(ret) * 0;'
 mutant "list_sort loses stability" lib/list_sort.c 'if (cmp(priv, a, b) <= 0)' 'if (cmp(priv, a, b) < 0)'
-summary_emit "$pass" "$fail" 12
+mutant "drm_buddy never merges freed neighbours" drivers/gpu/buddy.c 'if (!gpu_buddy_block_is_free(buddy))' 'if (1)'
+mutant "drm_buddy forgets to give freed space back" drivers/gpu/buddy.c 'mm->avail += gpu_buddy_block_size(mm, block);' 'mm->avail += 0;'
+mutant "drm_buddy range allocation skips the accounting" drivers/gpu/buddy.c 'mm->avail -= gpu_buddy_block_size(mm, block);' 'mm->avail -= 0;'
+mutant "drm_buddy miscounts the root blocks" drivers/gpu/buddy.c 'mm->n_roots = hweight64(size);' 'mm->n_roots = hweight64(size) + 1;'
+mutant "drm_buddy places the right child at the wrong offset" drivers/gpu/buddy.c 'offset + (mm->chunk_size << block_order));' 'offset + (mm->chunk_size << (block_order + 1)));'
+summary_emit "$pass" "$fail" 17

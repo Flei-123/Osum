@@ -22,6 +22,8 @@ struct seq_file;
 #define upper_32_bits(n) ((u32)(((n) >> 16) >> 16))
 #define lower_32_bits(n) ((u32)((n) & 0xffffffffU))
 #define round_down(x, y) ((x) & ~((__typeof__(x))(y) - 1))
+#define __round_mask(x, y) ((__typeof__(x))((y) - 1))
+#define round_up(x, y) ((((x) - 1) | __round_mask(x, y)) + 1)
 #define roundup(x, y) ((((x) + ((y) - 1)) / (y)) * (y))
 #define is_power_of_2(n) ((n) != 0 && (((n) & ((n) - 1)) == 0))
 #define rounddown_pow_of_two(n) (1UL << (63 - __builtin_clzl((unsigned long)(n))))

@@ -55,7 +55,8 @@ def drmcore(tree):
            if os.path.basename(u)[4:-2] not in CORE_DUPLICATES and not SKIPPED_HELPERS.search(u) and os.path.basename(u).startswith("drm_")]
     fences = ["drivers/dma-buf/" + n for n in ("dma-fence.c", "dma-fence-array.c", "dma-fence-chain.c", "dma-fence-unwrap.c", "dma-resv.c", "sync_file.c")]
     libs = ["lib/" + n for n in ("xarray.c", "idr.c", "rbtree.c", "list_sort.c")]
-    return fences + libs + top + sources(tree, DRM + "/scheduler", False) + sources(tree, DRM + "/ttm", False) + \
+    # The buddy allocator lives outside drivers/gpu/drm in this tree (drm_buddy.c is only its printing wrapper).
+    return fences + libs + ["drivers/gpu/buddy.c"] + top + sources(tree, DRM + "/scheduler", False) + sources(tree, DRM + "/ttm", False) + \
         sources(tree, DRM + "/display", False) + ["drivers/video/hdmi.c"]
 
 
