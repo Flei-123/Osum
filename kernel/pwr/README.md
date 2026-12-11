@@ -26,4 +26,11 @@ Idle states (ACPI `_CST`):
   boot word `nocstates` turns it off. Per-state counters: `/proc/cpus` (`cstN=`).
 - Gates: `acpicst` (`tools/acpicst/run.sh`), `idlepower` (host CPU share of an idle desktop).
 
+Zen temperature (`zentemp.fi`): `pwr.read_temp` falls back to the SMN sensor (THM_TCON_CUR_TMP behind PCI 0:0.0,
+index 0x60 / data 0x64) when the Intel DTS MSR is missing; `/proc/thermal` shows `source=smn` and the reading core's
+`pstate=` (MSR C001_0063).
+
+Spare cores: MADT processors beyond `ksproc.MAX_CPUS` are parked by `arch/x86_64/smppark.fi` (C-state port read + HLT,
+gate `smppark`), so the idle package can reach its deep states. `/proc/cpus` shows `parked=`.
+
 Task names for debug/net readers (`pmonname.fi`, leaf): `kodbcmd` reads them without importing `pmon`, which would close the import cycle pmon -> idlecpu -> pwr -> gfx -> wm -> netview -> inet -> kodb.

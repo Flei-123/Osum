@@ -36,7 +36,7 @@ import libc.numeric
 
 export {
     stage, pump, irq, shared, ready, why, sci_gsi, gpe_armed, events, wakeups,
-    lid_state, lid_present, lid_errors, lid_aml_error, lid_aml_ctx, batt_percent, batt_valid, batt_raw_full, batt_raw_rem, batt_full, batt_bif_status, batt_bst_status, batt_bif_error, batt_bst_error, batt_state, batt_present,
+    lid_state, lid_present, lid_errors, lid_aml_error, lid_aml_ctx, batt_percent, batt_valid, batt_raw_full, batt_raw_rem, batt_raw_rate, batt_full, batt_bif_status, batt_bst_status, batt_bif_error, batt_bst_error, batt_state, batt_present,
     ac_online, button_pending, button_take, take_change, changed,
     EV_NONE, EV_BUTTON, EV_LID, EV_BATT, EV_AC,
     LID_OPEN, LID_CLOSED, LID_UNKNOWN,
@@ -107,7 +107,12 @@ const E_LIDPOLL: u64 = 1384
 const E_LIDERR: u64 = 1392
 const E_LIDAML: u64 = 1400
 const E_LIDCTX: u64 = 1408
+const E_BATPOLL: u64 = 1416 // next periodic _BST read (ms)
+const E_RAWRATE: u64 = 1424 // _BST present rate, raw units (mW or mA, see _BIF unit)
 const LID_POLL_MS: u64 = 500
+// Firmware sends Notify only on some changes; without a periodic _BST read the
+// remaining capacity (and any discharge rate) stays frozen at the boot value.
+const BATT_POLL_MS: u64 = 10000
 const BONLY_STORM: u64 = 64
 const E_BTNN: u64 = 1144
 const E_STSOR: u64 = 1136
@@ -246,6 +251,10 @@ fn batt_valid(state: u64) -> bool {
 
 fn batt_raw_full(state: u64) -> u64 {
     return g(state, E_RAWFULL)
+}
+
+fn batt_raw_rate(state: u64) -> u64 {
+    return g(state, E_RAWRATE)
 }
 
 fn batt_raw_rem(state: u64) -> u64 {
@@ -788,6 +797,18 @@ fn poll_lid(state: u64) {
     read_lid(state)
 }
 
+fn poll_battery(state: u64) {
+    if g(state, E_BATOK) != 1 {
+        return
+    }
+    let now: u64 = now_ms(state)
+    if now < g(state, E_BATPOLL) {
+        return
+    }
+    s(state, E_BATPOLL, now + BATT_POLL_MS)
+    read_bst(state)
+}
+
 fn pump(state: u64) {
     blchain.service(state)
     // RIGHT AT THE TOP, BEFORE ANY CONDITION. A counter behind the first
@@ -899,6 +920,7 @@ fn pump(state: u64) {
     }
     poll_masked(state)
     poll_lid(state)
+    poll_battery(state)
     let n: u64 = meth_n(state)
     var i: u64 = 0
     while i < n {
@@ -1364,6 +1386,7 @@ fn read_bst(state: u64) {
     // `_BST` Package(4): state, rate, remaining capacity, voltage.
     let zust: u64 = pkg_int(state, (&r[0]) as u64, 0)
     let rem: u64 = pkg_int(state, (&r[0]) as u64, 2)
+    s(state, E_RAWRATE, pkg_int(state, (&r[0]) as u64, 1))
     if kstate.mode_on(state, words_acpi.M_EVDUMP) {
         serial.puts((&s_r[0]) as u64)
         serial.dec(rem)
