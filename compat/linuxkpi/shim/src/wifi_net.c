@@ -104,7 +104,9 @@ void lkpi_napi_run(void)
 {
 	struct list_head batch = LIST_HEAD_INIT(batch);
 	struct napi_struct *napi;
+	int work;
 
+	lkpi_diag.napi_runs++;
 	while (!list_empty(&scheduled)) {
 		napi = list_first_entry(&scheduled, struct napi_struct, poll_list);
 		list_move_tail(&napi->poll_list, &batch);
@@ -114,7 +116,10 @@ void lkpi_napi_run(void)
 		list_del_init(&napi->poll_list);
 		if (!napi->poll || !(napi->state & LKPI_NAPI_SCHEDULED))
 			continue;
-		if (napi->poll(napi, napi->weight) >= napi->weight)
+		work = napi->poll(napi, napi->weight);
+		lkpi_diag.napi_polls++;
+		lkpi_diag.napi_work += work > 0 ? work : 0;
+		if (work >= napi->weight)
 			__napi_schedule(napi);
 	}
 }

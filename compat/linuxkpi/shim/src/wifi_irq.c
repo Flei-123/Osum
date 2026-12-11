@@ -124,6 +124,7 @@ static bool poll_slots(bool active_only)
 	if (polling)
 		return false;
 	polling = true;
+	lkpi_diag.irq_polls++;
 	for (i = 0; i < LKPI_IRQ_MAX; i++) {
 		struct irq_slot slot = slots[i];
 		irqreturn_t result = IRQ_WAKE_THREAD;
@@ -131,10 +132,14 @@ static bool poll_slots(bool active_only)
 		if (!slot.used || (active_only && !slot.active))
 			continue;
 		serviced = true;
-		if (slot.handler)
+		if (slot.handler) {
+			lkpi_diag.irq_handler++;
 			result = slot.handler(slot.irq, slot.dev_id);
-		if (result == IRQ_WAKE_THREAD && slot.thread_fn)
+		}
+		if (result == IRQ_WAKE_THREAD && slot.thread_fn) {
+			lkpi_diag.irq_thread++;
 			slot.thread_fn(slot.irq, slot.dev_id);
+		}
 	}
 	polling = false;
 	return serviced;

@@ -65,6 +65,7 @@ int lkpi_module_init(u64 state)
 void lkpi_module_exit(u64 state)
 {
 	(void)state;
+	lkpi_wifi_glue_detach();
 	lkpi_exit_iwl_mvm_exit();
 	lkpi_exit_iwl_drv_exit();
 	lkpi_firmware_clear();

@@ -1,5 +1,6 @@
 #include "../src/lkpi.h"
 #include "../src/wifi.h"
+#include "rtw_diag.h"
 #include "rtw_fwinfo.h"
 
 #define RTW_PUMP_ROUNDS 3000
@@ -26,6 +27,7 @@ int lkpi_module_init(u64 state)
 	rc = lkpi_pci_probe_status();
 	if (rc)
 		return rc;
+	rtw_diag_install();
 	if (lkpi_wifi_glue_attach_when_ready(RTW_PUMP_ROUNDS))
 		_printk("lkpi: rtw89 radio not registered after %d rounds\n", RTW_PUMP_ROUNDS);
 	return 0;
@@ -34,6 +36,7 @@ int lkpi_module_init(u64 state)
 void lkpi_module_exit(u64 state)
 {
 	(void)state;
+	lkpi_wifi_glue_detach();
 	lkpi_exit_rtw89_8852be_driver_exit();
 	lkpi_firmware_clear();
 }

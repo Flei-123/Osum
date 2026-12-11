@@ -79,6 +79,29 @@ struct lkpi_wifi_hw *lkpi_wifi_of(const struct ieee80211_hw *hw);
 struct lkpi_wifi_hw *lkpi_wifi_of_vif(const struct ieee80211_vif *vif);
 struct lkpi_wifi_hw *lkpi_wifi_of_sta(const struct ieee80211_sta *sta);
 int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg);
+
+/* Counters for the polled IRQ / NAPI / RX plumbing; dumped by lkpi_diag_report() (wifi_diag.c). */
+struct lkpi_diag {
+	u32 irq_polls;
+	u32 irq_handler;
+	u32 irq_thread;
+	u32 napi_runs;
+	u32 napi_polls;
+	u32 napi_work;
+	u32 rx_up;
+	u32 rx_queued;
+	u32 rx_dropped;
+	u32 rx_take;
+	u32 rx_got;
+	u32 scan_start;
+	u32 scan_channels;
+	u32 scan_done;
+	u32 scan_aborted;
+	int scan_rc;
+};
+extern struct lkpi_diag lkpi_diag;
+void lkpi_diag_report(struct ieee80211_hw *hw, const char *event);
+void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw));
 int lkpi_txq_attach(struct lkpi_wifi_hw *w);
 void lkpi_txq_release(struct lkpi_wifi_hw *w);
 void lkpi_txq_reset(struct lkpi_wifi_hw *w);

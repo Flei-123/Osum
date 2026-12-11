@@ -141,8 +141,12 @@ static int op_hw_scan(struct lkpi_wifi_hw *w)
 		return LKPI80211_ENOSYS;
 	fill_scan_request(w);
 	rc = w->ops->hw_scan(&w->hw, &w->vif.vif, &w->scan.request);
+	lkpi_diag.scan_start++;
+	lkpi_diag.scan_channels = w->scan.request.req.n_channels;
+	lkpi_diag.scan_rc = rc;
 	if (!rc)
 		w->state.scanning = 1;
+	lkpi_diag_report(&w->hw, "scan-start");
 	return rc;
 }
 

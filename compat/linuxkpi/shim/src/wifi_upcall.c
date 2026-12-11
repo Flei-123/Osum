@@ -70,6 +70,7 @@ void ieee80211_rx_napi(struct ieee80211_hw *hw, struct ieee80211_sta *sta, struc
 
 	(void)sta;
 	(void)napi;
+	lkpi_diag.rx_up++;
 	if (!w->upcalls.rx || !w->state.started) {
 		kfree_skb(skb);
 		return;
