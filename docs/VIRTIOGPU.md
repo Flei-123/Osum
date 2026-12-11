@@ -81,6 +81,10 @@ Kommandozeile. Der einzige Unterschied ist das Wort `novgpu`.
 
 ### 4.1 Der Alltag: eine tickende Uhr (`vgpuuhr`)
 
+> Removed 11.12.2026 (kernel GUI stage 1c): the boot word `vgpuuhr` (the kernel drew the clock) and `vgpuereig` (forced one
+> display-info query) are gone, no gate used them. The numbers stay as measured; to repeat them run a ring-3 program
+> that redraws a 96x20 rectangle every tick. The `paar.sh ... vgpuuhr` lines in the reproduction recipe below are historical.
+
 Ein Rechteck von 96x20 aendert sich in jedem Takt, der Rest steht. Das
 ist ein Schreibtisch, wie er wirklich dasteht.
 
