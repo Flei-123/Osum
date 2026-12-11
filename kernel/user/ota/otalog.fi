@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import ota.otacmd
+
+export { line_with, line_num }
+
+// O_WRONLY | O_CREAT | O_APPEND
+const APPEND_FLAGS: u64 = 1089
+
+const LINE_MAX: u64 = 160
+
+static mut P_DIR: [u8; 9] = "/var/log\0"
+
+static mut P_LOG: [u8; 17] = "/var/log/ota.log\0"
+
+static mut S_NL: [u8; 2] = "\n\0"
+
+static mut BUF: [u8; 160] = [0 as u8; 160]
+
+// Appends one line straight to /var/log/ota.log. The desktop copies the stdout of `ota boot` into
+// the same file only about once a second, so a restart right after `ulib.say` used to lose the
+// verdict of a failed trial start; this write is on the disk before the restart is asked for.
+fn append(buf: u64) -> bool {
+    ulib.sys(ulib.SYS_MKDIR, (&P_DIR[0 as usize]) as u64, 0, 0)
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&P_LOG[0 as usize]) as u64, APPEND_FLAGS, 0)
+    if ulib.bad(fd) {
+        return false
+    }
+    let n: u64 = otacmd.len(buf)
+    let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, buf, n)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    return !ulib.bad(w) && w == n
+}
+
+// `head` followed by `tail` (0 = none) as one line.
+fn line_with(head: u64, tail: u64) -> bool {
+    let buf: u64 = (&BUF[0 as usize]) as u64
+    ulib.strcpy(buf, head)
+    if tail != 0 && otacmd.len(buf) + otacmd.len(tail) + 2 < LINE_MAX {
+        ulib.strcat(buf, tail)
+    }
+    ulib.strcat(buf, (&S_NL[0 as usize]) as u64)
+    return append(buf)
+}
+
+// `head` followed by the decimal number `value` as one line.
+fn line_num(head: u64, value: u64) -> bool {
+    let buf: u64 = (&BUF[0 as usize]) as u64
+    ulib.strcpy(buf, head)
+    otacmd.num_at(buf, value)
+    ulib.strcat(buf, (&S_NL[0 as usize]) as u64)
+    return append(buf)
+}

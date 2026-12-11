@@ -72,12 +72,17 @@ open_lid() {
         -ex 'maint packet Qqemu.PhyMemMode:1' -ex "set {unsigned char}$FAKE_LID_ADDR = 1" -ex detach >/dev/null 2>&1
 }
 
+# Firmware tables for start(): the fake lid by default, the real SL4 set in section 3.
+TABLES=(-acpitable "file=$D/asl/laptop.aml" -acpitable "file=$D/asl/pepd.aml")
+MEM_ARGS=(-m 512)
+FW_VALUES=()   # loader devices that put firmware-initialised values into the table regions
+
 # start name extra-words
 start() {
     GDB_PORT=$(free_port)
-    timeout 400 $QEMU_X86 -kernel "$IMG" -m 512 -smp 2 \
+    timeout 400 $QEMU_X86 -kernel "$IMG" "${MEM_ARGS[@]}" -smp 2 \
         -append "osum vfs bus gfx wm wig desk wmshell wmdauer wigapp=/bin/sh,/t/s.sh wighalt=300 r3alle nokbd acpiev evfake nic nip=169.254.10.1/16 nsvc=0 nwait=0 $2" \
-        -global PIIX4_PM.disable_s3=1 -acpitable "file=$D/asl/laptop.aml" -acpitable "file=$D/asl/pepd.aml" \
+        -global PIIX4_PM.disable_s3=1 "${TABLES[@]}" "${FW_VALUES[@]}" \
         -global isa-debugcon.iobase=0x402 -debugcon "file:$D/$1.dbg" -nic user,model=e1000 \
         -drive "file=$D/$1.img,format=raw,if=ide,index=0" -vga std -gdb "tcp:127.0.0.1:$GDB_PORT" \
         -serial "file:$D/$1.txt" -display none -no-reboot \
@@ -133,6 +138,33 @@ chk "the lid close turned the screen off" 1 "$(count off 'sleep: screen off only
 chk "no suspend-to-idle sleep" 0 "$(count off 's2idle: sleep cycle=')"
 chk "powerd saw the lid open after the screen-off standby" 1 "$(count off 'powerd: lid opened mains=')"
 chk "/proc/sleep counts the screen-off standby" 1 "$(section off SLEEP END | grep -ac '^screen_off 1$')"
+
+echo "== 3. real Surface Laptop 4 tables: _LID reads GNVS/GPIO SystemMemory regions above the mapped RAM =="
+# The installed SL4 reported lid 2 (unknown), lid_errors growing, lid_aml_error 10 (ERR_REGION) because region_check
+# refused every SystemMemory region above the identity-mapped RAM. The fake-lid ASL above never touches such a region.
+python3 -I tools/acpi/prep_corpus.py tools/acpi/real/surface-laptop-4 "$D/sl4" >/dev/null 2>&1 || { echo "prep_corpus failed"; exit 1; }
+# The SL4 tables put GNVS/SANV at 0x96B9xxxx: RAM must exist there for the loader devices.
+MEM_ARGS=(-machine pc,max-ram-below-4g=3G -m 4096)
+TABLES=()
+for f in "$D"/sl4/*.aml; do TABLES+=(-acpitable "file=$f"); done
+# ASLB (graphics opregion address, a field of SANV) is 0 without firmware; region_bind refuses base 0.
+cp tools/acpi/real/surface-laptop-4/DSDT "$D/sl4dsdt.dat"
+( cd "$D" && iasl -d sl4dsdt.dat >/dev/null 2>&1 )
+mkdir -p "$D/nvs"
+read -r -a FW_VALUES <<< "$(python3 -I tools/touchhp/nvs.py "$D/sl4dsdt.dsl" args "$D/nvs" SANV.ASLB=0xE0000000)"
+printf 'echo ==BOOTSLEEP==\ncat /proc/sleep\necho ==BOOTEND==\nsleep -m 4000\necho ==SLEEP==\ncat /proc/sleep\necho ==END==\n' > "$D/sl4.sh"
+bash tools/mkfsfi/mkfs.sh build "$D/sl4.img" 20000 /lib/ "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" \
+    /bin/ /etc/ /run/ /tmp/ /t/ /proc/ /dev/ /system/ /var/ "/etc/power.conf=$D/power.conf" \
+    "/bin/sh=$D/bin/sh.elf" "/bin/echo=$D/bin/echo.elf" "/bin/sleep=$D/bin/sleep.elf" "/bin/cat=$D/bin/cat.elf" \
+    "/t/s.sh=$D/sl4.sh" > "$D/sl4.mkfs" 2>&1
+start sl4 ""
+wait_for sl4 "==END==" 90
+stop
+chk "SL4: no region rejected by region_check" 0 "$(count sl4 'aml: region rejected')"
+chk "SL4: /proc/sleep lid open (1) right after boot, not unknown (2)" 1 "$(section sl4 BOOTSLEEP BOOTEND | grep -ac '^lid 1$')"
+chk "SL4: /proc/sleep lid_errors 0 at the end" 1 "$(section sl4 SLEEP END | grep -ac '^lid_errors 0$')"
+chk "SL4: /proc/sleep lid_aml_error 0 at the end" 1 "$(section sl4 SLEEP END | grep -ac '^lid_aml_error 0$')"
+chk "SL4: /proc/sleep lid open (1) at the end" 1 "$(section sl4 SLEEP END | grep -ac '^lid 1$')"
 
 echo; echo "s2idle lid: $OK ok, $FAIL fail"
 [ "$FAIL" -eq 0 ]

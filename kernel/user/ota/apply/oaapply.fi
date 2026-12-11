@@ -5,6 +5,7 @@ import libc.clockapi
 import ota.otabase
 import ota.otacmd
 import ota.otajoin
+import ota.otalog
 import ota.otaloader
 import libc.regio
 import ulib
@@ -21,6 +22,12 @@ static mut S_BGUT: [u8; 43] = "ota: start healthy, trial confirmed after \0"
 
 static mut S_BNEU: [u8; 77] = "ota: start NOT healthy within the grace period -- restart, the kernel counts\0"
 
+static mut S_LWAIT: [u8; 38] = "ota: trial start is not healthy yet: \0"
+
+static mut S_LBAD: [u8; 56] = "ota: start NOT healthy, restarting. Last failed check: \0"
+
+static mut S_LGOOD: [u8; 52] = "ota: start healthy, trial confirmed after seconds: \0"
+
 static mut W_TRUE: [u8; 5] = "true\0"
 
 static mut K_START: [u8; 7] = "start=\0"
@@ -30,6 +37,37 @@ static mut W_JA: [u8; 3] = "ja\0"
 static mut S_DIENST: [u8; 24] = "ota: service, interval \0"
 
 static mut S_DAUS: [u8; 29] = "ota: automatic search is OFF\0"
+
+const WAIT_ENDED: u64 = 0xFFFFFFFFFFFFFFFF
+
+const WAIT_UNHEALTHY: u64 = 0
+
+// Seconds until the trial start was healthy, WAIT_UNHEALTHY at the deadline, WAIT_ENDED when the
+// trial was confirmed or dropped meanwhile. Every change of the failing check goes to ota.log.
+fn trial_wait(extra: u64, gesund: u64, timeout: u64) -> u64 {
+    var s: u64 = 0
+    var why: u64 = 0
+    var logged: u64 = 0
+    while s < timeout {
+        clockapi.sleep_ms(1000)
+        s = s + 1
+        if !otacmd.in_erprobung() {
+            return WAIT_ENDED
+        }
+        if s >= gesund {
+            why = oafiles.unhealthy_reason(extra)
+            if why == 0 {
+                return s
+            }
+            if why != logged {
+                otalog.line_with((&S_LWAIT[0 as usize]) as u64, why)
+                logged = why
+            }
+        }
+    }
+    otalog.line_with((&S_LBAD[0 as usize]) as u64, why)
+    return WAIT_UNHEALTHY
+}
 
 fn cmd_boot(extra: u64) -> u64 {
     otajoin.join_all()
@@ -44,25 +82,18 @@ fn cmd_boot(extra: u64) -> u64 {
         if oaesp.bridge_required() && timeout < BRIDGE_GRACE_S {
             timeout = BRIDGE_GRACE_S
         }
-        var s: u64 = 0
-        var gut: bool = false
-        while s < timeout && !gut {
-            clockapi.sleep_ms(1000)
-            s = s + 1
-            if s >= gesund && otacmd.in_erprobung() && oafiles.boot_healthy(extra) {
-                gut = true
-            }
-            if !otacmd.in_erprobung() {
-                return cmd_dienst(0)
-            }
+        let s: u64 = trial_wait(extra, gesund, timeout)
+        if s == WAIT_ENDED {
+            return cmd_dienst(0)
         }
-        if !gut {
+        if s == WAIT_UNHEALTHY {
             ulib.say((&S_BNEU[0 as usize]) as u64)
             ulib.nl()
             ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
             ulib.sys(otabase.SYS_REBOOT, otabase.RB_RESTART, 0, 0)
             return 1
         }
+        otalog.line_num((&S_LGOOD[0 as usize]) as u64, s)
         otacmd.sagn((&S_BGUT[0 as usize]) as u64, s)
         oakernel.cmd_bestaetigen()
     }
