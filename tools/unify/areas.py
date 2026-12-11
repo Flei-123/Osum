@@ -27,7 +27,8 @@ UI_CODE = ("kernel/user/*.fi", "kernel/ui/*.fi")
 FIRN_SOURCES = ("kernel/*.fi", "lib/*.fi", "pakete/*.fi")
 TOOL_SCRIPTS = ("tools/*.sh", "tools/*.py")
 # Same colour literal shape as tools/palette/ratchet.py (0xRRGGBB / 0xAARRGGBB with 00/FF alpha).
-COLOUR_LITERAL = r"(?<![&] )(?<!&)\b0x(?:00|FF|ff)?[0-9A-Fa-f]{6}\b"
+# 0xFFFFFFxx is skipped there too: it is the u32 all-ones sentinel / 32-bit mask, not a colour.
+COLOUR_LITERAL = r"(?<![&] )(?<!&)\b0x(?![Ff]{6}[0-9A-Fa-f]{2}\b)(?:00|FF|ff)?[0-9A-Fa-f]{6}\b"
 
 
 @dataclass(frozen=True)
