@@ -4,7 +4,7 @@ Kernel-side window manager and GUI services. Direction: nothing of this stays in
 table and the input routing (decision of 07.10.2026, `docs/COMPOSITOR.md` section 8). The ring-3 compositor is
 `kernel/user/wmd*.fi`; it observes and presents today, the kernel still composes every frame.
 
-Measured on 11.12.2026 after stage 1b: 77 files, 33766 lines (33683 in the kernel image, i.e. without the
+Measured on 11.12.2026 after stage 1b: 77 files, 33798 lines (33715 in the kernel image, i.e. without the
 `--gui off` and no-boot-test stubs and the generated `wm/wmrole.fi`), 933 KiB of the 8355 KiB kernel `.text`
 (symbols of the kernel/ui modules summed from `nm -n` on the dev kernel; before stage 1: 952 KiB of 8372). The
 `.text` column below was measured before stage 1. Ratchets: `kernel_image_ui_lines`
@@ -43,7 +43,7 @@ gates below; none may make frame time or input latency worse (`tools/latency`, `
 
 | stage | what leaves | state |
 |---|---|---|
-| 1a | 78 unreferenced functions and 28 unused consts (`tools/structure/deadscan.py`, proof: `tools/structure/disdiff.py` on the kernel ELF, 0 body differences except `_boot`) | done 11.12.: -590 lines |
+| 1a | 78 unreferenced functions and 28 unused consts (`tools/structure/deadscan.py`, proof: `tools/structure/disdiff.py` on the kernel ELF, 0 body differences except `_boot`) | done 11.12.: -560 lines (`wmcursor.cursor_row*` stay, see below) |
 | 1b | blur/drag boot demos (`zieh_*`, `blur_*`), plug-in self-test (`wmplug.selftest`) and their boot words `wmzieh`, `wmacryl`, `wmnocache`, `plugtest`, numeric `wmlift=` ... `wmbnois=` (no gate, tool or doc used them); disdiff: 14 functions gone, 6 intended body differences (`bootargs.mode_of`, `bootwords.parse/render`, `kgrun.wmplug_stage`, `kgstage.surface`, `_boot`) | done 11.12.: -417 lines, -9 KiB `.text` |
 | 2 | benchmarks, demos and test pictures behind boot words (`kgdisp`: `paint_bench`, `disp_bench`, `fbperf`, `durchsatz`, `hint_player`, vmsvga/vgpu scripts; `kgwm` benchmarks) -> ring-3 tool or deleted together with the gate that needs them | open: target `kgui` -2400 lines |
 | 3 | service spawners and watchdogs (`kgsvc`: `desk_spawn*`, `sv2_*`, shell/jarvis/netd respawn, standby/sign-out/lock/zombie watch) -> service manager `svcosum` | open: target `kgsvc` below 600 lines |
@@ -53,7 +53,8 @@ gates below; none may make frame time or input latency worse (`tools/latency`, `
 | 7 | plug-in registry (`wmplug`) -> `wmd` / bus | open |
 | 8 | what stays: window table, z-order, focus, input routing, `ax` (permission-checked node table) | target: below 3500 lines |
 
-Kept on purpose in stage 1: the `R_*`/`AI_*` constants of `ax.fi` (`tools/a11y/fields.py` compares them with
+Kept on purpose in stage 1: `wmcursor.cursor_row`/`cursor_row_of` (no caller, but gate `wm` section 18 reads
+their arrow bitmap through `tools/wm/cursor.py`; port the check to the live pointer image, then delete); the `R_*`/`AI_*` constants of `ax.fi` (`tools/a11y/fields.py` compares them with
 userland) and `DK_ANSI_BRIGHT` (numbered deco slot). `kguiwire-off.fi` is not dead: `--gui off` is the server
 build (`tools/server/build.sh`, gates `bridge`, `hda`).
 
