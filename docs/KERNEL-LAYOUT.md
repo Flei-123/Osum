@@ -12,7 +12,7 @@ Target tree and rules: `kernel/README.md`. Decision: the driver root stays `kern
 | c | boot words: one registry table, collision gate, ad-hoc count 0 | open |
 | d | split files over 400 lines, drivers first (blk.fi, i2chid.fi, hda.fi, xhci.fi, inet.fi, usbbind.fi, hidin.fi) | open |
 | e | merge duplicate clusters | open |
-| kgui | move the ~38000 GUI lines out of the kernel (kernel/ui, kgui) | planned only, roadmap item |
+| kgui | move the ~34000 GUI lines out of the kernel (kernel/ui, kgui) | stage 1 done (dead items removed, inventory in `kernel/ui/README.md`); stages 2-9 are roadmap items r1506-r1513 |
 
 ## Procedure per wave
 

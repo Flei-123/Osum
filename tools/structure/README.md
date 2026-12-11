@@ -1,6 +1,6 @@
 # tools/structure -- large-file splitting and layout tooling
 
-Scripts that split oversized Firn modules and prove the split changed nothing.
+Scripts that split oversized Firn modules, delete dead items, and prove the change altered nothing else.
 
 | script | what |
 |---|---|
@@ -10,5 +10,6 @@ Scripts that split oversized Firn modules and prove the split changed nothing.
 | `fnproof.py` | proves a pure move: every top-level fn/static/const of the old file appears unchanged in the new files |
 | `disdiff.py`, `progdis.sh` | disassembly diff proof for kernel files |
 | `bigfiles.sh` | list files over the size limit |
+| `deadscan.py` | list or delete top-level items nothing references (fixed point over kernel/ and lib/); `--keep` for constants tools compare by prefix; prove the deletion with `disdiff.py` |
 
 Callers: workers doing `r13xx` splits (see skill `orientos-split-library-wrap`). Gates to rerun after a split: `layers`, `english`, and every gate that greps a split file by path.
