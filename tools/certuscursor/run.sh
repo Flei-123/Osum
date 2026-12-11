@@ -4,7 +4,7 @@
 #
 #   /root/jarvis/bin/heavy bash tools/certuscursor/run.sh
 #
-# Starts the real Certus on a page with a link, a text field and three CSS cursor blocks, moves the pointer over
+# Starts the real Certus on a page with a link, a text field and six CSS cursor blocks, moves the pointer over
 # them (tools/certuscursor/drive.txt) and demands the `wm: form=` serial lines of tools/certuscursor/check.py.
 # COUNTER-PROOF: the same run with the kernel word `noshapes` (arrow everywhere) must fail every region.
 set -uo pipefail

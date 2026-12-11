@@ -13,7 +13,7 @@
  *   wlin[A]: ptr button serial=121 button=272 state=1
  *   wlin[A]: paste=hello      selection=none     source send mime=... wrote=5     source cancelled
  *
- *   wlin <socket> <seconds> <name> [copy=TEXT] [paste] [badserial] [noseat] [sub] [proto] [cursor=N] [badcursor=N] [forms]
+ *   wlin <socket> <seconds> <name> [copy=TEXT] [paste] [badserial] [noseat] [sub] [proto] [cursor=N] [badcursor=N] [hidecursor] [forms]
  *
  *   copy=TEXT   at the FIRST key press: make a wl_data_source, offer text, set_selection(source, the serial of that key)
  *   badserial   at the first key press: set_selection with a serial that was never given (must be refused: `source cancelled`)
@@ -28,7 +28,8 @@
  *               the key 'x' releases the second keyboard + pointer (`seat2 released`)
  *   cursor=N    at every pointer enter: wp_cursor_shape_device_v1.set_shape(enter serial, N)
  *   badcursor=N at every button press: set_shape(serial + 1000, N) (a wrong serial: must change nothing)
- *   forms       call WIG_CURSOR for the forms 0..12 and print `forms: form=N r=R errno=E` (12 must be refused)
+ *   hidecursor  at the key z: wl_pointer.set_cursor(last enter serial, NULL surface) = hide the pointer
+ *   forms       call WIG_CURSOR for the forms 0..17 and print `forms: form=N r=R errno=E` (17 must be refused)
  *   noseat      do not bind the seat (counter-proof: such a client gets no input at all)
  */
 #ifndef _GNU_SOURCE
@@ -71,7 +72,9 @@ static struct wp_viewporter *vporter;
 static struct zxdg_decoration_manager_v1 *decoman;
 static struct wp_cursor_shape_manager_v1 *shapeman;
 static struct wp_cursor_shape_device_v1 *shapedev;
-static int cursor_shape, bad_cursor_shape, do_forms;
+static int cursor_shape, bad_cursor_shape, do_forms, hide_cursor;
+static uint32_t last_enter_serial;
+static struct wl_pointer *main_pointer;
 const struct wl_interface zwp_tablet_tool_v2_interface = { "zwp_tablet_tool_v2", 1, 0, NULL, 0, NULL };
 static int deco_mode = -1;
 static void deco_conf(void *d, struct zxdg_toplevel_decoration_v1 *t, uint32_t mode) { deco_mode = (int)mode; }
@@ -297,6 +300,10 @@ static void sysclip_get(const char *tag, int wait)
 static void kb_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint32_t key, uint32_t st)
 {
     say("key serial=%u key=%u state=%u", s, key, st);
+    if (st == 1 && key == 44 && hide_cursor && main_pointer) { /* z */
+        wl_pointer_set_cursor(main_pointer, last_enter_serial, NULL, 0, 0);
+        say("cursor: set_cursor serial=%u with no surface (hide)", last_enter_serial);
+    }
     if (st == 1 && key == 45 && kb_two) {
         wl_keyboard_release(kb_two);
         wl_pointer_release(ptr_two);
@@ -356,6 +363,7 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface
         wp_cursor_shape_device_v1_set_shape(shapedev, s, cursor_shape);
         say("cursor: set_shape serial=%u shape=%d", s, cursor_shape);
     }
+    last_enter_serial = s;
 }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *sf)
 {
@@ -437,6 +445,7 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
     if (caps & WL_SEAT_CAPABILITY_POINTER) {
         struct wl_pointer *pt = wl_seat_get_pointer(s);
         wl_pointer_add_listener(pt, &p_l, NULL);
+        main_pointer = pt;
         if (shapeman && !shapedev)
             shapedev = wp_cursor_shape_manager_v1_get_pointer(shapeman, pt);
     }
@@ -637,7 +646,7 @@ static void run_frame(struct wl_display *dpy)
 }
 
 #define WIG_CURSOR 1806
-#define FORM_COUNT 12
+#define FORM_COUNT 17
 static void run_forms(void)
 {
     long r;
@@ -682,6 +691,8 @@ int main(int argc, char **argv)
             do_forms = 1;
         } else if (!strncmp(argv[i], "cursor=", 7)) {
             cursor_shape = atoi(argv[i] + 7);
+        } else if (!strcmp(argv[i], "hidecursor")) {
+            hide_cursor = 1;
         } else if (!strncmp(argv[i], "badcursor=", 10)) {
             bad_cursor_shape = atoi(argv[i] + 10);
         } else if (!strcmp(argv[i], "noseat")) {

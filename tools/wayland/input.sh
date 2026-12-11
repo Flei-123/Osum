@@ -97,7 +97,7 @@ sleep 2
 idle 5000 wayd-alone
 wlin /tmp/wayland-0 900 C badserial sub proto frame forms &
 sleep 5
-wlin /tmp/wayland-0 900 A copy=hello-from-A seat2 cursor=9 badcursor=29 &
+wlin /tmp/wayland-0 900 A copy=hello-from-A seat2 cursor=9 badcursor=29 hidecursor &
 sleep 5
 wlin /tmp/wayland-0 900 B paste &
 sleep 5
@@ -209,10 +209,10 @@ echo "== 2c. sub-surfaces (wl_subcompositor): C made two children of its window 
 has "$(L C | grep -a 'sub:')" "sub: up" "wlin[C]: wl_subcompositor bound, two get_subsurface + commits + roundtrip -- no protocol error"
 hasnot "$(L C)" "protocol error" "wlin[C]: no protocol error from the server"
 FORMS=$(L C | grep -a 'forms: form=')
-for f in 0 1 2 3 4 5 6 7 8 9 10 11; do
-    has "$FORMS" "forms: form=$f r=0 errno=0" "WIG_CURSOR accepts the form $f (COPY 10 and MOVE 11 included)"
+for f in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    has "$FORMS" "forms: form=$f r=0 errno=0" "WIG_CURSOR accepts the form $f (COPY 10, MOVE 11 and the glyphs up to NONE 16 included)"
 done
-has "$FORMS" "forms: form=12 r=-1 errno=22" "WIG_CURSOR refuses the form 12 with EINVAL"
+has "$FORMS" "forms: form=17 r=-1 errno=22" "WIG_CURSOR refuses the form 17 with EINVAL"
 has "$(L C | grep -a 'frame: before-commit')" "before-commit done=0" "wlin[C]: a wl_surface.frame request is NOT answered before the surface commits"
 has "$(L C | grep -a 'frame: after-commit')" "after-commit done=1" "wlin[C]: the frame callback arrives after the commit"
 FL=$(L C | grep -a 'frame: loop' | head -1)
@@ -307,6 +307,13 @@ has "$sa" "ptr2 enter" "... and wl_pointer.enter"
 has "$sa" "ptr2 button button=272 state=1" "... and the button press"
 has "$sa" "ptr2 frame" "... and wl_pointer.frame"
 hasnot "$sb" "ptr button" "COUNTER-PROOF: B (the click was not on it) got no button, though the pointer passed over it on its way"
+# set_cursor without a surface hides the pointer over A's window
+WMH=$(clean | grep -ac 'wm: form=')
+mark
+keys z
+sleep 1
+has "$(since A ${M[A]})" "cursor: set_cursor serial=" "A: wl_pointer.set_cursor(enter serial, no surface) sent (key z)"
+has "$(wmforms $WMH)" "wm: form=16 " "window server: set_cursor without a surface hid the pointer (F_NONE)"
 # a key now goes to A
 mark
 keys b

@@ -13,6 +13,9 @@ REGIONS = [
     ("css cursor:wait", 8, (10, 290, 390, 402)),
     ("css cursor:not-allowed", 9, (10, 410, 390, 522)),
     ("css cursor:ew-resize", 3, (10, 530, 390, 642)),
+    ("css cursor:crosshair", 12, (630, 110, 900, 210)),
+    ("css cursor:grab", 13, (630, 230, 900, 330)),
+    ("css cursor:help", 15, (630, 350, 900, 450)),
     ("address bar", 1, (140, 64, 900, 88)),
     ("toolbar button", 2, (12, 64, 36, 88)),
 ]

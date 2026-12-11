@@ -3,10 +3,14 @@
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cursor_glyphs_extra as extra
+
 G = 24.0
 
 NAMES = ["pfeil", "text", "hand", "breite", "hoehe",
-         "diag1", "diag2", "kreuz", "warten", "verboten", "kopie", "ziel"]
+         "diag1", "diag2", "kreuz", "warten", "verboten", "kopie", "ziel",
+         "crosshair", "grab", "grabbing", "help", "none"]
 
 
 def _rot(pts, grad, cx=12.0, cy=12.0):
@@ -96,6 +100,11 @@ FORMEN = [
     ("verboten", (12.0, 12.0), VERBOTEN),
     ("kopie", (12.0, 12.0), KOPIE),
     ("ziel", (12.0, 12.0), TARGET),
+    ("crosshair", (12.0, 12.0), extra.CROSSHAIR),
+    ("grab", (12.0, 12.0), extra.GRAB),
+    ("grabbing", (12.0, 12.0), extra.GRABBING),
+    ("help", (2.0, 2.0), extra.HELP),
+    ("none", (0.0, 0.0), []),   # no corners: the pointer is invisible
 ]
 
 
@@ -216,6 +225,8 @@ def build(target):
 def main():
     bad = 0
     for (name, hot, pts) in FORMEN:
+        if not pts:
+            continue
         error, area = check(name, hot, pts)
         print("== %s: %d Ecken, Flaeche %.1f Einheiten, Griff %.1f,%.1f"
               % (name, len(pts), area, hot[0], hot[1]))
