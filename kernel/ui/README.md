@@ -4,7 +4,7 @@ Kernel-side window manager and GUI services. Direction: nothing of this stays in
 table and the input routing (decision of 07.10.2026, `docs/COMPOSITOR.md` section 8). The ring-3 compositor is
 `kernel/user/wmd*.fi`; it observes and presents today, the kernel still composes every frame.
 
-Measured on 11.12.2026 after stage 1b: 77 files, 33798 lines (33715 in the kernel image, i.e. without the
+Measured on 11.12.2026 after stage 1b: 78 files, 33848 lines (33765 in the kernel image, i.e. without the
 `--gui off` and no-boot-test stubs and the generated `wm/wmrole.fi`), 933 KiB of the 8355 KiB kernel `.text`
 (symbols of the kernel/ui modules summed from `nm -n` on the dev kernel; before stage 1: 952 KiB of 8372). The
 `.text` column below was measured before stage 1. Ratchets: `kernel_image_ui_lines`
