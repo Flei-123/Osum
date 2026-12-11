@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback spin; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor fallback spin psr; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -103,6 +103,7 @@ run_oracle rcsrun tools/intelgpu/rcsrun.fi 76
 run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
+run_oracle surface tools/intelgpu/surface.fi 34
 run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
@@ -510,6 +511,22 @@ mutate g12_rotate      scanout      's/ROTATE_MASK | //'
 mutate g12_format      scanout      's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 4/'
 mutate g12_proven      nativepolicy 's/PROVEN_COUNT: u64 = 0/PROVEN_COUNT: u64 = 1/'
 mutate g12_engines     nativepolicy 's/return ids.uses_gen9_engines(gen)/return true/'
+ORACLE=tools/intelgpu/surface.fi
+mutate sf_format   scanout  's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 9/'
+mutate sf_media    scanout  's/MEDIA_DECOMPRESSION_GEN12: u64 = 0x10/MEDIA_DECOMPRESSION_GEN12: u64 = 0x20/'
+mutate sf_conf     dispmap  's/PIPECONF_BASE: u64 = regs.PIPECONF_A/PIPECONF_BASE: u64 = regs.PIPECONF_B/'
+mutate sf_trans    dispmap  's/    return regs.TRANS_A + g_pipe \* PIPE_STRIDE$/    return regs.TRANS_B + g_pipe * PIPE_STRIDE/'
+mutate sf_pipesrc  dispmap  's/PIPESRC_OFFSET: u64 = 0x1c/PIPESRC_OFFSET: u64 = 0x18/'
+mutate sf_ddb_end  hwcursor 's/DDB_END_SHIFT: u64 = 16/DDB_END_SHIFT: u64 = 15/'
+mutate sf_ddb_zero hwcursor 's/    if end == 0 || end < start {/    if end < start {/'
+mutate sf_frames   vblank   's/FRMCOUNT_A: u64 = 0x70040/FRMCOUNT_A: u64 = 0x70044/'
+mutate sf_psr_off  psr      's/PSR1_CTL_OFFSET: u64 = 0x800/PSR1_CTL_OFFSET: u64 = 0x804/'
+mutate sf_psr2_off psr      's/PSR2_CTL_OFFSET: u64 = 0x900/PSR2_CTL_OFFSET: u64 = 0x904/'
+mutate sf_psr_gen9 psr      's/    if dispmap.gen9_layout() || !dispmap.active() {/    if !dispmap.active() {/'
+mutate sf_psr_dead psr      's/    return v != regs.MMIO_DEAD \&\& (v \& bits.ENABLE) != 0/    return (v \& bits.ENABLE) != 0/'
+mutate sf_psr_only1 psr     's/ || reg_on(rd(ctl2_reg()))//'
+mutate sf_aux_size bits     's/AUX_SIZE_SHIFT: u64 = 0x14/AUX_SIZE_SHIFT: u64 = 0x13/'
+mutate sf_aux_busy bits     's/AUX_BUSY: u64 = 0x80000000/AUX_BUSY: u64 = 0x40000000/'
 ORACLE=tools/intelgpu/cursor_fallback.fi
 mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
 mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'

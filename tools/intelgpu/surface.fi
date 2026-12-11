@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Real Surface Laptop 4 firmware state (Tiger Lake 8086:9a49, 2496x1664 eDP panel), read-only with
+// /bin/regdump on 11.12.2026 (kernel build 6db3c4d9, no intelgpu word). It feeds the Gen11+ display map,
+// scanout check, snapshot, hardware-cursor guard and frame counter with the values the firmware really
+// leaves behind; the gen12.fi oracle only has synthetic values.
+import std.io
+import gpu.intel.dispmap
+import gpu.intel.scanout
+import gpu.intel.snap
+import gpu.intel.hwcursor
+import gpu.intel.vblank
+import gpu.intel.psr
+import gpu.intel.aux
+
+const ENABLE: u64 = 0x80000000
+const SURFACE_PLANE_CTL: u64 = 0x84000008
+const SURFACE_PLANE1_DDB: u64 = 0x02a90000
+const SURFACE_FRAME_COUNT: u64 = 0x0007e90d
+const PSR1_CTL: u64 = 0x60800
+const PSR2_CTL: u64 = 0x60900
+const GEN9_PSR1_CTL: u64 = 0x6f800
+const AUX_CTL: u64 = 0x64010
+const AUX_DATA0: u64 = 0x64014
+const AUX_SEND_BUSY: u64 = 0x80000000
+const SURFACE_DPCD_HEADER: u64 = 0x9000000f
+const SURFACE_AUX_REPLY_CTL: u64 = 0x6d10023f
+const DPCD_BYTES: u64 = 16
+
+static mut regs: [u32; 64] = [0 as u32; 64]
+static mut reg_off: [u64; 64] = [0; 64]
+static mut reg_count: u64 = 0
+static mut aux_sends: u64 = 0
+static mut aux_wrong_header: u64 = 0
+static mut dpcd: [u8; 16] = [0 as u8; 16]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn reg_set(off: u64, v: u64) {
+    reg_off[reg_count as usize] = off
+    regs[reg_count as usize] = v as u32
+    reg_count = reg_count + 1
+}
+
+fn reg_put(off: u64, v: u64) {
+    var i: u64 = 0
+    while i < reg_count {
+        if reg_off[i as usize] == off {
+            regs[i as usize] = v as u32
+            return
+        }
+        i = i + 1
+    }
+    reg_set(off, v)
+}
+
+fn model_rd(off: u64) -> u64 {
+    var i: u64 = 0
+    while i < reg_count {
+        if reg_off[i as usize] == off {
+            return regs[i as usize] as u64
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// A real DPCD read: the driver sends header 0x9000000f with ctl 0xfe40023f; the Surface answered with ctl
+// 0x6d10023f (done, 17 bytes) and these data words.
+fn model_wr(off: u64, v: u64) -> u64 {
+    if off == AUX_CTL && (v & AUX_SEND_BUSY) != 0 {
+        aux_sends = aux_sends + 1
+        if model_rd(AUX_DATA0) != SURFACE_DPCD_HEADER {
+            aux_wrong_header = aux_wrong_header + 1
+        }
+        reg_put(AUX_CTL, SURFACE_AUX_REPLY_CTL)
+        reg_put(AUX_DATA0, 0x001414c2)
+        reg_put(AUX_DATA0 + 4, 0x41001001)
+        reg_put(AUX_DATA0 + 8, 0xc0020000)
+        reg_put(AUX_DATA0 + 12, 0x001f0b80)
+        reg_put(AUX_DATA0 + 16, 0x0)
+        return 0
+    }
+    reg_put(off, v)
+    return 0
+}
+
+fn model_us(n: u64) -> u64 {
+    return n
+}
+
+fn load_surface_image() {
+    reg_count = 0
+    reg_set(0x70008, 0xc0000024)
+    reg_set(0x6001c, 0x09bf067f)
+    reg_set(0x60000, 0x0a5f09bf)
+    reg_set(0x60004, 0x0a5f09bf)
+    reg_set(0x60008, 0x0a0f09ef)
+    reg_set(0x6000c, 0x06af067f)
+    reg_set(0x60010, 0x06af067f)
+    reg_set(0x60014, 0x068c0682)
+    reg_set(0x60030, 0x7e7938e3)
+    reg_set(0x60034, 0x00800000)
+    reg_set(0x60040, 0x00050d09)
+    reg_set(0x60044, 0x00080000)
+    reg_set(0x60400, 0x8a000102)
+    reg_set(0x64000, 0x80000003)
+    reg_set(0x64010, 0x0c30023f)
+    reg_set(0x70040, SURFACE_FRAME_COUNT)
+    reg_set(0x70080, 0x0)
+    reg_set(0x70084, 0x0)
+    reg_set(0x70088, 0x0)
+    reg_set(0x7017c, 0x0)
+    reg_set(0x70180, SURFACE_PLANE_CTL)
+    reg_set(0x70188, 0x0000009c)
+    reg_set(0x70190, 0x067f09bf)
+    reg_set(0x7019c, 0x0)
+    reg_set(0x701ac, 0x0)
+    reg_set(0x7027c, SURFACE_PLANE1_DDB)
+    reg_set(PSR1_CTL, 0x00100001)
+    reg_set(PSR2_CTL, 0x00004811)
+}
+
+fn test_map() {
+    load_surface_image()
+    chk("Surface: the firmware lights exactly pipe A", dispmap.find_active_pipe(model_rd) == 0)
+    dispmap.select_pipe(0)
+    chk("Surface: transcoder A timing base and TRANSCONF", dispmap.trans_base() == 0x60000 && dispmap.transconf() == 0x70008)
+    chk("Surface: DDI function and plane surface registers", dispmap.ddi_func() == 0x60400 && dispmap.plane_surf() == 0x7019c)
+    chk("Surface: cursor DDB register is CUR_BUF_CFG_A", dispmap.cur_buf_cfg() == 0x7017c)
+    chk("Surface: no eDP transcoder map", !dispmap.gen9_layout())
+}
+
+fn test_scanout() {
+    chk("Surface plane control 0x84000008 is linear XRGB8888", scanout.linear_xrgb8888(SURFACE_PLANE_CTL, false))
+    chk("Surface plane control with X tiling is refused", !scanout.linear_xrgb8888(SURFACE_PLANE_CTL | 0x400, false))
+    chk("Surface plane control with media decompression is refused", !scanout.linear_xrgb8888(SURFACE_PLANE_CTL | 0x10, false))
+}
+
+fn test_snapshot() {
+    load_surface_image()
+    dispmap.select_pipe(0)
+    var s: snap.State = snap.state_new()
+    snap.snapshot(model_rd, &s)
+    chk("Surface: pipe source 2496x1664", s.pipesrc_w == 2496 && s.pipesrc_h == 1664)
+    chk("Surface: horizontal timing 2496/2544/2576/2656", s.mode.hactive == 2496 && s.mode.hsync_start == 2544
+        && s.mode.hsync_end == 2576 && s.mode.htotal == 2656)
+    chk("Surface: vertical timing 1664/1667/1677/1712", s.mode.vactive == 1664 && s.mode.vsync_start == 1667
+        && s.mode.vsync_end == 1677 && s.mode.vtotal == 1712)
+    chk("Surface: pixel clock is not decoded on Gen12", s.mode.pclk_khz == 0 && s.symbol_khz == 0)
+    chk("Surface: data TU 64", s.data_tu == 64)
+    chk("Surface: DDI function enabled, 8 bpc, 2 lanes", (s.ddi_func & ENABLE) != 0 && snap.bpc_of(s.ddi_func) == 8
+        && snap.lanes_of(s.ddi_func) == 2)
+    chk("Surface: pipe running", (s.transconf_edp & ENABLE) != 0)
+    chk("Surface: plane stride 9984 bytes = 2496 x 4", s.plane_stride * 64 == 9984)
+    chk("Surface: plane size equals the pipe", s.plane_size == 0x067f09bf && s.plane_surf == 0)
+}
+
+fn test_cursor() {
+    chk("Surface: the firmware gave the cursor no DDB blocks", hwcursor.ddb_blocks(0) == 0)
+    chk("Surface: plane 1 holds blocks 0..681", hwcursor.ddb_blocks(SURFACE_PLANE1_DDB) == 682)
+    dispmap.select_pipe(0)
+    chk("Surface: the cursor is off and unprogrammed", model_rd(dispmap.cur_ctl()) == 0 && model_rd(dispmap.cur_base()) == 0)
+}
+
+fn test_psr() {
+    load_surface_image()
+    dispmap.select_pipe(0)
+    chk("Surface: the firmware left PSR1 and PSR2 off", !psr.enabled(model_rd))
+    chk("PSR registers sit in the transcoder A block", psr.ctl_reg() == PSR1_CTL && psr.ctl2_reg() == PSR2_CTL)
+    reg_put(PSR1_CTL, 0x80100001)
+    chk("PSR1 enabled is detected", psr.enabled(model_rd))
+    load_surface_image()
+    reg_put(PSR2_CTL, 0x80004811)
+    chk("PSR2 enabled is detected", psr.enabled(model_rd))
+    load_surface_image()
+    reg_put(PSR1_CTL, 0xffffffff)
+    reg_put(PSR2_CTL, 0xffffffff)
+    chk("a dead BAR is not read as PSR enabled", !psr.enabled(model_rd))
+    reg_put(PSR1_CTL, 0x80100001)
+    reg_put(GEN9_PSR1_CTL, 0x80100001)
+    dispmap.select_gen9()
+    chk("gen 9 is not checked", !psr.enabled(model_rd))
+    dispmap.select_pipe(dispmap.PIPE_NONE)
+    chk("no active pipe is not checked", !psr.enabled(model_rd))
+}
+
+fn test_aux() {
+    load_surface_image()
+    aux_sends = 0
+    aux_wrong_header = 0
+    let r: u64 = aux.native_read(model_rd, model_wr, model_us, 0, (&dpcd[0]) as u64, DPCD_BYTES)
+    chk("Surface AUX: the DPCD read completes", r == aux.E_OK)
+    chk("Surface AUX: one send with the 0x9000000f header", aux_sends == 1 && aux_wrong_header == 0)
+    chk("Surface DPCD: revision 1.4, max rate 5.4 Gb/s", dpcd[0] == 0x14 && dpcd[1] == 0x14)
+    chk("Surface DPCD: 2 lanes with enhanced framing", (dpcd[2] & 0x1f) == 2 && (dpcd[2] & 0x40) != 0)
+    chk("Surface DPCD: last byte of the 16-byte read arrived", dpcd[15] == 0x00 && dpcd[14] == 0x80 && dpcd[12] == 0x1f)
+}
+
+fn test_vblank() {
+    chk("Surface: pipe A frame counter", vblank.frame_count(model_rd, 0) == SURFACE_FRAME_COUNT)
+    chk("Surface: 13 frames elapsed since 518400", vblank.elapsed_frames(model_rd, 0, 518400) == 13)
+}
+
+fn main() -> i32 {
+    test_map()
+    test_scanout()
+    test_snapshot()
+    test_cursor()
+    test_psr()
+    test_aux()
+    test_vblank()
+    return 0
+}
