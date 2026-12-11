@@ -8,6 +8,7 @@ Static host binaries (`ld -static -nostdlib`, raw syscalls) that run the linuxkp
 | `heap_harness.c`, `wifi_heap_stub.c` | page-run heap, size-class stub heap used by the wifi harnesses | `build_heap` in `wifibuild.sh` | `lkpi80211` |
 | `wifi_harness.c` | mac80211 object layer, op dispatch, upcalls, skb pool against a fake driver | `build_wifi` | `lkpi80211` |
 | `wifi_rt_harness.c` | shim runtime: dma, pages, work, timers, napi, time, firmware | `build_wifi_rt` | `lkpi80211` |
+| `hostrt.h` | shared freestanding runtime (raw syscalls, counting `kzalloc`, `check()`, `_start`) of the DRM host tests | included by `../gembridge/hosttest.c`, `../drmlib/hosttest/libtest.c` | `gembridge`, `drmlib` |
 | `wifi_rtw_sizes_harness.c`, `rtw89_sizes.c` | allocation sizes the pinned rtw89 driver asks of the shim (private area, vif/sta/txq/chanctx data, RX ring skbs) | `build_wifi_rtw_sizes` | `tools/lkpi80211/rtw89.sh` |
 
 `rtw89_sizes.c` is only compiled (against the pinned driver tree, never linked); the gate reads its symbol sizes with `nm -S` and passes them to the sizes harness as `-D` defines, so a bumped tree pin changes the numbers without touching the test.
