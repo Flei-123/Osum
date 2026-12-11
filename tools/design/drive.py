@@ -561,6 +561,17 @@ class Fahrer:
                 return None
             y0, hh = int(m.group(1)), int(m.group(2))
             return (int(g.group(1)) + 8, y0, int(g.group(3)) - 16, hh)
+        if name in ("qsbat", "qsmute") or name.startswith("qspw"):
+            if name.startswith("qspw"):
+                pat = r"qs: pwrow n=%d +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % int(name[4:])
+            else:
+                pat = r"qs: %sbtn +x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % name[2:]
+            m = last_2(pat)
+            g = last_2(r"qs: geo x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
+            if m is None or g is None:
+                return None
+            return (int(g.group(1)) + int(m.group(1)), int(g.group(2)) + int(m.group(2)),
+                    int(m.group(3)), int(m.group(4)))
         if name == "hellspur":
             m = last_2(r"qs: bright trace from=(\d+) bis=(\d+) ym=(\d+)")
             if m is None:

@@ -168,5 +168,10 @@ for sc in $SCALES; do
         fi
     done
 done
+# the Windows 11 look (pixel checks + counter-proof), its own three boots
+echo "== look"
+look=$(bash tools/qsfui/look.sh 2>&1); printf '%s\n' "$look"
+lp=$(printf '%s\n' "$look" | grep -c '^  OK'); lf=$(printf '%s\n' "$look" | grep -c '^  FAIL')
+pass=$((pass+lp)); fail=$((fail+lf))
 echo; echo "QSFUI: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
