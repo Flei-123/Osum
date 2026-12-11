@@ -690,6 +690,17 @@ cp -f "$OUT/basis.img" "$OUT/ziel.img"
 rc=$(lauf kan10e "echo keepme > /tmp/keep.txt;ota fetch nosuch-9.opk /tmp/keep.txt;cat /tmp/keep.txt;exit")
 hat "$OUT/kan10e.txt" "keepme" "(f3) a 404 does not overwrite the target file"
 
+# (f4) Store files are flat under source= whatever the channel is: `ota fetch` must not add /test/ or /stable/
+for kch in test stable; do
+    cp -f "$OUT/basis.img" "$OUT/ziel.img"
+    : > "$OUT/srv.log"
+    rc=$(lauf "kan10f$kch" "ota set kanal $kch;ota fetch LISTING /tmp/fetched.txt;ls /tmp/fetched.txt;exit")
+    hat "$OUT/kan10f$kch.txt" "/tmp/fetched.txt" "(f4) channel=$kch: ota fetch writes the file"
+    grep -qaE "^200 LISTING " "$OUT/srv.log" \
+        && ok "(f4) channel=$kch: the server saw flat /LISTING" \
+        || bad "(f4) channel=$kch: no flat /LISTING request in the server log"
+done
+
 cp -f "$OUT/basis.img" "$OUT/ziel.img"
 rc=$(lauf kan11 "ota apply;exit")
 hat "$OUT/kan11.txt" "ota: READY FOR RESTART" "(g) Ausgangslage: Fassung 2 steht in Erprobung"

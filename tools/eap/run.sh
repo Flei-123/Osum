@@ -47,6 +47,12 @@ vectors() {
     done
     t "$($o chap User "$(printf 'bad\xff')" $AUTH $PEER)" FAIL "malformed UTF-8 password is refused"
     t "$($o chap User clientPass ${AUTH:0:30} $PEER)" FAIL "short challenge is refused"
+    t "$($o eapbuild 0 0101000501)" 020000050101000501 "EAPOL EAP-Packet frame = version 2, type 0, length, body"
+    t "$($o eapbuild 1 00)" 0201000100 "EAPOL-Start frame"
+    t "$($o eapparse 02000001ff x)" "0 1" "EAPOL parse: EAP-Packet with 1 body octet"
+    t "$($o eapparse 02000001ffaabb x)" "0 1" "EAPOL parse: trailing padding ignored"
+    t "$($o eapparse 02000002ff x)" FAIL "EAPOL parse: body longer than the frame is refused"
+    t "$($o eapparse 0201 x)" FAIL "EAPOL parse: header shorter than 4 octets is refused"
     r=$(python3 -I tools/eap/msg_check.py "$o" | tee "$o.msg" | tail -1)
     [ -n "${VERBOSE:-}" ] && grep '^  FAIL' "$o.msg" >&2
     [[ $r =~ pass=([0-9]+)\ fail=([0-9]+) ]] && { p=$((p+BASH_REMATCH[1])); f=$((f+BASH_REMATCH[2])); } || f=$((f+1))
@@ -76,6 +82,8 @@ mutate magic eap/mschapv2.fi 's/Magic server to client signing constant/Magic se
 mutate msk_order eap/mschapv2.fi 's/asymmetric_start_key(master16, out32 + 16, false, false)/asymmetric_start_key(master16, out32 + 16, true, false)/'
 mutate utf16 eap/mschapv2.fi 's/rt.st8(out, \*at + 1, ((unit >> 8) \& 255) as u8)/rt.st8(out, *at + 1, 0 as u8)/'
 mutate eaplen eap/packet.fi 's/if len < HEADER_LEN || len > n { return false }/if len < HEADER_LEN { return false }/'
+mutate eapollen eap/eapol.fi 's/if blen > n - HEADER_LEN { return false }/if false { return false }/'
+mutate eapolver eap/eapol.fi 's/^const EAPOL_VERSION: u64 = 2/const EAPOL_VERSION: u64 = 1/'
 mutate valuesize eap/mschapv2msg.fi 's/if octets.ld8(p, 4) != CHALLENGE_LEN as u64 { return false }//'
 mutate earlyok eap/mschapv2msg.fi 's/    return diff == 0/    return (diff \& 255) == 0 || i > 0/'
 mutate respvalue eap/mschapv2msg.fi 's/octets.st8(out, 4, RESPONSE_VALUE_LEN as u64)/octets.st8(out, 4, 48)/'

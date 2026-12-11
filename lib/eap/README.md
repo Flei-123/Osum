@@ -17,10 +17,16 @@ Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCH
   Nak to the configured method, TLS 1.2 over `lib/tls/memio.fi`, MSK = TLS PRF "client EAP
   encryption" (PEAP) / "ttls keying material" (TTLS), PMK = MSK[0..32]. EAP-Success counts only after
   a finished tunnel. Server certificate: CA store + name, or "do not validate" (verdict recorded).
-- Not here yet: EAPOL type-0 dispatch in `lib/wlan/link.fi` (PMK into the 4-way handshake), the
-  connect dialog (fUi), credential storage (vaultd), TLS 1.3 EAP (RFC 9427).
+- `eapol.fi` — EAPOL header (version 2; types EAP-Packet / Start / Logoff / Key): `build`, length-checked `parse`.
+- Joined to the radio by `lib/wlan/join_eap.fi`: after association the join loop feeds every EAPOL type-0
+  frame to a hook (`join_eap_set`), sends its answer back as EAPOL, and takes the PMK from the hook on
+  EAP-Success; then the normal 4-way handshake runs with AKM 1 (802.1X). `wlan.conf` knows the profile line
+  `eap <method>` (no passphrase, no PBKDF2).
+- Not here yet: the hook implementation. The kernel profile has no TLS/`std.rt`, so the supplicant has to run
+  as a user-space process (`peer.fi`) behind a kernel mailbox; then the connect dialog (fUi), credential
+  storage (vaultd), TLS 1.3 EAP (RFC 9427).
 
-Callers: none yet (scan classification `beacon.SELF_ENTERPRISE` blocks PSK attempts meanwhile).
+Callers: `lib/wlan/join_eap.fi` (hook not wired yet; enterprise scans stay refused until it is set).
 Gate: `tools/eap/run.sh` (gate `eap`, host-only, ~35 s; model `tools/eap/msg_check.py`, MD4 reference
 `tools/eap/nthash_ref.py`; `tools/eap/peer_gate.sh` runs the peer against hostapd's EAP server through
 `tools/eap/radius_relay.py` and compares the MSK with the MS-MPPE keys hostapd hands to the AP).

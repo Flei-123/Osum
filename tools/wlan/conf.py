@@ -40,6 +40,9 @@ def parse_all():
         "ssid_long33": conf_text(ssid=b"s" * 33),
         "ssid_empty": b"ssid \npsk einpasswort123\n",
         "psk_empty": b"ssid OsumNetz\npsk \n",
+        "eap_profile": b"ssid HTLinn\neap peap\nuser anna\npass geheim123\n",
+        "eap_no_ssid": b"eap peap\nuser anna\n",
+        "eap_bare_word": b"ssid HTLinn\neap\n",
     }
     names = list(cases)
     out = J.run(["conf " + J.hx(cases[n]) for n in names for _ in (0,)])
@@ -87,6 +90,13 @@ def check_parse():
     for n, rc in want.items():
         a, b = res[n]
         ok(int(field(a, "rc")) == rc and field(a, "pmk") == "-", "reject %s: rc %d, no PMK computed" % (n, rc))
+    a, b = res["eap_profile"]
+    ok(field(a, "rc") == "0" and field(a, "eap") == "1" and field(a, "psklen") == "0" and field(a, "pmk") == "-",
+       "parse eap_profile: accepted without a passphrase, marked EAP, no PBKDF2 PMK")
+    ok(int(field(res["eap_no_ssid"][0], "rc")) == -301, "reject eap_no_ssid: an EAP profile still needs the network name")
+    ok(int(field(res["eap_bare_word"][0], "rc")) == -302 and field(res["eap_bare_word"][0], "eap") == "0",
+       "parse eap_bare_word: a line without a method is not an EAP profile")
+    ok(all(field(res[n][0], "eap") == "0" for n in good_names), "parse: PSK profiles are never marked EAP")
 
 
 def auto_line(conf, **kw):
