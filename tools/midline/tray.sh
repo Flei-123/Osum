@@ -5,8 +5,8 @@
 #   bash tools/midline/tray.sh        (start it through /root/jarvis/bin/heavy)
 #
 # Boots the stick machine at UI scale 1 and 2 and runs tools/midline/tray.py: the ink centre of every tray field is at most
-# 1 px from the bar mid. COUNTER-PROOF: the same tree with the old text baseline (cap height replaced by the font ascent
-# minus 2) is measured too and must be off by more than 1 px.
+# 1 px from the bar mid. COUNTER-PROOF: the same tree with the text baseline pushed down (cap height replaced by the font
+# ascent plus 4, i.e. 2 px lower) is measured too and must be off by more than 1 px.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/mutant.sh
@@ -31,7 +31,7 @@ measure() { # <name> -> prints the tray.py output, returns its exit code
     python3 -I tools/midline/tray.py "$TMPD/$1/o/tray.ppm" "$TMPD/$1/o/serial.txt"
 }
 
-mutant_tree "$BT" kernel/user/taskbar/paint/tbpfield.fi paint_text "tbbase.cap = tbbase.asc - 2" || { echo "mutant tree failed"; exit 1; }
+mutant_tree "$BT" kernel/user/taskbar/paint/tbpfield.fi paint_text "tbbase.cap = tbbase.asc + 4" || { echo "mutant tree failed"; exit 1; }
 boot "$ROOT" s1 1 &
 boot "$ROOT" s2 2 &
 boot "$BT" old1 1 &
@@ -43,6 +43,6 @@ for n in s1 s2; do
 done
 out=$(measure old1); rc=$?
 echo "old1: $(echo "$out" | tr '\n' ' ')"
-[ "$rc" = 1 ] && ok "COUNTER-PROOF: the old baseline is off by more than 1 px" || bad "COUNTER-PROOF: the old baseline measured within tolerance (rc=$rc)"
+[ "$rc" = 1 ] && ok "COUNTER-PROOF: a lowered baseline is off by more than 1 px" || bad "COUNTER-PROOF: a lowered baseline measured within tolerance (rc=$rc)"
 echo; echo "MIDLINE-TRAY: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

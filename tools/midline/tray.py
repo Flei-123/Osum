@@ -4,13 +4,14 @@
 
 usage: tray.py <shot.ppm> <serial.txt> [tolerance_px]
 Reads `taskbar: geom` (bar rectangle) and the `taskbar: field <name> x= y= w= h=` lines, takes the pixels of each
-field rectangle that differ from the field's median colour as ink, and prints `name centre_offset` (ink mid minus bar
+field rectangle that differ from the field's median colour as ink (coloured pixels such as the notification badge are skipped), and prints `name centre_offset` (ink mid minus bar
 mid, in px). Exit 1 when one element is further off than the tolerance (default 1 px).
 """
 import re
 import sys
 
 INK_DISTANCE = 90  # sum of channel differences from the median colour that counts as ink
+BADGE_CHROMA = 40  # coloured pixels (the clock's notification badge) are no text ink: max-min channel above this is skipped
 
 
 def load(path):
@@ -26,11 +27,16 @@ def load(path):
     return fields[0], data[at + 1:]
 
 
+def is_ink(pixel, median):
+    if max(pixel) - min(pixel) > BADGE_CHROMA:
+        return False
+    return sum(abs(a - b) for a, b in zip(pixel, median)) > INK_DISTANCE
+
+
 def ink_rows(width, pix, x, y, w, h):
     px = [tuple(pix[((y + j) * width + x + i) * 3:((y + j) * width + x + i) * 3 + 3]) for j in range(h) for i in range(w)]
     median = tuple(sorted(c[k] for c in px)[len(px) // 2] for k in range(3))
-    rows = [j for j in range(h)
-            if any(sum(abs(a - b) for a, b in zip(px[j * w + i], median)) > INK_DISTANCE for i in range(w))]
+    rows = [j for j in range(h) if any(is_ink(px[j * w + i], median) for i in range(w))]
     return rows
 
 
@@ -62,4 +68,5 @@ def main():
     sys.exit(0 if worst <= tol and seen else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
