@@ -5,13 +5,14 @@
 # unregistered their lkwifi table, so the wlan task kept calling function pointers into the freed module.
 # The package under test is the fake radio with its unregister call removed (like those two); only the kernel-side
 # release in drvstore keeps the stack out of the freed code. Counter-proof: the same package on a kernel built
-# without the fix (LKPI_UNLOAD_OLD_KERNEL, else built from the parent of the last commit that touched lkwifi.fi).
+# without the fix (LKPI_UNLOAD_OLD_KERNEL, else built from the parent of the commit that added lkwifi.drop_table).
 # Second scenario (regression 11.12.2026, lkwifi 32-slot limit): ten unload/load cycles of the good package. Every radio
 # registration takes 11 cells of the kernel's C-entry-point table; before the owner-tagged table (lib/ccells.fi) they were
 # never given back, so the third registration failed. Counter-proof: the kernel built from the parent of the commit that added
 # lib/ccells.fi (it has the unload fix, so it does not crash, it just runs out of cells).
 # Env: LKPI_UNLOAD_NEW_KERNEL (skip the kernel build), LKPI_UNLOAD_OLD_KERNEL (before the unload fix),
-# LKPI_UNLOAD_CELLS_KERNEL (before the cell release), LKPI_UNLOAD_OUT (keep the serial logs).
+# LKPI_UNLOAD_CELLS_KERNEL (before the cell release),
+# LKPI_UNLOAD_OUT (keep the serial logs and the kernel images k-*.img, which can be passed back in to skip the builds).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 export FIRNLIB="${FIRNLIB:-$(pwd)/lib}"
@@ -20,7 +21,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 hasnot() { grep -qaF -- "$2" "$1" && bad "$3 -- '$2' is there" || ok "$3"; }
-keep() { [ -n "${LKPI_UNLOAD_OUT:-}" ] && mkdir -p "$LKPI_UNLOAD_OUT" && cp "$D"/*.klar "$LKPI_UNLOAD_OUT"/ 2>/dev/null; return 0; }
+keep() { [ -n "${LKPI_UNLOAD_OUT:-}" ] && mkdir -p "$LKPI_UNLOAD_OUT" && cp "$D"/*.klar "$D"/k-*.img "$LKPI_UNLOAD_OUT"/ 2>/dev/null; return 0; }
 fin() { keep; echo "LKPI-UNLOAD: $pass passed, $fail failed"; [ "$fail" -eq 0 ]; exit $?; }
 command -v qemu-system-x86_64 >/dev/null || { echo "LKPI-UNLOAD: skipped, no qemu"; exit 0; }
 . tools/lib/tmpdir.sh
@@ -94,6 +95,9 @@ CYCLES=10
         echo "echo ==CYCLE $c=="
         echo 'drvctl unload lkpi-wififake'
         echo 'sleep 3'
+        # A process that stays pins frames, so the module reloads at a new address; at the same address the cells
+        # of the previous load would be found again and hide the leak.
+        echo '/bin/sh -c "sleep 900 &"'
         echo 'drvctl load lkpi-wififake'
         echo 'sleep 12'
     done
@@ -136,10 +140,12 @@ for v in fix fixgood; do
     awk '/==AFTER==/{f=1} /==END==/{f=0} f' "$D/$v.klar" > "$D/$v.after"
     has "$D/$v.after" "driver=waiting" "$v: the stack let go of the unloaded driver"
 done
-# Counter-proof: without the fix the stack runs into the freed module (the trace names lkwifi.invoke).
+# Counter-proof: without the fix the stack runs into the freed module (the trace names the lkwifi call wrapper).
 has "$D/old.klar" "lkpi: wifi fake radio registered" "counter-proof: the old kernel bound the same package before the unload"
 has "$D/old.klar" "EXCEPTION" "counter-proof: the kernel without the fix takes an exception after the unload"
-has "$D/old.klar" "lkwifi.invoke" "counter-proof: the fault is the call through the table of the unloaded driver"
+# The kernel without the fix names the call `lkwifi.call<n>` (the wrapper before `invoke` existed).
+grep -qaE 'lkwifi\.(invoke|call[0-9])' "$D/old.klar" && ok "counter-proof: the fault is the call through the table of the unloaded driver" \
+    || bad "counter-proof: the trace does not name a call through the lkwifi table"
 
 # Ten unload/load cycles: the radio registers once at boot and once per cycle; each registration needs 11 table cells.
 registered() { grep -acF "lkpi: wifi fake radio registered" "$1"; }
