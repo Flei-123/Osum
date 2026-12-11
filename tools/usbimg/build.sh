@@ -169,6 +169,8 @@ sagen "kern        $(stat -c%s "$OUT/osum.mb") Oktette"
 
 #     bash tools/mkfsfi/mkfs.sh list <root.img>
 #
+PROGS_GIVEN=${PROGS:-}
+. tools/usbimg/stdapps.sh
 PROGS=${PROGS:-"desktop taskbar settings launcher explorer netview \
 taskmgr installer dualcli locate edit nedit trashbin sh echo ls cat ps uname date df mkdir rm cp mv \
 grep head tail wc find du chmod id whoami install opk mount umount sync \
@@ -195,6 +197,8 @@ fi
 if [ "$IMAGE_PROFILE" = public ]; then
     for dev_prog_ in $(devparts prog); do PROGS=" $PROGS "; PROGS=${PROGS// $dev_prog_ / }; done
 fi
+# Smaller test images pass their own PROGS: they get no default apps.
+[ -n "$PROGS_GIVEN" ] || PROGS="$PROGS $STANDARD_APPS"
 PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
