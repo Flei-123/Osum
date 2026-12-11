@@ -12,4 +12,5 @@
 #define PM_POST_SUSPEND 0x0004
 int register_pm_notifier(struct notifier_block *nb);
 int unregister_pm_notifier(struct notifier_block *nb);
+typedef int suspend_state_t;
 #endif

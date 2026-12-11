@@ -2,7 +2,6 @@
 #ifndef LKPI_LINUX_LIST_H
 #define LKPI_LINUX_LIST_H
 #include <linux/kernel.h>
-struct list_head { struct list_head *next, *prev; };
 #define LIST_HEAD_INIT(name) { &(name), &(name) }
 #define LIST_HEAD(name) struct list_head name = LIST_HEAD_INIT(name)
 static inline void INIT_LIST_HEAD(struct list_head *l) { l->next = l; l->prev = l; }
@@ -30,6 +29,7 @@ static inline void list_splice_tail_init(struct list_head *list, struct list_hea
 #define list_entry(ptr, type, member) container_of(ptr, type, member)
 #define list_first_entry(ptr, type, member) list_entry((ptr)->next, type, member)
 #define list_first_entry_or_null(ptr, type, member) (list_empty(ptr) ? NULL : list_first_entry(ptr, type, member))
+#include <linux/poison.h>
 #define list_next_entry(pos, member) list_entry((pos)->member.next, __typeof__(*(pos)), member)
 #define list_for_each_entry(pos, head, member) \
 	for (pos = list_first_entry(head, __typeof__(*pos), member); &pos->member != (head); pos = list_next_entry(pos, member))
@@ -53,6 +53,11 @@ static inline void list_splice_tail_init(struct list_head *list, struct list_hea
 	for (pos = list_next_entry(pos, member); !list_entry_is_head(pos, head, member); pos = list_next_entry(pos, member))
 #define list_for_each_entry_from(pos, head, member) \
 	for (; !list_entry_is_head(pos, head, member); pos = list_next_entry(pos, member))
+/* RCU read side without the barriers: the shim has no concurrent readers. The optional 4th argument is Linux's lockdep condition. */
+#define list_for_each_entry_rcu(pos, head, member, ...) list_for_each_entry(pos, head, member)
+#define list_safe_reset_next(pos, n, member) ((n) = list_next_entry(pos, member))
+#define list_for_each_entry_from_reverse(pos, head, member) \
+	for (; !list_entry_is_head(pos, head, member); pos = list_prev_entry(pos, member))
 #define list_for_each_entry_safe_from(pos, n, head, member) \
 	for (n = list_next_entry(pos, member); &pos->member != (head); pos = n, n = list_next_entry(n, member))
 static inline int list_is_first(const struct list_head *list, const struct list_head *head) { return list->prev == head; }
@@ -79,9 +84,6 @@ static inline void list_bulk_move_tail(struct list_head *head, struct list_head 
 }
 
 /* Hash-list: a singly linked chain whose nodes remember the pointer that points at them. */
-struct hlist_node;
-struct hlist_head { struct hlist_node *first; };
-struct hlist_node { struct hlist_node *next, **pprev; };
 #define HLIST_HEAD_INIT { .first = NULL }
 #define HLIST_HEAD(name) struct hlist_head name = HLIST_HEAD_INIT
 #define INIT_HLIST_HEAD(ptr) ((ptr)->first = NULL)
@@ -113,6 +115,13 @@ static inline void hlist_add_head(struct hlist_node *n, struct hlist_head *h)
 #define hlist_entry_safe(ptr, type, member) ({ __typeof__(ptr) ____ptr = (ptr); ____ptr ? hlist_entry(____ptr, type, member) : NULL; })
 #define hlist_for_each_entry(pos, head, member) \
 	for (pos = hlist_entry_safe((head)->first, __typeof__(*pos), member); pos; pos = hlist_entry_safe((pos)->member.next, __typeof__(*pos), member))
+#define hlist_for_each_entry_safe(pos, n, head, member) \
+	for (pos = hlist_entry_safe((head)->first, __typeof__(*pos), member); pos && ({ n = pos->member.next; 1; }); \
+	     pos = hlist_entry_safe(n, __typeof__(*pos), member))
 #define list_for_each_entry_continue_reverse(pos, head, member) \
 	for (pos = list_prev_entry(pos, member); &pos->member != (head); pos = list_prev_entry(pos, member))
+#define list_for_each_prev_safe(pos, n, head) \
+	for (pos = (head)->prev, n = pos->prev; pos != (head); pos = n, n = pos->prev)
+/* No concurrent readers in the shim: the lockless walk is the plain one. */
+#define list_for_each_entry_lockless(pos, head, member) list_for_each_entry(pos, head, member)
 #endif

@@ -17,4 +17,8 @@ static inline ktime_t ktime_add_us(ktime_t a, u64 us) { return a + us * NSEC_PER
 static inline int ktime_compare(ktime_t a, ktime_t b) { return a < b ? -1 : a > b; }
 static inline bool ktime_before(ktime_t a, ktime_t b) { return a < b; }
 #include <linux/timekeeping.h>
+#ifndef KTIME_MAX
+#define KTIME_MAX ((s64)~((u64)1 << 63))
+#endif
+static inline struct timespec64 ktime_to_timespec64(ktime_t k) { return ns_to_timespec64(k); }
 #endif

@@ -31,6 +31,13 @@ if [ "$DRIVER" = rtw89 ]; then
 		shim_args+=(--shim-obj "$W/$unit.o")
 	done
 fi
+# The DRM runtime (ww_mutex, kv*, rcu) provides symbols to the DRM ladders; it is built against the same real headers as the units.
+case "$DRIVER" in drmcore|i915|amdgpu)
+	for unit in $LKPI_DRM_RT_UNITS; do
+		"$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -c "$SHIM/drmrt/$unit.c" -o "$W/rt_$unit.o"
+		shim_args+=(--shim-obj "$W/rt_$unit.o")
+	done ;;
+esac
 flag_args=()
 for f in "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
 python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" --units "compat/linuxkpi/units/$DRIVER.txt" --cc "$LKPI_CC" \

@@ -4,7 +4,13 @@
 #include <linux/jiffies.h>
 #include <linux/list.h>
 struct timer_list { struct list_head entry; unsigned long expires; void (*function)(struct timer_list *); u32 flags; };
-#define TIMER_DEFERRABLE 0x00080000u
+#define TIMER_CPUMASK 0x0003FFFF
+#define TIMER_MIGRATING 0x00040000
+#define TIMER_BASEMASK (TIMER_CPUMASK | TIMER_MIGRATING)
+#define TIMER_DEFERRABLE 0x00080000
+#define TIMER_PINNED 0x00100000
+#define TIMER_IRQSAFE 0x00200000
+#define TIMER_INIT_FLAGS (TIMER_DEFERRABLE | TIMER_PINNED | TIMER_IRQSAFE)
 #define timer_setup(t, cb, f) do { (t)->function = (cb); (t)->flags = (f); (t)->expires = 0; INIT_LIST_HEAD(&(t)->entry); } while (0)
 #define from_timer(var, callback_timer, timer_fieldname) container_of(callback_timer, __typeof__(*var), timer_fieldname)
 int mod_timer(struct timer_list *timer, unsigned long expires);

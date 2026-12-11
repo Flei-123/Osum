@@ -18,4 +18,28 @@ void kmem_cache_free(struct kmem_cache *cache, void *obj);
 void *kmemdup(const void *src, size_t len, gfp_t flags);
 void *kvmemdup(const void *src, size_t len, gfp_t flags);
 #define kfree_sensitive(p) kfree(p)
+#ifndef ZERO_SIZE_PTR
+#define ZERO_SIZE_PTR ((void *)16)
+#endif
+#ifndef ZERO_OR_NULL_PTR
+#define ZERO_OR_NULL_PTR(x) ((unsigned long)(x) <= (unsigned long)ZERO_SIZE_PTR)
+#endif
+#ifndef SLAB_TYPESAFE_BY_RCU
+#define SLAB_TYPESAFE_BY_RCU 0x00080000U
+#endif
+#ifndef SLAB_RECLAIM_ACCOUNT
+#define SLAB_RECLAIM_ACCOUNT 0x00020000U
+#endif
+/* The shim heap has no size classes and no LRU: a bucket is exactly the request, an LRU allocation a plain one. */
+#define kmem_cache_alloc_lru(cache, lru, flags) kmem_cache_alloc((cache), (flags))
+static inline size_t kmalloc_size_roundup(size_t size) { return size; }
+void *kvrealloc(const void *p, size_t size, gfp_t flags);
+static inline void *krealloc_array(void *p, size_t new_n, size_t new_size, gfp_t flags)
+{
+	size_t bytes;
+
+	if (__builtin_mul_overflow(new_n, new_size, &bytes))
+		return NULL;
+	return krealloc(p, bytes, flags);
+}
 #endif

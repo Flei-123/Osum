@@ -15,6 +15,8 @@ struct seq_file;
 #define roundup_pow_of_two(n) ((n) <= 1 ? 1UL : 1UL << (64 - __builtin_clzl((unsigned long)(n) - 1)))
 #define TRUE 1
 #define FALSE 0
+/* ceil(log2(n)); a constant expression for constant n (bit-field widths, array sizes). */
+#define order_base_2(n) ((n) > 1 ? ilog2((n) - 1) + 1 : 0)
 #define ilog2(n) ((n) < 2 ? 0 : 63 - __builtin_clzll((unsigned long long)(n)))
 #define IS_ERR_OR_NULL(ptr) (!(ptr) || IS_ERR(ptr))
 #define PTR_ERR_OR_ZERO(ptr) (IS_ERR(ptr) ? PTR_ERR(ptr) : 0)
@@ -22,6 +24,8 @@ struct seq_file;
 #define upper_32_bits(n) ((u32)(((n) >> 16) >> 16))
 #define lower_32_bits(n) ((u32)((n) & 0xffffffffU))
 #define round_down(x, y) ((x) & ~((__typeof__(x))(y) - 1))
+#define __round_mask(x, y) ((__typeof__(x))((y) - 1))
+#define round_up(x, y) ((((x) - 1) | __round_mask(x, y)) + 1)
 #define roundup(x, y) ((((x) + ((y) - 1)) / (y)) * (y))
 #define is_power_of_2(n) ((n) != 0 && (((n) & ((n) - 1)) == 0))
 #define rounddown_pow_of_two(n) (1UL << (63 - __builtin_clzl((unsigned long)(n))))
@@ -29,7 +33,8 @@ struct seq_file;
 #define BUILD_BUG_ON(cond) ((void)sizeof(char[1 - 2 * !!(cond)]))
 #define BUILD_BUG_ON_MSG(cond, msg) BUILD_BUG_ON(cond)
 #define BUILD_BUG_ON_INVALID(e) ((void)(sizeof((long)(e))))
-#define BUILD_BUG_ON_ZERO(e) ((int)sizeof(struct { int : (-!!(e)); }))
+#define __BUILD_BUG_ON_ZERO_MSG(e, msg, ...) ((int)sizeof(struct { _Static_assert(!(e), msg); }))
+#define BUILD_BUG_ON_ZERO(e, ...) __BUILD_BUG_ON_ZERO_MSG(e, ##__VA_ARGS__, #e " is true")
 #define ____cacheline_aligned __attribute__((aligned(64)))
 #define ____cacheline_aligned_in_smp ____cacheline_aligned
 #define SMP_CACHE_BYTES 64
@@ -48,6 +53,10 @@ struct seq_file;
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+/* Upper-case variants stay constant expressions (array sizes). */
+#define MIN_T(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define MAX_T(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
+#define _RET_IP_ ((unsigned long)__builtin_return_address(0))
 #define DIV_ROUND_UP(n, d) (((n) + (d) - 1) / (d))
 #define DIV_ROUND_UP_ULL(n, d) DIV_ROUND_UP((unsigned long long)(n), (d))
 #define DIV_ROUND_CLOSEST(x, d) ((((x) < 0) == ((d) < 0)) ? (((x) + ((d) / 2)) / (d)) : (((x) - ((d) / 2)) / (d)))
@@ -69,54 +78,7 @@ static inline s32 sign_extend32(u32 value, int index)
 }
 #define PAGE_ALIGN(x) ALIGN(x, PAGE_SIZE)
 
-#define ENOENT 2
-#define EIO 5
-#define ENOMEM 12
-#define EFAULT 14
-#define EBUSY 16
-#define ENODEV 19
-#define EINVAL 22
-#define ENOSPC 28
-#define E2BIG 7
-#define ERANGE 34
-#define ENOSYS 38
-#define MAX_ERRNO 4095
-#define ESRCH 3
-#define ENOLINK 67
-#define ERFKILL 132
-#define ENODATA 61
-#define ENXIO 6
-#define EBADF 9
-#define ECONNRESET 104
-#define ENOTSUP 95
-#define ENOMSG 42
-#define EPFNOSUPPORT 96
-#define EAGAIN 11
-#define EEXIST 17
-#define EPERM 1
-#define ECANCELED 125
-#define EMULTIHOP 72
-#define ENOTTY 25
-#define EPROBE_DEFER 517
-#define ETIMEDOUT 110
-#define EOPNOTSUPP 95
-#define ENOTSUPP 524
-#define EOVERFLOW 75
-#define EALREADY 114
-#define EDEADLK 35
-#define EINTR 4
-#define ETIME 62
-#define EPROTO 71
-#define ENOBUFS 105
-#define ERESTARTSYS 512
-#define EINPROGRESS 115
-#define ESHUTDOWN 108
-#define EHOSTUNREACH 113
-#define EACCES 13
-#define EHOSTDOWN 112
-#define ENOTCONN 107
-#define EMSGSIZE 90
-#define EBADMSG 74
+#include <linux/errno.h>
 
 static inline void *ERR_PTR(long error)
 {
@@ -224,4 +186,46 @@ void kfree(const void *ptr);
 #include <linux/math64.h>
 #include <linux/bitops.h>
 
+#include <linux/jump_label.h>
+/* panic.h: taint bit numbers of the Linux ABI. */
+enum lockdep_ok { LOCKDEP_STILL_OK, LOCKDEP_NOW_UNRELIABLE };
+#define TAINT_PROPRIETARY_MODULE 0
+#define TAINT_FORCED_MODULE 1
+#define TAINT_CPU_OUT_OF_SPEC 2
+#define TAINT_FORCED_RMMOD 3
+#define TAINT_MACHINE_CHECK 4
+#define TAINT_BAD_PAGE 5
+#define TAINT_USER 6
+#define TAINT_DIE 7
+#define TAINT_OVERRIDDEN_ACPI_TABLE 8
+#define TAINT_WARN 9
+#define TAINT_CRAP 10
+#define TAINT_FIRMWARE_WORKAROUND 11
+#define TAINT_OOT_MODULE 12
+#define TAINT_UNSIGNED_MODULE 13
+#define TAINT_SOFTLOCKUP 14
+#define TAINT_LIVEPATCH 15
+#define TAINT_AUX 16
+#define TAINT_RANDSTRUCT 17
+#define TAINT_TEST 18
+void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok);
+#define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
+#ifndef __same_type
+#define __same_type(a, b) __builtin_types_compatible_p(__typeof__(a), __typeof__(b))
+#endif
+#ifndef TAINT_USER
+#define TAINT_USER 6
+#endif
+#define PTR_IF(cond, ptr) ((cond) ? (ptr) : NULL)
+enum system_states {
+	SYSTEM_BOOTING,
+	SYSTEM_SCHEDULING,
+	SYSTEM_FREEING_INITMEM,
+	SYSTEM_RUNNING,
+	SYSTEM_HALT,
+	SYSTEM_POWER_OFF,
+	SYSTEM_RESTART,
+	SYSTEM_SUSPEND,
+};
+extern enum system_states system_state;
 #endif

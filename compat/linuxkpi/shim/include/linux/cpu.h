@@ -10,4 +10,7 @@ int smp_processor_id(void);
 #define nr_cpu_ids 1
 #define for_each_possible_cpu(cpu) for ((cpu) = 0; (cpu) < 1; (cpu)++)
 #define for_each_online_cpu(cpu) for_each_possible_cpu(cpu)
+#if __has_include(<linux/cpuhotplug.h>)
+#include <linux/cpuhotplug.h>
+#endif
 #endif

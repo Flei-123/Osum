@@ -30,4 +30,13 @@
 #define ntohs(x) be16_to_cpu(x)
 #define htonl(x) cpu_to_be32(x)
 #define ntohl(x) be32_to_cpu(x)
+#ifndef __LITTLE_ENDIAN
+#define __LITTLE_ENDIAN 1234
+#endif
+#ifndef __BIG_ENDIAN
+#define __BIG_ENDIAN 4321
+#endif
+#ifndef __LITTLE_ENDIAN_BITFIELD
+#define __LITTLE_ENDIAN_BITFIELD 1
+#endif
 #endif

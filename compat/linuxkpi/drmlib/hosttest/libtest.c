@@ -26,6 +26,29 @@ void lkpi_warn_at(const char *file, int line, const char *func)
 	warnings++;
 }
 
+int drmtest_take_warnings(void)
+{
+	int taken = warnings;
+
+	warnings = 0;
+	return taken;
+}
+
+void *kmalloc(size_t size, gfp_t flags)
+{
+	return kzalloc(size, flags);
+}
+
+/* The bump arena keeps no sizes: the copy may read past the old block, which stays inside the arena and is ignored by callers. */
+void *krealloc(void *ptr, size_t size, gfp_t flags)
+{
+	void *copy = kzalloc(size, flags);
+
+	if (copy && ptr)
+		memcpy(copy, ptr, size);
+	return copy;
+}
+
 void *kcalloc(size_t n, size_t size, gfp_t flags)
 {
 	return kzalloc(n * size, flags);
@@ -234,6 +257,12 @@ int harness_main(void)
 	test_reserve_and_merge();
 	test_list_sort();
 	test_fence();
+	test_buddy();
+	test_ww_mutex();
+	test_resv();
+	test_exec();
+	test_xarray();
+	test_fence_set();
 	check(!warnings, "lib: ", "no library WARN fired during the run");
 	out("lib: result pass=");
 	out_num(passed);

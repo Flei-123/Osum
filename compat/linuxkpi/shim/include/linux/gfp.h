@@ -24,4 +24,20 @@
 #define __GFP_BITS_SHIFT 27
 #define GFP_DMA 0U
 #define GFP_NOWAIT 0U
+#ifndef __GFP_RECLAIMABLE
+#define __GFP_RECLAIMABLE 0U
+#endif
+#ifndef __GFP_MOVABLE
+#define __GFP_MOVABLE 0U
+#endif
+#ifndef __GFP_DMA32
+#define __GFP_DMA32 0U
+#endif
+#ifndef __GFP_DIRECT_RECLAIM
+#define __GFP_DIRECT_RECLAIM 0U
+#endif
+static inline bool gfpflags_allow_blocking(const gfp_t gfp_flags)
+{
+	return !!(gfp_flags & __GFP_DIRECT_RECLAIM);
+}
 #endif

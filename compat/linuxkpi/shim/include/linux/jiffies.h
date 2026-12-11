@@ -3,6 +3,8 @@
 #define LKPI_LINUX_JIFFIES_H
 #include <linux/types.h>
 #define HZ 250
+/* Largest relative timeout in jiffies: half the signed range, the Linux value. */
+#define MAX_JIFFY_OFFSET (((long)(~0UL >> 1) >> 1) - 1)
 #define MSEC_PER_SEC 1000L
 #define USEC_PER_SEC 1000000L
 #define NSEC_PER_SEC 1000000000L

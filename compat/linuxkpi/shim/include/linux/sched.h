@@ -1,22 +1,40 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #ifndef LKPI_LINUX_SCHED_H
 #define LKPI_LINUX_SCHED_H
+#include <linux/pid.h>
 #include <linux/kernel.h>
 #include <asm/processor.h>
 #include <linux/jiffies.h>
 #include <linux/rcupdate.h>
 #include <linux/wait.h>
 #include <linux/completion.h>
+#include <linux/seqlock.h>
 /* Linux sched.h pulls the rbtree types in; the shim only has them when the tree supplies the real header. */
 #if __has_include(<linux/rbtree_types.h>)
 #include <linux/rbtree_types.h>
+#include <linux/timer.h>
 #endif
 #define TASK_COMM_LEN 16
 #define PF_KTHREAD 0x00200000
 #define PF_EXITING 0x00000004
+#define SIGKILL 9
+#ifndef SIGTERM
+#define SIGTERM 15
+#endif
+#ifndef SIGBUS
+#define SIGBUS 7
+#endif
+#ifndef SIGSEGV
+#define SIGSEGV 11
+#endif
 #define CAP_SYS_ADMIN 21
+#define CAP_SYS_NICE 23
+#ifndef CAP_CHECKPOINT_RESTORE
+#define CAP_CHECKPOINT_RESTORE 40
+#endif
 bool capable(int cap);
-struct task_struct { int pid; int tgid; unsigned int flags; char comm[TASK_COMM_LEN]; struct task_struct *group_leader; };
+struct mm_struct;
+struct task_struct { struct mm_struct *mm; struct mm_struct *active_mm; int exit_code; int pid; int tgid; unsigned int flags; char comm[TASK_COMM_LEN]; struct task_struct *group_leader; };
 extern struct task_struct *current;
 #define TASK_RUNNING 0
 #define TASK_INTERRUPTIBLE 1
