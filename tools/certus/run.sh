@@ -175,6 +175,7 @@ LADEN_STAND="$OUT/stand" bash tools/loader/abbild.sh "$OUT" > "$OUT/abbild.log" 
 
 # ---------------------------------------------------------------- Laeufe
 #
+# CERTUS_ONLY_UI=1 skips the page, JS, timing, soak and store sections (5-9) and runs section 10 alone.
 lauf_wig() { # <name> <url> <extraargs,mit,komma> <warte>
     local name=$1 url=$2 extra=$3 warte=$4
     cp --sparse=always -f "$OUT/platte/disk.img" "$OUT/$name.img"
@@ -184,6 +185,7 @@ lauf_wig() { # <name> <url> <extraargs,mit,komma> <warte>
         "${CERTUS_LIMIT:-1500}" "k15: start" > "$OUT/$name.lauf" 2>&1
 }
 
+if [ -z "${CERTUS_ONLY_UI:-}" ]; then
 echo
 echo "== 5. a real page, in the window =="
 lauf_wig seite "http://10.0.2.2:$PORT/i.htm" ",--dump=/tmp/s.ppm" 18
@@ -318,6 +320,12 @@ LADEN_PLATTE="$OUT/store.img" bash tools/loader/lauf.sh store \
     900 > "$OUT/store.lauf" 2>&1
 hat "$OUT/store.txt" "opk: installed certus" "opk hat das signierte Paket angenommen"
 hat "$OUT/store.txt" "certus" "certus steht danach in der Paketliste"
+fi
+
+echo
+echo "== 10. mouse click, maximise, scale and the tab strip =="
+. "$ROOT/tools/certus/ui.sh"
+ui_gate
 
 echo
 echo "CERTUS: $pass bestanden, $fail gefallen"
