@@ -10,9 +10,9 @@ pass=0
 fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
-printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
+printf 'import bt.hci\nimport bt.ble\nimport bt.l2cap\nimport bt.gatt\nimport bt.hog\nimport bt.lesmp\nimport bt.bond\nimport bt.intel\nimport bt.intelload\nimport bt.session\nimport bt.bredr\nimport bt.bredrev\nimport bt.l2sig\nimport bt.l2chan\nimport bt.sdp\nimport bt.avdtp\nimport bt.avdtpcap\nimport bt.sbchdr\nimport bt.a2dprtp\nimport bt.smpsc\nfn main() -> i32 {\n    return 0\n}\n' > "$T/k.fi"
 "$FIRNC" --profile=kernel -c "$T/k.fi" -o "$T/k.o" 2> "$T/k.err" && ok "lib compiles with --profile=kernel" || { bad "lib does not compile"; head -5 "$T/k.err"; }
-for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_intel oracle_intelwsp oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp; do
+for orc in oracle oracle_le oracle_gatt oracle_hog oracle_smp oracle_sc oracle_intel oracle_intelwsp oracle_session oracle_uistate oracle_classic oracle_l2 oracle_sdp oracle_avdtp; do
 "$FIRNC" tools/bt/$orc.fi -o "$T/$orc" 2> "$T/o.err" && ok "$orc builds" || { bad "$orc does not build"; head -10 "$T/o.err"; }
 if [ -x "$T/$orc" ]; then
     timeout 60 "$T/$orc" > "$T/out.txt" 2>&1
@@ -72,6 +72,13 @@ mutate smp_s1      smpcrypto 's/octets.copy(t, r2, 8)/octets.copy(t, r1, 8)/' or
 mutate smp_verify  lesmp 's/if !same16(t, s + O_SCONF) {/if false {/' oracle_smp
 mutate smp_trunc   lesmp 's/octets.zero(s + O_STK + key_size(s), 16 - key_size(s))/octets.zero(s + O_STK, 0)/' oracle_smp
 mutate smp_oob     lesmp 's/if octets.ld8(pdu, 2) != 0 {/if false {/' oracle_smp
+mutate sc_f4_order smpsc 's/octets.copy(pm() + COORD_LEN, v, COORD_LEN)/octets.copy(pm() + COORD_LEN, u, COORD_LEN)/' oracle_sc
+mutate sc_f5_len    smpsc 's/const F5_LENGTH_HI: u64 = 0x01/const F5_LENGTH_HI: u64 = 0x02/' oracle_sc
+mutate sc_f5_key    smpsc 's/const F5_COUNTER_LTK: u64 = 1/const F5_COUNTER_LTK: u64 = 2/' oracle_sc
+mutate sc_f5_salt   smpsc 's/0x6C, 0x88, 0x83, 0x91/0x6C, 0x88, 0x83, 0x90/' oracle_sc
+mutate sc_f6_iocap  smpsc 's/octets.copy(pm() + at, iocap, IOCAP_LEN)/octets.copy(pm() + at, iocap, 2)/' oracle_sc
+mutate sc_g2_tail   smpsc 's/    var i: u64 = 12/    var i: u64 = 0/' oracle_sc
+mutate sc_ah_pad    smpsc 's/const AH_PAD: u64 = 13/const AH_PAD: u64 = 12/' oracle_sc
 mutate bond_type   bond 's/if octets.ld8(e, E_ATYPE) != atype {/if false {/' oracle_smp
 mutate bond_full   bond 's/if !used(buf, i) {/if true {/' oracle_smp
 mutate sess_bond    session 's/if b != bond.NOT_FOUND {/if false {/' oracle_session
