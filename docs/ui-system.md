@@ -42,6 +42,12 @@ There are three role namespaces today; they map onto each other and must not gro
 | status | `R_SUCCESS` / `R_WARN` / `R_ERR` | (status binds in `uitheme/thdark.fi`) | - |
 
 Dark values live in `kernel/user/uitheme/thdark.fi` (only allowed literal file, skipped by the palette ratchet).
+Source of the dark values: `assets/palette/dark.tsv` (edit there, then `python3 tools/palette/gen.py write`).
+Win11 neutrals: dark base `#202020`, card `#2B2B2B`, row hover `#323232`, secondary button `#383838`, accent `#60CDFF`
+with black on-accent; light base `#F3F3F3`, cards white, accent `#0067C0` with white on-accent (ramp:
+`assets/palette/primitives.tsv`, `assets/schemes/day.scheme`). Strokes are hairlines (`#363636` dark, `#DCDCDC` light).
+The legacy `T_SELFG` is the text ON the accent fill (pair it with `T_ACCENT`); the text on a selected row is
+`S_ON_SELECTION`. Glass (`K_LAYER`, subtle tint) is ~84% opaque; `uiplate` shadows stack to ~22% at the edge.
 Contrast rules: text >= 4.5:1, UI strokes >= 3:1 (checked by `tools/tokens/run.sh`, `tools/palette/run.sh`).
 
 ### Scale
