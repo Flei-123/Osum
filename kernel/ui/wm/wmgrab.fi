@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Starts the server's own move / edge-resize drag for a window. Two callers: the pointer press on the title bar or frame
+// (wminput.fi) and a client request (xdg_toplevel.move / .resize through WM_STATE WS_GRAB) -- one code path, so snap,
+// tiling and maximize-restore behave the same either way.
+profile kernel
+
+import drv.hid.ps2m
+import gfx.fb
+import ui.wm.tiling
+import ui.wm.wmbase
+import ui.wm.wmcursor
+import ui.wm.wmlayout
+
+export { begin_move, begin_resize, request, GRAB_MOVE, GRAB_EDGES_MAX }
+
+// WS_GRAB value: GRAB_MOVE = move; 1..GRAB_EDGES_MAX = resize with a wmcursor.SZ_* edge mask.
+const GRAB_MOVE: u64 = 16
+
+const GRAB_EDGES_MAX: u64 = 15
+
+fn begin_move(state: u64, i: u64, x: i64, y: i64) {
+    tiling.drag_begin(state, i)
+    wmlayout.ss(state, wmlayout.S_DRAG, i + 1)
+    wmlayout.ss(state, wmlayout.S_DRAGX, (x - wmbase.win_x(state, i)) as u64)
+    wmlayout.ss(state, wmlayout.S_DRAGY, (y - wmbase.win_y(state, i)) as u64)
+}
+
+fn begin_resize(state: u64, i: u64, edges: u64, x: i64, y: i64) {
+    let iw: i64 = wmlayout.wg(state, i, wmlayout.W_W) as i64
+    let ih: i64 = wmlayout.wg(state, i, wmlayout.W_H) as i64
+    wmlayout.ss(state, wmlayout.S_SIZING, i + 1)
+    wmlayout.ss(state, wmlayout.S_SZEDGE, edges)
+
+    wmlayout.ss(state, wmlayout.S_SZAX,
+        (wmbase.win_x(state, i) + wmbase.inx(state, i) as i64 + iw) as u64)
+    wmlayout.ss(state, wmlayout.S_SZAY,
+        (wmbase.win_y(state, i) + wmbase.iny(state, i) as i64 + ih) as u64)
+    wmlayout.ss(state, wmlayout.S_SZAW, iw as u64)
+    wmlayout.ss(state, wmlayout.S_SZAH, ih as u64)
+
+    var ox: i64 = 0
+    var oy: i64 = 0
+    if (edges & wmcursor.SZ_L) != 0 {
+        ox = x - (wmbase.win_x(state, i) + wmbase.inx(state, i) as i64)
+    } else if (edges & wmcursor.SZ_R) != 0 {
+        ox = x - (wmbase.win_x(state, i) + wmbase.inx(state, i) as i64 + iw)
+    }
+    if (edges & wmcursor.SZ_T) != 0 {
+        oy = y - wmbase.win_y(state, i)
+    } else if (edges & wmcursor.SZ_B) != 0 {
+        oy = y - (wmbase.win_y(state, i) + wmbase.iny(state, i) as i64 + ih)
+    }
+    if fb.winfix_aus(state) {
+
+        ox = 0
+        oy = 0
+        if (edges & wmcursor.SZ_T) != 0 {
+            oy = 0 - wmbase.iny(state, i) as i64
+        }
+    }
+    wmlayout.ss(state, wmlayout.S_SZOFFX, ox as u64)
+    wmlayout.ss(state, wmlayout.S_SZOFFY, oy as u64)
+}
+
+// A client asks for a drag. Only honoured while the left button is down: the drag state is cleared by the next
+// button-up, so a late or forged request cannot leave the window stuck to the pointer.
+fn request(state: u64, i: u64, kind: u64) -> bool {
+    if !wmbase.valid(state, i) || (ps2m.buttons(state) & ps2m.B_LEFT) == 0 {
+        return false
+    }
+    let x: i64 = ps2m.x(state) as i64
+    let y: i64 = ps2m.y(state) as i64
+    if kind == GRAB_MOVE {
+        begin_move(state, i, x, y)
+        return true
+    }
+    if kind == 0 || kind > GRAB_EDGES_MAX {
+        return false
+    }
+    begin_resize(state, i, kind, x, y)
+    return true
+}
