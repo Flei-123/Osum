@@ -19,7 +19,7 @@ trap 'rm -rf "$TMPD"' EXIT
 OK=0; FAIL=0
 eq() { if [ "$2" = "$3" ]; then OK=$((OK+1)); printf '  ok    %s (%s)\n' "$1" "$3"; else FAIL=$((FAIL+1)); printf '  FAIL  %s: expected <%s>, got <%s>\n' "$1" "$2" "$3"; fi; }
 if [ -n "${I2CAMD_IMG:-}" ]; then IMG=$I2CAMD_IMG; else IMG="$TMPD/osum.mb"; ./tools/build-kernel.sh "$IMG" > /dev/null || { echo "build failed"; exit 1; }; fi
-for f in amd amd_off amd_badsrc; do
+for f in amd amd_off amd_badsrc amd_reg amd_reg_noregion amd_reg_gpio; do
     [ -f tools/i2camd/asl/$f.aml ] || ( cd tools/i2camd/asl && iasl $f.asl > /dev/null 2>&1 )
 done
 run() { # name cmdline [aml]
@@ -60,6 +60,7 @@ eq "amd0 hid AMDI0010" AMDI0010 "$(field "$A" hid 'inputdevs: amd0')"
 eq "amd0 base" 0xfedc2000 "$(field "$A" base 'inputdevs: amd0')"
 eq "amd0 irq from Interrupt resource" 10 "$(field "$A" irq 'inputdevs: amd0')"
 eq "amd0 sta (no _STA = 0xf)" 0x0f "$(field "$A" sta 'inputdevs: amd0')"
+eq "amd0 has no _PS0 (ps0=0)" 0 "$(field "$A" ps0 'inputdevs: amd0')"
 eq "amd0 comp = DesignWare magic" 0x44570140 "$(field "$A" comp 'inputdevs: amd0')"
 eq "amd0 timing source aml" aml "$(field "$A" src 'inputdevs: amd0')"
 eq "amd1 hid AMDI0510" AMDI0510 "$(field "$A" hid 'inputdevs: amd1')"
@@ -87,6 +88,23 @@ RC=$(run bad "i2camdsim nokbd noring3 nofs" amd_badsrc); eq "run ends cleanly" 2
 B="$TMPD/bad.txt"
 eq "controller registered, no device probed" "2 1 0" "$(grep -a '^amdsim: amd=' "$B" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
 eq "no abort, no timeout" "0 0" "$(grep -a '^amdsim: amd=' "$B" | sed 's/.* aborts=\([0-9]*\) timeouts=\([0-9]*\).*/\1 \2/')"
+echo "== 3b. _STA depends on a flag that _REG sets (Lenovo/Insyde pattern; ACPICA calls _REG once per scope with a region)"
+RC=$(run reg "i2camdsim nokbd noring3 nofs" amd_reg); eq "run ends cleanly" 21 "$RC"
+G="$TMPD/reg.txt"
+eq "_REG(GenericSerialBus, 1) ran before _STA: touchpad found" "2 1 1" "$(grep -a '^amdsim: amd=' "$G" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+eq "_PS0 of the controller ran (ps0=1)" 1 "$(field "$G" ps0 'inputdevs: amd0')"
+eq "one _REG call, none failed" "1 0" "$(grep -a '^inputdevs: aml_ini ' "$G" | sed 's/.* reg=\([0-9]*\) regfail=\([0-9]*\).*/\1 \2/')"
+eq "_STA trace names the flag it read" 1 "$(grep -ac '^inputdevs: aml_trace0 lost=0 .*I2CA\.RGUP=0x0001' "$G")"
+eq "mouse events delivered" 1 "$([ "$(grep -ac '^hidev: mouse' "$G")" -gt 0 ] && echo 1 || echo 0)"
+for v in noregion gpio; do
+    RC=$(run reg_$v "i2camdsim nokbd noring3 nofs" amd_reg_$v); eq "$v: run ends cleanly" 21 "$RC"
+    N="$TMPD/reg_$v.txt"
+    eq "$v: flag never set, touchpad absent" "2 1 0" "$(grep -a '^amdsim: amd=' "$N" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"
+    eq "$v: trace shows the flag still 0" 1 "$(grep -ac '^inputdevs: aml_trace0 lost=0 .*I2CA\.RGUP=0x0000' "$N")"
+done
+eq "noregion: _PS0 failed with name-not-found (ps0=256+9)" 265 "$(field "$TMPD/reg_noregion.txt" ps0 'inputdevs: amd0')"
+eq "noregion: no _REG call at all" "0 0" "$(grep -a '^inputdevs: aml_ini ' "$TMPD/reg_noregion.txt" | sed 's/.* reg=\([0-9]*\) regfail=\([0-9]*\).*/\1 \2/')"
+eq "gpio: _REG(8, 1) called, wrong space for the flag" "1 0" "$(grep -a '^inputdevs: aml_ini ' "$TMPD/reg_gpio.txt" | sed 's/.* reg=\([0-9]*\) regfail=\([0-9]*\).*/\1 \2/')"
 echo "== 4. counter-checks"
 RC=$(run noaml "i2camdsim i2cnoaml nokbd noring3 nofs" amd); eq "i2cnoaml: run ends cleanly" 21 "$RC"
 eq "i2cnoaml: no AML discovery" "0 0 0" "$(grep -a '^amdsim: amd=' "$TMPD/noaml.txt" | sed 's/.*amd=\([0-9]*\) ctrls=\([0-9]*\) devs=\([0-9]*\).*/\1 \2 \3/')"

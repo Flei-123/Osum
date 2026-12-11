@@ -3,6 +3,7 @@
 ACPI tables, the AML interpreter and the platform events built on it.
 
 - `aml*.fi`: interpreter (`aml.fi` entry: `eval_node` refuses without an AML error while another CPU is evaluating), namespace `amlns.fi`, objects `amlobj.fi`, fields/regions `amlfield.fi`.
+- `amlreg.fi`: `_REG(space, 1)` once per scope that declares an OperationRegion of the GPIO or GenericSerialBus space (the EC has its own call in `ec.fi`; memory/I/O/PCI are not connected on purpose). Firmware flags set there decide the `_STA` of I2C touchpads. `amltrace.fi`: the variables and methods one traced `_STA` evaluation read, shown by `/proc/inputdevs` (`aml_traceN`).
 - `acpiev.fi`: lid (`_LID`), battery (`_BIF/_BST`), AC polling and the event counters shown in `/proc/sleep`; `lid_errors` counts only evaluations that failed with an AML error.
 - `ec*.fi`, `gpe.fi`, `pm1.fi`, `thermal.fi`: embedded controller, GPE/SCI and thermal zones.
 

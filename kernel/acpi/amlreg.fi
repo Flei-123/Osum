@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/acpi/amlreg.fi -- ACPI `_REG(space, 1)` for the bus address spaces: GPIO and GenericSerialBus.
+//
+// WHY: Lenovo/Insyde firmware sets "this bus is up" flags inside `_REG`, and the `_STA` of its
+// I2C-HID touchpads reads them. Without the call every touchpad answers `_STA` = 0 and is never
+// enumerated (seen on the ThinkBook 15 G4: all eight candidates absent). Linux registers these two
+// handlers per GPIO chip and per I2C adapter, and ACPICA then runs `_REG` once for each scope that
+// declares an OperationRegion of the space. The embedded controller (space 3) keeps its own call in
+// `ec.fi`. The memory, I/O and PCI spaces are NOT connected here on purpose: no touchpad needs them
+// so far, and running every `_REG` of an HP or Surface table at boot would change machines that
+// work. If the `_STA` trace (`amltrace`) of a machine names a flag those spaces set, add them to `run`.
+
+profile kernel
+
+import acpi.aml
+import acpi.amlns
+import acpi.amlobj
+
+export { run, calls, fails, SPACE_GPIO, SPACE_SERIAL }
+
+const SPACE_GPIO: u64 = 8
+const SPACE_SERIAL: u64 = 9
+
+// `_REG` is declared with two arguments (space, connect flag); anything else is not the ACPI method.
+const REG_ARGC: u64 = 2
+const REG_CONNECT: u64 = 1
+
+// Scopes already connected, so a second region of the same space does not call `_REG` twice.
+const DONE_MAX: u64 = 64
+static mut done_scope: [u64; 64] = [0 as u64; 64]
+static mut done_space: [u64; 64] = [0 as u64; 64]
+static mut done_n: u64 = 0
+static mut done_arena: u64 = 0
+static mut calls_ok: u64 = 0
+static mut calls_bad: u64 = 0
+
+fn calls() -> u64 {
+    return calls_ok
+}
+
+fn fails() -> u64 {
+    return calls_bad
+}
+
+fn already(scope: u64, space: u64) -> bool {
+    var i: u64 = 0
+    while i < done_n {
+        if done_scope[i as usize] == scope && done_space[i as usize] == space {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn remember(scope: u64, space: u64) -> bool {
+    if done_n >= DONE_MAX {
+        return false
+    }
+    done_scope[done_n as usize] = scope
+    done_space[done_n as usize] = space
+    done_n = done_n + 1
+    return true
+}
+
+fn call_reg(state: u64, reg: u64, space: u64) -> bool {
+    var args: [u64; 6] = [0 as u64; 6]
+    var dst: [u64; 3] = [0 as u64; 3]
+    amlobj.oint((&args[0]) as u64, space)
+    amlobj.oint((&args[3]) as u64, REG_CONNECT)
+    return aml.eval_node_args(state, reg, REG_ARGC, (&args[0]) as u64, (&dst[0]) as u64)
+}
+
+// `_REG` of the scope that declares region `region`, or NONE when there is no such method.
+fn reg_method(state: u64, region: u64) -> u64 {
+    var w_reg: [u8; 5] = "_REG\0"
+    let scope: u64 = amlns.node_parent(state, region)
+    let reg: u64 = amlns.child(state, scope, amlns.seg_of((&w_reg[0]) as u64))
+    if reg == amlns.NONE || amlns.node_kind(state, reg) != amlns.NK_METHOD {
+        return amlns.NONE
+    }
+    if (amlns.node_flags(state, reg) & 7) != REG_ARGC {
+        return amlns.NONE
+    }
+    return reg
+}
+
+fn connect_space(state: u64, space: u64) {
+    let n: u64 = amlns.nodes(state)
+    var i: u64 = 1
+    while i < n {
+        if amlns.node_kind(state, i) == amlns.NK_REGION && amlns.node_c(state, i) == space {
+            let reg: u64 = reg_method(state, i)
+            let scope: u64 = amlns.node_parent(state, i)
+            if reg != amlns.NONE && !already(scope, space) && remember(scope, space) {
+                if call_reg(state, reg, space) {
+                    calls_ok = calls_ok + 1
+                } else {
+                    calls_bad = calls_bad + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+}
+
+// Once per loaded namespace.
+fn run(state: u64) {
+    let arena: u64 = amlns.arena(state)
+    if arena == 0 || arena == done_arena {
+        return
+    }
+    done_arena = arena
+    done_n = 0
+    calls_ok = 0
+    calls_bad = 0
+    connect_space(state, SPACE_GPIO)
+    connect_space(state, SPACE_SERIAL)
+}

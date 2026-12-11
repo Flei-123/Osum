@@ -8,6 +8,8 @@ import acpi.aml
 import drv.hid.amldiag
 import acpi.amlns
 import acpi.amlobj
+import acpi.amlreg
+import acpi.amltrace
 import arch.x86_64.apic
 import drv.hid.hidrep
 import drv.hid.i2camd
@@ -781,7 +783,29 @@ const STA_PRESENT: u64 = 1
 // present, so a gap in the interpreter cannot hide a real panel.
 fn aml_dev_sta(state: u64, dev: u64) -> u64 {
     var w_sta: [u8; 5] = "_STA\0"
-    return aml_dev_value(state, dev, (&w_sta[0]) as u64)
+    amltrace.begin(amlns.child(state, dev, amlns.seg_of((&w_sta[0]) as u64)))
+    let sta: u64 = aml_dev_value(state, dev, (&w_sta[0]) as u64)
+    amltrace.stop()
+    return sta
+}
+
+// Copies what the `_STA` evaluation just read into record `rec` of the diagnostics.
+fn aml_keep_trace(state: u64, rec: u64) {
+    var i: u64 = 0
+    while i < amltrace.count() {
+        let slot: u64 = amldiag.trace_slot(rec, i)
+        if slot != 0 {
+            let n: u64 = acpidev.put_path(slot, 0, amldiag.TRACE_PATH - 1, state, amltrace.node_at(i))
+            kstate.set8(slot + n, 0 as u8)
+            var is_call: u64 = 0
+            if amltrace.is_call(i) {
+                is_call = 1
+            }
+            amldiag.trace_store(rec, i, amltrace.value_at(i), is_call)
+        }
+        i = i + 1
+    }
+    amldiag.trace_set_lost(rec, amltrace.lost())
 }
 
 fn aml_sta_present(sta: u64) -> bool {
@@ -1043,13 +1067,58 @@ fn r_key(k: u64) {
     r_s(k)
 }
 
+// OSYS_UNKNOWN (name missing or evaluation failed) used to print as "0xffff", which reads like a
+// firmware value of all ones; spell it out instead.
 fn r_diag_field(name: u64, v: u64, hex: bool) {
+    var v_none: [u8; 5] = "none\0"
     r_key(name)
-    if hex {
+    if hex && v == amldiag.OSYS_UNKNOWN {
+        r_s((&v_none[0]) as u64)
+    } else if hex {
         r_hex(v, 4)
     } else {
         r_dec(v)
     }
+}
+
+fn r_trace_value(v: u64) {
+    var v_obj: [u8; 4] = "obj\0"
+    if v == amltrace.NOT_INT {
+        r_s((&v_obj[0]) as u64)
+    } else if v > 0xFFFFFFFF {
+        r_hex(v, 16)
+    } else if v > 0xFFFF {
+        r_hex(v, 8)
+    } else {
+        r_hex(v, 4)
+    }
+}
+
+// One line per candidate: the variables its _STA read (path=value) and the methods it called (path()).
+fn r_aml_trace(rec: u64) {
+    var k_tr: [u8; 10] = "aml_trace\0"
+    var k_ls: [u8; 7] = " lost=\0"
+    var i: u64 = 0
+    if amldiag.trace_n(rec) == 0 {
+        return
+    }
+    r_s((&k_tr[0]) as u64)
+    r_dec(rec)
+    r_s((&k_ls[0]) as u64)
+    r_dec(amldiag.trace_lost(rec))
+    while i < amldiag.trace_n(rec) {
+        r_c(32)
+        r_s(amldiag.trace_slot(rec, i))
+        if amldiag.trace_call(rec, i) != 0 {
+            r_c(40)
+            r_c(41)
+        } else {
+            r_c(61)
+            r_trace_value(amldiag.trace_val(rec, i))
+        }
+        i = i + 1
+    }
+    r_c(10)
 }
 
 fn r_aml_diag(state: u64) {
@@ -1063,6 +1132,8 @@ fn r_aml_diag(state: u64) {
     var k_pd: [u8; 6] = "sdm0=\0"
     var k_mm: [u8; 9] = "memmiss=\0"
     var k_mw: [u8; 8] = "memwin=\0"
+    var k_rg: [u8; 5] = "reg=\0"
+    var k_rf: [u8; 9] = "regfail=\0"
     var k_am: [u8; 4] = "aml\0"
     var k_in: [u8; 5] = "ini=\0"
     var k_st: [u8; 5] = "sta=\0"
@@ -1093,6 +1164,8 @@ fn r_aml_diag(state: u64) {
     r_diag_field((&k_pd[0]) as u64, amldiag.probe(3), true)
     r_diag_field((&k_mm[0]) as u64, amlobj.mem_unmapped(), false)
     r_diag_field((&k_mw[0]) as u64, amlobj.mem_window_uses(), false)
+    r_diag_field((&k_rg[0]) as u64, amlreg.calls(), false)
+    r_diag_field((&k_rf[0]) as u64, amlreg.fails(), false)
     r_c(10)
     var k: u64 = 0
     while k < amldiag.count() {
@@ -1115,6 +1188,7 @@ fn r_aml_diag(state: u64) {
         r_diag_field((&k_bd[0]) as u64, amldiag.get(k, amldiag.F_BADR), true)
         r_diag_field((&k_h2[0]) as u64, amldiag.get(k, amldiag.F_HID2), true)
         r_c(10)
+        r_aml_trace(k)
         k = k + 1
     }
 }
@@ -1151,6 +1225,7 @@ fn r_amd(state: u64) {
     var k_hc: [u8; 6] = "hcnt=\0"
     var k_lc: [u8; 6] = "lcnt=\0"
     var k_sr: [u8; 5] = "src=\0"
+    var k_p0: [u8; 5] = "ps0=\0"
     var v_aml: [u8; 4] = "aml\0"
     var v_calc: [u8; 5] = "calc\0"
     var v_def: [u8; 4] = "def\0"
@@ -1186,6 +1261,8 @@ fn r_amd(state: u64) {
         } else {
             r_s((&v_def[0]) as u64)
         }
+        r_key((&k_p0[0]) as u64)
+        r_dec(i2camd.ps0(i))
         r_c(10)
         i = i + 1
     }

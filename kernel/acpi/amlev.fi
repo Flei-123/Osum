@@ -34,6 +34,7 @@ import acpi.amlns
 import acpi.amlobj
 import acpi.amlstr
 import acpi.amlsys
+import acpi.amltrace
 import acpi.amlfield
 import libc.regio
 
@@ -328,8 +329,24 @@ fn deref(state: u64, o: u64) {
     }
 }
 
-// Fetch the value of a node.
+// Fetch the value of a node; a traced evaluation (`amltrace`) records every variable it reads.
 fn node_value(state: u64, node: u64, dst: u64) {
+    node_value_raw(state, node, dst)
+    if !amltrace.armed() || node == amlns.NONE {
+        return
+    }
+    let kind: u64 = amlns.node_kind(state, node)
+    if kind != amlns.NK_NAME && kind != amlns.NK_FIELD && kind != amlns.NK_BUFFIELD {
+        return
+    }
+    var seen: u64 = amltrace.NOT_INT
+    if regio.read64(dst) == amlobj.OT_INT {
+        seen = amlobj.to_int(dst)
+    }
+    amltrace.note_read(node, seen)
+}
+
+fn node_value_raw(state: u64, node: u64, dst: u64) {
     if node == amlns.NONE {
         amlobj.oset(dst, amlobj.OT_NONE, 0, 0)
         amlns.err_set(state, amlns.ERR_NOTFOUND)
@@ -1894,6 +1911,7 @@ fn call_method(state: u64, node: u64, argc: u64, argsrc: u64, dst: u64) {
         amlsys.native(state, native, argc, argsrc, dst)
         return
     }
+    amltrace.note_call(node)
     let calls: u64 = g(state, A_CALLS)
     if calls >= CALL_MAX {
         amlns.err_set(state, amlns.ERR_DEPTH)

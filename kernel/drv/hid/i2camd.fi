@@ -9,7 +9,7 @@ import arch.x86_64.apic
 
 export {
     reset, collect, collect_fixed, count, power_on, load, node, seg, hid, uid, base, span, irq, status,
-    mmio, hcnt, lcnt, timing_aml, index_of_node, set_comp, comp, vendor_id, gpio_mmio,
+    mmio, hcnt, lcnt, timing_aml, index_of_node, set_comp, comp, vendor_id, gpio_mmio, ps0,
     SIM_BASE, MAX_REC
 }
 
@@ -28,6 +28,12 @@ const R_LCNT: u64 = 9
 const R_STA: u64 = 10
 const R_COMP: u64 = 11
 const R_TAML: u64 = 12
+const R_PS0: u64 = 13
+
+// _PS0 outcome in `ps0()`: none, ran, or PS0_FAILED + the AML error code (amlns ERR_*).
+const PS0_NONE: u64 = 0
+const PS0_OK: u64 = 1
+const PS0_FAILED: u64 = 256
 
 const DW_HID_COUNT: u64 = 9
 const HID_PREFIX_AMD: u64 = 0x444d41
@@ -130,6 +136,10 @@ fn hcnt(i: u64) -> u64 {
 
 fn lcnt(i: u64) -> u64 {
     return rg(i, R_LCNT)
+}
+
+fn ps0(i: u64) -> u64 {
+    return rg(i, R_PS0)
 }
 
 fn timing_aml(i: u64) -> bool {
@@ -277,7 +287,16 @@ fn power_on(state: u64, i: u64) {
     var r: [u64; 3] = [0 as u64; 3]
     let dev: u64 = node(i)
     rs(i, R_STA, int_of_child(state, dev, (&w_sta[0]) as u64, STA_ABSENT))
-    let ran: bool = child_obj(state, dev, (&w_ps0[0]) as u64, (&r[0]) as u64)
+    if amlns.child(state, dev, amlns.seg_of((&w_ps0[0]) as u64)) == amlns.NONE {
+        rs(i, R_PS0, PS0_NONE)
+        return
+    }
+    // A failed _PS0 leaves a power-gated controller dark (comp reads 0xffffffff), so the code is kept for the dump.
+    if child_obj(state, dev, (&w_ps0[0]) as u64, (&r[0]) as u64) {
+        rs(i, R_PS0, PS0_OK)
+    } else {
+        rs(i, R_PS0, PS0_FAILED + amlns.err(state))
+    }
 }
 
 fn crs_item(i: u64, q: u64, rl: u64) {
