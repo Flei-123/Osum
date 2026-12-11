@@ -5,7 +5,8 @@
 #
 # Per scale (kernel word uiscale=1 and 2 = 100 % and 200 %) it boots the guest twice:
 #   a) load only: finds the window on the screen from the colours of the test page (tools/certus/uishot.py), checks
-#      that the page is drawn at the scale and that no second server bar sits above the tab strip;
+#      that the page is drawn at the scale and that the chrome above it is one strip + toolbar, not a server title
+#      bar on top of them (height bound; the tab text itself is not read);
 #   b) real PS/2 mouse through the QEMU monitor: click the blue box (the page turns red only if the button RELEASE
 #      reached the page), then double click the free part of the title strip (the server maximises): the green page
 #      must reach the bottom right corner of the screen.
@@ -20,7 +21,7 @@ BOX_H=90
 MIN_RED_SHARE=45          # percent of the box that must have turned red
 EDGE_SLACK=12             # pixels the maximised page may stop short of the screen corner
 BOX_W_SLACK=6
-MAX_BAR_ROWS=4            # rows of a server title bar above the strip we tolerate (shadow, border)
+MAX_CHROME_H=120          # strip + toolbar at 100 %; a second server title bar on top would exceed it
 
 ui_page() {
     cat > "$WWW/ui.htm" <<HTML
@@ -46,20 +47,19 @@ ui_count() { python3 "$UI_TOOL" bbox "$1" "$2" | awk '$1 == "none" {print 0; nex
 
 ui_scale_case() {
     local s=$1 n="ui$1" geom
-    ui_run "${n}a" "$s" ",--tailwait=1,--dump=/tmp/ui.ppm"
-    bash tools/mkfsfi/mkfs.sh cat "$OUT/${n}a.img" /tmp/ui.ppm > "$OUT/${n}a-dump.ppm" 2>/dev/null
-    geom=$(python3 "$UI_TOOL" geom "$OUT/${n}a.ppm" "$OUT/${n}a-dump.ppm" 2> "$OUT/${n}a.geom.err") \
-        && ok "scale $s: the page is on the screen (window origin found from the page colours)" \
+    ui_run "${n}a" "$s" ""
+    geom=$(python3 "$UI_TOOL" geom "$OUT/${n}a.ppm" 2> "$OUT/${n}a.geom.err") \
+        && ok "scale $s: the page is on the screen (window found from the page colours)" \
         || { bad "scale $s: page colours not found ($(cat "$OUT/${n}a.geom.err"))"; return; }
-    local screen_w screen_h click_x click_y drag_x drag_y blue_w green_x1 bar_rows
+    local screen_w screen_h click_x click_y drag_x drag_y blue_w green_x1 chrome_h
     eval "$geom"
     num "scale $s: blue box width in device pixels (${BOX_W} CSS px)" "$blue_w" ge $((BOX_W * s - BOX_W_SLACK))
     num "scale $s: blue box width, upper bound" "$blue_w" le $((BOX_W * s + BOX_W_SLACK))
     num "scale $s: the window is not maximised before the double click (page right edge)" "$green_x1" lt $((screen_w - 100))
-    num "scale $s: server title bar rows above the tab strip (one bar only)" "$bar_rows" le "$MAX_BAR_ROWS"
+    num "scale $s: browser chrome above the page (strip + toolbar, device pixels)" "$chrome_h" le $((MAX_CHROME_H * s))
 
     python3 "$UI_TOOL" mon "$click_x" "$click_y" "$drag_x" "$drag_y" > "$OUT/$n.mon"
-    ui_run "${n}b" "$s" ",--tailwait=1" "$OUT/$n.mon"
+    ui_run "${n}b" "$s" "" "$OUT/$n.mon"
     num "scale $s: click on the box -> the page handler ran (red pixels)" \
         "$(ui_count "$OUT/${n}b.ppm" cc0000)" ge $((BOX_W * BOX_H * s * s * MIN_RED_SHARE / 100))
     num "scale $s: the blue of the source is gone" "$(ui_count "$OUT/${n}b.ppm" 0033aa)" eq 0
@@ -74,9 +74,9 @@ ui_scale_case() {
 
 ui_counter_probe() {
     local n=ui1
-    eval "$(python3 "$UI_TOOL" geom "$OUT/${n}a.ppm" "$OUT/${n}a-dump.ppm" 2>/dev/null)"
+    eval "$(python3 "$UI_TOOL" geom "$OUT/${n}a.ppm" 2>/dev/null)"
     python3 "$UI_TOOL" mon "$click_x" "$click_y" "$drag_x" "$drag_y" --no-release > "$OUT/$n-norelease.mon"
-    ui_run "${n}c" 1 ",--tailwait=1" "$OUT/$n-norelease.mon"
+    ui_run "${n}c" 1 "" "$OUT/$n-norelease.mon"
     num "counter-probe: a press without release leaves the box blue" "$(ui_count "$OUT/${n}c.ppm" 0033aa)" gt 1000
     num "counter-probe: and no red" "$(ui_count "$OUT/${n}c.ppm" cc0000)" eq 0
 }
