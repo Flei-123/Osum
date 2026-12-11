@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Ring-0 power probe for a live AMD Zen machine: one load prints six klog lines
+// of raw MSR values (energy counters, P-state table, HWCR, C-state config); the
+// host script tools/pwrprobe/report.py turns two loads into watts. Raw counters on
+// purpose: the module has no clock API, so the TSC delta is the time base.
+// k_dec only reaches the serial port, so numbers go through a hex line buffer and
+// one k_puts per line (klog cuts a message at about 88 characters, so three values per line).
+// A faulting rdmsr (#GP) is caught by modguard; every line printed before it stays,
+// so the riskiest register (C-state config) comes last.
+
+extern fn k_abi() -> u64;
+extern fn k_puts(p: u64);
+
+const BUILT_FOR: u64 = 1
+const LOW32: u64 = 0xFFFFFFFF
+// About 3 s at a 2 GHz TSC; the printed TSC values give the real span.
+const SPIN_TICKS: u64 = 6000000000
+const LINE_BYTES: u64 = 112
+const HEX_DIGITS: u64 = 16
+const NIBBLE_MASK: u64 = 15
+const NIBBLE_BITS: u64 = 4
+const DECIMAL_DIGITS: u64 = 10
+const ASCII_ZERO: u64 = 48
+const ASCII_LOWER_A: u64 = 97
+const BYTE_MASK: u64 = 0xFF
+const ASCII_SPACE: u64 = 32
+const ASCII_EQUALS: u64 = 61
+const MSR_MPERF: u64 = 0xE7
+const MSR_APERF: u64 = 0xE8
+const MSR_HWCR: u64 = 0xC0010015
+const MSR_PSTATE_LIMIT: u64 = 0xC0010061
+const MSR_PSTATE_STATUS: u64 = 0xC0010063
+const MSR_PSTATE_DEF0: u64 = 0xC0010064
+const MSR_PSTATE_DEF1: u64 = 0xC0010065
+const MSR_PSTATE_DEF2: u64 = 0xC0010066
+const MSR_CSTATE_ADDR: u64 = 0xC0010073
+const MSR_CSTATE_CONFIG: u64 = 0xC0010296
+const MSR_RAPL_UNIT: u64 = 0xC0010299
+const MSR_CORE_ENERGY: u64 = 0xC001029A
+const MSR_PKG_ENERGY: u64 = 0xC001029B
+
+static mut line: [u8; 112] = [0 as u8; 112]
+static mut line_len: u64 = 0
+
+fn rdtsc() -> u64 {
+    var lo: u64 = 0
+    var hi: u64 = 0
+    asm("rdtsc", out("rax") & lo, out("rdx") & hi)
+    return (hi << 32) | (lo & LOW32)
+}
+
+fn rdmsr(index: u64) -> u64 {
+    var lo: u64 = 0
+    var hi: u64 = 0
+    asm("rdmsr", in("rcx") index, out("rax") & lo, out("rdx") & hi)
+    return (hi << 32) | (lo & LOW32)
+}
+
+// Wrapping adds and raw stores everywhere: a checked add or an indexed store pulls in the
+// osum_panic overflow/bounds stub, which a module cannot link against (the kernel owns it).
+fn put_char(c: u8) {
+    if line_len +% 1 < LINE_BYTES {
+        __mmio_write8((((&line[0]) as u64) +% line_len) as *mut u8, c)
+        line_len = line_len +% 1
+    }
+}
+
+fn put_text(p: u64) {
+    var i: u64 = 0
+    var c: u64 = __mmio_read8(p as *mut u8) as u64
+    while c != 0 {
+        put_char(c as u8)
+        i = i +% 1
+        c = __mmio_read8((p +% i) as *mut u8) as u64
+    }
+}
+
+fn hex_char(nibble: u64) -> u8 {
+    if nibble < DECIMAL_DIGITS {
+        return (ASCII_ZERO +% nibble) as u8
+    }
+    // The mask lets the compiler prove the cast fits (an unproven u8 cast calls osum_panic).
+    return ((ASCII_LOWER_A -% DECIMAL_DIGITS +% nibble) & BYTE_MASK) as u8
+}
+
+fn put_hex(v: u64) {
+    var shift: u64 = HEX_DIGITS * NIBBLE_BITS
+    while shift > 0 {
+        shift = shift -% NIBBLE_BITS
+        put_char(hex_char((v >> shift) & NIBBLE_MASK))
+    }
+}
+
+// " key=<16 hex digits>"
+fn put_kv(key: u64, v: u64) {
+    put_char(ASCII_SPACE as u8)
+    put_text(key)
+    put_char(ASCII_EQUALS as u8)
+    put_hex(v)
+}
+
+fn begin(tag: u64) {
+    var head: [u8; 10] = "pwrprobe \0"
+    line_len = 0
+    put_text((&head[0]) as u64)
+    put_text(tag)
+}
+
+fn flush() {
+    __mmio_write8((((&line[0]) as u64) +% line_len) as *mut u8, 0 as u8)
+    k_puts((&line[0]) as u64)
+}
+
+fn print_energy_line(tag: u64) {
+    var l_tsc: [u8; 4] = "tsc\0"
+    var l_pkg: [u8; 4] = "pkg\0"
+    var l_core: [u8; 5] = "core\0"
+    begin(tag)
+    put_kv((&l_tsc[0]) as u64, rdtsc())
+    put_kv((&l_pkg[0]) as u64, rdmsr(MSR_PKG_ENERGY))
+    put_kv((&l_core[0]) as u64, rdmsr(MSR_CORE_ENERGY))
+    flush()
+}
+
+// One busy core between two samples shows how the counters react to load, so a low
+// idle reading can be trusted (or not). pause keeps the spin cheap for the sibling thread.
+fn spin() {
+    let start: u64 = rdtsc()
+    while (rdtsc() -% start) < SPIN_TICKS {
+        asm("pause")
+    }
+}
+
+// S: the energy counters at load time (idle); T: after the busy spin on this core.
+fn print_energy() {
+    var tag_s: [u8; 2] = "S\0"
+    var tag_t: [u8; 2] = "T\0"
+    print_energy_line((&tag_s[0]) as u64)
+    spin()
+    print_energy_line((&tag_t[0]) as u64)
+}
+
+// P: current P-state, P-state limit and P0 (CpuFid/CpuDid/CpuVid decode offline).
+fn print_pstates() {
+    var tag: [u8; 2] = "P\0"
+    var l_stat: [u8; 3] = "ps\0"
+    var l_lim: [u8; 3] = "pl\0"
+    var l_d0: [u8; 3] = "d0\0"
+    begin((&tag[0]) as u64)
+    put_kv((&l_stat[0]) as u64, rdmsr(MSR_PSTATE_STATUS))
+    put_kv((&l_lim[0]) as u64, rdmsr(MSR_PSTATE_LIMIT))
+    put_kv((&l_d0[0]) as u64, rdmsr(MSR_PSTATE_DEF0))
+    flush()
+}
+
+// Q: RAPL unit and the effective-clock counters of this core.
+fn print_clocks() {
+    var tag: [u8; 2] = "Q\0"
+    var l_unit: [u8; 5] = "unit\0"
+    var l_mp: [u8; 3] = "mp\0"
+    var l_ap: [u8; 3] = "ap\0"
+    begin((&tag[0]) as u64)
+    put_kv((&l_unit[0]) as u64, rdmsr(MSR_RAPL_UNIT))
+    put_kv((&l_mp[0]) as u64, rdmsr(MSR_MPERF))
+    put_kv((&l_ap[0]) as u64, rdmsr(MSR_APERF))
+    flush()
+}
+
+// R: remaining P-states and HWCR (bit 25 = boost off).
+fn print_pstate_tail() {
+    var tag: [u8; 2] = "R\0"
+    var l_d1: [u8; 3] = "d1\0"
+    var l_d2: [u8; 3] = "d2\0"
+    var l_hwcr: [u8; 3] = "hw\0"
+    begin((&tag[0]) as u64)
+    put_kv((&l_d1[0]) as u64, rdmsr(MSR_PSTATE_DEF1))
+    put_kv((&l_d2[0]) as u64, rdmsr(MSR_PSTATE_DEF2))
+    put_kv((&l_hwcr[0]) as u64, rdmsr(MSR_HWCR))
+    flush()
+}
+
+// C: C-state I/O base and C-state config (CC6 enable bits). Last because it is the
+// least documented register; a fault here loses nothing printed before.
+fn print_cstate_config() {
+    var tag: [u8; 2] = "C\0"
+    var l_cst: [u8; 4] = "cst\0"
+    var l_cfg: [u8; 4] = "cfg\0"
+    begin((&tag[0]) as u64)
+    put_kv((&l_cst[0]) as u64, rdmsr(MSR_CSTATE_ADDR))
+    put_kv((&l_cfg[0]) as u64, rdmsr(MSR_CSTATE_CONFIG))
+    flush()
+}
+
+#[export_c]
+fn module_init(state: u64) -> u64 {
+    var s_abi: [u8; 24] = "pwrprobe: wrong kernel\n\0"
+    if k_abi() != BUILT_FOR {
+        k_puts((&s_abi[0]) as u64)
+        return 1
+    }
+    print_energy()
+    print_pstates()
+    print_clocks()
+    print_pstate_tail()
+    print_cstate_config()
+    return 0
+}
+
+#[export_c]
+fn module_exit(state: u64) -> u64 {
+    return 0
+}
