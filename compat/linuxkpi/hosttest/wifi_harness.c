@@ -15,6 +15,10 @@
 #define CCK_MANDATORY_RATES 0x0F
 #define FILTER_COOKIE 0xC0FFEE
 #define FILTER_UNHANDLED_BIT (1u << 31)
+#define SKB_HELD_MAX 1200
+#define SKB_EXTRA_TRIES 16
+#define SKB_OVERSIZE_BYTES 65536
+#define PRIV_OVERSIZE_BYTES (4 * 1024 * 1024)
 
 struct log_entry {
 	u32 op;
@@ -588,7 +592,7 @@ static void bare_driver(void)
 	check(hw != NULL, "bare driver allocates");
 	check(ieee80211_register_hw(hw) == LKPI80211_EINVAL, "register refuses driver without mandatory ops");
 	ieee80211_free_hw(hw);
-	check(ieee80211_alloc_hw(20000, &fake_ops) == NULL, "oversized priv refused");
+	check(ieee80211_alloc_hw(PRIV_OVERSIZE_BYTES, &fake_ops) == NULL, "oversized priv refused");
 }
 
 static void upcall_paths(struct ieee80211_hw *hw)
@@ -620,12 +624,13 @@ static void upcall_paths(struct ieee80211_hw *hw)
 
 static void skb_pool(void)
 {
-	struct sk_buff *held[80];
+	struct sk_buff *held[SKB_HELD_MAX];
 	u32 got = 0, i, pool = lkpi_skb_pool_size(), errors = lkpi_skb_error_count();
 	struct sk_buff *skb;
 	struct sk_buff_head q;
 
-	for (i = 0; i < 80; i++) {
+	check(pool + SKB_EXTRA_TRIES <= SKB_HELD_MAX, "test array is larger than the pool");
+	for (i = 0; i < pool + SKB_EXTRA_TRIES; i++) {
 		held[i] = alloc_skb(128, 0);
 		if (held[i])
 			got++;
@@ -633,7 +638,7 @@ static void skb_pool(void)
 	check(got == lkpi_skb_pool_size() - (pool - got) && got <= pool, "pool hands out at most its size");
 	check(lkpi_skb_free_count() == pool - got, "free counter follows allocations");
 	check(lkpi_skb_error_count() > errors, "exhaustion is counted");
-	for (i = 0; i < 80; i++)
+	for (i = 0; i < pool + SKB_EXTRA_TRIES; i++)
 		if (held[i])
 			kfree_skb(held[i]);
 	check(lkpi_skb_free_count() == pool, "every skb returned");
@@ -655,7 +660,7 @@ static void skb_pool(void)
 	__skb_queue_tail(&q, skb);
 	check(skb_queue_len(&q) == 1 && __skb_dequeue(&q) == skb && __skb_dequeue(&q) == NULL, "queue order and empty dequeue");
 	kfree_skb(skb);
-	check(alloc_skb(4096, 0) == NULL, "oversized skb refused");
+	check(alloc_skb(SKB_OVERSIZE_BYTES, 0) == NULL, "oversized skb refused");
 	check(lkpi_skb_free_count() == pool, "pool whole after the tests");
 }
 

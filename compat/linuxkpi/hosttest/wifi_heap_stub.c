@@ -1,6 +1,7 @@
 #include <linux/kernel.h>
 
-#define ARENA_BYTES (1u << 22)
+/* The rtw89 sizes test keeps two RX rings of 256 skbs of ~11.5 KiB (16 KiB size class) alive: 8 MiB. */
+#define ARENA_BYTES (1u << 24)
 #define MIN_CLASS 5
 #define MAX_CLASS 20
 

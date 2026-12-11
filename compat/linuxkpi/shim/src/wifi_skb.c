@@ -3,8 +3,10 @@
 #include <linux/mm.h>
 #include <linux/dma-mapping.h>
 
-#define SKB_LIVE_MAX 64
-#define SKB_DATA_BYTES 2048
+/* rtw89 keeps two RX rings of 256 skbs of 11494 bytes (RTW89_PCI_RX_BUF_SIZE) alive for the whole bind;
+ * TX and H2C frames in flight come on top. */
+#define SKB_LIVE_MAX 1024
+#define SKB_DATA_BYTES 12288
 #define SKB_MAGIC_LIVE 0x5b6b0001u
 #define SKB_MAGIC_FREED 0x5b6bdead
 #define SKB_HEAD_ALIGN 16
