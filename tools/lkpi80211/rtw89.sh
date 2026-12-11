@@ -32,6 +32,38 @@ ids=$(tree_ids "$tree/rtw8852be.c")
 [ -n "$ids" ] && [ "$ids" = "$(sort "$MATCH_FILE")" ] && ok "package match list = pinned rtw8852be id table: $(echo $ids)" || bad "package match list differs from the pinned id table: tree '$(echo $ids)' vs $MATCH_FILE"
 [ "$ids" != "$(grep -v b85b "$MATCH_FILE" | sort)" ] && ok "counter-proof: a match list without 10ec:b85b is caught" || bad "counter-proof: id parity blind to a dropped id"
 
+# The shim must accept what the real driver allocates. Regression: "lkpi: failed to allocate hw" on the Lenovo
+# RTL8852BE (ieee80211_alloc_hw refused the private area, the RX rings did not fit the skb pool).
+. compat/linuxkpi/wifibuild.sh
+sizes_mutant() {
+    local name=$1 file=$2 expr=$3 want=$4 shim="$D/shim-$1" bin="$D/rtwsz-$1"
+    cp -r compat/linuxkpi/shim "$shim"; sed -i "$expr" "$shim/$file"
+    cmp -s "$shim/$file" "compat/linuxkpi/shim/$file" && { bad "counter-proof $name: the mutation changed nothing"; return; }
+    if build_wifi_rtw_sizes "$shim" "$bin" "${rtw_defs[@]}" > "$bin.build" 2>&1 && ! "$bin" > "$bin.out" 2>&1 && grep -qF "FAIL $want" "$bin.out"; then
+        ok "counter-proof: $name is caught"
+    else
+        bad "counter-proof: $name not caught"; head -3 "$bin.build"
+    fi
+}
+if lkpi_fetch_headers $DRIVER "$D/szhdr" && lkpi_flags compat/linuxkpi/shim && lkpi_driver_flags $DRIVER &&
+    "$LKPI_CC" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" -I"$LKPI_INC" -I"$tree" -c compat/linuxkpi/hosttest/rtw89_sizes.c -o "$D/sizes.o" 2> "$D/sizes.err"; then
+    # nm -S prints the byte size of every probe array; the symbol name upper-cased is the -D define of the harness.
+    mapfile -t rtw_defs < <(nm -S --defined-only "$D/sizes.o" | while read -r _ size _ name; do printf -- '-D%s=%d\n' "${name^^}" "0x$size"; done)
+    ok "probe: rtw89 allocation sizes of the pinned tree: ${rtw_defs[*]}"
+    if build_wifi_rtw_sizes compat/linuxkpi/shim "$D/rtwsz" "${rtw_defs[@]}" > "$D/rtwsz.build" 2>&1; then
+        "$D/rtwsz" > "$D/rtwsz.out"; rc=$?
+        grep '^FAIL' "$D/rtwsz.out" | head -5
+        [ "$rc" = 0 ] && ok "shim accepts the real rtw89 sizes: $(grep '^checks=' "$D/rtwsz.out") $(grep '^failures=' "$D/rtwsz.out")" || bad "shim refuses the real rtw89 sizes"
+    else
+        bad "rtw89 sizes harness build"; head -5 "$D/rtwsz.build"
+    fi
+    sizes_mutant priv-limit-16k src/wifi.h 's/^#define LKPI_WIFI_PRIV_MAX .*/#define LKPI_WIFI_PRIV_MAX 16384/' "alloc_hw accepts the rtw89 private area"
+    sizes_mutant skb-data-2k src/wifi_skb.c 's/^#define SKB_DATA_BYTES .*/#define SKB_DATA_BYTES 2048/' "every RX ring buffer"
+    sizes_mutant skb-live-64 src/wifi_skb.c 's/^#define SKB_LIVE_MAX .*/#define SKB_LIVE_MAX 64/' "every RX ring buffer"
+else
+    bad "probe: rtw89 allocation sizes"; cat "$D/sizes.err"
+fi
+
 FW_FILE=$(bash compat/linuxkpi/fetch.sh fw-rtw8852b "$D/fw" 2>"$D/fw.err")
 if [ -f "$FW_FILE" ]; then
     ok "fetch: rtw8852b_fw-1.bin from the pinned linux-firmware tag, sha256 verified"

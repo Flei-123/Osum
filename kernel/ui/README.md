@@ -4,7 +4,7 @@ Kernel-side window manager and GUI services. Direction: nothing of this stays in
 table and the input routing (decision of 07.10.2026, `docs/COMPOSITOR.md` section 8). The ring-3 compositor is
 `kernel/user/wmd*.fi`; it observes and presents today, the kernel still composes every frame.
 
-Measured on 11.12.2026 after stage 1c: 78 files, 33827 lines (33744 in the kernel image, i.e. without the
+Measured on 11.12.2026 after stage 1d: 79 files, 33859 lines (33776 in the kernel image, i.e. without the
 `--gui off` and no-boot-test stubs and the generated `wm/wmrole.fi`), 933 KiB of the 8355 KiB kernel `.text`
 (symbols of the kernel/ui modules summed from `nm -n` on the dev kernel; before stage 1: 952 KiB of 8372). The
 `.text` column below was measured before stage 1. Ratchets: `kernel_image_ui_lines`
@@ -46,6 +46,7 @@ gates below; none may make frame time or input latency worse (`tools/latency`, `
 | 1a | 78 unreferenced functions and 28 unused consts (`tools/structure/deadscan.py`, proof: `tools/structure/disdiff.py` on the kernel ELF, 0 body differences except `_boot`) | done 11.12.: -560 lines (`wmcursor.cursor_row*` stay, see below) |
 | 1b | blur/drag boot demos (`zieh_*`, `blur_*`), plug-in self-test (`wmplug.selftest`) and their boot words `wmzieh`, `wmacryl`, `wmnocache`, `plugtest`, numeric `wmlift=` ... `wmbnois=` (no gate, tool or doc used them); disdiff: 14 functions gone, 6 intended body differences (`bootargs.mode_of`, `bootwords.parse/render`, `kgrun.wmplug_stage`, `kgstage.surface`, `_boot`) | done 11.12.: -417 lines, -9 KiB `.text` |
 | 1c | boot words with no user outside the docs (`vgpuuhr`: the kernel drew a ticking clock, `vgpuereig`: forced one display-info query) and `vgpu.event_force` that only the second used; disdiff: 2 functions gone, 5 intended body differences (`bootargs.mode_of`, `bootwords.parse/render`, `kgstage.surface`, `_boot`) | done 11.12.: -21 lines, kernel image -12 KiB |
+| 1d | the `wmanim` window demo (`kgdisp.anim_vorfuehrung`), its three state slots (`wm.set_before_*`, `wmpresent.before_*`, `S_VT0`/`S_VSTEP`/`S_VWIN`) and the boot word; no gate used it (gate `openanim` measures real windows); disdiff: 7 functions gone, 3 intended body differences (`bootwords.parse/render`, `kgstage.surface`) | done 11.12.: -68 lines, kernel/ui `.text` -1 KiB |
 | 2 | benchmarks, demos and test pictures behind boot words (`kgdisp`: `paint_bench`, `disp_bench`, `fbperf`, `durchsatz`, `hint_player`, vmsvga/vgpu scripts; `kgwm` benchmarks) -> ring-3 tool or deleted together with the gate that needs them | open: target `kgui` -2400 lines |
 | 3 | service spawners and watchdogs (`kgsvc`: `desk_spawn*`, `sv2_*`, shell/jarvis/netd respawn, standby/sign-out/lock/zombie watch) -> service manager `svcosum` | open: target `kgsvc` below 600 lines |
 | 4 | diagnostics (`shot*`, `pixelguard`, `frameprof`, `sysmon`, `shellsup`, `wm/vtest`) -> ring-3 reader of the shared table pages and `/proc` | open: target -1900 lines, -40 KiB |
@@ -73,7 +74,6 @@ Measured with `git grep -w` over `tools/` and the rest of the tree (the Gates co
 | `vgpuhw_run` | `vgpuhw` | gate `vgpuhw` |
 | `mausflut_schritt`, `mauslauf_schritt` | `mausflut=`, `mauslauf=` | `tools/metal2`, `tools/vgpu/messen.sh`, `tools/gpu3d`, `tools/k17` |
 | `tile_*` stage | `tilefuzz`, `tilerot`, `tileshot`, `tiletabs`, `notiledirty` | gate `tiling` |
-| `anim_vorfuehrung` | `wmanim` | no gate; only the manual probe `pruef/db-anim-count.py` |
 | `gfx_user` (+ `upbench.u_fb`, the `/dev/fb` self-test) | `fbuser` | no gate (docs only); kept, the test lives in `kernel/uprog` |
 
 So stage 2 is not a deletion: nearly every demo is the workload of a display or GPU gate. The honest options are (a) move the

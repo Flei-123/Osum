@@ -15,13 +15,14 @@ import gfx.gfx
 import pwr.idlestat
 import pwr.mwaitcaps
 import pwr.cstate
+import pwr.zentemp
 
 export {
     probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
     idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, tick,
     set_bright, set_blank_after, blank, unblank, screen_tick, screen_work, scale_rgb,
     PW_BLANKED, PW_BLANKS, PW_LASTACT, PW_BLANKAFTER,
-    temp_c, temp_ok, throttle_check,
+    temp_c, temp_ok, temp_source, is_zen, TEMP_SRC_SMN, throttle_check,
     perfctl_word, hwp_word, misc_word, ratio_of,
     PROF_SAVE, PROF_BALANCED, PROF_PERF, PROF_COUNT,
     C_EIST, C_MONITOR, C_DTS, C_TURBO, C_HWP, C_HWPEPP, C_MPERF,
@@ -98,6 +99,7 @@ const PW_LASTACT: u64 = 208
 const PW_BLANKAFTER: u64 = 216
 const PW_BLANKED: u64 = 232
 const PW_BLANKS: u64 = 240
+const PW_TEMPSRC: u64 = 248 // TEMP_SRC_*
 const PW_MONLINE: u64 = 256
 
 fn g(state: u64, off: u64) -> u64 {
@@ -417,6 +419,27 @@ fn msr_temp(state: u64, out: u64) -> bool {
     return true
 }
 
+const TEMP_SRC_NONE: u64 = 0
+const TEMP_SRC_MSR: u64 = 1
+const TEMP_SRC_SMN: u64 = 2
+const AMD_ZEN_FIRST_FAMILY: u64 = 0x17
+
+fn temp_source(state: u64) -> u64 {
+    return g(state, PW_TEMPSRC)
+}
+
+fn is_zen() -> bool {
+    if !is_amd() {
+        return false
+    }
+    let a: u64 = cpuid_eax(1)
+    var family: u64 = (a >> 8) & 0xF
+    if family == 0xF {
+        family = family + ((a >> 20) & 0xFF)
+    }
+    return family >= AMD_ZEN_FIRST_FAMILY
+}
+
 fn temp_c(state: u64) -> u64 {
     return g(state, PW_TEMP)
 }
@@ -430,6 +453,13 @@ fn read_temp(state: u64) {
     if msr_temp(state, (&v) as u64) {
         s(state, PW_TEMP, v)
         s(state, PW_TEMPOK, 1)
+        s(state, PW_TEMPSRC, TEMP_SRC_MSR)
+        return
+    }
+    if is_zen() && zentemp.read_celsius((&v) as u64) {
+        s(state, PW_TEMP, v)
+        s(state, PW_TEMPOK, 1)
+        s(state, PW_TEMPSRC, TEMP_SRC_SMN)
         return
     }
     let raw: u64 = g(state, PW_TZRAW)
