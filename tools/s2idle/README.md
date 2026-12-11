@@ -13,6 +13,9 @@ inside `If (SS3)` with `SS3 = 0` -> mode `s2idle`; the PEPD `INT33A1` is found a
 closed by `powerd inject`, powerd `lid_bat=sleep`, window server standby, `sleepmode.suspend`). The host opens the
 lid through the QEMU gdbstub (physical memory write to 0x9F00); QEMU raises no SCI for it, so the test word `s2poll`
 keeps a slow tick during the sleep. Second boot: `nos2idle` -> standby only turns the screen off.
+Third boot: the real SL4 tables (`tools/acpi/real/surface-laptop-4`, ASLB set through `tools/touchhp/nvs.py`) -> `_LID`
+must evaluate (`/proc/sleep` lid_errors 0, lid_aml_error 0); regression gate for SystemMemory regions above the mapped
+RAM and for regions whose base is a field (`amlev.region_bind`).
 
 Not covered: real Surface firmware (lid GPE `_L4B` SCI, SAM keyboard as wake source), SLP_S0 residency (only package
 C-state MSRs are read, QEMU has none), network after the wake beyond one DHCP lease and three pings.
