@@ -110,6 +110,7 @@ for i in $(seq 1 40); do printf 'STALE-TAIL-%s padding padding padding padding p
 printf 'installieren=admin\nentfernen=admin\nadmins=1000\nautointervall=10\n' > "$TMPD/conf.auto"
 printf 'installieren=benutzer\nentfernen=benutzer\nautoapps=nein\n' > "$TMPD/conf.benutzer"
 printf 'installieren=aus\nentfernen=aus\nautoapps=nein\n' > "$TMPD/conf.aus"
+printf 'autoapps=nein\n' > "$TMPD/conf.nokeys"
 printf 'installieren=admin\nentfernen=admin\nadmins=1001\nautoapps=nein\n' > "$TMPD/conf.admins"
 cat > "$TMPD/policy" <<'EOF'
 # the store test: the shipped defaults
@@ -128,7 +129,7 @@ image() { # <image> <script> <port>
         "/etc/passwd=$TMPD/passwd" "/etc/group=$TMPD/group"
         "/etc/actions.d/store.actions=etc/actions.d/store.actions"
         "/etc/orientbus/policy=$TMPD/policy"
-        "/etc/store.conf=${STORE_CONF:-$TMPD/conf.admin}" "/etc/store.admin=$TMPD/conf.admin" "/etc/store.benutzer=$TMPD/conf.benutzer" "/etc/stalecat.pad=$TMPD/stalecat.pad"
+        "/etc/store.conf=${STORE_CONF:-$TMPD/conf.admin}" "/etc/store.admin=$TMPD/conf.admin" "/etc/store.benutzer=$TMPD/conf.benutzer" "/etc/store.nokeys=$TMPD/conf.nokeys" "/etc/stalecat.pad=$TMPD/stalecat.pad"
         "/etc/store.aus=$TMPD/conf.aus" "/etc/store.admins=$TMPD/conf.admins"
         "/etc/ota.conf=$TMPD/ota.conf" "/etc/ssl/roots.pem=$TMPD/certs/ca.pem"
         "/system/schluessel.pub=$TMPD/pk/schluessel.pub"
@@ -243,6 +244,20 @@ act confirm last
 sleep 40
 act call store.status
 opk list
+cp /etc/store.nokeys /etc/store.conf
+echo ==A-NOKEYS==
+stored can install 1001
+stored can remove 1001
+stored can install 65534
+echo ==A-QUEUE==
+act call store.remove name=gruss
+act confirm last
+act call store.remove name=hallo
+act confirm last
+act call store.status
+sleep 40
+act call store.status
+opk list
 echo ==FERTIG==
 EOS
 image "$TMPD/A.img" "$TMPD/sA.sh" $P0
@@ -293,6 +308,14 @@ has "$TMPD/p.txt" "not_allowed" "uid 1001's request, confirmed by the person, en
 hasnot "$TMPD/p.txt" "  gruss -> " "... and nothing was installed"
 part "$A" A-MARA2 FERTIG > "$TMPD/p.txt"
 has "$TMPD/p.txt" "msg=installiert" "with benutzer the same request goes through (installed)"
+part "$A" A-NOKEYS A-QUEUE | grep -ax 'yes\|no' | tr '\n' ' ' | grep -q "^yes yes no" && ok "no keys in store.conf: every signed-in account (uid 1001) may install and remove, nobody may not" || bad "no keys: $(part "$A" A-NOKEYS A-QUEUE | grep -ax 'yes\|no' | tr '\n' ' ')"
+part "$A" A-QUEUE FERTIG > "$TMPD/p.txt"
+has "$TMPD/p.txt" "queued=remove" "a second job asked for while one runs is queued, not refused"
+hasnot "$TMPD/p.txt" "err busy" "... and never answered with busy"
+has "$TMPD/p.txt" "queue=hallo" "the status names the waiting program (shown as Pending)"
+has "$TMPD/p.txt" "bytes=" "the status carries the real transfer bytes"
+hasnot "$TMPD/p.txt" "  hallo -> " "the queued job ran after the first one: hallo is gone"
+hasnot "$TMPD/p.txt" "  gruss -> " "... and gruss is gone"
 
 echo "== 4. the refusals -- and after each one NOTHING is installed =="
 for v in flip:1 hash:2 foreign:3; do

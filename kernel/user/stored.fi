@@ -13,6 +13,7 @@ import lxcfg
 import libc.octets
 import libc.clockapi
 import storeapps
+import stored.jobqueue
 
 export { u_start }
 
@@ -139,7 +140,7 @@ fn mode_of(field: u64) -> u64 {
     var w_ben: [u8; 9] = "benutzer\0"
     var w_user: [u8; 5] = "user\0"
     if !actwire.kvfile_get((&P_CONF[0 as usize]) as u64, field, (&v[0 as usize]) as u64, 24) {
-        return M_ADMIN
+        return M_USER
     }
     if actwire.str_eq((&v[0 as usize]) as u64, (&w_aus[0 as usize]) as u64) {
         return M_AUS
@@ -215,16 +216,28 @@ static mut F_VERB: [u8; 5] = "verb\0"
 static mut F_NAME: [u8; 5] = "name\0"
 static mut F_MSG: [u8; 4] = "msg\0"
 static mut F_PCT: [u8; 4] = "pct\0"
+static mut F_BYTES: [u8; 6] = "bytes\0"
+static mut F_TOTAL: [u8; 6] = "total\0"
 static mut P_OCONF: [u8; 14] = "/etc/ota.conf\0"
 static mut F_SOURCE: [u8; 7] = "source\0"
 
 static mut F_SOURCE_OLD: [u8; 7] = "quelle\0"
 
-fn pct_set(v: u64) {
+fn stat_num_set(field: u64, v: u64) {
     var z: [u8; 24] = [0 as u8; 24]
     let n: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
     z[n as usize] = 0 as u8
-    actwire.kvfile_set((&P_STAT[0 as usize]) as u64, (&F_PCT[0 as usize]) as u64, (&z[0 as usize]) as u64)
+    actwire.kvfile_set((&P_STAT[0 as usize]) as u64, field, (&z[0 as usize]) as u64)
+}
+
+fn pct_set(v: u64) {
+    stat_num_set((&F_PCT[0 as usize]) as u64, v)
+}
+
+// Real transfer size of the running download; 0/0 outside of a download.
+fn bytes_set(done: u64, total: u64) {
+    stat_num_set((&F_BYTES[0 as usize]) as u64, done)
+    stat_num_set((&F_TOTAL[0 as usize]) as u64, total)
 }
 
 fn stat_set(phase: u64, verb: u64, name0: u64, msg: u64) {
@@ -242,27 +255,36 @@ fn stat_set(phase: u64, verb: u64, name0: u64, msg: u64) {
 // job (auto-update) was started over the running one and overwrote its status.
 const PSTAT_SLOTS: u64 = 512
 
-fn alive() -> bool {
-    if u_pid == 0 {
-        return false
-    }
+const STATE_NONE: u64 = 0
+const STATE_ZOMBIE: u64 = 5
+
+fn proc_state(pid: u64) -> u64 {
     var i: u64 = 0
     while i < PSTAT_SLOTS {
         let s: u64 = ulib.sys(ulib.SYS_PSTAT, i, ulib.P_STATE, 0)
         if !ulib.bad(s) && s != 0 {
-            if ulib.sys(ulib.SYS_PSTAT, i, ulib.P_PID, 0) == u_pid {
-                if s == 5 {
-                    ulib.wait_code(u_pid)
-                    u_pid = 0
-                    return false
-                }
-                return true
+            if ulib.sys(ulib.SYS_PSTAT, i, ulib.P_PID, 0) == pid {
+                return s
             }
         }
         i = i + 1
     }
-    u_pid = 0
-    return false
+    return STATE_NONE
+}
+
+fn alive() -> bool {
+    if u_pid == 0 {
+        return false
+    }
+    let s: u64 = proc_state(u_pid)
+    if s == STATE_ZOMBIE {
+        ulib.wait_code(u_pid)
+    }
+    if s == STATE_NONE || s == STATE_ZOMBIE {
+        u_pid = 0
+        return false
+    }
+    return true
 }
 
 fn spawn_work(verb: u64, name: u64) -> bool {
@@ -534,12 +556,106 @@ fn do_status() {
     r_ch(10)
     var k_pct: [u8; 5] = "pct=\0"
     r_str((&k_pct[0 as usize]) as u64)
-    if actwire.kvfile_get((&P_STAT[0 as usize]) as u64, (&F_PCT[0 as usize]) as u64, vp, 160) && octets.ld8(vp, 0) != 0 {
-        r_str(vp)
+    status_num_line((&F_PCT[0 as usize]) as u64, vp)
+    var k_bytes: [u8; 7] = "bytes=\0"
+    r_str((&k_bytes[0 as usize]) as u64)
+    status_num_line((&F_BYTES[0 as usize]) as u64, vp)
+    var k_total: [u8; 7] = "total=\0"
+    r_str((&k_total[0 as usize]) as u64)
+    status_num_line((&F_TOTAL[0 as usize]) as u64, vp)
+    var k_queue: [u8; 7] = "queue=\0"
+    r_str((&k_queue[0 as usize]) as u64)
+    jobqueue.names_csv(vp, 160)
+    r_str(vp)
+    r_ch(10)
+}
+
+// A status number or 0 when the job has not written it yet.
+fn status_num_line(field: u64, scratch: u64) {
+    if actwire.kvfile_get((&P_STAT[0 as usize]) as u64, field, scratch, 160) && octets.ld8(scratch, 0) != 0 {
+        r_str(scratch)
     } else {
         r_ch(48)
     }
     r_ch(10)
+}
+
+static mut A_EMPTY: [u8; 1] = "\0"
+
+fn start_job(verb: u64, name: u64) -> bool {
+    var s_busy: [u8; 8] = "loading\0"
+    mkdirs()
+    stat_set((&s_busy[0 as usize]) as u64, verb, name, (&A_EMPTY[0 as usize]) as u64)
+    pct_set(2)
+    bytes_set(0, 0)
+    return spawn_work(verb, name)
+}
+
+fn current_job_is(name: u64) -> bool {
+    var v: [u8; 64] = [0 as u8; 64]
+    return actwire.kvfile_get((&P_STAT[0 as usize]) as u64, (&F_NAME[0 as usize]) as u64, (&v[0 as usize]) as u64, 64)
+        && actwire.str_eq((&v[0 as usize]) as u64, name)
+}
+
+// A job asked for while another runs waits in line (shown as pending), it is never dropped.
+// The rights were checked by the caller before this point.
+fn enqueue(verb: u64, name: u64) {
+    var s_ok: [u8; 4] = "ok\n\0"
+    var s_queued: [u8; 8] = "queued=\0"
+    var e_busy: [u8; 5] = "busy\0"
+    if current_job_is(name) {
+        r_reset()
+        r_str((&s_ok[0 as usize]) as u64)
+        r_str((&s_queued[0 as usize]) as u64)
+        r_str(verb)
+        r_ch(10)
+        return
+    }
+    if jobqueue.push(verb, name) == jobqueue.PUSH_FULL {
+        r_err((&e_busy[0 as usize]) as u64, 0)
+        return
+    }
+    r_reset()
+    r_str((&s_ok[0 as usize]) as u64)
+    r_str((&s_queued[0 as usize]) as u64)
+    r_str(verb)
+    r_ch(10)
+}
+
+// Hold the next job back this long after a failure so the window can still show the failure.
+const FAIL_HOLD_TICKS: u64 = 400
+static mut fail_hold_until: u64 = 0
+
+fn last_job_failed() -> bool {
+    var v: [u8; 24] = [0 as u8; 24]
+    var w_failed: [u8; 7] = "failed\0"
+    return actwire.kvfile_get((&P_STAT[0 as usize]) as u64, (&F_PHASE[0 as usize]) as u64, (&v[0 as usize]) as u64, 24)
+        && actwire.str_eq((&v[0 as usize]) as u64, (&w_failed[0 as usize]) as u64)
+}
+
+fn fail_hold_active() -> bool {
+    if !last_job_failed() {
+        fail_hold_until = 0
+        return false
+    }
+    if fail_hold_until == 0 {
+        fail_hold_until = clockapi.ticks() + FAIL_HOLD_TICKS
+    }
+    return clockapi.ticks() < fail_hold_until
+}
+
+// Statics: spawn_work keeps the argument pointers in ARGV until the worker has been started.
+static mut next_verb: [u8; 16] = [0 as u8; 16]
+static mut next_name: [u8; 64] = [0 as u8; 64]
+
+fn start_next() {
+    if jobqueue.count() == 0 || fail_hold_active() {
+        return
+    }
+    if jobqueue.pop((&next_verb[0 as usize]) as u64, (&next_name[0 as usize]) as u64) {
+        fail_hold_until = 0
+        let _started: bool = start_job((&next_verb[0 as usize]) as u64, (&next_name[0 as usize]) as u64)
+    }
 }
 
 fn do_run(verb: u64, name: u64, uid: u64, dry: bool) {
@@ -597,7 +713,11 @@ fn do_run(verb: u64, name: u64, uid: u64, dry: bool) {
         }
     }
     if alive() {
-        r_err((&e_busy[0 as usize]) as u64, 0)
+        if dry || is_ref {
+            r_err((&e_busy[0 as usize]) as u64, 0)
+            return
+        }
+        enqueue(verb, name)
         return
     }
     r_reset()
@@ -612,11 +732,7 @@ fn do_run(verb: u64, name: u64, uid: u64, dry: bool) {
     if !is_ref {
         np = name
     }
-    mkdirs()
-    var s_busy: [u8; 8] = "loading\0"
-    stat_set((&s_busy[0 as usize]) as u64, verb, name, (&A_EMPTY[0 as usize]) as u64)
-    pct_set(2)
-    if !spawn_work(verb, np) {
+    if !start_job(verb, np) {
         r_err((&e_fail[0 as usize]) as u64, 0)
         return
     }
@@ -625,7 +741,6 @@ fn do_run(verb: u64, name: u64, uid: u64, dry: bool) {
     r_ch(10)
 }
 
-static mut A_EMPTY: [u8; 1] = "\0"
 static mut DT: [u8; 128] = [0 as u8; 128]
 static mut NB: [u8; 64] = [0 as u8; 64]
 
@@ -1002,7 +1117,10 @@ fn serve(limit: u64) -> u64 {
             if u_pid != 0 {
                 alive()
             }
-            if u_pid == 0 && clockapi.ticks() >= next_auto {
+            if u_pid == 0 {
+                start_next()
+            }
+            if u_pid == 0 && jobqueue.count() == 0 && clockapi.ticks() >= next_auto {
                 next_auto = clockapi.ticks() + auto_interval() * 100
                 if auto_on() {
                     spawn_work((&W_AUTO[0 as usize]) as u64, 0)
@@ -1112,44 +1230,111 @@ fn work(verb: u64, name: u64) -> u64 {
     return install_one(verb, name)
 }
 
-// The first call starts clean; every retry continues the partial file (`resume`) so a cut
-// 28 MB package does not start from zero on each attempt.
-fn hol_retry(file: u64, target: u64) -> bool {
-    var tries: u64 = 0
-    while tries < FETCH_TRIES {
-        var rc: u64 = 0
-        if tries == 0 {
-            rc = run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, target, 0, 4)
-        } else {
-            rc = run((&P_OTA[0 as usize]) as u64, (&A_HOL[0 as usize]) as u64, file, target,
-                (&A_RESUME[0 as usize]) as u64, 5)
-        }
+// A cut transfer is retried as long as it still makes progress; only attempts without a single
+// new byte count against FETCH_TRIES. The partial file stays so a later job continues it.
+const FETCH_POLL_MS: u64 = 400
+const FETCH_MAX_ATTEMPTS: u64 = 60
+const PKG_PCT_FROM: u64 = 30
+const PKG_PCT_SPAN: u64 = 32
+
+fn file_bytes(path: u64) -> u64 {
+    let n: u64 = io.size_of(path)
+    if ulib.bad(n) {
+        return 0
+    }
+    return n
+}
+
+fn report_bytes(target: u64, total: u64) {
+    if total == 0 {
+        return
+    }
+    var done: u64 = file_bytes(target)
+    if done > total {
+        done = total
+    }
+    bytes_set(done, total)
+    pct_set(PKG_PCT_FROM + done * PKG_PCT_SPAN / total)
+}
+
+// `ota fetch` writes straight into `target`, so its size is the real byte count while it runs.
+fn run_fetch(file: u64, target: u64, resume: bool, total: u64) -> u64 {
+    ARGV[0 as usize] = (&P_OTA[0 as usize]) as u64
+    ARGV[1 as usize] = (&A_HOL[0 as usize]) as u64
+    ARGV[2 as usize] = file
+    ARGV[3 as usize] = target
+    var argc: u64 = 4
+    if resume {
+        ARGV[4 as usize] = (&A_RESUME[0 as usize]) as u64
+        argc = 5
+    }
+    let pid: u64 = ulib.sys(ulib.SYS_EXEC, (&P_OTA[0 as usize]) as u64, (&ARGV[0 as usize]) as u64, argc)
+    if ulib.bad(pid) {
+        return 0xFFFFFFFFFFFFFFFF
+    }
+    var st: u64 = proc_state(pid)
+    while st != STATE_NONE && st != STATE_ZOMBIE {
+        clockapi.sleep_ms(FETCH_POLL_MS)
+        report_bytes(target, total)
+        st = proc_state(pid)
+    }
+    return ulib.wait_code(pid)
+}
+
+// Resume a partial file smaller than the package (cut link, cancelled job, restart) instead of
+// starting over. Without a known size only a retry within this call resumes: an old file of the
+// same name could be complete and the server would refuse the range.
+fn can_resume(target: u64, total: u64, attempts: u64) -> bool {
+    let have: u64 = file_bytes(target)
+    if have == 0 {
+        return false
+    }
+    if total == 0 {
+        return attempts > 0
+    }
+    return have < total
+}
+
+fn hol_retry(file: u64, target: u64, total: u64) -> bool {
+    var idle_tries: u64 = 0
+    var attempts: u64 = 0
+    var last: u64 = file_bytes(target)
+    while idle_tries < FETCH_TRIES && attempts < FETCH_MAX_ATTEMPTS {
+        let rc: u64 = run_fetch(file, target, can_resume(target, total, attempts), total)
         if rc == 0 {
             return true
         }
-        tries = tries + 1
-        if tries < FETCH_TRIES {
+        attempts = attempts + 1
+        let now: u64 = file_bytes(target)
+        if now > last {
+            idle_tries = 0
+        } else {
+            idle_tries = idle_tries + 1
+        }
+        last = now
+        if idle_tries < FETCH_TRIES {
             clockapi.sleep_ms(FETCH_RETRY_MS)
         }
     }
     return false
 }
 
-fn fetch_pkg(file: u64) -> u64 {
+fn fetch_pkg(file: u64, total: u64) -> u64 {
     let tp: u64 = (&tmpn[0 as usize]) as u64
     ulib.strcpy(tp, (&P_TMP[0 as usize]) as u64)
     ulib.strcat(tp, (&SL[0 as usize]) as u64)
     ulib.strcat(tp, file)
-    if !hol_retry(file, tp) {
+    if !hol_retry(file, tp, total) {
         return FETCH_PKG_FAILED
     }
+    bytes_set(0, 0)
     let sp: u64 = (&tmpn2[0 as usize]) as u64
     ulib.strcpy(sp, file)
     ulib.strcat(sp, (&SIGEXT[0 as usize]) as u64)
     let tsp: u64 = (&tmpn3[0 as usize]) as u64
     ulib.strcpy(tsp, tp)
     ulib.strcat(tsp, (&SIGEXT[0 as usize]) as u64)
-    if !hol_retry(sp, tsp) {
+    if !hol_retry(sp, tsp, 0) {
         ulib.sys(ulib.SYS_UNLINK, tp, 0, 0)
         return FETCH_SIG_FAILED
     }
@@ -1323,8 +1508,13 @@ fn install_one(verb: u64, name: u64) -> u64 {
     if !kat_field(at, 3, (&DT[0 as usize]) as u64, 128) || octets.ld8((&DT[0 as usize]) as u64, 0) == 0 {
         return fail(verb, name, msg.get((&T_NOKAT[0 as usize]) as u64))
     }
-    pct_set(30)
-    let fetched: u64 = fetch_pkg((&DT[0 as usize]) as u64)
+    pct_set(PKG_PCT_FROM)
+    var size_text: [u8; 24] = [0 as u8; 24]
+    var total: u64 = 0
+    if kat_field(at, 2, (&size_text[0 as usize]) as u64, 24) {
+        total = ulib.to_num((&size_text[0 as usize]) as u64)
+    }
+    let fetched: u64 = fetch_pkg((&DT[0 as usize]) as u64, total)
     if fetched == FETCH_SIG_FAILED {
         return fail(verb, name, (&T_PKG_SIG[0 as usize]) as u64)
     }
@@ -1346,7 +1536,7 @@ fn install_one(verb: u64, name: u64) -> u64 {
                 rc = 1
             } else {
                 ulib.sys(ulib.SYS_UNLINK, (&P_NEED[0 as usize]) as u64, 0, 0)
-                if fetch_pkg((&need[0 as usize]) as u64) != 0 {
+                if fetch_pkg((&need[0 as usize]) as u64, 0) != 0 {
                     why = (&T_NODEP[0 as usize]) as u64
                     rc = 1
                 } else {

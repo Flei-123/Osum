@@ -20,13 +20,13 @@ Aktions-Bus (`etc/actions.d/store.actions`):
 Alle kritischen Aktionen kennen `--dry` (sagt, was sie täten, ändert nichts). Der Dienst nimmt nur Namen, die der
 **geprüfte Katalog** nennt (`not_in_catalog`), und lehnt Namen mit `/`, `..` usw. ab (`bad_name`).
 
-## Wer darf installieren — einstellbar, Standard: nur Administrator
+## Wer darf installieren — einstellbar, Standard: jedes angemeldete Konto
 
 Entschieden wird **im Dienst** (nicht im Fenster) aus `/etc/store.conf` (Wurzel-Datei, nicht schreibbar für andere):
 
 ```
-installieren=admin     admin | benutzer | aus     (gilt auch für „Neue Fassung")
-entfernen=admin        admin | benutzer | aus
+installieren=benutzer  admin | benutzer | aus     (gilt auch für „Neue Fassung"; fehlende Zeile = benutzer)
+entfernen=benutzer     admin | benutzer | aus
 admins=1000            weitere Administratoren: uids, mit Komma
 ```
 
@@ -37,8 +37,20 @@ admins=1000            weitere Administratoren: uids, mit Komma
   das Recht nicht (die Anfrage eines Kontos ohne Recht endet auch nach „Ja" in `not_allowed`). [gemessen]
 * Die Knöpfe folgen der Antwort des Dienstes (`can_install`, `can_remove`).
 
-**Die Produktfrage an den Boss ist offen** („dürfen angemeldete Benutzer installieren?"). Der Standard ist die sichere
-Seite; ein Wechsel ist eine Zeile in `/etc/store.conf` (`installieren=benutzer`), kein neuer Bau.
+**Entschieden (Boss, 11.12.2026):** wie bei Windows braucht man für normale Store-Apps keinen Administrator. Der
+Standard ist `benutzer`; eine Eltern- oder Firmen-Sperre ist eine Zeile (`installieren=admin`). Treiber und
+Systempakete laufen nicht über diese Datei (Treiber-Store, Systemupdate) und bleiben beim Administrator.
+Bestehende Geräte behalten ihre Datei: dort steht noch die alte Zeile `installieren=admin`.
+
+## Mehrere Aufträge, Fortschritt
+
+* Ein Auftrag läuft, weitere (`install`, `update`, `remove`) kommen in eine Warteschlange (`stored/jobqueue.fi`,
+  8 Plätze, ein Eintrag je Programm). Antwort: `ok` + `queued=<verb>`; `store.status` nennt sie in `queue=`; das Fenster
+  zeigt die Schaltfläche „Ausstehend". `busy` kommt nur noch bei `refresh` oder voller Warteschlange.
+* Nach einem Fehler wartet der nächste Auftrag kurz (`FAIL_HOLD_TICKS`), damit das Fenster den Fehler noch zeigt.
+* `pct`, `bytes` und `total` der Statusantwort kommen beim Paket-Download aus der echten Dateigröße der Teildatei
+  (vorher stand der Balken bei 30 %, bis der Download fertig war). Ein abgebrochener Download wird fortgesetzt
+  (`ota fetch ... resume`); nur Versuche ohne ein neues Byte zählen gegen die Wiederholungen.
 
 ## Das Fenster
 

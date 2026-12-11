@@ -50,6 +50,18 @@ static mut S_NM: [u8; 6] = "name=\0"
 
 static mut S_PC: [u8; 5] = "pct=\0"
 
+static mut S_BY: [u8; 7] = "bytes=\0"
+
+static mut S_TO: [u8; 7] = "total=\0"
+
+static mut S_QU: [u8; 7] = "queue=\0"
+
+static mut S_QUEUED: [u8; 8] = "queued=\0"
+
+static mut T_OF_BYTES: [u8; 4] = " / \0"
+
+static mut b_bytes: [u8; 48] = [0 as u8; 48]
+
 static mut S_ST: [u8; 15] = "store: status \0"
 
 static mut S_ASK: [u8; 17] = "store: asked rc=\0"
@@ -72,8 +84,14 @@ fn load_status() {
     var nm: [u8; 64] = [0 as u8; 64]
     var bz: [u8; 8] = [0 as u8; 8]
     var pc: [u8; 8] = [0 as u8; 8]
+    var by: [u8; 16] = [0 as u8; 16]
+    var to: [u8; 16] = [0 as u8; 16]
+    stbase.s_queue[0 as usize] = 0 as u8
     var n: u64 = 1
     while actcli.line(n, lp, 160) {
+        let _g: bool = stcat.kv(lp, (&S_BY[0 as usize]) as u64, (&by[0 as usize]) as u64, 16)
+        let _h: bool = stcat.kv(lp, (&S_TO[0 as usize]) as u64, (&to[0 as usize]) as u64, 16)
+        let _i: bool = stcat.kv(lp, (&S_QU[0 as usize]) as u64, (&stbase.s_queue[0 as usize]) as u64, 160)
         let _a: bool = stcat.kv(lp, (&S_PH[0 as usize]) as u64, (&ph[0 as usize]) as u64, 16)
         let _b: bool = stcat.kv(lp, (&S_MS[0 as usize]) as u64, (&ms[0 as usize]) as u64, 160)
         let _c: bool = stcat.kv(lp, (&S_VB[0 as usize]) as u64, (&vb[0 as usize]) as u64, 16)
@@ -90,8 +108,13 @@ fn load_status() {
     if stbase.s_pct_srv > 100 {
         stbase.s_pct_srv = 100
     }
+    stbase.s_bytes = stcat.parse_num((&by[0 as usize]) as u64)
+    stbase.s_total = stcat.parse_num((&to[0 as usize]) as u64)
     if stbase.s_busy && storetabs.plan_total() > 1 {
         stcat.set_status((&stbase.b_step[0 as usize]) as u64, 0)
+    } else if stbase.s_busy && stbase.s_total > 0 {
+        bytes_text()
+        stcat.set_status(msg.get((&T_BUSY[0 as usize]) as u64), (&b_bytes[0 as usize]) as u64)
     } else if stbase.s_busy {
         stcat.set_status(msg.get((&T_BUSY[0 as usize]) as u64), 0)
     } else if stlist.phase_is_done((&ph[0 as usize]) as u64) {
@@ -110,6 +133,15 @@ fn load_status() {
         lineout.add_text((&ms[0 as usize]) as u64)
     }
     lineout.end_line()
+}
+
+// "6 MB / 28 MB": what has really arrived of the package that is being downloaded.
+fn bytes_text() {
+    stcat.sb_begin((&b_bytes[0 as usize]) as u64, 48)
+    stcat.sb_s((&T_SP[0 as usize]) as u64)
+    stcat.sb_size(stbase.s_bytes)
+    stcat.sb_s((&T_OF_BYTES[0 as usize]) as u64)
+    stcat.sb_size(stbase.s_total)
 }
 
 fn call_verb(verb: u64, name: u64) -> bool {
@@ -149,6 +181,9 @@ fn call_verb(verb: u64, name: u64) -> bool {
     if rc == actcli.R_OK {
         s_fail_noticed = false
         stcat.set_status(msg.get((&T_SENT[0 as usize]) as u64), 0)
+        if reply_is_queued() {
+            stcat.set_status(msg.get((&stbase.T_PENDING[0 as usize]) as u64), 0)
+        }
         stbase.s_pct = 2
         stbase.s_pct_srv = 0
         return true
@@ -164,11 +199,22 @@ fn call_verb(verb: u64, name: u64) -> bool {
     return false
 }
 
-// The reply line of a refused call: "No permission" only for a real not_allowed, else the real reason.
+// stored answers "queued=<verb>" when another job runs and this one waits its turn.
+fn reply_is_queued() -> bool {
+    var ln: [u8; 40] = [0 as u8; 40]
+    return actcli.line(1, (&ln[0 as usize]) as u64, 40)
+        && ulib.find((&ln[0 as usize]) as u64, (&S_QUEUED[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF
+}
+
+// The reply line of a refused call: "No permission" only for a real not_allowed, "busy" says
+// another job occupies the store, else the real reason.
 fn refusal_notice(line: u64) {
     var denied: [u8; 12] = "not_allowed\0"
+    var busy: [u8; 5] = "busy\0"
     if ulib.find(line, (&denied[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
         stplan.notice(msg.get((&stbase.T_DENIED[0 as usize]) as u64), 0)
+    } else if ulib.find(line, (&busy[0 as usize]) as u64) != 0xFFFFFFFFFFFFFFFF {
+        stplan.notice(msg.get((&stbase.T_BUSYJOB[0 as usize]) as u64), 0)
     } else {
         stplan.notice(msg.get((&T_FAIL[0 as usize]) as u64), line)
     }

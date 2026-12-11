@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Pending store jobs (FIFO). stored runs one worker at a time; a second install, update or
+// remove asked for meanwhile waits here and is shown as "pending" instead of being refused.
+
+import ulib
+import libc.octets
+
+export {
+    push, pop, count, contains, names_csv,
+    PUSH_OK, PUSH_DUPLICATE, PUSH_FULL, VERB_CAP, NAME_CAP,
+}
+
+const SLOTS: u64 = 8
+const VERB_CAP: u64 = 16
+const NAME_CAP: u64 = 64
+const PUSH_OK: u64 = 0
+const PUSH_DUPLICATE: u64 = 1
+const PUSH_FULL: u64 = 2
+
+static mut verbs: [u8; 128] = [0 as u8; 128]
+static mut names: [u8; 512] = [0 as u8; 512]
+static mut used: u64 = 0
+
+fn verb_slot(i: u64) -> u64 {
+    return ((&verbs[0 as usize]) as u64) + i * VERB_CAP
+}
+
+fn name_slot(i: u64) -> u64 {
+    return ((&names[0 as usize]) as u64) + i * NAME_CAP
+}
+
+fn count() -> u64 {
+    return used
+}
+
+fn contains(name: u64) -> bool {
+    var i: u64 = 0
+    while i < used {
+        if ulib.streq(name_slot(i), name) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// One entry per app: a second click on the same app must not queue it twice.
+fn push(verb: u64, name: u64) -> u64 {
+    if contains(name) {
+        return PUSH_DUPLICATE
+    }
+    if used >= SLOTS {
+        return PUSH_FULL
+    }
+    ulib.strncpy(verb_slot(used), verb, VERB_CAP)
+    ulib.strncpy(name_slot(used), name, NAME_CAP)
+    used = used + 1
+    return PUSH_OK
+}
+
+fn pop(verb_out: u64, name_out: u64) -> bool {
+    if used == 0 {
+        return false
+    }
+    ulib.strcpy(verb_out, verb_slot(0))
+    ulib.strcpy(name_out, name_slot(0))
+    var i: u64 = 1
+    while i < used {
+        ulib.strcpy(verb_slot(i - 1), verb_slot(i))
+        ulib.strcpy(name_slot(i - 1), name_slot(i))
+        i = i + 1
+    }
+    used = used - 1
+    return true
+}
+
+// Comma separated app names in start order, for the status reply.
+fn names_csv(out: u64, cap: u64) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < used {
+        if i > 0 && n + 1 < cap {
+            octets.st8(out, n, 44)
+            n = n + 1
+        }
+        var j: u64 = 0
+        while j < NAME_CAP && octets.ld8(name_slot(i), j) != 0 && n + 1 < cap {
+            octets.st8(out, n, octets.ld8(name_slot(i), j))
+            n = n + 1
+            j = j + 1
+        }
+        i = i + 1
+    }
+    octets.st8(out, n, 0)
+    return n
+}
