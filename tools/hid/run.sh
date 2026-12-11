@@ -275,7 +275,8 @@ for d in lib/*; do
     [ "$(basename "$d")" = touchgest ] || ln -s "$ROOT/$d" "$LOCKLIB/$(basename "$d")"
 done
 cp lib/touchgest/*.fi "$LOCKLIB/touchgest/"
-sed -i 's/get_opt(dev, O_DRAG_LOCK) != 0 \&\& /false \&\& /' "$LOCKLIB/touchgest/gest.fi"
+sed -i 's/if d_dlk\[d\] == 0 \&\& d_moved\[d\] != 0 \&\& /if false \&\& /' "$LOCKLIB/touchgest/gest.fi"
+grep -q 'if false && drag_hold_ms' "$LOCKLIB/touchgest/gest.fi" || { echo "mutant not applied"; exit 1; }
 KERNEL_FIRNLIB="$LOCKLIB" ./tools/build-kernel.sh "$TMPD/nolock.mb" > /dev/null || { echo "Bau failed"; exit 1; }
 IMG_KEEP="$IMG"; IMG="$TMPD/nolock.mb"
 RC=$(lauf gestennolock "hidpad hidgest nokbd noring3 nofs")

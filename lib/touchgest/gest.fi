@@ -37,7 +37,7 @@
 //   down. The click goes out when the last finger lifts.
 //
 // HONEST LIMITS
-//   No tap-and-drag, no inertial scrolling, no per-finger pressure curve.
+//   No per-finger pressure curve.
 //   Thresholds are relative to the pad size (configure) and tuned on
 //   synthetic reports only; the numbers need a real pad (Boss test).
 //   Measured by tools/touchgest/run.sh.
@@ -48,11 +48,11 @@ import libc.numeric
 export {
     MAX_DEV, MAX_CONTACT, MAX_EV,
     EV_MOVE, EV_CLICK, EV_SCROLL, EV_SWIPE, EV_ZOOM, EV_DRAG, EV_SCROLL_END,
-    O_TAP, O_TAP2, O_DRAG, O_CORNER, O_NATURAL, O_SCROLL_PCT, O_MOMENTUM, O_PINCH, O_SCROLL, O_DRAG_MS, O_TYPING, O_ENABLED, O_EDGE, O_DRAG_LOCK,
+    O_TAP, O_TAP2, O_DRAG, O_CORNER, O_NATURAL, O_SCROLL_PCT, O_MOMENTUM, O_PINCH, O_SCROLL, O_DRAG_MS, O_TYPING, O_ENABLED, O_EDGE, O_DRAG_LOCK, O_DRAG_LINGER,
     A_NONE, A_NEXT_WIN, A_PREV_WIN, A_TASKVIEW, A_SHOW_DESKTOP, A_RESTORE_DESKTOP, A_DESK_PREV, A_DESK_NEXT,
     M_OFF, M_APPS, M_DESKTOPS,
     reset, configure, set_edge, set_palm_size, set_tap_ms, note_key,
-    set_opt, get_opt, swipe_action, out_buttons, dragging, momentum_on,
+    set_opt, get_opt, swipe_action, out_buttons, dragging, release_pending, momentum_on,
     slop, swipe_len, edge_on,
     begin, add_contact, end, tick,
     ev_count, ev_kind, ev_a, ev_b, fingers, palms, in_touch
@@ -84,7 +84,9 @@ const O_TYPING: u64 = 13
 const O_ENABLED: u64 = 14
 const O_EDGE: u64 = 15
 const O_DRAG_LOCK: u64 = 16
-const OPT_N: u64 = 18
+// Not in tpcfg: the driver only turns it off where no timer can fire (the report replay).
+const O_DRAG_LINGER: u64 = 18
+const OPT_N: u64 = 19
 
 const A_NONE: u64 = 0
 const A_NEXT_WIN: u64 = 1
@@ -108,6 +110,8 @@ const TYPING_MS: u64 = 300
 const EDGE_RIM_PCT: i64 = 4
 const EDGE_CROSS_MS: i64 = 1500
 const DRAG_LOCK_MS: u64 = 1200
+// Win11 keeps a finished tap-and-drag held for a moment so the finger can be set down again (no drag lock needed).
+const DRAG_LINGER_MS: u64 = 400
 
 // ---- per device configuration
 static mut d_w: [i64; 4] = [1000; 4]
@@ -247,7 +251,7 @@ fn set_tap_ms(dev: u64, ms: u64) {
 }
 
 fn opt_def(opt: u64) -> u64 {
-    if opt == O_TAP || opt == O_TAP2 || opt == O_PINCH || opt == O_SCROLL || opt == O_TYPING || opt == O_ENABLED || opt == O_EDGE { return 1 }
+    if opt == O_TAP || opt == O_TAP2 || opt == O_PINCH || opt == O_SCROLL || opt == O_TYPING || opt == O_ENABLED || opt == O_EDGE || opt == O_DRAG_LINGER { return 1 }
     if opt == O_SCROLL_PCT { return 100 }
     if opt == O_DRAG_MS { return 300 }
     return 0
@@ -302,6 +306,19 @@ fn out_buttons(dev: u64) -> u64 {
     }
     if d_drag[d] != 0 { b = b | 1 }
     return b
+}
+
+// How long a lifted tap-and-drag stays held: the long drag-lock window, else the short Win11 linger (0 = release at once).
+fn drag_hold_ms(dev: u64) -> u64 {
+    if get_opt(dev, O_DRAG_LOCK) != 0 { return DRAG_LOCK_MS }
+    if get_opt(dev, O_DRAG_LINGER) == 0 { return 0 }
+    return DRAG_LINGER_MS
+}
+
+// A lifted drag waits for its release time: the driver must call tick() until this is false.
+fn release_pending(dev: u64) -> bool {
+    if dev >= MAX_DEV { return false }
+    return d_dlk[dev as usize] != 0
 }
 
 fn dragging(dev: u64) -> bool {
@@ -692,8 +709,8 @@ fn end(dev: u64, pressed: u64) {
     if n == 0 {
         let held: u64 = d_drag[d]
         if held != 0 {
-            if get_opt(dev, O_DRAG_LOCK) != 0 && d_dlk[d] == 0 && d_moved[d] != 0 {
-                d_dlk[d] = now + DRAG_LOCK_MS
+            if d_dlk[d] == 0 && d_moved[d] != 0 && drag_hold_ms(dev) > 0 {
+                d_dlk[d] = now + drag_hold_ms(dev)
             } else {
                 d_dlk[d] = 0
                 d_drag[d] = 0

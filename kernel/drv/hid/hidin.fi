@@ -1480,6 +1480,11 @@ fn gest_apply(state: u64, dev: u64, gd: u64, btn: u64) {
     }
 }
 
+fn drag_linger_on(state: u64) -> u64 {
+    if cg(state, C_VCLK) != 0 { return 0 }
+    return 1
+}
+
 // Forward /etc/touchpad.conf (drv.hid.tpcfg) to the gesture machine before every frame.
 // Touchpad scroll bypasses ps2m/ptrcfg.scale_wheel, so touchpad.natural applies directly without XOR.
 fn gest_opts(state: u64, gd: u64) {
@@ -1496,6 +1501,8 @@ fn gest_opts(state: u64, gd: u64) {
     gest.set_opt(gd, gest.O_ENABLED, tpcfg.pad_on(state))
     gest.set_opt(gd, gest.O_EDGE, tpcfg.get(state, tpcfg.T_EDGE))
     gest.set_opt(gd, gest.O_DRAG_LOCK, tpcfg.get(state, tpcfg.T_DRAGLOCK))
+    // the report replay has no timer: a timed release after a lift could never fire there
+    gest.set_opt(gd, gest.O_DRAG_LINGER, drag_linger_on(state))
 }
 
 // Signed truncation toward zero (Firn integer division needs positive operands for deterministic rounding).
@@ -1710,7 +1717,7 @@ fn gest_tick(state: u64) {
     }
     var gd: u64 = 0
     while gd < MAX_DEV {
-        if gest.momentum_on(gd) || gest.edge_on(gd) {
+        if gest.momentum_on(gd) || gest.edge_on(gd) || gest.release_pending(gd) {
             let n: u64 = gest.tick(gd, now)
             var dev: u64 = gd
             if gd == 3 {
@@ -1724,6 +1731,9 @@ fn gest_tick(state: u64) {
                     gest_scroll_end(state, dev)
                 } else if gest.ev_kind(i) == gest.EV_MOVE {
                     show(state, dev, gest.ev_a(i) as u64, gest.ev_b(i) as u64, gest.out_buttons(gd))
+                } else if gest.ev_kind(i) == gest.EV_DRAG {
+                    // the timed release of a lifted drag: no finger report follows to carry the button change
+                    button(state, dev, gest.out_buttons(gd))
                 }
                 i = i + 1
             }

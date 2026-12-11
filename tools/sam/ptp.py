@@ -50,7 +50,7 @@ def descriptor():
     return bytes(d)
 
 
-def touch_report(contacts):
+def touch_report(contacts, buttons=0):
     out = bytearray([REPORT_ID_TOUCH])
     for i in range(FINGERS):
         if i < len(contacts):
@@ -59,5 +59,5 @@ def touch_report(contacts):
         else:
             out += bytes(11)
     out += struct.pack("<HB", 1000, len(contacts))
-    out += bytes([0])
+    out += bytes([buttons])
     return bytes(out)

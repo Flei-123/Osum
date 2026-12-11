@@ -133,7 +133,9 @@ mutate noactions  's/if dir == 3 { return A_TASKVIEW }/if dir == 3 { return A_NO
 mutate nolatch    's/^        d_bmap\[d\] = 0$/        d_bmap[d] = d_bmap[d]/' $O2
 mutate noclamp    's/if v > 500 { v = 500 }//' $O2
 mutate noedgeopt  's/get_opt(dev, O_EDGE) != 0 \&\& //' $O2
-mutate nodraglock 's/if get_opt(dev, O_DRAG_LOCK) != 0 \&\& d_dlk\[d\] == 0 \&\& d_moved\[d\] != 0 {/if false {/' $O2
+mutate nodraglock 's/if get_opt(dev, O_DRAG_LOCK) != 0 { return DRAG_LOCK_MS }//' $O2
+mutate nolinger 's/if d_dlk\[d\] == 0 \&\& d_moved\[d\] != 0 \&\& drag_hold_ms(dev) > 0 {/if false {/' $O2
+mutate nolingeropt 's/if get_opt(dev, O_DRAG_LINGER) == 0 { return 0 }//' $O2
 mutate nolockwindow 's/if d_dlk\[d\] != 0 \&\& now >= d_dlk\[d\] {/if false {/' $O2
 mutate locktapclick 's/if held == 0 \&\& d_moved\[d\] == 0/if d_moved[d] == 0/' $O2
 mutate noscrollend 's/emit(EV_SCROLL_END, 0, 0)//g' $O2
