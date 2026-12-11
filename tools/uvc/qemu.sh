@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/uvc/qemu.sh -- gate "uvcqemu": the UVC class driver against a synthetic camera (usbredir gadget, tools/usbredir/uvcmodel.py).
-#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second [hpbig] v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
+#   bash tools/uvc/qemu.sh [case...]    cases: ok bigpayload widen errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second [hpbig] v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big
 #
 # MEASURES: class 0E binding without a test word, PROBE/COMMIT sequence accepted by the camera model (0 violations),
 #   smallest sufficient isoc alt setting chosen (alt 2, 512 bytes), one complete 160x120 YUY2 frame assembled from isoc IN
@@ -23,7 +23,7 @@ cd "$HERE"
 . tools/lib/firnenv.sh
 . tools/lib/pidkill.sh
 export FIRNLIB="$HERE/lib"
-CASES="${*:-ok bigpayload errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
+CASES="${*:-ok bigpayload widen errbit dropper unplug nodev hpcam hpfat hpslow surface surfacehb second v4l2 v4l2second v4l2unplug v4l2errbit v4l2drop v4l2big}"
 T=$(mktemp -d)
 trap 'osum_kill_children $$; [ -n "${UVCQEMU_KEEP:-}" ] && cp "$T"/*.klar "$T"/*.gadget "$T"/*.qerr "$UVCQEMU_KEEP"/ 2>/dev/null; rm -rf "$T"' EXIT
 pass=0; fail=0
@@ -60,7 +60,7 @@ run_case() {
         surfacehb) mode=surfacehb; profile=uvc-surfacehb;
             result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
         hpbig) mode=hpbig; profile=uvc-hpbig; result='usb: uvc (frame: .* payload=[0-9]+|failed: [0-9]+|bind: .* step=[1-6] )' ;;
-        bigpayload|errbit|dropper) mode=$name ;;
+        bigpayload|errbit|dropper|widen) mode=$name ;;
         second) xhcis="-device qemu-xhci,id=x0 -device qemu-xhci,id=x1 -device usb-kbd,bus=x0.0 -device usb-mouse,bus=x0.0"
             redir_bus=",bus=x1.0" ;;
         v4l2second) words="uvcstream"; result='v4l2: t31 '
@@ -148,6 +148,15 @@ for c in $CASES; do
     unplug) chk "$c" 'usb: uvc detached' "unplug: driver detached" ;;
     bigpayload) chk "$c" 'usb: uvc failed: 6' "payload above the endpoint is refused (bandwidth)"
         nochk "$c" 'usb: uvc frame' "no frame from a refused stream" ;;
+    widen)
+        # Armed setting 2 (512 B) carries the descriptor need; PROBE asks 1024 B: the driver must move up to setting 3.
+        # Old kernels fail with why=6 (bandwidth) at bind time.
+        chk "$c" 'usb: uvc bind: id=.* step=7 why=0 .* alt=2 wmax=0x200' "bind record: setting 2 armed from the descriptor numbers"
+        chk "$c" "usb: uvc frame: [0-9]+ kind=4 bytes=$EXPECT_BYTES hash=0x$EXPECT_HASH payload=1024" "frame arrives at the payload the device asked for"
+        gadget "$c" 'uvc stream start alt=3' "setting 3 carries the PROBE answer"
+        gadget "$c" 'uvc violations=0' "camera model saw 0 protocol violations"
+        nochk "$c" 'usb: uvc failed: 6' "no bandwidth refusal"
+        nochk "$c" 'EXCEPTION|panic' "no exception" ;;
     errbit) chk "$c" 'usb: uvc failed: ' "ERR-flagged frames are not delivered"
         nochk "$c" 'usb: uvc frame' "no frame with ERR bit" ;;
     dropper) chk "$c" 'usb: uvc failed: 9' "dropped packets: bounded wait, no frame"

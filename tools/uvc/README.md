@@ -2,7 +2,7 @@
 
 - run.sh (`uvc`): host-only protocol half, lib/uvc/uvc.fi against tools/uvc/oracle.fi (descriptor parse, probe/commit, frame assembler, YUY2).
 - qemu.sh (`uvcqemu`): the kernel driver (kernel/drv/video/uvc, kernel/usb/usb/usbuvc.fi) against the usbredir camera gadget `tools/usbredir/uvcmodel.py`
-  (profile `uvc`, fault modes `--uvc bigpayload|errbit|dropper`; formats: YUY2 160x120 and 80x60, MJPEG 160x120). QEMU 7.2 has no usb-camera, so the gadget is the camera.
+  (profile `uvc`, fault modes `--uvc bigpayload|widen|errbit|dropper` (`widen`: PROBE asks for the largest setting while the descriptor numbers arm a smaller one, the 04f2:b71f bind failure); formats: YUY2 160x120 and 80x60, MJPEG 160x120). QEMU 7.2 has no usb-camera, so the gadget is the camera.
   Cases: ok, bigpayload, errbit, dropper, unplug, nodev (bind-time frame), hpcam (profile `uvc-hp`, `--uvc hp`: IAD, 13 extension units, 598-byte configuration
   with all alt settings behind byte 512, two high-bandwidth settings; needs the full descriptor re-read), hpfat (profile `uvc-hpfat`: PROBE asks 3072 B,
   the driver commits the computed YUY2 payload, lib/uvc/uvcbw.fi, r1376), hpslow (hpfat answering SET_INTERFACE after 1 s; uvgrab waits 5 s like Linux), surface (UVC 1.5 camera taking only 48 byte PROBE/COMMIT blocks, bcdUVC decides the length) and v4l2, v4l2unplug, v4l2errbit, v4l2drop, v4l2big

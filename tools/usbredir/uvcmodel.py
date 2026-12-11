@@ -138,6 +138,8 @@ class UvcModel:
             return OVERASK_PAYLOAD
         if self.mode == 'surfacehb':
             return SURFACE_PAYLOAD
+        if self.mode == 'widen':
+            return self.alts[-1]
         return self.alts[1]
 
     def probe_block(self, req):

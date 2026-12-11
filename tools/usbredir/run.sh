@@ -12,7 +12,7 @@
 #   * hot plug AFTER boot (usbhold window), unplug and replug in the same window
 # NEGATIVE CONTROLS: no gadget -> no driver line, no lease; unpatched wiring would show up as missing driver lines.
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-ncm ncm-multi android-rndis android-rndis-slow android-ncm xiaomi-switch hotplug replug none ch336 ch336-late ch336-nokick ch336-ecmfirst ch336-proc ch336-intr ch336-intr-only ch336-nochintr ch336-mute ch336-ctl-dead attach-fail-storm ch336-deaf-span ch336-alt1 ch336-alt1-nochalt ch336-alt1-nosetif ch336-hub ch336-2hc ch336-lasthc usbsum usbsum-none hubhot hubhot-norescan ch336-hub-replug ch336-hub-fast ch336-slowwake ch336-hub-cycles12 ch336-hub-cycles24 hubhot-nohubint ch336-hub-int ch336-hub-noint}"
+CASES="${*:-ncm ncm-multi driverless android-rndis android-rndis-slow android-ncm xiaomi-switch hotplug replug none ch336 ch336-late ch336-nokick ch336-ecmfirst ch336-proc ch336-intr ch336-intr-only ch336-nochintr ch336-mute ch336-ctl-dead attach-fail-storm ch336-deaf-span ch336-alt1 ch336-alt1-nochalt ch336-alt1-nosetif ch336-hub ch336-2hc ch336-lasthc usbsum usbsum-none hubhot hubhot-norescan ch336-hub-replug ch336-hub-fast ch336-slowwake ch336-hub-cycles12 ch336-hub-cycles24 hubhot-nohubint ch336-hub-int ch336-hub-noint}"
 source "$HERE/tools/usbredir/common.sh"
 for c in $CASES; do
     case "$c" in
@@ -171,6 +171,16 @@ for c in $CASES; do
         chk afs "a port that keeps failing is parked" 'port parked after repeated attach fail'
         [ "$n" -le "${AFS_FAILS_MAX:-40}" ] && ok "afs: attach failures bounded ($n, limit ${AFS_FAILS_MAX:-40})" || bad "afs: attach failures unbounded ($n, limit ${AFS_FAILS_MAX:-40})"
         panics afs
+        ;;
+    driverless)
+        # An ADB-only phone enumerates fine but no driver claims it (the Lenovo fingerprint reader 04f3:0c4b is the same
+        # shape): the port is parked after ONE failed attach. Old kernels retry it every 100 ticks and quarantine it.
+        XWORDS="usbholdticks=3000" BASEW="nokbd nosched vfs" QWAIT=100 run drl xiaomi-adb hot s_hubhot.sh
+        chk drl "enumerated device without a driver parks its port" 'port driverless, unplug it to try again'
+        n=$(grep -ac '^usb: ev ATTACH-FAIL' "$T/drl.klar")
+        [ "$n" -le 1 ] && ok "drl: one attach attempt ($n)" || bad "drl: port was retried ($n attach failures)"
+        nochk drl "no quarantine round" 'port parked after repeated attach fail'
+        panics drl
         ;;
     ch336-deaf-span)
         GARGS="--phy-boot down --phy-deaf" BASEW="nokbd nosched vfs" QWAIT=60 run chd ch336 boot s_sum.sh
