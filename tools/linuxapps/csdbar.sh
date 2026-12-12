@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Firefox with client-side decoration: boots the guest, takes screenshots through the QEMU monitor and drives the
 # caption strip (drag, maximize, minimize, close, edge resize). Verdict: tools/linuxapps/csdcheck.py.
+# The guest uses the shipped assets/xfx/user.js. CSD_LEGACY=1 re-creates the old launcher (GTK_CSD=0, system title bar) as the
+# counter-probe: no caption buttons. CSD_KARGS adds kernel words (uiscale=2, edid=<hex>) for the 150/200 % runs.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 WD=${1:?workdir from prep-firefox.sh}
@@ -25,6 +27,7 @@ GUEST_SCRIPT="$OUT/guest-csd-bar.sh"
 THEME_EXTRA=""
 {
     [ -n "${CSD_WAIT:-}" ] && echo "CSD_WAIT=$CSD_WAIT"
+    [ -n "${CSD_LEGACY:-}" ] && echo "CSD_LEGACY=1"
     [ -n "${CSD_THEME:-}" ] && echo "export GTK_THEME=$CSD_THEME CSD_CHROME_CSS=/usr/share/themes/$CSD_THEME/firefox/userChrome.css"
     cat tools/linuxapps/guest-csd-bar.sh
 } > "$GUEST_SCRIPT"
@@ -35,6 +38,6 @@ if [ -n "${CSD_THEME:-}" ]; then
     THEME_EXTRA="$THEME_EXTRA /usr/share/themes/$CSD_THEME/firefox/@755 /usr/share/themes/$CSD_THEME/firefox/userChrome.css=$THEME_SRC/firefox/userChrome.css@644"
 fi
 GUI=1 DONE=FX-END BLOCKS=${BLOCKS:-1000000} TMO=${TMO:-900} MEM=${MEM:-3072} \
-    EXTRA="/etc/fx3.sh=$GUEST_SCRIPT@755 $THEME_EXTRA" \
-    KARGS="gfx disp wm wmdauer wmshell osum vfs bus fremdtrace script=sh /etc/fx.sh;exit" \
+    EXTRA="/etc/fx3.sh=$GUEST_SCRIPT@755 /usr/share/xfx/@755 /usr/share/xfx/user.js=$PWD/assets/xfx/user.js@644 $THEME_EXTRA" \
+    KARGS="gfx disp wm wmdauer wmshell osum vfs bus fremdtrace ${CSD_KARGS:-} script=sh /etc/fx.sh;exit" \
     bash tools/linuxapps/run.sh "$WD" tools/linuxapps/guest-fx3-boot.sh "$OUT"
