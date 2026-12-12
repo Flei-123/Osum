@@ -87,6 +87,7 @@ vm_check() {
     has "$f" "hid keys=0 moves=10 wheels=0 touches=6 reports=10 drops=0" "pen and finger frames reached the input stack (hidin: 3 pen + 7 finger reports)"
     has "$f" "touchdemo: ev t=1 slot=0 dev=1" "finger 1 of the heatmap sequence arrives as DOWN in slot 0 of /proc/touchev"
     has "$f" "touchdemo: ev t=1 slot=1 dev=1" "finger 2 gets its own slot 1"
+    has "$f" "intelthc: multi n=2 c0=" "a two-contact heatmap frame is logged with the geometry of its contacts"
     hasnot "$f" "touchdemo: ev t=1 slot=2 dev=1" "no phantom third contact (flicker grace and slot reuse rules hold)"
     has "$f" "touchdemo: ev t=3 slot=0 dev=1" "finger 1 lifts: UP in slot 0"
     has "$f" "touchdemo: ev t=3 slot=1 dev=1" "finger 2 lifts: UP in slot 1"
@@ -100,4 +101,5 @@ vm_check() {
     has "$n" "hid keys=0 moves=0 wheels=0 touches=0 reports=0 drops=0" "without the input right no event reaches the input stack"
     hasnot "$n" "intelthc: ready" "without the input right the module does not claim to be ready"
     has "$n" "touchdemo: events=0" "without the input right /proc/touchev stays empty"
+    hasnot "$n" "intelthc: multi n=" "without the input right no multi-finger line is logged"
 }
