@@ -72,7 +72,9 @@ HTML
 printf '<!doctype html><html><body></body></html>\n' > "$WWW/l.htm"
 
 PORT=$(python3 -c "import socket;s=socket.socket();s.bind(('0.0.0.0',0));print(s.getsockname()[1]);s.close()")
-( cd "$WWW" && python3 -m http.server "$PORT" --bind 0.0.0.0 >/dev/null 2>&1 ) &
+# The server is started directly (not in a subshell): the trap kills the real process, otherwise it outlives the run
+# and keeps the output-directory lock.
+python3 -m http.server "$PORT" --bind 0.0.0.0 --directory "$WWW" >/dev/null 2>&1 &
 SRVPID=$!
 trap 'kill $SRVPID 2>/dev/null' EXIT
 sleep 1
@@ -329,6 +331,8 @@ echo
 echo "== 10. mouse click, maximise, scale and the tab strip =="
 . "$ROOT/tools/certus/ui.sh"
 ui_gate
+. "$ROOT/tools/certus/uiold.sh"
+ui_old_gate
 
 echo
 echo "CERTUS: $pass bestanden, $fail gefallen"

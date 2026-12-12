@@ -4,6 +4,9 @@
 
     uishot.py bbox  <image> <rrggbb>            -> "x0 y0 x1 y1 count" of the exact colour, "none" when absent
     uishot.py geom  <screen>                    -> click and strip-drag points in screen pixels (key=value lines)
+    uishot.py strip <screen> <chrome_h> <right> <down>
+                                                -> "rrggbb" of the tab strip: <right> pixels left of the page's right
+                                                   edge, <down> pixels below the window top (page top - chrome_h)
     uishot.py mon   <cx> <cy> <dx> <dy> [--no-release]
                                                 -> QEMU monitor script: click (cx,cy), then double click (dx,dy)
 
@@ -70,6 +73,17 @@ def cmd_geom(screen_path):
     return 0
 
 
+def cmd_strip(path, chrome_h, right, down):
+    screen = Image.open(path).convert("RGB")
+    green = bbox(screen, GREEN)
+    if green is None:
+        print("error=page colours not on the screen", file=sys.stderr)
+        return 1
+    top = green[1] - chrome_h
+    print("%02x%02x%02x" % screen.getpixel((green[2] - right, top + down)))
+    return 0
+
+
 def moves(dx, dy):
     while dx or dy:
         sx, sy = max(-MOVE_STEP, min(MOVE_STEP, dx)), max(-MOVE_STEP, min(MOVE_STEP, dy))
@@ -100,6 +114,8 @@ def main(argv):
         return cmd_bbox(argv[2], argv[3])
     if len(argv) >= 3 and argv[1] == "geom":
         return cmd_geom(argv[2])
+    if len(argv) >= 6 and argv[1] == "strip":
+        return cmd_strip(argv[2], *(int(a) for a in argv[3:6]))
     if len(argv) >= 6 and argv[1] == "mon":
         return cmd_mon(argv[2:])
     print(__doc__)
