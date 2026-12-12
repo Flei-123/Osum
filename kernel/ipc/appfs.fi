@@ -2,7 +2,10 @@
 profile kernel
 
 import lib.kstate
+import lib.kstate.ksproc
 import sched.origin
+import sched.sched
+import sched.taskconst
 import apprights.fspolicy
 
 export { read_ok, write_ok, free_ok }
@@ -11,7 +14,35 @@ fn read_ok(state: u64, t: u64, path: u64) -> bool {
     if origin.is_empty(state, t) {
         return true
     }
-    return fspolicy.read_ok(origin.at(state, t), path)
+    if !fspolicy.read_ok(origin.at(state, t), path) {
+        return false
+    }
+    return proc_ok(state, t, path)
+}
+
+// /proc/<pid> is visible to a confined app only for tasks of the same app (same sticky label). An unlabelled task
+// (system tools, the person's shell) and a pid that does not exist both answer "denied": no existence probe.
+fn proc_ok(state: u64, t: u64, path: u64) -> bool {
+    let pid: u64 = fspolicy.proc_pid(origin.at(state, t), path)
+    if pid == 0 {
+        return true
+    }
+    let other: u64 = sched.find_pid(state, pid)
+    if other >= ksproc.MAX_TASKS {
+        return false
+    }
+    return same_label(state, t, other)
+}
+
+fn same_label(state: u64, a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while i < origin.LEN {
+        if origin.byte_at(state, a, i) != origin.byte_at(state, b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
 }
 
 fn write_ok(state: u64, t: u64, path: u64) -> bool {

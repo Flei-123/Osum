@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/apptryfs.fi -- `apprights tryfs <mode> <app|-> <path> [path2]`: a forked child labels itself `app:<app>`
+// and makes ONE file-system call; the line `tryfs: OK|DENY|ERR<n>` tells whether the kernel sandbox let it through.
+// DENY = -EACCES from the sandbox; ERR<n> = the call passed the sandbox and failed later (missing file, not a link ...).
+// Gate: tools/appfs (basic modes), tools/appsandbox (every bypass mode below).
+
+profile kernel
+
+import ulib
+import libc.errno
+import libc.io
+import libc.kcall
+import libc.text
+import applabel
+
+export { mode_of, run_child, NO_MODE }
+
+const EACCES: u64 = 13
+const AT_FDCWD_NEG: u64 = 100 // AT_FDCWD is -100
+const O_WRONLY_CREAT: u64 = 65
+const MODE_DIR_0755: u64 = 493
+const MODE_FIFO_0644: u64 = 4516
+const MODE_FILE_0600: u64 = 384
+const SYS_CHROOT_NR: u64 = 161
+const SYS_OPENAT_NR: u64 = 257
+const LINK_BUF: u64 = 64
+const PROC_PREFIX_LEN: u64 = 6
+const NO_MODE: u64 = 255
+
+// Mode names in index order (the index is the mode number).
+static mut names: [u8; 154] = "read\0write\0unlink\0symlink\0hardlink\0rename\0mkdir\0rmdir\0mknod\0chmod\0chown\0stat\0access\0chdir\0readlink\0utimes\0exec\0openat\0cwdopen\0chroot\0procself\0procparent\0\0"
+
+const M_READ: u64 = 0
+const M_WRITE: u64 = 1
+const M_UNLINK: u64 = 2
+const M_SYMLINK: u64 = 3
+const M_HARDLINK: u64 = 4
+const M_RENAME: u64 = 5
+const M_MKDIR: u64 = 6
+const M_RMDIR: u64 = 7
+const M_MKNOD: u64 = 8
+const M_CHMOD: u64 = 9
+const M_CHOWN: u64 = 10
+const M_STAT: u64 = 11
+const M_ACCESS: u64 = 12
+const M_CHDIR: u64 = 13
+const M_READLINK: u64 = 14
+const M_UTIMES: u64 = 15
+const M_EXEC: u64 = 16
+const M_OPENAT: u64 = 17
+const M_CWDOPEN: u64 = 18
+const M_CHROOT: u64 = 19
+const M_PROCSELF: u64 = 20
+
+fn mode_of(name: u64) -> u64 {
+    var at: u64 = 0
+    var idx: u64 = 0
+    let base: u64 = (&names[0]) as u64
+    while *((base + at) as *mut u8) != 0 as u8 {
+        if ulib.streq(base + at, name) {
+            return idx
+        }
+        at = at + text.length(base + at) + 1
+        idx = idx + 1
+    }
+    return NO_MODE
+}
+
+fn open_close(path: u64, flags: u64) -> u64 {
+    let fd: u64 = kcall.sys2(kcall.SYS_OPEN, path, flags)
+    if errno.is_error(fd) {
+        return fd
+    }
+    io.close(fd)
+    return 0
+}
+
+fn try_exec(path: u64) -> u64 {
+    var arg_ran: [u8; 8] = "EXECRAN\0"
+    var argv: [u64; 3] = [0 as u64; 3]
+    argv[0 as usize] = path
+    argv[1 as usize] = (&arg_ran[0]) as u64
+    return kcall.sys3(kcall.SYS_EXECVE, path, (&argv[0]) as u64, 0)
+}
+
+// Directory fd opened by the app itself, then a path relative to it: the kernel must fold it to the absolute path first.
+fn try_openat(dir: u64, rel: u64) -> u64 {
+    let fd: u64 = kcall.sys2(kcall.SYS_OPEN, dir, 0)
+    if errno.is_error(fd) {
+        return fd
+    }
+    let r: u64 = kcall.sys3(SYS_OPENAT_NR, fd, rel, 0)
+    io.close(fd)
+    if errno.is_error(r) {
+        return r
+    }
+    io.close(r)
+    return 0
+}
+
+fn try_cwdopen(dir: u64, rel: u64) -> u64 {
+    let c: u64 = kcall.sys1(kcall.SYS_CHDIR, dir)
+    if errno.is_error(c) {
+        return c
+    }
+    return open_close(rel, 0)
+}
+
+// /proc/<pid>/stat of the child itself (own app) or of its parent (the unlabelled test tool = another party).
+fn try_proc(parent: bool) -> u64 {
+    var path: [u8; 40] = [0 as u8; 40]
+    var head: [u8; 7] = "/proc/\0"
+    var tail: [u8; 6] = "/stat\0"
+    let p: u64 = (&path[0]) as u64
+    let _h: u64 = text.copy_text(p, (&head[0]) as u64, 7)
+    var pid: u64 = kcall.sys0(kcall.SYS_GETPID)
+    if parent {
+        pid = kcall.sys0(kcall.SYS_GETPPID)
+    }
+    let n: u64 = text.digits(pid, p + PROC_PREFIX_LEN, false)
+    let _t: u64 = text.copy_text(p + PROC_PREFIX_LEN + n, (&tail[0]) as u64, 6)
+    return open_close(p, 0)
+}
+
+fn call_first(mode: u64, path: u64, path2: u64) -> u64 {
+    if mode == M_READ {
+        return open_close(path, 0)
+    }
+    if mode == M_WRITE {
+        return open_close(path, O_WRONLY_CREAT)
+    }
+    if mode == M_UNLINK {
+        return kcall.sys1(kcall.SYS_UNLINK, path)
+    }
+    if mode == M_SYMLINK {
+        return kcall.sys2(kcall.SYS_SYMLINK, path2, path)
+    }
+    if mode == M_HARDLINK {
+        return kcall.sys2(kcall.SYS_LINK, path, path2)
+    }
+    if mode == M_RENAME {
+        return kcall.sys2(kcall.SYS_RENAME, path, path2)
+    }
+    if mode == M_MKDIR {
+        return kcall.sys2(kcall.SYS_MKDIR, path, MODE_DIR_0755)
+    }
+    if mode == M_RMDIR {
+        return kcall.sys1(kcall.SYS_RMDIR, path)
+    }
+    if mode == M_MKNOD {
+        return kcall.sys3(kcall.SYS_MKNOD, path, MODE_FIFO_0644, 0)
+    }
+    return call_second(mode, path, path2)
+}
+
+fn call_second(mode: u64, path: u64, path2: u64) -> u64 {
+    var buf: [u8; 144] = [0 as u8; 144]
+    let b: u64 = (&buf[0]) as u64
+    if mode == M_CHMOD {
+        return kcall.sys2(kcall.SYS_CHMOD, path, MODE_FILE_0600)
+    }
+    if mode == M_CHOWN {
+        return kcall.sys3(kcall.SYS_CHOWN, path, 0, 0)
+    }
+    if mode == M_STAT {
+        return kcall.sys2(kcall.SYS_STAT, path, b)
+    }
+    if mode == M_ACCESS {
+        return kcall.sys2(kcall.SYS_ACCESS, path, 0)
+    }
+    if mode == M_CHDIR {
+        return kcall.sys1(kcall.SYS_CHDIR, path)
+    }
+    if mode == M_READLINK {
+        return kcall.sys3(kcall.SYS_READLINK, path, b, LINK_BUF)
+    }
+    if mode == M_UTIMES {
+        return kcall.sys4(kcall.SYS_UTIMENSAT, 0 -% AT_FDCWD_NEG, path, 0, 0)
+    }
+    if mode == M_EXEC {
+        return try_exec(path)
+    }
+    if mode == M_OPENAT {
+        return try_openat(path, path2)
+    }
+    if mode == M_CWDOPEN {
+        return try_cwdopen(path, path2)
+    }
+    if mode == M_CHROOT {
+        return kcall.sys1(SYS_CHROOT_NR, path)
+    }
+    return try_proc(mode != M_PROCSELF)
+}
+
+// Prints the verdict line; returns 1 for DENY so the caller's exit code tells the sandbox said no.
+fn report(r: u64) -> u64 {
+    var s_ok: [u8; 3] = "OK\0"
+    var s_den: [u8; 5] = "DENY\0"
+    var s_err: [u8; 4] = "ERR\0"
+    if !errno.is_error(r) {
+        ulib.say((&s_ok[0]) as u64)
+        ulib.nl()
+        return 0
+    }
+    if 0 -% r == EACCES {
+        ulib.say((&s_den[0]) as u64)
+        ulib.nl()
+        return 1
+    }
+    ulib.say((&s_err[0]) as u64)
+    ulib.sayu(0 -% r)
+    ulib.nl()
+    return 2
+}
+
+fn run_child(app: u64, mode: u64, path: u64, path2: u64) -> u64 {
+    var s_lab: [u8; 13] = "tryfs: label\0"
+    var s_pre: [u8; 8] = "tryfs: \0"
+    if !applabel.is_unlabelled(app) && !applabel.label_self(app) {
+        ulib.say((&s_lab[0]) as u64)
+        ulib.nl()
+        return 3
+    }
+    ulib.say((&s_pre[0]) as u64)
+    return report(call_first(mode, path, path2))
+}

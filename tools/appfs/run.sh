@@ -65,12 +65,12 @@ apprights tryfs unlink box /etc/secret.txt
 apprights tryfs unlink box /data/other/x.txt
 apprights tryfs unlink box /data/box/new.txt
 echo ==LINK==
-apprights tryfs link box /data/box/ln
+apprights tryfs symlink box /data/box/ln
 echo ==FREE==
 apprights tryfs read - /etc/secret.txt
 apprights tryfs write - /data/other/new.txt
 apprights tryfs unlink - /data/other/new.txt
-apprights tryfs link - /data/ln
+apprights tryfs symlink - /data/ln
 apprights tryfs read plain /etc/secret.txt
 apprights tryfs write plain /etc/new.txt
 apprights tryfs read sysapp /etc/secret.txt

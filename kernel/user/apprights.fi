@@ -28,11 +28,16 @@ import libc.io
 import libc.kcall
 import apprights.policy
 import apprights.conf
+import applabel
+import apptryfs
 
 export { u_start }
 
 static mut mic_buf: [u8; 256] = [0 as u8; 256]
 static mut foreign_slot: u64 = 0
+static mut fs_path: u64 = 0
+static mut fs_path2: u64 = 0
+static mut fs_mode: u64 = 0
 
 const AUD_RATE_HZ: u64 = 48000
 const AUD_AS_CLOSE: u64 = 8
@@ -455,20 +460,6 @@ fn do_load() -> u64 {
 }
 
 // Label MYSELF as app:<name> (sticky, cannot be undone) -- what the kernel does for a started app bundle.
-fn label_self(app: u64) -> bool {
-    var lab: [u8; 32] = [0 as u8; 32]
-    lab[0 as usize] = 97 as u8
-    lab[1 as usize] = 112 as u8
-    lab[2 as usize] = 112 as u8
-    lab[3 as usize] = 58 as u8
-    let n: u64 = text.length(app)
-    if n == 0 || n > 19 {
-        return false
-    }
-    memcopy.copy((&lab[4 as usize]) as u64, app, n)
-    return !errno.is_error(ulib.sys(kcall.SYS_OSUM_ORIGIN, 1, (&lab[0]) as u64, n + 4))
-}
-
 fn child_trymic(app: u64) -> u64 {
     var s_lab: [u8; 19] = "trymic: label fail\0"
     var s_den: [u8; 19] = "trymic: DENIED\0\0\0\0\0"
@@ -480,7 +471,7 @@ fn child_trymic(app: u64) -> u64 {
     if text.length(app) == 1 && *(app as *mut u8) == 45 as u8 {
         unlabelled = true
     }
-    if !unlabelled && !label_self(app) {
+    if !unlabelled && !applabel.label_self(app) {
         ulib.say((&s_lab[0]) as u64)
         ulib.nl()
         return 3
@@ -512,7 +503,7 @@ fn child_trygrant(app: u64) -> u64 {
     var s_lab: [u8; 21] = "trygrant: label fail\0"
     var s_ref: [u8; 22] = "trygrant: REFUSED\0\0\0\0\0"
     var s_all: [u8; 28] = "trygrant: GRANTED ITSELF\0\0\0\0"
-    if !label_self(app) {
+    if !applabel.label_self(app) {
         ulib.say((&s_lab[0]) as u64)
         ulib.nl()
         return 3
@@ -569,7 +560,7 @@ fn child_try(app: u64, which: u64) -> u64 {
     if text.length(app) == 1 && *(app as *mut u8) == 45 as u8 {
         unlabelled = true
     }
-    if !unlabelled && !label_self(app) {
+    if !unlabelled && !applabel.label_self(app) {
         ulib.say((&s_lab[0]) as u64)
         ulib.nl()
         return 3
@@ -610,70 +601,6 @@ fn child_try(app: u64, which: u64) -> u64 {
     return 0
 }
 
-static mut fs_path: u64 = 0
-static mut fs_mode: u64 = 0
-
-fn tryfs_one(path: u64, flags: u64) -> u64 {
-    var s_den: [u8; 5] = "DENY\0"
-    var s_ok: [u8; 3] = "OK\0"
-    var s_oth: [u8; 4] = "ERR\0"
-    let fd: u64 = kcall.sys2(kcall.SYS_OPEN, path, flags)
-    if errno.is_error(fd) {
-        if code_of(fd) == 13 {
-            ulib.say((&s_den[0]) as u64)
-        } else {
-            ulib.say((&s_oth[0]) as u64)
-        }
-        return 1
-    }
-    io.close(fd)
-    ulib.say((&s_ok[0]) as u64)
-    return 0
-}
-
-fn child_tryfs(app: u64, path: u64, mode: u64) -> u64 {
-    var s_lab: [u8; 13] = "tryfs: label\0"
-    var s_pre: [u8; 8] = "tryfs: \0"
-    var unlabelled: bool = false
-    if text.length(app) == 1 && *(app as *mut u8) == 45 as u8 {
-        unlabelled = true
-    }
-    if !unlabelled && !label_self(app) {
-        ulib.say((&s_lab[0]) as u64)
-        ulib.nl()
-        return 3
-    }
-    ulib.say((&s_pre[0]) as u64)
-    var r: u64 = 0
-    if mode == 0 {
-        r = tryfs_one(path, 0)
-    } else if mode == 1 {
-        r = tryfs_one(path, 1 | 64)
-    } else if mode == 2 {
-        let u: u64 = kcall.sys1(kcall.SYS_UNLINK, path)
-        var s_u: [u8; 5] = "DENY\0"
-        var s_v: [u8; 3] = "OK\0"
-        if errno.is_error(u) && code_of(u) == 13 {
-            ulib.say((&s_u[0]) as u64)
-            r = 1
-        } else {
-            ulib.say((&s_v[0]) as u64)
-        }
-    } else if mode == 3 {
-        let u: u64 = kcall.sys2(kcall.SYS_SYMLINK, path, path)
-        var s_u: [u8; 5] = "DENY\0"
-        var s_v: [u8; 3] = "OK\0"
-        if errno.is_error(u) && code_of(u) == 13 {
-            ulib.say((&s_u[0]) as u64)
-            r = 1
-        } else {
-            ulib.say((&s_v[0]) as u64)
-        }
-    }
-    ulib.nl()
-    return r
-}
-
 fn run_child(app: u64, which: u64) -> u64 {
     var s_nofork: [u8; 19] = "apprights: no fork\0"
     let pid: u64 = ulib.sys(ulib.SYS_FORK, 0, 0, 0)
@@ -689,7 +616,7 @@ fn run_child(app: u64, which: u64) -> u64 {
         } else if which == 1 {
             rc = child_trygrant(app)
         } else if which == 7 {
-            rc = child_tryfs(app, fs_path, fs_mode)
+            rc = apptryfs.run_child(app, fs_mode, fs_path, fs_path2)
         } else {
             rc = child_try(app, which)
         }
@@ -840,7 +767,7 @@ fn child_burn(app: u64, kind: u64) -> u64 {
     var a_c: [u8; 3] = "-c\0"
     var a_n: [u8; 2] = "3\0"
     var a_ip: [u8; 9] = "10.0.2.2\0"
-    if !label_self(app) {
+    if !applabel.label_self(app) {
         ulib.say((&s_lab[0]) as u64)
         ulib.nl()
         return 3
@@ -953,23 +880,13 @@ fn u_start(args: u64) -> u64 {
         if argc < 5 {
             return 1
         }
-        var m_read: [u8; 5] = "read\0"
-        var m_write: [u8; 6] = "write\0"
-        var m_unlink: [u8; 7] = "unlink\0"
-        var m_link: [u8; 5] = "link\0"
-        let mname: u64 = ulib.arg_at(args, 2)
+        fs_mode = apptryfs.mode_of(ulib.arg_at(args, 2))
         fs_path = ulib.arg_at(args, 4)
-        fs_mode = 9
-        if ulib.streq(mname, (&m_read[0]) as u64) {
-            fs_mode = 0
-        } else if ulib.streq(mname, (&m_write[0]) as u64) {
-            fs_mode = 1
-        } else if ulib.streq(mname, (&m_unlink[0]) as u64) {
-            fs_mode = 2
-        } else if ulib.streq(mname, (&m_link[0]) as u64) {
-            fs_mode = 3
+        fs_path2 = fs_path
+        if argc > 5 {
+            fs_path2 = ulib.arg_at(args, 5)
         }
-        if fs_mode == 9 {
+        if fs_mode == apptryfs.NO_MODE {
             return 1
         }
         return run_child(ulib.arg_at(args, 3), 7)
