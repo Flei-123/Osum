@@ -155,6 +155,15 @@ int _printk(const char *fmt, ...)
 	return 0;
 }
 
+/* wifi_sched.c is not linked here; the dispatcher only needs the hold calls to exist. */
+void lkpi_work_hold(void)
+{
+}
+
+void lkpi_work_release(void)
+{
+}
+
 int main_entry(void)
 {
 	priv_area();

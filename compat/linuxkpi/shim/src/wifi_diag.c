@@ -156,17 +156,24 @@ void lkpi_diag_note_tx_status(const u8 *frame, size_t len, bool acked)
 }
 
 /* A data frame the radio repeated, or never got acknowledged, is invisible to TCP and to the counters above: the
- * retransmission just looks like a slow link. One short line per LKPI_DIAG_DATA_LINE_EVERY completions (the klog
- * keeps 510 entries) shows whether big frames are repeated more often than small ones. */
+ * retransmission just looks like a slow link. A summary line each time the completion count doubles (16, 32, 64, ...)
+ * keeps the counters visible for the whole uptime inside the klog's 510 entries; the first big frames that were
+ * repeated or lost are listed with the rate the radio used. */
 #define LKPI_DIAG_BIG_FRAME 1000
-#define LKPI_DIAG_DATA_LINE_EVERY 16
-#define LKPI_DIAG_DATA_LINE_MAX 40
+#define LKPI_DIAG_DATA_LINE_FIRST 16
+#define LKPI_DIAG_BAD_LINE_MAX 8
+
+static bool is_power_of_two(u32 n)
+{
+	return n && !(n & (n - 1));
+}
 
 void lkpi_diag_note_tx_data(struct sk_buff *skb, bool acked)
 {
-	static unsigned int lines;
+	static unsigned int bad_lines;
 	const struct ieee80211_hdr *hdr = (const struct ieee80211_hdr *)skb->data;
-	bool retried = IEEE80211_SKB_CB(skb)->status.rates[0].count > 1;
+	const struct ieee80211_tx_rate *rate = &IEEE80211_SKB_CB(skb)->status.rates[0];
+	bool retried = rate->count > 1;
 	bool big = skb->len >= LKPI_DIAG_BIG_FRAME;
 
 	if (skb->len < sizeof(struct ieee80211_hdr_3addr) || !ieee80211_is_data(hdr->frame_control))
@@ -177,9 +184,13 @@ void lkpi_diag_note_tx_data(struct sk_buff *skb, bool acked)
 	lkpi_diag.txd_big += big;
 	lkpi_diag.txd_big_retried += big && retried;
 	lkpi_diag.txd_big_failed += big && !acked;
-	if (lkpi_diag.txd_all % LKPI_DIAG_DATA_LINE_EVERY || lines >= LKPI_DIAG_DATA_LINE_MAX)
+	if (big && (retried || !acked) && bad_lines < LKPI_DIAG_BAD_LINE_MAX) {
+		bad_lines++;
+		_printk("lkpi: txd bad len=%u ack=%d cnt=%u rate=%d fl=0x%x\n", (unsigned int)skb->len, (int)acked,
+			(unsigned int)rate->count, (int)rate->idx, (unsigned int)rate->flags);
+	}
+	if (lkpi_diag.txd_all < LKPI_DIAG_DATA_LINE_FIRST || !is_power_of_two(lkpi_diag.txd_all))
 		return;
-	lines++;
 	_printk("lkpi: txd n=%u rt=%u fl=%u big=%u/%u/%u q=%u\n", lkpi_diag.txd_all, lkpi_diag.txd_retried,
 		lkpi_diag.txd_failed, lkpi_diag.txd_big, lkpi_diag.txd_big_retried, lkpi_diag.txd_big_failed,
 		lkpi_diag.txq_depth_max);

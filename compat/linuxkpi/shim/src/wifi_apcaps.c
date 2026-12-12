@@ -197,6 +197,6 @@ void lkpi_apcaps_apply(struct lkpi_wifi_hw *w)
 		link->rx_nss = nss;
 	/* The shim joins on a 20 MHz channel context (fill_chanctx); the rate firmware must not plan wider PHY rates. */
 	link->bandwidth = IEEE80211_STA_RX_BW_20;
-	_printk("lkpi: AP caps ht %d vht %d nss %u rates 0x%x\n", link->ht_cap.ht_supported, link->vht_cap.vht_supported,
-		(unsigned int)link->rx_nss, (unsigned int)link->supp_rates[w->join_band]);
+	_printk("lkpi: AP caps ht %d vht %d nss %u rates 0x%x ch %u\n", link->ht_cap.ht_supported, link->vht_cap.vht_supported,
+		(unsigned int)link->rx_nss, (unsigned int)link->supp_rates[w->join_band], (unsigned int)w->join_channel);
 }
