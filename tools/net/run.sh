@@ -238,7 +238,7 @@ wire_down() {
 }
 
 bridge_up() {
-    "$TMPD/bridge" "$V0" "$BPORT" "$QPORT" 2>"$TMPD/br.log" &
+    "$TMPD/bridge" "$V0" "$BPORT" "$QPORT" ${1:-} 2>"$TMPD/br.log" &
     BRPID=$!
     sleep 0.4
 }
@@ -545,6 +545,25 @@ R="$TMPD/reorder.txt"
 num "through heavy reordering: octets that arrived, all of them in order" "$(val "$R" octets)" eq 1048576
 num "segments that arrived out of order" "$(val "$R" ooo)" ge 100
 ok "throughput through reordering: $(val "$R" kib_per_s) KiB/s, islands refused (all hole slots taken): $(val "$R" ooo_full)"
+wire_down
+
+# =====================================================================
+echo "== 9c. bridge holds 9 islands back: the head must still be taken =="
+# =====================================================================
+# Random delay (9b) never fills all hole slots. The bridge's islands mode
+# deterministically leaves the head missing behind 9 islands; before r1646
+# the retransmitted head was refused (no slot, no neighbour) and the stream
+# stalled for good.
+wire_up
+bridge_up islands
+qemu_bg "$TMPD/k0.mb" "$BASE $NETARGS nsvc=1 nport=7 nbytes=1048576" "$TMPD/islands.txt"
+await_line "$TMPD/islands.txt" "nic: listening=7" 25
+ip netns exec "$NS" timeout 90 nc -q 1 "$OSUM_IP" 7 < "$TMPD/mib.bin" >/dev/null 2>&1
+qemu_wait
+bridge_down
+R="$TMPD/islands.txt"
+num "with the head behind 9 islands: octets that arrived, all of them in order" "$(val "$R" octets)" eq 1048576
+num "islands refused because every hole slot was taken" "$(val "$R" ooo_full)" ge 1
 wire_down
 
 # =====================================================================

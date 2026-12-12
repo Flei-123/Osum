@@ -92,6 +92,10 @@ am=$(field "$T/a.p" amsdu); tf=$(field "$T/a.p" txfull); ad=$(field "$T/a.p" add
 [ "${am:-0}" -ge 100 ] && ok "A-MSDU frames split by the station ($am)" || bad "A-MSDU count ${am:-none}, want >= 100"
 [ "${tf:-0}" -ge 1 ] && ok "full TX queue held frames back (txfull=$tf)" || bad "txfull=${tf:-none}, want >= 1"
 [ "${ad:-0}" -ge 1 ] && ok "station declined the ADDBA request ($ad)" || bad "addba=${ad:-none}, want >= 1"
+# A decline sent into a full TX queue used to be dropped; the AP then never saw it (r1646).
+dl=$(grep -ac 'fakeap: addba declined' "$f"); dd=$(field "$T/a.p" addbadef)
+[ "${dd:-0}" -ge 1 ] && ok "a decline met a full TX queue and was kept (addbadef=$dd)" || bad "addbadef=${dd:-none}, want >= 1"
+[ "$dl" -ge 2 ] && [ "$dl" -eq "${ad:-0}" ] && ok "every ADDBA request reached the AP as a decline ($dl/$ad)" || bad "AP saw $dl declines for ${ad:-0} requests"
 
 echo "-- B: control without AP retransmission: the loss must stall the download"
 fb=$T/b.klar

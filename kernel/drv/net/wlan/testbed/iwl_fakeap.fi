@@ -65,6 +65,9 @@ const TCP_ISN: u64 = 1000
 const TCP_SEG: u64 = 400
 const TCP_WINDOW: u64 = 6400
 const TCP_BURST: u64 = 16
+// One ADDBA request per downlink window: the station's ACKs keep its TX
+// queue full under faketxlag, so some requests meet a full queue (gate wlanbulk).
+const ADDBA_EVERY: u64 = 6400
 
 static mut fa_state: u64 = 0
 static mut fa_drop_arm: u64 = 0
@@ -129,6 +132,8 @@ static mut fk_reord: u64 = 0
 static mut fk_amsdu: u64 = 0
 static mut fk_noretx: u64 = 0
 static mut fk_addba: u64 = 0
+static mut fk_addba_token: u64 = 0
+static mut fk_addba_mark: u64 = 0
 static mut fk_gateway_silent: u64 = 0
 static mut fk_rekey: u64 = 0
 static mut fa_rk_phase: u64 = 0
@@ -578,6 +583,10 @@ fn tcp_pump(want_ack: bool) {
         }
         held_flush()
         batch_flush()
+        if fk_addba != 0 && ft_sent / ADDBA_EVERY != fk_addba_mark {
+            fk_addba_mark = ft_sent / ADDBA_EVERY
+            addba_request()
+        }
         if ft_sent == total && ft_acked == total && ft_fin == 0 {
             send_seg(0x11, TCP_ISN + 1 + total, 0, 0)
             ft_fin = 1
@@ -610,8 +619,9 @@ fn idle_check() {
 fn addba_request() {
     let f: u64 = queue_begin()
     if f == 0 { return }
-    queue_commit(iwl_fakeap_frames.addba_request_build(f, sta_addr(), bssid_addr(), 1))
-    say_num((&fa_msg_addba[0]) as u64, 1)
+    fk_addba_token = (fk_addba_token + 1) & 0xFF
+    queue_commit(iwl_fakeap_frames.addba_request_build(f, sta_addr(), bssid_addr(), fk_addba_token))
+    say_num((&fa_msg_addba[0]) as u64, fk_addba_token)
 }
 
 fn on_tcp(ip: *mut llc.Ipv4) {
