@@ -68,6 +68,8 @@ struct lkpi_wifi_hw {
 	} scan;
 	struct sk_buff_head txq_queue[IEEE80211_NUM_TIDS + 1];
 	u8 txq_cursor[IEEE80211_NUM_ACS];
+	/* Next sequence-control value for frames that are not QoS data (see lkpi_tx_assign_seq). */
+	u16 tx_seq;
 	union lkpi_wifi_key pairwise;
 	union lkpi_wifi_key group;
 	struct lkpi_key_stage staged_pairwise;
@@ -108,6 +110,15 @@ struct lkpi_diag {
 	u32 tx_rc_fail;
 	u32 tx_acked;
 	u32 tx_nack;
+	/* Completions of data frames: all, retried by the radio, never acked; same three for frames of LKPI_DIAG_BIG_FRAME bytes
+	 * or more, and the deepest software TX queue seen (frames the driver had not taken yet). */
+	u32 txd_all;
+	u32 txd_retried;
+	u32 txd_failed;
+	u32 txd_big;
+	u32 txd_big_retried;
+	u32 txd_big_failed;
+	u32 txq_depth_max;
 	u32 scan_start;
 	u32 scan_channels;
 	u32 scan_done;
@@ -120,6 +131,8 @@ void lkpi_diag_note_rx_frame(const u8 *frame, size_t len, const struct ieee80211
 void lkpi_diag_set_target(const u8 *bssid);
 void lkpi_diag_note_tx_frame(const u8 *frame, size_t len, int rc);
 void lkpi_diag_note_tx_status(const u8 *frame, size_t len, bool acked);
+void lkpi_diag_note_tx_data(struct sk_buff *skb, bool acked);
+void lkpi_diag_note_txq_depth(u32 depth);
 void lkpi_diag_set_driver_hook(void (*hook)(struct ieee80211_hw *hw, unsigned int report));
 int lkpi_txq_attach(struct lkpi_wifi_hw *w);
 void lkpi_txq_release(struct lkpi_wifi_hw *w);
@@ -127,6 +140,7 @@ void lkpi_txq_reset(struct lkpi_wifi_hw *w);
 void lkpi_wifi_restart_request(struct lkpi_wifi_hw *w);
 bool lkpi_wifi_plan_stale_swallows(struct lkpi_wifi_hw *w, u32 op);
 bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
+void lkpi_tx_assign_seq(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);
 #define LKPI_NS_PER_JIFFY (NSEC_PER_SEC / HZ)

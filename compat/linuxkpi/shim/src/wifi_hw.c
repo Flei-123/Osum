@@ -117,6 +117,7 @@ int lkpi80211_tx(struct ieee80211_hw *hw, struct sk_buff *skb)
 	memset(info, 0, sizeof(*info));
 	info->band = w->join_band;
 	info->control.vif = &w->vif.vif;
+	lkpi_tx_assign_seq(w, skb);
 	if (w->vif.vif.type == NL80211_IFTYPE_STATION && w->state.sta_state >= IEEE80211_STA_NONE &&
 	    lkpi_txq_enqueue(w, skb))
 		return 0;

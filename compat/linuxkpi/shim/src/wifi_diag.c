@@ -155,6 +155,42 @@ void lkpi_diag_note_tx_status(const u8 *frame, size_t len, bool acked)
 	_printk("lkpi: txs ack=%d len=%u %s\n", (int)acked, (unsigned int)len, hex);
 }
 
+/* A data frame the radio repeated, or never got acknowledged, is invisible to TCP and to the counters above: the
+ * retransmission just looks like a slow link. One short line per LKPI_DIAG_DATA_LINE_EVERY completions (the klog
+ * keeps 510 entries) shows whether big frames are repeated more often than small ones. */
+#define LKPI_DIAG_BIG_FRAME 1000
+#define LKPI_DIAG_DATA_LINE_EVERY 16
+#define LKPI_DIAG_DATA_LINE_MAX 40
+
+void lkpi_diag_note_tx_data(struct sk_buff *skb, bool acked)
+{
+	static unsigned int lines;
+	const struct ieee80211_hdr *hdr = (const struct ieee80211_hdr *)skb->data;
+	bool retried = IEEE80211_SKB_CB(skb)->status.rates[0].count > 1;
+	bool big = skb->len >= LKPI_DIAG_BIG_FRAME;
+
+	if (skb->len < sizeof(struct ieee80211_hdr_3addr) || !ieee80211_is_data(hdr->frame_control))
+		return;
+	lkpi_diag.txd_all++;
+	lkpi_diag.txd_retried += retried;
+	lkpi_diag.txd_failed += !acked;
+	lkpi_diag.txd_big += big;
+	lkpi_diag.txd_big_retried += big && retried;
+	lkpi_diag.txd_big_failed += big && !acked;
+	if (lkpi_diag.txd_all % LKPI_DIAG_DATA_LINE_EVERY || lines >= LKPI_DIAG_DATA_LINE_MAX)
+		return;
+	lines++;
+	_printk("lkpi: txd n=%u rt=%u fl=%u big=%u/%u/%u q=%u\n", lkpi_diag.txd_all, lkpi_diag.txd_retried,
+		lkpi_diag.txd_failed, lkpi_diag.txd_big, lkpi_diag.txd_big_retried, lkpi_diag.txd_big_failed,
+		lkpi_diag.txq_depth_max);
+}
+
+void lkpi_diag_note_txq_depth(u32 depth)
+{
+	if (depth > lkpi_diag.txq_depth_max)
+		lkpi_diag.txq_depth_max = depth;
+}
+
 void lkpi_diag_report(struct ieee80211_hw *hw, const char *event)
 {
 	static unsigned int reports;

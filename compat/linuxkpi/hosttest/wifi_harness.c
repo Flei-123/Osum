@@ -334,9 +334,21 @@ static void f_flush(struct ieee80211_hw *hw, struct ieee80211_vif *vif, u32 queu
 	record(MACPLAN_OP_FLUSH, 0);
 }
 
+#define SEEN_MAX 8
+static u16 seen_seq[SEEN_MAX];
+static u8 seen_assign[SEEN_MAX];
+static unsigned int seen_n;
+
 static void f_tx(struct ieee80211_hw *hw, struct ieee80211_tx_control *control, struct sk_buff *skb)
 {
+	const struct ieee80211_hdr *hdr = (const struct ieee80211_hdr *)skb->data;
+
 	fake.tx_calls++;
+	if (seen_n < SEEN_MAX) {
+		seen_seq[seen_n] = le16_to_cpu(hdr->seq_ctrl);
+		seen_assign[seen_n] = (IEEE80211_SKB_CB(skb)->flags & IEEE80211_TX_CTL_ASSIGN_SEQ) != 0;
+		seen_n++;
+	}
 	ieee80211_tx_status_skb(hw, skb);
 }
 
@@ -356,6 +368,8 @@ static const struct ieee80211_ops bare_ops = { .tx = f_tx };
 #define NO_TID 0xFF
 #define FC_AUTH 0xB0
 #define FC_QOS_DATA 0x88
+#define FC_DATA 0x08
+#define SEQ_STEP 0x10
 static u32 woken_tid = NO_TID;
 
 static void f_wake_tx_queue(struct ieee80211_hw *hw, struct ieee80211_txq *txq)
@@ -1008,6 +1022,36 @@ static void mgmt_txq_routing(void)
 	ieee80211_free_hw(hw);
 }
 
+/* mac80211 numbers frames that are not QoS data from one counter per interface and flags them ASSIGN_SEQ. The OS stack
+ * builds every frame with sequence 0; an AP then drops every retransmission as a duplicate. */
+static void tx_sequence(void)
+{
+	u64 join[5] = { MACPLAN_OP_START, MACPLAN_OP_ADD_INTERFACE, MACPLAN_OP_ADD_CHANCTX,
+			MACPLAN_OP_ASSIGN_VIF_CHANCTX, MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT) };
+	struct ieee80211_hw *hw;
+
+	zero(&fake, sizeof(fake));
+	hw = ieee80211_alloc_hw(64, &fake_ops);
+	hw->sta_data_size = 32;
+	hw->txq_data_size = 32;
+	hw->chanctx_data_size = 32;
+	check(ieee80211_register_hw(hw) == 0, "seq: hw registered");
+	lkpi80211_set_upcalls(hw, &upcalls, NULL);
+	check(lkpi80211_apply(hw, join, 5) == 0, "seq: joined to NONE");
+	seen_n = 0;
+	send_frame(hw, FC_DATA);
+	send_frame(hw, FC_DATA);
+	send_frame(hw, FC_AUTH);
+	send_frame(hw, FC_QOS_DATA);
+	check(seen_n == 4, "seq: four frames reached ops->tx");
+	check(seen_assign[0] && seen_assign[1] && seen_assign[2], "seq: data and management frames are flagged ASSIGN_SEQ");
+	check(seen_seq[1] == (u16)(seen_seq[0] + SEQ_STEP) && seen_seq[2] == (u16)(seen_seq[1] + SEQ_STEP),
+	      "seq: one counter numbers them, one sequence number apart");
+	check(!seen_assign[3] && seen_seq[3] == 0, "seq: QoS data is left to the driver, mac80211 numbers it per TID");
+	ieee80211_unregister_hw(hw);
+	ieee80211_free_hw(hw);
+}
+
 int main_entry(void)
 {
 	struct ieee80211_hw *hw = ieee80211_alloc_hw(64, &fake_ops);
@@ -1036,6 +1080,7 @@ int main_entry(void)
 	ieee80211_unregister_hw(hw);
 	ieee80211_free_hw(hw);
 	mgmt_txq_routing();
+	tx_sequence();
 
 	zero(&fake, sizeof(fake));
 	rx_seen = tx_acked = tx_dropped = scan_done_seen = 0;

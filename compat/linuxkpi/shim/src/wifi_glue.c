@@ -44,6 +44,7 @@ static void up_tx_status(void *ctx, struct sk_buff *skb, bool acked)
 	struct glue *g = ctx;
 
 	lkpi_diag_note_tx_status(skb->data, skb->len, acked);
+	lkpi_diag_note_tx_data(skb, acked);
 	if (!acked)
 		g->tx_failed++;
 	kfree_skb(skb);
