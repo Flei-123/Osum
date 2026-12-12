@@ -11,3 +11,4 @@ Wayland server (ring 3), split by protocol area. Entry point: `kernel/user/wayd.
 - `wd_wmcall` – window-server call numbers wayd uses.
 
 Tests/gates: `tools/linuxapps/gate.sh` stage F9 (`csdbar.sh`, Firefox with one bar), `tools/wayland/*.sh`, `tools/foot/*`.
+- `wd_touchwin.fi` / `wl_touch.fi`: wl_seat touch capability, `get_touch`, wl_touch down/motion/up/frame/cancel from E_TOUCH_*; a window gets `WS_TOUCH` only while its client holds a wl_touch (else the window server keeps emulating the mouse). Ungated at the wire level (compiles; synthetic kernel events in `tools/touch/run.sh`).

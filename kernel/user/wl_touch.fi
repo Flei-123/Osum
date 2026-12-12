@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wl_touch.fi -- wl_touch for wayd. The window server delivers E_TOUCH_* only to windows that opted in
+// (WS_TOUCH, set by wayd once a client holds a wl_touch); this module turns them into wl_touch events:
+//   E_TOUCH_DOWN x y slot    wl_touch.down (serial, time, surface, id, x, y) + frame
+//   E_TOUCH_MOVE x y slot    wl_touch.motion + frame
+//   E_TOUCH_UP   slot        wl_touch.up (serial, time, id) + frame
+//   E_TOUCH_CANCEL           wl_touch.cancel
+profile kernel
+
+import ulib
+import wlproto
+import wl_msg
+import wl_input
+
+export { MAXC, client_init, touch_new, touch_gone, touch_count, on_touch }
+
+const MAXC: u64 = wl_input.MAXC
+const MAXI: u64 = 4 // wl_touch objects per client (the seat may be bound more than once)
+const FIXED_ONE: u64 = 256
+const TICK_MS: u64 = 10
+
+const E_TOUCH_DOWN: u64 = 14
+const E_TOUCH_MOVE: u64 = 15
+const E_TOUCH_UP: u64 = 16
+const E_TOUCH_CANCEL: u64 = 17
+
+static mut t_ids: [u64; 64] = [0 as u64; 64]
+static mut t_n: [u64; 16] = [0 as u64; 16]
+
+fn ms_now() -> u64 {
+    return (ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0) * TICK_MS) & 0xFFFFFFFF
+}
+
+fn client_init(c: u64) {
+    t_n[c as usize] = 0
+}
+
+fn touch_count(c: u64) -> u64 {
+    return t_n[c as usize]
+}
+
+fn touch_new(c: u64, id: u64) -> bool {
+    let n: u64 = t_n[c as usize]
+    if n >= MAXI {
+        return false
+    }
+    t_ids[(c * MAXI + n) as usize] = id
+    t_n[c as usize] = n + 1
+    return true
+}
+
+fn touch_gone(c: u64, id: u64) {
+    var n: u64 = t_n[c as usize]
+    var j: u64 = 0
+    while j < n {
+        if t_ids[(c * MAXI + j) as usize] == id {
+            t_ids[(c * MAXI + j) as usize] = t_ids[(c * MAXI + n - 1) as usize]
+            n = n - 1
+            t_n[c as usize] = n
+        } else {
+            j = j + 1
+        }
+    }
+}
+
+fn frame(buf: u64, len: u64, obj: u64) -> u64 {
+    var l: u64 = wl_msg.begin(buf, len, obj, wlproto.EV_WL_TOUCH_FRAME)
+    l = wl_msg.end()
+    return l
+}
+
+fn one(buf: u64, len: u64, obj: u64, typ: u64, sid: u64, x: u64, y: u64, slot: u64, serial: u64, now: u64) -> u64 {
+    var l: u64 = len
+    if typ == E_TOUCH_DOWN {
+        l = wl_msg.begin(buf, l, obj, wlproto.EV_WL_TOUCH_DOWN)
+        wl_msg.arg(serial)
+        wl_msg.arg(now)
+        wl_msg.arg(sid)
+        wl_msg.arg(slot)
+        wl_msg.arg(x * FIXED_ONE)
+        wl_msg.arg(y * FIXED_ONE)
+        l = wl_msg.end()
+        return frame(buf, l, obj)
+    }
+    if typ == E_TOUCH_MOVE {
+        l = wl_msg.begin(buf, l, obj, wlproto.EV_WL_TOUCH_MOTION)
+        wl_msg.arg(now)
+        wl_msg.arg(slot)
+        wl_msg.arg(x * FIXED_ONE)
+        wl_msg.arg(y * FIXED_ONE)
+        l = wl_msg.end()
+        return frame(buf, l, obj)
+    }
+    if typ == E_TOUCH_UP {
+        l = wl_msg.begin(buf, l, obj, wlproto.EV_WL_TOUCH_UP)
+        wl_msg.arg(serial)
+        wl_msg.arg(now)
+        wl_msg.arg(slot)
+        l = wl_msg.end()
+        return frame(buf, l, obj)
+    }
+    l = wl_msg.begin(buf, l, obj, wlproto.EV_WL_TOUCH_CANCEL)
+    return wl_msg.end()
+}
+
+// typ: a window-server E_TOUCH_* code. x, y: surface coordinates in pixels. slot: the finger, which is the Wayland touch point id.
+fn on_touch(c: u64, sid: u64, typ: u64, x: u64, y: u64, slot: u64, buf: u64, len: u64) -> u64 {
+    var l: u64 = len
+    let serial: u64 = wl_input.serial_next()
+    let now: u64 = ms_now()
+    var j: u64 = 0
+    while j < t_n[c as usize] {
+        l = one(buf, l, t_ids[(c * MAXI + j) as usize], typ, sid, x, y, slot, serial, now)
+        j = j + 1
+    }
+    return l
+}

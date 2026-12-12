@@ -2,7 +2,8 @@
 
 Kernel window manager submodules (layout, event ring, input routing, compositing, tiling, chrome, trust dialogs).
 
-- `wmlayout.fi` shared window/state offsets and WM event constants (`E_WHEEL=9`, `E_HWHEEL=10`, `E_SCROLL_Y=11`, `E_SCROLL_X=12`, `E_SCROLL_END=13`).
+- `wmlayout.fi` shared window/state offsets and WM event constants (`E_WHEEL=9`, `E_HWHEEL=10`, `E_SCROLL_Y=11`, `E_SCROLL_X=12`, `E_SCROLL_END=13`, touch `E_TOUCH_DOWN=14`, `E_TOUCH_MOVE=15`, `E_TOUCH_UP=16`, `E_TOUCH_CANCEL=17`).
+- `wmtouch.fi` real touch: a finger that lands on a window with `F_TOUCH` (client opt-in `WS_TOUCH`) becomes E_TOUCH_* (a, b = window x, y; c = finger slot), bound to that window until it lifts; other fingers stay mouse emulation (`hidin.touch_apply`). Gate `touchptr` (`tools/touch/run.sh`).
 - `wmevent.fi` per-window event ring with move and same-axis sub-pixel scroll coalescing (never coalesces across `E_SCROLL_END`).
 - `wminput.fi` pointer/wheel/touchpad-scroll dispatch (`wheel_out`, `hwheel_out`, `scroll_out`) with scroll-window tracking for `E_SCROLL_END`.
 - `wmzoom.fi` Ctrl+wheel as the zoom key sequence (`ESC [ 45|46 ; 5 ~`) per notch, same bytes as Ctrl+Plus/Minus from `drv/hid/kbd.fi`.

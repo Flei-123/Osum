@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Real touch for the window server: a finger that lands on a window that opted in (F_TOUCH, WS_TOUCH) is delivered as
+// E_TOUCH_DOWN / E_TOUCH_MOVE / E_TOUCH_UP instead of a mouse press. Hit test happens once, at the down; the finger stays bound
+// to that window until it lifts, wherever it moves. Fingers on any other window are left to the mouse emulation (hidin.touch_apply).
+profile kernel
+
+import serial
+import ui.wm.wmbase
+import ui.wm.wmevent
+import ui.wm.wmgate
+import ui.wm.wmlayout
+
+export { track, release_all, bound_count }
+
+const MAX_SLOTS: u64 = 10
+const SAY_LIMIT: u64 = 8
+
+// Window index + 1 of the window a finger is bound to (0 = none) and that window's id, so a window that closed and whose index
+// was reused is never mistaken for the old one.
+static mut bound_win: [u64; 10] = [0 as u64; 10]
+static mut bound_id: [u64; 10] = [0 as u64; 10]
+static mut last_x: [u64; 10] = [0 as u64; 10]
+static mut last_y: [u64; 10] = [0 as u64; 10]
+// 1 = the finger is down and belongs to the mouse emulation; it must not switch to a touch window by sliding onto one.
+static mut emulated: [u64; 10] = [0 as u64; 10]
+static mut said: u64 = 0
+
+fn say_event(text: u64, slot: u64, win_id: u64) {
+    var s_slot: [u8; 7] = " slot=\0"
+    var s_win: [u8; 6] = " win=\0"
+    if said >= SAY_LIMIT {
+        return
+    }
+    said = said + 1
+    serial.puts(text)
+    serial.puts((&s_slot[0]) as u64)
+    serial.dec(slot)
+    serial.puts((&s_win[0]) as u64)
+    serial.dec(win_id)
+    serial.nl()
+}
+
+// Window coordinates of a screen point, or false when it falls outside the client area.
+fn local(state: u64, i: u64, x: u64, y: u64) -> bool {
+    let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
+    let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
+    return lx >= 0 && ly >= 0
+}
+
+fn push(state: u64, i: u64, typ: u64, slot: u64, x: u64, y: u64) {
+    let lx: u64 = ((x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64) as u64
+    let ly: u64 = ((y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64) as u64
+    wmevent.ev_push(state, i, typ, lx, ly, slot)
+}
+
+fn still_bound(state: u64, slot: u64) -> bool {
+    let i: u64 = bound_win[slot as usize] - 1
+    return wmbase.valid(state, i) && wmlayout.wg(state, i, wmlayout.W_ID) == bound_id[slot as usize]
+}
+
+fn unbind(slot: u64) {
+    bound_win[slot as usize] = 0
+    bound_id[slot as usize] = 0
+}
+
+fn try_bind(state: u64, slot: u64, x: u64, y: u64) -> bool {
+    var s_dn: [u8; 15] = "wm: touch down\0"
+    let i: u64 = wmgate.hit(state, x as i64, y as i64)
+    if i >= wmbase.MAX_WIN || (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_TOUCH) == 0 || !local(state, i, x, y) {
+        return false
+    }
+    bound_win[slot as usize] = i + 1
+    bound_id[slot as usize] = wmlayout.wg(state, i, wmlayout.W_ID)
+    last_x[slot as usize] = x
+    last_y[slot as usize] = y
+    push(state, i, wmlayout.E_TOUCH_DOWN, slot, x, y)
+    say_event((&s_dn[0]) as u64, slot, bound_id[slot as usize])
+    return true
+}
+
+fn follow(state: u64, slot: u64, down: bool, x: u64, y: u64) {
+    var s_up: [u8; 13] = "wm: touch up\0"
+    let i: u64 = bound_win[slot as usize] - 1
+    if !down {
+        push(state, i, wmlayout.E_TOUCH_UP, slot, last_x[slot as usize], last_y[slot as usize])
+        say_event((&s_up[0]) as u64, slot, bound_id[slot as usize])
+        unbind(slot)
+        return
+    }
+    if x != last_x[slot as usize] || y != last_y[slot as usize] {
+        last_x[slot as usize] = x
+        last_y[slot as usize] = y
+        push(state, i, wmlayout.E_TOUCH_MOVE, slot, x, y)
+    }
+}
+
+// One finger of one frame. Returns true when a touch window owns it, so the caller keeps it out of the mouse emulation.
+fn track(state: u64, slot: u64, down: bool, x: u64, y: u64) -> bool {
+    if slot >= MAX_SLOTS {
+        return false
+    }
+    if bound_win[slot as usize] != 0 {
+        if !still_bound(state, slot) {
+            unbind(slot)
+            return false
+        }
+        follow(state, slot, down, x, y)
+        return true
+    }
+    if !down {
+        emulated[slot as usize] = 0
+        return false
+    }
+    if emulated[slot as usize] != 0 {
+        return false
+    }
+    if try_bind(state, slot, x, y) {
+        return true
+    }
+    emulated[slot as usize] = 1
+    return false
+}
+
+// A frame without this finger: it lifted, or the tracker dropped it.
+fn release_all(state: u64, keep_mask: u64) {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if ((keep_mask >> s) & 1) == 0 && (bound_win[s as usize] != 0 || emulated[s as usize] != 0) {
+            let _c: bool = track(state, s, false, last_x[s as usize], last_y[s as usize])
+        }
+        s = s + 1
+    }
+}
+
+fn bound_count() -> u64 {
+    var n: u64 = 0
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if bound_win[s as usize] != 0 {
+            n = n + 1
+        }
+        s = s + 1
+    }
+    return n
+}
