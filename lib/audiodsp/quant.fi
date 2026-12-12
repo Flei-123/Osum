@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Float -> 16-bit conversion with TPDF dither (two uniform noises of +-0.5 LSB each, summed) and round-to-nearest.
+// Plain truncation turns the quantisation error into harmonics of the signal; dither makes it signal-independent
+// white noise of about -93 dBFS rms, which the ear tolerates far better (fade-outs and quiet passages stay clean).
+
+export { f32_to_s16, seed }
+
+const FULL_SCALE: f32 = 32768.0f
+const MAX_S16: f32 = 32767.0f
+const MIN_S16: f32 = -32768.0f
+const NOISE_SCALE: f32 = 16777216.0f
+const NOISE_SHIFT: u32 = 8
+const DEFAULT_SEED: u32 = 2463534242
+
+static mut noise_state: [u32; 1] = [DEFAULT_SEED]
+
+fn seed(v: u32) {
+    if v == 0 {
+        noise_state[0 as usize] = DEFAULT_SEED
+        return
+    }
+    noise_state[0 as usize] = v
+}
+
+// xorshift32: needs no table and is good enough for audio dither.
+fn next_noise() -> f32 {
+    var x: u32 = noise_state[0 as usize]
+    x = x ^ (x << 13)
+    x = x ^ (x >> 17)
+    x = x ^ (x << 5)
+    noise_state[0 as usize] = x
+    return ((x >> NOISE_SHIFT) as f32) / NOISE_SCALE
+}
+
+fn floor_i32(v: f32) -> i32 {
+    let t: i32 = v as i32
+    if (t as f32) > v {
+        return t - 1
+    }
+    return t
+}
+
+// Returns the 16-bit two's complement pattern in the low half of the result.
+fn f32_to_s16(v: f32) -> u32 {
+    var x: f32 = v * FULL_SCALE
+    if x > MAX_S16 {
+        x = MAX_S16
+    }
+    if x < MIN_S16 {
+        x = MIN_S16
+    }
+    var s: i32 = floor_i32(x + 0.5f + next_noise() - next_noise())
+    if s > 32767 {
+        s = 32767
+    }
+    if s < -32768 {
+        s = -32768
+    }
+    if s < 0 {
+        return (s + 65536) as u32
+    }
+    return s as u32
+}

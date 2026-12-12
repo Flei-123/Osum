@@ -8,6 +8,7 @@ import mm.mmframe
 import sched.time
 import arch.arch
 import libc.regio
+import audiodsp.resamp
 
 export {
     pid_of, set_muted_pub, take_stream_peak,
@@ -28,6 +29,9 @@ const BUF_PAGES: u64 = 16
 const CHUNK_FRAMES: u64 = 256
 const BLOCK_NS: u64 = 5000000
 const FRAME_OCTETS: u64 = 4
+// Played frames kept behind the read position for the converter's filter; the writer must not overwrite them.
+// Covers the longest kernel (24 taps stretched by a 4x downsampling ratio = 96 frames).
+const HISTORY_FRAMES: u64 = 100
 
 const ST_SPAN: u64 = 0x80
 const G_OFF: u64 = 0x400
@@ -356,10 +360,10 @@ fn space(state: u64, i: u64) -> u64 {
     if w > r {
         inside = w -% r
     }
-    if inside + 2 >= BUF_FRAMES {
+    if inside + 2 + HISTORY_FRAMES >= BUF_FRAMES {
         return 0
     }
-    return BUF_FRAMES -% inside -% 2
+    return BUF_FRAMES -% inside -% 2 -% HISTORY_FRAMES
 }
 
 fn write(state: u64, i: u64, src: u64, frames: u64) -> u64 {
@@ -391,35 +395,41 @@ fn write(state: u64, i: u64, src: u64, frames: u64) -> u64 {
     return n
 }
 
+fn step_of(hz: u64, dst_hz: u64) -> u64 {
+    if hz == 0 || hz == dst_hz {
+        return resamp.STEP_ONE
+    }
+    return (hz * resamp.STEP_ONE) / dst_hz
+}
+
+// Frames after the read index that must already be written before one output frame can be made. A finished
+// stream needs none: the converter reads silence past its end, so the tail can drain.
+fn ahead_of(state: u64, j: u64, step: u64) -> u64 {
+    if step == resamp.STEP_ONE || sc(state, j, M_ENDED) != 0 {
+        return 1
+    }
+    return resamp.reach(step)
+}
+
 fn avail_out(state: u64, i: u64, dst_hz: u64) -> u64 {
     if !is_open(state, i) {
         return 0
     }
     let w: u64 = sc(state, i, M_WPOS)
     let r: u64 = sc(state, i, M_RPOS)
-    if w <= r + 1 {
+    let hz: u64 = sc(state, i, M_RATE)
+    let step: u64 = step_of(hz, dst_hz)
+    let ahead: u64 = ahead_of(state, i, step)
+    if w <= r + ahead {
         return 0
     }
-    let inside: u64 = w -% r -% 1
-    let hz: u64 = sc(state, i, M_RATE)
-    if hz == 0 || hz == dst_hz {
+    let inside: u64 = w -% r -% ahead
+    if step == resamp.STEP_ONE {
         return inside
     }
     return (inside * dst_hz) / hz
 }
 
-
-fn lerp(a: u64, b: u64, f: u64) -> u64 {
-    if f == 0 {
-        return a
-    }
-    let d: u64 = b -% a
-    let m: u64 = (mag(d) * f) >> 32
-    if is_neg(d) {
-        return a -% m
-    }
-    return a +% m
-}
 
 fn note_peak(state: u64, j: u64, lm: u64, rm: u64) {
     var m: u64 = lm
@@ -440,6 +450,7 @@ fn take_stream_peak(state: u64, i: u64) -> u64 {
     return v
 }
 
+// The device-rate path stays a plain copy (bit-exact at 100 % volume); only streams at another rate pay for the filter.
 fn contribute(state: u64, j: u64, n: u64, dst_hz: u64) {
     let b: u64 = sc(state, j, M_BUF)
     if b == 0 {
@@ -451,14 +462,11 @@ fn contribute(state: u64, j: u64, n: u64, dst_hz: u64) {
     }
     let r: u64 = sc(state, j, M_RPOS)
     let w: u64 = sc(state, j, M_WPOS)
-    var hz: u64 = sc(state, j, M_RATE)
-    if hz == 0 {
-        hz = dst_hz
-    }
-    var step: u64 = 4294967296
-    if hz != dst_hz {
-        step = (hz * 4294967296) / dst_hz
-    }
+    let step: u64 = step_of(sc(state, j, M_RATE), dst_hz)
+    let ahead: u64 = ahead_of(state, j, step)
+    let ended: bool = sc(state, j, M_ENDED) != 0
+    let inv: u64 = resamp.inv_for(step)
+    let span: u64 = resamp.reach(step)
     var da: u64 = 0
     if w > r {
         da = w -% r
@@ -469,26 +477,23 @@ fn contribute(state: u64, j: u64, n: u64, dst_hz: u64) {
     var empty: bool = false
     while k < n && !empty {
         let idx: u64 = pos >> 32
-        if idx + 1 >= da {
-            if idx >= da || sc(state, j, M_ENDED) == 0 {
-                empty = true
-                ss(state, j, M_UNDER, sc(state, j, M_UNDER) +% (n -% k))
-                gs(state, G_UNDER, gg(state, G_UNDER) + 1)
-            }
+        if idx >= da || (!ended && idx + ahead >= da) {
+            empty = true
+            ss(state, j, M_UNDER, sc(state, j, M_UNDER) +% (n -% k))
+            gs(state, G_UNDER, gg(state, G_UNDER) + 1)
         }
         if !empty {
-            let p0: u64 = ((r + idx) % BUF_FRAMES) * FRAME_OCTETS
-            var p1: u64 = ((r + idx + 1) % BUF_FRAMES) * FRAME_OCTETS
-            if idx + 1 >= da {
-                p1 = p0
+            var lv: u64 = 0
+            var rv: u64 = 0
+            if step == resamp.STEP_ONE {
+                let p0: u64 = ((r + idx) % BUF_FRAMES) * FRAME_OCTETS
+                lv = scale(sx(regio.read16(b + p0)), vol)
+                rv = scale(sx(regio.read16(b + p0 + 2)), vol)
+            } else {
+                resamp.frame(b, BUF_FRAMES, r, da, idx, pos & 0xFFFFFFFF, inv, span)
+                lv = scale(resamp.out_l() as u64, vol)
+                rv = scale(resamp.out_r() as u64, vol)
             }
-            let f: u64 = pos & 0xFFFFFFFF
-            let l0: u64 = sx(regio.read16(b + p0))
-            let r0: u64 = sx(regio.read16(b + p0 + 2))
-            let l1: u64 = sx(regio.read16(b + p1))
-            let r1: u64 = sx(regio.read16(b + p1 + 2))
-            let lv: u64 = scale(lerp(l0, l1, f), vol)
-            let rv: u64 = scale(lerp(r0, r1, f), vol)
             note_peak(state, j, mag(lv), mag(rv))
             kstate.set(a, k * 16, kstate.get(a, k * 16) +% lv)
             kstate.set(a, k * 16 + 8, kstate.get(a, k * 16 + 8) +% rv)
@@ -496,8 +501,8 @@ fn contribute(state: u64, j: u64, n: u64, dst_hz: u64) {
             k = k + 1
         }
     }
-    let verbraucht: u64 = pos >> 32
-    ss(state, j, M_RPOS, r + verbraucht)
+    let consumed: u64 = pos >> 32
+    ss(state, j, M_RPOS, r + consumed)
     ss(state, j, M_FRAC, pos & 0xFFFFFFFF)
 }
 

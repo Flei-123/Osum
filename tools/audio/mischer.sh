@@ -163,5 +163,16 @@ sy=$(grep -aoE 'systemklaenge: *[0-9]+' "$OUT/$n.txt" | tail -1 | grep -oE '[0-9
 num "der Systemklang ging WIRKLICH durch den Mischer" "${sy:-0}" ge 1
 
 echo
+echo "== 7. 44.1 kHz FILE ON THE 48 kHz DEVICE (polyphase converter) =="
+lauf ton44 "/bin/play /ton44.wav"
+pruef ton44
+python3 -I tools/audio/thdn.py "$OUT/ton44.wav" 440 > "$OUT/ton44.thdn" 2>&1
+sed 's/^/    /' "$OUT/ton44.thdn"
+td=$(grep -oE 'thdn_db=-?[0-9]+' "$OUT/ton44.thdn" | grep -oE '\-?[0-9]+$')
+num "the 440 Hz tone is there"            "$(w ton44 p1)" ge 2000
+num "no gaps"                             "$(w ton44 gaps)" eq 0
+num "THD+N of 44.1 -> 48 kHz below -60 dB" "${td:-0}" lt -60
+
+echo
 echo "== ERGEBNIS: $ok gut, $bad beanstandet =="
 [ "$bad" -eq 0 ] || exit 1

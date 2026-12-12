@@ -2,7 +2,7 @@
 
 ## State before this work
 
-- Kernel: HD-Audio / AC97 driver (`kernel/drv/snd`), one software mixer (`kernel/drv/snd/mix.fi`): streams with own rate, volume, mute and pid, linear resampling, 16 bit stereo mix, clip counter.
+- Kernel: HD-Audio / AC97 driver (`kernel/drv/snd`), one software mixer (`kernel/drv/snd/mix.fi`): streams with own rate, volume, mute and pid, polyphase windowed-sinc resampling for streams whose rate differs from the device (`lib/audiodsp/resamp.fi`, 48 taps, normalised gain; same-rate streams are copied bit-exactly), 16 bit stereo mix, clip counter. The libasound shim converts float with round-to-nearest and TPDF dither (`lib/audiodsp/quant.fi`). Gate `audiodsp` (host): THD+N / aliasing numbers against the old linear path.
 - Syscalls (Osum numbers, reachable from Linux-ABI processes too): `AUDGET 1850`, `AUDSET 1851`, `AUDWRITE 1852` (master stream, gated by `audio.play`), `AUDOPEN 1853` (new mixer stream), `AUDSEND 1854`, `AUDREAD 1855` (microphone).
 - No `/dev/snd`, no ALSA ioctls, no PulseAudio / PipeWire socket. The Alpine Firefox bundle has `libasound.so.2` (cubeb-alsa) and no `libpulse` in the image; cubeb tries pulse first, then alsa.
 - The Firn audio hub (`audio.hub`: devices, default + pin, per-app volume/mute, mic users) only fed the tray texts; nothing registered streams in it.
