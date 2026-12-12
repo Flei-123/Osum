@@ -455,10 +455,8 @@ static int op_flush(struct lkpi_wifi_hw *w)
 	return 0;
 }
 
-int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
+static int dispatch_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 {
-	if (lkpi_wifi_plan_stale_swallows(w, op))
-		return 0;
 	switch (op) {
 	case MACPLAN_OP_START: return op_start(w);
 	case MACPLAN_OP_STOP: return op_stop(w);
@@ -480,6 +478,19 @@ int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 	case MACPLAN_OP_FLUSH: return op_flush(w);
 	}
 	return LKPI80211_EINVAL;
+}
+
+/* An op runs like a mac80211 call under the driver's mutex: no work item may start while it waits for the firmware. */
+int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
+{
+	int rc;
+
+	if (lkpi_wifi_plan_stale_swallows(w, op))
+		return 0;
+	lkpi_work_hold();
+	rc = dispatch_op(w, op, arg);
+	lkpi_work_release();
+	return rc;
 }
 
 int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count)

@@ -107,10 +107,30 @@ bool cancel_delayed_work_sync(struct delayed_work *dwork)
 	return cancel_delayed_work(dwork);
 }
 
+/* Linux runs work items on kworker threads and serializes them against the driver's op paths with mvm->mutex and the
+ * like. The shim has one stack: an item started from inside the sleep of another context (a hcmd wait, msleep) would
+ * overlap it, and iwlmvm would send a synchronous command while another one is on the wire ("SCAN_CFG_CMD: a command
+ * is already active"). So items start only at the top level: never inside a driver op (lkpi_work_hold) and never
+ * inside another item. Explicit flush_work/flush_workqueue still run what the driver asks for. */
+static unsigned int work_hold;
+
+void lkpi_work_hold(void)
+{
+	work_hold++;
+}
+
+void lkpi_work_release(void)
+{
+	if (work_hold)
+		work_hold--;
+}
+
 static void run_work(struct work_struct *work)
 {
 	unlink(&work->entry);
+	lkpi_work_hold();
 	work->func(work);
+	lkpi_work_release();
 }
 
 bool flush_work(struct work_struct *work)
@@ -189,6 +209,8 @@ void lkpi_timers_run(unsigned long now)
 
 void lkpi_work_run(void)
 {
+	if (work_hold)
+		return;
 	flush_workqueue(NULL);
 }
 

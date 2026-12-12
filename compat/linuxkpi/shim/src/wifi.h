@@ -143,6 +143,8 @@ bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_tx_assign_seq(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);
+void lkpi_work_hold(void);
+void lkpi_work_release(void);
 #define LKPI_NS_PER_JIFFY (NSEC_PER_SEC / HZ)
 void lkpi_time_advance_ns(u64 ns, bool sleeping);
 void lkpi_time_sleep_ns(u64 ns);

@@ -107,8 +107,24 @@ static void out_num(const char *label, u64 v)
 	out("\n");
 }
 
+/* Stands in for the work scheduler (wifi_sched.c is not linked here): the depth the shim holds around every driver op. */
+static unsigned int work_hold_depth;
+
+void lkpi_work_hold(void)
+{
+	work_hold_depth++;
+}
+
+void lkpi_work_release(void)
+{
+	work_hold_depth--;
+}
+
 static void record(u32 op, u64 arg)
 {
+	/* A work item must not start while an op waits for the firmware (hcmd re-entrancy). */
+	if (!work_hold_depth)
+		fake.contract_errors++;
 	if (fake.count < LOG_MAX) {
 		fake.log[fake.count].op = op;
 		fake.log[fake.count].arg = arg;
@@ -1091,6 +1107,7 @@ int main_entry(void)
 	ieee80211_unregister_hw(hw);
 	ieee80211_free_hw(hw);
 	check(lkpi_skb_free_count() == pool_before, "no skb leaked over the whole run");
+	check(work_hold_depth == 0, "every op released the work scheduler again");
 	out_num("checks=", checks);
 	out_num("failures=", failures);
 	return failures ? 1 : 0;

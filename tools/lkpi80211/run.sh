@@ -99,6 +99,12 @@ rtmutant() {
     fi
 }
 rtmutant nestedtime src/wifi_time.c "if (!ticks)" "if (!ticks || advancing)"
+rtmutant nestedwork src/wifi_sched.c "	if (work_hold)
+		return;
+	flush_workqueue(NULL);" "	flush_workqueue(NULL);"
+rtmutant itemhold src/wifi_sched.c "	lkpi_work_hold();
+	work->func(work);
+	lkpi_work_release();" "	work->func(work);"
 rtmutant virtualwait src/wifi_time.c "while (last - start < ns && stalled" "while (0 && last - start < ns && stalled"
 rtmutant delayearly src/wifi_sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
@@ -130,6 +136,9 @@ wmutant() {
         bad "shim mutant $name not rejected"
     fi
 }
+wmutant ophold wifi_dispatch.c "	lkpi_work_hold();
+	rc = dispatch_op(w, op, arg);
+	lkpi_work_release();" "	rc = dispatch_op(w, op, arg);"
 wmutant stepskip wifi_dispatch.c "if (arg != old + 1 && arg + 1 != old)" "if (0)"
 wmutant keymap wifi_dispatch.c "arg == MACPLAN_KEY_SET_PAIRWISE || arg == MACPLAN_KEY_DEL_PAIRWISE;" "arg == MACPLAN_KEY_SET_PAIRWISE;"
 wmutant qosmap wifi_dispatch.c "changed = BSS_CHANGED_QOS;" "changed = BSS_CHANGED_BSSID;"

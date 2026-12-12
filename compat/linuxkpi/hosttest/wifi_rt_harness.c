@@ -21,6 +21,7 @@
 #define TEST_ABSORBED_JIFFIES 9
 #define NESTED_DELAY_MS 20
 #define NESTED_SLEEP_MS 8
+#define ITEM_SLEEP_MS 4
 #define LKPI_REAL_EPOCH_SECONDS_MIN 1700000000LL
 #define TEST_CLOCK_STEP_NS 1000ULL
 #define TEST_WALL_MS 5
@@ -37,6 +38,8 @@ static u32 checks, failures, work_runs, timer_runs, devres_released, fw_requests
 static u64 fake_clock_ns;
 static u64 clock_step_ns;
 static unsigned long nested_jiffies;
+static bool outer_item_active;
+static u32 item_overlaps, items_done;
 static u8 fw_frame[TEST_FRAME_BYTES] __attribute__((aligned(TEST_FRAME_BYTES)));
 static const u8 fw_payload[TEST_FW_BYTES] = { 0xde, 0xad, 0xbe, 0xef };
 static const u8 fw_hash[32] = { 1 };
@@ -154,6 +157,23 @@ static void nested_delay_work(struct work_struct *work)
 	(void)work;
 	mdelay(NESTED_DELAY_MS);
 	nested_jiffies = jiffies - start;
+}
+
+static void outer_item(struct work_struct *work)
+{
+	(void)work;
+	outer_item_active = true;
+	msleep(ITEM_SLEEP_MS);
+	outer_item_active = false;
+	items_done++;
+}
+
+static void inner_item(struct work_struct *work)
+{
+	(void)work;
+	if (outer_item_active)
+		item_overlaps++;
+	items_done++;
 }
 
 static void count_timer(struct timer_list *timer)
@@ -313,6 +333,36 @@ static void nested_delay_paths(void)
 	      "a delay inside a work item advances jiffies so jiffies-bounded poll loops end");
 }
 
+/* The hcmd re-entrancy: a second item starting inside the sleep of the first one sends a command while another is active. */
+static void item_serialization_paths(void)
+{
+	struct work_struct outer, inner;
+
+	INIT_WORK(&outer, outer_item);
+	INIT_WORK(&inner, inner_item);
+	queue_work(system_wq, &outer);
+	queue_work(system_wq, &inner);
+	lkpi_work_run();
+	check(items_done == 2 && item_overlaps == 0, "a work item never starts inside the sleep of another one");
+
+	items_done = 0;
+	queue_work(system_wq, &inner);
+	lkpi_work_hold();
+	msleep(ITEM_SLEEP_MS);
+	lkpi_work_run();
+	check(items_done == 0, "no work item starts while a driver op holds the stack");
+	lkpi_work_release();
+	lkpi_work_run();
+	check(items_done == 1, "the held item runs once the op is over");
+
+	items_done = 0;
+	queue_work(system_wq, &inner);
+	lkpi_work_hold();
+	flush_work(&inner);
+	lkpi_work_release();
+	check(items_done == 1, "an explicit flush_work still runs the item inside an op");
+}
+
 static void time_paths(void)
 {
 	u64 before;
@@ -337,6 +387,7 @@ static void time_paths(void)
 	before = ktime_get_ns();
 	check(ktime_get_ns() >= before, "time never runs backwards");
 	nested_delay_paths();
+	item_serialization_paths();
 }
 
 static void sg_paths(void)
