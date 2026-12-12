@@ -137,6 +137,7 @@ has "$D/joinok.klar" "fakeap: m4 ok" "join: four-way handshake completes with th
 hasnot "$D/joinok.klar" "wifi op 7 failed" "join: channel context accepted"
 hasre "$D/joinok.klar" '3 transmitted, [1-3] received' "join: WPA2 handshake, DHCP and ping through the real driver"
 hasre "$D/joinok.klar" 'link losses=0' "join: link stays up"
+hasre "$D/joinok.klar" 'lkpi: AP caps ht [01] vht [01] nss [1-8] rates 0x[0-9a-f]+ ch [0-9]+' "join: the shim handed the AP's rates and caps to the driver before ASSOC"
 has "$D/rekey.klar" "fakeap: rekey m1" "rekey: the access point started the group handshake"
 has "$D/rekey.klar" "fakeap: rekey ok" "rekey: message 2 sent through the real driver passes the access point's MIC check"
 hasre "$D/rekey.klar" ' rekey=1 rekeybad=0' "rekey: /proc/wlan counts one accepted rekey"
