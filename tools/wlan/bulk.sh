@@ -91,6 +91,12 @@ has "$f" '==END==' "system keeps running"
 am=$(field "$T/a.p" amsdu); tf=$(field "$T/a.p" txfull); ad=$(field "$T/a.p" addba)
 [ "${am:-0}" -ge 100 ] && ok "A-MSDU frames split by the station ($am)" || bad "A-MSDU count ${am:-none}, want >= 100"
 [ "${tf:-0}" -ge 1 ] && ok "full TX queue held frames back (txfull=$tf)" || bad "txfull=${tf:-none}, want >= 1"
+bl=$(field "$T/a.p" blocked); sc=$(field "$T/a.p" scanned); pk=$(field "$T/a.p" peak)
+echo "  INFO  data queue: peak in flight=${pk:-none}, drain blocked with TX in flight=${bl:-none}, TX responses reclaimed ahead=${sc:-none}"
+[ "${pk:-0}" -ge 9 ] && ok "more than the old 8 frames were in flight at once (peak=$pk)" || bad "peak in flight ${pk:-none}, want >= 9"
+# The stall that blocks TX responses (notification queue full while frames are in flight) must really occur
+# in this run; how many responses sit behind it ("scanned") depends on timing, so it is only reported.
+[ "${bl:-0}" -ge 1 ] && ok "the notification queue filled while frames were in flight (blocked=$bl)" || bad "blocked=${bl:-none}, want >= 1"
 [ "${ad:-0}" -ge 1 ] && ok "station declined the ADDBA request ($ad)" || bad "addba=${ad:-none}, want >= 1"
 # A decline sent into a full TX queue used to be dropped; the AP then never saw it (r1646).
 dl=$(grep -ac 'fakeap: addba declined' "$f"); dd=$(field "$T/a.p" addbadef)

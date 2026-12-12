@@ -22,18 +22,10 @@ import wlan.iwl_probe
 import wlan.scanfmt
 import wlan.iwl_le
 import wlan.iwl_fwcaps
-import wlan.ethconv
-import wlan.addba
-import net.wlan_addba
-import wlan.iwl_cmdq
-import wlan.linkprobe
 import net.wlan_net
 import net.lkwifi
-import net.wlan_port
-import net.wlan_count
-import net.wlan_rekey
 import net.wlan_say
-import lib.modes.words_net
+import net.wlan_pump
 import drv.net.wlan.iwl.iwl
 import drv.net.wlan.iwl.iwl_xport
 import net.wlan_diag
@@ -70,10 +62,7 @@ static mut wa_hot_said: u64 = 0
 static mut wa_xid: u64 = 0
 static mut wa_now: u64 = 0
 static mut wa_old_rx: u64 = 0
-static mut wa_echo: u64 = 0
-static mut wa_txfull: u64 = 0
 static mut wa_txwait: u64 = 1
-static mut wa_amsdu: u64 = 0
 static mut wa_resume: u64 = 0
 static mut wa_resume_ok: u64 = 0
 static mut wa_pmk_max: u64 = 0
@@ -89,11 +78,6 @@ static mut wa_radio_off: u64 = 0
 static mut wa_scan_buf: [u8; 1100] = [0 as u8; 1100]
 static mut wa_raw: [u8; 1100] = [0 as u8; 1100]
 static mut wa_mac: [u8; 6] = [0 as u8; 6]
-static mut wa_eth: [u8; 1536] = [0 as u8; 1536]
-static mut wa_frame: [u8; 1600] = [0 as u8; 1600]
-static mut wa_prot: [u8; 1700] = [0 as u8; 1700]
-static mut wa_rx: [u8; 2400] = [0 as u8; 2400]
-static mut wa_plain: [u8; 2400] = [0 as u8; 2400]
 static mut wa_conf: [u8; 520] = [0 as u8; 520]
 static mut wa_path: [u8; 15] = "/etc/wlan.conf\0"
 
@@ -272,9 +256,9 @@ fn losses_get() -> u64 {
     return autojoin.auto_losses(auto_of())
 }
 
-fn echo_get() -> u64 { return wa_echo }
-fn txfull_get() -> u64 { return wa_txfull }
-fn amsdu_get() -> u64 { return wa_amsdu }
+fn echo_get() -> u64 { return wlan_pump.echo_get() }
+fn txfull_get() -> u64 { return wlan_pump.txfull_get() }
+fn amsdu_get() -> u64 { return wlan_pump.amsdu_get() }
 
 fn reconnects_get() -> u64 {
     if wa_obj == 0 { return 0 }
@@ -465,95 +449,6 @@ fn mac_ptr() -> u64 { return (&wa_mac[0]) as u64 }
 
 fn is_up() -> bool { return wa_obj != 0 && autojoin.auto_up(auto_of()) }
 
-fn pump_tx(state: u64) -> u64 {
-    if !wlan_addba.flush((wa_dev) as *mut device.Device) { return 0 }
-    var w: u64 = 0
-    while wlan_net.tx_pending() && w < 8 {
-        let n: u64 = wlan_port.tx_take(state, (&wa_eth[0]) as u64, 1536)
-        w = w + 1
-        if n != 0 {
-            let fl: i64 = ethconv.eth_to_wlan((&wa_eth[0]) as u64, n, (&wa_frame[0]) as u64, 1600,
-                (&(*session_of()).aa[0]) as u64)
-            if fl > 0 {
-                let r: i64 = connect.data_send(session_of(), (wa_dev) as *mut device.Device, (&wa_frame[0]) as u64,
-                    fl as usize, (&wa_prot[0]) as u64, 1700)
-                if r == iwl_cmdq.E_CQ_FULL && wa_txwait != 0 {
-                    wlan_port.tx_untake(state, n)
-                    wa_txfull = wa_txfull + 1
-                    return w - 1
-                }
-                if r < 0 {
-                    wlan_count.note_send_fail((0 - r) as u64)
-                } else {
-                    wlan_count.note_tx((&wa_eth[0]) as u64, n)
-                }
-            } else {
-                wlan_count.note_conv_fail()
-            }
-        }
-    }
-    return w
-}
-
-fn deliver_amsdu(state: u64, n: u64) {
-    var at: u64 = ethconv.data_hdr_len((&wa_plain[0]) as u64, n)
-    var next: u64 = 0
-    var subs: u64 = 0
-    while subs < 64 {
-        let m: i64 = ethconv.amsdu_sub((&wa_plain[0]) as u64, n, at, (&wa_eth[0]) as u64, 1536, &next)
-        if m <= 0 { return }
-        wlan_count.note_rx((&wa_eth[0]) as u64, m as u64)
-        let _o: bool = wlan_port.rx_offer(state, (&wa_eth[0]) as u64, m as u64)
-        wa_amsdu = wa_amsdu + 1
-        at = next
-        subs = subs + 1
-    }
-}
-fn pump_rx(state: u64) -> u64 {
-    var w: u64 = 0
-    var tries: u64 = 0
-    while tries < 8 && wlan_net.rx_admit(wa_now, wa_old_rx != 0) {
-        tries = tries + 1
-        let n: i64 = connect.data_receive(session_of(), (wa_dev) as *mut device.Device, (&wa_rx[0]) as u64, 2400,
-            (&wa_plain[0]) as u64, 2400)
-        if n == 0 { return w }
-        w = w + 1
-        if n > 0 {
-            autojoin.auto_rx_seen(auto_of(), wa_now)
-            if addba.is_request((&wa_plain[0]) as u64, n as u64) {
-                wlan_addba.answer((wa_dev) as *mut device.Device, (&wa_plain[0]) as u64, mac_ptr())
-                continue
-            }
-            if ethconv.from_self((&wa_plain[0]) as u64, n as u64, mac_ptr()) {
-                wa_echo = wa_echo + 1
-                continue
-            }
-            if ethconv.is_amsdu((&wa_plain[0]) as u64, n as u64) {
-                deliver_amsdu(state, n as u64)
-                continue
-            }
-            let m: i64 = ethconv.wlan_to_eth((&wa_plain[0]) as u64, n as u64, (&wa_eth[0]) as u64, 1536)
-            if m > 0 {
-                if !kstate.mode_on(state, words_net.M_WLNOREKEY) && wlan_rekey.consume(session_of(), (wa_dev) as *mut device.Device, mac_ptr(), (&wa_eth[0]) as u64, m as u64) { continue }
-                wlan_count.note_rx((&wa_eth[0]) as u64, m as u64)
-                let _o: bool = wlan_port.rx_offer(state, (&wa_eth[0]) as u64, m as u64)
-            }
-        }
-    }
-    return w
-}
-
-fn send_probe() {
-    let n: usize = linkprobe.arp_probe_build((&wa_eth[0]) as u64, (&wa_mac[0]) as u64,
-        lease_ip(), lease_gateway())
-    let fl: i64 = ethconv.eth_to_wlan((&wa_eth[0]) as u64, n as u64, (&wa_frame[0]) as u64, 1600,
-        (&(*session_of()).aa[0]) as u64)
-    if fl > 0 {
-        let _r: i64 = connect.data_send(session_of(), (wa_dev) as *mut device.Device, (&wa_frame[0]) as u64,
-            fl as usize, (&wa_prot[0]) as u64, 1700)
-    }
-}
-
 fn log_link(msg: u64) {
     serial.puts(msg)
     serial.dec(losses_get())
@@ -565,7 +460,7 @@ fn link_watch(state: u64) {
     let r: u64 = autojoin.auto_link_check(auto_of(), wa_now)
     if r == autojoin.LC_PROBE {
         var s_p: [u8; 18] = "wlan: link probe  "
-        send_probe()
+        wlan_pump.send_probe((wa_dev) as *mut device.Device, session_of(), mac_ptr(), lease_ip(), lease_gateway())
         log_link((&s_p[0]) as u64)
     }
     if r == autojoin.LC_LOST {
@@ -580,7 +475,9 @@ fn link_watch(state: u64) {
 
 fn pump(state: u64) -> u64 {
     if !driver_ready() || !is_up() { return 0 }
-    return pump_tx(state) + pump_rx(state)
+    let dev: *mut device.Device = (wa_dev) as *mut device.Device
+    let tx: u64 = wlan_pump.pump_tx(state, dev, session_of(), wa_txwait != 0)
+    return tx + wlan_pump.pump_rx(state, dev, session_of(), auto_of(), mac_ptr(), wa_now, wa_old_rx != 0)
 }
 
 fn hot_say(text: u64) {

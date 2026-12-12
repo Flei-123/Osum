@@ -10,9 +10,9 @@ import wlan.regtrace
 import libc.octets
 
 export {
-    Cq, cq_new, cq_attach, cq_attach_data, cq_dq_enable, cq_dq_disable, cq_dq_prepare, cq_dq_on, cq_dq_send, cq_dq_sent, cq_dq_reclaimed, cq_txresp, cq_dq_inflight, cq_dq_wr, cq_dq_rd, cq_bc_bytes, cq_nic_init, cq_fw_alive, cq_send, cq_poll, cq_wait, cq_alive, rx_pending, cq_resp_status, cq_reset, rx_closed, rx_raw_valid, rb_addr, cq_set_raw,
+    Cq, cq_new, cq_attach, cq_attach_data, cq_dq_enable, cq_dq_disable, cq_dq_prepare, cq_dq_on, cq_dq_send, cq_dq_sent, cq_dq_reclaimed, cq_txresp, cq_dq_inflight, cq_dq_blocked, cq_dq_scanned, cq_dq_peak, cq_dq_wr, cq_dq_rd, cq_bc_bytes, cq_nic_init, cq_fw_alive, cq_send, cq_poll, cq_wait, cq_alive, rx_pending, cq_resp_status, cq_reset, rx_closed, rx_raw_valid, rb_addr, cq_set_raw,
     CMD_ALIVE, FRAME_INVALID, FRAME_SIZE_MSK, RX_MASK,
-    CQ_RB_SIZE, CQ_RB_COUNT, CQ_TFD_SIZE, CQ_TFD_COUNT, CQ_SLOT_SIZE, CQ_CMD_SLOT_SIZE, CQ_SLOTS, CQ_NOTIF_SLOT, CQ_NOTIF_SLOTS, CQ_OLD_NOTIF_SLOT, cq_set_slot_cap, cq_drops,
+    CQ_RB_SIZE, CQ_RB_COUNT, CQ_TFD_SIZE, CQ_TFD_COUNT, CQ_SLOT_SIZE, CQ_CMD_SLOT_SIZE, CQ_SLOTS, CQ_DATA_SLOTS, CQ_NOTIF_SLOT, CQ_NOTIF_SLOTS, CQ_OLD_NOTIF_SLOT, cq_set_slot_cap, cq_drops,
     cq_phy_dropped, cq_err_ptr, cq_uerr_ptr, cq_fw_dead, E_CQ_FWDEAD, CQ_WAIT_CMD, CQ_WAIT_NOTIF, ALIVE_SCD_OFF, ALIVE_PKT_MIN, CMD_QUEUE,
     CMD_TX_DATA, E_CQ_TIMEOUT, E_CQ_BIG, E_CQ_NORX, E_CQ_NOTX, E_CQ_FULL, E_CQ_PROG, E_CQ_SHORT
 }
@@ -24,6 +24,13 @@ const CQ_TFD_COUNT: u64 = 256
 const CQ_SLOT_SIZE: u64 = 2048
 const CQ_CMD_SLOT_SIZE: u64 = 4096
 const CQ_SLOTS: u64 = 8
+// Data queue depth: a power of two dividing 256, because a slot is picked by `idx % CQ_DATA_SLOTS`
+// and idx wraps at 256. Linux iwlwifi uses 256-entry TFD queues; 32 is what the 2 KiB slot pool affords.
+const CQ_DATA_SLOTS: u64 = 32
+// Receive buffers looked at for TX responses while the notification queue is full.
+const RECLAIM_SCAN_RBS: u64 = 64
+// Marks a TX response that was reclaimed ahead of the normal read; `handle_pkt` skips it.
+const PKT_HANDLED: u64 = 0xFF
 const CQ_NOTIF_SLOT: u64 = 4096
 const CQ_NOTIF_SLOTS: u64 = 16
 const CQ_OLD_NOTIF_SLOT: u64 = 1024
@@ -95,6 +102,9 @@ struct Cq {
     bcb: u64,
     dsent: u64,
     dreclaimed: u64,
+    dblocked: u64,
+    dscanned: u64,
+    dpeak: u64,
     rx_raw: u64,
     scd_alive: u64,
     alive_cnt: u64,
@@ -109,7 +119,7 @@ struct Cq {
 fn cq_new() -> Cq {
     var c: Cq = Cq { rx_bd: 0, rx_stts: 0, rb: 0, tfd: 0, cmdbuf: 0, kw: 0, bc: 0, notif: 0, wr: 0, rd: 0, rxr: 0, rx_wptr: 0,
         rx_on: 0, tx_on: 0, nh: 0, nt: 0, scd: 0, dropped: 0, phy_dropped: 0, skip_mpdu: 0, rb_off: 0, slot_cap: CQ_NOTIF_SLOT, matched: 0,
-        dtfd: 0, dbuf: 0, dwr: 0, drd: 0, dq_on: 0, bcb: 0, dsent: 0, dreclaimed: 0, rx_raw: 0, scd_alive: 0, alive_cnt: 0, scd_hw: 0, stage: 0, err_ptr: 0, uerr_ptr: 0, fw_dead: 0, txr: iwl_txresp.txresp_new() }
+        dtfd: 0, dbuf: 0, dwr: 0, drd: 0, dq_on: 0, bcb: 0, dsent: 0, dreclaimed: 0, dblocked: 0, dscanned: 0, dpeak: 0, rx_raw: 0, scd_alive: 0, alive_cnt: 0, scd_hw: 0, stage: 0, err_ptr: 0, uerr_ptr: 0, fw_dead: 0, txr: iwl_txresp.txresp_new() }
     return c
 }
 
@@ -144,6 +154,9 @@ fn cq_reset(c: *mut Cq) {
     (*c).dq_on = 0
     (*c).dsent = 0
     (*c).dreclaimed = 0
+    (*c).dblocked = 0
+    (*c).dscanned = 0
+    (*c).dpeak = 0
     (*c).fw_dead = 0
 }
 
@@ -176,6 +189,9 @@ fn cq_bc_bytes(c: *mut Cq, on: bool) {
 }
 fn cq_dq_sent(c: *mut Cq) -> u64 { return (*c).dsent }
 fn cq_dq_reclaimed(c: *mut Cq) -> u64 { return (*c).dreclaimed }
+fn cq_dq_blocked(c: *mut Cq) -> u64 { return (*c).dblocked }
+fn cq_dq_scanned(c: *mut Cq) -> u64 { return (*c).dscanned }
+fn cq_dq_peak(c: *mut Cq) -> u64 { return (*c).dpeak }
 fn cq_txresp(c: *mut Cq) -> *mut iwl_txresp.TxResp { return &(*c).txr }
 fn cq_dq_inflight(c: *mut Cq) -> u64 { return (*c).dwr - (*c).drd }
 
@@ -329,10 +345,16 @@ fn reclaim_data(c: *mut Cq, idx: u64) {
     (*c).dreclaimed = (*c).dreclaimed + 1
 }
 
+fn is_data_tx_resp(pkt: u64) -> bool {
+    let seq: u64 = octets.ld16(pkt, 2)
+    return (seq & SEQ_RX_FRAME) == 0 && ((seq >> 8) & 0x1F) == iwl_mvm_txq.DATA_QUEUE && octets.ld8(pkt, 0) == CMD_TX_DATA
+}
+
 fn handle_pkt(c: *mut Cq, pkt: u64, len: u64, want_cmd: u64, want_idx: u64, resp: u64, cap: u64) -> bool {
     if regtrace.is_on() { regtrace.rec_host(regtrace.K_RX, pkt, len) }
+    if octets.ld8(pkt, 0) == PKT_HANDLED { return false }
     let seq: u64 = octets.ld16(pkt, 2)
-    if (seq & SEQ_RX_FRAME) == 0 && ((seq >> 8) & 0x1F) == iwl_mvm_txq.DATA_QUEUE && octets.ld8(pkt, 0) == CMD_TX_DATA && (*c).dq_on != 0 {
+    if is_data_tx_resp(pkt) && (*c).dq_on != 0 {
         if len > iwl_buf.HDR { iwl_txresp.txresp_parse(&(*c).txr, pkt + iwl_buf.HDR, len - iwl_buf.HDR) }
         reclaim_data(c, seq & 0xFF)
         return false
@@ -353,6 +375,42 @@ fn handle_pkt(c: *mut Cq, pkt: u64, len: u64, want_cmd: u64, want_idx: u64, resp
     }
     stash(c, pkt, len)
     return false
+}
+
+// TX responses travel in the same ring as received frames. When the host is slow to take received
+// frames the notification queue stays full, `drain` stops at the first frame it cannot stash, and every
+// TX response behind it waits too: the data queue then stays full although the firmware has long sent
+// the frames, and TCP ACKs cannot leave (the stall measured as txfull on the HP). A TX response needs
+// no notification slot, so it is reclaimed here ahead of the frames in front of it and marked as handled.
+fn scan_rb(c: *mut Cq, rb: u64, start: u64) {
+    var off: u64 = start
+    while off + 8 <= CQ_RB_SIZE {
+        let lnf: u64 = octets.ld32(rb, off)
+        let plen: u64 = lnf & FRAME_SIZE_MSK
+        if lnf == FRAME_INVALID || plen < 4 || off + 4 + plen > CQ_RB_SIZE { return }
+        let pkt: u64 = rb + off + 4
+        if is_data_tx_resp(pkt) {
+            let _h: bool = handle_pkt(c, pkt, plen, 0xFFFF, 0xFFFF, 0, 0)
+            octets.st8(pkt, 0, PKT_HANDLED)
+            (*c).dscanned = (*c).dscanned + 1
+        }
+        off = off + ((plen + 4 + FRAME_ALIGN - 1) / FRAME_ALIGN) * FRAME_ALIGN
+    }
+}
+
+fn note_stall(c: *mut Cq) {
+    if (*c).dwr == (*c).drd { return }
+    (*c).dblocked = (*c).dblocked + 1
+    let closed: u64 = rx_closed(c)
+    var k: u64 = (*c).rxr
+    var off: u64 = (*c).rb_off
+    var seen: u64 = 0
+    while k != closed && seen < RECLAIM_SCAN_RBS {
+        scan_rb(c, rb_addr(c, k), off)
+        off = 0
+        k = (k + 1) & RX_MASK
+        seen = seen + 1
+    }
 }
 
 // Without `held` (nobody waits for a command response) a receive buffer is left half read when the
@@ -381,6 +439,7 @@ fn drain(c: *mut Cq, p: *mut iwl_probe.Probe, held: bool, want_cmd: u64, want_id
         }
         if paused {
             (*c).rb_off = off
+            note_stall(c)
             restock(c, p, held)
             return hit
         }
@@ -388,6 +447,7 @@ fn drain(c: *mut Cq, p: *mut iwl_probe.Probe, held: bool, want_cmd: u64, want_id
         octets.zero(rb, off + 8)
         (*c).rxr = ((*c).rxr + 1) & RX_MASK
     }
+    if !held && (*c).rxr != closed { note_stall(c) }
     restock(c, p, held)
     return hit
 }
@@ -459,12 +519,12 @@ fn cq_dq_send(c: *mut Cq, p: *mut iwl_probe.Probe, buf: u64, len: u64) -> i64 {
     if (*c).dq_on == 0 { return E_CQ_NOTX }
     if len <= TXCMD_HDR + 56 || len > CQ_SLOT_SIZE { return E_CQ_BIG }
     let _d: bool = drain(c, p, false, 0xFFFF, 0xFFFF, 0, 0)
-    if (*c).dwr - (*c).drd >= CQ_SLOTS {
+    if (*c).dwr - (*c).drd >= CQ_DATA_SLOTS {
         kick_data(c, p)
         return E_CQ_FULL
     }
     let idx: u64 = (*c).dwr & 0xFF
-    let slot: u64 = (*c).dbuf + (idx % CQ_SLOTS) * CQ_SLOT_SIZE
+    let slot: u64 = (*c).dbuf + (idx % CQ_DATA_SLOTS) * CQ_SLOT_SIZE
     octets.copy(slot, buf, len)
     octets.st16(slot, 2, (iwl_mvm_txq.DATA_QUEUE << 8) | idx)
     let scratch: u64 = slot + TXCMD_SCRATCH_OFF
@@ -486,6 +546,7 @@ fn cq_dq_send(c: *mut Cq, p: *mut iwl_probe.Probe, buf: u64, len: u64) -> i64 {
     iwl_pwr.wr(p, iwl_g1.HBUS_TARG_WRPTR, ((*c).dwr & 0xFF) | (iwl_mvm_txq.DATA_QUEUE << 8))
     iwl_pwr.mac_access_put(p)
     (*c).dsent = (*c).dsent + 1
+    if (*c).dwr - (*c).drd > (*c).dpeak { (*c).dpeak = (*c).dwr - (*c).drd }
     return 0
 }
 
