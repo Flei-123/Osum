@@ -27,6 +27,10 @@ const CURSOR_BODY: u64 = 0x00FFFFFF
 
 const CURSOR_EDGE: u64 = 0x00000000
 
+// See touch_hide: set while a finger on the touch screen hides the pointer.
+static mut touch_hidden: u64 = 0
+static mut seen_rel_moves: u64 = 0
+
 fn curx(state: u64) -> u64 {
     return wmlayout.gs(state, wmlayout.S_CURX)
 }
@@ -321,7 +325,7 @@ fn hwcur_an(state: u64) -> bool {
 }
 
 fn hwcur_bewegen(state: u64) {
-    if !hwcur_moeglich(state) {
+    if !hwcur_moeglich(state) || touch_hidden != 0 {
         return
     }
     let g: u64 = cur_w(state)
@@ -346,6 +350,63 @@ fn hwcur_bewegen(state: u64) {
         return
     }
     hw_bewegen(state, x, y)
+}
+
+// A finger on the touch screen hides the pointer (there is nothing to point with); the next relative movement of a
+// mouse or touchpad shows it again. The flag is separate from S_CURON, which the kernel GUI stage also clears: only a
+// pointer that touch hid is brought back, and hwcur_bewegen must not re-show the hardware cursor while it is hidden.
+
+fn hw_hide(state: u64) {
+    if vgpu.cursor_usable(state) {
+        let _a: bool = vgpu.cursor_aus(state)
+        return
+    }
+    if vmsvga.cursor_ready(state) {
+        let _b: bool = vmsvga.cursor_aus(state)
+        return
+    }
+    if igcursor.active() {
+        igcursor.hide()
+    }
+}
+
+fn say_pointer(text: u64) {
+    serial.puts(text)
+    serial.nl()
+}
+
+fn touch_hide(state: u64) {
+    var s_h: [u8; 28] = "wm: pointer hidden by touch\0"
+    if touch_hidden != 0 || !wmbase.ready(state) || wmlayout.gs(state, wmlayout.S_CURON) == 0 {
+        return
+    }
+    touch_hidden = 1
+    wmlayout.ss(state, wmlayout.S_CURON, 0)
+    hw_hide(state)
+    damage_soft_cursor(state)
+    say_pointer((&s_h[0]) as u64)
+}
+
+fn touch_show(state: u64) {
+    var s_s: [u8; 32] = "wm: pointer shown by mouse move\0"
+    if touch_hidden == 0 {
+        return
+    }
+    touch_hidden = 0
+    wmlayout.ss(state, wmlayout.S_CURON, 1)
+    damage_soft_cursor(state)
+    hwcur_bewegen(state)
+    say_pointer((&s_s[0]) as u64)
+}
+
+// `rel_moves` is the pointer driver's count of relative movements (mouse, touchpad); touch and pen set absolute
+// positions and do not count, so the pointer stays hidden while fingers emulate it.
+fn touch_sync(state: u64, rel_moves: u64) {
+    if rel_moves == seen_rel_moves {
+        return
+    }
+    seen_rel_moves = rel_moves
+    touch_show(state)
 }
 
 // Table page header word 10 for `wmd` (kernel/user/wmd/wmd_pointer.fi): bit 0 = the kernel paints the arrow into the picture itself,
