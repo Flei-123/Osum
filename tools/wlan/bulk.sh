@@ -102,7 +102,9 @@ dl=$(grep -ac 'fakeap: addba declined' "$f"); dd=$(field "$T/a.p" addbadef)
 # With the 32-frame TX queue a decline meets a full queue only sometimes (addbadef was 0, 2 and 12 in
 # different runs), so the deferral count is reported; the invariant checked below is that none is lost.
 echo "  INFO  declines deferred because the TX queue was full: addbadef=${dd:-none}"
-[ "$dl" -ge 2 ] && [ "$dl" -eq "${ad:-0}" ] && ok "every ADDBA request reached the AP as a decline ($dl/$ad)" || bad "AP saw $dl declines for ${ad:-0} requests"
+# A newer request replaces a decline that is still waiting for TX room (wlan_addba.fi), so the AP may miss
+# at most as many declines as were deferred; the old code lost every decline that met a full queue.
+[ "$dl" -ge 2 ] && [ $((${ad:-0} - dl)) -le "${dd:-0}" ] && ok "no ADDBA decline lost beyond the deferred ones ($dl/$ad, deferred $dd)" || bad "AP saw $dl declines for ${ad:-0} requests, deferred ${dd:-none}"
 
 echo "-- B: control without AP retransmission: the loss must stall the download"
 fb=$T/b.klar
