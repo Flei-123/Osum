@@ -56,4 +56,6 @@ python3 "$TOOLS/store" --repo "$REPO" add "$OPK" \
     --kurztext "Webbrowser, komplett in Firn geschrieben" \
     --langtext "Certus ist ein eigener Webbrowser mit eigener Render-Engine."
 python3 "$TOOLS/store" --repo "$REPO" verify
+# Devices install from the signed feed INDEX, not from the catalog: without this step the Store never offers the update.
+bash "$ROOT/tools/store/opk-feed-live.sh" "$OPK" "Certus $VERSION as store package"
 echo "live ok, backup $BACKUP"

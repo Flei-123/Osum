@@ -36,6 +36,11 @@ if [ -f "$FEED/INDEX" ]; then
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/rt.txt" && bad "mutant: linuxrt in catalog not caught" || { grep -q 'catalog shows linuxrt' "$T/rt.txt" && ok "mutant: linuxrt in catalog is caught" || bad "mutant: wrong message"; }
     printf 'A\tcom.fleitec.zip\tZip\tZip\ttools\n' >> "$T/feed2/apps.tsv"
     $CHECK "$ROOT" tools/loader/apps.tab "$T/feed2" > "$T/zip.txt" && bad "mutant: zip in catalog not caught" || { grep -q 'catalog shows zip' "$T/zip.txt" && ok "mutant: zip in catalog is caught" || bad "mutant: wrong message"; }
+    mkdir -p "$T/feed3"; cp "$FEED/INDEX" "$T/feed3/INDEX"; cp "$FEED/apps.tsv" "$T/feed3/apps.tsv"
+    sed -i 's/^certus\t[^\t]*/certus\t0.0.1/' "$T/feed3/INDEX"
+    $CHECK "$ROOT" tools/loader/apps.tab "$T/feed3" > "$T/ver.txt" && bad "mutant: INDEX older than the catalog version not caught" || { grep -q 'INDEX has certus 0.0.1' "$T/ver.txt" && ok "mutant: INDEX older than the catalog version is caught" || bad "mutant: wrong message"; }
+    grep -v $'^certus\t' "$FEED/INDEX" > "$T/feed3/INDEX"
+    $CHECK "$ROOT" tools/loader/apps.tab "$T/feed3" > "$T/gone.txt" && bad "mutant: catalog package missing in INDEX not caught" || { grep -q 'INDEX has no package certus' "$T/gone.txt" && ok "mutant: catalog package missing in INDEX is caught" || bad "mutant: wrong message"; }
 else
     echo "  SKIP  live feed not present ($FEED)"
 fi
