@@ -646,9 +646,10 @@ Gegenprobe). Die volle Kette Auftrag → Gerät → Ergebnis: `tools/bridge2/cha
 
 - Every https request has a hard 15 s send/receive timeout (`jdbase.NET_TIMEOUT_MS`); `jarvisd -o` restores the old 60 s for counter-proofs.
 - The worker watchdog is capped at 120 s (`jdbase.WATCHDOG_CAP_S`), also when `permissions.conf` says more or 0.
+- Each wire word is retried up to `jdbase.k_wire_attempts` times (default 3, pauses 1 s and 2 s, `jarvisd -a <n>` overrides, 1 = old single try) before the session counts as dead. Connect/TLS failures are always retried; after a send/recv failure everything except `proof` is retried (the server burns the challenge when `proof` arrives). Every retry writes `net retry <attempt> <fail kind>` to the log. Reason: on the HP a single lost request used to end the session, force a six-request re-login and lose the job result (r1646).
 - A change of the device IP or gateway ends the session and starts a fresh round (new DNS lookup, new sign-in).
 - `/var/log/jarvisd.log` gets `net <kind> <count> <secs>` on failures 1, 2, 4, 8, ..., and `net recovered <count> <secs>` when a sign-in works again. Kinds: connect, tls, send, recv, status, roots. The log rotates to `jarvisd.log.1` at 64 KiB.
-- Gate: `tools/bridgerecon/run.sh` (fake https bridge with DNS, stalled requests, link black hole, `-o` counter-proof).
+- Gate: `tools/bridgerecon/run.sh` (fake https bridge with DNS, stalled requests, link black hole, `-o` counter-proof, swallowed requests with `-a 1` counter-proof).
 
 ## Remote input for JARVIS (14.11.2026)
 

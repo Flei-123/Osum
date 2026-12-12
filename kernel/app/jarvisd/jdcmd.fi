@@ -16,6 +16,7 @@ import jarvisd.jdlogcap
 import jarvisd.jdargs
 import jarvisd.jddev
 import jarvisd.jdrollback
+import jarvisd.jdretry
 
 const MAXLISTE: usize = 64
 
@@ -1219,14 +1220,38 @@ fn wire_bytes(d: *mut jdbase.Wire, n: usize, aus: *mut rt.Buf) -> bool {
     return true
 }
 
+fn https_exchange(d: *mut jdbase.Wire, p: u64, n: usize) -> bool {
+    var attempt: u64 = 1
+    while true {
+        rt.buf_clear(&(*d).puf)
+        (*d).at = 0
+        // Each attempt can block for connect + handshake + read timeouts; the supervisor must not mistake that for a hang.
+        alive_touch(now_ms())
+        if https_wechsel(d, p, n) {
+            return true
+        }
+        if attempt >= jdbase.k_wire_attempts || !jdretry.may_retry(jdbase.k_fail_kind, p, n) {
+            return false
+        }
+        var detail: rt.Buf = rt.buf_new()
+        rt.buf_push_dec_u64(&detail, attempt)
+        rt.buf_push(&detail, 32 as u8)
+        rt.buf_push_dec_u64(&detail, jdbase.k_fail_kind)
+        var art: [u8; 4] = "net\0"
+        notiere((&art[0]) as u64, 3, "retry", detail.ptr, detail.len)
+        rt.buf_free(&detail)
+        schlafe_ms(jdretry.pause_ms(attempt))
+        attempt = attempt + 1
+    }
+    return false
+}
+
 fn wire_write(d: *mut jdbase.Wire, p: u64, n: usize) -> bool {
     if (*d).tot {
         return false
     }
     if (*d).https {
-        rt.buf_clear(&(*d).puf)
-        (*d).at = 0
-        if !https_wechsel(d, p, n) {
+        if !https_exchange(d, p, n) {
             (*d).tot = true
             return false
         }
