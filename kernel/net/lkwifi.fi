@@ -2,6 +2,7 @@
 profile kernel
 
 import lib.ksym
+import lib.ccells
 import bus.drvfw
 import wlan.device
 import wlan.macplan
@@ -56,7 +57,7 @@ fn invoke(i: u64, a: u64, b: u64) -> i64 {
         atomic.fetch_sub((&lk_busy) as u64, 1)
         return LK_GONE
     }
-    let f: fn(u64, u64) -> i64 = ksym.from_c(word(i)) as fn(u64, u64) -> i64
+    let f: fn(u64, u64) -> i64 = ccells.from_c_for(lk_rec, word(i)) as fn(u64, u64) -> i64
     let saved_state: u64 = drvfw.bound_state()
     let saved_rec: u64 = drvfw.bound_rec()
     drvfw.set_context(lk_state, lk_rec)
@@ -178,16 +179,21 @@ fn attach(g: *mut device.Device) -> bool {
 
 fn register_c(table: u64) -> u64 {
     if table == 0 || lk_on != 0 { return 0 }
+    let owner: u64 = drvfw.bound_rec()
     var i: u64 = 0
     while i < WORDS {
         let w: u64 = __mmio_read64((table + i * WORD_BYTES) as *mut u64)
-        if i >= FIRST_FN && i <= LAST_FN && ksym.from_c(w) == 0 { return 0 }
+        if i >= FIRST_FN && i <= LAST_FN && ccells.from_c_for(owner, w) == 0 {
+            // Table full: give back the cells of this attempt so a retry starts clean.
+            ccells.release(owner)
+            return 0
+        }
         lk_words[i as usize] = w
         i = i + 1
     }
     *plan_of() = macplan.plan_new()
     lk_state = drvfw.bound_state()
-    lk_rec = drvfw.bound_rec()
+    lk_rec = owner
     lk_on = 1
     return 1
 }
@@ -210,6 +216,8 @@ fn drop_table() -> bool {
         lk_words[i as usize] = 0
         i = i + 1
     }
+    // Safe now: lk_busy is 0 and lk_on is 0, so nothing calls through the cells any more.
+    ccells.release(lk_rec)
     return true
 }
 

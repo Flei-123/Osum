@@ -22,7 +22,7 @@ case "$SCEN" in
 esac
 case "$SCEN" in
     certus)
-        part I1 FERTIG | grep -aq "^version=0.80.0" && ok "the old base bundle was replaced (INFO version 0.80.0)" || bad "INFO still old"
+        part I1 FERTIG | grep -aq "^version=0.86.1" && ok "the old base bundle was replaced (INFO version 0.86.1)" || bad "INFO still old"
         ;;
 esac
 grep -aiqE 'panic|kernel fault|page fault' "$LOG" && bad "fault on the serial line" || ok "no fault"

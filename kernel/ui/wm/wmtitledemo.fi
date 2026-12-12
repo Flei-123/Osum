@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Test bed (kernel word `hwheeltest`, run from wm.hw_demo): synthetic left-button presses on a title bar. Proves that
+// press-release-press maximises only on the second RELEASE and only without a drag in between, so a touchpad
+// tap-and-hold (a lifted first tap, then a held second one) drags the window instead of maximising it.
+profile kernel
+
+import drv.hid.ps2m
+import serial
+import ui.wm.wmbase
+import ui.wm.wmcore
+import ui.wm.wmgeom
+import ui.wm.wmlayout
+import ui.wm.wminput
+import ui.wm.wmworkarea
+
+export { run }
+
+const WIN_X: i64 = 100
+const WIN_Y: i64 = 300
+const WIN_W: u64 = 300
+const WIN_H: u64 = 200
+const DRAG_STEP_PX: u64 = 15
+const DRAG_STEPS: u64 = 4
+
+// One pointer sample: move to (x, y) and report the button mask (bit 0 = left), like a pointer driver would.
+fn sample(state: u64, x: u64, y: u64, buttons: u64) {
+    ps2m.set_pos(state, x, y)
+    wminput.on_mouse_btn(state, buttons)
+}
+
+fn say(state: u64, tag: u64, win: u64) {
+    var s_p: [u8; 5] = "td: \0"
+    var s_m: [u8; 6] = " max=\0"
+    var s_x: [u8; 4] = " x=\0"
+    serial.puts((&s_p[0]) as u64)
+    serial.puts(tag)
+    serial.puts((&s_m[0]) as u64)
+    if wmworkarea.is_max(state, win) {
+        serial.dec(1)
+    } else {
+        serial.dec(0)
+    }
+    serial.puts((&s_x[0]) as u64)
+    serial.dec(wmbase.win_x(state, win) as u64)
+    serial.nl()
+}
+
+fn title_x(state: u64, win: u64) -> u64 {
+    return (wmbase.win_x(state, win) + (WIN_W / 2) as i64) as u64
+}
+
+fn title_y(state: u64, win: u64) -> u64 {
+    return (wmbase.win_y(state, win) + (wmgeom.title_h(state, win) / 2) as i64) as u64
+}
+
+// Drag right in small steps with the left button held, then optionally come back to the grab point.
+// Returns the x the pointer ends on (where the button is released).
+fn drag_right(state: u64, x0: u64, y: u64, back: bool) -> u64 {
+    var k: u64 = 1
+    while k <= DRAG_STEPS {
+        sample(state, x0 + k * DRAG_STEP_PX, y, 1)
+        k = k + 1
+    }
+    if back {
+        sample(state, x0, y, 1)
+        return x0
+    }
+    return x0 + DRAG_STEPS * DRAG_STEP_PX
+}
+
+fn fresh_window(state: u64) -> u64 {
+    var title: [u8; 8] = "td-test\0"
+    // Same slot as the previous case: forget its press time, or the first press would count as a second one.
+    wmlayout.ss(state, wmlayout.S_STRIPWIN, 0)
+    wmlayout.ss(state, wmlayout.S_STRIPDBL, 0)
+    return wmcore.create(state, 0, WIN_X, WIN_Y, WIN_W, WIN_H, wmlayout.K_RAW, (&title[0]) as u64)
+}
+
+fn click_pair(state: u64, x: u64, y: u64) {
+    sample(state, x, y, 1)
+    sample(state, x, y, 0)
+}
+
+fn case_single(state: u64) {
+    var g: [u8; 7] = "single\0"
+    let w: u64 = fresh_window(state)
+    if w >= wmbase.MAX_WIN {
+        return
+    }
+    click_pair(state, title_x(state, w), title_y(state, w))
+    say(state, (&g[0]) as u64, w)
+    wmcore.destroy(state, w)
+}
+
+fn case_double(state: u64) {
+    var g_hold: [u8; 11] = "dbl-press2\0"
+    var g_done: [u8; 11] = "dbl-click\0\0"
+    let w: u64 = fresh_window(state)
+    if w >= wmbase.MAX_WIN {
+        return
+    }
+    let x: u64 = title_x(state, w)
+    let y: u64 = title_y(state, w)
+    click_pair(state, x, y)
+    sample(state, x, y, 1)
+    say(state, (&g_hold[0]) as u64, w)
+    sample(state, x, y, 0)
+    say(state, (&g_done[0]) as u64, w)
+    wmcore.destroy(state, w)
+}
+
+// back = false: tap, tap-and-hold, drag away. back = true: the same, but the pointer returns to the grab point.
+fn case_double_drag(state: u64, tag: u64, back: bool) {
+    let w: u64 = fresh_window(state)
+    if w >= wmbase.MAX_WIN {
+        return
+    }
+    let x: u64 = title_x(state, w)
+    let y: u64 = title_y(state, w)
+    click_pair(state, x, y)
+    sample(state, x, y, 1)
+    let end_x: u64 = drag_right(state, x, y, back)
+    sample(state, end_x, y, 0)
+    say(state, tag, w)
+    wmcore.destroy(state, w)
+}
+
+fn run(state: u64) {
+    var g_drag: [u8; 9] = "dbl-drag\0"
+    var g_back: [u8; 9] = "drag-ret\0"
+    if !wmbase.ready(state) {
+        return
+    }
+    case_single(state)
+    case_double(state)
+    case_double_drag(state, (&g_drag[0]) as u64, false)
+    case_double_drag(state, (&g_back[0]) as u64, true)
+}

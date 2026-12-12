@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Function-pointer cells for code that C modules hand to the kernel.
+// A Firn `fn` value is the address of a cell holding the code address, so every C entry point needs one cell.
+// Cells are tagged with the owner (driver store record) that registered them; release(owner) frees them again
+// so a driver that is unloaded and loaded over and over does not use up the table (11 cells per Wi-Fi radio).
+
+export { from_c, from_c_for, release, used, MAX_C_CELLS, NO_OWNER }
+
+const MAX_C_CELLS: u64 = 32
+// Cells of this owner are never released (backends without an unload path).
+const NO_OWNER: u64 = 0
+
+static mut cell_code: [u64; 32] = [0 as u64; 32]
+static mut cell_owner: [u64; 32] = [0 as u64; 32]
+
+// Slot with this (owner, code) pair, or MAX_C_CELLS when there is none. Code 0 marks a free slot, never a match.
+fn find(owner: u64, code: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_C_CELLS {
+        if cell_code[i as usize] == code && cell_owner[i as usize] == owner {
+            return i
+        }
+        i = i + 1
+    }
+    return MAX_C_CELLS
+}
+
+fn cell_addr(slot: u64) -> u64 {
+    return (&cell_code[slot as usize]) as u64
+}
+
+// Returns the cell for `code` as a callable address, 0 when code is 0 or the table is full.
+fn from_c_for(owner: u64, code: u64) -> u64 {
+    if code == 0 {
+        return 0
+    }
+    var slot: u64 = find(owner, code)
+    if slot != MAX_C_CELLS {
+        return cell_addr(slot)
+    }
+    slot = find(NO_OWNER, 0)
+    if slot == MAX_C_CELLS {
+        return 0
+    }
+    cell_code[slot as usize] = code
+    cell_owner[slot as usize] = owner
+    return cell_addr(slot)
+}
+
+fn from_c(code: u64) -> u64 {
+    return from_c_for(NO_OWNER, code)
+}
+
+// Frees every cell of `owner`. The caller guarantees that no call through these cells is in flight and that
+// none starts later (lkwifi.drop_table waits for its busy counter first).
+fn release(owner: u64) {
+    if owner == NO_OWNER {
+        return
+    }
+    var i: u64 = 0
+    while i < MAX_C_CELLS {
+        if cell_owner[i as usize] == owner {
+            cell_code[i as usize] = 0
+            cell_owner[i as usize] = NO_OWNER
+        }
+        i = i + 1
+    }
+}
+
+fn used() -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_C_CELLS {
+        if cell_code[i as usize] != 0 {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}

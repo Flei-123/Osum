@@ -8,6 +8,11 @@ import sys
 IMPORT = re.compile(r'^(\s*)import ([A-Za-z0-9_.]+)(\s*)$')
 PREFIX = 'osa_'
 SPLIT_DIR = 'osa'
+# Source folders of the OrientOS-owned modules that build.sh copies into the staging tree by plain file name.
+OWNED_DIRS = ('kernel/user', 'kernel/user/uikit', 'kernel/user/fuiapp', 'lib')
+# Packages whose modules are staged as plain top-level files. Firn names a module by its leaf, so `import uikit.uiscale`
+# and `import uiscale` are one module and must also be one file.
+PLAIN_PACKAGES = ('uikit', 'fuiapp')
 
 
 def load_merge(root):
@@ -51,7 +56,7 @@ class Layout:
         for name in os.listdir(self.bau):
             path = os.path.join(self.bau, name)
             if name.endswith('.fi') and os.path.isfile(path) and not os.path.islink(path):
-                if any(os.path.exists(os.path.join(self.root, d, name)) for d in ('kernel/user', 'kernel/user/fuiapp', 'lib')):
+                if any(os.path.exists(os.path.join(self.root, d, name)) for d in OWNED_DIRS):
                     owned.add(name)
         for sub in ('libc', 'host', 'uitheme'):
             base = os.path.join(self.bau, sub)
@@ -75,15 +80,21 @@ class Layout:
                 return cand
         return None
 
+    def plain_owned(self, rel):
+        package, _, leaf = rel.rpartition('/')
+        return leaf if package in PLAIN_PACKAGES and leaf in self.owned else None
+
     def resolve_a(self, importer, mod):
         rel = module_rel(mod)
         if rel in self.owned:
             return os.path.join(self.bau, rel)
+        if self.plain_owned(rel):
+            return os.path.join(self.bau, self.plain_owned(rel))
         bases = []
         if not self.in_bau(importer):
             bases.append(os.path.dirname(importer))
         bases += [os.path.join(self.root, 'lib'), os.path.join(self.root, 'kernel/user'),
-                  os.path.join(self.shared, 'lib')]
+                  os.path.join(self.root, 'kernel/user/uikit'), os.path.join(self.shared, 'lib')]
         for base in bases:
             cand = os.path.join(base, rel)
             if os.path.isfile(cand):
@@ -181,6 +192,9 @@ def rewrite(layout, path, renamed):
             stem = os.path.basename(target)[:-3]
             lines[index] = '%simport %s.%s%s%s' % (m.group(1), SPLIT_DIR, PREFIX + stem, '', m.group(3))
             stems.append(stem)
+        elif layout.plain_owned(module_rel(m.group(2))):
+            stem = os.path.basename(module_rel(m.group(2)))[:-3]
+            lines[index] = '%simport %s%s' % (m.group(1), stem, m.group(3))
     text = '\n'.join(lines).replace(' as% ', ' as ')
     for stem in stems:
         text = re.sub(r'(?<![A-Za-z0-9_.])%s\.(?=[A-Za-z_])' % re.escape(stem), PREFIX + stem + '.', text)

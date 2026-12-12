@@ -72,11 +72,14 @@ HTML
 printf '<!doctype html><html><body></body></html>\n' > "$WWW/l.htm"
 
 PORT=$(python3 -c "import socket;s=socket.socket();s.bind(('0.0.0.0',0));print(s.getsockname()[1]);s.close()")
-( cd "$WWW" && python3 -m http.server "$PORT" --bind 0.0.0.0 >/dev/null 2>&1 ) &
+# The server is started directly (not in a subshell): the trap kills the real process, otherwise it outlives the run
+# and keeps the output-directory lock.
+python3 -m http.server "$PORT" --bind 0.0.0.0 --directory "$WWW" >/dev/null 2>&1 &
 SRVPID=$!
 trap 'kill $SRVPID 2>/dev/null' EXIT
 sleep 1
 
+if [ -z "${CERTUS_REUSE:-}" ]; then
 echo "== 1. build: /bin/certus, with the compiler of the Certus tree =="
 CERTUS_DBG_OUT="$OUT/certus.dbg" bash tools/loader/build.sh "$OUT" > "$OUT/build.log" 2>&1 \
     && ok "Kern und $(wc -l < "$OUT/proglist") Programme uebersetzt" \
@@ -145,7 +148,7 @@ grep -aqE 'import libc\.mem([^a-z]|$)' <(cat kernel/user/uitheme/*.fi kernel/use
 grep -q 'fn gmem' kernel/user/uikit/uiglyph.fi \
     && ok "the glyph memory comes from its own 64 KiB pieces (gmem)" \
     || bad "gmem missing"
-grep -q 'hlayout.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
+grep -q 'hlplace.canvas(' "$CERTUS_REPO/lib/window/osum.fi" \
     && ok "the fourth back wall (lib/window/osum.fi) creates a wlib canvas" \
     || bad "lib/window/osum.fi creates no canvas"
 for f in b_back b_vor b_neu e_adr hlayout.button hlayout.entry; do
@@ -172,9 +175,12 @@ grep -q '^certus|' tools/loader/apps.tab \
     || bad "certus missing in apps.tab"
 LADEN_STAND="$OUT/stand" bash tools/loader/abbild.sh "$OUT" > "$OUT/abbild.log" 2>&1 \
     && ok "Abbild gebaut" || { bad "abbild.sh"; tail -10 "$OUT/abbild.log"; exit 1; }
+fi
 
 # ---------------------------------------------------------------- Laeufe
 #
+# CERTUS_ONLY_UI=1 skips the page, JS, timing, soak and store sections (5-9) and runs section 10 alone;
+# CERTUS_REUSE=1 skips sections 1-4 and takes kernel and disk image from an earlier run in the same output directory.
 lauf_wig() { # <name> <url> <extraargs,mit,komma> <warte>
     local name=$1 url=$2 extra=$3 warte=$4
     cp --sparse=always -f "$OUT/platte/disk.img" "$OUT/$name.img"
@@ -184,6 +190,7 @@ lauf_wig() { # <name> <url> <extraargs,mit,komma> <warte>
         "${CERTUS_LIMIT:-1500}" "k15: start" > "$OUT/$name.lauf" 2>&1
 }
 
+if [ -z "${CERTUS_ONLY_UI:-}" ]; then
 echo
 echo "== 5. a real page, in the window =="
 lauf_wig seite "http://10.0.2.2:$PORT/i.htm" ",--dump=/tmp/s.ppm" 18
@@ -318,6 +325,14 @@ LADEN_PLATTE="$OUT/store.img" bash tools/loader/lauf.sh store \
     900 > "$OUT/store.lauf" 2>&1
 hat "$OUT/store.txt" "opk: installed certus" "opk hat das signierte Paket angenommen"
 hat "$OUT/store.txt" "certus" "certus steht danach in der Paketliste"
+fi
+
+echo
+echo "== 10. mouse click, maximise, scale and the tab strip =="
+. "$ROOT/tools/certus/ui.sh"
+ui_gate
+. "$ROOT/tools/certus/uiold.sh"
+ui_old_gate
 
 echo
 echo "CERTUS: $pass bestanden, $fail gefallen"

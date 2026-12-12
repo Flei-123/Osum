@@ -4,6 +4,7 @@ Kernel side of the native Intel display driver (MMIO is write-allowlisted in `mm
 
 - `probe.fi`: PCI bind, generation, display map selection, boot-word and default policy (`intelgpuoff` always wins).
 - `igflip.fi` / `igback.fi`: double buffer and fb hook; refuses unless the firmware plane is linear XRGB8888 and the front buffer is proven through GGTT readback.
+- `igcurddb.fi`: opt-in (`intelgpuddb`) cursor buffer allocation when the firmware left `CUR_BUF_CFG` at 0 (Surface): shrinks plane 1, re-arms it, waits two frames, then writes the cursor range and level 0; restores the firmware ranges on any mismatch (`cursor_alloc=`, `cursor_plan=`, `cursor_wm=` in `/proc/intelgpu`). Gate: `tools/intelgpu/surface.fi` on the real register image.
 - `igcursor.fi`: 64x64 ARGB32 hardware cursor plane (`CUR_CTL`/`CUR_BASE`/`CUR_POS`, wired to WM and `/proc/gpu` `hw_cursor`); falls back cleanly to software cursor on error or `nohwcur`.
 - `igfallback.fi`: automatic GOP framebuffer fallback state and reason reporting (`fallback_reason=...` in `/proc/intelgpu`) on `0xFFFFFFFF` MMIO reads or flip/vblank timeouts.
 - `igmode.fi`, `igvblank.fi`, `igblit.fi`, `igppgtt.fi`, `view.fi` (`/proc/intelgpu`): same-mode apply (gen 9 only), frame counter, blitter (gen 9 engines only), status and diagnostics (`gen`, `pci_id`, `pipe`, `plane_ctl`, `flip_status`, `hw_cursor`, `vblank_count`, `fallback_reason`).
@@ -20,7 +21,7 @@ Hang protection and diagnosis (HP 8086:5916 `intelgpuback` hang, 9.12.2026):
 GGTT, front buffer and cursor guards (r1345):
 - Every batch of GGTT PTE writes (`dbuf.setup` in `igflip.stage`, cursor in `igcursor.stage`, blit pool in `igblit.stage`, `igprobe.remap`) is followed by `ggtt.invalidate(rd, wr, gen)`: `GFX_FLSH_CNTL` (0x101008) plus posting read on Gen9 SKL/KBL only, skipped on Gen11+ like i915 (`needs_wc_ggtt_mapping`). A permitted PTE range also permits the flush write in `mmio.fi`.
 - `igflip.stage` refuses a striped front buffer (`fb.stripe`, `flip_status=2`): only one window of it is mapped, `copy_front` would read past it.
-- `igcursor.stage` reads `CUR_BUF_CFG` (0x7017c + pipe stride) and keeps the software cursor when the firmware assigned no DDB blocks (`cursor_status=6`, raw value in `cursor_ddb=`).
+- `igcursor.stage` reads `CUR_BUF_CFG` (0x7017c + pipe stride) and keeps the software cursor when the firmware assigned no DDB blocks and `igcurddb` did not allocate one (`cursor_status=6`, raw value in `cursor_ddb=`).
 - Present waits are bounded: `flip.wait_live` polls 40 x 1 ms, a timeout rolls back, 3 misses fall back to GOP. `back_alias=` shows why the back buffer is or is not a WC alias (0 unused, 1 active, 2 front not WC, 3 no 2 MiB run, 4 no window).
 - Source-order guards and counter-proofs: `tools/intelgpu/kernel_order.py` (run by `tools/intelgpu/run.sh`).
 
