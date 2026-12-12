@@ -42,7 +42,37 @@ host_constants() {
     done
 }
 
+# The oracle cannot compile the module, so the channel number is checked in its source: every ring helper call
+# must name RX_CHANNEL_DATA (a literal channel is the bug that left the Surface touchscreen silent).
+module_ring_calls() { # files...
+    grep -hE 'thcinit\.rx_(init|enable|stop|head|set_tail|ack)\(' "$@"
+}
+
+host_module_channel() {
+    local files="module/store/intelthc.fi module/store/thcmod/rings.fi" calls
+    calls=$(module_ring_calls $files)
+    if [ -n "$calls" ] && ! echo "$calls" | grep -qvF 'thcregs.RX_CHANNEL_DATA'; then
+        ok "module reaches the data ring only through thcregs.RX_CHANNEL_DATA"
+    else
+        bad "module ring call without RX_CHANNEL_DATA: $(echo "$calls" | grep -vF 'thcregs.RX_CHANNEL_DATA' | head -2)"
+    fi
+    mkdir -p "$D/modsrc"
+    sed 's/thcregs.RX_CHANNEL_DATA/0/' module/store/intelthc.fi > "$D/modsrc/intelthc.fi"
+    calls=$(module_ring_calls "$D/modsrc/intelthc.fi")
+    if echo "$calls" | grep -qvF 'thcregs.RX_CHANNEL_DATA'; then
+        ok "counter-probe: a literal channel in the module is detected"
+    else
+        bad "counter-probe: literal channel 0 in the module went unnoticed"
+    fi
+}
+
 host_mutants() {
+    mutant thcregs.fi 's/const RX_CHANNEL_DATA: u64 = 1/const RX_CHANNEL_DATA: u64 = 0/' "data ring back on channel 0 (the Surface Laptop 4 bug)"
+    mutant thcregs.fi 's/return OFF_DMA_RX + ch \* RX_STRIDE + field/return OFF_DMA_RX + field/' "RX channel stride ignored"
+    mutant thcinit.fi 's/return thcregs.rd8(mmio, thcregs.rx_reg(ch, thcregs.RX_HEAD))/return thcregs.rd8(mmio, thcregs.rx_reg(0, thcregs.RX_HEAD))/' "ring head read from channel 0"
+    mutant thcinit.fi 's/thcregs.wr8(mmio, thcregs.rx_reg(ch, thcregs.RX_TAIL), tail)/thcregs.wr8(mmio, thcregs.rx_reg(0, thcregs.RX_TAIL), tail)/' "ring tail written to channel 0"
+    mutant thcinit.fi 's/RX_STATUS)) \& RX_STATUS_CLEAR/RX_STATUS))/' "rx ack treats every status bit as a flag"
+    mutant thcinit.fi 's/    if flags != 0 {/    if false {/' "rx ack never clears the flags"
     mutant thcregs.fi 's/LTR_SCALE_SHIFT_BITS: u64 = 5/LTR_SCALE_SHIFT_BITS: u64 = 4/' "LTR scale step 32 -> 16"
     mutant thcregs.fi 's/if (rd32(mmio, off) & mask) == val {/if true {/' "wait32 never times out"
     mutant thcregs.fi 's/wr32(mmio, off + 4, v >> 32)/wr32(mmio, off + 4, v \& 0xFFFFFFFF)/' "64-bit write repeats the low dword"
@@ -68,6 +98,7 @@ host_mutants() {
     mutant ipts/iptsframe.fi 's/if at + SUB_HDR + size > end {/if at + SUB_HDR + size > end + 1000 {/' "report frame size not bounded"
     mutant ipts/iptsframe.fi 's/if depth > MAX_DEPTH {/if depth > 99 {/' "HID frame nesting not limited"
     mutant thchid.fi 's/touch_id_n < MAX_TOUCH_IDS {/touch_id_n < 1 {/' "only the first touch data report id is kept"
+    mutant thchid.fi 's/const MAX_REPORTS: u64 = 128/const MAX_REPORTS: u64 = 16/' "report table of 16 entries drops the Surface Laptop 4 touch ids"
     mutant thcinit.fi 's/thcdma.NUM_RX_BUF - 1/thcdma.NUM_RX_BUF/' "RX ring announces 17 buffers"
     mutant thcinit.fi 's/head ^ thcdma.WRAP_FLAG/head/' "RX tail starts without the wrap flip (ring looks full)"
     mutant thcinit.fi 's/if head != 0 {/if false {/' "ring with a stale head accepted"

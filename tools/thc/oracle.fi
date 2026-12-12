@@ -17,6 +17,16 @@ static mut bank: [u8; 8192] = [0; 8192]
 static mut events: [u8; 480] = [0; 480]
 static mut cfg_buf: [u8; 64] = [0; 64]
 
+// Absolute register layout measured on a Surface Laptop 4 (dma_rx[2] blocks), written out here on purpose:
+// the library must reach the data ring (channel 1) without going through its own rx_reg() helper.
+const DATA_RING: u64 = 0x1200
+const IDLE_RING: u64 = 0x1100
+const RING_HEAD: u64 = 0x0D
+const RING_TAIL: u64 = 0x0E
+const RING_CONTROL: u64 = 0x0C
+const RING_STATUS: u64 = 0x10
+const ERROR_FLAGS: u64 = 0x1028
+
 fn addr_of(p: *mut u8) -> u64 { return p as u64 }
 
 fn num(p: u64, len: usize, at: *mut usize) -> u64 {
@@ -268,6 +278,12 @@ fn bank_cmd(p: u64, len: usize) {
     line.out_line()
 }
 
+// Everything the sequences wrote into the idle ring (channel 0) block: must stay 0.
+fn idle_ring_words(m: u64) -> u64 {
+    return thcregs.rd32(m, IDLE_RING) | thcregs.rd32(m, IDLE_RING + 4) | thcregs.rd32(m, IDLE_RING + 8) |
+        thcregs.rd32(m, IDLE_RING + 0xC) | thcregs.rd32(m, IDLE_RING + RING_STATUS)
+}
+
 fn clear_bank() {
     var i: usize = 0
     while i < 8192 {
@@ -291,28 +307,32 @@ fn init_cmd(p: u64, len: usize) {
         line.out_num(thcinit.bring_up(m, addr_of(&cfg_buf[0])))
     }
     if op == 1 {
-        thcregs.wr8(m, thcregs.OFF_DMA_RX + thcregs.RX_HEAD, a)
+        thcregs.wr8(m, DATA_RING + RING_HEAD, a)
         line.out_text("rc=")
-        line.out_num(thcinit.rx_init(m, 0, 0x123456000, 4))
+        line.out_num(thcinit.rx_init(m, thcregs.RX_CHANNEL_DATA, 0x123456000, 4))
         line.out_text(" lo=")
-        line.out_num(thcregs.rd32(m, thcregs.OFF_DMA_RX))
+        line.out_num(thcregs.rd32(m, DATA_RING))
         line.out_text(" hi=")
-        line.out_num(thcregs.rd32(m, thcregs.OFF_DMA_RX + 4))
+        line.out_num(thcregs.rd32(m, DATA_RING + 4))
         line.out_text(" nb=")
-        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_NUM_BUFS))
+        line.out_num(thcregs.rd8(m, DATA_RING + 8))
         line.out_text(" np=")
-        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_NUM_PRDS))
+        line.out_num(thcregs.rd8(m, DATA_RING + 9))
         line.out_text(" tail=")
-        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_TAIL))
+        line.out_num(thcregs.rd8(m, DATA_RING + RING_TAIL))
         line.out_text(" c2=")
-        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_CONTROL2))
+        line.out_num(thcregs.rd8(m, DATA_RING + 0xF))
+        line.out_text(" idle=")
+        line.out_num(idle_ring_words(m))
     }
     if op == 2 {
-        thcregs.wr32(m, thcregs.OFF_DMA_RX + thcregs.RX_STATUS, a)
+        thcregs.wr32(m, DATA_RING + RING_STATUS, a)
         line.out_text("rc=")
-        line.out_num(thcinit.rx_enable(m, 0))
+        line.out_num(thcinit.rx_enable(m, thcregs.RX_CHANNEL_DATA))
         line.out_text(" ctl=")
-        line.out_num(thcregs.rd8(m, thcregs.OFF_DMA_RX + thcregs.RX_CONTROL))
+        line.out_num(thcregs.rd8(m, DATA_RING + RING_CONTROL))
+        line.out_text(" idle=")
+        line.out_num(idle_ring_words(m))
     }
     if op == 3 {
         line.out_text("rc=")
@@ -323,6 +343,36 @@ fn init_cmd(p: u64, len: usize) {
         line.out_bit(thcinit.spi_command(m, thcregs.SPI_CMD_READ, 0, 65, addr_of(&cfg_buf[0])))
         line.out_text(" sz=")
         line.out_num(thcregs.rd8(m, thcregs.OFF_SPI_CMD + 2))
+    }
+    if op == 5 {
+        thcinit.rx_set_tail(m, thcregs.RX_CHANNEL_DATA, a)
+        line.out_text("tail=")
+        line.out_num(thcregs.rd8(m, DATA_RING + RING_TAIL))
+        line.out_text(" idle=")
+        line.out_num(thcregs.rd8(m, IDLE_RING + RING_TAIL))
+    }
+    if op == 6 {
+        thcregs.wr8(m, DATA_RING + RING_HEAD, a)
+        thcregs.wr8(m, IDLE_RING + RING_HEAD, 0x55)
+        line.out_text("head=")
+        line.out_num(thcinit.rx_head(m, thcregs.RX_CHANNEL_DATA))
+    }
+    if op == 7 {
+        thcregs.wr32(m, DATA_RING + RING_STATUS, a)
+        thcregs.wr32(m, IDLE_RING + RING_STATUS, 0x38)
+        line.out_text("flags=")
+        line.out_num(thcinit.rx_ack(m, thcregs.RX_CHANNEL_DATA))
+        line.out_text(" st=")
+        line.out_num(thcregs.rd32(m, DATA_RING + RING_STATUS))
+        line.out_text(" idle=")
+        line.out_num(thcregs.rd32(m, IDLE_RING + RING_STATUS))
+    }
+    if op == 8 {
+        thcregs.wr32(m, ERROR_FLAGS, a)
+        line.out_text("errors=")
+        line.out_num(thcinit.take_errors(m))
+        line.out_text(" flags=")
+        line.out_num(thcregs.rd32(m, ERROR_FLAGS))
     }
     line.out_text(" ltr=")
     line.out_num(thcregs.rd32(m, thcregs.OFF_LTR))

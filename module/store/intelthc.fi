@@ -20,12 +20,12 @@ import thcmod.log
 import thcmod.rings
 import thcmod.sim
 import thcmod.stats
+import thcmod.say
+import thcmod.regs
 import thcmod.fingers
 
 extern fn k_abi() -> u64;
 extern fn k_puts(p: u64);
-extern fn k_dec(v: u64);
-extern fn k_nl();
 extern fn k_pcicfg_read(off: u64) -> u64;
 extern fn k_pcicfg_write(off: u64, value: u64) -> u64;
 extern fn k_input_touch(slot: u64, x: u64, y: u64, max_x: u64, max_y: u64, flags: u64) -> u64;
@@ -122,11 +122,11 @@ fn bring_up_hw() -> u64 {
         fingers.attach(rings.work())
     }
     rings.refill_all()
-    let r2: u64 = thcinit.rx_init(g_mmio, 0, rings.rx_prd(), rings.pages())
+    let r2: u64 = thcinit.rx_init(g_mmio, thcregs.RX_CHANNEL_DATA, rings.rx_prd(), rings.pages())
     thcinit.tx_init(g_mmio, rings.tx_prd())
     var r3: u64 = thcinit.E_RX_ENABLE
     if r2 == thcinit.E_OK {
-        r3 = thcinit.rx_enable(g_mmio, 0)
+        r3 = thcinit.rx_enable(g_mmio, thcregs.RX_CHANNEL_DATA)
     }
     if r2 != thcinit.E_OK || r3 != thcinit.E_OK {
         log.say_rc(1, r2 | r3)
@@ -152,11 +152,9 @@ fn on_descriptor(data: u64, size: u64) {
     g_mode_id = thchid.scan(d, n, thchid.SCAN_MODE)
     g_meta_id = thchid.scan(d, n, thchid.SCAN_META)
     g_have_desc = true
-    k_puts((&s_d[0]) as u64)
-    k_dec(first_touch)
-    k_puts((&s_m[0]) as u64)
-    k_dec(g_mode_id)
-    k_nl()
+    say.kv((&s_d[0]) as u64, first_touch)
+    say.kv((&s_m[0]) as u64, g_mode_id)
+    say.end()
     stats.note_descriptor(d, n, thchid.touch_id_count())
     if g_mode_id != thchid.ID_NONE {
         thcmem.st8((&g_mode_msg[0]) as u64, 0, g_mode_id)
@@ -231,11 +229,19 @@ fn restart_if_requested() {
     if g_need_restart && g_restarts < RESTART_MAX {
         g_need_restart = false
         g_restarts = g_restarts + 1
-        thcinit.rx_stop(g_mmio, 0)
+        thcinit.rx_stop(g_mmio, thcregs.RX_CHANNEL_DATA)
         if bring_up_hw() == thcinit.E_OK {
             request_descriptor()
         }
     }
+}
+
+// Reads and clears the ring status and the controller error flags (as ithc does on every round), so a
+// fault is counted and logged instead of staying latched unseen.
+fn collect_flags() {
+    let ring: u64 = thcinit.rx_ack(g_mmio, thcregs.RX_CHANNEL_DATA)
+    let errors: u64 = thcinit.take_errors(g_mmio)
+    stats.note_flags(ring, errors)
 }
 
 fn thc_poll(state: u64) -> u64 {
@@ -244,6 +250,9 @@ fn thc_poll(state: u64) -> u64 {
         return 0
     }
     let before: u64 = g_frames
+    if !g_sim {
+        collect_flags()
+    }
     rings.drain(process_frame)
     if g_frames != before {
         g_idle_polls = 0
@@ -257,7 +266,9 @@ fn thc_poll(state: u64) -> u64 {
         }
         return 0
     }
-    stats.tick(g_polls, rings.head(), iptsheat.heatmaps(), iptsheat.rejected(), fingers.sent(), fingers.refused())
+    if stats.tick(g_polls, rings.head(), iptsheat.heatmaps(), iptsheat.rejected(), fingers.sent(), fingers.refused()) {
+        regs.log_snapshot(g_mmio)
+    }
     restart_if_requested()
     if !g_have_desc {
         g_wait_polls = g_wait_polls + 1
@@ -320,11 +331,9 @@ fn module_init(state: u64) -> u64 {
     let prc: u64 = k_poll_reg(fn_addr(thc_poll), TAG_THC, interval)
     if prc != 0 {
         let trc: u64 = k_input_touch(0, 100, 100, 1000, 1000, log.BOUNDS_FLAGS)
-        k_puts((&s_pol[0]) as u64)
-        k_dec(prc)
-        k_puts((&s_trc[0]) as u64)
-        k_dec(trc)
-        k_nl()
+        say.kv((&s_pol[0]) as u64, prc)
+        say.kv((&s_trc[0]) as u64, trc)
+        say.end()
         if !g_sim {
             let _s: bool = thcinit.shutdown(g_mmio)
         }
@@ -347,10 +356,8 @@ fn module_exit(state: u64) -> u64 {
         let _s: bool = thcinit.shutdown(g_mmio)
     }
     rings.release()
-    k_puts((&s_ex[0]) as u64)
-    k_dec(urc)
-    k_puts((&s_p[0]) as u64)
-    k_dec(g_polls)
-    k_nl()
+    say.kv((&s_ex[0]) as u64, urc)
+    say.kv((&s_p[0]) as u64, g_polls)
+    say.end()
     return 0
 }

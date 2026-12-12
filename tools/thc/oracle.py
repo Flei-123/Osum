@@ -3,6 +3,7 @@
 """Independent Python model of lib/thc (ithc-linux register layout, iptsd report formats).
 
 Usage: oracle.py <oracle binary>. Prints "  OK" / "  FAIL" lines, exit status 1 on any failure."""
+import os
 import struct
 import subprocess
 import sys
@@ -63,6 +64,51 @@ def prd_rx(idx, pages, phys):
 def hid_item(kind, tag, value, size=1):
     prefix = (tag << 4) | (kind << 2) | {0: 0, 1: 1, 2: 2, 4: 3}[size]
     return bytes([prefix]) + value.to_bytes(size, "little")
+
+
+def sl4_descriptor():
+    """The descriptor bytes the module logged on the Surface Laptop 4 (tools/thc/sl4-descriptor.klog)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sl4-descriptor.klog")
+    data = bytearray()
+    for line in open(path):
+        if line.startswith("desc+"):
+            fields = line.split()
+            assert int(fields[0][5:]) == len(data), "descriptor dump has a gap"
+            for word in fields[1:]:
+                data += struct.pack("<Q", int(word, 16))
+    return bytes(data)
+
+
+def scan_model(desc):
+    """Independent HID item walker (no report table limit): returns (touch ids, mode id, meta id) the way iptsd
+    picks them: touch data = input with scan time and gesture data usages, mode = one-byte vendor 0xFF00/0xC8
+    feature, metadata = digitizer usage 0x63 feature."""
+    page = rid = rsize = rcount = 0
+    usages, ins, feats = [], {}, {}
+    at = 0
+    while at < len(desc):
+        item_size = (0, 1, 2, 4)[desc[at] & 3]
+        if at + 1 + item_size > len(desc):
+            break
+        kind, tag = (desc[at] >> 2) & 3, desc[at] >> 4
+        value = int.from_bytes(desc[at + 1:at + 1 + item_size], "little")
+        if kind == 1:
+            page, rsize, rid, rcount = {0: (value, rsize, rid, rcount), 7: (page, value, rid, rcount),
+                                        8: (page, rsize, value, rcount), 9: (page, rsize, rid, value)}.get(tag, (page, rsize, rid, rcount))
+        if kind == 2 and tag == 0:
+            usages.append((page, value & 0xFFFF))
+        if kind == 0:
+            if tag == 8:
+                ins.setdefault(rid, set()).update(usages)
+            if tag == 11:
+                bits, seen = feats.get(rid, (0, set()))
+                feats[rid] = (bits + rsize * rcount, seen | set(usages))
+            usages = []
+        at += 1 + item_size
+    touch = [r for r, u in ins.items() if (0x0D, 0x56) in u and (0x0D, 0x61) in u]
+    mode = [r for r, (bits, u) in feats.items() if bits == 8 and (0xFF00, 0xC8) in u]
+    meta = [r for r, (_, u) in feats.items() if (0x0D, 0x63) in u]
+    return touch, (mode or [4096])[0], (meta or [4096])[0]
 
 
 def ipts_descriptor():
@@ -213,6 +259,10 @@ def cases():
     case("D " + wide.hex(), "D touch=4096 mode=4096 meta=4096 ids= is8=0", "mode switch report must be one byte")
     case("D " + d[:-1].hex(), "D touch=7 mode=5 meta=4096 ids=7 is8=0", "truncated descriptor stops cleanly")
 
+    real = sl4_descriptor()
+    touch, mode, meta = scan_model(real)
+    case("D " + real.hex(), "D touch=%d mode=%d meta=%d ids=%s is8=%d" % (touch[0], mode, meta, ",".join(map(str, touch)), 8 in touch),
+         "Surface Laptop 4 descriptor (16 other report ids first): touch %s, mode %d, meta %d" % (touch, mode, meta))
     two = d + hid_item(1, 8, 8) + hid_item(2, 0, 0x56) + hid_item(0, 8, 2) + hid_item(2, 0, 0x61) + hid_item(0, 8, 2)
     case("D " + two.hex(), "D touch=7 mode=5 meta=6 ids=7,8 is8=1", "two touch data reports: both ids are accepted")
 
@@ -262,10 +312,19 @@ def cases():
          "U rc=3 ltr=%d spi=%d ctrl=%d" % (ltr_word(50000, 100000000), spi_boot, CTRL_QUIET | CTRL_READY),
          "bring-up: LTR and boot SPI speed written, stops when the quiesce bit never clears")
     case("U 0 %d" % CTRL_QUIET, "U rc=2 ltr=0 spi=0 ctrl=%d" % (CTRL_QUIET | CTRL_QUIESCE), "bring-up stops when the controller never reports READY")
-    case("U 1 0", "U rc=0 lo=%d hi=%d nb=15 np=3 tail=128 c2=128 ltr=0 spi=0 ctrl=0" % (0x23456000, 1), "rx ring init: address low/high, 16 buffers, 4 pages, empty ring")
-    case("U 1 3", "U rc=8 lo=%d hi=%d nb=15 np=3 tail=0 c2=128 ltr=0 spi=0 ctrl=0" % (0x23456000, 1), "rx ring init refuses a ring whose head is not zero")
-    case("U 2 0", "U rc=9 ctl=41 ltr=0 spi=0 ctrl=0", "rx enable times out when the THC never reports ENABLED")
-    case("U 2 %d" % (1 << 8), "U rc=0 ctl=41 ltr=0 spi=0 ctrl=0", "rx enable sets enable + error/data interrupts")
+    # The data ring is channel 1 (block at 0x1200); the channel 0 block (0x1100) must stay untouched (idle=0).
+    case("U 1 0", "U rc=0 lo=%d hi=%d nb=15 np=3 tail=128 c2=128 idle=0 ltr=0 spi=0 ctrl=0" % (0x23456000, 1), "rx ring init on channel 1: address low/high, 16 buffers, 4 pages, empty ring")
+    case("U 1 3", "U rc=8 lo=%d hi=%d nb=15 np=3 tail=0 c2=128 idle=0 ltr=0 spi=0 ctrl=0" % (0x23456000, 1), "rx ring init refuses a ring whose head is not zero")
+    case("U 2 0", "U rc=9 ctl=41 idle=0 ltr=0 spi=0 ctrl=0", "rx enable times out when the THC never reports ENABLED")
+    case("U 2 %d" % (1 << 8), "U rc=0 ctl=41 idle=0 ltr=0 spi=0 ctrl=0", "rx enable on channel 1 sets enable + error/data interrupts")
+    case("U 5 165", "U tail=165 idle=0 ltr=0 spi=0 ctrl=0", "tail write goes to the data ring, channel 0 stays untouched")
+    case("U 6 3", "U head=3 ltr=0 spi=0 ctrl=0", "head is read from the data ring, not from channel 0")
+    case("U 6 131", "U head=131 ltr=0 spi=0 ctrl=0", "head keeps the lap parity bit")
+    case("U 7 256", "U flags=0 st=256 idle=56 ltr=0 spi=0 ctrl=0", "rx ack: ENABLED alone is no flag, nothing is written")
+    case("U 7 40", "U flags=40 st=40 idle=56 ltr=0 spi=0 ctrl=0", "rx ack returns the error and data flags and leaves channel 0 alone")
+    case("U 7 296", "U flags=40 st=40 idle=56 ltr=0 spi=0 ctrl=0", "rx ack writes back only the flag bits it saw")
+    case("U 8 4096", "U errors=4096 flags=4096 ltr=0 spi=0 ctrl=0", "controller error flags are returned")
+    case("U 8 0", "U errors=0 flags=0 ltr=0 spi=0 ctrl=0", "no error flags: nothing returned")
     case("U 3 0", "U rc=10 ltr=0 spi=0 ctrl=0", "tx send times out when the THC keeps the SEND bit")
     case("U 4 0", "U rc=0 sz=0 ltr=0 spi=0 ctrl=0", "SPI command larger than the data window refused")
     return cmds, expect

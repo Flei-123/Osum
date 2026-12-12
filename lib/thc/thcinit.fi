@@ -10,7 +10,8 @@ import thc.thcdma
 
 export {
     E_OK, E_QUIESCE, E_READY, E_RELEASE, E_RESET, E_RX_READY, E_CONFIG, E_SPI_CMD, E_RING, E_RX_ENABLE, E_TX,
-    bring_up, shutdown, spi_command, rx_init, rx_enable, rx_stop, tx_init, tx_send
+    bring_up, shutdown, spi_command, rx_init, rx_enable, rx_stop, rx_head, rx_set_tail, rx_ack, take_errors,
+    tx_init, tx_send
 }
 
 const E_OK: u64 = 0
@@ -42,15 +43,11 @@ const RX_IRQ_BITS: u64 = (1 << 1) | (1 << 3) | (1 << 4) | (1 << 5)
 const TX_IRQ_BIT: u64 = 1 << 3
 const RX_STATUS_CLEAR: u64 = (1 << 3) | (1 << 4) | (1 << 5)
 
-fn rx_reg(ch: u64, field: u64) -> u64 {
-    return thcregs.OFF_DMA_RX + ch * thcregs.RX_STRIDE + field
-}
-
 fn mask_irqs(mmio: u64) {
     thcregs.wr32(mmio, thcregs.OFF_ERROR_CONTROL, 0)
     thcregs.bits8(mmio, thcregs.OFF_SPI_CMD, SPI_CMD_IRQ, 0)
-    thcregs.bits8(mmio, rx_reg(0, thcregs.RX_CONTROL), RX_IRQ_BITS, 0)
-    thcregs.bits8(mmio, rx_reg(1, thcregs.RX_CONTROL), RX_IRQ_BITS, 0)
+    thcregs.bits8(mmio, thcregs.rx_reg(0, thcregs.RX_CONTROL), RX_IRQ_BITS, 0)
+    thcregs.bits8(mmio, thcregs.rx_reg(1, thcregs.RX_CONTROL), RX_IRQ_BITS, 0)
     thcregs.bits8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_CONTROL, TX_IRQ_BIT, 0)
 }
 
@@ -58,8 +55,8 @@ fn clear_status(mmio: u64) {
     thcregs.wr32(mmio, thcregs.OFF_ERROR_FLAGS, 0xFFFFFFFF)
     thcregs.wr32(mmio, thcregs.OFF_ERROR_STATUS, thcregs.ERR_STATUS_DMA | thcregs.ERR_STATUS_SPI)
     thcregs.wr32(mmio, thcregs.OFF_SPI_CMD_STATUS, thcregs.SPI_STATUS_DONE | thcregs.SPI_STATUS_ERROR)
-    thcregs.wr32(mmio, rx_reg(0, thcregs.RX_STATUS), RX_STATUS_CLEAR)
-    thcregs.wr32(mmio, rx_reg(1, thcregs.RX_STATUS), RX_STATUS_CLEAR)
+    thcregs.wr32(mmio, thcregs.rx_reg(0, thcregs.RX_STATUS), RX_STATUS_CLEAR)
+    thcregs.wr32(mmio, thcregs.rx_reg(1, thcregs.RX_STATUS), RX_STATUS_CLEAR)
     thcregs.wr32(mmio, thcregs.OFF_DMA_TX_STATUS, 7)
 }
 
@@ -70,8 +67,8 @@ fn shutdown(mmio: u64) -> bool {
     thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_NRESET, 0)
     thcregs.bits8(mmio, thcregs.OFF_SPI_CMD, thcregs.SPI_CMD_SEND, 0)
     thcregs.bits8(mmio, thcregs.OFF_DMA_TX + thcregs.TX_CONTROL, thcregs.TX_SEND, 0)
-    thcregs.bits8(mmio, rx_reg(0, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
-    thcregs.bits8(mmio, rx_reg(1, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+    thcregs.bits8(mmio, thcregs.rx_reg(0, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+    thcregs.bits8(mmio, thcregs.rx_reg(1, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
     mask_irqs(mmio)
     clear_status(mmio)
     return quiet
@@ -162,7 +159,8 @@ fn bring_up(mmio: u64, cfg: u64) -> u64 {
     }
     thcregs.wr32(mmio, thcregs.OFF_LTR, thcregs.ltr_word(LTR_ACTIVE_NS, LTR_IDLE_NS))
     set_spi(mmio, BOOT_CLKDIV, true, thcregs.SPI_MODE_SINGLE)
-    thcregs.bits32(mmio, rx_reg(0, thcregs.RX_INIT), thcregs.RX_INIT_BIT31, thcregs.RX_INIT_BIT31)
+    // ithc sets this bit and waits for READY on channel 0 only, although the data ring is channel 1.
+    thcregs.bits32(mmio, thcregs.rx_reg(0, thcregs.RX_INIT), thcregs.RX_INIT_BIT31, thcregs.RX_INIT_BIT31)
     thcregs.bits32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_QUIESCE, 0)
     if !thcregs.wait32(mmio, thcregs.OFF_CONTROL, thcregs.CONTROL_IS_QUIESCED, 0, SPINS_LONG) {
         return E_RELEASE
@@ -171,7 +169,7 @@ fn bring_up(mmio: u64, cfg: u64) -> u64 {
     if rst != E_OK {
         return rst
     }
-    if !thcregs.wait32(mmio, rx_reg(0, thcregs.RX_STATUS), thcregs.RX_STATUS_READY, thcregs.RX_STATUS_READY, SPINS_LONG) {
+    if !thcregs.wait32(mmio, thcregs.rx_reg(0, thcregs.RX_STATUS), thcregs.RX_STATUS_READY, thcregs.RX_STATUS_READY, SPINS_LONG) {
         return E_RX_READY
     }
     let got: u64 = fetch_device_cfg(mmio, cfg)
@@ -189,29 +187,58 @@ fn bring_up(mmio: u64, cfg: u64) -> u64 {
 // RX ring `ch`: reset indices, point the THC at the PRD table, leave the ring empty. PRDs of all
 // buffers must be filled already.
 fn rx_init(mmio: u64, ch: u64, prd_phys: u64, num_pages: u64) -> u64 {
-    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_CONTROL2), thcregs.RX_CTRL2_RESET)
-    thcregs.wr64_lohi(mmio, rx_reg(ch, thcregs.RX_ADDR), prd_phys)
-    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_NUM_BUFS), thcdma.NUM_RX_BUF - 1)
-    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_NUM_PRDS), num_pages - 1)
-    let head: u64 = thcregs.rd8(mmio, rx_reg(ch, thcregs.RX_HEAD))
+    thcregs.wr8(mmio, thcregs.rx_reg(ch, thcregs.RX_CONTROL2), thcregs.RX_CTRL2_RESET)
+    thcregs.wr64_lohi(mmio, thcregs.rx_reg(ch, thcregs.RX_ADDR), prd_phys)
+    thcregs.wr8(mmio, thcregs.rx_reg(ch, thcregs.RX_NUM_BUFS), thcdma.NUM_RX_BUF - 1)
+    thcregs.wr8(mmio, thcregs.rx_reg(ch, thcregs.RX_NUM_PRDS), num_pages - 1)
+    let head: u64 = thcregs.rd8(mmio, thcregs.rx_reg(ch, thcregs.RX_HEAD))
     if head != 0 {
         return E_RING
     }
-    thcregs.wr8(mmio, rx_reg(ch, thcregs.RX_TAIL), head ^ thcdma.WRAP_FLAG)
+    thcregs.wr8(mmio, thcregs.rx_reg(ch, thcregs.RX_TAIL), head ^ thcdma.WRAP_FLAG)
     return E_OK
 }
 
 fn rx_enable(mmio: u64, ch: u64) -> u64 {
-    thcregs.bits8(mmio, rx_reg(ch, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE | thcregs.RX_CTRL_IRQ_ERROR | thcregs.RX_CTRL_IRQ_DATA,
+    thcregs.bits8(mmio, thcregs.rx_reg(ch, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE | thcregs.RX_CTRL_IRQ_ERROR | thcregs.RX_CTRL_IRQ_DATA,
         thcregs.RX_CTRL_ENABLE | thcregs.RX_CTRL_IRQ_ERROR | thcregs.RX_CTRL_IRQ_DATA)
-    if !thcregs.wait32(mmio, rx_reg(ch, thcregs.RX_STATUS), thcregs.RX_STATUS_ENABLED, thcregs.RX_STATUS_ENABLED, SPINS_LONG) {
+    if !thcregs.wait32(mmio, thcregs.rx_reg(ch, thcregs.RX_STATUS), thcregs.RX_STATUS_ENABLED, thcregs.RX_STATUS_ENABLED, SPINS_LONG) {
         return E_RX_ENABLE
     }
     return E_OK
 }
 
 fn rx_stop(mmio: u64, ch: u64) {
-    thcregs.bits8(mmio, rx_reg(ch, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+    thcregs.bits8(mmio, thcregs.rx_reg(ch, thcregs.RX_CONTROL), thcregs.RX_CTRL_ENABLE, 0)
+}
+
+// Ring position the THC has written up to (bits 0..6 index, bit 7 lap parity).
+fn rx_head(mmio: u64, ch: u64) -> u64 {
+    return thcregs.rd8(mmio, thcregs.rx_reg(ch, thcregs.RX_HEAD))
+}
+
+fn rx_set_tail(mmio: u64, ch: u64, tail: u64) {
+    thcregs.wr8(mmio, thcregs.rx_reg(ch, thcregs.RX_TAIL), tail)
+}
+
+// Reads the sticky error/ready/data-available flags and clears the ones that are set (write-1-to-clear)
+// before the ring is read, as ithc does on every interrupt or poll: data that lands afterwards sets them
+// again for the next round. Only the bits seen are written back, so a flag raised in between survives.
+fn rx_ack(mmio: u64, ch: u64) -> u64 {
+    let flags: u64 = thcregs.rd32(mmio, thcregs.rx_reg(ch, thcregs.RX_STATUS)) & RX_STATUS_CLEAR
+    if flags != 0 {
+        thcregs.wr32(mmio, thcregs.rx_reg(ch, thcregs.RX_STATUS), flags)
+    }
+    return flags
+}
+
+// Controller error flags latch until written back; returns the ones that were set and clears them.
+fn take_errors(mmio: u64) -> u64 {
+    let errors: u64 = thcregs.rd32(mmio, thcregs.OFF_ERROR_FLAGS)
+    if errors != 0 {
+        thcregs.wr32(mmio, thcregs.OFF_ERROR_FLAGS, errors)
+    }
+    return errors
 }
 
 fn tx_init(mmio: u64, prd_phys: u64) {

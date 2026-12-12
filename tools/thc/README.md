@@ -8,5 +8,6 @@
 - `build.sh <outdir>` — signed package `intelthc` (`driver.inf`, `.sig`, `.omod`) and `.drv` bundle; used by
   `tools/drvfeed/publish-drivers.sh`.
 - `fixlen.py` — fixes `[u8; N]` string literal lengths in module sources.
+- `sl4-descriptor.klog` — report descriptor of the Surface Laptop 4 touch controller as logged by the module on the device (first 768 of 936 bytes); `oracle.py` checks that the scanner finds the IPTS report ids in it (a report table of 16 entries dropped them all).
 
 Library: `lib/thc` (finger decoding: `lib/ipts`, gate `tools/ipts`). Module: `module/store/intelthc.fi` (log lines in `module/store/thcmod/log.fi`). Register/ring facts: `lib/thc/README.md`.

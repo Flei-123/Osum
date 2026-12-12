@@ -12,7 +12,7 @@ store module and in the host oracle.
 | `thcregs.fi` | register offsets and bits, bounded `wait8/wait32`, LTR/SPI encoders, THC PCI ids |
 | `thccfg.fi` | decoder for the 64-byte device config the touch IC returns (`$TIC`), touch enable word |
 | `thcdma.fi` | PRD tables, RX ring head/tail arithmetic, RX frame check, TX message encoding |
-| `thcinit.fi` | bring-up sequence (quiesce, LTR, reset, config over SPI), RX/TX ring register setup |
+| `thcinit.fi` | bring-up sequence (quiesce, LTR, reset, config over SPI), RX/TX ring register setup, ring head/tail/ack and error-flag helpers |
 | `thchid.fi` | HID report descriptor scan: touch data (every id, up to 8) / mode switch / metadata report ids |
 | `thcsim.fi` | synthetic descriptor + IPTS pen report for the QEMU sim mode of the module |
 | `thcipts.fi` | IPTS HID frames -> stylus (MPP 1.0 and 1.51) samples -> drvinput pen events (frame walking: `lib/ipts/iptsframe.fi`) |
@@ -23,3 +23,5 @@ Tests: `bash tools/thc/run.sh host` (seconds, host only) and `bash tools/thc/run
 Fingers: in multi-touch mode the IC sends a capacitive heatmap; `lib/ipts` turns it into contacts and the module
 (`module/store/thcmod/fingers.fi`) hands them to `k_input_touch`. Single-touch mode (standard HID digitizer report,
 mode report value 0) is not decoded.
+
+RX channel: the touch IC delivers on DMA channel 1 (`thcregs.RX_CHANNEL_DATA`, block at `0x1200`), like ithc-linux (rx1 on, rx0 off). Only the reset-time `RX_INIT` bit and the READY wait use channel 0.

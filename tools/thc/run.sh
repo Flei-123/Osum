@@ -16,6 +16,7 @@ MODE=${1:-all}
 echo "== lib/thc against the Python model =="
 host_oracle
 host_constants
+host_module_channel
 echo "== mutants =="
 host_mutants
 
