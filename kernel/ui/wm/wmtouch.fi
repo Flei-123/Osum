@@ -10,7 +10,7 @@ import ui.wm.wmevent
 import ui.wm.wmgate
 import ui.wm.wmlayout
 
-export { track, release_all, bound_count }
+export { track, release_all, bound_count, pan_zone, cancel, cancel_window }
 
 const MAX_SLOTS: u64 = 10
 const SAY_LIMIT: u64 = 8
@@ -45,6 +45,16 @@ fn local(state: u64, i: u64, x: u64, y: u64) -> bool {
     let lx: i64 = (x as i64) - wmbase.win_x(state, i) - wmbase.inx(state, i) as i64
     let ly: i64 = (y as i64) - wmbase.win_y(state, i) - wmbase.iny(state, i) as i64
     return lx >= 0 && ly >= 0
+}
+
+// True when a one-finger drag that starts here should scroll: the point is inside a window's client area (not its title bar or
+// frame, which stay mouse drags for moving and resizing) and the window did not ask for real touch itself.
+fn pan_zone(state: u64, x: u64, y: u64) -> bool {
+    let i: u64 = wmgate.hit(state, x as i64, y as i64)
+    if i >= wmbase.MAX_WIN || (wmlayout.wg(state, i, wmlayout.W_FLAGS) & wmlayout.F_TOUCH) != 0 {
+        return false
+    }
+    return local(state, i, x, y)
 }
 
 fn push(state: u64, i: u64, typ: u64, slot: u64, x: u64, y: u64) {
@@ -119,6 +129,32 @@ fn track(state: u64, slot: u64, down: bool, x: u64, y: u64) -> bool {
     }
     emulated[slot as usize] = 1
     return false
+}
+
+// The system takes a bound finger away (the tracker decided it is a palm): the window gets E_TOUCH_CANCEL instead of an up, so it
+// can undo what the finger started rather than commit it. The finger then belongs to nobody until it lifts.
+fn cancel(state: u64, slot: u64) {
+    var s_cx: [u8; 17] = "wm: touch cancel\0"
+    if slot >= MAX_SLOTS || bound_win[slot as usize] == 0 {
+        return
+    }
+    if still_bound(state, slot) {
+        push(state, bound_win[slot as usize] - 1, wmlayout.E_TOUCH_CANCEL, slot, last_x[slot as usize], last_y[slot as usize])
+        say_event((&s_cx[0]) as u64, slot, bound_id[slot as usize])
+    }
+    unbind(slot)
+    emulated[slot as usize] = 1
+}
+
+// The window stopped asking for touch (WS_TOUCH 0) while fingers are on it: cancel them, they must not turn into mouse input midway.
+fn cancel_window(state: u64, i: u64) {
+    var s: u64 = 0
+    while s < MAX_SLOTS {
+        if bound_win[s as usize] == i + 1 {
+            cancel(state, s)
+        }
+        s = s + 1
+    }
 }
 
 // A frame without this finger: it lifted, or the tracker dropped it.

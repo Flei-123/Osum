@@ -76,6 +76,19 @@ if [ -x "$T/oracle_direct" ]; then
     pass=$((pass+nok))
 fi
 
+"$FIRNC" tools/touchgest/oracle_pan.fi -o "$T/oracle_pan" 2> "$T/op.err" \
+    && ok "oracle_pan (one-finger pan, inertia, long tap) builds against lib/touchgest" \
+    || { bad "oracle_pan does not build"; head -10 "$T/op.err"; }
+if [ -x "$T/oracle_pan" ]; then
+    "$T/oracle_pan" > "$T/outp.txt" 2>&1
+    nok=$(grep -c '^OK' "$T/outp.txt")
+    nbad=$(grep -c '^FAIL' "$T/outp.txt")
+    sed -n 's/^FAIL /  FAIL  oracle_pan: /p' "$T/outp.txt"
+    [ "$nbad" = 0 ] && ok "oracle_pan: no FAIL line" || bad "oracle_pan: $nbad FAIL lines"
+    [ "$nok" -ge 15 ] && ok "oracle_pan: $nok promises OK (>= 15)" || bad "oracle_pan: only $nok OK (< 15)"
+    pass=$((pass+nok))
+fi
+
 # negative controls: break one rule at a time in a copy of the lib
 mutate() { # name sed-expression [oracle] [lib file]
     local name=$1 expr=$2 orc=${3:-tools/touchgest/oracle.fi} lf=${4:-gest.fi}
@@ -164,6 +177,17 @@ mutate dpinchstep  's/var q: i64 = geom.sdiv(d_pacc\[d\], step)/var q: i64 = geo
 mutate dwheelstep  's/let step: i64 = opt_i(dev, O_WHEEL_PX)/let step: i64 = 20/g' $OD $LD
 mutate donedev     's/let d: usize = dev as usize/let d: usize = 0/g' $OD $LD
 mutate dnomaxclamp 's/if v > opt_max\[opt as usize\] { v = opt_max\[opt as usize\] }//' $OD $LD
+
+OP=tools/touchgest/oracle_pan.fi
+mutate pnopan      's/if d_pan_zone\[d\] != 0 \&\& get_opt(dev, O_PAN) != 0 {/if false {/' $OP $LD
+mutate pnozone     's/if d_pan_zone\[d\] != 0 \&\&/if/' $OP $LD
+mutate pnopanopt   's/ \&\& get_opt(dev, O_PAN) != 0//' $OP $LD
+mutate pfingcancel 's/if n == 0 { return }$/if false { return }/' $OP $LD
+mutate pnoidle     's/if !moving { d_phase\[d\] = P_IDLE }//' $OP $LD
+mutate pnostale    's/now - p_t\[d\] > STALE_MS/false/' $OP pan.fi
+mutate pnodecay    's/- geom.sdiv(p_v\([xy]\)\[d\] \* (dt as i64), TAU_MS)/- 0/' $OP pan.fi
+mutate pnostop     's/if speed(p_vx\[d\], p_vy\[d\]) < STOP_V {/if false {/' $OP pan.fi
+mutate pnoflingmin 's/speed(p_vx\[d\], p_vy\[d\]) < START_V/false/' $OP pan.fi
 
 echo "touchgest: $pass promises, $fail errors"
 [ "$fail" = 0 ]

@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// One-finger pan with inertia: tracks the finger velocity while it moves and keeps scrolling after the lift, slowing down
+// exponentially. Pure arithmetic; direct.fi feeds it frames and turns its deltas into wheel notches.
+
+import libc.numeric
+import touchgest.geom
+
+export { MAX_DEV, reset, begin, move, lift, step, stop, active, out_dx, out_dy }
+
+const MAX_DEV: u64 = 4
+// Velocities are fixed point: 1/256 pixel per millisecond (finer than 1/16, or the slow-down rounds to zero at low speed).
+const V_ONE: i64 = 256
+const V_MAX: i64 = 2048
+// A finger that rests this long before lifting does not fling.
+const STALE_MS: u64 = 80
+const START_V: i64 = 96
+const STOP_V: i64 = 32
+// Time constant of the slow-down: v drops by 1/e every TAU_MS.
+const TAU_MS: i64 = 400
+// A long gap between two steps (stalled scheduler) must not become one huge jump.
+const MAX_STEP_MS: u64 = 100
+
+static mut p_x: [i64; 4] = [0; 4]
+static mut p_y: [i64; 4] = [0; 4]
+static mut p_t: [u64; 4] = [0; 4]
+static mut p_vx: [i64; 4] = [0; 4]
+static mut p_vy: [i64; 4] = [0; 4]
+// Sub-pixel remainder (1/256 px) carried between inertia steps.
+static mut p_rx: [i64; 4] = [0; 4]
+static mut p_ry: [i64; 4] = [0; 4]
+static mut p_on: [u64; 4] = [0; 4]
+static mut o_dx: i64 = 0
+static mut o_dy: i64 = 0
+
+fn reset(dev: u64) {
+    stop(dev)
+}
+
+fn stop(dev: u64) {
+    if dev >= MAX_DEV { return }
+    let d: usize = dev as usize
+    p_on[d] = 0
+    p_vx[d] = 0
+    p_vy[d] = 0
+    p_rx[d] = 0
+    p_ry[d] = 0
+}
+
+fn active(dev: u64) -> bool {
+    if dev >= MAX_DEV { return false }
+    return p_on[dev as usize] != 0
+}
+
+fn out_dx() -> i64 { return o_dx }
+
+fn out_dy() -> i64 { return o_dy }
+
+fn begin(dev: u64, x: i64, y: i64, now: u64) {
+    if dev >= MAX_DEV { return }
+    stop(dev)
+    let d: usize = dev as usize
+    p_x[d] = x
+    p_y[d] = y
+    p_t[d] = now
+}
+
+fn blend(old: i64, delta: i64, dt: u64) -> i64 {
+    let inst: i64 = geom.clamp(geom.sdiv(delta * V_ONE, dt as i64), 0 - V_MAX, V_MAX)
+    return geom.sdiv(old + inst, 2)
+}
+
+// A finger frame: sets out_dx/out_dy to the movement since the previous frame.
+fn move(dev: u64, x: i64, y: i64, now: u64) {
+    o_dx = 0
+    o_dy = 0
+    if dev >= MAX_DEV { return }
+    let d: usize = dev as usize
+    var dt: u64 = 1
+    if now > p_t[d] { dt = now - p_t[d] }
+    o_dx = x - p_x[d]
+    o_dy = y - p_y[d]
+    p_vx[d] = blend(p_vx[d], o_dx, dt)
+    p_vy[d] = blend(p_vy[d], o_dy, dt)
+    p_x[d] = x
+    p_y[d] = y
+    p_t[d] = now
+}
+
+fn speed(vx: i64, vy: i64) -> i64 {
+    return numeric.iabs(vx) + numeric.iabs(vy)
+}
+
+// The finger lifted: returns true when the inertia starts.
+fn lift(dev: u64, now: u64) -> bool {
+    if dev >= MAX_DEV { return false }
+    let d: usize = dev as usize
+    if now < p_t[d] || now - p_t[d] > STALE_MS || speed(p_vx[d], p_vy[d]) < START_V {
+        stop(dev)
+        return false
+    }
+    p_on[d] = 1
+    p_t[d] = now
+    return true
+}
+
+// One inertia step: sets out_dx/out_dy; returns false once the motion died out.
+fn step(dev: u64, now: u64) -> bool {
+    o_dx = 0
+    o_dy = 0
+    if !active(dev) { return false }
+    let d: usize = dev as usize
+    var dt: u64 = 0
+    if now > p_t[d] { dt = now - p_t[d] }
+    if dt > MAX_STEP_MS { dt = MAX_STEP_MS }
+    p_t[d] = now
+    p_rx[d] = p_rx[d] + p_vx[d] * (dt as i64)
+    p_ry[d] = p_ry[d] + p_vy[d] * (dt as i64)
+    o_dx = geom.sdiv(p_rx[d], V_ONE)
+    o_dy = geom.sdiv(p_ry[d], V_ONE)
+    p_rx[d] = p_rx[d] - o_dx * V_ONE
+    p_ry[d] = p_ry[d] - o_dy * V_ONE
+    p_vx[d] = p_vx[d] - geom.sdiv(p_vx[d] * (dt as i64), TAU_MS)
+    p_vy[d] = p_vy[d] - geom.sdiv(p_vy[d] * (dt as i64), TAU_MS)
+    if speed(p_vx[d], p_vy[d]) < STOP_V {
+        stop(dev)
+        return false
+    }
+    return true
+}

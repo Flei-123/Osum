@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Test bed for the boot word `touchinj`: replays a fixed two-finger script into the touch input path (hidin.touch_raw) while the
 // window manager holds the screen, so a QEMU gate can watch what a finger does to the pointer and to the window server
-// (tools/touch/run.sh). Same record shape as kernel/bus/drvinput.fi flush_fingers.
+// (tools/touch/run.sh). A second script flicks one finger up inside the (no longer opted-in) window to exercise the system
+// pan gesture with inertia. Same record shape as kernel/bus/drvinput.fi flush_fingers.
 profile kernel
 
 import drv.hid.hidcontact
 import drv.hid.hidin
+import serial
 import ui.wm.wmbase
 import ui.wm.wmgate
 import ui.wm.wmlayout
@@ -27,7 +29,22 @@ const FINGER0_Y: u64 = 43700
 const FINGER1_X: u64 = 8000
 const FINGER1_Y: u64 = 11000
 
+// Pan script: one finger flicks up inside the window; the printed counters show that wheel notches kept coming after the lift.
+// Palm script: a finger lands on the opted-in window, then the tracker flags it as a palm -> E_TOUCH_CANCEL, not an up.
+const T_PALM_DOWN_MS: u64 = 1500
+const T_PALM_FLAG_MS: u64 = 1580
+const T_PALM_LIFT_MS: u64 = 1660
+const T_PAN_MS: u64 = 2000
+const PAN_FRAME_MS: u64 = 16
+const PAN_FRAMES: u64 = 8
+// 1750 panel units are about 16 px of the 600 px tall screen: 1 px/ms at the frame rate above, well past the fling threshold.
+const PAN_STEP: u64 = 1750
+// Long enough for the inertia of a 1 px/ms flick to die out (time constant 400 ms).
+const T_PAN_END_MS: u64 = 3600
+
 static mut phase: u64 = 0
+static mut pan_frame: u64 = 0
+static mut palm_phase: u64 = 0
 
 fn put_frame(state: u64, tip: u64, dx: u64) {
     hidcontact.raw_begin()
@@ -50,6 +67,76 @@ fn opt_in_under_finger0(state: u64) {
     }
 }
 
+// One finger at finger 0's spot, `up` pan steps above it. confident 0 makes the tracker call the contact a palm.
+fn put_single_frame(state: u64, tip: u64, up: u64, confident: u64) {
+    hidcontact.raw_begin()
+    hidcontact.raw_range(0, PANEL_MAX, 0, PANEL_MAX, PRESSURE_MAX)
+    hidcontact.raw_put(0, tip, 0, FINGER0_X, FINGER0_Y - up * PAN_STEP, 30000)
+    hidcontact.raw_conf(0, confident)
+    hidcontact.raw_end(1)
+    let _ok: bool = hidin.touch_raw(state, TOUCH_DEV, 1, false)
+}
+
+// The pan script must hit a window that did NOT ask for real touch.
+fn opt_out_under_finger0(state: u64) {
+    let px: u64 = FINGER0_X * wmlayout.gs(state, wmlayout.S_SW) / (PANEL_MAX + 1)
+    let py: u64 = FINGER0_Y * wmlayout.gs(state, wmlayout.S_SH) / (PANEL_MAX + 1)
+    let i: u64 = wmgate.hit(state, px as i64, py as i64)
+    if i < wmbase.MAX_WIN {
+        wmlayout.wsv(state, i, wmlayout.W_FLAGS, wmlayout.wg(state, i, wmlayout.W_FLAGS) & ~wmlayout.F_TOUCH)
+    }
+}
+
+fn say(text: u64, state: u64) {
+    serial.puts(text)
+    serial.nl()
+    hidin.touch_say(state)
+}
+
+// One pass of the pan script. Frame k fires PAN_FRAME_MS after frame k-1, the lift follows the last frame, and the inertia needs
+// the gesture tick that the hold loop does not run on its own.
+fn pan_step(state: u64, elapsed_ms: u64) {
+    var s_start: [u8; 20] = "touchsim: pan start\0"
+    var s_lift: [u8; 19] = "touchsim: pan lift\0"
+    var s_end: [u8; 18] = "touchsim: pan end\0"
+    if elapsed_ms < T_PAN_MS || pan_frame > PAN_FRAMES + 2 {
+        return
+    }
+    let due: bool = elapsed_ms >= T_PAN_MS + pan_frame * PAN_FRAME_MS
+    if pan_frame <= PAN_FRAMES && due {
+        if pan_frame == 0 {
+            opt_out_under_finger0(state)
+            say((&s_start[0]) as u64, state)
+        }
+        put_single_frame(state, 1, pan_frame, 1)
+        pan_frame = pan_frame + 1
+    } else if pan_frame == PAN_FRAMES + 1 && due {
+        put_single_frame(state, 0, PAN_FRAMES, 1)
+        say((&s_lift[0]) as u64, state)
+        pan_frame = pan_frame + 1
+    } else if pan_frame == PAN_FRAMES + 2 && elapsed_ms >= T_PAN_END_MS {
+        say((&s_end[0]) as u64, state)
+        pan_frame = pan_frame + 1
+    }
+    if pan_frame > PAN_FRAMES + 1 {
+        hidin.gest_tick(state)
+    }
+}
+
+fn palm_step(state: u64, elapsed_ms: u64) {
+    if palm_phase == 0 && elapsed_ms >= T_PALM_DOWN_MS {
+        palm_phase = 1
+        opt_in_under_finger0(state)
+        put_single_frame(state, 1, 0, 1)
+    } else if palm_phase == 1 && elapsed_ms >= T_PALM_FLAG_MS {
+        palm_phase = 2
+        put_single_frame(state, 1, 0, 0)
+    } else if palm_phase == 2 && elapsed_ms >= T_PALM_LIFT_MS {
+        palm_phase = 3
+        put_single_frame(state, 0, 0, 0)
+    }
+}
+
 // Called every pass of the hold loop with the milliseconds since the loop started; each frame fires once.
 fn step(state: u64, elapsed_ms: u64) {
     if phase == 0 && elapsed_ms >= T_DOWN_MS {
@@ -67,4 +154,6 @@ fn step(state: u64, elapsed_ms: u64) {
         phase = 3
         put_frame(state, 0, 3000)
     }
+    palm_step(state, elapsed_ms)
+    pan_step(state, elapsed_ms)
 }
