@@ -94,14 +94,14 @@ am=$(field "$T/a.p" amsdu); tf=$(field "$T/a.p" txfull); ad=$(field "$T/a.p" add
 bl=$(field "$T/a.p" blocked); sc=$(field "$T/a.p" scanned); pk=$(field "$T/a.p" peak)
 echo "  INFO  data queue: peak in flight=${pk:-none}, drain blocked with TX in flight=${bl:-none}, TX responses reclaimed ahead=${sc:-none}"
 [ "${pk:-0}" -ge 9 ] && ok "more than the old 8 frames were in flight at once (peak=$pk)" || bad "peak in flight ${pk:-none}, want >= 9"
-# The stall that blocks TX responses (notification queue full while frames are in flight) must really occur
-# in this run; how many responses sit behind it ("scanned") depends on timing, so it is only reported.
 # How often the drain stalls depends on how fast the stack takes frames, so only the counter's presence is checked here; the reclaim itself is checked deterministically by the wlan-nic gate.
 [ -n "$bl" ] && ok "diag counters blocked/scanned are reported (blocked=$bl)" || bad "blocked counter missing from /proc/wlan"
 [ "${ad:-0}" -ge 1 ] && ok "station declined the ADDBA request ($ad)" || bad "addba=${ad:-none}, want >= 1"
 # A decline sent into a full TX queue used to be dropped; the AP then never saw it (r1646).
 dl=$(grep -ac 'fakeap: addba declined' "$f"); dd=$(field "$T/a.p" addbadef)
-[ "${dd:-0}" -ge 1 ] && ok "a decline met a full TX queue and was kept (addbadef=$dd)" || bad "addbadef=${dd:-none}, want >= 1"
+# With the 32-frame TX queue a decline meets a full queue only sometimes (addbadef was 0, 2 and 12 in
+# different runs), so the deferral count is reported; the invariant checked below is that none is lost.
+echo "  INFO  declines deferred because the TX queue was full: addbadef=${dd:-none}"
 [ "$dl" -ge 2 ] && [ "$dl" -eq "${ad:-0}" ] && ok "every ADDBA request reached the AP as a decline ($dl/$ad)" || bad "AP saw $dl declines for ${ad:-0} requests"
 
 echo "-- B: control without AP retransmission: the loss must stall the download"
