@@ -23,6 +23,15 @@ make_lib() {
     cp "$src" "$dir/tmgpumodel.fi"
 }
 
+# The RC6 math is a lib module, so a mutant of it replaces the lib/gpu symlink by a patched copy.
+make_lib_rc6() {
+    local dir=$1 src=$2
+    make_lib "$dir" kernel/user/tmgpumodel.fi
+    rm "$dir/gpu"
+    cp -r "$ROOT/lib/gpu" "$dir/gpu"
+    cp "$src" "$dir/gpu/intel/rc6util.fi"
+}
+
 run_model() {
     local name=$1 model=$2 rc nbad nok
     FIRNLIB="$T/$name-lib" "$FIRNC" tools/tmgpu/model.fi -o "$T/$name" 2> "$T/$name.err" || { echo build-failed; head -5 "$T/$name.err"; return 2; }
@@ -62,6 +71,23 @@ mutate() {
 mutate fb_ratio 's/if mem == MEM_DEDICATED \&\& total != NA \&\& total > 0 {/if total != NA \&\& total > 0 {/'
 mutate no_derive 's/    if mem_kind != NA {/    if false {/'
 mutate rate_reset 's/ || frames < last_frames//'
+
+mutate_rc6() {
+    local name=$1 expr=$2
+    cp lib/gpu/intel/rc6util.fi "$T/$name.fi"
+    sed -i "$expr" "$T/$name.fi"
+    if cmp -s lib/gpu/intel/rc6util.fi "$T/$name.fi"; then
+        bad "mutant $name does not change rc6util"
+        return
+    fi
+    make_lib_rc6 "$T/$name-lib" "$T/$name.fi"
+    if run_model "$name" "$name" > /dev/null 2>&1; then
+        bad "mutant $name survives (oracle stays green)"
+    else
+        ok "mutant $name is caught"
+    fi
+}
+mutate_rc6 frozen_is_busy 's/    if delta_ticks == 0 {/    if false {/'
 
 printf 'tmgpu: %d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
