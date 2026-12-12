@@ -15,6 +15,8 @@ import ui.frameprof
 import gfx.gfx
 import drv.gpu.intel.igblit
 import drv.gpu.intel.igstat
+import drv.gpu.intel.igname
+import drv.gpu.intel.probe
 import drv.gpu.intel.igcursor
 import diag.hwdiag
 import net.inet
@@ -53,6 +55,10 @@ import fs.procfs.pfstep
 
 const GPU_NA: u64 = 0xFFFFFFFFFFFFFFFF
 const GPU_KIND_HARDWARE: u64 = 3
+// gpu0.mem_kind: what gpu0.vram_* describe. Only a dedicated memory has a meaningful used/total ratio.
+const GPU_MEM_FRAMEBUFFER: u64 = 0
+const GPU_MEM_DEDICATED: u64 = 1
+const GPU_MEM_SHARED: u64 = 2
 
 fn make_usb(state: u64) -> u64 {
     var l_ctl: [u8; 17] = "controller xhci \0"
@@ -1663,10 +1669,10 @@ fn make_gpu(state: u64) -> u64 {
     var l_fr: [u8; 13] = "gpu0.frames \0"
     var l_pb: [u8; 20] = "gpu0.present_bytes \0"
     var l_hc: [u8; 16] = "gpu0.hw_cursor \0"
+    var l_mk: [u8; 15] = "gpu0.mem_kind \0"
     var n_fb: [u8; 3] = "fb\0"
     var n_vio: [u8; 7] = "virtio\0"
     var n_vmw: [u8; 7] = "vmsvga\0"
-    var n_intel: [u8; 6] = "intel\0"
     let b: u64 = gfx.gpu_backend(state)
     var p: u64 = pfproc.w_str(state, 0, (&l_count[0]) as u64)
     if b == 0 {
@@ -1686,13 +1692,23 @@ fn make_gpu(state: u64) -> u64 {
     }
     var util: u64 = GPU_NA
     var util_src: u64 = 0
+    var mem_kind: u64 = GPU_MEM_FRAMEBUFFER
+    if kind == 1 {
+        mem_kind = GPU_MEM_DEDICATED
+    }
     if igstat.active() {
         kind = GPU_KIND_HARDWARE
-        nm = (&n_intel[0]) as u64
+        nm = igname.family(probe.gen_x10())
+        mem_kind = GPU_MEM_SHARED
     }
     if igstat.active() && igblit.ready() {
         util = igstat.util_pm()
         util_src = igstat.SRC_RING_BUSY
+    } else if igstat.active() {
+        util = igstat.rc6_busy_pm(time.mono_ns(state))
+        if util != GPU_NA {
+            util_src = igstat.SRC_RC6
+        }
     }
     p = gpu_kv(state, p, (&l_kind[0]) as u64, kind)
     p = pfproc.w_str(state, p, (&l_name[0]) as u64)
@@ -1709,7 +1725,7 @@ fn make_gpu(state: u64) -> u64 {
         hw_cur = 1
     }
     p = gpu_kv(state, p, (&l_hc[0]) as u64, hw_cur)
-    return p
+    return gpu_kv(state, p, (&l_mk[0]) as u64, mem_kind)
 }
 
 fn make_sysmon(state: u64) -> u64 {

@@ -4,7 +4,8 @@ profile kernel
 import ulib
 
 import libc.text
-export { NA, refresh, adapters, util_pm, vram_used, vram_total, frames, known, name }
+import tmgpumodel
+export { NA, refresh, adapters, util_pm, vram_used, vram_total, frames, known, name, kind, mem_kind, fps_x10 }
 
 const NA: u64 = 0xFFFFFFFFFFFFFFFF
 const BUF: u64 = 1024
@@ -16,7 +17,14 @@ static mut v_util: u64 = 0xFFFFFFFFFFFFFFFF
 static mut v_vused: u64 = 0xFFFFFFFFFFFFFFFF
 static mut v_vtotal: u64 = 0xFFFFFFFFFFFFFFFF
 static mut v_frames: u64 = 0xFFFFFFFFFFFFFFFF
-static mut v_name: [u8; 32] = [0 as u8; 32]
+// Longest name is "Intel HD Graphics (SKL)" (23 bytes).
+const NAME_MAX: u64 = 47
+static mut v_name: [u8; 48] = [0 as u8; 48]
+static mut v_kind: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_mem: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_fps: u64 = 0xFFFFFFFFFFFFFFFF
+static mut fps_frames: u64 = 0xFFFFFFFFFFFFFFFF
+static mut fps_ms: u64 = 0
 
 fn known(v: u64) -> bool {
     return v != NA
@@ -40,6 +48,18 @@ fn vram_total() -> u64 {
 
 fn frames() -> u64 {
     return v_frames
+}
+
+fn kind() -> u64 {
+    return v_kind
+}
+
+fn mem_kind() -> u64 {
+    return tmgpumodel.mem_kind_of(v_kind, v_mem)
+}
+
+fn fps_x10() -> u64 {
+    return v_fps
 }
 
 fn name() -> u64 {
@@ -120,7 +140,7 @@ fn text(key: u64) {
     var v: u64 = find(key)
     var m: u64 = 0
     if v < raw_len {
-        while v < raw_len && raw[v as usize] != 10 as u8 && m < 31 {
+        while v < raw_len && raw[v as usize] != 10 as u8 && m < NAME_MAX {
             v_name[m as usize] = raw[v as usize]
             m = m + 1
             v = v + 1
@@ -129,25 +149,49 @@ fn text(key: u64) {
     v_name[m as usize] = 0 as u8
 }
 
-fn refresh() {
+// Window of at least one second between two counter reads so a 0.5 s sampling tick does not flicker the rate.
+const FPS_MIN_MS: u64 = 1000
+
+fn update_fps(now_ms: u64) {
+    if fps_frames == NA || now_ms < fps_ms {
+        fps_frames = v_frames
+        fps_ms = now_ms
+        v_fps = NA
+        return
+    }
+    if now_ms - fps_ms < FPS_MIN_MS {
+        return
+    }
+    v_fps = tmgpumodel.rate_x10(v_frames, fps_frames, now_ms - fps_ms)
+    fps_frames = v_frames
+    fps_ms = now_ms
+}
+
+fn refresh(now_ms: u64) {
     var k_count: [u8; 11] = "gpu.count \0"
     var k_util: [u8; 14] = "gpu0.util_pm \0"
     var k_vt: [u8; 23] = "gpu0.vram_total_bytes \0"
     var k_vu: [u8; 22] = "gpu0.vram_used_bytes \0"
     var k_fr: [u8; 13] = "gpu0.frames \0"
     var k_nm: [u8; 11] = "gpu0.name \0"
+    var k_kind: [u8; 11] = "gpu0.kind \0"
+    var k_mk: [u8; 15] = "gpu0.mem_kind \0"
     slurp()
     n_adapters = 0
     v_util = NA
     v_vused = NA
     v_vtotal = NA
     v_frames = NA
+    v_kind = NA
+    v_mem = NA
     v_name[0] = 0 as u8
     if raw_len == 0 {
         return
     }
     let c: u64 = number((&k_count[0]) as u64)
     if c == NA || c == 0 {
+        v_fps = NA
+        fps_frames = NA
         return
     }
     n_adapters = c
@@ -155,5 +199,8 @@ fn refresh() {
     v_vtotal = number((&k_vt[0]) as u64)
     v_vused = number((&k_vu[0]) as u64)
     v_frames = number((&k_fr[0]) as u64)
+    v_kind = number((&k_kind[0]) as u64)
+    v_mem = number((&k_mk[0]) as u64)
+    update_fps(now_ms)
     text((&k_nm[0]) as u64)
 }

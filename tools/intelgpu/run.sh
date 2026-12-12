@@ -509,7 +509,9 @@ mutate g12_plane_gate  dispmap      's/ \&\& (rd(regs.PLANE_CTL_1_A + off) \& bi
 mutate g12_tiling      scanout      's/\& bits.PLANE_TILING_MASK) != 0/\& 0) != 0/'
 mutate g12_rotate      scanout      's/ROTATE_MASK | //'
 mutate g12_format      scanout      's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 4/'
-mutate g12_proven      nativepolicy 's/PROVEN_COUNT: u64 = 0/PROVEN_COUNT: u64 = 1/'
+mutate g12_proven      nativepolicy 's/PROVEN_COUNT: u64 = 1/PROVEN_COUNT: u64 = 0/'
+mutate g12_armed       nativepolicy 's/return fallback_armed \&\& /return /'
+mutate g12_safeboot    nativepolicy 's/\&\& !safe_boot //'
 mutate g12_engines     nativepolicy 's/return ids.uses_gen9_engines(gen)/return true/'
 ORACLE=tools/intelgpu/surface.fi
 mutate sf_format   scanout  's/FORMAT_XRGB8888_GEN11: u64 = 8/FORMAT_XRGB8888_GEN11: u64 = 9/'

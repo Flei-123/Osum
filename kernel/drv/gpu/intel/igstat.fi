@@ -4,19 +4,28 @@ profile kernel
 import sched.time
 import drv.gpu.intel.probe
 import drv.gpu.intel.igfallback
+import drv.gpu.intel.igrc6
+import gpu.intel.rc6
+import gpu.intel.rc6util
 
-export { active, arm, note_busy, util_pm, NA, SRC_RING_BUSY }
+export { active, arm, note_busy, util_pm, rc6_busy_pm, NA, SRC_RING_BUSY, SRC_RC6 }
 
 const NA: u64 = 0xFFFFFFFFFFFFFFFF
 const SRC_RING_BUSY: u64 = 3
+const SRC_RC6: u64 = 4
 const PER_MILLE: u64 = 1000
 const MIN_WINDOW_CYCLES: u64 = 50000000
+// A shorter RC6 window would be dominated by the first wake after the previous read.
+const MIN_RC6_WINDOW_NS: u64 = 500000000
 
 static mut g_armed: bool = false
 static mut g_busy: u64 = 0
 static mut g_last_tsc: u64 = 0
 static mut g_last_busy: u64 = 0
 static mut g_last_pm: u64 = 0
+static mut g_rc6_ns: u64 = 0
+static mut g_rc6_res: u64 = 0
+static mut g_rc6_pm: u64 = 0xFFFFFFFFFFFFFFFF
 
 fn active() -> bool {
     return probe.result() == probe.R_OK && !igfallback.active()
@@ -50,4 +59,25 @@ fn util_pm() -> u64 {
     g_last_busy = g_busy
     g_last_pm = pm
     return pm
+}
+
+// Display-only parts (Gen11+, no engines) have no ring to time; the share of time outside RC6 is the
+// busy figure the GT itself counts. Only valid when the RC6 enable latched, else the counter stands still.
+fn rc6_busy_pm(now_ns: u64) -> u64 {
+    if !active() || igrc6.result() != rc6.R_OK {
+        return NA
+    }
+    let res: u64 = igrc6.residency()
+    if g_rc6_ns == 0 {
+        g_rc6_ns = now_ns
+        g_rc6_res = res
+        return NA
+    }
+    if now_ns < g_rc6_ns || now_ns - g_rc6_ns < MIN_RC6_WINDOW_NS {
+        return g_rc6_pm
+    }
+    g_rc6_pm = rc6util.busy_pm(rc6util.counter_delta(res, g_rc6_res), now_ns - g_rc6_ns)
+    g_rc6_ns = now_ns
+    g_rc6_res = res
+    return g_rc6_pm
 }

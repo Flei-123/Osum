@@ -151,6 +151,7 @@ if grab "$B/k0.mb" std -vga std; then
     v=$(val std gpu0.present_bytes); [ "$v" = -1 ] && ok "std: present_bytes -1 (not counted)" || bad "std: present_bytes '$v'"
     v=$(val std gpu0.frames); isnum "$v" && ok "std: frames is a number ($v)" || bad "std: frames '$v'"
     v=$(val std gpu0.hw_cursor); [ "$v" = 0 ] && ok "std: hw_cursor 0" || bad "std: hw_cursor '$v'"
+    v=$(val std gpu0.mem_kind); [ "$v" = 0 ] && ok "std: mem_kind 0 (the memory is the framebuffer, no ratio)" || bad "std: mem_kind '$v'"
 fi
 
 echo "== 3. virtio-gpu =="
@@ -158,6 +159,7 @@ if grab "$B/k0.mb" vio -device virtio-gpu-pci; then
     sed 's/^/        /' "$TMPD/vio.gpu"
     [ "$(val vio gpu0.name)" = virtio ] && ok "virtio: name virtio" || bad "virtio: name '$(val vio gpu0.name)'"
     [ "$(val vio gpu0.kind)" = 1 ] && ok "virtio: kind 1 (paravirtual)" || bad "virtio: kind"
+    [ "$(val vio gpu0.mem_kind)" = 1 ] && ok "virtio: mem_kind 1 (dedicated)" || bad "virtio: mem_kind"
     [ "$(val vio gpu0.util_pm)" = -1 ] && ok "virtio: util_pm -1" || bad "virtio: util_pm"
     [ "$(val vio gpu0.vram_total_bytes)" = -1 ] && ok "virtio: vram_total_bytes -1 (host memory)" || bad "virtio: vram_total_bytes"
     v=$(val vio gpu0.present_bytes); isnum "$v" && [ "$v" != -1 ] && ok "virtio: present_bytes $v" || bad "virtio: present_bytes '$v'"

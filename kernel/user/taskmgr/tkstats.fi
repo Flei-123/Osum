@@ -5,8 +5,10 @@ import fuiscene
 import msg
 import tmfmt
 import tmgpu
+import tmgpumodel
 import tmperf
 import taskmgr.tkbase
+import taskmgr.tkgpu
 import taskmgr.tkkpi
 import taskmgr.tkutil
 
@@ -25,8 +27,6 @@ static mut k_s_sw: [u8; 14] = "taskmgr.s.sw\0\0"
 static mut k_s_sys: [u8; 15] = "taskmgr.s.sys\0\0"
 
 static mut k_s_act: [u8; 15] = "taskmgr.s.act\0\0"
-
-static mut k_s_vram: [u8; 16] = "taskmgr.s.vram\0\0"
 
 static mut k_s_frames: [u8; 17] = "taskmgr.s.frames\0"
 
@@ -98,24 +98,14 @@ fn stats_make() {
             let _g: u64 = tmfmt.put_str(tp, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
         }
         tkkpi.stat_add(msg.get(tkutil.ptr((&k_s_util[0]) as u64)), tp)
-        if tmgpu.known(tmgpu.vram_used()) && tmgpu.known(tmgpu.vram_total()) {
-            var gb: u64 = tmfmt.put_bytes(tp, 0, tmgpu.vram_used())
-            gb = tmfmt.put_str(tp, gb, tkutil.ptr((&tkbase.u_slash[0]) as u64))
-            gb = tmfmt.put_bytes(tp, gb, tmgpu.vram_total())
-        } else {
-            let _g2: u64 = tmfmt.put_str(tp, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
-        }
-        tkkpi.stat_add(msg.get(tkutil.ptr((&k_s_vram[0]) as u64)), tp)
-        if tmgpu.known(tmgpu.frames()) {
-            let _g3: u64 = tmfmt.put_num(tp, 0, tmgpu.frames())
-        } else {
-            let _g4: u64 = tmfmt.put_str(tp, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
-        }
+        let _g2: u64 = tkgpu.put_mem(tp)
+        tkkpi.stat_add(tkgpu.mem_label(), tp)
+        let _g3: u64 = tkgpu.put_fps(tp)
         tkkpi.stat_add(msg.get(tkutil.ptr((&k_s_frames[0]) as u64)), tp)
         if tmgpu.adapters() == 0 {
             let _g5: u64 = tmfmt.put_str(tp, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
         } else {
-            let _g6: u64 = tmfmt.put_str(tp, 0, tmgpu.name())
+            let _g6: u64 = tkgpu.put_adapter(tp)
         }
         tkkpi.stat_add(msg.get(tkutil.ptr((&k_s_adapter[0]) as u64)), tp)
     } else {
@@ -228,6 +218,35 @@ fn meter(x: u64, y: u64, w: u64, lab: u64, v: u64, num: u64, role: u64) {
     fuiscene.text_role(bx + bw + 12, y + 14, 98, num, 13, false, fuiscene.R_MUTED)
 }
 
+
+// Dedicated memory gets a used/total bar; a framebuffer or shared pool shows its single value in the grid only
+// (an always-full bar would read as "out of memory"). Utilization gets a bar only when it is measured.
+fn paint_gpu(cx: u64, cy: u64, cw: u64) {
+    if tmgpu.adapters() == 0 {
+        fuiscene.text_role(cx + 16, cy + 36, tkutil.sub(cw, 32), msg.get(tkutil.ptr((&tkbase.k_gpu_none[0]) as u64)), 14, false,
+            fuiscene.R_MUTED)
+        return
+    }
+    var row: u64 = cy + 10
+    if tmgpu.known(tmgpu.util_pm()) {
+        var un: [u8; 24] = [0 as u8; 24]
+        var ua: u64 = tmfmt.put_pm((&un[0]) as u64, 0, tmgpu.util_pm())
+        ua = tmfmt.put_str((&un[0]) as u64, ua, tkutil.ptr((&tkbase.u_pct[0]) as u64))
+        meter(cx + 14, row, tkutil.sub(cw, 28), msg.get(tkutil.ptr((&k_s_util[0]) as u64)), tmgpu.util_pm(), (&un[0]) as u64, fuiscene.R_ACCENT)
+        row = row + 24
+    }
+    if tkgpu.mem_shown() == tmgpumodel.SHOW_RATIO && tmgpu.vram_total() > 0 {
+        var gn: [u8; 48] = [0 as u8; 48]
+        let _gb: u64 = tkgpu.put_mem((&gn[0]) as u64)
+        meter(cx + 14, row, tkutil.sub(cw, 28), tkgpu.mem_label(), tmgpu.vram_used() * 1000 / tmgpu.vram_total(), (&gn[0]) as u64, fuiscene.R_ACCENT)
+        row = row + 24
+    }
+    let note: u64 = tkgpu.note()
+    if note != 0 {
+        fuiscene.text_role(cx + 16, row + 4, tkutil.sub(cw, 32), note, 14, false, fuiscene.R_MUTED)
+    }
+}
+
 fn cores_draw(cx: u64, cy: u64, cw: u64, ch: u64) {
     fuiscene.cv_round(cx, cy, cw, ch, fuiscene.rtok(8), fuiscene.R_FIELD)
     fuiscene.cv_ring(cx, cy, cw, ch, fuiscene.rtok(8), fuiscene.R_BORDER)
@@ -292,17 +311,7 @@ fn cores_draw(cx: u64, cy: u64, cw: u64, ch: u64) {
         meter(cx + 14, cy + 10, tkutil.sub(cw, 28), msg.get(tkutil.ptr((&k_s_used[0]) as u64)), tkbase.disk_pm,
             (&nb[0]) as u64, fuiscene.R_WARN)
     } else if tkbase.perf_sel == 4 {
-        if tmgpu.adapters() != 0 && tmgpu.known(tmgpu.vram_used()) && tmgpu.known(tmgpu.vram_total()) && tmgpu.vram_total() > 0 {
-            var gn: [u8; 48] = [0 as u8; 48]
-            var gb: u64 = tmfmt.put_bytes((&gn[0]) as u64, 0, tmgpu.vram_used())
-            gb = tmfmt.put_str((&gn[0]) as u64, gb, tkutil.ptr((&tkbase.u_slash[0]) as u64))
-            gb = tmfmt.put_bytes((&gn[0]) as u64, gb, tmgpu.vram_total())
-            meter(cx + 14, cy + 10, tkutil.sub(cw, 28), msg.get(tkutil.ptr((&k_s_vram[0]) as u64)),
-                tmgpu.vram_used() * 1000 / tmgpu.vram_total(), (&gn[0]) as u64, fuiscene.R_ACCENT)
-        } else if tmgpu.adapters() == 0 {
-            fuiscene.text_role(cx + 16, cy + 36, tkutil.sub(cw, 32), msg.get(tkutil.ptr((&tkbase.k_gpu_none[0]) as u64)), 14, false,
-                fuiscene.R_MUTED)
-        }
+        paint_gpu(cx, cy, cw)
     } else {
         if tkbase.net_ok != 0 {
             var nb: [u8; 24] = [0 as u8; 24]

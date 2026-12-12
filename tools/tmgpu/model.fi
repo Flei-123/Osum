@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host oracle: what the task manager GPU page may claim (kernel/user/tmgpumodel.fi) and the RC6 busy math
+// behind the Intel utilization figure (lib/gpu/intel/rc6util.fi).
+import std.io
+import tmgpumodel
+import gpu.intel.rc6util
+
+const NA: u64 = 0xFFFFFFFFFFFFFFFF
+const FB_BYTES: u64 = 16580608
+const KIND_PARAVIRT: u64 = 1
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn test_framebuffer() {
+    let mem: u64 = tmgpumodel.mem_kind_of(tmgpumodel.KIND_FB, tmgpumodel.MEM_FRAMEBUFFER)
+    chk("fb: memory kind is framebuffer", mem == tmgpumodel.MEM_FRAMEBUFFER)
+    chk("fb: used = total shows one value, never a ratio bar", tmgpumodel.mem_shown(mem, FB_BYTES, FB_BYTES) == tmgpumodel.SHOW_VALUE)
+    chk("fb: unknown size shows nothing", tmgpumodel.mem_shown(mem, NA, NA) == tmgpumodel.SHOW_NONE)
+}
+
+fn test_intel_fake() {
+    let mem: u64 = tmgpumodel.mem_kind_of(tmgpumodel.KIND_HARDWARE, tmgpumodel.MEM_SHARED)
+    chk("intel: memory kind is shared", mem == tmgpumodel.MEM_SHARED)
+    chk("intel: shared pool shows one value, never a full bar", tmgpumodel.mem_shown(mem, FB_BYTES, FB_BYTES) == tmgpumodel.SHOW_VALUE)
+}
+
+fn test_dedicated_and_old_kernel() {
+    let mem: u64 = tmgpumodel.mem_kind_of(KIND_PARAVIRT, tmgpumodel.MEM_DEDICATED)
+    chk("dedicated memory keeps its ratio bar", tmgpumodel.mem_shown(mem, 1000, 4000) == tmgpumodel.SHOW_RATIO)
+    chk("dedicated without a total is a plain value", tmgpumodel.mem_shown(mem, 1000, NA) == tmgpumodel.SHOW_VALUE)
+    chk("dedicated with total 0 is a plain value", tmgpumodel.mem_shown(mem, 1000, 0) == tmgpumodel.SHOW_VALUE)
+    chk("an explicit memory kind wins over the derived one", tmgpumodel.mem_kind_of(KIND_PARAVIRT, tmgpumodel.MEM_FRAMEBUFFER) == tmgpumodel.MEM_FRAMEBUFFER)
+    chk("old kernel, kind fb: derived framebuffer", tmgpumodel.mem_kind_of(tmgpumodel.KIND_FB, NA) == tmgpumodel.MEM_FRAMEBUFFER)
+    chk("old kernel, kind hardware: derived shared", tmgpumodel.mem_kind_of(tmgpumodel.KIND_HARDWARE, NA) == tmgpumodel.MEM_SHARED)
+    chk("old kernel, paravirtual: derived dedicated", tmgpumodel.mem_kind_of(KIND_PARAVIRT, NA) == tmgpumodel.MEM_DEDICATED)
+}
+
+fn test_frame_rate() {
+    chk("60 frames in 1000 ms = 60.0 fps", tmgpumodel.rate_x10(160, 100, 1000) == 600)
+    chk("5 frames in 2000 ms = 2.5 fps", tmgpumodel.rate_x10(105, 100, 2000) == 25)
+    chk("no window = unknown", tmgpumodel.rate_x10(100, 100, 0) == NA)
+    chk("counter reset = unknown", tmgpumodel.rate_x10(5, 100, 1000) == NA)
+    chk("missing first read = unknown", tmgpumodel.rate_x10(100, NA, 1000) == NA)
+}
+
+fn test_rc6_busy() {
+    let ns_per_ms: u64 = 1000000
+    chk("always in RC6: 0 busy", rc6util.busy_pm(1000 * ns_per_ms / rc6util.TICK_NS, 1000 * ns_per_ms) == 0)
+    chk("never in RC6: 100 % busy", rc6util.busy_pm(0, 1000 * ns_per_ms) == 1000)
+    chk("half the window in RC6: 50.0 % busy", rc6util.busy_pm(500 * ns_per_ms / rc6util.TICK_NS, 1000 * ns_per_ms) == 500)
+    chk("more sleep than wall time clamps to 0", rc6util.busy_pm(999999999, 1000 * ns_per_ms) == 0)
+    chk("no window gives 0", rc6util.busy_pm(10, 0) == 0)
+    chk("counter delta without wrap", rc6util.counter_delta(150, 100) == 50)
+    chk("counter delta across the 32-bit wrap", rc6util.counter_delta(10, 0xFFFFFFF0) == 26)
+}
+
+fn main() -> i32 {
+    test_framebuffer()
+    test_intel_fake()
+    test_dedicated_and_old_kernel()
+    test_frame_rate()
+    test_rc6_busy()
+    return 0
+}
