@@ -18,3 +18,5 @@ while IFS= read -r match; do
 done <<<"$MATCHES"
 python3 -I tools/drvstore/mkpkg.py build "$OUT" --name "$NAME" --module "$DRV_OMOD" --requires "$SHIM_OMOD" \
 	--tier compat --rank 5 --rights pci-cfg,mmio,irq,dma,fw "${match_args[@]}" "${fw_args[@]}"
+# Fail the build here instead of on the device: signature, manifest lint and member files must check out.
+[ "$(python3 -I tools/drvstore/mkpkg.py check "$OUT/$NAME")" = OK ] || { echo "wifipack: package $NAME failed mkpkg check" >&2; exit 1; }

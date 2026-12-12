@@ -515,5 +515,6 @@ hasnot "$D/rm1.klar" "EXCEPTION" "mouse slot: no kernel exception"
 has "$D/rm2.klar" "load mousedemo ok bound=1" "counter-proof mouse slot: built-in ps2m kernel loads the package too"
 hasnot "$D/rm2.klar" "slot attach 0 ok" "counter-proof mouse slot: built-in ps2m kernel does not re-init the controller"
 hasnot "$D/rm2.klar" "mousedemo: init" "counter-proof mouse slot: module init op not called on a built-in ps2m kernel"
+. tools/drvstore/atomic.part.sh
 echo "DRVSTORE: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

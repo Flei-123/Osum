@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import ulib
+import libc.text
+import libc.io
+import libc.errno
+import drvpkg
+
+export {
+    install_dir, clear_dir,
+    INSTALL_OK, INSTALL_BAD_PACKAGE, INSTALL_BAD_NAME, INSTALL_COPY_FAILED, INSTALL_VERIFY_FAILED, INSTALL_SWAP_FAILED
+}
+
+const INSTALL_OK: u64 = 0
+const INSTALL_BAD_PACKAGE: u64 = 1
+const INSTALL_BAD_NAME: u64 = 2
+const INSTALL_COPY_FAILED: u64 = 3
+const INSTALL_VERIFY_FAILED: u64 = 4
+const INSTALL_SWAP_FAILED: u64 = 5
+const NAME_BUF: u64 = 40
+const MAX_PKG_FILES: u64 = 16
+const COMPARE_CHUNK: u64 = 512
+
+static mut ENTRY: [u8; 512] = [0 as u8; 512]
+static mut FILE: [u8; 192] = [0 as u8; 192]
+static mut CHUNK_A: [u8; 512] = [0 as u8; 512]
+static mut CHUNK_B: [u8; 512] = [0 as u8; 512]
+static mut TMP_NAME: [u8; 48] = [0 as u8; 48]
+
+// Removes the regular files of a package directory (dot entries are kept).
+fn clear_dir(dir: u64) {
+    let fd: u64 = io.dir_open(dir)
+    if errno.failed(fd) {
+        return
+    }
+    var count: u64 = 0
+    let n: u64 = io.dir_read(fd, (&ENTRY[0 as usize]) as u64, 512)
+    var at: u64 = 0
+    while n != 0 && !ulib.bad(n) && at < n && count < MAX_PKG_FILES {
+        let rec: u64 = (&ENTRY[0 as usize]) as u64 + at
+        let name: u64 = io.dir_name(rec)
+        if drvpkg.byte_at(name) != 46 {
+            drvpkg.join((&FILE[0 as usize]) as u64, dir, name)
+            ulib.sys(ulib.SYS_UNLINK, (&FILE[0 as usize]) as u64, 0, 0)
+        }
+        count = count + 1
+        at = at + io.dir_reclen(rec)
+    }
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+}
+
+fn discard_dir(dir: u64) {
+    clear_dir(dir)
+    ulib.sys(ulib.SYS_RMDIR, dir, 0, 0)
+}
+
+// dst = root/<prefix><name>; the kernel scan skips dot names, so staging and backup dirs never count as packages.
+fn dot_dir(dst: u64, root: u64, prefix: u64, name: u64) {
+    ulib.strcpy((&TMP_NAME[0 as usize]) as u64, prefix)
+    ulib.strcat((&TMP_NAME[0 as usize]) as u64, name)
+    drvpkg.join(dst, root, (&TMP_NAME[0 as usize]) as u64)
+}
+
+fn same_file(a: u64, b: u64) -> bool {
+    let fa: u64 = ulib.sys(ulib.SYS_OPEN, a, 0, 0)
+    let fb: u64 = ulib.sys(ulib.SYS_OPEN, b, 0, 0)
+    var same: bool = !ulib.bad(fa) && !ulib.bad(fb)
+    var going: bool = same
+    while going {
+        let na: u64 = ulib.sys(ulib.SYS_READ, fa, (&CHUNK_A[0 as usize]) as u64, COMPARE_CHUNK)
+        let nb: u64 = ulib.sys(ulib.SYS_READ, fb, (&CHUNK_B[0 as usize]) as u64, COMPARE_CHUNK)
+        if ulib.bad(na) || ulib.bad(nb) || na != nb {
+            same = false
+        }
+        var k: u64 = 0
+        while same && k < na {
+            if CHUNK_A[k as usize] != CHUNK_B[k as usize] {
+                same = false
+            }
+            k = k + 1
+        }
+        going = same && na != 0
+    }
+    ulib.sys(ulib.SYS_CLOSE, fa, 0, 0)
+    ulib.sys(ulib.SYS_CLOSE, fb, 0, 0)
+    return same
+}
+
+// Copies one member and reads it back: a short or corrupt write must fail the install, not the next boot.
+fn copy_checked(src_dir: u64, dst_dir: u64, file: u64) -> bool {
+    var from: [u8; 192] = [0 as u8; 192]
+    var to: [u8; 192] = [0 as u8; 192]
+    if !drvpkg.copy_member(src_dir, dst_dir, file) {
+        return false
+    }
+    drvpkg.join((&from[0 as usize]) as u64, src_dir, file)
+    drvpkg.join((&to[0 as usize]) as u64, dst_dir, file)
+    return same_file((&from[0 as usize]) as u64, (&to[0 as usize]) as u64)
+}
+
+fn stage_members(src: u64, stage: u64) -> bool {
+    var k_module: [u8; 7] = "module\0"
+    var k_requires: [u8; 9] = "requires\0"
+    var f_inf: [u8; 11] = "driver.inf\0"
+    var f_sig: [u8; 15] = "driver.inf.sig\0"
+    var mod_name: [u8; 40] = [0 as u8; 40]
+    var req_name: [u8; 40] = [0 as u8; 40]
+    drvpkg.field_nth((&k_module[0 as usize]) as u64, 0, (&mod_name[0 as usize]) as u64, NAME_BUF)
+    if !copy_checked(src, stage, (&mod_name[0 as usize]) as u64) {
+        return false
+    }
+    if drvpkg.field_nth((&k_requires[0 as usize]) as u64, 0, (&req_name[0 as usize]) as u64, NAME_BUF) {
+        if !drvpkg.valid_file((&req_name[0 as usize]) as u64)
+            || !copy_checked(src, stage, (&req_name[0 as usize]) as u64) {
+            return false
+        }
+    }
+    if !copy_checked(src, stage, (&f_sig[0 as usize]) as u64) {
+        return false
+    }
+    return copy_checked(src, stage, (&f_inf[0 as usize]) as u64)
+}
+
+// Asks the kernel to run its boot-time package checks (scan rules incl. manifest parser) on the
+// staged dir. Without a control node (store off) there is nothing to ask and the user-side checks stand.
+fn kernel_accepts(name: u64) -> bool {
+    var path: [u8; 12] = "/dev/drvctl\0"
+    var verb: [u8; 8] = "verify \0"
+    var w_ok: [u8; 4] = " ok\0"
+    var cmd: [u8; 40] = [0 as u8; 40]
+    var reply: [u8; 96] = [0 as u8; 96]
+    ulib.strcpy((&cmd[0 as usize]) as u64, (&verb[0 as usize]) as u64)
+    ulib.strcat((&cmd[0 as usize]) as u64, name)
+    let len: u64 = text.length((&cmd[0 as usize]) as u64)
+    cmd[len as usize] = 10 as u8
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, ulib.O_RDWR, 0)
+    if ulib.bad(fd) {
+        return true
+    }
+    let w: u64 = ulib.sys(ulib.SYS_WRITE, fd, (&cmd[0 as usize]) as u64, len + 1)
+    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    let rd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, ulib.O_RDWR, 0)
+    if ulib.bad(w) || ulib.bad(rd) {
+        return false
+    }
+    let got: u64 = ulib.sys(ulib.SYS_READ, rd, (&reply[0 as usize]) as u64, 90)
+    ulib.sys(ulib.SYS_CLOSE, rd, 0, 0)
+    if ulib.bad(got) || got == 0 {
+        return false
+    }
+    reply[got as usize] = 0 as u8
+    let verdict_at: u64 = text.length((&verb[0 as usize]) as u64) + text.length(name)
+    var k: u64 = 0
+    while k < 3 {
+        if reply[(verdict_at + k) as usize] != w_ok[k as usize] {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+// The staged copy must pass the signature and file checks and the kernel's own verdict.
+fn stage_valid(stage: u64, name: u64) -> bool {
+    return drvpkg.verify_dir(stage) == drvpkg.V_OK && drvpkg.usable(stage) && kernel_accepts(name)
+}
+
+// Replaces <root>/<name> by the staged dir and keeps the old one as .prev-<name>.
+// Order matters: a failure after the first rename puts the old package back.
+fn swap_in(root: u64, name: u64, stage: u64) -> bool {
+    var p_prev: [u8; 96] = [0 as u8; 96]
+    var p_live: [u8; 96] = [0 as u8; 96]
+    var pre_prev: [u8; 7] = ".prev-\0"
+    drvpkg.join((&p_live[0 as usize]) as u64, root, name)
+    dot_dir((&p_prev[0 as usize]) as u64, root, (&pre_prev[0 as usize]) as u64, name)
+    let had: bool = ulib.is_dir((&p_live[0 as usize]) as u64)
+    if had {
+        discard_dir((&p_prev[0 as usize]) as u64)
+        if ulib.bad(ulib.sys(ulib.SYS_RENAME, (&p_live[0 as usize]) as u64, (&p_prev[0 as usize]) as u64, 0)) {
+            return false
+        }
+    }
+    if ulib.bad(ulib.sys(ulib.SYS_RENAME, stage, (&p_live[0 as usize]) as u64, 0)) {
+        if had {
+            ulib.sys(ulib.SYS_RENAME, (&p_prev[0 as usize]) as u64, (&p_live[0 as usize]) as u64, 0)
+        }
+        return false
+    }
+    return true
+}
+
+// Installs the package in `src` below `root` without ever touching the installed copy until the
+// new one is complete and verified (signature, manifest and files exactly as the kernel checks them at boot).
+fn install_dir(src: u64, root: u64) -> u64 {
+    var k_name: [u8; 5] = "name\0"
+    var k_module: [u8; 7] = "module\0"
+    var pre_new: [u8; 6] = ".new-\0"
+    var pkg_name: [u8; 40] = [0 as u8; 40]
+    var mod_name: [u8; 40] = [0 as u8; 40]
+    var stage: [u8; 96] = [0 as u8; 96]
+    if drvpkg.verify_dir(src) != drvpkg.V_OK {
+        return INSTALL_BAD_PACKAGE
+    }
+    drvpkg.field_nth((&k_name[0 as usize]) as u64, 0, (&pkg_name[0 as usize]) as u64, NAME_BUF)
+    drvpkg.field_nth((&k_module[0 as usize]) as u64, 0, (&mod_name[0 as usize]) as u64, NAME_BUF)
+    if !drvpkg.valid_name((&pkg_name[0 as usize]) as u64) || !drvpkg.valid_file((&mod_name[0 as usize]) as u64) {
+        return INSTALL_BAD_NAME
+    }
+    if !drvpkg.usable(src) {
+        return INSTALL_BAD_PACKAGE
+    }
+    dot_dir((&stage[0 as usize]) as u64, root, (&pre_new[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_MKDIR, root, 0, 0)
+    discard_dir((&stage[0 as usize]) as u64)
+    ulib.sys(ulib.SYS_MKDIR, (&stage[0 as usize]) as u64, 0, 0)
+    if !stage_members(src, (&stage[0 as usize]) as u64) {
+        discard_dir((&stage[0 as usize]) as u64)
+        return INSTALL_COPY_FAILED
+    }
+    if !stage_valid((&stage[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64) {
+        discard_dir((&stage[0 as usize]) as u64)
+        return INSTALL_VERIFY_FAILED
+    }
+    if !swap_in(root, (&pkg_name[0 as usize]) as u64, (&stage[0 as usize]) as u64) {
+        discard_dir((&stage[0 as usize]) as u64)
+        return INSTALL_SWAP_FAILED
+    }
+    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
+    return INSTALL_OK
+}

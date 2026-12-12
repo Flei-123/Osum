@@ -7,6 +7,7 @@ PCI/ACPI device discovery and the driver registry.
 - `pciassign.fi` gives Intel Tiger Lake LPSS functions (I2C, UART) a BAR0 when firmware left it at 0 (Surface Laptop Go); runs first in the device stage so `i2chid` and `sam` see the address.
 - `drvreg.fi`, `drvdev.fi`, `drvclass.fi` builtin driver rows and `/proc/drivers`; `claim_pci` adds a row at run time (`sam-uart`).
 - `drvstore.fi`, `drvlate.fi`, `drvinf.fi`, `drvfw.fi`, `drvhw.fi`, `drvinput.fi` driver store, package binding, hardware KSYMs, and rights-checked input/poll hooks.
+- `drvreason.fi` names the package status codes shown in `/proc/drivers`.
 - Gates: `drvstore`, `tiers`, `classes`, `devmgr`, `sam`.
 
 `/proc/drivers` shows ` binding=<pkg> ms=<n>` on the `store=` line while a package bind is running; klog source `drvstore` records `bind begin`/`bind end`. A failed store bind adds ` rc=<n>` to its `/proc/drivers` line (X_* in `drvstore.fi`, else the module load/init code) and an L_ERROR klog line `bind failed pci id/rc:` (vendor<<16|device, rc); a refused firmware request logs `drvfw` `firmware request failed code:` (FW_* in `drvfw.fi`). Both survive in the persisted klog. PCI devices that want MMIO are forced to D0 before the module runs.
@@ -14,3 +15,5 @@ PCI/ACPI device discovery and the driver registry.
 - `pcipm.fi`: boot-time PCIe power management (ASPM L1 + LTR per root/downstream port link, D3hot for allow-listed unclaimed
   Intel devices). Called from `init/stage_bus.fi` after the driver report, shown in `/proc/pcie` (`aspm=`, `d3hot=`),
   opt-out boot word `noaspm`. Gate: `tools/pcipm/run.sh`.
+
+Package install and fallback: `drvctl install` (`kernel/user/drvinstall.fi`) stages the package in `/lib/drivers/.new-<name>`, byte-compares every copied file, asks the kernel to run its boot-time checks on the staged dir (`verify <name>` on `/dev/drvctl`, `drvstore.verify_staged`), then swaps it in and keeps the replaced one as `.prev-<name>`. Dot directories are never scanned as packages. If an installed package fails the scan at boot and `.prev-<name>` is valid, `drvstore` binds the previous one (klog/serial `falling back to previous package <name>`; `/proc/drivers` line `pkg <name> fallback-to-previous <code> <reason>`). Refused packages with no fallback show `pkg <dir> rejected <code> <reason>`. Tested by `tools/drvstore/atomic.part.sh` (part of the `drvstore` gate).

@@ -7,6 +7,7 @@ import tools
 import libc.io
 import libc.errno
 import drvpkg
+import drvinstall
 import drvmatch
 import drvopk
 
@@ -271,21 +272,17 @@ fn copy_into(src_dir: u64, dst_dir: u64, file: u64) -> bool {
 
 fn cmd_install(src: u64) -> u64 {
     var e_sig: [u8; 38] = "drvctl: signature check failed for \0\0\0"
-    var e_name: [u8; 27] = "drvctl: bad package name: \0"
-    var e_file: [u8; 26] = "drvctl: bad module name: \0"
-    var e_copy: [u8; 24] = "drvctl: cannot copy \0\0\0\0"
     var e_dir: [u8; 30] = "drvctl: install needs a dir\0\0\0"
     var e_tier: [u8; 38] = "drvctl: compat tier refused by policy\0"
+    var e_name: [u8; 35] = "drvctl: bad package name or module\0"
+    var e_bad: [u8; 41] = "drvctl: package is not valid, refused: \0\0"
+    var e_copy: [u8; 39] = "drvctl: copy failed, nothing changed: \0"
+    var e_verify: [u8; 48] = "drvctl: staged copy failed verification, kept: \0"
+    var e_swap: [u8; 43] = "drvctl: could not switch packages, kept: \0\0"
     var s_done: [u8; 11] = "installed \0"
     var s_boot: [u8; 23] = " (active after reboot)\0"
     var k_name: [u8; 5] = "name\0"
-    var k_module: [u8; 7] = "module\0"
-    var k_requires: [u8; 9] = "requires\0"
-    var f_inf: [u8; 11] = "driver.inf\0"
-    var f_sig: [u8; 15] = "driver.inf.sig\0"
     var root: [u8; 13] = "/lib/drivers\0"
-    var mod_name: [u8; 40] = [0 as u8; 40]
-    var req_name: [u8; 40] = [0 as u8; 40]
     var pkg_name: [u8; 40] = [0 as u8; 40]
     if drvopk.is_opk(src) {
         return drvopk.install(src)
@@ -300,29 +297,21 @@ fn cmd_install(src: u64) -> u64 {
         return fail((&e_tier[0 as usize]) as u64, 0)
     }
     drvpkg.field_nth((&k_name[0 as usize]) as u64, 0, (&pkg_name[0 as usize]) as u64, 40)
-    drvpkg.field_nth((&k_module[0 as usize]) as u64, 0, (&mod_name[0 as usize]) as u64, 40)
-    if !drvpkg.valid_name((&pkg_name[0 as usize]) as u64) {
-        return fail((&e_name[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64)
+    let rc: u64 = drvinstall.install_dir(src, (&root[0 as usize]) as u64)
+    if rc == drvinstall.INSTALL_BAD_NAME {
+        return fail((&e_name[0 as usize]) as u64, 0)
     }
-    if !drvpkg.valid_file((&mod_name[0 as usize]) as u64) {
-        return fail((&e_file[0 as usize]) as u64, (&mod_name[0 as usize]) as u64)
+    if rc == drvinstall.INSTALL_BAD_PACKAGE {
+        return fail((&e_bad[0 as usize]) as u64, src)
     }
-    var dst_dir: [u8; 96] = [0 as u8; 96]
-    drvpkg.join((&dst_dir[0 as usize]) as u64, (&root[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64)
-    ulib.sys(ulib.SYS_MKDIR, (&root[0 as usize]) as u64, 0, 0)
-    ulib.sys(ulib.SYS_MKDIR, (&dst_dir[0 as usize]) as u64, 0, 0)
-    if !copy_into(src, (&dst_dir[0 as usize]) as u64, (&mod_name[0 as usize]) as u64) {
-        return fail((&e_copy[0 as usize]) as u64, (&mod_name[0 as usize]) as u64)
+    if rc == drvinstall.INSTALL_COPY_FAILED {
+        return fail((&e_copy[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64)
     }
-    if drvpkg.field_nth((&k_requires[0 as usize]) as u64, 0, (&req_name[0 as usize]) as u64, 40) {
-        if !drvpkg.valid_file((&req_name[0 as usize]) as u64)
-            || !copy_into(src, (&dst_dir[0 as usize]) as u64, (&req_name[0 as usize]) as u64) {
-            return fail((&e_copy[0 as usize]) as u64, (&req_name[0 as usize]) as u64)
-        }
+    if rc == drvinstall.INSTALL_VERIFY_FAILED {
+        return fail((&e_verify[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64)
     }
-    if !copy_into(src, (&dst_dir[0 as usize]) as u64, (&f_sig[0 as usize]) as u64)
-        || !copy_into(src, (&dst_dir[0 as usize]) as u64, (&f_inf[0 as usize]) as u64) {
-        return fail((&e_copy[0 as usize]) as u64, (&dst_dir[0 as usize]) as u64)
+    if rc != drvinstall.INSTALL_OK {
+        return fail((&e_swap[0 as usize]) as u64, (&pkg_name[0 as usize]) as u64)
     }
     tools.ob_str((&s_done[0 as usize]) as u64)
     tools.ob_str((&pkg_name[0 as usize]) as u64)
@@ -330,27 +319,6 @@ fn cmd_install(src: u64) -> u64 {
     tools.ob_nl()
     tools.ob_flush()
     return 0
-}
-
-fn remove_files(dir: u64) {
-    let fd: u64 = io.dir_open(dir)
-    if errno.failed(fd) {
-        return
-    }
-    var count: u64 = 0
-    let n: u64 = io.dir_read(fd, (&ENTRY[0 as usize]) as u64, 512)
-    var at: u64 = 0
-    while n != 0 && !ulib.bad(n) && at < n && count < 16 {
-        let rec: u64 = (&ENTRY[0 as usize]) as u64 + at
-        let name: u64 = io.dir_name(rec)
-        if drvpkg.byte_at(name) != 46 {
-            drvpkg.join((&FILE[0 as usize]) as u64, dir, name)
-            ulib.sys(ulib.SYS_UNLINK, (&FILE[0 as usize]) as u64, 0, 0)
-        }
-        count = count + 1
-        at = at + io.dir_reclen(rec)
-    }
-    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
 }
 
 fn cmd_remove(name: u64) -> u64 {
@@ -364,7 +332,7 @@ fn cmd_remove(name: u64) -> u64 {
     if !ulib.is_dir(dir) {
         return fail((&e_none[0 as usize]) as u64, name)
     }
-    remove_files(dir)
+    drvinstall.clear_dir(dir)
     ulib.sys(ulib.SYS_RMDIR, dir, 0, 0)
     tools.ob_str((&s_done[0 as usize]) as u64)
     tools.ob_str(name)

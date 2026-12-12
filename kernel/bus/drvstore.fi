@@ -30,7 +30,7 @@ import klog
 import sched.time
 
 export {
-    bind_busy_pkg, bind_busy_ms, init, bind_compat, compat_pending, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_loaded,
+    bind_busy_pkg, bind_busy_ms, init, bind_compat, compat_pending, enabled, pkg_total, pkg_valid, pkg_name, pkg_dir, pkg_status, pkg_fellback, pkg_reason, verify_staged, pkg_loaded,
     pkg_bound, pkg_banned, pkg_version, pkg_rank, pkg_nmatch, pkg_kind, pkg_a, pkg_b,
     pkg_rec, pkg_origin, pkg_app, bind_total, bind_pkg, bind_id, bind_result, bind_code,
     find_bind, unload_test, unload_pkg, load_pkg, last_loaded, last_refs, UL_OK, UL_NONE, UL_IDLE, UL_BUSY, UL_LOADED, UL_NODEV, best_pci, best_usb, best_acpi, bound_count, failed_count,
@@ -52,7 +52,9 @@ const M_LOADRC: u64 = 5
 const M_ORIGIN: u64 = 6
 const M_UNSIGNED: u64 = 7
 const M_REQK: u64 = 8
-const M_FIELDS: u64 = 9
+const M_FELLBACK: u64 = 9
+const M_REASON: u64 = 10
+const M_FIELDS: u64 = 11
 
 const ST_OK: u64 = 0
 const ST_BANNED: u64 = 30
@@ -89,8 +91,13 @@ const B_FIELDS: u64 = 5
 
 const NO_LOAD: u64 = 99
 
-static mut records: [u8; 10624] = [0 as u8; 10624]
-static mut meta: [u64; 144] = [0 as u64; 144]
+// Directory the installer keeps the replaced package in (dot names are skipped by dir_scan).
+const PREV_PREFIX_LEN: u64 = 6
+const PREV_NAME_CAP: u64 = 24
+
+// One spare record after MAXPKG: scratch space for verify_staged.
+static mut records: [u8; 11288] = [0 as u8; 11288]
+static mut meta: [u64; 176] = [0 as u64; 176]
 static mut testmode: u64 = 0
 static mut compat_ok: u64 = 0
 static mut last_unsigned: u64 = 0
@@ -105,6 +112,7 @@ static mut inf_buf: [u8; 1600] = [0 as u8; 1600]
 static mut sig_buf: [u8; 72] = [0 as u8; 72]
 static mut deny_buf: [u8; 1032] = [0 as u8; 1032]
 static mut path_buf: [u8; 112] = [0 as u8; 112]
+static mut prev_buf: [u8; 24] = [0 as u8; 24]
 const ENT_BYTES: u64 = 264
 static mut ent_buf: [u8; 264] = [0 as u8; 264]
 static mut n_bound: u64 = 0
@@ -164,6 +172,15 @@ fn mset(i: u64, f: u64, v: u64) {
 
 fn pkg_valid(i: u64) -> bool {
     return i < npkg && mf(i, M_VALID) == 1
+}
+
+fn pkg_fellback(i: u64) -> bool {
+    return mf(i, M_FELLBACK) == 1
+}
+
+// Why the installed package was refused when the previous one is bound instead.
+fn pkg_reason(i: u64) -> u64 {
+    return mf(i, M_REASON)
 }
 
 fn pkg_status(i: u64) -> u64 {
@@ -387,6 +404,103 @@ fn name_taken(name: u64, upto: u64) -> bool {
     return false
 }
 
+// Returns ST_OK or the reason a package in `dir` is unusable; `name` is the name the manifest must carry.
+fn verify_pkg(state: u64, origin: u64, i: u64, dir: u64, name: u64) -> u64 {
+    let size: u64 = load_pkg_files(state, origin, dir)
+    if size == X_NOFILE || size == X_SIG || size == drvinf.E_TOOBIG {
+        return size
+    }
+    let rec: u64 = rec_at(i)
+    let e: u64 = drvinf.parse((&inf_buf[0]) as u64, size, name, rec)
+    if e != drvinf.E_OK {
+        return e
+    }
+    if drvinf.rec_abi(rec) != ksym.ABI {
+        return X_ABI
+    }
+    if drvinf.rec_tier(rec) == drvinf.T_COMPAT && compat_ok == 0 {
+        return X_TIER
+    }
+    if !check_module_file(state, origin, rec, dir) {
+        return X_NOMODULE
+    }
+    if !check_provider_file(state, origin, rec, dir) {
+        return X_NOREQ
+    }
+    return ST_OK
+}
+
+// Runs the boot-time checks on /lib/drivers/.new-<name> (the installer's staging dir).
+// Returns ST_OK or the X_*/E_* reason; touches no package record.
+fn verify_staged(state: u64, name: u64) -> u64 {
+    var prefix: [u8; 6] = ".new-\0"
+    let n: u64 = text_len(name)
+    if n + 5 >= PREV_NAME_CAP {
+        return X_NOFILE
+    }
+    var k: u64 = 0
+    while k < 5 {
+        prev_buf[k as usize] = prefix[k as usize]
+        k = k + 1
+    }
+    k = 0
+    while k <= n {
+        prev_buf[(5 + k) as usize] = kstate.get8(name + k) as u8
+        k = k + 1
+    }
+    return verify_pkg(state, 0, MAXPKG, (&prev_buf[0]) as u64, name)
+}
+
+fn prev_dir_name(name: u64) -> bool {
+    var prefix: [u8; 7] = ".prev-\0"
+    let n: u64 = text_len(name)
+    if n + PREV_PREFIX_LEN >= PREV_NAME_CAP {
+        return false
+    }
+    var k: u64 = 0
+    while k < PREV_PREFIX_LEN {
+        prev_buf[k as usize] = prefix[k as usize]
+        k = k + 1
+    }
+    k = 0
+    while k <= n {
+        prev_buf[(PREV_PREFIX_LEN + k) as usize] = kstate.get8(name + k) as u8
+        k = k + 1
+    }
+    return true
+}
+
+fn text_len(p: u64) -> u64 {
+    var n: u64 = 0
+    while kstate.get8(p + n) != 0 {
+        n = n + 1
+    }
+    return n
+}
+
+// An interrupted or bad install must not cost the device its driver: the installer keeps the
+// previous package in .prev-<name>; bind that one when the installed package fails verification.
+fn try_previous(state: u64, origin: u64, i: u64, name: u64, reason: u64) -> u64 {
+    var s_pre: [u8; 11] = "drvstore: \0"
+    var s_fb: [u8; 34] = "falling back to previous package \0"
+    if origin != 0 || !prev_dir_name(name) {
+        return reason
+    }
+    let prev: u64 = (&prev_buf[0]) as u64
+    if verify_pkg(state, 0, i, prev, name) != ST_OK {
+        return reason
+    }
+    copy_dir(i, prev)
+    mset(i, M_FELLBACK, 1)
+    mset(i, M_REASON, reason)
+    serial.puts((&s_pre[0]) as u64)
+    serial.puts((&s_fb[0]) as u64)
+    serial.puts(name)
+    serial.nl()
+    klog.say(state, klog.L_WARN, (&klog_src[0]) as u64, (&s_fb[0]) as u64)
+    return ST_OK
+}
+
 fn scan_one(state: u64, origin: u64, name: u64) {
     if npkg >= MAXPKG {
         return
@@ -401,39 +515,21 @@ fn scan_one(state: u64, origin: u64, name: u64) {
     mset(i, M_LOADRC, 0)
     mset(i, M_REQK, NO_LOAD)
     mset(i, M_ORIGIN, origin)
+    mset(i, M_FELLBACK, 0)
+    mset(i, M_REASON, 0)
     if name_taken(name, i) {
         mset(i, M_STATUS, X_DUP)
         return
     }
-    let size: u64 = load_pkg_files(state, origin, name)
-    if size == X_NOFILE || size == X_SIG || size == drvinf.E_TOOBIG {
-        mset(i, M_STATUS, size)
-        return
+    var st: u64 = verify_pkg(state, origin, i, name, name)
+    if st != ST_OK {
+        st = try_previous(state, origin, i, name, st)
     }
-    let rec: u64 = rec_at(i)
-    let e: u64 = drvinf.parse((&inf_buf[0]) as u64, size, name, rec)
-    if e != drvinf.E_OK {
-        mset(i, M_STATUS, e)
-        return
-    }
-    if drvinf.rec_abi(rec) != ksym.ABI {
-        mset(i, M_STATUS, X_ABI)
-        return
-    }
-    if drvinf.rec_tier(rec) == drvinf.T_COMPAT && compat_ok == 0 {
-        mset(i, M_STATUS, X_TIER)
-        return
-    }
-    if !check_module_file(state, origin, rec, name) {
-        mset(i, M_STATUS, X_NOMODULE)
-        return
-    }
-    if !check_provider_file(state, origin, rec, name) {
-        mset(i, M_STATUS, X_NOREQ)
+    mset(i, M_STATUS, st)
+    if st != ST_OK {
         return
     }
     mset(i, M_VALID, 1)
-    mset(i, M_STATUS, ST_OK)
     mset(i, M_UNSIGNED, last_unsigned)
 }
 
@@ -1032,6 +1128,7 @@ fn report(state: u64) {
     var s_bad: [u8; 10] = "rejected \0"
     var s_ban: [u8; 8] = " banned\0"
     var s_unsigned: [u8; 11] = " unsigned\0\0"
+    var s_fb: [u8; 11] = " fallback\0\0"
     var s_app: [u8; 6] = " app=\0"
     var s_sum: [u8; 17] = "drvstore: bound=\0"
     var s_fl: [u8; 9] = " failed=\0"
@@ -1066,6 +1163,9 @@ fn report(state: u64) {
             }
             if mf(p, M_UNSIGNED) == 1 {
                 serial.puts((&s_unsigned[0]) as u64)
+            }
+            if mf(p, M_FELLBACK) == 1 {
+                serial.puts((&s_fb[0]) as u64)
             }
         } else {
             serial.puts((&s_bad[0]) as u64)
