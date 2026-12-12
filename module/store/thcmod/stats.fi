@@ -8,8 +8,8 @@ profile kernel
 import thcmod.say
 
 export {
-    note_rx, note_bad, bad_count, note_input, note_unparsed, note_tx, note_flags, note_descriptor, tick,
-    STATS_FIRST_POLLS
+    note_rx, note_bad, bad_count, note_input, note_unparsed, note_tx, note_flags, note_descriptor, note_meta,
+    note_heatmap, tick, STATS_FIRST_POLLS
 }
 
 // Poll calls are 8 ms apart: about 10 s until the first line, 30 s between lines.
@@ -20,8 +20,14 @@ const MAX_IDS: u64 = 8
 const IDS_PER_LINE: u64 = 4
 const TX_LOG_LIMIT: u64 = 4
 const FLAGS_LOG_LIMIT: u64 = 4
-const UNPARSED_LOG_LIMIT: u64 = 4
-const UNPARSED_HEAD_WORDS: u64 = 3
+// Per report id: a touch report that yields neither pen samples nor a heatmap is logged twice, 48 bytes each.
+const UNPARSED_PER_ID: u64 = 2
+const UNPARSED_HEAD_WORDS: u64 = 6
+const WORDS_PER_LINE: u64 = 3
+// The metadata feature report is logged once (header + geometry + transform floats fit in 120 bytes).
+const META_DUMP_BYTES: u64 = 120
+const HEATMAP_LOG_FIRST: u64 = 3
+const HEATMAP_LOG_EVERY: u64 = 512
 // The descriptor is logged in 24-byte lines (a klog line holds about 100 characters) up to this size,
 // so a wrong scan can be fixed from the log alone.
 const DESC_DUMP_BYTES: u64 = 1024
@@ -44,6 +50,9 @@ static mut tx_ok: u64 = 0
 static mut tx_fail: u64 = 0
 static mut tx_last_rc: u64 = 0
 static mut unparsed: u64 = 0
+static mut id_unparsed: [u64; 8] = [0; 8]
+static mut meta_logged: bool = false
+static mut heatmap_events: u64 = 0
 static mut flag_events: u64 = 0
 static mut seen: u64 = 0
 static mut printed: u64 = 0
@@ -114,17 +123,98 @@ fn note_input(id: u64, size: u64, head: u64) {
 fn note_unparsed(id: u64, size: u64, data: u64) {
     var s_u: [u8; 23] = "intelthc: unparsed id=\0"
     var s_s: [u8; 7] = " size=\0"
+    var s_m: [u8; 20] = "intelthc: unparsed+\0"
     unparsed = unparsed + 1
-    if unparsed > UNPARSED_LOG_LIMIT {
+    var slot: u64 = 0
+    while slot < id_used && id_val[slot as usize] != id {
+        slot = slot + 1
+    }
+    if slot >= id_used {
         return
     }
-    say.kv((&s_u[0]) as u64, id)
-    say.kv((&s_s[0]) as u64, size)
+    id_unparsed[slot as usize] = id_unparsed[slot as usize] + 1
+    if id_unparsed[slot as usize] > UNPARSED_PER_ID {
+        return
+    }
     var words: u64 = size / WORD_BYTES
     if words > UNPARSED_HEAD_WORDS {
         words = UNPARSED_HEAD_WORDS
     }
-    say_words(data, 0, words)
+    var first: u64 = words
+    if first > WORDS_PER_LINE {
+        first = WORDS_PER_LINE
+    }
+    say.kv((&s_u[0]) as u64, id)
+    say.kv((&s_s[0]) as u64, size)
+    say_words(data, 0, first)
+    say.end()
+    if words > first {
+        say.kv((&s_m[0]) as u64, first * WORD_BYTES)
+        say_words(data, first * WORD_BYTES, words - first)
+        say.end()
+    }
+}
+
+// The first metadata feature report: parse result, then the raw bytes (geometry and axis transform).
+fn note_meta(ok: bool, inv_x: bool, inv_y: bool, data: u64, size: u64) {
+    var s_m: [u8; 19] = "intelthc: meta ok=\0"
+    var s_x: [u8; 7] = " invx=\0"
+    var s_y: [u8; 7] = " invy=\0"
+    var s_s: [u8; 7] = " size=\0"
+    var s_o: [u8; 16] = "intelthc: meta+\0"
+    if meta_logged {
+        return
+    }
+    meta_logged = true
+    var okv: u64 = 0
+    if ok {
+        okv = 1
+    }
+    var xv: u64 = 0
+    if inv_x {
+        xv = 1
+    }
+    var yv: u64 = 0
+    if inv_y {
+        yv = 1
+    }
+    say.kv((&s_m[0]) as u64, okv)
+    say.kv((&s_x[0]) as u64, xv)
+    say.kv((&s_y[0]) as u64, yv)
+    say.kv((&s_s[0]) as u64, size)
+    say.end()
+    var at: u64 = 0
+    while at < size && at < META_DUMP_BYTES {
+        say.kv((&s_o[0]) as u64, at)
+        var words: u64 = (size - at) / WORD_BYTES
+        if words > WORDS_PER_LINE {
+            words = WORDS_PER_LINE
+        }
+        say_words(data, at, words)
+        say.end()
+        at = at + WORDS_PER_LINE * WORD_BYTES
+    }
+}
+
+// A decoded heatmap: grid size and value range, contacts found in it, finger records sent so far.
+// The first few and then every HEATMAP_LOG_EVERY-th are logged.
+fn note_heatmap(rows: u64, cols: u64, z_min: u64, z_max: u64, contacts: u64, sent: u64) {
+    var s_h: [u8; 24] = "intelthc: heatmap rows=\0"
+    var s_c: [u8; 7] = " cols=\0"
+    var s_z: [u8; 4] = " z=\0"
+    var s_d: [u8; 3] = "..\0"
+    var s_n: [u8; 11] = " contacts=\0"
+    var s_t: [u8; 7] = " sent=\0"
+    heatmap_events = heatmap_events + 1
+    if heatmap_events > HEATMAP_LOG_FIRST && heatmap_events % HEATMAP_LOG_EVERY != 0 {
+        return
+    }
+    say.kv((&s_h[0]) as u64, rows)
+    say.kv((&s_c[0]) as u64, cols)
+    say.kv((&s_z[0]) as u64, z_min)
+    say.kv((&s_d[0]) as u64, z_max)
+    say.kv((&s_n[0]) as u64, contacts)
+    say.kv((&s_t[0]) as u64, sent)
     say.end()
 }
 
