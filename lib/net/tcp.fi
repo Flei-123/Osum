@@ -54,7 +54,7 @@ export {
     ST_RX, ST_TX, ST_REXMIT, ST_CSUM, ST_UNACCEPTABLE, ST_OOO, ST_RST_TX,
     ST_BAD_ACK, ST_FAST_REXMIT, ST_PROBE, ST_DELACK, ST_DUPACK,
     ST_PAWS, ST_SACK_RX, ST_SACK_TX, ST_REXMIT_SACK, ST_MTU_DOWN, ST_TW_REUSE,
-    ST_KEEPALIVE, ST_KA_DEAD, tcp_set_keepalive, tcp_keepalive_get,
+    ST_KEEPALIVE, ST_KA_DEAD, ST_OOO_FULL, tcp_set_keepalive, tcp_keepalive_get,
 }
 
 // ===================================================================
@@ -139,7 +139,8 @@ const ST_MTU_DOWN: u32 = 16
 const ST_TW_REUSE: u32 = 17
 const ST_KEEPALIVE: u32 = 18
 const ST_KA_DEAD: u32 = 19
-const ST_COUNT: usize = 20
+const ST_OOO_FULL: u32 = 20
+const ST_COUNT: usize = 21
 
 // ===================================================================
 // 2. the state of one connection
@@ -266,7 +267,7 @@ struct Tcp {
     rst_ack: [u32; 4],
     rst_flags: [u8; 4],
 
-    stat: [u64; 20],
+    stat: [u64; 21],
 
     // Every state any connection of this stack has ever ENTERED, one
     // bit per state. A claim that a state machine has eleven states is
@@ -1305,7 +1306,20 @@ fn take_data(t: *mut Tcp, c: *mut Tcb, seq: u32, data: *mut u8, dlen: usize) {
         (*c).ack_now = 1
         if (*c).dup_due < 16 { (*c).dup_due = (*c).dup_due +% 1 }
     }
-    if !ooo_add(c, s, s +% n as u32) { return }
+    // In-order data must never depend on a free hole slot: with all
+    // OOO_MAX slots taken by islands further right, a segment at
+    // `rcv_nxt` that touches none of them used to be dropped, every
+    // retransmission of it too, and the stream stalled until the peer's
+    // backed-off RTO happened to fill a neighbouring hole (r1646).
+    if s == (*c).rcv_nxt {
+        (*c).rcv_nxt = s +% n as u32
+        ooo_flush(c)
+        return
+    }
+    if !ooo_add(c, s, s +% n as u32) {
+        bump(t, ST_OOO_FULL)
+        return
+    }
     ooo_flush(c)
 }
 

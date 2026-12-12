@@ -525,6 +525,29 @@ has "$TMPD/srv2.log" "echoed 65536" "the python server on the host received ever
 wire_down
 
 # =====================================================================
+echo "== 9b. tc netem: every frame delayed by a random 0-40 ms =="
+# =====================================================================
+# A wireless link reorders in bursts. With every frame delayed by a
+# random 0-40 ms, a full window arrives as more islands than the stack
+# has hole slots (OOO_MAX); the segment at `rcv_nxt` then touches none
+# of them.
+# It must still be taken -- before r1646 it was dropped and every copy
+# of it as well, until a backed-off retransmission filled a neighbour.
+wire_up
+ip netns exec "$NS" tc qdisc add dev "$V1" root netem delay 20ms 20ms >/dev/null 2>&1
+bridge_up
+qemu_bg "$TMPD/k0.mb" "$BASE $NETARGS nsvc=1 nport=7 nbytes=1048576" "$TMPD/reorder.txt"
+await_line "$TMPD/reorder.txt" "nic: listening=7" 25
+ip netns exec "$NS" timeout 90 nc -q 1 "$OSUM_IP" 7 < "$TMPD/mib.bin" >/dev/null 2>&1
+qemu_wait
+bridge_down
+R="$TMPD/reorder.txt"
+num "through heavy reordering: octets that arrived, all of them in order" "$(val "$R" octets)" eq 1048576
+num "segments that arrived out of order" "$(val "$R" ooo)" ge 100
+ok "throughput through reordering: $(val "$R" kib_per_s) KiB/s, islands refused (all hole slots taken): $(val "$R" ooo_full)"
+wire_down
+
+# =====================================================================
 echo "== 10. counter-check: the vector masked, and the pin instead =="
 # =====================================================================
 wire_up
