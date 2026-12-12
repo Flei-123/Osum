@@ -93,6 +93,17 @@ void ieee80211_unregister_hw(struct ieee80211_hw *hw)
 		registered_hw = NULL;
 }
 
+void lkpi80211_set_bssid(struct ieee80211_hw *hw, const u8 *bssid)
+{
+	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
+
+	memcpy(w->bssid, bssid, ETH_ALEN);
+	lkpi_diag_set_target(w->bssid);
+	w->vif.vif.bss_conf.bssid = w->bssid;
+	memcpy(w->sta.sta.addr, bssid, ETH_ALEN);
+	memcpy(w->sta.sta.deflink.addr, bssid, ETH_ALEN);
+}
+
 void lkpi80211_set_upcalls(struct ieee80211_hw *hw, const struct lkpi80211_upcalls *upcalls, void *ctx)
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);

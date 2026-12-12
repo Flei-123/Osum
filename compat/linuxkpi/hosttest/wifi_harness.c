@@ -44,6 +44,15 @@ struct fake {
 	u32 edca_acs;
 	u32 peer_rates;
 	u32 peer_nss;
+	/* What the driver sees when the station enters ASSOC (after the AP's frames were noted). */
+	u32 assoc_rates;
+	u32 assoc_nss;
+	u32 assoc_ht;
+	u32 assoc_vht;
+	u32 assoc_bw;
+	u32 assoc_smps;
+	u8 assoc_mask0;
+	u8 assoc_mask2;
 	u32 legacy_bss_calls;
 	u32 mc_prepared;
 	u32 mc_configured;
@@ -261,6 +270,16 @@ static int f_sta_state(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struc
 		fake.peer_rates = sta->deflink.supp_rates[NL80211_BAND_2GHZ];
 		fake.peer_nss = sta->deflink.rx_nss;
 	}
+	if (old_state == IEEE80211_STA_AUTH && new_state == IEEE80211_STA_ASSOC) {
+		fake.assoc_rates = sta->deflink.supp_rates[NL80211_BAND_5GHZ];
+		fake.assoc_nss = sta->deflink.rx_nss;
+		fake.assoc_ht = sta->deflink.ht_cap.ht_supported;
+		fake.assoc_vht = sta->deflink.vht_cap.vht_supported;
+		fake.assoc_bw = sta->deflink.bandwidth;
+		fake.assoc_smps = sta->deflink.smps_mode;
+		fake.assoc_mask0 = sta->deflink.ht_cap.mcs.rx_mask[0];
+		fake.assoc_mask2 = sta->deflink.ht_cap.mcs.rx_mask[2];
+	}
 	record(MACPLAN_OP_STA_STATE, new_state);
 	fake.sta_state = new_state;
 	return op_fails(MACPLAN_OP_STA_STATE);
@@ -420,6 +439,14 @@ static struct ieee80211_supported_band scan_band_2ghz = {
 static struct ieee80211_supported_band scan_band_5ghz = {
 	.band = NL80211_BAND_5GHZ, .channels = scan_ch_5ghz, .n_channels = ARRAY_SIZE(scan_ch_5ghz),
 	.bitrates = g_rates + 4, .n_bitrates = ARRAY_SIZE(g_rates) - 4,
+};
+
+/* 5 GHz band of a radio with HT (two streams) and VHT, for the AP capability checks. */
+static struct ieee80211_supported_band ap_band_5ghz = {
+	.band = NL80211_BAND_5GHZ, .channels = scan_ch_5ghz, .n_channels = ARRAY_SIZE(scan_ch_5ghz),
+	.bitrates = g_rates + 4, .n_bitrates = ARRAY_SIZE(g_rates) - 4,
+	.ht_cap = { .ht_supported = true, .mcs = { .rx_mask = { 0xff, 0xff } } },
+	.vht_cap = { .vht_supported = true },
 };
 
 static void up_rx(void *ctx, struct sk_buff *skb)
@@ -1068,6 +1095,147 @@ static void tx_sequence(void)
 	ieee80211_free_hw(hw);
 }
 
+#define AP_FC_BEACON 0x80
+#define AP_FC_ASSOC_RESP 0x10
+#define AP_HEADER_BYTES 24
+#define AP_BSSID_OFFSET 16
+#define AP_BEACON_FIXED_BYTES 12
+#define AP_ASSOC_FIXED_BYTES 6
+#define AP_HT_IE_BYTES 26
+#define AP_VHT_IE_BYTES 12
+#define AP_HT_CAP_SM_PS_DISABLED 0x016e
+#define AP_HT_CAP_SM_PS_STATIC 0x0162
+#define AP_VHT_MAP_TWO_STREAMS 0xfffa
+#define AP_ALL_RATES 0xff
+#define AP_LEGACY_RATES 0x15
+#define AP_BSSID_BYTE 0x11
+#define AP_ASSOC_STEPS 2
+#define AP_LEAVE_STEPS 3
+
+static const u8 ap_rates_ie[] = { 0x8c, 0x12, 0x98, 0x24, 0xb0, 0x48, 0x60, 0x6c };
+
+static u8 *put_ie(u8 *at, u8 id, const u8 *data, u8 len)
+{
+	at[0] = id;
+	at[1] = len;
+	memcpy(at + 2, data, len);
+	return at + 2 + len;
+}
+
+/* A frame of the AP `bssid`: management header, the fixed fields of its type, then rates and optionally HT / VHT. */
+static size_t build_ap_frame(u8 *buf, u8 fc0, u8 bssid_byte, u16 ht_cap_info, bool vht)
+{
+	u8 ht_ie[AP_HT_IE_BYTES] = { 0 };
+	u8 vht_ie[AP_VHT_IE_BYTES] = { 0 };
+	u8 *at = buf;
+	u32 fixed = fc0 == AP_FC_ASSOC_RESP ? AP_ASSOC_FIXED_BYTES : AP_BEACON_FIXED_BYTES;
+
+	zero(buf, AP_HEADER_BYTES + fixed);
+	buf[0] = fc0;
+	memset(buf + AP_BSSID_OFFSET, bssid_byte, ETH_ALEN);
+	at += AP_HEADER_BYTES + fixed;
+	at = put_ie(at, WLAN_EID_SUPP_RATES, ap_rates_ie, sizeof(ap_rates_ie));
+	if (ht_cap_info) {
+		ht_ie[0] = ht_cap_info & 0xff;
+		ht_ie[1] = ht_cap_info >> 8;
+		ht_ie[2] = 0x17;
+		ht_ie[3] = ht_ie[4] = ht_ie[5] = ht_ie[6] = 0xff;
+		at = put_ie(at, WLAN_EID_HT_CAPABILITY, ht_ie, sizeof(ht_ie));
+	}
+	if (vht) {
+		vht_ie[4] = AP_VHT_MAP_TWO_STREAMS & 0xff;
+		vht_ie[5] = AP_VHT_MAP_TWO_STREAMS >> 8;
+		at = put_ie(at, WLAN_EID_VHT_CAPABILITY, vht_ie, sizeof(vht_ie));
+	}
+	return at - buf;
+}
+
+static struct ieee80211_hw *ap_hw(void)
+{
+	struct ieee80211_hw *hw;
+
+	zero(&fake, sizeof(fake));
+	hw = ieee80211_alloc_hw(64, &fake_ops);
+	hw->sta_data_size = 32;
+	hw->txq_data_size = 32;
+	hw->chanctx_data_size = 32;
+	hw->wiphy->bands[NL80211_BAND_5GHZ] = &ap_band_5ghz;
+	ieee80211_register_hw(hw);
+	lkpi80211_set_upcalls(hw, &upcalls, NULL);
+	return hw;
+}
+
+static void ap_join(struct ieee80211_hw *hw, u8 bssid_byte, const u8 *frame, size_t len)
+{
+	u64 to_none[5] = { MACPLAN_OP_START, MACPLAN_OP_ADD_INTERFACE, MACPLAN_OP_ADD_CHANCTX,
+			   MACPLAN_OP_ASSIGN_VIF_CHANCTX, MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT) };
+	u64 to_assoc[AP_ASSOC_STEPS] = { MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+					 MACPLAN_OP_STA_STATE | (IEEE80211_STA_ASSOC << MACPLAN_ARG_SHIFT) };
+	u8 bssid[ETH_ALEN];
+	struct lkpi80211_state st;
+
+	memset(bssid, bssid_byte, ETH_ALEN);
+	lkpi80211_set_bssid(hw, bssid);
+	lkpi80211_state_get(hw, &st);
+	if (!st.started)
+		check(lkpi80211_apply(hw, to_none, 5) == 0, "ap caps: joined to NONE");
+	else
+		check(lkpi80211_apply(hw, to_none + 4, 1) == 0, "ap caps: station added again");
+	if (frame)
+		lkpi80211_note_ap_frame(hw, frame, len);
+	check(lkpi80211_apply(hw, to_assoc, AP_ASSOC_STEPS) == 0, "ap caps: station reached ASSOC");
+}
+
+static void ap_leave(struct ieee80211_hw *hw)
+{
+	u64 down[AP_LEAVE_STEPS] = { MACPLAN_OP_STA_STATE | (IEEE80211_STA_AUTH << MACPLAN_ARG_SHIFT),
+				     MACPLAN_OP_STA_STATE | (IEEE80211_STA_NONE << MACPLAN_ARG_SHIFT),
+				     MACPLAN_OP_STA_STATE | (IEEE80211_STA_NOTEXIST << MACPLAN_ARG_SHIFT) };
+
+	check(lkpi80211_apply(hw, down, AP_LEAVE_STEPS) == 0, "ap caps: station removed");
+}
+
+static void ap_caps_paths(void)
+{
+	u8 frame[128];
+	struct ieee80211_hw *hw;
+	size_t len;
+
+	hw = ap_hw();
+	len = build_ap_frame(frame, AP_FC_BEACON, AP_BSSID_BYTE, AP_HT_CAP_SM_PS_DISABLED, true);
+	ap_join(hw, AP_BSSID_BYTE, frame, len);
+	check(fake.assoc_ht && fake.assoc_vht, "ap caps: HT and VHT of the beacon reach the driver");
+	check(fake.assoc_rates == AP_ALL_RATES, "ap caps: all rates of the AP the radio has, not only the mandatory ones");
+	check(fake.assoc_nss == 2, "ap caps: two spatial streams");
+	check(fake.assoc_bw == IEEE80211_STA_RX_BW_20, "ap caps: bandwidth stays at the 20 MHz channel context");
+	check(fake.assoc_smps == IEEE80211_SMPS_OFF, "ap caps: SM power save disabled");
+	check(fake.assoc_mask0 == 0xff && fake.assoc_mask2 == 0, "ap caps: MCS mask limited to what the radio can send");
+
+	/* Leaving and joining an AP the stack heard nothing from: nothing of the previous AP may stay. */
+	ap_leave(hw);
+	ap_join(hw, AP_BSSID_BYTE + 1, NULL, 0);
+	check(!fake.assoc_ht && !fake.assoc_vht, "ap caps: no HT/VHT of a previous AP");
+	check(fake.assoc_rates == AP_LEGACY_RATES && fake.assoc_nss == 1, "ap caps: without frames the peer is legacy");
+	ieee80211_unregister_hw(hw);
+	ieee80211_free_hw(hw);
+
+	hw = ap_hw();
+	len = build_ap_frame(frame, AP_FC_BEACON, AP_BSSID_BYTE + 2, AP_HT_CAP_SM_PS_DISABLED, true);
+	ap_join(hw, AP_BSSID_BYTE, frame, len);
+	check(!fake.assoc_ht && !fake.assoc_vht && fake.assoc_rates == AP_LEGACY_RATES, "ap caps: frames of another BSSID are ignored");
+	ieee80211_unregister_hw(hw);
+	ieee80211_free_hw(hw);
+
+	hw = ap_hw();
+	len = build_ap_frame(frame, AP_FC_ASSOC_RESP, AP_BSSID_BYTE, AP_HT_CAP_SM_PS_STATIC, false);
+	ap_join(hw, AP_BSSID_BYTE, frame, len);
+	check(fake.assoc_ht && !fake.assoc_vht, "ap caps: an association response without VHT gives an HT peer");
+	check(fake.assoc_nss == 2, "ap caps: an HT peer without VHT has the streams of its MCS mask, not 8");
+	check(fake.assoc_smps == IEEE80211_SMPS_STATIC, "ap caps: static SM power save is passed on");
+	ieee80211_unregister_hw(hw);
+	ieee80211_free_hw(hw);
+}
+
 int main_entry(void)
 {
 	struct ieee80211_hw *hw = ieee80211_alloc_hw(64, &fake_ops);
@@ -1097,6 +1265,7 @@ int main_entry(void)
 	ieee80211_free_hw(hw);
 	mgmt_txq_routing();
 	tx_sequence();
+	ap_caps_paths();
 
 	zero(&fake, sizeof(fake));
 	rx_seen = tx_acked = tx_dropped = scan_done_seen = 0;

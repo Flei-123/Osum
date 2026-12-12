@@ -35,6 +35,10 @@ int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count);
  * while no channel context is assigned. */
 void lkpi_wifi_set_scan_prepare_hook(void (*hook)(struct ieee80211_hw *hw, struct ieee80211_scan_request *req));
 int lkpi80211_tx(struct ieee80211_hw *hw, struct sk_buff *skb);
+/* The AP being joined. Frames it sends (beacon, probe response, association response) are recorded through
+ * lkpi80211_note_ap_frame and handed to the driver as the station's HT/VHT capabilities when it enters ASSOC. */
+void lkpi80211_set_bssid(struct ieee80211_hw *hw, const u8 *bssid);
+void lkpi80211_note_ap_frame(struct ieee80211_hw *hw, const u8 *frame, size_t len);
 int lkpi80211_restart_service(struct ieee80211_hw *hw);
 void lkpi80211_state_get(const struct ieee80211_hw *hw, struct lkpi80211_state *out);
 int lkpi_wifi_glue_attach(struct ieee80211_hw *hw, void (*poll)(struct ieee80211_hw *hw));

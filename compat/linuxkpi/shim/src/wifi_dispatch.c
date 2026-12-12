@@ -287,6 +287,8 @@ static void init_ap_sta(struct lkpi_wifi_hw *w)
 	struct ieee80211_link_sta *link = &w->sta.sta.deflink;
 
 	memset(link->supp_rates, 0, sizeof(link->supp_rates));
+	memset(&link->ht_cap, 0, sizeof(link->ht_cap));
+	memset(&link->vht_cap, 0, sizeof(link->vht_cap));
 	link->smps_mode = IEEE80211_SMPS_OFF;
 	link->rx_nss = AP_STA_RX_NSS;
 	link->supp_rates[w->join_band] = mandatory_rates(w->wiphy->bands[w->join_band]);
@@ -311,6 +313,8 @@ static int op_sta_state(struct lkpi_wifi_hw *w, u64 arg)
 		reset_sta_state(w);
 		init_ap_sta(w);
 	}
+	if (old == IEEE80211_STA_AUTH && arg == IEEE80211_STA_ASSOC)
+		lkpi_apcaps_apply(w);
 	rc = w->ops->sta_state(&w->hw, &w->vif.vif, &w->sta.sta, old, arg);
 	_printk("lkpi: sta_state %u->%u rc %d\n", (unsigned int)old, (unsigned int)arg, rc);
 	if (!rc) {

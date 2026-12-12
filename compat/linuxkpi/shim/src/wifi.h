@@ -26,6 +26,20 @@ union lkpi_wifi_key {
 	u8 raw[sizeof(struct ieee80211_key_conf) + LKPI_KEY_DATA_MAX];
 };
 
+/* The most recent beacon / probe response / association response of the AP being joined (wifi_apcaps.c). */
+#define LKPI_AP_RATES_MAX 32
+
+struct lkpi_ap_caps {
+	u8 bssid[ETH_ALEN];
+	u8 rates[LKPI_AP_RATES_MAX];
+	u8 n_rates;
+	bool valid;
+	bool has_ht;
+	bool has_vht;
+	struct ieee80211_ht_cap ht;
+	struct ieee80211_vht_cap vht;
+};
+
 struct lkpi_key_stage {
 	u8 key[LKPI_KEY_DATA_MAX];
 	u8 len;
@@ -70,6 +84,7 @@ struct lkpi_wifi_hw {
 	u8 txq_cursor[IEEE80211_NUM_ACS];
 	/* Next sequence-control value for frames that are not QoS data (see lkpi_tx_assign_seq). */
 	u16 tx_seq;
+	struct lkpi_ap_caps ap_caps;
 	union lkpi_wifi_key pairwise;
 	union lkpi_wifi_key group;
 	struct lkpi_key_stage staged_pairwise;
@@ -141,6 +156,7 @@ void lkpi_wifi_restart_request(struct lkpi_wifi_hw *w);
 bool lkpi_wifi_plan_stale_swallows(struct lkpi_wifi_hw *w, u32 op);
 bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_tx_assign_seq(struct lkpi_wifi_hw *w, struct sk_buff *skb);
+void lkpi_apcaps_apply(struct lkpi_wifi_hw *w);
 void lkpi_timers_run(unsigned long now);
 void lkpi_work_run(void);
 void lkpi_work_hold(void);

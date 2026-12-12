@@ -146,8 +146,10 @@ static long long glue_rx_take(u64 dst, u64 room)
 		return 0;
 	}
 	len = lkpi80211_rx_copy(skb, (void *)dst, (size_t)room, &decrypted);
-	if (len > 0)
+	if (len > 0) {
 		lkpi_diag_note_rx_frame((const u8 *)dst, (size_t)len, IEEE80211_SKB_RXCB(skb));
+		lkpi80211_note_ap_frame(glue->hw, (const u8 *)dst, (size_t)len);
+	}
 	kfree_skb(skb);
 	if (len < 0) {
 		glue->rx_dropped++;
@@ -190,16 +192,9 @@ static long long glue_op(u64 op, u64 arg)
 
 static long long glue_bssid_set(u64 addr)
 {
-	struct lkpi_wifi_hw *w;
-
 	if (!glue)
 		return -1;
-	w = lkpi_wifi_of(glue->hw);
-	memcpy(w->bssid, (const void *)addr, ETH_ALEN);
-	lkpi_diag_set_target(w->bssid);
-	w->vif.vif.bss_conf.bssid = w->bssid;
-	memcpy(w->sta.sta.addr, (const void *)addr, ETH_ALEN);
-	memcpy(w->sta.sta.deflink.addr, (const void *)addr, ETH_ALEN);
+	lkpi80211_set_bssid(glue->hw, (const u8 *)addr);
 	return 0;
 }
 

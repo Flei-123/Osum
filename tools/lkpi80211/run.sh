@@ -161,6 +161,24 @@ wmutant beaconlate wifi_dispatch.c "	w->vif.vif.bss_conf.beacon_int = DEFAULT_BE
 wmutant chanorder wifi_dispatch.c "if (!w->state.assigned || w->state.sta_state != IEEE80211_STA_NOTEXIST)" "if (!w->state.assigned)"
 wmutant norates wifi_dispatch.c "rates |= BIT(i);" "rates |= 0;"
 wmutant nonss wifi_dispatch.c "link->rx_nss = AP_STA_RX_NSS;" "link->rx_nss = 0;"
+wmutant nocaps wifi_dispatch.c "	if (old == IEEE80211_STA_AUTH && arg == IEEE80211_STA_ASSOC)
+		lkpi_apcaps_apply(w);" "	(void)old;"
+wmutant stalecaps wifi_dispatch.c "	memset(&link->ht_cap, 0, sizeof(link->ht_cap));
+	memset(&link->vht_cap, 0, sizeof(link->vht_cap));
+" ""
+wmutant anybssid wifi_apcaps.c "	    !same_addr(mgmt->bssid, w->bssid))" "	    0)"
+wmutant norxmask wifi_apcaps.c "ht->mcs.rx_mask[i] &= own->mcs.rx_mask[i];" "(void)own;"
+wmutant widebw wifi_apcaps.c "link->bandwidth = IEEE80211_STA_RX_BW_20;" "link->bandwidth = IEEE80211_STA_RX_BW_80;"
+wmutant mandatoryonly wifi_apcaps.c "	if (rates)
+		link->supp_rates[w->join_band] = rates;" "	(void)rates;"
+wmutant vhtzero wifi_apcaps.c "	if (!vht->vht_supported)
+		return 0;
+" ""
+wmutant apnss wifi_apcaps.c "	if (nss)
+		link->rx_nss = nss;" "	(void)nss;"
+wmutant smpsdrop wifi_apcaps.c "link->smps_mode = smps_of(ht->cap);" "link->smps_mode = smps_of(0xffff);"
+wmutant novht wifi_apcaps.c "	if (caps->has_vht && sband->vht_cap.vht_supported)
+		fill_vht(link, &caps->vht);" "	(void)fill_vht;"
 wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
 wmutant nofilter wifi_dispatch.c "if (!w->ops->configure_filter)" "if (1)"
 wmutant nomulticast wifi_dispatch.c "multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);" "multicast = 0;"

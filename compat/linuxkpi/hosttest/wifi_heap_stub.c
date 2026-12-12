@@ -109,3 +109,17 @@ void *memset(void *dst, int value, size_t count)
 		*to++ = (u8)value;
 	return dst;
 }
+
+int memcmp(const void *a, const void *b, size_t count)
+{
+	const u8 *left = a;
+	const u8 *right = b;
+
+	while (count--) {
+		if (*left != *right)
+			return *left - *right;
+		left++;
+		right++;
+	}
+	return 0;
+}

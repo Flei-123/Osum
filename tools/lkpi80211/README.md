@@ -8,6 +8,7 @@ Gates for the linuxkpi-802.11 shim (`compat/linuxkpi`, plan and status in `docs/
 | `qemu.sh` | none, run by hand | fake radio module through the shim in QEMU: scan, auth, WPA2, DHCP, ping; counter-proofs |
 | `unload.sh` | `lkpiunload` | `drvctl unload` of a Wi-Fi package with a live link must not crash, ten unload/load cycles must all rebind the radio (C-entry-point cells released); counter-proofs on kernels without either fix |
 | `iwl.sh`, `ax201.sh`, `w4.sh` | `lkpiiwl`, `lkpiax201`, `lkpi80211w4` | iwlwifi (AX201 / 8265) builds, pins and QEMU probes, tree probe |
+| `iwlswap.sh` | `lkpiiwlswap` | hot swap of the REAL iwlwifi package on the fake NIC with a live link: unload + load, then unload + remove + install + load; kernel alive, no "a command is already active", ping after every step |
 | `rtw89.sh`, `rtw89-qemu.sh` | `lkpirtw89`, `lkpirtw89q` | rtw89 (RTL8852BE, Lenovo): pins, allocation sizes, closure, package, QEMU load probe |
 
 Entry points: `tools/qa/gates.sh --only <gate> --run`. Support files: `host.fi`, `dump.fi`, `kcheck.fi`, `linkcmd.py`, `synccheck.py`, `hpab/` (host-side helpers of `run.sh`).
