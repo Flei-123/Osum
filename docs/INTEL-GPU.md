@@ -228,3 +228,11 @@ One-shot trial entry at the Surface (run 11.12.2026, results in section 16): `/b
 - Gates: `tools/intelgpu/run.sh` (`gen12.fi` policy promises, mutants `g12_proven`, `g12_armed`, `g12_safeboot`). The QEMU gate has no Intel GPU, so the kernel decision is covered by the pure function, not by a boot.
 - Task manager GPU page (`kernel/user/taskmgr/tkgpu.fi`, model `kernel/user/tmgpumodel.fi`, gate `tools/tmgpu/run.sh` + `tools/taskmgr2/gpucheck.py`): `/proc/gpu` gained `gpu0.mem_kind` (0 framebuffer, 1 dedicated, 2 shared) and `gpu0.name` is the family name (`Intel Iris Xe (TGL)`); the framebuffer keeps `name fb`, kind 0, and the page shows "Firmware framebuffer (no GPU acceleration)". A used/total bar only exists for dedicated memory; a framebuffer or shared pool shows one value. Utilization on a display-only Intel part: share of time outside RC6 (`gpu0.util_src 4`, `igstat.rc6_busy_pm`, counter 0x138108, 1.28 us per count), only when the RC6 enable latched (`rc6=1`); else `--` with an explanation line. Frames/s: delta of `gpu0.frames` over at least 1 s.
 
+
+## 18. HP boot trial on silicon (12.12.2026, build 8562 f0dff8e, words `safeauto intelgpu intelgpuedid intelgpuflip intelgpuback`)
+
+HP HD Graphics 620 (KBL, `8086:5916`), one-shot `Osum (GPU trial)` entry in `osboot.cfg` (recipe of section 16, ESP `/dev/sda1`).
+- Run: boot at 16:05 UTC, measured until uptime 3326 s and later (> 60 min). `/proc/safe` safe=0 fails=0 crumb=0, `/proc/gpu` kind 3, `flip_status=7`, `flip_rollback=0`, `fallback_reason=none`.
+- Counters grow: `flip_count` 5318 -> 6513 (uptime 2732 s -> 3330 s), `back_presented=6958`. Register cross-check `PIPE_FLIPCOUNT` (0x70044, `regdump 00:02.0 0 70044 1`) 0x1e0b -> 0x1e95, i.e. the hardware counts the flips too.
+- Not tested: hardware cursor (`intelgpuddb`), Gen9 blitter, touch.
+- Decision: `nativepolicy.PROVEN_DEVICES = [0x9a49, 0x5916]`; same safety net as section 17 (`safeauto` armed, never in a safe boot, `intelgpuoff` wins).
