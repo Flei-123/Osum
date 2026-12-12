@@ -59,6 +59,16 @@ fi
     echo 'cat /proc/wlan'
     echo 'echo ==END=='
 } > "$D/s-join.sh"
+{
+    echo 'echo ==START=='
+    for i in 1 2 3 4 5 6 7 8 9 10; do echo 'sleep 5'; done
+    echo 'ping -c 24 192.168.77.1'
+    echo 'echo ==PINGS=='
+    echo 'ping -c 3 192.168.77.1'
+    echo 'echo ==AFTER=='
+    echo 'cat /proc/wlan'
+    echo 'echo ==END=='
+} > "$D/s-rekey.sh"
 printf 'tiers=native+compat\n' > "$D/conf-both"
 printf 'ssid OrientFake\npsk orient-fake-pw1\n' > "$D/wlan-good.conf"
 printf 'ssid OrientFake\npsk wrong-passphrase\n' > "$D/wlan-bad.conf"
@@ -86,15 +96,20 @@ mkimg load "$PK_LOAD"
 mkimg joinok "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-good.conf"
 mkimg joinbad "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-bad.conf"
 mkimg joinnative "$PK_NATIVE" "$D/s-join.sh" "$D/wlan-good.conf"
+mkimg rekey "$PK_NATIVE" "$D/s-rekey.sh" "$D/wlan-good.conf"
 runvm native "fakewlan" "-nic user,model=e1000" &
 runvm compat "fakewlan iwlcompat" "-nic user,model=e1000" &
 runvm load "" "-nic none" &
 runvm joinok "fakewlan iwlcompat" "-nic user,model=e1000" &
 runvm joinbad "fakewlan iwlcompat" "-nic user,model=e1000" &
 runvm joinnative "fakewlan" "-nic user,model=e1000" &
+# The fake access point sends a group rekey after ten data frames (the real AX201 sees one every ~600 s): the new GTK goes
+# through set_key while traffic flows. Green on the old shim too: the bed answers commands at once, so it guards the rekey
+# path, it does not reproduce the nested-command warning (that one has host mutants in run.sh).
+runvm rekey "fakewlan iwlcompat fakerekey" "-nic user,model=e1000" &
 wait
 
-for v in native compat load joinok joinbad joinnative; do
+for v in native compat load joinok joinbad joinnative rekey; do
     has "$D/$v.klar" "==END==" "$v: script ran to the end"
     hasnot "$D/$v.klar" "EXCEPTION" "$v: no kernel exception"
 done
@@ -122,6 +137,11 @@ has "$D/joinok.klar" "fakeap: m4 ok" "join: four-way handshake completes with th
 hasnot "$D/joinok.klar" "wifi op 7 failed" "join: channel context accepted"
 hasre "$D/joinok.klar" '3 transmitted, [1-3] received' "join: WPA2 handshake, DHCP and ping through the real driver"
 hasre "$D/joinok.klar" 'link losses=0' "join: link stays up"
+has "$D/rekey.klar" "fakeap: rekey m1" "rekey: the access point started the group handshake"
+has "$D/rekey.klar" "fakeap: rekey ok" "rekey: message 2 sent through the real driver passes the access point's MIC check"
+hasre "$D/rekey.klar" ' rekey=1 rekeybad=0' "rekey: /proc/wlan counts one accepted rekey"
+hasnot "$D/rekey.klar" "a command is already active" "rekey: the driver never sent a command while another was active"
+hasre "$D/rekey.klar" '3 transmitted, [1-3] received' "rekey: ping still works after the new group key"
 has "$D/joinbad.klar" "3 transmitted, 0 received" "join: wrong passphrase gives no ping replies"
 hasnot "$D/joinnative.klar" "fakeap: auth" "control: without iwlcompat the real driver is absent, so no auth frame reaches the fake access point"
 hasnot "$D/joinnative.klar" "lkpi:" "control: without iwlcompat the compat module never ran"
