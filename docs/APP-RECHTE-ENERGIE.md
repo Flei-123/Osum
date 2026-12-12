@@ -15,10 +15,10 @@ Goal: apps like on Android/HyperOS. Per app: own rights, own energy mode, an "Ap
 | Battery share per app | **done.** powermon splits the *measured* `_BST` rate by CPU ticks into 16 program rows (honest: "measured total, proportionally attributed"). | `kernel/pwr/pmon.fi`, `docs/POWERMON.md` |
 | Limits | **partial.** Containers (`ctr`): memory frames, CPU share 1..100, process count, net view, own root dir. 8 containers max (r410, r746). | `kernel/sched/ctr.fi`, `kernel/user/ctr.fi` |
 | Bus rights | **done.** Broker decides by client (= origin label): `settings.<area>.write`, event rights, grants with seconds/permanent, audit. | `kernel/user/orientbus.fi`, `docs/ACTION-BUS.md` |
-| Microphone | capture path + indicator + global mute exist; **no per-app right** (r625, r641): any process may read. | `kernel/drv/snd/mic.fi`, `SYS_OSUM_AUDREAD` (1855) |
+| Microphone | **done** (stage 1): per-app right at `AUDREAD`, default deny (see section 9). Capture path, indicator and global mute exist. | `kernel/drv/snd/mic.fi`, `SYS_OSUM_AUDREAD` (1855) |
 | Camera | UVC protocol lib only, no driver (r7, r809) -> right can be modelled, not tested. | `lib/uvc` |
 | Location / contacts / phone | no subsystem exists. A right without a service behind it is a lie -> model the bit, ship it when the service exists. | - |
-| File access | no per-app isolation: an app sees the whole tree. Containers have a root, but apps do not run in one. | S-010 (r47) |
+| File access | **done as opt-in** (section 8): `sandbox=files` confines an app to `/data/<name>`; `osdk build` now sets it by default (section 9). | S-010 (r47) |
 | Task table | 32 slots (MAX_TASKS, r344). Container table 8. Program rows in powermon 16. All three limit an "all apps" page. | `kernel/lib/kstate.fi` |
 | Pause/freeze of one process | **not verified in this inventory**; signals exist, a stop/continue state for a whole app is unproven. Must be checked in stage 5. | `kernel/sched` |
 | Standby | S3 works in QEMU (K-004b/c). Per-app standby is not S3; do not mix. | `docs/STANDBY-MEHRKERN.md` |
@@ -132,3 +132,51 @@ Rough total after stage 1: 4-6 weeks of focused work, of which stages 3 and 5 ar
 - **Chokepoints** (`kernel/ipc/appfs.fi`): every path that goes through `perm.walk` is read-checked (open, stat, exec lookups, chdir, readlink ...); `perm.walk_w` adds the write rule for unlink, rmdir, mkdir, rename (both names), utimensat; `open_named` checks write intent (O_WRONLY/O_RDWR/O_CREAT/O_TRUNC). Paths are already absolute and `..`-folded (`uio.resolve`), so the prefix test is sound.
 - **Gates:** `bash tools/apprights-host/run.sh` (host checks plus mutations incl. 11 for the sandbox), `bash tools/appfs/run.sh` (QEMU, `apprights tryfs`, counter-probes a/b/c).
 - **Known limits:** `load` runs after the desktop starts, so an app started in the first moments is unconfined; no file picker portal yet (a confined app cannot open a file the person chose); the shipped packages (mail, notes, social, fvviewer, jarvismini) do not say `sandbox=files` yet; syscalls that take no path through `perm.walk` (fd-relative opens on a held directory fd, size changes by path) are not audited; /proc is fully readable.
+
+## 9. Measured enforcement (12.12.2026, measured on main 2e775eb50 + this change)
+
+"Enforced" = a labelled app (`app:<x>`) without the right is refused by the KERNEL, not by a library or the bus; checked in QEMU.
+Unlabelled callers (the person's tools, SYSTEM bundles) are never gated; every gate has a counter-probe (a kernel built without the check must go red).
+
+### 9.1 Rights
+
+| Right | Chokepoint | Enforced | Gate |
+|---|---|---|---|
+| `mic` | `SYS_OSUM_AUDREAD` (`do_audread`) | yes | `apprights` (default deny, per app, revoke, no self-grant, counter-probe) |
+| `audio.play` | `AUDOPEN/AUDWRITE`, volume of foreign slots | yes | `apprights2`, `audrights` |
+| `clipboard.read` / `clipboard.write` | `do_bus` CLIPGET / CLIPSET | yes (CLIPINFO and drag-and-drop not gated) | `apprights2` |
+| `notify` | `do_bus` NOTIPOST | yes (reading notifications not gated) | `apprights2` |
+| `net` | `netview.view_of` (no grant = view `none`, effective at the next call) | yes | `apprights2` |
+| `fs.home` | `appfs` read/write checks in the VFS entry points | yes, but only for apps with `sandbox=files` | `appfs`, `appsandbox` |
+| `window.float`, `hotkey` | window server / hotkey table | yes (own gates) | `winfloat`, `winfloatlock` |
+| `camera` | none (UVC protocol library, no driver) | no, bit reserved | - |
+| `location`, `contacts`, `phone` | none (no service) | no, bit reserved | - |
+
+Persistence (`/etc/apprights.conf`), manifest ceiling (`perm=`) and automatic grants for signed packages: `apprights2`, `apprights3`.
+
+### 9.2 File sandbox: bypass matrix (`bash tools/appsandbox/run.sh`, rows in `tools/appsandbox/cases.txt`)
+
+Confined app `box` (`sandbox=files`, no `fs.home`); one syscall per row.
+
+| Attack | Chokepoint | Enforced |
+|---|---|---|
+| read `/etc`, `/home`, another app's `/data/<x>` | `perm.walk` -> `appfs.read_ok` | yes |
+| `..` out of the own folder (absolute, relative after `chdir`, relative to a directory fd with `openat`) | path folded by `uio.resolve` and `fspolicy.fold` | yes |
+| create / write / open with O_TRUNC outside `/data/<name>` (also inside readable `/bin`) | `open_named` write intent, `perm.walk_w` | yes |
+| unlink, rmdir, mkdir, mknod (fifo), rename (both names), utimensat outside the own folder | `perm.walk_w` | yes |
+| hard link, symlink, chmod, chown, chroot (even inside the own folder) | `appfs.free_ok` | yes |
+| stat, lstat, readlink, chdir of a foreign path | `perm.walk` | yes |
+| `access()` of a foreign path | was NOT enforced (VFS check ran first); now `appfs.read_ok` in `do_access` | yes (new) |
+| exec of a program in another app's folder or `/home` | was NOT enforced (`execve` and `exec` never asked `appfs`); now checked right after the path fetch | yes (new) |
+| `/proc/<pid>/...` of another party | was NOT enforced (`/proc/` fully readable); now only tasks with the same sticky label (unlabelled system tasks and absent pids answer "denied") | yes (new) |
+| app that has no `sandbox=files` line | not confined (opt-in) | no, see 9.3 |
+
+Counter-probes in the gate: (a) confinement disabled, (b) link refusal disabled, (c) per-pid `/proc` rule disabled, (d) exec check disabled; each lets the matching row through.
+
+### 9.3 Known gaps (Roadmap)
+
+- Confinement is opt-in per manifest. `osdk build` now writes `sandbox=files` into the bundle INFO of every new SDK app that does not declare `fs.home`; the shipped packages (mail, notes, social, fvviewer, jarvismini) still run unconfined until they are audited and a file picker portal exists.
+- A symlink planted by someone else inside `/data/<name>` that points out of it is followed (the prefix test is lexical). The test image has no symlink-capable volume (`symlink` answers EPERM below OFS v3), so this is not measured.
+- Fds that were opened before the label was set stay valid; `load` runs after the desktop start (first moments unconfined).
+- A confined app may exec what it wrote into its own folder (no `noexec` on `/data`).
+- No SELinux-style central policy, no own UID per app, no runtime permission dialog yet (rights are granted in Settings -> Apps only).

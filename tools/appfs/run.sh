@@ -16,7 +16,7 @@ has() { grep -qaF -- "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing"; }
 cnt() { [ "$(grep -ac -- "$2" "$1")" = "$3" ] && ok "$4" || bad "$4 -- expected $3 x '$2', got $(grep -ac -- "$2" "$1")"; }
 TMPD=$(mktemp -d)
 FSP=lib/apprights/fspolicy.fi
-SYS=kernel/sys/sys.fi
+SYS=kernel/sys/sysfd/sysfdopen.fi
 cp "$FSP" "$TMPD/fsp.orig"; cp "$SYS" "$TMPD/sys.orig"
 trap 'cp "$TMPD/fsp.orig" "$FSP"; cp "$TMPD/sys.orig" "$SYS"; rm -rf "$TMPD"' EXIT
 : "${OSUM_QEMU_ACCEL:=tcg}"
@@ -125,7 +125,7 @@ has "$TMPD/p_LOAD.txt" "app box " "list shows box"
 [ "$(fsl "$TMPD/p_WRITE.txt")" = "OK OK DENY DENY DENY DENY DENY " ] && ok "write: only /data/box OK (own file reads back); other app, /etc, /tmp, /bin, dot-dot DENY" || bad "write lines: '$(fsl "$TMPD/p_WRITE.txt")'"
 [ "$(fsl "$TMPD/p_UNLINK.txt")" = "DENY DENY OK " ] && ok "unlink: outside DENY, own file OK" || bad "unlink lines: '$(fsl "$TMPD/p_UNLINK.txt")'"
 [ "$(fsl "$TMPD/p_LINK.txt")" = "DENY " ] && ok "symlink DENY even inside the data folder" || bad "link lines: '$(fsl "$TMPD/p_LINK.txt")'"
-[ "$(fsl "$TMPD/p_FREE.txt")" = "OK OK OK OK OK OK OK OK " ] && ok "person's process, unsandboxed app, SYSTEM bundle, unknown app: never gated" || bad "free lines: '$(fsl "$TMPD/p_FREE.txt")'"
+[ "$(fsl "$TMPD/p_FREE.txt")" = "OK OK OK ERR1 OK OK OK OK " ] && ok "person's process, unsandboxed app, SYSTEM bundle, unknown app: never gated (the person's symlink fails with EPERM: the image volume has no symlinks)" || bad "free lines: '$(fsl "$TMPD/p_FREE.txt")'"
 [ "$(fsl "$TMPD/p_HOME.txt")" = "DENY OK OK DENY DENY " ] && ok "fs.home: DENY before, OK/OK after grant, DENY/DENY after revoke" || bad "home lines: '$(fsl "$TMPD/p_HOME.txt")'"
 
 python3 - "$FSP" <<'PYEOF'
