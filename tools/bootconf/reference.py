@@ -30,11 +30,12 @@ def reference(text):
         if val not in ("1", "2"):
             return 3, None
     b_lines = [i for i, l in enumerate(lines) if l.lstrip(" \t").rstrip("\r\n") == PATH_B]
-    has_b = bool(b_lines)
-    if has_b:
+    rest = end
+    if b_lines:
         e3 = starts[2] if len(starts) > 2 else len(lines)
         if end >= len(lines) or not (end <= b_lines[0] < e3):
             return 4, None
+        rest = e3
     out_head = list(head)
     if d:
         eol = re.search(r"[\r\n].*$", head[d[0]], re.S)
@@ -43,20 +44,20 @@ def reference(text):
     else:
         out_head = ["default 2\n"] + out_head
     out = out_head + block
-    if not has_b:
-        a_text = "".join(block)
-        if not a_text.endswith("\n"):
-            out.append("\n")
-        if not (a_text.endswith("\n\n") or a_text.endswith("\n\r\n")):
-            out.append("\n")
-        b = list(block)
-        t = re.match(r"([^\r\n]*)(.*)$", b[0], re.S)
-        b[0] = t.group(1) + " (update)" + t.group(2)
-        k = idx[0]
-        pos = b[k].index(PRE)
-        b[k] = b[k][:pos] + PATH_B + b[k][pos + len(PATH_A):]
-        out += b
-    out += lines[end:]
+    # entry B is always rebuilt from entry A (a stale B would keep old boot words)
+    a_text = "".join(block)
+    if not a_text.endswith("\n"):
+        out.append("\n")
+    if not (a_text.endswith("\n\n") or a_text.endswith("\n\r\n")):
+        out.append("\n")
+    b = list(block)
+    t = re.match(r"([^\r\n]*)(.*)$", b[0], re.S)
+    b[0] = t.group(1) + " (update)" + t.group(2)
+    k = idx[0]
+    pos = b[k].index(PRE)
+    b[k] = b[k][:pos] + PATH_B + b[k][pos + len(PATH_A):]
+    out += b
+    out += lines[rest:]
     return 0, "".join(out)
 
 

@@ -22,6 +22,7 @@ printf "timeout 5\ndefault 1\n\nentry Prod\n$ENTRY\nentry Other\nkernel /osum.mb
 printf "timeout 5\r\ndefault 1\r\n\r\nentry Prod\r\nkernel /osum.mb\r\ncmdline a\r\n\r\nentry Other\r\nkernel /osum.mb\r\n" > "$T/c/crlf.conf"
 printf "timeout 5\ndefault 1\n\nentry Prod\nkernel /osum.mb\ncmdline a" > "$T/c/noeol.conf"
 printf "default 1\nentry Prod\n$ENTRY\nentry Prod (update)\nkernel /osum-b.mb\ncmdline old\n\nentry Third\nkernel /osum.mb\n" > "$T/c/hasb.conf"
+printf "default 1\n\nentry Prod\nkernel /EFI/prod/osum.mb\ncmdline a safeauto\n\nentry Prod (update)\nkernel /EFI/prod/osum-b.mb\ncmdline old\n\nentry Prev\nkernel /EFI/prod/osum.mb\ncmdline old\n" > "$T/c/staleb.conf"
 printf "default 1\nentry Prod\n$ENTRY\nentry Third\nkernel /osum.mb\n\nentry Late (update)\nkernel /osum-b.mb\n" > "$T/c/badb.conf"
 printf "default 1\n\nentry Prod\nkernel /EFI/prod/osum.mb\ncmdline a\n" > "$T/c/otherpath.conf"
 printf "default 3\n\nentry Prod\n$ENTRY" > "$T/c/def3.conf"
@@ -49,7 +50,7 @@ d = sys.argv[1]
 t = open(d + "/hp.conf", encoding="latin1").read()
 open(d + "/hp2.conf", "w", encoding="latin1").write(t + "\nentry Spare\nkernel /osum.mb\n")
 PY
-CASES="single nodef dual crlf noeol hasb badb otherpath def3 sub noentry espdir espdirb espdirx hp hp2 mig_hp mig_armed mig_noold mig_range mig_nomb mig_done"
+CASES="single nodef dual crlf noeol hasb staleb badb otherpath def3 sub noentry espdir espdirb espdirx hp hp2 mig_hp mig_armed mig_noold mig_range mig_nomb mig_done"
 FILES=(); for c in $CASES; do FILES+=("/t/$c.conf=$T/c/$c.conf"); [ -f "$T/c/$c.old" ] && FILES+=("/t/$c.old=$T/c/$c.old"); done
 : > "$T/o.all"
 ACC=tcg; [ -e /dev/kvm ] && ACC=kvm
@@ -113,6 +114,17 @@ assert ob[0].replace("default 1", "default 2") == nb[0]
 assert ob[1] == nb[1]
 assert "(update)" in nb[2] and "kernel /osum-b.mb" in nb[2] and "module /root.img" in nb[2]
 assert ob[2:] == nb[3:]
+PY
+python3 - "$T/c/staleb.conf" "$T/c/staleb.ref" <<'PY' && ok "stale entry B: rebuilt from entry A (safeauto kept), entry 3 untouched" || bad "stale entry B kept its old boot words"
+import re, sys
+orig = open(sys.argv[1], encoding="latin1").read()
+new = open(sys.argv[2], encoding="latin1").read()
+nb = re.split(r"(?m)^(?=entry )", new)
+ob = re.split(r"(?m)^(?=entry )", orig)
+assert len(nb) == len(ob) == 4
+assert "cmdline a safeauto" in nb[2] and "cmdline old" not in nb[2]
+assert "(update)" in nb[2] and "kernel /EFI/prod/osum-b.mb" in nb[2]
+assert nb[3] == ob[3] and nb[1] == ob[1]
 PY
 grep -aiqE 'panic|kernel fault|page fault|exception' "$T/o.klar" && bad "fault on the serial line" || ok "0 faults"
 grep -aq '^kernel: done' "$T/o.klar" && ok "the kernel finished" || bad "kernel did not finish"
