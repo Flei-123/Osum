@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Sampled busy counters of the four GT engines for /proc/gpu. Every call takes a short burst of RING_MI_MODE reads
+// per engine; the task manager turns the difference of two reads into a share. Reads only, no write is allowed.
+import drv.gpu.intel.igstat
+import drv.gpu.intel.mmio
+import drv.gpu.intel.probe
+import gpu.intel.engidle
+
+export { sample, samples, busy, ready }
+
+// 16 reads 20 us apart cover ~0.3 ms per /proc/gpu read, short enough for a 1 Hz poll and long enough to see a running batch.
+const BURST: u64 = 16
+const SPACING_US: u64 = 20
+
+static mut g_samples: u64 = 0
+static mut g_busy: [u64; 4] = [0 as u64; 4]
+
+fn ready() -> bool {
+    return igstat.active() && mmio.attached()
+}
+
+fn samples() -> u64 {
+    return g_samples
+}
+
+fn busy(engine: u64) -> u64 {
+    if engine >= engidle.ENGINES {
+        return 0
+    }
+    return g_busy[engine as usize]
+}
+
+fn sample() {
+    if !ready() {
+        return
+    }
+    let gen: u64 = probe.gen_x10()
+    var round: u64 = 0
+    while round < BURST {
+        var e: u64 = 0
+        while e < engidle.ENGINES {
+            if engidle.busy_from_mi_mode(mmio.rd(engidle.mi_mode_off(e, gen))) {
+                g_busy[e as usize] = g_busy[e as usize] + 1
+            }
+            e = e + 1
+        }
+        g_samples = g_samples + 1
+        let _w: u64 = mmio.us(SPACING_US)
+        round = round + 1
+    }
+}

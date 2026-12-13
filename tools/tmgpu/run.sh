@@ -71,6 +71,13 @@ mutate() {
 mutate fb_ratio 's/if mem == MEM_DEDICATED \&\& total != NA \&\& total > 0 {/if total != NA \&\& total > 0 {/'
 mutate no_derive 's/    if mem_kind != NA {/    if false {/'
 mutate rate_reset 's/ || frames < last_frames//'
+mutate display_reset 's/ || dt_ms == 0 || us < last_us {/ || dt_ms == 0 {/'
+mutate display_unit 's/(us - last_us) \/ dt_ms/(us - last_us) \/ (dt_ms * 10)/'
+mutate load_fallback 's/    return display_pm/    return NA/'
+mutate engine_clamp 's/(busy - last_busy) \* PER_MILLE \/ (samples - last_samples)/(busy - last_busy) * PER_MILLE \/ (samples + last_samples)/'
+mutate frame_time_div 's/(us - last_us) \/ (n - last_n) \/ US_PER_TENTH_MS/(us - last_us) \/ n \/ US_PER_TENTH_MS/'
+mutate shared_ratio 's/    if limit != NA \&\& limit > 0 {/    if false {/'
+mutate shared_limit 's/ram_bytes \/ SHARED_RAM_DIVISOR/ram_bytes/'
 
 mutate_rc6() {
     local name=$1 expr=$2

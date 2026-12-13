@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Window state for the cumulative /proc/gpu counters (compositor frame time, engine samples): one snapshot per window of
+// at least WINDOW_MIN_MS, the derived figures stay put until the next window closes so a 0.5 s UI tick does not flicker.
+import tmgpumodel
+
+export { update, put_engine, reset, display_pm, frame_x10, fps_x10, engine_pm }
+
+const NA: u64 = 0xFFFFFFFFFFFFFFFF
+const WINDOW_MIN_MS: u64 = 1000
+const ENGINES: u64 = 4
+
+static mut g_have: bool = false
+static mut g_ms: u64 = 0
+static mut g_comp_n: u64 = 0
+static mut g_comp_us: u64 = 0
+static mut g_eng_n: u64 = 0
+static mut g_eng: [u64; 4] = [0 as u64; 4]
+static mut g_in: [u64; 4] = [0xFFFFFFFFFFFFFFFF as u64; 4]
+static mut v_display: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_frame: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_fps: u64 = 0xFFFFFFFFFFFFFFFF
+static mut v_eng: [u64; 4] = [0xFFFFFFFFFFFFFFFF as u64; 4]
+
+fn display_pm() -> u64 {
+    return v_display
+}
+
+fn frame_x10() -> u64 {
+    return v_frame
+}
+
+fn fps_x10() -> u64 {
+    return v_fps
+}
+
+fn engine_pm(i: u64) -> u64 {
+    if i >= ENGINES {
+        return NA
+    }
+    return v_eng[i as usize]
+}
+
+fn put_engine(i: u64, busy: u64) {
+    if i < ENGINES {
+        g_in[i as usize] = busy
+    }
+}
+
+fn clear_results() {
+    var i: u64 = 0
+    v_display = NA
+    v_frame = NA
+    v_fps = NA
+    while i < ENGINES {
+        v_eng[i as usize] = NA
+        i = i + 1
+    }
+}
+
+fn reset() {
+    g_have = false
+    clear_results()
+}
+
+fn take_snapshot(now_ms: u64, comp_n: u64, comp_us: u64, eng_n: u64) {
+    var i: u64 = 0
+    g_ms = now_ms
+    g_comp_n = comp_n
+    g_comp_us = comp_us
+    g_eng_n = eng_n
+    while i < ENGINES {
+        g_eng[i as usize] = g_in[i as usize]
+        i = i + 1
+    }
+}
+
+fn close_window(dt_ms: u64, comp_n: u64, comp_us: u64, eng_n: u64) {
+    var i: u64 = 0
+    v_display = tmgpumodel.display_busy_pm(comp_us, g_comp_us, dt_ms)
+    v_frame = tmgpumodel.frame_time_x10(comp_us, g_comp_us, comp_n, g_comp_n)
+    v_fps = tmgpumodel.rate_x10(comp_n, g_comp_n, dt_ms)
+    while i < ENGINES {
+        v_eng[i as usize] = tmgpumodel.engine_busy_pm(g_in[i as usize], g_eng[i as usize], eng_n, g_eng_n)
+        i = i + 1
+    }
+}
+
+// The caller fills the engine counters with put_engine() first (NA when the kernel does not report them).
+fn update(now_ms: u64, comp_n: u64, comp_us: u64, eng_n: u64) {
+    if !g_have || now_ms < g_ms {
+        clear_results()
+        take_snapshot(now_ms, comp_n, comp_us, eng_n)
+        g_have = true
+        return
+    }
+    if now_ms - g_ms < WINDOW_MIN_MS {
+        return
+    }
+    close_window(now_ms - g_ms, comp_n, comp_us, eng_n)
+    take_snapshot(now_ms, comp_n, comp_us, eng_n)
+}

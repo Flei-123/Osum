@@ -107,6 +107,7 @@ run_oracle surface tools/intelgpu/surface.fi 58
 run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
+run_oracle engidle tools/intelgpu/engidle.fi 15
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -490,6 +491,12 @@ mutate bprobe_tile_w blitprobe 's/TILE_WIDTH: u64 = 96/TILE_WIDTH: u64 = 95/'
 mutate bprobe_rows blitprobe 's/MARK_ROWS: u64 = 48/MARK_ROWS: u64 = 47/'
 ORACLE=tools/intelgpu/oracle.fi
 
+ORACLE=tools/intelgpu/engidle.fi
+mutate eng_idle_bit      engidle 's/(value \& engregs.MODE_IDLE) == 0/(value \& engregs.MODE_IDLE) != 0/'
+mutate eng_gen_split     engidle 's/GEN_ICL: u64 = 110/GEN_ICL: u64 = 120/'
+mutate eng_video_base    engidle 's/VCS0_BASE_GEN11: u64 = 0x1C0000/VCS0_BASE_GEN11: u64 = 0x1C4000/'
+mutate eng_enhance_gen9  engidle 's/VECS0_BASE_GEN9: u64 = 0x1A000/VECS0_BASE_GEN9: u64 = 0x1C000/'
+mutate eng_copy_base     engidle 's/    if engine == ENG_COPY {/    if engine == ENG_RENDER {/'
 ORACLE=tools/intelgpu/rc6.fi
 mutate rc6_ctl_word      rc6 's/CTL_RC6_ENABLE: u64 = 1 << 18/CTL_RC6_ENABLE: u64 = 1 << 17/'
 mutate rc6_no_fwake      rc6 's/if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, engregs.FORCEWAKE_ACK_GT) != fwake.W_OK {/if false {/'

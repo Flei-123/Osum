@@ -6,11 +6,13 @@ profile app
 import msg
 import tmfmt
 import tmgpu
+import tmgpuwin
 import tmgpumodel
 import taskmgr.tkbase
 import taskmgr.tkutil
 
-export { put_adapter, put_mem, put_fps, mem_label, mem_shown, note }
+export { put_adapter, put_mem, put_fps, put_load, put_frame_time, put_driver, mem_label, mem_shown, mem_total, util_label,
+    engine_label, note }
 
 static mut k_fbname: [u8; 19] = "taskmgr.gpu.fbname\0"
 static mut k_fbnote: [u8; 19] = "taskmgr.gpu.fbnote\0"
@@ -18,6 +20,21 @@ static mut k_utilnote: [u8; 22] = "taskmgr.gpu.utilnote\0\0"
 static mut k_s_fbmem: [u8; 17] = "taskmgr.s.fbmem\0\0"
 static mut k_s_shared: [u8; 20] = "taskmgr.s.sharedmem\0"
 static mut k_s_vram: [u8; 16] = "taskmgr.s.vram\0\0"
+
+static mut k_s_util_disp: [u8; 23] = "taskmgr.s.util.display\0"
+static mut k_s_frametime: [u8; 20] = "taskmgr.s.frametime\0"
+static mut k_dispnote: [u8; 21] = "taskmgr.gpu.dispnote\0"
+static mut k_drvname: [u8; 20] = "taskmgr.gpu.drvname\0"
+static mut k_eng_render: [u8; 23] = "taskmgr.gpu.eng.render\0"
+static mut k_eng_copy: [u8; 21] = "taskmgr.gpu.eng.copy\0"
+static mut k_eng_video: [u8; 22] = "taskmgr.gpu.eng.video\0"
+static mut k_eng_enhance: [u8; 24] = "taskmgr.gpu.eng.enhance\0"
+static mut k_s_util: [u8; 15] = "taskmgr.s.util\0"
+static mut u_ms: [u8; 4] = " ms\0"
+static mut u_gen: [u8; 5] = "Gen \0"
+static mut u_bld: [u8; 7] = "Build \0"
+static mut u_sep: [u8; 3] = "  \0"
+static mut u_dot: [u8; 2] = ".\0"
 
 fn key(k: u64) -> u64 {
     return msg.get(tkutil.ptr(k))
@@ -35,7 +52,20 @@ fn put_adapter(d: u64) -> u64 {
     return tmfmt.put_str(d, 0, tmgpu.name())
 }
 
+// Half of the installed RAM is what the GPU may take as shared memory (Windows convention); `ram_pages` are 4 KiB pages.
+const PAGE_BYTES: u64 = 4096
+
+fn mem_total() -> u64 {
+    if tmgpu.mem_kind() == tmgpumodel.MEM_SHARED {
+        return tmgpumodel.shared_limit_bytes(tkbase.mem_all * PAGE_BYTES)
+    }
+    return tmgpu.vram_total()
+}
+
 fn mem_shown() -> u64 {
+    if tmgpu.mem_kind() == tmgpumodel.MEM_SHARED {
+        return tmgpumodel.shared_shown(tmgpu.vram_used(), mem_total())
+    }
     return tmgpumodel.mem_shown(tmgpu.mem_kind(), tmgpu.vram_used(), tmgpu.vram_total())
 }
 
@@ -58,7 +88,7 @@ fn put_mem(d: u64) -> u64 {
     var a: u64 = tmfmt.put_bytes(d, 0, tmgpu.vram_used())
     if shown == tmgpumodel.SHOW_RATIO {
         a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_slash[0]) as u64))
-        a = tmfmt.put_bytes(d, a, tmgpu.vram_total())
+        a = tmfmt.put_bytes(d, a, mem_total())
     }
     return a
 }
@@ -70,12 +100,68 @@ fn put_fps(d: u64) -> u64 {
     return tmfmt.put_pm(d, 0, tmgpu.fps_x10())
 }
 
+fn util_label() -> u64 {
+    if tmgpu.load_is_display() {
+        return key((&k_s_util_disp[0]) as u64)
+    }
+    return key((&k_s_util[0]) as u64)
+}
+
+fn put_load(d: u64) -> u64 {
+    if !tmgpu.known(tmgpu.load_pm()) {
+        return tmfmt.put_str(d, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
+    }
+    let a: u64 = tmfmt.put_pm(d, 0, tmgpu.load_pm())
+    return tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_pct[0]) as u64))
+}
+
+// Mean compositor time per frame in ms with one decimal; the slowest frame since boot follows in the second tile text.
+fn put_frame_time(d: u64) -> u64 {
+    if !tmgpu.known(tmgpuwin.frame_x10()) {
+        return tmfmt.put_str(d, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
+    }
+    let a: u64 = tmfmt.put_pm(d, 0, tmgpuwin.frame_x10())
+    return tmfmt.put_str(d, a, tkutil.ptr((&u_ms[0]) as u64))
+}
+
+// "Osum Intel GPU driver  Gen 12.0  Build 7dfed090"; only a bound Intel GPU reports a generation.
+fn put_driver(d: u64) -> u64 {
+    if !tmgpu.known(tmgpu.gen_x10()) {
+        return tmfmt.put_str(d, 0, tkutil.ptr((&tkbase.u_dash[0]) as u64))
+    }
+    var a: u64 = tmfmt.put_str(d, 0, key((&k_drvname[0]) as u64))
+    a = tmfmt.put_str(d, a, tkutil.ptr((&u_sep[0]) as u64))
+    a = tmfmt.put_str(d, a, tkutil.ptr((&u_gen[0]) as u64))
+    a = tmfmt.put_num(d, a, tmgpu.gen_x10() / 10)
+    a = tmfmt.put_str(d, a, tkutil.ptr((&u_dot[0]) as u64))
+    a = tmfmt.put_num(d, a, tmgpu.gen_x10() % 10)
+    a = tmfmt.put_str(d, a, tkutil.ptr((&u_sep[0]) as u64))
+    a = tmfmt.put_str(d, a, tkutil.ptr((&u_bld[0]) as u64))
+    return tmfmt.put_str(d, a, tkutil.ptr(tmgpu.build_id()))
+}
+
+fn engine_label(i: u64) -> u64 {
+    if i == 0 {
+        return key((&k_eng_render[0]) as u64)
+    }
+    if i == 1 {
+        return key((&k_eng_copy[0]) as u64)
+    }
+    if i == 2 {
+        return key((&k_eng_video[0]) as u64)
+    }
+    return key((&k_eng_enhance[0]) as u64)
+}
+
 // Muted explanation under the details grid; 0 when the page has nothing to explain.
 fn note() -> u64 {
     if is_framebuffer() {
         return key((&k_fbnote[0]) as u64)
     }
-    if !tmgpu.known(tmgpu.util_pm()) {
+    if tmgpu.load_is_display() {
+        return key((&k_dispnote[0]) as u64)
+    }
+    if !tmgpu.known(tmgpu.load_pm()) {
         return key((&k_utilnote[0]) as u64)
     }
     return 0
