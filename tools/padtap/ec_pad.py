@@ -3,7 +3,8 @@
 
 Usage: ec_pad.py <socket> <serial.txt> <scenario> ...
 Scenarios: twotap (two-finger tap), corner (press in the bottom right corner), onetap (one-finger tap),
-taphold (tap, then put the finger down again, hold and slide right = tap-and-drag), idle (does nothing; it only
+taphold (tap, then put the finger down again, hold and slide right = tap-and-drag), twoscroll (two fingers move
+down together = vertical scroll, used by tools/padscroll), idle (does nothing; it only
 consumes one Escape so the drehbuch can do something with the mouse before the next scenario).
 The scenarios run one after another and are paced by the guest's own serial log, not by a wall clock: scenario N
 starts SETTLE_S after the guest echoed the N-th Escape of the drehbuch (it closes the menu of the step before).
@@ -43,11 +44,22 @@ def tap_hold_slide():
     return frames
 
 
+def two_finger_scroll():
+    """Two fingers side by side move down together, then lift (a vertical two-finger scroll)."""
+    frames = []
+    for step in range(SLIDE_FRAMES + 1):
+        y = CENTER_Y + step * SLIDE_STEP
+        frames.append(([(0, 1800, y), (1, 2300, y)], 0, SLIDE_FRAME_S))
+    frames.append(([], 0, FRAME_GAP_S))
+    return frames
+
+
 SCENARIOS = {
     "twotap": [([(0, 1800, CENTER_Y), (1, 2300, CENTER_Y)], 0, TAP_HOLD_S), ([], 0, FRAME_GAP_S)],
     "onetap": [([(0, 1800, CENTER_Y)], 0, TAP_HOLD_S), ([], 0, FRAME_GAP_S)],
     "corner": [([(0, CORNER_X, CORNER_Y)], 1, CORNER_HOLD_S), ([], 0, FRAME_GAP_S)],
     "taphold": tap_hold_slide(),
+    "twoscroll": two_finger_scroll(),
     "idle": [([], 0, FRAME_GAP_S)],
 }
 
