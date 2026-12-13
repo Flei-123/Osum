@@ -95,7 +95,7 @@ run_keys "$OUT/a" "$OUT/drag.txt"
 S="$OUT/a/serial.txt"
 has "$S" "hk: super+S" "driver latched Win+Shift+S"
 has "$S" "snipt: ready" "overlay is up"
-has "$S" "snipt: saved /bilder/Screenshots/Screenshot-1.png" "PNG saved in Screenshots"
+has "$S" "snipt: saved /users/root/Pictures/Screenshots/Screenshot-1.png" "PNG saved in Screenshots"
 X=$(field "$S" 'snipt: saved' x); Y=$(field "$S" 'snipt: saved' y)
 W=$(field "$S" 'snipt: saved' w); H=$(field "$S" 'snipt: saved' h)
 num "selection x" "$X" ge 650
@@ -103,7 +103,7 @@ num "selection width (about 200)" "$W" ge 150
 num "selection width max" "$W" le 250
 num "selection height (about 120)" "$H" ge 90
 num "selection height max" "$H" le 150
-bash tools/mkfsfi/mkfs.sh cat "$OUT/a/disk.img" /bilder/Screenshots/Screenshot-1.png > "$OUT/a.png" 2>/dev/null
+bash tools/mkfsfi/mkfs.sh cat "$OUT/a/disk.img" /users/root/Pictures/Screenshots/Screenshot-1.png > "$OUT/a.png" 2>/dev/null
 if [ -n "$W" ] && [ -n "$H" ]; then
     G=$(cmp_png "$OUT/a.png" "$OUT/a/desktop.ppm" "$X" "$Y" "$W" "$H")
     num "PNG pixels equal to the host crop (promille)" "$G" ge 900
@@ -155,7 +155,7 @@ echo "== 4. toolbar: Window mode, Full button =="
 run_keys "$OUT/f" "$OUT/bar.txt"
 S="$OUT/f/serial.txt"
 has "$S" "snipt: mode 1" "Window button switched the mode"
-has "$S" "snipt: saved /bilder/Screenshots/Screenshot-1.png x=0 y=0 w=$SW h=$SH" "Full button captured the whole screen"
+has "$S" "snipt: saved /users/root/Pictures/Screenshots/Screenshot-1.png x=0 y=0 w=$SW h=$SH" "Full button captured the whole screen"
 
 echo
 echo "== 5. command line: geometry and quick =="

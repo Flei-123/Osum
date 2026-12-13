@@ -10,4 +10,6 @@ Shared state lives in `expbase`; the model (`kernel/user/expmodell.fi`) and the 
 - `expsym` — the file manager's fUi symbols (file types, drive, up) as fuiscene icon words
   (`kernel/user/dsword.fi`); themed pictures from `kernel/user/expicons.fi` still win
 
-Gates: `tools/explorer2/run.sh`, `tools/explorer4/run.sh`, `tools/midline/run.sh`.
+Start (vmodus 4) is the default view of a plain launch; folder paths come from `kernel/user/knownfolders.fi`.
+
+Gates: `tools/knownfolders/run.sh`, `tools/explorer2/run.sh`, `tools/explorer4/run.sh`, `tools/midline/run.sh`.
