@@ -10,6 +10,8 @@ from drive import Qmp, serial_text, wait_for  # noqa: E402
 
 READY_TIMEOUT_S = 120
 KEY_TIMEOUT_S = 15
+MEMO_ONE = r'fdeftest: memo_len=1\b'
+MEMO_THREE = r'fdeftest: memo_len=3\b'
 SETTLE_S = 1.0
 
 
@@ -32,9 +34,9 @@ def main():
         facts.append(f"esc_cancel={tap_and_wait(q, ser, ['esc'], r'fdeftest: key cancel')}")
         time.sleep(SETTLE_S)
         # the Esc handler moved the focus into the memo: a, Enter, b must give 3 characters
-        facts.append(f"memo_a={tap_and_wait(q, ser, ['a'], r'fdeftest: memo_len=1\b')}")
+        facts.append(f"memo_a={tap_and_wait(q, ser, ['a'], MEMO_ONE)}")
         q.tap("ret")
-        facts.append(f"memo_b={tap_and_wait(q, ser, ['b'], r'fdeftest: memo_len=3\b')}")
+        facts.append(f"memo_b={tap_and_wait(q, ser, ['b'], MEMO_THREE)}")
     with open(os.path.join(out, "facts.txt"), "w") as f:
         f.write("\n".join(facts) + "\n")
 
