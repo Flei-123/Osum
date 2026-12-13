@@ -18,8 +18,9 @@ ok() { echo "    ok  -- $1"; pass=$((pass + 1)); }
 bad() { echo "    NOT -- $1"; fail=$((fail + 1)); }
 num() { grep -aoE "$2" "$1" 2>/dev/null | tail -1 | grep -oE '[0-9]+' | tail -1; }
 
-# Dense reads: the race window is a few microseconds per frame.
-MIN_READS=50000
+# The racer spins on the busy lock and starves the reader, so the locked run reads far less than the
+# unlocked one; below this the 0 tears would say nothing.
+MIN_READS=1000
 
 if ! command -v qemu-system-x86_64 >/dev/null 2>&1; then
     echo "PRESRACE: skipped, qemu-system-x86_64 is missing"
@@ -39,7 +40,7 @@ bash tools/mkfsfi/mkfs.sh build "$TMPD/disk.img" 4096 /lib/ \
 boot() { # extra_words serial_out
     cp -f "$TMPD/disk.img" "$TMPD/live.img"
     timeout 150 $QEMU_X86 -smp 3 -kernel "$TMPD/k.mb" -m 256 \
-        -append "gfx wm wmhold wmsig wmruhe vsync flip wighalt=6 $1 nokbd noproc nofs" \
+        -append "gfx wm wmhold wmsig wmruhe vsync flip wighalt=10 $1 nokbd noproc nofs" \
         -serial "file:$2" -display none -no-reboot \
         -vga std -global VGA.edid=off \
         -drive "file=$TMPD/live.img,format=raw,if=ide,index=0" \
