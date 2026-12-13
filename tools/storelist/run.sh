@@ -27,7 +27,7 @@ run_case() {
     IFS='|' read -r name res size scale edid list <<< "$1"
     local -a env=(STORE_FAST=1 STORE_PART=window STORE_FIT_CHECK=storelist STORE_FIT="$size" STORE_RES="$res" STORE_SHOTS="$OUT/$name")
     # empty = the shipped default, which is the list
-    if [ "$list" = yes ]; then env+=(STORE_VIEW=); else env+=(STORE_VIEW=tiles); fi
+    if [ "$list" = yes ]; then env+=(STORE_VIEW= STORE_FIT_CLICK=1); else env+=(STORE_VIEW=tiles); fi
     if [ -n "$edid" ]; then env+=(STORE_EDID_MM="$edid" STORE_EXPECT_SCALE="$scale"); else env+=(STORE_SCALE="$scale"); fi
     mkdir -p "$OUT/$name"
     env "${env[@]}" /root/jarvis/bin/heavy bash tools/store/run.sh > "$OUT/$name.log" 2>&1
@@ -50,7 +50,7 @@ for c in "${CASES[@]}"; do
     if grep -aq "^  FAIL" "$OUT/$name.log"; then
         bad "$name: list checks failed"; grep -a "^  FAIL" "$OUT/$name.log" | head -6 | sed 's/^/        /'
     else
-        ok "$name: rows, action buttons, sort header, view buttons and edges are where the list geometry puts them"
+        ok "$name: rows, action buttons, sort header, view buttons and edges are where the list geometry puts them, a tap on a blank spot of a row opens it"
     fi
 done
 summary_emit "$pass" "$fail" "${#CASES[@]}"

@@ -110,4 +110,5 @@ def main():
     print(("OK" if not [r for r in rects if near(r[5], 30, 0.5) and near(r[4], 120, 0.5)] else "FAIL") + " no pager is built")
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -616,6 +616,7 @@ if waitfor "==S-WAIT==" 150; then
         [ -z "$SHOTS" ] || cp "$TMPD/geom.txt" "$TMPD/rects.txt" "$SHOTS/"
         python3 -I tools/${STORE_FIT_CHECK:-storefit}/check.py "$RES" "${STORE_EXPECT_SCALE:-${STORE_SCALE:-1}}" "${STORE_FIT}" "$TMPD/geom.txt" "$TMPD/rects.txt" > "$TMPD/fit.txt" 2>&1
         while IFS= read -r l; do case "$l" in OK*) ok "${l#OK }";; INFO*) note "${l#INFO }";; *) bad "${l#FAIL }";; esac; done < "$TMPD/fit.txt"
+        [ -z "${STORE_FIT_CLICK:-}" ] || . tools/storelist/click.sh
         kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
         echo "STORE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit
     fi
