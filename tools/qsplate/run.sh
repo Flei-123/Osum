@@ -29,7 +29,7 @@ TOGGLES=6
 run_scale() { # <name> <scale> <tree> <machine args...>
     local name=$1 scale=$2 tree=$3; shift 3
     ( cd "$tree" && DESIGNBUILD="$TMPD/$name.build" /root/jarvis/bin/heavy bash tools/design/eh6.sh "$TMPD/$name" accel=kvm tafel=nein \
-        res=1920x1080 mode=dark drehbuch="$TMPD/script.txt" "$@" > "$TMPD/$name.log" 2>&1 )
+        res=1920x1080 mode=${QSPLATE_MODE:-dark} drehbuch="$TMPD/script.txt" "$@" > "$TMPD/$name.log" 2>&1 )
     [ -n "$KEEP" ] && { mkdir -p "$KEEP/$name"; cp "$TMPD/$name"/*.ppm "$TMPD/$name/serial.txt" "$KEEP/$name/" 2>/dev/null; }
 }
 
@@ -43,6 +43,8 @@ if [ -z "${QSPLATE_MUTANT:-}" ]; then
     run_scale s100 1 "$ROOT" uiscale=1 &
     run_scale s150 1.5 "$ROOT" "extra=edid=$(python3 -I tools/fracscale/edid.py 293 165)" &
     run_scale s200 2 "$ROOT" uiscale=2 &
+    # Surface state of 13.12.2026: LIGHT scheme at 150 %, panel opened again and again
+    QSPLATE_MODE=light run_scale s150l 1.5 "$ROOT" "extra=edid=$(python3 -I tools/fracscale/edid.py 293 165)" &
 fi
 # Counter-proof tree: the rules that make flat tiles transparent are never added.
 MUT="$TMPD/mutant"
@@ -56,7 +58,7 @@ run_scale mut 1.5 "$MUT" "extra=edid=$(python3 -I tools/fracscale/edid.py 293 16
 wait
 
 if [ -z "${QSPLATE_MUTANT:-}" ]; then
-    for s in "s100 1" "s150 1.5" "s200 2"; do
+    for s in "s100 1" "s150 1.5" "s200 2" "s150l 1.5"; do
         set -- $s
         v=$(verdict "$1" "$2")
         if [ "$v" = green ]; then ok "$1: the labels stay free of plates through $TOGGLES theme switches and a reopen"

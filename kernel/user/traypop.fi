@@ -46,6 +46,7 @@ import msg
 import fui.render
 import fui.painter
 import fui.icon
+import icons
 import fui.tray
 import fui.trayslots
 import traymic
@@ -60,7 +61,7 @@ import taskbar.tbbase
 import taskbar.tbsconf
 import taskbar.tbsfield
 import trayapps
-import storeicon
+import trayappicon
 import osktray
 import qs
 import pairshow
@@ -83,11 +84,12 @@ const ROW_H: u64 = 34
 const MAXROWS: u64 = 8
 const GRID_COLS: u64 = 5
 const SLOT_TAG: u64 = 0x100000000
+// Row id of the on-screen keyboard tile: below SLOT_TAG (not a system slot) and no valid tray item id.
+const OSK_TILE: u64 = 0xFFFFFFF0
 const CELL: u64 = 52
 const CELL_ICON: u64 = 28
 const MAXH: u64 = 560
 
-const K_OSK: u64 = 303
 const K_ITEM: u64 = 320
 const K_MENU: u64 = 340
 const K_ENT: u64 = 360
@@ -168,7 +170,6 @@ static mut t_net3u: [u8; 23] = "taskbar.tip.online_usb\0"
 static mut k_net: [u8; 9] = "tray.net\0"
 static mut k_snd: [u8; 11] = "tray.sound\0"
 static mut k_osk: [u8; 9] = "tray.osk\0"
-static mut k_oskgo: [u8; 14] = "tray.osk.open\0"
 static mut s_oskpid: [u8; 18] = "traypop: osk pid=\0"
 static mut s_rect: [u8; 20] = "traypop: rect name=\0"
 static mut n_osk: [u8; 4] = "osk\0"
@@ -312,10 +313,11 @@ fn letter_glyph(x: u64, y: u64, size: u64, owner: u64) {
         uitheme.theme(uitheme.T_FG))
 }
 
-fn app_glyph(x: u64, y: u64, size: u64, owner: u64) {
-    let sym: u64 = storeicon.registry_slot(owner)
+// Same choice as the bar (taskbar/tbapps.fi): own glyph, else the store symbol, else the generic program glyph.
+fn app_glyph(x: u64, y: u64, size: u64, owner: u64, icon: u64, fg: u64) {
+    let sym: u64 = trayappicon.registry_symbol(icon, owner)
     if sym == 0 {
-        letter_glyph(x, y, size, owner)
+        fuiscene.cv_glyph(trayappicon.glyph_for(icon), x, y, size, fg)
         return
     }
     fuiscene.icon_at(sym, x, y, size, 0)
@@ -363,6 +365,10 @@ fn draw_cv(key: u64, x: u64, y: u64, w: u64, h: u64) {
             slot_glyph(id - SLOT_TAG, ox, oy, size, fg)
             return
         }
+        if id == OSK_TILE {
+            fuiscene.cv_glyph(icons.TRAY_KEYBOARD, ox, oy, size, fg)
+            return
+        }
         let ic: u64 = tray.tray_icon(&tr, id)
         let ow: u64 = tray.tray_owner(&tr, id)
         if ic == 1 {
@@ -372,7 +378,7 @@ fn draw_cv(key: u64, x: u64, y: u64, w: u64, h: u64) {
         } else if ic == 3 {
             mic_glyph(ox, oy, size, 0, fg)
         } else {
-            app_glyph(ox, oy, size, ow)
+            app_glyph(ox, oy, size, ow, ic, fg)
         }
     } else if key == CK_PAIR {
         letter_glyph(ox, oy, size, (&n_pair[0 as usize]) as u64)
@@ -616,7 +622,7 @@ fn slot_tiles() -> u64 {
 }
 
 fn rows_count() -> u64 {
-    var n: u64 = slot_tiles() + tray.tray_count(&tr, tray.PLACE_OVERFLOW) as u64
+    var n: u64 = slot_tiles() + osk_on + tray.tray_count(&tr, tray.PLACE_OVERFLOW) as u64
     if n > MAXROWS {
         n = MAXROWS
     }
@@ -670,6 +676,10 @@ fn read_rows() {
         }
         k = k + 1
     }
+    if osk_on != 0 && i < n_rows {
+        row_id[i as usize] = OSK_TILE
+        i = i + 1
+    }
     var j: usize = 0
     while i < n_rows {
         row_id[i as usize] = tray.tray_at(&tr, tray.PLACE_OVERFLOW, j)
@@ -681,6 +691,9 @@ fn read_rows() {
 static mut s_system_owner: [u8; 7] = "system\0"
 
 fn row_tip(id: u64) -> u64 {
+    if id == OSK_TILE {
+        return msg.get((&k_osk[0 as usize]) as u64)
+    }
     if id >= SLOT_TAG {
         return tbsfield.field_name(tbmetrics.slot_field(id - SLOT_TAG))
     }
@@ -688,6 +701,9 @@ fn row_tip(id: u64) -> u64 {
 }
 
 fn row_owner(id: u64) -> u64 {
+    if id == OSK_TILE {
+        return (&n_osk[0 as usize]) as u64
+    }
     if id >= SLOT_TAG {
         return (&s_system_owner[0 as usize]) as u64
     }
@@ -706,7 +722,7 @@ fn tile_slot(i: u64) -> u64 {
 }
 
 fn tile_app(i: u64) -> u64 {
-    if i >= n_rows || row_id[i as usize] >= SLOT_TAG {
+    if i >= n_rows || row_id[i as usize] >= SLOT_TAG || row_id[i as usize] == OSK_TILE {
         return 0
     }
     return row_id[i as usize]
@@ -761,7 +777,7 @@ fn refresh_tiles() {
 }
 
 fn card_w() -> u64 {
-    if n_rows == 0 || pair_shown() || osk_on != 0 || want_sheet != 0 {
+    if n_rows == 0 || pair_shown() || want_sheet != 0 {
         return CARD_W
     }
     var cols: u64 = n_rows
@@ -775,9 +791,6 @@ fn card_w() -> u64 {
 fn card_h() -> u64 {
     var h: u64 = 2 * PADP
     if pair_shown() {
-        h = h + ROW_H + GAPP
-    }
-    if osk_on != 0 {
         h = h + ROW_H + GAPP
     }
     if n_rows == 0 {
@@ -799,12 +812,6 @@ fn build() {
         fuiscene.set_gap(rp, GAPP + 2)
         let _gp: usize = fuiscene.canvas2(rp, CK_PAIR, ROW_H - 4, ROW_H - 4, draw_cv)
         let _lp: usize = fuiscene.label(rp, pair_text())
-    }
-    if osk_on != 0 {
-        let ro: usize = fuiscene.row(r)
-        fuiscene.set_gap(ro, GAPP + 2)
-        let _lo: usize = fuiscene.label(ro, msg.get((&k_osk[0 as usize]) as u64))
-        let _bo: usize = fuiscene.button(ro, msg.get((&k_oskgo[0 as usize]) as u64), K_OSK)
     }
     // overflow
     if n_rows == 0 {
@@ -895,12 +902,23 @@ fn relayout() {
     paint_now()
 }
 
+fn osk_index() -> u64 {
+    var i: u64 = 0
+    while i < n_rows {
+        if row_id[i as usize] == OSK_TILE {
+            return i
+        }
+        i = i + 1
+    }
+    return 0
+}
+
 fn say_osk_rect() {
     if osk_on == 0 {
         return
     }
     let _s: bool = fuiscene.win_select(tp_win)
-    let g: u64 = fuiscene.key_geom(K_OSK)
+    let g: u64 = fuiscene.key_geom(K_ITEM + osk_index())
     let _u: bool = fuiscene.win_select(0)
     if g == 0 {
         return
@@ -1146,15 +1164,16 @@ fn click_slot(slot: u64) {
     }
 }
 
+// One tap starts the keyboard, the next one closes it again (osktray.launch toggles the running instance).
+fn toggle_osk() {
+    let pid: u64 = osktray.launch()
+    say((&s_oskpid[0 as usize]) as u64)
+    lineout.add_num(pid)
+    lineout.end_line()
+    shut((&s_oskwhy[0 as usize]) as u64)
+}
+
 fn on_key(key: u64) -> bool {
-    if key == K_OSK {
-        let pid: u64 = osktray.launch()
-        say((&s_oskpid[0 as usize]) as u64)
-        lineout.add_num(pid)
-        lineout.end_line()
-        shut((&s_oskwhy[0 as usize]) as u64)
-        return true
-    }
     if key >= K_ITEM && key < K_ITEM + n_rows {
         if swallow_click != 0 {
             swallow_click = 0
@@ -1163,6 +1182,10 @@ fn on_key(key: u64) -> bool {
         let id: u64 = row_id[(key - K_ITEM) as usize]
         if id >= SLOT_TAG {
             click_slot(id - SLOT_TAG)
+            return true
+        }
+        if id == OSK_TILE {
+            toggle_osk()
             return true
         }
         let _c: bool = tray.tray_click(&tr, id, tray.BTN_LEFT)
@@ -1179,7 +1202,7 @@ fn on_key(key: u64) -> bool {
         let _s: bool = fuiscene.win_select(tp_win)
         let rk: u64 = fuiscene.key_at(fuiscene.right_x(), fuiscene.right_y())
         let _u: bool = fuiscene.win_select(0)
-        if rk >= K_ITEM && rk < K_ITEM + n_rows && row_id[(rk - K_ITEM) as usize] < SLOT_TAG {
+        if rk >= K_ITEM && rk < K_ITEM + n_rows && row_id[(rk - K_ITEM) as usize] < SLOT_TAG && row_id[(rk - K_ITEM) as usize] != OSK_TILE {
             open_menu(row_id[(rk - K_ITEM) as usize])
             return true
         }
