@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only
  * Shared-memory failure diagnostics (kernel/diag/shmdiag.fi): every failing memfd_create / ftruncate(memfd) / mmap(MAP_SHARED) bumps a
- * counter in /proc/meminfo (ShmFail*) and writes a rate-limited klog line "shm fail <op> e<errno> shm <live>/<max> free <n> low <n>". */
+ * counter in /proc/meminfo (ShmFail*) and writes a rate-limited klog line "shm fail <op> e<errno> shm <live>/<max> free <n> low <n> maps <live>/<max>". */
 #define TNAME "shmdiag"
 #include "t.h"
 #include <fcntl.h>
@@ -91,7 +91,7 @@ int main(void)
     read_klog();
     char *line = strstr(klog, "shm fail memfd e");
     CHECK("klog_line_memfd", line != 0, "no 'shm fail memfd e' line in /proc/klog");
-    CHECK("klog_line_fields", line && strstr(line, " shm ") && strstr(line, " free ") && strstr(line, " low "), "line=%.80s", line ? line : "(none)");
+    CHECK("klog_line_fields", line && strstr(line, " shm ") && strstr(line, " free ") && strstr(line, " low ") && strstr(line, " maps "), "line=%.80s", line ? line : "(none)");
     CHECK("klog_line_truncate", strstr(klog, "shm fail ftruncate e27 len 1099511627776 shm") != 0, "no 'shm fail ftruncate e27 len 1099511627776' line");
     CHECK("klog_line_mmap", strstr(klog, "shm fail mmap e12 len 4096 shm") != 0, "no 'shm fail mmap e12 len 4096' line");
 
