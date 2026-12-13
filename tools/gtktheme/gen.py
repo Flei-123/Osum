@@ -19,6 +19,9 @@ WHITE = "ffffff"
 CAPTION_BUTTON_WIDTH = 46
 CAPTION_BUTTON_HEIGHT = 32
 GLYPH_SIZE = 10
+# Hover/pressed overlay strength (percent of the text colour); Win11 uses a similar light veil.
+HOVER_PERCENT = 14
+ACTIVE_PERCENT = 22
 # Outputs: the GTK themes plus ONE userChrome.css for both modes (light roles plain, dark roles via prefers-color-scheme).
 CHROME_OUT = os.path.join(ROOT, "assets", "xfx", "userChrome.css")
 GLYPHS = {
@@ -79,6 +82,7 @@ def render(template, roles, dark_roles=None):
         css = css.replace("{{%s}}" % name, "#" + value)
     css = css.replace("{{caption_width}}", str(CAPTION_BUTTON_WIDTH)).replace("{{caption_height}}", str(CAPTION_BUTTON_HEIGHT))
     css = css.replace("{{glyph_size}}", str(GLYPH_SIZE))
+    css = css.replace("{{hover_pct}}", str(HOVER_PERCENT)).replace("{{active_pct}}", str(ACTIVE_PERCENT))
     for name, path in GLYPHS.items():
         css = css.replace("{{icon_%s}}" % name, glyph_uri(path, roles["text"]))
         css = css.replace("{{dark_icon_%s}}" % name, glyph_uri(path, dark.get("text", roles["text"])))
