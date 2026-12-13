@@ -14,15 +14,19 @@ import ulib
 import taskmgr.tkbase
 import taskmgr.tkbuild
 import taskmgr.tkfamily
+import taskmgr.tkgroup
+import taskmgr.tkhead
 import taskmgr.tkkpi
 import taskmgr.tkrows
 import taskmgr.tkutil
 
-static mut ask: [u8; 128] = [0 as u8; 128]
+static mut ask: [u8; 160] = [0 as u8; 160]
 
 static mut k_asktitle: [u8; 18] = "taskmgr.ask.title\0"
 
 static mut k_asktext: [u8; 17] = "taskmgr.ask.text\0"
+
+static mut k_askgroup: [u8; 18] = "taskmgr.ask.group\0"
 
 static mut k_cx_eff: [u8; 16] = "taskmgr.ctx.eff\0"
 
@@ -47,6 +51,9 @@ static mut m_rc: [u8; 5] = " rc=\0"
 static mut search_last: [u8; 64] = [0 as u8; 64]
 
 static mut cx_open: u64 = 0
+
+// The pending End-task question is for a whole group (every process of the family).
+static mut ask_group: bool = false
 
 static mut k_cx_end: [u8; 16] = "taskmgr.ctx.end\0"
 
@@ -96,7 +103,7 @@ fn ctx_rows() -> u64 {
     ctxreg.add(ctxreg.CTX_TASKMGR_ITEM, tkutil.ptr((&k_cx_norm[0]) as u64), 3, 2)
     var flags: u64 = 0
     let sl: u64 = tkfamily.slot_of_pid(tkbase.sel_pid)
-    if sl < tkbase.SLOTS && tkbase.p_kind[(sl) as usize] == 3 {
+    if sl < tkbase.SLOTS && tkbase.p_kind[(sl) as usize] == 3 && !tkgroup.is_group_selected() {
         if tmio.prio(sl) == 1 {
             flags = 2
         } else {
@@ -119,11 +126,10 @@ fn ctx_open() {
     if row == fuiscene.HEAD_ROW {
         return
     }
-    let sl: u64 = tmview.slot_at(row)
-    if sl == tmview.NONE {
+    if tmview.slot_at(row) == tmview.NONE && !tkgroup.on_group_row(row) {
         return
     }
-    tkbase.sel_pid = tkbase.p_pid[(sl) as usize]
+    tkgroup.select_row(row)
     fuiscene.table_set_sel(tkbase.K_TAB, row)
     tkkpi.build_sel()
     let n: u64 = ctx_rows()
@@ -190,20 +196,27 @@ fn ask() {
     }
     let d: u64 = (&ask[0]) as u64
     var a: u64 = 0
-    a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_asktext[0]) as u64)))
-    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
     let sl: u64 = tkfamily.slot_of_pid(tkbase.sel_pid)
-    if sl < tkbase.SLOTS {
-        a = tmfmt.put_str(d, a, tkutil.name_of(sl))
+    if tkgroup.is_group_selected() {
+        a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_askgroup[0]) as u64)))
         a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+        a = tmfmt.put_str(d, a, tkhead.family_name(sl))
+    } else {
+        a = tmfmt.put_str(d, a, msg.get(tkutil.ptr((&k_asktext[0]) as u64)))
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+        if sl < tkbase.SLOTS {
+            a = tmfmt.put_str(d, a, tkutil.name_of(sl))
+            a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_sp[0]) as u64))
+        }
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_op[0]) as u64))
+        a = tmfmt.put_num(d, a, tkbase.sel_pid)
+        a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_cl[0]) as u64))
     }
-    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_op[0]) as u64))
-    a = tmfmt.put_num(d, a, tkbase.sel_pid)
-    a = tmfmt.put_str(d, a, tkutil.ptr((&tkbase.u_cl[0]) as u64))
     a = tmfmt.put_str(d, a, tkutil.ptr((&u_q[0]) as u64))
     fuiscene.dialog_open(msg.get(tkutil.ptr((&k_asktitle[0]) as u64)), d,
         tkutil.ptr(msg.get((&t_ok[0]) as u64)), tkutil.ptr(msg.get((&t_abbr[0]) as u64)))
     tkbase.ask_pid = tkbase.sel_pid
+    ask_group = tkgroup.is_group_selected()
     tkutil.z_new(tkutil.ptr((&m_ask[0]) as u64))
     tkutil.z_num(tkbase.ask_pid)
     tkutil.z_end()
@@ -216,6 +229,11 @@ fn ask() {
 }
 
 fn toeten() {
+    if ask_group {
+        let _n: u64 = tkgroup.kill_group(tkfamily.slot_of_pid(tkbase.ask_pid))
+        tkgroup.forget()
+        return
+    }
     let rc: u64 = ulib.sys(ulib.SYS_KILL, tkbase.ask_pid, 137, 0)
     tkutil.z_new(tkutil.ptr((&m_kill[0]) as u64))
     tkutil.z_num(tkbase.ask_pid)

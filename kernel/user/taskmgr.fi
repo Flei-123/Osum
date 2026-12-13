@@ -18,6 +18,7 @@ import taskmgr.tkbase
 import taskmgr.tkbuild
 import taskmgr.tkctx
 import taskmgr.tkfamily
+import taskmgr.tkgroup
 import taskmgr.tkhead
 import taskmgr.tkkpi
 import taskmgr.tkreport
@@ -80,6 +81,23 @@ static mut a_report: [u8; 7] = "report\0"
 static mut a_nohit: [u8; 6] = "nohit\0"
 
 const PAGE_PERF: u64 = 1
+
+// Fold or unfold the group on `row` (key 0 = toggle, KEY_LEFT / KEY_RIGHT = close / open) and keep it selected.
+fn fold_row(row: u64, key: u64) {
+    if !tkgroup.fold_key(row, key) {
+        return
+    }
+    let f: u64 = tmview.fam_at(row)
+    tkrows.build_rows()
+    fuiscene.table_set_blob(tkbase.K_TAB, tkutil.ptr((&tkbase.blob[0]) as u64))
+    fuiscene.table_set_sel(tkbase.K_TAB, tmview.row_of_fam(f))
+    tkgroup.describe()
+    tkutil.z_new(tkutil.ptr((&m_fold[0]) as u64))
+    tkutil.z_num(tkbase.p_pid[(f) as usize])
+    tkutil.z_kv(tkutil.ptr((&tkbase.m_folded[0]) as u64), tmview.fam_folded(f))
+    tkutil.z_end()
+    fuiscene.refresh()
+}
 
 fn u_start(args: u64) -> u64 {
     let takt: u64 = tkkpi.arg_num(args, tkutil.ptr((&a_takt[0]) as u64), 1000)
@@ -249,26 +267,23 @@ fn u_start(args: u64) -> u64 {
                 tkutil.z_end()
             } else {
                 let z: u64 = fuiscene.table_sel(tkbase.K_TAB)
-                let zs: u64 = tmview.slot_at(z)
-                let zf: u64 = tmview.fam_at(z)
-                if zs == tmview.NONE && zf != tmview.NONE {
-                    tmview.fam_toggle(zf)
-                    tkrows.build_rows()
-                    fuiscene.table_set_blob(tkbase.K_TAB, tkutil.ptr((&tkbase.blob[0]) as u64))
-                    fuiscene.table_set_sel(tkbase.K_TAB, z)
-                    tkutil.z_new(tkutil.ptr((&m_fold[0]) as u64))
-                    tkutil.z_num(tkbase.p_pid[(zf) as usize])
-                    tkutil.z_kv(tkutil.ptr((&tkbase.m_folded[0]) as u64), tmview.fam_folded(zf))
-                    tkutil.z_end()
-                    fuiscene.refresh()
-                } else if zs != tmview.NONE {
-                    tkbase.sel_pid = tkbase.p_pid[(zs) as usize]
-                    tkkpi.build_sel()
-                    tkutil.z_new(tkutil.ptr((&m_choice[0]) as u64))
-                    tkutil.z_num(tkbase.sel_pid)
-                    tkutil.z_end()
-                    fuiscene.refresh()
+                tkgroup.select_row(z)
+                if tkgroup.on_group_row(z) {
+                    // Arrow keys only move the selection; a click or Enter folds (Left/Right are handled below).
+                    var click_key: u64 = 0
+                    if fuiscene.key_seq() != key_seen {
+                        click_key = fuiscene.key_any()
+                    }
+                    if click_key == 0 || click_key == hostkey.KEY_ENTER {
+                        fold_row(z, 0)
+                    }
                 }
+                tkkpi.build_sel()
+                tkgroup.describe()
+                tkutil.z_new(tkutil.ptr((&m_choice[0]) as u64))
+                tkutil.z_num(tkbase.sel_pid)
+                tkutil.z_end()
+                fuiscene.refresh()
             }
         } else if key == tkbase.K_SEARCH {
             if tmview.rows() == 0 {
@@ -312,6 +327,9 @@ fn u_start(args: u64) -> u64 {
                     gemeldet = false
                 }
             }
+            if (ka == hostkey.KEY_LEFT || ka == hostkey.KEY_RIGHT) && tkbase.page == 0 && fuiscene.focus_key() == tkbase.K_TAB {
+                fold_row(fuiscene.table_sel(tkbase.K_TAB), ka)
+            }
             if fuiscene.key_any() == hostkey.KEY_DEL && tkbase.page == 0 && tkbase.sel_pid != 0 && tkbase.ask_pid == 0
                 && fuiscene.focus_key() != tkbase.K_SEARCH {
                 tkctx.ask()
@@ -334,7 +352,7 @@ fn u_start(args: u64) -> u64 {
                 fuiscene.table_set_blob(tmpages.table_key(tkbase.page), tkbuild.page_blob(tkbase.page))
             }
             if tkbase.sel_pid != 0 && tkfamily.slot_of_pid(tkbase.sel_pid) >= tkbase.SLOTS {
-                tkbase.sel_pid = 0
+                tkgroup.forget()
             }
             tkkpi.build_sel()
             if tkbase.page == 0 {

@@ -3,6 +3,7 @@ profile app
 
 import dsword
 import fui.ds_icons_names
+import tmcols
 import tmsearch
 import tmview
 import ulib
@@ -107,30 +108,26 @@ fn same_family(a: u64, b: u64) -> bool {
     return tkbase.p_kind[(a) as usize] == 3 && tkutil.has_name(a) && tkutil.has_name(b) && ulib.streq(tkutil.name_of(a), tkutil.name_of(b))
 }
 
-fn fam_pm(lead: u64) -> u64 {
+// Sum of one column over all members of the family led by `lead` (a group row shows the sum of its processes).
+fn fam_total(lead: u64, col: u64) -> u64 {
     var sum: u64 = 0
     var i: u64 = 0
     while i < tkbase.nlive {
         let t: u64 = tkbase.ord[(i) as usize]
-        if same_family(t, lead) {
-            sum = sum + tkbase.p_pm[(t) as usize]
+        if same_family(t, lead) && tkhead.group_of_slot(t) == tkhead.group_of_slot(lead) {
+            sum = sum + tkutil.col_value(t, col)
         }
         i = i + 1
     }
     return sum
 }
 
+fn fam_pm(lead: u64) -> u64 {
+    return fam_total(lead, tmcols.C_CPU)
+}
+
 fn fam_pages(lead: u64) -> u64 {
-    var sum: u64 = 0
-    var i: u64 = 0
-    while i < tkbase.nlive {
-        let t: u64 = tkbase.ord[(i) as usize]
-        if same_family(t, lead) {
-            sum = sum + tkbase.p_pages[(t) as usize]
-        }
-        i = i + 1
-    }
-    return sum
+    return fam_total(lead, tmcols.C_MEM)
 }
 
 fn group_key(g: u64) -> u64 {
@@ -141,6 +138,71 @@ fn group_key(g: u64) -> u64 {
         return tkutil.ptr((&k_g_bg[0]) as u64)
     }
     return tkutil.ptr((&k_g_sys[0]) as u64)
+}
+
+// Display order: a family is ONE unit sorted by the sum of its members, members stay together and are
+// sorted among themselves (Windows task manager). `vb_ord` holds indices into `vb_slot`.
+static mut vb_lead: [u64; 512] = [0 as u64; 512]
+
+static mut vb_key: [u64; 512] = [0 as u64; 512]
+
+static mut vb_ord: [u64; 512] = [0 as u64; 512]
+
+fn unit_of(i: u64) -> u64 {
+    if vb_lead[(i) as usize] != tmview.NONE {
+        return vb_lead[(i) as usize]
+    }
+    return vb_slot[(i) as usize]
+}
+
+fn unit_key(i: u64) -> u64 {
+    let lead: u64 = vb_lead[(i) as usize]
+    if lead == tmview.NONE || tkbase.sort_col == tmcols.C_NAME || tkbase.sort_col == tmcols.C_STATE {
+        return tkutil.sort_key(unit_of(i))
+    }
+    return fam_total(lead, tkbase.sort_col)
+}
+
+fn unit_before(a: u64, b: u64) -> bool {
+    if unit_of(a) == unit_of(b) {
+        return tkutil.before(vb_slot[(a) as usize], vb_slot[(b) as usize])
+    }
+    if tkbase.sort_col == tmcols.C_NAME {
+        return tkutil.before(unit_of(a), unit_of(b))
+    }
+    let ka: u64 = vb_key[(a) as usize]
+    let kb: u64 = vb_key[(b) as usize]
+    if ka == kb {
+        return tkbase.p_pid[(unit_of(a)) as usize] < tkbase.p_pid[(unit_of(b)) as usize]
+    }
+    if tkbase.sort_ab != 0 {
+        return ka > kb
+    }
+    return ka < kb
+}
+
+fn sort_units(n: u64) {
+    var i: u64 = 0
+    while i < n {
+        vb_lead[(i) as usize] = family_leader(i, n)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        vb_key[(i) as usize] = unit_key(i)
+        i = i + 1
+    }
+    i = 0
+    while i < n {
+        let v: u64 = i
+        var j: u64 = i
+        while j > 0 && unit_before(v, vb_ord[(j - 1) as usize]) {
+            vb_ord[(j) as usize] = vb_ord[(j - 1) as usize]
+            j = j - 1
+        }
+        vb_ord[(j) as usize] = v
+        i = i + 1
+    }
 }
 
 fn view_build() {
@@ -156,10 +218,11 @@ fn view_build() {
         }
         i = i + 1
     }
+    sort_units(n)
     i = 0
     while i < n {
-        let sl: u64 = vb_slot[(i) as usize]
-        tmview.add(sl, tkhead.group_of_slot(sl), family_leader(i, n))
+        let k: u64 = vb_ord[(i) as usize]
+        tmview.add(vb_slot[(k) as usize], tkhead.group_of_slot(vb_slot[(k) as usize]), vb_lead[(k) as usize])
         i = i + 1
     }
     tmview.finish()
