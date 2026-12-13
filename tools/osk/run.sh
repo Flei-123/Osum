@@ -13,7 +13,10 @@ bash tools/osk/shot.sh "$D/new" > "$D/new.log" 2>&1
 python3 -I tools/osk/check.py "$D/new" | tee "$D/new.res"
 bash tools/osk/shot.sh "$D/bad" badscan > "$D/bad.log" 2>&1
 python3 -I tools/osk/check.py "$D/bad" badscan | tee "$D/bad.res"
-[ -n "$KEEP" ] && { mkdir -p "$KEEP"; cp -r "$D"/new "$D"/bad "$KEEP/" 2>/dev/null; }
+# At 200 % the window must grow with the keys (it stayed at 100 % size and cut the keyboard off on the Surface, r1671).
+OSK_EXTRA=uiscale=2 bash tools/osk/shot.sh "$D/s200" > "$D/s200.log" 2>&1
+python3 -I tools/osk/check.py "$D/s200" fit | tee "$D/s200.res"
+[ -n "$KEEP" ] && { mkdir -p "$KEEP"; cp -r "$D"/new "$D"/bad "$D"/s200 "$KEEP/" 2>/dev/null; }
 n=$(cat "$D"/*.res | grep -a -c '^  FAIL')
 o=$(cat "$D"/*.res | grep -a -c '^  OK')
 echo "OSK: $((pass + o)) ok, $((fail + n)) fail"; [ "$n" = 0 ] && [ "$fail" = 0 ]
