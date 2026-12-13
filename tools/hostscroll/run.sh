@@ -37,6 +37,7 @@ static_checks() {
     has "a table at its end hands the wheel to the pane" "$r/kernel/user/fuiscene/fsrun.fi" 'takes_wheel(chain, fsctpix.usable(k), fsctpix.vp(k), delta)'
     has "a text field at its end hands the wheel to the pane" "$r/kernel/user/fuiscene/fsrun.fi" 'takes_wheel(chain, fsedpix.usable(ek), fsedpix.vp(ek), delta)'
     has "the wheel is chained before the pane scrolls" "$r/kernel/user/fuiscene/fsrun.fi" 'if !side && inner_scroll(x, y, delta, true) {'
+    has "a viewport without vertical room hands the touchpad scroll to the scrollable ancestor" "$r/kernel/user/fuiscene/fsctl.fi" 'if dx == 0.0 && dy != 0.0 && viewport.viewport_max_y(v) == 0.0 {'
     has "pane content height reaches the deepest child" "$r/kernel/user/fuiscene/fsctl.fi" 'ch = pane_content_h(cn)'
     has "pane scroll bar is in device pixels" "$r/kernel/user/fuiscene/fsctl.fi" 'viewport.viewport_set_bar(pane_vp(slot), fscore.sp(PANE_BAR) as usize)'
     if grep -rEqa 'fn (paint_list|paint_table|row_under|scroll_to|paint_scroll|row_h_of)\b' "$h"; then echo "FAIL row-based scroll code is back in the host"; fi
@@ -44,7 +45,7 @@ static_checks() {
 }
 
 real=$(static_checks "$PWD")
-if [ -z "$real" ]; then ok "static wiring holds"; pass=$((pass+14)); else bad "static wiring"; echo "$real"; fi
+if [ -z "$real" ]; then ok "static wiring holds"; pass=$((pass+15)); else bad "static wiring"; echo "$real"; fi
 
 mutant() { # name python-expression-on-s (file relative to root) old new  |  special 'add'
     local d="$T/m_$1"; rm -rf "$d"; mkdir -p "$d/kernel/user"
@@ -70,6 +71,7 @@ mutant no-table-chaining kernel/user/fuiscene/fsrun.fi 'takes_wheel(chain, fsctp
 mutant no-field-chaining kernel/user/fuiscene/fsrun.fi 'takes_wheel(chain, fsedpix.usable(ek), fsedpix.vp(ek), delta)' 'true'
 mutant box-only-content kernel/user/fuiscene/fsctl.fi 'ch = pane_content_h(cn)' 'ch = widget.w_h(e)'
 mutant unscaled-bar kernel/user/fuiscene/fsctl.fi 'fscore.sp(PANE_BAR) as usize)' 'PANE_BAR as usize)'
+mutant no-ancestor-chaining kernel/user/fuiscene/fsctl.fi 'if dx == 0.0 && dy != 0.0 && viewport.viewport_max_y(v) == 0.0 {' 'if dx == 0.0 && dy != 0.0 && viewport.viewport_max_y(v) == 0.0 && viewport.viewport_max_x(v) > 0.0 {'
 mutant row-scroll-back kernel/user/fuiapp/host/hdraw.fi 'fn key_mod() -> u64 {' 'fn scroll_to(i: u64, z: u64) {
 }
 

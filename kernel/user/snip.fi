@@ -23,11 +23,15 @@ const SYS_DISPGET: u64 = 1810
 const DG_PITCH: u64 = 30
 const DG_BPP: u64 = 31
 
+// Floor of the capture buffer; screens bigger than this (1920x1080, 2496x1664) map their own size in map_pix().
 const PIXCAP: u64 = 4587520
+// One scan line is read through a stack buffer of this size: 4096 pixels at 32 bpp.
+const LINE_BYTES: u64 = 16384
 const ROHCAP: u64 = 65536
 const KOMPCAP: u64 = 98304
 
 static mut pix: u64 = 0
+static mut pix_cap: u64 = 0
 static mut roh: u64 = 0
 static mut komp: u64 = 0
 static mut bw: u64 = 0
@@ -95,6 +99,17 @@ fn map(n: u64) -> u64 {
     return p
 }
 
+// The capture buffer must hold a whole frame: a fixed size made every screenshot fail above ~1.1 M pixels.
+fn map_pix() -> u64 {
+    var bytes: u64 = PIXCAP
+    let frame: u64 = hosthead.screen_w() * hosthead.screen_h() * 4
+    if frame > bytes {
+        bytes = frame
+    }
+    pix_cap = bytes
+    return map(bytes)
+}
+
 fn screen_dims() {
     scr_w = hosthead.screen_w()
     scr_h = hosthead.screen_h()
@@ -109,14 +124,14 @@ fn screen_dims() {
 }
 
 fn aufnehmen(x: u64, y: u64, w: u64, h: u64) -> bool {
-    if w == 0 || h == 0 || w * h > PIXCAP / 4 {
+    if w == 0 || h == 0 || w * h > pix_cap / 4 {
         return false
     }
     let fd: u64 = io.open((&T_DEV[(0) as usize]) as u64, 0)
     if ulib.bad(fd) {
         return false
     }
-    var line: [u8; 8192] = [0 as u8; 8192]
+    var line: [u8; 16384] = [0 as u8; 16384]
     let zp: u64 = (&line[(0) as usize]) as u64
     var r: u64 = 0
     var gut: bool = true
@@ -126,8 +141,8 @@ fn aufnehmen(x: u64, y: u64, w: u64, h: u64) -> bool {
             gut = false
         } else {
             var n: u64 = w * bpp
-            if n > 8192 {
-                n = 8192
+            if n > LINE_BYTES {
+                n = LINE_BYTES
             }
             let g: u64 = io.read_full(fd, zp, n)
             if ulib.bad(g) {
@@ -418,6 +433,8 @@ fn save(pfadp: u64) -> bool {
     }
     let ok: bool = image.png_file(fd, pix, bw, bh, roh, ROHCAP, komp,
         KOMPCAP)
+    // Flush before close: a screenshot taken right before a shutdown or a VM stop must not lose its last blocks.
+    io.fsync(fd)
     io.close(fd)
     if !ok {
         return false
@@ -550,7 +567,7 @@ fn u_gui(region: bool, delay_s: u64) -> u64 {
     var s_h: [u8; 4] = " h=\0"
     var s_shot: [u8; 18] = "snip: aufnahme w=\0"
     var s_save: [u8; 17] = "snip: gesichert \0"
-    pix = map(PIXCAP)
+    pix = map_pix()
     roh = map(ROHCAP)
     komp = map(KOMPCAP)
     if pix == 0 || roh == 0 || komp == 0 {
@@ -770,7 +787,7 @@ fn u_start(args: u64) -> u64 {
         lineout.end_line()
         return 1
     }
-    pix = map(PIXCAP)
+    pix = map_pix()
     roh = map(ROHCAP)
     komp = map(KOMPCAP)
     if pix == 0 || roh == 0 || komp == 0 {
