@@ -31,6 +31,11 @@ foto 01-tip
 fahre 600,300
 warte 3
 foto 02-gone
+fahreauf netz
+warte 5
+foto 05-nettip
+fahre 600,300
+warte 3
 taste meta_l
 warte 5
 tippe terminal
@@ -132,6 +137,12 @@ else
 fi
 # not anchored: the wm's own serial line ("wm: termzei") can end right in front of it
 grep -aq 'wlib: tip closed' "$S" && ok "the bubble was closed (\`wlib: tip closed\`)" || bad "no 'wlib: tip closed'"
+# 2b. the network field: its status goes into the tooltip, never as a hint plate across the free bar span (r1669)
+NET_WORDS='Connected|No carrier|Carrier present|Address present|No internet'
+if grep -aEq "wlib: tip \[($NET_WORDS)" "$S"; then ok "the network tooltip carries the status: $(grep -aEo "wlib: tip \[($NET_WORDS)[^]]*" "$S" | head -1)"
+else bad "no network status in a tooltip ($(grep -a 'wlib: tip \[' "$S" | sed -n 2p | cut -c1-80))"; fi
+if grep -aEq "taskbar: hover .*($NET_WORDS)" "$S"; then bad "the network status was painted into the bar: $(grep -aE "taskbar: hover .*($NET_WORDS)" "$S" | head -1 | cut -c1-120)"
+else ok "no in-bar hint for the network field"; fi
 # 3. the toast
 # not anchored at the line start: the shell's prompt ("osum$ ") shares the serial line and
 # lands in front of the bar's line when the two write at the same moment
