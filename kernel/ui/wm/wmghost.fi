@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Drag ghost: a translucent preview (page icon, first item name, count badge) that hangs at the pointer while a drag
+// payload is on the bus and the left button is held. It lives in the compositor so every app that starts a drag via the
+// transfer API gets it for free; nobody paints a ghost per app.
+profile kernel
+
+import bus.bus
+import bus.slots
+import drv.hid.ps2m
+import gfx.fb
+import gfx.ttf
+import utf8
+import ui.wm.wmbase
+import ui.wm.wmdraw
+import ui.wm.wmlayout
+import libc.numeric
+
+export { sync, refresh, paint, active, GHOST_ALPHA }
+
+const NAME_MAX: u64 = 48
+const PAYLOAD_MAX: u64 = 400
+const GHOST_ALPHA: u64 = 190
+const BADGE_MAX: u64 = 99
+// Offset from the pointer tip in UI-font pixels, so the arrow never covers the ghost.
+const OFFSET_UNITS: i64 = 1
+const HEIGHT_UNITS: i64 = 3
+const ICON_UNITS: i64 = 2
+const LABEL_MAX_UNITS: i64 = 14
+const BODY_RGB: u64 = 0x1F2430
+const PAGE_RGB: u64 = 0xF2F2F2
+const LINE_RGB: u64 = 0x9AA0AA
+const BADGE_RGB: u64 = 0xD83A4A
+const TEXT_RGB: u64 = 0xFFFFFF
+const FS_SLASH: u64 = 47
+
+static mut g_left: u64 = 0
+static mut g_on: bool = false
+static mut g_count: u64 = 0
+static mut g_name_n: u64 = 0
+static mut g_name: [u8; 48] = [0 as u8; 48]
+static mut g_payload: [u8; 400] = [0 as u8; 400]
+// Last painted box (x0, y0, x1, y1) so the next sync can damage the old position.
+static mut g_box: [i64; 4] = [0 as i64; 4]
+
+fn active() -> bool {
+    return g_on
+}
+
+fn unit(state: u64) -> i64 {
+    return wmlayout.gs(state, wmlayout.S_PX_UI) as i64
+}
+
+fn name_set(from: u64, n: u64) {
+    var k: u64 = 0
+    while k < n && k < NAME_MAX {
+        g_name[k as usize] = g_payload[(from + k) as usize]
+        k = k + 1
+    }
+    g_name_n = k
+}
+
+// One list entry: keep the last path component, drop "file://" implicitly because we cut at the last slash.
+fn entry_name(start: u64, end: u64) {
+    var from: u64 = start
+    var k: u64 = start
+    while k < end {
+        if g_payload[k as usize] as u64 == FS_SLASH && k + 1 < end {
+            from = k + 1
+        }
+        k = k + 1
+    }
+    name_set(from, end - from)
+}
+
+fn parse_lines(n: u64, keep_name: bool) {
+    var line_start: u64 = 0
+    var k: u64 = 0
+    g_count = 0
+    while k <= n {
+        let at_end: bool = k == n
+        var c: u64 = 10
+        if !at_end {
+            c = g_payload[k as usize] as u64
+        }
+        if c == 10 || c == 13 || c == 0 {
+            if k > line_start {
+                if g_count == 0 && keep_name {
+                    entry_name(line_start, k)
+                }
+                g_count = g_count + 1
+            }
+            line_start = k + 1
+        }
+        k = k + 1
+    }
+}
+
+fn load_payload(state: u64) {
+    g_count = 0
+    g_name_n = 0
+    let types: u64 = slots.drag_types(state)
+    var want: u64 = 0
+    if (types & bus.T_FILES) != 0 {
+        want = 5
+    } else if (types & bus.T_PATH) != 0 {
+        want = 2
+    } else if (types & bus.T_TEXT) != 0 {
+        want = 1
+    }
+    if want == 0 {
+        return
+    }
+    let n: u64 = slots.get(state, slots.SEL_DRAG, 0, want, (&g_payload[0]) as u64, PAYLOAD_MAX, 0)
+    if n > PAYLOAD_MAX {
+        return
+    }
+    if want == 1 {
+        g_count = 1
+        name_set(0, n)
+        return
+    }
+    parse_lines(n, true)
+}
+
+fn box_damage(state: u64) {
+    if g_box[2] <= g_box[0] {
+        return
+    }
+    wmbase.damage(state, g_box[0], g_box[1], g_box[2], g_box[3])
+}
+
+// Text advance in pixels; draws only when the clip rectangle is non-empty.
+fn text_run(state: u64, p: u64, x: i64, base: i64, n: u64, color: u64, ax0: i64, ay0: i64, ax1: i64, ay1: i64) -> i64 {
+    let f: u64 = wmlayout.gs(state, wmlayout.S_FONT_UI)
+    let px: u64 = wmlayout.gs(state, wmlayout.S_PX_UI)
+    if f >= ttf.MAX_FONTS {
+        return x
+    }
+    var cx: i64 = x * 64
+    var k: u64 = 0
+    while k < n {
+        let v: u64 = utf8.next(p, n, k)
+        let l: u64 = utf8.len_of(v)
+        let c: u64 = utf8.cp_of(v)
+        if l == 0 || c == 0 {
+            k = n
+        } else {
+            let slot: u64 = ttf.glyph(state, f, c, px)
+            if slot < ttf.SLOTS {
+                if ax1 > ax0 && (cx >> 6) + ttf.g_w(state, slot) as i64 <= ax1 {
+                    wmdraw.fb_glyph(state, slot, cx >> 6, base, color, ax0, ay0, ax1, ay1)
+                }
+                cx = cx + ttf.g_adv(state, slot)
+            }
+            k = k + l
+        }
+    }
+    return cx >> 6
+}
+
+fn badge_digits(state: u64, bx: i64, by: i64, bs: i64, ax0: i64, ay0: i64, ax1: i64, ay1: i64) {
+    var count: u64 = g_count
+    if count > BADGE_MAX {
+        count = BADGE_MAX
+    }
+    var buf: [u8; 4] = [0 as u8; 4]
+    var n: u64 = 0
+    if count >= 10 {
+        buf[0 as usize] = (48 + count / 10) as u8
+        n = 1
+    }
+    buf[n as usize] = (48 + count % 10) as u8
+    n = n + 1
+    let bp: u64 = (&buf[0]) as u64
+    let tw: i64 = text_run(state, bp, 0, 0, n, 0, 0, 0, 0, 0)
+    let f: u64 = wmlayout.gs(state, wmlayout.S_FONT_UI)
+    let px: u64 = wmlayout.gs(state, wmlayout.S_PX_UI)
+    let asc: i64 = ttf.ascent(state, f, px)
+    let _e: i64 = text_run(state, bp, bx + (bs - tw) / 2, by + (bs + asc) / 2 - 1, n, TEXT_RGB, ax0, ay0, ax1, ay1)
+}
+
+fn paint_icon(state: u64, x: i64, y: i64, s: i64, ax0: i64, ay0: i64, ax1: i64, ay1: i64) {
+    let pw: i64 = s * 3 / 4
+    let px0: i64 = x + (s - pw) / 2
+    wmdraw.fill_round(state, px0, y, pw, s, (s / 8) as u64, PAGE_RGB, 255, ax0, ay0, ax1, ay1)
+    var row: i64 = 0
+    while row < 3 {
+        wmdraw.fill_clip(state, px0 + pw / 5, y + s / 4 + row * (s / 5), pw * 3 / 5, numeric.imax(s / 14, 1),
+            LINE_RGB, 255, ax0, ay0, ax1, ay1)
+        row = row + 1
+    }
+}
+
+fn paint(state: u64, cx0: u64, cy0: u64, cx1: u64, cy1: u64) {
+    if !g_on {
+        return
+    }
+    let u: i64 = unit(state)
+    let x0: i64 = g_box[0]
+    let y0: i64 = g_box[1]
+    let h: i64 = g_box[3] - g_box[1]
+    let w: i64 = g_box[2] - g_box[0]
+    let ax0: i64 = numeric.imax(x0, cx0 as i64)
+    let ay0: i64 = numeric.imax(y0, cy0 as i64)
+    let ax1: i64 = numeric.imin(x0 + w, cx1 as i64)
+    let ay1: i64 = numeric.imin(y0 + h, cy1 as i64)
+    if ax1 <= ax0 || ay1 <= ay0 {
+        return
+    }
+    wmdraw.fill_round(state, x0, y0, w, h, (u / 2) as u64, BODY_RGB, GHOST_ALPHA, ax0, ay0, ax1, ay1)
+    let isz: i64 = u * ICON_UNITS
+    let pad: i64 = (h - isz) / 2
+    paint_icon(state, x0 + pad, y0 + pad, isz, ax0, ay0, ax1, ay1)
+    let f: u64 = wmlayout.gs(state, wmlayout.S_FONT_UI)
+    let px: u64 = wmlayout.gs(state, wmlayout.S_PX_UI)
+    let base: i64 = y0 + (h + ttf.ascent(state, f, px)) / 2 - 1
+    let _e: i64 = text_run(state, (&g_name[0]) as u64, x0 + pad * 2 + isz, base, g_name_n, TEXT_RGB, ax0, ay0, numeric.imin(ax1, x0 + w - pad), ay1)
+    if g_count > 1 {
+        let bs: i64 = u * 3 / 2
+        let bx: i64 = x0 + pad + isz - bs / 2
+        let by: i64 = y0 + pad - bs / 3
+        wmdraw.fill_round(state, bx, by, bs, bs, (bs / 2) as u64, BADGE_RGB, 255, ax0, ay0, ax1, ay1)
+        badge_digits(state, bx, by, bs, ax0, ay0, ax1, ay1)
+    }
+}
+
+fn place(state: u64) {
+    let u: i64 = unit(state)
+    let h: i64 = u * HEIGHT_UNITS
+    let label: i64 = numeric.imin(text_run(state, (&g_name[0]) as u64, 0, 0, g_name_n, 0, 0, 0, 0, 0), u * LABEL_MAX_UNITS)
+    let pad: i64 = (h - u * ICON_UNITS) / 2
+    let w: i64 = pad * 3 + u * ICON_UNITS + label
+    var x: i64 = wmlayout.gs(state, wmlayout.S_CURX) as i64 + u * OFFSET_UNITS
+    var y: i64 = wmlayout.gs(state, wmlayout.S_CURY) as i64 + u * OFFSET_UNITS
+    let sw: i64 = wmlayout.gs(state, wmlayout.S_SW) as i64
+    let sh: i64 = wmlayout.gs(state, wmlayout.S_SH) as i64
+    // Keep the whole ghost on screen: flip to the other side of the pointer instead of clipping.
+    if x + w > sw {
+        x = numeric.imax(wmlayout.gs(state, wmlayout.S_CURX) as i64 - w - u * OFFSET_UNITS, 0)
+    }
+    if y + h > sh {
+        y = numeric.imax(wmlayout.gs(state, wmlayout.S_CURY) as i64 - h - u * OFFSET_UNITS, 0)
+    }
+    g_box[0] = x
+    g_box[1] = y
+    g_box[2] = x + w
+    g_box[3] = y + h
+}
+
+// Re-evaluates visibility and position; damages the old and the new box. Call after every pointer event and after a cancel.
+fn refresh(state: u64) {
+    let want: bool = g_left != 0 && slots.drag_active(state) != 0
+    if !want && !g_on {
+        return
+    }
+    box_damage(state)
+    if !want {
+        g_on = false
+        g_box[2] = g_box[0]
+        return
+    }
+    if !g_on {
+        load_payload(state)
+        g_on = true
+    }
+    place(state)
+    box_damage(state)
+}
+
+fn sync(state: u64, btn: u64) {
+    g_left = btn & ps2m.B_LEFT
+    refresh(state)
+}

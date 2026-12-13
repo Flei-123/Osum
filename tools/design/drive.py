@@ -282,7 +282,7 @@ class Fahrer:
         self.cmd("mouse_button 0")
         time.sleep(1.2)
 
-    def ziehe_halt(self, x0, y0, x1, y1, halt, photo=None, esc=False, schritte=8):
+    def ziehe_halt(self, x0, y0, x1, y1, halt, photo=None, esc=False, schritte=8, photo_esc=None):
         self.fahre(x0, y0)
         time.sleep(0.35)
         self.cmd("mouse_button 1")
@@ -307,6 +307,8 @@ class Fahrer:
         if esc:
             self.cmd("sendkey esc")
             time.sleep(0.5)
+            if photo_esc:
+                self.photo(photo_esc)
         self.cmd("mouse_button 0")
         time.sleep(1.2)
 
@@ -1452,10 +1454,13 @@ def main():
                 x0, y0 = r0[0] + r0[2] // 2, r0[1] + r0[3] // 2
             x1, y1 = (int(v) for v in t[1].split(","))
             fo = None
+            fo_esc = None
             for extra in t[3:]:
                 if extra.startswith("foto="):
                     fo = extra[5:]
-            f.ziehe_halt(x0, y0, x1, y1, float(t[2]), photo=fo, esc=("esc" in t[3:]))
+                if extra.startswith("fotoesc="):
+                    fo_esc = extra[8:]
+            f.ziehe_halt(x0, y0, x1, y1, float(t[2]), photo=fo, esc=("esc" in t[3:]), photo_esc=fo_esc)
             print("ziehhalt (%d,%d) -> (%d,%d) halt %s" % (x0, y0, x1, y1, t[2]))
         elif b == "ziehespur":
             t = arg.split()
