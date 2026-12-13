@@ -15,3 +15,4 @@ Plan for Mesa iris/crocus: `docs/gpu/MESA-INTEL.md`.
 
 - `rc6.fi`: Gen11/Gen12 GT RC6 enable sequence (Linux `gen11_enable_rc6`) plus the register/value allow-list used by
   `kernel/drv/gpu/intel/mmio.fi`. Oracle: `tools/intelgpu/rc6.fi`.
+- `engidle.fi`: engine register blocks per generation (video blocks moved from 0x12000/0x1A000 to 0x1C0000/0x1C8000 on Gen11+) and the `RING_MI_MODE` idle-bit decoding behind the sampled engine counters. Oracle: `tools/intelgpu/engidle.fi`.

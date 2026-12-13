@@ -237,3 +237,13 @@ HP HD Graphics 620 (KBL, `8086:5916`), one-shot `Osum (GPU trial)` entry in `osb
 - Not tested: hardware cursor (`intelgpuddb`), Gen9 blitter, touch.
 - Decision: `nativepolicy.PROVEN_DEVICES = [0x9a49, 0x5916]`; same safety net as section 17 (`safeauto` armed, never in a safe boot, `intelgpuoff` wins).
 - Why the HP showed `flip_status=0` after OTA 8569 (12.12.): `bootconf.arm` kept an existing entry B untouched, and the HP's entry B was a stale copy (old words, no `safeauto`). Every OTA trial boot therefore ran without `safeauto`, and after `ota confirm` the running kernel kept those words until the next restart. Fixed in `bootconf.arm` (entry B is rebuilt from entry 1 on every arm; gate `bootconf` case `staleb`). After a plain restart (entry 1) the HP showed `flip_status=7`, `default=1`. The Surface was not affected (`safeauto` in both entries, `flip_status=7`).
+
+## 12. GPU page: display load, engines, frame time (13.12.2026)
+
+- Problem: on the Surface (TGL) the RC6 residency counter 0x138108 is frozen (value unchanged between reads, `RC6_CONTROL` 0x88040000 latched, `GT_CORE_STATUS` 0x138060 RC0, forcewake ack 0, `POWERGATE_ENABLE` 0xA210 = 4), so the RC6 share cannot be a load figure there. The cause of the frozen counter is not found; coarse power gating (not written by `rc6.fi`) is the first suspect.
+- New honest sources, all cumulative counters in `/proc/gpu` (`kernel/fs/procfs/pfgpu.fi`), deltas taken by the reader (`kernel/user/tmgpuwin.fi`, window >= 1 s):
+  - `gpu0.comp_n`, `gpu0.comp_us`, `gpu0.comp_us_max`, `gpu0.comp_slow`: the compositor's own frame statistics (`wmpresent.frame_us_*`, time from compose start to present end per composite). Valid on every display backend. Share = `comp_us` delta / wall time, labelled "Utilization (display)" in the task manager, used only while the GPU has no counter of its own (`tmgpumodel.load_pm`). Frames/s = `comp_n` delta (`gpu0.frames` stays 0 on the flip path), frame time = mean composite time.
+  - `gpu0.eng_n`, `gpu0.eng_render|copy|video|enhance`: sampled busy counts of the four engines (`RING_MI_MODE` bit 9 clear = busy, `igengine.fi`). On TGL all four read 0x200 (idle) at rest. They show what the hardware executes, not what the compositor costs: the compositor draws on the CPU, so the engines stay near 0 apart from blits.
+  - `gpu0.gen_x10`, `gpu0.device_id`: driver identity line (generation, build id from `/proc/version`).
+- Shared memory: used = scanout buffer bytes (`gpu0.vram_used_bytes`), limit = half of the installed RAM (`tmgpumodel.shared_limit_bytes`, Windows convention); only with a real limit does the page draw a used/limit bar.
+- Gates: `tools/tmgpu/run.sh` (window math + mutants), `tools/intelgpu/engidle.fi` (engine blocks, idle bit, 5 mutants).
