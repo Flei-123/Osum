@@ -13,5 +13,6 @@ Ring-3 retained UI scene wrapper over Firn `fui.scene`, `fui.viewport`, and `pla
 - `fsbarnode.fi` (nodes of a painted bar: frame, `bar_item`, overlay, one registered hook `(key, plate state)`, `key_state`), `fscore.fi`, `fsbase.fi`, `fsdraw.fi`, `fsedit.fi`, `fsfield.fi`, `fsfit.fi`, `fsfocus.fi`, `fsimage.fi`, `fslang.fi`, `fspop.fi` (popup menu paint + keys), `fspopgeo.fi` (popup geometry), `fspoprow.fi` (one row decoded: marks, label, shortcut), `fstile.fi`, `fstoggle.fi` supporting scene/widget modules.
 - `fsplate.fi` `window_plate`: the column that fills a frameless window (control panel) and paints the window's rim and fill with the server radius (`uitheme.win_round`), so the client never draws a second arc inside the server's corner cut. Gate: `tools/aacorner` (qs corners + mutant).
 - Entry point: `kernel/user/fuiscene.fi`.
+- `fsrulecap.fi` writes `fuiscene: sheet_rule_overflow w<win> rules= dropped= max=` when a build lost style rules (sheet full); read by `tools/qsplate`.
 - `fsradtrace.fi` traces the selected table row (screen rect, radius px, theme radii pt) under `/etc/uitrace` for `tools/radscale`.
 - Gates: `tools/overscroll`, `tools/rowscroll`, `tools/fuisurface`, `tools/a11y/scene.sh`, `tools/radscale`.

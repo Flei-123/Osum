@@ -4,6 +4,7 @@
 
 usage: check.py <serial.txt> <scale> <picture.ppm>...
 Geometry comes from the panel's own report (`qs: open`, `qs: kachel`, `qs: plate`); every picture is checked against it.
+A `fuiscene: sheet_rule_overflow` line (a window lost style rules, e.g. the flat tile rules) is a FAIL of its own.
 Prints one OK/FAIL line per picture and tile row; exit status 1 on any FAIL.
 """
 import re
@@ -77,7 +78,10 @@ def main(argv):
         print("FAIL  no panel geometry in the report")
         return 1
     panel = tuple(opens[-1][k] for k in ("x", "y", "w", "h"))
-    failed = 0
+    overflow = [l for l in lines if l.startswith("fuiscene: sheet_rule_overflow")]
+    failed = len(overflow)
+    print(("FAIL  the style sheet refused rules: %s" % overflow[0]) if overflow
+          else "OK    no window lost style rules")
     for path in argv[3:]:
         bad = check_picture(path, scale, panel, cells, plates)
         failed += bool(bad)
