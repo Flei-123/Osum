@@ -177,7 +177,7 @@ static void f_configure_filter(struct ieee80211_hw *hw, unsigned int changed_fla
 			       u64 multicast)
 {
 	if (fake.mc_prepared != fake.mc_configured + 1 || multicast != FILTER_COOKIE ||
-	    !(*total_flags & FILTER_UNHANDLED_BIT))
+	    !(*total_flags & FILTER_UNHANDLED_BIT) || !(changed_flags & FIF_ALLMULTI) || !(*total_flags & FIF_ALLMULTI))
 		fake.contract_errors++;
 	fake.mc_configured++;
 	*total_flags = 0;

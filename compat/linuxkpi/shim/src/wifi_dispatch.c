@@ -65,14 +65,17 @@ static int set_default_edca(struct lkpi_wifi_hw *w)
 
 static void configure_filter(struct lkpi_wifi_hw *w)
 {
-	unsigned int total_flags = FILTER_UNHANDLED_BIT;
+	/* There is no IP stack join list to hand over (mc_list stays empty), so ask for all multicast. iwlmvm only sets
+	 * pass_all when FIF_ALLMULTI is in changed_flags; without it the firmware filter has zero addresses and drops every
+	 * multicast frame, e.g. mDNS answers on 224.0.0.251 (printer discovery found nothing on Wi-Fi). */
+	unsigned int total_flags = FIF_ALLMULTI | FILTER_UNHANDLED_BIT;
 	u64 multicast = 0;
 
 	if (!w->ops->configure_filter)
 		return;
 	if (w->ops->prepare_multicast)
 		multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);
-	w->ops->configure_filter(&w->hw, 0, &total_flags, multicast);
+	w->ops->configure_filter(&w->hw, FIF_ALLMULTI, &total_flags, multicast);
 	if (total_flags & FILTER_UNHANDLED_BIT)
 		_printk("lkpi: configure_filter left the unhandled flag set\n");
 }
