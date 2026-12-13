@@ -46,6 +46,9 @@ atleast "pointer shown by mouse move" 1 "$(count mouse '^wm: pointer shown by mo
 eq "finger 0 lands on the opted-in window: E_TOUCH down (first fingers + palm finger)" 2 "$(count mouse '^wm: touch down slot=0')"
 eq "finger 0 lifts: one E_TOUCH up" 1 "$(count mouse '^wm: touch up slot=0')"
 eq "a finger flagged as palm: one E_TOUCH cancel" 1 "$(count mouse '^wm: touch cancel slot=0')"
+# The window gets focus from the finger itself: between "no focus" and the first E_TOUCH down comes a "wm: fokus id=<that window>".
+focus_by_touch() { awk '/^touchsim: no focus/ {armed=1; next} armed && /^wm: fokus id=/ {split($3,a,"="); id=a[2]} armed && /^wm: touch down slot=0/ {split($5,b,"="); print (id != "" && id == b[2]) ? "yes" : "no"; exit}' "$TMPD/$1.txt"; }
+eq "background window under finger 0 takes focus when the finger lands" yes "$(focus_by_touch mouse)"
 eq "finger 1 lands on the desktop: no E_TOUCH for slot 1" 0 "$(count mouse '^wm: touch down slot=1')"
 echo "== 2. counter-proof: no fingers"
 run nofinger "$BASE" "$TMPD/move.mon" "^wm: hold"

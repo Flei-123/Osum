@@ -4,8 +4,12 @@ profile kernel
 import serial
 import pwr.blchain
 import pwr.hotkeys
+import pwr.pwbright
 import drv.hid.kbd
 import drv.hid.hidmedia
+import drv.hid.kbdmedia
+import drv.hid.kbdrepeat
+import drv.hid.kbdrepeatrun
 
 export {
     selftest
@@ -21,9 +25,13 @@ fn tag(name: u64) {
 
 fn report(name: u64, state: u64) {
     var s_p: [u8; 3] = " p\0"
+    var s_b: [u8; 3] = " b\0"
     tag(name)
     serial.puts((&s_p[0]) as u64)
     serial.dec(blchain.percent(state))
+    // b = the level the OSD and /proc read (PG_BRIGHT); it must follow every key step
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(pwbright.bright(state))
     serial.nl()
 }
 
@@ -51,6 +59,51 @@ fn press_plain(state: u64, code: u64) {
     kbd.on_code(state, code)
     kbd.on_code(state, code | 0x80)
     blchain.service(state)
+}
+
+const SIM_BRIGHT_UP: u64 = 8
+const SIM_REPEAT_WANTED: u64 = 3
+const SIM_SPIN_MAX: u64 = 20000000
+
+fn report_held(name: u64) {
+    tag(name)
+    var s_h: [u8; 2] = " \0"
+    serial.puts((&s_h[0]) as u64)
+    serial.hex(kbdrepeat.held())
+    serial.nl()
+}
+
+// Fn media keys held down must keep repeating (HID reports edges only); mute must not repeat.
+fn repeat_selftest(state: u64) {
+    var n_a: [u8; 12] = "repeat held\0"
+    var n_b: [u8; 14] = "repeat pumped\0"
+    var n_c: [u8; 16] = "repeat released\0"
+    var n_d: [u8; 12] = "repeat mute\0"
+    var s_y: [u8; 4] = " ok\0"
+    var s_n: [u8; 5] = " bad\0"
+    kbdrepeat.set(1, kbdrepeat.DEFAULT_RATE_HZ)
+    blchain.set_percent(state, 50)
+    hidmedia.apply(state, SIM_BRIGHT_UP)
+    report_held((&n_a[0]) as u64)
+    let before: u64 = kbdrepeatrun.injected()
+    var spin: u64 = 0
+    while kbdrepeatrun.injected() - before < SIM_REPEAT_WANTED && spin < SIM_SPIN_MAX {
+        kbdrepeatrun.pump(state)
+        spin = spin + 1
+    }
+    tag((&n_b[0]) as u64)
+    if kbdrepeatrun.injected() - before >= SIM_REPEAT_WANTED {
+        serial.puts((&s_y[0]) as u64)
+    } else {
+        serial.puts((&s_n[0]) as u64)
+    }
+    serial.nl()
+    hidmedia.apply(state, 0)
+    report_held((&n_c[0]) as u64)
+    kbdrepeat.on_make(state, true, kbdmedia.EXT_MUTE)
+    report_held((&n_d[0]) as u64)
+    kbdrepeat.on_break(true, kbdmedia.EXT_MUTE)
+    kbdrepeat.set(kbdrepeat.DEFAULT_DELAY_MS, kbdrepeat.DEFAULT_RATE_HZ)
 }
 
 fn selftest(state: u64) {
@@ -132,6 +185,7 @@ fn selftest(state: u64) {
     hidmedia.apply(state, 2)
     hidmedia.apply(state, 0)
     hidmedia.apply(state, 4 | 1)
+    repeat_selftest(state)
     serial.puts((&s_x[0]) as u64)
     serial.nl()
     var i: u64 = 0

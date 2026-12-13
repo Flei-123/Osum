@@ -4,6 +4,7 @@ profile kernel
 import drv.hid.hidbits
 import drv.hid.kbd
 import drv.hid.kbdmedia
+import drv.hid.kbdrepeat
 
 export { field_mask, apply }
 
@@ -72,21 +73,33 @@ fn ext_code_of_bit(bit: u64) -> u64 {
     return EXT_BRIGHTNESS_DOWN
 }
 
-fn tap(state: u64, code: u64) {
+// Make and break are delivered as the device reports them (not as an instant tap): the
+// down edge arms the shared software repeat (kbdrepeat), so holding Fn+volume/brightness
+// keeps stepping like on Windows. These keyboards send no repeat reports of their own.
+fn make(state: u64, code: u64) {
     kbd.on_code(state, EXT_PREFIX)
     kbd.on_code(state, code)
+    kbdrepeat.on_make(state, true, code)
+}
+
+fn brk(state: u64, code: u64) {
     kbd.on_code(state, EXT_PREFIX)
     kbd.on_code(state, code | RELEASE_BIT)
+    kbdrepeat.on_break(true, code)
 }
 
 fn apply(state: u64, mask: u64) {
     let pressed: u64 = mask & (mask ^ held)
+    let released: u64 = held & (mask ^ held)
     held = mask
     var i: u64 = 0
     while i < BIT_COUNT {
         let bit: u64 = 1 << i
+        if (released & bit) != 0 {
+            brk(state, ext_code_of_bit(bit))
+        }
         if (pressed & bit) != 0 {
-            tap(state, ext_code_of_bit(bit))
+            make(state, ext_code_of_bit(bit))
         }
         i = i + 1
     }
