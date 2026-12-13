@@ -49,6 +49,7 @@ mutate hideinst 's/if view_tab == TAB_APPS \&\& installed \&\& !show_installed {
 mutate order 's/    p_state\[i as usize\] = ST_DONE/    p_state[i as usize] = ST_DONE\n    if i != 0 { p_n = p_n }/;s/visit(j, depth + 1)/p_n = p_n/'
 mutate essremovable 's/return class_of(name) != CLASS_ESSENTIAL/return true/' sysclass
 mutate nohide 's/return class_of(name) == CLASS_DEV/return false/' sysclass
+mutate systab 's/    return listed((&T_SYSTEM_TAB\[0 as usize\]) as u64, name)/    return true/' sysclass
 mutate prefix 's/return byte(name, i) == 0 \&\& byte(table, at + i) == NEWLINE/return byte(name, i) == 0/' sysclass
 
 echo "STORETABS: ${checks:-0} passed, ${fails:-1} failed"

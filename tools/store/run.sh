@@ -576,9 +576,11 @@ EXTRA=("/etc/store.catalog.pub=$TMPD/c2wkey/catalog.pub" "/etc/uitrace=$TMPD/loc
 EXTRA+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/ "/usr/share/locale/de/messages=locale/de/messages" "/usr/share/locale/en/messages=locale/en/messages")
 [ -f assets/osum-icons.ttf ] && EXTRA+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && EXTRA+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
-# STORE_LIST=1: the window starts in the list view (store.view=list is read from /etc/settings.db at start)
-if [ -n "${STORE_LIST:-}" ]; then
-    printf 'store.view=list\n' > "$TMPD/settings.db"
+# STORE_VIEW=tiles|list sets store.view in /etc/settings.db; the keyboard walk of this part assumes tiles, so that is the
+# default here. An empty STORE_VIEW keeps the shipped default (list), which tools/storelist checks.
+STORE_VIEW=${STORE_VIEW-tiles}
+if [ -n "$STORE_VIEW" ]; then
+    printf 'store.view=%s\n' "$STORE_VIEW" > "$TMPD/settings.db"
     EXTRA+=("/etc/settings.db=$TMPD/settings.db")
 fi
 PROGS_SAVE=$PROGS; PROGS="$PROGS store"

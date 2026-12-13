@@ -19,10 +19,6 @@ import store.stverb
 import uikit.uimotion
 import ulib
 
-static mut T_PREV: [u8; 11] = "store.prev\0"
-
-static mut T_NEXT: [u8; 11] = "store.next\0"
-
 static mut T_ANS_NO: [u8; 13] = "store.ans.no\0"
 
 static mut T_ANS_EXPIRED: [u8; 18] = "store.ans.expired\0"
@@ -81,7 +77,10 @@ const CARD_GAP: u64 = 8
 
 const ACTION_JOB_W: u64 = 150
 
-static mut b_tile: [u8; 2560] = [0 as u8; 2560]
+// One text slot per visible item (stbase.MAXI of them).
+const TILE_TEXT_CAP: u64 = 128
+
+static mut b_tile: [u8; 8192] = [0 as u8; 8192]
 
 static mut b_cat2: [u8; 1300] = [0 as u8; 1300]
 
@@ -183,8 +182,8 @@ fn open_app(i: u64) -> bool {
 // Accessible name of tile slot k: title, version, size, then the update or current state.
 // The text lives in b_tile (128 bytes per slot) until the next build.
 fn tile_name(k: u64, i: u64) -> u64 {
-    let nb: u64 = (&b_tile[0 as usize]) as u64 + k * 128
-    stcat.sb_begin(nb, 128)
+    let nb: u64 = (&b_tile[0 as usize]) as u64 + k * TILE_TEXT_CAP
+    stcat.sb_begin(nb, TILE_TEXT_CAP)
     stcat.sb_s(stcat.title_of(i))
     stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
     stcat.sb_s(stcat.ver_at(i))
@@ -227,19 +226,29 @@ fn build_action(parent: usize, i: u64, k: u64, end_aligned: bool) -> usize {
     return bt
 }
 
+// The program list scrolls inside its own pane (wheel, touch pan, scroll bar) instead of paging.
+// Without a pane the items just flow into the page column.
+fn open_scroll(col: usize, view_h: u64) -> usize {
+    let pane: usize = fuiscene.pane_open_sized(col, stbase.LIST_PANE, fuiscene.sp(storegeom.side_w()), fuiscene.sp(view_h))
+    if pane == fuiscene.NONE {
+        return fuiscene.column(col)
+    }
+    return pane
+}
+
 fn build_grid(col: usize) {
     var r: u64 = 0
     var k: u64 = 0
     let cols: u64 = storegeom.cols()
-    let first: u64 = stbase.s_page * storegeom.per_page()
-    while r < storegeom.per_page() / cols {
-        let rw: usize = fuiscene.row(col)
+    let pane: usize = open_scroll(col, storegeom.view_h())
+    fuiscene.set_gap(pane, 12)
+    while r * cols < stbase.s_vis_n {
+        let rw: usize = fuiscene.row(pane)
         fuiscene.set_gap(rw, 12)
         var c: u64 = 0
         while c < cols {
-            let slot: u64 = first + k
-            if slot < stbase.s_vis_n {
-                let i: u64 = stbase.s_vis[slot as usize]
+            if k < stbase.s_vis_n {
+                let i: u64 = stbase.s_vis[k as usize]
                 let card: usize = fuiscene.card_soft(rw)
                 uimotion.enter_add(card, stbase.GROUP_CARDS, uimotion.K_POP, k)
                 fuiscene.set_size(card, storegeom.card_w(), storegeom.card_h())
@@ -257,50 +266,35 @@ fn build_grid(col: usize) {
     }
 }
 
-fn build_updates(col: usize) {
-    var k: u64 = 0
-    let first: u64 = stbase.s_page * storegeom.per_page_up()
-    while k < storegeom.per_page_up() {
-        let slot: u64 = first + k
-        if slot < stbase.s_vis_n {
-            let i: u64 = stbase.s_vis[slot as usize]
-            let rw: usize = fuiscene.row(col)
-            fuiscene.set_gap(rw, 8)
-            let nb: u64 = (&b_tile[0 as usize]) as u64 + k * 128
-            stcat.sb_begin(nb, 128)
-            stcat.sb_s(stcat.title_of(i))
-            stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
-            stcat.sb_s(stcat.ver_at(i))
-            stcat.sb_dot_size(i)
-            stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
-            stcat.sb_s(msg.get((&T_HASUPD[0 as usize]) as u64))
-            let _t: usize = fuiscene.ftile(rw, stbase.K_ROW + k, nb, storegeom.update_tile_w(), 52, 200 + i, stchips.tile_cb)
-            if stplan.job_is(i) {
-                let _p: usize = fuiscene.progress(rw, 150, stbase.s_pct)
-            } else {
-                let bt: usize = fuiscene.button(rw, msg.get((&stbase.T_UPDATE[0 as usize]) as u64), stbase.K_ROWACT + k)
-                fuiscene.set_size(bt, 150, 36)
-                fuiscene.set_enabled(bt, stplan.can_act(i))
-            }
-        }
-        k = k + 1
+fn build_update_row(pane: usize, k: u64, i: u64) {
+    let rw: usize = fuiscene.row(pane)
+    fuiscene.set_gap(rw, 8)
+    let nb: u64 = (&b_tile[0 as usize]) as u64 + k * TILE_TEXT_CAP
+    stcat.sb_begin(nb, TILE_TEXT_CAP)
+    stcat.sb_s(stcat.title_of(i))
+    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+    stcat.sb_s(stcat.ver_at(i))
+    stcat.sb_dot_size(i)
+    stcat.sb_s((&stbase.T_DOT[0 as usize]) as u64)
+    stcat.sb_s(msg.get((&T_HASUPD[0 as usize]) as u64))
+    let _t: usize = fuiscene.ftile(rw, stbase.K_ROW + k, nb, storegeom.update_tile_w(), 52, 200 + i, stchips.tile_cb)
+    if stplan.job_is(i) {
+        let _p: usize = fuiscene.progress(rw, 150, stbase.s_pct)
+        return
     }
+    let bt: usize = fuiscene.button(rw, msg.get((&stbase.T_UPDATE[0 as usize]) as u64), stbase.K_ROWACT + k)
+    fuiscene.set_size(bt, 150, 36)
+    fuiscene.set_enabled(bt, stplan.can_act(i))
 }
 
-fn build_pager(col: usize) {
-    let pg: usize = fuiscene.row(col)
-    fuiscene.set_gap(pg, 8)
-    let sp0: usize = fuiscene.row(pg)
-    fuiscene.set_grow(sp0, 1)
-    let b0: usize = fuiscene.button(pg, msg.get((&T_PREV[0 as usize]) as u64), stbase.K_PGPREV)
-    fuiscene.set_size(b0, storegeom.pager_button_w(), 30)
-    fuiscene.set_enabled(b0, stbase.s_page > 0)
-    let _c: usize = fuiscene.canvas(pg, 0, 120, 30, stchips.cv_pager)
-    let b1: usize = fuiscene.button(pg, msg.get((&T_NEXT[0 as usize]) as u64), stbase.K_PGNEXT)
-    fuiscene.set_size(b1, storegeom.pager_button_w(), 30)
-    fuiscene.set_enabled(b1, stbase.s_page + 1 < stcat.pages())
-    let sp1: usize = fuiscene.row(pg)
-    fuiscene.set_grow(sp1, 1)
+fn build_updates(col: usize) {
+    var k: u64 = 0
+    let pane: usize = open_scroll(col, storegeom.update_view_h())
+    fuiscene.set_gap(pane, 8)
+    while k < stbase.s_vis_n {
+        build_update_row(pane, k, stbase.s_vis[k as usize])
+        k = k + 1
+    }
 }
 
 fn filled(p: u64) -> bool {

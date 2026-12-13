@@ -1,21 +1,20 @@
 profile app
 
-export { compute, cols, rows, card_w, card_h, tile_w, tile_h, content_w, content_h, entry_w, per_page, per_page_up, update_tile_w, side_w, title_w, pager_button_w,
-    set_list_mode, is_list_mode, list_row_h, list_row_gap, list_inner_h, list_card_pad, list_gap, list_tile_w, list_cat_w, list_size_w, list_action_w,
+export { compute, cols, rows, card_w, card_h, tile_w, tile_h, content_w, content_h, entry_w, update_tile_w, side_w, title_w, view_h, update_view_h, set_list_actions,
+    set_list_mode, is_list_mode, list_row_h, list_row_gap, list_inner_h, list_card_pad, list_gap, list_tile_w, list_cat_w, list_size_w, list_action_w, list_open_w, list_extra_w,
     list_header_h, toggle_size, toggles_w, chips_w, filter_gap }
 
 const NAV_COLUMN_W: u64 = 88
 const SIDE_GAP: u64 = 8
 const FRAME_H: u64 = 8
 const FRAME_W: u64 = 28
-const PAGER_BUTTON_MAX_W: u64 = 130
-const PAGER_FIXED_W: u64 = 152
+// Room kept free at the right of the scrolling lists for the pane's scroll bar.
+const SCROLL_LANE: u64 = 12
 const COLUMN_PAD: u64 = 16
 const ROW_GAP: u64 = 12
 const MIN_CARD_W: u64 = 224
 // Tile text block (title, category, two description lines) needs 74 pt above the button row.
 const MIN_CARD_H: u64 = 136
-const MAX_CARD_H: u64 = 172
 const GRID_OVERHEAD: u64 = 236
 const UPDATE_OVERHEAD: u64 = 222
 const UPDATE_ROW_H: u64 = 60
@@ -36,6 +35,9 @@ const LIST_HEADER_H: u64 = 28
 const LIST_ACTION_W: u64 = 150
 const LIST_CAT_W: u64 = 120
 const LIST_SIZE_W: u64 = 72
+// Installed tab: the Open button is followed by "App info" and "Uninstall" buttons.
+const LIST_EXTRA_W: u64 = 112
+const LIST_EXTRA_COUNT: u64 = 2
 // Below this tile width the category column is dropped so the name keeps room.
 const LIST_CAT_MIN_TILE_W: u64 = 440
 const TOGGLE_SIZE: u64 = 32
@@ -49,6 +51,9 @@ static mut g_content_w: u64 = 744
 static mut g_content_h: u64 = 552
 static mut g_update_rows: u64 = 5
 static mut g_list: bool = false
+static mut g_actions: bool = false
+static mut g_view_h: u64 = 300
+static mut g_update_view_h: u64 = 300
 
 fn sat(a: u64, b: u64) -> u64 {
     if a > b {
@@ -75,7 +80,9 @@ fn compute_grid(inner_w: u64) {
     while g_cols * g_rows > MAX_SLOTS {
         g_rows = g_rows - 1
     }
-    g_card_h = clamp(sat(avail_h, (g_rows - 1) * ROW_GAP) / g_rows, MIN_CARD_H, MAX_CARD_H)
+    // The pane scrolls, so cards keep their natural height and only the number of visible rows depends on the window.
+    g_card_h = MIN_CARD_H
+    g_view_h = avail_h
 }
 
 // The list keeps one column; the sort header sits above the rows and takes its height from the page.
@@ -85,23 +92,30 @@ fn compute_list(inner_w: u64) {
     let avail_h: u64 = sat(g_content_h, GRID_OVERHEAD + LIST_HEADER_H + ROW_GAP)
     g_rows = clamp((avail_h + LIST_ROW_GAP) / (LIST_ROW_H + LIST_ROW_GAP), 1, MAX_SLOTS)
     g_card_h = LIST_ROW_H
+    g_view_h = avail_h
 }
 
 fn compute(win_w: u64, win_h: u64, info_h: u64) {
     g_content_w = sat(win_w, NAV_COLUMN_W + SIDE_GAP + FRAME_W)
     g_content_h = sat(win_h, FRAME_H + info_h)
-    let inner_w: u64 = sat(g_content_w, 2 * COLUMN_PAD)
+    let inner_w: u64 = sat(g_content_w, 2 * COLUMN_PAD + SCROLL_LANE)
     if g_list {
         compute_list(inner_w)
     } else {
         compute_grid(inner_w)
     }
     g_update_rows = clamp(sat(g_content_h, UPDATE_OVERHEAD) / UPDATE_ROW_H, 3, MAX_SLOTS)
+    g_update_view_h = g_update_rows * UPDATE_ROW_H
 }
 
 // The updates page always uses its own rows, so the caller passes false there.
 fn set_list_mode(on: bool) {
     g_list = on
+}
+
+// True on the Installed tab, where every list row carries the extra buttons.
+fn set_list_actions(on: bool) {
+    g_actions = on
 }
 
 fn is_list_mode() -> bool {
@@ -132,13 +146,24 @@ fn list_header_h() -> u64 {
     return LIST_HEADER_H
 }
 
+fn list_open_w() -> u64 {
+    return LIST_ACTION_W
+}
+
+fn list_extra_w() -> u64 {
+    return LIST_EXTRA_W
+}
+
 fn list_action_w() -> u64 {
+    if g_actions {
+        return LIST_ACTION_W + LIST_EXTRA_COUNT * (LIST_EXTRA_W + LIST_GAP)
+    }
     return LIST_ACTION_W
 }
 
 // The tile inside the card: card width minus the card padding, the gap and the action button.
 fn list_tile_w() -> u64 {
-    return sat(side_w(), 2 * LIST_CARD_PAD + LIST_GAP + LIST_ACTION_W)
+    return sat(g_card_w, LIST_CARD_PAD + LIST_GAP + list_action_w())
 }
 
 fn list_cat_w() -> u64 {
@@ -210,22 +235,18 @@ fn entry_w() -> u64 {
     return clamp(side_w(), 1, ENTRY_MAX_W)
 }
 
-fn per_page() -> u64 {
-    return g_cols * g_rows
+fn view_h() -> u64 {
+    return g_view_h
 }
 
-fn per_page_up() -> u64 {
-    return g_update_rows
+fn update_view_h() -> u64 {
+    return g_update_view_h
 }
 
 fn update_tile_w() -> u64 {
-    return sat(side_w(), UPDATE_ACTION_W + 8)
+    return sat(side_w(), SCROLL_LANE + UPDATE_ACTION_W + 8)
 }
 
 fn title_w() -> u64 {
     return clamp(sat(side_w(), TITLE_ACTION_W), 1, TITLE_MAX_W)
-}
-
-fn pager_button_w() -> u64 {
-    return clamp(sat(side_w(), PAGER_FIXED_W) / 2, 1, PAGER_BUTTON_MAX_W)
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 # Store list view: the window starts in the list view (store.view=list in /etc/settings.db) and its rects are
-# measured at scale 1, 1.5 and 2, in a narrow window with a pager, and against a window that starts in tiles.
+# measured at scale 1, 1.5 and 2, in a narrow window that scrolls, and against a window that starts in tiles.
+# The list cases set nothing: they check the shipped default (store.view defaults to list).
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/summary.sh
@@ -25,7 +26,8 @@ run_case() {
     local name res size scale edid list
     IFS='|' read -r name res size scale edid list <<< "$1"
     local -a env=(STORE_FAST=1 STORE_PART=window STORE_FIT_CHECK=storelist STORE_FIT="$size" STORE_RES="$res" STORE_SHOTS="$OUT/$name")
-    [ "$list" = yes ] && env+=(STORE_LIST=1)
+    # empty = the shipped default, which is the list
+    if [ "$list" = yes ]; then env+=(STORE_VIEW=); else env+=(STORE_VIEW=tiles); fi
     if [ -n "$edid" ]; then env+=(STORE_EDID_MM="$edid" STORE_EXPECT_SCALE="$scale"); else env+=(STORE_SCALE="$scale"); fi
     mkdir -p "$OUT/$name"
     env "${env[@]}" /root/jarvis/bin/heavy bash tools/store/run.sh > "$OUT/$name.log" 2>&1
