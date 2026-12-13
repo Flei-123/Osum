@@ -16,6 +16,7 @@ fi
 tail -2 "$TMPD/run.log"
 python3 -I tools/ghost/check.py "$TMPD/run"; rc=$?
 python3 -I tools/ghost/check.py "$TMPD/run" counter > "$TMPD/counter.txt"; crc=$?
-grep -a "ghost visible" "$TMPD/counter.txt"
-[ "$crc" = 0 ] && { echo "  FAIL  counter-proof did not fail"; rc=1; }
+# The counter-proof is expected to fail; print its verdict as OK so redcheck does not read its FAIL line as a new red.
+if [ "$crc" = 0 ]; then echo "  FAIL  counter-proof did not fail"; rc=1
+else echo "  OK    counter-proof: control picture as the held one fails ($(grep -ao '[0-9]* changed pixels' "$TMPD/counter.txt" | head -1))"; fi
 echo "GHOST-GATE: exit $rc"; exit $rc
