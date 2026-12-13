@@ -787,10 +787,25 @@ fn compose(state: u64) -> u64 {
     return painted
 }
 
+// Presenters run on several CPUs at once (frame loop, taskbar/app syscalls). Unlocked, one could copy the RAM
+// back buffer while another CPU composes into it, or two could flip the same page and show the stale one;
+// both look like a flicker on focus/app switch. A busy lock is fine to skip: its holder presents afterwards.
 fn present_pending(state: u64) -> u64 {
     if !wmbase.ready(state) || !fb.ready(state) {
         return 0
     }
+    if wmlayout.gs(state, wmlayout.S_PEND) == 0 {
+        return 0
+    }
+    if !wmpresent.cp_lock(state) {
+        return 0
+    }
+    let area: u64 = present_locked(state)
+    wmpresent.cp_unlock(state)
+    return area
+}
+
+fn present_locked(state: u64) -> u64 {
     if wmlayout.gs(state, wmlayout.S_PEND) == 0 {
         return 0
     }
@@ -802,10 +817,9 @@ fn present_pending(state: u64) -> u64 {
     if x1 <= x0 || y1 <= y0 {
         return 0
     }
-    if cp_on(state) && wmpresent.cp_lock(state) {
+    if cp_on(state) {
         cp_hand(state, x0, y0, x1, y1)
         cp_kick(state)
-        wmpresent.cp_unlock(state)
         return (x1 - x0) * (y1 - y0)
     }
     if fb.flip_on(state) {
