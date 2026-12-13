@@ -17,8 +17,11 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 ACCENT=d64045
 PANEL_PT=8; FIELD_PT=4
-# Region inside the task manager window below the title bar (window at 20,17 on the 1920x1080 screen).
-REGION=24,56,976,626
+# Region inside the task manager's client area; its top-left pixel must be the ground colour next to the first tile row.
+# 100 % and 150 %: window at 20,17 (961 px wide); 200 %: the window fills the screen and the navigation is wider.
+region_for() { # <scale>
+    case "$1" in 2) echo 376,70,1900,1000 ;; *) echo 208,52,976,626 ;; esac
+}
 printf 'warte 25\nfoto tm\n' > "$TMPD/script.txt"
 EDID150="extra=edid=$(python3 -I tools/fracscale/edid.py 293 165)"
 
@@ -36,7 +39,7 @@ verdict() { # <name> <scale>  (radius px = design points x scale, rounded like f
     [ -s "$ppm" ] || { echo nopictures; return; }
     local panel field
     panel=$(python3 -I -c "print(round($PANEL_PT*$2))"); field=$(python3 -I -c "print(round($FIELD_PT*$2))")
-    python3 -I tools/cornerink/check.py "$ppm" $REGION "$panel" "$field" 5 > "$TMPD/$1.check" 2>&1 && echo green || echo red
+    python3 -I tools/cornerink/check.py "$ppm" "$(region_for "$2")" "$panel" "$field" 5 > "$TMPD/$1.check" 2>&1 && echo green || echo red
 }
 
 make_tree() { # <name>: the tile does not adopt the panel radius (the old paint)

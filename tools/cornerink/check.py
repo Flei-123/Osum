@@ -15,6 +15,7 @@ import sys
 MIN_RUN_PX = 40
 MIN_TILES_PER_ROW = 4
 ARC_SLACK_PX = 2.5        # anti-aliasing tail of the arc stroke (up to ~1.5 px past the nominal radius)
+FILL_DIFF_MIN = 3         # the fill under a top edge may be only a few levels off the ground (light theme)
 CHANNEL_TOL = 6           # ground gradient / dither / faint anti-aliasing
 
 
@@ -40,8 +41,8 @@ class Pic:
         return tuple(self.px[i:i + 3])
 
 
-def close(a, b):
-    return all(abs(p - q) <= CHANNEL_TOL for p, q in zip(a, b))
+def close(a, b, tol=CHANNEL_TOL):
+    return all(abs(p - q) <= tol for p, q in zip(a, b))
 
 
 def top_edge_runs(pic, roi):
@@ -57,7 +58,7 @@ def top_edge_runs(pic, roi):
             while x1 + 1 <= rx1 and pic.at(x1 + 1, y) == colour:
                 x1 += 1
             mid = (x + x1) // 2
-            if x1 - x + 1 >= MIN_RUN_PX and not close(bg, colour) and not close(pic.at(mid, y + 1), bg) and all(
+            if x1 - x + 1 >= MIN_RUN_PX and not close(bg, colour) and not close(pic.at(mid, y + 1), bg, FILL_DIFF_MIN - 1) and all(
                     close(pic.at(i, y - 1), bg) for i in range(x, x1 + 1)):
                 yield y, x, x1, bg
             x = x1 + 1
