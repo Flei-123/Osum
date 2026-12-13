@@ -100,6 +100,15 @@ const SACK_MAX: usize = 4
 
 const MTU_FLOOR: u32 = 576
 
+// RFC 4821 black-hole fallback. Some paths drop segments above their MTU
+// without ever sending ICMP "fragmentation needed" (our IP header always
+// sets DF). Surface WAN, 13.12.2026: TCP payload > ~1430 B vanished while
+// rxoth=0, so the bridge hung on every answer above ~1.1 KB. When the same
+// data times out BLACKHOLE_SHIFT times in a row, resend it with the
+// conservative MSS Linux also falls back to (tcp_base_mss = 1024).
+const BLACKHOLE_SHIFT: u32 = 2
+const BLACKHOLE_MSS: u32 = 1024
+
 const S_CLOSED: u32 = 0
 const S_LISTEN: u32 = 1
 const S_SYN_SENT: u32 = 2
@@ -655,6 +664,12 @@ fn tcp_icmp_toobig(t: *mut Tcp, lip: u32, lport: u16, rip: u32, rport: u16,
     if h < 0 { return false }
     let c: *mut Tcb = tcb(t, h as usize)
     if (*c).used == 0 { return false }
+    return mss_lower(t, c, next_mtu)
+}
+
+// Shrinks the MSS to fit `next_mtu` (0 = unknown: step down a table) and
+// resends from snd_una. False when the MSS is already that small.
+fn mss_lower(t: *mut Tcp, c: *mut Tcb, next_mtu: u32) -> bool {
     var mtu: u32 = next_mtu
     if mtu == 0 {
         let current_len: u32 = (*c).mss + 40
@@ -1732,6 +1747,9 @@ fn emit(t: *mut Tcp, i: usize, buf: *mut u8, cap: usize, now: u64, dstip: *mut u
         (*c).ssthresh = u32max(flight / 2, 2 * (*c).mss)
         (*c).cwnd = (*c).mss
         (*c).dupacks = 0
+        if (*c).rt_shift == BLACKHOLE_SHIFT && flight > 0 && st != S_SYN_SENT && st != S_SYN_RECEIVED {
+            let _lowered: bool = mss_lower(t, c, BLACKHOLE_MSS + 40)
+        }
         if (*t).no_rexmit == 1 {
             // THE COUNTER-CHECK. The timer is switched off and nothing
             // goes out again. Whatever was lost stays lost -- and the
