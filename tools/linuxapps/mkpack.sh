@@ -15,6 +15,7 @@ python3 tools/wayland/genkeys.py --keymaps "$OUT/km" > "$OUT/keys.log" 2>&1 || {
 python3 -I tools/linuxapps/hppack.py "$OUT/hp.spec" "$OUT/pack" --base-spec "$WD/fxrun/spec.txt" \
     --extra "/$SHIM_DEST=$OUT/libasound.so.2.0.0@755" \
     --extra "/usr/share/xfx/user.js=$PWD/assets/xfx/user.js@644" \
+    --extra "/usr/share/xfx/userChrome.css=$PWD/assets/xfx/userChrome.css@644" \
     --extra "/usr/share/wayd/keymap-us.xkb=$OUT/km/keymap-us.xkb@644" --extra "/usr/share/wayd/keymap-de.xkb=$OUT/km/keymap-de.xkb@644" > "$OUT/pack.log" 2>&1 || { cat "$OUT/pack.log"; exit 1; }
 cat "$OUT/pack.log"
 tar -xOf "$OUT/pack/firefox.tar" "$SHIM_DEST" | cmp -s - "$OUT/libasound.so.2.0.0" || { echo "mkpack: pack holds a libasound that is not the shim"; exit 1; }

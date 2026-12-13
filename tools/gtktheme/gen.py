@@ -15,8 +15,18 @@ OUT_DIR = os.path.join(ROOT, "assets", "gtktheme")
 TEMPLATE_DIR = os.path.dirname(os.path.abspath(__file__))
 CLOSE_RED = "c42b1c"
 WHITE = "ffffff"
-# Win11 caption buttons: 46 px wide, square, full bar height.
+# Win11 caption buttons: 46x32 px, square corners, 10 px line glyphs.
 CAPTION_BUTTON_WIDTH = 46
+CAPTION_BUTTON_HEIGHT = 32
+GLYPH_SIZE = 10
+# Outputs: the GTK themes plus ONE userChrome.css for both modes (light roles plain, dark roles via prefers-color-scheme).
+CHROME_OUT = os.path.join(ROOT, "assets", "xfx", "userChrome.css")
+GLYPHS = {
+    "min": "M0 5.5h10",
+    "max": "M.5.5h9v9h-9z",
+    "restore": "M2.5 2.5v-2h7v7h-2M.5 2.5h7v7h-7z",
+    "close": "M.5.5l9 9m0-9l-9 9",
+}
 
 
 def read_dark():
@@ -53,11 +63,26 @@ def light_roles():
     }
 
 
-def render(template, roles):
+def glyph_uri(path, color):
+    """Inline SVG data URI with a fixed stroke colour: `context-stroke` is not honoured for data: images in chrome CSS."""
+    svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%%23%s'>"
+           "<path d='%s'/></svg>" % (color, path))
+    return "data:image/svg+xml," + svg.replace("<", "%3C").replace(">", "%3E")
+
+
+def render(template, roles, dark_roles=None):
     css = open(os.path.join(TEMPLATE_DIR, template), encoding="utf-8").read()
-    for name, value in dict(roles, close_red=CLOSE_RED, close_fg=WHITE).items():
+    dark = dark_roles or {}
+    values = dict(roles, close_red=CLOSE_RED, close_fg=WHITE)
+    values.update({"dark_" + name: value for name, value in dark.items()})
+    for name, value in values.items():
         css = css.replace("{{%s}}" % name, "#" + value)
-    css = css.replace("{{caption_width}}", str(CAPTION_BUTTON_WIDTH))
+    css = css.replace("{{caption_width}}", str(CAPTION_BUTTON_WIDTH)).replace("{{caption_height}}", str(CAPTION_BUTTON_HEIGHT))
+    css = css.replace("{{glyph_size}}", str(GLYPH_SIZE))
+    for name, path in GLYPHS.items():
+        css = css.replace("{{icon_%s}}" % name, glyph_uri(path, roles["text"]))
+        css = css.replace("{{dark_icon_%s}}" % name, glyph_uri(path, dark.get("text", roles["text"])))
+        css = css.replace("{{white_icon_%s}}" % name, glyph_uri(path, WHITE))
     if "{{" in css:
         raise SystemExit("gtktheme: unresolved placeholder in template")
     return css
@@ -67,8 +92,8 @@ def outputs():
     files = {}
     for name, roles in (("Osum-dark", read_dark()), ("Osum-light", light_roles())):
         files[os.path.join(OUT_DIR, name, "gtk-3.0", "gtk.css")] = render("gtk3.css.in", roles)
-        # Firefox reads this from the profile (toolkit.legacyUserProfileCustomizations.stylesheets).
-        files[os.path.join(OUT_DIR, name, "firefox", "userChrome.css")] = render("firefox-chrome.css.in", roles)
+    # Firefox reads this from the profile (toolkit.legacyUserProfileCustomizations.stylesheets); xfxrun copies it there.
+    files[CHROME_OUT] = render("firefox-chrome.css.in", light_roles(), read_dark())
     return files
 
 

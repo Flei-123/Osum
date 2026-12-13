@@ -6,10 +6,9 @@ if [ -n "${CSD_LEGACY:-}" ]; then
     export GTK_CSD=0 MOZ_GTK_TITLEBAR_DECORATION=system
     echo 'user_pref("browser.tabs.inTitlebar", 0);' >> /tmp/p/user.js
 fi
-if [ -n "${CSD_CHROME_CSS:-}" ]; then
+if [ -f /usr/share/xfx/userChrome.css ]; then
     mkdir -p /tmp/p/chrome
-    cat "$CSD_CHROME_CSS" > /tmp/p/chrome/userChrome.css
-    echo 'user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);' >> /tmp/p/user.js
+    cat /usr/share/xfx/userChrome.css > /tmp/p/chrome/userChrome.css
 fi
 echo "CSD begin firefox window"
 /usr/lib/firefox/firefox --no-remote --profile /tmp/p about:blank > /tmp/csd.log 2>&1 &

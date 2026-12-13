@@ -91,7 +91,7 @@ if [ -n "${HP_FX_PACK:-}" ]; then
     else
         python3 -I tools/linuxapps/packsplit.py "$HP_FX_PACK/firefox.tar" "$EXTRA/usr/share/xfx" > /dev/null
     fi
-    cp "$HP_FX_PACK/firefox.manifest" assets/xfx/user.js "$EXTRA/usr/share/xfx/"
+    cp "$HP_FX_PACK/firefox.manifest" assets/xfx/user.js assets/xfx/userChrome.css "$EXTRA/usr/share/xfx/"
     echo "republish-hp: firefox pack $(stat -c%s "$HP_FX_PACK/firefox.tar") octets in $(ls "$EXTRA/usr/share/xfx" | grep -c '\.part') parts"
 fi
 if [ -n "${HP_LX_PARTS:-}" ]; then
