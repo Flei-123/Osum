@@ -151,6 +151,14 @@ run() { # <image> <name> [seconds]
 }
 
 [ -z "${STORE_WINDOW_ONLY:-}" ] || STORE_PART=window
+# STORE_VIEW=tiles|list sets store.view in /etc/settings.db; the window parts count tiles and walk the grid by keys, so
+# tiles is the default here. An empty STORE_VIEW keeps the shipped default (list), which tools/storelist checks.
+add_store_view_file() {
+    STORE_VIEW=${STORE_VIEW-tiles}
+    [ -n "$STORE_VIEW" ] || return 0
+    printf 'store.view=%s\n' "$STORE_VIEW" > "$TMPD/settings.db"
+    EXTRA+=("/etc/settings.db=$TMPD/settings.db")
+}
 want() { [ -z "${STORE_PART:-}" ] || [ "$STORE_PART" = "$1" ]; }
 # STORE_PART=bus|auto|window|xremote runs one part (STORE_FAST=1 skips the bus part)
 if want bus && [ -z "${STORE_FAST:-}" ]; then
@@ -576,13 +584,7 @@ EXTRA=("/etc/store.catalog.pub=$TMPD/c2wkey/catalog.pub" "/etc/uitrace=$TMPD/loc
 EXTRA+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/ "/usr/share/locale/de/messages=locale/de/messages" "/usr/share/locale/en/messages=locale/en/messages")
 [ -f assets/osum-icons.ttf ] && EXTRA+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && EXTRA+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
-# STORE_VIEW=tiles|list sets store.view in /etc/settings.db; the keyboard walk of this part assumes tiles, so that is the
-# default here. An empty STORE_VIEW keeps the shipped default (list), which tools/storelist checks.
-STORE_VIEW=${STORE_VIEW-tiles}
-if [ -n "$STORE_VIEW" ]; then
-    printf 'store.view=%s\n' "$STORE_VIEW" > "$TMPD/settings.db"
-    EXTRA+=("/etc/settings.db=$TMPD/settings.db")
-fi
+add_store_view_file
 PROGS_SAVE=$PROGS; PROGS="$PROGS store"
 [ -z "${STORE_FIT:-}" ] || sed -i "s|^store --show-installed &\$|store --size ${STORE_FIT} --show-installed \&|" "$TMPD/sW.sh"
 image "$TMPD/W.img" "$TMPD/sW.sh" $((P0+7))
@@ -848,6 +850,7 @@ EXTRA=("/etc/store.catalog.pub=$TMPD/ctkey/catalog.pub" "/etc/uitrace=$TMPD/loca
 EXTRA+=(/usr/ /usr/share/ /usr/share/locale/ /usr/share/locale/de/ /usr/share/locale/en/ "/usr/share/locale/de/messages=locale/de/messages" "/usr/share/locale/en/messages=locale/en/messages")
 [ -f assets/osum-icons.ttf ] && EXTRA+=("/lib/icons.ttf=assets/osum-icons.ttf")
 [ -f assets/osum-sans-bold.ttf ] && EXTRA+=("/lib/bold.ttf=assets/osum-sans-bold.ttf")
+add_store_view_file
 PROGS_SAVE=$PROGS; PROGS="$PROGS store"
 image "$TMPD/T.img" "$TMPD/sT.sh" $((P0+8))
 PROGS=$PROGS_SAVE
@@ -863,19 +866,19 @@ QPID=$!; SRVPIDS="$SRVPIDS $QPID"
 . tools/store/winlib.sh
 if waitfor "==S-WAIT==" 150; then
     ok "the script reached the window part"
-    MARK=1; i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 3 ]; do sleep 1; i=$((i + 1)); done
-    [ "$(lastn)" = 3 ] && ok "start page is the Apps tab: three tiles (Gruss, Tabnativ, Weinapp), not the installed Hallo, no system or runtime tools" || bad "apps tab tiles: '$(lastn)' (want 3)"
+    MARK=1; i=0; while [ $i -lt 120 ] && [ "$(lastn)" != 4 ]; do sleep 1; i=$((i + 1)); done
+    [ "$(lastn)" = 4 ] && ok "start page is the Apps tab: four tiles (Gruss, Tabnativ, Weinapp and the installed Hallo), no system or runtime tools" || bad "apps tab tiles: '$(lastn)' (want 4)"
     sleep 3; shot t1-apps
-    for t in "Tabnativ" "Weinapp"; do sawt "$t" && ok "Apps tab shows '$t'" || bad "Apps tab misses '$t'"; done
-    for t in "Sysbox" "Weinlauf" "Klitool" "Hallo"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
+    for t in "Tabnativ" "Weinapp" "Hallo"; do sawt "$t" && ok "Apps tab shows '$t'" || bad "Apps tab misses '$t'"; done
+    for t in "Sysbox" "Weinlauf" "Klitool"; do sawt "$t" && bad "Apps tab shows '$t' and should not" || ok "Apps tab hides '$t'"; done
     for t in "System" "Laufzeiten" "Installierte zeigen"; do sawt "$t" && ok "the window offers '$t'" || bad "no '$t'"; done
     mark
     tapt "Installierte zeigen" && sleep 3
-    sawt "Hallo" && [ "$(lastn)" = 4 ] && ok "Show installed brings Hallo back (four tiles)" || bad "show installed: tiles '$(lastn)'"
+    [ "$(lastn)" = 3 ] && ok "switching 'Installierte zeigen' off hides Hallo (three tiles)" || bad "show installed off: tiles '$(lastn)'"
     shot t2-installed
     mark
     tapt "Installierte zeigen" && sleep 3
-    [ "$(lastn)" = 3 ] && ok "switching it off hides Hallo again" || bad "show installed off: tiles '$(lastn)'"
+    [ "$(lastn)" = 4 ] && ok "switching it on shows Hallo again (four tiles)" || bad "show installed on: tiles '$(lastn)'"
     mark
     tapt "System" && sleep 3
     sawt "Sysbox" && [ "$(lastn)" = 1 ] && ok "System tab: only Sysbox" || bad "system tab: tiles '$(lastn)'"

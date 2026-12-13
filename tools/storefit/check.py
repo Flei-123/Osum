@@ -10,7 +10,7 @@ TILE_INSET = 24
 GRID_OVERHEAD = 236
 SCROLL_LANE = 12  # kept free right of the scrolling pane, storegeom.SCROLL_LANE
 NAV_AND_FRAME_W = 124  # storegeom NAV_COLUMN_W + SIDE_GAP + FRAME_W
-COLUMN_PADS = 64  # storegeom 2 * COLUMN_PAD
+COLUMN_PADS = 32  # storegeom 2 * COLUMN_PAD
 PACKAGES = 2  # packages the gate catalog offers
 INNER_PAD = NAV_AND_FRAME_W + COLUMN_PADS + SCROLL_LANE
 
