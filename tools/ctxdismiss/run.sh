@@ -11,14 +11,18 @@
 #   4. bare task bar: rklick -> menu, click outside -> gone, rklick again -> menu again (`taskbar: context empty` twice)
 #   5. start menu: open, click outside -> closed (no regression of the existing dismissal)
 #   6. Esc closes the menu, no ghost at 0,0; a focus change (start menu by the Windows key) closes the menu
-# COUNTER-PROOF: this tree with `wminput.popup_outside`, `uipopmenu.pressed_outside` and `uipopmenu.lost_focus` and `uipopmenu.step` switched off (mutant): the menu survives the outside click, no second menu ever opens.
+#   7. jump list of one pinned icon open, right click on ANOTHER pinned icon: the old list closes and the new one opens in the
+#      same press (two `taskbar: jumplist` lines with different cx, no stale picture of the first list afterwards)
+# COUNTER-PROOF: this tree with `taskbar_ctx.close_open` switched off keeps the first jump list and never opens the second one;
+# this tree with `wminput.popup_outside`, `uipopmenu.pressed_outside` and `uipopmenu.lost_focus` and `uipopmenu.step` switched off (mutant): the menu survives the outside click, no second menu ever opens.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 . tools/lib/mutant.sh
 ROOT=$(pwd)
 TMPD=$(mktemp -d)
 BT=$TMPD/base
-cleanup() { git worktree remove --force "$BT" >/dev/null 2>&1; rm -rf "$TMPD"; }
+B2=$TMPD/noclose-tree
+cleanup() { git worktree remove --force "$BT" >/dev/null 2>&1; git worktree remove --force "$B2" >/dev/null 2>&1; rm -rf "$TMPD"; }
 trap cleanup EXIT
 pass=0; fail=0
 ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
@@ -87,11 +91,23 @@ foto f1
 taste meta_l
 warte 4
 foto f2
+klick 700,650
+warte 2
+foto j0
+rklickauf pinexplorer
+warte 3
+foto j1
+rklickauf pinterminal
+warte 3
+foto j2
+klick 700,300
+warte 2
+foto j3
 EOF
 } > "$TMPD/dreh.txt"
 
 run_tree() { # <tree> <out>
-    ( cd "$1" && DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" res=1280x800 accel=kvm tafel=nein progs="$PROGS" \
+    ( cd "$1" && DESIGNBUILD="$2/build" bash tools/design/eh6.sh "$2/o" res=1280x800 accel=kvm tafel=nein progs="$PROGS" pins=terminal,explorer \
         drehbuch="$TMPD/dreh.txt" > "$2/o.log" 2>&1 )
 }
 diffpix() { # <a.ppm> <b.ppm> <x> <y> <w> <h>
@@ -118,14 +134,16 @@ print(n)
 PY
 }
 
-mkdir -p "$TMPD/new" "$TMPD/old"
+mkdir -p "$TMPD/new" "$TMPD/old" "$TMPD/noclose"
 mutant_tree "$BT" kernel/ui/wm/wminput.fi popup_outside "return" &&
     mutant_apply "$BT" kernel/user/fuiscene/uipopmenu.fi pressed_outside "return false" &&
     mutant_apply "$BT" kernel/user/fuiscene/uipopmenu.fi lost_focus "return false" &&
     mutant_apply "$BT" kernel/user/fuiscene/uipopmenu.fi step "return NONE" \
     || { echo "mutant tree failed"; exit 1; }
+mutant_tree "$B2" kernel/user/taskbar_ctx.fi close_open "return" || { echo "mutant tree failed"; exit 1; }
 run_tree "$ROOT" "$TMPD/new" &
 run_tree "$BT" "$TMPD/old" &
+run_tree "$B2" "$TMPD/noclose" &
 wait
 N=$TMPD/new/o; O=$TMPD/old/o
 if [ ! -s "$N/s2.ppm" ] || [ ! -s "$O/s2.ppm" ]; then
@@ -142,6 +160,24 @@ gone() { # <dir> <before> <after> <rect...> -> diff count between a state withou
     local dir=$1 a=$2 b=$3; shift 3; diffpix "$dir/$a.ppm" "$dir/$b.ppm" "$@"; }
 shows() { # <dir> <before> <menu> <rect...>
     local dir=$1 a=$2 b=$3; shift 3; diffpix "$dir/$a.ppm" "$dir/$b.ppm" "$@"; }
+
+jump_field() { # <serial> <nth line, 1-based> <key: x|y|w|h|cx>
+    grep -a 'taskbar: jumplist n=' "$1" | sed -n "${2}p" | sed -E "s/.* $3=([0-9]+).*/\\1/"
+}
+
+check_jump_switch() { # <dir> <label>
+    local dir=$1 lab=$2 n x1 y1 w1 h1 cx1 cx2 d
+    n=$(grep -ac 'taskbar: jumplist n=' "$dir/serial.txt")
+    [ "$n" = 2 ] && ok "$lab: both jump lists opened ($n lines)" || { bad "$lab: jump list lines=$n (want 2)"; return; }
+    cx1=$(jump_field "$dir/serial.txt" 1 cx); cx2=$(jump_field "$dir/serial.txt" 2 cx)
+    [ "$cx1" != "$cx2" ] && ok "$lab: second list stands over the other icon (cx $cx1 -> $cx2)" || bad "$lab: same cx twice ($cx1)"
+    x1=$(jump_field "$dir/serial.txt" 1 x); y1=$(jump_field "$dir/serial.txt" 1 y)
+    w1=$(jump_field "$dir/serial.txt" 1 w); h1=$(jump_field "$dir/serial.txt" 1 h)
+    d=$(shows "$dir" j0 j1 "$x1" "$y1" "$w1" "$h1")
+    [ "$d" -gt 3000 ] && ok "$lab: first list is drawn ($d px)" || bad "$lab: first list not drawn ($d px)"
+    d=$(gone "$dir" j0 j3 "$x1" "$y1" "$w1" "$h1")
+    [ "$d" -le 400 ] && ok "$lab: no stale first list after the outside click ($d px)" || bad "$lab: stale first list ($d px)"
+}
 
 check_tree() { # <dir> <label> <expect: 1 = fixed tree, 0 = old tree>
     local dir=$1 lab=$2 fixed=$3 d
@@ -177,6 +213,7 @@ check_tree() { # <dir> <label> <expect: 1 = fixed tree, 0 = old tree>
         [ "$g" -le 600 ] && ok "$lab: no ghost at 0,0 after Esc ($g px; pointer only)" || bad "$lab: ghost at 0,0 after Esc ($g px)"
         d=$(shows "$dir" a0 f1 $D1); e=$(gone "$dir" a0 f2 $D1)
         [ "$d" -gt 5000 ] && [ "$e" -le 400 ] && ok "$lab: a focus change (start menu by key) closes the menu (open $d px, closed $e px)" || bad "$lab: focus change: open=$d closed=$e"
+        check_jump_switch "$dir" "$lab"
         d=$(gone "$dir" c5 s2 0 80 430 660)
         [ "$d" -le 800 ] && ok "$lab: start menu closed by the outside click ($d px)" || bad "$lab: start menu survived the outside click ($d px)"
     else
@@ -186,6 +223,8 @@ check_tree() { # <dir> <label> <expect: 1 = fixed tree, 0 = old tree>
 }
 check_tree "$N" new 1
 check_tree "$O" old 0
+nj=$(grep -ac 'taskbar: jumplist n=' "$TMPD/noclose/o/serial.txt")
+[ "$nj" -le 1 ] && ok "noclose: COUNTER-PROOF: without close_open the second jump list never opens ($nj line)" || bad "noclose: COUNTER-PROOF: $nj jump lists opened even without close_open"
 n=$(grep -ac 'desktop: context open' "$N/serial.txt")
 [ "$n" = 10 ] && ok "new: 10 desktop menus opened in the run (1 + 2 + 5 + Esc + focus)" || bad "new: expected 10 desktop menus, counted $n"
 echo; echo "CTXDISMISS: $pass passed, $fail failed"
