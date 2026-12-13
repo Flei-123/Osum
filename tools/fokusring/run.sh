@@ -3,8 +3,8 @@
 # Editor text field focus look at 100 %, 150 % (Surface, EDID 293x165 mm) and 200 %, dark and light:
 #   * after a mouse click: no ring and no coloured pixel at the field corners (focus-visible = keyboard only)
 #   * after a navigation key: an accent ring along the field border
-# Counter-proofs at 150 %: the old plate radius (generic list ring peeks out at the corners) and a ring that also shows
-# after a mouse click must both turn the check red.
+# Counter-proofs at 150 %: the old paint (generic list ring peeks out at the corners after a click) and a ring that also
+# shows after a mouse click must both turn the check red.
 #   bash tools/fokusring/run.sh [<keep-dir>]
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -43,24 +43,28 @@ verdict() { # <name>
     python3 -I tools/fokusring/check.py "$d/mouse.ppm" "$d/keyboard.ppm" $PROBE_X $PROBE_Y > "$TMPD/$1.check" 2>&1 && echo green || echo red
 }
 
-make_tree() { # <name> <file> <sed program>
-    local t="$TMPD/$1"
+make_tree() { # <name> <file> <sed program> [<file> <sed program>]...
+    local t="$TMPD/$1"; shift
     git worktree add --detach "$t" HEAD > /dev/null 2>&1 || { bad "cannot create the counter-proof tree $t"; exit 1; }
     TREES="$TREES $t"
     cp "$ROOT"/kernel/user/fuiscene/*.fi "$t/kernel/user/fuiscene/"
-    sed -i "$3" "$t/kernel/user/fuiscene/$2"
-    cmp -s "$ROOT/kernel/user/fuiscene/$2" "$t/kernel/user/fuiscene/$2" && { bad "the counter-proof edit to $2 changed nothing"; exit 1; }
+    while [ $# -ge 2 ]; do
+        sed -i "$2" "$t/kernel/user/fuiscene/$1"
+        cmp -s "$ROOT/kernel/user/fuiscene/$1" "$t/kernel/user/fuiscene/$1" && { bad "the counter-proof edit to $1 changed nothing"; exit 1; }
+        shift 2
+    done
     ( cd "$t" && firnenv_prepare_old_tree . > /dev/null 2>&1 )
 }
-OLD_RADIUS='s/render.radius_of(c, e) as u64, widget.w_is_focus(e))/fscore.rtok(8), widget.w_is_focus(e))/'
+# The paint before the fix: plate radius from the panel token, no own ring, generic list ring after every click.
+OLD_PAINT='s/render.radius_of(c, e) as u64, widget.w_is_focus(e))/fscore.rtok(8), false)/'
 RING_ON_CLICK='/    if fsctl.ed_slot_of_node(i) != fsbase.NO_SLOT {/,/^    }/d'
-make_tree oldradius fsdraw.fi "$OLD_RADIUS"
+make_tree oldpaint fsdraw.fi "$OLD_PAINT" fsfocus.fi "$RING_ON_CLICK"
 make_tree ringclick fsfocus.fi "$RING_ON_CLICK"
 
 run_case s100 1 dark "$ROOT" - &
 run_case s150 1.5 dark "$ROOT" "$EDID150" &
 run_case s200l 2 light "$ROOT" - &
-run_case oldradius 1.5 dark "$TMPD/oldradius" "$EDID150" &
+run_case oldpaint 1.5 dark "$TMPD/oldpaint" "$EDID150" &
 run_case ringclick 1.5 dark "$TMPD/ringclick" "$EDID150" &
 wait
 
@@ -69,7 +73,7 @@ for c in s100 s150 s200l; do
     if [ "$v" = green ]; then ok "$c: no ring after a click, accent ring after a navigation key"
     else bad "$c: $v ($(grep -a FAIL "$TMPD/$c.check" | head -2 | tr '\n' ' '))"; fi
 done
-for c in oldradius ringclick; do
+for c in oldpaint ringclick; do
     v=$(verdict $c)
     if [ "$v" = red ]; then ok "counter-proof $c: the check goes red"
     else bad "counter-proof $c: gave '$v'"; fi
