@@ -13,10 +13,12 @@ bash tools/osk/shot.sh "$D/new" > "$D/new.log" 2>&1
 python3 -I tools/osk/check.py "$D/new" | tee "$D/new.res"
 bash tools/osk/shot.sh "$D/bad" badscan > "$D/bad.log" 2>&1
 python3 -I tools/osk/check.py "$D/bad" badscan | tee "$D/bad.res"
-# At 200 % the window must grow with the keys (it stayed at 100 % size and cut the keyboard off on the Surface, r1671).
-OSK_EXTRA=uiscale=2 bash tools/osk/shot.sh "$D/s200" > "$D/s200.log" 2>&1
-python3 -I tools/osk/check.py "$D/s200" fit | tee "$D/s200.res"
-[ -n "$KEEP" ] && { mkdir -p "$KEEP"; cp -r "$D"/new "$D"/bad "$D"/s200 "$KEEP/" 2>/dev/null; }
+# The window must grow with the keys at every scale (it stayed at 100 % size and cut the keyboard off on the Surface, r1671).
+for sc in 125 150 200; do
+    OSK_SCALE=$sc OSK_SCENE=tools/osk/fit.txt bash tools/osk/shot.sh "$D/s$sc" > "$D/s$sc.log" 2>&1
+    echo "scale $sc %:"; python3 -I tools/osk/check.py "$D/s$sc" fit | tee "$D/s$sc.res"
+done
+[ -n "$KEEP" ] && { mkdir -p "$KEEP"; cp -r "$D"/new "$D"/bad "$D"/s125 "$D"/s150 "$D"/s200 "$KEEP/" 2>/dev/null; }
 n=$(cat "$D"/*.res | grep -a -c '^  FAIL')
 o=$(cat "$D"/*.res | grep -a -c '^  OK')
 echo "OSK: $((pass + o)) ok, $((fail + n)) fail"; [ "$n" = 0 ] && [ "$fail" = 0 ]
