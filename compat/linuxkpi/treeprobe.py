@@ -96,14 +96,16 @@ def closure(cc, flags, tree, ok_units, shim_objs, jobs):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--tree", required=True)
-    ap.add_argument("--units", required=True)
+    ap.add_argument("--units", action="append", required=True)
     ap.add_argument("--cc", default="gcc")
     ap.add_argument("--flag", action="append", default=[])
     ap.add_argument("--shim-obj", action="append", default=[])
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--json", required=True)
     args = ap.parse_args()
-    units = [u.strip() for u in open(args.units) if u.strip()]
+    units = []
+    for path in args.units:
+        units += [u.strip() for u in open(path) if u.strip() and u.strip() not in units]
     with ThreadPoolExecutor(args.jobs) as pool:
         results = list(pool.map(lambda u: compile_unit(args.cc, args.flag, args.tree, u, []), units))
     per_unit = {}

@@ -41,7 +41,7 @@ sed 1d "compat/linuxkpi/units/${LADDERS[0]}.txt" | cmp -s - "$D/regen/${LADDERS[
 [ "$(git ls-files 'drivers/*' 'lib/*.c' | wc -l)" -eq 0 ] && ok "repo tracks no Linux driver or library file" || bad "repo tracks Linux source files"
 
 for ladder in "${LADDERS[@]}"; do
-    units=$(grep -c . "compat/linuxkpi/units/$ladder.txt")
+    units=$(cat "compat/linuxkpi/units/$ladder".{txt,libs} 2>/dev/null | grep -c .)
     if ! LKPI_TREE="$tree" bash compat/linuxkpi/treeprobe.sh "$ladder" "$D/$ladder.json" > "$D/$ladder.txt" 2>&1; then
         bad "$ladder: probe run"; tail -5 "$D/$ladder.txt"; continue
     fi

@@ -142,6 +142,40 @@ int pci_rescan_bus(struct pci_bus *bus);
 void pci_stop_and_remove_bus_device(struct pci_dev *dev);
 int pcim_iomap_regions_request_all(struct pci_dev *dev, int mask, const char *name);
 void __iomem *const *pcim_iomap_table(struct pci_dev *dev);
+void pci_clear_master(struct pci_dev *dev);
+int pci_write_config_dword(struct pci_dev *dev, int where, u32 val);
+u8 pci_find_capability(struct pci_dev *dev, int cap_id);
+int pci_irq_vector(struct pci_dev *dev, unsigned int nr);
+struct pci_saved_state;
+int pci_save_state(struct pci_dev *dev);
+void pci_restore_state(struct pci_dev *dev);
+struct pci_saved_state *pci_store_saved_state(struct pci_dev *dev);
+int pci_load_saved_state(struct pci_dev *dev, struct pci_saved_state *state);
+int pci_set_power_state(struct pci_dev *dev, pci_power_t state);
+int pci_wake_from_d3(struct pci_dev *dev, bool enable);
+bool pci_device_is_present(struct pci_dev *dev);
+bool pci_wait_for_pending_transaction(struct pci_dev *dev);
+int pci_reset_function(struct pci_dev *dev);
+bool pci_pr3_present(struct pci_dev *dev);
+void __iomem *pci_map_rom(struct pci_dev *pdev, size_t *size);
+void pci_unmap_rom(struct pci_dev *pdev, void __iomem *rom);
+struct pci_dev *pci_get_domain_bus_and_slot(int domain, unsigned int bus, unsigned int devfn);
+struct pci_dev *pci_get_base_class(unsigned int class, struct pci_dev *from);
+#define PCI_SLOT(devfn) (((devfn) >> 3) & 0x1f)
+#define PCI_FUNC(devfn) ((devfn) & 0x07)
+#define PCI_ERROR_RESPONSE (~0ULL)
+#define PCI_POSSIBLE_ERROR(val) ((val) == ((typeof(val))PCI_ERROR_RESPONSE))
+/* One PCI segment; the bound function is never surprise-removed (drvctl remove unbinds first). */
+static inline int pci_domain_nr(struct pci_bus *bus) { (void)bus; return 0; }
+static inline bool pci_is_root_bus(struct pci_bus *pbus) { return !pbus->parent; }
+static inline bool pci_dev_is_disconnected(const struct pci_dev *dev) { (void)dev; return false; }
+/* No PCIe hotplug driver that could act on the device. */
+static inline void pci_ignore_hotplug(struct pci_dev *dev) { (void)dev; }
+static inline int pci_rebar_bytes_to_size(u64 bytes)
+{
+	bytes = roundup_pow_of_two(bytes);
+	return (ilog2(bytes) > 20 ? ilog2(bytes) : 20) - 20;
+}
 static inline void pci_set_drvdata(struct pci_dev *dev, void *data)
 {
 	dev->dev.driver_data = data;
@@ -275,4 +309,10 @@ enum pcie_link_width {
 	PCIE_LNK_X32		= 0x20,
 	PCIE_LNK_WIDTH_UNKNOWN	= 0xff,
 };
+enum pci_bus_speed pcie_get_speed_cap(struct pci_dev *dev);
+enum pcie_link_width pcie_get_width_cap(struct pci_dev *dev);
+u32 pcie_bandwidth_available(struct pci_dev *dev, struct pci_dev **limiting_dev, enum pci_bus_speed *speed,
+			     enum pcie_link_width *width);
+bool pcie_aspm_enabled(struct pci_dev *pdev);
+int pci_enable_atomic_ops_to_root(struct pci_dev *dev, u32 cap_mask);
 #endif

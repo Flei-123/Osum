@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0-only
+# Shared base runtime both module sets link: polled IRQ slots, DMA mapping + pages, PCI function access (config space,
+# capabilities, BAR iomap, IRQ vectors, power state, link capabilities).
+LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_power pci_link"
 LKPI_SHIM_SOURCES="heap heap_pages string printk resource pci drm_core drm_kms drm_vram drm_fbdev drm_backend shim_main"
-LKPI_WIFI_SOURCES="wifi_skb wifi_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
-LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_mem wifi_slab wifi_time wifi_rand wifi_sg wifi_dev wifi_cfg wifi_mac wifi_lib wifi_pci wifi_irq wifi_sched wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
-# The DRM shim plus the generic bit operations; the other generic runtime (time, slab, scheduling) only exists inside the
+LKPI_WIFI_SOURCES="wifi_skb dma_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
+LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_slab wifi_time wifi_rand wifi_sg wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_sched wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
+# The DRM shim plus the shared base runtime; the rest of the generic runtime (time, slab, scheduling) still lives in the
 # Wi-Fi sources, which need the mac80211 headers, so those symbols stay undefined for the DRM ladders.
-LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES bitops"
-LKPI_WIFI_RT_SOURCES="bitops wifi_skb wifi_mem wifi_slab wifi_time wifi_rand wifi_sched wifi_net wifi_sg wifi_dev wifi_irq wifi_diag"
+LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES bitops $LKPI_COMMON_SOURCES"
+LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem wifi_slab wifi_time wifi_rand wifi_sched wifi_net wifi_sg wifi_dev irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
 # Shim units of the rtw89 package that include the driver's own headers (state dump, pre-scan channel, debug sink);

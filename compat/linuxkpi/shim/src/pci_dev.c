@@ -1,4 +1,4 @@
-#include "wifi.h"
+#include "lkpi_common.h"
 #include <linux/pci.h>
 #include <osum/osum_if.h>
 
@@ -51,6 +51,13 @@ int pci_read_config_byte(struct pci_dev *dev, int where, u8 *val)
 	return 0;
 }
 
+int pci_write_config_dword(struct pci_dev *dev, int where, u32 val)
+{
+	(void)dev;
+	k_pcicfg_write(where & ~PCI_DWORD_MASK, val);
+	return 0;
+}
+
 int pci_write_config_word(struct pci_dev *dev, int where, u16 val)
 {
 	(void)dev;
@@ -71,6 +78,12 @@ void pci_set_master(struct pci_dev *dev)
 	k_pcicfg_write(PCI_CFG_COMMAND, (cfg_dword(PCI_CFG_COMMAND) & PCI_COMMAND_KEEP_MASK) | PCI_COMMAND_BUS_MASTER);
 }
 
+void pci_clear_master(struct pci_dev *dev)
+{
+	(void)dev;
+	k_pcicfg_write(PCI_CFG_COMMAND, cfg_dword(PCI_CFG_COMMAND) & PCI_COMMAND_KEEP_MASK & ~PCI_COMMAND_BUS_MASTER);
+}
+
 static int find_capability(int cap_id)
 {
 	unsigned int hops;
@@ -84,6 +97,12 @@ static int find_capability(int cap_id)
 		pos = (header >> 8) & 0xfcU;
 	}
 	return 0;
+}
+
+u8 pci_find_capability(struct pci_dev *dev, int cap_id)
+{
+	(void)dev;
+	return (u8)find_capability(cap_id);
 }
 
 u16 pci_find_ext_capability(struct pci_dev *dev, int cap_id)
@@ -273,6 +292,12 @@ int pci_alloc_irq_vectors(struct pci_dev *dev, unsigned int min_vecs, unsigned i
 	(void)max_vecs;
 	(void)flags;
 	return min_vecs > 1 ? -ENOSPC : 1;
+}
+
+/* pci_alloc_irq_vectors() hands out one vector: the function's legacy line. */
+int pci_irq_vector(struct pci_dev *dev, unsigned int nr)
+{
+	return nr == 0 ? dev->irq : -EINVAL;
 }
 
 void pci_free_irq_vectors(struct pci_dev *dev)

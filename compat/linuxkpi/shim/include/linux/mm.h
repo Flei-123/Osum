@@ -80,6 +80,7 @@ struct vm_operations_struct {
 	vm_fault_t (*map_pages)(struct vm_fault *vmf, unsigned long start_pgoff, unsigned long end_pgoff);
 	int (*access)(struct vm_area_struct *vma, unsigned long addr, void *buf, int len, int write);
 };
+struct sysinfo;
 void si_meminfo(struct sysinfo *val);
 pgprot_t vm_get_page_prot(unsigned long vm_flags);
 #include <linux/shrinker.h>

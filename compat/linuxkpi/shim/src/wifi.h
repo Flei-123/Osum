@@ -4,12 +4,8 @@
 #include <linux/kernel.h>
 #include <osum/lkpi80211.h>
 #include <osum/macplan_ops.h>
+#include "lkpi_common.h"
 
-void lkpi_mmio_note_mapping(u64 virt);
-void *lkpi_alloc_aligned(size_t size, size_t align);
-struct page;
-struct page *lkpi_virt_to_page(const void *addr);
-size_t lkpi_heap_used(void);
 bool lkpi_driver_released(void);
 
 /* Upper bound for the driver private area. rtw89 asks for sizeof(rtw89_dev) + sizeof(rtw89_pci) = 474488
@@ -100,11 +96,8 @@ int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg);
 /* Length of the 802.11 frame check sequence; the pinned headers only define it inside mac80211 itself. */
 #define LKPI_WIFI_FCS_LEN 4
 
-/* Counters for the polled IRQ / NAPI / RX plumbing; dumped by lkpi_diag_report() (wifi_diag.c). */
+/* Counters for the NAPI / RX plumbing (IRQ counters: lkpi_irq_stats); dumped by lkpi_diag_report() (wifi_diag.c). */
 struct lkpi_diag {
-	u32 irq_polls;
-	u32 irq_handler;
-	u32 irq_thread;
 	u32 napi_runs;
 	u32 napi_polls;
 	u32 napi_work;
@@ -167,12 +160,9 @@ void lkpi_time_sleep_ns(u64 ns);
 void lkpi_time_tick(void);
 u64 lkpi_time_ns(void);
 void lkpi_napi_run(void);
-void lkpi_irq_poll(void);
-bool lkpi_irq_poll_active(void);
 int lkpi_firmware_register(const char *name, const void *data, size_t size);
 void lkpi_firmware_clear(void);
 int lkpi_firmware_load(const char *name, const unsigned char *hash, size_t cap);
-void *lkpi_devres_alloc(struct device *dev, size_t size, void (*release)(void *payload));
 void lkpi_devres_release(struct device *dev);
 
 #endif

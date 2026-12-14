@@ -6,6 +6,24 @@ struct pci_dev;
 struct i2c_adapter;
 /* No hybrid-graphics muxes: every call is the "switcheroo not built in" stub of Linux. */
 static inline void vga_switcheroo_process_delayed_switch(void) { }
+struct vga_switcheroo_client_ops;
+struct dev_pm_domain;
+static inline int vga_switcheroo_register_client(struct pci_dev *dev, const struct vga_switcheroo_client_ops *ops,
+						 bool driver_power_control)
+{
+	(void)dev;
+	(void)ops;
+	(void)driver_power_control;
+	return 0;
+}
+static inline void vga_switcheroo_unregister_client(struct pci_dev *dev) { (void)dev; }
+static inline int vga_switcheroo_init_domain_pm_ops(struct device *dev, struct dev_pm_domain *domain)
+{
+	(void)dev;
+	(void)domain;
+	return -EINVAL;
+}
+static inline void vga_switcheroo_fini_domain_pm_ops(struct device *dev) { (void)dev; }
 static inline struct i2c_adapter *vga_switcheroo_lock_ddc(struct pci_dev *pdev) { (void)pdev; return ERR_PTR(-ENODEV); }
 static inline int vga_switcheroo_unlock_ddc(struct pci_dev *pdev) { (void)pdev; return -ENODEV; }
 enum vga_switcheroo_state { VGA_SWITCHEROO_OFF, VGA_SWITCHEROO_ON, VGA_SWITCHEROO_NOT_FOUND };

@@ -1,4 +1,4 @@
-#include "wifi.h"
+#include "lkpi_common.h"
 #include <linux/interrupt.h>
 
 #define LKPI_IRQ_MAX 16
@@ -18,6 +18,7 @@ struct irq_claim {
 };
 
 static struct irq_slot slots[LKPI_IRQ_MAX];
+struct lkpi_irq_stats lkpi_irq_stats;
 
 int request_threaded_irq(unsigned int irq, irq_handler_t handler, irq_handler_t thread_fn, unsigned long flags,
 			 const char *name, void *dev)
@@ -124,7 +125,7 @@ static bool poll_slots(bool active_only)
 	if (polling)
 		return false;
 	polling = true;
-	lkpi_diag.irq_polls++;
+	lkpi_irq_stats.polls++;
 	for (i = 0; i < LKPI_IRQ_MAX; i++) {
 		struct irq_slot slot = slots[i];
 		irqreturn_t result = IRQ_WAKE_THREAD;
@@ -133,11 +134,11 @@ static bool poll_slots(bool active_only)
 			continue;
 		serviced = true;
 		if (slot.handler) {
-			lkpi_diag.irq_handler++;
+			lkpi_irq_stats.handler++;
 			result = slot.handler(slot.irq, slot.dev_id);
 		}
 		if (result == IRQ_WAKE_THREAD && slot.thread_fn) {
-			lkpi_diag.irq_thread++;
+			lkpi_irq_stats.thread++;
 			slot.thread_fn(slot.irq, slot.dev_id);
 		}
 	}

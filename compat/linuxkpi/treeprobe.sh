@@ -38,7 +38,11 @@ case "$DRIVER" in drmcore|i915|amdgpu)
 		shim_args+=(--shim-obj "$W/rt_$unit.o")
 	done ;;
 esac
+# <driver>.libs: Linux library units the driver module links in a real kernel (Kconfig selects); they are measured like
+# driver units, so their definitions count only together with their own undefined symbols.
+unit_args=(--units "compat/linuxkpi/units/$DRIVER.txt")
+[ ! -f "compat/linuxkpi/units/$DRIVER.libs" ] || unit_args+=(--units "compat/linuxkpi/units/$DRIVER.libs")
 flag_args=()
 for f in "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRIVER_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" "-I$LKPI_INC"; do flag_args+=("--flag=$f"); done
-python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" --units "compat/linuxkpi/units/$DRIVER.txt" --cc "$LKPI_CC" \
+python3 -I compat/linuxkpi/treeprobe.py --tree "$TREE" "${unit_args[@]}" --cc "$LKPI_CC" \
 	--jobs "${LKPI_JOBS:-4}" --json "$JSON" "${flag_args[@]}" "${shim_args[@]}"

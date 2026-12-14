@@ -21,4 +21,12 @@ static inline int vga_remove_vgacon(struct pci_dev *pdev) { (void)pdev; return 0
 #ifndef VGA_RSRC_NORMAL_MEM
 #define VGA_RSRC_NORMAL_MEM 0x08
 #endif
+/* Linux's !CONFIG_VGA_ARB stubs: no arbiter, so no decode callback is ever called. */
+static inline int vga_client_register(struct pci_dev *pdev, unsigned int (*set_decode)(struct pci_dev *pdev, bool state))
+{
+	(void)pdev;
+	(void)set_decode;
+	return 0;
+}
+static inline void vga_client_unregister(struct pci_dev *pdev) { vga_client_register(pdev, NULL); }
 #endif

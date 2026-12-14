@@ -88,7 +88,7 @@ if LKPI_SHIM="$D/shim-minus" bash compat/linuxkpi/treeprobe.sh $DRIVER "$D/m.jso
 else
     ok "counter-proof: shim without linux/iopoll.h fails the probe build"
 fi
-cp -r compat/linuxkpi/shim "$D/shim-nopci"; sed -i '/^int pci_enable_device/,/^}/d' "$D/shim-nopci/src/wifi_pci.c"
+cp -r compat/linuxkpi/shim "$D/shim-nopci"; sed -i '/^int pci_enable_device/,/^}/d' "$D/shim-nopci/src/pci_dev.c"
 if LKPI_SHIM="$D/shim-nopci" bash compat/linuxkpi/treeprobe.sh $DRIVER "$D/p.json" > "$D/p.txt" 2>&1; then
     [ "$(field "$D/p.json" undefined)" -gt "$(limit undefined_max)" ] && ok "counter-proof: shim without pci_enable_device leaves an undefined symbol" || bad "counter-proof: ratchet blind to a removed shim function"
 else

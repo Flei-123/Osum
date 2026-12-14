@@ -1,5 +1,6 @@
-#include "wifi.h"
+#include "lkpi_common.h"
 #include <linux/dma-mapping.h>
+#include <linux/mm.h>
 
 void *dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *handle, gfp_t gfp)
 {
