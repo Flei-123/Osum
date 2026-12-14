@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bsverify.fi -- `verify`: re-hash every block.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import sha
+import bsec
+import bstore.bsbase
+import bstore.bsindex
+import bstore.bslock
+
+fn verify_hashes(at0: u64, m: u64, pack: u64) {
+    var dig: [u8; 32] = [0 as u8; 32]
+    var got: [u8; 32] = [0 as u8; 32]
+    var at: u64 = at0
+    let kset: u64 = bsbase.verify_kset
+    while at + 63 < m {
+        if bsbase.line[at as usize] == 45 as u8 {
+            at = m
+        } else {
+            var j: u64 = 0
+            while j < 32 {
+                let a: u64 = bsbase.unhex(bsbase.line[(at + j * 2) as usize] as u64)
+                let b: u64 = bsbase.unhex(bsbase.line[(at + j * 2 + 1) as usize] as u64)
+                dig[j as usize] = ((a << 4) | b) as u8
+                j = j + 1
+            }
+            let s: u64 = bsindex.ix_find((&dig[0]) as u64)
+            if s >= bsbase.MAX_CHUNKS {
+                bsbase.v_missing = bsbase.v_missing + 1
+            } else {
+                io.seek(pack, bsbase.ix_off[s as usize], 0)
+                let n: u64 = io.read_full(pack, (&bsbase.chunk[0]) as u64,
+                    bsbase.ix_len[s as usize])
+                if n != bsbase.ix_len[s as usize] {
+                    bsbase.v_missing = bsbase.v_missing + 1
+                } else if kset != bsec.SET_NONE && !bsec.ready(kset) {
+                    bsbase.v_unchecked = bsbase.v_unchecked + 1
+                    bsbase.need_master = true
+                } else {
+                    let pl: u64 = bsec.unseal(kset, (&bsbase.chunk[0]) as u64, n,
+                        (&dig[0]) as u64)
+                    if pl == 0 && n > 0 {
+                        bsbase.v_bad = bsbase.v_bad + 1
+                    } else {
+                        bsec.block_name(kset, (&bsbase.chunk[0]) as u64, pl,
+                            (&got[0]) as u64)
+                        if !sha.equal((&got[0]) as u64, (&dig[0]) as u64) {
+                            bsbase.v_bad = bsbase.v_bad + 1
+                        }
+                        bsbase.v_checked = bsbase.v_checked + 1
+                    }
+                }
+            }
+            at = at + 64
+            if at < m && bsbase.line[at as usize] == 44 as u8 {
+                at = at + 1
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- verify
+//
+// Reads every chunk the snapshot names OUT OF THE PACK and hashes it
+// again. A chunk whose octets no longer produce its own name is corrupt,
+// and this is the only claim in this program that does not rest on
+// anything else being true.
+
+// ---------------------------------------------------------------- verify
+//
+// Reads every chunk the snapshot names OUT OF THE PACK and hashes it
+// again. A chunk whose octets no longer produce its own name is corrupt,
+// and this is the only claim in this program that does not rest on
+// anything else being true.
+
+fn verify(store: u64, name: u64) -> u64 {
+    var e_snap: [u8; 33] = "backup: no such snapshot \0\0\0\0\0\0\0\0"
+    var e_part: [u8; 37] = "backup: the snapshot is incomplete: \0"
+    var l_ok: [u8; 18] = "chunks checked: \0\0"
+    var l_bad: [u8; 10] = "corrupt: \0"
+    var e_long: [u8; 36] = "backup: a snapshot line is too long\0"
+    var l_miss: [u8; 10] = "missing: \0"
+    var l_unch: [u8; 12] = "unchecked: \0"
+
+    if !bslock.guard(store) {
+        return 1
+    }
+    if !bsindex.ix_load(store) {
+        return 1
+    }
+    let snap: u64 = io.open(bsbase.snap_name(store, name), 0)
+    if errno.failed(snap) {
+        ulib.esay_line((&e_snap[0]) as u64, name)
+        return 1
+    }
+    let pack: u64 = bsbase.open_pack_read(store)
+    if errno.failed(pack) {
+        io.close(snap)
+        return 1
+    }
+    bsbase.v_checked = 0
+    bsbase.v_bad = 0
+    bsbase.v_missing = 0
+    bsbase.v_unchecked = 0
+    bsbase.saw_end = false
+    bsbase.need_master = false
+    ulib.rd_init((&bsbase.rdctx[0]) as u64)
+    var firstv: bool = true
+    var going: bool = true
+    while going {
+        let m: u64 = ulib.rd_line(snap, (&bsbase.rdctx[0]) as u64, (&bsbase.line[0]) as u64,
+            bsbase.LINE_MAX)
+        if m == ulib.EOF {
+            going = false
+        } else if m + 1 >= bsbase.LINE_MAX {
+            ulib.esay_line((&e_long[0]) as u64, 0)
+            bsbase.v_bad = bsbase.v_bad + 1
+            going = false
+        } else {
+            if firstv {
+                firstv = false
+                bsbase.snap_v2 = m > 6 && bsbase.line[6] == 50 as u8
+            }
+            if m > 0 && bsbase.line[0] == 43 as u8 {
+                verify_hashes(1, m, pack)
+            } else {
+                // The hash list is the last field: the fourth in `backup1`,
+                // the fifth in `backup2` where the class sits in between.
+                var want: u64 = 3
+                if bsbase.snap_v2 {
+                    want = 4
+                }
+                var at: u64 = 0
+                var tabs: u64 = 0
+                var cls: u64 = bsec.CLASS_PLAIN
+                while at < m && tabs < want {
+                    if bsbase.line[at as usize] == 9 as u8 {
+                        tabs = tabs + 1
+                        if bsbase.snap_v2 && tabs == 2 && at + 1 < m {
+                            cls = bsec.class_of_char(bsbase.line[(at + 1) as usize] as u64)
+                        }
+                    }
+                    at = at + 1
+                }
+                if m > 3 && bsbase.line[0] == 101 as u8 && bsbase.line[1] == 110 as u8
+                        && bsbase.line[2] == 100 as u8 && bsbase.line[3] == 9 as u8 {
+                    bsbase.saw_end = true
+                }
+                if tabs == want {
+                    bsbase.verify_kset = bsbase.set_for(cls)
+                    verify_hashes(at, m, pack)
+                }
+            }
+        }
+    }
+    io.close(pack)
+    io.close(snap)
+    if !bsbase.saw_end {
+        ulib.esay_line((&e_part[0]) as u64, name)
+    }
+    bsbase.say_kv((&l_ok[0]) as u64, bsbase.v_checked)
+    bsbase.say_kv((&l_bad[0]) as u64, bsbase.v_bad)
+    bsbase.say_kv((&l_miss[0]) as u64, bsbase.v_missing)
+    bsbase.say_kv((&l_unch[0]) as u64, bsbase.v_unchecked)
+    if bsbase.v_bad > 0 || bsbase.v_missing > 0 || bsbase.v_unchecked > 0 || !bsbase.saw_end {
+        return 2
+    }
+    return 0
+}
+
+// =====================================================================
+// WHAT THE FILE MANAGER NEEDS, and nothing more than the command line
+// already needed. These exist so that `explorer.fi` stays small: it asks
+// questions, it does not learn the format.
+// =====================================================================

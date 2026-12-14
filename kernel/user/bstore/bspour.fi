@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bspour.fi -- snapshot line parser, restore output and publish.
+
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import bsec
+import bstore.bsbase
+import bstore.bsindex
+import bstore.bsemit
+
+// Splits one snapshot line and does what it says.
+fn one_line(m: u64, pack: u64, target: u64, only: u64) -> bool {
+    var path: [u8; 256] = [0 as u8; 256]
+    var out: [u8; 256] = [0 as u8; 256]
+
+    var at: u64 = 0
+    var k: u64 = 0
+    while at < m && bsbase.line[at as usize] != 9 as u8 && k < 255 {
+        path[k as usize] = bsbase.line[at as usize]
+        k = k + 1
+        at = at + 1
+    }
+    path[k as usize] = 0 as u8
+    // ONLY ENTRIES. An entry path always starts with `/`; the header and
+    // the `end` line do not, and without this a snapshot would restore a
+    // file literally called `end`.
+    if path[0] != 47 as u8 {
+        if k == 3 && path[0] == 101 as u8 && path[1] == 110 as u8
+                && path[2] == 100 as u8 {
+            bsbase.saw_end = true
+        }
+        return true
+    }
+    if at >= m {
+        return true
+    }
+    at = at + 1
+    let mode: u64 = oct_at(at)
+    while at < m && bsbase.line[at as usize] != 9 as u8 {
+        at = at + 1
+    }
+    at = at + 1
+    // THE CLASS FIELD, present from `backup2` on. A `backup1` snapshot has
+    // no such field and everything in it is ordinary data -- which is
+    // true, because when it was written there was no other kind.
+    var cls: u64 = bsec.CLASS_PLAIN
+    if bsbase.snap_v2 {
+        cls = bsec.class_of_char(bsbase.line[at as usize] as u64)
+        while at < m && bsbase.line[at as usize] != 9 as u8 {
+            at = at + 1
+        }
+        at = at + 1
+    }
+    while at < m && bsbase.line[at as usize] != 9 as u8 {
+        at = at + 1
+    }
+    at = at + 1 // now at the hash list
+
+    let kset: u64 = bsbase.set_for(cls)
+    // NO SILENT SKIPPING. A snapshot that carries secrets and a restore
+    // without the master password is a REFUSAL with a sentence, not a
+    // tree that quietly comes back short.
+    if cls == bsec.CLASS_SECRET && !bsec.ready(bsec.SET_MASTER) {
+        bsbase.need_master = true
+        return false
+    }
+    let isdir: bool = (mode & 61440) == 16384
+    if only != 0 {
+        // `backup get`: only this one path, and it must be a file.
+        if !ulib.streq((&path[0]) as u64, only) {
+            return true
+        }
+        if isdir {
+            return false
+        }
+        bsbase.n_found = bsbase.n_found + 1
+        if !pour_begin(target, kset, 0, false) {
+            return false
+        }
+        return pour_hashes(at, m, pack)
+    }
+    // target + path, except for the root line, whose path is "/"
+    ulib.strncpy((&out[0]) as u64, target, 255)
+    if !(path[0] == 47 as u8 && path[1] == 0 as u8) {
+        ulib.strcat((&out[0]) as u64, (&path[0]) as u64)
+    }
+    if isdir {
+        io.make_dir((&out[0]) as u64)
+        // The permission bits only -- the type bits are what the inode is,
+        // not what it may do, and `chmod` refuses them.
+        ulib.sys(bsbase.SYS_CHMOD, (&out[0]) as u64, mode & 4095, 0)
+        bsbase.n_dirs = bsbase.n_dirs + 1
+        return true
+    }
+    if !pour_begin((&out[0]) as u64, kset, mode, true) {
+        return false
+    }
+    if !pour_hashes(at, m, pack) {
+        return false
+    }
+    bsbase.n_files = bsbase.n_files + 1
+    return true
+}
+
+fn oct_at(at: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = at
+    while i < bsbase.LINE_MAX && bsbase.line[i as usize] >= 48 as u8 && bsbase.line[i as usize] <= 55 as u8 {
+        v = v * 8 + ((bsbase.line[i as usize] as u64) - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn pour_begin(dest: u64, kset: u64, mode: u64, set_mode: bool) -> bool {
+    let fd: u64 = io.create(dest)
+    if errno.failed(fd) {
+        return false
+    }
+    bsbase.pour_fd = fd
+    bsbase.pour_open = true
+    bsbase.pour_kset = kset
+    bsbase.pour_mode = mode
+    bsbase.pour_chmod = set_mode
+    ulib.strncpy((&bsbase.pour_dest[0]) as u64, dest, 255)
+    return true
+}
+
+fn pour_finish(ok: bool) {
+    if !bsbase.pour_open {
+        return
+    }
+    io.close(bsbase.pour_fd)
+    bsbase.pour_open = false
+    if ok && bsbase.pour_chmod {
+        ulib.sys(bsbase.SYS_CHMOD, (&bsbase.pour_dest[0]) as u64, bsbase.pour_mode & 4095, 0)
+    }
+}
+
+fn pour_hashes(at: u64, m: u64, pack: u64) -> bool {
+    var e_miss: [u8; 37] = "backup: a chunk is not in the store\0\0"
+    var e_tag: [u8; 53] = "backup: a block does not match its seal -- tampered?\0"
+    var dig: [u8; 32] = [0 as u8; 32]
+    var i: u64 = at
+    var ok: bool = true
+    while i + 63 < m && ok {
+        if bsbase.line[i as usize] == 45 as u8 {
+            i = m
+        } else {
+            var j: u64 = 0
+            while j < 32 {
+                let a: u64 = bsbase.unhex(bsbase.line[(i + j * 2) as usize] as u64)
+                let b: u64 = bsbase.unhex(bsbase.line[(i + j * 2 + 1) as usize] as u64)
+                dig[j as usize] = ((a << 4) | b) as u8
+                j = j + 1
+            }
+            let s: u64 = bsindex.ix_find((&dig[0]) as u64)
+            if s >= bsbase.MAX_CHUNKS {
+                ulib.esay_line((&e_miss[0]) as u64, 0)
+                ok = false
+            } else {
+                io.seek(pack, bsbase.ix_off[s as usize], 0)
+                let n: u64 = io.read_full(pack, (&bsbase.chunk[0]) as u64,
+                    bsbase.ix_len[s as usize])
+                if n != bsbase.ix_len[s as usize] {
+                    ok = false
+                } else {
+                    let pl: u64 = bsec.unseal(bsbase.pour_kset, (&bsbase.chunk[0]) as u64, n,
+                        (&dig[0]) as u64)
+                    if pl == 0 && n > 0 {
+                        ulib.esay_line((&e_tag[0]) as u64, 0)
+                        ok = false
+                    } else {
+                        io.write_all(bsbase.pour_fd, (&bsbase.chunk[0]) as u64, pl)
+                        bsbase.b_written = bsbase.b_written + pl
+                    }
+                }
+            }
+            i = i + 64
+            if i < m && bsbase.line[i as usize] == 44 as u8 {
+                i = i + 1
+            }
+        }
+    }
+    return ok
+}
+
+// ------------------------------------------------------------------ save
+
+// `<store>/T-<name>` -- a snapshot that is not finished yet.
+fn temp_name(store: u64, name: u64) -> u64 {
+    var pre: [u8; 3] = "T-\0"
+    var buf: [u8; 64] = [0 as u8; 64]
+    ulib.strcpy((&buf[0]) as u64, (&pre[0]) as u64)
+    ulib.strcat((&buf[0]) as u64, name)
+    return bsbase.store_path(store, (&buf[0]) as u64)
+}
+
+// The date out of the CMOS clock -- the same source `/bin/date` reads
+// (`kernel/uio.fi`). The FILES have no timestamps in this filesystem; the
+// snapshot does, because "which one is from last week" is the question a
+// person actually asks of a backup.
+fn write_stamp(snap: u64) {
+    var out: [u8; 40] = [0 as u8; 40]
+    var k: u64 = 0
+    out[k as usize] = 32 as u8
+    k = k + 1
+    k = k + bsindex.put_num((&out[0]) as u64 + k,
+        ulib.sys(ulib.SYS_SYSINFO, ulib.I_YEAR, 0, 0))
+    k = k + two_at((&out[0]) as u64 + k, 45,
+        ulib.sys(ulib.SYS_SYSINFO, ulib.I_MONTH, 0, 0))
+    k = k + two_at((&out[0]) as u64 + k, 45,
+        ulib.sys(ulib.SYS_SYSINFO, ulib.I_DAY, 0, 0))
+    out[k as usize] = 32 as u8
+    k = k + 1
+    k = k + two_at((&out[0]) as u64 + k, 0,
+        ulib.sys(ulib.SYS_SYSINFO, ulib.I_HOUR, 0, 0))
+    k = k + two_at((&out[0]) as u64 + k, 58,
+        ulib.sys(ulib.SYS_SYSINFO, ulib.I_MIN, 0, 0))
+    k = k + two_at((&out[0]) as u64 + k, 58,
+        ulib.sys(ulib.SYS_SYSINFO, ulib.I_SEC, 0, 0))
+    out[k as usize] = 10 as u8
+    k = k + 1
+    io.write_all(snap, (&out[0]) as u64, k)
+}
+
+// An optional separator and then TWO digits. A date that reads 2026-8-9
+// is not a date anybody can sort -- `/bin/date` writes the leading zero
+// by hand for the same reason.
+fn two_at(p: u64, sep: u64, v: u64) -> u64 {
+    var k: u64 = 0
+    if sep != 0 {
+        __mmio_write8((p) as *mut u8, sep as u8)
+        k = 1
+    }
+    __mmio_write8((p + k) as *mut u8, ((v / 10) % 10 + 48) as u8)
+    __mmio_write8((p + k + 1) as *mut u8, (v % 10 + 48) as u8)
+    return k + 2
+}
+
+fn write_end(snap: u64, files: u64, octets: u64) {
+    var out: [u8; 64] = [0 as u8; 64]
+    var w_end: [u8; 4] = "end\0"
+    var k: u64 = 0
+    k = k + bsemit.copy_in((&out[0]) as u64 + k, (&w_end[0]) as u64)
+    out[k as usize] = 9 as u8
+    k = k + 1
+    k = k + bsindex.put_num((&out[0]) as u64 + k, files)
+    out[k as usize] = 9 as u8
+    k = k + 1
+    k = k + bsindex.put_num((&out[0]) as u64 + k, octets)
+    out[k as usize] = 10 as u8
+    k = k + 1
+    io.write_all(snap, (&out[0]) as u64, k)
+}
+
+// The temporary file becomes the real one. This kernel has no `rename`
+// (round K11 said so and it is still true), so it is a copy of a small
+// text file followed by an unlink. If the copy fails, the half-written
+// `S-` is removed again -- and even if it survived a power cut it would
+// have no `end` line, so no reader would accept it.
+fn publish(store: u64, name: u64) -> bool {
+    var buf: [u8; 1024] = [0 as u8; 1024]
+    let src: u64 = io.open(temp_name(store, name), 0)
+    if errno.failed(src) {
+        return false
+    }
+    let dst: u64 = io.create(bsbase.snap_name(store, name))
+    if errno.failed(dst) {
+        io.close(src)
+        return false
+    }
+    var ok: bool = true
+    var going: bool = true
+    while going {
+        let n: u64 = io.read_full(src, (&buf[0]) as u64, 1024)
+        if n == 0 || errno.failed(n) {
+            going = false
+        } else {
+            if errno.failed(io.write_all(dst, (&buf[0]) as u64, n)) {
+                ok = false
+                going = false
+            }
+            if n < 1024 {
+                going = false
+            }
+        }
+    }
+    io.close(dst)
+    io.close(src)
+    if !ok {
+        io.unlink(bsbase.snap_name(store, name))
+        return false
+    }
+    io.unlink(temp_name(store, name))
+    return true
+}
+
+// ==================================================== THE STORE HEADER
+//
+// `<store>/HEADER`, plain text, and there is nothing secret in it:
+//
+//     bstore1 <iterations>
+//     store  <salt, 32 hex> <check, 64 hex>
+//     master <salt, 32 hex> <check, 64 hex>
+//
+// A line is present only if that layer has ever been used. The SALT is
+// public by design -- its job is to make two stores with the same
+// password have different keys, not to be hidden. The CHECK is
+// HMAC(MK, "osum backup v1 check"), and it exists so that a WRONG
+// PASSWORD IS REFUSED IN THE FIRST SECOND with a sentence, instead of
+// the run going on to decrypt rubbish and write it over somebody's tree.
+// It is a derivative of the master key and reveals nothing about it that
+// a brute force did not already have.

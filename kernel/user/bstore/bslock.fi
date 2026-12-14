@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bslock.fi -- store header, password unlock/relock.
+
+profile kernel
+
+import ulib
+import libc.text
+import libc.io
+import libc.errno
+import bsec
+import bstore.bsbase
+import bstore.bsemit
+import bstore
+
+fn hdr_path(store: u64) -> u64 {
+    var n: [u8; 7] = "HEADER\0"
+    return bsbase.store_path(store, (&n[0]) as u64)
+}
+
+fn word_is(at: u64, w: u64) -> bool {
+    var i: u64 = 0
+    while *((w + i) as *mut u8) != 0 as u8 {
+        if bsbase.hline[(at + i) as usize] != *((w + i) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return bsbase.hline[(at + i) as usize] == 32 as u8
+}
+
+fn hdr_load(store: u64) -> bool {
+    var w_store: [u8; 6] = "store\0"
+    var w_master: [u8; 7] = "master\0"
+    bsbase.hdr_store = false
+    bsbase.hdr_master = false
+    let fd: u64 = io.open(hdr_path(store), 0)
+    if errno.failed(fd) {
+        return false
+    }
+    ulib.rd_init((&bsbase.hctx[0]) as u64)
+    var going: bool = true
+    while going {
+        let m: u64 = ulib.rd_line(fd, (&bsbase.hctx[0]) as u64, (&bsbase.hline[0]) as u64, 256)
+        if m == ulib.EOF {
+            going = false
+        } else if word_is(0, (&w_store[0]) as u64) {
+            if bsec.from_hex((&bsbase.hline[0]) as u64 + 6, bsec.SALTLEN,
+                    (&bsbase.st_salt[0]) as u64)
+                && bsec.from_hex((&bsbase.hline[0]) as u64 + 6 + bsec.SALTLEN * 2 + 1,
+                    32, (&bsbase.st_chk[0]) as u64) {
+                bsbase.hdr_store = true
+            }
+        } else if word_is(0, (&w_master[0]) as u64) {
+            if bsec.from_hex((&bsbase.hline[0]) as u64 + 7, bsec.SALTLEN,
+                    (&bsbase.ms_salt[0]) as u64)
+                && bsec.from_hex((&bsbase.hline[0]) as u64 + 7 + bsec.SALTLEN * 2 + 1,
+                    32, (&bsbase.ms_chk[0]) as u64) {
+                bsbase.hdr_master = true
+            }
+        }
+    }
+    io.close(fd)
+    return true
+}
+
+fn hdr_one(fd: u64, word: u64, salt: u64, chk: u64) {
+    var out: [u8; 256] = [0 as u8; 256]
+    var hx: [u8; 80] = [0 as u8; 80]
+    var k: u64 = 0
+    k = k + bsemit.copy_in((&out[0]) as u64 + k, word)
+    out[k as usize] = 32 as u8
+    k = k + 1
+    bsec.to_hex(salt, bsec.SALTLEN, (&hx[0]) as u64)
+    k = k + bsemit.copy_in((&out[0]) as u64 + k, (&hx[0]) as u64)
+    out[k as usize] = 32 as u8
+    k = k + 1
+    bsec.to_hex(chk, 32, (&hx[0]) as u64)
+    k = k + bsemit.copy_in((&out[0]) as u64 + k, (&hx[0]) as u64)
+    out[k as usize] = 10 as u8
+    k = k + 1
+    io.write_all(fd, (&out[0]) as u64, k)
+}
+
+fn hdr_save(store: u64) -> bool {
+    var top: [u8; 14] = "bstore1 2048\n\0"
+    var w_store: [u8; 6] = "store\0"
+    var w_master: [u8; 7] = "master\0"
+    let fd: u64 = io.create(hdr_path(store))
+    if errno.failed(fd) {
+        return false
+    }
+    io.write_all(fd, (&top[0]) as u64, 13)
+    if bsbase.hdr_store {
+        hdr_one(fd, (&w_store[0]) as u64, (&bsbase.st_salt[0]) as u64,
+            (&bsbase.st_chk[0]) as u64)
+    }
+    if bsbase.hdr_master {
+        hdr_one(fd, (&w_master[0]) as u64, (&bsbase.ms_salt[0]) as u64,
+            (&bsbase.ms_chk[0]) as u64)
+    }
+    io.close(fd)
+    return true
+}
+
+fn chk_same(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while i < 32 {
+        if *((a + i) as *mut u8) != *((b + i) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// Opens whichever key sets the caller has passwords for, and refuses
+// loudly rather than guessing. `making` is true for `save`, which is the
+// only operation allowed to CREATE a layer; a read never invents a salt.
+//
+//   0  fine
+//   1  the store layer could not be opened
+//   2  the master layer could not be opened
+fn unlock(store: u64, spass: u64, mpass: u64, making: bool) -> u64 {
+    var e_enc: [u8; 62] = "backup: this store is encrypted -- give the store password\0\0\0\0"
+    var e_wp: [u8; 29] = "backup: wrong store password\0"
+    var e_wm: [u8; 30] = "backup: wrong master password\0"
+    var e_rnd: [u8; 41] = "backup: no random source for the salt\0\0\0\0"
+    var e_late: [u8; 64] = "backup: this store was started unencrypted -- make a new store\0\0"
+
+    bsec.forget(bsec.SET_STORE)
+    bsec.forget(bsec.SET_MASTER)
+    bsbase.set_plain = bsec.SET_NONE
+    bsbase.want_secrets = false
+    bsbase.need_master = false
+    bsbase.hdr_dirty = false
+    hdr_load(store)
+
+    if bsbase.hdr_store {
+        if spass == 0 {
+            ulib.esay_line((&e_enc[0]) as u64, 0)
+            return 1
+        }
+        bsec.set_up(bsec.SET_STORE, spass, text.length(spass),
+            (&bsbase.st_salt[0]) as u64)
+        bsec.check_of(bsec.SET_STORE, (&bsbase.hchk[0]) as u64)
+        if !chk_same((&bsbase.hchk[0]) as u64, (&bsbase.st_chk[0]) as u64) {
+            bsec.forget(bsec.SET_STORE)
+            ulib.esay_line((&e_wp[0]) as u64, 0)
+            return 1
+        }
+        bsbase.set_plain = bsec.SET_STORE
+    } else if spass != 0 && making {
+        // AN UNENCRYPTED STORE CANNOT BE ENCRYPTED LATER. Half its blocks
+        // would be plaintext and the header would claim otherwise, which
+        // is worse than either honest state.
+        if bstore.is_store(store) {
+            ulib.esay_line((&e_late[0]) as u64, 0)
+            return 1
+        }
+        if !bsec.salt_new((&bsbase.st_salt[0]) as u64) {
+            ulib.esay_line((&e_rnd[0]) as u64, 0)
+            return 1
+        }
+        bsec.set_up(bsec.SET_STORE, spass, text.length(spass),
+            (&bsbase.st_salt[0]) as u64)
+        bsec.check_of(bsec.SET_STORE, (&bsbase.st_chk[0]) as u64)
+        bsbase.hdr_store = true
+        bsbase.hdr_dirty = true
+        bsbase.set_plain = bsec.SET_STORE
+    }
+
+    if mpass != 0 {
+        if bsbase.hdr_master {
+            bsec.set_up(bsec.SET_MASTER, mpass, text.length(mpass),
+                (&bsbase.ms_salt[0]) as u64)
+            bsec.check_of(bsec.SET_MASTER, (&bsbase.hchk[0]) as u64)
+            if !chk_same((&bsbase.hchk[0]) as u64, (&bsbase.ms_chk[0]) as u64) {
+                bsec.forget(bsec.SET_MASTER)
+                ulib.esay_line((&e_wm[0]) as u64, 0)
+                return 2
+            }
+        } else if making {
+            if !bsec.salt_new((&bsbase.ms_salt[0]) as u64) {
+                ulib.esay_line((&e_rnd[0]) as u64, 0)
+                return 2
+            }
+            bsec.set_up(bsec.SET_MASTER, mpass, text.length(mpass),
+                (&bsbase.ms_salt[0]) as u64)
+            bsec.check_of(bsec.SET_MASTER, (&bsbase.ms_chk[0]) as u64)
+            bsbase.hdr_master = true
+            bsbase.hdr_dirty = true
+        }
+    }
+    // CARRYING SECRETS IS A DELIBERATE ACT. There is no default, no
+    // "remember my choice", and no way to get there without the master
+    // password in hand: `want_secrets` is true only because a master key
+    // is open, and a master key is open only because somebody typed it.
+    bsbase.want_secrets = bsec.ready(bsec.SET_MASTER)
+    return 0
+}
+
+// The safety net for a caller that never called `unlock` -- the file
+// manager is one, and it always backs up with the safe default. If the
+// store turns out to be encrypted, nothing is written in the clear into
+// it; the run stops and says why.
+fn guard(store: u64) -> bool {
+    var e_enc: [u8; 62] = "backup: this store is encrypted -- give the store password\0\0\0\0"
+    if bsbase.set_plain != bsec.SET_NONE {
+        return true
+    }
+    if bsec.ready(bsec.SET_MASTER) {
+        return true
+    }
+    hdr_load(store)
+    if bsbase.hdr_store {
+        ulib.esay_line((&e_enc[0]) as u64, 0)
+        return false
+    }
+    return true
+}
+
+fn relock() {
+    bsec.forget(bsec.SET_STORE)
+    bsec.forget(bsec.SET_MASTER)
+    bsbase.set_plain = bsec.SET_NONE
+    bsbase.want_secrets = false
+}
+
+fn store_locked() -> bool { return bsbase.hdr_store }
+fn master_needed() -> bool { return bsbase.need_master }

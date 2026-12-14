@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/bstore/bsemit.fi -- snapshot entry writers (dirs, files, chunking).
+
+profile kernel
+
+import libc.io
+import libc.errno
+import sha
+import bsec
+import bstore.bsbase
+import bstore.bsindex
+
+fn mode_of(path: u64) -> u64 {
+    let m: u64 = io.stat_mode(path)
+    if errno.failed(m) {
+        return 0
+    }
+    return m
+}
+
+// `<path><TAB><mode><TAB>0<TAB>-\n`, and for the root `/`.
+
+// `<path><TAB><mode><TAB>0<TAB>-\n`, and for the root `/`.
+fn emit_dir(snap: u64, keep: u64, cls: u64) {
+    var out: [u8; 512] = [0 as u8; 512]
+    var root: [u8; 2] = "/\0"
+    var p: u64 = (&bsbase.relp[0]) as u64
+    if bsbase.relp[0] == 0 as u8 {
+        p = (&root[0]) as u64
+    }
+    var k: u64 = 0
+    k = k + copy_in((&out[0]) as u64 + k, p)
+    out[k as usize] = 9 as u8
+    k = k + 1
+    k = k + put_oct((&out[0]) as u64 + k, mode_of((&bsbase.full[0]) as u64))
+    out[k as usize] = 9 as u8
+    k = k + 1
+    // THE CLASS, one letter, in the snapshot itself -- so that a restore
+    // does not have to re-derive the policy and cannot disagree with the
+    // save that wrote the line.
+    out[k as usize] = bsec.class_char(cls) as u8
+    k = k + 1
+    out[k as usize] = 9 as u8
+    k = k + 1
+    out[k as usize] = 48 as u8
+    k = k + 1
+    out[k as usize] = 9 as u8
+    k = k + 1
+    out[k as usize] = 45 as u8 // '-'
+    k = k + 1
+    out[k as usize] = 10 as u8
+    k = k + 1
+    io.write_all(snap, (&out[0]) as u64, k)
+    bsbase.n_dirs = bsbase.n_dirs + 1
+}
+
+fn copy_in(dst: u64, src: u64) -> u64 {
+    var i: u64 = 0
+    while *((src + i) as *mut u8) != 0 as u8 {
+        __mmio_write8((dst + i) as *mut u8, *((src + i) as *mut u8))
+        i = i + 1
+    }
+    return i
+}
+
+fn put_oct(p: u64, v: u64) -> u64 {
+    var d: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var x: u64 = v
+    if x == 0 {
+        __mmio_write8(p as *mut u8, 48 as u8)
+        return 1
+    }
+    while x > 0 {
+        d[n as usize] = ((x % 8) + 48) as u8
+        x = x / 8
+        n = n + 1
+    }
+    var k: u64 = 0
+    while n > 0 {
+        n = n - 1
+        __mmio_write8((p + k) as *mut u8, d[n as usize])
+        k = k + 1
+    }
+    return k
+}
+
+// One file: read it in chunks, hash each, store the ones that are new,
+// and write the line.
+
+// One file: read it in chunks, hash each, store the ones that are new,
+// and write the line.
+fn emit_file(snap: u64, pack: u64, tick: fn(u64) -> u64, cls: u64) -> bool {
+    var out: [u8; 512] = [0 as u8; 512]
+    var dig: [u8; 32] = [0 as u8; 32]
+    var hex: [u8; 65] = [0 as u8; 65]
+
+    let fd: u64 = io.open((&bsbase.full[0]) as u64, 0)
+    if errno.failed(fd) {
+        return true // a file that vanished under us is not a reason to stop
+    }
+    let kset: u64 = bsbase.set_for(cls)
+    if cls == bsec.CLASS_SECRET {
+        bsbase.n_sec = bsbase.n_sec + 1
+    }
+    var k: u64 = 0
+    k = k + copy_in((&out[0]) as u64 + k, (&bsbase.relp[0]) as u64)
+    out[k as usize] = 9 as u8
+    k = k + 1
+    k = k + put_oct((&out[0]) as u64 + k, mode_of((&bsbase.full[0]) as u64))
+    out[k as usize] = 9 as u8
+    k = k + 1
+    out[k as usize] = bsec.class_char(cls) as u8
+    k = k + 1
+    out[k as usize] = 9 as u8
+    k = k + 1
+    let sz: u64 = io.size_of((&bsbase.full[0]) as u64)
+    k = k + bsindex.put_num((&out[0]) as u64 + k, sz)
+    out[k as usize] = 9 as u8
+    k = k + 1
+    io.write_all(snap, (&out[0]) as u64, k)
+
+    var any: bool = false
+    var in_line: u64 = 0
+    var going: bool = true
+    var ok: bool = true
+    while going && ok {
+        let n: u64 = io.read_full(fd, (&bsbase.chunk[0]) as u64, bsbase.CHUNK)
+        if n == 0 || errno.failed(n) {
+            going = false
+        } else {
+            bsbase.b_read = bsbase.b_read + n
+            bsbase.n_chunks = bsbase.n_chunks + 1
+            // THE NAME IS KEYED when a key set is open: HMAC(CONV, block)
+            // instead of SHA-256(block). Identical blocks still get
+            // identical names, so DEDUPLICATION IS UNTOUCHED -- and
+            // nobody without the password can compute the name of a file
+            // they guess. `bsec.fi` argues this at length; the one line
+            // of it that matters is here.
+            bsec.block_name(kset, (&bsbase.chunk[0]) as u64, n, (&dig[0]) as u64)
+            var at: u64 = bsindex.ix_find((&dig[0]) as u64)
+            if at >= bsbase.MAX_CHUNKS {
+                // NEW. The octets go into PACK first, the index entry only
+                // after they are there.
+                let stored: u64 = bsec.seal(kset, (&bsbase.chunk[0]) as u64, n,
+                    (&dig[0]) as u64)
+                if stored == 0 {
+                    ok = false
+                } else if errno.failed(io.write_all(pack, (&bsbase.chunk[0]) as u64,
+                        stored)) {
+                    ok = false
+                } else {
+                    if !bsindex.ix_add((&dig[0]) as u64, bsbase.pack_end, stored) {
+                        ok = false
+                    } else {
+                        bsbase.pack_end = bsbase.pack_end + stored
+                        bsbase.b_written = bsbase.b_written + stored
+                        bsbase.n_new = bsbase.n_new + 1
+                    }
+                }
+            }
+            if ok {
+                sha.hex_out((&dig[0]) as u64, sha.DIGEST, (&hex[0]) as u64)
+                if any {
+                    if in_line >= bsbase.HASHES_PER_LINE {
+                        var cont: [u8; 3] = "\n+\0"
+                        io.write_all(snap, (&cont[0]) as u64, 2)
+                        in_line = 0
+                    } else {
+                        var comma: [u8; 2] = ",\0"
+                        io.write_all(snap, (&comma[0]) as u64, 1)
+                    }
+                }
+                io.write_all(snap, (&hex[0]) as u64, 64)
+                in_line = in_line + 1
+                any = true
+            }
+            if n < bsbase.CHUNK {
+                going = false
+            }
+        }
+    }
+    io.close(fd)
+    if !ok {
+        return false
+    }
+    if !any {
+        var dash: [u8; 2] = "-\0"
+        io.write_all(snap, (&dash[0]) as u64, 1)
+    }
+    var nl: [u8; 2] = "\n\0"
+    io.write_all(snap, (&nl[0]) as u64, 1)
+    bsbase.n_files = bsbase.n_files + 1
+    // ONE FILE, ONE TICK. The hook may draw a progress bar, and it may
+    // say STOP by returning non-zero -- which is how the file manager's
+    // Cancel works. A cancelled run leaves no `S-` snapshot, so it cannot
+    // be mistaken for a finished one.
+    if tick(bsbase.n_files) != 0 {
+        bsbase.cancelled = true
+        return false
+    }
+    return true
+}
+
+// ------------------------------------------------------------------ list
