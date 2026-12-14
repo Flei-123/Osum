@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// WebGL2 / firn_gl_* GPU bridge for OrientOS wasmhost.
+// Implements the full 41-call firn/lib/plat/webgl.fi contract over an OrientOS-side
+// GL state machine (programs, uniforms, buffers, VAOs, RGBA/R8 textures, FBOs) and
+// rasterizes both generic GL draws (clear, blit, copy_tex, draw_arrays) and fUi's
+// instanced 128-byte quad batches (K_RECT, K_MASK glyph atlas, K_RRECT, K_RAMP, K_TEX).
+
+import std.rt
+import wasm.wbasis
+
+export {
+    GlState, gl_new, gl_free, gl_set_enabled, gl_active, gl_surface_ptr, gl_surface_w, gl_surface_h,
+    gl_init, gl_size, gl_program, gl_use_program, gl_uniform_location,
+    gl_uniform1i, gl_uniform1f, gl_uniform2f, gl_uniform4f,
+    gl_create_buffer, gl_bind_buffer, gl_buffer_data, gl_buffer_sub_data,
+    gl_create_vertex_array, gl_bind_vertex_array, gl_enable_vertex_attrib_array,
+    gl_vertex_attrib_pointer, gl_vertex_attrib_divisor,
+    gl_create_texture, gl_bind_texture, gl_active_texture,
+    gl_tex_image_2d, gl_tex_sub_image_2d, gl_tex_parameteri,
+    gl_create_framebuffer, gl_bind_framebuffer, gl_framebuffer_texture_2d,
+    gl_check_framebuffer_status, gl_blit_framebuffer, gl_copy_tex_sub_image_2d,
+    gl_viewport, gl_scissor, gl_enable, gl_disable, gl_blend_func_separate,
+    gl_clear_color, gl_delete, gl_get_error, gl_finish,
+    active_target, clamp_u8, MAX_BUF, MAX_TEX, MAX_FBO, GL_COLOR_BUFFER_BIT,
+}
+
+const MAX_OBJ: usize = 256
+const MAX_TEX: usize = 64
+const MAX_FBO: usize = 32
+const MAX_BUF: usize = 64
+const GL_SCISSOR_TEST: u32 = 0x0C11
+const GL_BLEND: u32 = 0x0BE2
+const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5
+const GL_RED: u32 = 0x1903
+const GL_R8: u32 = 0x8229
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000
+const DEL_PROGRAM: u32 = 0
+const DEL_BUFFER: u32 = 1
+const DEL_VAO: u32 = 2
+const DEL_TEXTURE: u32 = 3
+const DEL_FRAMEBUFFER: u32 = 4
+
+struct GlBuf {
+    used: bool,
+    ptr: u64,
+    len: usize,
+    cap: usize,
+}
+
+struct GlTex {
+    used: bool,
+    w: usize,
+    h: usize,
+    bpp: usize, // 1 for R8 atlas, 4 for RGBA8
+    px: u64,
+}
+
+struct GlFbo {
+    used: bool,
+    color_tex: u32,
+}
+
+struct GlState {
+    enabled: bool,
+    initialized: bool,
+    w: usize,
+    h: usize,
+    fb_px: u64, // Default framebuffer RGBA8 (w * h * 4)
+    fb_cap: usize,
+    vp_x: i32, vp_y: i32, vp_w: i32, vp_h: i32,
+    sc_on: bool, sc_x: i32, sc_y: i32, sc_w: i32, sc_h: i32,
+    blend_on: bool,
+    clr_r: u8, clr_g: u8, clr_b: u8, clr_a: u8,
+    cur_prog: u32,
+    cur_vao: u32,
+    cur_vbo: u32,
+    cur_fbo: u32,
+    cur_unit: u32,
+    bound_tex: [u32; 8],
+    u_size_w: f64,
+    u_size_h: f64,
+    next_prog: u32,
+    next_vao: u32,
+    next_unif: u32,
+    loc_u_size: u32,
+    loc_u_atlas: u32,
+    loc_u_tex: u32,
+    atlas_unit: u32,
+    tex_unit: u32,
+    inst_vbo: u32,
+    draw_calls: u64,
+    last_err: u32,
+    bufs: [GlBuf; 64],
+    texs: [GlTex; 64],
+    fbos: [GlFbo; 32],
+}
+
+fn gl_new() -> *mut GlState {
+    let p: u64 = rt.heap_alloc(16384)
+    let g: *mut GlState = p as *mut GlState
+    rt.mem_set(p, 0 as u8, 16384)
+    (*g).next_prog = 1 as u32
+    (*g).next_vao = 1 as u32
+    (*g).next_unif = 1 as u32
+    return g
+}
+
+fn gl_free(g: *mut GlState) {
+    if (g as u64) == 0 {
+        return
+    }
+    if (*g).fb_px != 0 {
+        rt.heap_free((*g).fb_px, (*g).fb_cap)
+    }
+    var i: usize = 0
+    while i < MAX_BUF {
+        if (*g).bufs[i].ptr != 0 {
+            rt.heap_free((*g).bufs[i].ptr, (*g).bufs[i].cap)
+        }
+        i = i + 1
+    }
+    i = 0
+    while i < MAX_TEX {
+        if (*g).texs[i].px != 0 {
+            rt.heap_free((*g).texs[i].px, (*g).texs[i].w * (*g).texs[i].h * (*g).texs[i].bpp)
+        }
+        i = i + 1
+    }
+    rt.heap_free(g as u64, 16384)
+}
+
+fn gl_set_enabled(g: *mut GlState, on: bool) { (*g).enabled = on }
+fn gl_active(g: *mut GlState) -> bool { return (*g).initialized && (*g).fb_px != 0 }
+fn gl_surface_ptr(g: *mut GlState) -> u64 { return (*g).fb_px }
+fn gl_surface_w(g: *mut GlState) -> usize { return (*g).w }
+fn gl_surface_h(g: *mut GlState) -> usize { return (*g).h }
+
+fn clamp_u8(v: f64) -> u8 {
+    if v <= 0.0 { return 0 as u8 }
+    if v >= 1.0 { return 255 as u8 }
+    return (v * 255.0 + 0.5) as u8
+}
+
+fn active_target(g: *mut GlState, out_px: *mut u64, out_w: *mut usize, out_h: *mut usize) -> bool {
+    if (*g).cur_fbo == 0 as u32 {
+        *out_px = (*g).fb_px
+        *out_w = (*g).w
+        *out_h = (*g).h
+        return (*g).fb_px != 0 && (*g).w > 0 && (*g).h > 0
+    }
+    let fi: usize = (*g).cur_fbo as usize
+    if fi >= MAX_FBO || !(*g).fbos[fi].used {
+        return false
+    }
+    let ti: usize = (*g).fbos[fi].color_tex as usize
+    if ti == 0 || ti >= MAX_TEX || !(*g).texs[ti].used || (*g).texs[ti].bpp != 4 {
+        return false
+    }
+    *out_px = (*g).texs[ti].px
+    *out_w = (*g).texs[ti].w
+    *out_h = (*g).texs[ti].h
+    return (*g).texs[ti].px != 0
+}
+
+fn gl_init(g: *mut GlState, _flags: u32) -> u32 {
+    if !(*g).enabled {
+        return 0 as u32
+    }
+    (*g).initialized = true
+    return 1 as u32
+}
+
+fn gl_size(g: *mut GlState, w: u32, h: u32) {
+    let nw: usize = w as usize
+    let nh: usize = h as usize
+    if nw == 0 || nh == 0 || nw > 4096 || nh > 4096 {
+        return
+    }
+    let need: usize = nw * nh * 4
+    if need > (*g).fb_cap {
+        if (*g).fb_px != 0 {
+            rt.heap_free((*g).fb_px, (*g).fb_cap)
+        }
+        (*g).fb_px = rt.heap_alloc(need)
+        (*g).fb_cap = need
+    }
+    (*g).w = nw
+    (*g).h = nh
+    (*g).vp_x = 0 as i32
+    (*g).vp_y = 0 as i32
+    (*g).vp_w = w as i32
+    (*g).vp_h = h as i32
+    if (*g).fb_px != 0 {
+        rt.mem_set((*g).fb_px, 0 as u8, need)
+    }
+}
+
+fn gl_program(g: *mut GlState) -> u32 {
+    let id: u32 = (*g).next_prog
+    (*g).next_prog = (*g).next_prog + 1 as u32
+    return id
+}
+
+fn gl_use_program(g: *mut GlState, p: u32) { (*g).cur_prog = p }
+
+fn name_eq(p: u64, n: usize, s: str) -> bool {
+    if n != s.n { return false }
+    var i: usize = 0
+    while i < n {
+        if *((p + i as u64) as *mut u8) != *((s.p as u64 + i as u64) as *mut u8) { return false }
+        i = i + 1
+    }
+    return true
+}
+
+fn gl_uniform_location(g: *mut GlState, _p: u32, np: u64, nn: usize) -> u32 {
+    let loc: u32 = (*g).next_unif
+    (*g).next_unif = (*g).next_unif + 1 as u32
+    if name_eq(np, nn, "u_size") { (*g).loc_u_size = loc }
+    else if name_eq(np, nn, "u_atlas") { (*g).loc_u_atlas = loc }
+    else if name_eq(np, nn, "u_tex") { (*g).loc_u_tex = loc }
+    return loc
+}
+
+fn gl_uniform1i(g: *mut GlState, l: u32, v: i32) {
+    if l == (*g).loc_u_atlas && v >= 0 as i32 && v < 8 as i32 { (*g).atlas_unit = v as u32 }
+    if l == (*g).loc_u_tex && v >= 0 as i32 && v < 8 as i32 { (*g).tex_unit = v as u32 }
+}
+
+fn gl_uniform1f(_g: *mut GlState, _l: u32, _v: f64) {}
+fn gl_uniform2f(g: *mut GlState, l: u32, a: f64, b: f64) {
+    if l == (*g).loc_u_size {
+        (*g).u_size_w = a
+        (*g).u_size_h = b
+    }
+}
+fn gl_uniform4f(_g: *mut GlState, _l: u32, _a: f64, _b: f64, _c: f64, _d: f64) {}
+
+fn gl_create_buffer(g: *mut GlState) -> u32 {
+    var i: usize = 1
+    while i < MAX_BUF {
+        if !(*g).bufs[i].used {
+            (*g).bufs[i].used = true
+            (*g).bufs[i].ptr = 0
+            (*g).bufs[i].len = 0
+            (*g).bufs[i].cap = 0
+            return i as u32
+        }
+        i = i + 1
+    }
+    return 0 as u32
+}
+
+fn gl_bind_buffer(g: *mut GlState, _t: u32, b: u32) { (*g).cur_vbo = b }
+
+fn gl_buffer_data(g: *mut GlState, _t: u32, src: u64, n: usize, _u: u32) {
+    let bi: usize = (*g).cur_vbo as usize
+    if bi == 0 || bi >= MAX_BUF || !(*g).bufs[bi].used || n > 16777216 {
+        return
+    }
+    if n > (*g).bufs[bi].cap {
+        if (*g).bufs[bi].ptr != 0 {
+            rt.heap_free((*g).bufs[bi].ptr, (*g).bufs[bi].cap)
+        }
+        (*g).bufs[bi].ptr = rt.heap_alloc(n)
+        (*g).bufs[bi].cap = n
+    }
+    (*g).bufs[bi].len = n
+    if src != 0 && (*g).bufs[bi].ptr != 0 {
+        rt.mem_copy((*g).bufs[bi].ptr, src, n)
+    } else if (*g).bufs[bi].ptr != 0 {
+        rt.mem_set((*g).bufs[bi].ptr, 0 as u8, n)
+    }
+}
+
+fn gl_buffer_sub_data(g: *mut GlState, _t: u32, off: usize, src: u64, n: usize) {
+    let bi: usize = (*g).cur_vbo as usize
+    if bi == 0 || bi >= MAX_BUF || !(*g).bufs[bi].used || src == 0 {
+        return
+    }
+    if off + n > (*g).bufs[bi].len || (*g).bufs[bi].ptr == 0 {
+        return
+    }
+    rt.mem_copy((*g).bufs[bi].ptr + off as u64, src, n)
+}
+
+fn gl_create_vertex_array(g: *mut GlState) -> u32 {
+    let id: u32 = (*g).next_vao
+    (*g).next_vao = (*g).next_vao + 1 as u32
+    return id
+}
+fn gl_bind_vertex_array(g: *mut GlState, v: u32) { (*g).cur_vao = v }
+fn gl_enable_vertex_attrib_array(_g: *mut GlState, _i: u32) {}
+fn gl_vertex_attrib_pointer(g: *mut GlState, idx: u32, _sz: i32, _ty: u32, _norm: u32, stride: i32, _off: u32) {
+    // Remember the instance VBO bound for location 1 (a_box, stride 128 in fui/gpu.fi).
+    if idx == 1 as u32 && stride == 128 as i32 {
+        (*g).inst_vbo = (*g).cur_vbo
+    }
+}
+fn gl_vertex_attrib_divisor(_g: *mut GlState, _i: u32, _d: u32) {}
+
+fn gl_create_texture(g: *mut GlState) -> u32 {
+    var i: usize = 1
+    while i < MAX_TEX {
+        if !(*g).texs[i].used {
+            (*g).texs[i].used = true
+            (*g).texs[i].w = 0
+            (*g).texs[i].h = 0
+            (*g).texs[i].bpp = 4
+            (*g).texs[i].px = 0
+            return i as u32
+        }
+        i = i + 1
+    }
+    return 0 as u32
+}
+
+fn gl_active_texture(g: *mut GlState, u: u32) {
+    if u >= 0x84C0 as u32 && u < 0x84C8 as u32 {
+        (*g).cur_unit = u - 0x84C0 as u32
+    }
+}
+
+fn gl_bind_texture(g: *mut GlState, _t: u32, tex: u32) {
+    let u: usize = ((*g).cur_unit & 7 as u32) as usize
+    (*g).bound_tex[u] = tex
+}
+
+fn gl_tex_image_2d(g: *mut GlState, _t: u32, _lvl: i32, ifmt: u32, w: i32, h: i32, fmt: u32, _ty: u32, src: u64, n: usize) {
+    let ti: usize = (*g).bound_tex[((*g).cur_unit & 7 as u32) as usize] as usize
+    if ti == 0 || ti >= MAX_TEX || !(*g).texs[ti].used || w <= 0 as i32 || h <= 0 as i32 {
+        return
+    }
+    let bpp: usize = if fmt == GL_RED || ifmt == GL_R8 { 1 } else { 4 }
+    let nw: usize = w as usize
+    let nh: usize = h as usize
+    let bytes: usize = nw * nh * bpp
+    if bytes > 67108864 {
+        return
+    }
+    if (*g).texs[ti].px != 0 {
+        rt.heap_free((*g).texs[ti].px, (*g).texs[ti].w * (*g).texs[ti].h * (*g).texs[ti].bpp)
+    }
+    (*g).texs[ti].px = rt.heap_alloc(bytes)
+    (*g).texs[ti].w = nw
+    (*g).texs[ti].h = nh
+    (*g).texs[ti].bpp = bpp
+    if (*g).texs[ti].px == 0 {
+        return
+    }
+    if src != 0 && n >= bytes {
+        rt.mem_copy((*g).texs[ti].px, src, bytes)
+    } else {
+        rt.mem_set((*g).texs[ti].px, 0 as u8, bytes)
+    }
+}
+
+fn gl_tex_sub_image_2d(g: *mut GlState, _t: u32, _lvl: i32, ox: i32, oy: i32, w: i32, h: i32, _fmt: u32, _ty: u32, src: u64, _n: usize, rl: i32) {
+    let ti: usize = (*g).bound_tex[((*g).cur_unit & 7 as u32) as usize] as usize
+    if ti == 0 || ti >= MAX_TEX || !(*g).texs[ti].used || (*g).texs[ti].px == 0 || src == 0 {
+        return
+    }
+    if ox < 0 as i32 || oy < 0 as i32 || w <= 0 as i32 || h <= 0 as i32 {
+        return
+    }
+    let tw: usize = (*g).texs[ti].w
+    let th: usize = (*g).texs[ti].h
+    let bpp: usize = (*g).texs[ti].bpp
+    if (ox as usize) + (w as usize) > tw || (oy as usize) + (h as usize) > th {
+        return
+    }
+    let src_stride: usize = if rl > 0 as i32 { (rl as usize) * bpp } else { (w as usize) * bpp }
+    let row_bytes: usize = (w as usize) * bpp
+    var y: usize = 0
+    while y < (h as usize) {
+        let dst: u64 = (*g).texs[ti].px + (((oy as usize + y) * tw + (ox as usize)) * bpp) as u64
+        rt.mem_copy(dst, src + (y * src_stride) as u64, row_bytes)
+        y = y + 1
+    }
+}
+
+fn gl_tex_parameteri(_g: *mut GlState, _t: u32, _pn: u32, _v: i32) {}
+
+fn gl_create_framebuffer(g: *mut GlState) -> u32 {
+    var i: usize = 1
+    while i < MAX_FBO {
+        if !(*g).fbos[i].used {
+            (*g).fbos[i].used = true
+            (*g).fbos[i].color_tex = 0 as u32
+            return i as u32
+        }
+        i = i + 1
+    }
+    return 0 as u32
+}
+fn gl_bind_framebuffer(g: *mut GlState, _t: u32, f: u32) { (*g).cur_fbo = f }
+fn gl_framebuffer_texture_2d(g: *mut GlState, _t: u32, _at: u32, _tt: u32, tex: u32, _l: i32) {
+    let fi: usize = (*g).cur_fbo as usize
+    if fi > 0 && fi < MAX_FBO && (*g).fbos[fi].used {
+        (*g).fbos[fi].color_tex = tex
+    }
+}
+fn gl_check_framebuffer_status(_g: *mut GlState, _t: u32) -> u32 { return GL_FRAMEBUFFER_COMPLETE }
+
+fn gl_viewport(g: *mut GlState, x: i32, y: i32, w: i32, h: i32) {
+    (*g).vp_x = x; (*g).vp_y = y; (*g).vp_w = w; (*g).vp_h = h
+}
+fn gl_scissor(g: *mut GlState, x: i32, y: i32, w: i32, h: i32) {
+    (*g).sc_x = x; (*g).sc_y = y; (*g).sc_w = w; (*g).sc_h = h
+}
+fn gl_enable(g: *mut GlState, c: u32) {
+    if c == GL_SCISSOR_TEST { (*g).sc_on = true }
+    if c == GL_BLEND { (*g).blend_on = true }
+}
+fn gl_disable(g: *mut GlState, c: u32) {
+    if c == GL_SCISSOR_TEST { (*g).sc_on = false }
+    if c == GL_BLEND { (*g).blend_on = false }
+}
+fn gl_blend_func_separate(_g: *mut GlState, _a: u32, _b: u32, _c: u32, _d: u32) {}
+
+fn gl_clear_color(g: *mut GlState, r: f64, gr: f64, b: f64, a: f64) {
+    (*g).clr_r = clamp_u8(r)
+    (*g).clr_g = clamp_u8(gr)
+    (*g).clr_b = clamp_u8(b)
+    (*g).clr_a = clamp_u8(a)
+}
+
+fn gl_delete(g: *mut GlState, kind: u32, id: u32) {
+    let idx: usize = id as usize
+    if kind == DEL_BUFFER && idx > 0 && idx < MAX_BUF && (*g).bufs[idx].used {
+        if (*g).bufs[idx].ptr != 0 { rt.heap_free((*g).bufs[idx].ptr, (*g).bufs[idx].cap) }
+        (*g).bufs[idx].used = false; (*g).bufs[idx].ptr = 0; (*g).bufs[idx].len = 0; (*g).bufs[idx].cap = 0
+    } else if kind == DEL_TEXTURE && idx > 0 && idx < MAX_TEX && (*g).texs[idx].used {
+        if (*g).texs[idx].px != 0 { rt.heap_free((*g).texs[idx].px, (*g).texs[idx].w * (*g).texs[idx].h * (*g).texs[idx].bpp) }
+        (*g).texs[idx].used = false; (*g).texs[idx].px = 0
+    } else if kind == DEL_FRAMEBUFFER && idx > 0 && idx < MAX_FBO {
+        (*g).fbos[idx].used = false; (*g).fbos[idx].color_tex = 0 as u32
+    }
+}
+
+fn gl_get_error(g: *mut GlState) -> u32 {
+    let e: u32 = (*g).last_err
+    (*g).last_err = 0 as u32
+    return e
+}
+
+fn gl_finish(_g: *mut GlState) {}

@@ -1,0 +1,269 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Hash-checked on-disk x86-64 AOT cache (OWAC0001) for Certus's waot compiler.
+//
+// WHY HOST FINGERPRINTING IS MANDATORY: waot_mem.helfer_rufen embeds the 64-bit
+// code addresses of waot's helper thunks directly into the emitted x86-64 code.
+// OrientOS links wasmhost as a static non-PIE ELF, so addresses are stable across
+// runs of the same binary; hashing all helper addresses + ABI version + CPUID
+// flags into the cache header guarantees automatic invalidation after any host
+// rebuild or binary change, while W^X (mmap RW -> copy -> mprotect RX) is preserved.
+
+import std.rt
+import wasm.wbasis
+import wasm.wdecode
+import wasm.wvalidate
+import wasm.winterp
+import wasm.wrt
+import wasm.waot
+import wasm.waot_defs
+import wasm.waot_func
+import wasm.waot_util
+import wh_sha256
+import wh_storage
+
+export { compile_cached, CACHE_MISS, CACHE_HIT, CACHE_DISABLED }
+
+const CACHE_DISABLED: u64 = 0
+const CACHE_MISS: u64 = 1
+const CACHE_HIT: u64 = 2
+
+const CACHE_MAGIC: u64 = 0x313030304341574F // "OWAC0001" LE
+const CACHE_VER: u64 = 1
+const HDR_LEN: u64 = 112
+const SYS_RENAME: i64 = 82
+
+fn mix64(h: u64, v: u64) -> u64 {
+    var x: u64 = h ^ v
+    x = x *% 0xBF58476D1CE4E5B9
+    x = x ^ (x >> 31)
+    return x
+}
+
+fn host_fingerprint(aot_st: u64) -> u64 {
+    var h: u64 = 0x9E3779B97F4A7C15
+    h = mix64(h, CACHE_VER)
+    h = mix64(h, waot_defs.AM_GR)
+    h = mix64(h, waot_defs.S_GR)
+    h = mix64(h, waot_util.cpuid_ecx(aot_st))
+    h = mix64(h, waot_util.code_von1(waot.h_memory_grow))
+    h = mix64(h, waot_util.code_von1(waot.h_memory_init))
+    h = mix64(h, waot_util.code_von1(waot.h_memory_copy))
+    h = mix64(h, waot_util.code_von1(waot.h_memory_fill))
+    h = mix64(h, waot_util.code_von1(waot.h_table_grow))
+    h = mix64(h, waot_util.code_von1(waot.h_table_init))
+    h = mix64(h, waot_util.code_von1(waot.h_table_copy))
+    h = mix64(h, waot_util.code_von1(waot.h_table_fill))
+    h = mix64(h, waot_util.code_von1(waot.h_data_drop))
+    h = mix64(h, waot_util.code_von1(waot.h_elem_drop))
+    h = mix64(h, waot_util.code_von1(waot.h_trunc))
+    h = mix64(h, waot_util.code_von1(waot.h_number))
+    return h
+}
+
+fn push_u64(b: *mut rt.Buf, v: u64) {
+    var i: u64 = 0
+    while i < 8 {
+        rt.buf_push(b, ((v >> (i * 8)) & 255) as u8)
+        i = i + 1
+    }
+}
+
+fn read_u64(p: u64) -> u64 {
+    return wbasis.l64(p)
+}
+
+fn build_cache_path(dir: u64, dlen: usize, wasm_hash32: u64, out: *mut rt.Buf) {
+    var hex: [u8; 64] = [0 as u8; 64]
+    wh_sha256.sha256_hex(wasm_hash32, (&hex[0]) as u64)
+    rt.buf_clear(out)
+    rt.buf_push_bytes(out, dir, dlen)
+    if *((dir + (dlen - 1) as u64) as *mut u8) != 47 as u8 {
+        rt.buf_push(out, 47 as u8)
+    }
+    rt.buf_push_bytes(out, (&hex[0]) as u64, 32)
+    var ext: [u8; 4] = ".aot"
+    rt.buf_push_bytes(out, (&ext[0]) as u64, 4)
+    rt.buf_push(out, 0 as u8)
+}
+
+fn try_load_aot(k: *mut wrt.Kompilat, path_z: u64, wasm_hash32: u64, fp: u64) -> bool {
+    var raw: rt.Buf = rt.buf_new()
+    if !rt.read_file(path_z, &raw) {
+        rt.buf_free(&raw)
+        return false
+    }
+    let total: u64 = rt.buf_len(&raw) as u64
+    if total < HDR_LEN {
+        rt.buf_free(&raw)
+        return false
+    }
+    let p: u64 = rt.buf_ptr(&raw)
+    if read_u64(p + 0) != CACHE_MAGIC || read_u64(p + 8) != CACHE_VER || read_u64(p + 16) != fp {
+        rt.buf_free(&raw)
+        return false
+    }
+    if !wh_sha256.hash_eq(p + 24, wasm_hash32) {
+        rt.buf_free(&raw)
+        return false
+    }
+    let code_len: u64 = read_u64(p + 88)
+    let nfunk: u64 = read_u64(p + 96)
+    let nkonst: u64 = read_u64(p + 104)
+    let m: *mut wdecode.Module = &(*k).m
+    let expect_nf: u64 = (*m).nfunk - (*m).nfunk_imp
+    if code_len == 0 || nfunk != expect_nf || code_len > 67108864 || nkonst > 1048576 {
+        rt.buf_free(&raw)
+        return false
+    }
+    let pay_len: u64 = code_len + nfunk * 4 + nkonst * 8
+    if total != HDR_LEN + pay_len {
+        rt.buf_free(&raw)
+        return false
+    }
+    var got_pay: [u8; 32] = [0 as u8; 32]
+    wh_sha256.sha256(p + HDR_LEN, pay_len, (&got_pay[0]) as u64)
+    if !wh_sha256.hash_eq(p + 56, (&got_pay[0]) as u64) {
+        rt.buf_free(&raw)
+        return false
+    }
+    var map_n: u64 = 0
+    let code: u64 = waot_util.rx_map(p + HDR_LEN, code_len, &map_n)
+    if code == 0 {
+        rt.buf_free(&raw)
+        return false
+    }
+    let offs: u64 = wbasis.range_get(&(*k).b, nfunk * 4)
+    rt.mem_copy(offs, p + HDR_LEN + code_len, (nfunk * 4) as usize)
+    var kt: u64 = 0
+    if nkonst > 0 {
+        kt = wbasis.range_get(&(*k).b, nkonst * 8)
+        rt.mem_copy(kt, p + HDR_LEN + code_len + nfunk * 4, (nkonst * 8) as usize)
+    }
+    let am: u64 = wbasis.range_get(&(*k).b, waot_defs.AM_GR)
+    wbasis.s64(am + waot_defs.AM_CODE, code)
+    wbasis.s64(am + waot_defs.AM_N, map_n)
+    wbasis.s64(am + waot_defs.AM_OFFS, offs)
+    wbasis.s64(am + waot_defs.AM_NFUNK, nfunk)
+    wbasis.s64(am + waot_defs.AM_LEN, code_len)
+    wbasis.s64(am + waot_defs.AM_CONSTANT, kt)
+    wbasis.s64(am + waot_defs.AM_NKONST, nkonst)
+    (*k).aot = am
+    rt.buf_free(&raw)
+    return true
+}
+
+fn save_aot(am: u64, dir_z: u64, path_z: u64, wasm_hash32: u64, fp: u64) {
+    if am == 0 {
+        return
+    }
+    let code: u64 = wbasis.l64(am + waot_defs.AM_CODE)
+    let code_len: u64 = wbasis.l64(am + waot_defs.AM_LEN)
+    let offs: u64 = wbasis.l64(am + waot_defs.AM_OFFS)
+    let nfunk: u64 = wbasis.l64(am + waot_defs.AM_NFUNK)
+    let kt: u64 = wbasis.l64(am + waot_defs.AM_CONSTANT)
+    let nkonst: u64 = wbasis.l64(am + waot_defs.AM_NKONST)
+    if code == 0 || code_len == 0 {
+        return
+    }
+    wh_storage.ensure_dir(dir_z)
+    var pay: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&pay, code, code_len as usize)
+    if nfunk > 0 {
+        rt.buf_push_bytes(&pay, offs, (nfunk * 4) as usize)
+    }
+    if nkonst > 0 {
+        rt.buf_push_bytes(&pay, kt, (nkonst * 8) as usize)
+    }
+    var pay_hash: [u8; 32] = [0 as u8; 32]
+    wh_sha256.sha256(rt.buf_ptr(&pay), rt.buf_len(&pay) as u64, (&pay_hash[0]) as u64)
+
+    var out: rt.Buf = rt.buf_new()
+    push_u64(&out, CACHE_MAGIC)
+    push_u64(&out, CACHE_VER)
+    push_u64(&out, fp)
+    rt.buf_push_bytes(&out, wasm_hash32, 32)
+    rt.buf_push_bytes(&out, (&pay_hash[0]) as u64, 32)
+    push_u64(&out, code_len)
+    push_u64(&out, nfunk)
+    push_u64(&out, nkonst)
+    rt.buf_push_bytes(&out, rt.buf_ptr(&pay), rt.buf_len(&pay))
+    rt.buf_free(&pay)
+
+    var tmp: rt.Buf = rt.buf_new()
+    let plen: usize = rt.c_length(path_z)
+    rt.buf_push_bytes(&tmp, path_z, plen)
+    var suf: [u8; 4] = ".tmp"
+    rt.buf_push_bytes(&tmp, (&suf[0]) as u64, 4)
+    rt.buf_push(&tmp, 0 as u8)
+    if rt.write_file(rt.buf_ptr(&tmp), rt.buf_ptr(&out), rt.buf_len(&out)) {
+        let _r: i64 = syscall(SYS_RENAME, rt.buf_ptr(&tmp) as i64, path_z as i64, 0, 0, 0, 0)
+    }
+    rt.buf_free(&tmp)
+    rt.buf_free(&out)
+}
+
+fn compile_cached(lz: *mut wrt.Runtime, wasm_p: u64, wasm_n: u64, cache_dir: u64, cache_dlen: usize, status: *mut u64) -> *mut wrt.Kompilat {
+    *status = CACHE_DISABLED
+    if cache_dlen == 0 || (*lz).mode != wrt.MODE_AOT || (*lz).aot == 0 {
+        return wrt.kompilieren(lz, wasm_p, wasm_n)
+    }
+    let kp: u64 = rt.heap_alloc(1024)
+    let k: *mut wrt.Kompilat = kp as *mut wrt.Kompilat
+    (*k).b = wbasis.range_new()
+    (*k).bytes = rt.heap_alloc((wasm_n + 8) as usize)
+    (*k).n = wasm_n
+    rt.mem_copy((*k).bytes, wasm_p, wasm_n as usize)
+    (*k).err = 0
+    (*k).mode = (*lz).mode
+    (*k).zc = 0
+    (*k).zc_n = 0
+    (*k).zf = 0
+    (*k).aot = 0
+
+    let m: *mut wdecode.Module = &(*k).m
+    wdecode.module_read(m, (*k).bytes, wasm_n)
+    if (*m).err != 0 {
+        (*k).err = (*m).err
+        return k
+    }
+    var bf: wvalidate.Befund = wvalidate.befund_neu()
+    let vf: u64 = wvalidate.module_check(m, &bf)
+    if vf != 0 {
+        (*k).err = vf
+        return k
+    }
+    let fz: u64 = winterp.compile(k)
+    if fz != 0 {
+        (*k).err = fz
+        return k
+    }
+
+    var whash: [u8; 32] = [0 as u8; 32]
+    wh_sha256.sha256(wasm_p, wasm_n, (&whash[0]) as u64)
+    let fp: u64 = host_fingerprint((*lz).aot)
+
+    var cpath: rt.Buf = rt.buf_new()
+    build_cache_path(cache_dir, cache_dlen, (&whash[0]) as u64, &cpath)
+    if try_load_aot(k, rt.buf_ptr(&cpath), (&whash[0]) as u64, fp) {
+        *status = CACHE_HIT
+        rt.buf_free(&cpath)
+        return k
+    }
+
+    *status = CACHE_MISS
+    let fa: u64 = waot_func.module_compile((*lz).aot, kp)
+    if fa != 0 {
+        (*k).err = fa
+        rt.buf_free(&cpath)
+        return k
+    }
+    if (*k).aot != 0 {
+        var dpath: rt.Buf = rt.buf_new()
+        rt.buf_push_bytes(&dpath, cache_dir, cache_dlen)
+        rt.buf_push(&dpath, 0 as u8)
+        save_aot((*k).aot, rt.buf_ptr(&dpath), rt.buf_ptr(&cpath), (&whash[0]) as u64, fp)
+        rt.buf_free(&dpath)
+    }
+    rt.buf_free(&cpath)
+    return k
+}

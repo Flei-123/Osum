@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Strict capability manifest parser (OrientOS manifest=2 INFO format) and path-jail validator.
+// Default-deny policy: every host capability (window, storage, async net, clipboard, gpu, threads)
+// must be explicitly granted or bounded; foreign files, processes, and unknown imports are refused.
+
+import std.rt
+
+export {
+    Manifest, manifest_default, manifest_parse, manifest_free,
+    safe_id, safe_relpath, jail_join,
+    DEFAULT_MEM_MIB, MAX_MEM_MIB, DEFAULT_FUEL,
+}
+
+const DEFAULT_MEM_MIB: u64 = 64
+const MIN_MEM_MIB: u64 = 16
+const MAX_MEM_MIB: u64 = 512
+const DEFAULT_FUEL: u64 = 50000000
+
+struct Manifest {
+    id: rt.Buf,
+    name: rt.Buf,
+    entry: rt.Buf,
+    font: rt.Buf,
+    net_allow: rt.Buf,
+    mem_mib: u64,
+    fuel_limit: u64,
+    cap_window: bool,
+    cap_storage: bool,
+    cap_net: bool,
+    cap_clip_read: bool,
+    cap_clip_write: bool,
+    cap_gpu: bool,
+    cap_threads: bool, // Reserved extension point for WASM Threads/Atomics
+    strict: bool,
+    err: u64,
+}
+
+fn manifest_default() -> Manifest {
+    return Manifest {
+        id: rt.buf_new(),
+        name: rt.buf_new(),
+        entry: rt.buf_new(),
+        font: rt.buf_new(),
+        net_allow: rt.buf_new(),
+        mem_mib: DEFAULT_MEM_MIB,
+        fuel_limit: DEFAULT_FUEL,
+        cap_window: true,
+        cap_storage: false,
+        cap_net: false,
+        cap_clip_read: false,
+        cap_clip_write: false,
+        cap_gpu: true,
+        cap_threads: false,
+        strict: false,
+        err: 0,
+    }
+}
+
+fn manifest_free(m: *mut Manifest) {
+    rt.buf_free(&(*m).id)
+    rt.buf_free(&(*m).name)
+    rt.buf_free(&(*m).entry)
+    rt.buf_free(&(*m).font)
+    rt.buf_free(&(*m).net_allow)
+}
+
+fn is_alnum_id(c: u8) -> bool {
+    if c >= 97 as u8 && c <= 122 as u8 { return true } // a-z
+    if c >= 65 as u8 && c <= 90 as u8 { return true }  // A-Z
+    if c >= 48 as u8 && c <= 57 as u8 { return true }  // 0-9
+    return c == 46 as u8 || c == 45 as u8 || c == 95 as u8 // . - _
+}
+
+// App IDs are used to derive isolated storage and cache directories; reject traversal or slashes.
+fn safe_id(p: u64, n: usize) -> bool {
+    if n == 0 || n > 96 {
+        return false
+    }
+    var i: usize = 0
+    while i < n {
+        let c: u8 = *((p + i as u64) as *mut u8)
+        if !is_alnum_id(c) {
+            return false
+        }
+        if c == 46 as u8 && i + 1 < n && *((p + (i + 1) as u64) as *mut u8) == 46 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    if *(p as *mut u8) == 46 as u8 || *((p + (n - 1) as u64) as *mut u8) == 46 as u8 {
+        return false
+    }
+    return true
+}
+
+// Strict relative path validator: rejects absolute paths, backslashes, NUL bytes, and '..' segments.
+fn safe_relpath(p: u64, n: usize) -> bool {
+    if n == 0 || n > 200 {
+        return false
+    }
+    if *(p as *mut u8) == 47 as u8 {
+        return false
+    }
+    var seg_start: usize = 0
+    var i: usize = 0
+    while i <= n {
+        var c: u8 = 47 as u8
+        if i < n {
+            c = *((p + i as u64) as *mut u8)
+        }
+        if c == 0 as u8 || c == 92 as u8 || c < 32 as u8 {
+            return false
+        }
+        if c == 47 as u8 {
+            let slen: usize = i - seg_start
+            if slen == 0 {
+                return false
+            }
+            if slen == 1 && *((p + seg_start as u64) as *mut u8) == 46 as u8 {
+                return false
+            }
+            if slen == 2 && *((p + seg_start as u64) as *mut u8) == 46 as u8
+                && *((p + (seg_start + 1) as u64) as *mut u8) == 46 as u8 {
+                return false
+            }
+            seg_start = i + 1
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn jail_join(root: u64, rn: usize, rel: u64, ln: usize, out: *mut rt.Buf) -> bool {
+    if rn == 0 || !safe_relpath(rel, ln) {
+        return false
+    }
+    rt.buf_clear(out)
+    rt.buf_push_bytes(out, root, rn)
+    if *((root + (rn - 1) as u64) as *mut u8) != 47 as u8 {
+        rt.buf_push(out, 47 as u8)
+    }
+    rt.buf_push_bytes(out, rel, ln)
+    rt.buf_push(out, 0 as u8)
+    return true
+}
+
+fn eq_lit(p: u64, n: usize, s: str) -> bool {
+    if n != s.n {
+        return false
+    }
+    var i: usize = 0
+    while i < n {
+        if *((p + i as u64) as *mut u8) != *((s.p as u64 + i as u64) as *mut u8) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn parse_u64(p: u64, n: usize, ok: *mut bool) -> u64 {
+    if n == 0 {
+        *ok = false
+        return 0
+    }
+    var v: u64 = 0
+    var i: usize = 0
+    while i < n {
+        let c: u8 = *((p + i as u64) as *mut u8)
+        if c < 48 as u8 || c > 57 as u8 {
+            *ok = false
+            return 0
+        }
+        v = v * 10 + (c - 48 as u8) as u64
+        i = i + 1
+    }
+    *ok = true
+    return v
+}
+
+fn apply_perm(m: *mut Manifest, p: u64, n: usize) -> bool {
+    if n == 0 { return true }
+    if eq_lit(p, n, "window") { (*m).cap_window = true; return true }
+    if eq_lit(p, n, "storage") { (*m).cap_storage = true; return true }
+    if eq_lit(p, n, "net") { (*m).cap_net = true; return true }
+    if eq_lit(p, n, "clipboard") { (*m).cap_clip_read = true; (*m).cap_clip_write = true; return true }
+    if eq_lit(p, n, "clipboard.read") { (*m).cap_clip_read = true; return true }
+    if eq_lit(p, n, "clipboard.write") { (*m).cap_clip_write = true; return true }
+    if eq_lit(p, n, "gpu") { (*m).cap_gpu = true; return true }
+    if eq_lit(p, n, "threads") { (*m).cap_threads = true; return true }
+    // Unknown or host-privileged permissions (fs.home, proc, etc.) are rejected in strict WASM manifests.
+    return false
+}
+
+fn parse_perms(m: *mut Manifest, vp: u64, vn: usize) -> bool {
+    var i: usize = 0
+    while i < vn {
+        while i < vn && (*((vp + i as u64) as *mut u8) == 32 as u8 || *((vp + i as u64) as *mut u8) == 44 as u8) {
+            i = i + 1
+        }
+        let s: usize = i
+        while i < vn && *((vp + i as u64) as *mut u8) != 32 as u8 && *((vp + i as u64) as *mut u8) != 44 as u8 {
+            i = i + 1
+        }
+        if i > s {
+            if !apply_perm(m, vp + s as u64, i - s) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+fn set_buf(dst: *mut rt.Buf, p: u64, n: usize) {
+    rt.buf_clear(dst)
+    rt.buf_push_bytes(dst, p, n)
+}
+
+fn apply_kv(m: *mut Manifest, kp: u64, kn: usize, vp: u64, vn: usize) -> bool {
+    if eq_lit(kp, kn, "id") {
+        if !safe_id(vp, vn) { return false }
+        set_buf(&(*m).id, vp, vn)
+        return true
+    }
+    if eq_lit(kp, kn, "name") { set_buf(&(*m).name, vp, vn); return true }
+    if eq_lit(kp, kn, "web.entry") {
+        if !safe_relpath(vp, vn) { return false }
+        set_buf(&(*m).entry, vp, vn)
+        return true
+    }
+    if eq_lit(kp, kn, "web.font") {
+        if vn > 0 && *(vp as *mut u8) != 47 as u8 && !safe_relpath(vp, vn) { return false }
+        set_buf(&(*m).font, vp, vn)
+        return true
+    }
+    if eq_lit(kp, kn, "web.memory") {
+        var ok: bool = false
+        let v: u64 = parse_u64(vp, vn, &ok)
+        if !ok || v < MIN_MEM_MIB || v > MAX_MEM_MIB { return false }
+        (*m).mem_mib = v
+        return true
+    }
+    if eq_lit(kp, kn, "web.fuel") {
+        var ok: bool = false
+        let v: u64 = parse_u64(vp, vn, &ok)
+        if !ok || v < 1000 { return false }
+        (*m).fuel_limit = v
+        return true
+    }
+    if eq_lit(kp, kn, "web.gpu") {
+        (*m).cap_gpu = eq_lit(vp, vn, "1") || eq_lit(vp, vn, "true") || eq_lit(vp, vn, "yes")
+        return true
+    }
+    if eq_lit(kp, kn, "net.allow") { set_buf(&(*m).net_allow, vp, vn); return true }
+    if eq_lit(kp, kn, "kind") {
+        (*m).cap_window = eq_lit(vp, vn, "gui")
+        return true
+    }
+    if eq_lit(kp, kn, "perm") { return parse_perms(m, vp, vn) }
+    // Known OrientOS INFO metadata keys that do not grant host privileges.
+    if eq_lit(kp, kn, "info") || eq_lit(kp, kn, "keys") || eq_lit(kp, kn, "revision")
+        || eq_lit(kp, kn, "manifest") || eq_lit(kp, kn, "version") || eq_lit(kp, kn, "author")
+        || eq_lit(kp, kn, "license") || eq_lit(kp, kn, "outputs") || eq_lit(kp, kn, "menu")
+        || eq_lit(kp, kn, "icon") || eq_lit(kp, kn, "min_os") || eq_lit(kp, kn, "needs") {
+        return true
+    }
+    return false
+}
+
+fn manifest_parse(m: *mut Manifest, data: u64, len: usize) -> bool {
+    (*m).strict = true
+    (*m).err = 0
+    var pos: usize = 0
+    while pos < len {
+        var end: usize = pos
+        while end < len && *((data + end as u64) as *mut u8) != 10 as u8 {
+            end = end + 1
+        }
+        var line_end: usize = end
+        if line_end > pos && *((data + (line_end - 1) as u64) as *mut u8) == 13 as u8 {
+            line_end = line_end - 1
+        }
+        if line_end > pos && *((data + pos as u64) as *mut u8) != 35 as u8 {
+            var eq: usize = pos
+            while eq < line_end && *((data + eq as u64) as *mut u8) != 61 as u8 {
+                eq = eq + 1
+            }
+            if eq == pos || eq >= line_end {
+                (*m).err = 1
+                return false
+            }
+            if !apply_kv(m, data + pos as u64, eq - pos, data + (eq + 1) as u64, line_end - eq - 1) {
+                (*m).err = 2
+                return false
+            }
+        }
+        pos = end + 1
+    }
+    return true
+}

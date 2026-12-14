@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Exported WASM function dispatch (start, font, resize, frame, pointer, wheel, key)
+// and SHA-256-logged PPM frame dump.
+
+import std.rt
+import wasm.wrt
+import wh_gl
+import wh_imports
+import wh_sha256
+
+export {
+    host_call_start, host_load_font, host_resize, host_frame,
+    host_pointer, host_wheel, host_key, host_dump_ppm, host_sync_gl_frame,
+}
+
+fn call_w(h: *mut wh_imports.Host, f: u64, a0: u64, a1: u64, a2: u64, a3: u64, out_err: *mut u64) -> u64 {
+    if f == 0 { *out_err = 0; return 0 }
+    (*h).fuel_left = (*(*h).manifest).fuel_limit
+    (*h).fuel_tripped = false
+    var args: [u64; 4] = [a0, a1, a2, a3]
+    var erg: [u64; 2] = [0 as u64; 2]
+    let e: u64 = wrt.call((*h).lz, f as *mut wrt.Funk, (&args[0]) as u64, (&erg[0]) as u64)
+    if (*h).fuel_tripped { *out_err = wh_imports.ERR_FUEL; return 0 }
+    *out_err = e
+    return erg[0]
+}
+
+fn host_call_start(h: *mut wh_imports.Host) -> u64 {
+    var e: u64 = 0
+    let _r: u64 = call_w(h, (*h).f_start, 0, 0, 0, 0, &e)
+    return e
+}
+
+fn host_load_font(h: *mut wh_imports.Host, font_p: u64, font_n: usize) -> bool {
+    if (*h).f_alloc == 0 || (*h).f_font == 0 || font_n == 0 { return false }
+    var e: u64 = 0
+    let dst: u64 = call_w(h, (*h).f_alloc, font_n as u64, 0, 0, 0, &e) & 0xFFFFFFFF
+    if e != 0 || dst == 0 || !wh_imports.in_mem(h, dst, font_n as u64) { return false }
+    rt.mem_copy(wh_imports.mem_ptr(h, dst), font_p, font_n)
+    let ok: u64 = call_w(h, (*h).f_font, dst, font_n as u64, 0, 0, &e)
+    return e == 0 && ok != 0
+}
+
+fn host_resize(h: *mut wh_imports.Host, w: u32, hgt: u32, dpr: u32, dark: bool) -> bool {
+    var e: u64 = 0
+    let flags: u64 = if dark { 1 } else { 0 }
+    let _r: u64 = call_w(h, (*h).f_resize, w as u64, hgt as u64, dpr as u64, flags, &e)
+    return e == 0
+}
+
+fn host_sync_gl_frame(h: *mut wh_imports.Host) {
+    if wh_gl.gl_active((*h).gl) {
+        wh_imports.capture_rgba(h, wh_gl.gl_surface_ptr((*h).gl), wh_gl.gl_surface_w((*h).gl), wh_gl.gl_surface_h((*h).gl))
+    }
+}
+
+fn host_frame(h: *mut wh_imports.Host, ms: f64) -> u64 {
+    if (*h).f_frame == 0 { return 0 }
+    var tbits: u64 = 0
+    *((&tbits) as *mut f64) = ms
+    var e: u64 = 0
+    let r: u64 = call_w(h, (*h).f_frame, tbits, 0, 0, 0, &e)
+    host_sync_gl_frame(h)
+    return r
+}
+
+fn host_pointer(h: *mut wh_imports.Host, kind: u32, x: f64, y: f64, buttons: u32) -> u64 {
+    if (*h).f_pointer == 0 { return 0 }
+    var xb: u64 = 0; var yb: u64 = 0
+    *((&xb) as *mut f64) = x
+    *((&yb) as *mut f64) = y
+    var e: u64 = 0
+    return call_w(h, (*h).f_pointer, kind as u64, xb, yb, buttons as u64, &e)
+}
+
+fn host_wheel(h: *mut wh_imports.Host, dx: f64, dy: f64, mode: u32) -> u64 {
+    if (*h).f_wheel == 0 { return 0 }
+    var xb: u64 = 0; var yb: u64 = 0
+    *((&xb) as *mut f64) = dx
+    *((&yb) as *mut f64) = dy
+    var e: u64 = 0
+    return call_w(h, (*h).f_wheel, xb, yb, mode as u64, 0, &e)
+}
+
+fn host_key(h: *mut wh_imports.Host, down: u32, key_p: u64, key_n: usize, mods: u32) -> u64 {
+    if (*h).f_key == 0 || (*h).f_scratch == 0 || key_n == 0 || key_n > 128 { return 0 }
+    var e: u64 = 0
+    let dst: u64 = call_w(h, (*h).f_scratch, 0, 0, 0, 0, &e) & 0xFFFFFFFF
+    if e != 0 || !wh_imports.in_mem(h, dst, key_n as u64) { return 0 }
+    rt.mem_copy(wh_imports.mem_ptr(h, dst), key_p, key_n)
+    return call_w(h, (*h).f_key, down as u64, dst, key_n as u64, mods as u64, &e)
+}
+
+fn host_dump_ppm(h: *mut wh_imports.Host, path_z: u64) -> bool {
+    if (*h).frame_px == 0 || (*h).frame_w == 0 || (*h).frame_h == 0 { return false }
+    var out: rt.Buf = rt.buf_new()
+    var p6: [u8; 3] = "P6\n"
+    rt.buf_push_bytes(&out, (&p6[0]) as u64, 3)
+    rt.buf_push_dec_u64(&out, (*h).frame_w as u64)
+    rt.buf_push(&out, 32 as u8)
+    rt.buf_push_dec_u64(&out, (*h).frame_h as u64)
+    var s255: [u8; 5] = "\n255\n"
+    rt.buf_push_bytes(&out, (&s255[0]) as u64, 5)
+    let n: usize = (*h).frame_w * (*h).frame_h
+    var i: usize = 0
+    while i < n {
+        let p: u64 = (*h).frame_px + (i * 4) as u64
+        rt.buf_push(&out, *(p as *mut u8))
+        rt.buf_push(&out, *((p + 1) as *mut u8))
+        rt.buf_push(&out, *((p + 2) as *mut u8))
+        i = i + 1
+    }
+    var h32: [u8; 32] = [0 as u8; 32]
+    var hex: [u8; 64] = [0 as u8; 64]
+    wh_sha256.sha256(rt.buf_ptr(&out), rt.buf_len(&out) as u64, (&h32[0]) as u64)
+    wh_sha256.sha256_hex((&h32[0]) as u64, (&hex[0]) as u64)
+    let ok: bool = rt.write_file(path_z, rt.buf_ptr(&out), rt.buf_len(&out))
+    if ok {
+        var msg: rt.Buf = rt.buf_new()
+        rt.buf_push_bytes(&msg, "wasmhost: ppm sha256=".p as u64, 21)
+        rt.buf_push_bytes(&msg, (&hex[0]) as u64, 64)
+        rt.buf_push(&msg, 10 as u8)
+        rt.write_everything(1, rt.buf_ptr(&msg), rt.buf_len(&msg))
+        rt.buf_free(&msg)
+    }
+    rt.buf_free(&out)
+    return ok
+}

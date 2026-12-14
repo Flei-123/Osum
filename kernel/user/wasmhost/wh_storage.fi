@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Isolated per-app key-value storage jailed inside <data_dir>/kv/.
+// Every key is validated against traversal, slashes, NUL, and control characters before any syscall.
+
+import std.rt
+
+export {
+    Storage, storage_new, storage_free, storage_init,
+    storage_get, storage_set, storage_key_ok,
+    ensure_dir,
+}
+
+const SYS_MKDIR: i64 = 83
+const SYS_RENAME: i64 = 82
+const MAX_KEY_LEN: usize = 96
+const MAX_VAL_LEN: usize = 65536
+
+struct Storage {
+    enabled: bool,
+    kv_dir: rt.Buf,
+    denied_count: u64,
+}
+
+fn storage_new() -> Storage {
+    return Storage { enabled: false, kv_dir: rt.buf_new(), denied_count: 0 }
+}
+
+fn storage_free(st: *mut Storage) {
+    rt.buf_free(&(*st).kv_dir)
+}
+
+fn ensure_dir(path_z: u64) {
+    // Create each prefix component so nested cache/data dirs work on a fresh image.
+    var tmp: rt.Buf = rt.buf_new()
+    var i: usize = 0
+    while *((path_z + i as u64) as *mut u8) != 0 as u8 {
+        let c: u8 = *((path_z + i as u64) as *mut u8)
+        if c == 47 as u8 && i > 0 {
+            rt.buf_push(&tmp, 0 as u8)
+            let _r: i64 = syscall(SYS_MKDIR, rt.buf_ptr(&tmp) as i64, 493, 0, 0, 0, 0)
+            rt.buf_set_len(&tmp, i)
+        }
+        rt.buf_push(&tmp, c)
+        i = i + 1
+    }
+    if rt.buf_len(&tmp) > 0 {
+        rt.buf_push(&tmp, 0 as u8)
+        let _r2: i64 = syscall(SYS_MKDIR, rt.buf_ptr(&tmp) as i64, 493, 0, 0, 0, 0)
+    }
+    rt.buf_free(&tmp)
+}
+
+fn storage_init(st: *mut Storage, root: u64, rlen: usize, enabled: bool) {
+    (*st).enabled = enabled
+    rt.buf_clear(&(*st).kv_dir)
+    if !enabled || rlen == 0 {
+        return
+    }
+    rt.buf_push_bytes(&(*st).kv_dir, root, rlen)
+    if *((root + (rlen - 1) as u64) as *mut u8) != 47 as u8 {
+        rt.buf_push(&(*st).kv_dir, 47 as u8)
+    }
+    var kv: [u8; 2] = "kv"
+    rt.buf_push_bytes(&(*st).kv_dir, (&kv[0]) as u64, 2)
+    rt.buf_push(&(*st).kv_dir, 0 as u8)
+    ensure_dir(rt.buf_ptr(&(*st).kv_dir))
+    // Drop trailing NUL for later path assembly.
+    rt.buf_set_len(&(*st).kv_dir, rt.buf_len(&(*st).kv_dir) - 1)
+}
+
+fn storage_key_ok(kp: u64, kn: usize) -> bool {
+    if kn == 0 || kn > MAX_KEY_LEN {
+        return false
+    }
+    var i: usize = 0
+    while i < kn {
+        let c: u8 = *((kp + i as u64) as *mut u8)
+        var ok: bool = false
+        if c >= 97 as u8 && c <= 122 as u8 { ok = true }
+        if c >= 65 as u8 && c <= 90 as u8 { ok = true }
+        if c >= 48 as u8 && c <= 57 as u8 { ok = true }
+        if c == 46 as u8 || c == 45 as u8 || c == 95 as u8 { ok = true }
+        if !ok {
+            return false
+        }
+        // Reject '..' anywhere in a key name to keep storage flat inside kv/.
+        if c == 46 as u8 && i + 1 < kn && *((kp + (i + 1) as u64) as *mut u8) == 46 as u8 {
+            return false
+        }
+        i = i + 1
+    }
+    if *(kp as *mut u8) == 46 as u8 {
+        return false
+    }
+    return true
+}
+
+fn build_key_path(st: *mut Storage, kp: u64, kn: usize, out: *mut rt.Buf) -> bool {
+    if !(*st).enabled || rt.buf_len(&(*st).kv_dir) == 0 || !storage_key_ok(kp, kn) {
+        (*st).denied_count = (*st).denied_count + 1
+        return false
+    }
+    rt.buf_clear(out)
+    rt.buf_push_bytes(out, rt.buf_ptr(&(*st).kv_dir), rt.buf_len(&(*st).kv_dir))
+    rt.buf_push(out, 47 as u8)
+    rt.buf_push_bytes(out, kp, kn)
+    rt.buf_push(out, 0 as u8)
+    return true
+}
+
+fn storage_get(st: *mut Storage, kp: u64, kn: usize, out: *mut rt.Buf) -> bool {
+    var path: rt.Buf = rt.buf_new()
+    if !build_key_path(st, kp, kn, &path) {
+        rt.buf_free(&path)
+        return false
+    }
+    let ok: bool = rt.read_file(rt.buf_ptr(&path), out)
+    rt.buf_free(&path)
+    return ok
+}
+
+fn storage_set(st: *mut Storage, kp: u64, kn: usize, vp: u64, vn: usize) -> bool {
+    if vn > MAX_VAL_LEN {
+        (*st).denied_count = (*st).denied_count + 1
+        return false
+    }
+    var path: rt.Buf = rt.buf_new()
+    if !build_key_path(st, kp, kn, &path) {
+        rt.buf_free(&path)
+        return false
+    }
+    var tmp: rt.Buf = rt.buf_new()
+    rt.buf_push_bytes(&tmp, rt.buf_ptr(&path), rt.buf_len(&path) - 1)
+    var suf: [u8; 4] = ".tmp"
+    rt.buf_push_bytes(&tmp, (&suf[0]) as u64, 4)
+    rt.buf_push(&tmp, 0 as u8)
+    let ok: bool = rt.write_file(rt.buf_ptr(&tmp), vp, vn)
+    if ok {
+        let _r: i64 = syscall(SYS_RENAME, rt.buf_ptr(&tmp) as i64, rt.buf_ptr(&path) as i64, 0, 0, 0, 0)
+    }
+    rt.buf_free(&tmp)
+    rt.buf_free(&path)
+    return ok
+}
