@@ -40,11 +40,16 @@ void *kvmemdup(const void *src, size_t len, gfp_t flags)
 	return kmemdup(src, len, flags);
 }
 
+/* Counts by hand: this file also links into the drmlib host tests, which have no string runtime (no strlen). */
 char *kstrdup(const char *s, gfp_t gfp)
 {
+	size_t len = 0;
+
 	if (!s)
 		return NULL;
-	return kmemdup(s, __builtin_strlen(s) + 1, gfp);
+	while (s[len])
+		len++;
+	return kmemdup(s, len + 1, gfp);
 }
 
 void *vmalloc(unsigned long size)

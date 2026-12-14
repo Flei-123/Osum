@@ -111,15 +111,6 @@ void *krealloc(void *ptr, size_t size, gfp_t flags)
 	return fresh;
 }
 
-size_t strlen(const char *text)
-{
-	size_t n = 0;
-
-	while (text[n])
-		n++;
-	return n;
-}
-
 void *memcpy(void *dst, const void *src, size_t count)
 {
 	u8 *to = dst;
