@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/net/wlan_eaprelay.fi -- the join_eap hook for the kernel Wi-Fi task: the kernel has no TLS, so
+// every EAP request of the authenticator is parked in a one-slot mailbox and the user-space supplicant
+// (`/bin/eapd`, lib/eap/peer.fi) fetches it with SYS_OSUM_EAPGET and answers with SYS_OSUM_EAPPUT.
+profile kernel
+
+import sched.sched
+import sched.time
+import wlan.join_eap
+
+export { hook, pending, request_seq, request_len, request_addr, answer, REQUEST_MAX, PMK_LEN }
+
+const REQUEST_MAX: u64 = 1500
+const PMK_LEN: u64 = 32
+// A PEAP round trip is one TLS flight plus a user-space wakeup; 10 s also covers a supplicant that
+// is just being started. Past that the join gives up instead of holding the radio.
+const RELAY_WAIT_MS: u64 = 10000
+const WAIT_TICKS: u64 = 1
+
+// One producer (the Wi-Fi task in `hook`) and one consumer (the eapd syscall). Ordering rule: the
+// payload is written before the sequence number that publishes it (x86 stores are not reordered with
+// other stores), and `hook` reads the answer only after it saw `rsp_seq == req_seq`.
+static mut req_buf: [u8; 1500] = [0; 1500]
+static mut req_len: u64 = 0
+static mut req_seq: u64 = 0
+static mut waiting: bool = false
+static mut rsp_buf: [u8; 1500] = [0; 1500]
+static mut rsp_code: i64 = 0
+static mut rsp_seq: u64 = 0
+
+fn copy(dst: u64, src: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        *((dst + i) as *mut u8) = *((src + i) as *mut u8)
+        i = i + 1
+    }
+}
+
+fn wipe(p: u64, n: u64) {
+    var i: u64 = 0
+    while i < n {
+        *((p + i) as *mut u8) = 0 as u8
+        i = i + 1
+    }
+}
+
+fn now_ms(state: u64) -> u64 {
+    let khz: u64 = time.khz(state)
+    if khz == 0 { return 0 }
+    return time.tsc() / khz
+}
+
+fn pending() -> bool { return waiting && rsp_seq != req_seq }
+fn request_seq() -> u64 { return req_seq }
+fn request_len() -> u64 { return req_len }
+fn request_addr() -> u64 { return (&req_buf[0]) as u64 }
+
+// Called by the eapd syscall with the answer already copied into kernel memory (`src`, `n` octets).
+// A stale sequence (the join already timed out and moved on) is refused so it cannot answer a later
+// request; the code must match the payload (EAP length, or a full PMK on success).
+fn answer(seq: u64, code: i64, src: u64, n: u64) -> bool {
+    if !waiting || seq != req_seq { return false }
+    if n > REQUEST_MAX { return false }
+    if code > 0 && code as u64 != n { return false }
+    if code == join_eap.EAPH_SUCCESS && n != PMK_LEN { return false }
+    copy((&rsp_buf[0]) as u64, src, n)
+    rsp_code = code
+    rsp_seq = seq
+    return true
+}
+
+fn wait_answer(state: u64) -> bool {
+    let start: u64 = now_ms(state)
+    while rsp_seq != req_seq {
+        if now_ms(state) - start > RELAY_WAIT_MS { return false }
+        sched.sleep_ticks(state, WAIT_TICKS)
+    }
+    return true
+}
+
+fn take_answer(out: u64) -> i64 {
+    let code: i64 = rsp_code
+    if code == join_eap.EAPH_SUCCESS { copy(out, (&rsp_buf[0]) as u64, PMK_LEN) }
+    if code > 0 { copy(out, (&rsp_buf[0]) as u64, code as u64) }
+    wipe((&rsp_buf[0]) as u64, REQUEST_MAX)
+    return code
+}
+
+// join_eap hook: ctx is the kernel state of the Wi-Fi task (needed to sleep while user space works).
+fn hook(ctx: u64, pkt: u64, n: u64, out: u64) -> i64 {
+    if n == 0 || n > REQUEST_MAX { return join_eap.EAPH_SILENT }
+    copy((&req_buf[0]) as u64, pkt, n)
+    req_len = n
+    req_seq = req_seq + 1
+    waiting = true
+    let got: bool = wait_answer(ctx)
+    waiting = false
+    if !got { return join_eap.EAPH_FAILURE }
+    return take_answer(out)
+}

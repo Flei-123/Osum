@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/app/eapd/eapconf.fi -- the enterprise credentials of the active Wi-Fi profile, file
+// /etc/wlan.eap (root only, written by the connect dialog), one "key value" per line:
+//   method peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
+//   ca <pem path>      domain <server name>
+// A `ca` line switches server validation on; without it the verdict is only recorded.
+import std.rt
+import eap.packet
+
+export { Creds, creds_new, creds_load, creds_wipe }
+
+const FIELD_MAX: usize = 255
+const CHAR_SPACE: u8 = 32
+const CHAR_NL: u8 = 10
+const CHAR_CR: u8 = 13
+const CHAR_T: u8 = 116
+const CHAR_P: u8 = 112
+const METHOD_NAME_LEN: usize = 4
+
+struct Creds {
+    method: u64,
+    identity: [u8; 256], identity_len: usize,
+    password: [u8; 256], password_len: usize,
+    anonymous: [u8; 256], anonymous_len: usize,
+    ca: [u8; 256], ca_len: usize,
+    domain: [u8; 256], domain_len: usize,
+}
+
+fn creds_new() -> Creds {
+    return Creds {
+        method: packet.TYPE_PEAP,
+        identity: [0; 256], identity_len: 0, password: [0; 256], password_len: 0,
+        anonymous: [0; 256], anonymous_len: 0, ca: [0; 256], ca_len: 0, domain: [0; 256], domain_len: 0,
+    }
+}
+
+fn creds_wipe(c: *mut Creds) {
+    *c = creds_new()
+}
+
+// Copies the value into a 0-terminated field; values longer than FIELD_MAX are refused.
+fn take(dst: u64, src: u64, n: usize, len_out: *mut usize) -> bool {
+    if n > FIELD_MAX { return false }
+    var i: usize = 0
+    while i < n {
+        rt.st8(dst, i, rt.ld8(src, i))
+        i = i + 1
+    }
+    rt.st8(dst, n, 0 as u8)
+    *len_out = n
+    return true
+}
+
+// Length of "key " when the line starts with it, else 0.
+fn key_at(p: u64, n: usize, key: u64) -> usize {
+    let k: usize = rt.c_length(key)
+    if n <= k || rt.ld8(p, k) != CHAR_SPACE { return 0 }
+    var i: usize = 0
+    while i < k {
+        if rt.ld8(p, i) != rt.ld8(key, i) { return 0 }
+        i = i + 1
+    }
+    return k + 1
+}
+
+fn method_value(c: *mut Creds, v: u64, n: usize) -> bool {
+    if n != METHOD_NAME_LEN { return false }
+    if rt.ld8(v, 0) == CHAR_T {
+        (*c).method = packet.TYPE_TTLS
+        return true
+    }
+    if rt.ld8(v, 0) == CHAR_P {
+        (*c).method = packet.TYPE_PEAP
+        return true
+    }
+    return false
+}
+
+fn line(c: *mut Creds, p: u64, n: usize) -> bool {
+    var k_method: [u8; 7] = "method\0"
+    var k_identity: [u8; 9] = "identity\0"
+    var k_password: [u8; 9] = "password\0"
+    var k_anonymous: [u8; 10] = "anonymous\0"
+    var k_ca: [u8; 3] = "ca\0"
+    var k_domain: [u8; 7] = "domain\0"
+    var k: usize = key_at(p, n, (&k_method[0]) as u64)
+    if k > 0 { return method_value(c, p + k as u64, n - k) }
+    k = key_at(p, n, (&k_identity[0]) as u64)
+    if k > 0 { return take((&(*c).identity[0]) as u64, p + k as u64, n - k, &(*c).identity_len) }
+    k = key_at(p, n, (&k_password[0]) as u64)
+    if k > 0 { return take((&(*c).password[0]) as u64, p + k as u64, n - k, &(*c).password_len) }
+    k = key_at(p, n, (&k_anonymous[0]) as u64)
+    if k > 0 { return take((&(*c).anonymous[0]) as u64, p + k as u64, n - k, &(*c).anonymous_len) }
+    k = key_at(p, n, (&k_ca[0]) as u64)
+    if k > 0 { return take((&(*c).ca[0]) as u64, p + k as u64, n - k, &(*c).ca_len) }
+    k = key_at(p, n, (&k_domain[0]) as u64)
+    if k > 0 { return take((&(*c).domain[0]) as u64, p + k as u64, n - k, &(*c).domain_len) }
+    return true // unknown keys are skipped so newer dialogs can add fields
+}
+
+fn parse(c: *mut Creds, p: u64, len: usize) -> bool {
+    var from: usize = 0
+    var at: usize = 0
+    while at <= len {
+        if at == len || rt.ld8(p, at) == CHAR_NL {
+            var n: usize = at - from
+            if n > 0 && rt.ld8(p, from + n - 1) == CHAR_CR { n = n - 1 }
+            if !line(c, p + from as u64, n) { return false }
+            from = at + 1
+        }
+        at = at + 1
+    }
+    return (*c).identity_len > 0
+}
+
+// false = file missing, unreadable, malformed or without an identity (the dialog has not run yet).
+fn creds_load(c: *mut Creds, path: u64) -> bool {
+    *c = creds_new()
+    var text: rt.Buf = rt.buf_new()
+    if !rt.read_file(path, &text) {
+        rt.buf_free(&text)
+        return false
+    }
+    let ok: bool = parse(c, text.ptr, text.len)
+    var i: usize = 0
+    while i < text.len {
+        rt.st8(text.ptr, i, 0 as u8)
+        i = i + 1
+    }
+    rt.buf_free(&text)
+    if !ok { creds_wipe(c) }
+    return ok
+}

@@ -22,11 +22,11 @@ Purpose: the pieces a supplicant needs to join school/company Wi-Fi (PEAPv0/MSCH
   frame to a hook (`join_eap_set`), sends its answer back as EAPOL, and takes the PMK from the hook on
   EAP-Success; then the normal 4-way handshake runs with AKM 1 (802.1X). `wlan.conf` knows the profile line
   `eap <method>` (no passphrase, no PBKDF2).
-- Not here yet: the hook implementation. The kernel profile has no TLS/`std.rt`, so the supplicant has to run
-  as a user-space process (`peer.fi`) behind a kernel mailbox; then the connect dialog (fUi), credential
-  storage (vaultd), TLS 1.3 EAP (RFC 9427).
+- Hook implementation: `kernel/net/wlan_eaprelay.fi` (kernel mailbox, syscalls in `kernel/sys/syseap.fi`) +
+  the user-space daemon `kernel/app/eapd.fi`. Not here yet: connect dialog (fUi), credential storage in
+  vaultd, eapd in the image/autostart, TLS 1.3 EAP (RFC 9427), EAP-TLS with client certificate.
 
-Callers: `lib/wlan/join_eap.fi` (hook not wired yet; enterprise scans stay refused until it is set).
+Callers: `lib/wlan/join_eap.fi` (hook set by `kernel/net/wlan_auto.fi` for profiles with an `eap` line), `kernel/app/eapd.fi`.
 Gate: `tools/eap/run.sh` (gate `eap`, host-only, ~35 s; model `tools/eap/msg_check.py`, MD4 reference
 `tools/eap/nthash_ref.py`; `tools/eap/peer_gate.sh` runs the peer against hostapd's EAP server through
 `tools/eap/radius_relay.py` and compares the MSK with the MS-MPPE keys hostapd hands to the AP).

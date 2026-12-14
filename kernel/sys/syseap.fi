@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/sys/syseap.fi -- the two syscalls of the 802.1X mailbox (kernel/net/wlan_eaprelay.fi):
+//   EAPGET(buf, cap)        -> 0 = nothing pending, else (seq << 16) | length of the EAP request
+//   EAPPUT(seq, buf, code)  -> 0; code > 0 = EAP response of that length, 0 = stay silent,
+//                              -1 = success (buf = 32-octet PMK), -2 = failure
+// Root only: the answer decides which PMK the radio uses.
+profile kernel
+
+import lib.errno
+import sched.taskconst
+import sched.taskslot
+import sys.sysuser
+import net.wlan_eaprelay
+import wlan.join_eap
+
+export { do_eap_get, do_eap_put }
+
+const SEQ_SHIFT: u64 = 16
+
+// Only eapd writes here, one answer at a time (the relay has one slot).
+static mut put_buf: [u8; 1500] = [0; 1500]
+
+fn is_root(state: u64, me: u64) -> bool {
+    return taskslot.tget(state, me, taskconst.T_EUID) == 0
+}
+
+fn do_eap_get(state: u64, me: u64, ubuf: u64, cap: u64) -> u64 {
+    if !is_root(state, me) { return sysuser.neg(errno.E_PERM) }
+    if !wlan_eaprelay.pending() { return 0 }
+    let n: u64 = wlan_eaprelay.request_len()
+    if cap < n { return sysuser.neg(errno.E_INVAL) }
+    if !sysuser.copy_out(state, me, ubuf, wlan_eaprelay.request_addr(), n) {
+        return sysuser.neg(errno.E_FAULT)
+    }
+    return (wlan_eaprelay.request_seq() << SEQ_SHIFT) | n
+}
+
+fn payload_len(code: i64) -> u64 {
+    if code == join_eap.EAPH_SUCCESS { return wlan_eaprelay.PMK_LEN }
+    if code > 0 { return code as u64 }
+    return 0
+}
+
+fn do_eap_put(state: u64, me: u64, seq: u64, ubuf: u64, code_raw: u64) -> u64 {
+    if !is_root(state, me) { return sysuser.neg(errno.E_PERM) }
+    let code: i64 = code_raw as i64
+    if code < join_eap.EAPH_FAILURE { return sysuser.neg(errno.E_INVAL) }
+    let n: u64 = payload_len(code)
+    if n > wlan_eaprelay.REQUEST_MAX { return sysuser.neg(errno.E_INVAL) }
+    let dst: u64 = (&put_buf[0]) as u64
+    if n > 0 && !sysuser.copy_in(state, me, dst, ubuf, n) { return sysuser.neg(errno.E_FAULT) }
+    let taken: bool = wlan_eaprelay.answer(seq, code, dst, n)
+    var i: u64 = 0
+    while i < n {
+        put_buf[i as usize] = 0 as u8
+        i = i + 1
+    }
+    if !taken { return sysuser.neg(errno.E_TIME) }
+    return 0
+}

@@ -19,6 +19,8 @@ stack (inet) -> netdev.tx_frame -> wlan_port -> wlan_net (TX queue, 32 slots)
   turn to `wlan_pump.fi`, which moves frames and owns the frame buffers and the `txfull`/`amsdu`/`echo`
   counters shown in `/proc/wlan`.
 - `wlan_net.fi` is the queue pair between the stack and the Wi-Fi task (lock: `L_WLQ` via `wlan_port.fi`).
+- `wlan_eaprelay.fi` is the 802.1X hook of the join: one-slot mailbox to the user-space supplicant
+  `/bin/eapd` (syscalls 1323/1324 in `kernel/sys/syseap.fi`), 10 s per round trip, stale answers refused.
 - `wlan_addba.fi` keeps ADDBA declines that met a full TX queue and resends them first.
 - `wlan_diag.fi` renders the `diag:` lines (including `diag: dq ... blocked= scanned= peak=`).
 - TX queue depth: a frame leaves the data queue only when the firmware's TX response is read from the
