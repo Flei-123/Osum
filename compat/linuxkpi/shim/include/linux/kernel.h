@@ -52,6 +52,8 @@ struct seq_file;
 #define PAGE_SHIFT 12
 #define PAGE_SIZE (1UL << PAGE_SHIFT)
 #define min_t(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
+#define min_not_zero(a, b) ({ __typeof__(a) _nz_a = (a); __typeof__(b) _nz_b = (b); \
+	_nz_a == 0 ? _nz_b : (_nz_b == 0 ? _nz_a : min(_nz_a, _nz_b)); })
 #define max_t(t, a, b) ((t)(a) > (t)(b) ? (t)(a) : (t)(b))
 /* Upper-case variants stay constant expressions (array sizes). */
 #define MIN_T(t, a, b) ((t)(a) < (t)(b) ? (t)(a) : (t)(b))
@@ -161,6 +163,7 @@ void lkpi_warn_at(const char *file, int line, const char *func);
 		_printk("lkpi: WARNING " fmt, ##__VA_ARGS__); \
 	} \
 	_warned; })
+#define BUG() lkpi_halt(__FILE__, __LINE__)
 #define BUG_ON(cond) do { if (cond) lkpi_halt(__FILE__, __LINE__); } while (0)
 
 void lkpi_halt(const char *file, int line) __attribute__((noreturn));

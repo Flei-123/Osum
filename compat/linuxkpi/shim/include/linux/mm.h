@@ -10,6 +10,7 @@
 #include <linux/list.h>
 #include <linux/numa.h>
 #include <linux/gfp.h>
+#include <linux/pfn.h>
 #if __has_include(<linux/sysinfo.h>)
 #include <linux/sysinfo.h>
 #endif
