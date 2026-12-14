@@ -1,7 +1,10 @@
 # shim/src
 
 C runtime of the linuxkpi shim. Wi-Fi (`wifi_*.c`) is the mac80211 *driver API* over the own 802.11 stack; `drm_*.c` is the bochs KMS
-shim; `heap*.c`, `string.c`, `printk.c`, `pci.c`, `resource.c`, `bitops.c` are shared base runtime.
+shim; `heap*.c`, `string.c`, `printk.c`, `pci.c`, `resource.c`, `bitops.c` are shared base runtime, and so are the
+`LKPI_COMMON_SOURCES` (`flags.sh`) both module sets link and the DRM ladders count as provided: `irq.c` (polled IRQ slots),
+`dma_mem.c` (DMA mapping, pages), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
+IRQ vector, D-states and saved config space, PCIe link caps). They include only `lkpi_common.h` and shim headers, never `wifi.h`.
 
 | File | Job |
 |---|---|

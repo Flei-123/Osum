@@ -6,6 +6,9 @@ Pinned unit lists and ratchets of the measuring ladders (method: `tools/lkpi8021
 - `<driver>.ratchet`: `units_ok_min`, `headers_missing_max`, `undefined_max` as measured; a change must move them in
   the good direction in the same commit. `iwlwifi`, `rtw89`: Wi-Fi (gates `lkpi80211w4`, `lkpirtw89`);
   `drmcore`, `i915`, `amdgpu`: DRM (gate `lkpidrm`, `undefined` counted over the compiling units only).
+- `<driver>.libs` (amdgpu): Linux library units the module links in a real kernel (TTM, drm_sched, dma-fence/resv, drm_mm,
+  buddy, suballoc, drm_exec, rbtree/xarray/interval_tree); treeprobe measures them like driver units, so their definitions
+  only count together with their own undefined symbols (renoir probe stage includes them, `tools/lkpidrm/renoir-stages.tsv`).
 - `rtw89.match`: PCI ids the rtw89 package binds.
 - `drm-hdr.txt`: real headers of the pinned tree the DRM ladders and gate `drmlib` put in front of (`first`) or behind
   (`last`) the shim include directory.
