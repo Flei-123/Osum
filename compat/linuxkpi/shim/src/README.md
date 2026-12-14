@@ -4,14 +4,15 @@ C runtime of the linuxkpi shim. Wi-Fi (`wifi_*.c`) is the mac80211 *driver API* 
 shim; `heap*.c`, `string.c`, `printk.c`, `pci.c`, `resource.c`, `bitops.c` are shared base runtime, and so are the
 `LKPI_COMMON_SOURCES` (`flags.sh`) both module sets link and the DRM ladders count as provided: `irq.c` (polled IRQ slots),
 `dma_mem.c` (DMA mapping, pages), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
-IRQ vector, D-states and saved config space, PCIe link caps). They include only `lkpi_common.h` and shim headers, never `wifi.h`.
+IRQ vector, D-states and saved config space, PCIe link caps), `time.c` (jiffies, sleeps and delays; they run timers and,
+outside a hold, work items), `sg.c` (scatterlists, `dma_map_sgtable`) and `sched.c` (work items, delayed work, timers, completions, `lkpi_work_hold`/`release`, the
+softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps). They include only `lkpi_common.h` and shim
+headers, never `wifi.h`.
 
 | File | Job |
 |---|---|
 | `wifi_dispatch.c` | macplan op -> `ieee80211_ops` call (start, scan, chanctx, sta_state, keys); every op runs with the work scheduler held |
 | `wifi_apcaps.c` | records the AP's beacon / probe / association response and hands rates, HT and VHT to the driver when the station enters ASSOC |
-| `wifi_sched.c` | work items, delayed work, timers, completions; `lkpi_work_hold`/`release` |
-| `wifi_time.c` | jiffies, sleeps and delays (they run timers and, outside a hold, work items) |
 | `wifi_glue.c` | the table the kernel calls (`osum_wifi_ops`): tx, rx_take, op, bssid, keys |
 | `wifi_txq.c`, `wifi_upcall.c`, `wifi_hw.c`, `wifi_restart.c`, `wifi_diag.c` | TX queues + sequence numbers, rx/tx-status upcalls, hw/sta objects, HW restart replay, counters in the kernel log |
 

@@ -1,4 +1,4 @@
-#include "wifi.h"
+#include "lkpi_common.h"
 #include <linux/completion.h>
 #include <linux/cpu.h>
 #include <linux/sched.h>
@@ -227,7 +227,7 @@ long lkpi_wait_slice(wait_queue_head_t *q, long timeout)
 	(void)q;
 	lkpi_time_sleep_ns(LKPI_NS_PER_JIFFY);
 	lkpi_irq_poll();
-	lkpi_napi_run();
+	lkpi_softirq_run();
 	spent = jiffies - started;
 	if (!spent)
 		spent = 1;
@@ -289,14 +289,17 @@ int smp_processor_id(void)
 	return 0;
 }
 
-void ieee80211_queue_work(struct ieee80211_hw *hw, struct work_struct *work)
+static void (*softirq_hook)(void);
+
+/* The one deferred-poll hook (Linux: softirqs). Sleeps and waits run it after servicing an interrupt line so the
+ * Wi-Fi set's NAPI polls RX the way NET_RX_SOFTIRQ would; the DRM set registers none. */
+void lkpi_softirq_set(void (*run)(void))
 {
-	(void)hw;
-	schedule_work(work);
+	softirq_hook = run;
 }
 
-void ieee80211_queue_delayed_work(struct ieee80211_hw *hw, struct delayed_work *dwork, unsigned long delay)
+void lkpi_softirq_run(void)
 {
-	(void)hw;
-	schedule_delayed_work(dwork, delay);
+	if (softirq_hook)
+		softirq_hook();
 }

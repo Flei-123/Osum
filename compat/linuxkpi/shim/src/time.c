@@ -1,4 +1,4 @@
-#include "wifi.h"
+#include "lkpi_common.h"
 #include <linux/delay.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
@@ -110,7 +110,7 @@ void mdelay(unsigned long msecs)
 static void service_enabled_irq(void)
 {
 	if (lkpi_irq_poll_active())
-		lkpi_napi_run();
+		lkpi_softirq_run();
 }
 
 static void sleep_servicing_irq(u64 ns)

@@ -34,6 +34,7 @@ void netif_napi_add_weight(struct net_device *dev, struct napi_struct *napi,
 	napi->weight = weight;
 	napi->state = 0;
 	INIT_LIST_HEAD(&napi->poll_list);
+	lkpi_softirq_set(lkpi_napi_run);
 }
 
 void netif_napi_add(struct net_device *dev, struct napi_struct *napi, int (*poll)(struct napi_struct *, int))

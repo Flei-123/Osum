@@ -98,29 +98,29 @@ rtmutant() {
         bad "runtime mutant $name not rejected"
     fi
 }
-rtmutant nestedtime src/wifi_time.c "if (!ticks)" "if (!ticks || advancing)"
-rtmutant nestedwork src/wifi_sched.c "	if (work_hold)
+rtmutant nestedtime src/time.c "if (!ticks)" "if (!ticks || advancing)"
+rtmutant nestedwork src/sched.c "	if (work_hold)
 		return;
 	flush_workqueue(NULL);" "	flush_workqueue(NULL);"
-rtmutant itemhold src/wifi_sched.c "	lkpi_work_hold();
+rtmutant itemhold src/sched.c "	lkpi_work_hold();
 	work->func(work);
 	lkpi_work_release();" "	work->func(work);"
-rtmutant virtualwait src/wifi_time.c "while (last - start < ns && stalled" "while (0 && last - start < ns && stalled"
-rtmutant delayearly src/wifi_sched.c "if (time_after(timer->expires, now))" "if (0)"
+rtmutant virtualwait src/time.c "while (last - start < ns && stalled" "while (0 && last - start < ns && stalled"
+rtmutant delayearly src/sched.c "if (time_after(timer->expires, now))" "if (0)"
 rtmutant napioff src/wifi_net.c "if (!(napi->state & LKPI_NAPI_ENABLED) || (napi->state & LKPI_NAPI_SCHEDULED))" "if (napi->state & LKPI_NAPI_SCHEDULED)"
 rtmutant skbdirty src/wifi_skb.c "skb->in_use = 1;" "skb->in_use = 1; skb->shinfo.nr_frags = 1;"
 rtmutant dmaerr src/dma_mem.c "return addr == DMA_MAPPING_ERROR;" "return 0;"
-rtmutant pollahead src/wifi_time.c "lkpi_time_advance_ns(0, true);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);"
-rtmutant sleepnopoll src/wifi_time.c "		service_enabled_irq();
+rtmutant pollahead src/time.c "lkpi_time_advance_ns(0, true);" "lkpi_time_advance_ns(LKPI_NS_PER_JIFFY, true);"
+rtmutant sleepnopoll src/time.c "		service_enabled_irq();
 		lkpi_time_sleep_ns(slice);" "		lkpi_time_sleep_ns(slice);"
 rtmutant sleepunarmed src/irq.c "if (!slot.used || (active_only && !slot.active))" "if (!slot.used)"
 rtmutant sleepstuckactive src/irq.c "			slots[i].active = active;" "			slots[i].active = true;"
 rtmutant sleepdefaultactive src/irq.c "slots[i].active = false;
 		slots[i].used = true;" "slots[i].active = true;
 		slots[i].used = true;"
-rtmutant noclock src/wifi_time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
+rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
 rtmutant pageref src/dma_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
-rtmutant sgskip src/wifi_sg.c "if ((size_t)skip >= room) {" "if (0) {"
+rtmutant sgskip src/sg.c "if ((size_t)skip >= room) {" "if (0) {"
 rtmutant fwleak src/wifi_dev.c "k_frames_free(base, frames);
 		return -ENOENT;" "return -ENOENT;"
 rtmutant devresall src/wifi_dev.c "if (dev && res->dev != dev) {" "if (0) {"

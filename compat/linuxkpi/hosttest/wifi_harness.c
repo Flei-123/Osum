@@ -1,6 +1,7 @@
 #include <osum/lkpi80211.h>
 #include <osum/macplan_ops.h>
 #include <linux/ieee80211.h>
+#include "lkpi_common.h"
 
 #define LOG_MAX 64
 #define EDCA_ALL_ACS ((1u << IEEE80211_NUM_ACS) - 1)
@@ -116,7 +117,10 @@ static void out_num(const char *label, u64 v)
 	out("\n");
 }
 
-/* Stands in for the work scheduler (wifi_sched.c is not linked here): the depth the shim holds around every driver op. */
+/* irq.c is not linked here; wifi_diag.c prints its counters. */
+struct lkpi_irq_stats lkpi_irq_stats;
+
+/* Stands in for the work scheduler (sched.c is not linked here): the depth the shim holds around every driver op. */
 static unsigned int work_hold_depth;
 
 void lkpi_work_hold(void)

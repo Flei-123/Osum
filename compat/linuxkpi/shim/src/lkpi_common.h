@@ -25,4 +25,18 @@ struct lkpi_irq_stats {
 
 extern struct lkpi_irq_stats lkpi_irq_stats;
 
+/* Jiffies clock, timers and work items (time.c, sched.c). Work items only start at the top level, never inside a
+ * driver op (lkpi_work_hold) or inside another item. */
+#define LKPI_NS_PER_JIFFY (NSEC_PER_SEC / HZ)
+void lkpi_timers_run(unsigned long now);
+void lkpi_work_run(void);
+void lkpi_work_hold(void);
+void lkpi_work_release(void);
+void lkpi_time_advance_ns(u64 ns, bool sleeping);
+void lkpi_time_sleep_ns(u64 ns);
+void lkpi_time_tick(void);
+u64 lkpi_time_ns(void);
+void lkpi_softirq_set(void (*run)(void));
+void lkpi_softirq_run(void);
+
 #endif

@@ -1,5 +1,6 @@
-#include "wifi.h"
+#include "lkpi_common.h"
 #include <linux/scatterlist.h>
+#include <linux/dma-mapping.h>
 
 #define SG_FLAG_MASK (SG_CHAIN | SG_END)
 

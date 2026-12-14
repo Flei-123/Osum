@@ -4,6 +4,7 @@
  * 474488 byte private area and the RX rings did not fit the skb pool. */
 #include <osum/lkpi80211.h>
 #include <linux/ieee80211.h>
+#include "lkpi_common.h"
 
 #if !defined(RTW_PRIV_BYTES) || !defined(RTW_VIF_BYTES) || !defined(RTW_STA_BYTES) || !defined(RTW_TXQ_BYTES) || \
 	!defined(RTW_CHANCTX_BYTES) || !defined(RTW_RX_BUF_BYTES) || !defined(RTW_RX_SKBS)
@@ -155,7 +156,10 @@ int _printk(const char *fmt, ...)
 	return 0;
 }
 
-/* wifi_sched.c is not linked here; the dispatcher only needs the hold calls to exist. */
+/* irq.c is not linked here; wifi_diag.c prints its counters. */
+struct lkpi_irq_stats lkpi_irq_stats;
+
+/* sched.c is not linked here; the dispatcher only needs the hold calls to exist. */
 void lkpi_work_hold(void)
 {
 }
