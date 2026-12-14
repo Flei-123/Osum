@@ -4,17 +4,21 @@ profile app
 import ulib
 import msg
 import libc.text
+import fuiscene
 import netui.netui
 import nv
 import welcome_net
 import wlanconf
 import wlanprofstore
+import netexpand.nxenterprise
 import settings.setaccttile
 import settings.setbase
 import settings.setcore
+import settings.setids
 
-export { refresh, tick, has_adapter, count, pick, set_pick, needs_password, status_fill, status_severity, connect, choose, word_key, is_current, radio_blocked }
+export { take_fresh, NO_EXPANSION, expanded, collapse, toggle_show, show_pw, auto_wanted, refresh, tick, has_adapter, count, pick, set_pick, needs_password, status_fill, status_severity, connect, choose, word_key, is_current, radio_blocked }
 
+const NO_EXPANSION: u64 = 0xFFFF
 const PW_MIN: u64 = 8
 const PW_MAX: u64 = 63
 const NET_ONLINE: u64 = 3
@@ -28,6 +32,11 @@ const SEVERITY_WARNING: u64 = 1
 const SEVERITY_ERROR: u64 = 2
 
 static mut cur_pick: u64 = 0
+// Rank of the tile that is unfolded (password / saved / connected body), NO_EXPANSION when all are folded.
+static mut exp_rank: u64 = 0xFFFF
+static mut pw_visible: bool = false
+// Set when a tile was just unfolded: the check value must be reset once, later rebuilds keep the user's choice.
+static mut fresh_expansion: bool = false
 static mut last_probe: u64 = 0
 static mut current: [u8; 40] = [0 as u8; 40]
 static mut status_key: u64 = 0
@@ -135,18 +144,62 @@ fn word_key(rank: u64) -> u64 {
     return (&k_open[0 as usize]) as u64
 }
 
+fn expanded() -> u64 {
+    if exp_rank >= netui.list_count() {
+        return NO_EXPANSION
+    }
+    return exp_rank
+}
+
+fn collapse() {
+    exp_rank = NO_EXPANSION
+    pw_visible = false
+    setbase.e_wpw[0 as usize] = 0 as u8
+}
+
+fn take_fresh() -> bool {
+    let was: bool = fresh_expansion
+    fresh_expansion = false
+    return was
+}
+
+fn toggle_show() {
+    pw_visible = !pw_visible
+}
+
+fn show_pw() -> bool {
+    return pw_visible
+}
+
+// "Connect automatically" is on by default; the check only exists while the picked tile is unfolded.
+fn auto_wanted() -> bool {
+    if expanded() != cur_pick {
+        return true
+    }
+    return fuiscene.value_of(setids.K_WAUTO) != 0
+}
+
+// A tap unfolds the tile (password, saved or connected body); a second tap folds it. Open networks just connect.
 fn choose(rank: u64) {
     if rank >= netui.list_count() {
         return
     }
+    if rank == exp_rank {
+        collapse()
+        return
+    }
     set_pick(rank)
-    if welcome_net.needs_eap(rank) {
+    collapse()
+    if welcome_net.needs_eap(rank) && !nxenterprise.handles(rank) {
         say_status((&k_eap[0 as usize]) as u64)
         return
     }
-    if !needs_password(rank) {
-        connect()
+    if is_current(rank) || netui.list_known(rank) || welcome_net.needs_password(rank) {
+        exp_rank = rank
+        fresh_expansion = true
+        return
     }
+    connect()
 }
 
 fn say_status(key: u64) {
@@ -231,9 +284,11 @@ fn status_fill() {
 }
 
 fn connect_chosen(ssid: u64, psk: u64) -> bool {
+    let auto: bool = auto_wanted()
     if !netui.list_known(cur_pick) {
-        return wlanprofstore.connect_new(ssid, psk, true)
+        return wlanprofstore.connect_new(ssid, psk, auto)
     }
+    let _a: bool = wlanprofstore.set_auto(ssid, auto)
     return wlanprofstore.is_active(ssid) || wlanprofstore.activate(ssid)
 }
 
@@ -282,7 +337,7 @@ fn connect() {
         }
     }
     if connect_chosen(ssid, psk) {
-        setbase.e_wpw[0 as usize] = 0 as u8
+        collapse()
         setbase.geschrieben = setbase.geschrieben + 1
         let _s: bool = wlanconf.saved_ssid((&current[0 as usize]) as u64, 33)
         say_status((&k_going[0 as usize]) as u64)
