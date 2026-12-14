@@ -99,10 +99,10 @@ flaky_test() {
 }
 
 # (c5) the Store retries a cut package with `ota fetch <file> <target> resume`: the partial file of the
-# failed call is continued by Range. The server cuts the first 4 requests (the whole retry budget of one
-# call), the 5th passes. Counter-proof: the same sequence without `resume` starts over (full 200).
+# failed call is continued by Range. The server cuts the first 6 requests (the whole retry budget of one
+# call: the first cut adds bytes and refills it, five stalls end it), the 7th passes. Counter-proof: the same sequence without `resume` starts over (full 200).
 resume_test() {
-    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 4 || bad "server"
+    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 6 || bad "server"
     cp -f "$OUT/basis.img" "$OUT/ziel.img"
     : > "$OUT/srv.log"
     rc=$(lauf c5a "ota fetch hallo-2.opk /tmp/h.opk;ota fetch hallo-2.opk /tmp/h.opk resume;ls /tmp/h.opk;exit")
@@ -111,7 +111,7 @@ resume_test() {
         || bad "(c5) no Range resume from 20000 in the server log"
     hat "$OUT/c5a.txt" "/tmp/h.opk" "(c5) the file is there after the resumed call"
     dienst_aus
-    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 4 || bad "server"
+    dienst "$OUT/netz2" --kurz "hallo-2.opk:20000" --abort-times 6 || bad "server"
     cp -f "$OUT/basis.img" "$OUT/ziel.img"
     : > "$OUT/srv.log"
     rc=$(lauf c5b "ota fetch hallo-2.opk /tmp/h.opk;ota fetch hallo-2.opk /tmp/h.opk;exit")
