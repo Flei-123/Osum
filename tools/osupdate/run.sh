@@ -1162,15 +1162,16 @@ dienst_aus
 only_slot_a
 printf '1\n' > "$OUT/try1"
 esp_put "$OUT/try1" osboot.try
-rc=$(lauf z5 "ota system confirm;ota system status;ota system restart;cat /var/log/ota.log;exit" keep)
+rc=$(lauf z5 "ota system confirm;ota system status;ota system restart;cat /var/log/ota.log;cat /var/log/ota-apply.log;exit" keep)
 gleich "old kernel runs" "$(commit_of "$OUT/z5.txt")" "$OLD"
 hat "$OUT/z5.txt" "system: trial kernel was rolled back, update dropped" "a counted try that left the old kernel running drops the update"
 # Surface 8633 (14.12.): status kept showing "staged in slot B, restart to install" from the apply log
 # after the rollback, and `ota system restart` ended with 1 and no word.
-# confirm prints the verdict once; the status apply-log tail and /var/log/ota.log must carry it too
+# confirm prints the verdict once; ota.log and the apply log (whose tail `ota system status` shows after a
+# background apply; this foreground apply leaves no sys.apply, so status prints no tail here) carry it too
 verdicts=$(grep -caF "system: trial kernel was rolled back, update dropped" "$OUT/z5.txt")
-[ "$verdicts" -ge 3 ] && ok "rollback verdict in the status apply-log tail and ota.log ($verdicts)" \
-    || bad "rollback verdict missing from the status apply-log tail or ota.log ($verdicts of 3)"
+[ "$verdicts" -ge 3 ] && ok "rollback verdict in ota.log and the apply log ($verdicts)" \
+    || bad "rollback verdict missing from ota.log or the apply log ($verdicts of 3)"
 hat "$OUT/z5.txt" "system: no update pending, not restarting" "restart without a pending update says why"
 hat "$OUT/z5.txt" "system: osboot counted trial boots 1" "the rollback logs how many tries osboot counted"
 fi
