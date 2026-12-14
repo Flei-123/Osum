@@ -1217,15 +1217,35 @@ fn res_inherit(state: u64, parent: u64, child: u64) {
     taskslot.tset(state, child, taskconst.T_RESNEXT, taskslot.tget(state, parent, taskconst.T_RESNEXT))
 }
 
-fn res_add(state: u64, owner: u64, len: u64, top: u64) -> u64 {
-    var next: u64 = taskslot.tget(state, owner, taskconst.T_RESNEXT)
-    if next < RES_BASE {
-        next = RES_BASE
+fn res_find_gap(state: u64, owner: u64, len: u64, limit: u64) -> u64 {
+    var cand: u64 = RES_BASE
+    var pass: u64 = 0
+    while pass <= RES_SLOTS {
+        if cand +% len < cand || cand + len > limit {
+            return 0
+        }
+        var bumped: bool = false
+        var k: u64 = 0
+        while k < RES_SLOTS {
+            let l: u64 = res_len(state, owner, k)
+            let s: u64 = res_start(state, owner, k)
+            if l != 0 && cand < s + l && cand + len > s {
+                if s + l > cand {
+                    cand = s + l
+                }
+                bumped = true
+            }
+            k = k + 1
+        }
+        if !bumped {
+            return cand
+        }
+        pass = pass + 1
     }
-    if next + len > top {
-        return sysuser.neg(errno.E_NOMEM)
-    }
-    // merge with the range that ends exactly here
+    return 0
+}
+
+fn res_place(state: u64, owner: u64, addr: u64, len: u64) -> u64 {
     var free_slot: u64 = RES_SLOTS
     var k: u64 = 0
     while k < RES_SLOTS {
@@ -1234,24 +1254,63 @@ fn res_add(state: u64, owner: u64, len: u64, top: u64) -> u64 {
             if free_slot == RES_SLOTS {
                 free_slot = k
             }
-        } else {
-            if res_start(state, owner, k) + l == next {
-                res_set(state, owner, k, res_start(state, owner, k), l + len)
-                taskslot.tset(state, owner, taskconst.T_RESNEXT, next + len)
-                return next
+        } else if res_start(state, owner, k) + l == addr {
+            res_set(state, owner, k, res_start(state, owner, k), l + len)
+            if addr + len > taskslot.tget(state, owner, taskconst.T_RESNEXT) {
+                taskslot.tset(state, owner, taskconst.T_RESNEXT, addr + len)
             }
+            return addr
+        } else if res_start(state, owner, k) == addr + len {
+            res_set(state, owner, k, addr, l + len)
+            if addr + len > taskslot.tget(state, owner, taskconst.T_RESNEXT) {
+                taskslot.tset(state, owner, taskconst.T_RESNEXT, addr + len)
+            }
+            return addr
         }
         k = k + 1
     }
     if free_slot == RES_SLOTS {
         return sysuser.neg(errno.E_NOMEM)
     }
-    res_set(state, owner, free_slot, next, len)
-    taskslot.tset(state, owner, taskconst.T_RESNEXT, next + len)
-    return next
+    res_set(state, owner, free_slot, addr, len)
+    if addr + len > taskslot.tget(state, owner, taskconst.T_RESNEXT) {
+        taskslot.tset(state, owner, taskconst.T_RESNEXT, addr + len)
+    }
+    return addr
+}
+
+fn res_add(state: u64, owner: u64, len: u64, top: u64) -> u64 {
+    var next: u64 = taskslot.tget(state, owner, taskconst.T_RESNEXT)
+    if next < RES_BASE {
+        next = RES_BASE
+    }
+    // Keep reservations inside [RES_BASE, LAZY_TOP) whenever a gap fits so
+    // incremental mprotect(RW) commits (WASM 4 GiB + 2 GiB guard) stay inside
+    // the demand-paged window instead of leaking above LAZY_TOP on non-LIFO unmap.
+    var win_top: u64 = top
+    if win_top > procbase.LAZY_TOP {
+        win_top = procbase.LAZY_TOP
+    }
+    if next +% len >= next && next + len <= win_top {
+        return res_place(state, owner, next, len)
+    }
+    let gap: u64 = res_find_gap(state, owner, len, win_top)
+    if gap != 0 {
+        return res_place(state, owner, gap, len)
+    }
+    if next < procbase.LAZY_TOP {
+        next = procbase.LAZY_TOP
+    }
+    if next +% len < next || next + len > top {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    return res_place(state, owner, next, len)
 }
 
 fn res_covers(state: u64, owner: u64, addr: u64, len: u64) -> bool {
+    if len == 0 || addr +% len < addr {
+        return false
+    }
     var k: u64 = 0
     while k < RES_SLOTS {
         let l: u64 = res_len(state, owner, k)
@@ -1408,17 +1467,23 @@ fn do_mprotect(state: u64, me: u64, addr: u64, len: u64, prot: u64) -> u64 {
     if (prot & (~7)) != 0 {
         return sysuser.neg(errno.E_INVAL)
     }
-    if addr >= RES_BASE {
-        // a reservation has no pages: it stays PROT_NONE, committing part of it (RW) is not supported
-        if !res_covers(state, mem_owner(state, me), addr, sysfd.page_up(len)) {
-            return sysuser.neg(errno.E_NOMEM)
-        }
-        return res_protect(state, me, addr, sysfd.page_up(len) / sysconst.PAGE, prot)
-    }
     if len > 0x400000000 {
         return sysuser.neg(errno.E_NOMEM)
     }
-    let pages: u64 = sysfd.page_up(len) / sysconst.PAGE
+    let plen: u64 = sysfd.page_up(len)
+    if plen == 0 || addr +% plen < addr {
+        return sysuser.neg(errno.E_NOMEM)
+    }
+    let pages: u64 = plen / sysconst.PAGE
+    if addr >= RES_BASE {
+        // Reservations in [RES_BASE, LAZY_TOP) start without PTEs (PROT_NONE);
+        // res_protect commits demand-zero lazy PTEs or updates rights so WASM
+        // linear memory (4 GiB + 2 GiB guard) can grow incrementally via mprotect.
+        if !res_covers(state, mem_owner(state, me), addr, plen) {
+            return sysuser.neg(errno.E_NOMEM)
+        }
+        return res_protect(state, me, addr, pages, prot)
+    }
     if !procrange.all_mapped(state, me, addr, pages) {
         return sysuser.neg(errno.E_NOMEM)
     }
