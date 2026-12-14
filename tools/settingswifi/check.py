@@ -70,7 +70,7 @@ def judge_noadapter(text, shot):
 def judge_adapter(text, shot):
     message, refresh, connect = facts(text, shot)
     print("ocr message=%s refresh=%s connect=%s" % (message, refresh, connect))
-    return refresh and connect and not message
+    return refresh and not message
 
 
 JUDGES = {"noadapter": judge_noadapter, "adapter": judge_adapter}

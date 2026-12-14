@@ -74,18 +74,6 @@ if call not in text:
 open(source, "w", encoding="utf-8", errors="surrogateescape").write(text.replace(call, "false"))
 PY
 
-# Old behaviour: a free-width manifest field keeps its zero width instead of filling the row.
-WPW_MUT="$OUT/wpwmutant"
-build_mutant "$WPW_MUT" "field-width mutant settings (no fill_row)" settings/setsyspkg.fi <<'PY' || stop
-import sys
-source = sys.argv[1]
-text = open(source, encoding="utf-8").read()
-fill = "        if fuiscene.is_row(parent) {\n            fuiscene.fill_row(n_e, field_min_w(bw))\n        }\n"
-if fill not in text:
-    sys.exit("field-width mutant anchor missing")
-open(source, "w", encoding="utf-8").write(text.replace(fill, ""))
-PY
-
 if python3 -I tools/settingswifi/ids.py . > "$OUT/ids.log" 2>&1; then
     ok "Wi-Fi bindings: pass/scan/connect/nets/presets/about ids and buffers line up with the adapter tables"
 else
@@ -140,9 +128,6 @@ cp "$MUT/settings.elf" "$MUT_BUILD/settings.elf"
 HOT_MUT_BUILD="$OUT/build-hotmut"
 cp -a "$DESIGNBUILD" "$HOT_MUT_BUILD"
 cp "$HOT_MUT/settings.elf" "$HOT_MUT_BUILD/settings.elf"
-WPW_MUT_BUILD="$OUT/build-wpwmut"
-cp -a "$DESIGNBUILD" "$WPW_MUT_BUILD"
-cp "$WPW_MUT/settings.elf" "$WPW_MUT_BUILD/settings.elf"
 SLOW=(
     "real2 2 $WIDE_RES $DESIGNBUILD no"
     "adapter1 1 $NARROW_RES $DESIGNBUILD yes"
@@ -151,7 +136,6 @@ SLOW=(
     "hot1 1 $NARROW_RES $DESIGNBUILD hot"
     "hot2 2 $WIDE_RES $DESIGNBUILD hot"
     "muthot1 1 $NARROW_RES $HOT_MUT_BUILD hot"
-    "mutwpw1 1 $NARROW_RES $WPW_MUT_BUILD hot"
 )
 running=0
 for spec in "${SLOW[@]}"; do
@@ -173,10 +157,10 @@ judge() {
     else bad "$label: expected $expect ($line)"; fi
 }
 
-judge real1 noadapter "no adapter, scale 1: message shown, Refresh and Connect hidden" green
-judge real2 noadapter "no adapter, scale 2: message shown, Refresh and Connect hidden" green
-judge adapter1 adapter "with adapter, scale 1: Refresh and Connect shown, no message" green
-judge adapter2 adapter "with adapter, scale 2: Refresh and Connect shown, no message" green
+judge real1 noadapter "no adapter, scale 1: message shown, Refresh hidden" green
+judge real2 noadapter "no adapter, scale 2: message shown, Refresh hidden" green
+judge adapter1 adapter "with adapter, scale 1: Refresh shown, no message" green
+judge adapter2 adapter "with adapter, scale 2: Refresh shown, no message" green
 judge mut1 noadapter "counter-probe: old always-on buttons without adapter" red
 
 judge hot1 noadapter "hotplug scale 1, before the adapter appears: message shown, buttons hidden" green hot0
@@ -186,20 +170,6 @@ judge hot2 noadapter "hotplug scale 2, before the adapter appears: message shown
 judge hot2 adapter "hotplug scale 2, adapter appeared while the page is open: buttons shown, message gone" green hot1
 judge hot2 noadapter "hotplug scale 2, adapter vanished while the page is open: message back, buttons hidden" green hot2
 judge muthot1 adapter "counter-probe: page without the Wi-Fi poll never shows the appeared adapter" red hot1
-# Password field width from the settings rect report (`rect name=wpw ... w=`), taken from the hotplug runs:
-# the report right after a page switch still carries the previous page's nodes, only the adapter
-# appearing on the open page re-reports the final layout. The last wpw line is from before "gone".
-FIELD_MIN_W=200
-field_w() {
-    grep -ao "rect name=wpw x=[0-9]* y=[0-9]* w=[0-9]*" "$OUT/$1/serial.txt" 2>/dev/null | tail -n 1 | sed 's/.*w=//'
-}
-for n in hot1 hot2; do
-    w=$(field_w $n)
-    [ -n "$w" ] && [ "$w" -ge "$FIELD_MIN_W" ] && ok "$n: password field fills its row (w=$w)" || bad "$n: password field too narrow (w=${w:-none})"
-done
-w=$(field_w mutwpw1)
-[ -n "$w" ] && [ "$w" -lt "$FIELD_MIN_W" ] && ok "counter-probe: field without fill_row stays narrow (w=$w)" || bad "counter-probe: field without fill_row not caught (w=${w:-none})"
-
 for n in hot1 hot2 muthot1; do
     if ! grep -aq "wlanhot: appear" "$OUT/$n/serial.txt" 2>/dev/null || ! grep -aq "wlanhot: gone" "$OUT/$n/serial.txt" 2>/dev/null; then
         bad "$n: kernel hotplug markers missing"
