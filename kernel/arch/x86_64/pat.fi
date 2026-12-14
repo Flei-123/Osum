@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Cache attributes for 2 MiB device windows, resolved against the live IA32_PAT of this core.
 import arch.msr
+import lib.kstate
+import lib.kstate.ksgfx
 
-export { huge_bits, ATTR_UC, ATTR_WC, ATTR_WB, N_ATTR }
+export { huge_bits, program_wc, ATTR_UC, ATTR_WC, ATTR_WB, N_ATTR }
 
 const ATTR_UC: u64 = 0
 const ATTR_WC: u64 = 1
@@ -16,6 +18,12 @@ const TYPE_WC: u64 = 0x01
 const TYPE_WB: u64 = 0x06
 // Index 3 (PCD|PWT) is UC in the power-on PAT and nobody reprograms it: the safe answer for every request.
 const UC_INDEX: u64 = 3
+// Index 4 (PAT bit alone) is WB after power-on; only WC requests (frame buffer, ioremap_wc) set the PAT bit.
+const WC_INDEX: u64 = 4
+// kstate slots (frame buffer block, read by sched.pat_here): the PAT value the boot core programmed and a bit per core
+// that has copied it (bit 0 = boot core).
+const S_PAT_VALUE: u64 = 0x938
+const S_PAT_DONE: u64 = 0x940
 
 const PAGE_PWT: u64 = 8
 const PAGE_PCD: u64 = 16
@@ -31,8 +39,8 @@ fn wanted_type(attr: u64) -> u64 {
     return TYPE_UC
 }
 
-// PAT index that holds the wanted memory type. WC exists only after the frame buffer programmed entry 4
-// (fbdraw.pat_setup); without it the request degrades to UC, as Linux does for ioremap_wc without PAT.
+// PAT index that holds the wanted memory type. WC exists once program_wc ran (init stage S_CORE, again from the
+// frame buffer); where it failed (no PAT MSR) the request degrades to UC, as Linux does for ioremap_wc without PAT.
 fn index_for(state: u64, attr: u64) -> u64 {
     if attr == ATTR_UC || attr >= N_ATTR {
         return UC_INDEX
@@ -66,4 +74,27 @@ fn huge_bits(state: u64, attr: u64) -> u64 {
         bits = bits | PAGE_PAT_HUGE
     }
     return bits
+}
+
+// Programs PAT entry 4 as WC on this core and publishes the value for the others. PAT is per core: cores started
+// later (smp.stage) still hold the power-on value until their next timer tick copies it (sched.pat_here).
+fn program_wc(state: u64) -> bool {
+    let old: u64 = msr.rd0(state, IA32_PAT)
+    if old == 0 {
+        return false
+    }
+    let shift: u64 = WC_INDEX * 8
+    let fresh: u64 = (old & (~(0xFF << shift))) | (TYPE_WC << shift)
+    if !msr.wr(state, IA32_PAT, fresh) {
+        return false
+    }
+    // Reloading CR3 flushes the TLB, so no stale entry keeps the old memory type of index 4.
+    let c: u64 = asm("mov rax, cr3", out("rax"))
+    asm("mov cr3, rax", in("rax") c)
+    if msr.rd0(state, IA32_PAT) != fresh {
+        return false
+    }
+    kstate.set(state, ksgfx.FB_OFF + S_PAT_DONE, 1)
+    kstate.set(state, ksgfx.FB_OFF + S_PAT_VALUE, fresh)
+    return true
 }

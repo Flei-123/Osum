@@ -9,7 +9,7 @@ import lib.kstate.ksmem
 import lib.modes.words_boot
 import lib.modes.words_vmsvga
 import lib.modes.words_wm
-import arch.msr
+import arch.x86_64.pat
 import gfx.fb.fbbase
 import libc.numeric
 import libc.regio
@@ -52,9 +52,7 @@ const S_RVALID: u64 = 0x840
 const S_VGPU: u64 = 0x848
 
 // vboxlag: DIFF FLUSH. A shadow copy of what was last written to the card; `flush_rect` writes only the words that differ from it.
-const S_PATVAL: u64 = 0x938 // the PAT value the boot core set (WC at index 4); every other core copies it in `sched.on_tick`
 
-const S_PATDONE: u64 = 0x940 // bit per core: this core has the value (bit 0 = the boot core)
 
 const S_EXT: u64 = 0xFF0
 
@@ -241,26 +239,7 @@ fn wc(state: u64) -> u64 {
 }
 
 fn pat_setup(state: u64) -> bool {
-    let alt: u64 = msr.rd0(state, fbbase.IA32_PAT)
-    if alt == 0 {
-        return false
-    }
-    let maske: u64 = 255 << 32
-    let fresh: u64 = (alt & (~maske)) | (fbbase.PAT_WC << 32)
-    if !msr.wr(state, fbbase.IA32_PAT, fresh) {
-        return false
-    }
-    let c: u64 = asm("mov rax, cr3", out("rax"))
-    asm("mov cr3, rax", in("rax") c)
-    let ok: bool = msr.rd0(state, fbbase.IA32_PAT) == fresh
-    if ok {
-        // vboxlag: PAT is PER CORE. The other cores were started before the screen (smp.stage) and still have the power-on value
-        // (index 4 = write-back): a write to the card from core 1 or 2 would go through a write-back mapping of the same pages.
-        // They pick the value up in their next timer tick (`sched.pat_here`).
-        kstate.set(state, fbbase.FB_OFF + S_PATDONE, 1)
-        kstate.set(state, fbbase.FB_OFF + S_PATVAL, fresh)
-    }
-    return ok
+    return pat.program_wc(state)
 }
 
 fn fb_bits(state: u64, uncached: bool) -> u64 {

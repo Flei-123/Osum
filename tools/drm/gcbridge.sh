@@ -88,9 +88,11 @@ has() { grep -qaF -- "$2" "$D/$1.klar"; }
 has new "==END==" && ok "new: script ran to the end" || bad "new: script did not finish"
 has new "EXCEPTION" && bad "new: kernel exception" || ok "new: no kernel exception"
 has new "lkpi: gc wc window mapped" && ok "new: ioremap_wc of the BAR mapped" || bad "new: ioremap_wc refused"
-# No frame buffer here, so PAT has no WC entry: the window must fall back to UC (PCD|PWT = 0x18), never stay WB (0).
+# r1708: init stage S_CORE programs PAT entry 4 as WC even without a frame buffer, so the WC window carries the PAT bit
+# of a 2 MiB entry (0x1000) and neither PCD|PWT (0x18, the UC fallback) nor nothing (WB).
+has new "pat: index 4 WC" && ok "new: PAT entry 4 programmed as WC at boot" || bad "new: no PAT WC line at boot"
 wcline=$(section new KLOG TEST | grep -a "ioremap attr, window cache bits" | tail -1)
-case "$wcline" in *"bits:0x1 0x18"*) ok "new: WC request without a PAT WC entry got a UC window ($wcline)" ;; *) bad "new: window cache bits: '$wcline'" ;; esac
+case "$wcline" in *"bits:0x1 0x1000"*) ok "new: WC request got a real WC window ($wcline)" ;; *) bad "new: window cache bits: '$wcline'" ;; esac
 has new "lkpi: gc backend registered, ring bo handle" && ok "new: driver registered as backend and owns a core buffer through the bridge" || bad "new: no registration line"
 for t in $CHECKS; do
     passes new TEST UNLOAD "$t" && ok "new: $t" || bad "new: $t: $(verdict new TEST UNLOAD "$t" || true)"
