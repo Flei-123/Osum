@@ -161,7 +161,10 @@ int devm_device_add_group(struct device *dev, const struct attribute_group *grp)
 #define dev_warn_once(dev, fmt, ...) dev_warn(dev, fmt, ##__VA_ARGS__)
 #define kobj_to_dev(k) container_of(k, struct device, kobj)
 #define dev_dbg(dev, fmt, ...) no_printk(fmt, ##__VA_ARGS__)
+#define dev_emerg(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
+#define dev_err_once(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
 #define dev_err_ratelimited(dev, fmt, ...) dev_err(dev, fmt, ##__VA_ARGS__)
+#define dev_dbg_ratelimited(dev, fmt, ...) dev_dbg(dev, fmt, ##__VA_ARGS__)
 /* Bus notifier events (include/linux/device/bus.h). */
 #define BUS_NOTIFY_ADD_DEVICE 0x00000001
 #define BUS_NOTIFY_DEL_DEVICE 0x00000002

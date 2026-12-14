@@ -10,7 +10,10 @@
 #include <linux/completion.h>
 #include <linux/seqlock.h>
 /* Linux sched.h pulls the rbtree types in; the shim only has them when the tree supplies the real header. */
-#if __has_include(<linux/rbtree_types.h>)
+#if __has_include(<linux/rbtree.h>)
+#include <linux/rbtree.h>
+#include <linux/timer.h>
+#elif __has_include(<linux/rbtree_types.h>)
 #include <linux/rbtree_types.h>
 #include <linux/timer.h>
 #endif

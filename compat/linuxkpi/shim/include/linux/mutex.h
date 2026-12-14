@@ -27,5 +27,14 @@ struct rw_semaphore { int count; };
 #define up_read(s) do { (s)->count--; } while (0)
 #define down_write(s) do { (s)->count = -1; } while (0)
 #define up_write(s) do { (s)->count = 0; } while (0)
+static inline int down_read_trylock(struct rw_semaphore *sem)
+{
+	if (sem->count < 0)
+		return 0;
+	sem->count++;
+	return 1;
+}
+/* Serialized single-stack shim: there is never a competing waiter on a rwsem. */
+static inline int rwsem_is_contended(struct rw_semaphore *sem) { (void)sem; return 0; }
 DEFINE_GUARD(mutex, struct mutex *, mutex_lock(_T), mutex_unlock(_T))
 #endif

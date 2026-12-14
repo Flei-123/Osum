@@ -55,7 +55,7 @@ if msg=$(build "$tree" "$D/lib.bin"); then ok "units compile unmodified and link
 "$D/lib.bin" > "$D/run.txt" 2>&1; rc=$?
 grep ' FAIL' "$D/run.txt"
 [ $rc -eq 0 ] && ok "$(tail -1 "$D/run.txt")" || bad "host test: $(tail -1 "$D/run.txt")"
-[ "$(grep -c ' ok$' "$D/run.txt")" -ge 119 ] && ok "all 119 checks ran" || bad "fewer checks ran than expected"
+[ "$(grep -c ' ok$' "$D/run.txt")" -ge 121 ] && ok "all 121 checks ran" || bad "fewer checks ran than expected"
 
 # patch_file <src> <dst> <old> <new>: dst = src with the first <old> replaced; fails when <old> is not there (the gate is stale).
 patch_file() {
@@ -119,4 +119,6 @@ mutant "fence chain ignores an unsignaled fence" drivers/dma-buf/dma-fence-chain
 rt_mutant "ww_mutex lets a younger context with locks wait" ww_mutex.c 'if (ctx && ctx->acquired && holder_is_older(lock, ctx))' 'if (ctx && ctx->acquired && holder_is_older(lock, ctx) && 0)'
 rt_mutant "ww_mutex does not count the locks of a context" ww_mutex.c 'ctx->acquired++;' '(void)ctx;'
 rt_mutant "ww_mutex accepts the same context twice" ww_mutex.c 'if (ctx && lock->ctx == ctx)' 'if (0)'
-summary_emit "$pass" "$fail" 30
+rt_mutant "xarray_rt rcu free leaks nodes" xarray_rt.c 'kmem_cache_free(radix_tree_node_cachep, node);' '(void)node;'
+rt_mutant "xarray_rt idr_destroy leaks tree nodes" xarray_rt.c 'xa_destroy(&idr->idr_rt);' '(void)idr;'
+summary_emit "$pass" "$fail" 32

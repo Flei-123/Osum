@@ -2,27 +2,16 @@
 // lib/xarray.c (unmodified Linux) on the shim: store, load, erase, ordered walk, marks and ID allocation against a flat
 // model, on indices spread over every tree height. The node cache and its RCU free are the two things xarray.c takes from
 // radix-tree.c; the test supplies them the way radix-tree.c does.
+#include <linux/idr.h>
 #include <linux/xarray.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <osum/drmrt.h>
 #include "drmtest.h"
 
 #define POOL 48
 #define STEPS 3000
 #define ALLOC_LAST 9
-
-struct kmem_cache *radix_tree_node_cachep;
-
-void radix_tree_node_rcu_free(struct rcu_head *head)
-{
-	struct xa_node *node = container_of(head, struct xa_node, rcu_head);
-
-	/* Nodes go back to the slab zeroed: the next user relies on it. */
-	memset(node->slots, 0, sizeof(node->slots));
-	memset(node->marks, 0, sizeof(node->marks));
-	INIT_LIST_HEAD(&node->private_list);
-	kmem_cache_free(radix_tree_node_cachep, node);
-}
 
 static u32 rng = 4242;
 
@@ -161,10 +150,29 @@ static void test_alloc_ids(void)
 	xa_destroy(&xa);
 }
 
+static void test_idr_destroy(void)
+{
+	struct idr idr;
+	long slab_before;
+
+	lkpi_rcu_flush();
+	slab_before = drmtest_slab_live();
+	static int payload[4];
+	int i;
+
+	idr_init(&idr);
+	for (i = 0; i < 4; i++)
+		xa_store(&idr.idr_rt, (unsigned long)(i * 128), &payload[i], GFP_KERNEL);
+	drmtest_check(drmtest_slab_live() > slab_before, "idr: storing spread indices allocates tree nodes");
+	idr_destroy(&idr);
+	lkpi_rcu_flush();
+	drmtest_check(drmtest_slab_live() == slab_before, "idr: idr_destroy releases every tree node");
+}
+
 void test_xarray(void)
 {
-	radix_tree_node_cachep = kmem_cache_create("radix_tree_node", sizeof(struct xa_node), 0, 0, NULL);
-	drmtest_check(radix_tree_node_cachep != NULL, "xarray: the node cache is created");
+	drmtest_check(lkpi_xarray_init() == 0, "xarray: the node cache is created");
 	test_random_against_model();
 	test_alloc_ids();
+	test_idr_destroy();
 }

@@ -29,4 +29,9 @@ static inline void pm_runtime_set_autosuspend_delay(struct device *dev, int dela
 static inline void pm_runtime_mark_last_busy(struct device *dev) { (void)dev; }
 static inline bool pm_runtime_suspended(struct device *dev) { (void)dev; return false; }
 static inline bool pm_runtime_active(struct device *dev) { (void)dev; return true; }
+static inline bool pm_runtime_status_suspended(struct device *dev) { (void)dev; return false; }
+static inline int pm_runtime_suspend(struct device *dev) { (void)dev; return -ENOSYS; }
+static inline int pm_runtime_resume(struct device *dev) { (void)dev; return 0; }
+static inline int pm_runtime_autosuspend(struct device *dev) { (void)dev; return 0; }
+static inline u64 pm_runtime_autosuspend_expiration(struct device *dev) { (void)dev; return 0; }
 #endif

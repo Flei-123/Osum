@@ -13,4 +13,5 @@
 int register_pm_notifier(struct notifier_block *nb);
 int unregister_pm_notifier(struct notifier_block *nb);
 typedef int suspend_state_t;
+static inline void ksys_sync_helper(void) {}
 #endif

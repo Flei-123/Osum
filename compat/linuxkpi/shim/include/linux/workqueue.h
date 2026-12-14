@@ -51,6 +51,7 @@ bool cancel_delayed_work_sync(struct delayed_work *dwork);
 bool flush_work(struct work_struct *work);
 bool flush_delayed_work(struct delayed_work *dwork);
 void flush_workqueue(struct workqueue_struct *wq);
+static inline void drain_workqueue(struct workqueue_struct *wq) { flush_workqueue(wq); }
 struct rcu_work {
 	struct work_struct work;
 	struct rcu_head rcu;

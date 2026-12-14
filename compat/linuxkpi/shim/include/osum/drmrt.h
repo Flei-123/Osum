@@ -9,4 +9,7 @@ extern void (*lkpi_ww_wait_hook)(void);
 /* Runs every queued call_rcu() callback now (grace periods end when the module is idle). */
 void lkpi_rcu_flush(void);
 
+/* Creates radix_tree_node_cachep once so lib/xarray.c and lib/idr.c can allocate tree nodes. */
+int lkpi_xarray_init(void);
+
 #endif

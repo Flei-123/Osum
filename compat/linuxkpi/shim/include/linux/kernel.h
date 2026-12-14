@@ -130,6 +130,9 @@ void dump_stack(void);
 #define pr_info(fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define no_printk(fmt, ...) do { if (0) _printk(fmt, ##__VA_ARGS__); } while (0)
 #define pr_debug(fmt, ...) no_printk(fmt, ##__VA_ARGS__)
+#define pr_warn_ratelimited(fmt, ...) pr_warn(fmt, ##__VA_ARGS__)
+#define printk_ratelimit() 1
+#define printk_once(fmt, ...) ({ static bool _lkpi_once; int _r = 0; if (!_lkpi_once) { _lkpi_once = true; _r = _printk(fmt, ##__VA_ARGS__); } _r; })
 
 extern int oops_in_progress;
 void lkpi_warn_at(const char *file, int line, const char *func);
@@ -211,7 +214,8 @@ enum lockdep_ok { LOCKDEP_STILL_OK, LOCKDEP_NOW_UNRELIABLE };
 #define TAINT_AUX 16
 #define TAINT_RANDSTRUCT 17
 #define TAINT_TEST 18
-void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok);
+static inline void add_taint(unsigned int flag, enum lockdep_ok lockdep_ok) { (void)flag; (void)lockdep_ok; }
+static inline void emergency_restart(void) { lkpi_halt(__FILE__, __LINE__); }
 #define __is_constexpr(x) (sizeof(int) == sizeof(*(8 ? ((void *)((long)(x) * 0l)) : (int *)8)))
 #ifndef __same_type
 #define __same_type(a, b) __builtin_types_compatible_p(__typeof__(a), __typeof__(b))

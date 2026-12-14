@@ -49,4 +49,5 @@ struct mmu_notifier_range {
 	enum mmu_notifier_event event;
 	void *owner;
 };
+static inline void mmu_notifier_synchronize(void) {}
 #endif

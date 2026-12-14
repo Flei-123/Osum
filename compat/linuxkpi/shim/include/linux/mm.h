@@ -81,6 +81,25 @@ static inline void vm_flags_clear(struct vm_area_struct *vma, unsigned long flag
 /* No high memory on x86_64; init_on_free is a boot option the shim does not have (CONFIG_INIT_ON_FREE_DEFAULT_ON=n). */
 #define PageHighMem(page) 0
 static inline bool want_init_on_free(void) { return false; }
+#ifndef untagged_addr
+/* No LAM/TBI on x86_64 targets: user addresses carry no tag bits. */
+#define untagged_addr(addr) (addr)
+#endif
+/* Single NUMA node; kvmem allocates from the linear heap so there is no separate vmalloc area. */
+static inline int pfn_to_nid(unsigned long pfn) { (void)pfn; return 0; }
+static inline int pfn_valid(unsigned long pfn) { return pfn != 0; }
+static inline int page_is_ram(unsigned long pfn) { return pfn != 0 ? 1 : 0; }
+static inline bool is_vmalloc_addr(const void *x) { (void)x; return false; }
+static inline void mark_page_accessed(struct page *page) { (void)page; }
+static inline int set_page_dirty(struct page *page) { (void)page; return 0; }
+/* No user mm_struct / VMA page-fault mapping in the module runtime yet. */
+static inline void mmap_read_lock(struct mm_struct *mm) { (void)mm; }
+static inline void mmap_read_unlock(struct mm_struct *mm) { (void)mm; }
+static inline bool mmget_not_zero(struct mm_struct *mm) { (void)mm; return false; }
+static inline void mmput(struct mm_struct *mm) { (void)mm; }
+static inline struct vm_area_struct *vma_lookup(struct mm_struct *mm, unsigned long addr) { (void)mm; (void)addr; return NULL; }
+static inline void unmap_mapping_range(struct address_space *mapping, loff_t const holebegin, loff_t const holelen, int even_cows) { (void)mapping; (void)holebegin; (void)holelen; (void)even_cows; }
+static inline vm_fault_t vmf_insert_pfn_prot(struct vm_area_struct *vma, unsigned long addr, unsigned long pfn, pgprot_t pgprot) { (void)vma; (void)addr; (void)pfn; (void)pgprot; return VM_FAULT_SIGBUS; }
 struct vm_operations_struct {
 	void (*open)(struct vm_area_struct *area);
 	void (*close)(struct vm_area_struct *area);

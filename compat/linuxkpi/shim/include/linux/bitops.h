@@ -54,10 +54,22 @@ static inline bool __test_and_set_bit(long nr, volatile unsigned long *addr)
 	addr[BIT_WORD(nr)] = old | BIT_MASK(nr);
 	return (old & BIT_MASK(nr)) != 0;
 }
+static inline void bitmap_set(unsigned long *map, unsigned int start, unsigned int nbits)
+{
+	for (; nbits; nbits--, start++)
+		map[BIT_WORD(start)] |= BIT_MASK(start);
+}
 static inline void bitmap_clear(unsigned long *map, unsigned int start, unsigned int nbits)
 {
 	for (; nbits; nbits--, start++)
 		map[BIT_WORD(start)] &= ~BIT_MASK(start);
+}
+static inline void bitmap_or(unsigned long *dst, const unsigned long *src1, const unsigned long *src2, unsigned int nbits)
+{
+	unsigned int i;
+
+	for (i = 0; i < BITS_TO_LONGS(nbits); i++)
+		dst[i] = src1[i] | src2[i];
 }
 static inline void bitmap_zero(unsigned long *dst, unsigned int nbits)
 {

@@ -43,4 +43,7 @@ struct iommu_domain {
 #ifndef IOMMU_PRIV
 #define IOMMU_PRIV (1 << 5)
 #endif
+/* No IOMMU in the shim (Linux !CONFIG_IOMMU_API): no device belongs to a domain. */
+static inline struct iommu_domain *iommu_get_domain_for_dev(struct device *dev) { (void)dev; return NULL; }
+static inline phys_addr_t iommu_iova_to_phys(struct iommu_domain *domain, dma_addr_t iova) { (void)domain; (void)iova; return 0; }
 #endif

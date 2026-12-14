@@ -5,6 +5,9 @@
 #include <linux/list.h>
 #include <linux/atomic.h>
 #include <linux/mm.h>
+#include <linux/mutex.h>
+#include <linux/semaphore.h>
+#include <linux/bitops.h>
 #include <linux/jiffies.h>
 
 struct item {
@@ -99,12 +102,43 @@ static int check_mm(void)
 	fails += nsecs_to_jiffies(NSEC_PER_SEC) != HZ;
 	fails += !fault_flag_allow_retry_first(FAULT_FLAG_ALLOW_RETRY);
 	fails += fault_flag_allow_retry_first(FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_TRIED);
+	fails += untagged_addr(0x1234UL) != 0x1234UL;
+	fails += pfn_valid(0) || !pfn_valid(1) || page_is_ram(0) || !page_is_ram(1);
+	fails += is_vmalloc_addr(&vma);
+	return fails;
+}
+
+static int check_locks_and_bits(void)
+{
+	struct rw_semaphore rw;
+	struct semaphore sem;
+	unsigned long a[2] = { 0, 0 }, b[2] = { 0, 0 }, dst[2] = { 0, 0 };
+	int fails = 0;
+
+	init_rwsem(&rw);
+	fails += down_read_trylock(&rw) != 1 || rw.count != 1;
+	up_read(&rw);
+	down_write(&rw);
+	fails += down_read_trylock(&rw) != 0 || rw.count != -1;
+	up_write(&rw);
+	sema_init(&sem, 1);
+	fails += down_trylock(&sem) != 0 || sem.count != 0;
+	fails += down_trylock(&sem) != 1;
+	up(&sem);
+	fails += sem.count != 1;
+	down(&sem);
+	fails += sem.count != 0;
+	bitmap_set(a, 62, 4);
+	fails += a[0] != (3UL << 62) || a[1] != 3UL;
+	bitmap_set(b, 1, 2);
+	bitmap_or(dst, a, b, 128);
+	fails += dst[0] != ((3UL << 62) | 6UL) || dst[1] != 3UL;
 	return fails;
 }
 
 void _start(void)
 {
-	int fails = check_lists() + check_atomics() + check_mm();
+	int fails = check_lists() + check_atomics() + check_mm() + check_locks_and_bits();
 	static const char ok_line[] = "inlines: ok\n";
 	static const char bad_line[] = "inlines: FAIL\n";
 

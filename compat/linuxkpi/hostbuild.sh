@@ -91,4 +91,7 @@ inline_mutant splice-wrong-end linux/list.h 's/\thead->next = list->next;/\thead
 inline_mutant rotate-wrong-side linux/list.h 's/{ list_move_tail(head, list); }/{ list_move(head, list); }/'
 inline_mutant atomic64-sub-adds linux/atomic.h 's/__atomic_sub_fetch(&(v)->counter, (i)/__atomic_add_fetch(\&(v)->counter, (i)/'
 inline_mutant cow-ignores-shared linux/mm.h 's/(flags \& (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE/(flags \& VM_MAYWRITE) == VM_MAYWRITE/'
+inline_mutant bitmap-set-clears linux/bitops.h 's/map\[BIT_WORD(start)\] |= BIT_MASK(start);/map[BIT_WORD(start)] \&= ~BIT_MASK(start);/'
+inline_mutant rwsem-trylock-ignores-writer linux/mutex.h 's/if (sem->count < 0)/if (0)/'
+inline_mutant sema-trylock-inverted linux/semaphore.h 's/if (sem->count == 0)/if (sem->count != 0)/'
 fin
