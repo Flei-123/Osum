@@ -16,6 +16,17 @@ cached="${LINUXKPI_CACHE:-/root/lkpi-src/dl612}/linux-6.12.101.tar.xz"
 field() { python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); v=d[sys.argv[2]]; print(len(v) if isinstance(v,list) else v)' "$1" "$2"; }
 limit() { sed -n "s/^$2=//p" "compat/linuxkpi/units/$1.ratchet"; }
 
+# Renoir bring-up work list (Lenovo 21DL): undefined symbols per cumulative stage probe/smu/dcn21 may only fall.
+renoir_stages() {
+    local args=(--stages tools/lkpidrm/renoir-stages.tsv --ratchet compat/linuxkpi/units/amdgpu.ratchet)
+    python3 -I tools/lkpidrm/undefgroups.py "$1" "${args[@]}" > "$D/stages.txt" 2>&1 \
+        && ok "amdgpu renoir stages: $(tr '\n' ' ' < "$D/stages.txt")" || { bad "amdgpu renoir stage ratchet"; cat "$D/stages.txt"; }
+    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); d["undefined_by"]["lkpidrm_counter_proof"]=[sys.argv[3]]; json.dump(d,open(sys.argv[2],"w"))' \
+        "$1" "$D/stages-mutant.json" drivers/gpu/drm/amd/amdgpu/amdgpu_device.c
+    python3 -I tools/lkpidrm/undefgroups.py "$D/stages-mutant.json" "${args[@]}" > /dev/null 2>&1 \
+        && bad "counter-proof: a new undefined symbol in amdgpu_device.c passes the renoir probe stage" \
+        || ok "counter-proof: a new undefined symbol in amdgpu_device.c trips the renoir probe stage"
+}
 tree=$(bash compat/linuxkpi/fetch.sh drmtree "$D/f" 2>"$D/f.err")
 [ -n "$tree" ] && [ -f "$tree/drivers/gpu/drm/drm_mm.c" ] && ok "fetch: drmtree from the pinned tarball, tree sha256 verified" || { bad "fetch drmtree"; cat "$D/f.err"; }
 sed 's/7fcc95f576bcd1ab25a968c4ecbc8fe7c8439283869985faea562d616821fc40/0000000000000000000000000000000000000000000000000000000000000000/' compat/linuxkpi/sources.tsv > "$D/bad.tsv"
@@ -42,6 +53,7 @@ for ladder in "${LADDERS[@]}"; do
     [ "$u" -ge "$(limit $ladder units_ok_min)" ] && ok "$ladder ratchet: units compiling $u >= $(limit $ladder units_ok_min)" || bad "$ladder ratchet: units compiling $u < $(limit $ladder units_ok_min)"
     [ "$h" -le "$(limit $ladder headers_missing_max)" ] && ok "$ladder ratchet: headers missing $h <= $(limit $ladder headers_missing_max)" || bad "$ladder ratchet: headers missing $h > $(limit $ladder headers_missing_max)"
     [ "$n" -le "$(limit $ladder undefined_max)" ] && ok "$ladder ratchet: undefined symbols of compiling units $n <= $(limit $ladder undefined_max)" || bad "$ladder ratchet: undefined symbols $n > $(limit $ladder undefined_max)"
+    [ "$ladder" = amdgpu ] && renoir_stages "$D/$ladder.json"
 done
 
 # A shim without a basic header must make the first ladder worse, otherwise the ratchet is blind.

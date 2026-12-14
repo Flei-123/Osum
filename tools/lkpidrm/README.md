@@ -37,6 +37,12 @@ Numbers per ladder (`compat/linuxkpi/units/<name>.ratchet` holds the floor/ceili
 symbols), it is the work list for shim functions rather than a quality number. The amdgpu include directories are the union of
 what its Kbuild files add (`LKPI_AMDGPU_INCLUDE_DIRS`, `compat/linuxkpi/flags.sh`).
 
+Renoir bring-up stages (Lenovo 21DL, `renoir-stages.tsv`): `undefgroups.py <amdgpu.json> --stages renoir-stages.tsv`
+groups the undefined symbols by kernel subsystem for the cumulative stages `probe` (PCI probe, discovery, VBIOS, GMC,
+IH, PSP), `smu` (swsmu SMU12) and `dcn21` (display core for DCN 2.1): the shim work list in bring-up order. Without
+`--stages` it groups the whole ladder. The gate checks the stage totals against `renoir_<stage>_undefined_max` in
+`amdgpu.ratchet` (only falls; a new symbol in `amdgpu_device.c` must trip it, counter-proof).
+
 Header search order: real DRM headers first (the shim's own `drm/` headers are bochs-only), then the shim, then
 user-ABI headers from the tree. Nothing in the tree is patched; a header the shim lacks is a measured gap, never a silent fallback.
 
