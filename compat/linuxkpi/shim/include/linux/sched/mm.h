@@ -6,4 +6,9 @@
 #include <linux/gfp.h>
 /* No lockdep reclaim tracking in the shim: the might-sleep annotation has nothing to check. */
 static inline void might_alloc(gfp_t gfp_mask) { (void)gfp_mask; }
+static inline void fs_reclaim_acquire(gfp_t gfp_mask) { (void)gfp_mask; }
+static inline void fs_reclaim_release(gfp_t gfp_mask) { (void)gfp_mask; }
+/* The shim heap never reclaims, so there is no PF_MEMALLOC state to save; 0 is the "flag was clear" token Linux returns. */
+static inline unsigned int memalloc_noreclaim_save(void) { return 0; }
+static inline void memalloc_noreclaim_restore(unsigned int flags) { (void)flags; }
 #endif

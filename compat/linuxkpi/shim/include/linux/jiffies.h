@@ -23,6 +23,7 @@ extern u64 jiffies_64;
 unsigned long round_jiffies(unsigned long j);
 unsigned long round_jiffies_relative(unsigned long j);
 static inline unsigned long msecs_to_jiffies(unsigned int m) { return ((unsigned long)m * HZ + MSEC_PER_SEC - 1) / MSEC_PER_SEC; }
+static inline unsigned long nsecs_to_jiffies(u64 n) { return (unsigned long)(n / (NSEC_PER_SEC / HZ)); }
 static inline unsigned long usecs_to_jiffies(unsigned int u) { return ((unsigned long)u * HZ + USEC_PER_SEC - 1) / USEC_PER_SEC; }
 static inline unsigned int jiffies_to_msecs(unsigned long j) { return j * (MSEC_PER_SEC / HZ); }
 static inline unsigned int jiffies_to_usecs(unsigned long j) { return j * (USEC_PER_SEC / HZ); }

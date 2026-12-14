@@ -3,6 +3,7 @@
 #define LKPI_LINUX_PAGEMAP_H
 #include <linux/mm.h>
 #include <linux/fs.h>
+#include <linux/highmem.h>
 gfp_t mapping_gfp_mask(struct address_space *mapping);
 void mapping_set_gfp_mask(struct address_space *mapping, gfp_t mask);
 void mapping_set_unevictable(struct address_space *mapping);

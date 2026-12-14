@@ -73,6 +73,12 @@ struct vm_area_struct {
 	const struct vm_operations_struct *vm_ops;
 };
 struct vm_fault { struct vm_area_struct *vma; unsigned int flags; unsigned long pgoff; unsigned long address; struct page *page; };
+static inline unsigned long vma_pages(const struct vm_area_struct *vma) { return (vma->vm_end - vma->vm_start) >> PAGE_SHIFT; }
+static inline void vm_flags_set(struct vm_area_struct *vma, unsigned long flags) { vma->vm_flags |= flags; }
+static inline void vm_flags_clear(struct vm_area_struct *vma, unsigned long flags) { vma->vm_flags &= ~flags; }
+/* No high memory on x86_64; init_on_free is a boot option the shim does not have (CONFIG_INIT_ON_FREE_DEFAULT_ON=n). */
+#define PageHighMem(page) 0
+static inline bool want_init_on_free(void) { return false; }
 struct vm_operations_struct {
 	void (*open)(struct vm_area_struct *area);
 	void (*close)(struct vm_area_struct *area);
@@ -97,6 +103,7 @@ pgprot_t vm_get_page_prot(unsigned long vm_flags);
 #ifndef VM_MAYWRITE
 #define VM_MAYWRITE 0x00000020UL
 #endif
+static inline bool is_cow_mapping(unsigned long flags) { return (flags & (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE; }
 #ifndef VM_MAYEXEC
 #define VM_MAYEXEC 0x00000040UL
 #endif

@@ -75,4 +75,20 @@ shim_mutant ioremap-attr-dropped resource.c 's/return ioremap_attr(phys, size, O
 shim_mutant ioremap-cache-ignores-attr resource.c 's/if (m->attr == attr \&\& phys/if (phys/' ok "harness: memtype ok wc=1 wcmap=1"
 shim_mutant pgprot-wc-uncached memtype.c 's/with_cache_bits(prot, LKPI_PGPROT_WC)/with_cache_bits(prot, LKPI_PGPROT_UC)/' ok "protwc=111"
 shim_mutant heap-release-leak heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0"
+# Header inlines (list splice/rotate, atomic64, vma/mm helpers): the check passes on the real headers, every mutant must fail it.
+inline_check() { # include-dir out -> exit code of the check binary
+    "$CC" -O1 -ffreestanding -fno-builtin -nostdlib -static -no-pie -fno-pic -fno-stack-protector -Wall -Wextra -Werror \
+        -Wno-unused-parameter "-I$1" compat/linuxkpi/hosttest/inlines.c -o "$2" > "$D/ic.txt" 2>&1 || return 2
+    timeout 10 "$2" > /dev/null
+}
+inline_check "$INC" "$D/inl" && ok "header inlines: list_splice/list_rotate_to_front, atomic64, vma/min_not_zero/nsecs_to_jiffies" || bad "header inlines check"
+inline_mutant() { # name header sed-expression
+    local m="$D/im-$1"; rm -rf "$m"; cp -r "$INC" "$m"; sed -i "$3" "$m/$2"
+    if cmp -s "$m/$2" "$INC/$2"; then bad "inline mutant $1 did not apply"; return; fi
+    inline_check "$m" "$m/t"; [ $? -eq 1 ] && ok "inline mutant $1 caught" || bad "inline mutant $1 not caught"
+}
+inline_mutant splice-wrong-end linux/list.h 's/\thead->next = list->next;/\thead->next = list->prev;/'
+inline_mutant rotate-wrong-side linux/list.h 's/{ list_move_tail(head, list); }/{ list_move(head, list); }/'
+inline_mutant atomic64-sub-adds linux/atomic.h 's/__atomic_sub_fetch(&(v)->counter, (i)/__atomic_add_fetch(\&(v)->counter, (i)/'
+inline_mutant cow-ignores-shared linux/mm.h 's/(flags \& (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE/(flags \& VM_MAYWRITE) == VM_MAYWRITE/'
 fin

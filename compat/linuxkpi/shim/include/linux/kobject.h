@@ -29,6 +29,7 @@ struct kset {
 	struct kobject kobj;
 	const struct kset_uevent_ops *uevent_ops;
 };
+static inline struct kset *to_kset(struct kobject *kobj) { return kobj ? container_of(kobj, struct kset, kobj) : NULL; }
 enum kobject_action { KOBJ_ADD, KOBJ_REMOVE, KOBJ_CHANGE };
 int kobject_uevent_env(struct kobject *kobj, enum kobject_action action, char *envp[]);
 int kobject_uevent(struct kobject *kobj, enum kobject_action action);

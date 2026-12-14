@@ -5,6 +5,7 @@ Static host binaries (`ld -static -nostdlib`, raw syscalls) that run the linuxkp
 | File | Tests | Built by | Gate |
 |---|---|---|---|
 | `harness.c` | bochs DRM shim against a fake kernel ABI and fake Bochs device | `compat/linuxkpi/hostbuild.sh` | `linuxkpi` |
+| `inlines.c` | shim header inlines (list splice/rotate, atomic64, vma flags, min_not_zero, nsecs_to_jiffies) with 4 header mutants | `inline_check` in `compat/linuxkpi/hostbuild.sh` | `linuxkpi` |
 | `heap_harness.c`, `wifi_heap_stub.c` | page-run heap, size-class stub heap used by the wifi harnesses | `build_heap` in `wifibuild.sh` | `lkpi80211` |
 | `wifi_harness.c` | mac80211 object layer, op dispatch, upcalls, skb pool against a fake driver | `build_wifi` | `lkpi80211` |
 | `wifi_rt_harness.c` | shim runtime: dma, pages, work, timers, napi, time, firmware | `build_wifi_rt` | `lkpi80211` |

@@ -8,6 +8,8 @@ unsigned long copy_from_user(void *to, const void __user *from, unsigned long n)
 unsigned long copy_to_user(void __user *to, const void *from, unsigned long n);
 int lkpi_access_ok(const void __user *addr, unsigned long size);
 #define access_ok(addr, size) lkpi_access_ok((const void __user *)(addr), (size))
+/* No LAM/TBI on the x86_64 targets: user pointers carry no tag bits. */
+#define untagged_addr(addr) (addr)
 #define __copy_from_user(to, from, n) copy_from_user(to, from, n)
 #define __copy_to_user(to, from, n) copy_to_user(to, from, n)
 #define get_user(x, ptr) ({ __typeof__(*(ptr)) __gu; int __err = copy_from_user(&__gu, (ptr), sizeof(__gu)) ? -EFAULT : 0; if (!__err) (x) = __gu; __err; })
