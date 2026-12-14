@@ -23,6 +23,41 @@ void dma_free_coherent(struct device *dev, size_t size, void *cpu_addr, dma_addr
 	kfree(cpu_addr);
 }
 
+/* x86 DMA is cache-coherent and the heap is write-back mapped: DMA_ATTR_WRITE_COMBINE only changes the CPU's view in Linux,
+ * so ignoring it is correct, just not as fast for large streaming writes. */
+void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *handle, gfp_t gfp, unsigned long attrs)
+{
+	(void)attrs;
+	return dma_alloc_coherent(dev, size, handle, gfp);
+}
+
+void dma_free_attrs(struct device *dev, size_t size, void *cpu_addr, dma_addr_t handle, unsigned long attrs)
+{
+	(void)attrs;
+	dma_free_coherent(dev, size, cpu_addr, handle);
+}
+
+/* No IOMMU in front of the devices: a peer's MMIO resource is reached at its physical address. */
+dma_addr_t dma_map_resource(struct device *dev, phys_addr_t phys_addr, size_t size, enum dma_data_direction dir,
+			    unsigned long attrs)
+{
+	(void)dev;
+	(void)size;
+	(void)dir;
+	(void)attrs;
+	return (dma_addr_t)phys_addr;
+}
+
+void dma_unmap_resource(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir,
+			unsigned long attrs)
+{
+	(void)dev;
+	(void)addr;
+	(void)size;
+	(void)dir;
+	(void)attrs;
+}
+
 dma_addr_t dma_map_single(struct device *dev, void *ptr, size_t size, enum dma_data_direction dir)
 {
 	(void)dev;
@@ -74,6 +109,21 @@ int dma_set_mask(struct device *dev, u64 mask)
 {
 	(void)dev;
 	return mask ? 0 : -EIO;
+}
+
+/* Every device here reaches all of RAM (no IOMMU, no bounce buffers), so nothing is addressing-limited and segment sizes
+ * are not enforced. */
+bool dma_addressing_limited(struct device *dev)
+{
+	(void)dev;
+	return false;
+}
+
+int dma_set_max_seg_size(struct device *dev, unsigned int size)
+{
+	(void)dev;
+	(void)size;
+	return 0;
 }
 
 int dma_set_coherent_mask(struct device *dev, u64 mask)

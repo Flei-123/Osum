@@ -91,6 +91,35 @@ void kfree(const void *ptr)
 	free_list[b->class] = b;
 }
 
+void *krealloc(void *ptr, size_t size, gfp_t flags)
+{
+	struct block *b;
+	u64 room;
+	u8 *fresh;
+
+	if (!ptr)
+		return kmalloc(size, flags);
+	b = (struct block *)ptr - 1;
+	room = ((u64)1 << b->class) - sizeof(*b);
+	if (size <= room)
+		return ptr;
+	fresh = kmalloc(size, flags);
+	if (!fresh)
+		return NULL;
+	memcpy(fresh, ptr, room);
+	kfree(ptr);
+	return fresh;
+}
+
+size_t strlen(const char *text)
+{
+	size_t n = 0;
+
+	while (text[n])
+		n++;
+	return n;
+}
+
 void *memcpy(void *dst, const void *src, size_t count)
 {
 	u8 *to = dst;

@@ -6,6 +6,8 @@
  * sleeps on a wait queue (waits poll) and never receives signals. */
 static struct task_struct module_task = { .comm = "lkpi", .pid = 1, .tgid = 1, .flags = PF_KTHREAD };
 struct task_struct *current = &module_task;
+/* Modules load into a booted kernel: drivers that skip work during early boot or shutdown must see a running system. */
+enum system_states system_state = SYSTEM_RUNNING;
 
 char *__get_task_comm(char *to, size_t len, struct task_struct *tsk)
 {

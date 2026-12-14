@@ -15,6 +15,8 @@
 #define SYS_EXIT 60
 #define TEST_DELAY 5
 #define TEST_BYTES 256
+/* A BAR address above 4 GiB, as on the Renoir APU: the mapping must keep all 64 bits. */
+#define TEST_MMIO_PHYS 0xfc00000000ULL
 #define ALIGNED_ROUNDS 24
 #define TEST_FRAME_BYTES 4096
 #define TEST_FW_BYTES 64
@@ -202,6 +204,21 @@ static void aligned_stress(void)
 		kfree(small[i]);
 	}
 	check(lkpi_heap_used() == before, "aligned blocks coalesce back to the original heap use");
+}
+
+static void dma_attr_paths(void)
+{
+	size_t before = lkpi_heap_used();
+	dma_addr_t handle = 0;
+	u8 *buf = dma_alloc_attrs(NULL, PAGE_SIZE, &handle, GFP_KERNEL, DMA_ATTR_WRITE_COMBINE);
+
+	check(buf && handle == (dma_addr_t)(unsigned long)buf && buf[PAGE_SIZE - 1] == 0,
+	      "write-combine attribute allocation is a zeroed coherent buffer");
+	dma_free_attrs(NULL, PAGE_SIZE, buf, handle, DMA_ATTR_WRITE_COMBINE);
+	check(lkpi_heap_used() == before, "attribute allocation is freed");
+	check(!dma_addressing_limited(NULL) && dma_set_max_seg_size(NULL, PAGE_SIZE) == 0, "no addressing limit, any segment size");
+	check(dma_map_resource(NULL, TEST_MMIO_PHYS, PAGE_SIZE, DMA_BIDIRECTIONAL, 0) == TEST_MMIO_PHYS,
+	      "peer resource maps to its physical address");
 }
 
 static void dma_paths(void)
@@ -575,12 +592,14 @@ static void task_and_wait_paths(void)
 	check(ktime_get_mono_fast_ns() >= before, "the fast monotonic clock follows the monotonic clock");
 	get_task_comm(comm, current);
 	check(comm[0] == 'l' && comm[TASK_COMM_LEN - 1] == 0, "the module task has a terminated name");
+	check(system_state == SYSTEM_RUNNING, "modules see a running system");
 	check(!signal_pending(current) && get_task_struct(current) == current, "the module task never sees a signal");
 }
 
 int main_entry(void)
 {
 	dma_paths();
+	dma_attr_paths();
 	stolen_page_paths();
 	work_paths();
 	timer_paths();

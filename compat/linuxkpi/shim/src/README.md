@@ -6,7 +6,11 @@ shim; `heap*.c`, `string.c`, `printk.c`, `pci.c`, `resource.c`, `bitops.c` are s
 `dma_mem.c` (DMA mapping, pages), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
 IRQ vector, D-states and saved config space, PCIe link caps), `time.c` (jiffies, sleeps and delays; they run timers and,
 outside a hold, work items), `sg.c` (scatterlists, `dma_map_sgtable`), `task.c` (the one module task behind `current`) and `sched.c` (work items, delayed work, timers, completions, `lkpi_work_hold`/`release`, the
-softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps). They include only `lkpi_common.h` and shim
+softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps), `slab.c` / `kvmem.c` (object caches, DMA pools,
+page orders, kv*/vmalloc/kmemdup on the heap), `device.c` (device names, drvdata, refcount, devres, `dev_printk`),
+`firmware.c` (registered and kernel-served firmware, `request_firmware*`) and `sysfs.c` (kobjects; sysfs, debugfs and
+seq_file are documented no-ops: there is no VFS for them, creation succeeds or returns `-ENODEV` like a kernel built
+without `CONFIG_DEBUG_FS`). They include only `lkpi_common.h` and shim
 headers, never `wifi.h`.
 
 | File | Job |

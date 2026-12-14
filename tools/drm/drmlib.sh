@@ -37,6 +37,10 @@ build() {
         "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -O1 -c "$rt_src/$rt.c" -o "$D/rt-$rt.o" > "$D/cc.txt" 2>&1 || { echo "runtime $rt: $(grep -m1 error "$D/cc.txt")"; return 1; }
         objs+=("$D/rt-$rt.o")
     done
+    for rt in $LKPI_DRM_RT_SHARED; do
+        "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" "${LKPI_DRM_RT_FLAGS[@]}" "${LKPI_TREE_FLAGS[@]}" -O1 -c "compat/linuxkpi/shim/src/$rt.c" -o "$D/rt-$rt.o" > "$D/cc.txt" 2>&1 || { echo "runtime $rt: $(grep -m1 error "$D/cc.txt")"; return 1; }
+        objs+=("$D/rt-$rt.o")
+    done
     local t tests=()
     for t in compat/linuxkpi/drmlib/hosttest/*.c; do
         "$LKPI_CC" "${LKPI_PRE_FLAGS[@]}" "${LKPI_CFLAGS[@]}" -D__KERNEL__ -include osum/kconfig_drm.h "${LKPI_TREE_FLAGS[@]}" \

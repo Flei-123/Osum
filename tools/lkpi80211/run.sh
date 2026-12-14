@@ -124,11 +124,15 @@ rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (l
 rtmutant timeoutzero src/sched.c "	while (left > 0)
 		left = lkpi_wait_slice(NULL, left);" "	(void)left;"
 rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
+rtmutant attrleak src/dma_mem.c "	(void)attrs;
+	dma_free_coherent(dev, size, cpu_addr, handle);" "	(void)attrs;"
+rtmutant resourcecut src/dma_mem.c "return (dma_addr_t)phys_addr;" "return (dma_addr_t)(u32)phys_addr;"
+rtmutant bootstate src/task.c "enum system_states system_state = SYSTEM_RUNNING;" "enum system_states system_state = SYSTEM_BOOTING;"
 rtmutant pageref src/dma_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
 rtmutant sgskip src/sg.c "if ((size_t)skip >= room) {" "if (0) {"
-rtmutant fwleak src/wifi_dev.c "k_frames_free(base, frames);
+rtmutant fwleak src/firmware.c "k_frames_free(base, frames);
 		return -ENOENT;" "return -ENOENT;"
-rtmutant devresall src/wifi_dev.c "if (dev && res->dev != dev) {" "if (0) {"
+rtmutant devresall src/device.c "if (dev && res->dev != dev) {" "if (0) {"
 python3 -I tools/lkpi80211/synccheck.py "$SHIM/include/osum/macplan_ops.h" lib/wlan/macplan.fi > "$T/sync.out" 2>&1 && ok "macplan op numbers in the shim header equal lib/wlan/macplan.fi" || { bad "op numbers differ"; head -5 "$T/sync.out"; }
 wmutant() {
     local name=$1 file=$2 from=$3 to=$4 m="$T/wm-$1"

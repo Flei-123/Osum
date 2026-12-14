@@ -1,23 +1,25 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Shared base runtime both module sets link: polled IRQ slots, DMA mapping + pages, PCI function access (config space,
-# capabilities, BAR iomap, IRQ vectors, power state, link capabilities), jiffies clock, timers, work items, scatterlists.
-LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_power pci_link time sched task sg"
+# capabilities, BAR iomap, IRQ vectors, power state, link capabilities), jiffies clock, timers, work items, scatterlists,
+# object caches and kv*/vmalloc on the heap, the device model (names, drvdata, devres), firmware loading and the no-op
+# sysfs/debugfs/seq_file surface.
+LKPI_COMMON_SOURCES="irq dma_mem pci_dev pci_power pci_link time sched task sg slab kvmem device sysfs firmware"
 LKPI_SHIM_SOURCES="heap heap_pages string printk resource pci drm_core drm_kms drm_vram drm_fbdev drm_backend shim_main"
 LKPI_WIFI_SOURCES="wifi_skb dma_mem wifi_txq wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps"
-LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_slab wifi_rand wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
-# The DRM shim plus the shared base runtime; the rest of the generic runtime (slab, device model) still lives in the
-# Wi-Fi sources, which need the mac80211 headers, so those symbols stay undefined for the DRM ladders.
+LKPI_WIFI_MODULE_SOURCES="heap heap_pages string printk bitops pci wifi_skb wifi_rand wifi_dev wifi_cfg wifi_mac wifi_lib $LKPI_COMMON_SOURCES wifi_net wifi_txq wifi_frames wifi_chanctx wifi_hw wifi_dispatch wifi_restart wifi_upcall wifi_diag wifi_apcaps wifi_glue shim_main"
+# The DRM shim plus the shared base runtime.
 LKPI_DRM_CLOSURE_SOURCES="$LKPI_SHIM_SOURCES bitops $LKPI_COMMON_SOURCES"
-LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem wifi_slab time wifi_rand sched task wifi_net sg wifi_dev irq wifi_diag"
+LKPI_WIFI_RT_SOURCES="bitops wifi_skb dma_mem slab kvmem time wifi_rand sched task wifi_net sg wifi_dev device sysfs firmware irq wifi_diag"
 LKPI_HEAP_TEST_SOURCES="heap heap_pages string"
 LKPI_WIFI_DRIVER_SOURCES="wifi_fake wifi_drvmain"
 # Shim units of the rtw89 package that include the driver's own headers (state dump, pre-scan channel, debug sink);
 # built like driver units against the pinned tree.
 LKPI_RTW89_SHIM_UNITS="rtw_diag rtw_scan rtw_debug"
 # DRM runtime (shim/drmrt): generic kernel functions of the DRM libraries and drivers. Built like driver units because they include
-# real DRM-family headers (ww_mutex.h), but with warnings on: it is our code. It defines symbols the Wi-Fi runtime defines too
-# (kvmalloc, kmemdup), so the two sets are never linked together.
-LKPI_DRM_RT_UNITS="ww_mutex kvmem rcu bitmap irq_work"
+# real DRM-family headers (ww_mutex.h), but with warnings on: it is our code. kv*/kmemdup come from the shared runtime
+# (src/kvmem.c, LKPI_DRM_RT_SHARED), which the drmlib host tests compile next to these units.
+LKPI_DRM_RT_UNITS="ww_mutex rcu bitmap irq_work"
+LKPI_DRM_RT_SHARED="kvmem"
 LKPI_DRM_RT_FLAGS=(-D__KERNEL__ -DKBUILD_MODNAME=\"drmrt\" -include osum/kconfig_drm.h)
 LKPI_CC="${CC:-gcc-12}"
 command -v "$LKPI_CC" >/dev/null 2>&1 || LKPI_CC=gcc

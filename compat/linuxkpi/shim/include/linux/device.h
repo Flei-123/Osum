@@ -144,6 +144,14 @@ char *devm_kasprintf(struct device *dev, gfp_t gfp, const char *fmt, ...) __prin
 void *dev_get_drvdata(const struct device *dev);
 void dev_set_drvdata(struct device *dev, void *data);
 void dev_printk(const char *level, const struct device *dev, const char *fmt, ...) __printf(3, 4);
+const char *dev_driver_string(const struct device *dev);
+/* Integrated parts only: nothing here sits behind a removable link (Thunderbolt), and there is one memory node. */
+static inline bool dev_is_removable(struct device *dev) { (void)dev; return false; }
+static inline int dev_to_node(struct device *dev) { (void)dev; return -1; }
+#define dev_WARN(dev, format, ...) WARN(1, "%s %s: " format, dev_driver_string(dev), dev_name(dev), ##__VA_ARGS__)
+int device_create_file(struct device *dev, const struct device_attribute *attr);
+void device_remove_file(struct device *dev, const struct device_attribute *attr);
+int devm_device_add_group(struct device *dev, const struct attribute_group *grp);
 #define dev_err(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_crit(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)
 #define dev_warn(dev, fmt, ...) _printk("lkpi: " fmt, ##__VA_ARGS__)

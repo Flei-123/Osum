@@ -34,7 +34,7 @@ with an older rival ticket (exactly one extra round, contended object locked fir
 in the slab); 2 mutants. `fencesettest.c` runs `dma-fence-array.c` (all/any) and `dma-fence-chain.c` (a node is signaled only with
 all earlier ones); 2 mutants. `slabstub.c` is the recycling `kmem_cache` the tests share (the arena never gives memory back).
 
-The runtime these units link against is `shim/drmrt` (ww_mutex, rcu, kvmem, bitmap, irq_work), compiled with the units; the test
+The runtime these units link against is `shim/drmrt` (ww_mutex, rcu, bitmap, irq_work) plus `shim/src/kvmem.c` of the shared runtime, compiled with the units; the test
 adds only what a host binary has to fake: the scheduler stand-in (`fencetest.c`), the slab, `drm_gem_object_free` (the DRM core's), the
 two radix-tree.c pieces xarray.c leans on (`radix_tree_node_cachep`, `radix_tree_node_rcu_free`).
 

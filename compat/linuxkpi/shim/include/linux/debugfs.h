@@ -2,6 +2,7 @@
 #ifndef LKPI_LINUX_DEBUGFS_H
 #define LKPI_LINUX_DEBUGFS_H
 #include <linux/kernel.h>
+#include <linux/atomic.h>
 struct inode;
 struct dentry {
 	struct inode *d_inode;
@@ -19,5 +20,13 @@ struct debugfs_blob_wrapper {
 	void *data;
 	unsigned long size;
 };
+/* No debugfs tree: creation returns ERR_PTR(-ENODEV) like Linux built without CONFIG_DEBUG_FS (sysfs.c). */
+struct dentry *debugfs_create_dir(const char *name, struct dentry *parent);
+struct dentry *debugfs_create_file(const char *name, umode_t mode, struct dentry *parent, void *data,
+				   const struct file_operations *fops);
+void debugfs_create_file_size(const char *name, umode_t mode, struct dentry *parent, void *data,
+			      const struct file_operations *fops, loff_t file_size);
+void debugfs_create_atomic_t(const char *name, umode_t mode, struct dentry *parent, atomic_t *value);
+void debugfs_remove(struct dentry *dentry);
 #define DEFINE_SIMPLE_ATTRIBUTE(__fops, __get, __set, __fmt) DEFINE_DEBUGFS_ATTRIBUTE(__fops, __get, __set, __fmt)
 #endif

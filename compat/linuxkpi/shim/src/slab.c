@@ -1,4 +1,9 @@
-#include "wifi.h"
+// SPDX-License-Identifier: GPL-2.0-only
+// Object caches, DMA pools and page-order allocations of the shared runtime, all on the shim heap: a cache is its object
+// size and constructor, a pool hands out coherent DMA blocks.
+#include "lkpi_common.h"
+#include <linux/slab.h>
+#include <linux/mm.h>
 #include <linux/dmapool.h>
 #include <linux/dma-mapping.h>
 #include <linux/vmalloc.h>
@@ -101,50 +106,6 @@ void kmem_cache_free(struct kmem_cache *cache, void *object)
 {
 	(void)cache;
 	kfree(object);
-}
-
-void *kmemdup(const void *src, size_t len, gfp_t flags)
-{
-	void *copy = kmalloc(len, flags);
-
-	if (copy)
-		memcpy(copy, src, len);
-	return copy;
-}
-
-void *kvmemdup(const void *src, size_t len, gfp_t flags)
-{
-	return kmemdup(src, len, flags);
-}
-
-void *kvmalloc(size_t size, gfp_t flags)
-{
-	return kmalloc(size, flags);
-}
-
-void *kvzalloc(size_t size, gfp_t flags)
-{
-	return kzalloc(size, flags);
-}
-
-void kvfree(const void *ptr)
-{
-	kfree(ptr);
-}
-
-void *vmalloc(unsigned long size)
-{
-	return kmalloc(size, GFP_KERNEL);
-}
-
-void *vzalloc(unsigned long size)
-{
-	return kzalloc(size, GFP_KERNEL);
-}
-
-void vfree(const void *addr)
-{
-	kfree(addr);
 }
 
 unsigned long __get_free_pages(gfp_t gfp, unsigned int order)

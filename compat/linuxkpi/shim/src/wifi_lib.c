@@ -77,18 +77,6 @@ void *memchr_inv(const void *start, int c, size_t bytes)
 	return NULL;
 }
 
-void seq_printf(struct seq_file *m, const char *fmt, ...)
-{
-	(void)m;
-	(void)fmt;
-}
-
-void seq_puts(struct seq_file *m, const char *s)
-{
-	(void)m;
-	(void)s;
-}
-
 lkpi_u128 __udivti3(lkpi_u128 numerator, lkpi_u128 denominator)
 {
 	lkpi_u128 quotient = 0;
