@@ -10,7 +10,7 @@ export {
     Auto, auto_new, auto_attempt, auto_due, auto_state, auto_rc, auto_tries, auto_wait_until,
     auto_driver_wait, auto_kick, auto_pmk_chunk_set, auto_pmk_steps, auto_rx_seen, auto_link_check, auto_link_lost, auto_losses, auto_reconnects, auto_lease, auto_conf, auto_name, auto_up,
     AS_WAIT_DRIVER, AS_NO_CONF, AS_BAD_CONF, AS_JOINING, AS_DHCP, AS_UP, AS_RETRY, AS_PMK, PMK_CHUNK_DEFAULT,
-    LC_OK, LC_PROBE, LC_LOST, LINK_QUIET, LINK_PROBE_WAIT, E_LINK_LOST,
+    LC_OK, LC_PROBE, LC_LOST, LINK_QUIET, LINK_PROBE_WAIT, LINK_PROBE_TRIES, E_LINK_LOST,
     BACKOFF_MIN, BACKOFF_MAX
 }
 
@@ -27,6 +27,10 @@ const PMK_CHUNK_DEFAULT: u64 = 128
 
 const LINK_QUIET: u64 = 8
 const LINK_PROBE_WAIT: u64 = 3
+// One unanswered ARP probe is not a lost link: phone hotspots and busy APs drop single frames, and a
+// false loss costs a full rescan + 4-way handshake (~20-30 s offline). Like mac80211's probe retries,
+// the link is only lost after this many probes in a row went unanswered.
+const LINK_PROBE_TRIES: u64 = 3
 const LC_OK: u64 = 0
 const LC_PROBE: u64 = 1
 const LC_LOST: u64 = 2
@@ -46,6 +50,7 @@ struct Auto {
     rx_at: u64,
     probe_at: u64,
     probing: bool,
+    probes: u64,
     losses: u64,
     reconnects: u64,
     lease: dhcp_link.Lease,
@@ -56,7 +61,7 @@ fn auto_new() -> Auto {
     var a: Auto = Auto {
         state: AS_WAIT_DRIVER, last_rc: 0, tries: 0, wait_until: 0, step: 0,
         pmk_chunk: PMK_CHUNK_DEFAULT, pmk_steps: 0,
-        rx_at: 0, probe_at: 0, probing: false, losses: 0, reconnects: 0,
+        rx_at: 0, probe_at: 0, probing: false, probes: 0, losses: 0, reconnects: 0,
         lease: dhcp_link.lease_new(), conf: wlanconf.conf_new()
     }
     return a
@@ -87,15 +92,22 @@ fn auto_rx_seen(a: *mut Auto, now: u64) {
 fn auto_link_check(a: *mut Auto, now: u64) -> u64 {
     if (*a).state != AS_UP { return LC_OK }
     if (*a).probing {
-        if now >= (*a).probe_at + LINK_PROBE_WAIT { return LC_LOST }
-        return LC_OK
+        if now < (*a).probe_at + LINK_PROBE_WAIT { return LC_OK }
+        if (*a).probes >= LINK_PROBE_TRIES { return LC_LOST }
+        return probe_next(a, now)
     }
     if now >= (*a).rx_at + LINK_QUIET {
         (*a).probing = true
-        (*a).probe_at = now
-        return LC_PROBE
+        (*a).probes = 0
+        return probe_next(a, now)
     }
     return LC_OK
+}
+
+fn probe_next(a: *mut Auto, now: u64) -> u64 {
+    (*a).probes = (*a).probes + 1
+    (*a).probe_at = now
+    return LC_PROBE
 }
 
 fn auto_link_lost(a: *mut Auto, now: u64) {

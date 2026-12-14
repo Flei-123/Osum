@@ -27,5 +27,6 @@ mut 's/if !(\*c).have_psk { return E_CONF_NO_PSK }/if false { return E_CONF_NO_P
 mut 's/if s > BACKOFF_MAX { s = BACKOFF_MAX }/if false { s = s }/' "backoff without cap" autojoin.fi
 mut 's/if s == 0 { s = BACKOFF_MIN } else { s = s \* 2 }/s = BACKOFF_MIN/' "backoff does not grow" autojoin.fi
 mut 's/(\*a).state = AS_UP/(*a).state = AS_RETRY/' "success not reported" autojoin.fi
+mut 's/if (\*a).probes >= LINK_PROBE_TRIES { return LC_LOST }/if true { return LC_LOST }/' "first unanswered probe ends the link" autojoin.fi
 echo "RESULT pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

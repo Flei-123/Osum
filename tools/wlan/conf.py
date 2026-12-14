@@ -165,6 +165,14 @@ def check_auto():
     ok(not any(x.endswith("!") for x in b[1:10]), "never due before the wait is over")
     ok(b[10] == "waitdrv" and b[11] == "0" and b[12] == "0", "waiting for driver clears the wait")
     ok(bytes.fromhex(b[14]) == b"retry", "state names are stable")
+    print("== link supervision ==")
+    q = J.run(["linkquiet"])[0].split()[1]
+    # quiet 8 s -> probe at 8, 11, 14 (3 s apart), lost at 17 and stays lost until the stack leaves
+    ok(q[7] == "1" and q[10] == "1" and q[13] == "1" and q.count("1") == 3, "three probes 3 s apart: %s" % q)
+    ok(q.index("2") == 16, "link lost only after the third unanswered probe: %s" % q)
+    a = J.run(["linkanswer"])[0].split()[1]
+    ok("2" not in a[:29], "an answer during the probe run keeps the link: %s" % a)
+    ok(a[20] == "1", "after the answer the link is watched again (probe 8 s later): %s" % a)
 
 
 check_parse()
