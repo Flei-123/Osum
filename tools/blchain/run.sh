@@ -22,6 +22,8 @@ chk "stage: src=2 pwm=1 lay=1" 1 "$(g pch 'blchain: src2 pct=60 pwm=1 why=0 lay=
 chk "100 -> 100 (twice)" 2 "$(g pch 'test p100 src=2 back=100')"
 chk "50 -> 50" 1 "$(g pch 'test p50 src=2 back=50')"
 chk "0 -> floor 5 (never black)" 1 "$(g pch 'test p0 src=2 back=5')"
+chk "panel off: PWM duty 0 (the lid/standby path may go dark)" 1 "$(g pch 'blchain: panel off dark=1 back=0')"
+chk "panel on: level restored" 1 "$(g pch 'blchain: panel on back=70')"
 chk "Notify 0x86 up 50 -> 60" 1 "$(g pch 'key u60')"
 chk "Notify 0x87 down twice -> 40" 1 "$(g pch 'key d40')"
 echo "== 2. CPU layout PWM"

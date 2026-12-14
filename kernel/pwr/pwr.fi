@@ -5,6 +5,7 @@ import lib.kstate.ksio
 import lib.kstate.ksproc
 import lib.modes.words_power
 import serial
+import libc.numeric
 import acpi.acpi
 import acpi.acpibl
 import pwr.blchain
@@ -19,7 +20,7 @@ import pwr.zentemp
 
 export {
     probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
-    idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, tick,
+    idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, note_lid, input_gated, blank_standby, screen_present, tick,
     set_bright, set_blank_after, blank, unblank, screen_tick, screen_work, scale_rgb,
     PW_BLANKED, PW_BLANKS, PW_LASTACT, PW_BLANKAFTER,
     temp_c, temp_ok, temp_source, is_zen, TEMP_SRC_SMN, throttle_check,
@@ -671,6 +672,60 @@ const PW_TEMPWANT: u64 = 792
 const PW_LASTKEYS: u64 = 800
 const PW_LASTTEMP: u64 = 808
 const PW_MSRGP: u64 = 816
+const PW_LIDCLOSED: u64 = 824
+const PW_LIDGATE: u64 = 832
+
+// Fed by acpiev on every lid reading. Opening the lid wakes the screen here as well, so a dead powerd
+// cannot leave the panel dark.
+fn note_lid(state: u64, closed: bool) {
+    let was_closed: bool = g(state, PW_LIDCLOSED) != 0
+    var v: u64 = 0
+    if closed {
+        v = 1
+    }
+    s(state, PW_LIDCLOSED, v)
+    if !closed && was_closed {
+        s(state, PW_LIDGATE, 0)
+        if g(state, PW_BLANKED) != 0 {
+            var s_o: [u8; 24] = "pwr: lid open, unblank\0\0"
+            serial.puts((&s_o[0]) as u64)
+            serial.nl()
+            s(state, PW_BLANKWANT, 2)
+        }
+    }
+    if closed && !was_closed && g(state, PW_BLANKED) != 0 {
+        s(state, PW_LIDGATE, 1)
+    }
+}
+
+// WHY: with the lid shut and the panel dark, touch/touchpad/keyboard reports are palm and pocket noise;
+// they must neither wake the screen nor reach the desktop. The gate is armed only by a standby blank
+// (lid action, sleep), never by the idle timer: a lid shut on an external monitor keeps its keyboard.
+fn input_gated(state: u64) -> bool {
+    return g(state, PW_BLANKED) != 0 && g(state, PW_LIDGATE) != 0
+}
+
+// Blank requested by standby (lid action or sleep), as opposed to the idle timer.
+fn blank_standby(state: u64) {
+    var s_a: [u8; 24] = "pwr: standby blank lid=\0"
+    var s_b: [u8; 13] = " panel_dark=\0"
+    if g(state, PW_LIDCLOSED) != 0 {
+        s(state, PW_LIDGATE, 1)
+    }
+    blank(state)
+    // One line per standby blank: the only trace on a device whose panel we cannot look at.
+    serial.puts((&s_a[0]) as u64)
+    serial.dec(g(state, PW_LIDCLOSED))
+    serial.puts((&s_b[0]) as u64)
+    serial.dec(numeric.yes(blchain.panel_is_off()))
+    serial.nl()
+}
+
+// A frame buffer or a backlight we can drive: either is enough to blank (the lid path must work on a
+// panel without a mapped framebuffer too).
+fn screen_present(state: u64) -> bool {
+    return gfx.fb_ready(state) || blchain.hw_present()
+}
 
 fn blank(state: u64) {
     if g(state, PW_BLANKED) != 0 {
@@ -684,6 +739,9 @@ fn blank(state: u64) {
     }
     s(state, pwbright.PW_BRIGHT, 0)
     s(state, pwbright.PW_BRIGHTSET, 1)
+    // WHY: the software rescale above only blacks the current frame; the compositor repaints over it and
+    // the backlight stays on. The hardware panel must go dark too.
+    let _dark: bool = blchain.panel_off(state)
 }
 
 fn unblank(state: u64) {
@@ -695,6 +753,8 @@ fn unblank(state: u64) {
         b = 100
     }
     s(state, PW_BLANKED, 0)
+    s(state, PW_LIDGATE, 0)
+    blchain.panel_on(state)
     s(state, pwbright.PW_BRIGHT, b)
     s(state, pwbright.PW_BRIGHTSET, 1)
     if gfx.ready(state) {

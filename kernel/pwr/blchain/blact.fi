@@ -24,6 +24,11 @@ static mut c_user_pct: u64 = 0
 
 static mut c_user_set: u64 = 0
 
+// Backlight forced dark by panel_off (lid closed / standby / idle blank); level to bring back.
+static mut c_panel_off: u64 = 0
+
+static mut c_panel_saved: u64 = 100
+
 static mut c_restores: u64 = 0
 
 static mut c_zero_ignored: u64 = 0
@@ -68,7 +73,8 @@ fn fw_force(state: u64, pct: u64) {
 }
 
 fn restore_user_level(state: u64) {
-    if blbase.c_restore_until == 0 || c_user_set == 0 {
+    // WHY: the restore guard would otherwise undo the dark panel as a "firmware change".
+    if c_panel_off == 1 || blbase.c_restore_until == 0 || c_user_set == 0 {
         return
     }
     if time.mono_ns(state) > blbase.c_restore_until || blbase.c_restore_left == 0 {
@@ -81,6 +87,49 @@ fn restore_user_level(state: u64) {
     blbase.c_restore_left = blbase.c_restore_left - 1
     c_restores = c_restores + 1
     let _src: u64 = apply_percent(state, c_user_pct)
+}
+
+// Switch the panel backlight itself off. Returns true if a hardware path went dark. ACPI first (lowest
+// level, so a firmware that routes _BCM to the PWM stays consistent), then PWM duty 0 as the real off.
+fn panel_off(state: u64) -> bool {
+    if c_panel_off == 1 {
+        return true
+    }
+    if !blcore.hw_present() {
+        return false
+    }
+    var saved: u64 = blcore.percent(state)
+    if saved < blbase.MIN_PCT {
+        saved = blbase.MIN_PCT
+    }
+    if acpibl.ready() && blbase.c_acpi_dead == 0 {
+        let _lowest: bool = acpibl.set_percent(state, 0)
+    }
+    let dark: bool = blcore.pwm_off()
+    if !dark {
+        // No PWM to confirm duty 0: do not claim the panel is dark, put the level back.
+        let _back: u64 = apply_percent(state, saved)
+        return false
+    }
+    c_panel_saved = saved
+    c_panel_off = 1
+    return true
+}
+
+fn panel_on(state: u64) {
+    if c_panel_off == 0 {
+        return
+    }
+    c_panel_off = 0
+    let _src: u64 = apply_percent(state, c_panel_saved)
+    // ACPI may report success without moving the PWM that panel_off zeroed.
+    if blbase.c_pwm_ok == 1 && blcore.pct_gap(blcore.pwm_pct(), c_panel_saved) > RESTORE_TOLERANCE {
+        let _pwm: bool = blcore.pwm_set(c_panel_saved)
+    }
+}
+
+fn panel_is_off() -> bool {
+    return c_panel_off == 1
 }
 
 fn apply_percent(state: u64, pct: u64) -> u64 {
