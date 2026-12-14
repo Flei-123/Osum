@@ -48,6 +48,11 @@ int signal_pending(struct task_struct *task);
 #define set_current_state(s) do { } while (0)
 #define __set_current_state(s) do { } while (0)
 int wake_up_state(struct task_struct *p, unsigned int state);
+char *__get_task_comm(char *to, size_t len, struct task_struct *tsk);
+#define get_task_comm(buf, tsk) __get_task_comm(buf, sizeof(buf), tsk)
+/* The one module task (task.c) lives as long as the module: references need no count. */
+static inline struct task_struct *get_task_struct(struct task_struct *t) { return t; }
+static inline void put_task_struct(struct task_struct *t) { (void)t; }
 #define in_interrupt() 0
 #define in_softirq() 0
 #define in_atomic() 0

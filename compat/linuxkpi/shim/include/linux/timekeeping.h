@@ -7,6 +7,7 @@ ktime_t ktime_get(void);
 ktime_t ktime_get_boottime(void);
 ktime_t ktime_get_real(void);
 u64 ktime_get_ns(void);
+u64 ktime_get_mono_fast_ns(void);
 u64 ktime_get_boottime_ns(void);
 u64 ktime_get_real_ns(void);
 time64_t ktime_get_real_seconds(void);

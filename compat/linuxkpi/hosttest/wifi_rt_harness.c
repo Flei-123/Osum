@@ -8,6 +8,7 @@
 #include <linux/timekeeping.h>
 #include <linux/completion.h>
 #include <linux/interrupt.h>
+#include <linux/sched.h>
 #include <osum/osum_if.h>
 
 #define SYS_WRITE 1
@@ -541,6 +542,42 @@ static void sleep_paths(void)
 	clock_step_ns = 0;
 }
 
+static unsigned int node_item_runs;
+
+static void count_node_item(struct work_struct *work)
+{
+	(void)work;
+	node_item_runs++;
+}
+
+static void task_and_wait_paths(void)
+{
+	struct work_struct item;
+	char comm[TASK_COMM_LEN];
+	unsigned long j0;
+	u64 before;
+
+	INIT_WORK(&item, count_node_item);
+	check(queue_work_node(0, system_wq, &item), "queue_work_node queues like queue_work");
+	check(cancel_work(&item) && !cancel_work(&item), "cancel_work drops a pending item exactly once");
+	flush_workqueue(NULL);
+	check(node_item_runs == 0, "a cancelled item never runs");
+	queue_work_node(0, system_wq, &item);
+	flush_workqueue(NULL);
+	check(node_item_runs == 1, "a node-queued item runs at the next flush");
+	j0 = jiffies;
+	check(schedule_timeout(TEST_WAIT_JIFFIES) == 0 && jiffies >= j0 + TEST_WAIT_JIFFIES,
+	      "schedule_timeout sleeps the given jiffies");
+	j0 = jiffies;
+	schedule_timeout(MAX_SCHEDULE_TIMEOUT);
+	check(jiffies - j0 <= LKPI_WAIT_BUDGET_TICKS + 1, "an endless schedule_timeout ends after the wait budget");
+	before = ktime_get_ns();
+	check(ktime_get_mono_fast_ns() >= before, "the fast monotonic clock follows the monotonic clock");
+	get_task_comm(comm, current);
+	check(comm[0] == 'l' && comm[TASK_COMM_LEN - 1] == 0, "the module task has a terminated name");
+	check(!signal_pending(current) && get_task_struct(current) == current, "the module task never sees a signal");
+}
+
 int main_entry(void)
 {
 	dma_paths();
@@ -554,6 +591,7 @@ int main_entry(void)
 	wall_clock_paths();
 	poll_tick_paths();
 	sleep_paths();
+	task_and_wait_paths();
 	sg_paths();
 	devres_paths();
 	firmware_paths();

@@ -1,0 +1,34 @@
+#include "lkpi_common.h"
+#include <linux/sched.h>
+#include <linux/string.h>
+
+/* The shim runs every driver path on one polled stack inside the module: there is exactly one task context, it never
+ * sleeps on a wait queue (waits poll) and never receives signals. */
+static struct task_struct module_task = { .comm = "lkpi", .pid = 1, .tgid = 1, .flags = PF_KTHREAD };
+struct task_struct *current = &module_task;
+
+char *__get_task_comm(char *to, size_t len, struct task_struct *tsk)
+{
+	size_t n;
+
+	if (!len)
+		return to;
+	for (n = 0; n + 1 < len && n < TASK_COMM_LEN && tsk->comm[n]; n++)
+		to[n] = tsk->comm[n];
+	memset(to + n, 0, len - n);
+	return to;
+}
+
+int signal_pending(struct task_struct *task)
+{
+	(void)task;
+	return 0;
+}
+
+/* Nobody sleeps on a wait queue here (waits poll their condition), so there is never a task to wake. */
+int wake_up_state(struct task_struct *p, unsigned int state)
+{
+	(void)p;
+	(void)state;
+	return 0;
+}

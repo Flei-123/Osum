@@ -50,6 +50,12 @@ bool queue_work(struct workqueue_struct *wq, struct work_struct *work)
 	return true;
 }
 
+bool queue_work_node(int node, struct workqueue_struct *wq, struct work_struct *work)
+{
+	(void)node;
+	return queue_work(wq, work);
+}
+
 bool schedule_work(struct work_struct *work)
 {
 	return queue_work(system_wq, work);
@@ -85,12 +91,18 @@ bool schedule_delayed_work(struct delayed_work *dwork, unsigned long delay)
 	return queue_delayed_work(system_wq, dwork, delay);
 }
 
-bool cancel_work_sync(struct work_struct *work)
+bool cancel_work(struct work_struct *work)
 {
 	bool was_pending = linked(&work->entry);
 
 	unlink(&work->entry);
 	return was_pending;
+}
+
+/* Items run one at a time on the top-level stack, so a cancelled item is never still running: sync == plain. */
+bool cancel_work_sync(struct work_struct *work)
+{
+	return cancel_work(work);
 }
 
 bool cancel_delayed_work(struct delayed_work *dwork)
@@ -272,6 +284,16 @@ void complete_all(struct completion *c)
 bool completion_done(struct completion *c)
 {
 	return c->done != 0;
+}
+
+/* MAX_SCHEDULE_TIMEOUT means "until woken"; nobody wakes a polled stack, so it gets the shim's wait budget. */
+long schedule_timeout(long timeout)
+{
+	long left = timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout;
+
+	while (left > 0)
+		left = lkpi_wait_slice(NULL, left);
+	return 0;
 }
 
 int cond_resched(void)

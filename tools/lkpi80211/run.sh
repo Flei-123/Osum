@@ -118,6 +118,11 @@ rtmutant sleepstuckactive src/irq.c "			slots[i].active = active;" "			slots[i].
 rtmutant sleepdefaultactive src/irq.c "slots[i].active = false;
 		slots[i].used = true;" "slots[i].active = true;
 		slots[i].used = true;"
+rtmutant cancelnoop src/sched.c "	unlink(&work->entry);
+	return was_pending;" "	return was_pending;"
+rtmutant timeoutnoclamp src/sched.c "timeout > (long)LKPI_WAIT_BUDGET_TICKS ? (long)LKPI_WAIT_BUDGET_TICKS : timeout" "timeout"
+rtmutant timeoutzero src/sched.c "	while (left > 0)
+		left = lkpi_wait_slice(NULL, left);" "	(void)left;"
 rtmutant noclock src/time.c "return real > virt ? real : virt;" "return real > virt ? virt : real;"
 rtmutant pageref src/dma_mem.c "if (--page->refcount.counter > 0)" "if (--page->refcount.counter > 5)"
 rtmutant sgskip src/sg.c "if ((size_t)skip >= room) {" "if (0) {"

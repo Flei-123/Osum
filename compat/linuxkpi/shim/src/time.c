@@ -163,6 +163,11 @@ ktime_t ktime_get_real(void)
 	return lkpi_time_ns() + LKPI_REAL_EPOCH_SECONDS * NSEC_PER_SEC;
 }
 
+u64 ktime_get_mono_fast_ns(void)
+{
+	return ktime_get_ns();
+}
+
 u64 ktime_get_ns(void)
 {
 	return lkpi_time_ns();

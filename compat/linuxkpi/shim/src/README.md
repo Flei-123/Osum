@@ -5,7 +5,7 @@ shim; `heap*.c`, `string.c`, `printk.c`, `pci.c`, `resource.c`, `bitops.c` are s
 `LKPI_COMMON_SOURCES` (`flags.sh`) both module sets link and the DRM ladders count as provided: `irq.c` (polled IRQ slots),
 `dma_mem.c` (DMA mapping, pages), `pci_dev.c` / `pci_power.c` / `pci_link.c` (config space, capabilities, BAR iomap,
 IRQ vector, D-states and saved config space, PCIe link caps), `time.c` (jiffies, sleeps and delays; they run timers and,
-outside a hold, work items), `sg.c` (scatterlists, `dma_map_sgtable`) and `sched.c` (work items, delayed work, timers, completions, `lkpi_work_hold`/`release`, the
+outside a hold, work items), `sg.c` (scatterlists, `dma_map_sgtable`), `task.c` (the one module task behind `current`) and `sched.c` (work items, delayed work, timers, completions, `lkpi_work_hold`/`release`, the
 softirq hook through which the Wi-Fi set's NAPI polls RX during sleeps). They include only `lkpi_common.h` and shim
 headers, never `wifi.h`.
 

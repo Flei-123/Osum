@@ -13,6 +13,7 @@ void wake_up(wait_queue_head_t *q);
 #define wake_up_all(q) wake_up(q)
 #define wake_up_interruptible(q) wake_up(q)
 #define wake_up_interruptible_all(q) wake_up(q)
+#define wake_up_all_locked(q) wake_up(q)
 #define wait_event_timeout(q, cond, to) ({ \
 	long __left = (to); \
 	while (!(cond) && __left > 0) __left = lkpi_wait_slice(&(q), __left); \
@@ -24,6 +25,9 @@ void wake_up(wait_queue_head_t *q);
 #define wait_event_interruptible(q, cond) ({ \
 	wait_event(q, cond); \
 	(cond) ? 0 : -512; })
+#define wait_event_killable(q, cond) wait_event_interruptible(q, cond)
+/* Linux drops q.lock while it sleeps; shim spinlocks never block (one polled stack), so polling with it held is safe. */
+#define wait_event_interruptible_locked(q, cond) wait_event_interruptible(q, cond)
 /* Wait-queue entries of the Linux API: the callbacks are shim runtime (declarations only until a user needs them). */
 struct task_struct;
 extern struct task_struct *current;
