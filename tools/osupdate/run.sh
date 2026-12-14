@@ -43,7 +43,8 @@
 #  28. restart that never tried the trial (dual-boot menu, other loader path): osboot has counted no try,
 #      the config still says `default 2` -> the update stays pending (not dropped) and the next boot
 #      that does try slot B runs the new kernel. Counter-proof: the loader counted a try (osboot.try 1)
-#      and the old kernel runs anyway -> the update is dropped as before. The not-tried boot also
+#      and the old kernel runs anyway -> the update is dropped as before, the apply-log tail in
+#      `ota system status` ends with that verdict and `ota system restart` says nothing is pending. The not-tried boot also
 #      replaces a stale ESP loader with the shipped one (apply ran in an older ota), so the next restart tries.
 #  17. split overlay file (--split-gz): parts as ordinary overlay files, cut line refused, joined by sha256, link, wrong join hash refused
 # Sections 2 and 5 run with the gzip feed (kernel + overlay files as .gz, streaming gunzip on the
@@ -1161,9 +1162,17 @@ dienst_aus
 only_slot_a
 printf '1\n' > "$OUT/try1"
 esp_put "$OUT/try1" osboot.try
-rc=$(lauf z5 "ota system confirm;ota system status;exit" keep)
+rc=$(lauf z5 "ota system confirm;ota system status;ota system restart;cat /var/log/ota.log;exit" keep)
 gleich "old kernel runs" "$(commit_of "$OUT/z5.txt")" "$OLD"
 hat "$OUT/z5.txt" "system: trial kernel was rolled back, update dropped" "a counted try that left the old kernel running drops the update"
+# Surface 8633 (14.12.): status kept showing "staged in slot B, restart to install" from the apply log
+# after the rollback, and `ota system restart` ended with 1 and no word.
+# confirm prints the verdict once; the status apply-log tail and /var/log/ota.log must carry it too
+verdicts=$(grep -caF "system: trial kernel was rolled back, update dropped" "$OUT/z5.txt")
+[ "$verdicts" -ge 3 ] && ok "rollback verdict in the status apply-log tail and ota.log ($verdicts)" \
+    || bad "rollback verdict missing from the status apply-log tail or ota.log ($verdicts of 3)"
+hat "$OUT/z5.txt" "system: no update pending, not restarting" "restart without a pending update says why"
+hat "$OUT/z5.txt" "system: osboot counted trial boots 1" "the rollback logs how many tries osboot counted"
 fi
 
 echo
