@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // tools/overscroll/oracle.fi -- host oracle for sub-pixel scroll, rubber-band overscroll,
-// immediate spring release on SCROLL_END, and discrete wheel overscroll in fui.viewport / plat.fuiwirt.
+// immediate spring release on SCROLL_END, bounded + critically damped rubber band, and no band for the discrete wheel
+// in fui.viewport / plat.fuiwirt.
 
 import std.io
 import fui.theme
@@ -52,7 +53,8 @@ fn main() -> i32 {
     scene.scene_layout(&sc, &ctx, 0.0, 0.0, 300.0, 200.0)
 
     var host: fuiwirt.Host = fuiwirt.host_new(&sc, &ctx)
-    fuiwirt.host_set_overscroll(&host, true)
+    // Same as fsrun: discrete wheel notches never stretch the band (touchpad and touch do, via viewport_drag).
+    fuiwirt.host_set_overscroll(&host, false)
     fuiwirt.host_tick(&host, 1000)
 
     // 1. Sub-pixel touchpad scroll moves offset with exact fractional precision (no notch quantization).
@@ -66,7 +68,7 @@ fn main() -> i32 {
     viewport.viewport_set_offset(&vp, 0.0, 0.0)
     viewport.viewport_drag(&vp, 0.0, -40.0, 1100)
     let over_top: f64 = viewport.viewport_over_y(&vp)
-    chk("top pull stretches rubber band negatively", over_top < -5.0 && over_top > -40.0)
+    chk("top pull stretches rubber band negatively", over_top < -3.0 && over_top > -40.0)
     chk("viewport reports active motion while stretched", viewport.viewport_moving(&vp))
 
     // 3. Before SCROLL_END (within 60 ms hold), tick keeps band stretched.
@@ -80,20 +82,24 @@ fn main() -> i32 {
     let over_rel: f64 = viewport.viewport_over_y(&vp)
     chk("SCROLL_END releases band immediately on next frame", rel && moved_now && over_rel > over_top)
 
-    // 5. Spring settles smoothly back to 0 within 600 ms.
+    // 5. Spring is critically damped: back to 0 within 260 ms of the release and never past the edge.
     var ms: i64 = 1140
+    var swung: bool = false
     while ms <= 1800 && viewport.viewport_moving(&vp) {
         let _tk: bool = viewport.viewport_tick(&vp, ms)
+        if viewport.viewport_over_y(&vp) > 0.0 { swung = true }
         ms = ms + 16
     }
     chk("top overscroll spring settles to 0", viewport.viewport_over_y(&vp) == 0.0 && !viewport.viewport_moving(&vp))
+    chk("top spring-back is quick (<= 260 ms after release)", ms - 1124 <= 260)
+    chk("top spring-back does not swing past the edge", !swung)
 
     // 6. Pulling past the bottom edge stretches positively and springs back to 0.
     let max_y: f64 = viewport.viewport_max_y(&vp)
     viewport.viewport_set_offset(&vp, 0.0, max_y)
     viewport.viewport_drag(&vp, 0.0, 40.0, 2000)
     let over_bot: f64 = viewport.viewport_over_y(&vp)
-    chk("bottom pull stretches rubber band positively", over_bot > 5.0 && over_bot < 40.0)
+    chk("bottom pull stretches rubber band positively", over_bot > 3.0 && over_bot <= 10.0)
     let _rel2: bool = release_scroll_end(&sc, 2010)
     ms = 2010
     while ms <= 2700 && viewport.viewport_moving(&vp) {
@@ -102,17 +108,18 @@ fn main() -> i32 {
     }
     chk("bottom overscroll spring settles to 0", viewport.viewport_over_y(&vp) == 0.0 && !viewport.viewport_moving(&vp))
 
-    // 7. Discrete mouse wheel at top edge through fuiwirt pulls rubber band and springs back via host_tick.
+    // 7. Discrete mouse wheel at the top edge through fuiwirt: no rubber band at all (Windows 11 behaviour).
     viewport.viewport_set_offset(&vp, 0.0, 0.0)
     fuiwirt.host_tick(&host, 3000)
     let _r: u32 = fuiwirt.host_pointer_down(&host, 100.0, 100.0, fuiwirt.BTN_WHEEL_UP)
-    let over_wh: f64 = viewport.viewport_over_y(&vp)
-    chk("wheel up at top triggers rubber-band overscroll", over_wh < -5.0)
-    ms = 3076
-    while ms <= 3800 && viewport.viewport_moving(&vp) {
-        fuiwirt.host_tick(&host, ms)
-        ms = ms + 16
-    }
-    chk("wheel overscroll springs back to 0 via host_tick", viewport.viewport_over_y(&vp) == 0.0)
+    chk("wheel up at top does not stretch the band", viewport.viewport_over_y(&vp) == 0.0)
+    viewport.viewport_set_offset(&vp, 0.0, max_y)
+    let _r2: u32 = fuiwirt.host_pointer_down(&host, 100.0, 100.0, fuiwirt.BTN_WHEEL_DOWN)
+    chk("wheel down at the bottom does not stretch the band", viewport.viewport_over_y(&vp) == 0.0)
+
+    // 8. The view is 200 px tall: the band never exceeds 5 % = 10 px, however far the finger goes.
+    viewport.viewport_set_offset(&vp, 0.0, 0.0)
+    viewport.viewport_drag(&vp, 0.0, -3000.0, 4000)
+    chk("band is capped at 5 % of the view height", viewport.viewport_over_y(&vp) >= -10.0 && viewport.viewport_over_y(&vp) < -8.0)
     return 0
 }
