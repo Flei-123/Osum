@@ -721,15 +721,15 @@ echo "== 14. the name, the second name and discoverability =="
 aus=$(python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/explorer.fi) "File Explorer" 2>&1)
 if [ $? -eq 0 ]; then ok "the display name is NOT in the code ($aus)"
 else bad "the display name is in the code: $aus"; fi
-aus=$(python3 tools/k15/noname.py kernel/user/launcher.fi "Suchen" 2>&1)
+aus=$(python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/launcher.fi) "Suchen" 2>&1)
 if [ $? -eq 0 ]; then ok "and neither is the launcher's"
 else bad "the launcher name is in the code: $aus"; fi
-if python3 tools/k15/noname.py kernel/user/launcher.fi "launcher.run" >/dev/null 2>&1; then
+if python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/launcher.fi) "launcher.run" >/dev/null 2>&1; then
     bad "the checker does not find a string that is in the code"
 else
     ok "a string that really is in the code is found (the counter-proof)"
 fi
-if python3 tools/k15/noname.py kernel/user/launcher.fi "Ausfuehren" >/dev/null 2>&1; then
+if python3 tools/k15/noname.py <(bash tools/structure/srcview.sh kernel/user/launcher.fi) "Ausfuehren" >/dev/null 2>&1; then
     ok "ROUND I18N: 'Ausfuehren' is no longer in the source of the launcher"
 else
     bad "'Ausfuehren' is still hardcoded in the source"

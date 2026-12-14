@@ -1,1665 +1,43 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// kernel/user/launcher.fi -- Runde K15, Nachtrag: DER STARTER.
+// kernel/user/launcher.fi -- the start menu: facade with the u_start event loop, bodies in launcher/
 
 // ================================================ RUNDE 31: profile app
 profile app
 
-import dsword
-import fui.ds_icons_names
 import fuiapp.hosthead
 import fuiapp.hostwin
 import fuiapp.hostwinp
-import libc.memcopy
 import uikit.uiscale
 import uikit.uitext
-import uikit.uimotion
 import ulib
 import libc.text
-import libc.errno
-import libc.clockapi
-import lineout
-import libc.io
 import uitheme
 import fuiapp.hostkey
 import fuiapp
 import fuiscene
 import msg
 import appdir
-import appreg
-import ctxreg
 import nidx
-import startrank
-import startuse
-import startlearn
-import namelist
-import startnav
-import startsettings
-import startcat
-import pw
-import nv
 import fuiapp.host.htheme
+import launcher.lnbest
+import launcher.lnconf
+import launcher.lnctx
+import launcher.lndebug
+import launcher.lnfind
+import launcher.lngeom
+import launcher.lnhome
+import launcher.lnlaunch
+import launcher.lnmru
+import launcher.lnpins
+import launcher.lnpower
+import launcher.lnrects
+import launcher.lnstate
+import launcher.lntiles
 
 export { u_start }
 
-const SYS_FOPEN: u64 = 1901
-
-static mut g_win: u64 = 0
-static mut g_open: bool = false
-static mut g_gnade: u64 = 0
-static mut g_kseq: u64 = 0
-// Set when the menu closes; the main loop then empties the search field,
-// so the next open starts with the full list instead of the old query.
-static mut g_clear: bool = false
-const GNADE_TICKS: u64 = 30 // 300 ms bei 100 Hz
-static mut suchfeld: [u8; 64] = [0 as u8; 64]
-static mut items: [u8; 4096] = [0 as u8; 4096]
-static mut farben: [u64; 64] = [0 as u64; 64]
-static mut treffer: [u64; 48] = [0 as u64; 48]
-static mut ntreffer: u64 = 0
-static mut t_title: [u8; 64] = [0 as u8; 64]
-static mut t_self: [u8; 25] = "/apps/launcher.osp/start\0"
-static mut k_prompt: [u8; 16] = "launcher.prompt\0"
-static mut k_run: [u8; 13] = "launcher.run\0"
-// DELL ROUND: the task table is full -- say so instead of doing nothing.
-static mut k_full_t: [u8; 20] = "launcher.full.title\0"
-static mut k_full_x: [u8; 19] = "launcher.full.text\0"
-static mut s_full: [u8; 32] = "launcher: start refused pid=\0\0\0\0"
-static mut t_dir: [u8; 8] = "/apps\0\0\0"
-static mut lw_refresh_off: [u8; 12] = "refresh=off\0"
-static mut g_refresh: bool = true
-static mut g_fp: u64 = 0
-static mut g_nokeys: bool = false
-static mut s_reload: [u8; 25] = "launcher: apps reloaded \0"
-const LIST_ROWS: u64 = 6
-const DMAX: u64 = 64
-static mut dtreffer: [u64; 64] = [0 as u64; 64]
-static mut ndatei: u64 = 0
-static mut dgesamt: u64 = 0
-static mut napp: u64 = 0
-static mut idxn: u64 = 0
-static mut idxus: u64 = 0
-static mut without_index: bool = false
-
-// ============================================================ r402: THE WINDOWS 11 START MENU
-//
-// The Boss (07.10.2026): the start menu in the Windows 11 layout -- search field on top, a grid of
-// PINNED programmes, a RECOMMENDED block, user name and power at the bottom. The old list view is
-// the "search results" and the "All apps" view of the same window, so nothing the search could do
-// is lost; `liste` as an argument (or `startmenu=list` in /etc/taskbar.conf) keeps the old window
-// exactly (the acceptance runs that measure the list rows use it).
-// Sizes are DESIGN POINTS (x ui scale): 640 wide, 20 padding; the rows follow the work area
-// (3 + 3 where it fits, down to 1 + 1) and what there is to show.
-static mut g_w11: bool = true
-static mut g_all: bool = false
-static mut g_say: bool = false
-static mut g_bw: u64 = 0
-static mut g_bh: u64 = 0
-static mut g_home: bool = true
-static mut g_pr: u64 = 3 // pinned rows
-static mut g_rr: u64 = 3 // recommended rows
-static mut g_hd: u64 = 640 // window height, design points
-static mut pin_app: [u64; 18] = [0 as u64; 18]
-static mut pin_ico: [u64; 18] = [0 as u64; 18]
-static mut pin_n: u64 = 0
-static mut rec_app: [u64; 6] = [0 as u64; 6]
-static mut rec_ico: [u64; 6] = [0 as u64; 6]
-static mut rec_n: u64 = 0
-static mut mru: [u64; 6] = [0 as u64; 6]
-static mut mru_n: u64 = 0
-static mut all_app: [u64; 48] = [0 as u64; 48]
-static mut all_n: u64 = 0
-// Pinned tiles chosen by the person (`/etc/startpins.conf`, line `pins=a,b,c` = bundle names). Without the
-// file (`g_pins_set` false) the grid is the directory order.
-static mut g_pins_set: bool = false
-static mut pin_tok: [u8; 576] = [0 as u8; 576] // 24 names of 24 bytes
-static mut pin_tn: u64 = 0
-static mut lp_pins: [u8; 20] = "/etc/startpins.conf\0"
-static mut lk_pins: [u8; 5] = "pins\0"
-static mut lp_recent: [u8; 22] = "/etc/startrecent.conf\0"
-static mut lk_recent: [u8; 7] = "recent\0"
-static mut rec_tok: [u8; 144] = [0 as u8; 144]
-static mut lp_tbconf: [u8; 18] = "/etc/taskbar.conf\0"
-// The context menu of a pinned tile (right click): start, unpin from Start, pin to the taskbar.
-static mut ctx_menu: u64 = 0
-static mut ctx_app: u64 = 0
-static mut ctx_regd: u64 = 0
-static mut k_ctx1: [u8; 10] = "ctx.start\0"
-static mut k_ctx2: [u8; 16] = "ctx.unpin_start\0"
-static mut k_ctx3: [u8; 16] = "ctx.pin_taskbar\0"
-static mut k_fail_t: [u8; 20] = "launcher.fail.title\0"
-static mut k_fail_x: [u8; 19] = "launcher.fail.text\0"
-static mut s_ctxo: [u8; 22] = "launcher: ctx open i=\0"
-static mut s_ctxp: [u8; 22] = "launcher: ctx pick i=\0"
-static mut s_ctxu: [u8; 23] = "launcher: unpin start \0"
-static mut s_ctxt: [u8; 23] = "launcher: pin taskbar \0"
-static mut s_user: [u8; 64] = [0 as u8; 64]
-const SYS_LOCK_WHO: u64 = 1870
-const OP_WHO: u64 = 8
-static mut s_usr: [u8; 16] = "launcher: uid=\0\0"
-static mut s_usr2: [u8; 7] = " user=\0"
-static mut k_hint: [u8; 14] = "launcher.hint\0"
-static mut k_pinned: [u8; 16] = "launcher.pinned\0"
-static mut k_recom: [u8; 19] = "launcher.recommend\0"
-static mut k_allapps: [u8; 13] = "launcher.all\0"
-static mut k_backb: [u8; 14] = "launcher.back\0"
-static mut k_resl: [u8; 17] = "launcher.results\0"
-static mut k_best: [u8; 14] = "launcher.best\0"
-static mut k_kind_app: [u8; 18] = "launcher.kind.app\0"
-static mut k_open: [u8; 14] = "launcher.open\0"
-static mut k_options: [u8; 17] = "launcher.options\0"
-static mut k_storerow: [u8; 19] = "launcher.store.row\0"
-static mut s_dot: [u8; 5] = " · \0"
-static mut g_store_best: bool = false
-static mut g_best: bool = false
-static mut g_best_line: u64 = NO_LINE
-static mut g_best_sel: bool = false
-static mut g_best_icon: u64 = 0
-static mut k_nonerec: [u8; 17] = "launcher.nonerec\0"
-
-static mut k_noresults: [u8; 19] = "launcher.noresults\0"
-static mut g_cat: u64 = 0
-static mut sreffer: [u64; 8] = [0 as u64; 8]
-static mut nset: u64 = 0
-static mut chip_buf: [u8; 120] = [0 as u8; 120]
-static mut k_cat_all: [u8; 17] = "launcher.cat.all\0"
-static mut k_cat_apps: [u8; 18] = "launcher.cat.apps\0"
-static mut k_cat_docs: [u8; 18] = "launcher.cat.docs\0"
-static mut k_cat_set: [u8; 22] = "launcher.cat.settings\0"
-static mut k_cat_dirs: [u8; 21] = "launcher.cat.folders\0"
-static mut s_setopen: [u8; 25] = "launcher: settings page=\0"
-const W11_W: u64 = 640
-const W11_IN: u64 = 600
-const K_ALL: u64 = 5
-const K_BACK: u64 = 6
-const K_BEST: u64 = 7
-const BEST_UD: u64 = 200
-const BEST_CARD_H: u64 = 56
-const BEST_BLOCK_H: u64 = 88
-const DETAIL_W: u64 = 300
-const DETAIL_GAP: u64 = 16
-const DETAIL_NAME_H: u64 = 56
-const DETAIL_PANEL_H: u64 = 124
-const DETAIL_ICON: u64 = 72
-const DETAIL_BUTTON_GAP: u64 = 8
-const BEST_BUTTON_H: u64 = 32
-const BEST_BUTTON_W: u64 = 112
-const K_BEST_OPEN: u64 = 8
-const K_BEST_OPTS: u64 = 9
-const BEST_MENU_Y: u64 = 300
-const WINDOW_PAD: u64 = 20
-const POWER_MENU_W: u64 = 220
-const POWER_MENU_GAP: u64 = 4 // design points between menu and button
-const MAX_STORE_HITS: u64 = 2
-const BEST_MIN_LIST_H: u64 = 104
-const K_PIN: u64 = 100
-const K_CHIP: u64 = 160
-const GROUP_RESULTS: u64 = 1
-
-const CHIPS: u64 = 5
-const CHIP_STRIDE: u64 = 24
-const CAT_ALL: u64 = 0
-const CAT_APPS: u64 = 1
-const CAT_DOCS: u64 = 2
-const CAT_SETTINGS: u64 = 3
-const CAT_FOLDERS: u64 = 4
-const MAX_SETTING_HITS: u64 = 4
-const MAX_ROWS: u64 = 32
-const CHIP_ROW_H: u64 = 38
-const K_REC: u64 = 130
-static mut path: [u8; 256] = [0 as u8; 256]
-
-static mut s_dbg: u64 = 0
-
-fn dbg_on() -> bool {
-    return s_dbg != 0
-}
-
-fn dbg_setup(args: u64) {
-    var p_tr: [u8; 14] = "/etc/uitrace\0\0"
-    let fdt: u64 = io.open((&p_tr[0 as usize]) as u64, 0)
-    if !ulib.bad(fdt) {
-        io.close(fdt)
-        s_dbg = 1
-    }
-    var a_dbg: [u8; 6] = "debug\0"
-    let argc: u64 = ulib.arg_count(args)
-    var ai: u64 = 1
-    while ai < argc {
-        if ulib.streq(ulib.arg_at(args, ai), (&a_dbg[0 as usize]) as u64) {
-            s_dbg = 1
-        }
-        ai = ai + 1
-    }
-}
-
-fn say(p: u64) {
-    if s_dbg == 0 {
-        return
-    }
-    lineout.add_text(p)
-}
-
-fn sayn(v: u64) {
-    if s_dbg == 0 {
-        return
-    }
-    lineout.add_num(v)
-}
-
-fn nl() {
-    if s_dbg == 0 {
-        return
-    }
-    lineout.end_line()
-}
-
-fn kv(name: u64, v: u64) {
-    var sp: [u8; 2] = " \0"
-    say(name)
-    sayn(v)
-    say((&sp[0 as usize]) as u64)
-}
-
-fn new_find() {
-    var s_s: [u8; 26] = "launcher: search [\0\0\0\0\0\0\0\0"
-    var s_t: [u8; 16] = "] treffer=\0\0\0\0\0\0"
-    var s_e: [u8; 21] = "launcher: treffer \0\0\0"
-    var si: [u8; 4] = "i=\0\0"
-    var sn: [u8; 8] = "name=[\0\0"
-    var sx: [u8; 10] = "] exec=[\0\0"
-    var sz: [u8; 4] = "]\0\0\0"
-    let rank_t0: u64 = nidx.mono_us()
-    napp = startrank.rank_apps((&suchfeld[0 as usize]) as u64,
-        (&treffer[0 as usize]) as u64, 48)
-    nset = 0
-    if g_cat == CAT_ALL || g_cat == CAT_SETTINGS {
-        nset = startsettings.query((&suchfeld[0 as usize]) as u64, (&sreffer[0 as usize]) as u64, MAX_SETTING_HITS)
-    }
-    if g_cat == CAT_ALL || g_cat == CAT_APPS {
-        nset = nset + startcat.query((&suchfeld[0 as usize]) as u64,
-            ((&sreffer[0 as usize]) as u64) + nset * 8, MAX_STORE_HITS)
-    }
-    if g_cat != CAT_ALL && g_cat != CAT_APPS {
-        napp = 0
-    }
-    ntreffer = napp + nset
-    g_store_best = napp > 0 && nset > 0 && startcat.is_hit(sreffer[0 as usize]) && startcat.top_tier() < startrank.top_tier()
-    // r402: the home view of the Windows 11 window (no query, not "All apps")
-    g_home = g_w11 && text.length((&suchfeld[0 as usize]) as u64) == 0 && !g_all
-    g_best = g_w11 && !g_all && (napp > 0 || (nset > 0 && startcat.is_hit(sreffer[0 as usize]))) && g_cat == CAT_ALL && text.length((&suchfeld[0 as usize]) as u64) != 0
-    if g_w11 {
-        home_prepare()
-        // the list's rectangle is reported after the pump that builds it
-        g_say = true
-    }
-    var lp: u64 = 0
-    var k: u64 = 0
-    g_best_line = NO_LINE
-    if best_fits() {
-        g_best_line = 0
-        if best_is_store() {
-            g_best_line = napp
-        }
-    }
-    while k < napp && k < 48 {
-        let a: u64 = treffer[(k) as usize]
-        farben[(k) as usize] = appdir.icon_load(a)
-        if k == g_best_line {
-            k = k + 1
-            continue
-        }
-        let nm: u64 = appdir.name_of(a)
-        var j: u64 = 0
-        while (*((nm + j) as *mut u8)) != 0 as u8 && lp < 3900 {
-            items[(lp) as usize] = *((nm + j) as *mut u8)
-            lp = lp + 1
-            j = j + 1
-        }
-        // ================================= RUNDE FUI-WIN11
-        // EIN TABULATOR STATT ZWEIER STRICHE.
-        if lp < 3900 {
-            items[(lp) as usize] = 9 as u8
-            lp = lp + 1
-        }
-        let inf: u64 = appdir.info_of(a)
-        j = 0
-        while (*((inf + j) as *mut u8)) != 0 as u8 && lp < 3900 {
-            items[(lp) as usize] = *((inf + j) as *mut u8)
-            lp = lp + 1
-            j = j + 1
-        }
-        items[(lp) as usize] = 10 as u8
-        lp = lp + 1
-        k = k + 1
-    }
-    var sr: u64 = 0
-    while sr < nset && lp < 3800 {
-        let sp: u64 = sreffer[(sr) as usize]
-        if startcat.is_hit(sp) {
-            farben[((napp + sr)) as usize] = startcat.icon_word(sp)
-            if napp + sr == g_best_line {
-                sr = sr + 1
-                continue
-            }
-            lp = append_text(lp, startcat.title_at(sp))
-            items[(lp) as usize] = 9 as u8
-            lp = append_text(lp + 1, msg.get((&k_storerow[0 as usize]) as u64))
-            lp = append_text(lp, (&s_dot[0 as usize]) as u64)
-            lp = append_text(lp, startcat.level_label(sp))
-        } else {
-            farben[((napp + sr)) as usize] = uitheme.theme(uitheme.C_TEXT_MUTED)
-            lp = append_text(lp, startsettings.title_at(sp))
-            items[(lp) as usize] = 9 as u8
-            lp = append_text(lp + 1, startsettings.path_at(sp))
-        }
-        items[(lp) as usize] = 10 as u8
-        lp = lp + 1
-        sr = sr + 1
-    }
-    ndatei = 0
-    dgesamt = 0
-    if !without_index && text.length((&suchfeld[0 as usize]) as u64) != 0
-        && g_cat != CAT_APPS && g_cat != CAT_SETTINGS {
-        dgesamt = startrank.rank_files((&suchfeld[0 as usize]) as u64,
-            (&dtreffer[0 as usize]) as u64, DMAX)
-        dgesamt = filter_files(dgesamt)
-        ndatei = dgesamt
-        if napp + nset >= MAX_ROWS {
-            ndatei = 0
-        } else if napp + nset + ndatei > MAX_ROWS {
-            ndatei = MAX_ROWS - napp - nset
-        }
-        var d: u64 = 0
-        while d < ndatei && lp < 3800 {
-            let t: u64 = dtreffer[(d) as usize]
-            nidx.path_of(t, (&path[0 as usize]) as u64, 250)
-            farben[((napp + nset + d)) as usize] =
-                uitheme.theme(uitheme.C_TEXT_MUTED)
-            let dnm: u64 = nidx.name_at(t)
-            var j2: u64 = 0
-            while (*((dnm + j2) as *mut u8)) != 0 as u8 && lp < 3800 {
-                items[(lp) as usize] = *((dnm + j2) as *mut u8)
-                lp = lp + 1
-                j2 = j2 + 1
-            }
-            if lp < 3800 {
-                items[(lp) as usize] = 9 as u8
-                lp = lp + 1
-            }
-            var schnitt: u64 = 0
-            var j3: u64 = 0
-            while (*(((&path[0 as usize]) as u64 + j3) as *mut u8))
-                != 0 as u8 {
-                if (*(((&path[0 as usize]) as u64 + j3) as *mut u8))
-                    == 47 as u8 {
-                    schnitt = j3
-                }
-                j3 = j3 + 1
-            }
-            if schnitt == 0 {
-                schnitt = 1
-            }
-            j3 = 0
-            while j3 < schnitt && lp < 3880 {
-                items[(lp) as usize] =
-                    *(((&path[0 as usize]) as u64 + j3) as *mut u8)
-                lp = lp + 1
-                j3 = j3 + 1
-            }
-            items[(lp) as usize] = 10 as u8
-            lp = lp + 1
-            d = d + 1
-        }
-        ntreffer = napp + nset + ndatei
-    }
-    g_best_sel = false
-    if g_best_line != NO_LINE {
-        g_best_icon = farben[(g_best_line) as usize]
-        var ci: u64 = g_best_line
-        while ci + 1 < ntreffer && ci + 1 < 64 {
-            farben[(ci) as usize] = farben[((ci + 1)) as usize]
-            ci = ci + 1
-        }
-        g_best_sel = true
-    }
-    let rank_us: u64 = nidx.mono_us() -% rank_t0
-    items[(lp) as usize] = 0 as u8
-    // the list is a blob table on the scene tree: describe it again
-    refit_menu()
-    fuiscene.refresh()
-    uimotion.group_begin(GROUP_RESULTS)
-    fuiscene.table_set_sel(K_LIST, 0)
-    say((&s_s[0 as usize]) as u64)
-    say((&suchfeld[0 as usize]) as u64)
-    say((&s_t[0 as usize]) as u64)
-    sayn(ntreffer)
-    var s_ap: [u8; 8] = " apps=\0\0"
-    var s_da: [u8; 12] = "  dateien=\0\0"
-    kv((&s_ap[0 as usize]) as u64, napp)
-    kv((&s_da[0 as usize]) as u64, ndatei)
-    var s_se: [u8; 12] = "  settings=\0"
-    kv((&s_se[0 as usize]) as u64, nset)
-    var s_ct: [u8; 6] = " cat=\0"
-    kv((&s_ct[0 as usize]) as u64, g_cat)
-    var s_us: [u8; 6] = " us=\0\0"
-    kv((&s_us[0 as usize]) as u64, rank_us)
-    nl()
-    if napp > 0 && g_cat == CAT_ALL {
-        var s_bs: [u8; 22] = "launcher: best name=[\0"
-        var s_bz: [u8; 4] = "]\0\0\0"
-        say((&s_bs[0 as usize]) as u64)
-        say(best_name())
-        say((&s_bz[0 as usize]) as u64)
-        nl()
-    }
-    var s_sh: [u8; 20] = "launcher: setting [\0"
-    var s_st: [u8; 18] = "launcher: store [\0"
-    var s_sz: [u8; 3] = "]\0\0"
-    var s_sp: [u8; 8] = " path=[\0"
-    var q2: u64 = 0
-    while q2 < nset {
-        let sq: u64 = sreffer[(q2) as usize]
-        if startcat.is_hit(sq) {
-            say((&s_st[0 as usize]) as u64)
-            say(startcat.short_at(sq))
-        } else {
-            say((&s_sh[0 as usize]) as u64)
-            say(startsettings.title_at(sq))
-            say((&s_sz[0 as usize]) as u64)
-            say((&s_sp[0 as usize]) as u64)
-            say(startsettings.path_at(sq))
-        }
-        say((&s_sz[0 as usize]) as u64)
-        nl()
-        q2 = q2 + 1
-    }
-    var d2: u64 = 0
-    while d2 < ndatei {
-        var s_df: [u8; 20] = "launcher: file \0\0\0\0\0"
-        nidx.path_of(dtreffer[(d2) as usize], (&path[0 as usize]) as u64,
-            250)
-        say((&s_df[0 as usize]) as u64)
-        kv((&si[0 as usize]) as u64, napp + nset + d2)
-        say((&sn[0 as usize]) as u64)
-        say((&path[0 as usize]) as u64)
-        say((&sz[0 as usize]) as u64)
-        nl()
-        d2 = d2 + 1
-    }
-    // ===================================================== RUNDE ECHTHARDWARE-1
-    //   panic: index out of bounds in '[u64; 16]'
-    //          at kernel/user/launcher.fi:199
-    k = 0
-    while k < napp && k < 48 {
-        let a: u64 = treffer[(k) as usize]
-        say((&s_e[0 as usize]) as u64)
-        kv((&si[0 as usize]) as u64, k)
-        say((&sn[0 as usize]) as u64)
-        say(appdir.name_of(a))
-        say((&sx[0 as usize]) as u64)
-        say(appdir.exec_of(a))
-        say((&sz[0 as usize]) as u64)
-        nl()
-        k = k + 1
-    }
-}
-
-fn starten(line: u64) {
-    var s_go: [u8; 21] = "launcher: start \0\0\0\0\0"
-    var s_p: [u8; 8] = " pid=\0\0\0"
-    var arg: [u8; 160] = [0 as u8; 160]
-    if line >= ntreffer {
-        return
-    }
-    if line >= napp && line < napp + nset {
-        let hit: u64 = sreffer[(line - napp) as usize]
-        if startcat.is_hit(hit) {
-            open_store_hit(hit)
-        } else {
-            open_setting(hit)
-        }
-        return
-    }
-    if line >= napp {
-        var s_df: [u8; 22] = "launcher: open file [\0"
-        var s_zu2: [u8; 4] = "]\0\0\0"
-        var s_op: [u8; 8] = " pid=\0\0\0"
-        var argv0: [u64; 4] = [0; 4]
-        nidx.path_of(dtreffer[((line - napp - nset)) as usize],
-            (&path[0 as usize]) as u64, 250)
-        let fpid: u64 = ulib.sys(SYS_FOPEN, (&path[0 as usize]) as u64,
-            (&argv0[0 as usize]) as u64, 0)
-        var file_tok: [u8; 24] = [0 as u8; 24]
-        startrank.file_token(nidx.name_at(dtreffer[((line - napp - nset)) as usize]), (&file_tok[0 as usize]) as u64)
-        startlearn.record((&suchfeld[0 as usize]) as u64, (&file_tok[0 as usize]) as u64)
-        say((&s_df[0 as usize]) as u64)
-        say((&path[0 as usize]) as u64)
-        say((&s_zu2[0 as usize]) as u64)
-        say((&s_op[0 as usize]) as u64)
-        sayn(fpid)
-        nl()
-        return
-    }
-    starten_app(treffer[(line) as usize])
-}
-
-fn append_text(at: u64, src: u64) -> u64 {
-    var w: u64 = at
-    var j: u64 = 0
-    while (*((src + j) as *mut u8)) != 0 as u8 && w < 3880 {
-        items[(w) as usize] = *((src + j) as *mut u8)
-        w = w + 1
-        j = j + 1
-    }
-    return w
-}
-
-fn filter_files(n: u64) -> u64 {
-    if g_cat != CAT_DOCS && g_cat != CAT_FOLDERS {
-        return n
-    }
-    var kept: u64 = 0
-    var i: u64 = 0
-    while i < n {
-        let f: u64 = dtreffer[(i) as usize]
-        if nidx.is_dir_at(f) == (g_cat == CAT_FOLDERS) {
-            dtreffer[(kept) as usize] = f
-            kept = kept + 1
-        }
-        i = i + 1
-    }
-    return kept
-}
-
-fn open_store_hit(hit: u64) {
-    var s_so: [u8; 24] = "launcher: store open [\0\0"
-    var s_sc: [u8; 8] = "] pid=\0\0"
-    let pid: u64 = startcat.open_store(hit)
-    say((&s_so[0 as usize]) as u64)
-    say(startcat.short_at(hit))
-    say((&s_sc[0 as usize]) as u64)
-    sayn(pid)
-    nl()
-    if !errno.is_error(pid) {
-        zumachen()
-    }
-}
-
-fn open_setting(page: u64) {
-    let pid: u64 = startsettings.open_page(page)
-    say((&s_setopen[0 as usize]) as u64)
-    sayn(page)
-    var s_pid: [u8; 6] = " pid=\0"
-    say((&s_pid[0 as usize]) as u64)
-    sayn(pid)
-    nl()
-    if !errno.is_error(pid) {
-        zumachen()
-    }
-}
-
-// r402: a PROGRAMME (index into the directory) is started -- from a hit row, a pinned tile or a
-// recommended row. The recent ones are remembered for the "Recommended" block.
-fn starten_app(a: u64) {
-    var s_go: [u8; 21] = "launcher: start \0\0\0\0\0"
-    var s_p: [u8; 8] = " pid=\0\0\0"
-    var arg: [u8; 160] = [0 as u8; 160]
-    ulib.strncpy((&arg[0 as usize]) as u64, appdir.exec_of(a), 150)
-    // ================================================ ROUND NETVIEW
-    //
-    // WHICH NETWORK THIS PROGRAM STARTS WITH. The two places it can be
-    // written and the order between them are in `appdir.view_for`; here
-    // there is only the consequence. A view that is not `real` is put
-    // on by starting `/bin/netview` INSTEAD -- the same tool the shell
-    // and the file manager use, with the same rule behind it, so this
-    // program needs no privilege and no knowledge of how a view is set.
-    var who: [u8; 64] = [0 as u8; 64]
-    var v0: [u8; 5] = "real\0"
-    var v1: [u8; 9] = "filtered\0"
-    var v2: [u8; 6] = "faked\0"
-    var v3: [u8; 5] = "none\0"
-    var tool: [u8; 13] = "/bin/netview\0"
-    var s_nv: [u8; 19] = "launcher: netview \0"
-    var argv: [u64; 3] = [0 as u64; 3]
-    if !pw.name_of_uid(pw.session_uid(), (&who[0 as usize]) as u64, 64) {
-        who[0 as usize] = 0 as u8
-    }
-    let v: u64 = appdir.view_for((&who[0 as usize]) as u64, a,
-        appdir.name_of(a))
-    var pid: u64 = 0
-    if v == ulib.V_REAL {
-        pid = appreg.launch((&arg[0 as usize]) as u64, 0, 0)
-    } else {
-        var word: u64 = (&v0[0 as usize]) as u64
-        if v == ulib.V_FILTERED {
-            word = (&v1[0 as usize]) as u64
-        } else if v == ulib.V_FAKED {
-            word = (&v2[0 as usize]) as u64
-        } else if v == ulib.V_NONE {
-            word = (&v3[0 as usize]) as u64
-        }
-        argv[0 as usize] = (&tool[0 as usize]) as u64
-        argv[1 as usize] = word
-        argv[2 as usize] = (&arg[0 as usize]) as u64
-        pid = ulib.spawn_app((&tool[0 as usize]) as u64,
-            (&argv[0 as usize]) as u64, 3)
-        say((&s_nv[0 as usize]) as u64)
-        say(word)
-        nl()
-    }
-    if errno.is_error(pid) {
-        // DELL ROUND (04.10.2026): the start was refused (no free slot in
-        // the task table, or no memory). The menu stays open and a dialog
-        // says what to do; before, nothing happened and nothing was said.
-        say((&s_full[0 as usize]) as u64)
-        sayn(pid)
-        nl()
-        // ONLY "no free slot" / "no memory" (EAGAIN 11, ENOMEM 12) says "too many programs". Every other
-        // refusal (missing file, no right, broken image) used to say it too -- and sent the person to close
-        // windows that were never the problem.
-        let code: u64 = 0 -% pid
-        if code == 11 || code == 12 {
-            fuiscene.dialog_open(msg.get((&k_full_t[0 as usize]) as u64),
-                msg.get((&k_full_x[0 as usize]) as u64),
-                msg.get((&k_sbok[0 as usize]) as u64), 0)
-        } else {
-            fuiscene.dialog_open(msg.get((&k_fail_t[0 as usize]) as u64),
-                msg.get((&k_fail_x[0 as usize]) as u64),
-                msg.get((&k_sbok[0 as usize]) as u64), 0)
-        }
-        return
-    }
-    say((&s_go[0 as usize]) as u64)
-    say((&arg[0 as usize]) as u64)
-    say((&s_p[0 as usize]) as u64)
-    sayn(pid)
-    nl()
-    mru_push(a)
-    mru_save()
-    var used_token: [u8; 24] = [0 as u8; 24]
-    app_token(a, (&used_token[0 as usize]) as u64)
-    startuse.bump((&used_token[0 as usize]) as u64)
-    startlearn.record((&suchfeld[0 as usize]) as u64, (&used_token[0 as usize]) as u64)
-    var s_use: [u8; 16] = "launcher: use [\0"
-    var s_uses: [u8; 6] = "] n=\0\0"
-    say((&s_use[0 as usize]) as u64)
-    say((&used_token[0 as usize]) as u64)
-    say((&s_uses[0 as usize]) as u64)
-    sayn(startuse.uses_of((&used_token[0 as usize]) as u64))
-    nl()
-    zumachen()
-}
-
-// ================================================== pinned tiles: the context menu of the Start menu
-//
-// The bundle name of programme `a` ("terminal.osp" -> "terminal", 23 bytes at most) into `out` (NUL ended).
-fn app_token(a: u64, out: u64) {
-    startuse.app_token(appdir.file_of(a), out)
-}
-
-// `/etc/startpins.conf`: the line `pins=a,b,c`. A missing file keeps the directory order.
-fn pins_read() {
-    let found: u64 = namelist.read((&lp_pins[0 as usize]) as u64, (&lk_pins[0 as usize]) as u64,
-        (&pin_tok[0 as usize]) as u64, 24)
-    if found == namelist.MISSING {
-        return
-    }
-    g_pins_set = true
-    pin_tn = found - 1
-}
-
-fn pins_write() {
-    namelist.write((&lp_pins[0 as usize]) as u64, (&lk_pins[0 as usize]) as u64, (&pin_tok[0 as usize]) as u64, pin_tn)
-}
-
-// "Unpin from Start": the list of names is made explicit (first time: the directory order) and loses `a`.
-fn pin_remove(a: u64) {
-    var tk: [u8; 24] = [0 as u8; 24]
-    app_token(a, (&tk[0 as usize]) as u64)
-    if !g_pins_set {
-        pin_tn = 0
-        var q: u64 = 0
-        while q < all_n && pin_tn < 24 {
-            app_token(all_app[(q) as usize], (&pin_tok[0 as usize]) as u64 + pin_tn * 24)
-            pin_tn = pin_tn + 1
-            q = q + 1
-        }
-        g_pins_set = true
-    }
-    var o: u64 = 0
-    var i: u64 = 0
-    while i < pin_tn {
-        let zp: u64 = (&pin_tok[0 as usize]) as u64 + i * 24
-        if !ulib.streq(zp, (&tk[0 as usize]) as u64) {
-            if o != i {
-                ulib.strcpy((&pin_tok[0 as usize]) as u64 + o * 24, zp)
-            }
-            o = o + 1
-        }
-        i = i + 1
-    }
-    pin_tn = o
-    pins_write()
-}
-
-// "Pin to taskbar": `/etc/taskbar.conf` gets the name in its `pins=` line (the bar re-reads the file twice a
-// second). Already there, or ten pins already: nothing happens.
-fn taskbar_pin_add(a: u64) {
-    var tk: [u8; 24] = [0 as u8; 24]
-    app_token(a, (&tk[0 as usize]) as u64)
-    var buf: [u8; 1400] = [0 as u8; 1400]
-    let b: u64 = (&buf[0 as usize]) as u64
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&lp_tbconf[0 as usize]) as u64, 0, 0)
-    if ulib.bad(fd) {
-        return
-    }
-    var n: u64 = ulib.sys(ulib.SYS_READ, fd, b, 1023)
-    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    if ulib.bad(n) {
-        return
-    }
-    // the line `pins=`: [ls, le) is its value
-    var ls: u64 = 0
-    var le: u64 = 0
-    var found: bool = false
-    var i: u64 = 0
-    while i < n {
-        if (i == 0 || __mmio_read8((b + i - 1) as *mut u8) == 10 as u8) && i + 5 <= n
-            && __mmio_read8((b + i) as *mut u8) == 112 as u8 && __mmio_read8((b + i + 1) as *mut u8) == 105 as u8
-            && __mmio_read8((b + i + 2) as *mut u8) == 110 as u8 && __mmio_read8((b + i + 3) as *mut u8) == 115 as u8
-            && __mmio_read8((b + i + 4) as *mut u8) == 61 as u8 {
-            found = true
-            ls = i + 5
-            le = ls
-            while le < n && __mmio_read8((b + le) as *mut u8) != 10 as u8 {
-                le = le + 1
-            }
-            break
-        }
-        i = i + 1
-    }
-    var cnt: u64 = 0
-    if found && le > ls {
-        cnt = 1
-        var q: u64 = ls
-        var wl: u64 = 0
-        var same: bool = true
-        while q <= le {
-            var ch: u8 = 44 as u8
-            if q < le {
-                ch = __mmio_read8((b + q) as *mut u8)
-            }
-            if ch == 44 as u8 {
-                if wl > 0 && same && tk[(wl) as usize] == 0 as u8 {
-                    return
-                }
-                wl = 0
-                same = true
-                if q < le {
-                    cnt = cnt + 1
-                }
-            } else {
-                if wl >= 23 || ch != tk[(wl) as usize] {
-                    same = false
-                }
-                if wl < 23 {
-                    wl = wl + 1
-                }
-            }
-            q = q + 1
-        }
-    }
-    if cnt >= 10 {
-        return
-    }
-    let tl: u64 = text.length((&tk[0 as usize]) as u64)
-    if !found {
-        if n > 0 && __mmio_read8((b + n - 1) as *mut u8) != 10 as u8 {
-            __mmio_write8((b + n) as *mut u8, 10 as u8)
-            n = n + 1
-        }
-        var k: u64 = 0
-        while k < 4 {
-            __mmio_write8((b + n) as *mut u8, lk_pins[(k) as usize])
-            n = n + 1
-            k = k + 1
-        }
-        __mmio_write8((b + n) as *mut u8, 61 as u8)
-        n = n + 1
-        memcopy.copy(b + n, (&tk[0 as usize]) as u64, tl)
-        n = n + tl
-        __mmio_write8((b + n) as *mut u8, 10 as u8)
-        n = n + 1
-    } else {
-        // make room at `le`: move the tail up, then write [, ]name
-        var add: u64 = tl
-        if le > ls {
-            add = tl + 1
-        }
-        var m: u64 = n
-        while m > le {
-            __mmio_write8((b + m - 1 + add) as *mut u8, __mmio_read8((b + m - 1) as *mut u8))
-            m = m - 1
-        }
-        var w: u64 = le
-        if le > ls {
-            __mmio_write8((b + w) as *mut u8, 44 as u8)
-            w = w + 1
-        }
-        memcopy.copy(b + w, (&tk[0 as usize]) as u64, tl)
-        n = n + add
-    }
-    let wfd: u64 = io.create((&lp_tbconf[0 as usize]) as u64)
-    if ulib.bad(wfd) {
-        return
-    }
-    let _w: u64 = io.write_all(wfd, b, n)
-    io.close(wfd)
-}
-
-// Action ids of the start tile menu (they equal the 1-based row numbers the menu had before the registry).
-const CA_START: u64 = 1
-const CA_UNPIN: u64 = 2
-const CA_PIN_TASKBAR: u64 = 3
-
-fn ctx_register() {
-    if ctx_regd != 0 {
-        return
-    }
-    ctx_regd = 1
-    ctxreg.add(ctxreg.CTX_START_TILE, (&k_ctx1[0 as usize]) as u64, CA_START, 0)
-    ctxreg.add(ctxreg.CTX_START_TILE, (&k_ctx2[0 as usize]) as u64, CA_UNPIN, 0)
-    ctxreg.add(ctxreg.CTX_START_TILE, (&k_ctx3[0 as usize]) as u64, CA_PIN_TASKBAR, 0)
-}
-
-// The right button on a pinned tile: the menu opens at the pointer.
-fn ctx_open(idx: u64, x: u64, y: u64) {
-    if idx >= pin_n {
-        return
-    }
-    ctx_open_app(pin_app[(idx) as usize], idx, x, y)
-}
-
-fn ctx_open_app(app: u64, idx: u64, x: u64, y: u64) {
-    if ctx_menu != 0 || pw_menu != 0 {
-        return
-    }
-    // rows come from the registry (kernel/user/ctxreg.fi): built-in rows below, plus the entries of /etc/ctxmenu.conf
-    ctx_register()
-    let n: u64 = ctxreg.build(ctxreg.CTX_START_TILE, 0)
-    if n == 0 {
-        return
-    }
-    ctx_app = app
-    fuiscene.menu_open(x, y, fuiscene.sp(230), ctxreg.text_nul(), n)
-    ctx_menu = 1
-    say((&s_ctxo[0 as usize]) as u64)
-    sayn(idx)
-    nl()
-}
-
-// A choice of the context menu (`pick` 1-based, as `menu_pick` answers).
-fn ctx_pick(pick: u64) {
-    ctx_menu = 0
-    say((&s_ctxp[0 as usize]) as u64)
-    sayn(pick)
-    nl()
-    if pick == 0 {
-        return
-    }
-    let act: u64 = ctxreg.act_at(pick - 1)
-    if act == CA_START {
-        starten_app(ctx_app)
-    } else if act == CA_UNPIN {
-        say((&s_ctxu[0 as usize]) as u64)
-        say(appdir.file_of(ctx_app))
-        nl()
-        pin_remove(ctx_app)
-        new_find()
-        fuiscene.refresh()
-    } else if act == CA_PIN_TASKBAR {
-        say((&s_ctxt[0 as usize]) as u64)
-        say(appdir.file_of(ctx_app))
-        nl()
-        taskbar_pin_add(ctx_app)
-    } else if ctxreg.is_ext(act) {
-        let _e: u64 = ctxreg.run_ext(act)
-    }
-}
-
-// r402: the last programmes started, most recent first, six at most (in memory: the launcher
-// stays alive while the machine runs).
-fn mru_push(a: u64) {
-    var k: u64 = 0
-    while k < mru_n && mru[(k) as usize] != a {
-        k = k + 1
-    }
-    if k == mru_n {
-        if mru_n < 6 {
-            mru_n = mru_n + 1
-        }
-        k = mru_n - 1
-    }
-    while k > 0 {
-        mru[(k) as usize] = mru[(k - 1) as usize]
-        k = k - 1
-    }
-    mru[0 as usize] = a
-}
-
-fn mru_resolve(tok: u64, keep: u64, n: u64) {
-    var probe: [u8; 24] = [0 as u8; 24]
-    mru_n = 0
-    var k: u64 = 0
-    while k < keep {
-        var j: u64 = 0
-        while j < n {
-            app_token(j, (&probe[0 as usize]) as u64)
-            if ulib.streq((&probe[0 as usize]) as u64, tok + k * 24) {
-                mru[(mru_n) as usize] = j
-                mru_n = mru_n + 1
-                break
-            }
-            j = j + 1
-        }
-        k = k + 1
-    }
-}
-
-fn mru_save() {
-    var k: u64 = 0
-    while k < mru_n {
-        app_token(mru[(k) as usize], (&rec_tok[0 as usize]) as u64 + k * 24)
-        k = k + 1
-    }
-    namelist.write((&lp_recent[0 as usize]) as u64, (&lk_recent[0 as usize]) as u64, (&rec_tok[0 as usize]) as u64, mru_n)
-    mru_say_file()
-}
-
-fn mru_say_file() {
-    var s_head: [u8; 25] = "launcher: recent file n=\0"
-    var s_open: [u8; 3] = " [\0"
-    var s_close: [u8; 2] = "]\0"
-    var back: [u8; 144] = [0 as u8; 144]
-    let found: u64 = namelist.read((&lp_recent[0 as usize]) as u64, (&lk_recent[0 as usize]) as u64,
-        (&back[0 as usize]) as u64, 6)
-    if found == namelist.MISSING {
-        return
-    }
-    say((&s_head[0 as usize]) as u64)
-    sayn(found - 1)
-    var k: u64 = 0
-    while k + 1 < found {
-        say((&s_open[0 as usize]) as u64)
-        say((&back[0 as usize]) as u64 + k * 24)
-        say((&s_close[0 as usize]) as u64)
-        k = k + 1
-    }
-    nl()
-}
-
-fn mru_load(n: u64) {
-    let found: u64 = namelist.read((&lp_recent[0 as usize]) as u64, (&lk_recent[0 as usize]) as u64,
-        (&rec_tok[0 as usize]) as u64, 6)
-    if found == namelist.MISSING {
-        return
-    }
-    mru_resolve((&rec_tok[0 as usize]) as u64, found - 1, n)
-}
-
-// r402: how many pinned and recommended rows fit, and how high the window is (design points).
-// H(pr, rr) = 20 + 40 + 8 + 32 + pr*88 + 4 + 32 + rr*52 + 8 + 56 + 20 + 4; the biggest pair that
-// fits the work area and is not more than there is to show.
-fn w11_layout(napps: u64, avail_d: u64) {
-    var pr: u64 = 3
-    // three rows of recommended programmes only where there are many programmes; a small
-    // system keeps the menu short (two rows = four entries)
-    var rr: u64 = 2
-    if napps > 12 {
-        rr = 3
-    }
-    var need_p: u64 = (napps + 5) / 6
-
-    if need_p < 1 {
-        need_p = 1
-    }
-    if need_p < pr {
-        pr = need_p
-    }
-    while w11_total(pr, rr) > avail_d && (pr > 1 || rr > 0) {
-        if rr > 1 && (rr >= pr || pr == 1) {
-            rr = rr - 1
-        } else if pr > 1 {
-            pr = pr - 1
-        } else {
-            rr = rr - 1
-        }
-    }
-    g_pr = pr
-    g_rr = rr
-    g_hd = w11_total(pr, rr)
-}
-
-fn w11_total(pr: u64, rr: u64) -> u64 {
-    if rr == 0 {
-        var t: u64 = W11_FIXED_COMPACT + pr * 88
-        if t < W11_COMPACT_MIN {
-            t = W11_COMPACT_MIN
-        }
-        return t
-    }
-    return 224 + w11_mid(pr, rr)
-}
-
-// The height of the middle of the window (between the search field and the footer line): the
-// home view needs pr*88 + rr*52, the result list at least four rows of 52 (+ its 36 of header)
-fn w11_mid(pr: u64, rr: u64) -> u64 {
-    var m: u64 = pr * 88 + rr * 52
-    if m < 176 {
-        m = 176
-    }
-    return m
-}
-
-// The pinned tiles and the recommended rows for the home view, from the directory order and the
-// recent list.
-fn home_prepare() {
-    var n: u64 = all_n
-    if n > g_pr * 6 {
-        n = g_pr * 6
-    }
-    var k: u64 = 0
-    if g_pins_set {
-        // the person's own list: the names of `/etc/startpins.conf` in their order (a name without a
-        // bundle is skipped)
-        var m0: u64 = 0
-        var t: u64 = 0
-        var tk: [u8; 24] = [0 as u8; 24]
-        while t < pin_tn && m0 < n {
-            var j: u64 = 0
-            while j < all_n {
-                app_token(all_app[(j) as usize], (&tk[0 as usize]) as u64)
-                if ulib.streq((&tk[0 as usize]) as u64, (&pin_tok[0 as usize]) as u64 + t * 24) {
-                    pin_app[(m0) as usize] = all_app[(j) as usize]
-                    m0 = m0 + 1
-                    break
-                }
-                j = j + 1
-            }
-            t = t + 1
-        }
-        n = m0
-    } else {
-        while k < n {
-            pin_app[(k) as usize] = all_app[(k) as usize]
-            k = k + 1
-        }
-    }
-    pin_n = n
-    k = 0
-    while k < n {
-        pin_ico[(k) as usize] = appdir.icon_load(pin_app[(k) as usize])
-        k = k + 1
-    }
-    // recommended: only what was opened recently
-    var want: u64 = g_rr * 2
-    if want > 6 {
-        want = 6
-    }
-    var m: u64 = startrank.suggest_apps((&rec_app[0 as usize]) as u64, want)
-    var j: u64 = 0
-    while j < mru_n && m < want {
-        var dup: bool = false
-        var d: u64 = 0
-        while d < m {
-            if rec_app[(d) as usize] == mru[(j) as usize] {
-                dup = true
-            }
-            d = d + 1
-        }
-        if !dup {
-            rec_app[(m) as usize] = mru[(j) as usize]
-            m = m + 1
-        }
-        j = j + 1
-    }
-    rec_n = m
-    var r: u64 = 0
-    while r < m {
-        rec_ico[(r) as usize] = appdir.icon_load(rec_app[(r) as usize])
-        r = r + 1
-    }
-}
-
-fn zumachen() {
-    var s_zu: [u8; 21] = "launcher: zugemacht\0\0"
-    if !g_open {
-        return
-    }
-    fuiscene.hide(true)
-    g_open = false
-    g_clear = true
-    say((&s_zu[0 as usize]) as u64)
-    nl()
-}
-
-static mut lp_conf: [u8; 20] = "/etc/taskbar.conf\0\0\0"
-static mut lk_align: [u8; 6] = "align\0"
-static mut lw_center: [u8; 7] = "center\0"
-static mut lk_height: [u8; 7] = "height\0"
-static mut lp_style: [u8; 20] = "/etc/startmenu.conf\0"
-static mut lw_style: [u8; 11] = "style=list\0"
-static mut l_align: u64 = 0 // 0 = links, 1 = mittig
-static mut l_bar: u64 = 40
-
-fn conf_read() {
-    var buf: [u8; 256] = [0 as u8; 256]
-    var word: [u8; 24] = [0 as u8; 24]
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&lp_conf[0 as usize]) as u64, 0, 0)
-    if ulib.bad(fd) {
-        return
-    }
-    let b: u64 = (&buf[0 as usize]) as u64
-    let n: u64 = ulib.sys(ulib.SYS_READ, fd, b, 255)
-    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    if ulib.bad(n) || n == 0 {
-        return
-    }
-    var i: u64 = 0
-    while i < n {
-        let ks: u64 = i
-        var ke: u64 = i
-        while ke < n && __mmio_read8((b + ke) as *mut u8) != 61 as u8
-            && __mmio_read8((b + ke) as *mut u8) != 10 as u8 {
-            ke = ke + 1
-        }
-        if ke < n && __mmio_read8((b + ke) as *mut u8) == 61 as u8 {
-            let vs: u64 = ke + 1
-            var ve: u64 = vs
-            while ve < n && __mmio_read8((b + ve) as *mut u8) != 10 as u8
-                && __mmio_read8((b + ve) as *mut u8) != 13 as u8 {
-                ve = ve + 1
-            }
-            let wp: u64 = (&word[0 as usize]) as u64
-            var k: u64 = 0
-            var v: u64 = 0
-            var ziffern: u64 = 0
-            while vs + k < ve && k < 23 {
-                let c: u64 = __mmio_read8((b + vs + k) as *mut u8) as u64
-                __mmio_write8((wp + k) as *mut u8, c as u8)
-                if c >= 48 && c <= 57 {
-                    v = v * 10 + (c - 48)
-                    ziffern = ziffern + 1
-                }
-                k = k + 1
-            }
-            __mmio_write8((wp + k) as *mut u8, 0 as u8)
-            if key_is(b + ks, ke - ks, (&lk_align[0 as usize]) as u64) {
-                if ulib.streq(wp, (&lw_center[0 as usize]) as u64) {
-                    l_align = 1
-                }
-            } else if key_is(b + ks, ke - ks,
-                (&lk_height[0 as usize]) as u64) {
-                if ziffern > 0 && v > 0 && v < 400 {
-                    l_bar = v
-                }
-            }
-            i = ve + 1
-        } else {
-            i = ke + 1
-        }
-    }
-}
-
-// r402: `/etc/startmenu.conf` with the line `style=list` keeps the old list window (the runs that
-// measure the list's rows use it). A file of its own, because the bar rewrites taskbar.conf and
-// drops what it does not know.
-fn start_style_read() {
-    var buf: [u8; 128] = [0 as u8; 128]
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&lp_style[0 as usize]) as u64, 0, 0)
-    if ulib.bad(fd) {
-        return
-    }
-    let b: u64 = (&buf[0 as usize]) as u64
-    let n: u64 = ulib.sys(ulib.SYS_READ, fd, b, 127)
-    let _c: u64 = ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    if ulib.bad(n) || n < 10 {
-        return
-    }
-    var i: u64 = 0
-    while i + 10 <= n {
-        var k: u64 = 0
-        while k < 10 && __mmio_read8((b + i + k) as *mut u8) == __mmio_read8(
-            ((&lw_style[0 as usize]) as u64 + k) as *mut u8) {
-            k = k + 1
-        }
-        if k == 10 {
-            g_w11 = false
-        }
-        i = i + 1
-    }
-    if buf_has(b, n, (&lw_refresh_off[0 as usize]) as u64, 11) {
-        g_refresh = false
-    }
-}
-
-fn buf_has(b: u64, n: u64, word: u64, wl: u64) -> bool {
-    var i: u64 = 0
-    while i + wl <= n {
-        var k: u64 = 0
-        while k < wl && __mmio_read8((b + i + k) as *mut u8) == __mmio_read8((word + k) as *mut u8) {
-            k = k + 1
-        }
-        if k == wl {
-            return true
-        }
-        i = i + 1
-    }
-    return false
-}
-
-fn apps_refresh() -> bool {
-    if !g_refresh {
-        return false
-    }
-    let fp: u64 = appdir.fingerprint((&t_dir[0 as usize]) as u64)
-    if fp == g_fp {
-        return false
-    }
-    g_fp = fp
-    var tok: [u8; 144] = [0 as u8; 144]
-    var empty_q: [u8; 2] = [0 as u8; 2]
-    let keep: u64 = mru_n
-    var k: u64 = 0
-    while k < keep {
-        app_token(mru[(k) as usize], (&tok[0 as usize]) as u64 + k * 24)
-        k = k + 1
-    }
-    let n: u64 = appdir.load((&t_dir[0 as usize]) as u64, g_nokeys)
-    all_n = appdir.search((&empty_q[0 as usize]) as u64, (&all_app[0 as usize]) as u64, 48)
-    mru_resolve((&tok[0 as usize]) as u64, keep, n)
-    pins_read()
-    startcat.reset()
-    new_find()
-    say((&s_reload[0 as usize]) as u64)
-    sayn(n)
-    nl()
-    return true
-}
-
-fn key_is(p: u64, n: u64, name: u64) -> bool {
-    var i: u64 = 0
-    while i < n {
-        let c: u64 = __mmio_read8((p + i) as *mut u8) as u64
-        let d: u64 = __mmio_read8((name + i) as *mut u8) as u64
-        if d == 0 || c != d {
-            return false
-        }
-        i = i + 1
-    }
-    return __mmio_read8((name + n) as *mut u8) == 0 as u8
-}
-
-fn anker_x(bw: u64) -> u64 {
-    // r831: relative to the output the menu opens on (head_bx/head_bw are 0 / the whole screen on one output)
-    let sw: u64 = hosthead.head_bw()
-    let hx0: u64 = hosthead.head_bx()
-    if l_align == 1 {
-        if sw > bw {
-            return hx0 + (sw - bw) / 2
-        }
-        return hx0
-    }
-    return hx0 + 8
-}
-
-// r831: THE OUTPUT THE MENU OPENS ON. The taskbar of the clicked output sets it (hosthead.start_head_set) before it toggles the menu;
-// the menu follows it. `g_head` is the output the window stands on now. With one output (or an absent one) the head rectangle
-// stays "the whole screen", exactly as before.
-static mut g_head: u64 = 0
-static mut g_tr_scr: u64 = 0
-static mut g_tr_off: u64 = 9
-static mut g_settle: u64 = 0 // r1010: tick of the second placement after a size change (0 = none)
-static mut g_scr: u64 = 0 // r1007: screen size (w << 16 | h) at the last placement of the menu
-
-fn menu_height() -> u64 {
-    var avail_d: u64 = 640
-    let shh: u64 = hosthead.head_bh()
-    let barr: u64 = uiscale.sp(l_bar)
-    if shh > barr + 2 * AIR {
-        avail_d = (shh - barr - 2 * AIR) * 100 / uiscale.pct()
-    }
-    w11_layout(all_n, avail_d)
-    return uiscale.sp(g_hd)
-}
-
-fn say_geom(x: u64, y: u64, w: u64, h: u64) {
-    var s_g: [u8; 16] = "launcher: geom \0"
-    var s_x: [u8; 3] = "x=\0"
-    var s_y: [u8; 4] = " y=\0"
-    var s_w: [u8; 4] = " w=\0"
-    var s_h: [u8; 4] = " h=\0"
-    say((&s_g[0 as usize]) as u64)
-    say((&s_x[0 as usize]) as u64)
-    sayn(x)
-    say((&s_y[0 as usize]) as u64)
-    sayn(y)
-    say((&s_w[0 as usize]) as u64)
-    sayn(w)
-    say((&s_h[0 as usize]) as u64)
-    sayn(h)
-    nl()
-}
-
-fn best_fits() -> bool {
-    return g_best && g_hd >= W11_FIXED_COMPACT + CHIP_ROW_H + BEST_MIN_LIST_H + BEST_BLOCK_H
-}
-
-fn menu_width_d() -> u64 {
-    if g_w11 && best_fits() {
-        return W11_W + DETAIL_W + DETAIL_GAP
-    }
-    return W11_W
-}
-
-fn inner_width() -> u64 {
-    return menu_width_d() - 2 * WINDOW_PAD
-}
-
-fn refit_menu() {
-    if !g_w11 || g_bw == 0 {
-        return
-    }
-    let nh: u64 = menu_height()
-    let nw: u64 = uiscale.sp(menu_width_d())
-    if nh == g_bh && nw == g_bw {
-        return
-    }
-    g_bh = nh
-    g_bw = nw
-    let _ws: bool = fuiscene.win_size(nw, nh)
-    let hh: u64 = fuiscene.handle()
-    if hh != 0 {
-        let _mv: u64 = hostwin.win_move(hh, anker_x(nw), anker_y(nh))
-        an_arbeitsflaeche(g_win, nw, nh)
-    }
-    fuiscene.refresh()
-}
-
-fn head_follow(hd: u64) {
-    if hosthead.head_count() > 1 && hosthead.head_present(hd) {
-        hosthead.set_head_bounds(hosthead.head_field(hd, 0), hosthead.head_field(hd, 1), hosthead.head_field(hd, 2), hosthead.head_field(hd, 3))
-    } else {
-        hosthead.set_head_bounds(0, 0, 0, 0)
-    }
-}
-
-const AIR: u64 = 8
-
-const W11_FIXED_COMPACT: u64 = 188
-
-const W11_COMPACT_MIN: u64 = 296
-
-fn anker_y(bh: u64) -> u64 {
-    let sh2: u64 = hosthead.head_by() + hosthead.head_bh()
-    let bar: u64 = uiscale.sp(l_bar)
-    if sh2 > bar {
-        let bottom: u64 = sh2 - bar
-        if bottom > bh + AIR {
-            return bottom - bh - AIR
-        }
-    }
-    return 0
-}
-
-fn an_arbeitsflaeche(w: u64, bw: u64, bh: u64) {
-    let hh: u64 = fuiscene.handle()
-    if hh == 0 {
-        return
-    }
-    let wy: u64 = hostwin.work_y(hh)
-    let wh2: u64 = hostwin.work_h(hh)
-    let sh2: u64 = hosthead.screen_h()
-    if wh2 == 0 || wy + wh2 > sh2 {
-        return
-    }
-    let bottom: u64 = wy + wh2
-    var y: u64 = wy
-    if bottom > bh + AIR {
-        y = bottom - bh - AIR
-    }
-    let _m: u64 = hostwin.win_move(hh, anker_x(bw), y)
-}
-
-// ==================================================== RUNDE ENERGIE
-
-const SYS_REBOOT: u64 = 169
-const RB_POWEROFF: u64 = 0x4321FEDC
-const RB_RESTART: u64 = 0x01234567
-
-// ==================================================== RUNDE ACPI-EREIGNISSE
-const SYS_PWRGET: u64 = 1750
-const PG_BTN: u64 = 54
-const PG_S3OK: u64 = 57
-
-static mut pw_cmd: [u8; 13] = "/run/svc.cmd\0"
-static mut s_pwbtn: [u8; 30] = "launcher: power button\0\0\0\0\0\0\0\0"
-static mut pw_down: [u8; 10] = "shutdown\n\0"
-static mut s_pwoff: [u8; 29] = "launcher: power button off\0\0\0"
-static mut pw_btnoff: [u8; 16] = "/etc/pwrbtn.off\0"
-static mut pw_boot: [u8; 8] = "reboot\n\0"
-
-static mut k_pmenu: [u8; 11] = "power.menu\0"
-static mut k_pmenu_nos3: [u8; 16] = "power.menu.nos3\0"
-static mut k_ptitel: [u8; 12] = "power.title\0"
-static mut k_pitem: [u8; 11] = "power.item\0"
-static mut k_offt: [u8; 21] = "power.ask.off.title\0\0"
-static mut k_offq: [u8; 15] = "power.ask.off\0\0"
-static mut k_rebt: [u8; 24] = "power.ask.reboot.title\0\0"
-static mut k_rebq: [u8; 18] = "power.ask.reboot\0\0"
-static mut k_boff: [u8; 15] = "power.btn.off\0\0"
-static mut k_breb: [u8; 18] = "power.btn.reboot\0\0"
-static mut k_bcan: [u8; 18] = "power.btn.cancel\0\0"
-
-const POWER_N: u64 = 4
-const PW_AUS: u64 = 0
-const PW_FRESH: u64 = 1
-const PW_AB: u64 = 2
-// DAILY-DRIVER (r143): the fourth entry, "Energie sparen" -- standby (S3). The
-// kernel does it (sperre op 11 is the wish, op 12 the answer).
-const PW_SB: u64 = 3
-const SYS_LOCK_SB: u64 = 1870
-static mut pw_sb_wait: u64 = 0
-static mut k_sbt: [u8; 20] = "power.standby.title\0"
-static mut k_sb2: [u8; 18] = "power.standby.smp\0"
-static mut k_sb3: [u8; 19] = "power.standby.nos3\0"
-static mut k_sb4: [u8; 19] = "power.standby.fail\0"
-static mut k_sbok: [u8; 13] = "power.btn.ok\0"
-
-static mut pw_block: [u8; 64] = [0 as u8; 64]
-static mut pw_ask: u64 = 0
-static mut pw_menu: u64 = 0
-
-static mut s_pmauf: [u8; 24] = "launcher: power open\0\0\0\0"
-static mut s_pmwahl: [u8; 25] = "launcher: power pick=\0\0\0\0"
-static mut s_pmfrage: [u8; 26] = "launcher: power ask=\0\0\0\0\0\0"
-static mut s_pmtat: [u8; 24] = "launcher: power did \0\0\0\0"
-static mut s_pmab: [u8; 26] = "launcher: power cancel\0\0\0\0"
-static mut s_pmerr: [u8; 30] = "launcher: power ERROR cmd\0\0\0\0\0"
-
-fn pw_say(was: u64) -> bool {
-    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&pw_cmd[0 as usize]) as u64,
-        577, 0)
-    if ulib.bad(fd) {
-        return false
-    }
-    ulib.sys(ulib.SYS_WRITE, fd, was, text.length(was))
-    ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
-    return true
-}
-
-static mut pw_desk: [u8; 13] = "/bin/desktop\0"
-
-const PW_TIMEOUT: u64 = 10 // 10 x 50 ms = 500 ms
-
-static mut s_pwself: [u8; 27] = "launcher: power self off   "
-
-fn pw_self(fresh: bool) {
-    say((&s_pwself[0 as usize]) as u64)
-    nl()
-    ulib.sys(ulib.SYS_SYNC, 0, 0, 0)
-    if fresh {
-        ulib.sys(SYS_REBOOT, RB_RESTART, 0, 0)
-    } else {
-        ulib.sys(SYS_REBOOT, RB_POWEROFF, 0, 0)
-    }
-}
-
-// ============================================== RUNDE LOGIND (P-002)
-// ABMELDEN HEISST JETZT ABMELDEN.
-const SYS_LOCK: u64 = 1870
-const OP_SIGN_OUT: u64 = 9
-
-fn pw_sign_out() -> bool {
-    let rc: u64 = ulib.sys(SYS_LOCK, OP_SIGN_OUT, 0, 0)
-    return !ulib.bad(rc)
-}
-
-static mut pw_items: [u8; 200] = [0 as u8; 200]
-
-// The power menu: a popup of the scene tree over the window, standing on the
-// power button (right edges aligned, measured from the live node rect in pixels so the
-// UI scale is already included) and opening upwards. The catalogue text has the entries separated by '\n'; the
-// popup wants them separated by NUL.
-fn pw_menu_open() {
-    if pw_menu != 0 {
-        return
-    }
-    var menu_key: u64 = (&k_pmenu[0 as usize]) as u64
-    if ulib.sys(SYS_PWRGET, PG_S3OK, 0, 0) == 0 {
-        menu_key = (&k_pmenu_nos3[0 as usize]) as u64
-    }
-    let src: u64 = msg.get(menu_key)
-    let n: u64 = text.length(src)
-    var q: u64 = 0
-    while q < n && q < 190 {
-        let c: u8 = __mmio_read8((src + q) as *mut u8)
-        if c == 10 as u8 {
-            pw_items[(q) as usize] = 0 as u8
-        } else {
-            pw_items[(q) as usize] = c
-        }
-        q = q + 1
-    }
-    pw_items[(q) as usize] = 0 as u8
-    pw_items[((q + 1)) as usize] = 0 as u8
-    fuiscene.menu_open_above(fuiscene.node_of_key(K_POWER), fuiscene.sp(POWER_MENU_GAP), fuiscene.sp(POWER_MENU_W), (&pw_items[0 as usize]) as u64, POWER_N)
-    pw_menu = 1
-    say((&s_pmauf[0 as usize]) as u64)
-    say_power_geometry(fuiscene.node_of_key(K_POWER))
-    nl()
-}
-
-// Reported for tools/powermenu: popup rect and button rect in window pixels.
-fn say_power_geometry(btn: usize) {
-    var kmx: [u8; 4] = "mx=\0"
-    var kmy: [u8; 4] = "my=\0"
-    var kmw: [u8; 4] = "mw=\0"
-    var kmh: [u8; 4] = "mh=\0"
-    var kbx: [u8; 4] = "bx=\0"
-    var kby: [u8; 4] = "by=\0"
-    var kbw: [u8; 4] = "bw=\0"
-    var sp: [u8; 2] = " \0"
-    say((&sp[0 as usize]) as u64)
-    kv((&kmx[0 as usize]) as u64, fuiscene.menu_x())
-    kv((&kmy[0 as usize]) as u64, fuiscene.menu_y())
-    kv((&kmw[0 as usize]) as u64, fuiscene.menu_w())
-    kv((&kmh[0 as usize]) as u64, fuiscene.menu_h())
-    kv((&kbx[0 as usize]) as u64, fuiscene.node_x(btn))
-    kv((&kby[0 as usize]) as u64, fuiscene.node_y(btn))
-    kv((&kbw[0 as usize]) as u64, fuiscene.node_w(btn))
-}
-
-fn pw_ask_open(was: u64) {
-    if pw_ask != 0 {
-        return
-    }
-    var title: u64 = msg.get((&k_offt[0 as usize]) as u64)
-    var text: u64 = msg.get((&k_offq[0 as usize]) as u64)
-    var ja: u64 = msg.get((&k_boff[0 as usize]) as u64)
-    if was == 2 {
-        title = msg.get((&k_rebt[0 as usize]) as u64)
-        text = msg.get((&k_rebq[0 as usize]) as u64)
-        ja = msg.get((&k_breb[0 as usize]) as u64)
-    }
-    //     dl_no = dl_btn[0]
-    //     if nk > 1 { dl_no = dl_btn[nk - 1] }
-    let cancel: u64 = msg.get((&k_bcan[0 as usize]) as u64)
-    fuiscene.dialog_open(title, text, ja, cancel)
-    // the focus lies on CANCEL: Enter must never shut the machine down
-    fuiscene.dialog_default(1)
-    pw_ask = was
-    say((&s_pmfrage[0 as usize]) as u64)
-    sayn(was)
-    nl()
-}
-
-fn pw_do(was: u64) {
-    let fresh: bool = was == 2
-    var ok: bool = false
-    if fresh {
-        ok = pw_say((&pw_boot[0 as usize]) as u64)
-    } else {
-        ok = pw_say((&pw_down[0 as usize]) as u64)
-    }
-    say((&s_pmtat[0 as usize]) as u64)
-    sayn(was)
-    nl()
-    if !ok {
-        say((&s_pmerr[0 as usize]) as u64)
-        nl()
-        pw_self(fresh)
-        return
-    }
-    var k: u64 = 0
-    while k < PW_TIMEOUT {
-        clockapi.sleep_ms(50)
-        k = k + 1
-    }
-    pw_self(fresh)
-}
-
-// The footer's user. Z9 finding: the menu footer showed "root" after signing in as a user.
-// `getuid` is the id of THIS program (the kernel starts the launcher, so
-// 0); the user is whoever owns the SESSION (glogin records it, the lock
-// screen asks the same way). getuid stays the fallback for a system
-// without a sign-in.
-// W-U (r1059, z11): the launcher is started hidden at BOOT, before anybody has signed in, so the owner was still 0 when this ran once
-// at start-up and the footer kept "root" for the whole session. It is read again every time the menu is shown (`user_refresh` at
-// `g_offen = true`); the serial line is printed when the name changes.
-static mut g_who: u64 = 0xFFFFFFFF
-
-fn user_refresh() {
-    var who: u64 = ulib.sys(SYS_LOCK_WHO, OP_WHO, 0, 0)
-    if ulib.bad(who) || who == 0 {
-        who = ulib.sys(107, 0, 0, 0)
-    }
-    if who == g_who {
-        return
-    }
-    g_who = who
-    if !pw.name_of_uid(who, (&s_user[0 as usize]) as u64, 64) {
-        s_user[0 as usize] = 0 as u8
-    }
-    say((&s_usr[0 as usize]) as u64)
-    sayn(who)
-    say((&s_usr2[0 as usize]) as u64)
-    say((&s_user[0 as usize]) as u64)
-    nl()
-}
-
 fn u_start(args: u64) -> u64 {
-    dbg_setup(args)
+    lndebug.dbg_setup(args)
     // DELL ROUND: this program never waits for what it starts.
     ulib.ignore_children()
     var s_no: [u8; 8] = "nohit\0\0\0"
@@ -1702,7 +80,7 @@ fn u_start(args: u64) -> u64 {
             hidden = true
         } else if ulib.streq(p, (&s_li[0 as usize]) as u64) {
             // r402: the old list window (see the block at `g_w11`)
-            g_w11 = false
+            lnstate.g_w11 = false
         } else if ulib.streq(p, (&s_hd[0 as usize]) as u64) && a + 1 < argc {
             // r831: `--head N` = open on output N (the same as the taskbar of output N asking for the menu)
             let dp: *mut u8 = ulib.arg_at(args, a + 1) as *mut u8
@@ -1712,7 +90,7 @@ fn u_start(args: u64) -> u64 {
             }
             a = a + 1
         } else if ulib.streq(p, (&s_ni[0 as usize]) as u64) {
-            without_index = true
+            lnstate.without_index = true
         } else {
             vorgabe = p
         }
@@ -1720,67 +98,67 @@ fn u_start(args: u64) -> u64 {
     }
     fuiscene.set_flags(nohit, noclip)
     if !fuiscene.begin() {
-        say((&s_bad[0 as usize]) as u64)
-        nl()
+        lndebug.say((&s_bad[0 as usize]) as u64)
+        lndebug.nl()
         return 1
     }
-    let n: u64 = appdir.load((&t_dir[0 as usize]) as u64, nokeys)
-    g_nokeys = nokeys
-    g_fp = appdir.fingerprint((&t_dir[0 as usize]) as u64)
+    let n: u64 = appdir.load((&lnstate.t_dir[0 as usize]) as u64, nokeys)
+    lnstate.g_nokeys = nokeys
+    lnstate.g_fp = appdir.fingerprint((&lnstate.t_dir[0 as usize]) as u64)
     // r402: the whole directory in its order (the pinned grid and the recommended block take
     // from it); the name of the user for the footer
     var empty_q: [u8; 2] = [0 as u8; 2]
-    all_n = appdir.search((&empty_q[0 as usize]) as u64, (&all_app[0 as usize]) as u64, 48)
-    pins_read()
-    mru_load(n)
-    user_refresh()
-    say((&s_n[0 as usize]) as u64)
-    sayn(n)
-    nl()
+    lnstate.all_n = appdir.search((&empty_q[0 as usize]) as u64, (&lnstate.all_app[0 as usize]) as u64, 48)
+    lnpins.pins_read()
+    lnmru.mru_load(n)
+    lnconf.user_refresh()
+    lndebug.say((&s_n[0 as usize]) as u64)
+    lndebug.sayn(n)
+    lndebug.nl()
     var s_ix: [u8; 21] = "launcher: index n=\0\0\0"
     var s_us: [u8; 8] = "  us=\0\0\0"
-    if !without_index {
+    if !lnstate.without_index {
         let t0: u64 = nidx.mono_us()
-        idxn = nidx.build()
-        idxus = nidx.mono_us() -% t0
+        lnstate.idxn = nidx.build()
+        lnstate.idxus = nidx.mono_us() -% t0
     }
-    say((&s_ix[0 as usize]) as u64)
-    sayn(idxn)
-    say((&s_us[0 as usize]) as u64)
-    sayn(idxus)
-    nl()
+    lndebug.say((&s_ix[0 as usize]) as u64)
+    lndebug.sayn(lnstate.idxn)
+    lndebug.say((&s_us[0 as usize]) as u64)
+    lndebug.sayn(lnstate.idxus)
+    lndebug.nl()
     var s_title: [u8; 25] = "launcher: name [\0\0\0\0\0\0\0\0\0"
     var s_end: [u8; 4] = "]\0\0\0"
     var k3: u64 = 0
     while k3 < n {
-        if ulib.streq(appdir.exec_of(k3), (&t_self[0 as usize]) as u64) {
-            ulib.strncpy((&t_title[0 as usize]) as u64,
+        if ulib.streq(appdir.exec_of(k3), (&lnstate.t_self[0 as usize]) as u64) {
+            ulib.strncpy((&lnstate.t_title[0 as usize]) as u64,
                 appdir.name_of(k3), 62)
             k3 = n
         } else {
             k3 = k3 + 1
         }
     }
-    if (t_title[0 as usize]) == 0 as u8 {
+    if (lnstate.t_title[0 as usize]) == 0 as u8 {
         // r206/r210 (Dell crash report, 13.10.2026): with no app-list match AND no
         // argv[0] (argc 0) arg_at is NULL and strncpy read page 0 -> #PF, twice in a row.
         let a0: u64 = ulib.arg_at(args, 0)
         if a0 != 0 {
-            ulib.strncpy((&t_title[0 as usize]) as u64, a0, 62)
+            ulib.strncpy((&lnstate.t_title[0 as usize]) as u64, a0, 62)
         } else {
-            ulib.strncpy((&t_title[0 as usize]) as u64, (&t_self[0 as usize]) as u64, 62)
+            ulib.strncpy((&lnstate.t_title[0 as usize]) as u64, (&lnstate.t_self[0 as usize]) as u64, 62)
         }
     }
-    say((&s_title[0 as usize]) as u64)
-    say((&t_title[0 as usize]) as u64)
-    say((&s_end[0 as usize]) as u64)
-    nl()
+    lndebug.say((&s_title[0 as usize]) as u64)
+    lndebug.say((&lnstate.t_title[0 as usize]) as u64)
+    lndebug.say((&s_end[0 as usize]) as u64)
+    lndebug.nl()
     if vorgabe != 0 {
-        ulib.strncpy((&suchfeld[0 as usize]) as u64, vorgabe, 62)
-        say((&s_vor[0 as usize]) as u64)
-        say((&suchfeld[0 as usize]) as u64)
-        say((&s_zu[0 as usize]) as u64)
-        nl()
+        ulib.strncpy((&lnstate.search_field[0 as usize]) as u64, vorgabe, 62)
+        lndebug.say((&s_vor[0 as usize]) as u64)
+        lndebug.say((&lnstate.search_field[0 as usize]) as u64)
+        lndebug.say((&s_zu[0 as usize]) as u64)
+        lndebug.nl()
     }
 
     // ===================================================== RUNDE ECHTHARDWARE-1
@@ -1791,282 +169,282 @@ fn u_start(args: u64) -> u64 {
     if zh1 > th1 {
         zh2 = 2 * th1 + (zh1 - th1)
     }
-    let lh: u64 = LIST_ROWS * zh2 + 4
+    let lh: u64 = lnstate.LIST_ROWS * zh2 + 4
     let bh: u64 = uiscale.sp(82) + lh + uiscale.sp(56)
-    conf_read()
-    start_style_read()
+    lnconf.conf_read()
+    lnconf.start_style_read()
     // FUI-ALL F-6: the window is described to fUi's scene tree. Its size is
     // the sum of what is in it: 8 padding, the prompt (24), the search field
     // (36), the list (LIST_ROWS two-line rows of 52 + 4), the button row (36),
     // 8 gaps/padding between.
     // The window is in PIXELS (x sk); the tree inside is in design points.
-    let slh: u64 = LIST_ROWS * 52 + 4
+    let slh: u64 = lnstate.LIST_ROWS * 52 + 4
     var sbh_d: u64 = 8 + 24 + 8 + 36 + 8 + slh + 8 + 36 + 8
     var sbw: u64 = uiscale.sp(440)
-    if g_w11 {
+    if lnstate.g_w11 {
         // r402: the height follows the work area (and what there is to show); the power menu
         // stands on the button at the right of the footer
-        g_head = hosthead.start_head_get()
-        head_follow(g_head)
-        sbh_d = menu_height() * 100 / uiscale.pct()
-        sbw = uiscale.sp(W11_W)
+        lngeom.g_head = hosthead.start_head_get()
+        lngeom.head_follow(lngeom.g_head)
+        sbh_d = lngeom.menu_height() * 100 / uiscale.pct()
+        sbw = uiscale.sp(lnstate.W11_W)
     }
     var sbh: u64 = uiscale.sp(sbh_d)
-    g_head = hosthead.start_head_get()
-    head_follow(g_head)
-    g_scr = (hosthead.screen_w() << 16) | hosthead.screen_h()
-    let anker: u64 = anker_x(sbw)
-    let ay: u64 = anker_y(sbh)
+    lngeom.g_head = hosthead.start_head_get()
+    lngeom.head_follow(lngeom.g_head)
+    lngeom.g_scr = (hosthead.screen_w() << 16) | hosthead.screen_h()
+    let anchor: u64 = lngeom.anchor_x(sbw)
+    let ay: u64 = lngeom.anchor_y(sbh)
     fuiapp.set_atomic(true)
-    if !fuiscene.open_plain(anker, ay, sbw, sbh, (&t_title[0 as usize]) as u64,
-        hostwinp.L_MENU, build) {
-        say((&s_bad[0 as usize]) as u64)
-        nl()
+    if !fuiscene.open_plain(anchor, ay, sbw, sbh, (&lnstate.t_title[0 as usize]) as u64,
+        hostwinp.L_MENU, lntiles.build) {
+        lndebug.say((&s_bad[0 as usize]) as u64)
+        lndebug.nl()
         return 1
     }
     var a_app: [u8; 9] = "launcher\0"
-    g_win = fuiscene.win_id()
+    lnstate.g_win = fuiscene.win_id()
     fuiscene.set_app((&a_app[0 as usize]) as u64)
     // the work area is the better source for the place (every reservation
     // is taken off, not only the task bar's)
-    g_bw = sbw
-    g_bh = sbh
-    an_arbeitsflaeche(g_win, sbw, sbh)
+    lnstate.g_bw = sbw
+    lnstate.g_bh = sbh
+    lngeom.anchor_workarea(lnstate.g_win, sbw, sbh)
     // keys even while the window does not hold the focus (it lies on a layer
     // that never takes it)
     fuiscene.keys_always(true)
-    say((&s_geo[0 as usize]) as u64)
-    kv((&sx[0 as usize]) as u64, anker)
-    kv((&sy[0 as usize]) as u64, ay)
-    kv((&sw[0 as usize]) as u64, sbw)
-    kv((&sh[0 as usize]) as u64, sbh)
-    nl()
+    lndebug.say((&s_geo[0 as usize]) as u64)
+    lndebug.kv((&sx[0 as usize]) as u64, anchor)
+    lndebug.kv((&sy[0 as usize]) as u64, ay)
+    lndebug.kv((&sw[0 as usize]) as u64, sbw)
+    lndebug.kv((&sh[0 as usize]) as u64, sbh)
+    lndebug.nl()
     if vorgabe != 0 {
-        fuiscene.entry_set(K_ENTRY, (&suchfeld[0 as usize]) as u64)
+        fuiscene.entry_set(lnstate.K_ENTRY, (&lnstate.search_field[0 as usize]) as u64)
     }
-    new_find()
+    lnfind.new_find()
     // first picture: describe, lay out, paint; then the focus on the field
     let _p0: u64 = fuiscene.pump()
-    fuiscene.focus(K_ENTRY)
+    fuiscene.focus(lnstate.K_ENTRY)
     let _p1: u64 = fuiscene.pump()
-    say_rects()
+    lnrects.say_rects()
     if hidden {
         fuiscene.hide(true)
-        g_open = false
-        say((&s_vers[0 as usize]) as u64)
-        nl()
+        lnstate.g_open = false
+        lndebug.say((&s_vers[0 as usize]) as u64)
+        lndebug.nl()
     } else {
-        g_open = true
+        lnstate.g_open = true
     }
     // 04.10.2026: the pid on the trace line, so a test can kill THIS process
     // (the task numbers `desk: start` prints are slots, not pids).
     var s_mypid: [u8; 15] = "launcher: pid=\0"
-    say((&s_mypid[0 as usize]) as u64)
-    sayn(ulib.sys(ulib.SYS_GETPID, 0, 0, 0))
-    nl()
-    say((&s_go[0 as usize]) as u64)
-    nl()
+    lndebug.say((&s_mypid[0 as usize]) as u64)
+    lndebug.sayn(ulib.sys(ulib.SYS_GETPID, 0, 0, 0))
+    lndebug.nl()
+    lndebug.say((&s_go[0 as usize]) as u64)
+    lndebug.nl()
 
-    var vorher: u64 = text.length((&suchfeld[0 as usize]) as u64)
+    var vorher: u64 = text.length((&lnstate.search_field[0 as usize]) as u64)
     var runden: u64 = 0
     while fuiscene.alive() && runden < 1000000000000 {
         runden = runden + 1
-        if pw_sb_wait != 0 {
-            let rcs: u64 = ulib.sys(SYS_LOCK_SB, 12, 0, 0)
+        if lnpower.pw_sb_wait != 0 {
+            let rcs: u64 = ulib.sys(lnpower.SYS_LOCK_SB, 12, 0, 0)
             if !ulib.bad(rcs) && rcs != 0 {
-                pw_sb_wait = 0
+                lnpower.pw_sb_wait = 0
                 if rcs >= 2 && rcs != 5 {
-                    var sbt: u64 = msg.get((&k_sb4[0 as usize]) as u64)
+                    var sbt: u64 = msg.get((&lnpower.k_sb4[0 as usize]) as u64)
                     if rcs == 2 {
-                        sbt = msg.get((&k_sb2[0 as usize]) as u64)
+                        sbt = msg.get((&lnpower.k_sb2[0 as usize]) as u64)
                     } else if rcs == 3 {
-                        sbt = msg.get((&k_sb3[0 as usize]) as u64)
+                        sbt = msg.get((&lnpower.k_sb3[0 as usize]) as u64)
                     }
-                    let okt: u64 = msg.get((&k_sbok[0 as usize]) as u64)
+                    let okt: u64 = msg.get((&lnpower.k_sbok[0 as usize]) as u64)
                     // one button: the second text is 0
-                    fuiscene.dialog_open(msg.get((&k_sbt[0 as usize]) as u64), sbt, okt, 0)
+                    fuiscene.dialog_open(msg.get((&lnpower.k_sbt[0 as usize]) as u64), sbt, okt, 0)
                 }
             }
         }
-        let btn: u64 = ulib.sys(SYS_PWRGET, PG_BTN, 0, 0)
+        let btn: u64 = ulib.sys(lnpower.SYS_PWRGET, lnpower.PG_BTN, 0, 0)
         if !ulib.bad(btn) && btn != 0 {
-            say((&s_pwbtn[0 as usize]) as u64)
-            nl()
-            let bfd: u64 = ulib.sys(ulib.SYS_OPEN, (&pw_btnoff[0 as usize]) as u64, 0, 0)
+            lndebug.say((&lnpower.s_pwbtn[0 as usize]) as u64)
+            lndebug.nl()
+            let bfd: u64 = ulib.sys(ulib.SYS_OPEN, (&lnpower.pw_btnoff[0 as usize]) as u64, 0, 0)
             if !ulib.bad(bfd) {
                 ulib.sys(ulib.SYS_CLOSE, bfd, 0, 0)
-                say((&s_pwoff[0 as usize]) as u64)
-                nl()
-                pw_do(1)
+                lndebug.say((&lnpower.s_pwoff[0 as usize]) as u64)
+                lndebug.nl()
+                lnpower.pw_do(1)
             }
-            if !hidden || g_open {
-                pw_menu_open()
+            if !hidden || lnstate.g_open {
+                lnpower.pw_menu_open()
             } else {
                 fuiscene.hide(false)
-                g_open = true
-                pw_menu_open()
+                lnstate.g_open = true
+                lnpower.pw_menu_open()
             }
         }
         var key: u64 = fuiscene.pump()
-        if !g_open {
+        if !lnstate.g_open {
             key = 0
         }
-        if g_say && g_w11 {
-            g_say = false
-            say_rects_w11()
+        if lnstate.g_say && lnstate.g_w11 {
+            lnstate.g_say = false
+            lnrects.say_rects_w11()
         }
-        if key == K_ENTRY {
-            if !g_home && napp + nset > 0 {
-                starten(selected_line())
+        if key == lnstate.K_ENTRY {
+            if !lnstate.g_home && lnstate.napp + lnstate.nset > 0 {
+                lnlaunch.start_entry(lnbest.selected_line())
             }
-        } else if g_w11 && key >= K_PIN && key < K_PIN + 18 {
+        } else if lnstate.g_w11 && key >= lnstate.K_PIN && key < lnstate.K_PIN + 18 {
             // r402: a pinned tile
-            if key - K_PIN < pin_n {
-                starten_app(pin_app[(key - K_PIN) as usize])
+            if key - lnstate.K_PIN < lnstate.pin_n {
+                lnlaunch.start_app(lnstate.pin_app[(key - lnstate.K_PIN) as usize])
             }
-        } else if g_w11 && key >= K_REC && key < K_REC + 6 {
+        } else if lnstate.g_w11 && key >= lnstate.K_REC && key < lnstate.K_REC + 6 {
             // r402: a recommended row
-            if key - K_REC < rec_n {
-                starten_app(rec_app[(key - K_REC) as usize])
+            if key - lnstate.K_REC < lnstate.rec_n {
+                lnlaunch.start_app(lnstate.rec_app[(key - lnstate.K_REC) as usize])
             }
-        } else if g_w11 && (key == K_BEST || key == K_BEST_OPEN) {
-            if best_is_store() {
-                open_store_hit(sreffer[0 as usize])
-            } else if napp > 0 {
-                starten_app(treffer[0 as usize])
+        } else if lnstate.g_w11 && (key == lnstate.K_BEST || key == lnstate.K_BEST_OPEN) {
+            if lnbest.best_is_store() {
+                lnlaunch.open_store_hit(lnstate.set_hits[0 as usize])
+            } else if lnstate.napp > 0 {
+                lnlaunch.start_app(lnstate.hits[0 as usize])
             }
-        } else if g_w11 && key == K_BEST_OPTS {
-            if best_is_store() {
-                open_store_hit(sreffer[0 as usize])
-            } else if napp > 0 {
-                ctx_open_app(treffer[0 as usize], BEST_UD, fuiscene.sp(WINDOW_PAD + W11_IN + DETAIL_GAP) + fuiscene.sp(BEST_BUTTON_W) + fuiscene.sp(DETAIL_BUTTON_GAP),
-                    fuiscene.sp(BEST_MENU_Y))
+        } else if lnstate.g_w11 && key == lnstate.K_BEST_OPTS {
+            if lnbest.best_is_store() {
+                lnlaunch.open_store_hit(lnstate.set_hits[0 as usize])
+            } else if lnstate.napp > 0 {
+                lnctx.ctx_open_app(lnstate.hits[0 as usize], lnstate.BEST_UD, fuiscene.sp(lnstate.WINDOW_PAD + lnstate.W11_IN + lnstate.DETAIL_GAP) + fuiscene.sp(lnstate.BEST_BUTTON_W) + fuiscene.sp(lnstate.DETAIL_BUTTON_GAP),
+                    fuiscene.sp(lnstate.BEST_MENU_Y))
             }
-        } else if g_w11 && key >= K_CHIP && key < K_CHIP + CHIPS {
-            g_cat = key - K_CHIP
-            new_find()
-            fuiscene.focus(K_ENTRY)
-        } else if g_w11 && key == K_ALL {
-            g_all = true
-            new_find()
-            fuiscene.focus(K_ENTRY)
-        } else if g_w11 && key == K_BACK {
-            g_all = false
-            new_find()
-            fuiscene.focus(K_ENTRY)
-        } else if key == K_LIST {
-            g_best_sel = false
-            starten(selected_line())
-        } else if key == K_RUN {
-            starten(selected_line())
-        } else if key == K_POWER {
-            pw_menu_open()
-        } else if g_w11 && key == fuiscene.KEY_RCLICK {
+        } else if lnstate.g_w11 && key >= lnstate.K_CHIP && key < lnstate.K_CHIP + lnstate.CHIPS {
+            lnstate.g_cat = key - lnstate.K_CHIP
+            lnfind.new_find()
+            fuiscene.focus(lnstate.K_ENTRY)
+        } else if lnstate.g_w11 && key == lnstate.K_ALL {
+            lnstate.g_all = true
+            lnfind.new_find()
+            fuiscene.focus(lnstate.K_ENTRY)
+        } else if lnstate.g_w11 && key == lnstate.K_BACK {
+            lnstate.g_all = false
+            lnfind.new_find()
+            fuiscene.focus(lnstate.K_ENTRY)
+        } else if key == lnstate.K_LIST {
+            lnstate.g_best_sel = false
+            lnlaunch.start_entry(lnbest.selected_line())
+        } else if key == lnstate.K_RUN {
+            lnlaunch.start_entry(lnbest.selected_line())
+        } else if key == lnstate.K_POWER {
+            lnpower.pw_menu_open()
+        } else if lnstate.g_w11 && key == fuiscene.KEY_RCLICK {
             // a right click on a pinned tile opens its menu
             let rk: u64 = fuiscene.key_at(fuiscene.right_x(), fuiscene.right_y())
-            if rk >= K_PIN && rk < K_PIN + 18 && g_home {
-                ctx_open(rk - K_PIN, fuiscene.right_x(), fuiscene.right_y())
+            if rk >= lnstate.K_PIN && rk < lnstate.K_PIN + 18 && lnstate.g_home {
+                lnctx.ctx_open(rk - lnstate.K_PIN, fuiscene.right_x(), fuiscene.right_y())
             }
-        } else if key == fuiscene.KEY_POPUP && ctx_menu != 0 {
-            ctx_pick(fuiscene.menu_pick())
-        } else if key == fuiscene.KEY_POPUP && pw_menu != 0 {
+        } else if key == fuiscene.KEY_POPUP && lnstate.ctx_menu != 0 {
+            lnctx.ctx_pick(fuiscene.menu_pick())
+        } else if key == fuiscene.KEY_POPUP && lnpower.pw_menu != 0 {
             let idx: u64 = fuiscene.menu_pick() - 1
-            pw_menu = 0
-            say((&s_pmwahl[0 as usize]) as u64)
-            sayn(idx)
-            nl()
-            if idx == PW_SB {
-                let _sb: u64 = ulib.sys(SYS_LOCK_SB, 11, 0, 0)
-                pw_sb_wait = 1
-            } else if idx == PW_AUS {
-                pw_ask_open(1)
-            } else if idx == PW_FRESH {
-                pw_ask_open(2)
-            } else if idx == PW_AB {
-                let _ab: bool = pw_sign_out()
-                zumachen()
+            lnpower.pw_menu = 0
+            lndebug.say((&lnpower.s_power_pick[0 as usize]) as u64)
+            lndebug.sayn(idx)
+            lndebug.nl()
+            if idx == lnpower.PW_SB {
+                let _sb: u64 = ulib.sys(lnpower.SYS_LOCK_SB, 11, 0, 0)
+                lnpower.pw_sb_wait = 1
+            } else if idx == lnpower.PW_AUS {
+                lnpower.pw_ask_open(1)
+            } else if idx == lnpower.PW_FRESH {
+                lnpower.pw_ask_open(2)
+            } else if idx == lnpower.PW_AB {
+                let _ab: bool = lnpower.pw_sign_out()
+                lnlaunch.close_menu()
             }
         } else if key == fuiscene.KEY_DIALOG {
             let res: u64 = fuiscene.dialog_result()
-            if pw_ask != 0 {
-                let was: u64 = pw_ask
-                pw_ask = 0
+            if lnpower.pw_ask != 0 {
+                let was: u64 = lnpower.pw_ask
+                lnpower.pw_ask = 0
                 if res == 1 {
-                    pw_do(was)
+                    lnpower.pw_do(was)
                 } else {
-                    say((&s_pmab[0 as usize]) as u64)
-                    nl()
+                    lndebug.say((&lnpower.s_pmab[0 as usize]) as u64)
+                    lndebug.nl()
                 }
             }
         }
         // the menu closed without a choice (Esc, a click beside it)
-        if pw_menu != 0 && !fuiscene.menu_is_open()
+        if lnpower.pw_menu != 0 && !fuiscene.menu_is_open()
             && key != fuiscene.KEY_POPUP {
-            pw_menu = 0
+            lnpower.pw_menu = 0
         }
-        if ctx_menu != 0 && !fuiscene.menu_is_open()
+        if lnstate.ctx_menu != 0 && !fuiscene.menu_is_open()
             && key != fuiscene.KEY_POPUP {
-            ctx_menu = 0
+            lnstate.ctx_menu = 0
         }
         let ks: u64 = fuiscene.key_seq()
-        if ks != g_kseq && fuiscene.key_any() == hostkey.KEY_ESC
-            && pw_ask == 0 && pw_menu == 0 && ctx_menu == 0 {
-            g_kseq = ks
-            zumachen()
-            suchfeld[0 as usize] = 0 as u8
-            fuiscene.entry_set(K_ENTRY, (&suchfeld[0 as usize]) as u64)
+        if ks != lnstate.g_kseq && fuiscene.key_any() == hostkey.KEY_ESC
+            && lnpower.pw_ask == 0 && lnpower.pw_menu == 0 && lnstate.ctx_menu == 0 {
+            lnstate.g_kseq = ks
+            lnlaunch.close_menu()
+            lnstate.search_field[0 as usize] = 0 as u8
+            fuiscene.entry_set(lnstate.K_ENTRY, (&lnstate.search_field[0 as usize]) as u64)
             vorher = 0
-            new_find()
+            lnfind.new_find()
         }
         // Up and Down move the choice in the list while the keyboard is in
         // the search field (in the list the list itself takes them)
-        if ks != g_kseq && pw_ask == 0 && pw_menu == 0 && ctx_menu == 0 && ntreffer > 0
-            && !g_home && fuiscene.focus_key() != K_LIST {
+        if ks != lnstate.g_kseq && lnpower.pw_ask == 0 && lnpower.pw_menu == 0 && lnstate.ctx_menu == 0 && lnstate.n_hits > 0
+            && !lnstate.g_home && fuiscene.focus_key() != lnstate.K_LIST {
             let kl: u64 = fuiscene.key_any()
             if kl == hostkey.KEY_DOWN || kl == hostkey.KEY_UP {
-                var sel: u64 = fuiscene.table_sel(K_LIST)
-                if g_best_line != NO_LINE && kl == hostkey.KEY_DOWN && g_best_sel {
-                    g_best_sel = false
+                var sel: u64 = fuiscene.table_sel(lnstate.K_LIST)
+                if lnstate.g_best_line != lnstate.NO_LINE && kl == hostkey.KEY_DOWN && lnstate.g_best_sel {
+                    lnstate.g_best_sel = false
                     sel = 0
-                } else if g_best_line != NO_LINE && kl == hostkey.KEY_UP && sel == 0 && !g_best_sel {
-                    g_best_sel = true
-                } else if sel >= list_rows() {
+                } else if lnstate.g_best_line != lnstate.NO_LINE && kl == hostkey.KEY_UP && sel == 0 && !lnstate.g_best_sel {
+                    lnstate.g_best_sel = true
+                } else if sel >= lnbest.list_rows() {
                     sel = 0
-                } else if kl == hostkey.KEY_DOWN && sel + 1 < list_rows() {
+                } else if kl == hostkey.KEY_DOWN && sel + 1 < lnbest.list_rows() {
                     sel = sel + 1
                 } else if kl == hostkey.KEY_UP && sel > 0 {
                     sel = sel - 1
                 }
-                fuiscene.table_set_sel(K_LIST, sel)
+                fuiscene.table_set_sel(lnstate.K_LIST, sel)
             }
         }
-        if ks != g_kseq && g_home && pw_ask == 0 && pw_menu == 0 && ctx_menu == 0 {
-            home_arrow(fuiscene.key_any())
+        if ks != lnstate.g_kseq && lnstate.g_home && lnpower.pw_ask == 0 && lnpower.pw_menu == 0 && lnstate.ctx_menu == 0 {
+            lntiles.home_arrow(fuiscene.key_any())
         }
-        if g_clear {
-            g_clear = false
-            g_all = false
-            g_cat = CAT_ALL
-            suchfeld[0 as usize] = 0 as u8
-            fuiscene.entry_set(K_ENTRY, (&suchfeld[0 as usize]) as u64)
+        if lnstate.g_clear {
+            lnstate.g_clear = false
+            lnstate.g_all = false
+            lnstate.g_cat = lnstate.CAT_ALL
+            lnstate.search_field[0 as usize] = 0 as u8
+            fuiscene.entry_set(lnstate.K_ENTRY, (&lnstate.search_field[0 as usize]) as u64)
             vorher = 0
-            new_find()
-            fuiscene.table_set_sel(K_LIST, 0)
+            lnfind.new_find()
+            fuiscene.table_set_sel(lnstate.K_LIST, 0)
         }
-        g_kseq = ks
+        lnstate.g_kseq = ks
         let nun: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
-        if g_open && !fuiscene.has_focus() {
+        if lnstate.g_open && !fuiscene.has_focus() {
             var s_bl: [u8; 24] = "launcher: focus lost t=\0"
             var s_bg: [u8; 9] = " gnade=\0\0"
-            say((&s_bl[0 as usize]) as u64)
-            sayn(nun)
-            say((&s_bg[0 as usize]) as u64)
-            sayn(g_gnade)
-            nl()
+            lndebug.say((&s_bl[0 as usize]) as u64)
+            lndebug.sayn(nun)
+            lndebug.say((&s_bg[0 as usize]) as u64)
+            lndebug.sayn(lnstate.g_grace)
+            lndebug.nl()
         }
-        if g_open && nun >= g_gnade && !fuiscene.has_focus()
-            && pw_ask == 0 && pw_menu == 0 && ctx_menu == 0 {
-            zumachen()
+        if lnstate.g_open && nun >= lnstate.g_grace && !fuiscene.has_focus()
+            && lnpower.pw_ask == 0 && lnpower.pw_menu == 0 && lnstate.ctx_menu == 0 {
+            lnlaunch.close_menu()
         }
         // r1010: follow a size change of the screen AT ONCE, also while the menu is hidden OR open (a menu left open while the screen changes
         // size stood half off the new screen), and once more shortly after (the window server
@@ -2075,12 +453,12 @@ fn u_start(args: u64) -> u64 {
         // r1010 trace: one line per change of the screen size or of the shown state seen by this loop
         let tr_scr: u64 = (hosthead.screen_w() << 16) | hosthead.screen_h()
         var tr_off: u64 = 0
-        if g_open {
+        if lnstate.g_open {
             tr_off = 1
         }
-        if tr_scr != g_tr_scr || tr_off != g_tr_off {
-            g_tr_scr = tr_scr
-            g_tr_off = tr_off
+        if tr_scr != lngeom.g_tr_scr || tr_off != lngeom.g_tr_off {
+            lngeom.g_tr_scr = tr_scr
+            lngeom.g_tr_off = tr_off
             var s_lp: [u8; 18] = "launcher: loop s=\0"
             var s_lo: [u8; 8] = " open=\0\0"
             var s_lg: [u8; 8] = " g_scr=\0"
@@ -2089,688 +467,92 @@ fn u_start(args: u64) -> u64 {
             if fuiscene.has_focus() {
                 tr_foc = 1
             }
-            say((&s_lp[0 as usize]) as u64)
-            sayn(tr_scr)
-            say((&s_lo[0 as usize]) as u64)
-            sayn(tr_off)
-            say((&s_lg[0 as usize]) as u64)
-            sayn(g_scr)
-            say((&s_lf[0 as usize]) as u64)
-            sayn(tr_foc)
-            nl()
+            lndebug.say((&s_lp[0 as usize]) as u64)
+            lndebug.sayn(tr_scr)
+            lndebug.say((&s_lo[0 as usize]) as u64)
+            lndebug.sayn(tr_off)
+            lndebug.say((&s_lg[0 as usize]) as u64)
+            lndebug.sayn(lngeom.g_scr)
+            lndebug.say((&s_lf[0 as usize]) as u64)
+            lndebug.sayn(tr_foc)
+            lndebug.nl()
         }
         if true {
             let scr_early: u64 = (hosthead.screen_w() << 16) | hosthead.screen_h()
             var place_now: bool = false
-            if scr_early != g_scr {
-                g_scr = scr_early
-                g_settle = nun0 + 40
+            if scr_early != lngeom.g_scr {
+                lngeom.g_scr = scr_early
+                lngeom.g_settle = nun0 + 40
                 place_now = true
-            } else if g_settle != 0 && nun0 >= g_settle {
-                g_settle = 0
+            } else if lngeom.g_settle != 0 && nun0 >= lngeom.g_settle {
+                lngeom.g_settle = 0
                 place_now = true
             }
             if uiscale.poll() {
                 place_now = true
             }
             if place_now {
-                head_follow(g_head)
-                refit_menu()
-                sbw = g_bw
-                sbh = g_bh
+                lngeom.head_follow(lngeom.g_head)
+                lngeom.refit_menu()
+                sbw = lnstate.g_bw
+                sbh = lnstate.g_bh
                 let hh_e: u64 = fuiscene.handle()
                 if hh_e != 0 {
-                    let _me: u64 = hostwin.win_move(hh_e, anker_x(sbw), anker_y(sbh))
-                    an_arbeitsflaeche(g_win, sbw, sbh)
+                    let _me: u64 = hostwin.win_move(hh_e, lngeom.anchor_x(sbw), lngeom.anchor_y(sbh))
+                    lngeom.anchor_workarea(lnstate.g_win, sbw, sbh)
                 }
                 var s_pl: [u8; 21] = "launcher: place scr=\0"
-                say((&s_pl[0 as usize]) as u64)
-                sayn(scr_early)
-                nl()
+                lndebug.say((&s_pl[0 as usize]) as u64)
+                lndebug.sayn(scr_early)
+                lndebug.nl()
             }
         }
-        if !g_open && fuiscene.has_focus() {
+        if !lnstate.g_open && fuiscene.has_focus() {
             // r831: shown again -> stand on the output of the taskbar that was clicked
             let hd_now: u64 = hosthead.start_head_get()
             // r1007: the screen may have another size than at the last placement (host hint, Settings): place again
             let scr_now: u64 = (hosthead.screen_w() << 16) | hosthead.screen_h()
-            let reloaded: bool = apps_refresh()
-            if hd_now != g_head || scr_now != g_scr || reloaded {
-                g_scr = scr_now
-                g_head = hd_now
-                head_follow(hd_now)
-                refit_menu()
-                sbw = g_bw
-                sbh = g_bh
-                if reloaded && g_w11 {
-                    home_prepare()
+            let reloaded: bool = lnconf.apps_refresh()
+            if hd_now != lngeom.g_head || scr_now != lngeom.g_scr || reloaded {
+                lngeom.g_scr = scr_now
+                lngeom.g_head = hd_now
+                lngeom.head_follow(hd_now)
+                lngeom.refit_menu()
+                sbw = lnstate.g_bw
+                sbh = lnstate.g_bh
+                if reloaded && lnstate.g_w11 {
+                    lnhome.home_prepare()
                 }
                 let hh_m: u64 = fuiscene.handle()
                 if hh_m != 0 {
-                    let _mv: u64 = hostwin.win_move(hh_m, anker_x(sbw), anker_y(sbh))
-                    an_arbeitsflaeche(g_win, sbw, sbh)
+                    let _mv: u64 = hostwin.win_move(hh_m, lngeom.anchor_x(sbw), lngeom.anchor_y(sbh))
+                    lngeom.anchor_workarea(lnstate.g_win, sbw, sbh)
                 }
-                say_geom(anker_x(sbw), anker_y(sbh), sbw, sbh)
-                say((&s_hd_mv[0 as usize]) as u64)
-                sayn(hd_now)
-                nl()
+                lngeom.say_geom(lngeom.anchor_x(sbw), lngeom.anchor_y(sbh), sbw, sbh)
+                lndebug.say((&s_hd_mv[0 as usize]) as u64)
+                lndebug.sayn(hd_now)
+                lndebug.nl()
             }
-            g_open = true
-            user_refresh()
-            g_gnade = nun + GNADE_TICKS
+            lnstate.g_open = true
+            lnconf.user_refresh()
+            lnstate.g_grace = nun + lnstate.GRACE_TICKS
             let _tn: bool = htheme.theme_now()
             fuiscene.pointer_leave()
-            fuiscene.focus(K_ENTRY)
+            fuiscene.focus(lnstate.K_ENTRY)
             fuiscene.refresh()
             // r402: the report of the new picture comes after the next pump (it rebuilds)
-            g_say = true
+            lnstate.g_say = true
         }
         // what the search field holds now
-        let _cp: u64 = ulib.strncpy((&suchfeld[0 as usize]) as u64,
-            fuiscene.entry_text(K_ENTRY), 62)
-        let now: u64 = text.length((&suchfeld[0 as usize]) as u64)
+        let _cp: u64 = ulib.strncpy((&lnstate.search_field[0 as usize]) as u64,
+            fuiscene.entry_text(lnstate.K_ENTRY), 62)
+        let now: u64 = text.length((&lnstate.search_field[0 as usize]) as u64)
         if now != vorher {
             vorher = now
-            new_find()
+            lnfind.new_find()
         }
     }
     return 0
-}
-
-// The keys of the nodes of the window.
-const K_ENTRY: u64 = 1
-const K_LIST: u64 = 2
-const NO_LINE: u64 = 0xFFFFFFFF
-const K_RUN: u64 = 3
-const K_POWER: u64 = 4
-
-// What the window shows: the prompt, the search field, the two-line hit list
-// (picture, name in bold, description under it) and the button row: the
-// power button at the left, "Run" at the right.
-fn build() {
-    if g_w11 {
-        build_w11()
-    } else {
-        build_classic()
-    }
-}
-
-// ---------------------------------------------------------------- r402: the Windows 11 window
-//
-// The picture of a pinned tile: the programme's icon (32 points) over its name (12 points,
-// centred). `ud` < K_PIN-ish: 0..17 = pinned index, 100..105 = recommended index.
-fn tile_line(txt: u64, x: u64, w: u64, base: u64, px: u64) {
-    let tw: u64 = fuiscene.text_width(txt, px)
-    var tx: u64 = x + fuiscene.sp(4)
-    var room: u64 = w - fuiscene.sp(8)
-    if tw < room {
-        tx = x + (w - tw) / 2
-        room = tw + fuiscene.sp(2)
-    }
-    fuiscene.text_role_fit(tx, base, room, txt, px, false, fuiscene.R_TEXT)
-}
-
-fn tile_label(nm: u64, x: u64, w: u64, base: u64, px: u64) {
-    var pre: [u8; 64] = [0 as u8; 64]
-    var rest: [u8; 64] = [0 as u8; 64]
-    let room: u64 = w - fuiscene.sp(8)
-    let n: u64 = text.length(nm)
-    var cut: u64 = 0
-    if n < 63 && fuiscene.text_width(nm, px) > room {
-        var i: u64 = 0
-        while i < n {
-            let c: u8 = *((nm + i) as *mut u8)
-            if c == 32 as u8 {
-                pre[(i) as usize] = 0 as u8
-                if fuiscene.text_width((&pre[0 as usize]) as u64, px) <= room {
-                    cut = i
-                }
-            }
-            pre[(i) as usize] = c
-            i = i + 1
-        }
-    }
-    if cut == 0 {
-        tile_line(nm, x, w, base, px)
-        return
-    }
-    pre[(cut) as usize] = 0 as u8
-    var k: u64 = 0
-    while cut + 1 + k < n {
-        rest[(k) as usize] = *((nm + cut + 1 + k) as *mut u8)
-        k = k + 1
-    }
-    tile_line((&pre[0 as usize]) as u64, x, w, base, px)
-    tile_line((&rest[0 as usize]) as u64, x, w, base + px + fuiscene.sp(2), px)
-}
-
-fn arrow_dir(key: u64) -> u64 {
-    if key == hostkey.KEY_UP {
-        return startnav.DIR_UP
-    }
-    if key == hostkey.KEY_DOWN {
-        return startnav.DIR_DOWN
-    }
-    if key == hostkey.KEY_LEFT {
-        return startnav.DIR_LEFT
-    }
-    if key == hostkey.KEY_RIGHT {
-        return startnav.DIR_RIGHT
-    }
-    return startnav.DIR_NONE
-}
-
-fn home_arrow(key: u64) {
-    let dir: u64 = arrow_dir(key)
-    if dir == startnav.DIR_NONE {
-        return
-    }
-    let target: u64 = startnav.next_key(fuiscene.focus_key(), dir, pin_n, rec_n, K_ENTRY, K_PIN, K_REC)
-    if target != startnav.NONE {
-        fuiscene.focus(target)
-    }
-}
-
-fn best_is_store() -> bool {
-    return nset > 0 && startcat.is_hit(sreffer[0 as usize]) && (napp == 0 || g_store_best)
-}
-
-fn best_icon() -> u64 {
-    return g_best_icon
-}
-
-fn list_rows() -> u64 {
-    if g_best_line != NO_LINE && ntreffer > 0 {
-        return ntreffer - 1
-    }
-    return ntreffer
-}
-
-fn line_of_row(row: u64) -> u64 {
-    if g_best_line != NO_LINE && row >= g_best_line {
-        return row + 1
-    }
-    return row
-}
-
-fn selected_line() -> u64 {
-    if g_best_sel {
-        return g_best_line
-    }
-    return line_of_row(fuiscene.table_sel(K_LIST))
-}
-
-fn best_name() -> u64 {
-    if !best_is_store() {
-        return appdir.name_of(treffer[0 as usize])
-    }
-    return startcat.title_at(sreffer[0 as usize])
-}
-
-fn best_kind() -> u64 {
-    if !best_is_store() {
-        return msg.get((&k_kind_app[0 as usize]) as u64)
-    }
-    return msg.get((&k_storerow[0 as usize]) as u64)
-}
-
-fn w11_best_card(x: u64, y: u64, w: u64, h: u64) {
-    let isz: u64 = fuiscene.sp(40)
-    fuiscene.icon_at(best_icon(), x + fuiscene.sp(12), y + (h - isz) / 2, isz, best_name())
-    let tx: u64 = x + fuiscene.sp(64)
-    let room: u64 = w - fuiscene.sp(64) - fuiscene.sp(8)
-    fuiscene.text_role(tx, y + fuiscene.sp(24), room, best_name(), fuiscene.sp(16), true, fuiscene.R_TEXT)
-    fuiscene.text_role(tx, y + fuiscene.sp(42), room, best_kind(), fuiscene.sp(12), false, fuiscene.R_MUTED)
-}
-
-fn w11_detail_name(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.text_role(x + fuiscene.sp(4), y + fuiscene.sp(24), w, best_name(), fuiscene.sp(20), true, fuiscene.R_TEXT)
-    fuiscene.text_role(x + fuiscene.sp(4), y + fuiscene.sp(46), w, best_kind(),
-        fuiscene.sp(12), false, fuiscene.R_MUTED)
-}
-
-fn w11_detail_panel(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.cv_round(x, y, w, h, fuiscene.rtok(8), fuiscene.R_SURFACE)
-    fuiscene.cv_ring(x, y, w, h, fuiscene.rtok(8), fuiscene.R_BORDER)
-    let isz: u64 = fuiscene.sp(DETAIL_ICON)
-    fuiscene.icon_at(best_icon(), x + (w - isz) / 2, y + (h - isz) / 2, isz, best_name())
-}
-
-fn w11_hdr_best(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.text_role(x + fuiscene.sp(4), y + h / 2 + fuiscene.sp(5), w, msg.get((&k_best[0 as usize]) as u64),
-        fuiscene.sp(14), true, fuiscene.R_TEXT)
-}
-
-fn w11_tile_cb(ud: u64, x: u64, y: u64, w: u64, h: u64, st: u64) {
-    if ud == BEST_UD {
-        w11_best_card(x, y, w, h)
-        return
-    }
-    if ud < 100 {
-        if ud >= pin_n {
-            return
-        }
-        if (st & fuiscene.TS_FOCUS) != 0 {
-            // keyboard focus: a ring in the accent colour (the tile has no edge of its own)
-            fuiscene.cv_ring(x + fuiscene.sp(2), y + fuiscene.sp(2), w - fuiscene.sp(4), h - fuiscene.sp(4),
-                fuiscene.rtok(6), fuiscene.R_ACCENT)
-        }
-        let a: u64 = pin_app[(ud) as usize]
-        let isz: u64 = fuiscene.sp(32)
-        fuiscene.icon_at(pin_ico[(ud) as usize], x + (w - isz) / 2, y + fuiscene.sp(12), isz,
-            appdir.name_of(a))
-        let px: u64 = fuiscene.sp(12)
-        tile_label(appdir.name_of(a), x, w, y + fuiscene.sp(12) + isz + fuiscene.sp(8) + px - fuiscene.sp(2), px)
-        return
-    }
-    let r: u64 = ud - 100
-    if r >= rec_n {
-        return
-    }
-    let a2: u64 = rec_app[(r) as usize]
-    let isz2: u64 = fuiscene.sp(32)
-    fuiscene.icon_at(rec_ico[(r) as usize], x + fuiscene.sp(10), y + (h - isz2) / 2, isz2,
-        appdir.name_of(a2))
-    let tx2: u64 = x + fuiscene.sp(54)
-    let room2: u64 = w - fuiscene.sp(54) - fuiscene.sp(4)
-    fuiscene.text_role_fit(tx2, y + fuiscene.sp(22), room2, appdir.name_of(a2), fuiscene.sp(14),
-        false, fuiscene.R_TEXT)
-    fuiscene.text_role_fit(tx2, y + fuiscene.sp(38), room2, appdir.info_of(a2), fuiscene.sp(12),
-        false, fuiscene.R_MUTED)
-}
-
-// The two section titles and the footer's user are small painted fields.
-fn w11_hdr_pin(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.text_role(x + fuiscene.sp(4), y + h / 2 + fuiscene.sp(5), w,
-        msg.get((&k_pinned[0 as usize]) as u64), fuiscene.sp(14), true, fuiscene.R_TEXT)
-}
-
-fn w11_hdr_rec(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.text_role(x + fuiscene.sp(4), y + h / 2 + fuiscene.sp(5), w,
-        msg.get((&k_recom[0 as usize]) as u64), fuiscene.sp(14), true, fuiscene.R_TEXT)
-}
-
-// shown while there is nothing recent and nothing else to recommend
-fn w11_rec_none(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.text_role(x + fuiscene.sp(4), y + fuiscene.sp(18), w,
-        msg.get((&k_nonerec[0 as usize]) as u64), fuiscene.sp(12), false, fuiscene.R_MUTED)
-}
-
-fn w11_no_results(x: u64, y: u64, w: u64, h: u64) {
-    fuiscene.text_role(x + fuiscene.sp(4), y + h / 2 + fuiscene.sp(5), w,
-        msg.get((&k_noresults[0 as usize]) as u64), fuiscene.sp(13), false, fuiscene.R_MUTED)
-}
-
-fn w11_hdr_res(x: u64, y: u64, w: u64, h: u64) {
-    var k: u64 = (&k_resl[0 as usize]) as u64
-    if g_all {
-        k = (&k_allapps[0 as usize]) as u64
-    }
-    fuiscene.text_role(x + fuiscene.sp(4), y + h / 2 + fuiscene.sp(5), w, msg.get(k),
-        fuiscene.sp(14), true, fuiscene.R_TEXT)
-}
-
-fn w11_footer(x: u64, y: u64, w: u64, h: u64) {
-    let d: u64 = fuiscene.sp(32)
-    let cy: u64 = y + (h - d) / 2
-    fuiscene.cv_round(x + fuiscene.sp(8), cy, d, d, d / 2, fuiscene.R_ACCENT)
-    var one: [u8; 2] = [0 as u8; 2]
-    one[0 as usize] = s_user[0 as usize]
-    if one[0 as usize] >= 97 as u8 && one[0 as usize] <= 122 as u8 {
-        one[0 as usize] = one[0 as usize] - 32 as u8
-    }
-    let px: u64 = fuiscene.sp(14)
-    let lw: u64 = fuiscene.text_width((&one[0 as usize]) as u64, px)
-    fuiscene.text_role(x + fuiscene.sp(8) + (d - lw) / 2, cy + (d - px) / 2 + px - fuiscene.sp(2),
-        d, (&one[0 as usize]) as u64, px, true, fuiscene.R_ONFILL)
-    fuiscene.text_role(x + fuiscene.sp(8) + d + fuiscene.sp(10), cy + (d - px) / 2 + px - fuiscene.sp(2),
-        w - d - fuiscene.sp(24), (&s_user[0 as usize]) as u64, px, false, fuiscene.R_TEXT)
-}
-
-fn build_w11() {
-    let col: usize = fuiscene.root()
-    fuiscene.set_pad(col, 20)
-    fuiscene.set_gap(col, 0)
-    let fe: usize = fuiscene.entry(col, K_ENTRY, inner_width(), (&suchfeld[0 as usize]) as u64)
-    fuiscene.set_size(fe, inner_width(), 40)
-    fuiscene.entry_hint(K_ENTRY, msg.get((&k_hint[0 as usize]) as u64))
-    let _g0: usize = fuiscene.space(col, inner_width(), 8)
-    if g_home {
-        let hr: usize = fuiscene.row(col)
-        fuiscene.set_gap(hr, 0)
-        let _h1: usize = fuiscene.canvas(hr, 0, 400, 32, w11_hdr_pin)
-        let sp1: usize = fuiscene.row(hr)
-        fuiscene.set_grow(sp1, 1)
-        let ba: usize = fuiscene.button(hr, msg.get((&k_allapps[0 as usize]) as u64), K_ALL)
-        fuiscene.set_size(ba, 110, 28)
-        var r: u64 = 0
-        var idx: u64 = 0
-        while r < g_pr {
-            let rw: usize = fuiscene.row(col)
-            fuiscene.set_gap(rw, 0)
-            var c: u64 = 0
-            while c < 6 {
-                if idx < pin_n {
-                    let _t: usize = fuiscene.ftile_nb(rw, K_PIN + idx,
-                        appdir.name_of(pin_app[(idx) as usize]), 100, 88, idx, w11_tile_cb)
-                } else {
-                    let _e: usize = fuiscene.space(rw, 100, 88)
-                }
-                idx = idx + 1
-                c = c + 1
-            }
-            r = r + 1
-        }
-        if g_rr > 0 {
-            build_w11_recommended(col)
-        }
-    } else {
-        build_w11_results(col)
-    }
-    if g_home && g_rr == 0 {
-        let fill: usize = fuiscene.row(col)
-        fuiscene.set_grow(fill, 1)
-    }
-    let _g2: usize = fuiscene.space(col, inner_width(), 8)
-    build_w11_footer(col)
-}
-
-fn build_w11_recommended(col: usize) {
-    let _g1: usize = fuiscene.space(col, W11_IN, 4)
-    let _h2: usize = fuiscene.canvas(col, 0, W11_IN, 32, w11_hdr_rec)
-    var rr: u64 = 0
-    var ri: u64 = 0
-    if rec_n == 0 {
-        let _nr: usize = fuiscene.canvas(col, 0, W11_IN, g_rr * 52, w11_rec_none)
-        rr = g_rr
-    }
-    while rr < g_rr {
-        let rw2: usize = fuiscene.row(col)
-        fuiscene.set_gap(rw2, 0)
-        var c2: u64 = 0
-        while c2 < 2 {
-            if ri < rec_n {
-                let _t2: usize = fuiscene.ftile_nb(rw2, K_REC + ri,
-                    appdir.name_of(rec_app[(ri) as usize]), 300, 52, 100 + ri, w11_tile_cb)
-            } else {
-                let _e2: usize = fuiscene.space(rw2, 300, 52)
-            }
-            ri = ri + 1
-            c2 = c2 + 1
-        }
-        rr = rr + 1
-    }
-}
-
-fn chips_fill() {
-    ulib.strncpy((&chip_buf[0 as usize]) as u64, msg.get((&k_cat_all[0 as usize]) as u64), CHIP_STRIDE)
-    ulib.strncpy(((&chip_buf[0 as usize]) as u64) + CHIP_STRIDE, msg.get((&k_cat_apps[0 as usize]) as u64), CHIP_STRIDE)
-    ulib.strncpy(((&chip_buf[0 as usize]) as u64) + 2 * CHIP_STRIDE, msg.get((&k_cat_docs[0 as usize]) as u64), CHIP_STRIDE)
-    ulib.strncpy(((&chip_buf[0 as usize]) as u64) + 3 * CHIP_STRIDE, msg.get((&k_cat_set[0 as usize]) as u64), CHIP_STRIDE)
-    ulib.strncpy(((&chip_buf[0 as usize]) as u64) + 4 * CHIP_STRIDE, msg.get((&k_cat_dirs[0 as usize]) as u64), CHIP_STRIDE)
-}
-
-fn build_w11_results(col: usize) {
-    var host: usize = col
-    var body: usize = col
-    let wide: bool = best_fits()
-    if wide {
-        body = fuiscene.row(col)
-        fuiscene.set_gap(body, DETAIL_GAP)
-        host = fuiscene.column(body)
-    }
-    build_w11_list(host, wide)
-    if wide {
-        build_w11_detail(body)
-    }
-}
-
-fn build_w11_list(col: usize, wide: bool) {
-    let hr2: usize = fuiscene.row(col)
-    fuiscene.set_gap(hr2, 0)
-    let _h3: usize = fuiscene.canvas(hr2, 0, 400, 32, w11_hdr_res)
-    let sp2: usize = fuiscene.row(hr2)
-    fuiscene.set_grow(sp2, 1)
-    if g_all {
-        let bb: usize = fuiscene.button(hr2, msg.get((&k_backb[0 as usize]) as u64), K_BACK)
-        fuiscene.set_size(bb, 90, 28)
-    }
-    chips_fill()
-    let _chips: usize = fuiscene.segmented(col, K_CHIP, (&chip_buf[0 as usize]) as u64, CHIP_STRIDE, CHIPS, g_cat, 116)
-    var lh: u64 = g_hd - W11_FIXED_COMPACT - CHIP_ROW_H
-    if ntreffer == 0 && !g_all {
-        let _nr: usize = fuiscene.canvas(col, 0, 400, 32, w11_no_results)
-        lh = lh - 32
-    }
-    if wide {
-        let _hb: usize = fuiscene.canvas(col, 0, 400, 32, w11_hdr_best)
-        let _bc: usize = fuiscene.ftile(col, K_BEST, best_name(), W11_IN, BEST_CARD_H,
-            BEST_UD, w11_tile_cb)
-        lh = lh - BEST_BLOCK_H
-    }
-    let ls: usize = fuiscene.table_list(col, K_LIST, W11_IN, lh, 2, (&items[0 as usize]) as u64)
-    uimotion.enter_add(ls, GROUP_RESULTS, uimotion.K_RISE, 0)
-    fuiscene.table_two(K_LIST, true)
-    fuiscene.table_icons(K_LIST, (&farben[0 as usize]) as u64)
-    fuiscene.table_click_only(K_LIST, true)
-    fuiscene.table_hover(K_LIST, list_hover_wanted())
-}
-
-fn build_w11_detail(body: usize) {
-    let dc: usize = fuiscene.column(body)
-    fuiscene.set_gap(dc, DETAIL_BUTTON_GAP)
-    let _nm: usize = fuiscene.canvas(dc, 0, DETAIL_W, DETAIL_NAME_H, w11_detail_name)
-    let _pn: usize = fuiscene.canvas(dc, 0, DETAIL_W, DETAIL_PANEL_H, w11_detail_panel)
-    let br: usize = fuiscene.row(dc)
-    fuiscene.set_gap(br, DETAIL_BUTTON_GAP)
-    let bo: usize = fuiscene.button_main(br, msg.get((&k_open[0 as usize]) as u64), K_BEST_OPEN)
-    fuiscene.set_size(bo, BEST_BUTTON_W, BEST_BUTTON_H)
-    let bp: usize = fuiscene.button(br, msg.get((&k_options[0 as usize]) as u64), K_BEST_OPTS)
-    fuiscene.set_size(bp, BEST_BUTTON_W, BEST_BUTTON_H)
-}
-
-fn build_w11_footer(col: usize) {
-    let _sep: usize = fuiscene.separator(col)
-    let fr: usize = fuiscene.row(col)
-    fuiscene.set_gap(fr, 0)
-    let _fc: usize = fuiscene.canvas(fr, 0, 500, 56, w11_footer)
-    let sp3: usize = fuiscene.row(fr)
-    fuiscene.set_grow(sp3, 1)
-    let pb: usize = fuiscene.icon_button(fr, dsword.word(ds_icons_names.POWER), msg.get((&k_pitem[0 as usize]) as u64), K_POWER)
-    fuiscene.set_size(pb, 44, 44)
-}
-
-fn build_classic() {
-    let col: usize = fuiscene.root()
-    let _lb: usize = fuiscene.label(col, msg.get((&k_prompt[0 as usize]) as u64))
-    let _fe: usize = fuiscene.entry(col, K_ENTRY, 424, (&suchfeld[0 as usize]) as u64)
-    let _ls: usize = fuiscene.table_list(col, K_LIST, 424, LIST_ROWS * 52 + 4, 2,
-        (&items[0 as usize]) as u64)
-    fuiscene.table_two(K_LIST, true)
-    fuiscene.table_icons(K_LIST, (&farben[0 as usize]) as u64)
-    // ONE click starts the program; the arrow keys only choose
-    fuiscene.table_click_only(K_LIST, true)
-    let r: usize = fuiscene.row(col)
-    let _pb: usize = fuiscene.button(r, msg.get((&k_pitem[0 as usize]) as u64), K_POWER)
-    let sp: usize = fuiscene.row(r)
-    fuiscene.set_grow(sp, 1)
-    let _bt: usize = fuiscene.button_main(r, msg.get((&k_run[0 as usize]) as u64), K_RUN)
-}
-
-fn say_rects() {
-    if g_w11 {
-        say_rects_w11()
-        return
-    }
-    say_rect(0, 1, 8, 8, 424, 24)
-    say_node(1, K_ENTRY)
-    say_node(2, K_LIST)
-    say_node(3, K_RUN)
-    say_node(4, K_POWER)
-    var a: [u8; 21] = "launcher: rows \0\0\0\0\0\0"
-    var sx: [u8; 4] = "x=\0\0"
-    var sb: [u8; 8] = "base=\0\0\0"
-    var sh: [u8; 4] = "zh=\0"
-    var sf: [u8; 4] = "fg=\0"
-    var sg: [u8; 4] = "bg=\0"
-    var ss: [u8; 6] = "sel=\0\0"
-    var sc: [u8; 8] = "selfg=\0\0"
-    var si: [u8; 6] = "ix=\0\0\0"
-    var sj: [u8; 6] = "iy=\0\0\0"
-    say((&a[0 as usize]) as u64)
-    kv((&sx[0 as usize]) as u64, fuiscene.table_text_x(K_LIST))
-    kv((&sb[0 as usize]) as u64, fuiscene.table_base(K_LIST, 0))
-    kv((&sh[0 as usize]) as u64, fuiscene.table_row_h(K_LIST))
-    kv((&sf[0 as usize]) as u64, fuiscene.table_rgb(1))
-    kv((&sg[0 as usize]) as u64, fuiscene.table_rgb(0))
-    kv((&ss[0 as usize]) as u64, fuiscene.table_rgb(3))
-    kv((&sc[0 as usize]) as u64, fuiscene.table_rgb(4))
-    kv((&si[0 as usize]) as u64, fuiscene.table_icon_x(K_LIST))
-    kv((&sj[0 as usize]) as u64, fuiscene.table_icon_y(K_LIST, 0))
-    var sl: [u8; 6] = "lx=\0\0\0"
-    var sm: [u8; 6] = "lb=\0\0\0"
-    kv((&sl[0 as usize]) as u64, fuiscene.table_icon_x(K_LIST))
-    kv((&sm[0 as usize]) as u64, fuiscene.table_icon_y(K_LIST, 0) + 12)
-    nl()
-    // one `wlib: text ...` line per text node (the umlaut check reads them)
-    fuiscene.say_texts()
-}
-
-// r402: the Windows 11 window reports the field, the power button and every tile with its
-// rectangle and name -- what the acceptance run clicks on.
-fn list_hover_wanted() -> bool {
-    var p_nh: [u8; 17] = "/etc/nolisthover\0"
-    let fdh: u64 = io.open((&p_nh[0 as usize]) as u64, 0)
-    if ulib.bad(fdh) {
-        return true
-    }
-    io.close(fdh)
-    return false
-}
-
-fn say_rows_w11() {
-    var a: [u8; 21] = "launcher: rows \0\0\0\0\0\0"
-    var sx: [u8; 4] = "x=\0\0"
-    var sb: [u8; 8] = "base=\0\0\0"
-    var sh: [u8; 4] = "zh=\0"
-    say((&a[0 as usize]) as u64)
-    kv((&sx[0 as usize]) as u64, fuiscene.table_text_x(K_LIST))
-    kv((&sb[0 as usize]) as u64, fuiscene.table_base(K_LIST, 0))
-    kv((&sh[0 as usize]) as u64, fuiscene.table_row_h(K_LIST))
-    nl()
-}
-
-fn say_rects_w11() {
-    say_node(1, K_ENTRY)
-    say_node(4, K_POWER)
-    if g_home {
-        say_node(5, K_ALL)
-    } else {
-        say_node(7, K_BEST)
-        if g_best {
-            say_node(8, K_BEST_OPEN)
-            say_node(9, K_BEST_OPTS)
-        }
-        say_node(2, K_LIST)
-        if g_all {
-            say_node(6, K_BACK)
-        }
-    }
-    var a: [u8; 21] = "launcher: tile \0\0\0\0\0\0"
-    var si: [u8; 4] = "i=\0\0"
-    var sx: [u8; 4] = "x=\0\0"
-    var sy: [u8; 4] = "y=\0\0"
-    var sw: [u8; 4] = "w=\0\0"
-    var sh: [u8; 4] = "h=\0\0"
-    var sn: [u8; 8] = " name=[\0"
-    var sz: [u8; 4] = "]\0\0\0"
-    var k: u64 = 0
-    while k < pin_n + rec_n && g_home {
-        var key: u64 = K_PIN + k
-        var nm: u64 = 0
-        if k < pin_n {
-            nm = appdir.name_of(pin_app[(k) as usize])
-        } else {
-            key = K_REC + (k - pin_n)
-            nm = appdir.name_of(rec_app[(k - pin_n) as usize])
-        }
-        let i: usize = fuiscene.node_of_key(key)
-        if i != fuiscene.NONE {
-            say((&a[0 as usize]) as u64)
-            kv((&si[0 as usize]) as u64, key)
-            kv((&sx[0 as usize]) as u64, fuiscene.node_x(i))
-            kv((&sy[0 as usize]) as u64, fuiscene.node_y(i))
-            kv((&sw[0 as usize]) as u64, fuiscene.node_w(i))
-            kv((&sh[0 as usize]) as u64, fuiscene.node_h(i))
-            say((&sn[0 as usize]) as u64)
-            say(nm)
-            say((&sz[0 as usize]) as u64)
-            nl()
-        }
-        k = k + 1
-    }
-    var s_rc: [u8; 17] = "launcher: rec k=\0"
-    var s_rn2: [u8; 8] = " name=[\0"
-    var s_rz: [u8; 4] = "]\0\0\0"
-    var rk: u64 = 0
-    while rk < rec_n && g_home {
-        say((&s_rc[0 as usize]) as u64)
-        sayn(rk)
-        say((&s_rn2[0 as usize]) as u64)
-        say(appdir.name_of(rec_app[(rk) as usize]))
-        say((&s_rz[0 as usize]) as u64)
-        nl()
-        rk = rk + 1
-    }
-    if !g_home {
-        say_rows_w11()
-    }
-    var s_md: [u8; 22] = "launcher: w11 home=\0\0\0"
-    var hv: u64 = 0
-    if g_home {
-        hv = 1
-    }
-    kv((&s_md[0 as usize]) as u64, hv)
-    var s_pn: [u8; 6] = " pin=\0"
-    var s_rn: [u8; 6] = " rec=\0"
-    kv((&s_pn[0 as usize]) as u64, pin_n)
-    kv((&s_rn[0 as usize]) as u64, rec_n)
-    nl()
-    fuiscene.say_texts()
-}
-
-// The rectangle of the node with this key, as `launcher: rect id=` says it.
-fn say_node(id: u64, key: u64) {
-    let i: usize = fuiscene.node_of_key(key)
-    if i == fuiscene.NONE {
-        return
-    }
-    var k: u64 = 2
-    if key == K_ENTRY {
-        k = 4
-    } else if key == K_LIST {
-        k = 5
-    }
-    say_rect(id, k, fuiscene.node_x(i), fuiscene.node_y(i),
-        fuiscene.node_w(i), fuiscene.node_h(i))
-}
-
-fn say_rect(i: u64, kind: u64, x: u64, y: u64, w: u64, h: u64) {
-    var a: [u8; 21] = "launcher: rect \0\0\0\0\0\0"
-    var si: [u8; 4] = "id=\0"
-    var sk: [u8; 8] = "kind=\0\0\0"
-    var sx: [u8; 4] = "x=\0\0"
-    var sy: [u8; 4] = "y=\0\0"
-    var sw: [u8; 4] = "w=\0\0"
-    var sh: [u8; 4] = "h=\0\0"
-    say((&a[0 as usize]) as u64)
-    kv((&si[0 as usize]) as u64, i)
-    kv((&sk[0 as usize]) as u64, kind)
-    kv((&sx[0 as usize]) as u64, x)
-    kv((&sy[0 as usize]) as u64, y)
-    kv((&sw[0 as usize]) as u64, w)
-    kv((&sh[0 as usize]) as u64, h)
-    nl()
 }
 
 fn main() -> i32 {

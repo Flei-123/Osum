@@ -52,9 +52,9 @@ s += "\nfn rank_apps(term: u64, out: u64, max: u64) -> u64 {\n    return appdir.
 open(p, "w").write(s)
 q = root + "/kernel/user/launcher.fi"
 b = open(q, "rb").read()
-old = b"if !g_home && napp + nset > 0 {"
+old = b"if !lnstate.g_home && lnstate.napp + lnstate.nset > 0 {"
 assert b.count(old) == 1
-open(q, "wb").write(b.replace(old, b"if !g_home {"))
+open(q, "wb").write(b.replace(old, b"if !lnstate.g_home {"))
 PY
 
 git worktree add --detach "$TMPD/nol" HEAD > /dev/null 2>&1 || bad "nolearn worktree"
@@ -72,11 +72,11 @@ stub("bonus", "(token: u64) -> u64", "return token * 0")
 stub("pinned", "(query: u64, token: u64) -> bool", "return query + token == 1 && false")
 stub("suggest", "(out: u64, max: u64) -> u64", "return out * 0 + max * 0")
 open(p, "w").write(s)
-q = sys.argv[1] + "/kernel/user/launcher.fi"
+q = sys.argv[1] + "/kernel/user/launcher/lnfind.fi"
 b = open(q, "rb").read()
-old = b"g_store_best = napp > 0 &&"
+old = b"lnstate.g_store_best = lnstate.napp > 0 &&"
 assert b.count(old) == 1
-open(q, "wb").write(b.replace(old, b"g_store_best = false && napp > 0 &&"))
+open(q, "wb").write(b.replace(old, b"lnstate.g_store_best = false && lnstate.napp > 0 &&"))
 PY
 
 git worktree add --detach "$TMPD/noi" HEAD > /dev/null 2>&1 || bad "noindex worktree"
@@ -94,11 +94,11 @@ git worktree add --detach "$TMPD/unf" HEAD > /dev/null 2>&1 || bad "unfixed work
 python3 -I - "$TMPD/unf" <<'PY'
 import sys
 root = sys.argv[1]
-q = root + "/kernel/user/launcher.fi"
+q = root + "/kernel/user/launcher/lnfind.fi"
 b = open(q, "rb").read()
-rows_new = b"if napp + nset >= MAX_ROWS {\n            ndatei = 0\n        } else if napp + nset + ndatei > MAX_ROWS {"
+rows_new = b"if lnstate.napp + lnstate.nset >= lnstate.MAX_ROWS {\n            lnstate.n_files = 0\n        } else if lnstate.napp + lnstate.nset + lnstate.n_files > lnstate.MAX_ROWS {"
 assert b.count(rows_new) == 1
-open(q, "wb").write(b.replace(rows_new, b"if napp + nset + ndatei > MAX_ROWS {"))
+open(q, "wb").write(b.replace(rows_new, b"if lnstate.napp + lnstate.nset + lnstate.n_files > lnstate.MAX_ROWS {"))
 p = root + "/kernel/user/startsettings.fi"
 s = open(p, "rb").read()
 guard = b"""            var keywords: u64 = (&empty[0 as usize]) as u64

@@ -24,7 +24,7 @@ python3 -I - "$MUT/user/launcher.fi" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, "rb").read()
-call = b"            home_arrow(fuiscene.key_any())\n"
+call = b"            lntiles.home_arrow(fuiscene.key_any())\n"
 if text.count(call) != 1:
     sys.exit("mutant: arrow call not found")
 open(path, "wb").write(text.replace(call, b""))

@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/launcher/lnlaunch.fi -- start an entry, open store hits and settings, close the menu
+profile app
+
+import ulib
+import libc.errno
+import fuiscene
+import msg
+import appdir
+import appreg
+import nidx
+import startrank
+import startuse
+import startlearn
+import startsettings
+import startcat
+import pw
+import launcher.lndebug
+import launcher.lnmru
+import launcher.lnpins
+import launcher.lnpower
+import launcher.lnstate
+
+fn start_entry(line: u64) {
+    var s_go: [u8; 21] = "launcher: start \0\0\0\0\0"
+    var s_p: [u8; 8] = " pid=\0\0\0"
+    var arg: [u8; 160] = [0 as u8; 160]
+    if line >= lnstate.n_hits {
+        return
+    }
+    if line >= lnstate.napp && line < lnstate.napp + lnstate.nset {
+        let hit: u64 = lnstate.set_hits[(line - lnstate.napp) as usize]
+        if startcat.is_hit(hit) {
+            open_store_hit(hit)
+        } else {
+            open_setting(hit)
+        }
+        return
+    }
+    if line >= lnstate.napp {
+        var s_df: [u8; 22] = "launcher: open file [\0"
+        var s_zu2: [u8; 4] = "]\0\0\0"
+        var s_op: [u8; 8] = " pid=\0\0\0"
+        var argv0: [u64; 4] = [0; 4]
+        nidx.path_of(lnstate.file_hits[((line - lnstate.napp - lnstate.nset)) as usize],
+            (&lnstate.path[0 as usize]) as u64, 250)
+        let fpid: u64 = ulib.sys(lnstate.SYS_FOPEN, (&lnstate.path[0 as usize]) as u64,
+            (&argv0[0 as usize]) as u64, 0)
+        var file_tok: [u8; 24] = [0 as u8; 24]
+        startrank.file_token(nidx.name_at(lnstate.file_hits[((line - lnstate.napp - lnstate.nset)) as usize]), (&file_tok[0 as usize]) as u64)
+        startlearn.record((&lnstate.search_field[0 as usize]) as u64, (&file_tok[0 as usize]) as u64)
+        lndebug.say((&s_df[0 as usize]) as u64)
+        lndebug.say((&lnstate.path[0 as usize]) as u64)
+        lndebug.say((&s_zu2[0 as usize]) as u64)
+        lndebug.say((&s_op[0 as usize]) as u64)
+        lndebug.sayn(fpid)
+        lndebug.nl()
+        return
+    }
+    start_app(lnstate.hits[(line) as usize])
+}
+
+fn append_text(at: u64, src: u64) -> u64 {
+    var w: u64 = at
+    var j: u64 = 0
+    while (*((src + j) as *mut u8)) != 0 as u8 && w < 3880 {
+        lnstate.items[(w) as usize] = *((src + j) as *mut u8)
+        w = w + 1
+        j = j + 1
+    }
+    return w
+}
+
+fn filter_files(n: u64) -> u64 {
+    if lnstate.g_cat != lnstate.CAT_DOCS && lnstate.g_cat != lnstate.CAT_FOLDERS {
+        return n
+    }
+    var kept: u64 = 0
+    var i: u64 = 0
+    while i < n {
+        let f: u64 = lnstate.file_hits[(i) as usize]
+        if nidx.is_dir_at(f) == (lnstate.g_cat == lnstate.CAT_FOLDERS) {
+            lnstate.file_hits[(kept) as usize] = f
+            kept = kept + 1
+        }
+        i = i + 1
+    }
+    return kept
+}
+
+fn open_store_hit(hit: u64) {
+    var s_so: [u8; 24] = "launcher: store open [\0\0"
+    var s_sc: [u8; 8] = "] pid=\0\0"
+    let pid: u64 = startcat.open_store(hit)
+    lndebug.say((&s_so[0 as usize]) as u64)
+    lndebug.say(startcat.short_at(hit))
+    lndebug.say((&s_sc[0 as usize]) as u64)
+    lndebug.sayn(pid)
+    lndebug.nl()
+    if !errno.is_error(pid) {
+        close_menu()
+    }
+}
+
+fn open_setting(page: u64) {
+    let pid: u64 = startsettings.open_page(page)
+    lndebug.say((&lnstate.s_setopen[0 as usize]) as u64)
+    lndebug.sayn(page)
+    var s_pid: [u8; 6] = " pid=\0"
+    lndebug.say((&s_pid[0 as usize]) as u64)
+    lndebug.sayn(pid)
+    lndebug.nl()
+    if !errno.is_error(pid) {
+        close_menu()
+    }
+}
+
+// r402: a PROGRAMME (index into the directory) is started -- from a hit row, a pinned tile or a
+// recommended row. The recent ones are remembered for the "Recommended" block.
+fn start_app(a: u64) {
+    var s_go: [u8; 21] = "launcher: start \0\0\0\0\0"
+    var s_p: [u8; 8] = " pid=\0\0\0"
+    var arg: [u8; 160] = [0 as u8; 160]
+    ulib.strncpy((&arg[0 as usize]) as u64, appdir.exec_of(a), 150)
+    // ================================================ ROUND NETVIEW
+    //
+    // WHICH NETWORK THIS PROGRAM STARTS WITH. The two places it can be
+    // written and the order between them are in `appdir.view_for`; here
+    // there is only the consequence. A view that is not `real` is put
+    // on by starting `/bin/netview` INSTEAD -- the same tool the shell
+    // and the file manager use, with the same rule behind it, so this
+    // program needs no privilege and no knowledge of how a view is set.
+    var who: [u8; 64] = [0 as u8; 64]
+    var v0: [u8; 5] = "real\0"
+    var v1: [u8; 9] = "filtered\0"
+    var v2: [u8; 6] = "faked\0"
+    var v3: [u8; 5] = "none\0"
+    var tool: [u8; 13] = "/bin/netview\0"
+    var s_nv: [u8; 19] = "launcher: netview \0"
+    var argv: [u64; 3] = [0 as u64; 3]
+    if !pw.name_of_uid(pw.session_uid(), (&who[0 as usize]) as u64, 64) {
+        who[0 as usize] = 0 as u8
+    }
+    let v: u64 = appdir.view_for((&who[0 as usize]) as u64, a,
+        appdir.name_of(a))
+    var pid: u64 = 0
+    if v == ulib.V_REAL {
+        pid = appreg.launch((&arg[0 as usize]) as u64, 0, 0)
+    } else {
+        var word: u64 = (&v0[0 as usize]) as u64
+        if v == ulib.V_FILTERED {
+            word = (&v1[0 as usize]) as u64
+        } else if v == ulib.V_FAKED {
+            word = (&v2[0 as usize]) as u64
+        } else if v == ulib.V_NONE {
+            word = (&v3[0 as usize]) as u64
+        }
+        argv[0 as usize] = (&tool[0 as usize]) as u64
+        argv[1 as usize] = word
+        argv[2 as usize] = (&arg[0 as usize]) as u64
+        pid = ulib.spawn_app((&tool[0 as usize]) as u64,
+            (&argv[0 as usize]) as u64, 3)
+        lndebug.say((&s_nv[0 as usize]) as u64)
+        lndebug.say(word)
+        lndebug.nl()
+    }
+    if errno.is_error(pid) {
+        // DELL ROUND (04.10.2026): the start was refused (no free slot in
+        // the task table, or no memory). The menu stays open and a dialog
+        // says what to do; before, nothing happened and nothing was said.
+        lndebug.say((&lnstate.s_full[0 as usize]) as u64)
+        lndebug.sayn(pid)
+        lndebug.nl()
+        // ONLY "no free slot" / "no memory" (EAGAIN 11, ENOMEM 12) says "too many programs". Every other
+        // refusal (missing file, no right, broken image) used to say it too -- and sent the person to close
+        // windows that were never the problem.
+        let code: u64 = 0 -% pid
+        if code == 11 || code == 12 {
+            fuiscene.dialog_open(msg.get((&lnstate.k_full_t[0 as usize]) as u64),
+                msg.get((&lnstate.k_full_x[0 as usize]) as u64),
+                msg.get((&lnpower.k_sbok[0 as usize]) as u64), 0)
+        } else {
+            fuiscene.dialog_open(msg.get((&lnstate.k_fail_t[0 as usize]) as u64),
+                msg.get((&lnstate.k_fail_x[0 as usize]) as u64),
+                msg.get((&lnpower.k_sbok[0 as usize]) as u64), 0)
+        }
+        return
+    }
+    lndebug.say((&s_go[0 as usize]) as u64)
+    lndebug.say((&arg[0 as usize]) as u64)
+    lndebug.say((&s_p[0 as usize]) as u64)
+    lndebug.sayn(pid)
+    lndebug.nl()
+    lnmru.mru_push(a)
+    lnmru.mru_save()
+    var used_token: [u8; 24] = [0 as u8; 24]
+    lnpins.app_token(a, (&used_token[0 as usize]) as u64)
+    startuse.bump((&used_token[0 as usize]) as u64)
+    startlearn.record((&lnstate.search_field[0 as usize]) as u64, (&used_token[0 as usize]) as u64)
+    var s_use: [u8; 16] = "launcher: use [\0"
+    var s_uses: [u8; 6] = "] n=\0\0"
+    lndebug.say((&s_use[0 as usize]) as u64)
+    lndebug.say((&used_token[0 as usize]) as u64)
+    lndebug.say((&s_uses[0 as usize]) as u64)
+    lndebug.sayn(startuse.uses_of((&used_token[0 as usize]) as u64))
+    lndebug.nl()
+    close_menu()
+}
+
+fn close_menu() {
+    var s_zu: [u8; 21] = "launcher: zugemacht\0\0"
+    if !lnstate.g_open {
+        return
+    }
+    fuiscene.hide(true)
+    lnstate.g_open = false
+    lnstate.g_clear = true
+    lndebug.say((&s_zu[0 as usize]) as u64)
+    lndebug.nl()
+}

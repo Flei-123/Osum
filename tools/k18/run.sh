@@ -100,7 +100,7 @@ done
 foreign=$(grep -ran --include='*.fi' --include='*.s' -E '^const SYS_[A-Za-z0-9_]+: u64 = 17(5[0-9]|[6-9][0-9])' kernel/ \
     | grep -v -e '^kernel/sys/sys.fi' -e '^kernel/sys/sys/' -e '^kernel/uprog.fi' -e '^kernel/uprog/upmisc.fi' -e '^kernel/user/power.fi' \
               -e '^kernel/user/powermon.fi' -e '^kernel/user/taskbar.fi' -e '^kernel/user/taskbar/' \
-              -e '^kernel/user/qs.fi' -e '^kernel/user/modeapply.fi' -e '^kernel/user/launcher.fi' -e '^kernel/user/powerd.fi' || true)
+              -e '^kernel/user/qs.fi' -e '^kernel/user/modeapply.fi' -e '^kernel/user/launcher.fi' -e '^kernel/user/launcher/' -e '^kernel/user/powerd.fi' || true)
 #
 if [ -z "$foreign" ]; then
     ok "no CALL NUMBER from 1750..1799 lies outside the files of this round"
