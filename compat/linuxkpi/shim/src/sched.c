@@ -99,7 +99,7 @@ bool cancel_work(struct work_struct *work)
 	return was_pending;
 }
 
-/* Items run one at a time on the top-level stack, so a cancelled item is never still running: sync == plain. */
+/* Nothing runs concurrently with the caller (one polled stack), so there is nothing to wait for: sync == plain. */
 bool cancel_work_sync(struct work_struct *work)
 {
 	return cancel_work(work);
