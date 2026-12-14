@@ -55,12 +55,23 @@ EOS
 cat > "$T/s1.sh" <<'EOS'
 echo ==D==
 opk install /t/explorer-2.0.1.opk
+opk trial ok
 opk rebuild
-ls /apps
+ls /apps/explorer.osp
 cat /apps/explorer.osp/INFO
+echo ==D2==
 opk remove explorer
 opk rebuild
-ls /apps
+ls /apps/explorer.osp
+cat /apps/explorer.osp/INFO
+echo ==END==
+sleep 3
+EOS
+cat > "$T/s3.sh" <<'EOS'
+echo ==F==
+opk install /t/explorer-2.0.0.opk
+opk trial ok
+opk rebuild
 cat /apps/explorer.osp/INFO
 echo ==END==
 sleep 3
@@ -81,7 +92,7 @@ bundle_files() {
     [ "$with_system" = 1 ] && echo "/apps/explorer.osp/SYSTEM=$T/base/SYSTEM"
 }
 mkdir -p "$T/base"
-sed 's/^version=.*/version=2.0.0/' assets/apps/explorer.osp/INFO > "$T/base/INFO"
+sed "s/^version=.*/version=${BASE_VERSION:-2.0.0}/" assets/apps/explorer.osp/INFO > "$T/base/INFO"
 printf 'shipped with the OrientOS image\n' > "$T/base/SYSTEM"
 run_guest() {
     local name=$1 with_bundle=$2 with_system=$3 script=$4
@@ -116,14 +127,21 @@ hasnot "$T/plain.C" "explorer.osp" "C: opk remove takes the package away again"
 grep -aiqE 'panic|kernel fault|page fault|exception' "$T/plain.klar" && bad "fault on the serial line (plain)" || ok "0 faults (plain)"
 
 run_guest sys 1 1 s1.sh
-part sys D END
-has "$T/sys.D" "explorer.osp" "D: with the system bundle /apps/explorer.osp is there"
-has "$T/sys.D" "version=2.0.0" "D: the shipped bundle wins over the package (system bundle is never replaced)"
-hasnot "$T/sys.D" "version=2.0.1" "D: the package does not overlay the shipped bundle"
-[ "$(grep -ac 'explorer.osp' "$T/sys.D")" -ge 2 ] && ok "D: still present after opk remove + rebuild (safety net)" || bad "D: bundle missing after remove"
+part sys D D2; part sys D2 END
+has "$T/sys.D" "version=2.0.1" "D: a newer package takes over the image bundle"
+hasnot "$T/sys.D" "version=2.0.0" "D: the shipped INFO is parked, not shown"
+has "$T/sys.D" "start" "D: the bundle still has its start entry"
+has "$T/sys.D2" "version=2.0.0" "D2: opk remove restores the shipped INFO"
+has "$T/sys.D2" "start" "D2: opk remove restores the start entry"
+hasnot "$T/sys.D2" "INFO.image" "D2: no parked files left behind"
 grep -aiqE 'panic|kernel fault|page fault|exception' "$T/sys.klar" && bad "fault on the serial line (sys)" || ok "0 faults (sys)"
 
-run_guest nosys 1 0 s2.sh
-part nosys E END
-hasnot "$T/nosys.E" "explorer.osp" "E: counter-proof: without SYSTEM the rebuild removes the bundle"
+# counter-proof: an image that is NEWER than the package (an OTA moved the base forward) must win
+BASE_VERSION=2.0.1
+sed "s/^version=.*/version=$BASE_VERSION/" assets/apps/explorer.osp/INFO > "$T/base/INFO"
+run_guest newer 1 1 s3.sh
+part newer F END
+has "$T/newer.F" "version=2.0.1" "F: the image bundle stays when it is newer than the package"
+hasnot "$T/newer.F" "version=2.0.0" "F: the older package never shows through"
+grep -aiqE 'panic|kernel fault|page fault|exception' "$T/newer.klar" && bad "fault on the serial line (newer)" || ok "0 faults (newer)"
 finish
