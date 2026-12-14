@@ -43,7 +43,7 @@ if [ -n "${KERNEL:-}" ]; then cp "$KERNEL" "$D/k.mb"; ok "kernel supplied"; else
 fi
 
 # An installed package binds by itself a few seconds after boot ("drvctl load" in that window answers busy).
-LOAD=$'echo ==LOAD==\nsleep 10\n'
+LOAD=$'echo ==LOAD==\nsleep 10\necho ==KLOG==\ncat /proc/klog\n'
 TEST=$'echo ==TEST==\n/bin/t_gpucore\n'
 UNLOAD=$'echo ==UNLOAD==\ndrvctl unload lkpi-fakegc\necho ==AFTER==\n/bin/t_gpucore\n'
 printf '%s%s%s%secho ==END==\n' "$LOAD" "$TEST" "$UNLOAD" > "$D/full.sh"
@@ -87,6 +87,10 @@ runvm new "$D/k.mb" "$D/full.sh" 1
 has() { grep -qaF -- "$2" "$D/$1.klar"; }
 has new "==END==" && ok "new: script ran to the end" || bad "new: script did not finish"
 has new "EXCEPTION" && bad "new: kernel exception" || ok "new: no kernel exception"
+has new "lkpi: gc wc window mapped" && ok "new: ioremap_wc of the BAR mapped" || bad "new: ioremap_wc refused"
+# No frame buffer here, so PAT has no WC entry: the window must fall back to UC (PCD|PWT = 0x18), never stay WB (0).
+wcline=$(section new KLOG TEST | grep -a "ioremap attr, window cache bits" | tail -1)
+case "$wcline" in *"bits:0x1 0x18"*) ok "new: WC request without a PAT WC entry got a UC window ($wcline)" ;; *) bad "new: window cache bits: '$wcline'" ;; esac
 has new "lkpi: gc backend registered, ring bo handle" && ok "new: driver registered as backend and owns a core buffer through the bridge" || bad "new: no registration line"
 for t in $CHECKS; do
     passes new TEST UNLOAD "$t" && ok "new: $t" || bad "new: $t: $(verdict new TEST UNLOAD "$t" || true)"
