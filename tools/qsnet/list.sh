@@ -52,7 +52,8 @@ printf 'P\t1\tFake-01\tsecretpass1\nP\t0\tFake-02\tsecretpass2\n' > "$TMPD/profi
 
 D="$TMPD/out"
 mkdir -p "$D"
-AUDIT_PROC=1 AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$TMPD/blobs/v7.bin /etc/qsnetfake=$TMPD/fakecount /etc/wlan.profiles=$TMPD/profiles" \
+# The iwlwifi blob plus the default programs overflow the 28 MB audit image ("mkfs: the disk is full").
+AUDIT_DISK_BLOCKS=114688 AUDIT_PROC=1 AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$TMPD/blobs/v7.bin /etc/qsnetfake=$TMPD/fakecount /etc/wlan.profiles=$TMPD/profiles" \
     bash tools/design/audit.sh "$D" accel=kvm uitrace=yes fs=an extra="iwlfhtest iwlfhbind$EDID_ARG" $SCALE_ARG res="$RES" halt=$HALT \
     drehbuch="$TMPD/script.txt" > "$TMPD/audit.log" 2>&1
 S="$D/serial.txt"

@@ -42,7 +42,8 @@ python3 -I tools/iwlfh/ref.py gen "$TMPD/blobs" > "$TMPD/blobs.log" 2>&1 || { ba
 
 D="$TMPD/out"
 mkdir -p "$D"
-AUDIT_PROC=1 AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$TMPD/blobs/v7.bin" \
+# The iwlwifi blob plus the default programs overflow the 28 MB audit image ("mkfs: the disk is full").
+AUDIT_DISK_BLOCKS=114688 AUDIT_PROC=1 AUDIT_MKFS_EXTRA="/lib/firmware/ /lib/firmware/intel/ /lib/firmware/intel/iwlwifi/ $FIRMWARE_PATH=$TMPD/blobs/v7.bin" \
     bash tools/design/audit.sh "$D" accel=kvm uitrace=yes fs=an extra="iwlfhtest iwlfhbind" uiscale="$SCALE" res="$RES" halt=400 \
     drehbuch="$TMPD/script.txt" > "$TMPD/audit.log" 2>&1
 S="$D/serial.txt"

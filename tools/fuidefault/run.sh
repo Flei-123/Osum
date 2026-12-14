@@ -21,8 +21,10 @@ echo "== 1. every converted dialog registers its default key =="
 check_default() { # file pattern label
     grep -q "$2" "$1" && ok "$3" || bad "$3 -- '$2' missing in $1"
 }
-check_default kernel/user/qsnet/qsnpanel.fi 'set_default_key(qsnbase.K_CONNECT)' "control center Wi-Fi password: Enter connects"
-check_default kernel/user/settings/setnetsub.fi 'set_default_key(setids.K_WCO)' "Settings Wi-Fi password: Enter connects"
+# The Wi-Fi password body is shared (netexpand): it sets the default key, each host maps its own key into the slot.
+check_default kernel/user/netexpand/netexpand.fi 'set_default_key(keys\[(SLOT_CONNECT) as usize\])' "shared Wi-Fi tile: Enter fires the connect slot"
+check_default kernel/user/qsnet/qsnpanel.fi 'set_key(netexpand.SLOT_CONNECT, qsnbase.K_CONNECT)' "control center Wi-Fi password: Enter connects"
+check_default kernel/user/settings/setwifiexp.fi 'set_key(netexpand.SLOT_CONNECT, setids.K_WCO)' "Settings Wi-Fi password: Enter connects"
 check_default kernel/user/glogin.fi 'set_default_key(E_AN)' "glogin: Enter signs in"
 check_default kernel/user/oobe.fi 'set_default_key(K_DONE)' "oobe: Enter finishes"
 check_default kernel/user/mail.fi 'set_default_key(K_GO)' "mail setup: Enter connects"
