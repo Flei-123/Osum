@@ -58,6 +58,8 @@ struct vm_fault;
 #define FAULT_FLAG_RETRY_NOWAIT 0x08
 #define FAULT_FLAG_KILLABLE 0x10
 #define FAULT_FLAG_TRIED 0x20
+/* Linux: retry allowed and not yet tried once. */
+static inline bool fault_flag_allow_retry_first(unsigned int flags) { return (flags & FAULT_FLAG_ALLOW_RETRY) && !(flags & FAULT_FLAG_TRIED); }
 #define VM_DONTDUMP 0x04000000UL
 struct vm_operations_struct;
 struct mm_struct;

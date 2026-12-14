@@ -97,6 +97,8 @@ static int check_mm(void)
 	fails += vma.vm_flags != VM_READ;
 	fails += min_not_zero(0u, 7u) != 7 || min_not_zero(9u, 0u) != 9 || min_not_zero(4u, 6u) != 4;
 	fails += nsecs_to_jiffies(NSEC_PER_SEC) != HZ;
+	fails += !fault_flag_allow_retry_first(FAULT_FLAG_ALLOW_RETRY);
+	fails += fault_flag_allow_retry_first(FAULT_FLAG_ALLOW_RETRY | FAULT_FLAG_TRIED);
 	return fails;
 }
 
