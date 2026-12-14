@@ -61,9 +61,9 @@ mutate noendrelease 's/(\*v).os_pull_t = now_ms - 60/(\*v).os_pull_t = now_ms/'
 mutate_physics() {
     local lib="$T/oldlib" f
     mkdir -p "$lib/fui"
-    for f in "$FIRN_TOOLCHAIN"/lib/*; do ln -s "$f" "$lib/$(basename "$f")"; done
-    rm "$lib/fui"
-    mkdir "$lib/fui"
+    for f in "$FIRN_TOOLCHAIN"/lib/*; do
+        [ "$(basename "$f")" = fui ] || ln -s "$f" "$lib/$(basename "$f")"
+    done
     for f in "$FIRN_TOOLCHAIN"/lib/fui/*; do ln -s "$f" "$lib/fui/$(basename "$f")"; done
     rm "$lib/fui/viewport.fi"
     sed -e 's/^const VP_BAND_FRAC: f64 = .*/const VP_BAND_FRAC: f64 = 1.0/' \
