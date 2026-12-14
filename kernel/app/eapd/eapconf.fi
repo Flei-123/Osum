@@ -2,12 +2,14 @@
 // kernel/app/eapd/eapconf.fi -- the enterprise credentials of the active Wi-Fi profile, file
 // /etc/wlan.eap (root only, written by the connect dialog), one "key value" per line:
 //   method peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
-//   ca <pem path>      domain <server name>
-// A `ca` line switches server validation on; without it the verdict is only recorded.
+//   ca <pem path>      domain <server name>      pin <sha-256 of the server certificate, 64 hex>
+// A `ca` line switches server validation on. Without `ca` the first successful connect pins the
+// server certificate (`creds_add_pin`, trust on first use); later a different certificate is refused.
 import std.rt
 import eap.packet
+import eap.certpin
 
-export { Creds, creds_new, creds_load, creds_wipe }
+export { Creds, creds_new, creds_load, creds_wipe, creds_add_pin }
 
 const FIELD_MAX: usize = 255
 const CHAR_SPACE: u8 = 32
@@ -16,6 +18,7 @@ const CHAR_CR: u8 = 13
 const CHAR_T: u8 = 116
 const CHAR_P: u8 = 112
 const METHOD_NAME_LEN: usize = 4
+const PIN_KEY_LEN: usize = 4 // "pin "
 
 struct Creds {
     method: u64,
@@ -24,6 +27,7 @@ struct Creds {
     anonymous: [u8; 256], anonymous_len: usize,
     ca: [u8; 256], ca_len: usize,
     domain: [u8; 256], domain_len: usize,
+    pin: [u8; 32], have_pin: bool,
 }
 
 fn creds_new() -> Creds {
@@ -31,6 +35,7 @@ fn creds_new() -> Creds {
         method: packet.TYPE_PEAP,
         identity: [0; 256], identity_len: 0, password: [0; 256], password_len: 0,
         anonymous: [0; 256], anonymous_len: 0, ca: [0; 256], ca_len: 0, domain: [0; 256], domain_len: 0,
+        pin: [0; 32], have_pin: false,
     }
 }
 
@@ -83,6 +88,7 @@ fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     var k_anonymous: [u8; 10] = "anonymous\0"
     var k_ca: [u8; 3] = "ca\0"
     var k_domain: [u8; 7] = "domain\0"
+    var k_pin: [u8; 4] = "pin\0"
     var k: usize = key_at(p, n, (&k_method[0]) as u64)
     if k > 0 { return method_value(c, p + k as u64, n - k) }
     k = key_at(p, n, (&k_identity[0]) as u64)
@@ -95,6 +101,11 @@ fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     if k > 0 { return take((&(*c).ca[0]) as u64, p + k as u64, n - k, &(*c).ca_len) }
     k = key_at(p, n, (&k_domain[0]) as u64)
     if k > 0 { return take((&(*c).domain[0]) as u64, p + k as u64, n - k, &(*c).domain_len) }
+    k = key_at(p, n, (&k_pin[0]) as u64)
+    if k > 0 {
+        (*c).have_pin = certpin.pin_parse(p + k as u64, n - k, (&(*c).pin[0]) as u64)
+        return (*c).have_pin
+    }
     return true // unknown keys are skipped so newer dialogs can add fields
 }
 
@@ -113,6 +124,16 @@ fn parse(c: *mut Creds, p: u64, len: usize) -> bool {
     return (*c).identity_len > 0
 }
 
+// The buffer held the password: zero it before it goes back to the allocator.
+fn wipe_free(b: *mut rt.Buf) {
+    var i: usize = 0
+    while i < (*b).len {
+        rt.st8((*b).ptr, i, 0 as u8)
+        i = i + 1
+    }
+    rt.buf_free(b)
+}
+
 // false = file missing, unreadable, malformed or without an identity (the dialog has not run yet).
 fn creds_load(c: *mut Creds, path: u64) -> bool {
     *c = creds_new()
@@ -122,12 +143,30 @@ fn creds_load(c: *mut Creds, path: u64) -> bool {
         return false
     }
     let ok: bool = parse(c, text.ptr, text.len)
+    wipe_free(&text)
+    if !ok { creds_wipe(c) }
+    return ok
+}
+
+// Appends `pin <hex>` to the credentials file (rewritten whole: the file is a few hundred bytes).
+fn creds_add_pin(path: u64, pin32: u64) -> bool {
+    var text: rt.Buf = rt.buf_new()
+    if !rt.read_file(path, &text) {
+        rt.buf_free(&text)
+        return false
+    }
+    var line: [u8; 70] = [0; 70]
+    var key: [u8; 5] = "pin \0"
     var i: usize = 0
-    while i < text.len {
-        rt.st8(text.ptr, i, 0 as u8)
+    while i < PIN_KEY_LEN {
+        line[i] = key[i]
         i = i + 1
     }
-    rt.buf_free(&text)
-    if !ok { creds_wipe(c) }
+    certpin.pin_hex(pin32, (&line[PIN_KEY_LEN]) as u64)
+    line[PIN_KEY_LEN + certpin.PIN_HEX_LEN] = CHAR_NL
+    if text.len > 0 && rt.ld8(text.ptr, text.len - 1) != CHAR_NL { rt.buf_push(&text, CHAR_NL) }
+    rt.buf_push_bytes(&text, (&line[0]) as u64, PIN_KEY_LEN + certpin.PIN_HEX_LEN + 1)
+    let ok: bool = rt.write_file(path, text.ptr, text.len)
+    wipe_free(&text)
     return ok
 }

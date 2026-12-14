@@ -2,13 +2,18 @@
 // kernel/app/eapd.fi -- 802.1X supplicant daemon (WPA2/WPA3-Enterprise). The kernel Wi-Fi join parks
 // every EAP request in a mailbox (kernel/net/wlan_eaprelay.fi); eapd fetches it (SYS_OSUM_EAPGET),
 // runs it through lib/eap/peer.fi (PEAPv0/MSCHAPv2, TTLS/PAP) with the credentials of /etc/wlan.eap
-// and answers (SYS_OSUM_EAPPUT). The outcome goes to /run/eapd.status for the connect dialog.
+// and answers (SYS_OSUM_EAPPUT). The outcome goes to /run/eapd.status (eapd/eapstatus.fi). Without a
+// `ca` line the first successful login pins the server certificate (trust on first use, like Windows).
 import std.rt
+import std.io
 import tls.x509
 import eap.packet
 import eap.peer
 import eapd.eapconf
+import eapd.eapstatus
 
+// Credentials of the active enterprise profile (root only, eapd/eapconf.fi).
+static mut CREDS_PATH: [u8; 14] = "/etc/wlan.eap\0"
 const SYS_OSUM_EAPGET: i64 = 1323
 const SYS_OSUM_EAPPUT: i64 = 1324
 const ANSWER_SILENT: i64 = 0
@@ -31,6 +36,7 @@ struct Daemon {
     store: x509.Store,
     creds: eapconf.Creds,
     active: bool,
+    pin_on_success: bool, // neither CA nor pin configured: remember this server (TOFU)
 }
 
 fn now_unix() -> u64 {
@@ -42,25 +48,6 @@ fn now_unix() -> u64 {
 fn pause() {
     var ts: [i64; 2] = [0, POLL_NS]
     syscall(EAPD_SYSCALL_NANOSLEEP, (&ts[0]) as i64, 0, 0, 0, 0, 0)
-}
-
-fn status(text: u64) {
-    var path: [u8; 17] = "/run/eapd.status\0"
-    let _w: bool = rt.write_file((&path[0]) as u64, text, rt.c_length(text))
-}
-
-fn status_failure(reason: u64) {
-    var proto: [u8; 17] = "failed protocol\n\0"
-    var tls: [u8; 12] = "failed tls\n\0"
-    var pw: [u8; 17] = "failed password\n\0"
-    var proof: [u8; 15] = "failed server\n\0"
-    var rejected: [u8; 17] = "failed rejected\n\0"
-    var msg: u64 = (&rejected[0]) as u64
-    if reason == peer.FAIL_PROTOCOL { msg = (&proto[0]) as u64 }
-    if reason == peer.FAIL_TLS { msg = (&tls[0]) as u64 }
-    if reason == peer.FAIL_PASSWORD { msg = (&pw[0]) as u64 }
-    if reason == peer.FAIL_SERVER_PROOF { msg = (&proof[0]) as u64 }
-    status(msg)
 }
 
 // Every conversation opens with Request/Identity: that is where a fresh peer (new TLS state,
@@ -86,19 +73,20 @@ fn server_setup(d: *mut Daemon) -> bool {
 }
 
 fn restart(d: *mut Daemon) -> bool {
-    var path: [u8; 14] = "/etc/wlan.eap\0"
     if (*d).active {
         peer.peer_free(&(*d).peer)
         x509.store_free(&(*d).store)
     }
     (*d).active = false
-    if !eapconf.creds_load(&(*d).creds, (&path[0]) as u64) { return false }
+    if !eapconf.creds_load(&(*d).creds, (&CREDS_PATH[0]) as u64) { return false }
     let c: *mut eapconf.Creds = &(*d).creds
     (*d).peer = peer.peer_new((*c).method)
     (*d).store = x509.store_new()
     (*d).active = true
     let ok: bool = peer.peer_set_creds(&(*d).peer, (&(*c).identity[0]) as u64, (*c).identity_len,
         (&(*c).password[0]) as u64, (*c).password_len, (&(*c).anonymous[0]) as u64, (*c).anonymous_len)
+    if (*c).have_pin { peer.peer_set_pin(&(*d).peer, (&(*c).pin[0]) as u64) }
+    (*d).pin_on_success = !(*c).have_pin && (*c).ca_len == 0
     let srv: bool = ok && server_setup(d)
     eapconf.creds_wipe(c)
     return srv
@@ -119,24 +107,30 @@ fn on_result(d: *mut Daemon, seq: u64, rx: u64, out: *mut rt.Buf) {
         let have: bool = peer.peer_pmk(&(*d).peer, (&pmk[0]) as u64)
         if have { put(seq, (&pmk[0]) as u64, ANSWER_SUCCESS) }
         pmk = [0; 32]
-        var ok: [u8; 4] = "ok\n\0"
-        if have { status((&ok[0]) as u64) }
+        if have { remember_server(d) }
+        if have { eapstatus.status_ok(&(*d).peer) }
         if !have { put(seq, (&empty[0]) as u64, ANSWER_FAILURE) }
         return
     }
     if rx == peer.RX_FAILURE || rx == peer.RX_SEND {
-        status_failure(peer.peer_fail_reason(&(*d).peer))
+        eapstatus.status_failure(&(*d).peer)
         put(seq, (&empty[0]) as u64, ANSWER_FAILURE)
         return
     }
     put(seq, (&empty[0]) as u64, ANSWER_SILENT)
 }
 
+fn remember_server(d: *mut Daemon) {
+    var pin: [u8; 32] = [0; 32]
+    if !(*d).pin_on_success || !peer.peer_server_pin(&(*d).peer, (&pin[0]) as u64) { return }
+    (*d).pin_on_success = !eapconf.creds_add_pin((&CREDS_PATH[0]) as u64, (&pin[0]) as u64)
+    if (*d).pin_on_success { io.eprint_line("eapd: could not pin the server certificate in /etc/wlan.eap") }
+}
+
 fn serve_one(d: *mut Daemon, pkt: u64, seq: u64, n: usize) {
     var empty: [u8; 1] = [0]
     if is_identity_request(pkt, n) && !restart(d) {
-        var nocreds: [u8; 20] = "failed credentials\n\0"
-        status((&nocreds[0]) as u64)
+        eapstatus.status_no_credentials()
         put(seq, (&empty[0]) as u64, ANSWER_FAILURE)
         return
     }
@@ -152,7 +146,7 @@ fn serve_one(d: *mut Daemon, pkt: u64, seq: u64, n: usize) {
 
 fn main(start: u64) -> i32 {
     var d: Daemon = Daemon { peer: peer.peer_new(packet.TYPE_PEAP), store: x509.store_new(),
-        creds: eapconf.creds_new(), active: false }
+        creds: eapconf.creds_new(), active: false, pin_on_success: false }
     var pkt: [u8; 1500] = [0; 1500]
     var running: bool = true
     while running {

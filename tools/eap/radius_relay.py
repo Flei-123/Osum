@@ -18,7 +18,7 @@ SERVER_NAME = "radius.htl.test"
 ACCESS_REQUEST, ACCESS_ACCEPT, ACCESS_REJECT, ACCESS_CHALLENGE = 1, 2, 3, 11
 ATTR_USER_NAME, ATTR_STATE, ATTR_VSA, ATTR_EAP, ATTR_MSG_AUTH = 1, 24, 26, 79, 80
 VENDOR_MS, MS_MPPE_SEND, MS_MPPE_RECV = 311, 16, 17
-FAIL_TLS, FAIL_PASSWORD, FAIL_REJECTED = 1, 2, 5
+FAIL_TLS, FAIL_PASSWORD, FAIL_REJECTED, FAIL_UNTRUSTED = 1, 2, 5, 6
 V_NAME, V_UNKNOWN_ISSUER = 4, 5
 MAX_ROUNDS = 60
 
@@ -169,6 +169,13 @@ def early_success(oracle, now):
     return first[0] == "SEND" and verdict[:2] == ["FAILURE", "4"], f"{first[:1]} {verdict}"
 
 
+def server_pin(certs):
+    """SHA-256 of the RADIUS server certificate's DER: what eapd pins on first use."""
+    der = subprocess.run(["openssl", "x509", "-in", os.path.join(certs, "server.pem"), "-outform", "DER"],
+                         check=True, capture_output=True).stdout
+    return hashlib.sha256(der).hexdigest()
+
+
 def main():
     oracle, certs = sys.argv[1], sys.argv[2]
     now = str(int(time.time()))
@@ -183,13 +190,16 @@ def main():
             bad += 1
             print(f"  FAIL  {name}: {info}")
 
-    def success(name, method, user, pw, verify="0", ca="-", sname="-"):
-        w, final, msk = converse(oracle, port, [method, user, pw, ANON, verify, now, ca, sname], ANON)
+    def success(name, method, user, pw, verify="0", ca="-", sname="-", pin="-"):
+        w, final, msk = converse(oracle, port, [method, user, pw, ANON, verify, now, ca, sname, pin],
+                                 ANON)
         check(name, w[0] == "SUCCESS" and final == ACCESS_ACCEPT and len(msk) == 64
               and w[1] == msk.hex(), f"peer={w[:2]} radius={final} msk={msk.hex()[:16]}")
 
-    def failure(name, method, user, pw, reason, verdict=None, verify="0", ca="-", sname="-"):
-        w, final, _ = converse(oracle, port, [method, user, pw, ANON, verify, now, ca, sname], ANON)
+    def failure(name, method, user, pw, reason, verdict=None, verify="0", ca="-", sname="-",
+                pin="-"):
+        w, final, _ = converse(oracle, port, [method, user, pw, ANON, verify, now, ca, sname, pin],
+                               ANON)
         good = w[0] == "FAILURE" and w[1] == str(reason) and final != ACCESS_ACCEPT
         if verdict is not None:
             good = good and len(w) > 2 and w[2] == str(verdict)
@@ -214,6 +224,13 @@ def main():
                 "1", other, SERVER_NAME)
         failure("PEAP refuses a wrong server name", "peap", USER, PASSWORD, FAIL_TLS, V_NAME, "1",
                 ca, "evil.example")
+        pin = server_pin(certs)
+        wrong_pin = "00" * 32
+        success("PEAP with the pinned server certificate", "peap", USER, PASSWORD, pin=pin)
+        failure("PEAP refuses a server that does not match the pin", "peap", USER, PASSWORD,
+                FAIL_UNTRUSTED, pin=wrong_pin)
+        failure("TTLS refuses a pin mismatch before PAP is sent", "ttls", USER, PASSWORD,
+                FAIL_UNTRUSTED, pin=wrong_pin)
     finally:
         hostapd.terminate()
         hostapd.wait(timeout=5)

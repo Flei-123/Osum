@@ -36,5 +36,6 @@ mutate pwcode eap/ttls.fi 's/^const AVP_USER_PASSWORD: u64 = 2/const AVP_USER_PA
 mutate earlysuccess eap/peer.fi 's/    if !tunnel_done(p) { return failed(p, FAIL_PROTOCOL) }//'
 mutate fullheader eap/peap.fi 's/rt.buf_push_bytes(out, (\&reply\[packet.HEADER_LEN\]) as u64, rlen - packet.HEADER_LEN)/rt.buf_push_bytes(out, (\&reply[0]) as u64, rlen)/'
 mutate label eap/peer.fi 's/"ttls keying material"/"ttls keying materiaL"/'
+mutate nopin eap/peer.fi 's/    if !server_trusted(p) { return false }//'
 echo "EAP peer: $ok ok, $bad bad"
 [ "$bad" -eq 0 ]

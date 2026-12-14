@@ -202,7 +202,7 @@ fi
 PROGS=$(echo $PROGS)
 case " $PROGS " in *" xfx "*) case " $PROGS " in *" wayd "*) ;; *) PROGS="$PROGS wayd" ;; esac; case " $PROGS " in *" xfxd "*) ;; *) PROGS="$PROGS xfxd" ;; esac ;; esac
 
-APPS=${APPS:-"fetch crashd ipprint printd rootsctl smbctl netcheck"}
+APPS=${APPS:-"fetch crashd ipprint printd rootsctl smbctl netcheck eapd"}
 [ "$SOCIAL" = 1 ] && APPS="$APPS socfleitec"
 for preset_ in $PRESET_PACKAGES; do APPS="$APPS $(preset_payload_apps "$preset_") $(preset_helper_apps "$preset_")"; done
 APPS=$(echo $APPS)
@@ -757,6 +757,7 @@ sh:konsole:ctrl:/bin/sh
 hwinv:grafik:once:/bin/hwinv -d /var/jarvis/hwinv.txt
 vaultd:grafik:respawn:/bin/vaultd
 crashd:*:respawn:/bin/crashd
+eapd:*:respawn:/bin/eapd
 EOFTAB
 # Always: the installer copies this root (and inittab) onto a larger NVMe partition; the fs bitmap only covers
 # the image size, so without the grow an installed system keeps 2 GiB of an 8 GiB partition. On a raw root.img
@@ -1103,7 +1104,7 @@ PFLICHT="/usr/share/locale/de/messages /usr/share/locale/en/messages /usr/share/
 /etc/theme.conf /etc/shapes/osum /etc/shapes/classic \
 /etc/schemas/day /etc/schemas/night /etc/themes/tageslicht \
 /bin/desktop /bin/taskbar /bin/netview /bin/explorer /boot/osum.mb \
-/bin/ota /bin/fetch /bin/crashd /bin/host /bin/dhcp /bin/netd /bin/log /bin/jsig /bin/ipprint /bin/printd \
+/bin/ota /bin/fetch /bin/crashd /bin/eapd /bin/host /bin/dhcp /bin/netd /bin/log /bin/jsig /bin/ipprint /bin/printd \
 /bin/pollbr /etc/ota.conf \
 /system/FASSUNG /system/SCHLUESSELGEN \
 /apps/explorer.osp/start /apps/editor.osp/start /apps/terminal.osp/start \

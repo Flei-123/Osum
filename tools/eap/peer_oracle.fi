@@ -4,13 +4,14 @@
 // authenticator; each answer line is
 //   SEND <hex>  |  SILENT  |  SUCCESS <msk 128 hex>  |  FAILURE <reason> <x509 verdict>
 // usage: peer_oracle <peap|ttls> <user> <password> <anon|-> <verify 0|1> <unix now>
-//        <ca.pem|-> <server name|->
+//        <ca.pem|-> <server name|-> [<pin 64 hex>|-]
 import std.io
 import std.rt
 import std.fs
 import tls.x509
 import eap.packet
 import eap.peer
+import eap.certpin
 
 const LINE_MAX: usize = 8192
 const PACKET_MAX: usize = 4096
@@ -105,7 +106,17 @@ fn setup(pr: *mut peer.Peer, store: *mut x509.Store, start: u64) -> bool {
     var nlen: usize = rt.c_length(name)
     if is_dash(name) { nlen = 0 }
     let verify: bool = decimal(rt.arg_ptr(start, 5)) == 1
+    if !pin_setup(pr, start) { return false }
     return peer.peer_set_server(pr, store, name, nlen, verify, decimal(rt.arg_ptr(start, 6)))
+}
+
+fn pin_setup(pr: *mut peer.Peer, start: u64) -> bool {
+    if rt.arg_count(start) < 10 || is_dash(rt.arg_ptr(start, 9)) { return true }
+    var pin: [u8; 32] = [0; 32]
+    let text: u64 = rt.arg_ptr(start, 9)
+    if !certpin.pin_parse(text, rt.c_length(text), (&pin[0]) as u64) { return false }
+    peer.peer_set_pin(pr, (&pin[0]) as u64)
+    return true
 }
 
 // One packet line -> one answer line; false once the conversation is over.

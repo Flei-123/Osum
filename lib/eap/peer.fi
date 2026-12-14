@@ -16,12 +16,13 @@ import eap.packet
 import eap.tlsframe
 import eap.peap
 import eap.ttls
+import eap.certpin
 
 export {
     Peer, peer_new, peer_free, peer_set_creds, peer_set_server, peer_receive,
-    peer_msk, peer_pmk, peer_fail_reason, peer_verify_reason,
+    peer_msk, peer_pmk, peer_fail_reason, peer_verify_reason, peer_set_pin, peer_server_pin,
     RX_SILENT, RX_SEND, RX_SUCCESS, RX_FAILURE,
-    FAIL_NONE, FAIL_TLS, FAIL_PASSWORD, FAIL_SERVER_PROOF, FAIL_PROTOCOL, FAIL_REJECTED,
+    FAIL_NONE, FAIL_TLS, FAIL_PASSWORD, FAIL_SERVER_PROOF, FAIL_PROTOCOL, FAIL_REJECTED, FAIL_UNTRUSTED,
 }
 
 const RX_SILENT: u64 = 0 // nothing to send (malformed or not for us)
@@ -35,6 +36,7 @@ const FAIL_PASSWORD: u64 = 2 // MSCHAPv2 E=691: wrong user name or password
 const FAIL_SERVER_PROOF: u64 = 3 // server could not prove it knows the password
 const FAIL_PROTOCOL: u64 = 4 // malformed or out-of-order EAP
 const FAIL_REJECTED: u64 = 5 // EAP-Failure without a more precise reason
+const FAIL_UNTRUSTED: u64 = 6 // server certificate does not match the pinned fingerprint
 
 const TLS12: u32 = 771
 const MSK_LEN: usize = 64
@@ -58,13 +60,16 @@ struct Peer {
     fail: u64,
     msk: [u8; 64],
     have_msk: bool,
+    pin: [u8; 32], have_pin: bool, // expected server certificate (certpin), checked before credentials leave
+    server_pin: [u8; 32], have_server_pin: bool,
 }
 
 fn peer_new(method: u64) -> Peer {
     return Peer { method: method, user: [0; 256], ulen: 0, pw: [0; 256], pwlen: 0,
         anon: [0; 256], anonlen: 0, t: tls.tls_new(), tls_started: false,
         frame: tlsframe.frame_new(0), inner: peap.peap_new(), pap_sent: false, req_id: 0,
-        fail: FAIL_NONE, msk: [0; 64], have_msk: false }
+        fail: FAIL_NONE, msk: [0; 64], have_msk: false, pin: [0; 32], have_pin: false,
+        server_pin: [0; 32], have_server_pin: false }
 }
 
 fn peer_free(p: *mut Peer) {
@@ -99,6 +104,20 @@ fn peer_set_server(p: *mut Peer, store: *mut x509.Store, name: u64, nlen: usize,
     if !memio.tls_init_mem(&(*p).t, store, name, nlen, now) { return false }
     tls.tls_set_max_version(&(*p).t, TLS12)
     tls.tls_set_verify_peer(&(*p).t, verify)
+    return true
+}
+
+// Pins the server certificate (SHA-256 of the leaf DER, see certpin): any other certificate ends the
+// conversation with FAIL_UNTRUSTED before the inner method sends user name or password.
+fn peer_set_pin(p: *mut Peer, pin32: u64) {
+    octets.copy((&(*p).pin[0]) as u64, pin32, certpin.PIN_LEN as u64)
+    (*p).have_pin = true
+}
+
+// Fingerprint of the certificate the server presented; false before the handshake got that far.
+fn peer_server_pin(p: *mut Peer, out32: u64) -> bool {
+    if !(*p).have_server_pin { return false }
+    octets.copy(out32, (&(*p).server_pin[0]) as u64, certpin.PIN_LEN as u64)
     return true
 }
 
@@ -226,9 +245,23 @@ fn drive(p: *mut Peer) -> bool {
             return true
         }
     }
+    if !server_trusted(p) { return false }
     if !tunnel(p) { return false }
     memio.tls_take_out(&(*p).t, &(*p).frame.outbuf)
     return true
+}
+
+// Runs once the handshake is done, i.e. before the first tunnel write (TTLS sends PAP right away).
+fn server_trusted(p: *mut Peer) -> bool {
+    if !(*p).have_server_pin {
+        (*p).have_server_pin = certpin.pin_of_tls(&(*p).t, (&(*p).server_pin[0]) as u64)
+    }
+    if !(*p).have_pin { return true }
+    if (*p).have_server_pin && certpin.pin_equal((&(*p).pin[0]) as u64, (&(*p).server_pin[0]) as u64) {
+        return true
+    }
+    (*p).fail = FAIL_UNTRUSTED
+    return false
 }
 
 fn tunnel(p: *mut Peer) -> bool {

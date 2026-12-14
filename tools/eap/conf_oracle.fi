@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/eap/conf_oracle.fi -- host driver for kernel/app/eapd/eapconf.fi (built by tools/eap/conf_gate.sh
+// next to a copy of the eapd/ folder):
+//   conf_oracle load <file>         -> "ok <peap|ttls> <identity> pin=<64 hex>|pin=-"  or "refused"
+//   conf_oracle pin <file> <hex>    -> "pinned" | "failed"   (the TOFU append eapd does after a login)
+import std.io
+import std.rt
+import eap.certpin
+import eap.packet
+import eapd.eapconf
+
+fn put_text(p: u64, n: usize) {
+    io.print_bytes(p, n)
+}
+
+fn load(path: u64) -> i32 {
+    var c: eapconf.Creds = eapconf.creds_new()
+    if !eapconf.creds_load(&c, path) {
+        io.print_line("refused")
+        return 0
+    }
+    if c.method == packet.TYPE_TTLS { io.print("ok ttls ") }
+    if c.method != packet.TYPE_TTLS { io.print("ok peap ") }
+    put_text((&c.identity[0]) as u64, c.identity_len)
+    if !c.have_pin { io.print_line(" pin=-") }
+    if c.have_pin {
+        var hex: [u8; 65] = [0; 65]
+        certpin.pin_hex((&c.pin[0]) as u64, (&hex[0]) as u64)
+        io.print(" pin=")
+        put_text((&hex[0]) as u64, certpin.PIN_HEX_LEN)
+        io.print_line("")
+    }
+    eapconf.creds_wipe(&c)
+    return 0
+}
+
+fn pin(path: u64, text: u64) -> i32 {
+    var bytes: [u8; 32] = [0; 32]
+    if !certpin.pin_parse(text, rt.c_length(text), (&bytes[0]) as u64) { return 2 }
+    let ok: bool = eapconf.creds_add_pin(path, (&bytes[0]) as u64)
+    if ok { io.print_line("pinned") }
+    if !ok { io.print_line("failed") }
+    return 0
+}
+
+fn main(start: u64) -> i32 {
+    if rt.arg_count(start) < 3 { return 2 }
+    let cmd: u64 = rt.arg_ptr(start, 1)
+    if rt.ld8(cmd, 0) == 108 as u8 { return load(rt.arg_ptr(start, 2)) } // 'l'oad
+    if rt.arg_count(start) < 4 { return 2 }
+    return pin(rt.arg_ptr(start, 2), rt.arg_ptr(start, 3))
+}

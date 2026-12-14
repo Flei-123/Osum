@@ -88,6 +88,8 @@ mutate valuesize eap/mschapv2msg.fi 's/if octets.ld8(p, 4) != CHALLENGE_LEN as u
 mutate earlyok eap/mschapv2msg.fi 's/    return diff == 0/    return (diff \& 255) == 0 || i > 0/'
 mutate respvalue eap/mschapv2msg.fi 's/octets.st8(out, 4, RESPONSE_VALUE_LEN as u64)/octets.st8(out, 4, 48)/'
 mutate pad eap/mschapv2.fi 's/^const SHS_PAD2_OCTET: u8 = 242/const SHS_PAD2_OCTET: u8 = 0/'
+# eapd's credentials file: fields, server pin, trust-on-first-use append.
+if bash tools/eap/conf_gate.sh; then ok=$((ok+1)); else bad=$((bad+1)); fi
 # The full peer (TLS tunnel, PEAP/TTLS) against a real EAP server.
 if bash tools/eap/peer_gate.sh; then ok=$((ok+1)); else bad=$((bad+1)); fi
 echo "EAP: $ok ok, $bad bad"

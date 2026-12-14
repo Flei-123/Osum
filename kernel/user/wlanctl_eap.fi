@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wlanctl_eap.fi -- `wlanctl connect SSID --eap peap|ttls --user U --password P
+// [--anon A] [--ca PEM] [--domain NAME]`: WPA2/WPA3-Enterprise (802.1X). Writes the profile
+// (/etc/wlan.conf: ssid + `eap <method>`) and the credentials for /bin/eapd (/etc/wlan.eap, 0600),
+// rejoins and prints eapd's verdict (/run/eapd.status, incl. the server certificate fingerprint
+// that eapd pins on the first successful login when no --ca is given).
+profile kernel
+
+import ulib
+import libc.text
+import tools
+import wlanctl_net
+
+export { is_eap_connect, cmd_connect_eap }
+
+const FIRST_OPTION: u64 = 3
+const SSID_MAX: u64 = 32
+const FIELD_MAX: u64 = 255
+const TEXT_CAP: u64 = 2048
+const STATUS_CAP: u64 = 255
+const CHAR_NL: u8 = 10
+
+// Option values, by slot.
+const O_EAP: u64 = 0
+const O_USER: u64 = 1
+const O_PASSWORD: u64 = 2
+const O_ANON: u64 = 3
+const O_CA: u64 = 4
+const O_DOMAIN: u64 = 5
+const O_COUNT: u64 = 6
+
+static mut OPTS: [u64; 6] = [0 as u64; 6]
+static mut EAP_TEXT: [u8; 2048] = [0 as u8; 2048]
+static mut EAP_AT: u64 = 0
+static mut STATUS: [u8; 256] = [0 as u8; 256]
+
+fn is_eap_connect(args: u64) -> bool {
+    var k_eap: [u8; 6] = "--eap\0"
+    return ulib.arg_count(args) > FIRST_OPTION
+        && ulib.streq(ulib.arg_at(args, FIRST_OPTION), (&k_eap[0 as usize]) as u64)
+}
+
+fn option_slot(name: u64) -> u64 {
+    var k_eap: [u8; 6] = "--eap\0"
+    var k_user: [u8; 7] = "--user\0"
+    var k_pw: [u8; 11] = "--password\0"
+    var k_anon: [u8; 7] = "--anon\0"
+    var k_ca: [u8; 5] = "--ca\0"
+    var k_domain: [u8; 9] = "--domain\0"
+    if ulib.streq(name, (&k_eap[0 as usize]) as u64) { return O_EAP }
+    if ulib.streq(name, (&k_user[0 as usize]) as u64) { return O_USER }
+    if ulib.streq(name, (&k_pw[0 as usize]) as u64) { return O_PASSWORD }
+    if ulib.streq(name, (&k_anon[0 as usize]) as u64) { return O_ANON }
+    if ulib.streq(name, (&k_ca[0 as usize]) as u64) { return O_CA }
+    if ulib.streq(name, (&k_domain[0 as usize]) as u64) { return O_DOMAIN }
+    return O_COUNT
+}
+
+// Fills OPTS from "--name value" pairs; false on an unknown option, a missing or an unusable value.
+fn parse_options(args: u64) -> bool {
+    var i: u64 = 0
+    while i < O_COUNT {
+        OPTS[i as usize] = 0
+        i = i + 1
+    }
+    let argc: u64 = ulib.arg_count(args)
+    var at: u64 = FIRST_OPTION
+    while at < argc {
+        let slot: u64 = option_slot(ulib.arg_at(args, at))
+        if slot == O_COUNT || at + 1 >= argc { return false }
+        let v: u64 = ulib.arg_at(args, at + 1)
+        let n: u64 = text.length(v)
+        if n == 0 || n > FIELD_MAX || !wlanctl_net.net_valid_text(v) { return false }
+        OPTS[slot as usize] = v
+        at = at + 2
+    }
+    return OPTS[O_USER as usize] != 0 && OPTS[O_PASSWORD as usize] != 0 && method_ok()
+}
+
+fn method_ok() -> bool {
+    var m_peap: [u8; 5] = "peap\0"
+    var m_ttls: [u8; 5] = "ttls\0"
+    let m: u64 = OPTS[O_EAP as usize]
+    return ulib.streq(m, (&m_peap[0 as usize]) as u64) || ulib.streq(m, (&m_ttls[0 as usize]) as u64)
+}
+
+fn text_put(p: u64) {
+    var i: u64 = 0
+    while *((p + i) as *mut u8) != 0 as u8 && EAP_AT < TEXT_CAP {
+        EAP_TEXT[EAP_AT as usize] = *((p + i) as *mut u8)
+        EAP_AT = EAP_AT + 1
+        i = i + 1
+    }
+}
+
+// "key value\n" when the option was given.
+fn text_line(key: u64, slot: u64) {
+    if OPTS[slot as usize] == 0 { return }
+    text_put(key)
+    text_put(OPTS[slot as usize])
+    if EAP_AT < TEXT_CAP {
+        EAP_TEXT[EAP_AT as usize] = CHAR_NL
+        EAP_AT = EAP_AT + 1
+    }
+}
+
+fn text_wipe() {
+    var i: u64 = 0
+    while i < TEXT_CAP {
+        EAP_TEXT[i as usize] = 0 as u8
+        i = i + 1
+    }
+    EAP_AT = 0
+}
+
+fn text_store(path: u64) -> u64 {
+    let r: u64 = wlanctl_net.net_store(path, (&EAP_TEXT[0 as usize]) as u64, EAP_AT)
+    text_wipe()
+    return r
+}
+
+// /etc/wlan.eap: a new login replaces the old credentials and with them the old server pin.
+fn write_creds() -> u64 {
+    var path: [u8; 14] = "/etc/wlan.eap\0"
+    var k_method: [u8; 8] = "method \0"
+    var k_identity: [u8; 10] = "identity \0"
+    var k_password: [u8; 10] = "password \0"
+    var k_anon: [u8; 11] = "anonymous \0"
+    var k_ca: [u8; 4] = "ca \0"
+    var k_domain: [u8; 8] = "domain \0"
+    text_wipe()
+    text_line((&k_method[0 as usize]) as u64, O_EAP)
+    text_line((&k_identity[0 as usize]) as u64, O_USER)
+    text_line((&k_password[0 as usize]) as u64, O_PASSWORD)
+    text_line((&k_anon[0 as usize]) as u64, O_ANON)
+    text_line((&k_ca[0 as usize]) as u64, O_CA)
+    text_line((&k_domain[0 as usize]) as u64, O_DOMAIN)
+    return text_store((&path[0 as usize]) as u64)
+}
+
+// /etc/wlan.conf: "ssid <name>" + "eap <method>" (lib/wlan/wlanconf.fi: no passphrase, no PBKDF2).
+fn write_profile(ssid: u64) -> u64 {
+    var path: [u8; 15] = "/etc/wlan.conf\0"
+    var k_ssid: [u8; 6] = "ssid \0"
+    var k_eap: [u8; 5] = "eap \0"
+    text_wipe()
+    text_put((&k_ssid[0 as usize]) as u64)
+    text_put(ssid)
+    EAP_TEXT[EAP_AT as usize] = CHAR_NL
+    EAP_AT = EAP_AT + 1
+    text_line((&k_eap[0 as usize]) as u64, O_EAP)
+    return text_store((&path[0 as usize]) as u64)
+}
+
+// Prints "eap: <eapd verdict>" or says that eapd left none (not running, or no 802.1X exchange).
+fn report_eapd() {
+    var path: [u8; 17] = "/run/eapd.status\0"
+    var k_eap: [u8; 6] = "eap: \0"
+    var s_none: [u8; 48] = "eap: no verdict from /bin/eapd (is it running?)\0"
+    let fd: u64 = ulib.sys(ulib.SYS_OPEN, (&path[0 as usize]) as u64, 0, 0)
+    var n: u64 = 0
+    if !ulib.bad(fd) {
+        n = ulib.sys(ulib.SYS_READ, fd, (&STATUS[0 as usize]) as u64, STATUS_CAP)
+        ulib.sys(ulib.SYS_CLOSE, fd, 0, 0)
+    }
+    if ulib.bad(fd) || ulib.bad(n) || n == 0 {
+        tools.ob_str((&s_none[0 as usize]) as u64)
+        tools.ob_nl()
+        tools.ob_flush()
+        return
+    }
+    STATUS[n as usize] = 0 as u8
+    tools.ob_str((&k_eap[0 as usize]) as u64)
+    tools.ob_str((&STATUS[0 as usize]) as u64)
+    tools.ob_flush()
+}
+
+fn cmd_connect_eap(args: u64) -> u64 {
+    var s_use: [u8; 104] = "usage: wlanctl connect SSID --eap peap|ttls --user U --password P [--anon A] [--ca PEM] [--domain NAME]\0"
+    var s_bad_ssid: [u8; 40] = "SSID must be 1..32 printable characters\0"
+    var s_nodrv: [u8; 34] = "driver not ready (no phase=ready)\0"
+    var s_write: [u8; 40] = "cannot write /etc/wlan.eap or wlan.conf\0"
+    var status_path: [u8; 17] = "/run/eapd.status\0"
+    let ssid: u64 = ulib.arg_at(args, 2)
+    let sl: u64 = text.length(ssid)
+    if sl == 0 || sl > SSID_MAX || !wlanctl_net.net_valid_text(ssid) {
+        return wlanctl_net.net_fail((&s_bad_ssid[0 as usize]) as u64)
+    }
+    if !parse_options(args) {
+        ulib.esay_line((&s_use[0 as usize]) as u64, 0)
+        return 2
+    }
+    if !wlanctl_net.net_ready() {
+        return wlanctl_net.net_fail((&s_nodrv[0 as usize]) as u64)
+    }
+    if ulib.bad(write_creds()) || ulib.bad(write_profile(ssid)) {
+        return wlanctl_net.net_fail((&s_write[0 as usize]) as u64)
+    }
+    // A verdict left over from an earlier attempt must not be read as this one's.
+    ulib.sys(ulib.SYS_UNLINK, (&status_path[0 as usize]) as u64, 0, 0)
+    let r: u64 = wlanctl_net.net_join_report()
+    report_eapd()
+    return r
+}
