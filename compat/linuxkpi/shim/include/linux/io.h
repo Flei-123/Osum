@@ -155,6 +155,17 @@ extern struct resource iomem_resource;
 void *memremap(resource_size_t offset, size_t size, unsigned long flags);
 void memunmap(void *addr);
 void __iomem *ioremap(resource_size_t phys, unsigned long size);
+void __iomem *ioremap_wc(resource_size_t phys, unsigned long size);
+void __iomem *ioremap_cache(resource_size_t phys, unsigned long size);
+struct device;
+void __iomem *devm_ioremap_wc(struct device *dev, resource_size_t offset, resource_size_t size);
+#define ioremap_uc ioremap
+/* PAT covers write-combining here, so no MTRR is ever programmed (Linux returns 0 the same way when pat_enabled()). */
+int arch_phys_wc_add(unsigned long base, unsigned long size);
+void arch_phys_wc_del(int handle);
+int arch_phys_wc_index(int handle);
+int arch_io_reserve_memtype_wc(resource_size_t start, resource_size_t size);
+void arch_io_free_memtype_wc(resource_size_t start, resource_size_t size);
 void iounmap(volatile void __iomem *addr);
 struct resource *__request_region(struct resource *parent, resource_size_t start,
 				  resource_size_t count, const char *name, int flags);

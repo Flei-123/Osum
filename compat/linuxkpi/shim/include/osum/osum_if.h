@@ -25,7 +25,8 @@
 	k_ioremap k_frames k_frames_free k_fwreq \
 	k_kms_register k_kms_unregister k_shm_frame \
 	k_wifi_register k_wifi_unregister k_wifi_hw k_clock_ns k_mmio_fake k_mmio_rd k_mmio_wr \
-	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr
+	k_gc_gem_create k_gc_gem_close k_gc_gem_mmap_offset k_gc_register k_gc_unregister k_gc_job_cmd k_gc_va_ptr \
+	k_ioremap_attr
 
 unsigned long long k_abi(void);
 void k_puts(const char *text);
@@ -33,6 +34,11 @@ unsigned long long k_pcicfg_read(unsigned long long offset);
 void k_pcicfg_write(unsigned long long offset, unsigned long long value);
 unsigned long long k_pcibar(unsigned long long index, unsigned long long *out);
 unsigned long long k_ioremap(unsigned long long phys, unsigned long long size);
+/* Cache attribute of k_ioremap_attr (kernel arch/x86_64/pat.fi). WC/WB fall back to UC when the CPU's PAT has no such entry. */
+#define OSUM_IOREMAP_UC 0ULL
+#define OSUM_IOREMAP_WC 1ULL
+#define OSUM_IOREMAP_WB 2ULL
+unsigned long long k_ioremap_attr(unsigned long long phys, unsigned long long size, unsigned long long attr);
 unsigned long long k_frames(unsigned long long count);
 void k_frames_free(unsigned long long addr, unsigned long long count);
 unsigned long long k_clock_ns(void);

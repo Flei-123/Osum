@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Cache attributes for 2 MiB device windows, resolved against the live IA32_PAT of this core.
+import arch.msr
+
+export { huge_bits, ATTR_UC, ATTR_WC, ATTR_WB, N_ATTR }
+
+const ATTR_UC: u64 = 0
+const ATTR_WC: u64 = 1
+const ATTR_WB: u64 = 2
+const N_ATTR: u64 = 3
+
+const IA32_PAT: u64 = 0x277
+const PAT_ENTRIES: u64 = 8
+const TYPE_UC: u64 = 0x00
+const TYPE_WC: u64 = 0x01
+const TYPE_WB: u64 = 0x06
+// Index 3 (PCD|PWT) is UC in the power-on PAT and nobody reprograms it: the safe answer for every request.
+const UC_INDEX: u64 = 3
+
+const PAGE_PWT: u64 = 8
+const PAGE_PCD: u64 = 16
+const PAGE_PAT_HUGE: u64 = 0x1000
+
+fn wanted_type(attr: u64) -> u64 {
+    if attr == ATTR_WC {
+        return TYPE_WC
+    }
+    if attr == ATTR_WB {
+        return TYPE_WB
+    }
+    return TYPE_UC
+}
+
+// PAT index that holds the wanted memory type. WC exists only after the frame buffer programmed entry 4
+// (fbdraw.pat_setup); without it the request degrades to UC, as Linux does for ioremap_wc without PAT.
+fn index_for(state: u64, attr: u64) -> u64 {
+    if attr == ATTR_UC || attr >= N_ATTR {
+        return UC_INDEX
+    }
+    let pat: u64 = msr.rd0(state, IA32_PAT)
+    if pat == 0 {
+        return UC_INDEX
+    }
+    let want: u64 = wanted_type(attr)
+    var i: u64 = 0
+    while i < PAT_ENTRIES {
+        if ((pat >> (i * 8)) & 0xFF) == want {
+            return i
+        }
+        i = i + 1
+    }
+    return UC_INDEX
+}
+
+// Page-directory cache bits (2 MiB entry: the PAT bit is bit 12) for the requested attribute.
+fn huge_bits(state: u64, attr: u64) -> u64 {
+    let i: u64 = index_for(state, attr)
+    var bits: u64 = 0
+    if (i & 1) != 0 {
+        bits = bits | PAGE_PWT
+    }
+    if (i & 2) != 0 {
+        bits = bits | PAGE_PCD
+    }
+    if (i & 4) != 0 {
+        bits = bits | PAGE_PAT_HUGE
+    }
+    return bits
+}

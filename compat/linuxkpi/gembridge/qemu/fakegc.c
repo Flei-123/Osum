@@ -195,6 +195,8 @@ static int fakegc_probe(struct pci_dev *pdev, const struct pci_device_id *id)
 	rc = fake_register();
 	if (rc)
 		goto fail_ring;
+	/* Exercises k_ioremap_attr on a real BAR: the kernel logs the cache bits the window got (gate gcbridge). */
+	_printk("lkpi: gc wc window %s\n", ioremap_wc(pci_resource_start(pdev, 0), pci_resource_len(pdev, 0)) ? "mapped" : "refused");
 	_printk("lkpi: gc backend registered, ring bo handle %u id %llu offset %llx\n", ring->handle, ring->id, offset);
 	return 0;
 fail_ring:

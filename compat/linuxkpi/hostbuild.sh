@@ -39,6 +39,7 @@ has "$D/r-ok.txt" "harness: kms-exit ok registered=0" "ok: kms backend unregiste
 has "$D/r-ok.txt" "lkpi: kms op stack aligned=1" "ok: kms ops entered with a 16-byte aligned stack"
 has "$D/r-badid.txt" "harness: kms badid registered=0" "badid: no kms backend without a device"
 for v in badid bar0small badvendor abi2; do has "$D/r-$v.txt" "open=0 freedenied=0" "$v: no frame left after exit"; done
+has "$D/r-ok.txt" "harness: memtype ok wc=1 wcmap=1 wb=1 protwc=111 protuc=127 mtrr=0" "ok: ioremap_wc/ioremap_cache reach k_ioremap_attr once per type, pgprot_* set the PAT cache bits, no MTRR"
 cl() { python3 -I compat/linuxkpi/closure.py --header "${3:-$HDR}" --ksym kernel/lib/ksym.fi "${1:-$B/linuxkpi.o}" "${2:-$B/bochs_drv.o}" > "$D/c.txt" 2>&1; }
 mutant() { local rc=$? name=$1 want=$2; if [ "$rc" -ne 0 ] && grep -qF -- "$want" "$D/c.txt"; then ok "closure mutant $name rejected"; else bad "closure mutant $name not rejected"; fi; }
 cl; [ $? -eq 0 ] && ok "closure baseline accepted" || bad "closure baseline"
@@ -70,5 +71,8 @@ shim_mutant backend-not-registered drm_core.c 's/^\tlkpi_backend_register(dev);/
 shim_mutant backend-left-registered drm_core.c 's/^\tlkpi_backend_unregister(dev);//' ok "harness: kms-exit ok registered=0"
 shim_mutant removed-abi-check-init shim_main.c 's/k_abi() != OSUM_ABI/0/' abi2 "shim_rc=-38"
 shim_mutant removed-abi-check-probe pci.c 's/k_abi() != OSUM_ABI/0/' abi2 "drv_rc=-38"
+shim_mutant ioremap-attr-dropped resource.c 's/return ioremap_attr(phys, size, OSUM_IOREMAP_WC);/return ioremap_attr(phys, size, OSUM_IOREMAP_UC);/' ok "harness: memtype ok wc=1 wcmap=1"
+shim_mutant ioremap-cache-ignores-attr resource.c 's/if (m->attr == attr \&\& phys/if (phys/' ok "harness: memtype ok wc=1 wcmap=1"
+shim_mutant pgprot-wc-uncached memtype.c 's/with_cache_bits(prot, LKPI_PGPROT_WC)/with_cache_bits(prot, LKPI_PGPROT_UC)/' ok "protwc=111"
 shim_mutant heap-release-leak heap.c 's/^\t\tk_frames_free(arenas\[i\].base, arenas\[i\].frames);/\t\t(void)i;/' ok "harness: exit ok open=0 freedenied=0"
 fin
