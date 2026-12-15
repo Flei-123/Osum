@@ -14,8 +14,8 @@ export { init, grab_screen, dim_make, crop, window_at, screen_w, screen_h, pix, 
 const SYS_DISPGET: u64 = 1810
 const DG_PITCH: u64 = 30
 const DG_BPP: u64 = 31
-// One scan line is read through a stack buffer of this size: 4096 pixels at 32 bpp.
-const LINE_BYTES: u64 = 16384
+// Floor of the mapped scanline buffer: 8192 pixels at 32 bpp (grows for wider displays).
+const MIN_LINE_BYTES: u64 = 32768
 const ROHCAP: u64 = 65536
 const KOMPCAP: u64 = 98304
 
@@ -24,6 +24,8 @@ static mut s_dim: u64 = 0
 static mut s_out: u64 = 0
 static mut s_roh: u64 = 0
 static mut s_komp: u64 = 0
+static mut s_line: u64 = 0
+static mut s_line_cap: u64 = 0
 static mut s_w: u64 = 0
 static mut s_h: u64 = 0
 static mut s_pitch: u64 = 0
@@ -96,28 +98,36 @@ fn init() -> bool {
         s_bpp = 4
     }
     let bytes: u64 = s_w * s_h * 4
+    var lcap: u64 = s_w * s_bpp
+    if lcap < MIN_LINE_BYTES {
+        lcap = MIN_LINE_BYTES
+    }
+    s_line_cap = lcap
     s_pix = map(bytes)
     s_dim = map(bytes)
     s_out = map(bytes)
     s_roh = map(ROHCAP)
     s_komp = map(KOMPCAP)
-    return s_pix != 0 && s_dim != 0 && s_out != 0 && s_roh != 0 && s_komp != 0
+    s_line = map(lcap)
+    return s_pix != 0 && s_dim != 0 && s_out != 0 && s_roh != 0 && s_komp != 0 && s_line != 0
 }
 
 fn grab_screen() -> bool {
     var dev: [u8; 8] = "/dev/fb\0"
-    var line: [u8; 16384] = [0 as u8; 16384]
+    if s_line == 0 {
+        return false
+    }
     let fd: u64 = io.open((&dev[0 as usize]) as u64, 0)
     if ulib.bad(fd) {
         return false
     }
-    let lp: u64 = (&line[0 as usize]) as u64
+    let lp: u64 = s_line
     var ok: bool = true
     var r: u64 = 0
     while r < s_h && ok {
         var n: u64 = s_w * s_bpp
-        if n > LINE_BYTES {
-            n = LINE_BYTES
+        if n > s_line_cap {
+            n = s_line_cap
         }
         if ulib.bad(io.seek(fd, r * s_pitch, 0)) || ulib.bad(io.read_full(fd, lp, n)) {
             ok = false
@@ -140,12 +150,18 @@ fn grab_screen() -> bool {
 }
 
 fn dim_make() {
-    let pairs: u64 = (s_w * s_h) / 2
+    let total: u64 = s_w * s_h
+    let pairs: u64 = total / 2
     var i: u64 = 0
     while i < pairs {
         let v: u64 = __mmio_read64((s_pix + i * 8) as *mut u64)
         __mmio_write64((s_dim + i * 8) as *mut u64, ((v >> 1) & 0x7F7F7F7F7F7F7F7F) | 0xFF000000FF000000)
         i = i + 1
+    }
+    if (total & 1) != 0 {
+        let last: u64 = (total - 1) * 4
+        let p: u64 = __mmio_read32((s_pix + last) as *mut u32) as u64
+        __mmio_write32((s_dim + last) as *mut u32, (((p >> 1) & 0x7F7F7F7F) | 0xFF000000) as u32)
     }
 }
 

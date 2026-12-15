@@ -172,7 +172,68 @@ has "$OUT/d/serial.txt" "snipt: bad region" "out-of-range region refused"
 hasnt "$OUT/d/serial.txt" "snipt: saved" "nothing saved for the bad region"
 
 echo
-echo "== 6. rules =="
+echo "== 6. HiDPI / wide screen (2496x1664, scale 2), bundle launch, and 8192-byte counter-probe =="
+# 6a. Geometry capture past x=2048 (2496x4 = 9984 B/row > old 8192 B line clamp)
+bash "$B" "$OUT/hi_g" res=2496x1664 uiscale=2 desk=no warten=16 progs="snipt sh echo ls cat theme" \
+    extra="wigapp=/bin/snipt,-g,1900,200,500,300,-o,/wide.png" > "$OUT/hi_g.log" 2>&1
+S="$OUT/hi_g/serial.txt"
+has "$S" "snipt: saved /wide.png x=1900 y=200 w=500 h=300" "2496x1664: wide crop past x=2048 saved"
+bash tools/mkfsfi/mkfs.sh cat "$OUT/hi_g/disk.img" /wide.png > "$OUT/hi_g.png" 2>/dev/null
+G=$(cmp_png "$OUT/hi_g.png" "$OUT/hi_g/desktop.ppm" 1900 200 500 300)
+num "2496x1664: wide crop pixels equal to host crop (promille)" "$G" ge 900
+
+# 6b. Full 2496x1664 desktop capture via Print key (/apps/snip.osp/start -q, 16.6 MB frame, 9984 B/row)
+bash "$B" "$OUT/hi_q" res=2496x1664 uiscale=2 kbd=yes warten=4 extra="wighalt=90" progs="$PROGS" \
+    mon="sendkey print" mon="warte 20" > "$OUT/hi_q.log" 2>&1
+S="$OUT/hi_q/serial.txt"
+has "$S" "hk: print" "2496x1664: driver latched Print key"
+has "$S" "snipt: saved /users/root/Pictures/Screenshots/Screenshot-1.png x=0 y=0 w=2496 h=1664" "2496x1664: full screen PNG saved"
+bash tools/mkfsfi/mkfs.sh cat "$OUT/hi_q/disk.img" /users/root/Pictures/Screenshots/Screenshot-1.png > "$OUT/hi_q.png" 2>/dev/null
+G=$(cmp_png "$OUT/hi_q.png" "$OUT/hi_q/desktop.ppm" 0 0 2496 1664)
+num "2496x1664: full screen pixels equal to host screendump (promille)" "$G" ge 950
+
+# 6c. Win+Shift+S overlay at 2496x1664 uiscale=2 (3x 16.6 MB map_surface + 16.6 MB shared window)
+bash "$B" "$OUT/hi_ov" res=2496x1664 uiscale=2 kbd=yes warten=4 extra="wighalt=90" progs="$PROGS" \
+    mon="sendkey meta_l-shift-s" mon="warte 18" mon="sendkey esc" mon="warte 8" > "$OUT/hi_ov.log" 2>&1
+S="$OUT/hi_ov/serial.txt"
+has "$S" "hk: super+S" "2496x1664: driver latched Win+Shift+S"
+has "$S" "snipt: ready" "2496x1664: overlay opened cleanly"
+has "$S" "snipt: cancel" "2496x1664: Esc cancelled cleanly"
+
+# 6d. Bundle launch priority: Win+Shift+S starts /apps/snip.osp/start even when /bin/snipt is absent
+mkdir -p "$OUT/snipt_only"
+if bash tools/sync/build.sh "$OUT/snipt_only" 0 snipt > "$OUT/snipt_only.log" 2>&1; then
+    bash "$B" "$OUT/bundle" kbd=yes warten=3 extra="wighalt=75" \
+        progs="desktop taskbar launcher settings theme explorer sh echo ls cat" \
+        xdir=/apps xdir=/apps/snip.osp \
+        xfile="/apps/snip.osp/start=$OUT/snipt_only/snipt.elf@0755" \
+        mon="sendkey meta_l-shift-s" mon="warte 16" mon="sendkey esc" mon="warte 8" > "$OUT/bundle.log" 2>&1
+    S="$OUT/bundle/serial.txt"
+    has "$S" "hk: super+S" "bundle launch: driver latched Win+Shift+S"
+    has "$S" "snipt: ready" "bundle launch: taskbar started /apps/snip.osp/start without /bin/snipt"
+    has "$S" "snipt: cancel" "bundle launch: overlay cancelled cleanly"
+else
+    bad "bundle launch: snipt build failed"
+fi
+
+# 6e. Counter-probe: mutant snipgrab clamped at 8192 B/line corrupts capture past x=2048 on 2496x1664
+mkdir -p "$OUT/mutsrc" "$OUT/mutbin"
+cp -as "$ROOT/kernel/user/"* "$OUT/mutsrc/"
+rm -f "$OUT/mutsrc/snipgrab.fi"
+python3 -c 'import sys; s = open(sys.argv[1]).read(); open(sys.argv[2], "w").write(s.replace("if n > s_line_cap {", "if n > 8192 {\n            n = 8192\n        }\n        if n > s_line_cap {"))' "$ROOT/kernel/user/snipgrab.fi" "$OUT/mutsrc/snipgrab.fi"
+if USRC="$OUT/mutsrc" bash tools/sync/build.sh "$OUT/mutbin" 0 snipt > "$OUT/mutbuild.log" 2>&1; then
+    bash "$B" "$OUT/hi_mut" res=2496x1664 uiscale=2 desk=no warten=16 progs="sh echo ls cat theme" \
+        xfile="/bin/snipt=$OUT/mutbin/snipt.elf@0755" \
+        extra="wigapp=/bin/snipt,-g,2048,200,400,200,-o,/mut.png" > "$OUT/hi_mut.log" 2>&1
+    bash tools/mkfsfi/mkfs.sh cat "$OUT/hi_mut/disk.img" /mut.png > "$OUT/hi_mut.png" 2>/dev/null
+    M=$(cmp_png "$OUT/hi_mut.png" "$OUT/hi_mut/desktop.ppm" 2048 200 400 200)
+    num "COUNTER-PROBE: 8192-byte line mutant fails past x=2048 (promille < 900)" "$M" lt 900
+else
+    bad "COUNTER-PROBE: mutant snipt build failed"
+fi
+
+echo
+echo "== 7. rules =="
 Z=$(cat kernel/user/snipt.fi kernel/user/snipgrab.fi kernel/user/snipsave.fi | grep -ac 'uidraw\.\(px\|rect\|rrect\|frame\|hline\|vline\|text\|glyph\|blit\)(' || true)
 num "direct draw calls outside fuiscene" "$Z" eq 0
 

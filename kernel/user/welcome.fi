@@ -2,6 +2,7 @@
 profile app
 
 import ulib
+import libc.clockapi
 import lineout
 import fuiscene
 import msg
@@ -17,6 +18,9 @@ const WIN_H: u64 = 420
 const MIN_W: u64 = 280
 const MIN_H: u64 = 240
 const POLL_TICKS: u64 = 300
+// Sleep when the window is idle so welcome never spins through haxrun's SYS_YIELD warm-up loop.
+const IDLE_GRACE: u64 = 4
+const IDLE_SLEEP_MS: u64 = 60
 
 static mut k_title: [u8; 14] = "welcome.title\0"
 
@@ -74,16 +78,21 @@ fn u_gui() -> u64 {
     fuiscene.set_app((&s_app[0 as usize]) as u64)
     var first: bool = true
     var report_due: bool = false
-    var spin: u64 = 0
-    var poll_at: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
+    var idle_rounds: u64 = 0
+    var last_paints: u64 = fuiscene.painted()
+    var last_kseq: u64 = fuiscene.key_seq()
+    var poll_at: u64 = clockapi.ticks()
     while fuiscene.alive() {
         let key: u64 = fuiscene.pump()
-        spin = spin + 1
-        if (spin % 64) == 0 {
-            let now: u64 = ulib.sys(ulib.SYS_SYSINFO, ulib.I_TICKS, 0, 0)
-            if now < poll_at || now - poll_at >= POLL_TICKS {
-                poll_at = now
+        if welcome_pages.needs_poll() {
+            if welcome_pages.page() == 0 {
                 welcome_pages.tick()
+            } else {
+                let now: u64 = clockapi.ticks()
+                if now < poll_at || now - poll_at >= POLL_TICKS {
+                    poll_at = now
+                    welcome_pages.tick()
+                }
             }
         }
         if first {
@@ -111,6 +120,23 @@ fn u_gui() -> u64 {
                 say_show(welcome_pages.show_on())
             }
         }
+        let cur_paints: u64 = fuiscene.painted()
+        let cur_kseq: u64 = fuiscene.key_seq()
+        if key != 0 || report_due || cur_paints != last_paints || cur_kseq != last_kseq {
+            last_paints = cur_paints
+            last_kseq = cur_kseq
+            idle_rounds = 0
+        } else {
+            idle_rounds = idle_rounds + 1
+            if idle_rounds > IDLE_GRACE {
+                let _sl: u64 = clockapi.sleep_ms(IDLE_SLEEP_MS)
+            }
+        }
+    }
+    // Disable startup auto-launch on Finish or window Close unless the user explicitly checked "Show at startup".
+    if !welcome_pages.show_on() {
+        let _w: bool = welcome_conf.conf_write(false)
+        say_show(false)
     }
     return 0
 }

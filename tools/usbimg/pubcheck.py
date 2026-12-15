@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 import stickroot  # noqa: E402
 
 LIVE_ACCOUNT = 'root'
-FORBIDDEN_NAME_PARTS = ('jarvis', 'jmlink', 'odb', 'dbgsrv', 'xremote', 'freeviewer', 'snip')
+FORBIDDEN_NAME_PARTS = ('jarvis', 'jmlink', 'odb', 'dbgsrv', 'xremote', 'freeviewer')
 
 
 UNIVERSAL_ALLOWED_PARTS = ('jarvis',)

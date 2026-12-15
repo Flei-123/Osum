@@ -33,7 +33,7 @@ preset_payload_apps() {
 # helpers in /bin that only make sense next to the package
 preset_helper_progs() {
     case "$1" in
-        jarvismini) echo "snip snipt" ;;
+        jarvismini) echo "snip" ;;
     esac
 }
 
@@ -45,7 +45,7 @@ preset_helper_apps() {
 
 preset_appreg_ids() {
     case "$1" in
-        jarvismini) echo "jarvismini snip snipt" ;;
+        jarvismini) echo "jarvismini" ;;
         xremote) echo "xremote freeviewer-host" ;;
     esac
 }
