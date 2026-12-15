@@ -33,7 +33,10 @@ EV_LE_META = 0x3E
 LE_MASK_BIT = 61
 CROWD_SIZE = 70  # more than the kernel table holds, so the mouse has to push an entry out
 
-INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow', 'intelretry': 'retry', 'intelwsp': 'wsp'}
+USB_RT_ENDPOINT_OUT = 0x02
+USB_REQ_CLEAR_FEATURE = 1
+USB_FEATURE_HALT = 0
+INTEL_MODES = {'intel': 'legacy', 'inteltlv': 'tlv', 'intelunshipped': 'unshipped', 'intelslow': 'slow', 'intelretry': 'retry', 'intelwsp': 'wsp', 'intelhogstall': 'legacy'}
 SLOW_EVENT_DELAY_S = 0.005
 HCI_VERSION = 9
 MANUFACTURER = 0x0002
@@ -77,7 +80,9 @@ class BtModel:
         if mode in INTEL_MODES:
             from btintel import IntelBoot
             self.intel = IntelBoot(self, fw, INTEL_MODES[mode])
-        if mode in ('hog', 'hogreject'):
+        # intelhogstall: the Surface AX201 case (r1733), bulk IN stalls after the firmware boot until CLEAR_FEATURE(HALT).
+        self.bulk_in_halted = False
+        if mode in ('hog', 'hogreject', 'intelhogstall'):
             from btperi import BtPeri
             self.peri = BtPeri(log, self.addr, mode == 'hogreject')
 
@@ -141,7 +146,17 @@ class BtModel:
         self.le_event([(4, 0, 'F1:00:00:00:00:01', bytes([7, 0x09]) + b'Tag F1', -68)])
         self.le_event([(0, 1, 'C0:11:22:33:44:55', kbd, -42)])
 
+    def firmware_booted(self):
+        if self.mode == 'intelhogstall':
+            self.bulk_in_halted = True
+            self.log('bt: bulk-in halted after the firmware boot')
+
     def control(self, rt, req, val, idx, data, ln):
+        if rt == USB_RT_ENDPOINT_OUT and req == USB_REQ_CLEAR_FEATURE and val == USB_FEATURE_HALT and idx & 0x80:
+            if self.bulk_in_halted:
+                self.log('bt: bulk-in halt cleared')
+            self.bulk_in_halted = False
+            return b''
         if rt != 0x20 or req != 0:
             return None
         if len(data) < 3 or len(data) != 3 + data[2]:

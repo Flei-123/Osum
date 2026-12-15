@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-only
 HERE="$(cd "$(dirname "$0")/../.." && pwd)"
-CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lecrowd lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry}"
+CASES="${*:-scan none badclass poweroff bgpump hotplug unplug le lecrowd lefail leoff conn connfail connbad hog hogreject intel intel2hc inteltlv intelwsp intelunshipped intelslow intelretry intelhogstall}"
 source "$HERE/tools/usbredir/common.sh"
 BASEW="nokbd nosched vfs"
 SCHED_WORDS="nokbd vfs"
@@ -18,13 +18,14 @@ printf 'echo ==START==\nsleep 2\necho scan > /dev/btctl\nsleep 4\necho lescan > 
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\ncat /proc/inputdiag\ncat /etc/btbond\necho ==MID==\necho disconnect > /dev/btctl\nsleep 2\ncat /proc/bluetooth\necho connect C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\necho forget C0:11:22:33:44:55 > /dev/btctl\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hog.sh"
 printf 'echo ==START==\nsleep 2\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 6\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_hogrej.sh"
 printf 'echo ==START==\nsleep 1\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 20\ncat /proc/bluetooth\ncat /proc/cpus\nsleep 60\ncat /proc/bluetooth\ncat /proc/cpus\necho ==END==\n' > "$T/bt_slow.sh"
+printf 'echo ==START==\nsleep 2\ncat /dev/btctl\nsleep 3\ncat /dev/btctl\necho lescan > /dev/btctl\nsleep 3\necho pair C0:11:22:33:44:55 > /dev/btctl\nsleep 10\ncat /proc/bluetooth\necho ==END==\n' > "$T/bt_intelhog.sh"
 printf 'echo ==START==\nsleep 2\ncat /dev/btctl\nsleep 3\ncat /proc/bluetooth\ncat /proc/usb\necho scan > /dev/btctl\nsleep 4\ncat /proc/bluetooth\ncat /dev/btctl\necho ==END==\n' > "$T/bt_intel.sh"
 python3 -I tools/bt/mkibtfw.py "$T/ibt.sfi"
 python3 -I tools/bt/mkibtfw.py "$T/ibtslow.sfi" 200000
 bash tools/mkfsfi/mkfs.sh build "$T/d.img" 8000 /bin/ /t/ /etc/ /dev/ /lib/ /lib/firmware/ /lib/firmware/intel/ \
     /lib/firmware/intel/ibt-19-0-4.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-0190-0291.sfi="$T/ibt.sfi" /lib/firmware/intel/ibt-19-32-2.sfi="$T/ibtslow.sfi" /lib/firmware/intel/ibt-12-16.sfi="$T/ibt.sfi" \
     /bin/sh="$T/bin/sh.elf" /bin/sleep="$T/bin/sleep.elf" /bin/echo="$T/bin/echo.elf" /bin/cat="$T/bin/cat.elf" /proc/ \
-    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" /t/bt_slow.sh="$T/bt_slow.sh" /t/bt_intel.sh="$T/bt_intel.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
+    /t/bt.sh="$T/bt.sh" /t/bt_off.sh="$T/bt_off.sh" /t/bt_bg.sh="$T/bt_bg.sh" /t/bt_hot.sh="$T/bt_hot.sh" /t/bt_unp.sh="$T/bt_unp.sh" /t/bt_conn.sh="$T/bt_conn.sh" /t/bt_connbad.sh="$T/bt_connbad.sh" /t/bt_le.sh="$T/bt_le.sh" /t/bt_lefail.sh="$T/bt_lefail.sh" /t/bt_leoff.sh="$T/bt_leoff.sh" /t/bt_hog.sh="$T/bt_hog.sh" /t/bt_hogrej.sh="$T/bt_hogrej.sh" /t/bt_slow.sh="$T/bt_slow.sh" /t/bt_intel.sh="$T/bt_intel.sh" /t/bt_intelhog.sh="$T/bt_intelhog.sh" > "$T/mkfs2.txt" 2>&1 || { tail "$T/mkfs2.txt"; exit 1; }
 for c in $CASES; do
     case "$c" in
     scan)
@@ -273,6 +274,19 @@ for c in $CASES; do
         grep -a 'busy=' "$T/bts.klar" | head -4 | sed 's/^/        bts: /'
         grep -aq 'bt violations=0' "$T/bts.gadget" && ok "bts: model saw no malformed command" || bad "bts: model violations"
         panics bts
+        ;;
+    intelhogstall)
+        # r1733 (Surface AX201): bulk IN stalls across the firmware boot; ACL data must still arrive after link-up.
+        BASEW="$SCHED_WORDS" GARGS="--bt intelhogstall --bt-fw $T/ibt.sfi" run btis btintel boot bt_intelhog.sh
+        chk btis "firmware loaded" 'bt: intel firmware loaded'
+        grep -aq 'bt: bulk-in halted after the firmware boot' "$T/btis.gadget" && ok "btis: model halted bulk in at the boot" || bad "btis: model never halted bulk in"
+        grep -aq 'bt: bulk-in halt cleared' "$T/btis.gadget" && ok "btis: driver cleared the halt on the device" || bad "btis: halt never cleared"
+        chk btis "ring found halted and healed" 'blebulk 1 [0-9]* [0-9]* [1-9][0-9]* [1-9][0-9]* 1$'
+        chk btis "acl counters: tx ok, no tx failure, rx seen" 'bleacl [1-9][0-9]* 0 0 [1-9]'
+        chk btis "bond stored" 'bt: ble bonded'
+        chk btis "hid ready" 'bt: ble hid ready k='
+        grep -aq 'bt violations=0' "$T/btis.gadget" && ok "btis: model saw no malformed command" || bad "btis: model violations"
+        panics btis
         ;;
     esac
 done

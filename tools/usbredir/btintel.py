@@ -189,4 +189,5 @@ class IntelBoot:
             self.flaw('reset parameters %s do not match the firmware' % params.hex())
         self.operational = True
         self.bt.log('btintel: reset to operational boot=%08x' % boot)
+        self.bt.firmware_booted()
         self.bt.events.append(bytes([EV_VENDOR, 13, SUB_BOOTUP]) + bytes(12))

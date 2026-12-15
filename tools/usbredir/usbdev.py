@@ -266,6 +266,7 @@ if PROF['kind'] == 'ax179':
 elif PROF['kind'] == 'rtl':
     VN = Rtl8153Model(MAC, lambda s: log(s), A.rtl_family, A.link, PROF['multi'])
 STAT = dict(tx=0, rx=0)
+REDIR_CANCELLED = 1
 
 
 def ntb_wrap(frames, seq):
@@ -579,7 +580,24 @@ class Dev:
             LINK.to_guest.append(b'\xff' * 6 + bytes([0x02, 0xAA, 0xBB, 0xCC, 0xDD, i]) + b'\x88\xb5' + body)
         log('inject %d frames' % A.inject)
 
+    # usbredir wants every cancelled packet answered: QEMU keeps the id on its cancelled list and drops the next
+    # reply carrying it. xHCI reuses the TRB address as id after a ring reset, so an unanswered cancel ate the
+    # first ACL packet after btbulkev.restart (r1733). Other models are left as they were (gates not re-run).
+    def answer_cancel(self, rid):
+        for prid, ep, ln in self.pend_in:
+            if prid == rid:
+                self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, REDIR_CANCELLED, 0, 0, 0))
+
+    def stall_pending_in(self):
+        while self.pend_in:
+            rid, ep, ln = self.pend_in.pop(0)
+            STAT['stall'] = STAT.get('stall', 0) + 1
+            log('bulk STALL ep=%02x (bt bulk-in halted)' % ep)
+            self.tx(T_BULK, rid, struct.pack('<BBHIH', ep, 4, 0, 0, 0))
+
     def serve_in(self):
+        if BT is not None and BT.bulk_in_halted:
+            return self.stall_pending_in()
         if BT is not None:
             while self.pend_in:
                 pkt = BT.bulk_event()
@@ -687,6 +705,8 @@ class Dev:
             self.tx(T_INTSTAT, rid, bytes([0, p[0]]))
             return
         if typ == T_CANCEL:
+            if BT is not None:
+                self.answer_cancel(rid)
             self.pend_in = [x for x in self.pend_in if x[0] != rid]
             return
         if typ == T_CONTROL:
