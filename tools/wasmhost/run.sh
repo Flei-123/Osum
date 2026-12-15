@@ -26,12 +26,14 @@ GAL_HASH32=$(sha256sum "$GALLERY_WASM" | cut -c1-32)
 
 python3 tools/wasmhost/mkprobes.py "$D/probes" \
     && ok "wasm security & gpu probes generated" || { bad "mkprobes.py"; summary_emit "$pass" "$fail"; exit 1; }
+STO_HASH32=$(sha256sum "$D/probes/storage_probe.wasm" | cut -c1-32)
+GL_HASH32=$(sha256sum "$D/probes/gl_probe.wasm" | cut -c1-32)
 
 bash kernel/user/wasmhost/build.sh "$D/wasmhost.elf" > "$D/wh.log" 2>&1 \
     && ok "wasmhost.elf builds" || { bad "wasmhost build"; tail -15 "$D/wh.log"; summary_emit "$pass" "$fail"; exit 1; }
 
 mkdir -p "$D/bin"
-PROGS="sh echo ls cat apprights"
+PROGS="sh echo ls cat cp apprights"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/prog.log" 2>&1 \
     && ok "guest utils build" || { bad "guest utils build"; tail -10 "$D/prog.log"; summary_emit "$pass" "$fail"; exit 1; }
 
@@ -139,6 +141,30 @@ echo ==BUNDLE-CONTROL==
 /bin/wasmhost --bundle=/apps/wprobe.osp --headless --cache-dir=/tmp/aoty
 ls /tmp/aotx
 ls /tmp/aoty
+echo ==GUARD-OOB-COLD==
+/bin/wasmhost /t/oob_probe.wasm --headless --cache-dir=/tmp/aotg --manifest=/t/man-ok.info
+echo ==GUARD-OOB-WARM==
+/bin/wasmhost /t/oob_probe.wasm --headless --cache-dir=/tmp/aotg --manifest=/t/man-ok.info
+echo ==GUARD-REAL-SEGV==
+/bin/wasmhost --selftest-segv
+echo ==ATOMIC-SWAP-V1==
+/bin/wasmhost --bundle=/apps/swapapp.osp --precompile
+cat /apps/swapapp.osp/aot/current
+ls /apps/swapapp.osp/aot
+echo ==ATOMIC-SWAP-CRASH-TMP==
+echo HALFWRITTEN > /apps/swapapp.osp/aot/deadbeef000000000000000000000000.aot.tmp
+/apps/swapapp.osp/start --headless
+cat /apps/swapapp.osp/aot/current
+echo ==ATOMIC-SWAP-V2==
+cp /t/gl_probe.wasm /apps/swapapp.osp/app.wasm
+/bin/wasmhost --bundle=/apps/swapapp.osp --precompile
+cat /apps/swapapp.osp/aot/current
+ls /apps/swapapp.osp/aot
+/bin/wasmhost /t/storage_probe.wasm --headless --cache-dir=/apps/swapapp.osp/aot --manifest=/t/man-ok.info
+/apps/swapapp.osp/start --headless --gpu
+echo ==ATOMIC-SWAP-CLEANUP==
+/bin/wasmhost --bundle=/apps/swapapp.osp --cleanup
+ls /apps/swapapp.osp/aot
 echo ==ALL-DONE==
 EOS
 
@@ -147,7 +173,11 @@ bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 \
     /apps/wprobe.osp/INFO="$D/bundle.info" /apps/wprobe.osp/app.wasm="$D/probes/storage_probe.wasm" \
     /apps/wprobe.osp/start="$D/wasmhost.elf" /bin/apprights="$D/bin/apprights.elf" \
     /bin/sh="$D/bin/sh.elf" /bin/echo="$D/bin/echo.elf" /bin/ls="$D/bin/ls.elf" \
-    /bin/cat="$D/bin/cat.elf" \
+    /bin/cat="$D/bin/cat.elf" /bin/cp="$D/bin/cp.elf" \
+    /apps/swapapp.osp/ /apps/swapapp.osp/INFO="$D/man-ok.info" \
+    /apps/swapapp.osp/app.wasm="$D/probes/storage_probe.wasm" \
+    /apps/swapapp.osp/start="$D/wasmhost.elf" \
+    /t/oob_probe.wasm="$D/probes/oob_probe.wasm" \
     /bin/wasmhost="$D/wasmhost.elf" \
     /lib/sans.ttf=assets/osum-sans.ttf \
     /t/gallery9.wasm="$GALLERY_WASM" \
@@ -223,8 +253,41 @@ sec_has "==BUNDLE-PRE==" "==BUNDLE-RUN==" "wasmhost: precompiled" "bundle instal
 sec_has "==BUNDLE-RUN==" "==BUNDLE-CONFINED==" "wasmhost: aot cache hit" "bundle start (argv0 = <bundle>/start) loads the cached code"
 sec_has "==BUNDLE-RUN==" "==BUNDLE-CONFINED==" "STO-OK" "bundle app stores into its own /data/<id> as a confined process"
 sec_has "==BUNDLE-CONFINED==" "==BUNDLE-CONTROL==" "STO-OK" "confined bundle app still runs when it cannot write a cache"
-AOT_LINES=$(sed -n '/==BUNDLE-CONTROL==/,/==ALL-DONE==/p' "$D/klar.txt" | grep -ac '\.aot')
+AOT_LINES=$(sed -n '/==BUNDLE-CONTROL==/,/==GUARD-OOB-COLD==/p' "$D/klar.txt" | grep -ac '\.aot')
 [ "$AOT_LINES" = 1 ] && ok "kernel sandbox: only the unconfined control wrote a cache file outside the bundle" || bad "expected exactly 1 .aot listing (control), got $AOT_LINES"
+
+
+sec_not() {
+    local start=$1 end=$2 pat=$3 label=$4
+    if sed -n "/$start/,/$end/p" "$D/klar.txt" | grep -qaF -- "$pat"; then
+        bad "$label (unexpected '$pat' between $start..$end)"
+    else
+        ok "$label"
+    fi
+}
+
+sec_has "==GUARD-OOB-COLD==" "==GUARD-OOB-WARM==" "wasmhost: aot features guard=1" "guard-region mode active on OrientOS (cold)"
+sec_has "==GUARD-OOB-COLD==" "==GUARD-OOB-WARM==" "-> caught SEG" "guard-mode OOB load triggers hardware MMU SIGSEGV (cold)"
+sec_has "==GUARD-OOB-COLD==" "==GUARD-OOB-WARM==" "wasmhost: start trap=101" "guard-mode OOB load cleanly traps with T_MEMORY=101 (cold)"
+sec_not "==GUARD-OOB-COLD==" "==GUARD-OOB-WARM==" "OOB-NO-TRAP" "guard-mode OOB load never executes past faulting instruction (cold)"
+sec_has "==GUARD-OOB-WARM==" "==GUARD-REAL-SEGV==" "wasmhost: aot cache hit" "guard-mode OOB probe loads from AOT cache (warm)"
+sec_has "==GUARD-OOB-WARM==" "==GUARD-REAL-SEGV==" "-> caught SEG" "guard-mode OOB load triggers hardware MMU SIGSEGV (warm)"
+sec_has "==GUARD-OOB-WARM==" "==GUARD-REAL-SEGV==" "wasmhost: start trap=101" "guard-mode OOB load cleanly traps with T_MEMORY=101 (warm cache hit)"
+sec_not "==GUARD-OOB-WARM==" "==GUARD-REAL-SEGV==" "OOB-NO-TRAP" "guard-mode OOB load never executes past faulting instruction (warm)"
+sec_has "==GUARD-REAL-SEGV==" "==ATOMIC-SWAP-V1==" "wasmhost: selftest-segv guard=1" "non-WASM SIGSEGV counter-proof runs with guard handler armed"
+sec_has "==GUARD-REAL-SEGV==" "==ATOMIC-SWAP-V1==" "process killed" "non-WASM SIGSEGV outside WASM code still crashes the process"
+sec_not "==GUARD-REAL-SEGV==" "==ATOMIC-SWAP-V1==" "SURVIVED" "non-WASM SIGSEGV never survives"
+
+sec_has "==ATOMIC-SWAP-V1==" "==ATOMIC-SWAP-CRASH-TMP==" "${STO_HASH32}.aot" "atomic precompile v1 creates <sha256>.aot and updates current"
+sec_has "==ATOMIC-SWAP-CRASH-TMP==" "==ATOMIC-SWAP-V2==" "wasmhost: aot cache hit" "leftover .tmp from simulated crash leaves v1 cache usable"
+sec_has "==ATOMIC-SWAP-CRASH-TMP==" "==ATOMIC-SWAP-V2==" "${STO_HASH32}.aot" "simulated mid-compile crash leaves current pointing at v1"
+sec_has "==ATOMIC-SWAP-V2==" "==ATOMIC-SWAP-CLEANUP==" "${GL_HASH32}.aot" "atomic update swaps current to v2 <sha256>.aot"
+sec_not "==ATOMIC-SWAP-V2==" "==ATOMIC-SWAP-CLEANUP==" ".tmp" "clean precompile removes orphaned .tmp leftover"
+sec_has "==ATOMIC-SWAP-V2==" "==ATOMIC-SWAP-CLEANUP==" "GL-OK" "updated bundle runs v2 from swapped AOT cache"
+sec_has "==ATOMIC-SWAP-V2==" "==ATOMIC-SWAP-CLEANUP==" "STO-OK" "previous v1 AOT entry stays intact across swap window"
+sec_has "==ATOMIC-SWAP-CLEANUP==" "==ALL-DONE==" "wasmhost: cache cleaned" "cleanup command finishes cleanly"
+sec_has "==ATOMIC-SWAP-CLEANUP==" "==ALL-DONE==" "${GL_HASH32}.aot" "cleanup keeps active v2 .aot entry"
+sec_not "==ATOMIC-SWAP-CLEANUP==" "==ALL-DONE==" "${STO_HASH32}.aot" "cleanup removes obsolete v1 .aot entry"
 
 summary_emit "$pass" "$fail"
 summary_exit_status

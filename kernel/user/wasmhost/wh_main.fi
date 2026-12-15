@@ -3,6 +3,8 @@
 
 import std.rt
 import wasm.wrt
+import wasm.waot_defs
+import wasm.waot_guard
 import wh_aotcache
 import wh_bundle
 import wh_cli
@@ -48,6 +50,8 @@ fn main(start: u64) -> i32 {
 
     var use_cache: bool = true
     var precompile: bool = false // install-time mode: fill the AOT cache and exit, no window
+    var cleanup: bool = false    // prune obsolete .aot and leftover .tmp files in cache_dir
+    var selftest_segv: bool = false
     var headless: bool = false
     var gpu_override: i32 = 0 // 0=default, 1=on, -1=off
     var css_w: u32 = 420 as u32
@@ -68,6 +72,8 @@ fn main(start: u64) -> i32 {
         if wh_cli.cstr_eq(a, "--headless") { headless = true; matched = true }
         else if wh_cli.cstr_eq(a, "--no-cache") { use_cache = false; matched = true }
         else if wh_cli.cstr_eq(a, "--precompile") { precompile = true; matched = true }
+        else if wh_cli.cstr_eq(a, "--cleanup") { cleanup = true; matched = true }
+        else if wh_cli.cstr_eq(a, "--selftest-segv") { selftest_segv = true; matched = true }
         else if wh_cli.cstr_eq(a, "--gpu") { gpu_override = 1 as i32; matched = true }
         else if wh_cli.cstr_eq(a, "--no-gpu") { gpu_override = -1 as i32; matched = true }
         if !matched {
@@ -155,6 +161,21 @@ fn main(start: u64) -> i32 {
         evict_old_module(&evict_path, &cache_dir)
         if rt.buf_len(&wasm_path) == 0 { return 0 }
     }
+    if selftest_segv {
+        let g: u64 = if waot_guard.active() { 1 } else { 0 }
+        wh_cli.log_kv("wasmhost: selftest-segv guard=", g)
+        // Deliberate fault outside WASM code: guard handler must forward and crash the process.
+        *((0x1000) as *mut u64) = 0xDEAD
+        wh_cli.log_str("wasmhost: selftest-segv SURVIVED\n")
+        return 99
+    }
+    if cleanup {
+        if rt.buf_len(&cache_dir) > 1 {
+            wh_aotcache.cleanup_dir(rt.buf_ptr(&cache_dir), rt.buf_len(&cache_dir) - 1)
+            wh_cli.log_str("wasmhost: cache cleaned\n")
+        }
+        return 0
+    }
     if rt.buf_len(&wasm_path) == 0 {
         wh_cli.log_str("wasmhost: missing <app.wasm>\n")
         return 2
@@ -203,7 +224,7 @@ fn main(start: u64) -> i32 {
         cdir_p = rt.buf_ptr(&cache_dir)
         cdir_n = rt.buf_len(&cache_dir) - 1
     }
-    let k: *mut wrt.Kompilat = wh_aotcache.compile_cached(lz, rt.buf_ptr(&wbuf), rt.buf_len(&wbuf) as u64, cdir_p, cdir_n, &cstat)
+    let k: *mut wrt.Kompilat = wh_aotcache.compile_cached(lz, rt.buf_ptr(&wbuf), rt.buf_len(&wbuf) as u64, cdir_p, cdir_n, precompile, &cstat)
     rt.buf_free(&wbuf)
     if (k as u64) == 0 || (*k).err != 0 {
         wh_cli.log_kv("wasmhost: compile error=", if (k as u64) != 0 { (*k).err } else { 999 })
@@ -212,6 +233,18 @@ fn main(start: u64) -> i32 {
     if cstat == wh_aotcache.CACHE_HIT { wh_cli.log_str("wasmhost: aot cache hit\n") }
     else if cstat == wh_aotcache.CACHE_MISS { wh_cli.log_str("wasmhost: aot cache miss\n") }
     else if use_cache && (*lz).aot == 0 { wh_cli.log_str("wasmhost: aot unavailable (interpreter fallback)\n") }
+    if (*lz).aot != 0 {
+        var fb: rt.Buf = rt.buf_new()
+        rt.buf_push_bytes(&fb, "wasmhost: aot features guard=".p as u64, 29)
+        rt.buf_push_dec_u64(&fb, if waot_guard.active() { 1 } else { 0 })
+        rt.buf_push_bytes(&fb, " avx=".p as u64, 5)
+        rt.buf_push_dec_u64(&fb, if waot_defs.avx_on() { 1 } else { 0 })
+        rt.buf_push_bytes(&fb, " bmi2=".p as u64, 6)
+        rt.buf_push_dec_u64(&fb, if waot_defs.bmi2_on() { 1 } else { 0 })
+        rt.buf_push(&fb, 10 as u8)
+        rt.write_everything(1, rt.buf_ptr(&fb), rt.buf_len(&fb))
+        rt.buf_free(&fb)
+    }
 
     if precompile {
         // AOT code is mandatory here: an interpreter fallback would leave the cache empty and the install lying.

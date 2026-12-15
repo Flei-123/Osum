@@ -270,6 +270,21 @@ def make_gl_probe() -> bytes:
     bodies = [func_body([(1, T_I32)], bytes(code))]
     return build_module(types, imports, [9], (1, None), exports, bodies, datas)
 
+
+def make_oob_probe() -> bytes:
+    # 1-page (64 KiB) linear memory. Performs a valid load at 0, then an out-of-bounds
+    # i32.load at 0x20000 (inside the 8 GiB PROT_NONE guard region). Must trap (T_MEMORY=100)
+    # via the MMU SIGSEGV handler and never reach the trailing write.
+    types = [ftype([T_I32, T_I32, T_I32], [T_I32]), ftype([], [])]
+    imports = [imp_func("firn", "write", 0)]
+    code = bytearray()
+    code += i32_c(0) + b"\x28\x02\x00\x1A"          # valid i32.load [0]; drop
+    code += i32_c(0x20000) + b"\x28\x02\x00\x1A"    # OOB i32.load [0x20000] -> guard fault -> trap 100
+    code += i32_c(1) + i32_c(0) + i32_c(12) + b"\x10\x00\x1A"  # unreachable "OOB-NO-TRAP\n"
+    datas = [data_seg(0, b"OOB-NO-TRAP\n")]
+    exports = [exp_item("memory", 2, 0), exp_item("_start", 0, 1)]
+    return build_module(types, imports, [1], (1, 1), exports, [func_body([], bytes(code))], datas)
+
 def main():
     out_dir = sys.argv[1]
     os.makedirs(out_dir, exist_ok=True)
@@ -280,6 +295,7 @@ def main():
         "oom_grow.wasm": make_oom_grow_probe(),
         "storage_probe.wasm": make_storage_probe(),
         "gl_probe.wasm": make_gl_probe(),
+        "oob_probe.wasm": make_oob_probe(),
     }
     for name, blob in probes.items():
         with open(os.path.join(out_dir, name), "wb") as f:

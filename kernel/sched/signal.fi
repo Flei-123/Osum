@@ -19,6 +19,7 @@ import sched.ptstate
 import sched.sigrestart
 import sched.sigchldinfo
 import sched.sigsysinfo
+import sched.sigrestorer
 
 export {
     init_task, clear_task, exec_reset, inherit, force_sigsys,
@@ -33,7 +34,7 @@ export {
     SIGCHLD, SIGCONT, SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU, SIGWINCH,
     NSIG, SIG_DFL, SIG_IGN, SIG_ERR,
     SIG_BLOCK, SIG_UNBLOCK, SIG_SETMASK,
-    SA_NOCLDSTOP, SA_RESTART, SA_NODEFER, SA_RESETHAND, SA_SIGINFO
+    SA_NOCLDSTOP, SA_RESTART, SA_NODEFER, SA_RESETHAND, SA_SIGINFO, SA_RESTORER
 }
 
 const SIGHUP: u64 = 1
@@ -78,6 +79,7 @@ const SIG_SETMASK: u64 = 2
 const SA_NOCLDSTOP: u64 = 1
 const SA_SIGINFO: u64 = 4
 const SA_RESTART: u64 = 0x10000000
+const SA_RESTORER: u64 = 0x04000000
 const SA_ONSTACK: u64 = 0x08000000
 const SA_NODEFER: u64 = 0x40000000
 const SA_RESETHAND: u64 = 0x80000000
@@ -213,6 +215,7 @@ fn clear_task(state: u64, task: u64) {
         regio.write64(act(state, task, i) + A_MASK, 0)
         i = i + 1
     }
+    sigrestorer.clear_task(task)
     taskslot.tset(state, task, taskconst.T_SIGPEND, 0)
     taskslot.tset(state, task, taskconst.T_SIGMASK, 0)
     taskslot.tset(state, task, taskconst.T_SIGRET, 0)
@@ -241,6 +244,7 @@ fn inherit(state: u64, parent: u64, child: u64) {
             regio.read64(act(state, parent, i) + A_MASK))
         i = i + 1
     }
+    sigrestorer.inherit(parent, child)
     taskslot.tset(state, child, taskconst.T_SIGPEND, 0)
     taskslot.tset(state, child, taskconst.T_SIGRET, 0)
     taskslot.tset(state, child, taskconst.T_SIGMASK,
@@ -265,6 +269,7 @@ fn exec_reset(state: u64, task: u64) {
         regio.write64(act(state, task, i) + A_MASK, 0)
         i = i + 1
     }
+    sigrestorer.clear_task(task)
     taskslot.tset(state, task, taskconst.T_SIGRET, 0)
 }
 
@@ -640,7 +645,15 @@ fn deliver(state: u64, task: u64, sig: u64, ctx: u64, restart_nr: u64) -> bool {
     if !procfault.user_ok(state, task, ret, SF_BYTES + 8) {
         return false
     }
-    poke64(state, task, ret, vector(state, V_TRAMP))
+    let fl_tr: u64 = regio.read64(act(state, task, sig) + A_FLAGS)
+    var tramp: u64 = vector(state, V_TRAMP)
+    if (fl_tr & SA_RESTORER) != 0 {
+        let ur: u64 = sigrestorer.get(task, sig)
+        if ur != 0 {
+            tramp = ur
+        }
+    }
+    poke64(state, task, ret, tramp)
     poke64(state, task, base + SF_MAGIC, MAGIC)
     var frame_mask: u64 = taskslot.tget(state, task, taskconst.T_SIGMASK)
     if taskslot.tget(state, task, taskconst.T_SUSP) != 0 {
@@ -665,7 +678,8 @@ fn deliver(state: u64, task: u64, sig: u64, ctx: u64, restart_nr: u64) -> bool {
     taskslot.tset(state, task, taskconst.T_SIGRET, base)
     if (fl & SA_RESETHAND) != 0 {
         regio.write64(act(state, task, sig) + A_HANDLER, SIG_DFL)
-        regio.write64(act(state, task, sig) + A_FLAGS, fl & (0xFFFFFFFFFFFFFFFF -% SA_RESETHAND))
+        regio.write64(act(state, task, sig) + A_FLAGS, fl & (0xFFFFFFFFFFFFFFFF -% (SA_RESETHAND | SA_RESTORER)))
+        sigrestorer.set(task, sig, 0)
     }
     var kc: u64 = taskslot.tget(state, task, taskconst.T_KILLCODE)
     var is_fault: bool = false
@@ -951,13 +965,18 @@ fn check_trap(state: u64, task: u64, frame: u64) {
 }
 
 
-fn set_action(state: u64, task: u64, sig: u64, h: u64, f: u64, m: u64) {
+fn set_action(state: u64, task: u64, sig: u64, h: u64, f: u64, m: u64, r: u64) {
     regio.write64(act(state, task, sig) + A_HANDLER, h)
     regio.write64(act(state, task, sig) + A_FLAGS, f)
     regio.write64(act(state, task, sig) + A_MASK, m)
+    if (f & SA_RESTORER) != 0 {
+        sigrestorer.set(task, sig, r)
+    } else {
+        sigrestorer.set(task, sig, 0)
+    }
 }
 
-fn share_action(state: u64, task: u64, sig: u64, h: u64, f: u64, m: u64) {
+fn share_action(state: u64, task: u64, sig: u64, h: u64, f: u64, m: u64, r: u64) {
     let group: u64 = taskslot.tget(state, task, taskconst.T_TGID)
     if group == 0 {
         return
@@ -965,7 +984,7 @@ fn share_action(state: u64, task: u64, sig: u64, h: u64, f: u64, m: u64) {
     var i: u64 = 1
     while i < ksproc.MAX_TASKS {
         if i != task && taskslot.tget(state, i, taskconst.T_TGID) == group && live_thread(state, i) {
-            set_action(state, i, sig, h, f, m)
+            set_action(state, i, sig, h, f, m, r)
         }
         i = i + 1
     }
@@ -989,7 +1008,7 @@ fn do_sigaction(state: u64, task: u64, sig: u64, na: u64, oa: u64) -> u64 {
         }
         poke64(state, task, oa + 0, regio.read64(act(state, task, sig) + A_HANDLER))
         poke64(state, task, oa + 8, regio.read64(act(state, task, sig) + A_FLAGS))
-        poke64(state, task, oa + 16, 0)
+        poke64(state, task, oa + 16, sigrestorer.get(task, sig))
         poke64(state, task, oa + 24, regio.read64(act(state, task, sig) + A_MASK))
     }
     if na != 0 {
@@ -998,9 +1017,10 @@ fn do_sigaction(state: u64, task: u64, sig: u64, na: u64, oa: u64) -> u64 {
         }
         let h: u64 = peek64(state, task, na + 0)
         let f: u64 = peek64(state, task, na + 8)
+        let r: u64 = peek64(state, task, na + 16)
         let m: u64 = peek64(state, task, na + 24)
-        set_action(state, task, sig, h, f, m)
-        share_action(state, task, sig, h, f, m)
+        set_action(state, task, sig, h, f, m, r)
+        share_action(state, task, sig, h, f, m, r)
         if h == SIG_IGN {
             taskslot.tset(state, task, taskconst.T_SIGPEND,
                 taskslot.tget(state, task, taskconst.T_SIGPEND)
