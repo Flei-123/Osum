@@ -99,19 +99,31 @@ klickauf ftabzeile0
 warte 2
 marke explorer: clip n=
 taste ctrl-c
-warteneu explorer: clip n=1 || 40
+warteneu explorer: clip n=[0-9]+ || 40
 taste ctrl-l
 warte 2
+# Typing "/" needs lang=en (the de layout turns the slash key into "-"). The path field is pre-filled with
+# "/xfersrc" (8 chars); Ctrl+L toggles and the field keeps focus after Enter, so Esc precedes Ctrl+V.
+taste backspace
+taste backspace
+taste backspace
+taste backspace
+taste backspace
+taste backspace
+taste backspace
+taste backspace
 tippe /xferdst
 taste ret
-warte 4
+warte 3
+taste esc
+warte 2
 marke explorer: xfer done
 taste ctrl-v
 warteneu explorer: xfer done || 60
 warte 3
 foto 01-real-copied
 EOF
-( cd "$ROOT" && export EH_MKFS_EXTRA="/proc/ /xfersrc/ /xfersrc/pack/ /xfersrc/pack/f1.bin=$SEED@0644 /xfersrc/pack/f2.bin=$SEED@0644 /xfersrc/pack/f3.bin=$SEED@0644 /xfersrc/pack/f4.bin=$SEED@0644 /xfersrc/pack/f5.bin=$SEED@0644 /xfersrc/pack/f6.bin=$SEED@0644 /xferdst/"   DESIGNBUILD="$BUILD_SHARED" bash tools/design/eh6.sh "$OUT/real_copy"   res=1920x1080 accel=kvm tafel=nein lang=de mode=light uiscale=1   "extra=vfs nostart wigapp=/bin/explorer,/xfersrc" drehbuch="$OUT/dreh-real.txt" ) > "$OUT/real_copy.log" 2>&1
+( cd "$ROOT" && export EH_MKFS_EXTRA="/proc/ /xfersrc/ /xfersrc/pack/ /xfersrc/pack/f1.bin=$SEED@0644 /xfersrc/pack/f2.bin=$SEED@0644 /xfersrc/pack/f3.bin=$SEED@0644 /xfersrc/pack/f4.bin=$SEED@0644 /xfersrc/pack/f5.bin=$SEED@0644 /xfersrc/pack/f6.bin=$SEED@0644 /xferdst/"   DESIGNBUILD="$BUILD_SHARED" bash tools/design/eh6.sh "$OUT/real_copy"   res=1920x1080 accel=kvm tafel=nein lang=en mode=light uiscale=1   "extra=vfs nostart wigapp=/bin/explorer,/xfersrc" drehbuch="$OUT/dreh-real.txt" ) > "$OUT/real_copy.log" 2>&1
 if [ -s "$OUT/real_copy/serial.txt" ] && grep -aq "explorer: xfer done items=7 rc=0" "$OUT/real_copy/serial.txt"; then
     ok "real_copy: non-blocking folder tree copy completed (items=7 rc=0)"
 else
