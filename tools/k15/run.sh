@@ -155,7 +155,7 @@ num "seam lines in the kernel (no comments/blank) -- as little kernel as possibl
 python3 tools/k15/tree.py "$TMPD/baum" > "$TMPD/baum.log" 2>&1 \
     && ok "the directory tree for the file manager is built ($(head -1 "$TMPD/baum.log"))" \
     || bad "tools/k15/tree.py failed"
-ARGS=(build "$TMPD/disk.img" 16384 --inodes=512 /lib/
+ARGS=(build "$TMPD/disk.img" 20480 --inodes=512 /lib/
       "/lib/mono.ttf=$MONO" "/lib/sans.ttf=$SANS"
       "/lib/bold.ttf=assets/osum-sans-bold.ttf" /bin/)
 for p in $PROGS; do ARGS+=("/bin/$p=$TMPD/${p}0.elf"); done
@@ -255,7 +255,9 @@ scn "the headline is in the window" ocr "$TMPD/ruhe.ppm" $(box 2) "OSUM K15 WIDG
 scn "the button carries its label" ocr "$TMPD/ruhe.ppm" $(box 5) "Button"
 scn "the first text field carries its text" ocr "$TMPD/ruhe.ppm" $(box 3) "CopyMe"
 scn "the first tab carries its label" ocr "$TMPD/ruhe.ppm" $(box 1) "Forms"
-scn "the choice shows its current entry" ocr "$TMPD/ruhe.ppm" $(box 8) "Small"
+# Crop to the text: tesseract takes the dropdown arrow and the button edge of the whole box for glyphs.
+read -r CHB_X CHB_Y CHB_W CHB_H <<< "$(box 8)"
+scn "the choice shows its current entry" ocr "$TMPD/ruhe.ppm" $((CHB_X + 4)) $((CHB_Y + 4)) $((CHB_W - 40)) $((CHB_H - 8)) "Small"
 RX=$(feld "$TMPD/ruhe.txt" "widgetdemo: rows" x)
 RB=$(feld "$TMPD/ruhe.txt" "widgetdemo: rows" base)
 ZH=$(feld "$TMPD/ruhe.txt" "widgetdemo: rows" zh)

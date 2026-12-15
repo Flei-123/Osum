@@ -164,7 +164,7 @@ else
     bad "the vector checker does NOT find this round's bug: $gv"
 fi
 
-echo "== 3. the fonts: reproducibly cut from DejaVu =="
+echo "== 3. the fonts: Osum Sans shipped as is, DejaVu Mono cut =="
 DEJAVU=${DEJAVU:-/usr/share/fonts/truetype/dejavu}
 for f in mono sans; do
     [ -f "assets/osum-$f.ttf" ] && ok "assets/osum-$f.ttf is in the tree ($(stat -c%s assets/osum-$f.ttf) octets)" \
@@ -178,19 +178,13 @@ if [ -f "$DEJAVU/DejaVuSansMono.ttf" ]; then
 else
     echo "        (DejaVu is not under $DEJAVU -- cut not recomputed)"
 fi
-# r399 (design audit): the proportional faces are Inter (SIL OFL), cut by tools/design/mkfont.py
-if [ -f assets/src/Inter-Regular.ttf ] && python3 -c "import fontTools, uharfbuzz" 2>/dev/null; then
-    python3 tools/design/mkfont.py assets/src/Inter-Regular.ttf "$TMPD/sans.ttf" assets/src/osum-sans.cps >/dev/null 2>&1
-    python3 tools/design/mkfont.py assets/src/Inter-SemiBold.ttf "$TMPD/sansb.ttf" assets/src/osum-sans.cps >/dev/null 2>&1
-    cmp -s "$TMPD/sans.ttf" assets/osum-sans.ttf \
-        && ok "osum-sans.ttf is rebuilt octet by octet from Inter Regular" \
-        || bad "osum-sans.ttf cannot be reproduced"
-    cmp -s "$TMPD/sansb.ttf" assets/osum-sans-bold.ttf \
-        && ok "osum-sans-bold.ttf is rebuilt octet by octet from Inter SemiBold" \
-        || bad "osum-sans-bold.ttf cannot be reproduced"
-else
-    echo "        (Inter source or fontTools/uharfbuzz missing -- cut not recomputed)"
-fi
+# the proportional faces are Osum Sans (firnfont), shipped as is; assets/src keeps the exact source files
+cmp -s assets/src/OsumSans-Regular.ttf assets/osum-sans.ttf \
+    && ok "osum-sans.ttf is the Osum Sans Regular source octet by octet" \
+    || bad "osum-sans.ttf differs from assets/src/OsumSans-Regular.ttf"
+cmp -s assets/src/OsumSans-Semibold.ttf assets/osum-sans-bold.ttf \
+    && ok "osum-sans-bold.ttf is the Osum Sans Semibold source octet by octet" \
+    || bad "osum-sans-bold.ttf differs from assets/src/OsumSans-Semibold.ttf"
 info=$(python3 tools/ttf/raster.py info assets/osum-sans.ttf)
 echo "        $info"
 case "$info" in

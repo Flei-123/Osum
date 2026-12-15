@@ -46,8 +46,10 @@ echo "== 1. the fonts: more than ASCII, and still reproducible =="
 python3 tools/i18n/coverage.py "$SANS" "$MONO" > "$TMPD/deckung.txt" 2>&1
 cov() { grep -a "i18n-coverage: file=assets/osum-$1.ttf" "$TMPD/deckung.txt" \
         | tail -1 | grep -oE " $2=[0-9]+" | sed 's/.*=//'; }
+# Osum Sans adds three dashes/quotes beyond the 339 code points of the old cut
 for f in sans mono; do
-    is "osum-$f.ttf bildet Codepunkte ab" "$(cov $f mapped)" "339"
+    want_mapped=339; [ "$f" = sans ] && want_mapped=342
+    is "osum-$f.ttf bildet Codepunkte ab" "$(cov $f mapped)" "$want_mapped"
     is "osum-$f.ttf: Latin-1-Ergaenzung vollstaendig (Umlaute, ss)" \
         "$(cov $f latin1)" "96"
     is "osum-$f.ttf: Latin Extended-A vollstaendig" "$(cov $f latin_a)" "128"
@@ -73,17 +75,11 @@ if [ -f "$DEJAVU/DejaVuSans.ttf" ]; then
         >/dev/null 2>&1
     python3 tools/ttf/subset.py "$DEJAVU/DejaVuSansMono.ttf" "$TMPD/neum.ttf" \
         >/dev/null 2>&1
-    # r399 (design audit): the proportional face is Inter now (tools/design/mkfont.py);
-    # the DejaVu cut above stays as the counter-proof that the old set is a different file
-    if [ -f assets/src/Inter-Regular.ttf ] && python3 -c "import fontTools, uharfbuzz" 2>/dev/null; then
-        python3 tools/design/mkfont.py assets/src/Inter-Regular.ttf "$TMPD/inter.ttf" assets/src/osum-sans.cps \
-            >/dev/null 2>&1
-        cmp -s "$TMPD/inter.ttf" "$SANS" \
-            && ok "osum-sans.ttf is rebuilt octet by octet from Inter Regular" \
-            || bad "osum-sans.ttf cannot be reproduced"
-    else
-        echo "        (Inter source or fontTools/uharfbuzz missing -- cut not recomputed)"
-    fi
+    # the proportional face is Osum Sans (firnfont), shipped as is; the DejaVu cut above stays as
+    # the counter-proof that the old set is a different file
+    cmp -s assets/src/OsumSans-Regular.ttf "$SANS" \
+        && ok "osum-sans.ttf is the Osum Sans Regular source octet by octet" \
+        || bad "osum-sans.ttf differs from assets/src/OsumSans-Regular.ttf"
     cmp -s "$TMPD/neum.ttf" "$MONO" \
         && ok "osum-mono.ttf is rebuilt octet by octet from DejaVu Sans Mono" \
         || bad "osum-mono.ttf cannot be reproduced"

@@ -4,7 +4,7 @@ Order from the Boss (07.10.2026): "the look is bad compared with a modern Window
 browser app; the old stand looked better -- make an honest analysis and fix the biggest gaps."
 This file is the analysis, the fixes, and the numbers. Pictures are in
 `docs/shots/design-audit/`; the tools that made and measure them are `tools/design/`
-(`audit.sh`, `screens.sh`, `check.py`, `measure.py`, `mkboards.py`, `mkfont.py`,
+(`audit.sh`, `screens.sh`, `check.py`, `measure.py`, `mkboards.py`,
 `run.sh`).
 
 ## 0. The honest short version
@@ -109,11 +109,9 @@ both (section 4.3).
 ## 4. What changed
 
 ### 4.1 Face (`assets/osum-sans.ttf`, `osum-sans-bold.ttf`)
-Inter 4.0 Regular / SemiBold (SIL OFL, `assets/LICENSE-OFL-inter.txt`, sources in
-`assets/src/`), cut by `tools/design/mkfont.py` to the same 339 characters (`assets/src/osum-sans.cps`; U+00AD, U+0149 and U+FFFD, which Inter lacks, are mapped to a hyphen, an n and a question mark), no hinting,
-GPOS pair kerning flattened with HarfBuzz into a format-0 `kern` table (the 10 900 strongest
-pairs, the subtable length is 16 bit). The cut is reproducible octet for octet
-(`tools/wm/run.sh` part 3, `tools/i18n/run.sh`). `THIRD_PARTY.md` 4.1a.
+Osum Sans Regular / Semibold (firnfont, modified Selawik, SIL OFL, `assets/LICENSE-OFL-osum-sans.txt`), shipped
+unchanged; the exact sources are in `assets/src/OsumSans-*.ttf` (octet-for-octet check in
+`tools/wm/run.sh` part 3, `tools/i18n/run.sh`). The first cut of this audit used Inter 4.0. `THIRD_PARTY.md` 4.1a.
 
 ### 4.2 Surfaces
 * `kernel/user/desktop.fi`: wallpaper cover + bilinear (fixed point 16.16) for pictures at least
