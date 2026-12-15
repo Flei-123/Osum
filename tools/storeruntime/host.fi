@@ -1,0 +1,109 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host unit test for lib/store/runtime.fi (parsing runtime= and fallback derivation).
+import std.rt
+import std.io
+import store.runtime
+
+struct T {
+    fails: i32,
+    checks: i32,
+}
+
+static mut cbuf: [u8; 4096] = [0 as u8; 4096]
+static mut cslot: usize = 0
+
+fn c(s: str) -> u64 {
+    let base: usize = (cslot % 32) * 128
+    cslot = cslot + 1
+    var i: usize = 0
+    while i < s.length() && i < 127 {
+        cbuf[base + i] = *((s.p as u64 + i as u64) as *mut u8)
+        i = i + 1
+    }
+    cbuf[base + i] = 0 as u8
+    return ((&cbuf[0 as usize]) as u64) + base as u64
+}
+
+fn check(t: *mut T, ok: bool, what: str) {
+    (*t).checks = (*t).checks + 1
+    if !ok {
+        io.fmt_print(f"FAIL {what}\n")
+        (*t).fails = (*t).fails + 1
+    }
+}
+
+fn test_words(t: *mut T) {
+    check(t, runtime.from_word(c("wasm")) == runtime.RT_WASM, "word wasm")
+    check(t, runtime.from_word(c("native")) == runtime.RT_NATIVE, "word native")
+    check(t, runtime.from_word(c("linux")) == runtime.RT_LINUX, "word linux")
+    check(t, runtime.from_word(c("wine")) == runtime.RT_WINE, "word wine")
+    check(t, runtime.from_word(c("WASM")) == runtime.RT_WASM, "word WASM case-insensitive")
+    check(t, runtime.from_word(c("Linux")) == runtime.RT_LINUX, "word Linux case-insensitive")
+    check(t, runtime.from_word(c("")) == runtime.RT_UNKNOWN, "empty word is unknown")
+    check(t, runtime.from_word(c("android")) == runtime.RT_UNKNOWN, "unknown word is unknown")
+    check(t, runtime.from_word(0) == runtime.RT_UNKNOWN, "null word is unknown")
+}
+
+fn test_kinds(t: *mut T) {
+    check(t, runtime.from_kinds(c("m")) == runtime.RT_WASM, "kind m is wasm")
+    check(t, runtime.from_kinds(c("l")) == runtime.RT_LINUX, "kind l is linux")
+    check(t, runtime.from_kinds(c("w")) == runtime.RT_WINE, "kind w is wine")
+    check(t, runtime.from_kinds(c("n")) == runtime.RT_NATIVE, "kind n is native")
+    check(t, runtime.from_kinds(c("")) == runtime.RT_UNKNOWN, "empty kinds is unknown")
+}
+
+fn test_variants(t: *mut T) {
+    check(t, runtime.from_variant(c("wasm"), c("osum-any")) == runtime.RT_WASM, "variant art=wasm")
+    check(t, runtime.from_variant(c("opk"), c("osum-wasm")) == runtime.RT_WASM, "variant platform osum-wasm")
+    check(t, runtime.from_variant(c("opk"), c("osum-wasm32")) == runtime.RT_WASM, "variant platform osum-wasm32")
+    check(t, runtime.from_variant(c("system"), c("osum-linux-x86_64")) == runtime.RT_LINUX, "variant linux platform")
+    check(t, runtime.from_variant(c("exe"), c("osum-windows-x86_64")) == runtime.RT_WINE, "variant windows platform")
+    check(t, runtime.from_variant(c("exe"), c("osum-any")) == runtime.RT_WINE, "variant art=exe")
+    check(t, runtime.from_variant(c("opk"), c("osum-x86_64")) == runtime.RT_NATIVE, "variant native x86_64")
+    check(t, runtime.from_variant(c("opk"), c("osum-any")) == runtime.RT_NATIVE, "variant native any")
+    check(t, runtime.from_variant(c("apk"), c("android-arm64")) == runtime.RT_UNKNOWN, "variant android unknown")
+}
+
+fn test_names(t: *mut T) {
+    check(t, runtime.from_name(c("firefox")) == runtime.RT_LINUX, "name firefox is linux")
+    check(t, runtime.from_name(c("mousepad")) == runtime.RT_LINUX, "name mousepad is linux")
+    check(t, runtime.from_name(c("zathura")) == runtime.RT_LINUX, "name zathura is linux")
+    check(t, runtime.from_name(c("foot")) == runtime.RT_LINUX, "name foot is linux")
+    check(t, runtime.from_name(c("galculator")) == runtime.RT_LINUX, "name galculator is linux")
+    check(t, runtime.from_name(c("wine")) == runtime.RT_WINE, "name wine is wine")
+    check(t, runtime.from_name(c("winert")) == runtime.RT_WINE, "name winert is wine")
+    check(t, runtime.from_name(c("certus")) == runtime.RT_NATIVE, "name certus is native")
+    check(t, runtime.from_name(c("calc")) == runtime.RT_NATIVE, "name calc is native")
+}
+
+fn test_resolve(t: *mut T) {
+    check(t, runtime.resolve_list(c("wasm"), c("n"), c("firefox")) == runtime.RT_WASM, "list: explicit runtime wins")
+    check(t, runtime.resolve_list(c(""), c("l"), c("hallo")) == runtime.RT_LINUX, "list: kinds fallback wins over name")
+    check(t, runtime.resolve_list(c(""), c("w"), c("hallo")) == runtime.RT_WINE, "list: kinds w fallback")
+    check(t, runtime.resolve_list(c(""), c("m"), c("hallo")) == runtime.RT_WASM, "list: kinds m fallback")
+    check(t, runtime.resolve_list(c(""), c(""), c("firefox")) == runtime.RT_LINUX, "list: name fallback firefox")
+    check(t, runtime.resolve_list(c(""), c(""), c("hallo")) == runtime.RT_NATIVE, "list: name fallback native")
+
+    check(t, runtime.resolve_detail(c("wasm"), c("opk"), c("osum-x86_64"), c("firefox")) == runtime.RT_WASM, "detail: explicit runtime wins")
+    check(t, runtime.resolve_detail(c(""), c("system"), c("osum-linux-x86_64"), c("hallo")) == runtime.RT_LINUX, "detail: variant linux fallback")
+    check(t, runtime.resolve_detail(c(""), c("exe"), c("osum-windows-x86_64"), c("hallo")) == runtime.RT_WINE, "detail: variant wine fallback")
+    check(t, runtime.resolve_detail(c(""), c("wasm"), c("osum-wasm"), c("hallo")) == runtime.RT_WASM, "detail: variant wasm fallback")
+    check(t, runtime.resolve_detail(c(""), c(""), c(""), c("zathura")) == runtime.RT_LINUX, "detail: name fallback zathura")
+    check(t, runtime.resolve_detail(c(""), c(""), c(""), c("editor")) == runtime.RT_NATIVE, "detail: name fallback native")
+}
+
+fn main() -> i32 {
+    var t: T = T { fails: 0, checks: 0 }
+    test_words(&t)
+    test_kinds(&t)
+    test_variants(&t)
+    test_names(&t)
+    test_resolve(&t)
+    let ch: i32 = t.checks
+    let fl: i32 = t.fails
+    io.fmt_print(f"checks={ch} fails={fl}\n")
+    if fl > 0 {
+        return 1
+    }
+    return 0
+}

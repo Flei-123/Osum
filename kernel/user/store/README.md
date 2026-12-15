@@ -19,7 +19,7 @@ Siblings `storetabs`, `stored`, `storeicon`, `storecat2`, `storeapps`, `storeaut
 - `stviewbuild`: filter bar with the two view buttons, sort header, list rows (the tile fills the whole row card; the Installed tab adds "App info" and "Uninstall" buttons).
 - `stctx`: right-click menu of a row or card (open/install/update, app info, uninstall); key range `K_TILE + n` names the row.
 - `stviewpaint`: paint callbacks of those tiles (`UD_*` user-data ranges, dispatched in `stchips.tile_cb`).
-- `stbadge`: level badge; `stcatlabel`: category text; `sttext`: one-line text with ellipsis.
+- `stbadge`: level and runtime format badges; `stcatlabel`: category text; `sttext`: one-line text with ellipsis.
 
 The list view is the default (`store.view`); lists scroll in pane slot `stbase.LIST_PANE`, per-item keys live in ranges of `stbase.MAXI` keys.
 Which tab a program lands in: `lib/store/sysclass.in_system_tab` (shell parts only) and `lib/store/registry.kind_tab`.

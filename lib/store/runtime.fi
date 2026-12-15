@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Package runtime classification and fallback derivation for OrientStore.
+// Kept dependency-free so kernel/user/stored, kernel/user/store and host tests share one source of truth.
+
+export {
+    RT_UNKNOWN, RT_NATIVE, RT_WASM, RT_LINUX, RT_WINE,
+    from_word, from_kinds, from_variant, from_name, resolve_list, resolve_detail,
+}
+
+const RT_UNKNOWN: u64 = 0
+const RT_NATIVE: u64 = 1
+const RT_WASM: u64 = 2
+const RT_LINUX: u64 = 3
+const RT_WINE: u64 = 4
+
+// Single-letter platform kind codes emitted by storeapps.view_list (column 5).
+const KIND_WASM: u64 = 109     // 'm'
+const KIND_LINUX: u64 = 108    // 'l'
+const KIND_WINE: u64 = 119     // 'w'
+const KIND_NATIVE: u64 = 110   // 'n'
+
+static mut W_WASM: [u8; 5] = "wasm\0"
+static mut W_NATIVE: [u8; 7] = "native\0"
+static mut W_LINUX: [u8; 6] = "linux\0"
+static mut W_WINE: [u8; 5] = "wine\0"
+static mut W_EXE: [u8; 4] = "exe\0"
+static mut W_WINDOWS: [u8; 8] = "windows\0"
+static mut W_OSUM: [u8; 5] = "osum\0"
+
+// Fallback names for legacy catalogs without a runtime= field or platform column.
+static mut N_FIREFOX: [u8; 8] = "firefox\0"
+static mut N_MOUSEPAD: [u8; 9] = "mousepad\0"
+static mut N_ZATHURA: [u8; 8] = "zathura\0"
+static mut N_FOOT: [u8; 5] = "foot\0"
+static mut N_GALC: [u8; 11] = "galculator\0"
+static mut N_LINUXRT: [u8; 8] = "linuxrt\0"
+static mut N_MESA: [u8; 11] = "mesa-virgl\0"
+
+fn b(p: u64, i: u64) -> u64 {
+    return (*((p + i) as *mut u8)) as u64
+}
+
+fn lower(c: u64) -> u64 {
+    if c >= 65 && c <= 90 {
+        return c + 32
+    }
+    return c
+}
+
+fn same_ci(a: u64, w: u64) -> bool {
+    if a == 0 || w == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while lower(b(a, i)) == lower(b(w, i)) {
+        if b(a, i) == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn starts_ci(s: u64, pre: u64) -> bool {
+    if s == 0 || pre == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while b(pre, i) != 0 {
+        if lower(b(s, i)) != lower(b(pre, i)) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn contains_ci(hay: u64, needle: u64) -> bool {
+    if hay == 0 || needle == 0 || b(needle, 0) == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while b(hay, i) != 0 {
+        if starts_ci(hay + i, needle) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn has_byte(s: u64, ch: u64) -> bool {
+    if s == 0 {
+        return false
+    }
+    var i: u64 = 0
+    while b(s, i) != 0 {
+        if b(s, i) == ch {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn from_word(word: u64) -> u64 {
+    if same_ci(word, (&W_WASM[0 as usize]) as u64) {
+        return RT_WASM
+    }
+    if same_ci(word, (&W_NATIVE[0 as usize]) as u64) {
+        return RT_NATIVE
+    }
+    if same_ci(word, (&W_LINUX[0 as usize]) as u64) {
+        return RT_LINUX
+    }
+    if same_ci(word, (&W_WINE[0 as usize]) as u64) {
+        return RT_WINE
+    }
+    return RT_UNKNOWN
+}
+
+fn from_kinds(kinds: u64) -> u64 {
+    if has_byte(kinds, KIND_WASM) {
+        return RT_WASM
+    }
+    if has_byte(kinds, KIND_LINUX) {
+        return RT_LINUX
+    }
+    if has_byte(kinds, KIND_WINE) {
+        return RT_WINE
+    }
+    if has_byte(kinds, KIND_NATIVE) {
+        return RT_NATIVE
+    }
+    return RT_UNKNOWN
+}
+
+fn from_variant(art: u64, platforms: u64) -> u64 {
+    if same_ci(art, (&W_WASM[0 as usize]) as u64) || contains_ci(platforms, (&W_WASM[0 as usize]) as u64) {
+        return RT_WASM
+    }
+    if contains_ci(platforms, (&W_LINUX[0 as usize]) as u64) {
+        return RT_LINUX
+    }
+    if contains_ci(platforms, (&W_WINDOWS[0 as usize]) as u64) || same_ci(art, (&W_EXE[0 as usize]) as u64) {
+        return RT_WINE
+    }
+    if contains_ci(platforms, (&W_OSUM[0 as usize]) as u64) {
+        return RT_NATIVE
+    }
+    return RT_UNKNOWN
+}
+
+fn is_known_linux(short: u64) -> bool {
+    return same_ci(short, (&N_FIREFOX[0 as usize]) as u64)
+        || same_ci(short, (&N_MOUSEPAD[0 as usize]) as u64)
+        || same_ci(short, (&N_ZATHURA[0 as usize]) as u64)
+        || same_ci(short, (&N_FOOT[0 as usize]) as u64)
+        || same_ci(short, (&N_GALC[0 as usize]) as u64)
+        || same_ci(short, (&N_LINUXRT[0 as usize]) as u64)
+        || same_ci(short, (&N_MESA[0 as usize]) as u64)
+}
+
+fn from_name(short: u64) -> u64 {
+    if is_known_linux(short) {
+        return RT_LINUX
+    }
+    if starts_ci(short, (&W_WINE[0 as usize]) as u64) {
+        return RT_WINE
+    }
+    return RT_NATIVE
+}
+
+fn resolve_list(word: u64, kinds: u64, short: u64) -> u64 {
+    let explicit: u64 = from_word(word)
+    if explicit != RT_UNKNOWN {
+        return explicit
+    }
+    let by_kind: u64 = from_kinds(kinds)
+    if by_kind != RT_UNKNOWN {
+        return by_kind
+    }
+    return from_name(short)
+}
+
+fn resolve_detail(word: u64, art: u64, platforms: u64, short: u64) -> u64 {
+    let explicit: u64 = from_word(word)
+    if explicit != RT_UNKNOWN {
+        return explicit
+    }
+    let by_var: u64 = from_variant(art, platforms)
+    if by_var != RT_UNKNOWN {
+        return by_var
+    }
+    return from_name(short)
+}

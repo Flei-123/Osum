@@ -560,7 +560,7 @@ echo "== 5. the window (/bin/store) on a screen: grid, detail page, install, upd
 RES=${STORE_RES:-1024x768}; MODE=${STORE_MODE:-light}; SHOTS=${STORE_SHOTS:-}
 python3 tools/storeapps/mkview.py gen "$TMPD/c2wkey"
 cp -r "$TMPD/srv/good" "$TMPD/srv/c2win"
-python3 tools/storeapps/mkview.py window "$TMPD/srv/c2win" "$TMPD/c2wkey/catalog.seed"
+python3 tools/storeapps/mkview.py "${STORE_CATALOG:-window}" "$TMPD/srv/c2win" "$TMPD/c2wkey/catalog.seed"
 serve c2win $((P0+7)) && ok "the window source: package list plus signed catalog 2 (hallo, gruss, a Windows and a Linux entry)" || bad "the window source does not start"
 printf 'lang=de\n' > "$TMPD/locale.conf"
 printf '# /etc/theme.conf\nscheme=day\nmode=%s\naccent=\nshape=classic\n' "$MODE" > "$TMPD/theme.conf"
@@ -619,6 +619,7 @@ if waitfor "==S-WAIT==" 150; then
         python3 -I tools/${STORE_FIT_CHECK:-storefit}/check.py "$RES" "${STORE_EXPECT_SCALE:-${STORE_SCALE:-1}}" "${STORE_FIT}" "$TMPD/geom.txt" "$TMPD/rects.txt" > "$TMPD/fit.txt" 2>&1
         while IFS= read -r l; do case "$l" in OK*) ok "${l#OK }";; INFO*) note "${l#INFO }";; *) bad "${l#FAIL }";; esac; done < "$TMPD/fit.txt"
         [ -z "${STORE_FIT_CLICK:-}" ] || . tools/storelist/click.sh
+        [ -z "${STORE_RUNTIME_CHECK:-}" ] || . tools/storeruntime/check_window.sh
         kill "$QPID" 2>/dev/null; wait "$QPID" 2>/dev/null
         echo "STORE: $pass passed, $fail failed"; [ "$fail" = 0 ]; exit
     fi
