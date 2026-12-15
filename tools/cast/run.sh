@@ -24,7 +24,7 @@ if [ -z "$KERNEL" ]; then
     bash tools/build-kernel.sh "$KERNEL" --stufe 0 > "$T/k.txt" 2>&1 || { tail "$T/k.txt"; echo "CAST: kernel build failed"; exit 1; }
 fi
 
-# init passes at most 4 words of a command to the program, so the sender options live in scripts.
+# Sender options live in scripts; CAST_PCAP=<prefix> adds a filter-dump pcap per VM (<prefix>.send.pcap / .recv.pcap) for network debugging.
 printf '/bin/castd -p 8554 -t 320x200 -a 10.0.2.2 -n gate\n' > "$T/cast1.sh"
 printf '/bin/castd -p 8555 -t 320x200 -F 5 -n frozen\n' > "$T/cast2.sh"
 printf '/bin/castd -p 8556 -t 1280x720 -f 5 -n big\n' > "$T/cast3.sh"
@@ -55,6 +55,7 @@ boot() { # role hostfwd-extra
         -serial "file:$T/ser.$1.txt" -display none -no-reboot \
         -drive "file=$T/$1.img,format=raw,if=ide" \
         -netdev "user,id=n0$2" \
+        ${CAST_PCAP:+-object "filter-dump,id=fd$1,netdev=n0,file=$CAST_PCAP.$1.pcap"} \
         -device qemu-xhci,id=x0 -device usb-net,netdev=n0,mac=52:54:00:12:34:7$3 \
         -device isa-debug-exit,iobase=0xf4,iosize=0x04 > "$T/qemu.$1.out" 2>&1 &
 }

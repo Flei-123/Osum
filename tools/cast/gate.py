@@ -141,12 +141,23 @@ def serve_receiver(port, ready, done):
     srv.listen(1)
     ready.set()
     srv.settimeout(240)
-    try:
-        conn, _ = srv.accept()
-    except socket.timeout:
-        done.set()
-        return
-    conn.recv(1024)
+    # The receiver may first try the link-local boot address, before DHCP; that attempt connects through the
+    # user network but never sends a request. Skip such empty connections and serve the first real one.
+    request = b""
+    while not request:
+        try:
+            conn, _ = srv.accept()
+        except socket.timeout:
+            done.set()
+            return
+        conn.settimeout(20)
+        try:
+            request = conn.recv(1024)
+        except socket.timeout:
+            request = b""
+        print(f"  INFO  receiver request {len(request)} bytes at {time.time():.2f}", flush=True)
+        if not request:
+            conn.close()
     conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=orcastframe\r\n\r\n")
 
     def send(seq):
@@ -201,9 +212,13 @@ def announce_check(ready, result):
     s.bind(("0.0.0.0", 5354))
     s.settimeout(120)
     ready.set()
+    # Three castd instances announce; keep the datagram of the instance named "gate".
     try:
-        data, _ = s.recvfrom(512)
-        result.append(data)
+        while True:
+            data, _ = s.recvfrom(512)
+            if data.endswith(b" gate\n"):
+                result.append(data)
+                return
     except socket.timeout:
         pass
 

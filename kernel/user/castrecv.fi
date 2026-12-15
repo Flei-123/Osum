@@ -182,7 +182,15 @@ fn connect_stream(cfg: *mut Config) -> u64 {
     while tries < CONNECT_TRIES {
         let fd: u64 = connect_once(cfg)
         if !net.failed(fd) {
-            net.send_all(fd, REQUEST_LINE.p as u64, REQUEST_LINE.n as u64)
+            let sent: u64 = net.send_all(fd, REQUEST_LINE.p as u64, REQUEST_LINE.n as u64)
+            if net.failed(sent) || sent != REQUEST_LINE.n as u64 {
+                var e: rt.Buf = rt.buf_new()
+                ctext.push_text(&e, "castrecv: request send result=")
+                rt.buf_push_dec_u64(&e, sent)
+                ctext.push_text(&e, "\n")
+                log_buf(&e)
+                rt.buf_free(&e)
+            }
             return fd
         }
         cclock.pause_ms(CONNECT_RETRY_MS)
@@ -215,8 +223,12 @@ fn want_more(cfg: *mut Config, frames: u64) -> bool {
 fn receive_loop(fd: u64, cfg: *mut Config) -> u64 {
     var stream: rt.Buf = rt.buf_new()
     var pix_buf: rt.Buf = rt.buf_new()
-    rt.buf_reserve(&stream, STREAM_CAP)
-    rt.buf_reserve(&pix_buf, PIX_CAP as usize)
+    if !rt.buf_reserve(&stream, STREAM_CAP) || !rt.buf_reserve(&pix_buf, PIX_CAP as usize) {
+        log_text("castrecv: out of memory for the stream buffers\n")
+        rt.buf_free(&stream)
+        rt.buf_free(&pix_buf)
+        return 0
+    }
     var st: cstall.Stall = cstall.stall_new()
     var frames: u64 = 0
     var frozen: bool = false
@@ -231,10 +243,19 @@ fn receive_loop(fd: u64, cfg: *mut Config) -> u64 {
             }
             let n: u64 = net.recv_some(fd, stream.ptr as u64 + stream.len as u64, want)
             if net.failed(n) || n == 0 {
+                var e: rt.Buf = rt.buf_new()
+                ctext.push_text(&e, "castrecv: stream ended, recv result=")
+                rt.buf_push_dec_u64(&e, n)
+                ctext.push_text(&e, "\n")
+                log_buf(&e)
+                rt.buf_free(&e)
                 open = false
             } else {
                 rt.buf_set_len(&stream, stream.len + n as usize)
                 open = drain(&stream, pix_buf.ptr as u64, &st, &frames)
+                if !open {
+                    log_text("castrecv: bad stream framing\n")
+                }
             }
         }
         watch_freeze(&st, cstall.DEFAULT_FREEZE_MS, &frozen)
