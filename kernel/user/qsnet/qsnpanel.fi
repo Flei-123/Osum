@@ -14,6 +14,7 @@ import ulib
 import welcome_net
 import wlanprofstore
 import netexpand.netexpand
+import netexpand.nxenterprise
 import qsnet.qsnbase
 import qsnet.qsnfoot
 import qsnet.qsnrows
@@ -221,6 +222,7 @@ fn collapse() {
     qsnbase.exp_kind = qsnbase.EXP_NONE
     qsnbase.msg_kind = qsnbase.MSG_NONE
     qsnbase.conn_deadline = 0
+    nxenterprise.disarm()
     fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
 }
 
@@ -254,15 +256,16 @@ fn pick_row(rank: u64) -> u64 {
     }
     qsnbase.msg_kind = qsnbase.MSG_NONE
     remember(rank)
+    nxenterprise.arm(rank)
     let name: u64 = (&qsnbase.conn_ssid[0 as usize]) as u64
     qsnbase.auto_sync = true
     if wlanprofstore.known(name) {
         qsnbase.exp_kind = EXP_SAVED
         qsnbase.auto_init = wlanprofstore.auto_of(name)
     } else if welcome_net.needs_eap(rank) {
-        qsnbase.exp_kind = qsnbase.EXP_NONE
-        qsnbase.msg_kind = qsnstbase.MSG_NEEDS_EAP
-        return 1
+        qsnbase.exp_kind = qsnbase.EXP_PW
+        qsnbase.auto_init = true
+        fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
     } else if welcome_net.needs_password(rank) {
         qsnbase.exp_kind = qsnbase.EXP_PW
         qsnbase.auto_init = true
@@ -345,12 +348,39 @@ fn disconnect_now() -> u64 {
     return 1
 }
 
+// 802.1X: user name and password are required; the join runs in the background like a PSK connect.
+fn submit_enterprise(password: u64) -> u64 {
+    if !nxenterprise.user_ok() || password == 0 || *(password as *mut u8) == 0 as u8 {
+        qsnbase.msg_kind = qsnbase.MSG_SHORT
+        qsnrows.reveal_target()
+        return 1
+    }
+    if qsnlink.rank_of_target() == qsnbase.NONE_PICK {
+        qsnlink.drop_vanished_target()
+        return 1
+    }
+    let ok: bool = nxenterprise.submit((&qsnbase.conn_ssid[0 as usize]) as u64, password)
+    qsnbase.exp_kind = qsnbase.EXP_NONE
+    qsnbase.msg_kind = qsnbase.MSG_FAIL
+    if ok {
+        qsnbase.msg_kind = qsnbase.MSG_GOING
+        arm_watch()
+    }
+    nxenterprise.disarm()
+    fuiscene.entry_set(qsnbase.K_PW, (&qsnbase.empty[0 as usize]) as u64)
+    qsnrows.reveal_target()
+    return 1
+}
+
 fn submit_password() -> u64 {
     if qsnbase.exp_kind != qsnbase.EXP_PW {
         return 0
     }
     let psk: u64 = fuiscene.entry_text(qsnbase.K_PW)
     qsnbase.msg_kind = qsnbase.MSG_NONE
+    if nxenterprise.armed() {
+        return submit_enterprise(psk)
+    }
     var n: u64 = 0
     if psk != 0 {
         n = text.length(psk)

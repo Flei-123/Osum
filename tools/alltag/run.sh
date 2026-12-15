@@ -215,7 +215,7 @@ echo "== 6. das Ausschnittwerkzeug =="
 bash "$B" "$OUT/snip" desk=no warten=11 \
     extra="wigapp=/bin/snip,-v,2,-o,/schnipsel.png" \
     progs="snip viewer theme sh echo ls cat" > "$OUT/snip.log" 2>&1
-hat "$OUT/snip/serial.txt" "snip: gesichert /schnipsel.png w=1280 h=800" \
+hat "$OUT/snip/serial.txt" "snip: saved /schnipsel.png w=1280 h=800" \
     "der Gast hat den ganzen Schirm aufgenommen und geschrieben"
 bash tools/mkfsfi/mkfs.sh cat "$OUT/snip/disk.img" /schnipsel.png \
     > "$OUT/schnipsel.png" 2>/dev/null

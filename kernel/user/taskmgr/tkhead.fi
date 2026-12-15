@@ -174,29 +174,65 @@ const TITLE_W: u64 = 48
 
 static mut ico_title: [u8; 1152] = [0 as u8; 1152]
 
+// Names that have neither a picture nor a title (services, shell parts). They are remembered here so a
+// desktop with many such processes cannot fill the 24 picture slots and leave real apps without an icon.
+const MISS_N: u64 = 128
+
+const NAME_STRIDE: u64 = 24
+
+static mut miss_name: [u8; 3072] = [0 as u8; 3072]
+
+static mut miss_used: u64 = 0
+
+fn miss_known(name: u64) -> bool {
+    var i: u64 = 0
+    while i < miss_used {
+        if ulib.streq((&miss_name[0]) as u64 + i * NAME_STRIDE, name) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn miss_remember(name: u64) {
+    if miss_used >= MISS_N {
+        return
+    }
+    ulib.strncpy((&miss_name[0]) as u64 + miss_used * NAME_STRIDE, name, NAME_STRIDE - 1)
+    miss_used = miss_used + 1
+}
+
 fn proc_icon(name: u64) -> u64 {
     if name == 0 || __mmio_read8((name) as *mut u8) == 0 as u8 {
         return 0
     }
     var i: u64 = 0
     while i < ico_used {
-        if ulib.streq((&ico_name[0]) as u64 + i * 24, name) {
+        if ulib.streq((&ico_name[0]) as u64 + i * NAME_STRIDE, name) {
             return (&ico_data[0]) as u64 + i * ICO_BYTES
         }
         i = i + 1
     }
-    if ico_used >= ICO_N {
+    if ico_used >= ICO_N || miss_known(name) {
         return 0
     }
+    // The slot is filled first and only committed when it holds a picture or a title.
     let at: u64 = ico_used
-    ico_used = ico_used + 1
-    ulib.strncpy((&ico_name[0]) as u64 + at * 24, name, 23)
     __mmio_write8(((&ico_title[0]) as u64 + at * TITLE_W) as *mut u8, 0 as u8)
     appreg.title_of(name, (&ico_title[0]) as u64 + at * TITLE_W, TITLE_W)
     let out: u64 = (&ico_data[0]) as u64 + at * ICO_BYTES
     memcopy.fill(out, 0, ICO_BYTES)
     let got: u64 = appreg.symbol_for(name, out)
-    if got >= 12 && symvar.magic_ok(out) {
+    let has_picture: bool = got >= 12 && symvar.magic_ok(out)
+    let has_title_text: bool = __mmio_read8(((&ico_title[0]) as u64 + at * TITLE_W) as *mut u8) != 0 as u8
+    if !has_picture && !has_title_text {
+        miss_remember(name)
+        return 0
+    }
+    ico_used = ico_used + 1
+    ulib.strncpy((&ico_name[0]) as u64 + at * NAME_STRIDE, name, NAME_STRIDE - 1)
+    if has_picture {
         symvar.register(out, got)
         return out
     }
@@ -207,7 +243,7 @@ fn proc_icon(name: u64) -> u64 {
 fn proc_title(name: u64) -> u64 {
     var i: u64 = 0
     while i < ico_used {
-        if ulib.streq((&ico_name[0]) as u64 + i * 24, name) {
+        if ulib.streq((&ico_name[0]) as u64 + i * NAME_STRIDE, name) {
             let t: u64 = (&ico_title[0]) as u64 + i * TITLE_W
             if __mmio_read8((t) as *mut u8) != 0 as u8 {
                 return t
@@ -226,7 +262,7 @@ fn has_title(name: u64) -> bool {
     let _icon: u64 = proc_icon(name)
     var i: u64 = 0
     while i < ico_used {
-        if ulib.streq((&ico_name[0]) as u64 + i * 24, name) {
+        if ulib.streq((&ico_name[0]) as u64 + i * NAME_STRIDE, name) {
             return __mmio_read8(((&ico_title[0]) as u64 + i * TITLE_W) as *mut u8) != 0 as u8
         }
         i = i + 1
