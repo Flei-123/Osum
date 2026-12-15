@@ -11,7 +11,7 @@ burst() {
     local n=0
     while [ "$n" -lt "$BURST" ]; do mon "screendump $OUT/$1-$(printf %02d $n).ppm"; n=$((n + 1)); done
 }
-# Fast pointer: 30-px hops back and forth over the page, as fast as the monitor accepts them.
+# Fast pointer: 30-px hops back and forth, as fast as the monitor accepts them.
 wiggle() {
     local n=0
     while [ "$n" -lt 400 ]; do mon "mouse_move 30 0"; mon "mouse_move -30 0"; n=$((n + 1)); done
@@ -29,5 +29,11 @@ goto $(((BX0 + BX1) / 2)) $(((BY0 + BY1) / 2))
 burst still
 wiggle & WP=$!
 burst move
+kill "$WP" 2>/dev/null; wait "$WP" 2>/dev/null
+# r1717: the same hops over the empty part of the tab strip (CSD title bar), right of the only tab, so no hover
+# highlight changes there and every A -> B -> A pixel is a repaint artefact of the toplevel area.
+goto $(((BX0 + 3 * BX1) / 4)) $((BY0 + ${FXFLICK_TABSTRIP_DY:-18}))
+wiggle & WP=$!
+burst movetab
 kill "$WP" 2>/dev/null; wait "$WP" 2>/dev/null
 echo "fxflick: steps done" >> "$OUT/fxflick.txt"

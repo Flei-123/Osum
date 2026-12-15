@@ -16,7 +16,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-BURSTS = ("rest", "win", "still", "move")
+BURSTS = ("rest", "win", "still", "move", "movetab")
 # Caret (~2x20 px) and pointer sprite at two places (~2x16x24 px) fit easily; a flashed window does not.
 LIMIT_PX = 4000
 
