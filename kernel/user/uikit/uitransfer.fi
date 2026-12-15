@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/uikit/uitransfer.fi -- Reusable fUi transfer speed area graph and circular progress icon.
+profile app
+
+import fui.painter
+import fui.render
+import fui.theme
+import fui.navnum
+import fuiapp
+import uikit.uiscale
+
+export { paint_graph, paint_ring_icon }
+
+const ALPHA_MASK: u32 = 16777215
+const OPAQUE: u32 = 4278190080
+
+fn with_alpha(col: u32, alpha: u64) -> u32 {
+    return (col & ALPHA_MASK) | (((alpha & 255) as u32) << 24)
+}
+
+fn lerp_sample(hist: u64, n: u64, px: u64, span: u64) -> u64 {
+    if n == 0 {
+        return 0
+    }
+    if n == 1 || span == 0 {
+        return *((hist) as *mut u64)
+    }
+    return navnum.lerp_at(hist, n, px, span)
+}
+
+fn fill_grid(z: *mut painter.Painter, ix: u64, iy: u64, iw: u64, ih: u64, grid_col: u32) {
+    // 10 columns x 4 rows matches the classic Windows transfer graph grid proportions.
+    var col: u64 = 1
+    while col < 10 {
+        let gx: u64 = ix + iw * col / 10
+        painter.surface(z, gx as f64, iy as f64, 1.0, ih as f64, grid_col)
+        col = col + 1
+    }
+    var row: u64 = 1
+    while row < 4 {
+        let gy: u64 = iy + ih * row / 4
+        painter.surface(z, ix as f64, gy as f64, iw as f64, 1.0, grid_col)
+        row = row + 1
+    }
+}
+
+fn fill_curve(z: *mut painter.Painter, ix: u64, iy: u64, prog_w: u64, ih: u64,
+    hist: u64, n: u64, fill_col: u32, edge_col: u32) {
+    if prog_w < 2 || n == 0 {
+        return
+    }
+    var prev: u64 = 0
+    var px: u64 = 0
+    while px < prog_w {
+        let v: u64 = lerp_sample(hist, n, px, prog_w - 1)
+        let cy: u64 = navnum.graph_y(ih, v)
+        if cy < ih {
+            painter.surface(z, (ix + px) as f64, (iy + cy) as f64, 1.0, (ih - cy) as f64, fill_col)
+        }
+        var top: u64 = cy
+        var bot: u64 = cy
+        if px > 0 {
+            if prev < top {
+                top = prev
+            }
+            if prev > bot {
+                bot = prev
+            }
+        }
+        if top > 0 {
+            top = top - 1
+        }
+        bot = bot + 1
+        if bot > ih {
+            bot = ih
+        }
+        painter.surface(z, (ix + px) as f64, (iy + top) as f64, 1.0, (bot - top) as f64, edge_col)
+        prev = cy
+        px = px + 1
+    }
+}
+
+// Paints the transfer throughput area graph inside (x, y, w, h) using active theme tokens.
+// Returns the Y coordinate of the horizontal reference line so the caller can render the
+// speed text right above it without clipping.
+fn paint_graph(x: u64, y: u64, w: u64, h: u64, pct_milli: u64,
+    hist: u64, hist_n: u64, cur_level_milli: u64, paused: bool,
+    label_w: u64, label_h: u64) -> u64 {
+    if w < 8 || h < 8 {
+        return y
+    }
+    let z: *mut painter.Painter = render.ctx_painter(fuiapp.ctx())
+    let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
+    let radius: f64 = uiscale.sp(3) as f64
+    let bg_col: u32 = (*t).field | OPAQUE
+    let border_col: u32 = (*t).border_col | OPAQUE
+    var tone: u32 = (*t).success
+    if paused {
+        tone = (*t).warning
+    }
+    let prog_bg: u32 = with_alpha(tone, 84)
+    let curve_fill: u32 = with_alpha(tone, 232)
+    let curve_edge: u32 = tone | OPAQUE
+    let grid_col: u32 = with_alpha((*t).border_col, 96)
+    let ref_col: u32 = with_alpha((*t).text, 210)
+
+    painter.round_rect(z, x as f64, y as f64, w as f64, h as f64, radius, bg_col)
+
+    let ix: u64 = x + 1
+    let iy: u64 = y + 1
+    let iw: u64 = w - 2
+    let ih: u64 = h - 2
+    var clamped: u64 = pct_milli
+    if clamped > 1000 {
+        clamped = 1000
+    }
+    let prog_w: u64 = iw * clamped / 1000
+
+    // Progress background band spans left..prog_w; remaining right side stays canvas surface.
+    if prog_w > 0 {
+        painter.surface(z, ix as f64, iy as f64, prog_w as f64, ih as f64, prog_bg)
+    }
+
+    fill_grid(z, ix, iy, iw, ih, grid_col)
+    fill_curve(z, ix, iy, prog_w, ih, hist, hist_n, curve_fill, curve_edge)
+
+    // Horizontal reference line at the current throughput level, clamped so the readout above never clips.
+    var ref_off: u64 = navnum.graph_y(ih, cur_level_milli)
+    let min_off: u64 = label_h + uiscale.sp(6)
+    if ref_off < min_off {
+        ref_off = min_off
+    }
+    if ih > 4 && ref_off > ih - 4 {
+        ref_off = ih - 4
+    }
+    let ref_y: u64 = iy + ref_off
+    painter.surface(z, ix as f64, ref_y as f64, iw as f64, 1.0, ref_col)
+
+    // Soft translucent pill behind the speed text keeps contrast readable across grid and curve edges.
+    if label_w > 0 && label_h > 0 {
+        let pad_x: u64 = uiscale.sp(5)
+        let pad_y: u64 = uiscale.sp(2)
+        let rw: u64 = label_w + pad_x * 2
+        let rh: u64 = label_h + pad_y * 2
+        var rx: u64 = ix + uiscale.sp(6)
+        if iw > rw + uiscale.sp(6) {
+            rx = ix + iw - rw - uiscale.sp(6)
+        }
+        var ry: u64 = iy + 2
+        if ref_y > rh + 2 {
+            ry = ref_y - rh - 2
+        }
+        painter.round_rect(z, rx as f64, ry as f64, rw as f64, rh as f64, uiscale.sp(3) as f64,
+            with_alpha((*t).field, 185))
+    }
+
+    painter.round_ring(z, x as f64, y as f64, w as f64, h as f64, radius, 1.0, border_col)
+    return ref_y
+}
+
+// Paints the compact circular progress icon (clock/pie gauge) for the window title strip.
+fn paint_ring_icon(x: u64, y: u64, w: u64, h: u64, pct_milli: u64, paused: bool) {
+    var d: u64 = w
+    if h < d {
+        d = h
+    }
+    if d < 8 {
+        return
+    }
+    let z: *mut painter.Painter = render.ctx_painter(fuiapp.ctx())
+    let t: *mut theme.Colors = theme.theme_colors(fuiapp.theme())
+    let ox: u64 = x + (w - d) / 2
+    let oy: u64 = y + (h - d) / 2
+    let r: f64 = (d / 2) as f64
+    var tone: u32 = (*t).success
+    if paused {
+        tone = (*t).warning
+    }
+    painter.round_rect(z, ox as f64, oy as f64, d as f64, d as f64, r, (*t).surface | OPAQUE)
+    // Inner horizontal fill gauge clipped smoothly inside the circular badge.
+    let inset: u64 = uiscale.sp(3)
+    if d > inset * 2 + 2 {
+        let id: u64 = d - inset * 2
+        var clamped: u64 = pct_milli
+        if clamped > 1000 {
+            clamped = 1000
+        }
+        let fill_h: u64 = id * clamped / 1000
+        if fill_h > 0 {
+            let fy: u64 = oy + inset + (id - fill_h)
+            painter.round_rect(z, (ox + inset) as f64, fy as f64, id as f64, fill_h as f64,
+                (id / 2) as f64, with_alpha(tone, 230))
+        }
+    }
+    painter.round_ring(z, ox as f64, oy as f64, d as f64, d as f64, r, 1.5, (*t).border_col | OPAQUE)
+}

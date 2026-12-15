@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/transfer/metrics.fi -- Throughput ring buffer, EMA smoothing, ETA, graph normalization, and demo seeding.
+
+import transfer.jobstate
+
+export {
+    job_advance, job_sample_tick, job_graph_points, job_cur_level_milli,
+    job_peak_rate, job_seed_demo
+}
+
+fn recompute_peak(j: *mut jobstate.Job) {
+    var pk: u64 = 0
+    var i: u64 = 0
+    while i < (*j).hist_len {
+        let v: u64 = (*j).hist[i as usize]
+        if v > pk {
+            pk = v
+        }
+        i = i + 1
+    }
+    if (*j).ema_rate > pk {
+        pk = (*j).ema_rate
+    }
+    (*j).peak_rate = pk
+}
+
+fn recompute_eta(j: *mut jobstate.Job) {
+    if (*j).ema_rate == 0 || !(*j).scan_complete {
+        (*j).eta_sec = jobstate.ETA_UNKNOWN
+        return
+    }
+    var rem: u64 = 0
+    if (*j).op == jobstate.OP_DELETE || (*j).total_bytes == 0 {
+        if (*j).total_items > (*j).done_items {
+            rem = (*j).total_items - (*j).done_items
+        }
+    } else if (*j).total_bytes > (*j).done_bytes {
+        rem = (*j).total_bytes - (*j).done_bytes
+    }
+    if rem == 0 {
+        (*j).eta_sec = 0
+        return
+    }
+    // Ceiling division so "0 seconds" is not displayed while work remains.
+    (*j).eta_sec = (rem + (*j).ema_rate - 1) / (*j).ema_rate
+}
+
+fn push_sample(j: *mut jobstate.Job, rate: u64) {
+    (*j).hist[(*j).hist_head as usize] = rate
+    (*j).hist_head = ((*j).hist_head + 1) % jobstate.HIST_CAP
+    if (*j).hist_len < jobstate.HIST_CAP {
+        (*j).hist_len = (*j).hist_len + 1
+    }
+    // 70/30 EMA smooths single-chunk disk jitter while staying responsive to stalls.
+    if (*j).ema_rate == 0 {
+        (*j).ema_rate = rate
+    } else {
+        (*j).ema_rate = ((*j).ema_rate * 7 + rate * 3) / 10
+    }
+    recompute_peak(j)
+    recompute_eta(j)
+}
+
+fn job_sample_tick(q: *mut jobstate.Queue, slot: u64, now_ms: u64) {
+    if !jobstate.valid_slot(slot) {
+        return
+    }
+    let j: *mut jobstate.Job = &(*q).jobs[slot as usize]
+    if (*j).state != jobstate.ST_RUNNING && (*j).state != jobstate.ST_SCANNING {
+        return
+    }
+    if now_ms < (*j).last_sample_ms {
+        (*j).last_sample_ms = now_ms
+        return
+    }
+    let dt: u64 = now_ms - (*j).last_sample_ms
+    if dt < jobstate.SAMPLE_MS {
+        return
+    }
+    var delta: u64 = 0
+    if (*j).op == jobstate.OP_DELETE {
+        if (*j).done_items > (*j).sample_items_prev {
+            delta = (*j).done_items - (*j).sample_items_prev
+        }
+    } else if (*j).done_bytes > (*j).sample_bytes_prev {
+        delta = (*j).done_bytes - (*j).sample_bytes_prev
+    }
+    (*j).sample_items_prev = (*j).done_items
+    (*j).sample_bytes_prev = (*j).done_bytes
+    (*j).last_sample_ms = now_ms
+    push_sample(j, delta * 1000 / dt)
+}
+
+fn job_advance(q: *mut jobstate.Queue, slot: u64, add_items: u64, add_bytes: u64, name_z: u64, now_ms: u64) {
+    if !jobstate.valid_slot(slot) {
+        return
+    }
+    let j: *mut jobstate.Job = &(*q).jobs[slot as usize]
+    if (*j).state == jobstate.ST_SCANNING {
+        (*j).state = jobstate.ST_RUNNING
+    }
+    (*j).done_items = (*j).done_items + add_items
+    (*j).done_bytes = (*j).done_bytes + add_bytes
+    if (*j).done_items > (*j).total_items {
+        (*j).total_items = (*j).done_items
+    }
+    if (*j).done_bytes > (*j).total_bytes {
+        (*j).total_bytes = (*j).done_bytes
+    }
+    if name_z != 0 {
+        jobstate.copy_cstr((&(*j).cur_name[0 as usize]) as u64, jobstate.NAME_CAP, name_z)
+    }
+    jobstate.update_monotonic_pct(j)
+    job_sample_tick(q, slot, now_ms)
+}
+
+fn job_peak_rate(q: *mut jobstate.Queue, slot: u64) -> u64 {
+    if !jobstate.valid_slot(slot) {
+        return 0
+    }
+    return (*q).jobs[slot as usize].peak_rate
+}
+
+fn scale_ceiling(peak: u64) -> u64 {
+    // Keep peak curves around ~75% height so the speed label fits cleanly above the curve.
+    if peak == 0 {
+        return 1
+    }
+    let ceil: u64 = peak * 4 / 3
+    if ceil == 0 {
+        return peak
+    }
+    return ceil
+}
+
+fn norm_rate(rate: u64, ceil: u64) -> u64 {
+    var v: u64 = 0
+    if rate > 1000000000000 {
+        v = (rate / 1000) * 1000 / (ceil / 1000 + 1)
+    } else {
+        v = rate * 1000 / ceil
+    }
+    if v > 960 {
+        v = 960
+    }
+    return v
+}
+
+fn job_graph_points(q: *mut jobstate.Queue, slot: u64, out_norm: *mut u64, max_n: u64) -> u64 {
+    if !jobstate.valid_slot(slot) || max_n == 0 {
+        return 0
+    }
+    let j: *mut jobstate.Job = &(*q).jobs[slot as usize]
+    let n: u64 = (*j).hist_len
+    if n == 0 {
+        return 0
+    }
+    var count: u64 = n
+    if count > max_n {
+        count = max_n
+    }
+    let ceil: u64 = scale_ceiling((*j).peak_rate)
+    let oldest: u64 = ((*j).hist_head + jobstate.HIST_CAP - count) % jobstate.HIST_CAP
+    var i: u64 = 0
+    while i < count {
+        let raw: u64 = (*j).hist[((oldest + i) % jobstate.HIST_CAP) as usize]
+        *((out_norm as u64 + i * 8) as *mut u64) = norm_rate(raw, ceil)
+        i = i + 1
+    }
+    return count
+}
+
+fn job_cur_level_milli(q: *mut jobstate.Queue, slot: u64) -> u64 {
+    if !jobstate.valid_slot(slot) {
+        return 0
+    }
+    let j: *mut jobstate.Job = &(*q).jobs[slot as usize]
+    if (*j).peak_rate == 0 {
+        return 0
+    }
+    let ceil: u64 = scale_ceiling((*j).peak_rate)
+    var rate: u64 = (*j).ema_rate
+    if (*j).hist_len > 0 {
+        let last: u64 = ((*j).hist_head + jobstate.HIST_CAP - 1) % jobstate.HIST_CAP
+        rate = (*j).hist[last as usize]
+    }
+    return norm_rate(rate, ceil)
+}
+
+fn job_seed_demo(q: *mut jobstate.Queue, op: u64, folder_z: u64, name_z: u64,
+    total_items: u64, done_items: u64, total_bytes: u64, done_bytes: u64,
+    base_rate: u64, eta_sec: u64, paused: bool) -> u64 {
+    let slot: u64 = jobstate.job_add(q, op, folder_z, 1000)
+    if slot == jobstate.NO_SLOT {
+        return jobstate.NO_SLOT
+    }
+    let j: *mut jobstate.Job = &(*q).jobs[slot as usize]
+    (*j).total_items = total_items
+    (*j).done_items = done_items
+    (*j).total_bytes = total_bytes
+    (*j).done_bytes = done_bytes
+    (*j).scan_complete = true
+    (*j).state = jobstate.ST_RUNNING
+    jobstate.copy_cstr((&(*j).cur_name[0 as usize]) as u64, jobstate.NAME_CAP, name_z)
+    // Deterministic realistic waveform matching a real disk/filesystem transfer trace.
+    var wave: [u64; 32] = [
+        68, 72, 64, 62, 58, 56, 59, 60, 58, 57, 60, 62, 55, 48, 52, 57,
+        62, 66, 70, 74, 60, 56, 52, 34, 42, 51, 56, 44, 52, 60, 65, 67
+    ]
+    var i: u64 = 0
+    while i < 32 {
+        push_sample(j, base_rate * wave[i as usize] / 65)
+        i = i + 1
+    }
+    (*j).ema_rate = base_rate
+    (*j).eta_sec = eta_sec
+    jobstate.update_monotonic_pct(j)
+    if paused {
+        (*j).state = jobstate.ST_PAUSED
+    }
+    return slot
+}

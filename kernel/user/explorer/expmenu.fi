@@ -21,7 +21,9 @@ import libc.text
 import fuiapp.hostkey
 import explorer.expbase
 import explorer.expconfirm
+import fileop
 import explorer.expnav
+import explorer.exptransfer
 import explorer.exppick
 import explorer.expstart
 import explorer.expstatus
@@ -724,20 +726,22 @@ fn vollziehen(was: u64, tab: u64, tree: u64, stat: u64,
             expmodell.set_filter((&expbase.fbuf[0 as usize]) as u64)
         }
     } else if was == 3 || was == 5 {
-        var i: u64 = 0
-        while i < expakt.list_num() {
-            var r2: u64 = 0
-            if was == 3 {
-                r2 = expakt.in_trash(expakt.list_at(i))
-            } else {
-                r2 = expakt.endgueltig(expakt.list_at(i))
+        let use_async: bool = was == 5 || expakt.list_num() > 1
+            || (expakt.list_num() == 1 && fileop.is_dir(expakt.list_at(0)))
+        if use_async {
+            let _a: u64 = exptransfer.start_delete(was == 3)
+            getan = expakt.list_num()
+        } else {
+            var i: u64 = 0
+            while i < expakt.list_num() {
+                let r2: u64 = expakt.in_trash(expakt.list_at(i))
+                if r2 != 0 {
+                    rc = r2
+                } else {
+                    getan = getan + 1
+                }
+                i = i + 1
             }
-            if r2 != 0 {
-                rc = r2
-            } else {
-                getan = getan + 1
-            }
-            i = i + 1
         }
     } else if was == 13 {
         // D3: the rule was typed -> plan it; a conflict is an error window, a good plan asks once
@@ -1243,6 +1247,7 @@ fn u_start(args: u64) -> u64 {
     var no_view: bool = false
     var go_computer: bool = false
     var nohit: bool = false
+    var demo_mode: u64 = 0
     var noclip: bool = false
     let _mk: u64 = msg.init()
     let argc: u64 = ulib.arg_count(args)
@@ -1265,6 +1270,19 @@ fn u_start(args: u64) -> u64 {
         }
         if ulib.streq(p, (&s_hid[0 as usize]) as u64) {
             expmodell.set_hidden(true)
+        }
+        var s_xd1: [u8; 16] = "--transfer-demo "
+        var s_xd2: [u8; 26] = "--transfer-demo-collapsed "
+        var s_xd3: [u8; 23] = "--transfer-demo-paused "
+        var s_xd4: [u8; 22] = "--transfer-demo-multi "
+        if ulib.streq(p, (&s_xd1[0 as usize]) as u64) {
+            demo_mode = exptransfer.DEMO_EXPANDED
+        } else if ulib.streq(p, (&s_xd2[0 as usize]) as u64) {
+            demo_mode = exptransfer.DEMO_COLLAPSED
+        } else if ulib.streq(p, (&s_xd3[0 as usize]) as u64) {
+            demo_mode = exptransfer.DEMO_PAUSED
+        } else if ulib.streq(p, (&s_xd4[0 as usize]) as u64) {
+            demo_mode = exptransfer.DEMO_MULTI
         }
         a = a + 1
     }
@@ -1404,7 +1422,18 @@ fn u_start(args: u64) -> u64 {
     var cur_drop_count: u64 = hdrop.drop_count()
     while fuiscene.alive() && runden < 4000000000 {
         runden = runden + 1
-        let key: u64 = fuiscene.pump()
+        var key: u64 = 0
+        if exptransfer.is_open() {
+            let rk: u64 = fuiscene.pump_all()
+            if rk != 0 && fuiscene.hit_win() == exptransfer.win_id() {
+                exptransfer.pump_key(rk)
+            } else {
+                key = rk
+            }
+            let _w0: bool = fuiscene.win_select(0)
+        } else {
+            key = fuiscene.pump()
+        }
         if first && fuiscene.painted() > 0 {
             first = false
             if exppick.saving() {
@@ -1414,6 +1443,10 @@ fn u_start(args: u64) -> u64 {
             }
             expwork.nav_sync_sel()
             first_message()
+            if demo_mode != 0 {
+                exptransfer.start_demo(demo_mode)
+                demo_mode = 0
+            }
         }
         // The menu is gone (Esc, a click elsewhere) without a choice.
         if s_open != 0 && !fuiscene.menu_is_open() && key != fuiscene.KEY_POPUP {
@@ -1421,6 +1454,9 @@ fn u_start(args: u64) -> u64 {
         }
         if key != 0 {
             behandeln(key)
+        }
+        if exptransfer.tick() {
+            expnav.new_read(expbase.K_TREE, expbase.K_TAB, K_STAT, expbase.K_PATH)
         }
         if fuiscene.strip_on() {
             let ssig: u64 = expbase.tab_n * 16 + expbase.tab_at

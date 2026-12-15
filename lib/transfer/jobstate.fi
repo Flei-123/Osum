@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/transfer/jobstate.fi -- OS-independent transfer job queue and pause/resume/cancel state machine.
+
+export {
+    OP_COPY, OP_MOVE, OP_DELETE,
+    ST_IDLE, ST_SCANNING, ST_RUNNING, ST_PAUSED, ST_CANCELLING, ST_DONE, ST_CANCELLED, ST_ERROR,
+    MAX_JOBS, HIST_CAP, SAMPLE_MS, NAME_CAP, FOLDER_CAP, NO_SLOT, ETA_UNKNOWN,
+    Job, Queue,
+    copy_cstr, valid_slot, update_monotonic_pct,
+    queue_init, queue_active_count, queue_has_visible, queue_overall_pct, queue_overall_milli,
+    job_add, job_set_totals, job_set_current_name,
+    job_pause, job_resume, job_toggle_pause, job_cancel, job_finish, job_remove,
+    job_toggle_details, job_set_details,
+    job_is_active, job_is_paused, job_is_running, job_pct, job_remaining_items, job_remaining_bytes,
+    job_name_ptr, job_folder_ptr
+}
+
+const OP_COPY: u64 = 0
+const OP_MOVE: u64 = 1
+const OP_DELETE: u64 = 2
+
+const ST_IDLE: u64 = 0
+const ST_SCANNING: u64 = 1
+const ST_RUNNING: u64 = 2
+const ST_PAUSED: u64 = 3
+const ST_CANCELLING: u64 = 4
+const ST_DONE: u64 = 5
+const ST_CANCELLED: u64 = 6
+const ST_ERROR: u64 = 7
+
+const MAX_JOBS: u64 = 4
+const HIST_CAP: u64 = 56
+const SAMPLE_MS: u64 = 250
+const NAME_CAP: u64 = 128
+const FOLDER_CAP: u64 = 96
+const NO_SLOT: u64 = 0xFFFFFFFFFFFFFFFF
+const ETA_UNKNOWN: u64 = 0xFFFFFFFFFFFFFFFF
+
+struct Job {
+    id: u64,
+    op: u64,
+    state: u64,
+    err: u64,
+    total_items: u64,
+    done_items: u64,
+    total_bytes: u64,
+    done_bytes: u64,
+    scan_complete: bool,
+    pct_milli: u64,
+    details_open: bool,
+    start_ms: u64,
+    last_sample_ms: u64,
+    paused_at_ms: u64,
+    sample_items_prev: u64,
+    sample_bytes_prev: u64,
+    hist: [u64; 56],
+    hist_head: u64,
+    hist_len: u64,
+    ema_rate: u64,
+    peak_rate: u64,
+    eta_sec: u64,
+    cur_name: [u8; 128],
+    folder_name: [u8; 96],
+}
+
+struct Queue {
+    next_id: u64,
+    jobs: [Job; 4],
+}
+
+fn copy_cstr(dst: u64, cap: u64, src: u64) {
+    if cap == 0 {
+        return
+    }
+    if src == 0 {
+        *(dst as *mut u8) = 0 as u8
+        return
+    }
+    var i: u64 = 0
+    while i + 1 < cap {
+        let ch: u8 = *((src + i) as *mut u8)
+        *((dst + i) as *mut u8) = ch
+        if ch == 0 as u8 {
+            return
+        }
+        i = i + 1
+    }
+    *((dst + cap - 1) as *mut u8) = 0 as u8
+}
+
+fn valid_slot(slot: u64) -> bool {
+    return slot < MAX_JOBS
+}
+
+fn job_clear(j: *mut Job) {
+    (*j).id = 0
+    (*j).op = OP_COPY
+    (*j).state = ST_IDLE
+    (*j).err = 0
+    (*j).total_items = 0
+    (*j).done_items = 0
+    (*j).total_bytes = 0
+    (*j).done_bytes = 0
+    (*j).scan_complete = false
+    (*j).pct_milli = 0
+    (*j).details_open = true
+    (*j).start_ms = 0
+    (*j).last_sample_ms = 0
+    (*j).paused_at_ms = 0
+    (*j).sample_items_prev = 0
+    (*j).sample_bytes_prev = 0
+    (*j).hist_head = 0
+    (*j).hist_len = 0
+    (*j).ema_rate = 0
+    (*j).peak_rate = 0
+    (*j).eta_sec = ETA_UNKNOWN
+    var i: u64 = 0
+    while i < HIST_CAP {
+        (*j).hist[i as usize] = 0
+        i = i + 1
+    }
+    (*j).cur_name[0 as usize] = 0 as u8
+    (*j).folder_name[0 as usize] = 0 as u8
+}
+
+fn queue_init(q: *mut Queue) {
+    (*q).next_id = 1
+    var i: u64 = 0
+    while i < MAX_JOBS {
+        job_clear(&(*q).jobs[i as usize])
+        i = i + 1
+    }
+}
+
+fn job_is_active(q: *mut Queue, slot: u64) -> bool {
+    if !valid_slot(slot) {
+        return false
+    }
+    let st: u64 = (*q).jobs[slot as usize].state
+    return st == ST_SCANNING || st == ST_RUNNING || st == ST_PAUSED || st == ST_CANCELLING
+}
+
+fn job_is_paused(q: *mut Queue, slot: u64) -> bool {
+    return valid_slot(slot) && (*q).jobs[slot as usize].state == ST_PAUSED
+}
+
+fn job_is_running(q: *mut Queue, slot: u64) -> bool {
+    if !valid_slot(slot) {
+        return false
+    }
+    let st: u64 = (*q).jobs[slot as usize].state
+    return st == ST_SCANNING || st == ST_RUNNING
+}
+
+fn queue_active_count(q: *mut Queue) -> u64 {
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_JOBS {
+        if job_is_active(q, i) {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+fn queue_has_visible(q: *mut Queue) -> bool {
+    return queue_active_count(q) > 0
+}
+
+fn job_add(q: *mut Queue, op: u64, folder_z: u64, now_ms: u64) -> u64 {
+    var i: u64 = 0
+    while i < MAX_JOBS {
+        let st: u64 = (*q).jobs[i as usize].state
+        if st == ST_IDLE || st == ST_DONE || st == ST_CANCELLED || st == ST_ERROR {
+            let j: *mut Job = &(*q).jobs[i as usize]
+            job_clear(j)
+            (*j).id = (*q).next_id
+            (*q).next_id = (*q).next_id + 1
+            (*j).op = op
+            (*j).state = ST_SCANNING
+            (*j).start_ms = now_ms
+            (*j).last_sample_ms = now_ms
+            copy_cstr((&(*j).folder_name[0 as usize]) as u64, FOLDER_CAP, folder_z)
+            return i
+        }
+        i = i + 1
+    }
+    return NO_SLOT
+}
+
+fn raw_pct_milli(j: *mut Job) -> u64 {
+    // Delete throughput is item-bound; copy/move weight bytes when total bytes are known.
+    if (*j).op != OP_DELETE && (*j).total_bytes > 0 {
+        var db: u64 = (*j).done_bytes
+        if db > (*j).total_bytes {
+            db = (*j).total_bytes
+        }
+        if db > 1000000000000 {
+            return (db / 1000) * 1000 / ((*j).total_bytes / 1000 + 1)
+        }
+        return db * 1000 / (*j).total_bytes
+    }
+    if (*j).total_items > 0 {
+        var di: u64 = (*j).done_items
+        if di > (*j).total_items {
+            di = (*j).total_items
+        }
+        return di * 1000 / (*j).total_items
+    }
+    return 0
+}
+
+fn update_monotonic_pct(j: *mut Job) {
+    if (*j).state == ST_DONE {
+        (*j).pct_milli = 1000
+        return
+    }
+    var next: u64 = raw_pct_milli(j)
+    if next >= 1000 {
+        next = 999
+    }
+    // Cap while scanning so newly discovered files do not stall the bar at 99%.
+    if !(*j).scan_complete && next > 950 {
+        next = 950
+    }
+    // Monotonicity invariant: never walk backwards when totals grow mid-scan.
+    if next > (*j).pct_milli {
+        (*j).pct_milli = next
+    }
+}
+
+fn job_set_totals(q: *mut Queue, slot: u64, items: u64, bytes: u64, scan_done: bool) {
+    if !valid_slot(slot) {
+        return
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    if items > (*j).total_items {
+        (*j).total_items = items
+    }
+    if bytes > (*j).total_bytes {
+        (*j).total_bytes = bytes
+    }
+    if scan_done {
+        (*j).scan_complete = true
+        if (*j).state == ST_SCANNING {
+            (*j).state = ST_RUNNING
+        }
+    }
+    update_monotonic_pct(j)
+}
+
+fn job_set_current_name(q: *mut Queue, slot: u64, name_z: u64) {
+    if !valid_slot(slot) {
+        return
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    copy_cstr((&(*j).cur_name[0 as usize]) as u64, NAME_CAP, name_z)
+}
+
+fn job_pause(q: *mut Queue, slot: u64, now_ms: u64) {
+    if !valid_slot(slot) {
+        return
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    if (*j).state == ST_RUNNING || (*j).state == ST_SCANNING {
+        (*j).state = ST_PAUSED
+        (*j).paused_at_ms = now_ms
+    }
+}
+
+fn job_resume(q: *mut Queue, slot: u64, now_ms: u64) {
+    if !valid_slot(slot) {
+        return
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    if (*j).state != ST_PAUSED {
+        return
+    }
+    // Reset sample anchor so paused idle time does not collapse the throughput curve.
+    (*j).last_sample_ms = now_ms
+    (*j).sample_items_prev = (*j).done_items
+    (*j).sample_bytes_prev = (*j).done_bytes
+    if (*j).scan_complete {
+        (*j).state = ST_RUNNING
+    } else {
+        (*j).state = ST_SCANNING
+    }
+}
+
+fn job_toggle_pause(q: *mut Queue, slot: u64, now_ms: u64) {
+    if job_is_paused(q, slot) {
+        job_resume(q, slot, now_ms)
+    } else {
+        job_pause(q, slot, now_ms)
+    }
+}
+
+fn job_cancel(q: *mut Queue, slot: u64) {
+    if valid_slot(slot) && job_is_active(q, slot) {
+        (*q).jobs[slot as usize].state = ST_CANCELLING
+    }
+}
+
+fn job_finish(q: *mut Queue, slot: u64, err: u64) {
+    if !valid_slot(slot) {
+        return
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    (*j).err = err
+    if (*j).state == ST_CANCELLING {
+        (*j).state = ST_CANCELLED
+    } else if err != 0 {
+        (*j).state = ST_ERROR
+    } else {
+        (*j).state = ST_DONE
+        (*j).pct_milli = 1000
+        (*j).eta_sec = 0
+    }
+}
+
+fn job_remove(q: *mut Queue, slot: u64) {
+    if valid_slot(slot) {
+        job_clear(&(*q).jobs[slot as usize])
+    }
+}
+
+fn job_toggle_details(q: *mut Queue, slot: u64) {
+    if valid_slot(slot) {
+        let cur: bool = (*q).jobs[slot as usize].details_open
+        (*q).jobs[slot as usize].details_open = !cur
+    }
+}
+
+fn job_set_details(q: *mut Queue, slot: u64, open: bool) {
+    if valid_slot(slot) {
+        (*q).jobs[slot as usize].details_open = open
+    }
+}
+
+fn job_pct(q: *mut Queue, slot: u64) -> u64 {
+    if !valid_slot(slot) {
+        return 0
+    }
+    return (*q).jobs[slot as usize].pct_milli / 10
+}
+
+fn job_remaining_items(q: *mut Queue, slot: u64) -> u64 {
+    if !valid_slot(slot) {
+        return 0
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    if (*j).total_items > (*j).done_items {
+        return (*j).total_items - (*j).done_items
+    }
+    return 0
+}
+
+fn job_remaining_bytes(q: *mut Queue, slot: u64) -> u64 {
+    if !valid_slot(slot) {
+        return 0
+    }
+    let j: *mut Job = &(*q).jobs[slot as usize]
+    if (*j).total_bytes > (*j).done_bytes {
+        return (*j).total_bytes - (*j).done_bytes
+    }
+    return 0
+}
+
+fn queue_overall_milli(q: *mut Queue) -> u64 {
+    var sum: u64 = 0
+    var n: u64 = 0
+    var i: u64 = 0
+    while i < MAX_JOBS {
+        if job_is_active(q, i) {
+            sum = sum + (*q).jobs[i as usize].pct_milli
+            n = n + 1
+        }
+        i = i + 1
+    }
+    if n == 0 {
+        return 0
+    }
+    return sum / n
+}
+
+fn queue_overall_pct(q: *mut Queue) -> u64 {
+    return queue_overall_milli(q) / 10
+}
+
+fn job_name_ptr(q: *mut Queue, slot: u64) -> u64 {
+    if !valid_slot(slot) {
+        return 0
+    }
+    return (&(*q).jobs[slot as usize].cur_name[0 as usize]) as u64
+}
+
+fn job_folder_ptr(q: *mut Queue, slot: u64) -> u64 {
+    if !valid_slot(slot) {
+        return 0
+    }
+    return (&(*q).jobs[slot as usize].folder_name[0 as usize]) as u64
+}

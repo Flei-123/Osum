@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// tools/exptransfer/test_job.fi -- Host unit tests for lib/transfer (jobstate, metrics, format).
+profile app
+
+import transfer.jobstate
+import transfer.metrics
+import transfer.format
+
+static mut q: jobstate.Queue = jobstate.Queue {
+    next_id: 0,
+    jobs: [jobstate.Job {
+        id: 0, op: 0, state: 0, err: 0,
+        total_items: 0, done_items: 0, total_bytes: 0, done_bytes: 0,
+        scan_complete: false, pct_milli: 0, details_open: false,
+        start_ms: 0, last_sample_ms: 0, paused_at_ms: 0,
+        sample_items_prev: 0, sample_bytes_prev: 0,
+        hist: [0 as u64; 56], hist_head: 0, hist_len: 0,
+        ema_rate: 0, peak_rate: 0, eta_sec: 0,
+        cur_name: [0 as u8; 128], folder_name: [0 as u8; 96],
+    }; 4]
+}
+
+static mut g_pass: u64 = 0
+static mut g_fail: u64 = 0
+
+fn cstr_eq(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while true {
+        let ca: u8 = *((a + i) as *mut u8)
+        let cb: u8 = *((b + i) as *mut u8)
+        if ca != cb {
+            return false
+        }
+        if ca == 0 as u8 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn check(cond: bool, label: str) {
+    if cond {
+        g_pass = g_pass + 1
+    } else {
+        g_fail = g_fail + 1
+        println("FAIL: " + label)
+    }
+}
+
+fn test_progress_and_ring() {
+    jobstate.queue_init(&q)
+    var dir: [u8; 6] = "Unity\0"
+    var f1: [u8; 10] = "file1.bin\0"
+    let s: u64 = jobstate.job_add(&q, jobstate.OP_COPY, (&dir[0 as usize]) as u64, 1000)
+    check(s == 0, "first job gets slot 0")
+    check(jobstate.queue_active_count(&q) == 1, "active count 1")
+
+    jobstate.job_set_totals(&q, s, 10, 1000000, false)
+    metrics.job_advance(&q, s, 4, 400000, (&f1[0 as usize]) as u64, 1250)
+    let p1: u64 = q.jobs[s as usize].pct_milli
+    check(p1 == 400, "40% permille after 400KB of 1MB")
+    check(q.jobs[s as usize].hist_len == 1, "first ring sample recorded at +250ms")
+    check(q.jobs[s as usize].ema_rate == 1600000, "rate = 400KB / 0.25s = 1.6MB/s")
+
+    // Monotonicity: if background scan discovers more bytes, percentage must NOT go backwards.
+    jobstate.job_set_totals(&q, s, 20, 2000000, true)
+    check(q.jobs[s as usize].pct_milli == 400, "pct_milli stays monotonic when totals grow")
+
+    // Fill ring buffer past HIST_CAP (56) to verify wrap-around.
+    var t: u64 = 1500
+    var step: u64 = 0
+    while step < 70 {
+        metrics.job_advance(&q, s, 0, 20000, 0, t)
+        t = t + 250
+        step = step + 1
+    }
+    check(q.jobs[s as usize].hist_len == jobstate.HIST_CAP, "ring caps at HIST_CAP=56")
+    check(q.jobs[s as usize].pct_milli >= p1, "pct_milli never decreased")
+    check(q.jobs[s as usize].eta_sec != jobstate.ETA_UNKNOWN, "ETA computed once scan done")
+
+    var pts: [u64; 56] = [0 as u64; 56]
+    let got: u64 = metrics.job_graph_points(&q, s, &pts[0 as usize], 56)
+    check(got == 56, "graph exports all 56 normalized points")
+    check(pts[55 as usize] <= 960 && pts[55 as usize] > 0, "latest normalized point in range")
+}
+
+fn test_pause_resume_cancel() {
+    jobstate.queue_init(&q)
+    var dir: [u8; 5] = "Docs\0"
+    let s: u64 = jobstate.job_add(&q, jobstate.OP_DELETE, (&dir[0 as usize]) as u64, 1000)
+    jobstate.job_set_totals(&q, s, 1000, 0, true)
+    metrics.job_advance(&q, s, 250, 0, 0, 1250)
+    let rate_before: u64 = q.jobs[s as usize].ema_rate
+    check(rate_before == 1000, "delete rate = 1000 items/s")
+
+    jobstate.job_pause(&q, s, 1300)
+    check(jobstate.job_is_paused(&q, s), "job is paused")
+    let len_before: u64 = q.jobs[s as usize].hist_len
+    metrics.job_sample_tick(&q, s, 10000)
+    check(q.jobs[s as usize].hist_len == len_before, "paused job records no samples")
+
+    jobstate.job_resume(&q, s, 10000)
+    check(jobstate.job_is_running(&q, s), "job resumed")
+    metrics.job_advance(&q, s, 250, 0, 0, 10250)
+    check(q.jobs[s as usize].ema_rate == 1000, "rate unaffected by 8.7s pause")
+
+    jobstate.job_cancel(&q, s)
+    check(q.jobs[s as usize].state == jobstate.ST_CANCELLING, "cancel transitions to CANCELLING")
+    jobstate.job_finish(&q, s, 0)
+    check(q.jobs[s as usize].state == jobstate.ST_CANCELLED, "finish after cancel -> CANCELLED")
+    check(jobstate.queue_active_count(&q) == 0, "cancelled job no longer active")
+}
+
+fn test_multi_job_stack() {
+    jobstate.queue_init(&q)
+    var d1: [u8; 2] = "A\0"
+    var d2: [u8; 2] = "B\0"
+    var d3: [u8; 2] = "C\0"
+    var d4: [u8; 2] = "D\0"
+    var d5: [u8; 2] = "E\0"
+    let s0: u64 = jobstate.job_add(&q, jobstate.OP_COPY, (&d1[0 as usize]) as u64, 100)
+    let s1: u64 = jobstate.job_add(&q, jobstate.OP_MOVE, (&d2[0 as usize]) as u64, 100)
+    let s2: u64 = jobstate.job_add(&q, jobstate.OP_DELETE, (&d3[0 as usize]) as u64, 100)
+    let s3: u64 = jobstate.job_add(&q, jobstate.OP_COPY, (&d4[0 as usize]) as u64, 100)
+    let s4: u64 = jobstate.job_add(&q, jobstate.OP_COPY, (&d5[0 as usize]) as u64, 100)
+    check(s0 == 0 && s1 == 1 && s2 == 2 && s3 == 3, "4 stacked jobs fit MAX_JOBS")
+    check(s4 == jobstate.NO_SLOT, "5th concurrent job returns NO_SLOT")
+    check(jobstate.queue_active_count(&q) == 4, "4 active jobs")
+
+    jobstate.job_set_totals(&q, s0, 10, 100, true)
+    metrics.job_advance(&q, s0, 8, 80, 0, 400)
+    jobstate.job_set_totals(&q, s1, 10, 100, true)
+    metrics.job_advance(&q, s1, 4, 40, 0, 400)
+    jobstate.job_pause(&q, s1, 450)
+    check(jobstate.job_is_paused(&q, s1) && jobstate.job_is_running(&q, s0), "pause isolated per job")
+
+    jobstate.job_finish(&q, s2, 0)
+    jobstate.job_finish(&q, s3, 0)
+    check(jobstate.queue_active_count(&q) == 2, "2 active after finishing 2")
+    check(jobstate.queue_overall_pct(&q) == 60, "overall pct averages active jobs (80+40)/2=60")
+
+    jobstate.job_toggle_details(&q, s0)
+    check(!q.jobs[s0 as usize].details_open && q.jobs[s1 as usize].details_open, "details toggle per job")
+}
+
+fn test_formatting() {
+    var buf: [u8; 128] = [0 as u8; 128]
+    let p: u64 = (&buf[0 as usize]) as u64
+
+    let _n1: u64 = format.fmt_grouped_u64(p, 128, 0, 191718, 32 as u8)
+    var exp1: [u8; 8] = "191 718\0"
+    check(cstr_eq(p, (&exp1[0 as usize]) as u64), "DE grouped integer 191 718")
+
+    let _n2: u64 = format.fmt_grouped_u64(p, 128, 0, 29023, 44 as u8)
+    var exp2: [u8; 7] = "29,023\0"
+    check(cstr_eq(p, (&exp2[0 as usize]) as u64), "EN grouped integer 29,023")
+
+    // 4.79 GB = 5143223336 bytes
+    let _n3: u64 = format.fmt_bytes(p, 128, 0, 5143223336, 44 as u8)
+    var exp3: [u8; 8] = "4,79 GB\0"
+    check(cstr_eq(p, (&exp3[0 as usize]) as u64), "DE bytes 4,79 GB")
+
+    let _n4: u64 = format.fmt_bytes(p, 128, 0, 148897792, 46 as u8)
+    var exp4: [u8; 7] = "142 MB\0"
+    check(cstr_eq(p, (&exp4[0 as usize]) as u64), "EN bytes 142 MB")
+
+    var suf: [u8; 12] = " Elemente/s\0"
+    let _n5: u64 = format.fmt_speed(p, 128, 0, jobstate.OP_DELETE, 1728, 32 as u8, 44 as u8, (&suf[0 as usize]) as u64)
+    var exp5: [u8; 17] = "1 728 Elemente/s\0"
+    check(cstr_eq(p, (&exp5[0 as usize]) as u64), "DE delete speed 1 728 Elemente/s")
+
+    var ab: [u8; 7] = "About \0"
+    var s1: [u8; 7] = "second\0"
+    var sn: [u8; 8] = "seconds\0"
+    var m1: [u8; 7] = "minute\0"
+    var mn: [u8; 8] = "minutes\0"
+    var h1: [u8; 5] = "hour\0"
+    var hn: [u8; 6] = "hours\0"
+    var ca: [u8; 15] = "Calculating...\0"
+    let _n6: u64 = format.fmt_eta(p, 128, 0, 15, (&ab[0 as usize]) as u64, (&s1[0 as usize]) as u64,
+        (&sn[0 as usize]) as u64, (&m1[0 as usize]) as u64, (&mn[0 as usize]) as u64,
+        (&h1[0 as usize]) as u64, (&hn[0 as usize]) as u64, (&ca[0 as usize]) as u64)
+    var exp6: [u8; 17] = "About 15 seconds\0"
+    check(cstr_eq(p, (&exp6[0 as usize]) as u64), "ETA 15 seconds")
+
+    let _n7: u64 = format.fmt_remaining(p, 128, 0, 29023, 5143223336, 32 as u8, 44 as u8)
+    var exp7: [u8; 17] = "29 023 (4,79 GB)\0"
+    check(cstr_eq(p, (&exp7[0 as usize]) as u64), "remaining 29 023 (4,79 GB)")
+}
+
+fn main() -> i32 {
+    test_progress_and_ring()
+    test_pause_resume_cancel()
+    test_multi_job_stack()
+    test_formatting()
+    if g_fail == 0 {
+        println("TRANSFER_UNIT: passed")
+        return 0
+    }
+    println("TRANSFER_UNIT: failed")
+    return 1
+}

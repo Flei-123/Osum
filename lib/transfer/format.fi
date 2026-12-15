@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// lib/transfer/format.fi -- Locale-aware formatting for transfer counts, sizes, throughput, and ETA.
+
+import transfer.jobstate
+
+export {
+    put_str, put_byte, put_u64,
+    fmt_grouped_u64, fmt_bytes, fmt_speed, fmt_eta, fmt_remaining
+}
+
+fn put_byte(buf: u64, cap: u64, pos: u64, ch: u8) -> u64 {
+    if pos + 1 >= cap {
+        return pos
+    }
+    *((buf + pos) as *mut u8) = ch
+    *((buf + pos + 1) as *mut u8) = 0 as u8
+    return pos + 1
+}
+
+fn put_str(buf: u64, cap: u64, pos: u64, src: u64) -> u64 {
+    if src == 0 || cap == 0 {
+        return pos
+    }
+    var p: u64 = pos
+    var i: u64 = 0
+    while p + 1 < cap {
+        let ch: u8 = *((src + i) as *mut u8)
+        if ch == 0 as u8 {
+            *((buf + p) as *mut u8) = 0 as u8
+            return p
+        }
+        *((buf + p) as *mut u8) = ch
+        p = p + 1
+        i = i + 1
+    }
+    *((buf + p) as *mut u8) = 0 as u8
+    return p
+}
+
+fn put_u64(buf: u64, cap: u64, pos: u64, val: u64) -> u64 {
+    var tmp: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var v: u64 = val
+    if v == 0 {
+        return put_byte(buf, cap, pos, 48 as u8)
+    }
+    while v > 0 && n < 24 {
+        tmp[n as usize] = (48 + v % 10) as u8
+        v = v / 10
+        n = n + 1
+    }
+    var p: u64 = pos
+    while n > 0 {
+        n = n - 1
+        p = put_byte(buf, cap, p, tmp[n as usize])
+    }
+    return p
+}
+
+fn fmt_grouped_u64(buf: u64, cap: u64, pos: u64, val: u64, sep: u8) -> u64 {
+    var digits: [u8; 24] = [0 as u8; 24]
+    var n: u64 = 0
+    var v: u64 = val
+    if v == 0 {
+        return put_byte(buf, cap, pos, 48 as u8)
+    }
+    while v > 0 && n < 24 {
+        digits[n as usize] = (48 + v % 10) as u8
+        v = v / 10
+        n = n + 1
+    }
+    var p: u64 = pos
+    var i: u64 = n
+    while i > 0 {
+        i = i - 1
+        p = put_byte(buf, cap, p, digits[i as usize])
+        if sep != 0 as u8 && i > 0 && i % 3 == 0 {
+            p = put_byte(buf, cap, p, sep)
+        }
+    }
+    return p
+}
+
+fn put_scaled(buf: u64, cap: u64, pos: u64, bytes: u64, div: u64, dec: u8, unit: u64) -> u64 {
+    var whole: u64 = bytes / div
+    let rem: u64 = bytes % div
+    var frac100: u64 = (rem * 100 + div / 2) / div
+    if frac100 >= 100 {
+        whole = whole + 1
+        frac100 = 0
+    }
+    var p: u64 = put_u64(buf, cap, pos, whole)
+    if whole < 10 {
+        p = put_byte(buf, cap, p, dec)
+        p = put_byte(buf, cap, p, (48 + frac100 / 10) as u8)
+        p = put_byte(buf, cap, p, (48 + frac100 % 10) as u8)
+    } else if whole < 100 {
+        let d10: u64 = (frac100 + 5) / 10
+        if d10 >= 10 {
+            p = put_u64(buf, cap, pos, whole + 1)
+            if whole + 1 < 100 {
+                p = put_byte(buf, cap, p, dec)
+                p = put_byte(buf, cap, p, 48 as u8)
+            }
+        } else {
+            p = put_byte(buf, cap, p, dec)
+            p = put_byte(buf, cap, p, (48 + d10) as u8)
+        }
+    }
+    return put_str(buf, cap, p, unit)
+}
+
+fn fmt_bytes(buf: u64, cap: u64, pos: u64, bytes: u64, dec: u8) -> u64 {
+    var u_b: [u8; 3] = " B\0"
+    var u_kb: [u8; 4] = " KB\0"
+    var u_mb: [u8; 4] = " MB\0"
+    var u_gb: [u8; 4] = " GB\0"
+    var u_tb: [u8; 4] = " TB\0"
+    let kb: u64 = 1024
+    let mb: u64 = 1048576
+    let gb: u64 = 1073741824
+    let tb: u64 = 1099511627776
+    if bytes < kb {
+        let p: u64 = put_u64(buf, cap, pos, bytes)
+        return put_str(buf, cap, p, (&u_b[0 as usize]) as u64)
+    }
+    if bytes < mb {
+        return put_scaled(buf, cap, pos, bytes, kb, dec, (&u_kb[0 as usize]) as u64)
+    }
+    if bytes < gb {
+        return put_scaled(buf, cap, pos, bytes, mb, dec, (&u_mb[0 as usize]) as u64)
+    }
+    if bytes < tb {
+        return put_scaled(buf, cap, pos, bytes, gb, dec, (&u_gb[0 as usize]) as u64)
+    }
+    return put_scaled(buf, cap, pos, bytes, tb, dec, (&u_tb[0 as usize]) as u64)
+}
+
+fn fmt_speed(buf: u64, cap: u64, pos: u64, op: u64, rate: u64,
+    sep: u8, dec: u8, items_suffix_z: u64) -> u64 {
+    if op == jobstate.OP_DELETE {
+        let p: u64 = fmt_grouped_u64(buf, cap, pos, rate, sep)
+        return put_str(buf, cap, p, items_suffix_z)
+    }
+    var per_s: [u8; 3] = "/s\0"
+    let p: u64 = fmt_bytes(buf, cap, pos, rate, dec)
+    return put_str(buf, cap, p, (&per_s[0 as usize]) as u64)
+}
+
+fn fmt_eta(buf: u64, cap: u64, pos: u64, eta_sec: u64, about_z: u64,
+    sec1_z: u64, secn_z: u64, min1_z: u64, minn_z: u64, hr1_z: u64, hrn_z: u64, calc_z: u64) -> u64 {
+    if eta_sec == jobstate.ETA_UNKNOWN {
+        return put_str(buf, cap, pos, calc_z)
+    }
+    var p: u64 = put_str(buf, cap, pos, about_z)
+    if eta_sec < 60 {
+        var s: u64 = eta_sec
+        if s == 0 {
+            s = 1
+        }
+        p = put_u64(buf, cap, p, s)
+        p = put_byte(buf, cap, p, 32 as u8)
+        if s == 1 {
+            return put_str(buf, cap, p, sec1_z)
+        }
+        return put_str(buf, cap, p, secn_z)
+    }
+    if eta_sec < 3600 {
+        let m: u64 = (eta_sec + 30) / 60
+        p = put_u64(buf, cap, p, m)
+        p = put_byte(buf, cap, p, 32 as u8)
+        if m == 1 {
+            return put_str(buf, cap, p, min1_z)
+        }
+        return put_str(buf, cap, p, minn_z)
+    }
+    let h: u64 = (eta_sec + 1800) / 3600
+    p = put_u64(buf, cap, p, h)
+    p = put_byte(buf, cap, p, 32 as u8)
+    if h == 1 {
+        return put_str(buf, cap, p, hr1_z)
+    }
+    return put_str(buf, cap, p, hrn_z)
+}
+
+fn fmt_remaining(buf: u64, cap: u64, pos: u64, rem_items: u64, rem_bytes: u64, sep: u8, dec: u8) -> u64 {
+    var p: u64 = fmt_grouped_u64(buf, cap, pos, rem_items, sep)
+    if rem_bytes > 0 {
+        p = put_byte(buf, cap, p, 32 as u8)
+        p = put_byte(buf, cap, p, 40 as u8)
+        p = fmt_bytes(buf, cap, p, rem_bytes, dec)
+        p = put_byte(buf, cap, p, 41 as u8)
+    }
+    return p
+}
