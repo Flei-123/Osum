@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/filejob/runstate.fi -- Per-job runner state and the directory-walk stack of the file job runner.
+// Split from filejob.fi: nothing here knows about progress accounting or the queue, only fds and paths.
+profile kernel
+
+import ulib
+import libc.io
+import transfer.jobstate
+
+// Runner slots are index-aligned with jobstate.Queue jobs.
+const PH_IDLE: u64 = 0
+const PH_SCAN: u64 = 1
+const PH_RUN: u64 = 2
+const PH_DEMO: u64 = 3
+
+const MAX_ROOTS: u64 = 32
+const MAX_DEPTH: u64 = 12
+const PATH_CAP: u64 = 256
+const DBUF_CAP: u64 = 512
+const BAD_FD: u64 = 0xFFFFFFFFFFFFFFFF
+
+struct Runner {
+    phase: u64,
+    use_trash: bool,
+    is_cut: bool,
+    move_del_phase: bool,
+    roots_n: u64,
+    root_idx: u64,
+    roots: [u8; 8192],
+    dst_dir: [u8; 256],
+    depth: u64,
+    dir_fd: [u64; 12],
+    dir_src: [u8; 3072],
+    dir_dst: [u8; 3072],
+    dir_buf: [u8; 6144],
+    dir_at: [u64; 12],
+    dir_len: [u64; 12],
+    src_fd: u64,
+    dst_fd: u64,
+    cur_src: [u8; 256],
+    cur_dst: [u8; 256],
+    cur_atime: u64,
+    cur_mtime: u64,
+    cur_mode: u64,
+    scan_items: u64,
+    scan_bytes: u64,
+    done_roots: u64,
+    err: u64,
+}
+
+static mut g_run: [Runner; 4] = [Runner {
+    phase: 0, use_trash: false, is_cut: false, move_del_phase: false,
+    roots_n: 0, root_idx: 0, roots: [0 as u8; 8192], dst_dir: [0 as u8; 256],
+    depth: 0, dir_fd: [0xFFFFFFFFFFFFFFFF as u64; 12],
+    dir_src: [0 as u8; 3072], dir_dst: [0 as u8; 3072], dir_buf: [0 as u8; 6144],
+    dir_at: [0 as u64; 12], dir_len: [0 as u64; 12],
+    src_fd: 0xFFFFFFFFFFFFFFFF, dst_fd: 0xFFFFFFFFFFFFFFFF,
+    cur_src: [0 as u8; 256], cur_dst: [0 as u8; 256],
+    cur_atime: 0, cur_mtime: 0, cur_mode: 420,
+    scan_items: 0, scan_bytes: 0, done_roots: 0, err: 0,
+}; 4]
+
+fn at(slot: u64) -> *mut Runner {
+    return &g_run[slot as usize]
+}
+
+fn is_dot(name: u64) -> bool {
+    if *((name) as *mut u8) != 46 as u8 {
+        return false
+    }
+    let c1: u8 = *((name + 1) as *mut u8)
+    if c1 == 0 as u8 {
+        return true
+    }
+    return c1 == 46 as u8 && *((name + 2) as *mut u8) == 0 as u8
+}
+
+fn reset_runner(r: *mut Runner) {
+    (*r).phase = PH_IDLE
+    (*r).use_trash = false
+    (*r).is_cut = false
+    (*r).move_del_phase = false
+    (*r).roots_n = 0
+    (*r).root_idx = 0
+    (*r).dst_dir[0 as usize] = 0 as u8
+    (*r).depth = 0
+    (*r).src_fd = BAD_FD
+    (*r).dst_fd = BAD_FD
+    (*r).cur_src[0 as usize] = 0 as u8
+    (*r).cur_dst[0 as usize] = 0 as u8
+    (*r).scan_items = 0
+    (*r).scan_bytes = 0
+    (*r).done_roots = 0
+    (*r).err = 0
+    var d: u64 = 0
+    while d < MAX_DEPTH {
+        (*r).dir_fd[d as usize] = BAD_FD
+        (*r).dir_at[d as usize] = 0
+        (*r).dir_len[d as usize] = 0
+        d = d + 1
+    }
+}
+
+fn close_runner_fds(r: *mut Runner, unlink_partial: bool) {
+    if (*r).src_fd != BAD_FD {
+        io.close((*r).src_fd)
+        (*r).src_fd = BAD_FD
+    }
+    if (*r).dst_fd != BAD_FD {
+        io.close((*r).dst_fd)
+        (*r).dst_fd = BAD_FD
+        if unlink_partial && (*r).cur_dst[0 as usize] != 0 as u8 {
+            let _u: u64 = io.unlink((&(*r).cur_dst[0 as usize]) as u64)
+        }
+    }
+    while (*r).depth > 0 {
+        (*r).depth = (*r).depth - 1
+        let d: u64 = (*r).depth
+        if (*r).dir_fd[d as usize] != BAD_FD {
+            io.close((*r).dir_fd[d as usize])
+            (*r).dir_fd[d as usize] = BAD_FD
+        }
+    }
+}
+
+fn root_ptr(r: *mut Runner, i: u64) -> u64 {
+    return (&(*r).roots[0 as usize]) as u64 + i * PATH_CAP
+}
+
+fn dsrc_ptr(r: *mut Runner, d: u64) -> u64 {
+    return (&(*r).dir_src[0 as usize]) as u64 + d * PATH_CAP
+}
+
+fn ddst_ptr(r: *mut Runner, d: u64) -> u64 {
+    return (&(*r).dir_dst[0 as usize]) as u64 + d * PATH_CAP
+}
+
+fn dbuf_ptr(r: *mut Runner, d: u64) -> u64 {
+    return (&(*r).dir_buf[0 as usize]) as u64 + d * DBUF_CAP
+}
+
+fn push_dir(r: *mut Runner, src: u64, dst: u64) -> bool {
+    if (*r).depth >= MAX_DEPTH {
+        return false
+    }
+    let fd: u64 = io.dir_open(src)
+    if ulib.bad(fd) {
+        return false
+    }
+    let d: u64 = (*r).depth
+    (*r).dir_fd[d as usize] = fd
+    jobstate.copy_cstr(dsrc_ptr(r, d), PATH_CAP, src)
+    jobstate.copy_cstr(ddst_ptr(r, d), PATH_CAP, dst)
+    (*r).dir_at[d as usize] = 0
+    (*r).dir_len[d as usize] = 0
+    (*r).depth = d + 1
+    return true
+}
+
+fn next_dirent(r: *mut Runner, out_name: *mut u64) -> bool {
+    if (*r).depth == 0 {
+        return false
+    }
+    let d: u64 = (*r).depth - 1
+    let buf: u64 = dbuf_ptr(r, d)
+    while true {
+        if (*r).dir_at[d as usize] >= (*r).dir_len[d as usize] {
+            let n: u64 = io.dir_read((*r).dir_fd[d as usize], buf, DBUF_CAP)
+            if ulib.bad(n) || n == 0 {
+                return false
+            }
+            (*r).dir_at[d as usize] = 0
+            (*r).dir_len[d as usize] = n
+        }
+        let rec: u64 = buf + (*r).dir_at[d as usize]
+        let rl: u64 = io.dir_reclen(rec)
+        if rl == 0 {
+            (*r).dir_at[d as usize] = (*r).dir_len[d as usize]
+        } else {
+            (*r).dir_at[d as usize] = (*r).dir_at[d as usize] + rl
+            let nm: u64 = io.dir_name(rec)
+            if !is_dot(nm) {
+                *out_name = nm
+                return true
+            }
+        }
+    }
+    return false
+}
