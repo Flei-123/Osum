@@ -24,22 +24,27 @@ if [ -z "$KERNEL" ]; then
     bash tools/build-kernel.sh "$KERNEL" --stufe 0 > "$T/k.txt" 2>&1 || { tail "$T/k.txt"; echo "CAST: kernel build failed"; exit 1; }
 fi
 
+# init passes at most 4 words of a command to the program, so the sender options live in scripts.
+printf '/bin/castd -p 8554 -t 320x200 -a 10.0.2.2 -n gate\n' > "$T/cast1.sh"
+printf '/bin/castd -p 8555 -t 320x200 -F 5 -n frozen\n' > "$T/cast2.sh"
+printf '/bin/castd -p 8556 -t 1280x720 -f 5 -n big\n' > "$T/cast3.sh"
+printf '/bin/castrecv 10.0.2.2 %s -i 150000\n' "$PR" > "$T/recv.sh"
 cat > "$T/inittab.send" <<'TAB'
 dhcp:*:once:/bin/dhcp
-cast1:*:respawn:/bin/castd -p 8554 -t 320x200 -a 10.0.2.2 -n gate:netz
-cast2:*:respawn:/bin/castd -p 8555 -t 320x200 -F 5 -n frozen:netz
-cast3:*:respawn:/bin/castd -p 8556 -t 1280x720 -f 5 -n big:netz
+cast1:*:respawn:/bin/sh /etc/cast1.sh:netz
+cast2:*:respawn:/bin/sh /etc/cast2.sh:netz
+cast3:*:respawn:/bin/sh /etc/cast3.sh:netz
 TAB
-cat > "$T/inittab.recv" <<TAB
+cat > "$T/inittab.recv" <<'TAB'
 dhcp:*:once:/bin/dhcp
-recv:*:once:/bin/castrecv 10.0.2.2 $PR -i 150000:netz
+recv:*:once:/bin/sh /etc/recv.sh:netz
 TAB
 printf 'konsole\n' > "$T/ziel"
 SPEC=""
 for p in $PROGS; do SPEC="$SPEC /bin/$p=$T/bin/$p.elf@755:0:0"; done
 for role in send recv; do
     bash tools/mkfsfi/mkfs.sh build "$T/$role.img" 20480 --v3 /bin/ /etc/ /run/ /var/ /var/log/@755:0:0 /proc/ /tmp/ \
-        $SPEC /etc/inittab="$T/inittab.$role"@644:0:0 /etc/ziel="$T/ziel"@644:0:0 > "$T/mkfs.$role.txt" 2>&1 \
+        $SPEC /etc/inittab="$T/inittab.$role"@644:0:0 /etc/ziel="$T/ziel"@644:0:0 /etc/cast1.sh="$T/cast1.sh"@755:0:0 /etc/cast2.sh="$T/cast2.sh"@755:0:0 /etc/cast3.sh="$T/cast3.sh"@755:0:0 /etc/recv.sh="$T/recv.sh"@755:0:0 > "$T/mkfs.$role.txt" 2>&1 \
         || { tail "$T/mkfs.$role.txt"; echo "CAST: mkfs $role failed"; exit 1; }
 done
 

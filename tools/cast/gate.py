@@ -41,7 +41,7 @@ def read_parts(sock, limit, deadline):
         try:
             chunk = sock.recv(65536)
         except socket.timeout:
-            break
+            continue
         if not chunk:
             break
         buf += chunk
