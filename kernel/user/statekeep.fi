@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import actcli
+import libc.text
+
+export { keep_volume, keep_mute, keep_brightness, keep_text }
+
+// One persistence path for quick-menu state that lives in the running system
+// (sound card, panel backlight). The caller applies the value to the device
+// for instant feedback; this module hands the same value to settingsd over
+// the action bus, which stores it and restores it after the next boot
+// (settingsd.restore_stored). Writing the device alone is lost at power off.
+const BUS_WAIT: u64 = 300
+const DIGITS_MAX: u64 = 20
+
+static mut V_SET: [u8; 18] = "call settings.set\0"
+static mut A_KEY: [u8; 4] = "key\0"
+static mut A_VALUE: [u8; 6] = "value\0"
+static mut K_VOLUME: [u8; 13] = "sound.volume\0"
+static mut K_MUTE: [u8; 11] = "sound.mute\0"
+static mut K_BRIGHT: [u8; 19] = "display.brightness\0"
+static mut V_TRUE: [u8; 5] = "true\0"
+static mut V_FALSE: [u8; 6] = "false\0"
+
+// Returns the bus result (actcli.R_*); R_NOBUS when no broker runs (early boot, tests).
+fn keep_text(key: u64, value: u64) -> u64 {
+    if !actcli.open() {
+        return actcli.R_NOBUS
+    }
+    actcli.req((&V_SET[0 as usize]) as u64)
+    actcli.arg((&A_KEY[0 as usize]) as u64, key)
+    actcli.arg((&A_VALUE[0 as usize]) as u64, value)
+    return actcli.send(BUS_WAIT)
+}
+
+fn keep_num(key: u64, value: u64) -> u64 {
+    var digits: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(value, (&digits[0 as usize]) as u64, false)
+    if n >= DIGITS_MAX {
+        return actcli.R_ERR
+    }
+    digits[(n) as usize] = 0 as u8
+    return keep_text(key, (&digits[0 as usize]) as u64)
+}
+
+fn keep_volume(percent: u64) -> u64 {
+    return keep_num((&K_VOLUME[0 as usize]) as u64, percent)
+}
+
+fn keep_mute(muted: bool) -> u64 {
+    if muted {
+        return keep_text((&K_MUTE[0 as usize]) as u64, (&V_TRUE[0 as usize]) as u64)
+    }
+    return keep_text((&K_MUTE[0 as usize]) as u64, (&V_FALSE[0 as usize]) as u64)
+}
+
+fn keep_brightness(percent: u64) -> u64 {
+    return keep_num((&K_BRIGHT[0 as usize]) as u64, percent)
+}
