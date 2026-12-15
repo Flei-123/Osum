@@ -137,6 +137,26 @@ osum_rdtsc:
     orq  %rdx, %rax
     ret
 
+/* osum_cpuid(leaf, sub, out) -> 0; out[0..3] = eax, ebx, ecx, edx as zero-extended u64 (rbx is callee-saved) */
+    .globl osum_cpuid
+osum_cpuid:
+    pushq %rbx
+    movq %rdx, %r8
+    movl %edi, %eax
+    movl %esi, %ecx
+    cpuid
+    movl %eax, %eax
+    movq %rax, 0(%r8)
+    movl %ebx, %ebx
+    movq %rbx, 8(%r8)
+    movl %ecx, %ecx
+    movq %rcx, 16(%r8)
+    movl %edx, %edx
+    movq %rdx, 24(%r8)
+    popq %rbx
+    xorq %rax, %rax
+    ret
+
 /* osum_sock_send(fd, buf, len, addr, alen) -> sendto(fd,buf,len,0,addr,alen) */
     .globl osum_sock_send
 osum_sock_send:

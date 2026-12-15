@@ -75,6 +75,17 @@ perm=fs.home
 EOF
 
 cat > "$D/test.sh" <<EOS
+echo ==PRE-COLD==
+/bin/wasmhost /t/gallery9.wasm --precompile --cache-dir=/tmp/aot2
+echo ==PRE-START==
+/bin/wasmhost /t/gallery9.wasm --font=/lib/sans.ttf --cache-dir=/tmp/aot2 --size=400x300 --scale=100 --theme=light --no-gpu --dump-ppm=/tmp/sw0.ppm
+echo ==PRE-AGAIN==
+/bin/wasmhost /t/gallery9.wasm --precompile --cache-dir=/tmp/aot2
+echo ==PRE-EVICT==
+/bin/wasmhost --evict=/t/gallery9.wasm --cache-dir=/tmp/aot2
+/bin/wasmhost /t/gallery9.wasm --precompile --cache-dir=/tmp/aot2
+echo ==PRE-NOCACHE==
+/bin/wasmhost /t/gallery9.wasm --precompile --no-cache
 echo ==AOT-COLD==
 /bin/wasmhost /t/gallery9.wasm --font=/lib/sans.ttf --cache-dir=/tmp/aot --size=400x300 --scale=100 --theme=light --no-gpu --dump-ppm=/tmp/sw1.ppm
 echo ==AOT-WARM==
@@ -123,14 +134,14 @@ bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 \
     && ok "disk image builds" || { bad "disk image build"; tail -10 "$D/mkfs.log"; summary_emit "$pass" "$fail"; exit 1; }
 
 CPU_ARG="-cpu max"; [ "$OSUM_QEMU_ACCEL" = kvm ] && CPU_ARG="-cpu host"
-timeout 180 $QEMU_X86 $CPU_ARG -smp 2 -kernel "$D/k.img" -m 1024 \
+timeout 300 $QEMU_X86 $CPU_ARG -smp 2 -kernel "$D/k.img" -m 1024 \
     -append "osum vfs script=sh /t/test.sh;exit" \
     -serial "file:$D/ser.txt" -display none -no-reboot \
     -drive "file=$D/disk.img,format=raw,if=ide,index=0" \
     -device isa-debug-exit,iobase=0xf4,iosize=0x04 >/dev/null 2>&1
 tr -cd '\11\12\15\40-\176' < "$D/ser.txt" > "$D/klar.txt"
 
-sed -n '/==AOT-COLD==/,/==ALL-DONE==/p' "$D/klar.txt" | sed 's/^/    /' || true
+sed -n '/==PRE-COLD==/,/==ALL-DONE==/p' "$D/klar.txt" | sed 's/^/    /' || true
 
 sec_has() {
     local start=$1 end=$2 pat=$3 label=$4
@@ -146,12 +157,21 @@ sec_sha() {
 }
 
 has "$D/klar.txt" "==ALL-DONE==" "guest completed all sections"
+sec_has "==PRE-COLD==" "==PRE-START==" "wasmhost: aot cache miss" "install-time precompile compiles the module"
+sec_has "==PRE-COLD==" "==PRE-START==" "wasmhost: precompiled" "precompile mode exits after filling the cache"
+sec_has "==PRE-START==" "==PRE-AGAIN==" "wasmhost: aot cache hit" "app start after precompile loads cached code (no compile)"
+sec_has "==PRE-AGAIN==" "==PRE-EVICT==" "wasmhost: aot cache hit" "second precompile is idempotent (cache hit)"
+sec_has "==PRE-EVICT==" "==PRE-NOCACHE==" "wasmhost: evicted old cache entry" "update evicts the replaced module entry"
+sec_has "==PRE-EVICT==" "==PRE-NOCACHE==" "wasmhost: aot cache miss" "evicted entry is recompiled"
+sec_has "==PRE-NOCACHE==" "==AOT-COLD==" "needs the cache" "precompile without cache is refused"
+S0=$(sec_sha "==PRE-START==" "==PRE-AGAIN==")
 sec_has "==AOT-COLD==" "==AOT-WARM==" "wasmhost: aot cache miss" "aot cold run is cache miss"
 sec_has "==AOT-COLD==" "==AOT-WARM==" "wasmhost: ppm written frames=1" "gallery9 renders frame via software canvas"
 sec_has "==AOT-WARM==" "==AOT-TAMPER==" "wasmhost: aot cache hit" "aot warm run is cache hit"
 S1=$(sec_sha "==AOT-COLD==" "==AOT-WARM==")
 S2=$(sec_sha "==AOT-WARM==" "==AOT-TAMPER==")
 S3=$(sec_sha "==AOT-TAMPER==" "==GL-ON==")
+if [ -n "$S0" ] && [ "$S0" = "$S1" ]; then ok "precompiled code renders the same PPM ($S0)"; else bad "precompiled PPM mismatch ($S0 vs $S1)"; fi
 if [ -n "$S1" ] && [ "$S1" = "$S2" ]; then ok "warm AOT cache produces identical PPM ($S1)"; else bad "warm PPM mismatch ($S1 vs $S2)"; fi
 sec_has "==AOT-TAMPER==" "==GL-ON==" "wasmhost: aot cache miss" "tampered AOT cache rejected and recompiled"
 if [ -n "$S1" ] && [ "$S1" = "$S3" ]; then ok "recompiled PPM matches original"; else bad "recompiled PPM mismatch ($S1 vs $S3)"; fi

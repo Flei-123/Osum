@@ -30,6 +30,8 @@ mkdir -p "$BUILD"
 
 # Link only the WASM runtime from Certus (no browser/DOM/CSS/JS).
 ln -sfn "$CERTUS_REPO/lib/wasm" "$BUILD/wasm"
+# lib/wasm imports thr.sys (futex) since the Threads commit.
+ln -sfn "$CERTUS_REPO/lib/thr" "$BUILD/thr"
 
 if [ -z "${WASMHOST_SUPPORT:-}" ]; then
     bash "$CERTUS_REPO/tools/osum/support.sh" "$SUPPORT" >&2
@@ -115,6 +117,9 @@ fi
 
 # Copy wasmhost modules into the staged root.
 cp "$ROOT/kernel/user/wasmhost"/wh_*.fi "$BUILD/"
+# The cache key must change with the compiler: hash every runtime source, not just the host's own files.
+COMPILER_ID=$(cat "$CERTUS_REPO"/lib/wasm/*.fi | sha256sum | cut -c1-16)
+sed -i "s/^const COMPILER_ID: u64 = .*/const COMPILER_ID: u64 = 0x$COMPILER_ID/" "$BUILD/wh_buildid.fi"
 cp "$BUILD/wh_main.fi" "$BUILD/certus_main.fi"
 
 find "$BUILD" -type l -name '*.fi' | while read -r link; do

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Hash-checked on-disk x86-64 AOT cache (OWAC0001) for Certus's waot compiler.
 //
+// KEY: file name = sha256(module); header fingerprint = CPU feature hash (wh_cpu) + compiler id (wh_buildid)
+// + helper-thunk addresses + ABI version. Any mismatch (other CPU, new compiler, rebuilt host) means
+// "miss": the module is recompiled and the entry overwritten. The payload hash is re-verified on every load.
+//
 // WHY HOST FINGERPRINTING IS MANDATORY: waot_mem.helfer_rufen embeds the 64-bit
 // code addresses of waot's helper thunks directly into the emitted x86-64 code.
 // OrientOS links wasmhost as a static non-PIE ELF, so addresses are stable across
@@ -18,19 +22,22 @@ import wasm.waot
 import wasm.waot_defs
 import wasm.waot_func
 import wasm.waot_util
+import wh_buildid
+import wh_cpu
 import wh_sha256
 import wh_storage
 
-export { compile_cached, CACHE_MISS, CACHE_HIT, CACHE_DISABLED }
+export { compile_cached, evict, CACHE_MISS, CACHE_HIT, CACHE_DISABLED }
 
 const CACHE_DISABLED: u64 = 0
 const CACHE_MISS: u64 = 1
 const CACHE_HIT: u64 = 2
 
 const CACHE_MAGIC: u64 = 0x313030304341574F // "OWAC0001" LE
-const CACHE_VER: u64 = 1
+const CACHE_VER: u64 = 2
 const HDR_LEN: u64 = 112
 const SYS_RENAME: i64 = 82
+const SYS_UNLINK: i64 = 87
 
 fn mix64(h: u64, v: u64) -> u64 {
     var x: u64 = h ^ v
@@ -39,12 +46,13 @@ fn mix64(h: u64, v: u64) -> u64 {
     return x
 }
 
-fn host_fingerprint(aot_st: u64) -> u64 {
+fn host_fingerprint() -> u64 {
     var h: u64 = 0x9E3779B97F4A7C15
     h = mix64(h, CACHE_VER)
     h = mix64(h, waot_defs.AM_GR)
     h = mix64(h, waot_defs.S_GR)
-    h = mix64(h, waot_util.cpuid_ecx(aot_st))
+    h = mix64(h, wh_cpu.fingerprint())
+    h = mix64(h, wh_buildid.COMPILER_ID)
     h = mix64(h, waot_util.code_von1(waot.h_memory_grow))
     h = mix64(h, waot_util.code_von1(waot.h_memory_init))
     h = mix64(h, waot_util.code_von1(waot.h_memory_copy))
@@ -240,7 +248,7 @@ fn compile_cached(lz: *mut wrt.Runtime, wasm_p: u64, wasm_n: u64, cache_dir: u64
 
     var whash: [u8; 32] = [0 as u8; 32]
     wh_sha256.sha256(wasm_p, wasm_n, (&whash[0]) as u64)
-    let fp: u64 = host_fingerprint((*lz).aot)
+    let fp: u64 = host_fingerprint()
 
     var cpath: rt.Buf = rt.buf_new()
     build_cache_path(cache_dir, cache_dlen, (&whash[0]) as u64, &cpath)
@@ -266,4 +274,17 @@ fn compile_cached(lz: *mut wrt.Runtime, wasm_p: u64, wasm_n: u64, cache_dir: u64
     }
     rt.buf_free(&cpath)
     return k
+}
+
+// Drops the entry of a module that is being replaced; a missing entry is not an error.
+fn evict(cache_dir: u64, cache_dlen: usize, wasm_p: u64, wasm_n: u64) {
+    if cache_dlen == 0 {
+        return
+    }
+    var whash: [u8; 32] = [0 as u8; 32]
+    wh_sha256.sha256(wasm_p, wasm_n, (&whash[0]) as u64)
+    var cpath: rt.Buf = rt.buf_new()
+    build_cache_path(cache_dir, cache_dlen, (&whash[0]) as u64, &cpath)
+    let _r: i64 = syscall(SYS_UNLINK, rt.buf_ptr(&cpath) as i64, 0, 0, 0, 0, 0)
+    rt.buf_free(&cpath)
 }
