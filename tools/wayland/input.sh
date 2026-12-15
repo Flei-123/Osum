@@ -336,6 +336,14 @@ sa=$(since A ${M[A]})
 has "$sa" "ptr axis axis=0 value=10" "wheel notch toward the user: wl_pointer.axis vertical +10"
 has "$sa" "ptr axis axis=0 value=-10" "wheel notch away: wl_pointer.axis vertical -10"
 hasnot "$(since B ${M[B]})" "ptr axis" "COUNTER-PROOF: B (pointer is not on it) got no axis"
+# Event times must be CLOCK_MONOTONIC ms like the client's clock: Firefox maps a stamp that is ahead of its clock to ~49 days ago
+# and drops the touchpad pan gestures (r1716). Tick-based stamps (old wayd) run against that clock with a boot-dependent offset.
+aheads=$(L A | grep -aoE 'ptr (button|axis) .* ahead=-?[0-9]+' | grep -aoE 'ahead=-?[0-9]+' | cut -d= -f2)
+worst=$(sort -n <<< "$aheads" | tail -1)
+oldest=$(sort -n <<< "$aheads" | head -1)
+[ -n "$worst" ] && [ "$worst" -le 0 ] && [ "$oldest" -ge -1000 ] \
+    && ok "pointer event times are CLOCK_MONOTONIC: never ahead of the client clock (max ahead ${worst} ms, oldest ${oldest} ms)" \
+    || bad "pointer event times vs client CLOCK_MONOTONIC: max ahead '${worst}' ms (must be <= 0), oldest '${oldest}' ms (>= -1000)"
 # the pointer leaves: click on the empty desktop
 mark
 klick 900 600
