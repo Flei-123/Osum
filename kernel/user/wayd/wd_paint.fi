@@ -5,13 +5,14 @@ import ulib
 import libc.kcall
 import wlproto
 import wl_backdrop
+import wl_blit
 import wayd.wd_wmcall
 import wayd.wd_state
 import wayd.wd_objtab
 import wayd.wd_xdgnav
 import wayd.wd_subtree
 
-export { rd32_at, paint_begin, blit_sub, paint_main }
+export { rd32_at, paint_begin, blit_sub, paint_main, blit_around }
 
 static mut paint_blend: bool = false
 
@@ -164,4 +165,66 @@ fn paint_main(win: u64, origin: u64, stride: u64, gw: u64, gh: u64) {
         }
         y = y + 1
     }
+}
+
+fn max_u(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+fn min_u(a: u64, b: u64) -> u64 {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+fn blit_band(win: u64, x0: u64, y0: u64, x1: u64, y1: u64, origin: u64, stride: u64) {
+    if x1 > x0 && y1 > y0 {
+        let _b: u64 = wl_blit.blit(win, x0, y0, x1 - x0, y1 - y0, origin, stride)
+    }
+}
+
+// Copy `region` of a parent surface (origin = its pixel at window 0,0) but leave out `cover`, the rectangle an
+// opaque child repaints right afterwards, apart from its corner boxes (`insets`: left, top, right, bottom packed
+// like wd_subpaint.cover_insets; rounded corners are transparent and need the parent's pixels). Every WM_BLIT
+// composes at once, so writing the parent's pixels under the child first showed them for a moment: Firefox's
+// toplevel is black under its content subsurface, and each toplevel commit (focus change when the start menu
+// opens) flashed the whole window black.
+fn blit_around(win: u64, region: u64, cover: u64, insets: u64, origin: u64, stride: u64) {
+    let x0: u64 = region >> 48
+    let y0: u64 = (region >> 32) & 0xFFFF
+    let x1: u64 = (region >> 16) & 0xFFFF
+    let y1: u64 = region & 0xFFFF
+    let cx0: u64 = max_u(x0, cover >> 48)
+    let cy0: u64 = max_u(y0, (cover >> 32) & 0xFFFF)
+    let cx1: u64 = min_u(x1, (cover >> 16) & 0xFFFF)
+    let cy1: u64 = min_u(y1, cover & 0xFFFF)
+    if cover == 0 || cx1 <= cx0 || cy1 <= cy0 {
+        blit_band(win, x0, y0, x1, y1, origin, stride)
+        return
+    }
+    blit_band(win, x0, y0, x1, cy0, origin, stride)
+    blit_band(win, x0, cy0, cx0, cy1, origin, stride)
+    blit_band(win, cx1, cy0, x1, cy1, origin, stride)
+    blit_band(win, x0, cy1, x1, y1, origin, stride)
+    blit_corners(win, cover, insets, x0, y0, x1, y1, origin, stride)
+}
+
+// The four corner boxes of the cover, clipped to the region.
+fn blit_corners(win: u64, cover: u64, insets: u64, x0: u64, y0: u64, x1: u64, y1: u64, origin: u64, stride: u64) {
+    let lx: u64 = (cover >> 48) + (insets >> 48)
+    let ty: u64 = ((cover >> 32) & 0xFFFF) + ((insets >> 32) & 0xFFFF)
+    let rx: u64 = ((cover >> 16) & 0xFFFF) - ((insets >> 16) & 0xFFFF)
+    let by: u64 = (cover & 0xFFFF) - (insets & 0xFFFF)
+    let cx0: u64 = max_u(x0, cover >> 48)
+    let cy0: u64 = max_u(y0, (cover >> 32) & 0xFFFF)
+    let cx1: u64 = min_u(x1, (cover >> 16) & 0xFFFF)
+    let cy1: u64 = min_u(y1, cover & 0xFFFF)
+    blit_band(win, cx0, cy0, min_u(lx, cx1), min_u(ty, cy1), origin, stride)
+    blit_band(win, max_u(rx, cx0), cy0, cx1, min_u(ty, cy1), origin, stride)
+    blit_band(win, cx0, max_u(by, cy0), min_u(lx, cx1), cy1, origin, stride)
+    blit_band(win, max_u(rx, cx0), max_u(by, cy0), cx1, cy1, origin, stride)
 }
