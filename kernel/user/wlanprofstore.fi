@@ -6,21 +6,23 @@ import libc.io
 import dbgio
 import wlanconf
 import wlanprof.profiles
+import wlanprof.eaprec
+import wlaneapjoin
 
 export {
-    load, count, ssid_at, auto_at, known, auto_of, connect_new, activate, forget, set_auto, disconnect, held,
+    load, count, ssid_at, auto_at, known, auto_of, connect_new, connect_new_eap, is_eap, activate, forget, set_auto, disconnect, held,
     is_active, active_ssid
 }
 
 const PATH_MODE: u64 = 384
 const SYS_CHMOD: u64 = 90
-const READ_MAX: u64 = 2047
+const READ_MAX: u64 = 4095
 const SSID_BUF: u64 = 40
 const PSK_BUF: u64 = 72
 const ACTIVE_SSID_CAP: u64 = 33
 
 static mut P_PROFILES: [u8; 19] = "/etc/wlan.profiles\0"
-static mut text: [u8; 2048] = [0 as u8; 2048]
+static mut text: [u8; 4096] = [0 as u8; 4096]
 static mut active: [u8; 40] = [0 as u8; 40]
 static mut active_psk: [u8; 72] = [0 as u8; 72]
 
@@ -133,10 +135,36 @@ fn connect_new(ssid: u64, psk: u64, auto: bool) -> bool {
     return true
 }
 
+fn is_eap(ssid: u64) -> bool {
+    return eaprec.is_eap(profiles.find(ssid))
+}
+
+// Stores an enterprise login like connect_new stores a passphrase and starts the join. The password
+// lives only in /etc/wlan.profiles (mode 0600), exactly like a WPA2 passphrase.
+fn connect_new_eap(ssid: u64, method: u64, ca: u64, user: u64, anon: u64, password: u64, auto: bool) -> bool {
+    if !profiles.put_eap(ssid, method, ca, user, anon, password, auto) {
+        return false
+    }
+    profiles.set_held(false)
+    let saved: bool = save()
+    let started: bool = wlaneapjoin.join(ssid, method, ca, user, anon, password)
+    return saved && started
+}
+
+fn activate_eap(i: u64) -> bool {
+    profiles.set_held(false)
+    let _s: bool = save()
+    return wlaneapjoin.join(profiles.ssid_at(i), eaprec.method_at(i), eaprec.ca_at(i), eaprec.identity_at(i),
+        eaprec.anon_at(i), eaprec.password_at(i))
+}
+
 fn activate(ssid: u64) -> bool {
     let i: u64 = profiles.find(ssid)
     if i == profiles.NONE {
         return false
+    }
+    if eaprec.is_eap(i) {
+        return activate_eap(i)
     }
     if !wlanconf.save(ssid, profiles.psk_at(i)) {
         return false
@@ -162,9 +190,13 @@ fn forget(ssid: u64) -> bool {
         return false
     }
     let was_active: bool = is_active(ssid)
+    let was_eap: bool = eaprec.is_eap(i)
     profiles.remove(i)
     let ok: bool = save()
     if was_active {
+        if was_eap {
+            wlaneapjoin.forget_credentials()
+        }
         let _c: bool = wlanconf.clear()
         rejoin()
     }

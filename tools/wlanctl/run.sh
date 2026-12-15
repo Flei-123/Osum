@@ -32,6 +32,7 @@ wlanctl connect OrientFake
 echo ==BADEAP==
 wlanctl connect OrientFake --eap md5 --user alice --password secret
 wlanctl connect OrientFake --eap peap --user alice
+wlanctl connect OrientFake --eap peap --user alice --password secret --trust bogus
 cat /etc/wlan.eap
 echo ==CONNECT==
 wlanctl connect OrientFake orient-fake-pw1
@@ -75,8 +76,8 @@ sec BADCOUNT
 has "$T/sec.txt" 'usage: wlanctl connect' "wrong argument count refused"
 sec BADEAP
 n=$(grep -c 'usage: wlanctl connect SSID --eap' "$T/sec.txt")
-[ "$n" = 2 ] && ok "enterprise connect refuses an unknown method and a missing password" \
-    || bad "enterprise connect refusals: $n of 2 usage lines"
+[ "$n" = 3 ] && ok "enterprise connect refuses an unknown method, a missing password and an unknown trust policy" \
+    || bad "enterprise connect refusals: $n of 3 usage lines"
 hasnot "$T/sec.txt" 'identity alice' "a refused enterprise connect writes no credentials"
 sec CONNECT
 has "$T/sec.txt" 'connected' "connect reports connected"

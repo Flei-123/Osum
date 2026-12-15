@@ -2,27 +2,40 @@
 profile app
 
 import fuiscene
+import libc.text
 import msg
-import ulib
 import welcome_net
+import wlanprof.eaprec
+import wlanprofstore
 
-export { user_buf, anon_buf, handles, arm, disarm, armed, build_fields, is_key, event, user_ok, submit, K_METHOD0, K_USER, K_ANON }
+export { user_buf, anon_buf, handles, arm, disarm, armed, extra_hp, build_fields, is_key, event, user_ok, submit, K_METHOD0, K_USER, K_ANON, K_CA0 }
 
-// 802.1X fields of the expanding Wi-Fi tile (method, user name, anonymous identity). The password entry
-// and the connect button are the tile's own; both hosts (flyout, Settings) call `is_key`/`event` for
-// clicks and `submit` instead of the PSK path. The login goes to `wlanctl connect --eap`, which writes
-// /etc/wlan.eap for /bin/eapd; with no CA given eapd pins the server certificate at the first success.
+// 802.1X fields of the expanding Wi-Fi tile (method, user name, anonymous identity, server certificate
+// policy). The password entry, "connect automatically" and the connect button are the tile's own; both
+// hosts (flyout, Settings) call `is_key`/`event` for clicks and `submit` instead of the PSK path.
+// `submit` saves the login as a profile (wlanprofstore, like a WPA2 passphrase) and starts
+// `wlanctl connect --eap`, which writes /etc/wlan.eap for /bin/eapd. Server certificate, like Windows:
+// remember the first server (default), validate against the system store, or do not check.
 const K_METHOD0: u64 = 9301
 const K_USER: u64 = 9303
 const K_ANON: u64 = 9304
+const K_CA0: u64 = 9305
 const METHOD_COUNT: u64 = 2
+const CA_COUNT: u64 = 3
 const METHOD_NAME_STRIDE: u64 = 8
+const CA_NAME_STRIDE: u64 = 16
 const ENTRY_H0: u64 = 32
 const LABEL_H0: u64 = 20
+const SEG_H0: u64 = 30
 const GAP0: u64 = 8
-const ARGC_MAX: u64 = 11
 
 static mut method: u64 = 0
+static mut ca_policy: u64 = 0
+static mut ca_names: [u8; 48] = [0 as u8; 48]
+static mut k_ca_label: [u8; 14] = "qs.net.eap.ca\0"
+static mut k_ca_pin: [u8; 18] = "qs.net.eap.ca.pin\0"
+static mut k_ca_system: [u8; 21] = "qs.net.eap.ca.system\0"
+static mut k_ca_none: [u8; 19] = "qs.net.eap.ca.none\0"
 static mut armed_now: bool = false
 static mut names: [u8; 16] = "PEAP\0\0\0\0TTLS\0\0\0\0"
 static mut user_buf_mem: [u8; 72] = [0 as u8; 72]
@@ -30,14 +43,6 @@ static mut anon_buf_mem: [u8; 72] = [0 as u8; 72]
 static mut k_user: [u8; 16] = "qs.net.eap.user\0"
 static mut k_anon: [u8; 16] = "qs.net.eap.anon\0"
 static mut k_method: [u8; 18] = "qs.net.eap.method\0"
-static mut p_wlanctl: [u8; 13] = "/bin/wlanctl\0"
-static mut a_connect: [u8; 8] = "connect\0"
-static mut a_eap: [u8; 6] = "--eap\0"
-static mut a_user: [u8; 7] = "--user\0"
-static mut a_password: [u8; 11] = "--password\0"
-static mut a_anon: [u8; 7] = "--anon\0"
-static mut m_peap: [u8; 5] = "peap\0"
-static mut m_ttls: [u8; 5] = "ttls\0"
 
 // Entry text lives in these buffers so a host that rebuilds its page from buffers (Settings) keeps what was typed.
 fn user_buf() -> u64 {
@@ -56,10 +61,19 @@ fn handles(rank: u64) -> bool {
 // so `build_fields` adds nothing to the plain password body of a PSK network.
 fn arm(rank: u64) {
     armed_now = handles(rank)
+    ca_policy = eaprec.CA_PIN
 }
 
 fn armed() -> bool {
     return armed_now
+}
+
+// Extra vertical height (design points) added by `build_fields` inside a parent column with `gap`.
+fn extra_hp(gap: u64) -> u64 {
+    if !armed_now {
+        return 0
+    }
+    return 2 * (LABEL_H0 + gap) + 2 * (SEG_H0 + gap) + 2 * (ENTRY_H0 + gap)
 }
 
 // Called after submit and on collapse: the login must not stay in the entries.
@@ -72,7 +86,7 @@ fn disarm() {
 }
 
 fn is_key(key: u64) -> bool {
-    return key >= K_METHOD0 && key <= K_ANON
+    return (key >= K_METHOD0 && key <= K_ANON) || (key >= K_CA0 && key < K_CA0 + CA_COUNT)
 }
 
 fn entry_row(blk: usize, w: u64, key: u64, text: u64, hint_key: u64) {
@@ -83,7 +97,19 @@ fn entry_row(blk: usize, w: u64, key: u64, text: u64, hint_key: u64) {
     fuiscene.entry_hint(key, msg.get(hint_key))
 }
 
-// Top of the password body: method choice, user name, anonymous identity (optional).
+// The policy names come from the locale, one fixed-width cell each, for the segmented control.
+fn fill_ca_names() {
+    var i: u64 = 0
+    while i < CA_COUNT * CA_NAME_STRIDE {
+        ca_names[i as usize] = 0 as u8
+        i = i + 1
+    }
+    let _a: u64 = text.copy_text((&ca_names[0 as usize]) as u64, msg.get((&k_ca_pin[0 as usize]) as u64), CA_NAME_STRIDE)
+    let _b: u64 = text.copy_text((&ca_names[CA_NAME_STRIDE as usize]) as u64, msg.get((&k_ca_system[0 as usize]) as u64), CA_NAME_STRIDE)
+    let _c: u64 = text.copy_text((&ca_names[(2 * CA_NAME_STRIDE) as usize]) as u64, msg.get((&k_ca_none[0 as usize]) as u64), CA_NAME_STRIDE)
+}
+
+// Top of the password body: method choice, user name, anonymous identity (optional), server certificate policy.
 fn build_fields(blk: usize, w: u64) {
     if !armed_now {
         return
@@ -94,15 +120,24 @@ fn build_fields(blk: usize, w: u64) {
         METHOD_COUNT, method, 0)
     entry_row(blk, w, K_USER, user_buf(), (&k_user[0 as usize]) as u64)
     entry_row(blk, w, K_ANON, anon_buf(), (&k_anon[0 as usize]) as u64)
+    fill_ca_names()
+    let ca_lbl: usize = fuiscene.label(blk, msg.get((&k_ca_label[0 as usize]) as u64))
+    fuiscene.set_size(ca_lbl, w, LABEL_H0)
+    let _c: usize = fuiscene.segmented(blk, K_CA0, (&ca_names[0 as usize]) as u64, CA_NAME_STRIDE,
+        CA_COUNT, ca_policy, 0)
 }
 
-// True when the click was a method choice; the host then rebuilds its tile.
+// True when the click was a method or certificate-policy choice; the host then rebuilds its tile.
 fn event(key: u64) -> bool {
-    if key < K_METHOD0 || key >= K_METHOD0 + METHOD_COUNT {
-        return false
+    if key >= K_METHOD0 && key < K_METHOD0 + METHOD_COUNT {
+        method = key - K_METHOD0
+        return true
     }
-    method = key - K_METHOD0
-    return true
+    if key >= K_CA0 && key < K_CA0 + CA_COUNT {
+        ca_policy = key - K_CA0
+        return true
+    }
+    return false
 }
 
 fn user_ok() -> bool {
@@ -110,35 +145,12 @@ fn user_ok() -> bool {
     return u != 0 && *(u as *mut u8) != 0 as u8
 }
 
-fn method_word() -> u64 {
-    if method == 1 {
-        return (&m_ttls[0 as usize]) as u64
+// Saves the login as a profile (so "connect automatically" and later reconnects work) and starts the join.
+// The join takes seconds and is not waited for; the hosts watch the link state like for a passphrase.
+fn submit(ssid: u64, password: u64, auto: bool) -> bool {
+    var anon: u64 = fuiscene.entry_text(K_ANON)
+    if anon == 0 {
+        anon = anon_buf()
     }
-    return (&m_peap[0 as usize]) as u64
-}
-
-// Starts `wlanctl connect SSID --eap M --user U --password P [--anon A]`. The join takes seconds, so
-// the child is not waited for (ignore_children reaps it); the hosts watch the link state like for a PSK.
-fn submit(ssid: u64, password: u64) -> bool {
-    var argv: [u64; 11] = [0 as u64; 11]
-    var n: u64 = 0
-    argv[0] = (&p_wlanctl[0 as usize]) as u64
-    argv[1] = (&a_connect[0 as usize]) as u64
-    argv[2] = ssid
-    argv[3] = (&a_eap[0 as usize]) as u64
-    argv[4] = method_word()
-    argv[5] = (&a_user[0 as usize]) as u64
-    argv[6] = fuiscene.entry_text(K_USER)
-    argv[7] = (&a_password[0 as usize]) as u64
-    argv[8] = password
-    n = 9
-    let anon: u64 = fuiscene.entry_text(K_ANON)
-    if anon != 0 && *(anon as *mut u8) != 0 as u8 && n + 2 <= ARGC_MAX {
-        argv[(n) as usize] = (&a_anon[0 as usize]) as u64
-        argv[(n + 1) as usize] = anon
-        n = n + 2
-    }
-    ulib.ignore_children()
-    let pid: u64 = ulib.spawn_app(argv[0], (&argv[0 as usize]) as u64, n)
-    return !ulib.bad(pid)
+    return wlanprofstore.connect_new_eap(ssid, method, ca_policy, fuiscene.entry_text(K_USER), anon, password, auto)
 }

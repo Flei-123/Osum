@@ -34,6 +34,10 @@ check "non-hex pin refused" "$("$D/conf" load "$D/nonhex.eap")" "refused"
 printf 'method peap\npassword x\n' > "$D/noid.eap"
 check "file without identity refused" "$("$D/conf" load "$D/noid.eap")" "refused"
 check "missing file refused" "$("$D/conf" load "$D/none.eap")" "refused"
+printf 'method peap\nidentity bob\npassword x\ntrust none\n' > "$D/none.trust"
+check "trust none line accepted" "$("$D/conf" load "$D/none.trust")" "ok peap bob trust=none pin=-"
+printf 'method peap\nidentity bob\npassword x\ntrust anything\n' > "$D/bad.trust"
+check "unknown trust policy refused" "$("$D/conf" load "$D/bad.trust")" "refused"
 
 # Controls: a broken library copy must turn this gate red (run with CONF_CONTROL=1 set by itself).
 if [ -z "${CONF_CONTROL:-}" ]; then

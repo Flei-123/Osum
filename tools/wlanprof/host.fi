@@ -2,6 +2,7 @@
 import std.rt
 import std.io
 import wlanprof.profiles
+import wlanprof.eaprec
 
 struct T {
     fails: i32,
@@ -10,7 +11,7 @@ struct T {
 
 static mut cbuf: [u8; 4096] = [0 as u8; 4096]
 static mut cslot: usize = 0
-static mut outbuf: [u8; 2048] = [0 as u8; 2048]
+static mut outbuf: [u8; 4096] = [0 as u8; 4096]
 
 fn c(s: str) -> u64 {
     let base: usize = (cslot % 16) * 256
@@ -32,6 +33,15 @@ fn check(t: *mut T, ok: bool, what: str) {
         io.fmt_print(f"FAIL {what}\n")
         (*t).fails = (*t).fails + 1
     }
+}
+
+fn text_eq(p: u64, s: str) -> bool {
+    var i: usize = 0
+    while i < s.length() {
+        if *((p + i as u64) as *mut u8) != *((s.p as u64 + i as u64) as *mut u8) { return false }
+        i = i + 1
+    }
+    return *((p + i as u64) as *mut u8) == 0 as u8
 }
 
 fn load(text: str) -> u64 {
@@ -63,6 +73,26 @@ fn main() -> i32 {
     check(&t, profiles.count() == 1 && profiles.find(c("Holo")) == profiles.NONE && profiles.find(c("A1 Net")) == 0, "remove shifts")
     profiles.remove(7)
     check(&t, profiles.count() == 1, "remove out of range is ignored")
+    check(&t, profiles.put_eap(c("School"), eaprec.METHOD_TTLS, eaprec.CA_NONE, c("alice@htl.test"), c("anon@htl.test"), c("pa ss 1"), true)
+        && profiles.count() == 2 && eaprec.is_eap(1) && !eaprec.is_eap(0), "put_eap adds an enterprise row next to a passphrase row")
+    let en: u64 = profiles.render((&outbuf[0 as usize]) as u64, profiles.RENDER_CAP)
+    check(&t, en > 0 && profiles.parse((&outbuf[0 as usize]) as u64, en) == 2 && profiles.find(c("School")) == 1 && profiles.auto_at(1),
+        "enterprise row survives render then parse")
+    check(&t, eaprec.method_at(1) == eaprec.METHOD_TTLS && eaprec.ca_at(1) == eaprec.CA_NONE && !eaprec.is_eap(0), "method and certificate policy round trip")
+    check(&t, text_eq(eaprec.identity_at(1), "alice@htl.test") && text_eq(eaprec.anon_at(1), "anon@htl.test") && text_eq(eaprec.password_at(1), "pa ss 1"),
+        "user name, anonymous identity and password round trip")
+    check(&t, load("E\t1\tSchool\t0\t0\tbob\t\thunter22\n") == 1 && eaprec.is_eap(0) && eaprec.anon_at(0) != 0 && text_eq(eaprec.anon_at(0), ""),
+        "empty anonymous identity parses")
+    check(&t, load("E\t1\tSchool\t0\t0\t\t\thunter22\n") == 0 && load("E\t1\tSchool\t0\t0\tbob\t\t\n") == 0, "missing user name or password rejected")
+    check(&t, load("E\t1\tSchool\t9\t0\tbob\t\tpw\n") == 0 && load("E\t1\tSchool\t0\t7\tbob\t\tpw\n") == 0, "unknown method or policy rejected")
+    check(&t, load("E\t1\tSchool\t0\n") == 0 && load("E\t1\tSchool\n") == 0, "truncated enterprise lines skipped")
+    check(&t, load("E\t1\tSchool\t0\t0\tbob\t\tpw1\nP\t1\tSchool\tsecret-pass-1\n") == 1 && !eaprec.is_eap(0), "a passphrase profile replaces an enterprise one of the same name")
+    check(&t, load("P\t1\tHome\tsecret-pass-1\nE\t0\tSchool\t1\t1\tbob\t\tpw1\n") == 2 && profiles.put(c("Home"), c("12345678"), true), "mixed file loads")
+    profiles.remove(0)
+    check(&t, profiles.count() == 1 && eaprec.is_eap(0) && text_eq(eaprec.identity_at(0), "bob") && !eaprec.is_eap(1), "remove shifts the enterprise fields with the row")
+    check(&t, !profiles.put_eap(c("X"), 0, 0, c(""), c(""), c("pw"), true) && !profiles.put_eap(c("X"), 0, 0, c("u"), c(""), c(""), true), "put_eap rejects an empty user name or password")
+    check(&t, load("P\t1\tHolo\tsecret-pass-1\n") == 1 && profiles.put(c("A1 Net"), c("12345678"), true) && profiles.count() == 2, "back to a passphrase-only table")
+    profiles.remove(0)
     var i: u64 = 0
     var added: u64 = 0
     while i < 20 {

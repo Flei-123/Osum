@@ -3,6 +3,7 @@
 // /etc/wlan.eap (root only, written by the connect dialog), one "key value" per line:
 //   method peap|ttls   identity <user>   password <secret>   anonymous <outer identity>
 //   ca <pem path>      domain <server name>      pin <sha-256 of the server certificate, 64 hex>
+//   trust none         (Windows "do not validate": no CA check, no pin; the login still runs)
 // A `ca` line switches server validation on. Without `ca` the first successful connect pins the
 // server certificate (`creds_add_pin`, trust on first use); later a different certificate is refused.
 import std.rt
@@ -19,6 +20,7 @@ const CHAR_T: u8 = 116
 const CHAR_P: u8 = 112
 const METHOD_NAME_LEN: usize = 4
 const PIN_KEY_LEN: usize = 4 // "pin "
+const TRUST_NONE_LEN: usize = 4
 
 struct Creds {
     method: u64,
@@ -28,6 +30,7 @@ struct Creds {
     ca: [u8; 256], ca_len: usize,
     domain: [u8; 256], domain_len: usize,
     pin: [u8; 32], have_pin: bool,
+    trust_none: bool,
 }
 
 fn creds_new() -> Creds {
@@ -35,7 +38,7 @@ fn creds_new() -> Creds {
         method: packet.TYPE_PEAP,
         identity: [0; 256], identity_len: 0, password: [0; 256], password_len: 0,
         anonymous: [0; 256], anonymous_len: 0, ca: [0; 256], ca_len: 0, domain: [0; 256], domain_len: 0,
-        pin: [0; 32], have_pin: false,
+        pin: [0; 32], have_pin: false, trust_none: false,
     }
 }
 
@@ -81,6 +84,19 @@ fn method_value(c: *mut Creds, v: u64, n: usize) -> bool {
     return false
 }
 
+// Only `none` exists; an unknown policy must not silently fall back to a weaker one.
+fn trust_value(c: *mut Creds, v: u64, n: usize) -> bool {
+    var word: [u8; 5] = "none\0"
+    if n != TRUST_NONE_LEN { return false }
+    var i: usize = 0
+    while i < n {
+        if rt.ld8(v, i) != word[i] { return false }
+        i = i + 1
+    }
+    (*c).trust_none = true
+    return true
+}
+
 fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     var k_method: [u8; 7] = "method\0"
     var k_identity: [u8; 9] = "identity\0"
@@ -89,6 +105,7 @@ fn line(c: *mut Creds, p: u64, n: usize) -> bool {
     var k_ca: [u8; 3] = "ca\0"
     var k_domain: [u8; 7] = "domain\0"
     var k_pin: [u8; 4] = "pin\0"
+    var k_trust: [u8; 6] = "trust\0"
     var k: usize = key_at(p, n, (&k_method[0]) as u64)
     if k > 0 { return method_value(c, p + k as u64, n - k) }
     k = key_at(p, n, (&k_identity[0]) as u64)
@@ -106,6 +123,8 @@ fn line(c: *mut Creds, p: u64, n: usize) -> bool {
         (*c).have_pin = certpin.pin_parse(p + k as u64, n - k, (&(*c).pin[0]) as u64)
         return (*c).have_pin
     }
+    k = key_at(p, n, (&k_trust[0]) as u64)
+    if k > 0 { return trust_value(c, p + k as u64, n - k) }
     return true // unknown keys are skipped so newer dialogs can add fields
 }
 
