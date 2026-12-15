@@ -4,12 +4,19 @@
 import std.rt
 import wasm.wrt
 import wh_aotcache
+import wh_bundle
 import wh_cli
 import wh_dispatch
 import wh_imports
 import wh_manifest
 import wh_storage
 import wh_win
+
+// The bundle id lets the taskbar match the window to its pinned app; plain runs keep "wasmhost".
+fn window_app_id(bundle: *mut wh_bundle.BundlePaths) -> u64 {
+    if rt.buf_len(&(*bundle).app_id) > 1 { return rt.buf_ptr(&(*bundle).app_id) }
+    return "wasmhost\0".p as u64
+}
 
 fn evict_old_module(old_path: *mut rt.Buf, cache_dir: *mut rt.Buf) {
     var old: rt.Buf = rt.buf_new()
@@ -33,6 +40,9 @@ fn main(start: u64) -> i32 {
     var ppm_path: rt.Buf = rt.buf_new()
     var key_arg: rt.Buf = rt.buf_new()
     var evict_path: rt.Buf = rt.buf_new()
+    var bundle_dir: rt.Buf = rt.buf_new()
+    var bundle: wh_bundle.BundlePaths = wh_bundle.paths_new()
+    var cache_explicit: bool = false
     wh_cli.set_cstr_buf(&font_path, "/lib/sans.ttf\0".p as u64)
     wh_cli.set_cstr_buf(&cache_dir, "/var/cache/wasmhost\0".p as u64)
 
@@ -65,6 +75,10 @@ fn main(start: u64) -> i32 {
             if v != 0 { wh_cli.set_cstr_buf(&man_path, v); matched = true }
         }
         if !matched {
+            var v: u64 = wh_cli.cstr_prefix(a, "--bundle=")
+            if v != 0 { wh_cli.set_cstr_buf(&bundle_dir, v); matched = true }
+        }
+        if !matched {
             var v: u64 = wh_cli.cstr_prefix(a, "--evict=")
             if v != 0 { wh_cli.set_cstr_buf(&evict_path, v); matched = true }
         }
@@ -74,7 +88,7 @@ fn main(start: u64) -> i32 {
         }
         if !matched {
             var v: u64 = wh_cli.cstr_prefix(a, "--cache-dir=")
-            if v != 0 { wh_cli.set_cstr_buf(&cache_dir, v); matched = true }
+            if v != 0 { wh_cli.set_cstr_buf(&cache_dir, v); cache_explicit = true; matched = true }
         }
         if !matched {
             var v: u64 = wh_cli.cstr_prefix(a, "--data-dir=")
@@ -129,6 +143,14 @@ fn main(start: u64) -> i32 {
         ai = ai + 1
     }
 
+    if rt.buf_len(&bundle_dir) == 0 { wh_bundle.dir_from_start(rt.arg_ptr(start, 0), &bundle_dir) }
+    if rt.buf_len(&bundle_dir) > 1 {
+        if !wh_bundle.fill_paths(rt.buf_ptr(&bundle_dir), &bundle) { return 2 }
+        wh_cli.set_cstr_buf(&wasm_path, rt.buf_ptr(&bundle.wasm))
+        wh_cli.set_cstr_buf(&man_path, rt.buf_ptr(&bundle.manifest))
+        wh_cli.set_cstr_buf(&data_dir, rt.buf_ptr(&bundle.data))
+        if !cache_explicit { wh_cli.set_cstr_buf(&cache_dir, rt.buf_ptr(&bundle.cache)) }
+    }
     if rt.buf_len(&evict_path) > 1 {
         evict_old_module(&evict_path, &cache_dir)
         if rt.buf_len(&wasm_path) == 0 { return 0 }
@@ -226,7 +248,7 @@ fn main(start: u64) -> i32 {
         if rt.buf_len(&man.name) > 0 { rt.buf_push_bytes(&title, rt.buf_ptr(&man.name), rt.buf_len(&man.name)) }
         else { rt.buf_push_bytes(&title, "WASM App".p as u64, 8) }
         rt.buf_push(&title, 0 as u8)
-        if wh_win.win_open(&win, dev_w, dev_h, rt.buf_ptr(&title), "wasmhost\0".p as u64) {
+        if wh_win.win_open(&win, dev_w, dev_h, rt.buf_ptr(&title), window_app_id(&bundle)) {
             win_ptr = &win
         }
         rt.buf_free(&title)

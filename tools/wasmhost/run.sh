@@ -31,7 +31,7 @@ bash kernel/user/wasmhost/build.sh "$D/wasmhost.elf" > "$D/wh.log" 2>&1 \
     && ok "wasmhost.elf builds" || { bad "wasmhost build"; tail -15 "$D/wh.log"; summary_emit "$pass" "$fail"; exit 1; }
 
 mkdir -p "$D/bin"
-PROGS="sh echo ls cat"
+PROGS="sh echo ls cat apprights"
 bash tools/sync/build.sh "$D/bin" 0 $PROGS > "$D/prog.log" 2>&1 \
     && ok "guest utils build" || { bad "guest utils build"; tail -10 "$D/prog.log"; summary_emit "$pass" "$fail"; exit 1; }
 
@@ -63,6 +63,20 @@ version=1.0.0
 kind=gui
 outputs=web
 perm=window
+web.memory=16
+web.fuel=500000
+EOF
+
+cat > "$D/bundle.info" <<'EOF'
+manifest=2
+id=com.fleitec.wprobe
+name=WProbe
+version=1.0.0
+kind=gui
+outputs=web
+perm=window,storage
+sandbox=files
+net=none
 web.memory=16
 web.fuel=500000
 EOF
@@ -111,11 +125,27 @@ echo ==ESCAPE-OOM-INIT==
 /bin/wasmhost /t/oom_init.wasm --no-cache --headless --manifest=/t/man-ok.info
 echo ==ESCAPE-OOM-GROW==
 /bin/wasmhost /t/oom_grow.wasm --no-cache --headless --manifest=/t/man-ok.info
+echo ==BUNDLE-LOAD==
+apprights load
+echo ==BUNDLE-PRE==
+/bin/wasmhost --bundle=/apps/wprobe.osp --precompile
+ls /apps/wprobe.osp/aot
+echo ==BUNDLE-RUN==
+/apps/wprobe.osp/start --headless
+ls /data/wprobe
+echo ==BUNDLE-CONFINED==
+/apps/wprobe.osp/start --headless --cache-dir=/tmp/aotx
+echo ==BUNDLE-CONTROL==
+/bin/wasmhost --bundle=/apps/wprobe.osp --headless --cache-dir=/tmp/aoty
+ls /tmp/aotx
+ls /tmp/aoty
 echo ==ALL-DONE==
 EOS
 
 bash tools/mkfsfi/mkfs.sh build "$D/disk.img" 32000 \
-    /bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ \
+    /bin/ /lib/ /t/ /tmp/ /proc/ /dev/ /var/ /apps/ /apps/wprobe.osp/ /data/ /system/ /etc/ \
+    /apps/wprobe.osp/INFO="$D/bundle.info" /apps/wprobe.osp/app.wasm="$D/probes/storage_probe.wasm" \
+    /apps/wprobe.osp/start="$D/wasmhost.elf" /bin/apprights="$D/bin/apprights.elf" \
     /bin/sh="$D/bin/sh.elf" /bin/echo="$D/bin/echo.elf" /bin/ls="$D/bin/ls.elf" \
     /bin/cat="$D/bin/cat.elf" \
     /bin/wasmhost="$D/wasmhost.elf" \
@@ -186,7 +216,15 @@ sec_has "==MANIFEST-BAD==" "==ESCAPE-IMPORT==" "wasmhost: manifest rejected" "in
 sec_has "==ESCAPE-IMPORT==" "==ESCAPE-FUEL==" "wasmhost: blocked disallowed import" "disallowed import wasi path_open blocked"
 sec_has "==ESCAPE-FUEL==" "==ESCAPE-OOM-INIT==" "wasmhost: blocked fuel limit" "infinite loop aborted by fuel limit"
 sec_has "==ESCAPE-OOM-INIT==" "==ESCAPE-OOM-GROW==" "wasmhost: blocked memory limit" "32 MiB initial memory blocked under 16 MiB cap"
-sec_has "==ESCAPE-OOM-GROW==" "==ALL-DONE==" "OOM-GROW-DENIED" "memory.grow beyond 16 MiB cap cleanly returns -1"
+sec_has "==ESCAPE-OOM-GROW==" "==BUNDLE-LOAD==" "OOM-GROW-DENIED" "memory.grow beyond 16 MiB cap cleanly returns -1"
+
+sec_has "==BUNDLE-LOAD==" "==BUNDLE-PRE==" "apprights: load" "apprights load reads the wasm bundle INFO (sandbox=files)"
+sec_has "==BUNDLE-PRE==" "==BUNDLE-RUN==" "wasmhost: precompiled" "bundle install step fills <bundle>/aot"
+sec_has "==BUNDLE-RUN==" "==BUNDLE-CONFINED==" "wasmhost: aot cache hit" "bundle start (argv0 = <bundle>/start) loads the cached code"
+sec_has "==BUNDLE-RUN==" "==BUNDLE-CONFINED==" "STO-OK" "bundle app stores into its own /data/<id> as a confined process"
+sec_has "==BUNDLE-CONFINED==" "==BUNDLE-CONTROL==" "STO-OK" "confined bundle app still runs when it cannot write a cache"
+AOT_LINES=$(sed -n '/==BUNDLE-CONTROL==/,/==ALL-DONE==/p' "$D/klar.txt" | grep -ac '\.aot')
+[ "$AOT_LINES" = 1 ] && ok "kernel sandbox: only the unconfined control wrote a cache file outside the bundle" || bad "expected exactly 1 .aot listing (control), got $AOT_LINES"
 
 summary_emit "$pass" "$fail"
 summary_exit_status
