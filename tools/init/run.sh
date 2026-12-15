@@ -119,6 +119,7 @@ blink:*:respawn:/bin/sleep 1
 kaputt:*:respawn:/bin/false
 sauber:*:respawn:/bin/true
 proto:*:once:/bin/echo protokoll-zeile:log=/var/log/proto.log
+words:*:once:/bin/echo word-one word-two word-three word-four word-five word-six:log=/var/log/proto.log
 fenster:grafik:respawn:/bin/sleep 60
 kons:konsole:respawn:/bin/sleep 60
 spaet:*:once:/bin/echo netz-ist-da:netz
@@ -268,6 +269,7 @@ echo "-- 3g. die Protokolldatei"
 has "$F" "protokoll-zeile" "die Zeile des Dienstes 'proto' steht in /var/log/proto.log"
 n=$(grep -ac 'protokoll-zeile' "$F")
 is "und zwar GENAU EINMAL -- sie ging nicht auch auf die Konsole" "$n" "1"
+has "$F" "word-one word-two word-three word-four word-five word-six" "a command with 7 words reaches the program complete (limit was 4)"
 
 echo "-- 3h. svc: the table and the manual action"
 has "$F" "SERVICE          STATE     PID  STARTS  ERRORS  UPTIME    TARGET" \
