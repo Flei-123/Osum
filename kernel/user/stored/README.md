@@ -4,4 +4,6 @@ Helpers of `/bin/stored` (the store service, `kernel/user/stored.fi`).
 
 - `jobqueue`: FIFO of install/update/remove jobs that wait while one worker runs (shown as "Pending" in the window).
 
+- `stwasm`: install-time AOT for WASM bundles (`/bin/wasmhost --bundle=<dir> --precompile`); no-op without `app.wasm` or `/bin/wasmhost`.
+
 Callers: `stored.fi` (`enqueue`, `start_next`, `do_status`). Gate: `store` (part `bus`, section A-QUEUE).

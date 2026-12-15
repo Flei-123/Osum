@@ -13,7 +13,10 @@ fuel/breath interruption, and 4 GiB + 2 GiB guard linear memory).
 - `wh_main.fi` — Entry point, bundle/manifest loader, font loading, interactive window loop, headless test/PPM mode.
 - `wh_cli.fi` — CLI flag parsing, structured logging, clock/sleep helpers, and OrientOS key-name mapping.
 - `wh_manifest.fi` — Strict capability manifest (`manifest=2` INFO) parser, policy enforcement, and path-jail validator.
-- `wh_aotcache.fi` — Hash-checked on-disk x86-64 AOT cache (`OWAC0001`, host helper fingerprint + `.wasm` & payload SHA-256).
+- `wh_aotcache.fi` — Hash-checked on-disk x86-64 AOT cache (`OWAC0001` v2). File = sha256(module); header = CPU feature hash + compiler id + helper addresses; payload SHA-256 re-checked on every load; `evict` drops a replaced module.
+- `wh_cpu.fi` — Hash of the exact CPU (leaf 1 model/features, leaf 7, leaf 0x80000001; no APIC id) via `osum_cpuid` in `kernel/user/sysstub.s`.
+- `wh_buildid.fi` — Compiler id (SHA-256 prefix over `lib/wasm/*.fi`); committed as a stub, `build.sh` writes the real value into the staged copy.
+- `wh_bundle.fi` — Bundle mode paths: `<dir>.osp/{INFO,app.wasm,aot/}`, data in `/data/<id>`, window app id = bundle id.
 - `wh_sha256.fi` — Pure-Firn SHA-256 for AOT cache and integrity verification.
 - `wh_storage.fi` — Isolated per-app key-value storage jailed to `<data_dir>/kv/`.
 - `wh_sig.fi` — Shared WASM signature builder and byte-slice matcher.
@@ -22,7 +25,18 @@ fuel/breath interruption, and 4 GiB + 2 GiB guard linear memory).
 - `wh_win.fi` — Thin OrientOS native window adapter (`host` window/canvas/events/DPI scale/dark theme/clipboard).
 - `build.sh` — Stages `/root/certus-ui/lib/wasm/`, Certus `rt`/`std`, OrientOS `host`, and `wasmhost/*.fi` into `wasmhost.elf`.
 
+## Native-speed model (Boss decision 15.12.2026)
+
+1. **Install time.** `stored` (`kernel/user/stored/stwasm.fi`) runs `wasmhost --bundle=/apps/<n>.osp --precompile` after every
+   install/update: validate, compile for this CPU, write `<bundle>/aot/<sha256>.aot`. App start loads that code (log `aot cache hit`).
+   Other CPU, new compiler or rebuilt host = header mismatch = recompile. `--evict=<old.wasm>` drops a replaced entry.
+2. **Kernel sandbox.** A bundle `start` entry (the `wasmhost` ELF) makes the kernel label the process `app:<n>`; INFO `sandbox=files`,
+   `net=`, `perm=` are enforced by the kernel for that process (`docs/APP-RECHTE-ENERGIE.md`). The cache lives inside the bundle because
+   a confined app may read `/apps/` but write only `/data/<n>`. The in-host manifest gate stays as a second layer.
+3. **Runtime.** Shared with Certus (`/root/certus-ui/lib/wasm`); no second compiler. Not yet at native speed: see `tools/wasmhost/bench/README.md`.
+
 ## Build & Gates
 
     /root/jarvis/bin/heavy bash kernel/user/wasmhost/build.sh [out.elf]
     /root/jarvis/bin/heavy bash tools/wasmhost/run.sh
+    /root/jarvis/bin/heavy bash tools/wasmhost/bench/run.sh [runs]   # native ELF vs wasm, ratio
