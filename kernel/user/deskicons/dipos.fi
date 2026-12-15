@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile app
+
+import ulib
+import msg
+import libc.io
+import libc.text
+import deskicons.distate
+
+export { load, save, apply_saved, remember_items, path_ready, desktop_dir, key_of }
+
+const PMAX: u64 = 192
+const FILE_MAX: u64 = 20000
+const KEY_LEN: u64 = 64
+
+static mut p_name: [u8; 12] = "deskicons\0\0\0"
+static mut p_pc: [u8; 4] = "@pc\0"
+static mut p_trash: [u8; 7] = "@trash\0"
+static mut p_desk: [u8; 8] = "Desktop\0"
+static mut cfg_path: [u8; 160] = [0 as u8; 160]
+static mut desk_path: [u8; 160] = [0 as u8; 160]
+static mut keys: [u8; 12288] = [0 as u8; 12288]
+static mut pcol: [u64; 192] = [0 as u64; 192]
+static mut prow: [u64; 192] = [0 as u64; 192]
+static mut pn: u64 = 0
+static mut file_buf: [u8; 20000] = [0 as u8; 20000]
+static mut ready: u64 = 0
+
+fn key_ptr(i: u64) -> u64 {
+    return (&keys[0 as usize]) as u64 + i * KEY_LEN
+}
+
+fn desktop_dir() -> u64 {
+    return (&desk_path[0 as usize]) as u64
+}
+
+fn path_ready() -> bool {
+    if ready != 0 {
+        return true
+    }
+    if !msg.user_file((&p_name[0 as usize]) as u64, (&cfg_path[0 as usize]) as u64) {
+        return false
+    }
+    let cfg: u64 = (&cfg_path[0 as usize]) as u64
+    var last: u64 = 0
+    var i: u64 = 0
+    while *((cfg + i) as *mut u8) != 0 as u8 {
+        if *((cfg + i) as *mut u8) == 47 as u8 {
+            if i > 0 {
+                last = i
+            }
+        }
+        i = i + 1
+    }
+    var prev: u64 = 0
+    i = 0
+    while i < last {
+        if *((cfg + i) as *mut u8) == 47 as u8 {
+            prev = i
+        }
+        i = i + 1
+    }
+    let d: u64 = (&desk_path[0 as usize]) as u64
+    ulib.strncpy(d, cfg, prev + 2)
+    ulib.strcat(d, (&p_desk[0 as usize]) as u64)
+    ready = 1
+    return true
+}
+
+fn key_of(i: u64, out: u64) {
+    if distate.kind[(i) as usize] == distate.K_PC as u8 {
+        ulib.strcpy(out, (&p_pc[0 as usize]) as u64)
+        return
+    }
+    if distate.kind[(i) as usize] == distate.K_TRASH as u8 {
+        ulib.strcpy(out, (&p_trash[0 as usize]) as u64)
+        return
+    }
+    ulib.strcpy(out, distate.name_ptr(i))
+}
+
+fn find_key(k: u64) -> u64 {
+    var i: u64 = 0
+    while i < pn {
+        if ulib.streq(key_ptr(i), k) {
+            return i
+        }
+        i = i + 1
+    }
+    return distate.NONE
+}
+
+fn upsert(k: u64, col: u64, row: u64) {
+    var at: u64 = find_key(k)
+    if at == distate.NONE {
+        if pn >= PMAX {
+            return
+        }
+        at = pn
+        pn = pn + 1
+        ulib.strncpy(key_ptr(at), k, KEY_LEN)
+    }
+    pcol[(at) as usize] = col
+    prow[(at) as usize] = row
+}
+
+fn remember_items() {
+    var k: [u8; 64] = [0 as u8; 64]
+    var i: u64 = 0
+    while i < distate.count {
+        key_of(i, (&k[0 as usize]) as u64)
+        upsert((&k[0 as usize]) as u64, distate.gcol[(i) as usize], distate.grow[(i) as usize])
+        i = i + 1
+    }
+}
+
+fn apply_saved() {
+    var k: [u8; 64] = [0 as u8; 64]
+    var i: u64 = 0
+    while i < distate.count {
+        key_of(i, (&k[0 as usize]) as u64)
+        let at: u64 = find_key((&k[0 as usize]) as u64)
+        if at != distate.NONE {
+            distate.gcol[(i) as usize] = pcol[(at) as usize]
+            distate.grow[(i) as usize] = prow[(at) as usize]
+        }
+        i = i + 1
+    }
+}
+
+fn make_parents(p: u64) {
+    var i: u64 = 1
+    while *((p + i) as *mut u8) != 0 as u8 {
+        if *((p + i) as *mut u8) == 47 as u8 {
+            *((p + i) as *mut u8) = 0 as u8
+            let _m: u64 = io.make_dir(p)
+            *((p + i) as *mut u8) = 47 as u8
+        }
+        i = i + 1
+    }
+}
+
+fn put_num(at: u64, v: u64) -> u64 {
+    var z: [u8; 24] = [0 as u8; 24]
+    let n: u64 = text.digits(v, (&z[0 as usize]) as u64, true)
+    var i: u64 = 0
+    while i < n {
+        file_buf[(at + i) as usize] = z[(i) as usize]
+        i = i + 1
+    }
+    return at + n
+}
+
+fn save() {
+    if !path_ready() {
+        return
+    }
+    remember_items()
+    var o: u64 = 0
+    file_buf[(o) as usize] = 118 as u8
+    file_buf[(o + 1) as usize] = 32 as u8
+    o = put_num(o + 2, distate.view)
+    file_buf[(o) as usize] = 10 as u8
+    o = o + 1
+    var i: u64 = 0
+    while i < pn && o + 100 < FILE_MAX {
+        o = put_num(o, pcol[(i) as usize])
+        file_buf[(o) as usize] = 32 as u8
+        o = put_num(o + 1, prow[(i) as usize])
+        file_buf[(o) as usize] = 32 as u8
+        o = o + 1
+        var j: u64 = 0
+        while *((key_ptr(i) + j) as *mut u8) != 0 as u8 {
+            file_buf[(o) as usize] = *((key_ptr(i) + j) as *mut u8)
+            o = o + 1
+            j = j + 1
+        }
+        file_buf[(o) as usize] = 10 as u8
+        o = o + 1
+        i = i + 1
+    }
+    let p: u64 = (&cfg_path[0 as usize]) as u64
+    make_parents(p)
+    let fd: u64 = io.open(p, ulib.O_MAKE)
+    if ulib.bad(fd) {
+        return
+    }
+    let _w: u64 = io.write_all(fd, (&file_buf[0 as usize]) as u64, o)
+    io.close(fd)
+}
+
+fn parse_num(at: u64, n: u64, out: u64) -> u64 {
+    var v: u64 = 0
+    var i: u64 = at
+    while i < n && file_buf[(i) as usize] >= 48 as u8 && file_buf[(i) as usize] <= 57 as u8 {
+        v = v * 10 + (file_buf[(i) as usize] - 48 as u8) as u64
+        i = i + 1
+    }
+    *(out as *mut u64) = v
+    return i
+}
+
+fn load() {
+    pn = 0
+    if !path_ready() {
+        return
+    }
+    let fd: u64 = io.open((&cfg_path[0 as usize]) as u64, 0)
+    if ulib.bad(fd) {
+        return
+    }
+    let n: u64 = io.read_full(fd, (&file_buf[0 as usize]) as u64, FILE_MAX - 1)
+    io.close(fd)
+    if ulib.bad(n) {
+        return
+    }
+    var at: u64 = 0
+    while at < n {
+        var a: u64 = 0
+        var b: u64 = 0
+        if file_buf[(at) as usize] == 118 as u8 {
+            at = parse_num(at + 2, n, (&a) as u64)
+            distate.view = a
+            if distate.view > distate.VIEW_LARGE {
+                distate.view = distate.VIEW_MEDIUM
+            }
+        } else {
+            at = parse_num(at, n, (&a) as u64)
+            at = parse_num(at + 1, n, (&b) as u64)
+            var k: [u8; 64] = [0 as u8; 64]
+            var j: u64 = 0
+            at = at + 1
+            while at < n && file_buf[(at) as usize] != 10 as u8 && j < KEY_LEN - 1 {
+                k[(j) as usize] = file_buf[(at) as usize]
+                j = j + 1
+                at = at + 1
+            }
+            k[(j) as usize] = 0 as u8
+            upsert((&k[0 as usize]) as u64, a, b)
+        }
+        while at < n && file_buf[(at) as usize] != 10 as u8 {
+            at = at + 1
+        }
+        at = at + 1
+    }
+}
