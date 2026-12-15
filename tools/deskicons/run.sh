@@ -4,6 +4,7 @@
 #
 #   /root/jarvis/bin/heavy bash tools/deskicons/run.sh
 #
+# The double click runs in `schnell an` mode: the monitor command pause of drive.py is ~0.5 s per command, which is longer than the 500 ms double-click window.
 # Stick machine (tools/design/eh6.sh, 1280x800). The home has a Desktop folder: Projects/, notes.md, readme.txt.
 #   probe boot: right click on the empty desktop, read the popup rows from the serial log
 #   A  (scale 1): items (This PC, Recycle Bin, folders first, grid column-major), click selects, drag drops into the nearest cell,
@@ -142,7 +143,9 @@ warte 4
 foto 07-deleted
 klick 48,58
 warte 2
+schnell an
 doppel 48,58
+schnell aus
 warte 6
 EOT
 BUILD_DIR="$TMPD/shared" run_boot a "$TMPD/a.txt"
