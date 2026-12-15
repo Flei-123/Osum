@@ -31,10 +31,11 @@ else
     bad "host.fi does not build"; grep -v '^warning' "$T/host.build" | head -20
 fi
 echo "== 2. kernel-profile compile checks =="
-for f in lib/power/policy.fi lib/fui/traypower.fi kernel/user/powerd.fi; do
+for f in lib/power/policy.fi lib/power/mwait.fi lib/fui/traypower.fi kernel/user/powerd.fi; do
     printf 'profile kernel\n' > "$T/k.fi"
     case $f in
       lib/power/policy.fi) printf 'import power.policy\nexport { probe }\nfn probe() -> u64 {\n    var c: policy.Conf = policy.conf_default()\n    return policy.lid_action(&c, true)\n}\n' >> "$T/k.fi"; src="$T/k.fi";;
+      lib/power/mwait.fi) printf 'import power.mwait\nexport { probe }\nfn probe() -> u64 {\n    return mwait.select_hint(0x11121020, mwait.PROF_BALANCED, false, true)\n}\n' >> "$T/k.fi"; src="$T/k.fi";;
       lib/fui/traypower.fi) printf 'import fui.traypower\nexport { probe }\nfn probe() -> u64 {\n    return traypower.state(1, 50, 0, 1)\n}\n' >> "$T/k.fi"; src="$T/k.fi";;
       *) src=$f;;
     esac

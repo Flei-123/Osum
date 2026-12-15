@@ -503,6 +503,7 @@ mutate rc6_no_fwake      rc6 's/if fwake.get(rd, wr, us, engregs.FORCEWAKE_GT, e
 mutate rc6_no_verify     rc6 's/if !latched {/if false {/'
 mutate rc6_gen_floor     rc6 's/GEN_ICL: u64 = 110/GEN_ICL: u64 = 90/'
 mutate rc6_open_ctl      rc6 's/return value == CTL_ENABLE || value == 0/return true/'
+mutate rc6_threshold     rc6 's/RC6_THRESHOLD_VALUE: u64 = 50000/RC6_THRESHOLD_VALUE: u64 = 0/'
 
 ORACLE=tools/intelgpu/gen12.fi
 mutate g12_tgl_id      idsgen12     's/d == 0x9a49 ||/d == 0x9a4a ||/'

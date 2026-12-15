@@ -1,0 +1,12 @@
+# lib/power
+
+Shared, host-testable power-management helpers used by both the kernel and userland (`powerd`).
+
+- `mwait.fi`: CPUID leaf 5 EDX sub-state parsing and MWAIT hint policy per power profile (`PROF_SAVE`, `PROF_BALANCED`, `PROF_PERF`), called by `kernel/pwr/mwaitcaps.fi` and `kernel/pwr/pwr.fi`.
+- `policy.fi`: laptop power policy (`/etc/power.conf`: lid action, screen-off, standby timers, brightness per AC/battery).
+- `blstore.fi`: backlight persistence format and settle tracker.
+- `lowbatt.fi`: low-battery warning thresholds.
+- `s3acpi.fi`: S3 ACPI sleep state helpers.
+- `hibimg.fi`, `standbylayout.fi`: hibernate/standby image layout.
+
+Tests/Gates: `tools/power/run.sh` (`tools/power/host.fi`), `tools/acpicst/run.sh`, `tools/idlepower/run.sh`.

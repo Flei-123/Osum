@@ -6,6 +6,7 @@ import arch.cpu
 import sched.hrt
 import pwr.idlestat
 import pwr.cstate
+import pwr.mwaitcaps
 import lib.kstate.ksproc
 import lib.kstate
 import sched.ptstate
@@ -19,10 +20,34 @@ import sched.sched.schedrun
 import sched.sched.schedtask
 
 const IDLE_ENTRY_MWAIT: u64 = 4294967296
+const MWAIT_BREAK_ON_IRQ: u64 = 1
+
+static mut halt_lines: [u64; 64] = [0 as u64; 64]
 
 fn note_input_irq(state: u64) {
     schedbase.input_irq_seq = schedbase.input_irq_seq + 1
     wake_sleeper(state, 0)
+}
+
+// Runs with IF=0 and returns with IF=1; keeps desk_hlt set across the wake IRQ
+// so schedrun.on_tick credits the interrupt tick to idle.
+fn enter_idle_cli(state: u64, me: u64, mwait_arg: u64, line: u64) {
+    if cstate.enter(state, me, line) {
+        return
+    }
+    if mwait_arg != 0 {
+        asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0, clobber("memory"))
+        let began: u64 = idlestat.sleep_begin()
+        asm("mwait", in("rax") mwait_arg - 1, in("rcx") MWAIT_BREAK_ON_IRQ)
+        idlestat.sleep_end(me, began)
+        asm("sti")
+        cpu.x_add(state, me, cpu.X_IDLEENT, IDLE_ENTRY_MWAIT)
+        return
+    }
+    let began_hlt: u64 = idlestat.sleep_begin()
+    asm("sti\nhlt")
+    idlestat.sleep_end(me, began_hlt)
+    cpu.x_add(state, me, cpu.X_IDLEENT, 1)
 }
 
 fn idle_wait(state: u64, mwait_arg: u64, line: u64) {
@@ -30,22 +55,11 @@ fn idle_wait(state: u64, mwait_arg: u64, line: u64) {
     if me >= 8 {
         return
     }
+    let flags: u64 = schedtask.irq_save()
     schedbase.desk_hlt[me as usize] = 1
-    if cstate.enter(state, me, line) {
-        schedbase.desk_hlt[me as usize] = 0
-        return
-    }
-    let began: u64 = idlestat.sleep_begin()
-    if mwait_arg == 0 {
-        asm("sti\nhlt")
-        cpu.x_add(state, me, cpu.X_IDLEENT, 1)
-    } else {
-        asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0, clobber("memory"))
-        asm("sti\nmwait", in("rax") mwait_arg - 1, in("rcx") 0)
-        cpu.x_add(state, me, cpu.X_IDLEENT, IDLE_ENTRY_MWAIT)
-    }
-    idlestat.sleep_end(me, began)
+    enter_idle_cli(state, me, mwait_arg, line)
     schedbase.desk_hlt[me as usize] = 0
+    schedtask.irq_restore(flags)
 }
 
 fn quiet_wait(state: u64, mwait_short: u64, mwait_long: u64, line: u64, seen_in: u64) {
@@ -78,16 +92,7 @@ fn quiet_wait(state: u64, mwait_short: u64, mwait_long: u64, line: u64, seen_in:
         mwait_arg = mwait_long
     }
     schedbase.desk_hlt[me as usize] = 1
-    let began: u64 = idlestat.sleep_begin()
-    if mwait_arg == 0 {
-        asm("sti\nhlt")
-        cpu.x_add(state, me, cpu.X_IDLEENT, 1)
-    } else {
-        asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0, clobber("memory"))
-        asm("sti\nmwait", in("rax") mwait_arg - 1, in("rcx") 0)
-        cpu.x_add(state, me, cpu.X_IDLEENT, IDLE_ENTRY_MWAIT)
-    }
-    idlestat.sleep_end(me, began)
+    enter_idle_cli(state, me, mwait_arg, line)
     schedbase.desk_hlt[me as usize] = 0
     hrt.rate_here(state, 1)
     schedtask.irq_restore(flags)
@@ -152,7 +157,17 @@ fn sleep_ticks(state: u64, ticks: u64) {
     let next: u64 = schedacct.pick(state)
     if next == cur {
         schedacct.keep_locked(state, cur)
-        schedacct.halt_until_irq(state, flags)
+        let me: u64 = cpu.here(state)
+        if (flags & schedbase.IF_FLAG) != 0 && me < 8 {
+            let line: u64 = ((&halt_lines[0]) as u64) + me * 64
+            let mwait_arg: u64 = mwaitcaps.policy_hint(hrt.long_idle_here(state))
+            schedbase.desk_hlt[me as usize] = 1
+            enter_idle_cli(state, me, mwait_arg, line)
+            asm("cli")
+            schedbase.desk_hlt[me as usize] = 0
+        } else {
+            schedacct.halt_until_irq(state, flags)
+        }
         schedtask.irq_restore(flags)
         return
     }

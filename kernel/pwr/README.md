@@ -21,8 +21,9 @@ Idle states (ACPI `_CST`):
 - `cstparse.fi` reads `_CST` at the `S_POWER` init stage (`init/stage_power.fi`); `cpuvendor.fi` holds the CPUID
   vendor/family and MWAIT hint checks.
 - `cstate.fi` keeps the table, the residency governor and the entry methods (HLT, MWAIT, SystemIO read).
-  `pwr.idle_wait`, `idlecpu.sleep_here` and `sched/sched/schedpoll.idle_wait` try `cstate.enter` first and keep
-  their HLT/MWAIT path when no `_CST` is active. Performance profile and CPUs without ARAT stay in C1;
+  `pwr.idle_wait`, `idlecpu.sleep_here`, and `sched/sched/schedpoll` (`idle_wait`, `quiet_wait`, `sleep_ticks`)
+  try `cstate.enter` first and fall back to CPUID leaf 5 MWAIT (`lib/power/mwait.fi`, break-on-IRQ) or HLT when
+  no `_CST` is active. Performance profile and CPUs without ARAT stay in C1;
   boot word `nocstates` turns it off. Per-state counters: `/proc/cpus` (`cstN=`).
 - Gates: `acpicst` (`tools/acpicst/run.sh`), `idlepower` (host CPU share of an idle desktop).
 

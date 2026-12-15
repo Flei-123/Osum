@@ -1,17 +1,32 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-export { usable, deepest_state, hint_of_state, park }
+import power.mwait
+
+export {
+    usable, break_on_irq, substates_edx, deepest_state, hint_of_state, park,
+    set_policy, policy_hint
+}
 
 const MONITOR_ECX_BIT: u64 = 8
-const NIBBLE_BITS: u64 = 4
-const NIBBLE_MASK: u64 = 15
-const MAX_NIBBLE: u64 = 7
+const MWAIT_EXTENSIONS: u64 = 1
+const MWAIT_BREAK_ON_IRQ: u64 = 2
 const MWAIT_LEAF: u64 = 5
 const FEATURE_LEAF: u64 = 1
 const LOW_32: u64 = 4294967295
 
 static mut park_line: [u64; 16] = [0 as u64; 16]
+static mut pol_ready: u64 = 0
+static mut pol_edx: u64 = 0
+static mut pol_prof: u64 = 1
+static mut pol_arat: u64 = 0
+
+fn cpuid_eax(leaf: u64) -> u64 {
+    var v: u64 = 0
+    asm("push rbx\ncpuid\nmov rax, rax\npop rbx", in("rax") leaf,
+        out("rax") & v, clobber("rcx"), clobber("rdx"))
+    return v & LOW_32
+}
 
 fn cpuid_ecx(leaf: u64) -> u64 {
     var v: u64 = 0
@@ -31,24 +46,54 @@ fn usable() -> bool {
     return (cpuid_ecx(FEATURE_LEAF) & MONITOR_ECX_BIT) != 0
 }
 
-fn deepest_state() -> u64 {
-    let sub: u64 = cpuid_edx(MWAIT_LEAF)
-    var deepest: u64 = 1
-    var k: u64 = 1
-    while k <= MAX_NIBBLE {
-        if ((sub >> (k * NIBBLE_BITS)) & NIBBLE_MASK) != 0 {
-            deepest = k
-        }
-        k = k + 1
+// True when MWAIT supports ECX bit 0 (treat masked interrupts as break events),
+// allowing atomic CLI + MONITOR + MWAIT without a lost-wakeup window.
+fn break_on_irq() -> bool {
+    if !usable() || cpuid_eax(0) < MWAIT_LEAF {
+        return false
     }
-    return deepest
+    let c: u64 = cpuid_ecx(MWAIT_LEAF)
+    return (c & MWAIT_EXTENSIONS) != 0 && (c & MWAIT_BREAK_ON_IRQ) != 0
+}
+
+fn substates_edx() -> u64 {
+    if cpuid_eax(0) < MWAIT_LEAF {
+        return 0
+    }
+    return cpuid_edx(MWAIT_LEAF)
+}
+
+fn deepest_state() -> u64 {
+    return mwait.deepest_state(substates_edx())
 }
 
 fn hint_of_state(state_number: u64) -> u64 {
-    if state_number < 1 {
+    return mwait.hint_of_state(state_number)
+}
+
+// Mirror the active power profile into this leaf module so schedpoll can enter
+// MWAIT during sleep_ticks without creating a sched -> pwr.pwr import cycle.
+fn set_policy(enabled: bool, edx: u64, prof: u64, has_arat: bool) {
+    pol_edx = edx
+    pol_prof = prof
+    if has_arat {
+        pol_arat = 1
+    } else {
+        pol_arat = 0
+    }
+    if enabled {
+        pol_ready = 1
+    } else {
+        pol_ready = 0
+    }
+}
+
+// Returns hint + 1 when MWAIT with break-on-IRQ is allowed, 0 otherwise.
+fn policy_hint(long_idle: bool) -> u64 {
+    if pol_ready == 0 {
         return 0
     }
-    return (state_number - 1) << NIBBLE_BITS
+    return mwait.select_hint(pol_edx, pol_prof, long_idle, pol_arat != 0) + 1
 }
 
 fn park() {

@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Pure MWAIT C-state hint selection from CPUID leaf 5 EDX sub-state nibbles.
+// Each nibble k (1..7) reports the hardware sub-state count for C-state k
+// (MWAIT EAX bits [7:4] = k - 1). A zero nibble means that C-state is absent
+// (e.g. Tiger Lake omits C3 at nibble 2 while offering C6/C8/C10 at 3/5/7).
+
+export {
+    PROF_SAVE, PROF_BALANCED, PROF_PERF,
+    BALANCED_SHORT_MAX_STATE, MAX_NIBBLE,
+    substate_count, deepest_up_to, deepest_state, hint_of_state, select_hint
+}
+
+const PROF_SAVE: u64 = 0
+const PROF_BALANCED: u64 = 1
+const PROF_PERF: u64 = 2
+
+const NIBBLE_BITS: u64 = 4
+const NIBBLE_MASK: u64 = 0xF
+const MAX_NIBBLE: u64 = 7
+// Balanced short idle allows deep C-states up to C8 (nibble 5) while reserving
+// the absolute deepest state (e.g. C10, nibble 7) for long idle and Save.
+const BALANCED_SHORT_MAX_STATE: u64 = 5
+
+fn substate_count(edx: u64, state_number: u64) -> u64 {
+    if state_number < 1 || state_number > MAX_NIBBLE {
+        return 0
+    }
+    return (edx >> (state_number * NIBBLE_BITS)) & NIBBLE_MASK
+}
+
+fn deepest_up_to(edx: u64, max_state: u64) -> u64 {
+    var limit: u64 = max_state
+    if limit > MAX_NIBBLE {
+        limit = MAX_NIBBLE
+    }
+    var deepest: u64 = 1
+    var k: u64 = 1
+    while k <= limit {
+        if substate_count(edx, k) != 0 {
+            deepest = k
+        }
+        k = k + 1
+    }
+    return deepest
+}
+
+fn deepest_state(edx: u64) -> u64 {
+    return deepest_up_to(edx, MAX_NIBBLE)
+}
+
+fn hint_of_state(state_number: u64) -> u64 {
+    if state_number <= 1 {
+        return 0
+    }
+    return (state_number - 1) << NIBBLE_BITS
+}
+
+fn select_hint(edx: u64, prof: u64, long_idle: bool, has_arat: bool) -> u64 {
+    // Without ARAT the LAPIC timer stops in states deeper than C1; Performance
+    // keeps C1-only low wake latency.
+    if !has_arat || prof == PROF_PERF {
+        return 0
+    }
+    if prof == PROF_SAVE || long_idle {
+        return hint_of_state(deepest_state(edx))
+    }
+    return hint_of_state(deepest_up_to(edx, BALANCED_SHORT_MAX_STATE))
+}

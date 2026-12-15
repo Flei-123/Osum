@@ -14,12 +14,14 @@ import arch.msr
 import arch.cpu
 import gfx.gfx
 import pwr.idlestat
+import power.mwait
 import pwr.mwaitcaps
 import pwr.cstate
 import pwr.zentemp
+import sched.hrt
 
 export {
-    probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, ENT_MWAIT, caps, value,
+    probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, note_mwait_hint, ENT_MWAIT, caps, value,
     idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, note_lid, input_gated, blank_standby, screen_present, tick,
     set_bright, set_blank_after, blank, unblank, screen_tick, screen_work, scale_rgb,
     PW_BLANKED, PW_BLANKS, PW_LASTACT, PW_BLANKAFTER,
@@ -250,14 +252,18 @@ fn probe(state: u64) {
 
     s(state, PW_MISCORIG, rdmsr(state, IA32_MISC_ENABLE))
 
+    var edx: u64 = 0
     var deepest: u64 = 1
     if (c & C_MONITOR) != 0 {
-        deepest = mwaitcaps.deepest_state()
+        edx = mwaitcaps.substates_edx()
+        deepest = mwait.deepest_state(edx)
     }
+    s(state, PW_MWAIT_EDX, edx)
     s(state, PW_CSTATE, deepest)
     s(state, PW_CAPS, c)
     s(state, PW_LIMIT, PROF_PERF)
     s(state, PW_READY, 1)
+    sync_mwait_policy(state)
 
     if g(state, PW_MSRGP) != 0 {
         var s_gp: [u8; 13] = "pwr: msr-gp=\0"
@@ -359,6 +365,7 @@ fn apply(state: u64) {
 
     write_thread(state, prof)
     cstate.set_type_cap(cstate_cap_of(state, prof))
+    sync_mwait_policy(state)
     if (g(state, PW_CAPS) & C_HWP) != 0 {
         s(state, PW_HWPREQ, hwp_word(state, prof))
         s(state, PW_HWPBACK, rdmsr(state, IA32_HWP_REQUEST))
@@ -503,21 +510,20 @@ fn throttle_check(state: u64) {
     }
 }
 
+fn sync_mwait_policy(state: u64) {
+    let enabled: bool = !kstate.mode_on(state, words_power.M_NOCSTATES)
+        && (g(state, PW_CAPS) & C_MONITOR) != 0 && mwaitcaps.break_on_irq()
+    mwaitcaps.set_policy(enabled, g(state, PW_MWAIT_EDX), g(state, PW_PROFILE),
+        (g(state, PW_CAPS) & C_ARAT) != 0)
+}
+
+fn note_mwait_hint(state: u64, hint: u64) {
+    s(state, PW_MWAITHINT, hint)
+}
+
 fn mwait_hint(state: u64, long_idle: bool) -> u64 {
-    var want: u64 = 1
-    if g(state, PW_PROFILE) == PROF_SAVE || long_idle {
-        want = g(state, PW_CSTATE)
-    }
-    if g(state, PW_PROFILE) == PROF_BALANCED && !long_idle {
-        want = 2
-        if want > g(state, PW_CSTATE) {
-            want = g(state, PW_CSTATE)
-        }
-    }
-    if (g(state, PW_CAPS) & C_ARAT) == 0 || want < 1 {
-        want = 1
-    }
-    return mwaitcaps.hint_of_state(want)
+    return mwait.select_hint(g(state, PW_MWAIT_EDX), g(state, PW_PROFILE),
+        long_idle, (g(state, PW_CAPS) & C_ARAT) != 0)
 }
 
 fn idle_wait(state: u64, allow: bool) {
@@ -527,15 +533,17 @@ fn idle_wait(state: u64, allow: bool) {
     if allow && cstate.enter(state, me, idle_line(state)) {
         return
     }
-    if allow && (g(state, PW_CAPS) & C_MONITOR) != 0 {
+    if allow && (g(state, PW_CAPS) & C_MONITOR) != 0 && mwaitcaps.break_on_irq() {
         let line: u64 = state + ksgfx.K18_OFF + PW_MONLINE + me * 64
-        let hint: u64 = mwait_hint(state, false)
+        let hint: u64 = mwait_hint(state, hrt.long_idle_here(state))
         s(state, PW_MWAITHINT, hint)
-        let began: u64 = idlestat.sleep_begin()
+        asm("cli")
         asm("monitor", in("rax") line, in("rcx") 0, in("rdx") 0,
             clobber("memory"))
-        asm("mwait", in("rax") hint, in("rcx") 0)
+        let began: u64 = idlestat.sleep_begin()
+        asm("mwait", in("rax") hint, in("rcx") 1)
         idlestat.sleep_end(me, began)
+        asm("sti")
         bump(state, PW_MWAITS)
         cpu.x_add(state, me, cpu.X_IDLEENT, ENT_MWAIT)
         return
@@ -550,7 +558,7 @@ fn idle_wait(state: u64, allow: bool) {
 const ENT_MWAIT: u64 = 4294967296
 
 fn idle_hint(state: u64) -> u64 {
-    if kstate.mode_on(state, words_power.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 {
+    if kstate.mode_on(state, words_power.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 || !mwaitcaps.break_on_irq() {
         return 0
     }
     let hint: u64 = mwait_hint(state, false)
@@ -559,7 +567,7 @@ fn idle_hint(state: u64) -> u64 {
 }
 
 fn idle_hint_long(state: u64) -> u64 {
-    if kstate.mode_on(state, words_power.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 {
+    if kstate.mode_on(state, words_power.M_NOCSTATES) || (g(state, PW_CAPS) & C_MONITOR) == 0 || !mwaitcaps.break_on_irq() {
         return 0
     }
     let hint: u64 = mwait_hint(state, true)
@@ -674,6 +682,7 @@ const PW_LASTTEMP: u64 = 808
 const PW_MSRGP: u64 = 816
 const PW_LIDCLOSED: u64 = 824
 const PW_LIDGATE: u64 = 832
+const PW_MWAIT_EDX: u64 = 840
 
 // Fed by acpiev on every lid reading. Opening the lid wakes the screen here as well, so a dead powerd
 // cannot leave the panel dark.
