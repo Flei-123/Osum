@@ -18,6 +18,8 @@ MUTANTS = {
     "noskip": ("wlanprof/autopick.fi", "!(is_active && skip_active)", "true"),
     # a visible network after "network not seen" is not re-joined before the backoff ends
     "nokick": ("wlanprof/autopick.fi", "&& !kick_active", "&& true"),
+    # the configured network gets no head start: any stronger saved network takes the link at once
+    "nosticky": ("wlanprof/autopick.fi", "return rssi + ACTIVE_BONUS_DB", "return rssi"),
     # a join in flight is treated like a down link and gets interrupted
     "ignorestate": ("wlanprof/autopick.fi", "    return LINK_BUSY\n}\n\nfn no_net_rc", "    return LINK_DOWN\n}\n\nfn no_net_rc"),
 }

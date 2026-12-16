@@ -15,6 +15,9 @@ const NAME_CAP: u64 = 40
 const NET_PREFIX_LEN: u64 = 4
 const AUTO_PREFIX_LEN: u64 = 5
 const WORST_RSSI: i64 = -1000
+// Head start of the configured network: two networks of one site (main and guest SSID, 1-3 dB apart,
+// both at -52 dBm on the Surface) must not steal the link from each other on every retry.
+const ACTIVE_BONUS_DB: i64 = 10
 const NEWLINE: u8 = 10
 const SPACE: u8 = 32
 
@@ -136,11 +139,21 @@ fn same_text(a: u64, b: u64) -> bool {
     return false
 }
 
+// Rank of a visible network: its signal, plus ACTIVE_BONUS_DB for the configured network so only a clearly
+// stronger one takes the link over while the configured one is still in range.
+fn rank_of(rssi: i64, is_active: bool) -> i64 {
+    if is_active {
+        return rssi + ACTIVE_BONUS_DB
+    }
+    return rssi
+}
+
 // Profile row to join, or profiles.NONE to leave the link alone. The strongest visible saved network
-// with auto-connect wins. `skip_active` drops the network the link is configured for (it has been
-// failing for a while, so another saved one gets its turn). When the winner is the configured network
-// itself the answer is NONE, unless its last attempt failed with "network not seen" (`kick_active`):
-// then it is visible now and re-joining it ends the kernel's retry wait.
+// with auto-connect wins, the configured one with ACTIVE_BONUS_DB extra. `skip_active` drops the network
+// the link is configured for (it has been failing for a while, so another saved one gets its turn).
+// When the winner is the configured network itself the answer is NONE, unless its last attempt failed
+// with "network not seen" (`kick_active`): then it is visible now and re-joining it ends the kernel's
+// retry wait.
 fn pick(text: u64, n: u64, active: u64, skip_active: bool, kick_active: bool) -> u64 {
     var best: u64 = profiles.NONE
     var best_rssi: i64 = WORST_RSSI
@@ -151,10 +164,10 @@ fn pick(text: u64, n: u64, active: u64, skip_active: bool, kick_active: bool) ->
             take_name(text, from, scanline.ssid_len(text, from, n))
             let idx: u64 = profiles.find((&name[0 as usize]) as u64)
             let is_active: bool = same_text((&name[0 as usize]) as u64, active)
-            let rssi: i64 = scanline.rssi_of(text, scanline.fields_at(text, from, n), n)
-            if idx != profiles.NONE && profiles.auto_at(idx) && !(is_active && skip_active) && rssi > best_rssi {
+            let rank: i64 = rank_of(scanline.rssi_of(text, scanline.fields_at(text, from, n), n), is_active)
+            if idx != profiles.NONE && profiles.auto_at(idx) && !(is_active && skip_active) && rank > best_rssi {
                 best = idx
-                best_rssi = rssi
+                best_rssi = rank
             }
         }
         at = line_end(text, at, n) + 1

@@ -20,7 +20,7 @@ echo "WLANPROF: ${checks:-0} passed, ${fails:-1} failed"
 
 # Counter-proofs: each mutant restores one old auto-connect behaviour and must turn the host check red.
 mut_fail=0
-for name in space noskip nokick ignorestate; do
+for name in space noskip nokick nosticky ignorestate; do
     rm -rf "$T/mlib" "$T/mut.txt"; cp -r lib "$T/mlib"
     python3 -I tools/wlanprof/mutate.py "$name" "$T/mlib" || { mut_fail=1; continue; }
     build_host "$T/mlib" && { "$T/host" > "$T/mut.txt" 2>&1; true; }
