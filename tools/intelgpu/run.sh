@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -110,6 +110,7 @@ run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
+run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -665,6 +666,17 @@ mutate fb_cur_map      fallback     's/if code == hwcursor.C_MMIO_DEAD {/if fals
 ORACLE=tools/intelgpu/spin.fi
 mutate spin_cap_loose  spin         's/if spins >= cap {/if spins >= cap + 7 {/'
 mutate spin_wrong_code spin         's/            return W_CLOCK_STALLED/            return W_ELAPSED/'
+ORACLE=tools/intelgpu/cohprobe.fi
+mutate coh_verdict_or    cohprobe 's/if write_ok == 1 \&\& read_ok == 1 {/if write_ok == 1 || read_ok == 1 {/'
+mutate coh_write_uc      cohprobe 's/(\*ops).fill_wb(0, 0, SMALL, SMALL, COLOR_ENGINE)/(*ops).fill_uc(0, 0, SMALL, SMALL, COLOR_ENGINE)/'
+mutate coh_no_dirty_write cohprobe 's/let _dirty_w: u64 = (\*ops).fill_cpu(0, 0, SMALL, SMALL, COLOR_CPU)/let _dirty_w: u64 = 0/'
+mutate coh_no_dirty_read cohprobe 's/let _dirty_r: u64 = (\*ops).fill_cpu(0, 0, SMALL, SMALL, COLOR_CPU)/let _dirty_r: u64 = 0/'
+mutate coh_pat_idx       cohprobe 's/PAT_INDEX_WB_PTE: u64 = 4/PAT_INDEX_WB_PTE: u64 = 3/'
+mutate coh_pat_type      cohprobe 's/PAT_MEMTYPE_WB: u64 = 3/PAT_MEMTYPE_WB: u64 = 1/'
+mutate coh_be_inverted   cohprobe 's/if (\*engine)\[i\] < (\*cpu)\[i\] {/if (*engine)[i] > (*cpu)[i] {/'
+mutate coh_stale_skip    cohprobe 's/return (\*ops).flush(0, y1, x2, y2) == 0/return true/'
+mutate coh_one_sample    cohprobe 's/if classify((\*ops).read_px(last, y0)) != first || classify((\*ops).read_px(0, y0 + last)) != first {/if false {/; s/if classify((\*ops).read_px(last, y0 + last)) != first || classify((\*ops).read_px(half, y0 + half)) != first {/if false {/'
+mutate coh_status_ok     cohprobe 's/(\*res).status = ST_ENGINE/(*res).status = ST_OK/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}

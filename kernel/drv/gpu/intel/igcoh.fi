@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Copy-engine coherence probe E2a (docs/INTEL-GPU.md section 19.6). Word intelgpucoh, or intelgpucompwb which needs the
+// verdict before it may use a write-back view. One scratch surface (600 pages, 4096 byte rows) is mapped twice in the
+// engine's PPGTT, once uncached and once with the write-back PAT entry, and lib/gpu/intel/cohprobe.fi runs its tests
+// against that. The scratch memory is never one the display or the compositor owns.
+import serial
+import libc.octets
+import sched.time
+import mm.mmframe
+import gpu.intel.blit
+import gpu.intel.cohprobe
+import gpu.intel.engine
+import gpu.intel.ppgtt
+import gpu.intel.steps
+import drv.gpu.intel.mmio
+import drv.gpu.intel.probe
+import drv.gpu.intel.igblit
+import drv.gpu.intel.igcrumb
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igflush
+import drv.gpu.intel.igppgtt
+
+export { stage, result, pat, engine_code, ran, coherent, wb_cache }
+
+const PAGE: u64 = 0x1000
+const PIXEL_BYTES: u64 = 4
+const PITCH_BYTES: u64 = 4096
+const TWO_MIB: u64 = 0x200000
+// 600 pages need two page tables from a 2 MiB aligned base; one 4 MiB slot per view keeps the two views apart.
+const VIEW_SLOT: u64 = 0x400000
+// GEN12_PAT_INDEX(i) = 0x4800 + 4 i (Linux intel_gt_regs.h); read only, the driver never programs the table.
+const PAT_BASE: u64 = 0x4800
+const PAT_STEP: u64 = 4
+
+static mut g_cpu: u64 = 0
+static mut g_uc_va: u64 = 0
+static mut g_wb_va: u64 = 0
+static mut g_engine_code: u64 = 0
+static mut g_pat: [u64; 8] = [0 as u64; 8]
+static mut g_res: cohprobe.Result = cohprobe.Result {
+    status: 0, attr: 0, mode: 0, write_ok: 0, read_ok: 0, read_uc_ok: 0, write_seen: 0, read_seen: 0, read_uc_seen: 0,
+    cpu: [0, 0, 0], uc: [0, 0, 0], wb: [0, 0, 0], break_even_uc: 0, break_even_wb: 0
+}
+
+static mut s_say: [u8; 17] = "intelgpucoh: ok \0"
+static mut s_fail: [u8; 21] = "intelgpucoh: failed \0"
+static mut s_mode: [u8; 7] = " mode=\0"
+static mut s_write: [u8; 8] = " write=\0"
+static mut s_read: [u8; 7] = " read=\0"
+
+fn result() -> *mut cohprobe.Result {
+    return &g_res
+}
+
+fn pat(i: u64) -> u64 {
+    return g_pat[i]
+}
+
+fn engine_code() -> u64 {
+    return g_engine_code
+}
+
+fn ran() -> bool {
+    return g_res.status == cohprobe.ST_OK
+}
+
+// True once the probe proved both directions coherent: only then may a caller use the write-back view.
+fn coherent() -> bool {
+    return ran() && g_res.mode == cohprobe.M_WB
+}
+
+// PTE cache type of the write-back view the probe picked from the PAT table.
+fn wb_cache() -> u64 {
+    if g_res.attr == cohprobe.A_IDX0 {
+        return ppgtt.CACHE_PAT0
+    }
+    return ppgtt.CACHE_WB
+}
+
+fn view(va: u64) -> blit.Surface {
+    return blit.surface_new(va, PITCH_BYTES, cohprobe.SURFACE_ROWS * PITCH_BYTES)
+}
+
+fn engine_result(r: u64) -> u64 {
+    if r == engine.S_OK {
+        return 0
+    }
+    g_engine_code = r
+    return 1
+}
+
+fn row_addr(y: u64) -> u64 {
+    return g_cpu + y * PITCH_BYTES
+}
+
+fn op_fill_cpu(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
+    var y: u64 = y1
+    while y < y2 {
+        var x: u64 = x1
+        while x < x2 {
+            octets.st32(row_addr(y), x * PIXEL_BYTES, color)
+            x = x + 1
+        }
+        y = y + 1
+    }
+    return 0
+}
+
+fn op_fill_uc(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
+    return engine_result(igblit.fill_surface(view(g_uc_va), x1, y1, x2, y2, color))
+}
+
+fn op_fill_wb(x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
+    return engine_result(igblit.fill_surface(view(g_wb_va), x1, y1, x2, y2, color))
+}
+
+fn op_copy_wb_to_uc(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
+    return engine_result(igblit.copy_surfaces(view(g_uc_va), view(g_wb_va), dx, dy, sx, sy, w, h))
+}
+
+fn op_copy_uc_to_uc(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
+    return engine_result(igblit.copy_surfaces(view(g_uc_va), view(g_uc_va), dx, dy, sx, sy, w, h))
+}
+
+fn op_flush(x1: u64, y1: u64, x2: u64, y2: u64) -> u64 {
+    var y: u64 = y1
+    while y < y2 {
+        igflush.settle(row_addr(y) + x1 * PIXEL_BYTES, (x2 - x1) * PIXEL_BYTES, true)
+        y = y + 1
+    }
+    return 0
+}
+
+// A plain load on purpose: the test is whether the CPU still sees its own cached line.
+fn op_read_px(x: u64, y: u64) -> u64 {
+    return octets.ld32(row_addr(y), x * PIXEL_BYTES)
+}
+
+fn op_tsc() -> u64 {
+    return time.tsc()
+}
+
+fn read_pat() {
+    var i: u64 = 0
+    while i < cohprobe.PAT_ENTRIES {
+        g_pat[i] = mmio.rd(PAT_BASE + i * PAT_STEP)
+        i = i + 1
+    }
+}
+
+fn align_up(v: u64, align: u64) -> u64 {
+    return (v + align - 1) & (~(align - 1))
+}
+
+// Both views of one scratch region, placed behind the back buffer's addresses.
+fn map_views(ks: u64) -> bool {
+    let pages: u64 = cohprobe.SURFACE_ROWS
+    let bytes: u64 = pages * PAGE
+    let phys: u64 = mmframe.frame_run(ks, pages)
+    if phys == 0 {
+        return false
+    }
+    g_cpu = mmframe.kva(phys)
+    octets.zero(g_cpu, bytes)
+    igflush.settle(g_cpu, bytes, true)
+    g_uc_va = align_up(igflip.back_ggtt_offset() + igflip.pages() * PAGE + TWO_MIB, TWO_MIB)
+    g_wb_va = g_uc_va + VIEW_SLOT
+    if g_wb_va + bytes > ppgtt.VA_LIMIT {
+        return false
+    }
+    igppgtt.allow_region(phys, pages)
+    if !igppgtt.map_region(g_uc_va, phys, pages, ppgtt.CACHE_UNCACHED) {
+        return false
+    }
+    if !igppgtt.map_region(g_wb_va, phys, pages, wb_cache()) {
+        return false
+    }
+    igppgtt.sync_pool()
+    return true
+}
+
+fn say_done() {
+    serial.puts((&s_say[0]) as u64)
+    serial.puts((&s_mode[0]) as u64)
+    serial.dec(g_res.mode)
+    serial.puts((&s_write[0]) as u64)
+    serial.dec(g_res.write_ok)
+    serial.puts((&s_read[0]) as u64)
+    serial.dec(g_res.read_ok)
+    serial.nl()
+}
+
+fn say_failed() {
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(g_res.status)
+    serial.nl()
+}
+
+fn run_probe() {
+    var ops: cohprobe.Ops = cohprobe.Ops {
+        fill_cpu: op_fill_cpu, fill_uc: op_fill_uc, fill_wb: op_fill_wb, copy_wb_to_uc: op_copy_wb_to_uc,
+        copy_uc_to_uc: op_copy_uc_to_uc, flush: op_flush, read_px: op_read_px, tsc: op_tsc
+    }
+    cohprobe.run(&ops, &g_res)
+}
+
+fn stage(ks: u64) {
+    if !probe.coh_wanted(ks) || probe.result() != probe.R_OK {
+        return
+    }
+    g_res.status = cohprobe.ST_NO_ENGINE
+    if !igblit.ready() {
+        say_failed()
+        return
+    }
+    igcrumb.step(ks, steps.S_COH)
+    read_pat()
+    g_res.attr = cohprobe.pick_wb_attr(&g_pat)
+    if g_res.attr == cohprobe.A_NONE {
+        g_res.status = cohprobe.ST_NO_WB_ENTRY
+        say_failed()
+        return
+    }
+    if !map_views(ks) {
+        g_res.status = cohprobe.ST_MAP
+        say_failed()
+        return
+    }
+    run_probe()
+    if ran() {
+        say_done()
+        return
+    }
+    say_failed()
+}

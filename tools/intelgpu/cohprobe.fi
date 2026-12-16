@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host model of the copy-engine coherence probe (docs/INTEL-GPU.md section 19.6, lib/gpu/intel/cohprobe.fi) against a
+// pixel cache model: RAM, a CPU cache with dirty lines, and an engine that snoops the CPU cache through an alias or
+// does not. The probe must classify every combination, refuse to call a half-coherent alias coherent and report
+// the break-even sizes from the measured cycles. Nothing here touches hardware.
+import std.io
+import gpu.intel.cohprobe
+
+const PITCH: u64 = 1024
+const PIXELS: u64 = 614400
+const PIXEL_BYTES: u64 = 4
+const LINE_BYTES: u64 = 64
+const FLUSH_CYCLES_PER_LINE: u64 = 40
+const ENGINE_SETUP_CYCLES: u64 = 20000
+const ENGINE_PIXELS_PER_CYCLE: u64 = 8
+const CLEAN: u8 = 1
+const DIRTY: u8 = 2
+
+static mut ram: [u32; 614400] = [0; 614400]
+static mut cval: [u32; 614400] = [0; 614400]
+static mut flag: [u8; 614400] = [0; 614400]
+static mut g_clock: u64 = 0
+static mut g_wb_write_snoops: bool = false
+static mut g_wb_read_snoops: bool = false
+static mut g_uc_read_snoops: bool = false
+static mut g_engine_fails: bool = false
+static mut g_partial: bool = false
+static mut g_pat: [u64; 8] = [3, 1, 2, 0, 3, 3, 3, 3]
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn idx(x: u64, y: u64) -> u64 {
+    return y * PITCH + x
+}
+
+fn model_reset() {
+    var i: u64 = 0
+    while i < PIXELS {
+        ram[i] = 0
+        cval[i] = 0
+        flag[i] = 0
+        i = i + 1
+    }
+    g_clock = 0
+    g_engine_fails = false
+    g_partial = false
+}
+
+fn configure(wb_write: bool, wb_read: bool, uc_read: bool) {
+    model_reset()
+    g_wb_write_snoops = wb_write
+    g_wb_read_snoops = wb_read
+    g_uc_read_snoops = uc_read
+}
+
+fn rect_lines(x1: u64, y1: u64, x2: u64, y2: u64) -> u64 {
+    let row_bytes: u64 = (x2 - x1) * PIXEL_BYTES
+    return (y2 - y1) * ((row_bytes + LINE_BYTES - 1) / LINE_BYTES)
+}
+
+fn m_fill_cpu(x1: u64, y1: u64, x2: u64, y2: u64, c: u64) -> u64 {
+    var y: u64 = y1
+    while y < y2 {
+        var x: u64 = x1
+        while x < x2 {
+            cval[idx(x, y)] = c as u32
+            flag[idx(x, y)] = DIRTY
+            x = x + 1
+        }
+        y = y + 1
+    }
+    g_clock = g_clock + (x2 - x1) * (y2 - y1)
+    return 0
+}
+
+fn m_flush(x1: u64, y1: u64, x2: u64, y2: u64) -> u64 {
+    var y: u64 = y1
+    while y < y2 {
+        var x: u64 = x1
+        while x < x2 {
+            let i: u64 = idx(x, y)
+            if flag[i] == DIRTY {
+                ram[i] = cval[i]
+            }
+            flag[i] = 0
+            x = x + 1
+        }
+        y = y + 1
+    }
+    g_clock = g_clock + rect_lines(x1, y1, x2, y2) * FLUSH_CYCLES_PER_LINE
+    return 0
+}
+
+fn m_read_px(x: u64, y: u64) -> u64 {
+    let i: u64 = idx(x, y)
+    if flag[i] == 0 {
+        cval[i] = ram[i]
+        flag[i] = CLEAN
+    }
+    return cval[i] as u64
+}
+
+fn engine_cost(w: u64, h: u64) {
+    g_clock = g_clock + ENGINE_SETUP_CYCLES + (w * h) / ENGINE_PIXELS_PER_CYCLE
+}
+
+// A snooping write invalidates the CPU's copy; a non-snooping one leaves a stale (maybe dirty) line behind.
+fn engine_fill(x1: u64, y1: u64, x2: u64, y2: u64, c: u64, snoops: bool) -> u64 {
+    if g_engine_fails {
+        return 1
+    }
+    var y: u64 = y1
+    var end: u64 = y2
+    if g_partial {
+        end = y1 + (y2 - y1) / 2
+    }
+    while y < end {
+        var x: u64 = x1
+        while x < x2 {
+            ram[idx(x, y)] = c as u32
+            if snoops {
+                flag[idx(x, y)] = 0
+            }
+            x = x + 1
+        }
+        y = y + 1
+    }
+    engine_cost(x2 - x1, end - y1)
+    return 0
+}
+
+fn m_fill_uc(x1: u64, y1: u64, x2: u64, y2: u64, c: u64) -> u64 {
+    return engine_fill(x1, y1, x2, y2, c, false)
+}
+
+fn m_fill_wb(x1: u64, y1: u64, x2: u64, y2: u64, c: u64) -> u64 {
+    return engine_fill(x1, y1, x2, y2, c, g_wb_write_snoops)
+}
+
+fn engine_copy(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64, src_snoops: bool) -> u64 {
+    if g_engine_fails {
+        return 1
+    }
+    var y: u64 = 0
+    while y < h {
+        var x: u64 = 0
+        while x < w {
+            let s: u64 = idx(sx + x, sy + y)
+            var v: u32 = ram[s]
+            if src_snoops && flag[s] != 0 {
+                v = cval[s]
+            }
+            ram[idx(dx + x, dy + y)] = v
+            x = x + 1
+        }
+        y = y + 1
+    }
+    engine_cost(w, h)
+    return 0
+}
+
+fn m_copy_wb_to_uc(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
+    return engine_copy(dx, dy, sx, sy, w, h, g_wb_read_snoops)
+}
+
+fn m_copy_uc_to_uc(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
+    return engine_copy(dx, dy, sx, sy, w, h, g_uc_read_snoops)
+}
+
+fn m_tsc() -> u64 {
+    return g_clock
+}
+
+fn model_ops() -> cohprobe.Ops {
+    return cohprobe.Ops {
+        fill_cpu: m_fill_cpu, fill_uc: m_fill_uc, fill_wb: m_fill_wb, copy_wb_to_uc: m_copy_wb_to_uc,
+        copy_uc_to_uc: m_copy_uc_to_uc, flush: m_flush, read_px: m_read_px, tsc: m_tsc
+    }
+}
+
+fn run_model() -> cohprobe.Result {
+    var ops: cohprobe.Ops = model_ops()
+    var res: cohprobe.Result = cohprobe.result_new()
+    cohprobe.run(&ops, &res)
+    return res
+}
+
+fn check_coherent() {
+    configure(true, true, false)
+    let r: cohprobe.Result = run_model()
+    chk("coherent WB alias: run completes", r.status == cohprobe.ST_OK)
+    chk("coherent WB alias: write test sees the engine colour", r.write_ok == 1 && r.write_seen == cohprobe.T_ENGINE)
+    chk("coherent WB alias: read test sees the CPU's dirty colour", r.read_ok == 1 && r.read_seen == cohprobe.T_CPU)
+    chk("uncached alias does not snoop the dirty source", r.read_uc_ok == 0 && r.read_uc_seen == cohprobe.T_STALE)
+    chk("both directions coherent -> write-back mapping", r.mode == cohprobe.M_WB)
+    chk("timings: CPU fill costs one cycle per pixel", r.cpu[0] == 4096 && r.cpu[1] == 65536 && r.cpu[2] == 600000)
+    chk("timings: write-back engine fill has no flush cost", r.wb[0] == 20512 && r.wb[1] == 28192 && r.wb[2] == 95000)
+    chk("timings: uncached engine fill pays two flushes", r.uc[0] == 20512 + 2 * 256 * 40 && r.uc[2] == 95000 + 2 * 37800 * 40)
+    chk("break-even: write-back engine wins from 256 x 256", r.break_even_wb == 65536)
+    chk("break-even: flushing engine never wins in this cost model", r.break_even_uc == 0)
+}
+
+fn check_incoherent() {
+    configure(false, false, false)
+    let r: cohprobe.Result = run_model()
+    chk("non-snooping WB alias: run completes", r.status == cohprobe.ST_OK)
+    chk("non-snooping WB alias: CPU still sees its stale dirty line", r.write_ok == 0 && r.write_seen == cohprobe.T_CPU)
+    chk("non-snooping WB alias: engine read gets the stale RAM", r.read_ok == 0 && r.read_seen == cohprobe.T_STALE)
+    chk("nothing coherent -> uncached mapping and flushes", r.mode == cohprobe.M_UC)
+}
+
+fn check_mixed() {
+    configure(true, false, false)
+    var r: cohprobe.Result = run_model()
+    chk("coherent writes only: write ok, read not", r.write_ok == 1 && r.read_ok == 0)
+    chk("coherent writes only: stays uncached (the engine would read stale RAM)", r.mode == cohprobe.M_UC)
+    configure(false, true, false)
+    r = run_model()
+    chk("coherent reads only: read ok, write not", r.write_ok == 0 && r.read_ok == 1)
+    chk("coherent reads only: stays uncached (the CPU would keep stale lines)", r.mode == cohprobe.M_UC)
+    configure(true, true, true)
+    r = run_model()
+    chk("everything snoops: the uncached alias reads coherently too", r.read_uc_ok == 1 && r.mode == cohprobe.M_WB)
+}
+
+fn check_failures() {
+    configure(true, true, false)
+    g_engine_fails = true
+    var r: cohprobe.Result = run_model()
+    chk("engine failure: status says engine", r.status == cohprobe.ST_ENGINE)
+    chk("engine failure: no verdict and no timings", r.mode == cohprobe.M_NONE && r.cpu[0] == 0 && r.wb[2] == 0)
+    configure(true, true, false)
+    g_partial = true
+    r = run_model()
+    chk("half-written rectangle is not coherent", r.write_ok == 0 && r.write_seen == cohprobe.T_OTHER)
+    var ops: cohprobe.Ops = cohprobe.ops_new()
+    var dead: cohprobe.Result = cohprobe.result_new()
+    cohprobe.run(&ops, &dead)
+    chk("default operations behave like a dead engine", dead.status == cohprobe.ST_ENGINE && dead.mode == cohprobe.M_NONE)
+}
+
+fn check_pat() {
+    var tgl: [u64; 8] = [3, 1, 2, 0, 3, 3, 3, 3]
+    chk("Linux Tiger Lake table: index 4 is write-back", cohprobe.pick_wb_attr(&tgl) == cohprobe.A_IDX4)
+    var idx0: [u64; 8] = [3, 1, 2, 0, 1, 0, 0, 0]
+    chk("index 4 not write-back, index 0 is: use index 0", cohprobe.pick_wb_attr(&idx0) == cohprobe.A_IDX0)
+    var none: [u64; 8] = [0, 1, 2, 0, 0, 1, 2, 0]
+    chk("no write-back entry: no alias", cohprobe.pick_wb_attr(&none) == cohprobe.A_NONE)
+    chk("legacy firmware bytes 0x37 and 0x3b are write-back", cohprobe.pat_is_wb(0x37) && cohprobe.pat_is_wb(0x3b))
+    chk("uncached, write-combining and write-through are not write-back", !cohprobe.pat_is_wb(0) && !cohprobe.pat_is_wb(1) && !cohprobe.pat_is_wb(2))
+    chk("LLC bit alone is not write-back", !cohprobe.pat_is_wb(0x04))
+}
+
+fn check_helpers() {
+    chk("verdict: both ok -> write-back", cohprobe.verdict(1, 1) == cohprobe.M_WB)
+    chk("verdict: one missing -> uncached", cohprobe.verdict(1, 0) == cohprobe.M_UC && cohprobe.verdict(0, 1) == cohprobe.M_UC && cohprobe.verdict(0, 0) == cohprobe.M_UC)
+    chk("sizes: 64x64, 256x256, 1000x600", cohprobe.size_pixels(0) == 4096 && cohprobe.size_pixels(1) == 65536 && cohprobe.size_pixels(2) == 600000)
+    var cpu: [u64; 3] = [10, 100, 1000]
+    var fast: [u64; 3] = [50, 60, 70]
+    var never: [u64; 3] = [50, 200, 2000]
+    var all: [u64; 3] = [5, 6, 7]
+    chk("break-even: first size where the engine is faster", cohprobe.break_even(&cpu, &fast) == 65536)
+    chk("break-even: never faster -> 0", cohprobe.break_even(&cpu, &never) == 0)
+    chk("break-even: faster everywhere -> smallest size", cohprobe.break_even(&cpu, &all) == 4096)
+    chk("break-even: equal cycles do not count as a win", cohprobe.break_even(&cpu, &cpu) == 0)
+}
+
+fn main() -> i32 {
+    check_coherent()
+    check_incoherent()
+    check_mixed()
+    check_failures()
+    check_pat()
+    check_helpers()
+    return 0
+}

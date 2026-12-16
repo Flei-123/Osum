@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Copy-engine cache coherence probe E2a (docs/INTEL-GPU.md section 19.6). The test sequence is pure: every memory
+// operation is injected through `Ops`, so the same code runs against the real engine in the kernel and against a
+// cache model in the host gate (tools/intelgpu/cohprobe.fi).
+//
+// One scratch surface is reached through three views: the CPU (cached), an engine alias with an uncached PTE and an
+// engine alias with a write-back PTE. The probe answers two questions:
+//   write test: the CPU leaves dirty lines, the engine fills through the WB alias, the CPU reads WITHOUT a flush.
+//   read test:  the CPU leaves dirty lines in a source, the engine copies it out, the CPU flushes the destination and reads it.
+export {
+    Ops, Result, ops_new, result_new, run, pick_wb_attr, pat_is_wb, verdict, break_even, size_pixels, size_index_count,
+    A_NONE, A_IDX4, A_IDX0, M_NONE, M_UC, M_WB,
+    ST_NONE, ST_OK, ST_NO_WB_ENTRY, ST_ENGINE, ST_MEMORY, ST_MAP, ST_NO_ENGINE,
+    T_STALE, T_CPU, T_ENGINE, T_OTHER, PITCH_PIXELS, SURFACE_ROWS, SIZE_COUNT, PAT_ENTRIES
+}
+
+const A_NONE: u64 = 0
+const A_IDX4: u64 = 1
+const A_IDX0: u64 = 2
+
+// What the engine should use for the back buffer after the probe (docs/INTEL-GPU.md 19.6 decision).
+const M_NONE: u64 = 0
+const M_UC: u64 = 1
+const M_WB: u64 = 2
+
+const ST_NONE: u64 = 0
+const ST_OK: u64 = 1
+const ST_NO_WB_ENTRY: u64 = 2
+const ST_ENGINE: u64 = 3
+const ST_MEMORY: u64 = 4
+const ST_MAP: u64 = 5
+const ST_NO_ENGINE: u64 = 6
+
+// What a read found: the old RAM content, the CPU's dirty colour, the engine's colour or something else.
+const T_STALE: u64 = 0
+const T_CPU: u64 = 1
+const T_ENGINE: u64 = 2
+const T_OTHER: u64 = 3
+
+const PAT_ENTRIES: u64 = 8
+const PAT_MEMTYPE_MASK: u64 = 3
+const PAT_MEMTYPE_WB: u64 = 3
+const PAT_INDEX_WB_PTE: u64 = 4
+const PAT_INDEX_DEFAULT: u64 = 0
+
+// Page-aligned rows: a rectangle flush never straddles a row's page and the 600 rows are exactly 600 pages.
+const PITCH_PIXELS: u64 = 1024
+const SURFACE_ROWS: u64 = 600
+const SIZE_COUNT: u64 = 3
+const SMALL: u64 = 64
+const MEDIUM: u64 = 256
+const LARGE_W: u64 = 1000
+const LARGE_H: u64 = 600
+const TIMING_RUNS: u64 = 3
+const PREFLUSH_NONE: u64 = 0
+
+const COLOR_STALE: u64 = 0x00123456
+const COLOR_CPU: u64 = 0x00aa5511
+const COLOR_ENGINE: u64 = 0x0033cc77
+
+struct Ops {
+    fill_cpu: fn(u64, u64, u64, u64, u64) -> u64,
+    fill_uc: fn(u64, u64, u64, u64, u64) -> u64,
+    fill_wb: fn(u64, u64, u64, u64, u64) -> u64,
+    copy_wb_to_uc: fn(u64, u64, u64, u64, u64, u64) -> u64,
+    copy_uc_to_uc: fn(u64, u64, u64, u64, u64, u64) -> u64,
+    flush: fn(u64, u64, u64, u64) -> u64,
+    read_px: fn(u64, u64) -> u64,
+    tsc: fn() -> u64
+}
+
+struct Result {
+    status: u64,
+    attr: u64,
+    mode: u64,
+    write_ok: u64,
+    read_ok: u64,
+    read_uc_ok: u64,
+    write_seen: u64,
+    read_seen: u64,
+    read_uc_seen: u64,
+    cpu: [u64; 3],
+    uc: [u64; 3],
+    wb: [u64; 3],
+    break_even_uc: u64,
+    break_even_wb: u64
+}
+
+// Default operations model a dead engine: every engine call fails, so a half-wired Ops can never report success.
+fn cpu5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    return 0
+}
+
+fn dead5(a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 {
+    return 1
+}
+
+fn dead6(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
+    return 1
+}
+
+fn nop4(a: u64, b: u64, c: u64, d: u64) -> u64 {
+    return 0
+}
+
+fn nop2(a: u64, b: u64) -> u64 {
+    return 0
+}
+
+fn nop0() -> u64 {
+    return 0
+}
+
+fn ops_new() -> Ops {
+    return Ops { fill_cpu: cpu5, fill_uc: dead5, fill_wb: dead5, copy_wb_to_uc: dead6, copy_uc_to_uc: dead6, flush: nop4, read_px: nop2, tsc: nop0 }
+}
+
+fn result_new() -> Result {
+    return Result {
+        status: ST_NONE, attr: A_NONE, mode: M_NONE, write_ok: 0, read_ok: 0, read_uc_ok: 0, write_seen: T_OTHER, read_seen: T_OTHER,
+        read_uc_seen: T_OTHER, cpu: [0, 0, 0], uc: [0, 0, 0], wb: [0, 0, 0], break_even_uc: 0, break_even_wb: 0
+    }
+}
+
+// Memory type is bits 1:0 of a PAT register byte (Linux GEN8_PPAT_*: UC 0, WC 1, WT 2, WB 3).
+fn pat_is_wb(reg: u64) -> bool {
+    return (reg & PAT_MEMTYPE_MASK) == PAT_MEMTYPE_WB
+}
+
+// The PTE attribute the engine alias uses: PAT index 4 (what ppgtt.CACHE_WB encodes) or, failing that, index 0 (what
+// i915 uses for cached objects). `regs` points at the eight dwords read from GEN12_PAT_INDEX(0..7).
+fn pick_wb_attr(regs: *mut [u64; 8]) -> u64 {
+    if pat_is_wb((*regs)[PAT_INDEX_WB_PTE]) {
+        return A_IDX4
+    }
+    if pat_is_wb((*regs)[PAT_INDEX_DEFAULT]) {
+        return A_IDX0
+    }
+    return A_NONE
+}
+
+// Both coherent directions are needed before the flush can go: a WB alias that only writes coherently still leaves
+// the engine reading stale RAM.
+fn verdict(write_ok: u64, read_ok: u64) -> u64 {
+    if write_ok == 1 && read_ok == 1 {
+        return M_WB
+    }
+    return M_UC
+}
+
+fn size_index_count() -> u64 {
+    return SIZE_COUNT
+}
+
+fn size_w(i: u64) -> u64 {
+    if i == 0 {
+        return SMALL
+    }
+    if i == 1 {
+        return MEDIUM
+    }
+    return LARGE_W
+}
+
+fn size_h(i: u64) -> u64 {
+    if i == 0 {
+        return SMALL
+    }
+    if i == 1 {
+        return MEDIUM
+    }
+    return LARGE_H
+}
+
+fn size_pixels(i: u64) -> u64 {
+    return size_w(i) * size_h(i)
+}
+
+fn classify(color: u64) -> u64 {
+    if color == COLOR_CPU {
+        return T_CPU
+    }
+    if color == COLOR_ENGINE {
+        return T_ENGINE
+    }
+    if color == COLOR_STALE {
+        return T_STALE
+    }
+    return T_OTHER
+}
+
+// All sample points of a SMALL x SMALL rectangle at (0, y0) must agree, or the answer is T_OTHER.
+fn sample_rect(ops: *mut Ops, y0: u64) -> u64 {
+    let last: u64 = SMALL - 1
+    let half: u64 = SMALL / 2
+    let first: u64 = classify((*ops).read_px(0, y0))
+    if classify((*ops).read_px(last, y0)) != first || classify((*ops).read_px(0, y0 + last)) != first {
+        return T_OTHER
+    }
+    if classify((*ops).read_px(last, y0 + last)) != first || classify((*ops).read_px(half, y0 + half)) != first {
+        return T_OTHER
+    }
+    return first
+}
+
+// Put `color` into RAM only: the CPU writes and flushes, so no cache line holds the rectangle afterwards.
+fn settle_ram(ops: *mut Ops, x2: u64, y1: u64, y2: u64, color: u64) -> bool {
+    if (*ops).fill_cpu(0, y1, x2, y2, color) != 0 {
+        return false
+    }
+    return (*ops).flush(0, y1, x2, y2) == 0
+}
+
+fn engine_ok(r: u64) -> bool {
+    return r == 0
+}
+
+// Write test: dirty CPU lines, engine fill through the WB alias, CPU read without a flush.
+fn write_test(ops: *mut Ops, res: *mut Result) -> bool {
+    if !settle_ram(ops, SMALL, 0, SMALL, COLOR_STALE) {
+        return false
+    }
+    let _dirty_w: u64 = (*ops).fill_cpu(0, 0, SMALL, SMALL, COLOR_CPU)
+    if !engine_ok((*ops).fill_wb(0, 0, SMALL, SMALL, COLOR_ENGINE)) {
+        (*res).status = ST_ENGINE
+        return false
+    }
+    (*res).write_seen = sample_rect(ops, 0)
+    if (*res).write_seen == T_ENGINE {
+        (*res).write_ok = 1
+    }
+    return true
+}
+
+// Read test: dirty CPU source, engine copy into the UC alias, CPU flush of the destination, then read it.
+// `via_wb` picks the alias the engine reads the source through.
+fn read_test(ops: *mut Ops, via_wb: bool) -> u64 {
+    let dst_y: u64 = SMALL
+    if !settle_ram(ops, SMALL, 0, SMALL, COLOR_STALE) || !settle_ram(ops, SMALL, dst_y, dst_y + SMALL, COLOR_STALE) {
+        return T_OTHER
+    }
+    let _dirty_r: u64 = (*ops).fill_cpu(0, 0, SMALL, SMALL, COLOR_CPU)
+    var r: u64 = 0
+    if via_wb {
+        r = (*ops).copy_wb_to_uc(0, dst_y, 0, 0, SMALL, SMALL)
+    } else {
+        r = (*ops).copy_uc_to_uc(0, dst_y, 0, 0, SMALL, SMALL)
+    }
+    if !engine_ok(r) {
+        return T_OTHER
+    }
+    let _f: u64 = (*ops).flush(0, dst_y, SMALL, dst_y + SMALL)
+    return sample_rect(ops, dst_y)
+}
+
+fn lower(a: u64, b: u64) -> u64 {
+    if b < a {
+        return b
+    }
+    return a
+}
+
+// Smallest of three timings; the first run warms the TLBs and caches.
+fn cycles_cpu(ops: *mut Ops, w: u64, h: u64) -> u64 {
+    var best: u64 = 0xffffffffffffffff
+    var i: u64 = 0
+    while i < TIMING_RUNS {
+        let t0: u64 = (*ops).tsc()
+        let _r: u64 = (*ops).fill_cpu(0, 0, w, h, COLOR_CPU)
+        best = lower(best, (*ops).tsc() - t0)
+        i = i + 1
+    }
+    return best
+}
+
+// UC variant cost: drop the destination lines before and after the engine fill (section 19.5).
+fn cycles_uc(ops: *mut Ops, w: u64, h: u64) -> u64 {
+    var best: u64 = 0xffffffffffffffff
+    var i: u64 = 0
+    while i < TIMING_RUNS {
+        let t0: u64 = (*ops).tsc()
+        let _a: u64 = (*ops).flush(0, 0, w, h)
+        let _r: u64 = (*ops).fill_uc(0, 0, w, h, COLOR_ENGINE)
+        let _b: u64 = (*ops).flush(0, 0, w, h)
+        best = lower(best, (*ops).tsc() - t0)
+        i = i + 1
+    }
+    return best
+}
+
+fn cycles_wb(ops: *mut Ops, w: u64, h: u64) -> u64 {
+    var best: u64 = 0xffffffffffffffff
+    var i: u64 = 0
+    while i < TIMING_RUNS {
+        let t0: u64 = (*ops).tsc()
+        let _r: u64 = (*ops).fill_wb(0, 0, w, h, COLOR_ENGINE)
+        best = lower(best, (*ops).tsc() - t0)
+        i = i + 1
+    }
+    return best
+}
+
+// Smallest measured rectangle (in pixels) where the engine beats the CPU fill; 0 when it never does.
+fn break_even(cpu: *mut [u64; 3], engine: *mut [u64; 3]) -> u64 {
+    var i: u64 = 0
+    while i < SIZE_COUNT {
+        if (*engine)[i] < (*cpu)[i] {
+            return size_pixels(i)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn time_sizes(ops: *mut Ops, res: *mut Result) {
+    var i: u64 = 0
+    while i < SIZE_COUNT {
+        (*res).cpu[i] = cycles_cpu(ops, size_w(i), size_h(i))
+        (*res).uc[i] = cycles_uc(ops, size_w(i), size_h(i))
+        (*res).wb[i] = cycles_wb(ops, size_w(i), size_h(i))
+        i = i + 1
+    }
+    (*res).break_even_uc = break_even(&(*res).cpu, &(*res).uc)
+    (*res).break_even_wb = break_even(&(*res).cpu, &(*res).wb)
+}
+
+// Runs write test, both read tests and the timings. A failed engine submit ends the run with ST_ENGINE; the caller
+// owns the hang policy (docs/INTEL-GPU.md 19.3), nothing here retries.
+fn run(ops: *mut Ops, res: *mut Result) {
+    if !write_test(ops, res) {
+        if (*res).status == ST_NONE {
+            (*res).status = ST_MEMORY
+        }
+        return
+    }
+    (*res).read_seen = read_test(ops, true)
+    if (*res).read_seen == T_CPU {
+        (*res).read_ok = 1
+    }
+    (*res).read_uc_seen = read_test(ops, false)
+    if (*res).read_uc_seen == T_CPU {
+        (*res).read_uc_ok = 1
+    }
+    (*res).mode = verdict((*res).write_ok, (*res).read_ok)
+    time_sizes(ops, res)
+    (*res).status = ST_OK
+}

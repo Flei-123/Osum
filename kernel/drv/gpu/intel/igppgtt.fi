@@ -8,7 +8,7 @@ import gpu.intel.ppgtt4
 import drv.gpu.intel.igflush
 
 export {
-    build, attach_context, status, pool_pages, mapped, audit_bad, pdp0,
+    build, attach_context, status, pool_pages, mapped, audit_bad, pdp0, map_region, allow_region, sync_pool,
     S_OFF, S_NO_MEM, S_CREATE, S_MAP, S_OK
 }
 
@@ -18,8 +18,10 @@ const S_CREATE: u64 = 2
 const S_MAP: u64 = 3
 const S_OK: u64 = 4
 const PAGE: u64 = 0x1000
-// 7 fixed pages + up to 9 page tables for a 16 MiB back buffer on a misaligned base + 3 top-level pages (4-level mode).
-const POOL_PAGES: u64 = 24
+// 7 fixed pages + up to 9 page tables for a 16 MiB back buffer on a misaligned base + 3 top-level pages (4-level mode),
+// plus room for the second views: up to 9 page tables for a write-back alias of the back buffer (compositor) and 4 for
+// the coherence probe's two aliases.
+const POOL_PAGES: u64 = 36
 const IDENTITY_LIMIT: u64 = 0x40000000
 
 static mut g_state: [u64; 12] = [0 as u64; 12]
@@ -27,6 +29,8 @@ static mut g_status: u64 = 0
 static mut g_pool_phys: u64 = 0
 static mut g_back_phys: u64 = 0
 static mut g_back_pages: u64 = 0
+static mut g_extra_phys: u64 = 0
+static mut g_extra_pages: u64 = 0
 static mut g_four_level: bool = false
 static mut g_top: ppgtt4.Top = ppgtt4.Top { pml4: 0, pdp: 0, scratch_pdp: 0 }
 
@@ -61,6 +65,9 @@ fn allowed_page(phys: u64) -> u64 {
     if phys >= g_back_phys && phys < g_back_phys + g_back_pages * PAGE {
         return 1
     }
+    if g_extra_pages != 0 && phys >= g_extra_phys && phys < g_extra_phys + g_extra_pages * PAGE {
+        return 1
+    }
     return 0
 }
 
@@ -83,15 +90,27 @@ fn fail(code: u64) -> bool {
     return false
 }
 
-fn map_back(va: u64, phys: u64, pages: u64) -> bool {
+// Maps `pages` pages of memory the driver owns at `va` with one cache type. The same physical pages may be mapped
+// twice with different types (uncached and write-back views); `allow_region` tells the audit about them.
+fn map_region(va: u64, phys: u64, pages: u64, cache: u64) -> bool {
     var i: u64 = 0
     while i < pages {
-        if ppgtt.map(state(), va + i * PAGE, phys + i * PAGE, ppgtt.CACHE_UNCACHED, false) != ppgtt.P_OK {
+        if ppgtt.map(state(), va + i * PAGE, phys + i * PAGE, cache, false) != ppgtt.P_OK {
             return false
         }
         i = i + 1
     }
     return true
+}
+
+fn allow_region(phys: u64, pages: u64) {
+    g_extra_phys = phys
+    g_extra_pages = pages
+}
+
+// The engine walks these tables behind the CPU caches: flush them after every batch of new mappings.
+fn sync_pool() {
+    igflush.settle(mmframe.kva(g_pool_phys), POOL_PAGES * PAGE, true)
 }
 
 fn build(ks: u64, va: u64, phys: u64, pages: u64, four_level: bool) -> bool {
@@ -109,7 +128,7 @@ fn build(ks: u64, va: u64, phys: u64, pages: u64, four_level: bool) -> bool {
     if ppgtt.create(state(), mmframe.kva(pool), POOL_PAGES) != ppgtt.P_OK {
         return fail(S_CREATE)
     }
-    if !map_back(va, phys, pages) {
+    if !map_region(va, phys, pages, ppgtt.CACHE_UNCACHED) {
         return fail(S_MAP)
     }
     g_four_level = four_level

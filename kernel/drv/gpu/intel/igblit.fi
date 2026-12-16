@@ -29,7 +29,7 @@ import gpu.intel.steps
 
 export {
     stage, status, ready, verified, engine_status, submits, fills, copies, rejects, errors, hangs, resets, strikes, hang_test, hang_cycles,
-    fill_rect, copy_rect, fill_cpu, fill_or_cpu,
+    fill_rect, copy_rect, fill_surface, copy_surfaces, fill_cpu, fill_or_cpu,
     S_OFF, S_NO_FLIP, S_NO_MEM, S_MAP, S_ENGINE, S_BLIT, S_VERIFY, S_OK, S_PPGTT, S_DISABLED,
     H_OFF, H_RECOVERED, H_NOT_HUNG, H_DEAD, H_AFTER_FAIL, H_CPU_FAIL, PATH_NONE, PATH_GPU, PATH_CPU
 }
@@ -187,6 +187,39 @@ fn copy_rect(dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
     }
     let began: u64 = time.tsc()
     let r: u64 = blit.copy_rect(mmio.rd, engine_wr, engine_us, &g_engine, &g_blit, dx, dy, sx, sy, w, h)
+    igstat.note_busy(time.since(began))
+    note_result(r)
+    return r
+}
+
+// Another PPGTT view of memory the driver owns (probe aliases, compositor write-back alias): same engine, command
+// buffer and hang policy as the back buffer. Anything but S_OK means "not drawn": the caller draws on the CPU.
+fn view_blit(dst: blit.Surface) -> blit.Blit {
+    if g_gen12 {
+        return blit.blit_new12(dst, g_blit.buf)
+    }
+    return blit.blit_new(dst, g_blit.scratch, g_blit.buf)
+}
+
+fn fill_surface(dst: blit.Surface, x1: u64, y1: u64, x2: u64, y2: u64, color: u64) -> u64 {
+    if !ready() {
+        return engine.S_DEAD
+    }
+    var b: blit.Blit = view_blit(dst)
+    let began: u64 = time.tsc()
+    let r: u64 = blit.fill_rect(mmio.rd, engine_wr, engine_us, &g_engine, &b, x1, y1, x2, y2, color)
+    igstat.note_busy(time.since(began))
+    note_result(r)
+    return r
+}
+
+fn copy_surfaces(dst: blit.Surface, src: blit.Surface, dx: u64, dy: u64, sx: u64, sy: u64, w: u64, h: u64) -> u64 {
+    if !ready() {
+        return engine.S_DEAD
+    }
+    var b: blit.Blit = view_blit(dst)
+    let began: u64 = time.tsc()
+    let r: u64 = blit.copy_between(mmio.rd, engine_wr, engine_us, &g_engine, &b, &src, dx, dy, sx, sy, w, h)
     igstat.note_busy(time.since(began))
     note_result(r)
     return r
