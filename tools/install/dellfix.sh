@@ -9,6 +9,7 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 export BOOT_KERNEL_COPY=1
 . tools/lib/qemu.sh
+. tools/install/fields.sh
 OUT=${1:-$(mktemp -d /root/abbilder/dellfix.XXXXXX)}
 [ -n "${KEEP:-}" ] || trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT"
@@ -88,12 +89,7 @@ mon() { printf '%s\n' "$@" > "$OUT/m.txt"; python3 tools/wm/monitor.py "$SOCK" "
 click() { python3 tools/themestore/click.py "$1" > "$OUT/c.txt"; python3 tools/wm/monitor.py "$SOCK" "$OUT/c.txt" > "$OUT/c.log" 2>&1; sleep 1; }
 keys() { local k; for k in "$@"; do mon "sendkey $k"; sleep 0.35; done; sleep 1; }
 last() { grep -a 'installer: account ks=' "$SER" | tail -1 | sed 's/.*account //'; }
-nth_entry() {
-    grep -aoE "installer: rect id=[0-9]+ kind=4 x=[0-9]+ y=[0-9]+ w=[0-9]+ h=[0-9]+" "$SER" | sed -n "${1}p" \
-        | awk '{ split($5,a,"="); split($6,b,"="); split($7,c,"="); split($8,d,"="); printf "%d,%d", 42 + a[2] + c[2]/2, 62 + b[2] + d[2]/2 }'
-}
-# Entry order: account name, device name, edition, password, repeat password.
-F1=$(nth_entry 1); F2=$(nth_entry 4); F3=$(nth_entry 5)
+F1=$(entry_centre $ENTRY_NAME); F2=$(entry_centre $ENTRY_PASSWORD); F3=$(entry_centre $ENTRY_REPEAT)
 click "$F1"; keys shift-k l o
 [ "$(last)" = "ks=4 go=1" ] && ok "name Klo only: empty password allowed with warning (ks=4)" || bad "state: '$(last)'"
 click "$F2"; keys a b c
