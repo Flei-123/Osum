@@ -373,7 +373,7 @@ Total: 716
 | `noflight` | words_proc.fi |  |  |
 | `noflip` | words_display.fi |  |  |
 | `nofocus` | words_wm.fi |  |  |
-| `nofpu` | fpu.fi |  |  |
+| `nofpu` | fpu.fi | fpusse | word nofpu = SSE really off, boot ends in #UD after the fpu report; static objdump pre-fpu SSE check, QEMU hw_scan/iwl + nofpu boot, pinned pre-fix counter-proo |
 | `nofpuswitch` | fpu.fi |  |  |
 | `nofqlock` | words_locks.fi |  |  |
 | `nofreezewait` | words_wach.fi |  |  |
