@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // LE connect, disconnect and forget commands with link-state waits.
 
+import lib.kstate
+import lib.kstate.ksproc
 import bt.ble
 import drv.bt.btlink
 import bt.hci
 import drv.usb.xhci
 import drv.bt.btbase
 import drv.bt.btpump
-import drv.bt.btreconn
 import drv.bt.btscan
 import drv.bt.btstate
 
@@ -86,6 +87,14 @@ fn connect(state: u64, p: u64, n: u64, at: u64) -> u64 {
     return connect_peer(state, pr, bonded)
 }
 
+const HOLD_TICKS: u64 = 30 * 100 // 30 s at the 100 Hz kernel tick
+
+// After an explicit Disconnect the peer must not pull the link straight back (btreconn honours the hold).
+// Lives here, not in btreconn, so btconn and btreconn do not import each other.
+fn hold_off(state: u64) {
+    btstate.cs(btbase.C_RECON_HOLD, kstate.get(state, ksproc.TICKS) + HOLD_TICKS)
+}
+
 fn disconnect(state: u64) -> u64 {
     if btstate.cg(btbase.C_ATTACHED) == 0 || btstate.cg(btbase.C_READY) == 0 {
         return btbase.CMD_NONE
@@ -93,7 +102,7 @@ fn disconnect(state: u64) -> u64 {
     if btstate.cg(btbase.C_LINK) != btbase.LINK_UP {
         return btbase.CMD_OK
     }
-    btreconn.hold_off(state)
+    hold_off(state)
     let len: u64 = ble.build_disconnect(btstate.frame() + btbase.F_CMD, btstate.cg(btbase.C_HANDLE))
     let seq0: u64 = btstate.cg(btbase.C_CSSEQ)
     if !btpump.send(state, len) || btpump.wait_cs(state, ble.OP_DISCONNECT, seq0) != 0 {

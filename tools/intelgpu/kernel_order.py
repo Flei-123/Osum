@@ -62,10 +62,15 @@ def back_forces_present(src):
         and "ramback.attach(state)" in src and "M_NOPRESENT)\n        && (igback.attach(" in src
 
 
-def compose_shows_pending(src):
+def compose_presents_frame(src):
+    # compose = compose_frame + present_frame; the present half must stay in every caller of compose
+    return before(src, "compose_frame(state)", "present_frame(state, painted)")
+
+
+def present_shows_pending(src):
     # r1350: vsync mode only queues damage (S_PEND); every wmcompose.compose caller (sign-in screen, shell loop) must
     # reach fb.flip through present_pending, not just the WMHOLD demo loop in kgstage
-    return before(src, "compose_frame(state)", "S_VSYNC") and before(src, "S_VSYNC", "present_pending(state)")
+    return before(src, "S_VSYNC", "present_pending(state)")
 
 
 def drop_lines(src, needle):
@@ -80,8 +85,10 @@ RULES = [
     ("igflip.stage refuses a striped front before copy_front", "igflip.fi", "stage", stripe_guarded, "fb.stripe(ks)"),
     ("kgstage.surface turns the vsync present path on after igback.attach", KGSTAGE, "surface", back_forces_present,
      "wmpresent.set_vsync(state, true)"),
-    ("wmcompose.compose shows the queued vsync damage (fb.flip) for every caller", WMCOMPOSE, "compose", compose_shows_pending,
-     "present_pending(state)"),
+    ("wmcompose.compose presents the composed frame", WMCOMPOSE, "compose", compose_presents_frame,
+     "present_frame(state, painted)"),
+    ("wmcompose.present_frame shows the queued vsync damage (fb.flip) for every caller", WMCOMPOSE, "present_frame",
+     present_shows_pending, "present_pending(state)"),
     ("igcursor.stage checks the cursor DDB before enabling", "igcursor.fi", "stage", ddb_checked, "ddb_ready(ks)"),
     ("igcurddb.program shrinks plane 1 before it writes the cursor range", "igcurddb.fi", "program", plane_shrinks_first,
      "put_plane_range(curddb.new_plane_raw())"),

@@ -6,7 +6,6 @@ import wlan.mgmt
 import wlan.iwl_le
 import wlan.iwl_ops
 import wlan.macsel
-import wlan.join_eap
 
 export {
     Join, join_new, join_idle_set, join_clock_set, join_scan_waiting, join_ssid_set, join_pmk_set, join_snonce_set,
@@ -68,6 +67,8 @@ struct Join {
     eap: fn(u64, u64, u64, u64) -> i64,
     eap_ctx: u64,
     has_eap: bool,
+    // Set by join_eap; a hook so that join does not import join_eap (it imports join for the frame I/O).
+    eap_step: fn(u64, u64, u64, u64, u64) -> i64,
     eap_out: [u8; 1504],
     snonce: [u8; 32],
     bssids: [u8; 96],
@@ -82,7 +83,7 @@ struct Join {
 fn join_new() -> Join {
     var j: Join = Join {
         idle: noop_idle, idle_ctx: 0, clock: noop_clock, scan_wait: false,
-        ssid: [0; 32], ssid_len: 0, pmk: [0; 32], eap: no_eap, eap_ctx: 0, has_eap: false, eap_out: [0; 1504], snonce: [0; 32],
+        ssid: [0; 32], ssid_len: 0, pmk: [0; 32], eap: no_eap, eap_ctx: 0, has_eap: false, eap_step: no_eap_step, eap_out: [0; 1504], snonce: [0; 32],
         bssids: [0; 96], setup_done: false, detail: 0, last_status: 0,
         rx: [0; 2400], tx: [0; 2400], key: [0; 256]
     }
@@ -90,6 +91,8 @@ fn join_new() -> Join {
 }
 
 fn no_eap(ctx: u64, pkt: u64, n: u64, out: u64) -> i64 { return 0 }
+
+fn no_eap_step(j: u64, s: u64, g: u64, mac: u64, bssid: u64) -> i64 { return J_SETUP }
 
 fn join_idle_set(j: *mut Join, ctx: u64, f: fn(u64) -> u64) {
     (*j).idle = f
@@ -303,9 +306,9 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
     connect.identity_set(s, (&mac[0]) as u64, bssid)
     connect.pmk_set(s, (&(*j).pmk[0]) as u64)
     var akm: u64 = AKM_PSK
-    if connect.net_security_of(s, k) == beacon.SELF_ENTERPRISE && join_eap.eap_enabled(j) { akm = AKM_8021X }
+    if connect.net_security_of(s, k) == beacon.SELF_ENTERPRISE && (*j).has_eap { akm = AKM_8021X }
     connect.akm_set(s, akm)
-    connect.eap_allow_set(s, join_eap.eap_enabled(j))
+    connect.eap_allow_set(s, (*j).has_eap)
     if !connect.net_choose(s, g, k) { return J_CHOOSE }
     if macsel.peer_add(g, o, bssid) < 0 { return J_PEER }
 
@@ -344,7 +347,8 @@ fn join_connect(j: *mut Join, s: *mut connect.Session, g: *mut device.Device,
     connect.assoz_angenommen(s, true)
 
     if akm == AKM_8021X {
-        let er: i64 = join_eap.eap_authenticate(j, s, g, (&mac[0]) as u64, bssid)
+        let step: fn(u64, u64, u64, u64, u64) -> i64 = (*j).eap_step
+        let er: i64 = step(j as u64, s as u64, g as u64, (&mac[0]) as u64, bssid)
         if er != J_OK { return er }
     }
 
