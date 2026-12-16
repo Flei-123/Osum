@@ -4,8 +4,8 @@
 #   1. three pages render to PNG at the size the app opens (1000x700) with real content
 #   2. dark mode is darker than light mode
 #   3. the grey text look matches the QEMU guest: no colour fringes on text (lcd mode must have them)
-#   4. a directory listing is sorted like the image's (the Colour scheme list of page 24 against a crop of the QEMU picture)
-#   5. every page of the pagemap renders (40 PNGs), none fails
+#   4. a directory listing is sorted like the image's (the Colour scheme list of page 0 against a crop of the QEMU picture)
+#   5. every page of the pagemap renders (one PNG each), none fails
 # Counter-proof of check 3: text=lcd must turn it red.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
@@ -17,7 +17,7 @@ trap 'rm -rf "$T"' EXIT
 RUN="bash tools/settingspreview/run.sh"
 PY="python3 -I"
 
-$RUN 0 1 24 out="$T/light" > "$T/light.log" 2>&1 && ok "light pages rendered" || { bad "light pages rendered"; cat "$T/light.log"; }
+$RUN 0 1 out="$T/light" > "$T/light.log" 2>&1 && ok "light pages rendered" || { bad "light pages rendered"; cat "$T/light.log"; }
 $RUN 1 mode=dark out="$T/dark" > "$T/dark.log" 2>&1 && ok "dark page rendered" || { bad "dark page rendered"; cat "$T/dark.log"; }
 $RUN 1 text=lcd out="$T/lcd" > "$T/lcd.log" 2>&1
 
@@ -38,19 +38,22 @@ read -r _ _ lcd_fringe <<< "$(stats "$T/lcd/page-1.png")"
 awk -v l="$light_lum" -v d="$dark_lum" 'BEGIN{exit !(d < l - 50)}' && ok "dark ($dark_lum) darker than light ($light_lum)" || bad "dark ($dark_lum) vs light ($light_lum)"
 awk -v g="$grey_fringe" -v c="$lcd_fringe" 'BEGIN{exit !(g < 0.5 && c > g * 4)}' && ok "grey text has no colour fringes ($grey_fringe% vs lcd $lcd_fringe%)" || bad "text look (grey $grey_fringe%, lcd $lcd_fringe%)"
 
-# page 24: the scheme list must look like the QEMU guest's (crop taken from its screenshot): contrast, day, midnight, night
+# page 0: the scheme list must look like the QEMU guest's (crop taken from its screenshot, when the list sat on its own
+# page): contrast, day, midnight, night. The list moved to the right column of the Colours page; the first 200x100 px
+# (rows, highlight, text) are identical, the right part depends on the column width.
 ref=tools/settingspreview/reference/page-24-schemes.png
 $PY -c '
 import sys
 import numpy as np
 from PIL import Image
-a = np.asarray(Image.open(sys.argv[1]).convert("RGB").crop((264, 150, 560, 270)), dtype=np.int16)
-b = np.asarray(Image.open(sys.argv[2]).convert("RGB"), dtype=np.int16)
-sys.exit(0 if np.abs(a - b).max() <= 8 else 1)' "$T/light/page-24.png" "$ref" && ok "scheme list sorted like the image" || bad "scheme list differs from the QEMU reference"
+a = np.asarray(Image.open(sys.argv[1]).convert("RGB").crop((599, 150, 799, 250)), dtype=np.int16)
+b = np.asarray(Image.open(sys.argv[2]).convert("RGB").crop((0, 0, 200, 100)), dtype=np.int16)
+sys.exit(0 if np.abs(a - b).max() <= 8 else 1)' "$T/light/page-0.png" "$ref" && ok "scheme list sorted like the image" || bad "scheme list differs from the QEMU reference"
 
 $RUN all out="$T/all" > "$T/all.log" 2>&1 && ok "all pages rendered" || { bad "all pages rendered"; tail -3 "$T/all.log"; }
 n=$(ls "$T/all"/page-*.png 2>/dev/null | wc -l)
-[ "$n" -ge 40 ] && ok "$n pictures" || bad "only $n pictures"
+want=$(awk '/^page /{print $2}' kernel/user/settings.d/settings.pagemap | sort -un | wc -l)
+[ "$n" -ge "$want" ] && ok "$n pictures" || bad "only $n pictures of $want"
 
 printf '\nsettingspreview: %d pass, %d fail\n' "$pass" "$fail"
 [ "$fail" = 0 ]

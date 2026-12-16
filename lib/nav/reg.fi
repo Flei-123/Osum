@@ -6,9 +6,9 @@ export {
     NONE, UNMEASURED, MAX_DEPTH, MAX_ROUTES, MAX_REL, MAX_APPS, DEFAULT_LIMIT,
     F_ADVANCED, F_HIDDEN, F_DYNAMIC, F_HOME,
     E_HEADER, E_APP, E_ROUTE, E_DUP, E_NO_ROUTE, E_ITEM, E_NAME, E_FULL, E_POOL, E_NO_PARENT, E_DEPTH,
-    E_SCHEME, E_DUP_APP, E_MISMATCH, E_LIMIT,
+    E_SCHEME, E_DUP_APP, E_MISMATCH, E_LIMIT, E_ALIAS,
     reset, err_code, err_line, set_err, txn_begin, txn_rollback, app_add, app_limit_set, app_limit,
-    route_add, route_kw, route_controls, related_add,
+    route_add, route_kw, route_controls, related_add, alias_add, alias_count, alias_from, alias_to, canon, canon_len,
     count, app_count, app_name, app_root, app_find, find, resolve, rest_off, parent, child_count, child_at,
     depth, uri, uri_len, title_key, icon_name, order, flags, controls, kw_key, route_app,
     related_count, related_to, related_key, limit_set,
@@ -22,6 +22,8 @@ const MAX_DEPTH: u64 = 4
 const MAX_ROUTES: u64 = 192
 const MAX_REL: u64 = 96
 const MAX_APPS: u64 = 8
+const MAX_ALIAS: u64 = 64
+const CANON_CAP: u64 = 256
 const POOL_MAX: u64 = 20480
 const DEFAULT_LIMIT: u64 = 8
 const MAX_SIDEBAR: u64 = 12
@@ -46,6 +48,7 @@ const E_SCHEME: u64 = 12
 const E_DUP_APP: u64 = 13
 const E_MISMATCH: u64 = 14
 const E_LIMIT: u64 = 15
+const E_ALIAS: u64 = 16
 
 const L_OVER: u64 = 1
 const L_UNMEASURED: u64 = 2
@@ -73,6 +76,13 @@ static mut n_routes: u64 = 0
 static mut rl_to: [u64; 96] = [0 as u64; 96]
 static mut rl_key: [u64; 96] = [0 as u64; 96]
 static mut n_rel: u64 = 0
+static mut al_from: [u64; 64] = [0 as u64; 64]
+static mut al_flen: [u64; 64] = [0 as u64; 64]
+static mut al_to: [u64; 64] = [0 as u64; 64]
+static mut al_tlen: [u64; 64] = [0 as u64; 64]
+static mut n_alias: u64 = 0
+static mut canon_buf: [u8; 256] = [0 as u8; 256]
+static mut canon_n: u64 = 0
 static mut ap_name: [u64; 8] = [0 as u64; 8]
 static mut ap_root: [u64; 8] = [0 as u64; 8]
 static mut ap_limit: [u64; 8] = [0 as u64; 8]
@@ -80,6 +90,7 @@ static mut n_apps: u64 = 0
 static mut b_routes: u64 = 0
 static mut b_rel: u64 = 0
 static mut b_apps: u64 = 0
+static mut b_alias: u64 = 0
 static mut b_pool: u64 = 0
 static mut global_limit: u64 = 0
 static mut err: u64 = 0
@@ -95,6 +106,8 @@ fn reset() {
     n_routes = 0
     n_rel = 0
     n_apps = 0
+    n_alias = 0
+    b_alias = 0
     b_routes = 0
     b_rel = 0
     b_apps = 0
@@ -130,6 +143,7 @@ fn txn_begin() {
     b_routes = n_routes
     b_rel = n_rel
     b_apps = n_apps
+    b_alias = n_alias
     b_pool = pool_n
     err = 0
     err_ln = 0
@@ -139,6 +153,7 @@ fn txn_rollback() {
     n_routes = b_routes
     n_rel = b_rel
     n_apps = b_apps
+    n_alias = b_alias
     pool_n = b_pool
     var i: u64 = 0
     while i < n_routes {
@@ -428,7 +443,108 @@ fn related_add(id: u64, to: u64, tl: u64, key: u64, kl: u64) -> u64 {
     return 1
 }
 
+
+// An alias keeps an old deep link alive after a page moved: `from` is a URI that is NOT a route any more,
+// `to` is a route registered before it. Exact path match only (the query is carried over), no chains, so the
+// answer never depends on the order of alias lines.
+fn alias_find(p: u64, n: u64) -> u64 {
+    var i: u64 = 0
+    while i < n_alias {
+        if route.same_path(pool_ptr(al_from[(i) as usize]), al_flen[(i) as usize], p, n) {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn same_scheme(a: u64, na: u64, b: u64, nb: u64) -> bool {
+    let sa: u64 = route.scheme_len(a, na)
+    let sb: u64 = route.scheme_len(b, nb)
+    return sa != 0 && sa == sb && str_eq(a, sa, b, sb)
+}
+
+fn alias_add(from: u64, fl: u64, to: u64, tl: u64) -> u64 {
+    if !route.valid(from, fl) || !route.valid(to, tl) || route.query_off(from, fl) != NONE || route.query_off(to, tl) != NONE {
+        return set_err(E_NAME, 0)
+    }
+    if !same_scheme(from, fl, to, tl) || find(to, tl) == NONE {
+        return set_err(E_ALIAS, 0)
+    }
+    if find(from, fl) != NONE || alias_find(from, fl) != NONE {
+        return set_err(E_DUP, 0)
+    }
+    if n_alias >= MAX_ALIAS {
+        return set_err(E_FULL, 0)
+    }
+    let of: u64 = put(from, fl)
+    let ot: u64 = put(to, tl)
+    if of == 0 || ot == 0 {
+        return set_err(E_POOL, 0)
+    }
+    al_from[(n_alias) as usize] = of
+    al_flen[(n_alias) as usize] = fl
+    al_to[(n_alias) as usize] = ot
+    al_tlen[(n_alias) as usize] = tl
+    n_alias = n_alias + 1
+    return 1
+}
+
+fn alias_count() -> u64 {
+    return n_alias
+}
+
+fn alias_from(i: u64) -> u64 {
+    return pool_ptr(al_from[(i) as usize])
+}
+
+fn alias_to(i: u64) -> u64 {
+    return pool_ptr(al_to[(i) as usize])
+}
+
+// Canonical form of a URI the caller got from outside: an aliased path is rewritten to its target, anything else is
+// returned untouched. Callers push this (not the input) on the stack so crumbs and Back show the real route.
+fn canon(p: u64, n: u64) -> u64 {
+    canon_n = n
+    let a: u64 = alias_find(p, n)
+    if a == NONE {
+        return p
+    }
+    let tl: u64 = al_tlen[(a) as usize]
+    let q: u64 = route.query_off(p, n)
+    var ql: u64 = 0
+    if q != NONE {
+        ql = n - q + 1
+    }
+    if tl + ql > CANON_CAP {
+        return p
+    }
+    let to: u64 = pool_ptr(al_to[(a) as usize])
+    var i: u64 = 0
+    while i < tl {
+        canon_buf[(i) as usize] = octets.ld8(to, i) as u8
+        i = i + 1
+    }
+    var k: u64 = 0
+    while k < ql {
+        canon_buf[(tl + k) as usize] = octets.ld8(p, n - ql + k) as u8
+        k = k + 1
+    }
+    canon_n = tl + ql
+    return (&canon_buf[0]) as u64
+}
+
+fn canon_len() -> u64 {
+    return canon_n
+}
+
 fn resolve(p: u64, n: u64) -> u64 {
+    let cp: u64 = canon(p, n)
+    let cn: u64 = canon_n
+    return resolve_route(cp, cn)
+}
+
+fn resolve_route(p: u64, n: u64) -> u64 {
     rest = NONE
     var best: u64 = NONE
     var bd: u64 = 0

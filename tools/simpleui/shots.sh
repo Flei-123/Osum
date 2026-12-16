@@ -36,7 +36,7 @@ foto 05a-search
 klickauf srecttabf
 warte 3
 foto 05-netview
-klicksuche srecttabl $((140 * sc)),$((300 * sc))
+$(python3 -I tools/settingsnav/steps.py 11)
 warte 3
 foto 06-system
 SCRIPT

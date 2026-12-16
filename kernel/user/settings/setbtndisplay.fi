@@ -19,7 +19,7 @@ import settings.setids
 import settings.setmotion
 import settings.setstate
 import settings.setsysnet
-export { on_b1, on_ka, on_ksh, on_motion, on_b2, on_bce, on_b2a, on_b2b }
+export { on_b1, on_ka, on_ksh, on_motion, on_b2, on_bce, on_b2a, on_b2b, advanced_picked }
 
 fn on_b1() {
     var k_m_bildno: [u8; 31] = "settings.status.wallpaper_fail\0"
@@ -83,34 +83,17 @@ fn push(cap: u64, field: u64, value: u64) -> bool {
     return !ulib.bad(setcore.dset(field, value))
 }
 
-// The settings daemon owns the brightness when it runs; the driver is asked directly only without a bus.
-fn apply_brightness() -> bool {
-    var k_br: [u8; 19] = "display.brightness\0"
-    if !setcaps.ok(hwcaps.CAP_BACKLIGHT) {
-        return true
-    }
-    let kb: u64 = setcore.level_bright(setbase.kval[(setids.K_CH) as usize])
-    let rc: u64 = setbus.bus_set_num((&k_br[0 as usize]) as u64, kb / 2)
-    if rc == actcli.R_OK {
-        return true
-    }
-    if rc != actcli.R_NOBUS {
-        return false
-    }
-    return !ulib.bad(setcore.dset(setconst.DS_BRIGHT, kb))
-}
-
 // Every call runs even after an earlier failure, so independent settings still apply. Each capability is the one that
 // greys the control that feeds the value (setcapsys.fi); contrast comes from the brightness/contrast dropdown.
+// Brightness is NOT written here: the Display page owns it (slider, live) and a default value must never overwrite it.
 fn apply_driver_values() -> bool {
-    let bright: bool = apply_brightness()
     let contrast: bool = push(hwcaps.CAP_BACKLIGHT, setconst.DS_CONTRAST,
         setcore.level_bright(setbase.kval[(setids.K_CC) as usize]))
     let gamma: bool = push(hwcaps.CAP_GAMMA, setconst.DS_GAMMA, setcore.level_gam(setbase.kval[(setids.K_CG) as usize]))
     let sat: bool = push(hwcaps.CAP_GAMMA, setconst.DS_SAT, setcore.level_sat(setbase.kval[(setids.K_CQ) as usize]))
     let scale: bool = push(hwcaps.CAP_GFX, setconst.DS_SCALE, setbase.kval[(setids.K_CK) as usize])
     let rot: bool = push(hwcaps.CAP_GFX, setconst.DS_ROT, setbase.kval[(setids.K_CD) as usize] * 90)
-    return bright && contrast && gamma && sat && scale && rot
+    return contrast && gamma && sat && scale && rot
 }
 
 // Mirror/Extend: only with two heads; the layout is saved only after the window server took the mode.
@@ -153,6 +136,24 @@ fn apply_mode_row(others_ok: bool) {
     a3 = setcore.num_at((&setbase.l_stat[0 as usize]) as u64, a3, setcore.dget(setconst.DG_PANELW))
     a3 = setcore.text_an((&setbase.l_stat[0 as usize]) as u64, a3, (&m_mal[0 as usize]) as u64)
     let _h: u64 = setcore.num_at((&setbase.l_stat[0 as usize]) as u64, a3, setcore.dget(setconst.DG_PANELH))
+}
+
+// Advanced display dropdowns act the moment they are picked, one value each; nothing else is written.
+fn advanced_picked(id: u64) {
+    var ok: bool = true
+    if id == setids.K_CC {
+        ok = push(hwcaps.CAP_BACKLIGHT, setconst.DS_CONTRAST, setcore.level_bright(setbase.kval[(setids.K_CC) as usize]))
+    } else if id == setids.K_CG {
+        ok = push(hwcaps.CAP_GAMMA, setconst.DS_GAMMA, setcore.level_gam(setbase.kval[(setids.K_CG) as usize]))
+    } else if id == setids.K_CQ {
+        ok = push(hwcaps.CAP_GAMMA, setconst.DS_SAT, setcore.level_sat(setbase.kval[(setids.K_CQ) as usize]))
+    }
+    if !ok {
+        var k_failed: [u8; 18] = "caps.apply_failed\0"
+        let _fail: u64 = say_status((&k_failed[0 as usize]) as u64)
+    }
+    setsysnet.state_read()
+    setbus.report_state()
 }
 
 fn on_b2() {

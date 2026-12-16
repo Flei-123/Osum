@@ -94,9 +94,9 @@ if cfg == "hd":
         flog = open(os.path.join(outdir, "fahren.log"), "rb").read().decode("latin1")
     except OSError:
         flog = ""
-    hits = re.findall(r"fahreauf srecttabl -> \d+,\d+\s+\(rect (\d+),(\d+) (\d+)x(\d+)\)", flog)
+    hits = re.findall(r"fahreauf srecttaby -> \d+,\d+\s+\(rect (\d+),(\d+) (\d+)x(\d+)\)", flog)
     if hits:
-        rect = {"tabl": tuple(int(v) for v in hits[-1])}
+        rect = {"taby": tuple(int(v) for v in hits[-1])}
 
     def mean(img, x, y, w, h):
         n = 0
@@ -115,7 +115,7 @@ if cfg == "hd":
     shots = [px(n) for n in ("04-hover-other", "05-hover-selected", "06-hover-none", "07-down-other")]
     check(rect is not None and all(shots), "hover pictures and rects present")
     if rect is not None and all(shots):
-        rx, ry, rw, rh = rect["tabl"]
+        rx, ry, rw, rh = rect["taby"]
         gx, gy, gw, gh = rx + 6, ry + 4, 110, rh - 8
         hov, sel, none, down = shots
         mh, ms, mn, md = (mean(s, gx, gy, gw, gh) for s in (hov, sel, none, down))

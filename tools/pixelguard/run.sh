@@ -72,7 +72,18 @@ klick 24,780
 warte 3
 klickauf start_Settings
 warte 12
-klickauf srecttabp
+klicksuche srecttabx 140,300
+warte 2
+fahre 700,400
+warte 2
+warte 1
+warte 2
+rad -20
+warte 2
+warte 2
+warte 2
+klicksuche srecttabp 700,400
+warte 2
 warte 3
 foto c-0
 klickauf srectmpgd

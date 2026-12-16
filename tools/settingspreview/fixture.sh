@@ -49,6 +49,9 @@ hid=0
 } > "$W/inputdevs"
 printf 'ps2 present=%d irqs=0 polls=0\n' "$(has_fake mouse && echo 1 || echo 0)" > "$W/inputdiag"
 printf 'version 1\nmode s3\ns3 1\nlowpower_s0 0\n' > "$W/sleep"
+# fake=usbnet: a bound USB network adapter (first line as kernel/fs/procfs/pfsys.fi prints it)
+printf 'usbnet: ready mode=1 link=up rx=12 tx=9 err=0 drop=0\n' > "$W/usbnet"
+printf 'usb1 port=1 vid=0bda pid=8153 class=00 name=USB Ethernet\n' > "$W/usb"
 # the QEMU gates run with uitrace=yes: no caret blink, so a picture is deterministic
 printf 'on\n' > "$W/uitrace"
 {
@@ -90,6 +93,7 @@ printf 'on\n' > "$W/uitrace"
         echo "/proc/inputdiag=$W/inputdiag@0644"
     fi
     has_fake sleep && echo "/proc/sleep=$W/sleep@0644"
+    has_fake usbnet && echo "/proc/usbnet=$W/usbnet@0644" && echo "/proc/usb=$W/usb@0644"
     echo "/mnt/"
     bash tools/appreg/args.sh "$W/appreg"
 } | python3 -I tools/settingspreview/mkfixture.py "$ROOT_DIR"
