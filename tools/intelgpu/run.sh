@@ -737,6 +737,12 @@ if [ -x "$GPUEU_BIN/brw_asm" ] && [ -x "$GPUEU_BIN/brw_disasm" ]; then
     sed 's/ @1 EOT/ EOT/' tools/gpueu/kernels/ps_solid.tgl.asm > "$T/eu-swsb.asm"
     bash tools/gpueu/asm.sh "$T/eu-swsb.asm" 2>/dev/null | cmp -s - tools/gpueu/kernels/ps_solid.tgl.hex \
         && bad "control eu_swsb: dropping the dependency annotation keeps the words" || ok "control eu_swsb: the send's dependency annotation is part of the words"
+    python3 -I tools/gpueu/genxml_packets.py --check tools/gpueu/packets12.tsv > "$T/genxml.txt" 2>&1 \
+        && ok "genxml: the MI headers the repo runs on silicon equal the Tiger Lake packet table ($(grep -c '^OK' "$T/genxml.txt") headers)" \
+        || { bad "genxml: a repo header differs from the packet table"; sed -n 's/^FAIL /  FAIL  genxml: /p' "$T/genxml.txt"; }
+    sed 's/^MI_BATCH_BUFFER_END\t1\t0x05000000/MI_BATCH_BUFFER_END\t1\t0x05000001/' tools/gpueu/packets12.tsv > "$T/packets-mut.tsv"
+    python3 -I tools/gpueu/genxml_packets.py --check "$T/packets-mut.tsv" > /dev/null 2>&1 \
+        && bad "control genxml_mut: a changed header keeps the check green" || ok "control genxml_mut: a changed header turns the check red"
 else
     printf '  SKIP  eu toolchain (brw_asm, brw_disasm: tools/gpueu/build_brw_asm.sh) not found in %s\n' "$GPUEU_BIN"
 fi
