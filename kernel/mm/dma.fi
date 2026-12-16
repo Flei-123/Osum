@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// DMA window API (docs/DRIVER-ARCHITECTURE.md D5): every device-visible buffer is granted
+// through this module, keyed by the PCI BDF of the device that will DMA into it.
+// Without an IOMMU backend a grant is a no-op and the IOVA equals the physical address,
+// so converted drivers behave exactly as before. The VT-d driver installs itself with
+// install() and then maps each granted range into the device's own domain.
+// Invariant of the first IOMMU generation: iova == physical address of the granted memory
+// (identity inside the domain). Drivers must still take device-visible addresses from
+// map()/iova() so a later IOVA allocator only changes this module and the backend.
+
+import mm.mmframe
+
+export {
+    alloc, alloc_one, free, free_one, map, unmap, iova, install, backend_active,
+    BDF_NONE, STAT_ALLOCS, STAT_FREES, STAT_MAPS, STAT_UNMAPS, STAT_FAILED, STAT_COUNT, stat
+}
+
+// Devices without a PCI function (platform/legacy) use this key; backends leave them alone.
+const BDF_NONE: u64 = 0xFFFF
+const FRAME_BYTES: u64 = 4096
+
+const STAT_ALLOCS: u64 = 0
+const STAT_FREES: u64 = 1
+const STAT_MAPS: u64 = 2
+const STAT_UNMAPS: u64 = 3
+const STAT_FAILED: u64 = 4
+const STAT_COUNT: u64 = 5
+
+static mut stats: [u64; 5] = [0 as u64; 5]
+// Backend entry points stored as raw addresses; 0 = passthrough.
+static mut be_grant: u64 = 0
+static mut be_revoke: u64 = 0
+
+fn stat(i: u64) -> u64 {
+    if i >= STAT_COUNT {
+        return 0
+    }
+    return stats[i as usize]
+}
+
+fn bump(i: u64) {
+    stats[i as usize] = stats[i as usize] + 1
+}
+
+// grant(state, dev, phys, bytes) -> iova (0 = refused); revoke(state, dev, iova, bytes)
+fn install(grant: u64, revoke: u64) {
+    be_grant = grant
+    be_revoke = revoke
+}
+
+fn backend_active() -> bool {
+    return be_grant != 0
+}
+
+fn grant(state: u64, dev: u64, addr: u64, bytes: u64) -> u64 {
+    let p: u64 = mmframe.phys(addr)
+    if be_grant == 0 || dev == BDF_NONE {
+        return p
+    }
+    let call: fn(u64, u64, u64, u64) -> u64 = be_grant as fn(u64, u64, u64, u64) -> u64
+    return call(state, dev, p, bytes)
+}
+
+fn revoke(state: u64, dev: u64, iova_addr: u64, bytes: u64) {
+    if be_revoke == 0 || dev == BDF_NONE {
+        return
+    }
+    let call: fn(u64, u64, u64, u64) = be_revoke as fn(u64, u64, u64, u64)
+    call(state, dev, iova_addr, bytes)
+}
+
+// Physically contiguous pages for `dev`; returns the CPU address (0 = out of memory/refused).
+fn alloc(state: u64, dev: u64, pages: u64) -> u64 {
+    let a: u64 = mmframe.frame_run(state, pages)
+    if a == 0 {
+        bump(STAT_FAILED)
+        return 0
+    }
+    if grant(state, dev, a, pages * FRAME_BYTES) == 0 {
+        mmframe.frame_free_run(state, a, pages)
+        bump(STAT_FAILED)
+        return 0
+    }
+    bump(STAT_ALLOCS)
+    return a
+}
+
+fn alloc_one(state: u64, dev: u64) -> u64 {
+    let a: u64 = mmframe.frame_alloc(state)
+    if a == 0 {
+        bump(STAT_FAILED)
+        return 0
+    }
+    if grant(state, dev, a, FRAME_BYTES) == 0 {
+        mmframe.frame_free(state, a)
+        bump(STAT_FAILED)
+        return 0
+    }
+    bump(STAT_ALLOCS)
+    return a
+}
+
+fn free(state: u64, dev: u64, addr: u64, pages: u64) {
+    revoke(state, dev, mmframe.phys(addr), pages * FRAME_BYTES)
+    mmframe.frame_free_run(state, addr, pages)
+    bump(STAT_FREES)
+}
+
+fn free_one(state: u64, dev: u64, addr: u64) {
+    revoke(state, dev, mmframe.phys(addr), FRAME_BYTES)
+    mmframe.frame_free(state, addr)
+    bump(STAT_FREES)
+}
+
+// Streaming mapping of memory the driver does not own (caller buffers). Returns the IOVA.
+fn map(state: u64, dev: u64, addr: u64, bytes: u64) -> u64 {
+    let v: u64 = grant(state, dev, addr, bytes)
+    if v == 0 {
+        bump(STAT_FAILED)
+        return 0
+    }
+    bump(STAT_MAPS)
+    return v
+}
+
+fn unmap(state: u64, dev: u64, iova_addr: u64, bytes: u64) {
+    revoke(state, dev, iova_addr, bytes)
+    bump(STAT_UNMAPS)
+}
+
+// Device-visible address of memory that was already granted with alloc()/map().
+fn iova(state: u64, dev: u64, addr: u64) -> u64 {
+    return mmframe.phys(addr)
+}

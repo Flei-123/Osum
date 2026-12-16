@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Second-level (IOVA -> physical) page tables, 3 or 4 levels, 4 KiB leaves only.
+
+import drv.iommu.vtdmem
+import drv.iommu.vtdregs
+
+export { root_new, map_page, unmap_page }
+
+const PAGE_SHIFT: u64 = 12
+const LEVEL_BITS: u64 = 9
+const INDEX_MASK: u64 = 511
+const ENTRY_BYTES: u64 = 8
+const PRESENT_BITS: u64 = 3
+
+fn root_new(state: u64) -> u64 {
+    return vtdmem.table_page(state)
+}
+
+fn index_at(iova: u64, level: u64) -> u64 {
+    return (iova >> (PAGE_SHIFT + (level - 1) * LEVEL_BITS)) & INDEX_MASK
+}
+
+// Physical address of the level-1 table that covers `iova`; 0 when a level is missing and
+// create is false (or no memory). Intermediate entries carry R+W because rights are
+// intersected over every level of the walk.
+fn leaf_table(state: u64, root: u64, levels: u64, iova: u64, create: bool) -> u64 {
+    var table: u64 = root
+    var level: u64 = levels
+    while level > 1 {
+        let slot: u64 = table + index_at(iova, level) * ENTRY_BYTES
+        var entry: u64 = vtdmem.rd(slot)
+        if (entry & PRESENT_BITS) == 0 {
+            if !create {
+                return 0
+            }
+            let next: u64 = vtdmem.table_page(state)
+            if next == 0 {
+                return 0
+            }
+            entry = next | PRESENT_BITS
+            vtdmem.wr(slot, entry)
+        }
+        table = entry & vtdregs.SL_ADDR_MASK
+        level = level - 1
+    }
+    return table
+}
+
+fn map_page(state: u64, root: u64, levels: u64, iova: u64, phys: u64) -> bool {
+    let table: u64 = leaf_table(state, root, levels, iova, true)
+    if table == 0 {
+        return false
+    }
+    let slot: u64 = table + index_at(iova, 1) * ENTRY_BYTES
+    vtdmem.wr(slot, (phys & vtdregs.SL_ADDR_MASK) | PRESENT_BITS)
+    return true
+}
+
+fn unmap_page(state: u64, root: u64, levels: u64, iova: u64) {
+    let table: u64 = leaf_table(state, root, levels, iova, false)
+    if table == 0 {
+        return
+    }
+    vtdmem.wr(table + index_at(iova, 1) * ENTRY_BYTES, 0)
+}

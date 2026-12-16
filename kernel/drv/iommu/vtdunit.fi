@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// One VT-d remapping unit: attach (map registers, check capabilities), enable, disable.
+
+import arch.x86_64.apic
+import drv.iommu.vtdqi
+import drv.iommu.vtdregs
+import lib.tscwait
+import libc.regio
+import serial
+
+export {
+    MAX_UNITS, ERR_ROOT, ERR_QUEUE, ERR_INVALIDATE, ERR_FLUSH, ERR_ENABLE,
+    attach, enable, disable, regs_of, levels_of, aw_of, flush_domain
+}
+
+const MAX_UNITS: u64 = 8
+const WAIT_MS: u64 = 200
+const SPIN_LIMIT: u64 = 20000000
+const LEVELS_39: u64 = 3
+const LEVELS_48: u64 = 4
+
+const ERR_ROOT: u64 = 1
+const ERR_QUEUE: u64 = 2
+const ERR_INVALIDATE: u64 = 3
+const ERR_FLUSH: u64 = 4
+const ERR_ENABLE: u64 = 5
+
+static mut u_regs: [u64; 8] = [0 as u64; 8]
+static mut u_cap: [u64; 8] = [0 as u64; 8]
+static mut u_ecap: [u64; 8] = [0 as u64; 8]
+
+fn say(msg: u64, unit: u64) {
+    serial.puts(msg)
+    serial.dec(unit)
+    serial.nl()
+}
+
+fn regs_of(unit: u64) -> u64 {
+    return u_regs[unit as usize]
+}
+
+fn sagaw_of(unit: u64) -> u64 {
+    return (u_cap[unit as usize] >> vtdregs.CAP_SAGAW_SHIFT) & vtdregs.CAP_SAGAW_MASK
+}
+
+// The 39-bit (3-level) format is preferred when offered: it needs one table page less per
+// domain and QEMU's default unit only offers it; the Surface units offer 4-level only.
+fn levels_of(unit: u64) -> u64 {
+    if (sagaw_of(unit) & vtdregs.SAGAW_39) != 0 {
+        return LEVELS_39
+    }
+    return LEVELS_48
+}
+
+fn aw_of(unit: u64) -> u64 {
+    if levels_of(unit) == LEVELS_39 {
+        return vtdregs.AW_39
+    }
+    return vtdregs.AW_48
+}
+
+// Maps the register page and refuses units that lack queued invalidation or pass-through:
+// without PT every untouched device would need a full identity domain.
+fn attach(state: u64, unit: u64, base: u64) -> bool {
+    var s_noqi: [u8; 28] = "iommu: unit lacks QI, unit \0"
+    var s_nopt: [u8; 34] = "iommu: unit lacks pass-through, \0\0"
+    var s_noaw: [u8; 36] = "iommu: unit offers no usable AW, \0\0\0"
+    if unit >= MAX_UNITS || base == 0 || (base & 0xFFF) != 0 {
+        return false
+    }
+    let v: u64 = apic.map_device(state, base)
+    if v == 0 {
+        return false
+    }
+    let cap: u64 = regio.read64(v + vtdregs.R_CAP)
+    let ecap: u64 = regio.read64(v + vtdregs.R_ECAP)
+    u_regs[unit as usize] = v
+    u_cap[unit as usize] = cap
+    u_ecap[unit as usize] = ecap
+    if (ecap & vtdregs.ECAP_QI) == 0 {
+        say((&s_noqi[0]) as u64, unit)
+        return false
+    }
+    if (ecap & vtdregs.ECAP_PT) == 0 {
+        say((&s_nopt[0]) as u64, unit)
+        return false
+    }
+    if (sagaw_of(unit) & (vtdregs.SAGAW_39 | vtdregs.SAGAW_48)) == 0 {
+        say((&s_noaw[0]) as u64, unit)
+        return false
+    }
+    return true
+}
+
+// Waits until the GSTS bit(s) equal `want` (bit set) or 0 (bit cleared).
+fn wait_status(state: u64, regs: u64, bit: u64, want: u64) -> bool {
+    let deadline: u64 = tscwait.deadline_ms(state, WAIT_MS)
+    var spins: u64 = 0
+    while (regio.read32(regs + vtdregs.R_GSTS) & bit) != want {
+        if tscwait.passed(deadline, spins, SPIN_LIMIT) {
+            return false
+        }
+        spins = spins + 1
+    }
+    return true
+}
+
+fn command(state: u64, regs: u64, cmd: u64) -> bool {
+    let keep: u64 = regio.read32(regs + vtdregs.R_GSTS) & vtdregs.G_PERSIST
+    regio.write32(regs + vtdregs.R_GCMD, keep | cmd)
+    return wait_status(state, regs, cmd, cmd)
+}
+
+fn flush_write_buffer(state: u64, regs: u64) -> bool {
+    let keep: u64 = regio.read32(regs + vtdregs.R_GSTS) & vtdregs.G_PERSIST
+    regio.write32(regs + vtdregs.R_GCMD, keep | vtdregs.G_WBF)
+    return wait_status(state, regs, vtdregs.G_WBF, 0)
+}
+
+// Returns 0 on success or the ERR_* step that failed; the caller then calls disable().
+fn enable(state: u64, unit: u64, root_phys: u64) -> u64 {
+    let regs: u64 = u_regs[unit as usize]
+    regio.write64(regs + vtdregs.R_RTADDR, root_phys)
+    if !command(state, regs, vtdregs.G_SRTP) {
+        return ERR_ROOT
+    }
+    if !vtdqi.prepare(state, unit, regs) || !command(state, regs, vtdregs.G_QIE) {
+        return ERR_QUEUE
+    }
+    // Firmware may have left cached entries behind; start from an empty context/IOTLB cache.
+    if !vtdqi.context_global(state, unit, regs) || !vtdqi.iotlb_global(state, unit, regs) {
+        return ERR_INVALIDATE
+    }
+    if (u_cap[unit as usize] & vtdregs.CAP_RWBF) != 0 && !flush_write_buffer(state, regs) {
+        return ERR_FLUSH
+    }
+    if !command(state, regs, vtdregs.G_TE) {
+        return ERR_ENABLE
+    }
+    return 0
+}
+
+fn disable(state: u64, unit: u64) {
+    let regs: u64 = u_regs[unit as usize]
+    let keep: u64 = regio.read32(regs + vtdregs.R_GSTS) & vtdregs.G_PERSIST
+    regio.write32(regs + vtdregs.R_GCMD, keep & (~vtdregs.G_TE) & 0xFFFFFFFF)
+    wait_status(state, regs, vtdregs.G_TE, 0)
+}
+
+fn flush_domain(state: u64, unit: u64, did: u64) -> bool {
+    return vtdqi.iotlb_domain(state, unit, u_regs[unit as usize], did)
+}

@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Memory helpers for hardware-walked VT-d structures (root/context/page tables, queues).
+
+import arch.machine
+import libc.regio
+import mm.mmframe
+
+export { table_page, flush_range, rd, wr }
+
+const CACHE_LINE: u64 = 64
+const PAGE_BYTES: u64 = 4096
+
+// Zeroed page for a table. Frames below 1 GiB are identity mapped, so the physical
+// address returned here is the one the hardware gets and kva() is a no-op for it.
+fn table_page(state: u64) -> u64 {
+    let p: u64 = mmframe.frame_alloc(state)
+    if p == 0 {
+        return 0
+    }
+    regio.zero64(mmframe.kva(p), PAGE_BYTES)
+    flush_range(p, PAGE_BYTES)
+    return p
+}
+
+// Units without ECAP.C do not snoop the CPU caches while walking tables (both units of
+// the Surface Laptop 4 report C=0), so every table write must reach memory explicitly.
+fn flush_range(addr: u64, bytes: u64) {
+    var a: u64 = mmframe.kva(addr) & (~(CACHE_LINE - 1))
+    let end: u64 = mmframe.kva(addr) + bytes
+    while a < end {
+        machine.cache_flush_line(a)
+        a = a + CACHE_LINE
+    }
+    machine.barrier()
+}
+
+fn rd(phys: u64) -> u64 {
+    return regio.read64(mmframe.kva(phys))
+}
+
+fn wr(phys: u64, v: u64) {
+    regio.write64(mmframe.kva(phys), v)
+    flush_range(phys, 8)
+}
