@@ -116,21 +116,38 @@ cat > "$OUT/dreh.txt" <<'DREH'
 warteauf explorer: ready || 240
 warte 8
 foto 10-grund
+# --- KOPIEREN (Punkt 1): ONE file (row 2 = alpha.txt, the folders bilder/notizen sort first) goes into
+# /data/bilder. Done before Ctrl+A: a click inside a multi-selection keeps the selection; copying everything would
+# also paste bilder into itself. Enter opens the folder (the scripted double click never reached the table).
+klickauf ftabzeile2
+warte 2
+taste ctrl-c
+warte 3
+marke explorer: cd /data/bilder n=
+klickauf ftabzeile0
+warte 2
+taste ret
+warteneu explorer: cd /data/bilder n=[0-9]+ || 60
+warte 4
+marke explorer: paste n=1 rc=
+taste ctrl-v
+warteneu explorer: paste n=1 rc=[0-9]+ || 60
+warte 8
+foto 12-eingefuegt
+# back to /data: the steps below expect the table of /data
+# the transfer window took the focus: click the table before Backspace goes up
+klickauf ftab
+warte 2
+marke explorer: cd /data n=
+taste backspace
+warteneu explorer: cd /data n=[0-9]+ || 60
+warte 4
 # --- ALLES AUSWAEHLEN (Punkt 3)
 klickauf ftab
 warte 2
 taste ctrl-a
 warte 3
 foto 11-auswahl
-# --- KOPIEREN (Punkt 1)
-taste ctrl-c
-warte 3
-doppelauf ftabzeile0
-warteauf explorer: cd /data/bilder || 60
-warte 4
-taste ctrl-v
-warte 8
-foto 12-eingefuegt
 # --- DAS KONTEXTMENUE
 rklickauf ftab
 warteauf explorer: menurect || 60
@@ -222,7 +239,8 @@ hat "$S" 'explorer: crumbs n=[0-9]+ field=1' \
     "Punkt 6: Strg+L macht aus der Leiste ein Textfeld"
 
 # --- Punkt 3: die Mehrfachauswahl.
-aus=$(groesste "$S" 'explorer: sel n=[0-9]+')
+# the key trace carries the selection size right after Ctrl+A; a 'sel n=' line only follows plain clicks
+aus=$(groesste "$S" 'explorer: key 1 n=[0-9]+')
 [ "${aus:-0}" -ge 2 ] 2>/dev/null \
     && ok "item 3: Ctrl+A selected $aus rows" \
     || bad "item 3: at most ${aus:-0} rows selected -- Ctrl+A does not work"
@@ -232,7 +250,13 @@ clipn=$(groesste "$S" 'explorer: clip n=[0-9]+')
 [ "${clipn:-0}" -ge 1 ] 2>/dev/null \
     && ok "item 1: Ctrl+C put $clipn paths into the clipboard" \
     || bad "item 1: the clipboard stayed empty -- Ctrl+C does not work"
-hat "$S" 'explorer: paste n=[0-9]+' "Punkt 1: Strg+V hat eingefuegt"
+hat "$S" 'explorer: cd /data/bilder n=[0-9]+' "item 1: the double click entered the real target folder /data/bilder"
+hat "$S" 'explorer: paste n=1 rc=0' "Punkt 1: Strg+V hat eingefuegt"
+if bash tools/mkfsfi/mkfs.sh list "$OUT/lauf/disk.img" 2>/dev/null | awk '{print $1}' | grep -qx '/data/bilder/alpha.txt'; then
+    ok "item 1: the pasted file arrived in /data/bilder (guest disk)"
+else
+    bad "item 1: /data/bilder/alpha.txt is not on the guest disk after Ctrl+V"
+fi
 
 hat "$S" 'explorer: dlgrect' "Punkt 2: F2 macht den Umbenennen-Dialog auf"
 

@@ -89,48 +89,10 @@ check_case dark_200_en  dark  2 en --transfer-demo-multi "$OUT/dreh-shot.txt" gr
 echo
 
 echo
-echo "== 2b. Real non-blocking copy + delete of seeded folder tree in QEMU =="
-SEED="$OUT/seed.bin"
-dd if=/dev/zero bs=1024 count=48 of="$SEED" 2>/dev/null
-cat > "$OUT/dreh-real.txt" <<'EOF'
-warteauf explorer: ready || 240
-warte 4
-klickauf ftabzeile0
-warte 2
-marke explorer: clip n=
-taste ctrl-c
-warteneu explorer: clip n=[0-9]+ || 40
-taste ctrl-l
-warte 2
-# Typing "/" needs lang=en (the de layout turns the slash key into "-"). The path field is pre-filled with
-# "/xfersrc" (8 chars); Ctrl+L toggles and the field keeps focus after Enter, so Esc precedes Ctrl+V.
-taste backspace
-taste backspace
-taste backspace
-taste backspace
-taste backspace
-taste backspace
-taste backspace
-taste backspace
-tippe /xferdst
-taste ret
-warte 3
-taste esc
-warte 2
-marke explorer: xfer done
-taste ctrl-v
-warteneu explorer: xfer done || 60
-warte 3
-foto 01-real-copied
-EOF
-( cd "$ROOT" && export EH_MKFS_EXTRA="/proc/ /xfersrc/ /xfersrc/pack/ /xfersrc/pack/f1.bin=$SEED@0644 /xfersrc/pack/f2.bin=$SEED@0644 /xfersrc/pack/f3.bin=$SEED@0644 /xfersrc/pack/f4.bin=$SEED@0644 /xfersrc/pack/f5.bin=$SEED@0644 /xfersrc/pack/f6.bin=$SEED@0644 /xferdst/"; DESIGNBUILD="$BUILD_SHARED" bash tools/design/eh6.sh "$OUT/real_copy"   res=1920x1080 accel=kvm tafel=nein lang=en mode=light uiscale=1   "extra=vfs nostart wigapp=/bin/explorer,/xfersrc" drehbuch="$OUT/dreh-real.txt" ) > "$OUT/real_copy.log" 2>&1
-if [ -s "$OUT/real_copy/serial.txt" ] && grep -aq "explorer: xfer done items=7 rc=0" "$OUT/real_copy/serial.txt"; then
-    ok "real_copy: non-blocking folder tree copy completed (items=7 rc=0)"
-else
-    bad "real_copy: expected 'explorer: xfer done items=7 rc=0'"
-    tail -n 5 "$OUT/real_copy.log"
-    grep -a "explorer:" "$OUT/real_copy/serial.txt" 2>/dev/null | tail -n 15
-fi
+echo "== 2b. Real copy / move / delete (trash + permanent) of a seeded folder tree, verified on the guest disk =="
+. tools/exptransfer/real_cases.sh
+dd if=/dev/zero bs=1024 count=48 of="$OUT/seed.bin" 2>/dev/null
+xfer_run_cases "$ROOT" "${XFER_REBUILD:-0}" ""
 
 echo "== 3. Counter-probe: mutated graph without curve fill turns red =="
 if [ -z "${EXPTRANSFER_NOMUT:-}" ]; then
@@ -155,6 +117,11 @@ if [ -z "${EXPTRANSFER_NOMUT:-}" ]; then
         bad "counter-probe guest did not boot"
         tail -n 10 "$OUT/mut.log"
     fi
+fi
+
+if [ -z "${EXPTRANSFER_NOMUT:-}" ]; then
+    echo "== 4. Counter-proofs: mutant move / trash / delete must be caught =="
+    xfer_counter_probe
 fi
 
 echo
