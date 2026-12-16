@@ -10,7 +10,7 @@ frame assembler (FID, EOF, ERR, overflow), `jpeg_ok`, `yuy2_to_xrgb`.
 Driver (7.12.): `kernel/usb/usb/usbuvc.fi` + `kernel/drv/video/uvc/` bind class 0x0E (VC interface), parse the configuration with `lib/uvc`,
 pick the smallest isoc alt setting that carries the default frame, PROBE/GET_CUR/COMMIT, SET_INTERFACE, queue isoc IN TDs, assemble one frame, hash it,
 flush the ring and return to alt 0. Serial line `usb: uvc frame: <ix> kind=<4 yuy2|6 mjpeg> bytes=<n> hash=<fnv1a64> payload=<n>`; failures `usb: uvc failed: <why>`
-(4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout). Gate `tools/uvc/qemu.sh` (18/0, usbredir camera gadget, bit-exact frame).
+(4 probe, 5 commit, 6 payload above endpoint, 7 set interface, 8 no frame, 9 timeout, 10 endpoint retune). Gate `tools/uvc/qemu.sh` (18/0, usbredir camera gadget, bit-exact frame).
 
 Streaming + V4L2 (8.12., r1312): `kernel/drv/video/uvc/uvstream.fi` keeps 12 isoc TDs in flight and assembles frames into queued buffers;
 `kernel/drv/video/v4l2/` offers `/dev/video0` (QUERYCAP, ENUM_FMT/FRAMESIZES/FRAMEINTERVALS, G/S/TRY_FMT, G/S_PARM, REQBUFS/QUERYBUF/QBUF/DQBUF with MMAP,

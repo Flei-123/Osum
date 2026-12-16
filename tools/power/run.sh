@@ -52,6 +52,8 @@ grep -q '/bin/powerd' kernel/user/glogin.fi && ok "glogin starts powerd" || bad 
 echo "== 4. kernel entries =="
 grep -qa 'const PS_BLANKAFTER' kernel/sys/syssvc.fi && grep -qa 'fn set_blank_after' kernel/pwr/pwr.fi && ok "PS_BLANKAFTER / pwr.set_blank_after" || bad "PS_BLANKAFTER missing"
 grep -qa 'const PS_INJECT' kernel/sys/syssvc.fi && grep -q 'fn inject' kernel/acpi/acpiev.fi && ok "PS_INJECT / acpiev.inject" || bad "PS_INJECT missing"
+# r1770: the desktop loop never reaches pwr.idle_wait (it sleeps in sched.idle_wait), so it must serve the wake request itself
+grep -qa 'pwr.wake_poll(state)' kernel/ui/kgui/kgrun.fi && ok "desktop loop serves the screen wake request (pwr.wake_poll)" || bad "kgrun.fi does not call pwr.wake_poll: input never undoes a standby blank"
 
 if [ -z "${POWER_HOST_ONLY:-}" ]; then
 echo "== 5. QEMU: fake laptop, powerd, lid / mains / battery / idle timer =="

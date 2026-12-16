@@ -32,7 +32,7 @@ export {
     shm_ref, shm_ref_live, shm_unref, shm_refs, shm_size, shm_set_size,
     shm_seals, shm_add_seals, shm_wmaps, shm_wmap_take, shm_wmap_drop,
     socks_live, shms_live, bytes_moved, fds_moved,
-    USOCK_MAX, USHM_MAX, USHM_PAGED, USUN_MAX, RING_CAP, FDQ_MAX, SHM_PAGES_MAX, SHM_PAGES_LIMIT, SHM_PAGES_CONTIG, SMF_CONTIG, SMF_RO, SMF_KEEP, SMF_FILE, SMF_ANON, shm_new_anon, map_rec_slot, UM_PAGES_MASK, UMAP_MAX, map_live,
+    USOCK_MAX, USHM_MAX, USHM_PAGED, USUN_MAX, RING_CAP, FDQ_MAX, SCM_MAX_FD, SHM_PAGES_MAX, SHM_PAGES_LIMIT, SHM_PAGES_CONTIG, SMF_CONTIG, SMF_RO, SMF_KEEP, SMF_FILE, SMF_ANON, shm_new_anon, map_rec_slot, UM_PAGES_MASK, UMAP_MAX, map_live,
     S_FREE, S_OPEN, S_LISTEN, S_CONNECTED, S_CLOSED,
     UK_FREE, UK_STREAM, UK_DGRAM, sock_tmo, sock_set_tmo, sock_stype, sock_set_stype, send_dgram, send_dgram_to, write_error, recv_dgram, peek_dgram, dgram_len, dgram_room, bind_dgram, find_dgram, connect_dgram, fd_at_head, fd_deliverable, fd_limit, DGRAM_HDR
 }
@@ -66,7 +66,9 @@ const SHM_PAGES_CONTIG: u64 = 8192
 
 const RING_CAP: u64 = 4096
 
-const FDQ_MAX: u64 = 16
+// Queue capacity must hold one full Linux SCM_RIGHTS message (SCM_MAX_FD = 253); Firefox IPC sends dozens of fds at once.
+const SCM_MAX_FD: u64 = 253
+const FDQ_MAX: u64 = 256
 
 const SK_USED: u64 = 0
 const USED_LIVE: u64 = 1
@@ -93,9 +95,11 @@ const SK_CUG: u64 = 120
 const ST_SEQPACKET: u64 = 5
 const BACKLOG_MAX: u64 = 64
 
+// Ring header (usring.RING_PT bytes): count, then FDQ_MAX u32 open-file slots, then FDQ_MAX u32 ring positions
+// (slot and mark both fit 32 bits: MAX_OPEN and RING_BYTES are far below 2^32).
 const FQ_COUNT: u64 = 0
 const FQ_SLOT: u64 = 8
-const FQ_MARK: u64 = 136
+const FQ_MARK: u64 = FQ_SLOT + FDQ_MAX * 4
 const DGRAM_LIMIT: u64 = 3776
 
 const UK_FREE: u64 = 0
@@ -390,7 +394,7 @@ fn release_ring(state: u64, r: u64) {
     let n: u64 = regio.read64(r + FQ_COUNT)
     var q: u64 = 0
     while q < n && q < FDQ_MAX {
-        let of: u64 = regio.read64(r + FQ_SLOT + q * 8)
+        let of: u64 = regio.read32(r + FQ_SLOT + q * 4)
         if of < file.MAX_OPEN {
             file.open_unref(state, of)
         }
@@ -937,7 +941,7 @@ fn fd_deliverable(state: u64, i: u64) -> bool {
     let fl: u64 = fqlock.enter(state)
     var yes: bool = false
     if regio.read64(r + FQ_COUNT) != 0 {
-        let mark: u64 = regio.read64(r + FQ_MARK)
+        let mark: u64 = regio.read32(r + FQ_MARK)
         let d: u64 = usring.ring_dist(kstate.get(state, sk_at(i) + SK_HEAD), mark)
         yes = d == 0 || d > waiting(state, i)
     }
@@ -956,7 +960,7 @@ fn fd_limit(state: u64, i: u64, avail: u64) -> u64 {
     let fl: u64 = fqlock.enter(state)
     var limit: u64 = avail
     if regio.read64(r + FQ_COUNT) != 0 {
-        let d: u64 = usring.ring_dist(kstate.get(state, sk_at(i) + SK_HEAD), regio.read64(r + FQ_MARK))
+        let d: u64 = usring.ring_dist(kstate.get(state, sk_at(i) + SK_HEAD), regio.read32(r + FQ_MARK))
         if d != 0 && d < avail {
             limit = d
         }
@@ -973,7 +977,7 @@ fn fd_at_head(state: u64, i: u64) -> bool {
     if r == 0 || regio.read64(r + FQ_COUNT) == 0 {
         return false
     }
-    return regio.read64(r + FQ_MARK) == kstate.get(state, sk_at(i) + SK_HEAD)
+    return regio.read32(r + FQ_MARK) == kstate.get(state, sk_at(i) + SK_HEAD)
 }
 
 fn peek_dgram(state: u64, i: u64, dst: u64, len: u64) -> u64 {
@@ -1097,8 +1101,8 @@ fn push_fd(state: u64, i: u64, of: u64) -> u64 {
         file.open_unref(state, of)
         return errno.E_AGAIN
     }
-    regio.write64(r + FQ_SLOT + n * 8, of)
-    regio.write64(r + FQ_MARK + n * 8,
+    regio.write32(r + FQ_SLOT + n * 4, of)
+    regio.write32(r + FQ_MARK + n * 4,
         kstate.get(state, sk_at(p) + SK_TAIL))
     regio.write64(r + FQ_COUNT, n + 1)
     fqlock.leave(state, fl)
@@ -1151,13 +1155,13 @@ fn pop_fd(state: u64, i: u64) -> u64 {
         fqlock.leave(state, fl)
         return file.MAX_OPEN
     }
-    let of: u64 = regio.read64(r + FQ_SLOT)
+    let of: u64 = regio.read32(r + FQ_SLOT)
     var q: u64 = 1
     while q < n {
-        regio.write64(r + FQ_SLOT + (q - 1) * 8,
-            regio.read64(r + FQ_SLOT + q * 8))
-        regio.write64(r + FQ_MARK + (q - 1) * 8,
-            regio.read64(r + FQ_MARK + q * 8))
+        regio.write32(r + FQ_SLOT + (q - 1) * 4,
+            regio.read32(r + FQ_SLOT + q * 4))
+        regio.write32(r + FQ_MARK + (q - 1) * 4,
+            regio.read32(r + FQ_MARK + q * 4))
         q = q + 1
     }
     regio.write64(r + FQ_COUNT, n - 1)

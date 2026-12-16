@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.usb.xhci
+import drv.video.uvc.uvgrab
+import drv.video.uvc.uvstate
+import libc.regio
+import usb.usb.usbbase
+import usb.usb.usbdevclass
+import usb.usb.usbdevenum
+import uvc.uvc
+
+export { retune }
+
+const DCI_MASK: u64 = 0xFF
+const WMAX_AT: u64 = 32
+const WMAX_MASK: u64 = 0xFFFF
+const KEEP_MASK: u64 = 0xFFFF0000FFFFFFFF // everything but the wMaxPacketSize field
+const EP_NUM_MASK: u64 = 0xF
+const DCI_IN: u64 = 1
+const SLOT_FLAG: u64 = 1
+
+fn higher(a: u64, b: u64) -> u64 {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+// Highest endpoint context the device has to keep (slot context "context entries"): the camera may carry a status
+// interrupt endpoint above the isochronous one.
+fn top_dci(state: u64, d: u64, iso_dci: u64) -> u64 {
+    var top: u64 = higher(iso_dci, usbdevenum.dg(state, d, usbbase.D_INTDCI))
+    top = higher(top, usbdevenum.dg(state, d, usbbase.D_SIBDCI))
+    top = higher(top, usbdevenum.dg(state, d, usbbase.D_INDCI))
+    return higher(top, usbdevenum.dg(state, d, usbbase.D_OUTDCI))
+}
+
+// wMaxPacketSize of the alternate setting the stream will select (uvstate.S_ALT) on the isochronous endpoint, 0 = none.
+fn chosen_wmax(state: u64, dci: u64) -> u64 {
+    let rec: u64 = uvgrab.record(state)
+    let want: u64 = uvstate.g(state, uvstate.S_ALT)
+    var i: u64 = 0
+    while i < uvc.r_nalt(rec) {
+        let same_ep: bool = (uvc.alt_ep(rec, i) & EP_NUM_MASK) * 2 + DCI_IN == dci
+        if same_ep && uvc.alt_num(rec, i) == want {
+            return uvc.alt_wmax(rec, i)
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// The endpoint context is built at configure time for the LARGEST setting of the camera's endpoint (usbuvc.context_setting),
+// before PROBE says which setting the stream needs. xHCI checks every packet against the Max Packet Size / Max Burst of that
+// context, so a camera that then streams in a smaller setting (Surface 045e:0990: 3 x 848 B in a context for 3 x 1024 B)
+// looks like a stream of short packets inside a microframe. Linux re-announces the endpoint on every alternate setting change
+// (drop + add in ONE Configure Endpoint); this does the same once the setting is known. No-op when the context already matches.
+fn retune(state: u64, d: u64) -> bool {
+    let a: u64 = usbdevenum.g(state, usbdevclass.S_ISOA)
+    if a == 0 {
+        return true
+    }
+    let dci: u64 = a & DCI_MASK
+    let wmax: u64 = chosen_wmax(state, dci)
+    if wmax == 0 || wmax == ((a >> WMAX_AT) & WMAX_MASK) {
+        return true
+    }
+    let slot: u64 = usbdevenum.dg(state, d, usbbase.D_SLOT)
+    regio.zero64(xhci.in_ep(state, 1), 31 * xhci.ctx_size(state))
+    let i: u64 = xhci.isoc_open(state, slot, dci, true, usbdevenum.dg(state, d, usbbase.D_SPEED), wmax, 0, 0, (a >> 24) & DCI_MASK)
+    if i >= xhci.MAX_EP || !xhci.isoc_fill_ctx(state, slot, dci) {
+        return false
+    }
+    usbdevenum.build_slot(state, d, top_dci(state, d, dci))
+    let ic: u64 = xhci.in_control(state)
+    usbdevenum.wr32(ic, 1 << dci)
+    usbdevenum.wr32(ic + 4, (1 << dci) | SLOT_FLAG)
+    let cc: u64 = xhci.configure_endpoint(state, slot)
+    xhci.isoc_note_config(state, slot, dci, cc)
+    if cc != xhci.CC_SUCCESS {
+        return false
+    }
+    usbdevenum.s(state, usbdevclass.S_ISOA, (a & KEEP_MASK) | (wmax << WMAX_AT))
+    return true
+}

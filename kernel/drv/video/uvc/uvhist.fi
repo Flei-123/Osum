@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import drv.video.uvc.uvstate
+import lib.kstate
+
+export { clear, note, g, H_HDR, H_MID, H_BIG, H_FULL, H_EOF, H_ERRBIT, H_FIRST_DATA, H_FIRST_ERR, H_LAST_ERR, H_FID_FLIPS }
+
+// Size and timing profile of the packets of the last bind-time capture, for `/proc/usb` (fs/procfs/pfuvc.fi).
+// Totals alone (bytes, events) cannot tell "the camera sends headers only" from "data TDs fail on the controller":
+// the size classes show which one, the first/last erroneous TD index show whether errors cluster in time.
+// Cells sit behind uvstat's cells (0x128..0x168), same state page.
+const H_HDR: u64 = 0x170 // TDs of at most HDR_MAX bytes (empty or payload header only)
+const H_MID: u64 = 0x178 // TDs up to MID_MAX bytes
+const H_BIG: u64 = 0x180 // TDs up to FULL_MIN - 1 bytes
+const H_FULL: u64 = 0x188 // TDs of FULL_MIN bytes and more
+const H_EOF: u64 = 0x190 // payload headers with the EOF bit
+const H_ERRBIT: u64 = 0x198 // payload headers with the ERR bit
+const H_FIRST_DATA: u64 = 0x1A0 // 1 + index of the first TD with more than the header
+const H_FIRST_ERR: u64 = 0x1A8 // 1 + index of the first erroneous TD
+const H_LAST_ERR: u64 = 0x1B0 // 1 + index of the last erroneous TD
+const H_FID_FLIPS: u64 = 0x1B8 // frame-id toggles between consecutive headers (= frame starts the camera announced)
+const H_LAST_FID: u64 = 0x1C0
+
+const HDR_MAX: u64 = 12
+const MID_MAX: u64 = 1024
+const FULL_MIN: u64 = 2048
+const BIT_FID: u64 = 0x01
+const BIT_EOF: u64 = 0x02
+const BIT_ERR: u64 = 0x40
+const FLAGS_AT: u64 = 1
+const NO_FID: u64 = 0xFF
+
+fn g(state: u64, cell: u64) -> u64 {
+    return uvstate.g(state, cell)
+}
+
+fn bump(state: u64, cell: u64) {
+    uvstate.s(state, cell, uvstate.g(state, cell) + 1)
+}
+
+fn clear(state: u64) {
+    var cell: u64 = H_HDR
+    while cell <= H_LAST_FID {
+        uvstate.s(state, cell, 0)
+        cell = cell + 8
+    }
+    uvstate.s(state, H_LAST_FID, NO_FID)
+}
+
+fn note_size(state: u64, n: u64) {
+    if n <= HDR_MAX {
+        bump(state, H_HDR)
+        return
+    }
+    if n <= MID_MAX {
+        bump(state, H_MID)
+        return
+    }
+    if n < FULL_MIN {
+        bump(state, H_BIG)
+        return
+    }
+    bump(state, H_FULL)
+}
+
+fn note_flags(state: u64, flags: u64) {
+    if (flags & BIT_EOF) != 0 {
+        bump(state, H_EOF)
+    }
+    if (flags & BIT_ERR) != 0 {
+        bump(state, H_ERRBIT)
+    }
+    let fid: u64 = flags & BIT_FID
+    let last: u64 = uvstate.g(state, H_LAST_FID)
+    if last != NO_FID && last != fid {
+        bump(state, H_FID_FLIPS)
+    }
+    uvstate.s(state, H_LAST_FID, fid)
+}
+
+// One completed TD: `ix` is its running number in the capture, `p`/`n` its data, `failed` the controller's error mark.
+fn note(state: u64, ix: u64, p: u64, n: u64, failed: bool) {
+    if failed {
+        if uvstate.g(state, H_FIRST_ERR) == 0 {
+            uvstate.s(state, H_FIRST_ERR, ix + 1)
+        }
+        uvstate.s(state, H_LAST_ERR, ix + 1)
+        return
+    }
+    note_size(state, n)
+    if n > HDR_MAX && uvstate.g(state, H_FIRST_DATA) == 0 {
+        uvstate.s(state, H_FIRST_DATA, ix + 1)
+    }
+    if n > FLAGS_AT {
+        note_flags(state, kstate.get8(p + FLAGS_AT))
+    }
+}

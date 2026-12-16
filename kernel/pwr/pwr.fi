@@ -10,6 +10,7 @@ import acpi.acpi
 import acpi.acpibl
 import pwr.blchain
 import pwr.pwbright
+import pwr.s2rec
 import arch.msr
 import arch.cpu
 import gfx.gfx
@@ -22,7 +23,7 @@ import sched.hrt
 
 export {
     probe, ready, cpuid_eax, cpuid_ebx, cpuid_ecx, cpuid_edx, cur_profile, set_profile, apply, apply_here, mwait_hint, note_mwait_hint, ENT_MWAIT, caps, value,
-    idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, note_lid, input_gated, blank_standby, screen_present, tick,
+    idle_wait, idle_hint, idle_hint_long, idle_line, note_activity, note_lid, input_gated, blank_standby, screen_present, tick, wake_poll,
     set_bright, set_blank_after, blank, unblank, screen_tick, screen_work, scale_rgb,
     PW_BLANKED, PW_BLANKS, PW_LASTACT, PW_BLANKAFTER,
     temp_c, temp_ok, temp_source, is_zen, TEMP_SRC_SMN, throttle_check,
@@ -586,17 +587,33 @@ fn note_activity(state: u64) {
     }
 }
 
-fn tick(state: u64) {
+// Serves the wake request that input filed while the screen is dark. `note_activity` only files it
+// (PW_BLANKWANT=2) because it runs in the input path; the repaint happens here, in task context. The desktop
+// loop calls this directly: it sleeps through `sched.idle_wait`, never reaches `idle_wait` below, and so
+// nothing ever undid a standby blank on a real panel (r1770). True when the keyboard counter moved.
+fn wake_poll(state: u64) -> bool {
     if g(state, PW_READY) == 0 {
-        return
+        return false
     }
     let keys: u64 = kstate.get(state, ksio.KEYS)
     if keys != g(state, PW_LASTKEYS) {
         s(state, PW_LASTKEYS, keys)
         s(state, PW_LASTACT, kstate.get(state, ksproc.TICKS))
-        if g(state, PW_BLANKED) != 0 {
-            unblank(state)
-        }
+        unblank(state)
+        return true
+    }
+    if g(state, PW_BLANKWANT) == 2 {
+        s(state, PW_BLANKWANT, 0)
+        unblank(state)
+    }
+    return false
+}
+
+fn tick(state: u64) {
+    if wake_poll(state) {
+        return
+    }
+    if g(state, PW_READY) == 0 {
         return
     }
     screen_tick(state)
@@ -763,6 +780,7 @@ fn unblank(state: u64) {
     }
     s(state, PW_BLANKED, 0)
     s(state, PW_LIDGATE, 0)
+    s2rec.add(s2rec.SCREEN_ON, 1)
     blchain.panel_on(state)
     s(state, pwbright.PW_BRIGHT, b)
     s(state, pwbright.PW_BRIGHTSET, 1)
