@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: MPL-2.0
+profile kernel
+
+// lib/net/tcp_seg.fi -- builds one TCP segment (`seg_build`) or a connectionless reset (`rst_build`).
+// Split from tcp_out.fi, which decides WHEN to send; this file only fills the buffer and checksums it.
+
+import net.wire
+import net.tcp
+
+export { seg_build, rst_build }
+
+// ===================================================================
+// 8. a segment goes out
+// ===================================================================
+
+fn seg_build(t: *mut tcp.Tcp, c: *mut tcp.Tcb, buf: *mut u8, cap: usize,
+    flags: u8, seq: u32, dlen: usize, mss_opt: bool, now: u64) -> usize {
+    let is_syn: bool = (flags & wire.F_SYN) != 0
+    let want_ts: bool = (*c).ts_ok == 1 || (is_syn && (*t).use_ts == 1)
+    var optlen: usize = 0
+    if mss_opt { optlen = 4 }
+    if is_syn {
+        if (*t).use_ws == 1 && ((*c).state != tcp.S_SYN_RECEIVED || (*c).ws_ok == 1) {
+            optlen = optlen + 4
+        }
+        if (*t).use_sack == 1 && ((*c).state != tcp.S_SYN_RECEIVED || (*c).sack_ok == 1) {
+            optlen = optlen + 2
+        }
+        if want_ts && ((*c).state != tcp.S_SYN_RECEIVED || (*c).ts_ok == 1) {
+            optlen = optlen + 10
+        }
+        if optlen % 4 != 0 { optlen = optlen + (4 - optlen % 4) }
+    } else {
+        if (*c).ts_ok == 1 { optlen = optlen + 12 }
+    }
+    var sack_n: usize = 0
+    if !is_syn && (*c).sack_ok == 1 && (*c).ooo_n > 0 && dlen == 0 {
+        let free_bytes: usize = 40 - optlen
+        if free_bytes >= 10 {
+            sack_n = (free_bytes - 2) / 8
+            if sack_n > (*c).ooo_n { sack_n = (*c).ooo_n }
+            if sack_n > tcp.SACK_MAX { sack_n = tcp.SACK_MAX }
+            if sack_n > 0 { optlen = optlen + 2 + sack_n * 8 }
+        }
+    }
+    if optlen % 4 != 0 { optlen = optlen + (4 - optlen % 4) }
+    if optlen > 40 { optlen = 40 }
+    let total: usize = wire.IP_HDR + wire.TCP_HDR + optlen + dlen
+    if total > cap { return 0 }
+    (*t).ip_id = ((*t).ip_id +% 1) & 0xFFFF
+    wire.ip_build(buf, ((*t).ip_id & 0xFFFF) as u16, wire.IP_TCP, (*c).lip, (*c).rip,
+        wire.TCP_HDR + optlen + dlen)
+    let seg: *mut u8 = ((buf as u64) + wire.IP_HDR as u64) as *mut u8
+    wire.put16(seg, 0, (*c).lport)
+    wire.put16(seg, 2, (*c).rport)
+    wire.put32(seg, 4, seq)
+    if (flags & wire.F_ACK) != 0 {
+        wire.put32(seg, 8, (*c).rcv_nxt)
+    } else {
+        wire.put32(seg, 8, 0)
+    }
+    let dataoff: usize = (wire.TCP_HDR + optlen) / 4
+    wire.st8(seg, 12, ((dataoff * 16) & 0xF0) as u8)
+    wire.st8(seg, 13, flags)
+    wire.put16(seg, 14, (tcp.rcv_window_field(c) & 0xFFFF) as u16)
+    wire.put16(seg, 16, 0 as u16)
+    wire.put16(seg, 18, 0 as u16)
+    var o: usize = wire.TCP_HDR
+    let oend: usize = wire.TCP_HDR + optlen
+    if mss_opt && o + 4 <= oend {
+        wire.st8(seg, o, wire.TOPT_MSS)
+        wire.st8(seg, o + 1, 4 as u8)
+        wire.put16(seg, o + 2, ((*c).mss & 0xFFFF) as u16)
+        o = o + 4
+    }
+    if is_syn {
+        if (*t).use_ws == 1 && ((*c).state != tcp.S_SYN_RECEIVED || (*c).ws_ok == 1)
+        && o + 4 <= oend {
+            wire.st8(seg, o, wire.TOPT_NOP)
+            wire.st8(seg, o + 1, wire.TOPT_WS)
+            wire.st8(seg, o + 2, 3 as u8)
+            wire.st8(seg, o + 3, tcp.WS_SELF)
+            o = o + 4
+        }
+        if (*t).use_sack == 1 && ((*c).state != tcp.S_SYN_RECEIVED || (*c).sack_ok == 1)
+        && o + 2 <= oend {
+            wire.st8(seg, o, wire.TOPT_SACKOK)
+            wire.st8(seg, o + 1, 2 as u8)
+            o = o + 2
+        }
+    }
+    let ts_here: bool = (is_syn && want_ts && ((*c).state != tcp.S_SYN_RECEIVED || (*c).ts_ok == 1))
+    || (!is_syn && (*c).ts_ok == 1)
+    if ts_here && o + 10 <= oend {
+        if !is_syn && o + 12 <= oend {
+            wire.st8(seg, o, wire.TOPT_NOP)
+            wire.st8(seg, o + 1, wire.TOPT_NOP)
+            o = o + 2
+        }
+        wire.st8(seg, o, wire.TOPT_TS)
+        wire.st8(seg, o + 1, 10 as u8)
+        wire.put32(seg, o + 2, tcp.ts_now(t, now))
+        var ecr: u32 = 0
+        if (*c).ts_ok == 1 { ecr = (*c).ts_recent }
+        wire.put32(seg, o + 6, ecr)
+        o = o + 10
+    }
+    if sack_n > 0 && o + 2 + sack_n * 8 <= oend {
+        wire.st8(seg, o, wire.TOPT_SACK)
+        wire.st8(seg, o + 1, (2 + sack_n * 8) as u8)
+        o = o + 2
+        var b: usize = 0
+        while b < sack_n {
+            let idx: usize = (*c).ooo_n - 1 - b
+            wire.put32(seg, o, (*c).ooo_lo[idx])
+            wire.put32(seg, o + 4, (*c).ooo_hi[idx])
+            o = o + 8
+            b = b + 1
+        }
+        tcp.bump(t, tcp.ST_SACK_TX)
+    }
+    while o < oend {
+        wire.st8(seg, o, wire.TOPT_END)
+        o = o + 1
+    }
+    if dlen > 0 {
+        tcp.snd_get(c, seq, ((seg as u64) + (wire.TCP_HDR + optlen) as u64) as *mut u8, dlen)
+    }
+    let seglen: usize = wire.TCP_HDR + optlen + dlen
+    var acc: u64 = wire.pseudo_sum((*c).lip, (*c).rip, wire.IP_TCP, seglen)
+    acc = acc + wire.sum16(seg, seglen)
+    wire.put16(seg, 16, wire.fold(acc))
+    return total
+}
+
+// The reset for a segment that belongs to no connection. It has no TCB,
+// so it is built straight out of the four numbers that were remembered.
+fn rst_build(t: *mut tcp.Tcp, buf: *mut u8, cap: usize, k: usize, dstip: *mut u32) -> usize {
+    let total: usize = wire.IP_HDR + wire.TCP_HDR
+    if total > cap { return 0 }
+    *dstip = (*t).rst_rip[k]
+    (*t).ip_id = ((*t).ip_id +% 1) & 0xFFFF
+    wire.ip_build(buf, ((*t).ip_id & 0xFFFF) as u16, wire.IP_TCP,
+        (*t).rst_lip[k], (*t).rst_rip[k], wire.TCP_HDR)
+    let seg: *mut u8 = ((buf as u64) + wire.IP_HDR as u64) as *mut u8
+    wire.put16(seg, 0, (*t).rst_lport[k])
+    wire.put16(seg, 2, (*t).rst_rport[k])
+    wire.put32(seg, 4, (*t).rst_seq[k])
+    wire.put32(seg, 8, (*t).rst_ack[k])
+    wire.st8(seg, 12, 0x50 as u8)
+    wire.st8(seg, 13, (*t).rst_flags[k])
+    wire.put16(seg, 14, 0 as u16)
+    wire.put16(seg, 16, 0 as u16)
+    wire.put16(seg, 18, 0 as u16)
+    var acc: u64 = wire.pseudo_sum((*t).rst_lip[k], (*t).rst_rip[k], wire.IP_TCP, wire.TCP_HDR)
+    acc = acc + wire.sum16(seg, wire.TCP_HDR)
+    wire.put16(seg, 16, wire.fold(acc))
+    return total
+}
