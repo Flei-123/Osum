@@ -9,6 +9,7 @@ import gpu.intel.micmd
 import gpu.intel.lrc
 import gpu.intel.elsp
 import gpu.intel.engine
+import gpu.intel.enginehealth
 import gpu.intel.engclass
 import gpu.intel.submit
 import gpu.intel.blt
@@ -75,6 +76,7 @@ static mut csb_ptr_last: u64 = 0
 static mut csb_w: u64 = 11
 static mut hung: bool = false
 static mut faults: u64 = 0
+static mut spins: u64 = 0
 static mut total_us: u64 = 0
 static mut executed: u64 = 0
 static mut last_desc: u64 = 0
@@ -276,6 +278,19 @@ fn mi_flush(start: u64, head: u64, size: u64, ctx_ggtt: u64) -> u64 {
     return 16
 }
 
+// MI_BATCH_BUFFER_START fetches its batch through the context's page tables (bit 8). The only batch this model knows is
+// the spinner, which jumps back to its own start and never returns, so a mapped target ends in a hang and a target
+// without page tables in a page fault (also a hang): only the watchdog and an engine reset end either.
+fn bb_start(start: u64, head: u64, size: u64) -> u64 {
+    let target: u64 = (rdw(start, head, size, 2) << 32) | rdw(start, head, size, 1)
+    if walk(target) == 0 {
+        faults = faults + 1
+        return 0
+    }
+    spins = spins + 1
+    return 0
+}
+
 fn exec_one(start: u64, head: u64, size: u64, ctx_ggtt: u64) -> u64 {
     let dw: u64 = ring_dw(start, head)
     if dw == micmd.MI_NOOP || dw == micmd.MI_USER_INTERRUPT {
@@ -295,6 +310,9 @@ fn exec_one(start: u64, head: u64, size: u64, ctx_ggtt: u64) -> u64 {
     }
     if dw == blt.CMD_MI_FLUSH_DW {
         return mi_flush(start, head, size, ctx_ggtt)
+    }
+    if dw == blt.CMD_MI_BATCH_BUFFER_START {
+        return bb_start(start, head, size)
     }
     return 0
 }
@@ -500,6 +518,7 @@ fn model_reset() {
     csb_w = engregs.CSB_ENTRIES_GEN11 - 1
     hung = false
     faults = 0
+    spins = 0
     total_us = 0
     executed = 0
     last_desc = 0
@@ -584,6 +603,9 @@ fn test_encoders() {
     chk("fast copy: source", dw(out, 6) == 0x00040003 && dw(out, 7) == 128 && dw(out, 8) == 0x2000 && dw(out, 9) == 0)
     chk("flush12: store-index flush without a gtt address", blt.flush12(out) == 4 && dw(out, 0) == 0x13204002 && dw(out, 1) == 0xd0 && dw(out, 2) == 0 && dw(out, 3) == 0)
     chk("fill is unchanged on gen12", blt.fill(out, 0x1000, 256, 1, 2, 5, 6, 0xff00ff) == 7 && dw(out, 0) == 0x54300005 && dw(out, 1) == 0x03f00100)
+    chk("batch start: ppgtt batch jump, 64-bit address", blt.batch_start(out, 0x123456789000) == 3 && dw(out, 0) == 0x18800101 && dw(out, 1) == 0x56789000 && dw(out, 2) == 0x1234)
+    chk("spinner: arbitration point, then a jump back to its own start", blt.spin_batch(out, 0x123456789000) == 4 && dw(out, 0) == 0x02800000
+        && dw(out, 1) == 0x18800101 && dw(out, 2) == 0x56789000 && dw(out, 3) == 0x1234)
     let l: engine.Layout = layout()
     chk("gen12 layout: domain, image and flags", l.gen12 && l.domain == 4 && l.image == lrc.IMAGE_XCS12 && l.class_id == 3 && l.base == B)
     chk("gen12 layout: forcewake is the gt well", l.fw_req == engregs.FORCEWAKE_GT && l.fw_ack == engregs.FORCEWAKE_ACK_GT)
@@ -762,6 +784,43 @@ fn test_hang() {
     chk("dropped fence: engine recovers", submit.run_store(mrd, mwr, mus, &e) == engine.S_OK)
 }
 
+// The deliberate hang of the silicon trial: a ring jump into the spinner (last page of the surface) must end in the
+// watchdog, one blitter-domain reset and a working engine again.
+fn test_spin() {
+    let page: u64 = SURF_AT + SURF_BYTES - PAGE
+    let va: u64 = GGTT_BASE + page
+    let saved: u64 = octets.ld32(base_cpu + page, 0)
+    var e: engine.Engine = ready()
+    var b: blit.Blit = new_blit(GGTT_BASE + SURF_AT)
+    let t0: u64 = total_us
+    let n: u64 = blt.spin_batch(base_cpu + page, va)
+    chk("spinner: written to the surface page", n == 4 && octets.ld32(base_cpu + page, 4) == 0x18800101)
+    chk("spinner: S_HUNG", blit.hang_probe(mrd, mwr, mus, &e, &b, va) == engine.S_HUNG)
+    chk("spinner: the engine took the jump, no page fault", spins == 1 && faults == 0)
+    chk("spinner: wait is bounded", total_us - t0 <= HANG_BUDGET_US)
+    chk("spinner: one hang, one blitter-domain reset", e.hangs == 1 && e.resets == 1 && gdrst_writes == 1 && gdrst_last == 4 && guc_domain_writes == 0)
+    chk("spinner: counted as a blit error", b.errors == 1)
+    chk("spinner: engine ready, forcewake released", e.status == engine.E_READY && fw_state == 0)
+    chk("after the spinner: a fill works", blit.fill_rect(mrd, mwr, mus, &e, &b, 0, 0, 8, 4, 0x00ff00) == engine.S_OK && count_px(0x00ff00) == 32)
+    chk("after the spinner: no second reset", e.hangs == 1 && e.resets == 1)
+    octets.st32(base_cpu + page, 0, saved)
+}
+
+fn test_health() {
+    chk("health: two strikes switch the engine off", enginehealth.MAX_STRIKES == 2)
+    chk("health: only a hang adds a strike", enginehealth.strikes_after(engine.S_HUNG, 0) == 1 && enginehealth.strikes_after(engine.S_OK, 1) == 1
+        && enginehealth.strikes_after(engine.S_DEAD_RESET, 1) == 1 && enginehealth.strikes_after(blit.B_REJECT, 1) == 1)
+    chk("health: the first hang keeps the engine", !enginehealth.disables(engine.S_HUNG, 1) && !enginehealth.disables(engine.S_OK, 0))
+    chk("health: the second hang switches it off", enginehealth.disables(engine.S_HUNG, 2))
+    chk("health: a reset that never completes switches it off at once", enginehealth.disables(engine.S_DEAD_RESET, 0))
+    chk("health: rejects and full rings never switch it off", !enginehealth.disables(blit.B_REJECT, 0) && !enginehealth.disables(engine.S_FULL, 1))
+    chk("proven engines: only the tiger lake surface", nativepolicy.engines_default_on(0x8086, 0x9a49) && !nativepolicy.engines_default_on(0x8086, 0x5916)
+        && !nativepolicy.engines_default_on(0x10de, 0x9a49))
+    chk("engine default needs the crash net", nativepolicy.engines_default_active(0x8086, 0x9a49, true, false) && !nativepolicy.engines_default_active(0x8086, 0x9a49, false, false))
+    chk("engine default is off in a safe boot", !nativepolicy.engines_default_active(0x8086, 0x9a49, true, true))
+    chk("engine default never reaches the hp", !nativepolicy.engines_default_active(0x8086, 0x5916, true, false))
+}
+
 fn test_top_levels() {
     let st: u64 = (&ppgtt_state[0]) as u64
     var e: engine.Engine = ready()
@@ -823,6 +882,8 @@ fn main() -> i32 {
     test_blit()
     test_unmapped()
     test_hang()
+    test_spin()
+    test_health()
     test_top_levels()
     test_policy()
     return 0

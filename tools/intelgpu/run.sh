@@ -104,7 +104,7 @@ run_oracle rcsctx tools/intelgpu/rcsctx.fi 29
 run_oracle probe tools/intelgpu/probe.fi 77
 run_oracle gen12 tools/intelgpu/gen12.fi 55
 run_oracle surface tools/intelgpu/surface.fi 58
-run_oracle engine12 tools/intelgpu/engine12.fi 130
+run_oracle engine12 tools/intelgpu/engine12.fi 151
 run_oracle rc6 tools/intelgpu/rc6.fi 20
 run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
@@ -616,6 +616,14 @@ mutate en12_pol_kick    blitpool 's/ || off == engregs.eng(engregs.BCS_BASE, eng
 mutate en12_pol_layout  blitpool 's/cls = engclass.bcs12()/cls = engclass.bcs()/'
 mutate en12_ids         ids      's/^    return gen == GEN_TGL$/    return true/'
 mutate en12_policy_tgl  nativepolicy 's/ || ids.uses_gen12_engines(gen)//'
+mutate en12_bb_start_bit blt          's/CMD_MI_BATCH_BUFFER_START: u64 = 0x18800101/CMD_MI_BATCH_BUFFER_START: u64 = 0x18800001/'
+mutate en12_arb_check  blt          's/CMD_MI_ARB_CHECK: u64 = 0x02800000/CMD_MI_ARB_CHECK: u64 = 0x02000000/'
+mutate en12_spin_hi    blt          's/    put(out, 3, va >> 32)/    put(out, 3, 0)/'
+mutate en12_strikes    enginehealth 's/MAX_STRIKES: u64 = 2/MAX_STRIKES: u64 = 3/'
+mutate en12_strike_any enginehealth 's/    if r == engine.S_HUNG {/    if r != engine.S_OK {/'
+mutate en12_dead_reset enginehealth 's/    return r == engine.S_DEAD_RESET || strikes >= MAX_STRIKES/    return strikes >= MAX_STRIKES/'
+mutate en12_proven_eng nativepolicy 's/PROVEN_ENGINE_DEVICES: \[u64; 1\] = \[0x9a49\]/PROVEN_ENGINE_DEVICES: [u64; 1] = [0x9a4a]/'
+mutate en12_eng_safe   nativepolicy 's/    return default_active(vendor, device, fallback_armed, safe_boot) \&\& engines_default_on(vendor, device)/    return engines_default_on(vendor, device)/'
 ORACLE=tools/intelgpu/cursor_fallback.fi
 mutate cur_ctl_off     regs         's/CUR_CTL_A: u64 = 0x70080/CUR_CTL_A: u64 = 0x70084/'
 mutate cur_base_off    regs         's/CUR_BASE_A: u64 = 0x70084/CUR_BASE_A: u64 = 0x70080/'

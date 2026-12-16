@@ -2,9 +2,9 @@
 import libc.octets
 
 export {
-    fill, copy, copy_fast, flush, flush12, rect_ok, rects_disjoint,
-    FILL_DWORDS, COPY_DWORDS, FLUSH_DWORDS, MAX_COORD, MAX_PITCH, PIXEL_BYTES,
-    CMD_XY_COLOR_BLT, CMD_XY_SRC_COPY_BLT, CMD_XY_FAST_COPY_BLT, CMD_MI_FLUSH_DW, PPHWSP_SCRATCH
+    fill, copy, copy_fast, flush, flush12, batch_start, spin_batch, rect_ok, rects_disjoint,
+    FILL_DWORDS, COPY_DWORDS, FLUSH_DWORDS, BATCH_START_DWORDS, SPIN_DWORDS, MAX_COORD, MAX_PITCH, PIXEL_BYTES,
+    CMD_XY_COLOR_BLT, CMD_XY_SRC_COPY_BLT, CMD_XY_FAST_COPY_BLT, CMD_MI_FLUSH_DW, CMD_MI_BATCH_BUFFER_START, CMD_MI_ARB_CHECK, PPHWSP_SCRATCH
 }
 
 const CMD_XY_COLOR_BLT: u64 = 0x54300005
@@ -16,12 +16,18 @@ const CMD_MI_FLUSH_DW: u64 = 0x13204002
 // slot Linux uses (LRC_PPHWSP_SCRATCH_ADDR), so no GGTT address and no USE_GTT bit.
 const PPHWSP_SCRATCH: u64 = 0xd0
 const FLUSH_USE_GTT: u64 = 0x4
+// Linux MI_BATCH_BUFFER_START_GEN8 = MI_INSTR(0x31, 1) | BIT(8): bit 8 selects the context's page tables (PPGTT) instead of
+// the global one, which is what every non-privileged batch uses. MI_ARB_CHECK = MI_INSTR(0x05, 0).
+const CMD_MI_BATCH_BUFFER_START: u64 = 0x18800101
+const CMD_MI_ARB_CHECK: u64 = 0x02800000
 const DEPTH_32: u64 = 0x3000000
 const ROP_SRC_COPY: u64 = 0xcc0000
 const ROP_COLOR_COPY: u64 = 0xf00000
 const FILL_DWORDS: u64 = 7
 const COPY_DWORDS: u64 = 10
 const FLUSH_DWORDS: u64 = 4
+const BATCH_START_DWORDS: u64 = 3
+const SPIN_DWORDS: u64 = 4
 const MAX_COORD: u64 = 0x7fff
 const MAX_PITCH: u64 = 0x7fff
 const PIXEL_BYTES: u64 = 4
@@ -85,6 +91,24 @@ fn flush12(out: u64) -> u64 {
     put(out, 2, 0)
     put(out, 3, 0)
     return FLUSH_DWORDS
+}
+
+// Ring command that jumps into the batch at `va` (a PPGTT address); the batch never returns to the ring.
+fn batch_start(out: u64, va: u64) -> u64 {
+    put(out, 0, CMD_MI_BATCH_BUFFER_START)
+    put(out, 1, va)
+    put(out, 2, va >> 32)
+    return BATCH_START_DWORDS
+}
+
+// Batch that jumps back to its own first dword (the i915 selftest spinner): the engine never reaches the fence behind
+// it, so only the watchdog and an engine reset can end it. Written to `out`, which the engine reads as address `va`.
+fn spin_batch(out: u64, va: u64) -> u64 {
+    put(out, 0, CMD_MI_ARB_CHECK)
+    put(out, 1, CMD_MI_BATCH_BUFFER_START)
+    put(out, 2, va)
+    put(out, 3, va >> 32)
+    return SPIN_DWORDS
 }
 
 fn rect_ok(pitch: u64, bytes: u64, x1: u64, y1: u64, x2: u64, y2: u64) -> bool {

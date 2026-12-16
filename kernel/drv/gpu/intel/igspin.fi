@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+import libc.octets
+import gpu.intel.blt
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igflush
+
+export { arm, disarm }
+
+const PAGE: u64 = 0x1000
+const DWORD: u64 = 4
+const SPIN_BYTES: u64 = 16
+
+static mut g_save: [u64; 4] = [0 as u64; 4]
+
+// The last page of the back buffer: the engine's page tables map nothing else, and its bytes are put back afterwards.
+fn page_cpu() -> u64 {
+    return igflip.back_addr() + (igflip.pages() - 1) * PAGE
+}
+
+fn page_va() -> u64 {
+    return igflip.back_ggtt_offset() + (igflip.pages() - 1) * PAGE
+}
+
+// Writes the spinner batch over the first 16 bytes of that page and returns the address the engine fetches it from.
+// The CPU cache is written back first: the engine reads memory directly.
+fn arm() -> u64 {
+    let cpu: u64 = page_cpu()
+    var i: u64 = 0
+    while i < blt.SPIN_DWORDS {
+        g_save[i as usize] = octets.ld32(cpu, i * DWORD)
+        i = i + 1
+    }
+    let _n: u64 = blt.spin_batch(cpu, page_va())
+    igflush.settle(cpu, SPIN_BYTES, true)
+    return page_va()
+}
+
+fn disarm() {
+    let cpu: u64 = page_cpu()
+    var i: u64 = 0
+    while i < blt.SPIN_DWORDS {
+        octets.st32(cpu, i * DWORD, g_save[i as usize])
+        i = i + 1
+    }
+    igflush.settle(cpu, SPIN_BYTES, true)
+}
