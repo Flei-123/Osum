@@ -152,6 +152,7 @@ note "$PW"
     && ok "the popup window sits at the parent origin + placement" || bad "popup window position '$PW' (want $((PGX + POPUP_X)),$((PGY + POPUP_Y)))"
 [ "$(num "$PW" w)" = "$POPUP_W" ] && [ "$(num "$PW" h)" = "$POPUP_H" ] && ok "the popup window is ${POPUP_W}x${POPUP_H}" || bad "popup window size"
 hasnot "$(clean | grep -ao 'wayd: no wm.*')" "no wm" "no window creation failure"
+hasnot "$(L)" "kbd leave on=parent" "mapping a grabbing popup keeps the keyboard focus on the parent (Firefox rolls popups up on a toplevel focus-out)"
 shot "$TMPD/open.ppm"
 PX=$((PGX + POPUP_X)); PY=$((PGY + POPUP_Y))
 px=$(pixels "$TMPD/open.ppm" $((PX + 60)) $((PY + 40)) $((PX + 2)) $((PY + 2)) $((PX - 6)) $((PY + 40)) $((PX + POPUP_W + 6)) $((PY + 40)) $((PX + 60)) $((PY + POPUP_H + 6)))
