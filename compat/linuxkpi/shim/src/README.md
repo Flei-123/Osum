@@ -20,7 +20,7 @@ headers, never `wifi.h`.
 | `wifi_dispatch.c` | macplan op -> `ieee80211_ops` call (start, scan, chanctx, sta_state, keys); every op runs with the work scheduler held |
 | `wifi_apcaps.c` | records the AP's beacon / probe / association response and hands rates, HT and VHT to the driver when the station enters ASSOC |
 | `wifi_glue.c` | the table the kernel calls (`osum_wifi_ops`): tx, rx_take, op, bssid, keys |
-| `wifi_txq.c`, `wifi_upcall.c`, `wifi_hw.c`, `wifi_restart.c`, `wifi_diag.c` | TX queues + sequence numbers, rx/tx-status upcalls, hw/sta objects, HW restart replay, counters in the kernel log |
+| `wifi_txq.c`, `wifi_upcall.c`, `wifi_hw.c`, `wifi_restart.c`, `wifi_diag.c` | TX queues + sequence numbers, rx/tx-status upcalls, hw/sta objects, HW restart (start + add_interface + reconfig_complete like mac80211, nothing removed from the dead firmware; also started from the next op), counters in the kernel log |
 
 Rules that are easy to break:
 - One stack runs everything. A work item must never start inside a driver op or inside another work item (`lkpi_work_run` returns while
