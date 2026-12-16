@@ -141,8 +141,9 @@ def check_runners(old, cur):
     return problems
 
 
-def manifest_order(cur, old):
-    kept = [g for g in old if g in cur or old[g][4] == "manual"]
+def manifest_order(cur, old, runners):
+    # rows of gates that only exist as a runners.tsv entry (no tools/<gate>/run.sh) must survive a regenerate
+    kept = [g for g in old if g in cur or old[g][4] == "manual" or g in runners]
     return kept + [g for g in cur if g not in old]
 
 
@@ -175,7 +176,7 @@ def main():
     meas = measured_tiers() if "--by-times" in sys.argv else {}
     regenerate = "--refresh" in sys.argv or "--by-times" in sys.argv
     rows = []
-    for g in manifest_order(cur, old):
+    for g in manifest_order(cur, old, runners):
         if g in old and (old[g][4] == "manual" or not regenerate):
             rows.append(old[g])
         else:
