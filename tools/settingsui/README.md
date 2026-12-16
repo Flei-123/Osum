@@ -8,3 +8,5 @@ Gate `settingsui`: opens every Settings page in the design-audit guest, takes on
 - Knobs: `SETTINGSUI_PAGES="0 34"` (subset, page-count checks then fail), `SETTINGSUI_SHARDS=1` (single guest, ~40 min),
   `GUEST_HALT`, `DRIVE_WATCHDOG`, `AUDIT_TIMEOUT`.
 - Page walk steps come from `tools/settingsnav/steps.py`.
+
+For a picture of a page in seconds (no QEMU, no heavy slot) use `tools/settingspreview` (same `settings.elf`, host runner); this gate stays the reference for window chrome, bus services and navigation by clicks.

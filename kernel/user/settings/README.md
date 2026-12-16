@@ -20,7 +20,7 @@ Pages and layout of the Settings app (`/bin/settings`, entry point `kernel/user/
 - Panes (`fuiscene.pane_open`) always fill the space the parent leaves over; do not compute heights by hand.
 
 Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/setids`, `tools/bt/settings.sh`,
-`tools/look`, `tools/design`, `tools/midline`.
+`tools/look`, `tools/design`, `tools/midline`, `tools/settingspreview` (host pictures of the pages, no QEMU).
 
 ## Entry program split (`kernel/user/settings.fi`)
 
