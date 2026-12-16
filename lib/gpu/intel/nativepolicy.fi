@@ -2,57 +2,41 @@
 import gpu.intel.ids
 
 export {
-    default_on, default_active, proven_on_silicon, engines_default_on, engines_default_active, cursor_ddb_default_on,
-    cursor_ddb_default_active, may_drive_engines, PROVEN_COUNT, PROVEN_ENGINE_COUNT, PROVEN_CURSOR_COUNT
+    default_on, default_active, display_gen_proven, engines_default_on, engines_default_active, engine_gen_proven,
+    cursor_ddb_default_on, cursor_ddb_default_active, cursor_gen_proven, may_drive_engines
 }
 
-// 0x9a49 = Surface Laptop 4 (TGL): boot trial 1 ran 24 min on silicon (docs/INTEL-GPU.md section 16).
-// 0x5916 = HP (KBL HD 620): boot trial ran over 60 min on silicon (docs/INTEL-GPU.md section 18).
-const PROVEN_COUNT: u64 = 2
-static PROVEN_DEVICES: [u64; 2] = [0x9a49, 0x5916]
+// The policy follows the GENERATION of the PCI id (ids.gen_x10), never a single id. A part nobody owns uses the same
+// silicon paths as the proven one of its generation, and the crash net below (safeauto crumb, engine health strikes,
+// CPU fallback) catches a hang on its first boot. Adding a PCI id to ids/idsgen12 therefore needs no policy edit.
 
-// Devices whose copy engine ran on silicon, including a deliberate hang that the watchdog reset and the CPU path
-// survived (docs/INTEL-GPU.md section 19.3). Only Tiger Lake: the HP (Gen9) never ran the engine with the desktop.
-const PROVEN_ENGINE_COUNT: u64 = 1
-static PROVEN_ENGINE_DEVICES: [u64; 1] = [0x9a49]
+// Display path (flip, back buffer). Gen9: the HP's KBL HD 620 ran 60+ min (docs/INTEL-GPU.md section 18); SKL has the
+// same display layout (ids.is_gen9). Gen12: the Surface's TGL Iris Xe (sections 16 and 17); RKL ids map to TGL.
+fn display_gen_proven(gen: u64) -> bool {
+    return ids.uses_gen9_engines(gen) || gen == ids.GEN_TGL
+}
 
-// Devices whose Gen11+ cursor buffer carve-out (curddb) has been SEEN working on the panel, not only in registers: the
-// Surface ran it with the word intelgpuddb (cursor_status=5, registers equal the plan, docs/INTEL-GPU.md section 19.4)
-// but nobody has confirmed the pointer on the screen yet. Add 0x9a49 here after that look; the placeholder entry
-// matches no device so the list is never empty (zero-length statics are not allowed).
-const PROVEN_CURSOR_COUNT: u64 = 1
-static PROVEN_CURSOR_DEVICES: [u64; 1] = [0]
+// Copy engine: TGL ran on the Surface including a deliberate hang that the watchdog reset (section 19.3).
+fn engine_gen_proven(gen: u64) -> bool {
+    return gen == ids.GEN_TGL
+}
 
-fn proven_on_silicon(vendor: u64, device: u64) -> bool {
-    if !ids.is_supported(vendor, device) {
-        return false
-    }
-    var i: u64 = 0
-    while i < PROVEN_COUNT {
-        if PROVEN_DEVICES[i as usize] == device {
-            return true
-        }
-        i = i + 1
-    }
+// Gen11+ cursor buffer carve-out (curddb): the Surface ran it with the word intelgpuddb (cursor_status=5, registers
+// equal the plan, section 19.4), but nobody has SEEN the pointer on a panel yet, so no generation is proven.
+fn cursor_gen_proven(gen: u64) -> bool {
     return false
 }
 
 fn default_on(vendor: u64, device: u64) -> bool {
-    return proven_on_silicon(vendor, device)
+    return display_gen_proven(ids.gen_x10(vendor, device))
 }
 
 fn engines_default_on(vendor: u64, device: u64) -> bool {
-    if !ids.is_supported(vendor, device) {
-        return false
-    }
-    var i: u64 = 0
-    while i < PROVEN_ENGINE_COUNT {
-        if PROVEN_ENGINE_DEVICES[i as usize] == device {
-            return true
-        }
-        i = i + 1
-    }
-    return false
+    return engine_gen_proven(ids.gen_x10(vendor, device))
+}
+
+fn cursor_ddb_default_on(vendor: u64, device: u64) -> bool {
+    return cursor_gen_proven(ids.gen_x10(vendor, device))
 }
 
 // The safe filter (kernel/diag/safefilter.fi) strips boot WORDS, not policy: a policy default has to switch
@@ -67,26 +51,12 @@ fn engines_default_active(vendor: u64, device: u64, fallback_armed: bool, safe_b
     return default_active(vendor, device, fallback_armed, safe_boot) && engines_default_on(vendor, device)
 }
 
-fn cursor_ddb_default_on(vendor: u64, device: u64) -> bool {
-    if !ids.is_supported(vendor, device) {
-        return false
-    }
-    var i: u64 = 0
-    while i < PROVEN_CURSOR_COUNT {
-        if PROVEN_CURSOR_DEVICES[i as usize] == device {
-            return true
-        }
-        i = i + 1
-    }
-    return false
-}
-
 // Same crash net as the display default; the carve-out shrinks plane 1, so a safe boot never does it on its own.
 fn cursor_ddb_default_active(vendor: u64, device: u64, fallback_armed: bool, safe_boot: bool) -> bool {
     return default_active(vendor, device, fallback_armed, safe_boot) && cursor_ddb_default_on(vendor, device)
 }
 
-// Without the proof list the engine path is only reachable through the intelgpublit boot word (probe.blit_trial).
+// Without the proof the engine path is only reachable through the intelgpublit boot word (probe.blit_trial).
 fn may_drive_engines(gen: u64) -> bool {
     return ids.uses_gen9_engines(gen) || ids.uses_gen12_engines(gen)
 }

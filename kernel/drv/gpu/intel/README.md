@@ -10,7 +10,7 @@ Kernel side of the native Intel display driver (MMIO is write-allowlisted in `mm
 - `igmode.fi`, `igvblank.fi`, `igblit.fi`, `igppgtt.fi`, `view.fi` (`/proc/intelgpu`): same-mode apply (gen 9 only), frame counter, blitter (gen 9 engines only), status and diagnostics (`gen`, `pci_id`, `pipe`, `plane_ctl`, `flip_status`, `hw_cursor`, `vblank_count`, `fallback_reason`).
 - Gen 11/12 (ids in `lib/gpu/intel/idsgen12.fi`): display flip + hardware cursor; no engines, no EDID/AUX unless `intelgpuedid` is set.
 
-Defaults: `lib/gpu/intel/nativepolicy.fi` lists the ids proven on silicon; empty until a real device has run the back-buffer path. Opt in with `intelgpuback`, force the UEFI framebuffer with `intelgpuoff`.
+Defaults: `lib/gpu/intel/nativepolicy.fi` lists the generations proven on silicon (display: Gen9 + TGL, engines: TGL), not single PCI ids. Opt in with `intelgpuback`, force the UEFI framebuffer with `intelgpuoff`.
 Tests: `tools/intelgpu/run.sh` (host oracles), `tools/intelgpukernel/run.sh` (QEMU boots, no Intel GPU there).
 
 Hang protection and diagnosis (HP 8086:5916 `intelgpuback` hang, 9.12.2026):
