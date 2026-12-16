@@ -263,7 +263,7 @@ const DEVICES_FREE: u64 = 2
 // host hint that would not map is shrunk in one clean step instead of switching, failing in remap and rolling back (VirtualBox z16:
 // 2496x1575 = 8 tiles failed, 7 tiles = 2400x1500 worked).
 fn tile_room(state: u64) -> u64 {
-    return tile_room_in(room_used(state), room_first(state), room_nfb(state))
+    return tile_room_in(room_used(state), fbbase.WIN_SLOTS, room_first(state), room_nfb(state))
 }
 
 // W-EDID: bit i = window tile i is held (by the framebuffer or a device).
@@ -295,20 +295,20 @@ fn room_nfb(state: u64) -> u64 {
     return kstate.get(state, fbbase.FB_OFF + fbbase.S_HUGES)
 }
 
-// Pure form of tile_room (no state): `used` = held tiles, the framebuffer's own tiles [first, first + n_fb) do not count.
-fn tile_room_in(used: u64, first: u64, n_fb: u64) -> u64 {
+// Pure form of tile_room (no state): `used` = held tiles of a window with `slots` tiles, the framebuffer's own tiles [first, first + n_fb) do not count.
+fn tile_room_in(used: u64, slots: u64, first: u64, n_fb: u64) -> u64 {
     var others: u64 = 0
     var i: u64 = 0
-    while i < fbbase.WIN_SLOTS {
+    while i < slots {
         if ((used >> i) & 1) != 0 && !(i >= first && i < first + n_fb) {
             others = others + 1
         }
         i = i + 1
     }
-    if others + DEVICES_FREE >= fbbase.WIN_SLOTS {
+    if others + DEVICES_FREE >= slots {
         return 0
     }
-    return fbbase.WIN_SLOTS - DEVICES_FREE - others
+    return slots - DEVICES_FREE - others
 }
 
 // W-L2: true when map_run would find a CONTIGUOUS run of `n` free tiles once the framebuffer's own tiles are released (remap frees them
@@ -316,19 +316,19 @@ fn tile_room_in(used: u64, first: u64, n_fb: u64) -> u64 {
 // still fail in map_run -> mode switch, failed remap, rollback through the old mode (z22 VirtualBox: 2496x1507 -> 1280 -> 2340, white
 // screen, host CPU 100 %, once a kernel #GP). Asked by vmode.check_custom BEFORE the mode is set.
 fn run_room(state: u64, n: u64) -> bool {
-    return run_room_in(room_used(state), room_first(state), room_nfb(state), n,
+    return run_room_in(room_used(state), fbbase.WIN_SLOTS, room_first(state), room_nfb(state), n,
         kstate.mode_on(state, words_boot.M_ROOMOLD))
 }
 
 // Pure form of run_room. `count_only` is the counter-proof (`roomold`): the pre-W-L2 rule that only counts free tiles.
-fn run_room_in(used: u64, first: u64, n_fb: u64, n: u64, count_only: bool) -> bool {
-    if n == 0 || n > fbbase.WIN_SLOTS {
+fn run_room_in(used: u64, slots: u64, first: u64, n_fb: u64, n: u64, count_only: bool) -> bool {
+    if n == 0 || n > slots {
         return false
     }
     var run: u64 = 0
     var total: u64 = 0
     var i: u64 = 0
-    while i < fbbase.WIN_SLOTS {
+    while i < slots {
         if ((used >> i) & 1) == 0 || (i >= first && i < first + n_fb) {
             run = run + 1
             total = total + 1
@@ -354,41 +354,41 @@ fn selftest5(state: u64) -> u64 {
     var n: u64 = 0
     let old: bool = kstate.mode_on(state, words_boot.M_ROOMOLD)
     // 1 empty window, no framebuffer: all 16 tiles are one run; 17 and 0 never fit
-    if run_room_in(0, SELFTEST_SLOTS, 0, 16, old) && !run_room_in(0, SELFTEST_SLOTS, 0, 17, old) && !run_room_in(0, SELFTEST_SLOTS, 0, 0, old) {
+    if run_room_in(0, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 16, old) && !run_room_in(0, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 17, old) && !run_room_in(0, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 0, old) {
         n = n + 1
     }
     // 2 one device tile in the middle (slot 8) splits 16 into 8 + 7: 8 fits, 9 does not (the W-L2 case)
-    if run_room_in(1 << 8, SELFTEST_SLOTS, 0, 8, old) {
+    if run_room_in(1 << 8, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 8, old) {
         n = n + 1
     }
-    if !run_room_in(1 << 8, SELFTEST_SLOTS, 0, 9, old) {
+    if !run_room_in(1 << 8, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 9, old) {
         n = n + 1
     }
     // 4 the framebuffer's own tiles count as free (remap releases them): fb at 2..5, devices at 1 and 6 -> run 2..5 = 4, 7..15 = 9
     let u3: u64 = (1 << 1) | (3 << 2) | (3 << 4) | (1 << 6)
-    if run_room_in(u3, 2, 4, 9, old) && !run_room_in(u3, 2, 4, 10, old) {
+    if run_room_in(u3, SELFTEST_SLOTS, 2, 4, 9, old) && !run_room_in(u3, SELFTEST_SLOTS, 2, 4, 10, old) {
         n = n + 1
     }
     // 5 every second tile held: single tiles only
-    if run_room_in(0x5555, SELFTEST_SLOTS, 0, 1, old) && !run_room_in(0x5555, SELFTEST_SLOTS, 0, 2, old) {
+    if run_room_in(0x5555, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 1, old) && !run_room_in(0x5555, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 2, old) {
         n = n + 1
     }
     // 6 a full window has no room, unless the framebuffer itself holds 3 of the tiles
-    if !run_room_in(0xFFFF, SELFTEST_SLOTS, 0, 1, old) {
+    if !run_room_in(0xFFFF, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 1, old) {
         n = n + 1
     }
-    if run_room_in(0xFFFF, 4, 3, 3, old) && !run_room_in(0xFFFF, 4, 3, 4, old) {
+    if run_room_in(0xFFFF, SELFTEST_SLOTS, 4, 3, 3, old) && !run_room_in(0xFFFF, SELFTEST_SLOTS, 4, 3, 4, old) {
         n = n + 1
     }
     // 8 tile_room counts: empty = 14 (16 - 2 kept free for later devices), 3 devices = 11, own fb tiles do not count, full = 0
-    if tile_room_in(0, SELFTEST_SLOTS, 0) == 14 && tile_room_in(7 << 3, SELFTEST_SLOTS, 0) == 11 {
+    if tile_room_in(0, SELFTEST_SLOTS, SELFTEST_SLOTS, 0) == 14 && tile_room_in(7 << 3, SELFTEST_SLOTS, SELFTEST_SLOTS, 0) == 11 {
         n = n + 1
     }
-    if tile_room_in((15 << 2) | (7 << 8), 2, 4) == 11 && tile_room_in(0xFFFF, SELFTEST_SLOTS, 0) == 0 {
+    if tile_room_in((15 << 2) | (7 << 8), SELFTEST_SLOTS, 2, 4) == 11 && tile_room_in(0xFFFF, SELFTEST_SLOTS, SELFTEST_SLOTS, 0) == 0 {
         n = n + 1
     }
     // 10 the two rules together: one device tile at slot 8 -> tile_room says 13, but 13 contiguous tiles do NOT exist
-    if tile_room_in(1 << 8, SELFTEST_SLOTS, 0) == 13 && !run_room_in(1 << 8, SELFTEST_SLOTS, 0, 13, old) {
+    if tile_room_in(1 << 8, SELFTEST_SLOTS, SELFTEST_SLOTS, 0) == 13 && !run_room_in(1 << 8, SELFTEST_SLOTS, SELFTEST_SLOTS, 0, 13, old) {
         n = n + 1
     }
     // 11 and the live state agrees with its own mask: the framebuffer's tiles are inside [first, first + n_fb)
