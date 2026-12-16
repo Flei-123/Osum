@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Tiger Lake render engine (RCS0) submit scaffold: pool layout, first proof batch and the register allow-list of the
+// render domain (docs/INTEL-GPU.md section 20.1). Host model only: no kernel stage drives the engine yet. Mirrors
+// blitpool for the copy engine; the engine library (engine.layout_new, elsp.submit_elsq) is shared.
+import libc.octets
+import gpu.intel.engregs
+import gpu.intel.engine
+import gpu.intel.engclass
+import gpu.intel.lrc
+import gpu.intel.micmd
+
+export {
+    layout, cmd_cpu, scratch_ggtt, proof_batch, engine_write_ok,
+    POOL_PAGES, POOL_BYTES, RING_AT, HWS_AT, CTX_AT, CMD_AT, SCRATCH_AT, RING_BYTES, NOOP_COUNT, MAGIC, SCRATCH_SLOT
+}
+
+const PAGE: u64 = 0x1000
+const RING_AT: u64 = 0x0
+const HWS_AT: u64 = 0x1000
+// 14 pages: the Gen11/12 render context (Linux GEN11_LR_CONTEXT_RENDER_SIZE), image in lrc.init_rcs12.
+const CTX_AT: u64 = 0x2000
+const CMD_AT: u64 = 0x10000
+const SCRATCH_AT: u64 = 0x11000
+const POOL_PAGES: u64 = 18
+const POOL_BYTES: u64 = 0x12000
+const RING_BYTES: u64 = 0x1000
+const ELSQ_PORT_BYTES: u64 = 8
+// Where in the scratch page the batch stores and what: a value the CPU never writes, so a seen store proves the engine ran.
+const SCRATCH_SLOT: u64 = 0x40
+const MAGIC: u64 = 0x5243530a
+const NOOP_COUNT: u64 = 4
+const DWORD: u64 = 4
+const ADDR_HIGH_SHIFT: u64 = 32
+
+fn layout(cpu: u64, ggtt: u64) -> engine.Layout {
+    return engine.layout_new(engclass.rcs12(),
+        cpu + RING_AT, ggtt + RING_AT, RING_BYTES,
+        cpu + CTX_AT, ggtt + CTX_AT,
+        cpu + HWS_AT, ggtt + HWS_AT)
+}
+
+fn cmd_cpu(cpu: u64) -> u64 {
+    return cpu + CMD_AT
+}
+
+fn scratch_ggtt(ggtt: u64) -> u64 {
+    return ggtt + SCRATCH_AT + SCRATCH_SLOT
+}
+
+// MI_NOOP x NOOP_COUNT, one MI_STORE_DWORD_IMM of MAGIC into the scratch slot, MI_BATCH_BUFFER_END. Returns the dword count.
+fn proof_batch(buf: u64, scratch_va: u64) -> u64 {
+    var n: u64 = 0
+    while n < NOOP_COUNT {
+        octets.st32(buf, n * DWORD, micmd.MI_NOOP)
+        n = n + 1
+    }
+    octets.st32(buf, n * DWORD, micmd.store_dword_ggtt())
+    octets.st32(buf, (n + 1) * DWORD, scratch_va & 0xffffffff)
+    octets.st32(buf, (n + 2) * DWORD, scratch_va >> ADDR_HIGH_SHIFT)
+    octets.st32(buf, (n + 3) * DWORD, MAGIC)
+    n = n + micmd.STORE_DWORDS
+    octets.st32(buf, n * DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)
+    return n + 1
+}
+
+// The registers the render pool may write: the ring and execlist registers of RCS0, the render forcewake request and
+// exactly the render reset domain (bit 1). The blitter domain (bit 2) and every GuC/media bit stay refused.
+fn engine_write_ok(off: u64, value: u64) -> bool {
+    let base: u64 = engregs.RCS_BASE
+    let sq: u64 = engregs.eng(base, engregs.RING_EXECLIST_SQ)
+    if off >= sq && off < sq + engregs.ELSQ_PORTS * ELSQ_PORT_BYTES {
+        return true
+    }
+    if off == engregs.eng(base, engregs.RING_EXECLIST_CTL) || off == engregs.eng(base, engregs.RING_HWSTAM) {
+        return true
+    }
+    if off == engregs.eng(base, engregs.RING_HWS_PGA) || off == engregs.eng(base, engregs.RING_MODE) {
+        return true
+    }
+    if off == engregs.eng(base, engregs.RING_MI_MODE) || off == engregs.eng(base, engregs.RING_RESET_CTL) {
+        return true
+    }
+    if off == engregs.FORCEWAKE_RENDER {
+        return true
+    }
+    return off == engregs.GDRST && value == engregs.GRDOM_RENDER
+}

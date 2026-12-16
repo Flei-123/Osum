@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Device lifecycle for the GPU trial: feed apply, reboot and wait. Time sources are injectable so the selftest runs fast."""
+import re
+import time
+
+from trial_esp import device_text
+
+POLL_SECONDS = 15
+# The bridge still reports the old session for a while after /bin/reboot, so the first poll waits.
+REBOOT_SETTLE_SECONDS = 25
+WAIT_POLL_SECONDS = 5
+APPLY_LIMIT_SECONDS = 45 * 60
+DEFAULT_WAIT_SECONDS = 300
+BUILD_PATTERN = re.compile(r"build\s*(\d+)")
+
+
+class DeviceTimeout(RuntimeError):
+    pass
+
+
+def build_of(version_text):
+    """The feed build number printed by /proc/version, or 0 when it is not recognisable."""
+    match = BUILD_PATTERN.search(version_text)
+    return int(match.group(1)) if match else 0
+
+
+def apply_update(bridge, log, sleep=time.sleep, clock=time.time, limit=APPLY_LIMIT_SECONDS):
+    """Start `ota system apply bg` and poll until the update is staged; `log` is a callable taking one line."""
+    log(device_text(bridge, "/bin/ota system apply bg"))
+    start = clock()
+    while clock() - start < limit:
+        status = device_text(bridge, "/bin/ota system status").replace("\n", " | ")[:300]
+        log("%d %s" % (clock() - start, status))
+        if "staged" in status or "restart to install" in status:
+            return
+        sleep(POLL_SECONDS)
+    raise DeviceTimeout("update was not staged within %d s" % limit)
+
+
+def reboot(bridge):
+    return device_text(bridge, '/bin/sh -c "/bin/reboot &"')
+
+
+def wait_for_device(bridge, limit_seconds, sleep=time.sleep, clock=time.time, settle=REBOOT_SETTLE_SECONDS):
+    """After a reboot: wait until /proc/version answers again; returns its text."""
+    sleep(settle)
+    start = clock()
+    while clock() - start < limit_seconds:
+        if bridge.online():
+            version = device_text(bridge, "/bin/cat /proc/version")
+            if "build" in version:
+                return version
+        sleep(WAIT_POLL_SECONDS)
+    raise DeviceTimeout("device did not answer within %d s" % limit_seconds)

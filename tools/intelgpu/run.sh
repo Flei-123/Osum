@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy rcspool12; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -112,6 +112,7 @@ run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
 run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
+run_oracle rcspool12 tools/intelgpu/rcspool12.fi 27
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -686,6 +687,14 @@ mutate cp_overlap        comppolicy 's/return blt.rects_disjoint(dx, dy, dx + w,
 mutate cp_src_inside     comppolicy 's/ || !inside(screen_w, screen_h, sx, sy, w, h) {/ {/'
 mutate cp_wb_unproven    comppolicy 's/if wants_wb \&\& probe_coherent {/if wants_wb {/'
 mutate cp_empty          comppolicy 's/if w == 0 || h == 0 || x >= screen_w || y >= screen_h {/if x >= screen_w || y >= screen_h {/'
+ORACLE=tools/intelgpu/rcspool12.fi
+mutate r12p_ctx_pages      rcspool12 's/const CMD_AT: u64 = 0x10000/const CMD_AT: u64 = 0xf000/'
+mutate r12p_class_bcs      rcspool12 's/engine.layout_new(engclass.rcs12(),/engine.layout_new(engclass.bcs12(),/'
+mutate r12p_batch_end      rcspool12 's/octets.st32(buf, n \* DWORD, micmd.MI_BATCH_BUFFER_END_GEN11)/octets.st32(buf, n * DWORD, micmd.MI_NOOP)/'
+mutate r12p_store_addr     rcspool12 's/(n + 1) \* DWORD, scratch_va \& 0xffffffff)/(n + 1) * DWORD, (scratch_va + 4) \& 0xffffffff)/'
+mutate r12p_reset_bit      rcspool12 's/return off == engregs.GDRST \&\& value == engregs.GRDOM_RENDER/return off == engregs.GDRST \&\& value == engregs.GRDOM_BLT_GEN11/'
+mutate r12p_allow_gt       rcspool12 's/if off == engregs.FORCEWAKE_RENDER {/if off == engregs.FORCEWAKE_GT {/'
+mutate r12p_magic_zero     rcspool12 's/const MAGIC: u64 = 0x5243530a/const MAGIC: u64 = 0/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}

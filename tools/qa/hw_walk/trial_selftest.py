@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Offline selftests of the GPU trial against the in-memory devices (no bridge, no sleeping, a few seconds)."""
+import contextlib
+import io
+import json
+import os
+import tempfile
+
+import gpu_stages
+import trial_esp
+import trial_run
+from fake_bridge import ESP, FakeBridge
+from fake_surface import CFG, FakeSurface
+
+TRIAL_WORDS = ("intelgpublit", "intelgpuddb")
+
+
+def check_cmdline_editor():
+    cfg = "lang de\ndefault 2\n\nentry A\ncmdline x safeauto\n\nentry B\ncmdline x safeauto intelgpuddb\n"
+    out = trial_esp.edit_cmdline(cfg, ("intelgpublit",), ("intelgpuddb",))
+    assert "entry A\ncmdline x safeauto\n" in out, out
+    assert "cmdline x safeauto intelgpublit\n" in out, out
+    assert trial_esp.edit_cmdline(out, (), TRIAL_WORDS) == cfg.replace("safeauto intelgpuddb", "safeauto"), out
+    assert trial_esp.edit_cmdline(cfg, ("intelgpuddb",), ()) == cfg, "adding a present word must not duplicate it"
+    assert trial_esp.entry_cmdline(cfg) == "x safeauto intelgpuddb"
+    return cfg
+
+
+def check_esp_flow(cfg):
+    """Run the ESP edit against the in-memory device: add, clean, and a failing size check that must still unmount and lock."""
+    fake = FakeBridge({ESP + "/osboot.cfg": cfg})
+    with contextlib.redirect_stdout(io.StringIO()):
+        trial_esp.change_words(fake, ("intelgpublit",), ())
+    path = ESP + "/osboot.cfg"
+    assert fake.files[path] == trial_esp.edit_cmdline(cfg, ("intelgpublit",), ()), fake.files[path]
+    assert fake.files[ESP + "/osboot.bak"] == cfg and fake.files[ESP + "/osboot.try"] == "0\n"
+    assert "/tmp/osboot.new" not in fake.files and not fake.mounted and not fake.unlocked
+    with contextlib.redirect_stdout(io.StringIO()):
+        trial_esp.change_words(fake, (), TRIAL_WORDS)
+    assert fake.files[path] == cfg.replace("safeauto intelgpuddb", "safeauto"), fake.files[path]
+
+    class ShortWrite(FakeBridge):
+        def job(self, kind, target="", value=""):
+            super().job(kind, target, value)
+            self.files[target] = self.files[target][:-1]
+            return self.reply()
+
+    broken = ShortWrite({path: cfg})
+    try:
+        trial_esp.change_words(broken, ("intelgpublit",), ())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a short write must be refused")
+    assert broken.files[path] == cfg and not broken.mounted and not broken.unlocked
+
+
+class Run:
+    """One trial run against a FakeSurface with a virtual clock; `lines` collects what the trial printed."""
+
+    def __init__(self, fake, stages=gpu_stages.DEFAULT_ORDER, lock_taken=False, **options):
+        self.fake, self.lines, self.now = fake, [], [0]
+        self.dir = tempfile.mkdtemp(prefix="gpu-trial-selftest-")
+        self.lock = os.path.join(self.dir, "owner")
+        if lock_taken:
+            with open(self.lock, "w") as handle:
+                handle.write("another-worker\n")
+        self.ctx = trial_run.TrialContext(
+            bridge=fake, stages=stages, out_dir=self.dir, lock_path=self.lock, owner="selftest", sleep=self.sleep, clock=lambda: self.now[0],
+            say=self.lines.append, **options)
+
+    def sleep(self, seconds):
+        self.now[0] += seconds
+
+    def go(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.code = trial_run.run_trial(self.ctx)
+        return self
+
+    def metrics(self):
+        path = os.path.join(self.dir, "metrics.json")
+        return {m["key"]: m for m in json.load(open(path))} if os.path.exists(path) else {}
+
+    def clean_exit(self):
+        assert not self.fake.words_now() or self.fake.down_left > 0 or not self.fake.booted, self.fake.files[CFG]
+        assert not self.fake.mounted and not self.fake.unlocked, "ESP left mounted or unlocked"
+        assert not os.path.exists(self.lock) or open(self.lock).read().strip() != "selftest", "own lock was not released"
+
+
+def check_green_run():
+    run = Run(FakeSurface(build=8759)).go()
+    assert run.code == 0, run.lines
+    run.clean_exit()
+    assert FakeSurface.words_now(run.fake) == [], "words must be cleaned at the end"
+    assert run.fake.build == 8803 and "/bin/ota confirm" in run.fake.commands
+    metrics = run.metrics()
+    assert metrics["Surface compose us avg base"]["value"] == 1500.0, metrics
+    assert metrics["Surface compose us avg uc"]["value"] == 900.0 and metrics["Surface compose us avg wb"]["value"] == 400.0, metrics
+    assert metrics["Surface BCS blit hang recovery"]["value"] == 1 and metrics["Surface coherence write"]["value"] == 1, metrics
+    assert metrics["Surface idle CPU"]["value"] == 2.0 and metrics["Surface temperature"]["value"] == 41.5, metrics
+    assert metrics["Surface BCS hang watchdog ms"]["value"] == 12.0, metrics
+    assert any(line.startswith('project_metric project=orientos key="Surface idle CPU"') for line in run.lines), run.lines
+    assert run.fake.max_reply < 2048
+
+
+def check_hang_rolls_back():
+    fake = FakeSurface(build=8803)
+    fake.override = ("intelgpublit", {"hang_test": 3})
+    run = Run(fake).go()
+    assert run.code == 1, run.lines
+    run.clean_exit()
+    assert FakeSurface.words_now(fake) == [] and not any("stage coh" in line for line in run.lines), run.lines
+    assert "Surface BCS blit hang recovery" in run.metrics() and run.metrics()["Surface BCS blit hang recovery"]["value"] == 0
+    assert "/bin/ota confirm" not in fake.commands, "a failed trial must not confirm the update"
+
+
+def check_device_never_returns():
+    fake = FakeSurface(build=8803)
+    fake.never_up_after = 1
+    run = Run(fake, stages=("base", "hang")).go()
+    assert run.code == 1 and any("ROLLBACK FAILED" in line for line in run.lines), run.lines
+    assert not os.path.exists(run.lock), "the lock must be released even when the device is gone"
+    assert not fake.mounted and not fake.unlocked
+
+
+def check_lock_busy():
+    fake = FakeSurface(build=8803)
+    run = Run(fake, lock_taken=True).go()
+    assert run.code == trial_run.EXIT_LOCKED, run.lines
+    assert fake.commands == [] and open(run.lock).read().strip() == "another-worker", "a busy lock must leave device and lock untouched"
+
+
+def check_residual_words():
+    fake = FakeSurface(cmdline="osum safeauto intelgpuddb", build=8803)
+    run = Run(fake, stages=("base",)).go()
+    assert run.code == 0, run.lines
+    assert "cursor_status" not in " ".join(run.lines), "base stage must run without the leftover cursor word"
+    assert FakeSurface.words_now(fake) == []
+
+
+def selftest():
+    cfg = check_cmdline_editor()
+    check_esp_flow(cfg)
+    check_green_run()
+    check_hang_rolls_back()
+    check_device_never_returns()
+    check_lock_busy()
+    check_residual_words()
+    print("selftest ok")

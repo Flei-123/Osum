@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Trial results as project metrics. The script cannot call the agent tool project_metric itself, so it writes
+metrics.json and prints the exact arguments to pass (project orientos)."""
+import json
+import os
+
+from gpu_stages import comp_us_avg, hang_ms
+
+PROJECT = "orientos"
+
+
+def metric(key, value, unit, better, note=""):
+    return {"key": key, "value": value, "unit": unit, "better": better, "note": note}
+
+
+def by_name(results):
+    return {r.name: r for r in results}
+
+
+def stage_metrics(results):
+    found = by_name(results)
+    out = []
+    if "hang" in found:
+        fields = found["hang"].fields
+        out.append(metric("Surface BCS blit hang recovery", int(fields.get("hang_test") == 1), "", "higher", "hang_test=%s" % fields.get("hang_test")))
+        if hang_ms(fields) is not None:
+            out.append(metric("Surface BCS hang watchdog ms", round(hang_ms(fields), 1), "ms", "lower", "submit to return incl. engine reset"))
+    if "coh" in found:
+        fields = found["coh"].fields
+        out.append(metric("Surface coherence write", fields.get("coh_write", -1), "", "higher", "1 = engine write through the WB view seen without a flush"))
+        out.append(metric("Surface coherence read", fields.get("coh_read", -1), "", "higher", "1 = engine read the CPU's dirty lines"))
+    if "rcs" in found:
+        out.append(metric("Surface RCS noop", int(found["rcs"].ok), "", "higher", "render engine no-op batch"))
+    return out
+
+
+def compose_metrics(results):
+    out = []
+    for name, label in (("base", "base"), ("comp_uc", "uc"), ("comp_wb", "wb")):
+        result = by_name(results).get(name)
+        avg = comp_us_avg(result.window) if result else None
+        if avg is not None:
+            out.append(metric("Surface compose us avg %s" % label, round(avg, 1), "us", "lower", "comp_us / comp_n over the window"))
+    return out
+
+
+def base_metrics(results):
+    base = by_name(results).get("base")
+    if base is None:
+        return []
+    out = []
+    if base.window.get("cpu_pct") is not None:
+        out.append(metric("Surface idle CPU", round(base.window["cpu_pct"], 1), "%", "lower", "mean of the newest sysmon rows"))
+    if base.window.get("temp_c") is not None:
+        out.append(metric("Surface temperature", base.window["temp_c"], "C", "lower", "hottest /proc/thermal zone"))
+    if isinstance(base.fields.get("back_sync_cyc_avg"), int):
+        out.append(metric("Surface back sync cyc avg", base.fields["back_sync_cyc_avg"], "cycles", "lower", "present flush"))
+    return out
+
+
+def collect(results):
+    return stage_metrics(results) + compose_metrics(results) + base_metrics(results)
+
+
+def write(out_dir, metrics):
+    path = os.path.join(out_dir, "metrics.json")
+    with open(path, "w") as handle:
+        json.dump(metrics, handle, indent=1)
+    return path
+
+
+def calls(metrics):
+    """One printable line per metric: the arguments of the project_metric tool call."""
+    return ['project_metric project=%s key="%s" value=%s unit="%s" better=%s note="%s"'
+            % (PROJECT, m["key"], m["value"], m["unit"], m["better"], m["note"]) for m in metrics]
