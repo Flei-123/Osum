@@ -520,7 +520,7 @@ if [ -n "$STRIP" ]; then
     DRAGH=$(rect "$TMPD/files.txt" explorer 60 h)
     num "title strip drag node height equals the strip height" "$DRAGH" eq "$STRIP"
 fi
-aus=$(python3 tools/k15/layout.py "$TMPD/files.txt" explorer "$FBW" "$FBH" 8 4,30,24,27 2>&1)
+aus=$(python3 tools/k15/layout.py "$TMPD/files.txt" explorer "$FBW" "$FBH" 8 4,30,24,27 39 2>&1)
 if [ $? -eq 0 ]; then ok "the layout of the file manager: $aus"
 else bad "the layout of the file manager is wrong"; echo "$aus" | sed 's/^/        /' | head -6; fi
 TX=$(feld "$TMPD/files.txt" "explorer: rows" x)

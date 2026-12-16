@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Usage:
-    layout.py <mitschnitt> <mark> <fensterbreite> <fensterhoehe>
+    layout.py <capture> <mark> <window width> <window height> [min rects] [vertical ids] [ignored ids]
 """
 import re
 import sys
@@ -29,6 +29,8 @@ def main():
     bw, bh = int(sys.argv[3]), int(sys.argv[4])
     mind = int(sys.argv[5]) if len(sys.argv) > 5 else 8
     vertical = [int(v) for v in sys.argv[6].split(",")] if len(sys.argv) > 6 else []
+    # Ids outside the content flow (the new-tab button in the title strip) are left out of the column order check.
+    ignore = [int(v) for v in sys.argv[7].split(",")] if len(sys.argv) > 7 else []
     r = rechtecke(path_2, brand)
     error = []
     if len(r) < mind:
@@ -53,7 +55,7 @@ def main():
                               % (ia, ib, xa, ya, wa, ha, xb, yb, wb, hb))
     columns = {}
     for (i, k, x, y, w, h) in r:
-        if i >= 50 or i in vertical:
+        if i >= 50 or i in vertical or i in ignore:
             continue
         columns.setdefault(x, []).append((i, y))
     for x, list_2 in columns.items():
