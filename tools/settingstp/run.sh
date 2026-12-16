@@ -10,6 +10,7 @@
 # red on doctored copies of the log.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+python3 -I tools/settingstp/boolvalues.py || exit 1
 OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT; fi
 mkdir -p "$OUT"
