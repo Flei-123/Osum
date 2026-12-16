@@ -63,7 +63,7 @@ for f in tools/settingsman/cases/*.txt; do
     esac
 done
 ok "golden files: every ok_* is accepted, every rej_* rejected with empty tables"
-head -1 tools/settingsman/builtin.expect | grep -q '^ok app=settings items=233 pages=25 warns=0$' \
+head -1 tools/settingsman/builtin.expect | grep -q '^ok app=settings items=232 pages=25 warns=0$' \
     && ok "settings manifest: accounts, network, display, personal, system and tools pages, no warnings" || bad "accounts page header: $(head -1 tools/settingsman/builtin.expect)"
 
 echo "== 2. limits =="
@@ -142,12 +142,16 @@ if "fuiscene.label(left, (&l_screen" in src: bad("the Display page is built by h
 if '__include_str("../settings.d/personal.bind")' not in src: bad("the personal binding names are not embedded in settings.fi")
 m = re.search(r"fn page_effects\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
 if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 1 or "section(left)" not in m.group(1): bad("page_effects is not a page_man wrapper plus the font section")
-for fnname in ("page_taskbar", "page_proto", "page_vorl"):
+for fnname in ("page_taskbar", "page_proto"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
     if not m or ("page_man(4," not in m.group(1) and "    page(4," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 if not re.search(r"fn page_info\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_info is not a one-line page(left) wrapper")
 if not re.search(r"fn page_update\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_update is not a one-line page(left) wrapper")
-if not re.search(r"fn page_network\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_network is not a one-line page(left) wrapper")
+if not re.search(r"fn page_network\(left: usize, right: usize\) \{\n    page\(left\)\n    usb_row\(left\)\n\}\n", src): bad("page_network is not the address page plus the USB row")
+m = re.search(r"fn page_vorl\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
+if not m or m.group(1).count("\n") != 1 or "page(4, (&pid_presetsel" not in m.group(1) or "page(3, (&pid_presets" not in m.group(1): bad("page_vorl is not the preset page plus the transfer page")
+m = re.search(r"fn page_login\(left: usize, right: usize\) \{\n(.*?)\n\}\n", src, re.S)
+if not m or m.group(1).count("\n") != 1 or "page(3, (&pid_password" not in m.group(1) or "page(3, (&pid_pin" not in m.group(1): bad("page_login is not the password page plus the PIN page")
 if not re.search(r"fn page_system\(left: usize, right: usize\) \{\n    page\(left\)\n\}\n", src): bad("page_system is not a one-line page(left) wrapper")
 for fnname in ("page_sync", "page_bridge", "page_rechte"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
@@ -155,11 +159,11 @@ for fnname in ("page_sync", "page_bridge", "page_rechte"):
 if '__include_str("../settings.d/tools.bind")' not in src: bad("the tools binding names are not embedded in settings.fi")
 if "fn net_tables" in src or "fuiscene.label(left, (&l_yprov" in src: bad("a tools page is built by hand again")
 if "fn man_shown" in src: bad("man_shown is back: conditions belong in the manifest (when/unless)")
-for fnname in ("page_time", "page_benut", "page_passw", "page_pin", "page_sprache", "page_vtrans"):
+for fnname in ("page_time", "page_benut", "page_sprache"):
     m = re.search(r"fn %s\(left: usize, right: usize\) \{\n(.*?)\n\}\n" % fnname, src, re.S)
     if not m or ("page_man(3," not in m.group(1) and "    page(3," not in m.group(1)) or m.group(1).count("\n") != 0: bad("%s is not a one-line page_man wrapper" % fnname)
 netsub = open("kernel/user/settings/setnetsub.fi").read()
-for fnname in ("page_details", "page_wifi", "page_usbnet", "page_connections"):
+for fnname in ("page_details", "page_wifi", "usb_row", "page_connections"):
     if not re.search(r"fn %s\(" % fnname, netsub): bad("setnetsub.%s is missing" % fnname)
 for pid in ("netdetails", "wifi", "usbnet", "netv"):
     if '"%s\\0"' % pid not in netsub: bad("setnetsub does not open the %s page" % pid)

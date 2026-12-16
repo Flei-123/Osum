@@ -11,6 +11,7 @@ import acpi.acpibl
 import pwr.blchain
 import pwr.pwbright
 import pwr.s2rec
+import ui.wm.wmbase
 import arch.msr
 import arch.cpu
 import gfx.gfx
@@ -583,7 +584,7 @@ fn idle_line(state: u64) -> u64 {
 fn note_activity(state: u64) {
     s(state, PW_LASTACT, kstate.get(state, ksproc.TICKS))
     if g(state, PW_BLANKED) != 0 {
-        s(state, PW_BLANKWANT, 2)
+        s(state, PW_BLANKWANT, WANT_UNBLANK)
     }
 }
 
@@ -602,9 +603,13 @@ fn wake_poll(state: u64) -> bool {
         unblank(state)
         return true
     }
-    if g(state, PW_BLANKWANT) == 2 {
+    if g(state, PW_BLANKWANT) == WANT_UNBLANK {
         s(state, PW_BLANKWANT, 0)
         unblank(state)
+    }
+    if g(state, PW_BLANKWANT) == WANT_REPAINT {
+        s(state, PW_BLANKWANT, 0)
+        wmbase.damage_all(state)
     }
     return false
 }
@@ -693,6 +698,10 @@ fn set_bright(state: u64, pct: u64) {
 
 const PW_BEFORE: u64 = 264 + 512
 const PW_BLANKWANT: u64 = 784
+// Values of PW_BLANKWANT: a request filed in an interrupt/input path and served in task context.
+const WANT_BLANK: u64 = 1
+const WANT_UNBLANK: u64 = 2
+const WANT_REPAINT: u64 = 3
 const PW_TEMPWANT: u64 = 792
 const PW_LASTKEYS: u64 = 800
 const PW_LASTTEMP: u64 = 808
@@ -716,7 +725,7 @@ fn note_lid(state: u64, closed: bool) {
             var s_o: [u8; 24] = "pwr: lid open, unblank\0\0"
             serial.puts((&s_o[0]) as u64)
             serial.nl()
-            s(state, PW_BLANKWANT, 2)
+            s(state, PW_BLANKWANT, WANT_UNBLANK)
         }
     }
     if closed && !was_closed && g(state, PW_BLANKED) != 0 {
@@ -784,6 +793,9 @@ fn unblank(state: u64) {
     blchain.panel_on(state)
     s(state, pwbright.PW_BRIGHT, b)
     s(state, pwbright.PW_BRIGHTSET, 1)
+    // WHY: blank() black-filled the frame and the compositor only repaints damaged areas, so a lit panel would
+    // still show black. The WM damage state belongs to the desktop loop: only request it, `wake_poll` files it.
+    s(state, PW_BLANKWANT, WANT_REPAINT)
     if gfx.ready(state) {
         gfx.dirty_all(state)
         gfx.flush(state)
@@ -804,17 +816,17 @@ fn screen_tick(state: u64) {
     let now: u64 = kstate.get(state, ksproc.TICKS)
     let last: u64 = g(state, PW_LASTACT)
     if now > last && now -% last >= after {
-        s(state, PW_BLANKWANT, 1)
+        s(state, PW_BLANKWANT, WANT_BLANK)
     }
 }
 
 fn screen_work(state: u64) {
     let want: u64 = g(state, PW_BLANKWANT)
-    if want == 0 {
+    if want == 0 || want == WANT_REPAINT {
         return
     }
     s(state, PW_BLANKWANT, 0)
-    if want == 1 {
+    if want == WANT_BLANK {
         blank(state)
     } else {
         unblank(state)

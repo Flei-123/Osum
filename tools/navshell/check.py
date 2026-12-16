@@ -12,14 +12,13 @@ RECT = re.compile(r"settings: rect name=(\w+) x=(\d+) y=(\d+) w=(\d+) h=(\d+)")
 PERS = "settings://personalization"
 THEMES = "settings://personalization/themes"
 POWER = "settings://system/power"
-DISPLAY = "settings://display"
-DISPADV = "settings://display/advanced"
+DISPLAY = "settings://system/display"
+DISPADV = "settings://system/display-advanced"
 TASKBAR = "settings://personalization/taskbar"
 EFFECTS = "settings://personalization/effects"
 WIFI = "settings://network/wifi"
-USBNET = "settings://network/usb"
-INPUT = "settings://input"
-SYSTEM = "settings://system"
+INPUT = "settings://devices/mouse"
+SYSTEM = "settings://system/advanced"
 DEVELOPER = "settings://system/developer"
 
 
@@ -74,7 +73,7 @@ def judge(txt, quiet=False):
     ok(subseq(navs, [lambda n: n[0] == DISPLAY and n[1] == 1, lambda n: n[0] == DISPADV and n[1] == 19, lambda n: n[0] == POWER]),
        "sidebar: Display (page 1) and Advanced display (page 19, SET-7) open their own pages")
     ok(subseq(navs, [lambda n: n[0] == INPUT and n[1] == 15, lambda n: n[0] == SYSTEM and n[1] == 11, lambda n: n[0] == DEVELOPER and n[1] == 34]),
-       "sidebar: Input (page 15), System (page 11) and Developer (page 34, child of System) open their own pages")
+       "sidebar: Mouse (page 15, under Bluetooth & devices), Advanced system (page 11) and Developer (page 34) open their own pages")
     for want in ("navback", "navcrumba", "navcrumbb"):
         ok(want in names, "rect %s reported" % want)
     ok("navfwd" not in names, "no forward arrow in the header")

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Fault recording registers: drained by polling (no fault interrupt is wired yet), kept as
+// a counter plus the last record for /proc/dmar.
+
+import drv.iommu.vtdregs
+import libc.regio
+
+export { poll, total, last_bdf, last_addr, last_reason, last_type }
+
+const PAGE_MASK: u64 = 0xFFFFFFFFFFFFF000
+const NFR_MASK: u64 = 0xFF
+const FRI_MASK: u64 = 0xFF
+const RECORD_STRIDE_SHIFT: u64 = 4
+
+static mut n_total: u64 = 0
+static mut l_bdf: u64 = 0
+static mut l_addr: u64 = 0
+static mut l_reason: u64 = 0
+static mut l_type: u64 = 0
+
+fn total() -> u64 {
+    return n_total
+}
+
+fn last_bdf() -> u64 {
+    return l_bdf
+}
+
+fn last_addr() -> u64 {
+    return l_addr
+}
+
+fn last_reason() -> u64 {
+    return l_reason
+}
+
+fn last_type() -> u64 {
+    return l_type
+}
+
+fn take_record(rec: u64) -> bool {
+    let hi: u64 = regio.read64(rec + 8)
+    if (hi & vtdregs.FRCD_FAULT) == 0 {
+        return false
+    }
+    l_addr = regio.read64(rec) & PAGE_MASK
+    l_bdf = hi & 0xFFFF
+    l_reason = (hi >> vtdregs.FRCD_REASON_SHIFT) & 0xFF
+    l_type = (hi >> vtdregs.FRCD_TYPE_SHIFT) & 1
+    n_total = n_total + 1
+    // F is write-1-to-clear; hardware reuses the slot afterwards.
+    regio.write64(rec + 8, vtdregs.FRCD_FAULT)
+    return true
+}
+
+// Drains pending records of one unit; returns how many were consumed.
+fn poll(regs: u64) -> u64 {
+    let fsts: u64 = regio.read32(regs + vtdregs.R_FSTS)
+    if (fsts & (vtdregs.FSTS_PFO | vtdregs.FSTS_PPF)) == 0 {
+        return 0
+    }
+    let cap: u64 = regio.read64(regs + vtdregs.R_CAP)
+    let slots: u64 = ((cap >> vtdregs.CAP_NFR_SHIFT) & NFR_MASK) + 1
+    let base: u64 = regs + ((cap >> vtdregs.CAP_FRO_SHIFT) & vtdregs.CAP_FRO_MASK) * vtdregs.FRCD_BYTES
+    var idx: u64 = (fsts >> vtdregs.FSTS_FRI_SHIFT) & FRI_MASK
+    var seen: u64 = 0
+    var more: bool = true
+    while more && seen < slots {
+        more = take_record(base + idx * vtdregs.FRCD_BYTES)
+        if more {
+            seen = seen + 1
+        }
+        idx = (idx + 1) % slots
+    }
+    regio.write32(regs + vtdregs.R_FSTS, vtdregs.FSTS_PFO)
+    return seen
+}

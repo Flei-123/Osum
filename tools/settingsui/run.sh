@@ -18,14 +18,14 @@ cd "$(dirname "$0")/../.."
 OUT=${1:-}
 if [ -z "$OUT" ]; then OUT=$(mktemp -d); trap 'rm -rf "$OUT" "$OUT-build"' EXIT; fi
 shift || true
-# 31 pages x ~65 s of guest time (clicks + shots) would be ~40 min in ONE guest, so the page list is
+# 28 pages x ~65 s of guest time (clicks + shots) would be ~40 min in ONE guest, so the page list is
 # split round-robin over SETTINGSUI_SHARDS guests (default 4), each in its own heavy slot.
 GUEST_HALT=${GUEST_HALT:-2600}
 # drive.py kills the run after 1800 s by default; one shard needs far less, but a single-shard run needs the full time.
 export DRIVE_WATCHDOG="${DRIVE_WATCHDOG:-$GUEST_HALT}"
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-2800}"
 # SETTINGSUI_PAGES="0 34" walks only those pages (quick check of one page; the page-count checks then fail).
-PAGES=${SETTINGSUI_PAGES:-"0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 34"}
+PAGES=${SETTINGSUI_PAGES:-"0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 26 29 34"}
 SHARDS=${SETTINGSUI_SHARDS:-4}
 HEAVY=${SETTINGSUI_HEAVY:-/root/jarvis/bin/heavy}
 mkdir -p "$OUT"

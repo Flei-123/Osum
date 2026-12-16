@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Intel VT-d DMA remapping behind the boot word `iommu`.
+// Model: one unit of segment 0 translates (see find_unit); every PCI function it can see gets a
+// context entry. Devices selected by policy_isolates() own a second-level table and see only
+// memory granted through mm.dma (IOVA == physical address). All other functions stay in
+// pass-through, so a driver that was not converted yet keeps working. Dedicated units (the
+// Surface GPU unit) are never touched here, which keeps the GPU RMRR (stolen memory) valid.
+
+import acpi.acpi
+import bus.pci
+import drv.iommu.vtdfault
+import drv.iommu.vtdmem
+import drv.iommu.vtdregs
+import drv.iommu.vtdslpt
+import drv.iommu.vtdunit
+import hwinv.dmarparse
+import lib.kstate
+import lib.modes.words_iommu
+import lib.procw
+import mm.dma
+import serial
+
+export { stage, grant, revoke, status_lines, poll_faults, is_on, domain_count, unit_regs }
+
+const NONE: u64 = 0xFFFFFFFF
+const MAX_DOMAINS: u64 = 16
+const PASS_DID: u64 = 1
+const FIRST_DOMAIN_DID: u64 = 2
+const BUS_COUNT: u64 = 256
+const ROOT_ENTRY_BYTES: u64 = 16
+const CONTEXT_ENTRY_BYTES: u64 = 16
+const PAGE_BYTES: u64 = 4096
+const EDU_VENDOR: u64 = 0x1234
+const EDU_DEVICE: u64 = 0x11E8
+
+static mut g_on: u64 = 0
+static mut g_unit: u64 = 0
+static mut g_root: u64 = 0
+static mut g_pass: u64 = 0
+static mut g_domains: u64 = 0
+static mut ctx_tab: [u64; 256] = [0 as u64; 256]
+// BDF + 1 per domain (0 = free slot) and the physical root of its second-level table.
+static mut dom_key: [u64; 16] = [0 as u64; 16]
+static mut dom_root: [u64; 16] = [0 as u64; 16]
+
+fn is_on() -> bool {
+    return g_on != 0
+}
+
+fn domain_count() -> u64 {
+    return g_domains
+}
+
+fn unit_regs() -> u64 {
+    return vtdunit.regs_of(g_unit)
+}
+
+fn say(msg: u64) {
+    serial.puts(msg)
+    serial.nl()
+}
+
+fn wanted(state: u64) -> bool {
+    return kstate.mode_on(state, words_iommu.M_IOMMU) || kstate.mode_on(state, words_iommu.M_IOMMUTEST)
+        || kstate.mode_on(state, words_iommu.M_IOMMUTESTOPEN)
+}
+
+// Extension point: rows of devices whose driver grants all of its DMA through mm.dma.
+// Real devices join here once their driver is fully converted; today only the QEMU edu
+// test device qualifies.
+fn policy_isolates(state: u64, vendor: u64, device: u64) -> bool {
+    return kstate.mode_on(state, words_iommu.M_IOMMUTEST) && vendor == EDU_VENDOR && device == EDU_DEVICE
+}
+
+fn context_table(state: u64, bus: u64) -> u64 {
+    if ctx_tab[bus as usize] != 0 {
+        return ctx_tab[bus as usize]
+    }
+    let t: u64 = vtdmem.table_page(state)
+    if t == 0 {
+        return 0
+    }
+    ctx_tab[bus as usize] = t
+    vtdmem.wr(g_root + bus * ROOT_ENTRY_BYTES, t | vtdregs.CTX_PRESENT)
+    return t
+}
+
+// High qword first: the entry becomes valid only when the present bit in the low qword lands.
+fn context_put(state: u64, bdf: u64, lo: u64, hi: u64) -> bool {
+    let t: u64 = context_table(state, (bdf >> 8) & 0xFF)
+    if t == 0 {
+        return false
+    }
+    let at: u64 = t + (bdf & 0xFF) * CONTEXT_ENTRY_BYTES
+    vtdmem.wr(at + 8, hi)
+    vtdmem.wr(at, lo)
+    return true
+}
+
+fn dom_find(bdf: u64) -> u64 {
+    var i: u64 = 0
+    while i < g_domains {
+        if dom_key[i as usize] == bdf + 1 {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn isolate(state: u64, bdf: u64) -> bool {
+    if g_domains >= MAX_DOMAINS {
+        return false
+    }
+    let root: u64 = vtdslpt.root_new(state)
+    if root == 0 {
+        return false
+    }
+    let d: u64 = g_domains
+    dom_key[d as usize] = bdf + 1
+    dom_root[d as usize] = root
+    g_domains = d + 1
+    let did: u64 = FIRST_DOMAIN_DID + d
+    return context_put(state, bdf, root | vtdregs.CTX_PRESENT,
+        (did << vtdregs.CTX_DID_SHIFT) | vtdunit.aw_of(g_unit))
+}
+
+fn pass_through(state: u64, bdf: u64) -> bool {
+    g_pass = g_pass + 1
+    return context_put(state, bdf, vtdregs.CTX_T_PASS | vtdregs.CTX_PRESENT,
+        (PASS_DID << vtdregs.CTX_DID_SHIFT) | vtdunit.aw_of(g_unit))
+}
+
+fn build_contexts(state: u64) -> bool {
+    var i: u64 = 0
+    let n: u64 = pci.count(state)
+    while i < n {
+        let bdf: u64 = pci.get(state, i, pci.E_BDF)
+        var ok: bool = false
+        if policy_isolates(state, pci.get(state, i, pci.E_VENDOR), pci.get(state, i, pci.E_DEVICE)) {
+            ok = isolate(state, bdf)
+        } else {
+            ok = pass_through(state, bdf)
+        }
+        if !ok {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// The unit that translates for everything not named by a dedicated unit's scope: the
+// include_all unit of segment 0, or the only unit of the platform (QEMU lists explicit
+// device scopes instead of include_all). Several scoped units are not resolved yet.
+fn find_unit(t: u64) -> u64 {
+    var i: u64 = 0
+    let n: u64 = dmarparse.drhd_count(t)
+    while i < n && i < vtdunit.MAX_UNITS {
+        if dmarparse.drhd_all(t, i) && dmarparse.drhd_seg(t, i) == 0 {
+            return i
+        }
+        i = i + 1
+    }
+    if n == 1 && dmarparse.drhd_seg(t, 0) == 0 {
+        return 0
+    }
+    return NONE
+}
+
+fn report_on(base: u64) {
+    var s_on: [u8; 16] = "iommu: on unit=\0"
+    var s_b: [u8; 7] = " base=\0"
+    var s_l: [u8; 9] = " levels=\0"
+    var s_p: [u8; 7] = " pass=\0"
+    var s_d: [u8; 11] = " isolated=\0"
+    serial.puts((&s_on[0]) as u64)
+    serial.dec(g_unit)
+    serial.puts((&s_b[0]) as u64)
+    serial.hex(base)
+    serial.puts((&s_l[0]) as u64)
+    serial.dec(vtdunit.levels_of(g_unit))
+    serial.puts((&s_p[0]) as u64)
+    serial.dec(g_pass)
+    serial.puts((&s_d[0]) as u64)
+    serial.dec(g_domains)
+    serial.nl()
+}
+
+// Runs right after the PCI scan and before the first driver allocates DMA memory.
+fn stage(state: u64) {
+    var s_nodmar: [u8; 21] = "iommu: no DMAR table\0"
+    var s_nounit: [u8; 27] = "iommu: no usable unit, off\0"
+    var s_noattach: [u8; 29] = "iommu: unit unusable, off\0\0\0\0"
+    var s_noroot: [u8; 30] = "iommu: no memory for tables\0\0\0"
+    var s_fail: [u8; 29] = "iommu: enable failed, step=\0\0"
+    var w_sig: [u8; 5] = "DMAR\0"
+    if !wanted(state) {
+        return
+    }
+    let t: u64 = acpi.table(state, (&w_sig[0]) as u64)
+    if !dmarparse.ok(t) {
+        say((&s_nodmar[0]) as u64)
+        return
+    }
+    let idx: u64 = find_unit(t)
+    if idx == NONE {
+        say((&s_nounit[0]) as u64)
+        return
+    }
+    g_unit = idx
+    if !vtdunit.attach(state, idx, dmarparse.drhd_base(t, idx)) {
+        say((&s_noattach[0]) as u64)
+        return
+    }
+    g_root = vtdmem.table_page(state)
+    if g_root == 0 || !build_contexts(state) {
+        say((&s_noroot[0]) as u64)
+        return
+    }
+    let err: u64 = vtdunit.enable(state, idx, g_root)
+    if err != 0 {
+        serial.puts((&s_fail[0]) as u64)
+        serial.dec(err)
+        serial.nl()
+        vtdunit.disable(state, idx)
+        return
+    }
+    g_on = 1
+    dma.install(grant as u64, revoke as u64)
+    report_on(dmarparse.drhd_base(t, idx))
+}
+
+// Maps [phys, phys+bytes) 1:1 into the device's domain; devices without a domain pass through.
+fn grant(state: u64, dev: u64, phys: u64, bytes: u64) -> u64 {
+    let d: u64 = dom_find(dev)
+    if g_on == 0 || d == NONE {
+        return phys
+    }
+    let first: u64 = phys & (~(PAGE_BYTES - 1))
+    let end: u64 = phys + bytes
+    var p: u64 = first
+    while p < end {
+        if !vtdslpt.map_page(state, dom_root[d as usize], vtdunit.levels_of(g_unit), p, p) {
+            revoke(state, dev, first, p - first)
+            return 0
+        }
+        p = p + PAGE_BYTES
+    }
+    vtdunit.flush_domain(state, g_unit, FIRST_DOMAIN_DID + d)
+    return phys
+}
+
+fn revoke(state: u64, dev: u64, iova: u64, bytes: u64) {
+    let d: u64 = dom_find(dev)
+    if g_on == 0 || d == NONE {
+        return
+    }
+    var p: u64 = iova & (~(PAGE_BYTES - 1))
+    let end: u64 = iova + bytes
+    while p < end {
+        vtdslpt.unmap_page(state, dom_root[d as usize], vtdunit.levels_of(g_unit), p)
+        p = p + PAGE_BYTES
+    }
+    vtdunit.flush_domain(state, g_unit, FIRST_DOMAIN_DID + d)
+}
+
+// Consumes pending hardware fault records; returns how many were new.
+fn poll_faults() -> u64 {
+    if g_on == 0 {
+        return 0
+    }
+    return vtdfault.poll(vtdunit.regs_of(g_unit))
+}
+
+// procw.put_hex prints a 0x prefix; BDFs are written bus:dev.fn without it.
+fn put_nibbles(v: u64, digits: u64) {
+    var i: u64 = digits
+    while i > 0 {
+        i = i - 1
+        let d: u64 = (v >> (i * 4)) & 15
+        if d < 10 {
+            procw.put_c(48 + d)
+        } else {
+            procw.put_c(87 + d)
+        }
+    }
+}
+
+fn put_bdf(bdf: u64) {
+    put_nibbles((bdf >> 8) & 0xFF, 2)
+    procw.put_c(58)
+    put_nibbles((bdf >> 3) & 0x1F, 2)
+    procw.put_c(46)
+    procw.put_dec(bdf & 7)
+}
+
+fn dma_line() {
+    var s_d: [u8; 13] = "dma: allocs=\0"
+    var s_f: [u8; 8] = " frees=\0"
+    var s_m: [u8; 7] = " maps=\0"
+    var s_u: [u8; 9] = " unmaps=\0"
+    var s_x: [u8; 9] = " failed=\0"
+    procw.put_s((&s_d[0]) as u64)
+    procw.put_dec(dma.stat(dma.STAT_ALLOCS))
+    procw.put_s((&s_f[0]) as u64)
+    procw.put_dec(dma.stat(dma.STAT_FREES))
+    procw.put_s((&s_m[0]) as u64)
+    procw.put_dec(dma.stat(dma.STAT_MAPS))
+    procw.put_s((&s_u[0]) as u64)
+    procw.put_dec(dma.stat(dma.STAT_UNMAPS))
+    procw.put_s((&s_x[0]) as u64)
+    procw.put_dec(dma.stat(dma.STAT_FAILED))
+    procw.put_c(10)
+}
+
+fn fault_line() {
+    var s_f: [u8; 17] = "iommu: faults=\0\0\0"
+    var s_b: [u8; 11] = " last bdf=\0"
+    var s_a: [u8; 7] = " addr=\0"
+    var s_r: [u8; 9] = " reason=\0"
+    var s_t: [u8; 7] = " type=\0"
+    procw.put_s((&s_f[0]) as u64)
+    procw.put_dec(vtdfault.total())
+    if vtdfault.total() != 0 {
+        procw.put_s((&s_b[0]) as u64)
+        put_bdf(vtdfault.last_bdf())
+        procw.put_s((&s_a[0]) as u64)
+        procw.put_hex(vtdfault.last_addr(), 16)
+        procw.put_s((&s_r[0]) as u64)
+        procw.put_dec(vtdfault.last_reason())
+        procw.put_s((&s_t[0]) as u64)
+        procw.put_dec(vtdfault.last_type())
+    }
+    procw.put_c(10)
+}
+
+// Appended to /proc/dmar after the per-unit register lines.
+fn status_lines() {
+    var s_off: [u8; 11] = "iommu: off\0"
+    var s_on: [u8; 16] = "iommu: on unit=\0"
+    var s_l: [u8; 9] = " levels=\0"
+    var s_d: [u8; 10] = " domains=\0"
+    var s_dom: [u8; 12] = "iommu: dom \0"
+    var s_bdf: [u8; 6] = " bdf=\0"
+    poll_faults()
+    if g_on == 0 {
+        procw.put_s((&s_off[0]) as u64)
+        procw.put_c(10)
+        dma_line()
+        return
+    }
+    procw.put_s((&s_on[0]) as u64)
+    procw.put_dec(g_unit)
+    procw.put_s((&s_l[0]) as u64)
+    procw.put_dec(vtdunit.levels_of(g_unit))
+    procw.put_s((&s_d[0]) as u64)
+    procw.put_dec(g_domains)
+    procw.put_c(10)
+    var i: u64 = 0
+    while i < g_domains {
+        procw.put_s((&s_dom[0]) as u64)
+        procw.put_dec(i)
+        procw.put_s((&s_bdf[0]) as u64)
+        put_bdf(dom_key[i as usize] - 1)
+        procw.put_c(10)
+        i = i + 1
+    }
+    fault_line()
+    dma_line()
+}

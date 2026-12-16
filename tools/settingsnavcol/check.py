@@ -18,6 +18,7 @@ for ln in open(os.path.join(root, "kernel/user/settings.d/settings.pagemap")):
         pagemap[f[2]] = int(f[1])
 heads = [r for r in routes if r.count("/") == 2]
 head_pages = {pagemap[h] for h in heads if h in pagemap}
+home_page = pagemap.get("settings://")
 landing_pages = {pagemap[r] for r in routes if r.count("/") == 3 and r.rsplit("/", 1)[0] not in pagemap and r in pagemap}
 
 
@@ -60,22 +61,22 @@ def side_tabs(r):
 check(len(reports) > 0, "rect reports present (%d)" % len(reports))
 check(not re.search(r"CRASH|EXCEPTION|^panic", txt, re.M), "no crash lines")
 first = reports[0] if reports else {}
-want = {tab_name(p) for p in head_pages}
+want = {tab_name(p) for p in head_pages} | ({tab_name(home_page)} if home_page is not None else set())
 lone = {tab_name(p) for p in landing_pages}
 side = side_tabs(first)
-check(len(side) == len(heads), "navigation column holds exactly %d main categories (%d)" % (len(heads), len(side)))
+check(len(side) == len(heads) + 1, "navigation column holds exactly %d main categories plus Home (%d)" % (len(heads), len(side)))
 check(side <= want | lone, "navigation column holds no sub-page: %s" % sorted(side - want - lone))
 check(all(side_tabs(r) == side for r in reports), "navigation column stays identical on every page")
 sub = [r for r in reports if "tab32" in r and "tabb" in r]
-check(bool(sub), "display page offers the monitors page as a row in the content")
+check(bool(sub), "system page offers the display and monitors pages as rows in the content")
 if sub:
     x_side = max(sub[0][t][0] + sub[0][t][2] for t in side if t in sub[0])
     check(sub[0]["tab32"][0] >= x_side, "sub-page row sits right of the navigation column")
     extra = tabs(sub[0]) - side
-    check(len(extra) >= 2, "display page lists its sub-pages as rows (%d)" % len(extra))
+    check(len(extra) >= 2, "system page lists its pages as rows (%d)" % len(extra))
 navs = [nav_re.search(ln) for ln in txt.splitlines()]
 navs = [m for m in navs if m]
-check(any(m.group(1) == "settings://display/monitors" for m in navs), "clicking the row opens the monitors page")
+check(any(m.group(1) == "settings://system/monitors" for m in navs), "clicking the row opens the monitors page")
 check(all(int(m.group(3)) <= 3 for m in navs), "breadcrumb path has at most 3 segments")
 dup = len(re.findall(r"System > |Settings > ", txt))
 check(dup == 0, "no second path text in the page (%d)" % dup)

@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// QEMU self-test for the VT-d driver (boot words iommutest / iommutestopen): drives the
+// emulated `edu` PCI device's DMA engine through the IOMMU and prints facts for the gate.
+// edu registers: 0x80 DMA source, 0x88 DMA destination, 0x90 count, 0x98 command; the
+// device-side buffer starts at 0x40000. Command bit0 = run, bit1 = device writes RAM.
+
+import arch.x86_64.apic
+import bus.pci
+import drv.iommu.vtd
+import drv.iommu.vtdfault
+import lib.kstate
+import lib.modes.words_iommu
+import lib.tscwait
+import libc.regio
+import mm.dma
+import mm.mmframe
+import serial
+
+export { stage }
+
+const EDU_VENDOR: u64 = 0x1234
+const EDU_DEVICE: u64 = 0x11E8
+const R_DMA_SRC: u64 = 0x80
+const R_DMA_DST: u64 = 0x88
+const R_DMA_CNT: u64 = 0x90
+const R_DMA_CMD: u64 = 0x98
+const DEV_BUF: u64 = 0x40000
+const CMD_RUN: u64 = 1
+const CMD_TO_RAM: u64 = 2
+const XFER_BYTES: u64 = 256
+// edu finishes a transfer from a 100 ms timer.
+const DMA_WAIT_MS: u64 = 1500
+const SPIN_LIMIT: u64 = 400000000
+const SENTINEL: u64 = 0x5A
+const NONE: u64 = 0xFFFFFFFF
+
+fn say(msg: u64) {
+    serial.puts(msg)
+    serial.nl()
+}
+
+fn find_edu(state: u64) -> u64 {
+    var i: u64 = 0
+    let n: u64 = pci.count(state)
+    while i < n {
+        if pci.get(state, i, pci.E_VENDOR) == EDU_VENDOR && pci.get(state, i, pci.E_DEVICE) == EDU_DEVICE {
+            return i
+        }
+        i = i + 1
+    }
+    return NONE
+}
+
+fn fill(p: u64, seed: u64) {
+    var i: u64 = 0
+    while i < XFER_BYTES {
+        regio.write8_at(p, i, (seed + i) & 0xFF)
+        i = i + 1
+    }
+}
+
+fn all_equal(p: u64, value: u64) -> bool {
+    var i: u64 = 0
+    while i < XFER_BYTES {
+        if regio.read8_at(p, i) != value {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn same(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while i < XFER_BYTES {
+        if regio.read8_at(a, i) != regio.read8_at(b, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+// One DMA transfer; true when the device reported completion in time.
+fn transfer(state: u64, mmio: u64, src: u64, dst: u64, cmd: u64) -> bool {
+    regio.write64(mmio + R_DMA_SRC, src)
+    regio.write64(mmio + R_DMA_DST, dst)
+    regio.write64(mmio + R_DMA_CNT, XFER_BYTES)
+    regio.write64(mmio + R_DMA_CMD, cmd | CMD_RUN)
+    let deadline: u64 = tscwait.deadline_ms(state, DMA_WAIT_MS)
+    var spins: u64 = 0
+    while (regio.read64(mmio + R_DMA_CMD) & CMD_RUN) != 0 {
+        if tscwait.passed(deadline, spins, SPIN_LIMIT) {
+            return false
+        }
+        spins = spins + 1
+    }
+    return true
+}
+
+fn print_bdf(bdf: u64) {
+    pci.hexn((bdf >> 8) & 0xFF, 2)
+    serial.put(58)
+    pci.hexn((bdf >> 3) & 0x1F, 2)
+    serial.put(46)
+    serial.dec(bdf & 7)
+}
+
+fn roundtrip(state: u64, mmio: u64, bdf: u64) {
+    var s_ok: [u8; 31] = "iommu: selftest roundtrip ok\0\0\0"
+    var s_bad: [u8; 32] = "iommu: selftest roundtrip bad\0\0\0"
+    let a: u64 = dma.alloc_one(state, bdf)
+    let b: u64 = dma.alloc_one(state, bdf)
+    if a == 0 || b == 0 {
+        say((&s_bad[0]) as u64)
+        return
+    }
+    fill(a, 1)
+    fill(b, 0)
+    var good: bool = transfer(state, mmio, dma.iova(state, bdf, a), DEV_BUF, 0)
+    good = good && transfer(state, mmio, DEV_BUF, dma.iova(state, bdf, b), CMD_TO_RAM)
+    good = good && same(a, b)
+    if good {
+        say((&s_ok[0]) as u64)
+    } else {
+        say((&s_bad[0]) as u64)
+    }
+    dma.free_one(state, bdf, a)
+    dma.free_one(state, bdf, b)
+}
+
+fn print_fault_fact(prefix: u64, new_faults: u64) {
+    var s_f: [u8; 9] = " faults=\0"
+    var s_b: [u8; 6] = " bdf=\0"
+    var s_a: [u8; 7] = " addr=\0"
+    var s_r: [u8; 9] = " reason=\0"
+    serial.puts(prefix)
+    serial.puts((&s_f[0]) as u64)
+    serial.dec(new_faults)
+    if new_faults != 0 {
+        serial.puts((&s_b[0]) as u64)
+        print_bdf(vtdfault.last_bdf())
+        serial.puts((&s_a[0]) as u64)
+        serial.hex(vtdfault.last_addr())
+        serial.puts((&s_r[0]) as u64)
+        serial.dec(vtdfault.last_reason())
+    }
+    serial.nl()
+}
+
+// Device reads and writes a frame that was never granted to it.
+fn ungranted(state: u64, mmio: u64, bdf: u64) {
+    var s_rd: [u8; 29] = "iommu: selftest ungranted rd\0"
+    var s_wr: [u8; 29] = "iommu: selftest ungranted wr\0"
+    var s_land: [u8; 37] = "iommu: selftest ungranted wr landed=\0"
+    let c: u64 = mmframe.frame_alloc(state)
+    let a: u64 = dma.alloc_one(state, bdf)
+    if c == 0 || a == 0 {
+        return
+    }
+    fill(a, 7)
+    var i: u64 = 0
+    while i < XFER_BYTES {
+        regio.write8_at(c, i, SENTINEL)
+        i = i + 1
+    }
+    // Load a known payload into the device buffer first so a blocked write is distinguishable
+    // from "the device wrote back what it had read".
+    transfer(state, mmio, dma.iova(state, bdf, a), DEV_BUF, 0)
+    vtd.poll_faults()
+    transfer(state, mmio, c, DEV_BUF + XFER_BYTES, 0)
+    print_fault_fact((&s_rd[0]) as u64, vtd.poll_faults())
+    transfer(state, mmio, DEV_BUF, c, CMD_TO_RAM)
+    print_fault_fact((&s_wr[0]) as u64, vtd.poll_faults())
+    serial.puts((&s_land[0]) as u64)
+    if all_equal(c, SENTINEL) {
+        serial.dec(0)
+    } else {
+        serial.dec(1)
+    }
+    serial.nl()
+    dma.free_one(state, bdf, a)
+    mmframe.frame_free(state, c)
+}
+
+fn stage(state: u64) {
+    var s_none: [u8; 29] = "iommu: selftest no edu found\0"
+    var s_dev: [u8; 22] = "iommu: selftest edu \0\0"
+    var s_off: [u8; 29] = "iommu: selftest needs iommu\0\0"
+    if !kstate.mode_on(state, words_iommu.M_IOMMUTEST) && !kstate.mode_on(state, words_iommu.M_IOMMUTESTOPEN) {
+        return
+    }
+    if !vtd.is_on() {
+        say((&s_off[0]) as u64)
+        return
+    }
+    let idx: u64 = find_edu(state)
+    if idx == NONE {
+        say((&s_none[0]) as u64)
+        return
+    }
+    let bdf: u64 = pci.get(state, idx, pci.E_BDF)
+    pci.enable_master(bdf)
+    let mmio: u64 = apic.map_device(state, pci.bar(state, idx, 0))
+    if mmio == 0 {
+        return
+    }
+    serial.puts((&s_dev[0]) as u64)
+    print_bdf(bdf)
+    serial.nl()
+    roundtrip(state, mmio, bdf)
+    ungranted(state, mmio, bdf)
+}

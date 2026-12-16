@@ -3,7 +3,7 @@
 # tools/settingspreview/run.sh -- pictures of the REAL Settings app (kernel/user/settings.fi) without booting QEMU.
 #
 #   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.5|2]
-#                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [out=<dir>] [settle=<ms>]
+#                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [scheme=<name>] [out=<dir>] [settle=<ms>]
 #
 # Page numbers: kernel/user/settings.d/settings.pagemap. One PNG per page: <out>/page-<N>.png (+ page-<N>.log).
 # The program is the same settings.elf the image ships; osumrun (src/) runs it on the Linux host and answers its
@@ -13,18 +13,18 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 HERE=tools/settingspreview
 
-pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" out="" settle=400
+pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" scheme="" out="" settle=400
 for a in "$@"; do
     case "$a" in
-        mode=*|res=*|scale=*|lang=*|text=*|fake=*|out=*|settle=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+        mode=*|res=*|scale=*|lang=*|text=*|fake=*|scheme=*|out=*|settle=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
         all) pages=($(awk '/^page /{print $2}' kernel/user/settings.d/settings.pagemap | sort -n | uniq)) ;;
         ''|*[!0-9]*) echo "settingspreview: unknown argument '$a'" >&2; exit 2 ;;
         *) pages+=("$a") ;;
     esac
 done
 [ "${#pages[@]}" -gt 0 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
-# fake= names: nonet (alone: no network stack) wifi net touchpad touchscreen mouse sleep battery lid profile backlight gfx multihead audio mic (all = every one)
-[ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic
+# fake= names: nonet (alone: no network stack) wifi net touchpad touchscreen mouse sleep battery lid profile backlight gfx multihead audio mic usbnet (all = every one)
+[ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic,usbnet
 case "$mode" in light|dark) ;; *) echo "settingspreview: mode must be light|dark" >&2; exit 2 ;; esac
 [[ $res =~ ^[0-9]+x[0-9]+$ ]] || { echo "settingspreview: res must look like 1280x800" >&2; exit 2; }
 case "$scale" in 1) pct=100 ;; 1.5) pct=150 ;; 2) pct=200 ;; *) echo "settingspreview: scale must be 1|1.5|2" >&2; exit 2 ;; esac
@@ -47,7 +47,7 @@ trap 'rm -rf "$W"' EXIT
 ) 9> "$CACHE/lock" || exit 1
 
 # 2. the file tree the app sees; every page gets its own copy (the app writes state files)
-bash "$HERE/fixture.sh" "$W/base" mode="$mode" lang="$lang" text="$text" fake="$fake" || exit 1
+bash "$HERE/fixture.sh" "$W/base" mode="$mode" lang="$lang" text="$text" fake="$fake" ${scheme:+scheme="$scheme"} || exit 1
 mkdir -p "$W/out"
 
 # Screen size the guest reports; the window is the app's own 1000x700 unless the screen is smaller.

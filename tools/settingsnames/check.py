@@ -27,12 +27,15 @@ def read_messages(path):
 
 def route_titles(pagemap, messages):
     titles = {}
+    heads = set()
     for line in Path(pagemap).read_text(encoding="utf-8").splitlines():
         parts = line.split()
         if len(parts) == 3 and parts[0] == "page":
             slug = parts[2][len("settings://"):].replace("/", "-")
             titles[int(parts[1])] = messages.get("settings.page.%s.title" % slug)
-    return titles
+            if slug and "-" not in slug.replace("time-language", "time_language"):
+                heads.add(int(parts[1]))
+    return titles, heads
 
 
 def traced_tabs(serial):
@@ -74,11 +77,12 @@ def main():
     if sys.argv[1] == "ellipsis":
         ellipsis_main(*sys.argv[2:5])
     serial, messages_path, pagemap, shot, lang = sys.argv[1:6]
-    titles = route_titles(pagemap, read_messages(messages_path))
+    titles, heads = route_titles(pagemap, read_messages(messages_path))
     tabs = traced_tabs(serial)
     mismatches = [(i, tabs[i], titles[i]) for i in sorted(tabs) if titles.get(i) and tabs[i] != titles[i]]
     text = ocr_sidebar(shot, lang)
-    shown = [titles[i] for i in sorted(tabs) if titles.get(i)]
+    # Only the group heads sit in the sidebar; the other traced tabs are page rows in the content area.
+    shown = [titles[i] for i in sorted(tabs) if titles.get(i) and i in heads]
     found = [t for t in shown if title_seen(t, text)]
     ratio = len(found) / len(shown) if shown else 0.0
     print("tabs=%d mismatches=%d %s ocr=%d/%d" % (len(tabs), len(mismatches), mismatches[:3], len(found), len(shown)))

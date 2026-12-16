@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Queued invalidation: one 4 KiB descriptor ring per unit plus a status dword that the
+// invalidation-wait descriptor writes, so every batch is synchronous.
+
+import drv.iommu.vtdmem
+import drv.iommu.vtdregs
+import lib.tscwait
+import libc.regio
+import mm.mmframe
+
+export { prepare, context_global, iotlb_global, iotlb_domain }
+
+const MAX_UNITS: u64 = 8
+const WAIT_MS: u64 = 200
+const SPIN_LIMIT: u64 = 20000000
+const SEQ_MASK: u64 = 0xFFFFFFFF
+
+static mut ring: [u64; 8] = [0 as u64; 8]
+static mut status: [u64; 8] = [0 as u64; 8]
+static mut tail: [u64; 8] = [0 as u64; 8]
+static mut seq: [u64; 8] = [0 as u64; 8]
+
+// Allocates the ring and programs IQA/IQT; the caller sets GCMD.QIE afterwards.
+fn prepare(state: u64, unit: u64, regs: u64) -> bool {
+    if unit >= MAX_UNITS {
+        return false
+    }
+    if ring[unit as usize] == 0 {
+        ring[unit as usize] = vtdmem.table_page(state)
+        status[unit as usize] = vtdmem.table_page(state)
+    }
+    if ring[unit as usize] == 0 || status[unit as usize] == 0 {
+        return false
+    }
+    tail[unit as usize] = 0
+    regio.write64(regs + vtdregs.R_IQT, 0)
+    // QS=0: 256 entries of 128 bit fill exactly one page; DW=0: legacy descriptor width.
+    regio.write64(regs + vtdregs.R_IQA, ring[unit as usize])
+    return true
+}
+
+fn put(unit: u64, lo: u64, hi: u64) {
+    let t: u64 = tail[unit as usize]
+    let slot: u64 = ring[unit as usize] + t * vtdregs.QI_ENTRY_BYTES
+    vtdmem.wr(slot, lo)
+    vtdmem.wr(slot + 8, hi)
+    tail[unit as usize] = (t + 1) % vtdregs.QI_ENTRIES
+}
+
+// Appends the wait descriptor, bumps the tail and spins until hardware stored our sequence.
+fn finish(state: u64, unit: u64, regs: u64) -> bool {
+    seq[unit as usize] = (seq[unit as usize] + 1) & SEQ_MASK
+    let want: u64 = seq[unit as usize]
+    put(unit, vtdregs.QI_WAIT | vtdregs.QI_WAIT_SW | (want << 32), status[unit as usize])
+    regio.write64(regs + vtdregs.R_IQT, tail[unit as usize] << vtdregs.QI_TAIL_SHIFT)
+    let deadline: u64 = tscwait.deadline_ms(state, WAIT_MS)
+    var spins: u64 = 0
+    while regio.read32(mmframe.kva(status[unit as usize])) != want {
+        if tscwait.passed(deadline, spins, SPIN_LIMIT) {
+            return false
+        }
+        spins = spins + 1
+    }
+    return true
+}
+
+fn context_global(state: u64, unit: u64, regs: u64) -> bool {
+    put(unit, vtdregs.QI_CONTEXT | (vtdregs.QI_GRAN_GLOBAL << vtdregs.QI_GRAN_SHIFT), 0)
+    return finish(state, unit, regs)
+}
+
+fn iotlb_global(state: u64, unit: u64, regs: u64) -> bool {
+    put(unit, vtdregs.QI_IOTLB | (vtdregs.QI_GRAN_GLOBAL << vtdregs.QI_GRAN_SHIFT)
+        | vtdregs.QI_IOTLB_DW | vtdregs.QI_IOTLB_DR, 0)
+    return finish(state, unit, regs)
+}
+
+fn iotlb_domain(state: u64, unit: u64, regs: u64, did: u64) -> bool {
+    put(unit, vtdregs.QI_IOTLB | (vtdregs.QI_GRAN_DOMAIN << vtdregs.QI_GRAN_SHIFT)
+        | vtdregs.QI_IOTLB_DW | vtdregs.QI_IOTLB_DR | (did << vtdregs.QI_DID_SHIFT), 0)
+    return finish(state, unit, regs)
+}

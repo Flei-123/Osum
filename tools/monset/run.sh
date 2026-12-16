@@ -32,12 +32,10 @@ klick 24,$((yres - 20))
 warte 3
 klickauf start_Settings
 warte 12
-klickauf srecttabp
+$(python3 -I tools/settingsnav/steps.py 15)
 warte 3
 foto c-mouse
-klicksuche srecttabl 140,300
-warte 3
-klicksuche srecttab34 140,300
+$(python3 -I tools/settingsnav/steps.py 34)
 warte 3
 foto c-0
 klickauf srectdmon

@@ -37,15 +37,15 @@ for cfg in $CFGS; do
     echo "klickauf start_Settings"; echo "warte 12"
     echo "foto 00-start"
     if [ "$cfg" = narrow ]; then
-      echo "klickauf srecttabl"; echo "warte 3"; echo "foto 01-system"
+      echo "klickauf srecttaby"; echo "warte 3"; echo "foto 01-system"
     else
-      echo "klickauf srecttabl"; echo "warte 3"; echo "foto 01-system"
+      echo "klickauf srecttaby"; echo "warte 3"; echo "foto 01-system"
       echo "klickauf srecttabq"; echo "warte 3"; echo "foto 02-power"
       if [ "$cfg" = hd ]; then
-        echo "fahreauf srecttabl"; echo "warte 1"; echo "fahre 146,359"; echo "warte 3"; echo "foto 04-hover-other"
+        echo "fahreauf srecttaby"; echo "warte 1"; echo "fahre 146,359"; echo "warte 3"; echo "foto 04-hover-other"
         echo "fahreauf srecttabq"; echo "warte 2"; echo "foto 05-hover-selected"
         echo "fahre 900,700"; echo "warte 2"; echo "foto 06-hover-none"
-        echo "halteauf srecttabl"; echo "warte 1"; echo "foto 07-down-other"
+        echo "halteauf srecttaby"; echo "warte 1"; echo "foto 07-down-other"
         echo "fahre 900,700"; echo "loslassen"; echo "warte 2"
       fi
       echo "taste ctrl-f"; echo "tippe sound"; echo "warte 3"; echo "foto 03-search"

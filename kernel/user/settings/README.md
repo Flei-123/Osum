@@ -38,3 +38,7 @@ Gates: `tools/settingsman`, `tools/settingsfit`, `tools/settingstp`, `tools/seti
 ## System page split
 
 The former `setsystem.fi` lives in `setsysbase` (state buffers), `setsysnet` (state/heads read, live net rows) and `setsysask` (system area, load/answer/set), `setsysmanid` and `setsysmanbind` (manifest binding: id/buf/bk/wd lookups), `setsyspkg` (package pages, manifest fields, `pkg_*`) and `setsyscat` (categories, tab names, accent sliders, page fill). Callers import the module they need.
+
+## Sidebar groups and page numbers
+
+The sidebar, breadcrumbs and search come from `../settings.d/settings.routes`; `settings.pagemap` maps a page number to its route. Groups: System (24 start page, Display 1, Monitors 32, Advanced display 19, Sound 29, Power 16, About 17, Recovery 37, Developer 34, Advanced system 11), Bluetooth & devices (23, Bluetooth 31, Mouse 15, Touchpad 30), Network & internet (3, Wi-Fi 22, Connections 5, Details 33; the USB tethering row appears on page 3 while `/proc/usbnet` reports an adapter), Personalization (0 = colours: mode, accent, scheme; Background 38, Taskbar 20, Effects & font 21, Themes 7 incl. export/import), Apps (18, Autostart 36), Accounts (4, Sign-in 26 = password + PIN, Cloud 8, Sync 9), Time & language, Privacy & security, Updates. Numbers 25, 27 and 28 are free (`settings.fi` falls back to page 0 for a remembered page without a route). Old deep links (`settings://display`, `settings://network/bluetooth`, ...) are `alias` lines at the end of the route table.
