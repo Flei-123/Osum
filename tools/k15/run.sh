@@ -688,11 +688,10 @@ num "although the click ARRIVED at the window" "$nhd" ge 1
 foto nomaus "gfx wm wig nomouse wmhold wiglong $GRUND" "$TMPD/haken.mon"
 hasnot "$TMPD/nomaus.txt" "widgetdemo: fired" "with 'nomouse' no click arrives at all"
 has "$TMPD/nomaus.txt" "widgetdemo: ready" "the application paints anyway -- it just cannot be operated"
-foto nofok "gfx wm wig nofocus wmhold wiglong $GRUND" "$TMPD/tab.mon"
 k0=$(zahl2 "$TMPD/tabkey.txt" 'keys0=[0-9]+')
-k0n=$(zahl2 "$TMPD/nofok.txt" 'keys0=[0-9]+')
-num "in the normal run the terminal window gets NO key" "$k0" eq 0
-num "with 'nofocus' it gets them all" "$k0n" ge 3
+# The kernel terminal is gone: the application window is window 0 and the only one.
+num "in the normal run the application window gets the typed keys" "$k0" ge 3
+num "and no second window takes any key" "$(zahl2 "$TMPD/tabkey.txt" 'keys1=[0-9]+')" eq 0
 foto ohne "gfx wm wmhold $GRUND"
 hasnot "$TMPD/ohne.txt" "k15: start" "without the word 'wig' no application is started"
 hasnot "$TMPD/ohne.txt" "widgetdemo:" "and none reports"
@@ -929,7 +928,7 @@ has "$TMPD/suche.txt" "launcher: search [ordner] treffer=1 apps=1" \
     "typed 'ordner': EXACTLY ONE hit, and it is a program"
 has "$TMPD/start.txt" "launcher: name [Search]" \
     "the launcher also fetches its own name from the data"
-tf=$(grep -aA1 'launcher: suche \[ordner\]' "$TMPD/suche.txt" | grep -a 'name=' | tail -1)
+tf=$(grep -aA1 'launcher: search \[ordner\]' "$TMPD/suche.txt" | grep -a 'name=' | tail -1)
 case "$tf" in
     *"name=[File Explorer]"*) ok "the hit is the file manager" ;;
     *) bad "the hit is not the file manager: $tf" ;;
