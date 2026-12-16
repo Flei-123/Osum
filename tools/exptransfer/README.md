@@ -6,7 +6,7 @@ Tests the Windows-style non-blocking Explorer file transfer progress dialog (`li
 ## Coverage
 1. **Host unit tests** (`test_job.fi`): progress monotonicity, 56-sample throughput ring buffer,
    EMA rate & ETA calculation, pause/resume without rate collapse, cancel, multi-job stacking,
-   and DE/EN locale formatting.
+   DE/EN locale formatting, and the copy/move speed line (`<bytes>/s, <items>/s`; delete shows items/s only).
 2. **QEMU visual & functional runs**:
    - 100% Light (DE): expanded 84% graph, collapsed details (`v Mehr Details`), paused state (`▶`).
    - 100% Dark (DE): expanded, collapsed, paused.
