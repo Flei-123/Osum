@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Edge-drag resize coalescing. A pointer drag used to call wmcore.resize_win on EVERY motion event: a new buffer,
+// an E_RESIZE (wayd: an xdg_toplevel.configure) and damage per event, applied on the input CPU while another CPU
+// composed -- so the compositor could show a half-swapped window and the client repainted faster than frames.
+// Now wminput only queues the newest target; wmcompose applies it at most once per frame period while it holds the
+// compose lock (the last queued size wins), and the button release applies what is left.
+profile kernel
+
+import ui.wm.wmbase
+import ui.wm.wmcore
+import ui.wm.wmlayout
+import ui.wm.wmpresent
+import sched.time
+
+export { queue, apply_frame, flush }
+
+// One 60 Hz frame: a client that repaints within a frame never sees the next size before it has answered the last one.
+const RZ_MIN_MS: u64 = 16
+
+// Replaces an older queued target. follow = the window origin follows (left/top edge drags).
+fn queue(state: u64, i: u64, w: u64, h: u64, x: i64, y: i64, follow: bool) {
+    wmlayout.ss(state, wmlayout.S_RZ_WIN, i + 1)
+    wmlayout.ss(state, wmlayout.S_RZ_W, w)
+    wmlayout.ss(state, wmlayout.S_RZ_H, h)
+    wmlayout.ss(state, wmlayout.S_RZ_X, x as u64)
+    wmlayout.ss(state, wmlayout.S_RZ_Y, y as u64)
+    wmlayout.ss(state, wmlayout.S_RZ_MOVE, 0)
+    if follow {
+        wmlayout.ss(state, wmlayout.S_RZ_MOVE, 1)
+    }
+    wmlayout.ss(state, wmlayout.S_RZ_QUEUED, wmlayout.gs(state, wmlayout.S_RZ_QUEUED) + 1)
+}
+
+fn apply_now(state: u64) {
+    let tag: u64 = wmlayout.gs(state, wmlayout.S_RZ_WIN)
+    if tag == 0 {
+        return
+    }
+    wmlayout.ss(state, wmlayout.S_RZ_WIN, 0)
+    let i: u64 = tag - 1
+    wmlayout.ss(state, wmlayout.S_RZ_TSC, time.tsc())
+    wmlayout.ss(state, wmlayout.S_RZ_APPLIED, wmlayout.gs(state, wmlayout.S_RZ_APPLIED) + 1)
+    if !wmbase.valid(state, i) {
+        return
+    }
+    let ok: bool = wmcore.resize_win(state, i, wmlayout.gs(state, wmlayout.S_RZ_W), wmlayout.gs(state, wmlayout.S_RZ_H))
+    if ok && wmlayout.gs(state, wmlayout.S_RZ_MOVE) != 0 {
+        wmcore.move_win(state, i, wmlayout.gs(state, wmlayout.S_RZ_X) as i64, wmlayout.gs(state, wmlayout.S_RZ_Y) as i64)
+    }
+}
+
+fn apply_due(state: u64) -> bool {
+    let last: u64 = wmlayout.gs(state, wmlayout.S_RZ_TSC)
+    if last == 0 {
+        return true
+    }
+    return time.since(last) >= time.khz(state) * RZ_MIN_MS
+}
+
+// Called by wmcompose.compose_frame with the compose lock held. The pause since the last apply gives the client time
+// to repaint at the previous size before the next one lands.
+fn apply_frame(state: u64) {
+    if wmlayout.gs(state, wmlayout.S_RZ_WIN) == 0 || !apply_due(state) {
+        return
+    }
+    apply_now(state)
+}
+
+// Button release: the final size must be in place when the drag ends. Prefers the compose lock; without it the
+// apply still happens (a stuck window is worse than one unsynchronised frame) and is counted.
+fn flush(state: u64) {
+    if wmlayout.gs(state, wmlayout.S_RZ_WIN) == 0 {
+        return
+    }
+    if wmpresent.cp_lock(state) {
+        apply_now(state)
+        wmpresent.cp_unlock(state)
+        return
+    }
+    wmlayout.ss(state, wmlayout.S_RZ_UNLOCKED, wmlayout.gs(state, wmlayout.S_RZ_UNLOCKED) + 1)
+    apply_now(state)
+}

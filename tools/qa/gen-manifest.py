@@ -27,7 +27,7 @@ AREAS = {
 }
 GATE_AREAS = {
     "ui": "wm comp paint look design themestore tiling menualive menuhover startmenu tabstrip midline win11bar barscene barpop "
-          "qsfui lockscene loginscene signinlook lockflicker lockseal lockrace loginui fourbugs drag glyph sceneclip softui "
+          "qsfui lockscene loginscene signinlook lockflicker lockseal lockrace loginui fourbugs resizeburst drag glyph sceneclip softui "
           "aacorner desktop explorer2 k15 overview icons deco display gfx customres toolbench alltag a11y vsync wayland tokens "
           "region clip2 umlaut i18n english rtl guieditor dmodul progsize disklag",
     "apps": "k11 k13 k16 k18 account actionbus presence social store update ota install usbimg stick init logind svclog multiuser "

@@ -19,7 +19,7 @@ CH_BO = int(mc.group(3)) if mc else 2 * scale
 CH_TH = CH_BO + int(mc.group(1)) + 1 if mc else 22 * scale
 
 mg = re.search(r"wm: fen i=\d+ id=7 x=(\d+) y=(\d+) w=(\d+) h=(\d+)", ser)
-hover = ser[:ser.find("wm: zieh k=")] if "wm: zieh k=" in ser else ser
+hover = ser[:ser.find("wm: gezogen id=")] if "wm: gezogen id=" in ser else ser
 forms = [(int(m.group(1)), int(m.group(2)), int(m.group(3)))
          for m in re.finditer(r"wm: form=(\d+) x=(\d+) y=(\d+)", hover)]
 if not mg:

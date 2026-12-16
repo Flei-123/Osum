@@ -260,7 +260,7 @@ class Fahrer:
                 time.sleep(0.05)
         time.sleep(1.2)
 
-    def ziehe(self, x0, y0, x1, y1, schritte=8):
+    def ziehe(self, x0, y0, x1, y1, schritte=8, pause=0.15):
         self.fahre(x0, y0)
         time.sleep(0.35)
         self.cmd("mouse_button 1")
@@ -277,7 +277,7 @@ class Fahrer:
                 dx -= sx
                 dy -= sy
             cx, cy = zx, zy
-            time.sleep(0.15)
+            time.sleep(pause)
         self.x, self.y = cx, cy
         time.sleep(0.35)
         self.cmd("mouse_button 0")
@@ -1222,12 +1222,12 @@ def main():
             print("monitor %s" % arg)
         elif b == "ziehkante":
             t = arg.split()
-            wid = int(t[0])
+            wid = f.fokus_id() if t[0] == "fokus" else int(t[0])
             edge = t[1]
             dx, dy = (int(v) for v in t[2].split(","))
-            g = f.fenstergeom(wid)
+            g = f.fenstergeom(wid) if wid is not None else None
             if g is None:
-                print("ziehkante %d -> NO GEOMETRY reported" % wid)
+                print("ziehkante %s -> NO GEOMETRY reported" % t[0])
                 error += 1
                 continue
             wx, wy, ww, wh, bo, ti = g
@@ -1245,8 +1245,13 @@ def main():
                 error += 1
                 continue
             x0, y0 = pos[edge]
-            f.ziehe(x0, y0, x0 + dx, y0 + dy)
-            print("dragedge id=%d %s from %d,%d by %d,%d "
+            # Optional 4th word = number of 1-step moves sent back to back (a burst, no pause between them).
+            burst = int(t[3]) if len(t) > 3 else 0
+            if burst:
+                f.ziehe(x0, y0, x0 + dx, y0 + dy, schritte=burst, pause=0)
+            else:
+                f.ziehe(x0, y0, x0 + dx, y0 + dy)
+            print("dragedge id=%s %s from %d,%d by %d,%d "
                   "(fenster %d,%d %dx%d bo=%d ti=%d)"
                   % (wid, edge, x0, y0, dx, dy, wx, wy, ww, wh, bo, ti))
         elif b == "fahrekante":
