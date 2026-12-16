@@ -32,7 +32,7 @@ YRES=800
 } > "$DREH"
 export AUDIT_TIMEOUT="${AUDIT_TIMEOUT:-1700}"
 export DESIGNBUILD="${DESIGNBUILD:-$OUT/build}"
-bash tools/design/audit.sh "$D" accel=kvm uitrace=yes halt=420 drehbuch="$DREH" > "$OUT/audit.log" 2>&1
+bash tools/design/audit.sh "$D" accel=kvm uitrace=yes extra=touchsim halt=420 drehbuch="$DREH" > "$OUT/audit.log" 2>&1
 python3 -I tools/settingstp/check.py "$D/serial.txt" "$D"
 rc=$?
 rm -rf "$OUT/build" "$DREH"
