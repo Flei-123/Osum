@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # tools/exptransfer/stop.sh -- Explorer transfer: conflict dialog and cancel mid-job, verified on the guest disk.
 #   /root/jarvis/bin/heavy bash tools/exptransfer/stop.sh
-# Also run by tools/exptransfer/run.sh (section 2c).
+# Registered as gate exptransferstop (tools/qa/runners.tsv); slow (128 MB job), manual mode.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
