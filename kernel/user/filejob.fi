@@ -11,10 +11,13 @@ import trash
 import transfer.jobstate
 import transfer.metrics
 import filejob.runstate
+import filejob.paths
+import filejob.treescan
+import filejob.chunkcopy
 
 export {
     STEP_NONE, STEP_CHANGED, STEP_FINISHED,
-    init, queue, active_count, basename_of,
+    init, queue, active_count,
     begin_job, add_root, commit_job, start_demo_job,
     step_all, pause_toggle, cancel_job, cancel_all,
     last_finished_err, last_finished_op, last_finished_cut, last_finished_trash,
@@ -24,9 +27,6 @@ export {
 const STEP_NONE: u64 = 0
 const STEP_CHANGED: u64 = 1
 const STEP_FINISHED: u64 = 2
-
-const CHUNK_BYTES: u64 = 32768
-const SYS_CHMOD: u64 = 90
 
 static mut g_inited: bool = false
 static mut g_queue: jobstate.Queue = jobstate.Queue {
@@ -43,9 +43,6 @@ static mut g_queue: jobstate.Queue = jobstate.Queue {
     }; 4]
 }
 
-static mut io_buf: [u8; 32768] = [0 as u8; 32768]
-static mut st_buf: [u8; 144] = [0 as u8; 144]
-static mut times_pair: [u64; 4] = [0 as u64; 4]
 static mut tmp_a: [u8; 512] = [0 as u8; 512]
 static mut tmp_b: [u8; 512] = [0 as u8; 512]
 
@@ -76,25 +73,6 @@ fn queue() -> *mut jobstate.Queue {
 fn active_count() -> u64 {
     init()
     return jobstate.queue_active_count(&g_queue)
-}
-
-fn basename_of(path_z: u64) -> u64 {
-    if path_z == 0 {
-        return 0
-    }
-    var last: u64 = path_z
-    var i: u64 = 0
-    while true {
-        let ch: u8 = *((path_z + i) as *mut u8)
-        if ch == 0 as u8 {
-            return last
-        }
-        if ch == 47 as u8 && *((path_z + i + 1) as *mut u8) != 0 as u8 {
-            last = path_z + i + 1
-        }
-        i = i + 1
-    }
-    return last
 }
 
 fn begin_job(op: u64, dst_dir_z: u64, folder_label_z: u64, use_trash: bool, is_cut: bool, now_ms: u64) -> u64 {
@@ -149,125 +127,9 @@ fn start_demo_job(op: u64, folder_z: u64, name_z: u64, total_items: u64, done_it
     return slot
 }
 
-fn file_size_safe(path: u64) -> u64 {
-    let g: u64 = io.size_of(path)
-    if ulib.bad(g) {
-        return 0
-    }
-    return g
-}
-
-fn step_scan(slot: u64) -> bool {
-    let r: *mut runstate.Runner = runstate.at(slot)
-    var budget: u64 = 32
-    while budget > 0 {
-        if (*r).depth == 0 {
-            if (*r).root_idx >= (*r).roots_n {
-                jobstate.job_set_totals(&g_queue, slot, (*r).scan_items, (*r).scan_bytes, true)
-                (*r).root_idx = 0
-                (*r).phase = runstate.PH_RUN
-                return true
-            }
-            let rp: u64 = runstate.root_ptr(r, (*r).root_idx)
-            (*r).root_idx = (*r).root_idx + 1
-            if (*r).use_trash || !fileop.is_dir(rp) {
-                (*r).scan_items = (*r).scan_items + 1
-                (*r).scan_bytes = (*r).scan_bytes + file_size_safe(rp)
-            } else {
-                (*r).scan_items = (*r).scan_items + 1
-                let _p: bool = runstate.push_dir(r, rp, 0)
-            }
-            budget = budget - 1
-        } else {
-            var nm: u64 = 0
-            if runstate.next_dirent(r, &nm) {
-                let parent: u64 = runstate.dsrc_ptr(r, (*r).depth - 1)
-                tools.join((&tmp_a[0 as usize]) as u64, parent, nm)
-                let child: u64 = (&tmp_a[0 as usize]) as u64
-                (*r).scan_items = (*r).scan_items + 1
-                if fileop.is_dir(child) {
-                    let _p: bool = runstate.push_dir(r, child, 0)
-                } else {
-                    (*r).scan_bytes = (*r).scan_bytes + file_size_safe(child)
-                }
-                budget = budget - 1
-            } else {
-                (*r).depth = (*r).depth - 1
-                io.close((*r).dir_fd[(*r).depth as usize])
-                (*r).dir_fd[(*r).depth as usize] = runstate.BAD_FD
-            }
-        }
-    }
-    jobstate.job_set_totals(&g_queue, slot, (*r).scan_items, (*r).scan_bytes, false)
-    return true
-}
-
-fn open_file_copy(r: *mut runstate.Runner, src: u64, dst: u64) -> u64 {
-    (*r).cur_atime = 0
-    (*r).cur_mtime = 0
-    (*r).cur_mode = 420
-    let sr: u64 = io.stat_into(src, (&st_buf[0 as usize]) as u64)
-    if !ulib.bad(sr) {
-        (*r).cur_atime = io.stat_atime((&st_buf[0 as usize]) as u64)
-        (*r).cur_mtime = io.stat_mtime((&st_buf[0 as usize]) as u64)
-        (*r).cur_mode = io.stat_mode_of((&st_buf[0 as usize]) as u64) & 4095
-    }
-    let q: u64 = io.open(src, 0)
-    if ulib.bad(q) {
-        return q
-    }
-    let z: u64 = io.create(dst)
-    if ulib.bad(z) {
-        io.close(q)
-        return z
-    }
-    (*r).src_fd = q
-    (*r).dst_fd = z
-    jobstate.copy_cstr((&(*r).cur_src[0 as usize]) as u64, runstate.PATH_CAP, src)
-    jobstate.copy_cstr((&(*r).cur_dst[0 as usize]) as u64, runstate.PATH_CAP, dst)
-    return 0
-}
-
-fn finish_open_copy(slot: u64, r: *mut runstate.Runner, now_ms: u64) {
-    io.close((*r).src_fd)
-    io.close((*r).dst_fd)
-    (*r).src_fd = runstate.BAD_FD
-    (*r).dst_fd = runstate.BAD_FD
-    times_pair[0 as usize] = (*r).cur_atime
-    times_pair[1 as usize] = 0
-    times_pair[2 as usize] = (*r).cur_mtime
-    times_pair[3 as usize] = 0
-    let dst: u64 = (&(*r).cur_dst[0 as usize]) as u64
-    let _t: u64 = io.set_times(dst, (&times_pair[0 as usize]) as u64)
-    let _cm: u64 = ulib.sys(SYS_CHMOD, dst, (*r).cur_mode, 0)
-    metrics.job_advance(&g_queue, slot, 1, 0, basename_of(dst), now_ms)
-}
-
-fn step_copy_chunk(slot: u64, r: *mut runstate.Runner, now_ms: u64) -> u64 {
-    let n: u64 = io.read((*r).src_fd, (&io_buf[0 as usize]) as u64, CHUNK_BYTES)
-    if ulib.bad(n) {
-        runstate.close_runner_fds(r, true)
-        return n
-    }
-    if n == 0 {
-        finish_open_copy(slot, r, now_ms)
-        return 0
-    }
-    let w: u64 = io.write_all((*r).dst_fd, (&io_buf[0 as usize]) as u64, n)
-    if ulib.bad(w) || w != n {
-        runstate.close_runner_fds(r, true)
-        if !ulib.bad(w) {
-            return 0 -% errno.E_NOSPC
-        }
-        return w
-    }
-    metrics.job_advance(&g_queue, slot, 0, n, basename_of((&(*r).cur_dst[0 as usize]) as u64), now_ms)
-    return 0
-}
-
 fn start_next_root(slot: u64, r: *mut runstate.Runner, op: u64, now_ms: u64) -> u64 {
     let rp: u64 = runstate.root_ptr(r, (*r).root_idx)
-    let bn: u64 = basename_of(rp)
+    let bn: u64 = paths.basename_of(rp)
     jobstate.job_set_current_name(&g_queue, slot, bn)
     if op == jobstate.OP_DELETE {
         (*r).root_idx = (*r).root_idx + 1
@@ -281,7 +143,7 @@ fn start_next_root(slot: u64, r: *mut runstate.Runner, op: u64, now_ms: u64) -> 
             return 0
         }
         if !fileop.is_dir(rp) {
-            let sz: u64 = file_size_safe(rp)
+            let sz: u64 = paths.file_size_safe(rp)
             let rc: u64 = io.unlink(rp)
             if ulib.bad(rc) {
                 return rc
@@ -300,7 +162,7 @@ fn start_next_root(slot: u64, r: *mut runstate.Runner, op: u64, now_ms: u64) -> 
         if !ulib.bad(rr) {
             (*r).root_idx = (*r).root_idx + 1
             (*r).done_roots = (*r).done_roots + 1
-            metrics.job_advance(&g_queue, slot, 1, file_size_safe(dst), bn, now_ms)
+            metrics.job_advance(&g_queue, slot, 1, paths.file_size_safe(dst), bn, now_ms)
             return 0
         }
         if rr != (0 -% errno.E_XDEV) {
@@ -312,7 +174,7 @@ fn start_next_root(slot: u64, r: *mut runstate.Runner, op: u64, now_ms: u64) -> 
         (*r).root_idx = (*r).root_idx + 1
     }
     if !fileop.is_dir(rp) {
-        return open_file_copy(r, rp, dst)
+        return chunkcopy.open_file_copy(r, rp, dst)
     }
     let mr: u64 = io.make_dir(dst)
     if ulib.bad(mr) && mr != (0 -% errno.E_EXIST) {
@@ -330,7 +192,7 @@ fn step_run(slot: u64, now_ms: u64) -> u64 {
     var chunks_left: u64 = 4
     while items_left > 0 && chunks_left > 0 {
         if (*r).src_fd != runstate.BAD_FD {
-            let rc: u64 = step_copy_chunk(slot, r, now_ms)
+            let rc: u64 = chunkcopy.step_copy_chunk(&g_queue, slot, r, now_ms)
             if ulib.bad(rc) {
                 (*r).err = rc
                 return STEP_FINISHED
@@ -346,7 +208,7 @@ fn step_run(slot: u64, now_ms: u64) -> u64 {
                     if fileop.is_dir(src) {
                         let _p: bool = runstate.push_dir(r, src, 0)
                     } else {
-                        let sz: u64 = file_size_safe(src)
+                        let sz: u64 = paths.file_size_safe(src)
                         let rc: u64 = io.unlink(src)
                         if ulib.bad(rc) {
                             (*r).err = rc
@@ -366,7 +228,7 @@ fn step_run(slot: u64, now_ms: u64) -> u64 {
                         metrics.job_advance(&g_queue, slot, 1, 0, nm, now_ms)
                         let _p: bool = runstate.push_dir(r, src, dst)
                     } else {
-                        let rc: u64 = open_file_copy(r, src, dst)
+                        let rc: u64 = chunkcopy.open_file_copy(r, src, dst)
                         if ulib.bad(rc) {
                             (*r).err = rc
                             return STEP_FINISHED
@@ -386,7 +248,7 @@ fn step_run(slot: u64, now_ms: u64) -> u64 {
                         (*r).err = rc
                         return STEP_FINISHED
                     }
-                    metrics.job_advance(&g_queue, slot, 1, 0, basename_of(dir_p), now_ms)
+                    metrics.job_advance(&g_queue, slot, 1, 0, paths.basename_of(dir_p), now_ms)
                 }
             }
         } else if (*r).move_del_phase {
@@ -434,7 +296,7 @@ fn step_all(now_ms: u64) -> u64 {
             (*r).phase = runstate.PH_IDLE
             flags = flags | STEP_CHANGED | STEP_FINISHED
         } else if (*r).phase == runstate.PH_SCAN && jobstate.job_is_running(&g_queue, i) {
-            let _c: bool = step_scan(i)
+            let _c: bool = treescan.step_scan(&g_queue, i)
             flags = flags | STEP_CHANGED
         } else if (*r).phase == runstate.PH_RUN && jobstate.job_is_running(&g_queue, i) {
             let res: u64 = step_run(i, now_ms)

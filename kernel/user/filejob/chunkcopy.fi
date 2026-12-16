@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/filejob/chunkcopy.fi -- One file copy in fixed-size chunks (open, copy chunk by chunk, finish
+// with times and mode). One chunk per call so a big file never blocks the UI thread.
+profile kernel
+
+import ulib
+import libc.io
+import libc.errno
+import transfer.jobstate
+import transfer.metrics
+import filejob.runstate
+import filejob.paths
+
+export { open_file_copy, step_copy_chunk }
+
+const CHUNK_BYTES: u64 = 32768
+const SYS_CHMOD: u64 = 90
+
+static mut io_buf: [u8; 32768] = [0 as u8; 32768]
+static mut st_buf: [u8; 144] = [0 as u8; 144]
+static mut times_pair: [u64; 4] = [0 as u64; 4]
+
+fn open_file_copy(r: *mut runstate.Runner, src: u64, dst: u64) -> u64 {
+    (*r).cur_atime = 0
+    (*r).cur_mtime = 0
+    (*r).cur_mode = 420
+    let sr: u64 = io.stat_into(src, (&st_buf[0 as usize]) as u64)
+    if !ulib.bad(sr) {
+        (*r).cur_atime = io.stat_atime((&st_buf[0 as usize]) as u64)
+        (*r).cur_mtime = io.stat_mtime((&st_buf[0 as usize]) as u64)
+        (*r).cur_mode = io.stat_mode_of((&st_buf[0 as usize]) as u64) & 4095
+    }
+    let q: u64 = io.open(src, 0)
+    if ulib.bad(q) {
+        return q
+    }
+    let z: u64 = io.create(dst)
+    if ulib.bad(z) {
+        io.close(q)
+        return z
+    }
+    (*r).src_fd = q
+    (*r).dst_fd = z
+    jobstate.copy_cstr((&(*r).cur_src[0 as usize]) as u64, runstate.PATH_CAP, src)
+    jobstate.copy_cstr((&(*r).cur_dst[0 as usize]) as u64, runstate.PATH_CAP, dst)
+    return 0
+}
+
+fn finish_open_copy(q: *mut jobstate.Queue, slot: u64, r: *mut runstate.Runner, now_ms: u64) {
+    io.close((*r).src_fd)
+    io.close((*r).dst_fd)
+    (*r).src_fd = runstate.BAD_FD
+    (*r).dst_fd = runstate.BAD_FD
+    times_pair[0 as usize] = (*r).cur_atime
+    times_pair[1 as usize] = 0
+    times_pair[2 as usize] = (*r).cur_mtime
+    times_pair[3 as usize] = 0
+    let dst: u64 = (&(*r).cur_dst[0 as usize]) as u64
+    let _t: u64 = io.set_times(dst, (&times_pair[0 as usize]) as u64)
+    let _cm: u64 = ulib.sys(SYS_CHMOD, dst, (*r).cur_mode, 0)
+    metrics.job_advance(q, slot, 1, 0, paths.basename_of(dst), now_ms)
+}
+
+fn step_copy_chunk(q: *mut jobstate.Queue, slot: u64, r: *mut runstate.Runner, now_ms: u64) -> u64 {
+    let n: u64 = io.read((*r).src_fd, (&io_buf[0 as usize]) as u64, CHUNK_BYTES)
+    if ulib.bad(n) {
+        runstate.close_runner_fds(r, true)
+        return n
+    }
+    if n == 0 {
+        finish_open_copy(q, slot, r, now_ms)
+        return 0
+    }
+    let w: u64 = io.write_all((*r).dst_fd, (&io_buf[0 as usize]) as u64, n)
+    if ulib.bad(w) || w != n {
+        runstate.close_runner_fds(r, true)
+        if !ulib.bad(w) {
+            return 0 -% errno.E_NOSPC
+        }
+        return w
+    }
+    metrics.job_advance(q, slot, 0, n, paths.basename_of((&(*r).cur_dst[0 as usize]) as u64), now_ms)
+    return 0
+}

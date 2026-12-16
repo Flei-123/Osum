@@ -7,7 +7,7 @@ Shared state lives in `expbase`; the model (`kernel/user/expmodell.fi`) and the 
 - `expnav` — command bar, toolbar buttons, address bar, search field, pane clicks
 - `expwork` — list/tree tables, tabs, the symbol of each entry
 - `expmenu` — item context menu rows (registry context CTX_EXPLORER_ITEM)
-- `exptransfer` (window/lifecycle) / `exptransferdraw` (canvas painters, widget keys) / `exptransferfmt` (texts) — non-blocking file transfer progress dialog (speed area graph, pause/resume/cancel, collapsible details, multi-job stacking)
+- `exptransfer` (window lifecycle, job start, per-frame tick) / `exptransferscene` (fUi scene: cards, window height) / `exptransferdraw` (canvas painters, widget keys) / `exptransferfmt` (texts) — non-blocking file transfer progress dialog (speed area graph, pause/resume/cancel, collapsible details, multi-job stacking)
 - `expsym` — the file manager's fUi symbols (file types, drive, up) as fuiscene icon words
   (`kernel/user/dsword.fi`); themed pictures from `kernel/user/expicons.fi` still win
 
