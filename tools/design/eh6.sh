@@ -172,7 +172,10 @@ tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
-ARGS=(build "$OUT/disk.img" 98304 --v3 --inodes=1024 "--time=$(date +%s)" /lib/
+# 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
+# 48 MiB image ("mkfs: the disk is full")
+EH_DISK_BLOCKS=163840
+ARGS=(build "$OUT/disk.img" "$EH_DISK_BLOCKS" --v3 --inodes=1024 "--time=$(date +%s)" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf"
       "/lib/symbols.ttf=assets/osum-symbols.ttf" "/lib/emoji.ttf=assets/osum-emoji.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
@@ -242,7 +245,10 @@ ARGS+=(/usr/ /usr/share/ /usr/share/locale/
 [ -e locale/de/icons ] && ARGS+=("/usr/share/locale/de/icons=locale/de/icons")
 ARGS+=(/usr/share/hwdata/)
 for hw_ in pci.ids usb.ids acpi.ids COPYING SOURCES; do [ -e "assets/hwdata/$hw_" ] && ARGS+=("/usr/share/hwdata/$hw_=assets/hwdata/$hw_"); done
-if [ -n "${EH_APPREG_DIR:-}" ]; then
+# EH_NO_APPREG=1 ships no registry at all (counter-proof runs); an empty EH_APPREG_DIR just means "build the default"
+if [ -n "${EH_NO_APPREG:-}" ]; then
+    :
+elif [ -n "${EH_APPREG_DIR:-}" ]; then
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/specs.sh "$EH_APPREG_DIR")
 else
     while read -r reg_spec; do ARGS+=("$reg_spec"); done < <(bash tools/appreg/args.sh "$OUT/appreg") || exit 1
