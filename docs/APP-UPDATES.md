@@ -48,6 +48,8 @@ Device: `ota system apply` (on demand) or the service round (schedule `sysabstan
 viewer) is updated by the Store; the device skips its `sysapp` line (`ota: app is updated by the Store, skipped: <name>`),
 `publish-app.sh` refuses to publish it, and the overlay never writes its bundle files either
 (`docs/APP-STORE-SPLIT.md`, gate osupdate section 29).
+Store packages have the same ABI guard (`abi=` in the package meta, refused when above the kernel ABI, see
+`docs/APP-STORE-SPLIT.md`, gate `storeabi`).
 
 ## 5. Limits
 - The updater itself (`/bin/ota`) must be new enough: a device with an older `ota` ignores `sysapp` lines until one

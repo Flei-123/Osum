@@ -67,6 +67,9 @@ static mut V_JA: [u8; 3] = "ja\0"
 static mut V_TRUE: [u8; 5] = "true\0"
 static mut T_DONE_A: [u8; 25] = "automatisch aktualisiert\0"
 static mut T_NODEP: [u8; 32] = "dependency could not be fetched\0"
+static mut T_NEEDSYS: [u8; 14] = "store.needsys\0"
+// `opk` exit code for a package built for a newer kernel ABI (opkabi.EXIT_NEEDS_SYSTEM)
+const RC_NEEDS_SYSTEM: u64 = 5
 static mut need: [u8; 128] = [0 as u8; 128]
 static mut nm: [u8; 64] = [0 as u8; 64]
 static mut tried: [u8; 1024] = [0 as u8; 1024]
@@ -357,6 +360,12 @@ fn kat_field(at: u64, k: u64, out: u64, max: u64) -> bool {
     return true
 }
 
+// Catalog column 7: the newer package needs a newer system (ABI), so it is not fetched again.
+fn kat_blocked(at: u64) -> bool {
+    var flag: [u8; 4] = [0 as u8; 4]
+    return kat_field(at, 6, (&flag[0 as usize]) as u64, 4) && octets.ld8((&flag[0 as usize]) as u64, 0) == 49
+}
+
 fn kat_find(name: u64) -> u64 {
     let p: u64 = (&kbuf[0 as usize]) as u64
     var nm: [u8; 64] = [0 as u8; 64]
@@ -491,6 +500,7 @@ fn do_list(uid: u64) {
             var s_new: [u8; 4] = "neu\0"
             var s_akt: [u8; 8] = "aktuell\0"
             var s_upd: [u8; 7] = "update\0"
+            var s_sys: [u8; 7] = "system\0"
             r_str((&k_item[0 as usize]) as u64)
             r_str((&nm[0 as usize]) as u64)
             r_ch(124)
@@ -502,6 +512,8 @@ fn do_list(uid: u64) {
                 r_str((&s_new[0 as usize]) as u64)
             } else if octets.ld8((&ak[0 as usize]) as u64, 0) == 49 {
                 r_str((&s_akt[0 as usize]) as u64)
+            } else if kat_blocked(at) {
+                r_str((&s_sys[0 as usize]) as u64)
             } else {
                 r_str((&s_upd[0 as usize]) as u64)
             }
@@ -1556,6 +1568,12 @@ fn install_one(verb: u64, name: u64) -> u64 {
         drop_pkg((&gotf[0 as usize]) as u64 + g * 128)
         g = g + 1
     }
+    if rc == RC_NEEDS_SYSTEM {
+        // the old version stays active; refresh the catalog so the Store shows the marker
+        run((&P_OPK[0 as usize]) as u64, (&A_KAT[0 as usize]) as u64, (&P_TMP[0 as usize]) as u64,
+            (&P_KAT[0 as usize]) as u64, 0, 4)
+        return fail(verb, name, msg.get((&T_NEEDSYS[0 as usize]) as u64))
+    }
     if rc != 0 {
         return fail(verb, name, why)
     }
@@ -1607,7 +1625,8 @@ fn auto_work(verb: u64) -> u64 {
                 if kat_field(at, 0, (&nm[0 as usize]) as u64, 64)
                     && kat_field(at, 4, (&fi[0 as usize]) as u64, 8)
                     && kat_field(at, 5, (&fa[0 as usize]) as u64, 8)
-                    && octets.ld8((&fi[0 as usize]) as u64, 0) == 49 && octets.ld8((&fa[0 as usize]) as u64, 0) == 48 {
+                    && octets.ld8((&fi[0 as usize]) as u64, 0) == 49 && octets.ld8((&fa[0 as usize]) as u64, 0) == 48
+                    && !kat_blocked(at) {
                     var seen: bool = false
                     var t: u64 = 0
                     while t < ntried {

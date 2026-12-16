@@ -6,6 +6,8 @@
 #   only when it is NEWER than what the live INDEX offers, so a code change that bumps INFO
 #   version is all a developer does. Without app names every app of tools/store/preinstalled.txt
 #   is checked. --dry builds and prints, publishes nothing. --force publishes equal versions too.
+#   Every package is stamped `abi=<kernel app ABI of this stand>` (tools/store/kernel-abi.sh); a device
+#   with an older kernel ABI refuses it and keeps the installed version.
 #   Env: FEED_ROOT (default /srv/store/osum)  STORE_REPO / STORE_TOOLS as in certus-opk-live.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -27,6 +29,7 @@ done
 [ ${#APPS[@]} -gt 0 ] || mapfile -t APPS < <(grep -v '^#' "$LIST" | awk 'NF{print $1}')
 
 OPK=$(python3 tools/lib/opkpfad.py)
+ABI=$(bash tools/store/kernel-abi.sh)
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
@@ -52,6 +55,7 @@ titel=$(info_value "$bundle/INFO" name)
 info=$(info_value "$bundle/INFO" info)
 keys=$(info_value "$bundle/INFO" keys)
 handle=fenster
+abi=$ABI
 datei=start $WORK/$app/bin/$prog.elf
 datei=INFO $ROOT/$bundle/INFO
 datei=symbol $WORK/$app/symbol

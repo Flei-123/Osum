@@ -11,7 +11,7 @@ Aktions-Bus (`etc/actions.d/store.actions`):
 
 | Aktion | Stufe | Wirkung |
 |---|---|---|
-| `store.list` | lesen | der Katalog: je Programm `item=name\|version\|größe\|state` (`neu`, `aktuell`, `update`), dazu `can_install`, `can_remove`, Phase, `busy` |
+| `store.list` | lesen | der Katalog: je Programm `item=name\|version\|größe\|state` (`neu`, `aktuell`, `update`, `system`: installed, the newer package needs a system update, see `docs/APP-STORE-SPLIT.md`), dazu `can_install`, `can_remove`, Phase, `busy` |
 | `store.status` | lesen | Stand des letzten Auftrags: `ruhe`, `laedt`, `fertig`, `fehler`, Verb, Programm, Kurztext |
 | `store.refresh` | schreiben | `INDEX` + `INDEX.sig` vom eingestellten Store holen und gegen den vertrauten Schlüssel prüfen; **nichts wird installiert** |
 | `store.install` / `store.update` | **kritisch** | ein Paket laden, Paketsignatur **und** Hash gegen den signierten Katalog prüfen, als neue Generation einspielen |

@@ -43,6 +43,28 @@ Rule: the system feed (`system/<channel>`, overlay + `syslink` + `sysapp`) chang
   newer signed version, image bundles included (catalog: installed + not current), max 16 per round, unless
   `autoapps=nein` or the app is in `autooff=`. See `docs/STORE-OBERFLAECHE.md`.
 
+## ABI guard for Store packages
+A package built for a newer kernel than the running one must not replace a working app (same rule as `sysapp`,
+`docs/APP-UPDATES.md`).
+- **Manifest**: meta key `abi=<N>` (additive extra field, inside the hashed + signed meta; old clients ignore it).
+  `tools/store/publish-bundles.sh` stamps every package with the app ABI of the build stand
+  (`tools/store/kernel-abi.sh` reads `APP_ABI` in `kernel/lib/version.fi`, the value `version.app_abi()` returns).
+  Missing field = ABI 1. Driver packages keep their own module `abi` and are not gated.
+- **Device** (`kernel/user/opk/opkabi.fi`, called from `opkpkg.abi_ok`): `opk install` and `opk update` read the kernel ABI
+  (` abi N` in `/proc/version`, no field = 1). Package ABI > kernel ABI -> refused with
+  `opk: needs a system update, abi N (this system: M): <name>`, exit code 5, the installed version stays active.
+  `stored` (manual update and the `autointervall` round) runs the same `opk update`, so both paths are covered.
+- **Marker**: a refusal writes `/system/abiblock/<name>` (`<version> TAB <kernel abi>`). It counts only for exactly that
+  feed version on that kernel ABI, so a system update (higher ABI) or a newer package makes it stale on its own.
+  `opk catalog` adds column 7 (`1` = installed, newer package refused for its ABI); the auto-update round skips such
+  apps instead of downloading the package every 6 h.
+- **Store window**: `store.list` reports the state word `system`; the window shows no Update button but the text
+  `store.needsys` ("Needs a system update" / "Braucht ein System-Update") in the detail view and as the status chip;
+  the installed version can still be opened and removed.
+- **Gate**: `tools/storeabi/run.sh` (abi = kernel + 1 refused by install and update, abi = kernel installed, missing field
+  installed as ABI 1, catalog flag).
+
 ## Open
-- Store packages carry no ABI field: `app_abi` vs kernel ABI is enforced for `sysapp` only (`docs/APP-UPDATES.md`).
-  A Store package built for a newer kernel is not refused and the Store shows no "needs system update" yet.
+- The feed `INDEX` has no ABI column (the host `opk.py` accepts only 5/6 columns), so the Store learns about a blocked
+  package after the first refused attempt (auto-update runs ~180 s after start), not before the download.
+- Packages not built by `publish-bundles.sh` (Certus, Linux, xremote) carry no `abi=` yet and count as ABI 1.

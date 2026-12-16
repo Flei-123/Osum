@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// ABI guard for store packages (docs/APP-STORE-SPLIT.md). A package built for a newer kernel ABI
+// than the running one is refused and the installed version stays active, same rule as sysapp
+// (docs/APP-UPDATES.md). The refusal leaves a marker so the Store can show "needs a system update"
+// and `stored` does not download the same package again every round.
+
+import ulib
+import libc.regio
+import opk.opkbase
+import opk.opkfile
+
+export { kernel_abi, package_abi, allowed, is_blocked, EXIT_NEEDS_SYSTEM }
+
+// Distinct exit code: `stored` maps it to the "needs a system update" text.
+const EXIT_NEEDS_SYSTEM: u64 = 5
+// A kernel or package without the field counts as ABI 1 (same baseline as sysapp).
+const ABI_BASELINE: u64 = 1
+const PROC_VERSION_MAX: u64 = 250
+
+static mut P_PROCVER: [u8; 14] = "/proc/version\0"
+static mut W_ABI: [u8; 6] = " abi \0"
+static mut M_ABI: [u8; 5] = "abi=\0"
+static mut M_VERSION: [u8; 9] = "version=\0"
+static mut P_DIR: [u8; 17] = "/system/abiblock\0"
+static mut E_NEEDS: [u8; 33] = "opk: needs a system update, abi \0"
+static mut S_HAVE: [u8; 16] = " (this system: \0"
+static mut S_CLOSE: [u8; 4] = "): \0"
+static mut TAB: [u8; 2] = "\t\0"
+static mut NL: [u8; 2] = "\n\0"
+
+static mut PROC_BUF: [u8; 256] = [0 as u8; 256]
+static mut NUM_BUF: [u8; 24] = [0 as u8; 24]
+static mut VER_BUF: [u8; 64] = [0 as u8; 64]
+static mut MARK_BUF: [u8; 128] = [0 as u8; 128]
+static mut MARK_PATH: [u8; 96] = [0 as u8; 96]
+static mut MSG_BUF: [u8; 160] = [0 as u8; 160]
+
+fn kernel_abi() -> u64 {
+    let a: u64 = (&PROC_BUF[0 as usize]) as u64
+    let n: u64 = opkfile.file_read((&P_PROCVER[0 as usize]) as u64, a, PROC_VERSION_MAX)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return ABI_BASELINE
+    }
+    regio.write8(a + n, 0)
+    let i: u64 = ulib.find(a, (&W_ABI[0 as usize]) as u64)
+    if i == 0xFFFFFFFFFFFFFFFF {
+        return ABI_BASELINE
+    }
+    return ulib.to_num(a + i + 5)
+}
+
+fn package_abi(meta: u64, meta_len: u64) -> u64 {
+    let out: u64 = (&NUM_BUF[0 as usize]) as u64
+    if !opkfile.meta_value(meta, meta_len, (&M_ABI[0 as usize]) as u64, out, 24) {
+        return ABI_BASELINE
+    }
+    let v: u64 = ulib.to_num(out)
+    if v < ABI_BASELINE {
+        return ABI_BASELINE
+    }
+    return v
+}
+
+fn marker_path(name: u64) {
+    ulib.strcpy((&MARK_PATH[0 as usize]) as u64, (&P_DIR[0 as usize]) as u64)
+    opkfile.slash((&MARK_PATH[0 as usize]) as u64)
+    ulib.strcat((&MARK_PATH[0 as usize]) as u64, name)
+}
+
+fn package_version(meta: u64, meta_len: u64) -> bool {
+    let out: u64 = (&VER_BUF[0 as usize]) as u64
+    return opkfile.meta_value(meta, meta_len, (&M_VERSION[0 as usize]) as u64, out, 64)
+}
+
+// Marker file `<version> TAB <kernel abi>`: only valid for exactly this feed version on this kernel ABI.
+fn marker_write(name: u64, version: u64, have: u64) {
+    opkfile.mkdir((&P_DIR[0 as usize]) as u64)
+    marker_path(name)
+    let m: u64 = (&MARK_BUF[0 as usize]) as u64
+    ulib.strcpy(m, version)
+    ulib.strcat(m, (&TAB[0 as usize]) as u64)
+    opkfile.num_at(m, have)
+    ulib.strcat(m, (&NL[0 as usize]) as u64)
+    let _w: bool = opkfile.file_write((&MARK_PATH[0 as usize]) as u64, m, opkfile.len(m))
+}
+
+fn report(name: u64, need: u64, have: u64) {
+    let m: u64 = (&MSG_BUF[0 as usize]) as u64
+    ulib.strcpy(m, (&E_NEEDS[0 as usize]) as u64)
+    opkfile.num_at(m, need)
+    ulib.strcat(m, (&S_HAVE[0 as usize]) as u64)
+    opkfile.num_at(m, have)
+    ulib.strcat(m, (&S_CLOSE[0 as usize]) as u64)
+    ulib.strcat(m, name)
+    let _e: u64 = opkfile.err(m, 0)
+}
+
+// True when the package may be installed. Refusal writes the marker; an allowed package clears it.
+fn allowed(name: u64, meta: u64, meta_len: u64) -> bool {
+    let need: u64 = package_abi(meta, meta_len)
+    let have: u64 = kernel_abi()
+    if need <= have {
+        marker_path(name)
+        opkfile.remove((&MARK_PATH[0 as usize]) as u64)
+        return true
+    }
+    if package_version(meta, meta_len) {
+        marker_write(name, (&VER_BUF[0 as usize]) as u64, have)
+    }
+    report(name, need, have)
+    return false
+}
+
+// Catalog query: was `name` at feed version `version` refused on THIS kernel ABI?
+fn is_blocked(name: u64, version: u64) -> bool {
+    marker_path(name)
+    let m: u64 = (&MARK_BUF[0 as usize]) as u64
+    let n: u64 = opkfile.file_read((&MARK_PATH[0 as usize]) as u64, m, 120)
+    if n == 0xFFFFFFFFFFFFFFFF || n == 0 {
+        return false
+    }
+    regio.write8(m + n, 0)
+    let vl: u64 = opkfile.len(version)
+    if !ulib.strneq(m, version, vl) || opkfile.g8(m + vl) != 9 {
+        return false
+    }
+    return ulib.to_num(m + vl + 1) == kernel_abi()
+}
