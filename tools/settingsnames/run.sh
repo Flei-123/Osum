@@ -19,8 +19,8 @@ bad() { fail=$((fail+1)); echo "  FAIL  $1"; }
 MUT="$OUT/mutant"
 mkdir -p "$MUT"
 cp -a kernel/user "$MUT/user"
-sed -i 's/let title: u64 = setroute.page_title(p)/let title: u64 = 0/' "$MUT/user/settings/setpages.fi"
-if cmp -s kernel/user/settings/setpages.fi "$MUT/user/settings/setpages.fi"; then
+sed -i 's/let title: u64 = setroute.page_title(p)/let title: u64 = 0/' "$MUT/user/settings/setnavpage.fi"
+if cmp -s kernel/user/settings/setnavpage.fi "$MUT/user/settings/setnavpage.fi"; then
     bad "mutant source is identical to the real source"; echo "SETTINGSNAMES: $pass passed, $fail failed"; exit 1
 fi
 if "$FIRNC" -c "$MUT/user/settings.fi" -o "$MUT/settings.o" > "$MUT/cc.log" 2>&1 \
