@@ -17,6 +17,7 @@ import sys
 import time
 
 from bridge import Bridge
+from fake_bridge import FakeBridge
 
 DEVICE = "osum-d419eb43da00"
 TRIAL_WORDS = ("intelgpublit", "intelgpuddb")
@@ -120,7 +121,35 @@ def selftest():
     assert "cmdline x safeauto intelgpublit\n" in out, out
     assert edit_cmdline(out, (), TRIAL_WORDS) == cfg.replace("safeauto intelgpuddb", "safeauto"), out
     assert edit_cmdline(cfg, ("intelgpuddb",), ()) == cfg, "adding a present word must not duplicate it"
+    selftest_device_flow(cfg)
     print("selftest ok")
+
+
+def selftest_device_flow(cfg):
+    """Run the ESP edit against the in-memory device: add, clean, and a failing size check that must still unmount and lock."""
+    cfg_path = ESP + "/osboot.cfg"
+    fake = FakeBridge({cfg_path: cfg})
+    change_words(fake, ("intelgpublit",), ())
+    assert fake.files[cfg_path] == edit_cmdline(cfg, ("intelgpublit",), ()), fake.files[cfg_path]
+    assert fake.files[ESP + "/osboot.bak"] == cfg and fake.files[ESP + "/osboot.try"] == "0\n"
+    assert "/tmp/osboot.new" not in fake.files and not fake.mounted and not fake.unlocked
+    change_words(fake, (), TRIAL_WORDS)
+    assert fake.files[cfg_path] == cfg.replace("safeauto intelgpuddb", "safeauto"), fake.files[cfg_path]
+
+    class ShortWrite(FakeBridge):
+        def job(self, kind, target="", value=""):
+            super().job(kind, target, value)
+            self.files[target] = self.files[target][:-1]
+            return self.reply()
+
+    broken = ShortWrite({cfg_path: cfg})
+    try:
+        change_words(broken, ("intelgpublit",), ())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("a short write must be refused")
+    assert broken.files[cfg_path] == cfg and not broken.mounted and not broken.unlocked
 
 
 def main(argv):
