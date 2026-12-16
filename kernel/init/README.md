@@ -14,5 +14,5 @@ Self-test stubs:
 - `OSUM_BOOTTESTS=off` replaces the self-test modules `testsched testproc testasync testvec testbus` (here), `r3dtest` (gfx),
   `vtest` (ui/wm) and `ebpftest` (net) with the empty `<name>-stub.fi` twins. A stub must keep the exported names and signatures of its module.
 - Default is on, product kernels included: `testsched.clock`/`ticks` still calibrate the TSC, seed the RNG, enable interrupts and
-  route the PIT fallback, so a stubbed kernel boots to a blank desktop (Surface: blue screen after the boot animation).
+  route the PIT fallback, so a stubbed kernel runs without interrupts (Surface: blue screen after the boot animation; QEMU: irq=4 instead of 239).
   Gate `tools/productboot` (stubbed kernel = counter-proof).

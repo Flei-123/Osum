@@ -63,10 +63,18 @@ echo "== product kernel (real boot self-tests) =="
 boot good "$D/good.mb"
 grep -aq "glogin: desktop" "$D/good.txt" && ok "desktop started" || bad "desktop not started"
 python3 tools/productboot/wallpaper.py "$D/good.ppm" && ok "wallpaper painted" || bad "wallpaper not painted"
+# testsched.clock/ticks enable interrupts; a kernel without them runs on a handful of IRQs (guest log: irq=4 vs 239).
+last_irq() { grep -a '^osum ' "$1" | tail -n 1 | sed -n 's/.* irq=\([0-9]*\).*/\1/p'; }
+MIN_IRQS=100
+irq=$(last_irq "$D/good.txt")
+[ "${irq:-0}" -ge "$MIN_IRQS" ] && ok "interrupts running (irq=$irq)" || bad "too few interrupts (irq=${irq:-none})"
 
 echo "== counter-proof: OSUM_BOOTTESTS=off =="
 boot stub "$D/bad.mb"
-python3 tools/productboot/wallpaper.py "$D/stub.ppm" && bad "stubbed kernel still paints the wallpaper" || ok "stubbed kernel: blank desktop"
+# Since the deskicons landing (d8dd2e06f..) the stubbed kernel still paints one wallpaper frame, so the
+# counter-proof is the missing interrupts, not a blank screen.
+irq=$(last_irq "$D/stub.txt")
+[ "${irq:-0}" -lt "$MIN_IRQS" ] && ok "stubbed kernel: interrupts dead (irq=${irq:-none})" || bad "stubbed kernel still gets interrupts (irq=$irq)"
 
 echo "PRODUCTBOOT: $pass ok, $fail failed"
 [ "$fail" = 0 ]
