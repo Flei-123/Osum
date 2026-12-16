@@ -2,11 +2,16 @@
 import libc.kcall
 import libc.errno
 import libc.octets
+import shell.hwprobe
 
 export {
     battery_present, backlight_present, net_present, audio_present, bt_present,
     snapshot, changed, current, has, pwr, disp,
     CAP_BATTERY, CAP_BACKLIGHT, CAP_NET, CAP_AUDIO, CAP_BT,
+    CAP_LID, CAP_TOUCHPAD, CAP_TOUCHSCREEN, CAP_POINTER, CAP_WIFI, CAP_ETH, CAP_SLEEP, CAP_PROFILE,
+    CAP_NIGHT, CAP_GAMMA, CAP_MIC, CAP_MULTIHEAD, CAP_CHARGE_LIMIT, CAP_GFX, CAP_COUNT,
+    WHY_OK, WHY_NO_DEVICE, WHY_NO_DRIVER, WHY_NO_INTERFACE, WHY_NOT_SUPPORTED,
+    refresh, why, available, why_key, cap_name, cap_by_name,
     AS_MUTE,
     AS_VOLUME,
     A_MUTED,
@@ -281,6 +286,38 @@ const CAP_BACKLIGHT: u64 = 2
 const CAP_NET: u64 = 4
 const CAP_AUDIO: u64 = 8
 const CAP_BT: u64 = 16
+// Slow or optional capabilities: not part of snapshot()/changed() (they read /proc text), asked per page via why()/available().
+const CAP_LID: u64 = 32
+const CAP_TOUCHPAD: u64 = 64
+const CAP_TOUCHSCREEN: u64 = 128
+const CAP_POINTER: u64 = 256
+const CAP_WIFI: u64 = 512
+const CAP_ETH: u64 = 1024
+const CAP_SLEEP: u64 = 2048
+const CAP_PROFILE: u64 = 4096
+const CAP_NIGHT: u64 = 8192
+const CAP_GAMMA: u64 = 16384
+const CAP_MIC: u64 = 32768
+const CAP_MULTIHEAD: u64 = 65536
+const CAP_CHARGE_LIMIT: u64 = 131072
+const CAP_GFX: u64 = 262144 // a graphics driver owns the display (mode, rotation, colour, custom modes)
+const CAP_COUNT: u64 = 19
+
+// Why a capability is missing (why() returns WHY_OK when it is there).
+const WHY_OK: u64 = 0
+const WHY_NO_DEVICE: u64 = 1 // the hardware is not there
+const WHY_NO_DRIVER: u64 = 2 // hardware or firmware may exist but no driver controls it
+const WHY_NO_INTERFACE: u64 = 3 // the kernel offers no way to control it
+const WHY_NOT_SUPPORTED: u64 = 4 // the platform cannot do it (e.g. firmware without S3/s2idle)
+
+const SYS_NETUPKIND: u64 = 24
+const KIND_NO_UPLINK: u64 = 0
+const KIND_WLAN: u64 = 6
+const A_CAPREADY: u64 = 54
+const C_EIST: u64 = 1
+const C_TURBO: u64 = 8
+const C_HWP: u64 = 16
+const MULTIHEAD_MIN: u64 = 2
 
 const PROC_BUF: u64 = 512
 const NEWLINE: u64 = 10
@@ -292,6 +329,10 @@ static mut seen_ready: u64 = 0
 
 static mut p_bt: [u8; 11] = "/dev/btctl\0"
 static mut k_bt_state: [u8; 7] = "state \0"
+
+// One name and one message key per capability, in bit order (bit n = 1 << n). Manifest `needs <name>` uses the names.
+static mut cap_names: [u8; 130] = "battery\0backlight\0net\0audio\0bt\0lid\0touchpad\0touchscreen\0pointer\0wifi\0eth\0sleep\0profile\0night\0gamma\0mic\0multihead\0charge-limit\0gfx\0"
+static mut cap_keys: [u8; 301] = "caps.why.battery\0caps.why.backlight\0caps.why.net\0caps.why.audio\0caps.why.bt\0caps.why.lid\0caps.why.touchpad\0caps.why.touchscreen\0caps.why.pointer\0caps.why.wifi\0caps.why.eth\0caps.why.sleep\0caps.why.profile\0caps.why.night\0caps.why.gamma\0caps.why.mic\0caps.why.multihead\0caps.why.charge-limit\0caps.why.gfx\0"
 
 fn call_value(table: u64, field: u64) -> u64 {
     let v: u64 = kcall.sys3(table, field, 0, 0)
@@ -428,4 +469,181 @@ fn current() -> u64 {
 
 fn has(mask: u64, cap: u64) -> bool {
     return (mask & cap) != 0
+}
+
+// ---- capability questions (CAP_LID and later) ----
+
+fn nth_str(table: u64, n: u64) -> u64 {
+    var at: u64 = 0
+    var skip: u64 = n
+    while skip > 0 {
+        while octets.ld8(table, at) != 0 {
+            at = at + 1
+        }
+        at = at + 1
+        skip = skip - 1
+    }
+    return table + at
+}
+
+fn cap_index(cap: u64) -> u64 {
+    var i: u64 = 0
+    while i < CAP_COUNT {
+        if cap == (1 << i) {
+            return i
+        }
+        i = i + 1
+    }
+    return CAP_COUNT
+}
+
+// Name of a capability (0 for an unknown value); the manifest spells it after `needs`.
+fn cap_name(cap: u64) -> u64 {
+    let i: u64 = cap_index(cap)
+    if i >= CAP_COUNT {
+        return 0
+    }
+    return nth_str((&cap_names[0 as usize]) as u64, i)
+}
+
+// Message-catalogue key of the one-line reason shown when the capability is missing (0 for an unknown value).
+fn why_key(cap: u64) -> u64 {
+    let i: u64 = cap_index(cap)
+    if i >= CAP_COUNT {
+        return 0
+    }
+    return nth_str((&cap_keys[0 as usize]) as u64, i)
+}
+
+fn same_str(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while octets.ld8(a, i) == octets.ld8(b, i) {
+        if octets.ld8(a, i) == 0 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Capability value for a manifest name (0 when unknown).
+fn cap_by_name(name: u64) -> u64 {
+    var i: u64 = 0
+    while i < CAP_COUNT {
+        if same_str(name, nth_str((&cap_names[0 as usize]) as u64, i)) {
+            return 1 << i
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+// Re-reads the slow /proc sources (input devices, Wi-Fi driver, sleep mode); call when a page opens.
+fn refresh() {
+    hwprobe.refresh()
+}
+
+fn yes_no(present: bool, why_missing: u64) -> u64 {
+    if present {
+        return WHY_OK
+    }
+    return why_missing
+}
+
+fn wired_uplink() -> bool {
+    let k: u64 = kcall.sys3(SYS_NETGET, SYS_NETUPKIND, 0, 0)
+    return !errno.is_error(k) && k != KIND_NO_UPLINK && k != KIND_WLAN
+}
+
+fn pointer_present() -> bool {
+    return (hwprobe.hid_kinds() & (hwprobe.HID_MOUSE | hwprobe.HID_PAD)) != 0 || hwprobe.ps2_pointer()
+}
+
+fn sleep_works() -> bool {
+    let m: u64 = hwprobe.sleep_mode()
+    return m == hwprobe.SLEEP_S3 || m == hwprobe.SLEEP_S2IDLE
+}
+
+// The display driver is the only owner of the colour ramp: without it night light and gamma have no effect.
+fn ramp_readable() -> bool {
+    return !errno.is_error(kcall.sys3(SYS_DISPGET, DG_GAMMA, 0, 0))
+}
+
+// Frequency scaling or HWP decides whether an energy profile changes anything on the CPU.
+fn profile_works() -> bool {
+    if pwr(PG_READY) == 0 {
+        return false
+    }
+    return (pwr(PG_CAPS) & (C_EIST | C_TURBO | C_HWP)) != 0
+}
+
+fn why_basic(cap: u64) -> u64 {
+    if cap == CAP_BATTERY {
+        return yes_no(battery_present(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_BACKLIGHT {
+        return yes_no(backlight_present(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_NET {
+        return yes_no(net_present(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_AUDIO {
+        return yes_no(audio_present(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_BT {
+        return yes_no(bt_present(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_MIC {
+        return yes_no(kcall.sys3(SYS_AUDGET, A_CAPREADY, 0, 0) == 1, WHY_NO_DEVICE)
+    }
+    return WHY_NOT_SUPPORTED
+}
+
+// WHY_OK when the capability is there, else the reason. Unknown values answer WHY_NOT_SUPPORTED.
+fn why(cap: u64) -> u64 {
+    if cap == CAP_LID {
+        return yes_no(pwr(PG_LIDOK) != 0, WHY_NO_DEVICE)
+    }
+    if cap == CAP_TOUCHPAD {
+        return yes_no((hwprobe.hid_kinds() & hwprobe.HID_PAD) != 0, WHY_NO_DEVICE)
+    }
+    if cap == CAP_TOUCHSCREEN {
+        return yes_no((hwprobe.hid_kinds() & hwprobe.HID_TOUCH) != 0, WHY_NO_DEVICE)
+    }
+    if cap == CAP_POINTER {
+        return yes_no(pointer_present(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_WIFI {
+        return yes_no(hwprobe.wifi_bound(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_ETH {
+        return yes_no(wired_uplink(), WHY_NO_DEVICE)
+    }
+    if cap == CAP_SLEEP {
+        return yes_no(sleep_works(), WHY_NOT_SUPPORTED)
+    }
+    if cap == CAP_PROFILE {
+        return yes_no(profile_works(), WHY_NO_DRIVER)
+    }
+    if cap == CAP_GFX {
+        return yes_no(disp(DG_READY) == 1, WHY_NO_DRIVER)
+    }
+    if cap == CAP_NIGHT {
+        return yes_no(disp(DG_READY) == 1, WHY_NO_DRIVER)
+    }
+    if cap == CAP_GAMMA {
+        return yes_no(disp(DG_READY) == 1 && ramp_readable(), WHY_NO_DRIVER)
+    }
+    if cap == CAP_MULTIHEAD {
+        return yes_no(disp(DG_COUNT) >= MULTIHEAD_MIN, WHY_NO_DEVICE)
+    }
+    if cap == CAP_CHARGE_LIMIT {
+        // No kernel interface sets a charge threshold yet; the row must stay disabled until one exists.
+        return WHY_NO_INTERFACE
+    }
+    return why_basic(cap)
+}
+
+fn available(cap: u64) -> bool {
+    return why(cap) == WHY_OK
 }
