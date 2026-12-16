@@ -14,7 +14,6 @@ import trial_esp
 import trial_measure
 import trial_metrics
 
-LOCK_FILE = "/root/jarvis/data/surface-device.owner"
 DEFAULT_MIN_BUILD = 8803
 DEFAULT_WINDOW_SECONDS = 10
 EXIT_OK, EXIT_FAILED, EXIT_LOCKED = 0, 1, 2
@@ -36,18 +35,23 @@ class StageResult:
 @dataclass
 class TrialContext:
     bridge: object
-    stages: tuple = gpu_stages.DEFAULT_ORDER
+    device: object
+    stages: tuple = ()
     out_dir: str = ""
     window_seconds: int = DEFAULT_WINDOW_SECONDS
     min_build: int = DEFAULT_MIN_BUILD
     skip_apply: bool = False
     wait_seconds: int = trial_device.DEFAULT_WAIT_SECONDS
-    lock_path: str = LOCK_FILE
+    lock_path: str = ""
     owner: str = "gpu-trial"
     sleep: object = time.sleep
     clock: object = time.time
     say: object = print
     applied: bool = False
+
+    def __post_init__(self):
+        self.stages = self.stages or self.device.stage_order
+        self.lock_path = self.lock_path or self.device.lock_file
 
 
 def acquire_lock(path, owner):
@@ -79,10 +83,10 @@ def reboot_and_wait(ctx):
 
 def set_words(ctx, words):
     """Make the trial words of the ESP cmdline exactly `words` (everything else stays)."""
-    current = trial_esp.trial_words_in(trial_esp.current_cmdline(ctx.bridge))
+    current = trial_esp.trial_words_in(trial_esp.current_cmdline(ctx.bridge, ctx.device))
     stale = [w for w in current if w not in words]
     if stale or [w for w in words if w not in current]:
-        trial_esp.change_words(ctx.bridge, words, stale)
+        trial_esp.change_words(ctx.bridge, ctx.device, words, stale)
 
 
 def preflight(ctx):
@@ -121,7 +125,7 @@ def run_stages(ctx, results):
     """Runs the stages in order; a failed stage marked fatal stops the run. Returns True while everything passed."""
     clean = True
     for name in ctx.stages:
-        stage = gpu_stages.STAGES[name]
+        stage = ctx.device.stage_table[name]
         if not stage.available:
             ctx.say("== stage %s skipped: %s ==" % (name, stage.note))
             continue
@@ -145,7 +149,7 @@ def restore(ctx):
 
 
 def finish(ctx, results):
-    metrics = trial_metrics.collect(results)
+    metrics = trial_metrics.collect(results, ctx.device.label)
     if ctx.out_dir:
         ctx.say("metrics: " + trial_metrics.write(ctx.out_dir, metrics))
     for line in trial_metrics.calls(metrics):

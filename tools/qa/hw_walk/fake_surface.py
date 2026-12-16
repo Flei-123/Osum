@@ -25,6 +25,8 @@ WORD_FIELDS = {
     "intelgpucompwb": {"comp_status": 7, "comp_variant": 2, "comp_ops": 40, "coh_status": 1, "coh_write": 1, "coh_read": 1},
     "intelgpuddb": {"cursor_status": 5, "cursor_alloc": 5, "cursor_errors": 0, "hw_cursor": 1},
 }
+# Gen9 runs no deliberate hang test: the word only turns the engine on.
+GEN9_WORD_FIELDS = dict(WORD_FIELDS, intelgpublit={})
 # Microseconds the compositor needs per frame in each configuration: the numbers the metrics must reproduce.
 US_PER_FRAME = {"intelgpucomp": 900, "intelgpucompwb": 400}
 CPU_US_PER_FRAME = 1500
@@ -33,9 +35,10 @@ DOWN_POLLS = 2
 
 
 class FakeSurface(FakeBridge):
-    def __init__(self, cmdline="osum safeauto", build=8759):
+    def __init__(self, cmdline="osum safeauto", build=8759, gen9=False):
         cfg = "default 1\n\nentry 1\ncmdline %s\n" % cmdline
         super().__init__({CFG: cfg})
+        self.word_fields = GEN9_WORD_FIELDS if gen9 else WORD_FIELDS
         self.build = build
         self.booted = []
         self.down_left = 0
@@ -77,7 +80,7 @@ class FakeSurface(FakeBridge):
     def fields(self):
         out = dict(BASE_FIELDS)
         for word in self.booted:
-            out.update(WORD_FIELDS.get(word, {}))
+            out.update(self.word_fields.get(word, {}))
         if self.override and self.override[0] in self.booted:
             out.update(self.override[1])
         return out

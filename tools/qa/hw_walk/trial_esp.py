@@ -37,9 +37,9 @@ def device_text(bridge, command):
     return reply.body if reply.exit_code == 0 else "(exit %s) %s" % (reply.exit_code, reply.body)
 
 
-def with_esp(bridge, action):
-    device_text(bridge, '/bin/sh -c "echo unlock nvme0 > /dev/wlock"')
-    device_text(bridge, "/bin/mount /dev/nvme0p2 %s vfat" % ESP)
+def with_esp(bridge, device, action):
+    device_text(bridge, '/bin/sh -c "echo unlock %s > /dev/wlock"' % device.wlock_disk)
+    device_text(bridge, "/bin/mount %s %s vfat" % (device.esp_partition, ESP))
     try:
         return action()
     finally:
@@ -64,11 +64,11 @@ def entry_cmdline(cfg):
     return found
 
 
-def current_cmdline(bridge):
-    return entry_cmdline(with_esp(bridge, lambda: bridge.read(ESP + "/osboot.cfg").body))
+def current_cmdline(bridge, device):
+    return entry_cmdline(with_esp(bridge, device, lambda: bridge.read(ESP + "/osboot.cfg").body))
 
 
-def change_words(bridge, add, remove):
+def change_words(bridge, device, add, remove):
     def action():
         cfg = bridge.read(ESP + "/osboot.cfg").body
         new = edit_cmdline(cfg, add, remove)
@@ -83,4 +83,4 @@ def change_words(bridge, add, remove):
         device_text(bridge, '/bin/sh -c "echo 0 > %s/osboot.try"' % ESP)
         device_text(bridge, "/bin/rm /tmp/osboot.new")
         print(device_text(bridge, "/bin/grep cmdline %s/osboot.cfg" % ESP))
-    with_esp(bridge, action)
+    with_esp(bridge, device, action)

@@ -17,49 +17,49 @@ def by_name(results):
     return {r.name: r for r in results}
 
 
-def stage_metrics(results):
+def stage_metrics(results, device_label):
     found = by_name(results)
     out = []
     if "hang" in found:
         fields = found["hang"].fields
-        out.append(metric("Surface BCS blit hang recovery", int(fields.get("hang_test") == 1), "", "higher", "hang_test=%s" % fields.get("hang_test")))
+        out.append(metric(device_label + " BCS blit hang recovery", int(fields.get("hang_test") == 1), "", "higher", "hang_test=%s" % fields.get("hang_test")))
         if hang_ms(fields) is not None:
-            out.append(metric("Surface BCS hang watchdog ms", round(hang_ms(fields), 1), "ms", "lower", "submit to return incl. engine reset"))
+            out.append(metric(device_label + " BCS hang watchdog ms", round(hang_ms(fields), 1), "ms", "lower", "submit to return incl. engine reset"))
     if "coh" in found:
         fields = found["coh"].fields
-        out.append(metric("Surface coherence write", fields.get("coh_write", -1), "", "higher", "1 = engine write through the WB view seen without a flush"))
-        out.append(metric("Surface coherence read", fields.get("coh_read", -1), "", "higher", "1 = engine read the CPU's dirty lines"))
+        out.append(metric(device_label + " coherence write", fields.get("coh_write", -1), "", "higher", "1 = engine write through the WB view seen without a flush"))
+        out.append(metric(device_label + " coherence read", fields.get("coh_read", -1), "", "higher", "1 = engine read the CPU's dirty lines"))
     if "rcs" in found:
-        out.append(metric("Surface RCS noop", int(found["rcs"].ok), "", "higher", "render engine no-op batch"))
+        out.append(metric(device_label + " RCS noop", int(found["rcs"].ok), "", "higher", "render engine no-op batch"))
     return out
 
 
-def compose_metrics(results):
+def compose_metrics(results, device_label):
     out = []
     for name, label in (("base", "base"), ("comp_uc", "uc"), ("comp_wb", "wb")):
         result = by_name(results).get(name)
         avg = comp_us_avg(result.window) if result else None
         if avg is not None:
-            out.append(metric("Surface compose us avg %s" % label, round(avg, 1), "us", "lower", "comp_us / comp_n over the window"))
+            out.append(metric("%s compose us avg %s" % (device_label, label), round(avg, 1), "us", "lower", "comp_us / comp_n over the window"))
     return out
 
 
-def base_metrics(results):
+def base_metrics(results, device_label):
     base = by_name(results).get("base")
     if base is None:
         return []
     out = []
     if base.window.get("cpu_pct") is not None:
-        out.append(metric("Surface idle CPU", round(base.window["cpu_pct"], 1), "%", "lower", "mean of the newest sysmon rows"))
+        out.append(metric(device_label + " idle CPU", round(base.window["cpu_pct"], 1), "%", "lower", "mean of the newest sysmon rows"))
     if base.window.get("temp_c") is not None:
-        out.append(metric("Surface temperature", base.window["temp_c"], "C", "lower", "hottest /proc/thermal zone"))
+        out.append(metric(device_label + " temperature", base.window["temp_c"], "C", "lower", "hottest /proc/thermal zone"))
     if isinstance(base.fields.get("back_sync_cyc_avg"), int):
-        out.append(metric("Surface back sync cyc avg", base.fields["back_sync_cyc_avg"], "cycles", "lower", "present flush"))
+        out.append(metric(device_label + " back sync cyc avg", base.fields["back_sync_cyc_avg"], "cycles", "lower", "present flush"))
     return out
 
 
-def collect(results):
-    return stage_metrics(results) + compose_metrics(results) + base_metrics(results)
+def collect(results, device_label):
+    return stage_metrics(results, device_label) + compose_metrics(results, device_label) + base_metrics(results, device_label)
 
 
 def write(out_dir, metrics):

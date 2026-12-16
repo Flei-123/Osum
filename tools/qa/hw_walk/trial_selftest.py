@@ -7,8 +7,8 @@ import os
 import tempfile
 
 import fake_surface
-import gpu_stages
 import trial_device
+import trial_devices
 import trial_esp
 import trial_run
 from fake_bridge import ESP, FakeBridge
@@ -32,13 +32,13 @@ def check_esp_flow(cfg):
     """Run the ESP edit against the in-memory device: add, clean, and a failing size check that must still unmount and lock."""
     fake = FakeBridge({ESP + "/osboot.cfg": cfg})
     with contextlib.redirect_stdout(io.StringIO()):
-        trial_esp.change_words(fake, ("intelgpublit",), ())
+        trial_esp.change_words(fake, trial_devices.SURFACE, ("intelgpublit",), ())
     path = ESP + "/osboot.cfg"
     assert fake.files[path] == trial_esp.edit_cmdline(cfg, ("intelgpublit",), ()), fake.files[path]
     assert fake.files[ESP + "/osboot.bak"] == cfg and fake.files[ESP + "/osboot.try"] == "0\n"
     assert "/tmp/osboot.new" not in fake.files and not fake.mounted and not fake.unlocked
     with contextlib.redirect_stdout(io.StringIO()):
-        trial_esp.change_words(fake, (), TRIAL_WORDS)
+        trial_esp.change_words(fake, trial_devices.SURFACE, (), TRIAL_WORDS)
     assert fake.files[path] == cfg.replace("safeauto intelgpuddb", "safeauto"), fake.files[path]
 
     class ShortWrite(FakeBridge):
@@ -49,7 +49,7 @@ def check_esp_flow(cfg):
 
     broken = ShortWrite({path: cfg})
     try:
-        trial_esp.change_words(broken, ("intelgpublit",), ())
+        trial_esp.change_words(broken, trial_devices.SURFACE, ("intelgpublit",), ())
     except RuntimeError:
         pass
     else:
@@ -60,7 +60,7 @@ def check_esp_flow(cfg):
 class Run:
     """One trial run against a FakeSurface with a virtual clock; `lines` collects what the trial printed."""
 
-    def __init__(self, fake, stages=gpu_stages.DEFAULT_ORDER, lock_taken=False, **options):
+    def __init__(self, fake, stages=(), lock_taken=False, device=trial_devices.SURFACE, **options):
         self.fake, self.lines, self.now = fake, [], [0]
         self.dir = tempfile.mkdtemp(prefix="gpu-trial-selftest-")
         self.lock = os.path.join(self.dir, "owner")
@@ -68,7 +68,7 @@ class Run:
             with open(self.lock, "w") as handle:
                 handle.write("another-worker\n")
         self.ctx = trial_run.TrialContext(
-            bridge=fake, stages=stages, out_dir=self.dir, lock_path=self.lock, owner="selftest", sleep=self.sleep, clock=lambda: self.now[0],
+            bridge=fake, device=device, stages=stages, out_dir=self.dir, lock_path=self.lock, owner="selftest", sleep=self.sleep, clock=lambda: self.now[0],
             say=self.lines.append, **options)
 
     def sleep(self, seconds):
@@ -113,6 +113,23 @@ def check_green_run():
     assert run.fake.max_reply < 2048
 
 
+def check_hp_run():
+    """The HP profile: its own ESP disk, the Gen9 stage list (no deliberate hang), HP metric names."""
+    fake = FakeSurface(build=8759, gen9=True)
+    run = Run(fake, device=trial_devices.HP).go()
+    assert run.code == 0, run.lines
+    run.clean_exit()
+    assert "/bin/mount /dev/sda1 /sysesp vfat" in fake.log and '/bin/sh -c "echo unlock sda > /dev/wlock"' in fake.log, fake.log
+    assert not any("nvme0" in command for command in fake.log), "the HP must never touch the Surface disk"
+    assert not any("stage hang" in line for line in run.lines), run.lines
+    metrics = run.metrics()
+    assert metrics["HP compose us avg base"]["value"] == 1500.0 and metrics["HP compose us avg uc"]["value"] == 900.0, metrics
+    assert not [key for key in metrics if key.startswith("Surface")], metrics
+    assert not any("BCS blit hang recovery" in key for key in metrics), "no hang test on Gen9"
+    assert os.path.basename(run.ctx.lock_path) == "owner", "the selftest lock override must win over the device lock"
+    assert trial_devices.HP.lock_file != trial_devices.SURFACE.lock_file
+
+
 def check_hang_rolls_back():
     fake = FakeSurface(build=8803)
     fake.override = ("intelgpublit", {"hang_test": 3})
@@ -153,6 +170,7 @@ def selftest():
     check_esp_flow(cfg)
     check_staged_detection()
     check_green_run()
+    check_hp_run()
     check_hang_rolls_back()
     check_device_never_returns()
     check_lock_busy()
