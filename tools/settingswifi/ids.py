@@ -66,8 +66,8 @@ def main():
         index = names.index(label) + SHIFT
         if bufs.get(index) != expected:
             failures.append("per_buf[%s=%d] is %s, expected %s" % (label, index, bufs.get(index), expected))
-    if not re.search(r"if id == (?:setbase|setids)\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(system, "man_field")):
-        failures.append("man_field does not build the Wi-Fi list through setwifilist.build")
+    if not re.search(r"if id == (?:setbase|setids)\.K_WNETS \{\s*setwifilist\.build\(parent\)", function_body(system, "man_build")):
+        failures.append("man_build does not build the Wi-Fi list through setwifilist.build")
     for label, expected in EXPECTED_COND.items():
         index = names.index(label) + SHIFT
         pattern = r"w == 3 && ix == %d \{\s*return %s" % (index, re.escape(expected))
