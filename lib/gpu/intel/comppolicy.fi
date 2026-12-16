@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Which rectangles of the compositor go to the copy engine (docs/INTEL-GPU.md sections 19.5 and 19.6). Pure decisions,
+// shared by the kernel hook (kernel/drv/gpu/intel/igcomp.fi) and the host gate (tools/intelgpu/comppolicy.fi). Every
+// "no" means "the CPU loop draws it", which is the code the hook sits in front of.
+import gpu.intel.blt
+
+export {
+    eligible_fill, eligible_copy, variant_for, flush_bytes_per_row, inside,
+    MIN_PIXELS, V_NONE, V_UC, V_WB, PIXEL_BYTES
+}
+
+// 256 x 256: below this the ring write, the execlist kick and the fence poll cost more than the CPU loop would
+// (starting value, to be replaced by the break-even the coherence probe prints as coh_be_uc / coh_be_wb).
+const MIN_PIXELS: u64 = 65536
+const PIXEL_BYTES: u64 = 4
+
+// Which view of the back buffer the engine draws through.
+const V_NONE: u64 = 0
+const V_UC: u64 = 1
+const V_WB: u64 = 2
+
+fn inside(screen_w: u64, screen_h: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    if w == 0 || h == 0 || x >= screen_w || y >= screen_h {
+        return false
+    }
+    return w <= screen_w - x && h <= screen_h - y
+}
+
+// The band is a partial-draw window of the fb driver: rows above `band_lo` must stay untouched, which only the CPU
+// loop knows how to do, so any open band keeps the CPU path.
+fn eligible_fill(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    if band_lo != 0 || !inside(screen_w, screen_h, x, y, w, h) {
+        return false
+    }
+    return w * h >= min_px
+}
+
+// The engine refuses overlapping rectangles in one surface; the CPU loop's row order decides what a scroll looks like.
+fn eligible_copy(min_px: u64, band_lo: u64, screen_w: u64, screen_h: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> bool {
+    if !eligible_fill(min_px, band_lo, screen_w, screen_h, dx, dy, w, h) || !inside(screen_w, screen_h, sx, sy, w, h) {
+        return false
+    }
+    return blt.rects_disjoint(dx, dy, dx + w, dy + h, sx, sy, sx + w, sy + h)
+}
+
+// The write-back view is only allowed after the coherence probe proved both directions; otherwise the uncached view
+// with flushes is used.
+fn variant_for(wants_wb: bool, probe_coherent: bool) -> u64 {
+    if wants_wb && probe_coherent {
+        return V_WB
+    }
+    return V_UC
+}
+
+fn flush_bytes_per_row(w: u64) -> u64 {
+    return w * PIXEL_BYTES
+}

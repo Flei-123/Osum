@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Compositor on the copy engine (docs/INTEL-GPU.md sections 19.5 and 19.6). The fb driver offers every fill and copy of
+// a large rectangle to this hook before it draws; the answer is 1 (the engine drew it) or 0 (the CPU loop draws it,
+// which is the unchanged code the hook sits in front of).
+//   word intelgpucomp:   the engine reaches the back buffer through the uncached view, so the CPU lines of the
+//                        rectangle are written back and dropped before and after every operation.
+//   word intelgpucompwb: a second, write-back view of the back buffer, no flushes; only when the coherence probe
+//                        (igcoh) proved both directions, otherwise this falls back to the uncached variant.
+import serial
+import sched.time
+import lib.kstate
+import lib.kstate.kssec
+import gfx.fb
+import gpu.intel.blit
+import gpu.intel.comppolicy
+import gpu.intel.engine
+import gpu.intel.steps
+import drv.gpu.intel.probe
+import drv.gpu.intel.igblit
+import drv.gpu.intel.igcoh
+import drv.gpu.intel.igcrumb
+import drv.gpu.intel.igflip
+import drv.gpu.intel.igflush
+import drv.gpu.intel.igppgtt
+
+export {
+    stage, active, variant, status, wb_refused, ops, fills, copies, fallbacks, declined, pixels, micros,
+    fill_hook, copy_hook, S_OFF, S_NO_ENGINE, S_NO_BACK, S_MAP, S_OK
+}
+
+const S_OFF: u64 = 0
+const S_NO_ENGINE: u64 = 1
+const S_NO_BACK: u64 = 2
+const S_MAP: u64 = 3
+const S_OK: u64 = 7
+const MICROS_PER_MS: u64 = 1000
+
+static mut g_status: u64 = 0
+static mut g_variant: u64 = 0
+static mut g_wb_refused: u64 = 0
+static mut g_wb_va: u64 = 0
+static mut g_pitch: u64 = 0
+static mut g_bytes: u64 = 0
+static mut g_fills: u64 = 0
+static mut g_copies: u64 = 0
+static mut g_fallbacks: u64 = 0
+static mut g_declined: u64 = 0
+static mut g_pixels: u64 = 0
+static mut g_cycles: u64 = 0
+
+static mut s_say: [u8; 17] = "intelgpucomp: ok\0"
+static mut s_fail: [u8; 22] = "intelgpucomp: failed \0"
+static mut s_variant: [u8; 10] = " variant=\0"
+
+fn status() -> u64 {
+    return g_status
+}
+
+fn active() -> bool {
+    return g_status == S_OK
+}
+
+fn variant() -> u64 {
+    return g_variant
+}
+
+fn wb_refused() -> u64 {
+    return g_wb_refused
+}
+
+fn ops() -> u64 {
+    return g_fills + g_copies
+}
+
+fn fills() -> u64 {
+    return g_fills
+}
+
+fn copies() -> u64 {
+    return g_copies
+}
+
+fn fallbacks() -> u64 {
+    return g_fallbacks
+}
+
+fn declined() -> u64 {
+    return g_declined
+}
+
+fn pixels() -> u64 {
+    return g_pixels
+}
+
+fn micros(ks: u64) -> u64 {
+    let khz: u64 = kstate.get(ks, kssec.TIME_KHZ)
+    if khz == 0 {
+        return 0
+    }
+    return g_cycles * MICROS_PER_MS / khz
+}
+
+fn back_view() -> blit.Surface {
+    if g_variant == comppolicy.V_WB {
+        return blit.surface_new(g_wb_va, g_pitch, g_bytes)
+    }
+    return blit.surface_new(igflip.back_ggtt_offset(), g_pitch, g_bytes)
+}
+
+// Uncached view: the engine reads and writes behind the CPU caches, so the CPU's lines of the rows are written back
+// (dirty ones must not land on top of the engine's pixels later) and dropped (no stale line may survive).
+fn settle_rows(x: u64, y: u64, w: u64, h: u64) {
+    if g_variant != comppolicy.V_UC {
+        return
+    }
+    var row: u64 = 0
+    while row < h {
+        igflush.settle(igflip.back_addr() + (y + row) * g_pitch + x * comppolicy.PIXEL_BYTES, comppolicy.flush_bytes_per_row(w), true)
+        row = row + 1
+    }
+}
+
+fn usable(state: u64) -> bool {
+    return active() && igflip.draw_is_back() && fb.draw_base(state) == igflip.back_addr()
+}
+
+fn finish(r: u64, began: u64, w: u64, h: u64) -> u64 {
+    g_cycles = g_cycles + time.since(began)
+    if r != engine.S_OK {
+        g_fallbacks = g_fallbacks + 1
+        return 0
+    }
+    g_pixels = g_pixels + w * h
+    return 1
+}
+
+fn fill_hook(state: u64, x: u64, y: u64, w: u64, h: u64, color: u64) -> u64 {
+    if !usable(state) || !comppolicy.eligible_fill(comppolicy.MIN_PIXELS, fb.band_lo(state), fb.width(state), fb.height(state), x, y, w, h) {
+        g_declined = g_declined + 1
+        return 0
+    }
+    let began: u64 = time.tsc()
+    settle_rows(x, y, w, h)
+    let r: u64 = igblit.fill_surface(back_view(), x, y, x + w, y + h, color)
+    if r == engine.S_OK {
+        settle_rows(x, y, w, h)
+        g_fills = g_fills + 1
+    }
+    return finish(r, began, w, h)
+}
+
+fn copy_hook(state: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> u64 {
+    if !usable(state) || !comppolicy.eligible_copy(comppolicy.MIN_PIXELS, fb.band_lo(state), fb.width(state), fb.height(state), sx, sy, dx, dy, w, h) {
+        g_declined = g_declined + 1
+        return 0
+    }
+    let began: u64 = time.tsc()
+    settle_rows(sx, sy, w, h)
+    settle_rows(dx, dy, w, h)
+    let r: u64 = igblit.copy_surfaces(back_view(), back_view(), dx, dy, sx, sy, w, h)
+    if r == engine.S_OK {
+        settle_rows(dx, dy, w, h)
+        g_copies = g_copies + 1
+    }
+    return finish(r, began, w, h)
+}
+
+fn fail(code: u64) {
+    g_status = code
+    serial.puts((&s_fail[0]) as u64)
+    serial.dec(code)
+    serial.nl()
+}
+
+// Second view of the back buffer pages with the write-back PTE the probe picked.
+fn map_wb_view() -> bool {
+    g_wb_va = igppgtt.next_view_va(g_bytes)
+    if g_wb_va == 0 {
+        return false
+    }
+    if !igppgtt.map_region(g_wb_va, igflip.back_phys(), igflip.pages(), igcoh.wb_cache()) {
+        return false
+    }
+    igppgtt.sync_pool()
+    return true
+}
+
+fn choose_variant(ks: u64) -> bool {
+    let wants_wb: bool = probe.comp_wb_wanted(ks)
+    g_variant = comppolicy.variant_for(wants_wb, igcoh.coherent())
+    if wants_wb && g_variant != comppolicy.V_WB {
+        g_wb_refused = 1
+    }
+    if g_variant == comppolicy.V_WB && !map_wb_view() {
+        return false
+    }
+    return true
+}
+
+fn stage(ks: u64) {
+    if !probe.comp_wanted(ks) || probe.result() != probe.R_OK {
+        return
+    }
+    if !igblit.ready() {
+        fail(S_NO_ENGINE)
+        return
+    }
+    if !igflip.ready() || !igflip.draw_is_back() {
+        fail(S_NO_BACK)
+        return
+    }
+    igcrumb.step(ks, steps.S_COMP)
+    g_pitch = fb.pitch(ks)
+    g_bytes = g_pitch * fb.height(ks)
+    if !choose_variant(ks) {
+        fail(S_MAP)
+        return
+    }
+    g_status = S_OK
+    fb.accel_attach(fill_hook as u64, copy_hook as u64)
+    serial.puts((&s_say[0]) as u64)
+    serial.puts((&s_variant[0]) as u64)
+    serial.dec(g_variant)
+    serial.nl()
+}

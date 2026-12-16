@@ -18,7 +18,6 @@ import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
 import drv.gpu.intel.igblit
 import drv.gpu.intel.igcrumb
-import drv.gpu.intel.igflip
 import drv.gpu.intel.igflush
 import drv.gpu.intel.igppgtt
 
@@ -27,9 +26,6 @@ export { stage, result, pat, engine_code, ran, coherent, wb_cache }
 const PAGE: u64 = 0x1000
 const PIXEL_BYTES: u64 = 4
 const PITCH_BYTES: u64 = 4096
-const TWO_MIB: u64 = 0x200000
-// 600 pages need two page tables from a 2 MiB aligned base; one 4 MiB slot per view keeps the two views apart.
-const VIEW_SLOT: u64 = 0x400000
 // GEN12_PAT_INDEX(i) = 0x4800 + 4 i (Linux intel_gt_regs.h); read only, the driver never programs the table.
 const PAT_BASE: u64 = 0x4800
 const PAT_STEP: u64 = 4
@@ -150,10 +146,6 @@ fn read_pat() {
     }
 }
 
-fn align_up(v: u64, align: u64) -> u64 {
-    return (v + align - 1) & (~(align - 1))
-}
-
 // Both views of one scratch region, placed behind the back buffer's addresses.
 fn map_views(ks: u64) -> bool {
     let pages: u64 = cohprobe.SURFACE_ROWS
@@ -165,9 +157,9 @@ fn map_views(ks: u64) -> bool {
     g_cpu = mmframe.kva(phys)
     octets.zero(g_cpu, bytes)
     igflush.settle(g_cpu, bytes, true)
-    g_uc_va = align_up(igflip.back_ggtt_offset() + igflip.pages() * PAGE + TWO_MIB, TWO_MIB)
-    g_wb_va = g_uc_va + VIEW_SLOT
-    if g_wb_va + bytes > ppgtt.VA_LIMIT {
+    g_uc_va = igppgtt.next_view_va(bytes)
+    g_wb_va = igppgtt.next_view_va(bytes)
+    if g_uc_va == 0 || g_wb_va == 0 {
         return false
     }
     igppgtt.allow_region(phys, pages)

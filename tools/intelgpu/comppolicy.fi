@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Host gate for the compositor-on-copy-engine policy (docs/INTEL-GPU.md 19.5/19.6, lib/gpu/intel/comppolicy.fi): which
+// rectangles go to the engine and which stay with the CPU loop, and when the write-back view may be used.
+import std.io
+import gpu.intel.comppolicy
+
+const W: u64 = 1920
+const H: u64 = 1080
+const MIN: u64 = 65536
+
+fn chk(name: str, cond: bool) {
+    if cond {
+        io.print("OK   ")
+    } else {
+        io.print("FAIL ")
+    }
+    io.print_line(name)
+}
+
+fn check_fill() {
+    chk("fill: 256 x 256 reaches the threshold", comppolicy.eligible_fill(MIN, 0, W, H, 10, 10, 256, 256))
+    chk("fill: one pixel row less stays on the CPU", !comppolicy.eligible_fill(MIN, 0, W, H, 10, 10, 256, 255))
+    chk("fill: a thin wide strip below the threshold stays on the CPU", !comppolicy.eligible_fill(MIN, 0, W, H, 0, 0, 1920, 20))
+    chk("fill: the whole screen is eligible", comppolicy.eligible_fill(MIN, 0, W, H, 0, 0, W, H))
+    chk("fill: flush against the right and bottom edge is inside", comppolicy.eligible_fill(MIN, 0, W, H, W - 300, H - 300, 300, 300))
+    chk("fill: one column past the right edge is refused", !comppolicy.eligible_fill(MIN, 0, W, H, W - 299, H - 300, 300, 300))
+    chk("fill: one row past the bottom edge is refused", !comppolicy.eligible_fill(MIN, 0, W, H, W - 300, H - 299, 300, 300))
+    chk("fill: origin outside the screen is refused", !comppolicy.eligible_fill(MIN, 0, W, H, W, 0, 300, 300) && !comppolicy.eligible_fill(MIN, 0, W, H, 0, H, 300, 300))
+    chk("fill: empty rectangles are refused", !comppolicy.eligible_fill(0, 0, W, H, 5, 5, 0, 100) && !comppolicy.eligible_fill(0, 0, W, H, 5, 5, 100, 0))
+    chk("fill: huge sizes cannot wrap the bounds check", !comppolicy.eligible_fill(MIN, 0, W, H, 8, 8, 0xffffffffffffffff, 300))
+    chk("fill: an open band keeps the CPU path", !comppolicy.eligible_fill(MIN, 1, W, H, 10, 10, 400, 400))
+    chk("fill: a threshold of zero accepts any non-empty rectangle (test hook)", comppolicy.eligible_fill(0, 0, W, H, 3, 3, 1, 1))
+}
+
+fn check_copy() {
+    chk("copy: disjoint rectangles above the threshold", comppolicy.eligible_copy(MIN, 0, W, H, 0, 0, 400, 0, 300, 300))
+    chk("copy: overlapping rectangles stay on the CPU (scroll)", !comppolicy.eligible_copy(MIN, 0, W, H, 0, 100, 0, 0, 300, 300))
+    chk("copy: touching rectangles are disjoint", comppolicy.eligible_copy(MIN, 0, W, H, 0, 0, 300, 0, 300, 300))
+    chk("copy: vertical neighbours are disjoint", comppolicy.eligible_copy(MIN, 0, W, H, 0, 0, 0, 300, 300, 300))
+    chk("copy: a source outside the screen is refused", !comppolicy.eligible_copy(MIN, 0, W, H, W - 100, 0, 0, 400, 300, 300))
+    chk("copy: a destination outside the screen is refused", !comppolicy.eligible_copy(MIN, 0, W, H, 0, 0, W - 100, 400, 300, 300))
+    chk("copy: below the threshold stays on the CPU", !comppolicy.eligible_copy(MIN, 0, W, H, 0, 0, 400, 0, 200, 200))
+    chk("copy: an open band keeps the CPU path", !comppolicy.eligible_copy(MIN, 3, W, H, 0, 0, 400, 0, 300, 300))
+}
+
+fn check_variant() {
+    chk("variant: write-back needs the word and the probe verdict", comppolicy.variant_for(true, true) == comppolicy.V_WB)
+    chk("variant: word without a coherent probe falls back to uncached", comppolicy.variant_for(true, false) == comppolicy.V_UC)
+    chk("variant: a coherent probe alone does not switch views", comppolicy.variant_for(false, true) == comppolicy.V_UC)
+    chk("variant: neither", comppolicy.variant_for(false, false) == comppolicy.V_UC)
+    chk("flush range per row is the rectangle width in bytes", comppolicy.flush_bytes_per_row(300) == 1200)
+    chk("default threshold is 256 x 256 pixels", comppolicy.MIN_PIXELS == 65536)
+}
+
+fn main() -> i32 {
+    check_fill()
+    check_copy()
+    check_variant()
+    return 0
+}

@@ -12,7 +12,7 @@ ok()  { pass=$((pass+1)); printf '  OK    %s\n' "$1"; }
 bad() { fail=$((fail+1)); printf '  FAIL  %s\n' "$1"; }
 
 
-for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe; do
+for m in ids regs bits mode timing edid aux snap dump flip ggtt ppat blitprobe dbuf backbuf confirm modeset flushpol flushstat engregs fwake micmd ring lrc elsp ereset engine submit blt blit blitpool ppgtt4 rcsparse vblank idsgen12 dispmap scanout nativepolicy ppgtt flipdone pace modelist outputs rcsbatch rcsrun engclass rcspool hwcursor curddb fallback spin psr cohprobe comppolicy; do
     printf 'import gpu.intel.%s\nfn main() -> i32 {\n    return 0\n}\n' "$m" > "$T/k_$m.fi"
     "$FIRNC" --profile=kernel -c "$T/k_$m.fi" -o "$T/k_$m.o" 2> "$T/k.err" \
         && ok "gpu.intel.$m compiles with --profile=kernel" \
@@ -111,6 +111,7 @@ run_oracle cursor_fallback tools/intelgpu/cursor_fallback.fi 50
 run_oracle spin tools/intelgpu/spin.fi 7
 run_oracle engidle tools/intelgpu/engidle.fi 15
 run_oracle cohprobe tools/intelgpu/cohprobe.fi 36
+run_oracle comppolicy tools/intelgpu/comppolicy.fi 26
 
 if python3 tools/intelgpu/kernel_order.py > "$T/order.txt" 2>&1; then
     ok "kernel order: GGTT flush, stripe guard, cursor DDB ($(grep -c '^OK' "$T/order.txt") checks incl. counter-proofs)"
@@ -677,6 +678,14 @@ mutate coh_be_inverted   cohprobe 's/if (\*engine)\[i\] < (\*cpu)\[i\] {/if (*en
 mutate coh_stale_skip    cohprobe 's/return (\*ops).flush(0, y1, x2, y2) == 0/return true/'
 mutate coh_one_sample    cohprobe 's/if classify((\*ops).read_px(last, y0)) != first || classify((\*ops).read_px(0, y0 + last)) != first {/if false {/; s/if classify((\*ops).read_px(last, y0 + last)) != first || classify((\*ops).read_px(half, y0 + half)) != first {/if false {/'
 mutate coh_status_ok     cohprobe 's/(\*res).status = ST_ENGINE/(*res).status = ST_OK/'
+ORACLE=tools/intelgpu/comppolicy.fi
+mutate cp_threshold_gt   comppolicy 's/return w \* h >= min_px/return w * h > min_px/'
+mutate cp_inside_x       comppolicy 's/return w <= screen_w - x \&\& h <= screen_h - y/return w <= screen_w \&\& h <= screen_h - y/'
+mutate cp_band           comppolicy 's/if band_lo != 0 || !inside(screen_w, screen_h, x, y, w, h) {/if !inside(screen_w, screen_h, x, y, w, h) {/'
+mutate cp_overlap        comppolicy 's/return blt.rects_disjoint(dx, dy, dx + w, dy + h, sx, sy, sx + w, sy + h)/return true/'
+mutate cp_src_inside     comppolicy 's/ || !inside(screen_w, screen_h, sx, sy, w, h) {/ {/'
+mutate cp_wb_unproven    comppolicy 's/if wants_wb \&\& probe_coherent {/if wants_wb {/'
+mutate cp_empty          comppolicy 's/if w == 0 || h == 0 || x >= screen_w || y >= screen_h {/if x >= screen_w || y >= screen_h {/'
 ORACLE=tools/intelgpu/oracle.fi
 
 GPUEU_BIN=${GPUEU_BIN:-/root/jarvis/data/gpueu/bin}

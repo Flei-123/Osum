@@ -1248,7 +1248,37 @@ fn hline(state: u64, x: u64, y: u64, n: u64, color: u64) {
     dirty_x(state, sp_x0, sp_x1, y, y + 1)
 }
 
+// Rectangle accelerators (the Intel copy engine, kernel/drv/gpu/intel/igcomp.fi). A hook runs before any pixel is
+// touched and returns 1 when it drew the whole rectangle, 0 when the CPU loop must; 0 slots = no accelerator.
+static mut g_fill_accel: u64 = 0
+static mut g_copy_accel: u64 = 0
+
+fn accel_attach(fill_hook: u64, copy_hook: u64) {
+    g_fill_accel = fill_hook
+    g_copy_accel = copy_hook
+}
+
+fn accel_fill(state: u64, x: u64, y: u64, w: u64, h: u64, color: u64) -> bool {
+    if g_fill_accel == 0 {
+        return false
+    }
+    let hook: fn(u64, u64, u64, u64, u64, u64) -> u64 = g_fill_accel as fn(u64, u64, u64, u64, u64, u64) -> u64
+    return hook(state, x, y, w, h, color) != 0
+}
+
+fn accel_copy(state: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> bool {
+    if g_copy_accel == 0 {
+        return false
+    }
+    let hook: fn(u64, u64, u64, u64, u64, u64, u64) -> u64 = g_copy_accel as fn(u64, u64, u64, u64, u64, u64, u64) -> u64
+    return hook(state, sx, sy, dx, dy, w, h) != 0
+}
+
 fn fill(state: u64, x: u64, y: u64, w: u64, h: u64, color: u64) {
+    if accel_fill(state, x, y, w, h, color) {
+        dirty_x(state, x, x + w, y, y + h)
+        return
+    }
     var row: u64 = 0
     while row < h {
         hline(state, x, y + row, w, color)
@@ -1311,6 +1341,9 @@ fn line(state: u64, x0: u64, y0: u64, x1: u64, y1: u64, color: u64) {
 }
 
 fn blit(state: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) {
+    if accel_copy(state, sx, sy, dx, dy, w, h) {
+        return
+    }
     let base: u64 = kstate.get(state, fbbase.FB_OFF + fbbase.S_DRAW)
     let n: u64 = w *% 4
     let worte: u64 = n / 8

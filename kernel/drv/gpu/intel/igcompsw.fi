@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: GPL-2.0-only
+profile kernel
+
+// Test only (word intelgpucompsw): proves the fb accelerator hook without an Intel GPU. A software accelerator stands in
+// for the copy engine; it takes every eligible rectangle itself and declines every third one, so both outcomes of the
+// hook run. The same scripted drawing then goes through the fb draw functions twice, once without and once with the hook
+// attached, into two scratch buffers; the buffers must be identical (docs/INTEL-GPU.md section 19.7, gate intelgpucomp).
+import serial
+import libc.octets
+import gfx.fb
+import lib.kstate
+import lib.modes.words_intelgpu
+import mm.mmframe
+import gpu.intel.comppolicy
+
+export { stage, ops, declined, equal }
+
+const PAGE: u64 = 0x1000
+const WORD: u64 = 8
+const DECLINE_EVERY: u64 = 3
+// Any non-empty rectangle is eligible here: the test is about the plumbing, not the threshold.
+const TEST_MIN_PIXELS: u64 = 1
+const COLOR_A: u64 = 0x00c03020
+const COLOR_B: u64 = 0x0020a050
+const COLOR_C: u64 = 0x003050e0
+const COLOR_D: u64 = 0x00e0d010
+const COLOR_EDGE: u64 = 0x00ff00ff
+
+static mut g_calls: u64 = 0
+static mut g_ops: u64 = 0
+static mut g_declined: u64 = 0
+static mut g_equal: u64 = 0
+
+static mut s_line: [u8; 22] = "igcomp: selftest ops=\0"
+static mut s_declined: [u8; 11] = " declined=\0"
+static mut s_equal: [u8; 8] = " equal=\0"
+static mut s_skip: [u8; 25] = "igcomp: selftest skipped\0"
+
+fn ops() -> u64 {
+    return g_ops
+}
+
+fn declined() -> u64 {
+    return g_declined
+}
+
+fn equal() -> u64 {
+    return g_equal
+}
+
+// Every third call is refused so the CPU loop and the hook both draw in the same script.
+fn takes(state: u64, eligible: bool) -> bool {
+    g_calls = g_calls + 1
+    if !eligible || (g_calls % DECLINE_EVERY) == 0 {
+        g_declined = g_declined + 1
+        return false
+    }
+    g_ops = g_ops + 1
+    return true
+}
+
+fn pixel_addr(state: u64, x: u64, y: u64) -> u64 {
+    return fb.draw_at(state) + y * fb.pitch(state) + x * comppolicy.PIXEL_BYTES
+}
+
+fn sw_fill(state: u64, x: u64, y: u64, w: u64, h: u64, color: u64) -> u64 {
+    let ok: bool = comppolicy.eligible_fill(TEST_MIN_PIXELS, fb.band_lo(state), fb.width(state), fb.height(state), x, y, w, h)
+    if !takes(state, ok) {
+        return 0
+    }
+    var row: u64 = 0
+    while row < h {
+        var col: u64 = 0
+        while col < w {
+            octets.st32(pixel_addr(state, x + col, y + row), 0, color)
+            col = col + 1
+        }
+        row = row + 1
+    }
+    return 1
+}
+
+fn sw_copy(state: u64, sx: u64, sy: u64, dx: u64, dy: u64, w: u64, h: u64) -> u64 {
+    let ok: bool = comppolicy.eligible_copy(TEST_MIN_PIXELS, fb.band_lo(state), fb.width(state), fb.height(state), sx, sy, dx, dy, w, h)
+    if !takes(state, ok) {
+        return 0
+    }
+    var row: u64 = 0
+    while row < h {
+        var col: u64 = 0
+        while col < w {
+            octets.st32(pixel_addr(state, dx + col, dy + row), 0, octets.ld32(pixel_addr(state, sx + col, sy + row), 0))
+            col = col + 1
+        }
+        row = row + 1
+    }
+    return 1
+}
+
+// Fills, disjoint copies, an overlapping copy (the policy refuses it) and one rectangle across the screen edge.
+fn script(state: u64) {
+    let w: u64 = fb.width(state)
+    let h: u64 = fb.height(state)
+    fb.fill(state, 10, 10, 100, 50, COLOR_A)
+    fb.fill(state, 0, 0, 320, 20, COLOR_B)
+    fb.fill(state, 200, 100, 150, 60, COLOR_C)
+    fb.blit(state, 10, 10, 120, 70, 100, 50)
+    fb.blit(state, 10, 10, 60, 30, 100, 50)
+    fb.fill(state, 5, 150, 40, 10, COLOR_D)
+    fb.blit(state, 0, 0, 160, 80, 160, 60)
+    fb.fill(state, w - 20, h - 10, 60, 30, COLOR_EDGE)
+    fb.fill(state, 0, h - 40, w, 40, COLOR_A)
+    fb.blit(state, 0, 0, 0, h / 2, 200, 100)
+}
+
+fn same_bytes(a: u64, b: u64, bytes: u64) -> bool {
+    var off: u64 = 0
+    while off < bytes {
+        if octets.ld64(a, off) != octets.ld64(b, off) {
+            return false
+        }
+        off = off + WORD
+    }
+    return true
+}
+
+fn report() {
+    serial.puts((&s_line[0]) as u64)
+    serial.dec(g_ops)
+    serial.puts((&s_declined[0]) as u64)
+    serial.dec(g_declined)
+    serial.puts((&s_equal[0]) as u64)
+    serial.dec(g_equal)
+    serial.nl()
+}
+
+fn stage(ks: u64) {
+    if !kstate.mode_on(ks, words_intelgpu.M_INTELGPUCOMPSW) {
+        return
+    }
+    let bytes: u64 = fb.pitch(ks) * fb.height(ks)
+    let pages: u64 = (bytes + PAGE - 1) / PAGE
+    let a: u64 = mmframe.frame_run(ks, pages)
+    let b: u64 = mmframe.frame_run(ks, pages)
+    if !fb.ready(ks) || a == 0 || b == 0 || (bytes & (WORD - 1)) != 0 {
+        serial.puts((&s_skip[0]) as u64)
+        serial.nl()
+        return
+    }
+    let saved: u64 = fb.draw_at(ks)
+    fb.draw_set(ks, mmframe.kva(a))
+    script(ks)
+    fb.draw_set(ks, mmframe.kva(b))
+    fb.accel_attach(sw_fill as u64, sw_copy as u64)
+    script(ks)
+    fb.accel_attach(0, 0)
+    fb.draw_set(ks, saved)
+    g_equal = 0
+    if same_bytes(mmframe.kva(a), mmframe.kva(b), bytes) {
+        g_equal = 1
+    }
+    report()
+}

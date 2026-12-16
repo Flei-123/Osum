@@ -8,7 +8,7 @@ import gpu.intel.ppgtt4
 import drv.gpu.intel.igflush
 
 export {
-    build, attach_context, status, pool_pages, mapped, audit_bad, pdp0, map_region, allow_region, sync_pool,
+    build, attach_context, status, pool_pages, mapped, audit_bad, pdp0, map_region, allow_region, sync_pool, next_view_va,
     S_OFF, S_NO_MEM, S_CREATE, S_MAP, S_OK
 }
 
@@ -23,12 +23,14 @@ const PAGE: u64 = 0x1000
 // the coherence probe's two aliases.
 const POOL_PAGES: u64 = 36
 const IDENTITY_LIMIT: u64 = 0x40000000
+const TWO_MIB: u64 = 0x200000
 
 static mut g_state: [u64; 12] = [0 as u64; 12]
 static mut g_status: u64 = 0
 static mut g_pool_phys: u64 = 0
 static mut g_back_phys: u64 = 0
 static mut g_back_pages: u64 = 0
+static mut g_next_va: u64 = 0
 static mut g_extra_phys: u64 = 0
 static mut g_extra_pages: u64 = 0
 static mut g_four_level: bool = false
@@ -103,6 +105,22 @@ fn map_region(va: u64, phys: u64, pages: u64, cache: u64) -> bool {
     return true
 }
 
+fn align_up(v: u64, align: u64) -> u64 {
+    return (v + align - 1) & (~(align - 1))
+}
+
+// Next free 2 MiB aligned address space behind the back buffer for a second view of `bytes` bytes (0 = no room).
+// The slot is rounded up to whole page tables, so two views never share one.
+fn next_view_va(bytes: u64) -> u64 {
+    let va: u64 = g_next_va
+    let end: u64 = align_up(va + bytes, TWO_MIB)
+    if g_status != S_OK || va == 0 || end > ppgtt.VA_LIMIT {
+        return 0
+    }
+    g_next_va = end
+    return va
+}
+
 fn allow_region(phys: u64, pages: u64) {
     g_extra_phys = phys
     g_extra_pages = pages
@@ -125,6 +143,7 @@ fn build(ks: u64, va: u64, phys: u64, pages: u64, four_level: bool) -> bool {
     g_pool_phys = pool
     g_back_phys = phys
     g_back_pages = pages
+    g_next_va = align_up(va + pages * PAGE, TWO_MIB) + TWO_MIB
     if ppgtt.create(state(), mmframe.kva(pool), POOL_PAGES) != ppgtt.P_OK {
         return fail(S_CREATE)
     }
