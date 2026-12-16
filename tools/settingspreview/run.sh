@@ -3,7 +3,7 @@
 # tools/settingspreview/run.sh -- pictures of the REAL Settings app (kernel/user/settings.fi) without booting QEMU.
 #
 #   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.5|2]
-#                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [out=<dir>] [settle=<ms>]
+#                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [scheme=<name>] [out=<dir>] [settle=<ms>]
 #
 # Page numbers: kernel/user/settings.d/settings.pagemap. One PNG per page: <out>/page-<N>.png (+ page-<N>.log).
 # The program is the same settings.elf the image ships; osumrun (src/) runs it on the Linux host and answers its
@@ -13,10 +13,10 @@ cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 HERE=tools/settingspreview
 
-pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" out="" settle=400
+pages=() mode=light res=1280x800 scale=1 lang=en text=grey fake="" scheme="" out="" settle=400
 for a in "$@"; do
     case "$a" in
-        mode=*|res=*|scale=*|lang=*|text=*|fake=*|out=*|settle=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
+        mode=*|res=*|scale=*|lang=*|text=*|fake=*|scheme=*|out=*|settle=*) printf -v "${a%%=*}" '%s' "${a#*=}" ;;
         all) pages=($(awk '/^page /{print $2}' kernel/user/settings.d/settings.pagemap | sort -n | uniq)) ;;
         ''|*[!0-9]*) echo "settingspreview: unknown argument '$a'" >&2; exit 2 ;;
         *) pages+=("$a") ;;
@@ -47,7 +47,7 @@ trap 'rm -rf "$W"' EXIT
 ) 9> "$CACHE/lock" || exit 1
 
 # 2. the file tree the app sees; every page gets its own copy (the app writes state files)
-bash "$HERE/fixture.sh" "$W/base" mode="$mode" lang="$lang" text="$text" fake="$fake" || exit 1
+bash "$HERE/fixture.sh" "$W/base" mode="$mode" lang="$lang" text="$text" fake="$fake" ${scheme:+scheme="$scheme"} || exit 1
 mkdir -p "$W/out"
 
 # Screen size the guest reports; the window is the app's own 1000x700 unless the screen is smaller.
