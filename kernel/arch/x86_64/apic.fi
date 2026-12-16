@@ -3,6 +3,7 @@ import lib.tscdelta
 import serial
 import lib.kstate
 import lib.kstate.ksmem
+import lib.kstate.ksgfx
 import lib.modes.words_boot
 import bus.pci
 import libc.regio
@@ -90,12 +91,14 @@ fn rdmsr(index: u64) -> u64 {
     return (hi << 32) | (lo & 0xFFFFFFFF)
 }
 
-const WIN_SLOTS: u64 = 16
-const WIN_FIRST: u64 = 496
-const WIN_VIRT: u64 = 496 * 0x200000
+// 18 tiles: a 4k panel needs 8 front + 8 back tiles for the write-combining back buffer and 2 stay free for devices.
+const WIN_SLOTS: u64 = 18
+const WIN_FIRST: u64 = 494
+const WIN_VIRT: u64 = 494 * 0x200000
 const HUGE_SIZE: u64 = 0x200000
 const WIN_CLAIMED: u64 = 0xFFFFFFFFFFFFFFFF
-const S_WIN: u64 = 0x080
+// The tile list has its own region: K2_SCALARS+0x80.. is bounded by the NVMe scalars at +0x100, so 18 entries do not fit there.
+const WIN_LIST: u64 = ksgfx.WINLIST_OFF
 
 fn kernel_pd(state: u64) -> u64 {
     var pml4: u64 = kstate.get(state, ksmem.KPML4)
@@ -124,7 +127,7 @@ fn window_install_bits(state: u64, pd: u64, i: u64, block: u64, cache_bits: u64)
 fn held_slot(state: u64, block: u64) -> u64 {
     var i: u64 = 0
     while i < WIN_SLOTS {
-        if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) == block + 1 {
+        if kstate.get(state, WIN_LIST + i * 8) == block + 1 {
             return i
         }
         i = i + 1
@@ -149,9 +152,9 @@ fn map_device(state: u64, phys: u64) -> u64 {
     }
     var i: u64 = 0
     while i < WIN_SLOTS {
-        if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) == 0 {
+        if kstate.get(state, WIN_LIST + i * 8) == 0 {
             window_install(state, pd, i, block)
-            kstate.set(state, pci.K2_SCALARS + S_WIN + i * 8, block + 1)
+            kstate.set(state, WIN_LIST + i * 8, block + 1)
             return WIN_VIRT + i * HUGE_SIZE + inner
         }
         i = i + 1
@@ -194,7 +197,7 @@ fn map_range_attr(state: u64, phys: u64, size: u64, attr: u64) -> u64 {
         var fits: bool = true
         var k: u64 = 0
         while k < count {
-            let mark: u64 = kstate.get(state, pci.K2_SCALARS + S_WIN + (start + k) * 8)
+            let mark: u64 = kstate.get(state, WIN_LIST + (start + k) * 8)
             if mark != 0 && mark != first + k * HUGE_SIZE + 1 + tag {
                 fits = false
                 k = count
@@ -205,7 +208,7 @@ fn map_range_attr(state: u64, phys: u64, size: u64, attr: u64) -> u64 {
         if fits {
             var j: u64 = 0
             while j < count {
-                let at: u64 = pci.K2_SCALARS + S_WIN + (start + j) * 8
+                let at: u64 = WIN_LIST + (start + j) * 8
                 if kstate.get(state, at) == 0 {
                     window_install_bits(state, pd, start + j, first + j * HUGE_SIZE, cache_bits)
                     kstate.set(state, at, first + j * HUGE_SIZE + 1 + tag)
@@ -227,9 +230,9 @@ fn window_claim(state: u64, phys: u64) -> u64 {
     }
     var i: u64 = 0
     while i < WIN_SLOTS {
-        if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) == 0 {
+        if kstate.get(state, WIN_LIST + i * 8) == 0 {
             window_install(state, pd, i, block)
-            kstate.set(state, pci.K2_SCALARS + S_WIN + i * 8, WIN_CLAIMED)
+            kstate.set(state, WIN_LIST + i * 8, WIN_CLAIMED)
             return WIN_VIRT + i * HUGE_SIZE
         }
         i = i + 1
@@ -242,7 +245,7 @@ fn window_point(state: u64, virt: u64, phys: u64) -> u64 {
         return 0
     }
     let i: u64 = (virt - WIN_VIRT) / HUGE_SIZE
-    if i >= WIN_SLOTS || kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) != WIN_CLAIMED {
+    if i >= WIN_SLOTS || kstate.get(state, WIN_LIST + i * 8) != WIN_CLAIMED {
         return 0
     }
     let pd: u64 = kernel_pd(state)
@@ -257,7 +260,7 @@ fn win_pde(state: u64, i: u64) -> u64 {
     if i >= WIN_SLOTS {
         return 0
     }
-    if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) == 0 {
+    if kstate.get(state, WIN_LIST + i * 8) == 0 {
         return 0
     }
     let pd: u64 = kernel_pd(state)
@@ -292,7 +295,7 @@ fn window_slots(state: u64) -> u64 {
     var n: u64 = 0
     var i: u64 = 0
     while i < WIN_SLOTS {
-        if kstate.get(state, pci.K2_SCALARS + S_WIN + i * 8) != 0 {
+        if kstate.get(state, WIN_LIST + i * 8) != 0 {
             n = n + 1
         }
         i = i + 1

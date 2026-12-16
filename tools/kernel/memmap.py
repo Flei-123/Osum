@@ -96,6 +96,7 @@ REGIONS = [
     ("WECHSEL",    "kstate.fi", "WECHSEL_OFF",    "WECHSEL_MAX"),
     ("VGPU",       "kstate.fi", "VGPU_OFF",       "VGPU_MAX"),
     ("VMSVGA",     "kstate.fi", "VMSVGA_OFF",     "VMSVGA_MAX"),
+    ("WINLIST",    "kstate.fi", "WINLIST_OFF",    "WINLIST_MAX"),
     ("USOCK",      "unixsock.fi", "USOCK_OFF",   "USOCK_MAX * USOCK_BYTES"),
     ("UNAME",      "unixsock.fi", "UNAME_OFF",   "UNAME_MAX * UNAME_BYTES"),
     ("UCNT",       "mmlock.fi",   "LOCK_BASE",   "0x40"),
