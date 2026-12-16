@@ -30,6 +30,7 @@
  *   badcursor=N at every button press: set_shape(serial + 1000, N) (a wrong serial: must change nothing)
  *   hidecursor  at the key z: wl_pointer.set_cursor(last enter serial, NULL surface) = hide the pointer
  *   forms       call WIG_CURSOR for the forms 0..17 and print `forms: form=N r=R errno=E` (17 must be refused)
+ *   F1 / F2 / F3  image/png probes (tools/wayland/wlpng.h): native set, native get, copy through a Wayland source
  *   noseat      do not bind the seat (counter-proof: such a client gets no input at all)
  */
 #ifndef _GNU_SOURCE
@@ -129,11 +130,18 @@ static uint32_t crc32(const unsigned char *p, size_t n)
     return ~c;
 }
 
+#include "wlpng.h"
+
 /* ------------------------------------------------------------ clipboard */
 static void src_target(void *d, struct wl_data_source *s, const char *m) {}
 static void src_send(void *d, struct wl_data_source *s, const char *mime, int32_t fd)
 {
-    ssize_t w = write(fd, copy_text, strlen(copy_text));
+    ssize_t w;
+    if (!strcmp(mime, PNG_MIME)) {
+        png_write(fd);
+        return;
+    }
+    w = write(fd, copy_text, strlen(copy_text));
     close(fd);
     say("source send mime=%s wrote=%ld", mime, (long)w);
 }
@@ -160,6 +168,17 @@ static void do_set_selection(uint32_t serial)
     wl_data_device_set_selection(ddev, src, serial);
     say("set_selection serial=%u", serial);
     did_set = 1;
+}
+
+static void do_set_png_selection(uint32_t serial)
+{
+    if (!ddm || !ddev)
+        return;
+    src = wl_data_device_manager_create_data_source(ddm);
+    wl_data_source_add_listener(src, &src_l, NULL);
+    wl_data_source_offer(src, PNG_MIME);
+    wl_data_device_set_selection(ddev, src, serial);
+    say("set_selection png serial=%u", serial);
 }
 
 static void off_offer(void *d, struct wl_data_offer *o, const char *mime)
@@ -197,6 +216,10 @@ static void dd_selection(void *d, struct wl_data_device *dev, struct wl_data_off
     say("selection offers=%d", n_offered);
     if (!do_paste)
         return;
+    if (png_offered_in(offered, n_offered)) {
+        png_receive(o);
+        return;
+    }
     for (i = 0; i < n_offered; i++)
         if (!strcmp(offered[i], "text/plain;charset=utf-8"))
             have = 1;
@@ -311,6 +334,12 @@ static void kb_key(void *d, struct wl_keyboard *k, uint32_t s, uint32_t t, uint3
         ptr_two = NULL;
         say("seat2 released");
     }
+    if (st == 1 && key == 59) /* F1: a NATIVE image copy (bus system call) */
+        png_native_set();
+    if (st == 1 && key == 60) /* F2: a NATIVE image paste: what image the system clipboard holds */
+        png_native_get();
+    if (st == 1 && key == 61 && ddm && ddev) /* F3: copy the image through Wayland (a source that offers image/png only) */
+        do_set_png_selection(s);
     if (st == 1 && key == 67) { /* F9: a NATIVE copy: the system clipboard is set by this process through the bus system call */
         const char *txt = "native-says-hi";
         long r = syscall(SYS_OSUM_BUS, 10, 1, txt, (long)strlen(txt), 0, 0);

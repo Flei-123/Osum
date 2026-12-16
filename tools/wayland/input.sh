@@ -18,6 +18,7 @@
 #   5. the pointer: enter / motion / button / frame / leave with window coordinates (24.8), and the position is the one clicked
 #   6. the clipboard: client to client (set_selection, offer, receive through a descriptor), into the OrientOS clipboard and out of
 #      it; the counter-proofs: no set_selection -> selection=none, a wrong serial is refused, a client that dies empties the selection
+#      images too (section 7a): image/png through both bridges, a 300000-octet pattern, its FNV-1a hash compared with the host's
 #   7. the locked screen gives and takes nothing
 #   8. the layout switch (Ctrl+Alt+L): every keyboard gets the keymap of the new layout; the keys of the German layout come out right
 set -uo pipefail
@@ -398,6 +399,34 @@ keys f9
 sb=$(since B ${M[B]})
 has "$sb" "native clip_set r=0" "a native program (B, by the bus call) copied 'native-says-hi'"
 has "$sb" "paste=native-says-hi" "SYSTEM -> WL: B was offered it and pasted it"
+echo "== 7a. images: image/png through the bridge, both ways =="
+PNG_HASH=$(python3 - <<'PY'
+n, h = 300000, 0xcbf29ce484222325
+for i in range(n):
+    h = ((h ^ ((i * 131 + (i >> 8) * 7 + 13) & 255)) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+print('%016x' % h)
+PY
+)
+PNG_ENDS="len=300000 fnv=$PNG_HASH"
+# SYSTEM -> WL: a native program (B, F1) puts an image into the system clipboard; B is offered it and pastes it chunk by chunk
+mark
+keys f1
+sleep 6
+sb=$(since B ${M[B]})
+has "$sb" "png native set $PNG_ENDS" "a native program copied a 300000-octet image/png (segment + bus set)"
+has "$sb" "offer mime=image/png" "SYSTEM -> WL: the clipboard image is offered to the Wayland client as image/png"
+has "$sb" "png paste $PNG_ENDS" "... and receive(image/png) streamed all 300000 octets, the hash is the same"
+# WL -> SYSTEM: A (F3) copies an image through a Wayland source; a native read must see it
+focusclick A 1
+mark
+keys f3
+sleep 5
+has "$(since A ${M[A]})" "set_selection png serial=" "A copies an image through a wl_data_source that offers image/png (F3)"
+has "$(since A ${M[A]})" "source send mime=image/png wrote=300000" "wayd asked the source for the image and A wrote all 300000 octets"
+mark
+keys f2
+sleep 2
+has "$(since A ${M[A]})" "png native get $PNG_ENDS" "WL -> SYSTEM: a native program reads the same image from the ${BRAND_PRODUCT} clipboard"
 # the wrong serial
 echo "== 7b. COUNTER-PROOFS of the clipboard =="
 mark

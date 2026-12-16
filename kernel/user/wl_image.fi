@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// kernel/user/wl_image.fi -- the image/png half of the Wayland clipboard bridge (the text half is wl_data.fi).
+//
+// A screenshot is megabytes, so it never goes through a small buffer and never through wayd's memory as a whole: the bytes are
+// moved in chunks through a temporary file, a few chunks per round, and every descriptor is polled with a zero timeout first.
+//
+//   WL -> SYS  `in_start` makes a pipe; wl_data asks the source to send(image/png) into its write end. `tick` copies the pipe
+//              into IN_PATH and, at the end of the stream, hands the file to the system clipboard (xfer.set_file, MIME_PNG).
+//   SYS -> WL  `out_start` copies the clipboard PNG into OUT_PATH_* (xfer.get_to_file) and then streams that file into the
+//              descriptor of the client's offer.receive(image/png, fd).
+//
+// The system clipboard keeps at most PNG_MAX octets (xfer.SIZE_MAX); a bigger image is dropped, never cut. A client that stalls
+// for PNG_TICKS is dropped. wl_data.fi calls `tick` once per round and counts `busy` as work.
+profile kernel
+
+import ulib
+import libc.errno
+import libc.io
+import libc.clockapi
+import xfer
+import wl_fd
+
+export { busy, is_png_mime, in_start, out_start, tick, n_in_done, n_out_done }
+
+const PNG_MAX: u64 = 2097152
+const PNG_TICKS: u64 = 1000 // 10 s without progress
+const CHUNK: u64 = 4096
+const PUMP_ROUNDS: u64 = 16 // chunks per round and transfer: 64 KiB, so a 2 MB image needs about 32 rounds
+const SLOTS: u64 = 2
+
+const SYS_READ: u64 = 0
+const SYS_WRITE: u64 = 1
+const SYS_PIPE: u64 = 22
+const POLLIN: u64 = 1
+const POLLOUT: u64 = 4
+const POLL_BROKEN: u64 = 8 | 16 | 32 // error, hangup, invalid
+
+const EAGAIN_RET: u64 = 0xFFFFFFFFFFFFFFF5 // -11 as a raw system call answer
+
+static mut path_in: [u8; 19] = "/tmp/wlclip-in.png\0"
+static mut path_out0: [u8; 21] = "/tmp/wlclip-out0.png\0"
+static mut path_out1: [u8; 21] = "/tmp/wlclip-out1.png\0"
+static mut name_png: [u8; 10] = "image/png\0"
+
+static mut pipe_ends: [u64; 1] = [0 as u64; 1]
+static mut in_buf: [u8; 4096] = [0 as u8; 4096]
+static mut out_buf: [u8; 8192] = [0 as u8; 8192] // SLOTS * CHUNK
+
+// WL -> SYS: one transfer at a time
+static mut in_fd: u64 = 0
+static mut in_file: u64 = 0
+static mut in_len: u64 = 0
+static mut in_bad: u64 = 0 // 1: too big or the file write failed: the image is dropped
+static mut in_gen: u64 = 0
+static mut in_t0: u64 = 0
+
+// SYS -> WL
+static mut out_fd: [u64; 2] = [0 as u64; 2]
+static mut out_file: [u64; 2] = [0 as u64; 2]
+static mut out_have: [u64; 2] = [0 as u64; 2]
+static mut out_off: [u64; 2] = [0 as u64; 2]
+static mut out_eof: [u64; 2] = [0 as u64; 2]
+static mut out_t0: [u64; 2] = [0 as u64; 2]
+
+static mut n_in_done: u64 = 0
+static mut n_out_done: u64 = 0
+
+fn busy() -> bool {
+    return in_fd != 0 || out_fd[0 as usize] != 0 || out_fd[1 as usize] != 0
+}
+
+// Is the mime type of a wl_data_source / offer.receive exactly image/png? (n octets at p, no zero)
+fn is_png_mime(p: u64, n: u64) -> bool {
+    if n != 9 {
+        return false
+    }
+    var k: u64 = 0
+    while k < n {
+        if *((p + k) as *mut u8) != name_png[k as usize] {
+            return false
+        }
+        k = k + 1
+    }
+    return true
+}
+
+fn close_file(fd: u64) {
+    let _c: u64 = io.close(fd)
+}
+
+fn remove_file(path: u64) {
+    let _u: u64 = io.unlink(path)
+}
+
+fn out_path(x: u64) -> u64 {
+    if x == 0 {
+        return (&path_out0[0 as usize]) as u64
+    }
+    return (&path_out1[0 as usize]) as u64
+}
+
+// ================================================================ WL -> SYS
+fn in_abort() {
+    if in_fd == 0 {
+        return
+    }
+    wl_fd.close_fd(in_fd)
+    close_file(in_file)
+    remove_file((&path_in[0 as usize]) as u64)
+    in_fd = 0
+}
+
+// Start taking an image from a source. `gen` is the selection generation it belongs to. Returns the write end the source must
+// send into (wl_data queues the send message with it and wayd closes it), or 0.
+fn in_start(gen: u64) -> u64 {
+    in_abort()
+    if errno.is_error(ulib.sys(SYS_PIPE, (&pipe_ends[0 as usize]) as u64, 0, 0)) {
+        return 0
+    }
+    let rfd: u64 = pipe_ends[0 as usize] & 0xFFFFFFFF
+    let wfd: u64 = (pipe_ends[0 as usize] >> 32) & 0xFFFFFFFF
+    let file: u64 = io.create((&path_in[0 as usize]) as u64)
+    if errno.is_error(file) {
+        wl_fd.close_fd(rfd)
+        wl_fd.close_fd(wfd)
+        return 0
+    }
+    in_fd = rfd
+    in_file = file
+    in_len = 0
+    in_bad = 0
+    in_gen = gen
+    in_t0 = clockapi.ticks()
+    return wfd
+}
+
+fn in_store(n: u64) {
+    if in_bad != 0 {
+        return
+    }
+    if in_len + n > PNG_MAX || errno.is_error(io.write_all(in_file, (&in_buf[0 as usize]) as u64, n)) {
+        in_bad = 1
+        return
+    }
+    in_len = in_len + n
+}
+
+// Copy what the pipe holds; true when the writer is done (end of stream or broken pipe).
+fn in_drain() -> bool {
+    var round: u64 = 0
+    while round < PUMP_ROUNDS {
+        let rev: u64 = wl_fd.poll1(in_fd, POLLIN)
+        if rev == 0 {
+            return false
+        }
+        if (rev & POLLIN) == 0 {
+            return true
+        }
+        let n: u64 = ulib.sys(SYS_READ, in_fd, (&in_buf[0 as usize]) as u64, CHUNK)
+        if errno.is_error(n) || n == 0 {
+            return true
+        }
+        in_t0 = clockapi.ticks()
+        in_store(n)
+        round = round + 1
+    }
+    return false
+}
+
+// The stream ended: the file becomes the clipboard item if it is whole and still wanted. Returns 1 if the clipboard was set.
+fn in_finish(live_gen: u64) -> u64 {
+    var set: u64 = 0
+    wl_fd.close_fd(in_fd)
+    close_file(in_file)
+    in_fd = 0
+    if in_bad == 0 && in_len != 0 && in_gen == live_gen {
+        if !errno.is_error(xfer.set_file(xfer.SEL_CLIPBOARD, xfer.MIME_PNG, (&path_in[0 as usize]) as u64)) {
+            set = 1
+            n_in_done = n_in_done + 1
+        }
+    }
+    remove_file((&path_in[0 as usize]) as u64)
+    return set
+}
+
+fn in_tick(live_gen: u64) -> u64 {
+    // the selection moved on: nobody wants this image any more
+    if in_gen != live_gen {
+        in_abort()
+        return 0
+    }
+    if in_drain() {
+        return in_finish(live_gen)
+    }
+    if clockapi.ticks() - in_t0 > PNG_TICKS {
+        in_abort()
+    }
+    return 0
+}
+
+// ================================================================ SYS -> WL
+fn out_close(x: u64) {
+    wl_fd.close_fd(out_fd[x as usize])
+    close_file(out_file[x as usize])
+    remove_file(out_path(x))
+    out_fd[x as usize] = 0
+}
+
+// Stream the clipboard image into `fd` (a client's receive descriptor; closed here in every case). False if it could not start.
+fn out_start(fd: u64) -> bool {
+    var x: u64 = SLOTS
+    var k: u64 = 0
+    while k < SLOTS {
+        if out_fd[k as usize] == 0 && x >= SLOTS {
+            x = k
+        }
+        k = k + 1
+    }
+    if x >= SLOTS {
+        wl_fd.close_fd(fd)
+        return false
+    }
+    let path: u64 = out_path(x)
+    if errno.is_error(xfer.get_to_file(xfer.SEL_CLIPBOARD, 0, xfer.MIME_PNG, path)) {
+        wl_fd.close_fd(fd)
+        return false
+    }
+    let file: u64 = io.open(path, 0)
+    if errno.is_error(file) {
+        remove_file(path)
+        wl_fd.close_fd(fd)
+        return false
+    }
+    wl_fd.set_nonblock(fd)
+    out_fd[x as usize] = fd
+    out_file[x as usize] = file
+    out_have[x as usize] = 0
+    out_off[x as usize] = 0
+    out_eof[x as usize] = 0
+    out_t0[x as usize] = clockapi.ticks()
+    return true
+}
+
+// Refill the chunk buffer of slot x from the file; a short read at the end of the file sets out_eof.
+fn out_refill(x: u64) {
+    let n: u64 = io.read(out_file[x as usize], (&out_buf[(x * CHUNK) as usize]) as u64, CHUNK)
+    out_off[x as usize] = 0
+    out_have[x as usize] = 0
+    if errno.is_error(n) || n == 0 {
+        out_eof[x as usize] = 1
+        return
+    }
+    out_have[x as usize] = n
+}
+
+// Write the rest of the chunk. Returns false if the transfer must stop (reader gone) or the pipe is full for now.
+fn out_write(x: u64) -> bool {
+    let rev: u64 = wl_fd.poll1(out_fd[x as usize], POLLOUT)
+    if (rev & POLL_BROKEN) != 0 {
+        out_close(x)
+        return false
+    }
+    if (rev & POLLOUT) == 0 {
+        return false
+    }
+    let left: u64 = out_have[x as usize] - out_off[x as usize]
+    let p: u64 = (&out_buf[(x * CHUNK + out_off[x as usize]) as usize]) as u64
+    let n: u64 = ulib.sys(SYS_WRITE, out_fd[x as usize], p, left)
+    if n == EAGAIN_RET {
+        return false
+    }
+    if errno.is_error(n) {
+        out_close(x)
+        return false
+    }
+    out_off[x as usize] = out_off[x as usize] + n
+    out_t0[x as usize] = clockapi.ticks()
+    return true
+}
+
+fn out_pump(x: u64) {
+    var round: u64 = 0
+    while round < PUMP_ROUNDS && out_fd[x as usize] != 0 {
+        if out_off[x as usize] < out_have[x as usize] {
+            if !out_write(x) {
+                round = PUMP_ROUNDS
+            }
+        } else if out_eof[x as usize] != 0 {
+            out_close(x)
+            n_out_done = n_out_done + 1
+        } else {
+            out_refill(x)
+        }
+        round = round + 1
+    }
+    if out_fd[x as usize] != 0 && clockapi.ticks() - out_t0[x as usize] > PNG_TICKS {
+        out_close(x)
+    }
+}
+
+// ================================================================ THE ROUND
+// `live_gen` is the generation of the Wayland-owned selection (0 if none). Returns 1 if the system clipboard was set.
+fn tick(live_gen: u64) -> u64 {
+    var set: u64 = 0
+    if in_fd != 0 {
+        set = in_tick(live_gen)
+    }
+    out_pump(0)
+    out_pump(1)
+    return set
+}
