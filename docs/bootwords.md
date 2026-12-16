@@ -197,7 +197,7 @@ Total: 696
 | `intelgpuedid` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
 | `intelgpuflip` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
 | `intelgpumode` | bootwords_store.fi | intelgpukernel | Intel GPU kernel driver: words intelgpu/intelgpuedid/intelgpuflip/intelgpuback/intelgpumode without hardware print one 'no device' line and nothing else, no fau |
-| `iommu` | words_iommu.fi |  |  |
+| `iommu` | words_iommu.fi | iommu | Intel VT-d translation: edu DMA isolated/blocked, fault log, counter-proof pass-through, off by default |
 | `iommutest` | words_iommu.fi |  |  |
 | `iommutestopen` | words_iommu.fi |  |  |
 | `isoctest` | bootwords_hw.fi | xhciisoq | xHCI isochronous OUT in QEMU (usb-audio, word isoctest): Configure Endpoint, 200 TDs, events, bytes, wav tone |
