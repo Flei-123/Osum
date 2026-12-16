@@ -38,7 +38,8 @@
 #  22. update UX: `ota system fetch` pre-downloads (phase downloaded, size/done in sys.stand), apply uses the cache, `ota system restart` reboots into the trial; service pre-download; broken pre-downloaded kernel rolls back
 #  27. system trial guard: (a) HP flow, `ota boot` promotes a healthy trial without `ota confirm`;
 #      (b) a trial kernel nobody confirms (no desktop, so no `ota boot`) restarts by itself and is
-#      back on the old kernel after the trial limit; (c) a confirmed trial is left alone.
+#      back on the old kernel after the trial limit; (c) a confirmed trial is left alone;
+#      (d) the dropped update applied again stages, boots as a trial and promotes.
 #      Counter-proof: old tree without the guard stays up on the unconfirmed trial kernel.
 #  28. restart that never tried the trial (dual-boot menu, other loader path): osboot has counted no try,
 #      the config still says `default 2` -> the update stays pending (not dropped) and the next boot
@@ -1127,6 +1128,16 @@ hat "$OUT/x5.txt" "system: trial kernel was rolled back, update dropped" "(b) up
 hat "$OUT/x5.txt" "$SEED" "(b) user file survived"
 hat "$OUT/x5.txt" "00000100" "(b) SYSVERSION unchanged (100)"
 gleich "(b) slot A is still the old kernel" "$(esp_sha osum.mb)" "$OLDSHA"
+echo "-- 27d. the update applied again after it was dropped boots as a trial and promotes (Surface 8825, 16.12.)"
+dienst "$OUT/feed-good" || bad "feed does not start"
+rc=$(lauf x6 "ota system apply;exit" keep)
+hat "$OUT/x6.txt" "system: staged in slot B" "(d) a dropped update can be applied again"
+dienst_aus
+gleich "(d) ESP reads default 2 again" "$(conf_default)" "2"
+rc=$(lauf x7 "ota system status;ota system confirm;cat /system/SYSVERSION;exit" keep)
+gleich "(d) the second trial boot runs the NEW kernel" "$(commit_of "$OUT/x7.txt")" "$NEW"
+hat "$OUT/x7.txt" "system: new kernel confirmed and promoted to slot A" "(d) the second trial promotes"
+hat "$OUT/x7.txt" "00000200" "(d) SYSVERSION 200"
 echo "-- 27c. control: a confirmed trial is not restarted by the guard"
 fresh_disk
 dienst "$OUT/feed-good" || bad "feed does not start"
