@@ -168,6 +168,13 @@ void lkpi_work_release(void)
 {
 }
 
+/* time.c is not linked here: wifi_diag.c prints the invalid-clock counter and the restart service ticks the clock. */
+unsigned int lkpi_clock_invalid;
+
+void lkpi_time_tick(void)
+{
+}
+
 int main_entry(void)
 {
 	priv_area();
