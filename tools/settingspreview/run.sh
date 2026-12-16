@@ -3,7 +3,7 @@
 # tools/settingspreview/run.sh -- pictures of the REAL Settings app (kernel/user/settings.fi) without booting QEMU.
 #
 #   bash tools/settingspreview/run.sh <page>... | all  [mode=light|dark] [res=1280x800] [scale=1|1.5|2]
-#                                                      [lang=en|de] [text=grey|lcd] [fake=wifi] [out=<dir>] [settle=<ms>]
+#                                                      [lang=en|de] [text=grey|lcd] [fake=<list>|all] [out=<dir>] [settle=<ms>]
 #
 # Page numbers: kernel/user/settings.d/settings.pagemap. One PNG per page: <out>/page-<N>.png (+ page-<N>.log).
 # The program is the same settings.elf the image ships; osumrun (src/) runs it on the Linux host and answers its
@@ -23,6 +23,8 @@ for a in "$@"; do
     esac
 done
 [ "${#pages[@]}" -gt 0 ] || { sed -n '3,9p' "$0" >&2; exit 2; }
+# fake= names: wifi net touchpad touchscreen mouse sleep battery lid profile backlight gfx multihead audio mic (all = every one)
+[ "$fake" = all ] && fake=wifi,net,touchpad,touchscreen,mouse,sleep,battery,lid,profile,backlight,gfx,multihead,audio,mic
 case "$mode" in light|dark) ;; *) echo "settingspreview: mode must be light|dark" >&2; exit 2 ;; esac
 [[ $res =~ ^[0-9]+x[0-9]+$ ]] || { echo "settingspreview: res must look like 1280x800" >&2; exit 2; }
 case "$scale" in 1) pct=100 ;; 1.5) pct=150 ;; 2) pct=200 ;; *) echo "settingspreview: scale must be 1|1.5|2" >&2; exit 2 ;; esac
@@ -60,7 +62,9 @@ render_page() {
     rm -rf "$d"
 }
 export -f render_page
-[ "$fake" = wifi ] && export OSUMRUN_FAKE_NET=1
+has_fake() { case ",$fake," in *",$1,"*) return 0 ;; esac; return 1; }
+{ has_fake wifi || has_fake net; } && export OSUMRUN_FAKE_NET=1
+export OSUMRUN_FAKE_HW="$fake"
 export W CACHE RESW RESH pct settle
 
 t0=$EPOCHREALTIME
