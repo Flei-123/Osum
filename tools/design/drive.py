@@ -944,6 +944,15 @@ class Fahrer:
                 return None
             return (o[0] + int(m.group(1)), o[1] + int(m.group(2)),
                     int(m.group(3)), int(m.group(4)))
+        if name.startswith("xferkey"):
+            # transfer dialog button: window origin from `xfer open`, widget rect (window-local) from `xfer geom`
+            n = int(name[7:])
+            m = last_2(r"explorer: xfer geom key=%d x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n)
+            o = last_2(r"explorer: xfer open x=(\d+) y=(\d+)")
+            if m is None or o is None:
+                return None
+            return (int(o.group(1)) + int(m.group(1)), int(o.group(2)) + int(m.group(2)),
+                    int(m.group(3)), int(m.group(4)))
         if name.startswith("frect"):
             n = int(name[5:])
             m = last_2(r"explorer: rect id=%d kind=\d+ x=(\d+) y=(\d+) w=(\d+) h=(\d+)" % n)

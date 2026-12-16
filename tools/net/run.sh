@@ -164,8 +164,7 @@ build_stage 1 && ok "firnc1: the same, out of the compiler written in Firn" \
 
 # The driver is part of the freestanding kernel: no libc, no runtime, and
 # not one `syscall` instruction in ring 0. The TCP/IP stack of round K3
-# comes in with it -- and it comes in FROM `lib/net/` of the toolchain, which
-# is the pinned Firn commit and not a copy in this repository.
+# comes in with it -- and it comes in from `lib/net/` of this repository.
 for s in 0 1; do
     [ -f "$TMPD/k$s.o" ] || continue
     undef=$(nm -u "$TMPD/k$s.o" 2>/dev/null | awk '{print $NF}' | sed '/^$/d' | grep -vE '^(osum_panic|kdata|osym_tab|kernel_start)$')
@@ -175,11 +174,14 @@ for s in 0 1; do
     [ "$n" -eq 0 ] && ok "k$s.o: no syscall in the kernel's own code" \
                    || bad "k$s.o: $n syscall instructions"
 done
-[ -n "$(ls lib/net 2>/dev/null | grep -v "^ws.fi$")" ] && bad "there is a copy of the stack in lib/net -- it belongs in vendor/" \
-               || ok "no copy of the TCP/IP stack in this repository (vendor/net/PROVENANCE.md)"
-stack_dup=$(find lib/net lib/httpget kernel/net -name '*.fi' \( -name tcp.fi -o -name stack.fi -o -name wire.fi -o -name arp.fi -o -name udp.fi -o -name icmp.fi \) | head -3)
-[ -z "$stack_dup" ] && ok "no stack module (tcp/stack/wire/arp/udp/icmp) in lib/net, lib/httpget, kernel/net" \
-                    || bad "stack module outside vendor: $stack_dup"
+# The stack lives in lib/net (single copy); a second copy elsewhere would drift.
+missing=""
+for m in stack tcp tcp_out tcp_seg; do [ -f "lib/net/$m.fi" ] || missing="$missing $m"; done
+[ -z "$missing" ] && ok "the TCP/IP stack is in lib/net (stack, tcp, tcp_out, tcp_seg)" \
+                  || bad "stack modules missing from lib/net:$missing"
+stack_dup=$(find lib/httpget kernel/net -name '*.fi' \( -name tcp.fi -o -name stack.fi -o -name wire.fi -o -name arp.fi -o -name udp.fi -o -name icmp.fi \) | head -3)
+[ -z "$stack_dup" ] && ok "no second copy of a stack module (tcp/stack/wire/arp/udp/icmp) in lib/httpget, kernel/net" \
+                    || bad "stack module outside lib/net: $stack_dup"
 shared_fn=$(comm -12 <(grep -ho '^fn [a-z_0-9]*' kernel/net/inet.fi kernel/net/inet/*.fi | sort -u) <(grep -ho '^fn [a-z_0-9]*' lib/libc/net.fi | sort -u) | head -3)
 [ -z "$shared_fn" ] && ok "kernel/net/inet.fi and lib/libc/net.fi share no function name" \
                     || bad "inet.fi and libc/net.fi both define: $shared_fn"

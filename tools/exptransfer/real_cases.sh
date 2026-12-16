@@ -19,7 +19,7 @@ xfer_mkfs_extra() {
 xfer_guest() {
     local tree=$1 name=$2 script=$3 rebuild=$4
     ( cd "$tree" || exit 1
-      export EH_MKFS_EXTRA; EH_MKFS_EXTRA=$(xfer_mkfs_extra "$OUT/seed.bin")
+      export EH_MKFS_EXTRA; EH_MKFS_EXTRA=$(${XFER_EXTRA_FN:-xfer_mkfs_extra} "$OUT/seed.bin")
       [ "$rebuild" = 1 ] && export DESIGNREBUILD=1
       DESIGNBUILD="$BUILD_SHARED" bash tools/design/eh6.sh "$OUT/$name" \
           res=1920x1080 accel=kvm tafel=nein lang=en mode=light uiscale=1 \
@@ -66,10 +66,10 @@ warte 2
 EOF
 }
 
-# Script for copy or cut: put "pack" on the clipboard, jump to /xferdst, paste.
+# Script prelude for copy or cut: put "pack" on the clipboard and jump to /xferdst (the paste comes after).
 # The path field is pre-filled with "/xfersrc" (8 chars); Ctrl+L toggles and the field keeps focus
 # after Enter, so Esc precedes Ctrl+V.
-xfer_script_paste() {
+xfer_script_to_dst() {
     local clip_key=$1
     xfer_script_select
     cat <<EOF
@@ -91,6 +91,13 @@ taste ret
 warte 3
 taste esc
 warte 2
+EOF
+}
+
+# Script for copy or cut: clipboard, jump to /xferdst, paste, wait for the job to finish.
+xfer_script_paste() {
+    xfer_script_to_dst "$1"
+    cat <<EOF
 marke explorer: xfer done
 taste ctrl-v
 warteneu explorer: xfer done || 60
