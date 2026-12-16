@@ -181,7 +181,9 @@ tester:x:1000:1000:Tester:/users/tester:/bin/sh
 EOF
 printf '%s\n' "$lang" > "$OUT/userlocale"
 
-ARGS=(build "$OUT/disk.img" ${AUDIT_DISK_BLOCKS:-57344} --v3 --inodes=512 "--time=$(date +%s)" /lib/
+# 163840 blocks (80 MiB): the program set (~45 MB of ELFs plus fonts and the registry) no longer fits the old
+# 28 MiB image ("mkfs: the disk is full")
+ARGS=(build "$OUT/disk.img" ${AUDIT_DISK_BLOCKS:-163840} --v3 --inodes=512 "--time=$(date +%s)" /lib/
       "/lib/mono.ttf=assets/osum-mono.ttf" "/lib/sans.ttf=assets/osum-sans.ttf" "/lib/bold.ttf=assets/osum-sans-bold.ttf"
       "/lib/icons.ttf=assets/osum-icons.ttf" /bin/)
 for p in $progs; do ARGS+=("/bin/$p=$BUILDD/$p.elf"); done
