@@ -19,11 +19,11 @@ const S_MAP: u64 = 3
 const S_OK: u64 = 4
 const PAGE: u64 = 0x1000
 // 7 fixed pages + up to 9 page tables for a 16 MiB back buffer on a misaligned base + 3 top-level pages (4-level mode),
-// plus room for the second views: up to 9 page tables for a write-back alias of the back buffer (compositor) and 4 for
-// the coherence probe's two aliases.
+// plus room for second views: up to 9 page tables for a WB alias, 4 for coherence aliases and 1 for the RCS 3D arena.
 const POOL_PAGES: u64 = 36
 const IDENTITY_LIMIT: u64 = 0x40000000
 const TWO_MIB: u64 = 0x200000
+const MAX_EXTRA: u64 = 4
 
 static mut g_state: [u64; 12] = [0 as u64; 12]
 static mut g_status: u64 = 0
@@ -31,8 +31,9 @@ static mut g_pool_phys: u64 = 0
 static mut g_back_phys: u64 = 0
 static mut g_back_pages: u64 = 0
 static mut g_next_va: u64 = 0
-static mut g_extra_phys: u64 = 0
-static mut g_extra_pages: u64 = 0
+static mut g_extra_phys: [u64; 4] = [0 as u64; 4]
+static mut g_extra_pages: [u64; 4] = [0 as u64; 4]
+static mut g_extra_n: u64 = 0
 static mut g_four_level: bool = false
 static mut g_top: ppgtt4.Top = ppgtt4.Top { pml4: 0, pdp: 0, scratch_pdp: 0 }
 
@@ -67,8 +68,12 @@ fn allowed_page(phys: u64) -> u64 {
     if phys >= g_back_phys && phys < g_back_phys + g_back_pages * PAGE {
         return 1
     }
-    if g_extra_pages != 0 && phys >= g_extra_phys && phys < g_extra_phys + g_extra_pages * PAGE {
-        return 1
+    var i: u64 = 0
+    while i < g_extra_n {
+        if g_extra_pages[i] != 0 && phys >= g_extra_phys[i] && phys < g_extra_phys[i] + g_extra_pages[i] * PAGE {
+            return 1
+        }
+        i = i + 1
     }
     return 0
 }
@@ -122,8 +127,12 @@ fn next_view_va(bytes: u64) -> u64 {
 }
 
 fn allow_region(phys: u64, pages: u64) {
-    g_extra_phys = phys
-    g_extra_pages = pages
+    if g_extra_n >= MAX_EXTRA {
+        return
+    }
+    g_extra_phys[g_extra_n] = phys
+    g_extra_pages[g_extra_n] = pages
+    g_extra_n = g_extra_n + 1
 }
 
 // The engine walks these tables behind the CPU caches: flush them after every batch of new mappings.

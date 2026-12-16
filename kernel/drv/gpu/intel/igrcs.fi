@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-only
 profile kernel
 
-// Tiger Lake render engine (RCS0) bring-up, word intelgpurcs only (docs/INTEL-GPU.md section 20.2). Own pool behind the cursor
-// pages, the copy engine's 4-level page tables, then three proofs: a seqno fence, a batch buffer that stores a magic value
-// and one deliberate hang. Nothing here is a default and nothing draws yet; every refusal leaves the CPU path alone.
+// Tiger Lake render engine (RCS0) bring-up, word intelgpurcs only (docs/INTEL-GPU.md sections 20.2 to 20.5).
+// Runs E4b (ring fence, MI_STORE_DWORD_IMM magic, deliberate hang + reset), E4c (MOCS table, PIPE_CONTROL post-sync
+// ring fence and batch store) and E4d (3D pipeline solid + alpha-blended rectangle into a dedicated 64x64 PPGTT target
+// with CPU pixel readback). Never a default; every refusal leaves the CPU path alone.
 import serial
 import libc.octets
 import sched.time
 import mm.mmframe
 import gpu.intel.ggtt
+import gpu.intel.ppgtt
 import gpu.intel.ids
 import gpu.intel.engine
 import gpu.intel.engregs
@@ -16,7 +18,10 @@ import gpu.intel.enginehealth
 import gpu.intel.ring
 import gpu.intel.elsp
 import gpu.intel.submit
+import gpu.intel.mocs12
 import gpu.intel.rcspool12
+import gpu.intel.rcsparse12
+import gpu.intel.rcs3d12
 import gpu.intel.steps
 import drv.gpu.intel.mmio
 import drv.gpu.intel.probe
@@ -28,13 +33,15 @@ import drv.gpu.intel.igcrumb
 import drv.gpu.intel.igspin
 
 export {
-    stage, status, ready, engine_status, submits, seqno, magic, hangs, resets, strikes, errors, hang_test, hang_cycles,
-    acthd, ipehr, eir, run_ring,
+    stage, status, ready, engine_status, submits, seqno, magic, pipe_magic, mocs_ok,
+    hangs, resets, strikes, errors, hang_test, hang_cycles, acthd, ipehr, eir,
+    d3_status, px_bg, px_solid, px_blend, px_blend_bg, run_ring,
     S_OFF, S_NO_BLIT, S_NO_MEM, S_MAP, S_ENGINE, S_BATCH, S_VERIFY, S_OK, S_NO_GEN, S_DISABLED,
-    H_OFF, H_RECOVERED, H_NOT_HUNG, H_DEAD, H_AFTER_FAIL
+    H_OFF, H_RECOVERED, H_NOT_HUNG, H_DEAD, H_AFTER_FAIL,
+    D3_OFF, D3_NO_MEM, D3_NO_VA, D3_MAP, D3_PARSE, D3_RUN, D3_PIXELS, D3_OK
 }
 
-// /proc/intelgpu rcs_status; the numbers 0 to 7 and 9 mean the same as the copy engine's blit_status.
+// /proc/intelgpu rcs_status; 0 to 7 and 9 match the copy engine's blit_status.
 const S_OFF: u64 = 0
 const S_NO_BLIT: u64 = 1
 const S_NO_MEM: u64 = 2
@@ -43,17 +50,27 @@ const S_ENGINE: u64 = 4
 const S_BATCH: u64 = 5
 const S_VERIFY: u64 = 6
 const S_OK: u64 = 7
-// The word was set on a part without the Gen12 render pool (the Gen9 engines have no render stage yet).
 const S_NO_GEN: u64 = 8
 const S_DISABLED: u64 = 9
-// Verdict of the deliberate hang; /proc/intelgpu rcs_hang_test (same meaning as the copy engine's hang_test).
+// Deliberate-hang verdicts (/proc/intelgpu rcs_hang_test).
 const H_OFF: u64 = 0
 const H_RECOVERED: u64 = 1
 const H_NOT_HUNG: u64 = 2
 const H_DEAD: u64 = 3
 const H_AFTER_FAIL: u64 = 4
+// E4d 3D rectangle proof verdicts (/proc/intelgpu rcs_3d_status).
+const D3_OFF: u64 = 0
+const D3_NO_MEM: u64 = 1
+const D3_NO_VA: u64 = 2
+const D3_MAP: u64 = 3
+const D3_PARSE: u64 = 4
+const D3_RUN: u64 = 5
+const D3_PIXELS: u64 = 6
+const D3_OK: u64 = 7
+
 const PAGE: u64 = 0x1000
 const WORD_BYTES: u64 = 4
+const QWORD_BYTES: u64 = 8
 const SEQNO_FLUSH_BYTES: u64 = 64
 const CSB_FLUSH_BYTES: u64 = 0x100
 
@@ -61,6 +78,8 @@ static mut g_status: u64 = 0
 static mut g_pool_cpu: u64 = 0
 static mut g_pool_ggtt: u64 = 0
 static mut g_magic: u64 = 0
+static mut g_pipe_magic: u64 = 0
+static mut g_mocs: u64 = 0
 static mut g_strikes: u64 = 0
 static mut g_errors: u64 = 0
 static mut g_hang_test: u64 = 0
@@ -68,6 +87,12 @@ static mut g_hang_cycles: u64 = 0
 static mut g_acthd: u64 = 0
 static mut g_ipehr: u64 = 0
 static mut g_eir: u64 = 0
+static mut g_d3_status: u64 = 0
+static mut g_px_bg: u64 = 0
+static mut g_px_solid: u64 = 0
+static mut g_px_blend: u64 = 0
+static mut g_px_blend_bg: u64 = 0
+static mut g_walk_res: [u64; 4] = [0 as u64; 4]
 static mut g_engine: engine.Engine = engine.Engine {
     lay: engine.Layout { base: 0, domain: 0, fw_req: 0, fw_ack: 0, image: 0, gen12: false, class_id: 0, ring_cpu: 0, ring_ggtt: 0, ring_bytes: 0, ctx_cpu: 0, ctx_ggtt: 0, hws_cpu: 0, hws_ggtt: 0 },
     ring: ring.Ring { cpu: 0, ggtt: 0, bytes: 0, tail: 0 },
@@ -78,67 +103,30 @@ static mut g_engine: engine.Engine = engine.Engine {
 static mut s_say: [u8; 16] = "intelgpurcs: ok\0"
 static mut s_fail: [u8; 21] = "intelgpurcs: failed \0"
 
-fn status() -> u64 {
-    return g_status
-}
+fn status() -> u64 { return g_status }
+fn ready() -> bool { return g_status == S_OK }
+fn engine_status() -> u64 { return g_engine.status }
+fn submits() -> u64 { return g_engine.submits }
+fn seqno() -> u64 { return engine.seqno_seen(&g_engine) }
+fn magic() -> u64 { return g_magic }
+fn pipe_magic() -> u64 { return g_pipe_magic }
+fn mocs_ok() -> u64 { return g_mocs }
+fn hangs() -> u64 { return g_engine.hangs }
+fn resets() -> u64 { return g_engine.resets }
+fn strikes() -> u64 { return g_strikes }
+fn errors() -> u64 { return g_errors }
+fn hang_test() -> u64 { return g_hang_test }
+fn hang_cycles() -> u64 { return g_hang_cycles }
+fn acthd() -> u64 { return g_acthd }
+fn ipehr() -> u64 { return g_ipehr }
+fn eir() -> u64 { return g_eir }
+fn d3_status() -> u64 { return g_d3_status }
+fn px_bg() -> u64 { return g_px_bg }
+fn px_solid() -> u64 { return g_px_solid }
+fn px_blend() -> u64 { return g_px_blend }
+fn px_blend_bg() -> u64 { return g_px_blend_bg }
 
-fn ready() -> bool {
-    return g_status == S_OK
-}
-
-fn engine_status() -> u64 {
-    return g_engine.status
-}
-
-fn submits() -> u64 {
-    return g_engine.submits
-}
-
-fn seqno() -> u64 {
-    return engine.seqno_seen(&g_engine)
-}
-
-fn magic() -> u64 {
-    return g_magic
-}
-
-fn hangs() -> u64 {
-    return g_engine.hangs
-}
-
-fn resets() -> u64 {
-    return g_engine.resets
-}
-
-fn strikes() -> u64 {
-    return g_strikes
-}
-
-fn errors() -> u64 {
-    return g_errors
-}
-
-fn hang_test() -> u64 {
-    return g_hang_test
-}
-
-fn hang_cycles() -> u64 {
-    return g_hang_cycles
-}
-
-fn acthd() -> u64 {
-    return g_acthd
-}
-
-fn ipehr() -> u64 {
-    return g_ipehr
-}
-
-fn eir() -> u64 {
-    return g_eir
-}
-
-// The CPU wrote the ring, the status page, the context's pages and the command page behind its caches; the engine reads memory.
+// The CPU wrote ring, status page, context pages and command page behind its caches; the engine reads memory.
 fn publish() {
     igflush.settle(g_pool_cpu, rcspool12.PUBLISH_BYTES, true)
     igflush.settle(rcspool12.cmd_cpu(g_pool_cpu), PAGE, true)
@@ -151,13 +139,17 @@ fn rcs_wr(off: u64, value: u64) -> u64 {
     return mmio.wr(off, value)
 }
 
-// The engine's own error registers, read on every wait poll: the reset after a hang clears them, so the last poll before it
-// holds the only picture of where the ring was stuck.
+// Keep the last non-zero error/head snapshot so a subsequent engine reset does not overwrite the hang location with 0.
 fn snapshot() {
     let base: u64 = engregs.RCS_BASE
-    g_acthd = mmio.rd(base + engregs.RING_ACTHD)
-    g_ipehr = mmio.rd(base + engregs.RING_IPEHR)
-    g_eir = mmio.rd(base + engregs.RING_EIR)
+    let a: u64 = mmio.rd(base + engregs.RING_ACTHD)
+    let ip: u64 = mmio.rd(base + engregs.RING_IPEHR)
+    let e: u64 = mmio.rd(base + engregs.RING_EIR)
+    if a != 0 || ip != 0 || e != 0 {
+        g_acthd = a
+        g_ipehr = ip
+        g_eir = e
+    }
 }
 
 fn rcs_us(n: u64) -> u64 {
@@ -177,7 +169,7 @@ fn note_result(r: u64) {
     }
 }
 
-// The entry point for every later render caller: anything but engine.S_OK means "not drawn", the caller uses its CPU path.
+// Entry point for every render caller: anything but engine.S_OK means "not drawn", caller uses CPU fallback.
 fn run_ring(src: u64, n: u64) -> u64 {
     if !ready() {
         return engine.S_DEAD
@@ -193,7 +185,6 @@ fn magic_seen() -> bool {
     return octets.ld32(at, 0) == rcspool12.MAGIC
 }
 
-// The slot is cleared and pushed out first, so only the engine's store can put the magic there.
 fn run_batch() -> u64 {
     let at: u64 = rcspool12.scratch_cpu(g_pool_cpu)
     octets.st32(at, 0, 0)
@@ -209,7 +200,26 @@ fn run_batch() -> u64 {
     return r
 }
 
-// After the reset the engine must take work again; a failure here leaves the verdict at the step that failed.
+// E4c proof: batch writes PIPE_MAGIC via PIPE_CONTROL flush + GGTT qword post-sync store; CPU verifies after fence.
+fn run_pipe_batch() -> u64 {
+    let at: u64 = rcspool12.pipe_scratch_cpu(g_pool_cpu)
+    octets.st64(at, 0, 0)
+    igflush.settle(at, QWORD_BYTES, true)
+    let n: u64 = rcspool12.pipe_proof_batch(rcspool12.cmd_cpu(g_pool_cpu), rcspool12.pipe_scratch_ggtt(g_pool_ggtt))
+    if n == 0 {
+        return engine.S_ARG
+    }
+    let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
+    let words: u64 = rcspool12.start_ring(snippet, rcspool12.cmd_ggtt(g_pool_ggtt), false)
+    let r: u64 = run_ring(snippet, words)
+    g_pipe_magic = 0
+    igflush.settle(at, QWORD_BYTES, true)
+    if r == engine.S_OK && octets.ld32(at, 0) == rcspool12.PIPE_MAGIC {
+        g_pipe_magic = 1
+    }
+    return r
+}
+
 fn hang_verdict(r: u64) -> u64 {
     if r == engine.S_OK {
         return H_NOT_HUNG
@@ -223,8 +233,6 @@ fn hang_verdict(r: u64) -> u64 {
     return H_RECOVERED
 }
 
-// The ring jumps into the spinner in the back buffer (a PPGTT address, so this also proves the context walks the page
-// tables). The deliberate hang is no strike: it calls the library directly, like the copy engine's hang_probe.
 fn hang_trial() {
     let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
     let words: u64 = rcspool12.start_ring(snippet, igspin.arm(), true)
@@ -233,6 +241,49 @@ fn hang_trial() {
     g_hang_cycles = time.since(began)
     igspin.disarm()
     g_hang_test = hang_verdict(r)
+}
+
+// E4d proof: renders solid red + alpha-blended cyan rectangles into a dedicated 64x64 PPGTT surface and verifies readback.
+fn run_3d_trial(ks: u64) {
+    let phys: u64 = mmframe.frame_run(ks, rcs3d12.ARENA_PAGES)
+    if phys == 0 {
+        g_d3_status = D3_NO_MEM
+        return
+    }
+    let va: u64 = igppgtt.next_view_va(rcs3d12.ARENA_BYTES)
+    if va == 0 {
+        g_d3_status = D3_NO_VA
+        return
+    }
+    if !igppgtt.map_region(va, phys, rcs3d12.ARENA_PAGES, ppgtt.CACHE_UNCACHED) {
+        g_d3_status = D3_MAP
+        return
+    }
+    igppgtt.allow_region(phys, rcs3d12.ARENA_PAGES)
+    igppgtt.sync_pool()
+    let cpu: u64 = mmframe.kva(phys)
+    let dwords: u64 = rcs3d12.prepare_arena(cpu, va)
+    if dwords == 0 || rcsparse12.walk(cpu + rcs3d12.BATCH_OFF, dwords, rcsparse12.MODE_KERNEL, (&g_walk_res[0]) as u64) != rcsparse12.W_OK {
+        g_d3_status = D3_PARSE
+        return
+    }
+    igflush.settle(cpu, rcs3d12.ARENA_BYTES, true)
+    let snippet: u64 = rcspool12.ring_snippet(g_pool_cpu)
+    let words: u64 = rcspool12.start_ring_3d(snippet, va + rcs3d12.BATCH_OFF)
+    if run_ring(snippet, words) != engine.S_OK {
+        g_d3_status = D3_RUN
+        return
+    }
+    igflush.settle(cpu + rcs3d12.RT_OFF, rcs3d12.RT_BYTES, true)
+    g_px_bg = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_BG_X, rcs3d12.SAMPLE_BG_Y)
+    g_px_solid = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_SOLID_X, rcs3d12.SAMPLE_SOLID_Y)
+    g_px_blend = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_BLEND_X, rcs3d12.SAMPLE_BLEND_Y)
+    g_px_blend_bg = rcs3d12.pixel_at(cpu, rcs3d12.SAMPLE_BLENDBG_X, rcs3d12.SAMPLE_BLENDBG_Y)
+    if rcs3d12.pixels_ok(g_px_bg, g_px_solid, g_px_blend, g_px_blend_bg) {
+        g_d3_status = D3_OK
+    } else {
+        g_d3_status = D3_PIXELS
+    }
 }
 
 fn fail(code: u64) {
@@ -258,6 +309,7 @@ fn bring_up(ks: u64) -> bool {
     }
     let _f: bool = ggtt.invalidate(mmio.rd, mmio.wr, probe.gen_x10())
     mmio.permit_render()
+    g_mocs = mocs12.program(mmio.rd, mmio.wr, mmio.us)
     g_engine = engine.engine_new(rcspool12.layout(g_pool_cpu, g_pool_ggtt))
     igflush.settle(g_pool_cpu, rcspool12.POOL_BYTES, true)
     if engine.setup(mmio.rd, rcs_wr, rcs_us, &g_engine) != engine.S_OK {
@@ -292,7 +344,11 @@ fn stage(ks: u64) {
         fail(S_VERIFY)
         return
     }
+    let _p: u64 = run_pipe_batch()
     hang_trial()
+    if g_hang_test == H_RECOVERED && ready() {
+        run_3d_trial(ks)
+    }
     serial.puts((&s_say[0]) as u64)
     serial.nl()
 }
