@@ -51,6 +51,12 @@ for c in on off; do
     grep -aq 'sam.state 6' "$TMPD/$c/o/serial.txt" 2>/dev/null && ok "run $c: SAM touchpad up" || bad "run $c: SAM driver not up: $(tail -n 2 "$TMPD/$c/o.log" | tr '\n' ' ')"
     grep -aq 'key: ^\[' "$TMPD/$c/o/serial.txt" 2>/dev/null && ok "run $c: the Escape that starts the scroll was seen" || bad "run $c: no Escape echo, the scroll never started"
 done
+# /proc/inputdiag carries a `pad` line (gestures, scroll option, speed, scroll counters): a touchpad that is set to no
+# two-finger scroll must be visible there, the `touch dev=` lines only cover touch screens.
+for c in on off; do
+    grep -aqE 'input: pad gest=[01] scroll=[01] speed=[0-9]+ on=[01] gscrl=[0-9]+ steps=[0-9]+ fingers=[0-9]+' "$TMPD/$c/o/serial.txt" 2>/dev/null \
+        && ok "run $c: inputdiag has the pad line" || bad "run $c: no pad line in inputdiag"
+done
 n=$(steps on); [ "${n:-0}" -ge 1 ] && ok "run A (scroll on): two fingers moving down gave $n scroll steps" || bad "run A: expected scroll steps, found ${n:-0}"
 n=$(steps off); [ "${n:-0}" = 0 ] && ok "COUNTER-PROOF run B (scroll off): no scroll step" || bad "run B: $n scroll steps although two-finger scroll is off"
 echo; echo "PADSCROLL: $pass passed, $fail failed"
