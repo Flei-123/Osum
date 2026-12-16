@@ -172,13 +172,11 @@ static long long glue_set_channel(u64 channel, u64 band)
 
 static long long glue_op(u64 op, u64 arg)
 {
-	struct lkpi_wifi_hw *w;
 	int rc;
 
 	if (!glue)
 		return LKPI80211_EPROTO;
-	w = lkpi_wifi_of(glue->hw);
-	rc = lkpi_wifi_op(w, op, arg);
+	rc = lkpi80211_op(glue->hw, (u32)op, arg);
 	if (rc) {
 		_printk("lkpi: wifi op %u failed (%d)\n", (unsigned int)op, rc);
 		return rc;

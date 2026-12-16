@@ -500,6 +500,25 @@ int lkpi_wifi_op(struct lkpi_wifi_hw *w, u32 op, u64 arg)
 	return rc;
 }
 
+/* Ends a restart for the driver (iwlmvm: iwl_mvm_restart_complete clears its in-restart flag and re-sends the quotas);
+ * not a plan op, so only the restart service calls it. Held like an op: it sends firmware commands. */
+void lkpi_wifi_reconfig_complete(struct lkpi_wifi_hw *w)
+{
+	if (!w->ops->reconfig_complete)
+		return;
+	lkpi_work_hold();
+	w->ops->reconfig_complete(&w->hw, IEEE80211_RECONFIG_TYPE_RESTART);
+	lkpi_work_release();
+}
+
+/* One op from the OS wlan stack. After a firmware error that stack only retries ops and stops calling rx_take, the
+ * other place that runs the restart service, so the restart the driver asked for must also start here. */
+int lkpi80211_op(struct ieee80211_hw *hw, u32 op, u64 arg)
+{
+	lkpi80211_restart_service(hw);
+	return lkpi_wifi_op(lkpi_wifi_of(hw), op, arg);
+}
+
 int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count)
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);

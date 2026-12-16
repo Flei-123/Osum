@@ -72,6 +72,16 @@ struct fake {
 	u8 last_key_iv;
 	u8 last_key_icv;
 	bool assigned;
+	/* Restart contract of iwlmvm: the driver flags the restart itself, start cleans up what the iterators show it,
+	 * reconfig_complete ends it. */
+	bool restart_requested;
+	bool in_restart;
+	bool iface_added;
+	u32 cleanup_ifaces;
+	u32 cleanup_stas;
+	u32 reconfig_done;
+	u32 ticks_at_start;
+	u32 found_vif;
 	int fail_op;
 	int fail_rc;
 };
@@ -124,6 +134,14 @@ unsigned int lkpi_clock_invalid;
 /* Stands in for the work scheduler (sched.c is not linked here): the depth the shim holds around every driver op. */
 static unsigned int work_hold_depth;
 
+/* Stands in for the time tick (time.c is not linked here), which runs the work items that are due. */
+static unsigned int time_ticks;
+
+void lkpi_time_tick(void)
+{
+	time_ticks++;
+}
+
 void lkpi_work_hold(void)
 {
 	work_hold_depth++;
@@ -151,10 +169,50 @@ static int op_fails(u32 op)
 	return fake.fail_op == (int)op ? fake.fail_rc : 0;
 }
 
+static void f_cleanup_vif(void *data, u8 *mac, struct ieee80211_vif *vif)
+{
+	fake.cleanup_ifaces++;
+	fake.iface_added = false;
+}
+
+static void f_cleanup_sta(void *data, struct ieee80211_sta *sta)
+{
+	fake.cleanup_stas++;
+	fake.sta_state = IEEE80211_STA_NOTEXIST;
+}
+
+/* What iwlmvm does in start after a firmware error (iwl_mvm_restart_cleanup): the new firmware knows nothing, so the
+ * driver resets the interface and the station that the iterators show it. */
+static void restart_cleanup(struct ieee80211_hw *hw)
+{
+	fake.restart_requested = false;
+	fake.in_restart = true;
+	ieee80211_iterate_interfaces(hw, 0, f_cleanup_vif, NULL);
+	ieee80211_iterate_stations_atomic(hw, f_cleanup_sta, NULL);
+	fake.assigned = false;
+	fake.keys_pairwise = 0;
+	fake.keys_group = 0;
+}
+
 static int f_start(struct ieee80211_hw *hw)
 {
+	int rc = op_fails(MACPLAN_OP_START);
+
 	record(MACPLAN_OP_START, 0);
-	return op_fails(MACPLAN_OP_START);
+	fake.ticks_at_start = time_ticks;
+	if (fake.restart_requested)
+		restart_cleanup(hw);
+	if (rc)
+		fake.in_restart = false;
+	return rc;
+}
+
+static void f_reconfig_complete(struct ieee80211_hw *hw, enum ieee80211_reconfig_type type)
+{
+	if (type != IEEE80211_RECONFIG_TYPE_RESTART || !fake.in_restart || !work_hold_depth)
+		fake.contract_errors++;
+	fake.in_restart = false;
+	fake.reconfig_done++;
 }
 
 static void f_stop(struct ieee80211_hw *hw, bool suspend)
@@ -162,12 +220,26 @@ static void f_stop(struct ieee80211_hw *hw, bool suspend)
 	record(MACPLAN_OP_STOP, 0);
 }
 
+static void f_find_vif(void *data, u8 *mac, struct ieee80211_vif *vif)
+{
+	if (vif == data)
+		fake.found_vif++;
+}
+
 static int f_add_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
+	/* iwl_mvm_mac_ctxt_allocate_resources: a restart expects to find the vif being added, a first add must not. */
+	fake.found_vif = 0;
+	ieee80211_iterate_interfaces(hw, 0, f_find_vif, vif);
+	if (fake.found_vif != (fake.in_restart ? 1u : 0u))
+		fake.contract_errors++;
 	seen_vif = vif;
 	fake.edca_acs = 0;
 	fake.mc_prepared = 0;
 	fake.mc_configured = 0;
+	if (fake.iface_added)
+		fake.contract_errors++;
+	fake.iface_added = true;
 	record(MACPLAN_OP_ADD_INTERFACE, 0);
 	return 0;
 }
@@ -190,6 +262,7 @@ static void f_configure_filter(struct ieee80211_hw *hw, unsigned int changed_fla
 
 static void f_remove_interface(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
 {
+	fake.iface_added = false;
 	record(MACPLAN_OP_REMOVE_INTERFACE, 0);
 }
 
@@ -399,7 +472,7 @@ static const struct ieee80211_ops fake_ops = {
 	.unassign_vif_chanctx = f_unassign, .sta_state = f_sta_state, .mgd_prepare_tx = f_prepare,
 	.mgd_complete_tx = f_complete, .bss_info_changed = f_bss_info,
 	.link_info_changed = f_link_info, .vif_cfg_changed = f_vif_cfg,
-	.conf_tx = f_conf_tx, .set_key = f_set_key, .flush = f_flush,
+	.conf_tx = f_conf_tx, .set_key = f_set_key, .flush = f_flush, .reconfig_complete = f_reconfig_complete,
 	.prepare_multicast = f_prepare_multicast, .configure_filter = f_configure_filter,
 };
 
@@ -858,6 +931,13 @@ static u32 count_logged(u32 op)
 	return n;
 }
 
+/* The driver marks its own restart state first (iwlmvm: IWL_MVM_STATUS_HW_RESTART_REQUESTED), then asks for the restart. */
+static void driver_requests_restart(struct ieee80211_hw *hw)
+{
+	fake.restart_requested = true;
+	ieee80211_restart_hw(hw);
+}
+
 static void restart_paths(struct ieee80211_hw *hw)
 {
 	struct lkpi80211_state st;
@@ -874,13 +954,19 @@ static void restart_paths(struct ieee80211_hw *hw)
 	fake.count = 0;
 	check(lkpi80211_restart_service(hw) == 1, "restart: pending restart runs once");
 	check(lkpi80211_restart_service(hw) == 0, "restart: nothing runs when no restart is pending");
-	check(count_logged(MACPLAN_OP_STA_STATE) == 3, "restart: the station is stepped down to not-exist");
-	check(count_logged(MACPLAN_OP_STOP) == 1 && count_logged(MACPLAN_OP_START) == 1, "restart: hardware stopped and started again");
+	check(count_logged(MACPLAN_OP_STA_STATE) + count_logged(MACPLAN_OP_STOP) + count_logged(MACPLAN_OP_REMOVE_INTERFACE) +
+	      count_logged(MACPLAN_OP_UNASSIGN_VIF_CHANCTX) + count_logged(MACPLAN_OP_REMOVE_CHANCTX) +
+	      count_logged(MACPLAN_OP_SET_KEY) == 0, "restart: nothing is removed from the dead firmware");
+	check(count_logged(MACPLAN_OP_START) == 1, "restart: the driver is started again without a stop");
+	check(fake.cleanup_ifaces == 1 && fake.cleanup_stas == 1,
+	      "restart: start still sees the interface and the station through the iterators");
 	check(fake.log[fake.count - 1].op == MACPLAN_OP_ADD_INTERFACE, "restart: interface added last");
+	check(fake.reconfig_done == 1 && !fake.in_restart, "restart: the driver is told that the reconfiguration is complete");
+	check(fake.ticks_at_start > 0, "restart: work items that are due run before the driver restarts");
 	lkpi80211_state_get(hw, &st);
 	check(st.started && st.iface && !st.chanctx && !st.assigned && st.sta_state == IEEE80211_STA_NOTEXIST,
 	      "restart: state is idle with the interface up");
-	check(fake.contract_errors == contract_before, "restart: teardown obeyed the driver contract");
+	check(fake.contract_errors == contract_before, "restart: the driver contract held");
 	logged = fake.count;
 	skb = alloc_skb(FRAME_BYTES, 0);
 	check(lkpi80211_tx(hw, skb) == LKPI80211_EPROTO, "restart: frames of the lost session are refused");
@@ -893,11 +979,17 @@ static void restart_paths(struct ieee80211_hw *hw)
 	fake.count = 0;
 	fake.fail_op = MACPLAN_OP_START;
 	fake.fail_rc = -5;
-	ieee80211_restart_hw(hw);
+	driver_requests_restart(hw);
 	while (lkpi80211_restart_service(hw))
 		;
 	check(count_logged(MACPLAN_OP_START) == 3, "restart: failed start retried three times then given up");
 	fake.fail_op = 0;
+	/* After a firmware error the OS wlan stack stops polling rx_take; one op must still start the restart. */
+	fake.count = 0;
+	driver_requests_restart(hw);
+	check(lkpi80211_op(hw, MACPLAN_OP_FLUSH, 0) == 0, "restart: an op after the error is accepted");
+	check(count_logged(MACPLAN_OP_START) == 1, "restart: a single op starts the pending restart");
+	check(lkpi80211_restart_service(hw) == 0, "restart: the op consumed the pending restart");
 }
 
 static void upcall_guards(struct ieee80211_hw *hw)
@@ -1004,7 +1096,7 @@ static void upcall_guards(struct ieee80211_hw *hw)
 		check(fake.sta_dirty == 0 && fake.txq_dirty == 0 && fake.chanctx_dirty == 0,
 		      "reconnect resets sta.priv, txq drv_priv and chanctx.priv");
 	}
-	ieee80211_restart_hw(hw);
+	driver_requests_restart(hw);
 	check(restart_seen == 1, "restart upcall delivered");
 	restart_paths(hw);
 }

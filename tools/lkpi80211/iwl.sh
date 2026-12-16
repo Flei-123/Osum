@@ -144,6 +144,8 @@ hasre "$D/rekey.klar" ' rekey=1 rekeybad=0' "rekey: /proc/wlan counts one accept
 hasnot "$D/rekey.klar" "a command is already active" "rekey: the driver never sent a command while another was active"
 hasre "$D/rekey.klar" '3 transmitted, [1-3] received' "rekey: ping still works after the new group key"
 has "$D/joinbad.klar" "3 transmitted, 0 received" "join: wrong passphrase gives no ping replies"
+hasre "$D/joinbad.klar" 'lkpi: restart attempt [0-9] rc 0' "restart: after the firmware error of the bad join the shim starts the driver again"
+hasnot "$D/joinbad.klar" "restart attempt 2 rc" "restart: the first attempt succeeds (the vif stays visible to the driver while it is added again)"
 hasnot "$D/joinnative.klar" "fakeap: auth" "control: without iwlcompat the real driver is absent, so no auth frame reaches the fake access point"
 hasnot "$D/joinnative.klar" "lkpi:" "control: without iwlcompat the compat module never ran"
 has "$D/load.klar" "drvstore: fw ok $FW_NAME" "load: kernel served the pinned firmware to the module"

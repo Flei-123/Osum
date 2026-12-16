@@ -205,8 +205,19 @@ wmutant legacybss wifi_dispatch.c "if (w->ops->link_info_changed)" "if (0)"
 wmutant nofilter wifi_dispatch.c "if (!w->ops->configure_filter)" "if (1)"
 wmutant nomulticast wifi_dispatch.c "multicast = w->ops->prepare_multicast(&w->hw, &w->mc_list);" "multicast = 0;"
 wmutant staleplan wifi_restart.c "w->plan_stale = 1;" "w->plan_stale = 0;"
+wmutant oprestart wifi_dispatch.c "	lkpi80211_restart_service(hw);
+	return lkpi_wifi_op(lkpi_wifi_of(hw), op, arg);" "	return lkpi_wifi_op(lkpi_wifi_of(hw), op, arg);"
 wmutant noretry wifi_restart.c "++w->restart_failures < RESTART_ATTEMPTS" "0"
-wmutant keepstation wifi_restart.c "lkpi_wifi_op(w, MACPLAN_OP_STA_STATE, old - 1);" "(void)old;"
+wmutant forgetfirst wifi_restart.c "	rc = lkpi_wifi_op(w, MACPLAN_OP_START, 0);
+	forget_objects(w);" "	forget_objects(w);
+	rc = lkpi_wifi_op(w, MACPLAN_OP_START, 0);"
+wmutant stopfirst wifi_restart.c "	w->state.started = 0;
+	rc = lkpi_wifi_op(w, MACPLAN_OP_START, 0);" "	w->ops->stop(&w->hw, false);
+	w->state.started = 0;
+	rc = lkpi_wifi_op(w, MACPLAN_OP_START, 0);"
+wmutant norestartdone wifi_restart.c "	lkpi_wifi_reconfig_complete(w);" "	(void)w;"
+wmutant notick wifi_restart.c "	lkpi_time_tick();" "	(void)w;"
+wmutant invisiblevif wifi_hw.c "if (w->state.iface || w->in_restart)" "if (w->state.iface)"
 wmutant nokeybytes wifi_dispatch.c "memcpy(key->key, stage->key, stage->len);" "(void)stage;"
 wmutant nokeyidx wifi_dispatch.c "key->keyidx = stage->keyidx;" "key->keyidx = 1;"
 wmutant nostareset wifi_dispatch.c "memset(w->sta.priv, 0, sizeof(w->sta.priv));" "(void)w;"

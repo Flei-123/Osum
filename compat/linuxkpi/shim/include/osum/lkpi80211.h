@@ -31,6 +31,7 @@ void lkpi80211_set_upcalls(struct ieee80211_hw *hw, const struct lkpi80211_upcal
 int lkpi80211_stage_key(struct ieee80211_hw *hw, bool pairwise, u8 keyidx, const u8 *key, u8 len);
 long long lkpi80211_rx_copy(struct sk_buff *skb, void *dst, size_t room, bool *decrypted);
 int lkpi80211_apply(struct ieee80211_hw *hw, const u64 *ops, u32 count);
+int lkpi80211_op(struct ieee80211_hw *hw, u32 op, u64 arg);
 /* Driver-specific step mac80211 would take before a scan; op_hw_scan runs it on the filled request (the hook may adjust it)
  * while no channel context is assigned. */
 void lkpi_wifi_set_scan_prepare_hook(void (*hook)(struct ieee80211_hw *hw, struct ieee80211_scan_request *req));

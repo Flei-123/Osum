@@ -117,6 +117,35 @@ void lkpi80211_state_get(const struct ieee80211_hw *hw, struct lkpi80211_state *
 	*out = lkpi_wifi_of(hw)->state;
 }
 
+/* The interface and the station are visible from add_interface / sta_state(NONE) until the shim forgets them: after a
+ * firmware error the driver's start walks them here to reset its own side (see wifi_restart.c). While the restart adds
+ * the interface again it stays visible too: iwlmvm looks for the vif being added and keeps its MAC id (else -EBUSY). */
+void ieee80211_iterate_interfaces(struct ieee80211_hw *hw, u32 iter_flags,
+				  void (*iterator)(void *data, u8 *mac, struct ieee80211_vif *vif), void *data)
+{
+	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
+
+	(void)iter_flags;
+	if (w->state.iface || w->in_restart)
+		iterator(data, w->vif.vif.addr, &w->vif.vif);
+}
+
+void ieee80211_iterate_active_interfaces_atomic(struct ieee80211_hw *hw, u32 iter_flags,
+						void (*iterator)(void *data, u8 *mac, struct ieee80211_vif *vif),
+						void *data)
+{
+	ieee80211_iterate_interfaces(hw, iter_flags, iterator, data);
+}
+
+void ieee80211_iterate_stations_atomic(struct ieee80211_hw *hw, void (*iterator)(void *data, struct ieee80211_sta *sta),
+				       void *data)
+{
+	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
+
+	if (w->state.sta_state > IEEE80211_STA_NOTEXIST)
+		iterator(data, &w->sta.sta);
+}
+
 int lkpi80211_tx(struct ieee80211_hw *hw, struct sk_buff *skb)
 {
 	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);

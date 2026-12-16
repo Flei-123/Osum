@@ -59,6 +59,7 @@ struct lkpi_wifi_hw {
 	u8 restart_pending;
 	u8 restart_failures;
 	u8 plan_stale;
+	u8 in_restart;
 	void *priv;
 	struct {
 		struct ieee80211_vif vif;
@@ -147,6 +148,7 @@ void lkpi_txq_release(struct lkpi_wifi_hw *w);
 void lkpi_txq_reset(struct lkpi_wifi_hw *w);
 void lkpi_wifi_restart_request(struct lkpi_wifi_hw *w);
 bool lkpi_wifi_plan_stale_swallows(struct lkpi_wifi_hw *w, u32 op);
+void lkpi_wifi_reconfig_complete(struct lkpi_wifi_hw *w);
 bool lkpi_txq_enqueue(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_tx_assign_seq(struct lkpi_wifi_hw *w, struct sk_buff *skb);
 void lkpi_apcaps_apply(struct lkpi_wifi_hw *w);

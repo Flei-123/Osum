@@ -102,32 +102,6 @@ int ieee80211_get_vht_max_nss(struct ieee80211_vht_cap *cap, enum ieee80211_vht_
 	return 0;
 }
 
-void ieee80211_iterate_interfaces(struct ieee80211_hw *hw, u32 iter_flags,
-				  void (*iterator)(void *data, u8 *mac, struct ieee80211_vif *vif), void *data)
-{
-	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
-
-	(void)iter_flags;
-	if (w->state.iface)
-		iterator(data, w->vif.vif.addr, &w->vif.vif);
-}
-
-void ieee80211_iterate_active_interfaces_atomic(struct ieee80211_hw *hw, u32 iter_flags,
-						void (*iterator)(void *data, u8 *mac, struct ieee80211_vif *vif),
-						void *data)
-{
-	ieee80211_iterate_interfaces(hw, iter_flags, iterator, data);
-}
-
-void ieee80211_iterate_stations_atomic(struct ieee80211_hw *hw, void (*iterator)(void *data, struct ieee80211_sta *sta),
-				       void *data)
-{
-	struct lkpi_wifi_hw *w = lkpi_wifi_of(hw);
-
-	if (w->state.sta_state > IEEE80211_STA_NOTEXIST)
-		iterator(data, &w->sta.sta);
-}
-
 void ieee80211_iter_keys(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			 void (*iter)(struct ieee80211_hw *hw, struct ieee80211_vif *vif, struct ieee80211_sta *sta,
 				      struct ieee80211_key_conf *key, void *data), void *iter_data)

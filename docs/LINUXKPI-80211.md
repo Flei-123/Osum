@@ -52,7 +52,7 @@ FreeBSD reference (freebsd-src main, read only): `linux_80211.c` 10309 lines (32
 | `ampdu_action` RX_START/TX_START | shim->drv | today `addba.build_decline`; later own BA session table |
 | `beacon_loss`, `connection_loss`, `cqm_rssi_notify` | drv->shim | `autojoin.auto_link_lost`, reconnect |
 | `ieee80211_rate_control_register` | drv->shim | rate-control registry; iwlmvm/rtw firmware RS used as is |
-| `restart_hw` | drv->shim | replay `macplan` from EV_UP to the current phase |
+| `restart_hw` | drv->shim | the restart service (next `lkpi80211_op` or `rx_take`) runs `ops->start`, `add_interface` and `reconfig_complete` like `ieee80211_reconfig`: iwlmvm resets its own side through the interface/station iterators, nothing is removed from the dead firmware; the shim forgets its objects and the OS stack joins again from scratch |
 | `wiphy_work_*`, `ieee80211_queue_work` | drv->shim | shim workqueue (shared with DRM shim) |
 | `cfg80211_*`/freq helpers | drv->shim | pure reimplementation in the shim (no cfg80211 state) |
 
