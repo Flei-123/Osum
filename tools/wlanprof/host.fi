@@ -3,6 +3,8 @@ import std.rt
 import std.io
 import wlanprof.profiles
 import wlanprof.eaprec
+import wlanprof.scanline
+import wlanprof.autopick
 
 struct T {
     fails: i32,
@@ -46,6 +48,35 @@ fn text_eq(p: u64, s: str) -> bool {
 
 fn load(text: str) -> u64 {
     return profiles.parse(c(text), text.length() as u64)
+}
+
+// Auto-connect decisions over /proc/wlan fixtures: the table is HoloG (active at home), an enterprise
+// network and a phone hotspot with spaces in their names, a school net without auto-connect.
+fn pick_checks(t: *mut T) {
+    let _l: u64 = load("P\t1\tHoloG\tsecret-pass-1\nE\t1\tHTLinn eap\t0\t0\tbob\t\tpw1\nP\t0\tFlei\tsecret-pass-2\nP\t1\tPhone 14 Pro\tsecret-pass-3\n")
+    let hdr_down: str = "auto=retry rc=-102 tries=5 driver=bound\n"
+    check(t, scanline.ssid_len(c("HTLinn eap ch=6 sec=eap rssi=-60\n"), 0, 34) == 10, "ssid with a space keeps its full name")
+    check(t, scanline.ssid_len(c("Odd ch=5 net ch=6 sec=wpa2 rssi=-40\n"), 0, 36) == 12, "ssid containing ch= ends at the last field start")
+    check(t, autopick.link_of(c("none\nauto=up rc=0 tries=5 driver=bound\nlink losses=0\n"), 55) == autopick.LINK_UP, "auto=up is the up link")
+    check(t, autopick.link_of(c("auto=retry rc=-102 tries=5 driver=bound\n"), 41) == autopick.LINK_DOWN, "auto=retry is a down link")
+    check(t, autopick.link_of(c("auto=joining rc=0 tries=1 driver=bound\n"), 40) == autopick.LINK_BUSY, "a join in flight is busy")
+    check(t, autopick.link_of(c("auto=retry rc=0 tries=1 driver=bound radio=off\n"), 48) == autopick.LINK_BUSY, "radio off is busy")
+    check(t, autopick.link_of(c("none\nnet HoloG ch=1 sec=wpa2 rssi=-50\n"), 38) == autopick.LINK_BUSY, "no auto line is busy")
+    check(t, autopick.no_net_rc(c("auto=retry rc=-102 tries=5\n"), 27) && !autopick.no_net_rc(c("auto=retry rc=-105 tries=5\n"), 27)
+        && !autopick.no_net_rc(c("auto=retry rc=-1020 tries=5\n"), 28), "rc -102 is told apart from other codes")
+    let home: str = "auto=retry rc=-102 tries=5 driver=bound\nnet HoloG ch=11 sec=wpa2 rssi=-52\nnet Other ch=1 sec=wpa2 rssi=-30\n"
+    check(t, autopick.pick(c(home), home.length() as u64, c("HoloG"), false, false) == profiles.NONE, "the configured network is left to the kernel retry")
+    check(t, autopick.pick(c(home), home.length() as u64, c("HoloG"), false, true) == 0, "re-join when the kernel last saw no network")
+    let school: str = "auto=retry rc=-102 tries=5 driver=bound\nnet Flei ch=6 sec=wpa2 rssi=-40\nnet HTLinn eap ch=6 sec=eap rssi=-60\nnet HTL-x ch=1 sec=wpa2 rssi=-50\n"
+    check(t, autopick.pick(c(school), school.length() as u64, c("HoloG"), false, true) == 1, "other place: saved enterprise net with a space wins, no-auto net is ignored")
+    let both: str = "auto=retry rc=-102 tries=5 driver=bound\nnet HoloG ch=11 sec=wpa2 rssi=-70\nnet Phone 14 Pro ch=6 sec=wpa2 rssi=-45\n"
+    check(t, autopick.pick(c(both), both.length() as u64, c("HoloG"), false, true) == 3, "the stronger saved network wins over the configured one")
+    let gone: str = "auto=retry rc=-102 tries=5 driver=bound\nnet Stranger ch=1 sec=wpa2 rssi=-40\n"
+    check(t, autopick.pick(c(gone), gone.length() as u64, c("HoloG"), false, true) == profiles.NONE, "no saved network in range: nothing to join")
+    check(t, autopick.pick(c(hdr_down), hdr_down.length() as u64, c("HoloG"), false, true) == profiles.NONE, "empty scan: nothing to join")
+    let strong: str = "auto=retry rc=-110 tries=5 driver=bound\nnet HoloG ch=11 sec=wpa2 rssi=-40\nnet HTLinn eap ch=6 sec=eap rssi=-80\n"
+    check(t, autopick.pick(c(strong), strong.length() as u64, c("HoloG"), true, false) == 1, "a failing configured network is skipped for the next saved one")
+    check(t, autopick.pick(c(home), home.length() as u64, c("HoloG"), true, true) == profiles.NONE, "skipping the only saved network leaves the link alone")
 }
 
 fn main() -> i32 {
@@ -107,6 +138,7 @@ fn main() -> i32 {
     check(&t, profiles.count() == profiles.MAX_PROFILES && added == profiles.MAX_PROFILES - 1, "table is capped at 16")
     check(&t, profiles.render((&outbuf[0 as usize]) as u64, 20) == 0, "render refuses a too small buffer")
     check(&t, profiles.render((&outbuf[0 as usize]) as u64, profiles.RENDER_CAP) > 0, "full table fits the render cap")
+    pick_checks(&t)
     io.fmt_print(f"checks={t.checks} fails={t.fails}\n")
     if t.fails != 0 {
         return 1

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// Auto-connect decision over a /proc/wlan snapshot: which saved network (with auto-connect on) should
+// the Wi-Fi link follow? Pure text-in/index-out so a host gate can drive it with fixtures.
+
+import wlanprof.profiles
+import wlanprof.scanline
+
+export { link_of, no_net_rc, pick, LINK_UP, LINK_BUSY, LINK_DOWN }
+
+const LINK_UP: u64 = 0
+const LINK_BUSY: u64 = 1
+const LINK_DOWN: u64 = 2
+const NOT_FOUND: u64 = 18446744073709551615
+const NAME_CAP: u64 = 40
+const NET_PREFIX_LEN: u64 = 4
+const AUTO_PREFIX_LEN: u64 = 5
+const WORST_RSSI: i64 = -1000
+const NEWLINE: u8 = 10
+const SPACE: u8 = 32
+
+static mut P_NET: [u8; 5] = "net \0"
+static mut P_AUTO: [u8; 6] = "auto=\0"
+static mut W_UP: [u8; 3] = "up\0"
+static mut W_RETRY: [u8; 6] = "retry\0"
+static mut W_NO_CONF: [u8; 8] = "no-conf\0"
+static mut W_BAD_CONF: [u8; 9] = "bad-conf\0"
+static mut W_WAIT_DRIVER: [u8; 15] = "waiting-driver\0"
+static mut P_RADIO_OFF: [u8; 11] = " radio=off\0"
+// lib/wlan/join.fi J_NO_NET: the kernel's last attempt did not find its network in the scan.
+static mut P_NO_NET: [u8; 10] = " rc=-102 \0"
+static mut name: [u8; 40] = [0 as u8; 40]
+
+fn byte_at(text: u64, i: u64) -> u8 {
+    return *((text + i) as *mut u8)
+}
+
+fn starts(text: u64, at: u64, n: u64, pat: u64) -> bool {
+    var i: u64 = 0
+    while byte_at(pat, i) != 0 as u8 {
+        if at + i >= n || byte_at(text, at + i) != byte_at(pat, i) {
+            return false
+        }
+        i = i + 1
+    }
+    return true
+}
+
+fn pat_len(pat: u64) -> u64 {
+    var l: u64 = 0
+    while byte_at(pat, l) != 0 as u8 {
+        l = l + 1
+    }
+    return l
+}
+
+// A whole word: the pattern followed by a blank, a newline or the end of the text.
+fn word_is(text: u64, at: u64, n: u64, pat: u64) -> bool {
+    if !starts(text, at, n, pat) {
+        return false
+    }
+    let e: u64 = at + pat_len(pat)
+    return e >= n || byte_at(text, e) == SPACE || byte_at(text, e) == NEWLINE
+}
+
+fn line_end(text: u64, at: u64, n: u64) -> u64 {
+    var e: u64 = at
+    while e < n && byte_at(text, e) != NEWLINE {
+        e = e + 1
+    }
+    return e
+}
+
+fn find_line(text: u64, n: u64, pat: u64) -> u64 {
+    var at: u64 = 0
+    while at < n {
+        if starts(text, at, n, pat) {
+            return at
+        }
+        at = line_end(text, at, n) + 1
+    }
+    return NOT_FOUND
+}
+
+fn line_has(text: u64, at: u64, n: u64, pat: u64) -> bool {
+    let e: u64 = line_end(text, at, n)
+    var i: u64 = at
+    while i < e {
+        if starts(text, i, e, pat) {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Where the Wi-Fi link stands, from the `auto=<state>` line. Anything unclear (no line, radio off,
+// a join in flight) is BUSY: the caller must not interrupt it.
+fn link_of(text: u64, n: u64) -> u64 {
+    let at: u64 = find_line(text, n, (&P_AUTO[0 as usize]) as u64)
+    if at == NOT_FOUND || line_has(text, at, n, (&P_RADIO_OFF[0 as usize]) as u64) {
+        return LINK_BUSY
+    }
+    let s: u64 = at + AUTO_PREFIX_LEN
+    if word_is(text, s, n, (&W_UP[0 as usize]) as u64) {
+        return LINK_UP
+    }
+    if word_is(text, s, n, (&W_RETRY[0 as usize]) as u64) || word_is(text, s, n, (&W_NO_CONF[0 as usize]) as u64)
+        || word_is(text, s, n, (&W_BAD_CONF[0 as usize]) as u64) || word_is(text, s, n, (&W_WAIT_DRIVER[0 as usize]) as u64) {
+        return LINK_DOWN
+    }
+    return LINK_BUSY
+}
+
+fn no_net_rc(text: u64, n: u64) -> bool {
+    let at: u64 = find_line(text, n, (&P_AUTO[0 as usize]) as u64)
+    return at != NOT_FOUND && line_has(text, at, n, (&P_NO_NET[0 as usize]) as u64)
+}
+
+fn take_name(text: u64, at: u64, len: u64) {
+    var k: u64 = 0
+    while k < len && k + 1 < NAME_CAP {
+        name[k as usize] = byte_at(text, at + k)
+        k = k + 1
+    }
+    name[k as usize] = 0 as u8
+}
+
+fn same_text(a: u64, b: u64) -> bool {
+    var i: u64 = 0
+    while byte_at(a, i) == byte_at(b, i) {
+        if byte_at(a, i) == 0 as u8 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+// Profile row to join, or profiles.NONE to leave the link alone. The strongest visible saved network
+// with auto-connect wins. `skip_active` drops the network the link is configured for (it has been
+// failing for a while, so another saved one gets its turn). When the winner is the configured network
+// itself the answer is NONE, unless its last attempt failed with "network not seen" (`kick_active`):
+// then it is visible now and re-joining it ends the kernel's retry wait.
+fn pick(text: u64, n: u64, active: u64, skip_active: bool, kick_active: bool) -> u64 {
+    var best: u64 = profiles.NONE
+    var best_rssi: i64 = WORST_RSSI
+    var at: u64 = 0
+    while at < n {
+        if starts(text, at, n, (&P_NET[0 as usize]) as u64) {
+            let from: u64 = at + NET_PREFIX_LEN
+            take_name(text, from, scanline.ssid_len(text, from, n))
+            let idx: u64 = profiles.find((&name[0 as usize]) as u64)
+            let is_active: bool = same_text((&name[0 as usize]) as u64, active)
+            let rssi: i64 = scanline.rssi_of(text, scanline.fields_at(text, from, n), n)
+            if idx != profiles.NONE && profiles.auto_at(idx) && !(is_active && skip_active) && rssi > best_rssi {
+                best = idx
+                best_rssi = rssi
+            }
+        }
+        at = line_end(text, at, n) + 1
+    }
+    if best != profiles.NONE && same_text(profiles.ssid_at(best), active) && !kick_active {
+        return profiles.NONE
+    }
+    return best
+}

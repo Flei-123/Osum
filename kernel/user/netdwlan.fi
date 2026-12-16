@@ -3,27 +3,26 @@ profile kernel
 
 import ulib
 import libc.io
+import libc.clockapi
 import wlanconf
 import wlanprofstore
-import wlanprof.scanline
+import wlanprof.autopick
+import wlanprof.profiles
 
 export { has_credentials, auto_pick }
 
 const SSID_CAP: u64 = 33
 const SCAN_CAP: u64 = 3000
 const SCAN_BUF: u64 = 3008
-const NET_PREFIX_LEN: u64 = 4
-const WORST_RSSI: i64 = -1000
-const CH_N: u8 = 110
-const CH_E: u8 = 101
-const CH_T: u8 = 116
-const CH_SPACE: u8 = 32
-const NEWLINE: u8 = 10
+const TICKS_PER_SEC: u64 = 100
+// How long the configured network may stay unjoined before another saved one gets its turn.
+const ROTATE_AFTER_TICKS: u64 = 120 * TICKS_PER_SEC
 
 static mut P_SCAN: [u8; 11] = "/proc/wlan\0"
 static mut scan: [u8; 3008] = [0 as u8; 3008]
-static mut name: [u8; 40] = [0 as u8; 40]
-static mut best: [u8; 40] = [0 as u8; 40]
+// The configured network and since when the link has been down with it (0 = link not down).
+static mut down_ssid: [u8; 40] = [0 as u8; 40]
+static mut down_since: u64 = 0
 
 fn has_credentials() -> bool {
     var ssid: [u8; 33] = [0 as u8; 33]
@@ -44,48 +43,33 @@ fn read_scan() -> u64 {
     return n
 }
 
-fn is_net_line(i: u64) -> bool {
-    return (i == 0 || scan[(i - 1) as usize] == NEWLINE) && scan[i as usize] == CH_N && scan[(i + 1) as usize] == CH_E
-        && scan[(i + 2) as usize] == CH_T && scan[(i + 3) as usize] == CH_SPACE
-}
-
-fn take_name(at: u64, n: u64) {
-    let len: u64 = scanline.ssid_len((&scan[0 as usize]) as u64, at, n)
-    var k: u64 = 0
-    while k < len {
-        name[k as usize] = scan[(at + k) as usize]
-        k = k + 1
+// True once the link has been down with the same configured network for ROTATE_AFTER_TICKS.
+fn failing_too_long(active: u64) -> bool {
+    let now: u64 = clockapi.ticks()
+    if down_since == 0 || !ulib.streq(active, (&down_ssid[0 as usize]) as u64) {
+        down_since = now
+        let _c: u64 = ulib.strncpy((&down_ssid[0 as usize]) as u64, active, SSID_CAP)
     }
-    name[k as usize] = 0 as u8
+    return now >= down_since + ROTATE_AFTER_TICKS
 }
 
+// Joins the strongest visible saved network (auto-connect on) whenever the Wi-Fi link is down,
+// independent of other uplinks (cable, USB tether): a laptop on a cable still follows its Wi-Fi.
 fn auto_pick() -> bool {
     let n: u64 = read_scan()
     if n == 0 || wlanprofstore.load() == 0 || wlanprofstore.held() {
         return false
     }
-    let active: u64 = wlanprofstore.active_ssid()
-    var best_rssi: i64 = WORST_RSSI
-    var found: bool = false
-    var i: u64 = 0
-    while i + NET_PREFIX_LEN < n {
-        if is_net_line(i) {
-            take_name(i + NET_PREFIX_LEN, n)
-            let nm: u64 = (&name[0 as usize]) as u64
-            if *(active as *mut u8) != 0 as u8 && ulib.streq(active, nm) {
-                return false
-            }
-            let rssi: i64 = scanline.rssi_of((&scan[0 as usize]) as u64, i + NET_PREFIX_LEN, n)
-            if wlanprofstore.known(nm) && wlanprofstore.auto_of(nm) && rssi > best_rssi {
-                best_rssi = rssi
-                found = true
-                let _c: u64 = ulib.strncpy((&best[0 as usize]) as u64, nm, SSID_CAP)
-            }
-        }
-        i = i + 1
-    }
-    if !found {
+    let text: u64 = (&scan[0 as usize]) as u64
+    if autopick.link_of(text, n) != autopick.LINK_DOWN {
+        down_since = 0
         return false
     }
-    return wlanprofstore.activate((&best[0 as usize]) as u64)
+    let active: u64 = wlanprofstore.active_ssid()
+    let skip_active: bool = failing_too_long(active)
+    let row: u64 = autopick.pick(text, n, active, skip_active, autopick.no_net_rc(text, n))
+    if row == profiles.NONE {
+        return false
+    }
+    return wlanprofstore.activate(profiles.ssid_at(row))
 }
