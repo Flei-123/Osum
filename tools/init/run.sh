@@ -386,6 +386,20 @@ is "DER NOTWEG: mit initsh endet der Lauf wie vor dieser Runde" "$rc" "21"
 hasnot "$I" "osum: pid1 init" "und zwar mit /bin/sh statt init"
 has "$I" "uid=0 gid=0 euid=0 egid=0" "das System ist damit vollstaendig benutzbar"
 
+
+echo "-- 3k. eapd on an installed system: no inittab line, the binary alone starts it"
+is "control: without /bin/eapd no eapd service appears" "$(sp "$Z" eapd 2 tail)" ""
+has "$Z" "init: dienste=2" "control: the two-line inittab stays at two services"
+bash tools/mkfsfi/mkfs.sh build "$TMPD/d3.img" $BLOCKS $DIRS $SPEC $DATA \
+    "/bin/eapd=$TMPD/true0.elf@755:0:0" \
+    "/etc/inittab=$TMPD/inittab2@644:0:0" "/etc/ziel=$TMPD/ziel@644:0:0" >/dev/null 2>&1 \
+    && ok "image with /bin/eapd but WITHOUT an eapd line in /etc/inittab" || bad "mkfs.py failed (eapd image)"
+rc=$(run_case eapd "$TMPD/d3.img" "osum $BASE script=sh /t/kurz.sh" 200 -no-reboot)
+E="$TMPD/eapd.txt"
+is "the machine shuts down cleanly" "$rc" "0"
+has "$E" "init: dienste=3" "init adds eapd as the third service"
+en=$(spmax "$E" eapd 4)
+if [ -n "${en:-}" ] && [ "$en" -ge 1 ]; then ok "eapd was started ($en starts)"; else bad "eapd never started"; fi
 # ------------------------------------------------------ 7. firnc1
 
 echo "== 7. der zweite Uebersetzer =="
